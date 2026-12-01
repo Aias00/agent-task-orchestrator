@@ -2,14 +2,17 @@ package integrationtests
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -21,6 +24,37 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 )
+
+type resourceReceiptFailure struct{ ports.ProjectRepository }
+
+type resourceRequestTx struct{ ports.ProjectWriteTx }
+
+func (resourceRequestTx) SettleRequest(ports.PrincipalID, ports.RequestKey, ports.SHA256, ports.JSONDocument) error {
+	return contract.Error(ports.ErrStateCorrupt, nil)
+}
+
+func (r resourceReceiptFailure) DispatchWrite(ctx context.Context, fn func(ports.ProjectWriteTx) error) error {
+	return r.ProjectRepository.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
+		return fn(resourceRequestTx{tx})
+	})
+}
+
+type unavailableResourceEnvironment struct {
+	ports.ProjectResourceNode
+	entered chan<- struct{}
+	release <-chan struct{}
+}
+
+func (n unavailableResourceEnvironment) Environment(ctx context.Context, _ ports.ResourceTarget, _ ports.StoredProjectResource,
+	_ []ports.SnapshotEntry, _ ports.ResourceAction, _ ports.RequestKey) (ports.ResourceEnvironment, error) {
+	close(n.entered)
+	select {
+	case <-n.release:
+		return ports.ResourceEnvironment{}, contract.Error(ports.ErrNodeUnavailable, nil)
+	case <-ctx.Done():
+		return ports.ResourceEnvironment{}, ctx.Err()
+	}
+}
 
 func TestProjectResourcesSnapshotAndEnvironment(t *testing.T) {
 	f := newLocal(t)
@@ -92,10 +126,17 @@ func TestProjectResourcesSnapshotAndEnvironment(t *testing.T) {
 	must(t, err)
 	h := f.handler()
 	route := fmt.Sprintf("/api/v1/projects/%s/resources", project.ID)
+	nodesPath := fmt.Sprintf("/api/v1/projects/%s/resource-nodes?repo=demo", project.ID)
 	requireReply(t, replyFrom(t, h, request(f.ctx, http.MethodGet, route, "", "")), ports.ErrNotFound)
+	requireReply(t, replyFrom(t, h, request(f.ctx, http.MethodGet, nodesPath, "", "")), ports.ErrNotFound)
 	member.Role = ports.ProjectAdmin
 	_, err = projects.SetProjectMember(f.ctx, operator, "admin", member)
 	must(t, err)
+	nodes := replyFrom(t, h, request(f.ctx, http.MethodGet, nodesPath, "", ""))
+	requireReply(t, nodes, "")
+	if got := decode[[]ports.NodeID](t, nodes.Data); !slices.Equal(got, []ports.NodeID{"local"}) {
+		t.Fatalf("unexpected capture placements: %v", got)
+	}
 	body := `{"repo":"demo","nodes":["local"],"paths":["removed.txt","tracked.txt","dir","ignored.txt"]}`
 	capture := replyFrom(t, h, request(f.ctx, http.MethodPost, route, body, "capture"))
 	requireReply(t, capture, "")
@@ -178,6 +219,65 @@ func TestProjectResourcesSnapshotAndEnvironment(t *testing.T) {
 	}
 	requireReply(t, replyFrom(t, h, request(f.ctx, http.MethodPost, envRoute, `{"node":"local","action":"start","argv":["/bin/sh"]}`, "undeclared")), ports.ErrUsage)
 	requireReply(t, replyFrom(t, h, request(f.ctx, http.MethodPost, envRoute, `{"node":"local","action":"start"}`, "undeclared")), ports.ErrUnsupportedCapability)
+
+	otherProject, err := projects.CreateProject(f.ctx, operator, "other-preview-project", project.Workspace, "Unrelated project", []ports.RepoAlias{"demo"})
+	must(t, err)
+	t.Run("unavailable environment does not hold project write lock", func(t *testing.T) {
+		entered, release := make(chan struct{}), make(chan struct{})
+		waiting := make(chan error, 1)
+		projects.ResourceNode = unavailableResourceEnvironment{node, entered, release}
+		defer func() { projects.ResourceNode = node }()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		go func() {
+			_, err := projects.ResourceEnvironment(ctx, operator, "unavailable-prepare", target, ports.ResourcePrepare)
+			waiting <- err
+		}()
+		select {
+		case <-entered:
+		case err := <-waiting:
+			t.Fatalf("prepare did not reach the environment adapter: %v", err)
+		case <-ctx.Done():
+			<-waiting
+			t.Fatal("prepare did not reach the environment adapter before timeout")
+		}
+		writeCtx, stopWrite := context.WithTimeout(ctx, 2*time.Second)
+		_, err := projects.CreateIssue(writeCtx, operator, ports.CreateIssue{
+			Key: "issue-during-prepare", Project: otherProject.ID, Title: "Unrelated write", Objective: "Keep the ledger responsive",
+		})
+		stopWrite()
+		close(release)
+		requireCode(t, <-waiting, ports.ErrNodeUnavailable)
+		must(t, err)
+	})
+	_, err = projects.ResourceEnvironment(f.ctx, operator, "unavailable-prepare", target, ports.ResourcePrepare)
+	must(t, err)
+
+	projects.Repository = resourceReceiptFailure{store}
+	_, lostErr := projects.ResourceEnvironment(f.ctx, operator, "cleanup-replay", target, ports.ResourceCleanup)
+	projects.Repository = store
+	requireCode(t, lostErr, ports.ErrStateCorrupt)
+	if _, err := os.Lstat(wt); !os.IsNotExist(err) {
+		t.Fatalf("metadata failure rolled back the independent checkout cleanup: %v", err)
+	}
+	_, err = projects.ResourceEnvironment(f.ctx, operator, "prepare-after-cleanup", target, ports.ResourcePrepare)
+	must(t, err)
+	cleaned, err := projects.ResourceEnvironment(f.ctx, operator, "cleanup-replay", target, ports.ResourceCleanup)
+	must(t, err)
+	if cleaned.State != "cleaned" {
+		t.Fatalf("cleanup retry did not record the cleaned checkout: %+v", cleaned)
+	}
+	if _, err := os.Stat(wt); err != nil {
+		t.Fatalf("retrying an unsettled cleanup removed the new checkout: %v", err)
+	}
+	replayed, err := projects.ResourceEnvironment(f.ctx, operator, "cleanup-replay", target, ports.ResourceCleanup)
+	must(t, err)
+	if !reflect.DeepEqual(cleaned, replayed) {
+		t.Fatalf("old cleanup changed the recorded receipt: %+v -> %+v", cleaned, replayed)
+	}
+	if _, err := os.Stat(wt); err != nil {
+		t.Fatalf("old cleanup replay removed the new checkout: %v", err)
+	}
 
 	member.Active = false
 	_, err = projects.SetProjectMember(f.ctx, operator, "revoke-member", member)

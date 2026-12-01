@@ -7,6 +7,7 @@ import (
 )
 
 const (
+	OpTriggerList     ports.Operation = "trigger_rule_list"
 	OpTriggerPut      ports.Operation = "trigger_rule_put"
 	OpTriggerGet      ports.Operation = "trigger_rule_get"
 	OpTriggerFire     ports.Operation = "trigger_fire"
@@ -21,6 +22,7 @@ const (
 )
 
 var AutomationOperations = map[ports.Operation]OperationMeta{
+	OpTriggerList:     {OpTriggerList, ports.ScopeRead, "List current project trigger rules.", false, "ato_trigger_rule_list"},
 	OpTriggerPut:      {OpTriggerPut, ports.ScopeControl, "Publish, pause, or revoke a versioned trigger rule.", true, "ato_trigger_rule_put"},
 	OpTriggerGet:      {OpTriggerGet, ports.ScopeRead, "Read a current or historical trigger rule version.", false, "ato_trigger_rule_get"},
 	OpTriggerFire:     {OpTriggerFire, ports.ScopeControl, "Admit a manual trigger or a due external scheduler occurrence.", true, "ato_trigger_fire"},
@@ -35,7 +37,9 @@ var AutomationOperations = map[ports.Operation]OperationMeta{
 }
 
 var automationRoutes = []Route{
+	{"GET", "/api/v1/projects/{project_id}/trigger-rules", OpTriggerList},
 	{"POST", "/api/v1/projects/{project_id}/trigger-rules", OpTriggerPut},
+	{"GET", "/api/v1/projects/{project_id}/trigger-rules", OpTriggerList},
 	{"GET", "/api/v1/projects/{project_id}/trigger-rules/{rule_id}", OpTriggerGet},
 	{"POST", "/api/v1/projects/{project_id}/trigger-rules/{rule_id}/deliveries", OpTriggerFire},
 	{"GET", "/api/v1/projects/{project_id}/trigger-rules/{rule_id}/deliveries", OpTriggerReceipts},

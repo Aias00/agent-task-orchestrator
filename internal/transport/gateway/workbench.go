@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -33,53 +34,55 @@ func (m issueChange) mutation() ports.IssueMutation {
 
 type workbenchArgs struct {
 	issueChange
-	Expected    *ports.Revision       `json:"expected_revision"`
-	Agents      []ports.TeamPlacement `json:"agents"`
-	Name        string                `json:"name"`
-	Title       string                `json:"title"`
-	Objective   string                `json:"objective"`
-	Workspace   ports.WorkspaceID     `json:"workspace_id"`
-	Project     ports.ProjectID       `json:"project_id"`
-	Repos       []ports.RepoAlias     `json:"repositories"`
-	Principal   ports.PrincipalID     `json:"principal"`
-	Role        ports.ProjectRole     `json:"role"`
-	Active      *bool                 `json:"active"`
-	Assignee    ports.PrincipalID     `json:"assignee"`
-	Reason      string                `json:"reason"`
-	Stage       ports.IssueStage      `json:"stage"`
-	Search      string                `json:"search"`
-	Items       []issueChange         `json:"items"`
-	Text        string                `json:"text"`
-	Mentions    []ports.PrincipalID   `json:"mentions"`
-	Attachments []ports.Attachment    `json:"attachments"`
-	Attachment  string                `json:"attachment_id"`
-	Related     ports.IssueID         `json:"related_issue_id"`
-	Root        ports.TaskID          `json:"root_task_id"`
-	Task        ports.TaskID          `json:"task_id"`
-	Child       *ports.TaskID         `json:"child_task_id"`
-	Purpose     string                `json:"purpose"`
-	Primary     bool                  `json:"primary"`
-	Share       bool                  `json:"share"`
-	Repo        ports.RepoAlias       `json:"repo"`
-	Node        *ports.NodeID         `json:"node"`
-	Spec        json.RawMessage       `json:"spec"`
-	Dispatch    ports.DispatchID      `json:"dispatch_id"`
-	Operation   ports.Operation       `json:"operation"`
-	Section     ports.EvidenceSection `json:"section"`
-	Agent       string                `json:"agent"`
-	Run         ports.RunID           `json:"run_id"`
-	Arguments   json.RawMessage       `json:"arguments"`
-	Draft       ports.Draft           `json:"draft"`
-	DraftID     string                `json:"draft_id"`
-	Selected    []string              `json:"selected"`
-	Launch      bool                  `json:"dispatch"`
-	Template    ports.IssueTemplate   `json:"template"`
-	View        ports.SavedIssueView  `json:"view"`
-	Kind        string                `json:"kind"`
-	Until       time.Time             `json:"until"`
-	Cursor      string                `json:"cursor"`
-	Limit       int                   `json:"limit"`
-	Snoozed     bool                  `json:"include_snoozed"`
+	Expected     *ports.Revision       `json:"expected_revision"`
+	Agents       []ports.TeamPlacement `json:"agents"`
+	Plan         *ports.DispatchPlan   `json:"plan"`
+	Continuation *ports.Continuation   `json:"continuation"`
+	Name         string                `json:"name"`
+	Title        string                `json:"title"`
+	Objective    string                `json:"objective"`
+	Workspace    ports.WorkspaceID     `json:"workspace_id"`
+	Project      ports.ProjectID       `json:"project_id"`
+	Repos        []ports.RepoAlias     `json:"repositories"`
+	Principal    ports.PrincipalID     `json:"principal"`
+	Role         ports.ProjectRole     `json:"role"`
+	Active       *bool                 `json:"active"`
+	Assignee     ports.PrincipalID     `json:"assignee"`
+	Reason       string                `json:"reason"`
+	Stage        ports.IssueStage      `json:"stage"`
+	Search       string                `json:"search"`
+	Items        []issueChange         `json:"items"`
+	Text         string                `json:"text"`
+	Mentions     []ports.PrincipalID   `json:"mentions"`
+	Attachments  []ports.Attachment    `json:"attachments"`
+	Attachment   string                `json:"attachment_id"`
+	Related      ports.IssueID         `json:"related_issue_id"`
+	Root         ports.TaskID          `json:"root_task_id"`
+	Task         ports.TaskID          `json:"task_id"`
+	Child        *ports.TaskID         `json:"child_task_id"`
+	Purpose      string                `json:"purpose"`
+	Primary      bool                  `json:"primary"`
+	Share        bool                  `json:"share"`
+	Repo         ports.RepoAlias       `json:"repo"`
+	Node         *ports.NodeID         `json:"node"`
+	Spec         json.RawMessage       `json:"spec"`
+	Dispatch     ports.DispatchID      `json:"dispatch_id"`
+	Operation    ports.Operation       `json:"operation"`
+	Section      ports.EvidenceSection `json:"section"`
+	Agent        string                `json:"agent"`
+	Run          ports.RunID           `json:"run_id"`
+	Arguments    json.RawMessage       `json:"arguments"`
+	Draft        ports.Draft           `json:"draft"`
+	DraftID      string                `json:"draft_id"`
+	Selected     []string              `json:"selected"`
+	Launch       bool                  `json:"dispatch"`
+	Template     ports.IssueTemplate   `json:"template"`
+	View         ports.SavedIssueView  `json:"view"`
+	Kind         string                `json:"kind"`
+	Until        time.Time             `json:"until"`
+	Cursor       string                `json:"cursor"`
+	Limit        int                   `json:"limit"`
+	Snoozed      bool                  `json:"include_snoozed"`
 }
 
 func (g *Gateway) workbench(ctx context.Context, c ports.Caller, op ports.Operation, fields string, args map[string]any) envelope.Result {
@@ -227,14 +230,24 @@ func (g *Gateway) dispatchWorkbench(ctx context.Context, c ports.Caller, op port
 		return a.RelateIssue(ctx, c, q.mutation(), q.Related)
 	case catalog.IssueTimeline:
 		return a.IssueTimeline(ctx, c, q.ID, q.Cursor, q.Limit)
+	case catalog.IssueSubscription:
+		return a.IssueSubscription(ctx, c, q.ID)
+	case catalog.IssueSubscribe:
+		if q.Active == nil {
+			return nil, contract.Error(ports.ErrUsage, nil)
+		}
+		return a.SetIssueSubscription(ctx, c, q.ID, q.Key, *q.Active)
+	case catalog.IssueSubscriptionEvents:
+		return a.SubscribedIssueTimeline(ctx, c, q.ID, q.Cursor, q.Limit)
 	case catalog.IssueLinks:
 		return a.IssueTaskLinks(ctx, c, q.ID)
 	case catalog.IssueLink:
 		return a.LinkIssueTask(ctx, c, ports.LinkIssueTask{IssueMutation: q.mutation(), Root: q.Task, Purpose: q.Purpose, Primary: q.Primary, Share: q.Share})
 	case catalog.IssueDispatch:
-		return a.QueueIssueDispatch(ctx, c, ports.QueueIssueDispatch{IssueMutation: q.mutation(), Agents: q.Agents, Repository: q.Repo, Node: q.Node, Spec: q.Spec, Purpose: q.Purpose, Share: q.Share})
+		return a.QueueIssueDispatch(ctx, c, ports.QueueIssueDispatch{IssueMutation: q.mutation(), Agents: q.Agents,
+			Plan: q.Plan, Continuation: q.Continuation, Repository: q.Repo, Node: q.Node, Spec: q.Spec, Purpose: q.Purpose, Share: q.Share})
 	case catalog.IssueDispatchGet:
-		return issueDispatchDetails(ctx, a, c, q.ID, q.Dispatch)
+		return a.IssueDispatchDetail(ctx, c, q.ID, q.Dispatch)
 	case catalog.IssueTaskRead, catalog.IssueTaskAct:
 		return g.issueTask(ctx, c, op, q)
 	case catalog.DraftList:
@@ -285,10 +298,19 @@ func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operat
 				return nil, contract.Error(ports.ErrUsage, nil)
 			}
 		}
-		if err := a.AuthorizeIssueAction(ctx, c, q.ID, target, q.Operation); err != nil {
+		if q.Operation == ports.OpAccept && args["occurrence_id"] == nil && (args["product_id"] == nil || args["run_id"] == nil) {
+			return nil, contract.Error(ports.ErrUsage, nil)
+		}
+		intent := application.IssueEffectRequest{Issue: q.ID, Target: target, Operation: q.Operation, Arguments: args}
+		nativeKey, prior, err := a.BeginIssueEffect(ctx, c, q.Key, intent)
+		if err != nil {
 			return nil, err
 		}
-		args["task_id"], args["request_id"] = string(q.Root), string(q.Key)
+		if prior != nil {
+			return prior, nil
+		}
+		args = maps.Clone(args)
+		args["task_id"], args["request_id"] = string(q.Root), string(nativeKey)
 		if q.Child != nil {
 			args["child_task_id"] = string(*q.Child)
 		}
@@ -296,7 +318,7 @@ func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operat
 		if !result.OK {
 			return result, nil
 		}
-		effect := ports.IssueTaskEffect{Action: q.Operation, Task: q.Root}
+		effect := ports.IssueTaskEffect{Action: q.Operation, Root: q.Root, Task: q.Root}
 		if q.Child != nil {
 			effect.Task = *q.Child
 		}
@@ -314,13 +336,27 @@ func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operat
 			effect.Task, effect.Run, effect.State, effect.Command = receipt.Task.ID, receipt.RunID, receipt.State, receipt.Command
 			if product, ok := args["product_id"].(string); ok {
 				effect.Product = ports.ProductID(product)
+				if run, ok := args["run_id"].(string); ok && q.Operation == ports.OpAccept && effect.Run == nil {
+					bound := ports.RunID(run)
+					effect.Run = &bound
+				}
+			} else if q.Operation == ports.OpAccept {
+				var detail struct {
+					Decision ports.DecisionReceipt `json:"decision"`
+				}
+				if json.Unmarshal(receipt.Detail, &detail) == nil && detail.Decision.Occurrence.TaskID == effect.Task {
+					effect.Product = detail.Decision.Occurrence.ProductID
+				}
 			}
 		}
-		if !contract.ValidID(string(effect.Task), "task") || effect.State == "" || q.Child != nil && effect.Task != *q.Child {
+		if !contract.ValidID(string(effect.Task), "task") || effect.State == "" || q.Child != nil && effect.Task != *q.Child || q.Child == nil && effect.Task != q.Root {
 			return nil, contract.Error(ports.ErrRequestUnresolved, nil)
 		}
-		if err := a.RecordIssueEffect(ctx, c, q.ID, q.Key, effect); err != nil {
+		if err := a.FinishIssueEffect(ctx, c, q.Key, intent, effect); err != nil {
 			return nil, contract.Error(ports.ErrRequestUnresolved, nil)
+		}
+		if err := a.AuthorizeIssueAction(ctx, c, q.ID, target, q.Operation); err != nil {
+			return nil, err
 		}
 		return effect, nil
 	}
@@ -344,7 +380,7 @@ func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operat
 	}
 	if q.Section != "" {
 		if q.Operation != ports.OpEvidence || (q.Section != ports.EvidenceRunUsage && q.Section != ports.EvidenceTimeline &&
-			q.Section != ports.EvidenceUsage && q.Section != ports.EvidenceIncidents && q.Section != ports.EvidenceExecution) {
+			q.Section != ports.EvidenceHistory && q.Section != ports.EvidenceUsage && q.Section != ports.EvidenceIncidents && q.Section != ports.EvidenceExecution) {
 			return nil, contract.Error(ports.ErrUsage, nil)
 		}
 		args["section"] = string(q.Section)
@@ -383,7 +419,7 @@ func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operat
 			}
 			runs := make([]insightRun, 0, len(page.Runs))
 			for _, run := range page.Runs {
-				runs = append(runs, g.insightRun(run, q.ID, id))
+				runs = append(runs, g.insightRun(run, q.ID, id, nil))
 			}
 			return map[string]any{"task_id": id, "runs": runs, "next_cursor": page.Next}, nil
 		}
@@ -422,7 +458,24 @@ func (g *Gateway) personalInbox(ctx context.Context, c ports.Caller, q workbench
 		if mentioned {
 			add("mention", "", "", "")
 		}
-		if role == ports.ProjectGuest || issue.Assignee != "" && issue.Assignee != c.Principal {
+		if role == ports.ProjectGuest {
+			continue
+		}
+		var repairPending bool
+		if q.Kind == "" || q.Kind == "repair" {
+			repair, pending, err := a.IssueRepairForInbox(ctx, c, issue.ID)
+			repairPending = pending
+			if err == nil && repair != nil {
+				target := repair.Request.Target
+				repairMember := target.TaskID
+				if target.ChildTaskID != nil {
+					repairMember = *target.ChildTaskID
+				}
+				add("repair", target.TaskID, repairMember, "")
+				out.Items[len(out.Items)-1].Repair = repair
+			}
+		}
+		if issue.Assignee != "" && issue.Assignee != c.Principal {
 			continue
 		}
 		if issue.Assignee == "" {
@@ -456,7 +509,9 @@ func (g *Gateway) personalInbox(ctx context.Context, c ports.Caller, q workbench
 				}
 				switch row.Status {
 				case "failed", "needs_repair", "rejected":
-					add("repair", link.Root, row.ID, "")
+					if !repairPending {
+						add("repair", link.Root, row.ID, "")
+					}
 				}
 			}
 		}

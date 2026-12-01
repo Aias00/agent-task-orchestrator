@@ -172,7 +172,9 @@ def build_parser() -> _Parser:
         _opt(evidence, option)
     _opt(evidence, "stat", flag=True)
     _opt(evidence, "check-history", flag=True)
-    _opt(cmd(psub, "recheck", "Re-run frozen checks and optional reviewer.", "task_id"), "checks-only", flag=True)
+    recheck = cmd(psub, "recheck", "Re-run frozen checks and the configured reviewer.", "task_id")
+    _opt(recheck, "checks-only", flag=True)
+    _opt(recheck, "implementation-product")
     _opt(cmd(psub, "cleanup", "Commit accepted changes to branch and remove worktree.", "task_id"),
          "confirm", required=True, flag=True)
 
@@ -401,6 +403,7 @@ def dispatch(args, *, store: Store | None = None, worker_runner=None, reviewer_r
             return executor.recheck(
                 st, args.task_id, checks_only=getattr(args, "checks_only", False),
                 reviewer_runner=reviewer_runner,
+                implementation_product=getattr(args, "implementation_product", None),
             )
         if sub == "cleanup":
             return executor.cleanup(st, args.task_id)

@@ -9,9 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -37,6 +35,7 @@ type maintenanceFixture struct {
 	spec     ports.FrozenSpec
 	launches []ports.RunPreparation
 	drop     bool
+	replay   bool
 }
 
 const fixtureNodeHost = "node.invalid"
@@ -55,23 +54,11 @@ func newMaintenanceNodeAt(t *testing.T, node ports.NodeID) *maintenanceFixture {
 	}
 	f := &maintenanceFixture{localFixture: newLocal(t)}
 	must(t, os.MkdirAll(f.repo.Root, 0700))
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	git := func(args ...string) string {
-		t.Helper()
-		cmd := exec.CommandContext(f.ctx, "git", append([]string{"-c", "user.name=Fixture", "-c", "user.email=fixture@invalid",
-			"-c", "core.hooksPath=/dev/null"}, args...)...)
-		cmd.Dir = f.repo.Root
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %q: %v: %s", args, err, out)
-		}
-		return strings.TrimSpace(string(out))
-	}
-	git("init", "--object-format=sha1")
-	git("commit", "--allow-empty", "-m", "base")
+	git := fixtureGit(t, f.localFixture)
+	git(f.repo.Root, "init", "--object-format=sha1")
+	git(f.repo.Root, "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-m", "base")
 	raw := json.RawMessage(`{"worker_contract":{"acceptance":[]}}`)
-	f.spec = ports.FrozenSpec{Repo: f.repo, Base: ports.GitOID(git("rev-parse", "HEAD")), Document: raw, Digest: contract.SHA256(raw)}
+	f.spec = ports.FrozenSpec{Repo: f.repo, Base: ports.GitOID(git(f.repo.Root, "rev-parse", "HEAD")), Document: raw, Digest: contract.SHA256(raw)}
 	repo := &gitops.Repository{WorktreesDir: filepath.Join(f.root, "worktrees"), ArtifactsDir: filepath.Join(f.root, "artifacts"),
 		FrozenSpec: func(context.Context, ports.TaskBinding) (ports.FrozenSpec, error) { return f.spec, nil }}
 	f.queries.Git, f.app.Worktrees, f.app.Products = repo, repo, repo
@@ -115,6 +102,16 @@ func newMaintenanceNodeAt(t *testing.T, node ports.NodeID) *maintenanceFixture {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)
+		if f.replay && wire.Operation == "apply" {
+			f.replay = false
+			retry := r.Clone(r.Context())
+			retry.Body = io.NopCloser(bytes.NewReader(body))
+			again := httptest.NewRecorder()
+			handler.ServeHTTP(again, retry)
+			if again.Code != w.Code || !bytes.Equal(again.Body.Bytes(), w.Body.Bytes()) {
+				t.Fatalf("node apply replay changed from %d %s to %d %s", w.Code, w.Body, again.Code, again.Body)
+			}
+		}
 		if f.drop && wire.Operation == "apply" {
 			f.drop = false
 			return nil, errors.New("synthetic lost response after node settlement")
@@ -135,14 +132,21 @@ type maintenanceNodeAuthority struct {
 	cluster.NodeAuthority
 	task    ports.ClusterTask
 	command ports.CommandRecord
-	fences  int
+	journal ports.NodeJournal
 	before  func()
 }
 
-func (a *maintenanceNodeAuthority) WithTaskCommandFence(ctx context.Context, _ ports.LeaseCommand, fn func(context.Context, ports.ClusterTask, ports.CommandRecord) error) error {
-	a.fences++
-	if a.fences == 3 && a.before != nil {
-		a.before()
+func (a *maintenanceNodeAuthority) WithTaskCommandFence(ctx context.Context, q ports.LeaseCommand, fn func(context.Context, ports.ClusterTask, ports.CommandRecord) error) error {
+	if a.before != nil {
+		fence := ports.NodeFence{Binding: q.Node, TaskID: q.Lease.TaskID, Epoch: q.Lease.Epoch, Version: q.Version}
+		entry, err := a.journal.ReadCommand(ctx, fence, a.command)
+		if err != nil {
+			return err
+		}
+		if entry != nil && entry.State == ports.EffectUnknown {
+			a.before()
+			a.before = nil
+		}
 	}
 	return fn(ctx, a.task, a.command)
 }
@@ -158,7 +162,7 @@ func (a *maintenanceNodeAuthority) SettleCommand(_ context.Context, s ports.Clus
 
 func TestNodeV2MaintenanceEffectsAndReplay(t *testing.T) {
 	f := newMaintenanceNode(t)
-	a := &maintenanceNodeAuthority{task: f.task()}
+	a := &maintenanceNodeAuthority{task: f.task(), journal: f.node.Journal}
 	f.node.Authority = a
 	b := f.node.Binding
 	epoch := ports.Epoch(0)
@@ -180,7 +184,10 @@ func TestNodeV2MaintenanceEffectsAndReplay(t *testing.T) {
 			requireCode(t, err, ports.ErrNodeIdentityMismatch)
 		}
 		out, err := f.rpc.Apply(f.ctx, b, req)
-		must(t, err)
+		if err != nil {
+			row, readErr := f.store.Task(f.ctx, taskOne)
+			t.Fatalf("%s: %v (launches=%d local state=%s, read=%v)", k, err, len(f.launches), row.Summary.State, readErr)
+		}
 		requireReply(t, decode[envelope.Result](t, out.Result), want)
 		again, err := f.rpc.Apply(f.ctx, b, req)
 		must(t, err)
@@ -205,7 +212,11 @@ func TestNodeV2MaintenanceEffectsAndReplay(t *testing.T) {
 	if len(questions) != 1 || questions[0].ID != qid || questions[0].RunID == nil || *questions[0].RunID != f.launches[0].RunID {
 		t.Fatalf("ask did not retain exactly one run-bound question: %+v", questions)
 	}
+	f.replay = true
 	apply(ports.CommandRecheck, `{"checks_only":true}`, ports.ErrNotResumable)
+	if f.replay {
+		t.Fatal("fixture did not replay the rejected recheck over node RPC")
+	}
 	apply(ports.CommandAnswer, `{"question_id":"`+string(qid)+`","answer":"Proceed"}`, "")
 	a.task.Version++
 	apply(ports.CommandRecheck, `{"checks_only":true}`, "")
@@ -213,9 +224,7 @@ func TestNodeV2MaintenanceEffectsAndReplay(t *testing.T) {
 		t.Fatalf("recheck did not launch exactly one verification-only run: %+v", f.launches)
 	}
 	epoch++
-	a.fences = 0
-	// The third fence runs after the node reserves the command and before it
-	// applies the local effect. Exercise recovery of that unissued reservation.
+	// Invalidate the fenced command after reservation and before the local effect.
 	a.before = func() {
 		a.task.Version++
 		a.task.Desired = "stop"
@@ -390,7 +399,11 @@ func TestPGClusterMaintenancePublicEntrypoints(t *testing.T) {
 	if !bytes.Equal(called.StructuredContent.Data, ask.Data) {
 		t.Fatalf("MCP and REST returned different command identities: %s vs %s", called.StructuredContent.Data, ask.Data)
 	}
+	f.replay = true
 	tick()
+	if f.replay {
+		t.Fatal("scheduler did not exercise the node apply replay")
+	}
 	ask = post("fixture", "ask", askBody, "ask")
 	requireReply(t, ask, "")
 	answer := decode[struct {

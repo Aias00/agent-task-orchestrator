@@ -57,7 +57,7 @@ func runCollaboration(ctx context.Context, opts Options, c ports.Caller, argv []
 		return emitValue(opts, nil, result)
 	}
 	op := ports.Operation(argv[0])
-	if !catalog.Collaboration(op) {
+	if _, workbench := catalog.WorkbenchFields[op]; !workbench && !catalog.Collaboration(op) && !catalog.IsResourceOperation(op) {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
 	path := fs.String("json", "-", "JSON argument file or '-' for stdin")
@@ -87,6 +87,11 @@ func runCollaboration(ctx context.Context, opts Options, c ports.Caller, argv []
 			return emit(opts, envelope.FromError(err))
 		}
 		args["request_id"] = key
+	}
+	if catalog.IsResourceOperation(op) && c == auth.LocalCaller() && opts.Host != nil {
+		if err := opts.Host.OpenProjectResources(ctx); err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
 	}
 	return emit(opts, opts.Gateway.Call(ctx, c, op, args))
 }
@@ -137,7 +142,10 @@ func openClusterProjects(ctx context.Context, cfg controllerConfig, service clus
 	}
 	native := application.NativeProjectTasks{Authorizer: service.Auth, Backend: service, Reload: host.ReloadProjectCaller(cfg.Auth), Queries: service, Commands: service}
 	tasks := application.NativeTeamTasks{NativeProjectTasks: native, Parents: cfg.Store, Queries: service, Repair: scheduler.Parents.GraphRepair}
-	return &application.Projects{Repository: repo, Tasks: native, TeamTasks: tasks, TeamAuthorization: service.Auth, TeamNodes: service.Nodes}, nil
+	resources := cluster.ProjectResources{Service: service, RPC: cfg.RPC}
+	return &application.Projects{Repository: repo, Tasks: native, TeamTasks: tasks, TeamAuthorization: service.Auth,
+		TeamNodes: service.Nodes, ResourceAuth: service.Auth, ResourceNode: resources, ResolveAttachment: resources.ReadAttachment,
+		TriggerGrantCurrent: host.ProjectTriggerGrant(cfg.Auth)}, nil
 }
 
 func runClusterCollaboration(ctx context.Context, opts Options, argv []string) int {
@@ -185,7 +193,7 @@ func runClusterCollaboration(ctx context.Context, opts Options, argv []string) i
 	if err := cfg.Store.EnsureLifecycle(ctx); err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
-	opts.Gateway = &gateway.Gateway{Backend: gateway.Backend{Projects: projects, Authorizer: service.Auth, Ingress: cfg.Store}}
+	opts.Gateway = &gateway.Gateway{Backend: gateway.Backend{Projects: projects, Resources: projects, Authorizer: service.Auth, Ingress: cfg.Store}}
 	c := auth.NetworkCaller(principal, ports.OriginCLI, ports.ClusterAuthority)
 	return runCollaboration(auth.WithPrincipal(ctx, principal), opts, c, argv[2:])
 }

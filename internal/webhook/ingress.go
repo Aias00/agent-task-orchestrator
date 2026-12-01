@@ -36,7 +36,8 @@ type admission struct {
 	fingerprint string
 	message     message
 	request     []byte
-	repo        string
+	repo, node  string
+	project     ports.ProjectID
 	notify      bool
 	chatScope   string
 }
@@ -66,7 +67,7 @@ func (r route) freezeTask(m message, guidance string) (admission, error) {
 	if err != nil {
 		return admission{}, err
 	}
-	a := admission{key: key, message: m, repo: r.repo}
+	a := admission{key: key, message: m, repo: r.repo, node: r.node, project: r.project}
 	if m.kind != "" {
 		fingerprint, err := contract.Digest([]any{m.chat, m.sender, m.kind, m.parent, m.root, m.target, m.material, m.direct})
 		a.fingerprint, a.request = string(fingerprint), []byte(m.material)
@@ -93,8 +94,16 @@ func (r route) freezeTask(m message, guidance string) (admission, error) {
 		return admission{}, err
 	}
 	request := map[string]any{"repo": r.repo, "spec": spec}
+	if r.project != "" {
+		request["project_id"] = r.project
+		request["objective"] = objective
+	}
 	if r.node != "" {
 		request["node"] = r.node
+	}
+	if r.project != "" {
+		request["project_id"] = r.project
+		request["objective"] = json.RawMessage(objective)
 	}
 	body, err := contract.Encode(request)
 	a.fingerprint, a.request = string(fingerprint), body
@@ -207,7 +216,7 @@ func (h *ingress) admit(ctx context.Context, m message, now time.Time) error {
 }
 
 func (c *chatSettings) freezeCommand(m message, r route, routes projectGroup) (admission, error) {
-	if c == nil || m.provider != "feishu" || m.kind != "" {
+	if c == nil || r.project != "" || m.provider != "feishu" || m.kind != "" {
 		return r.freeze(m)
 	}
 	a, err := r.freezeWithChatResult(m)

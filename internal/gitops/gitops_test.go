@@ -169,6 +169,69 @@ func TestWorktreeGuardrailsAndRetainedDiff(t *testing.T) {
 	}
 }
 
+func TestCollaborationDeliverySnapshotReplacesTrackedDirectory(t *testing.T) {
+	r, wt, spec := syntheticRepository(t, false)
+	ctx := t.Context()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	root := spec.Repo.Root
+	write := func(path, value string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(value), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(root, "docs", "section", "nested", "old.txt"), "old")
+	write(filepath.Join(root, "docs", "also-old.txt"), "old")
+	write(filepath.Join(root, "retain.txt"), "untouched")
+	for _, args := range [][]string{{"add", "--", "."}, {"-c", "user.name=Fixture", "-c", "user.email=fixture@local", "commit", "-m", "track a directory"}} {
+		if _, err := git(ctx, root, nil, nil, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.RemoveAll(filepath.Join(root, "docs")); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(root, "docs"), "replacement file\n")
+	snap, err := CaptureProjectSnapshot(ctx, spec.Repo, []string{"docs"})
+	if err != nil || len(snap.Entries) != 3 || snap.Entries[0].Path != "docs" || snap.Entries[0].Deleted ||
+		!snap.Entries[1].Deleted || !snap.Entries[2].Deleted {
+		t.Fatalf("directory replacement was not frozen: %+v %v", snap, err)
+	}
+	spec.Base = snap.Base
+	task := wt.Task
+	task.ID = "task-1123456789abcdef0123456789abcdef"
+	checkout, err := r.Create(ctx, task, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := make([]ports.SnapshotFile, len(snap.Entries))
+	for i, entry := range snap.Entries {
+		files[i] = entry.SnapshotFile
+	}
+	entry := snap.Entries[0]
+	snap.Entries[0].Data = []byte("corrupt")
+	if err := ApplyProjectSnapshot(checkout.Path, snap.Entries, files); err == nil {
+		t.Fatal("accepted altered payload")
+	}
+	snap.Entries[0] = entry
+	if err := ApplyProjectSnapshot(checkout.Path, snap.Entries, files); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{"docs": "replacement file\n", "retain.txt": "untouched"} {
+		got, err := os.ReadFile(filepath.Join(checkout.Path, path))
+		if err != nil || string(got) != want {
+			t.Fatalf("%s = %q, %v", path, got, err)
+		}
+	}
+	if _, err := CaptureProjectSnapshot(ctx, spec.Repo, []string{"../docs"}); err == nil {
+		t.Fatal("accepted path outside the repository")
+	}
+}
+
 func TestRawProductBinaryModePathAndCAS(t *testing.T) {
 	r, wt, _ := syntheticRepository(t, true)
 	ctx := context.Background()
@@ -368,6 +431,30 @@ func TestGuardrailsUseFullDiffPastPublicLimit(t *testing.T) {
 	}
 	if got := GuardrailViolations(rules, full.Files); !slices.Equal(got, want) {
 		t.Fatalf("guardrail violations = %+v, want %+v", got, want)
+	}
+}
+
+func TestFullDiffReadsCommittedPathAndLineCounts(t *testing.T) {
+	r, wt, _ := syntheticRepository(t, false)
+	ctx := t.Context()
+	name := "committed\tfile.txt"
+	if err := os.WriteFile(filepath.Join(wt.Path, name), []byte("first\nsecond\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	env := append(append([]string{}, gitEnvironment...), "GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@local",
+		"GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@local")
+	if _, err := git(ctx, wt.Path, env, nil, "add", "--", name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git(ctx, wt.Path, env, nil, "commit", "-m", "synthetic integrated change"); err != nil {
+		t.Fatal(err)
+	}
+	diff, err := r.FullDiff(ctx, wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(diff.Files) != 1 || diff.Files[0].Path != name || diff.Files[0].Added == nil || *diff.Files[0].Added != 2 {
+		t.Fatalf("unexpected committed diff: %+v", diff.Files)
 	}
 }
 

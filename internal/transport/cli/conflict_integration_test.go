@@ -127,8 +127,18 @@ func TestConflictIntegrationCollaborationHost(t *testing.T) {
 	if got := call(admin.Token, "GET", projectPath+"/team/skill", "", "", ""); !bytes.Contains(got, []byte(`"source_revision":"v1"`)) {
 		t.Fatalf("team skill did not survive REST read: %s", got)
 	}
+	out.Reset()
+	if exit := Run(ctx, opts, []string{"project", "call", "team-resources", fmt.Sprintf(`{"project_id":%q,"kind":"skill"}`, project.ID)}); exit != 0 ||
+		!bytes.Contains(out.Bytes(), []byte(`"source_revision":"v1"`)) {
+		t.Fatalf("project call did not read the team skill: %d %s", exit, out.String())
+	}
 	if got := call(admin.Token, "GET", projectPath+"/resources", "", "", ""); !bytes.Contains(got, []byte(id)) {
 		t.Fatalf("project resource was not visible: %s", got)
+	}
+	out.Reset()
+	if exit := Run(ctx, opts, []string{"project", "resources", "nodes", "--args", fmt.Sprintf(`{"project_id":%q,"repo":"demo"}`, project.ID)}); exit != 0 ||
+		!bytes.Contains(out.Bytes(), []byte(`"data":["local"]`)) {
+		t.Fatalf("resource node CLI exit %d: %s", exit, out.String())
 	}
 	if got := call(admin.Token, "GET", issuePath+"/insights", "", "", ""); !bytes.Contains(got, []byte("combined-fixture")) {
 		t.Fatalf("listener lost insight pricing: %s", got)
@@ -140,6 +150,17 @@ func TestConflictIntegrationCollaborationHost(t *testing.T) {
 	call(admin.Token, "POST", triggers,
 		`{"rule":{"id":"new","state":"active","source":"manual","repository":"demo","action":"create","template":{"objective":"only queue"},"title":"trigger task","objective":"queue"}}`,
 		"trigger-rule", "")
+	if got := call(admin.Token, "GET", triggers, "", "", ""); !bytes.Contains(got, []byte(`"id":"new"`)) {
+		t.Fatalf("trigger list did not return the published version: %s", got)
+	}
+	_, err = before.SetProjectMember(ctx, auth.LocalCaller(), "grant-reader-project", ports.ProjectMembership{
+		Project: project.ID, Principal: reader.Name, Role: ports.ProjectAdmin, Active: true,
+	})
+	must(err)
+	if got := call(reader.Token, "GET", triggers, "", "", ""); !bytes.Contains(got, []byte(`"items":[]`)) {
+		t.Fatalf("trigger list disclosed a rule without repository access: %s", got)
+	}
+	call(reader.Token, "GET", triggers+"/new", "", "", ports.ErrForbidden)
 	var triggered ports.TriggerReceipt
 	must(json.Unmarshal(call(admin.Token, "POST", triggers+"/new/deliveries",
 		`{"delivery":{"source":"manual"}}`, "trigger-fire", ""), &triggered))
@@ -157,6 +178,28 @@ func TestConflictIntegrationCollaborationHost(t *testing.T) {
 		if mcp.Code != 200 || !bytes.Contains(mcp.Body.Bytes(), []byte(tool)) {
 			t.Fatalf("missing %s in MCP tools: %d %s", tool, mcp.Code, mcp.Body.String())
 		}
+	}
+	var tools struct {
+		Result struct {
+			Tools []struct {
+				Name        string `json:"name"`
+				InputSchema struct {
+					Properties map[string]json.RawMessage `json:"properties"`
+				} `json:"inputSchema"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	must(json.Unmarshal(mcp.Body.Bytes(), &tools))
+	requiredFields := map[string]string{"ato_team_resources": "revision", "ato_trigger_receipts": "rule_id",
+		"ato_trigger_rule_list": "cursor", "ato_project_resource_nodes": "repo"}
+	for _, tool := range tools.Result.Tools {
+		field, tracked := requiredFields[tool.Name]
+		if tracked && tool.InputSchema.Properties[field] != nil {
+			delete(requiredFields, tool.Name)
+		}
+	}
+	if len(requiredFields) != 0 {
+		t.Fatalf("MCP inputs missing from discovery: %v", requiredFields)
 	}
 	clusterPrincipal := admin
 	clusterPrincipal.Authority = ports.ClusterAuthority

@@ -50,6 +50,7 @@ def host_configuration(worktree: Path | None = None) -> dict[str, str] | None:
         return None
     result = {}
     try:
+        root = Path(worktree).resolve(strict=True) if worktree is not None else None
         for key in ("node", "runtime", "launcher"):
             value = raw.get(key)
             if not isinstance(value, str) or not Path(value).is_absolute():
@@ -57,12 +58,12 @@ def host_configuration(worktree: Path | None = None) -> dict[str, str] | None:
             path = Path(value).resolve(strict=True)
             mode = os.R_OK if key == "runtime" else os.X_OK
             if (not path.is_file() or not os.access(path, mode)
-                    or (worktree is not None and path.is_relative_to(worktree))):
+                    or (root is not None and path.is_relative_to(root))):
                 return None
             result[key] = str(path)
     except (OSError, RuntimeError, ValueError):
         return None
-    return result if BRIDGE.is_file() else None
+    return result if BRIDGE.is_file() and os.access(BRIDGE, os.R_OK) else None
 
 
 def _bridge_argv(host: dict) -> list[str]:
@@ -86,6 +87,7 @@ def _bridge_environment(home: Path, node: str, worktree: Path) -> dict[str, str]
     for key in ("CODEX_HOME", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"):
         config.ensure_private_dir(Path(env[key]))
     (Path(env["CODEX_HOME"]) / "config.toml").write_text(
+        'sandbox_mode = "read-only"\n'
         f'[projects.{json.dumps(str(worktree), ensure_ascii=False)}]\ntrust_level = "untrusted"\n', encoding="utf-8"
     )
     if os.environ.get("OPENAI_API_KEY"):

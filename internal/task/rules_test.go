@@ -109,6 +109,35 @@ func TestEvidenceAndHostCheckBinding(t *testing.T) {
 	}
 }
 
+func TestStandaloneProductGateRequiresCurrentProof(t *testing.T) {
+	approve := ports.ProofRef{Source: ports.ProofHuman, Binding: ports.ProofBinding{
+		RunID: pointer(runID), ProductID: pointer(productID),
+	}}
+	view := ports.StatusView{
+		Task: ports.TaskSummary{State: "completed"},
+		Run:  &ports.RunRecord{Binding: ports.RunBinding{RunID: runID}, State: ports.RunSettled},
+		Criteria: []ports.CriterionEvidence{{
+			Criterion: ports.Criterion{Kind: ports.ManualCriterion}, State: "passed", Source: &approve,
+		}},
+	}
+	document, err := contract.Encode(map[string]any{"product": map[string]any{"run_id": runID, "product_id": productID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	view.Document = document
+	if got := StandaloneProductGate(view, runID, productID); got != "passed" {
+		t.Fatalf("current manual proof: %s", got)
+	}
+	approve.Binding.RunID = pointer(ports.RunID("run-00000000000000000000000000000002"))
+	if got := StandaloneProductGate(view, runID, productID); got != "awaiting_acceptance" {
+		t.Fatalf("prior manual proof: %s", got)
+	}
+	view.Run.Stop = true
+	if got := StandaloneProductGate(view, runID, productID); got != "completed" {
+		t.Fatalf("stopped run was promoted: %s", got)
+	}
+}
+
 func TestUnknownAndOwnershipFences(t *testing.T) {
 	current := ports.RunBinding{Task: ports.TaskBinding{ID: taskID, Generation: pointer(ports.Generation(1))},
 		RunID: runID, Owner: "fixture", OwnerEpoch: pointer(ports.Epoch(2))}

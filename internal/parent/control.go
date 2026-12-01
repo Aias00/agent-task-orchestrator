@@ -145,6 +145,32 @@ type Control struct {
 	Resolution     ports.GitOID
 	ExpectedResume *ports.ResumeBinding
 	Automatic      bool
+	LocalRequest   *ports.RequestIntent
+}
+
+const localControlReceipts = "local_control_receipts"
+
+func controlReceiptKey(i ports.RequestIntent) string {
+	return string(contract.SHA256([]byte(string(i.Operation) + "\x00" + string(i.Caller.Principal) + "\x00" + string(i.Key))))
+}
+
+type localControlReceipt struct {
+	Digest ports.SHA256
+	Run    *ports.RunID
+}
+
+func FindLocalControl(p ports.ParentSnapshot, i ports.RequestIntent) (*ports.RunID, bool, error) {
+	state := record.Get[record.Object](record.Object{"state": p.Document}, "state")
+	return findLocalControl(state, i)
+}
+
+func findLocalControl(state record.Object, i ports.RequestIntent) (*ports.RunID, bool, error) {
+	receipts := record.Get[map[string]localControlReceipt](state, localControlReceipts)
+	prior, ok := receipts[controlReceiptKey(i)]
+	if ok && prior.Digest != i.Digest {
+		return nil, false, contract.Error(ports.ErrRequestConflict, i.TaskID)
+	}
+	return prior.Run, ok, nil
 }
 
 func ResumeMatches(expected ports.ResumeBinding, epoch ports.Epoch, member *ports.ChildSnapshot) bool {
@@ -209,6 +235,11 @@ func (e *Engine) prepareControl(ctx context.Context, c *checkpoint, ctl Control)
 	}
 	name := ctl.Fence.ChildName
 	ch := c.child(name)
+	if i := ctl.LocalRequest; i != nil {
+		if _, found, err := findLocalControl(c.state, *i); found || err != nil {
+			return err
+		}
+	}
 	if name != "" {
 		if ch.Task.ID == "" {
 			return contract.Error(ports.ErrNotFound, nil)
@@ -277,6 +308,16 @@ func (e *Engine) prepareControl(ctx context.Context, c *checkpoint, ctl Control)
 	}
 	if ctl.Command != "" {
 		_ = c.state.Set("last_dag_control", ctl.Command)
+	}
+	if i := ctl.LocalRequest; i != nil {
+		receipts := record.Get[map[string]localControlReceipt](c.state, localControlReceipts)
+		if receipts == nil {
+			receipts = make(map[string]localControlReceipt)
+		}
+		receipts[controlReceiptKey(*i)] = localControlReceipt{Digest: i.Digest, Run: ch.RunID}
+		if err := c.state.Set(localControlReceipts, receipts); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -102,6 +102,9 @@ func observerSampleFixture() (*Observer, *observerSampleRows, *observerSampleLed
 		run: &ports.RunRecord{Binding: ports.RunBinding{Task: task, RunID: "run-fixture"}, State: ports.RunRunning, Executor: &owner, StartedAt: &started}}
 	ledger := &observerSampleLedger{}
 	o := &Observer{d: Dependencies{Rows: rows, Watchdog: ledger, History: ledger, Outbox: observerAlertOutbox{ledger: ledger},
+		Policy: func(context.Context, *ports.RepoKey) (ports.NotificationPolicy, error) {
+			return ports.NotificationPolicy{}, nil
+		},
 		Inspect: observerInspect(func(_ context.Context, id ports.ProcessIdentity) (ports.ProcessObservation, error) {
 			return ports.ProcessObservation{Identity: id, Disposition: ports.ProcessLive}, nil
 		}), Activity: func(ports.TaskID, ports.RunID) *time.Time { return nil },

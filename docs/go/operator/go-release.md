@@ -6,7 +6,26 @@
 
 按 [发行与安装](../../../packaging/go/README.md) 提供的可信清单 SHA256 和不可覆盖的版本目录安装。下文的 `$GO_ATO` 是该版本的绝对可执行路径，`$PY_ATO` 是原 owner 的绝对 CLI 路径。保留原二进制、服务配置和实际使用的状态路径。先在独立绝对路径的 `ATO_HOME` 与 `CODEX_HOME` 使用 Go，确认这些环境变量与服务管理器传入的值一致，再评估现有部署。
 
-基线 `version`（等价 `--version`）在打开库之前输出 `ato <version>`。源码默认值是 `2.4.0-go-dev`，正式包装脚本通过 `-X` 为 `internal/transport/host.Version` 注入该 Go 产物的版本。Python `2.4.0` 同时保留自己的版本和运行 owner。此交付只复核了符号与脚本路径。普通入口包括 `list`、`status` 和 `system runtime-status`，当前共用正常 Bootstrap 并打开读写 Store。需要无写入观察时，使用离线一致性快照或经核验的只读工具。单独的 `agent doctor` 支持 `--probe-versions`，执行探测须纳入该窗口授权。
+为每个候选产物记录编译提交和二进制 SHA-256。同一开发版本号可对应多个构建。
+
+基线 `version`（等价 `--version`）在打开库之前输出 `ato <version>`。源码默认值是 `2.4.0-go-dev`，正式包装脚本通过 `-X` 为 `internal/transport/host.Version` 注入该 Go 产物的版本。Python `2.4.0` 同时保留自己的版本和运行 owner。普通入口包括 `list`、`status` 和 `system runtime-status`，当前共用正常 Bootstrap 并打开读写 Store。需要无写入观察时，使用离线一致性快照或经核验的只读工具。单独的 `agent doctor` 支持 `--probe-versions`，执行探测须纳入该窗口授权。
+
+## 盘点机器、状态与运行角色
+
+先为每个实际角色填表。至少选一个 macOS arm64 和一个受支持的 Linux 节点验证跨设备部署。控制端可与执行端同机，表中仍各占一行。PG 库和配置策略应在所有控制端一致，节点 SQLite、worktree、provider home 留在各自主机。
+
+| 设备与账号 | 当前服务与可执行路径 | 实际状态与归属 | 目标与回退路径 |
+| --- | --- | --- | --- |
+| 每个 controller/API/scheduler | 启动器、PID/birth、旧二进制、控制配置及 MCP 客户端选中的入口 | PG 实例/逻辑库、cluster ID、schema、policy digest、scheduler owner | Go 绝对路径、原 Python 或上一 Go 路径、原配置副本 |
+| 每个 node/Observer | launchd/systemd/人工启动、PID/birth、节点配置、唯一通知 owner | `ATO_HOME`、`CODEX_HOME`、任务/父库和 journal 路径、node ID/instance、仓库 root/key、容量 | 同一实例对应的 Go 二进制、服务管理单元与原启动配置 |
+| 每个 standalone/显式其他 `ATO_HOME` | CLI、stdio、父调度或 Observer 的真实启动入口 | 本机状态目录、DB 布局、活动任务和通知队列 | 继续由其原运行者管理，或按独立维护窗口切换 |
+
+- 从进程管理配置查绝对可执行文件、argv、工作目录和两个 HOME，包括 MCP 客户端的子进程环境。shell 的 `command -v ato` 只用于辨认该 shell 的默认命令。macOS 查所选账户 GUI 域的 LaunchAgent，Linux 查服务账号实际用的用户或系统单元。记录身份和路径时只提取必要字段。
+- 核对存量 Python 集群的 PG schema、策略摘要、绑定及节点 journal。固定同一逻辑数据库及主机仓库映射，核对各仓库均存在该任务的完整 base commit。使用各自版本的 `version`、`cluster runtime-status`、`cluster nodes`，按原节点操作入口核对本地 `system runtime-status`。CLI 主控用其配置选定的 `stdio_principal`。全局 runtime 查询和 drain 使用具有 `maintain` 权限的操作员配置，普通控制端保留其原授权。
+- 有显式其他 `ATO_HOME` 的进程，使用其实际维护者、原有二进制和该 HOME 配对。例如 `env ATO_HOME="$OTHER_ATO_HOME" CODEX_HOME="$OTHER_CODEX_HOME" "$ORIGINAL_ATO" system runtime-status`。先确定原进程是谁，再决定是否纳入切换。跨多个 HOME 的任务号、锁和通知 owner 按各库核对。Go 节点本机镜像的业务操作经所属 controller 完成。
+- 切换前在目标宿主核对新二进制架构、Git、实际 worker/reviewer 路径和本地沙箱。macOS 需要原生 libproc 进程身份；Linux 按目标架构验证 pidfd 与进程组清理，DSH 节点验证 bwrap 和强制执行的 AppArmor。挂载点、配置、工作目录和日志目标均使用服务账号能访问的绝对路径。
+
+Go 选中带 `codex-package.json` 的 standalone Codex Worker 时，`agent doctor` 和任务准入会核对该包的布局、Code Mode helper、exec-server 和资源路径。实际 worker 启动前再次检查选中的组件。
 
 ## 维护入口与数据门槛
 
@@ -47,5 +66,49 @@
 | 源 → 目标 | 维护接口与限制 |
 | --- | --- |
 | 1–4 → 5 | `cluster migrate --config … --confirm`。检查策略、租约、容量与未决命令，且保留旧记录。 |
-| 5 → 5，Go → Python v2.4.0 | 停写后运行 `cluster rollback-check --config … --target-schema 5 --confirm`。要求 PG 持久 drain，拒绝未结算的任务、命令、租约、slot、unknown，以及含父任务历史的库。成功状态 `pg_preflight_passed` 仅覆盖 PG 状态预检。节点 SQLite、进程、Git、回执和客户端兼容需要单独核对。 |
+| 5 → 5，Go → Python v2.4.0 | 停写后运行 `cluster rollback-check --config … --target-schema 5 --confirm`。要求 PG 持久 drain，拒绝未结算的任务、命令、租约、slot、unknown，以及有父任务历史或固定策略含 DSH 会话注册的库。成功状态 `pg_preflight_passed` 仅覆盖 PG 状态预检。节点 SQLite、进程、Git、回执和客户端兼容需要单独核对。 |
 | 5 → 1–4 或其他版本 | 预检拒绝。两端均没有这些目标的 PG 降级契约。保留现有 PG 数据和版本。 |
+
+升级后按故障发生点决定恢复动作。
+
+- 新版尚未写入时，保持排空并确认候选进程及 Observer 退出。用原绝对路径、环境和配置核对当前数据后，再要求原 owner 报告新鲜心跳。
+- 新版已更新任务、回执、发布或投递时，使用当前数据的隔离副本验证回退目标。controller 和执行节点成批恢复至同一协议。PG 预检后逐项核对 SQLite、journal、请求日志和通知账本。
+- 登录后缺卷、实例或心跳不符时，保持停派发，恢复原挂载和服务环境后再核对。空的状态根会产生不同的节点身份。
+
+## macOS 登录恢复
+
+对系统卷上的 LaunchAgent 填写绝对的可执行文件、工作目录、日志路径、`ATO_HOME` 和 `CODEX_HOME`，并沿用服务账号的私有凭据注入。采用 [launchd 部署说明](../../deployment-hardening.md) 的角色对应服务定义。
+
+如果状态位于外置卷，登录服务须等到预期卷和实际状态库存在才启动。可将 [卷启动检查脚本](../../../scripts/ato_macos_volume_gate.sh) 安装在登录时已可访问的系统卷上，并在目标卷根建立包含约定非秘密标记的 `.ato-volume-id`。以下参数可用作 LaunchAgent 的前台命令。
+
+```sh
+/absolute/bin/ato_macos_volume_gate.sh /Volumes/ATOData volume-marker-v1 \
+  /Volumes/ATOData/node-a/v2/ato.db -- /absolute/releases/ato-go node serve \
+  --config /absolute/config/node-a.json --host 127.0.0.1 --port 8775
+```
+
+省略 `--` 和角色参数可先核对路径。卷未挂载、标记不符或状态库不可用时返回 75，适用于带重启节流的 LaunchAgent。脚本只检查现有路径，也识别 Go 仍会选用的旧 `tasks.db` 布局。
+
+先测试正常登录，再测试延迟挂载。核对两轮中实际使用的状态库、node ID、instance、仓库绑定、PID/birth、v2 心跳和唯一发送 owner。缺卷时检查未启动 listener 或 Observer。恢复后用原 task、run 和命令标识读回切换前的回执。
+
+## 跨主控派工验收
+
+在选定节点上使用合成 Git 仓库的同一个完整 base commit。分别从 Codex 发给 DSH worker、从 DSH 发给 Codex worker。按 [DSH 主控配置](../../../skills/ato/references/dsh-controller.md) 检查 MCP discovery、validate、submit 和同请求键重放，再核对目标节点、实际 provider、独立检查及产物内容。跨节点父任务明确指定子任务节点、集成节点和最终验收节点，并验证最终验收读取各成员被冻结的产物。真实 DSH worker 需要完成 [节点资格核验](../../dsh-worker.md)。
+
+父异常投递另做测试。Codex 队列投递使用能在本机验证原生线程的 CLI 提交，`SubmissionOrigin` 在 `CODEX_HOME` 下核对线程索引和 rollout。普通 MCP 提交不会绑定本机 Codex 线程。DSH 使用已经注册的 MCP principal，以同一身份回读父异常。核对 STOP、换代和撤权，并确认不确定发送留在原意图中。 [来源验证](../../../internal/transport/host/codex_session.go) · [DSH 回读用例](../../../internal/integrationtests/dsh_notice_test.go)
+
+## 隔离演练
+
+从仓库根目录运行。使用私有且足够短的 `TMPDIR`、已核对的上一 Go Node v2 产物及可启动临时 PostgreSQL 的宿主。先用 `--prepare-only` 核对本机父任务预览、重放和独立检查，再演练控制器和两个节点切换。
+
+```sh
+GO_ATO="$TMPDIR/ato-cutover-candidate"
+go build -o "$GO_ATO" ./cmd/ato
+python3.12 -B scripts/rehearse_go_cutover.py --ato "$GO_ATO" --prepare-only
+python3.12 -B scripts/rehearse_go_cutover.py --ato "$GO_ATO" \
+  --previous-ato "$PREVIOUS_GO_ATO" --pg-bin "$PG_BIN"
+```
+
+脚本在临时状态根使用合成 worker、Git 与 PostgreSQL，核对保留的节点实例和既有 journal，检查新版与上一 Go 版的切换、排空和再开放、跨节点产物与 final、原键重放及有父历史时的 Python PG 回退拒绝。若成员完成却缺少可消费的产物，先核对同一已结算 run 的 `observed_product_id`，再检查 bundle 的绑定和内容摘要。 [演练脚本](../../../scripts/rehearse_go_cutover.py)
+
+Python v2.4.0 的控制器配置无法读取 Go 专用的 `dsh_session_id` 字段，应在隔离副本把当前固定策略及配置也交给回退目标核验。实际设备、登录恢复、宿主沙箱和供应商连接由各自部署窗口验收。[Python v2.4.0 配置校验](../../../ato/cluster/config.py)

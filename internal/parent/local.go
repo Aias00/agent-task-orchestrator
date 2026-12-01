@@ -332,7 +332,6 @@ func (b LocalBackend) queryChild(ctx context.Context, ex ports.ChildExecution, l
 			return reportForRun("blocked", nil, false, false, &reason)
 		}
 		product := *t.Product
-		product.Run.Task = ex.Child.Task
 		if product.Run.Attempt != 0 && product.Run.Attempt != r.Binding.Attempt {
 			reason := ports.ErrInvalidEvidence
 			return reportForRun("blocked", nil, false, false, &reason)
@@ -341,9 +340,8 @@ func (b LocalBackend) queryChild(ctx context.Context, ex ports.ChildExecution, l
 			reason := code(err)
 			return childReport("blocked", r, nil, inputs, false, false, &reason)
 		}
-		// The stored product names its run. Resolve the attempt from that
-		// settled run after checking its current verification receipts.
-		product.Run.Attempt = r.Binding.Attempt
+		// The verified settled run supplies the logical task, owner and attempt.
+		product.Run = r.Binding
 		report, err := reportForRun("verified", &product, false, false, nil)
 		if err != nil {
 			return report, err

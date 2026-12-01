@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import ExitStack, closing
+import hashlib
 import http.client
 import json
 import os
@@ -188,6 +189,81 @@ def host_check(env, member):
     return rows[0][1]
 
 
+def member_witness(env, member, checkpoint, node_runtime=None):
+    task, run_id = member["task_id"], member["run_id"]
+    state = Path(env["ATO_HOME"]) / "v2"
+    db = state / "ato.db"
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as connection:
+        connection.row_factory = sqlite3.Row
+        checks = connection.execute(
+            "SELECT id,attempt,state,receipt_id,product_id FROM checks WHERE task_id=? AND run_id=? AND criterion_id='content'",
+            (task, run_id)).fetchall()
+        run = connection.execute("SELECT phase,outcome,error_code AS error,pid,pid_identity AS birth "
+                                 "FROM runs WHERE task_id=? AND id=?", (task, run_id)).fetchone()
+        row = connection.execute("SELECT active_run_id,product_json FROM tasks WHERE id=?", (task,)).fetchone()
+        product = json.loads(row["product_json"] or "null") if row else None
+        events = connection.execute(
+            "SELECT id,kind,detail_json FROM events WHERE task_id=? AND "
+            "((kind='dependency_manifest' AND run_id IS NULL) OR (kind='checks_finished' AND run_id=?)) ORDER BY id",
+            (task, run_id)).fetchall()
+    commands = []
+    if node_runtime is not None:
+        journal = state / "cluster-node/node-journal.db"
+        with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as connection:
+            commands = [{"command_id": command, "state": status, "run_id": bound_run,
+                         "receipt": json.loads(receipt or "null")}
+                        for command, status, bound_run, receipt in connection.execute(
+                            "SELECT id,state,run_id,result FROM commands WHERE task_id=? ORDER BY id", (task,))]
+    admission = []
+    verification = []
+    for event_id, kind, detail in events:
+        values = json.loads(detail)
+        if kind == "dependency_manifest":
+            admission.append({"event_id": event_id, "generation": values["generation"], "sha256": values["input_digest"],
+                              "parent_task_id": values["parent_task_id"], "child_key": values["child_name"]})
+        else:
+            verification.append({"event_id": event_id, "binding": values["check_binding"], "passed": values["passed"],
+                                 "attempt": values["attempt"], "dispatch_id": values["dispatch_id"],
+                                 "check_row_ids": values["check_row_ids"], "product_id": values["product_id"]})
+    return {"task_id": task, "run_id": run_id, "generation": member["generation"], "node": member["execution_node_id"],
+            "child_key": member["child_key"], "parent_task_id": member["parent_task_id"],
+            "node_runtime": node_runtime, "state": checkpoint["state"], "error": checkpoint["error"],
+            "checkpoint_run_id": checkpoint["run_id"], "checkpoint_generation": checkpoint["generation"],
+            "observed_product_id": checkpoint.get("observed_product_id"),
+            "artifact": checkpoint["artifact"]["product_id"] if checkpoint["artifact"] else None,
+            "active_run_id": row["active_run_id"] if row else None, "commands": commands,
+            "product": {key: product.get(key) for key in ("product_id", "run_id", "checks_sha256")} if product else None,
+            "run": dict(run) if run else None, "checks": [dict(row) for row in checks],
+            "admission": admission, "verification": verification}
+
+
+def verify_member(witness):
+    assert witness["state"] == "passed" and witness["error"] is None, witness
+    assert witness["run"]["phase"] == "settled" and witness["run"]["outcome"] == "completed", witness
+    assert witness["run"]["pid"] > 0 and witness["run"]["birth"], witness
+    check, = witness["checks"]
+    verification, = witness["verification"]
+    admission, = witness["admission"]
+    product = witness["product"]
+    run_id = witness["run_id"]
+    assert run_id == witness["checkpoint_run_id"] == witness["active_run_id"] == product["run_id"], witness
+    assert check["state"] == "passed" and check["receipt_id"] and check["attempt"] == verification["attempt"], witness
+    assert 0 < admission["event_id"] < verification["dispatch_id"] < verification["event_id"], witness
+    assert check["id"] in verification["check_row_ids"] and verification["passed"], witness
+    assert check["product_id"] == verification["product_id"] == witness["artifact"], witness
+    assert product["product_id"] == witness["artifact"] == witness["observed_product_id"], witness
+    receipt_digest = hashlib.sha256(json.dumps([check["receipt_id"]]).encode()).hexdigest()
+    assert product["checks_sha256"] == receipt_digest, witness
+    assert admission["parent_task_id"] == witness["parent_task_id"] and admission["child_key"] == witness["child_key"], witness
+    assert admission["generation"] == witness["generation"] == verification["binding"]["generation"], witness
+    assert witness["checkpoint_generation"] == witness["generation"], witness
+    if witness["node_runtime"] is not None:
+        command, = witness["commands"]
+        assert command["state"] == "recorded" and command["run_id"] == run_id == command["receipt"]["run_id"], witness
+        assert verification["binding"]["node"] == {"Cluster": "cutover", "Node": witness["node"],
+                                                  "Instance": witness["node_runtime"]["instance_id"]}, witness
+
+
 def local_parent(root, binary, base):
     env = fixture_env(root, "local")
     result(run([binary, "system", "initialize", "--target", "local", "--confirm"], env))
@@ -209,16 +285,23 @@ def local_parent(root, binary, base):
     def checkpoint():
         db = state / "ato-workflows.db"
         with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as connection:
-            return connection.execute("SELECT status,spec_digest FROM workflows WHERE id=?",
+            return connection.execute("SELECT status,spec_digest,state_json FROM workflows WHERE id=?",
                                       (receipt["task_id"],)).fetchone()
 
     with ExitStack() as scheduler:
         start(scheduler, root, "local-parent-scheduler", [binary, "system", "parent-scheduler"], env)
-        terminal, digest = eventually(checkpoint, lambda row: row[0] in {"completed", "blocked", "stopped"},
-                                      "local parent", timeout=45)
+        terminal, digest, state_json = eventually(checkpoint, lambda row: row[0] in {"completed", "blocked", "stopped"},
+                                                  "local parent", timeout=45)
     status = result(run([binary, "status", receipt["task_id"], "--check-history"], env))
+    members = [*status["children"], status["final_acceptance"]]
+    checkpoint_nodes = json.loads(state_json)["nodes"]
+    witnesses = [member_witness(env, member, checkpoint_nodes[member["child_key"]]) for member in members]
+    if terminal != "completed" or status["status"] != "completed":
+        print(json.dumps({"parent_task_id": receipt["task_id"], "members": witnesses}), file=sys.stderr)
     assert terminal == "completed" and status["status"] == "completed" and digest == preview["spec_sha256"], status
-    return [host_check(env, member) for member in [*status["children"], status["final_acceptance"]]]
+    for witness in witnesses:
+        verify_member(witness)
+    return [host_check(env, member) for member in members], witnesses
 
 
 def prepare(root, binary, ports):
@@ -299,9 +382,9 @@ def rehearse(root, binary, previous, pg_bin, prepare_only):
         check_journal_receipt(node_env, node)
     schema = python_schema(config, env, instances)
     if prepare_only:
-        checks = local_parent(root, binary, base)
+        checks, witnesses = local_parent(root, binary, base)
         return {"fixture": "prepared", "python_schema": 5, "node_journals": list(instances),
-                          "local_parent": "completed", "host_check_receipts": checks}
+                "local_parent": "completed", "host_check_receipts": checks, "members": witnesses}
 
     def pg(command, *args, stdin=None):
         return run([pg_bin / command, *args], env, cwd=root, stdin=stdin).stdout
@@ -314,6 +397,7 @@ def rehearse(root, binary, previous, pg_bin, prepare_only):
         return result(run([ato, "cluster", action, "--config", config, *args], env, check=error is None), error)
 
     def nodes(stack, ato, phase):
+        runtimes = {}
         for node, port in zip(NODES, ports[:-1], strict=True):
             node_env = node_envs[node]
             stack.callback(lambda env=node_env: result(run([ato, "system", "observer-stop"], env)))
@@ -328,7 +412,9 @@ def rehearse(root, binary, previous, pg_bin, prepare_only):
                 return request(port, "/node/v2/rpc", token, wire)
             _, response = eventually(health, lambda pair: pair[0] == 200, node)
             assert response["ok"] and response["protocol"] == 2 and response["instance_id"] == instances[node], response
-            assert response["data"]["Runtime"]["Process"]["PID"] == proc.pid, response
+            process = response["data"]["Runtime"]["Process"]
+            assert process["PID"] == proc.pid and process["Birth"], response
+            runtimes[node] = {"pid": process["PID"], "birth": process["Birth"], "instance_id": instances[node]}
             assert request(port, "/node/v1/rpc", token, wire)[0] == 404
             assert request(port, "/node/v2/rpc", token, {**wire, "protocol": 1})[1]["error"]["code"] == "UNSUPPORTED_VERSION"
             assert request(port, "/node/v2/rpc", token, {**wire, "instance_id": "other"})[1]["error"]["code"] == "NODE_IDENTITY_MISMATCH"
@@ -336,6 +422,7 @@ def rehearse(root, binary, previous, pg_bin, prepare_only):
                    " AND heartbeat > clock_timestamp()-interval '20 seconds';") == "2"
         inventory = cli(ato, "nodes")["nodes"]
         assert {row["node_id"] for row in inventory if row["ready"]} == set(NODES), inventory
+        return runtimes
 
     def rollback_check(ato, error=None):
         return cli(ato, "rollback-check", "--target-schema", "5", "--confirm", error=error)
@@ -372,7 +459,7 @@ def rehearse(root, binary, previous, pg_bin, prepare_only):
                 for index, node in enumerate(NODES)]})
         submit = ("--repo", "demo", "--spec", spec, "--request-id", "cutover-parent")
         with ExitStack() as roles:
-            nodes(roles, binary, "forward")
+            runtimes = nodes(roles, binary, "forward")
             controller(roles, binary, "forward")
             preview = cli(binary, "validate", "--repo", "demo", "--spec", spec)
             assert preview["valid"] and preview["role"] == "parent" and preview["base_commit"] == base
@@ -384,12 +471,21 @@ def rehearse(root, binary, previous, pg_bin, prepare_only):
             eventually(lambda: sql("SELECT state->>'status' FROM ato_cluster.workflows;"),
                        lambda state: state in {"completed", "blocked", "stopped"}, "cluster parent", 90)
             status = cli(binary, "status", "--task-id", task)
+            checkpoint = json.loads(sql("SELECT state FROM ato_cluster.workflows;"))
+            final = status["final_acceptance"]
+            members = [*status["children"], final]
+            witnesses = [member_witness(node_envs[member["execution_node_id"]], member,
+                                        checkpoint["nodes"][member["child_key"]], runtimes[member["execution_node_id"]])
+                         for member in members]
+            if status["status"] != "completed":
+                print(json.dumps({"parent_task_id": task, "members": witnesses}), file=sys.stderr)
             assert status["status"] == "completed", status
             assert {child["execution_node_id"] for child in status["children"]} == set(NODES), status
-            final = status["final_acceptance"]
             assert final["execution_node_id"] == NODES[1] and final["run_id"], final
             check_receipts = {member["task_id"]: host_check(node_envs[member["execution_node_id"]], member)
-                              for member in [*status["children"], final]}
+                              for member in members}
+            for witness in witnesses:
+                verify_member(witness)
             cli(binary, "runtime-drain", "--mode", "drain", "--request-id", "cutover-drain")
             eventually(lambda: sql("SELECT count(*) FROM ato_cluster.workflows WHERE lease_until > clock_timestamp();"),
                        lambda count: count == "0", "parent lease release")
@@ -399,7 +495,7 @@ def rehearse(root, binary, previous, pg_bin, prepare_only):
             check_journal_receipt(node_env, node)
     return {"cutover": "passed", "node_protocol": 2, "node_instances_preserved": 2,
                       "previous_go_backout": "passed", "python_rollback_after_parent": "denied",
-                      "parent_task_id": task, "host_check_receipts": check_receipts}
+                      "parent_task_id": task, "host_check_receipts": check_receipts, "members": witnesses}
 
 
 def main():

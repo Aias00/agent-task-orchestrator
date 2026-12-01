@@ -156,13 +156,13 @@ func (f fixtureExec) Start(context.Context, ports.ExecRequest, ports.ExecHooks) 
 }
 
 func (f fixtureExec) Run(_ context.Context, request ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
-	if request.Role != ports.ProcessProbe || request.Directory != f.root {
+	if request.Role != ports.ProcessProbe || request.Directory != "/" || !slices.Contains(request.Argv, "--git-dir="+filepath.Join(f.root, ".git")) {
 		return ports.ProcessResult{}, Error(ports.ErrInvalidRepo, nil)
 	}
 	var output string
 	switch {
-	case slices.Contains(request.Argv, "--show-toplevel"):
-		output = f.root + "\n" + f.common + "\n"
+	case slices.Contains(request.Argv, "--is-bare-repository"):
+		output = "false\n" + f.common + "\n"
 	case slices.Contains(request.Argv, "worktree"):
 		output = "worktree " + f.root + "\x00\x00"
 	case slices.Contains(request.Argv, string(fixtureBase)+"^{commit}"):

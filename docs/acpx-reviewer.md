@@ -5,6 +5,8 @@ a fresh native session. ATO runs the task's independent checks and guardrails
 first, validates the structured reviewer verdict, and fingerprints the worktree
 before and after review.
 
+This guide covers the Go and v2.4.0 compatibility runtimes that retain the ACP launch and dispatch journal.
+
 ## Enablement
 
 Install Node.js and a compatible acpx build. The fork based on acpx 0.23.0

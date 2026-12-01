@@ -33,12 +33,17 @@ func (w chatWorker) stepCompletion(ctx context.Context) (bool, error) {
 	if err != nil || c.key == "" {
 		return false, err
 	}
-	if c.scope == "" || c.scope != w.cfg.chatScope(c.message) || !w.cfg.allows(c.message, c.repo) {
+	route, allowed := w.cfg.admissionRoute(c.message, c.repo)
+	if c.scope == "" || c.scope != w.cfg.chatScope(c.message) || !allowed {
 		return true, w.store.finishCompletion(ctx, c, "", w.now())
 	}
 	call, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	status, ok := w.ato.taskStatusWithResult(call, c.taskID, c.repo, chatResultKey(c.key))
+	var resultKey string
+	if route.project == "" {
+		resultKey = chatResultKey(c.key)
+	}
+	status, ok := w.ato.taskStatusWithResult(call, c.taskID, c.repo, resultKey)
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
@@ -57,7 +62,10 @@ func (w chatWorker) stepCompletion(ctx context.Context) (bool, error) {
 				text = "ATO 运行已结束，验收检查未通过。任务 " + c.taskID
 				break
 			}
-			summary := w.cfg.redactChat(status.Summary)
+			var summary string
+			if resultKey != "" {
+				summary = w.cfg.redactChat(status.Summary)
+			}
 			if validMaterial(summary, 4096) {
 				text += "\n\n" + summary
 			} else {

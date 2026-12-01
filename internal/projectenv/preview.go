@@ -59,10 +59,10 @@ func loadRecord(dir string) (out environmentRecord, err error) {
 	defer f.Close()
 	var stat unix.Stat_t
 	if unix.Fstat(fd, &stat) != nil || stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Nlink != 1 ||
-		stat.Mode&0077 != 0 || int(stat.Uid) != os.Geteuid() || stat.Size > 8<<20 {
+		stat.Mode&0077 != 0 || int(stat.Uid) != os.Geteuid() {
 		return out, problem(ports.ErrStateCorrupt)
 	}
-	if err := json.NewDecoder(io.LimitReader(f, 8<<20)).Decode(&out); err != nil {
+	if err := json.NewDecoder(f).Decode(&out); err != nil {
 		return out, problem(ports.ErrStateCorrupt)
 	}
 	return out, nil
@@ -159,6 +159,17 @@ func (c checkout) stop(ctx context.Context, r *environmentRecord) error {
 	return saveRecord(c.dir, *r)
 }
 
+func (r *environmentRecord) rememberLaunch(key ports.RequestKey, action ports.ResourceAction) {
+	if key == "" {
+		return
+	}
+	if r.Launches == nil {
+		r.Launches = make(map[ports.RequestKey]environmentReceipt)
+	}
+	result := r.View
+	r.Launches[key] = environmentReceipt{Action: action, Launch: r.Launch, Result: &result}
+}
+
 func (n Node) start(ctx context.Context, c checkout, r *environmentRecord, d Declaration, key ports.RequestKey) error {
 	run := filepath.Join(c.dir, "run")
 	if err := os.RemoveAll(run); err != nil {
@@ -170,21 +181,39 @@ func (n Node) start(ctx context.Context, c checkout, r *environmentRecord, d Dec
 	expires := time.Now().UTC().Add(time.Duration(d.TTLSeconds) * time.Second)
 	r.Launch, r.Output = key, d.Output
 	r.View.State, r.View.ExpiresAt, r.View.Failure = "starting", &expires, ""
+	r.rememberLaunch(key, ports.ResourceStart)
 	if err := saveRecord(c.dir, *r); err != nil {
 		return err
 	}
 	plan := launchPlan{Node: n.ID, Target: c.target, Launch: key, Declaration: d}
-	spawn := spawnSupervisor
-	if n.spawn != nil {
-		spawn = n.spawn
-	}
-	id, err := spawn(ctx, n.Root, plan)
+	id, err := n.spawnPreview(ctx, plan)
 	if err != nil {
 		r.View.State, r.View.ExpiresAt, r.View.Failure = "failed", nil, ports.ErrLaunchFailed
-		return errors.Join(err, saveRecord(c.dir, *r))
+		r.rememberLaunch(key, ports.ResourceStart)
+		if saveErr := saveRecord(c.dir, *r); saveErr != nil {
+			return errors.Join(err, saveErr)
+		}
+		return problem(ports.ErrLaunchFailed)
 	}
 	r.Supervisor = &id
 	return saveRecord(c.dir, *r)
+}
+
+func (n Node) spawnPreview(ctx context.Context, plan launchPlan) (ports.ProcessIdentity, error) {
+	if n.sandbox == nil {
+		return spawnSupervisor(ctx, n.Root, plan)
+	}
+	id, err := (platform.Inspector{}).Identify(ctx, os.Getpid())
+	if err != nil {
+		return id, err
+	}
+	go func() {
+		err := n.runPreview(context.Background(), plan)
+		if n.previewDone != nil {
+			n.previewDone(err)
+		}
+	}()
+	return id, nil
 }
 
 func spawnSupervisor(ctx context.Context, root string, plan launchPlan) (ports.ProcessIdentity, error) {
@@ -251,6 +280,10 @@ func (n Node) runPreview(ctx context.Context, plan launchPlan) error {
 		lease.Release()
 		return problem(ports.ErrBindingChanged)
 	}
+	if err := c.checkRevocation(); err != nil {
+		lease.Release()
+		return err
+	}
 	deadline := *r.View.ExpiresAt
 	run := filepath.Join(dir, "run")
 	processCtx, cancel := context.WithDeadline(ctx, deadline)
@@ -300,6 +333,8 @@ func (n Node) runPreview(ctx context.Context, plan launchPlan) error {
 			var api *ports.APIError
 			if errors.As(execErr, &api) {
 				r.View.Failure = api.Code
+			} else if platform.SandboxSetupFailure(result) {
+				r.View.Failure = ports.ErrUnsupportedCapability
 			}
 		}
 		r.Output = ""
@@ -320,7 +355,7 @@ func (n Node) preparePreview(ctx context.Context, executor platform.Executor, c 
 			return ports.SandboxedExec{}, err
 		}
 	}
-	sandbox := n.Sandbox
+	sandbox := n.sandbox
 	if sandbox == nil {
 		sandbox = platform.Sandboxes{Exec: executor, Home: run, ATOState: n.Root, CodexHome: n.Root}
 	}
@@ -330,6 +365,13 @@ func (n Node) preparePreview(ctx context.Context, executor platform.Executor, c 
 	cmd := ports.ExecRequest{Role: ports.ProcessPreview, Argv: d.Argv, Directory: c.tree.Path,
 		Env:            []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "HOME=" + run, "TMPDIR=" + run + "/tmp", "ATO_PREVIEW_OUTPUT=" + output},
 		MaxOutputBytes: 4096, NewSession: true}
+	report, err := sandbox.Diagnose(ctx, req)
+	if err != nil {
+		return ports.SandboxedExec{}, err
+	}
+	if report.Available == nil || !*report.Available {
+		return ports.SandboxedExec{}, problem(ports.ErrUnsupportedCapability)
+	}
 	return sandbox.Prepare(ctx, req, cmd)
 }
 
@@ -341,6 +383,9 @@ func (c checkout) recordStarted(ctx context.Context, plan launchPlan, id ports.P
 	defer lease.Release()
 	r, err := loadRecord(c.dir)
 	if err != nil {
+		return err
+	}
+	if err := c.checkRevocation(); err != nil {
 		return err
 	}
 	if r.Launch != plan.Launch || r.View.State != "starting" || r.Supervisor == nil || *r.Supervisor != id {

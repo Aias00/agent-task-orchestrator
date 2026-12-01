@@ -4,6 +4,8 @@ import "time"
 
 type TriggerRule struct {
 	Project       ProjectID    `json:"project_id"`
+	Publisher     PrincipalID  `json:"publisher,omitempty"`
+	Executor      PrincipalID  `json:"executor,omitempty"`
 	ID            string       `json:"id"`
 	Version       int64        `json:"version"`
 	Action        string       `json:"action"` // create, remind, resume
@@ -25,8 +27,9 @@ type TriggerRule struct {
 }
 
 type TriggerVersion struct {
-	Rule   TriggerRule
-	Caller Caller
+	Rule      TriggerRule
+	Caller    Caller
+	Publisher Caller
 	// Configured source identity, including the provider and trusted remote binding.
 	SourceBinding SHA256
 }
@@ -58,12 +61,20 @@ type TriggerReceipt struct {
 	At         time.Time       `json:"at"`
 }
 
+type TriggerMergeTarget struct {
+	Issue     IssueID
+	Recipient PrincipalID
+	Root      TaskID
+}
+
 type TriggerRecord struct {
 	Receipt    TriggerReceipt
+	MergeRoot  TaskID `json:",omitempty"`
 	Digest     SHA256
 	LeaseUntil time.Time
 	Attempt    int64
 	Issued     bool
+	Resume     *ResumeBinding `json:",omitempty"`
 }
 
 type VCSSubject struct {

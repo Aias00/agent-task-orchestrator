@@ -23,8 +23,9 @@ from ato.spec import TaskError
 class UnixListenerTests(unittest.TestCase):
     def setUp(self):
         # macOS's default per-user temp paths can exceed the sockaddr_un limit.
-        base = Path(gettempdir()).resolve()
-        if len(os.fsencode(base / "ato-uds-0123456789" / "alias" / "http.sock")) > 103:
+        assigned = os.environ.get("ATO_TEST_SOCKET_DIR")
+        base = Path(assigned or gettempdir()).resolve()
+        if assigned is None and len(os.fsencode(base / "ato-uds-0123456789" / "alias" / "http.sock")) > 103:
             base = Path("/tmp").resolve()
         root = Path(self.enterContext(TemporaryDirectory(prefix="ato-uds-", dir=base)))
         root.chmod(0o700)
@@ -200,6 +201,6 @@ class ColocatedApacheExampleTests(unittest.TestCase):
             self.assertIsNotNone(match)
             self.assertEqual(match.group(1) or "", expected)
         self.assertIsNone(re.fullmatch(cluster[1], "/clustered/health"))
-        self.assertIsNotNone(re.fullmatch(node[1], "/node/v1/rpc"))
-        for path in ("/node/v1/rpc/", "/node/v1/rpcs", "/cluster/node/v1/rpc"):
+        self.assertIsNotNone(re.fullmatch(node[1], "/node/v2/rpc"))
+        for path in ("/node/v1/rpc", "/node/v2/rpc/", "/node/v2/rpcs", "/cluster/node/v2/rpc"):
             self.assertIsNone(re.fullmatch(node[1], path))

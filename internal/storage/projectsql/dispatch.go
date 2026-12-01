@@ -8,21 +8,24 @@ import (
 )
 
 type dispatchBody struct {
-	Origin     ports.Origin
-	Authority  ports.Authority
-	Repository ports.RepoAlias
-	Node       *ports.NodeID
-	Spec       ports.JSONDocument
-	Purpose    string
-	Share      bool
-	Agents     []ports.BoundTeamAgent
-	Trigger    *ports.TriggerReceipt `json:",omitempty"`
+	Origin       ports.Origin
+	Authority    ports.Authority
+	Repository   ports.RepoAlias
+	Node         *ports.NodeID
+	Spec         ports.JSONDocument
+	Purpose      string
+	Share        bool
+	Agents       []ports.BoundTeamAgent
+	Plan         *ports.DispatchPlan         `json:",omitempty"`
+	Continuation *ports.ContinuationEvidence `json:",omitempty"`
+	Trigger      *ports.TriggerReceipt       `json:",omitempty"`
 }
 
 func (t *transaction) InsertDispatch(d ports.ProjectDispatchIntent) error {
 	body, err := record.JSON(dispatchBody{
 		Origin: d.Caller.Origin, Authority: d.Caller.Authority, Repository: d.Request.RepoAlias,
 		Node: d.Request.Node, Spec: d.Request.RawSpec, Purpose: d.Purpose, Share: d.Share, Agents: d.Agents, Trigger: d.Trigger,
+		Plan: d.Plan, Continuation: d.Continuation,
 	})
 	if err != nil {
 		return err
@@ -31,8 +34,8 @@ func (t *transaction) InsertDispatch(d ports.ProjectDispatchIntent) error {
 	if err != nil {
 		return err
 	}
-	return t.exec(`INSERT INTO collab_dispatch(id,issue,actor,request_key,position,state,body)
-		VALUES($1,$2,$3,$4,$5,$6,$7)`, d.Receipt.ID, d.Receipt.Issue, d.Caller.Principal, *d.Request.Key, pos, d.Receipt.State, body)
+	return t.exec(`INSERT INTO collab_dispatch(id,issue,actor,request_key,position,state,body,failure)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, d.Receipt.ID, d.Receipt.Issue, d.Caller.Principal, *d.Request.Key, pos, d.Receipt.State, body, d.Receipt.Failure)
 }
 
 func (t *transaction) Dispatch(id ports.DispatchID) (out ports.ProjectDispatchIntent, err error) {
@@ -59,7 +62,7 @@ func (t *transaction) Dispatch(id ports.DispatchID) (out ports.ProjectDispatchIn
 		Key:        &key,
 	}
 	out.Purpose, out.Share, out.Issued, out.Trigger = body.Purpose, body.Share, issued == 1, body.Trigger
-	out.Agents = body.Agents
+	out.Agents, out.Plan, out.Continuation = body.Agents, body.Plan, body.Continuation
 	if binding != "" {
 		repo, err := record.Decode[ports.Repository](binding)
 		if err != nil {

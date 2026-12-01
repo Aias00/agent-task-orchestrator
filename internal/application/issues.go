@@ -138,7 +138,7 @@ func (a *Projects) UpdateIssue(ctx context.Context, caller ports.Caller, q ports
 			func(i *ports.Issue, e *ports.IssueEvent) (ports.Issue, error) {
 				patchField(patch.Title, &i.Title, "title", e)
 				patchField(patch.Objective, &i.Objective, "objective", e)
-				if patch.Stage != nil {
+				if patch.Stage != nil && *patch.Stage != i.Stage {
 					flow, err := tx.Workflow(i.ID)
 					if err != nil {
 						return ports.Issue{}, err
@@ -146,8 +146,8 @@ func (a *Projects) UpdateIssue(ctx context.Context, caller ports.Caller, q ports
 					if flow != nil {
 						return ports.Issue{}, api(ports.ErrForbidden)
 					}
+					patchField(patch.Stage, &i.Stage, "stage", e)
 				}
-				patchField(patch.Stage, &i.Stage, "stage", e)
 				patchField(patch.Priority, &i.Priority, "priority", e)
 				patchField(patch.Due, &i.Due, "due", e)
 				patchField(patch.Labels, &i.Labels, "labels", e)
@@ -303,7 +303,15 @@ func (a *Projects) FindIssues(ctx context.Context, caller ports.Caller, q ports.
 	return out, err
 }
 
-func (a *Projects) IssueTimeline(ctx context.Context, caller ports.Caller, issue ports.IssueID, cursor string, size int) (out ports.ProjectPage[ports.IssueEvent], err error) {
+func (a *Projects) IssueTimeline(ctx context.Context, caller ports.Caller, issue ports.IssueID, cursor string, size int) (ports.ProjectPage[ports.IssueEvent], error) {
+	return a.issueTimeline(ctx, caller, issue, cursor, size, false)
+}
+
+func (a *Projects) SubscribedIssueTimeline(ctx context.Context, caller ports.Caller, issue ports.IssueID, cursor string, size int) (ports.ProjectPage[ports.IssueEvent], error) {
+	return a.issueTimeline(ctx, caller, issue, cursor, size, true)
+}
+
+func (a *Projects) issueTimeline(ctx context.Context, caller ports.Caller, issue ports.IssueID, cursor string, size int, subscribed bool) (out ports.ProjectPage[ports.IssueEvent], err error) {
 	scope, err := projectDigest([]any{"issue.timeline.v1", a.Repository.Control(), caller.Principal, issue})
 	if err != nil {
 		return out, err
@@ -320,6 +328,15 @@ func (a *Projects) IssueTimeline(ctx context.Context, caller ports.Caller, issue
 		visible, err := a.AuthorizeIssueIn(tx, caller, issue, ports.IssueRead)
 		if err != nil {
 			return err
+		}
+		if subscribed {
+			subscription, _, err := issueSubscription(tx, caller, issue)
+			if err != nil {
+				return err
+			}
+			if !subscription.Active {
+				return api(ports.ErrNotFound)
+			}
 		}
 		events, err := tx.Events(issue, after, limit+1)
 		if err != nil {
@@ -347,8 +364,14 @@ func (a *Projects) IssueTimeline(ctx context.Context, caller ports.Caller, issue
 					item.Dispatch = ""
 				}
 			}
-			if item.Effect != nil && item.Actor != caller.Principal {
-				item.Effect = nil
+			if item.Effect != nil {
+				allowed, err := a.issueEffectVisible(ctx, tx, caller, issue, visible.Role, *item.Effect)
+				if err != nil {
+					return err
+				}
+				if !allowed {
+					item.Effect = nil
+				}
 			}
 			if item.Repair != nil {
 				if visible.Role == ports.ProjectGuest {
@@ -413,5 +436,14 @@ func (a *Projects) IssueTimeline(ctx context.Context, caller ports.Caller, issue
 		visible = append(visible, e)
 	}
 	out.Items = visible
+	if subscribed {
+		subscription, err := a.IssueSubscription(ctx, caller, issue)
+		if err != nil {
+			return ports.ProjectPage[ports.IssueEvent]{}, err
+		}
+		if !subscription.Active {
+			return ports.ProjectPage[ports.IssueEvent]{}, api(ports.ErrNotFound)
+		}
+	}
 	return out, nil
 }

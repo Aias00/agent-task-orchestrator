@@ -51,12 +51,9 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (out port
 		return out, contract.Error(ports.ErrBindingChanged, &id)
 	}
 	wt := *row.Worktree
+	wt.Ref = strings.TrimPrefix(wt.Ref, "refs/heads/")
 	// The stored path and ref above identify the admitted checkout. Replacement
 	// generations use a physical checkout ID distinct from the logical task ID.
-	if row.Origin.Kind == "child_task" && (b.Task.Kind == ports.ChildTask || b.Task.Kind == ports.FinalTask) {
-		wt.Task.LocalTaskID = req.Worktree.Task.LocalTaskID
-	}
-	wt.Ref = strings.TrimPrefix(wt.Ref, "refs/heads/")
 	wt.Task.LocalTaskID = req.Worktree.Task.LocalTaskID
 	product, err := c.Products.Snapshot(ctx, wt)
 	if err != nil {

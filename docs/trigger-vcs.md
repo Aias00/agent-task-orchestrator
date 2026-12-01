@@ -10,7 +10,7 @@ ato automation bootstrap --config automation.json --server-config server.json
 ato serve --config server.json --automation-config automation.json
 ```
 
-单机配置的 `control_id` 必须与已有协作库一致。首次配置可仅填写 `control_id`，创建项目后把实际项目 ID 加到来源配置。集群使用控制器的 `cluster_id`，迁移和管理命令加 `--cluster-config controller.json`，并通过 `ato cluster serve --config controller.json --automation-config automation.json` 启用网络入口。两个角色的 MCP stdio 同样接受 `--automation-config`。从协作 schema 1 升到 2 只追加表，保留旧任务、协作记录和游标。单机默认项目的仓库别名取自首次 bootstrap 时的任务配置。
+单机配置的 `control_id` 必须与已有协作库一致。首次配置可仅填写 `control_id`，创建项目后把实际项目 ID 加到来源配置。集群使用控制器的 `cluster_id`，迁移和管理命令加 `--cluster-config controller.json`，并通过 `ato cluster serve --config controller.json --automation-config automation.json` 启用网络入口。两个角色的 MCP stdio 同样接受 `--automation-config`。协作 schema 通过显式迁移升级到 v4，保留旧任务、协作记录和游标。单机默认项目的仓库别名取自首次 bootstrap 时的任务配置。
 
 本机操作员可用 `principal-put` 和 `member-put` 按项目授予权限。前者接受 `id`、`kind`（`human` 或 `service`）和 `active`。后者接受 `request_id` 及 `member` 对象，其字段包括 `project_id`、`principal`、`role` 和 `active`。网络主体还须列在任务服务器或控制器的认证配置里。集群从该配置的 `stdio_principal` 读取 CLI 操作主体。首次建立集群项目时，先 provision 该人类主体，再用 `bootstrap --input project.json` 提供 `request_id`、`name` 和 `repositories`。
 
@@ -57,7 +57,7 @@ ato serve --config server.json --automation-config automation.json
 }
 ```
 
-以本仓库的 [任务规格](cli-and-spec.md) 填写实际 `template`。集群的独立任务还要固定 `node`。默认发起主体为规则管理员。`run_as` 可显式指定另一名当前项目的服务主体。定时或手动投递必须以该主体认证。外部调度器负责计算时区、夏令时以及唯一的计划时刻，每次调用提交 RFC 3339 UTC 时刻和已发布规则版本。重试沿用原计划时刻。超出允许窗口或规则到期后的计划会留下跳过回执。
+以本仓库的 [任务规格](cli-and-spec.md) 填写实际 `template`。集群的独立任务还要固定 `node`。默认发起主体为规则管理员。`run_as` 可显式指定另一名当前项目的服务主体。自动化配置的 `trigger_delegations` 必须列出对应的 `publisher`、`executor`、`repository` 和 `action`，例如 `{"publisher":"@local","executor":"scheduler","repository":"demo","action":"create"}`。规则记录两名主体，调度前重查委托和权限。定时或手动投递必须以该主体认证。外部调度器负责计算时区、夏令时以及唯一的计划时刻，每次调用提交 RFC 3339 UTC 时刻和已发布规则版本。重试沿用原计划时刻。超出允许窗口或规则到期后的计划会留下跳过回执。
 
 ```sh
 curl -X POST "$ATO_URL/api/v1/projects/$PROJECT/trigger-rules/daily/deliveries" \
@@ -99,6 +99,7 @@ ato automation serve-webhooks --config automation.json --server-config server.js
 | --- | --- |
 | `trigger-rule-put` / `trigger_rule_put` | `POST /api/v1/projects/{project_id}/trigger-rules` |
 | `trigger-rule-get` / `trigger_rule_get` | `GET /api/v1/projects/{project_id}/trigger-rules/{rule_id}`，可传 `version` |
+| `trigger-rule-list` / `trigger_rule_list` | `GET /api/v1/projects/{project_id}/trigger-rules`，可传 `cursor` |
 | `trigger-fire` / `trigger_fire` | `POST /api/v1/projects/{project_id}/trigger-rules/{rule_id}/deliveries` |
 | `trigger-receipts` / `trigger_receipts` | `GET /api/v1/projects/{project_id}/trigger-rules/{rule_id}/deliveries` |
 | `wakeup-inbox` / `wakeup_inbox` | `GET /api/v1/me/wakeups` |

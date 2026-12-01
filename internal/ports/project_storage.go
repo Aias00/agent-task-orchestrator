@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-const ProjectSchemaVersion = 3
+const ProjectSchemaVersion = 5
 
 type ProjectMode string
 
@@ -32,16 +32,18 @@ type VisibleIssue struct {
 }
 
 type ProjectDispatchIntent struct {
-	Receipt    DispatchReceipt
-	Agents     []BoundTeamAgent
-	Caller     Caller
-	Request    SubmitRequest
-	Purpose    string
-	Share      bool
-	Trigger    *TriggerReceipt
-	Issued     bool
-	Attempt    int64
-	LeaseUntil time.Time
+	Receipt      DispatchReceipt
+	Agents       []BoundTeamAgent
+	Plan         *DispatchPlan
+	Continuation *ContinuationEvidence
+	Caller       Caller
+	Request      SubmitRequest
+	Purpose      string
+	Share        bool
+	Trigger      *TriggerReceipt
+	Issued       bool
+	Attempt      int64
+	LeaseUntil   time.Time
 }
 
 type ProjectReadTx interface {
@@ -70,9 +72,10 @@ type ProjectReadTx interface {
 	Resources(ProjectID, ProjectResourceID, int) ([]StoredProjectResource, error)
 	ResourceEntries(ProjectResourceID) ([]SnapshotEntry, error)
 	TriggerVersion(ProjectID, string, int64) (TriggerVersion, error)
+	TriggerRules(ProjectID, string, int) ([]TriggerRule, error)
 	TriggerRecord(RequestKey) (TriggerRecord, error)
 	RecentTriggers(ProjectID, string, int) ([]TriggerReceipt, error)
-	MergeableTrigger(ProjectID, string, int64, time.Time) (RequestKey, error)
+	MergeableTrigger(ProjectID, string, int64, TriggerMergeTarget, time.Time, time.Time) (RequestKey, error)
 	ReadyTriggers(int) ([]RequestKey, error)
 	WakeupReceipts(PrincipalID, int) ([]TriggerReceipt, error)
 	VCSIntent(RequestKey) (VCSIntent, error)
@@ -89,6 +92,7 @@ type PositionedIssueEvent struct {
 }
 
 type ProjectWriteTx interface {
+	Mode() ProjectMode
 	InsertTeamResource(TeamResource) error
 	PutWorkflow(IssueID, IssueWorkflow) error
 	ProjectReadTx
@@ -105,6 +109,9 @@ type ProjectWriteTx interface {
 	AppendEvent(IssueEvent) error
 	PutLink(IssueTaskLink) error
 	SaveRequest(PrincipalID, RequestKey, SHA256, JSONDocument) error
+	SaveResourceRequest(PrincipalID, RequestKey, SHA256, JSONDocument) error
+	UpdateResourceRequest(PrincipalID, RequestKey, SHA256, JSONDocument) error
+	SettleRequest(PrincipalID, RequestKey, SHA256, JSONDocument) error
 	InsertResource(StoredProjectResource, []SnapshotEntry) error
 	RevokeResource(ProjectResourceID) error
 	InsertDispatch(ProjectDispatchIntent) error

@@ -9,11 +9,16 @@ const MODE = "read-only";
 const controller = new AbortController();
 let runtime, turn, stopping = false, started = false, pending;
 let spawnAttempted = false, launch, cleanupObserved = false;
-let stopTimer;
+let stopTimer, shutdownPromise;
 let fragments = [], inputBytes = 0;
 
 function send(frame) {
     process.stdout.write(JSON.stringify(frame) + "\n");
+}
+
+function shutdown() {
+    if (!runtime) return Promise.resolve();
+    return shutdownPromise ??= Promise.resolve().then(() => runtime.shutdown());
 }
 
 function stop() {
@@ -26,7 +31,7 @@ function stop() {
         stopTimer = setTimeout(() => controller.abort(), 850);
     } else {
         controller.abort();
-        void runtime?.shutdown().catch(() => {});
+        void shutdown().catch(() => {});
     }
 }
 
@@ -203,7 +208,12 @@ async function review(input) {
         };
         const [outcome, assurance, output] = await Promise.allSettled([turn.result, turn.assurance, readOutput()]);
         const receipt = assurance.status === "fulfilled" ? assurance.value : null;
-        if (!receipt || receipt.schemaVersion !== 1) return;
+        if (!receipt || receipt.schemaVersion !== 1) {
+            if (stopping) code = "STOPPED";
+            else if (prohibitedRequest) code = "ACPX_PERMISSION_DENIED";
+            else if (modeBreached) code = "ACPX_READ_ONLY_UNVERIFIED";
+            return;
+        }
         const identity = receipt.identity;
         send({
             type: "receipt",
@@ -232,7 +242,7 @@ async function review(input) {
     } finally {
         clearTimeout(stopTimer);
         try {
-            await runtime?.shutdown();
+            await shutdown();
             shutdownSettled = true;
         } catch {
             // ATO independently verifies or cleans the persisted process group.
@@ -262,6 +272,8 @@ function receive(frame) {
 }
 
 process.stdout.on("error", stop);
+process.on("SIGTERM", stop);
+process.on("SIGINT", stop);
 process.stdin.on("end", stop);
 process.stdin.on("error", stop);
 process.stdin.on("data", (chunk) => {

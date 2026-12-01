@@ -149,7 +149,7 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 				if q.CheckHistory && run == nil && r.Status.Run == nil {
 					out.Checks = r.Status.Checks
 				}
-				if run != nil {
+				if run != nil && r.Status.Task.State == t.Status {
 					filterRunEnvironment(&r, t.Placement.Node, t.Placement.LocalTaskID, nil, run)
 					mergeNodeStatus(&out, r.Status, t.Placement.LocalTaskID, *run, nil)
 					if q.Surface && out.Execution.Source == "node_read" {
@@ -302,7 +302,8 @@ func mergeNodeStatus(out, observed *ports.StatusView, local ports.TaskID, run po
 	if fields == nil {
 		fields = make(record.Object)
 	}
-	for _, key := range []string{"runtime_evidence", "run_history", "execution_uncertainty", "repeated_worker_timeout"} {
+	for _, key := range []string{"runtime_evidence", "run_history", "execution_uncertainty", "repeated_worker_timeout", "product",
+		"reviewer_configured", "review", "review_panel", "stop_requested", "legacy_advisory_completion"} {
 		if raw := observedDocument[key]; len(raw) != 0 {
 			fields[key] = publicDocument(raw)
 		}
@@ -661,6 +662,11 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 		default:
 			return s.aggregateEvidence(ctx, c, *p, q, section)
 		}
+	}
+	if ch != nil && section == string(ports.EvidenceHistory) {
+		view, err := presentation.MemberHistory(publicTask(b), *ch, q)
+		view.Document = publicDocument(view.Document)
+		return view, err
 	}
 	if p != nil && ch != nil && (section == "" || section == "manifest" || section == "spec") {
 		member := *ch

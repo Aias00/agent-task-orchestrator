@@ -14,7 +14,7 @@ over untrusted networks. [Apache mod_proxy directives](https://httpd.apache.org/
 | `/api/v1/...`, `/mcp`, `/health`, `/workbench`, `/tasks/{id}` | Same path on standalone |
 | `/cluster/api/v1/...`, `/cluster/mcp`, `/cluster/health`, `/cluster/workbench`, `/cluster/tasks/{id}` | Same path on cluster |
 | `/cluster` or `/cluster/` | `/cluster/` on cluster |
-| `/node/v1/rpc` | `/node/v1/rpc` on node |
+| `/node/v2/rpc` | `/node/v2/rpc` on node |
 
 `/clustered` and other paths outside the exact `/cluster` segment use the
 standalone backend. A route for a stopped or omitted role remains reserved and
@@ -75,7 +75,7 @@ task IDs and authorization policies still apply.
 
 5. When the controller and scheduler are colocated with the node, their node
    registry entry can use `"url": "http://127.0.0.1:8765"` with `"allow_http": true`.
-   ATO appends `/node/v1/rpc` itself. Use this registry URL only if every
+   ATO appends `/node/v2/rpc` itself. Use this registry URL only if every
    controller or scheduler using it can reach the same node at that loopback
    address. Changing a registered node URL changes the pinned policy. Use the
    existing drained-cluster `cluster configure` procedure before restarting with
@@ -120,7 +120,7 @@ used by local clients.
 <LocationMatch "^/cluster(?:/|$)">
     Require expr "%{HTTP_HOST} in {'127.0.0.1:8765', 'localhost:8765'}"
 </LocationMatch>
-<LocationMatch "^/node/v1/rpc$">
+<LocationMatch "^/node/v2/rpc$">
     Require expr "%{HTTP_HOST} in {'127.0.0.1:8765', 'localhost:8765', 'ato.example.invalid:11446'}"
 </LocationMatch>
 ```

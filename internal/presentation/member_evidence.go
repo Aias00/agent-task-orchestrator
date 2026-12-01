@@ -2,8 +2,12 @@ package presentation
 
 import (
 	"encoding/json"
+	"maps"
+	"slices"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 // MemberEvidence builds the historical status/manifest and spec envelopes from
@@ -76,4 +80,54 @@ func selectEvidenceFields(fields map[string]json.RawMessage, keys ...string) map
 		}
 	}
 	return out
+}
+
+// MemberHistory pages DAG evidence retained by the controller independently
+// of the node that ran the previous generation.
+func MemberHistory(binding ports.TaskBinding, member ports.ChildSnapshot, req ports.EvidenceRequest) (ports.EvidenceView, error) {
+	view := ports.EvidenceView{Target: binding, Section: ports.EvidenceHistory}
+	fields := record.Get[record.Object](record.Object{"child": member.Document}, "child")
+	history := record.Get[[]record.Object](fields, "history")
+	cursor, limit := int64(0), 5
+	if req.Cursor != nil {
+		cursor = *req.Cursor
+	}
+	if req.Limit != nil {
+		limit = *req.Limit
+	}
+	if cursor < 0 || limit <= 0 {
+		return view, contract.Error(ports.ErrUsage, &binding.ID)
+	}
+	start := int(min(cursor, int64(len(history))))
+	end := start + min(limit, len(history)-start)
+	var next *int
+	if end < len(history) {
+		next = &end
+	}
+	items := make([]record.Object, 0, end-start)
+	for _, item := range history[start:end] {
+		repairs := record.Get[map[string]record.ConflictRepair](item, "conflict_repairs")
+		delete(item, "conflict_repairs")
+		if len(repairs) > 0 {
+			public := make([]ports.ConflictRepairEvidence, 0, len(repairs))
+			for _, key := range slices.Sorted(maps.Keys(repairs)) {
+				r := repairs[key]
+				public = append(public, ports.ConflictRepairEvidence{
+					State: r.State, Reason: r.Reason, Program: r.Program, Commit: r.Commit, Checks: r.Checks,
+				})
+			}
+			if err := item.Set("conflict_repairs", public); err != nil {
+				return view, err
+			}
+		}
+		if manifest := publicObject(item["manifest"]); manifest != nil {
+			if err := item.Set("manifest", selectEvidenceFields(manifest, "base_commit", "initial_base", "input_tree", "dependencies", "resolution")); err != nil {
+				return view, err
+			}
+		}
+		items = append(items, item)
+	}
+	var err error
+	view.Document, err = contract.Encode(map[string]any{"items": items, "next_cursor": next})
+	return view, err
 }

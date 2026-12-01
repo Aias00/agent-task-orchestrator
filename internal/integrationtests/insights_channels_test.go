@@ -74,8 +74,9 @@ func TestInsightsChannelsAuthorizedUsageAndTimeline(t *testing.T) {
 	issuePath := "/api/v1/issues/" + string(issue.ID)
 	type runInsight struct {
 		ports.RunUsage
-		Agent    string `json:"agent"`
-		Estimate *struct {
+		Agent       string         `json:"agent"`
+		AgentConfig *ports.TeamRef `json:"agent_config"`
+		Estimate    *struct {
 			Amount  float64 `json:"amount"`
 			Version string  `json:"price_version"`
 		} `json:"estimate"`
@@ -96,7 +97,8 @@ func TestInsightsChannelsAuthorizedUsageAndTimeline(t *testing.T) {
 		t.Fatalf("run deduplication or missing usage: %s", all.Data)
 	}
 	measured, historical := got.Runs[0], got.Runs[1]
-	if measured.Run != runOne || measured.Agent != "codex/fixture-model" || measured.Estimate == nil ||
+	if measured.Run != runOne || measured.Agent != "codex/fixture-model" || measured.Provider != ports.ProviderCodex || measured.Model != model ||
+		measured.Estimate == nil ||
 		measured.Estimate.Version != "fixture-2026-11" || measured.Estimate.Amount != 0.000065 || measured.Incidents != 1 ||
 		historical.Run != runTwo || historical.Input != nil || historical.Estimate != nil ||
 		strings.Contains(string(all.Data), "fixture-secret") || strings.Contains(string(all.Data), "/private/worker/file") {
@@ -157,6 +159,40 @@ func TestInsightsChannelsAuthorizedUsageAndTimeline(t *testing.T) {
 	requireReply(t, web, "")
 	if string(web.Data) != string(all.Data) {
 		t.Fatalf("browser and REST results differ: %s vs. %s", web.Data, all.Data)
+	}
+	dispatchID, err := contract.NewID("dispatch")
+	must(t, err)
+	key := ports.RequestKey(dispatchID)
+	agent := ports.TeamRef{Name: "fixture-worker", Revision: 3}
+	local := auth.LocalCaller()
+	must(t, f.projects.Repository.Write(f.ctx, func(tx ports.ProjectWriteTx) error {
+		intent := ports.ProjectDispatchIntent{
+			Receipt: ports.DispatchReceipt{ID: ports.DispatchID(dispatchID), Issue: issue.ID, Root: taskOne, State: ports.DispatchAccepted},
+			Agents:  []ports.BoundTeamAgent{{Agent: agent, Role: ports.ProcessWorker}},
+			Caller:  local,
+			Request: ports.SubmitRequest{Key: &key},
+		}
+		if err := tx.InsertDispatch(intent); err != nil {
+			return err
+		}
+		if err := tx.UpdateDispatch(intent, 0); err != nil {
+			return err
+		}
+		link, err := tx.PrimaryLink(f.projects.Repository.Control(), taskOne)
+		if err != nil {
+			return err
+		}
+		link.RequestKey = key
+		return tx.PutLink(link)
+	}))
+	for _, filter := range []string{"fixture-worker%2F3", "codex%2Ffixture-model"} {
+		result := f.call(t, "GET", issuePath+"/insights?agent="+filter+"&run_id="+string(runOne), "", nil)
+		requireReply(t, result, "")
+		runs := decode[report](t, result.Data).Runs
+		if len(runs) != 1 || runs[0].Agent != "fixture-worker/3" || runs[0].AgentConfig == nil || *runs[0].AgentConfig != agent ||
+			runs[0].Provider != ports.ProviderCodex || runs[0].Model != model {
+			t.Fatalf("run attribution or compatibility filter changed: %s", result.Data)
+		}
 	}
 	_, err = f.projects.SetProjectMember(f.ctx, auth.LocalCaller(), "revoke-insights", ports.ProjectMembership{
 		Project: f.project.ID, Principal: "fixture", Role: ports.ProjectAdmin, Active: false,

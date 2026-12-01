@@ -53,6 +53,14 @@ may have no envelope. Tool visibility is scope-filtered and calls independently
 authorized. `read` and `control` are separate scopes, usually both on a coordinator.
 A `human` principal must not also have `control`.
 
+## Worker handoff and host validation
+
+In task text, identify frozen checks as execution-host work and manual criteria
+as human acceptance. Ask the worker to report verification it actually ran.
+A finished implementation can return `completed` with an empty blocker while
+host acceptance is pending. Use task status, trace, check history and review
+receipts to verify the host's outcome for the current run and product.
+
 ## Task material and parent receipt clients
 
 `ato_input_add` takes `task_id`, `request_id`, `text` and optional
@@ -226,5 +234,5 @@ fresh parent status after answering, resolving or accepting.
 In a cluster, supply an `execution_node_id` for every child, and specify
 `integration_node_id` and `final_node_id` on the parent spec. All placements
 must be configured and authorized. Evidence follows the recorded execution
-node. Use the [controller call examples](../templates/controller-calls.example.json)
-and the [additional Go controller calls](../templates/go-controller-calls.example.json).
+node. Use the [common call examples](../templates/controller-calls.example.json) and
+the [Go call examples](../templates/go-controller-calls.example.json) for task surfaces, action items, and decision receipts.

@@ -9,6 +9,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation/web"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 )
@@ -20,6 +21,9 @@ var workbenchHTML string
 
 //go:embed workbench.js
 var workbenchJS string
+
+//go:embed workbench_delivery.js
+var workbenchDeliveryJS string
 
 var workbenchPage = template.Must(template.New("workbench").Parse(workbenchHTML))
 
@@ -75,17 +79,29 @@ func (b *taskBrowser) serveWorkbench(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		if _, ok := catalog.WorkbenchFields[matched.route.Operation]; !ok {
+		op := matched.route.Operation
+		if !catalog.WorkbenchOperation(op) || catalog.IsResourceOperation(op) && b.service.Gateway.ProjectResourceBackend() == nil {
 			http.NotFound(w, r)
 			return
 		}
 		b.service.serveOperation(w, r, matched)
 		return
 	}
-	if r.Method == http.MethodGet && r.URL.Path == workbenchPath+"/ui.js" {
-		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-		_, _ = w.Write([]byte(workbenchJS))
-		return
+	if r.Method == http.MethodGet {
+		var script string
+		switch r.URL.Path {
+		case workbenchPath + "/ui.js":
+			script = workbenchJS
+		case workbenchPath + "/delivery.js":
+			script = workbenchDeliveryJS
+		case workbenchPath + "/team.js":
+			script = web.TeamWorkflow
+		}
+		if script != "" {
+			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+			_, _ = w.Write([]byte(script))
+			return
+		}
 	}
 	if r.URL.Path != workbenchPath {
 		http.NotFound(w, r)
@@ -95,6 +111,10 @@ func (b *taskBrowser) serveWorkbench(w http.ResponseWriter, r *http.Request) {
 	issueID := r.URL.Query().Get("issue")
 	if !contract.ValidID(issueID, "issue") {
 		issueID = ""
+	}
+	projectID := r.URL.Query().Get("project")
+	if !contract.ValidID(projectID, "project") {
+		projectID = ""
 	}
 	status := http.StatusOK
 	switch r.Method {
@@ -112,6 +132,9 @@ func (b *taskBrowser) serveWorkbench(w http.ResponseWriter, r *http.Request) {
 		case "login":
 			if id := r.PostForm.Get("issue_id"); contract.ValidID(id, "issue") {
 				issueID = id
+			}
+			if id := r.PostForm.Get("project_id"); contract.ValidID(id, "project") {
+				projectID = id
 			}
 			loggedIn, err := b.authenticate(r.Context(), r.PostForm.Get("credential"))
 			if err != nil || !loggedIn.HasScope(catalog.ProjectList) {
@@ -133,6 +156,8 @@ func (b *taskBrowser) serveWorkbench(w http.ResponseWriter, r *http.Request) {
 			target := b.basePath + workbenchPath
 			if issueID != "" {
 				target += "?issue=" + issueID
+			} else if projectID != "" {
+				target += "?project=" + projectID
 			}
 			http.Redirect(w, r, target, http.StatusSeeOther)
 			return
@@ -149,10 +174,18 @@ func (b *taskBrowser) serveWorkbench(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_ = workbenchPage.Execute(w, struct {
-		BasePath  string
-		Principal ports.PrincipalID
-		Message   string
-		Issue     string
-		Write     bool
-	}{b.basePath, p.Name, message, issueID, p.HasScope(catalog.IssueCreate)})
+		BasePath   string
+		Principal  ports.PrincipalID
+		Message    string
+		Issue      string
+		Project    string
+		Write      bool
+		Resources  bool
+		Automation bool
+	}{
+		BasePath: b.basePath, Principal: p.Name, Message: message, Issue: issueID, Project: projectID,
+		Write: p.HasScope(catalog.IssueCreate), Resources: b.service.Gateway.ProjectResourceBackend() != nil &&
+			b.service.Ops[ports.OpProjectResourceList].Operation != "",
+		Automation: b.service.Ops[catalog.OpTriggerList].Operation != "",
+	})
 }

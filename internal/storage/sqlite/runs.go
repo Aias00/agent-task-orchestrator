@@ -94,6 +94,14 @@ func (s *Local) createTask(ctx context.Context, creation ports.TaskCreation, man
 				return e
 			}
 		}
+		if creation.Followup != nil {
+			if manifest != nil || creation.Run != nil {
+				return record.Error(ports.ErrBindingChanged)
+			}
+			if e = s.recordFollowup(ctx, tx, t, *creation.Followup); e != nil {
+				return e
+			}
+		}
 		if creation.Run != nil {
 			p := *creation.Run
 			if p.Task.ID != b.ID || p.Kind != ports.RunInitial {
@@ -288,6 +296,11 @@ func (s *Local) prepareRun(ctx context.Context, tx *sql.Tx, p ports.RunPreparati
 	}
 	if err = s.idle(ctx, tx, t); err != nil {
 		return out, err
+	}
+	if p.Kind != ports.RunInitial || t.active == nil {
+		if err := s.requireFollowupReady(ctx, tx, t, p.RunID, p.FollowupVersion); err != nil {
+			return out, err
+		}
 	}
 	switch p.Kind {
 	case ports.RunInitial:

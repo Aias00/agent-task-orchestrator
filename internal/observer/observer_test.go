@@ -48,6 +48,10 @@ func (m *memoryOutbox) Begin(_ context.Context, c ports.NoticeClaim, w *ports.Pa
 		m.row.State = ports.NoticeCancelled
 		return nil, nil
 	}
+	if c.Notice.Kind == ports.NoticeParent && w == nil {
+		m.row.State = ports.NoticePending
+		return nil, nil
+	}
 	m.row.State = ports.NoticeUnknown
 	return &ports.NoticeAttempt{Notice: m.row, AttemptID: "attempt-1", Binding: c.Binding}, nil
 }
@@ -114,6 +118,7 @@ func TestDeliveryGatesAndRestart(t *testing.T) {
 		kind                             ports.NoticeKind
 		badTarget, muted, questionClosed bool
 		parentStop, mirror, badProduct   bool
+		notifying                        bool
 		ambiguous, finishLost            bool
 		state                            ports.NoticeState
 		chain                            []string
@@ -124,9 +129,10 @@ func TestDeliveryGatesAndRestart(t *testing.T) {
 		{name: "question closed at begin", kind: ports.NoticeQuestion, questionClosed: true, state: ports.NoticeCancelled, chain: []string{"claim", "begin"}},
 		{name: "watchdog", kind: ports.NoticeWatchdog, state: ports.NoticeSent, chain: []string{"claim", "begin", "send", "finish"}},
 		{name: "parent current product", kind: ports.NoticeParent, state: ports.NoticeSent, chain: []string{"claim", "begin", "send", "finish"}},
-		{name: "parent STOP", kind: ports.NoticeParent, parentStop: true, state: ports.NoticeCancelled, chain: []string{"claim", "dispose"}},
+		{name: "parent notifying before restart", kind: ports.NoticeParent, notifying: true, state: ports.NoticeSent, chain: []string{"claim", "dispose", "claim", "begin", "send", "finish"}},
+		{name: "parent STOP", kind: ports.NoticeParent, parentStop: true, state: ports.NoticeCancelled, chain: []string{"claim", "begin"}},
 		{name: "mirror parent", kind: ports.NoticeParent, mirror: true, state: ports.NoticeCancelled, chain: []string{"claim", "dispose"}},
-		{name: "parent product changed", kind: ports.NoticeParent, badProduct: true, state: ports.NoticeCancelled, chain: []string{"claim", "dispose"}},
+		{name: "parent product changed", kind: ports.NoticeParent, badProduct: true, state: ports.NoticeCancelled, chain: []string{"claim", "begin"}},
 		{name: "wrong valid session", kind: ports.NoticeCompletion, badTarget: true, state: ports.NoticeUnsupported, chain: []string{"claim", "dispose"}},
 		{name: "muted repo", kind: ports.NoticeFailure, muted: true, state: ports.NoticeMuted, chain: []string{"claim", "dispose"}},
 		{name: "receipt for wrong attempt", kind: ports.NoticeCompletion, ambiguous: true, state: ports.NoticeUnknown, chain: []string{"claim", "begin", "send"}},
@@ -149,6 +155,9 @@ func TestDeliveryGatesAndRestart(t *testing.T) {
 			case ports.NoticeParent:
 				n.Origin.Kind = "child_task"
 				n.DedupeKey = "task-completed:parent:commit"
+				if tc.notifying {
+					p.Status = "notifying"
+				}
 				if tc.badProduct {
 					p.Final.Artifact.Commit = "other"
 				}
@@ -160,7 +169,7 @@ func TestDeliveryGatesAndRestart(t *testing.T) {
 			case ports.NoticeWatchdog:
 				n.DedupeKey = "watchdog:alert-1"
 			}
-			box := &memoryOutbox{row: n, closed: tc.questionClosed, finishLost: tc.finishLost}
+			box := &memoryOutbox{row: n, closed: tc.questionClosed || tc.parentStop || tc.badProduct, finishLost: tc.finishLost}
 			now := time.Now()
 			d := Dependencies{Role: role, Parents: parentFixture{p}, Outbox: box,
 				Rows: taskFixture{row: ports.TaskRecord{Summary: ports.TaskSummary{State: "completed"}}},
@@ -187,7 +196,17 @@ func TestDeliveryGatesAndRestart(t *testing.T) {
 			s := Schedule{ReadTimeout: time.Second, SendTimeout: time.Second, Sample: time.Minute}
 			o := &Observer{d: d, s: s, report: ports.ObserverReport{Counts: make(map[ports.NoticeState]int64)}}
 			o.dispatch(context.Background())
-			restarted := &Observer{d: d, s: s}
+			if tc.notifying {
+				if box.row.State != ports.NoticePending {
+					t.Fatalf("notifying completion was consumed: %s", box.row.State)
+				}
+				p.Status = "completed"
+				d.Parents = parentFixture{p}
+			}
+			restarted := &Observer{d: d, s: s, report: ports.ObserverReport{Counts: make(map[ports.NoticeState]int64)}}
+			if tc.notifying {
+				restarted.dispatch(context.Background())
+			}
 			restarted.dispatch(context.Background())
 			if !slices.Equal(box.chain, tc.chain) || box.row.State != tc.state {
 				t.Fatalf("chain %v, state %s", box.chain, box.row.State)
@@ -195,6 +214,9 @@ func TestDeliveryGatesAndRestart(t *testing.T) {
 			if tc.kind == ports.NoticeParent && tc.state == ports.NoticeSent &&
 				!reflect.DeepEqual(box.witness, &ports.ParentNoticeWitness{ParentID: "parent", FinalID: "final", Commit: "commit", Target: target, Epoch: 8}) {
 				t.Fatal("missing exact parent witness")
+			}
+			if (tc.parentStop || tc.badProduct) && box.witness != nil {
+				t.Fatalf("stale parent completion produced a witness: %+v", box.witness)
 			}
 		})
 	}

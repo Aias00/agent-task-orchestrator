@@ -234,6 +234,22 @@ def stop_pid_group(pid: int, birth: str, *, grace_seconds: float = 2.0) -> bool:
     state = disposition(pid, birth)
     if state == "unknown":
         return False
+    if state == "live":
+        try:
+            group = os.getpgid(pid)
+        except OSError:
+            return owned_group_exited(pid, birth)
+        if group != pid:
+            for sig, grace in ((signal.SIGTERM, grace_seconds), (signal.SIGKILL, 2.0)):
+                if disposition(pid, birth) == "live":
+                    try:
+                        os.kill(pid, sig)
+                    except (ProcessLookupError, PermissionError):
+                        pass
+                deadline = time.monotonic() + grace
+                while disposition(pid, birth) == "live" and time.monotonic() < deadline:
+                    time.sleep(0.05)
+            return disposition(pid, birth) in {"absent", "reused"}
     members = group_members(pid)
     if members is None:
         return False

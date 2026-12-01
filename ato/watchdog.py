@@ -373,7 +373,8 @@ def sync_alert_notifications(store: Store, task_id: str) -> None:
     state, alerts = store.get_watchdog(task_id)
     if state is None:
         return
-    muted = config.is_repo_muted(task["repo_root"])
+    settings = config.load_settings()
+    muted = not settings.get("notifications_enabled", True) or config.is_repo_muted(task["repo_root"], settings)
     observation = (state.get("metrics") or {}).get("observation") or {}
     fresh = (
         state.get("revision") == task["revision"]
@@ -392,7 +393,8 @@ def sync_alert_notifications(store: Store, task_id: str) -> None:
         key = f"watchdog:{alert['id']}"
         if key in watchdog_keys:
             continue  # Existing delivery is projected from the outbox.
-        if alert["notification_state"] in ("baseline_only", "sent", "unknown", "cancelled", "unsupported", "muted"):
+        if alert["notification_state"] in ("baseline_only", "sent", "unknown", "cancelled", "unsupported", "muted",
+                                           "failed", "unavailable"):
             continue
         if alert["state"] != "active":
             alert["notification_state"] = "cancelled"

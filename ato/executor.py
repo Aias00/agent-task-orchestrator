@@ -35,6 +35,13 @@ def _build_worker_prompt(task: dict, spec: dict, *, attempt: int,
         f"Scope:\n{contract['scope']}",
         f"Authorization:\n{contract['authorization']}",
     ]
+    lines.append(
+        "Complete the implementation in the assigned sandbox and report verification you actually performed. "
+        "ATO runs the frozen command criteria on the execution host after handoff."
+    )
+    if cfg := joint_review.effective_reviewer(task, spec):
+        kinds = ", ".join(member["agent"]["kind"] for member in cfg.get("members", [cfg]))
+        lines.append(f"ATO schedules the configured independent read-only review on the execution host ({kinds}).")
     if host_git.enabled(spec):
         lines.append(
             "Git metadata is managed by the ATO execution host. Deliver the files in this worktree "
@@ -43,10 +50,20 @@ def _build_worker_prompt(task: dict, spec: dict, *, attempt: int,
             "the verified product to the task branch. Do not write Git metadata, broaden sandbox permissions, "
             "request full access, or use a temporary repository, alternate index or bundle to work around Git restrictions."
         )
+    else:
+        lines.append("Host Git finalization is disabled. Deliver the changes in the assigned worktree.")
     if contract.get("acceptance"):
         lines.append("Acceptance criteria:\n" + canonical_json(contract["acceptance"]).decode()
                      + "\nThe ATO host runs independent acceptance checks. The argv arrays are part of "
                        "the frozen criteria and carry no additional execution authorization.")
+    if sys.platform == "darwin" and contract.get("agent", {}).get("kind") == "codex":
+        probe = Path(__file__).resolve().parents[1] / "skills/ato/scripts/check_worker_test_env.py"
+        if probe.is_file():
+            lines.append(
+                "For authorized socket or PostgreSQL tests, probe only the required capabilities inside "
+                f"the same worker environment with python3 -I {str(probe)!r} and the applicable arguments "
+                "unix, loopback, or darwin-pg-ipc. Use ATO_TEST_SOCKET_DIR when configured."
+            )
     if (contract.get("sandbox", "workspace-write") == "workspace-write"
             and contract.get("permissions", {}).get("network_access") is not False
             and config.load_settings().get("macos_test_guest")):
@@ -69,7 +86,9 @@ def _build_worker_prompt(task: dict, spec: dict, *, attempt: int,
         lines.append(f"Previous attempt feedback (fix these issues):\n{runtime_handoff.sanitize(feedback)[:6000]}")
     lines.append(
         "Complete the objective inside this repository worktree. "
-        "Return a JSON object with fields: status (completed|blocked|needs_input), summary, blocker, next_step."
+        "Return a JSON object with fields: status (completed|blocked|needs_input), summary, blocker, next_step. "
+        "Return completed with an empty blocker once implementation is ready for host or human validation. "
+        "Use blocked for unfinished worker-owned work and needs_input for a required human decision."
     )
     return "\n\n".join(lines)
 
@@ -117,6 +136,19 @@ def _checks_next_step(task_id: str, checks: list[dict]) -> str:
     issues = f"Fix failed independent checks ({failed})" if failed else "Verify the independent checks"
     return f"{issues}, then run `ato project recheck {task_id}`."
 
+def _host_check_reason(checks: list[dict]) -> str | None:
+    return next((c["diagnostic"]["code"] for c in checks
+                 if c.get("diagnostic") and c["diagnostic"]["code"] in product.HOST_CHECK_ERRORS), None)
+
+
+def _host_check_next_step(task_id: str, reason: str) -> str:
+    issue = ("Restore the frozen command's executable on the execution host"
+             if reason == "HOST_CHECK_EXECUTABLE_UNAVAILABLE"
+             else "Resolve the reported execution-host restriction within the frozen authorization")
+    return f"{issue}. Inspect status with check history for {task_id} before recheck or resume."
+
+
+
 
 def _guardrail_diff(task: dict, spec: dict) -> tuple[dict, list]:
     diff = product.collect_diff(task)
@@ -124,8 +156,16 @@ def _guardrail_diff(task: dict, spec: dict) -> tuple[dict, list]:
 
 
 def _check_product(store: Store, task: dict, spec: dict, run_id: str, diff: dict, *,
-                   attempt: int, stop_check, on_child, **check_options) -> tuple[list[dict], bool, dict, str | None]:
+                   attempt: int, stop_check, on_child, expected_product_id=None,
+                   **check_options) -> tuple[list[dict], bool, dict, str | None]:
+    if stop_check():
+        raise TaskError("STOPPED", task["id"])
     bound_product = product.product_id(task)
+    require(expected_product_id is None or bound_product == expected_product_id, "PRODUCT_CHANGED", task["id"])
+    store.append_event(task["id"], "host_checks_started", {
+        "execution_location": "execution_host", "attempt": attempt, "product_id": bound_product,
+        "criteria": [c["id"] for c in spec["worker_contract"]["acceptance"] if c["kind"] == "command"],
+    }, run_id=run_id)
     with runtime_failure.verification_dispatch(store, task["id"], run_id, "host_checks"):
         rows, passed = product.run_checks(task, spec, stop_check=stop_check, on_child=on_child,
                                           initial_product_id=bound_product, **check_options)
@@ -229,10 +269,9 @@ def _record_review_result(store, task, cfg, run_id, round_num, product_id, resul
         if result.detail or result.code == "INVALID_PROTOCOL":
             detail = safe_review_detail(ValueError(result.detail), secret_values())
         else:
-            detail = f"Reviewer failed with {result.code}. Inspect the review trace."
-        if joint_review.is_panel(cfg):
-            detail = joint_review.public(detail, task)
-        event = {"code": result.code, "detail": detail}
+            detail = f"Reviewer failed with {result.code} on the execution host. Inspect the review trace."
+        detail = joint_review.public(detail, task)
+        event = {"code": result.code, "detail": detail, "execution_location": "execution_host"}
         if result.code == "AUTH_BLOCKED" and result.metadata.get("auth_witness"):
             event["auth_witness"] = result.metadata["auth_witness"]
         store.append_event(task_id, "review_failed", event, run_id=run_id)
@@ -242,6 +281,15 @@ def _record_review_result(store, task, cfg, run_id, round_num, product_id, resul
                          product_id=product_id, reviewer_sha256=joint_review.digest(cfg))
     store.append_event(task_id, "review_finished", {"round": round_num, "verdict": result.verdict["verdict"]}, run_id=run_id)
     return None
+
+
+def _review_product(store, task, spec, run_id, *, product_id, round_num, **options):
+    store.append_event(task["id"], "host_review_started", {
+        "execution_location": "execution_host", "round": round_num, "product_id": product_id,
+        "reviewers": reviewer.host_review_preflight(joint_review.effective_reviewer(task, spec)),
+    }, run_id=run_id)
+    return reviewer.run_review_turn(task, spec, run_id, store=store, product_id=product_id,
+                                    round_num=round_num, **options)
 
 
 def submit(store: Store, repo: str | Path, spec_file: str | Path, *,
@@ -412,10 +460,15 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
     wt = Path(task["worktree_path"]).resolve()
     ignored = worktree.shared_links_for(task)
 
-    def stage(*, state="running", stage_id=None, step_id="worker") -> dict:
-        sid = stage_id or category
+    phase = None
+    step = "worker"
+
+    def stage(*, state="running", stage_id=None, step_id=None) -> dict:
+        sid = stage_id or phase or category
+        step_id = step_id or step
         return {
             "stage_id": sid, "category": category, "turn": turn,
+            "execution_location": "worker" if step_id == "worker" else "execution_host",
             "attempts": turn, "max_attempts": max_attempts,
             "execution_failures": execution_failures, "max_execution_failures": max_attempts,
             "verification_failures": verification_failures,
@@ -482,6 +535,7 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
             if stop_requested():
                 raise TaskError("STOPPED", task_id)
             turn += 1
+            phase, step = None, "worker"
             task = store.get_task(task_id)
             active_reviewer = joint_review.effective_reviewer(task, spec)
             max_review_rounds = (active_reviewer or {}).get("max_review_rounds", DEFAULT_MAX_REVIEW_ROUNDS)
@@ -515,7 +569,9 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
             )
             if stop_requested():
                 raise TaskError("STOPPED", task_id)
-            store.append_event(task_id, "worker_started", {"attempt": turn, "kind": worker_kind}, run_id=run_id)
+            store.append_event(task_id, "worker_started", {
+                "attempt": turn, "kind": worker_kind, "implementation_handoff": 1,
+            }, run_id=run_id)
             if not verification_only:
                 task_material.offer(store, task_id, run_id, input_snapshot, turn, recipient="worker", prompt=req.prompt)
             if not verification_only:
@@ -586,7 +642,8 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
             if wres.status == "needs_input":
                 q = inbox.ask_question(
                     store, task_id, kind="clarification",
-                    question=wres.summary, reason=wres.blocker or "Worker requested user input",
+                    question=joint_review.public(wres.summary, task),
+                    reason=joint_review.public(wres.blocker, task) or "Worker requested user input",
                 )
                 store.update_run(run_id, phase="settled", outcome="needs_input", settled_at=time.time())
                 store.update_task(
@@ -615,16 +672,18 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
                     return settle_blocked(failure_code or "WORKER_FAILED", wres.summary, outcome="failed")
                 store.update_task(task_id, stage=stage())
                 continue
-            if host_git.enabled(spec):
-                if wres.status != "completed":
-                    return settle_blocked("WORKER_FAILED", "The worker did not return a completed result.", outcome="failed")
-                if store.get_run(run_id)["child_pid"] is not None:
-                    return settle_blocked("CLEANUP_BLOCKED", f"Use ato stop {task_id} to verify worker cleanup.")
+            if wres.status != "completed" or wres.blocker:
+                return settle_blocked("WORKER_FAILED", "A completed handoff requires an empty worker blocker.",
+                                      outcome="failed")
+            if store.get_run(run_id)["child_pid"] is not None:
+                return settle_blocked("CLEANUP_BLOCKED", f"Use ato stop {task_id} to verify worker cleanup.")
+            store.append_event(task_id, "implementation_handoff", {"attempt": turn}, run_id=run_id)
             phase_passed("execution_failure")
 
             # Worker completion is only a claim; guardrails and host checks remain independent.
             task = store.get_task(task_id)
-            store.update_task(task_id, stage=stage(stage_id="verify", step_id="checks"))
+            phase, step = "verify", "checks"
+            store.update_task(task_id, stage=stage())
             diff_data, violations = _guardrail_diff(task, spec)
             if violations:
                 verification_failures += 1
@@ -638,6 +697,7 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
                 if verification_failures >= max_attempts:
                     return settle_blocked("GUARDRAIL_VIOLATION",
                                           f"Inspect violations with `ato project diff {task_id} --stat`")
+                phase, step = None, "worker"
                 store.update_task(task_id, stage=stage())
                 continue
             phase_passed("guardrail")
@@ -648,6 +708,8 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
             if snapshot_error:
                 return settle_blocked(snapshot_error, _changed_check_next_step(task_id, snapshot_error))
             if not checks_passed:
+                if reason := _host_check_reason(check_rows):
+                    return settle_blocked(reason, _host_check_next_step(task_id, reason))
                 verification_failures += 1
                 category = "verification_repair"
                 failed = [c for c in check_rows if c["state"] != "passed"]
@@ -663,6 +725,7 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
                 paused = repeated_pause()
                 if paused is not None:
                     return paused
+                phase, step = None, "worker"
                 store.update_task(task_id, stage=stage())
                 continue
             phase_passed("checks")
@@ -680,14 +743,15 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
                 review_kind = kind
                 review_round += 1
                 category = "review_rework"
-                store.update_task(task_id, stage=stage(stage_id="review", step_id="reviewer"))
+                phase, step = "review", "reviewer"
+                store.update_task(task_id, stage=stage())
                 review_task = ({**task, "appended_material": materials, "material_snapshot": input_snapshot}
                                if verification_only else task)
                 with runtime_failure.verification_dispatch(store, task_id, run_id, "reviewer"):
-                    rev = reviewer.run_review_turn(
-                        review_task, spec, run_id, round_num=review_round, previous_findings=previous_findings,
+                    rev = _review_product(
+                        store, review_task, spec, run_id, round_num=review_round, previous_findings=previous_findings,
                         resume_session_id=review_session, stop_check=stop_requested, on_child=on_child,
-                        on_activity=on_activity, runner_override=reviewer_runner, store=store,
+                        on_activity=on_activity, runner_override=reviewer_runner,
                         product_id=prod["product_id"],
                     )
                 if rev.code == "STOPPED" or (not uses_acpx and stop_requested()):
@@ -729,6 +793,7 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
                                                   f"Review round limit reached. Read ato project reviews {task_id} for all blockers.")
                         return settle_blocked("REVIEW_CHANGES_REQUESTED", "Resolve reviewer blockers: "
                                               + "; ".join(f"{f['file']}: {f['title']}" for f in previous_findings))
+                    phase, step = None, "worker"
                     store.update_task(task_id, stage=stage())
                     continue
                 if rev.verdict["verdict"] == "blocked":
@@ -736,6 +801,10 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
 
             if stop_requested():
                 raise TaskError("STOPPED", task_id)
+            if store.get_run(run_id)["child_pid"] is not None:
+                return settle_blocked("CLEANUP_BLOCKED", f"Use ato stop {task_id} to verify host process cleanup.")
+            if product.product_id(task) != prod["product_id"]:
+                return settle_blocked("PRODUCT_CHANGED", _changed_check_next_step(task_id, "PRODUCT_CHANGED"))
             # Bind the product to the selected material before settling checks and publication.
             prod = {**prod, "task_input": {**input_snapshot, "run_id": run_id, "at": input_snapshot.get("at")}}
             reset_progress()
@@ -851,12 +920,21 @@ def _finalize_host_git(store, task, run_id, *, stop_check=None, authority=None):
     )
     return store.finalize_host_git(task_id, run_id, stop_check=stop_check, authority=authority, notice=notice)
 
+def _require_local_control(store: Store, task: dict) -> None:
+    # Dedicated node state may contain historical cluster rows with origin "api".
+    require(task["origin_kind"] != host_git.CLUSTER_ORIGIN
+            and not (store.db_file.parent / "cluster-node" / "node-journal.db").exists(),
+            "CLUSTER_TASK_CONFIG_REQUIRED", task["id"])
+
+
+
 
 def validate_resume(store: Store, task_id: str, timeout_seconds: int | None = None, *, cluster_host=False, child_env=None) -> dict:
     if timeout_seconds is not None:
         legacy_timeout(timeout_seconds, "USAGE")
     task = store.get_task(task_id)
-    require(task["origin_kind"] != host_git.CLUSTER_ORIGIN or cluster_host, "CLUSTER_TASK_CONFIG_REQUIRED", task_id)
+    if not cluster_host:
+        _require_local_control(store, task)
     require(not host_git.receipt(task) or host_git.pending(task), "NOT_RESUMABLE", task_id)
     require(task["worktree_state"] == "present", "NOT_RESUMABLE", task_id)
     _ensure_idle(store, task)
@@ -915,21 +993,72 @@ def resume(store: Store, task_id: str, *, foreground: bool = False,
     return task_status_view(store, task_id)
 
 
-def recheck(store: Store, task_id: str, *, checks_only: bool = False, reviewer_runner=None) -> dict:
+def _recheck_implementation(store, task, implementation_product):
+    """Read the latest worker attempt and verify any explicit legacy attestation."""
+    task_id = task["id"]
+    require(not store.list_questions(task_id, state="open"), "NOT_RESUMABLE", task_id)
+    if task["active_run_id"]:
+        active = store.get_run(task["active_run_id"])
+        require(active["phase"] == "settled" and active["child_pid"] is None, "CLEANUP_BLOCKED", task_id)
+    runs = store.list_runs(task_id)
+    source = next((run for run in reversed(runs) if run["kind"] in {"initial", "resume"}), None)
+    if source:
+        require(source["phase"] == "settled" and source["child_pid"] is None, "CLEANUP_BLOCKED", task_id)
+    events = store.list_events(task_id, run_id=source["id"], limit=3,
+                               kinds=("worker_started", "worker_finished", "implementation_handoff")) if source else []
+    start = next((event for event in reversed(events) if event["kind"] == "worker_started"), None)
+    latest = events[-1] if events else {"kind": None, "detail": {}}
+    legacy = start and "implementation_handoff" not in start["detail"]
+    if implementation_product is None:
+        handed_off = latest["kind"] == "implementation_handoff" or (
+            legacy and latest["kind"] == "worker_finished" and latest["detail"].get("status") == "completed")
+        historical_completion = not events and (task["legacy_advisory_completion"] or task["status"] == "completed")
+        require(handed_off or historical_completion, "IMPLEMENTATION_REQUIRED", task_id)
+        return None
+
+    require(source and source["outcome"] == "blocked" and not source["worker_timed_out"] and not task["stop_requested"]
+            and legacy and latest["kind"] == "worker_finished" and latest["detail"].get("status") == "blocked",
+            "NOT_RESUMABLE", task_id, "An implementation attestation requires a settled legacy worker block.")
+    spec = task["spec"]
+    require(joint_review.effective_reviewer(task, spec) == spec.get("reviewer")
+            and sha256_bytes(canonical_json(spec)) == task["spec_sha256"], "BINDING_CHANGED", task_id)
+    try:
+        branch = worktree.git_text(task["worktree_path"], "symbolic-ref", "HEAD")
+        head = worktree.git_text(task["worktree_path"], "rev-parse", "HEAD")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise TaskError("BINDING_CHANGED", task_id) from None
+    require(branch == "refs/heads/" + task["branch"] and head == task["base_commit"] == spec["base_ref"],
+            "BINDING_CHANGED", task_id)
+    require(product.product_id(task) == implementation_product, "PRODUCT_CHANGED", task_id)
+    return source["id"]
+
+
+def recheck(store: Store, task_id: str, *, checks_only: bool = False, reviewer_runner=None,
+            implementation_product: str | None = None) -> dict:
     task = store.get_task(task_id)
+    _require_local_control(store, task)
+    require(task["origin_kind"] not in {"workflow", "child_task"}, "PARENT_TASK_CONTROL", task_id)
     _ensure_idle(store, task)
     worktree.verify_worktree(task)
     if host_git.enabled(task["spec"]):
         saved = host_git.receipt(task)
-        require(task["origin_kind"] != host_git.CLUSTER_ORIGIN, "CLUSTER_TASK_CONFIG_REQUIRED", task_id)
         require(saved and saved["state"] == "completed", "NOT_RESUMABLE", task_id,
                 detail="Resume the task to finish host Git finalization before using recheck.")
         require(product.product_id(task) == saved["product_id"], "PRODUCT_CHANGED", task_id)
+    require(implementation_product is None or (not checks_only and not host_git.enabled(task["spec"])),
+            "USAGE", task_id)
+    source_run = _recheck_implementation(store, task, implementation_product)
     owner = (os.getpid(), process.identity(os.getpid()))
     run = store.create_run(task_id, "recheck", expected_revision=task["revision"], owner=owner)
     run_id = run["id"]
     try:
-        return _recheck(store, task, run_id, checks_only=checks_only, reviewer_runner=reviewer_runner)
+        if source_run:
+            store.append_event(task_id, "implementation_confirmed", {
+                "source_run_id": source_run, "product_id": implementation_product,
+                "spec_sha256": task["spec_sha256"],
+            }, run_id=run_id)
+        return _recheck(store, task, run_id, checks_only=checks_only, reviewer_runner=reviewer_runner,
+                        implementation_product=implementation_product)
     except BaseException as exc:
         if isinstance(exc, KeyboardInterrupt):
             reason = "STOPPED"
@@ -945,7 +1074,8 @@ def recheck(store: Store, task_id: str, *, checks_only: bool = False, reviewer_r
         return task_status_view(store, task_id)
 
 
-def _recheck(store: Store, task: dict, run_id: str, *, checks_only: bool = False, reviewer_runner=None) -> dict:
+def _recheck(store: Store, task: dict, run_id: str, *, checks_only: bool = False, reviewer_runner=None,
+             implementation_product=None) -> dict:
     task_id = task["id"]
     spec = task["spec"]
     active_rev = joint_review.effective_reviewer(task, spec)
@@ -962,7 +1092,10 @@ def _recheck(store: Store, task: dict, run_id: str, *, checks_only: bool = False
         return task_status_view(store, task_id)
 
     def finish(reason, next_step, *, expected_revision=None, notice=None):
+        if reason is None:
+            require(store.get_run(run_id)["child_pid"] is None, "CLEANUP_BLOCKED", task_id)
         return store.settle_owned_run(task_id, run_id, reason=reason, product=prod, next_step=next_step,
+                                      stage=recheck_stage_value(phase, "blocked" if reason else "completed"),
                                       expected_revision=expected_revision, acpx=reason is None and joint_review.uses_acpx(active_rev),
                                       notice=notice)
 
@@ -975,10 +1108,14 @@ def _recheck(store: Store, task: dict, run_id: str, *, checks_only: bool = False
     started = time.monotonic()
     on_activity = runtime_control.activity_recorder(task_id, run_id)
 
-    def recheck_stage(phase):
-        store.update_task(task_id, stage={"stage_id": phase, "elapsed_seconds": time.monotonic() - started})
+    def recheck_stage_value(phase, state):
+        return {"stage_id": phase, "execution_location": "execution_host",
+                "elapsed_seconds": time.monotonic() - started,
+                "steps": [{"stage_id": phase, "step_id": "checks" if phase == "verify" else "reviewer",
+                           "state": state, "attempts": 1}]}
 
-    recheck_stage("verify")
+    phase = "verify"
+    store.update_task(task_id, stage=recheck_stage_value(phase, "running"))
     prod = task["product"]
     diff_data, violations = _guardrail_diff(task, spec)
     if violations:
@@ -987,7 +1124,7 @@ def _recheck(store: Store, task: dict, run_id: str, *, checks_only: bool = False
         return task_status_view(store, task_id)
     check_rows, passed, checked_product, snapshot_error = _check_product(
         store, task, spec, run_id, diff_data, attempt=1, stop_check=stop_requested, on_child=on_child,
-        on_activity=on_activity)
+        on_activity=on_activity, expected_product_id=implementation_product)
     if (task["product"] or {}).get("task_input"):
         checked_product = {**checked_product, "task_input": task["product"]["task_input"]}
     if host_git.receipt(task):
@@ -1003,10 +1140,12 @@ def _recheck(store: Store, task: dict, run_id: str, *, checks_only: bool = False
             return stopped()
         return record_result(snapshot_error, checks_passed=False)
     if not passed:
-        if not finish("CHECKS_FAILED", _checks_next_step(task_id, check_rows),
-                      notice=_failure_notice(task, run_id, "CHECKS_FAILED")):
+        reason = _host_check_reason(check_rows)
+        next_step = _host_check_next_step(task_id, reason) if reason else _checks_next_step(task_id, check_rows)
+        reason = reason or "CHECKS_FAILED"
+        if not finish(reason, next_step, notice=_failure_notice(task, run_id, reason)):
             return stopped()
-        return record_result("CHECKS_FAILED", checks_passed=False)
+        return record_result(reason, checks_passed=False)
 
     task = store.get_task(task_id)
     active_rev = joint_review.effective_reviewer(task, spec)
@@ -1015,7 +1154,7 @@ def _recheck(store: Store, task: dict, run_id: str, *, checks_only: bool = False
     if checks_only:
         reason = joint_review.approval_blocker(store, task_id, prod["product_id"], active_rev)
         try:
-            if host_git.receipt(task) and product.product_id(task) != prod["product_id"]:
+            if product.product_id(task) != prod["product_id"]:
                 reason = "PRODUCT_CHANGED"
             if not finish(reason, review_next_step if reason else None, expected_revision=task["revision"]):
                 return stopped()
@@ -1028,11 +1167,12 @@ def _recheck(store: Store, task: dict, run_id: str, *, checks_only: bool = False
         return record_result(reason)
 
     if active_rev:
-        recheck_stage("review")
+        phase = "review"
+        store.update_task(task_id, stage=recheck_stage_value(phase, "running"))
         with runtime_failure.verification_dispatch(store, task_id, run_id, "reviewer"):
-            rev = reviewer.run_review_turn(task, spec, run_id, round_num=1, runner_override=reviewer_runner,
-                                           stop_check=stop_requested, on_child=on_child, on_activity=on_activity,
-                                           store=store, product_id=prod["product_id"])
+            rev = _review_product(store, task, spec, run_id, round_num=1, runner_override=reviewer_runner,
+                                  stop_check=stop_requested, on_child=on_child, on_activity=on_activity,
+                                  product_id=prod["product_id"])
         if rev.code == "STOPPED":
             return stopped()
         detail = _record_review_result(store, task, active_rev, run_id, 1, prod["product_id"],
@@ -1046,7 +1186,7 @@ def _recheck(store: Store, task: dict, run_id: str, *, checks_only: bool = False
             if not finish(reason, rev.verdict["summary"]):
                 return stopped()
             return record_result(reason)
-    if host_git.receipt(task) and product.product_id(task) != prod["product_id"]:
+    if product.product_id(task) != prod["product_id"]:
         if not finish("PRODUCT_CHANGED", _changed_check_next_step(task_id, "PRODUCT_CHANGED")):
             return stopped()
         return record_result("PRODUCT_CHANGED")
@@ -1227,6 +1367,7 @@ def task_status_view(store: Store, task_id: str, *, include_check_history: bool 
                                     and active and (rev["run_id"] == active["id"]
                                                     or task["status"] == "completed"))} if rev else None),
         "product": task["product"],
+        "current_product_id": snapshot_id,
         **({"commit_on_completion": True, "host_finalization": finalization} if host_git.enabled(task["spec"]) else {}),
         "acceptance": (task["acceptance"] if not legacy and task["acceptance"] else
                        {"disposition": "not_recorded", "criteria": []}),

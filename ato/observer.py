@@ -14,6 +14,7 @@ import time
 from ato import codex_notify, config, process, watchdog
 from ato.spec import TaskError
 from ato.store import Store
+from ato.workflows import exception_notices
 
 
 def dispatch_pending(store: Store, *, sender=None) -> dict[str, int]:
@@ -28,7 +29,9 @@ def dispatch_pending(store: Store, *, sender=None) -> dict[str, int]:
             continue
         try:
             task = store.get_task(notice["task_id"])
-        except TaskError:
+        except TaskError as exc:
+            if exc.code == "NOT_FOUND":
+                store.update_notification(nid, state="cancelled", claim=claim, error="TASK_NOT_FOUND")
             continue
 
         if task["origin_kind"] == "workflow":
@@ -40,9 +43,10 @@ def dispatch_pending(store: Store, *, sender=None) -> dict[str, int]:
             continue
 
         target = notice["target_session"]
-        if notice["kind"] == "parent_task_completion":
+        if notice["kind"] == "parent_task_completion" or notice["kind"] in exception_notices.KINDS:
             try:
-                attempt = _begin_parent_notice(store, notice, claim)
+                begin = exception_notices.begin if notice["kind"] in exception_notices.KINDS else _begin_parent_notice
+                attempt = begin(store, notice, claim)
             except Exception:
                 store.update_notification(nid, state="pending", claim=claim)
                 continue
@@ -214,6 +218,7 @@ def serve(store: Store, *, poll_seconds: float = 2.0, stop_event: Event | None =
     _write_state(state_path, row)
     workflow_db = store.db_file.with_name(store.db_file.stem + "-workflows.db")
     node_journal = store.db_file.parent / "cluster-node" / "node-journal.db"
+    next_exception_sample = 0.0
     try:
         while not stop.is_set():
             if workflow_db.exists() and not node_journal.exists():
@@ -226,6 +231,13 @@ def serve(store: Store, *, poll_seconds: float = 2.0, stop_event: Event | None =
                     row.pop("parent_task_error", None)
             else:
                 row.pop("parent_task_error", None)
+            if workflow_db.exists() and not node_journal.exists() and time.monotonic() >= next_exception_sample:
+                try:
+                    exception_notices.sample(store)
+                    row.pop("parent_notification_error", None)
+                except Exception:
+                    row["parent_notification_error"] = "PARENT_NOTIFICATION_SAMPLE_FAILED"
+                next_exception_sample = time.monotonic() + 15
             try:
                 dispatch_pending(store)
             except Exception:

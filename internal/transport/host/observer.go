@@ -214,6 +214,26 @@ func (s *Services) ServeObserver(ctx context.Context) error {
 		_, _ = o.StopObserver(stop)
 		_ = os.Remove(layout.observerPath())
 	}()
+	if role == observer.LocalAuthority {
+		dispatch, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			poll := time.NewTicker(observerPoll)
+			defer poll.Stop()
+			for {
+				select {
+				case <-dispatch.Done():
+					return
+				case <-poll.C:
+					if err := s.App.DispatchFollowups(dispatch); err != nil && dispatch.Err() == nil {
+						fmt.Fprintln(os.Stderr, "ATO follow-up admission:", err)
+					}
+				}
+			}
+		}()
+		defer func() { cancel(); <-done }()
+	}
 	tick := time.NewTicker(observerPoll)
 	defer tick.Stop()
 	for {

@@ -2,7 +2,7 @@
 
 ## 启用和身份
 
-在已初始化的 Go 本机任务库上运行 `ato system collaboration-schema`。升级把协作侧库从 v1 迁到 v2，保留事项、事件游标、请求回执和派发意图。`ATO_PROJECT_CONTROL_ID` 默认是 `local`。接入已有侧库时使用它原来的控制端 ID。PostgreSQL 控制端使用 `ato cluster collaborate --config controller.json migrate`，集群任务库的版本独立管理。
+在已初始化的 Go 本机任务库上运行 `ato system collaboration-schema`。升级把协作侧库迁到 v4，保留事项、事件游标、请求回执和派发意图。`ATO_PROJECT_CONTROL_ID` 默认是 `local`。接入已有侧库时使用它原来的控制端 ID。PostgreSQL 控制端使用 `ato cluster collaborate --config controller.json migrate`，集群任务库的版本独立管理。
 
 本机命令沿用 `@local`。配置服务器或 MCP 后，用 `ato project collaborate principal --id alice --kind human` 注册对应的已认证主体。集群使用 `ato cluster collaborate --config controller.json principal --id alice --kind human`。用 `--active=false` 可停用此主体的协作访问。通过 `project_member` 可在单个项目内撤权。服务身份可以获得项目和 Agent 使用权，人工交接和退修决定要求已登记的 human。带 `read` 和 `human` 的审阅凭据可处理工作流，批准退修仍需原生任务的控制授权。
 
@@ -28,8 +28,12 @@ Squad 声明 `leader` 和 `members`。工作流模板固定 Squad 修订，声�
 3. 原生任务所有者用 `apply_repair`、批准理由和新的幂等键确认。引擎在同一父任务租约、STOP、图版本、run、generation 与产品围栏下提交，拒绝影响仍活跃或执行未知的分支。预览后新增或变化的受影响产品和人工决定要求重新提案。审批回执、修复节点索引和图修订在 DAG 权威事务内保存。已撤销的验收留在旧代次。修复通过后才重建该分支和 final，其他分支保留固定产物。
 4. 审批返回丢失时重发原请求正文及原键。项目管理员可用 `reconcile_repair` 从 DAG 权威找回回执，或取消尚无 DAG 回执的批准。未批准的提案可以 `cancel_repair`。两库各自保留独立回执。正在排空的协作存储仍允许对账。
 
+独立任务可以为当前已结算且阻塞的可核对产物发起同合同退修。提案携带 `target.task_id`、`run_id`、`product_id` 和理由，图版本字段为零。批准后，原生输入接口记录绑定产物的退修材料，原生恢复接口检查该 run 与持久 STOP，然后启动同一任务的新 run 或返回集群命令回执。事项回到模板的 `return_to`，并使用该阶段当前有效经办人。批准响应丢失后，仍有权限的原批准人可在活动模式用原键重放。当前项目管理员在活动或排空模式可用 `reconcile_repair` 按原批准键查询原生回执。查到受理就登记结果，确认恢复尚未发出时记录终止，保留已经存下的补充材料修订。结果不明时保留未结算状态。
+
 客户端可以通过 `GET /api/v1/issues/{issue_id}/task-links` 找到已关联的根任务，并经原有状态接口定位 child 与 final。旧任务可以通过事项的 `task-links` 入口显式关联。Go 会继续读取历史任务。Python 仍能处理已有格式的图。已修订的图要求 Go 调度和读取权威状态，本机父任务降级会拒绝这类记录。
 
-## 入口
+## 入口与可嵌入组件
 
 CLI 和 MCP 使用相同的应用操作。例如 `ato project collaborate team_workflow_action --json request.json` 对应 `ato_team_workflow_action`。集群 CLI 使用 `ato cluster collaborate --config controller.json team_workflow_action --json request.json`。JSON 参数包含 `issue_id` 或 `project_id`，需要重放时保留 `request_id`。CLI 接受 `--json -` 从标准输入读取。可从 REST 的 `/api/v1/openapi.json` 或 MCP 的工具目录发现操作。
+
+工作台可打包 [team-workflow.js](../../internal/presentation/web/team-workflow.js)。`<ato-issue-workflow issue-id="…">` 提供经办人、交接、阶段完成、退修预览、批准和恢复。`<ato-agent-pool project-id="…" repo="…">` 提供 Skill 来源、能力和节点预览。宿主可在连接组件前设置 `request(path, init)`，通过自己的已登录会话或同源代理请求 API。

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -19,12 +20,21 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/ingress"
 	"github.com/Aias00/agent-task-orchestrator/internal/vcs"
 	"github.com/Aias00/agent-task-orchestrator/internal/webhook"
 )
 
+type triggerDelegation struct {
+	Publisher  ports.PrincipalID `json:"publisher"`
+	Executor   ports.PrincipalID `json:"executor"`
+	Repository ports.RepoAlias   `json:"repository"`
+	Action     string            `json:"action"`
+}
+
 type automationConfig struct {
+	Delegations  []triggerDelegation                 `json:"trigger_delegations,omitempty"`
 	Control      string                              `json:"control_id"`
 	Remotes      map[string]vcs.Remote               `json:"remotes"`
 	Sources      map[string]webhook.AutomationSource `json:"sources"`
@@ -32,6 +42,7 @@ type automationConfig struct {
 }
 
 type automationSettings struct {
+	delegations     []triggerDelegation
 	control         string
 	remotes         map[string]*vcs.Client
 	ingress         webhook.AutomationIngress
@@ -43,6 +54,15 @@ func loadAutomation(path string) (out automationSettings, err error) {
 	if err := readConfig(path, &raw); err != nil || !contract.ValidToken(raw.Control) {
 		return out, contract.Error(ports.ErrInvalidServerConfig, nil)
 	}
+	for _, grant := range raw.Delegations {
+		if (grant.Publisher != "@local" && !contract.ValidAlias(string(grant.Publisher))) ||
+			!contract.ValidAlias(string(grant.Executor)) || grant.Publisher == grant.Executor ||
+			!contract.ValidAlias(string(grant.Repository)) ||
+			!slices.Contains([]string{"create", "remind", "resume"}, grant.Action) {
+			return out, contract.Error(ports.ErrInvalidServerConfig, nil)
+		}
+	}
+	out.delegations = raw.Delegations
 	out.control, out.remotes = raw.Control, map[string]*vcs.Client{}
 	out.ingress.Sources = map[string]webhook.AutomationSource{}
 	out.ingress.Slots = make(chan struct{}, 32)
@@ -97,12 +117,11 @@ func (a automationSettings) wire(gw *gateway.Gateway, cfg auth.Config) (webhook.
 		return a.ingress, contract.Error(ports.ErrBindingChanged, nil)
 	}
 	app.Remotes, app.TriggerSourceCurrent = a.remotes, a.ingress.Binding
-	app.TriggerGrantCurrent = func(c ports.Caller, alias ports.RepoAlias) bool {
-		if c == auth.LocalCaller() && control.Authority == ports.LocalAuthority {
-			return true
-		}
-		p, ok := cfg.Principals[c.Principal]
-		return ok && p.Authority == c.Authority && p.Repos[alias] && p.Scopes[ports.ScopeControl]
+	if app.TriggerGrantCurrent == nil {
+		app.TriggerGrantCurrent = host.ProjectTriggerGrant(cfg)
+	}
+	app.TriggerDelegationCurrent = func(publisher, executor ports.Caller, repo ports.RepoAlias, action string) bool {
+		return slices.Contains(a.delegations, triggerDelegation{Publisher: publisher.Principal, Executor: executor.Principal, Repository: repo, Action: action})
 	}
 	gw.Backend.Automation = true
 	a.ingress.Receiver = app

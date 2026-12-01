@@ -40,24 +40,31 @@ func (a *Local) recordAnswer(ctx context.Context, binding ports.TaskBinding, req
 		}
 		return q, nil
 	}
-	return perform(ctx, a, intent, func(ctx context.Context) error {
-		_, err := read(ctx)
-		return err
-	}, func(ctx context.Context) (ports.ControlReceipt, error) {
+	apply := func(ctx context.Context) (ports.ControlReceipt, error) {
 		q, err := write(ctx)
 		if err != nil {
 			return ports.ControlReceipt{}, err
 		}
 		return answered(binding, q)
-	}, func(ctx context.Context, _ ports.RequestRecord) (ports.ControlReceipt, error) {
+	}
+	return perform(ctx, a, intent, func(ctx context.Context) error {
+		_, err := read(ctx)
+		return err
+	}, apply, func(ctx context.Context, _ ports.RequestRecord) (ports.ControlReceipt, error) {
 		q, err := read(ctx)
 		if err != nil {
 			return ports.ControlReceipt{}, err
 		}
-		if q.State != "answered" {
+		var saved ports.ControlReceipt
+		if q.State == "answered" {
+			saved, err = answered(binding, q)
+		} else if checkOpen != nil {
+			// Parent answers can retry the compare-and-set while the same
+			// question is open. The writer rechecks epoch, generation and run.
+			saved, err = apply(ctx)
+		} else {
 			return ports.ControlReceipt{}, api(ports.ErrRequestUnresolved)
 		}
-		saved, err := answered(binding, q)
 		if err != nil {
 			return saved, err
 		}
@@ -81,6 +88,9 @@ func (a *Local) replayAcceptance(ctx context.Context, binding ports.TaskBinding,
 }
 
 func (a *Local) checkAcceptance(ctx context.Context, t ports.TaskRecord, req ports.AcceptRequest) error {
+	if err := task.ValidateStandaloneDecision(t, req.Binding); err != nil {
+		return err
+	}
 	if req.OccurrenceID != "" {
 		active, err := a.Rows.ActiveRunID(ctx, t.Summary.Task.ID)
 		if err != nil {

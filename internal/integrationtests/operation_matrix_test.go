@@ -22,9 +22,11 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/cli"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 	rest "github.com/Aias00/agent-task-orchestrator/internal/transport/http"
 )
@@ -401,7 +403,7 @@ func TestOperationMatrixCLI(t *testing.T) {
 			}
 			if tc.name == "mcp" {
 				if out.Len() != 0 {
-					t.Fatalf("MCP usage error wrote to stdout: %s", &out)
+					t.Fatalf("stdio MCP wrote a startup error to its protocol stream: %s", &out)
 				}
 				requireReply(t, decode[envelope.Result](t, stderr.Bytes()), want)
 				return
@@ -604,11 +606,12 @@ func TestOperationMatrixClusterAuthority(t *testing.T) {
 		operation ports.Operation
 		path      string
 		scope     ports.Scope
+		body      string
 	}{
-		{ports.OpRecheck, "recheck", ports.ScopeMaintain},
-		{ports.OpCleanup, "cleanup", ports.ScopeMaintain},
-		{ports.OpAsk, "ask", ports.ScopeControl},
-		{ports.OpSetReviewer, "reviewer", ports.ScopeMaintain},
+		{ports.OpRecheck, "recheck", ports.ScopeMaintain, `{"checks_only":true}`},
+		{ports.OpCleanup, "cleanup", ports.ScopeMaintain, `{"confirm":true}`},
+		{ports.OpAsk, "ask", ports.ScopeControl, `{"kind":"confirm","question":"Proceed?"}`},
+		{ports.OpSetReviewer, "reviewer", ports.ScopeMaintain, `{"kind":"codex"}`},
 	} {
 		t.Run(string(tc.operation), func(t *testing.T) {
 			f := newLocal(t)
@@ -641,6 +644,21 @@ func TestOperationMatrixClusterAuthority(t *testing.T) {
 				_, err = typed.SetReviewer(f.ctx, caller, ports.ReviewerRequest{TaskID: taskOne})
 			}
 			requireCode(t, err, ports.ErrForbidden)
+			reader := auth.Principal{Name: "reader", Token: fixturePrincipalToken, Authority: ports.ClusterAuthority,
+				Scopes: map[ports.Scope]bool{ports.ScopeRead: true}}
+			gw := &gateway.Gateway{Backend: gateway.Backend{Commands: typed, Authorizer: typed.Auth}}
+			cfg := auth.Config{Principals: map[ports.PrincipalID]auth.Principal{reader.Name: reader},
+				AllowedHosts: map[string]bool{"fixture.invalid": true}, MaxBodyBytes: 1 << 20}
+			post := func(authority ports.Authority) envelope.Result {
+				t.Helper()
+				h := (&rest.Service{Gateway: gw, Config: cfg, Ops: catalog.NetworkOperations(authority)}).NewHandler()
+				path := "/api/v1/tasks/" + string(taskOne) + "/" + tc.path
+				req := request(f.ctx, http.MethodPost, path, tc.body, "matrix")
+				req.Header.Set("Authorization", "Bearer "+reader.Token)
+				return replyFrom(t, h, req)
+			}
+			requireReply(t, post(ports.ClusterAuthority), ports.ErrForbidden)
+			requireReply(t, post(ports.LocalAuthority), ports.ErrNotFound)
 			python := decode[matrixReply](t, pythonMatrix(t, map[string]any{"operation": "authority", "cluster": true,
 				"arguments": map[string]any{"operation": tc.operation}}))
 			if python != (matrixReply{404, 1, ports.ErrNotFound}) {

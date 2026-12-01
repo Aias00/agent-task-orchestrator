@@ -55,6 +55,7 @@ type RunPreparation struct {
 	ChecksOnly            bool
 	VerificationOnly      bool // Final runs skip worker dispatch.
 	Request               *RequestIntent
+	FollowupVersion       string
 	LaunchToken           SHA256
 	LegacyTimeoutOverride *int64
 }
@@ -62,11 +63,12 @@ type RunPreparation struct {
 // LaunchIntent identifies the single permitted spawn of a prepared run.
 // Token references the private launch reservation. Launcher is host-observed.
 type LaunchIntent struct {
-	Run      RunBinding
-	Spec     SHA256
-	Token    SHA256
-	Launcher ProcessIdentity
-	Request  *RequestIntent
+	Run             RunBinding
+	Spec            SHA256
+	Token           SHA256
+	Launcher        ProcessIdentity
+	Request         *RequestIntent
+	FollowupVersion string
 }
 
 type LaunchSettlement struct {

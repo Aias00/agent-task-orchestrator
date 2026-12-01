@@ -106,8 +106,15 @@ func (a *ParentCommands) Accept(ctx context.Context, c ports.Caller, req ports.A
 			return out, false, err
 		}
 		decision, found, err := parent.ReplayMemberDecision(*member, occurrence, req.Note)
-		if err != nil || !found {
+		if err != nil {
 			return out, false, err
+		}
+		if !found {
+			if intent == nil {
+				return out, false, nil
+			}
+			savedRun, recorded, err := parent.FindLocalControl(snapshot, *intent)
+			return receiptFor(ch.Task, savedRun, ports.EffectApplied, nil), recorded, err
 		}
 		raw, err := json.Marshal(decision)
 		if err != nil {
@@ -117,7 +124,7 @@ func (a *ParentCommands) Accept(ctx context.Context, c ports.Caller, req ports.A
 		return receiptFor(ch.Task, run, ports.EffectApplied, detail), true, err
 	}
 	ctl := parent.Control{Fence: ports.ParentFence{ParentID: p.Task.ID, ChildName: ch.Task.ChildName, ControlEpoch: p.Epoch},
-		Kind: ports.CommandAccept, Actor: c.Principal, Origin: c.Origin, Acceptance: req.Binding, OccurrenceID: req.OccurrenceID, Note: req.Note}
+		Kind: ports.CommandAccept, Actor: c.Principal, Origin: c.Origin, Acceptance: req.Binding, OccurrenceID: req.OccurrenceID, Note: req.Note, LocalRequest: intent}
 	var apply func(context.Context) error
 	var release func()
 	defer func() {

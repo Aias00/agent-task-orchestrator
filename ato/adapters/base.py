@@ -485,7 +485,7 @@ def get_reviewer_runner(kind: str):
 
 
 def doctor_all(*, probe_versions: bool = False, probe_dsh_local: bool = False,
-               probe_dsh_provider: str | None = None, dsh_env: dict | None = None) -> dict:
+               probe_dsh_provider: str | None = None, dsh_env: dict | None = None, probe_sandbox: bool = True) -> dict:
     """Report CLI discovery separately from enforcement. Version calls are opt-in."""
     from ato.adapters.acpx import host_configuration
     from ato.adapters.pi import _path_guard_mjs
@@ -497,6 +497,8 @@ def doctor_all(*, probe_versions: bool = False, probe_dsh_local: bool = False,
     executables = {kind: config.resolve_executable(kind)
                    for kind in ("codex", "claude", "cursor", "agy", "pi")}
     versions = {}
+    acpx = host_configuration()
+    acpx_available = acpx is not None
     if probe_versions:
         version_env = config.without_dsh_credentials(dict(os.environ))
         for kind, exe in executables.items():
@@ -507,16 +509,28 @@ def doctor_all(*, probe_versions: bool = False, probe_dsh_local: bool = False,
                         versions[kind] = (res.stdout.strip().splitlines() or [""])[0][:120]
                 except (OSError, subprocess.SubprocessError):
                     pass
+        if acpx:
+            acpx_available = False
+            try:
+                res = subprocess.run([acpx["node"], "--version"], env=version_env,
+                                     capture_output=True, text=True, timeout=10)
+                if res.returncode == 0:
+                    version = (res.stdout.strip().splitlines() or [""])[0][:120]
+                    match = re.fullmatch(r"v?(\d+)\.\d+\.\d+(?:[-+].*)?", version)
+                    versions["codex_acpx"] = version
+                    acpx_available = bool(match and int(match[1]) >= 16)
+            except (OSError, subprocess.SubprocessError):
+                pass
 
     def inspect(role, kind):
-        exe = executables.get(kind)
-        available = bool(exe) if kind != "codex_acpx" else host_configuration() is not None
+        exe = (acpx or {}).get("launcher") if kind == "codex_acpx" else executables.get(kind)
+        available = acpx_available if kind == "codex_acpx" else bool(exe)
         outer = kind in OUTER_ROLES[role]
         modes = {}
         for mode in MODES[role]:
-            status = (sandbox_status(role, kind, mode, reports=reports) if outer
+            status = (sandbox_status(role, kind, mode, reports=reports, probe=probe_sandbox) if outer
                       else SandboxStatus(kind))
-            denied = (sandbox_status(role, kind, mode, network=False, reports=reports)
+            denied = (sandbox_status(role, kind, mode, network=False, reports=reports, probe=probe_sandbox)
                       if outer and role == "worker" else status)
             reason = "CLI or configured launcher is unavailable." if not available else ""
             if kind == "pi" and not _path_guard_mjs().is_file():
@@ -542,7 +556,8 @@ def doctor_all(*, probe_versions: bool = False, probe_dsh_local: bool = False,
                                             "protocol_verified": None, "authentication_verified": None,
                                             "provider_verified": None}},
                    "dsh": dsh_doctor(probe=probe_versions or probe_dsh_local or bool(probe_dsh_provider),
-                                     sandbox_reports=reports, provider_mode=probe_dsh_provider, env=dsh_env) | {"task_input": CAPABILITY}},
+                                     sandbox_reports=reports, provider_mode=probe_dsh_provider, env=dsh_env,
+                                     probe_sandbox=probe_sandbox) | {"task_input": CAPABILITY}},
         "reviewer_kinds": ["codex", "claude", "agy", "codex_acpx"],
         "reviewers": {k: inspect("reviewer", k) for k in ("codex", "claude", "agy", "codex_acpx")},
         "sandbox_available": sys.platform == "darwin" and SANDBOX_EXEC.is_file(),

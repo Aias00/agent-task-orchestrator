@@ -1,4 +1,5 @@
 """Bounded PostgreSQL fixture for standalone host Git node authority."""
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -11,6 +12,45 @@ execute_run = executor.execute_run
 
 
 class NodeHostGitTests(ClusterFixture, unittest.TestCase):
+    def test_file_only_handoff_runs_frozen_checks_on_the_bound_node(self):
+        spec = self.spec()
+        spec["worker_contract"]["acceptance"].append({
+            "id": "node-worktree", "kind": "command", "description": "Inspect node B's delivered file.",
+            "checks": [[sys.executable, "-c", "import os; from pathlib import Path; "
+                        "assert 'node-b' in Path.cwd().parts; "
+                        "assert Path('artifact.bin').read_bytes() == b'node-b'; "
+                        "assert 'ATO_CLUSTER_DSN' not in os.environ"]],
+        })
+        preview = self.call("validate", {"node": "node-b", "repo": "repo", "spec": spec})["data"]
+        self.assertEqual(preview["execution_node_id"], "node-b")
+        self.assertEqual(preview["host_validation"]["command_criteria"], ["node-worktree"])
+        self.assertFalse(preview["host_validation"]["git_finalization"])
+        receipt = self.submit(spec=spec, node="node-b")
+        control = self.claim()
+
+        def worker(req):
+            (req.worktree / "artifact.bin").write_bytes(b"node-b")
+            return WorkerResult("completed", "Delivered. Socket binding is confined by the worker environment.")
+
+        def spawn(store, task_id, run_id, **kwargs):
+            execute_run(store, task_id, run_id, worker_runner=worker)
+
+        with patch("ato.executor._spawn_background_run", side_effect=spawn):
+            result = self.apply(receipt, control)
+        self.assertEqual(result["state"], "acknowledged")
+        local_id = self.store.get(receipt["task_id"])["local_task_id"]
+        local = self.nodes["node-b"].local
+        status = executor.task_status_view(local, local_id)
+        self.assertEqual(status["status"], "completed")
+        self.assertEqual([check["state"] for check in status["checks"]], ["passed"])
+        self.assertNotIn("host_finalization", status)
+        with self.assertRaises(TaskError) as caught:
+            executor.recheck(local, local_id)
+        self.assertEqual(caught.exception.code, "CLUSTER_TASK_CONFIG_REQUIRED")
+        with self.assertRaises(TaskError) as missing:
+            self.nodes["node-a"].local.get_task(local_id)
+        self.assertEqual(missing.exception.code, "NOT_FOUND")
+
     def prepare(self):
         spec = self.spec()
         spec["worker_contract"]["commit_on_completion"] = True

@@ -26,6 +26,20 @@ func IsParentSpec(doc ports.JSONDocument) (bool, error) {
 	return false, nil
 }
 
+func LocalParentPreview(d ports.ParentDefinition) (ports.JSONDocument, error) {
+	repo := string(d.Spec.Repo.Alias)
+	if repo == "" {
+		repo = d.Spec.Repo.Root
+	}
+	order := make([]string, 0, len(d.Children))
+	for _, child := range d.Children {
+		order = append(order, child.Name)
+	}
+	return Encode(object{"valid": true, "role": "parent", "backend": "local", "repo": repo,
+		"spec_sha256": d.Digest, "base_commit": d.Spec.Base, "order": order, "max_parallel": d.MaxParallel,
+		"execution_policy": ports.ObserverOnly, "execution_deadline": nil})
+}
+
 func (c Codec) NormalizeParent(ctx context.Context, request ports.SpecNormalization) (ports.ParentDefinition, error) {
 	var out ports.ParentDefinition
 	raw, err := readSpecSource(request.Source)

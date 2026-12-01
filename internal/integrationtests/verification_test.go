@@ -15,6 +15,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
 	"github.com/Aias00/agent-task-orchestrator/internal/verification"
 )
 
@@ -77,6 +78,100 @@ func TestC12HostChecksRecordExecutionWithoutApprovingDrift(t *testing.T) {
 	requireCode(t, err, ports.ErrStopped)
 	if calls != 1 {
 		t.Fatal("late check crossed STOP")
+	}
+}
+
+type publishedRecheckCheckout struct {
+	ports.Worktrees
+	ports.Products
+	id                 ports.ProductID
+	reads, driftOnRead int
+}
+
+func (*publishedRecheckCheckout) Verify(_ context.Context, w ports.Worktree) (ports.Worktree, error) {
+	return w, nil
+}
+
+func (p *publishedRecheckCheckout) Snapshot(_ context.Context, w ports.Worktree) (ports.Product, error) {
+	return ports.Product{ID: p.id, Base: w.Base, Branch: w.Ref}, nil
+}
+
+func (*publishedRecheckCheckout) Diff(context.Context, ports.Worktree, bool) (ports.DiffView, error) {
+	return ports.DiffView{}, nil
+}
+
+func (p *publishedRecheckCheckout) ReconcileRef(_ context.Context, c ports.GitCandidate) (ports.GitPublication, error) {
+	p.reads++
+	if p.reads == p.driftOnRead {
+		return ports.GitPublication{State: ports.EffectPrepared, RefHead: &c.Expected}, nil
+	}
+	return ports.GitPublication{State: ports.EffectApplied, RefHead: &c.Commit}, nil
+}
+
+func TestLocalRecheckSettlesAgainstOriginalPublication(t *testing.T) {
+	f := newLocal(t)
+	base, tree, commit := ports.GitOID(strings.Repeat("1", 40)), ports.GitOID(strings.Repeat("2", 40)), ports.GitOID(strings.Repeat("3", 40))
+	checkout := &publishedRecheckCheckout{id: ports.ProductID("product-" + strings.Repeat("a", 64))}
+	binding := ports.TaskBinding{ID: taskOne, Kind: ports.StandaloneTask, Repository: f.repo}
+	doc := json.RawMessage(`{"worker_contract":{"acceptance":[],"commit_on_completion":true}}`)
+	spec := ports.FrozenSpec{Document: doc, Digest: contract.SHA256(doc), Base: base}
+	wt := ports.Worktree{Task: binding, Path: filepath.Join(f.root, "worktree"), Ref: "ato/" + string(taskOne), Base: base}
+	_, err := f.store.CreateTask(f.ctx, ports.TaskCreation{Task: ports.TaskRecord{Summary: ports.TaskSummary{Task: binding}, Spec: spec, Worktree: &wt}})
+	must(t, err)
+	receipt, err := contract.Encode(map[string]any{
+		"state": "completed", "run_id": runOne, "verified_run_id": runOne, "spec_sha256": spec.Digest,
+		"branch": wt.Ref, "base_commit": base, "product_id": checkout.id, "expected_ref": base,
+		"tree": tree, "candidate_commit": commit, "commit": commit,
+	})
+	must(t, err)
+	product, err := contract.Encode(map[string]any{"product_id": checkout.id, "run_id": runOne, "base": base,
+		"branch": wt.Ref, "commit": commit, "tree": tree, "host_finalization": receipt})
+	must(t, err)
+	caller := ports.Caller{Authority: ports.LocalAuthority, Origin: ports.OriginCLI, Principal: "@local"}
+	f.app.Worktrees = checkout
+	executor := &runtime.Executor{Rows: f.store, Runs: f.store, Material: f.store, Verify: f.store,
+		Worktrees: checkout, Products: checkout, Inspector: f.process, Locks: platform.Locks{},
+		Checks: runtime.HostChecks{Products: checkout}, StateRoot: f.root, RuntimeRoot: filepath.Join(f.root, "runtime")}
+	f.app.Launcher = launchFunc{launch: func(ctx context.Context, p ports.RunPreparation) (ports.LaunchReceipt, error) {
+		return ports.LaunchReceipt{State: ports.EffectApplied}, executor.Execute(ctx, p)
+	}}
+	_, err = f.app.Recheck(f.ctx, caller, ports.RecheckRequest{TaskID: taskOne})
+	requireCode(t, err, ports.ErrNotResumable)
+	fixtureSQL(t, f, "UPDATE tasks SET status='blocked',product_json=json_set(?, '$.host_finalization.state', 'pending') WHERE id=?", string(product), taskOne)
+	_, err = f.app.Recheck(f.ctx, caller, ports.RecheckRequest{TaskID: taskOne})
+	requireCode(t, err, ports.ErrNotResumable)
+	fixtureSQL(t, f, "UPDATE tasks SET status='completed',product_json=? WHERE id=?", string(product), taskOne)
+	for _, tc := range []struct {
+		checksOnly bool
+		drift      bool
+	}{
+		{checksOnly: true},
+		{},
+		{drift: true},
+	} {
+		wantState := ports.TaskState("completed")
+		wantReads := checkout.reads + 2
+		if tc.drift {
+			checkout.driftOnRead = wantReads
+			wantState = "blocked"
+		}
+		result, err := f.app.Recheck(f.ctx, caller, ports.RecheckRequest{TaskID: taskOne, ChecksOnly: tc.checksOnly})
+		must(t, err)
+		current, err := f.store.Task(f.ctx, taskOne)
+		must(t, err)
+		if current.Summary.State != wantState || current.Product == nil || current.Product.ID != checkout.id || checkout.reads != wantReads {
+			t.Fatalf("recheck did not settle against the original product: state=%s reads=%d result=%s", current.Summary.State, checkout.reads, result.Detail)
+		}
+		saved := decode[map[string]json.RawMessage](t, current.Product.Document)["host_finalization"]
+		if !bytes.Equal(saved, receipt) {
+			t.Fatalf("original publication receipt changed: %s", saved)
+		}
+		if !tc.drift && (result.RunID == nil || current.Product.Run.RunID != *result.RunID) {
+			t.Fatalf("product checks did not retain recheck provenance: %s", result.Detail)
+		}
+		if tc.drift && (current.Summary.Blocker == nil || *current.Summary.Blocker != ports.ErrHostGitConflict) {
+			t.Fatalf("ref drift did not settle with the expected reason: %s", result.Detail)
+		}
 	}
 }
 

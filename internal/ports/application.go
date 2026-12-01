@@ -21,6 +21,7 @@ type SubmitRequest struct {
 	SpecSource
 	Key        *RequestKey // CLI may omit; network submissions require a key.
 	Foreground bool        // Standalone local CLI only.
+	After      TaskID      // Standalone local CLI only.
 	// ExpectedRepository is an internal admission fence for a persisted local outbox.
 	ExpectedRepository *Repository
 }
@@ -302,7 +303,14 @@ type TaskSummary struct {
 	State        TaskState
 	Blocker      *ErrorCode
 	Updated      time.Time
-	Dependencies []TaskID `json:"-"`
+	Dependencies []TaskID        `json:"-"`
+	Followup     *FollowupStatus `json:"-"`
+}
+
+type FollowupStatus struct {
+	After    TaskID  `json:"after_task_id,omitempty"`
+	Sequence EventID `json:"sequence"`
+	Reason   string  `json:"reason,omitempty"`
 }
 
 type StatusView struct {
@@ -318,6 +326,7 @@ type StatusView struct {
 	SurfaceMember        *ChildSnapshot `json:"-"`
 	SurfaceStopped       bool           `json:"-"`
 	SurfaceRun           *RunID         `json:"-"`
+	SurfaceNode          *NodeID        `json:"-"`
 	NodeObservation      *NodeObservation
 	Document             JSONDocument            // Compatible fields supplied by the projections.
 	LegacyWorkflow       *WorkflowRunObservation `json:"-"`

@@ -22,9 +22,47 @@ func exposeTemp(mounts map[string]string, path string) string {
 	return path
 }
 
-func linuxPrefix(work, run, home, gate string, mode ports.SandboxMode, network bool, native []nativeMount, readonly map[string]string, gitPointer string, claude, protectEnvironment, preview bool) ([]string, error) {
+func linuxHostNetwork(networkAllowed bool) (string, error) {
+	if networkAllowed {
+		return "", nil
+	}
+	id, err := os.Readlink("/proc/self/ns/net")
+	if err != nil || id == "" {
+		return "", sandboxFailure("host network namespace identity is unavailable")
+	}
+	return id, nil
+}
+
+func linuxProbeArgs(work, run, home, self, outside, hostNetwork string, req ports.SandboxRequest) ([]string, error) {
+	mounts := make(map[string]string)
+	gate := exposeTemp(mounts, self)
+	preview := req.Role == ports.ProcessPreview
+	probeFile := outside
+	if preview {
+		if gate == self && !within(self, "/usr") {
+			mounts[self] = self
+		}
+		probeFile = mountRoot + "/probe-readonly"
+		readonly := filepath.Join(filepath.Dir(outside), "readonly")
+		if err := os.WriteFile(readonly, []byte("probe"), 0600); err != nil {
+			return nil, err
+		}
+		mounts[readonly] = probeFile
+	}
+	args, err := linuxPrefix(work, run, home, gate, req.Policy.Mode, hostNetwork, nil, mounts, "", false, req.Provider == ports.ProviderDSH, preview)
+	if err != nil {
+		return nil, err
+	}
+	args = append(args, gate, sandboxProbe, mountWorktree, mountRuntime, probeFile, string(req.Policy.Mode), "deny-links")
+	if preview {
+		args = append(args, outside)
+	}
+	return args, nil
+}
+
+func linuxPrefix(work, run, home, gate string, mode ports.SandboxMode, hostNetwork string, native []nativeMount, readonly map[string]string, gitPointer string, claude, protectEnvironment, preview bool) ([]string, error) {
 	args := []string{bubblewrap, "--unshare-user", "--disable-userns", "--unshare-pid", "--unshare-ipc", "--die-with-parent", "--cap-drop", "ALL"}
-	if !network {
+	if hostNetwork != "" {
 		args = append(args, "--unshare-net")
 	}
 	if preview {
@@ -88,14 +126,6 @@ func linuxPrefix(work, run, home, gate string, mode ports.SandboxMode, network b
 	}
 	args = append(args, "--remount-ro", "/run", "--chdir", mountWorktree, "--", apparmor, "-p", profileName, "--", gate,
 		sandboxGate, profileName, mountWorktree, mountRuntime, string(mode))
-	hostNetwork := ""
-	if !network {
-		var err error
-		hostNetwork, err = os.Readlink("/proc/self/ns/net")
-		if err != nil || hostNetwork == "" {
-			return nil, sandboxFailure("host network namespace identity is unavailable")
-		}
-	}
 	return append(args, hostNetwork, strconv.FormatBool(protectEnvironment)), nil
 }
 
@@ -281,7 +311,11 @@ func prepareLinux(req ports.SandboxRequest, cmd ports.ExecRequest, work, run, ho
 		cmd.Env = setEnv(cmd.Env, "HOME", mountRuntime+"/home")
 		cmd.Env = setEnv(cmd.Env, "DSH_HOME", mountRuntime+"/dsh")
 	}
-	prefix, err := linuxPrefix(work, scratch, home, gate, req.Policy.Mode, networkAllowed(req.Policy), binds, mounts, pointer, req.Provider == ports.ProviderClaude, dsh, req.Role == ports.ProcessPreview)
+	hostNetwork, err := linuxHostNetwork(networkAllowed(req.Policy))
+	if err != nil {
+		return cmd, err
+	}
+	prefix, err := linuxPrefix(work, scratch, home, gate, req.Policy.Mode, hostNetwork, binds, mounts, pointer, req.Provider == ports.ProviderClaude, dsh, req.Role == ports.ProcessPreview)
 	if err != nil {
 		return cmd, err
 	}

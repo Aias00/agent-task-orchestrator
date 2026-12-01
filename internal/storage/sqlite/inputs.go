@@ -9,6 +9,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
 var _ ports.TaskMaterialTx = (*Local)(nil)
@@ -60,6 +61,23 @@ func (s *Local) AppendInput(ctx context.Context, b ports.TaskBinding, actor port
 			return e
 		}
 		r, created, e := record.AppendInput(s.codec, inputRecords(rows), b.ID, actor, origin, req, func() error {
+			if p := req.ExpectedProduct; p != nil {
+				if b.Kind != ports.StandaloneTask || t.Summary.Task.Kind != ports.StandaloneTask {
+					return record.Error(ports.ErrUsage)
+				}
+				if err := task.ValidateStandaloneDecision(t.TaskRecord, p); err != nil {
+					return err
+				}
+				if t.active == nil || *t.active != p.RunID {
+					return record.Error(ports.ErrProductChanged)
+				}
+				if t.Stop {
+					return record.Error(ports.ErrStopped)
+				}
+				if t.Summary.State != "blocked" {
+					return record.Error(ports.ErrNotResumable)
+				}
+			}
 			if t.Summary.State == "completed" {
 				return record.Error(ports.ErrInputTaskCompleted)
 			}

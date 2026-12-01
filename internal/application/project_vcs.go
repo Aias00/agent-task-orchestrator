@@ -78,7 +78,13 @@ func (a *Projects) vcsAuthorize(ctx context.Context, c ports.Caller, s ports.VCS
 	if err != nil {
 		return err
 	}
-	if b.Repository.Alias != r.Remote.Alias {
+	if repos, ok := a.Tasks.(interface {
+		CheckProjectTaskRepo(context.Context, ports.Caller, ports.TaskBinding, ports.Operation, ports.RepoAlias) error
+	}); ok {
+		if err := repos.CheckProjectTaskRepo(ctx, c, b, op, r.Remote.Alias); err != nil {
+			return err
+		}
+	} else if b.Repository.Alias != r.Remote.Alias {
 		return api(ports.ErrBindingChanged)
 	}
 	return a.Repository.Read(ctx, run)
@@ -99,6 +105,9 @@ func (a *Projects) BindVCS(ctx context.Context, c ports.Caller, key ports.Reques
 	}
 	var replayed bool
 	err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
+		if err := a.vcsAllowed(tx, c, s, r, true); err != nil {
+			return err
+		}
 		out, replayed, err = projectReplay[ports.VCSReceipt](tx, c, key, "vcs.bind", []any{s, number, r.Binding()})
 		return err
 	})
@@ -354,6 +363,9 @@ func (a *Projects) sendVCS(ctx context.Context, c ports.Caller, r *vcs.Client, d
 	}
 	f, err := r.Create(ctx, s, d.Title, d.Body, marker)
 	if err != nil {
+		if vcs.CreateValidationRejected(err) {
+			return "failed", "external_validation_rejected", nil
+		}
 		if vcs.WriteDenied(err) {
 			return "failed", "external_write_denied", nil
 		}

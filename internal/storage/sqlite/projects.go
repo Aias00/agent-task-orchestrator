@@ -74,7 +74,7 @@ func MigrateProjects(ctx context.Context, taskDB, controlID string) error {
 				return err
 			}
 			return setVersion(ctx, tx, ports.ProjectSchemaVersion)
-		case 1, 2, ports.ProjectSchemaVersion:
+		case 1, 2, 3, 4, ports.ProjectSchemaVersion:
 			var stored int
 			if err := tx.QueryRowContext(ctx, "SELECT version FROM collab_meta WHERE singleton=1").Scan(&stored); err != nil {
 				return err

@@ -388,8 +388,36 @@ func TestC10ParentStopInvalidatesClaimedCompletion(t *testing.T) {
 	stale := ports.ParentNoticeWitness{ParentID: before.Task.ID, FinalID: id, Commit: before.Final.Artifact.Commit, Epoch: before.Epoch, Target: session}
 	engine := parent.Engine{Authority: p, LocalLeases: p}
 	requireCode(t, engine.RequestStop(f.ctx, before.Task.ID), ports.ErrNotResumable)
-	// Simulate STOP winning the storage fence after the observer read its witness.
-	must(t, p.RequestParentStop(f.ctx, before.Task.ID, before.Epoch))
+	requireCode(t, p.RequestParentStop(f.ctx, before.Task.ID, before.Epoch), ports.ErrNotResumable)
+	setStatus := func(status string) {
+		t.Helper()
+		doc := parentCheckpoint(t, before.Document)
+		doc["status"] = status
+		after := before
+		after.Document, err = contract.Encode(doc)
+		must(t, err)
+		must(t, p.SaveTransition(f.ctx, ports.ParentTransition{Before: before, After: after}))
+		before, err = p.Parent(f.ctx, before.Task.ID)
+		must(t, err)
+	}
+	setStatus("notifying")
+	requireCode(t, engine.RequestStop(f.ctx, before.Task.ID), ports.ErrNotResumable)
+	requireCode(t, p.RequestParentStop(f.ctx, before.Task.ID, before.Epoch), ports.ErrNotResumable)
+	before, err = p.Parent(f.ctx, before.Task.ID)
+	must(t, err)
+	if before.Stop || before.Epoch != stale.Epoch {
+		t.Fatalf("terminal STOP changed parent authority: %+v", before)
+	}
+	// Simulate reopening the parent and STOP winning the storage fence.
+	setStatus("queued")
+	must(t, engine.RequestStop(f.ctx, before.Task.ID))
+	stopped, err := p.Parent(f.ctx, before.Task.ID)
+	must(t, err)
+	if !stopped.Stop || stopped.Epoch != before.Epoch+1 {
+		t.Fatalf("STOP did not advance parent authority: %+v", stopped)
+	}
+	must(t, p.RequestParentStop(f.ctx, before.Task.ID, stopped.Epoch))
+	requireCode(t, p.RequestParentStop(f.ctx, before.Task.ID, before.Epoch), ports.ErrBusy)
 	attempt, err := f.store.Begin(f.ctx, *claim, &stale)
 	must(t, err)
 	history, err := f.store.NoticeHistory(f.ctx, id)

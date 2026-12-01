@@ -471,6 +471,9 @@ func (s Service) Recover(ctx context.Context, c ports.Caller, q ports.RecoverReq
 	return s.control(ctx, c, ports.OpRecover, q.Mutation, map[string]any{"run_id": q.RunID, "recovery_token": q.RecoveryToken, "evidence_sha256": q.EvidenceSHA256})
 }
 func (s Service) Accept(ctx context.Context, c ports.Caller, q ports.AcceptRequest) (ports.ControlReceipt, error) {
+	if q.Binding != nil && (!contract.ValidProduct(q.Binding.ProductID) || !contract.ValidID(string(q.Binding.RunID), "run")) {
+		return ports.ControlReceipt{}, contract.Error(ports.ErrUsage, nil)
+	}
 	args := map[string]any{"evidence": string(q.Note)}
 	if q.OccurrenceID != "" {
 		args["occurrence_id"] = q.OccurrenceID
@@ -492,7 +495,14 @@ func (s Service) InputAdd(ctx context.Context, c ports.Caller, q ports.InputAddR
 	if err != nil {
 		return ports.InputRecord{}, err
 	}
-	intent, err := s.request(c, ports.OpInputAdd, q.Key, &b.ID, map[string]any{"task_id": b.ID, "input": payload})
+	args := map[string]any{"task_id": b.ID, "input": payload}
+	if binding := q.ExpectedProduct; binding != nil {
+		if p != nil || !task.ValidStandaloneDecisionBinding(*binding) {
+			return ports.InputRecord{}, contract.Error(ports.ErrUsage, &b.ID)
+		}
+		args["expected_product"] = map[string]any{"product_id": binding.ProductID, "run_id": binding.RunID}
+	}
+	intent, err := s.request(c, ports.OpInputAdd, q.Key, &b.ID, args)
 	if err != nil {
 		return ports.InputRecord{}, err
 	}

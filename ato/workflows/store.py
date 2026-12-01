@@ -17,6 +17,7 @@ from ato.workflows.collaboration import capture
 from ato.task_identity import current_parent, new_parent_id, require_parent
 
 
+SCHEMA_VERSION = 3
 ACTIVE = """(status NOT IN ('completed', 'stopped', 'blocked', 'waiting_input')
              OR (stop_requested = 1 AND status != 'stopped'))
             AND COALESCE(json_extract(state_json, '$.cluster_mirror'), 0) = 0"""
@@ -35,13 +36,13 @@ class WorkflowStore:
         if self.path.exists():
             with self.connection(write=False) as con:
                 self.version = con.execute("PRAGMA user_version").fetchone()[0]
-            require(self.version in (2, 3) or (not readonly and self.version == 0), "UNSUPPORTED_VERSION")
+            require(self.version in (2, SCHEMA_VERSION) or (not readonly and self.version == 0), "UNSUPPORTED_VERSION")
         if readonly:
             return
         config.ensure_private_dir(self.locks)
-        if self.version == 3:
+        if self.version == SCHEMA_VERSION:
             return
-        self.version = 3
+        self.version = SCHEMA_VERSION
         # Changing journal mode cannot run inside the DDL transaction. Serialize initializers
         # across both operations and recheck the version after acquiring the lock.
         with (self.locks / "schema.lock").open("a+") as lock:
@@ -51,8 +52,8 @@ class WorkflowStore:
             os.chmod(self.path, 0o600)
             with self.connection(write=True) as con:
                 version = con.execute("PRAGMA user_version").fetchone()[0]
-                require(version in (0, 2, 3), "UNSUPPORTED_VERSION")
-                if version == 3:
+                require(version in (0, 2, SCHEMA_VERSION), "UNSUPPORTED_VERSION")
+                if version == SCHEMA_VERSION:
                     return
                 if version == 0:
                     con.execute("PRAGMA journal_mode=WAL")
@@ -71,7 +72,7 @@ class WorkflowStore:
                 else:
                     con.execute("DROP INDEX IF EXISTS workflows_active")
                 con.execute(f"CREATE INDEX workflows_active ON workflows(created_at DESC, id) WHERE {ACTIVE}")
-                con.execute("PRAGMA user_version=3")
+                con.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                 con.commit()
 
     @contextmanager

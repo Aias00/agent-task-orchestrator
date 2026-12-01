@@ -78,6 +78,17 @@ func ReloadProjectCaller(cfg auth.Config) func(context.Context, ports.Caller) (c
 	}
 }
 
+func ProjectTriggerGrant(cfg auth.Config) func(ports.Caller, ports.RepoAlias, ports.Scope) bool {
+	return func(c ports.Caller, alias ports.RepoAlias, scope ports.Scope) bool {
+		if c == auth.LocalCaller() {
+			_, exists := cfg.Repositories[alias]
+			return exists
+		}
+		p, ok := cfg.Principals[c.Principal]
+		return ok && p.Authority == c.Authority && p.Repos[alias] && p.Scopes[scope]
+	}
+}
+
 func (s *Services) configureProjects(cfg auth.Config) {
 	if s.ProjectStore == nil {
 		return
@@ -97,6 +108,10 @@ func (s *Services) configureProjects(cfg auth.Config) {
 	if s.Gateway.Backend.Resources != nil {
 		a.ResourceAuth = s.App.Authorization
 	}
+	if cfg.Repositories == nil {
+		cfg.Repositories = s.Queries.Repos
+	}
+	a.TriggerGrantCurrent = ProjectTriggerGrant(cfg)
 	a.TeamNodes = func(ctx context.Context, c ports.Caller) ([]ports.NodeObservation, error) {
 		report, err := Doctor(ctx, s.Layout, false)
 		if err != nil {

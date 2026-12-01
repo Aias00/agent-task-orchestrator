@@ -85,7 +85,9 @@ func (s *Parents) WithLocalAnswerFence(ctx context.Context, f ports.ParentFence,
 		return err
 	}
 	defer lease.Release()
-	if err := s.read(ctx, func(tx *sql.Tx) error {
+	// Keep the parent writer until the decision is durable in the separate
+	// task database, including when the caller cancels during the callback.
+	return s.write(context.WithoutCancel(ctx), func(tx *sql.Tx) error {
 		p, err := s.parent(ctx, tx, f.ParentID)
 		if err != nil {
 			return err
@@ -102,9 +104,9 @@ func (s *Parents) WithLocalAnswerFence(ctx context.Context, f ports.ParentFence,
 			ch.State == "invalidating" || ch.State == "invalidated" || ch.State == "resetting" {
 			return record.Error(ports.ErrStaleRequest)
 		}
-		return nil
-	}); err != nil {
-		return err
-	}
-	return answer(ctx)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return answer(ctx)
+	})
 }

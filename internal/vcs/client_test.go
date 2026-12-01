@@ -138,3 +138,83 @@ func TestTriggerVCSProviderContracts(t *testing.T) {
 		})
 	}
 }
+
+func TestCreateValidationOnlyClassifiesDefiniteRejection(t *testing.T) {
+	const noCommits = `{"message":"Validation Failed","errors":[{"resource":"PullRequest","code":"custom","message":"No commits between main and ato/work"}]}`
+	for _, tc := range []struct {
+		name, provider, reply string
+		definite              bool
+	}{
+		{"no commits", "github", noCommits, true},
+		{"different provider", "gitea", noCommits, false},
+		{"duplicate", "github", `{"message":"Validation Failed","errors":[{"resource":"PullRequest","code":"custom","message":"A pull request already exists"}]}`, false},
+		{"truncated", "github", noCommits[:len(noCommits)-1], false},
+		{"exceeds limit", "github", noCommits + strings.Repeat(" ", 32<<10), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := NewClient(Remote{Provider: tc.provider, APIURL: "https://provider.fixture.invalid",
+				Repository: "org/demo", Alias: "demo"}, "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.HTTP.Transport = fixtureTransport(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/repos/org/demo/pulls" {
+					t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(tc.reply))
+			})
+			_, err = c.Create(t.Context(), ports.VCSSubject{Head: "ato/work", Base: "main"}, "Work", "", "fixture")
+			if !Rejected(err) || WriteDenied(err) != tc.definite {
+				t.Fatalf("create classification = %v, definite = %t", err, WriteDenied(err))
+			}
+		})
+	}
+}
+
+func TestCollaborationDeliveryGitHubCIPaginatesCheckRuns(t *testing.T) {
+	c, err := NewClient(Remote{Provider: "github", APIURL: "https://provider.fixture.invalid",
+		Repository: "fixture/demo", Alias: "demo"}, "reader", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var unavailable bool
+	c.HTTP.Transport = fixtureTransport(func(w http.ResponseWriter, r *http.Request) {
+		page := r.URL.Query().Get("page")
+		if r.URL.Query().Get("per_page") != "100" {
+			t.Fatal("missing page size")
+		}
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/check-runs") && page == "1":
+			runs := make([]map[string]string, 100)
+			for i := range runs {
+				runs[i] = map[string]string{"name": "first page", "status": "completed", "conclusion": "success"}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 101, "check_runs": runs})
+		case strings.HasSuffix(r.URL.Path, "/check-runs") && page == "2":
+			if unavailable {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 101, "check_runs": []map[string]string{
+				{"name": "page two", "status": "completed", "conclusion": "failure"},
+			}})
+		case strings.HasSuffix(r.URL.Path, "/statuses") && page == "1":
+			_ = json.NewEncoder(w).Encode([]map[string]string{{"context": "classic", "state": "success"}})
+		default:
+			t.Fatalf("unexpected CI request: %s", r.URL)
+		}
+	})
+	sha := ports.GitOID(strings.Repeat("a", 40))
+	f := ports.VCSFact{Commit: sha, CIState: "unknown"}
+	c.observeCI(t.Context(), &f)
+	if f.CIState != "observed" || len(f.CI) != 102 || f.CI[100].Conclusion != "failure" || f.CI[101].Name != "classic" {
+		t.Fatalf("missing paged CI facts: %s, %d checks", f.CIState, len(f.CI))
+	}
+	unavailable = true
+	f = ports.VCSFact{Commit: sha, CIState: "unknown"}
+	c.observeCI(t.Context(), &f)
+	if f.CIState != "unknown" || len(f.CI) != 0 {
+		t.Fatalf("an incomplete collection was published: %+v", f)
+	}
+}

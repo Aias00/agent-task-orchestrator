@@ -1,0 +1,29 @@
+# ATO 文档索引
+
+[安装与快速开始](../README.md)提供当前 Go 入口和 v2.4.0 Python 兼容范围。运行及验收以相应版本的接口、源码和隔离夹具为准。
+
+## 运行与部署
+
+- [CLI 与任务规范](cli-and-spec.md)
+- [父子任务合同](parent-child-tasks.md)
+- [Worker 交付与宿主验收](host-validation-handoff.md)
+- [Go 操作手册](go/operator/README.md)
+- [Go 发行、升级与回滚](go/operator/go-release.md)
+- [服务部署](deployment-hardening.md)
+- [HTTP 观测](observability.md)
+- [MCP 和 HTTP API](mcp-api.md)
+
+## 项目协作
+
+- [Multica 协作交付与验收入口](multica-collaboration-delivery.md)
+- [工作台部署](workbench-self-hosting.md)
+- [自动化与 Git 交付](trigger-vcs.md)
+- [飞书接入](feishu-webhook.md)
+
+## 设计和历史基线
+
+- [Go 集成与操作矩阵](go/implementation.md)
+- [Go 架构改造计划](go-rearchitecture-plan.md)
+- [参考升级计划](reference-upgrade-plan.md)
+- [早期统一入口契约](ato-unified-contract.md)
+- [历史同仓接续设计](ato-same-repo-followups.md)

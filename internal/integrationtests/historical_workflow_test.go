@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -48,6 +49,7 @@ type historicalChildRuntime struct {
 	parent.ChildRuntime
 	store   *sqlite.Local
 	attempt ports.Attempt
+	owner   ports.OwnerID
 }
 
 func (r historicalChildRuntime) Inspect(ctx context.Context, b ports.TaskBinding) (ports.StatusView, bool, error) {
@@ -59,6 +61,9 @@ func (r historicalChildRuntime) Inspect(ctx context.Context, b ports.TaskBinding
 	if run != nil {
 		current = &run.Binding.RunID
 		run.Binding.Attempt = r.attempt
+		if r.owner != "" {
+			run.Binding.Owner = r.owner
+		}
 	}
 	idle, err := r.store.RuntimeIdle(ctx, b.ID, current)
 	return ports.StatusView{Run: run, Task: row.Summary}, idle, err
@@ -186,11 +191,15 @@ func TestHistoricalLocalWorkflowReadmissionUsesAuthoritativeCheckpoint(t *testin
 }
 
 func TestGenerationCheckoutChecksAndHistoricalProductExport(t *testing.T) {
+	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
+		t.Skip("requires explicit permission for temporary local Git processes")
+	}
 	f := newLocal(t)
 	must(t, os.Mkdir(f.repo.Root, 0700))
-	workflowGit(t, f.repo.Root, "init")
-	workflowGit(t, f.repo.Root, "commit", "--allow-empty", "-m", "fixture")
-	base := ports.GitOID(workflowGit(t, f.repo.Root, "rev-parse", "HEAD"))
+	runGit := fixtureGit(t, f)
+	runGit(f.repo.Root, "init")
+	runGit(f.repo.Root, "commit", "--allow-empty", "-m", "fixture")
+	base := ports.GitOID(runGit(f.repo.Root, "rev-parse", "HEAD"))
 	gen := ports.Generation(1)
 	child := ports.TaskBinding{ID: record.StableTaskID(taskOne, "build"), ParentID: pointer(taskOne),
 		ChildName: "build", Kind: ports.ChildTask, Generation: &gen, Repository: f.repo}
@@ -202,7 +211,7 @@ func TestGenerationCheckoutChecksAndHistoricalProductExport(t *testing.T) {
 		}}
 	wt := ports.Worktree{Task: child, Base: base, Path: filepath.Join(git.WorktreesDir, string(checkout)), Ref: "ato/" + string(checkout)}
 	wt.Task.LocalTaskID = &checkout
-	workflowGit(t, f.repo.Root, "worktree", "add", "-b", wt.Ref, wt.Path, string(base))
+	runGit(f.repo.Root, "worktree", "add", "-b", wt.Ref, wt.Path, string(base))
 	doc := ports.JSONDocument(`{"worker_contract":{"acceptance":[{"id":"fixture","kind":"command","checks":[["/usr/bin/true"]]}]}}`)
 	spec := ports.FrozenSpec{Document: doc, Base: base, Digest: contract.SHA256(doc), Repo: f.repo}
 	row, err := f.store.CreateTask(f.ctx, ports.TaskCreation{Task: ports.TaskRecord{Summary: ports.TaskSummary{Task: child},
@@ -238,9 +247,15 @@ func TestGenerationCheckoutChecksAndHistoricalProductExport(t *testing.T) {
 	must(t, err)
 	_, err = db.Exec("UPDATE tasks SET status='completed',product_json=? WHERE id=?", string(saved), child.ID)
 	must(t, err)
-	backend := parent.LocalBackend{Store: f.store, Git: git, Runtime: historicalChildRuntime{store: f.store, attempt: 1}}
+	backend := parent.LocalBackend{Store: f.store, Git: git, Runtime: historicalChildRuntime{store: f.store, attempt: 1, owner: "fixture-owner"}}
 	ex := ports.ChildExecution{Parent: taskOne, Frozen: row.Spec, Manifest: ports.IntegrationManifest{Base: base},
 		Child: ports.ChildSnapshot{Task: child, Generation: gen, RunID: pointer(runOne)}}
+	report, err := backend.QueryChild(f.ctx, ex)
+	must(t, err)
+	if report.State != "verified" || report.Run == nil || report.Product == nil ||
+		report.Product.Run.Owner != "fixture-owner" || !reflect.DeepEqual(report.Product.Run, report.Run.Binding) {
+		t.Fatalf("product did not retain the verified run binding: %+v", report)
+	}
 	artifact, err := backend.ExportChild(f.ctx, ex)
 	must(t, err)
 	if artifact.RunID != runOne || artifact.TaskID != child.ID || artifact.Generation != gen || artifact.ProductID != product.ID {

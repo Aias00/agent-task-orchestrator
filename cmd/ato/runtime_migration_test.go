@@ -201,6 +201,52 @@ fi
 	}
 }
 
+func TestRuntimeCLICodexLargeEventBeforeResult(t *testing.T) {
+	f := newRuntimeCLI(t, fixtureFindOutput+`
+/usr/bin/awk 'BEGIN {for (i = 0; i < 16384; i++) printf "%0128d", 0; print ""}'
+`+fixtureWorkerOK)
+	args := f.spec(t, `{"objective":"Settle after a large worker event","scope":"synthetic worktree","authorization":"local fixture",
+		"acceptance":[{"id":"check","kind":"command","description":"independent fixture check","checks":[["/usr/bin/true"]]}]}`, "")
+	task := runtimeTaskID(t, f.call(t, append([]string{"run", "--foreground"}, args...)...))
+	row := requireRuntimeState(t, f, task, "completed", "")
+	if row.Product == nil {
+		t.Fatal("worker output prevented the verified product from settling")
+	}
+}
+
+func TestRuntimeCLIIncompleteCodexPackageLeavesNoTask(t *testing.T) {
+	f := newRuntimeCLI(t, fixtureFindOutput+fixtureWorkerOK)
+	root := filepath.Join(f.root, "codex-package")
+	for _, dir := range []string{"bin", "codex-resources", "codex-path"} {
+		requireNoError(t, os.MkdirAll(filepath.Join(root, dir), 0700))
+	}
+	executable := filepath.Join(root, "bin", "codex")
+	requireNoError(t, os.Rename(os.Getenv("ATO_CODEX_BIN"), executable))
+	t.Setenv("ATO_CODEX_BIN", executable)
+	requireNoError(t, os.WriteFile(filepath.Join(root, "codex-package.json"), []byte(`{
+		"layoutVersion":1,"variant":"codex","entrypoint":"bin/codex","execServer":"bin/codex-exec-server",
+		"resourcesDir":"codex-resources","pathDir":"codex-path"}`), 0600))
+	const missing = "codex-code-mode-host"
+	if report := f.call(t, "agent", "doctor"); !strings.Contains(string(report), missing) {
+		t.Fatalf("doctor did not diagnose missing package component: %s", report)
+	}
+	args := f.spec(t, `{"objective":"Run a synthetic check","scope":"synthetic checkout","authorization":"local fixture",
+		"acceptance":[{"id":"check","kind":"command","description":"independent fixture check","checks":[["/usr/bin/true"]]}]}`, "")
+	command := exec.CommandContext(t.Context(), f.bin, append([]string{"--ato-cli-fixture", "run"}, args...)...)
+	command.Dir = f.root
+	raw, err := command.Output()
+	reply := value[envelope.Result](t, raw)
+	if err == nil || reply.OK || reply.Error == nil || reply.Error.Code != ports.ErrUnsupportedCapability ||
+		!strings.Contains(reply.Error.Message, missing) {
+		t.Fatalf("run did not reject the missing helper: %s, %v", raw, err)
+	}
+	rows, err := f.store.Tasks(t.Context(), nil)
+	requireNoError(t, err)
+	if len(rows) != 0 {
+		t.Fatalf("failed worker preflight created %d task rows", len(rows))
+	}
+}
+
 func TestRuntimeBackgroundGroups(t *testing.T) {
 	for _, kind := range []string{"worker", "reviewer", "check", "sigterm", "fast"} {
 		t.Run(kind, func(t *testing.T) {

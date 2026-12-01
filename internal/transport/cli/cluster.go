@@ -65,12 +65,14 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		fs.BoolVar(&aggregate, "aggregate", false, "read authorized action items across tasks")
 	}
 	op := ports.Operation(strings.ReplaceAll(action, "-", "_"))
+	_, automationOperation := catalog.AutomationOperations[op]
+	projectOperation := catalog.WorkbenchOperation(op)
 	var overview bool
 	if op == ports.OpStatus {
 		fs.BoolVar(&overview, "overview", false, "Show a compact parent task table")
 	}
 	if action != "project-migrate" && action != "serve" && action != "mcp" && action != "init" && action != "migrate" && action != "configure" && action != "scheduler" && action != "rollback-check" {
-		if _, ok := catalog.LocalOperations[op]; !ok {
+		if _, ok := catalog.Metadata(op); !ok {
 			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 		}
 	}
@@ -95,6 +97,9 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		*parentNotices && action != "scheduler" ||
 		action != "rollback-check" && *targetSchema != 0 || action == "rollback-check" && (!*confirm || *targetSchema == 0) {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+	}
+	if automationOperation && *automationPath == "" {
+		return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 	}
 	if action == "serve" {
 		if err := validateServeUnixFlags(fs); err != nil {
@@ -163,7 +168,11 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.FromError(err))
 	}
 	gw.Backend.Projects = projects
-	if *automationPath != "" && (action == "serve" || action == "mcp") {
+	if projects != nil {
+		gw.Backend.Resources = projects
+	}
+	background := action == "serve" || action == "mcp" || action == "scheduler"
+	if *automationPath != "" && (background || projectOperation) {
 		automation, err := loadAutomation(*automationPath)
 		if err != nil {
 			return emit(opts, envelope.FromError(err))
@@ -171,7 +180,9 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		if _, err := automation.wire(gw, cfg.Auth); err != nil {
 			return emit(opts, envelope.FromError(err))
 		}
-		defer automationWorker(ctx, opts, gw)()
+		if background {
+			defer automationWorker(ctx, opts, gw)()
+		}
 	}
 	principal := cfg.Auth.Principals[cfg.Auth.StdioPrincipal]
 	switch action {
@@ -254,13 +265,13 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	finish := func(res envelope.Result) int {
 		return emitTaskStatus(opts, ingress.Finish(ctx, gw.Backend.Ingress, attempt, res), overview)
 	}
-	if _, enabled := catalog.WorkbenchFields[op]; enabled {
+	if projectOperation {
 		args, err = workbenchJSON(*jsonArgs)
 		if err != nil {
 			return finish(envelope.FromError(err))
 		}
 	}
-	if path, ok := args["spec"].(string); ok {
+	if path, ok := args["spec"].(string); ok && !projectOperation {
 		info, err := os.Stat(path)
 		if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
 			return finish(envelope.Fail(ports.ErrInvalidSpec, "", nil))

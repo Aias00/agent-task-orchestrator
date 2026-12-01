@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -39,6 +40,54 @@ func stopFixtureInputTask(ctx context.Context, s *Store, b ports.TaskBinding) er
 	_, err := s.AdmitCommand(ctx, ports.ClusterAdmission{Task: b, Kind: ports.CommandStop,
 		Request: ports.RequestIntent{Operation: ports.OpStop, Caller: ports.Caller{Principal: "fixture"}, Key: "stop", Digest: "stop-digest"}})
 	return err
+}
+
+func TestClusterRepairInputBindsCurrentProduct(t *testing.T) {
+	s, ctx, a, _ := fixtureInputFence(t)
+	expected := ports.AcceptanceBinding{
+		ProductID: ports.ProductID("product-" + strings.Repeat("a", 64)),
+		RunID:     ports.RunID("run-" + strings.Repeat("1", 32)),
+	}
+	snapshot, err := record.JSON(map[string]any{
+		"product":   map[string]any{"product_id": expected.ProductID, "run_id": expected.RunID},
+		"execution": map[string]any{"run_id": expected.RunID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pool.Exec(ctx, "UPDATE ato_cluster.tasks SET status='blocked',snapshot=$2::jsonb WHERE task_id=$1", a.Task.ID, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	appendRepair := func(key ports.RequestKey, binding ports.AcceptanceBinding) (ports.InputRecord, error) {
+		caller := ports.Caller{Principal: a.Request.Caller.Principal, Origin: ports.OriginCLI}
+		return s.AppendClusterInput(ctx, a.Task, ports.RequestIntent{Operation: ports.OpInputAdd, Caller: caller,
+			Key: key, Digest: record.Digest([]byte(key))}, ports.InputAddRequest{
+			Mutation: ports.Mutation{Key: &key}, Text: "Synthetic repair input", ExpectedProduct: &binding})
+	}
+	invalid := expected
+	invalid.InputSHA256 = ports.SHA256(strings.Repeat("b", 64))
+	if _, err := appendRepair("malformed", invalid); !record.Is(err, ports.ErrUsage) {
+		t.Fatalf("malformed repair returned %v", err)
+	}
+	stale := expected
+	stale.RunID = ports.RunID("run-" + strings.Repeat("2", 32))
+	if _, err := appendRepair("stale", stale); !record.Is(err, ports.ErrProductChanged) {
+		t.Fatalf("stale repair returned %v", err)
+	}
+	first, err := appendRepair("current", expected)
+	if err != nil || first.Revision != 1 {
+		t.Fatalf("current repair returned %+v, %v", first, err)
+	}
+	if err := stopFixtureInputTask(ctx, s, a.Task); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := appendRepair("stopped", expected); !record.Is(err, ports.ErrStopped) {
+		t.Fatalf("stopped repair returned %v", err)
+	}
+	replay, err := appendRepair("current", expected)
+	if err != nil || replay.ID != first.ID {
+		t.Fatalf("retained input changed: %+v, %v", replay, err)
+	}
 }
 
 func TestTaskCommandInputsSerializesAppendAndStop(t *testing.T) {

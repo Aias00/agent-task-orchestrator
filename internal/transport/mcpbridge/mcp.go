@@ -65,9 +65,11 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 		schemas[description.Operation] = description.Schema
 	}
 	denied := make(map[string]ports.Operation)
+	hasResources := gw.ProjectResourceBackend() != nil
 	for op, meta := range catalog.ServerOperations(principal.Authority, gw.Backend.Automation) {
 		_, workbench := catalog.WorkbenchFields[op]
-		if meta.MCPTool == "" || (workbench || catalog.Collaboration(op)) && gw.Backend.Projects == nil {
+		if meta.MCPTool == "" || (workbench || catalog.Collaboration(op)) && gw.Backend.Projects == nil ||
+			catalog.IsResourceOperation(op) && !hasResources {
 			continue
 		}
 		if !principal.HasScope(op) {
@@ -152,26 +154,70 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 	return srv
 }
 
+var collaborationToolFields = map[ports.Operation]string{
+	catalog.TeamResources:          "project_id kind name revision",
+	catalog.TeamResourceSave:       "project_id kind name expected_revision body request_id",
+	catalog.TeamAgentPreview:       "project_id agent repo",
+	catalog.TeamWorkflowGet:        "issue_id",
+	catalog.TeamWorkflowAction:     "issue_id action expected_revision template to reason target product_id repair request_id",
+	catalog.TeamTaskFacts:          "issue_id target",
+	catalog.OpTriggerPut:           "project_id expected_version rule run_as request_id",
+	catalog.OpTriggerGet:           "project_id rule_id version",
+	catalog.OpTriggerList:          "project_id cursor",
+	catalog.OpTriggerFire:          "project_id rule_id delivery request_id",
+	catalog.OpTriggerReceipts:      "project_id rule_id",
+	catalog.OpVCSCreate:            "subject title body request_id",
+	catalog.OpVCSBind:              "subject number request_id",
+	catalog.OpVCSRefresh:           "receipt_id",
+	catalog.OpVCSReconcile:         "receipt_id",
+	catalog.OpVCSTimeline:          "issue_id",
+	catalog.OpWakeupInbox:          "",
+	catalog.OpTaskVCS:              "task_id",
+	ports.OpProjectResourceNodes:   "project_id repo",
+	ports.OpProjectResourceList:    "project_id cursor limit",
+	ports.OpProjectResourceCapture: "project_id repo paths nodes preview request_id",
+	ports.OpProjectResourceRevoke:  "project_id resource_id request_id",
+	ports.OpProjectResourceStatus:  "project_id resource_id task_id child_task_id node",
+	ports.OpProjectResourceAction:  "project_id resource_id task_id child_task_id node action request_id",
+	ports.OpProjectResourceContent: "project_id resource_id task_id child_task_id node path",
+}
+
 func operationSchema(op ports.Operation) *jsonschema.Schema {
 	schema := &jsonschema.Schema{Type: "object"}
 	fields, ok := catalog.WorkbenchFields[op]
 	if !ok {
-		return schema
+		fields, ok = collaborationToolFields[op]
+		if !ok {
+			return schema
+		}
 	}
 	schema.Properties = map[string]*jsonschema.Schema{}
 	for _, field := range strings.Fields(fields) {
 		kind := "string"
 		switch field {
-		case "items", "mentions", "attachments", "repositories", "selected", "agents":
+		case "items", "mentions", "attachments", "repositories", "selected", "agents", "paths", "nodes":
 			kind = "array"
 		case "active", "primary", "share", "dispatch", "include_snoozed":
 			kind = "boolean"
-		case "revision", "expected_revision", "limit":
+		case "revision", "expected_revision", "limit", "expected_version", "version", "number":
 			kind = "integer"
-		case "arguments", "patch", "draft", "template", "view", "spec":
+		case "arguments", "patch", "draft", "template", "view", "spec", "plan", "continuation", "target", "repair", "rule", "delivery", "subject":
 			kind = "object"
+		case "agent":
+			if op == catalog.TeamAgentPreview {
+				kind = "object"
+			}
+		case "body":
+			if op == catalog.TeamResourceSave {
+				kind = "object"
+			}
 		}
-		schema.Properties[field] = &jsonschema.Schema{Type: kind}
+		property := &jsonschema.Schema{Type: kind}
+		// The gateway accepts numeric strings for these existing selectors.
+		if op == catalog.TeamResources && field == "revision" || op == catalog.OpTriggerGet && field == "version" {
+			property = &jsonschema.Schema{AnyOf: []*jsonschema.Schema{{Type: "integer"}, {Type: "string"}}}
+		}
+		schema.Properties[field] = property
 	}
 	return schema
 }

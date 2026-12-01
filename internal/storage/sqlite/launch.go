@@ -105,6 +105,9 @@ func (s *Local) ReserveRunLaunch(ctx context.Context, i ports.LaunchIntent) erro
 		if t.Stop || t.active == nil || *t.active != i.Run.RunID || !taskBindingMatches(t.Summary.Task, i.Run.Task) || t.Spec.Digest != i.Spec {
 			return record.Error(ports.ErrBindingChanged)
 		}
+		if err := s.requireInitialFollowupLaunch(ctx, tx, t, i); err != nil {
+			return err
+		}
 		r, e := s.run(ctx, tx, t, i.Run.RunID)
 		if e != nil {
 			return e

@@ -20,9 +20,6 @@ func (r *execution) checkProduct(ctx context.Context) (ports.Product, []task.Gua
 	call, cancel = short(ctx)
 	defer cancel()
 	if r.prep.Kind == ports.RunRecheck && r.task.HostGit != nil {
-		if r.task.Product == nil || r.task.Product.ID != p.ID {
-			return p, nil, invalid(ports.ErrProductChanged)
-		}
 		return p, nil, r.observeRecheck(call, p)
 	}
 	violations, err := r.productObservation(call, p)
@@ -244,13 +241,16 @@ func (r *execution) finishChecksOnly(ctx context.Context, p ports.Product) error
 	return err
 }
 
-// observeRecheck runs inside the settlement fence. It only observes the
-// checkout and, for published products, the original ref and candidate.
+// observeRecheck checks the checkout before dispatch and inside the settlement
+// fence. For published products it also checks the original ref and candidate.
 func (r *execution) observeRecheck(ctx context.Context, p ports.Product) error {
+	saved := r.task.HostGit
+	if saved != nil && (r.task.Product == nil || r.task.Product.ID != p.ID || r.task.Product.Base != p.Base) {
+		return invalid(ports.ErrProductChanged)
+	}
 	if err := r.observeProduct(ctx, p); err != nil {
 		return err
 	}
-	saved := r.task.HostGit
 	if saved == nil {
 		return nil
 	}

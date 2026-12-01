@@ -119,17 +119,26 @@ type TeamPreview struct {
 }
 
 type BoundTeamAgent struct {
-	Agent    TeamRef    `json:"agent"`
-	Child    string     `json:"child,omitempty"`
-	Reviewer string     `json:"reviewer,omitempty"`
-	Node     *NodeID    `json:"node,omitempty"`
-	Instance InstanceID `json:"instance_id,omitempty"`
+	Agent       TeamRef          `json:"agent"`
+	Child       string           `json:"child,omitempty"`
+	Reviewer    string           `json:"reviewer,omitempty"`
+	Node        *NodeID          `json:"node,omitempty"`
+	Instance    InstanceID       `json:"instance_id,omitempty"`
+	Role        ProcessRole      `json:"role,omitempty"`
+	Provider    ProviderKind     `json:"provider,omitempty"`
+	Model       string           `json:"model,omitempty"`
+	Deliverable string           `json:"deliverable,omitempty"`
+	Required    []CapabilityName `json:"required_capabilities,omitempty"`
+	Reason      string           `json:"selection_reason,omitempty"`
 }
 
 type TeamPlacement struct {
-	Agent    TeamRef `json:"agent"`
-	Child    string  `json:"child,omitempty"`
-	Reviewer string  `json:"reviewer,omitempty"`
+	Agent       TeamRef          `json:"agent"`
+	Child       string           `json:"child,omitempty"`
+	Reviewer    string           `json:"reviewer,omitempty"`
+	Role        ProcessRole      `json:"role,omitempty"`
+	Deliverable string           `json:"deliverable,omitempty"`
+	Required    []CapabilityName `json:"required_capabilities,omitempty"`
 }
 
 type TeamTaskFacts struct {
@@ -198,17 +207,43 @@ type GraphRevision struct {
 }
 
 type IssueRepair struct {
-	Actor         PrincipalID   `json:"actor"`
-	Key           RequestKey    `json:"request_id"`
-	Request       GraphRepair   `json:"request"`
-	Preview       GraphReceipt  `json:"preview"`
-	Receipt       *GraphReceipt `json:"receipt,omitempty"`
-	ApplyKey      RequestKey    `json:"apply_key,omitempty"`
-	Approver      PrincipalID   `json:"approver,omitempty"`
-	Cancelled     bool          `json:"cancelled,omitempty"`
-	Failure       ErrorCode     `json:"failure,omitempty"`
-	ApplyExpected Revision      `json:"apply_expected_revision,omitempty"`
-	ApplyReason   string        `json:"apply_reason,omitempty"`
+	StoredInput    Revision          `json:"stored_input_revision,omitempty"`
+	Standalone     bool              `json:"standalone,omitempty"`
+	Resume         *TeamRepairResume `json:"resume,omitempty"`
+	Actor          PrincipalID       `json:"actor"`
+	Key            RequestKey        `json:"request_id"`
+	Request        GraphRepair       `json:"request"`
+	Preview        GraphReceipt      `json:"preview"`
+	Receipt        *GraphReceipt     `json:"receipt,omitempty"`
+	ApplyKey       RequestKey        `json:"apply_key,omitempty"`
+	Approver       PrincipalID       `json:"approver,omitempty"`
+	ApprovalOrigin Origin            `json:"approval_origin,omitempty"`
+	Cancelled      bool              `json:"cancelled,omitempty"`
+	Failure        ErrorCode         `json:"failure,omitempty"`
+	ApplyExpected  Revision          `json:"apply_expected_revision,omitempty"`
+	ApplyReason    string            `json:"apply_reason,omitempty"`
+}
+
+func (r *IssueRepair) Pending() bool {
+	return r != nil && !r.Cancelled && r.Receipt == nil && r.Resume == nil
+}
+
+func (r *IssueRepair) AwaitingReceipt() bool {
+	return r.Pending() && r.ApplyKey != ""
+}
+
+type TeamRepairResume struct {
+	InputRevision Revision   `json:"input_revision"`
+	Run           *RunID     `json:"run_id,omitempty"`
+	Command       *CommandID `json:"command_id,omitempty"`
+}
+
+type StandaloneTeamRepair interface {
+	ResumeTeamRepair(context.Context, Caller, RequestKey, GraphRepair) (TeamRepairResume, error)
+}
+
+type StandaloneTeamRepairLookup interface {
+	LookupTeamRepair(context.Context, Caller, RequestKey, GraphRepair) (TeamRepairResume, bool, error)
 }
 
 type TeamTaskAuthority interface {

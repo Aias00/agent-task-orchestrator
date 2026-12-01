@@ -71,16 +71,8 @@ func (s *Local) withParentNotice(ctx context.Context, id ports.TaskID, action fu
 	}
 	defer parents.Close()
 	return parents.write(ctx, func(tx *sql.Tx) error {
-		var parentID ports.TaskID
-		err := tx.QueryRowContext(ctx, "SELECT workflow_id FROM workflow_tasks WHERE task_id=?", id).Scan(&parentID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		p, err := parents.parent(ctx, tx, parentID)
-		if err != nil {
+		p, err := parents.parentForNotice(ctx, tx, id)
+		if err != nil || p.Task.ID == "" {
 			return err
 		}
 		for _, child := range p.Children {
@@ -93,6 +85,18 @@ func (s *Local) withParentNotice(ctx context.Context, id ports.TaskID, action fu
 		}
 		return record.Error(ports.ErrBindingChanged)
 	})
+}
+
+func (s *Parents) parentForNotice(ctx context.Context, tx *sql.Tx, id ports.TaskID) (record.Parent, error) {
+	var parentID ports.TaskID
+	err := tx.QueryRowContext(ctx, "SELECT workflow_id FROM workflow_tasks WHERE task_id=?", id).Scan(&parentID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return record.Parent{}, nil
+	}
+	if err != nil {
+		return record.Parent{}, err
+	}
+	return s.parent(ctx, tx, parentID)
 }
 
 func parentNoticeTarget(p record.Parent) *string {

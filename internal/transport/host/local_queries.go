@@ -133,6 +133,12 @@ func (q *LocalQueries) List(ctx context.Context, c ports.Caller, req ports.ListR
 				}
 			}
 		}
+		if c == auth.LocalCaller() && row.Task.Kind == ports.StandaloneTask {
+			row.Followup, err = q.Store.Followup(ctx, id, q.App.FollowupVersion)
+			if err != nil {
+				return err
+			}
+		}
 		out.Tasks = append(out.Tasks, row)
 		return nil
 	}
@@ -341,6 +347,12 @@ func (q *LocalQueries) Status(ctx context.Context, c ports.Caller, req ports.Sta
 	}
 	if row.Summary.Task.Kind != ports.StandaloneTask {
 		return ports.StatusView{}, contract.Error(ports.ErrParentTaskControl, &req.Target.TaskID)
+	}
+	if c == auth.LocalCaller() {
+		row.Summary.Followup, err = q.Store.Followup(ctx, req.Target.TaskID, q.App.FollowupVersion)
+		if err != nil {
+			return ports.StatusView{}, err
+		}
 	}
 	row.Summary.Task.Repository = q.publicRepository(ctx, c, row.Summary.Task.Repository)
 	return q.status(ctx, req, row, active)
@@ -601,8 +613,13 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 	document["commit_on_completion"] = row.Spec.Contract.CommitOnCompletion
 	if row.Product != nil && row.Product.Run.Task.ID == id &&
 		record.Equal(row.Product.Run.Task.Generation, row.Summary.Task.Generation) {
-		document["product"] = map[string]any{"product_id": row.Product.ID, "run_id": row.Product.Run.RunID,
+		product := map[string]any{"product_id": row.Product.ID, "run_id": row.Product.Run.RunID,
 			"commit": row.Product.Commit, "tree": row.Product.Tree, "checks_sha256": row.Product.ChecksSHA256}
+		if row.Product.InputRevision != nil && *row.Product.InputRevision >= 0 &&
+			row.Product.InputSHA256 != nil && contract.ValidSHA(*row.Product.InputSHA256) {
+			product["task_input"] = map[string]any{"revision": *row.Product.InputRevision, "sha256": *row.Product.InputSHA256}
+		}
+		document["product"] = product
 	}
 	if row.Summary.Task.Kind == ports.StandaloneTask {
 		if o := task.ProductDecision(row, runID(run)); o != nil {
@@ -610,6 +627,7 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 			if err != nil {
 				return ports.StatusView{}, err
 			}
+			view.AcceptanceOccurrence = o
 			document["acceptance_occurrence"] = json.RawMessage(raw)
 		}
 	}
@@ -812,7 +830,6 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 		}
 	}
 	if child != nil && (section == "" || section == ports.EvidenceManifest || section == ports.EvidenceHistory || section == ports.EvidenceSpec) {
-		view := ports.EvidenceView{Target: binding, Section: section}
 		switch section {
 		case "", ports.EvidenceManifest, ports.EvidenceSpec:
 			member := *child
@@ -820,27 +837,8 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 			member.Task.Repository = q.publicRepository(ctx, c, binding.Repository)
 			return presentation.New().MemberEvidence(parent, member, section)
 		case ports.EvidenceHistory:
-			fields := record.Get[record.Object](record.Object{"child": child.Document}, "child")
-			history := record.Get[[]ports.JSONDocument](fields, "history")
-			cursor, limit := int64(0), 5
-			if req.Cursor != nil {
-				cursor = *req.Cursor
-			}
-			if req.Limit != nil {
-				limit = *req.Limit
-			}
-			if cursor < 0 || limit <= 0 {
-				return view, contract.Error(ports.ErrUsage, &binding.ID)
-			}
-			start := int(min(cursor, int64(len(history))))
-			end := start + min(limit, len(history)-start)
-			var next *int
-			if end < len(history) {
-				next = &end
-			}
-			view.Document, err = contract.Encode(map[string]any{"items": history[start:end], "next_cursor": next})
+			return presentation.MemberHistory(binding, *child, req)
 		}
-		return view, err
 	}
 	row, run, err := q.Store.WatchdogTarget(ctx, binding.ID)
 	if err != nil {

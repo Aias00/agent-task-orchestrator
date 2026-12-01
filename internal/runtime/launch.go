@@ -151,7 +151,8 @@ func (l *Launcher) Launch(ctx context.Context, p ports.RunPreparation) (ports.La
 		return launchFailure(ports.EffectUnknown, err)
 	}
 	p.LaunchToken = contract.SHA256(nonce[:])
-	intent := ports.LaunchIntent{Run: r.Binding, Spec: p.Frozen.Digest, Token: p.LaunchToken, Launcher: launcher, Request: p.Request}
+	intent := ports.LaunchIntent{Run: r.Binding, Spec: p.Frozen.Digest, Token: p.LaunchToken, Launcher: launcher,
+		Request: p.Request, FollowupVersion: p.FollowupVersion}
 	if err = tx.ReserveRunLaunch(ctx, intent); err != nil {
 		return launchFailure(ports.EffectUnknown, err)
 	}

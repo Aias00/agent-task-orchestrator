@@ -39,19 +39,24 @@ button{padding:.35rem .75rem;border:1px solid var(--line);border-radius:.35rem;b
 <form method="post" action="{{taskPath $page.BasePath $page.ID}}">
 <input type="hidden" name="request_id" value="{{$page.Key}}-{{.ID}}">
 <input type="hidden" name="question_id" value="{{.ID}}">
+{{if .Occurrence}}<input type="hidden" name="occurrence_id" value="{{.Occurrence}}">{{end}}
 <label>回答 <textarea name="answer" required rows="3" maxlength="8192"></textarea></label>
 <button name="action" value="answer">提交回答</button>
 </form>
 {{end}}
 {{end}}
-{{if action .View.Task "accept"}}
+{{if and .View.Task.Acceptance (action .View.Task "accept")}}
 <form method="post" action="{{taskPath .BasePath .ID}}">
 <input type="hidden" name="request_id" value="{{.Key}}-accept">
 {{with .View.Task.Acceptance}}
+{{if .Occurrence}}
+<input type="hidden" name="occurrence_id" value="{{.Occurrence}}">
+{{else}}
 <input type="hidden" name="product_id" value="{{.Product}}">
 <input type="hidden" name="run_id" value="{{.Run}}">
 <input type="hidden" name="generation" value="{{.Generation}}">
 <input type="hidden" name="input_sha256" value="{{.Input}}">
+{{end}}
 {{end}}
 <label>验收说明 <textarea name="evidence" rows="3" maxlength="8192" required></textarea></label>
 <button name="action" value="accept">确认验收当前产物</button>

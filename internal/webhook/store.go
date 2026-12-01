@@ -18,7 +18,7 @@ import (
 
 const (
 	databaseName    = "webhook.sqlite3"
-	databaseVersion = 3
+	databaseVersion = 4
 	maxAttempts     = 6
 )
 
@@ -89,7 +89,7 @@ CREATE INDEX work_due ON jobs(kind,next_at,admitted_at,key) WHERE state IN ('pen
 PRAGMA user_version = 2;
 `
 
-const upgradeV3 = `
+const addChatColumns = `
 ALTER TABLE jobs ADD COLUMN chat_scope TEXT NOT NULL DEFAULT '';
 ALTER TABLE jobs ADD COLUMN chat_previous TEXT NOT NULL DEFAULT '';
 ALTER TABLE jobs ADD COLUMN chat_prompt TEXT NOT NULL DEFAULT '';
@@ -98,7 +98,20 @@ ALTER TABLE jobs ADD COLUMN completion_state TEXT NOT NULL DEFAULT '';
 CREATE INDEX chat_history ON jobs(chat_scope,admitted_at) WHERE chat_prompt<>'';
 CREATE INDEX chat_completions ON jobs(next_at,key) WHERE completion_state='pending';
 CREATE INDEX chosen_project_submission ON jobs(explicit_id) WHERE kind='project_choice' AND state='chosen';
-PRAGMA user_version = 3;
+`
+
+const addProjectColumns = `
+ALTER TABLE jobs ADD COLUMN project_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE jobs ADD COLUMN route_node TEXT NOT NULL DEFAULT '';
+ALTER TABLE jobs ADD COLUMN issue_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE jobs ADD COLUMN dispatch_id TEXT NOT NULL DEFAULT '';
+UPDATE jobs SET project_id=COALESCE(json_extract(CAST(request AS TEXT),'$.project_id'),''),
+                route_node=COALESCE(json_extract(CAST(request AS TEXT),'$.node'),'')
+WHERE kind='' AND json_valid(CAST(request AS TEXT));
+-- Accepted project jobs in v2 have a root but lack the issue and dispatch
+-- references. Recover them under the current route using the original keys.
+UPDATE jobs SET state='retry', next_at=0
+WHERE kind='' AND project_id<>'' AND state IN ('submitted','dispatch_failed');
 `
 
 type store struct {
@@ -233,7 +246,7 @@ func (s *store) initialize(ctx context.Context, endpoint, token string) error {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO destination VALUES (1, ?)", binding); err != nil {
 			return errors.New("cannot bind webhook state to ATO destination")
 		}
-	case 1, 2, databaseVersion:
+	case 1, 2, 3, databaseVersion:
 		var old string
 		if err := tx.QueryRowContext(ctx, "SELECT binding FROM destination WHERE singleton=1").Scan(&old); err != nil {
 			return errors.New("cannot read webhook destination binding")
@@ -249,9 +262,24 @@ func (s *store) initialize(ctx context.Context, endpoint, token string) error {
 			return errors.New("cannot migrate webhook state to version 2")
 		}
 	}
-	if version < 3 {
-		if _, err := tx.ExecContext(ctx, upgradeV3); err != nil {
-			return errors.New("cannot migrate webhook state to version 3")
+	if version < databaseVersion {
+		// Two v3 releases added independent column sets. Detect the installed
+		// sets so both can upgrade in place without dropping their journals.
+		for _, extension := range []struct{ column, ddl string }{
+			{"chat_scope", addChatColumns}, {"project_id", addProjectColumns},
+		} {
+			var installed bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name=?)", extension.column).Scan(&installed); err != nil {
+				return err
+			}
+			if !installed {
+				if _, err := tx.ExecContext(ctx, extension.ddl); err != nil {
+					return err
+				}
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 4"); err != nil {
+			return err
 		}
 	}
 	// A previous process may have crossed the Feishu send boundary.
@@ -272,7 +300,7 @@ func (s *store) admit(ctx context.Context, a admission, now time.Time) error {
 		return err
 	}
 	defer tx.Rollback()
-	if err := bindStandaloneStatus(ctx, tx, &a.message, a.repo); err != nil {
+	if err := bindStandaloneStatus(ctx, tx, &a.message, a.repo, a.project, a.node); err != nil {
 		return err
 	}
 	m := a.message
@@ -282,9 +310,9 @@ func (s *store) admit(ctx context.Context, a admission, now time.Time) error {
 		var relevant bool
 		err := tx.QueryRowContext(ctx, `
 SELECT EXISTS(SELECT 1 FROM jobs WHERE key=?) OR EXISTS(
-  SELECT 1 FROM jobs WHERE provider=? AND tenant=? AND app=? AND chat_id=? AND repo=? AND `+referenceableJob+` AND
+  SELECT 1 FROM jobs WHERE provider=? AND tenant=? AND app=? AND chat_id=? AND repo=? AND project_id=? AND (project_id='' OR route_node=?) AND `+referenceableJob+` AND
     (message_id IN (?,?) OR (reply_id IN (?,?) AND reply_state='sent') OR reply_state='in_flight')
-)`, a.key, m.provider, m.tenant, m.app, m.chat, a.repo, m.parent, m.root, m.parent, m.root).Scan(&relevant)
+)`, a.key, m.provider, m.tenant, m.app, m.chat, a.repo, a.project, a.node, m.parent, m.root, m.parent, m.root).Scan(&relevant)
 		if err != nil || !relevant {
 			return err
 		}
@@ -300,34 +328,39 @@ func insertAdmission(ctx context.Context, tx *sql.Tx, a admission, now time.Time
 	m := a.message
 	_, err := tx.ExecContext(ctx, `
 INSERT INTO jobs (key,fingerprint,provider,tenant,app,message_id,chat_id,sender_id,request,state,next_at,admitted_at,updated_at,
-                  kind,repo,parent_id,root_id,explicit_id,direct,notify,chat_scope)
-VALUES (?,?,?,?,?,?,?,?,COALESCE(?,X''),?,?,?,?,?,?,?,?,?,?,?,?)
+                  kind,repo,parent_id,root_id,explicit_id,direct,notify,chat_scope,project_id,route_node)
+VALUES (?,?,?,?,?,?,?,?,COALESCE(?,X''),?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(key) DO UPDATE SET conflict_count=jobs.conflict_count+1,
     conflict_at=excluded.admitted_at, conflict_fingerprint=excluded.fingerprint
 WHERE jobs.fingerprint<>excluded.fingerprint`,
 		a.key, a.fingerprint, m.provider, m.tenant, m.app, m.id, m.chat, m.sender, a.request, pending, t, t, t,
-		m.kind, a.repo, m.parent, m.root, m.target, m.direct, a.notify, a.chatScope)
+		m.kind, a.repo, m.parent, m.root, m.target, m.direct, a.notify, a.chatScope, a.project, a.node)
 	return err
 }
 
 type job struct {
-	key       string
-	request   []byte
-	state     string
-	attempts  int
-	ambiguous bool
-	chatScope string
-	natural   bool
-	message   message
-	repo      string
+	key        string
+	request    []byte
+	state      string
+	attempts   int
+	ambiguous  bool
+	chatScope  string
+	natural    bool
+	message    message
+	repo, node string
+	project    ports.ProjectID
+	issue      ports.IssueID
+	dispatch   ports.DispatchID
+	taskID     string
 }
 
 func (s *store) due(ctx context.Context, now time.Time) (job, error) {
 	var j job
 	err := s.db.QueryRowContext(ctx, `
-SELECT key,request,state,attempts,ambiguous,provider,tenant,app,message_id,chat_id,sender_id,direct,repo,chat_scope,chat_prompt<>'' FROM jobs
+SELECT key,request,state,attempts,ambiguous,provider,tenant,app,message_id,chat_id,sender_id,direct,repo,chat_scope,chat_prompt<>'',project_id,route_node,issue_id,dispatch_id,task_id FROM jobs
 WHERE kind='' AND state IN ('pending','retry','in_flight') AND (state='in_flight' OR next_at<=?)
-ORDER BY next_at,admitted_at,key LIMIT 1`, now.UnixMilli()).Scan(&j.key, &j.request, &j.state, &j.attempts, &j.ambiguous, &j.message.provider, &j.message.tenant, &j.message.app, &j.message.id, &j.message.chat, &j.message.sender, &j.message.direct, &j.repo, &j.chatScope, &j.natural)
+ORDER BY next_at,admitted_at,key LIMIT 1`, now.UnixMilli()).Scan(&j.key, &j.request, &j.state, &j.attempts, &j.ambiguous,
+		&j.message.provider, &j.message.tenant, &j.message.app, &j.message.id, &j.message.chat, &j.message.sender, &j.message.direct, &j.repo, &j.chatScope, &j.natural, &j.project, &j.node, &j.issue, &j.dispatch, &j.taskID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return job{}, nil
 	}
@@ -365,7 +398,9 @@ func (s *store) settle(ctx context.Context, j job, result outcome, next, now tim
 	if j.natural {
 		switch result.state {
 		case submitted:
-			reply = "ATO 已受理任务 " + result.taskID + "。有最终结果后我会在这里回复。"
+			if j.project == "" {
+				reply = "ATO 已受理任务 " + result.taskID + "。有最终结果后我会在这里回复。"
+			}
 		case rejected, conflict:
 			reply = "ATO 未受理这次任务。"
 		case uncertain:
@@ -374,12 +409,13 @@ func (s *store) settle(ctx context.Context, j job, result outcome, next, now tim
 	}
 	written, err := s.db.ExecContext(ctx, `
 UPDATE jobs SET state=?, outcome=?, task_id=CASE WHEN ? THEN ? ELSE COALESCE(NULLIF(task_id,''), ?) END,
-    reply_state=CASE WHEN notify=1 AND ? THEN 'pending' ELSE reply_state END,
-    reply_text=CASE WHEN notify=1 AND ? THEN ? ELSE reply_text END,
+    reply_state=CASE WHEN notify=1 AND reply_state IN ('','pending') AND ? THEN 'pending' ELSE reply_state END,
+    reply_text=CASE WHEN notify=1 AND reply_state IN ('','pending') AND ? THEN ? ELSE reply_text END,
+    issue_id=COALESCE(NULLIF(?,''),issue_id), dispatch_id=COALESCE(NULLIF(?,''),dispatch_id),
     completion_state=CASE WHEN ? THEN 'pending' ELSE completion_state END,
     ambiguous=?, next_at=?, updated_at=?
 WHERE key=? AND state=? AND attempts=?`, result.state, result.code, accepted, result.taskID, result.taskID,
-		report, report, reply, j.chatScope != "" && result.state == submitted,
+		report, report, reply, result.issue, result.dispatch, j.project == "" && j.chatScope != "" && result.state == submitted,
 		result.ambiguous, next.UnixMilli(), now.UnixMilli(), j.key, inFlight, j.attempts)
 	return expectOne(written, err)
 }
@@ -397,26 +433,29 @@ func expectOne(result sql.Result, err error) error {
 
 // Status is the operator view. Request bodies and credential bindings stay private.
 type Status struct {
-	Key           string `json:"idempotency_key"`
-	Provider      string `json:"provider"`
-	Tenant        string `json:"tenant_key"`
-	App           string `json:"app_id"`
-	MessageID     string `json:"message_id"`
-	ChatID        string `json:"chat_id"`
-	SenderID      string `json:"sender_open_id"`
-	State         string `json:"state"`
-	Attempts      int    `json:"attempts"`
-	Ambiguous     bool   `json:"ambiguous"`
-	TaskID        string `json:"task_id,omitempty"`
-	Outcome       string `json:"outcome,omitempty"`
-	AdmittedAt    int64  `json:"admitted_at_unix_ms"`
-	UpdatedAt     int64  `json:"updated_at_unix_ms"`
-	NextAttemptAt int64  `json:"next_attempt_at_unix_ms,omitempty"`
-	ConflictCount int64  `json:"conflict_count"`
-	ConflictAt    int64  `json:"last_conflict_at_unix_ms,omitempty"`
-	Kind          string `json:"kind,omitempty"`
-	ReplyState    string `json:"reply_state,omitempty"`
-	ReplyID       string `json:"reply_message_id,omitempty"`
+	Key           string           `json:"idempotency_key"`
+	Provider      string           `json:"provider"`
+	Tenant        string           `json:"tenant_key"`
+	App           string           `json:"app_id"`
+	MessageID     string           `json:"message_id"`
+	ChatID        string           `json:"chat_id"`
+	SenderID      string           `json:"sender_open_id"`
+	State         string           `json:"state"`
+	Attempts      int              `json:"attempts"`
+	Ambiguous     bool             `json:"ambiguous"`
+	TaskID        string           `json:"task_id,omitempty"`
+	Outcome       string           `json:"outcome,omitempty"`
+	AdmittedAt    int64            `json:"admitted_at_unix_ms"`
+	UpdatedAt     int64            `json:"updated_at_unix_ms"`
+	NextAttemptAt int64            `json:"next_attempt_at_unix_ms,omitempty"`
+	ConflictCount int64            `json:"conflict_count"`
+	ConflictAt    int64            `json:"last_conflict_at_unix_ms,omitempty"`
+	Project       ports.ProjectID  `json:"project_id,omitempty"`
+	Issue         ports.IssueID    `json:"issue_id,omitempty"`
+	Dispatch      ports.DispatchID `json:"dispatch_id,omitempty"`
+	Kind          string           `json:"kind,omitempty"`
+	ReplyState    string           `json:"reply_state,omitempty"`
+	ReplyID       string           `json:"reply_message_id,omitempty"`
 }
 
 // ReadStatus returns the most recent 50 admissions or a single requested key.
@@ -433,16 +472,27 @@ func ReadStatus(ctx context.Context, dir, key string) ([]Status, error) {
 	}
 	defer db.Close()
 	var version int
-	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil || version < 1 || version > databaseVersion {
+	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil || (version < 1 || version > databaseVersion) {
 		return nil, errors.New("cannot read supported webhook state")
 	}
 	selectStatus := `
 SELECT key,provider,tenant,app,message_id,chat_id,sender_id,state,attempts,ambiguous,task_id,outcome,
        admitted_at,updated_at,CASE WHEN state IN ('pending','retry') THEN next_at ELSE 0 END,conflict_count,conflict_at`
 	if version == 1 {
+		selectStatus += ", '', '', ''"
+	} else {
+		selectStatus += ", kind, reply_state, reply_id"
+	}
+	var projectColumns bool
+	if version >= 3 {
+		if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name='project_id')").Scan(&projectColumns); err != nil {
+			return nil, err
+		}
+	}
+	if !projectColumns {
 		selectStatus += ", '', '', '' FROM jobs"
 	} else {
-		selectStatus += ", kind, reply_state, reply_id FROM jobs"
+		selectStatus += ", project_id, issue_id, dispatch_id FROM jobs"
 	}
 	var rows *sql.Rows
 	if key == "" {
@@ -460,7 +510,7 @@ SELECT key,provider,tenant,app,message_id,chat_id,sender_id,state,attempts,ambig
 		if err := rows.Scan(&s.Key, &s.Provider, &s.Tenant, &s.App, &s.MessageID, &s.ChatID,
 			&s.SenderID, &s.State, &s.Attempts, &s.Ambiguous, &s.TaskID, &s.Outcome,
 			&s.AdmittedAt, &s.UpdatedAt, &s.NextAttemptAt, &s.ConflictCount, &s.ConflictAt,
-			&s.Kind, &s.ReplyState, &s.ReplyID); err != nil {
+			&s.Kind, &s.ReplyState, &s.ReplyID, &s.Project, &s.Issue, &s.Dispatch); err != nil {
 			return nil, errors.New("cannot read webhook status record")
 		}
 		out = append(out, s)

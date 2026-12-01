@@ -200,7 +200,7 @@ def _paths(index):
         mode, oid, stage = header.decode().split()
         if stage == "0":
             continue
-        path = raw.decode()
+        path = _repair_text(raw)
         require(_safe_path(path), "REPAIR_UNSUPPORTED_PATH")
         stages.setdefault(path, {})[stage] = (mode, oid)
     require(0 < len(stages) <= MAX_PATHS, "REPAIR_UNSUPPORTED_PATH")
@@ -215,9 +215,15 @@ def _file(path, name):
     st = target.lstat()
     require(target.resolve() == target and stat.S_ISREG(st.st_mode) and st.st_nlink == 1
             and st.st_size <= MAX_FILE, "REPAIR_UNSUPPORTED_PATH")
-    data = target.read_bytes()
+    return _repair_text(target.read_bytes())
+
+
+def _repair_text(data):
     require(b"\0" not in data, "REPAIR_UNSUPPORTED_PATH")
-    return data.decode()
+    try:
+        return data.decode()
+    except UnicodeDecodeError as exc:
+        raise RepairError("REPAIR_UNSUPPORTED_PATH") from exc
 
 
 def _witness(path, prior, incoming, branch, *, staged=None):
@@ -231,18 +237,15 @@ def _witness(path, prior, incoming, branch, *, staged=None):
     require(not any(row[:1] == b"S" or row[:1].islower() for row in flags), "REPAIR_STALE")
     paths = _paths(index)
     dirty = _git(path, "diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z")[0]
-    require({part.decode() for part in dirty.split(b"\0") if part} == set(paths)
+    require({_repair_text(part) for part in dirty.split(b"\0") if part} == set(paths)
             and not _git(path, "ls-files", "--others", "-z")[0], "REPAIR_STALE")
     files = {name: _file(path, name) for name in paths}
-    require(all(MARKER.search(contents) for contents in files.values()), "REPAIR_UNSUPPORTED_PATH")
     return index, paths, files
 
 
 def _blob(path, oid):
     require(int(_text(path, "cat-file", "-s", oid)) <= MAX_FILE, "REPAIR_UNSUPPORTED_PATH")
-    data = _git(path, "cat-file", "blob", oid)[0]
-    require(b"\0" not in data, "REPAIR_UNSUPPORTED_PATH")
-    return data.decode()
+    return _repair_text(_git(path, "cat-file", "blob", oid)[0])
 
 
 def _checks(engine, workflow, name, path, commit, stop, on_child):
@@ -348,6 +351,7 @@ def _candidate(engine, workflow, name, node, receipt, program, *, stop, on_child
     authority, branch, prior, incoming = _integration(workflow, name, node)
     index, paths, files = _witness(authority, prior, incoming, branch)
     require(set(paths) == set(node["manifest"]["conflict"]["paths"]), "REPAIR_STALE")
+    require(all(MARKER.search(contents) for contents in files.values()), "REPAIR_UNSUPPORTED_PATH")
     spec = engine._definition(workflow, name)
     rows = [{"path": path, "status": "M"} for path in paths]
     require(not any(product.guardrail_violations(s, rows) for s in (workflow["spec"]["parent"], spec)),
@@ -371,6 +375,8 @@ def _candidate(engine, workflow, name, node, receipt, program, *, stop, on_child
     require(len(canonical_json(request)) <= MAX_REQUEST and not stop(), "REPAIR_UNSUPPORTED_PATH")
     proposed = _propose(program, request, stop=stop, on_child=on_child)
     require(not stop(), "REPAIR_STALE")
+    _, _, current_files = _witness(authority, prior, incoming, branch, staged=index)
+    require(current_files == files, "REPAIR_STALE")
     require(proposed.keys() == paths.keys() and len(canonical_json(proposed)) <= MAX_REQUEST, "REPAIR_INVALID_CONTENT")
     for path, contents in proposed.items():
         require(isinstance(contents, str) and len(contents.encode()) <= MAX_FILE

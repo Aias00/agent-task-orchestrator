@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import json
 import multiprocessing
 import os
 from pathlib import Path
+import selectors
 import shutil
 import signal
 import sqlite3
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
@@ -16,7 +19,7 @@ import unittest
 from unittest.mock import patch
 
 from ato import config, executor, process
-from ato.adapters import acpx
+from ato.adapters import acpx, base
 from ato.adapters.base import WorkerResult
 from ato.spec import TaskError, normalize_spec
 from ato.store import Store
@@ -297,6 +300,27 @@ class AcpxReviewerSyntheticTests(_ReviewCases, unittest.TestCase):
         shutil.copy2(self.launcher, self.repo / "launcher")
         config.save_settings(settings)
         self.assertIsNone(acpx.host_configuration(self.repo))
+        self.assertIsNone(acpx.host_configuration(self.repo / ".." / "repo"))
+        settings["acpx_reviewer"]["launcher"] = str(self.launcher)
+        config.save_settings(settings)
+        access = os.access
+        with patch.object(acpx.os, "access", side_effect=lambda p, m: p != acpx.BRIDGE and access(p, m)):
+            self.assertIsNone(acpx.host_configuration(self.repo))
+
+    def test_doctor_reports_launcher_and_only_probes_node_version_on_request(self):
+        with patch.object(base.subprocess, "run") as probe:
+            static = base.doctor_all(probe_sandbox=False)["reviewers"]["codex_acpx"]
+            self.assertTrue(static["available"])
+            self.assertEqual(static["executable"], str(self.launcher))
+            self.assertIsNone(static["version"])
+            probe.assert_not_called()
+            for version, supported in (("v16.0.0", True), ("v15.9.0", False), ("Python 3.12.0", False)):
+                with self.subTest(version=version):
+                    probe.reset_mock(return_value=True)
+                    probe.return_value = subprocess.CompletedProcess([], 0, version, "")
+                    info = base.doctor_all(probe_versions=True, probe_sandbox=False)["reviewers"]["codex_acpx"]
+                    self.assertEqual((info["available"], info["version"]), (supported, version))
+                    self.assertIn(([str(Path(sys.executable).resolve()), "--version"],), [c.args for c in probe.call_args_list])
 
     def test_spec_rejects_worker_kind_and_nonfresh_reviewer(self):
         raw = json.loads(self.spec.read_text())
@@ -350,3 +374,72 @@ if RUNTIME:
 
         def test_stop_uses_verified_group_member_after_root_exits(self):
             self._stop_orphan(remove_root=True)
+
+
+if shutil.which("node"):
+    class AcpxProductionBridgeTests(unittest.TestCase):
+        def exchange(self, scenario, sig=None):
+            with TemporaryDirectory() as folder, ExitStack() as cleanup:
+                root = Path(folder)
+                (root / "scenario").write_text(scenario)
+                bridge = cleanup.enter_context(subprocess.Popen(
+                    [shutil.which("node"), str(acpx.BRIDGE)], stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
+                    env={"HOME": str(root), "PATH": os.defpath},
+                ))
+                cleanup.callback(bridge.kill)
+
+                def send(frame):
+                    bridge.stdin.write(json.dumps(frame).encode() + b"\n")
+
+                send({"type": "start", "runtime": str(FIXTURES / "acpx_runtime.mjs"),
+                      "cwd": folder, "launcher": "/synthetic", "request_id": "fixture", "prompt": "review"})
+                frames = []
+                deadline = time.monotonic() + 5
+                with selectors.DefaultSelector() as ready:
+                    ready.register(bridge.stdout, selectors.EVENT_READ)
+                    while not frames or frames[-1]["type"] != "done":
+                        self.assertTrue(ready.select(max(0, deadline - time.monotonic())))
+                        raw = bridge.stdout.readline()
+                        self.assertTrue(raw, "production bridge closed without a receipt")
+                        frame = json.loads(raw)
+                        frames.append(frame)
+                        if frame["type"] in {"launch", "dispatch"}:
+                            send({"type": "ack", "for": frame["type"], "ok": True})
+                        if frame["type"] == "dispatch" and sig:
+                            event_file = root / "events"
+                            while not event_file.exists() or "dispatched" not in event_file.read_text():
+                                self.assertLess(time.monotonic(), deadline)
+                                time.sleep(0.01)
+                            bridge.send_signal(sig)
+                self.assertEqual(bridge.wait(timeout=3), 0)
+                events = (root / "events").read_text().splitlines()
+                self.assertEqual(events.count("shutdown"), 1)
+                return [frame["type"] for frame in frames], frames[-1]["code"]
+
+        def test_real_bridge_rejects_mode_races_permission_and_breach_without_a_receipt(self):
+            for scenario, expected in (("normal", "OK"), ("no_mode", "ACPX_READ_ONLY_UNVERIFIED"),
+                                       ("mode_race", "ACPX_READ_ONLY_UNVERIFIED"),
+                                       ("permission", "ACPX_PERMISSION_DENIED"), ("breach", "ACPX_READ_ONLY_UNVERIFIED")):
+                with self.subTest(scenario=scenario):
+                    frames, code = self.exchange(scenario)
+                    self.assertEqual(code, expected)
+                    self.assertEqual("dispatch" in frames, scenario not in {"no_mode", "mode_race"})
+                    self.assertEqual("receipt" in frames, scenario == "normal")
+
+        def test_real_bridge_signal_cancels_and_shuts_down_once(self):
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                with self.subTest(signal=sig):
+                    frames, code = self.exchange("hold", sig)
+                    self.assertIn("cleanup", frames)
+                    self.assertEqual(code, "STOPPED")
+
+        def test_real_bridge_rejects_oversized_input_before_start(self):
+            with TemporaryDirectory() as folder:
+                completed = subprocess.run(
+                    [shutil.which("node"), str(acpx.BRIDGE)],
+                    input=b"x" * (acpx.START_LIMIT + 1), timeout=5, capture_output=True,
+                    env={"HOME": folder, "PATH": os.defpath},
+                )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertEqual(completed.stdout, b"")

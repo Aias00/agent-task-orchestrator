@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"strconv"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
@@ -164,16 +163,4 @@ func collabInt(raw json.RawMessage) (int64, error) {
 		}
 	}
 	return strconv.ParseInt(s, 10, 64)
-}
-
-func issueDispatchDetails(ctx context.Context, a *application.Projects, c ports.Caller, issue ports.IssueID, dispatch ports.DispatchID) (any, error) {
-	receipt, err := a.IssueDispatch(ctx, c, issue, dispatch)
-	if err != nil {
-		return nil, err
-	}
-	agents, err := a.IssueDispatchAgents(ctx, c, issue, dispatch)
-	return struct {
-		ports.DispatchReceipt
-		Agents []ports.BoundTeamAgent `json:"agents,omitempty"`
-	}{receipt, agents}, err
 }

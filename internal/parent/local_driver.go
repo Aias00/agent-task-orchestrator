@@ -117,6 +117,10 @@ func (s Service) Submit(ctx context.Context, a ports.ParentAdmission) (ports.Sub
 	if scope.Principal != a.Request.Caller.Principal {
 		return ports.SubmissionReceipt{}, contract.Error(ports.ErrForbidden, nil)
 	}
+	if request.Repo != nil && (scope.Repo == nil || scope.Repo.Root != a.Definition.Spec.Repo.Root ||
+		scope.Repo.Key != a.Definition.Spec.Repo.Key) {
+		return ports.SubmissionReceipt{}, contract.Error(ports.ErrBindingChanged, nil)
+	}
 	contract.NoteIntent(ctx, a.Request)
 	p, err := s.Authority.FindParentRequest(ctx, a.Request)
 	if err != nil {

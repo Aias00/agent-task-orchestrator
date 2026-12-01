@@ -10,11 +10,44 @@ from ato import config, host_git, product, review_package, task_material
 from ato.adapters.base import (
     MAX_ARG_BYTES, ReviewRequest, ReviewResult, get_reviewer_runner, has_secret, safe_review_detail, secret_values,
 )
+from ato.adapters.sandbox import OUTER_ROLES, sandbox_status
 from ato.joint_review import MAX_PROMPT_BYTES, effective_reviewer, is_panel, public, run_panel
-from ato.spec import (SEVERITIES, CATEGORIES, require, review_schema, sha256_bytes, TaskError,
+from ato.spec import (SEVERITIES, CATEGORIES, REVIEWER_KINDS, require, review_schema, sha256_bytes, TaskError,
                       validate_review_response, validate_review_verdict)
 from ato.store import Store
 from ato.worktree import git_run, shared_links_for, tree_fingerprint
+
+
+def host_review_preflight(cfg: dict | None) -> list[dict]:
+    """Inspect the configured reviewer on this execution host without launching it."""
+    from ato.adapters.acpx import host_configuration
+
+    rows = []
+    for member in (cfg.get("members", [cfg]) if cfg else []):
+        kind = member["agent"]["kind"]
+        declared = kind in REVIEWER_KINDS
+        static_error = None
+        sandbox = "acpx" if kind == "codex_acpx" else "native"
+        if not declared:
+            static_error = "UNSUPPORTED_CAPABILITY"
+        elif kind == "codex_acpx":
+            if host_configuration() is None:
+                static_error = "ACPX_SETUP_FAILED"
+        elif not config.resolve_executable(kind):
+            static_error = "EXECUTABLE_UNAVAILABLE"
+        if kind in OUTER_ROLES["reviewer"]:
+            requirements = sandbox_status("reviewer", kind, "read-only", probe=False)
+            sandbox = requirements.backend
+            if static_error is None and not requirements.available:
+                static_error = "UNSUPPORTED_CAPABILITY"
+        rows.append({
+            **({"member_id": member["id"]} if "id" in member else {}),
+            "kind": kind, "session_mode": member.get("session_mode", "fresh_only"),
+            "declared": declared, "sandbox_backend": sandbox, "static_error": static_error,
+            "static_state": "unavailable" if static_error else "requirements_present",
+            "provider_state": "unverified",
+        })
+    return rows
 
 
 def build_review_prompt(task: dict, spec: dict, *, round_num: int, previous_findings: list[dict] | None = None,

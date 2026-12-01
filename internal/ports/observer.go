@@ -96,6 +96,8 @@ type QueueReceipt struct {
 
 // Outbox handles push delivery on an execution host or parent authority. Begin commits unknown
 // before the sender call, and Finish compares the full original binding.
+// For a local parent completion, Begin with no witness only revalidates
+// cancellation or releases the claim for a fresh observation.
 type Outbox interface {
 	Pending(context.Context) ([]Notification, error)
 	Claim(context.Context, Notification) (*NoticeClaim, error)

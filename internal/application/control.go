@@ -35,7 +35,26 @@ func (a *Local) Stop(ctx context.Context, c ports.Caller, m ports.Mutation) (por
 		return err
 	}
 	return perform(call, a, intent, preflight, func(ctx context.Context) (ports.ControlReceipt, error) {
-		return a.Stopper.Stop(ctx, ports.StopRequest{TaskID: t.Summary.Task.ID, ExpectedRun: run, RequireExpectedRun: true})
+		id := t.Summary.Task.ID
+		req := ports.StopRequest{TaskID: id, ExpectedRun: run, RequireExpectedRun: true}
+		receipt, err := a.Stopper.Stop(ctx, req)
+		if run != nil || !isCode(err, ports.ErrBindingChanged) {
+			return receipt, err
+		}
+		// Queued work may acquire its first run after the STOP preflight.
+		queue, ok := a.Rows.(ports.LocalFollowups)
+		if !ok {
+			return receipt, err
+		}
+		pending, lookupErr := queue.Followup(ctx, id, a.FollowupVersion)
+		if lookupErr != nil || pending == nil {
+			return receipt, err
+		}
+		req.ExpectedRun, err = a.Rows.ActiveRunID(ctx, id)
+		if err != nil {
+			return receipt, err
+		}
+		return a.Stopper.Stop(ctx, req)
 	}, nil, decodeControl(t.Summary.Task))
 }
 
@@ -144,13 +163,13 @@ func (a *Local) Answer(ctx context.Context, c ports.Caller, req ports.AnswerRequ
 func answered(t ports.TaskBinding, q ports.Question) (ports.ControlReceipt, error) {
 	detail := map[string]any{"task_id": t.ID, "request_id": q.ID, "state": q.State}
 	if q.Decision != nil {
-		raw, err := json.Marshal(q.Decision)
-		if err != nil {
-			return ports.ControlReceipt{}, err
-		}
-		detail["decision"] = ports.JSONDocument(raw)
+		detail["decision"] = q.Decision
 	}
-	doc, err := contract.Encode(detail)
+	doc, err := json.Marshal(detail)
+	if err != nil {
+		return ports.ControlReceipt{}, err
+	}
+	doc, err = contract.CanonicalJSON(doc)
 	return receiptFor(t, q.RunID, ports.EffectApplied, doc), err
 }
 
@@ -189,6 +208,12 @@ func (a *Local) InputAdd(ctx context.Context, c ports.Caller, req ports.InputAdd
 		items = append(items, item)
 	}
 	args := map[string]any{"text": req.Text, "materials": items}
+	if binding := req.ExpectedProduct; binding != nil {
+		if !task.ValidStandaloneDecisionBinding(*binding) {
+			return out, api(ports.ErrUsage)
+		}
+		args["expected_product"] = map[string]any{"product_id": binding.ProductID, "run_id": binding.RunID}
+	}
 	if s := req.SourceRef; s != nil {
 		doc, err := contract.Encode(map[string]any{"version": s.Version, "system": s.System, "project": s.Project, "scope": s.Scope,
 			"locator": s.Locator, "checksum": s.Checksum, "applicability": s.Applicability, "witness": s.Witness, "excerpt_sha256": s.ExcerptSHA256})
@@ -265,11 +290,14 @@ func (a *Local) Accept(ctx context.Context, c ports.Caller, req ports.AcceptRequ
 	if other != nil {
 		return other.Accept(ctx, c, req)
 	}
-	if req.Binding != nil || len(req.Note) > 64*1024 {
+	if len(req.Note) > 64*1024 || req.Binding != nil && !task.ValidStandaloneDecisionBinding(*req.Binding) {
 		return out, api(ports.ErrUsage)
 	}
 	req.Actor, req.ExpectedProduct = c, nil
 	args := decisionArguments(req.OccurrenceID, map[string]any{})
+	if req.Binding != nil {
+		args["acceptance_binding"] = req.Binding
+	}
 	if len(req.Note) > 0 {
 		args["attachment_sha256"] = contract.SHA256(req.Note)
 	}
@@ -278,6 +306,10 @@ func (a *Local) Accept(ctx context.Context, c ports.Caller, req ports.AcceptRequ
 		return out, err
 	}
 	return perform(call, a, intent, func(ctx context.Context) error {
+		// A new request with an explicit product binding must still describe the current product.
+		if err := task.ValidateStandaloneDecision(t, req.Binding); err != nil {
+			return err
+		}
 		saved, err := a.replayAcceptance(ctx, t.Summary.Task, req)
 		if err != nil || saved != nil {
 			return err
@@ -289,6 +321,16 @@ func (a *Local) Accept(ctx context.Context, c ports.Caller, req ports.AcceptRequ
 		saved, err := a.replayAcceptance(ctx, t.Summary.Task, req)
 		if err != nil {
 			return out, err
+		}
+		if saved == nil && req.OccurrenceID == "" && req.Binding != nil {
+			if lookup, ok := a.Control.(interface {
+				LookupAcceptance(context.Context, ports.TaskBinding, ports.AcceptRequest) (*ports.ControlReceipt, error)
+			}); ok {
+				saved, err = lookup.LookupAcceptance(ctx, t.Summary.Task, req)
+				if err != nil {
+					return out, err
+				}
+			}
 		}
 		if saved == nil {
 			return out, api(ports.ErrRequestUnresolved)

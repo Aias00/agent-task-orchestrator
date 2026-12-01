@@ -3,11 +3,13 @@ package cli
 import (
 	"context"
 	"flag"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
@@ -33,6 +35,16 @@ func localSpec(ctx context.Context, opts Options, argv []string, submit bool) in
 	spec := fs.String("spec", "", "")
 	request := fs.String("request-id", "", "")
 	foreground := fs.Bool("foreground", false, "")
+	var after string
+	if submit {
+		fs.Func("after", "queue after an existing standalone task in this repository", func(value string) error {
+			if after != "" || !contract.ValidID(value, "task") {
+				return fmt.Errorf("expected one predecessor task ID")
+			}
+			after = value
+			return nil
+		})
+	}
 	if fs.Parse(argv) != nil || fs.NArg() != 0 || *repo == "" || *spec == "" || !submit && (*foreground || *request != "") {
 		return finish(envelope.Fail(ports.ErrUsage, "", nil))
 	}
@@ -76,7 +88,7 @@ func localSpec(ctx context.Context, opts Options, argv []string, submit bool) in
 		}
 		return emitValue(opts, result, err)
 	}
-	req := ports.SubmitRequest{SpecSource: src, Foreground: *foreground}
+	req := ports.SubmitRequest{SpecSource: src, Foreground: *foreground, After: ports.TaskID(after)}
 	if *request != "" {
 		key := ports.RequestKey(*request)
 		req.Key = &key

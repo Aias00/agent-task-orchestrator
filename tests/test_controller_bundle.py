@@ -33,7 +33,8 @@ class ControllerBundleTests(ServerFixture, unittest.TestCase):
         self.assertTrue(result["ok"], result)
         self.assertEqual(set(result["data"]), {"repo", "valid", "spec_sha256", "base_commit",
                                               "worker_kind", "sandbox", "timeout_seconds", "timeout_source", "commit_on_completion",
-                                              "execution_policy", "execution_deadline"})
+                                              "execution_policy", "execution_deadline", "host_validation"})
+        self.assertEqual(result["data"]["host_validation"]["execution_location"], "execution_host")
         self.assertIsNone(result["data"]["timeout_seconds"])
         self.assertEqual(result["data"]["execution_policy"], "observer_only")
         self.assertIsNone(result["data"]["execution_deadline"])

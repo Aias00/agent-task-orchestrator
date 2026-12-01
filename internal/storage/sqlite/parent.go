@@ -532,8 +532,14 @@ func (s *Parents) RequestParentStop(ctx context.Context, id ports.TaskID, epoch 
 		if p.Mirror || p.Backend != "local" {
 			return record.Error(ports.ErrForbidden)
 		}
-		if p.Stop && epoch == p.Epoch {
+		if epoch != p.Epoch {
+			return record.Error(ports.ErrBusy)
+		}
+		if p.Stop {
 			return nil
+		}
+		if p.Status == "completed" || p.Status == "notifying" {
+			return record.Error(ports.ErrNotResumable)
 		}
 		if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE workflows SET stop_requested=1,control_epoch=control_epoch+1,updated_at=? WHERE id=? AND control_epoch=?`, record.Now(), id, epoch); e != nil {
 			return e

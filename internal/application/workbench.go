@@ -66,6 +66,11 @@ func listWorkbench[T any](tx ports.ProjectReadTx, kind, scope, after string, siz
 	}
 }
 
+type storedAttachment struct {
+	ports.Attachment
+	Source *ports.GitAttachmentSource `json:"git_source,omitempty"`
+}
+
 func (a *Projects) Comment(ctx context.Context, c ports.Caller, q ports.IssueMutation, comment ports.IssueComment) (out ports.IssueEvent, err error) {
 	if !validText(comment.Text, 32768, true) || len(comment.Mentions) > 32 || len(comment.Attachments) > 8 {
 		return out, api(ports.ErrUsage)
@@ -76,6 +81,56 @@ func (a *Projects) Comment(ctx context.Context, c ports.Caller, q ports.IssueMut
 			file.Git != nil && (file.Text != "" || !contract.ValidOID(file.Git.Commit) ||
 				!contract.ValidAlias(string(file.Git.Repository)) || !validText(file.Git.Path, 4096, false)) {
 			return out, api(ports.ErrUsage)
+		}
+	}
+	resolved := make([]ports.GitAttachmentData, len(comment.Attachments))
+	if slices.ContainsFunc(comment.Attachments, func(file ports.Attachment) bool { return file.Git != nil }) {
+		var prior *ports.IssueEvent
+		err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
+			visible, err := a.AuthorizeIssueIn(tx, c, q.Issue, ports.IssueWrite)
+			if err != nil {
+				return err
+			}
+			for _, file := range comment.Attachments {
+				if file.Git != nil {
+					if err := checkProjectRepo(tx, visible.Issue.Project, file.Git.Repository); err != nil {
+						return err
+					}
+				}
+			}
+			prior, _, err = readProjectRequest[ports.IssueEvent](tx, c, q.Key, "issue.commented", []any{q.Issue, q.Expected, comment})
+			if err != nil || prior != nil || q.Expected == visible.Issue.Revision {
+				return err
+			}
+			if q.Expected < 1 {
+				return api(ports.ErrUsage)
+			}
+			fields, err := tx.ChangedFields(q.Issue, q.Expected)
+			if err != nil {
+				return err
+			}
+			return &ports.IssueConflict{Current: visible.Issue, Fields: fields, Cause: contract.Error(ports.ErrStaleRequest, nil)}
+		})
+		if err != nil {
+			return out, err
+		}
+		if prior != nil {
+			return *prior, nil
+		}
+		if a.ResolveAttachment == nil {
+			return out, api(ports.ErrUnsupportedCapability)
+		}
+		for n, file := range comment.Attachments {
+			if file.Git == nil {
+				continue
+			}
+			resolved[n], err = a.ResolveAttachment(ctx, c, *file.Git, nil)
+			if err != nil {
+				return out, err
+			}
+			if !validText(resolved[n].Text, 65536, false) {
+				return out, api(ports.ErrInvalidEvidence)
+			}
 		}
 	}
 	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
@@ -106,28 +161,22 @@ func (a *Projects) Comment(ctx context.Context, c ports.Caller, q ports.IssueMut
 			public := comment
 			public.Attachments = slices.Clone(comment.Attachments)
 			for n, file := range comment.Attachments {
+				var source *ports.GitAttachmentSource
 				if file.Git != nil {
-					if a.ResolveAttachment == nil {
-						return out, api(ports.ErrUnsupportedCapability)
-					}
 					if err := checkProjectRepo(tx, i.Project, file.Git.Repository); err != nil {
 						return out, err
 					}
-					data, err := a.ResolveAttachment(ctx, c, *file.Git)
-					if err != nil {
-						return out, err
-					}
-					if !validText(data, 65536, false) {
-						return out, api(ports.ErrInvalidEvidence)
-					}
-					file.Text = data
+					file.Text, source = resolved[n].Text, &resolved[n].Source
 				}
 				file.ID, err = contract.NewID("attachment")
 				if err != nil {
 					return out, err
 				}
 				file.Digest = contract.SHA256([]byte(file.Text))
-				if err := putWorkbench(tx, "attachment", string(i.ID), file.ID, 0, file); err != nil {
+				if source != nil {
+					file.Text = ""
+				}
+				if err := putWorkbench(tx, "attachment", string(i.ID), file.ID, 0, storedAttachment{Attachment: file, Source: source}); err != nil {
 					return out, err
 				}
 				file.Text = ""
@@ -142,14 +191,46 @@ func (a *Projects) Comment(ctx context.Context, c ports.Caller, q ports.IssueMut
 }
 
 func (a *Projects) Attachment(ctx context.Context, c ports.Caller, issue ports.IssueID, id string) (out ports.Attachment, err error) {
+	var stored storedAttachment
 	err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
-		if _, err := a.AuthorizeIssueIn(tx, c, issue, ports.IssueRead); err != nil {
+		visible, err := a.AuthorizeIssueIn(tx, c, issue, ports.IssueRead)
+		if err != nil {
 			return err
 		}
-		out, err = getWorkbench[ports.Attachment](tx, "attachment", string(issue), id, 0)
+		stored, err = getWorkbench[storedAttachment](tx, "attachment", string(issue), id, 0)
+		if err == nil && stored.Git != nil {
+			err = checkProjectRepo(tx, visible.Issue.Project, stored.Git.Repository)
+		}
 		return err
 	})
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	if stored.Git == nil {
+		return stored.Attachment, nil
+	}
+	if a.ResolveAttachment == nil {
+		return out, api(ports.ErrUnsupportedCapability)
+	}
+	data, err := a.ResolveAttachment(ctx, c, *stored.Git, stored.Source)
+	if err != nil {
+		return out, err
+	}
+	if stored.Source != nil && *stored.Source != data.Source || contract.SHA256([]byte(data.Text)) != stored.Digest {
+		return out, api(ports.ErrBindingChanged)
+	}
+	err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
+		visible, err := a.AuthorizeIssueIn(tx, c, issue, ports.IssueRead)
+		if err != nil {
+			return err
+		}
+		return checkProjectRepo(tx, visible.Issue.Project, stored.Git.Repository)
+	})
+	if err != nil {
+		return out, err
+	}
+	stored.Text = data.Text
+	return stored.Attachment, nil
 }
 
 func (a *Projects) RelateIssue(ctx context.Context, c ports.Caller, q ports.IssueMutation, related ports.IssueID) (out ports.IssueEvent, err error) {
@@ -281,7 +362,7 @@ func (a *Projects) AuthorizeIssueAction(ctx context.Context, c ports.Caller, iss
 	if !bindingForTarget(binding, target) {
 		return api(ports.ErrNotFound)
 	}
-	return a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	return a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
 		if _, err := a.AuthorizeIssueIn(tx, c, issue, ports.IssueWrite); err != nil {
 			return err
 		}
@@ -325,11 +406,114 @@ func (a *Projects) InboxIssue(ctx context.Context, c ports.Caller, id ports.Issu
 	return
 }
 
-// RecordIssueEffect appends one sanitized collaboration event for a native
-// receipt. The native request journal remains the authority for the effect.
-func (a *Projects) RecordIssueEffect(ctx context.Context, c ports.Caller, issue ports.IssueID, key ports.RequestKey, effect ports.IssueTaskEffect) error {
-	return a.Repository.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
-		i, err := a.AuthorizeIssueIn(tx, c, issue, ports.IssueWrite)
+func effectTarget(root, task ports.TaskID) ports.TaskTarget {
+	target := ports.TaskTarget{TaskID: root}
+	if task != root {
+		target.ChildTaskID = &task
+	}
+	return target
+}
+
+func (a *Projects) issueEffectVisible(ctx context.Context, tx ports.ProjectReadTx, c ports.Caller, issue ports.IssueID, role ports.ProjectRole, effect ports.IssueTaskEffect) (bool, error) {
+	links, err := tx.Links(issue)
+	if err != nil {
+		return false, err
+	}
+	// Older events only retained the effective task ID. Test that exact ID
+	// against current primary links without assuming every receipt is a root.
+	for _, link := range links {
+		if !link.Primary || link.Control != a.Repository.Control() || role == ports.ProjectGuest && !link.Shared || effect.Root != "" && effect.Root != link.Root {
+			continue
+		}
+		_, err := a.authorizeLink(ctx, c, link, effectTarget(link.Root, effect.Task), ports.OpEvidence)
+		if err == nil {
+			return true, nil
+		}
+		if !accessDenied(err) {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+type IssueEffectRequest struct {
+	Issue     ports.IssueID
+	Target    ports.TaskTarget
+	Operation ports.Operation
+	Arguments map[string]any
+}
+
+type issueEffectIntent struct {
+	Issue     ports.IssueID
+	Target    ports.TaskTarget
+	Operation ports.Operation
+	NativeKey ports.RequestKey
+	Receipt   *ports.IssueTaskEffect `json:",omitempty"`
+}
+
+const issueEffectOperation = "issue.native_action"
+
+// BeginIssueEffect binds an explicit request to one native key before sending
+// it. The digest binds the original arguments without copying human text into
+// the issue ledger. Recovery resubmits those same arguments to the authority.
+func (a *Projects) BeginIssueEffect(ctx context.Context, c ports.Caller, key ports.RequestKey, q IssueEffectRequest) (nativeKey ports.RequestKey, receipt *ports.IssueTaskEffect, err error) {
+	if err := a.AuthorizeIssueAction(ctx, c, q.Issue, q.Target, q.Operation); err != nil {
+		return "", nil, err
+	}
+	err = a.Repository.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
+		_, err := a.AuthorizeIssueIn(tx, c, q.Issue, ports.IssueWrite)
+		if err != nil {
+			return err
+		}
+		if err := a.requirePrimaryTeamLink(tx, q.Issue, q.Target.TaskID); err != nil {
+			return err
+		}
+		prior, digest, err := readProjectRequest[issueEffectIntent](tx, c, key, issueEffectOperation, q)
+		if err != nil {
+			return err
+		}
+		if prior != nil && prior.Receipt != nil {
+			nativeKey, receipt = prior.NativeKey, prior.Receipt
+			return nil
+		}
+		if tx.Mode() != ports.ProjectsActive {
+			return api(ports.ErrRuntimeDraining)
+		}
+		if prior != nil {
+			nativeKey = prior.NativeKey
+			return nil
+		}
+		// Keep the original key so requests made before this ledger was added
+		// can still recover their native receipt.
+		nativeKey = key
+		intent := issueEffectIntent{Issue: q.Issue, Target: q.Target, Operation: q.Operation, NativeKey: nativeKey}
+		doc, err := json.Marshal(intent)
+		if err != nil {
+			return err
+		}
+		return tx.SaveRequest(c.Principal, key, digest, doc)
+	})
+	return
+}
+
+// FinishIssueEffect retains the sanitized receipt even if access changed
+// during the native call. Subsequent replies still check the current grants.
+func (a *Projects) FinishIssueEffect(ctx context.Context, c ports.Caller, key ports.RequestKey, q IssueEffectRequest, effect ports.IssueTaskEffect) error {
+	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return a.Repository.DispatchWrite(settle, func(tx ports.ProjectWriteTx) error {
+		prior, digest, err := readProjectRequest[issueEffectIntent](tx, c, key, issueEffectOperation, q)
+		if err != nil {
+			return err
+		}
+		if prior == nil || prior.NativeKey == "" || prior.Operation != effect.Action || prior.Target.TaskID != effect.Root {
+			return api(ports.ErrBindingChanged)
+		}
+		if prior.Receipt != nil {
+			return nil
+		}
+		issue := q.Issue
+		i, err := tx.IssueRecord(issue)
 		if err != nil {
 			return err
 		}
@@ -337,10 +521,15 @@ func (a *Projects) RecordIssueEffect(ctx context.Context, c ports.Caller, issue 
 		if err != nil {
 			return err
 		}
-		_, err = tx.WorkbenchRecord("native_receipt", string(issue), string(id), 0)
-		if err == nil {
-			return nil
+		prior.Receipt = &effect
+		doc, err := json.Marshal(prior)
+		if err != nil {
+			return err
 		}
+		if err := tx.SettleRequest(c.Principal, key, digest, doc); err != nil {
+			return err
+		}
+		_, err = tx.WorkbenchRecord("native_receipt", string(issue), string(id), 0)
 		if !isCode(err, ports.ErrNotFound) {
 			return err
 		}
@@ -348,10 +537,51 @@ func (a *Projects) RecordIssueEffect(ctx context.Context, c ports.Caller, issue 
 		if err != nil {
 			return err
 		}
-		if err := putWorkbench(tx, "native_receipt", string(issue), string(id), 0, effect); err != nil {
-			return err
-		}
-		return tx.AppendEvent(ports.IssueEvent{Issue: issue, Revision: i.Issue.Revision, Actor: c.Principal,
+		return tx.AppendEvent(ports.IssueEvent{Issue: issue, Revision: i.Revision, Actor: c.Principal,
 			Kind: "issue.task_" + string(effect.Action), At: now, Effect: &effect})
 	})
+}
+
+func issueSubscription(tx ports.ProjectReadTx, caller ports.Caller, issue ports.IssueID) (ports.IssueSubscription, ports.Revision, error) {
+	rec, err := tx.WorkbenchRecord("subscription", string(caller.Principal), string(issue), 0)
+	if isCode(err, ports.ErrNotFound) {
+		return ports.IssueSubscription{Issue: issue}, 0, nil
+	}
+	if err != nil {
+		return ports.IssueSubscription{}, 0, err
+	}
+	var out ports.IssueSubscription
+	if json.Unmarshal(rec.Document, &out) != nil || out.Issue != issue {
+		return out, 0, api(ports.ErrStateCorrupt)
+	}
+	return out, rec.Revision, nil
+}
+
+func (a *Projects) IssueSubscription(ctx context.Context, caller ports.Caller, issue ports.IssueID) (out ports.IssueSubscription, err error) {
+	err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
+		if _, err := a.AuthorizeIssueIn(tx, caller, issue, ports.IssueRead); err != nil {
+			return err
+		}
+		out, _, err = issueSubscription(tx, caller, issue)
+		return err
+	})
+	return out, err
+}
+
+func (a *Projects) SetIssueSubscription(ctx context.Context, caller ports.Caller, issue ports.IssueID, key ports.RequestKey, active bool) (out ports.IssueSubscription, err error) {
+	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+		if _, err := a.AuthorizeIssueIn(tx, caller, issue, ports.IssueRead); err != nil {
+			return err
+		}
+		out, err = projectRequest(tx, caller, key, "issue.subscription", []any{issue, active}, func() (ports.IssueSubscription, error) {
+			prior, revision, err := issueSubscription(tx, caller, issue)
+			if err != nil || prior.Active == active {
+				return prior, err
+			}
+			prior.Active = active
+			return prior, putWorkbench(tx, "subscription", string(caller.Principal), string(issue), revision, prior)
+		})
+		return err
+	})
+	return out, err
 }

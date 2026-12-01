@@ -13,8 +13,8 @@
       "base_ref": "HEAD",
       "worker_contract": {
         "objective": "Implement the agreed feature",
-        "scope": "Only the agreed repository files",
-        "authorization": "Worktree changes, the specified check and one verified host commit on the task branch are authorized",
+        "scope": "Only the agreed repository files. Report the verification actually run by the worker.",
+        "authorization": "Worktree changes, the specified execution-host check and one verified host commit on the task branch are authorized",
         "commit_on_completion": true,
         "acceptance": [
           {
@@ -41,8 +41,8 @@
       "base_ref": "HEAD",
       "worker_contract": {
         "objective": "Implement the agreed feature",
-        "scope": "Only the agreed repository files",
-        "authorization": "Worktree changes, the specified check and one verified host commit on the task branch are authorized",
+        "scope": "Only the agreed repository files. Report the verification actually run by the worker.",
+        "authorization": "Worktree changes, the specified execution-host check and one verified host commit on the task branch are authorized",
         "commit_on_completion": true,
         "acceptance": [
           {

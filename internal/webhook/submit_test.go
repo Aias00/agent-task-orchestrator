@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 )
@@ -211,5 +213,201 @@ func TestReceiptAndRedirectOutcomes(t *testing.T) {
 		if got.state != uncertain || !got.ambiguous || !strings.Contains(got.code, "redirect") || received != 0 {
 			t.Fatalf("redirect %d not refused: %+v, alternate calls=%d", status, got, received)
 		}
+	}
+}
+
+func TestCollaborationDeliveryFeishuProjectSubmissionReplay(t *testing.T) {
+	cfg := conversationSettings(t)
+	route := cfg.routes["oc_example"]
+	route.project = "project-11111111111111111111111111111111"
+	cfg.routes["oc_example"] = route
+	cfg.endpoint = "http://127.0.0.1:8765" + submitPath
+	dir := filepath.Join(t.TempDir(), "state")
+	db := openFixtureStore(t, dir, cfg.endpoint)
+	ingress := newIngress(db, cfg)
+	const issue = "issue-11111111111111111111111111111111"
+	const dispatch = "dispatch-11111111111111111111111111111111"
+	submitter := newSubmitter(cfg.endpoint, fixtureBearer)
+	keys := make(map[string]string)
+	bodies := make(map[string]string)
+	writes, reads, surfaceReads := 0, 0, 0
+	revoked := false
+	cfg.taskWebURL = "https://fixture.invalid"
+	submitter.client.Transport = staticTransport(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		switch r.Method + " " + r.URL.Path {
+		case "POST /api/v1/issues", "POST /api/v1/issues/" + issue + "/dispatches":
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := r.Header.Get("Idempotency-Key")
+			if prior, ok := keys[r.URL.Path]; ok {
+				if prior != key || bodies[r.URL.Path] != string(raw) {
+					t.Fatal("project admission changed the frozen body or key")
+				}
+			} else {
+				writes++
+				keys[r.URL.Path], bodies[r.URL.Path] = key, string(raw)
+				if writes == 2 {
+					return nil, errors.New("lost dispatch response after commit")
+				}
+			}
+			w.WriteHeader(http.StatusAccepted)
+			if r.URL.Path == "/api/v1/issues" {
+				if !strings.Contains(string(raw), string(route.project)) || !strings.Contains(string(raw), "fixture project request") {
+					t.Fatalf("project issue lost input: %s", raw)
+				}
+				writeJSON(w, envelope.OK(ports.Issue{ID: issue, Project: route.project, Revision: 1}))
+			} else {
+				writeJSON(w, envelope.OK(ports.DispatchReceipt{ID: dispatch, Issue: issue, State: ports.DispatchPending}))
+			}
+		case "GET /api/v1/issues/" + issue + "/dispatches/" + dispatch:
+			reads++
+			if revoked {
+				w.WriteHeader(http.StatusForbidden)
+				writeJSON(w, envelope.Fail(ports.ErrForbidden, "", nil))
+			} else if reads <= maxAttempts+1 {
+				writeJSON(w, envelope.OK(ports.DispatchReceipt{ID: dispatch, Issue: issue, State: ports.DispatchPending}))
+			} else {
+				writeJSON(w, envelope.OK(ports.DispatchReceipt{ID: dispatch, Issue: issue, State: ports.DispatchAccepted, Root: fixtureTaskID}))
+			}
+		case "GET " + submitPath + "/" + fixtureTaskID + "/surface":
+			surfaceReads++
+			writeJSON(w, envelope.OK(map[string]any{"version": 1, "task": map[string]any{
+				"task_id": fixtureTaskID, "repo": "demo", "status": "running",
+			}}))
+		default:
+			t.Fatalf("unexpected project request: %s %s", r.Method, r.URL.Path)
+		}
+		return w.Result(), nil
+	})
+	now := time.Now().Add(time.Minute)
+	taskWorker := worker{db, func(ctx context.Context, j job) outcome { return cfg.submitOnRoute(ctx, submitter, j) }, func() time.Time { return now }}
+	for range 2 {
+		sendConversation(t, ingress, "om_project_request", "oc_example", "", "", "/ato run fixture project request")
+	}
+	if !stepFixture(t, taskWorker.step) {
+		t.Fatal("project intake was not queued")
+	}
+	now = now.Add(time.Minute)
+	if !stepFixture(t, taskWorker.step) {
+		t.Fatal("durable dispatch lookup did not begin")
+	}
+	state := statusFixture(t, dir)
+	if len(state) != 1 || state[0].Project != route.project || state[0].Issue != issue || state[0].Dispatch != dispatch ||
+		state[0].TaskID != "" || state[0].State != retry {
+		t.Fatalf("project dispatch binding was not saved before root existed: %+v", state)
+	}
+	if err := db.close(); err != nil {
+		t.Fatal(err)
+	}
+	db = openFixtureStore(t, dir, cfg.endpoint)
+	ingress = newIngress(db, cfg)
+	taskWorker.store = db
+	for range maxAttempts + 1 {
+		now = now.Add(2 * time.Minute)
+		if !stepFixture(t, taskWorker.step) {
+			t.Fatal("registered dispatch stopped polling before a terminal receipt")
+		}
+	}
+	if stepFixture(t, taskWorker.step) || writes != 2 {
+		t.Fatalf("replay made duplicate native admission: %d writes", writes)
+	}
+	state = statusFixture(t, dir)
+	if len(state) != 1 || state[0].TaskID != fixtureTaskID || state[0].State != submitted {
+		t.Fatalf("late project receipt did not retain native task: %+v", state)
+	}
+	replies := map[string]string{}
+	conversation := &conversationWorker{store: db, cfg: cfg, ato: submitter, now: func() time.Time { return now },
+		send: func(_ context.Context, r replyIntent) (string, string) {
+			replies[r.id] = r.text
+			return r.id + "_reply", "sent"
+		}}
+	stepFixture(t, conversation.step)
+	sendConversation(t, ingress, "om_project_status", "oc_example", "om_project_request", "om_project_request", "状态")
+	stepFixture(t, conversation.step)
+	stepFixture(t, conversation.step)
+	if surfaceReads != 1 || !strings.Contains(replies["om_project_status"], "https://fixture.invalid/tasks/"+fixtureTaskID) {
+		t.Fatalf("authorized channel status did not link the task: %+v", replies)
+	}
+	sendConversation(t, ingress, "om_status_revoked", "oc_example", "om_project_request", "om_project_request", "状态")
+	stepFixture(t, conversation.step)
+	revoked = true
+	stepFixture(t, conversation.step)
+	if surfaceReads != 1 || replies["om_status_revoked"] != "" {
+		t.Fatalf("revoked status exposed task details: %+v", replies)
+	}
+	revoked = false
+	sendConversation(t, ingress, "om_project_revoked", "oc_example", "", "", "/ato run second fixture")
+	route.project = "project-22222222222222222222222222222222"
+	cfg.routes["oc_example"] = route
+	if !stepFixture(t, taskWorker.step) || writes != 2 {
+		t.Fatal("changed project route dispatched frozen intake")
+	}
+	state = statusFixture(t, dir)
+	for _, row := range state {
+		if row.TaskID == "" && row.State == rejected {
+			return
+		}
+	}
+	t.Fatalf("route revocation missing from durable receipt: %+v", state)
+}
+
+func TestMergedWebhookSchemaPreservesBothVersionThreeJournals(t *testing.T) {
+	ctx := t.Context()
+	const endpoint = "http://127.0.0.1:8765/api/v1/tasks"
+	const project = "project-11111111111111111111111111111111"
+	for _, setup := range []struct {
+		name, ddl string
+	}{
+		{"conversation", addChatColumns},
+		{"project", addProjectColumns},
+	} {
+		t.Run(setup.name, func(t *testing.T) {
+			dir := t.TempDir()
+			db, err := openDB(dir, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			exec := func(query string, args ...any) {
+				t.Helper()
+				if _, err := db.ExecContext(ctx, query, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			exec(schemaV1)
+			exec(upgradeV2)
+			exec(setup.ddl)
+			exec("PRAGMA user_version=3")
+			digest, err := contract.Digest([]string{"ato-webhook-destination-v1", endpoint, fixtureBearer})
+			if err != nil {
+				t.Fatal(err)
+			}
+			exec("INSERT INTO destination VALUES (1,?)", digest)
+			exec(`INSERT INTO jobs(key,fingerprint,provider,tenant,app,message_id,chat_id,sender_id,request,
+				state,next_at,admitted_at,updated_at) VALUES('saved','digest','feishu','tenant','app','msg','chat','sender',
+				X'', 'submitted',0,1,1)`)
+			if setup.name == "conversation" {
+				exec("UPDATE jobs SET chat_scope='scope',chat_prompt='question',chat_answer='answer' WHERE key='saved'")
+			} else {
+				exec("UPDATE jobs SET project_id=?,issue_id='retained-issue',dispatch_id='retained-dispatch' WHERE key='saved'", project)
+			}
+
+			if err := (&store{db: db}).initialize(ctx, endpoint, fixtureBearer); err != nil {
+				t.Fatal(err)
+			}
+			var scope, prompt, answer, projectID, issue, dispatch, state string
+			if err := db.QueryRowContext(ctx, `SELECT chat_scope,chat_prompt,chat_answer,project_id,issue_id,dispatch_id,state
+				FROM jobs WHERE key='saved'`).Scan(&scope, &prompt, &answer, &projectID, &issue, &dispatch, &state); err != nil {
+				t.Fatal(err)
+			}
+			if state != submitted ||
+				setup.name == "conversation" && (scope != "scope" || prompt != "question" || answer != "answer" || projectID != "") ||
+				setup.name == "project" && (projectID != project || issue != "retained-issue" || dispatch != "retained-dispatch" || scope != "") {
+				t.Fatal("migration changed existing webhook journal")
+			}
+		})
 	}
 }

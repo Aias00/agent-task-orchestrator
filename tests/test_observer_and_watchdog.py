@@ -136,8 +136,14 @@ class ObserverAndWatchdogTests(unittest.TestCase):
                 )
                 task_id = status["task_id"]
                 # Enqueue a watchdog alert on the SAME Codex session alongside the completion notice.
+                alert = f"alert-{task_id}"
+                store.save_watchdog(task_id, {"status": "completed"}, [
+                    {"id": ident, "code": "SYNTHETIC", "state": "active", "evidence": {},
+                     "first_seen": 1, "last_seen": 1}
+                    for ident in (alert, "uncertain")
+                ])
                 store.enqueue_notification(
-                    dedupe_key=f"watchdog:alert-{task_id}",
+                    dedupe_key=f"watchdog:{alert}",
                     task_id=task_id, kind="watchdog", target_session=tid, body="watchdog alert",
                 )
                 sent_bodies = []

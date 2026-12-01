@@ -383,6 +383,9 @@ func (a Adapter) RunWorker(ctx context.Context, req ports.WorkerRequest) (ports.
 		return workerFailure(ports.WorkerBlocked, noExecutable, "Worker executable is unavailable.", nil), nil
 	}
 	if req.Agent.Kind == ports.ProviderCodex {
+		if component := codexWorkerComponent(exe); component != "" {
+			return workerFailure(ports.WorkerBlocked, noExecutable, "Missing or invalid standalone Codex worker component.", nil), nil
+		}
 		// Apply the host default to the launch after checking the frozen selection.
 		if req.Agent.Model == nil && a.Config.CodexDefaultModel != "" {
 			req.Agent.Model = &a.Config.CodexDefaultModel

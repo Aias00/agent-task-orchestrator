@@ -133,7 +133,7 @@ func (s *store) admitGroup(ctx context.Context, m message, g projectGroup, chat 
 		return err
 	}
 
-	if err := bindStandaloneStatus(ctx, tx, &m, ""); err != nil {
+	if err := bindStandaloneStatus(ctx, tx, &m, "", "", ""); err != nil {
 		return err
 	}
 

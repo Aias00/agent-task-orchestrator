@@ -18,6 +18,17 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 	if req.Foreground && !trustedLocal(c) {
 		return out, api(ports.ErrForbidden)
 	}
+	if req.After != "" {
+		if !trustedLocal(c) || a.NodeStore {
+			return out, api(ports.ErrForbidden)
+		}
+		if req.Foreground || !contract.ValidID(string(req.After), "task") {
+			return out, api(ports.ErrUsage)
+		}
+		if a.FollowupVersion == "" {
+			return out, api(ports.ErrUnsupportedCapability)
+		}
+	}
 	parent, err := contract.IsParentSpec(req.RawSpec)
 	if err != nil {
 		return out, err
@@ -29,6 +40,9 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 		return a.Cluster.Submit(ctx, c, req)
 	}
 	if parent {
+		if req.After != "" {
+			return out, api(ports.ErrUsage)
+		}
 		if a.Parent == nil {
 			return out, api(ports.ErrParentTaskControl)
 		}
@@ -50,6 +64,9 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 	}
 	if trustedLocal(c) {
 		args["foreground"] = req.Foreground
+	}
+	if req.After != "" {
+		args["after_task_id"] = req.After
 	}
 	intent, err := intentFor(c, ports.OpSubmit, req.Key, args, &repo, nil)
 	if err != nil {
@@ -105,6 +122,13 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 		if err != nil {
 			return out, err
 		}
+		if req.After != "" {
+			receipt, err := a.followupReceipt(ctx, b)
+			if err != nil {
+				return out, err
+			}
+			return retain(ctx, a, old.Intent, receipt)
+		}
 		run, err := a.preparedRequest(ctx, b, old)
 		if err != nil || run.Kind != ports.RunInitial {
 			return out, contract.Error(ports.ErrRequestUnresolved, &id)
@@ -116,6 +140,15 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 		return retain(ctx, a, old.Intent, ports.SubmissionReceipt{Task: b, RunID: &run.Binding.RunID, Detail: launchDetail(l)})
 	}
 	preflight := func(ctx context.Context) error {
+		if req.After != "" {
+			previous, delegated, err := a.selectTask(ctx, c, ports.OpStatus, targetOf(req.After))
+			if err != nil {
+				return err
+			}
+			if delegated != nil || previous.Summary.Task.Repository.Key != repo.Key || previous.Summary.Task.Repository.Root != repo.Root {
+				return api(ports.ErrBindingChanged)
+			}
+		}
 		norm := ports.SpecNormalization{Source: req.SpecSource, Repository: repo}
 		spec, err := a.Codec.NormalizeTask(ctx, norm)
 		if err != nil {
@@ -161,11 +194,20 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 			return out, err
 		}
 		task.Worktree, prep.Worktree = &wt, &wt
-		_, err = a.Runs.CreateTask(ctx, ports.TaskCreation{Task: task, Run: &prep})
+		creation := ports.TaskCreation{Task: task, Run: &prep}
+		if req.After != "" {
+			creation.Run = nil
+			creation.Followup = &ports.FollowupIntent{After: req.After, Run: prep.RunID, Version: a.FollowupVersion,
+				Spec: prep.Frozen.Digest, Repo: prep.Task.Repository.Key, Root: prep.Task.Repository.Root}
+		}
+		_, err = a.Runs.CreateTask(ctx, creation)
 		if err != nil {
 			// A failed database call may have committed. Keep the isolated
 			// worktree so its durable task can be reconciled.
 			return out, err
+		}
+		if req.After != "" {
+			return a.followupReceipt(ctx, prep.Task)
 		}
 		ports.BindIngress(ctx, prep.Task, &prep.RunID, nil)
 		l := a.launch(ctx, prep)
@@ -258,6 +300,29 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 	if err != nil {
 		return out, err
 	}
+	if trustedLocal(c) && !req.Automatic && req.Expected == nil && req.LegacyTimeoutSeconds == nil &&
+		(t.Summary.State == "queued" || t.Summary.State == "stopped") {
+		if queue, ok := a.Rows.(ports.LocalFollowups); ok {
+			pending, err := queue.Followup(call, t.Summary.Task.ID, a.FollowupVersion)
+			if err != nil {
+				return out, err
+			}
+			if pending != nil {
+				active, err := a.Rows.ActiveRunID(call, t.Summary.Task.ID)
+				if err != nil {
+					return out, err
+				}
+				if active == nil || t.Summary.State == "queued" {
+					out, err = a.resumeFollowup(call, t, intent)
+					cancel()
+					if err == nil && req.Foreground && out.RunID != nil && canWait(out.Detail) {
+						out.Detail, err = a.await(ctx, *out.RunID)
+					}
+					return out, err
+				}
+			}
+		}
+	}
 	var prep ports.RunPreparation
 	preflight := func(ctx context.Context) error {
 		taskID := t.Summary.Task.ID
@@ -343,6 +408,9 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 		}
 		prep = ports.RunPreparation{Task: b, RunID: ports.RunID(id), Kind: kind, ExpectedRowRevision: t.Revision,
 			Frozen: t.Spec, Worktree: &wt, Request: intent}
+		if trustedLocal(c) && !req.Automatic {
+			prep.FollowupVersion = a.FollowupVersion
+		}
 		if kind == ports.RunResume {
 			prep.LegacyTimeoutOverride = req.LegacyTimeoutSeconds
 		}
@@ -412,6 +480,9 @@ func (a *Local) Recheck(ctx context.Context, c ports.Caller, req ports.RecheckRe
 		return out, err
 	}
 	p.RunID = ports.RunID(id)
+	if trustedLocal(c) {
+		p.FollowupVersion = a.FollowupVersion
+	}
 	if _, err = a.Runs.PrepareRun(call, p); err != nil {
 		return out, err
 	}

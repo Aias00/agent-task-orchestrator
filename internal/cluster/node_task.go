@@ -187,7 +187,7 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 		if err != nil || entry != nil {
 			return err
 		}
-		if command.State == ports.CommandAcknowledged {
+		if command.State == ports.CommandAcknowledged || command.State == ports.CommandFailed {
 			return contract.Error(ports.ErrRequestUnresolved, &t.Task.ID)
 		}
 		if cmd.Kind.StandaloneMaintenance() && (cmd.State != ports.CommandUnknown || t.Version != cmd.Version) {
@@ -197,6 +197,18 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 	})
 	if err != nil {
 		return command, err
+	}
+	if command.Kind.StandaloneMaintenance() && (command.State == ports.CommandAcknowledged || command.State == ports.CommandFailed) {
+		if entry.State != ports.EffectApplied {
+			return command, contract.Error(ports.ErrRequestUnresolved, &task.Task.ID)
+		}
+		retained, retainedErr := contract.CanonicalJSON(entry.Receipt)
+		settled, settledErr := contract.CanonicalJSON(command.Result)
+		if retainedErr != nil || settledErr != nil || string(retained) != string(settled) {
+			return command, contract.Error(ports.ErrInvalidEvidence, &task.Task.ID)
+		}
+		command.Result = entry.Receipt
+		return command, nil
 	}
 	if entry != nil {
 		return n.settleRetained(ctx, request.Lease, task, *entry)
@@ -217,7 +229,7 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 			current.Spec.Base != task.Spec.Base || cmd.Digest != command.Digest {
 			return contract.Error(ports.ErrBindingChanged, &task.Task.ID)
 		}
-		if cmd.State == ports.CommandAcknowledged {
+		if cmd.State == ports.CommandAcknowledged || cmd.State == ports.CommandFailed {
 			return contract.Error(ports.ErrRequestUnresolved, &task.Task.ID)
 		}
 		if cmd.Kind.StandaloneMaintenance() && (cmd.State != ports.CommandUnknown || current.Version != cmd.Version) {

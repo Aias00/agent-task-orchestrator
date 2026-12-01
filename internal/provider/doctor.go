@@ -88,6 +88,15 @@ func (a Adapter) Diagnose(ctx context.Context, req ports.DoctorRequest) (ports.D
 			report.Available, report.Reason = &available, &reason
 		} else {
 			report.Path = &exe
+			if d.Provider == ports.ProviderCodex && d.Role == ports.ProcessWorker {
+				if component := codexWorkerComponent(exe); component != "" {
+					available, reason := false, noExecutable
+					report.Available, report.Reason = &available, &reason
+					report.Detail = "Missing or invalid standalone Codex worker component: " + filepath.Base(component)
+					out.Diagnostics = append(out.Diagnostics, report)
+					continue
+				}
+			}
 			if req.ProbeVersions && d.Provider != ports.ProviderDSH && d.Provider != ports.ProviderACPX {
 				version, done := versions[exe]
 				if !done {
@@ -231,6 +240,9 @@ func (a Adapter) ValidatePlacement(ctx context.Context, spec ports.FrozenSpec, v
 			}
 			if d.Installed != nil && *d.Installed && (d.Available == nil || *d.Available) {
 				return nil
+			}
+			if kind == ports.ProviderCodex && role == ports.ProcessWorker && d.Path != nil && d.Reason != nil && *d.Reason == noExecutable {
+				return contract.ErrorDetail(ports.ErrUnsupportedCapability, nil, d.Detail)
 			}
 		}
 		return contract.Error(ports.ErrUnsupportedCapability, nil)

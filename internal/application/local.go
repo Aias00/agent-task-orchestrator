@@ -13,20 +13,21 @@ import (
 )
 
 type Local struct {
-	Rows          ports.TaskRows
-	Runs          ports.LocalRunTx
-	Control       ports.LocalControlTx
-	Material      ports.TaskMaterialTx
-	Journal       ports.RequestJournal
-	Authorization ports.Authorizer
-	Codec         ports.ContractCodec
-	Worktrees     ports.Worktrees
-	Products      ports.Products
-	Launcher      ports.RunLauncher
-	Executor      ports.RunExecutor
-	Stopper       atoruntime.Stopper
-	Locks         ports.HostLocks
-	StateRoot     string
+	Rows            ports.TaskRows
+	Runs            ports.LocalRunTx
+	Control         ports.LocalControlTx
+	Material        ports.TaskMaterialTx
+	Journal         ports.RequestJournal
+	Authorization   ports.Authorizer
+	Codec           ports.ContractCodec
+	Worktrees       ports.Worktrees
+	Products        ports.Products
+	Launcher        ports.RunLauncher
+	Executor        ports.RunExecutor
+	Stopper         atoruntime.Stopper
+	Locks           ports.HostLocks
+	StateRoot       string
+	FollowupVersion string
 
 	Parent  ports.TaskCommands
 	Cluster ports.TaskCommands
@@ -196,28 +197,35 @@ func (a *Local) Validate(ctx context.Context, c ports.Caller, src ports.SpecSour
 		if err != nil {
 			return ports.ValidationReceipt{}, err
 		}
-		repoLabel := string(definition.Spec.Repo.Alias)
-		if repoLabel == "" {
-			repoLabel = definition.Spec.Repo.Root
+		for _, child := range definition.Children {
+			if err := validateLocalTaskPolicy(child.Spec); err != nil {
+				return ports.ValidationReceipt{}, err
+			}
 		}
-		preview, err := contract.Encode(map[string]any{
-			"valid": true, "role": "parent", "backend": "local", "repo": repoLabel,
-			"spec_sha256": definition.Digest, "base_commit": definition.Spec.Base, "max_parallel": definition.MaxParallel,
-			"execution_policy": ports.ObserverOnly, "execution_deadline": nil,
-		})
+		if err := validateLocalTaskPolicy(definition.Spec); err != nil {
+			return ports.ValidationReceipt{}, err
+		}
+		preview, err := contract.LocalParentPreview(definition)
 		return ports.ValidationReceipt{Parent: &definition, Preview: preview}, err
 	}
 	spec, err := a.Codec.NormalizeTask(call, request)
 	if err != nil {
 		return ports.ValidationReceipt{}, err
 	}
-	// Reject the unsupported policy without consulting installed providers.
-	if spec.Contract.Agent.Kind == ports.ProviderDSH &&
-		spec.Contract.Sandbox.NetworkAccess != nil && !*spec.Contract.Sandbox.NetworkAccess {
-		return ports.ValidationReceipt{}, api(ports.ErrUnsupportedCapability)
+	if err := validateLocalTaskPolicy(spec); err != nil {
+		return ports.ValidationReceipt{}, err
 	}
 	preview, err := contract.ValidationPreview(spec, request)
 	return ports.ValidationReceipt{Spec: &spec, Preview: preview}, err
+}
+
+// Validation is static and remains available without installed providers.
+func validateLocalTaskPolicy(spec ports.FrozenSpec) error {
+	if spec.Contract.Agent.Kind == ports.ProviderDSH &&
+		spec.Contract.Sandbox.NetworkAccess != nil && !*spec.Contract.Sandbox.NetworkAccess {
+		return api(ports.ErrUnsupportedCapability)
+	}
+	return nil
 }
 
 func targetOf(id ports.TaskID) ports.TaskTarget { return ports.TaskTarget{TaskID: id} }

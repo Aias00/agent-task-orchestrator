@@ -289,11 +289,13 @@ func (c Codec) git(ctx context.Context, root string, limit int64, args ...string
 	env := []string{"PATH=/bin:/usr/bin", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0",
 		"GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1", "GIT_ALLOW_PROTOCOL="}
-	argv := []string{git, "-C", root, "-c", "core.hooksPath=" + os.DevNull,
+	argv := []string{git, "--git-dir=" + filepath.Join(root, ".git"), "-c", "core.hooksPath=" + os.DevNull,
 		"-c", "core.fsmonitor=false", "-c", "submodule.recurse=false", "-c", "protocol.allow=never"}
+	// Address Git metadata directly so neither the process gate nor Git needs
+	// to reconstruct a working directory on a mounted volume.
 	out, err := c.Exec.Run(wait, ports.ExecRequest{
 		Role: ports.ProcessProbe, Argv: append(argv, args...),
-		Directory: root, Env: env, MaxOutputBytes: limit, NewSession: true,
+		Directory: "/", Env: env, MaxOutputBytes: limit, NewSession: true,
 	}, ports.ExecHooks{})
 	if err != nil || out.Truncated || out.ExitCode == nil || *out.ExitCode != 0 {
 		return nil, Error(invalidSpec, nil)
@@ -373,13 +375,9 @@ func (c Codec) ResolveRepository(ctx context.Context, selected string) (ports.Re
 	if err != nil {
 		return ports.Repository{}, bad
 	}
-	data, err := c.git(ctx, root, 1<<16, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir")
+	data, err := c.git(ctx, root, 1<<16, "rev-parse", "--path-format=absolute", "--is-bare-repository", "--git-common-dir")
 	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
-	if err != nil || len(lines) != 2 {
-		return ports.Repository{}, bad
-	}
-	top, err := realPath(lines[0])
-	if err != nil || top != root {
+	if err != nil || len(lines) != 2 || lines[0] != "false" {
 		return ports.Repository{}, bad
 	}
 	common, err := realPath(lines[1])
@@ -390,12 +388,30 @@ func (c Codec) ResolveRepository(ctx context.Context, selected string) (ports.Re
 	if err != nil {
 		return ports.Repository{}, bad
 	}
-	first, _, _ := strings.Cut(string(worktrees), "\x00")
-	if primary, ok := strings.CutPrefix(first, "worktree "); ok {
-		root, err = realPath(primary)
-		if err != nil {
-			return ports.Repository{}, bad
+	// A .git file alone is insufficient authority. Require the selected path
+	// to appear in Git's own worktree inventory before binding its primary.
+	var primary string
+	var registered bool
+	for _, record := range strings.Split(string(worktrees), "\x00\x00") {
+		first, _, _ := strings.Cut(record, "\x00")
+		path, ok := strings.CutPrefix(first, "worktree ")
+		if !ok {
+			continue
 		}
+		if primary == "" {
+			primary = path
+		}
+		if filepath.Clean(path) == root {
+			registered = true
+			break
+		}
+	}
+	if !registered {
+		return ports.Repository{}, bad
+	}
+	root, err = realPath(primary)
+	if err != nil {
+		return ports.Repository{}, bad
 	}
 	atoHome := c.ATOHome
 	if atoHome == "" {

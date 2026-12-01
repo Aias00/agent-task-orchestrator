@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -442,4 +443,249 @@ func TestProjectCoreDispatchAttemptFencesLateReceipt(t *testing.T) {
 	release <- struct{}{}
 	projectCode(t, <-out, ports.ErrLeaseLost)
 	projectMust(t, sqlite.DowngradeProjects(ctx, f.path, "fixture", false))
+}
+
+func TestCollaborationDeliveryDispatchRejectsOnlyConfirmedAbsence(t *testing.T) {
+	f := projectSetup(t)
+	ctx := t.Context()
+	repo := ports.Repository{Alias: "demo", Root: "/fixture", Key: "/fixture/.git"}
+	root := ports.TaskBinding{ID: "task-00000000000000000000000000000002", Kind: ports.StandaloneTask, Owner: operator.Principal}
+	for _, tc := range []struct {
+		name    string
+		err     error
+		initial ports.DispatchState
+	}{
+		{"denied", contract.Error(ports.ErrInvalidSpec, nil), ports.DispatchDenied},
+		{"lost", context.DeadlineExceeded, ports.DispatchUnknown},
+		{"rejected-with-commit", contract.Error(ports.ErrForbidden, nil), ports.DispatchAccepted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			i := f.issue(t, ports.RequestKey(tc.name+"-issue"), tc.name)
+			out, err := f.app.QueueIssueDispatch(ctx, operator, ports.QueueIssueDispatch{
+				IssueMutation: ports.IssueMutation{Issue: i.ID, Key: ports.RequestKey(tc.name + "-queue"), Expected: 1},
+				Repository:    "demo", Spec: ports.JSONDocument(`{"objective":"fixture"}`), Purpose: "delivery"})
+			projectMust(t, err)
+			submissions := 0
+			f.app.Tasks = projectDispatchFixture{repo: repo,
+				submit: func(_ context.Context, _ ports.Caller, q ports.SubmitRequest) (ports.SubmissionReceipt, error) {
+					submissions++
+					if *q.Key != ports.RequestKey(out.ID) {
+						t.Fatal("request key changed")
+					}
+					return ports.SubmissionReceipt{}, tc.err
+				},
+				lookup: func(_ context.Context, _ ports.Caller, q ports.SubmitRequest) (*ports.TaskBinding, error) {
+					if *q.Key != ports.RequestKey(out.ID) || q.ExpectedRepository == nil || *q.ExpectedRepository != repo {
+						t.Fatal("lookup changed frozen admission")
+					}
+					if tc.name == "denied" {
+						return nil, nil
+					}
+					return &root, nil
+				}}
+			got, err := f.app.DispatchProjectIntent(ctx, out.ID)
+			projectMust(t, err)
+			if got.State != tc.initial {
+				t.Fatalf("initial receipt = %+v", got)
+			}
+			if got.State == ports.DispatchUnknown {
+				projectMust(t, f.app.Repository.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
+					d, err := tx.Dispatch(out.ID)
+					if err != nil {
+						return err
+					}
+					d.LeaseUntil = time.Time{}
+					return tx.UpdateDispatch(d, d.Attempt)
+				}))
+				got, err = f.app.DispatchProjectIntent(ctx, out.ID)
+				projectMust(t, err)
+				if got.State != ports.DispatchAccepted || got.Root != root.ID {
+					t.Fatalf("lost response did not reconcile: %+v", got)
+				}
+				// The next case uses a distinct authoritative root.
+				root.ID = "task-00000000000000000000000000000003"
+			}
+			if submissions != 1 {
+				t.Fatalf("submitted %d times", submissions)
+			}
+		})
+	}
+}
+
+type continuationFixture struct {
+	ports.TeamTaskAuthority
+	input ports.Revision
+}
+
+func (f *continuationFixture) ContinuationEvidence(_ context.Context, _ ports.Caller, source ports.Continuation, _ ports.RepoAlias) (ports.ContinuationEvidence, error) {
+	revision := f.input
+	return ports.ContinuationEvidence{Continuation: source, Commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		InputRevision: &revision, InputSHA: contract.SHA256([]byte("fixture-source"))}, nil
+}
+
+func TestContinuationRejectsChangedInputRevisionWithoutIssuing(t *testing.T) {
+	f := projectSetup(t)
+	i, native := triggerLinkedIssue(t, f)
+	facts := &continuationFixture{input: 1}
+	f.app.TeamTasks = facts
+	f.app.Tasks = projectDispatchFixture{ProjectTaskAuthority: native, repo: native.binding.Repository,
+		submit: func(context.Context, ports.Caller, ports.SubmitRequest) (ports.SubmissionReceipt, error) {
+			t.Fatal("a continuation with changed input evidence reached admission")
+			return ports.SubmissionReceipt{}, nil
+		}}
+	ctx := t.Context()
+	q := ports.QueueIssueDispatch{
+		IssueMutation: ports.IssueMutation{Issue: i.ID, Key: "continuation", Expected: i.Revision},
+		Repository:    "demo",
+		Spec:          ports.JSONDocument(`{"worker_contract":{"scope":"Next task"}}`),
+		Purpose:       "verified continuation",
+		Plan:          &ports.DispatchPlan{Objective: "Next task", Outputs: []string{"Fixture"}, Acceptance: []string{"Verified"}},
+		Continuation: &ports.Continuation{Target: ports.TeamTaskTarget{TaskID: native.binding.ID},
+			Run: "run-11111111111111111111111111111111", Product: "product-" + ports.ProductID(contract.SHA256([]byte("product"))), Material: "Continue the fixture"},
+	}
+	queued, err := f.app.QueueIssueDispatch(ctx, operator, q)
+	projectMust(t, err)
+	detail, err := f.app.IssueDispatchDetail(ctx, operator, i.ID, queued.ID)
+	projectMust(t, err)
+	if detail.Plan == nil || detail.Continuation == nil || detail.Continuation.InputRevision == nil || *detail.Continuation.InputRevision != 1 {
+		t.Fatalf("retained continuation = %+v", detail)
+	}
+	facts.input = 2
+	receipt, err := f.app.DispatchProjectIntent(ctx, queued.ID)
+	projectMust(t, err)
+	if receipt.State != ports.DispatchDenied || receipt.Failure != ports.ErrBindingChanged {
+		t.Fatalf("continued stale evidence: %+v", receipt)
+	}
+}
+
+func TestGitAttachmentRevalidatesRepositoryGrantAndSource(t *testing.T) {
+	f := projectSetup(t)
+	i := f.issue(t, "attachment-issue", "Git proof")
+	ctx := t.Context()
+	text := "versioned content"
+	source := ports.GitAttachmentSource{Repository: ports.Repository{Alias: "demo", Root: "/fixture", Key: "/fixture/.git"}}
+	current := source
+	allowed := true
+	f.app.ResolveAttachment = func(_ context.Context, _ ports.Caller, _ ports.GitAttachment, expected *ports.GitAttachmentSource) (ports.GitAttachmentData, error) {
+		if !allowed {
+			return ports.GitAttachmentData{}, contract.Error(ports.ErrForbidden, nil)
+		}
+		if expected != nil && *expected != source {
+			t.Fatalf("lookup lost the frozen source: %+v", expected)
+		}
+		return ports.GitAttachmentData{Text: text, Source: current}, nil
+	}
+	event, err := f.app.Comment(ctx, operator, ports.IssueMutation{Issue: i.ID, Expected: i.Revision, Key: "upload"}, ports.IssueComment{
+		Text: "Review the attached evidence",
+		Attachments: []ports.Attachment{{Name: "evidence.txt",
+			Git: &ports.GitAttachment{Repository: "demo", Commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Path: "evidence.txt"}}},
+	})
+	projectMust(t, err)
+	public := event.Comment.Attachments[0]
+	if public.Text != "" {
+		t.Fatal("Git content appeared in the timeline")
+	}
+	fetched, err := f.app.Attachment(ctx, operator, i.ID, public.ID)
+	projectMust(t, err)
+	if fetched.Text != text {
+		t.Fatalf("attachment = %+v", fetched)
+	}
+	current.Repository.Key = "/replacement/.git"
+	fetched, err = f.app.Attachment(ctx, operator, i.ID, public.ID)
+	projectCode(t, err, ports.ErrBindingChanged)
+	if fetched.Text != "" {
+		t.Fatal("content leaked after repository change")
+	}
+	allowed = false
+	fetched, err = f.app.Attachment(ctx, operator, i.ID, public.ID)
+	projectCode(t, err, ports.ErrForbidden)
+	if fetched.Text != "" {
+		t.Fatal("content leaked after permission revocation")
+	}
+}
+
+type blockedContinuation struct {
+	ports.TeamTaskAuthority
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b blockedContinuation) ContinuationEvidence(ctx context.Context, _ ports.Caller, q ports.Continuation, _ ports.RepoAlias) (ports.ContinuationEvidence, error) {
+	close(b.entered)
+	select {
+	case <-ctx.Done():
+		return ports.ContinuationEvidence{}, ctx.Err()
+	case <-b.release:
+		return ports.ContinuationEvidence{Continuation: q, Commit: "1111111111111111111111111111111111111111"}, nil
+	}
+}
+
+func TestCollaborationDeliveryContinuationRechecksGrantsOutsideWriteLock(t *testing.T) {
+	f := projectSetup(t)
+	ctx := t.Context()
+	issue, native := triggerLinkedIssue(t, f)
+	member := f.person(t, "continuation-member", ports.ProjectMember)
+	other, err := f.app.CreateProject(ctx, operator, "other-project", f.main.Workspace, "Independent work", []ports.RepoAlias{"demo"})
+	projectMust(t, err)
+	q := ports.QueueIssueDispatch{IssueMutation: ports.IssueMutation{Issue: issue.ID, Expected: issue.Revision, Key: "concurrent-continuation"},
+		Repository: "demo", Purpose: "Reuse accepted output", Spec: ports.JSONDocument(`{"worker_contract":{"scope":"fixture"}}`),
+		Continuation: &ports.Continuation{Target: ports.TeamTaskTarget{TaskID: native.binding.ID},
+			Run: "run-11111111111111111111111111111111", Product: ports.ProductID("product-" + strings.Repeat("1", 64)), Material: "Add the follow-up"}}
+	type result struct {
+		receipt ports.DispatchReceipt
+		err     error
+	}
+	check := func(label string, run func(context.Context) (ports.DispatchReceipt, error), revoke bool) result {
+		t.Helper()
+		gate := blockedContinuation{entered: make(chan struct{}), release: make(chan struct{})}
+		f.app.TeamTasks = gate
+		work, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		done := make(chan result, 1)
+		go func() { receipt, err := run(work); done <- result{receipt, err} }()
+		select {
+		case <-gate.entered:
+		case r := <-done:
+			t.Fatalf("%s exited before checking native evidence: %v", label, r.err)
+		case <-work.Done():
+			t.Fatalf("%s did not reach native evidence", label)
+		}
+		write, stop := context.WithTimeout(ctx, time.Second)
+		_, createErr := f.other.CreateIssue(write, operator, ports.CreateIssue{Project: other.ID, Title: label, Objective: "Concurrent write", Key: ports.RequestKey("write-" + label)})
+		var revokeErr error
+		if revoke {
+			_, revokeErr = f.other.SetProjectMember(write, operator, ports.RequestKey("revoke-"+label), ports.ProjectMembership{
+				Project: f.main.ID, Principal: member.Principal, Role: ports.ProjectMember})
+		}
+		stop()
+		close(gate.release)
+		got := <-done
+		projectMust(t, createErr)
+		projectMust(t, revokeErr)
+		return got
+	}
+	queue := func(c context.Context) (ports.DispatchReceipt, error) { return f.app.QueueIssueDispatch(c, member, q) }
+	got := check("admission", queue, true)
+	projectCode(t, got.err, ports.ErrNotFound)
+	f.member(t, "continuation-restore", member.Principal, ports.ProjectMember, true)
+	got = check("readmission", queue, false)
+	projectMust(t, got.err)
+	queued := got.receipt
+	f.app.TeamTasks = nil
+	replay, err := queue(ctx)
+	projectMust(t, err)
+	if replay != queued {
+		t.Fatalf("retry did not use the frozen dispatch: %+v", replay)
+	}
+	f.app.Tasks = projectDispatchFixture{repo: ports.Repository{Alias: "demo", Root: "/fixture", Key: "/fixture/.git"},
+		submit: func(context.Context, ports.Caller, ports.SubmitRequest) (ports.SubmissionReceipt, error) {
+			return ports.SubmissionReceipt{}, errors.New("revoked request crossed native boundary")
+		}}
+	got = check("issuance", func(c context.Context) (ports.DispatchReceipt, error) {
+		return f.app.DispatchProjectIntent(c, queued.ID)
+	}, true)
+	projectMust(t, got.err)
+	if got.receipt.State != ports.DispatchDenied || got.receipt.Failure != ports.ErrNotFound {
+		t.Fatalf("revoked continuation was not denied: %+v", got.receipt)
+	}
 }

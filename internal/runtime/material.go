@@ -248,6 +248,14 @@ func (r *execution) handoff(ctx context.Context, answers []ports.Question, feedb
 		switch e.Kind {
 		case "question_opened", "acceptance_recorded":
 			facts.Evidence[e.Kind] = e.Ref
+		case "task_generation":
+			var detail struct {
+				Generation *ports.Generation `json:"generation"`
+			}
+			if r.binding.Task.Generation != nil && json.Unmarshal(e.Detail, &detail) == nil &&
+				equal(detail.Generation, r.binding.Task.Generation) {
+				facts.Evidence[e.Kind] = e.Ref
+			}
 		case "worker_failure_evidence", "runtime_incident", "runtime_reconciliation", "checks_finished", "review_turn_recorded",
 			"worker_dispatch_open", "worker_dispatch_resolved", "worker_finished", "checks_snapshot_changed", "native_turn_started", "native_turn_terminal",
 			"guardrail_violation", "host_git_finalization",

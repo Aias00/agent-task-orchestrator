@@ -36,6 +36,12 @@ func (p *Projector) TaskSummary(t ports.TaskSummary) map[string]any {
 	if t.Task.Kind != "" && t.Task.Kind != ports.StandaloneTask {
 		applyPublicIdentity(out, t.Task)
 	}
+	if t.Followup != nil {
+		out["followup"] = t.Followup
+		if t.Followup.Reason != "" {
+			out["reason"] = t.Followup.Reason
+		}
+	}
 	if t.Dependencies != nil {
 		dependencies := make([]map[string]ports.TaskID, 0, len(t.Dependencies))
 		for _, id := range t.Dependencies {
@@ -137,7 +143,7 @@ func publicTraceDetail(event ports.Event) ports.JSONDocument {
 		}
 		body, _ := json.Marshal(mode)
 		return body
-	case "notification_enqueued", "notification_disposed", "notification_dispatch_intent", "notification_sent":
+	case "notification_enqueued", "notification_disposed", "notification_dispatch_intent", "notification_sent", "followup_queued":
 		return nil
 	case "question_answered", "acceptance_recorded":
 		fields := publicObject(event.Detail)
@@ -406,9 +412,21 @@ func (p *Projector) Binding(b ports.AgentBinding) map[string]any {
 
 // Submission exposes the public identifiers used by status and evidence calls.
 func Submission(receipt ports.SubmissionReceipt) any {
+	var pending struct {
+		Dispatch string        `json:"dispatch"`
+		After    ports.TaskID  `json:"after_task_id"`
+		Sequence ports.EventID `json:"sequence"`
+	}
+	var status string
+	if json.Unmarshal(receipt.Detail, &pending) == nil && pending.Dispatch == "queued" && pending.After != "" {
+		status = "queued"
+	}
 	return struct {
 		ports.SubmissionReceipt
-		TaskID ports.TaskID `json:"task_id"`
-		Run    *ports.RunID `json:"run_id,omitempty"`
-	}{SubmissionReceipt: receipt, TaskID: receipt.Task.ID, Run: receipt.RunID}
+		TaskID   ports.TaskID  `json:"task_id"`
+		Run      *ports.RunID  `json:"run_id,omitempty"`
+		Status   string        `json:"status,omitempty"`
+		After    ports.TaskID  `json:"after_task_id,omitempty"`
+		Sequence ports.EventID `json:"sequence,omitempty"`
+	}{SubmissionReceipt: receipt, TaskID: receipt.Task.ID, Run: receipt.RunID, Status: status, After: pending.After, Sequence: pending.Sequence}
 }

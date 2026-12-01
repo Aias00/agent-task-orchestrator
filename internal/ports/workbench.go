@@ -8,6 +8,17 @@ type GitAttachment struct {
 	Path       string    `json:"path,omitempty"`
 }
 
+type GitAttachmentSource struct {
+	Repository Repository
+	Cluster    ClusterID
+	Node       NodeID
+}
+
+type GitAttachmentData struct {
+	Text   string
+	Source GitAttachmentSource
+}
+
 type Attachment struct {
 	ID     string         `json:"id"`
 	Name   string         `json:"name"`
@@ -66,14 +77,15 @@ type SavedIssueView struct {
 }
 
 type IssueInboxItem struct {
-	ID       string     `json:"id"`
-	Issue    IssueID    `json:"issue_id"`
-	Title    string     `json:"title"`
-	Kind     string     `json:"kind"`
-	Root     TaskID     `json:"root_task_id,omitempty"`
-	Target   TaskID     `json:"task_id,omitempty"`
-	Question RequestID  `json:"question_id,omitempty"`
-	Until    *time.Time `json:"snoozed_until,omitempty"`
+	ID       string       `json:"id"`
+	Issue    IssueID      `json:"issue_id"`
+	Title    string       `json:"title"`
+	Kind     string       `json:"kind"`
+	Root     TaskID       `json:"root_task_id,omitempty"`
+	Target   TaskID       `json:"task_id,omitempty"`
+	Question RequestID    `json:"question_id,omitempty"`
+	Until    *time.Time   `json:"snoozed_until,omitempty"`
+	Repair   *IssueRepair `json:"repair,omitempty"`
 }
 
 type WorkbenchRecord struct {
@@ -85,13 +97,19 @@ type WorkbenchRecord struct {
 }
 
 // IssueTaskEffect identifies a native action and its retained receipt. The
-// issue timeline reveals concrete bindings only to the initiating principal.
+// issue timeline checks current task visibility before revealing the binding.
 type IssueTaskEffect struct {
 	Action   Operation   `json:"operation"`
+	Root     TaskID      `json:"root_task_id,omitempty"`
 	Task     TaskID      `json:"task_id"`
 	Run      *RunID      `json:"run_id,omitempty"`
 	Revision *Revision   `json:"input_revision,omitempty"`
 	Command  *CommandID  `json:"command_id,omitempty"`
 	Product  ProductID   `json:"product_id,omitempty"`
 	State    EffectState `json:"state"`
+}
+
+type IssueSubscription struct {
+	Issue  IssueID `json:"issue_id"`
+	Active bool    `json:"active"`
 }

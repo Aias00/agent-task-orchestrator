@@ -1,6 +1,7 @@
 package projectsql
 
 import (
+	"context"
 	"encoding/json"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -58,7 +59,34 @@ func (t *transaction) PutWorkflow(id ports.IssueID, flow ports.IssueWorkflow) er
 	if err != nil {
 		return err
 	}
-	pending := flow.Repair != nil && flow.Repair.ApplyKey != "" && !flow.Repair.Cancelled && flow.Repair.Receipt == nil
+	pending := flow.Repair.AwaitingReceipt()
 	return t.exec(`INSERT INTO collab_issue_workflow(issue,body,repair_pending) VALUES($1,$2,$3)
    ON CONFLICT(issue) DO UPDATE SET body=excluded.body,repair_pending=excluded.repair_pending`, id, body, flag(pending))
+}
+
+func repairWorkflowIndex(ctx context.Context, db Executor) error {
+	t := &transaction{ctx: ctx, db: db}
+	settled, err := collect(t, func(row Row) (ports.IssueID, error) {
+		var id ports.IssueID
+		var body string
+		if err := row.Scan(&id, &body); err != nil {
+			return "", err
+		}
+		flow, err := record.Decode[ports.IssueWorkflow](body)
+		if err != nil || flow.Repair.AwaitingReceipt() {
+			return "", err
+		}
+		return id, nil
+	}, "SELECT issue,body FROM collab_issue_workflow WHERE repair_pending=1")
+	if err != nil {
+		return err
+	}
+	for _, id := range settled {
+		if id != "" {
+			if err := t.exec("UPDATE collab_issue_workflow SET repair_pending=0 WHERE issue=$1", id); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

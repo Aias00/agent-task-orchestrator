@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -22,10 +23,11 @@ type insightEstimate struct {
 
 type insightRun struct {
 	ports.RunUsage
-	Issue    ports.IssueID    `json:"issue_id"`
-	Task     ports.TaskID     `json:"task_id"`
-	Agent    string           `json:"agent,omitempty"`
-	Estimate *insightEstimate `json:"estimate"`
+	Issue       ports.IssueID    `json:"issue_id"`
+	Task        ports.TaskID     `json:"task_id"`
+	Agent       string           `json:"agent,omitempty"`
+	AgentConfig *ports.TeamRef   `json:"agent_config,omitempty"`
+	Estimate    *insightEstimate `json:"estimate"`
 }
 
 type insightTask struct {
@@ -144,7 +146,7 @@ func (g *Gateway) insights(ctx context.Context, c ports.Caller, q workbenchArgs)
 				return out, contract.Error(ports.ErrBindingChanged, nil)
 			}
 			if view.Parent == nil {
-				if err := g.addInsightTask(ctx, c, q, &out, seen, issue.ID, target, view.Task.State); err != nil {
+				if err := g.addInsightTask(ctx, c, q, &out, seen, issue.ID, target, "", view.Task.State); err != nil {
 					return out, err
 				}
 				continue
@@ -152,7 +154,7 @@ func (g *Gateway) insights(ctx context.Context, c ports.Caller, q workbenchArgs)
 			for _, member := range append(slices.Clone(view.Parent.Children), view.Parent.Final) {
 				id := member.Task.ID
 				target.ChildTaskID = &id
-				if err := g.addInsightTask(ctx, c, q, &out, seen, issue.ID, target, ports.TaskState(member.State)); err != nil {
+				if err := g.addInsightTask(ctx, c, q, &out, seen, issue.ID, target, member.Task.ChildName, ports.TaskState(member.State)); err != nil {
 					return out, err
 				}
 			}
@@ -176,7 +178,7 @@ func insightDenied(err error) bool {
 }
 
 func (g *Gateway) addInsightTask(ctx context.Context, c ports.Caller, q workbenchArgs, out *insightReport,
-	seen map[ports.RunID]bool, issue ports.IssueID, target ports.TaskTarget, state ports.TaskState) error {
+	seen map[ports.RunID]bool, issue ports.IssueID, target ports.TaskTarget, child string, state ports.TaskState) error {
 	a := g.Backend.Projects
 	granted, err := a.IssueTaskContext(ctx, c, issue, target, ports.OpEvidence)
 	if insightDenied(err) {
@@ -216,6 +218,13 @@ func (g *Gateway) addInsightTask(ctx context.Context, c ports.Caller, q workbenc
 		}
 		return err
 	}
+	ref, err := a.IssueWorkerAgent(ctx, c, issue, target.TaskID, child)
+	if insightDenied(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
 	var runs ports.RunUsagePage
 	if row.Problem == "" && (evidence.Target.ID != row.Task || evidence.Section != section ||
 		json.Unmarshal(evidence.Document, &runs) != nil || runs.Runs == nil) {
@@ -226,10 +235,10 @@ func (g *Gateway) addInsightTask(ctx context.Context, c ports.Caller, q workbenc
 	out.Queue[row.State]++
 	out.Incomplete = out.Incomplete || row.Next != nil || row.Problem != ""
 	for _, run := range runs.Runs {
-		item := g.insightRun(run, issue, row.Task)
+		item := g.insightRun(run, issue, row.Task, ref)
 		agent := item.Agent
 		if !contract.ValidID(string(run.Run), "run") || seen[run.Run] ||
-			q.Agent != "" && q.Agent != agent || q.Run != "" && q.Run != run.Run {
+			q.Agent != "" && q.Agent != agent && q.Agent != runAgent(run) || q.Run != "" && q.Run != run.Run {
 			continue
 		}
 		seen[run.Run] = true
@@ -243,12 +252,23 @@ func (g *Gateway) addInsightTask(ctx context.Context, c ports.Caller, q workbenc
 	return nil
 }
 
-func (g *Gateway) insightRun(run ports.RunUsage, issue ports.IssueID, task ports.TaskID) insightRun {
+func runAgent(run ports.RunUsage) string {
 	agent := string(run.Provider)
 	if run.Model != "" {
 		agent += "/" + run.Model
 	}
-	return insightRun{RunUsage: run, Issue: issue, Task: task, Agent: agent, Estimate: estimateRun(run, g.Backend.Pricing)}
+	return agent
+}
+
+func (g *Gateway) insightRun(run ports.RunUsage, issue ports.IssueID, task ports.TaskID, ref *ports.TeamRef) insightRun {
+	agent := runAgent(run)
+	if run.Kind != ports.RunInitial && run.Kind != ports.RunResume {
+		ref = nil
+	}
+	if ref != nil {
+		agent = fmt.Sprintf("%s/%d", ref.Name, ref.Revision)
+	}
+	return insightRun{RunUsage: run, Issue: issue, Task: task, Agent: agent, AgentConfig: ref, Estimate: estimateRun(run, g.Backend.Pricing)}
 }
 
 func (s *insightSummary) add(r insightRun) {

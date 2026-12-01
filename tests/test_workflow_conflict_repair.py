@@ -62,7 +62,11 @@ class ConflictRepairTests(WorkflowFixture):
 
     @staticmethod
     def offline_check(argv, **kwargs):
-        return run_bounded_subprocess(argv, env={"PATH": os.defpath}, **kwargs)
+        # Keep even instant checks alive until run_bounded_subprocess records the
+        # synthetic process identity. The runner sends stdin after that callback.
+        launch = "import os, sys; sys.stdin.read(1); os.execvp(sys.argv[1], sys.argv[1:])"
+        return run_bounded_subprocess([sys.executable, "-c", launch, *argv], env={"PATH": os.defpath},
+                                      prompt="1", **kwargs)
 
     def provider(self, _program, request, *, cwd, **_kwargs):
         self.assertFalse(list(cwd.iterdir()))
@@ -138,6 +142,12 @@ Engine(Store(Path(sys.argv[1]))).tick(sys.argv[2], return_status=False)
         program.chmod(0o700)
         os.environ["ATO_CONFLICT_REPAIR_WORKER"] = str(program)
         self.assertIsNone(conflict_repair.worker_command(self.repo))
+
+    def test_invalid_text_is_classified_as_unsupported_conflict_material(self):
+        for data in (b"binary\0text", b"invalid\xff"):
+            with self.subTest(data=data), self.assertRaises(conflict_repair.RepairError) as caught:
+                conflict_repair._repair_text(data)
+            self.assertEqual(caught.exception.code, "REPAIR_UNSUPPORTED_PATH")
 
     def test_legacy_missing_worker_reopens_and_retains_receipt(self):
         identity = self.setup_conflict(compatible=True, mock_isolation=False)

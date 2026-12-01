@@ -378,7 +378,8 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
 
 
 def doctor(*, probe: bool, sandbox_reports=None, provider_mode: str | None = None, modes=MODES["worker"],
-           settings: Settings | None = None, env: dict | None = None, stop_check=None, on_child=None) -> dict:
+           settings: Settings | None = None, env: dict | None = None, stop_check=None, on_child=None,
+           probe_sandbox: bool = True) -> dict:
     facts = {"kind": "dsh", "available": False, "executable": None, "node": None, "version": None, "node_version": None,
              "headless_version": None, "base_version": None, "protocol_compatible": None, "fingerprint": None,
              "provider_probe": {"status": "not_run"}, "models": {}, "default_model": None, "modes": {}}
@@ -396,7 +397,7 @@ def doctor(*, probe: bool, sandbox_reports=None, provider_mode: str | None = Non
     source = os.environ if env is None else env
     key = source.get(settings.api_key_env) if settings else None
     for mode in modes:
-        status = sandbox_status("worker", "dsh", mode, reports=sandbox_reports) if settings else None
+        status = sandbox_status("worker", "dsh", mode, reports=sandbox_reports, probe=probe_sandbox) if settings else None
         mode_reason = reason
         if settings:
             if not probe:
@@ -425,7 +426,10 @@ def doctor(*, probe: bool, sandbox_reports=None, provider_mode: str | None = Non
 def _provider_probe(settings: Settings, key: str, mode: str) -> dict:
     """Explicit live probe on a synthetic worktree. It does not enroll the mode."""
     try:
-        with tempfile.TemporaryDirectory(prefix="ato-dsh-doctor-") as tmp:
+        directory = Path(tempfile.gettempdir()).resolve()
+        if sys.platform == "linux" and any(directory.is_relative_to(path) for path in ("/tmp", "/run")):
+            directory = Path("/var/tmp")
+        with tempfile.TemporaryDirectory(prefix="ato-dsh-doctor-", dir=directory) as tmp:
             worktree, runtime = (Path(tmp) / name for name in ("workspace", "runtime"))
             worktree.mkdir()
             runtime.mkdir()

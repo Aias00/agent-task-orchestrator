@@ -197,3 +197,82 @@ func TestTeamWorkflowPinnedTemplateLeaderHandoffAndRevocation(t *testing.T) {
 		t.Fatal("revocation missing history")
 	}
 }
+
+type placementTaskBoundary struct {
+	application.ProjectTaskAuthority
+	submits int
+}
+
+func (p *placementTaskBoundary) Prepare(context.Context, ports.Caller, ports.SpecSource) (*ports.Repository, error) {
+	return &ports.Repository{Alias: "demo", Key: "fixture-repo", Root: "/fixture"}, nil
+}
+
+func (p *placementTaskBoundary) Submit(context.Context, ports.Caller, ports.SubmitRequest) (ports.SubmissionReceipt, error) {
+	p.submits++
+	return ports.SubmissionReceipt{Task: ports.TaskBinding{ID: "task-00000000000000000000000000000008", Kind: ports.StandaloneTask}}, nil
+}
+
+func TestCollaborationDeliveryFrozenAgentCapabilityRecheck(t *testing.T) {
+	ctx := t.Context()
+	f := projectSetup(t)
+	owner := f.person(t, "capacity-owner", ports.ProjectAdmin)
+	owner.Authority = ports.ClusterAuthority
+	boundary := &placementTaskBoundary{}
+	app := &application.Projects{Repository: clusterTeamRepository{f.app.Repository}, TeamAuthorization: teamRepoGrant{}, Tasks: boundary}
+	decl := ports.CapabilityDeclaration{Name: "worker", Provider: ports.ProviderCodex, Role: ports.ProcessWorker, Protocol: "app_server", Supported: true}
+	live := decl
+	live.Name = "live_input"
+	installed := true
+	observation := ports.NodeObservation{
+		Binding: ports.NodeBinding{Node: "capable", Instance: "instance-one"}, Ready: true, Current: true, Capacity: 4, Repositories: []ports.RepoAlias{"demo"},
+		Capabilities: ports.DoctorReport{Diagnostics: []ports.CapabilityDiagnostic{{Declaration: decl, Installed: &installed}},
+			Witnesses: []ports.CapabilityWitness{{Declaration: live, State: ports.ObservationWitnessed}}},
+	}
+	app.TeamNodes = func(context.Context, ports.Caller) ([]ports.NodeObservation, error) {
+		return []ports.NodeObservation{observation}, nil
+	}
+	agent, err := teamResourceSave(t, app, owner, f.main.ID, ports.TeamAgent, "live-worker", 0, ports.TeamAgentConfig{
+		Provider: ports.ProviderCodex, Role: ports.ProcessWorker, Protocol: "app_server",
+		Repositories: []ports.RepoAlias{"demo"}, Capabilities: []ports.CapabilityName{"live_input"},
+	})
+	projectMust(t, err)
+	queue := func(key ports.RequestKey) ports.DispatchReceipt {
+		t.Helper()
+		issue, err := app.CreateIssue(ctx, owner, ports.CreateIssue{Key: key + "-issue", Project: f.main.ID, Title: string(key), Objective: "Use the native live input channel"})
+		projectMust(t, err)
+		out, err := app.QueueIssueDispatch(ctx, owner, ports.QueueIssueDispatch{
+			IssueMutation: ports.IssueMutation{Issue: issue.ID, Key: key, Expected: issue.Revision}, Repository: "demo", Purpose: "Verify placement",
+			Spec: json.RawMessage(`{"worker_contract":{"scope":"Fixture work"}}`), Agents: []ports.TeamPlacement{{Agent: agent.TeamRef}},
+		})
+		projectMust(t, err)
+		return out
+	}
+	lost := queue("lost-witness")
+	stable := queue("stable-witness")
+	replaced := queue("replaced-instance")
+	var frozen ports.ProjectDispatchIntent
+	projectMust(t, app.Repository.Read(ctx, func(tx ports.ProjectReadTx) error { frozen, err = tx.Dispatch(lost.ID); return err }))
+	if len(frozen.Agents) != 1 || len(frozen.Agents[0].Required) != 1 || frozen.Agents[0].Required[0] != "live_input" {
+		t.Fatalf("Agent capability was not frozen: %+v", frozen.Agents)
+	}
+	witnesses := observation.Capabilities.Witnesses
+	observation.Capabilities.Witnesses = nil
+	out, err := app.DispatchProjectIntent(ctx, lost.ID)
+	projectMust(t, err)
+	if out.State != ports.DispatchDenied || out.Failure != ports.ErrUnsupportedCapability || boundary.submits != 0 {
+		t.Fatalf("missing witness was allowed to issue a task: %+v", out)
+	}
+	observation.Capabilities.Witnesses = witnesses
+	observation.Binding.Instance = "instance-two"
+	out, err = app.DispatchProjectIntent(ctx, replaced.ID)
+	projectMust(t, err)
+	if out.State != ports.DispatchDenied || out.Failure != ports.ErrBindingChanged || boundary.submits != 0 {
+		t.Fatalf("replacement instance was allowed to issue a task: %+v", out)
+	}
+	observation.Binding.Instance = "instance-one"
+	out, err = app.DispatchProjectIntent(ctx, stable.ID)
+	projectMust(t, err)
+	if out.State != ports.DispatchAccepted || boundary.submits != 1 {
+		t.Fatalf("compatible frozen placement did not issue once: %+v", out)
+	}
+}

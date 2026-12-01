@@ -212,7 +212,7 @@ func (s *Local) Begin(ctx context.Context, c ports.NoticeClaim, w *ports.ParentN
 				return s.cancelParentException(ctx, c)
 			}
 			var e error
-			out, e = s.beginNotice(ctx, c, nil, func(tx *sql.Tx) (bool, error) {
+			out, e = s.beginNotice(ctx, c, false, func(tx *sql.Tx) (bool, error) {
 				key, err := s.exceptionKey(ctx, tx, p, child, c.Notice.Kind)
 				return key != "" && key == c.Notice.DedupeKey, err
 			})
@@ -224,10 +224,13 @@ func (s *Local) Begin(ctx context.Context, c ports.NoticeClaim, w *ports.ParentN
 		return
 	}
 	if c.Notice.Kind != ports.NoticeParent {
-		return s.beginNotice(ctx, c, nil, nil)
+		return s.beginNotice(ctx, c, false, nil)
 	}
-	if w == nil || w.ParentID == "" || w.FinalID != c.Notice.TaskID || c.Notice.Target == nil || *c.Notice.Target != w.Target ||
-		c.Notice.DedupeKey != "task-completed:"+string(w.ParentID)+":"+string(w.Commit) {
+	if c.Token == "" {
+		return nil, nil
+	}
+	if w != nil && (w.ParentID == "" || w.FinalID != c.Notice.TaskID || c.Notice.Target == nil || *c.Notice.Target != w.Target ||
+		c.Notice.DedupeKey != "task-completed:"+string(w.ParentID)+":"+string(w.Commit)) {
 		return nil, record.Error(ports.ErrBindingChanged)
 	}
 	parents, e := OpenParents(ctx, s.path, s.codec, false)
@@ -235,26 +238,45 @@ func (s *Local) Begin(ctx context.Context, c ports.NoticeClaim, w *ports.ParentN
 		return nil, e
 	}
 	defer parents.Close()
-	l, e := parents.AcquireParentLease(ctx, w.ParentID, false)
-	if e != nil {
-		return nil, e
+	if w != nil {
+		l, e := parents.AcquireParentLease(ctx, w.ParentID, false)
+		if record.Is(e, ports.ErrBusy) {
+			_, e = s.DisposeBeforeSend(ctx, c, ports.NoticePending, nil)
+			return nil, e
+		}
+		if e != nil {
+			return nil, e
+		}
+		defer l.Release()
 	}
-	defer l.Release()
+	cancelCompletion := func() error {
+		code := ports.ErrorCode("PARENT_TASK_NOT_COMPLETED")
+		_, e := s.DisposeBeforeSend(ctx, c, ports.NoticeCancelled, &code)
+		return e
+	}
+	// Keep the parent checkpoint and STOP stable through the outbox decision.
 	err = parents.write(ctx, func(tx *sql.Tx) error {
-		p, e := parents.parent(ctx, tx, w.ParentID)
+		p, e := parents.parentForNotice(ctx, tx, c.Notice.TaskID)
 		if e != nil {
 			return e
 		}
-		source := record.Get[[]*string](p.State, "origin")
-		product := record.Get[record.Object](p.State, "product")
-		if p.Mirror || p.Backend != "local" || p.Stop || p.Status != "completed" || p.Final.Task.ID != w.FinalID || p.Epoch != w.Epoch || p.Final.State != "passed" || p.Final.Artifact == nil || p.Final.Artifact.Commit != w.Commit ||
-			len(source) != 2 || source[0] == nil || *source[0] != "codex" || source[1] == nil || *source[1] != w.Target ||
-			w.Commit == "" || record.Get[ports.GitOID](product, "commit") != w.Commit {
-			code := ports.ErrorCode("PARENT_TASK_NOT_COMPLETED")
-			_, e = s.DisposeBeforeSend(ctx, c, ports.NoticeCancelled, &code)
+		target := parentNoticeTarget(p)
+		if target == nil || !record.Equal(target, c.Notice.Target) || p.Final.Task.ID != c.Notice.TaskID {
+			return cancelCompletion()
+		}
+		if p.Status == "notifying" || p.Status == "reconciling" {
+			_, e = s.DisposeBeforeSend(ctx, c, ports.NoticePending, nil)
 			return e
 		}
-		out, e = s.beginNotice(ctx, c, w, nil)
+		product := record.Get[record.Object](p.State, "product")
+		commit := record.Get[ports.GitOID](product, "commit")
+		if p.Status != "completed" || p.Final.State != "passed" || p.Final.Artifact == nil ||
+			commit == "" || p.Final.Artifact.Commit != commit ||
+			c.Notice.DedupeKey != "task-completed:"+string(p.Task.ID)+":"+string(commit) {
+			return cancelCompletion()
+		}
+		current := w != nil && w.ParentID == p.Task.ID && w.Epoch == p.Epoch
+		out, e = s.beginNotice(ctx, c, current, nil)
 		return e
 	})
 	if err != nil {
@@ -269,7 +291,7 @@ func (s *Local) cancelParentException(ctx context.Context, c ports.NoticeClaim) 
 	return err
 }
 
-func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parent *ports.ParentNoticeWitness, currentException func(*sql.Tx) (bool, error)) (out *ports.NoticeAttempt, err error) {
+func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parentCurrent bool, currentException func(*sql.Tx) (bool, error)) (out *ports.NoticeAttempt, err error) {
 	err = s.write(ctx, func(tx *sql.Tx) error {
 		now := time.Now()
 		row, e := noticeByID(ctx, tx, c.Notice.ID)
@@ -284,12 +306,20 @@ func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parent *po
 			return nil
 		}
 		if row.Kind == ports.NoticeParent {
-			if parent == nil || row.Origin.Kind != "child_task" || parent.Target != *row.Target || parent.FinalID != row.TaskID || parent.ParentID == "" || parent.Commit == "" {
+			if row.Origin.Kind != "child_task" {
 				return nil
 			}
-			var current bool
-			if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE id=? AND stop_requested=0 AND status='completed')`, row.TaskID).Scan(&current); e != nil || !current {
+			var stopped bool
+			var status ports.TaskState
+			if e = tx.QueryRowContext(ctx, "SELECT stop_requested,status FROM tasks WHERE id=?", row.TaskID).Scan(&stopped, &status); e != nil {
 				return e
+			}
+			if stopped {
+				code := ports.ErrorCode("PARENT_TASK_NOT_COMPLETED")
+				return s.disposeNotice(ctx, tx, row, ports.NoticeCancelled, &code)
+			}
+			if !parentCurrent || status != "completed" {
+				return s.disposeNotice(ctx, tx, row, ports.NoticePending, nil)
 			}
 		} else if parentException(row.Kind) {
 			if currentException == nil {
@@ -434,16 +464,22 @@ func (s *Local) DisposeBeforeSend(ctx context.Context, c ports.NoticeClaim, stat
 				return e
 			}
 		}
-		if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state=?,error=?,updated_at=?,delivery_json='{}' WHERE id=? AND state=?`, state, reason, record.Now(), row.ID, row.State); e != nil {
+		if e = s.disposeNotice(ctx, tx, row, state, reason); e != nil {
 			return e
-		}
-		if _, err := s.event(ctx, tx, row.TaskID, nil, "notification_disposed", map[string]any{"notice_id": row.ID, "state": state}); err != nil {
-			return err
 		}
 		ok = true
 		return nil
 	})
 	return ok && err == nil, err
+}
+
+func (s *Local) disposeNotice(ctx context.Context, tx *sql.Tx, row *noticeRow, state ports.NoticeState, reason *ports.ErrorCode) error {
+	if err := affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state=?,error=?,updated_at=?,delivery_json='{}' WHERE id=? AND state=?`,
+		state, reason, record.Now(), row.ID, row.State); err != nil {
+		return err
+	}
+	_, err := s.event(ctx, tx, row.TaskID, nil, "notification_disposed", map[string]any{"notice_id": row.ID, "state": state})
+	return err
 }
 
 // EnqueueNotice returns the retained row so a parent can checkpoint the

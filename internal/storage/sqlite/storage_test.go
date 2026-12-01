@@ -404,7 +404,7 @@ func TestParentNoticeRequiresCurrentFinalProductAndEpoch(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if e = stage.Set("status", "completed"); e != nil {
+	if e = stage.Set("status", "notifying"); e != nil {
 		t.Fatal(e)
 	}
 	if e = stage.Set("product", map[string]string{"commit": "fixture-commit"}); e != nil {
@@ -457,6 +457,39 @@ func TestParentNoticeRequiresCurrentFinalProductAndEpoch(t *testing.T) {
 		t.Fatalf("wrong product crossed fence: %v %v", intent, e)
 	}
 	bad.Commit = "fixture-commit"
+	if intent, e := s.Begin(ctx, *claim, &bad); intent != nil || e != nil {
+		t.Fatalf("notifying parent crossed fence: %v %v", intent, e)
+	}
+	if pending, e := s.Pending(ctx); len(pending) != 1 || e != nil {
+		t.Fatalf("notifying parent lost its notice: %v %v", pending, e)
+	}
+	before, e := parents.Parent(ctx, p.Task.ID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = stage.Set("status", "completed"); e != nil {
+		t.Fatal(e)
+	}
+	doc, e = record.JSON(stage)
+	if e != nil {
+		t.Fatal(e)
+	}
+	after = before
+	after.Document = record.Document(doc)
+	if e = parents.SaveTransition(ctx, ports.ParentTransition{Before: before, After: after}); e != nil {
+		t.Fatal(e)
+	}
+	claim, e = s.Claim(ctx, n)
+	if e != nil || claim == nil {
+		t.Fatalf("reclaim: %v %v", claim, e)
+	}
+	if intent, e := s.Begin(ctx, *claim, nil); intent != nil || e != nil {
+		t.Fatalf("stale negative observation crossed fence: %v %v", intent, e)
+	}
+	claim, e = s.Claim(ctx, n)
+	if e != nil || claim == nil {
+		t.Fatalf("confirmed completion was consumed: %v %v", claim, e)
+	}
 	if intent, e := s.Begin(ctx, *claim, &bad); intent == nil || e != nil {
 		t.Fatalf("current product missed: %v %v", intent, e)
 	}

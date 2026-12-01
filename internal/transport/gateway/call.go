@@ -87,7 +87,18 @@ func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operat
 		ports.BindIngress(ctx, ports.TaskBinding{ID: receipt.TaskID}, nil, nil)
 	}
 	if err != nil {
-		return envelope.FromError(err)
+		result := envelope.FromError(err)
+		if view, ok := data.(ports.ResourceEnvironment); op == ports.OpProjectResourceAction && ok {
+			switch {
+			case view.Rejection != "":
+				result.Data, _ = json.Marshal(map[string]any{"rejection": view.Rejection})
+			case view.State == "unknown":
+				failure := result.Error.Code
+				result = envelope.Fail(ports.ErrRequestUnresolved, "", nil)
+				result.Data, _ = json.Marshal(map[string]any{"state": view.State, "failure": failure})
+			}
+		}
+		return result
 	}
 	return marshalData(data)
 }
@@ -344,9 +355,12 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 			note, _ := args["evidence"].(string)
 			req := ports.AcceptRequest{Mutation: mutationFromArgs(args), OccurrenceID: decisionOccurrenceArg(args)}
 			if product, ok := args["product_id"].(string); ok {
+				generation, _ := args["generation"].(int64)
+				input, _ := args["input_sha256"].(string)
 				req.Binding = &ports.AcceptanceBinding{ProductID: ports.ProductID(product), RunID: ports.RunID(args["run_id"].(string)),
-					Generation: ports.Generation(args["generation"].(int64)), InputSHA256: ports.SHA256(args["input_sha256"].(string))}
+					Generation: ports.Generation(generation), InputSHA256: ports.SHA256(input)}
 			}
+			// The unbound network form predates acceptance attachments.
 			if req.Binding != nil || req.OccurrenceID != "" || caller == auth.LocalCaller() {
 				req.Note = []byte(note)
 			}

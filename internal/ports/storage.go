@@ -36,8 +36,24 @@ type TaskRows interface {
 }
 
 type TaskCreation struct {
-	Task TaskRecord
-	Run  *RunPreparation // nil when the DAG separately authorizes launch.
+	Task     TaskRecord
+	Run      *RunPreparation // nil for separately admitted DAG members and queued follow-ups.
+	Followup *FollowupIntent
+}
+
+type FollowupIntent struct {
+	After   TaskID  `json:"after_task_id"`
+	Run     RunID   `json:"run_id"`
+	Version string  `json:"version"`
+	Spec    SHA256  `json:"spec_sha256"`
+	Repo    RepoKey `json:"repo_key"`
+	Root    string  `json:"repo_root"`
+}
+
+type LocalFollowups interface {
+	Followup(context.Context, TaskID, string) (*FollowupStatus, error)
+	PendingFollowups(context.Context) ([]TaskID, error)
+	PrepareFollowup(context.Context, TaskID, string, bool) (RunPreparation, error)
 }
 
 type RunClaim struct {

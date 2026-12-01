@@ -24,9 +24,10 @@ type SourceRef struct {
 
 type InputAddRequest struct {
 	Mutation
-	Text      string
-	Materials []MaterialRef
-	SourceRef *SourceRef // UP-03 versioned extension; absent in baseline requests.
+	Text            string
+	Materials       []MaterialRef
+	SourceRef       *SourceRef         // UP-03 versioned extension; absent in baseline requests.
+	ExpectedProduct *AcceptanceBinding `json:"-"` // Internal fence for inputs attached to a standalone repair.
 }
 
 type InputListRequest struct {

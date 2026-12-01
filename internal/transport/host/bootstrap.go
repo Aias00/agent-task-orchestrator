@@ -97,7 +97,8 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 		Authorization: auth, Codec: codec, Worktrees: git, Products: git, Launcher: NewLauncher(store, layout, exe),
 		Stopper: NewStopper(store, layout), Locks: platform.Locks{}, StateRoot: layout.StateRoot,
 		ResolveRepository: codec.ResolveRepository, Origin: SubmissionOrigin, NodeStore: nodeJournalExists(layout.NodeJournalDB),
-		RejectMaterial: materialGuard(nil),
+		RejectMaterial:  materialGuard(nil),
+		FollowupVersion: Version,
 	}
 	queries := &LocalQueries{App: app, Store: store, Git: git, Repos: repos, Auth: auth, Runtime: layout.RuntimeRoot, Layout: layout}
 	runtimeHost := &RuntimeHost{App: app, Queries: queries}

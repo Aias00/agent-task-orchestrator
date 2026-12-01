@@ -85,13 +85,18 @@ func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.No
 	var witness *ports.ParentNoticeWitness
 	switch n.Kind {
 	case ports.NoticeParent:
+		if parentAuthority || o.d.Role != LocalAuthority || n.Origin.Kind != "child_task" {
+			return o.dispose(read, box, *c, ports.NoticeCancelled, "PARENT_TASK_NOT_COMPLETED")
+		}
 		var deferNotice bool
 		witness, deferNotice, err = o.parentWitness(read, n)
 		if err != nil || deferNotice {
 			return o.release(read, box, *c, err)
 		}
 		if witness == nil {
-			return o.dispose(read, box, *c, ports.NoticeCancelled, "PARENT_TASK_NOT_COMPLETED")
+			// Revalidate an apparently stale completion at the owning store.
+			_, err = box.Begin(read, *c, nil)
+			return err
 		}
 	case ports.NoticeParentBlocked, ports.NoticeParentInput, ports.NoticeParentUnknown:
 		if parentAuthority {
@@ -182,9 +187,6 @@ func (o *Observer) dispose(ctx context.Context, box ports.Outbox, c ports.Notice
 }
 
 func (o *Observer) parentWitness(ctx context.Context, n ports.Notification) (*ports.ParentNoticeWitness, bool, error) {
-	if o.d.Role != LocalAuthority || n.Origin.Kind != "child_task" {
-		return nil, false, nil
-	}
 	member, err := o.d.Parents.ResolveMember(ctx, n.TaskID)
 	if err != nil || member == nil || member.ParentID == nil || member.ID != n.TaskID {
 		return nil, false, err
@@ -209,7 +211,7 @@ func (o *Observer) parentWitness(ctx context.Context, n ports.Notification) (*po
 		*source.Origin[0] != "codex" || source.Origin[1] == nil || *source.Origin[1] != *n.Target {
 		return nil, false, nil
 	}
-	if p.Status == "reconciling" {
+	if p.Status == "notifying" || p.Status == "reconciling" {
 		return nil, true, nil
 	}
 	commit := source.Product.Commit

@@ -207,7 +207,7 @@ func TestIssueWorkbenchDraftDispatchAndGraphAcrossSurfaces(t *testing.T) {
 	requireReply(t, got, "")
 	view = decode[presentation.TaskSurface](t, got.Data)
 	decision := view.Members[len(view.Members)-1].Acceptance
-	if decision == nil || decision.Product != product.artifact.ProductID {
+	if decision == nil || decision.Product != product.artifact.ProductID || decision.Occurrence == "" {
 		t.Fatalf("missing versioned acceptance: %s", got.Data)
 	}
 	accept := func(key string, product ports.ProductID, tokens ...string) envelope.Result {
@@ -217,8 +217,10 @@ func TestIssueWorkbenchDraftDispatchAndGraphAcrossSurfaces(t *testing.T) {
 	}
 	requireReply(t, accept("other-cannot-accept", decision.Product, f.other.Token), ports.ErrNotFound)
 	requireReply(t, accept("stale-product", ports.ProductID("product-"+strings.Repeat("d", 64))), ports.ErrProductChanged)
-	requireReply(t, accept("qa-accept", decision.Product), "")
-	requireReply(t, accept("qa-accept", decision.Product), "")
+	args := map[string]any{"operation": "accept", "child_task_id": member.Task.ID,
+		"arguments": map[string]any{"occurrence_id": decision.Occurrence, "evidence": "Checked both callers."}}
+	requireReply(t, f.call(t, "POST", taskPath+"/actions", "qa-accept", args), "")
+	requireReply(t, f.call(t, "POST", taskPath+"/actions", "qa-accept", args), "")
 	dag, err = parents.Parent(f.ctx, settled.Root)
 	must(t, err)
 	if dag.Final.Approval == nil || dag.Final.Approval.ProductID != decision.Product || dag.Final.State != "passed" {
@@ -351,10 +353,21 @@ func TestIssueWorkbenchSessionAttachmentsBatchAndRevocation(t *testing.T) {
 	requireReply(t, f.call(t, "POST", path+"/shares", "share-issue", map[string]any{"revision": 3, "principal": other, "active": true}), "")
 	requireReply(t, f.call(t, "GET", attachmentPath, "", nil, f.other.Token), "")
 	requireReply(t, f.call(t, "POST", path+"/comments", "guest-write", map[string]any{"revision": 4, "text": "guest write"}, f.other.Token), ports.ErrForbidden)
+	subscriptionPath := path + "/subscription"
+	requireReply(t, f.call(t, "GET", subscriptionPath+"/events", "", nil, f.other.Token), ports.ErrNotFound)
+	for range 2 {
+		subscription := f.call(t, "POST", subscriptionPath, "guest-subscribe", map[string]any{"active": true}, f.other.Token)
+		requireReply(t, subscription, "")
+		if !decode[ports.IssueSubscription](t, subscription.Data).Active {
+			t.Fatalf("subscription was not enabled: %s", subscription.Data)
+		}
+	}
+	requireReply(t, f.call(t, "GET", subscriptionPath+"/events", "", nil, f.other.Token), "")
 	member.Active = false
 	_, err = f.projects.SetProjectMember(f.ctx, auth.LocalCaller(), "remove-guest", member)
 	must(t, err)
 	requireReply(t, f.call(t, "GET", attachmentPath, "", nil, f.other.Token), ports.ErrNotFound)
+	requireReply(t, f.call(t, "GET", subscriptionPath+"/events", "", nil, f.other.Token), ports.ErrNotFound)
 	for _, path := range []string{"/api/v1/issues?search=Private", "/api/v1/me/inbox"} {
 		got := f.call(t, "GET", path, "", nil, f.other.Token)
 		requireReply(t, got, "")
@@ -367,4 +380,48 @@ func TestIssueWorkbenchSessionAttachmentsBatchAndRevocation(t *testing.T) {
 	if w = browser("GET", "/workbench"+attachmentPath, "", "", "", cookie); w.Code != 401 {
 		t.Fatalf("revoked identity: %d", w.Code)
 	}
+}
+
+func TestCollaborationDeliveryIssueSubscriptionCursorAndRevocation(t *testing.T) {
+	f := newIssueWorkbench(t, newLocal(t))
+	member := ports.ProjectMembership{Project: f.project.ID, Principal: f.other.Name, Role: ports.ProjectGuest, Active: true}
+	_, err := f.projects.SetProjectMember(f.ctx, auth.LocalCaller(), "invite-subscription-guest", member)
+	must(t, err)
+	created := f.call(t, "POST", "/api/v1/issues", "subscription-issue",
+		map[string]any{"project_id": f.project.ID, "title": "Follow this issue", "objective": "Synthetic notification"})
+	requireReply(t, created, "")
+	issue := decode[ports.Issue](t, created.Data)
+	path := "/api/v1/issues/" + string(issue.ID)
+	requireReply(t, f.call(t, "POST", path+"/shares", "share-subscription-issue",
+		map[string]any{"revision": 1, "principal": f.other.Name, "active": true}), "")
+	endpoint := path + "/subscription"
+	guest := func(method, path, key string, body any) envelope.Result {
+		return f.call(t, method, path, key, body, f.other.Token)
+	}
+	requireReply(t, guest("GET", endpoint+"/events", "", nil), ports.ErrNotFound)
+	active := map[string]bool{"active": true}
+	for range 2 {
+		requireReply(t, guest("POST", endpoint, "subscribe", active), "")
+	}
+	first := guest("GET", endpoint+"/events?limit=1", "", nil)
+	requireReply(t, first, "")
+	page := decode[ports.ProjectPage[ports.IssueEvent]](t, first.Data)
+	if len(page.Items) != 1 || page.NextCursor == "" {
+		t.Fatalf("missing subscription cursor: %+v", page)
+	}
+	resumed := guest("GET", endpoint+"/events?cursor="+url.QueryEscape(page.NextCursor), "", nil)
+	requireReply(t, resumed, "")
+	next := decode[ports.ProjectPage[ports.IssueEvent]](t, resumed.Data)
+	for _, event := range next.Items {
+		if event.Kind == page.Items[0].Kind {
+			t.Fatalf("duplicate event after reconnect: %+v", next)
+		}
+	}
+	requireReply(t, guest("POST", endpoint, "unsubscribe", map[string]bool{"active": false}), "")
+	requireReply(t, guest("GET", endpoint+"/events", "", nil), ports.ErrNotFound)
+	requireReply(t, guest("POST", endpoint, "subscribe-again", active), "")
+	member.Active = false
+	_, err = f.projects.SetProjectMember(f.ctx, auth.LocalCaller(), "revoke-subscription", member)
+	must(t, err)
+	requireReply(t, guest("GET", endpoint+"/events?cursor="+url.QueryEscape(next.NextCursor), "", nil), ports.ErrNotFound)
 }

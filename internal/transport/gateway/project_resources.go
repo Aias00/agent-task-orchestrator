@@ -6,8 +6,19 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
+// ProjectResourceBackend returns the configured resource service, including cluster placement.
+func (g *Gateway) ProjectResourceBackend() ports.ProjectResources {
+	if g.Backend.Resources != nil {
+		return g.Backend.Resources
+	}
+	if app := g.Backend.Projects; app != nil && app.ResourceNode != nil {
+		return app
+	}
+	return nil
+}
+
 func (g *Gateway) projectResources(ctx context.Context, caller ports.Caller, op ports.Operation, args map[string]any) (any, error) {
-	app := g.Backend.Resources
+	app := g.ProjectResourceBackend()
 	if app == nil {
 		return nil, &ports.APIError{Code: ports.ErrUnsupportedCapability}
 	}
@@ -19,6 +30,8 @@ func (g *Gateway) projectResources(ctx context.Context, caller ports.Caller, op 
 	key := ports.RequestKey(value("request_id"))
 	id := ports.ProjectResourceID(value("resource_id"))
 	switch op {
+	case ports.OpProjectResourceNodes:
+		return app.ResourceNodes(ctx, caller, project, ports.RepoAlias(value("repo")))
 	case ports.OpProjectResourceList:
 		limit, _ := args["limit"].(int64)
 		return app.ProjectResources(ctx, caller, project, value("cursor"), int(limit))

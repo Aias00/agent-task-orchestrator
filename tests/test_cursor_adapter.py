@@ -6,10 +6,10 @@ import json
 import os
 from pathlib import Path
 import re
-import signal
 import sys
 from tempfile import TemporaryDirectory
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -33,7 +33,7 @@ runtime = pathlib.Path(os.environ["TMPDIR"]).parent
 os.execv(sys.argv[3], sys.argv[3:])
 '''
 
-CURSOR_SCRIPT = '''import json, os, pathlib, signal, subprocess, sys, time
+CURSOR_SCRIPT = '''import json, os, pathlib, subprocess, sys, time
 if "--version" in sys.argv:
     print("cursor-fixture 1.0")
     sys.exit(0)
@@ -51,7 +51,9 @@ if mode == "sleep":
     child_code = "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('ready', flush=True); time.sleep(60)"
     child = subprocess.Popen([sys.executable, "-c", child_code], stdout=subprocess.PIPE)
     child.stdout.readline()
-    (runtime / "pids.json").write_text(json.dumps([os.getpid(), child.pid]))
+    snapshot = runtime / "pids.tmp"
+    snapshot.write_text(json.dumps([os.getpid(), child.pid]))
+    snapshot.replace(runtime / "pids.json")
     time.sleep(60)
 elif mode == "question":
     if "\\nA: Use 4 spaces\\n" in prompt:
@@ -382,27 +384,50 @@ class CursorTests(unittest.TestCase):
             with self.subTest(stop=stop):
                 runtime = self.root / ("stopped" if stop else "timed-out")
                 ready = runtime / "pids.json"
-                req = replace(self.req, runtime_dir=runtime, timeout_seconds=5 if stop else 1,
-                              stop_check=(lambda: ready.exists()) if stop else None)
-                try:
-                    started = time.monotonic()
-                    result = cursor.run_worker(req)
-                    self.assertEqual((result.status, result.blocker), ("blocked", "STOPPED" if stop else "TIMEOUT"))
-                    self.assertLess(time.monotonic() - started, 5)
-                    pids = json.loads(ready.read_text())
-                    deadline = time.monotonic() + 2
-                    while any(process.identity(pid) is not None for pid in pids) and time.monotonic() < deadline:
-                        time.sleep(0.02)
-                    self.assertTrue(all(process.identity(pid) is None for pid in pids))
-                finally:
-                    if ready.exists():
-                        # Fixture-only cleanup if an assertion exposes a termination regression.
+                timeout = 10
+                observed = {}
+                ready_at = None
+                clock_started = False
+
+                def fixture_ready():
+                    nonlocal ready_at
+                    if ready_at is None and ready.exists():
                         for pid in json.loads(ready.read_text()):
-                            if process.identity(pid):
-                                try:
-                                    os.kill(pid, signal.SIGKILL)
-                                except ProcessLookupError:
-                                    pass
+                            observed[pid] = process.identity(pid)
+                            self.assertIsNotNone(observed[pid])
+                        ready_at = time.monotonic()
+                    return ready_at is not None
+
+                def monotonic():
+                    nonlocal clock_started
+                    now = time.monotonic()
+                    # Advance the runner's timeout clock only after both processes are live.
+                    if clock_started and not stop and fixture_ready():
+                        return now + timeout
+                    clock_started = True
+                    return now
+
+                def fixture_live():
+                    return any(birth and process.identity(pid) == birth for pid, birth in observed.items())
+
+                req = replace(self.req, runtime_dir=runtime, timeout_seconds=timeout,
+                              stop_check=fixture_ready if stop else None)
+                try:
+                    with patch.object(base, "time", SimpleNamespace(monotonic=monotonic, sleep=time.sleep)):
+                        result = cursor.run_worker(req)
+                    self.assertEqual((result.status, result.blocker), ("blocked", "STOPPED" if stop else "TIMEOUT"))
+                    self.assertIsNotNone(ready_at, "Cursor fixture did not start both processes before the deadline")
+                    self.assertEqual(len(observed), 2)
+                    self.assertLess(time.monotonic() - ready_at, 5)
+                    deadline = time.monotonic() + 2
+                    while fixture_live() and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    self.assertFalse(fixture_live())
+                finally:
+                    if fixture_live():
+                        leader = next(iter(observed))
+                        if birth := observed[leader]:
+                            process.stop_owned_group(leader, birth, witnesses=observed)
 
 
 if __name__ == "__main__":

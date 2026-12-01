@@ -186,8 +186,8 @@ func (s *store) dispatchChat(ctx context.Context, c queuedChat, r route, materia
 		return err
 	}
 	answer := "我已把这项请求交给 ATO 受理，稍后会在这里回复受理情况。"
-	return expectOne(s.db.ExecContext(ctx, `UPDATE jobs SET kind='',repo=?,request=?,notify=1,chat_answer=?,updated_at=?
-		WHERE key=? AND kind='chat' AND state='pending'`, r.repo, a.request, answer, now.UnixMilli(), c.key))
+	return expectOne(s.db.ExecContext(ctx, `UPDATE jobs SET kind='',repo=?,project_id=?,route_node=?,request=?,notify=1,chat_answer=?,updated_at=?
+		WHERE key=? AND kind='chat' AND state='pending'`, r.repo, a.project, a.node, a.request, answer, now.UnixMilli(), c.key))
 }
 
 func completionReplyKey(key string) (string, error) {

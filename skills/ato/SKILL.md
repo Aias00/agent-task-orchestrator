@@ -44,8 +44,11 @@ file delivery.
    When an authorized standalone task must deliver a branch commit, set
    `worker_contract.commit_on_completion: true`. Ask the worker for worktree
    files and a truthful `completed` result. The execution host owns Git
-   publication. Omit the option for file-only delivery. Parent, child and final
-   acceptance tasks use the workflow product protocol.
+   publication. Omit the option for file-only delivery. ATO runs frozen command
+   criteria and the configured independent reviewer on the execution host. A
+   worker with a finished implementation can return `completed` with an empty
+   `blocker` and state what it actually verified. Parent, child and final
+   acceptance tasks use the workflow product protocol. [Handoff guide](references/controller.md#worker-handoff-and-host-validation)
 3. Call `ato_validate({"repo": ALIAS, "spec": SPEC})`. Require `ok:true` and
    `data.valid:true`. The transport preview returns `repo`, `valid`, `spec_sha256`,
    `base_commit`, `worker_kind`, `sandbox`, `commit_on_completion`,
@@ -199,3 +202,21 @@ maintenance, process identities and unknown or waiting execution. Drain
 changes require explicit operator authority. Use per-task Codex
 `agent.transport = "app_server"` only when requested. Treat stored input,
 runtime acknowledgement and verified product coverage as separate facts.
+
+## Worker-side test prerequisites
+
+When a worker will run tests that use Unix sockets, loopback TCP or PostgreSQL,
+check those capabilities under the same placement, adapter and sandbox policy
+as the suite. Set `ATO_SKILL_DIR` to the installed skill directory and select the
+checks the suite needs.
+
+```sh
+python3 -I "$ATO_SKILL_DIR/scripts/check_worker_test_env.py" unix loopback darwin-pg-ipc
+```
+
+`darwin-pg-ipc` queries macOS sandbox permission for System V shared memory.
+The PostgreSQL fixture still needs to start and pass its tests. For opt-in local
+socket access on a workspace-write Codex worker, use the instance setting
+`codex_worker_local_socket_dirs` and honor the task's network policy. Put sockets
+under the worker's short private `TMPDIR`. Run independent checks on the
+execution host using its own environment.

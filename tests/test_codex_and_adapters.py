@@ -40,6 +40,22 @@ class CodexAndAdaptersTests(unittest.TestCase):
                     with worker_network(req) as policy:
                         self.assertEqual(policy, ([], p / "tmp"))
 
+    def test_worker_build_root_is_private_and_respects_frozen_network_denial(self):
+        with TemporaryDirectory() as root:
+            path = Path(root).resolve()
+            req = WorkerRequest("task", "codex", path, path, "test",
+                                permissions={"network_access": False})
+            settings = {"codex_worker_build_root": str(path), "codex_worker_local_socket_dirs": []}
+            with patch("ato.config.load_settings", return_value=settings):
+                with worker_network(req) as (argv, tmp):
+                    self.assertEqual(tmp.parent, path)
+                    self.assertEqual(stat.S_IMODE(tmp.stat().st_mode), 0o700)
+                    for key, value in (("TMPDIR", tmp), ("GOTMPDIR", tmp),
+                                       ("GOCACHE", tmp / "go-build"), ("GOMODCACHE", tmp / "go-mod")):
+                        self.assertIn(f"shell_environment_policy.set.{key}={json.dumps(str(value))}", argv)
+                    self.assertFalse(any("network_access" in arg or "network_proxy" in arg for arg in argv))
+                self.assertFalse(tmp.exists())
+
     def test_p0_3_codex_worker_preserves_workspace_write_and_approval_defaults(self):
         with TemporaryDirectory() as tmp:
             p = Path(tmp).resolve()

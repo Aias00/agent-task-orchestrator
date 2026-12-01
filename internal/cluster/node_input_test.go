@@ -3,6 +3,7 @@ package cluster
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"testing"
 
@@ -10,6 +11,58 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
+
+type clusterInputAdmission struct {
+	ServiceAuthority
+	task   ports.TaskBinding
+	intent ports.RequestIntent
+}
+
+func (a *clusterInputAdmission) Parent(context.Context, ports.TaskID) (ports.ParentSnapshot, error) {
+	return ports.ParentSnapshot{Task: a.task}, nil
+}
+
+func (a *clusterInputAdmission) AppendClusterInput(_ context.Context, _ ports.TaskBinding, intent ports.RequestIntent, _ ports.InputAddRequest) (ports.InputRecord, error) {
+	a.intent = intent
+	return ports.InputRecord{}, nil
+}
+
+func TestClusterInputRepairIntentIsStandaloneAndProductBound(t *testing.T) {
+	task := ports.TaskBinding{ID: "task-00000000000000000000000000000001", Kind: ports.StandaloneTask}
+	authority := &clusterInputAdmission{task: task}
+	s := Service{Authority: authority, Auth: observerStatusScope{task: task}}
+	caller := ports.Caller{Principal: "fixture", Authority: ports.ClusterAuthority, Origin: ports.OriginCLI}
+	key := ports.RequestKey("repair-input")
+	binding := ports.AcceptanceBinding{ProductID: "product-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		RunID: "run-00000000000000000000000000000001"}
+	q := ports.InputAddRequest{Mutation: ports.Mutation{Target: ports.TaskTarget{TaskID: task.ID}, Key: &key},
+		Text: "Synthetic repair input", ExpectedProduct: &binding}
+	if _, err := s.InputAdd(t.Context(), caller, q); err != nil {
+		t.Fatal(err)
+	}
+	first := authority.intent
+	var args struct {
+		ExpectedProduct map[string]string `json:"expected_product"`
+	}
+	if err := json.Unmarshal(first.Arguments, &args); err != nil || len(args.ExpectedProduct) != 2 ||
+		args.ExpectedProduct["product_id"] != string(binding.ProductID) || args.ExpectedProduct["run_id"] != string(binding.RunID) {
+		t.Fatalf("repair intent did not bind the producing run and product: %s (%v)", first.Arguments, err)
+	}
+	binding.RunID = "run-00000000000000000000000000000002"
+	if _, err := s.InputAdd(t.Context(), caller, q); err != nil || authority.intent.Digest == first.Digest {
+		t.Fatalf("a different run reused the repair intent: %v", err)
+	}
+	binding.Generation = 1
+	if _, err := s.InputAdd(t.Context(), caller, q); errorCode(err) != ports.ErrUsage {
+		t.Fatalf("standalone repair accepted a generation: %v", err)
+	}
+	binding.Generation = 0
+	authority.task.Kind = ports.ParentTask
+	s.Auth = observerStatusScope{task: authority.task}
+	if _, err := s.InputAdd(t.Context(), caller, q); errorCode(err) != ports.ErrUsage {
+		t.Fatalf("parent input accepted a standalone repair binding: %v", err)
+	}
+}
 
 type replayInputAuthority struct {
 	NodeAuthority

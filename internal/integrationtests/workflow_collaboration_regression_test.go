@@ -3,7 +3,6 @@ package integrationtests
 import (
 	"bytes"
 	"context"
-
 	"encoding/json"
 	"net/http/httptest"
 	"reflect"
@@ -76,6 +75,11 @@ func TestWorkflowBoundInputAcrossTransports(t *testing.T) {
 	}
 	if got := put(map[string]any{"text": principal.Token}, "secret"); string(got) != string(ports.ErrInvalidEvidence) {
 		t.Fatalf("credential reached material admission: %s", got)
+	}
+	if got := put(map[string]any{"text": text, "expected_product": map[string]any{
+		"product_id": "product-" + strings.Repeat("a", 64), "run_id": runOne,
+	}}, "external-binding"); string(got) != string(ports.ErrUsage) {
+		t.Fatalf("REST accepted an internal repair binding: %s", got)
 	}
 	view := replyFrom(t, h, request(f.ctx, "GET", path, "", ""))
 	requireReply(t, view, "")
@@ -314,6 +318,52 @@ func TestWorkflowStandaloneInputDoesNotSettleUnknownOrStoppedRun(t *testing.T) {
 	if !stopped.Stop || !after.Stop || stopped.Summary.State != after.Summary.State || active == nil || *active != runOne ||
 		len(inputs) != 2 || inputs[1].Revision != 2 || len(runs) != 1 {
 		t.Fatalf("material changed stopped execution: %s -> %s, %v, runs=%d", stopped.Summary.State, after.Summary.State, active, len(runs))
+	}
+}
+
+func TestWorkflowStandaloneRepairInputBindsCurrentProduct(t *testing.T) {
+	f := newLocal(t)
+	row := f.seed(t, taskOne, runOne, f.repo)
+	binding := ports.AcceptanceBinding{ProductID: ports.ProductID("product-" + strings.Repeat("a", 64)), RunID: runOne}
+	product, err := contract.Encode(map[string]any{"product_id": binding.ProductID, "run_id": runOne})
+	must(t, err)
+	fixtureSQL(t, f, "UPDATE tasks SET status='blocked',product_json=? WHERE id=?", string(product), taskOne)
+
+	key := ports.RequestKey("fixture-repair")
+	req := ports.InputAddRequest{Mutation: ports.Mutation{Target: ports.TaskTarget{TaskID: taskOne}, Key: &key},
+		Text: "Synthetic repair input", ExpectedProduct: &binding}
+	caller := auth.LocalCaller()
+	invalid := binding
+	invalid.Generation = 1
+	malformed := req
+	malformed.ExpectedProduct = &invalid
+	_, err = f.app.InputAdd(f.ctx, caller, malformed)
+	requireCode(t, err, ports.ErrUsage)
+	_, err = f.store.AppendInput(f.ctx, row.Summary.Task, caller.Principal, caller.Origin, malformed)
+	requireCode(t, err, ports.ErrUsage)
+	first, err := f.app.InputAdd(f.ctx, caller, req)
+	must(t, err)
+	stale := binding
+	stale.RunID = runTwo
+	malformed.ExpectedProduct = &stale
+	_, err = f.app.InputAdd(f.ctx, caller, malformed)
+	requireCode(t, err, ports.ErrRequestConflict)
+	staleKey := ports.RequestKey("fixture-stale-repair")
+	malformed.Key = &staleKey
+	_, err = f.store.AppendInput(f.ctx, row.Summary.Task, caller.Principal, caller.Origin, malformed)
+	requireCode(t, err, ports.ErrProductChanged)
+	fixtureSQL(t, f, "UPDATE tasks SET stop_requested=1 WHERE id=?", taskOne)
+	stoppedKey := ports.RequestKey("fixture-stopped-repair")
+	stopped := req
+	stopped.Key = &stoppedKey
+	_, err = f.store.AppendInput(f.ctx, row.Summary.Task, caller.Principal, caller.Origin, stopped)
+	requireCode(t, err, ports.ErrStopped)
+	replay, err := f.app.InputAdd(f.ctx, caller, req)
+	must(t, err)
+	rows, err := f.store.StoredInputs(f.ctx, taskOne)
+	must(t, err)
+	if first.Revision != 1 || replay.ID != first.ID || len(rows) != 1 || rows[0].ID != first.ID {
+		t.Fatalf("repair input was not stored exactly once: first=%+v replay=%+v rows=%+v", first, replay, rows)
 	}
 }
 

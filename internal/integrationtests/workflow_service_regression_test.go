@@ -532,11 +532,17 @@ func TestWorkflowServiceResumeChecksQuestionsAndState(t *testing.T) {
 	must(t, err)
 	answer := map[string]any{"task_id": string(child), "question_id": string(q.ID), "answer": "Fixture one", "request_id": "answer-child"}
 	requireReply(t, call(bot, ports.OpAnswer, answer), ports.ErrForbidden)
+	requireReply(t, call(human, ports.OpAnswer, answer), ports.ErrRequestUnresolved)
+	openQuestion, err := g.store.Question(g.ctx, q.ID)
+	must(t, err)
+	if openQuestion.State != "open" {
+		t.Fatal("answer changed the question while the parent writer was locked")
+	}
+	_, err = write.ExecContext(g.ctx, "ROLLBACK")
+	must(t, err)
 	// The question is current by durable run binding despite its backward timestamp.
 	saved := call(human, ports.OpAnswer, answer)
 	requireReply(t, saved, "")
-	_, err = write.ExecContext(g.ctx, "ROLLBACK")
-	must(t, err)
 	if retry := call(human, ports.OpAnswer, answer); !retry.OK || !bytes.Equal(retry.Data, saved.Data) {
 		t.Fatalf("answer replay: %s", retry.Data)
 	}

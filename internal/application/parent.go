@@ -32,6 +32,12 @@ func (a *ParentCommands) Submit(ctx context.Context, c ports.Caller, req ports.S
 		return empty, err
 	}
 	args := map[string]any{"repo": repo.Alias, "spec": req.RawSpec}
+	if req.RepoAlias == "" {
+		args["repo"] = repo.Root
+		if req.SpecDirectory != "" {
+			args["spec_directory"] = req.SpecDirectory
+		}
+	}
 	intent, err := intentFor(c, ports.OpSubmit, req.Key, args, &repo, nil)
 	if err != nil {
 		return empty, err
@@ -45,6 +51,29 @@ func (a *ParentCommands) Submit(ctx context.Context, c ports.Caller, req ports.S
 		intent, err = intentFor(c, ports.OpSubmit, &requestKey, args, &repo, nil)
 		if err != nil {
 			return empty, err
+		}
+	}
+	if req.Key != nil && req.RepoAlias == "" {
+		// Requests written before path-based parent submission kept the
+		// repository binding in the digest but used an empty alias.
+		legacy, err := intentFor(c, ports.OpSubmit, req.Key, map[string]any{"repo": repo.Alias, "spec": req.RawSpec}, &repo, nil)
+		if err != nil {
+			return empty, err
+		}
+		prior, err := a.Service.Authority.FindParentRequest(ctx, *legacy)
+		if err != nil && !isCode(err, ports.ErrRequestConflict) {
+			return empty, err
+		}
+		if prior != nil {
+			intent = legacy
+		} else if err == nil && a.Journal != nil {
+			old, err := a.Journal.FindRequest(ctx, *legacy)
+			if err != nil && !isCode(err, ports.ErrRequestConflict) {
+				return empty, err
+			}
+			if old != nil {
+				intent = legacy
+			}
 		}
 	}
 	replay := func(ctx context.Context) (ports.SubmissionReceipt, error) {
@@ -130,7 +159,13 @@ func (a *ParentCommands) validateSubmission(ctx context.Context, source ports.Sp
 	if err != nil {
 		return definition, err
 	}
+	if err := validateLocalTaskPolicy(definition.Spec); err != nil {
+		return definition, err
+	}
 	for _, child := range definition.Children {
+		if err := validateLocalTaskPolicy(child.Spec); err != nil {
+			return definition, err
+		}
 		if err := a.preflight(ctx, child.Spec); err != nil {
 			return definition, err
 		}
@@ -166,6 +201,24 @@ func (a *ParentCommands) control(ctx context.Context, c ports.Caller, op ports.O
 	if err != nil {
 		return ports.ControlReceipt{}, err
 	}
+	var recover func(context.Context, ports.RequestRecord) (ports.ControlReceipt, error)
+	if intent != nil && op == ports.OpResume && ctl.Automatic {
+		ctl.LocalRequest = intent
+		recover = func(ctx context.Context, _ ports.RequestRecord) (ports.ControlReceipt, error) {
+			latest, err := a.Service.Authority.Parent(ctx, p.Task.ID)
+			if err != nil {
+				return ports.ControlReceipt{}, err
+			}
+			run, found, err := parent.FindLocalControl(latest, *intent)
+			if err != nil {
+				return ports.ControlReceipt{}, err
+			}
+			if !found {
+				return ports.ControlReceipt{}, api(ports.ErrRequestUnresolved)
+			}
+			return retain(ctx, a.Local, *intent, receiptFor(binding, run, ports.EffectApplied, nil))
+		}
+	}
 	var preflight func(context.Context) error
 	cleanup := func() {}
 	defer func() { cleanup() }()
@@ -183,7 +236,7 @@ func (a *ParentCommands) control(ctx context.Context, c ports.Caller, op ports.O
 	return perform(ctx, a.Local, intent, preflight, func(ctx context.Context) (ports.ControlReceipt, error) {
 		err := apply(ctx)
 		return receiptFor(binding, run, ports.EffectApplied, nil), err
-	}, nil, decodeControl(binding))
+	}, recover, decodeControl(binding))
 }
 
 func (a *ParentCommands) Stop(ctx context.Context, c ports.Caller, req ports.Mutation) (ports.ControlReceipt, error) {
@@ -206,6 +259,9 @@ func (a *ParentCommands) ReceiptAck(ctx context.Context, c ports.Caller, req por
 }
 
 func (a *ParentCommands) InputAdd(ctx context.Context, c ports.Caller, req ports.InputAddRequest) (ports.InputRecord, error) {
+	if req.ExpectedProduct != nil {
+		return ports.InputRecord{}, api(ports.ErrUsage)
+	}
 	p, ch, err := a.Service.Target(ctx, c, ports.OpInputAdd, req.Target, "")
 	if err != nil {
 		return ports.InputRecord{}, err

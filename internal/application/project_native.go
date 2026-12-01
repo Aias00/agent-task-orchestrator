@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
@@ -54,6 +55,32 @@ func (a NativeProjectTasks) AuthorizeTask(ctx context.Context, caller ports.Call
 		}
 	}
 	return *r.Task, nil
+}
+
+// CheckProjectTaskRepo also handles local records saved before an alias was retained.
+func (a NativeProjectTasks) CheckProjectTaskRepo(ctx context.Context, c ports.Caller, binding ports.TaskBinding, op ports.Operation, repo ports.RepoAlias) error {
+	if binding.Repository.Alias != "" && binding.Repository.Alias != repo {
+		return api(ports.ErrBindingChanged)
+	}
+	if c.Authority == ports.ClusterAuthority {
+		if binding.Repository.Alias == repo {
+			return nil
+		}
+		return api(ports.ErrBindingChanged)
+	}
+	if a.Authorizer == nil {
+		return api(ports.ErrUnsupportedCapability)
+	}
+	scope, err := a.Authorizer.Authorize(ctx, ports.AuthorityRequest{Caller: c, Operation: op, Repo: &repo,
+		Task: &ports.TaskTarget{TaskID: binding.ID}})
+	if err != nil {
+		return err
+	}
+	if scope.Repo == nil || scope.Repo.Alias != repo || scope.Repo.Key != binding.Repository.Key ||
+		scope.Repo.Root != binding.Repository.Root {
+		return api(ports.ErrBindingChanged)
+	}
+	return nil
 }
 
 func (a NativeProjectTasks) AuthorizeSharedTask(ctx context.Context, caller ports.Caller, grant ports.IssueTaskLink, target ports.TaskTarget, op ports.Operation) (ports.TaskBinding, error) {
@@ -247,6 +274,21 @@ func (a NativeProjectTasks) TriggerResumeReceipt(ctx context.Context, c ports.Ca
 }
 
 func (a *Local) LookupProjectResume(ctx context.Context, c ports.Caller, q ports.ResumeRequest) (*ports.ControlReceipt, error) {
+	return a.lookupProjectResume(ctx, c, q, false)
+}
+
+func (a *Local) LookupProjectRepairResume(ctx context.Context, c ports.Caller, q ports.ResumeRequest) (*ports.ControlReceipt, error) {
+	return a.lookupProjectResume(ctx, c, q, true)
+}
+
+func (a *Local) ProjectRepairInputs(ctx context.Context, id ports.TaskID) ([]ports.InputRecord, error) {
+	if a.Material == nil {
+		return nil, api(ports.ErrUnsupportedCapability)
+	}
+	return a.Material.StoredInputs(ctx, id)
+}
+
+func (a *Local) lookupProjectResume(ctx context.Context, c ports.Caller, q ports.ResumeRequest, repair bool) (*ports.ControlReceipt, error) {
 	id := q.Target.TaskID
 	if !q.Automatic || q.Key == nil || q.Target.ChildTaskID != nil || q.Foreground || q.LegacyTimeoutSeconds != nil ||
 		c.Authority != ports.LocalAuthority || !contract.ValidID(string(id), "task") {
@@ -257,14 +299,19 @@ func (a *Local) LookupProjectResume(ctx context.Context, c ports.Caller, q ports
 	}
 	var intent *ports.RequestIntent
 	var binding ports.TaskBinding
-	if parent, ok := a.Parent.(*ParentCommands); ok {
-		snapshot, err := parent.Service.Authority.Parent(ctx, id)
+	var dag *ports.ParentSnapshot
+	if commands, ok := a.Parent.(*ParentCommands); ok {
+		snapshot, err := commands.Service.Authority.Parent(ctx, id)
 		if err != nil && !isCode(err, ports.ErrNotFound) {
 			return nil, err
 		}
 		if err == nil {
+			dag = &snapshot
 			binding = snapshot.Task
 			args := map[string]any{"task_id": id, "child_task_id": nil, "acceptance": nil, "resolution": ports.GitOID(""), "note": []byte(nil), "automatic": true}
+			if q.Expected != nil {
+				args["expected_binding"] = q.Expected
+			}
 			intent, err = intentFor(c, ports.OpResume, q.Key, args, &binding.Repository, &binding)
 			if err != nil {
 				return nil, err
@@ -277,7 +324,11 @@ func (a *Local) LookupProjectResume(ctx context.Context, c ports.Caller, q ports
 			return nil, err
 		}
 		binding = row.Summary.Task
-		intent, err = mutationIntent(c, ports.OpResume, q.Mutation, row, map[string]any{"automatic": true})
+		args := map[string]any{"automatic": true}
+		if q.Expected != nil {
+			args["expected_binding"] = q.Expected
+		}
+		intent, err = mutationIntent(c, ports.OpResume, q.Mutation, row, args)
 		if err != nil {
 			return nil, err
 		}
@@ -290,12 +341,42 @@ func (a *Local) LookupProjectResume(ctx context.Context, c ports.Caller, q ports
 		r, err := readRetained(*old, decodeControl(binding))
 		return &r, err
 	}
-	if binding.Kind != ports.StandaloneTask || a.Launcher == nil {
+	if binding.Kind != ports.StandaloneTask {
+		if dag != nil {
+			run, found, err := parent.FindLocalControl(*dag, *intent)
+			if err != nil {
+				return nil, err
+			}
+			if found {
+				r := receiptFor(binding, run, ports.EffectApplied, nil)
+				return &r, nil
+			}
+		}
 		return nil, nil
 	}
 	run, err := a.preparedRequest(ctx, binding, *old)
+	if isCode(err, ports.ErrRequestUnresolved) && repair {
+		// The journal entry predates the atomic run preparation.
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
+	}
+	if run.Launch != nil {
+		state := run.Launch.Receipt.State
+		if run.Launch.Claimed && state == "" {
+			state = ports.EffectApplied
+		}
+		if state == ports.EffectApplied || state == ports.EffectRejected || state == ports.EffectNotIssued {
+			r := receiptFor(binding, &run.Binding.RunID, state, launchDetail(run.Launch.Receipt))
+			return &r, nil
+		}
+	}
+	if repair {
+		return nil, api(ports.ErrRequestUnresolved)
+	}
+	if a.Launcher == nil {
+		return nil, nil
 	}
 	observed, err := a.reconcileLaunch(ctx, run)
 	if err != nil {

@@ -25,6 +25,12 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 		"review":      reviewSummary(view.Review),
 	}
 	binding := view.Task.Task
+	if view.Task.Followup != nil {
+		doc["followup"] = view.Task.Followup
+		if view.Task.Followup.Reason != "" {
+			doc["reason"] = view.Task.Followup.Reason
+		}
+	}
 	applyPublicIdentity(doc, binding)
 	if view.Execution.Source == "cluster_snapshot" || binding.Kind == ports.ParentTask && stringField(view.Document, "backend") == "cluster" {
 		doc["backend"] = "cluster"

@@ -45,7 +45,8 @@ def create_server(service, principal):
             "integration_node_id, final_node_id and a fixed commit."
         )
     return Server("ato", version=__version__, on_list_tools=list_tools, on_call_tool=call_tool,
-                  instructions="Validation previews effective settings and starts no worker. Poll status after submission. "
+                  instructions="Validation previews effective settings and starts no worker. Inspect host_validation and poll status after submission. "
+                  "ATO runs frozen command criteria and configured independent review on the execution host after handoff. "
                   "Use worker_contract.commit_on_completion for explicitly authorized standalone branch commits. "
                   "Use ato_reviews pagination for complete panel/member evidence; a partial group is not approval. "
                   "Execution uses the Observer-only policy. Reconnect/rediscover tools after schema changes. "

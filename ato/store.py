@@ -16,10 +16,12 @@ from ato.spec import TaskError, canonical_json, new_id, require, require_id, sha
 SCHEMA_VERSION = 6
 SQLITE_BUSY_TIMEOUT = 0.5
 NOTICE_CLAIM_SECONDS = 60
-_NOTICE_KINDS = {"completion", "failure", "question", "watchdog", "parent_task_completion"}
+_PARENT_EXCEPTION_KINDS = {"parent_task_blocked", "parent_task_waiting_input"}
+_NOTICE_KINDS = {"completion", "failure", "question", "watchdog", "parent_task_completion", *_PARENT_EXCEPTION_KINDS}
 _NOTICE_DISPOSITIONS = {"muted", "cancelled", "unsupported"}
 _NOTICE_PUBLIC_ERRORS = {"DELIVERY_UNCONFIRMED", "LEGACY_DELIVERY_UNCONFIRMED",
-                         "TASK_NOT_FOUND", "PARENT_TASK_NOT_COMPLETED", "QUESTION_NOT_OPEN"}
+                         "TASK_NOT_FOUND", "PARENT_TASK_NOT_COMPLETED", "PARENT_EXCEPTION_RESOLVED", "QUESTION_NOT_OPEN",
+                         "WATCHDOG_RESOLVED"}
 _NOTICE_PAYLOAD = ("id", "task_id", "kind", "dedupe_key", "target_session", "body")
 _NOTICE_ORIGIN = ("origin_kind", "origin_session_id", "repo_root", "repo_key")
 _NOTICE_QUARANTINE = """delivery_json = json_object('previous_state', state, 'previous_error', error,
@@ -982,7 +984,7 @@ class Store:
 
     @staticmethod
     def _host_git_stage(state):
-        return {"stage_id": "host_finalization", "steps": [
+        return {"stage_id": "host_finalization", "execution_location": "execution_host", "steps": [
             {"stage_id": "host_finalization", "step_id": "git_commit", "state": state, "attempts": 1}]}
 
     def _settle_host_git(self, con, task, run_id, saved, reason, notice):
@@ -1599,7 +1601,8 @@ class Store:
 
     @staticmethod
     def _delivery_row(con, notice_id):
-        return con.execute("""SELECT n.*, t.origin_kind, t.origin_session_id, t.repo_root, t.repo_key
+        return con.execute("""SELECT n.*, t.origin_kind, t.origin_session_id, t.repo_root, t.repo_key,
+                                     t.active_run_id, t.stop_requested, t.status AS task_status
                               FROM notifications n JOIN tasks t ON t.id=n.task_id
                               WHERE n.id=? AND n.delivery_json IS NOT NULL""", (notice_id,)).fetchone()
 
@@ -1633,7 +1636,8 @@ class Store:
             return claim
 
     @_retry_sqlite
-    def begin_notification_delivery(self, notice_id: str, claim: str, *, parent_target: str | None = None) -> str | None:
+    def begin_notification_delivery(self, notice_id: str, claim: str, *, parent_target: str | None = None,
+                                    parent_exception: tuple[str | None, str] | None = None) -> str | None:
         """Commit the attempt before crossing the external send boundary."""
         with self.tx(admission=True) as con:
             row = self._delivery_row(con, notice_id)
@@ -1642,17 +1646,37 @@ class Store:
                 return None
             target = row["target_session"]
             kind = row["kind"]
-            if kind == "parent_task_completion":
+            if kind == "parent_task_completion" or kind in _PARENT_EXCEPTION_KINDS:
                 origin_matches = row["origin_kind"] == "child_task" and parent_target == target
             else:
                 origin_matches = row["origin_kind"] == "codex" and row["origin_session_id"] == target
             if not target or not origin_matches or kind not in _NOTICE_KINDS:
                 return None
+            error = None
             if kind == "question" and not con.execute("""SELECT 1 FROM questions
                     WHERE id=? AND task_id=? AND state='open'""",
                     (row["dedupe_key"].removeprefix("question:"), row["task_id"])).fetchone():
-                con.execute("""UPDATE notifications SET state='cancelled', error='QUESTION_NOT_OPEN',
-                               updated_at=?, delivery_json='{}' WHERE id=?""", (now, notice_id))
+                error = "QUESTION_NOT_OPEN"
+            if kind in _PARENT_EXCEPTION_KINDS:
+                if parent_exception is None:
+                    return None
+                run, phase = parent_exception
+                if run and (row["stop_requested"] or row["active_run_id"] != run):
+                    error = "PARENT_EXCEPTION_RESOLVED"
+                if phase == "waiting_input" and (
+                    row["task_status"] != "waiting_input" or not con.execute(
+                        "SELECT 1 FROM questions WHERE task_id=? AND state='open' LIMIT 1", (row["task_id"],)
+                    ).fetchone()
+                ):
+                    error = "PARENT_EXCEPTION_RESOLVED"
+            if kind == "watchdog" and row["dedupe_key"].startswith("watchdog:") and not con.execute(
+                "SELECT 1 FROM watchdog_alerts WHERE id=? AND task_id=? AND state='active'",
+                (row["dedupe_key"].removeprefix("watchdog:"), row["task_id"]),
+            ).fetchone():
+                error = "WATCHDOG_RESOLVED"
+            if error:
+                con.execute("""UPDATE notifications SET state='cancelled', error=?,
+                               updated_at=?, delivery_json='{}' WHERE id=?""", (error, now, notice_id))
                 return None
             attempt = new_id("claim")
             binding = self._delivery_binding(row)
@@ -1728,15 +1752,26 @@ class Store:
                 )
         _retry(op)
 
-    def list_events(self, task_id: str, *, limit: int = 200, cursor: int | None = None) -> list[dict]:
+    def list_events(self, task_id: str, *, limit: int = 200, cursor: int | None = None,
+                    run_id: str | None = None, kinds: tuple[str, ...] = ()) -> list[dict]:
+        conditions = ["task_id = ?"]
+        params = [task_id]
+        if run_id is not None:
+            conditions.append("run_id = ?")
+            params.append(run_id)
+        if kinds:
+            conditions.append("kind IN (" + ", ".join("?" for _ in kinds) + ")")
+            params.extend(kinds)
+        if cursor is not None:
+            conditions.append("id > ?")
+            params.append(cursor)
+        order = "DESC" if cursor is None else "ASC"
+
         def op():
             with self.tx(write=False) as con:
-                lower_bound = "" if cursor is None else " AND id > ?"
-                order = "DESC" if cursor is None else "ASC"
-                params = (task_id, limit) if cursor is None else (task_id, cursor, limit)
                 rows = con.execute(
-                    "SELECT id, run_id, kind, detail_json, created_at FROM events WHERE task_id = ?"
-                    f"{lower_bound} ORDER BY id {order} LIMIT ?", params,
+                    "SELECT id, run_id, kind, detail_json, created_at FROM events WHERE "
+                    + " AND ".join(conditions) + f" ORDER BY id {order} LIMIT ?", (*params, limit),
                 ).fetchall()
                 if cursor is None:
                     rows.reverse()

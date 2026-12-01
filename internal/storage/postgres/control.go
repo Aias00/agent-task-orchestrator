@@ -3,11 +3,13 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -293,6 +295,33 @@ func (s *Store) AppendClusterInput(ctx context.Context, b ports.TaskBinding, i p
 			return e
 		}
 		r, created, e := record.AppendInput(s.Codec, rows, b.ID, i.Caller.Principal, i.Caller.Origin, req, func() error {
+			if expected := req.ExpectedProduct; expected != nil {
+				if !task.ValidStandaloneDecisionBinding(*expected) {
+					return record.Error(ports.ErrUsage)
+				}
+				if t.Desired == "stop" {
+					return record.Error(ports.ErrStopped)
+				}
+				if t.Status != "blocked" || t.Snapshot == nil {
+					return record.Error(ports.ErrNotResumable)
+				}
+				var snapshot struct {
+					Execution struct {
+						Run ports.RunID `json:"run_id"`
+					} `json:"execution"`
+					Product struct {
+						ID  ports.ProductID `json:"product_id"`
+						Run ports.RunID     `json:"run_id"`
+					} `json:"product"`
+				}
+				if jsonv2.Unmarshal(t.Snapshot.Document, &snapshot) != nil {
+					return record.Error(ports.ErrInvalidEvidence)
+				}
+				if snapshot.Product.ID != expected.ProductID ||
+					snapshot.Product.Run != expected.RunID || snapshot.Execution.Run != expected.RunID {
+					return record.Error(ports.ErrProductChanged)
+				}
+			}
 			if t.Status == "completed" {
 				return record.Error(ports.ErrInputTaskCompleted)
 			}
@@ -534,7 +563,8 @@ func (s *Store) WithTaskCommandFence(ctx context.Context, l ports.LeaseCommand, 
 		if e != nil {
 			return e
 		}
-		if c.Version != l.Version || (c.State != ports.CommandPending && c.State != ports.CommandUnknown && c.State != ports.CommandAcknowledged) {
+		replayableFailure := c.State == ports.CommandFailed && c.Kind.StandaloneMaintenance()
+		if c.Version != l.Version || (c.State != ports.CommandPending && c.State != ports.CommandUnknown && c.State != ports.CommandAcknowledged && !replayableFailure) {
 			return record.Error(ports.ErrLeaseLost)
 		}
 		if e = verifyMaintenanceNode(c, l.Node); e != nil {

@@ -444,11 +444,18 @@ func arguments(op ports.Operation, args map[string]any, localCLI, cluster bool) 
 			if _, err := requireRun(out, "run_id"); err != nil {
 				return nil, err
 			}
-			if _, err := requireIntRange(out, "generation", 0, math.MaxInt64); err != nil {
-				return nil, err
+			if genPresent {
+				if _, err := requireIntRange(out, "generation", 0, math.MaxInt64); err != nil {
+					return nil, err
+				}
 			}
-			if _, err := requireSHA(out, "input_sha256"); err != nil {
-				return nil, err
+			if inputPresent {
+				if !genPresent {
+					return nil, usage()
+				}
+				if _, err := requireSHA(out, "input_sha256"); err != nil {
+					return nil, err
+				}
 			}
 		}
 	case ports.OpResolve:

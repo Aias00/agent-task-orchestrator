@@ -219,6 +219,10 @@ class ObservationPolicyTests(unittest.TestCase):
             store.create_task(task_id=task_id, repo_root=root, repo_key=root, base_commit="a" * 40,
                               branch="ato/" + task_id, worktree_path=root, spec_doc={}, spec_sha256="b" * 64,
                               origin_kind="codex", origin_session_id="synthetic")
+            store.save_watchdog(task_id, {"status": "running"}, [
+                {"id": "fixture", "code": "SYNTHETIC", "state": "active", "evidence": {},
+                 "first_seen": 1, "last_seen": 1},
+            ])
             store.enqueue_notification(dedupe_key="watchdog:fixture", task_id=task_id, kind="watchdog",
                                        target_session="synthetic", body="fixture")
             sender = Mock(side_effect=TimeoutError)

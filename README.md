@@ -277,8 +277,11 @@ delivery records. [Automation and Git delivery](docs/trigger-vcs.md)
 
 ## Documentation
 
+See the [documentation index](docs/README.md) for Go operator guides, project collaboration, and versioned design references.
+
 - [Architecture](docs/architecture.md) — task contracts, local and cluster execution, and safety invariants
 - [CLI & Spec Reference](docs/cli-and-spec.md) — task specification, verification history, retry policy, and CLI commands
+- [Worker handoff and host validation](docs/host-validation-handoff.md) — frozen checks, independent review, and recheck evidence
 - [Host Git finalization](docs/host-git-finalization.md) — opt-in host commit for standalone tasks after acceptance
 - [Codex ACP Reviewer](docs/acpx-reviewer.md) — optional runtime and launcher setup
 - [MCP & HTTP API](docs/mcp-api.md) — authenticated transports, scopes, deployment, idempotency and polling

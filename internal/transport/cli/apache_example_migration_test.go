@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/cluster"
 )
 
 func TestColocatedApacheRoutesAndHostPolicy(t *testing.T) {
@@ -57,20 +59,20 @@ func TestColocatedApacheRoutesAndHostPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cluster, err := regexp.Compile(strings.Trim(routes[1][1], "\""))
+	clusterRoute, err := regexp.Compile(strings.Trim(routes[1][1], "\""))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for input, suffix := range map[string]string{"/cluster": "", "/cluster/": "", "/cluster/health": "health", "/cluster/mcp": "mcp", "/cluster/api/v1/tasks": "api/v1/tasks"} {
-		match := cluster.FindStringSubmatch(input)
+		match := clusterRoute.FindStringSubmatch(input)
 		if len(match) != 2 || match[0] != input || match[1] != suffix {
 			t.Fatalf("cluster %q: %+v", input, match)
 		}
 	}
-	if cluster.MatchString("/clustered/health") || !node.MatchString("/node/v1/rpc") {
+	if clusterRoute.MatchString("/clustered/health") || !node.MatchString(cluster.NodeRPCPath) {
 		t.Fatal("incorrect route match")
 	}
-	for _, path := range []string{"/node/v1/rpc/", "/node/v1/rpcs", "/cluster/node/v1/rpc"} {
+	for _, path := range []string{"/node/v1/rpc", cluster.NodeRPCPath + "/", cluster.NodeRPCPath + "s", "/cluster" + cluster.NodeRPCPath} {
 		if node.MatchString(path) {
 			t.Fatalf("unexpected node path %q", path)
 		}

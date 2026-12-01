@@ -32,6 +32,8 @@
 
 ## 延续的 R1 见证合同
 
+R1 适配基线为 `11006a6`，后续组合基线为 `fb1de62`。
+
 R1 为 ACP 启动补原生 launch ID 与围栏 ACK，为成功的交叉审阅结算补宿主见证，并保留历史检查诊断及来源。逐项比对 platform 和 gitops 使用的端口及类型后，`Exec`、`ChildProcess`、`ProcessInspector`、`HostLocks`、`Sandbox`、`GuestTest`、`Worktrees`、`Products` 及所用的 `ProcessGroup`、`Product`、`MutationWitness` 签名一致，Go 源码及 AppArmor 资产沿用保留提交中的内容。
 
 - ACP 调用方使用 `Inspector.Identify` 和 `Inspect` 为原生进程取得宿主 PID/birth 并核对父进程、组归属，按已有运行绑定将 `ProcessGroup` 与原生回调的 `LaunchID` 一起记录到 `ACPLaunchWitness`。派发沿用该 `LaunchID`，ACK 写入调用 `WithACPAck`。`ExecHooks.Started` 提供的是宿主启动见证，原生 ID 由 provider 回调提供。

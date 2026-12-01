@@ -1,6 +1,7 @@
 """Offline settlement, check receipt migration, and worker timeout history."""
 from __future__ import annotations
 
+import errno
 import json
 import os
 from pathlib import Path
@@ -12,7 +13,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 from ato import config, executor, observer, product, watchdog
-from ato.adapters.base import ReviewResult, WorkerResult
+from ato.adapters import claude, sandbox
+from ato.adapters.base import ReviewResult, WorkerResult, validate_worker_result
 from ato.runtime_failure import Failure
 from ato.spec import TaskError, canonical_json, sha256_bytes
 from ato.store import SCHEMA_VERSION, Store
@@ -67,7 +69,7 @@ class VerificationSettlementTests(unittest.TestCase):
     def gate_command(self):
         return [sys.executable, "-c",
                 "import os, sys; from pathlib import Path; "
-                "print(os.environ['ATO_TEST_SECRET']); sys.exit(0 if Path(sys.argv[1]).exists() else 7)",
+                "assert 'ATO_TEST_SECRET' not in os.environ; sys.exit(0 if Path(sys.argv[1]).exists() else 7)",
                 str(self.gate)]
 
     def cli(self, *args, worker=None, review=None, expected=0):
@@ -78,6 +80,154 @@ class VerificationSettlementTests(unittest.TestCase):
     def submit(self, worker=complete, review=None):
         return self.cli("run", "--repo", str(self.repo), "--spec", str(self.spec), "--foreground",
                         worker=worker, review=review)
+
+
+    def use_claude(self):
+        raw = json.loads(self.spec.read_text())
+        raw["reviewer"] = {"agent": {"kind": "claude"}, "session_mode": "fresh_only",
+                           "timeout_seconds": 900, "allowed_kinds": ["claude", "agy", "codex"]}
+        self.spec.write_text(json.dumps(raw))
+
+    def test_worker_handoff_runs_real_host_commands_and_the_configured_reviewer(self):
+        self.configure(criteria=[
+            ("worktree", [[sys.executable, "-c",
+                           "from pathlib import Path; assert Path('app.py').read_text() == '# delivered\\n'"]]),
+            ("credentials", [[sys.executable, "-c", "import os; assert 'ATO_TEST_SECRET' not in os.environ"]]),
+        ])
+        self.use_claude()
+
+        def worker(req):
+            self.assertIn("execution host (claude)", req.prompt)
+            self.assertIn("Host Git finalization is disabled", req.prompt)
+            self.assertEqual((req.sandbox, req.permissions), ("workspace-write", None))
+            (req.worktree / "app.py").write_text("# delivered\n")
+            return WorkerResult("completed", "Implemented. Worker could not bind a socket or start sandbox-exec.",
+                                next_step="ATO runs the frozen checks and review")
+
+        def review(req):
+            self.assertEqual((req.kind, req.session_mode, req.timeout_seconds), ("claude", "fresh_only", None))
+            self.assertEqual(len(self.store.latest_checks(req.task_id, run_id=req.run_id)), 2)
+            return approve(req)
+
+        result = self.submit(worker, review)
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual([c["state"] for c in result["checks"]], ["passed", "passed"])
+        self.assertEqual(result["review"]["reviewer_kind"], "claude")
+        self.assertNotIn("host_finalization", result)
+        kinds = [event["kind"] for event in self.store.list_events(result["task_id"])]
+        self.assertLess(kinds.index("implementation_handoff"), kinds.index("host_checks_started"))
+        self.assertLess(kinds.index("checks_finished"), kinds.index("host_review_started"))
+        legacy = {"status": "completed", "summary": "legacy", "blocker": "", "next_step": ""}
+        self.assertEqual(validate_worker_result(legacy), legacy)
+
+    def test_unfinished_worker_cannot_enter_host_checks_or_attest_as_a_legacy_run(self):
+        self.use_claude()
+        with patch("ato.executor.product.run_checks") as checks, patch("ato.reviewer.run_review_turn") as review:
+            blocked = self.submit(lambda req: WorkerResult("blocked", "Implementation incomplete", "permission denied",
+                                                          metadata={"reported_result": True}))
+            waiting = self.submit(lambda req: WorkerResult("needs_input", "Which input file should I use?"))
+            inconsistent = self.submit(lambda req: WorkerResult("completed", "Unfinished", "missing file"))
+            for result, status in ((blocked, "blocked"), (waiting, "waiting_input"), (inconsistent, "blocked")):
+                self.assertEqual(result["status"], status)
+                self.assertEqual(result["checks"], [])
+            self.assertEqual(self.cli("project", "recheck", blocked["task_id"], expected=4)["code"],
+                             "IMPLEMENTATION_REQUIRED")
+            self.assertEqual(self.cli("project", "recheck", blocked["task_id"], "--implementation-product",
+                                      blocked["current_product_id"], expected=4)["code"], "NOT_RESUMABLE")
+            checks.assert_not_called()
+            review.assert_not_called()
+
+    def test_real_host_check_denial_stays_failed_and_remaining_frozen_commands_run(self):
+        self.configure(attempts=3, criteria=[
+            ("socket", [[sys.executable, "-c",
+                         "import sys; sys.exit('listen unix /fixture: bind: Operation not permitted')"], ["true"]]),
+            ("sandbox", [[sys.executable, "-c",
+                          "import sys; sys.exit('sandbox-exec: sandbox_apply: Operation not permitted')"]]),
+            ("later", [["true"]]),
+        ])
+        self.use_claude()
+        worker = Mock(side_effect=complete)
+        review = Mock(side_effect=AssertionError("Review cannot run after a failed host check"))
+        with patch("ato.product.run_bounded_subprocess", wraps=product.run_bounded_subprocess) as commands:
+            result = self.submit(worker, review)
+        self.assertEqual((result["status"], result["reason"]), ("blocked", "HOST_CHECK_ENVIRONMENT_BLOCKED"))
+        self.assertEqual(result["stage"]["execution_location"], "execution_host")
+        self.assertEqual([c["state"] for c in result["checks"]], ["failed", "failed", "passed"])
+        history = self.store.check_history(result["task_id"])
+        self.assertEqual([c["diagnostic"]["code"] for c in history[0]["checks"][:2]],
+                         ["HOST_CHECK_ENVIRONMENT_BLOCKED"] * 2)
+        worker.assert_called_once()
+        self.assertEqual(commands.call_count, 4)
+        review.assert_not_called()
+
+    def test_claude_static_discovery_is_distinct_from_runtime_failure(self):
+        self.use_claude()
+        for expected in ("EXECUTABLE_UNAVAILABLE", "AUTH_BLOCKED", "REVIEW_LAUNCH_FAILED"):
+            available = expected != "EXECUTABLE_UNAVAILABLE"
+            failure = PermissionError(errno.EACCES, "denied") if expected == "REVIEW_LAUNCH_FAILED" else None
+            with self.subTest(expected=expected), \
+                    patch.object(config, "resolve_executable", return_value=sys.executable if available else None), \
+                    patch.object(sandbox, "backend_requirements", return_value=sandbox.SandboxStatus("seatbelt")), \
+                    patch.object(sandbox, "backend_status", side_effect=AssertionError("Preview must not launch a sandbox")), \
+                    patch.object(claude, "run_sandboxed",
+                                 side_effect=failure,
+                                 return_value=(1, b"", b"Login required", "PROCESS_ERROR")) as launch:
+                preview = self.cli("project", "validate", "--repo", str(self.repo), "--spec", str(self.spec))
+                static = preview["host_validation"]["reviewers"][0]
+                self.assertTrue(static["declared"])
+                self.assertEqual(static["provider_state"], "unverified")
+                self.assertEqual(static["static_error"], None if available else "EXECUTABLE_UNAVAILABLE")
+                launch.assert_not_called()
+                result = self.submit()
+                self.assertEqual(result["status"], "blocked")
+                self.assertEqual(result["reason"], expected)
+                self.assertEqual(launch.call_count, int(available))
+                self.assertEqual(result["checks"][0]["state"], "passed")
+
+    def test_legacy_worker_block_requires_attestation_of_the_inspected_product(self):
+        self.use_claude()
+        append = self.store.append_event
+
+        def legacy_event(task_id, kind, detail, **kwargs):
+            if kind == "worker_started":
+                detail = {k: v for k, v in detail.items() if k != "implementation_handoff"}
+            return append(task_id, kind, detail, **kwargs)
+
+        def worker(req):
+            (req.worktree / "app.py").write_text("# legacy implementation\n")
+            return WorkerResult("blocked", "Implementation done. Worker could not run independent review.",
+                                "Claude unavailable inside worker", metadata={"reported_result": True})
+
+        with patch.object(self.store, "append_event", side_effect=legacy_event):
+            before = self.submit(worker)
+        tid = before["task_id"]
+        command = ("project", "recheck", tid)
+        with patch("ato.executor.product.run_checks") as checks:
+            self.assertEqual(self.cli(*command, expected=4)["code"], "IMPLEMENTATION_REQUIRED")
+            self.assertEqual(self.cli(*command, "--implementation-product", "product-" + "0" * 64,
+                                      expected=4)["code"], "PRODUCT_CHANGED")
+            checks.assert_not_called()
+        after = self.cli(*command, "--implementation-product", before["current_product_id"], review=approve)
+        self.assertEqual(after["status"], "completed")
+        self.assertEqual(after["spec_sha256"], before["spec_sha256"])
+        self.assertEqual(after["run_history"][0], before["run_history"][0])
+        self.assertEqual(after["review"]["reviewer_kind"], "claude")
+        self.assertEqual(after["acceptance"]["disposition"], "not_recorded")
+        attestation = next(e for e in self.store.list_events(tid) if e["kind"] == "implementation_confirmed")
+        self.assertEqual(attestation["detail"]["source_run_id"], before["execution"]["run_id"])
+
+    def test_recheck_refuses_unknown_execution_and_mutating_checks_never_reach_review(self):
+        self.configure(criteria=[("mutation", [[sys.executable, "-c",
+                                                "from pathlib import Path; Path('app.py').write_text('# changed by check')"]])])
+        self.use_claude()
+        review = Mock(side_effect=AssertionError("Review must not run on a changed product"))
+        result = self.submit(review=review)
+        self.assertEqual((result["status"], result["reason"]), ("blocked", "PRODUCT_CHANGED"))
+        run_id = result["execution"]["run_id"]
+        self.store.update_run(run_id, phase="running", pid_identity="unverified")
+        self.assertEqual(self.cli("status", result["task_id"])["execution"]["state"], "unknown")
+        self.assertEqual(self.cli("project", "recheck", result["task_id"], expected=4)["code"], "CLEANUP_BLOCKED")
+        review.assert_not_called()
 
     def test_run_and_recheck_keep_guardrails_checks_receipts_product_order(self):
         self.configure()
@@ -441,13 +591,10 @@ class VerificationSettlementTests(unittest.TestCase):
                                WHERE id=? AND phase='settled' AND error_code='TIMEOUT'""", (source, run_id))
         old_runs = self.store.list_runs(tid)
 
-        with patch("ato.product.run_bounded_subprocess", return_value=(7, b"", b"", "PROCESS_ERROR")) as run_check:
-            rechecked = self.cli("project", "recheck", tid)
-        self.assertIsNone(run_check.call_args.kwargs["timeout"])
-        self.assertEqual(rechecked["reason"], "CHECKS_FAILED")
-        self.assertFalse(rechecked["run_history"][-1]["worker_timed_out"])
-        detail = self.cli("status", tid, "--check-history")["check_history"][0]["checks"][0]["diagnostic"]
-        self.assertEqual(detail["code"], "PROCESS_ERROR")
+        with patch("ato.product.run_bounded_subprocess") as run_check:
+            self.assertEqual(self.cli("project", "recheck", tid, expected=4)["code"], "IMPLEMENTATION_REQUIRED")
+        run_check.assert_not_called()
+        self.assertEqual(self.store.list_runs(tid), old_runs)
 
         self.store = Store(self.store.db_file)
         streak = self.cli("status", tid)["repeated_worker_timeout"]
@@ -480,7 +627,7 @@ class VerificationSettlementTests(unittest.TestCase):
             self.configure(criteria=[("gate", [self.gate_command()])])
             initial = self.submit()
             tid = initial["task_id"]
-            for args, worker in ((("project", "recheck", tid), None), (("resume", tid, "--foreground"), timeout)):
+            for args, worker in ((("project", "recheck", tid), None), (("resume", tid, "--foreground"), complete)):
                 result = self.cli(*args, worker=worker)
                 sample = watchdog.collect(self.store, tid)
                 state, alerts = watchdog.reduce_sample(None, [], sample)

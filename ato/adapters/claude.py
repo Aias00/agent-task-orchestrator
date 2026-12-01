@@ -1,6 +1,7 @@
 """Claude CLI worker and read-only reviewer adapter."""
 from __future__ import annotations
 
+import errno
 import json
 import os
 import uuid
@@ -123,8 +124,9 @@ def run_review(req: ReviewRequest) -> ReviewResult:
         return exc.review_result()
     except FileNotFoundError:
         return ReviewResult(False, "EXECUTABLE_UNAVAILABLE")
-    except OSError:
-        return ReviewResult(ok=False, code="PROCESS_ERROR")
+    except OSError as exc:
+        code = "REVIEW_LAUNCH_FAILED" if exc.errno in (errno.ENOEXEC, errno.EACCES, errno.EPERM) else "PROCESS_ERROR"
+        return ReviewResult(ok=False, code=code)
     record_review_output(req, stdout, stderr)
     if code not in ("OK", "PROCESS_ERROR"):
         return ReviewResult(ok=False, code=code)

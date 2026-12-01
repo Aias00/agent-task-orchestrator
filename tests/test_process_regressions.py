@@ -304,9 +304,19 @@ executor.execute_run(Store(Path(db)),task_id,run_id,worker_runner=worker,reviewe
             with (self.subTest(initially_alive=initially_alive),
                   patch.object(process, "disposition", side_effect=lambda *_: "live" if alive else "absent"),
                   patch.object(process, "group_members", side_effect=lambda _: dict(members)),
+                  patch.object(process.os, "getpgid", return_value=100),
                   patch.object(process.os, "killpg", side_effect=signal_group) as killpg):
                 self.assertTrue(process.stop_pid_group(100, "leader", grace_seconds=0))
                 self.assertEqual([entry.args[1] for entry in killpg.call_args_list], [signal.SIGTERM, signal.SIGKILL])
+
+    def test_stop_pid_group_signals_only_a_nonleader_with_a_matching_birth(self):
+        with (patch.object(process, "disposition", side_effect=["live", "live", "reused", "reused", "reused", "reused"]),
+              patch.object(process.os, "getpgid", return_value=1),
+              patch.object(process.os, "kill") as kill,
+              patch.object(process.os, "killpg") as kill_group):
+            self.assertTrue(process.stop_pid_group(100, "fixture"))
+        kill.assert_called_once_with(100, signal.SIGTERM)
+        kill_group.assert_not_called()
 
     def test_mixed_panel_stops_live_executor_after_closed_acpx_member(self):
         repo = init_repo(self.root / "repo")

@@ -237,6 +237,9 @@ func (b *taskBrowser) mutate(ctx context.Context, w http.ResponseWriter, r *http
 	case "answer":
 		op = ports.OpAnswer
 		args["question_id"], args["answer"] = r.PostForm.Get("question_id"), r.PostForm.Get("answer")
+		if occurrence := r.PostForm.Get("occurrence_id"); occurrence != "" {
+			args["occurrence_id"] = occurrence
+		}
 	case "resume":
 		op = ports.OpResume
 		binding, err := validate.StrictObject([]byte(r.PostForm.Get("binding")))
@@ -250,9 +253,14 @@ func (b *taskBrowser) mutate(ctx context.Context, w http.ResponseWriter, r *http
 		if note := r.PostForm.Get("evidence"); note != "" {
 			args["evidence"] = note
 		}
-		if product := r.PostForm.Get("product_id"); product != "" {
+		if occurrence := r.PostForm.Get("occurrence_id"); occurrence != "" {
+			args["occurrence_id"] = occurrence
+		} else if product := r.PostForm.Get("product_id"); product != "" {
 			args["product_id"], args["run_id"] = product, r.PostForm.Get("run_id")
 			args["generation"], args["input_sha256"] = r.PostForm.Get("generation"), r.PostForm.Get("input_sha256")
+		} else {
+			http.Error(w, "Bad request", http.StatusBadRequest)
+			return
 		}
 	case "input_add":
 		op = ports.OpInputAdd

@@ -69,6 +69,8 @@ func runProjectResources(ctx context.Context, opts Options, argv []string) int {
 
 func resourceCLIAction(action string, args map[string]any) (ports.Operation, bool) {
 	switch action {
+	case "nodes":
+		return ports.OpProjectResourceNodes, false
 	case "list":
 		return ports.OpProjectResourceList, false
 	case "capture":

@@ -455,11 +455,19 @@ func TestBrowserBasePathIsolation(t *testing.T) {
 		!strings.Contains(w.Body.String(), `action="/workbench"`) {
 		t.Fatalf("invalid root login form: %d %s", w.Code, w.Body)
 	}
+	const project = "project-00000000000000000000000000000001"
+	if w := sendBrowserRequest(cluster, clusterPath+"?project="+project, nil); w.Code != http.StatusUnauthorized ||
+		!strings.Contains(w.Body.String(), `name="project_id" value="`+project+`"`) {
+		t.Fatalf("mounted login discarded the project link: %d %s", w.Code, w.Body)
+	}
 
 	form := url.Values{"action": {"login"}, "credential": {rootService.Config.Principals["alice"].Token}, "issue_id": {browserTestIssue}}
 	rootCookie := browserResponseCookie(t, sendBrowserRequest(root, rootPath, form), rootPath+"?issue="+browserTestIssue)
 	form.Set("credential", clusterService.Config.Principals["bob"].Token)
 	clusterCookie := browserResponseCookie(t, sendBrowserRequest(cluster, clusterPath, form, rootCookie), clusterPath+"?issue="+browserTestIssue)
+	form.Del("issue_id")
+	form.Set("project_id", project)
+	browserResponseCookie(t, sendBrowserRequest(cluster, clusterPath, form), clusterPath+"?project="+project)
 	if rootCookie.Path != "/" || clusterCookie.Path != "/cluster" || rootCookie.Name == clusterCookie.Name {
 		t.Fatalf("cookies are not isolated: root %q at %q, cluster %q at %q",
 			rootCookie.Name, rootCookie.Path, clusterCookie.Name, clusterCookie.Path)
@@ -496,9 +504,14 @@ func TestBrowserBasePathIsolation(t *testing.T) {
 		!strings.Contains(w.Body.String(), `data-base-path="/cluster"`) {
 		t.Fatalf("invalid mounted workbench: %d %s", w.Code, w.Body)
 	}
-	if w := sendBrowserRequest(cluster, clusterPath+"/ui.js", nil); w.Code != http.StatusOK ||
-		w.Header().Get("Content-Type") != "text/javascript; charset=utf-8" {
-		t.Fatalf("mounted script did not load: %d", w.Code)
+	for _, script := range []string{"/ui.js", "/delivery.js", "/team.js"} {
+		if !strings.Contains(w.Body.String(), `src="/cluster/workbench`+script+`"`) {
+			t.Fatalf("mounted workbench did not include %s", script)
+		}
+		if got := sendBrowserRequest(cluster, clusterPath+script, nil); got.Code != http.StatusOK ||
+			got.Header().Get("Content-Type") != "text/javascript; charset=utf-8" {
+			t.Fatalf("mounted script %s did not load: %d", script, got.Code)
+		}
 	}
 	if w := sendBrowserRequest(cluster, clusterPath+"/api/v1/projects", nil, cookies...); w.Code != http.StatusOK {
 		t.Fatalf("mounted workbench API did not authenticate: %d %s", w.Code, w.Body)

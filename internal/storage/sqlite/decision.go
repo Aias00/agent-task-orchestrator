@@ -100,6 +100,10 @@ func savedAcceptance(ctx context.Context, tx *sql.Tx, b ports.TaskBinding, req p
 	if req.ExpectedProduct != nil && saved.Decision.Occurrence.ProductID != *req.ExpectedProduct {
 		return nil, record.Error(ports.ErrProductChanged)
 	}
+	if binding := req.Binding; binding != nil && (saved.Decision.Occurrence.ProductID != binding.ProductID ||
+		!record.Equal(saved.Decision.Occurrence.RunID, &binding.RunID)) {
+		return nil, record.Error(ports.ErrProductChanged)
+	}
 	if !record.Equal(saved.Attachment, acceptanceNote(req.Note)) {
 		return nil, record.Error(ports.ErrDecisionConflict)
 	}

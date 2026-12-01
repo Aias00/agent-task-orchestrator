@@ -27,9 +27,9 @@ from ato.spec import (COMMIT_RE, EXECUTION_POLICY, TaskError, canonical_json, le
 from ato.store import Store
 
 
-def capabilities(*, worker_env=None):
+def capabilities(*, worker_env=None, preview=False):
     from ato.cluster.workflow_products import BUNDLE_FORMAT
-    facts = doctor_all(probe_dsh_local=True, dsh_env=worker_env)
+    facts = doctor_all(probe_dsh_local=not preview, dsh_env=worker_env, probe_sandbox=not preview)
     modes = {role: {kind: item["modes"] for kind, item in entries.items()}
              for role, entries in (("workers", facts["worker"]), ("reviewers", facts["reviewers"]))}
     dsh = facts["worker"]["dsh"]
@@ -102,7 +102,7 @@ class NodeService:
         require(normalize_repository(repo.root) == repo, "BINDING_CHANGED")
         return repo
 
-    def freeze(self, alias, raw, *, historical=False):
+    def freeze(self, alias, raw, *, historical=False, preview=False):
         repo = self._repo(alias)
         require(isinstance(raw, dict) and isinstance(raw.get("base_ref"), str)
                 and COMMIT_RE.fullmatch(raw["base_ref"]), "INVALID_SPEC")
@@ -120,10 +120,15 @@ class NodeService:
                                                             for m in reviewer.get("members", [])} or None)
         else:
             norm = normalize_inline_spec(repo.root, alias, raw)
-        facts = self.capabilities()
+        contract = norm.document["worker_contract"]
+        if preview and contract["agent"]["kind"] != "dsh":
+            facts = capabilities(preview=True)
+        else:
+            facts = self.capabilities()
         from ato.cluster.workflow_spec import review_capability, worker_capability
         worker_capability(norm.document, facts)
-        review_capability(norm.document, facts)
+        if not preview:
+            review_capability(norm.document, facts)
         return norm
 
     def _local_task(self, task):
@@ -469,9 +474,9 @@ class NodeService:
                     data = {"ready": True, "capabilities": self.capabilities()}
                 else:
                     require(set(args) == {"repo", "spec"}, "USAGE")
-                    norm = self.freeze(args["repo"], args["spec"])
+                    norm = self.freeze(args["repo"], args["spec"], preview=True)
                     data = {"document": norm.document, "spec_sha256": norm.spec_sha256,
-                            "preview": {**norm.preview(), "repo": args["repo"],
+                            "preview": {**norm.preview(), "repo": args["repo"], "execution_node_id": self.config.node_id,
                                         "worker_kind": norm.document["worker_contract"]["agent"]["kind"],
                                         "sandbox": norm.document["worker_contract"]["sandbox"]}}
             elif operation == "apply":

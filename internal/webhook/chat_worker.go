@@ -10,6 +10,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/provider"
 )
 
@@ -62,15 +63,23 @@ func (c *chatSettings) scope(m message, routes projectGroup) (string, error) {
 	// Scope history to both the sender's Feishu conversation and the current
 	// model destination and grants. Old turns are not sent under new grants.
 	specs := make(map[string]any, len(routes))
+	projects := make(map[string]ports.ProjectID)
 	for alias, r := range routes {
 		specs[alias] = r.spec
+		if r.project != "" {
+			projects[alias] = r.project
+		}
 	}
 	grants, err := json.Marshal(c.grants(routes))
 	if err != nil {
 		return "", err
 	}
-	sha, err := contract.Digest([]any{"feishu-chat-scope-v1", m.provider, m.app, m.tenant, m.chat, m.sender, m.direct,
-		c.endpoint, c.model, c.codexProvider, c.actions, json.RawMessage(grants), specs})
+	binding := []any{"feishu-chat-scope-v1", m.provider, m.app, m.tenant, m.chat, m.sender, m.direct,
+		c.endpoint, c.model, c.codexProvider, c.actions, json.RawMessage(grants), specs}
+	if len(projects) != 0 {
+		binding = append(binding, projects)
+	}
+	sha, err := contract.Digest(binding)
 	return string(sha), err
 }
 

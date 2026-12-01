@@ -35,23 +35,28 @@ func (s *Services) MigrateProjects(ctx context.Context, cfg auth.Config) (ports.
 	return a.DefaultLocalProject(ctx, auth.LocalCaller(), aliases)
 }
 
-func (s *Services) resolveGitAttachment(ctx context.Context, c ports.Caller, ref ports.GitAttachment) (string, error) {
+func (s *Services) resolveGitAttachment(ctx context.Context, c ports.Caller, ref ports.GitAttachment, source *ports.GitAttachmentSource) (out ports.GitAttachmentData, err error) {
 	grant, err := s.Gateway.Backend.Authorizer.Authorize(ctx, ports.AuthorityRequest{
 		Caller: c, Operation: ports.OpRepositories, Repo: &ref.Repository,
 	})
 	if err != nil {
-		return "", err
+		return out, err
 	}
 	if grant.Repo == nil || grant.Repo.Alias != ref.Repository {
-		return "", contract.Error(ports.ErrNotFound, nil)
+		return out, contract.Error(ports.ErrNotFound, nil)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	current, err := s.App.ResolveRepository(ctx, grant.Repo.Root)
 	if err != nil || !repoMatches(current, *grant.Repo) {
-		return "", contract.Error(ports.ErrBindingChanged, nil)
+		return out, contract.Error(ports.ErrBindingChanged, nil)
 	}
-	return gitops.ReadGitAttachment(ctx, current, ref)
+	out.Source.Repository = current
+	if source != nil && *source != out.Source {
+		return out, contract.Error(ports.ErrBindingChanged, nil)
+	}
+	out.Text, err = gitops.ReadGitAttachment(ctx, current, ref)
+	return out, err
 }
 
 func EnrollProjects(ctx context.Context, repo ports.ProjectRepository, cfg auth.Config) error {

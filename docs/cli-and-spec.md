@@ -8,6 +8,7 @@
 | `ato serve`, `ato cluster serve`, `ato node serve` with `--config FILE --uds ABSOLUTE_PATH` | HTTP over a private Unix socket, exclusive with TCP/TLS options. [Colocated Apache example](colocated-http.md) |
 | `ato mcp --stdio --config FILE` | Official SDK MCP over local stdio using the host-configured principal |
 | `ato run --repo PATH --spec FILE [--request-id KEY] [--foreground]` | Submit a standalone task or a parent with children. Foreground is for standalone tasks |
+| `ato run --repo PATH --spec FILE --after TASK_ID [--request-id KEY]` | Queue a standalone task behind another local standalone task in the same Git repository |
 | `ato guest-test -- COMMAND [ARG ...]` | Run tests from the current Git worktree in a configured [macOS test VM](macos-guest-test.md) |
 | `ato list [--repo PATH] [--parent-task-id ID] [--cursor ID] [--limit N]` | Page through authorized tasks or one parent's children |
 | `ato status TASK_ID [--check-history]` | Inspect task state, execution, per-criterion evidence, latest checks, review, product, notifications, and watchdog. Add check history to inspect individual rounds. |
@@ -38,6 +39,16 @@ manifest, history, spec, execution, diff, reviews or trace. Use the child ID or
 Use `ato cluster validate` and `ato cluster submit` for the shared cluster, plus
 `ato cluster status/list/stop/resume/inbox/answer/accept/resolve/evidence`.
 [Parent submissions and control examples](parent-child-tasks.md) cover both backends.
+
+An `--after` submission freezes its own spec and base at submission. The local
+Observer admits it after the predecessor has verified and settled, and after
+earlier queued work in the repository can proceed. Use `ato system observer-start`
+for automatic dispatch. `status` and `list` show the predecessor, queue order,
+and any current wait reason. `stop` cancels pending work. A local `resume` must
+pass the same admission checks, and can retry work left waiting for dispatch.
+Pending work remains bound to the ATO release that queued it.
+Other standalone submissions continue to use their existing isolated worktree
+admission.
 
 ## Task Specification (`schema_version: 1`)
 
@@ -203,6 +214,11 @@ such as `superseded_check`, `snapshot_mismatch`, or `unbound_receipt`.
 ATO observes the snapshot between commands in a criterion. If the snapshot
 changes while those commands run, the receipt is retained with
 `check_changed_snapshot` and the criterion stays pending.
+
+The latest recorded `checks` round can describe an earlier run or product.
+Use `criterion_evidence` to confirm which receipts apply to the current product
+and frozen criteria. Review the execution-host diagnostic when a check could
+not start. [Worker handoff and host validation](host-validation-handoff.md)
 
 Use a manual item for a result that must come from another platform. In this
 example, `completed` describes execution and Ubuntu still needs verification.

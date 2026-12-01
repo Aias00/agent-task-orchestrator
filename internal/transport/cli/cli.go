@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -205,15 +206,15 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	}
 	if evidence != "" {
 		const maxEvidence = 8192
-		info, err := os.Stat(evidence)
-		if err != nil || !info.Mode().IsRegular() || info.Size() > maxEvidence {
-			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
-		}
-		file, err := os.Open(evidence)
+		file, err := os.OpenFile(evidence, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 		if err != nil {
 			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 		}
 		defer file.Close()
+		info, err := file.Stat()
+		if err != nil || !info.Mode().IsRegular() || info.Size() > maxEvidence {
+			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+		}
 		note, err := io.ReadAll(io.LimitReader(file, maxEvidence+1))
 		if err != nil || len(note) > maxEvidence {
 			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))

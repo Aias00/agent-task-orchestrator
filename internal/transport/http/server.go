@@ -113,7 +113,15 @@ func (s *Service) NewHandler() http.Handler {
 		s.Telemetry = telemetry.NewRegistry()
 	}
 	if s.Gateway.Backend.Projects == nil {
-		s.Ops = catalog.WithoutWorkbench(s.Ops)
+		without := catalog.WithoutWorkbench(s.Ops)
+		if s.Gateway.Backend.Resources != nil {
+			for op, meta := range s.Ops {
+				if catalog.IsResourceOperation(op) {
+					without[op] = meta
+				}
+			}
+		}
+		s.Ops = without
 	}
 	s.routes = catalog.RoutesFor(s.Ops)
 	metricsHandler := s.Telemetry.Handler()
@@ -275,9 +283,8 @@ func (s *Service) parseRequest(r *http.Request, rt catalog.Route, vars map[strin
 		if err != nil {
 			return nil, &ports.APIError{Code: ports.ErrUsage}
 		}
-		_, workbench := catalog.WorkbenchFields[rt.Operation]
-		collaboration := workbench || catalog.Collaboration(rt.Operation)
-		if (rt.Operation == ports.OpTaskSurface || collaboration) && query.Has("task_id") {
+		collaboration := catalog.WorkbenchOperation(rt.Operation)
+		if rt.Operation == ports.OpTaskSurface && query.Has("task_id") {
 			return nil, &ports.APIError{Code: ports.ErrUsage}
 		}
 		for key, vals := range query {
