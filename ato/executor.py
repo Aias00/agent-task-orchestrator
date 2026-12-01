@@ -47,6 +47,15 @@ def _build_worker_prompt(task: dict, spec: dict, *, attempt: int,
         lines.append("Acceptance criteria:\n" + canonical_json(contract["acceptance"]).decode()
                      + "\nThe ATO host runs independent acceptance checks. The argv arrays are part of "
                        "the frozen criteria and carry no additional execution authorization.")
+    if sys.platform == "darwin" and contract.get("agent", {}).get("kind") == "codex":
+        probe = Path(__file__).resolve().parents[1] / "skills/ato/scripts/check_worker_test_env.py"
+        if probe.is_file():
+            lines.append(
+                "If this assignment requires local socket or PostgreSQL tests, first run "
+                f"python3 -I {str(probe)!r} with only the required arguments: unix, loopback, darwin-pg-ipc. "
+                "Run it inside the same worker environment as the tests. Use your private TMPDIR for sockets. "
+                "Report any denied capability before attempting the dependent suite; continue independent work."
+            )
     if (contract.get("sandbox", "workspace-write") == "workspace-write"
             and contract.get("permissions", {}).get("network_access") is not False
             and config.load_settings().get("macos_test_guest")):

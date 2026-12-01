@@ -16,10 +16,11 @@ from ato.spec import TaskError, canonical_json, new_id, require, require_id, sha
 SCHEMA_VERSION = 6
 SQLITE_BUSY_TIMEOUT = 0.5
 NOTICE_CLAIM_SECONDS = 60
-_NOTICE_KINDS = {"completion", "failure", "question", "watchdog", "parent_task_completion"}
+_NOTICE_KINDS = {"completion", "failure", "question", "watchdog", "parent_task_completion",
+                 "parent_task_blocked", "parent_task_waiting_input"}
 _NOTICE_DISPOSITIONS = {"muted", "cancelled", "unsupported"}
 _NOTICE_PUBLIC_ERRORS = {"DELIVERY_UNCONFIRMED", "LEGACY_DELIVERY_UNCONFIRMED",
-                         "TASK_NOT_FOUND", "PARENT_TASK_NOT_COMPLETED", "QUESTION_NOT_OPEN"}
+                         "TASK_NOT_FOUND", "PARENT_TASK_NOT_COMPLETED", "PARENT_EXCEPTION_RESOLVED", "QUESTION_NOT_OPEN"}
 _NOTICE_PAYLOAD = ("id", "task_id", "kind", "dedupe_key", "target_session", "body")
 _NOTICE_ORIGIN = ("origin_kind", "origin_session_id", "repo_root", "repo_key")
 _NOTICE_QUARANTINE = """delivery_json = json_object('previous_state', state, 'previous_error', error,
@@ -1642,7 +1643,7 @@ class Store:
                 return None
             target = row["target_session"]
             kind = row["kind"]
-            if kind == "parent_task_completion":
+            if kind in {"parent_task_completion", "parent_task_blocked", "parent_task_waiting_input"}:
                 origin_matches = row["origin_kind"] == "child_task" and parent_target == target
             else:
                 origin_matches = row["origin_kind"] == "codex" and row["origin_session_id"] == target
