@@ -17,43 +17,57 @@ import (
 // A group name identifies operator configuration. Only the listed ATO aliases
 // have templates. A path-like group name confers no filesystem access.
 type projectGroupConfig struct {
-	Senders  []string                   `json:"sender_open_ids"`
-	Projects map[string]json.RawMessage `json:"projects"`
+	AnySender bool                       `json:"allow_any_sender,omitempty"`
+	Senders   []string                   `json:"sender_open_ids,omitempty"`
+	Projects  map[string]json.RawMessage `json:"projects"`
 }
 type projectGroup map[string]route
 
-func compileGroups(configs map[string]projectGroupConfig, singles map[string]route, secret string) (map[string]projectGroup, error) {
+func compileGroups(configs map[string]projectGroupConfig, singles map[string]route, secret string) (map[string]projectGroup, projectGroup, error) {
 	out := make(map[string]projectGroup)
+	var open projectGroup
 	for name, cfg := range configs {
 		if !nonblank(name) || len(name) > 256 || len(cfg.Projects) == 0 || len(cfg.Projects) > 32 || secret == "" {
-			return nil, errors.New("project group needs a name, 1 to 32 projects and Feishu replies")
+			return nil, nil, errors.New("project group needs a name, 1 to 32 projects and Feishu replies")
+		}
+		if cfg.AnySender && (open != nil || len(cfg.Senders) != 0) {
+			return nil, nil, errors.New("only one open private project group may be configured and its sender list must be empty")
 		}
 		group := make(projectGroup)
 		for repo, spec := range cfg.Projects {
-			r, err := compileRoute(routeConfig{SenderOpenIDs: cfg.Senders, Repo: repo, Spec: spec})
+			r, err := compileTaskRoute(routeConfig{SenderOpenIDs: cfg.Senders, Repo: repo, Spec: spec}, cfg.AnySender)
 			if err != nil {
-				return nil, fmt.Errorf("project group %q, project %q: %w", name, repo, err)
+				return nil, nil, fmt.Errorf("project group %q, project %q: %w", name, repo, err)
 			}
 			group[repo] = r
 		}
+		if cfg.AnySender {
+			open = group
+		}
 		for _, user := range cfg.Senders {
 			if _, single := singles[user]; single || out[user] != nil {
-				return nil, errors.New("direct sender assigned to multiple routes or project groups")
+				return nil, nil, errors.New("direct sender assigned to multiple routes or project groups")
 			}
 			out[user] = group
 		}
 	}
-	return out, nil
+	return out, open, nil
 }
 
 func (cfg settings) groupFor(m message) projectGroup {
-	if !m.direct || m.provider != "feishu" || m.app != cfg.feishu.app || m.tenant != cfg.feishu.tenant {
+	if !m.direct || m.provider != "feishu" || m.app != cfg.feishu.app || !cfg.feishu.acceptsTenant(m.tenant, m.direct) || !feishuID(m.sender, "ou_") || m.sender == cfg.feishu.bot {
 		return nil
 	}
 	if _, explicit := cfg.routes[m.chat]; explicit {
 		return nil
 	}
-	return cfg.groups[m.sender]
+	if g := cfg.groups[m.sender]; g != nil {
+		return g
+	}
+	if _, assigned := cfg.directRoutes[m.sender]; assigned {
+		return nil
+	}
+	return cfg.openGroup
 }
 
 func (g projectGroup) selectProject(text string) (route, string, bool) {

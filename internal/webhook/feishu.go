@@ -40,6 +40,7 @@ type feishuAdapter struct {
 	tokenDigest [sha256.Size]byte
 	messaging   bool
 	groupUsers  map[string]projectGroup
+	openPrivate bool
 }
 
 func newFeishu(tenant, app, bot, key, token string) feishuAdapter {
@@ -170,13 +171,20 @@ func decryptFeishu(key, encoded string) ([]byte, error) {
 	return data[:len(data)-pad], nil
 }
 
+func (a feishuAdapter) acceptsTenant(tenant string, direct bool) bool {
+	if a.tenant != "" {
+		return tenant == a.tenant
+	}
+	return direct && a.openPrivate && contract.ValidToken(tenant)
+}
+
 func (a feishuAdapter) normalize(e feishuEnvelope) (delivery, error) {
 	if (e.Type != "" && e.Type != "event_callback") || e.Schema != "2.0" || e.Header.Type != feishuEvent ||
-		e.Header.Tenant != a.tenant || e.Header.App != a.app {
+		!a.acceptsTenant(e.Header.Tenant, e.Event.Message.ChatType == "p2p") || e.Header.App != a.app {
 		return delivery{}, nil
 	}
 	m, s := e.Event.Message, e.Event.Sender
-	if s.Type != "user" || s.ID.OpenID == a.bot || (s.Tenant != "" && s.Tenant != a.tenant) ||
+	if s.Type != "user" || s.ID.OpenID == a.bot || (a.tenant != "" && s.Tenant != "" && s.Tenant != a.tenant) ||
 		m.Type != "text" || (m.ChatType != "p2p" && m.ChatType != "group") {
 		return delivery{}, nil
 	}
@@ -192,12 +200,12 @@ func (a feishuAdapter) normalize(e feishuEnvelope) (delivery, error) {
 	text := strings.TrimSpace(content.Text)
 	if strings.HasPrefix(text, "@") {
 		space := strings.IndexAny(text, " \t")
-		if space < 0 || !a.botMention(text[:space], m.Mentions) {
+		if space < 0 || !a.botMention(text[:space], m.Mentions, e.Header.Tenant) {
 			return delivery{}, nil
 		}
 		text = strings.TrimLeft(text[space:], " \t")
 	}
-	in := message{provider: "feishu", tenant: a.tenant, app: a.app, id: m.ID, chat: m.Chat,
+	in := message{provider: "feishu", tenant: e.Header.Tenant, app: a.app, id: m.ID, chat: m.Chat,
 		sender: s.ID.OpenID, direct: m.ChatType == "p2p"}
 	if a.messaging {
 		if (m.Parent != "" && (!feishuID(m.Parent, "om_") || m.Parent == m.ID)) ||
@@ -210,7 +218,7 @@ func (a feishuAdapter) normalize(e feishuEnvelope) (delivery, error) {
 		}
 	}
 	material, command := strings.CutPrefix(text, "/ato run ")
-	if !command && in.direct && a.groupUsers[in.sender] != nil && in.parent == "" && in.root == "" {
+	if !command && in.direct && (a.openPrivate || a.groupUsers[in.sender] != nil) && in.parent == "" && in.root == "" {
 		word, _ := splitWord(text)
 		if word != "状态" && word != "补充" && !strings.HasPrefix(text, "/") {
 			in.plain = true
@@ -292,7 +300,7 @@ func validMaterial(text string, limit int) bool {
 		strings.IndexFunc(text, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }) == -1
 }
 
-func (a feishuAdapter) botMention(key string, mentions []feishuMention) bool {
+func (a feishuAdapter) botMention(key string, mentions []feishuMention, tenant string) bool {
 	if !mentionKey.MatchString(key) {
 		return false
 	}
@@ -301,7 +309,7 @@ func (a feishuAdapter) botMention(key string, mentions []feishuMention) bool {
 		if mention.Key != key {
 			continue
 		}
-		if mention.ID.OpenID != a.bot || (mention.Tenant != "" && mention.Tenant != a.tenant) {
+		if mention.ID.OpenID != a.bot || (mention.Tenant != "" && mention.Tenant != tenant) {
 			return false
 		}
 		count++

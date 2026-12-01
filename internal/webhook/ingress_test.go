@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -197,5 +198,60 @@ func TestRedactedExampleConfiguration(t *testing.T) {
 	t.Setenv("ATO_FEISHU_ENCRYPT_KEY", "")
 	if _, err := loadSettings(path); err == nil {
 		t.Fatal("receiver allowed startup without an Encrypt Key")
+	}
+}
+
+func TestOpenPrivateGroupRequiresSignedDirectEventAndKeepsTenant(t *testing.T) {
+	t.Setenv("ATO_WEBHOOK_BEARER", fixtureBearer)
+	t.Setenv("ATO_FEISHU_ENCRYPT_KEY", fixtureKey)
+	t.Setenv("ATO_FEISHU_VERIFICATION_TOKEN", fixtureToken)
+	t.Setenv("ATO_FEISHU_APP_SECRET", "fixture-app-secret")
+	path := filepath.Join("..", "..", "examples", "feishu-webhook.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c config
+	if err := json.Unmarshal(raw, &c); err != nil {
+		t.Fatal(err)
+	}
+	c.Routes = nil
+	c.Feishu.AppID, c.Feishu.BotOpenID, c.Feishu.TenantKey = "cli_example", "ou_bot", ""
+	c.ProjectGroups = map[string]projectGroupConfig{"workspace": {AnySender: true, Projects: map[string]json.RawMessage{"demo": json.RawMessage(fixtureSpec)}}}
+	cfg, err := compileSettings(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "state")
+	db := openFixtureStore(t, dir, cfg.endpoint)
+	h := newIngress(db, cfg)
+	event := fixtureEvent(t, "one", "帮我查看demo")
+	unsigned := strings.ReplaceAll(event, `"chat_type": "group"`, `"chat_type": "p2p"`)
+	if got := sendFixture(h, encryptFixture(t, unsigned), false); got.Code != 401 {
+		t.Fatal("unsigned private command accepted")
+	}
+	for _, e := range []string{event, strings.ReplaceAll(unsigned, "cli_example", "cli_other"), strings.ReplaceAll(unsigned, "tenant_example", "")} {
+		if got := sendFixture(h, encryptFixture(t, e), true); got.Code != 200 {
+			t.Fatalf("ignored event: %d", got.Code)
+		}
+	}
+	if n := len(statusFixture(t, dir)); n != 0 {
+		t.Fatalf("unexpected admissions: %d", n)
+	}
+	for _, tenant := range []string{"tenant_example", "tenant_second"} {
+		e := strings.ReplaceAll(strings.ReplaceAll(unsigned, "tenant_example", tenant), "ou_sender", "ou_newuser")
+		if got := sendFixture(h, encryptFixture(t, e), true); got.Code != 200 {
+			t.Fatalf("signed private event: %d", got.Code)
+		}
+	}
+	rows := statusFixture(t, dir)
+	if len(rows) != 2 || rows[0].Tenant == rows[1].Tenant {
+		t.Fatal("lost tenant isolation")
+	}
+	g := c.ProjectGroups["workspace"]
+	g.AnySender = false
+	c.ProjectGroups["workspace"] = g
+	if _, err := compileSettings(c); err == nil {
+		t.Fatal("an empty sender list implicitly enabled public access")
 	}
 }

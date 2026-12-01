@@ -64,6 +64,7 @@ type settings struct {
 	routes       map[string]route
 	directRoutes map[string]route
 	groups       map[string]projectGroup
+	openGroup    projectGroup
 }
 
 type route struct {
@@ -111,7 +112,7 @@ func compileSettings(cfg config) (settings, error) {
 	if err != nil {
 		return settings{}, err
 	}
-	if !contract.ValidToken(cfg.Feishu.TenantKey) || !feishuID(cfg.Feishu.AppID, "cli_") ||
+	if (cfg.Feishu.TenantKey != "" && !contract.ValidToken(cfg.Feishu.TenantKey)) || !feishuID(cfg.Feishu.AppID, "cli_") ||
 		!feishuID(cfg.Feishu.BotOpenID, "ou_") {
 		return settings{}, errors.New("invalid Feishu tenant_key, app_id or bot_open_id")
 	}
@@ -161,13 +162,17 @@ func compileSettings(cfg config) (settings, error) {
 			directRoutes[sender] = r
 		}
 	}
-	groups, err := compileGroups(cfg.ProjectGroups, directRoutes, appSecret)
+	groups, open, err := compileGroups(cfg.ProjectGroups, directRoutes, appSecret)
 	if err != nil {
 		return settings{}, err
 	}
 	adapter := newFeishu(cfg.Feishu.TenantKey, cfg.Feishu.AppID, cfg.Feishu.BotOpenID, key, verify)
+	if cfg.Feishu.TenantKey == "" && (open == nil || len(cfg.Routes)+len(cfg.DirectRoutes)+len(groups) > 0) {
+		return settings{}, errors.New("tenant_key is required unless only an open private project group is configured")
+	}
+	adapter.openPrivate = open != nil
 	return settings{listen: cfg.Listen, stateDir: cfg.StateDir, endpoint: endpoint, token: token,
-		feishu: adapter, feishuSecret: appSecret, routes: routes, directRoutes: directRoutes, groups: groups}, nil
+		feishu: adapter, feishuSecret: appSecret, routes: routes, directRoutes: directRoutes, groups: groups, openGroup: open}, nil
 }
 
 // routeFor applies the same current grants at admission and when handling a
@@ -196,8 +201,12 @@ func (cfg settings) allows(m message, repo string) bool {
 }
 
 func compileRoute(cfg routeConfig) (route, error) {
+	return compileTaskRoute(cfg, false)
+}
+
+func compileTaskRoute(cfg routeConfig, anySender bool) (route, error) {
 	var r route
-	if !contract.ValidAlias(cfg.Repo) || len(cfg.SenderOpenIDs) == 0 || len(cfg.SenderOpenIDs) > 128 {
+	if !contract.ValidAlias(cfg.Repo) || (!anySender && len(cfg.SenderOpenIDs) == 0) || len(cfg.SenderOpenIDs) > 128 {
 		return r, errors.New("invalid repo alias or sender list size")
 	}
 	r.repo = cfg.Repo

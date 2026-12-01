@@ -51,8 +51,8 @@ const referenceableJob = `(kind='' OR (kind='project_choice' AND state='chosen')
 // Explicit IDs resolve through the original submission. Additional messages
 // in the same conversation must not make this lookup ambiguous.
 func (s *store) bindings(ctx context.Context, c control, id string, explicit bool) ([]binding, error) {
-	const scope = ` FROM jobs WHERE provider=? AND tenant=? AND app=? AND chat_id=? AND repo=? AND `
-	args := []any{c.provider, c.tenant, c.app, c.chat, c.repo, id}
+	const scope = ` FROM jobs WHERE provider=? AND tenant=? AND app=? AND chat_id=? AND repo=? AND (?=0 OR (direct=1 AND sender_id=?)) AND `
+	args := []any{c.provider, c.tenant, c.app, c.chat, c.repo, c.direct, c.sender, id}
 	query := "SELECT task_id,state,reply_state,next_at" + scope + `kind='' AND task_id=? AND state IN ('submitted','dispatch_failed')`
 	if !explicit {
 		// A choice links the original question and the bot's prompt to the

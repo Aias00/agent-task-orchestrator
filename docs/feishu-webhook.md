@@ -42,7 +42,9 @@ jq '(.routes.oc_replace_chat) as $route | del(.routes) | .direct_routes = [$rout
 
 ### 把私聊接到一个工程组
 
-顶层 `project_groups` 可用工作区名称（如 `/Volumes/data`）标识一组工程。每组包含 `sender_open_ids` 和 `projects`；后者由 ATO 已登记的仓库别名映射到各自完整的任务 spec。每份 spec 按该仓库锁定 `repo`、`base_ref`、执行权限和验收条件。同一用户只配置一个私聊入口。目录名仅用于命名，目录内新出现的工程须明确加入。
+顶层 `project_groups` 可用工作区名称（如 `/Volumes/data`）标识一组工程。每组通过 `sender_open_ids` 或 `allow_any_sender` 控制私聊准入，并用 `projects` 选择工程；后者由 ATO 已登记的仓库别名映射到各自完整的任务 spec。每份 spec 按该仓库锁定 `repo`、`base_ref`、执行权限和验收条件。同一用户只配置一个私聊入口。目录名仅用于命名，目录内新出现的工程须明确加入。
+
+临时向所有能私聊机器人的用户开放时，在该组设置 `"allow_any_sender": true`，移除 `sender_open_ids`。最多可以配置一个这样的组。仅配置该开放组时，可以省略 `feishu.tenant_key`；接收器从已验签的私聊事件读取租户。用户可以在组内派发模板授权的工作，任务关联仍按应用、租户、聊天和发送者区分。群聊不匹配开放组。恢复名单模式时，填写固定租户、移除 `allow_any_sender`，再填写 `sender_open_ids`。
 
 例如，若组内有 `agent-task-orchestrator` 和 `tetherd`：
 
