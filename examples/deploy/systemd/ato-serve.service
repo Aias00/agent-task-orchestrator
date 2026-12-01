@@ -1,0 +1,24 @@
+[Unit]
+Description=ATO standalone API and MCP
+After=network.target
+
+[Service]
+Type=exec
+User=ato-local
+Group=ato-local
+StateDirectory=ato-local
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/ato-local
+Environment=HOME=/var/lib/ato-local
+Environment=ATO_HOME=/var/lib/ato-local/state
+Environment=CODEX_HOME=/var/lib/ato-local/codex
+EnvironmentFile=/etc/ato/standalone.env
+ExecStart=/opt/ato/release/ato-go serve --config /etc/ato/server.json --host 127.0.0.1 --port 8787
+UMask=0077
+# Enable NoNewPrivileges=true after checking the configured worker sandboxes.
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=60s
+
+[Install]
+WantedBy=multi-user.target

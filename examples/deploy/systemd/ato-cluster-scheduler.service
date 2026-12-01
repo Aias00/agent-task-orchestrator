@@ -1,0 +1,24 @@
+[Unit]
+Description=ATO cluster scheduler
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=ato-controller
+Group=ato-controller
+StateDirectory=ato-controller
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/ato-controller
+Environment=HOME=/var/lib/ato-controller
+Environment=ATO_HOME=/var/lib/ato-controller/state
+EnvironmentFile=/etc/ato/controller.env
+ExecStart=/opt/ato/release/ato-go cluster scheduler --config /etc/ato/control.json
+UMask=0077
+NoNewPrivileges=true
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=60s
+
+[Install]
+WantedBy=multi-user.target

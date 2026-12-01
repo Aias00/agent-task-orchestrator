@@ -27,7 +27,7 @@ check_path "$repo"
 
 prepare_destination "$5"
 mkdir "$stage/source" "$stage/payload"
-git --no-replace-objects -C "$repo" archive --format=tar "$commit" -- go.mod go.sum LICENSE cmd/ato internal > "$stage/source.tar"
+git --no-replace-objects -C "$repo" archive --format=tar "$commit" -- go.mod go.sum LICENSE cmd/ato cmd/ato-webhook internal > "$stage/source.tar"
 tar -xf "$stage/source.tar" -C "$stage/source"
 cd "$stage/source"
 
@@ -44,9 +44,11 @@ fi
 go build -mod=readonly -trimpath -buildvcs=false \
     -ldflags "-X github.com/Aias00/agent-task-orchestrator/internal/transport/host.Version=$version" \
     -o "$stage/payload/ato-go" ./cmd/ato
+go build -mod=readonly -trimpath -buildvcs=false \
+    -o "$stage/payload/ato-webhook" ./cmd/ato-webhook
 
-# Include notices for the module set imported by this target.
-go list -mod=readonly -deps -f '{{with .Module}}{{if not .Main}}{{.Path}}{{"\t"}}{{.Version}}{{"\t"}}{{.Dir}}{{end}}{{end}}' ./cmd/ato |
+# Include the union of modules imported by both binaries for this target.
+go list -mod=readonly -deps -f '{{with .Module}}{{if not .Main}}{{.Path}}{{"\t"}}{{.Version}}{{"\t"}}{{.Dir}}{{end}}{{end}}' ./cmd/ato ./cmd/ato-webhook |
     awk 'NF' | sort -u > "$stage/modules"
 goroot=$(go env GOROOT)
 notices="$stage/payload/THIRD-PARTY-NOTICES.txt"

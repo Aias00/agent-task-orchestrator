@@ -34,10 +34,10 @@ valid_commit "$commit" || die 'invalid manifest source commit'
 write_manifest "$stage/payload" > "$stage/expected-manifest"
 cmp -s "$stage/expected-manifest" "$stage/payload/MANIFEST" ||
     die 'release version, host target, build metadata, or artifact checksum mismatch'
-chmod 755 "$stage/payload/ato-go"
+chmod 755 "$stage/payload/ato-go" "$stage/payload/ato-webhook"
 chmod 644 "$stage/payload/MANIFEST" "$stage/payload/LICENSE" "$stage/payload/THIRD-PARTY-NOTICES.txt"
 if [[ $target_os == linux ]]; then
     chmod 644 "$stage/payload/ato-agent-v1" "$stage/payload/ato-bwrap-v1"
 fi
 publish
-printf 'Installed: %s/ato-go\n' "$destination"
+printf 'Installed: %s/ato-go\nInstalled: %s/ato-webhook\n' "$destination" "$destination"

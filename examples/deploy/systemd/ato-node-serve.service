@@ -1,0 +1,25 @@
+[Unit]
+Description=ATO cluster execution node RPC
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=ato-node
+Group=ato-node
+StateDirectory=ato-node
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/ato-node
+Environment=HOME=/var/lib/ato-node
+Environment=ATO_HOME=/var/lib/ato-node/state
+Environment=CODEX_HOME=/var/lib/ato-node/codex
+EnvironmentFile=/etc/ato/node.env
+ExecStart=/opt/ato/release/ato-go node serve --config /etc/ato/node.json --host 127.0.0.1 --port 8799 --tls-cert /etc/ato/tls/node.crt --tls-key /etc/ato/tls/node.key
+UMask=0077
+# Enable NoNewPrivileges=true after checking the configured worker sandboxes.
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=60s
+
+[Install]
+WantedBy=multi-user.target

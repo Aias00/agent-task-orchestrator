@@ -1,0 +1,25 @@
+[Unit]
+Description=ATO project automation webhook listener
+After=network.target
+
+[Service]
+Type=exec
+User=ato-local
+Group=ato-local
+StateDirectory=ato-local
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/ato-local
+Environment=HOME=/var/lib/ato-local
+Environment=ATO_HOME=/var/lib/ato-local/state
+Environment=CODEX_HOME=/var/lib/ato-local/codex
+EnvironmentFile=/etc/ato/standalone.env
+EnvironmentFile=/etc/ato/automation.env
+ExecStart=/opt/ato/release/ato-go automation serve-webhooks --config /etc/ato/automation.json --server-config /etc/ato/server.json --listen 127.0.0.1:8789
+UMask=0077
+# Enable NoNewPrivileges=true after checking the configured worker sandboxes.
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=60s
+
+[Install]
+WantedBy=multi-user.target

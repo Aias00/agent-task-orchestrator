@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.ato.webhook</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/bin/python3</string>
+		<string>/opt/ato/deploy/launchd-exec-env.py</string>
+		<string>--user</string>
+		<string>_ato-webhook</string>
+		<string>--group</string>
+		<string>_ato-webhook</string>
+		<string>--workdir</string>
+		<string>/private/var/lib/ato-webhook</string>
+		<string>--env-file</string>
+		<string>/private/etc/ato/webhook.env</string>
+		<string>--</string>
+		<string>/opt/ato/release/ato-webhook</string>
+		<string>serve</string>
+		<string>--config</string>
+		<string>/private/etc/ato/webhook.json</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>/private/var/lib/ato-webhook</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>/private/var/lib/ato-webhook</string>
+	</dict>
+	<key>Umask</key>
+	<integer>63</integer>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>5</integer>
+	<key>ExitTimeOut</key>
+	<integer>60</integer>
+	<key>StandardOutPath</key>
+	<string>/private/var/lib/ato-webhook/webhook.log</string>
+	<key>StandardErrorPath</key>
+	<string>/private/var/lib/ato-webhook/webhook.err</string>
+</dict>
+</plist>

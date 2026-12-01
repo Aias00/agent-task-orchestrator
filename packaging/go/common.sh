@@ -79,7 +79,7 @@ sha256() {
 }
 
 select_payload() {
-    payload=(ato-go LICENSE THIRD-PARTY-NOTICES.txt)
+    payload=(ato-go ato-webhook LICENSE THIRD-PARTY-NOTICES.txt)
     if [[ $target_os == linux ]]; then
         payload+=(ato-agent-v1 ato-bwrap-v1)
     fi
@@ -96,26 +96,22 @@ write_manifest() {
 }
 
 cleanup() {
-    local name
-    if [[ ${reserved:-} == yes && ${published:-} != yes ]]; then
-        for name in "${payload[@]}" MANIFEST; do
-            if [[ "$stage/payload/$name" -ef "$destination/$name" ]]; then
-                rm -f "$destination/$name"
-            fi
-        done
-        rmdir "$destination" 2>/dev/null || true
+    if [[ ${publication_locked:-} == yes ]]; then
+        rmdir "$publication_lock"
     fi
     rm -rf "$stage"
 }
 
 publish() {
-    local name
-    # mkdir reserves the exact path. Each hard link fails if its name is occupied.
-    # The manifest goes in last and marks a complete directory.
-    mkdir "$destination" || die "could not reserve destination: $destination"
-    reserved=yes
-    for name in "${payload[@]}" MANIFEST; do
-        ln "$stage/payload/$name" "$destination/$name"
-    done
-    published=yes
+    publication_lock="${destination%/*}/.ato-go-publish.lock"
+    mkdir "$publication_lock" || die "another publication is active in ${destination%/*} (lock: $publication_lock)"
+    publication_locked=yes
+    [[ ! -e $destination && ! -L $destination ]] || die "destination exists: $destination"
+    # The parent-wide lock serializes cooperating publishers even across
+    # case-folded destination names on case-insensitive filesystems (e.g. APFS).
+    # A same-filesystem rename makes both binaries and their verified manifest
+    # visible together.
+    mv "$stage/payload" "$destination"
+    [[ -f $destination/MANIFEST && ! -e $destination/payload ]] ||
+        die "destination publication failed: $destination"
 }

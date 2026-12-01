@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.ato.serve</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/bin/python3</string>
+		<string>/opt/ato/deploy/launchd-exec-env.py</string>
+		<string>--user</string>
+		<string>_ato</string>
+		<string>--group</string>
+		<string>_ato</string>
+		<string>--workdir</string>
+		<string>/private/var/lib/ato-local</string>
+		<string>--env-file</string>
+		<string>/private/etc/ato/standalone.env</string>
+		<string>--</string>
+		<string>/opt/ato/release/ato-go</string>
+		<string>serve</string>
+		<string>--config</string>
+		<string>/private/etc/ato/server.json</string>
+		<string>--host</string>
+		<string>127.0.0.1</string>
+		<string>--port</string>
+		<string>8787</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>/private/var/lib/ato-local</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>/private/var/lib/ato-local</string>
+		<key>ATO_HOME</key>
+		<string>/private/var/lib/ato-local/state</string>
+		<key>CODEX_HOME</key>
+		<string>/private/var/lib/ato-local/codex</string>
+	</dict>
+	<key>Umask</key>
+	<integer>63</integer>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>5</integer>
+	<key>ExitTimeOut</key>
+	<integer>60</integer>
+	<key>StandardOutPath</key>
+	<string>/private/var/lib/ato-local/serve.log</string>
+	<key>StandardErrorPath</key>
+	<string>/private/var/lib/ato-local/serve.err</string>
+</dict>
+</plist>
