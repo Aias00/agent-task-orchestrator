@@ -40,15 +40,10 @@ func testAuthority(t *testing.T) (*Store, context.Context) {
 	if e != nil {
 		t.Skip("isolated PostgreSQL fixture requires pg_ctl")
 	}
-	postgresfixture.RequireIPC(t)
-	dir, e := os.MkdirTemp("/tmp", "ato-storage-pg-")
-	if e != nil {
-		t.Fatal(e)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	data, observeIPC := postgresfixture.TempData(t, "ato-storage-pg-")
+	dir := filepath.Dir(data)
 	t.Setenv("ATO_HOME", dir)
 	t.Setenv("CODEX_HOME", filepath.Join(dir, "codex"))
-	data := filepath.Join(dir, "db")
 	admin := func(ctx context.Context, binary string, args ...string) error {
 		cmd := exec.CommandContext(ctx, binary, args...)
 		cmd.Dir = dir
@@ -75,9 +70,11 @@ func testAuthority(t *testing.T) (*Store, context.Context) {
 			t.Error(e)
 		}
 	})
+	t.Cleanup(observeIPC)
 	if e = admin(ctx, control, "-D", data, "-l", filepath.Join(dir, "postgres.log"), "-o", params, "-w", "start"); e != nil {
 		t.Fatal(e)
 	}
+	observeIPC()
 	q := url.Values{"host": {dir}, "sslmode": {"disable"}}
 	dsn := url.URL{Scheme: "postgresql", User: url.User("fixture"), Path: "/postgres", RawQuery: q.Encode()}
 	pool, e := pgxpool.New(ctx, dsn.String())
