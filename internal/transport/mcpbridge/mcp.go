@@ -46,8 +46,12 @@ func newServer(gw *gateway.Gateway, principal auth.Principal) *mcpsdk.Server {
 			"Human answers require human authority. Execution uses the Observer-only policy.",
 	})
 	for op, meta := range catalog.LocalOperations {
+<<<<<<< dc455d7b62620fa40e4915a5682205894b3faae2
 		_, collaboration := catalog.WorkbenchFields[op]
 		if meta.MCPTool == "" || !principal.HasScope(op) || collaboration && gw.Backend.Projects == nil {
+=======
+		if meta.MCPTool == "" || !principal.HasScope(op) || catalog.Collaboration(op) && gw.Backend.Projects == nil {
+>>>>>>> 2932e1c23a438b98bc6128eb476b774c21b1565b
 			continue
 		}
 		tool := &mcpsdk.Tool{

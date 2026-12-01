@@ -21,6 +21,9 @@ func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operat
 	if !ok {
 		return envelope.Fail(ports.ErrNotFound, "", nil)
 	}
+	if catalog.Collaboration(op) {
+		return g.callCollaboration(ctx, caller, op, args)
+	}
 	validateArgs := validate.Arguments
 	if caller == auth.LocalCaller() {
 		validateArgs = validate.LocalCLIArguments

@@ -59,6 +59,7 @@ type ChildSnapshot struct {
 }
 
 type ParentSnapshot struct {
+	Graph      []GraphRevision `json:"-"`
 	Task       TaskBinding
 	Definition ParentDefinition
 	Children   []ChildSnapshot
@@ -123,9 +124,10 @@ type ParentAdmission struct {
 }
 
 type ParentTransition struct {
-	Before ParentSnapshot
-	After  ParentSnapshot
-	Lease  *TaskLease
+	GraphChange bool
+	Before      ParentSnapshot
+	After       ParentSnapshot
+	Lease       *TaskLease
 }
 
 type ParentAuthority interface {

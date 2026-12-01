@@ -197,7 +197,7 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		runtimeMembers = append(runtimeMembers, s.memberRuntime(ctx, *p, p.Final))
 	}
 	fields := map[string]any{"task_id": p.Task.ID, "status": p.Status, "reason": out.Task.Blocker, "role": "parent", "backend": "cluster",
-		"control_epoch": p.Epoch, "stop_requested": p.Stop, "children": statuses, "final_acceptance": memberDocument(*p, p.Final),
+		"control_epoch": p.Epoch, "stop_requested": p.Stop, "graph_revision": len(p.Graph), "children": statuses, "final_acceptance": memberDocument(*p, p.Final),
 		"runtime_evidence": presentation.ParentRuntimeEvidence(p.Task.ID, runtimeMembers),
 		"execution_policy": ports.ObserverOnly, "execution_deadline": nil}
 	if history, ok := s.Authority.(record.ParentNoticeHistory); ok {

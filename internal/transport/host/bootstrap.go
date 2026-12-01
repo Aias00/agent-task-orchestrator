@@ -29,10 +29,13 @@ type Services struct {
 	Requests     *sqlite.Requests
 	Parents      *sqlite.Parents
 	ProjectStore *sqlite.ProjectStore
+<<<<<<< dc455d7b62620fa40e4915a5682205894b3faae2
 <<<<<<< bbd0ebabc83b09800f53b15acfecbe08060ae62f
 =======
 	Projects     *application.Projects
 >>>>>>> e7e2582090a048d7866f24414cd3dda3fa384a53
+=======
+>>>>>>> 2932e1c23a438b98bc6128eb476b774c21b1565b
 	ParentEngine *parent.Engine
 	Executor     *runtime.Executor
 	App          *application.Local
@@ -211,7 +214,11 @@ func (s *Services) ConfigureLocal(cfg auth.Config) error {
 	s.App.Authorization = trust
 	s.Queries.Auth, s.Queries.Repos = trust, cfg.Repositories
 	s.Gateway.Backend.Authorizer = trust
+<<<<<<< dc455d7b62620fa40e4915a5682205894b3faae2
 	s.Gateway.Backend.Pricing = cfg.InsightPricing
+=======
+	s.configureProjects(cfg)
+>>>>>>> 2932e1c23a438b98bc6128eb476b774c21b1565b
 	s.stripLauncherCredentials(cfg.CredentialNames)
 	s.ConfigureProjectTasks(cfg)
 	return nil

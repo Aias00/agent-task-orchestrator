@@ -67,17 +67,22 @@ func MigrateProjects(ctx context.Context, taskDB, controlID string) error {
 			if objects != 0 {
 				return record.Error(ports.ErrUnsupportedVersion)
 			}
+<<<<<<< dc455d7b62620fa40e4915a5682205894b3faae2
 <<<<<<< bbd0ebabc83b09800f53b15acfecbe08060ae62f
 			if _, err := tx.ExecContext(ctx, projectsql.Schema+projectsql.WorkbenchSchema); err != nil {
 =======
 			if _, err := tx.ExecContext(ctx, projectsql.Schema+projectsql.ResourcesSchema); err != nil {
 >>>>>>> e7e2582090a048d7866f24414cd3dda3fa384a53
+=======
+			if _, err := tx.ExecContext(ctx, projectsql.Schema+projectsql.TeamSchema); err != nil {
+>>>>>>> 2932e1c23a438b98bc6128eb476b774c21b1565b
 				return err
 			}
 			if err := projectsql.Seed(ctx, projectsql.SQLiteTx{Tx: tx}, control); err != nil {
 				return err
 			}
 			return setVersion(ctx, tx, ports.ProjectSchemaVersion)
+<<<<<<< dc455d7b62620fa40e4915a5682205894b3faae2
 <<<<<<< bbd0ebabc83b09800f53b15acfecbe08060ae62f
 		case 1:
 			if err := projectsql.UpgradeWorkbench(ctx, projectsql.SQLiteTx{Tx: tx}, control); err != nil {
@@ -96,6 +101,16 @@ func MigrateProjects(ctx context.Context, taskDB, controlID string) error {
 =======
 >>>>>>> e7e2582090a048d7866f24414cd3dda3fa384a53
 			return projectsql.ChangeMode(ctx, projectsql.SQLiteTx{Tx: tx}, control, ports.ProjectsActive, false)
+=======
+		case 1, ports.ProjectSchemaVersion:
+			if err := projectsql.Upgrade(ctx, projectsql.SQLiteTx{Tx: tx}, control, func() error {
+				_, err := tx.ExecContext(ctx, projectsql.TeamSchema)
+				return err
+			}); err != nil {
+				return err
+			}
+			return setVersion(ctx, tx, ports.ProjectSchemaVersion)
+>>>>>>> 2932e1c23a438b98bc6128eb476b774c21b1565b
 		default:
 			return record.Error(ports.ErrUnsupportedVersion)
 		}

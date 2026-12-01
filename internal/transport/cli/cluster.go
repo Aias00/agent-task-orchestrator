@@ -29,6 +29,9 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
 	action := argv[0]
+	if action == "collaborate" {
+		return runClusterCollaboration(ctx, opts, argv[1:])
+	}
 	fs := flag.NewFlagSet("cluster "+action, flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
 	config := fs.String("config", "", "")
@@ -109,6 +112,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.FromError(err))
 	}
 	service.ProtectedValues = cfg.Secrets
+<<<<<<< dc455d7b62620fa40e4915a5682205894b3faae2
 	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Health: service, Authorizer: service.Auth,
 		Codec: contract.Codec{}, Projector: presentation.New(), Pricing: cfg.Auth.InsightPricing}}
 	_, isWorkbench := catalog.WorkbenchFields[op]
@@ -123,6 +127,14 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 			}
 		}
 	}
+=======
+	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Health: service, Authorizer: service.Auth, Codec: contract.Codec{}, Projector: presentation.New()}}
+	projects, err := openClusterProjects(ctx, cfg, service, scheduler, false)
+	if err != nil {
+		return emit(opts, envelope.FromError(err))
+	}
+	gw.Backend.Projects = projects
+>>>>>>> 2932e1c23a438b98bc6128eb476b774c21b1565b
 	principal := cfg.Auth.Principals[cfg.Auth.StdioPrincipal]
 	switch action {
 	case "serve":
@@ -139,7 +151,12 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		}
 		return 0
 	case "scheduler":
+<<<<<<< dc455d7b62620fa40e4915a5682205894b3faae2
 		defer startWorkbenchWorker(ctx, gw)()
+=======
+		stopProjects := startProjectDispatch(ctx, opts, projects)
+		defer stopProjects()
+>>>>>>> 2932e1c23a438b98bc6128eb476b774c21b1565b
 		if *parentNotices {
 			run, err := host.LayoutFromEnv().ClusterParentObserver(cfg.Store, func(code ports.ErrorCode) {
 				_, _ = fmt.Fprintln(opts.Err, code)

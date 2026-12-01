@@ -242,6 +242,7 @@ func runProject(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
 	switch argv[0] {
+<<<<<<< dc455d7b62620fa40e4915a5682205894b3faae2
 <<<<<<< bbd0ebabc83b09800f53b15acfecbe08060ae62f
 	case "migrate":
 		return migrateWorkbench(ctx, opts, argv[1:])
@@ -251,6 +252,10 @@ func runProject(ctx context.Context, opts Options, argv []string) int {
 	case "resources":
 		return runProjectResources(ctx, opts, argv[1:])
 >>>>>>> e7e2582090a048d7866f24414cd3dda3fa384a53
+=======
+	case "collaborate":
+		return runCollaboration(ctx, opts, auth.LocalCaller(), argv[1:])
+>>>>>>> 2932e1c23a438b98bc6128eb476b774c21b1565b
 	case "validate":
 		return localSpec(ctx, opts, argv[1:], false)
 	case "recheck", "cleanup":
@@ -400,7 +405,12 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 		MCPPath: "/mcp",
 	}
 	handler := svc.NewHandler()
+<<<<<<< dc455d7b62620fa40e4915a5682205894b3faae2
 	defer startWorkbenchWorker(ctx, opts.Gateway)()
+=======
+	stopProjects := startProjectDispatch(ctx, opts, opts.Gateway.Backend.Projects)
+	defer stopProjects()
+>>>>>>> 2932e1c23a438b98bc6128eb476b774c21b1565b
 	return serveRole(ctx, opts, netJoin(host, port), uds, "", "", handler)
 }
 

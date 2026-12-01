@@ -14,6 +14,7 @@ import (
 // Projects serves project collaboration through one repository and one task
 // control authority. Use the same instance across REST, MCP, CLI and channels.
 type Projects struct {
+<<<<<<< dc455d7b62620fa40e4915a5682205894b3faae2
 <<<<<<< bbd0ebabc83b09800f53b15acfecbe08060ae62f
 	Repository        ports.ProjectRepository
 	Tasks             ProjectTaskAuthority
@@ -24,6 +25,13 @@ type Projects struct {
 	ResourceNode ports.ProjectResourceNode
 	ResourceAuth ports.Authorizer
 >>>>>>> e7e2582090a048d7866f24414cd3dda3fa384a53
+=======
+	Repository        ports.ProjectRepository
+	Tasks             ProjectTaskAuthority
+	TeamTasks         ports.TeamTaskAuthority
+	TeamAuthorization ports.Authorizer
+	TeamNodes         func(context.Context, ports.Caller) ([]ports.NodeObservation, error)
+>>>>>>> 2932e1c23a438b98bc6128eb476b774c21b1565b
 }
 
 var (
@@ -259,7 +267,15 @@ func (a *Projects) SetProjectMember(ctx context.Context, caller ports.Caller, ke
 			if w.Owner == m.Principal || m.Active && !person.Active || m.Role == ports.ProjectAdmin && person.Kind != ports.HumanPrincipal {
 				return out, api(ports.ErrForbidden)
 			}
-			return m, tx.PutMember(m)
+			if err := tx.PutMember(m); err != nil {
+				return out, err
+			}
+			if !m.Active || m.Role == ports.ProjectGuest {
+				if err := a.returnRevokedWorkflows(tx, caller.Principal, m.Project, m.Principal); err != nil {
+					return out, err
+				}
+			}
+			return m, nil
 		})
 		return err
 	})

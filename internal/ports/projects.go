@@ -132,6 +132,7 @@ type ProjectPage[T any] struct {
 }
 
 type IssueEvent struct {
+<<<<<<< dc455d7b62620fa40e4915a5682205894b3faae2
 	Issue    IssueID          `json:"issue_id"`
 	Revision Revision         `json:"revision"`
 	Kind     string           `json:"kind"`
@@ -145,6 +146,19 @@ type IssueEvent struct {
 	Related  IssueID          `json:"related_issue_id,omitempty"`
 	Dispatch DispatchID       `json:"dispatch_id,omitempty"`
 	Effect   *IssueTaskEffect `json:"task_effect,omitempty"`
+=======
+	Issue    IssueID        `json:"issue_id"`
+	Revision Revision       `json:"revision"`
+	Kind     string         `json:"kind"`
+	Actor    PrincipalID    `json:"actor"`
+	At       time.Time      `json:"at"`
+	Fields   []string       `json:"fields,omitempty"`
+	From     PrincipalID    `json:"from,omitempty"`
+	To       PrincipalID    `json:"to,omitempty"`
+	Reason   string         `json:"reason,omitempty"`
+	Evidence *TeamTaskFacts `json:"evidence,omitempty"`
+	Repair   *IssueRepair   `json:"repair,omitempty"`
+>>>>>>> 2932e1c23a438b98bc6128eb476b774c21b1565b
 }
 
 type ProjectAccess string
@@ -183,6 +197,7 @@ type LinkIssueTask struct {
 
 type QueueIssueDispatch struct {
 	IssueMutation
+	Agents     []TeamPlacement `json:",omitempty"`
 	Repository RepoAlias
 	Node       *NodeID
 	Spec       JSONDocument
