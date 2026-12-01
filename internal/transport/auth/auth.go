@@ -24,7 +24,15 @@ type Principal struct {
 
 // HasScope reports whether the principal may invoke operations in a scope.
 func (p Principal) HasScope(op ports.Operation) bool {
+<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
 	return catalog.AllowsScope(op, p.Scopes)
+=======
+	meta, ok := catalog.Metadata(op)
+	if !ok {
+		return false
+	}
+	return p.Scopes[meta.Scope]
+>>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
 }
 
 // Config is the on-disk server configuration consumed by REST/MCP listeners.

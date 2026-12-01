@@ -16,8 +16,13 @@ import (
 //go:embed schema.sql
 var Schema string
 
+<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
 //go:embed team.sql
 var TeamSchema string
+=======
+//go:embed automation.sql
+var AutomationSchema string
+>>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
 
 type Row interface{ Scan(...any) error }
 
@@ -164,6 +169,7 @@ func notFound(err error) error {
 }
 
 func Mode(ctx context.Context, db Executor, control ports.TaskControl) (ports.ProjectMode, error) {
+<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
 	version, mode, err := projectVersion(ctx, db, control)
 	if err == nil && version != ports.ProjectSchemaVersion {
 		err = record.Error(ports.ErrUnsupportedVersion)
@@ -178,6 +184,26 @@ func projectVersion(ctx context.Context, db Executor, control ports.TaskControl)
 	err := db.QueryRow(ctx, "SELECT version,mode,authority,control_id FROM collab_meta WHERE singleton=1").Scan(&version, &mode, &declared.Authority, &declared.ID)
 	if missing(err) {
 		err = record.Error(ports.ErrUnsupportedVersion)
+=======
+	return modeAt(ctx, db, control, ports.ProjectSchemaVersion)
+}
+
+func modeAt(ctx context.Context, db Executor, control ports.TaskControl, expectedVersion int) (ports.ProjectMode, error) {
+	var declared ports.TaskControl
+	var mode ports.ProjectMode
+	var version int
+	err := db.QueryRow(ctx, "SELECT version,mode,authority,control_id FROM collab_meta WHERE singleton=1").
+		Scan(&version, &mode, &declared.Authority, &declared.ID)
+	switch {
+	case missing(err):
+		return "", record.Error(ports.ErrUnsupportedVersion)
+	case err != nil:
+		return "", err
+	case version != expectedVersion:
+		return "", record.Error(ports.ErrUnsupportedVersion)
+	case control != declared:
+		return "", record.Error(ports.ErrBindingChanged)
+>>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
 	}
 	if err == nil && control != declared {
 		err = record.Error(ports.ErrBindingChanged)
@@ -214,6 +240,22 @@ func Seed(ctx context.Context, db Executor, control ports.TaskControl) error {
 	return err
 }
 
+// UpgradeAutomation extends only the collaboration schema. The caller holds
+// the schema migration lock and applies DDL in this transaction.
+func UpgradeAutomation(ctx context.Context, db Executor, control ports.TaskControl, ddl func() error) error {
+	if err := lockWrites(ctx, db); err != nil {
+		return err
+	}
+	if _, err := modeAt(ctx, db, control, 1); err != nil {
+		return err
+	}
+	if err := ddl(); err != nil {
+		return err
+	}
+	_, err := db.Exec(ctx, "UPDATE collab_meta SET version=$1 WHERE singleton=1", ports.ProjectSchemaVersion)
+	return err
+}
+
 func ChangeMode(ctx context.Context, db Executor, control ports.TaskControl, target ports.ProjectMode, retain bool) error {
 	if err := lockWrites(ctx, db); err != nil {
 		return err
@@ -243,6 +285,17 @@ func ChangeMode(ctx context.Context, db Executor, control ports.TaskControl, tar
 			(state='in_flight' AND lease_until > $1) OR
 			($2 = 0 AND state IN ('pending','in_flight','unknown','link_blocked'))`, now.UnixMilli(), flag(retain)).Scan(&busy); err != nil {
 			return err
+		}
+		if busy == 0 {
+			err := db.QueryRow(ctx, `SELECT
+				(SELECT count(*) FROM collab_trigger_deliveries WHERE
+				 (state='in_flight' AND lease_until>$1) OR ($2=0 AND state IN ('pending','in_flight','unknown'))) +
+				(SELECT count(*) FROM collab_vcs_intents WHERE
+				 (state='in_flight' AND lease_until>$1) OR ($2=0 AND state IN ('pending','in_flight','unknown')))`,
+				now.UnixMilli(), flag(retain)).Scan(&busy)
+			if err != nil {
+				return err
+			}
 		}
 		if busy > 0 {
 			return record.Error(ports.ErrBusy)

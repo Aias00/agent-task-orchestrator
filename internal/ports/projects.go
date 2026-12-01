@@ -132,6 +132,7 @@ type ProjectPage[T any] struct {
 }
 
 type IssueEvent struct {
+<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
 <<<<<<< dc455d7b62620fa40e4915a5682205894b3faae2
 	Issue    IssueID          `json:"issue_id"`
 	Revision Revision         `json:"revision"`
@@ -159,6 +160,18 @@ type IssueEvent struct {
 	Evidence *TeamTaskFacts `json:"evidence,omitempty"`
 	Repair   *IssueRepair   `json:"repair,omitempty"`
 >>>>>>> 2932e1c23a438b98bc6128eb476b774c21b1565b
+=======
+	Issue    IssueID     `json:"issue_id"`
+	Revision Revision    `json:"revision"`
+	Kind     string      `json:"kind"`
+	Actor    PrincipalID `json:"actor"`
+	At       time.Time   `json:"at"`
+	Fields   []string    `json:"fields,omitempty"`
+	From     PrincipalID `json:"from,omitempty"`
+	To       PrincipalID `json:"to,omitempty"`
+	Reason   string      `json:"reason,omitempty"`
+	VCS      *VCSFact    `json:"vcs,omitempty"`
+>>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
 }
 
 type ProjectAccess string

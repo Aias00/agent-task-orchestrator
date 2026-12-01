@@ -67,6 +67,7 @@ func MigrateProjects(ctx context.Context, taskDB, controlID string) error {
 			if objects != 0 {
 				return record.Error(ports.ErrUnsupportedVersion)
 			}
+<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
 <<<<<<< dc455d7b62620fa40e4915a5682205894b3faae2
 <<<<<<< bbd0ebabc83b09800f53b15acfecbe08060ae62f
 			if _, err := tx.ExecContext(ctx, projectsql.Schema+projectsql.WorkbenchSchema); err != nil {
@@ -76,12 +77,16 @@ func MigrateProjects(ctx context.Context, taskDB, controlID string) error {
 =======
 			if _, err := tx.ExecContext(ctx, projectsql.Schema+projectsql.TeamSchema); err != nil {
 >>>>>>> 2932e1c23a438b98bc6128eb476b774c21b1565b
+=======
+			if _, err := tx.ExecContext(ctx, projectsql.Schema+projectsql.AutomationSchema); err != nil {
+>>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
 				return err
 			}
 			if err := projectsql.Seed(ctx, projectsql.SQLiteTx{Tx: tx}, control); err != nil {
 				return err
 			}
 			return setVersion(ctx, tx, ports.ProjectSchemaVersion)
+<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
 <<<<<<< dc455d7b62620fa40e4915a5682205894b3faae2
 <<<<<<< bbd0ebabc83b09800f53b15acfecbe08060ae62f
 		case 1:
@@ -97,6 +102,17 @@ func MigrateProjects(ctx context.Context, taskDB, controlID string) error {
 			}
 <<<<<<< bbd0ebabc83b09800f53b15acfecbe08060ae62f
 			fallthrough
+=======
+		case 1:
+			err := projectsql.UpgradeAutomation(ctx, projectsql.SQLiteTx{Tx: tx}, control, func() error {
+				_, err := tx.ExecContext(ctx, projectsql.AutomationSchema)
+				return err
+			})
+			if err != nil {
+				return err
+			}
+			return setVersion(ctx, tx, ports.ProjectSchemaVersion)
+>>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
 		case ports.ProjectSchemaVersion:
 =======
 >>>>>>> e7e2582090a048d7866f24414cd3dda3fa384a53

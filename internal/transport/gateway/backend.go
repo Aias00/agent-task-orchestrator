@@ -18,7 +18,11 @@ type Backend struct {
 	Journal    ports.RequestJournal
 	Codec      ports.ContractCodec
 	Projector  *presentation.Projector
+<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
 	Pricing    ports.InsightPricing
+=======
+	Projects   *application.Projects
+>>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
 }
 
 // Gateway serves every CLI/REST/MCP/node entry through one authorization and envelope path.

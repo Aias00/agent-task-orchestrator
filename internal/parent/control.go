@@ -127,6 +127,7 @@ func (e *Engine) stop(ctx context.Context, c *checkpoint) error {
 }
 
 type Control struct {
+<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
 	Fence          ports.ParentFence
 	Command        ports.CommandID // Durable cluster command; blank for local controls.
 	Kind           ports.CommandKind
@@ -145,6 +146,16 @@ func ResumeMatches(expected ports.ResumeBinding, epoch ports.Epoch, member *port
 		return expected.Run == nil && expected.Generation == nil
 	}
 	return record.Equal(expected.Run, member.RunID) && record.Equal(expected.Generation, &member.Generation)
+=======
+	Fence      ports.ParentFence
+	Command    ports.CommandID // Durable cluster command; blank for local controls.
+	Kind       ports.CommandKind
+	Automatic  bool
+	Actor      ports.PrincipalID
+	Acceptance *ports.AcceptanceBinding
+	Note       []byte
+	Resolution ports.GitOID
+>>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
 }
 
 func (e *Engine) ControlLocal(ctx context.Context, id ports.TaskID, ctl Control) error {
@@ -198,6 +209,7 @@ func (e *Engine) control(ctx context.Context, c *checkpoint, ctl Control) error 
 	}
 	switch ctl.Kind {
 	case ports.CommandResume:
+<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
 		if expected := ctl.ExpectedResume; expected != nil {
 			var member *ports.ChildSnapshot
 			if name != "" {
@@ -205,6 +217,20 @@ func (e *Engine) control(ctx context.Context, c *checkpoint, ctl Control) error 
 			}
 			if !ResumeMatches(*expected, c.snapshot.Epoch, member) {
 				return contract.Error(ports.ErrStaleRequest, &c.snapshot.Task.ID)
+=======
+		if ctl.Automatic {
+			if c.snapshot.Stop {
+				return contract.Error(ports.ErrStopped, &c.snapshot.Task.ID)
+			}
+			if c.snapshot.Status != "blocked" {
+				return contract.Error(ports.ErrNotResumable, &c.snapshot.Task.ID)
+			}
+			for _, step := range c.order {
+				switch c.child(step).State {
+				case "unknown", "waiting_input", "awaiting_acceptance", "stopped":
+					return contract.Error(ports.ErrNotResumable, &c.snapshot.Task.ID)
+				}
+>>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
 			}
 		}
 		if err := e.resume(ctx, c, name); err != nil {

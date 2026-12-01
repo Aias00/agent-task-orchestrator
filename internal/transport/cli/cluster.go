@@ -35,6 +35,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	fs := flag.NewFlagSet("cluster "+action, flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
 	config := fs.String("config", "", "")
+	automationPath := fs.String("automation-config", "", "")
 	address := fs.String("host", "127.0.0.1", "")
 	port := fs.String("port", "8788", "")
 	cert := fs.String("tls-cert", "", "")
@@ -129,6 +130,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	}
 =======
 	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Health: service, Authorizer: service.Auth, Codec: contract.Codec{}, Projector: presentation.New()}}
+<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
 	projects, err := openClusterProjects(ctx, cfg, service, scheduler, false)
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
@@ -140,6 +142,19 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	case "serve":
 		defer startWorkbenchWorker(ctx, gw)()
 		h := (&http.Service{Gateway: gw, Config: cfg.Auth, Ops: catalog.LocalOperations, MCPPath: "/mcp"}).NewHandler()
+=======
+	if *automationPath != "" && (action == "serve" || action == "mcp") {
+		if _, err := wireClusterAutomation(ctx, *automationPath, cfg, gw); err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		stop := automationWorker(ctx, opts, gw)
+		defer stop()
+	}
+	principal := cfg.Auth.Principals[cfg.Auth.StdioPrincipal]
+	switch action {
+	case "serve":
+		h := (&http.Service{Gateway: gw, Config: cfg.Auth, Ops: catalog.Operations(gw.Backend.Projects != nil), MCPPath: "/mcp"}).NewHandler()
+>>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
 		return serveRole(ctx, opts, netJoin(*address, *port), *uds, *cert, *key, h)
 	case "mcp":
 		if !*stdio || principal.Name == "" {

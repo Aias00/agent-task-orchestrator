@@ -8,10 +8,13 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/projectsql"
+<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
 <<<<<<< bbd0ebabc83b09800f53b15acfecbe08060ae62f
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 =======
 >>>>>>> e7e2582090a048d7866f24414cd3dda3fa384a53
+=======
+>>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
 )
 
 func TestProjectCoreFaultRollsBackIssueOutboxAndJournal(t *testing.T) {
@@ -69,6 +72,7 @@ func TestProjectCoreFaultRollsBackIssueOutboxAndJournal(t *testing.T) {
 	}
 }
 
+<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
 <<<<<<< bbd0ebabc83b09800f53b15acfecbe08060ae62f
 func TestIssueWorkbenchExplicitCollaborationUpgrade(t *testing.T) {
 	ctx := t.Context()
@@ -123,11 +127,21 @@ func TestProjectResourcesMigratesExistingCollaboration(t *testing.T) {
 	path := filepath.Join(folder, "tasks.db")
 	control := ports.TaskControl{Authority: ports.LocalAuthority, ID: "fixture"}
 	must := func(err error) {
+=======
+func TestTriggerVCSExplicitMigrationPreservesV1IssueAndCursor(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	t.Setenv("ATO_HOME", filepath.Join(dir, "ato"))
+	t.Setenv("CODEX_HOME", filepath.Join(dir, "codex"))
+	path := filepath.Join(dir, "tasks.db")
+	control := ports.TaskControl{Authority: ports.LocalAuthority, ID: "v1-fixture"}
+	fail := func(err error) {
+>>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
 		t.Helper()
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
+<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
 	must(maintainProjects(ctx, ProjectPath(path), true, func(tx *sql.Tx, _ int) error {
 		if _, err := tx.ExecContext(ctx, projectsql.Schema); err != nil {
 			return err
@@ -162,4 +176,54 @@ func TestProjectResourcesMigratesExistingCollaboration(t *testing.T) {
 		return err
 	}))
 >>>>>>> e7e2582090a048d7866f24414cd3dda3fa384a53
+=======
+	fail(maintainProjects(ctx, ProjectPath(path), true, func(tx *sql.Tx, version int) error {
+		if version != 0 {
+			t.Fatalf("fixture started in version %d", version)
+		}
+		if _, err := tx.ExecContext(ctx, projectsql.Schema); err != nil {
+			return err
+		}
+		for _, q := range []string{
+			"INSERT INTO collab_meta(singleton,version,mode,authority,control_id,position) VALUES(1,1,'active','local','v1-fixture',7)",
+			"INSERT INTO collab_principals(id,kind,active) VALUES('@local','human',1)",
+			"INSERT INTO collab_workspaces(id,name,owner) VALUES('legacy-w','Legacy','@local')",
+			`INSERT INTO collab_projects(id,workspace,name,repositories) VALUES('legacy-p','legacy-w','Legacy','["demo"]')`,
+			`INSERT INTO collab_issues(id,project,position,revision,title,objective,stage,assignee,document)
+			 VALUES('legacy-i','legacy-p',5,1,'Existing','Preserve it','triage','','{"id":"legacy-i","project_id":"legacy-p","title":"Existing","revision":1}')`,
+			`INSERT INTO collab_events(issue,position,revision,document)
+			 VALUES('legacy-i',7,1,'{"issue_id":"legacy-i","revision":1,"kind":"issue.created","actor":"@local","at":"2026-11-01T12:00:00Z"}')`,
+		} {
+			if _, err := tx.ExecContext(ctx, q); err != nil {
+				return err
+			}
+		}
+		return setVersion(ctx, tx, 1)
+	}))
+	if store, err := OpenProjects(ctx, path, control.ID, false); err == nil {
+		_ = store.Close()
+		t.Fatal("v1 unexpectedly opened before explicit migration")
+	}
+	fail(MigrateProjects(ctx, path, control.ID))
+	store, err := OpenProjects(ctx, path, control.ID, false)
+	fail(err)
+	defer store.Close()
+	fail(store.Read(ctx, func(tx ports.ProjectReadTx) error {
+		view, err := tx.Issue("legacy-i", "@local")
+		if err != nil {
+			return err
+		}
+		if view.Position != 5 || view.Issue.ID != "legacy-i" || view.Issue.Revision != 1 {
+			t.Fatalf("legacy issue changed: %+v", view)
+		}
+		events, err := tx.Events("legacy-i", 0, 10)
+		if err != nil {
+			return err
+		}
+		if len(events) != 1 || events[0].Position != 7 || events[0].Event.Kind != "issue.created" {
+			t.Fatalf("legacy cursor changed: %+v", events)
+		}
+		return nil
+	}))
+>>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
 }

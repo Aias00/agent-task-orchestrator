@@ -92,8 +92,13 @@ func (a *ParentCommands) control(ctx context.Context, c ports.Caller, op ports.O
 		run = ch.RunID
 	}
 	args := map[string]any{"task_id": req.Target.TaskID, "child_task_id": req.Target.ChildTaskID, "acceptance": ctl.Acceptance, "resolution": ctl.Resolution, "note": ctl.Note}
+<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
 	if ctl.ExpectedResume != nil {
 		args["expected_binding"] = ctl.ExpectedResume
+=======
+	if ctl.Automatic {
+		args["automatic"] = true
+>>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
 	}
 	intent, err := intentFor(c, op, req.Key, args, &binding.Repository, &binding)
 	if err != nil {
@@ -122,6 +127,7 @@ func (a *ParentCommands) Resume(ctx context.Context, c ports.Caller, req ports.R
 	if req.Foreground {
 		return ports.ControlReceipt{}, api(ports.ErrUnsupportedCapability)
 	}
+<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
 	return a.control(ctx, c, ports.OpResume, req.Mutation, parent.Control{Kind: ports.CommandResume, ExpectedResume: req.Expected})
 }
 
@@ -152,6 +158,9 @@ func (a *ParentCommands) Answer(ctx context.Context, c ports.Caller, req ports.A
 	return a.recordAnswer(call, c, req, ch.Task, ch.RunID, func(ctx context.Context, write func(context.Context) error) error {
 		return authority.WithLocalAnswerFence(ctx, fence, ch.Task.ID, write)
 	})
+=======
+	return a.control(ctx, c, ports.OpResume, req.Mutation, parent.Control{Kind: ports.CommandResume, Automatic: req.Automatic})
+>>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
 }
 
 func (a *ParentCommands) Accept(ctx context.Context, c ports.Caller, req ports.AcceptRequest) (ports.ControlReceipt, error) {
