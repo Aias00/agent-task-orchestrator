@@ -73,6 +73,9 @@ func (s Service) healthNode(ctx context.Context, caller ports.Caller, op ports.O
 	if node.Error != nil {
 		return node, contract.Error(*node.Error, nil)
 	}
+	if want := source.ExpectedNodeInstances[id]; want != "" && node.Binding.Instance != want {
+		return node, contract.Error(ports.ErrBindingChanged, nil)
+	}
 	if !node.Ready || !node.Current || node.Capacity <= 0 {
 		return node, contract.Error(ports.ErrNodeUnavailable, nil)
 	}
@@ -193,10 +196,8 @@ func (s Service) Submit(ctx context.Context, caller ports.Caller, q ports.Submit
 	if q.Foreground || q.LocalRepoPath != "" || q.SpecDirectory != "" || (q.Node == nil) != isParent {
 		return out, contract.Error(ports.ErrUsage, nil)
 	}
-	for _, value := range s.ProtectedValues {
-		if value != "" && documentHas(q.RawSpec, value) {
-			return out, contract.Error(ports.ErrInvalidSpec, nil)
-		}
+	if err := s.checkSubmissionDocument(q.RawSpec); err != nil {
+		return out, err
 	}
 	args := map[string]any{"repo": q.RepoAlias, "spec": q.RawSpec}
 	if q.Node != nil {
@@ -273,6 +274,15 @@ func (s Service) Submit(ctx context.Context, caller ports.Caller, q ports.Submit
 		a.Duplicate = r.Replay
 	}
 	return submission(r), nil
+}
+
+func (s Service) checkSubmissionDocument(raw ports.JSONDocument) error {
+	for _, value := range s.ProtectedValues {
+		if value != "" && documentHas(raw, value) {
+			return contract.Error(ports.ErrInvalidSpec, nil)
+		}
+	}
+	return nil
 }
 
 func documentHas(raw ports.JSONDocument, secret string) bool {
@@ -434,8 +444,14 @@ func (s Service) Resume(ctx context.Context, c ports.Caller, q ports.ResumeReque
 		return ports.ControlReceipt{}, contract.Error(ports.ErrUsage, nil)
 	}
 	args := map[string]any{}
+	if q.Automatic {
+		args["automatic"] = true
+	}
 	if q.LegacyTimeoutSeconds != nil {
 		args["timeout_seconds"] = *q.LegacyTimeoutSeconds
+	}
+	if q.Expected != nil {
+		args["expected_binding"] = q.Expected
 	}
 	return s.control(ctx, c, ports.OpResume, q.Mutation, args)
 }

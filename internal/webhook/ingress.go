@@ -42,8 +42,13 @@ type admission struct {
 const webhookKeyPrefix = "webhook-v1:"
 
 func (m message) key() (string, error) {
-	identity, err := contract.Digest([]string{"ato-webhook-v1", m.provider, m.tenant, m.app, m.id})
-	return webhookKeyPrefix + string(identity), err
+	key := []string{"ato-webhook-v1", m.provider, m.tenant, m.app, m.id}
+	if m.provider == "telegram" {
+		// Telegram message IDs are only unique within a chat.
+		key = append(key, m.chat)
+	}
+	identity, err := contract.InboundKey(webhookKeyPrefix, key...)
+	return string(identity), err
 }
 
 func (r route) freeze(m message) (admission, error) {
@@ -77,28 +82,37 @@ func (r route) freeze(m message) (admission, error) {
 	if err != nil {
 		return admission{}, err
 	}
-	body, err := contract.Encode(map[string]any{"repo": r.repo, "spec": spec})
+	request := map[string]any{"repo": r.repo, "spec": spec}
+	if r.node != "" {
+		request["node"] = r.node
+	}
+	body, err := contract.Encode(request)
 	a.fingerprint, a.request = string(fingerprint), body
 	return a, err
 }
 
 type ingress struct {
-	adapters  map[string]adapter
-	cfg       settings
-	store     *store
-	slots     chan struct{}
-	messaging bool
+	adapters map[string]adapter
+	cfg      settings
+	store    *store
+	slots    chan struct{}
 }
 
 func newIngress(db *store, cfg settings) *ingress {
 	cfg.feishu.groupUsers = cfg.groups
 	cfg.feishu.messaging = cfg.feishuSecret != ""
+	adapters := map[string]adapter{}
+	if cfg.feishu.app != "" {
+		adapters[feishuPath] = cfg.feishu
+	}
+	if cfg.telegram != nil {
+		adapters[telegramPath] = cfg.telegram.telegramAdapter
+	}
 	return &ingress{
-		adapters:  map[string]adapter{feishuPath: cfg.feishu},
-		cfg:       cfg,
-		store:     db,
-		slots:     make(chan struct{}, 32),
-		messaging: cfg.feishu.messaging,
+		adapters: adapters,
+		cfg:      cfg,
+		store:    db,
+		slots:    make(chan struct{}, 32),
 	}
 }
 
@@ -150,10 +164,10 @@ func (h *ingress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var err error
 		if group := h.cfg.groupFor(*m); group != nil {
 			err = h.store.admitGroup(ctx, *m, group, time.Now())
-		} else if route, ok := h.cfg.routeFor(*m); ok && (!m.direct || !m.plain) {
+		} else if route, ok := h.cfg.messageRoute(*m); ok && (!m.direct || !m.plain) {
 			var job admission
 			job, err = route.freeze(*m)
-			job.notify = h.messaging && m.kind == ""
+			job.notify = (m.provider == "telegram" || h.cfg.feishu.messaging) && m.kind == ""
 			if err == nil {
 				err = h.store.admit(ctx, job, time.Now())
 			}

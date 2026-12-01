@@ -18,6 +18,7 @@ type configFile struct {
 }
 
 type configPrincipal struct {
+<<<<<<< a76e21ecede43c219500009af236690055484bd0
 	TokenEnv     string             `json:"token_env"`
 	Scopes       []string           `json:"scopes"`
 	Repositories []string           `json:"repositories"`
@@ -33,6 +34,12 @@ func registerDSHSession(p *auth.Principal, id ports.DSHSessionID, seen map[ports
 	}
 	seen[id], p.DSHSession = true, id
 	return true
+=======
+	TokenEnv     string   `json:"token_env"`
+	Personal     bool     `json:"personal,omitempty"`
+	Scopes       []string `json:"scopes"`
+	Repositories []string `json:"repositories"`
+>>>>>>> 054459d4de615f0830684f77f5bb2b5ed40a081c
 }
 
 func LoadServerConfig(ctx context.Context, path string) (auth.Config, error) {
@@ -70,7 +77,7 @@ func LoadServerConfig(ctx context.Context, path string) (auth.Config, error) {
 			return auth.Config{}, bad
 		}
 		tokens[token] = true
-		p := auth.Principal{Name: ports.PrincipalID(name), Token: token, Authority: ports.LocalAuthority,
+		p := auth.Principal{Name: ports.PrincipalID(name), Token: token, Personal: entry.Personal, Authority: ports.LocalAuthority,
 			Scopes: map[ports.Scope]bool{}, Repos: map[ports.RepoAlias]bool{}}
 		for _, name := range entry.Scopes {
 			scope := ports.Scope(name)
@@ -81,7 +88,11 @@ func LoadServerConfig(ctx context.Context, path string) (auth.Config, error) {
 				return auth.Config{}, bad
 			}
 		}
+<<<<<<< a76e21ecede43c219500009af236690055484bd0
 		if p.Scopes[ports.ScopeHuman] && p.Scopes[ports.ScopeControl] || !registerDSHSession(&p, entry.DSHSession, dshSessions) {
+=======
+		if p.Personal && !p.Scopes[ports.ScopeRead] || !p.Personal && p.Scopes[ports.ScopeHuman] && p.Scopes[ports.ScopeControl] {
+>>>>>>> 054459d4de615f0830684f77f5bb2b5ed40a081c
 			return auth.Config{}, bad
 		}
 		for _, name := range entry.Repositories {

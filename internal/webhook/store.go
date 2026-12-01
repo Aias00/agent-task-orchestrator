@@ -294,21 +294,22 @@ WHERE jobs.fingerprint<>excluded.fingerprint`,
 }
 
 type job struct {
-	message   message
-	repo      string
 	key       string
 	request   []byte
 	state     string
 	attempts  int
 	ambiguous bool
+	message   message
+	repo      string
 }
 
 func (s *store) due(ctx context.Context, now time.Time) (job, error) {
 	var j job
 	err := s.db.QueryRowContext(ctx, `
-SELECT key,request,state,attempts,ambiguous,provider,tenant,app,chat_id,sender_id,direct,repo FROM jobs
+SELECT key,request,state,attempts,ambiguous,provider,tenant,app,message_id,chat_id,sender_id,direct,repo FROM jobs
 WHERE kind='' AND state IN ('pending','retry','in_flight') AND (state='in_flight' OR next_at<=?)
-ORDER BY next_at,admitted_at,key LIMIT 1`, now.UnixMilli()).Scan(&j.key, &j.request, &j.state, &j.attempts, &j.ambiguous, &j.message.provider, &j.message.tenant, &j.message.app, &j.message.chat, &j.message.sender, &j.message.direct, &j.repo)
+ORDER BY next_at,admitted_at,key LIMIT 1`, now.UnixMilli()).Scan(&j.key, &j.request, &j.state, &j.attempts, &j.ambiguous,
+		&j.message.provider, &j.message.tenant, &j.message.app, &j.message.id, &j.message.chat, &j.message.sender, &j.message.direct, &j.repo)
 	if errors.Is(err, sql.ErrNoRows) {
 		return job{}, nil
 	}

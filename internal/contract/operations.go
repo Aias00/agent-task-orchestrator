@@ -114,6 +114,8 @@ func operationTable() []operation {
 			object{"repo": stringRule(1, 8192, ""), "parent_task_id": taskIDRule, "cursor": taskIDRule, "limit": page["limit"]}),
 		op(ports.OpStatus, read, false, "Read task execution, checks, reviewer, STOP and Git finalization facts.",
 			combine(child, object{"check_history": booleanRule}), "task_id"),
+		op(ports.OpTaskSurface, read, false, "Read task coordination and input coverage.",
+			combine(child, object{"details": booleanRule, "cursor": tracePage["cursor"]}), "task_id"),
 		op(ports.OpDiff, read, false, "Read bounded task changes.", combine(child, object{"stat": booleanRule}), "task_id"),
 		op(ports.OpReviews, read, false, "Read paginated review history and cross-review responses.",
 			combine(child, tracePage, reviewIDs, object{"section": choice(reviewSections...)}), "task_id"),
@@ -150,8 +152,13 @@ func operationTable() []operation {
 		op(ports.OpResolve, control, true, "Record the exact resolved integration commit.",
 			combine(mut, object{"commit": commitRule}), "task_id", "request_id", "commit"),
 		op(ports.OpEvidence, read, false, "Read authorized task evidence.",
+<<<<<<< a76e21ecede43c219500009af236690055484bd0
 			combine(child, tracePage, timeline, reviewIDs, object{"section": choice("manifest", "history", "spec", "execution", "diff",
 				"reviews", "trace", "runtime", "usage", "incidents", "verification_plan", "dependency_preview"),
+=======
+			combine(child, tracePage, reviewIDs, object{"section": choice("manifest", "history", "spec", "execution", "diff",
+				"reviews", "trace", "runtime", "usage", "incidents", "run_usage", "execution_timeline", "verification_plan", "dependency_preview"),
+>>>>>>> 054459d4de615f0830684f77f5bb2b5ed40a081c
 				"review_section": choice(reviewSections...), "stat": booleanRule, "check_history": booleanRule}), "task_id"),
 	}
 }

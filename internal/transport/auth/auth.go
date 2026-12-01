@@ -14,21 +14,26 @@ import (
 
 // Principal carries configured credentials and grants for one actor.
 type Principal struct {
+<<<<<<< a76e21ecede43c219500009af236690055484bd0
 	Name       ports.PrincipalID
 	Token      string
 	Scopes     map[ports.Scope]bool
 	Repos      map[ports.RepoAlias]bool
 	Authority  ports.Authority
 	DSHSession ports.DSHSessionID
+=======
+	Name      ports.PrincipalID
+	Token     string
+	Personal  bool // Explicitly enrolled for browser sign-in.
+	Scopes    map[ports.Scope]bool
+	Repos     map[ports.RepoAlias]bool
+	Authority ports.Authority
+>>>>>>> 054459d4de615f0830684f77f5bb2b5ed40a081c
 }
 
 // HasScope reports whether the principal may invoke operations in a scope.
 func (p Principal) HasScope(op ports.Operation) bool {
-	meta, ok := catalog.LocalOperations[op]
-	if !ok {
-		return false
-	}
-	return p.Scopes[meta.Scope]
+	return catalog.AllowsScope(op, p.Scopes)
 }
 
 // Config is the on-disk server configuration consumed by REST/MCP listeners.
@@ -40,6 +45,7 @@ type Config struct {
 	MaxBodyBytes    int64
 	Principals      map[ports.PrincipalID]Principal
 	Repositories    map[ports.RepoAlias]ports.Repository
+	InsightPricing  ports.InsightPricing
 }
 
 // LocalCaller is the trusted OS operator used by the local CLI.

@@ -17,7 +17,7 @@ def require_parent(row, backend=None):
     require(current_parent(row), "LEGACY_TASK_STATE")
     require_id(row["id"], "task")
     version = row["state"].get("format_version")
-    require(type(version) is int and version == 1, "UNSUPPORTED_VERSION")
+    require(type(version) is int and version == 1 and "graph_revisions" not in row["state"], "UNSUPPORTED_VERSION")
     binding = row["state"].get("backend")
     require(binding in {"local", "cluster"} and (backend is None or binding == backend), "STATE_CORRUPT")
     return row

@@ -57,14 +57,19 @@ func readConfig(path string, dst any) error {
 }
 
 type listenerPolicy struct {
-	AllowedHosts   []string `json:"allowed_hosts"`
-	AllowedOrigins []string `json:"allowed_origins"`
-	MaxBodyBytes   int64    `json:"max_body_bytes"`
+	AllowedHosts   []string             `json:"allowed_hosts"`
+	AllowedOrigins []string             `json:"allowed_origins"`
+	MaxBodyBytes   int64                `json:"max_body_bytes"`
+	InsightPricing ports.InsightPricing `json:"insight_pricing,omitempty"`
 }
 
 func (p listenerPolicy) boundary() (auth.Config, error) {
 	bad := contract.Error(ports.ErrInvalidServerConfig, nil)
 	cfg := auth.Config{AllowedHosts: map[string]bool{}, AllowedOrigins: map[string]bool{}, MaxBodyBytes: p.MaxBodyBytes}
+	if !validInsightPricing(p.InsightPricing) {
+		return cfg, bad
+	}
+	cfg.InsightPricing = p.InsightPricing
 	if cfg.MaxBodyBytes == 0 {
 		cfg.MaxBodyBytes = 1 << 20
 	}
@@ -105,10 +110,17 @@ type controllerFile struct {
 		CAFile    string            `json:"ca_file"`
 	} `json:"nodes"`
 	Principals map[ports.PrincipalID]struct {
+<<<<<<< a76e21ecede43c219500009af236690055484bd0
 		TokenEnv   string                             `json:"token_env"`
 		Scopes     []ports.Scope                      `json:"scopes"`
 		Grants     map[ports.NodeID][]ports.RepoAlias `json:"grants"`
 		DSHSession ports.DSHSessionID                 `json:"dsh_session_id"`
+=======
+		TokenEnv string                             `json:"token_env"`
+		Personal bool                               `json:"personal,omitempty"`
+		Scopes   []ports.Scope                      `json:"scopes"`
+		Grants   map[ports.NodeID][]ports.RepoAlias `json:"grants"`
+>>>>>>> 054459d4de615f0830684f77f5bb2b5ed40a081c
 	} `json:"principals"`
 }
 
@@ -218,7 +230,7 @@ func loadController(ctx context.Context, path string) (controllerConfig, error) 
 				return out, bad
 			}
 		}
-		if scope[ports.ScopeHuman] && scope[ports.ScopeControl] {
+		if raw.Personal && !scope[ports.ScopeRead] || !raw.Personal && scope[ports.ScopeHuman] && scope[ports.ScopeControl] {
 			return out, bad
 		}
 		nodeGrants := map[ports.NodeID]map[ports.RepoAlias]bool{}
@@ -242,6 +254,7 @@ func loadController(ctx context.Context, path string) (controllerConfig, error) 
 			nodeGrants[node], policyGrants[node] = group, repos
 		}
 		grants[id] = cluster.PrincipalGrant{Scopes: scope, Repositories: nodeGrants}
+<<<<<<< a76e21ecede43c219500009af236690055484bd0
 		p := auth.Principal{Name: id, Token: token, Scopes: scope, Repos: visible, Authority: ports.ClusterAuthority}
 		if !registerDSHSession(&p, raw.DSHSession, dshSessions) {
 			return out, bad
@@ -252,6 +265,10 @@ func loadController(ctx context.Context, path string) (controllerConfig, error) 
 			policyPrincipal["dsh_session_id"] = p.DSHSession
 		}
 		policyPrincipals[id] = policyPrincipal
+=======
+		cfg.Principals[id] = auth.Principal{Name: id, Token: token, Personal: raw.Personal, Scopes: scope, Repos: visible, Authority: ports.ClusterAuthority}
+		policyPrincipals[id] = map[string]any{"grants": policyGrants, "scopes": scopes, "token_sha256": digest}
+>>>>>>> 054459d4de615f0830684f77f5bb2b5ed40a081c
 	}
 	if cfg.StdioPrincipal != "" && cfg.Principals[cfg.StdioPrincipal].Name == "" {
 		return out, bad

@@ -13,12 +13,16 @@ type SpecSource struct {
 	SpecDirectory string // CLI only
 	Node          *NodeID
 	RawSpec       JSONDocument
+	// ExpectedNodeInstances fences selection for a persisted project dispatch.
+	ExpectedNodeInstances map[NodeID]InstanceID `json:"-"`
 }
 
 type SubmitRequest struct {
 	SpecSource
 	Key        *RequestKey // CLI may omit; network submissions require a key.
 	Foreground bool        // Standalone local CLI only.
+	// ExpectedRepository is an internal admission fence for a persisted local outbox.
+	ExpectedRepository *Repository
 }
 
 type Mutation struct {
@@ -28,8 +32,17 @@ type Mutation struct {
 
 type ResumeRequest struct {
 	Mutation
+	Automatic            bool // Internal trigger path. A durable STOP is never cleared.
 	Foreground           bool
 	LegacyTimeoutSeconds *int64
+	Expected             *ResumeBinding
+}
+
+// ResumeBinding pins a resumed task to the execution the user reviewed.
+type ResumeBinding struct {
+	Run        *RunID      `json:"run_id"`
+	Generation *Generation `json:"generation"`
+	Epoch      *Epoch      `json:"control_epoch"`
 }
 
 type RecoverRequest struct {
@@ -162,6 +175,7 @@ type TaskList struct {
 type StatusRequest struct {
 	Target       TaskTarget
 	CheckHistory bool
+	Surface      bool `json:"-"` // Includes the frozen parent and member bindings for task surfaces.
 	Commands     InputPage
 	// Set by the authorized host, never by public status request parsing.
 	IncludeRecovery bool `json:",omitempty"`
@@ -173,11 +187,18 @@ type DiffRequest struct {
 }
 
 type TraceRequest struct {
+<<<<<<< a76e21ecede43c219500009af236690055484bd0
 	Target TaskTarget
 	Cursor *EventID
 	Limit  *int
 
 	Timeline *TimelineQuery `json:",omitempty"`
+=======
+	Target        TaskTarget
+	Cursor        *EventID
+	Limit         *int
+	InputReceipts bool `json:",omitempty"` // Internal evidence projection selected by the task surface.
+>>>>>>> 054459d4de615f0830684f77f5bb2b5ed40a081c
 }
 
 // Nil paging input selects legacy recent-200. The codec emits page metadata
@@ -240,11 +261,14 @@ const (
 	EvidenceRuntime   EvidenceSection = "runtime"
 	EvidenceUsage     EvidenceSection = "usage"
 	EvidenceIncidents EvidenceSection = "incidents"
+	EvidenceRunUsage  EvidenceSection = "run_usage"
+	EvidenceTimeline  EvidenceSection = "execution_timeline"
 )
 
 type EvidenceRequest struct {
 	Target        TaskTarget
 	Section       *EvidenceSection
+	Run           *RunID // Optional exact history selection for EvidenceRunUsage.
 	Cursor        *int64
 	Limit         *int
 	Stat          bool
@@ -283,6 +307,7 @@ type TaskSummary struct {
 }
 
 type StatusView struct {
+<<<<<<< a76e21ecede43c219500009af236690055484bd0
 	Task                 TaskSummary
 	Run                  *RunRecord
 	Commands             Page[CommandRecord]
@@ -297,6 +322,23 @@ type StatusView struct {
 	LegacyWorkflow       *WorkflowRunObservation `json:"-"`
 	ParentExceptionInbox []ParentExceptionNotice `json:"-"`
 	AcceptanceOccurrence *DecisionOccurrence     `json:",omitempty"`
+=======
+	Task            TaskSummary
+	Run             *RunRecord
+	Commands        Page[CommandRecord]
+	ParentCommands  *Page[ParentCommand]
+	Execution       ExecutionView
+	Checks          []CheckReceipt
+	Criteria        []CriterionEvidence
+	Review          *ReviewReceipt
+	Parent          *ParentSnapshot
+	SurfaceMember   *ChildSnapshot `json:"-"`
+	SurfaceStopped  bool           `json:"-"`
+	SurfaceRun      *RunID         `json:"-"`
+	NodeObservation *NodeObservation
+	Document        JSONDocument            // Compatible fields supplied by the projections.
+	LegacyWorkflow  *WorkflowRunObservation `json:"-"`
+>>>>>>> 054459d4de615f0830684f77f5bb2b5ed40a081c
 }
 
 type WorkflowRunObservation struct {
@@ -309,6 +351,7 @@ type WorkflowRunObservation struct {
 }
 
 type ExecutionView struct {
+<<<<<<< a76e21ecede43c219500009af236690055484bd0
 	Policy      string
 	Source      string
 	At          *time.Time
@@ -318,6 +361,17 @@ type ExecutionView struct {
 	Handoff     *Handoff
 	Environment *RunEnvironment `json:",omitempty"`
 	Explanation Explanation
+=======
+	Policy        string
+	Source        string
+	At            *time.Time
+	Current       bool
+	Activity      Observation
+	Inputs        InputProgress
+	Handoff       *Handoff
+	InputCoverage *InputCoverage
+	Explanation   Explanation
+>>>>>>> 054459d4de615f0830684f77f5bb2b5ed40a081c
 }
 
 type Explanation struct {
@@ -403,6 +457,7 @@ const (
 	OpSubmit        Operation = "submit"
 	OpList          Operation = "list"
 	OpStatus        Operation = "status"
+	OpTaskSurface   Operation = "task_surface"
 	OpDiff          Operation = "diff"
 	OpReviews       Operation = "reviews"
 	OpTrace         Operation = "trace"

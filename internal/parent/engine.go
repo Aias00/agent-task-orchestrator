@@ -506,7 +506,10 @@ func samePlan(a, b ports.IntegrationManifest) bool {
 	if json.Unmarshal(a.Document, &x) != nil || json.Unmarshal(b.Document, &y) != nil {
 		return false
 	}
-	for _, key := range []string{"initial_base", "parent_spec_sha256", "dependencies"} {
+	for _, key := range []string{"initial_base", "parent_spec_sha256", "dependencies", "graph_revision"} {
+		if key == "graph_revision" && len(x[key]) == 0 && len(y[key]) == 0 {
+			continue
+		}
 		left, lerr := contract.CanonicalJSON(x[key])
 		right, rerr := contract.CanonicalJSON(y[key])
 		if lerr != nil || rerr != nil || string(left) != string(right) {

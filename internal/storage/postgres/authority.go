@@ -363,6 +363,7 @@ func (s *Store) admitTask(ctx context.Context, tx pgx.Tx, a ports.ClusterAdmissi
 	if a.Task.Node != nil && *a.Task.Node != t.Placement.Node {
 		return empty, nil, record.Error(ports.ErrBindingChanged)
 	}
+<<<<<<< a76e21ecede43c219500009af236690055484bd0
 	maintenance := a.Kind.StandaloneMaintenance()
 	if maintenance && (a.Task.Node == nil || a.Task.Repository != t.Task.Repository || t.Placement.Node.Instance == "") {
 		return empty, nil, record.Error(ports.ErrBindingChanged)
@@ -370,6 +371,9 @@ func (s *Store) admitTask(ctx context.Context, tx pgx.Tx, a ports.ClusterAdmissi
 	if maintenance && (a.Request.TaskID == nil || *a.Request.TaskID != t.Task.ID || len(a.Request.Arguments) == 0) {
 		return empty, nil, record.Error(ports.ErrUsage)
 	}
+=======
+	var expected *ports.ResumeBinding
+>>>>>>> 054459d4de615f0830684f77f5bb2b5ed40a081c
 	if len(a.Request.Arguments) > 0 {
 		var args map[string]json.RawMessage
 		if e = json.Unmarshal(a.Request.Arguments, &args); e != nil || args == nil {
@@ -377,6 +381,7 @@ func (s *Store) admitTask(ctx context.Context, tx pgx.Tx, a ports.ClusterAdmissi
 		}
 		delete(args, "task_id")
 		delete(args, "request_id")
+<<<<<<< a76e21ecede43c219500009af236690055484bd0
 		if a.Kind == ports.CommandAnswer || a.Kind == ports.CommandAccept {
 			args["_decision_origin"], _ = json.Marshal(a.Request.Caller.Origin)
 		}
@@ -390,6 +395,13 @@ func (s *Store) admitTask(ctx context.Context, tx pgx.Tx, a ports.ClusterAdmissi
 			if a.Kind == ports.CommandRecheck {
 				args["_prior_desired"], _ = json.Marshal(t.Desired)
 			}
+=======
+		if binding := args["expected_binding"]; a.Kind == ports.CommandResume && len(binding) != 0 {
+			if json.Unmarshal(binding, &expected) != nil || expected == nil {
+				return empty, nil, record.Error(ports.ErrUsage)
+			}
+			delete(args, "expected_binding")
+>>>>>>> 054459d4de615f0830684f77f5bb2b5ed40a081c
 		}
 		payload, e = s.canonical(args)
 		if e != nil {
@@ -413,6 +425,20 @@ func (s *Store) admitTask(ctx context.Context, tx pgx.Tx, a ports.ClusterAdmissi
 			return empty, nil, e
 		}
 	case ports.CommandResume:
+		var options struct {
+			Automatic bool `json:"automatic"`
+		}
+		if json.Unmarshal(payload, &options) != nil {
+			return empty, nil, record.Error(ports.ErrInvalidJSON)
+		}
+		if options.Automatic {
+			if t.Desired == "stop" {
+				return empty, nil, record.Error(ports.ErrStopped)
+			}
+			if t.Status != "blocked" {
+				return empty, nil, record.Error(ports.ErrNotResumable)
+			}
+		}
 		p, e := pending(ctx, tx, t.Task.ID)
 		if e != nil {
 			return empty, nil, e
@@ -421,6 +447,11 @@ func (s *Store) admitTask(ctx context.Context, tx pgx.Tx, a ports.ClusterAdmissi
 		if t.Placement.Reserved || p != nil || (t.Status != "stopped" && t.Status != "blocked" && t.Status != "waiting_input") ||
 			json.Unmarshal(t.snapshot, &snapshot) != nil || snapshot.Execution.State != "idle" || (len(snapshot.Pending) != 0 && string(snapshot.Pending) != "null" && string(snapshot.Pending) != "[]") {
 			return empty, nil, record.Error(ports.ErrNotResumable)
+		}
+		if expected != nil {
+			if !record.Equal(expected.Run, snapshot.Execution.Run) || expected.Generation != nil || !record.Equal(expected.Epoch, t.Task.ControlEpoch) {
+				return empty, nil, record.Error(ports.ErrStaleRequest)
+			}
 		}
 		t.Version++
 		_, e = tx.Exec(ctx, `UPDATE ato_cluster.tasks SET desired='run',control_version=$1,reserved=true,status='queued',error=NULL,updated_at=clock_timestamp() WHERE task_id=$2`, t.Version, t.Task.ID)

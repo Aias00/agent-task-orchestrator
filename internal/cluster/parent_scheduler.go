@@ -104,16 +104,24 @@ func (s *ParentScheduler) command(ctx context.Context, l ports.TaskLease, p port
 			Input      ports.SHA256     `json:"input_sha256"`
 			Commit     ports.GitOID     `json:"commit"`
 			Evidence   string           `json:"evidence"`
+<<<<<<< a76e21ecede43c219500009af236690055484bd0
 			ChecksOnly bool             `json:"checks_only"`
 			Occurrence string           `json:"occurrence_id"`
 			Origin     ports.Origin     `json:"_decision_origin"`
+=======
+			Automatic  bool             `json:"automatic"`
+>>>>>>> 054459d4de615f0830684f77f5bb2b5ed40a081c
 		}
 		if json.Unmarshal(cmd.Arguments, &args) != nil {
 			err = contract.Error(ports.ErrInvalidEvidence, &p.Task.ID)
 			break
 		}
+<<<<<<< a76e21ecede43c219500009af236690055484bd0
 		ctl := parent.Control{Fence: cmd.Target, Command: cmd.ID, Kind: cmd.Kind, Actor: cmd.Principal, Resolution: args.Commit, Note: []byte(args.Evidence),
 			ChecksOnly: args.ChecksOnly, OccurrenceID: args.Occurrence, Origin: args.Origin}
+=======
+		ctl := parent.Control{Fence: cmd.Target, Command: cmd.ID, Kind: cmd.Kind, Actor: cmd.Principal, Resolution: args.Commit, Note: []byte(args.Evidence), Automatic: args.Automatic}
+>>>>>>> 054459d4de615f0830684f77f5bb2b5ed40a081c
 		if cmd.Kind == ports.CommandAccept {
 			ctl.Acceptance = &ports.AcceptanceBinding{ProductID: args.Product, RunID: args.Run, Generation: args.Generation, InputSHA256: args.Input}
 		}
