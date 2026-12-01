@@ -23,7 +23,8 @@ from ato.spec import TaskError
 class UnixListenerTests(unittest.TestCase):
     def setUp(self):
         # macOS's default per-user temp paths can exceed the sockaddr_un limit.
-        root = Path(self.enterContext(TemporaryDirectory(prefix="ato-uds-", dir=Path("/tmp").resolve())))
+        directory = Path(os.environ.get("ATO_TEST_SOCKET_DIR", "/tmp")).resolve()
+        root = Path(self.enterContext(TemporaryDirectory(prefix="ato-uds-", dir=directory)))
         root.chmod(0o700)
         self.path = root / "http.sock"
         self.lock = root / "http.sock.lock"

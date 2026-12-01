@@ -28,6 +28,7 @@ def worker_network(req):
         tmp = Path(short_tmp)
         # Host go env -w settings can point outside the writable sandbox.
         args = ["--strict-config", "-c", proxy, "-c", "sandbox_workspace_write.network_access=true",
+                "-c", f"shell_environment_policy.set.ATO_TEST_SOCKET_DIR={json.dumps(short_tmp)}",
                 "-c", f"shell_environment_policy.set.GOTMPDIR={json.dumps(short_tmp)}",
                 "-c", f"shell_environment_policy.set.GOCACHE={json.dumps(str(tmp / 'go-build'))}"]
         yield args, tmp

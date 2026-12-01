@@ -73,7 +73,7 @@ def isolated_environment(root, pg_bin):
     # by the caller. Its configured artifacts are the only dependency source.
     allowed = (
         "PATH", "DEVELOPER_DIR", "SDKROOT", "CC", "CXX", "CGO_ENABLED",
-        "GOCACHE", "GOMODCACHE", "GOTMPDIR",
+        "GOCACHE", "GOMODCACHE", "GOTMPDIR", "ATO_TEST_SOCKET_DIR",
     )
     env = {key: os.environ[key] for key in allowed if key in os.environ}
     env["PATH"] = env.get("PATH", os.defpath)
@@ -110,7 +110,8 @@ def prerequisites(suite, env, pg_bin):
                 return f"Executable {binary} missing from --postgres-bin"
     if suite.endswith("_pg") or suite == "python_socket":
         try:
-            with tempfile.TemporaryDirectory(prefix="ato-mx-", dir=env["TMPDIR"]) as folder:
+            socket_root = env.get("ATO_TEST_SOCKET_DIR", "/tmp") if suite == "python_socket" else env["TMPDIR"]
+            with tempfile.TemporaryDirectory(prefix="ato-mx-", dir=socket_root) as folder:
                 with socket.socket(socket.AF_UNIX) as listener:
                     listener.bind(str(Path(folder) / "p"))
                     listener.listen()
