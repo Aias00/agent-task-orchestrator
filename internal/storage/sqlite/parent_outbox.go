@@ -44,12 +44,33 @@ func (s *Parents) WithParentNotice(ctx context.Context, id ports.TaskID, notice 
 		if err != nil || !dirty {
 			return err
 		}
-		doc, err := p.EncodeState()
-		if err != nil {
+		return saveParentOutbox(ctx, tx, &p)
+	})
+}
+
+func (s *Parents) SampleParentProgress(ctx context.Context, id ports.TaskID, interval time.Duration) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		p, err := s.parent(ctx, tx, id)
+		if err != nil || p.Mirror || p.Backend != "local" || p.Status != "running" {
 			return err
 		}
-		return affectedRow(tx, ctx, ports.ErrBindingChanged, "UPDATE workflows SET state_json=? WHERE id=? AND control_epoch=?", doc, id, p.Epoch)
+		var created float64
+		if err := tx.QueryRowContext(ctx, "SELECT created_at FROM workflows WHERE id=?", id).Scan(&created); err != nil {
+			return err
+		}
+		if !p.CaptureProgress(record.Time(created), time.Now().UTC(), interval) {
+			return nil
+		}
+		return saveParentOutbox(ctx, tx, &p)
 	})
+}
+
+func saveParentOutbox(ctx context.Context, tx *sql.Tx, p *record.Parent) error {
+	doc, err := p.EncodeState()
+	if err != nil {
+		return err
+	}
+	return affectedRow(tx, ctx, ports.ErrBindingChanged, "UPDATE workflows SET state_json=? WHERE id=? AND control_epoch=?", doc, p.Task.ID, p.Epoch)
 }
 
 func (s *Parents) ParentNoticeHistory(ctx context.Context, id ports.TaskID) (rows []map[string]any, err error) {

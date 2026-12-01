@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -18,14 +19,17 @@ func (o *Observer) dispatch(ctx context.Context) {
 
 // RunParentOutbox runs the authority-side Observer delivery loop on a controller.
 func RunParentOutbox(ctx context.Context, outbox ports.Outbox, sender ports.NoticeSender,
-	policy func(context.Context, ports.Repository) (ports.NotificationPolicy, error), fault func(ports.ErrorCode),
+	policy func(context.Context, ports.Repository) (ports.NotificationPolicy, error), progress func(context.Context) error, fault func(ports.ErrorCode),
 ) {
 	o := &Observer{
-		d:      Dependencies{ParentOutbox: outbox, ParentPolicy: policy, Sender: sender, Fault: fault},
+		d:      Dependencies{ParentOutbox: outbox, ParentPolicy: policy, ParentProgress: progress, Sender: sender, Fault: fault},
 		s:      Schedule{Poll: 2 * time.Second, ReadTimeout: 30 * time.Second, SendTimeout: 25 * time.Second},
 		report: ports.ObserverReport{Counts: make(map[ports.NoticeState]int64)},
 	}
+	var workers sync.WaitGroup
+	workers.Go(func() { periodic(ctx, time.Minute, o.sampleParents) })
 	periodic(ctx, o.s.Poll, func(ctx context.Context) { o.dispatchOutbox(ctx, outbox, true) })
+	workers.Wait()
 }
 
 func (o *Observer) dispatchOutbox(ctx context.Context, box ports.Outbox, parentAuthority bool) {
@@ -98,7 +102,7 @@ func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.No
 			return o.dispose(read, box, *c, ports.NoticeUnsupported, "INVALID_NOTICE_TARGET")
 		}
 		// The Store rechecks membership, origin and current exception inside Begin.
-	case ports.NoticeCompletion, ports.NoticeFailure, ports.NoticeQuestion, ports.NoticeWatchdog:
+	case ports.NoticeProgress, ports.NoticeCompletion, ports.NoticeFailure, ports.NoticeQuestion, ports.NoticeWatchdog:
 		if n.Origin.Kind != "codex" || n.Origin.SessionID == nil || *n.Origin.SessionID != *n.Target {
 			return o.dispose(read, box, *c, ports.NoticeUnsupported, "INVALID_NOTICE_TARGET")
 		}
@@ -107,6 +111,12 @@ func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.No
 		}
 	default:
 		return o.dispose(read, box, *c, ports.NoticeUnsupported, "UNSUPPORTED_NOTICE_KIND")
+	}
+	if n.Kind == ports.NoticeProgress {
+		subject, interval := ports.ProgressSubject(n.DedupeKey, time.Now())
+		if subject == "" || interval != p.ProgressInterval {
+			return o.dispose(read, box, *c, ports.NoticeCancelled, "PROGRESS_WINDOW_EXPIRED")
+		}
 	}
 	if o.d.Sender == nil || p.Sender.Available != nil && !*p.Sender.Available {
 		return o.release(read, box, *c, nil)

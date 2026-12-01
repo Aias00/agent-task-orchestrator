@@ -109,3 +109,22 @@ Sync the installed copy of `skills/ato/SKILL.md`,
 `skills/ato/templates/joint-review-spec.example.json` during that rollout.
 The repository changes themselves do not update running services, existing
 tasks, installed skills or credentials.
+
+## Running-task notifications in the Go runtime
+
+With the Observer running and an eligible Codex origin, ATO sends one status
+summary per running task every 10 minutes by default. In the instance's
+`$ATO_HOME/v2/settings.json`, set `"progress_notification_interval_minutes": 20`
+for a 20-minute cadence, or set it to `0` to turn off periodic summaries.
+Missing settings use the default. The Observer reads changes during sampling
+and delivery. Inspect the effective interval with `ato system notification-policy`.
+Global notification and repository mute settings also apply.
+
+A standalone run's first summary is due after a full interval. Local and
+cluster parent authorities send one aggregate with passed and running child
+counts and final acceptance status while the parent is running. The parent
+cadence is measured from parent creation. Cluster delivery requires the
+scheduler's parent notification loop on the controller. Each host uses its
+own instance settings. Sampling, dispatch, and queue availability affect
+delivery time. Only the current interval is eligible after downtime. A new
+standalone run has its own clock, and a settled run's queued summary expires.

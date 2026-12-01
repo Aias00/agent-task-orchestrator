@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
@@ -113,5 +114,42 @@ func TestParentOutboxNoRunPersistsAcrossReopenAndFencesSettlement(t *testing.T) 
 	visible, err := p.Parent(ctx, f.ParentID)
 	if err != nil || strings.Contains(string(visible.Document), record.ParentNoticeField) {
 		t.Fatalf("checkpoint exposed private outbox %s %v", visible.Document, err)
+	}
+}
+
+func TestParentProgressDedupesAndCancelsAfterStop(t *testing.T) {
+	p, ctx, _, f := fixtureParentLaunch(t)
+	err := p.write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE workflows SET created_at=?,status='running',state_json=json_set(state_json,
+			'$.status','running','$.origin',json_array('codex',?),'$.nodes.child.state','running') WHERE id=?`,
+			record.Now()-11*60, fixtureSession, f.ParentID)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := p.SampleParentProgress(ctx, f.ParentID, 10*time.Minute); err != nil {
+			t.Fatal(err)
+		}
+	}
+	box := record.ParentOutbox{Store: p}
+	pending, err := box.Pending(ctx)
+	if err != nil || len(pending) != 1 || pending[0].Kind != ports.NoticeProgress ||
+		pending[0].TaskID != f.ParentID || !strings.Contains(pending[0].Body, "1 项处于运行状态") {
+		t.Fatalf("expected one parent summary, got %+v %v", pending, err)
+	}
+	claim, err := box.Claim(ctx, pending[0])
+	if err != nil || claim == nil {
+		t.Fatalf("expected live claim, got %+v %v", claim, err)
+	}
+	if err := p.write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "UPDATE workflows SET stop_requested=1 WHERE id=?", f.ParentID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := box.Begin(ctx, *claim, nil); err != nil || a != nil {
+		t.Fatalf("stopped parent reached delivery %+v %v", a, err)
 	}
 }

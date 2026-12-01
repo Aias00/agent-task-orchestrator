@@ -21,6 +21,7 @@ var Version = "2.4.0-go-dev"
 
 type settings struct {
 	Guest             *platform.GuestSettings `json:"macos_test_guest"`
+	ProgressMinutes   json.RawMessage         `json:"progress_notification_interval_minutes"`
 	Notifications     *bool                   `json:"notifications_enabled"`
 	MutedRepos        []json.RawMessage       `json:"muted_repos"`
 	QueueBin          string                  `json:"codex_queue_bin"`

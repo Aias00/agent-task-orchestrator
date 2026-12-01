@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestQueueBinaryAndObserverEnvironment(t *testing.T) {
@@ -54,5 +55,18 @@ func TestQueueBinaryAndObserverEnvironment(t *testing.T) {
 	t.Setenv("ATO_QUEUE_BIN", "missing-queue")
 	if got, err := queueBinary(""); err == nil || got != "" {
 		t.Fatal("an invalid queue override should fail without selecting a different binary")
+	}
+}
+
+func TestProgressNotificationPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		raw     string
+		minutes int
+	}{{"", 10}, {"0", 0}, {"3", 3}, {"-1", 0}, {`"invalid"`, 0}} {
+		cfg := settings{ProgressMinutes: []byte(tc.raw)}
+		policy := cfg.noticePolicy()
+		if !policy.Enabled || policy.ProgressInterval != time.Duration(tc.minutes)*time.Minute {
+			t.Errorf("setting %q yielded %+v", tc.raw, policy)
+		}
 	}
 }

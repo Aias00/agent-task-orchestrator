@@ -60,7 +60,7 @@ func noticeByID(ctx context.Context, tx *sql.Tx, id ports.NoticeID) (*noticeRow,
 
 func knownNotice(kind ports.NoticeKind) bool {
 	switch kind {
-	case ports.NoticeCompletion, ports.NoticeFailure, ports.NoticeQuestion, ports.NoticeWatchdog, ports.NoticeParent, ports.NoticeParentBlocked, ports.NoticeParentInput:
+	case ports.NoticeProgress, ports.NoticeCompletion, ports.NoticeFailure, ports.NoticeQuestion, ports.NoticeWatchdog, ports.NoticeParent, ports.NoticeParentBlocked, ports.NoticeParentInput:
 		return true
 	}
 	return false
@@ -304,6 +304,17 @@ func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parent *po
 			}
 		} else if row.Origin.Kind != "codex" || !record.Equal(row.Origin.SessionID, row.Target) {
 			return nil
+		}
+		if row.Kind == ports.NoticeProgress {
+			var run ports.RunID
+			if e = tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT r.id FROM tasks t JOIN runs r ON r.id=t.active_run_id AND r.task_id=t.id
+				WHERE t.id=? AND t.status='running' AND t.stop_requested=0 AND r.phase='running'), '')`, row.TaskID).Scan(&run); e != nil {
+				return e
+			}
+			subject, _ := ports.ProgressSubject(row.DedupeKey, now)
+			if run == "" || subject != string(run) {
+				return affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state='cancelled',error='PROGRESS_RUN_INACTIVE',updated_at=?,delivery_json='{}' WHERE id=? AND state='claimed'`, record.Unix(now), row.ID)
+			}
 		}
 		if row.Kind == ports.NoticeQuestion {
 			var open bool

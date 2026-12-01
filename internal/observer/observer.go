@@ -44,23 +44,24 @@ type DiffReader interface {
 }
 
 type Dependencies struct {
-	Role         Role // Only the execution host may construct a writer. Mirrors consume projections.
-	Lifetime     context.Context
-	Locks        ports.HostLocks
-	LockPath     string
-	Process      ports.ProcessIdentity
-	Rows         TaskReader
-	Parents      ParentReader // Local parent read model, required for LocalAuthority.
-	Outbox       ports.Outbox
-	ParentOutbox ports.Outbox
-	ParentPolicy func(context.Context, ports.Repository) (ports.NotificationPolicy, error)
-	History      HistoryReader
-	Watchdog     ports.WatchdogTx
-	Inspect      ProcessReader
-	Diff         DiffReader
-	Activity     func(ports.TaskID, ports.RunID) *time.Time
-	Policy       func(context.Context, *ports.RepoKey) (ports.NotificationPolicy, error)
-	Sender       ports.NoticeSender // Explicit opt-in. A nil sender leaves authorized rows pending.
+	Role           Role // Only the execution host may construct a writer. Mirrors consume projections.
+	Lifetime       context.Context
+	Locks          ports.HostLocks
+	LockPath       string
+	Process        ports.ProcessIdentity
+	Rows           TaskReader
+	Parents        ParentReader // Local parent read model, required for LocalAuthority.
+	Outbox         ports.Outbox
+	ParentOutbox   ports.Outbox
+	ParentProgress func(context.Context) error
+	ParentPolicy   func(context.Context, ports.Repository) (ports.NotificationPolicy, error)
+	History        HistoryReader
+	Watchdog       ports.WatchdogTx
+	Inspect        ProcessReader
+	Diff           DiffReader
+	Activity       func(ports.TaskID, ports.RunID) *time.Time
+	Policy         func(context.Context, *ports.RepoKey) (ports.NotificationPolicy, error)
+	Sender         ports.NoticeSender // Explicit opt-in. A nil sender leaves authorized rows pending.
 	// Fault receives only fixed codes. It must return promptly.
 	Fault func(ports.ErrorCode)
 }
@@ -199,6 +200,9 @@ func (o *Observer) NotificationPolicy(ctx context.Context, repo *ports.RepoKey) 
 func (o *Observer) serve(ctx context.Context, l *loop, lease ports.FileLease, started time.Time) {
 	defer l.cancel()
 	var workers sync.WaitGroup
+	if o.d.ParentProgress != nil {
+		workers.Go(func() { periodic(ctx, time.Minute, o.sampleParents) })
+	}
 	workers.Go(func() { periodic(ctx, o.s.Poll, o.dispatch) })
 	workers.Go(func() { periodic(ctx, o.s.Sample, func(ctx context.Context) { o.sample(ctx, started) }) })
 	periodic(ctx, o.s.Poll, func(context.Context) {
@@ -216,6 +220,12 @@ func (o *Observer) serve(ctx context.Context, l *loop, lease ports.FileLease, st
 	o.active = nil
 	close(l.done)
 	o.mu.Unlock()
+}
+
+func (o *Observer) sampleParents(ctx context.Context) {
+	if err := o.d.ParentProgress(ctx); err != nil {
+		o.fault(ctx, "PARENT_PROGRESS_UNAVAILABLE")
+	}
 }
 
 func periodic(ctx context.Context, interval time.Duration, work func(context.Context)) {

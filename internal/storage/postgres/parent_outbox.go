@@ -58,12 +58,34 @@ func (s *Store) WithParentNotice(ctx context.Context, id ports.TaskID, notice po
 		if err != nil || !dirty {
 			return err
 		}
-		raw, err := p.EncodeState()
-		if err != nil {
+		return saveParentOutbox(ctx, tx, &p.Parent)
+	})
+}
+
+func (s *Store) SampleParentProgress(ctx context.Context, id ports.TaskID, interval time.Duration) error {
+	return s.tx(ctx, false, true, func(tx pgx.Tx) error {
+		p, err := s.parent(ctx, tx, id, true)
+		if err != nil || p.Status != "running" {
 			return err
 		}
-		return changed(ctx, tx, ports.ErrBindingChanged, "UPDATE ato_cluster.workflows SET state=$1::jsonb WHERE id=$2 AND control_epoch=$3", raw, id, p.Epoch)
+		var created float64
+		var now time.Time
+		if err := tx.QueryRow(ctx, "SELECT created_at,clock_timestamp() FROM ato_cluster.workflows WHERE id=$1", id).Scan(&created, &now); err != nil {
+			return err
+		}
+		if !p.CaptureProgress(record.Time(created), now.UTC(), interval) {
+			return nil
+		}
+		return saveParentOutbox(ctx, tx, &p.Parent)
 	})
+}
+
+func saveParentOutbox(ctx context.Context, tx pgx.Tx, p *record.Parent) error {
+	raw, err := p.EncodeState()
+	if err != nil {
+		return err
+	}
+	return changed(ctx, tx, ports.ErrBindingChanged, "UPDATE ato_cluster.workflows SET state=$1::jsonb WHERE id=$2 AND control_epoch=$3", raw, p.Task.ID, p.Epoch)
 }
 
 func (s *Store) ParentNoticeHistory(ctx context.Context, id ports.TaskID) (rows []map[string]any, err error) {

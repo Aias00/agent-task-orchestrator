@@ -536,6 +536,30 @@ func (o *Observer) syncAlerts(ctx context.Context, task ports.TaskRecord, at tim
 			err = errUnavailable
 		}
 	}
+	if err == nil && failureErr == nil && task.Summary.State == "running" && task.Origin.Kind == "codex" &&
+		task.Summary.Task.ParentID == nil && task.Origin.SessionID != nil && uuid.MatchString(*task.Origin.SessionID) &&
+		run != nil && d.Phase == ports.RunRunning && d.StartedAt != nil {
+		policy, e := o.d.Policy(ctx, &task.Summary.Task.Repository.Key)
+		if e != nil {
+			return e
+		}
+		start := time.Unix(0, int64(*d.StartedAt*1e9))
+		key := ports.ProgressKey(string(*run), start, at, policy.ProgressInterval)
+		if key != "" && !keys[key] && policy.Enabled && !slices.Contains(policy.Muted, task.Summary.Task.Repository.Key) {
+			body := fmt.Sprintf("ATO 任务 %s 已运行 %d 分钟。%s 采样时执行状态为 %s。", id, int(at.Sub(start).Minutes()), at.UTC().Format(time.RFC3339), d.Execution)
+			switch d.Responsible {
+			case "worker":
+				body += "当前由 worker 执行。"
+			case "reviewer":
+				body += "当前处于审阅阶段。"
+			}
+			if d.OutputAt != nil {
+				body += fmt.Sprintf("最近一次输出或工具活动在 %s。", time.Unix(0, int64(*d.OutputAt*1e9)).UTC().Format(time.RFC3339))
+			}
+			err = o.d.Outbox.Enqueue(ctx, ports.Notification{TaskID: id, Kind: ports.NoticeProgress, DedupeKey: key,
+				Target: task.Origin.SessionID, Origin: task.Origin, Repository: task.Summary.Task.Repository, Body: body})
+		}
+	}
 	if failureErr != nil {
 		return failureErr
 	}

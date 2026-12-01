@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
@@ -25,8 +26,10 @@ func (s *Services) NotificationPolicy(ctx context.Context, repo string) (map[str
 	if muted == nil {
 		muted = []json.RawMessage{}
 	}
-	out := map[string]any{"notifications_enabled": cfg.Notifications == nil || *cfg.Notifications,
-		"muted_repos": muted, "repo": nil, "repo_muted": nil}
+	policy := cfg.noticePolicy()
+	out := map[string]any{"notifications_enabled": policy.Enabled,
+		"progress_notification_interval_minutes": int64(policy.ProgressInterval / time.Minute),
+		"muted_repos":                            muted, "repo": nil, "repo_muted": nil}
 	if repo != "" {
 		c := contract.Codec{Exec: platform.Executor{}, ATOHome: s.Layout.Home}
 		r, err := c.ResolveRepository(ctx, repo)

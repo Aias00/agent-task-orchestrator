@@ -445,7 +445,7 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 		if n.Reason != nil {
 			switch *n.Reason {
 			case "REPOSITORY_MUTED", "NOTIFICATIONS_DISABLED", "INVALID_NOTICE_TARGET", "QUESTION_NOT_OPEN",
-				"WATCHDOG_ALERT_INACTIVE", "PARENT_TASK_NOT_COMPLETED", "PARENT_EXCEPTION_INACTIVE":
+				"WATCHDOG_ALERT_INACTIVE", "PROGRESS_RUN_INACTIVE", "PROGRESS_WINDOW_EXPIRED", "PARENT_TASK_NOT_COMPLETED", "PARENT_EXCEPTION_INACTIVE":
 				reason = *n.Reason
 			default:
 				reason = "DELIVERY_FAILED"

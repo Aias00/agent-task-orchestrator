@@ -16,6 +16,7 @@ var dshSessionID = regexp.MustCompile(`^session-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-
 func (id DSHSessionID) Valid() bool { return dshSessionID.MatchString(string(id)) }
 
 const (
+	NoticeProgress      NoticeKind = "progress"
 	NoticeCompletion    NoticeKind = "completion"
 	NoticeFailure       NoticeKind = "failure"
 	NoticeQuestion      NoticeKind = "question"
@@ -109,9 +110,10 @@ type NoticeSender interface {
 }
 
 type NotificationPolicy struct {
-	Enabled bool
-	Muted   []RepoKey
-	Sender  CapabilityDiagnostic
+	ProgressInterval time.Duration
+	Enabled          bool
+	Muted            []RepoKey
+	Sender           CapabilityDiagnostic
 }
 
 type WatchdogSample struct {

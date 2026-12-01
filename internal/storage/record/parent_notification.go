@@ -60,13 +60,17 @@ func (p Parent) noticeOrigin() ports.SubmissionOrigin {
 	return ports.SubmissionOrigin{}
 }
 
-func (p Parent) noticeCurrent(n ParentNotification) bool {
+func (p Parent) noticeCurrent(n ParentNotification, now time.Time) bool {
 	origin := p.noticeOrigin()
 	if p.Stop || p.Status == "completed" || p.Status == "stopped" || origin.SessionID == nil ||
 		!Equal(origin.SessionID, n.Notice.Target) || !Equal(origin.SessionID, n.Notice.Origin.SessionID) ||
 		n.Notice.Origin.Kind != origin.Kind || n.Notice.TaskID != p.Task.ID || n.Owner != p.Task.Owner ||
 		n.Epoch != p.Epoch || n.Notice.Repository != p.noticeRepository(n.Member) {
 		return false
+	}
+	if n.Notice.Kind == ports.NoticeProgress {
+		subject, _ := ports.ProgressSubject(n.Notice.DedupeKey, now)
+		return n.Member == "" && p.Status == "running" && origin.Kind == "codex" && subject == string(p.Task.ID)
 	}
 	if n.Member == "" {
 		// An aggregate notice is used only for a parent-level exception.
@@ -193,6 +197,54 @@ func (n ParentNotification) binding() ports.SHA256 {
 	return Digest(raw)
 }
 
+// CaptureProgress records one aggregate snapshot per due window on the owning authority.
+func (p *Parent) CaptureProgress(created, now time.Time, interval time.Duration) bool {
+	origin := p.noticeOrigin()
+	if origin.Kind != "codex" || p.Status != "running" || p.Stop {
+		return false
+	}
+	key := ports.ProgressKey(string(p.Task.ID), created, now, interval)
+	if key == "" {
+		return false
+	}
+	id := ports.NoticeID("notice-" + string(Digest([]byte(key)))[:32])
+	if _, exists := p.Notifications[id]; exists {
+		return false
+	}
+	passed, running := 0, 0
+	for _, c := range p.Children {
+		switch c.State {
+		case "passed":
+			passed++
+		case "running":
+			running++
+		}
+	}
+	body := fmt.Sprintf("ATO 父任务 %s 已创建 %d 分钟。子任务 %d/%d 已通过，%d 项处于运行状态。", p.Task.ID, int(now.Sub(created).Minutes()), passed, len(p.Children), running)
+	if p.Final.State == "running" {
+		body += "当前正在最终验收。"
+	}
+	if receipts, err := p.outbox(); err == nil && len(receipts.Events) > 0 {
+		var last ReceiptEvent
+		if json.Unmarshal(receipts.Events[len(receipts.Events)-1], &last) == nil && last.At > 0 {
+			body += fmt.Sprintf("最近阶段回执时间 %s。", Time(last.At).UTC().Format(time.RFC3339))
+		}
+	}
+	if p.Notifications == nil {
+		p.Notifications = make(map[ports.NoticeID]ParentNotification)
+	}
+	p.Notifications[id] = ParentNotification{Owner: p.Task.Owner, Epoch: p.Epoch, Notice: ports.Notification{
+		ID: id, Kind: ports.NoticeProgress, TaskID: p.Task.ID, DedupeKey: key, Target: origin.SessionID, Origin: origin,
+		Repository: p.noticeRepository(""), Body: body, State: ports.NoticePending, UpdatedAt: now,
+	}}
+	return true
+}
+
+type ParentProgressStore interface {
+	ActiveParents(context.Context, *ports.TaskID, int) ([]ports.TaskID, error)
+	SampleParentProgress(context.Context, ports.TaskID, time.Duration) error
+}
+
 type ParentNoticeStore interface {
 	PendingParentNotices(context.Context) ([]ports.Notification, error)
 	WithParentNotice(context.Context, ports.TaskID, ports.NoticeID, bool, func(*Parent, bool, time.Time) (bool, error)) error
@@ -210,7 +262,7 @@ func (o ParentOutbox) Claim(ctx context.Context, n ports.Notification) (out *por
 		if !ok || (row.Notice.State != ports.NoticePending && !(row.Notice.State == ports.NoticeClaimed && !now.Before(row.Expires))) {
 			return false, nil
 		}
-		if row.Notice.Origin.Kind != "codex" || !p.noticeCurrent(row) {
+		if row.Notice.Origin.Kind != "codex" || !p.noticeCurrent(row, now) {
 			row.setState(ports.NoticeCancelled, now)
 			p.Notifications[n.ID] = row
 			return true, nil
@@ -245,7 +297,7 @@ func (o ParentOutbox) Begin(ctx context.Context, c ports.NoticeClaim, _ *ports.P
 		if !ok || !row.claimed(c, now) {
 			return false, nil
 		}
-		if !allowed || row.Notice.Origin.Kind != "codex" || !p.noticeCurrent(row) {
+		if !allowed || row.Notice.Origin.Kind != "codex" || !p.noticeCurrent(row, now) {
 			row.setState(ports.NoticeCancelled, now)
 			p.Notifications[n.ID] = row
 			return true, nil
@@ -341,7 +393,7 @@ func (p Parent) ReadNoticeInbox(c ports.Caller) []ports.ParentExceptionNotice {
 			continue
 		}
 		row := ports.ParentExceptionNotice{ID: n.Notice.ID, Kind: n.Notice.Kind, State: n.Notice.State, Epoch: n.Epoch,
-			Member: n.Member, MemberID: n.MemberID, RunID: n.RunID, Current: p.noticeCurrent(n),
+			Member: n.Member, MemberID: n.MemberID, RunID: n.RunID, Current: p.noticeCurrent(n, time.Now()),
 			Body: n.Notice.Body, Repository: n.Notice.Repository}
 		if n.Member != "" {
 			row.Generation = &n.Generation

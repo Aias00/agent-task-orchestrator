@@ -38,7 +38,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	key := fs.String("tls-key", "", "")
 	uds := fs.String("uds", "", "")
 	stdio := fs.Bool("stdio", false, "")
-	parentNotices := fs.Bool("parent-notifications", false, "deliver parent exceptions from this controller host")
+	parentNotices := fs.Bool("parent-notifications", false, "deliver parent status summaries and exceptions from this controller host")
 	confirm := fs.Bool("confirm", false, "")
 	targetSchema := fs.Int("target-schema", 0, "PG schema required by Python v2.4.0")
 	expected := fs.String("expected-policy-sha256", "", "")

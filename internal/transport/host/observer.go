@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -151,6 +152,7 @@ func (s *Services) ServeObserver(ctx context.Context) error {
 		return contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
 	layout := s.Layout
+	var progress func(context.Context) error
 	var parents observer.ParentReader
 	var parentOutbox ports.Outbox
 	role := observer.NodeAuthority
@@ -159,6 +161,7 @@ func (s *Services) ServeObserver(ctx context.Context) error {
 			return contract.Error(ports.ErrUnsupportedCapability, nil)
 		}
 		parents, role = s.Parents, observer.LocalAuthority
+		progress = layout.parentProgressSampler(s.Parents)
 		parentOutbox = record.ParentOutbox{Store: s.Parents}
 	}
 	inspector := platform.Inspector{}
@@ -177,13 +180,13 @@ func (s *Services) ServeObserver(ctx context.Context) error {
 	o, err := observer.New(observer.Dependencies{
 		Role: role, Lifetime: ctx, Locks: platform.Locks{},
 		LockPath: filepath.Join(layout.StateRoot, "observer.lock"), Process: process, Rows: s.Local,
-		Parents: parents, Outbox: s.Local, ParentOutbox: parentOutbox, ParentPolicy: layout.ParentNotificationPolicy, History: s.Local, Watchdog: s.Local, Inspect: inspector, Diff: s.Queries.Git,
+		Parents: parents, ParentProgress: progress, Outbox: s.Local, ParentOutbox: parentOutbox, ParentPolicy: layout.ParentNotificationPolicy, History: s.Local, Watchdog: s.Local, Inspect: inspector, Diff: s.Queries.Git,
 		Activity: func(task ports.TaskID, run ports.RunID) *time.Time {
 			return runtime.ActivityAt(layout.RuntimeRoot, task, run)
 		},
 		Policy: func(ctx context.Context, key *ports.RepoKey) (ports.NotificationPolicy, error) {
 			cfg, err := readSettings(layout)
-			policy := ports.NotificationPolicy{Enabled: cfg.Notifications == nil || *cfg.Notifications}
+			policy := cfg.noticePolicy()
 			if key != nil && len(cfg.MutedRepos) > 0 {
 				rows, readErr := s.Local.Tasks(ctx, key)
 				if readErr != nil {
@@ -291,19 +294,67 @@ func queueBinary(configured string) (string, error) {
 	return (provider.Adapter{}).ResolveExecutable(ports.ProviderCodex), nil
 }
 
+func (cfg settings) noticePolicy() ports.NotificationPolicy {
+	var minutes int64 = 10
+	if len(cfg.ProgressMinutes) != 0 {
+		if err := json.Unmarshal(cfg.ProgressMinutes, &minutes); err != nil {
+			minutes = 0
+		}
+	}
+	// Invalid intervals suppress progress only. Critical notices still use the normal policy.
+	var interval time.Duration
+	if minutes > 0 && minutes <= math.MaxInt64/int64(time.Minute) {
+		interval = time.Duration(minutes) * time.Minute
+	}
+	return ports.NotificationPolicy{Enabled: cfg.Notifications == nil || *cfg.Notifications, ProgressInterval: interval}
+}
+
 func (l Layout) ParentNotificationPolicy(_ context.Context, repo ports.Repository) (ports.NotificationPolicy, error) {
 	cfg, err := readSettings(l)
-	policy := ports.NotificationPolicy{Enabled: cfg.Notifications == nil || *cfg.Notifications}
+	policy := cfg.noticePolicy()
 	if cfg.muted(repo.Root) {
 		policy.Muted = append(policy.Muted, repo.Key)
 	}
 	return policy, err
 }
 
+func (l Layout) parentProgressSampler(store record.ParentProgressStore) func(context.Context) error {
+	return func(ctx context.Context) error {
+		cfg, err := readSettings(l)
+		if err != nil {
+			return err
+		}
+		policy := cfg.noticePolicy()
+		if !policy.Enabled || policy.ProgressInterval == 0 {
+			return nil
+		}
+		var cursor *ports.TaskID
+		var firstErr error
+		for {
+			ids, err := store.ActiveParents(ctx, cursor, 100)
+			if err != nil {
+				return err
+			}
+			for _, id := range ids {
+				if err := store.SampleParentProgress(ctx, id, policy.ProgressInterval); err != nil && firstErr == nil {
+					firstErr = err
+				}
+			}
+			if len(ids) < 100 {
+				return firstErr
+			}
+			cursor = &ids[len(ids)-1]
+		}
+	}
+}
+
 // ClusterParentObserver attaches delivery to the designated controller host.
 // The authority commits and fences attempts even if the controller exits.
-func (l Layout) ClusterParentObserver(store record.ParentNoticeStore, fault func(ports.ErrorCode)) func(context.Context) {
+func (l Layout) ClusterParentObserver(store interface {
+	record.ParentNoticeStore
+	record.ParentProgressStore
+}, fault func(ports.ErrorCode)) func(context.Context) {
 	return func(ctx context.Context) {
-		observer.RunParentOutbox(ctx, record.ParentOutbox{Store: store}, codexNoticeSender{layout: l}, l.ParentNotificationPolicy, fault)
+		observer.RunParentOutbox(ctx, record.ParentOutbox{Store: store}, codexNoticeSender{layout: l}, l.ParentNotificationPolicy, l.parentProgressSampler(store), fault)
 	}
 }
