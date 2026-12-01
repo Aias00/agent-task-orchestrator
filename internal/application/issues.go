@@ -138,6 +138,15 @@ func (a *Projects) UpdateIssue(ctx context.Context, caller ports.Caller, q ports
 			func(i *ports.Issue, e *ports.IssueEvent) (ports.Issue, error) {
 				patchField(patch.Title, &i.Title, "title", e)
 				patchField(patch.Objective, &i.Objective, "objective", e)
+				if patch.Stage != nil {
+					flow, err := tx.Workflow(i.ID)
+					if err != nil {
+						return ports.Issue{}, err
+					}
+					if flow != nil {
+						return ports.Issue{}, api(ports.ErrForbidden)
+					}
+				}
 				patchField(patch.Stage, &i.Stage, "stage", e)
 				patchField(patch.Priority, &i.Priority, "priority", e)
 				patchField(patch.Due, &i.Due, "due", e)
@@ -166,6 +175,13 @@ func (a *Projects) AssignIssue(ctx context.Context, caller ports.Caller, q ports
 	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
 		out, err = changeIssue(a, tx, caller, q, ports.IssueWrite, "issue.assigned", []any{assignee, reason},
 			func(i *ports.Issue, e *ports.IssueEvent) (ports.Issue, error) {
+				flow, err := tx.Workflow(i.ID)
+				if err != nil {
+					return ports.Issue{}, err
+				}
+				if flow != nil {
+					return ports.Issue{}, api(ports.ErrForbidden)
+				}
 				if assignee != "" {
 					p, err := tx.Principal(assignee)
 					if err != nil {
@@ -301,7 +317,8 @@ func (a *Projects) IssueTimeline(ctx context.Context, caller ports.Caller, issue
 		return out, err
 	}
 	err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
-		if _, err := a.AuthorizeIssueIn(tx, caller, issue, ports.IssueRead); err != nil {
+		visible, err := a.AuthorizeIssueIn(tx, caller, issue, ports.IssueRead)
+		if err != nil {
 			return err
 		}
 		events, err := tx.Events(issue, after, limit+1)
@@ -332,7 +349,26 @@ func (a *Projects) IssueTimeline(ctx context.Context, caller ports.Caller, issue
 			if event.Event.Effect != nil && event.Event.Actor != caller.Principal {
 				event.Event.Effect = nil
 			}
-			out.Items = append(out.Items, event.Event)
+			item := event.Event
+			if item.Repair != nil {
+				allowed, err := a.teamEvidenceVisible(ctx, tx, caller, issue, item.Repair.Request.Target)
+				if err != nil {
+					return err
+				}
+				if !allowed || visible.Role == ports.ProjectGuest {
+					item.Repair, item.Reason = nil, ""
+				}
+			}
+			if item.Evidence != nil {
+				allowed, err := a.teamEvidenceVisible(ctx, tx, caller, issue, item.Evidence.Target)
+				if err != nil {
+					return err
+				}
+				if !allowed || visible.Role == ports.ProjectGuest {
+					item.Evidence, item.Reason = nil, ""
+				}
+			}
+			out.Items = append(out.Items, item)
 			after = event.Position
 		}
 		out.NextCursor = projectCursor(after, scope)

@@ -47,7 +47,7 @@ func newServer(gw *gateway.Gateway, principal auth.Principal) *mcpsdk.Server {
 	})
 	for op, meta := range catalog.LocalOperations {
 		_, collaboration := catalog.WorkbenchFields[op]
-		if meta.MCPTool == "" || !principal.HasScope(op) || collaboration && gw.Backend.Projects == nil {
+		if meta.MCPTool == "" || !principal.HasScope(op) || (collaboration || catalog.Collaboration(op)) && gw.Backend.Projects == nil {
 			continue
 		}
 		tool := &mcpsdk.Tool{

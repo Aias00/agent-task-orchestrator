@@ -248,6 +248,8 @@ func runProject(ctx context.Context, opts Options, argv []string) int {
 		return callWorkbench(ctx, opts, argv[1:])
 	case "resources":
 		return runProjectResources(ctx, opts, argv[1:])
+	case "collaborate":
+		return runCollaboration(ctx, opts, auth.LocalCaller(), argv[1:])
 	case "validate":
 		return localSpec(ctx, opts, argv[1:], false)
 	case "recheck", "cleanup":
@@ -397,7 +399,8 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 		MCPPath: "/mcp",
 	}
 	handler := svc.NewHandler()
-	defer startWorkbenchWorker(ctx, opts.Gateway)()
+	stopProjects := startProjectDispatch(ctx, opts, opts.Gateway.Backend.Projects)
+	defer stopProjects()
 	return serveRole(ctx, opts, netJoin(host, port), uds, "", "", handler)
 }
 

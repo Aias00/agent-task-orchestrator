@@ -265,7 +265,7 @@ func (a *Projects) PublishDraft(ctx context.Context, c ports.Caller, key ports.R
 					return out, err
 				}
 				event := ports.IssueEvent{Issue: result.Issue.ID, Revision: 1, Actor: c.Principal, Kind: "issue.dispatch_queued"}
-				receipt, err := insertIssueDispatch(tx, c, result.Issue.ID, result.Issue.Project, &event, q)
+				receipt, err := a.insertIssueDispatch(ctx, tx, c, result.Issue, &event, q)
 				if err != nil {
 					return out, err
 				}

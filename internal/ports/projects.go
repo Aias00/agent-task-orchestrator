@@ -145,6 +145,8 @@ type IssueEvent struct {
 	Related  IssueID          `json:"related_issue_id,omitempty"`
 	Dispatch DispatchID       `json:"dispatch_id,omitempty"`
 	Effect   *IssueTaskEffect `json:"task_effect,omitempty"`
+	Evidence *TeamTaskFacts   `json:"evidence,omitempty"`
+	Repair   *IssueRepair     `json:"repair,omitempty"`
 }
 
 type ProjectAccess string
@@ -183,6 +185,7 @@ type LinkIssueTask struct {
 
 type QueueIssueDispatch struct {
 	IssueMutation
+	Agents     []TeamPlacement `json:",omitempty"`
 	Repository RepoAlias
 	Node       *NodeID
 	Spec       JSONDocument

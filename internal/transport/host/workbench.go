@@ -2,9 +2,9 @@ package host
 
 import (
 	"context"
-	"errors"
+
 	"maps"
-	"os"
+
 	"slices"
 	"time"
 
@@ -15,34 +15,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
-
-
-
-func (s *Services) openProjects(ctx context.Context) error {
-	if s.App.NodeStore {
-		return nil
-	}
-	if _, err := os.Stat(sqlite.ProjectPath(s.Layout.TasksDB)); errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	store, err := sqlite.OpenProjects(ctx, s.Layout.TasksDB, projectControlID(), false)
-	if err != nil {
-		var api *ports.APIError
-		if errors.As(err, &api) && api.Code == ports.ErrUnsupportedVersion {
-			// Continue serving existing task interfaces until an explicit upgrade.
-			return nil
-		}
-		return err
-	}
-	s.ProjectStore = store
-	s.Gateway.Backend.Projects = &application.Projects{Repository: store, Tasks: application.NativeProjectTasks{
-		Authorizer: s.Gateway.Backend.Authorizer, Backend: s.App,
-	}}
-	s.Gateway.Backend.Projects.ResolveAttachment = s.resolveGitAttachment
-	return nil
-}
 
 func (s *Services) MigrateProjects(ctx context.Context, cfg auth.Config) (ports.Project, error) {
 	if s.App.NodeStore {

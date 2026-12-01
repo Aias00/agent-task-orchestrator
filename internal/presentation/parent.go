@@ -22,7 +22,7 @@ func (p *Projector) ParentSnapshot(snap *ports.ParentSnapshot) map[string]any {
 	out := map[string]any{
 		"task_id": string(snap.Task.ID), "repo": snap.Task.Repository.Alias,
 		"status": string(snap.Status), "stop_requested": snap.Stop, "control_epoch": snap.Epoch,
-		"updated_at": publicTime(&snap.Updated), "children": children, "final_acceptance": final,
+		"updated_at": publicTime(&snap.Updated), "graph_revision": len(snap.Graph), "children": children, "final_acceptance": final,
 		"runtime_evidence": ParentRuntimeEvidence(snap.Task.ID, members),
 		"execution_policy": ports.ObserverOnly, "execution_deadline": nil,
 	}

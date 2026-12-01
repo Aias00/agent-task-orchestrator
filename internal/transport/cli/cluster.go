@@ -29,6 +29,9 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
 	action := argv[0]
+	if action == "collaborate" {
+		return runClusterCollaboration(ctx, opts, argv[1:])
+	}
 	fs := flag.NewFlagSet("cluster "+action, flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
 	config := fs.String("config", "", "")
@@ -111,18 +114,11 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	service.ProtectedValues = cfg.Secrets
 	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Health: service, Authorizer: service.Auth,
 		Codec: contract.Codec{}, Projector: presentation.New(), Pricing: cfg.Auth.InsightPricing}}
-	_, isWorkbench := catalog.WorkbenchFields[op]
-	if action == "serve" || action == "mcp" || action == "scheduler" || isWorkbench {
-		repo, err := cfg.Store.OpenProjects(ctx, false)
-		if err == nil {
-			gw.Backend.Projects = &application.Projects{Repository: repo, Tasks: application.NativeProjectTasks{Authorizer: service.Auth, Backend: service}}
-		} else {
-			var api *ports.APIError
-			if !errors.As(err, &api) || (api.Code != ports.ErrUnsupportedVersion && api.Code != ports.ErrClusterSchemaMismatch) {
-				return emit(opts, envelope.FromError(err))
-			}
-		}
+	projects, err := openClusterProjects(ctx, cfg, service, scheduler, false)
+	if err != nil {
+		return emit(opts, envelope.FromError(err))
 	}
+	gw.Backend.Projects = projects
 	principal := cfg.Auth.Principals[cfg.Auth.StdioPrincipal]
 	switch action {
 	case "serve":
@@ -139,7 +135,8 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		}
 		return 0
 	case "scheduler":
-		defer startWorkbenchWorker(ctx, gw)()
+		stopProjects := startProjectDispatch(ctx, opts, projects)
+		defer stopProjects()
 		if *parentNotices {
 			run, err := host.LayoutFromEnv().ClusterParentObserver(cfg.Store, func(code ports.ErrorCode) {
 				_, _ = fmt.Fprintln(opts.Err, code)

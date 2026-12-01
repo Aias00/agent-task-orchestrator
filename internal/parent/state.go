@@ -33,6 +33,7 @@ type checkpoint struct {
 	definitions map[string]ports.ChildDefinition
 	order       []string
 	lease       *ports.TaskLease
+	graphChange bool
 }
 
 func load(snapshot ports.ParentSnapshot, lease *ports.TaskLease) (*checkpoint, error) {
@@ -140,7 +141,7 @@ func (c *checkpoint) save(ctx context.Context, authority ports.ParentAuthority, 
 		after.Stop = false
 		after.Epoch++
 	}
-	if err = authority.SaveTransition(ctx, ports.ParentTransition{Before: c.snapshot, After: after, Lease: c.lease}); err != nil {
+	if err = authority.SaveTransition(ctx, ports.ParentTransition{Before: c.snapshot, After: after, Lease: c.lease, GraphChange: c.graphChange}); err != nil {
 		return err
 	}
 	current, err := authority.Parent(ctx, c.snapshot.Task.ID)
@@ -241,7 +242,11 @@ func (c *checkpoint) plan(name string) (ports.IntegrationManifest, error) {
 		}
 		deps = append(deps, doc)
 	}
-	doc, err := contract.Encode(map[string]any{"parent_spec_sha256": c.snapshot.Definition.Digest, "initial_base": c.snapshot.Definition.Spec.Base, "dependencies": deps})
+	fields := map[string]any{"parent_spec_sha256": c.snapshot.Definition.Digest, "initial_base": c.snapshot.Definition.Spec.Base, "dependencies": deps}
+	if graph := record.Get[ports.Revision](c.nodes[name], "graph_revision"); graph > 0 {
+		fields["graph_revision"] = graph
+	}
+	doc, err := contract.Encode(fields)
 	if err != nil {
 		return ports.IntegrationManifest{}, err
 	}

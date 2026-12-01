@@ -19,6 +19,9 @@ type Projects struct {
 	ResolveAttachment func(context.Context, ports.Caller, ports.GitAttachment) (string, error)
 	ResourceNode      ports.ProjectResourceNode
 	ResourceAuth      ports.Authorizer
+	TeamTasks         ports.TeamTaskAuthority
+	TeamAuthorization ports.Authorizer
+	TeamNodes         func(context.Context, ports.Caller) ([]ports.NodeObservation, error)
 }
 
 var (
@@ -254,7 +257,15 @@ func (a *Projects) SetProjectMember(ctx context.Context, caller ports.Caller, ke
 			if w.Owner == m.Principal || m.Active && !person.Active || m.Role == ports.ProjectAdmin && person.Kind != ports.HumanPrincipal {
 				return out, api(ports.ErrForbidden)
 			}
-			return m, tx.PutMember(m)
+			if err := tx.PutMember(m); err != nil {
+				return out, err
+			}
+			if !m.Active || m.Role == ports.ProjectGuest {
+				if err := a.returnRevokedWorkflows(tx, caller.Principal, m.Project, m.Principal); err != nil {
+					return out, err
+				}
+			}
+			return m, nil
 		})
 		return err
 	})

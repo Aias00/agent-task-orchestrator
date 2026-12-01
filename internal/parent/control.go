@@ -332,6 +332,9 @@ func (c *checkpoint) rebuild(name string) error {
 				_ = node.Set(key, nil)
 			}
 		}
+		if node["graph_revision"] != nil {
+			previous["graph_revision"] = node["graph_revision"]
+		}
 		_ = node.Set("history", append(record.Get[[]record.Object](node, "history"), previous))
 		_ = node.Set("generation", ch.Generation+1)
 		_ = node.Set("replace", true)
