@@ -97,8 +97,7 @@ func TestParentControlAndHumanScopesAreIndependent(t *testing.T) {
 	}
 	requireReply(t, replyFrom(t, h, human("POST", path+"/stop", "{}", "stop")), ports.ErrForbidden)
 	requireReply(t, replyFrom(t, h, human("GET", path, "", "")), "")
-	requireReply(t, replyFrom(t, h, human("POST", path+"/accept", body, "approve")), ports.ErrRequestUnresolved)
-	// The REST journal reports a rejected effect as unresolved. Verify the engine's rejection too.
+	requireReply(t, replyFrom(t, h, human("POST", path+"/accept", body, "approve")), ports.ErrInvalidEvidence)
 	err := commands.Engine.ControlLocal(f.ctx, initial.Task.ID, parent.Control{
 		Kind: ports.CommandAccept, Actor: reviewer.Name, Note: []byte("synthetic approval"),
 		Acceptance: &ports.AcceptanceBinding{ProductID: ports.ProductID("product-" + strings.Repeat("0", 64)),

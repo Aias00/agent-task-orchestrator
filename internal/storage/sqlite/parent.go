@@ -136,6 +136,18 @@ func (s *Parents) Parent(ctx context.Context, id ports.TaskID) (out ports.Parent
 	return
 }
 
+// ParentStopped is used in the member executor's polling loop.
+func (s *Parents) ParentStopped(ctx context.Context, id ports.TaskID) (out bool, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		err := tx.QueryRowContext(ctx, "SELECT stop_requested FROM workflows WHERE id=?", id).Scan(&out)
+		if errors.Is(err, sql.ErrNoRows) {
+			return record.Error(ports.ErrNotFound)
+		}
+		return err
+	})
+	return
+}
+
 func (s *Parents) find(ctx context.Context, tx *sql.Tx, i ports.RequestIntent) (*record.Parent, error) {
 	if i.Key == "" || i.Caller.Principal == "" || i.Digest == "" {
 		return nil, record.Error(ports.ErrUsage)

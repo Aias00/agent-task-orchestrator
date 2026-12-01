@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/parent"
@@ -28,15 +29,6 @@ func (a *ParentCommands) Submit(ctx context.Context, c ports.Caller, req ports.S
 	if err != nil {
 		return empty, err
 	}
-	definition, err := a.Codec.NormalizeParent(ctx, ports.SpecNormalization{Source: req.SpecSource, Repository: repo})
-	if err != nil {
-		return empty, err
-	}
-	for _, child := range definition.Children {
-		if err := a.preflight(ctx, child.Spec); err != nil {
-			return empty, err
-		}
-	}
 	intent, err := intentFor(c, ports.OpSubmit, req.Key, map[string]any{"repo": repo.Alias, "spec": req.RawSpec}, &repo, nil)
 	if err != nil {
 		return empty, err
@@ -52,14 +44,40 @@ func (a *ParentCommands) Submit(ctx context.Context, c ports.Caller, req ports.S
 			return empty, err
 		}
 	}
-	origin := ports.SubmissionOrigin{Kind: string(c.Origin)}
-	if a.Origin != nil {
-		origin, err = a.Origin(ctx, c)
+	recover := func(ctx context.Context, _ ports.RequestRecord) (ports.SubmissionReceipt, error) {
+		p, err := a.Service.Authority.FindParentRequest(ctx, *intent)
 		if err != nil {
 			return empty, err
 		}
+		if p == nil {
+			return empty, api(ports.ErrRequestUnresolved)
+		}
+		return retain(ctx, a.Local, *intent, parent.Submission(*p))
 	}
-	return a.Service.Submit(ctx, ports.ParentAdmission{Definition: definition, Request: *intent, Origin: origin})
+	var admission ports.ParentAdmission
+	preflight := func(ctx context.Context) error {
+		definition, err := a.Codec.NormalizeParent(ctx, ports.SpecNormalization{Source: req.SpecSource, Repository: repo})
+		if err != nil {
+			return err
+		}
+		for _, child := range definition.Children {
+			if err := a.preflight(ctx, child.Spec); err != nil {
+				return err
+			}
+		}
+		origin := ports.SubmissionOrigin{Kind: string(c.Origin)}
+		if a.Origin != nil {
+			origin, err = a.Origin(ctx, c)
+			if err != nil {
+				return err
+			}
+		}
+		admission = ports.ParentAdmission{Definition: definition, Request: *intent, Origin: origin}
+		return nil
+	}
+	return perform(ctx, a.Local, intent, preflight, func(ctx context.Context) (ports.SubmissionReceipt, error) {
+		return a.Service.Submit(ctx, admission)
+	}, recover, nil)
 }
 
 func (a *ParentCommands) control(ctx context.Context, c ports.Caller, op ports.Operation, req ports.Mutation, ctl parent.Control) (ports.ControlReceipt, error) {
@@ -83,8 +101,22 @@ func (a *ParentCommands) control(ctx context.Context, c ports.Caller, op ports.O
 	if err != nil {
 		return ports.ControlReceipt{}, err
 	}
-	return perform(ctx, a.Local, intent, nil, func(ctx context.Context) (ports.ControlReceipt, error) {
-		err := a.Engine.ControlLocal(ctx, p.Task.ID, ctl)
+	var preflight func(context.Context) error
+	cleanup := func() {}
+	defer func() { cleanup() }()
+	apply := func(ctx context.Context) error { return a.Engine.ControlLocal(ctx, p.Task.ID, ctl) }
+	if ctl.Kind != ports.CommandStop {
+		preflight = func(ctx context.Context) error {
+			prepared, release, err := a.Engine.PrepareControlLocal(ctx, p.Task.ID, ctl)
+			if err == nil {
+				apply = prepared
+				cleanup = release
+			}
+			return err
+		}
+	}
+	return perform(ctx, a.Local, intent, preflight, func(ctx context.Context) (ports.ControlReceipt, error) {
+		err := apply(ctx)
 		return receiptFor(binding, run, ports.EffectApplied, nil), err
 	}, nil, decodeControl(binding))
 }
@@ -108,6 +140,23 @@ func (a *ParentCommands) Resolve(ctx context.Context, c ports.Caller, req ports.
 	return a.control(ctx, c, ports.OpResolve, req.Mutation, parent.Control{Kind: ports.CommandResolve, Resolution: req.Commit})
 }
 
+func (a *ParentCommands) Answer(ctx context.Context, c ports.Caller, req ports.AnswerRequest) (ports.ControlReceipt, error) {
+	if !contract.ValidID(string(req.QuestionID), "request") || strings.TrimSpace(req.Answer) == "" ||
+		len(req.Answer) > 8192 || strings.ContainsRune(req.Answer, 0) {
+		return ports.ControlReceipt{}, api(ports.ErrUsage)
+	}
+	call, cancel := rpc(ctx)
+	defer cancel()
+	_, ch, err := a.Service.Target(call, c, ports.OpAnswer, req.Target, "")
+	if err != nil {
+		return ports.ControlReceipt{}, err
+	}
+	if ch == nil || ch.RunID == nil {
+		return ports.ControlReceipt{}, api(ports.ErrNotResumable)
+	}
+	return a.Local.answer(call, c, req, ch.Task, ch.RunID)
+}
+
 func (a *ParentCommands) ReceiptAck(ctx context.Context, c ports.Caller, req ports.ReceiptAckRequest) (ports.ConsumerPosition, error) {
 	return a.Service.ReceiptAck(ctx, c, req)
 }
@@ -120,6 +169,16 @@ func (a *ParentCommands) InputAdd(ctx context.Context, c ports.Caller, req ports
 	b := p.Task
 	if ch != nil {
 		b = ch.Task
+	}
+	payload, err := task.InputPayload(req, nil)
+	if err != nil {
+		return ports.InputRecord{}, err
+	}
+	if a.RejectMaterial == nil {
+		return ports.InputRecord{}, api(ports.ErrUnsupportedCapability)
+	}
+	if a.RejectMaterial(payload) {
+		return ports.InputRecord{}, api(ports.ErrInvalidEvidence)
 	}
 	key := req.Key
 	if key == nil {

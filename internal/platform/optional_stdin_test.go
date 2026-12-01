@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -51,5 +52,23 @@ func TestExecutableLookupFailureRequiresAnUnstartedChild(t *testing.T) {
 	second, err := (Executor{}).Run(t.Context(), request, hooks)
 	if !errors.Is(err, exec.ErrNotFound) || second.Cleanup != ports.ProcessUnknown || !started {
 		t.Fatalf("failed post-spawn hook: %+v, %v, started=%t", second, err, started)
+	}
+}
+
+func TestFailedStreamAllowsChildToCleanUpAfterEOF(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	sourceErr := errors.New("incomplete source")
+	req := ports.ExecRequest{
+		Argv:      []string{"/bin/sh", "-c", "/bin/cat >/dev/null && /bin/sleep 0.2 && printf cleaned; exit 2"},
+		Directory: tempRoot(t), NewSession: true,
+	}
+	result, err := (Executor{}).RunStream(ctx, req, ports.ExecHooks{}, func(w io.Writer) error {
+		_, err := io.WriteString(w, "partial")
+		return errors.Join(err, sourceErr)
+	})
+	if !errors.Is(err, sourceErr) || result.Cleanup != ports.ProcessExited || result.ExitCode == nil ||
+		*result.ExitCode != 2 || string(result.Stdout) != "cleaned" {
+		t.Fatalf("child cleanup after source error: %+v (%v)", result, err)
 	}
 }

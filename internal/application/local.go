@@ -196,7 +196,7 @@ func (a *Local) Validate(ctx context.Context, c ports.Caller, src ports.SpecSour
 		if repo.Alias != "" {
 			location = string(repo.Alias)
 		}
-		preview, err := contract.Encode(map[string]any{"valid": true, "role": "parent", "repo": location,
+		preview, err := contract.Encode(map[string]any{"valid": true, "role": "parent", "backend": "local", "repo": location,
 			"base_commit": definition.Spec.Base, "spec_sha256": definition.Digest, "max_parallel": definition.MaxParallel,
 			"execution_policy": ports.ObserverOnly, "execution_deadline": nil})
 		return ports.ValidationReceipt{Parent: &definition, Preview: preview}, err

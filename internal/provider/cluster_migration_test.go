@@ -118,32 +118,39 @@ func TestClusterReviewEnvironmentAndWorkerDiagnostics(t *testing.T) {
 	}
 }
 
-func TestClusterWorkerExplicitDatabaseCredentialPolicy(t *testing.T) {
+func TestClusterWorkerDropsDatabaseCredentialsAndSession(t *testing.T) {
 	keys := []string{"PGPASSWORD", "PGPASSFILE", "PGSSLKEY", "PGSSLCERT"}
-	check := func(configured []string, keepDatabase bool) {
-		t.Helper()
-		a, s := batchAdapter(t, ports.ProviderPi, "", "", 1)
-		a.Config.TransportCredentialNames = configured
-		a.Config.Env = append(a.Config.Env, "KEEP=fixture", "CLAUDE_CODE_SESSION_ID=synthetic-session")
-		for _, key := range keys {
-			a.Config.Env = append(a.Config.Env, key+"=synthetic-"+key)
-		}
-		_, err := a.RunWorker(t.Context(), workerRequest(t, ports.ProviderPi, ports.WorkerBatch))
-		if err != nil || len(s.commands) != 1 {
-			t.Fatalf("worker launch = %v, %d", err, len(s.commands))
-		}
-		got := s.commands[0].Env
-		if !slices.Contains(got, "KEEP=fixture") || envValue(got, "CLAUDE_CODE_SESSION_ID") != "" {
-			t.Fatal("incorrect session or ordinary environment handling")
-		}
-		for _, key := range keys {
-			if (envValue(got, key) != "") != keepDatabase {
-				t.Errorf("configured credential handling for %s differs", key)
+	for _, tc := range []struct {
+		name       string
+		configured []string
+	}{
+		{"default", nil},
+		{"configured", keys},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, s := batchAdapter(t, ports.ProviderPi, "", "", 1)
+			a.Config.TransportCredentialNames = tc.configured
+			a.Config.Env = append(a.Config.Env, "KEEP=fixture", "CLAUDE_CODE_SESSION_ID=synthetic-session")
+			for _, key := range keys {
+				value := "synthetic-" + key
+				a.Config.Env = append(a.Config.Env, key+"="+value, "COPIED_"+key+"="+value)
 			}
-		}
+			_, err := a.RunWorker(t.Context(), workerRequest(t, ports.ProviderPi, ports.WorkerBatch))
+			if err != nil || len(s.commands) != 1 {
+				t.Fatalf("worker launch = %v, %d", err, len(s.commands))
+			}
+			got := s.commands[0].Env
+			if !slices.Contains(got, "KEEP=fixture") {
+				t.Fatal("ordinary environment entry lost")
+			}
+			for _, entry := range got {
+				name, _, _ := strings.Cut(entry, "=")
+				if name == "CLAUDE_CODE_SESSION_ID" || slices.Contains(keys, strings.TrimPrefix(name, "COPIED_")) {
+					t.Errorf("worker inherited private environment variable %s", name)
+				}
+			}
+		})
 	}
-	check(nil, true)
-	check(keys, false)
 }
 
 func TestClusterACPXRejectionRetainsDispatchReceipt(t *testing.T) {

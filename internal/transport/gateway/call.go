@@ -237,10 +237,28 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		})
 	case ports.OpInputAdd:
 		return g.controlMutation(ctx, caller, func(c ports.TaskCommands) (any, error) {
-			return c.InputAdd(ctx, caller, ports.InputAddRequest{
+			req := ports.InputAddRequest{
 				Mutation: mutationFromArgs(args),
 				Text:     args["text"].(string),
-			})
+			}
+			if raw, ok := args["materials"]; ok {
+				refs, err := materialRefs(raw)
+				if err != nil {
+					return nil, err
+				}
+				req.Materials = refs
+			}
+			if raw, ok := args["source_ref"]; ok {
+				doc, err := contract.Encode(raw)
+				if err != nil {
+					return nil, err
+				}
+				req.SourceRef, err = contract.ValidateSourceReference(doc)
+				if err != nil {
+					return nil, err
+				}
+			}
+			return c.InputAdd(ctx, caller, req)
 		})
 	case ports.OpReceiptAck:
 		return g.controlMutation(ctx, caller, func(c ports.TaskCommands) (any, error) {
@@ -267,6 +285,9 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 			if product, ok := args["product_id"].(string); ok {
 				req.Binding = &ports.AcceptanceBinding{ProductID: ports.ProductID(product), RunID: ports.RunID(args["run_id"].(string)),
 					Generation: ports.Generation(args["generation"].(int64)), InputSHA256: ports.SHA256(args["input_sha256"].(string))}
+				if note, ok := args["evidence"].(string); ok {
+					req.Note = []byte(note)
+				}
 			}
 			return c.Accept(ctx, caller, req)
 		})
@@ -281,6 +302,39 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		_ = meta
 		return nil, &ports.APIError{Code: ports.ErrNotFound}
 	}
+}
+
+func materialRefs(raw any) ([]ports.MaterialRef, error) {
+	bad := contract.Error(ports.ErrUsage, nil)
+	items, ok := raw.([]any)
+	if !ok || len(items) > 8 {
+		return nil, bad
+	}
+	refs := make([]ports.MaterialRef, 0, len(items))
+	for _, item := range items {
+		fields, ok := item.(map[string]any)
+		if !ok || len(fields) == 0 {
+			return nil, bad
+		}
+		var ref ports.MaterialRef
+		for key, value := range fields {
+			text, ok := value.(string)
+			if !ok {
+				return nil, bad
+			}
+			switch key {
+			case "path":
+				ref.Path = &text
+			case "commit":
+				oid := ports.GitOID(text)
+				ref.Commit = &oid
+			default:
+				return nil, bad
+			}
+		}
+		refs = append(refs, ref)
+	}
+	return refs, nil
 }
 
 func missing(name string) error {

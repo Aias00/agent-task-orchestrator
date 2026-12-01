@@ -80,6 +80,9 @@ func (e *Engine) RunLocal(ctx context.Context, interval time.Duration, onError f
 					break
 				}
 				for _, id := range ids {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
 					if err = e.TickLocal(ctx, id); err != nil && code(err) != ports.ErrBusy && ctx.Err() == nil {
 						onError(err)
 					}
@@ -100,7 +103,13 @@ func (e *Engine) RunLocal(ctx context.Context, interval time.Duration, onError f
 }
 
 func (s Service) Submit(ctx context.Context, a ports.ParentAdmission) (ports.SubmissionReceipt, error) {
-	scope, err := s.Auth.Authorize(ctx, ports.AuthorityRequest{Caller: a.Request.Caller, Operation: ports.OpSubmit, Repo: &a.Definition.Spec.Repo.Alias})
+	request := ports.AuthorityRequest{Caller: a.Request.Caller, Operation: ports.OpSubmit}
+	if a.Definition.Spec.Repo.Alias != "" {
+		request.Repo = &a.Definition.Spec.Repo.Alias
+	} else if a.Request.Caller.Origin != ports.OriginCLI || a.Request.Caller.Principal != "@local" {
+		return ports.SubmissionReceipt{}, contract.Error(ports.ErrForbidden, nil)
+	}
+	scope, err := s.Auth.Authorize(ctx, request)
 	if err != nil {
 		return ports.SubmissionReceipt{}, err
 	}
@@ -118,9 +127,13 @@ func (s Service) Submit(ctx context.Context, a ports.ParentAdmission) (ports.Sub
 		}
 		p = &created
 	}
-	var children []ports.TaskBinding
+	return Submission(*p), nil
+}
+
+func Submission(p ports.ParentSnapshot) ports.SubmissionReceipt {
+	children := make([]ports.TaskBinding, 0, len(p.Children))
 	for _, ch := range p.Children {
 		children = append(children, ch.Task)
 	}
-	return ports.SubmissionReceipt{Task: p.Task, Children: children, Final: &p.Final.Task}, nil
+	return ports.SubmissionReceipt{Task: p.Task, Children: children, Final: &p.Final.Task}
 }

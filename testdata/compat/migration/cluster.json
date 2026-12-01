@@ -54,6 +54,15 @@
       "reason": "A synthetic node receives the expected authenticated RPC, a temporary redirect is never followed, the foreign node identity is rejected, and an unregistered URL-shaped node ID sends no request. The CLI controller constructs the pinned transport without a proxy callback."
     },
     {
+      "python_id": "test_cluster_contract.ClusterContractTests.test_worker_environment_removes_database_credentials_and_session",
+      "status": "added-go",
+      "targets": [
+        "internal/provider::TestClusterWorkerDropsDatabaseCredentialsAndSession",
+        "internal/transport/host::TestWorkflowLauncherDropsAliasesBeforeWorkerChild"
+      ],
+      "reason": "The workflow provider boundary resolved the earlier choice between default and configuration-only filtering. Both the launcher and the provider strip host database credentials by default. A synthetic Pi worker launch checks all four libpq names and their exact-value aliases with and without explicit configuration, drops the Claude session, and retains KEEP."
+    },
+    {
       "python_id": "test_controller_bundle.ControllerBundleTests.test_call_examples_match_manifest_and_validate_inline_spec",
       "status": "added-go",
       "targets": [
@@ -241,13 +250,6 @@
       "go_behavior": "The page retains the authorized question and unavailable member, but count is null whenever at least one member is unavailable. Review selectors and direct child STOP protection otherwise have synthetic coverage.",
       "evidence": "internal/cluster/queries.go Service.Inbox assigns InboxTotal only when Unavailable is empty; internal/presentation/surfaces.go InboxPageWithTotal emits it as count. TestClusterParentEvidencePreservesAuthorizationAndPartialInbox in internal/cluster and TestClusterQueryPaginatesCommandsAndForwardsReviewSelectors in internal/integrationtests exercise the distinction, grant revocation before RPC, filtering by member/run, the review arguments and STOP rejection.",
       "decision": "A. Keep null for incomplete totals, which preserves the Go API guarantee that a numeric count describes all authorized members. B. Count observed questions when members are unavailable, matching Python and relying on clients to interpret unavailable alongside the partial count. Existing consumers of null would need to handle the new meaning."
-    },
-    {
-      "python_id": "test_cluster_contract.ClusterContractTests.test_worker_environment_removes_database_credentials_and_session",
-      "python_behavior": "Cluster and node worker environments exclude PGPASSWORD, PGPASSFILE, PGSSLKEY, PGSSLCERT and CLAUDE_CODE_SESSION_ID by default while preserving KEEP.",
-      "go_behavior": "The worker launch removes the Claude origin, but those libpq variables are passed unless named in the configured transport credential set. Names explicitly configured are removed along with exact-value aliases.",
-      "evidence": "internal/transport/host/executor.go credentialNames and internal/transport/host/bootstrap.go stripLauncherCredentials define the host boundary. internal/provider/provider.go Environment filters names and aliases. internal/provider TestClusterWorkerExplicitDatabaseCredentialPolicy captures an actual synthetic Pi launch environment both with and without the four libpq names. The runner's independent PG scrubbing is outside this assertion.",
-      "decision": "A. Make transport credential removal unconditional for the four libpq variables at the worker boundary, preventing ambient DB access and potentially breaking tasks that deliberately rely on inherited worker DB credentials. B. Retain configured names and require operators to list these variables when initializing a cluster, preserving intentional worker DB access and leaving the risk with environments that omit this configuration."
     },
     {
       "python_id": "test_stage0_batch3_cluster_workflows.NodeAndTransferRegressions.test_bad_ca_path_is_an_rpc_error",

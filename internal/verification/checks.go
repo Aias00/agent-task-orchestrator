@@ -52,6 +52,7 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (out port
 	}
 	wt := *row.Worktree
 	wt.Ref = strings.TrimPrefix(wt.Ref, "refs/heads/")
+	wt.Task.LocalTaskID = req.Worktree.Task.LocalTaskID
 	product, err := c.Products.Snapshot(ctx, wt)
 	if err != nil {
 		return out, err

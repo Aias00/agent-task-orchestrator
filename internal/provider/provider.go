@@ -79,15 +79,35 @@ func (a Adapter) environment() []string {
 // Environment removes origin identity, DSH credentials and the configured
 // transport credentials (including exact-value aliases) before spawning.
 func Environment(env, credentialNames, credentialValues []string) []string {
+	return filterEnvironment(env, credentialNames, credentialValues, true)
+}
+
+// ControllerEnvironment removes transport credentials before the internal
+// executor process receives its environment.
+func ControllerEnvironment(env, credentialNames []string) []string {
+	return filterEnvironment(env, credentialNames, nil, false)
+}
+
+func filterEnvironment(env, credentialNames, credentialValues []string, provider bool) []string {
 	names := map[string]bool{
-		"CODEX_THREAD_ID": true, "ANTIGRAVITY_CONVERSATION_ID": true,
-		"ATO_SUBMISSION_KIND": true, "ATO_ACTOR_FILE": true, "CLAUDE_CODE_SESSION_ID": true,
-		"DEEPSEEK_API_KEY": true,
+		"ATO_PG_DSN": true, "ATO_CONTROLLER_TOKEN": true, "ATO_NODE_TOKEN": true,
+		"PGPASSWORD": true, "PGPASSFILE": true, "PGSSLKEY": true, "PGSSLCERT": true,
 	}
 	for _, name := range credentialNames {
 		names[name] = true
 	}
+	if provider {
+		for _, name := range []string{"CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID", "ATO_SUBMISSION_KIND",
+			"ATO_ACTOR_FILE", "CLAUDE_CODE_SESSION_ID", "DEEPSEEK_API_KEY"} {
+			names[name] = true
+		}
+	}
+	private := func(name string) bool {
+		return names[name] || provider && strings.HasPrefix(name, "ATO_DSH_PROVIDER_") ||
+			strings.HasPrefix(name, "ATO_SERVER_") || strings.HasPrefix(name, "ATO_CLUSTER_")
+	}
 	values := make(map[string]bool)
+	var serverTokens []string
 	for _, value := range credentialValues {
 		if value != "" {
 			values[value] = true
@@ -95,14 +115,18 @@ func Environment(env, credentialNames, credentialValues []string) []string {
 	}
 	for _, entry := range env {
 		key, value, _ := strings.Cut(entry, "=")
-		if (names[key] || strings.HasPrefix(key, "ATO_DSH_PROVIDER_")) && value != "" {
+		if value != "" && strings.HasPrefix(key, "ATO_SERVER_TOKEN_") {
+			serverTokens = append(serverTokens, value)
+		}
+		if value != "" && (names[key] || provider && strings.HasPrefix(key, "ATO_DSH_PROVIDER_")) {
 			values[value] = true
 		}
 	}
 	out := make([]string, 0, len(env))
 	for _, entry := range env {
 		name, value, valid := strings.Cut(entry, "=")
-		if valid && !names[name] && !values[value] && !strings.HasPrefix(name, "ATO_DSH_PROVIDER_") {
+		if valid && !private(name) && !values[value] &&
+			!slices.ContainsFunc(serverTokens, func(token string) bool { return strings.Contains(value, token) }) {
 			out = append(out, entry)
 		}
 	}

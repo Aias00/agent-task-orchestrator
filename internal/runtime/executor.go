@@ -40,6 +40,8 @@ type Executor struct {
 	// StateRoot is the local database directory and owns worktree-locks/.
 	StateRoot string
 	Redact    func(string) string
+	// ParentStopped reads the local DAG STOP bit for admitted members.
+	ParentStopped func(context.Context, ports.TaskID) (bool, error)
 	// WorkerOptions supplies host profile arguments derived from the trusted
 	// origin and frozen selection. It cannot change the provider or transport.
 	WorkerOptions func(context.Context, ports.TaskRecord, ports.AgentSelection) ([]string, error)
@@ -181,6 +183,20 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 		if record.Stop {
 			return x.finishStop(ctx)
 		}
+		if codeOf(err, "") == ports.ErrStopped && p.Task.ParentID != nil && e.ParentStopped != nil {
+			call, cancel := short(ctx)
+			stopped, stopErr := e.ParentStopped(call, *p.Task.ParentID)
+			if stopErr == nil && stopped {
+				_, stopErr = e.Runs.RequestStop(call, ports.StopRequest{TaskID: p.Task.ID, ExpectedRun: &p.RunID, RequireExpectedRun: true})
+			}
+			cancel()
+			if stopErr != nil {
+				return stopErr
+			}
+			if stopped {
+				return x.finishStop(ctx)
+			}
+		}
 		if record.State == ports.RunSettled {
 			return err
 		}
@@ -214,6 +230,9 @@ func (r *execution) stop(ctx context.Context) (bool, error) {
 		_, err := r.engine.Runs.RequestStop(call, ports.StopRequest{TaskID: r.binding.Task.ID, ExpectedRun: &r.binding.RunID,
 			RequireExpectedRun: true, Reason: &reason})
 		return err == nil, err
+	}
+	if !record.Stop && r.prep.Task.ParentID != nil && r.engine.ParentStopped != nil {
+		return r.engine.ParentStopped(call, *r.prep.Task.ParentID)
 	}
 	return record.Stop, nil
 }

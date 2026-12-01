@@ -426,7 +426,9 @@ func (e Executor) RunStream(ctx context.Context, req ports.ExecRequest, hooks po
 	inputDone := make(chan error, 1)
 	go func() { inputDone <- errors.Join(send(childInput{streams, process}), process.CloseInput()) }()
 	var inputErr error
+	var inputFailureDeadline <-chan time.Time
 	stopped := false
+monitor:
 	for {
 		if err = ctx.Err(); err != nil {
 			break
@@ -434,11 +436,15 @@ func (e Executor) RunStream(ctx context.Context, req ports.ExecRequest, hooks po
 		select {
 		case inputErr = <-inputDone:
 			inputDone = nil
-		default:
-		}
-		if inputErr != nil && !errors.Is(inputErr, unix.EPIPE) {
+			if inputErr != nil && !errors.Is(inputErr, unix.EPIPE) {
+				// Closing stdin lets a receiver reject partial input and clean up.
+				// Bound the wait in case it ignores EOF.
+				inputFailureDeadline = time.After(2 * time.Second)
+			}
+		case <-inputFailureDeadline:
 			err = inputErr
-			break
+			break monitor
+		default:
 		}
 		if hooks.Stop != nil {
 			stopped, err = hooks.Stop(ctx)
