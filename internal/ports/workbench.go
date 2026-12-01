@@ -95,3 +95,8 @@ type IssueTaskEffect struct {
 	Product  ProductID   `json:"product_id,omitempty"`
 	State    EffectState `json:"state"`
 }
+
+type IssueSubscription struct {
+	Issue  IssueID `json:"issue_id"`
+	Active bool    `json:"active"`
+}

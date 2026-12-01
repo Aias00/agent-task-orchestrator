@@ -161,7 +161,8 @@ func (w *conversationWorker) handle(ctx context.Context, c control) error {
 		if err != nil {
 			return err
 		}
-		if !w.cfg.routes[c.chat].taskIDs[c.taskID] && (len(matches) != 1 || !matches[0].accepted()) {
+		route, _ := w.cfg.messageRoute(c.message)
+		if !route.taskIDs[c.taskID] && (len(matches) != 1 || !matches[0].accepted()) {
 			return finish(unresolved(c))
 		}
 		return finish(controlResult{"done", "status_surface", ""})

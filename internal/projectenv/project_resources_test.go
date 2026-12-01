@@ -77,17 +77,9 @@ func previewFixture(t *testing.T, ttl int) (Node, ports.ResourceTarget, ports.St
 		Argv: []string{"/bin/sh", "-c", `/bin/cat source.txt > "$ATO_PREVIEW_OUTPUT/index.html"
           /bin/ln -s source.txt "$ATO_PREVIEW_OUTPUT/link.txt"
           while :; do /bin/sleep 1; done`}}
-	n := Node{ID: "local", Root: filepath.Join(root, "environments"), Declarations: []Declaration{d}, Sandbox: previewFixtureSandbox{}}
 	done := make(chan error, 1)
-	// Use the same gated runner and real child group while substituting only
-	// the outer sandbox and supervisor process entrypoint for this fixture.
-	n.spawn = func(ctx context.Context, _ string, plan launchPlan) (ports.ProcessIdentity, error) {
-		id, err := (platform.Inspector{}).Identify(ctx, os.Getpid())
-		if err == nil {
-			go func() { done <- n.runPreview(context.Background(), plan) }()
-		}
-		return id, err
-	}
+	n := Node{ID: "local", Root: filepath.Join(root, "environments"), Declarations: []Declaration{d}}.
+		WithPreviewSandbox(previewFixtureSandbox{}, func(err error) { done <- err })
 	target := ports.ResourceTarget{
 		Project: "project-00000000000000000000000000000001", Resource: "resource-00000000000000000000000000000001",
 		Task: ports.TaskTarget{TaskID: "task-00000000000000000000000000000001"}, Node: "local",
@@ -138,7 +130,7 @@ func awaitSupervisor(t *testing.T, done <-chan error) {
 	}
 }
 
-func TestProjectResourcesPreviewLifecycleAndRecovery(t *testing.T) {
+func TestCollaborationDeliveryPreviewLifecycleAndRecovery(t *testing.T) {
 	ctx := t.Context()
 	n, target, resource, done := previewFixture(t, 30)
 	_, err := n.Content(ctx, target, resource, "")
@@ -221,4 +213,34 @@ func TestProjectResourcesPreviewExpires(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(c.dir, "run")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expired runtime still exists: %v", err)
 	}
+}
+
+func TestCollaborationDeliveryCleanupReplayKeepsNewLaunch(t *testing.T) {
+	n, target, resource, done := previewFixture(t, 60)
+	ctx := t.Context()
+	_, err := n.Environment(ctx, target, resource, nil, ports.ResourceStart, "first-launch")
+	fixtureRequire(t, err)
+	awaitPreview(t, n, target, resource)
+	// The caller's collaboration transaction loses the successful response.
+	saved, err := n.Environment(ctx, target, resource, nil, ports.ResourceCleanup, "lost-cleanup")
+	fixtureRequire(t, err)
+	awaitSupervisor(t, done)
+	_, err = n.Environment(ctx, target, resource, nil, ports.ResourceStart, "next-launch")
+	fixtureRequire(t, err)
+	awaitPreview(t, n, target, resource)
+	reopened := Node{ID: n.ID, Root: n.Root, Declarations: n.Declarations}
+	replayed, err := reopened.Environment(ctx, target, resource, nil, ports.ResourceCleanup, "lost-cleanup")
+	fixtureRequire(t, err)
+	if replayed != saved || replayed.State != "cleaned" {
+		t.Fatalf("replay returned %+v, want original %+v", replayed, saved)
+	}
+	c, err := reopened.checkout(target, resource)
+	fixtureRequire(t, err)
+	if _, err := os.Stat(c.tree.Path); err != nil {
+		t.Fatal("old request removed the new worktree", err)
+	}
+	awaitPreview(t, reopened, target, resource)
+	_, err = reopened.Environment(ctx, target, resource, nil, ports.ResourceCleanup, "final-cleanup")
+	fixtureRequire(t, err)
+	awaitSupervisor(t, done)
 }

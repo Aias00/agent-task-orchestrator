@@ -44,7 +44,7 @@ button{padding:.35rem .75rem;border:1px solid var(--line);border-radius:.35rem;b
 </form>
 {{end}}
 {{end}}
-{{if action .View.Task "accept"}}
+{{if and .View.Task.Acceptance (action .View.Task "accept")}}
 <form method="post" action="{{taskPath .ID}}">
 <input type="hidden" name="request_id" value="{{.Key}}-accept">
 {{with .View.Task.Acceptance}}

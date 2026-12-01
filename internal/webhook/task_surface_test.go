@@ -14,7 +14,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 )
 
-func TestTaskSurfaceFeishuExistingParentAndRevocation(t *testing.T) {
+func TestCollaborationDeliveryFeishuExistingParentAndRevocation(t *testing.T) {
 	cfg := conversationSettings(t)
 	const webOrigin = "https://tasks.example.invalid"
 	cfg.taskWebURL = webOrigin

@@ -1,5 +1,7 @@
 # 自托管工作台
 
+[五期入口与试用](multica-collaboration-delivery.md)列出团队、自动化、Git 和快照操作，以及部署后需要单独核对的外部环节。
+
 桌面和手机使用同一套 Go 工作台。在 `/workbench` 用个人凭据登录，从项目或事项打开「运行、用量与故障」。事项时间线按时间显示讨论、交接与已读取的任务执行事件。飞书和 Telegram 可以在已配置的会话中受理任务、查询状态和保存补充材料。人工回答和验收使用浏览器中的个人会话，规则沿用原任务的授权和产物绑定。
 
 ## 单人运行
@@ -48,7 +50,7 @@ ato-webhook serve --config telegram.json
 
 ## 读模型和用量口径
 
-- 项目和事项分别使用 `GET /api/v1/projects/{id}/insights` 和 `GET /api/v1/issues/{id}/insights`。可按 `agent=provider/model` 或 `run_id` 筛选。项目结果按可见事项分页，汇总当前页主任务链接下的运行，每个 run 只计一次。任务状态计数也使用当前页可见任务。返回 `incomplete` 时，查看未读运行游标与证据不可用原因。
+- 项目和事项分别使用 `GET /api/v1/projects/{id}/insights` 和 `GET /api/v1/issues/{id}/insights`。可按冻结 Agent 配置的 `agent=名称/版本` 或 `run_id` 筛选。没有配置引用的历史运行归入 `agent=unknown`，provider 和 model 分别展示。项目结果按可见事项分页，汇总当前页主任务链接下的运行，每个 run 只计一次。任务状态计数也使用当前页可见任务。返回 `incomplete` 时，查看未读运行游标与证据不可用原因。
 - 执行端保存的历史运行、故障计数和有效 usage samples 是证据来源。用量字段缺失为 `null`。同一采样范围以最新累计样本为准，否则累加增量样本。耗时使用运行登记到结算的间隔。
 - 可在本机或团队控制端 JSON 中设置 `insight_pricing`。每条价目填写 `provider`、`model`、三字母 `currency`、`input_per_million` 和 `output_per_million`，并用 `version` 标识整张表。估算使用 provider 已报告的输入与输出计数，保留原计量口径。原生费用和估算费用各自按币种汇总。选择记录中出现多个模型的运行时，成本可能无法从价目推算。更新价目版本会按新版本重算估值。
 - 节点容量从已有集群节点库存读取。可用槽位计算采用权威保留数，失联节点显示上次核验时间并将可用量留空。单人控制端报告授权任务状态，容量留空。

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -212,4 +213,86 @@ func TestReceiptAndRedirectOutcomes(t *testing.T) {
 			t.Fatalf("redirect %d not refused: %+v, alternate calls=%d", status, got, received)
 		}
 	}
+}
+
+func TestCollaborationDeliveryFeishuProjectSubmissionReplay(t *testing.T) {
+	cfg := conversationSettings(t)
+	route := cfg.routes["oc_example"]
+	route.project = "project-11111111111111111111111111111111"
+	cfg.routes["oc_example"] = route
+	cfg.endpoint = "http://127.0.0.1:8765" + submitPath
+	dir := filepath.Join(t.TempDir(), "state")
+	db := openFixtureStore(t, dir, cfg.endpoint)
+	ingress := newIngress(db, cfg)
+	const issue = "issue-11111111111111111111111111111111"
+	const dispatch = "dispatch-11111111111111111111111111111111"
+	submitter := newSubmitter(cfg.endpoint, fixtureBearer)
+	keys := make(map[string]string)
+	bodies := make(map[string]string)
+	writes := 0
+	submitter.client.Transport = staticTransport(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		switch r.Method + " " + r.URL.Path {
+		case "POST /api/v1/issues", "POST /api/v1/issues/" + issue + "/dispatches":
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := r.Header.Get("Idempotency-Key")
+			if prior, ok := keys[r.URL.Path]; ok {
+				if prior != key || bodies[r.URL.Path] != string(raw) {
+					t.Fatal("project admission changed the frozen body or key")
+				}
+			} else {
+				writes++
+				keys[r.URL.Path], bodies[r.URL.Path] = key, string(raw)
+				if writes == 2 {
+					return nil, errors.New("lost dispatch response after commit")
+				}
+			}
+			w.WriteHeader(http.StatusAccepted)
+			if r.URL.Path == "/api/v1/issues" {
+				if !strings.Contains(string(raw), string(route.project)) || !strings.Contains(string(raw), "fixture project request") {
+					t.Fatalf("project issue lost input: %s", raw)
+				}
+				writeJSON(w, envelope.OK(ports.Issue{ID: issue, Project: route.project, Revision: 1}))
+			} else {
+				writeJSON(w, envelope.OK(ports.DispatchReceipt{ID: dispatch, Issue: issue, State: ports.DispatchPending}))
+			}
+		case "GET /api/v1/issues/" + issue + "/dispatches/" + dispatch:
+			writeJSON(w, envelope.OK(ports.DispatchReceipt{ID: dispatch, Issue: issue, State: ports.DispatchAccepted, Root: fixtureTaskID}))
+		default:
+			t.Fatalf("unexpected project request: %s %s", r.Method, r.URL.Path)
+		}
+		return w.Result(), nil
+	})
+	now := time.Now().Add(time.Minute)
+	taskWorker := worker{db, func(ctx context.Context, j job) outcome { return cfg.submitOnRoute(ctx, submitter, j) }, func() time.Time { return now }}
+	for range 2 {
+		sendConversation(t, ingress, "om_project_request", "oc_example", "", "", "/ato run fixture project request")
+	}
+	if !stepFixture(t, taskWorker.step) {
+		t.Fatal("project intake was not queued")
+	}
+	now = now.Add(time.Minute)
+	if !stepFixture(t, taskWorker.step) || stepFixture(t, taskWorker.step) || writes != 2 {
+		t.Fatalf("replay made duplicate native admission: %d writes", writes)
+	}
+	state := statusFixture(t, dir)
+	if len(state) != 1 || state[0].TaskID != fixtureTaskID {
+		t.Fatalf("project receipt did not retain native task: %+v", state)
+	}
+	sendConversation(t, ingress, "om_project_revoked", "oc_example", "", "", "/ato run second fixture")
+	route.project = "project-22222222222222222222222222222222"
+	cfg.routes["oc_example"] = route
+	if !stepFixture(t, taskWorker.step) || writes != 2 {
+		t.Fatal("changed project route dispatched frozen intake")
+	}
+	state = statusFixture(t, dir)
+	for _, row := range state {
+		if row.TaskID == "" && row.State == rejected {
+			return
+		}
+	}
+	t.Fatalf("route revocation missing from durable receipt: %+v", state)
 }

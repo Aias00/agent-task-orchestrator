@@ -126,6 +126,8 @@ func (h *RuntimeHost) applyNodeEffect(ctx context.Context, b ports.TaskBinding, 
 		EvidenceSHA ports.SHA256     `json:"evidence_sha256"`
 		Evidence    string           `json:"evidence"`
 		Product     *ports.ProductID `json:"product_id"`
+		Generation  ports.Generation `json:"generation"`
+		InputSHA    ports.SHA256     `json:"input_sha256"`
 	}
 	if json.Unmarshal(raw, &args) != nil {
 		return out, contract.Error(ports.ErrUsage, &b.ID)
@@ -161,7 +163,7 @@ func (h *RuntimeHost) applyNodeEffect(ctx context.Context, b ports.TaskBinding, 
 		r.Binding.Task = b
 		return h.App.Runs.RecordRecovery(ctx, ports.RecoveryResolution{Run: r.Binding, Token: args.Token, Evidence: args.EvidenceSHA, Actor: actor})
 	case ports.OpAccept:
-		if args.Product != nil || b.Kind != ports.StandaloneTask || row.Worktree == nil {
+		if b.Kind != ports.StandaloneTask || row.Worktree == nil {
 			return out, contract.Error(ports.ErrUsage, &b.ID)
 		}
 		path, err := runtime.WorktreeLockPath(h.App.StateRoot, b.ID)
@@ -187,7 +189,15 @@ func (h *RuntimeHost) applyNodeEffect(ctx context.Context, b ports.TaskBinding, 
 		if err = task.ValidateAcceptance(current, &p.ID, nil, nil, nil); err != nil {
 			return out, err
 		}
-		return h.App.Control.RecordAcceptance(ctx, current, ports.AcceptRequest{Mutation: m, Note: []byte(args.Evidence)})
+		req := ports.AcceptRequest{Mutation: m, Note: []byte(args.Evidence)}
+		if args.Product != nil {
+			req.Binding = &ports.AcceptanceBinding{ProductID: *args.Product, RunID: args.Run,
+				Generation: args.Generation, InputSHA256: args.InputSHA}
+			if err := task.ValidateStandaloneDecision(current, req.Binding); err != nil {
+				return out, err
+			}
+		}
+		return h.App.Control.RecordAcceptance(ctx, current, req)
 	}
 	return out, contract.Error(ports.ErrUnsupportedCapability, &b.ID)
 }

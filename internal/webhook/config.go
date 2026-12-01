@@ -49,6 +49,7 @@ type feishuConfig struct {
 }
 
 type routeConfig struct {
+	Project       ports.ProjectID `json:"project_id,omitempty"`
 	SenderOpenIDs []string        `json:"sender_open_ids"`
 	TaskIDs       []string        `json:"task_ids,omitempty"`
 	Repo          string          `json:"repo"`
@@ -69,6 +70,7 @@ type settings struct {
 }
 
 type route struct {
+	project   ports.ProjectID
 	senders   map[string]bool
 	taskIDs   map[string]bool
 	repo      string
@@ -206,6 +208,10 @@ func compileChannelRoute(cfg routeConfig, validSender func(string) bool) (route,
 		len(cfg.SenderOpenIDs) == 0 || len(cfg.SenderOpenIDs) > 128 {
 		return r, errors.New("invalid repo alias, node alias or sender list size")
 	}
+	if cfg.Project != "" && !contract.ValidID(string(cfg.Project), "project") {
+		return r, errors.New("invalid project_id")
+	}
+	r.project = cfg.Project
 	r.repo = cfg.Repo
 	r.node = cfg.Node
 	r.senders = make(map[string]bool, len(cfg.SenderOpenIDs))

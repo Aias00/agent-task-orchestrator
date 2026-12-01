@@ -33,13 +33,19 @@ type Node struct {
 	ID           ports.NodeID
 	Root         string
 	Declarations []Declaration
-	// Sandbox is injectable for isolated node fixtures. Production uses the
-	// native sandbox, with an empty environment and no network access.
-	Sandbox ports.Sandbox
-	spawn   func(context.Context, string, launchPlan) (ports.ProcessIdentity, error)
+	sandbox      ports.Sandbox
+	previewDone  func(error)
 }
 
-var _ ports.ProjectResourceNode = Node{}
+// WithPreviewSandbox runs the supervisor in process with the supplied sandbox.
+// Isolated fixtures use it to exercise the same checkout, process-group and
+// journal paths on hosts that cannot start a nested native sandbox.
+func (n Node) WithPreviewSandbox(sandbox ports.Sandbox, done func(error)) Node {
+	n.sandbox, n.previewDone = sandbox, done
+	return n
+}
+
+var _ ports.LocalProjectResourceNode = Node{}
 
 func digest(v any) (ports.SHA256, error) {
 	b, err := json.Marshal(v)
@@ -112,13 +118,21 @@ func (n Node) Capture(ctx context.Context, repo ports.Repository, paths []string
 	return gitops.CaptureProjectSnapshot(ctx, repo, paths)
 }
 
+type teardownReceipt struct {
+	Action ports.ResourceAction
+	Launch ports.RequestKey
+	Result *ports.ResourceEnvironment
+}
+
 type environmentRecord struct {
-	View       ports.ResourceEnvironment
-	Resource   ports.StoredProjectResource
-	Launch     ports.RequestKey
-	Supervisor *ports.ProcessIdentity
-	Group      *ports.ProcessGroup
-	Output     string
+	Teardowns       map[ports.RequestKey]teardownReceipt `json:",omitempty"`
+	PendingTeardown ports.RequestKey                     `json:",omitempty"`
+	View            ports.ResourceEnvironment
+	Resource        ports.StoredProjectResource
+	Launch          ports.RequestKey
+	Supervisor      *ports.ProcessIdentity
+	Group           *ports.ProcessGroup
+	Output          string
 }
 
 type checkout struct {
@@ -247,7 +261,7 @@ func (n Node) Environment(ctx context.Context, target ports.ResourceTarget, reso
 	if err != nil {
 		return ports.ResourceEnvironment{}, err
 	}
-	if action == ports.ResourceStatus || action == ports.ResourceStop || action == ports.ResourceCleanup {
+	if action == ports.ResourceStatus || key == "" && (action == ports.ResourceStop || action == ports.ResourceCleanup) {
 		if _, err := os.Lstat(c.dir); errors.Is(err, os.ErrNotExist) {
 			return ports.ResourceEnvironment{Resource: target.Resource, Task: taskID(target), Node: target.Node, State: "absent"}, nil
 		}
@@ -260,6 +274,24 @@ func (n Node) Environment(ctx context.Context, target ports.ResourceTarget, reso
 	r, err := c.read(resource)
 	if err != nil {
 		return r.View, err
+	}
+	if key != "" {
+		if prior, ok := r.Teardowns[key]; ok {
+			if prior.Action != action {
+				return r.View, problem(ports.ErrRequestConflict)
+			}
+			if prior.Result != nil {
+				return *prior.Result, nil
+			}
+			if r.PendingTeardown == "" || prior.Launch != r.Launch {
+				return r.View, problem(ports.ErrBindingChanged)
+			}
+		}
+	}
+	priorKey := r.PendingTeardown
+	canFinish := action == ports.ResourceCleanup || action == ports.ResourceStop && r.Teardowns[priorKey].Action == ports.ResourceStop
+	if priorKey != "" && action != ports.ResourceStatus && !canFinish {
+		return r.View, problem(ports.ErrCleanupBlocked)
 	}
 	switch action {
 	case ports.ResourceStatus:
@@ -290,28 +322,45 @@ func (n Node) Environment(ctx context.Context, target ports.ResourceTarget, reso
 		}
 		return r.View, err
 	case ports.ResourceStop, ports.ResourceCleanup:
-		if r.View.State == "absent" || r.View.State == "cleaned" {
-			return r.View, nil
-		}
-		if r.View.State != "preparing" {
-			if err := c.stop(ctx, &r); err != nil {
-				return r.View, err
+		if key != "" && r.PendingTeardown != key {
+			if r.Teardowns == nil {
+				r.Teardowns = make(map[ports.RequestKey]teardownReceipt)
 			}
-		}
-		if action == ports.ResourceCleanup {
-			r.View.State = "cleaning"
+			r.Teardowns[key] = teardownReceipt{Action: action, Launch: r.Launch}
+			r.PendingTeardown = key
 			if err := saveRecord(c.dir, r); err != nil {
 				return r.View, err
 			}
-			if err := c.git.RemoveProjectCheckout(ctx, c.tree); err != nil {
-				return r.View, err
-			}
-			if err := os.RemoveAll(filepath.Join(c.dir, "run")); err != nil {
-				return r.View, err
-			}
-			r.View.State = "cleaned"
-			err = saveRecord(c.dir, r)
 		}
+		if r.View.State != "absent" && r.View.State != "cleaned" {
+			if r.View.State != "preparing" && r.View.State != "cleaning" {
+				if err := c.stop(ctx, &r); err != nil {
+					return r.View, err
+				}
+			}
+			if action == ports.ResourceCleanup {
+				r.View.State = "cleaning"
+				if err := saveRecord(c.dir, r); err != nil {
+					return r.View, err
+				}
+				if err := c.git.RemoveProjectCheckout(ctx, c.tree); err != nil {
+					return r.View, err
+				}
+				if err := os.RemoveAll(filepath.Join(c.dir, "run")); err != nil {
+					return r.View, err
+				}
+				r.View.State = "cleaned"
+			}
+		}
+		for request, receipt := range r.Teardowns {
+			if receipt.Result == nil && receipt.Launch == r.Launch {
+				final := r.View
+				receipt.Result = &final
+				r.Teardowns[request] = receipt
+			}
+		}
+		r.PendingTeardown = ""
+		err = saveRecord(c.dir, r)
 	default:
 		err = problem(ports.ErrUsage)
 	}
