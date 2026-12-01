@@ -3,16 +3,6 @@ package catalog
 import "github.com/Aias00/agent-task-orchestrator/internal/ports"
 
 const (
-	WorkspaceCreate    ports.Operation = "workspace_create"
-	ProjectCreate      ports.Operation = "project_create"
-	ProjectMember      ports.Operation = "project_member"
-	IssueCreate        ports.Operation = "issue_create"
-	IssueGet           ports.Operation = "issue_get"
-	IssueLink          ports.Operation = "issue_link"
-	IssueLinks         ports.Operation = "issue_links"
-	IssueTimeline      ports.Operation = "issue_timeline"
-	IssueDispatch      ports.Operation = "issue_dispatch"
-	IssueDispatchGet   ports.Operation = "issue_dispatch_get"
 	TeamResources      ports.Operation = "team_resources"
 	TeamResourceSave   ports.Operation = "team_resource_save"
 	TeamAgentPreview   ports.Operation = "team_agent_preview"
@@ -22,16 +12,8 @@ const (
 )
 
 var collaborationRoutes = []Route{
-	{"POST", "/api/v1/workspaces", WorkspaceCreate},
 	{"POST", "/api/v1/workspaces/{workspace_id}/projects", ProjectCreate},
-	{"POST", "/api/v1/projects/{project_id}/members", ProjectMember},
 	{"POST", "/api/v1/projects/{project_id}/issues", IssueCreate},
-	{"GET", "/api/v1/issues/{issue_id}", IssueGet},
-	{"POST", "/api/v1/issues/{issue_id}/task-links", IssueLink},
-	{"GET", "/api/v1/issues/{issue_id}/task-links", IssueLinks},
-	{"GET", "/api/v1/issues/{issue_id}/timeline", IssueTimeline},
-	{"POST", "/api/v1/issues/{issue_id}/dispatches", IssueDispatch},
-	{"GET", "/api/v1/issues/{issue_id}/dispatches/{dispatch_id}", IssueDispatchGet},
 	{"GET", "/api/v1/projects/{project_id}/team/{kind}", TeamResources},
 	{"POST", "/api/v1/projects/{project_id}/team/{kind}", TeamResourceSave},
 	{"POST", "/api/v1/projects/{project_id}/agent-preview", TeamAgentPreview},
@@ -79,6 +61,6 @@ func init() {
 // AllowsScope permits a human review credential to participate in the
 // collaboration workflow. Execution approval also checks the native task scope.
 func AllowsScope(op ports.Operation, scopes map[ports.Scope]bool) bool {
-	meta, ok := LocalOperations[op]
+	meta, ok := Metadata(op)
 	return ok && (scopes[meta.Scope] || op == TeamWorkflowAction && scopes[ports.ScopeHuman])
 }

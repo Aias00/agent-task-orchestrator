@@ -19,6 +19,9 @@ var Schema string
 //go:embed team.sql
 var TeamSchema string
 
+//go:embed automation.sql
+var AutomationSchema string
+
 type Row interface{ Scan(...any) error }
 
 type Rows interface {
@@ -185,7 +188,7 @@ func projectVersion(ctx context.Context, db Executor, control ports.TaskControl)
 	return version, mode, err
 }
 
-func Upgrade(ctx context.Context, db Executor, control ports.TaskControl, createTeam func() error) error {
+func Upgrade(ctx context.Context, db Executor, control ports.TaskControl, createExtensions func() error) error {
 	if err := lockWrites(ctx, db); err != nil {
 		return err
 	}
@@ -194,8 +197,8 @@ func Upgrade(ctx context.Context, db Executor, control ports.TaskControl, create
 		return err
 	}
 	switch version {
-	case 1:
-		if err = createTeam(); err != nil {
+	case 1, 2:
+		if err = createExtensions(); err != nil {
 			return err
 		}
 		if _, err = db.Exec(ctx, "UPDATE collab_meta SET version=$1 WHERE singleton=1", ports.ProjectSchemaVersion); err != nil {
@@ -213,6 +216,9 @@ func Seed(ctx context.Context, db Executor, control ports.TaskControl) error {
 		ports.ProjectSchemaVersion, ports.ProjectsActive, control.Authority, control.ID)
 	return err
 }
+
+// UpgradeAutomation extends only the collaboration schema. The caller holds
+// the schema migration lock and applies DDL in this transaction.
 
 func ChangeMode(ctx context.Context, db Executor, control ports.TaskControl, target ports.ProjectMode, retain bool) error {
 	if err := lockWrites(ctx, db); err != nil {
@@ -243,6 +249,17 @@ func ChangeMode(ctx context.Context, db Executor, control ports.TaskControl, tar
 			(state='in_flight' AND lease_until > $1) OR
 			($2 = 0 AND state IN ('pending','in_flight','unknown','link_blocked'))`, now.UnixMilli(), flag(retain)).Scan(&busy); err != nil {
 			return err
+		}
+		if busy == 0 {
+			err := db.QueryRow(ctx, `SELECT
+				(SELECT count(*) FROM collab_trigger_deliveries WHERE
+				 (state='in_flight' AND lease_until>$1) OR ($2=0 AND state IN ('pending','in_flight','unknown'))) +
+				(SELECT count(*) FROM collab_vcs_intents WHERE
+				 (state='in_flight' AND lease_until>$1) OR ($2=0 AND state IN ('pending','in_flight','unknown')))`,
+				now.UnixMilli(), flag(retain)).Scan(&busy)
+			if err != nil {
+				return err
+			}
 		}
 		if busy > 0 {
 			return record.Error(ports.ErrBusy)

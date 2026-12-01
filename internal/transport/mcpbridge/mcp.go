@@ -45,7 +45,7 @@ func newServer(gw *gateway.Gateway, principal auth.Principal) *mcpsdk.Server {
 		Instructions: "Validation previews effective settings and starts no worker. Poll status after submission. " +
 			"Human answers require human authority. Execution uses the Observer-only policy.",
 	})
-	for op, meta := range catalog.LocalOperations {
+	for op, meta := range catalog.Operations(gw.Backend.Projects != nil) {
 		_, collaboration := catalog.WorkbenchFields[op]
 		if meta.MCPTool == "" || !principal.HasScope(op) || (collaboration || catalog.Collaboration(op)) && gw.Backend.Projects == nil {
 			continue

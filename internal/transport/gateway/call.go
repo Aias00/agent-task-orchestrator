@@ -17,6 +17,9 @@ func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operat
 	if fields, ok := catalog.WorkbenchFields[op]; ok {
 		return g.workbench(ctx, caller, op, fields, args)
 	}
+	if _, automation := catalog.AutomationOperations[op]; automation {
+		return g.callAutomation(ctx, caller, op, args)
+	}
 	meta, ok := catalog.LocalOperations[op]
 	if !ok {
 		return envelope.Fail(ports.ErrNotFound, "", nil)

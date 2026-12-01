@@ -254,7 +254,7 @@ func (a *Projects) PublishDraft(ctx context.Context, c ports.Caller, key ports.R
 				return out, api(ports.ErrUsage)
 			}
 			var result PublishDraftResult
-			result.Issue, err = insertIssue(tx, c, ports.CreateIssue{Project: d.Project, Title: d.Title, Objective: objective.String()})
+			result.Issue, err = insertProjectIssue(tx, c.Principal, ports.CreateIssue{Project: d.Project, Title: d.Title, Objective: objective.String()})
 			if err != nil {
 				return out, err
 			}

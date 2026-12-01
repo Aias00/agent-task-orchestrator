@@ -32,6 +32,7 @@ type Mutation struct {
 
 type ResumeRequest struct {
 	Mutation
+	Automatic            bool // Internal trigger path. A durable STOP is never cleared.
 	Foreground           bool
 	LegacyTimeoutSeconds *int64
 	Expected             *ResumeBinding

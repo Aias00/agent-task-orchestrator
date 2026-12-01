@@ -95,6 +95,9 @@ func (a *ParentCommands) control(ctx context.Context, c ports.Caller, op ports.O
 	if ctl.ExpectedResume != nil {
 		args["expected_binding"] = ctl.ExpectedResume
 	}
+	if ctl.Automatic {
+		args["automatic"] = true
+	}
 	intent, err := intentFor(c, op, req.Key, args, &binding.Repository, &binding)
 	if err != nil {
 		return ports.ControlReceipt{}, err
@@ -122,7 +125,7 @@ func (a *ParentCommands) Resume(ctx context.Context, c ports.Caller, req ports.R
 	if req.Foreground {
 		return ports.ControlReceipt{}, api(ports.ErrUnsupportedCapability)
 	}
-	return a.control(ctx, c, ports.OpResume, req.Mutation, parent.Control{Kind: ports.CommandResume, ExpectedResume: req.Expected})
+	return a.control(ctx, c, ports.OpResume, req.Mutation, parent.Control{Kind: ports.CommandResume, ExpectedResume: req.Expected, Automatic: req.Automatic})
 }
 
 // Answer keeps the authority's generation and run fixed through the local

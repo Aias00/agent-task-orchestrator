@@ -8,8 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"errors"
-	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/cluster"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -35,6 +33,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	fs := flag.NewFlagSet("cluster "+action, flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
 	config := fs.String("config", "", "")
+	automationPath := fs.String("automation-config", "", "")
 	address := fs.String("host", "127.0.0.1", "")
 	port := fs.String("port", "8788", "")
 	cert := fs.String("tls-cert", "", "")
@@ -119,11 +118,18 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.FromError(err))
 	}
 	gw.Backend.Projects = projects
+	if *automationPath != "" && (action == "serve" || action == "mcp") {
+		if _, err := wireClusterAutomation(ctx, *automationPath, cfg, gw); err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		stop := automationWorker(ctx, opts, gw)
+		defer stop()
+	}
 	principal := cfg.Auth.Principals[cfg.Auth.StdioPrincipal]
 	switch action {
 	case "serve":
 		defer startWorkbenchWorker(ctx, gw)()
-		h := (&http.Service{Gateway: gw, Config: cfg.Auth, Ops: catalog.LocalOperations, MCPPath: "/mcp"}).NewHandler()
+		h := (&http.Service{Gateway: gw, Config: cfg.Auth, Ops: catalog.Operations(gw.Backend.Projects != nil), MCPPath: "/mcp"}).NewHandler()
 		return serveRole(ctx, opts, netJoin(*address, *port), *uds, *cert, *key, h)
 	case "mcp":
 		if !*stdio || principal.Name == "" {

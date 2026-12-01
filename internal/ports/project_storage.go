@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-const ProjectSchemaVersion = 2
+const ProjectSchemaVersion = 3
 
 type ProjectMode string
 
@@ -38,6 +38,7 @@ type ProjectDispatchIntent struct {
 	Request    SubmitRequest
 	Purpose    string
 	Share      bool
+	Trigger    *TriggerReceipt
 	Issued     bool
 	Attempt    int64
 	LeaseUntil time.Time
@@ -68,6 +69,15 @@ type ProjectReadTx interface {
 	Resource(ProjectID, ProjectResourceID) (StoredProjectResource, error)
 	Resources(ProjectID, ProjectResourceID, int) ([]StoredProjectResource, error)
 	ResourceEntries(ProjectResourceID) ([]SnapshotEntry, error)
+	TriggerVersion(ProjectID, string, int64) (TriggerVersion, error)
+	TriggerRecord(RequestKey) (TriggerRecord, error)
+	RecentTriggers(ProjectID, string, int) ([]TriggerReceipt, error)
+	MergeableTrigger(ProjectID, string, int64, time.Time) (RequestKey, error)
+	ReadyTriggers(int) ([]RequestKey, error)
+	WakeupReceipts(PrincipalID, int) ([]TriggerReceipt, error)
+	VCSIntent(RequestKey) (VCSIntent, error)
+	VCSEffect(SHA256) (RequestKey, error)
+	VCSReceipts(IssueID, int) ([]VCSReceipt, error)
 	Now() (time.Time, error)
 	WorkbenchRecord(kind, scope, id string, revision Revision) (WorkbenchRecord, error)
 	WorkbenchRecords(kind, scope, after string, limit int) ([]WorkbenchRecord, error)
@@ -100,4 +110,9 @@ type ProjectWriteTx interface {
 	InsertDispatch(ProjectDispatchIntent) error
 	PutWorkbenchRecord(record WorkbenchRecord, previous Revision) error
 	UpdateDispatch(ProjectDispatchIntent, int64) error
+	InsertTriggerVersion(TriggerVersion) error
+	InsertTriggerRecord(TriggerRecord) error
+	UpdateTriggerRecord(TriggerRecord) error
+	InsertVCSIntent(VCSIntent) error
+	UpdateVCSIntent(VCSIntent) error
 }

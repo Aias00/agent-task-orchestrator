@@ -51,6 +51,8 @@ func Run(ctx context.Context, opts Options, argv []string) int {
 		return runServe(ctx, opts, argv[1:])
 	case "mcp":
 		return runMCP(ctx, opts, argv[1:])
+	case "automation":
+		return runAutomation(ctx, opts, argv[1:])
 	case "cluster":
 		return runCluster(ctx, opts, argv[1:])
 	case "node":
@@ -374,11 +376,12 @@ func runTaskStyle(ctx context.Context, opts Options, op ports.Operation, argv []
 func runServe(ctx context.Context, opts Options, argv []string) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
-	var host, port, uds, configPath string
+	var host, port, uds, configPath, automationPath string
 	fs.StringVar(&host, "host", "127.0.0.1", "")
 	fs.StringVar(&port, "port", "8787", "")
 	fs.StringVar(&uds, "uds", "", "")
 	fs.StringVar(&configPath, "config", "", "")
+	fs.StringVar(&automationPath, "automation-config", "", "")
 	if err := fs.Parse(argv); err != nil || fs.NArg() != 0 || opts.Host == nil {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
@@ -392,10 +395,17 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 	if err := openProjectResourceListener(ctx, opts); err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
+	_, closeRepo, err := wireLocalAutomation(ctx, opts, automationPath, cfg)
+	if err != nil {
+		return emit(opts, envelope.FromError(err))
+	}
+	defer closeRepo()
+	stop := automationWorker(ctx, opts, opts.Gateway)
+	defer stop()
 	svc := &http.Service{
 		Config:  cfg,
 		Gateway: opts.Gateway,
-		Ops:     catalog.LocalOperations,
+		Ops:     catalog.Operations(opts.Gateway.Backend.Projects != nil),
 		MCPPath: "/mcp",
 	}
 	handler := svc.NewHandler()
@@ -407,9 +417,10 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 func runMCP(ctx context.Context, opts Options, argv []string) int {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
-	var configPath string
+	var configPath, automationPath string
 	var stdio bool
 	fs.StringVar(&configPath, "config", "", "")
+	fs.StringVar(&automationPath, "automation-config", "", "")
 	fs.BoolVar(&stdio, "stdio", false, "")
 	if err := fs.Parse(argv); err != nil || fs.NArg() != 0 || opts.Host == nil {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
@@ -424,6 +435,13 @@ func runMCP(ctx context.Context, opts Options, argv []string) int {
 	if err := opts.Host.ConfigureLocal(cfg); err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
+	_, closeRepo, err := wireLocalAutomation(ctx, opts, automationPath, cfg)
+	if err != nil {
+		return emit(opts, envelope.FromError(err))
+	}
+	defer closeRepo()
+	stop := automationWorker(ctx, opts, opts.Gateway)
+	defer stop()
 	principal, ok := cfg.Principals[cfg.StdioPrincipal]
 	if !ok {
 		return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
@@ -453,5 +471,5 @@ func emit(opts Options, res envelope.Result) int {
 }
 
 func printUsage(w io.Writer) {
-	_, _ = fmt.Fprintln(w, "Usage: ato <run|list|status|task-surface|stop|resume|recover|inbox|answer|accept|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|guest-test> [options]")
+	_, _ = fmt.Fprintln(w, "Usage: ato <run|list|status|task-surface|stop|resume|recover|inbox|answer|accept|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|automation|guest-test> [options]")
 }

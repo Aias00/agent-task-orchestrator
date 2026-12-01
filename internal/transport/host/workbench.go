@@ -2,9 +2,7 @@ package host
 
 import (
 	"context"
-
 	"maps"
-
 	"slices"
 	"time"
 
@@ -20,7 +18,7 @@ func (s *Services) MigrateProjects(ctx context.Context, cfg auth.Config) (ports.
 	if s.App.NodeStore {
 		return ports.Project{}, contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
-	if err := sqlite.MigrateProjects(ctx, s.Layout.TasksDB, projectControlID()); err != nil {
+	if err := sqlite.MigrateProjects(ctx, s.Layout.TasksDB, LocalProjectControl()); err != nil {
 		return ports.Project{}, err
 	}
 	if s.ProjectStore == nil {
@@ -37,23 +35,6 @@ func (s *Services) MigrateProjects(ctx context.Context, cfg auth.Config) (ports.
 		aliases = slices.Collect(maps.Keys(s.Queries.Repos))
 	}
 	return a.DefaultLocalProject(ctx, auth.LocalCaller(), aliases)
-}
-
-func (s *Services) ConfigureProjectTasks(cfg auth.Config) {
-	if a := s.Gateway.Backend.Projects; a != nil {
-		a.Tasks = application.NativeProjectTasks{Authorizer: s.Gateway.Backend.Authorizer, Backend: s.App,
-			Reload: func(ctx context.Context, c ports.Caller) (context.Context, error) {
-				if c == auth.LocalCaller() {
-					return ctx, nil
-				}
-				p := cfg.Principals[c.Principal]
-				if p.Name != c.Principal || p.Authority != c.Authority {
-					return ctx, contract.Error(ports.ErrForbidden, nil)
-				}
-				return auth.WithPrincipal(ctx, p), nil
-			},
-		}
-	}
 }
 
 func (s *Services) resolveGitAttachment(ctx context.Context, c ports.Caller, ref ports.GitAttachment) (string, error) {

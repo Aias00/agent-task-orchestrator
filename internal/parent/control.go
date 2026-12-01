@@ -134,6 +134,7 @@ type Control struct {
 	Acceptance     *ports.AcceptanceBinding
 	Note           []byte
 	Resolution     ports.GitOID
+	Automatic      bool
 	ExpectedResume *ports.ResumeBinding
 }
 
@@ -205,6 +206,20 @@ func (e *Engine) control(ctx context.Context, c *checkpoint, ctl Control) error 
 			}
 			if !ResumeMatches(*expected, c.snapshot.Epoch, member) {
 				return contract.Error(ports.ErrStaleRequest, &c.snapshot.Task.ID)
+			}
+		}
+		if ctl.Automatic {
+			if c.snapshot.Stop {
+				return contract.Error(ports.ErrStopped, &c.snapshot.Task.ID)
+			}
+			if c.snapshot.Status != "blocked" {
+				return contract.Error(ports.ErrNotResumable, &c.snapshot.Task.ID)
+			}
+			for _, step := range c.order {
+				switch c.child(step).State {
+				case "unknown", "waiting_input", "awaiting_acceptance", "stopped":
+					return contract.Error(ports.ErrNotResumable, &c.snapshot.Task.ID)
+				}
 			}
 		}
 		if err := e.resume(ctx, c, name); err != nil {

@@ -135,7 +135,7 @@ func openClusterProjects(ctx context.Context, cfg controllerConfig, service clus
 		}
 		return nil, err
 	}
-	native := application.NativeProjectTasks{Authorizer: service.Auth, Backend: service, Reload: host.ReloadProjectCaller(cfg.Auth)}
+	native := application.NativeProjectTasks{Authorizer: service.Auth, Backend: service, Queries: service, Commands: service, Reload: host.ReloadProjectCaller(cfg.Auth)}
 	tasks := application.NativeTeamTasks{NativeProjectTasks: native, Parents: cfg.Store, Queries: service, Repair: scheduler.Parents.GraphRepair}
 	return &application.Projects{Repository: repo, Tasks: native, TeamTasks: tasks, TeamAuthorization: service.Auth, TeamNodes: service.Nodes}, nil
 }

@@ -63,6 +63,7 @@ type workbenchArgs struct {
 	Dispatch    ports.DispatchID      `json:"dispatch_id"`
 	Operation   ports.Operation       `json:"operation"`
 	Section     ports.EvidenceSection `json:"section"`
+	Agents      []ports.TeamPlacement `json:"agents"`
 	Agent       string                `json:"agent"`
 	Run         ports.RunID           `json:"run_id"`
 	Arguments   json.RawMessage       `json:"arguments"`
@@ -113,6 +114,15 @@ func (g *Gateway) workbench(ctx context.Context, c ports.Caller, op ports.Operat
 				}
 				value = v
 			}
+		}
+		switch {
+		case name == "expected_revision":
+			name = "revision"
+		case name == "root_task_id" && op == catalog.IssueLink:
+			name = "task_id"
+		}
+		if _, duplicate := normalized[name]; duplicate {
+			return envelope.Fail(ports.ErrUsage, "", nil)
 		}
 		normalized[name] = value
 	}
@@ -214,7 +224,7 @@ func (g *Gateway) dispatchWorkbench(ctx context.Context, c ports.Caller, op port
 	case catalog.IssueLink:
 		return a.LinkIssueTask(ctx, c, ports.LinkIssueTask{IssueMutation: q.mutation(), Root: q.Task, Purpose: q.Purpose, Primary: q.Primary, Share: q.Share})
 	case catalog.IssueDispatch:
-		return a.QueueIssueDispatch(ctx, c, ports.QueueIssueDispatch{IssueMutation: q.mutation(), Repository: q.Repo, Node: q.Node, Spec: q.Spec, Purpose: q.Purpose, Share: q.Share})
+		return a.QueueIssueDispatch(ctx, c, ports.QueueIssueDispatch{IssueMutation: q.mutation(), Agents: q.Agents, Repository: q.Repo, Node: q.Node, Spec: q.Spec, Purpose: q.Purpose, Share: q.Share})
 	case catalog.IssueDispatchGet:
 		return a.IssueDispatch(ctx, c, q.ID, q.Dispatch)
 	case catalog.IssueTaskRead, catalog.IssueTaskAct:

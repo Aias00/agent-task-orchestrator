@@ -86,13 +86,13 @@ func (s *Store) MigrateProjects(ctx context.Context) error {
 			return err
 		}
 		if !exists {
-			if err := execDDL(ctx, tx, "CREATE SCHEMA ato_collaboration", projectsql.Schema, projectsql.WorkbenchSchema, projectsql.ResourcesSchema, projectsql.TeamSchema); err != nil {
+			if err := execDDL(ctx, tx, "CREATE SCHEMA ato_collaboration", projectsql.Schema, projectsql.WorkbenchSchema, projectsql.ResourcesSchema, projectsql.TeamSchema, projectsql.AutomationSchema); err != nil {
 				return err
 			}
 			return projectsql.Seed(ctx, projectTx{Tx: tx}, s.projectControl())
 		}
 		return projectsql.Upgrade(ctx, projectTx{Tx: tx}, s.projectControl(), func() error {
-			return execDDL(ctx, tx, projectsql.WorkbenchSchema, projectsql.ResourcesSchema, projectsql.TeamSchema)
+			return execDDL(ctx, tx, projectsql.WorkbenchSchema, projectsql.ResourcesSchema, projectsql.TeamSchema, projectsql.AutomationSchema)
 		})
 	})
 }

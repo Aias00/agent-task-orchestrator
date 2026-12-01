@@ -147,6 +147,7 @@ type IssueEvent struct {
 	Effect   *IssueTaskEffect `json:"task_effect,omitempty"`
 	Evidence *TeamTaskFacts   `json:"evidence,omitempty"`
 	Repair   *IssueRepair     `json:"repair,omitempty"`
+	VCS      *VCSFact         `json:"vcs,omitempty"`
 }
 
 type ProjectAccess string

@@ -64,24 +64,28 @@ func (s *Services) configureProjects(cfg auth.Config) {
 	if s.ProjectStore == nil {
 		return
 	}
-	native := application.NativeProjectTasks{Authorizer: s.App.Authorization, Backend: s.App, Reload: ReloadProjectCaller(cfg)}
+	native := application.NativeProjectTasks{Authorizer: s.App.Authorization, Backend: s.App, Queries: s.Queries, Commands: s.App, Reload: ReloadProjectCaller(cfg)}
 	tasks := application.NativeTeamTasks{NativeProjectTasks: native, Queries: s.Queries}
 	if s.ParentEngine != nil {
 		tasks.Parents, tasks.Repair = s.Parents, s.ParentEngine.GraphRepairLocal
 	}
-	s.Gateway.Backend.Projects = &application.Projects{ResolveAttachment: s.resolveGitAttachment,
-		Repository: s.ProjectStore, Tasks: native, TeamTasks: tasks, TeamAuthorization: s.App.Authorization,
-		TeamNodes: func(ctx context.Context, c ports.Caller) ([]ports.NodeObservation, error) {
-			report, err := Doctor(ctx, s.Layout, false)
-			if err != nil {
-				return nil, err
-			}
-			repoNames := make([]ports.RepoAlias, 0, len(s.Queries.Repos))
-			for alias := range s.Queries.Repos {
-				repoNames = append(repoNames, alias)
-			}
-			return []ports.NodeObservation{{Ready: true, Current: true, Repositories: repoNames, Capabilities: report}}, nil
-		},
+	if s.Projects == nil {
+		s.Projects = &application.Projects{Repository: s.ProjectStore, ResolveAttachment: s.resolveGitAttachment}
+	}
+	app := s.Projects
+	s.Gateway.Backend.Projects = app
+	app.Tasks, app.TeamTasks = native, tasks
+	app.TeamAuthorization, app.ResourceAuth = s.App.Authorization, s.App.Authorization
+	app.TeamNodes = func(ctx context.Context, c ports.Caller) ([]ports.NodeObservation, error) {
+		report, err := Doctor(ctx, s.Layout, false)
+		if err != nil {
+			return nil, err
+		}
+		repoNames := make([]ports.RepoAlias, 0, len(s.Queries.Repos))
+		for alias := range s.Queries.Repos {
+			repoNames = append(repoNames, alias)
+		}
+		return []ports.NodeObservation{{Ready: true, Current: true, Repositories: repoNames, Capabilities: report}}, nil
 	}
 }
 

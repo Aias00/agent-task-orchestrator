@@ -16,11 +16,12 @@ type dispatchBody struct {
 	Purpose    string
 	Share      bool
 	Agents     []ports.BoundTeamAgent
+	Trigger    *ports.TriggerReceipt `json:",omitempty"`
 }
 
 func (t *transaction) InsertDispatch(d ports.ProjectDispatchIntent) error {
 	body, err := record.JSON(dispatchBody{d.Caller.Origin, d.Caller.Authority,
-		d.Request.RepoAlias, d.Request.Node, d.Request.RawSpec, d.Purpose, d.Share, d.Agents})
+		d.Request.RepoAlias, d.Request.Node, d.Request.RawSpec, d.Purpose, d.Share, d.Agents, d.Trigger})
 	if err != nil {
 		return err
 	}
@@ -57,6 +58,7 @@ func (t *transaction) Dispatch(id ports.DispatchID) (out ports.ProjectDispatchIn
 	}
 	out.Purpose, out.Share, out.Issued = body.Purpose, body.Share, issued == 1
 	out.Agents = body.Agents
+	out.Trigger = body.Trigger
 	if binding != "" {
 		repo, err := record.Decode[ports.Repository](binding)
 		if err != nil {
