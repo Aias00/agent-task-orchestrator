@@ -65,6 +65,9 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 			continue
 		}
 		schema := operationSchema(op)
+		if op == ports.OpActionItems {
+			schema = actionItemsSchema(principal.Authority)
+		}
 		input, err := schema.Resolve(nil)
 		if err != nil {
 			panic(err)
@@ -80,9 +83,6 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 				OpenWorldHint:   &meta.Mutation,
 			},
 		}
-		if op == ports.OpActionItems {
-			tool.InputSchema = actionItemsSchema(principal.Authority)
-		}
 		if op == ports.OpTrace || op == ports.OpEvidence {
 			setEvidenceSchema(tool, principal.Authority, op)
 		}
@@ -95,7 +95,7 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 			if len(req.Params.Arguments) != 0 && !(operation == ports.OpActionItems && string(req.Params.Arguments) == "null") {
 				args, err = validate.StrictObject(req.Params.Arguments)
 			}
-			if err == nil && input.Validate(args) != nil {
+			if err == nil && input.Validate(schemaValue(args)) != nil {
 				err = &ports.APIError{Code: ports.ErrUsage}
 			}
 			if err == nil {
@@ -152,6 +152,33 @@ func operationSchema(op ports.Operation) *jsonschema.Schema {
 		schema.Properties[field] = &jsonschema.Schema{Type: kind}
 	}
 	return schema
+}
+
+func schemaValue(v any) any {
+	switch x := v.(type) {
+	case json.Number:
+		if i, err := x.Int64(); err == nil {
+			return i
+		}
+		if f, err := x.Float64(); err == nil {
+			return f
+		}
+		return x
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			out[k] = schemaValue(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, val := range x {
+			out[i] = schemaValue(val)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 func toolResult(res envelope.Result) *mcpsdk.CallToolResult {

@@ -97,6 +97,14 @@ func (a *Projects) BindVCS(ctx context.Context, c ports.Caller, key ports.Reques
 	if err := a.vcsAuthorize(ctx, c, s, r, true); err != nil {
 		return out, err
 	}
+	var replayed bool
+	err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
+		out, replayed, err = projectReplay[ports.VCSReceipt](tx, c, key, "vcs.bind", []any{s, number, r.Binding()})
+		return err
+	})
+	if err != nil || replayed {
+		return out, err
+	}
 	f, err := r.Inspect(ctx, s, number)
 	if err != nil {
 		return out, err
@@ -315,6 +323,9 @@ func (a *Projects) sendVCS(ctx context.Context, c ports.Caller, r *vcs.Client, d
 		return "pending", "remote_read_unavailable", nil
 	}
 	if err := a.vcsAuthorize(ctx, c, s, r, true); err != nil {
+		if accessDenied(err) || isCode(err, ports.ErrBindingChanged) {
+			return "failed", "write_authorization_denied", nil
+		}
 		return "pending", "write_authorization_unavailable", nil
 	}
 	err := a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
@@ -336,6 +347,9 @@ func (a *Projects) sendVCS(ctx context.Context, c ports.Caller, r *vcs.Client, d
 		return tx.UpdateVCSIntent(current)
 	})
 	if err != nil {
+		if accessDenied(err) || isCode(err, ports.ErrBindingChanged) {
+			return "failed", "write_authorization_denied", nil
+		}
 		return "pending", "write_authorization_unavailable", nil
 	}
 	f, err := r.Create(ctx, s, d.Title, d.Body, marker)

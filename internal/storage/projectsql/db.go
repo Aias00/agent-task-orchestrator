@@ -282,6 +282,39 @@ func ChangeMode(ctx context.Context, db Executor, control ports.TaskControl, tar
 			failure=CASE WHEN issued=1 THEN $1 ELSE '' END WHERE state='in_flight'`, ports.ErrRequestUnresolved); err != nil {
 			return err
 		}
+		t := &transaction{ctx: ctx, db: db}
+		triggers, err := collect(t, readDocument[ports.TriggerRecord], "SELECT document FROM collab_trigger_deliveries WHERE state='in_flight'")
+		if err != nil {
+			return err
+		}
+		for _, d := range triggers {
+			if d.Issued {
+				d.Receipt.State = "unknown"
+				d.Receipt.Reason = string(ports.ErrRequestUnresolved)
+			} else {
+				d.Receipt.State = "pending"
+			}
+			d.LeaseUntil = time.Time{}
+			if err := t.UpdateTriggerRecord(d); err != nil {
+				return err
+			}
+		}
+		intents, err := collect(t, readDocument[ports.VCSIntent], "SELECT document FROM collab_vcs_intents WHERE state='in_flight'")
+		if err != nil {
+			return err
+		}
+		for _, d := range intents {
+			if d.Issued {
+				d.Receipt.State = "unknown"
+				d.Receipt.Reason = "awaiting_external_receipt"
+			} else {
+				d.Receipt.State = "pending"
+			}
+			d.LeaseUntil = time.Time{}
+			if err := t.UpdateVCSIntent(d); err != nil {
+				return err
+			}
+		}
 	default:
 		return record.Error(ports.ErrUsage)
 	}

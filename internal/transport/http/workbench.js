@@ -436,7 +436,7 @@ function insightsPanel(path) {
         const read = async cursor => {
           const result = await request(task + query({ operation: "evidence", section: "run_usage", child_task_id: child, cursor }));
           rest.append(...result.runs.filter(r => (!filters.run_id || r.run_id === filters.run_id) &&
-            (!filters.agent || [r.provider, r.model].filter(Boolean).join("/") === filters.agent))
+            (!filters.agent || r.provider === filters.agent || [r.provider, r.model].filter(Boolean).join("/") === filters.agent))
             .map(r => insightRunCard({ ...r, task_id: row.task_id })));
           if (result.next_cursor !== null) more(rest, () => read(result.next_cursor));
         };

@@ -359,6 +359,9 @@ func cleanupSandbox(req ports.SandboxRequest, prepared ports.SandboxedExec) erro
 		}
 		if args[i] == "--bind" && args[i+2] == mountRuntime {
 			dir := args[i+1]
+			if req.Role == ports.ProcessPreview && dir == root {
+				return nil
+			}
 			if filepath.Dir(dir) != root || !strings.HasPrefix(filepath.Base(dir), "sandbox-data-") {
 				return sandboxFailure("sandbox scratch directory is outside the run")
 			}

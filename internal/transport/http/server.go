@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -27,7 +28,6 @@ type Service struct {
 	Gateway *gateway.Gateway
 	Ops     map[ports.Operation]catalog.OperationMeta
 	MCPPath string
-	Node    http.Handler
 	routes  []catalog.Route
 }
 
@@ -86,10 +86,6 @@ func (s *Service) reject(r *http.Request, p auth.Principal, res envelope.Result)
 }
 
 func (s *Service) dispatch(w http.ResponseWriter, r *http.Request) {
-	if s.Node != nil && r.URL.Path == "/node/v2/rpc" {
-		s.Node.ServeHTTP(w, r)
-		return
-	}
 	switch {
 	case r.Method == "GET" && r.URL.Path == "/health":
 		s.health(w, r)
@@ -171,9 +167,11 @@ func (s *Service) parseRequest(r *http.Request, rt catalog.Route, vars map[strin
 	if key := r.Header.Get("Idempotency-Key"); key != "" {
 		args["request_id"] = key
 	}
-	ct := r.Header.Get("Content-Type")
-	if ct != "" && strings.Split(ct, ";")[0] != "application/json" {
-		return nil, &ports.APIError{Code: ports.ErrUsage}
+	if ct := r.Header.Get("Content-Type"); ct != "" {
+		media, _, err := mime.ParseMediaType(ct)
+		if err != nil || media != "application/json" {
+			return nil, &ports.APIError{Code: ports.ErrUsage}
+		}
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, s.Config.MaxBodyBytes+1))
 	if err != nil {

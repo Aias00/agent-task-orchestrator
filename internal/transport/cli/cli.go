@@ -476,6 +476,9 @@ func runMCP(ctx context.Context, opts Options, argv []string) int {
 	if opts.Gateway.Backend.Automation {
 		defer automationWorker(ctx, opts, opts.Gateway)()
 	}
+	if err := openProjectResourceListener(ctx, opts); err != nil {
+		return emit(opts, envelope.FromError(err))
+	}
 	principal, ok := cfg.Principals[cfg.StdioPrincipal]
 	if !ok {
 		return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))

@@ -5,9 +5,9 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"os"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 )
@@ -16,25 +16,37 @@ func netJoin(host, port string) string {
 	return net.JoinHostPort(host, port)
 }
 
+func newHTTPServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    16 << 10,
+	}
+}
+
 func serveRole(ctx context.Context, opts Options, addr, uds, cert, key string, handler http.Handler) int {
 	if (cert == "") != (key == "") || uds != "" && cert != "" {
 		return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 	}
-	srv := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
-	network, target := "tcp", addr
+	srv := newHTTPServer(addr, handler)
+	var ln net.Listener
+	var err error
 	if uds != "" {
-		network, target = "unix", uds
-	}
-	ln, err := net.Listen(network, target)
-	if err != nil {
-		return emit(opts, envelope.Fail(ports.ErrBusy, "", nil))
-	}
-	defer ln.Close()
-	if uds != "" {
-		if err := os.Chmod(uds, 0600); err != nil {
+		ln, err = platform.ListenUnix(ctx, uds)
+		if err != nil {
 			return emit(opts, envelope.FromError(err))
 		}
+	} else {
+		ln, err = net.Listen("tcp", addr)
+		if err != nil {
+			return emit(opts, envelope.Fail(ports.ErrBusy, "", nil))
+		}
 	}
+	defer ln.Close()
 	done := make(chan struct{})
 	defer close(done)
 	go func() {

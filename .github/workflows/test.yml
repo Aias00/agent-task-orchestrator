@@ -5,6 +5,38 @@ on:
 permissions:
   contents: read
 jobs:
+  go-macos:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Vet Go packages
+        run: go vet ./...
+      - name: Test Go packages with race detector
+        run: go test -race -count=1 ./...
+      - name: Build Go binaries
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          go build -o "$RUNNER_TEMP/bin/" ./cmd/ato ./cmd/ato-webhook
+  go-ubuntu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Vet Go packages
+        run: go vet ./...
+      - name: Test Go packages with race detector
+        run: go test -race -count=1 ./...
+      - name: Build Go binaries
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          go build -o "$RUNNER_TEMP/bin/" ./cmd/ato ./cmd/ato-webhook
   macos:
     runs-on: macos-latest
     timeout-minutes: 20

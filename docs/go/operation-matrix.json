@@ -435,7 +435,21 @@
       "effect": "read",
       "authority": "local, cluster",
       "implementation": "implemented",
-      "validation": "TestTaskSurface",
+      "validation": {
+        "status": "partial",
+        "command": [
+          "python3.12",
+          "scripts/run_operation_matrix.py",
+          "--only",
+          "task_surface"
+        ],
+        "cases": {
+          "go:./internal/integrationtests#TestTaskSurfaceParentQuestionAndPersonalResume": "Go REST, MCP and personal browser task surface cover parent questions, answer/resume and authorization.",
+          "go:./internal/integrationtests#TestTaskSurfaceConcurrentInputAndHistoricalCoverage": "Go task surface reports concurrent input coverage and preserves unknown fields for historical runs.",
+          "go:./internal/webhook#TestTaskSurfaceFeishuExistingParentAndRevocation": "Feishu webhook task surface projection enforces existing parent bindings and revocation."
+        },
+        "pending": "Add cluster-authority multi-node task surface comparison against the Python reference."
+      },
       "binding": "Existing task ID or parent/child selector. Optional details and task-scoped event cursor.",
       "go_source": [
         "internal/transport/gateway/task_surface.go",

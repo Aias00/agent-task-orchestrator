@@ -351,20 +351,22 @@ func (a *Projects) IssueTimeline(ctx context.Context, caller ports.Caller, issue
 				item.Effect = nil
 			}
 			if item.Repair != nil {
-				allowed, err := a.teamEvidenceVisible(ctx, tx, caller, issue, item.Repair.Request.Target)
-				if err != nil {
-					return err
-				}
-				if !allowed || visible.Role == ports.ProjectGuest {
+				if visible.Role == ports.ProjectGuest {
+					item.Repair, item.Reason = nil, ""
+				} else if err := a.requirePrimaryTeamLink(tx, issue, item.Repair.Request.Target.TaskID); err != nil {
+					if !accessDenied(err) {
+						return err
+					}
 					item.Repair, item.Reason = nil, ""
 				}
 			}
 			if item.Evidence != nil {
-				allowed, err := a.teamEvidenceVisible(ctx, tx, caller, issue, item.Evidence.Target)
-				if err != nil {
-					return err
-				}
-				if !allowed || visible.Role == ports.ProjectGuest {
+				if visible.Role == ports.ProjectGuest {
+					item.Evidence, item.Reason = nil, ""
+				} else if err := a.requirePrimaryTeamLink(tx, issue, item.Evidence.Target.TaskID); err != nil {
+					if !accessDenied(err) {
+						return err
+					}
 					item.Evidence, item.Reason = nil, ""
 				}
 			}
@@ -379,6 +381,26 @@ func (a *Projects) IssueTimeline(ctx context.Context, caller ports.Caller, issue
 	}
 	visible := out.Items[:0]
 	for _, e := range out.Items {
+		if e.Repair != nil {
+			if a.Tasks == nil {
+				e.Repair, e.Reason = nil, ""
+			} else if _, err := a.Tasks.AuthorizeTask(ctx, caller, ports.TaskTarget(e.Repair.Request.Target), ports.OpStatus); err != nil {
+				if !accessDenied(err) {
+					return ports.ProjectPage[ports.IssueEvent]{}, err
+				}
+				e.Repair, e.Reason = nil, ""
+			}
+		}
+		if e.Evidence != nil {
+			if a.Tasks == nil {
+				e.Evidence, e.Reason = nil, ""
+			} else if _, err := a.Tasks.AuthorizeTask(ctx, caller, ports.TaskTarget(e.Evidence.Target), ports.OpStatus); err != nil {
+				if !accessDenied(err) {
+					return ports.ProjectPage[ports.IssueEvent]{}, err
+				}
+				e.Evidence, e.Reason = nil, ""
+			}
+		}
 		if e.Kind == "issue.vcs_observed" {
 			_, _, err := a.readVCS(ctx, caller, ports.RequestKey(e.Reason))
 			if accessDenied(err) || isCode(err, ports.ErrBindingChanged) {

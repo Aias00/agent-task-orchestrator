@@ -38,8 +38,8 @@ def selector(case):
 def load_matrix():
     document = json.loads(MATRIX.read_text())
     rows = {row["operation"]: row for row in document["operations"]}
-    if len(rows) != len(document["operations"]) or len(rows) != 128:
-        raise ValueError("Expected 128 unique operation rows")
+    if len(rows) != len(document["operations"]) or len(rows) != 129:
+        raise ValueError("Expected 129 unique operation rows")
     for name, row in rows.items():
         validation = row["validation"]
         cases = validation["cases"]

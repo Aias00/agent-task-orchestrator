@@ -30,8 +30,6 @@ Squad 声明 `leader` 和 `members`。工作流模板固定 Squad 修订，声�
 
 客户端可以通过 `GET /api/v1/issues/{issue_id}/task-links` 找到已关联的根任务，并经原有状态接口定位 child 与 final。旧任务可以通过事项的 `task-links` 入口显式关联。Go 会继续读取历史任务。Python 仍能处理已有格式的图。已修订的图要求 Go 调度和读取权威状态，本机父任务降级会拒绝这类记录。
 
-## 入口与可嵌入组件
+## 入口
 
 CLI 和 MCP 使用相同的应用操作。例如 `ato project collaborate team_workflow_action --json request.json` 对应 `ato_team_workflow_action`。集群 CLI 使用 `ato cluster collaborate --config controller.json team_workflow_action --json request.json`。JSON 参数包含 `issue_id` 或 `project_id`，需要重放时保留 `request_id`。CLI 接受 `--json -` 从标准输入读取。可从 REST 的 `/api/v1/openapi.json` 或 MCP 的工具目录发现操作。
-
-工作台可打包 [team-workflow.js](../../internal/presentation/web/team-workflow.js)。`<ato-issue-workflow issue-id="…">` 提供经办人、交接、阶段完成、退修预览、批准和恢复。`<ato-agent-pool project-id="…" repo="…">` 提供 Skill 来源、能力和节点预览。宿主可在连接组件前设置 `request(path, init)`，通过自己的已登录会话或同源代理请求 API。

@@ -139,6 +139,17 @@ func (c checkout) stop(ctx context.Context, r *environmentRecord) error {
 		if err != nil || state != ports.ProcessExited {
 			return problem(ports.ErrCleanupBlocked)
 		}
+	} else if r.Supervisor != nil && r.Supervisor.PID != os.Getpid() {
+		inspection, err := (platform.Inspector{}).Inspect(ctx, *r.Supervisor)
+		if err != nil {
+			return problem(ports.ErrCleanupBlocked)
+		}
+		if inspection.Disposition == ports.ProcessLive {
+			state, err := (platform.Inspector{}).StopOwnedGroup(ctx, ports.ProcessGroup{Leader: *r.Supervisor, PGID: r.Supervisor.PID}, 0)
+			if err != nil || state != ports.ProcessExited {
+				return problem(ports.ErrCleanupBlocked)
+			}
+		}
 	}
 	if err := os.RemoveAll(filepath.Join(c.dir, "run")); err != nil {
 		return err

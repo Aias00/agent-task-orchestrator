@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -217,6 +218,93 @@ func TestTriggerVCSExplicitMigrationPreservesV1IssueAndCursor(t *testing.T) {
 		}
 		if len(events) != 1 || events[0].Position != 7 || events[0].Event.Kind != "issue.created" {
 			t.Fatalf("legacy cursor changed: %+v", events)
+		}
+		return nil
+	}))
+}
+
+func TestProjectsDisabledResetsExpiredInFlightTriggersAndVCS(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	t.Setenv("ATO_HOME", filepath.Join(dir, "ato"))
+	t.Setenv("CODEX_HOME", filepath.Join(dir, "codex"))
+	path := filepath.Join(dir, "tasks.db")
+	const control = "drain-reset"
+	fail := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	fail(MigrateProjects(ctx, path, control))
+	store, err := OpenProjects(ctx, path, control, false)
+	fail(err)
+	defer store.Close()
+
+	app := &application.Projects{Repository: store}
+	op := ports.Caller{Principal: "@local", Origin: ports.OriginCLI, Authority: ports.LocalAuthority}
+	p, err := app.DefaultLocalProject(ctx, op, []ports.RepoAlias{"demo"})
+	fail(err)
+	issue, err := app.CreateIssue(ctx, op, ports.CreateIssue{Key: "iss", Project: p.ID, Title: "Drain", Objective: "Verify expired in_flight drain"})
+	fail(err)
+
+	expired := time.Now().UTC().Add(-2 * time.Minute)
+	fail(store.Write(ctx, func(tx ports.ProjectWriteTx) error {
+		if err := tx.InsertTriggerVersion(ports.TriggerVersion{
+			Rule: ports.TriggerRule{Project: p.ID, ID: "r1", Version: 1},
+		}); err != nil {
+			return err
+		}
+		if err := tx.InsertTriggerRecord(ports.TriggerRecord{
+			Receipt:    ports.TriggerReceipt{ID: "trig-unissued", Project: p.ID, Rule: "r1", Version: 1, State: "in_flight", At: expired},
+			LeaseUntil: expired,
+			Issued:     false,
+		}); err != nil {
+			return err
+		}
+		if err := tx.InsertTriggerRecord(ports.TriggerRecord{
+			Receipt:    ports.TriggerReceipt{ID: "trig-issued", Project: p.ID, Rule: "r1", Version: 1, State: "in_flight", At: expired},
+			LeaseUntil: expired,
+			Issued:     true,
+		}); err != nil {
+			return err
+		}
+		if err := tx.InsertVCSIntent(ports.VCSIntent{
+			Receipt:    ports.VCSReceipt{ID: "vcs-unissued", Subject: ports.VCSSubject{Project: p.ID, Issue: issue.ID}, State: "in_flight"},
+			LeaseUntil: expired,
+			Issued:     false,
+		}); err != nil {
+			return err
+		}
+		return tx.InsertVCSIntent(ports.VCSIntent{
+			Receipt:    ports.VCSReceipt{ID: "vcs-issued", Subject: ports.VCSSubject{Project: p.ID, Issue: issue.ID}, State: "in_flight"},
+			LeaseUntil: expired,
+			Issued:     true,
+		})
+	}))
+
+	fail(DrainProjects(ctx, path, control))
+	fail(DowngradeProjects(ctx, path, control, true))
+
+	fail(store.Read(ctx, func(tx ports.ProjectReadTx) error {
+		tu, err := tx.TriggerRecord("trig-unissued")
+		fail(err)
+		if tu.Receipt.State != "pending" || !tu.LeaseUntil.IsZero() {
+			t.Fatalf("expected unissued trigger reset to pending, got %+v", tu)
+		}
+		ti, err := tx.TriggerRecord("trig-issued")
+		fail(err)
+		if ti.Receipt.State != "unknown" || !ti.LeaseUntil.IsZero() || ti.Receipt.Reason != string(ports.ErrRequestUnresolved) {
+			t.Fatalf("expected issued trigger reset to unknown, got %+v", ti)
+		}
+		vu, err := tx.VCSIntent("vcs-unissued")
+		fail(err)
+		if vu.Receipt.State != "pending" || !vu.LeaseUntil.IsZero() {
+			t.Fatalf("expected unissued VCS intent reset to pending, got %+v", vu)
+		}
+		vi, err := tx.VCSIntent("vcs-issued")
+		fail(err)
+		if vi.Receipt.State != "unknown" || !vi.LeaseUntil.IsZero() || vi.Receipt.Reason != "awaiting_external_receipt" {
+			t.Fatalf("expected issued VCS intent reset to unknown, got %+v", vi)
 		}
 		return nil
 	}))

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"html/template"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -24,12 +25,17 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
 )
 
-const browserCookie = "ato_personal_session"
-const browserLifetime = 8 * time.Hour
+const (
+	browserCookie           = "ato_personal_session"
+	browserLifetime         = 8 * time.Hour
+	maxBrowserSessions      = 512
+	maxSessionsPerPrincipal = 16
+)
 
 type browserSession struct {
 	principal ports.PrincipalID
 	token     ports.SHA256
+	created   time.Time
 	expires   time.Time
 }
 
@@ -91,7 +97,7 @@ func (b *taskBrowser) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page := taskPageData{ID: ports.TaskID(id)}
-	current, session := b.principal(r)
+	current, session := b.principal(r, ports.OpTaskSurface)
 	page.Principal = current.Name
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
@@ -126,7 +132,7 @@ func (b *taskBrowser) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Forbidden", http.StatusForbidden)
 			return
 		}
-		if r.URL.RawQuery != "" || r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" {
+		if r.URL.RawQuery != "" || !isFormURLEncoded(r) {
 			http.Error(w, "Bad request", http.StatusBadRequest)
 			return
 		}
@@ -272,7 +278,12 @@ func loopbackHost(host string) bool {
 	return value == "localhost" || net.ParseIP(value).IsLoopback()
 }
 
-func (b *taskBrowser) principal(r *http.Request) (auth.Principal, ports.SHA256) {
+func isFormURLEncoded(r *http.Request) bool {
+	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	return err == nil && media == "application/x-www-form-urlencoded"
+}
+
+func (b *taskBrowser) principal(r *http.Request, required ports.Operation) (auth.Principal, ports.SHA256) {
 	cookie, err := r.Cookie(browserCookie)
 	if err != nil || len(cookie.Value) != 64 {
 		return auth.Principal{}, ""
@@ -282,7 +293,7 @@ func (b *taskBrowser) principal(r *http.Request) (auth.Principal, ports.SHA256) 
 	s := b.sessions[key]
 	b.mu.Unlock()
 	p := b.service.Config.Principals[s.principal]
-	if !p.Personal || !p.HasScope(ports.OpTaskSurface) || !time.Now().Before(s.expires) ||
+	if !p.Personal || !p.HasScope(required) || !time.Now().Before(s.expires) ||
 		contract.SHA256([]byte(p.Token)) != s.token {
 		return auth.Principal{}, key
 	}
@@ -305,16 +316,39 @@ func (b *taskBrowser) login(w http.ResponseWriter, p auth.Principal, secure bool
 	now := time.Now()
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	owned := 0
 	for key, session := range b.sessions {
 		if !now.Before(session.expires) {
 			delete(b.sessions, key)
+			continue
+		}
+		if session.principal == p.Name {
+			owned++
 		}
 	}
-	if len(b.sessions) >= 512 {
+	for owned >= maxSessionsPerPrincipal {
+		var oldestKey ports.SHA256
+		var oldestTime time.Time
+		found := false
+		for key, session := range b.sessions {
+			if session.principal != p.Name {
+				continue
+			}
+			if !found || session.created.Before(oldestTime) || (session.created.Equal(oldestTime) && key < oldestKey) {
+				oldestKey, oldestTime, found = key, session.created, true
+			}
+		}
+		if !found {
+			break
+		}
+		delete(b.sessions, oldestKey)
+		owned--
+	}
+	if len(b.sessions) >= maxBrowserSessions {
 		return false
 	}
 	expires := now.Add(browserLifetime)
-	b.sessions[contract.SHA256([]byte(value))] = browserSession{p.Name, contract.SHA256([]byte(p.Token)), expires}
+	b.sessions[contract.SHA256([]byte(value))] = browserSession{p.Name, contract.SHA256([]byte(p.Token)), now, expires}
 	http.SetCookie(w, &http.Cookie{Name: browserCookie, Value: value, Path: "/", Expires: expires,
 		HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode})
 	return true

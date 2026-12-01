@@ -12,12 +12,14 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
 const AutomationPath = "/webhooks/automation/"
+const automationRequestTimeout = 5 * time.Second
 
 type TriggerReceiver interface {
 	ReceiveTrigger(context.Context, ports.ProjectID, string, ports.TriggerDelivery) (ports.TriggerReceipt, error)
@@ -34,8 +36,10 @@ type AutomationSource struct {
 }
 
 type AutomationIngress struct {
-	Sources  map[string]AutomationSource
-	Receiver TriggerReceiver
+	Sources      map[string]AutomationSource
+	Receiver     TriggerReceiver
+	Slots        chan struct{}
+	AllowedHosts map[string]bool
 }
 
 func (s AutomationSource) Binding() ports.SHA256 {
@@ -73,6 +77,11 @@ func (h AutomationIngress) Binding(project ports.ProjectID, rule, name string) p
 }
 
 func (h AutomationIngress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if len(h.AllowedHosts) > 0 && !h.AllowedHosts[strings.ToLower(r.Host)] {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	name, ok := strings.CutPrefix(r.URL.Path, AutomationPath)
 	s, exists := h.Sources[name]
 	if !ok || !exists || h.Receiver == nil || r.URL.RawQuery != "" {
@@ -83,6 +92,15 @@ func (h AutomationIngress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
+	}
+	if h.Slots != nil {
+		select {
+		case h.Slots <- struct{}{}:
+			defer func() { <-h.Slots }()
+		default:
+			http.Error(w, "service busy", http.StatusServiceUnavailable)
+			return
+		}
 	}
 	body := http.MaxBytesReader(w, r.Body, 1<<20)
 	defer body.Close()
@@ -105,7 +123,9 @@ func (h AutomationIngress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid event", http.StatusBadRequest)
 		return
 	}
-	receipt, err := h.Receiver.ReceiveTrigger(r.Context(), s.Project, s.Rule, event)
+	ctx, cancel := context.WithTimeout(r.Context(), automationRequestTimeout)
+	defer cancel()
+	receipt, err := h.Receiver.ReceiveTrigger(ctx, s.Project, s.Rule, event)
 	if err != nil {
 		var api *ports.APIError
 		switch {

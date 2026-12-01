@@ -43,6 +43,7 @@ func loadAutomation(path string) (out automationSettings, err error) {
 	}
 	out.control, out.remotes = raw.Control, map[string]*vcs.Client{}
 	out.ingress.Sources = map[string]webhook.AutomationSource{}
+	out.ingress.Slots = make(chan struct{}, 32)
 	for name, remote := range raw.Remotes {
 		if !contract.ValidAlias(name) {
 			return out, contract.Error(ports.ErrInvalidServerConfig, nil)

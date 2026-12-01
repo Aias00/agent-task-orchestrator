@@ -62,7 +62,7 @@ func (b *taskBrowser) serveWorkbench(w http.ResponseWriter, r *http.Request) {
 		}
 		secure = strings.HasPrefix(origin[0], "https://")
 	}
-	p, session := b.principal(r)
+	p, session := b.principal(r, catalog.ProjectList)
 	if api, ok := strings.CutPrefix(r.URL.Path, workbenchPath+"/api/v1/"); ok {
 		if p.Name == "" {
 			http.Error(w, "Sign in required", http.StatusUnauthorized)
@@ -99,7 +99,7 @@ func (b *taskBrowser) serveWorkbench(w http.ResponseWriter, r *http.Request) {
 	status := http.StatusOK
 	switch r.Method {
 	case http.MethodPost:
-		if r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" || r.URL.RawQuery != "" {
+		if !isFormURLEncoded(r) || r.URL.RawQuery != "" {
 			http.Error(w, "Bad request", http.StatusBadRequest)
 			return
 		}

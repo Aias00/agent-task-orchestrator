@@ -106,6 +106,26 @@ func projectDigest(value any) (ports.SHA256, error) {
 	return contract.Digest(ports.JSONDocument(doc))
 }
 
+func projectReplay[T any](tx ports.ProjectReadTx, caller ports.Caller, key ports.RequestKey, op string, input any) (T, bool, error) {
+	var zero T
+	if !contract.ValidRequestKey(string(key)) {
+		return zero, false, api(ports.ErrUsage)
+	}
+	digest, err := projectDigest([]any{op, input})
+	if err != nil {
+		return zero, false, err
+	}
+	prior, err := tx.Request(caller.Principal, key, digest)
+	if err != nil || prior == nil {
+		return zero, false, err
+	}
+	var retained T
+	if err := json.Unmarshal(prior, &retained); err != nil {
+		return zero, false, api(ports.ErrStateCorrupt)
+	}
+	return retained, true, nil
+}
+
 func projectRequest[T any](tx ports.ProjectWriteTx, caller ports.Caller, key ports.RequestKey, op string, input any,
 	apply func() (T, error)) (T, error) {
 	var zero T

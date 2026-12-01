@@ -324,3 +324,107 @@ func (h fixtureRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) {
 	http.HandlerFunc(h).ServeHTTP(w, r)
 	return w.Result(), nil
 }
+
+type togglingTaskAuth struct {
+	*triggerTaskFixture
+	denyResumeAfter int
+	resumeCalls     int
+}
+
+func (a *togglingTaskAuth) AuthorizeTask(ctx context.Context, c ports.Caller, target ports.TaskTarget, op ports.Operation) (ports.TaskBinding, error) {
+	if op == ports.OpResume {
+		a.resumeCalls++
+		if a.denyResumeAfter > 0 && a.resumeCalls == a.denyResumeAfter {
+			return ports.TaskBinding{}, &ports.APIError{Code: ports.ErrForbidden}
+		}
+	}
+	return a.triggerTaskFixture.AuthorizeTask(ctx, c, target, op)
+}
+
+func TestVCSPreIssuanceAuthDenialReleasesEffectKey(t *testing.T) {
+	ctx := t.Context()
+	f := projectSetup(t)
+	i, native := triggerLinkedIssue(t, f)
+	authWrap := &togglingTaskAuth{triggerTaskFixture: native, denyResumeAfter: 2}
+	f.app.Tasks = authWrap
+	const head = "ato/effect-release"
+	sha := ports.GitOID(strings.Repeat("c", 40))
+	creates := 0
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		emit := func(v any) { _ = json.NewEncoder(w).Encode(v) }
+		repo := map[string]any{"full_name": "org/demo"}
+		switch r.URL.Path {
+		case "/repos/org/demo/branches/ato/effect-release":
+			emit(map[string]any{"commit": map[string]any{"sha": sha}})
+		case "/repos/org/demo/pulls":
+			creates++
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			emit(map[string]any{"number": 7, "state": "open", "html_url": "https://git.example.invalid/org/demo/pull/7", "body": body["body"],
+				"head": map[string]any{"ref": head, "sha": sha, "repo": repo}, "base": map[string]any{"ref": "main", "repo": repo}})
+		default:
+			w.WriteHeader(404)
+		}
+	})
+	cfg := vcs.Remote{Provider: "github", APIURL: "https://git-api.fixture.invalid", Repository: "org/demo", Alias: "demo",
+		Readers: []ports.PrincipalID{operator.Principal}, Writers: []ports.PrincipalID{operator.Principal}, AllowedBases: []string{"main"}}
+	r, err := vcs.NewClient(cfg, "read-fixture", "write-fixture")
+	projectMust(t, err)
+	r.HTTP.Transport = fixtureRoundTrip(handler)
+	f.app.Remotes = map[string]*vcs.Client{"remote": r}
+	subject := ports.VCSSubject{Project: f.main.ID, Issue: i.ID, Root: native.binding.ID, Remote: "remote", Head: head, Commit: sha, Base: "main"}
+	first, err := f.app.CreateVCS(ctx, operator, application.VCSWriteRequest{Key: "first-attempt", Title: "Denied mid-flight", Subject: subject})
+	projectMust(t, err)
+	if first.State != "failed" || first.Reason != "write_authorization_denied" || creates != 0 {
+		t.Fatalf("expected failed pre-issuance auth denial with zero POSTs, got %+v creates=%d", first, creates)
+	}
+	second, err := f.app.CreateVCS(ctx, operator, application.VCSWriteRequest{Key: "second-attempt", Title: "Authorized retry", Subject: subject})
+	projectMust(t, err)
+	if second.State != "accepted" || second.Fact == nil || second.Fact.Number != 7 || creates != 1 {
+		t.Fatalf("expected effect_key to be released for new intent, got %+v creates=%d", second, creates)
+	}
+}
+
+func TestBindVCSReplaysWithoutRemoteInspect(t *testing.T) {
+	ctx := t.Context()
+	f := projectSetup(t)
+	i, native := triggerLinkedIssue(t, f)
+	const head = "ato/bind-replay"
+	sha := ports.GitOID(strings.Repeat("d", 40))
+	inspects := 0
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		emit := func(v any) { _ = json.NewEncoder(w).Encode(v) }
+		repo := map[string]any{"full_name": "org/demo"}
+		switch r.URL.Path {
+		case "/repos/org/demo/pulls/12":
+			inspects++
+			emit(map[string]any{"number": 12, "state": "open", "html_url": "https://git.example.invalid/org/demo/pull/12",
+				"head": map[string]any{"ref": head, "sha": sha, "repo": repo}, "base": map[string]any{"ref": "main", "repo": repo}})
+		case "/repos/org/demo/commits/" + string(sha) + "/check-runs":
+			emit(map[string]any{"total_count": 0, "check_runs": []any{}})
+		case "/repos/org/demo/commits/" + string(sha) + "/statuses":
+			emit([]any{})
+		default:
+			w.WriteHeader(404)
+		}
+	})
+	cfg := vcs.Remote{Provider: "github", APIURL: "https://git-api.fixture.invalid", Repository: "org/demo", Alias: "demo",
+		Readers: []ports.PrincipalID{operator.Principal}, Writers: []ports.PrincipalID{operator.Principal}, AllowedBases: []string{"main"}}
+	r, err := vcs.NewClient(cfg, "read-fixture", "write-fixture")
+	projectMust(t, err)
+	r.HTTP.Transport = fixtureRoundTrip(handler)
+	f.app.Remotes = map[string]*vcs.Client{"remote": r}
+	subject := ports.VCSSubject{Project: f.main.ID, Issue: i.ID, Root: native.binding.ID, Remote: "remote", Head: head, Commit: sha, Base: "main"}
+	first, err := f.app.BindVCS(ctx, operator, "bind-key", subject, 12)
+	projectMust(t, err)
+	replay, err := f.app.BindVCS(ctx, operator, "bind-key", subject, 12)
+	projectMust(t, err)
+	if first.ID != replay.ID || inspects != 1 {
+		t.Fatalf("expected replay without second Inspect: first=%+v replay=%+v inspects=%d", first, replay, inspects)
+	}
+	_, err = f.app.BindVCS(ctx, operator, "bind-key", subject, 99)
+	projectCode(t, err, ports.ErrRequestConflict)
+	if inspects != 1 {
+		t.Fatalf("conflicting replay should not call remote Inspect, got inspects=%d", inspects)
+	}
+}

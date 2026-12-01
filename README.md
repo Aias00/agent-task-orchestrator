@@ -64,7 +64,13 @@ the [ACP reviewer setup](docs/acpx-reviewer.md) for launcher requirements.
 
 ## Installation
 
-Requires macOS or Ubuntu 24.04 LTS, Git, and Python 3.12+. ATO core has zero third-party dependencies. Install the CLI for your chosen worker separately.
+Go (`cmd/ato`, `cmd/ato-webhook`) is the primary active runtime on `main` (including the collaboration workbench, project resources, team workflows, triggers, and VCS delivery). See [Go packaging and installation](packaging/go/README.md) or build from source with Go (matching `go.mod`) and Git:
+
+```sh
+go build ./cmd/ato ./cmd/ato-webhook
+```
+
+The legacy Python v2.4.0 runtime (`ato/`, `install.sh`) remains in compatibility mode and requires macOS or Ubuntu 24.04 LTS, Git, and Python 3.12+ (zero third-party core dependencies). Install the CLI for your chosen worker separately.
 
 ### Latest from GitHub `main`
 
@@ -147,7 +153,7 @@ ato serve --config /path/to/server.json
 ato mcp --stdio --config /path/to/server.json
 ```
 
-The listener defaults to `127.0.0.1:8765`. Both HTTP entrypoints require bearer
+The Go listeners default to `127.0.0.1:8787` (`ato serve`), `127.0.0.1:8788` (`ato cluster serve`), `127.0.0.1:8799` (`ato node serve`), and `127.0.0.1:8789` (`ato automation serve-webhooks`). The legacy Python `ato serve` defaults to `127.0.0.1:8765`. Both HTTP entrypoints require bearer
 authentication; human answers use a separate token from bot control. Submission
 is for trusted controllers because task specs authorize executable work/checks.
 See [MCP/API deployment and usage](docs/mcp-api.md) and the
