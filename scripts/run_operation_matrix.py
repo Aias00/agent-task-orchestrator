@@ -105,7 +105,7 @@ def prerequisites(suite, env, pg_bin):
     if suite.endswith("_pg"):
         if not pg_bin:
             return "Pass --postgres-bin to authorize the disposable socket-only PostgreSQL fixture"
-        for binary in ("initdb", "pg_ctl", "createdb"):
+        for binary in ("initdb", "pg_ctl", "createdb", "postgres", "pg_isready"):
             if not (pg_bin / binary).is_file() or not os.access(pg_bin / binary, os.X_OK):
                 return f"Executable {binary} missing from --postgres-bin"
     if suite.endswith("_pg") or suite == "python_socket":
@@ -116,6 +116,12 @@ def prerequisites(suite, env, pg_bin):
                     listener.listen()
         except OSError as exc:
             return f"Private Unix socket unavailable: {exc.strerror}"
+    if suite.endswith("_pg") and sys.platform == "darwin":
+        ipc = ROOT / "internal/testfixture/postgres/check_ipc.py"
+        probe = subprocess.run([sys.executable, "-I", "-S", str(ipc)], env=env,
+                               capture_output=True, text=True)
+        if probe.returncode:
+            return probe.stderr.strip() or "PostgreSQL IPC preflight failed"
     return None
 
 
@@ -224,6 +230,7 @@ def run_python(suite, entries, env, log, root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--only", action="append", metavar="OPERATION", help="run selected rows; repeatable")
+    parser.add_argument("--preflight", action="store_true", help="check selected suite prerequisites and exit before running tests")
     parser.add_argument("--plan", action="store_true", help="list row plans without running tests")
     parser.add_argument("--postgres-bin", type=Path, help="opt in to local temporary PostgreSQL with these binaries")
     parser.add_argument("--log", type=Path, help="write detailed command/test output to a file")
@@ -247,10 +254,14 @@ def main():
     with tempfile.TemporaryDirectory(prefix="ato-matrix-") as folder:
         root = Path(folder).resolve()
         env = isolated_environment(root, pg_bin)
+        reasons = {suite: prerequisites(suite, env, pg_bin) for suite in sorted(groups)}
+        if args.preflight:
+            print(json.dumps(reasons, indent=2))
+            return int(any(reasons.values()))
         log = args.log.open("w", encoding="utf-8") if args.log else sys.stderr
         try:
             for suite, entries in sorted(groups.items()):
-                reason = prerequisites(suite, env, pg_bin)
+                reason = reasons[suite]
                 if reason:
                     results.update({case: {"status": "blocked", "reason": reason} for case, _, _ in entries})
                 elif suite.startswith("go"):

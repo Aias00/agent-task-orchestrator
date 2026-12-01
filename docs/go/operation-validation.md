@@ -3,6 +3,7 @@
 [操作矩阵](operation-matrix.json)的 126 行使用冻结的操作名索引。每行的 `validation.cases` 列出精确测试选择器和该测试支持的断言，`results` 记录每个选择器的执行结果，`command` 给出该行的复跑入口。现有 Python 参考实现和 Go 待验实现来自同一工作树，初次采证以 `c3bdc04` 为基线。原矩阵仍保留最初的 Python 契约和实施计划来源。
 
 ```sh
+python3.12 scripts/run_operation_matrix.py --preflight --postgres-bin "$ATO_TEST_PG_BIN"
 python3.12 scripts/run_operation_matrix.py --only runtime_drain --only receipt_ack --plan
 python3.12 scripts/run_operation_matrix.py --only runtime_drain --only receipt_ack --log /tmp/ato-matrix-local.log
 python3.12 scripts/run_operation_matrix.py --only cli.cluster.configure --postgres-bin "$ATO_TEST_PG_BIN"
