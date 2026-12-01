@@ -92,16 +92,19 @@ func (a *Local) Ask(ctx context.Context, c ports.Caller, req ports.AskRequest) (
 	if other != nil {
 		return other.Ask(ctx, c, req)
 	}
-	if strings.TrimSpace(req.Question) == "" || len(req.Question) > 8192 || strings.ContainsRune(req.Question, 0) ||
-		strings.TrimSpace(req.Kind) == "" || len(req.Kind) > 128 || len(req.Reason) > 8192 {
-		return out, api(ports.ErrUsage)
+	return a.OpenTaskQuestion(call, t.Summary.Task.ID, "", req)
+}
+
+func (a *Local) OpenTaskQuestion(ctx context.Context, id ports.TaskID, questionID ports.RequestID, req ports.AskRequest) (ports.Question, error) {
+	if err := task.ValidateQuestion(req); err != nil {
+		return ports.Question{}, err
 	}
-	run, err := a.Rows.ActiveRunID(call, t.Summary.Task.ID)
+	run, err := a.Rows.ActiveRunID(ctx, id)
 	if err != nil {
-		return out, err
+		return ports.Question{}, err
 	}
-	return a.Control.OpenQuestion(call, ports.Question{
-		TaskID: t.Summary.Task.ID, RunID: run, Kind: req.Kind, Text: req.Question, Reason: req.Reason,
+	return a.Control.OpenQuestion(ctx, ports.Question{
+		ID: questionID, TaskID: id, RunID: run, Kind: req.Kind, Text: req.Question, Reason: req.Reason,
 		Continuation: req.Continuation, PurposeRef: req.PurposeRef,
 	}, nil)
 }
@@ -366,11 +369,16 @@ func (a *Local) SetReviewer(ctx context.Context, c ports.Caller, req ports.Revie
 	if t.Worktree == nil || !trustedLocal(c) {
 		return out, api(ports.ErrTaskControlUnsupported)
 	}
+	return a.ConfigureTaskReviewer(call, t, req)
+}
+
+func (a *Local) ConfigureTaskReviewer(ctx context.Context, t ports.TaskRecord, req ports.ReviewerRequest) (ports.ControlReceipt, error) {
+	var out ports.ControlReceipt
 	cfg, err := replaceReviewer(t.Reviewer, req)
 	if err != nil {
 		return out, err
 	}
-	if err = a.Control.SetReviewer(call, t, *cfg); err != nil {
+	if err = a.Control.SetReviewer(ctx, t, *cfg); err != nil {
 		return out, err
 	}
 	doc, err := contract.Encode(map[string]any{"reviewer_sha256": cfg.Digest})
@@ -437,7 +445,7 @@ func replaceReviewer(cfg *ports.ReviewerConfig, req ports.ReviewerRequest) (*por
 	if err != nil {
 		return nil, err
 	}
-	return contract.ReadFrozenReviewer(doc, "")
+	return contract.NormalizeReviewerOverride(doc)
 }
 
 func (a *Local) Cleanup(ctx context.Context, c ports.Caller, req ports.CleanupRequest) (ports.ControlReceipt, error) {
@@ -453,11 +461,33 @@ func (a *Local) Cleanup(ctx context.Context, c ports.Caller, req ports.CleanupRe
 	if !req.Confirm {
 		return ports.ControlReceipt{}, api(ports.ErrUsage)
 	}
+	return a.removeTaskWorktree(call, t, false)
+}
+
+// RemoveTaskWorktree keeps the caller's distributed command unresolved when
+// the external removal was attempted and the local transaction did not settle.
+func (a *Local) RemoveTaskWorktree(ctx context.Context, t ports.TaskRecord) (ports.ControlReceipt, error) {
+	return a.removeTaskWorktree(ctx, t, true)
+}
+
+func (a *Local) removeTaskWorktree(ctx context.Context, t ports.TaskRecord, fenced bool) (ports.ControlReceipt, error) {
 	tx, ok := a.Control.(ports.WorktreeRemovalTx)
 	if !ok || a.Worktrees == nil || a.Products == nil {
 		return ports.ControlReceipt{}, api(ports.ErrUnsupportedCapability)
 	}
-	if err = tx.RemoveAndRecord(call, t, a.cleanupEffect(t)); err != nil {
+	effect := a.cleanupEffect(t)
+	attempted := false
+	if fenced {
+		remove := effect.Remove
+		effect.Remove = func(ctx context.Context, wt ports.Worktree, witness ports.RemovalWitness) error {
+			attempted = true
+			return remove(ctx, wt, witness)
+		}
+	}
+	if err := tx.RemoveAndRecord(ctx, t, effect); err != nil {
+		if attempted {
+			return ports.ControlReceipt{}, api(ports.ErrRequestUnresolved)
+		}
 		return ports.ControlReceipt{}, err
 	}
 	return receiptFor(t.Summary.Task, nil, ports.EffectApplied, nil), nil

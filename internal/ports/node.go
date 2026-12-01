@@ -39,14 +39,31 @@ type NodeObservation struct {
 type CommandKind string
 
 const (
-	CommandSubmit  CommandKind = "submit"
-	CommandResume  CommandKind = "resume"
-	CommandStop    CommandKind = "stop"
-	CommandAnswer  CommandKind = "answer"
-	CommandAccept  CommandKind = "accept"
-	CommandRecover CommandKind = "recover"
-	CommandResolve CommandKind = "resolve"
+	CommandSubmit      CommandKind = "submit"
+	CommandResume      CommandKind = "resume"
+	CommandStop        CommandKind = "stop"
+	CommandAnswer      CommandKind = "answer"
+	CommandAccept      CommandKind = "accept"
+	CommandRecover     CommandKind = "recover"
+	CommandResolve     CommandKind = "resolve"
+	CommandRecheck     CommandKind = "recheck"
+	CommandCleanup     CommandKind = "cleanup"
+	CommandAsk         CommandKind = "ask"
+	CommandSetReviewer CommandKind = "set_reviewer"
 )
+
+func (k CommandKind) StandaloneMaintenance() bool {
+	switch k {
+	case CommandRecheck, CommandCleanup, CommandAsk, CommandSetReviewer:
+		return true
+	default:
+		return false
+	}
+}
+
+func (k CommandKind) LaunchesStandalone() bool {
+	return k == CommandSubmit || k == CommandResume || k == CommandRecheck
+}
 
 type CommandState string
 

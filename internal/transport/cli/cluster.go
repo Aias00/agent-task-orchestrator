@@ -49,11 +49,12 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	args := map[string]any{}
 	for _, name := range []string{"repo", "spec", "node", "task_id", "child_task_id", "parent_task_id", "cursor", "limit",
 		"request_id", "run_id", "recovery_token", "evidence_sha256", "question_id", "answer", "consumer", "receipt_id", "mode", "text",
-		"product_id", "generation", "input_sha256", "commit", "group_id", "review_id", "member_id", "section", "review_section", "artifact_id", "offset"} {
+		"product_id", "generation", "input_sha256", "commit", "group_id", "review_id", "member_id", "section", "review_section", "artifact_id", "offset",
+		"kind", "question", "reason", "continuation", "purpose_ref", "model", "effort", "evidence"} {
 		name := name
 		fs.Func(strings.ReplaceAll(name, "_", "-"), "", func(v string) error { args[name] = v; return nil })
 	}
-	for _, name := range []string{"check_history", "stat"} {
+	for _, name := range []string{"check_history", "stat", "checks_only"} {
 		name := name
 		fs.BoolFunc(strings.ReplaceAll(name, "_", "-"), "", func(v string) error { args[name] = v == "true"; return nil })
 	}
@@ -61,6 +62,9 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		*parentNotices && action != "scheduler" ||
 		action != "rollback-check" && *targetSchema != 0 || action == "rollback-check" && (!*confirm || *targetSchema == 0) {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+	}
+	if op == ports.OpCleanup {
+		args["confirm"] = *confirm
 	}
 	cfg, err := loadController(ctx, *config)
 	if err != nil {
@@ -98,7 +102,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	principal := cfg.Auth.Principals[cfg.Auth.StdioPrincipal]
 	switch action {
 	case "serve":
-		h := (&http.Service{Gateway: gw, Config: cfg.Auth, Ops: catalog.LocalOperations, MCPPath: "/mcp"}).NewHandler()
+		h := (&http.Service{Gateway: gw, Config: cfg.Auth, Ops: catalog.NetworkOperations(ports.ClusterAuthority), MCPPath: "/mcp"}).NewHandler()
 		return serveRole(ctx, opts, netJoin(*address, *port), *uds, *cert, *key, h)
 	case "mcp":
 		if !*stdio || principal.Name == "" {
