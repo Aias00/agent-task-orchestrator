@@ -92,6 +92,12 @@ func TestParentOutboxNoRunPersistsAcrossReopenAndFencesSettlement(t *testing.T) 
 	if ok, err := outbox.Finish(ctx, *attempt, receipt); ok || !record.Is(err, ports.ErrInvalidEvidence) {
 		t.Fatalf("wrong target settled %v %v", ok, err)
 	}
+	forged := *attempt
+	other := "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	forged.Notice.Target, receipt.Target = &other, other
+	if ok, err := outbox.Finish(ctx, forged, receipt); ok || err != nil {
+		t.Fatalf("matching forged attempt and receipt targeted another session: %v %v", ok, err)
+	}
 	receipt.Target = fixtureSession
 	if ok, err := outbox.Finish(ctx, *attempt, receipt); !ok || err != nil {
 		t.Fatalf("matching receipt %v %v", ok, err)

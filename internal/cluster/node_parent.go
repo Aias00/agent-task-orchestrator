@@ -185,7 +185,7 @@ func launchCommand(ex ports.ChildExecution, kind ports.RunKind) (ports.CommandRe
 		return c, node, e
 	}
 	t := map[string]any{"generation": ch.Generation, "manifest_sha256": ex.Manifest.Digest, "attempt": record.Get[int](fields, "launch_attempts")}
-	if kind == ports.RunResume {
+	if kind != ports.RunInitial {
 		prior := record.Get[ports.RunID](fields, "resume_from")
 		if prior == "" {
 			return c, node, contract.Error(ports.ErrInvalidEvidence, &ch.Task.ID)
@@ -193,8 +193,12 @@ func launchCommand(ex ports.ChildExecution, kind ports.RunKind) (ports.CommandRe
 		t["prior_run_id"] = prior
 	}
 	c.TaskID, c.Kind, c.Version = ch.Task.ID, ports.CommandSubmit, node.Version
-	if kind == ports.RunResume {
+	switch kind {
+	case ports.RunResume:
 		c.Kind = ports.CommandResume
+	case ports.RunRecheck:
+		c.Kind = ports.CommandRecheck
+		t["checks_only"] = record.Get[bool](fields, "checks_only")
 	}
 	var err error
 	c.Payload, err = contract.Encode(t)
@@ -209,7 +213,7 @@ func launchCommand(ex ports.ChildExecution, kind ports.RunKind) (ports.CommandRe
 	return c, node, nil
 }
 
-func (n *Node) launchChild(ctx context.Context, b ports.NodeBinding, f ports.ParentFence, kind ports.RunKind) (ports.RunID, error) {
+func (n *Node) launchChild(ctx context.Context, b ports.NodeBinding, f ports.ParentFence, route ports.RunKind) (ports.RunID, error) {
 	lock, err := n.childLock(ctx, b, f)
 	if err != nil {
 		return "", err
@@ -218,14 +222,23 @@ func (n *Node) launchChild(ctx context.Context, b ports.NodeBinding, f ports.Par
 	var ex ports.ChildExecution
 	var entry ports.JournalEntry
 	var owned bool
+	kind := route
 	err = n.withChild(ctx, f, false, false, false, func(c context.Context, snapshot ports.ParentSnapshot, current ports.ChildExecution) error {
 		ex = current
 		ch := ex.Child
 		expected := "launching"
-		if kind == ports.RunResume {
+		if route == ports.RunResume {
 			expected = "resuming"
 		}
 		if ch.State != expected || ch.Manifest == nil || ex.Manifest.Base == "" {
+			return contract.Error(ports.ErrStaleRequest, &ch.Task.ID)
+		}
+		fields, err := record.Decode[record.Object](string(ch.Document))
+		if err != nil {
+			return err
+		}
+		kind = childLaunchKind(fields)
+		if (route == ports.RunInitial) != (kind == ports.RunInitial) || kind == ports.RunRecheck && ch.Task.Kind != ports.FinalTask {
 			return contract.Error(ports.ErrStaleRequest, &ch.Task.ID)
 		}
 		cmd, nf, err := launchCommand(ex, kind)
@@ -241,7 +254,11 @@ func (n *Node) launchChild(ctx context.Context, b ports.NodeBinding, f ports.Par
 			return nil
 		}
 		if n.ValidatePlacement != nil {
-			if err := n.ValidatePlacement(c, ex.Frozen, ch.Task.Kind == ports.FinalTask); err != nil {
+			spec := ex.Frozen
+			if kind == ports.RunRecheck && record.Get[bool](fields, "checks_only") {
+				spec.Reviewer = nil
+			}
+			if err := n.ValidatePlacement(c, spec, ch.Task.Kind == ports.FinalTask); err != nil {
 				return err
 			}
 		}
@@ -253,7 +270,7 @@ func (n *Node) launchChild(ctx context.Context, b ports.NodeBinding, f ports.Par
 		}
 		if report.State == "unknown" ||
 			(kind == ports.RunInitial && report.Run != nil) ||
-			(kind == ports.RunResume && (report.Run == nil || ch.RunID == nil ||
+			(kind != ports.RunInitial && (report.Run == nil || ch.RunID == nil ||
 				report.Run.Binding.RunID != *ch.RunID || report.Run.State != ports.RunSettled)) {
 			return contract.Error(ports.ErrExecutionUnknown, &ch.Task.ID)
 		}
@@ -295,6 +312,13 @@ func (n *Node) launchChild(ctx context.Context, b ports.NodeBinding, f ports.Par
 	run := ports.RunID(id)
 	var prep ports.RunPreparation
 	err = n.withChild(ctx, f, false, false, false, func(c context.Context, snapshot ports.ParentSnapshot, current ports.ChildExecution) error {
+		cmd, _, err := launchCommand(current, kind)
+		if err != nil {
+			return err
+		}
+		if cmd.Digest != entry.Command.Digest {
+			return contract.Error(ports.ErrStaleRequest, &current.Child.Task.ID)
+		}
 		if e := n.validateChildReadmission(c, snapshot, current); e != nil {
 			return e
 		}
@@ -369,6 +393,16 @@ func (n *Node) ResumeChild(ctx context.Context, b ports.NodeBinding, f ports.Par
 	return n.launchChild(ctx, b, f, ports.RunResume)
 }
 
+func childLaunchKind(fields record.Object) ports.RunKind {
+	if record.Get[ports.RunID](fields, "resume_from") == "" {
+		return ports.RunInitial
+	}
+	if record.Get[ports.RunKind](fields, "retry_kind") == ports.RunRecheck {
+		return ports.RunRecheck
+	}
+	return ports.RunResume
+}
+
 func (n *Node) QueryChild(ctx context.Context, b ports.NodeBinding, f ports.ParentFence) (ports.ChildReport, error) {
 	var empty ports.ChildReport
 	lock, err := n.childLock(ctx, b, f)
@@ -389,12 +423,9 @@ func (n *Node) QueryChild(ctx context.Context, b ports.NodeBinding, f ports.Pare
 		return empty, e
 	}
 	prior := record.Get[ports.RunID](fields, "resume_from")
-	kind := ports.RunInitial
-	if prior != "" {
-		kind = ports.RunResume
-	}
+	kind := childLaunchKind(fields)
 	absent := r.State == "absent" || r.State == "prepared"
-	old := kind == ports.RunResume && r.Run != nil && r.Run.Binding.RunID == prior && r.Run.State == ports.RunSettled && r.State != "unknown"
+	old := kind != ports.RunInitial && r.Run != nil && r.Run.Binding.RunID == prior && r.Run.State == ports.RunSettled && r.State != "unknown"
 	if !absent && !old {
 		return r, nil
 	}
@@ -615,6 +646,9 @@ func (n *Node) ChildEvidence(ctx context.Context, b ports.NodeBinding, f ports.P
 	if r.TaskID != ex.Child.Task.ID {
 		return ports.NodeEvidence{}, contract.Error(ports.ErrNotFound, nil)
 	}
+	if err := n.bindRunTimeline(&r, ex.Child.Task); err != nil {
+		return ports.NodeEvidence{}, err
+	}
 	return n.Parent.Runtime.ReadMemberEvidence(ctx, ex, r)
 }
 
@@ -763,7 +797,7 @@ func (n *Node) memberControl(ctx context.Context, b ports.NodeBinding, f ports.P
 	if err != nil {
 		return out, err
 	}
-	if out.Task.ID != ex.Child.Task.ID || !equal(out.RunID, f.RunID) ||
+	if out.Task.ID != ex.Child.Task.ID || !matchesMemberControlRun(out, f, kind, cmd.Arguments) ||
 		(out.State != ports.EffectApplied && out.State != ports.EffectRejected && out.State != ports.EffectNotIssued) {
 		return out, contract.Error(ports.ErrInvalidEvidence, &ex.Child.Task.ID)
 	}

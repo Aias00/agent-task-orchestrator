@@ -74,12 +74,9 @@ func (a *ParentCommands) Submit(ctx context.Context, c ports.Caller, req ports.S
 				return err
 			}
 		}
-		origin := ports.SubmissionOrigin{Kind: string(c.Origin)}
-		if a.Origin != nil {
-			origin, err = a.Origin(ctx, c)
-			if err != nil {
-				return err
-			}
+		origin, err := parent.SubmissionOrigin(ctx, c, a.Origin)
+		if err != nil {
+			return err
 		}
 		admission = ports.ParentAdmission{Definition: definition, Request: *intent, Origin: origin}
 		return nil
@@ -145,10 +142,6 @@ func (a *ParentCommands) Resume(ctx context.Context, c ports.Caller, req ports.R
 		return ports.ControlReceipt{}, api(ports.ErrUnsupportedCapability)
 	}
 	return a.control(ctx, c, ports.OpResume, req.Mutation, parent.Control{Kind: ports.CommandResume})
-}
-
-func (a *ParentCommands) Accept(ctx context.Context, c ports.Caller, req ports.AcceptRequest) (ports.ControlReceipt, error) {
-	return a.control(ctx, c, ports.OpAccept, req.Mutation, parent.Control{Kind: ports.CommandAccept, Acceptance: req.Binding, Note: req.Note})
 }
 
 func (a *ParentCommands) Resolve(ctx context.Context, c ports.Caller, req ports.ResolveRequest) (ports.ControlReceipt, error) {

@@ -96,6 +96,8 @@ func operationTable() []operation {
 	mut := combine(child, object{"request_id": keyRule})
 	page := object{"cursor": intRule(0, math.MaxInt64), "limit": intRule(1, 100)}
 	tracePage := object{"cursor": intRule(0, math.MaxInt64), "limit": intRule(1, TracePageLimit)}
+	timeline := object{"trace_version": intRule(1, 1), "run_id": runIDRule,
+		"event_id": intRule(1, math.MaxInt64), "page_cursor": stringRule(1, ports.TimelineCursorMax, ""), "source_instance": shaRule}
 	reviewIDs := object{"group_id": intRule(1, math.MaxInt64), "review_id": intRule(1, math.MaxInt64), "member_id": memberRule}
 	material := combine(schema(object{"path": boundedRule(512), "commit": commitRule}), object{"minProperties": 1})
 	read, control, human, maintain := ports.ScopeRead, ports.ScopeControl, ports.ScopeHuman, ports.ScopeMaintain
@@ -116,7 +118,7 @@ func operationTable() []operation {
 		op(ports.OpReviews, read, false, "Read paginated review history and cross-review responses.",
 			combine(child, tracePage, reviewIDs, object{"section": choice(reviewSections...)}), "task_id"),
 		op(ports.OpTrace, read, false, "Read recent task events or page forward by task event ID.",
-			combine(child, tracePage), "task_id"),
+			combine(child, tracePage, timeline), "task_id"),
 		op(ports.OpStop, control, true, "Request durable STOP.", combine(task, object{"request_id": keyRule}), "task_id", "request_id"),
 		op(ports.OpRecover, human, true, "Record a human reconciliation of unknown execution or input delivery.",
 			combine(mut, object{"run_id": runIDRule, "recovery_token": shaRule, "evidence_sha256": shaRule}),
@@ -134,16 +136,21 @@ func operationTable() []operation {
 				"cursor": intRule(1, math.MaxInt64), "receipt_id": stringRule(1, 72, pattern(`receipt-[0-9a-f]{64}`))}),
 			"task_id", "consumer", "request_id", "cursor", "receipt_id"),
 		op(ports.OpInbox, read, false, "Read open human questions for one allowed task.", combine(child, page), "task_id"),
+		op(ports.OpActionItems, read, false, "Page authorized human questions, manual acceptance, and reconciliation.",
+			object{"repo": aliasRule, "parent_task_id": taskIDRule, "cursor": shaRule, "limit": page["limit"]}),
 		op(ports.OpAnswer, human, true, "Record an explicit human answer.",
-			combine(mut, object{"question_id": stringRule(0, 40, pattern(`request-[0-9a-f]{32}`)), "answer": stringRule(1, 8192, "")}),
+			combine(mut, object{"question_id": stringRule(0, 40, pattern(`request-[0-9a-f]{32}`)), "answer": stringRule(1, 8192, ""),
+				"occurrence_id": decisionOccurrenceRule()}),
 			"task_id", "question_id", "answer", "request_id"),
 		op(ports.OpAccept, human, true, "Record human acceptance for the bound product.",
 			combine(mut, object{"evidence": boundedRule(8192), "product_id": stringRule(1, 72, pattern(`product-[0-9a-f]{64}`)),
-				"run_id": runIDRule, "generation": intRule(0, 16), "input_sha256": shaRule}), "task_id", "request_id"),
+				"run_id": runIDRule, "generation": intRule(0, 16), "input_sha256": shaRule, "occurrence_id": decisionOccurrenceRule()}), "task_id", "request_id"),
+		op(ports.OpDecisionReceipt, human, false, "Read a recorded answer or acceptance decision.",
+			combine(child, object{"occurrence_id": decisionOccurrenceRule()}), "task_id", "occurrence_id"),
 		op(ports.OpResolve, control, true, "Record the exact resolved integration commit.",
 			combine(mut, object{"commit": commitRule}), "task_id", "request_id", "commit"),
 		op(ports.OpEvidence, read, false, "Read authorized task evidence.",
-			combine(child, tracePage, reviewIDs, object{"section": choice("manifest", "history", "spec", "execution", "diff",
+			combine(child, tracePage, timeline, reviewIDs, object{"section": choice("manifest", "history", "spec", "execution", "diff",
 				"reviews", "trace", "runtime", "usage", "incidents", "verification_plan", "dependency_preview"),
 				"review_section": choice(reviewSections...), "stat": booleanRule, "check_history": booleanRule}), "task_id"),
 	}
@@ -172,7 +179,7 @@ func operationProperties(entry operation, cluster bool) object {
 	props := maps.Clone(entry.properties)
 	if cluster {
 		switch entry.op {
-		case ports.OpValidate, ports.OpSubmit, ports.OpList:
+		case ports.OpValidate, ports.OpSubmit, ports.OpList, ports.OpActionItems:
 			props["node"] = aliasRule
 		case ports.OpStatus:
 			props["command_cursor"], props["command_limit"] = intRule(0, math.MaxInt64), intRule(1, 100)
@@ -319,4 +326,8 @@ func ValidateSourceReference(doc ports.JSONDocument) (*ports.SourceRef, error) {
 		Scope: raw["scope"].(string), Locator: raw["locator"].(string), Checksum: raw["checksum"].(string),
 		Applicability: raw["applicability"].(string), Witness: raw["witness"].(string),
 		ExcerptSHA256: ports.SHA256(raw["excerpt_sha256"].(string))}, nil
+}
+
+func decisionOccurrenceRule() object {
+	return stringRule(75, 75, pattern(`occurrence-[0-9a-f]{64}`))
 }

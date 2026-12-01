@@ -9,8 +9,10 @@ import (
 	"math"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 )
 
@@ -136,6 +138,12 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 	for k, v := range args {
 		out[k] = v
 	}
+	if ports.CommandKind(op).StandaloneMaintenance() {
+		return out, maintenanceArguments(op, out)
+	}
+	if op == ports.OpActionItems {
+		return out, actionItemsArguments(out)
+	}
 	switch op {
 	case ports.OpRuntimeStatus:
 		if len(out) != 0 {
@@ -207,8 +215,9 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 			optionalBool(out, "stat")
 		}
 		if op == ports.OpTrace || op == ports.OpEvidence {
-			optionalIntRange(out, "cursor", 0, math.MaxInt64)
-			optionalIntRange(out, "limit", 1, 20)
+			if err := normalizeTimeline(op, out); err != nil {
+				return nil, err
+			}
 		}
 		if op == ports.OpReviews {
 			optionalIntRange(out, "group_id", 1, math.MaxInt64)
@@ -292,6 +301,14 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 		if _, err := requireReceipt(out, "receipt_id"); err != nil {
 			return nil, err
 		}
+	case ports.OpDecisionReceipt:
+		if _, err := requireTask(out, "task_id"); err != nil {
+			return nil, err
+		}
+		if !validDecisionOccurrence(out["occurrence_id"]) {
+			return nil, usage()
+		}
+		optionalTask(out, "child_task_id")
 	case ports.OpAnswer:
 		if _, err := requireTask(out, "task_id"); err != nil {
 			return nil, err
@@ -314,6 +331,11 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 			return nil, err
 		}
 		optionalTask(out, "child_task_id")
+		if note, exists := out["evidence"]; exists {
+			if text, ok := note.(string); !ok || len(text) > 8192 || strings.ContainsRune(text, 0) {
+				return nil, usage()
+			}
+		}
 		_, productPresent := out["product_id"]
 		_, runPresent := out["run_id"]
 		_, genPresent := out["generation"]
@@ -361,6 +383,9 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 			}
 		}
 	}
+	if value, exists := out["occurrence_id"]; exists && !validDecisionOccurrence(value) {
+		return nil, usage()
+	}
 	for k := range out {
 		if !knownField(op, k, localCLI) {
 			return nil, usage()
@@ -369,7 +394,75 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 	return out, nil
 }
 
+func maintenanceArguments(op ports.Operation, args map[string]any) error {
+	if _, err := requireTask(args, "task_id"); err != nil {
+		return err
+	}
+	if _, err := requireKey(args, "request_id"); err != nil {
+		return err
+	}
+	allowed := map[string]bool{"task_id": true, "request_id": true}
+	switch op {
+	case ports.OpRecheck:
+		allowed["checks_only"] = true
+		if v, ok := args["checks_only"]; ok && v != true && v != false {
+			return usage()
+		}
+	case ports.OpCleanup:
+		allowed["confirm"] = true
+		if args["confirm"] != true {
+			return usage()
+		}
+	case ports.OpAsk, ports.OpSetReviewer:
+		allowed["kind"] = true
+		if _, err := requireText(args, "kind"); err != nil {
+			return err
+		}
+		var fields []string
+		if op == ports.OpAsk {
+			allowed["question"] = true
+			if _, err := requireText(args, "question"); err != nil {
+				return err
+			}
+			fields = []string{"reason", "continuation", "purpose_ref"}
+		} else {
+			fields = []string{"member_id", "model", "effort", "evidence"}
+		}
+		for _, key := range fields {
+			allowed[key] = true
+			if v, ok := args[key]; ok {
+				if _, ok := v.(string); !ok {
+					return usage()
+				}
+			}
+		}
+	}
+	for key, value := range args {
+		if !allowed[key] {
+			return usage()
+		}
+		if s, ok := value.(string); ok && (len(s) > 8192 || strings.ContainsRune(s, 0)) {
+			return usage()
+		}
+	}
+	return nil
+}
+
+func validDecisionOccurrence(v any) bool {
+	id, ok := v.(string)
+	return ok && task.ValidOccurrence(id)
+}
+
 func knownField(op ports.Operation, field string, localCLI bool) bool {
+	if op == ports.OpDecisionReceipt {
+		return field == "task_id" || field == "child_task_id" || field == "occurrence_id"
+	}
+	if field == "occurrence_id" {
+		return op == ports.OpAnswer || op == ports.OpAccept
+	}
+	if field == "trace_version" || field == "page_cursor" || field == "event_id" || field == "source_instance" {
+		return op == ports.OpTrace || op == ports.OpEvidence
+	}
 	// Allow path parameters and operation fields only.
 	common := map[string]bool{
 		"task_id": true, "child_task_id": true, "request_id": true, "repo": true, "spec": true,

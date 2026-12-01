@@ -116,6 +116,11 @@ func seedParent(t *testing.T, f *localFixture) (*sqlite.Parents, ports.ParentSna
 
 func seedParentGraph(t *testing.T, f *localFixture, order []string, nodes json.RawMessage) (*sqlite.Parents, ports.ParentSnapshot) {
 	t.Helper()
+	return seedParentFrom(t, f, order, nodes, ports.Caller{Principal: "fixture"}, ports.SubmissionOrigin{Kind: "codex", SessionID: pointer(session)})
+}
+
+func seedParentFrom(t *testing.T, f *localFixture, order []string, nodes json.RawMessage, caller ports.Caller, origin ports.SubmissionOrigin) (*sqlite.Parents, ports.ParentSnapshot) {
+	t.Helper()
 	must(t, sqlite.InitializeParents(f.ctx, f.path))
 	p, err := sqlite.OpenParents(f.ctx, f.path, contract.Codec{}, false)
 	must(t, err)
@@ -128,8 +133,8 @@ func seedParentGraph(t *testing.T, f *localFixture, order []string, nodes json.R
 	})
 	must(t, err)
 	row, err := p.CreateParent(f.ctx, ports.ParentAdmission{Definition: ports.ParentDefinition{Document: spec},
-		Request: ports.RequestIntent{Caller: ports.Caller{Principal: "fixture"}, Operation: ports.OpSubmit, Key: "parent", Digest: "fixture-digest"},
-		Origin:  ports.SubmissionOrigin{Kind: "codex", SessionID: pointer(session)}})
+		Request: ports.RequestIntent{Caller: caller, Operation: ports.OpSubmit, Key: "parent", Digest: "fixture-digest"},
+		Origin:  origin})
 	must(t, err)
 	return p, row
 }

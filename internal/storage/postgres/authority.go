@@ -342,7 +342,7 @@ func (s *Store) admitTask(ctx context.Context, tx pgx.Tx, a ports.ClusterAdmissi
 	if e != nil {
 		return empty, nil, e
 	}
-	if a.Kind == ports.CommandResume {
+	if a.Kind == ports.CommandResume || a.Kind == ports.CommandRecheck {
 		n, e := capacity(ctx, tx, t.Placement.Node.Node)
 		if e != nil {
 			return empty, nil, e
@@ -363,6 +363,13 @@ func (s *Store) admitTask(ctx context.Context, tx pgx.Tx, a ports.ClusterAdmissi
 	if a.Task.Node != nil && *a.Task.Node != t.Placement.Node {
 		return empty, nil, record.Error(ports.ErrBindingChanged)
 	}
+	maintenance := a.Kind.StandaloneMaintenance()
+	if maintenance && (a.Task.Node == nil || a.Task.Repository != t.Task.Repository || t.Placement.Node.Instance == "") {
+		return empty, nil, record.Error(ports.ErrBindingChanged)
+	}
+	if maintenance && (a.Request.TaskID == nil || *a.Request.TaskID != t.Task.ID || len(a.Request.Arguments) == 0) {
+		return empty, nil, record.Error(ports.ErrUsage)
+	}
 	if len(a.Request.Arguments) > 0 {
 		var args map[string]json.RawMessage
 		if e = json.Unmarshal(a.Request.Arguments, &args); e != nil || args == nil {
@@ -370,12 +377,41 @@ func (s *Store) admitTask(ctx context.Context, tx pgx.Tx, a ports.ClusterAdmissi
 		}
 		delete(args, "task_id")
 		delete(args, "request_id")
+		if a.Kind == ports.CommandAnswer || a.Kind == ports.CommandAccept {
+			args["_decision_origin"], _ = json.Marshal(a.Request.Caller.Origin)
+		}
+		if a.Kind == ports.CommandAccept {
+			if e = s.bindStandaloneDecision(ctx, tx, t, args); e != nil {
+				return empty, nil, e
+			}
+		}
+		if maintenance {
+			args["_instance_id"], _ = json.Marshal(t.Placement.Node.Instance)
+			if a.Kind == ports.CommandRecheck {
+				args["_prior_desired"], _ = json.Marshal(t.Desired)
+			}
+		}
 		payload, e = s.canonical(args)
 		if e != nil {
 			return empty, nil, e
 		}
 	}
 	switch a.Kind {
+	case ports.CommandRecheck:
+		p, e := pending(ctx, tx, t.Task.ID)
+		if e != nil {
+			return empty, nil, e
+		}
+		var snapshot observed
+		if t.Placement.Reserved || p != nil || json.Unmarshal(t.snapshot, &snapshot) != nil ||
+			snapshot.Execution.State != "idle" || !snapshot.Execution.Verified || snapshot.Execution.Run == nil {
+			return empty, nil, record.Error(ports.ErrNotResumable)
+		}
+		t.Version++
+		_, e = tx.Exec(ctx, `UPDATE ato_cluster.tasks SET desired='run',control_version=$1,reserved=true,status='queued',error=NULL,updated_at=clock_timestamp() WHERE task_id=$2`, t.Version, t.Task.ID)
+		if e != nil {
+			return empty, nil, e
+		}
 	case ports.CommandResume:
 		p, e := pending(ctx, tx, t.Task.ID)
 		if e != nil {
@@ -394,7 +430,14 @@ func (s *Store) admitTask(ctx context.Context, tx pgx.Tx, a ports.ClusterAdmissi
 			return empty, nil, e
 		}
 		_, e = tx.Exec(ctx, `UPDATE ato_cluster.commands SET state='superseded' WHERE task_id=$1 AND kind IN ('submit','resume','stop') AND state IN ('pending','dispatch_unknown')`, t.Task.ID)
-	case ports.CommandAnswer, ports.CommandAccept, ports.CommandRecover:
+		if e != nil {
+			return empty, nil, e
+		}
+		// An in-flight maintenance command may already have a host effect.
+		// The new version fences execution while reconciliation retains it.
+		_, e = tx.Exec(ctx, `UPDATE ato_cluster.commands SET state='superseded' WHERE task_id=$1
+			AND kind IN ('recheck','cleanup','ask','set_reviewer') AND state='pending'`, t.Task.ID)
+	case ports.CommandAnswer, ports.CommandAccept, ports.CommandRecover, ports.CommandCleanup, ports.CommandAsk, ports.CommandSetReviewer:
 	default:
 		return empty, nil, record.Error(ports.ErrUsage)
 	}
@@ -426,7 +469,7 @@ func (s *Store) AdmitCommand(ctx context.Context, a ports.ClusterAdmission) (out
 				return record.Error(ports.ErrRequestConflict)
 			}
 		}
-		if a.Kind == ports.CommandSubmit || a.Kind == ports.CommandResume {
+		if a.Kind.LaunchesStandalone() {
 			if e = requireAdmission(ctx, tx); e != nil {
 				return e
 			}
@@ -449,7 +492,7 @@ func (s *Store) AdmitCommand(ctx context.Context, a ports.ClusterAdmission) (out
 			return e
 		}
 		var execution *ports.CommandID
-		if a.Kind == ports.CommandSubmit || a.Kind == ports.CommandResume {
+		if a.Kind.LaunchesStandalone() {
 			execution = &cmd.ID
 		}
 		effective, e := admissionPreview(t.frozen, cmd)

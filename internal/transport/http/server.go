@@ -110,7 +110,7 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 	if !res.OK && res.Error != nil && res.Error.Code == ports.ErrAuthRequired {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 	}
-	if rt.Operation == ports.OpSubmit || rt.Operation == ports.OpResume {
+	if rt.Operation == ports.OpSubmit || rt.Operation == ports.OpResume || ports.CommandKind(rt.Operation).StandaloneMaintenance() {
 		if res.OK {
 			status = 202
 		}
@@ -126,11 +126,11 @@ func (s *Service) parseRequest(r *http.Request, rt catalog.Route, vars map[strin
 	if r.Method == "GET" {
 		seen := map[string]bool{}
 		for key, vals := range r.URL.Query() {
-			if len(vals) != 1 || seen[key] {
+			if len(vals) != 1 || seen[key] || rt.Operation == ports.OpDecisionReceipt && vars[key] != "" {
 				return nil, &ports.APIError{Code: ports.ErrUsage}
 			}
 			seen[key] = true
-			if vals[0] == "true" || vals[0] == "false" {
+			if rt.Operation != ports.OpActionItems && (vals[0] == "true" || vals[0] == "false") {
 				args[key] = vals[0] == "true"
 			} else {
 				args[key] = vals[0]

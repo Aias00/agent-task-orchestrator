@@ -23,6 +23,7 @@ type ExecutionHost interface {
 	ValidatePlacement(context.Context, ports.FrozenSpec, bool) error
 	ApplyControl(context.Context, ports.TaskBinding, ports.CommandKind, ports.CommandID, ports.PrincipalID, ports.JSONDocument) (ports.ControlReceipt, error)
 	ReconcileControl(context.Context, ports.TaskBinding, ports.CommandKind, ports.CommandID) (*ports.ControlReceipt, error)
+	PrepareRecheck(context.Context, ports.TaskRecord, bool) (ports.RunPreparation, error)
 	ReadEvidence(context.Context, ports.TaskBinding, ports.NodeEvidenceRequest) (ports.NodeEvidence, error)
 	ExportNodeArtifact(context.Context, ports.TaskBinding, ports.TaskID) (ports.ArtifactManifest, error)
 	// These write local grants only. Native delivery and its
@@ -71,6 +72,7 @@ func localBinding(t ports.ClusterTask) ports.TaskBinding {
 	b := t.Task
 	b.ID = t.Placement.LocalTaskID
 	b.LocalTaskID = nil
+	b.Node = &t.Placement.Node
 	return b
 }
 
@@ -168,6 +170,18 @@ func (r LocalNodeRuntime) InspectStandalone(ctx context.Context, t ports.Cluster
 	_ = fields.Set("execution", map[string]any{"state": state, "verified": idle || state == "running", "stop_requested": row.Stop, "run_id": runID})
 	_ = fields.Set("execution_policy", ports.ObserverOnly)
 	_ = fields.Set("execution_deadline", nil)
+	details := standaloneActionDetails{}
+	if row.Product != nil && runID != nil && row.Product.Run.RunID == *runID {
+		details.InputSHA = row.Product.InputSHA256
+		manual := task.ManualActionPending(row)
+		details.ManualPending = &manual
+	}
+	if row.Summary.Task.ID != "" && (state == "unknown" || task.UnknownActionState(string(out.Task.State), out.Task.Blocker)) {
+		details.RecoveryEvent = task.ActionRecoveryEvent(out.Document, runID)
+	}
+	if details.ManualPending != nil || details.RecoveryEvent != nil {
+		_ = fields.Set("action_item_details", details)
+	}
 	out.Document, err = contract.Encode(fields)
 	return out, err
 }
@@ -246,6 +260,8 @@ func launchReceipt(t ports.ClusterTask, run ports.RunID) (ports.JSONDocument, er
 func (r LocalNodeRuntime) ApplyStandalone(ctx context.Context, t ports.ClusterTask, c ports.CommandRecord, before func(context.Context, ports.RunID, func(context.Context) error) error) (ports.JSONDocument, error) {
 	ctx = ports.WithLifecycleCommand(ctx, c.ID)
 	switch c.Kind {
+	case ports.CommandRecheck:
+		return r.applyRecheck(ctx, t, c, before)
 	case ports.CommandSubmit, ports.CommandResume:
 		if before == nil {
 			return nil, contract.Error(ports.ErrUnsupportedCapability, &t.Task.ID)
@@ -300,8 +316,27 @@ func (r LocalNodeRuntime) ApplyStandalone(ctx context.Context, t ports.ClusterTa
 		}
 		out, err := r.Host.ApplyControl(ctx, localBinding(t), c.Kind, c.ID, c.Principal, c.Payload)
 		if err != nil {
+			if (c.Kind == ports.CommandAnswer || c.Kind == ports.CommandAccept) && task.DecisionRejection(err) {
+				return failureReceipt(errorCode(err))
+			}
 			return nil, err
 		}
+		return controlEnvelope(t, out)
+	case ports.CommandCleanup, ports.CommandAsk, ports.CommandSetReviewer:
+		if _, err := r.localTask(ctx, t); err != nil {
+			if missing(err) {
+				return failureReceipt(ports.ErrNotFound)
+			}
+			return nil, err
+		}
+		out, err := r.Host.ApplyControl(ctx, localBinding(t), c.Kind, c.ID, c.Principal, c.Payload)
+		if err != nil {
+			return settledMaintenanceError(err)
+		}
+		if c.Kind == ports.CommandAsk {
+			return appliedReceipt(out.Detail)
+		}
+		out.Task = publicTask(t.Task)
 		return controlEnvelope(t, out)
 	default:
 		return failureReceipt(ports.ErrUsage)
@@ -324,6 +359,8 @@ func controlEnvelope(t ports.ClusterTask, c ports.ControlReceipt) (ports.JSONDoc
 
 func (r LocalNodeRuntime) ReconcileStandalone(ctx context.Context, t ports.ClusterTask, j ports.JournalEntry) (ports.EffectState, *ports.RunID, ports.JSONDocument, error) {
 	switch j.Command.Kind {
+	case ports.CommandRecheck:
+		return r.reconcileRecheck(ctx, t, j)
 	case ports.CommandSubmit, ports.CommandResume:
 		view, err := r.InspectStandalone(ctx, t)
 		if err != nil {
@@ -372,6 +409,22 @@ func (r LocalNodeRuntime) ReconcileStandalone(ctx context.Context, t ports.Clust
 		if err != nil || receipt == nil {
 			return ports.EffectUnknown, nil, nil, err
 		}
+		data, err := controlEnvelope(t, *receipt)
+		return receipt.State, nil, data, err
+	case ports.CommandCleanup, ports.CommandAsk, ports.CommandSetReviewer:
+		receipt, err := r.Host.ReconcileControl(ctx, localBinding(t), j.Command.Kind, j.Command.ID)
+		if err != nil || receipt == nil {
+			return ports.EffectUnknown, nil, nil, err
+		}
+		if j.Command.Kind == ports.CommandAsk && receipt.State == ports.EffectApplied {
+			data, err := appliedReceipt(receipt.Detail)
+			return receipt.State, nil, data, err
+		}
+		if receipt.State == ports.EffectNotIssued {
+			data, err := failureReceipt(ports.ErrLaunchFailed)
+			return receipt.State, nil, data, err
+		}
+		receipt.Task = publicTask(t.Task)
 		data, err := controlEnvelope(t, *receipt)
 		return receipt.State, nil, data, err
 	default:
@@ -463,6 +516,9 @@ func (r LocalNodeRuntime) EvidenceStandalone(ctx context.Context, t ports.Cluste
 	}
 
 	if _, err := r.localTask(ctx, t); err != nil {
+		if q.TimelineOptions() != nil && missing(err) {
+			return unobservedTimeline(q)
+		}
 		if q.Status != nil && missing(err) {
 			view, err := r.InspectStandalone(ctx, t)
 			if err != nil {
@@ -495,10 +551,30 @@ func (r LocalNodeRuntime) ApplyMemberControl(ctx context.Context, ex ports.Child
 	return r.Host.ApplyControl(ctx, ex.Child.Task, c.Kind, c.ID, c.Principal, c.Arguments)
 }
 func (r LocalNodeRuntime) ReconcileMemberControl(ctx context.Context, ex ports.ChildExecution, c ports.ParentCommand) (*ports.ControlReceipt, error) {
-	return r.Host.ReconcileControl(ctx, ex.Child.Task, c.Kind, c.ID)
+	result, err := r.Host.ReconcileControl(ctx, ex.Child.Task, c.Kind, c.ID)
+	if result != nil || err != nil || c.Kind != ports.CommandAnswer {
+		return result, err
+	}
+	historical, ok := r.Host.(interface {
+		ReconcileLegacyControl(context.Context, ports.TaskBinding, ports.JournalEntry) (*ports.ControlReceipt, error)
+	})
+	if !ok || ex.Child.Task.Node == nil {
+		return nil, nil
+	}
+	b := ex.Child.Task
+	return historical.ReconcileLegacyControl(ctx, b, ports.JournalEntry{LocalTaskID: b.ID, PreviousRunID: c.Target.RunID,
+		Fence:   ports.NodeFence{Binding: *b.Node, TaskID: b.ID},
+		Command: ports.CommandRecord{ID: c.ID, TaskID: b.ID, Kind: c.Kind, Principal: c.Principal, Payload: c.Arguments}})
 }
 func (r LocalNodeRuntime) ReadMemberEvidence(ctx context.Context, ex ports.ChildExecution, q ports.NodeEvidenceRequest) (ports.NodeEvidence, error) {
 	q.TaskID = ex.Child.Task.ID
+	if q.TimelineOptions() != nil {
+		if _, err := r.Store.Task(ctx, q.TaskID); missing(err) {
+			return unobservedTimeline(q)
+		} else if err != nil {
+			return ports.NodeEvidence{}, err
+		}
+	}
 	out, err := r.Host.ReadEvidence(ctx, ex.Child.Task, bindEvidence(q))
 	if err != nil || q.Status == nil || out.Status == nil {
 		return out, err

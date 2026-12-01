@@ -134,7 +134,9 @@ func (n *Node) RecordFence(ctx context.Context, f ports.NodeFence) error {
 }
 
 func independentCommand(k ports.CommandKind) bool {
-	return k == ports.CommandAnswer || k == ports.CommandAccept
+	// Reconciliation can read past a newer STOP version. Fresh maintenance
+	// effects still require the exact current version under the PG fence.
+	return k == ports.CommandAnswer || k == ports.CommandAccept || k.StandaloneMaintenance()
 }
 
 func localCommand(ctx context.Context, tx *sql.Tx, f ports.NodeFence, c ports.CommandRecord) (*ports.JournalEntry, error) {
@@ -229,7 +231,7 @@ func (n *Node) ReserveCommand(ctx context.Context, j ports.JournalEntry) (out po
 		if prior != nil {
 			return record.Error(ports.ErrRequestUnresolved)
 		}
-		if j.Command.Kind == ports.CommandSubmit || j.Command.Kind == ports.CommandResume {
+		if j.Command.Kind.LaunchesStandalone() || j.Command.Kind.StandaloneMaintenance() {
 			pending, err := unresolvedNodeReservation(ctx, tx, j.Command.TaskID)
 			if err != nil {
 				return err

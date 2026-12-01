@@ -77,6 +77,44 @@ func (s *Store) ParentNoticeHistory(ctx context.Context, id ports.TaskID) (rows 
 	return
 }
 
+func (s *Store) ReadParentNoticeInbox(ctx context.Context, id ports.TaskID, c ports.Caller) (rows []ports.ParentExceptionNotice, err error) {
+	if c.Authority != ports.ClusterAuthority || c.Origin != ports.OriginMCP || !c.DSHSession.Valid() {
+		return nil, nil
+	}
+	err = s.tx(ctx, true, true, func(tx pgx.Tx) error {
+		p, err := s.parent(ctx, tx, id, false)
+		if err != nil || p.Task.Owner != c.Principal || len(p.Definition.NodeRepositories) == 0 {
+			return err
+		}
+		registered, err := s.dshSessionRegistered(ctx, tx, c)
+		if err != nil || !registered {
+			return err
+		}
+		for node := range p.Definition.NodeRepositories {
+			if err := requireParentGrant(ctx, tx, c.Principal, node, p.Task.Repository.Alias, "read"); err != nil {
+				if record.Is(err, ports.ErrForbidden) {
+					return nil
+				}
+				return err
+			}
+		}
+		rows = p.ReadNoticeInbox(c)
+		return nil
+	})
+	return
+}
+
+func (s *Store) dshSessionRegistered(ctx context.Context, tx pgx.Tx, c ports.Caller) (registered bool, err error) {
+	if c.Authority != ports.ClusterAuthority || c.Origin != ports.OriginMCP || !c.DSHSession.Valid() {
+		return false, nil
+	}
+	err = tx.QueryRow(ctx, `SELECT COALESCE(policy_sha256=$3 AND
+		policy->'principals'->$1::text->>'dsh_session_id'=$2 AND
+		(policy->'principals'->$1::text->'scopes') ?& ARRAY['read','control'], false)
+		FROM ato_cluster.meta WHERE singleton`, c.Principal, c.DSHSession, s.PolicySHA).Scan(&registered)
+	return
+}
+
 // AcquireParentObserver pins the controller queue owner for this authority.
 // Closing the dedicated connection releases the session lock on normal exit
 // or process failure. Individual deliveries still use the durable row CAS.

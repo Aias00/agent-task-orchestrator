@@ -331,30 +331,15 @@ func (a *Local) Recheck(ctx context.Context, c ports.Caller, req ports.RecheckRe
 	if other != nil {
 		return other.Recheck(ctx, c, req)
 	}
-	if t.Spec.Contract.CommitOnCompletion && (t.HostGit == nil || t.HostGit.State != ports.EffectApplied) {
-		return out, api(ports.ErrNotResumable)
-	}
-	if t.Worktree == nil {
-		return out, api(ports.ErrNotResumable)
-	}
-	wt, err := a.Worktrees.Verify(call, atoruntime.Worktree(*t.Worktree))
+	p, err := a.PrepareRecheck(call, t, req.ChecksOnly)
 	if err != nil {
 		return out, err
-	}
-	open := "open"
-	qs, err := a.Rows.Questions(call, &req.TaskID, &open)
-	if err != nil {
-		return out, err
-	}
-	if len(qs) > 0 {
-		return out, api(ports.ErrNotResumable)
 	}
 	id, err := contract.NewID("run")
 	if err != nil {
 		return out, err
 	}
-	p := ports.RunPreparation{Task: t.Summary.Task, RunID: ports.RunID(id), Kind: ports.RunRecheck, Frozen: t.Spec,
-		Worktree: &wt, ExpectedRowRevision: t.Revision, ChecksOnly: req.ChecksOnly, VerificationOnly: true}
+	p.RunID = ports.RunID(id)
 	if _, err = a.Runs.PrepareRun(call, p); err != nil {
 		return out, err
 	}
@@ -365,6 +350,31 @@ func (a *Local) Recheck(ctx context.Context, c ports.Caller, req ports.RecheckRe
 		out.Detail, err = a.await(ctx, p.RunID)
 	}
 	return out, err
+}
+
+// PrepareRecheck validates a retained task before reserving a verification run.
+func (a *Local) PrepareRecheck(ctx context.Context, t ports.TaskRecord, checksOnly bool) (ports.RunPreparation, error) {
+	var out ports.RunPreparation
+	if t.Spec.Contract.CommitOnCompletion && (t.HostGit == nil || t.HostGit.State != ports.EffectApplied) {
+		return out, api(ports.ErrNotResumable)
+	}
+	if t.Worktree == nil {
+		return out, api(ports.ErrNotResumable)
+	}
+	wt, err := a.Worktrees.Verify(ctx, atoruntime.Worktree(*t.Worktree))
+	if err != nil {
+		return out, err
+	}
+	open := "open"
+	qs, err := a.Rows.Questions(ctx, &t.Summary.Task.ID, &open)
+	if err != nil {
+		return out, err
+	}
+	if len(qs) > 0 {
+		return out, api(ports.ErrNotResumable)
+	}
+	return ports.RunPreparation{Task: t.Summary.Task, Kind: ports.RunRecheck, Frozen: t.Spec,
+		Worktree: &wt, ExpectedRowRevision: t.Revision, ChecksOnly: checksOnly, VerificationOnly: true}, nil
 }
 
 func (a *Local) preflight(ctx context.Context, spec ports.FrozenSpec) error {

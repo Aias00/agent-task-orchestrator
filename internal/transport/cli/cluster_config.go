@@ -105,9 +105,10 @@ type controllerFile struct {
 		CAFile    string            `json:"ca_file"`
 	} `json:"nodes"`
 	Principals map[ports.PrincipalID]struct {
-		TokenEnv string                             `json:"token_env"`
-		Scopes   []ports.Scope                      `json:"scopes"`
-		Grants   map[ports.NodeID][]ports.RepoAlias `json:"grants"`
+		TokenEnv   string                             `json:"token_env"`
+		Scopes     []ports.Scope                      `json:"scopes"`
+		Grants     map[ports.NodeID][]ports.RepoAlias `json:"grants"`
+		DSHSession ports.DSHSessionID                 `json:"dsh_session_id"`
 	} `json:"principals"`
 }
 
@@ -144,6 +145,7 @@ func loadController(ctx context.Context, path string) (controllerConfig, error) 
 	cfg.Principals = map[ports.PrincipalID]auth.Principal{}
 	cfg.StdioPrincipal = file.Stdio
 	seenTokens := map[ports.SHA256]bool{}
+	dshSessions := map[ports.DSHSessionID]bool{}
 	nodes := map[ports.NodeID]postgres.NodeConfig{}
 	endpoints := map[ports.NodeID]cluster.NodeEndpoint{}
 	policyNodes := map[ports.NodeID]any{}
@@ -240,8 +242,16 @@ func loadController(ctx context.Context, path string) (controllerConfig, error) 
 			nodeGrants[node], policyGrants[node] = group, repos
 		}
 		grants[id] = cluster.PrincipalGrant{Scopes: scope, Repositories: nodeGrants}
-		cfg.Principals[id] = auth.Principal{Name: id, Token: token, Scopes: scope, Repos: visible, Authority: ports.ClusterAuthority}
-		policyPrincipals[id] = map[string]any{"grants": policyGrants, "scopes": scopes, "token_sha256": digest}
+		p := auth.Principal{Name: id, Token: token, Scopes: scope, Repos: visible, Authority: ports.ClusterAuthority}
+		if !registerDSHSession(&p, raw.DSHSession, dshSessions) {
+			return out, bad
+		}
+		cfg.Principals[id] = p
+		policyPrincipal := map[string]any{"grants": policyGrants, "scopes": scopes, "token_sha256": digest}
+		if p.DSHSession != "" {
+			policyPrincipal["dsh_session_id"] = p.DSHSession
+		}
+		policyPrincipals[id] = policyPrincipal
 	}
 	if cfg.StdioPrincipal != "" && cfg.Principals[cfg.StdioPrincipal].Name == "" {
 		return out, bad

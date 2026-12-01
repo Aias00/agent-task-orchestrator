@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -59,7 +60,7 @@ func Run(ctx context.Context, opts Options, argv []string) int {
 		return traceFlags(ctx, opts, argv[1:])
 	case "run":
 		return localSpec(ctx, opts, argv[1:], true)
-	case "list", "status", "stop", "resume", "inbox", "answer", "accept", "resolve", "recover", "input-add", "input-list", "receipts", "receipt-ack":
+	case "list", "status", "stop", "resume", "inbox", "answer", "accept", "decision-receipt", "resolve", "recover", "input-add", "input-list", "receipts", "receipt-ack":
 		return runTaskCommand(ctx, opts, argv)
 	case "project":
 		return runProject(ctx, opts, argv[1:])
@@ -88,10 +89,11 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	fs := flag.NewFlagSet(argv[0], flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
 	var repo, taskID, childID, requestID, questionID, answer, commit, product, inputDigest, run, recoverToken, recoverDigest, listCursor string
-	var text, consumer, receipt, parentID string
+	var text, consumer, receipt, parentID, occurrence, evidence string
 	var timeout int64
 	var generation int64
 	var foreground, checkHistory bool
+	var aggregate, inboxCursorSet bool
 	var cursor, limit int64
 	fs.StringVar(&repo, "repo", "", "")
 	fs.StringVar(&taskID, "task-id", "", "")
@@ -107,6 +109,8 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	fs.StringVar(&requestID, "request-id", "", "")
 	fs.StringVar(&questionID, "question-id", "", "")
 	fs.StringVar(&answer, "answer", "", "")
+	fs.StringVar(&occurrence, "occurrence-id", "", "")
+	fs.StringVar(&evidence, "evidence", "", "")
 	fs.StringVar(&text, "text", "", "")
 	fs.StringVar(&consumer, "consumer", "", "")
 	fs.StringVar(&receipt, "receipt-id", "", "")
@@ -123,6 +127,12 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	fs.BoolVar(&checkHistory, "check-history", false, "")
 	if argv[0] == "list" {
 		fs.StringVar(&listCursor, "cursor", "", "")
+	} else if argv[0] == "inbox" {
+		fs.BoolVar(&aggregate, "aggregate", false, "read authorized action items across tasks")
+		fs.Func("cursor", "", func(s string) error {
+			listCursor, inboxCursorSet = s, true
+			return nil
+		})
 	} else {
 		fs.Int64Var(&cursor, "cursor", 0, "")
 	}
@@ -131,9 +141,21 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
 	op := mapCommand(argv[0])
+	if aggregate {
+		op = ports.OpActionItems
+	} else if op == ports.OpInbox && inboxCursorSet {
+		var err error
+		cursor, err = strconv.ParseInt(listCursor, 0, 64)
+		if err != nil {
+			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+		}
+		listCursor = ""
+	}
 	args := map[string]any{}
 	if repo != "" {
-		if op != ports.OpList {
+		if op == ports.OpActionItems {
+			args["repo"] = strings.TrimPrefix(repo, "@")
+		} else if op != ports.OpList {
 			args["repo"] = repo
 		} else if alias, ok := strings.CutPrefix(repo, "@"); ok {
 			if alias == "" {
@@ -162,7 +184,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	if commit != "" {
 		args["commit"] = commit
 	}
-	for key, value := range map[string]string{"text": text, "consumer": consumer, "receipt_id": receipt, "parent_task_id": parentID, "product_id": product, "input_sha256": inputDigest, "run_id": run, "recovery_token": recoverToken, "evidence_sha256": recoverDigest} {
+	for key, value := range map[string]string{"text": text, "consumer": consumer, "receipt_id": receipt, "parent_task_id": parentID, "product_id": product, "input_sha256": inputDigest, "run_id": run, "recovery_token": recoverToken, "evidence_sha256": recoverDigest, "occurrence_id": occurrence, "evidence": evidence} {
 		if value != "" {
 			args[key] = value
 		}
@@ -173,7 +195,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	if generation >= 0 {
 		args["generation"] = generation
 	}
-	if listCursor != "" {
+	if listCursor != "" || aggregate && inboxCursorSet {
 		args["cursor"] = listCursor
 	}
 	if checkHistory {
@@ -182,7 +204,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	if cursor != 0 {
 		args["cursor"] = cursor
 	}
-	if op == ports.OpInbox {
+	if op == ports.OpInbox || op == ports.OpActionItems {
 		fs.Visit(func(f *flag.Flag) {
 			if f.Name == "limit" {
 				args["limit"] = limit
@@ -208,7 +230,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 
 func mapCommand(name string) ports.Operation {
 	switch name {
-	case "input-add", "input-list", "receipt-ack":
+	case "input-add", "input-list", "receipt-ack", "decision-receipt":
 		return ports.Operation(strings.ReplaceAll(name, "-", "_"))
 	case "run":
 		return ports.OpSubmit
@@ -341,6 +363,13 @@ func runTaskStyle(ctx context.Context, opts Options, op ports.Operation, argv []
 		fs.Int64("cursor", 0, "")
 		fs.Int64("limit", 0, "")
 	}
+	if op == ports.OpTrace || op == ports.OpEvidence {
+		fs.Int64("trace-version", 0, "")
+		fs.Int64("event-id", 0, "")
+		fs.String("run-id", "", "")
+		fs.String("page-cursor", "", "")
+		fs.String("source-instance", "", "")
+	}
 	if op == ports.OpReviews || op == ports.OpEvidence {
 		fs.Int64("group-id", 0, "")
 		fs.Int64("review-id", 0, "")
@@ -385,7 +414,7 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 	svc := &http.Service{
 		Config:  cfg,
 		Gateway: opts.Gateway,
-		Ops:     catalog.LocalOperations,
+		Ops:     catalog.NetworkOperations(ports.LocalAuthority),
 		MCPPath: "/mcp",
 	}
 	handler := svc.NewHandler()
@@ -440,5 +469,6 @@ func emit(opts Options, res envelope.Result) int {
 }
 
 func printUsage(w io.Writer) {
-	_, _ = fmt.Fprintln(w, "Usage: ato <run|list|trace|status|stop|resume|recover|inbox|answer|accept|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|guest-test> [options]")
+	_, _ = fmt.Fprintln(w, "Usage: ato <run|list|trace|status|stop|resume|recover|inbox|answer|accept|decision-receipt|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|guest-test> [options]")
+	_, _ = fmt.Fprintln(w, "Read cross-task action items with ato inbox --aggregate or ato cluster inbox --aggregate --config FILE.")
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
@@ -403,6 +404,13 @@ func (s *Local) transitionRun(ctx context.Context, c ports.RunClaim, claim bool)
 				"version": c.RuntimeVersion, "execution_policy": ports.ObserverOnly, "schema_version": ports.LocalSchemaVersion, "handover_protocol": ports.RuntimeHandoverVersion, "role": "executor", "reported_at": record.Now()}); e != nil {
 				return e
 			}
+			if c.EnvironmentScope != "" {
+				declared := contract.DeclaredRunEnvironment(t.Spec.Contract)
+				if _, e = s.event(ctx, tx, c.TaskID, &c.RunID, ports.RunEnvironmentSamplingEvent,
+					ports.RunProcessEvent{Version: 1, Scope: c.EnvironmentScope, Declared: &declared}); e != nil {
+					return e
+				}
+			}
 		}
 		if r.State == ports.RunLaunching {
 			if e = affectedRow(tx, ctx, ports.ErrBusy, "UPDATE runs SET phase='running',pid=?,pid_identity=? WHERE id=? AND phase='launching'", c.Identity.PID, c.Identity.Birth, c.RunID); e != nil {
@@ -459,6 +467,10 @@ func (s *Local) owned(ctx context.Context, tx *sql.Tx, b ports.RunBinding, allow
 }
 
 func (s *Local) RecordChild(ctx context.Context, b ports.RunBinding, identity *ports.ProcessIdentity) error {
+	return s.recordChild(ctx, b, identity, nil)
+}
+
+func (s *Local) recordChild(ctx context.Context, b ports.RunBinding, identity *ports.ProcessIdentity, receipt func(*sql.Tx, ports.RunRecord) error) error {
 	var pid, birth any
 	if identity != nil {
 		if identity.PID < 1 || identity.Birth == "" {
@@ -476,6 +488,11 @@ func (s *Local) RecordChild(ctx context.Context, b ports.RunBinding, identity *p
 		}
 		if e = s.verificationChild(ctx, tx, r, identity); e != nil {
 			return e
+		}
+		if receipt != nil {
+			if e = receipt(tx, r); e != nil {
+				return e
+			}
 		}
 		if e = affectedRow(tx, ctx, ports.ErrBindingChanged, "UPDATE runs SET child_pid=?,child_pid_identity=? WHERE id=? AND phase='running'", pid, birth, b.RunID); e != nil {
 			return e
@@ -619,6 +636,10 @@ func (s *Local) RequestStop(ctx context.Context, req ports.StopRequest) (out por
 }
 
 func (s *Local) SettleStop(ctx context.Context, req ports.StopRequest, process ports.ProcessDisposition) error {
+	return s.settleStop(ctx, req, process, nil)
+}
+
+func (s *Local) settleStop(ctx context.Context, req ports.StopRequest, process ports.ProcessDisposition, receipt func(*sql.Tx, ports.RunRecord) error) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		t, e := s.task(ctx, tx, req.TaskID)
 		if e != nil {
@@ -643,19 +664,26 @@ func (s *Local) SettleStop(ctx context.Context, req ports.StopRequest, process p
 			state, code = "stopped", ports.ErrStopped
 		}
 		now := record.Now()
-		if clean && t.active != nil {
+		if t.active != nil && (clean || receipt != nil) {
 			r, e := s.run(ctx, tx, t, *t.active)
 			if e != nil {
 				return e
 			}
-			if r.Executor == nil && (r.State == ports.RunLaunching && r.Preparation == nil ||
-				r.Launch != nil && !r.Launch.Claimed && r.Launch.Receipt.State != ports.EffectNotIssued) {
-				return affectedRow(tx, ctx, ports.ErrBusy, "UPDATE tasks SET status='blocked',reason=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?",
-					ports.ErrExecutionUnknown, now, req.TaskID, t.Revision)
+			if receipt != nil {
+				if e = receipt(tx, r); e != nil {
+					return e
+				}
 			}
-			if _, e = tx.ExecContext(ctx, `UPDATE runs SET phase='settled',outcome=?,error_code=?,settled_at=?,child_pid=NULL,child_pid_identity=NULL
-				WHERE id=? AND phase<>'settled'`, state, code, now, t.active); e != nil {
-				return e
+			if clean {
+				if r.Executor == nil && (r.State == ports.RunLaunching && r.Preparation == nil ||
+					r.Launch != nil && !r.Launch.Claimed && r.Launch.Receipt.State != ports.EffectNotIssued) {
+					return affectedRow(tx, ctx, ports.ErrBusy, "UPDATE tasks SET status='blocked',reason=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?",
+						ports.ErrExecutionUnknown, now, req.TaskID, t.Revision)
+				}
+				if _, e = tx.ExecContext(ctx, `UPDATE runs SET phase='settled',outcome=?,error_code=?,settled_at=?,child_pid=NULL,child_pid_identity=NULL
+					WHERE id=? AND phase<>'settled'`, state, code, now, t.active); e != nil {
+					return e
+				}
 			}
 		}
 		if e = affectedRow(tx, ctx, ports.ErrBusy, "UPDATE tasks SET status=?,reason=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?",

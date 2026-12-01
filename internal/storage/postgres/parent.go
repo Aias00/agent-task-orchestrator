@@ -136,6 +136,15 @@ func (s *Store) CreateParent(ctx context.Context, a ports.ParentAdmission) (out 
 		if e = requireAdmission(ctx, tx); e != nil {
 			return e
 		}
+		if a.Origin.Kind == "dsh" {
+			registered, e := s.dshSessionRegistered(ctx, tx, a.Request.Caller)
+			if e != nil {
+				return e
+			}
+			if !registered {
+				return record.Error(ports.ErrForbidden)
+			}
+		}
 		id, e := record.ID("task")
 		if e != nil {
 			return e
@@ -453,7 +462,8 @@ func (s *Store) SaveTransition(ctx context.Context, m ports.ParentTransition) er
 		if e != nil {
 			return e
 		}
-		if state.Backend != p.Backend || state.Cluster != p.Cluster || state.Mirror || len(state.Nodes) != len(p.Nodes) {
+		if state.Backend != p.Backend || state.Cluster != p.Cluster || state.Mirror || len(state.Nodes) != len(p.Nodes) ||
+			!record.SameParentOrigin(p.Parent, state) {
 			return record.Error(ports.ErrBindingChanged)
 		}
 		for name, n := range p.Nodes {

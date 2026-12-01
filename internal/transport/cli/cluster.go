@@ -50,6 +50,10 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		fs.StringVar(&ingressID, "ingress", "", "")
 		fs.StringVar(&source, "source", "", "")
 	}
+	aggregate := false
+	if action == "inbox" {
+		fs.BoolVar(&aggregate, "aggregate", false, "read authorized action items across tasks")
+	}
 	op := ports.Operation(strings.ReplaceAll(action, "-", "_"))
 	if action != "serve" && action != "mcp" && action != "init" && action != "migrate" && action != "configure" && action != "scheduler" && action != "rollback-check" {
 		if _, ok := catalog.LocalOperations[op]; !ok {
@@ -58,12 +62,14 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	}
 	args := map[string]any{}
 	for _, name := range []string{"repo", "spec", "node", "task_id", "child_task_id", "parent_task_id", "cursor", "limit",
-		"request_id", "run_id", "recovery_token", "evidence_sha256", "question_id", "answer", "consumer", "receipt_id", "mode", "text",
-		"product_id", "generation", "input_sha256", "commit", "group_id", "review_id", "member_id", "section", "review_section", "artifact_id", "offset"} {
+		"request_id", "run_id", "recovery_token", "evidence_sha256", "question_id", "answer", "occurrence_id", "consumer", "receipt_id", "mode", "text",
+		"product_id", "generation", "input_sha256", "commit", "group_id", "review_id", "member_id", "section", "review_section", "artifact_id", "offset",
+		"kind", "question", "reason", "continuation", "purpose_ref", "model", "effort", "evidence",
+		"trace_version", "event_id", "page_cursor", "source_instance"} {
 		name := name
 		fs.Func(strings.ReplaceAll(name, "_", "-"), "", func(v string) error { args[name] = v; return nil })
 	}
-	for _, name := range []string{"check_history", "stat"} {
+	for _, name := range []string{"check_history", "stat", "checks_only"} {
 		name := name
 		fs.BoolFunc(strings.ReplaceAll(name, "_", "-"), "", func(v string) error { args[name] = v == "true"; return nil })
 	}
@@ -71,6 +77,12 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		*parentNotices && action != "scheduler" ||
 		action != "rollback-check" && *targetSchema != 0 || action == "rollback-check" && (!*confirm || *targetSchema == 0) {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+	}
+	if op == ports.OpCleanup {
+		args["confirm"] = *confirm
+	}
+	if aggregate {
+		op = ports.OpActionItems
 	}
 	cfg, err := loadController(ctx, *config)
 	if err != nil {
@@ -103,6 +115,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.FromError(err))
 	}
 	service.ProtectedValues = cfg.Secrets
+	service.ParentNoticePolicy = host.LayoutFromEnv().ParentNotificationPolicy
 	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Health: service, Authorizer: service.Auth, Codec: contract.Codec{}, Projector: presentation.New()}}
 	if err := cfg.Store.EnsureLifecycle(ctx); err != nil {
 		return emit(opts, envelope.FromError(err))
@@ -111,7 +124,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	principal := cfg.Auth.Principals[cfg.Auth.StdioPrincipal]
 	switch action {
 	case "serve":
-		h := (&http.Service{Gateway: gw, Config: cfg.Auth, Ops: catalog.LocalOperations, MCPPath: "/mcp"}).NewHandler()
+		h := (&http.Service{Gateway: gw, Config: cfg.Auth, Ops: catalog.NetworkOperations(ports.ClusterAuthority), MCPPath: "/mcp"}).NewHandler()
 		return serveRole(ctx, opts, netJoin(*address, *port), *uds, *cert, *key, h)
 	case "mcp":
 		if !*stdio || principal.Name == "" {
@@ -123,12 +136,9 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		return 0
 	case "scheduler":
 		if *parentNotices {
-			run, err := host.LayoutFromEnv().ClusterParentObserver(cfg.Store, func(code ports.ErrorCode) {
+			run := host.LayoutFromEnv().ClusterParentObserver(cfg.Store, func(code ports.ErrorCode) {
 				_, _ = fmt.Fprintln(opts.Err, code)
 			})
-			if err != nil {
-				return emit(opts, envelope.FromError(err))
-			}
 			release, err := cfg.Store.AcquireParentObserver(ctx)
 			if err != nil {
 				return emit(opts, envelope.FromError(err))
@@ -156,7 +166,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	}
 	caller := auth.NetworkCaller(principal, ports.OriginCLI, ports.ClusterAuthority)
 	ctx = auth.WithPrincipal(ctx, principal)
-	if action == "trace" && (full || ingressID != "" || source != "" || internal || args["run_id"] != nil) {
+	if action == "trace" && (full || ingressID != "" || source != "" || internal || (args["run_id"] != nil && args["trace_version"] == nil && args["page_cursor"] == nil && args["event_id"] == nil && args["source_instance"] == nil)) {
 		if !principal.HasScope(ports.OpTrace) || internal && !principal.Scopes[ports.ScopeMaintain] {
 			return emit(opts, envelope.Fail(ports.ErrForbidden, "", nil))
 		}

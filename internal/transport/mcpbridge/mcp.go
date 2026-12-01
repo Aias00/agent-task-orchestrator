@@ -50,7 +50,7 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 	})
 	caller := auth.NetworkCaller(principal, ports.OriginMCP, principal.Authority)
 	denied := make(map[string]ports.Operation)
-	for op, meta := range catalog.LocalOperations {
+	for op, meta := range catalog.NetworkOperations(principal.Authority) {
 		if meta.MCPTool == "" {
 			continue
 		}
@@ -69,11 +69,18 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 				OpenWorldHint:   &meta.Mutation,
 			},
 		}
+		if op == ports.OpActionItems {
+			tool.InputSchema = actionItemsSchema(principal.Authority)
+		}
+		if op == ports.OpTrace || op == ports.OpEvidence {
+			setEvidenceSchema(tool, principal.Authority, op)
+		}
 		operation := op
 		srv.AddTool(tool, func(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
 			ctx = auth.WithPrincipal(ingress.WithTransport(ctx, transport), principal)
 			args := map[string]any{}
-			if len(req.Params.Arguments) != 0 {
+			// The optional action-items filter can be omitted or sent as JSON null.
+			if len(req.Params.Arguments) != 0 && !(operation == ports.OpActionItems && string(req.Params.Arguments) == "null") {
 				var err error
 				args, err = validate.StrictObject(req.Params.Arguments)
 				if err != nil {
@@ -115,10 +122,6 @@ func toolResult(res envelope.Result) *mcpsdk.CallToolResult {
 		Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: string(raw)}},
 		IsError: !res.OK,
 	}
-	if res.OK {
-		var structured map[string]any
-		_ = json.Unmarshal(raw, &structured)
-		out.StructuredContent = structured
-	}
+	out.StructuredContent = json.RawMessage(raw)
 	return out
 }

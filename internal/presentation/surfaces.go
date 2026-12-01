@@ -77,6 +77,10 @@ func InboxRow(q ports.Question) map[string]any {
 		"created_at":   publicTime(&q.OpenedAt),
 		"continuation": q.Continuation,
 	}
+	if q.Occurrence != nil {
+		raw, _ := json.Marshal(q.Occurrence)
+		out["occurrence"] = json.RawMessage(raw)
+	}
 	return out
 }
 
@@ -91,6 +95,9 @@ func (p *Projector) Trace(view ports.TraceView) map[string]any {
 
 // TraceForTask also binds empty pages to the authorized public task ID.
 func (p *Projector) TraceForTask(view ports.TraceView, id ports.TaskID) map[string]any {
+	if view.Timeline != nil {
+		return timelineFields(*view.Timeline)
+	}
 	events := make([]map[string]any, 0, len(view.Events))
 	for _, e := range view.Events {
 		events = append(events, map[string]any{
@@ -122,7 +129,14 @@ func publicTraceDetail(event ports.Event) ports.JSONDocument {
 		return body
 	case "notification_enqueued", "notification_disposed", "notification_dispatch_intent", "notification_sent":
 		return nil
-	case "worker_handoff", "worker_dispatch_open", "dependency_manifest", "task_input_snapshot",
+	case "question_answered", "acceptance_recorded":
+		fields := publicObject(event.Detail)
+		delete(fields, "decision")
+		delete(fields, "decision_result")
+		data, _ := json.Marshal(fields)
+		return data
+	case ports.RunEnvironmentSamplingEvent, ports.RunChildStartedEvent, ports.RunChildCleanupEvent, ports.RunChildRecoveryEvent, ports.WorkerEnvironmentEvent,
+		"worker_handoff", "worker_dispatch_open", "dependency_manifest", "task_input_snapshot",
 		"task_input_offer", "native_input_ack", "native_input_grant", "native_input_offered", "runtime_incident":
 		return nil
 	}
@@ -247,6 +261,12 @@ func (p *Projector) Evidence(view ports.EvidenceView) map[string]any {
 	if view.Target.ParentID != nil {
 		out["parent_task_id"], out["child_key"] = *view.Target.ParentID, view.Target.ChildName
 	}
+	if view.Section == ports.EvidenceTrace && view.Timeline != nil {
+		for key, value := range timelineFields(*view.Timeline) {
+			out[key] = value
+		}
+		return out
+	}
 	var keys []string
 	switch view.Section {
 	case ports.EvidenceRuntime:
@@ -286,6 +306,14 @@ func (p *Projector) Evidence(view ports.EvidenceView) map[string]any {
 		return out
 	}
 	section := publicObject(view.Document)
+	if view.Section == ports.EvidenceExecution {
+		var run ports.RunID
+		if json.Unmarshal(section["run_id"], &run) == nil {
+			if environment := publicRunEnvironment(run, view.Environment); environment != nil {
+				out["execution_environment"] = environment
+			}
+		}
+	}
 	for _, key := range keys {
 		if raw, ok := section[key]; ok {
 			if key == "incidents" && view.Target.Kind != ports.ParentTask {

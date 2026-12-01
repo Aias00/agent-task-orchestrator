@@ -41,8 +41,10 @@ type RecoverRequest struct {
 
 type AnswerRequest struct {
 	Mutation
-	QuestionID RequestID
-	Answer     string
+	QuestionID   RequestID
+	Answer       string
+	OccurrenceID string
+	Actor        Caller // Injected by the authenticated application or node command.
 }
 
 type AcceptanceBinding struct {
@@ -54,8 +56,11 @@ type AcceptanceBinding struct {
 
 type AcceptRequest struct {
 	Mutation
-	Binding *AcceptanceBinding // Required for child/final, forbidden for standalone.
-	Note    []byte             // CLI may read an authorized evidence file.
+	Binding         *AcceptanceBinding // Explicit DAG binding for clients without an occurrence ID.
+	OccurrenceID    string
+	Actor           Caller     // Injected by the authenticated application or node command.
+	Note            []byte     // CLI may read an authorized evidence file.
+	ExpectedProduct *ProductID // Standalone node command witness, set by cluster admission.
 }
 
 type ResolveRequest struct {
@@ -66,15 +71,18 @@ type ResolveRequest struct {
 type RecheckRequest struct {
 	TaskID     TaskID
 	ChecksOnly bool
+	Key        *RequestKey
 }
 
 type CleanupRequest struct {
 	TaskID  TaskID
 	Confirm bool
+	Key     *RequestKey
 }
 
 type AskRequest struct {
 	TaskID       TaskID
+	Key          *RequestKey
 	Kind         string
 	Question     string
 	Reason       string
@@ -84,6 +92,7 @@ type AskRequest struct {
 
 type ReviewerRequest struct {
 	TaskID   TaskID
+	Key      *RequestKey
 	MemberID *string
 	Agent    AgentSelection
 	Evidence *string
@@ -167,6 +176,8 @@ type TraceRequest struct {
 	Target TaskTarget
 	Cursor *EventID
 	Limit  *int
+
+	Timeline *TimelineQuery `json:",omitempty"`
 }
 
 // Nil paging input selects legacy recent-200. The codec emits page metadata
@@ -179,6 +190,8 @@ type TraceView struct {
 	Paginated  bool
 	NextCursor *EventID
 	HasMore    bool
+
+	Timeline *TimelinePage `json:",omitempty"`
 }
 
 type ReviewsRequest struct {
@@ -240,12 +253,18 @@ type EvidenceRequest struct {
 	ReviewID      *int64
 	MemberID      *string
 	ReviewSection *ReviewSection
+
+	Timeline *TimelineQuery `json:",omitempty"`
+	// RunEnvironment selects execution environment evidence for an exact run.
+	RunEnvironment *RunEnvironmentSelector `json:",omitempty"`
 }
 
 type EvidenceView struct {
-	Target   TaskBinding
-	Section  EvidenceSection
-	Document JSONDocument // The existing per-section shape plus additive fields.
+	Target      TaskBinding
+	Section     EvidenceSection
+	Document    JSONDocument    // The existing per-section shape plus additive fields.
+	Environment *RunEnvironment `json:",omitempty"`
+	Timeline    *TimelinePage   `json:",omitempty"`
 }
 
 type InboxRequest struct {
@@ -264,18 +283,20 @@ type TaskSummary struct {
 }
 
 type StatusView struct {
-	Task            TaskSummary
-	Run             *RunRecord
-	Commands        Page[CommandRecord]
-	ParentCommands  *Page[ParentCommand]
-	Execution       ExecutionView
-	Checks          []CheckReceipt
-	Criteria        []CriterionEvidence
-	Review          *ReviewReceipt
-	Parent          *ParentSnapshot
-	NodeObservation *NodeObservation
-	Document        JSONDocument            // Compatible fields supplied by the projections.
-	LegacyWorkflow  *WorkflowRunObservation `json:"-"`
+	Task                 TaskSummary
+	Run                  *RunRecord
+	Commands             Page[CommandRecord]
+	ParentCommands       *Page[ParentCommand]
+	Execution            ExecutionView
+	Checks               []CheckReceipt
+	Criteria             []CriterionEvidence
+	Review               *ReviewReceipt
+	Parent               *ParentSnapshot
+	NodeObservation      *NodeObservation
+	Document             JSONDocument            // Compatible fields supplied by the projections.
+	LegacyWorkflow       *WorkflowRunObservation `json:"-"`
+	ParentExceptionInbox []ParentExceptionNotice `json:"-"`
+	AcceptanceOccurrence *DecisionOccurrence     `json:",omitempty"`
 }
 
 type WorkflowRunObservation struct {
@@ -295,6 +316,7 @@ type ExecutionView struct {
 	Activity    Observation
 	Inputs      InputProgress
 	Handoff     *Handoff
+	Environment *RunEnvironment `json:",omitempty"`
 	Explanation Explanation
 }
 
@@ -329,6 +351,7 @@ type TaskQueries interface {
 	Reviews(context.Context, Caller, ReviewsRequest) (ReviewPage, error)
 	Evidence(context.Context, Caller, EvidenceRequest) (EvidenceView, error)
 	Inbox(context.Context, Caller, InboxRequest) (Page[Question], error)
+	DecisionReceipt(context.Context, Caller, DecisionRequest) (DecisionReceipt, error)
 	InputList(context.Context, Caller, InputListRequest) (InputListView, error)
 	Receipts(context.Context, Caller, ReceiptsRequest) (ReceiptsView, error)
 	Binding(context.Context, Caller, TaskID) (AgentBinding, error)
@@ -355,6 +378,7 @@ type SubmissionOrigin struct {
 type Question struct {
 	ID           RequestID
 	TaskID       TaskID
+	Command      *CommandID `json:",omitempty"`
 	RunID        *RunID
 	Kind         string
 	Text         string
@@ -365,6 +389,8 @@ type Question struct {
 	Answer       *string
 	OpenedAt     time.Time
 	ResolvedAt   *time.Time
+	Occurrence   *DecisionOccurrence `json:",omitempty"`
+	Decision     *DecisionReceipt    `json:",omitempty"`
 }
 
 type Operation string

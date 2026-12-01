@@ -1,0 +1,72 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
+)
+
+type ActionItemTask struct {
+	Task    ports.TaskBinding
+	Origin  string
+	Manual  bool
+	Unknown bool
+	ports.ActionObservation
+}
+
+// ActionItemTasks reads task, question and recovery facts in one short snapshot.
+func (s *Local) ActionItemTasks(ctx context.Context) (rows []ActionItemTask, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		tasks, err := readRows(ctx, tx, s.scanTask, "SELECT "+taskColumns+`
+			FROM tasks WHERE status IN ('blocked','waiting_input','awaiting_acceptance','unknown','dispatch_unknown')
+			OR status='completed' AND product_json IS NOT NULL
+			OR reason IN ('EXECUTION_UNKNOWN','INPUT_DELIVERY_UNKNOWN','DISPATCH_UNKNOWN')
+			OR EXISTS(SELECT 1 FROM questions WHERE task_id=tasks.id AND state='open')`)
+		if err != nil {
+			return err
+		}
+		for _, t := range tasks {
+			if t.Origin.Kind == "cluster" || t.Origin.Kind == "cluster_host_git" || t.Origin.Kind == "cluster_workflow" {
+				continue
+			}
+			id := t.Summary.Task.ID
+			obs := ports.ActionObservation{RunID: t.active, ObservedAt: &t.Summary.Updated, SourceSeq: &t.Revision}
+			if !t.Stop && t.Summary.State != "completed" {
+				questions, err := readRows(ctx, tx, scanQuestion, "SELECT "+questionFields+
+					" FROM questions WHERE task_id=? AND state='open' ORDER BY id", id)
+				if err != nil {
+					return err
+				}
+				for _, q := range questions {
+					if !record.Equal(q.RunID, t.active) {
+						continue
+					}
+					task.ObserveActionQuestion(&obs, q.ID, q.Occurrence, id, id)
+				}
+			}
+			manual := task.ManualActionPending(t.TaskRecord) && t.active != nil && t.Product.Run.RunID == *t.active
+			if manual {
+				obs.ProductID, obs.InputSHA = t.Product.ID, t.Product.InputSHA256
+				obs.Acceptance = task.ProductDecision(t.TaskRecord, t.active)
+			}
+			unknown := task.UnknownActionState(string(t.Summary.State), t.Summary.Blocker)
+			if unknown && t.active != nil {
+				proof, _, _, err := s.recoverable(ctx, tx, id, *t.active)
+				if err != nil && !record.Is(err, ports.ErrInputDeliveryUnknown) {
+					return err
+				}
+				if proof != nil {
+					obs.RecoveryEvent = proof.Event
+				}
+			}
+			if len(obs.Questions) != 0 || manual || unknown {
+				rows = append(rows, ActionItemTask{Task: t.Summary.Task, Origin: t.Origin.Kind, Manual: manual, Unknown: unknown, ActionObservation: obs})
+			}
+		}
+		return nil
+	})
+	return
+}

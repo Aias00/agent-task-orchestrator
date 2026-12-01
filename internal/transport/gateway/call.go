@@ -18,7 +18,7 @@ func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operat
 	ctx, attempt := ingress.Start(ctx, g.Backend.Ingress, caller, ingress.Transport(ctx, string(caller.Origin)), op)
 	defer func() { result = ingress.Finish(ctx, g.Backend.Ingress, attempt, result) }()
 	meta, ok := catalog.LocalOperations[op]
-	if !ok {
+	if !ok || ports.CommandKind(op).StandaloneMaintenance() && caller.Authority != ports.ClusterAuthority {
 		return envelope.Fail(ports.ErrNotFound, "", nil)
 	}
 	validateArgs := validate.Arguments
@@ -198,6 +198,8 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		return g.queryReceipts(ctx, caller, args)
 	case ports.OpInbox:
 		return g.queryInbox(ctx, caller, args)
+	case ports.OpActionItems:
+		return g.queryActionItems(ctx, caller, args)
 	case ports.OpNodes:
 		if g.Backend.Queries == nil {
 			return nil, missing("TaskQueries")
@@ -273,17 +275,24 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 				ReceiptID: args["receipt_id"].(string),
 			})
 		})
+	case ports.OpDecisionReceipt:
+		if g.Backend.Queries == nil {
+			return nil, missing("TaskQueries")
+		}
+		return g.Backend.Queries.DecisionReceipt(ctx, caller, ports.DecisionRequest{Target: targetFromArgs(args), OccurrenceID: args["occurrence_id"].(string)})
 	case ports.OpAnswer:
 		return g.controlMutation(ctx, caller, func(c ports.TaskCommands) (any, error) {
 			return c.Answer(ctx, caller, ports.AnswerRequest{
-				Mutation:   mutationFromArgs(args),
-				QuestionID: ports.RequestID(args["question_id"].(string)),
-				Answer:     args["answer"].(string),
+				Mutation:     mutationFromArgs(args),
+				QuestionID:   ports.RequestID(args["question_id"].(string)),
+				Answer:       args["answer"].(string),
+				OccurrenceID: decisionOccurrenceArg(args),
 			})
 		})
 	case ports.OpAccept:
 		return g.controlMutation(ctx, caller, func(c ports.TaskCommands) (any, error) {
-			req := ports.AcceptRequest{Mutation: mutationFromArgs(args)}
+			note, _ := args["evidence"].(string)
+			req := ports.AcceptRequest{Mutation: mutationFromArgs(args), Note: []byte(note), OccurrenceID: decisionOccurrenceArg(args)}
 			if product, ok := args["product_id"].(string); ok {
 				req.Binding = &ports.AcceptanceBinding{ProductID: ports.ProductID(product), RunID: ports.RunID(args["run_id"].(string)),
 					Generation: ports.Generation(args["generation"].(int64)), InputSHA256: ports.SHA256(args["input_sha256"].(string))}
@@ -297,10 +306,38 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 				Commit:   ports.GitOID(args["commit"].(string)),
 			})
 		})
+	case ports.OpRecheck, ports.OpCleanup, ports.OpAsk, ports.OpSetReviewer:
+		return g.controlMutation(ctx, caller, func(c ports.TaskCommands) (any, error) {
+			m := mutationFromArgs(args)
+			id := m.Target.TaskID
+			switch op {
+			case ports.OpRecheck:
+				checksOnly, _ := args["checks_only"].(bool)
+				return c.Recheck(ctx, caller, ports.RecheckRequest{TaskID: id, Key: m.Key, ChecksOnly: checksOnly})
+			case ports.OpCleanup:
+				return c.Cleanup(ctx, caller, ports.CleanupRequest{TaskID: id, Key: m.Key, Confirm: args["confirm"] == true})
+			case ports.OpSetReviewer:
+				return c.SetReviewer(ctx, caller, ports.ReviewerRequest{TaskID: id, Key: m.Key, MemberID: argString(args, "member_id"),
+					Evidence: argString(args, "evidence"), Agent: ports.AgentSelection{
+						Kind: ports.ProviderKind(args["kind"].(string)), Model: argString(args, "model"), Effort: argString(args, "effort")}})
+			default:
+				reason, _ := args["reason"].(string)
+				q, err := c.Ask(ctx, caller, ports.AskRequest{TaskID: id, Key: m.Key, Kind: args["kind"].(string),
+					Question: args["question"].(string), Reason: reason, Continuation: argString(args, "continuation"), PurposeRef: argString(args, "purpose_ref")})
+				return map[string]any{"request_id": q.ID, "task_id": q.TaskID, "state": q.State, "command_id": q.Command, "run_id": q.RunID}, err
+			}
+		})
 	default:
 		_ = meta
 		return nil, &ports.APIError{Code: ports.ErrNotFound}
 	}
+}
+
+func argString(args map[string]any, k string) *string {
+	if value, ok := args[k].(string); ok {
+		return &value
+	}
+	return nil
 }
 
 func missing(name string) error {
@@ -377,7 +414,7 @@ func (g *Gateway) queryTrace(ctx context.Context, caller ports.Caller, args map[
 	if g.Backend.Queries == nil {
 		return nil, missing("TaskQueries")
 	}
-	req := ports.TraceRequest{Target: targetFromArgs(args)}
+	req := ports.TraceRequest{Target: targetFromArgs(args), Timeline: validate.TimelineQuery(args)}
 	if v, ok := args["cursor"].(int64); ok {
 		c := ports.EventID(v)
 		req.Cursor = &c
@@ -429,10 +466,14 @@ func (g *Gateway) queryEvidence(ctx context.Context, caller ports.Caller, args m
 	if g.Backend.Queries == nil {
 		return nil, missing("TaskQueries")
 	}
-	req := ports.EvidenceRequest{Target: targetFromArgs(args)}
+	req := ports.EvidenceRequest{Target: targetFromArgs(args), Timeline: validate.TimelineQuery(args)}
 	if v, ok := args["section"].(string); ok {
 		s := ports.EvidenceSection(v)
 		req.Section = &s
+		if s == ports.EvidenceExecution && req.Timeline != nil && req.Timeline.RunID != nil {
+			req.RunEnvironment = &ports.RunEnvironmentSelector{RunID: *req.Timeline.RunID, SourceInstance: req.Timeline.SourceInstance}
+			req.Timeline = nil
+		}
 	}
 	if v, ok := args["cursor"].(int64); ok {
 		req.Cursor = &v
@@ -533,4 +574,9 @@ func sourceFromArgs(repo ports.RepoAlias, raw ports.JSONDocument, args map[strin
 		source.Node = &id
 	}
 	return source
+}
+
+func decisionOccurrenceArg(args map[string]any) string {
+	id, _ := args["occurrence_id"].(string)
+	return id
 }

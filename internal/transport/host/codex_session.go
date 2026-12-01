@@ -32,6 +32,9 @@ func findCodexRollout(ctx context.Context, home, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if len(paths) == 0 {
+		return "", errors.New("Codex session index unavailable")
+	}
 	slices.Reverse(paths)
 	var unavailable error
 	for _, path := range paths {

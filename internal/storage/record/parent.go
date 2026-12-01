@@ -249,6 +249,11 @@ func ParentForCreate(codec ports.ContractCodec, a ports.ParentAdmission, id port
 	if codec == nil || a.Request.Caller.Principal == "" || a.Request.Key == "" || a.Request.Digest == "" || !json.Valid(a.Definition.Document) {
 		return Parent{}, Error(ports.ErrUsage)
 	}
+	c := a.Request.Caller
+	if a.Origin.Kind == "dsh" && (a.Origin.SessionID == nil || c.Origin != ports.OriginMCP ||
+		!c.DSHSession.Valid() || *a.Origin.SessionID != string(c.DSHSession)) {
+		return Parent{}, Error(ports.ErrForbidden)
+	}
 	d, e := codec.CanonicalJSON(a.Definition.Document)
 	if e != nil {
 		return Parent{}, e

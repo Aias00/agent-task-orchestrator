@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -28,8 +29,11 @@ func (s *Store) WithTaskCommandInputs(ctx context.Context, l ports.LeaseCommand,
 			return record.Error(ports.ErrStopped)
 		}
 		if cmd.Version != l.Version || t.Version != l.Version || (cmd.State != ports.CommandPending && cmd.State != ports.CommandUnknown) ||
-			(cmd.Kind != ports.CommandSubmit && cmd.Kind != ports.CommandResume) {
+			!cmd.Kind.LaunchesStandalone() {
 			return record.Error(ports.ErrLeaseLost)
+		}
+		if err := verifyMaintenanceNode(cmd, l.Node); err != nil {
+			return err
 		}
 		if err := requireAdmission(ctx, tx); err != nil {
 			return err
@@ -63,17 +67,7 @@ func (s *Store) WithStandaloneInputs(ctx context.Context, l ports.TaskLease, nod
 }
 
 func (s *Store) lockInputTask(ctx context.Context, tx pgx.Tx, l ports.TaskLease, node ports.NodeBinding) (ports.ClusterTask, error) {
-	if node.Cluster != s.Cluster || node.Node == "" || node.Instance == "" {
-		return ports.ClusterTask{}, record.Error(ports.ErrNodeIdentityMismatch)
-	}
-	// Node before task, matching submit/resume admission. SHARE pins both
-	// instance_id and the repository binding while allowing other fences.
-	var instance *ports.InstanceID
-	err := tx.QueryRow(ctx, "SELECT instance_id FROM ato_cluster.nodes WHERE node_id=$1 FOR SHARE", node.Node).Scan(&instance)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && (instance == nil || *instance != node.Instance) {
-		return ports.ClusterTask{}, record.Error(ports.ErrNodeIdentityMismatch)
-	}
-	if err != nil {
+	if err := s.pinTaskNode(ctx, tx, node); err != nil {
 		return ports.ClusterTask{}, err
 	}
 	t, err := s.fence(ctx, tx, l, &node)
@@ -85,6 +79,33 @@ func (s *Store) lockInputTask(ctx context.Context, tx pgx.Tx, l ports.TaskLease,
 		return ports.ClusterTask{}, record.Error(ports.ErrBindingChanged)
 	}
 	return t.ClusterTask, nil
+}
+
+func (s *Store) pinTaskNode(ctx context.Context, tx pgx.Tx, node ports.NodeBinding) error {
+	if node.Cluster != s.Cluster || node.Node == "" || node.Instance == "" {
+		return record.Error(ports.ErrNodeIdentityMismatch)
+	}
+	// Node before task, matching submit/resume admission. SHARE pins both
+	// instance_id and the repository binding while allowing other fences.
+	var instance *ports.InstanceID
+	err := tx.QueryRow(ctx, "SELECT instance_id FROM ato_cluster.nodes WHERE node_id=$1 FOR SHARE", node.Node).Scan(&instance)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (instance == nil || *instance != node.Instance) {
+		return record.Error(ports.ErrNodeIdentityMismatch)
+	}
+	return err
+}
+
+func verifyMaintenanceNode(cmd ports.CommandRecord, node ports.NodeBinding) error {
+	if !cmd.Kind.StandaloneMaintenance() {
+		return nil
+	}
+	var args struct {
+		Instance ports.InstanceID `json:"_instance_id"`
+	}
+	if json.Unmarshal(cmd.Payload, &args) != nil || args.Instance != node.Instance {
+		return record.Error(ports.ErrBindingChanged)
+	}
+	return nil
 }
 
 func (s *Store) lockedInputPrefix(ctx context.Context, tx pgx.Tx, id ports.TaskID) ([]ports.InputRecord, error) {

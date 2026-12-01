@@ -9,7 +9,6 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	atoruntime "github.com/Aias00/agent-task-orchestrator/internal/runtime"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
@@ -92,16 +91,19 @@ func (a *Local) Ask(ctx context.Context, c ports.Caller, req ports.AskRequest) (
 	if other != nil {
 		return other.Ask(ctx, c, req)
 	}
-	if strings.TrimSpace(req.Question) == "" || len(req.Question) > 8192 || strings.ContainsRune(req.Question, 0) ||
-		strings.TrimSpace(req.Kind) == "" || len(req.Kind) > 128 || len(req.Reason) > 8192 {
-		return out, api(ports.ErrUsage)
+	return a.OpenTaskQuestion(call, t.Summary.Task.ID, "", req)
+}
+
+func (a *Local) OpenTaskQuestion(ctx context.Context, id ports.TaskID, questionID ports.RequestID, req ports.AskRequest) (ports.Question, error) {
+	if err := task.ValidateQuestion(req); err != nil {
+		return ports.Question{}, err
 	}
-	run, err := a.Rows.ActiveRunID(call, t.Summary.Task.ID)
+	run, err := a.Rows.ActiveRunID(ctx, id)
 	if err != nil {
-		return out, err
+		return ports.Question{}, err
 	}
-	return a.Control.OpenQuestion(call, ports.Question{
-		TaskID: t.Summary.Task.ID, RunID: run, Kind: req.Kind, Text: req.Question, Reason: req.Reason,
+	return a.Control.OpenQuestion(ctx, ports.Question{
+		ID: questionID, TaskID: id, RunID: run, Kind: req.Kind, Text: req.Question, Reason: req.Reason,
 		Continuation: req.Continuation, PurposeRef: req.PurposeRef,
 	}, nil)
 }
@@ -128,53 +130,23 @@ func (a *Local) Answer(ctx context.Context, c ports.Caller, req ports.AnswerRequ
 	if other != nil {
 		return other.Answer(ctx, c, req)
 	}
-	intent, err := mutationIntent(c, ports.OpAnswer, req.Mutation, t, map[string]any{"question_id": req.QuestionID, "answer": req.Answer})
+	req.Actor = c
+	intent, err := mutationIntent(c, ports.OpAnswer, req.Mutation, t, decisionArguments(req.OccurrenceID, map[string]any{
+		"question_id": req.QuestionID, "answer": req.Answer}))
 	if err != nil {
 		return out, err
 	}
-	id := t.Summary.Task.ID
-	preflight := func(ctx context.Context) error {
-		q, err := a.Rows.Question(ctx, req.QuestionID)
-		if err != nil {
-			return err
-		}
-		if q.TaskID != id {
-			return api(ports.ErrNotFound)
-		}
-		if q.State == "answered" {
-			if q.Answer == nil || *q.Answer != req.Answer {
-				return api(ports.ErrDecisionConflict)
-			}
-		} else if q.State != "open" {
-			return api(ports.ErrStaleRequest)
-		}
-		return nil
-	}
-	effect := func(ctx context.Context) (ports.ControlReceipt, error) {
-		q, err := a.Control.RecordAnswer(ctx, id, req)
-		if err != nil {
-			return out, err
-		}
-		return answered(t.Summary.Task, q)
-	}
-	return perform(call, a, intent, preflight, effect, func(ctx context.Context, _ ports.RequestRecord) (ports.ControlReceipt, error) {
-		q, err := a.Rows.Question(ctx, req.QuestionID)
-		if err != nil {
-			return out, err
-		}
-		if q.TaskID != id || q.State != "answered" || q.Answer == nil || *q.Answer != req.Answer {
-			return out, api(ports.ErrRequestUnresolved)
-		}
-		retained, err := answered(t.Summary.Task, q)
-		if err != nil {
-			return retained, err
-		}
-		return retain(ctx, a, *intent, retained)
-	}, decodeControl(t.Summary.Task))
+	return a.recordAnswer(call, t.Summary.Task, req, intent, func(ctx context.Context) (ports.Question, error) {
+		return a.Control.RecordAnswer(ctx, t.Summary.Task.ID, req)
+	})
 }
 
 func answered(t ports.TaskBinding, q ports.Question) (ports.ControlReceipt, error) {
-	doc, err := contract.Encode(map[string]any{"task_id": t.ID, "request_id": q.ID, "state": q.State})
+	detail := map[string]any{"task_id": t.ID, "request_id": q.ID, "state": q.State}
+	if q.Decision != nil {
+		detail["decision"] = q.Decision
+	}
+	doc, err := json.Marshal(detail)
 	return receiptFor(t, q.RunID, ports.EffectApplied, doc), err
 }
 
@@ -289,7 +261,8 @@ func (a *Local) Accept(ctx context.Context, c ports.Caller, req ports.AcceptRequ
 	if req.Binding != nil || len(req.Note) > 64*1024 {
 		return out, api(ports.ErrUsage)
 	}
-	args := map[string]any{}
+	req.Actor, req.ExpectedProduct = c, nil
+	args := decisionArguments(req.OccurrenceID, map[string]any{})
 	if len(req.Note) > 0 {
 		args["attachment_sha256"] = contract.SHA256(req.Note)
 	}
@@ -297,34 +270,24 @@ func (a *Local) Accept(ctx context.Context, c ports.Caller, req ports.AcceptRequ
 	if err != nil {
 		return out, err
 	}
-	preflight := func(ctx context.Context) error {
-		if t.Worktree == nil {
-			return api(ports.ErrChecksRequired)
-		}
-		p, err := a.Products.Snapshot(ctx, atoruntime.Worktree(*t.Worktree))
-		if err != nil {
+	return perform(call, a, intent, func(ctx context.Context) error {
+		saved, err := a.replayAcceptance(ctx, t.Summary.Task, req)
+		if err != nil || saved != nil {
 			return err
 		}
-		return task.ValidateAcceptance(t, &p.ID, nil, nil, nil)
-	}
-	return perform(call, a, intent, preflight, func(ctx context.Context) (ports.ControlReceipt, error) {
-		if a.Locks == nil {
-			return out, api(ports.ErrUnsupportedCapability)
-		}
-		path, err := atoruntime.WorktreeLockPath(a.StateRoot, t.Summary.Task.ID)
+		return a.checkAcceptance(ctx, t, req)
+	}, func(ctx context.Context) (ports.ControlReceipt, error) {
+		return a.AcceptStandalone(ctx, t, req)
+	}, func(ctx context.Context, _ ports.RequestRecord) (ports.ControlReceipt, error) {
+		saved, err := a.replayAcceptance(ctx, t.Summary.Task, req)
 		if err != nil {
 			return out, err
 		}
-		lease, err := a.Locks.Acquire(ctx, path, true)
-		if err != nil {
-			return out, err
+		if saved == nil {
+			return out, api(ports.ErrRequestUnresolved)
 		}
-		defer lease.Release()
-		if err = preflight(ctx); err != nil {
-			return out, err
-		}
-		return a.Control.RecordAcceptance(ctx, t, req)
-	}, nil, decodeControl(t.Summary.Task))
+		return retain(ctx, a, *intent, *saved)
+	}, decodeControl(t.Summary.Task))
 }
 
 func (a *Local) SetDrain(ctx context.Context, c ports.Caller, req ports.DrainRequest) (ports.RuntimeReport, error) {
@@ -366,11 +329,16 @@ func (a *Local) SetReviewer(ctx context.Context, c ports.Caller, req ports.Revie
 	if t.Worktree == nil || !trustedLocal(c) {
 		return out, api(ports.ErrTaskControlUnsupported)
 	}
+	return a.ConfigureTaskReviewer(call, t, req)
+}
+
+func (a *Local) ConfigureTaskReviewer(ctx context.Context, t ports.TaskRecord, req ports.ReviewerRequest) (ports.ControlReceipt, error) {
+	var out ports.ControlReceipt
 	cfg, err := replaceReviewer(t.Reviewer, req)
 	if err != nil {
 		return out, err
 	}
-	if err = a.Control.SetReviewer(call, t, *cfg); err != nil {
+	if err = a.Control.SetReviewer(ctx, t, *cfg); err != nil {
 		return out, err
 	}
 	doc, err := contract.Encode(map[string]any{"reviewer_sha256": cfg.Digest})
@@ -437,7 +405,7 @@ func replaceReviewer(cfg *ports.ReviewerConfig, req ports.ReviewerRequest) (*por
 	if err != nil {
 		return nil, err
 	}
-	return contract.ReadFrozenReviewer(doc, "")
+	return contract.NormalizeReviewerOverride(doc)
 }
 
 func (a *Local) Cleanup(ctx context.Context, c ports.Caller, req ports.CleanupRequest) (ports.ControlReceipt, error) {
@@ -453,11 +421,33 @@ func (a *Local) Cleanup(ctx context.Context, c ports.Caller, req ports.CleanupRe
 	if !req.Confirm {
 		return ports.ControlReceipt{}, api(ports.ErrUsage)
 	}
+	return a.removeTaskWorktree(call, t, false)
+}
+
+// RemoveTaskWorktree keeps the caller's distributed command unresolved when
+// the external removal was attempted and the local transaction did not settle.
+func (a *Local) RemoveTaskWorktree(ctx context.Context, t ports.TaskRecord) (ports.ControlReceipt, error) {
+	return a.removeTaskWorktree(ctx, t, true)
+}
+
+func (a *Local) removeTaskWorktree(ctx context.Context, t ports.TaskRecord, fenced bool) (ports.ControlReceipt, error) {
 	tx, ok := a.Control.(ports.WorktreeRemovalTx)
 	if !ok || a.Worktrees == nil || a.Products == nil {
 		return ports.ControlReceipt{}, api(ports.ErrUnsupportedCapability)
 	}
-	if err = tx.RemoveAndRecord(call, t, a.cleanupEffect(t)); err != nil {
+	effect := a.cleanupEffect(t)
+	attempted := false
+	if fenced {
+		remove := effect.Remove
+		effect.Remove = func(ctx context.Context, wt ports.Worktree, witness ports.RemovalWitness) error {
+			attempted = true
+			return remove(ctx, wt, witness)
+		}
+	}
+	if err := tx.RemoveAndRecord(ctx, t, effect); err != nil {
+		if attempted {
+			return ports.ControlReceipt{}, api(ports.ErrRequestUnresolved)
+		}
 		return ports.ControlReceipt{}, err
 	}
 	return receiptFor(t.Summary.Task, nil, ports.EffectApplied, nil), nil

@@ -1,7 +1,11 @@
 // Package catalog holds the shared operation, route, and scope manifest for transports.
 package catalog
 
-import "github.com/Aias00/agent-task-orchestrator/internal/ports"
+import (
+	"maps"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+)
 
 // Route binds an HTTP method and path pattern to a task operation.
 type Route struct {
@@ -30,8 +34,10 @@ var LocalRoutes = []Route{
 	{"GET", "/api/v1/tasks/{task_id}/receipts", ports.OpReceipts},
 	{"POST", "/api/v1/tasks/{task_id}/receipts/ack", ports.OpReceiptAck},
 	{"GET", "/api/v1/tasks/{task_id}/inbox", ports.OpInbox},
+	{"GET", "/api/v1/action-items", ports.OpActionItems},
 	{"POST", "/api/v1/tasks/{task_id}/questions/{question_id}/answer", ports.OpAnswer},
 	{"POST", "/api/v1/tasks/{task_id}/accept", ports.OpAccept},
+	{"GET", "/api/v1/tasks/{task_id}/decisions/{occurrence_id}", ports.OpDecisionReceipt},
 	{"POST", "/api/v1/tasks/{task_id}/resolve", ports.OpResolve},
 	{"GET", "/api/v1/tasks/{task_id}/evidence", ports.OpEvidence},
 }
@@ -41,6 +47,10 @@ var ClusterRoutes = []Route{
 	{"GET", "/api/v1/nodes", ports.OpNodes},
 	{"GET", "/api/v1/tasks/{task_id}/artifact", ports.OpArtifact},
 	{"GET", "/api/v1/tasks/{task_id}/artifacts/{artifact_id}", ports.OpArtifactRead},
+	{"POST", "/api/v1/tasks/{task_id}/recheck", ports.OpRecheck},
+	{"POST", "/api/v1/tasks/{task_id}/cleanup", ports.OpCleanup},
+	{"POST", "/api/v1/tasks/{task_id}/ask", ports.OpAsk},
+	{"POST", "/api/v1/tasks/{task_id}/reviewer", ports.OpSetReviewer},
 }
 
 // OperationMeta describes scope and MCP visibility for one operation.
@@ -57,7 +67,7 @@ var LocalOperations = map[ports.Operation]OperationMeta{
 	ports.OpRecheck:       {ports.OpRecheck, ports.ScopeMaintain, "Recheck a retained verification run.", true, ""},
 	ports.OpCleanup:       {ports.OpCleanup, ports.ScopeMaintain, "Remove an eligible worktree.", true, ""},
 	ports.OpAsk:           {ports.OpAsk, ports.ScopeControl, "Record a human question.", true, ""},
-	ports.OpSetReviewer:   {ports.OpSetReviewer, ports.ScopeMaintain, "Set a local reviewer configuration.", true, ""},
+	ports.OpSetReviewer:   {ports.OpSetReviewer, ports.ScopeMaintain, "Configure the task's reviewer.", true, ""},
 	ports.OpRuntimeStatus: {ports.OpRuntimeStatus, ports.ScopeMaintain, "Read witnessed service identity, compatibility and drain inventory.", false, "ato_runtime_status"},
 	ports.OpRuntimeDrain:  {ports.OpRuntimeDrain, ports.ScopeMaintain, "Persist a runtime admission drain or reopen admission.", true, "ato_runtime_drain"},
 	ports.OpRepositories:  {ports.OpRepositories, ports.ScopeRead, "List repository aliases available to this principal.", false, "ato_repositories"},
@@ -76,6 +86,7 @@ var LocalOperations = map[ports.Operation]OperationMeta{
 	ports.OpReceipts:      {ports.OpReceipts, ports.ScopeRead, "Read a parent receipt page.", false, "ato_receipts"},
 	ports.OpReceiptAck:    {ports.OpReceiptAck, ports.ScopeControl, "Acknowledge processing through a receipt cursor.", true, "ato_receipt_ack"},
 	ports.OpInbox:         {ports.OpInbox, ports.ScopeRead, "Read open human questions for one allowed task.", false, "ato_inbox"},
+	ports.OpActionItems:   {ports.OpActionItems, ports.ScopeRead, "Page authorized human questions, manual acceptance, and reconciliation.", false, "ato_action_items"},
 	ports.OpAnswer:        {ports.OpAnswer, ports.ScopeHuman, "Record an explicit human answer.", true, "ato_answer"},
 	ports.OpAccept:        {ports.OpAccept, ports.ScopeHuman, "Record human acceptance.", true, "ato_accept"},
 	ports.OpResolve:       {ports.OpResolve, ports.ScopeControl, "Record the exact resolved integration commit.", true, "ato_resolve"},
@@ -84,10 +95,16 @@ var LocalOperations = map[ports.Operation]OperationMeta{
 	ports.OpArtifact:      {ports.OpArtifact, ports.ScopeRead, "Read artifact manifest for a cluster task.", false, "ato_artifact"},
 	ports.OpArtifactRead:  {ports.OpArtifactRead, ports.ScopeRead, "Read artifact bytes for a cluster task.", false, "ato_artifact_read"},
 	ports.OpBinding:       {ports.OpBinding, ports.ScopeRead, "Read agent binding witnessed for a task.", false, "ato_binding"},
+
+	ports.OpDecisionReceipt: {ports.OpDecisionReceipt, ports.ScopeHuman, "Read a recorded answer or acceptance decision.", false, "ato_decision_receipt"},
 }
 
 // Mutations lists operations with durable idempotency keys on the network.
 var Mutations = map[ports.Operation]bool{
+	ports.OpRecheck:      true,
+	ports.OpCleanup:      true,
+	ports.OpAsk:          true,
+	ports.OpSetReviewer:  true,
 	ports.OpRuntimeDrain: true,
 	ports.OpSubmit:       true,
 	ports.OpResume:       true,
@@ -98,6 +115,22 @@ var Mutations = map[ports.Operation]bool{
 	ports.OpResolve:      true,
 	ports.OpInputAdd:     true,
 	ports.OpReceiptAck:   true,
+}
+
+func NetworkOperations(authority ports.Authority) map[ports.Operation]OperationMeta {
+	ops := maps.Clone(LocalOperations)
+	for op, meta := range LocalOperations {
+		if !ports.CommandKind(op).StandaloneMaintenance() {
+			continue
+		}
+		if authority != ports.ClusterAuthority {
+			delete(ops, op)
+			continue
+		}
+		meta.MCPTool = "ato_" + string(op)
+		ops[op] = meta
+	}
+	return ops
 }
 
 // RoutesFor returns the active HTTP routes for the configured operation set.

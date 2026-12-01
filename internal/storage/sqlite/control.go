@@ -11,6 +11,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
 var _ ports.LocalControlTx = (*Local)(nil)
@@ -19,12 +20,29 @@ var _ ports.LocalMaintenance = (*Local)(nil)
 
 const questionFields = `id,task_id,kind,question,reason,continuation,purpose_ref,answer,state,created_at,answered_at,
 	(SELECT e.run_id FROM events e WHERE e.task_id=questions.task_id
-	AND e.kind='question_opened' AND json_extract(e.detail_json,'$.request_id')=questions.id ORDER BY e.id DESC LIMIT 1)`
+	AND e.kind='question_opened' AND json_extract(e.detail_json,'$.request_id')=questions.id ORDER BY e.id DESC LIMIT 1),
+	(SELECT json_extract(e.detail_json,'$.occurrence') FROM events e WHERE e.task_id=questions.task_id
+	AND e.kind='question_opened' AND json_extract(e.detail_json,'$.request_id')=questions.id ORDER BY e.id DESC LIMIT 1),
+	(SELECT json_extract(e.detail_json,'$.decision') FROM events e WHERE e.task_id=questions.task_id
+	AND e.kind='question_answered' AND json_extract(e.detail_json,'$.request_id')=questions.id ORDER BY e.id DESC LIMIT 1)`
 
 func scanQuestion(row scanner) (q ports.Question, err error) {
 	var at float64
 	var answered *float64
-	err = row.Scan(&q.ID, &q.TaskID, &q.Kind, &q.Text, &q.Reason, &q.Continuation, &q.PurposeRef, &q.Answer, &q.State, &at, &answered, &q.RunID)
+	var occurrence, decision *string
+	err = row.Scan(&q.ID, &q.TaskID, &q.Kind, &q.Text, &q.Reason, &q.Continuation, &q.PurposeRef, &q.Answer, &q.State, &at, &answered, &q.RunID, &occurrence, &decision)
+	if err != nil {
+		return
+	}
+	if occurrence != nil {
+		q.Occurrence, err = record.Decode[*ports.DecisionOccurrence](*occurrence)
+		if err != nil {
+			return
+		}
+	}
+	if decision != nil {
+		q.Decision, err = record.Decode[*ports.DecisionReceipt](*decision)
+	}
 	q.OpenedAt = record.Time(at)
 	if answered != nil {
 		r := record.Time(*answered)
@@ -122,11 +140,19 @@ func (s *Local) OpenQuestion(ctx context.Context, q ports.Question, notice *port
 			VALUES(?,?,?,?,?,?,?,'open',?)`, q.ID, q.TaskID, q.Kind, q.Text, q.Reason, q.Continuation, q.PurposeRef, now); e != nil {
 			return e
 		}
-		if _, e = s.event(ctx, tx, q.TaskID, q.RunID, "question_opened", map[string]any{"request_id": q.ID, "kind": q.Kind}); e != nil {
+		occurrence, e := questionOccurrence(ctx, tx, t, q)
+		if e != nil {
 			return e
 		}
+		if _, e = s.event(ctx, tx, q.TaskID, q.RunID, "question_opened", map[string]any{"request_id": q.ID, "kind": q.Kind, "occurrence": occurrence}); e != nil {
+			return e
+		}
+		answerCommand := "ato answer"
+		if t.Origin.Kind == "cluster" || t.Origin.Kind == "cluster_host_git" {
+			answerCommand = "ato cluster answer"
+		}
 		if e = affectedRow(tx, ctx, ports.ErrStopped, `UPDATE tasks SET status='waiting_input',reason='NEEDS_INPUT',next_step=?,
-			revision=revision+1,updated_at=? WHERE id=? AND revision=? AND stop_requested=0`, "Answer "+string(q.ID)+" via ato answer.", now, q.TaskID, t.Revision); e != nil {
+			revision=revision+1,updated_at=? WHERE id=? AND revision=? AND stop_requested=0`, "Answer "+string(q.ID)+" via "+answerCommand+".", now, q.TaskID, t.Revision); e != nil {
 			return e
 		}
 		if t.Origin.Kind == "codex" && t.Origin.SessionID != nil && *t.Origin.SessionID != "" {
@@ -169,7 +195,11 @@ func (s *Local) RecordAnswer(ctx context.Context, id ports.TaskID, req ports.Ans
 		if q.TaskID != id {
 			return record.Error(ports.ErrNotFound)
 		}
-		if q.State == "answered" {
+		if e = checkQuestionOccurrence(q, req.OccurrenceID); e != nil {
+			return e
+		}
+		if q.State == "answered" || q.Decision != nil {
+			q.State = "answered"
 			if q.Answer == nil || *q.Answer != req.Answer {
 				return record.Error(ports.ErrDecisionConflict)
 			}
@@ -179,21 +209,37 @@ func (s *Local) RecordAnswer(ctx context.Context, id ports.TaskID, req ports.Ans
 		if q.State != "open" {
 			return record.Error(ports.ErrStaleRequest)
 		}
-		task, e := s.task(ctx, tx, id)
+		t, e := s.task(ctx, tx, id)
 		if e != nil {
 			return e
 		}
-		if q.RunID != nil && !record.Equal(q.RunID, task.active) {
+		if (q.Occurrence != nil || q.RunID != nil) && !record.Equal(q.RunID, t.active) {
 			return record.Error(ports.ErrStaleRequest)
 		}
-		if e = affectedRow(tx, ctx, ports.ErrStaleRequest, `UPDATE questions SET answer=?,state='answered',answered_at=? WHERE id=? AND task_id=? AND state='open'`, req.Answer, record.Now(), q.ID, id); e != nil {
+		if q.Occurrence != nil && q.Occurrence.Generation != nil {
+			generation, err := watchdogGeneration(ctx, tx, t)
+			if err != nil {
+				return err
+			}
+			if !record.Equal(q.Occurrence.Generation, generation) {
+				return record.Error(ports.ErrStaleRequest)
+			}
+		}
+		now := record.Now()
+		if e = affectedRow(tx, ctx, ports.ErrStaleRequest, `UPDATE questions SET answer=?,state='answered',answered_at=? WHERE id=? AND task_id=? AND state='open'`, req.Answer, now, q.ID, id); e != nil {
 			return e
 		}
 		if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE tasks SET revision=revision+1,updated_at=? WHERE id=? AND revision=?`,
-			record.Now(), id, task.Revision); e != nil {
+			now, id, t.Revision); e != nil {
 			return e
 		}
-		if _, e = s.event(ctx, tx, id, task.active, "question_answered", map[string]any{"request_id": q.ID}); e != nil {
+		detail := map[string]any{"request_id": q.ID}
+		if q.Occurrence != nil {
+			if decision := task.NewDecision(*q.Occurrence, req.Actor, now); decision != nil {
+				detail["decision"] = decision
+			}
+		}
+		if _, e = s.event(ctx, tx, id, t.active, "question_answered", detail); e != nil {
 			return e
 		}
 		out, e = question(ctx, tx, q.ID)
@@ -212,17 +258,26 @@ func (s *Local) RecordAcceptance(ctx context.Context, expected ports.TaskRecord,
 		if e != nil {
 			return e
 		}
+		saved, e := savedAcceptance(ctx, tx, t.Summary.Task, req)
+		if e != nil {
+			return e
+		}
+		if saved != nil {
+			out = *saved
+			return nil
+		}
+		occurrence := task.ProductDecision(t.TaskRecord, t.active)
+		if req.OccurrenceID != "" && (occurrence == nil || occurrence.ID != req.OccurrenceID ||
+			req.ExpectedProduct != nil && occurrence.ProductID != *req.ExpectedProduct) {
+			return record.Error(ports.ErrProductChanged)
+		}
 		if t.Product == nil || expected.Product == nil || t.Product.ID != expected.Product.ID || t.active == nil {
 			return record.Error(ports.ErrProductChanged)
 		}
 		if t.Stop || t.Summary.State != "completed" || t.LegacyAdvisoryCompletion {
 			return record.Error(ports.ErrInvalidEvidence)
 		}
-		var note *ports.SHA256
-		if len(req.Note) > 0 {
-			d := record.Digest(req.Note)
-			note = &d
-		}
+		note := acceptanceNote(req.Note)
 		if t.Acceptance != nil {
 			prior, e := record.Decode[struct {
 				Product ports.ProductID `json:"product_id"`
@@ -260,8 +315,9 @@ func (s *Local) RecordAcceptance(ctx context.Context, expected ports.TaskRecord,
 				criteria = append(criteria, c.ID)
 			}
 		}
+		now := record.Now()
 		detail := map[string]any{"disposition": "accepted", "criteria": criteria, "product_id": t.Product.ID, "base_commit": t.Spec.Base, "run_id": t.active,
-			"attachment_sha256": note, "recorded_at": record.Now()}
+			"attachment_sha256": note, "recorded_at": now}
 		doc, e := record.JSON(detail)
 		if e != nil {
 			return e
@@ -271,6 +327,13 @@ func (s *Local) RecordAcceptance(ctx context.Context, expected ports.TaskRecord,
 			return e
 		}
 		detail["receipt_id"] = record.Digest(canonical)
+		event := map[string]any{"product_id": t.Product.ID, "base_commit": t.Spec.Base, "receipt_id": detail["receipt_id"]}
+		if occurrence != nil {
+			if decision := task.NewDecision(*occurrence, req.Actor, now); decision != nil {
+				detail["decision"], event["decision"] = decision, decision
+				event["decision_result"] = detail
+			}
+		}
 		doc, e = record.JSON(detail)
 		if e != nil {
 			return e
@@ -278,7 +341,7 @@ func (s *Local) RecordAcceptance(ctx context.Context, expected ports.TaskRecord,
 		if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE tasks SET acceptance_json=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?`, doc, record.Now(), id, t.Revision); e != nil {
 			return e
 		}
-		if _, e = s.event(ctx, tx, id, t.active, "acceptance_recorded", map[string]any{"product_id": t.Product.ID, "base_commit": t.Spec.Base, "receipt_id": detail["receipt_id"]}); e != nil {
+		if _, e = s.event(ctx, tx, id, t.active, "acceptance_recorded", event); e != nil {
 			return e
 		}
 		out = ports.ControlReceipt{Task: t.Summary.Task, RunID: t.active, State: ports.EffectApplied, Detail: record.Document(doc)}

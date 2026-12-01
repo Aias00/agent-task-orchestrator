@@ -26,6 +26,7 @@ type ParentNotification struct {
 	Member     string
 	MemberID   ports.TaskID
 	Generation ports.Generation
+	RunID      *ports.RunID `json:",omitempty"`
 	Epoch      ports.Epoch
 	Token      string
 	Expires    time.Time
@@ -39,35 +40,41 @@ func parentNotificationKind(state string) ports.NoticeKind {
 		return ports.NoticeParentBlocked
 	case "waiting_input", "awaiting_acceptance":
 		return ports.NoticeParentInput
+	case "unknown":
+		return ports.NoticeParentUnknown
 	default:
 		return ""
 	}
 }
 
-func (p Parent) noticeTarget() *string {
+func (p Parent) noticeOrigin() ports.SubmissionOrigin {
 	origin := Get[[]*string](p.State, "origin")
-	if p.Stop || p.Mirror || p.Task.Owner == "" || (p.Backend != "local" && p.Backend != "cluster") ||
-		p.Status == "completed" || p.Status == "stopped" || len(origin) != 2 || origin[0] == nil ||
-		*origin[0] != "codex" || origin[1] == nil || !noticeUUID.MatchString(*origin[1]) {
-		return nil
+	if p.Mirror || p.Task.Owner == "" || (p.Backend != "local" && p.Backend != "cluster") ||
+		len(origin) != 2 || origin[0] == nil || origin[1] == nil {
+		return ports.SubmissionOrigin{}
 	}
-	return origin[1]
+	kind, id := *origin[0], *origin[1]
+	if kind == "codex" && noticeUUID.MatchString(id) || kind == "dsh" && ports.DSHSessionID(id).Valid() {
+		return ports.SubmissionOrigin{Kind: kind, SessionID: origin[1]}
+	}
+	return ports.SubmissionOrigin{}
 }
 
 func (p Parent) noticeCurrent(n ParentNotification) bool {
-	target := p.noticeTarget()
-	if target == nil || !Equal(target, n.Notice.Target) || !Equal(target, n.Notice.Origin.SessionID) ||
-		n.Notice.Origin.Kind != "codex" || n.Notice.TaskID != p.Task.ID || n.Owner != p.Task.Owner ||
+	origin := p.noticeOrigin()
+	if p.Stop || p.Status == "completed" || p.Status == "stopped" || origin.SessionID == nil ||
+		!Equal(origin.SessionID, n.Notice.Target) || !Equal(origin.SessionID, n.Notice.Origin.SessionID) ||
+		n.Notice.Origin.Kind != origin.Kind || n.Notice.TaskID != p.Task.ID || n.Owner != p.Task.Owner ||
 		n.Epoch != p.Epoch || n.Notice.Repository != p.noticeRepository(n.Member) {
 		return false
 	}
 	if n.Member == "" {
 		// An aggregate notice is used only for a parent-level exception.
-		return n.MemberID == "" && n.Generation == 0 && p.aggregateNoticeKind() == n.Notice.Kind
+		return n.MemberID == "" && n.Generation == 0 && n.RunID == nil && p.aggregateNoticeKind() == n.Notice.Kind
 	}
 	child, err := p.Child(n.Member)
 	return err == nil && child.Task.ID == n.MemberID && child.Generation == n.Generation &&
-		child.RunID == nil && parentNotificationKind(child.State) == n.Notice.Kind
+		Equal(child.RunID, n.RunID) && parentNotificationKind(child.State) == n.Notice.Kind
 }
 
 func (p Parent) aggregateNoticeKind() ports.NoticeKind {
@@ -105,20 +112,30 @@ func (p Parent) noticeRepository(member string) ports.Repository {
 // CaptureParentNotifications is called only by a parent authority in the same
 // transaction as the checkpoint change. There is no execution-ledger insert.
 func (p *Parent) CaptureParentNotifications(now time.Time) {
-	target := p.noticeTarget()
-	if target == nil {
+	origin := p.noticeOrigin()
+	if origin.SessionID == nil || p.Stop || p.Status == "completed" || p.Status == "stopped" {
 		return
 	}
-	add := func(kind ports.NoticeKind, name string, member ports.TaskID, generation ports.Generation, reason string) {
+	state := ports.NoticePending
+	if origin.Kind == "dsh" {
+		state = ports.NoticeAvailable
+	}
+	add := func(kind ports.NoticeKind, name string, member ports.TaskID, generation ports.Generation, run *ports.RunID, reason string) {
 		key := fmt.Sprintf("%s:%s:%s:%d:%d", kind, p.Task.ID, member, generation, p.Epoch)
+		if run != nil {
+			key += ":" + string(*run)
+		}
 		id := ports.NoticeID("notice-" + string(Digest([]byte(key)))[:32])
 		if _, exists := p.Notifications[id]; exists {
 			return
 		}
 		if !parentNoticeCode.MatchString(reason) {
 			reason = "HUMAN_REQUIRED"
-			if kind == ports.NoticeParentBlocked {
+			switch kind {
+			case ports.NoticeParentBlocked:
 				reason = "BLOCKED"
+			case ports.NoticeParentUnknown:
+				reason = string(ports.ErrExecutionUnknown)
 			}
 		}
 		subject := fmt.Sprintf("ATO 父任务 %s", p.Task.ID)
@@ -129,17 +146,19 @@ func (p *Parent) CaptureParentNotifications(now time.Time) {
 		if p.Notifications == nil {
 			p.Notifications = make(map[ports.NoticeID]ParentNotification)
 		}
-		p.Notifications[id] = ParentNotification{Owner: p.Task.Owner, Member: name, MemberID: member, Generation: generation, Epoch: p.Epoch,
-			Notice: ports.Notification{ID: id, TaskID: p.Task.ID, Kind: kind, DedupeKey: key, Body: body, Target: target,
-				Origin: ports.SubmissionOrigin{Kind: "codex", SessionID: target}, Repository: p.noticeRepository(name), State: ports.NoticePending, UpdatedAt: now}}
+		p.Notifications[id] = ParentNotification{Owner: p.Task.Owner, Member: name, MemberID: member, Generation: generation, RunID: run, Epoch: p.Epoch,
+			Notice: ports.Notification{ID: id, TaskID: p.Task.ID, Kind: kind, DedupeKey: key, Body: body, Target: origin.SessionID,
+				Origin: origin, Repository: p.noticeRepository(name), State: state, UpdatedAt: now}}
 	}
 	for _, c := range append(append([]ports.ChildSnapshot{}, p.Children...), p.Final) {
-		if kind := parentNotificationKind(c.State); kind != "" && c.RunID == nil {
-			add(kind, c.Task.ChildName, c.Task.ID, c.Generation, Get[string](p.Nodes[c.Task.ChildName], "error"))
+		// Local Codex notices for observed member runs retain the execution-ledger path.
+		if kind := parentNotificationKind(c.State); kind != "" &&
+			(c.RunID == nil || p.Backend == "cluster" || origin.Kind == "dsh" || kind == ports.NoticeParentUnknown) {
+			add(kind, c.Task.ChildName, c.Task.ID, c.Generation, c.RunID, Get[string](p.Nodes[c.Task.ChildName], "error"))
 		}
 	}
 	if kind := p.aggregateNoticeKind(); kind != "" {
-		add(kind, "", "", 0, Get[string](p.State, "reason"))
+		add(kind, "", "", 0, nil, Get[string](p.State, "reason"))
 	}
 }
 
@@ -165,8 +184,12 @@ func (p Parent) EncodeState() (string, error) {
 }
 
 func (n ParentNotification) binding() ports.SHA256 {
-	raw, _ := json.Marshal([]any{n.Notice.ID, n.Notice.TaskID, n.Notice.Kind, n.Notice.DedupeKey, n.Notice.Target,
-		n.Notice.Body, n.Owner, n.Member, n.MemberID, n.Generation, n.Epoch, n.Notice.Repository})
+	fields := []any{n.Notice.ID, n.Notice.TaskID, n.Notice.Kind, n.Notice.DedupeKey, n.Notice.Target,
+		n.Notice.Body, n.Owner, n.Member, n.MemberID, n.Generation, n.Epoch, n.Notice.Repository}
+	if n.RunID != nil {
+		fields = append(fields, n.RunID)
+	}
+	raw, _ := json.Marshal(fields)
 	return Digest(raw)
 }
 
@@ -187,7 +210,7 @@ func (o ParentOutbox) Claim(ctx context.Context, n ports.Notification) (out *por
 		if !ok || (row.Notice.State != ports.NoticePending && !(row.Notice.State == ports.NoticeClaimed && !now.Before(row.Expires))) {
 			return false, nil
 		}
-		if !p.noticeCurrent(row) {
+		if row.Notice.Origin.Kind != "codex" || !p.noticeCurrent(row) {
 			row.setState(ports.NoticeCancelled, now)
 			p.Notifications[n.ID] = row
 			return true, nil
@@ -222,7 +245,7 @@ func (o ParentOutbox) Begin(ctx context.Context, c ports.NoticeClaim, _ *ports.P
 		if !ok || !row.claimed(c, now) {
 			return false, nil
 		}
-		if !allowed || !p.noticeCurrent(row) {
+		if !allowed || row.Notice.Origin.Kind != "codex" || !p.noticeCurrent(row) {
 			row.setState(ports.NoticeCancelled, now)
 			p.Notifications[n.ID] = row
 			return true, nil
@@ -249,6 +272,7 @@ func (o ParentOutbox) Finish(ctx context.Context, a ports.NoticeAttempt, r ports
 	err = o.Store.WithParentNotice(ctx, n.TaskID, n.ID, false, func(p *Parent, _ bool, now time.Time) (bool, error) {
 		row, ok := p.Notifications[n.ID]
 		if !ok || row.Attempt == "" || row.Attempt != a.AttemptID ||
+			row.Notice.Origin.Kind != "codex" || row.Notice.Target == nil || *row.Notice.Target != r.Target ||
 			row.binding() != a.Binding || !row.Started.Equal(a.StartedAt) {
 			return false, nil
 		}
@@ -299,7 +323,35 @@ type ParentNoticeHistory interface {
 	ParentNoticeHistory(context.Context, ports.TaskID) ([]map[string]any, error)
 }
 
-func (p Parent) PublicParentNotices() []map[string]any {
+type ParentNoticeInbox interface {
+	ReadParentNoticeInbox(context.Context, ports.TaskID, ports.Caller) ([]ports.ParentExceptionNotice, error)
+}
+
+func (p Parent) ReadNoticeInbox(c ports.Caller) []ports.ParentExceptionNotice {
+	origin := p.noticeOrigin()
+	if c.Origin != ports.OriginMCP || c.Principal != p.Task.Owner || !c.DSHSession.Valid() ||
+		origin.Kind != "dsh" || *origin.SessionID != string(c.DSHSession) {
+		return nil
+	}
+	var out []ports.ParentExceptionNotice
+	for _, n := range p.sortedParentNotices() {
+		if n.Notice.State != ports.NoticeAvailable || n.Notice.TaskID != p.Task.ID || n.Owner != c.Principal ||
+			n.Notice.Origin.Kind != origin.Kind || !Equal(n.Notice.Target, origin.SessionID) ||
+			!Equal(n.Notice.Origin.SessionID, origin.SessionID) {
+			continue
+		}
+		row := ports.ParentExceptionNotice{ID: n.Notice.ID, Kind: n.Notice.Kind, State: n.Notice.State, Epoch: n.Epoch,
+			Member: n.Member, MemberID: n.MemberID, RunID: n.RunID, Current: p.noticeCurrent(n),
+			Body: n.Notice.Body, Repository: n.Notice.Repository}
+		if n.Member != "" {
+			row.Generation = &n.Generation
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+func (p Parent) sortedParentNotices() []ParentNotification {
 	rows := make([]ParentNotification, 0, len(p.Notifications))
 	for _, n := range p.Notifications {
 		rows = append(rows, n)
@@ -310,8 +362,16 @@ func (p Parent) PublicParentNotices() []map[string]any {
 		}
 		return cmp.Compare(a.Notice.ID, b.Notice.ID)
 	})
+	return rows
+}
+
+func (p Parent) PublicParentNotices() []map[string]any {
+	rows := p.sortedParentNotices()
 	out := make([]map[string]any, 0, len(rows))
 	for _, n := range rows {
+		if n.Notice.Origin.Kind == "dsh" {
+			continue
+		}
 		var reason any
 		if n.Notice.State == ports.NoticeUnknown {
 			reason = "DELIVERY_UNCONFIRMED"
@@ -325,6 +385,9 @@ func (p Parent) PublicParentNotices() []map[string]any {
 			"updated_at": Unix(n.Notice.UpdatedAt), "error": reason}
 		if n.Member != "" {
 			row["child_key"], row["child_task_id"], row["generation"] = n.Member, n.MemberID, n.Generation
+		}
+		if n.RunID != nil {
+			row["run_id"] = *n.RunID
 		}
 		out = append(out, row)
 	}
