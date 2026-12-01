@@ -29,7 +29,7 @@ func UpgradeWorkbench(ctx context.Context, db Executor, control ports.TaskContro
 	case ports.ProjectSchemaVersion:
 		return nil
 	case 1:
-		if _, err := db.Exec(ctx, WorkbenchSchema); err != nil {
+		if _, err := db.Exec(ctx, WorkbenchSchema+ResourcesSchema); err != nil {
 			return err
 		}
 		_, err := db.Exec(ctx, "UPDATE collab_meta SET version=$1 WHERE singleton=1", ports.ProjectSchemaVersion)
