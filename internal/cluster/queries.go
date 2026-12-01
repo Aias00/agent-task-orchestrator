@@ -490,7 +490,21 @@ func (s Service) readBound(ctx context.Context, b ports.TaskBinding, p *ports.Pa
 		return ports.NodeEvidence{}, err
 	}
 	defer cancel()
+	if r.TimelineOptions() != nil {
+		if row.Task.Repository != b.Repository || b.Node != nil && row.Placement.Node != *b.Node {
+			return ports.NodeEvidence{}, contract.Error(ports.ErrBindingChanged, &b.ID)
+		}
+		if row.Placement.Node.Instance == "" {
+			target := row.Task
+			target.Node = &row.Placement.Node
+			r.TimelineTask = &target
+			return unobservedTimeline(r)
+		}
+	}
 	data, err := s.NodesRPC.Evidence(call, row.Placement.Node, r)
+	if offlineTimeline(err, r) {
+		return timelineUnavailable(ctx, s.Authority.NodeInventory, b, row.Placement.Node, r), nil
+	}
 	if err == nil {
 		filterRunEnvironment(&data, row.Placement.Node, row.Placement.LocalTaskID, nil, snapshotRunID(row))
 	}
@@ -553,12 +567,22 @@ func (s Service) Trace(ctx context.Context, c ports.Caller, q ports.TraceRequest
 	if err != nil {
 		return ports.TraceView{}, err
 	}
-	data, err := s.readBound(ctx, binding, parent, child, ports.NodeEvidenceRequest{Operation: ports.OpTrace, Trace: &q})
+	nodeReq := ports.NodeEvidenceRequest{Operation: ports.OpTrace, Trace: &q}
+	if q.Timeline != nil {
+		nodeReq.TimelinePrincipal = c.Principal
+	}
+	data, err := s.readBound(ctx, binding, parent, child, nodeReq)
 	if err != nil {
 		return ports.TraceView{}, err
 	}
 	if data.Trace == nil {
 		return ports.TraceView{}, contract.Error(ports.ErrNodeProtocolError, nil)
+	}
+	if q.Timeline != nil {
+		if err := verifyRunTimeline(data.Trace.Timeline, binding); err != nil {
+			return ports.TraceView{}, err
+		}
+		return *data.Trace, nil
 	}
 	data.Trace.TaskID = binding.ID
 	for i := range data.Trace.Events {
@@ -589,6 +613,9 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 	if err != nil {
 		return ports.EvidenceView{}, err
 	}
+	if q.Timeline != nil && section != string(ports.EvidenceTrace) {
+		return ports.EvidenceView{}, contract.Error(ports.ErrUsage, nil)
+	}
 	if p != nil && ch == nil {
 		switch section {
 		case "", "manifest":
@@ -607,12 +634,26 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 		view.Document = publicDocument(view.Document)
 		return view, err
 	}
-	data, err := s.readBound(ctx, b, p, ch, ports.NodeEvidenceRequest{Operation: ports.OpEvidence, Evidence: &q})
+	nodeReq := ports.NodeEvidenceRequest{Operation: ports.OpEvidence, Evidence: &q}
+	if q.Timeline != nil {
+		nodeReq.TimelinePrincipal = c.Principal
+	}
+	data, err := s.readBound(ctx, b, p, ch, nodeReq)
 	if err != nil {
 		return ports.EvidenceView{}, err
 	}
 	if data.Evidence == nil || data.Evidence.Target.ID != b.ID {
 		return ports.EvidenceView{}, contract.Error(ports.ErrNodeProtocolError, nil)
+	}
+	if q.Timeline != nil {
+		if data.Evidence.Section != ports.EvidenceTrace {
+			return ports.EvidenceView{}, contract.Error(ports.ErrNodeProtocolError, nil)
+		}
+		if err := verifyRunTimeline(data.Evidence.Timeline, b); err != nil {
+			return ports.EvidenceView{}, err
+		}
+		data.Evidence.Target = publicTask(b)
+		return *data.Evidence, nil
 	}
 	if section == string(ports.EvidenceExecution) && ch != nil {
 		if data.Evidence.Section != ports.EvidenceExecution {

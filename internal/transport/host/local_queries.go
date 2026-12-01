@@ -598,6 +598,9 @@ func (q *LocalQueries) Trace(ctx context.Context, c ports.Caller, req ports.Trac
 	if err != nil {
 		return ports.TraceView{}, err
 	}
+	if req.Timeline != nil {
+		return q.timelineTrace(ctx, c, binding, binding.ID, req)
+	}
 	row, run, err := q.Store.WatchdogTarget(ctx, binding.ID)
 	if err != nil {
 		return ports.TraceView{}, err
@@ -646,6 +649,9 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 	binding, parent, child, err := q.readTarget(ctx, c, ports.OpEvidence, req.Target, string(section))
 	if err != nil {
 		return ports.EvidenceView{}, err
+	}
+	if req.Timeline != nil {
+		return q.timelineEvidence(ctx, c, binding, binding.ID, req)
 	}
 	if parent != nil && child == nil {
 		if section == ports.EvidenceUsage || section == ports.EvidenceIncidents {

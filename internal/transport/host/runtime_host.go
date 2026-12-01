@@ -73,6 +73,9 @@ func sameRunID(a, b *ports.RunID) bool {
 }
 
 func (h *RuntimeHost) Evidence(ctx context.Context, b ports.TaskBinding, req ports.EvidenceRequest) (ports.EvidenceView, error) {
+	if req.Timeline != nil {
+		return ports.EvidenceView{}, contract.Error(ports.ErrForbidden, nil)
+	}
 	row, run, err := h.bound(ctx, b)
 	if err != nil {
 		return ports.EvidenceView{}, err
@@ -102,6 +105,9 @@ func (h *RuntimeHost) ReadEvidence(ctx context.Context, b ports.TaskBinding, req
 	var out ports.NodeEvidence
 	if req.TaskID != b.ID {
 		return out, contract.Error(ports.ErrBindingChanged, &b.ID)
+	}
+	if req.TimelineOptions() != nil {
+		return h.readTimeline(ctx, b.ID, req)
 	}
 	row, run, err := h.bound(ctx, b)
 	if err != nil {

@@ -358,6 +358,13 @@ func runTaskStyle(ctx context.Context, opts Options, op ports.Operation, argv []
 		fs.Int64("cursor", 0, "")
 		fs.Int64("limit", 0, "")
 	}
+	if op == ports.OpTrace || op == ports.OpEvidence {
+		fs.Int64("trace-version", 0, "")
+		fs.Int64("event-id", 0, "")
+		fs.String("run-id", "", "")
+		fs.String("page-cursor", "", "")
+		fs.String("source-instance", "", "")
+	}
 	if op == ports.OpReviews || op == ports.OpEvidence {
 		fs.Int64("group-id", 0, "")
 		fs.Int64("review-id", 0, "")

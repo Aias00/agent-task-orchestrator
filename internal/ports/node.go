@@ -241,7 +241,9 @@ type NodeEvidenceRequest struct {
 	Artifact       *ArtifactReadRequest
 	LegacyWorkflow bool `json:"-"`
 
-	DecisionOccurrence string `json:",omitempty"`
+	DecisionOccurrence string       `json:",omitempty"`
+	TimelinePrincipal  PrincipalID  `json:",omitempty"`
+	TimelineTask       *TaskBinding `json:"-"`
 }
 
 type NodeEvidence struct {
