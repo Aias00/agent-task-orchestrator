@@ -115,6 +115,16 @@ func (s *Scheduler) Run(ctx context.Context, interval time.Duration, onError fun
 	if interval <= 0 || onError == nil {
 		return contract.Error(ports.ErrUsage, nil)
 	}
+	observer, stopObserver := context.WithCancel(ctx)
+	observerDone := make(chan struct{})
+	go func() {
+		defer close(observerDone)
+		s.runLifecycle(observer, interval)
+	}()
+	defer func() {
+		stopObserver()
+		<-observerDone
+	}()
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	for {

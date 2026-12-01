@@ -165,6 +165,9 @@ func (s *Store) EnqueueParentControl(ctx context.Context, a ports.ParentControlA
 			return e
 		}
 		out, e = s.parentAdmission(ctx, tx, record.Document(receipt))
+		if e == nil {
+			s.bindIngress(ctx, tx, out.Task, &out.Command.ID)
+		}
 		return e
 	})
 	if err != nil {
@@ -216,6 +219,9 @@ func (s *Store) BeginParentCommand(ctx context.Context, f ports.ParentFence) (ou
 			cmd.ID, p.Task.ID, cmd.State); e != nil {
 			return e
 		}
+		if cmd.State != ports.CommandExecuting {
+			s.traceParentCommand(ctx, tx, p, cmd, ports.CommandExecuting, f.Fence)
+		}
 		cmd.Target.Owner, cmd.Target.Fence = f.Owner, f.Fence
 		out = &cmd
 		return nil
@@ -262,6 +268,22 @@ func (s *Store) SettleParentCommand(ctx context.Context, f ports.ParentFence, c 
 			}
 			return nil
 		}
-		return changed(ctx, tx, ports.ErrLeaseLost, "UPDATE ato_cluster.workflow_commands SET state=$1,result=$2::jsonb WHERE id=$3 AND state='executing'", c.State, string(c.Result), c.ID)
+		if e = changed(ctx, tx, ports.ErrLeaseLost, "UPDATE ato_cluster.workflow_commands SET state=$1,result=$2::jsonb WHERE id=$3 AND state='executing'", c.State, string(c.Result), c.ID); e != nil {
+			return e
+		}
+		s.traceParentCommand(ctx, tx, p, c, c.State, f.Fence)
+		return nil
 	})
+}
+
+func (s *Store) traceParentCommand(ctx context.Context, tx pgx.Tx, p clusterParent, c ports.ParentCommand, state ports.CommandState, fence ports.Epoch) {
+	id := p.Task.ID
+	if c.Target.ChildName != "" {
+		if ch, err := p.Child(c.Target.ChildName); err == nil {
+			id = ch.Task.ID
+		}
+	}
+	s.traceDAG(ctx, tx, p.Task.ID, []ports.LifecycleEntry{{TaskID: id, RunID: c.Target.RunID, CommandID: c.ID, Kind: "controller_command",
+		State: string(state), Facts: map[string]any{"operation": c.Kind, "lease_epoch": fence,
+			"control_epoch": c.Target.ControlEpoch, "generation": c.Target.Generation}}})
 }

@@ -215,17 +215,25 @@ func (s Service) Submit(ctx context.Context, caller ports.Caller, q ports.Submit
 			if _, err = s.authorize(ctx, caller, ports.OpSubmit, &t, nil, nil); err != nil {
 				return out, err
 			}
+			contract.NoteIntent(ctx, intent)
+			if a := ports.Ingress(ctx); a != nil {
+				a.Duplicate = true
+			}
 			return parentSubmission(*p), nil
 		}
 	} else {
 		if _, err = s.authorize(ctx, caller, ports.OpSubmit, nil, &q.RepoAlias, q.Node); err != nil {
 			return out, err
 		}
+		contract.NoteIntent(ctx, intent)
 		prior, err := s.Authority.FindClusterRequest(ctx, intent)
 		if err != nil {
 			return out, err
 		}
 		if prior != nil {
+			if a := ports.Ingress(ctx); a != nil {
+				a.Duplicate = true
+			}
 			return submission(*prior), nil
 		}
 	}
@@ -233,14 +241,15 @@ func (s Service) Submit(ctx context.Context, caller ports.Caller, q ports.Submit
 	if err != nil {
 		return out, err
 	}
-	if isParent {
-		origin := ports.SubmissionOrigin{Kind: string(caller.Origin)}
-		if s.Origin != nil {
-			origin, err = s.Origin(ctx, caller)
-			if err != nil {
-				return out, err
-			}
+	contract.NoteIntent(ctx, intent)
+	origin := ports.SubmissionOrigin{Kind: string(caller.Origin)}
+	if s.Origin != nil {
+		origin, err = s.Origin(ctx, caller)
+		if err != nil {
+			return out, err
 		}
+	}
+	if isParent {
 		p, err := s.Authority.CreateParent(ctx, ports.ParentAdmission{Definition: *v.Parent, Request: intent, Origin: origin})
 		if err != nil {
 			return out, err
@@ -253,9 +262,12 @@ func (s Service) Submit(ctx context.Context, caller ports.Caller, q ports.Submit
 	}
 	b := ports.TaskBinding{ID: ports.TaskID(id), Kind: ports.StandaloneTask, Repository: v.Spec.Repo, Node: node, Owner: caller.Principal}
 	f := ports.ClusterTask{Task: b, Placement: ports.Placement{Node: *node, Repo: q.RepoAlias, LocalTaskID: b.ID, Reserved: true}, Spec: *v.Spec, RawSpec: q.RawSpec}
-	r, err := s.Authority.AdmitCommand(ctx, ports.ClusterAdmission{Request: intent, Kind: ports.CommandSubmit, Task: b, Frozen: &f})
+	r, err := s.Authority.AdmitCommand(ctx, ports.ClusterAdmission{Request: intent, Kind: ports.CommandSubmit, Task: b, Frozen: &f, BusinessOrigin: origin.Kind})
 	if err != nil {
 		return out, err
+	}
+	if a := ports.Ingress(ctx); a != nil {
+		a.Duplicate = r.Replay
 	}
 	return submission(r), nil
 }
@@ -334,6 +346,8 @@ func (s Service) control(ctx context.Context, caller ports.Caller, op ports.Oper
 	if err != nil {
 		return out, err
 	}
+	contract.NoteIntent(ctx, intent)
+	ports.BindIngress(ctx, b, nil, nil)
 	kind := ports.CommandKind(op)
 	var r ports.AdmissionReceipt
 	if p != nil {
@@ -355,6 +369,9 @@ func (s Service) control(ctx context.Context, caller ports.Caller, op ports.Oper
 	}
 	if err != nil {
 		return out, err
+	}
+	if a := ports.Ingress(ctx); a != nil {
+		a.Duplicate = r.Replay
 	}
 	return ports.ControlReceipt{Task: publicTask(r.Task), Command: &r.Command.ID, State: ports.EffectPrepared, Detail: publicDocument(r.Data)}, nil
 }
@@ -401,6 +418,8 @@ func (s Service) InputAdd(ctx context.Context, c ports.Caller, q ports.InputAddR
 	if err != nil {
 		return ports.InputRecord{}, err
 	}
+	contract.NoteIntent(ctx, intent)
+	ports.BindIngress(ctx, b, nil, nil)
 	if p != nil {
 		return s.Authority.AppendParentInput(ctx, b, intent, q)
 	}

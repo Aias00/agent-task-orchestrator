@@ -46,6 +46,7 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 		return nil, errors.Join(err, closeNode())
 	}
 	closeAll := func() error { return errors.Join(journal.Close(), closeNode()) }
+	_ = journal.EnsureLifecycle(ctx)
 	inspector := platform.Inspector{}
 	process, err := inspector.Identify(ctx, os.Getpid())
 	if err != nil {

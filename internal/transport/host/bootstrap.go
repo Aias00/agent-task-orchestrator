@@ -64,6 +64,11 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 		return nil, errors.Join(err, store.Close())
 	}
 	services.Requests = journal
+	// An unavailable diagnostic ledger does not disable task commands.
+	var ingressStore ports.IngressStore
+	if err := journal.EnsureIngress(ctx); err == nil {
+		ingressStore = journal
+	}
 	repos, err := repositoriesFromEnv(ctx, codec)
 	if err != nil {
 		return nil, errors.Join(err, journal.Close(), store.Close())
@@ -106,6 +111,7 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 				return nil, errors.Join(err, services.Close())
 			}
 			services.Parents = parents
+			_ = parents.EnsureLifecycle(ctx)
 			app.GlobalInboxQuestions = func(ctx context.Context) ([]ports.Question, error) {
 				return store.GlobalInboxQuestions(ctx, parents)
 			}
@@ -126,6 +132,7 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 		Health:     queries,
 		Authorizer: auth,
 		Journal:    journal,
+		Ingress:    ingressStore,
 		Codec:      codec,
 		Projector:  proj,
 	}

@@ -120,6 +120,9 @@ func (s *Store) CreateParent(ctx context.Context, a ports.ParentAdmission) (out 
 			return e
 		}
 		if prior != nil {
+			if attempt := ports.Ingress(ctx); attempt != nil {
+				attempt.Duplicate = true
+			}
 			out = prior.ParentSnapshot
 			return nil
 		}
@@ -172,6 +175,9 @@ func (s *Store) CreateParent(ctx context.Context, a ports.ParentAdmission) (out 
 				return e
 			}
 		}
+		s.bindIngress(ctx, tx, p.Task, nil)
+		s.traceDAG(ctx, tx, p.Task.ID, append([]ports.LifecycleEntry{{TaskID: p.Task.ID, Kind: "parent_admitted",
+			State: string(p.Status)}}, record.ParentTrace(ports.ParentSnapshot{}, p.ParentSnapshot)...))
 		out = p.ParentSnapshot
 		return nil
 	})
@@ -459,6 +465,8 @@ func (s *Store) SaveTransition(ctx context.Context, m ports.ParentTransition) er
 		if e = s.saveParent(ctx, tx, p); e != nil {
 			return e
 		}
+		s.traceDAG(ctx, tx, p.Task.ID, record.ParentTrace(m.Before, m.After))
+		s.registerLifecycleDAGLaunches(ctx, tx, p, m.Before, m.After)
 		if p.Stop && !m.After.Stop {
 			return changed(ctx, tx, ports.ErrLeaseLost, `UPDATE ato_cluster.workflows SET stop_requested=false,control_epoch=control_epoch+1
 				WHERE id=$1 AND control_epoch=$2 AND stop_requested`, p.Task.ID, p.Epoch)

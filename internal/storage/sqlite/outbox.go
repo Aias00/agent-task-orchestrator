@@ -105,7 +105,7 @@ func insertNotice(ctx context.Context, tx *sql.Tx, n ports.Notification) error {
 		n.ID = ports.NoticeID(id)
 	}
 	now := record.Now()
-	_, err := tx.ExecContext(ctx, `INSERT INTO notifications(id,dedupe_key,task_id,kind,target_session,body,state,error,created_at,updated_at,delivery_json)
+	inserted, err := tx.ExecContext(ctx, `INSERT INTO notifications(id,dedupe_key,task_id,kind,target_session,body,state,error,created_at,updated_at,delivery_json)
 		VALUES(?,?,?,?,?,?,?,?,?,?,'{}') ON CONFLICT(dedupe_key) DO NOTHING`, n.ID, n.DedupeKey, n.TaskID, n.Kind, n.Target, n.Body, n.State, n.Reason, now, now)
 	if err != nil {
 		return err
@@ -119,6 +119,10 @@ func insertNotice(ctx context.Context, tx *sql.Tx, n ports.Notification) error {
 	}
 	if task != n.TaskID || kind != n.Kind || body != n.Body || !record.Equal(target, n.Target) {
 		return record.Error(ports.ErrRequestConflict)
+	}
+	if changed, _ := inserted.RowsAffected(); changed == 1 {
+		facts, _ := record.JSON(map[string]any{"notice_id": n.ID, "state": n.State})
+		_, _ = tx.ExecContext(ctx, `INSERT INTO events(task_id,kind,detail_json,created_at) VALUES(?,'notification_enqueued',?,?)`, n.TaskID, facts, now)
 	}
 	return nil
 }
@@ -333,6 +337,7 @@ func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parent *po
 		if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state='unknown',error='DELIVERY_UNCONFIRMED',updated_at=?,delivery_json=? WHERE id=? AND state='claimed'`, record.Unix(now), doc, row.ID); e != nil {
 			return e
 		}
+		_, _ = s.event(ctx, tx, row.TaskID, nil, "notification_dispatch_intent", map[string]any{"notice_id": row.ID, "state": "unknown"})
 		row.State = ports.NoticeUnknown
 		reason := ports.ErrorCode("DELIVERY_UNCONFIRMED")
 		row.Reason = &reason
@@ -374,6 +379,7 @@ func (s *Local) Finish(ctx context.Context, a ports.NoticeAttempt, r ports.Queue
 		if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state='sent',receipt_id=?,error=NULL,updated_at=? WHERE id=? AND state='unknown'`, receipt, record.Now(), row.ID); e != nil {
 			return e
 		}
+		_, _ = s.event(ctx, tx, row.TaskID, nil, "notification_sent", map[string]any{"notice_id": row.ID, "state": "sent", "queue_receipt": true})
 		ok = true
 		return nil
 	})
@@ -408,6 +414,7 @@ func (s *Local) DisposeBeforeSend(ctx context.Context, c ports.NoticeClaim, stat
 		if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state=?,error=?,updated_at=?,delivery_json='{}' WHERE id=? AND state=?`, state, reason, record.Now(), row.ID, row.State); e != nil {
 			return e
 		}
+		_, _ = s.event(ctx, tx, row.TaskID, nil, "notification_disposed", map[string]any{"notice_id": row.ID, "state": state})
 		ok = true
 		return nil
 	})

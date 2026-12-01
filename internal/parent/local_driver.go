@@ -107,9 +107,15 @@ func (s Service) Submit(ctx context.Context, a ports.ParentAdmission) (ports.Sub
 	if scope.Principal != a.Request.Caller.Principal {
 		return ports.SubmissionReceipt{}, contract.Error(ports.ErrForbidden, nil)
 	}
+	contract.NoteIntent(ctx, a.Request)
 	p, err := s.Authority.FindParentRequest(ctx, a.Request)
 	if err != nil {
 		return ports.SubmissionReceipt{}, err
+	}
+	if p != nil {
+		if attempt := ports.Ingress(ctx); attempt != nil {
+			attempt.Duplicate = true
+		}
 	}
 	if p == nil {
 		created, err := s.Authority.CreateParent(ctx, a)
@@ -118,9 +124,14 @@ func (s Service) Submit(ctx context.Context, a ports.ParentAdmission) (ports.Sub
 		}
 		p = &created
 	}
-	var children []ports.TaskBinding
+	ports.BindIngress(ctx, p.Task, nil, nil)
+	return SubmissionReceipt(*p), nil
+}
+
+func SubmissionReceipt(p ports.ParentSnapshot) ports.SubmissionReceipt {
+	children := make([]ports.TaskBinding, 0, len(p.Children))
 	for _, ch := range p.Children {
 		children = append(children, ch.Task)
 	}
-	return ports.SubmissionReceipt{Task: p.Task, Children: children, Final: &p.Final.Task}, nil
+	return ports.SubmissionReceipt{Task: p.Task, Children: children, Final: &p.Final.Task}
 }

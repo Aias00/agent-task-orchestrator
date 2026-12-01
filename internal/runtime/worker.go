@@ -137,7 +137,7 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 	r.launched = false
 	r.children.Unlock()
 	req := ports.WorkerRequest{Dispatch: intent, Worktree: r.wt.Path, RuntimeDir: path, Prompt: prompt,
-		Sandbox: r.task.Spec.Contract.Sandbox, Agent: r.agent, ControllerArgs: args, Hooks: r.hooks(ctx)}
+		Sandbox: r.task.Spec.Contract.Sandbox, Agent: r.agent, ControllerArgs: args, Hooks: r.hooks(ports.WithWorkerPickup(ctx, intent.Ref.ID))}
 	if r.agent.Transport == ports.WorkerAppServer {
 		req.LiveInput = nativeDelivery{
 			NativeDelivery: provider.NativeDelivery{Tx: r.engine.Live, Tasks: r.engine.Rows, Materials: r.engine.Material, Run: r.binding, Selected: r.inputs},

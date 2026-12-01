@@ -67,6 +67,12 @@ func perform[T any](ctx context.Context, a *Local, i *ports.RequestIntent, prefl
 	decode func(ports.JSONDocument) (T, error)) (T, error) {
 	var zero T
 	replay := func(ctx context.Context, r ports.RequestRecord) (T, error) {
+		if attempt := ports.Ingress(ctx); attempt != nil {
+			attempt.Duplicate = true
+			if r.Intent.TaskID != nil {
+				attempt.TaskID = *r.Intent.TaskID
+			}
+		}
 		if r.State == ports.EffectApplied {
 			return readRetained(r, decode)
 		}
@@ -76,6 +82,7 @@ func perform[T any](ctx context.Context, a *Local, i *ports.RequestIntent, prefl
 		return zero, api(ports.ErrRequestUnresolved)
 	}
 	if i != nil {
+		contract.NoteIntent(ctx, *i)
 		if a.Journal == nil {
 			return zero, api(ports.ErrUnsupportedCapability)
 		}

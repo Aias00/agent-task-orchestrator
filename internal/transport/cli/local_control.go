@@ -8,11 +8,22 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/ingress"
 )
 
 func runProjectControl(ctx context.Context, opts Options, argv []string) int {
+	caller := auth.LocalCaller()
+	store := opts.Gateway.Backend.Ingress
+	op := ports.OpRecheck
+	if argv[0] == "cleanup" {
+		op = ports.OpCleanup
+	}
+	ctx, attempt := ingress.Start(ctx, store, caller, ingress.CLI, op)
+	finish := func(res envelope.Result) int {
+		return emit(opts, ingress.Finish(ctx, store, attempt, res))
+	}
 	if opts.Host == nil || opts.Host.App == nil || len(argv) < 2 || !contract.ValidID(argv[1], "task") {
-		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+		return finish(envelope.Fail(ports.ErrUsage, "", nil))
 	}
 	action, id := argv[0], ports.TaskID(argv[1])
 	fs := flag.NewFlagSet(action, flag.ContinueOnError)
@@ -24,18 +35,25 @@ func runProjectControl(ctx context.Context, opts Options, argv []string) int {
 		fs.BoolVar(&yes, "confirm", false, "")
 	}
 	if err := fs.Parse(argv[2:]); err != nil || fs.NArg() != 0 {
-		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+		return finish(envelope.Fail(ports.ErrUsage, "", nil))
 	}
-	caller := auth.LocalCaller()
 	if action == "recheck" {
 		value, err := opts.Host.App.Recheck(ctx, caller, ports.RecheckRequest{TaskID: id, ChecksOnly: yes})
-		return emitValue(opts, value, err)
+		ports.BindIngress(ctx, value.Task, value.RunID, value.Command)
+		if err != nil {
+			return finish(envelope.FromError(err))
+		}
+		return finish(envelope.OK(value))
 	}
 	if !yes {
-		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+		return finish(envelope.Fail(ports.ErrUsage, "", nil))
 	}
 	value, err := opts.Host.App.Cleanup(ctx, caller, ports.CleanupRequest{TaskID: id, Confirm: true})
-	return emitValue(opts, value, err)
+	ports.BindIngress(ctx, value.Task, value.RunID, value.Command)
+	if err != nil {
+		return finish(envelope.FromError(err))
+	}
+	return finish(envelope.OK(value))
 }
 
 func runAgent(ctx context.Context, opts Options, argv []string) int {

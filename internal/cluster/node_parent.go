@@ -302,7 +302,7 @@ func (n *Node) launchChild(ctx context.Context, b ports.NodeBinding, f ports.Par
 			return e
 		}
 		var e error
-		prep, e = n.Parent.Backend.PrepareRun(c, current, kind, run)
+		prep, e = n.Parent.Backend.PrepareRun(ports.WithLifecycleCommand(c, entry.Command.ID), current, kind, run)
 		if e != nil {
 			return e
 		}
