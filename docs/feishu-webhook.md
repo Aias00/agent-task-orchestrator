@@ -28,6 +28,41 @@
    ```
 6. 将公网 HTTPS 路径 `https://hooks.example.com/webhooks/feishu` 转发到回环监听器同一路径。代理保留请求原始正文和 `X-Lark-Request-Timestamp`、`X-Lark-Request-Nonce`、`X-Lark-Signature` 请求头，关闭请求正文及凭据日志。到飞书控制台保存该请求地址。URL 校验只使用飞书 Verification Token 并回送 JSON `challenge`，不会创建任务。加密模式下校验请求也使用 `encrypt` 包裹，允许该请求没有签名。业务事件必须加密并签名，时间戳允许前后五分钟偏差。
 
+## 启用自然语言会话
+
+以下配置适用于同一主机上的新版 `ato-webhook` 和 **ATO Go 本地模式**管理服务。保留已有的回调 URL、监听地址、签名密钥、状态目录和工程模板。需要无 @ 的群消息时，保留飞书的 `im:message.group_msg` 权限并设置 `feishu.accept_group_text: true`。若已有开放工程组和 `allow_unlisted_group_chats: true`，机器人所在的未单独配置群也会收到普通文本的回复。显式群授权优先，私聊继续使用现有私聊授权。
+
+在 webhook 配置的顶层添加 `conversation`。下面使用仓库 DSH 文档里的 DeepSeek 模型名作为示例，部署时填写现有服务实际可调用的模型。
+
+```json
+{
+  "conversation": {
+    "base_url": "https://api.deepseek.com",
+    "token_env": "ATO_DSH_PROVIDER_API_KEY",
+    "model": "deepseek-flash",
+    "worktree_repos": ["tetherd"],
+    "allow_actions": true
+  }
+}
+```
+
+- 推理使用配置 origin 下固定的 `/v1/chat/completions`、非流式 JSON 模式 `response_format.type=json_object`。服务需支持 `max_tokens` 和普通 `system`、`user`、`assistant` 消息。使用已配置 DeepSeek 直连的主机可通过现有 secret manager 把 DSH 的 API key 注入 webhook 进程。也可指向已安装的兼容推理网关。回环 IP 可用 HTTP，且可省略 `token_env`。远端需要 HTTPS 和 bearer。交互式 Codex 登录本身不提供这个 API bearer。工程任务仍由各自的 ATO 模板选择已安装的 worker。
+- 若操作者明确选择沿用当前 Codex 的自定义 Responses 模型账户，可以用 `codex_provider` 替代 `token_env`。其值为本机 `~/.codex/config.toml` 的 `model_provider` 名称。将 `base_url` 填为 HTTPS 源站（不含 `/v1`），`model` 填为同一配置中的确切模型。接收器在启动及推理时比对模型、提供方、地址与协议，只向匹配的 `POST /v1/responses` 发送文本。支持私有配置中的显式 bearer 以及可选的 `x-openai-actor-authorization`，不加载 Codex 会话、插件或工具。
+- 在 ATO Go 服务的现有 webhook 专用主体配置中加入 `"worktree_repositories": ["tetherd"]`。该字段必须是该主体 `repositories` 的子集，且主体须有 `read` scope。模型只能检查同时出现在主体的工作树许可、webhook 的 `worktree_repos` 和当前聊天工程模板中的别名。删除 `worktree_repos` 可只启用普通会话。派发使用现有专用主体的 `control` scope，只有模板和 `allow_actions` 都允许时才从会话派发。省略 `allow_actions` 时仍可使用原有显式命令。
+- 模型会收到已授权的聊天文本、有限的会话上下文和查询到的工作树事实。启用全群普通文本即转送授权群的普通消息。在群里配置可以向该群披露的工程和模板。工作树查询只读，返回名称、分支、提交、锁定、清洁度、当前本地参考的可达性，以及能绑定到本地任务时的 ATO 状态与清理账本检查。参考优先使用本地 `refs/remotes/origin/HEAD`，否则使用登记 checkout 的 HEAD，查询不会 fetch。一次最多观察 32 个 checkout，忽略文件和子模块内更改需要额外核对，部分结果和读不到的状态会明确标注。是否有其他进程在使用 checkout，以及 ATO 是否能保全验收产物，仍需清理时核实。
+
+在部署主机使用候选源码构建两个二进制。以下示例把它们放到临时目录供协调人核对，然后由现有进程管理器切换二进制，沿用服务原来的参数和环境。先切换 `ato serve --config ...`，再切换 `ato-webhook serve --config ...`，继续使用原来的代理路径。凭据通过现有环境注入。
+
+```sh
+candidate_dir=$(mktemp -d)
+go build -o "$candidate_dir/ato" ./cmd/ato
+go build -o "$candidate_dir/ato-webhook" ./cmd/ato-webhook
+```
+
+启用后可在原群或私聊中发「你好」和「检查一下 tetherd 的工作树，哪些可以清理」。机器人直接回复原消息，后一条应列出观察依据，不创建 ATO 任务。可直接追问「那这三个呢」，也可引用机器人的回答。未引用的消息沿用同一发送者在该聊天最近的未引用会话，引用消息优先沿原消息链。历史最多取五轮、七天，按应用、租户、聊天、发送者及当前配置隔离。改动授权模板、可共享证据或模型地址会切换上下文。
+
+只有明确要求做实际工作时才由模型选择已授权模板派发。在该轮已经发起只读查询时，后续模型输出只能继续查询或作答。启用会话后新派发的任务（包括 `/ato run`）完成时，机器人通过同一条原消息回传通过验收的结构化最终摘要。失败或停止会有对应通知，仍可恢复的阻塞状态继续等待。结果与原受理主体、请求和当前产物绑定，普通状态查询仍保留原格式。缺少可分享的摘要时，回复会说明并附上可用的验收检查计数。旧的 `/ato run`、`状态`、`补充` 及对旧任务回执的普通补充回复继续可用。
+
 ## 直接私聊机器人
 
 只使用私聊时，申请 `im:message.p2p_msg:readonly`，启用机器人能力并订阅 `im.message.receive_v1`。如需受理回执、状态查询和补充材料，再启用前述回信配置。仅私聊无需群消息权限。
@@ -48,7 +83,7 @@ jq '(.routes.oc_replace_chat) as $route | del(.routes) | .direct_routes = [$rout
 
 要让机器人所在群的成员也能使用同一开放工程组，在 `feishu` 中设置 `"allow_unlisted_group_chats": true`。仅配置这个开放组时，租户、群和成员均无需预登记。显式聊天路由优先，包括其成员限制。在群里实际 @ATO 后直接写任务，例如「@ATO 帮我总结 tetherd 的 README」。通过飞书提及信息识别机器人。开通全群消息权限后，也可用 `/ato run` 发起没有 @ 的任务。若任务未指定工程，发起人可引用提示选择；同群成员可引用已有任务查询状态或补充材料。如需直接把群成员单独发送的纯文本作为任务，再设置 `feishu.accept_group_text` 为 `true`，并在飞书开通全群消息权限 `im:message.group_msg`。此时可以直接发「帮我总结 tetherd 的 README」。两个开关同时启用时，机器人加入的所有未单独配置的群都使用这个工程组。
 
-例如，若组内有 `agent-task-orchestrator` 和 `tetherd`：
+例如，若组内有 `agent-task-orchestrator` 和 `tetherd`，未启用会话时的派发方式如下。启用会话后，显式命令继续使用同样的工程选择方式。
 
 - 私聊发送「帮我看一下 tetherd 的 README」，唯一匹配的工程直接受理。工程名按完整别名匹配。
 - 发送「总结 README」或同时提到两个工程，机器人保存这条任务材料并列出可选工程。引用选择提示回复 `tetherd` 即可派发原任务；多条待选请求可分别回复。
@@ -70,7 +105,7 @@ jq '.routes.oc_replace_chat as $r | del(.routes) |
 
 ## 触发与映射
 
-在允许的群聊或单聊中，直接发送 `/ato run 提取 README 的运行要求`。群聊和单聊都无需 @ 机器人，也支持在命令前 @ATO 机器人。群里实际 @ATO 后也可以直接用自然语言。默认忽略没有提及机器人的普通群消息；启用 `accept_group_text` 后也接收顶层纯文本。引用已有任务的回复继续按原任务处理。
+在允许的群聊或单聊中，直接发送 `/ato run 提取 README 的运行要求`。群聊和单聊都无需 @ 机器人，也支持在命令前 @ATO 机器人。未启用会话时，群里实际 @ATO 后的自然语言沿用直接派发行为。默认忽略没有提及机器人的普通群消息；启用 `accept_group_text` 后也接收顶层纯文本。
 接收器仅处理当前路由允许的真人发送者的文本命令。
 `<task>` 是最多 2048 个 UTF-8 字节的材料。接收器把它作为 JSON 引号包住的文本追加到
 模板的 `worker_contract.objective`，并标注材料不授予权限。仓库、提交基线、范围、授权、
@@ -112,5 +147,7 @@ ato status "$TASK_ID"  # task_id 来自接收器的 ATO 回执
 - 每个状态目录由一个接收器进程使用。本地库保留请求和去重记录，供重启恢复。状态查询只展示标识、结果和计数。备份或迁移时保护库中的任务材料，保持接收器与 ATO 幂等记录的一致性。启动时会拒绝用新的 ATO URL 或 bearer 打开旧状态，凭据或目标迁移需先核对未决请求。
 
 版本 2 启动时在原私有库中以事务升级版本 1 的表结构，从原始提交请求恢复仓库别名，保留已受理任务的原消息关联、任务 ID 和去重记录。版本 1 的任务不会补发受理回执，包括升级时仍在队列中的任务。启用消息功能后，已取得受理回执的旧任务仍可通过原消息或同一聊天内的完整任务 ID 查询和补充。
+
+版本 3 在同一私有库事务升级，保留版本 1/2 的原始记录，新增会话上下文和最终回信记录。切换前停接收器再备份状态目录。需要关闭会话时可删除 `conversation` 并继续使用新版二进制，旧版二进制不能读取版本 3 的库。会话回复和任务结果沿用持久发送意图和稳定 UUID，已确认回复不重发。发送前重新检查当前聊天授权，授权配置变化时跳过旧会话中待发送的回复。不确定的在途发送仍记为 `uncertain`，需要在原聊天核对。模型临时不可用时回退到普通错误提示，重复投递同一消息不会派发任务。保护状态目录与备份，它们会保留聊天材料和最终摘要。
 
 接收器的回归测试源码使用合成事件、临时目录和本地模拟 ATO。

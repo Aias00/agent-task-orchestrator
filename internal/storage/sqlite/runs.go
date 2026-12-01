@@ -835,6 +835,18 @@ func (s *Local) settleRun(ctx context.Context, tx *sql.Tx, o ports.RunOutcome, r
 	if _, e = s.event(ctx, tx, o.Run.Task.ID, &o.Run.RunID, "run_settled", map[string]any{"outcome": o.State}); e != nil {
 		return r, e
 	}
+	if o.FinalSummary != "" && t.Origin.Kind == contract.FeishuTaskOrigin && o.Product != nil &&
+		o.Product.Run.RunID == o.Run.RunID && (o.State == "completed" || (o.Reason != nil && *o.Reason == ports.ErrHostFinalizationPending)) {
+		if len(o.FinalSummary) > 4096 {
+			return r, record.Error(ports.ErrInvalidEvidence)
+		}
+		_, e = s.event(ctx, tx, o.Run.Task.ID, &o.Run.RunID, "feishu_final_result", map[string]any{
+			"product_id": o.Product.ID, "summary": o.FinalSummary,
+		})
+		if e != nil {
+			return r, e
+		}
+	}
 	if o.Incident != nil {
 		if _, e = s.event(ctx, tx, o.Run.Task.ID, &o.Run.RunID, "runtime_incident", o.Incident); e != nil {
 			return r, e

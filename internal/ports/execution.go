@@ -100,6 +100,7 @@ type RunOutcome struct {
 	Stage            JSONDocument
 	Product          *Product
 	Notify           *Notification
+	FinalSummary     string
 	Incident         *Incident
 }
 

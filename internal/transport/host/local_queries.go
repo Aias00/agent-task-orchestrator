@@ -62,6 +62,24 @@ func (q *LocalQueries) Repositories(ctx context.Context, c ports.Caller) ([]port
 	return out, nil
 }
 
+func (q *LocalQueries) WorktreeFacts(ctx context.Context, c ports.Caller, alias ports.RepoAlias) (any, error) {
+	if err := q.authorize(ctx, c, ports.OpWorktreeFacts, nil, &alias); err != nil {
+		return nil, err
+	}
+	p, ok := auth.PrincipalFromContext(ctx)
+	if !ok || !p.WorktreeRepos[alias] {
+		return nil, contract.Error(ports.ErrForbidden, nil)
+	}
+	repo := q.Repos[alias]
+	return gitops.InspectWorktrees(ctx, repo, func(ctx context.Context, path, branch string) (string, string) {
+		id := strings.TrimPrefix(branch, "ato/")
+		if q.Store == nil || !contract.ValidID(id, "task") {
+			return "", "unknown"
+		}
+		return q.Store.WorktreeCleanupLedger(ctx, repo, ports.TaskID(id), path)
+	})
+}
+
 func (q *LocalQueries) Validate(ctx context.Context, c ports.Caller, src ports.SpecSource) (ports.ValidationReceipt, error) {
 	return q.App.Validate(ctx, c, src)
 }
@@ -401,6 +419,17 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 	}
 	id := row.Summary.Task.ID
 	document := map[string]any{"legacy_advisory_completion": row.LegacyAdvisoryCompletion, "watchdog": observerView}
+	if row.Summary.Task.Kind == ports.StandaloneTask && row.Summary.State == "completed" &&
+		row.Origin.Kind == contract.FeishuTaskOrigin && row.Origin.SessionID != nil &&
+		req.ResultBinding != "" && *row.Origin.SessionID == req.ResultBinding && row.Product != nil {
+		summary, err := q.Store.FeishuFinalSummary(ctx, id, *row.Product)
+		if err != nil {
+			return ports.StatusView{}, err
+		}
+		if summary != "" {
+			document["final_summary"] = summary
+		}
+	}
 	var liveReviewRun *ports.RunID
 	if view.Execution.Activity == ports.ObservationWitnessed {
 		liveReviewRun = runID(run)

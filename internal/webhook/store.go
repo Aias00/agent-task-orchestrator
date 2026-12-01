@@ -18,7 +18,7 @@ import (
 
 const (
 	databaseName    = "webhook.sqlite3"
-	databaseVersion = 2
+	databaseVersion = 3
 	maxAttempts     = 6
 )
 
@@ -87,6 +87,18 @@ CREATE INDEX control_due ON jobs(next_at,admitted_at,key) WHERE kind<>'' AND sta
 DROP INDEX work_due;
 CREATE INDEX work_due ON jobs(kind,next_at,admitted_at,key) WHERE state IN ('pending','retry','in_flight');
 PRAGMA user_version = 2;
+`
+
+const upgradeV3 = `
+ALTER TABLE jobs ADD COLUMN chat_scope TEXT NOT NULL DEFAULT '';
+ALTER TABLE jobs ADD COLUMN chat_previous TEXT NOT NULL DEFAULT '';
+ALTER TABLE jobs ADD COLUMN chat_prompt TEXT NOT NULL DEFAULT '';
+ALTER TABLE jobs ADD COLUMN chat_answer TEXT NOT NULL DEFAULT '';
+ALTER TABLE jobs ADD COLUMN completion_state TEXT NOT NULL DEFAULT '';
+CREATE INDEX chat_history ON jobs(chat_scope,admitted_at) WHERE chat_prompt<>'';
+CREATE INDEX chat_completions ON jobs(next_at,key) WHERE completion_state='pending';
+CREATE INDEX chosen_project_submission ON jobs(explicit_id) WHERE kind='project_choice' AND state='chosen';
+PRAGMA user_version = 3;
 `
 
 type store struct {
@@ -221,7 +233,7 @@ func (s *store) initialize(ctx context.Context, endpoint, token string) error {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO destination VALUES (1, ?)", binding); err != nil {
 			return errors.New("cannot bind webhook state to ATO destination")
 		}
-	case 1, databaseVersion:
+	case 1, 2, databaseVersion:
 		var old string
 		if err := tx.QueryRowContext(ctx, "SELECT binding FROM destination WHERE singleton=1").Scan(&old); err != nil {
 			return errors.New("cannot read webhook destination binding")
@@ -232,9 +244,14 @@ func (s *store) initialize(ctx context.Context, endpoint, token string) error {
 	default:
 		return errors.New("unsupported webhook state version")
 	}
-	if version < databaseVersion {
+	if version < 2 {
 		if _, err := tx.ExecContext(ctx, upgradeV2); err != nil {
 			return errors.New("cannot migrate webhook state to version 2")
+		}
+	}
+	if version < 3 {
+		if _, err := tx.ExecContext(ctx, upgradeV3); err != nil {
+			return errors.New("cannot migrate webhook state to version 3")
 		}
 	}
 	// A previous process may have crossed the Feishu send boundary.
@@ -283,13 +300,13 @@ func insertAdmission(ctx context.Context, tx *sql.Tx, a admission, now time.Time
 	m := a.message
 	_, err := tx.ExecContext(ctx, `
 INSERT INTO jobs (key,fingerprint,provider,tenant,app,message_id,chat_id,sender_id,request,state,next_at,admitted_at,updated_at,
-                  kind,repo,parent_id,root_id,explicit_id,direct,notify)
-VALUES (?,?,?,?,?,?,?,?,COALESCE(?,X''),?,?,?,?,?,?,?,?,?,?,?)
+                  kind,repo,parent_id,root_id,explicit_id,direct,notify,chat_scope)
+VALUES (?,?,?,?,?,?,?,?,COALESCE(?,X''),?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(key) DO UPDATE SET conflict_count=jobs.conflict_count+1,
     conflict_at=excluded.admitted_at, conflict_fingerprint=excluded.fingerprint
 WHERE jobs.fingerprint<>excluded.fingerprint`,
 		a.key, a.fingerprint, m.provider, m.tenant, m.app, m.id, m.chat, m.sender, a.request, pending, t, t, t,
-		m.kind, a.repo, m.parent, m.root, m.target, m.direct, a.notify)
+		m.kind, a.repo, m.parent, m.root, m.target, m.direct, a.notify, a.chatScope)
 	return err
 }
 
@@ -301,14 +318,16 @@ type job struct {
 	state     string
 	attempts  int
 	ambiguous bool
+	chatScope string
+	natural   bool
 }
 
 func (s *store) due(ctx context.Context, now time.Time) (job, error) {
 	var j job
 	err := s.db.QueryRowContext(ctx, `
-SELECT key,request,state,attempts,ambiguous,provider,tenant,app,chat_id,sender_id,direct,repo FROM jobs
+SELECT key,request,state,attempts,ambiguous,provider,tenant,app,message_id,chat_id,sender_id,direct,repo,chat_scope,chat_prompt<>'' FROM jobs
 WHERE kind='' AND state IN ('pending','retry','in_flight') AND (state='in_flight' OR next_at<=?)
-ORDER BY next_at,admitted_at,key LIMIT 1`, now.UnixMilli()).Scan(&j.key, &j.request, &j.state, &j.attempts, &j.ambiguous, &j.message.provider, &j.message.tenant, &j.message.app, &j.message.chat, &j.message.sender, &j.message.direct, &j.repo)
+ORDER BY next_at,admitted_at,key LIMIT 1`, now.UnixMilli()).Scan(&j.key, &j.request, &j.state, &j.attempts, &j.ambiguous, &j.message.provider, &j.message.tenant, &j.message.app, &j.message.id, &j.message.chat, &j.message.sender, &j.message.direct, &j.repo, &j.chatScope, &j.natural)
 	if errors.Is(err, sql.ErrNoRows) {
 		return job{}, nil
 	}
@@ -327,6 +346,7 @@ WHERE key=? AND state=? AND attempts=?`,
 
 func (s *store) settle(ctx context.Context, j job, result outcome, next, now time.Time) error {
 	accepted := result.state == submitted || result.state == dispatchFailed
+	report := accepted || (j.natural && result.state != retry)
 	var reply string
 	if accepted {
 		reply = "ATO 已受理任务 " + result.taskID + "。单独发「状态」查你在此聊天最近受理的任务，引用本条查此任务。"
@@ -334,13 +354,24 @@ func (s *store) settle(ctx context.Context, j job, result outcome, next, now tim
 			reply = "ATO 已创建任务 " + result.taskID + "，启动失败。引用本条发送「状态」可查询。"
 		}
 	}
+	if j.natural {
+		switch result.state {
+		case submitted:
+			reply = "ATO 已受理任务 " + result.taskID + "。有最终结果后我会在这里回复。"
+		case rejected, conflict:
+			reply = "ATO 未受理这次任务。"
+		case uncertain:
+			reply = "暂时无法确认 ATO 是否已受理这次任务。"
+		}
+	}
 	written, err := s.db.ExecContext(ctx, `
 UPDATE jobs SET state=?, outcome=?, task_id=CASE WHEN ? THEN ? ELSE COALESCE(NULLIF(task_id,''), ?) END,
     reply_state=CASE WHEN notify=1 AND ? THEN 'pending' ELSE reply_state END,
     reply_text=CASE WHEN notify=1 AND ? THEN ? ELSE reply_text END,
+    completion_state=CASE WHEN ? THEN 'pending' ELSE completion_state END,
     ambiguous=?, next_at=?, updated_at=?
 WHERE key=? AND state=? AND attempts=?`, result.state, result.code, accepted, result.taskID, result.taskID,
-		accepted, accepted, reply,
+		report, report, reply, j.chatScope != "" && result.state == submitted,
 		result.ambiguous, next.UnixMilli(), now.UnixMilli(), j.key, inFlight, j.attempts)
 	return expectOne(written, err)
 }
@@ -394,7 +425,7 @@ func ReadStatus(ctx context.Context, dir, key string) ([]Status, error) {
 	}
 	defer db.Close()
 	var version int
-	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil || (version != 1 && version != databaseVersion) {
+	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil || version < 1 || version > databaseVersion {
 		return nil, errors.New("cannot read supported webhook state")
 	}
 	selectStatus := `

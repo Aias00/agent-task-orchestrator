@@ -163,6 +163,8 @@ type StatusRequest struct {
 	Target       TaskTarget
 	CheckHistory bool
 	Commands     InputPage
+	// Bound by the local REST gateway to its authenticated principal.
+	ResultBinding string `json:"-"`
 	// Set by the authorized host, never by public status request parsing.
 	IncludeRecovery bool `json:",omitempty"`
 }
@@ -399,6 +401,7 @@ const (
 	OpRuntimeStatus Operation = "runtime_status"
 	OpRuntimeDrain  Operation = "runtime_drain"
 	OpRepositories  Operation = "repositories"
+	OpWorktreeFacts Operation = "worktree_facts"
 	OpValidate      Operation = "validate"
 	OpSubmit        Operation = "submit"
 	OpList          Operation = "list"
