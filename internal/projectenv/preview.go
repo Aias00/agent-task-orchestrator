@@ -148,6 +148,17 @@ func (c checkout) stop(ctx context.Context, r *environmentRecord) error {
 	return saveRecord(c.dir, *r)
 }
 
+func (r *environmentRecord) rememberLaunch(key ports.RequestKey, action ports.ResourceAction) {
+	if key == "" {
+		return
+	}
+	if r.Launches == nil {
+		r.Launches = make(map[ports.RequestKey]environmentReceipt)
+	}
+	result := r.View
+	r.Launches[key] = environmentReceipt{Action: action, Launch: r.Launch, Result: &result}
+}
+
 func (n Node) start(ctx context.Context, c checkout, r *environmentRecord, d Declaration, key ports.RequestKey) error {
 	run := filepath.Join(c.dir, "run")
 	if err := os.RemoveAll(run); err != nil {
@@ -159,21 +170,36 @@ func (n Node) start(ctx context.Context, c checkout, r *environmentRecord, d Dec
 	expires := time.Now().UTC().Add(time.Duration(d.TTLSeconds) * time.Second)
 	r.Launch, r.Output = key, d.Output
 	r.View.State, r.View.ExpiresAt, r.View.Failure = "starting", &expires, ""
+	r.rememberLaunch(key, ports.ResourceStart)
 	if err := saveRecord(c.dir, *r); err != nil {
 		return err
 	}
 	plan := launchPlan{Node: n.ID, Target: c.target, Launch: key, Declaration: d}
-	spawn := spawnSupervisor
-	if n.spawn != nil {
-		spawn = n.spawn
-	}
-	id, err := spawn(ctx, n.Root, plan)
+	id, err := n.spawnPreview(ctx, plan)
 	if err != nil {
 		r.View.State, r.View.ExpiresAt, r.View.Failure = "failed", nil, ports.ErrLaunchFailed
+		r.rememberLaunch(key, ports.ResourceStart)
 		return errors.Join(err, saveRecord(c.dir, *r))
 	}
 	r.Supervisor = &id
 	return saveRecord(c.dir, *r)
+}
+
+func (n Node) spawnPreview(ctx context.Context, plan launchPlan) (ports.ProcessIdentity, error) {
+	if n.sandbox == nil {
+		return spawnSupervisor(ctx, n.Root, plan)
+	}
+	id, err := (platform.Inspector{}).Identify(ctx, os.Getpid())
+	if err != nil {
+		return id, err
+	}
+	go func() {
+		err := n.runPreview(context.Background(), plan)
+		if n.previewDone != nil {
+			n.previewDone(err)
+		}
+	}()
+	return id, nil
 }
 
 func spawnSupervisor(ctx context.Context, root string, plan launchPlan) (ports.ProcessIdentity, error) {
@@ -280,6 +306,8 @@ func (n Node) runPreview(ctx context.Context, plan launchPlan) error {
 			var api *ports.APIError
 			if errors.As(execErr, &api) {
 				r.View.Failure = api.Code
+			} else if platform.SandboxSetupFailure(result) {
+				r.View.Failure = ports.ErrUnsupportedCapability
 			}
 		}
 		r.Output = ""
@@ -300,7 +328,7 @@ func (n Node) preparePreview(ctx context.Context, executor platform.Executor, c 
 			return ports.SandboxedExec{}, err
 		}
 	}
-	sandbox := n.Sandbox
+	sandbox := n.sandbox
 	if sandbox == nil {
 		sandbox = platform.Sandboxes{Exec: executor, Home: run, ATOState: n.Root, CodexHome: n.Root}
 	}

@@ -140,3 +140,8 @@ func (t *transaction) SaveRequest(actor ports.PrincipalID, key ports.RequestKey,
 	return t.exec("INSERT INTO collab_requests(principal,request_key,digest,receipt) VALUES($1,$2,$3,$4)",
 		actor, key, digest, string(doc))
 }
+
+func (t *transaction) SettleRequest(actor ports.PrincipalID, key ports.RequestKey, digest ports.SHA256, result ports.JSONDocument) error {
+	return t.one(ports.ErrStaleRequest, "UPDATE collab_requests SET receipt=$1 WHERE principal=$2 AND request_key=$3 AND digest=$4",
+		string(result), actor, key, digest)
+}

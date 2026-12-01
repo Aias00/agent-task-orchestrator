@@ -43,13 +43,14 @@ type SurfaceAcceptance struct {
 	Product    ports.ProductID  `json:"product_id"`
 	Run        ports.RunID      `json:"run_id"`
 	Generation ports.Generation `json:"generation"`
-	Input      ports.SHA256     `json:"input_sha256"`
+	Input      ports.SHA256     `json:"input_sha256,omitempty"`
 }
 
 type TaskSurfaceRow struct {
 	Acceptance  *SurfaceAcceptance  `json:"acceptance,omitempty"`
 	ID          ports.TaskID        `json:"task_id"`
 	Parent      *ports.TaskID       `json:"parent_task_id"`
+	Node        *ports.NodeID       `json:"node,omitempty"`
 	Kind        ports.TaskKind      `json:"kind"`
 	Name        string              `json:"name,omitempty"`
 	Repo        ports.RepoAlias     `json:"repo,omitempty"`
@@ -79,8 +80,9 @@ type TaskSurfaceAction struct {
 }
 
 type TaskSurfaceProduct struct {
-	ID     ports.ProductID `json:"product_id"`
-	Commit ports.GitOID    `json:"commit,omitempty"`
+	ID                ports.ProductID `json:"product_id"`
+	Commit            ports.GitOID    `json:"commit,omitempty"`
+	ContinuationReady bool            `json:"continuation_ready,omitempty"`
 }
 
 type TaskDependency struct {
@@ -144,6 +146,16 @@ func MemberSurfaceView(p ports.ParentSnapshot, member ports.ChildSnapshot) ports
 		Execution: ports.ExecutionView{Source: "parent_checkpoint", Inputs: member.Input,
 			Explanation: ports.Explanation{Dependencies: parent.DependencyEvidence(p, member)}},
 		SurfaceMember: &member, SurfaceStopped: p.Stop,
+	}
+	if b.Kind == ports.FinalTask {
+		view.SurfaceNode = p.Definition.FinalExecution
+	} else {
+		for _, child := range p.Definition.Children {
+			if child.Name == b.ChildName {
+				view.SurfaceNode = child.Execution
+				break
+			}
+		}
 	}
 	if historical := member.Observation; historical != nil && historical.Run != nil &&
 		member.RunID != nil && historical.Run.Binding.RunID == *member.RunID &&
@@ -209,8 +221,14 @@ func surfaceRow(view ports.StatusView, inbox *ports.Page[ports.Question], includ
 	b := view.Task.Task
 	out := TaskSurfaceRow{ID: b.ID, Parent: b.ParentID, Kind: b.Kind, Name: b.ChildName, Owner: b.Owner,
 		Repo: b.Repository.Alias, Generation: b.Generation, Epoch: b.ControlEpoch, Actions: []TaskSurfaceAction{}}
+	if b.Node != nil {
+		out.Node = &b.Node.Node
+	}
 	if view.Parent != nil {
 		out.Epoch = &view.Parent.Epoch
+	}
+	if out.Node == nil && view.SurfaceMember != nil {
+		out.Node = view.SurfaceNode
 	}
 	f := factsFromView(view)
 	if f.RunID == nil {
@@ -223,6 +241,18 @@ func surfaceRow(view ports.StatusView, inbox *ports.Page[ports.Question], includ
 	if f.Task.Blocker != nil && !surfaceLabel.MatchString(string(*f.Task.Blocker)) {
 		f.Task.Blocker = nil
 	}
+	if b.Kind == ports.StandaloneTask && view.Run != nil && view.Run.State == ports.RunSettled {
+		fields := record.Get[record.Object](record.Object{"status": view.Document}, "status")
+		product := record.Get[record.Object](fields, "product")
+		id := record.Get[ports.ProductID](product, "product_id")
+		run := record.Get[ports.RunID](product, "run_id")
+		if contract.ValidProduct(id) && run == view.Run.Binding.RunID {
+			commit := record.Get[ports.GitOID](product, "commit")
+			out.Product = &TaskSurfaceProduct{ID: id, Commit: commit,
+				ContinuationReady: contract.ValidOID(commit) && task.StandaloneProductGate(view, run, id) == "passed"}
+			out.Acceptance = &SurfaceAcceptance{Product: id, Run: run}
+		}
+	}
 	if m := view.SurfaceMember; m != nil {
 		f.RunID, f.Stop = m.RunID, view.SurfaceStopped || f.Stop
 		if view.Run == nil && m.RunID == nil {
@@ -230,7 +260,8 @@ func surfaceRow(view ports.StatusView, inbox *ports.Page[ports.Question], includ
 		}
 		if p := m.Artifact; p != nil && m.RunID != nil && p.RunID == *m.RunID && p.Generation == m.Generation &&
 			p.TaskID == b.ID && m.State != "invalidated" && m.State != "invalidating" && m.State != "resetting" {
-			out.Product = &TaskSurfaceProduct{ID: p.ProductID, Commit: p.Commit}
+			out.Product = &TaskSurfaceProduct{ID: p.ProductID, Commit: p.Commit,
+				ContinuationReady: m.State == "passed" && !f.Stop && m.Manifest != nil && contract.ValidOID(p.Commit)}
 			if m.Manifest != nil && contract.ValidSHA(m.Manifest.Digest) {
 				out.Acceptance = &SurfaceAcceptance{Product: p.ProductID, Run: p.RunID, Generation: m.Generation, Input: m.Manifest.Digest}
 			}

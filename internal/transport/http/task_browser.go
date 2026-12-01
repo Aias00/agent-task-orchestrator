@@ -219,9 +219,14 @@ func (b *taskBrowser) mutate(ctx context.Context, w http.ResponseWriter, r *http
 		if note := r.PostForm.Get("evidence"); note != "" {
 			args["evidence"] = note
 		}
-		if product := r.PostForm.Get("product_id"); product != "" {
-			args["product_id"], args["run_id"] = product, r.PostForm.Get("run_id")
-			args["generation"], args["input_sha256"] = r.PostForm.Get("generation"), r.PostForm.Get("input_sha256")
+		product, run := r.PostForm.Get("product_id"), r.PostForm.Get("run_id")
+		if product == "" || run == "" {
+			http.Error(w, "Bad request", http.StatusBadRequest)
+			return
+		}
+		args["product_id"], args["run_id"] = product, run
+		if hash := r.PostForm.Get("input_sha256"); hash != "" {
+			args["generation"], args["input_sha256"] = r.PostForm.Get("generation"), hash
 		}
 	case "input_add":
 		op = ports.OpInputAdd

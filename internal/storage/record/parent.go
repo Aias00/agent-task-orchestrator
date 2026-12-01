@@ -140,7 +140,16 @@ func DecodeParent(id ports.TaskID, owner ports.PrincipalID, spec string, digest 
 		}
 		p.Definition.Children = append(p.Definition.Children, ports.ChildDefinition{Name: n.ID, DependsOn: n.Depends, Execution: n.NodeID, Spec: sp})
 	}
+	if err := p.readGraph(); err != nil {
+		return p, err
+	}
 	names := append([]string(nil), specWire.Order...)
+	if len(p.Graph) > 0 {
+		names = make([]string, 0, len(p.Definition.Children))
+		for _, child := range p.Definition.Children {
+			names = append(names, child.Name)
+		}
+	}
 	if len(names) == 0 {
 		for name := range p.Nodes {
 			if name != Final {

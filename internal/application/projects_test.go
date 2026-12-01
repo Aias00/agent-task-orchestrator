@@ -443,3 +443,70 @@ func TestProjectCoreDispatchAttemptFencesLateReceipt(t *testing.T) {
 	projectCode(t, <-out, ports.ErrLeaseLost)
 	projectMust(t, sqlite.DowngradeProjects(ctx, f.path, "fixture", false))
 }
+
+func TestCollaborationDeliveryDispatchRejectsOnlyConfirmedAbsence(t *testing.T) {
+	f := projectSetup(t)
+	ctx := t.Context()
+	repo := ports.Repository{Alias: "demo", Root: "/fixture", Key: "/fixture/.git"}
+	root := ports.TaskBinding{ID: "task-00000000000000000000000000000002", Kind: ports.StandaloneTask, Owner: operator.Principal}
+	for _, tc := range []struct {
+		name    string
+		err     error
+		initial ports.DispatchState
+	}{
+		{"denied", contract.Error(ports.ErrInvalidSpec, nil), ports.DispatchDenied},
+		{"lost", context.DeadlineExceeded, ports.DispatchUnknown},
+		{"rejected-with-commit", contract.Error(ports.ErrForbidden, nil), ports.DispatchAccepted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			i := f.issue(t, ports.RequestKey(tc.name+"-issue"), tc.name)
+			out, err := f.app.QueueIssueDispatch(ctx, operator, ports.QueueIssueDispatch{
+				IssueMutation: ports.IssueMutation{Issue: i.ID, Key: ports.RequestKey(tc.name + "-queue"), Expected: 1},
+				Repository:    "demo", Spec: ports.JSONDocument(`{"objective":"fixture"}`), Purpose: "delivery"})
+			projectMust(t, err)
+			submissions := 0
+			f.app.Tasks = projectDispatchFixture{repo: repo,
+				submit: func(_ context.Context, _ ports.Caller, q ports.SubmitRequest) (ports.SubmissionReceipt, error) {
+					submissions++
+					if *q.Key != ports.RequestKey(out.ID) {
+						t.Fatal("request key changed")
+					}
+					return ports.SubmissionReceipt{}, tc.err
+				},
+				lookup: func(_ context.Context, _ ports.Caller, q ports.SubmitRequest) (*ports.TaskBinding, error) {
+					if *q.Key != ports.RequestKey(out.ID) || q.ExpectedRepository == nil || *q.ExpectedRepository != repo {
+						t.Fatal("lookup changed frozen admission")
+					}
+					if tc.name == "denied" {
+						return nil, nil
+					}
+					return &root, nil
+				}}
+			got, err := f.app.DispatchProjectIntent(ctx, out.ID)
+			projectMust(t, err)
+			if got.State != tc.initial {
+				t.Fatalf("initial receipt = %+v", got)
+			}
+			if got.State == ports.DispatchUnknown {
+				projectMust(t, f.app.Repository.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
+					d, err := tx.Dispatch(out.ID)
+					if err != nil {
+						return err
+					}
+					d.LeaseUntil = time.Time{}
+					return tx.UpdateDispatch(d, d.Attempt)
+				}))
+				got, err = f.app.DispatchProjectIntent(ctx, out.ID)
+				projectMust(t, err)
+				if got.State != ports.DispatchAccepted || got.Root != root.ID {
+					t.Fatalf("lost response did not reconcile: %+v", got)
+				}
+				// The next case uses a distinct authoritative root.
+				root.ID = "task-00000000000000000000000000000003"
+			}
+			if submissions != 1 {
+				t.Fatalf("submitted %d times", submissions)
+			}
+		})
+	}
+}

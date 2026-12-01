@@ -3,6 +3,7 @@ package webhook
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 )
 
@@ -170,5 +172,70 @@ func TestInsightsChannelsTelegramReceiptReplayAndRevocation(t *testing.T) {
 	}
 	if !revoked || !ambiguous {
 		t.Fatalf("revocation or ambiguous delivery receipt not stored: %+v", rows)
+	}
+}
+
+func TestCollaborationDeliveryTelegramExistingTaskRoute(t *testing.T) {
+	const chat = "-1000000123456"
+	const botToken = "123456789:synthetic_bot_token_fixture"
+	const secret = "synthetic_webhook_secret"
+	t.Setenv("ATO_WEBHOOK_BEARER", fixtureBearer)
+	t.Setenv("ATO_TELEGRAM_BOT_TOKEN", botToken)
+	t.Setenv("ATO_TELEGRAM_WEBHOOK_SECRET", secret)
+	dir := filepath.Join(t.TempDir(), "state")
+	cfg, err := compileSettings(config{StateDir: dir, ATOURL: "http://127.0.0.1:8765",
+		TaskWebURL: "https://tasks.example.invalid", ATOTokenEnv: "ATO_WEBHOOK_BEARER",
+		Telegram: &telegramConfig{TokenEnv: "ATO_TELEGRAM_BOT_TOKEN", WebhookSecretEnv: "ATO_TELEGRAM_WEBHOOK_SECRET",
+			Routes: map[string]telegramRouteConfig{chat: {SenderIDs: []string{"321"}, TaskIDs: []string{fixtureTaskID}, Repo: "demo", Spec: json.RawMessage(fixtureSpec)}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := openFixtureStore(t, dir, cfg.endpoint)
+	h := newIngress(db, cfg)
+	status := func(id int, target string) {
+		t.Helper()
+		raw := fmt.Sprintf(`{"update_id":%d,"message":{"message_id":%d,"chat":{"id":%s,"type":"supergroup"},"from":{"id":321,"is_bot":false},"text":%q}}`,
+			id, id, chat, "/ato status "+target)
+		r := httptest.NewRequest(http.MethodPost, telegramPath, strings.NewReader(raw))
+		r.Header.Set(telegramSecretHeader, secret)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("Telegram callback: %d", rec.Code)
+		}
+	}
+	ato := newSubmitter(cfg.endpoint, cfg.token)
+	reads := 0
+	ato.client.Transport = staticTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != submitPath+"/"+fixtureTaskID+"/surface" {
+			t.Fatalf("wrong Telegram status target: %s", r.URL.Path)
+		}
+		reads++
+		w := httptest.NewRecorder()
+		writeJSON(w, envelope.OK(presentation.TaskSurface{Version: 1,
+			Task: presentation.TaskSurfaceRow{ID: fixtureTaskID, Repo: "demo", Status: "blocked"}}))
+		return w.Result(), nil
+	})
+	var replies []string
+	w := conversationWorker{store: db, cfg: cfg, ato: ato, now: func() time.Time { return time.Now().Add(time.Minute) },
+		send: func(_ context.Context, r replyIntent) (string, string) {
+			replies = append(replies, r.text)
+			return strconv.Itoa(50 + len(replies)), "sent"
+		}}
+	status(10, fixtureTaskID)
+	stepFixture(t, w.step)
+	stepFixture(t, w.step)
+	status(11, otherTaskID)
+	stepFixture(t, w.step)
+	stepFixture(t, w.step)
+	if reads != 1 || len(replies) != 2 || !strings.Contains(replies[0], cfg.taskWebURL+"/tasks/"+fixtureTaskID) || replies[1] != conversationHelp {
+		t.Fatalf("Telegram grant and missing binding: %d %+v", reads, replies)
+	}
+	status(12, fixtureTaskID)
+	stepFixture(t, w.step)
+	delete(cfg.telegram.routes[chat].taskIDs, fixtureTaskID)
+	stepFixture(t, w.step)
+	if reads != 1 || len(replies) != 2 {
+		t.Fatalf("Telegram sent a queued status after route grant removal: %d %+v", reads, replies)
 	}
 }

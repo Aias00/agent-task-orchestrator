@@ -252,6 +252,22 @@ func (s *Store) AppendClusterInput(ctx context.Context, b ports.TaskBinding, i p
 			return e
 		}
 		r, created, e := record.AppendInput(s.Codec, rows, b.ID, i.Caller.Principal, i.Caller.Origin, req, func() error {
+			if expected := req.ExpectedProduct; expected != nil {
+				if t.Desired == "stop" {
+					return record.Error(ports.ErrStopped)
+				}
+				if t.Status != "blocked" || t.Snapshot == nil {
+					return record.Error(ports.ErrNotResumable)
+				}
+				fields := record.Get[record.Object](record.Object{"status": t.Snapshot.Document}, "status")
+				product := record.Get[record.Object](fields, "product")
+				execution := record.Get[record.Object](fields, "execution")
+				if record.Get[ports.ProductID](product, "product_id") != expected.ProductID ||
+					record.Get[ports.RunID](product, "run_id") != expected.RunID ||
+					record.Get[ports.RunID](execution, "run_id") != expected.RunID {
+					return record.Error(ports.ErrProductChanged)
+				}
+			}
 			if t.Status == "completed" {
 				return record.Error(ports.ErrInputTaskCompleted)
 			}

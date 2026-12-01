@@ -96,6 +96,14 @@ func (s *Store) EnqueueParentControl(ctx context.Context, a ports.ParentControlA
 		for _, reserved := range []string{"_control_epoch", "_generation", "_run_id", "_input_sha256", "node_id"} {
 			delete(args, reserved)
 		}
+		if a.Kind == ports.CommandResume && record.Get[bool](args, "automatic") {
+			if p.Stop {
+				return record.Error(ports.ErrStopped)
+			}
+			if p.Status != "blocked" {
+				return record.Error(ports.ErrNotResumable)
+			}
+		}
 		target := p.Task.ID
 		var member *ports.ChildSnapshot
 		if a.ChildName != nil {
@@ -274,4 +282,20 @@ func (s *Store) SettleParentCommand(ctx context.Context, f ports.ParentFence, c 
 		}
 		return changed(ctx, tx, ports.ErrLeaseLost, "UPDATE ato_cluster.workflow_commands SET state=$1,result=$2::jsonb WHERE id=$3 AND state='executing'", c.State, string(c.Result), c.ID)
 	})
+}
+
+// FindParentControlRequest reads the frozen command admitted by the controller.
+func (s *Store) FindParentControlRequest(ctx context.Context, i ports.RequestIntent) (out *ports.AdmissionReceipt, err error) {
+	err = s.tx(ctx, true, true, func(tx pgx.Tx) error {
+		doc, err := s.request(ctx, tx, i)
+		if err != nil || doc == nil {
+			return err
+		}
+		r, err := s.parentAdmission(ctx, tx, doc)
+		if err == nil {
+			out = &r
+		}
+		return err
+	})
+	return
 }

@@ -54,6 +54,13 @@ func parentSchema(ctx context.Context, taskDB string, create, rollback bool) err
 	defer lease.Release()
 	return initialize(ctx, path, create, func(tx *sql.Tx, v int) error {
 		if rollback {
+			var revised bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM workflows WHERE json_type(state_json,'$.graph_revisions') IS NOT NULL)").Scan(&revised); err != nil {
+				return err
+			}
+			if revised {
+				return record.Error(ports.ErrRuntimeHandoverIncompatible)
+			}
 			if v == 2 {
 				return nil
 			}
@@ -344,6 +351,13 @@ func (s *Parents) SaveTransition(ctx context.Context, change ports.ParentTransit
 	if change.Lease != nil || change.Before.Task.ID != change.After.Task.ID || !taskIDPattern.MatchString(string(change.Before.Task.ID)) {
 		return record.Error(ports.ErrBindingChanged)
 	}
+	if change.GraphChange {
+		maintenance, err := lock(ctx, s.taskDB+".maintenance.lock", false, true)
+		if err != nil {
+			return err
+		}
+		defer maintenance.Release()
+	}
 	return s.write(ctx, func(tx *sql.Tx) error {
 		p, e := s.parent(ctx, tx, change.Before.Task.ID)
 		if e != nil {
@@ -367,13 +381,48 @@ func (s *Parents) SaveTransition(ctx context.Context, change ports.ParentTransit
 		if e != nil {
 			return e
 		}
-		if state.Mirror != oldMirror || state.Backend != oldBackend || len(p.Nodes) != len(state.Nodes) ||
-			!record.SameParentOrigin(p, state) {
+		if state.Mirror != oldMirror || state.Backend != oldBackend || !record.SameParentOrigin(p, state) {
 			return record.Error(ports.ErrBindingChanged)
 		}
-		for name, n := range p.Nodes {
-			if record.Get[ports.TaskID](n, "task_id") != record.Get[ports.TaskID](state.Nodes[name], "task_id") {
-				return record.Error(ports.ErrBindingChanged)
+		additions, e := record.GraphAdditions(p, state)
+		if e != nil {
+			return e
+		}
+		if (len(p.Graph) != len(state.Graph)) != change.GraphChange {
+			return record.Error(ports.ErrBindingChanged)
+		}
+		for _, child := range additions {
+			id := child.Task.ID
+			local, e := open(ctx, s.taskDB, ports.LocalSchemaVersion, ports.ErrLocalSchemaMismatch, true)
+			if e != nil {
+				return e
+			}
+			e = local.read(ctx, func(taskTx *sql.Tx) error {
+				var exists bool
+				if e := taskTx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?)", id).Scan(&exists); e != nil {
+					return e
+				}
+				if exists {
+					return record.Error(ports.ErrTaskIDCollision)
+				}
+				return nil
+			})
+			closeErr := local.Close()
+			if e != nil {
+				return e
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+			var exists bool
+			if e = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM workflows WHERE id=? UNION ALL SELECT 1 FROM workflow_tasks WHERE task_id=?)", id, id).Scan(&exists); e != nil {
+				return e
+			}
+			if exists {
+				return record.Error(ports.ErrTaskIDCollision)
+			}
+			if _, e = tx.ExecContext(ctx, "INSERT INTO workflow_tasks(task_id,workflow_id) VALUES(?,?)", id, p.Task.ID); e != nil {
+				return e
 			}
 		}
 		state.Notifications = p.Notifications

@@ -33,7 +33,15 @@ type Service struct {
 // NewHandler returns the authenticated HTTP handler including MCP when configured.
 func (s *Service) NewHandler() http.Handler {
 	if s.Gateway.Backend.Projects == nil {
-		s.Ops = catalog.WithoutWorkbench(s.Ops)
+		without := catalog.WithoutWorkbench(s.Ops)
+		if s.Gateway.Backend.Resources != nil {
+			for op, meta := range s.Ops {
+				if catalog.IsResourceOperation(op) {
+					without[op] = meta
+				}
+			}
+		}
+		s.Ops = without
 	}
 	s.routes = catalog.RoutesFor(s.Ops)
 	var inner http.Handler = http.HandlerFunc(s.dispatch)
@@ -107,7 +115,7 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 	if !res.OK && res.Error != nil && res.Error.Code == ports.ErrAuthRequired {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 	}
-	if rt.Operation == ports.OpSubmit || rt.Operation == ports.OpResume {
+	if rt.Operation == ports.OpSubmit || rt.Operation == ports.OpResume || rt.Operation == catalog.OpTriggerFire {
 		if res.OK {
 			status = 202
 		}
@@ -123,11 +131,11 @@ func (s *Service) parseRequest(r *http.Request, rt catalog.Route, vars map[strin
 	if r.Method == "GET" {
 		seen := map[string]bool{}
 		query := r.URL.Query()
-		_, collaboration := catalog.WorkbenchFields[rt.Operation]
+		collaboration := catalog.WorkbenchOperation(rt.Operation)
 		if rt.Operation == ports.OpTaskSurface || collaboration {
 			var err error
 			query, err = url.ParseQuery(r.URL.RawQuery)
-			if _, overridesTask := query["task_id"]; err != nil || overridesTask {
+			if _, overridesTask := query["task_id"]; err != nil || rt.Operation == ports.OpTaskSurface && overridesTask {
 				return nil, &ports.APIError{Code: ports.ErrUsage}
 			}
 		}

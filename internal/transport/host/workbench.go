@@ -2,9 +2,7 @@ package host
 
 import (
 	"context"
-	"errors"
 	"maps"
-	"os"
 	"slices"
 	"time"
 
@@ -16,39 +14,11 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
 
-
-
-func (s *Services) openProjects(ctx context.Context) error {
-	if s.App.NodeStore {
-		return nil
-	}
-	if _, err := os.Stat(sqlite.ProjectPath(s.Layout.TasksDB)); errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	store, err := sqlite.OpenProjects(ctx, s.Layout.TasksDB, projectControlID(), false)
-	if err != nil {
-		var api *ports.APIError
-		if errors.As(err, &api) && api.Code == ports.ErrUnsupportedVersion {
-			// Continue serving existing task interfaces until an explicit upgrade.
-			return nil
-		}
-		return err
-	}
-	s.ProjectStore = store
-	s.Gateway.Backend.Projects = &application.Projects{Repository: store, Tasks: application.NativeProjectTasks{
-		Authorizer: s.Gateway.Backend.Authorizer, Backend: s.App,
-	}}
-	s.Gateway.Backend.Projects.ResolveAttachment = s.resolveGitAttachment
-	return nil
-}
-
 func (s *Services) MigrateProjects(ctx context.Context, cfg auth.Config) (ports.Project, error) {
 	if s.App.NodeStore {
 		return ports.Project{}, contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
-	if err := sqlite.MigrateProjects(ctx, s.Layout.TasksDB, projectControlID()); err != nil {
+	if err := sqlite.MigrateProjects(ctx, s.Layout.TasksDB, LocalProjectControl()); err != nil {
 		return ports.Project{}, err
 	}
 	if s.ProjectStore == nil {
@@ -67,40 +37,28 @@ func (s *Services) MigrateProjects(ctx context.Context, cfg auth.Config) (ports.
 	return a.DefaultLocalProject(ctx, auth.LocalCaller(), aliases)
 }
 
-func (s *Services) ConfigureProjectTasks(cfg auth.Config) {
-	if a := s.Gateway.Backend.Projects; a != nil {
-		a.Tasks = application.NativeProjectTasks{Authorizer: s.Gateway.Backend.Authorizer, Backend: s.App,
-			Reload: func(ctx context.Context, c ports.Caller) (context.Context, error) {
-				if c == auth.LocalCaller() {
-					return ctx, nil
-				}
-				p := cfg.Principals[c.Principal]
-				if p.Name != c.Principal || p.Authority != c.Authority {
-					return ctx, contract.Error(ports.ErrForbidden, nil)
-				}
-				return auth.WithPrincipal(ctx, p), nil
-			},
-		}
-	}
-}
-
-func (s *Services) resolveGitAttachment(ctx context.Context, c ports.Caller, ref ports.GitAttachment) (string, error) {
+func (s *Services) resolveGitAttachment(ctx context.Context, c ports.Caller, ref ports.GitAttachment, source *ports.GitAttachmentSource) (out ports.GitAttachmentData, err error) {
 	grant, err := s.Gateway.Backend.Authorizer.Authorize(ctx, ports.AuthorityRequest{
 		Caller: c, Operation: ports.OpRepositories, Repo: &ref.Repository,
 	})
 	if err != nil {
-		return "", err
+		return out, err
 	}
 	if grant.Repo == nil || grant.Repo.Alias != ref.Repository {
-		return "", contract.Error(ports.ErrNotFound, nil)
+		return out, contract.Error(ports.ErrNotFound, nil)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	current, err := s.App.ResolveRepository(ctx, grant.Repo.Root)
 	if err != nil || !repoMatches(current, *grant.Repo) {
-		return "", contract.Error(ports.ErrBindingChanged, nil)
+		return out, contract.Error(ports.ErrBindingChanged, nil)
 	}
-	return gitops.ReadGitAttachment(ctx, current, ref)
+	out.Source.Repository = current
+	if source != nil && *source != out.Source {
+		return out, contract.Error(ports.ErrBindingChanged, nil)
+	}
+	out.Text, err = gitops.ReadGitAttachment(ctx, current, ref)
+	return out, err
 }
 
 func EnrollProjects(ctx context.Context, repo ports.ProjectRepository, cfg auth.Config) error {

@@ -109,7 +109,7 @@ func RoutesFor(ops map[ports.Operation]OperationMeta) []Route {
 		allowed[op] = true
 	}
 	var out []Route
-	for _, r := range append(append([]Route{}, LocalRoutes...), ClusterRoutes...) {
+	for _, r := range append(append(append([]Route{}, LocalRoutes...), ClusterRoutes...), automationRoutes...) {
 		if allowed[r.Operation] {
 			out = append(out, r)
 		}

@@ -145,6 +145,9 @@ type IssueEvent struct {
 	Related  IssueID          `json:"related_issue_id,omitempty"`
 	Dispatch DispatchID       `json:"dispatch_id,omitempty"`
 	Effect   *IssueTaskEffect `json:"task_effect,omitempty"`
+	Evidence *TeamTaskFacts   `json:"evidence,omitempty"`
+	Repair   *IssueRepair     `json:"repair,omitempty"`
+	VCS      *VCSFact         `json:"vcs,omitempty"`
 }
 
 type ProjectAccess string
@@ -181,13 +184,38 @@ type LinkIssueTask struct {
 	Share   bool
 }
 
+type DispatchPlan struct {
+	Objective  string   `json:"objective"`
+	Inputs     []string `json:"inputs,omitempty"`
+	Outputs    []string `json:"outputs"`
+	Acceptance []string `json:"acceptance"`
+}
+
+type Continuation struct {
+	Target     TeamTaskTarget `json:"target"`
+	Run        RunID          `json:"run_id"`
+	Product    ProductID      `json:"product_id"`
+	Generation Generation     `json:"generation"`
+	Material   string         `json:"material"`
+}
+
+type ContinuationEvidence struct {
+	Continuation
+	Commit        GitOID    `json:"commit"`
+	InputRevision *Revision `json:"input_revision,omitempty"`
+	InputSHA      SHA256    `json:"input_sha256,omitempty"`
+}
+
 type QueueIssueDispatch struct {
 	IssueMutation
-	Repository RepoAlias
-	Node       *NodeID
-	Spec       JSONDocument
-	Purpose    string
-	Share      bool
+	Agents       []TeamPlacement `json:",omitempty"`
+	Plan         *DispatchPlan   `json:",omitempty"`
+	Continuation *Continuation   `json:",omitempty"`
+	Repository   RepoAlias
+	Node         *NodeID
+	Spec         JSONDocument
+	Purpose      string
+	Share        bool
 }
 
 type DispatchState string
@@ -207,6 +235,16 @@ type DispatchReceipt struct {
 	State   DispatchState `json:"state"`
 	Root    TaskID        `json:"root_task_id,omitempty"`
 	Failure ErrorCode     `json:"failure,omitempty"`
+}
+
+type IssueDispatchDetail struct {
+	DispatchReceipt
+	Actor        PrincipalID           `json:"actor"`
+	Purpose      string                `json:"purpose"`
+	Repository   RepoAlias             `json:"repo"`
+	Agents       []BoundTeamAgent      `json:"agents,omitempty"`
+	Plan         *DispatchPlan         `json:"plan,omitempty"`
+	Continuation *ContinuationEvidence `json:"continuation,omitempty"`
 }
 
 // ProjectCommands and ProjectQueries are the shared application boundary for

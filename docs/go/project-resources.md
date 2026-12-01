@@ -1,6 +1,6 @@
 # 项目资源与任务预览
 
-Go 本机入口使用项目协作库 v2。初始化常规任务库后，用当前配置的仓库别名运行一次显式迁移。已有协作库须沿用原来的控制端标识，可通过 `ATO_PROJECT_CONTROL_ID` 指定。任务库和 Python 入口继续使用原状态版本。
+Go 本机和团队入口使用项目协作库 v4。初始化常规任务库后，用当前配置的仓库别名运行一次显式迁移。已有协作库须沿用原来的控制端标识，可通过 `ATO_PROJECT_CONTROL_ID` 指定。任务库和 Python 入口继续使用原状态版本。
 
 ```sh
 export ATO_REPO_ALIAS=demo ATO_REPO_ROOT=/abs/path/to/repo
@@ -38,13 +38,15 @@ ato project resources content --args '{"project_id":"PROJECT_ID","resource_id":"
 ]
 ```
 
-进程使用原生沙箱、私有输出目录及受限环境，网络关闭。内容通过鉴权后的 ATO 操作读取，响应中的 `data` 是 Base64。项目权限、仓库许可、任务绑定、资源节点和有效期共同决定访问。资源和进程记录保存在所属宿主。本机运行器只接受 `local` 节点。
+进程使用原生沙箱、私有输出目录及受限环境，网络关闭。内容通过鉴权后的 ATO 操作读取，响应中的 `data` 是 Base64。项目权限、仓库许可、任务绑定、资源节点和有效期共同决定访问。快照清单和访问记录保存在项目协作库，预览进程和清理回执保存在执行节点。本机运行器使用 `local`。团队控制端经认证 RPC 使用任务的冻结节点。团队快照从当前授权的一个节点捕获，节点需运行支持项目资源操作的 Go 服务。
 
 - `prepare` 只创建或恢复隔离工作树。
 - `stop` 立即关闭内容访问并核验进程组已经退出，保留工作树。
 - `cleanup` 关闭访问、清理进程和预览工作树，同时保留历史回执。
-- `revoke` 撤销资源版本和快照载荷，随后清理该版本的环境。同一个请求键可重试清理。
+- `revoke` 撤销资源版本和快照载荷，随后清理该版本的环境。同一个请求键可重试清理。节点失联时协作库仍撤销访问，恢复连接后可从项目页重试清理。
 - `status` 报告最近状态。出现 `recovery_required` 时可用 `stop` 核对进程身份，然后用新请求键启动。身份无法证实时保留原记录并返回 `CLEANUP_BLOCKED`。
 - `member` 让本机操作者授予或撤销已通过工作台服务配置认证的主体的项目资格。参数为 `project_id`、`principal`、`role`、`active` 和可选的 `request_id`。
 
-工作台与 CLI 共用应用命令。HTTP 写入使用 `Idempotency-Key`。资源列表和捕获分别使用 `GET`、`POST /api/v1/projects/{project_id}/resources`。撤销使用 `POST /api/v1/projects/{project_id}/resources/{resource_id}/revoke`。环境状态和动作分别使用 `GET`、`POST /api/v1/projects/{project_id}/resources/{resource_id}/environments/{task_id}`，动作正文携带 `node` 和 `action`。内容在同一路径下增加 `/content`，查询参数携带 `node` 和可选的 `path`。
+工作台、CLI 和 MCP 共用应用命令。节点列表使用 `GET /api/v1/projects/{project_id}/resource-nodes?repo=<alias>`，团队 CLI 使用 `ato cluster project-resource-nodes --config team.json --args …`，MCP 使用 `ato_project_resource_nodes`。HTTP 写入使用 `Idempotency-Key`。资源列表和捕获分别使用 `GET`、`POST /api/v1/projects/{project_id}/resources`。撤销使用 `POST /api/v1/projects/{project_id}/resources/{resource_id}/revoke`。环境状态和动作分别使用 `GET`、`POST /api/v1/projects/{project_id}/resources/{resource_id}/environments/{task_id}`，动作正文携带 `node` 和 `action`。内容在同一路径下增加 `/content`，查询参数携带 `node` 和可选的 `path`。
+
+预览写操作先保存请求键和冻结 placement，再检查当前授权并调用节点。协作写锁在节点调用之前释放。调用超时后用相同键和正文重试。节点按键保留原有启停与清理回执。要查看当前代次，用状态查询。节点收到资源撤销清理后，拒绝此后送达的启用请求，包括已从控制端发出但延迟送达的请求。
