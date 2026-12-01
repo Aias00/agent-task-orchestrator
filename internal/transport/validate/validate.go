@@ -138,6 +138,9 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 	for k, v := range args {
 		out[k] = v
 	}
+	if catalog.IsResourceOperation(op) {
+		return resourceArguments(op, out)
+	}
 	switch op {
 	case ports.OpRuntimeStatus:
 		if len(out) != 0 {

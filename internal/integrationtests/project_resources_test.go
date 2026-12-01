@@ -1,0 +1,207 @@
+package integrationtests
+
+import (
+	"bytes"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/application"
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/projectenv"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/cli"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
+)
+
+func TestProjectResourcesSnapshotAndEnvironment(t *testing.T) {
+	f := newLocal(t)
+	git := func(args ...string) []byte {
+		t.Helper()
+		cmd := exec.CommandContext(f.ctx, "/usr/bin/git", append([]string{"-C", f.repo.Root,
+			"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_OPTIONAL_LOCKS=0")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return out
+	}
+	write := func(name, data string) {
+		t.Helper()
+		path := filepath.Join(f.repo.Root, name)
+		must(t, os.MkdirAll(filepath.Dir(path), 0700))
+		must(t, os.WriteFile(path, []byte(data), 0600))
+	}
+	must(t, os.Mkdir(f.repo.Root, 0700))
+	git("init", "-q")
+	write("tracked.txt", "baseline")
+	write("other.txt", "baseline")
+	write("removed.txt", "old")
+	write(".gitignore", "ignored.txt\n")
+	git("add", ".")
+	git("commit", "-qm", "baseline")
+	base := ports.GitOID(bytes.TrimSpace(git("rev-parse", "HEAD")))
+	write("tracked.txt", "staged")
+	git("add", "tracked.txt")
+	write("tracked.txt", "selected visible bytes")
+	write("other.txt", "unselected")
+	write("dir/new.txt", "new file")
+	write("dir/.env.local", "TEST_SECRET=synthetic-value")
+	write("dir/plain.txt", "-----BEGIN PRIVATE KEY-----\nsynthetic\n-----END PRIVATE KEY-----")
+	write("ignored.txt", "ignored")
+	must(t, os.Symlink(filepath.Join(f.repo.Root, "dir/.env.local"), filepath.Join(f.repo.Root, "dir/link")))
+	must(t, os.Link(filepath.Join(f.repo.Root, "dir/.env.local"), filepath.Join(f.repo.Root, "dir/hardlink")))
+	must(t, os.Remove(filepath.Join(f.repo.Root, "removed.txt")))
+	beforeIndex, err := os.ReadFile(filepath.Join(f.repo.Root, ".git/index"))
+	must(t, err)
+	beforeStatus := git("status", "--porcelain=v1", "-z", "--untracked-files=all")
+
+	must(t, sqlite.MigrateProjects(f.ctx, f.path, "resources"))
+	store, err := sqlite.OpenProjects(f.ctx, f.path, "resources", false)
+	must(t, err)
+	t.Cleanup(func() { must(t, store.Close()) })
+	node := projectenv.Node{ID: "local", Root: filepath.Join(f.root, "project-environments")}
+	projects := &application.Projects{Repository: store, ResourceAuth: f.gw.Backend.Authorizer,
+		Tasks: application.NativeProjectTasks{Authorizer: f.gw.Backend.Authorizer, Backend: f.app}, ResourceNode: node}
+	f.gw.Backend.Resources = projects
+	operator := auth.LocalCaller()
+	project, err := projects.DefaultLocalProject(f.ctx, operator, []ports.RepoAlias{"demo"})
+	must(t, err)
+	f.seed(t, taskOne, "", f.repo)
+	issue, err := projects.CreateIssue(f.ctx, operator, ports.CreateIssue{Key: "issue", Project: project.ID, Title: "Preview", Objective: "Inspect selected paths"})
+	must(t, err)
+	_, err = projects.LinkIssueTask(f.ctx, operator, ports.LinkIssueTask{IssueMutation: ports.IssueMutation{Issue: issue.ID,
+		Key: "link", Expected: issue.Revision}, Root: taskOne, Purpose: "preview", Primary: true})
+	must(t, err)
+
+	fixture := ports.ProjectPrincipal{ID: "fixture", Kind: ports.HumanPrincipal, Active: true}
+	must(t, (application.ProjectIdentityAdmin{Repository: store}).PutPrincipal(f.ctx, fixture))
+	member := ports.ProjectMembership{Project: project.ID, Principal: fixture.ID, Role: ports.ProjectGuest, Active: true}
+	_, err = projects.SetProjectMember(f.ctx, operator, "guest", member)
+	must(t, err)
+	h := f.handler()
+	route := fmt.Sprintf("/api/v1/projects/%s/resources", project.ID)
+	requireReply(t, replyFrom(t, h, request(f.ctx, http.MethodGet, route, "", "")), ports.ErrNotFound)
+	member.Role = ports.ProjectAdmin
+	_, err = projects.SetProjectMember(f.ctx, operator, "admin", member)
+	must(t, err)
+	body := `{"repo":"demo","nodes":["local"],"paths":["removed.txt","tracked.txt","dir","ignored.txt"]}`
+	capture := replyFrom(t, h, request(f.ctx, http.MethodPost, route, body, "capture"))
+	requireReply(t, capture, "")
+	resource := decode[ports.ProjectResource](t, capture.Data)
+	var names []string
+	for _, file := range resource.Files {
+		names = append(names, file.Path)
+	}
+	if !slices.Equal(names, []string{"dir/new.txt", "removed.txt", "tracked.txt"}) || resource.Base != base ||
+		!resource.Files[1].Deleted || !contract.ValidSHA(resource.Digest) ||
+		resource.Files[2].Digest != contract.SHA256([]byte("selected visible bytes")) {
+		t.Fatalf("unexpected snapshot summary: %+v", resource)
+	}
+	replay := replyFrom(t, h, request(f.ctx, http.MethodPost, route, body, "capture"))
+	requireReply(t, replay, "")
+	if !bytes.Equal(capture.Data, replay.Data) {
+		t.Fatal("capture replay returned another snapshot")
+	}
+	requireReply(t, replyFrom(t, h, request(f.ctx, http.MethodPost, route, `{"repo":"demo","nodes":["remote"]}`, "capture")), ports.ErrRequestConflict)
+	requireReply(t, replyFrom(t, h, request(f.ctx, http.MethodPost, route, `{"repo":"demo","nodes":["remote"]}`, "new-node")), ports.ErrForbidden)
+	requireReply(t, replyFrom(t, h, request(f.ctx, http.MethodPost, route, `{"repo":"demo","nodes":["local"],"paths":["../foreign"]}`, "traversal")), ports.ErrUsage)
+	page := replyFrom(t, h, request(f.ctx, http.MethodGet, route, "", ""))
+	requireReply(t, page, "")
+
+	target := ports.ResourceTarget{Project: project.ID, Resource: resource.ID, Task: ports.TaskTarget{TaskID: taskOne}, Node: "local"}
+	envRoute := fmt.Sprintf("%s/%s/environments/%s", route, resource.ID, taskOne)
+	results := make(chan []byte, 2)
+	for range 2 {
+		go func() {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, request(f.ctx, http.MethodPost, envRoute, `{"node":"local","action":"prepare"}`, "prepare"))
+			results <- w.Body.Bytes()
+		}()
+	}
+	for range 2 {
+		prep := decode[envelope.Result](t, <-results)
+		requireReply(t, prep, "")
+		if decode[ports.ResourceEnvironment](t, prep.Data).State != "ready" {
+			t.Fatalf("unexpected environment: %s", prep.Data)
+		}
+	}
+	trees, err := os.ReadDir(filepath.Join(node.Root, "worktrees"))
+	must(t, err)
+	if len(trees) != 1 {
+		t.Fatalf("expected a single isolated checkout, found %d", len(trees))
+	}
+	wt := filepath.Join(node.Root, "worktrees", trees[0].Name())
+	for name, expected := range map[string]string{"tracked.txt": "selected visible bytes", "other.txt": "baseline", "dir/new.txt": "new file"} {
+		data, err := os.ReadFile(filepath.Join(wt, name))
+		must(t, err)
+		if string(data) != expected {
+			t.Fatalf("%s = %q, want %q", name, data, expected)
+		}
+	}
+	for _, name := range []string{"dir/.env.local", "dir/plain.txt", "dir/link", "dir/hardlink", "ignored.txt", "removed.txt"} {
+		if _, err := os.Lstat(filepath.Join(wt, name)); !os.IsNotExist(err) {
+			t.Fatalf("unexpected file %q in isolated checkout: %v", name, err)
+		}
+	}
+	index, err := os.ReadFile(filepath.Join(f.repo.Root, ".git/index"))
+	must(t, err)
+	if !bytes.Equal(beforeIndex, index) || !bytes.Equal(beforeStatus, git("status", "--porcelain=v1", "-z", "--untracked-files=all")) ||
+		base != ports.GitOID(bytes.TrimSpace(git("rev-parse", "HEAD"))) {
+		t.Fatal("capture and prepare changed the source checkout, index or HEAD")
+	}
+
+	services := &host.Services{Gateway: f.gw, Projects: projects}
+	var stdout, stderr bytes.Buffer
+	args := fmt.Sprintf(`{"project_id":%q,"resource_id":%q,"task_id":%q,"node":"local"}`, project.ID, resource.ID, taskOne)
+	if code := cli.Run(f.ctx, cli.Options{Host: services, Gateway: f.gw, Out: &stdout, Err: &stderr},
+		[]string{"project", "resources", "status", "--args", args}); code != 0 {
+		t.Fatalf("CLI status %d: %s %s", code, &stdout, &stderr)
+	}
+	cliStatus := decode[envelope.Result](t, stdout.Bytes())
+	restStatus := replyFrom(t, h, request(f.ctx, http.MethodGet, envRoute+"?node=local", "", ""))
+	requireReply(t, restStatus, "")
+	if !bytes.Equal(cliStatus.Data, restStatus.Data) {
+		t.Fatal("CLI and REST returned different status")
+	}
+	requireReply(t, replyFrom(t, h, request(f.ctx, http.MethodPost, envRoute, `{"node":"local","action":"start","argv":["/bin/sh"]}`, "undeclared")), ports.ErrUsage)
+	requireReply(t, replyFrom(t, h, request(f.ctx, http.MethodPost, envRoute, `{"node":"local","action":"start"}`, "undeclared")), ports.ErrUnsupportedCapability)
+
+	member.Active = false
+	_, err = projects.SetProjectMember(f.ctx, operator, "revoke-member", member)
+	must(t, err)
+	requireReply(t, replyFrom(t, h, request(f.ctx, http.MethodGet, envRoute+"?node=local", "", "")), ports.ErrNotFound)
+	revoked, err := projects.RevokeResource(f.ctx, operator, "revoke-resource", project.ID, resource.ID)
+	must(t, err)
+	if !revoked.Revoked {
+		t.Fatal("resource revoke was not persisted")
+	}
+	if _, err := os.Lstat(wt); !os.IsNotExist(err) {
+		t.Fatalf("revocation did not remove the isolated checkout: %v", err)
+	}
+	_, err = projects.ResourceEnvironment(f.ctx, operator, "prepare-again", target, ports.ResourcePrepare)
+	requireCode(t, err, ports.ErrForbidden)
+	receipt, err := projects.ResourceEnvironment(f.ctx, operator, "cleanup", target, ports.ResourceCleanup)
+	must(t, err)
+	if receipt.State != "cleaned" {
+		t.Fatalf("unexpected cleanup receipt: %+v", receipt)
+	}
+	if _, err := os.Lstat(wt); !os.IsNotExist(err) {
+		t.Fatalf("checkout still exists after cleanup: %v", err)
+	}
+	r := f.gw.Call(f.ctx, operator, ports.OpProjectResourceStatus,
+		map[string]any{"project_id": string(project.ID), "resource_id": string(resource.ID), "task_id": string(taskOne), "node": "local"})
+	requireReply(t, r, "")
+	if decode[ports.ResourceEnvironment](t, r.Data).State != "cleaned" {
+		t.Fatal("durable cleanup receipt was lost")
+	}
+}
