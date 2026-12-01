@@ -530,13 +530,17 @@ func samePlan(a, b ports.IntegrationManifest) bool {
 
 func (e *Engine) complete(ctx context.Context, c *checkpoint, verified map[string]bool) error {
 	allPassed, allVerified, active, ready, human := true, true, false, false, false
+	var unknown bool
 	var failure ports.ErrorCode
 	for _, name := range c.order {
 		node := c.nodes[name]
 		state := record.Get[string](node, "state")
 		allPassed = allPassed && state == "passed"
 		allVerified = allVerified && verified[name]
-		active = active || occupies(state)
+		// An uncertain dispatch still reserves capacity and must be polled.
+		// It cannot establish that the workflow is running.
+		unknown = unknown || state == "unknown"
+		active = active || state != "unknown" && occupies(state)
 		human = human || state == "waiting_input" || state == "awaiting_acceptance"
 		ready = ready || state == "retry_pending" || state == "pending" && len(record.Get[[]string](node, "blocked_by")) == 0
 		if failure == "" {
@@ -566,6 +570,8 @@ func (e *Engine) complete(ctx context.Context, c *checkpoint, verified map[strin
 		c.status("completed", nil)
 	} else if active {
 		c.status("running", nil)
+	} else if unknown {
+		c.status("reconciling", ports.ErrExecutionUnknown)
 	} else if ready {
 		c.status("queued", nil)
 	} else if human {

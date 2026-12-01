@@ -326,13 +326,24 @@ func (b LocalBackend) queryChild(ctx context.Context, ex ports.ChildExecution, l
 	if legacy {
 		verifiedState = status.Task.State == "completed" && status.Task.Blocker == nil && r.Outcome != nil && *r.Outcome == "completed"
 	}
-	if t.Product != nil && t.Product.Run.RunID == r.Binding.RunID && (!t.Stop || legacy) && verifiedState {
+	if (!t.Stop || legacy) && verifiedState {
+		if t.Product == nil || t.Product.Run.RunID != r.Binding.RunID {
+			reason := ports.ErrInvalidEvidence
+			return reportForRun("blocked", nil, false, false, &reason)
+		}
 		product := *t.Product
 		product.Run.Task = ex.Child.Task
+		if product.Run.Attempt != 0 && product.Run.Attempt != r.Binding.Attempt {
+			reason := ports.ErrInvalidEvidence
+			return reportForRun("blocked", nil, false, false, &reason)
+		}
 		if err = b.requirePass(ctx, ex, t, r, &product, legacy); err != nil {
 			reason := code(err)
 			return childReport("blocked", r, nil, inputs, false, false, &reason)
 		}
+		// The stored product names its run. Resolve the attempt from that
+		// settled run after checking its current verification receipts.
+		product.Run.Attempt = r.Binding.Attempt
 		report, err := reportForRun("verified", &product, false, false, nil)
 		if err != nil {
 			return report, err
@@ -419,6 +430,7 @@ func (b LocalBackend) requirePass(ctx context.Context, ex ports.ChildExecution, 
 		bind := proof.Binding
 		if !criteria[check.Criterion] || check.State != "passed" || check.Superseded || proof.Source != ports.ProofHostCheck ||
 			proof.ReceiptID == "" || bind.TaskID != id || !record.Equal(bind.RunID, &run.Binding.RunID) ||
+			run.Binding.Attempt > 0 && !record.Equal(bind.Attempt, &run.Binding.Attempt) ||
 			bind.ProductID != nil && *bind.ProductID != p.ID || bind.Base != nil && *bind.Base != p.Base ||
 			bind.Generation != nil && *bind.Generation != ex.Child.Generation {
 			return bad

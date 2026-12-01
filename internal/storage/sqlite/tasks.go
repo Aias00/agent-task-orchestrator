@@ -82,13 +82,21 @@ func (s *Local) scanTask(row scanner) (taskRow, error) {
 			Commit      *ports.GitOID   `json:"commit"`
 			Retained    *ports.GitOID   `json:"retained_commit"`
 			Fingerprint ports.SHA256    `json:"checks_sha256"`
+			Worktree    string          `json:"worktree"`
 			Input       *struct {
 				Revision ports.Revision `json:"revision"`
 				SHA      ports.SHA256   `json:"sha256"`
+				RunID    ports.RunID    `json:"run_id"`
 			} `json:"task_input"`
 		}
 		if err = json.Unmarshal([]byte(*product), &wire); err != nil {
 			return t, record.Error(ports.ErrStateCorrupt)
+		}
+		// Python child products recorded the producing run in task_input.
+		// A recheck may retain a previous run's input snapshot.
+		if wire.RunID == "" && t.Origin.Kind == "child_task" && path != nil && wire.Worktree == *path &&
+			wire.Input != nil && t.active != nil && wire.Input.RunID == *t.active {
+			wire.RunID = wire.Input.RunID
 		}
 		t.Product = &ports.Product{ID: wire.ID, Run: ports.RunBinding{Task: t.Summary.Task, RunID: wire.RunID}, Base: wire.Base, Tree: wire.Tree, Commit: wire.Commit, RetainedCommit: wire.Retained, Branch: branch, ChecksSHA256: wire.Fingerprint, Document: record.Document(*product)}
 		if wire.Input != nil {

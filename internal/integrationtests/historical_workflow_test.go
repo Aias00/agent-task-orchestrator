@@ -3,6 +3,7 @@ package integrationtests
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,10 +13,26 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/parent"
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
+	"github.com/Aias00/agent-task-orchestrator/internal/verification"
 )
+
+func workflowGit(t *testing.T, repoRoot string, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", repoRoot,
+		"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"}, args...)...)
+	cmd.Env = []string{"HOME=" + os.Getenv("HOME"), "PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("fixture git %v: %v\n%s%s", args, err, out, stderr.Bytes())
+	}
+	return strings.TrimSpace(string(out))
+}
 
 type historicalLauncher struct {
 	ports.RunLauncher
@@ -29,7 +46,8 @@ func (l *historicalLauncher) Launch(context.Context, ports.RunPreparation) (port
 
 type historicalChildRuntime struct {
 	parent.ChildRuntime
-	store *sqlite.Local
+	store   *sqlite.Local
+	attempt ports.Attempt
 }
 
 func (r historicalChildRuntime) Inspect(ctx context.Context, b ports.TaskBinding) (ports.StatusView, bool, error) {
@@ -40,6 +58,7 @@ func (r historicalChildRuntime) Inspect(ctx context.Context, b ports.TaskBinding
 	var current *ports.RunID
 	if run != nil {
 		current = &run.Binding.RunID
+		run.Binding.Attempt = r.attempt
 	}
 	idle, err := r.store.RuntimeIdle(ctx, b.ID, current)
 	return ports.StatusView{Run: run, Task: row.Summary}, idle, err
@@ -67,19 +86,7 @@ func TestHistoricalLocalWorkflowReadmissionUsesAuthoritativeCheckpoint(t *testin
 			root := isolated(t)
 			repoRoot := filepath.Join(root, "repo")
 			must(t, os.Mkdir(repoRoot, 0o700))
-			git := func(args ...string) string {
-				t.Helper()
-				cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", repoRoot,
-					"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"}, args...)...)
-				cmd.Env = []string{"HOME=" + root, "PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
-				var stderr bytes.Buffer
-				cmd.Stderr = &stderr
-				out, err := cmd.Output()
-				if err != nil {
-					t.Fatalf("fixture git %v: %v\n%s%s", args, err, out, stderr.Bytes())
-				}
-				return strings.TrimSpace(string(out))
-			}
+			git := func(args ...string) string { return workflowGit(t, repoRoot, args...) }
 			git("init")
 			git("commit", "--allow-empty", "-m", "initial")
 			base := ports.GitOID(git("rev-parse", "HEAD"))
@@ -176,4 +183,75 @@ func TestHistoricalLocalWorkflowReadmissionUsesAuthoritativeCheckpoint(t *testin
 			}
 		})
 	}
+}
+
+func TestGenerationCheckoutChecksAndHistoricalProductExport(t *testing.T) {
+	f := newLocal(t)
+	must(t, os.Mkdir(f.repo.Root, 0700))
+	workflowGit(t, f.repo.Root, "init")
+	workflowGit(t, f.repo.Root, "commit", "--allow-empty", "-m", "fixture")
+	base := ports.GitOID(workflowGit(t, f.repo.Root, "rev-parse", "HEAD"))
+	gen := ports.Generation(1)
+	child := ports.TaskBinding{ID: record.StableTaskID(taskOne, "build"), ParentID: pointer(taskOne),
+		ChildName: "build", Kind: ports.ChildTask, Generation: &gen, Repository: f.repo}
+	checkout := record.StableTaskID(taskOne, "execution/build/1")
+	git := &gitops.Repository{WorktreesDir: filepath.Join(f.root, "worktrees"),
+		FrozenSpec: func(ctx context.Context, b ports.TaskBinding) (ports.FrozenSpec, error) {
+			row, err := f.store.Task(ctx, b.ID)
+			return row.Spec, err
+		}}
+	wt := ports.Worktree{Task: child, Base: base, Path: filepath.Join(git.WorktreesDir, string(checkout)), Ref: "ato/" + string(checkout)}
+	wt.Task.LocalTaskID = &checkout
+	workflowGit(t, f.repo.Root, "worktree", "add", "-b", wt.Ref, wt.Path, string(base))
+	doc := ports.JSONDocument(`{"worker_contract":{"acceptance":[{"id":"fixture","kind":"command","checks":[["/usr/bin/true"]]}]}}`)
+	spec := ports.FrozenSpec{Document: doc, Base: base, Digest: contract.SHA256(doc), Repo: f.repo}
+	row, err := f.store.CreateTask(f.ctx, ports.TaskCreation{Task: ports.TaskRecord{Summary: ports.TaskSummary{Task: child},
+		Spec: spec, Worktree: &wt, Origin: ports.SubmissionOrigin{Kind: "child_task"}}, Run: &ports.RunPreparation{Task: child, RunID: runOne, Kind: ports.RunInitial}})
+	must(t, err)
+	run := f.claim(t, child.ID, runOne)
+	run.Task, run.Attempt = child, 1
+	input, err := f.store.FreezeInputs(f.ctx, run)
+	must(t, err)
+	product, err := git.Snapshot(f.ctx, wt)
+	must(t, err)
+	checks := verification.Checks{Tasks: f.store, Tx: f.store, Products: git, Exec: platform.Executor{}, Env: []string{"PATH=/usr/bin:/bin"}}
+	req := ports.CheckRequest{Binding: run, Worktree: wt, Criteria: row.Spec.Contract.Acceptance, Inputs: input, Snapshot: &product.ID}
+	bad := req
+	bad.Worktree.Task.LocalTaskID = pointer(taskTwo)
+	_, err = checks.RunChecks(f.ctx, bad)
+	requireCode(t, err, ports.ErrBindingChanged)
+	set, err := checks.RunChecks(f.ctx, req)
+	must(t, err)
+	if !set.Passed || len(set.Receipts) != 1 {
+		t.Fatalf("generation checks failed: %+v", set)
+	}
+	digest, err := contract.ProductChecksDigest([]string{set.Receipts[0].Proof.ReceiptID})
+	must(t, err)
+	// Install the settled Python product shape in the isolated fixture DB.
+	saved, err := contract.Encode(map[string]any{"product_id": product.ID, "base": base, "worktree": wt.Path, "branch": wt.Ref,
+		"checks_sha256": digest, "task_input": map[string]any{"run_id": runOne, "revision": input.Revision, "sha256": input.Digest}})
+	must(t, err)
+	db, err := sql.Open("sqlite", f.path)
+	must(t, err)
+	defer db.Close()
+	_, err = db.Exec("UPDATE runs SET phase='settled',outcome='completed',settled_at=created_at+1 WHERE id=?", runOne)
+	must(t, err)
+	_, err = db.Exec("UPDATE tasks SET status='completed',product_json=? WHERE id=?", string(saved), child.ID)
+	must(t, err)
+	backend := parent.LocalBackend{Store: f.store, Git: git, Runtime: historicalChildRuntime{store: f.store, attempt: 1}}
+	ex := ports.ChildExecution{Parent: taskOne, Frozen: row.Spec, Manifest: ports.IntegrationManifest{Base: base},
+		Child: ports.ChildSnapshot{Task: child, Generation: gen, RunID: pointer(runOne)}}
+	artifact, err := backend.ExportChild(f.ctx, ex)
+	must(t, err)
+	if artifact.RunID != runOne || artifact.TaskID != child.ID || artifact.Generation != gen || artifact.ProductID != product.ID {
+		t.Fatalf("incorrect export: %+v", artifact)
+	}
+	backend.Runtime = historicalChildRuntime{store: f.store, attempt: 2}
+	_, err = backend.ExportChild(f.ctx, ex)
+	requireCode(t, err, ports.ErrProductChanged)
+	backend.Runtime = historicalChildRuntime{store: f.store, attempt: 1}
+	_, err = db.Exec("UPDATE tasks SET product_json=json_set(product_json,'$.task_input.run_id',?) WHERE id=?", runTwo, child.ID)
+	must(t, err)
+	_, err = backend.ExportChild(f.ctx, ex)
+	requireCode(t, err, ports.ErrProductChanged)
 }

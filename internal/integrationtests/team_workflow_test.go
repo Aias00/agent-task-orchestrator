@@ -26,6 +26,7 @@ type teamExecutor struct {
 	ports.ChildBackend
 	launches map[string]int
 	runs     map[ports.TaskID]ports.RunID
+	unknown  string
 }
 
 func (b *teamExecutor) LaunchChild(_ context.Context, e ports.ChildExecution, _ ports.RunKind) (ports.RunID, error) {
@@ -43,6 +44,9 @@ func (b *teamExecutor) QueryChild(_ context.Context, e ports.ChildExecution) (ou
 	}
 	now := time.Unix(100, 0)
 	binding := ports.RunBinding{Task: e.Child.Task, RunID: id, Attempt: 1, Owner: "fixture"}
+	if e.Child.Task.ChildName == b.unknown {
+		return ports.ChildReport{State: "unknown", Run: &ports.RunRecord{State: ports.RunSettled, Binding: binding, FinishedAt: &now}}, nil
+	}
 	var docs []ports.JSONDocument
 	for _, in := range e.Inputs {
 		doc, err := task.InputRecordDocument(in)
@@ -194,6 +198,13 @@ func TestTeamWorkflowRepairRebuildsOnlyAffectedProducts(t *testing.T) {
 	}
 	// Observe the development product before manual acceptance.
 	tick()
+	node.unknown = "upstream"
+	tick()
+	if p := snapshot(); p.Status != "reconciling" || record.Get[ports.ErrorCode](decode[record.Object](t, p.Document), "reason") != ports.ErrExecutionUnknown ||
+		teamChild(t, p, "upstream").State != "unknown" || node.launches["upstream"] != 1 || node.launches["consumer"] != 0 {
+		t.Fatalf("uncertain execution must reconcile before dispatching its consumer: %s", p.Document)
+	}
+	node.unknown = ""
 	tick()
 	old := teamChild(t, snapshot(), "upstream")
 	target := ports.TeamTaskTarget{TaskID: root, ChildTaskID: &old.Task.ID}
