@@ -19,6 +19,8 @@ func (g *Gateway) projectResources(ctx context.Context, caller ports.Caller, op 
 	key := ports.RequestKey(value("request_id"))
 	id := ports.ProjectResourceID(value("resource_id"))
 	switch op {
+	case ports.OpProjectResourceNodes:
+		return app.ResourceNodes(ctx, caller, project, ports.RepoAlias(value("repo")))
 	case ports.OpProjectResourceList:
 		limit, _ := args["limit"].(int64)
 		return app.ProjectResources(ctx, caller, project, value("cursor"), int(limit))

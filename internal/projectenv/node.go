@@ -33,13 +33,19 @@ type Node struct {
 	ID           ports.NodeID
 	Root         string
 	Declarations []Declaration
-	// Sandbox is injectable for isolated node fixtures. Production uses the
-	// native sandbox, with an empty environment and no network access.
-	Sandbox ports.Sandbox
-	spawn   func(context.Context, string, launchPlan) (ports.ProcessIdentity, error)
+	sandbox      ports.Sandbox
+	previewDone  func(error)
 }
 
-var _ ports.ProjectResourceNode = Node{}
+// WithPreviewSandbox runs the supervisor in process with the supplied sandbox.
+// Isolated fixtures use it to exercise the same checkout, process-group and
+// journal paths on hosts that cannot start a nested native sandbox.
+func (n Node) WithPreviewSandbox(sandbox ports.Sandbox, done func(error)) Node {
+	n.sandbox, n.previewDone = sandbox, done
+	return n
+}
+
+var _ ports.LocalProjectResourceNode = Node{}
 
 func digest(v any) (ports.SHA256, error) {
 	b, err := json.Marshal(v)
@@ -112,13 +118,22 @@ func (n Node) Capture(ctx context.Context, repo ports.Repository, paths []string
 	return gitops.CaptureProjectSnapshot(ctx, repo, paths)
 }
 
+type environmentReceipt struct {
+	Action ports.ResourceAction
+	Launch ports.RequestKey
+	Result *ports.ResourceEnvironment
+}
+
 type environmentRecord struct {
-	View       ports.ResourceEnvironment
-	Resource   ports.StoredProjectResource
-	Launch     ports.RequestKey
-	Supervisor *ports.ProcessIdentity
-	Group      *ports.ProcessGroup
-	Output     string
+	Launches        map[ports.RequestKey]environmentReceipt `json:",omitempty"`
+	Teardowns       map[ports.RequestKey]environmentReceipt `json:",omitempty"`
+	PendingTeardown ports.RequestKey                        `json:",omitempty"`
+	View            ports.ResourceEnvironment
+	Resource        ports.StoredProjectResource
+	Launch          ports.RequestKey
+	Supervisor      *ports.ProcessIdentity
+	Group           *ports.ProcessGroup
+	Output          string
 }
 
 type checkout struct {
@@ -238,6 +253,39 @@ func (c checkout) verify(ctx context.Context) error {
 	return nil
 }
 
+func persistRevocation(directory string) error {
+	if err := privateDir(directory); err != nil {
+		return err
+	}
+	marker, err := os.OpenFile(filepath.Join(directory, ".revoked"), os.O_WRONLY|os.O_CREATE|unix.O_NOFOLLOW, 0600)
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(marker.Sync(), marker.Close()); err != nil {
+		return err
+	}
+	dir, err := os.Open(directory)
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(dir.Sync(), dir.Close()); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (c checkout) checkRevocation() error {
+	_, err := os.Lstat(filepath.Join(filepath.Dir(c.dir), ".revoked"))
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil
+	case err == nil:
+		return problem(ports.ErrForbidden)
+	default:
+		return err
+	}
+}
+
 func (n Node) Environment(ctx context.Context, target ports.ResourceTarget, resource ports.StoredProjectResource,
 	entries []ports.SnapshotEntry, action ports.ResourceAction, key ports.RequestKey) (ports.ResourceEnvironment, error) {
 	if resource.Summary.Revoked && (action == ports.ResourcePrepare || action == ports.ResourceStart) {
@@ -247,7 +295,13 @@ func (n Node) Environment(ctx context.Context, target ports.ResourceTarget, reso
 	if err != nil {
 		return ports.ResourceEnvironment{}, err
 	}
-	if action == ports.ResourceStatus || action == ports.ResourceStop || action == ports.ResourceCleanup {
+	teardown := action == ports.ResourceStop || action == ports.ResourceCleanup
+	if teardown && resource.Summary.Revoked {
+		if err := persistRevocation(filepath.Dir(c.dir)); err != nil {
+			return ports.ResourceEnvironment{}, err
+		}
+	}
+	if action == ports.ResourceStatus || key == "" && teardown {
 		if _, err := os.Lstat(c.dir); errors.Is(err, os.ErrNotExist) {
 			return ports.ResourceEnvironment{Resource: target.Resource, Task: taskID(target), Node: target.Node, State: "absent"}, nil
 		}
@@ -257,15 +311,60 @@ func (n Node) Environment(ctx context.Context, target ports.ResourceTarget, reso
 		return ports.ResourceEnvironment{}, err
 	}
 	defer lease.Release()
+	if action == ports.ResourcePrepare || action == ports.ResourceStart {
+		if err := c.checkRevocation(); err != nil {
+			return ports.ResourceEnvironment{}, err
+		}
+	}
 	r, err := c.read(resource)
 	if err != nil {
 		return r.View, err
+	}
+	if key != "" {
+		if prior, ok := r.Launches[key]; ok {
+			if prior.Action != action {
+				return r.View, problem(ports.ErrRequestConflict)
+			}
+			if prior.Result == nil {
+				return r.View, problem(ports.ErrStateCorrupt)
+			}
+			if prior.Result.Failure == ports.ErrLaunchFailed {
+				return *prior.Result, problem(ports.ErrLaunchFailed)
+			}
+			return *prior.Result, nil
+		}
+		if prior, ok := r.Teardowns[key]; ok {
+			if prior.Action != action {
+				return r.View, problem(ports.ErrRequestConflict)
+			}
+			if prior.Result != nil {
+				return *prior.Result, nil
+			}
+			if r.PendingTeardown == "" || prior.Launch != r.Launch {
+				return r.View, problem(ports.ErrBindingChanged)
+			}
+		}
+		if r.Launch == key {
+			if action != ports.ResourceStart {
+				return r.View, problem(ports.ErrRequestConflict)
+			}
+			return r.View, nil
+		}
+	}
+	priorKey := r.PendingTeardown
+	canFinish := action == ports.ResourceCleanup || action == ports.ResourceStop && r.Teardowns[priorKey].Action == ports.ResourceStop
+	if priorKey != "" && action != ports.ResourceStatus && !canFinish {
+		return r.View, problem(ports.ErrCleanupBlocked)
 	}
 	switch action {
 	case ports.ResourceStatus:
 		r.View, err = observed(ctx, r)
 	case ports.ResourcePrepare:
-		err = c.prepare(ctx, &r, entries)
+		if err := c.prepare(ctx, &r, entries); err != nil {
+			return r.View, err
+		}
+		r.rememberLaunch(key, action)
+		err = saveRecord(c.dir, r)
 	case ports.ResourceStart:
 		if resource.Summary.Preview == "" {
 			return r.View, problem(ports.ErrUnsupportedCapability)
@@ -281,37 +380,57 @@ func (n Node) Environment(ctx context.Context, target ports.ResourceTarget, reso
 		if err := c.prepare(ctx, &r, entries); err != nil {
 			return r.View, err
 		}
-		if r.Launch != key {
-			if r.View.State == "starting" || r.View.State == "running" || r.View.State == "stopping" ||
-				r.Group != nil || r.Supervisor != nil {
-				return r.View, problem(ports.ErrBusy)
-			}
-			err = n.start(ctx, c, &r, decl, key)
+		if r.View.State == "starting" || r.View.State == "running" || r.View.State == "stopping" ||
+			r.Group != nil || r.Supervisor != nil {
+			return r.View, problem(ports.ErrBusy)
 		}
+		// Preserve the last key when reading a journal from before the launch
+		// ledger was introduced. Such a record only knows its last view.
+		if r.Launch != "" && r.Launches[r.Launch].Result == nil {
+			r.rememberLaunch(r.Launch, ports.ResourceStart)
+		}
+		err = n.start(ctx, c, &r, decl, key)
 		return r.View, err
 	case ports.ResourceStop, ports.ResourceCleanup:
-		if r.View.State == "absent" || r.View.State == "cleaned" {
-			return r.View, nil
-		}
-		if r.View.State != "preparing" {
-			if err := c.stop(ctx, &r); err != nil {
-				return r.View, err
+		if key != "" && r.PendingTeardown != key {
+			if r.Teardowns == nil {
+				r.Teardowns = make(map[ports.RequestKey]environmentReceipt)
 			}
-		}
-		if action == ports.ResourceCleanup {
-			r.View.State = "cleaning"
+			r.Teardowns[key] = environmentReceipt{Action: action, Launch: r.Launch}
+			r.PendingTeardown = key
 			if err := saveRecord(c.dir, r); err != nil {
 				return r.View, err
 			}
-			if err := c.git.RemoveProjectCheckout(ctx, c.tree); err != nil {
-				return r.View, err
-			}
-			if err := os.RemoveAll(filepath.Join(c.dir, "run")); err != nil {
-				return r.View, err
-			}
-			r.View.State = "cleaned"
-			err = saveRecord(c.dir, r)
 		}
+		if r.View.State != "absent" && r.View.State != "cleaned" {
+			if r.View.State != "preparing" && r.View.State != "cleaning" {
+				if err := c.stop(ctx, &r); err != nil {
+					return r.View, err
+				}
+			}
+			if action == ports.ResourceCleanup {
+				r.View.State = "cleaning"
+				if err := saveRecord(c.dir, r); err != nil {
+					return r.View, err
+				}
+				if err := c.git.RemoveProjectCheckout(ctx, c.tree); err != nil {
+					return r.View, err
+				}
+				if err := os.RemoveAll(filepath.Join(c.dir, "run")); err != nil {
+					return r.View, err
+				}
+				r.View.State = "cleaned"
+			}
+		}
+		for request, receipt := range r.Teardowns {
+			if receipt.Result == nil && receipt.Launch == r.Launch {
+				final := r.View
+				receipt.Result = &final
+				r.Teardowns[request] = receipt
+			}
+		}
+		r.PendingTeardown = ""
+		err = saveRecord(c.dir, r)
 	default:
 		err = problem(ports.ErrUsage)
 	}
@@ -334,6 +453,9 @@ func (n Node) Content(ctx context.Context, target ports.ResourceTarget, resource
 		return ports.PreviewContent{}, err
 	}
 	defer lease.Release()
+	if err := c.checkRevocation(); err != nil {
+		return ports.PreviewContent{}, err
+	}
 	r, err := c.read(resource)
 	if err != nil {
 		return ports.PreviewContent{}, err
@@ -377,15 +499,21 @@ func (n Node) CleanupResource(ctx context.Context, resource ports.StoredProjectR
 		return problem(ports.ErrBindingChanged)
 	}
 	directory := n.recordDir(id, "")
-	entries, err := os.ReadDir(directory)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+	// An older start holds a target lock inside this directory before
+	// checking revocation. The scan can therefore clean any start which
+	// passed the check before the marker existed.
+	if err := persistRevocation(directory); err != nil {
+		return err
 	}
+	entries, err := os.ReadDir(directory)
 	if err != nil {
 		return err
 	}
 	var failures error
 	for _, entry := range entries {
+		if entry.Name() == ".revoked" {
+			continue
+		}
 		task := ports.TaskID(entry.Name())
 		if !entry.IsDir() || !contract.ValidID(string(task), "task") {
 			failures = errors.Join(failures, problem(ports.ErrStateCorrupt))

@@ -141,7 +141,7 @@ class PgWorkflowStore:
         with self.authority.tx() as con:
             row = con.execute("""WITH candidate AS (
                 SELECT w.id FROM ato_cluster.workflows w
-                WHERE w.id>%s AND w.id LIKE 'task-%%'
+                WHERE w.id>%s AND w.id LIKE 'task-%%' AND NOT (w.state ? 'graph_revisions')
                   AND (w.lease_until IS NULL OR w.lease_until<=clock_timestamp())
                   AND (w.state->>'status' NOT IN ('completed','stopped','blocked','waiting_input')
                        OR (w.stop_requested AND w.state->>'status' != 'stopped')

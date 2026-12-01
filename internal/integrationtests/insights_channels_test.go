@@ -96,13 +96,13 @@ func TestInsightsChannelsAuthorizedUsageAndTimeline(t *testing.T) {
 		t.Fatalf("run deduplication or missing usage: %s", all.Data)
 	}
 	measured, historical := got.Runs[0], got.Runs[1]
-	if measured.Run != runOne || measured.Agent != "codex/fixture-model" || measured.Estimate == nil ||
+	if measured.Run != runOne || measured.Agent != "unknown" || measured.Provider != ports.ProviderCodex || measured.Model != "fixture-model" || measured.Estimate == nil ||
 		measured.Estimate.Version != "fixture-2026-11" || measured.Estimate.Amount != 0.000065 || measured.Incidents != 1 ||
 		historical.Run != runTwo || historical.Input != nil || historical.Estimate != nil ||
 		strings.Contains(string(all.Data), "fixture-secret") || strings.Contains(string(all.Data), "/private/worker/file") {
 		t.Fatalf("usage, estimated cost or protected evidence: %s", all.Data)
 	}
-	filtered := f.call(t, "GET", projectPath+"?agent=codex%2Ffixture-model&run_id="+string(runOne), "", nil)
+	filtered := f.call(t, "GET", projectPath+"?agent=unknown&run_id="+string(runOne), "", nil)
 	requireReply(t, filtered, "")
 	if report := decode[report](t, filtered.Data); len(report.Runs) != 1 || report.Runs[0].Run != runOne {
 		t.Fatalf("filter returned %s", filtered.Data)

@@ -43,6 +43,15 @@ func projectSearchPath(ctx context.Context, tx pgx.Tx) error {
 // OpenProjects checks the independent collaboration schema without altering
 // the task authority's schema version or performing any implicit migration.
 func (s *Store) OpenProjects(ctx context.Context, readonly bool) (ports.ProjectRepository, error) {
+	var present bool
+	if err := s.tx(ctx, true, true, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, "SELECT to_regclass('ato_collaboration.collab_meta') IS NOT NULL").Scan(&present)
+	}); err != nil {
+		return nil, err
+	}
+	if !present {
+		return nil, record.Error(ports.ErrClusterSchemaMismatch)
+	}
 	repo := projectsql.Store{
 		Binding: s.projectControl(),
 		Tx: func(ctx context.Context, write bool, fn func(projectsql.Executor) error) error {
@@ -77,15 +86,14 @@ func (s *Store) MigrateProjects(ctx context.Context) error {
 			return err
 		}
 		if !exists {
-			if err := execDDL(ctx, tx, "CREATE SCHEMA ato_collaboration", projectsql.Schema, projectsql.WorkbenchSchema, projectsql.ResourcesSchema); err != nil {
+			if err := execDDL(ctx, tx, "CREATE SCHEMA ato_collaboration", projectsql.Schema, projectsql.WorkbenchSchema, projectsql.ResourcesSchema, projectsql.TeamSchema, projectsql.AutomationSchema); err != nil {
 				return err
 			}
 			return projectsql.Seed(ctx, projectTx{Tx: tx}, s.projectControl())
 		}
-		if err := projectsql.UpgradeWorkbench(ctx, projectTx{Tx: tx}, s.projectControl()); err != nil {
-			return err
-		}
-		return projectsql.ChangeMode(ctx, projectTx{Tx: tx}, s.projectControl(), ports.ProjectsActive, false)
+		return projectsql.Upgrade(ctx, projectTx{Tx: tx}, s.projectControl(), func() error {
+			return execDDL(ctx, tx, projectsql.WorkbenchSchema, projectsql.ResourcesSchema, projectsql.TeamSchema, projectsql.AutomationSchema)
+		})
 	})
 }
 

@@ -20,6 +20,11 @@ func (s submitter) taskSurface(ctx context.Context, id, repo, origin string) (st
 		view.Task.ID != ports.TaskID(id) || view.Task.Repo != ports.RepoAlias(repo) {
 		return "", false
 	}
+	return FormatTaskStatus(view, origin), true
+}
+
+// FormatTaskStatus renders the channel-safe task projection and human deep links.
+func FormatTaskStatus(view presentation.TaskSurface, origin string) string {
 	var text strings.Builder
 	writeSurfaceRow(&text, view.Task, origin)
 	members := slices.Clone(view.Members)
@@ -48,7 +53,7 @@ func (s submitter) taskSurface(ctx context.Context, id, repo, origin string) (st
 	if len(members) > count {
 		text.WriteString("\n在父任务详情查看全部子任务。")
 	}
-	return strings.TrimSpace(text.String()), true
+	return strings.TrimSpace(text.String())
 }
 
 func writeSurfaceRow(text *strings.Builder, row presentation.TaskSurfaceRow, origin string) {

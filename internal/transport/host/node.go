@@ -103,9 +103,19 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 	if err = observation(node.Binding).Bind(ctx, c.Authority, c.Boundary.Repositories, c.Token); err != nil {
 		return nil, errors.Join(err, closeAll())
 	}
+	root, err := filepath.EvalSymlinks(layout.StateRoot)
+	if err != nil {
+		return nil, errors.Join(err, closeAll())
+	}
+	resourceNode, err := projectNode(root)
+	if err != nil {
+		return nil, errors.Join(err, closeAll())
+	}
+	resourceNode.ID = c.ID
 	s.Node = node
 	s.Runtime.Node = &node.Binding
-	s.NodeRPC = cluster.RPCHandler{Node: node, ControllerToken: c.Token, AllowedHosts: c.Boundary.AllowedHosts,
+	s.NodeRPC = cluster.RPCHandler{Node: node, ProjectNode: resourceNode, ResolveRepository: s.App.ResolveRepository,
+		ControllerToken: c.Token, AllowedHosts: c.Boundary.AllowedHosts,
 		AllowedOrigins: c.Boundary.AllowedOrigins, MaxBodyBytes: c.Boundary.MaxBodyBytes}
 	return closeAll, nil
 }

@@ -35,11 +35,11 @@ func migrateWorkbench(ctx context.Context, opts Options, argv []string) int {
 	}
 	var cfg auth.Config
 	if *config != "" {
-		var err error
-		cfg, err = LoadServerConfig(ctx, *config)
+		loaded, err := LoadServerConfig(ctx, *config)
 		if err != nil {
 			return emit(opts, envelope.FromError(err))
 		}
+		cfg = loaded
 	}
 	p, err := opts.Host.MigrateProjects(ctx, cfg)
 	return emitValue(opts, p, err)
@@ -67,6 +67,7 @@ func callWorkbench(ctx context.Context, opts Options, argv []string) int {
 	fs := flag.NewFlagSet("project call", flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
 	config := fs.String("config", "", "optional local service configuration")
+	automation := fs.String("automation-config", "", "optional automation configuration")
 	if fs.Parse(argv) != nil {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
@@ -75,24 +76,40 @@ func callWorkbench(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "Usage: ato project call OPERATION JSON_OR_@FILE", nil))
 	}
 	op := ports.Operation(strings.ReplaceAll(argv[0], "-", "_"))
-	if _, ok := catalog.WorkbenchFields[op]; !ok {
+	if !catalog.WorkbenchOperation(op) {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
 	args, err := workbenchJSON(argv[1])
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
+	var cfg auth.Config
 	if *config != "" {
 		if opts.Host == nil {
 			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 		}
-		cfg, err := LoadServerConfig(ctx, *config)
+		cfg, err = LoadServerConfig(ctx, *config)
 		if err != nil {
 			return emit(opts, envelope.FromError(err))
 		}
 		if err := opts.Host.ConfigureLocal(cfg); err != nil {
 			return emit(opts, envelope.FromError(err))
 		}
+	}
+	if catalog.IsResourceOperation(op) {
+		if opts.Host == nil {
+			return emit(opts, envelope.Fail(ports.ErrUnsupportedCapability, "", nil))
+		}
+		if err := opts.Host.OpenProjectResources(ctx); err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+	}
+	if *automation != "" {
+		_, closeRepo, err := wireLocalAutomation(ctx, opts, *automation, cfg)
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		defer closeRepo()
 	}
 	return emit(opts, opts.Gateway.Call(ctx, auth.LocalCaller(), op, args))
 }

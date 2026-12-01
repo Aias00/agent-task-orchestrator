@@ -368,3 +368,47 @@ func TestIssueWorkbenchSessionAttachmentsBatchAndRevocation(t *testing.T) {
 		t.Fatalf("revoked identity: %d", w.Code)
 	}
 }
+
+func TestCollaborationDeliveryIssueSubscriptionCursorAndRevocation(t *testing.T) {
+	f := newIssueWorkbench(t, newLocal(t))
+	member := ports.ProjectMembership{Project: f.project.ID, Principal: f.other.Name, Role: ports.ProjectGuest, Active: true}
+	_, err := f.projects.SetProjectMember(f.ctx, auth.LocalCaller(), "invite-subscription-guest", member)
+	must(t, err)
+	created := f.call(t, "POST", "/api/v1/issues", "subscription-issue",
+		map[string]any{"project_id": f.project.ID, "title": "Follow this issue", "objective": "Synthetic notification"})
+	requireReply(t, created, "")
+	issue := decode[ports.Issue](t, created.Data)
+	path := "/api/v1/issues/" + string(issue.ID)
+	requireReply(t, f.call(t, "POST", path+"/shares", "share-subscription-issue",
+		map[string]any{"revision": 1, "principal": f.other.Name, "active": true}), "")
+	endpoint := path + "/subscription"
+	guest := func(method, path, key string, body any) envelope.Result {
+		return f.call(t, method, path, key, body, f.other.Token)
+	}
+	requireReply(t, guest("GET", endpoint+"/events", "", nil), ports.ErrNotFound)
+	active := map[string]bool{"active": true}
+	for range 2 {
+		requireReply(t, guest("POST", endpoint, "subscribe", active), "")
+	}
+	first := guest("GET", endpoint+"/events?limit=1", "", nil)
+	requireReply(t, first, "")
+	page := decode[ports.ProjectPage[ports.IssueEvent]](t, first.Data)
+	if len(page.Items) != 1 || page.NextCursor == "" {
+		t.Fatalf("missing subscription cursor: %+v", page)
+	}
+	resumed := guest("GET", endpoint+"/events?cursor="+url.QueryEscape(page.NextCursor), "", nil)
+	requireReply(t, resumed, "")
+	next := decode[ports.ProjectPage[ports.IssueEvent]](t, resumed.Data)
+	for _, event := range next.Items {
+		if event.Kind == page.Items[0].Kind {
+			t.Fatalf("duplicate event after reconnect: %+v", next)
+		}
+	}
+	requireReply(t, guest("POST", endpoint, "unsubscribe", map[string]bool{"active": false}), "")
+	requireReply(t, guest("GET", endpoint+"/events", "", nil), ports.ErrNotFound)
+	requireReply(t, guest("POST", endpoint, "subscribe-again", active), "")
+	member.Active = false
+	_, err = f.projects.SetProjectMember(f.ctx, auth.LocalCaller(), "revoke-subscription", member)
+	must(t, err)
+	requireReply(t, guest("GET", endpoint+"/events?cursor="+url.QueryEscape(next.NextCursor), "", nil), ports.ErrNotFound)
+}

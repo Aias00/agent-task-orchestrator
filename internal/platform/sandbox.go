@@ -152,17 +152,14 @@ func (s Sandboxes) Diagnose(ctx context.Context, req ports.SandboxRequest) (port
 	if backend == "seatbelt" {
 		args = append([]string{seatbelt, "-p", seatbeltRules(work, run, mode, nil, network)}, args...)
 	} else {
-		mounts := make(map[string]string)
-		gate := exposeTemp(mounts, self)
-		if req.Role == ports.ProcessPreview && gate == self && !within(self, "/usr") {
-			mounts[self] = self
-		}
-		args = []string{gate, sandboxProbe, mountWorktree, mountRuntime, outside, string(mode), "deny-links"}
-		prefix, err := linuxPrefix(work, run, home, gate, mode, network, nil, mounts, "", false, req.Provider == ports.ProviderDSH, req.Role == ports.ProcessPreview)
+		hostNetwork, err := linuxHostNetwork(network)
 		if err != nil {
 			return setFailure("cannot prepare Linux sandbox probe")
 		}
-		args = append(prefix, args...)
+		args, err = linuxProbeArgs(work, run, home, self, outside, hostNetwork, req)
+		if err != nil {
+			return setFailure("cannot prepare Linux sandbox probe")
+		}
 		home = mountHome
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)

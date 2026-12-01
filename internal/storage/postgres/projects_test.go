@@ -78,3 +78,103 @@ func TestProjectCorePostgresMigrationAndHistory(t *testing.T) {
 		t.Fatalf("PG cursor reset after rollback: %+v", next)
 	}
 }
+
+func TestCollaborationDeliveryPostgresStandaloneRepairIndexUpgrade(t *testing.T) {
+	s, ctx := testAuthority(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(s.MigrateProjects(ctx))
+	store, err := s.OpenProjects(ctx, false)
+	must(err)
+	owner := ports.Caller{Principal: "repair-owner", Origin: ports.OriginREST, Authority: ports.ClusterAuthority}
+	admin := application.ProjectIdentityAdmin{Repository: store}
+	must(admin.PutPrincipal(ctx, ports.ProjectPrincipal{ID: owner.Principal, Kind: ports.HumanPrincipal, Active: true}))
+	app := &application.Projects{Repository: store}
+	workspace, err := app.CreateWorkspace(ctx, owner, "ws", "Repair evidence")
+	must(err)
+	project, err := app.CreateProject(ctx, owner, "project", workspace.ID, "Project", []ports.RepoAlias{"fixture"})
+	must(err)
+	issue, err := app.CreateIssue(ctx, owner, ports.CreateIssue{Project: project.ID, Key: "repair", Title: "Repair", Objective: "Retain the native command"})
+	must(err)
+	command := ports.CommandID("command-00000000000000000000000000000001")
+	must(store.Write(ctx, func(tx ports.ProjectWriteTx) error {
+		return tx.PutWorkflow(issue.ID, ports.IssueWorkflow{Repair: &ports.IssueRepair{
+			Standalone: true, ApplyKey: "approval", Resume: &ports.TeamRepairResume{InputRevision: 1, Command: &command},
+		}})
+	}))
+	must(s.DrainProjects(ctx))
+	must(s.DowngradeProjects(ctx, false))
+	_, err = s.Pool.Exec(ctx, "UPDATE ato_collaboration.collab_issue_workflow SET repair_pending=1 WHERE issue=$1", issue.ID)
+	must(err)
+	_, err = s.Pool.Exec(ctx, "UPDATE ato_collaboration.collab_meta SET version=3")
+	must(err)
+	if _, err := s.OpenProjects(ctx, false); !record.Is(err, ports.ErrUnsupportedVersion) {
+		t.Fatalf("implicit v3 upgrade: %v", err)
+	}
+	must(s.MigrateProjects(ctx))
+	store, err = s.OpenProjects(ctx, false)
+	must(err)
+	must(store.Read(ctx, func(tx ports.ProjectReadTx) error {
+		flow, err := tx.Workflow(issue.ID)
+		if err != nil {
+			return err
+		}
+		if flow == nil || flow.Repair.Resume == nil || *flow.Repair.Resume.Command != command || flow.Repair.AwaitingReceipt() {
+			t.Fatalf("lost native repair receipt: %+v", flow)
+		}
+		return nil
+	}))
+	must(s.DrainProjects(ctx))
+	must(s.DowngradeProjects(ctx, false))
+}
+
+func TestCollaborationDeliveryPostgresPreviewIntentUpgrade(t *testing.T) {
+	s, ctx := testAuthority(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(s.MigrateProjects(ctx))
+	store, err := s.OpenProjects(ctx, false)
+	must(err)
+	const actor = ports.PrincipalID("preview-owner")
+	admin := application.ProjectIdentityAdmin{Repository: store}
+	must(admin.PutPrincipal(ctx, ports.ProjectPrincipal{ID: actor, Kind: ports.HumanPrincipal, Active: true}))
+
+	const key = ports.RequestKey("historical-preview")
+	const digest = ports.SHA256("frozen-intent")
+	old := ports.JSONDocument(`{"resource_id":"","task_id":"","node":"","state":"","pending":{"Placement":null,"Repository":{},"Snapshot":"fixture"}}`)
+	must(store.Write(ctx, func(tx ports.ProjectWriteTx) error {
+		return tx.SaveRequest(actor, key, digest, old)
+	}))
+	_, err = s.Pool.Exec(ctx, "DROP TABLE ato_collaboration.collab_resource_pending")
+	must(err)
+	_, err = s.Pool.Exec(ctx, "UPDATE ato_collaboration.collab_meta SET version=4")
+	must(err)
+
+	if _, err := s.OpenProjects(ctx, false); !record.Is(err, ports.ErrUnsupportedVersion) {
+		t.Fatalf("v4 must migrate explicitly: %v", err)
+	}
+	must(s.MigrateProjects(ctx))
+	must(s.DrainProjects(ctx))
+	if err := s.DowngradeProjects(ctx, false); !record.Is(err, ports.ErrBusy) {
+		t.Fatalf("historical preview was not fenced: %v", err)
+	}
+	must(store.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
+		got, err := tx.Request(actor, key, digest)
+		if err != nil {
+			return err
+		}
+		if string(got) != string(old) {
+			t.Fatalf("migration modified the request receipt: %s", got)
+		}
+		return tx.SettleRequest(actor, key, digest, ports.JSONDocument(`{"resource_id":"","task_id":"","node":"","state":"stopped"}`))
+	}))
+	must(s.DowngradeProjects(ctx, false))
+}

@@ -204,6 +204,9 @@ next run boundary. Parent controllers can page durable child receipts with
 [Task collaboration](docs/task-collaboration.md) describes the interfaces and
 continuation rules.
 
+The Go CLI also supports versioned trigger rules, signed webhooks, and Git
+delivery records. [Automation and Git delivery](docs/trigger-vcs.md)
+
 ## Documentation
 
 - [Architecture](docs/architecture.md) — task contracts, local and cluster execution, and safety invariants

@@ -233,6 +233,9 @@ func (a *Local) InputAdd(ctx context.Context, c ports.Caller, req ports.InputAdd
 		items = append(items, item)
 	}
 	args := map[string]any{"text": req.Text, "materials": items}
+	if req.ExpectedProduct != nil {
+		args["expected_product"] = map[string]any{"product_id": req.ExpectedProduct.ProductID, "run_id": req.ExpectedProduct.RunID}
+	}
 	if s := req.SourceRef; s != nil {
 		doc, err := contract.Encode(map[string]any{"version": s.Version, "system": s.System, "project": s.Project, "scope": s.Scope,
 			"locator": s.Locator, "checksum": s.Checksum, "applicability": s.Applicability, "witness": s.Witness, "excerpt_sha256": s.ExcerptSHA256})
@@ -306,10 +309,13 @@ func (a *Local) Accept(ctx context.Context, c ports.Caller, req ports.AcceptRequ
 	if other != nil {
 		return other.Accept(ctx, c, req)
 	}
-	if req.Binding != nil || len(req.Note) > 64*1024 {
+	if len(req.Note) > 64*1024 {
 		return out, api(ports.ErrUsage)
 	}
 	args := map[string]any{}
+	if req.Binding != nil {
+		args["acceptance_binding"] = req.Binding
+	}
 	if len(req.Note) > 0 {
 		args["attachment_sha256"] = contract.SHA256(req.Note)
 	}
@@ -323,6 +329,9 @@ func (a *Local) Accept(ctx context.Context, c ports.Caller, req ports.AcceptRequ
 		}
 		p, err := a.Products.Snapshot(ctx, atoruntime.Worktree(*t.Worktree))
 		if err != nil {
+			return err
+		}
+		if err := task.ValidateStandaloneDecision(t, req.Binding); err != nil {
 			return err
 		}
 		return task.ValidateAcceptance(t, &p.ID, nil, nil, nil)

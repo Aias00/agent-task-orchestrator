@@ -35,7 +35,8 @@ type admission struct {
 	fingerprint string
 	message     message
 	request     []byte
-	repo        string
+	repo, node  string
+	project     ports.ProjectID
 	notify      bool
 }
 
@@ -47,11 +48,11 @@ func (r route) freeze(m message) (admission, error) {
 		// Telegram message IDs are only unique within a chat.
 		key = append(key, m.chat)
 	}
-	identity, err := contract.Digest(key)
+	identity, err := contract.InboundKey(webhookKeyPrefix, key...)
 	if err != nil {
 		return admission{}, err
 	}
-	a := admission{key: webhookKeyPrefix + string(identity), message: m, repo: r.repo}
+	a := admission{key: string(identity), message: m, repo: r.repo, node: r.node, project: r.project}
 	if m.kind != "" {
 		fingerprint, err := contract.Digest([]any{m.chat, m.sender, m.kind, m.parent, m.root, m.target, m.material, m.direct})
 		a.fingerprint, a.request = string(fingerprint), []byte(m.material)
@@ -78,6 +79,10 @@ func (r route) freeze(m message) (admission, error) {
 		return admission{}, err
 	}
 	request := map[string]any{"repo": r.repo, "spec": spec}
+	if r.project != "" {
+		request["project_id"] = r.project
+		request["objective"] = json.RawMessage(objective)
+	}
 	if r.node != "" {
 		request["node"] = r.node
 	}

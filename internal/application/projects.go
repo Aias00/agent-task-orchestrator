@@ -9,16 +9,24 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/vcs"
 )
 
 // Projects serves project collaboration through one repository and one task
 // control authority. Use the same instance across REST, MCP, CLI and channels.
 type Projects struct {
-	Repository        ports.ProjectRepository
-	Tasks             ProjectTaskAuthority
-	ResolveAttachment func(context.Context, ports.Caller, ports.GitAttachment) (string, error)
-	ResourceNode      ports.ProjectResourceNode
-	ResourceAuth      ports.Authorizer
+	Repository               ports.ProjectRepository
+	Tasks                    ProjectTaskAuthority
+	ResolveAttachment        func(context.Context, ports.Caller, ports.GitAttachment, *ports.GitAttachmentSource) (ports.GitAttachmentData, error)
+	ResourceNode             ports.ProjectResourceNode
+	ResourceAuth             ports.Authorizer
+	TeamTasks                ports.TeamTaskAuthority
+	TeamAuthorization        ports.Authorizer
+	TeamNodes                func(context.Context, ports.Caller) ([]ports.NodeObservation, error)
+	Remotes                  map[string]*vcs.Client
+	TriggerSourceCurrent     func(ports.ProjectID, string, string) ports.SHA256
+	TriggerGrantCurrent      func(ports.Caller, ports.RepoAlias) bool
+	TriggerDelegationCurrent func(ports.Caller, ports.Caller, ports.RepoAlias, string) bool
 }
 
 var (
@@ -99,26 +107,34 @@ func projectDigest(value any) (ports.SHA256, error) {
 	return contract.Digest(ports.JSONDocument(doc))
 }
 
-func projectRequest[T any](tx ports.ProjectWriteTx, caller ports.Caller, key ports.RequestKey, op string, input any,
-	apply func() (T, error)) (T, error) {
-	var zero T
+func readProjectRequest[T any](tx ports.ProjectReadTx, caller ports.Caller, key ports.RequestKey, op string, input any) (*T, ports.SHA256, error) {
 	if !contract.ValidRequestKey(string(key)) {
-		return zero, api(ports.ErrUsage)
+		return nil, "", api(ports.ErrUsage)
 	}
 	digest, err := projectDigest([]any{op, input})
 	if err != nil {
-		return zero, err
+		return nil, "", err
 	}
 	prior, err := tx.Request(caller.Principal, key, digest)
+	if err != nil || prior == nil {
+		return nil, digest, err
+	}
+	var retained T
+	if err := json.Unmarshal(prior, &retained); err != nil {
+		return nil, "", api(ports.ErrStateCorrupt)
+	}
+	return &retained, digest, nil
+}
+
+func projectRequest[T any](tx ports.ProjectWriteTx, caller ports.Caller, key ports.RequestKey, op string, input any,
+	apply func() (T, error)) (T, error) {
+	var zero T
+	prior, digest, err := readProjectRequest[T](tx, caller, key, op, input)
 	if err != nil {
 		return zero, err
 	}
 	if prior != nil {
-		var retained T
-		if err := json.Unmarshal(prior, &retained); err != nil {
-			return zero, api(ports.ErrStateCorrupt)
-		}
-		return retained, nil
+		return *prior, nil
 	}
 	out, err := apply()
 	if err != nil {
@@ -254,7 +270,15 @@ func (a *Projects) SetProjectMember(ctx context.Context, caller ports.Caller, ke
 			if w.Owner == m.Principal || m.Active && !person.Active || m.Role == ports.ProjectAdmin && person.Kind != ports.HumanPrincipal {
 				return out, api(ports.ErrForbidden)
 			}
-			return m, tx.PutMember(m)
+			if err := tx.PutMember(m); err != nil {
+				return out, err
+			}
+			if !m.Active || m.Role == ports.ProjectGuest {
+				if err := a.returnRevokedWorkflows(tx, caller.Principal, m.Project, m.Principal); err != nil {
+					return out, err
+				}
+			}
+			return m, nil
 		})
 		return err
 	})

@@ -50,25 +50,25 @@ func (a *Projects) CreateIssue(ctx context.Context, caller ports.Caller, q ports
 			return err
 		}
 		out, err = projectRequest(tx, caller, q.Key, "issue.create", q, func() (ports.Issue, error) {
-			return insertIssue(tx, caller, q)
+			return insertProjectIssue(tx, caller.Principal, q)
 		})
 		return err
 	})
 	return out, err
 }
 
-func insertIssue(tx ports.ProjectWriteTx, c ports.Caller, q ports.CreateIssue) (ports.Issue, error) {
+func insertProjectIssue(tx ports.ProjectWriteTx, actor ports.PrincipalID, q ports.CreateIssue) (ports.Issue, error) {
 	id, err := contract.NewID("issue")
 	if err != nil {
 		return ports.Issue{}, err
 	}
 	i := ports.Issue{ID: ports.IssueID(id), Project: q.Project, Title: q.Title, Objective: q.Objective,
-		Stage: ports.IssueTriage, CreatedBy: c.Principal, Revision: 1, Labels: []string{}}
+		Stage: ports.IssueTriage, CreatedBy: actor, Revision: 1, Labels: []string{}}
 	if err := tx.InsertIssue(i); err != nil {
 		return ports.Issue{}, err
 	}
 	return i, tx.AppendEvent(ports.IssueEvent{Issue: i.ID, Revision: i.Revision,
-		Actor: c.Principal, Kind: "issue.created", At: time.Now().UTC(), Fields: []string{"objective", "stage", "title"}})
+		Actor: actor, Kind: "issue.created", At: time.Now().UTC(), Fields: []string{"objective", "stage", "title"}})
 }
 
 func changeIssue[T any](a *Projects, tx ports.ProjectWriteTx, caller ports.Caller, q ports.IssueMutation, access ports.ProjectAccess,
@@ -138,7 +138,16 @@ func (a *Projects) UpdateIssue(ctx context.Context, caller ports.Caller, q ports
 			func(i *ports.Issue, e *ports.IssueEvent) (ports.Issue, error) {
 				patchField(patch.Title, &i.Title, "title", e)
 				patchField(patch.Objective, &i.Objective, "objective", e)
-				patchField(patch.Stage, &i.Stage, "stage", e)
+				if patch.Stage != nil && *patch.Stage != i.Stage {
+					flow, err := tx.Workflow(i.ID)
+					if err != nil {
+						return ports.Issue{}, err
+					}
+					if flow != nil {
+						return ports.Issue{}, api(ports.ErrForbidden)
+					}
+					patchField(patch.Stage, &i.Stage, "stage", e)
+				}
 				patchField(patch.Priority, &i.Priority, "priority", e)
 				patchField(patch.Due, &i.Due, "due", e)
 				patchField(patch.Labels, &i.Labels, "labels", e)
@@ -166,6 +175,13 @@ func (a *Projects) AssignIssue(ctx context.Context, caller ports.Caller, q ports
 	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
 		out, err = changeIssue(a, tx, caller, q, ports.IssueWrite, "issue.assigned", []any{assignee, reason},
 			func(i *ports.Issue, e *ports.IssueEvent) (ports.Issue, error) {
+				flow, err := tx.Workflow(i.ID)
+				if err != nil {
+					return ports.Issue{}, err
+				}
+				if flow != nil {
+					return ports.Issue{}, api(ports.ErrForbidden)
+				}
 				if assignee != "" {
 					p, err := tx.Principal(assignee)
 					if err != nil {
@@ -287,7 +303,15 @@ func (a *Projects) FindIssues(ctx context.Context, caller ports.Caller, q ports.
 	return out, err
 }
 
-func (a *Projects) IssueTimeline(ctx context.Context, caller ports.Caller, issue ports.IssueID, cursor string, size int) (out ports.ProjectPage[ports.IssueEvent], err error) {
+func (a *Projects) IssueTimeline(ctx context.Context, caller ports.Caller, issue ports.IssueID, cursor string, size int) (ports.ProjectPage[ports.IssueEvent], error) {
+	return a.issueTimeline(ctx, caller, issue, cursor, size, false)
+}
+
+func (a *Projects) SubscribedIssueTimeline(ctx context.Context, caller ports.Caller, issue ports.IssueID, cursor string, size int) (ports.ProjectPage[ports.IssueEvent], error) {
+	return a.issueTimeline(ctx, caller, issue, cursor, size, true)
+}
+
+func (a *Projects) issueTimeline(ctx context.Context, caller ports.Caller, issue ports.IssueID, cursor string, size int, subscription bool) (out ports.ProjectPage[ports.IssueEvent], err error) {
 	scope, err := projectDigest([]any{"issue.timeline.v1", a.Repository.Control(), caller.Principal, issue})
 	if err != nil {
 		return out, err
@@ -301,8 +325,18 @@ func (a *Projects) IssueTimeline(ctx context.Context, caller ports.Caller, issue
 		return out, err
 	}
 	err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
-		if _, err := a.AuthorizeIssueIn(tx, caller, issue, ports.IssueRead); err != nil {
+		visible, err := a.AuthorizeIssueIn(tx, caller, issue, ports.IssueRead)
+		if err != nil {
 			return err
+		}
+		if subscription {
+			s, _, err := issueSubscription(tx, caller, issue)
+			if err != nil {
+				return err
+			}
+			if !s.Active {
+				return api(ports.ErrNotFound)
+			}
 		}
 		events, err := tx.Events(issue, after, limit+1)
 		if err != nil {
@@ -332,11 +366,56 @@ func (a *Projects) IssueTimeline(ctx context.Context, caller ports.Caller, issue
 			if event.Event.Effect != nil && event.Event.Actor != caller.Principal {
 				event.Event.Effect = nil
 			}
-			out.Items = append(out.Items, event.Event)
+			item := event.Event
+			if item.Repair != nil {
+				allowed, err := a.teamEvidenceVisible(ctx, tx, caller, issue, item.Repair.Request.Target)
+				if err != nil {
+					return err
+				}
+				if !allowed || visible.Role == ports.ProjectGuest {
+					item.Repair, item.Reason = nil, ""
+				}
+			}
+			if item.Evidence != nil {
+				allowed, err := a.teamEvidenceVisible(ctx, tx, caller, issue, item.Evidence.Target)
+				if err != nil {
+					return err
+				}
+				if !allowed || visible.Role == ports.ProjectGuest {
+					item.Evidence, item.Reason = nil, ""
+				}
+			}
+			out.Items = append(out.Items, item)
 			after = event.Position
 		}
 		out.NextCursor = projectCursor(after, scope)
 		return nil
 	})
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	visible := out.Items[:0]
+	for _, e := range out.Items {
+		if e.Kind == "issue.vcs_observed" {
+			_, _, err := a.readVCS(ctx, caller, ports.RequestKey(e.Reason))
+			if accessDenied(err) || isCode(err, ports.ErrBindingChanged) {
+				continue
+			}
+			if err != nil {
+				return ports.ProjectPage[ports.IssueEvent]{}, err
+			}
+		}
+		visible = append(visible, e)
+	}
+	out.Items = visible
+	if subscription {
+		current, err := a.IssueSubscription(ctx, caller, issue)
+		if err != nil {
+			return ports.ProjectPage[ports.IssueEvent]{}, err
+		}
+		if !current.Active {
+			return ports.ProjectPage[ports.IssueEvent]{}, api(ports.ErrNotFound)
+		}
+	}
+	return out, nil
 }

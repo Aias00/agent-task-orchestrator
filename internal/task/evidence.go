@@ -1,6 +1,7 @@
 package task
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 
@@ -143,6 +144,84 @@ func ReviewEvidenceReason(receipt *ports.ReviewReceipt, f CriterionFacts, config
 	default:
 		return "review_blocked"
 	}
+}
+
+// StandaloneProductGate evaluates one settled product against the task
+// authority's current checks, review and human decision projection.
+func StandaloneProductGate(view ports.StatusView, run ports.RunID, product ports.ProductID) string {
+	state := string(view.Task.State)
+	if state != "completed" || view.Run == nil || view.Run.State != ports.RunSettled ||
+		view.Run.Binding.RunID != run || view.Run.Stop || view.Execution.Explanation.State == "unknown" {
+		return state
+	}
+	type review struct {
+		Run      ports.RunID     `json:"run_id"`
+		Product  ports.ProductID `json:"product_id"`
+		Verdict  string          `json:"verdict"`
+		Current  bool            `json:"current"`
+		Complete bool            `json:"complete"`
+	}
+	var evidence struct {
+		Product struct {
+			Run ports.RunID     `json:"run_id"`
+			ID  ports.ProductID `json:"product_id"`
+		} `json:"product"`
+		Legacy           bool   `json:"legacy_advisory_completion"`
+		Stopped          bool   `json:"stop_requested"`
+		ReviewerRequired bool   `json:"reviewer_configured"`
+		Review           review `json:"review"`
+		Panel            review `json:"review_panel"`
+	}
+	if json.Unmarshal(view.Document, &evidence) != nil || !contract.ValidProduct(product) || evidence.Legacy ||
+		evidence.Stopped || evidence.Product.Run != run || evidence.Product.ID != product {
+		return state
+	}
+	if evidence.ReviewerRequired {
+		r := evidence.Review
+		if evidence.Panel.Current {
+			r = evidence.Panel
+			if !r.Complete {
+				return state
+			}
+		}
+		if !r.Current || r.Run != run || r.Product != product || r.Verdict != "approve" {
+			return state
+		}
+	}
+	gate := "passed"
+	for _, criterion := range view.Criteria {
+		proof := criterion.Source
+		bound := criterion.State == "passed" && proof != nil &&
+			equalPtr(proof.Binding.RunID, &run) && equalPtr(proof.Binding.ProductID, &product)
+		switch criterion.Criterion.Kind {
+		case ports.CommandCriterion:
+			if !bound || proof.Source != ports.ProofHostCheck {
+				return state
+			}
+		case ports.ManualCriterion:
+			if !bound || proof.Source != ports.ProofHuman {
+				gate = "awaiting_acceptance"
+			}
+		default:
+			return state
+		}
+	}
+	return gate
+}
+
+func ValidateStandaloneDecision(row ports.TaskRecord, binding *ports.AcceptanceBinding) error {
+	if binding == nil {
+		return nil
+	}
+	id := row.Summary.Task.ID
+	if !contract.ValidProduct(binding.ProductID) || !contract.ValidID(string(binding.RunID), "run") ||
+		binding.Generation != 0 || binding.InputSHA256 != "" {
+		return contract.Error(ports.ErrUsage, &id)
+	}
+	if row.Product == nil || row.Product.ID != binding.ProductID || row.Product.Run.RunID != binding.RunID {
+		return contract.Error(ports.ErrProductChanged, &id)
+	}
+	return nil
 }
 
 func ValidateAcceptance(record ports.TaskRecord, current *ports.ProductID, existing *ports.ProofRef, previousAttachment, attachment *ports.SHA256) error {

@@ -16,6 +16,12 @@ import (
 //go:embed schema.sql
 var Schema string
 
+//go:embed team.sql
+var TeamSchema string
+
+//go:embed automation.sql
+var AutomationSchema string
+
 type Row interface{ Scan(...any) error }
 
 type Rows interface {
@@ -96,15 +102,16 @@ func (s Store) run(ctx context.Context, write, dispatch bool, fn func(*transacti
 		if write && (mode == ports.ProjectsDisabled || mode == ports.ProjectsDraining && !dispatch) {
 			return record.Error(ports.ErrRuntimeDraining)
 		}
-		return fn(&transaction{ctx, executor})
+		return fn(&transaction{ctx: ctx, db: executor, mode: mode})
 	})
 }
 
 var _ ports.ProjectRepository = Store{}
 
 type transaction struct {
-	ctx context.Context
-	db  Executor
+	ctx  context.Context
+	db   Executor
+	mode ports.ProjectMode
 }
 
 func (t *transaction) exec(q string, a ...any) error {
@@ -121,6 +128,8 @@ func (t *transaction) one(code ports.ErrorCode, q string, a ...any) error {
 }
 
 func (t *transaction) row(q string, a ...any) Row { return t.db.QueryRow(t.ctx, q, a...) }
+
+func (t *transaction) Mode() ports.ProjectMode { return t.mode }
 
 func (t *transaction) Now() (time.Time, error) { return t.db.Now(t.ctx) }
 
@@ -161,29 +170,88 @@ func notFound(err error) error {
 }
 
 func Mode(ctx context.Context, db Executor, control ports.TaskControl) (ports.ProjectMode, error) {
+	version, mode, err := projectVersion(ctx, db, control)
+	if err == nil && version != ports.ProjectSchemaVersion {
+		err = record.Error(ports.ErrUnsupportedVersion)
+	}
+	return mode, err
+}
+
+func projectVersion(ctx context.Context, db Executor, control ports.TaskControl) (int, ports.ProjectMode, error) {
 	var declared ports.TaskControl
 	var mode ports.ProjectMode
 	var version int
-	err := db.QueryRow(ctx, "SELECT version,mode,authority,control_id FROM collab_meta WHERE singleton=1").
-		Scan(&version, &mode, &declared.Authority, &declared.ID)
-	switch {
-	case missing(err):
-		return "", record.Error(ports.ErrUnsupportedVersion)
-	case err != nil:
-		return "", err
-	case version != ports.ProjectSchemaVersion:
-		return "", record.Error(ports.ErrUnsupportedVersion)
-	case control != declared:
-		return "", record.Error(ports.ErrBindingChanged)
+	err := db.QueryRow(ctx, "SELECT version,mode,authority,control_id FROM collab_meta WHERE singleton=1").Scan(&version, &mode, &declared.Authority, &declared.ID)
+	if missing(err) {
+		err = record.Error(ports.ErrUnsupportedVersion)
 	}
-	return mode, nil
+	if err == nil && control != declared {
+		err = record.Error(ports.ErrBindingChanged)
+	}
+	return version, mode, err
+}
+
+func Upgrade(ctx context.Context, db Executor, control ports.TaskControl, createExtensions func() error) error {
+	if err := lockWrites(ctx, db); err != nil {
+		return err
+	}
+	version, _, err := projectVersion(ctx, db, control)
+	if err != nil {
+		return err
+	}
+	switch version {
+	case 1, 2:
+		if err = createExtensions(); err != nil {
+			return err
+		}
+	case 3, 4, ports.ProjectSchemaVersion:
+	default:
+		return record.Error(ports.ErrUnsupportedVersion)
+	}
+	if version < 4 {
+		if err := repairWorkflowIndex(ctx, db); err != nil {
+			return err
+		}
+	}
+	if version < 5 {
+		if err := initResourceRequests(ctx, db); err != nil {
+			return err
+		}
+		// v4 saved pending environment receipts in the generic request ledger.
+		// The v4 encoder used this fixed prefix for an unsettled preview.
+		if _, err := db.Exec(ctx, `INSERT INTO collab_resource_pending(principal,request_key)
+			SELECT principal,request_key FROM collab_requests
+			WHERE receipt LIKE '{"resource_id":"","task_id":"","node":"","state":"","pending":{%}'
+			ON CONFLICT(principal,request_key) DO NOTHING`); err != nil {
+			return err
+		}
+		if _, err := db.Exec(ctx, "UPDATE collab_meta SET version=$1 WHERE singleton=1", ports.ProjectSchemaVersion); err != nil {
+			return err
+		}
+	}
+	return ChangeMode(ctx, db, control, ports.ProjectsActive, false)
+}
+
+func initResourceRequests(ctx context.Context, db Executor) error {
+	_, err := db.Exec(ctx, `CREATE TABLE IF NOT EXISTS collab_resource_pending (
+		principal TEXT NOT NULL, request_key TEXT NOT NULL,
+		PRIMARY KEY (principal, request_key),
+		FOREIGN KEY (principal, request_key) REFERENCES collab_requests(principal, request_key)
+	)`)
+	return err
 }
 
 func Seed(ctx context.Context, db Executor, control ports.TaskControl) error {
+	if err := initResourceRequests(ctx, db); err != nil {
+		return err
+	}
 	_, err := db.Exec(ctx, "INSERT INTO collab_meta(singleton,version,mode,authority,control_id) VALUES(1,$1,$2,$3,$4)",
 		ports.ProjectSchemaVersion, ports.ProjectsActive, control.Authority, control.ID)
 	return err
 }
+
+// UpgradeAutomation extends only the collaboration schema. The caller holds
+// the schema migration lock and applies DDL in this transaction.
 
 func ChangeMode(ctx context.Context, db Executor, control ports.TaskControl, target ports.ProjectMode, retain bool) error {
 	if err := lockWrites(ctx, db); err != nil {
@@ -215,8 +283,29 @@ func ChangeMode(ctx context.Context, db Executor, control ports.TaskControl, tar
 			($2 = 0 AND state IN ('pending','in_flight','unknown','link_blocked'))`, now.UnixMilli(), flag(retain)).Scan(&busy); err != nil {
 			return err
 		}
+		if busy == 0 {
+			err := db.QueryRow(ctx, `SELECT
+				(SELECT count(*) FROM collab_trigger_deliveries WHERE
+				 (state='in_flight' AND lease_until>$1) OR ($2=0 AND state IN ('pending','in_flight','unknown'))) +
+				(SELECT count(*) FROM collab_vcs_intents WHERE
+				 (state='in_flight' AND lease_until>$1) OR ($2=0 AND state IN ('pending','in_flight','unknown')))`,
+				now.UnixMilli(), flag(retain)).Scan(&busy)
+			if err != nil {
+				return err
+			}
+		}
 		if busy > 0 {
 			return record.Error(ports.ErrBusy)
+		}
+		if !retain {
+			if err := db.QueryRow(ctx, `SELECT
+				(SELECT count(*) FROM collab_issue_workflow WHERE repair_pending=1) +
+				(SELECT count(*) FROM collab_resource_pending)`).Scan(&busy); err != nil {
+				return err
+			}
+			if busy > 0 {
+				return record.Error(ports.ErrBusy)
+			}
 		}
 		if _, err := db.Exec(ctx, `UPDATE collab_dispatch SET
 			state=CASE WHEN issued=1 THEN 'unknown' ELSE 'pending' END, lease_until=0,

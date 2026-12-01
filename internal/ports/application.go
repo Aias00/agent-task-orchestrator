@@ -13,6 +13,8 @@ type SpecSource struct {
 	SpecDirectory string // CLI only
 	Node          *NodeID
 	RawSpec       JSONDocument
+	// ExpectedNodeInstances fences selection for a persisted project dispatch.
+	ExpectedNodeInstances map[NodeID]InstanceID `json:"-"`
 }
 
 type SubmitRequest struct {
@@ -30,6 +32,7 @@ type Mutation struct {
 
 type ResumeRequest struct {
 	Mutation
+	Automatic            bool // Internal trigger path. A durable STOP is never cleared.
 	Foreground           bool
 	LegacyTimeoutSeconds *int64
 	Expected             *ResumeBinding
@@ -64,7 +67,7 @@ type AcceptanceBinding struct {
 
 type AcceptRequest struct {
 	Mutation
-	Binding *AcceptanceBinding // Required for child/final, forbidden for standalone.
+	Binding *AcceptanceBinding // Required for child/final. Standalone accepts a product and run binding.
 	Note    []byte             // CLI may read an authorized evidence file.
 }
 
@@ -291,6 +294,7 @@ type StatusView struct {
 	SurfaceMember   *ChildSnapshot `json:"-"`
 	SurfaceStopped  bool           `json:"-"`
 	SurfaceRun      *RunID         `json:"-"`
+	SurfaceNode     *NodeID        `json:"-"`
 	NodeObservation *NodeObservation
 	Document        JSONDocument            // Compatible fields supplied by the projections.
 	LegacyWorkflow  *WorkflowRunObservation `json:"-"`

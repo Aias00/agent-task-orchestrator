@@ -15,6 +15,8 @@ type NativeProjectTasks struct {
 	Backend    NativeProjectSubmission
 	Reload     func(context.Context, ports.Caller) (context.Context, error)
 	SharedRead ProjectEvidenceGrant
+	Queries    ports.TaskQueries
+	Commands   ports.TaskCommands
 }
 
 type NativeProjectSubmission interface {
@@ -52,6 +54,30 @@ func (a NativeProjectTasks) AuthorizeTask(ctx context.Context, caller ports.Call
 		}
 	}
 	return *r.Task, nil
+}
+
+// CheckProjectTaskRepo resolves historical bindings whose native records retain
+// the repository key and worktree but no configured alias.
+func (a NativeProjectTasks) CheckProjectTaskRepo(ctx context.Context, c ports.Caller, binding ports.TaskBinding, op ports.Operation, repo ports.RepoAlias) error {
+	if c.Authority == ports.ClusterAuthority {
+		// Cluster task authorization already verifies the frozen node grants.
+		if binding.Repository.Alias == repo {
+			return nil
+		}
+		return api(ports.ErrBindingChanged)
+	}
+	if binding.Repository.Alias != "" && binding.Repository.Alias != repo || a.Authorizer == nil {
+		return api(ports.ErrBindingChanged)
+	}
+	authorized, err := a.Authorizer.Authorize(ctx, ports.AuthorityRequest{Caller: c, Operation: op, Repo: &repo,
+		Task: &ports.TaskTarget{TaskID: binding.ID}})
+	if err != nil {
+		return err
+	}
+	if authorized.Repo == nil || authorized.Repo.Key != binding.Repository.Key || authorized.Repo.Root != binding.Repository.Root {
+		return api(ports.ErrBindingChanged)
+	}
+	return nil
 }
 
 func (a NativeProjectTasks) AuthorizeSharedTask(ctx context.Context, caller ports.Caller, grant ports.IssueTaskLink, target ports.TaskTarget, op ports.Operation) (ports.TaskBinding, error) {
@@ -98,6 +124,33 @@ func (a NativeProjectTasks) Lookup(ctx context.Context, c ports.Caller, request 
 		return nil, api(ports.ErrUnsupportedCapability)
 	}
 	return a.Backend.LookupProjectSubmission(ctx, c, request)
+}
+
+func (a NativeProjectTasks) TriggerStatus(ctx context.Context, caller ports.Caller, target ports.TaskTarget) (ports.StatusView, error) {
+	if a.Queries == nil {
+		return ports.StatusView{}, api(ports.ErrUnsupportedCapability)
+	}
+	ctx, err := a.taskContext(ctx, caller)
+	if err != nil {
+		return ports.StatusView{}, err
+	}
+	if authority, ok := a.Backend.(interface {
+		TriggerStatus(context.Context, ports.Caller, ports.TaskTarget) (ports.StatusView, error)
+	}); ok {
+		return authority.TriggerStatus(ctx, caller, target)
+	}
+	return a.Queries.Status(ctx, caller, ports.StatusRequest{Target: target})
+}
+
+func (a NativeProjectTasks) TriggerResume(ctx context.Context, caller ports.Caller, request ports.ResumeRequest) (ports.ControlReceipt, error) {
+	if a.Commands == nil || !request.Automatic || request.Key == nil {
+		return ports.ControlReceipt{}, api(ports.ErrUnsupportedCapability)
+	}
+	ctx, err := a.taskContext(ctx, caller)
+	if err != nil {
+		return ports.ControlReceipt{}, err
+	}
+	return a.Commands.Resume(ctx, caller, request)
 }
 
 func requireSubmissionRepository(actual ports.Repository, expected *ports.Repository) error {
@@ -203,4 +256,123 @@ func (a *Local) LookupProjectSubmission(ctx context.Context, c ports.Caller, q p
 	}
 	binding.Owner = c.Principal
 	return &binding, nil
+}
+
+// TriggerResumeReceipt reads the task authority after an ambiguous resume.
+// The operation never creates a request or starts an executor.
+func (a NativeProjectTasks) TriggerResumeReceipt(ctx context.Context, c ports.Caller, q ports.ResumeRequest) (*ports.ControlReceipt, error) {
+	authority, ok := a.Backend.(interface {
+		LookupProjectResume(context.Context, ports.Caller, ports.ResumeRequest) (*ports.ControlReceipt, error)
+	})
+	if !ok {
+		return nil, api(ports.ErrUnsupportedCapability)
+	}
+	return authority.LookupProjectResume(ctx, c, q)
+}
+
+func (a *Local) LookupProjectResume(ctx context.Context, c ports.Caller, q ports.ResumeRequest) (*ports.ControlReceipt, error) {
+	return a.lookupProjectResume(ctx, c, q, false)
+}
+
+func (a *Local) LookupProjectRepairResume(ctx context.Context, c ports.Caller, q ports.ResumeRequest) (*ports.ControlReceipt, error) {
+	return a.lookupProjectResume(ctx, c, q, true)
+}
+
+func (a *Local) ProjectRepairInputs(ctx context.Context, id ports.TaskID) ([]ports.InputRecord, error) {
+	if a.Material == nil {
+		return nil, api(ports.ErrUnsupportedCapability)
+	}
+	return a.Material.StoredInputs(ctx, id)
+}
+
+func (a *Local) lookupProjectResume(ctx context.Context, c ports.Caller, q ports.ResumeRequest, repair bool) (*ports.ControlReceipt, error) {
+	id := q.Target.TaskID
+	if !q.Automatic || q.Key == nil || q.Target.ChildTaskID != nil || q.Foreground || q.LegacyTimeoutSeconds != nil ||
+		c.Authority != ports.LocalAuthority || !contract.ValidID(string(id), "task") {
+		return nil, api(ports.ErrUsage)
+	}
+	if a.Journal == nil || a.Rows == nil {
+		return nil, api(ports.ErrUnsupportedCapability)
+	}
+	var intent *ports.RequestIntent
+	var binding ports.TaskBinding
+	if parent, ok := a.Parent.(*ParentCommands); ok {
+		snapshot, err := parent.Service.Authority.Parent(ctx, id)
+		if err != nil && !isCode(err, ports.ErrNotFound) {
+			return nil, err
+		}
+		if err == nil {
+			binding = snapshot.Task
+			args := map[string]any{"task_id": id, "child_task_id": nil, "acceptance": nil, "resolution": ports.GitOID(""), "note": []byte(nil), "automatic": true}
+			intent, err = intentFor(c, ports.OpResume, q.Key, args, &binding.Repository, &binding)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if intent == nil {
+		row, err := a.Rows.Task(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		binding = row.Summary.Task
+		args := map[string]any{"automatic": true}
+		if q.Expected != nil {
+			args["expected_binding"] = q.Expected
+		}
+		intent, err = mutationIntent(c, ports.OpResume, q.Mutation, row, args)
+		if err != nil {
+			return nil, err
+		}
+	}
+	old, err := a.Journal.FindRequest(ctx, *intent)
+	if err != nil || old == nil {
+		return nil, err
+	}
+	if old.State == ports.EffectApplied {
+		r, err := readRetained(*old, decodeControl(binding))
+		return &r, err
+	}
+	if binding.Kind != ports.StandaloneTask {
+		return nil, nil
+	}
+	if repair {
+		lookup, ok := a.Runs.(ports.RunRequestLookup)
+		if !ok {
+			return nil, api(ports.ErrUnsupportedCapability)
+		}
+		run, err := lookup.PreparedRequestRun(ctx, binding, old.Intent)
+		if isCode(err, ports.ErrRequestUnresolved) {
+			// The journal entry predates the atomic run preparation.
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if run.Launch == nil {
+			return nil, api(ports.ErrRequestUnresolved)
+		}
+		state := run.Launch.Receipt.State
+		if run.Launch.Claimed && state == "" {
+			state = ports.EffectApplied
+		}
+		if state == "" || state == ports.EffectUnknown {
+			return nil, api(ports.ErrRequestUnresolved)
+		}
+		r := receiptFor(binding, &run.Binding.RunID, state, launchDetail(run.Launch.Receipt))
+		return &r, nil
+	}
+	if a.Launcher == nil {
+		return nil, nil
+	}
+	run, err := a.preparedRequest(ctx, binding, *old)
+	if err != nil {
+		return nil, err
+	}
+	observed, err := a.reconcileLaunch(ctx, run)
+	if err != nil {
+		return nil, err
+	}
+	r := receiptFor(binding, &run.Binding.RunID, observed.State, launchDetail(observed))
+	return &r, nil
 }
