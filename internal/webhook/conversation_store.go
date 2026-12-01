@@ -111,9 +111,9 @@ type replyIntent struct {
 func (s *store) dueReply(ctx context.Context) (replyIntent, error) {
 	var r replyIntent
 	err := s.db.QueryRowContext(ctx, `
-SELECT key,provider,tenant,app,message_id,chat_id,sender_id,repo,reply_text
+SELECT key,provider,tenant,app,message_id,chat_id,sender_id,direct,repo,reply_text
 FROM jobs WHERE reply_state='pending' ORDER BY updated_at,key LIMIT 1`).Scan(&r.key, &r.provider, &r.tenant,
-		&r.app, &r.id, &r.chat, &r.sender, &r.repo, &r.text)
+		&r.app, &r.id, &r.chat, &r.sender, &r.direct, &r.repo, &r.text)
 	if errors.Is(err, sql.ErrNoRows) {
 		return replyIntent{}, nil
 	}

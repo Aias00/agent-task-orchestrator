@@ -79,7 +79,7 @@ func (r route) freeze(m message) (admission, error) {
 
 type ingress struct {
 	adapters  map[string]adapter
-	routes    map[string]map[string]route
+	cfg       settings
 	store     *store
 	slots     chan struct{}
 	messaging bool
@@ -89,7 +89,7 @@ func newIngress(db *store, cfg settings) *ingress {
 	cfg.feishu.messaging = cfg.feishuSecret != ""
 	return &ingress{
 		adapters:  map[string]adapter{feishuPath: cfg.feishu},
-		routes:    map[string]map[string]route{"feishu": cfg.routes},
+		cfg:       cfg,
 		store:     db,
 		slots:     make(chan struct{}, 32),
 		messaging: cfg.feishu.messaging,
@@ -141,8 +141,7 @@ func (h *ingress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if m := event.message; m != nil {
-		route, ok := h.routes[m.provider][m.chat]
-		if ok && route.senders[m.sender] {
+		if route, ok := h.cfg.routeFor(*m); ok {
 			job, err := route.freeze(*m)
 			job.notify = h.messaging && m.kind == ""
 			if err != nil || h.store.admit(ctx, job, time.Now()) != nil {

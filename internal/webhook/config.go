@@ -29,12 +29,13 @@ const (
 )
 
 type config struct {
-	Listen      string                 `json:"listen"`
-	StateDir    string                 `json:"state_dir"`
-	ATOURL      string                 `json:"ato_url"`
-	ATOTokenEnv string                 `json:"ato_token_env"`
-	Feishu      feishuConfig           `json:"feishu"`
-	Routes      map[string]routeConfig `json:"routes"`
+	Listen       string                 `json:"listen"`
+	StateDir     string                 `json:"state_dir"`
+	ATOURL       string                 `json:"ato_url"`
+	ATOTokenEnv  string                 `json:"ato_token_env"`
+	Feishu       feishuConfig           `json:"feishu"`
+	Routes       map[string]routeConfig `json:"routes,omitempty"`
+	DirectRoutes []routeConfig          `json:"direct_routes,omitempty"`
 }
 
 type feishuConfig struct {
@@ -60,6 +61,7 @@ type settings struct {
 	feishu       feishuAdapter
 	feishuSecret string
 	routes       map[string]route
+	directRoutes map[string]route
 }
 
 type route struct {
@@ -130,8 +132,8 @@ func compileSettings(cfg config) (settings, error) {
 			return settings{}, err
 		}
 	}
-	if len(cfg.Routes) == 0 || len(cfg.Routes) > 64 {
-		return settings{}, errors.New("configure between 1 and 64 chat routes")
+	if n := len(cfg.Routes) + len(cfg.DirectRoutes); n == 0 || n > 64 {
+		return settings{}, errors.New("configure between 1 and 64 chat or direct routes")
 	}
 	routes := make(map[string]route, len(cfg.Routes))
 	for chat, item := range cfg.Routes {
@@ -144,16 +146,43 @@ func compileSettings(cfg config) (settings, error) {
 		}
 		routes[chat] = r
 	}
+	directRoutes := make(map[string]route)
+	for i, item := range cfg.DirectRoutes {
+		r, err := compileRoute(item)
+		if err != nil {
+			return settings{}, fmt.Errorf("invalid direct_routes[%d]: %w", i, err)
+		}
+		for sender := range r.senders {
+			if _, exists := directRoutes[sender]; exists {
+				return settings{}, errors.New("each direct sender must have exactly one default route")
+			}
+			directRoutes[sender] = r
+		}
+	}
 	adapter := newFeishu(cfg.Feishu.TenantKey, cfg.Feishu.AppID, cfg.Feishu.BotOpenID, key, verify)
 	return settings{listen: cfg.Listen, stateDir: cfg.StateDir, endpoint: endpoint, token: token,
-		feishu: adapter, feishuSecret: appSecret, routes: routes}, nil
+		feishu: adapter, feishuSecret: appSecret, routes: routes, directRoutes: directRoutes}, nil
 }
 
-// A deferred operation must still be in the currently configured conversation.
+// routeFor applies the same current grants at admission and when handling a
+// deferred conversation. An explicit chat route takes precedence, even on denial.
+func (cfg settings) routeFor(m message) (route, bool) {
+	if m.provider != "feishu" || m.app != cfg.feishu.app || m.tenant != cfg.feishu.tenant {
+		return route{}, false
+	}
+	if r, ok := cfg.routes[m.chat]; ok {
+		return r, r.senders[m.sender]
+	}
+	if m.direct {
+		r, ok := cfg.directRoutes[m.sender]
+		return r, ok
+	}
+	return route{}, false
+}
+
 func (cfg settings) allows(m message, repo string) bool {
-	r, ok := cfg.routes[m.chat]
-	return m.provider == "feishu" && m.app == cfg.feishu.app && m.tenant == cfg.feishu.tenant &&
-		ok && r.repo == repo && r.senders[m.sender]
+	r, ok := cfg.routeFor(m)
+	return ok && r.repo == repo
 }
 
 func compileRoute(cfg routeConfig) (route, error) {

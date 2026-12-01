@@ -308,3 +308,42 @@ VALUES ('legacy-key','legacy-fingerprint','feishu','tenant_example','cli_example
 		}
 	}
 }
+
+func TestDirectSenderCanUseUnlistedPrivateChat(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	db := openFixtureStore(t, dir, "http://127.0.0.1:8765"+submitPath)
+	defer db.close()
+	cfg := conversationSettings(t)
+	cfg.directRoutes = map[string]route{"ou_sender": cfg.routes["oc_example"]}
+	cfg.routes["oc_locked"] = route{repo: "demo", senders: map[string]bool{"ou_other": true}}
+	h := newIngress(db, cfg)
+	send := func(id, chat, sender, chatType string) {
+		t.Helper()
+		event := strings.NewReplacer("om_example", id, "oc_example", chat, "ou_sender", sender,
+			`"chat_type": "group"`, `"chat_type": "`+chatType+`"`).Replace(fixtureEvent(t, id, "/ato run summarize"))
+		if got := sendFixture(h, encryptFixture(t, event), true); got.Code != 200 {
+			t.Fatalf("callback %s returned %d", id, got.Code)
+		}
+	}
+	send("om_group", "oc_unlisted", "ou_sender", "group")
+	send("om_stranger", "oc_unlisted", "ou_other", "p2p")
+	send("om_denied", "oc_locked", "ou_sender", "p2p")
+	send("om_private", "oc_unlisted", "ou_sender", "p2p")
+	if rows := statusFixture(t, dir); len(rows) != 1 {
+		t.Fatalf("wanted one allowed direct submission, got %d", len(rows))
+	}
+	w := worker{db, func(context.Context, job) outcome {
+		return outcome{state: submitted, taskID: fixtureTaskID}
+	}, time.Now}
+	if !stepFixture(t, w.step) {
+		t.Fatal("missing direct submission")
+	}
+	reply, err := db.dueReply(t.Context())
+	if err != nil || reply.id != "om_private" || !reply.direct || !cfg.allows(reply.message, reply.repo) {
+		t.Fatalf("private reply lost its route: %+v, %v", reply, err)
+	}
+	delete(cfg.directRoutes, reply.sender)
+	if cfg.allows(reply.message, reply.repo) {
+		t.Fatal("revoked sender can still receive a reply")
+	}
+}

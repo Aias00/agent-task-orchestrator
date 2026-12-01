@@ -9,7 +9,7 @@
 
 1. 为接收器在 **ATO Go 本地模式**的管理 API 配置中建立专用主体。按路由限制仓库别名，提交和补充材料需要 `control` scope，启用消息功能时也授予状态查询所需的 `read` scope。将专用 bearer 密钥注入接收器进程的 `ATO_WEBHOOK_BEARER`。示例使用回环 HTTP。跨主机时将 `ato_url` 设为私网 HTTPS origin，路径由接收器固定。保持同一主体、仓库绑定及 ATO 幂等记录。参考 [ATO 管理 API 配置](mcp-api.md)。
 2. 在飞书开放平台创建企业自建应用，启用机器人能力，在「事件与回调」选择「将事件发送至开发者服务器」。启用 Encrypt Key，取得同一应用的 Verification Token。由进程管理器将两个值分别注入 `ATO_FEISHU_ENCRYPT_KEY` 和 `ATO_FEISHU_VERIFICATION_TOKEN`。添加「接收消息」事件 `im.message.receive_v1`，为接收群里直接发送的命令，申请「获取群组中所有消息」权限 `im:message.group_msg`（敏感权限）。只有群 @ 消息权限的应用只能收到提及机器人的群消息。需要单聊时再申请「读取用户发给机器人的单聊消息」`im:message.p2p_msg:readonly`。发布并安装已批准版本，把机器人加入目标群。参考 [接收消息](https://open.feishu.cn/document/server-docs/im-v1/message/events/receive) 和 [加密配置](https://open.feishu.cn/document/server-docs/event-subscription-guide/event-subscription-configure-/encrypt-key-encryption-configuration-case)。
-3. 复制 [脱敏配置与任务模板](../examples/feishu-webhook.json)，填入目标租户 key、应用 ID、机器人 open ID，以及同一应用视角下的 chat ID 和允许的发送者 open ID。飞书管理侧可从授权的事件调试数据核对 `header.tenant_key`、`header.app_id`、`event.message.chat_id` 和 `event.sender.sender_id.open_id`，机器人 open ID 可从机器人信息接口核对。为每个允许的 chat 配置一个模板，令两处 `repo` 与 ATO 的别名一致，并将占位 `base_ref` 换成已存在的完整 commit。状态目录使用专用绝对路径，其父目录须已存在。接收器会创建状态目录和数据库，权限分别为 `0700`、`0600`。现有目录和数据库须归接收器用户所有，目录权限仅限该用户。以下命令从仓库根目录执行。
+3. 复制 [脱敏配置与任务模板](../examples/feishu-webhook.json)，填入目标租户 key、应用 ID、机器人 open ID，以及同一应用视角下的 chat ID 和允许的发送者 open ID。飞书管理侧可从授权的事件调试数据核对 `header.tenant_key`、`header.app_id`、`event.message.chat_id` 和 `event.sender.sender_id.open_id`，机器人 open ID 可从机器人信息接口核对。按聊天或按私聊用户配置任务模板（见下文），令两处 `repo` 与 ATO 的别名一致，并将占位 `base_ref` 换成已存在的完整 commit。状态目录使用专用绝对路径，其父目录须已存在。接收器会创建状态目录和数据库，权限分别为 `0700`、`0600`。现有目录和数据库须归接收器用户所有，目录权限仅限该用户。以下命令从仓库根目录执行。
 
    ```sh
    install -d -m 700 "$HOME/.config/ato-webhook" "$HOME/.local/state/ato-webhook"
@@ -28,10 +28,22 @@
    ```
 6. 将公网 HTTPS 路径 `https://hooks.example.com/webhooks/feishu` 转发到回环监听器同一路径。代理保留请求原始正文和 `X-Lark-Request-Timestamp`、`X-Lark-Request-Nonce`、`X-Lark-Signature` 请求头，关闭请求正文及凭据日志。到飞书控制台保存该请求地址。URL 校验只使用飞书 Verification Token 并回送 JSON `challenge`，不会创建任务。加密模式下校验请求也使用 `encrypt` 包裹，允许该请求没有签名。业务事件必须加密并签名，时间戳允许前后五分钟偏差。
 
+## 直接私聊机器人
+
+只使用私聊时，申请 `im:message.p2p_msg:readonly`，启用机器人能力并订阅 `im.message.receive_v1`。如需受理回执、状态查询和补充材料，再启用前述回信配置。仅私聊无需群消息权限。
+
+从示例配置开始，将 `routes.oc_replace_chat` 对应的完整对象移到顶层数组 `direct_routes` 中，删除原来的 `routes`。对象中保留 `repo`、`spec` 和 `sender_open_ids`，填入该应用下允许发任务的用户 open ID。同一个用户只能出现于一个私聊模板。可以直接使用下面的命令从示例生成这份配置草稿，再填写真实账号和仓库信息。
+
+```sh
+jq '(.routes.oc_replace_chat) as $route | del(.routes) | .direct_routes = [$route]' examples/feishu-webhook.json
+```
+
+授权用户打开与机器人的私聊，直接发送 `/ato run 总结 README`。机器人使用该用户的默认仓库，聊天 ID 从已验签的飞书事件取得。回复受理消息发送“状态”或补充文本，沿用原来的任务。群聊继续使用 `routes` 中的显式聊天授权。若已经为某个私聊配置了显式聊天路由，以该聊天的仓库和人员名单为准。
+
 ## 触发与映射
 
 在允许的群聊或单聊中，直接发送 `/ato run 提取 README 的运行要求`。群聊和单聊都无需 @ 机器人，也支持在命令前 @ATO 机器人。普通聊天和发给其他机器人的命令会被忽略。
-只有配置中允许的真人发送者和聊天中的文本命令会提交任务。
+接收器仅处理当前路由允许的真人发送者的文本命令。
 `<task>` 是最多 2048 个 UTF-8 字节的材料。接收器把它作为 JSON 引号包住的文本追加到
 模板的 `worker_contract.objective`，并标注材料不授予权限。仓库、提交基线、范围、授权、
 沙箱、验收命令和目标 URL 都来自运维侧配置。
