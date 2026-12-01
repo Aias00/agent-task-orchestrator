@@ -2,6 +2,7 @@
 package mcpbridge
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -46,7 +47,8 @@ func newServer(gw *gateway.Gateway, principal auth.Principal) *mcpsdk.Server {
 		Instructions: "Validation previews effective settings and starts no worker. Poll status after submission. " +
 			"Human answers require human authority. Execution uses the Observer-only policy.",
 	})
-	descriptions, err := contract.Operations(principal.Authority == ports.ClusterAuthority, true)
+	cluster := principal.Authority == ports.ClusterAuthority
+	descriptions, err := contract.Operations(cluster, true)
 	if err != nil {
 		panic(err) // The schemas consist of static JSON encodable values.
 	}
@@ -79,29 +81,39 @@ func newServer(gw *gateway.Gateway, principal auth.Principal) *mcpsdk.Server {
 		srv.AddTool(tool, func(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
 			ctx = auth.WithPrincipal(ctx, principal)
 			caller := auth.NetworkCaller(principal, ports.OriginMCP, principal.Authority)
-			var args map[string]any
-			var err error
-			if len(req.Params.Arguments) > 0 {
-				args, err = validate.StrictObject(req.Params.Arguments)
+			raw := req.Params.Arguments
+			if len(raw) == 0 {
+				raw = json.RawMessage(`{}`)
 			}
-			res := envelope.FromError(err)
-			if err == nil {
-				res = gw.Call(ctx, caller, operation, args)
+			if operation == ports.OpReviews {
+				if _, err := contract.ValidateArguments(operation, raw, cluster); err != nil {
+					return toolResult(envelope.FromError(err)), nil
+				}
 			}
-			var payload map[string]any
-			_ = json.Unmarshal(mustMarshal(res), &payload)
-			text, _ := json.Marshal(payload)
-			out := &mcpsdk.CallToolResult{
-				Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: string(text)}},
-				IsError: !res.OK,
+			args, err := validate.StrictObject(raw)
+			if err != nil {
+				return toolResult(envelope.FromError(err)), nil
 			}
-			if res.OK {
-				out.StructuredContent = payload
-			}
-			return out, nil
+			return toolResult(gw.Call(ctx, caller, operation, args)), nil
 		})
 	}
 	return srv
+}
+
+func toolResult(res envelope.Result) *mcpsdk.CallToolResult {
+	var payload map[string]any
+	raw := mustMarshal(res)
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	_ = decoder.Decode(&payload)
+	out := &mcpsdk.CallToolResult{
+		Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: string(raw)}},
+		IsError: !res.OK,
+	}
+	if res.OK {
+		out.StructuredContent = payload
+	}
+	return out
 }
 
 func mustMarshal(v any) []byte {

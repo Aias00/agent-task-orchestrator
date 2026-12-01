@@ -225,16 +225,31 @@ func arguments(op ports.Operation, args map[string]any, localCLI, cluster bool) 
 		if op == ports.OpDiff {
 			optionalBool(out, "stat")
 		}
-		if op == ports.OpTrace || op == ports.OpEvidence {
+		if op == ports.OpTrace {
 			optionalIntRange(out, "cursor", 0, math.MaxInt64)
 			optionalIntRange(out, "limit", 1, 20)
 		}
 		if op == ports.OpReviews || op == ports.OpEvidence {
-			optionalIntRange(out, "group_id", 1, math.MaxInt64)
-			optionalIntRange(out, "review_id", 1, math.MaxInt64)
-			optionalMember(out, "member_id")
-			optionalIntRange(out, "cursor", 0, math.MaxInt64)
-			optionalIntRange(out, "limit", 1, 20)
+			for key, bounds := range map[string][2]int64{
+				"group_id": {1, math.MaxInt64}, "review_id": {1, math.MaxInt64},
+				"cursor": {0, math.MaxInt64}, "limit": {1, 20},
+			} {
+				if _, exists := out[key]; exists {
+					if _, err := requireIntRange(out, key, bounds[0], bounds[1]); err != nil {
+						return nil, err
+					}
+				}
+			}
+			if value, exists := out["member_id"]; exists {
+				if member, ok := value.(string); !ok || !memberID.MatchString(member) {
+					return nil, usage()
+				}
+			}
+			if value, exists := out["section"]; op == ports.OpReviews && exists {
+				if _, ok := value.(string); !ok {
+					return nil, usage()
+				}
+			}
 		}
 		if op == ports.OpEvidence {
 			optionalBool(out, "stat")
@@ -316,8 +331,12 @@ func arguments(op ports.Operation, args map[string]any, localCLI, cluster bool) 
 			return nil, err
 		}
 	case ports.OpAnswer:
-		if _, err := requireTask(out, "task_id"); err != nil {
-			return nil, err
+		_, hasTask := out["task_id"]
+		_, hasChild := out["child_task_id"]
+		if hasTask || hasChild || !localCLI {
+			if _, err := requireTask(out, "task_id"); err != nil {
+				return nil, err
+			}
 		}
 		if _, err := requireRequest(out, "question_id"); err != nil {
 			return nil, err
@@ -531,16 +550,6 @@ func requireCommit(m map[string]any, k string) (string, error) {
 		return "", usage()
 	}
 	return s, nil
-}
-
-func optionalMember(m map[string]any, k string) {
-	if v, ok := m[k]; ok {
-		if s, ok := v.(string); ok && memberID.MatchString(s) {
-			m[k] = s
-			return
-		}
-		delete(m, k)
-	}
 }
 
 func optionalBool(m map[string]any, k string) {

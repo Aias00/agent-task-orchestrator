@@ -373,7 +373,7 @@ func (a *Local) SetReviewer(ctx context.Context, c ports.Caller, req ports.Revie
 	if err = a.Control.SetReviewer(call, t, *cfg); err != nil {
 		return out, err
 	}
-	doc, err := contract.Encode(map[string]any{"reviewer_sha256": cfg.Digest})
+	doc, err := contract.Encode(map[string]any{"reviewer_sha256": cfg.Digest, "reviewer": cfg.Document})
 	return receiptFor(t.Summary.Task, nil, ports.EffectApplied, doc), err
 }
 
@@ -437,7 +437,13 @@ func replaceReviewer(cfg *ports.ReviewerConfig, req ports.ReviewerRequest) (*por
 	if err != nil {
 		return nil, err
 	}
-	return contract.ReadFrozenReviewer(doc, "")
+	reviewer, err := contract.ReadFrozenReviewer(doc, "")
+	if isCode(err, ports.ErrStateCorrupt) {
+		// doc contains the proposed selection. The existing config was
+		// already validated when the task row was loaded.
+		return nil, api(ports.ErrInvalidSpec)
+	}
+	return reviewer, err
 }
 
 func (a *Local) Cleanup(ctx context.Context, c ports.Caller, req ports.CleanupRequest) (ports.ControlReceipt, error) {

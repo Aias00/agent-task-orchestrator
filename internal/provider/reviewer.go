@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -241,3 +243,23 @@ func reviewHasSensitiveText(doc []byte, pattern func(string) bool) bool {
 	}
 	return contains(value)
 }
+
+// RedactReviewEvidence strips private values from display text without clipping evidence.
+func RedactReviewEvidence(value string, secrets, paths []string) string {
+	value = string(Redact([]byte(value), secrets))
+	paths = slices.Clone(paths)
+	slices.SortFunc(paths, func(a, b string) int { return len(b) - len(a) })
+	for _, path := range paths {
+		if filepath.IsAbs(path) && path != "/" {
+			value = strings.ReplaceAll(value, "file://"+path, "[host-path]")
+			value = strings.ReplaceAll(value, path, "[host-path]")
+		}
+	}
+	value = reviewCredential.ReplaceAllString(value, "${1}[redacted]")
+	value = reviewHostFileURI.ReplaceAllString(value, "[host-path]")
+	return reviewHostPath.ReplaceAllString(value, "${1}[host-path]")
+}
+
+var reviewCredential = regexp.MustCompile(`(?i)(bearer\s+|(?:api[_-]?key|token|password|secret)\s*[:=]\s*)[^\s,;"']+`)
+var reviewHostFileURI = regexp.MustCompile(`(?i)\bfile://[^\s"'<>|,;)\]}\x60]+`)
+var reviewHostPath = regexp.MustCompile(`(?i)(^|[^[:word:]:/.\]])/(?:Users|home|private|var|tmp|Volumes|opt)/[^\s"'<>|,;)\]}\x60]*`)

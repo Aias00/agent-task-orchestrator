@@ -8,7 +8,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -280,23 +279,8 @@ func wireJSON(value any) string {
 	return string(data)
 }
 
-var reviewCredential = regexp.MustCompile(`(?i)(bearer\s+|(?:api[_-]?key|token|password|secret)\s*[:=]\s*)[^\s,;"']+`)
-var hostFileURI = regexp.MustCompile(`(?i)\bfile://[^\s"'<>|,;)\]}\x60]+`)
-var hostPath = regexp.MustCompile(`(?i)(^|[^[:word:]:/.\]])/(?:Users|home|private|var|tmp|Volumes|opt)/[^\s"'<>|,;)\]}\x60]*`)
-
 func public(value string, secrets, paths []string) string {
-	value = string(provider.Redact([]byte(value), secrets))
-	paths = slices.Clone(paths)
-	slices.SortFunc(paths, func(a, b string) int { return len(b) - len(a) })
-	for _, path := range paths {
-		if filepath.IsAbs(path) && path != "/" {
-			value = strings.ReplaceAll(value, "file://"+path, "[host-path]")
-			value = strings.ReplaceAll(value, path, "[host-path]")
-		}
-	}
-	value = reviewCredential.ReplaceAllString(value, "${1}[redacted]")
-	value = hostFileURI.ReplaceAllString(value, "[host-path]")
-	return hostPath.ReplaceAllString(value, "${1}[host-path]")
+	return provider.RedactReviewEvidence(value, secrets, paths)
 }
 
 func reviewInputs(records []ports.InputRecord) (string, error) {

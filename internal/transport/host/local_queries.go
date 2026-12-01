@@ -810,7 +810,7 @@ func (q *LocalQueries) Binding(ctx context.Context, c ports.Caller, id ports.Tas
 	if err != nil {
 		return ports.AgentBinding{}, err
 	}
-	return ports.AgentBinding{TaskID: id, Worker: row.Spec.Contract.Agent, Origin: row.Origin}, nil
+	return ports.AgentBinding{TaskID: id, Worker: row.Spec.Contract.Agent, Reviewer: row.Reviewer, Origin: row.Origin}, nil
 }
 
 func (q *LocalQueries) RuntimeStatus(ctx context.Context, c ports.Caller) (ports.RuntimeReport, error) {

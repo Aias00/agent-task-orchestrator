@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -105,13 +107,15 @@ func (s *Service) parseRequest(r *http.Request, rt catalog.Route, vars map[strin
 		args[k] = v
 	}
 	if r.Method == "GET" {
-		seen := map[string]bool{}
-		for key, vals := range r.URL.Query() {
-			if len(vals) != 1 || seen[key] {
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil {
+			return nil, &ports.APIError{Code: ports.ErrUsage}
+		}
+		for key, vals := range query {
+			if _, bound := vars[key]; len(vals) != 1 || bound {
 				return nil, &ports.APIError{Code: ports.ErrUsage}
 			}
-			seen[key] = true
-			if vals[0] == "true" || vals[0] == "false" {
+			if rt.Operation != ports.OpReviews && (vals[0] == "true" || vals[0] == "false") {
 				args[key] = vals[0] == "true"
 			} else {
 				args[key] = vals[0]
@@ -196,9 +200,13 @@ func writeStatus(w http.ResponseWriter, res envelope.Result, status int) {
 }
 
 func openAPIDocument(ops map[ports.Operation]catalog.OperationMeta, cluster bool) (map[string]any, error) {
-	spec, err := contract.SubmissionSchema(cluster)
+	operations, err := contract.Operations(cluster, false)
 	if err != nil {
 		return nil, err
+	}
+	schemas := make(map[ports.Operation]json.RawMessage)
+	for _, operation := range operations {
+		schemas[operation.Operation] = operation.Schema
 	}
 	paths := map[string]any{}
 	for _, rt := range catalog.RoutesFor(ops) {
@@ -219,23 +227,38 @@ func openAPIDocument(ops map[ports.Operation]catalog.OperationMeta, cluster bool
 		if len(parameters) > 0 {
 			entry["parameters"] = parameters
 		}
-		if rt.Operation == ports.OpSubmit || rt.Operation == ports.OpValidate {
-			props := map[string]any{"repo": map[string]any{"type": "string"}, "spec": json.RawMessage(spec)}
-			body := map[string]any{"type": "object", "properties": props, "required": []string{"repo", "spec"}}
-			if cluster {
-				props["node"] = map[string]any{"type": "string"}
-				var variants struct {
-					OneOf []json.RawMessage `json:"oneOf"`
-				}
-				if err := json.Unmarshal(spec, &variants); err != nil {
-					return nil, err
-				}
-				body["oneOf"] = []map[string]any{
-					{"required": []string{"node"}, "properties": map[string]any{"spec": variants.OneOf[0]}},
-					{"not": map[string]any{"required": []string{"node"}}, "properties": map[string]any{"spec": variants.OneOf[1]}},
-				}
+		switch rt.Operation {
+		case ports.OpSubmit, ports.OpValidate:
+			var schema map[string]any
+			if err := json.Unmarshal(schemas[rt.Operation], &schema); err != nil {
+				return nil, err
 			}
-			entry["requestBody"] = map[string]any{"required": true, "content": map[string]any{"application/json": map[string]any{"schema": body}}}
+			if rt.Operation == ports.OpSubmit {
+				entry["parameters"] = []any{map[string]any{"name": "Idempotency-Key", "in": "header", "required": true,
+					"schema": schema["properties"].(map[string]any)["request_id"]}}
+				delete(schema["properties"].(map[string]any), "request_id")
+				schema["required"] = []string{"repo", "spec"}
+			}
+			entry["requestBody"] = map[string]any{"required": true, "content": map[string]any{"application/json": map[string]any{"schema": schema}}}
+		case ports.OpReviews:
+			var schema struct{ Properties map[string]json.RawMessage }
+			if err := json.Unmarshal(schemas[rt.Operation], &schema); err != nil {
+				return nil, err
+			}
+			names := make([]string, 0, len(schema.Properties))
+			for name := range schema.Properties {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			params := make([]map[string]any, 0, len(names))
+			for _, name := range names {
+				location := "query"
+				if name == "task_id" {
+					location = "path"
+				}
+				params = append(params, map[string]any{"name": name, "in": location, "required": location == "path", "schema": schema.Properties[name]})
+			}
+			entry["parameters"] = params
 		}
 		method := strings.ToLower(rt.Method)
 		if block, ok := paths[rt.Path].(map[string]any); ok {

@@ -1,0 +1,290 @@
+{
+  "rows": [
+    {
+      "python_id": "test_cross_review.CrossReviewTests.test_blind_exchange_durable_progress_and_paged_evidence",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestPanelsBlindExchangeHistoryAndScope"
+      ],
+      "reason": "SQLite and local Git exercise blind initials, frozen peer evidence, session isolation, live progress, public event fields, response/revised verdict links, cursor totals and redaction. CLI and REST return the same first page. Legacy reviewer timeout remains metadata under Observer-only execution."
+    },
+    {
+      "python_id": "test_cross_review.CrossReviewTests.test_disagreement_preserves_peer_final_blocker",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestPanelsCrossNeedsEvidenceAndDisagreement/blocked"
+      ],
+      "reason": "All four turns execute. Peer disagreement cannot erase the revised blocker. The task settles REVIEW_BLOCKED with two saved responses, one finding and one worker turn."
+    },
+    {
+      "python_id": "test_cross_review.CrossReviewTests.test_host_git_uses_content_bound_panel_approval_after_publication",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestPanelsPublishedCrossApprovalRecheck"
+      ],
+      "reason": "A real temporary Git publication uses the bound cross-review group. Checks-only recheck keeps the byte-identical retained publication receipt and usable approval without another worker or reviewer."
+    },
+    {
+      "python_id": "test_cross_review.CrossReviewTests.test_malformed_missing_stop_and_mutation_fail_closed",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestPanelsCrossMalformedResponseFailsClosed"
+      ],
+      "reason": "Duplicate, omitted and invented peer IDs, blank rationale and an invalid replacement verdict retry only the failing response. STOP uses a synthetic witnessed child exit. Mutation and STOP suppress retries and approval. History retains both initials and the first response. Checks-only cannot reuse the incomplete group."
+    },
+    {
+      "python_id": "test_cross_review.CrossReviewTests.test_missing_durable_receipt_invalidates_store_and_workflow_approval",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestPanelsChecksOnlyAndWorkflowApprovalShareEvidence/cross"
+      ],
+      "reason": "A completed cross-review group works through checks-only and the local child product gate. A malformed or deleted SQLite response revokes usable approval and denies the workflow product. A later checks-only run refuses the invalid group. Direct settlement cannot bypass the verification fence."
+    },
+    {
+      "python_id": "test_cross_review.CrossReviewTests.test_native_adapter_schema_parsing_and_session_checks_through_offline_mocks",
+      "status": "added-go",
+      "targets": [
+        "internal/provider::TestPanelsNativeReviewSchemasAndSessionBinding"
+      ],
+      "reason": "Stubbed native exec checks effective Codex read-only flags, AGY read-only sandbox request, schema files for both turns, stripped conversation environment, parsing, nested extra fields and mismatched resumed sessions. Go Observer-only execution has no provider timeout. The fixture is independent of installed CLIs and the host sandbox engine."
+    },
+    {
+      "python_id": "test_cross_review.CrossReviewTests.test_needs_evidence_retains_original_blocker_and_reruns_all_turns_on_repair",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestPanelsCrossNeedsEvidenceAndDisagreement/repair"
+      ],
+      "reason": "An initial blocker marked needs_evidence survives its author's withdrawal. Both the initial blocker and distinct revised finding reach worker repair. Both initials and both responses run again on a changed product and produce a new approved group."
+    },
+    {
+      "python_id": "test_cross_review.CrossReviewTests.test_opt_in_preserves_old_digests_and_revalidates_member_kind_edits",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestPanelsReviewerCrossOptInAndConfigurationEdit"
+      ],
+      "reason": "Omitting cross_review or setting false leaves the eight-member frozen document and digest equal. Invalid pairings, numeric opt-in and single config fail validation. Reversed AGY/Codex order is accepted, while CLI replacement with a same-kind pair preserves the recorded revision/configuration."
+    },
+    {
+      "python_id": "test_cross_review.CrossReviewTests.test_panel_fingerprints_run_without_store_writer_lock",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestPanelsFingerprintsRunOutsideWriter"
+      ],
+      "reason": "Real Git product and mutation observations each acquire a separate SQLite writer to write a synthetic marker. The four observations and final panel witness complete and approve."
+    },
+    {
+      "python_id": "test_cross_review.CrossReviewTests.test_response_context_over_limit_refuses_before_launch",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestPanelsCrossPromptCapacity"
+      ],
+      "reason": "Two initials each retain nine bounded findings. Combined response context exceeds the cap and stops before either response adapter runs, with REVIEW_PROMPT_TOO_LARGE and two durable initials."
+    },
+    {
+      "python_id": "test_cross_review.CrossReviewTests.test_resume_after_interruption_starts_all_four_turns_in_a_new_run",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestPanelsInterruptedReviewRequiresRecoveryAndRestartsAllTurns/cross"
+      ],
+      "reason": "Synthetic interruption after one cross response leaves incomplete history. STOP preserves EXECUTION_UNKNOWN and resume is fenced pending operator reconciliation. A separate resume starts all four turns in a fresh run without prior sessions and retains both groups."
+    },
+    {
+      "python_id": "test_cross_review.CrossReviewTests.test_schema_three_migration_preserves_reviews_and_unknown_acp_fence",
+      "status": "added-go",
+      "targets": [
+        "internal/storage/sqlite::TestPanelsHistoricalReviewUpgrade/cross-review"
+      ],
+      "reason": "Synthetic schema-3 WAL journal is explicitly drained and upgraded twice. Preserves a panel member's finding, the legacy review, unresolved ACP fields and blocker. Checks foreign keys and that no response receipts were invented."
+    },
+    {
+      "python_id": "test_joint_review.JointACPTests.test_old_acp_unique_key_migration_is_lossless_and_idempotent",
+      "status": "added-go",
+      "targets": [
+        "internal/storage/sqlite::TestPanelsHistoricalReviewUpgrade/acp-key"
+      ],
+      "reason": "The drained synthetic legacy ACP uniqueness constraint is explicitly upgraded twice. Compares historical fields including unknown delivery and cleanup, checks foreign keys, and inserts two distinct member requests in the original run and round."
+    },
+    {
+      "python_id": "test_joint_review.JointACPTests.test_two_acp_members_share_real_round_but_not_requests",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestPanelsACPRequestsShareRoundAndUnknownDeliveryFences/unknown=false"
+      ],
+      "reason": "Two synthetic ACP member launches go through the Go journal with distinct request and launch IDs at real round one. The panel completes and the scoped status shows the second member. No external ACP bridge is started."
+    },
+    {
+      "python_id": "test_joint_review.JointACPTests.test_unknown_acp_outcome_blocks_next_member_resume_and_edit",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestPanelsACPRequestsShareRoundAndUnknownDeliveryFences/unknown=true"
+      ],
+      "reason": "A synthetic ACP receipt with unknown delivery and verified cleanup aborts before the second member. The normal app resume and CLI member edit retain ACPX_DELIVERY_UNKNOWN and no panel verdict is published."
+    },
+    {
+      "python_id": "test_joint_review.JointExecutionTests.test_checks_only_and_parent_product_gate_share_approval_requirements",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestPanelsChecksOnlyAndWorkflowApprovalShareEvidence/single",
+        "internal/integrationtests::TestPanelsChecksOnlyAndWorkflowApprovalShareEvidence/ordinary"
+      ],
+      "reason": "Checks-only reuses an approval from a different completed run. Both the Go workflow product gate and later recheck reject an invalidated single run or a panel with a deleted member."
+    },
+    {
+      "python_id": "test_joint_review.JointExecutionTests.test_crash_history_not_approved_and_resume_restarts_all_members",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestPanelsInterruptedReviewRequiresRecoveryAndRestartsAllTurns/ordinary"
+      ],
+      "reason": "Simulated owner death after one saved turn leaves incomplete public history and no approval. STOP and resume preserve uncertainty until the operator records evidence. Fresh resume runs both members without their old sessions."
+    },
+    {
+      "python_id": "test_joint_review.JointExecutionTests.test_errors_stop_next_member_and_preserve_partial_evidence",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestPanelsReviewFailureStopAndMutation/TIMEOUT",
+        "internal/integrationtests::TestPanelsReviewFailureStopAndMutation/INVALID_PROTOCOL",
+        "internal/integrationtests::TestPanelsReviewFailureStopAndMutation/ACPX_DELIVERY_UNKNOWN",
+        "internal/integrationtests::TestPanelsReviewFailureStopAndMutation/CLEANUP_BLOCKED"
+      ],
+      "reason": "All four failure conditions stop before the third reviewer, keep the first member's receipt, and publish neither an aggregate nor a verdict for the failing or skipped member."
+    },
+    {
+      "python_id": "test_joint_review.JointExecutionTests.test_format_retry_is_member_local_and_session_collision_blocks",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestPanelsRepairSessionAndLocalFormatRetry/format-and-collision"
+      ],
+      "reason": "An invalid initial review gets member-local feedback and a distinct runtime directory. A shared native session on the next member blocks with SESSION_MISMATCH while fresh-only requests omit resume IDs."
+    },
+    {
+      "python_id": "test_joint_review.JointExecutionTests.test_frozen_design_documents_and_public_redaction",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestPanelsFrozenDesignAndPublicRedaction"
+      ],
+      "reason": "Real Git-frozen README evidence reaches both reviewers. A CLI member finding page preserves the receipt while scrubbing synthetic runtime paths, a bearer token and the member's private session."
+    },
+    {
+      "python_id": "test_joint_review.JointExecutionTests.test_large_feedback_pauses_without_loss_or_second_worker",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestPanelsLargeFeedbackRetainsAllPagedFindings"
+      ],
+      "reason": "A two-member panel emits 256 distinct bounded findings. Excess combined feedback blocks the task with one worker. REST pages of seven preserve every durable ID exactly once."
+    },
+    {
+      "python_id": "test_joint_review.JointExecutionTests.test_mutation_and_stop_revoke_approval",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestPanelsReviewFailureStopAndMutation/MUTATION_VIOLATION",
+        "internal/integrationtests::TestPanelsReviewFailureStopAndMutation/STOPPED"
+      ],
+      "reason": "Mutation with unvalidated result or a STOP with witnessed reviewer exit blocks approval before any later member and keeps the failing member's verdict private."
+    },
+    {
+      "python_id": "test_joint_review.JointExecutionTests.test_owner_fence_and_config_edit_during_review",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestPanelsReviewEditRevisionAndOwnerFences/owner"
+      ],
+      "reason": "A real CLI edit is BUSY under the live review lease. After synthetic PID birth identity drift, the stale owner cannot settle a review, publish approval or launch another member."
+    },
+    {
+      "python_id": "test_joint_review.JointExecutionTests.test_partial_recheck_cannot_reuse_prior_approved_group",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestPanelsInterruptedReviewRequiresRecoveryAndRestartsAllTurns/recheck"
+      ],
+      "reason": "Crash after one approval of a newer full recheck makes the latest group incomplete. The old approved group stays historical. Checks-only is fenced until reconciliation and then blocks with REVIEW_REQUIRED without running a reviewer."
+    },
+    {
+      "python_id": "test_joint_review.JointExecutionTests.test_recheck_checks_only_config_product_and_completed_run_gates",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestPanelsRecheckRejectsStaleConfigurationProductAndRun"
+      ],
+      "reason": "Initial checks-only succeeds. Unqualified member edits fail and valid edits revoke approval. Fresh review runs both members. A failed source run and a separately changed checkout each stop later approval reuse."
+    },
+    {
+      "python_id": "test_joint_review.JointExecutionTests.test_revision_fences_edit_and_revalidates_full_member_configuration",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestPanelsReviewEditRevisionAndOwnerFences/revision"
+      ],
+      "reason": "A stale task revision returns BUSY in SQLite. A CLI member edit with an invalid ACP model returns INVALID_SPEC and leaves the frozen panel configuration intact."
+    },
+    {
+      "python_id": "test_joint_review.JointExecutionTests.test_rework_runs_entire_panel_and_keeps_round_session_identity",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestPanelsRepairSessionAndLocalFormatRetry/repair"
+      ],
+      "reason": "Both members run again after worker repair, with their own session and shared/private checklist binding. Prior findings are blind in round one, available during repair and in round two. Four distinct runtime directories and both review groups are retained."
+    },
+    {
+      "python_id": "test_joint_review.JointExecutionTests.test_stop_between_members_prevents_next_launch",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestPanelsReviewFailureStopAndMutation/stop-between"
+      ],
+      "reason": "STOP is inserted after saving the first receipt. The task stops with one member invocation, remaining members not_run and a null aggregate verdict."
+    },
+    {
+      "python_id": "test_joint_review_service.JointServiceTests.test_cross_review_discovery_and_service_pair_validation",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestPanelsReviewDiscoveryAndSpecAdmission"
+      ],
+      "reason": "Public REST OpenAPI and MCP tools/list advertise boolean opt-in, the paired AGY/Codex constraint and review section names. Transport validation accepts a missing legacy member timeout and rejects a same-kind cross pair before task/worktree creation or launch."
+    },
+    {
+      "python_id": "test_joint_review_service.JointServiceTests.test_group_lookup_cannot_cross_tasks_and_legacy_remains_readable",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestReviewServiceLegacyFindingsAndGroupTaskFence"
+      ],
+      "reason": "A group reference for another task returns NOT_FOUND. Legacy results preserve exact total, the review ID and linked finding evidence without publishing the retained session ID."
+    },
+    {
+      "python_id": "test_joint_review_service.JointServiceTests.test_history_uses_same_read_scope_repo_binding_and_integer_bounds",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestReviewHistoryTransportScopeAndBounds"
+      ],
+      "reason": "Both authenticated transports require read scope and the bound repository. Verify the OpenAPI route, empty history array and rejection of invalid limits, signed cursor overflow, unsupported section/reference combinations and invalid member IDs."
+    },
+    {
+      "python_id": "test_joint_review_service.JointServiceTests.test_nested_member_schema_and_invalid_legacy_values",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestPanelsReviewDiscoveryAndSpecAdmission"
+      ],
+      "reason": "REST and MCP publish the nested member bounds and allowed fields for validate/submit. Both member positions reject null, boolean, negative, string and lexical floating timeout values through the actual MCP boundary without worktree or launcher effects."
+    },
+    {
+      "python_id": "test_joint_review_service.JointServiceTests.test_optional_member_metadata_and_panel_replay",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestReviewServicePanelSubmissionReplayAndTimeoutMetadata"
+      ],
+      "reason": "REST submit and MCP replay preserve the full authorized receipt and create one worktree/launch. Preview distinguishes unspecified from spec timeout provenance. A new intent starts a separate task."
+    },
+    {
+      "python_id": "test_joint_review_service.JointServiceTests.test_scoped_cross_review_receipts_on_service",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestPanelsBlindExchangeHistoryAndScope"
+      ],
+      "reason": "The real executor persists response receipts. Authenticated REST and MCP retrieve the same member's response and correct peer finding, and a reader scoped to another repository receives NOT_FOUND from both paths."
+    },
+    {
+      "python_id": "test_reviewer_and_inbox.ReviewerAndInboxTests.test_worker_needs_input_inbox_answer_and_resume",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestPanelsWorkerQuestionAnswerAndResume"
+      ],
+      "reason": "A synthetic worker pauses with a real durable question. CLI inbox and answer work by request ID, reject premature resume and a conflicting answer, pass the retained answer to the resumed worker, and expose the updated Codex reviewer binding."
+    }
+  ],
+  "decisions": []
+}
