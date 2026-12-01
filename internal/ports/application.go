@@ -252,9 +252,10 @@ type EvidenceRequest struct {
 }
 
 type EvidenceView struct {
-	Target   TaskBinding
-	Section  EvidenceSection
-	Document JSONDocument // The existing per-section shape plus additive fields.
+	Target      TaskBinding
+	Section     EvidenceSection
+	Document    JSONDocument    // The existing per-section shape plus additive fields.
+	Environment *RunEnvironment `json:",omitempty"`
 }
 
 type InboxRequest struct {
@@ -306,6 +307,7 @@ type ExecutionView struct {
 	Activity    Observation
 	Inputs      InputProgress
 	Handoff     *Handoff
+	Environment *RunEnvironment `json:",omitempty"`
 	Explanation Explanation
 }
 

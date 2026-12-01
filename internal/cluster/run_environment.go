@@ -1,0 +1,36 @@
+package cluster
+
+import (
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+)
+
+func boundRunEnvironment(environment *ports.RunEnvironment, node ports.NodeBinding, local ports.TaskID, generation *ports.Generation, run *ports.RunID) *ports.RunEnvironment {
+	if environment == nil || node.Instance == "" || run == nil || environment.Evidence.RunID != *run {
+		return nil
+	}
+	binding := ports.TaskBinding{ID: local, Generation: generation, Node: &node}
+	if environment.Scope != contract.RunEnvironmentScope(binding, *run) {
+		return nil
+	}
+	return environment
+}
+
+func filterRunEnvironment(data *ports.NodeEvidence, node ports.NodeBinding, local ports.TaskID, generation *ports.Generation, expected *ports.RunID) {
+	if data.Status != nil {
+		data.Status.Execution.Environment = boundRunEnvironment(data.Status.Execution.Environment, node, local, generation, expected)
+	}
+	if data.Evidence != nil {
+		data.Evidence.Environment = boundRunEnvironment(data.Evidence.Environment, node, local, generation, expected)
+	}
+}
+
+func snapshotRunID(task ports.ClusterTask) *ports.RunID {
+	if task.Snapshot == nil {
+		return nil
+	}
+	state := record.Get[record.Object](record.Object{"task": task.Snapshot.Document}, "task")
+	snapshot := record.Get[record.Object](state, "execution")
+	return record.Get[*ports.RunID](snapshot, "run_id")
+}
