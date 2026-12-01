@@ -40,12 +40,13 @@ type config struct {
 }
 
 type feishuConfig struct {
-	AppID                string `json:"app_id"`
-	AppSecretEnv         string `json:"app_secret_env,omitempty"`
-	TenantKey            string `json:"tenant_key"`
-	BotOpenID            string `json:"bot_open_id"`
-	EncryptKeyEnv        string `json:"encrypt_key_env"`
-	VerificationTokenEnv string `json:"verification_token_env"`
+	AllowUnlistedGroupChats bool   `json:"allow_unlisted_group_chats,omitempty"`
+	AppID                   string `json:"app_id"`
+	AppSecretEnv            string `json:"app_secret_env,omitempty"`
+	TenantKey               string `json:"tenant_key"`
+	BotOpenID               string `json:"bot_open_id"`
+	EncryptKeyEnv           string `json:"encrypt_key_env"`
+	VerificationTokenEnv    string `json:"verification_token_env"`
 }
 
 type routeConfig struct {
@@ -170,6 +171,10 @@ func compileSettings(cfg config) (settings, error) {
 	if cfg.Feishu.TenantKey == "" && (open == nil || len(cfg.Routes)+len(cfg.DirectRoutes)+len(groups) > 0) {
 		return settings{}, errors.New("tenant_key is required unless only an open private project group is configured")
 	}
+	if cfg.Feishu.AllowUnlistedGroupChats && open == nil {
+		return settings{}, errors.New("allow_unlisted_group_chats requires a project group with allow_any_sender")
+	}
+	adapter.openChats = cfg.Feishu.AllowUnlistedGroupChats
 	adapter.openPrivate = open != nil
 	return settings{listen: cfg.Listen, stateDir: cfg.StateDir, endpoint: endpoint, token: token,
 		feishu: adapter, feishuSecret: appSecret, routes: routes, directRoutes: directRoutes, groups: groups, openGroup: open}, nil

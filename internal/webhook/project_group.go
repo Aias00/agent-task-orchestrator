@@ -55,10 +55,16 @@ func compileGroups(configs map[string]projectGroupConfig, singles map[string]rou
 }
 
 func (cfg settings) groupFor(m message) projectGroup {
-	if !m.direct || m.provider != "feishu" || m.app != cfg.feishu.app || !cfg.feishu.acceptsTenant(m.tenant, m.direct) || !feishuID(m.sender, "ou_") || m.sender == cfg.feishu.bot {
+	if m.provider != "feishu" || m.app != cfg.feishu.app || !cfg.feishu.acceptsTenant(m.tenant, m.direct) || !feishuID(m.sender, "ou_") || m.sender == cfg.feishu.bot {
 		return nil
 	}
 	if _, explicit := cfg.routes[m.chat]; explicit {
+		return nil
+	}
+	if !m.direct {
+		if cfg.feishu.openChats {
+			return cfg.openGroup
+		}
 		return nil
 	}
 	if g := cfg.groups[m.sender]; g != nil {
@@ -141,8 +147,8 @@ func (s *store) admitGroup(ctx context.Context, m message, g projectGroup, now t
 		var draftKey, draftState string
 		var material []byte
 		if m.parent != "" && m.kind == inputCommand && m.target == "" {
-			err = tx.QueryRowContext(ctx, `SELECT key,state,request FROM jobs WHERE provider=? AND tenant=? AND app=? AND chat_id=? AND sender_id=? AND direct=1 AND kind=?
-				AND (message_id=? OR (reply_id=? AND reply_state='sent'))`, m.provider, m.tenant, m.app, m.chat, m.sender, projectChoice, m.parent, m.parent).Scan(&draftKey, &draftState, &material)
+			err = tx.QueryRowContext(ctx, `SELECT key,state,request FROM jobs WHERE provider=? AND tenant=? AND app=? AND chat_id=? AND sender_id=? AND direct=? AND kind=?
+				AND (message_id=? OR (reply_id=? AND reply_state='sent'))`, m.provider, m.tenant, m.app, m.chat, m.sender, m.direct, projectChoice, m.parent, m.parent).Scan(&draftKey, &draftState, &material)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
@@ -167,6 +173,9 @@ func (s *store) admitGroup(ctx context.Context, m message, g projectGroup, now t
 			}
 			if r, ok := g[repo]; ok {
 				selected = r
+			} else if !m.direct && (m.parent != "" || m.root != "") && m.target == "" {
+				// A reply in an unrelated group conversation is not addressed to ATO.
+				return nil
 			} else {
 				help = conversationHelp
 			}
@@ -197,8 +206,8 @@ func (s *store) admitGroup(ctx context.Context, m message, g projectGroup, now t
 // Bind status and input to the recorded task's repository, even if the new
 // material names another project. Conflicting references yield no target.
 func groupReference(ctx context.Context, tx *sql.Tx, m message) (string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT repo FROM jobs WHERE provider=? AND tenant=? AND app=? AND chat_id=? AND sender_id=? AND direct=1 AND `+referenceableJob+` AND ((?<>'' AND kind='' AND task_id=?)
- OR message_id IN (?,?) OR (reply_id<>'' AND reply_state='sent' AND reply_id IN (?,?))) LIMIT 2`, m.provider, m.tenant, m.app, m.chat, m.sender, m.target, m.target, m.parent, m.root, m.parent, m.root)
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT repo FROM jobs WHERE provider=? AND tenant=? AND app=? AND chat_id=? AND direct=? AND (?=0 OR sender_id=?) AND `+referenceableJob+` AND ((?<>'' AND kind='' AND task_id=?)
+ OR message_id IN (?,?) OR (reply_id<>'' AND reply_state='sent' AND reply_id IN (?,?))) LIMIT 2`, m.provider, m.tenant, m.app, m.chat, m.direct, m.direct, m.sender, m.target, m.target, m.parent, m.root, m.parent, m.root)
 	if err != nil {
 		return "", err
 	}
@@ -217,7 +226,7 @@ func groupReference(ctx context.Context, tx *sql.Tx, m message) (string, error) 
 	}
 	if repo == "" && m.parent != "" {
 		var sending bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE provider=? AND tenant=? AND app=? AND chat_id=? AND sender_id=? AND reply_state='in_flight')`, m.provider, m.tenant, m.app, m.chat, m.sender).Scan(&sending); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE provider=? AND tenant=? AND app=? AND chat_id=? AND direct=? AND (?=0 OR sender_id=?) AND reply_state='in_flight')`, m.provider, m.tenant, m.app, m.chat, m.direct, m.direct, m.sender).Scan(&sending); err != nil {
 			return "", err
 		}
 		if sending {

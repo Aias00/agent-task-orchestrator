@@ -255,14 +255,6 @@ func (s *store) admit(ctx context.Context, a admission, now time.Time) error {
 		return err
 	}
 	defer tx.Rollback()
-	if err := insertAdmission(ctx, tx, a, now); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-func insertAdmission(ctx context.Context, tx *sql.Tx, a admission, now time.Time) error {
-	t := now.UnixMilli()
 	m := a.message
 	if m.kind != "" && m.kind != statusCommand && m.target == "" && !m.direct {
 		// Ordinary group replies carry material only when there's a possible
@@ -277,6 +269,15 @@ SELECT EXISTS(SELECT 1 FROM jobs WHERE key=?) OR EXISTS(
 			return err
 		}
 	}
+	if err := insertAdmission(ctx, tx, a, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func insertAdmission(ctx context.Context, tx *sql.Tx, a admission, now time.Time) error {
+	t := now.UnixMilli()
+	m := a.message
 	_, err := tx.ExecContext(ctx, `
 INSERT INTO jobs (key,fingerprint,provider,tenant,app,message_id,chat_id,sender_id,request,state,next_at,admitted_at,updated_at,
                   kind,repo,parent_id,root_id,explicit_id,direct,notify)

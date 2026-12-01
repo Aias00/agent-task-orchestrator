@@ -41,6 +41,7 @@ type feishuAdapter struct {
 	messaging   bool
 	groupUsers  map[string]projectGroup
 	openPrivate bool
+	openChats   bool
 }
 
 func newFeishu(tenant, app, bot, key, token string) feishuAdapter {
@@ -175,7 +176,7 @@ func (a feishuAdapter) acceptsTenant(tenant string, direct bool) bool {
 	if a.tenant != "" {
 		return tenant == a.tenant
 	}
-	return direct && a.openPrivate && contract.ValidToken(tenant)
+	return ((direct && a.openPrivate) || (!direct && a.openChats)) && contract.ValidToken(tenant)
 }
 
 func (a feishuAdapter) normalize(e feishuEnvelope) (delivery, error) {

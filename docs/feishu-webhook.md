@@ -38,13 +38,15 @@
 jq '(.routes.oc_replace_chat) as $route | del(.routes) | .direct_routes = [$route]' examples/feishu-webhook.json
 ```
 
-授权用户打开与机器人的私聊，直接发送 `/ato run 总结 README`。机器人使用该用户的默认仓库，聊天 ID 从已验签的飞书事件取得。回复受理消息发送“状态”或补充文本，沿用原来的任务。群聊继续使用 `routes` 中的显式聊天授权。若已经为某个私聊配置了显式聊天路由，以该聊天的仓库和人员名单为准。
+授权用户打开与机器人的私聊，直接发送 `/ato run 总结 README`。机器人使用该用户的默认仓库，聊天 ID 从已验签的飞书事件取得。回复受理消息发送“状态”或补充文本，沿用原来的任务。默认按 `routes` 中的显式聊天授权处理群聊。若已经为某个私聊配置了显式聊天路由，以该聊天的仓库和人员名单为准。
 
 ### 把私聊接到一个工程组
 
 顶层 `project_groups` 可用工作区名称（如 `/Volumes/data`）标识一组工程。每组通过 `sender_open_ids` 或 `allow_any_sender` 控制私聊准入，并用 `projects` 选择工程；后者由 ATO 已登记的仓库别名映射到各自完整的任务 spec。每份 spec 按该仓库锁定 `repo`、`base_ref`、执行权限和验收条件。同一用户只配置一个私聊入口。目录名仅用于命名，目录内新出现的工程须明确加入。
 
-临时向所有能私聊机器人的用户开放时，在该组设置 `"allow_any_sender": true`，移除 `sender_open_ids`。最多可以配置一个这样的组。仅配置该开放组时，可以省略 `feishu.tenant_key`；接收器从已验签的私聊事件读取租户。用户可以在组内派发模板授权的工作，任务关联仍按应用、租户、聊天和发送者区分。群聊不匹配开放组。恢复名单模式时，填写固定租户、移除 `allow_any_sender`，再填写 `sender_open_ids`。
+临时向所有能私聊机器人的用户开放时，在该组设置 `"allow_any_sender": true`，移除 `sender_open_ids`。最多可以配置一个这样的组。仅配置该开放组时，可以省略 `feishu.tenant_key`；接收器从已验签的私聊事件读取租户。用户可以在组内派发模板授权的工作，任务关联仍按应用、租户、聊天和发送者区分。默认仅对私聊开放。恢复名单模式时，填写固定租户、移除 `allow_any_sender`，再填写 `sender_open_ids`。
+
+要让机器人所在群的成员也能使用同一开放工程组，在 `feishu` 中设置 `"allow_unlisted_group_chats": true`。仅配置这个开放组时，租户、群和成员均无需预登记。显式聊天路由优先，包括其成员限制。群里用 `@ATO /ato run --repo tetherd 总结 README` 发起任务。有全群消息权限时可省略 @。若任务未指定工程，发起人可引用提示选择；同群成员可引用已有任务查询状态或补充材料。普通群消息会被忽略。
 
 例如，若组内有 `agent-task-orchestrator` 和 `tetherd`：
 

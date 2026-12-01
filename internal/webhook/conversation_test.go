@@ -413,3 +413,43 @@ func TestPrivateProjectChoiceKeepsOriginalRequest(t *testing.T) {
 		t.Fatal("matched a partial project name")
 	}
 }
+
+func TestUnlistedGroupChatSelectsProjectOnlyForCommands(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	db := openFixtureStore(t, dir, "http://127.0.0.1:8765"+submitPath)
+	cfg := conversationSettings(t)
+	cfg.feishu.tenant = ""
+	cfg.feishu.openPrivate = true
+	cfg.openGroup = projectGroup{"demo": fixtureRoute(t, fixtureSpec)}
+	h := newIngress(db, cfg)
+	send := func(id, parent, sender, text string) {
+		t.Helper()
+		event := strings.NewReplacer("om_example", id, "oc_example", "oc_unlisted", "ou_sender", sender,
+			`"message_type":`, fmt.Sprintf(`"parent_id":%q,"message_type":`, parent)).Replace(fixtureEvent(t, id, text))
+		if got := sendFixture(h, encryptFixture(t, event), true); got.Code != 200 {
+			t.Fatalf("callback %s: %d", id, got.Code)
+		}
+	}
+	send("om_disabled", "", "ou_one", "/ato run demo check")
+	cfg.feishu.openChats = true
+	h = newIngress(db, cfg)
+	send("om_plain", "", "ou_one", "demo hello")
+	send("om_reply", "om_plain", "ou_two", "ordinary reply")
+	if rows := statusFixture(t, dir); len(rows) != 0 {
+		t.Fatalf("unexpected admissions: %v", rows)
+	}
+	send("om_request", "", "ou_one", "@_user_1 /ato run summarize README")
+	p, err := db.dueReply(t.Context())
+	if err != nil || p.id != "om_request" || p.direct {
+		t.Fatalf("missing group prompt: %+v, %v", p, err)
+	}
+	send("om_wrong", "om_request", "ou_two", "demo")
+	send("om_choice", "om_request", "ou_one", "demo")
+	j, err := db.due(t.Context(), time.Now())
+	if err != nil || j.repo != "demo" || j.message.direct || !strings.Contains(string(j.request), "summarize README") {
+		t.Fatalf("missing group submission: %v", err)
+	}
+	if rows := statusFixture(t, dir); len(rows) != 2 {
+		t.Fatalf("unexpected group records: %v", rows)
+	}
+}
