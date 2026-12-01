@@ -12,6 +12,18 @@ An already dispatched worker executes its task; it must not dispatch nested ATO 
 For a DeepSeek Harness controller, follow the [DSH profile and recovery guide](references/dsh-controller.md).
 Use the discovered `mcp__ato__…` names and retain the private intent store across sessions.
 
+## Choose the work for each request
+
+Start with the requested deliverable, available inputs and how the recipient
+will use or verify it. Choose the worker and any handoffs for this task.
+Use one worker for a bounded deliverable. Add children when separate outputs
+or dependencies justify them, and a reviewer when the task calls for an
+independent judgment. Keep the user's authorization with each assignment.
+
+Choose checks that verify the requested result and record which parts need
+independent review. ATO currently requires an authorized Git workspace for
+file delivery.
+
 ## Discover and submit
 
 1. Discover the connected ATO MCP server's tools (`tools/list`, including further
