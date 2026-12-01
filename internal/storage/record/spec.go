@@ -2,6 +2,7 @@ package record
 
 import (
 	"encoding/json"
+	"maps"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
@@ -116,6 +117,14 @@ func Reviewer(codec ports.ContractCodec, d json.RawMessage) (*ports.ReviewerConf
 	for _, doc := range w.DesignDocs {
 		r.DesignDocs = append(r.DesignDocs, ports.FrozenDesignDoc{Path: doc.Path, Digest: doc.Digest})
 	}
+	var panel Object
+	if codec != nil && len(w.Members) > 0 {
+		var err error
+		panel, err = Decode[Object](string(d))
+		if err != nil {
+			return nil, err
+		}
+	}
 	for _, raw := range w.Members {
 		var m member
 		if e := json.Unmarshal(raw, &m); e != nil {
@@ -126,13 +135,41 @@ func Reviewer(codec ports.ContractCodec, d json.RawMessage) (*ports.ReviewerConf
 			v.Agent.Kind = m.Kind
 		}
 		if codec != nil {
-			p, e := codec.CanonicalJSON(raw)
+			storedMember, e := Decode[Object](string(raw))
 			if e != nil {
 				return nil, e
 			}
-			v.ConfigSHA = Digest(p)
+			_, v.ConfigSHA, e = EffectiveReviewMember(codec, panel, storedMember)
+			if e != nil {
+				return nil, e
+			}
 		}
 		r.Members = append(r.Members, v)
 	}
 	return r, nil
+}
+
+// EffectiveReviewMember builds the same canonical configuration used to bind a
+// persisted panel receipt, retaining the fields present in historical documents.
+func EffectiveReviewMember(codec ports.ContractCodec, panel, member Object) (string, ports.SHA256, error) {
+	if member == nil {
+		return "", "", Error(ports.ErrStateCorrupt)
+	}
+	effective := maps.Clone(member)
+	checklist := append([]string{}, Get[[]string](panel, "checklist")...)
+	checklist = append(checklist, Get[[]string](member, "checklist")...)
+	if err := effective.Set("checklist", checklist); err != nil {
+		return "", "", err
+	}
+	effective["design_docs"] = panel["design_docs"]
+	effective["max_review_rounds"] = panel["max_review_rounds"]
+	raw, err := JSON(effective)
+	if err != nil {
+		return "", "", err
+	}
+	canonical, err := codec.CanonicalJSON(Document(raw))
+	if err != nil {
+		return "", "", err
+	}
+	return string(canonical), Digest(canonical), nil
 }

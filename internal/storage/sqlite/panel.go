@@ -34,23 +34,7 @@ func (s *Local) effectiveReviewMember(cfg *ports.ReviewerConfig, position int, i
 	if position < 0 || position >= len(members) || record.Get[string](members[position], "id") != id {
 		return "", "", record.Error(ports.ErrBindingChanged)
 	}
-	m := members[position]
-	checklist := append(make([]string, 0), record.Get[[]string](doc, "checklist")...)
-	checklist = append(checklist, record.Get[[]string](m, "checklist")...)
-	if e = m.Set("checklist", checklist); e != nil {
-		return "", "", e
-	}
-	m["design_docs"] = doc["design_docs"]
-	m["max_review_rounds"] = doc["max_review_rounds"]
-	raw, e := record.JSON(m)
-	if e != nil {
-		return "", "", e
-	}
-	canonical, e := s.codec.CanonicalJSON(record.Document(raw))
-	if e != nil {
-		return "", "", e
-	}
-	return string(canonical), record.Digest(canonical), nil
+	return record.EffectiveReviewMember(s.codec, doc, members[position])
 }
 
 func (s *Local) aggregateReview(ctx context.Context, tx *sql.Tx, g ports.ReviewGroup) (string, string, error) {

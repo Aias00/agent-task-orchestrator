@@ -146,6 +146,14 @@
     "reason": "Explicit and inferred AGY origins ignore an otherwise verified Codex fixture thread. Codex binds the fixture session only when selected, and an empty environment selects CLI."
   },
   {
+    "python_id": "test_cross_review.CrossReviewTests.test_require_resume_fails_when_initial_receipt_has_no_session",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestReviewExecutorRequireResumeSkipsResponseWithoutSession"
+    ],
+    "reason": "Both initial turns run, but the executor rejects a missing required session before launching a response turn."
+  },
+  {
     "python_id": "test_cursor_adapter.CursorTests.test_auth_provider_and_sandbox_failures",
     "status": "added-go",
     "targets": [
@@ -248,6 +256,14 @@
       "internal/contract::TestReviewPanelBoundsAndPreviewProvenance"
     ],
     "reason": "Freezes two- and eight-member same-provider panels and checks sequential/all preview with separate absent and explicit member timeout provenance."
+  },
+  {
+    "python_id": "test_joint_review.JointExecutionTests.test_blocked_collects_remaining_members_without_worker_repair",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestReviewExecutorPanelBlockCollectsOtherMember"
+    ],
+    "reason": "The bound panel records both independent reviewers after one blocks, retains the block, and avoids a worker repair."
   },
   {
     "python_id": "test_mcp_spec.MCPAdmissionTests.test_invalid_legacy_values_never_reserve_or_spawn",
@@ -402,6 +418,15 @@
     "reason": "With 207 Git changes, the 200-file public diff is marked truncated and excludes both violating paths. The full diff reveals a protected-path addition and a forbidden deletion."
   },
   {
+    "python_id": "test_p0_regressions.IsolatedRegressionTests.test_missing_check_executable_is_failed_receipt",
+    "status": "added-go",
+    "targets": [
+      "internal/verification::TestMissingCheckExecutableGetsFailedReceipt",
+      "internal/platform::TestExecutableLookupFailureRequiresAnUnstartedChild"
+    ],
+    "reason": "Host verification uses the actual process executor to invoke an absent tool and persists a failed receipt with an invocation diagnostic. The same error after gate spawn preserves unknown cleanup."
+  },
+  {
     "python_id": "test_p0_regressions.PathGuardRegressionTests.test_symlink_dotdot_case_sensitive_names_and_internal_links",
     "status": "added-go",
     "targets": [
@@ -496,6 +521,17 @@
       "test_postgres_fixture_cleanup.PostgresFixtureCleanupTests.test_recheck_creator_before_removal"
     ],
     "reason": "The retained Python check_ipc.py helper, also embedded by Go's Darwin PostgreSQL fixture, rechecks creator identity before removal and withholds ipcrm if that witness changes."
+  },
+  {
+    "python_id": "test_process_regressions.SubprocessRegressions.test_large_stdin_consumed_ignored_exited_and_timed_out",
+    "status": "added-go",
+    "targets": [
+      "internal/platform::TestProcessInputAndCallbacksReleaseGroup/consume",
+      "internal/platform::TestOptionalInputCanBeIgnored/ignore",
+      "internal/platform::TestOptionalInputCanBeIgnored/exit",
+      "internal/platform::TestProcessInputAndCallbacksReleaseGroup/timeout"
+    ],
+    "reason": "Exercises consuming, ignoring and exiting early with 256 KiB stdin, plus a context deadline. Checks exit/timeout, registration and absence of surviving process-group members."
   },
   {
     "python_id": "test_process_regressions.SubprocessRegressions.test_normal_exit_sweeps_lingering_descendants",

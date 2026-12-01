@@ -146,9 +146,9 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (out port
 			combined := append(slices.Clone(result.Stdout), result.Stderr...)
 			if code == "" || code == platform.OK && exit != 0 {
 				code = platform.ProcessError
-				if len(combined) == 0 && err != nil {
-					combined = []byte("[check invocation failed]")
-				}
+			}
+			if len(combined) == 0 && err != nil {
+				combined = []byte("[check invocation failed]")
 			}
 			passed := code == platform.OK && exit == 0
 			receipt.Invocations = append(receipt.Invocations, ports.CheckInvocation{Argv: argv, ExitCode: exit, Passed: passed})

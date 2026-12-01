@@ -180,17 +180,7 @@ func (r *execution) reviewTurn(ctx context.Context, p ports.Product, checks port
 		return receipt, err
 	}
 	spec := r.task.Spec
-	cfg := *r.task.Reviewer
-	if b.MemberID != nil {
-		for _, m := range cfg.Members {
-			if m.ID == *b.MemberID {
-				cfg.Agent, cfg.SessionMode, cfg.Digest = m.Agent, m.SessionMode, b.ConfigSHA
-				cfg.Checklist = append(append([]string(nil), cfg.Checklist...), m.Checklist...)
-				break
-			}
-		}
-	}
-	spec.Reviewer = &cfg
+	spec.Reviewer = r.task.Reviewer
 	req, before, err := r.engine.Packages.PrepareReview(call, ports.ReviewPackage{Binding: b, Worktree: r.wt, Diff: diff, Contract: spec,
 		Inputs: r.inputs, Checks: checks.Receipts, Previous: previous})
 	cancel()
