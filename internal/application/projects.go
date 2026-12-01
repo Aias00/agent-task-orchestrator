@@ -9,16 +9,23 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/vcs"
 )
 
 // Projects serves project collaboration through one repository and one task
 // control authority. Use the same instance across REST, MCP, CLI and channels.
 type Projects struct {
-	Repository        ports.ProjectRepository
-	Tasks             ProjectTaskAuthority
-	ResolveAttachment func(context.Context, ports.Caller, ports.GitAttachment) (string, error)
-	ResourceNode      ports.ProjectResourceNode
-	ResourceAuth      ports.Authorizer
+	Repository           ports.ProjectRepository
+	Tasks                ProjectTaskAuthority
+	ResolveAttachment    func(context.Context, ports.Caller, ports.GitAttachment) (string, error)
+	ResourceNode         ports.ProjectResourceNode
+	ResourceAuth         ports.Authorizer
+	TeamTasks            ports.TeamTaskAuthority
+	TeamAuthorization    ports.Authorizer
+	TeamNodes            func(context.Context, ports.Caller) ([]ports.NodeObservation, error)
+	Remotes              map[string]*vcs.Client
+	TriggerSourceCurrent func(ports.ProjectID, string, string) ports.SHA256
+	TriggerGrantCurrent  func(ports.Caller, ports.RepoAlias) bool
 }
 
 var (
@@ -254,7 +261,15 @@ func (a *Projects) SetProjectMember(ctx context.Context, caller ports.Caller, ke
 			if w.Owner == m.Principal || m.Active && !person.Active || m.Role == ports.ProjectAdmin && person.Kind != ports.HumanPrincipal {
 				return out, api(ports.ErrForbidden)
 			}
-			return m, tx.PutMember(m)
+			if err := tx.PutMember(m); err != nil {
+				return out, err
+			}
+			if !m.Active || m.Role == ports.ProjectGuest {
+				if err := a.returnRevokedWorkflows(tx, caller.Principal, m.Project, m.Principal); err != nil {
+					return out, err
+				}
+			}
+			return m, nil
 		})
 		return err
 	})

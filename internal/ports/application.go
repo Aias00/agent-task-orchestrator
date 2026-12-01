@@ -13,6 +13,8 @@ type SpecSource struct {
 	SpecDirectory string // CLI only
 	Node          *NodeID
 	RawSpec       JSONDocument
+	// ExpectedNodeInstances fences selection for a persisted project dispatch.
+	ExpectedNodeInstances map[NodeID]InstanceID `json:"-"`
 }
 
 type SubmitRequest struct {
@@ -30,6 +32,7 @@ type Mutation struct {
 
 type ResumeRequest struct {
 	Mutation
+	Automatic            bool // Internal trigger path. A durable STOP is never cleared.
 	Foreground           bool
 	LegacyTimeoutSeconds *int64
 	Expected             *ResumeBinding

@@ -8,8 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"errors"
-	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/cluster"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -29,9 +27,13 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
 	action := argv[0]
+	if action == "collaborate" {
+		return runClusterCollaboration(ctx, opts, argv[1:])
+	}
 	fs := flag.NewFlagSet("cluster "+action, flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
 	config := fs.String("config", "", "")
+	automationPath := fs.String("automation-config", "", "")
 	address := fs.String("host", "127.0.0.1", "")
 	port := fs.String("port", "8788", "")
 	cert := fs.String("tls-cert", "", "")
@@ -45,7 +47,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	expected := fs.String("expected-policy-sha256", "", "")
 	op := ports.Operation(strings.ReplaceAll(action, "-", "_"))
 	if action != "project-migrate" && action != "serve" && action != "mcp" && action != "init" && action != "migrate" && action != "configure" && action != "scheduler" && action != "rollback-check" {
-		if _, ok := catalog.LocalOperations[op]; !ok {
+		if _, ok := catalog.Metadata(op); !ok {
 			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 		}
 	}
@@ -111,23 +113,24 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	service.ProtectedValues = cfg.Secrets
 	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Health: service, Authorizer: service.Auth,
 		Codec: contract.Codec{}, Projector: presentation.New(), Pricing: cfg.Auth.InsightPricing}}
-	_, isWorkbench := catalog.WorkbenchFields[op]
-	if action == "serve" || action == "mcp" || action == "scheduler" || isWorkbench {
-		repo, err := cfg.Store.OpenProjects(ctx, false)
-		if err == nil {
-			gw.Backend.Projects = &application.Projects{Repository: repo, Tasks: application.NativeProjectTasks{Authorizer: service.Auth, Backend: service}}
-		} else {
-			var api *ports.APIError
-			if !errors.As(err, &api) || (api.Code != ports.ErrUnsupportedVersion && api.Code != ports.ErrClusterSchemaMismatch) {
-				return emit(opts, envelope.FromError(err))
-			}
+	projects, err := openClusterProjects(ctx, cfg, service, scheduler, false)
+	if err != nil {
+		return emit(opts, envelope.FromError(err))
+	}
+	gw.Backend.Projects = projects
+	if *automationPath != "" && (action == "serve" || action == "mcp" || action == "scheduler" || catalog.WorkbenchOperation(op)) {
+		if _, err := wireClusterAutomation(ctx, *automationPath, cfg, gw); err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		if action == "serve" || action == "mcp" || action == "scheduler" {
+			defer automationWorker(ctx, opts, gw)()
 		}
 	}
 	principal := cfg.Auth.Principals[cfg.Auth.StdioPrincipal]
 	switch action {
 	case "serve":
 		defer startWorkbenchWorker(ctx, gw)()
-		h := (&http.Service{Gateway: gw, Config: cfg.Auth, Ops: catalog.LocalOperations, MCPPath: "/mcp"}).NewHandler()
+		h := (&http.Service{Gateway: gw, Config: cfg.Auth, Ops: catalog.Operations(gw.Backend.Projects != nil), MCPPath: "/mcp"}).NewHandler()
 		return serveRole(ctx, opts, netJoin(*address, *port), *uds, *cert, *key, h)
 	case "mcp":
 		if !*stdio || principal.Name == "" {
@@ -139,7 +142,8 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		}
 		return 0
 	case "scheduler":
-		defer startWorkbenchWorker(ctx, gw)()
+		stopProjects := startProjectDispatch(ctx, opts, projects)
+		defer stopProjects()
 		if *parentNotices {
 			run, err := host.LayoutFromEnv().ClusterParentObserver(cfg.Store, func(code ports.ErrorCode) {
 				_, _ = fmt.Fprintln(opts.Err, code)
@@ -172,7 +176,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	if principal.Name == "" {
 		return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 	}
-	if _, enabled := catalog.WorkbenchFields[op]; enabled {
+	if catalog.WorkbenchOperation(op) {
 		args, err = workbenchJSON(*jsonArgs)
 		if err != nil {
 			return emit(opts, envelope.FromError(err))

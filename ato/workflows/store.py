@@ -200,7 +200,7 @@ class WorkflowStore:
         """Scheduler candidates. Loading and verifying each document is the lease holder's job."""
         if self.version == 0:
             return []
-        where = f"id LIKE 'task-%' AND ({ACTIVE})"
+        where = f"id LIKE 'task-%' AND json_type(state_json, '$.graph_revisions') IS NULL AND ({ACTIVE})"
         params = []
         if before is not None:
             stamp, identity = before

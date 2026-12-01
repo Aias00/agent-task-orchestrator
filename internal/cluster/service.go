@@ -72,6 +72,9 @@ func (s Service) healthNode(ctx context.Context, caller ports.Caller, op ports.O
 	if node.Error != nil {
 		return node, contract.Error(*node.Error, nil)
 	}
+	if want := source.ExpectedNodeInstances[id]; want != "" && node.Binding.Instance != want {
+		return node, contract.Error(ports.ErrBindingChanged, nil)
+	}
 	if !node.Ready || !node.Current || node.Capacity <= 0 {
 		return node, contract.Error(ports.ErrNodeUnavailable, nil)
 	}
@@ -374,6 +377,9 @@ func (s Service) Resume(ctx context.Context, c ports.Caller, q ports.ResumeReque
 		return ports.ControlReceipt{}, contract.Error(ports.ErrUsage, nil)
 	}
 	args := map[string]any{}
+	if q.Automatic {
+		args["automatic"] = true
+	}
 	if q.LegacyTimeoutSeconds != nil {
 		args["timeout_seconds"] = *q.LegacyTimeoutSeconds
 	}

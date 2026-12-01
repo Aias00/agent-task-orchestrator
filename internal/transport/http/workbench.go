@@ -9,6 +9,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation/web"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 )
@@ -20,6 +21,9 @@ var workbenchHTML string
 
 //go:embed workbench.js
 var workbenchJS string
+
+//go:embed workbench_delivery.js
+var workbenchDeliveryJS string
 
 var workbenchPage = template.Must(template.New("workbench").Parse(workbenchHTML))
 
@@ -75,17 +79,28 @@ func (b *taskBrowser) serveWorkbench(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		if _, ok := catalog.WorkbenchFields[matched.route.Operation]; !ok {
+		if !catalog.WorkbenchOperation(matched.route.Operation) || catalog.IsResourceOperation(matched.route.Operation) && b.service.Gateway.Backend.Resources == nil {
 			http.NotFound(w, r)
 			return
 		}
 		b.service.serveOperation(w, r, matched)
 		return
 	}
-	if r.Method == http.MethodGet && r.URL.Path == workbenchPath+"/ui.js" {
-		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-		_, _ = w.Write([]byte(workbenchJS))
-		return
+	if r.Method == http.MethodGet {
+		var script string
+		switch r.URL.Path {
+		case workbenchPath + "/ui.js":
+			script = workbenchJS
+		case workbenchPath + "/delivery.js":
+			script = workbenchDeliveryJS
+		case workbenchPath + "/team.js":
+			script = web.TeamWorkflow
+		}
+		if script != "" {
+			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+			_, _ = w.Write([]byte(script))
+			return
+		}
 	}
 	if r.URL.Path != workbenchPath {
 		http.NotFound(w, r)
@@ -154,5 +169,6 @@ func (b *taskBrowser) serveWorkbench(w http.ResponseWriter, r *http.Request) {
 		Message   string
 		Issue     string
 		Write     bool
-	}{p.Name, message, issueID, p.HasScope(catalog.IssueCreate)})
+		Resources bool
+	}{p.Name, message, issueID, p.HasScope(catalog.IssueCreate), b.service.Gateway.Backend.Resources != nil})
 }

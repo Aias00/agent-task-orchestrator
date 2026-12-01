@@ -1,4 +1,4 @@
-CREATE TABLE collab_resources (
+CREATE TABLE IF NOT EXISTS collab_resources (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL REFERENCES collab_projects(id),
     position BIGINT NOT NULL UNIQUE,
@@ -6,4 +6,4 @@ CREATE TABLE collab_resources (
     summary TEXT NOT NULL,
     entries TEXT NOT NULL
 );
-CREATE INDEX collab_resources_project ON collab_resources(project, position);
+CREATE INDEX IF NOT EXISTS collab_resources_project ON collab_resources(project, position);

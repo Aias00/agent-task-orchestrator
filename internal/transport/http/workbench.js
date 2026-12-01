@@ -62,6 +62,9 @@ async function request(path, { method = "GET", body, requestID } = {}) {
     location.reload();
     throw new Error("请重新登录。");
   }
+  if (!res.headers.get("Content-Type")?.includes("application/json")) {
+    throw new Error(res.status === 404 ? "NOT_FOUND · 操作不可用。" : "请求失败 · HTTP " + res.status);
+  }
   const result = await res.json();
   if (!result.ok) {
     const fields = result.data?.changed_fields?.join("、");
@@ -160,7 +163,7 @@ async function inbox(panel, kind = "", showSnoozed = false) {
   panel.append(el("h2", "等我处理"),
     form([select("待办类型", "kind", [["", "全部"], ...Object.entries(inboxKinds)], kind),
       field("显示已稍后提醒", "snoozed", showSnoozed, "checkbox")], "筛选",
-    f => show(inbox, f.get("kind"), f.has("snoozed"))), list);
+    f => show(inbox, f.get("kind"), f.has("snoozed"))), wakeupsPanel(), list);
   const page = async (cursor = "") => {
     const found = await request("/me/inbox" + query({ kind, cursor, include_snoozed: showSnoozed }));
     for (const item of found.items) {
@@ -235,6 +238,11 @@ async function projectDetail(panel, project, filter = { layout: "list" }) {
   const [saved, members, templates] = await Promise.all([
     optional(path + "/views", { items: [] }), optional(path + "/members", []), optional(path + "/templates", { items: [] }),
   ]);
+  panel.append(teamProjectPanel(project, Boolean(members.length)));
+  if (members.length) {
+    panel.append(triggerPanel(project));
+    if (navigation.dataset.resources === "true") panel.append(resourcePanel(project));
+  }
   if (saved.items.length) {
     panel.append(styled("div", "toolbar", "", ...saved.items.map(v => button(v.name, () => show(projectDetail, project, v)))));
   }
@@ -366,6 +374,8 @@ async function issueDetail(panel, id) {
   events.append(sources, history);
   panel.append(tasks, events);
   const links = await request(path + "/task-links");
+  if (members.length) panel.insertBefore(issueWorkflowPanel(issue), tasks);
+  if (links.length) panel.insertBefore(gitPanel(issue, links), events);
   if (!links.length) tasks.append(el("p", "尚无可见的任务。"));
   for (const item of links) {
     const view = await optional(taskPath(id, item.root_task_id), null);
@@ -526,12 +536,7 @@ function issueForms(parent, issue, members) {
       field("明确共享证据", "share", false, "checkbox")], "关联", update("/task-links", f => ({
         task_id: f.get("task_id"), purpose: f.get("purpose"), primary: f.has("primary"), share: f.has("share"),
       })))),
-    group("派发任务", form([field("仓库别名", "repo"), field("执行节点", "node", "", "text", false),
-      field("用途", "purpose"), field("任务规范 JSON", "spec", "", "textarea"), field("明确共享证据", "share", false, "checkbox")],
-    "排队派发", update("/dispatches", f => ({
-      repo: f.get("repo"), node: f.get("node") || undefined, purpose: f.get("purpose"),
-      spec: JSON.parse(f.get("spec")), share: f.has("share"),
-    })))),
+    group("派发任务", dispatchForm(issue)),
   );
 }
 
@@ -551,10 +556,7 @@ function eventRow(issue, event) {
   }
   if (event.reason) card.append(el("p", [event.from || "未指派", event.to || "未指派", event.reason].join(" · ")));
   if (event.related_issue_id) card.append(button("打开关联事项", () => openIssue(event.related_issue_id)));
-  if (event.dispatch_id) card.append(button("查询派发回执", async () => {
-    const receipt = await request(issuePath(issue.id) + "/dispatches/" + enc(event.dispatch_id));
-    statusLine.textContent = [receipt.state, receipt.root_task_id, receipt.failure].filter(Boolean).join(" · ");
-  }));
+  if (event.dispatch_id) card.append(dispatchReceiptPanel(issue, event.dispatch_id));
   if (event.comment) {
     card.append(styled("p", "body", event.comment.text));
     if (event.comment.mentions?.length) card.append(el("p", event.comment.mentions.map(p => "@" + p).join(" ")));
@@ -586,6 +588,7 @@ function taskRow(issue, item, row, member, details) {
     link(row.task_id, "/tasks/" + enc(row.task_id)),
     el("p", [row.status, row.reason, row.responsible, row.run_id, row.evidence_at].filter(Boolean).join(" · ")));
   if (row.product) section.append(el("p", [row.product.product_id, row.product.commit].filter(Boolean).join(" · ")));
+  if (member && item.primary) section.append(channelPanel(row));
   if (row.inputs) section.append(el("p", "材料已存储修订 " + row.inputs.stored_revision + " · 已覆盖 " + (row.inputs.coverage?.revision ?? "未知")));
   section.append(styled("div", "toolbar", "", ...[["evidence", "验收证据"], ["diff", "变更差异"], ["reviews", "审阅记录"]].map(([op, text]) =>
     button(text, async () => {
@@ -593,6 +596,7 @@ function taskRow(issue, item, row, member, details) {
       section.append(group(text, el("pre", JSON.stringify(data, null, 2))));
       section.lastElementChild.open = true;
     }))));
+  if (child) section.append(productHistoryPanel(issue, child, item, row.repo));
   if (details?.input_receipts?.length) {
     section.append(group("输入回执", ...details.input_receipts.map(r =>
       el("p", [r.stage, "修订 " + r.revision, r.run_id, r.current_run ? "当前运行" : "历史运行"].join(" · ")))));
@@ -604,6 +608,15 @@ function taskRow(issue, item, row, member, details) {
     await openIssue(issue.id);
   };
   if (member && item.primary) {
+    if (writable && row.product?.commit && row.run_id && ["passed", "completed"].includes(row.status)) {
+      section.append(group("基于该产物续办", dispatchForm(issue, {
+        target: { task_id: item.root_task_id, child_task_id: child || undefined },
+        run_id: row.run_id, product_id: row.product.product_id, generation: row.generation ?? 0,
+      }, row.repo)));
+    }
+    if (navigation.dataset.resources === "true" && row.kind !== "parent") section.append(resourcePanel({id: issue.project_id}, {
+      task: item.root_task_id, child,
+    }));
     const actions = styled("div", "actions");
     for (const question of row.questions || []) {
       if (controls.has("answer")) {

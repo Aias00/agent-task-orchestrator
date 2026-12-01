@@ -1,7 +1,6 @@
 package projectsql
 
 import (
-	"context"
 	_ "embed"
 	"encoding/json"
 
@@ -11,33 +10,6 @@ import (
 
 //go:embed resources.sql
 var ResourcesSchema string
-
-func UpgradeResources(ctx context.Context, db Executor, control ports.TaskControl) error {
-	if err := lockWrites(ctx, db); err != nil {
-		return err
-	}
-	var version int
-	var binding ports.TaskControl
-	if err := db.QueryRow(ctx, "SELECT version,authority,control_id FROM collab_meta WHERE singleton=1").
-		Scan(&version, &binding.Authority, &binding.ID); err != nil {
-		return err
-	}
-	if binding != control {
-		return record.Error(ports.ErrBindingChanged)
-	}
-	switch version {
-	case 1:
-		if _, err := db.Exec(ctx, ResourcesSchema); err != nil {
-			return err
-		}
-		_, err := db.Exec(ctx, "UPDATE collab_meta SET version=$1 WHERE singleton=1", ports.ProjectSchemaVersion)
-		return err
-	case ports.ProjectSchemaVersion:
-		return nil
-	default:
-		return record.Error(ports.ErrUnsupportedVersion)
-	}
-}
 
 func scanResource(row Row) (out ports.StoredProjectResource, err error) {
 	var raw string
