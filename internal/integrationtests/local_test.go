@@ -327,6 +327,58 @@ func TestC04InputRequestLostResponse(t *testing.T) {
 	}
 }
 
+type inputCommitFault struct {
+	ports.TaskMaterialTx
+}
+
+func (f inputCommitFault) AppendInput(ctx context.Context, task ports.TaskBinding, principal ports.PrincipalID, origin ports.Origin,
+	req ports.InputAddRequest) (ports.InputRecord, error) {
+	row, err := f.TaskMaterialTx.AppendInput(ctx, task, principal, origin, req)
+	if err != nil {
+		return row, err
+	}
+	return row, errors.New("fixture crash after material transaction committed")
+}
+
+func TestInputRequestRecoversBetweenMaterialAndReceiptCommits(t *testing.T) {
+	f := newLocal(t)
+	f.seed(t, taskOne, runOne, f.repo)
+	f.app.Material = inputCommitFault{TaskMaterialTx: f.store}
+	path := "/api/v1/tasks/" + string(taskOne) + "/inputs"
+	h := f.handler()
+	const body = `{"text":"synthetic material"}`
+	requireReply(t, replyFrom(t, h, request(f.ctx, "POST", path, body, "retry")), ports.ErrRequestUnresolved)
+	before, err := f.store.StoredInputs(f.ctx, taskOne)
+	must(t, err)
+	if len(before) != 1 || before[0].Revision != 1 {
+		t.Fatalf("expected material to survive the lost acknowledgement: %+v", before)
+	}
+	f.app.Material = f.store
+	retry := replyFrom(t, h, request(f.ctx, "POST", path, body, "retry"))
+	requireReply(t, retry, "")
+	items := replyFrom(t, h, request(f.ctx, "GET", path, "", ""))
+	requireReply(t, items, "")
+	type material struct {
+		ID       string         `json:"id"`
+		Revision ports.Revision `json:"revision"`
+		Text     string         `json:"text"`
+		Digest   ports.SHA256   `json:"digest"`
+	}
+	page := decode[struct {
+		Inputs []material `json:"inputs"`
+	}](t, items.Data)
+	saved := decode[material](t, retry.Data)
+	if len(page.Inputs) != 1 || page.Inputs[0] != saved || saved.ID != before[0].ID || saved.Digest != before[0].Digest ||
+		saved.Revision != before[0].Revision || saved.Text != before[0].Text {
+		t.Fatalf("recovered receipt %s differs from input listing %s", retry.Data, items.Data)
+	}
+	after, err := f.store.StoredInputs(f.ctx, taskOne)
+	must(t, err)
+	if len(after) != 1 || after[0].ID != before[0].ID || after[0].Revision != before[0].Revision {
+		t.Fatalf("replay created a new revision: %+v", after)
+	}
+}
+
 func TestLocalCLIInboxWithoutTaskKeepsNetworkTaskScope(t *testing.T) {
 	f := newLocal(t)
 	for _, id := range []ports.TaskID{taskOne, taskTwo} {

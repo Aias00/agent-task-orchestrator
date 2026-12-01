@@ -2,9 +2,66 @@ name: Tests
 on:
   push:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      regression_audit:
+        description: Validate the full Python-to-Go regression map against the Go run
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
+  go:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run native Go tests and isolated Git integration
+        if: ${{ !inputs.regression_audit }}
+        env:
+          GOTOOLCHAIN: local
+          ATO_INTEGRATION_GIT: '1'
+        run: sh scripts/run_go_tests.sh
+      - name: Record Go test events for the regression audit
+        if: inputs.regression_audit
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+          ATO_INTEGRATION_GIT: '1'
+        run: sh scripts/run_go_tests.sh -json | tee "$RUNNER_TEMP/go-events.jsonl"
+      - uses: actions/upload-artifact@v4
+        if: inputs.regression_audit
+        with:
+          name: go-events-${{ matrix.os }}
+          path: ${{ runner.temp }}/go-events.jsonl
+          if-no-files-found: error
+          retention-days: 1
+  regression-map:
+    if: inputs.regression_audit
+    runs-on: ubuntu-24.04
+    needs: go
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: go-events-*
+          path: ${{ runner.temp }}/go-results
+      - name: Validate references against both successful platform runs
+        run: |
+          python -B scripts/check_regression_map.py "$RUNNER_TEMP/go-results"/go-events-*/go-events.jsonl
   macos:
     runs-on: macos-latest
     timeout-minutes: 20

@@ -4,14 +4,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 )
 
 func pointer[T any](v T) *T { return &v }
@@ -76,6 +81,78 @@ func submitBody(t *testing.T, raw ports.JSONDocument) string {
 	b, err := json.Marshal(map[string]any{"repo": "demo", "spec": raw})
 	must(t, err)
 	return string(b)
+}
+
+func TestInvalidParentSpecHasNoAdmissionEffects(t *testing.T) {
+	f := newLocal(t)
+	codec, _ := configureAdmission(t, f)
+	must(t, sqlite.InitializeParents(f.ctx, f.path))
+	authority, err := sqlite.OpenParents(f.ctx, f.path, codec, false)
+	must(t, err)
+	t.Cleanup(func() { must(t, authority.Close()) })
+	trust := host.LocalTrust{Parents: authority, Rows: f.store, Repos: f.queries.Repos}
+	f.gw.Backend.Authorizer, f.app.Authorization = trust, trust
+	f.app.Parent = &application.ParentCommands{Local: f.app, Service: parent.Service{Authority: authority, Auth: trust}}
+	f.app.Preflight = func(context.Context, ports.FrozenSpec) error {
+		t.Fatal("invalid parent reached worker preflight")
+		return nil
+	}
+	worktrees := &fixtureWorktrees{root: f.root}
+	f.app.Worktrees = worktrees
+	const raw = `{
+		"schema_version": 1, "repo": "demo", "base_ref": "0000000000000000000000000000000000000001", "max_parallel": 2,
+		"worker_contract": {"objective":"parent","scope":"fixture","authorization":"fixture","permissions":{"network_access":false},
+			"acceptance":[{"id":"check","kind":"manual","description":"inspect"}]},
+		"children": [
+			{"child_key":"first","depends_on":[],"worker_contract":{"objective":"first","scope":"fixture","authorization":"fixture",
+				"acceptance":[{"id":"check","kind":"manual","description":"inspect"}]}},
+			{"child_key":"second","depends_on":["first"],"worker_contract":{"objective":"second","scope":"fixture","authorization":"fixture",
+				"acceptance":[{"id":"check","kind":"manual","description":"inspect"}]}}
+		]
+	}`
+	_, err = codec.NormalizeParent(f.ctx, ports.SpecNormalization{
+		Repository: f.repo, Source: ports.SpecSource{RepoAlias: f.repo.Alias, RawSpec: []byte(raw)},
+	})
+	must(t, err)
+	type obj = map[string]any
+	for i, tc := range []struct {
+		name   string
+		change func(spec, first, second obj)
+	}{
+		{"missing_dependency", func(_, first, _ obj) { first["depends_on"] = []string{"missing"} }},
+		{"dependency_cycle", func(_, first, _ obj) { first["depends_on"] = []string{"second"} }},
+		{"duplicate_member", func(_, _, second obj) { second["child_key"] = "first" }},
+		{"boolean_capacity", func(spec, _, _ obj) { spec["max_parallel"] = true }},
+		{"invalid_timeout", func(_, first, _ obj) { first["worker_contract"].(obj)["timeout_seconds"] = -1 }},
+		{"unexpected_backend", func(_, first, _ obj) { first["backend"] = "remote:node1" }},
+		{"expanded_authorization", func(_, first, _ obj) { first["worker_contract"].(obj)["authorization"] = "Expanded authority" }},
+		{"expanded_network", func(_, first, _ obj) {
+			first["worker_contract"].(obj)["permissions"] = obj{"network_access": true}
+		}},
+		{"parent_writable_root", func(spec, _, _ obj) {
+			spec["worker_contract"].(obj)["permissions"] = obj{"writable_roots": []string{f.root}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := decode[obj](t, []byte(raw))
+			children := spec["children"].([]any)
+			tc.change(spec, children[0].(obj), children[1].(obj))
+			doc, err := json.Marshal(spec)
+			must(t, err)
+			req := request(f.ctx, "POST", "/api/v1/tasks", submitBody(t, doc), fmt.Sprintf("invalid-parent-%d", i))
+			reply := replyFrom(t, f.handler(), req)
+			if reply.OK || reply.Error == nil || (reply.Error.Code != ports.ErrInvalidSpec && reply.Error.Code != ports.ErrForbidden) {
+				t.Fatalf("invalid parent definition was not rejected by spec validation: %+v", reply)
+			}
+			ids, err := authority.LocalParentIDs(f.ctx)
+			must(t, err)
+			tasks, err := f.store.Tasks(f.ctx, nil)
+			must(t, err)
+			if len(ids) != 0 || len(tasks) != 0 || worktrees.creates != 0 {
+				t.Fatalf("rejected graph left effects: parents=%v tasks=%+v worktrees=%d", ids, tasks, worktrees.creates)
+			}
+		})
+	}
 }
 
 func TestC01HistoricalReplayAcrossSQLiteAndREST(t *testing.T) {

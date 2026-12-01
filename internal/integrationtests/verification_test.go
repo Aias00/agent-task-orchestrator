@@ -80,14 +80,9 @@ func TestC12HostChecksRecordExecutionWithoutApprovingDrift(t *testing.T) {
 	}
 }
 
-// Opt in to a host Git process. Every path, object and ref belongs to this fixture.
-func TestC13GitCASAndRESTDiff(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires explicit permission for temporary local Git processes")
-	}
-	f := newLocal(t)
-	must(t, os.MkdirAll(f.repo.Root, 0700))
-	git := func(dir string, args ...string) []byte {
+func fixtureGit(t *testing.T, f *localFixture) func(string, ...string) []byte {
+	t.Helper()
+	return func(dir string, args ...string) []byte {
 		t.Helper()
 		cmd := exec.CommandContext(f.ctx, "git", args...)
 		cmd.Dir = dir
@@ -99,6 +94,16 @@ func TestC13GitCASAndRESTDiff(t *testing.T) {
 		}
 		return bytes.TrimSpace(out)
 	}
+}
+
+// Opt in to a host Git process. Every path, object and ref belongs to this fixture.
+func TestC13GitCASAndRESTDiff(t *testing.T) {
+	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
+		t.Skip("requires explicit permission for temporary local Git processes")
+	}
+	f := newLocal(t)
+	must(t, os.MkdirAll(f.repo.Root, 0700))
+	git := fixtureGit(t, f)
 	git(f.repo.Root, "init", "--object-format=sha1")
 	must(t, os.WriteFile(filepath.Join(f.repo.Root, "file"), []byte("fixture\n"), 0600))
 	git(f.repo.Root, "add", "file")

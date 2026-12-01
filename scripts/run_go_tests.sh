@@ -1,0 +1,21 @@
+#!/bin/sh
+# Keep developer and provider state out of Go's synthetic test fixtures.
+set -eu
+
+cd "$(dirname "$0")/.."
+gocache=$(go env GOCACHE)
+gomodcache=$(go env GOMODCACHE)
+gopath=$(go env GOPATH)
+gotmpdir=$(go env GOTMPDIR)
+test_root=$(mktemp -d "${TMPDIR:-/tmp}/ato-go-tests.XXXXXXXX")
+trap 'rm -rf "$test_root"' EXIT
+mkdir -p "$test_root/home" "$test_root/ato" "$test_root/codex"
+export HOME="$test_root/home" ATO_HOME="$test_root/ato" CODEX_HOME="$test_root/codex"
+export GOCACHE="$gocache" GOMODCACHE="$gomodcache" GOPATH="$gopath" GOTMPDIR="$gotmpdir"
+unset CODEX_THREAD_ID ATO_SUBMISSION_KIND ANTIGRAVITY_CONVERSATION_ID ATO_ACTOR_FILE
+unset ATO_REPO_ROOT ATO_REPO_ALIAS ATO_REPO_KEY ATO_QUEUE_BIN CTASK_QUEUE_BIN ATO_TRANSPORT_CREDENTIAL_NAMES
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+unset PGSERVICE PGSERVICEFILE PGHOST PGHOSTADDR PGPORT PGUSER PGDATABASE PGOPTIONS PGPASSFILE PGPASSWORD
+unset PGSSLROOTCERT PGSSLCERT PGSSLKEY PGTARGETSESSIONATTRS
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+go test -count=1 "$@" ./...

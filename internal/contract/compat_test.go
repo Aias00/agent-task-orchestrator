@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -290,6 +291,91 @@ func TestParentNormalizeAndReload(t *testing.T) {
 	stored, err := ReadFrozenParent(parent.Document, parent.Digest, repo)
 	if err != nil || len(stored.Children) != 3 || stored.Children[2].Spec.Digest != parent.Children[2].Spec.Digest {
 		t.Fatalf("stored parent = %#v, %v", stored, err)
+	}
+}
+
+func TestHostGitOptInIsFrozenAndStandaloneOnly(t *testing.T) {
+	codec, repo := fixtureCodec(t)
+	t.Setenv("ATO_HOME", codec.ATOHome)
+	t.Setenv("CODEX_HOME", t.TempDir())
+	source := ports.SpecSource{RepoAlias: repo.Alias, RawSpec: fixture(t, "core", "spec-input.json")}
+	norm := ports.SpecNormalization{Source: source, Repository: repo}
+	raw, err := parseObject(source.RawSpec, ports.ErrInvalidJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := codec.NormalizeTask(t.Context(), norm)
+	if err != nil || legacy.Digest != expectedSHA(legacy.Document) ||
+		bytes.Contains(legacy.Document, []byte(`"commit_on_completion"`)) || legacy.Contract.CommitOnCompletion {
+		t.Fatalf("default changed the frozen document: %s %v", legacy.Document, err)
+	}
+	defaultPreview, err := ValidationPreview(legacy, norm)
+	if err != nil || !bytes.Contains(defaultPreview, []byte(`"commit_on_completion":false`)) {
+		t.Fatalf("wrong default preview: %s %v", defaultPreview, err)
+	}
+	worker := raw["worker_contract"].(object)
+	for _, tc := range []struct {
+		name  string
+		value any
+	}{
+		{"enabled", true}, {"disabled", false}, {"string", "true"}, {"number", 1}, {"null", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			worker["commit_on_completion"] = tc.value
+			input, err := Encode(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			testNorm := norm
+			testNorm.Source.RawSpec = input
+			spec, err := codec.NormalizeTask(t.Context(), testNorm)
+			value, valid := tc.value.(bool)
+			if !valid {
+				if err == nil || PublicError(err).Code != ports.ErrInvalidSpec {
+					t.Fatalf("nonboolean opt-in accepted: %v", err)
+				}
+				return
+			}
+			if err != nil || spec.Digest == legacy.Digest || spec.Contract.CommitOnCompletion != value {
+				t.Fatalf("boolean opt-in was not frozen: %s %v", spec.Document, err)
+			}
+			doc, err := parseObject(spec.Document, ports.ErrInvalidJSON)
+			if err != nil || doc["worker_contract"].(object)["commit_on_completion"] != value {
+				t.Fatalf("frozen bool differs from source: %s %v", spec.Document, err)
+			}
+			preview, err := ValidationPreview(spec, testNorm)
+			if err != nil {
+				t.Fatal(err)
+			}
+			view, err := parseObject(preview, ports.ErrInvalidJSON)
+			if err != nil || view["commit_on_completion"] != value {
+				t.Fatalf("preview bool differs from frozen contract: %s %v", preview, err)
+			}
+		})
+	}
+	delete(worker, "commit_on_completion")
+	for _, role := range []string{"parent_role", "child_role"} {
+		t.Run(role, func(t *testing.T) {
+			parentWorker, childWorker := maps.Clone(worker), maps.Clone(worker)
+			if role == "parent_role" {
+				parentWorker["commit_on_completion"] = true
+			} else {
+				childWorker["commit_on_completion"] = true
+			}
+			doc, err := Encode(object{
+				"schema_version": 1, "repo": repo.Alias, "base_ref": fixtureBase, "max_parallel": 1,
+				"worker_contract": parentWorker,
+				"children":        []object{{"child_key": "child", "depends_on": []string{}, "worker_contract": childWorker}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			parentNorm := norm
+			parentNorm.Source.RawSpec = doc
+			if _, err = codec.NormalizeParent(t.Context(), parentNorm); err == nil || PublicError(err).Code != ports.ErrHostGitScopeUnsupported {
+				t.Fatalf("workflow opt-in accepted for %s: %v", role, err)
+			}
+		})
 	}
 }
 

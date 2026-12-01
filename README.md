@@ -62,6 +62,40 @@ Run `ato agent doctor` to check CLI discovery and sandbox enforcement by mode.
 See the [Ubuntu setup](docs/ubuntu.md) for optional sandbox installation and
 the [ACP reviewer setup](docs/acpx-reviewer.md) for launcher requirements.
 
+## Contributing
+
+Install the Go toolchain declared in [go.mod](go.mod), Git, and Python 3.12.
+Run the native Go suites with `sh scripts/run_go_tests.sh`. Set
+`ATO_INTEGRATION_GIT=1` to include the Git integration fixtures that CI enables
+on macOS and Ubuntu. The runner creates disposable ATO and Codex homes and
+keeps the build paths from `go env`.
+
+Run `python3.12 scripts/run_tests.py` for the full offline Python compatibility
+suite. Add `--wheel` with the wheel build dependencies installed, or `--server`
+with the `server` extra installed. Ubuntu CI loads the AppArmor profiles and runs
+the real bubblewrap sandbox tests with `--linux-sandbox --wheel`. See the
+[Ubuntu setup](docs/ubuntu.md) for the local prerequisites.
+
+For database integration, make local PostgreSQL server tools available on
+`PATH`. Run `ATO_INTEGRATION_POSTGRES=1 sh scripts/run_go_tests.sh` for the Go
+integration layer, and `python3.12 scripts/run_cluster_tests.py` with the
+`cluster` extra for Python compatibility. Both start their own PostgreSQL
+fixture. The Go storage package also runs its database fixtures when
+`initdb` and `pg_ctl` are present.
+
+The [regression audit](testdata/compat/python-go-regressions.json) uses the IDs
+from `python3.12 scripts/run_tests.py --list`.
+To validate the audit, save `ATO_INTEGRATION_GIT=1 sh scripts/run_go_tests.sh -json`
+output to a task-local log and pass that path to
+`python3.12 scripts/check_regression_map.py`. The verifier requires a row for
+each baseline ID and a passing Go event for each cited `package::Test/subtest`. The
+Tests workflow also exposes this check through the `regression_audit` input
+when run manually. It combines the passing tests from the macOS and Ubuntu
+jobs so a platform-specific test counts on the platform that ran it.
+The map is still being populated, so the strict check
+currently reports unmapped IDs. Push and pull-request jobs run both the native
+Go and full Python compatibility suites.
+
 ## Installation
 
 Requires macOS or Ubuntu 24.04 LTS, Git, and Python 3.12+. ATO core has zero third-party dependencies. Install the CLI for your chosen worker separately.
