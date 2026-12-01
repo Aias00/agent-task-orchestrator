@@ -26,6 +26,9 @@ func run() int {
 	}
 	services, err := host.Bootstrap(ctx)
 	if err != nil {
+		if code, handled := cli.RunWithIngressOnly(ctx, cli.Options{}, os.Args[1:], err); handled {
+			return code
+		}
 		result := envelope.FromError(err)
 		var out io.Writer = os.Stdout
 		if isMCP(os.Args[1:]) || len(os.Args) > 1 && os.Args[1] == runtime.ExecutorArgument {

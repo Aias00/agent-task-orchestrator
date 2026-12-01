@@ -128,6 +128,7 @@ func (a *Local) selectTask(ctx context.Context, c ports.Caller, op ports.Operati
 	if scope.Task == nil && !trustedLocal(c) {
 		return ports.TaskRecord{}, nil, api(ports.ErrForbidden)
 	}
+	ports.BindIngress(ctx, record.Summary.Task, nil, nil)
 	return record, nil, nil
 }
 
@@ -167,6 +168,9 @@ func (a *Local) repository(ctx context.Context, c ports.Caller, op ports.Operati
 	bound, err := a.ResolveRepository(ctx, selected)
 	if err != nil {
 		return bound, err
+	}
+	if attempt := ports.Ingress(ctx); attempt != nil {
+		attempt.Repository = src.RepoAlias
 	}
 	if auth.Repo != nil && (bound.Root != auth.Repo.Root || bound.Key != auth.Repo.Key) {
 		return ports.Repository{}, api(ports.ErrBindingChanged)

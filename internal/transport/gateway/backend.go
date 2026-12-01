@@ -13,6 +13,7 @@ type Backend struct {
 	Health     ports.ServiceHealth
 	Authorizer ports.Authorizer
 	Journal    ports.RequestJournal
+	Ingress    ports.IngressStore
 	Codec      ports.ContractCodec
 	Projector  *presentation.Projector
 }

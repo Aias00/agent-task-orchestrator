@@ -9,6 +9,8 @@ This tree wires CLI, REST, MCP, and execution-node HTTP to the same `gateway.Gat
 3. Run operations against JSON stdout, e.g. `ato status --task-id <id>`, `ato list`, `ato run --repo <alias> --spec @spec.json`.
 4. Status responses include `progress` (UP-01), `criterion_evidence` / `verification_plan` (UP-07A shadow), and node capability fields when bound (UP-08A).
 
+For ingress references, task and run history, and remote node evidence, see the [lifecycle trace queries](lifecycle-trace.md).
+
 ## Network REST and MCP
 
 1. Author a server config JSON (see `testdata/compat/transport/server.example.json`).

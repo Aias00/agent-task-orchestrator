@@ -28,16 +28,8 @@ func (a *ParentCommands) Submit(ctx context.Context, c ports.Caller, req ports.S
 	if err != nil {
 		return empty, err
 	}
-	definition, err := a.Codec.NormalizeParent(ctx, ports.SpecNormalization{Source: req.SpecSource, Repository: repo})
-	if err != nil {
-		return empty, err
-	}
-	for _, child := range definition.Children {
-		if err := a.preflight(ctx, child.Spec); err != nil {
-			return empty, err
-		}
-	}
-	intent, err := intentFor(c, ports.OpSubmit, req.Key, map[string]any{"repo": repo.Alias, "spec": req.RawSpec}, &repo, nil)
+	args := map[string]any{"repo": repo.Alias, "spec": req.RawSpec}
+	intent, err := intentFor(c, ports.OpSubmit, req.Key, args, &repo, nil)
 	if err != nil {
 		return empty, err
 	}
@@ -47,19 +39,74 @@ func (a *ParentCommands) Submit(ctx context.Context, c ports.Caller, req ports.S
 			return empty, err
 		}
 		requestKey := ports.RequestKey(key)
-		intent, err = intentFor(c, ports.OpSubmit, &requestKey, map[string]any{"repo": repo.Alias, "spec": req.RawSpec}, &repo, nil)
+		intent, err = intentFor(c, ports.OpSubmit, &requestKey, args, &repo, nil)
 		if err != nil {
 			return empty, err
 		}
 	}
-	origin := ports.SubmissionOrigin{Kind: string(c.Origin)}
-	if a.Origin != nil {
-		origin, err = a.Origin(ctx, c)
+	replay := func(ctx context.Context) (ports.SubmissionReceipt, error) {
+		prior, err := a.Service.Authority.FindParentRequest(ctx, *intent)
+		if err != nil || prior == nil {
+			return empty, err
+		}
+		if prior.Task.Repository.Key != repo.Key || prior.Task.Repository.Root != repo.Root {
+			return empty, api(ports.ErrBindingChanged)
+		}
+		contract.NoteIntent(ctx, *intent)
+		if attempt := ports.Ingress(ctx); attempt != nil {
+			attempt.Duplicate = true
+		}
+		ports.BindIngress(ctx, prior.Task, nil, nil)
+		return parent.SubmissionReceipt(*prior), nil
+	}
+	if prior, err := replay(ctx); err != nil || prior.Task.ID != "" {
+		return prior, err
+	}
+
+	var admission ports.ParentAdmission
+	preflight := func(ctx context.Context) error {
+		definition, err := a.Codec.NormalizeParent(ctx, ports.SpecNormalization{Source: req.SpecSource, Repository: repo})
+		if err != nil {
+			return err
+		}
+		for _, child := range definition.Children {
+			if err := a.preflight(ctx, child.Spec); err != nil {
+				return err
+			}
+		}
+		origin := ports.SubmissionOrigin{Kind: string(c.Origin)}
+		if a.Origin != nil {
+			origin, err = a.Origin(ctx, c)
+			if err != nil {
+				return err
+			}
+		}
+		admission = ports.ParentAdmission{Definition: definition, Request: *intent, Origin: origin}
+		return nil
+	}
+	effect := func(ctx context.Context) (ports.SubmissionReceipt, error) {
+		return a.Service.Submit(ctx, admission)
+	}
+	if req.Key == nil {
+		if err := preflight(ctx); err != nil {
+			return empty, err
+		}
+		contract.NoteIntent(ctx, *intent)
+		return effect(ctx)
+	}
+	// New keyed parent admissions claim the same local submit namespace as
+	// standalone tasks. The existing parent journal remains the DAG authority.
+	reconcile := func(ctx context.Context, old ports.RequestRecord) (ports.SubmissionReceipt, error) {
+		prior, err := replay(ctx)
 		if err != nil {
 			return empty, err
 		}
+		if prior.Task.ID == "" {
+			return empty, api(ports.ErrRequestUnresolved)
+		}
+		return retain(ctx, a.Local, old.Intent, prior)
 	}
-	return a.Service.Submit(ctx, ports.ParentAdmission{Definition: definition, Request: *intent, Origin: origin})
+	return perform(ctx, a.Local, intent, preflight, effect, reconcile, nil)
 }
 
 func (a *ParentCommands) control(ctx context.Context, c ports.Caller, op ports.Operation, req ports.Mutation, ctl parent.Control) (ports.ControlReceipt, error) {

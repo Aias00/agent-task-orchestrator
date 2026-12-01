@@ -42,6 +42,7 @@ type Store struct {
 	Policy       ports.JSONDocument
 	Nodes        map[ports.NodeID]NodeConfig
 	Codec        ports.ContractCodec
+	lifecycle    bool
 }
 
 var _ ports.ClusterMaintenance = (*Store)(nil)

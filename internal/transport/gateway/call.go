@@ -9,11 +9,14 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/ingress"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
 )
 
 // Call executes one catalog operation for a caller with shallow-validated arguments.
-func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operation, args map[string]any) envelope.Result {
+func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operation, args map[string]any) (result envelope.Result) {
+	ctx, attempt := ingress.Start(ctx, g.Backend.Ingress, caller, ingress.Transport(ctx, string(caller.Origin)), op)
+	defer func() { result = ingress.Finish(ctx, g.Backend.Ingress, attempt, result) }()
 	meta, ok := catalog.LocalOperations[op]
 	if !ok {
 		return envelope.Fail(ports.ErrNotFound, "", nil)
@@ -45,8 +48,15 @@ func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operat
 			r := ports.RepoAlias(repo)
 			req.Repo = &r
 		}
-		if _, err := g.Backend.Authorizer.Authorize(ctx, req); err != nil {
+		scope, err := g.Backend.Authorizer.Authorize(ctx, req)
+		if err != nil {
 			return envelope.FromError(err)
+		}
+		if attempt := ports.Ingress(ctx); attempt != nil && scope.Repo != nil {
+			attempt.Repository = scope.Repo.Alias
+		}
+		if scope.Task != nil {
+			ports.BindIngress(ctx, *scope.Task, nil, nil)
 		}
 	}
 	if catalog.Mutations[op] && caller.Origin != ports.OriginCLI {
@@ -54,7 +64,16 @@ func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operat
 			return envelope.Fail(ports.ErrUsage, "", nil)
 		}
 	}
+	if meta.Mutation && ingress.Unavailable(ctx) {
+		return envelope.Fail(ports.ErrBusy, "", nil)
+	}
 	data, err := g.dispatch(ctx, caller, op, meta, normalized)
+	switch receipt := data.(type) {
+	case ports.ControlReceipt:
+		ports.BindIngress(ctx, receipt.Task, receipt.RunID, receipt.Command)
+	case ports.InputRecord:
+		ports.BindIngress(ctx, ports.TaskBinding{ID: receipt.TaskID}, nil, nil)
+	}
 	if err != nil {
 		return envelope.FromError(err)
 	}
@@ -121,14 +140,18 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		}
 		repo := ports.RepoAlias(args["repo"].(string))
 		spec, _ := json.Marshal(args["spec"])
-		key := ports.RequestKey(args["request_id"].(string))
-		req := ports.SubmitRequest{SpecSource: sourceFromArgs(repo, spec, args), Key: &key}
+		req := ports.SubmitRequest{SpecSource: sourceFromArgs(repo, spec, args)}
+		if value, ok := args["request_id"].(string); ok {
+			key := ports.RequestKey(value)
+			req.Key = &key
+		}
 		if caller.Origin == ports.OriginCLI {
 			if fg, ok := args["foreground"].(bool); ok {
 				req.Foreground = fg
 			}
 		}
 		receipt, err := g.Backend.Commands.Submit(ctx, caller, req)
+		ports.BindIngress(ctx, receipt.Task, receipt.RunID, receipt.Command)
 		return presentation.Submission(receipt), err
 	case ports.OpList:
 		if g.Backend.Queries == nil {
@@ -327,6 +350,11 @@ func (g *Gateway) queryStatus(ctx context.Context, caller ports.Caller, args map
 	if err != nil {
 		return nil, err
 	}
+	var active *ports.RunID
+	if view.Run != nil {
+		active = &view.Run.Binding.RunID
+	}
+	ports.BindIngress(ctx, view.Task.Task, active, nil)
 	return g.presentStatus(view), nil
 }
 

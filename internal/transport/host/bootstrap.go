@@ -64,6 +64,9 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 		return nil, errors.Join(err, store.Close())
 	}
 	services.Requests = journal
+	if err := journal.EnsureIngress(ctx); err != nil {
+		return nil, errors.Join(err, journal.Close(), store.Close())
+	}
 	repos, err := repositoriesFromEnv(ctx, codec)
 	if err != nil {
 		return nil, errors.Join(err, journal.Close(), store.Close())
@@ -106,6 +109,9 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 				return nil, errors.Join(err, services.Close())
 			}
 			services.Parents = parents
+			if err := parents.EnsureLifecycle(ctx); err != nil {
+				return nil, errors.Join(err, services.Close())
+			}
 			app.GlobalInboxQuestions = func(ctx context.Context) ([]ports.Question, error) {
 				return store.GlobalInboxQuestions(ctx, parents)
 			}
@@ -126,6 +132,7 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 		Health:     queries,
 		Authorizer: auth,
 		Journal:    journal,
+		Ingress:    journal,
 		Codec:      codec,
 		Projector:  proj,
 	}

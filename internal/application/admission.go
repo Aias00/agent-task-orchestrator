@@ -51,6 +51,7 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 	if err != nil {
 		return out, err
 	}
+
 	var task ports.TaskRecord
 	var prep ports.RunPreparation
 
@@ -143,6 +144,7 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 			// worktree so its durable task can be reconciled.
 			return out, err
 		}
+		ports.BindIngress(ctx, prep.Task, &prep.RunID, nil)
 		l := a.launch(ctx, prep)
 		out := ports.SubmissionReceipt{Task: prep.Task, RunID: &prep.RunID, Detail: launchDetail(l)}
 		return out, launchJournalError(intent, l)

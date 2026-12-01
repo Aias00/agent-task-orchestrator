@@ -21,7 +21,8 @@ var taskIDPattern = regexp.MustCompile(`^task-[0-9a-f]{32}$`)
 
 type Node struct {
 	*database
-	codec ports.ContractCodec
+	codec     ports.ContractCodec
+	lifecycle bool
 }
 
 var _ ports.NodeJournal = (*Node)(nil)
@@ -244,6 +245,9 @@ func (n *Node) ReserveCommand(ctx context.Context, j ports.JournalEntry) (out po
 			j.Command.ID, j.Command.TaskID, j.Command.Digest, j.PreviousRunID); e != nil {
 			return e
 		}
+		if err := n.traceCommand(ctx, tx, j, nil, "reserved"); err != nil {
+			return err
+		}
 		out = j
 		out.State = ports.EffectPrepared
 		return nil
@@ -269,7 +273,10 @@ func (n *Node) RecordPrepared(ctx context.Context, j ports.JournalEntry, id port
 			}
 			return record.Error(ports.ErrRequestConflict)
 		}
-		return affectedRow(tx, ctx, ports.ErrRequestConflict, "UPDATE commands SET state='launching',run_id=? WHERE id=? AND state='reserved'", id, j.Command.ID)
+		if err = affectedRow(tx, ctx, ports.ErrRequestConflict, "UPDATE commands SET state='launching',run_id=? WHERE id=? AND state='reserved'", id, j.Command.ID); err != nil {
+			return err
+		}
+		return n.traceCommand(ctx, tx, j, &id, "prepared")
 	})
 }
 
@@ -302,7 +309,18 @@ func (n *Node) FinishCommand(ctx context.Context, j ports.JournalEntry) error {
 			}
 			return nil
 		}
-		return affectedRow(tx, ctx, ports.ErrRequestConflict, "UPDATE commands SET state='recorded',result=? WHERE id=? AND state IN ('reserved','launching')", string(receipt), j.Command.ID)
+		if err = affectedRow(tx, ctx, ports.ErrRequestConflict, "UPDATE commands SET state='recorded',result=? WHERE id=? AND state IN ('reserved','launching')", string(receipt), j.Command.ID); err != nil {
+			return err
+		}
+		state := "recorded"
+		// Reconciliation can retain explicit negative evidence without issuing.
+		var result struct {
+			NotIssued bool `json:"dispatch_not_issued"`
+		}
+		if json.Unmarshal(receipt, &result) == nil && result.NotIssued {
+			state = "not_issued"
+		}
+		return n.traceCommand(ctx, tx, j, j.RunID, state)
 	})
 }
 

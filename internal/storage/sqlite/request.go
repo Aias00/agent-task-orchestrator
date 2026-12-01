@@ -36,7 +36,7 @@ func InitializeRequests(ctx context.Context, path string) error {
 		if v != 0 {
 			return record.Error(ports.ErrLocalSchemaMismatch)
 		}
-		_, err := tx.ExecContext(ctx, requestsDDL)
+		_, err := tx.ExecContext(ctx, requestsDDL+";"+ingressDDL)
 		return err
 	})
 }
@@ -113,7 +113,7 @@ func (r *Requests) BeginRequest(ctx context.Context, i ports.RequestIntent) (out
 		}
 		if found != nil {
 			out = *found
-			return nil
+			return linkIngress(ctx, tx, found.Intent.TaskID, true)
 		}
 		now := record.Now()
 		if _, e = tx.ExecContext(ctx, `INSERT INTO requests(principal,key_hash,args_hash,operation,task_id,state,created_at) VALUES(?,?,?,?,?,'unresolved',?)`,
@@ -122,7 +122,7 @@ func (r *Requests) BeginRequest(ctx context.Context, i ports.RequestIntent) (out
 		}
 		out = ports.RequestRecord{Intent: i, State: ports.EffectUnknown, CreatedAt: record.Time(now)}
 		created = true
-		return nil
+		return linkIngress(ctx, tx, i.TaskID, false)
 	})
 	if err != nil {
 		return ports.RequestRecord{}, false, err

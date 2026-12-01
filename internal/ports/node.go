@@ -90,10 +90,11 @@ type ClusterTask struct {
 }
 
 type ClusterAdmission struct {
-	Request RequestIntent
-	Kind    CommandKind
-	Task    TaskBinding
-	Frozen  *ClusterTask // Only populated for a new submission.
+	BusinessOrigin string
+	Request        RequestIntent
+	Kind           CommandKind
+	Task           TaskBinding
+	Frozen         *ClusterTask // Only populated for a new submission.
 }
 
 type ParentControlAdmission struct {

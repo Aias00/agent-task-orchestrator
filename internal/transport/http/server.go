@@ -14,6 +14,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/ingress"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/mcpbridge"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
 )
@@ -35,18 +36,36 @@ func (s *Service) NewHandler() http.Handler {
 	if s.MCPPath != "" {
 		inner = wrapMCP(inner, s)
 	}
-	return &auth.Boundary{Config: s.Config, Handler: inner}
+	return &auth.Boundary{Config: s.Config, Handler: inner, Reject: s.reject}
 }
 
 func wrapMCP(next http.Handler, s *Service) http.Handler {
 	mcpHandler := mcpbridge.NewHTTP(s.Gateway, s.Config)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == s.MCPPath || strings.HasPrefix(r.URL.Path, s.MCPPath+"/") {
+		if s.isMCP(r) {
 			mcpHandler.ServeHTTP(w, r)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func (s *Service) isMCP(r *http.Request) bool {
+	return s.MCPPath != "" && (r.URL.Path == s.MCPPath || strings.HasPrefix(r.URL.Path, s.MCPPath+"/"))
+}
+
+func (s *Service) reject(r *http.Request, p auth.Principal, res envelope.Result) envelope.Result {
+	op, transport := ports.Operation(""), ingress.REST
+	if s.isMCP(r) {
+		transport = ingress.MCPHTTP
+	} else if rt, ok := matchRoute(r.Method, r.URL.Path, s.routes); ok {
+		op = rt.route.Operation
+	} else {
+		return res
+	}
+	caller := auth.NetworkCaller(p, ports.OriginREST, p.Authority)
+	ctx, attempt := ingress.Start(r.Context(), s.Gateway.Backend.Ingress, caller, transport, op)
+	return ingress.Finish(ctx, s.Gateway.Backend.Ingress, attempt, res)
 }
 
 func (s *Service) dispatch(w http.ResponseWriter, r *http.Request) {
@@ -78,14 +97,15 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 		return
 	}
 	caller := auth.NetworkCaller(principal, ports.OriginREST, principal.Authority)
+	traceCtx, attempt := ingress.Start(r.Context(), s.Gateway.Backend.Ingress, caller, ingress.REST, rt.Operation)
 	args, err := s.parseRequest(r, rt, matched.vars)
 	if err != nil {
-		write(w, envelope.FromError(err))
+		write(w, ingress.Finish(traceCtx, s.Gateway.Backend.Ingress, attempt, envelope.FromError(err)))
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(traceCtx, 15*time.Second)
 	defer cancel()
-	res := s.Gateway.Call(ctx, caller, rt.Operation, args)
+	res := ingress.Finish(traceCtx, s.Gateway.Backend.Ingress, attempt, s.Gateway.Call(ctx, caller, rt.Operation, args))
 	status := envelope.HTTPStatus(res)
 	if !res.OK && res.Error != nil && res.Error.Code == ports.ErrAuthRequired {
 		w.Header().Set("WWW-Authenticate", "Bearer")
@@ -182,6 +202,9 @@ func write(w http.ResponseWriter, res envelope.Result) {
 }
 
 func writeStatus(w http.ResponseWriter, res envelope.Result, status int) {
+	if res.IngressID != "" {
+		w.Header().Set(ingress.Header, res.IngressID)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")

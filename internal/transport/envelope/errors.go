@@ -97,3 +97,11 @@ func DefaultMessage(code ports.ErrorCode) string {
 	}
 	return "The operation could not be completed."
 }
+
+// SafeCode bounds diagnostic reasons to the transport's recognized taxonomy.
+func SafeCode(code ports.ErrorCode) ports.ErrorCode {
+	if exitClass(code) != 5 || code == ports.ErrStateCorrupt {
+		return code
+	}
+	return ports.ErrInternal
+}

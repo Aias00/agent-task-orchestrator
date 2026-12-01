@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/http"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/ingress"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/mcpbridge"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
 )
@@ -40,6 +42,14 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	confirm := fs.Bool("confirm", false, "")
 	targetSchema := fs.Int("target-schema", 0, "PG schema required by Python v2.4.0")
 	expected := fs.String("expected-policy-sha256", "", "")
+	var full, internal bool
+	var ingressID, source string
+	if action == "trace" {
+		fs.BoolVar(&full, "full", false, "")
+		fs.BoolVar(&internal, "internal", false, "")
+		fs.StringVar(&ingressID, "ingress", "", "")
+		fs.StringVar(&source, "source", "", "")
+	}
 	op := ports.Operation(strings.ReplaceAll(action, "-", "_"))
 	if action != "serve" && action != "mcp" && action != "init" && action != "migrate" && action != "configure" && action != "scheduler" && action != "rollback-check" {
 		if _, ok := catalog.LocalOperations[op]; !ok {
@@ -94,6 +104,10 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	}
 	service.ProtectedValues = cfg.Secrets
 	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Health: service, Authorizer: service.Auth, Codec: contract.Codec{}, Projector: presentation.New()}}
+	if err := cfg.Store.EnsureLifecycle(ctx); err != nil {
+		return emit(opts, envelope.FromError(err))
+	}
+	gw.Backend.Ingress = cfg.Store
 	principal := cfg.Auth.Principals[cfg.Auth.StdioPrincipal]
 	switch action {
 	case "serve":
@@ -140,25 +154,55 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	if principal.Name == "" {
 		return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 	}
+	caller := auth.NetworkCaller(principal, ports.OriginCLI, ports.ClusterAuthority)
+	ctx = auth.WithPrincipal(ctx, principal)
+	if action == "trace" && (full || ingressID != "" || source != "" || internal || args["run_id"] != nil) {
+		if !principal.HasScope(ports.OpTrace) || internal && !principal.Scopes[ports.ScopeMaintain] {
+			return emit(opts, envelope.Fail(ports.ErrForbidden, "", nil))
+		}
+		query := traceOptions{Ingress: ingressID, Source: source, Limit: 50}
+		query.Task, _ = args["task_id"].(string)
+		query.Run, _ = args["run_id"].(string)
+		for name := range args {
+			switch name {
+			case "task_id", "run_id":
+			case "consumer":
+				query.Consumer = args[name].(string)
+			case "cursor":
+				query.Cursor, err = strconv.ParseInt(args[name].(string), 10, 64)
+			case "limit":
+				query.Limit, err = strconv.Atoi(args[name].(string))
+			default:
+				return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+			}
+			if err != nil {
+				return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+			}
+		}
+		return emit(opts, lifecycle(ctx, gw, caller, query, internal))
+	}
+	ctx, attempt := ingress.Start(ctx, gw.Backend.Ingress, caller, ingress.CLI, op)
+	finish := func(res envelope.Result) int {
+		return emit(opts, ingress.Finish(ctx, gw.Backend.Ingress, attempt, res))
+	}
 	if path, ok := args["spec"].(string); ok {
 		info, err := os.Stat(path)
 		if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
-			return emit(opts, envelope.Fail(ports.ErrInvalidSpec, "", nil))
+			return finish(envelope.Fail(ports.ErrInvalidSpec, "", nil))
 		}
 		raw, err := os.ReadFile(path)
 		if err != nil {
-			return emit(opts, envelope.Fail(ports.ErrInvalidSpec, "", nil))
+			return finish(envelope.Fail(ports.ErrInvalidSpec, "", nil))
 		}
 		args["spec"], err = validate.StrictObject(raw)
 		if err != nil {
-			return emit(opts, envelope.FromError(err))
+			return finish(envelope.FromError(err))
 		}
 	}
 	if !principal.HasScope(op) {
-		return emit(opts, envelope.Fail(ports.ErrForbidden, "", nil))
+		return finish(envelope.Fail(ports.ErrForbidden, "", nil))
 	}
 	service.Origin = host.SubmissionOrigin
 	gw.Backend.Commands = service
-	caller := auth.NetworkCaller(principal, ports.OriginCLI, ports.ClusterAuthority)
-	return emit(opts, gw.Call(auth.WithPrincipal(ctx, principal), caller, op, args))
+	return finish(gw.Call(ctx, caller, op, args))
 }

@@ -244,6 +244,7 @@ func launchReceipt(t ports.ClusterTask, run ports.RunID) (ports.JSONDocument, er
 }
 
 func (r LocalNodeRuntime) ApplyStandalone(ctx context.Context, t ports.ClusterTask, c ports.CommandRecord, before func(context.Context, ports.RunID, func(context.Context) error) error) (ports.JSONDocument, error) {
+	ctx = ports.WithLifecycleCommand(ctx, c.ID)
 	switch c.Kind {
 	case ports.CommandSubmit, ports.CommandResume:
 		if before == nil {

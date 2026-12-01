@@ -197,6 +197,8 @@ func (h RPCHandler) dispatch(ctx context.Context, b ports.NodeBinding, r rpcRequ
 		return invoke(ctx, b, r, n.Reconcile)
 	case "evidence":
 		return invoke(ctx, b, r, n.Evidence)
+	case "lifecycle_read":
+		return invoke(ctx, b, r, n.ReadLifecycle)
 	case "workflow_validate":
 		return invoke(ctx, b, r, n.ValidateParent)
 	case "workflow_query":
@@ -419,4 +421,8 @@ func (c RPCClient) PublishBundle(ctx context.Context, b ports.NodeBinding, q por
 }
 func (c RPCClient) BundleStatus(ctx context.Context, b ports.NodeBinding, q ports.BundleReadRequest) (ports.BundleStatus, error) {
 	return callRPC[ports.BundleStatus](c, ctx, b, "workflow_bundle_status", q)
+}
+
+func (c RPCClient) ReadLifecycle(ctx context.Context, b ports.NodeBinding, q ports.LifecycleNodeRequest) (ports.LifecycleNodePage, error) {
+	return callRPC[ports.LifecycleNodePage](c, ctx, b, "lifecycle_read", q)
 }

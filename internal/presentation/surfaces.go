@@ -113,6 +113,15 @@ func (p *Projector) TraceForTask(view ports.TraceView, id ports.TaskID) map[stri
 
 func publicTraceDetail(event ports.Event) ports.JSONDocument {
 	switch event.Kind {
+	case "run_prepared":
+		var mode ports.RunPreparationMode
+		if json.Unmarshal(event.Detail, &mode) != nil {
+			return nil
+		}
+		body, _ := json.Marshal(mode)
+		return body
+	case "notification_enqueued", "notification_disposed", "notification_dispatch_intent", "notification_sent":
+		return nil
 	case "worker_handoff", "worker_dispatch_open", "dependency_manifest", "task_input_snapshot",
 		"task_input_offer", "native_input_ack", "native_input_grant", "native_input_offered", "runtime_incident":
 		return nil

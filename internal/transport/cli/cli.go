@@ -55,6 +55,8 @@ func Run(ctx context.Context, opts Options, argv []string) int {
 		return runCluster(ctx, opts, argv[1:])
 	case "node":
 		return runNode(ctx, opts, argv[1:])
+	case "trace":
+		return traceFlags(ctx, opts, argv[1:])
 	case "run":
 		return localSpec(ctx, opts, argv[1:], true)
 	case "list", "status", "stop", "resume", "inbox", "answer", "accept", "resolve", "recover", "input-add", "input-list", "receipts", "receipt-ack":
@@ -243,6 +245,9 @@ func runProject(ctx context.Context, opts Options, argv []string) int {
 	case "recheck", "cleanup":
 		return runProjectControl(ctx, opts, argv)
 	case "trace":
+		if isFullTrace(argv[1:]) {
+			return traceFlags(ctx, opts, argv[1:])
+		}
 		return runTaskStyle(ctx, opts, ports.OpTrace, argv[1:])
 	case "diff":
 		return runTaskStyle(ctx, opts, ports.OpDiff, argv[1:])
@@ -435,5 +440,5 @@ func emit(opts Options, res envelope.Result) int {
 }
 
 func printUsage(w io.Writer) {
-	_, _ = fmt.Fprintln(w, "Usage: ato <run|list|status|stop|resume|recover|inbox|answer|accept|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|guest-test> [options]")
+	_, _ = fmt.Fprintln(w, "Usage: ato <run|list|trace|status|stop|resume|recover|inbox|answer|accept|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|guest-test> [options]")
 }
