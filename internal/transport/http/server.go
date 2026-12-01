@@ -136,7 +136,11 @@ func (s *Service) parseRequest(r *http.Request, rt catalog.Route, vars map[strin
 				return nil, &ports.APIError{Code: ports.ErrUsage}
 			}
 			seen[key] = true
+<<<<<<< bbd0ebabc83b09800f53b15acfecbe08060ae62f
 			if !collaboration && (vals[0] == "true" || vals[0] == "false") {
+=======
+			if key != "path" && (vals[0] == "true" || vals[0] == "false") {
+>>>>>>> e7e2582090a048d7866f24414cd3dda3fa384a53
 				args[key] = vals[0] == "true"
 			} else {
 				args[key] = vals[0]

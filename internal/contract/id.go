@@ -30,7 +30,11 @@ var (
 	modelRE = fullPattern(modelPattern)
 	shaRE   = fullPattern(`[0-9a-f]{64}`)
 	uuidRE  = fullPattern(`[0-9a-f]{32}`)
+<<<<<<< bbd0ebabc83b09800f53b15acfecbe08060ae62f
 	idKinds = []string{"task", "run", "request", "notice", "alert", "command", "controller", "node", "input", "claim", "workspace", "project", "issue", "dispatch", "attachment", "draft", "template", "view"}
+=======
+	idKinds = []string{"task", "run", "request", "notice", "alert", "command", "controller", "node", "input", "claim", "workspace", "project", "issue", "dispatch", "resource"}
+>>>>>>> e7e2582090a048d7866f24414cd3dda3fa384a53
 )
 
 func ValidID(value, kind string) bool {

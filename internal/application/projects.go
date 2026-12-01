@@ -14,14 +14,22 @@ import (
 // Projects serves project collaboration through one repository and one task
 // control authority. Use the same instance across REST, MCP, CLI and channels.
 type Projects struct {
+<<<<<<< bbd0ebabc83b09800f53b15acfecbe08060ae62f
 	Repository        ports.ProjectRepository
 	Tasks             ProjectTaskAuthority
 	ResolveAttachment func(context.Context, ports.Caller, ports.GitAttachment) (string, error)
+=======
+	Repository   ports.ProjectRepository
+	Tasks        ProjectTaskAuthority
+	ResourceNode ports.ProjectResourceNode
+	ResourceAuth ports.Authorizer
+>>>>>>> e7e2582090a048d7866f24414cd3dda3fa384a53
 }
 
 var (
-	_ ports.ProjectCommands = (*Projects)(nil)
-	_ ports.ProjectQueries  = (*Projects)(nil)
+	_ ports.ProjectCommands  = (*Projects)(nil)
+	_ ports.ProjectQueries   = (*Projects)(nil)
+	_ ports.ProjectResources = (*Projects)(nil)
 )
 
 // ProjectIdentityAdmin is intended for trusted host provisioning. Login

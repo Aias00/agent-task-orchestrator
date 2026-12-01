@@ -242,10 +242,15 @@ func runProject(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
 	switch argv[0] {
+<<<<<<< bbd0ebabc83b09800f53b15acfecbe08060ae62f
 	case "migrate":
 		return migrateWorkbench(ctx, opts, argv[1:])
 	case "call":
 		return callWorkbench(ctx, opts, argv[1:])
+=======
+	case "resources":
+		return runProjectResources(ctx, opts, argv[1:])
+>>>>>>> e7e2582090a048d7866f24414cd3dda3fa384a53
 	case "validate":
 		return localSpec(ctx, opts, argv[1:], false)
 	case "recheck", "cleanup":
@@ -383,6 +388,9 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.FromError(err))
 	}
 	if err := opts.Host.ConfigureLocal(cfg); err != nil {
+		return emit(opts, envelope.FromError(err))
+	}
+	if err := openProjectResourceListener(ctx, opts); err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
 	svc := &http.Service{

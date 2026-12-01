@@ -77,12 +77,20 @@ func (s *Store) MigrateProjects(ctx context.Context) error {
 			return err
 		}
 		if !exists {
+<<<<<<< bbd0ebabc83b09800f53b15acfecbe08060ae62f
 			if err := execDDL(ctx, tx, "CREATE SCHEMA ato_collaboration", projectsql.Schema, projectsql.WorkbenchSchema); err != nil {
+=======
+			if err := execDDL(ctx, tx, "CREATE SCHEMA ato_collaboration", projectsql.Schema, projectsql.ResourcesSchema); err != nil {
+>>>>>>> e7e2582090a048d7866f24414cd3dda3fa384a53
 				return err
 			}
 			return projectsql.Seed(ctx, projectTx{Tx: tx}, s.projectControl())
 		}
+<<<<<<< bbd0ebabc83b09800f53b15acfecbe08060ae62f
 		if err := projectsql.UpgradeWorkbench(ctx, projectTx{Tx: tx}, s.projectControl()); err != nil {
+=======
+		if err := projectsql.UpgradeResources(ctx, projectTx{Tx: tx}, s.projectControl()); err != nil {
+>>>>>>> e7e2582090a048d7866f24414cd3dda3fa384a53
 			return err
 		}
 		return projectsql.ChangeMode(ctx, projectTx{Tx: tx}, s.projectControl(), ports.ProjectsActive, false)
