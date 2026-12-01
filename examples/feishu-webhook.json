@@ -1,0 +1,42 @@
+{
+  "state_dir": "/var/lib/ato-webhook/state",
+  "ato_url": "http://127.0.0.1:8765",
+  "ato_token_env": "ATO_WEBHOOK_BEARER",
+  "feishu": {
+    "app_id": "cli_replace_me",
+    "app_secret_env": "ATO_FEISHU_APP_SECRET",
+    "tenant_key": "replace_tenant_key",
+    "bot_open_id": "ou_replace_bot",
+    "encrypt_key_env": "ATO_FEISHU_ENCRYPT_KEY",
+    "verification_token_env": "ATO_FEISHU_VERIFICATION_TOKEN"
+  },
+  "routes": {
+    "oc_replace_chat": {
+      "sender_open_ids": ["ou_replace_sender"],
+      "repo": "demo",
+      "spec": {
+        "schema_version": 1,
+        "repo": "demo",
+        "base_ref": "0000000000000000000000000000000000000001",
+        "worker_contract": {
+          "objective": "根据附带主题，从 README.md 提取相关使用说明并简要总结。",
+          "scope": "只读取仓库中的 README.md。",
+          "authorization": "允许读取 README.md 并给出摘要。",
+          "agent": {"kind": "codex"},
+          "sandbox": "read-only",
+          "permissions": {"network_access": false},
+          "commit_on_completion": false,
+          "max_attempts": 1,
+          "acceptance": [
+            {
+              "id": "readme-present",
+              "kind": "command",
+              "description": "核验固定提交中存在可读的 README.md",
+              "checks": [["test", "-r", "README.md"]]
+            }
+          ]
+        }
+      }
+    }
+  }
+}

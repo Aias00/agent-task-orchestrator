@@ -1,0 +1,190 @@
+package webhook
+
+import (
+	"context"
+	"fmt"
+	"time"
+)
+
+const (
+	conversationHelp = "无法唯一关联任务。请发送「状态 <完整任务 ID>」或「补充 <完整任务 ID> <文本>」。"
+	commandHelp      = "请回复任务原消息、已关联的查询或补充消息，或对应的机器人回执，或使用「状态 <完整任务 ID>」「补充 <完整任务 ID> <文本>」。补充文本最多 8192 字节。"
+	taskUnavailable  = "当前无法查询此任务。"
+	inputUncertain   = "无法确认补充材料是否已保存。请在 ATO 核对补充记录。"
+)
+
+type controlResult struct {
+	state, code, text string
+}
+
+type conversationWorker struct {
+	store *store
+	cfg   settings
+	ato   submitter
+	send  func(context.Context, replyIntent) (id, state string)
+	now   func() time.Time
+}
+
+func (w *conversationWorker) step(ctx context.Context) (bool, error) {
+	// Resolve callbacks only after any send in this worker has finished saving
+	// its receipt. The HTTP listener can queue them while the send is underway.
+	sent, err := w.stepReply(ctx)
+	if err != nil {
+		return false, err
+	}
+	c, err := w.store.dueControl(ctx, w.now())
+	if err != nil || c.key == "" {
+		return sent, err
+	}
+	return true, w.handle(ctx, c)
+}
+
+func (w *conversationWorker) stepReply(ctx context.Context) (bool, error) {
+	r, err := w.store.dueReply(ctx)
+	if err != nil || r.key == "" {
+		return false, err
+	}
+	if !w.cfg.allows(r.message, r.repo) {
+		return true, w.store.finishReply(ctx, r, pending, "skipped", "")
+	}
+	if err := w.store.reserveReply(ctx, r); err != nil {
+		return false, err
+	}
+	id, state := w.send(ctx, r)
+	return true, w.store.finishReply(ctx, r, inFlight, state, id)
+}
+
+func (w *conversationWorker) handle(ctx context.Context, c control) error {
+	finish := func(result controlResult) error { return w.store.finishControl(ctx, c, result, w.now()) }
+	if !w.cfg.allows(c.message, c.repo) {
+		if c.state == inFlight {
+			return finish(controlResult{uncertain, "route_changed_after_attempt", ""})
+		}
+		return finish(controlResult{rejected, "route_changed", ""})
+	}
+	var parent []binding
+	if c.parent != "" {
+		var err error
+		parent, err = w.store.bindings(ctx, c, c.parent, false)
+		if err != nil {
+			return err
+		}
+	}
+	if c.target != "" || c.state == inFlight {
+		// A restarted POST uses its frozen task ID and still needs an authorized
+		// local binding. An explicit ID cannot contradict a known direct reply.
+		id := c.target
+		if c.state == inFlight {
+			id = c.taskID
+		}
+		matches, err := w.store.bindings(ctx, c, id, true)
+		if err != nil {
+			return err
+		}
+		if len(matches) != 1 || !matches[0].accepted() || len(parent) > 1 ||
+			(len(parent) == 1 && (!parent[0].accepted() || parent[0].taskID != id)) {
+			return finish(unresolved(c))
+		}
+		c.taskID = id
+	} else {
+		switch len(parent) {
+		case 1:
+			if parent[0].waiting() {
+				// A callback can arrive while its parent is still resolving. Bound
+				// the wait even if malformed provider references form a cycle.
+				deadline := time.UnixMilli(c.admittedAt).Add(5 * time.Minute)
+				if !w.now().Before(deadline) {
+					return finish(unresolved(c))
+				}
+				next := min(deadline.UnixMilli(), max(w.now().Add(time.Second).UnixMilli(), parent[0].nextAt))
+				return w.store.deferControl(ctx, c, time.UnixMilli(next))
+			}
+			if !parent[0].accepted() {
+				return finish(controlResult{rejected, "no_receipt", "这条消息尚无可用的 ATO 任务回执。"})
+			}
+			c.taskID = parent[0].taskID
+		case 0:
+			if !c.direct && c.kind != statusCommand {
+				hint, err := w.rootHint(ctx, c)
+				if err != nil {
+					return err
+				}
+				if !hint {
+					return finish(controlResult{"ignored", "unrelated_reply", ""})
+				}
+			}
+			return finish(unresolved(c))
+		default:
+			return finish(unresolved(c))
+		}
+	}
+	// A root alone cannot select a task. A verified root for another task
+	// is contradictory evidence even when the direct parent was recognized.
+	if c.root != "" && c.root != c.parent {
+		roots, err := w.store.bindings(ctx, c, c.root, false)
+		if err != nil {
+			return err
+		}
+		if len(roots) > 1 || (len(roots) == 1 && roots[0].accepted() && roots[0].taskID != c.taskID) {
+			return finish(unresolved(c))
+		}
+	}
+	if c.kind == invalidCommand {
+		return finish(controlResult{rejected, "invalid_command", commandHelp})
+	}
+	status, ok := w.ato.taskStatus(ctx, c.taskID, c.repo)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if !ok {
+		if c.state == inFlight {
+			return finish(controlResult{uncertain, "input_unconfirmed", inputUncertain})
+		}
+		return finish(controlResult{rejected, "task_unavailable", taskUnavailable})
+	}
+	if c.kind == statusCommand {
+		return finish(controlResult{"done", "status_read", fmt.Sprintf("任务 %s 当前状态为 %s。", c.taskID, status.State)})
+	}
+	if !status.acceptsInput() {
+		if c.state == inFlight {
+			return finish(controlResult{uncertain, "input_unconfirmed", inputUncertain})
+		}
+		text := fmt.Sprintf("任务 %s 当前状态为 %s，未保存补充材料。", c.taskID, status.State)
+		return finish(controlResult{rejected, "input_unavailable", text})
+	}
+	if err := w.store.reserveInput(ctx, c, w.now()); err != nil {
+		return err
+	}
+	recovering := c.state == inFlight
+	c.state = inFlight
+	result := w.ato.appendInput(ctx, c)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if recovering && result.state != "done" {
+		result = controlResult{uncertain, "input_unconfirmed", inputUncertain}
+	}
+	return finish(result)
+}
+
+func unresolved(c control) controlResult {
+	if c.state == inFlight {
+		return controlResult{uncertain, "input_unconfirmed", inputUncertain}
+	}
+	return controlResult{rejected, "unresolved_binding", conversationHelp}
+}
+
+// Feishu's root can identify a relevant thread, but cannot say which message
+// the user directly replied to. It never supplies an ATO mutation target.
+func (w *conversationWorker) rootHint(ctx context.Context, c control) (bool, error) {
+	if c.root == "" || c.root == c.parent {
+		return false, nil
+	}
+	matches, err := w.store.bindings(ctx, c, c.root, false)
+	for _, b := range matches {
+		if c.parent == "" || b.replyState == uncertain {
+			return true, err
+		}
+	}
+	return false, err
+}

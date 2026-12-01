@@ -1,0 +1,132 @@
+package webhook
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+)
+
+type control struct {
+	message
+	key, repo, state, taskID string
+	admittedAt               int64
+}
+
+func (s *store) dueControl(ctx context.Context, now time.Time) (control, error) {
+	var c control
+	err := s.db.QueryRowContext(ctx, `
+SELECT key,provider,tenant,app,message_id,chat_id,sender_id,kind,repo,parent_id,root_id,explicit_id,direct,
+       request,state,task_id,admitted_at
+FROM jobs WHERE kind<>'' AND state IN ('pending','in_flight') AND next_at<=?
+ORDER BY next_at,admitted_at,key LIMIT 1`, now.UnixMilli()).Scan(&c.key, &c.provider, &c.tenant, &c.app,
+		&c.id, &c.chat, &c.sender, &c.kind, &c.repo, &c.parent, &c.root, &c.target, &c.direct,
+		&c.material, &c.state, &c.taskID, &c.admittedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return control{}, nil
+	}
+	return c, err
+}
+
+type binding struct {
+	taskID, state, replyState string
+	nextAt                    int64
+}
+
+func (b binding) accepted() bool {
+	return (b.state == submitted || b.state == dispatchFailed || b.state == "done") && contract.ValidID(b.taskID, "task")
+}
+
+func (b binding) waiting() bool {
+	return b.state == pending || b.state == retry || b.state == inFlight
+}
+
+// A successful status or input inherits the task selected by its direct parent
+// or explicit ID. A pending control can delay a child but cannot select a task.
+const referenceableJob = `(kind='' OR (kind IN ('status','input') AND (
+    state IN ('pending','in_flight') OR (state='done' AND outcome IN ('status_read','input_stored')))))`
+
+// Explicit IDs resolve through the original submission. Additional messages
+// in the same conversation must not make this lookup ambiguous.
+func (s *store) bindings(ctx context.Context, c control, id string, explicit bool) ([]binding, error) {
+	const scoped = `SELECT task_id,state,reply_state,next_at FROM jobs
+WHERE provider=? AND tenant=? AND app=? AND chat_id=? AND repo=? AND `
+	var clause string
+	args := []any{c.provider, c.tenant, c.app, c.chat, c.repo, id}
+	if explicit {
+		clause = `kind='' AND task_id=? AND state IN ('submitted','dispatch_failed')`
+	} else {
+		clause = referenceableJob + ` AND (message_id=? OR (reply_id=? AND reply_state='sent'))`
+		args = append(args, id)
+	}
+	rows, err := s.db.QueryContext(ctx, scoped+clause+" LIMIT 2", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var matches []binding
+	for rows.Next() {
+		var b binding
+		if err := rows.Scan(&b.taskID, &b.state, &b.replyState, &b.nextAt); err != nil {
+			return nil, err
+		}
+		matches = append(matches, b)
+	}
+	return matches, rows.Err()
+}
+
+func (s *store) deferControl(ctx context.Context, c control, next time.Time) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE jobs SET next_at=? WHERE key=? AND state='pending'`, next.UnixMilli(), c.key)
+	return expectOne(result, err)
+}
+
+// Freeze the selected task before the first POST. Restart recovery never
+// resolves an interrupted append to a different target.
+func (s *store) reserveInput(ctx context.Context, c control, now time.Time) error {
+	result, err := s.db.ExecContext(ctx, `
+UPDATE jobs SET state='in_flight',task_id=?,attempts=attempts+1,updated_at=?
+WHERE key=? AND state=? AND (task_id='' OR task_id=?)`, c.taskID, now.UnixMilli(), c.key, c.state, c.taskID)
+	return expectOne(result, err)
+}
+
+func (s *store) finishControl(ctx context.Context, c control, result controlResult, now time.Time) error {
+	replyState := ""
+	if result.text != "" {
+		replyState = pending
+	}
+	written, err := s.db.ExecContext(ctx, `
+UPDATE jobs SET state=?,outcome=?,task_id=?,ambiguous=?,request=X'',reply_state=?,reply_text=?,updated_at=?
+WHERE key=? AND state=?`, result.state, result.code, c.taskID, result.state == uncertain,
+		replyState, result.text, now.UnixMilli(), c.key, c.state)
+	return expectOne(written, err)
+}
+
+type replyIntent struct {
+	message
+	key, repo, text string
+}
+
+func (s *store) dueReply(ctx context.Context) (replyIntent, error) {
+	var r replyIntent
+	err := s.db.QueryRowContext(ctx, `
+SELECT key,provider,tenant,app,message_id,chat_id,sender_id,repo,reply_text
+FROM jobs WHERE reply_state='pending' ORDER BY updated_at,key LIMIT 1`).Scan(&r.key, &r.provider, &r.tenant,
+		&r.app, &r.id, &r.chat, &r.sender, &r.repo, &r.text)
+	if errors.Is(err, sql.ErrNoRows) {
+		return replyIntent{}, nil
+	}
+	return r, err
+}
+
+func (s *store) reserveReply(ctx context.Context, r replyIntent) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE jobs SET reply_state='in_flight' WHERE key=? AND reply_state='pending'`, r.key)
+	return expectOne(result, err)
+}
+
+func (s *store) finishReply(ctx context.Context, r replyIntent, from, state, id string) error {
+	result, err := s.db.ExecContext(ctx, `
+UPDATE jobs SET reply_state=?,reply_id=?,reply_text='' WHERE key=? AND reply_state=?`, state, id, r.key, from)
+	return expectOne(result, err)
+}

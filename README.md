@@ -153,8 +153,10 @@ is for trusted controllers because task specs authorize executable work/checks.
 See [MCP/API deployment and usage](docs/mcp-api.md) and the
 [safe host configuration example](docs/server-config.example.json) for optional
 dependency installation, TLS proxy policy, REST/SDK examples and crash-safe
-idempotency limitations. Poll task status/inbox; webhook/push integration is not
-included. The [prior isolated API/MCP validation](docs/mcp-api-validation.md) and
+idempotency limitations. Poll task status and inbox through the management API.
+The separate Go webhook listener accepts Feishu commands and can reply with task receipts, status and input acknowledgments.
+See the [Feishu webhook operator guide](docs/feishu-webhook.md).
+The [prior isolated API/MCP validation](docs/mcp-api-validation.md) and
 [controller regression report](docs/mcp-controller-validation.md) distinguish SDK
 verification from native client and deployment checks still pending.
 

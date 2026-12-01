@@ -1,0 +1,246 @@
+// Package webhook admits authenticated provider events and submits frozen tasks to ATO.
+package webhook
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+)
+
+const (
+	feishuPath     = "/webhooks/feishu"
+	submitPath     = "/api/v1/tasks"
+	maxConfigBytes = 512 << 10
+	maxSpecBytes   = 32 << 10
+	maxEventBytes  = 128 << 10
+	maxTaskBytes   = 2048
+)
+
+type config struct {
+	Listen      string                 `json:"listen"`
+	StateDir    string                 `json:"state_dir"`
+	ATOURL      string                 `json:"ato_url"`
+	ATOTokenEnv string                 `json:"ato_token_env"`
+	Feishu      feishuConfig           `json:"feishu"`
+	Routes      map[string]routeConfig `json:"routes"`
+}
+
+type feishuConfig struct {
+	AppID                string `json:"app_id"`
+	AppSecretEnv         string `json:"app_secret_env,omitempty"`
+	TenantKey            string `json:"tenant_key"`
+	BotOpenID            string `json:"bot_open_id"`
+	EncryptKeyEnv        string `json:"encrypt_key_env"`
+	VerificationTokenEnv string `json:"verification_token_env"`
+}
+
+type routeConfig struct {
+	SenderOpenIDs []string        `json:"sender_open_ids"`
+	Repo          string          `json:"repo"`
+	Spec          json.RawMessage `json:"spec"`
+}
+
+type settings struct {
+	listen       string
+	stateDir     string
+	endpoint     string
+	token        string
+	feishu       feishuAdapter
+	feishuSecret string
+	routes       map[string]route
+}
+
+type route struct {
+	senders   map[string]bool
+	repo      string
+	spec      map[string]json.RawMessage
+	worker    map[string]json.RawMessage
+	objective string
+}
+
+func loadSettings(path string) (settings, error) {
+	var cfg config
+	f, err := os.Open(path)
+	if err != nil {
+		return settings{}, errors.New("cannot open webhook config")
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxConfigBytes+1))
+	if err != nil || len(b) > maxConfigBytes {
+		return settings{}, errors.New("cannot read webhook config within size limit")
+	}
+	if _, err := (contract.Codec{}).StrictObject(b, ports.ErrInvalidJSON); err != nil {
+		return settings{}, errors.New("webhook config must be a JSON object with unique keys")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(b))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&cfg) != nil {
+		return settings{}, errors.New("invalid webhook config fields")
+	}
+	return compileSettings(cfg)
+}
+
+func compileSettings(cfg config) (settings, error) {
+	if cfg.Listen == "" {
+		cfg.Listen = "127.0.0.1:8770"
+	}
+	host, port, err := net.SplitHostPort(cfg.Listen)
+	if err != nil || !net.ParseIP(host).IsLoopback() || !validPort(port) {
+		return settings{}, errors.New("listen must use a loopback IP and an explicit TCP port")
+	}
+	if !validStateDir(cfg.StateDir) {
+		return settings{}, errors.New("state_dir must be an absolute, dedicated directory")
+	}
+	endpoint, err := atoEndpoint(cfg.ATOURL)
+	if err != nil {
+		return settings{}, err
+	}
+	if !contract.ValidToken(cfg.Feishu.TenantKey) || !feishuID(cfg.Feishu.AppID, "cli_") ||
+		!feishuID(cfg.Feishu.BotOpenID, "ou_") {
+		return settings{}, errors.New("invalid Feishu tenant_key, app_id or bot_open_id")
+	}
+	token, err := secret(cfg.ATOTokenEnv, "ato_token_env")
+	if err != nil || strings.ContainsAny(token, " \t") {
+		return settings{}, errors.New("ato_token_env must name a bearer credential without whitespace")
+	}
+	key, err := secret(cfg.Feishu.EncryptKeyEnv, "encrypt_key_env")
+	if err != nil {
+		return settings{}, err
+	}
+	verify, err := secret(cfg.Feishu.VerificationTokenEnv, "verification_token_env")
+	if err != nil {
+		return settings{}, err
+	}
+	var appSecret string
+	if cfg.Feishu.AppSecretEnv != "" {
+		appSecret, err = secret(cfg.Feishu.AppSecretEnv, "app_secret_env")
+		if err != nil {
+			return settings{}, err
+		}
+	}
+	if len(cfg.Routes) == 0 || len(cfg.Routes) > 64 {
+		return settings{}, errors.New("configure between 1 and 64 chat routes")
+	}
+	routes := make(map[string]route, len(cfg.Routes))
+	for chat, item := range cfg.Routes {
+		if !feishuID(chat, "oc_") {
+			return settings{}, errors.New("invalid Feishu chat route ID")
+		}
+		r, err := compileRoute(item)
+		if err != nil {
+			return settings{}, fmt.Errorf("invalid chat route %q: %w", chat, err)
+		}
+		routes[chat] = r
+	}
+	adapter := newFeishu(cfg.Feishu.TenantKey, cfg.Feishu.AppID, cfg.Feishu.BotOpenID, key, verify)
+	return settings{listen: cfg.Listen, stateDir: cfg.StateDir, endpoint: endpoint, token: token,
+		feishu: adapter, feishuSecret: appSecret, routes: routes}, nil
+}
+
+// A deferred operation must still be in the currently configured conversation.
+func (cfg settings) allows(m message, repo string) bool {
+	r, ok := cfg.routes[m.chat]
+	return m.provider == "feishu" && m.app == cfg.feishu.app && m.tenant == cfg.feishu.tenant &&
+		ok && r.repo == repo && r.senders[m.sender]
+}
+
+func compileRoute(cfg routeConfig) (route, error) {
+	var r route
+	if !contract.ValidAlias(cfg.Repo) || len(cfg.SenderOpenIDs) == 0 || len(cfg.SenderOpenIDs) > 128 {
+		return r, errors.New("invalid repo alias or sender list size")
+	}
+	r.repo = cfg.Repo
+	r.senders = make(map[string]bool, len(cfg.SenderOpenIDs))
+	for _, id := range cfg.SenderOpenIDs {
+		if !feishuID(id, "ou_") || r.senders[id] {
+			return route{}, errors.New("invalid or duplicate sender open ID")
+		}
+		r.senders[id] = true
+	}
+	if len(cfg.Spec) > maxSpecBytes || json.Unmarshal(cfg.Spec, &r.spec) != nil {
+		return route{}, errors.New("invalid or oversized spec")
+	}
+	for field := range r.spec {
+		switch field {
+		case "schema_version", "repo", "base_ref", "worker_contract", "reviewer", "worktree", "guardrails":
+		default:
+			return route{}, errors.New("spec fields must belong to a standalone task")
+		}
+	}
+	var version int
+	var repo, base, scope, authorization string
+	var acceptance []json.RawMessage
+	if json.Unmarshal(r.spec["schema_version"], &version) != nil || version != 1 ||
+		json.Unmarshal(r.spec["repo"], &repo) != nil || repo != cfg.Repo ||
+		json.Unmarshal(r.spec["base_ref"], &base) != nil || !contract.ValidOID(ports.GitOID(base)) ||
+		json.Unmarshal(r.spec["worker_contract"], &r.worker) != nil ||
+		json.Unmarshal(r.worker["objective"], &r.objective) != nil ||
+		json.Unmarshal(r.worker["scope"], &scope) != nil || !nonblank(scope) ||
+		json.Unmarshal(r.worker["authorization"], &authorization) != nil || !nonblank(authorization) ||
+		json.Unmarshal(r.worker["acceptance"], &acceptance) != nil || len(acceptance) == 0 || len(acceptance) > 64 ||
+		!nonblank(r.objective) || len(r.objective) > 8192 {
+		return route{}, errors.New("spec needs version 1, matching repo, full base commit and worker contract")
+	}
+	return r, nil
+}
+
+func nonblank(s string) bool {
+	return strings.TrimSpace(s) != "" && !strings.ContainsRune(s, 0)
+}
+
+func validPort(s string) bool {
+	p, err := strconv.ParseUint(s, 10, 16)
+	return err == nil && p > 0
+}
+
+func atoEndpoint(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || len(raw) > 2048 || u.Hostname() == "" || u.User != nil ||
+		(u.Path != "" && u.Path != "/") || u.RawPath != "" || u.RawQuery != "" ||
+		u.ForceQuery || strings.Contains(raw, "#") ||
+		(u.Port() != "" && !validPort(u.Port())) ||
+		(u.Scheme != "https" && (u.Scheme != "http" || !net.ParseIP(u.Hostname()).IsLoopback())) {
+		return "", errors.New("ato_url must be an HTTPS origin or a loopback HTTP origin")
+	}
+	u.Path = submitPath
+	return u.String(), nil
+}
+
+var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
+
+func secret(name, field string) (string, error) {
+	var value string
+	if envName.MatchString(name) {
+		value = os.Getenv(name)
+	}
+	if !visible(value, 4096) || strings.TrimSpace(value) != value {
+		return "", fmt.Errorf("%s must name a nonempty secret environment variable", field)
+	}
+	return value, nil
+}
+
+func feishuID(id, prefix string) bool {
+	suffix, ok := strings.CutPrefix(id, prefix)
+	return ok && contract.ValidToken(suffix)
+}
+
+func visible(value string, max int) bool {
+	return len(value) > 0 && len(value) <= max &&
+		strings.IndexFunc(value, func(r rune) bool { return r < ' ' || r > '~' }) == -1
+}
+
+func validStateDir(path string) bool {
+	return len(path) <= 4096 && filepath.IsAbs(path) && filepath.Clean(path) != "/" && !strings.ContainsRune(path, 0)
+}
