@@ -2,6 +2,7 @@ package contract
 
 import (
 	"context"
+	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
@@ -19,5 +20,12 @@ func NoteIntent(ctx context.Context, intent ports.RequestIntent) {
 	}
 	if intent.Binding != nil {
 		ports.BindIngress(ctx, *intent.Binding, nil, nil)
+	}
+}
+
+// NoteUnkeyed identifies one authorized local action that has no replay key.
+func NoteUnkeyed(ctx context.Context) {
+	if a := ports.Ingress(ctx); a != nil && a.Principal != "" && a.LogicalID == "" && ValidID(a.ID, "ingress") {
+		a.LogicalID = "op-" + strings.TrimPrefix(a.ID, "ingress-")
 	}
 }

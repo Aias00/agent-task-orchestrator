@@ -26,9 +26,11 @@ func registerLifecycleStream(ctx context.Context, tx pgx.Tx, s ports.LifecycleSt
 	if s.Node.Instance == "" {
 		return record.Error(ports.ErrNodeIdentityMismatch)
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO ato_cluster.lifecycle_stream(task,parent,local_task,node,instance,generation,source)
+	_, err := tx.Exec(ctx, `INSERT INTO ato_cluster.lifecycle_stream AS prior(task,parent,local_task,node,instance,generation,source)
 		VALUES($1,$2,$3,$4,$5,$6,'runtime'),($1,$2,$3,$4,$5,$6,'journal')
-		ON CONFLICT(task,node,instance,local_task,source) DO NOTHING`,
+		ON CONFLICT(task,node,instance,local_task,source) DO UPDATE SET
+			generation=EXCLUDED.generation, poll_epoch=prior.poll_epoch+1, next_poll=clock_timestamp(), status='pending'
+		WHERE prior.generation<EXCLUDED.generation`,
 		s.TaskID, s.ParentID, s.LocalTask, s.Node.Node, s.Node.Instance, s.Generation)
 	return err
 }
@@ -123,7 +125,8 @@ func validateLifecyclePage(stream ports.LifecycleStream, page ports.LifecycleNod
 	for _, e := range page.Entries {
 		if e.TaskID != stream.LocalTask || e.Cursor <= prior ||
 			e.EventID != fmt.Sprintf("%s:%s:%d", prefix, stream.LocalTask, e.Cursor) ||
-			e.RunID != nil && !contract.ValidID(string(*e.RunID), "run") {
+			e.RunID != nil && !contract.ValidID(string(*e.RunID), "run") ||
+			e.CommandID != "" && !contract.ValidID(string(e.CommandID), "command") {
 			return record.Error(ports.ErrInvalidEvidence)
 		}
 		prior = e.Cursor
@@ -169,6 +172,23 @@ func (s *Store) FinishLifecycleStream(ctx context.Context, stream ports.Lifecycl
 				state = "absent"
 			}
 			for _, e := range page.Entries {
+				facts, err := json.Marshal(e.Facts)
+				if err != nil || len(facts) > 4096 {
+					return record.Error(ports.ErrInvalidEvidence)
+				}
+				if stream.Source == "journal" {
+					if e.Kind != "node_command" {
+						return record.Error(ports.ErrInvalidEvidence)
+					}
+					switch e.State {
+					case "reserved", "prepared", "recorded", "not_issued":
+					default:
+						return record.Error(ports.ErrInvalidEvidence)
+					}
+				} else {
+					e.State = ""
+				}
+				e.Kind, e.Facts = record.LifecycleFacts(e.Kind, string(facts))
 				e.EventID = fmt.Sprintf("node:%d:%d", stream.ID, e.Cursor)
 				e.TaskID = stream.TaskID
 				doc, err := json.Marshal(e)
@@ -242,11 +262,11 @@ func (s *Store) LifecycleNodeEvents(ctx context.Context, stream int64, run *port
 	return
 }
 
-func (s *Store) traceDAG(ctx context.Context, tx pgx.Tx, id ports.TaskID, entries []ports.LifecycleEntry) {
+func (s *Store) traceDAG(ctx context.Context, tx pgx.Tx, id ports.TaskID, entries []ports.LifecycleEntry) error {
 	if len(entries) == 0 {
-		return
+		return nil
 	}
-	s.lifecycleWrite(ctx, tx, func(t pgx.Tx) error {
+	return s.lifecycleWrite(ctx, tx, func(t pgx.Tx) error {
 		for _, e := range entries {
 			facts, err := json.Marshal(e.Facts)
 			if err != nil {
@@ -316,12 +336,12 @@ func (s *Store) LifecycleRunTask(ctx context.Context, run ports.RunID) (out port
 	return
 }
 
-func (s *Store) registerLifecycleDAGLaunches(ctx context.Context, tx pgx.Tx, p clusterParent, before, after ports.ParentSnapshot) {
+func (s *Store) registerLifecycleDAGLaunches(ctx context.Context, tx pgx.Tx, p clusterParent, before, after ports.ParentSnapshot) error {
 	for _, entry := range record.ParentTrace(before, after) {
 		if entry.Kind != "member_checkpoint" || entry.State != "launching" && entry.State != "resuming" {
 			continue
 		}
-		s.lifecycleWrite(ctx, tx, func(t pgx.Tx) error {
+		if err := s.lifecycleWrite(ctx, tx, func(t pgx.Tx) error {
 			var ch ports.ChildSnapshot
 			for _, member := range after.Children {
 				if member.Task.ID == entry.TaskID {
@@ -345,8 +365,11 @@ func (s *Store) registerLifecycleDAGLaunches(ctx context.Context, tx pgx.Tx, p c
 			}
 			return registerLifecycleStream(ctx, t, ports.LifecycleStream{TaskID: ch.Task.ID, ParentID: &p.Task.ID,
 				LocalTask: ch.Task.ID, Node: node, Generation: ch.Generation})
-		})
+		}); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 func (s *Store) LifecycleStream(ctx context.Context, task ports.TaskID, id int64) (out ports.LifecycleStream, err error) {

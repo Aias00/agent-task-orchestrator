@@ -51,26 +51,7 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 	if err != nil {
 		return out, err
 	}
-	if intent == nil {
-		if attempt := ports.Ingress(ctx); attempt != nil {
-			attempt.LogicalID = "op-" + attempt.ID[len("ingress-"):]
-		}
-	}
-	if parent, ok := a.Parent.(*ParentCommands); intent != nil && ok {
-		// Historical parent admissions may predate the shared submit claim.
-		// Check their original namespace after authorizing the repository.
-		dagIntent, err := intentFor(c, ports.OpSubmit, req.Key, map[string]any{"repo": repo.Alias, "spec": req.RawSpec}, &repo, nil)
-		if err != nil {
-			return out, err
-		}
-		old, err := parent.Service.Authority.FindParentRequest(call, *dagIntent)
-		if err != nil {
-			return out, err
-		}
-		if old != nil {
-			return out, api(ports.ErrRequestConflict)
-		}
-	}
+
 	var task ports.TaskRecord
 	var prep ports.RunPreparation
 

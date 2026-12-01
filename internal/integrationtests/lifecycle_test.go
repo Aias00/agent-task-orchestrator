@@ -117,7 +117,8 @@ func TestLifecycleAuditFailureDoesNotReopenSubmission(t *testing.T) {
 	pending, err := f.journal.ReadIngress(f.ctx, first.IngressID)
 	must(t, err)
 	receipt := decode[ports.SubmissionReceipt](t, first.Data)
-	if trees.creates != 1 || pending.TaskID != receipt.Task.ID || pending.Outcome != "pending" || pending.Finished != nil {
+	if first.IngressState != "unconfirmed" || retry.IngressState != "unconfirmed" || pending.LogicalID == "" || receipt.Task.ID == "" ||
+		trees.creates != 1 || pending.TaskID != receipt.Task.ID || pending.Outcome != "pending" || pending.Finished != nil {
 		t.Fatalf("lost owner link or reopened effect: creates=%d pending=%+v", trees.creates, pending)
 	}
 	if first.IngressID == retry.IngressID {
@@ -139,5 +140,29 @@ func TestLifecycleCLIRunRecordsFailureBeforeTaskCreation(t *testing.T) {
 	must(t, err)
 	if a.Outcome != "invalid" || a.Principal != "@local" || a.Transport != "cli" || a.TaskID != "" {
 		t.Fatalf("early CLI attempt: %+v", a)
+	}
+}
+
+type failIngressStart struct{ ports.IngressStore }
+
+func (failIngressStart) StartIngress(context.Context, ports.IngressAttempt) error {
+	return contract.Error(ports.ErrBusy, nil)
+}
+
+func TestLifecycleUnavailableReservationBlocksSubmission(t *testing.T) {
+	f := newLocal(t)
+	_, raw := configureAdmission(t, f)
+	trees := &fixtureWorktrees{root: f.root}
+	f.app.Worktrees = trees
+	var launches int
+	f.app.Launcher = launchFunc{launch: func(context.Context, ports.RunPreparation) (ports.LaunchReceipt, error) {
+		launches++
+		return ports.LaunchReceipt{}, nil
+	}}
+	f.gw.Backend.Ingress = failIngressStart{f.journal}
+	result := replyFrom(t, f.handler(), request(f.ctx, "POST", "/api/v1/tasks", submitBody(t, raw), "no-ingress"))
+	requireReply(t, result, ports.ErrBusy)
+	if result.IngressID != "" || trees.creates != 0 || launches != 0 {
+		t.Fatalf("effect without ingress reservation: %+v creates=%d launches=%d", result, trees.creates, launches)
 	}
 }

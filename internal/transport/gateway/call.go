@@ -64,6 +64,9 @@ func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operat
 			return envelope.Fail(ports.ErrUsage, "", nil)
 		}
 	}
+	if meta.Mutation && ingress.Unavailable(ctx) {
+		return envelope.Fail(ports.ErrBusy, "", nil)
+	}
 	data, err := g.dispatch(ctx, caller, op, meta, normalized)
 	switch receipt := data.(type) {
 	case ports.ControlReceipt:

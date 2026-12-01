@@ -129,7 +129,7 @@ func (q *LocalQueries) ResolveIngress(ctx context.Context, c ports.Caller, a por
 	if c != auth.LocalCaller() || a.Outcome != "pending" || a.RunID != "" {
 		return a, nil
 	}
-	id, run, err := q.Store.IngressRun(ctx, a.ID, a.TaskID)
+	id, run, operation, err := q.Store.IngressRun(ctx, a.ID, a.TaskID)
 	if err != nil {
 		return a, err
 	}
@@ -137,8 +137,11 @@ func (q *LocalQueries) ResolveIngress(ctx context.Context, c ports.Caller, a por
 		a.TaskID, a.RunID = id, run
 	} else if a.TaskID == "" && q.Parent != nil {
 		if store, ok := q.Parent.Service.Authority.(*sqlite.Parents); ok {
-			a.TaskID, err = store.IngressParent(ctx, a.ID)
+			a.TaskID, operation, err = store.IngressParent(ctx, a.ID)
 		}
+	}
+	if a.LogicalID == "" && contract.ValidID(operation, "op") {
+		a.LogicalID = operation
 	}
 	return a, err
 }

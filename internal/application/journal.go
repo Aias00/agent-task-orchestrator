@@ -109,6 +109,7 @@ func perform[T any](ctx context.Context, a *Local, i *ports.RequestIntent, prefl
 		}
 	}
 	if i == nil {
+		contract.NoteUnkeyed(ctx)
 		return effect(ctx)
 	}
 	old, created, err := a.Journal.BeginRequest(ctx, *i)

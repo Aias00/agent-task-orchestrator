@@ -114,14 +114,15 @@ func (s *Scheduler) runLifecycle(ctx context.Context, interval time.Duration) {
 	}
 }
 
-func (r RemoteBackend) trackLifecycleMember(ctx context.Context, fence ports.ParentFence, node ports.NodeBinding) {
+func (r RemoteBackend) trackLifecycleMember(ctx context.Context, fence ports.ParentFence, node ports.NodeBinding) error {
 	if a, ok := r.Authority.(interface {
 		TrackLifecycleMember(context.Context, ports.ParentFence, ports.NodeBinding) error
 	}); ok {
 		call, cancel := context.WithTimeout(ctx, min(r.Timeout, 500*time.Millisecond))
 		defer cancel()
-		_ = a.TrackLifecycleMember(call, fence, node)
+		return a.TrackLifecycleMember(call, fence, node)
 	}
+	return nil
 }
 
 func (s Service) Lifecycle(ctx context.Context, c ports.Caller, q ports.LifecycleRequest) (ports.LifecycleView, error) {

@@ -91,6 +91,7 @@ func (a *ParentCommands) Submit(ctx context.Context, c ports.Caller, req ports.S
 		if err := preflight(ctx); err != nil {
 			return empty, err
 		}
+		contract.NoteIntent(ctx, *intent)
 		return effect(ctx)
 	}
 	// New keyed parent admissions claim the same local submit namespace as

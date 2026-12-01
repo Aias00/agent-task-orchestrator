@@ -29,17 +29,21 @@ func (s *Parents) EnsureLifecycle(ctx context.Context) error {
 	return nil
 }
 
-func (s *Parents) traceParent(ctx context.Context, tx *sql.Tx, id ports.TaskID, entries []ports.LifecycleEntry) {
+func (s *Parents) traceParent(ctx context.Context, tx *sql.Tx, id ports.TaskID, entries []ports.LifecycleEntry) error {
 	if !s.lifecycle {
-		return
+		return nil
 	}
 	for _, e := range entries {
 		facts, err := record.JSON(e.Facts)
-		if err == nil {
-			_, _ = tx.ExecContext(ctx, `INSERT INTO lifecycle_parent(parent,task,run,kind,state,facts,at) VALUES(?,?,?,?,?,?,?)`,
-				id, e.TaskID, e.RunID, e.Kind, e.State, facts, record.Now())
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO lifecycle_parent(parent,task,run,kind,state,facts,at) VALUES(?,?,?,?,?,?,?)`,
+			id, e.TaskID, e.RunID, e.Kind, e.State, facts, record.Now()); err != nil {
+			return err
 		}
 	}
+	return nil
 }
 
 func (s *Parents) LifecycleParent(ctx context.Context, parent, member ports.TaskID, run *ports.RunID, cursor int64, limit int) (out ports.LifecyclePage, err error) {
@@ -82,13 +86,13 @@ func (s *Parents) LifecycleParent(ctx context.Context, parent, member ports.Task
 	return
 }
 
-func (s *Parents) IngressParent(ctx context.Context, id string) (out ports.TaskID, err error) {
+func (s *Parents) IngressParent(ctx context.Context, id string) (out ports.TaskID, operation string, err error) {
 	if !s.lifecycle {
-		return out, nil
+		return out, "", nil
 	}
 	err = s.read(ctx, func(tx *sql.Tx) error {
-		return tx.QueryRowContext(ctx, `SELECT parent FROM lifecycle_parent WHERE kind='parent_admitted'
-			AND json_extract(facts,'$.ingress_id')=? ORDER BY seq LIMIT 1`, id).Scan(&out)
+		return tx.QueryRowContext(ctx, `SELECT parent,COALESCE(json_extract(facts,'$.operation_id'),'') FROM lifecycle_parent WHERE kind='parent_admitted'
+			AND json_extract(facts,'$.ingress_id')=? ORDER BY seq LIMIT 1`, id).Scan(&out, &operation)
 	})
 	if record.Is(err, ports.ErrNotFound) {
 		err = nil

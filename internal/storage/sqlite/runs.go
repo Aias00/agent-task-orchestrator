@@ -481,8 +481,9 @@ func (s *Local) RecordChild(ctx context.Context, b ports.RunBinding, identity *p
 			return e
 		}
 		if dispatch := ports.WorkerPickup(ctx); identity != nil && r.Child == nil && dispatch > 0 {
-			_, _ = s.event(ctx, tx, b.Task.ID, &b.RunID, "worker_process_observed",
+			_, err := s.event(ctx, tx, b.Task.ID, &b.RunID, "worker_process_observed",
 				map[string]any{"attempt": b.Attempt, "dispatch_id": dispatch})
+			return err
 		}
 		return nil
 	})
@@ -661,8 +662,8 @@ func (s *Local) SettleStop(ctx context.Context, req ports.StopRequest, process p
 			state, code, now, req.TaskID, t.Revision); e != nil {
 			return e
 		}
-		_, _ = s.event(ctx, tx, req.TaskID, t.active, "stop_observed", map[string]any{"state": state})
-		return nil
+		_, err := s.event(ctx, tx, req.TaskID, t.active, "stop_observed", map[string]any{"state": state})
+		return err
 	})
 }
 
@@ -803,7 +804,9 @@ func (s *Local) settleRun(ctx context.Context, tx *sql.Tx, o ports.RunOutcome, r
 	if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE runs SET phase='settled',outcome=?,error_code=?,settled_at=? WHERE id=? AND phase='running'`, o.State, o.Reason, now, o.Run.RunID); e != nil {
 		return r, e
 	}
-	_, _ = s.event(ctx, tx, o.Run.Task.ID, &o.Run.RunID, "run_settled", map[string]any{"outcome": o.State})
+	if _, e = s.event(ctx, tx, o.Run.Task.ID, &o.Run.RunID, "run_settled", map[string]any{"outcome": o.State}); e != nil {
+		return r, e
+	}
 	if o.Incident != nil {
 		if _, e = s.event(ctx, tx, o.Run.Task.ID, &o.Run.RunID, "runtime_incident", o.Incident); e != nil {
 			return r, e

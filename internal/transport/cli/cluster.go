@@ -104,9 +104,10 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	}
 	service.ProtectedValues = cfg.Secrets
 	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Health: service, Authorizer: service.Auth, Codec: contract.Codec{}, Projector: presentation.New()}}
-	if cfg.Store.EnsureLifecycle(ctx) == nil {
-		gw.Backend.Ingress = cfg.Store
+	if err := cfg.Store.EnsureLifecycle(ctx); err != nil {
+		return emit(opts, envelope.FromError(err))
 	}
+	gw.Backend.Ingress = cfg.Store
 	principal := cfg.Auth.Principals[cfg.Auth.StdioPrincipal]
 	switch action {
 	case "serve":

@@ -466,16 +466,22 @@ func (s *Store) AdmitCommand(ctx context.Context, a ports.ClusterAdmission) (out
 		if e = s.saveRequest(ctx, tx, a.Request, result); e != nil {
 			return e
 		}
-		s.bindIngress(ctx, tx, t.Task, &cmd.ID)
+		if err := s.bindIngress(ctx, tx, t.Task, &cmd.ID); err != nil {
+			return err
+		}
 		if a.Kind == ports.CommandSubmit {
-			s.traceDAG(ctx, tx, t.Task.ID, []ports.LifecycleEntry{{TaskID: t.Task.ID, CommandID: cmd.ID, Kind: "task_admitted",
+			if err := s.traceDAG(ctx, tx, t.Task.ID, []ports.LifecycleEntry{{TaskID: t.Task.ID, CommandID: cmd.ID, Kind: "task_admitted",
 				State: "queued", Facts: map[string]any{"business_origin": record.LifecycleOrigin(a.BusinessOrigin), "node_id": t.Placement.Node.Node,
-					"node_instance": t.Placement.Node.Instance}}})
+					"node_instance": t.Placement.Node.Instance}}}); err != nil {
+				return err
+			}
 		}
 		if a.Kind == ports.CommandSubmit || a.Kind == ports.CommandResume {
-			s.lifecycleWrite(ctx, tx, func(tTrace pgx.Tx) error {
+			if err := s.lifecycleWrite(ctx, tx, func(tTrace pgx.Tx) error {
 				return registerLifecycleStream(ctx, tTrace, ports.LifecycleStream{TaskID: t.Task.ID, LocalTask: t.Placement.LocalTaskID, Node: t.Placement.Node})
-			})
+			}); err != nil {
+				return err
+			}
 		}
 		out = ports.AdmissionReceipt{Task: t.Task, Command: cmd, Data: record.Document(result)}
 		return nil

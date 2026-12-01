@@ -52,6 +52,11 @@ func Start(ctx context.Context, store ports.IngressStore, caller ports.Caller, t
 	return ports.WithIngress(ctx, a), a
 }
 
+// Unavailable means recording was attempted but no durable reservation exists.
+func Unavailable(ctx context.Context) bool {
+	return ctx.Value(startedContext{}) != nil && ports.Ingress(ctx) == nil
+}
+
 func Finish(ctx context.Context, store ports.IngressStore, a *ports.IngressAttempt, res envelope.Result) envelope.Result {
 	if a == nil {
 		return res
@@ -66,9 +71,7 @@ func Finish(ctx context.Context, store ports.IngressStore, a *ports.IngressAttem
 		case ports.ErrAuthRequired, ports.ErrForbidden, ports.ErrNotFound:
 			a.Outcome = "rejected"
 			// Failed authority checks must not create a reverse lookup oracle.
-			if a.LogicalID == "" {
-				a.TaskID, a.RunID, a.CommandID = "", "", ""
-			}
+			a.TaskID, a.RunID, a.CommandID, a.LogicalID = "", "", "", ""
 		case ports.ErrUsage, ports.ErrInvalidID, ports.ErrInvalidJSON, ports.ErrInvalidSpec, ports.ErrInvalidRepo, ports.ErrBodyTooLarge, ports.ErrRequestConflict:
 			a.Outcome = "invalid"
 			a.LogicalID = ""
@@ -80,7 +83,11 @@ func Finish(ctx context.Context, store ports.IngressStore, a *ports.IngressAttem
 	}
 	call, cancel := context.WithTimeout(context.WithoutCancel(ctx), 100*time.Millisecond)
 	defer cancel()
-	_ = store.FinishIngress(call, *a)
+	if err := store.FinishIngress(call, *a); err != nil {
+		// The operation can already be committed. Keep its actual result and
+		// tell the caller which durable reservation is still unsettled.
+		res.IngressState = "unconfirmed"
+	}
 	res.IngressID = a.ID
 	return res
 }

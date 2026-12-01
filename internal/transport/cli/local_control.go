@@ -37,12 +37,16 @@ func runProjectControl(ctx context.Context, opts Options, argv []string) int {
 	if err := fs.Parse(argv[2:]); err != nil || fs.NArg() != 0 {
 		return finish(envelope.Fail(ports.ErrUsage, "", nil))
 	}
+	if ingress.Unavailable(ctx) {
+		return finish(envelope.Fail(ports.ErrBusy, "", nil))
+	}
 	if action == "recheck" {
 		value, err := opts.Host.App.Recheck(ctx, caller, ports.RecheckRequest{TaskID: id, ChecksOnly: yes})
 		ports.BindIngress(ctx, value.Task, value.RunID, value.Command)
 		if err != nil {
 			return finish(envelope.FromError(err))
 		}
+		contract.NoteUnkeyed(ctx)
 		return finish(envelope.OK(value))
 	}
 	if !yes {
@@ -53,12 +57,28 @@ func runProjectControl(ctx context.Context, opts Options, argv []string) int {
 	if err != nil {
 		return finish(envelope.FromError(err))
 	}
+	contract.NoteUnkeyed(ctx)
 	return finish(envelope.OK(value))
 }
 
 func runAgent(ctx context.Context, opts Options, argv []string) int {
-	if opts.Host == nil || opts.Host.App == nil || len(argv) < 2 || !contract.ValidID(argv[1], "task") {
+	if len(argv) == 0 {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+	}
+	caller := auth.LocalCaller()
+	store := opts.Gateway.Backend.Ingress
+	var attempt *ports.IngressAttempt
+	switch argv[0] {
+	case "reviewer":
+		ctx, attempt = ingress.Start(ctx, store, caller, ingress.CLI, ports.OpSetReviewer)
+	case "ask":
+		ctx, attempt = ingress.Start(ctx, store, caller, ingress.CLI, ports.OpAsk)
+	}
+	finish := func(res envelope.Result) int {
+		return emit(opts, ingress.Finish(ctx, store, attempt, res))
+	}
+	if opts.Host == nil || opts.Host.App == nil || len(argv) < 2 || !contract.ValidID(argv[1], "task") {
+		return finish(envelope.Fail(ports.ErrUsage, "", nil))
 	}
 	action, taskID := argv[0], argv[1]
 	fs := flag.NewFlagSet(action, flag.ContinueOnError)
@@ -79,12 +99,15 @@ func runAgent(ctx context.Context, opts Options, argv []string) int {
 		fs.StringVar(&continuation, "continuation", "", "")
 		fs.StringVar(&purpose, "purpose-ref", "", "")
 	default:
-		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+		return finish(envelope.Fail(ports.ErrUsage, "", nil))
 	}
 	if err := fs.Parse(argv[2:]); err != nil || fs.NArg() != 0 {
-		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+		return finish(envelope.Fail(ports.ErrUsage, "", nil))
 	}
-	caller, id := auth.LocalCaller(), ports.TaskID(taskID)
+	id := ports.TaskID(taskID)
+	if ingress.Unavailable(ctx) {
+		return finish(envelope.Fail(ports.ErrBusy, "", nil))
+	}
 	switch action {
 	case "binding":
 		return emit(opts, opts.Gateway.Call(ctx, caller, ports.OpBinding, map[string]any{"task_id": taskID}))
@@ -92,12 +115,22 @@ func runAgent(ctx context.Context, opts Options, argv []string) int {
 		req := ports.ReviewerRequest{TaskID: id, MemberID: optionalString(member), Evidence: optionalString(evidence),
 			Agent: ports.AgentSelection{Kind: ports.ProviderKind(kind), Model: optionalString(model), Effort: optionalString(effort)}}
 		value, err := opts.Host.App.SetReviewer(ctx, caller, req)
-		return emitValue(opts, value, err)
+		if err != nil {
+			return finish(envelope.FromError(err))
+		}
+		contract.NoteUnkeyed(ctx)
+		ports.BindIngress(ctx, value.Task, value.RunID, value.Command)
+		return finish(envelope.OK(value))
 	default:
 		req := ports.AskRequest{TaskID: id, Kind: kind, Question: question, Reason: reason,
 			Continuation: optionalString(continuation), PurposeRef: optionalString(purpose)}
 		value, err := opts.Host.App.Ask(ctx, caller, req)
-		return emitValue(opts, map[string]any{"request_id": value.ID, "task_id": value.TaskID, "state": value.State}, err)
+		if err != nil {
+			return finish(envelope.FromError(err))
+		}
+		contract.NoteUnkeyed(ctx)
+		ports.BindIngress(ctx, ports.TaskBinding{ID: value.TaskID}, value.RunID, nil)
+		return finish(envelope.OK(map[string]any{"request_id": value.ID, "task_id": value.TaskID, "state": value.State}))
 	}
 }
 

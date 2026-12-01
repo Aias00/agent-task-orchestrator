@@ -9,6 +9,7 @@ import (
 
 // Result is the v1 transport envelope shared by every surface.
 type Result struct {
+	IngressState  string          `json:"ingress_state,omitempty"`
 	IngressID     string          `json:"ingress_id,omitempty"`
 	SchemaVersion int             `json:"schema_version"`
 	OK            bool            `json:"ok"`

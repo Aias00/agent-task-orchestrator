@@ -58,13 +58,19 @@ func (r *Requests) StartIngress(ctx context.Context, a ports.IngressAttempt) err
 		if count >= limit {
 			return record.Error(ports.ErrBusy)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO lifecycle_ingress(id,transport,operation,principal,authority,repo,outcome,started)
-			VALUES(?,?,?,?,?,?,'pending',?)`, a.ID, a.Transport, a.Operation, a.Principal, a.Authority, a.Repository, now); err != nil {
+		attributed := a.Principal != ""
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM lifecycle_ingress WHERE (principal <> '')=?`, attributed).Scan(&count); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `DELETE FROM lifecycle_ingress WHERE (principal <> '')=? AND seq<=(
-			SELECT seq FROM lifecycle_ingress WHERE (principal <> '')=? ORDER BY seq DESC LIMIT 1 OFFSET ?
-		)`, a.Principal != "", a.Principal != "", retained)
+		if count >= retained {
+			if err := affectedRow(tx, ctx, ports.ErrBusy, `DELETE FROM lifecycle_ingress WHERE seq=(
+				SELECT seq FROM lifecycle_ingress WHERE (principal <> '')=? AND finished IS NOT NULL ORDER BY seq LIMIT 1
+			)`, attributed); err != nil {
+				return err
+			}
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO lifecycle_ingress(id,transport,operation,principal,authority,repo,outcome,started)
+			VALUES(?,?,?,?,?,?,'pending',?)`, a.ID, a.Transport, a.Operation, a.Principal, a.Authority, a.Repository, now)
 		return err
 	})
 }
@@ -80,17 +86,17 @@ func (r *Requests) FinishIngress(ctx context.Context, a ports.IngressAttempt) er
 
 // linkIngress shares the idempotency reservation transaction and survives an
 // interrupted reply. The attempt remains pending until its actual result is known.
-func linkIngress(ctx context.Context, tx *sql.Tx, task *ports.TaskID, duplicate bool) {
+func linkIngress(ctx context.Context, tx *sql.Tx, task *ports.TaskID, duplicate bool) error {
 	a := ports.Ingress(ctx)
 	if a == nil {
-		return
+		return nil
 	}
 	a.Duplicate = duplicate
 	if task != nil {
 		a.TaskID = *task
 	}
-	// A diagnostic write must never own or reopen the authorized reservation.
-	_, _ = tx.ExecContext(ctx, `UPDATE lifecycle_ingress SET repo=?,task=?,logical=?,duplicate=?
+	// Link this attempt in the transaction that reserves the business request.
+	return affectedRow(tx, ctx, ports.ErrNotFound, `UPDATE lifecycle_ingress SET repo=?,task=?,logical=?,duplicate=?
 		WHERE id=? AND principal=? AND authority=? AND outcome='pending'`,
 		a.Repository, a.TaskID, a.LogicalID, duplicate, a.ID, a.Principal, a.Authority)
 }

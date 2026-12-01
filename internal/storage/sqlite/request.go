@@ -113,8 +113,7 @@ func (r *Requests) BeginRequest(ctx context.Context, i ports.RequestIntent) (out
 		}
 		if found != nil {
 			out = *found
-			linkIngress(ctx, tx, found.Intent.TaskID, true)
-			return nil
+			return linkIngress(ctx, tx, found.Intent.TaskID, true)
 		}
 		now := record.Now()
 		if _, e = tx.ExecContext(ctx, `INSERT INTO requests(principal,key_hash,args_hash,operation,task_id,state,created_at) VALUES(?,?,?,?,?,'unresolved',?)`,
@@ -123,8 +122,7 @@ func (r *Requests) BeginRequest(ctx context.Context, i ports.RequestIntent) (out
 		}
 		out = ports.RequestRecord{Intent: i, State: ports.EffectUnknown, CreatedAt: record.Time(now)}
 		created = true
-		linkIngress(ctx, tx, i.TaskID, false)
-		return nil
+		return linkIngress(ctx, tx, i.TaskID, false)
 	})
 	if err != nil {
 		return ports.RequestRecord{}, false, err

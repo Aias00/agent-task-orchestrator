@@ -111,9 +111,11 @@ func (s *Store) SettleCommand(ctx context.Context, w ports.ClusterSettlement) er
 					return e
 				}
 				if prior.State != c.State {
-					s.traceDAG(ctx, tx, t.Task.ID, []ports.LifecycleEntry{{TaskID: t.Task.ID, CommandID: c.ID, Kind: "controller_command",
+					if err := s.traceDAG(ctx, tx, t.Task.ID, []ports.LifecycleEntry{{TaskID: t.Task.ID, CommandID: c.ID, Kind: "controller_command",
 						State: string(c.State), Facts: map[string]any{"operation": c.Kind, "lease_epoch": w.Lease.Epoch, "control_version": c.Version,
-							"node_id": t.Placement.Node.Node, "node_instance": t.Placement.Node.Instance}}})
+							"node_id": t.Placement.Node.Node, "node_instance": t.Placement.Node.Instance}}}); err != nil {
+						return err
+					}
 				}
 			} else {
 				if c.State != prior.State {
@@ -141,8 +143,10 @@ func (s *Store) SettleCommand(ctx context.Context, w ports.ClusterSettlement) er
 			}
 			_, e = tx.Exec(ctx, "UPDATE ato_cluster.tasks SET status=$1,error=$2 WHERE task_id=$3", state, w.Fault, t.Task.ID)
 			if e == nil && w.Fault != nil && !record.Equal(t.Fault, w.Fault) {
-				s.traceDAG(ctx, tx, t.Task.ID, []ports.LifecycleEntry{{TaskID: t.Task.ID, Kind: "controller_observation", State: state,
-					Facts: map[string]any{"node_id": t.Placement.Node.Node, "lease_epoch": w.Lease.Epoch, "observation": "unavailable"}}})
+				if err := s.traceDAG(ctx, tx, t.Task.ID, []ports.LifecycleEntry{{TaskID: t.Task.ID, Kind: "controller_observation", State: state,
+					Facts: map[string]any{"node_id": t.Placement.Node.Node, "lease_epoch": w.Lease.Epoch, "observation": "unavailable"}}}); err != nil {
+					return err
+				}
 			}
 			return e
 		}
@@ -211,9 +215,11 @@ func (s *Store) SettleCommand(ctx context.Context, w ports.ClusterSettlement) er
 		_ = json.Unmarshal(t.snapshot, &previous)
 		if e == nil && (status != t.Status || !record.Equal(previous.Execution.Run, snapshot.Execution.Run) ||
 			previous.Execution.State != snapshot.Execution.State || previous.Execution.Verified != snapshot.Execution.Verified) {
-			s.traceDAG(ctx, tx, t.Task.ID, []ports.LifecycleEntry{{TaskID: t.Task.ID, RunID: snapshot.Execution.Run,
+			if err := s.traceDAG(ctx, tx, t.Task.ID, []ports.LifecycleEntry{{TaskID: t.Task.ID, RunID: snapshot.Execution.Run,
 				Kind: "controller_observation", State: string(status), Facts: map[string]any{"node_id": t.Placement.Node.Node,
-					"lease_epoch": w.Lease.Epoch, "execution_verified": snapshot.Execution.Verified, "idle": idle}}})
+					"lease_epoch": w.Lease.Epoch, "execution_verified": snapshot.Execution.Verified, "idle": idle}}}); err != nil {
+				return err
+			}
 		}
 		return e
 	})

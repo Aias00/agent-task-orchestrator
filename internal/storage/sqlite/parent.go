@@ -265,8 +265,10 @@ func (s *Parents) CreateParent(ctx context.Context, a ports.ParentAdmission) (ou
 				return e
 			}
 		}
-		s.traceParent(ctx, tx, p.Task.ID, append([]ports.LifecycleEntry{{TaskID: p.Task.ID, Kind: "parent_admitted",
-			State: string(p.Status), Facts: record.LifecycleAdmission(ctx)}}, record.ParentTrace(ports.ParentSnapshot{}, p.ParentSnapshot)...))
+		if err := s.traceParent(ctx, tx, p.Task.ID, append([]ports.LifecycleEntry{{TaskID: p.Task.ID, Kind: "parent_admitted",
+			State: string(p.Status), Facts: record.LifecycleAdmission(ctx)}}, record.ParentTrace(ports.ParentSnapshot{}, p.ParentSnapshot)...)); err != nil {
+			return err
+		}
 		out = p.ParentSnapshot
 		return nil
 	})
@@ -389,7 +391,9 @@ func (s *Parents) SaveTransition(ctx context.Context, change ports.ParentTransit
 		if e = s.saveParent(ctx, tx, state); e != nil {
 			return e
 		}
-		s.traceParent(ctx, tx, p.Task.ID, record.ParentTrace(change.Before, change.After))
+		if err := s.traceParent(ctx, tx, p.Task.ID, record.ParentTrace(change.Before, change.After)); err != nil {
+			return err
+		}
 		if p.Stop && !change.After.Stop {
 			return affectedRow(tx, ctx, ports.ErrBusy, "UPDATE workflows SET stop_requested=0,control_epoch=control_epoch+1 WHERE id=? AND control_epoch=? AND stop_requested=1", p.Task.ID, p.Epoch)
 		}
@@ -412,7 +416,9 @@ func (s *Parents) RequestParentStop(ctx context.Context, id ports.TaskID, epoch 
 		if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE workflows SET stop_requested=1,control_epoch=control_epoch+1,updated_at=? WHERE id=? AND control_epoch=?`, record.Now(), id, epoch); e != nil {
 			return e
 		}
-		s.traceParent(ctx, tx, id, []ports.LifecycleEntry{{TaskID: id, Kind: "parent_stop_requested", Facts: record.LifecycleAdmission(ctx)}})
+		if err := s.traceParent(ctx, tx, id, []ports.LifecycleEntry{{TaskID: id, Kind: "parent_stop_requested", Facts: record.LifecycleAdmission(ctx)}}); err != nil {
+			return err
+		}
 		return nil
 	})
 }

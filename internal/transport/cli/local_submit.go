@@ -81,6 +81,9 @@ func localSpec(ctx context.Context, opts Options, argv []string, submit bool) in
 		key := ports.RequestKey(*request)
 		req.Key = &key
 	}
+	if ingress.Unavailable(ctx) {
+		return finish(envelope.Fail(ports.ErrBusy, "", nil))
+	}
 	result, err := opts.Host.App.Submit(ctx, caller, req)
 	ports.BindIngress(ctx, result.Task, result.RunID, result.Command)
 	if err != nil {

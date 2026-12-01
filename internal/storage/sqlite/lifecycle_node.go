@@ -28,13 +28,14 @@ func (n *Node) EnsureLifecycle(ctx context.Context) error {
 	return nil
 }
 
-func (n *Node) traceCommand(ctx context.Context, tx *sql.Tx, j ports.JournalEntry, run *ports.RunID, state string) {
+func (n *Node) traceCommand(ctx context.Context, tx *sql.Tx, j ports.JournalEntry, run *ports.RunID, state string) error {
 	if !n.lifecycle {
-		return
+		return nil
 	}
-	_, _ = tx.ExecContext(ctx, `INSERT INTO lifecycle_commands(task,run,command,kind,state,epoch,version,at)
+	_, err := tx.ExecContext(ctx, `INSERT INTO lifecycle_commands(task,run,command,kind,state,epoch,version,at)
 		VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(command,state) DO NOTHING`,
 		j.Fence.TaskID, run, j.Command.ID, j.Command.Kind, state, j.Fence.Epoch, j.Fence.Version, record.Now())
+	return err
 }
 
 func (n *Node) LifecycleCommandEvents(ctx context.Context, stream ports.LifecycleStream, limit int) (out ports.LifecycleNodePage, err error) {

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 func TestLifecycleDataProjectionAndPaging(t *testing.T) {
@@ -80,5 +81,47 @@ func TestLifecycleIngressQuotaAndPrincipalPaging(t *testing.T) {
 	got, err := s.TaskIngress(ctx, []ports.TaskID{fixtureTask}, "first", ports.LocalAuthority, 0, 1)
 	if err != nil || len(got) != 1 || got[0].Principal != "first" {
 		t.Fatalf("principal page = %+v, %v", got, err)
+	}
+}
+
+func TestIngressRetentionPreservesPendingReservations(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	t.Setenv("ATO_HOME", dir)
+	t.Setenv("CODEX_HOME", filepath.Join(dir, "codex"))
+	path := RequestPath(filepath.Join(dir, "tasks.db"))
+	if err := InitializeRequests(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenRequests(ctx, path, fixtureCodec{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	// Fill the unattributed bucket with unresolved reservations older than the rate window.
+	err = store.write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000)
+			INSERT INTO lifecycle_ingress(id,transport,operation,principal,authority,repo,outcome,started)
+			SELECT 'pending-'||i,'rest','submit','','','','pending',0 FROM n`)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := ports.IngressAttempt{ID: "next"}
+	if err := store.StartIngress(ctx, next); !record.Is(err, ports.ErrBusy) {
+		t.Fatalf("full pending bucket: %v", err)
+	}
+	if err := store.FinishIngress(ctx, ports.IngressAttempt{ID: "pending-2", Outcome: "rejected"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.StartIngress(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	if row, err := store.ReadIngress(ctx, "pending-1"); err != nil || row.Outcome != "pending" {
+		t.Fatalf("lost oldest pending reservation: %+v, %v", row, err)
+	}
+	if _, err := store.ReadIngress(ctx, "pending-2"); !record.Is(err, ports.ErrNotFound) {
+		t.Fatalf("retained evictable row: %v", err)
 	}
 }

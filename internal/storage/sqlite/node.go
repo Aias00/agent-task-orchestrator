@@ -245,7 +245,9 @@ func (n *Node) ReserveCommand(ctx context.Context, j ports.JournalEntry) (out po
 			j.Command.ID, j.Command.TaskID, j.Command.Digest, j.PreviousRunID); e != nil {
 			return e
 		}
-		n.traceCommand(ctx, tx, j, nil, "reserved")
+		if err := n.traceCommand(ctx, tx, j, nil, "reserved"); err != nil {
+			return err
+		}
 		out = j
 		out.State = ports.EffectPrepared
 		return nil
@@ -274,8 +276,7 @@ func (n *Node) RecordPrepared(ctx context.Context, j ports.JournalEntry, id port
 		if err = affectedRow(tx, ctx, ports.ErrRequestConflict, "UPDATE commands SET state='launching',run_id=? WHERE id=? AND state='reserved'", id, j.Command.ID); err != nil {
 			return err
 		}
-		n.traceCommand(ctx, tx, j, &id, "prepared")
-		return nil
+		return n.traceCommand(ctx, tx, j, &id, "prepared")
 	})
 }
 
@@ -319,8 +320,7 @@ func (n *Node) FinishCommand(ctx context.Context, j ports.JournalEntry) error {
 		if json.Unmarshal(receipt, &result) == nil && result.NotIssued {
 			state = "not_issued"
 		}
-		n.traceCommand(ctx, tx, j, j.RunID, state)
-		return nil
+		return n.traceCommand(ctx, tx, j, j.RunID, state)
 	})
 }
 

@@ -37,7 +37,12 @@ func (s *Store) StartIngress(ctx context.Context, a ports.IngressAttempt) error 
 		if a.Principal == "" {
 			limit, retained = 60, 1000
 		}
-		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 817263024))", string(a.Principal)); err != nil {
+		attributed := a.Principal != ""
+		bucket := 0
+		if attributed {
+			bucket = 1
+		}
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(817263024, $1)", bucket); err != nil {
 			return err
 		}
 		var count int
@@ -48,13 +53,18 @@ func (s *Store) StartIngress(ctx context.Context, a ports.IngressAttempt) error 
 		if count >= limit {
 			return record.Error(ports.ErrBusy)
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO ato_cluster.lifecycle_ingress(id,transport,operation,principal,authority,repo,outcome)
-			VALUES($1,$2,$3,$4,$5,$6,'pending')`, a.ID, a.Transport, a.Operation, a.Principal, a.Authority, a.Repository); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM ato_cluster.lifecycle_ingress WHERE (principal <> '')=$1`, attributed).Scan(&count); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `DELETE FROM ato_cluster.lifecycle_ingress WHERE (principal <> '')=$1 AND seq<=(
-			SELECT seq FROM ato_cluster.lifecycle_ingress WHERE (principal <> '')=$1 ORDER BY seq DESC LIMIT 1 OFFSET $2
-		)`, a.Principal != "", retained)
+		if count >= retained {
+			if err := changed(ctx, tx, ports.ErrBusy, `DELETE FROM ato_cluster.lifecycle_ingress WHERE seq=(
+				SELECT seq FROM ato_cluster.lifecycle_ingress WHERE (principal <> '')=$1 AND finished IS NOT NULL ORDER BY seq LIMIT 1
+			)`, attributed); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO ato_cluster.lifecycle_ingress(id,transport,operation,principal,authority,repo,outcome)
+			VALUES($1,$2,$3,$4,$5,$6,'pending')`, a.ID, a.Transport, a.Operation, a.Principal, a.Authority, a.Repository)
 		return err
 	})
 }
@@ -109,32 +119,23 @@ func (s *Store) TaskIngress(ctx context.Context, tasks []ports.TaskID, principal
 	return
 }
 
-// Savepoints make a diagnostic failure independent of the owning transition.
-// A successful diagnostic write commits atomically with that transition.
-func (s *Store) lifecycleWrite(ctx context.Context, tx pgx.Tx, do func(pgx.Tx) error) {
+// Persist required trace evidence inside the owning transition.
+func (s *Store) lifecycleWrite(ctx context.Context, tx pgx.Tx, do func(pgx.Tx) error) error {
 	if !s.lifecycle {
-		return
+		return nil
 	}
-	nested, err := tx.Begin(ctx)
-	if err != nil {
-		return
-	}
-	defer nested.Rollback(ctx)
-	if err := do(nested); err == nil {
-		_ = nested.Commit(ctx)
-	}
+	return do(tx)
 }
 
-func (s *Store) bindIngress(ctx context.Context, tx pgx.Tx, b ports.TaskBinding, command *ports.CommandID) {
+func (s *Store) bindIngress(ctx context.Context, tx pgx.Tx, b ports.TaskBinding, command *ports.CommandID) error {
 	a := ports.Ingress(ctx)
 	if a == nil {
-		return
+		return nil
 	}
-	s.lifecycleWrite(ctx, tx, func(t pgx.Tx) error {
-		_, err := t.Exec(ctx, `UPDATE ato_cluster.lifecycle_ingress SET repo=CASE WHEN $1='' THEN repo ELSE $1 END,
+	return s.lifecycleWrite(ctx, tx, func(t pgx.Tx) error {
+		return changed(ctx, t, ports.ErrNotFound, `UPDATE ato_cluster.lifecycle_ingress SET repo=CASE WHEN $1='' THEN repo ELSE $1 END,
 			task=$2,command=COALESCE($3,''),logical=$4 WHERE id=$5 AND principal=$6 AND authority=$7 AND outcome='pending'`,
 			b.Repository.Alias, b.ID, command, a.LogicalID, a.ID, a.Principal, a.Authority)
-		return err
 	})
 }
 
