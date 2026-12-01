@@ -24,6 +24,8 @@ def main():
     if not all(commands.values()):
         print("Install local PostgreSQL tools before explicitly authorizing this suite; no automatic installation.")
         return 2
+    if sys.platform == "darwin":
+        subprocess.run([sys.executable, "-I", "-S", str(ROOT / "internal/testfixture/postgres/check_ipc.py")], check=True)
     import psycopg
     from psycopg.conninfo import make_conninfo
     import mcp
@@ -44,11 +46,9 @@ def main():
         def run(argv):
             return subprocess.run(argv, env=env, check=True, capture_output=True, timeout=60)
         run([commands["initdb"], "-D", str(data), "-A", "trust", "-U", "ato_test", "--no-locale", "--encoding=UTF8"])
-        started = False
         try:
             run([commands["pg_ctl"], "-D", str(data), "-l", str(root / "postgres.log"), "-w", "-o",
                  f"-h '' -k {root} -p {port} -c max_connections=30", "start"])
-            started = True
             run([commands["createdb"], "-h", str(root), "-p", str(port), "-U", "ato_test", "ato_synthetic"])
             dsn = make_conninfo(host=str(root), port=port, user="ato_test", dbname="ato_synthetic")
             os.environ.clear()
@@ -58,7 +58,7 @@ def main():
             result = unittest.TextTestRunner(verbosity=2).run(suite)
             return 0 if result.wasSuccessful() and result.testsRun and not result.skipped else 1
         finally:
-            if started:
+            if (data / "postmaster.pid").is_file():
                 run([commands["pg_ctl"], "-D", str(data), "-w", "-m", "immediate", "stop"])
 
 
