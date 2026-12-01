@@ -16,7 +16,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
 
-const projectControlID = "local"
+
 
 func (s *Services) openProjects(ctx context.Context) error {
 	if s.App.NodeStore {
@@ -27,7 +27,7 @@ func (s *Services) openProjects(ctx context.Context) error {
 	} else if err != nil {
 		return err
 	}
-	store, err := sqlite.OpenProjects(ctx, s.Layout.TasksDB, projectControlID, false)
+	store, err := sqlite.OpenProjects(ctx, s.Layout.TasksDB, projectControlID(), false)
 	if err != nil {
 		var api *ports.APIError
 		if errors.As(err, &api) && api.Code == ports.ErrUnsupportedVersion {
@@ -48,7 +48,7 @@ func (s *Services) MigrateProjects(ctx context.Context, cfg auth.Config) (ports.
 	if s.App.NodeStore {
 		return ports.Project{}, contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
-	if err := sqlite.MigrateProjects(ctx, s.Layout.TasksDB, projectControlID); err != nil {
+	if err := sqlite.MigrateProjects(ctx, s.Layout.TasksDB, projectControlID()); err != nil {
 		return ports.Project{}, err
 	}
 	if s.ProjectStore == nil {

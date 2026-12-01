@@ -246,6 +246,8 @@ func runProject(ctx context.Context, opts Options, argv []string) int {
 		return migrateWorkbench(ctx, opts, argv[1:])
 	case "call":
 		return callWorkbench(ctx, opts, argv[1:])
+	case "resources":
+		return runProjectResources(ctx, opts, argv[1:])
 	case "validate":
 		return localSpec(ctx, opts, argv[1:], false)
 	case "recheck", "cleanup":
@@ -383,6 +385,9 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.FromError(err))
 	}
 	if err := opts.Host.ConfigureLocal(cfg); err != nil {
+		return emit(opts, envelope.FromError(err))
+	}
+	if err := openProjectResourceListener(ctx, opts); err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
 	svc := &http.Service{

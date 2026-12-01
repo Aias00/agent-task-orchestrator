@@ -3,7 +3,7 @@
 项目、事项和协作意图由项目所属控制端写入。Go 调用方通过
 `ports.ProjectCommands` 和 `ports.ProjectQueries` 使用
 `application.Projects`。仓储契约是 `ports.ProjectRepository`，SQLite 与
-PostgreSQL 共用存储实现和授权语义。
+PostgreSQL 共用存储实现和授权语义。仓库快照及预览操作见[项目资源与任务预览](project-resources.md)。
 
 ## 接入
 
