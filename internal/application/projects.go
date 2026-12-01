@@ -17,11 +17,14 @@ type Projects struct {
 	Repository        ports.ProjectRepository
 	Tasks             ProjectTaskAuthority
 	ResolveAttachment func(context.Context, ports.Caller, ports.GitAttachment) (string, error)
+	ResourceNode      ports.ProjectResourceNode
+	ResourceAuth      ports.Authorizer
 }
 
 var (
-	_ ports.ProjectCommands = (*Projects)(nil)
-	_ ports.ProjectQueries  = (*Projects)(nil)
+	_ ports.ProjectCommands  = (*Projects)(nil)
+	_ ports.ProjectQueries   = (*Projects)(nil)
+	_ ports.ProjectResources = (*Projects)(nil)
 )
 
 // ProjectIdentityAdmin is intended for trusted host provisioning. Login

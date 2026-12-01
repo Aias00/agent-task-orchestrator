@@ -67,7 +67,7 @@ func MigrateProjects(ctx context.Context, taskDB, controlID string) error {
 			if objects != 0 {
 				return record.Error(ports.ErrUnsupportedVersion)
 			}
-			if _, err := tx.ExecContext(ctx, projectsql.Schema+projectsql.WorkbenchSchema); err != nil {
+			if _, err := tx.ExecContext(ctx, projectsql.Schema+projectsql.WorkbenchSchema+projectsql.ResourcesSchema); err != nil {
 				return err
 			}
 			if err := projectsql.Seed(ctx, projectsql.SQLiteTx{Tx: tx}, control); err != nil {

@@ -29,6 +29,7 @@ type Services struct {
 	Requests     *sqlite.Requests
 	Parents      *sqlite.Parents
 	ProjectStore *sqlite.ProjectStore
+	Projects     *application.Projects
 	ParentEngine *parent.Engine
 	Executor     *runtime.Executor
 	App          *application.Local
