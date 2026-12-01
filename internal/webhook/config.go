@@ -29,13 +29,14 @@ const (
 )
 
 type config struct {
-	Listen       string                 `json:"listen"`
-	StateDir     string                 `json:"state_dir"`
-	ATOURL       string                 `json:"ato_url"`
-	ATOTokenEnv  string                 `json:"ato_token_env"`
-	Feishu       feishuConfig           `json:"feishu"`
-	Routes       map[string]routeConfig `json:"routes,omitempty"`
-	DirectRoutes []routeConfig          `json:"direct_routes,omitempty"`
+	Listen        string                        `json:"listen"`
+	StateDir      string                        `json:"state_dir"`
+	ATOURL        string                        `json:"ato_url"`
+	ATOTokenEnv   string                        `json:"ato_token_env"`
+	Feishu        feishuConfig                  `json:"feishu"`
+	Routes        map[string]routeConfig        `json:"routes,omitempty"`
+	ProjectGroups map[string]projectGroupConfig `json:"project_groups,omitempty"`
+	DirectRoutes  []routeConfig                 `json:"direct_routes,omitempty"`
 }
 
 type feishuConfig struct {
@@ -62,6 +63,7 @@ type settings struct {
 	feishuSecret string
 	routes       map[string]route
 	directRoutes map[string]route
+	groups       map[string]projectGroup
 }
 
 type route struct {
@@ -132,7 +134,7 @@ func compileSettings(cfg config) (settings, error) {
 			return settings{}, err
 		}
 	}
-	if n := len(cfg.Routes) + len(cfg.DirectRoutes); n == 0 || n > 64 {
+	if n := len(cfg.Routes) + len(cfg.DirectRoutes) + len(cfg.ProjectGroups); n == 0 || n > 64 {
 		return settings{}, errors.New("configure between 1 and 64 chat or direct routes")
 	}
 	routes := make(map[string]route, len(cfg.Routes))
@@ -159,9 +161,13 @@ func compileSettings(cfg config) (settings, error) {
 			directRoutes[sender] = r
 		}
 	}
+	groups, err := compileGroups(cfg.ProjectGroups, directRoutes, appSecret)
+	if err != nil {
+		return settings{}, err
+	}
 	adapter := newFeishu(cfg.Feishu.TenantKey, cfg.Feishu.AppID, cfg.Feishu.BotOpenID, key, verify)
 	return settings{listen: cfg.Listen, stateDir: cfg.StateDir, endpoint: endpoint, token: token,
-		feishu: adapter, feishuSecret: appSecret, routes: routes, directRoutes: directRoutes}, nil
+		feishu: adapter, feishuSecret: appSecret, routes: routes, directRoutes: directRoutes, groups: groups}, nil
 }
 
 // routeFor applies the same current grants at admission and when handling a
@@ -181,6 +187,10 @@ func (cfg settings) routeFor(m message) (route, bool) {
 }
 
 func (cfg settings) allows(m message, repo string) bool {
+	if g := cfg.groupFor(m); g != nil {
+		_, allowed := g[repo]
+		return repo == "" || allowed
+	}
 	r, ok := cfg.routeFor(m)
 	return ok && r.repo == repo
 }

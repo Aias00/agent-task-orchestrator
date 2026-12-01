@@ -347,3 +347,69 @@ func TestDirectSenderCanUseUnlistedPrivateChat(t *testing.T) {
 		t.Fatal("revoked sender can still receive a reply")
 	}
 }
+
+func TestPrivateProjectChoiceKeepsOriginalRequest(t *testing.T) {
+	ctx := t.Context()
+	dir := filepath.Join(t.TempDir(), "state")
+	db := openFixtureStore(t, dir, "http://127.0.0.1:8765"+submitPath)
+	cfg := conversationSettings(t)
+	first := fixtureRoute(t, fixtureSpec)
+	secondSpec := strings.ReplaceAll(fixtureSpec, `"demo"`, `"other"`)
+	second, err := compileRoute(routeConfig{[]string{"ou_sender"}, "other", json.RawMessage(secondSpec)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := projectGroup{"demo": first, "other": second}
+	cfg.groups = map[string]projectGroup{"ou_sender": group}
+	h := newIngress(db, cfg)
+	send := func(id, parent, text string) {
+		t.Helper()
+		event := strings.NewReplacer("om_example", id, "oc_example", "oc_private", `"chat_type": "group"`, `"chat_type": "p2p"`, `"message_type":`, fmt.Sprintf(`"parent_id":%q,"message_type":`, parent)).Replace(fixtureEvent(t, id, text))
+		if got := sendFixture(h, encryptFixture(t, event), true); got.Code != 200 {
+			t.Fatalf("callback: %d", got.Code)
+		}
+	}
+	send("om_first", "", "比较 demo 和 other 的说明")
+	if j, err := db.due(ctx, time.Now()); err != nil || j.key != "" {
+		t.Fatalf("ambiguous submission dispatched: %v", err)
+	}
+	prompt, err := db.dueReply(ctx)
+	if err != nil || prompt.id != "om_first" || !strings.Contains(prompt.text, "other") {
+		t.Fatalf("missing choice: %+v, %v", prompt, err)
+	}
+	if err := db.reserveReply(ctx, prompt); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.finishReply(ctx, prompt, inFlight, "sent", "om_question"); err != nil {
+		t.Fatal(err)
+	}
+	send("om_select", "om_question", "other")
+	send("om_select", "om_question", "other")
+	send("om_late", "om_question", "demo")
+	j, err := db.due(ctx, time.Now())
+	if err != nil || !strings.Contains(string(j.request), "比较 demo 和 other 的说明") {
+		t.Fatalf("missing original task: %v", err)
+	}
+	var body struct{ Repo string }
+	if json.Unmarshal(j.request, &body) != nil || body.Repo != "other" {
+		t.Fatalf("wrong project: %s", body.Repo)
+	}
+	if rows := statusFixture(t, dir); len(rows) != 2 {
+		t.Fatalf("choice dispatched more than once: %v", rows)
+	}
+	m := message{provider: "feishu", tenant: cfg.feishu.tenant, app: cfg.feishu.app, sender: "ou_sender", chat: "oc_private", direct: true, parent: "om_select"}
+	tx, err := db.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if repo, err := groupReference(ctx, tx, m); err != nil || repo != "other" {
+		t.Fatalf("follow-up repo: %q, %v", repo, err)
+	}
+	if r, _, ok := group.selectProject("帮我看一下demo的说明"); !ok || r.repo != "demo" {
+		t.Fatal("failed to recognize project")
+	}
+	if _, _, ok := group.selectProject("other-backup"); ok {
+		t.Fatal("matched a partial project name")
+	}
+}

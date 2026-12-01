@@ -27,7 +27,7 @@ type delivery struct {
 type message struct {
 	provider, tenant, app, id, chat, sender, material string
 	kind, parent, root, target                        string
-	direct                                            bool
+	direct, plain                                     bool
 }
 
 type admission struct {
@@ -41,12 +41,17 @@ type admission struct {
 
 const webhookKeyPrefix = "webhook-v1:"
 
-func (r route) freeze(m message) (admission, error) {
+func (m message) key() (string, error) {
 	identity, err := contract.Digest([]string{"ato-webhook-v1", m.provider, m.tenant, m.app, m.id})
+	return webhookKeyPrefix + string(identity), err
+}
+
+func (r route) freeze(m message) (admission, error) {
+	key, err := m.key()
 	if err != nil {
 		return admission{}, err
 	}
-	a := admission{key: webhookKeyPrefix + string(identity), message: m, repo: r.repo}
+	a := admission{key: key, message: m, repo: r.repo}
 	if m.kind != "" {
 		fingerprint, err := contract.Digest([]any{m.chat, m.sender, m.kind, m.parent, m.root, m.target, m.material, m.direct})
 		a.fingerprint, a.request = string(fingerprint), []byte(m.material)
@@ -86,6 +91,7 @@ type ingress struct {
 }
 
 func newIngress(db *store, cfg settings) *ingress {
+	cfg.feishu.groupUsers = cfg.groups
 	cfg.feishu.messaging = cfg.feishuSecret != ""
 	return &ingress{
 		adapters:  map[string]adapter{feishuPath: cfg.feishu},
@@ -141,13 +147,20 @@ func (h *ingress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if m := event.message; m != nil {
-		if route, ok := h.cfg.routeFor(*m); ok {
-			job, err := route.freeze(*m)
+		var err error
+		if group := h.cfg.groupFor(*m); group != nil {
+			err = h.store.admitGroup(ctx, *m, group, time.Now())
+		} else if route, ok := h.cfg.routeFor(*m); ok && !m.plain {
+			var job admission
+			job, err = route.freeze(*m)
 			job.notify = h.messaging && m.kind == ""
-			if err != nil || h.store.admit(ctx, job, time.Now()) != nil {
-				http.Error(w, "admission unavailable", http.StatusServiceUnavailable)
-				return
+			if err == nil {
+				err = h.store.admit(ctx, job, time.Now())
 			}
+		}
+		if err != nil {
+			http.Error(w, "admission unavailable", http.StatusServiceUnavailable)
+			return
 		}
 	}
 	writeJSON(w, struct{}{})

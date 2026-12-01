@@ -32,7 +32,7 @@
 
 只使用私聊时，申请 `im:message.p2p_msg:readonly`，启用机器人能力并订阅 `im.message.receive_v1`。如需受理回执、状态查询和补充材料，再启用前述回信配置。仅私聊无需群消息权限。
 
-从示例配置开始，将 `routes.oc_replace_chat` 对应的完整对象移到顶层数组 `direct_routes` 中，删除原来的 `routes`。对象中保留 `repo`、`spec` 和 `sender_open_ids`，填入该应用下允许发任务的用户 open ID。同一个用户只能出现于一个私聊模板。可以直接使用下面的命令从示例生成这份配置草稿，再填写真实账号和仓库信息。
+需要固定一个默认工程时，从示例配置开始，将 `routes.oc_replace_chat` 对应的完整对象移到顶层数组 `direct_routes` 中，删除原来的 `routes`。对象中保留 `repo`、`spec` 和 `sender_open_ids`，填入该应用下允许发任务的用户 open ID。同一个用户只能出现于一个私聊模板。可以直接使用下面的命令从示例生成这份配置草稿，再填写真实账号和仓库信息。
 
 ```sh
 jq '(.routes.oc_replace_chat) as $route | del(.routes) | .direct_routes = [$route]' examples/feishu-webhook.json
@@ -40,9 +40,33 @@ jq '(.routes.oc_replace_chat) as $route | del(.routes) | .direct_routes = [$rout
 
 授权用户打开与机器人的私聊，直接发送 `/ato run 总结 README`。机器人使用该用户的默认仓库，聊天 ID 从已验签的飞书事件取得。回复受理消息发送“状态”或补充文本，沿用原来的任务。群聊继续使用 `routes` 中的显式聊天授权。若已经为某个私聊配置了显式聊天路由，以该聊天的仓库和人员名单为准。
 
+### 把私聊接到一个工程组
+
+顶层 `project_groups` 可用工作区名称（如 `/Volumes/data`）标识一组工程。每组包含 `sender_open_ids` 和 `projects`；后者由 ATO 已登记的仓库别名映射到各自完整的任务 spec。每份 spec 按该仓库锁定 `repo`、`base_ref`、执行权限和验收条件。同一用户只配置一个私聊入口。目录名仅用于命名，目录内新出现的工程须明确加入。
+
+例如，若组内有 `agent-task-orchestrator` 和 `tetherd`：
+
+- 私聊发送「帮我看一下 tetherd 的 README」，唯一匹配的工程直接受理。工程名按完整别名匹配。
+- 发送「总结 README」或同时提到两个工程，机器人保存这条任务材料并列出可选工程。引用选择提示回复 `tetherd` 即可派发原任务；多条待选请求可分别回复。
+- 涉及比较或迁移时可显式指定执行目标，例如 `/ato run --repo tetherd 比较 tetherd 和 agent-task-orchestrator 的文档`。单次派发只使用所选工程的模板。
+- 回复受理回执查询「状态」或补充材料，会沿用该任务的工程。
+
+配置示例可以从仓库自带模板生成。将生成的两个基线分别改为相应仓库的真实完整提交，并填写实际授权用户和模板。
+
+```sh
+jq '.routes.oc_replace_chat as $r | del(.routes) |
+  .project_groups["/Volumes/data"] = {
+    sender_open_ids: $r.sender_open_ids,
+    projects: {
+      "agent-task-orchestrator": ($r.spec | .repo = "agent-task-orchestrator"),
+      "tetherd": ($r.spec | .repo = "tetherd")
+    }
+  }' examples/feishu-webhook.json
+```
+
 ## 触发与映射
 
-在允许的群聊或单聊中，直接发送 `/ato run 提取 README 的运行要求`。群聊和单聊都无需 @ 机器人，也支持在命令前 @ATO 机器人。普通聊天和发给其他机器人的命令会被忽略。
+在允许的群聊或单聊中，直接发送 `/ato run 提取 README 的运行要求`。群聊和单聊都无需 @ 机器人，也支持在命令前 @ATO 机器人。普通群聊和发给其他机器人的命令会被忽略。
 接收器仅处理当前路由允许的真人发送者的文本命令。
 `<task>` 是最多 2048 个 UTF-8 字节的材料。接收器把它作为 JSON 引号包住的文本追加到
 模板的 `worker_contract.objective`，并标注材料不授予权限。仓库、提交基线、范围、授权、

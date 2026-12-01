@@ -39,6 +39,7 @@ type feishuAdapter struct {
 	encryptKey  string
 	tokenDigest [sha256.Size]byte
 	messaging   bool
+	groupUsers  map[string]projectGroup
 }
 
 func newFeishu(tenant, app, bot, key, token string) feishuAdapter {
@@ -209,6 +210,13 @@ func (a feishuAdapter) normalize(e feishuEnvelope) (delivery, error) {
 		}
 	}
 	material, command := strings.CutPrefix(text, "/ato run ")
+	if !command && in.direct && a.groupUsers[in.sender] != nil && in.parent == "" && in.root == "" {
+		word, _ := splitWord(text)
+		if word != "状态" && word != "补充" && !strings.HasPrefix(text, "/") {
+			in.plain = true
+			material, command = text, true
+		}
+	}
 	material = strings.TrimSpace(material)
 	if !command || !validMaterial(material, maxTaskBytes) {
 		return delivery{}, nil

@@ -45,23 +45,25 @@ func (b binding) waiting() bool {
 
 // A successful status or input inherits the task selected by its direct parent
 // or explicit ID. A pending control can delay a child but cannot select a task.
-const referenceableJob = `(kind='' OR (kind IN ('status','input') AND (
+const referenceableJob = `(kind='' OR (kind='project_choice' AND state='chosen') OR (kind IN ('status','input') AND (
     state IN ('pending','in_flight') OR (state='done' AND outcome IN ('status_read','input_stored')))))`
 
 // Explicit IDs resolve through the original submission. Additional messages
 // in the same conversation must not make this lookup ambiguous.
 func (s *store) bindings(ctx context.Context, c control, id string, explicit bool) ([]binding, error) {
-	const scoped = `SELECT task_id,state,reply_state,next_at FROM jobs
-WHERE provider=? AND tenant=? AND app=? AND chat_id=? AND repo=? AND `
-	var clause string
+	const scope = ` FROM jobs WHERE provider=? AND tenant=? AND app=? AND chat_id=? AND repo=? AND `
 	args := []any{c.provider, c.tenant, c.app, c.chat, c.repo, id}
-	if explicit {
-		clause = `kind='' AND task_id=? AND state IN ('submitted','dispatch_failed')`
-	} else {
-		clause = referenceableJob + ` AND (message_id=? OR (reply_id=? AND reply_state='sent'))`
+	query := "SELECT task_id,state,reply_state,next_at" + scope + `kind='' AND task_id=? AND state IN ('submitted','dispatch_failed')`
+	if !explicit {
+		// A choice links the original question and the bot's prompt to the
+		// submission that won the transaction. Read its current receipt.
+		query = `SELECT child.task_id,child.state,child.reply_state,child.next_at FROM (
+			SELECT CASE WHEN kind='project_choice' THEN explicit_id ELSE key END AS target` + scope +
+			referenceableJob + ` AND (message_id=? OR (reply_id=? AND reply_state='sent'))
+		) AS refs JOIN jobs AS child ON child.key=refs.target`
 		args = append(args, id)
 	}
-	rows, err := s.db.QueryContext(ctx, scoped+clause+" LIMIT 2", args...)
+	rows, err := s.db.QueryContext(ctx, query+" LIMIT 2", args...)
 	if err != nil {
 		return nil, err
 	}

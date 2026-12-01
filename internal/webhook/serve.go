@@ -35,7 +35,12 @@ func Serve(ctx context.Context, configPath string) error {
 	}
 	submitter := newSubmitter(cfg.endpoint, cfg.token)
 	defer submitter.client.CloseIdleConnections()
-	w := worker{db, submitter.submit, time.Now}
+	w := worker{db, func(ctx context.Context, j job) outcome {
+		if j.message.direct && !cfg.allows(j.message, j.repo) {
+			return outcome{state: rejected, code: "route_changed"}
+		}
+		return submitter.submit(ctx, j)
+	}, time.Now}
 	var messaging *conversationWorker
 	if cfg.feishuSecret != "" {
 		replies := &feishuReplies{app: cfg.feishu.app, secret: cfg.feishuSecret,

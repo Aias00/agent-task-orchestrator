@@ -255,6 +255,13 @@ func (s *store) admit(ctx context.Context, a admission, now time.Time) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := insertAdmission(ctx, tx, a, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func insertAdmission(ctx context.Context, tx *sql.Tx, a admission, now time.Time) error {
 	t := now.UnixMilli()
 	m := a.message
 	if m.kind != "" && m.kind != statusCommand && m.target == "" && !m.direct {
@@ -270,7 +277,7 @@ SELECT EXISTS(SELECT 1 FROM jobs WHERE key=?) OR EXISTS(
 			return err
 		}
 	}
-	_, err = tx.ExecContext(ctx, `
+	_, err := tx.ExecContext(ctx, `
 INSERT INTO jobs (key,fingerprint,provider,tenant,app,message_id,chat_id,sender_id,request,state,next_at,admitted_at,updated_at,
                   kind,repo,parent_id,root_id,explicit_id,direct,notify)
 VALUES (?,?,?,?,?,?,?,?,COALESCE(?,X''),?,?,?,?,?,?,?,?,?,?,?)
@@ -279,13 +286,12 @@ ON CONFLICT(key) DO UPDATE SET conflict_count=jobs.conflict_count+1,
 WHERE jobs.fingerprint<>excluded.fingerprint`,
 		a.key, a.fingerprint, m.provider, m.tenant, m.app, m.id, m.chat, m.sender, a.request, pending, t, t, t,
 		m.kind, a.repo, m.parent, m.root, m.target, m.direct, a.notify)
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
+	return err
 }
 
 type job struct {
+	message   message
+	repo      string
 	key       string
 	request   []byte
 	state     string
@@ -296,9 +302,9 @@ type job struct {
 func (s *store) due(ctx context.Context, now time.Time) (job, error) {
 	var j job
 	err := s.db.QueryRowContext(ctx, `
-SELECT key,request,state,attempts,ambiguous FROM jobs
+SELECT key,request,state,attempts,ambiguous,provider,tenant,app,chat_id,sender_id,direct,repo FROM jobs
 WHERE kind='' AND state IN ('pending','retry','in_flight') AND (state='in_flight' OR next_at<=?)
-ORDER BY next_at,admitted_at,key LIMIT 1`, now.UnixMilli()).Scan(&j.key, &j.request, &j.state, &j.attempts, &j.ambiguous)
+ORDER BY next_at,admitted_at,key LIMIT 1`, now.UnixMilli()).Scan(&j.key, &j.request, &j.state, &j.attempts, &j.ambiguous, &j.message.provider, &j.message.tenant, &j.message.app, &j.message.chat, &j.message.sender, &j.message.direct, &j.repo)
 	if errors.Is(err, sql.ErrNoRows) {
 		return job{}, nil
 	}
