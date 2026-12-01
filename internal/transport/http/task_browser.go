@@ -2,9 +2,11 @@ package http
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	_ "embed"
-	"encoding/hex"
+	"encoding/base64"
 	"encoding/json"
 	"html/template"
 	"mime"
@@ -26,30 +28,54 @@ import (
 )
 
 const (
-	browserCookie           = "ato_personal_session"
-	browserLifetime         = 8 * time.Hour
-	maxBrowserSessions      = 512
-	maxSessionsPerPrincipal = 16
+	browserCookie         = "ato_personal_session"
+	browserLifetime       = 8 * time.Hour
+	browserClockSkew      = 30 * time.Second
+	browserSessionVersion = 1
+	maxBrowserRevocations = 2048
 )
 
 type browserSession struct {
+	Version   int               `json:"version"`
+	Principal ports.PrincipalID `json:"principal"`
+	BasePath  string            `json:"base_path"`
+	IssuedAt  int64             `json:"issued_at"`
+	IssuedNS  int32             `json:"issued_ns,omitempty"`
+	ExpiresAt int64             `json:"expires_at"`
+	Nonce     string            `json:"nonce"`
+}
+
+func (s browserSession) issuedUnixNano() int64 {
+	return s.IssuedAt*int64(time.Second) + int64(s.IssuedNS)
+}
+
+type revokedSession struct {
 	principal ports.PrincipalID
-	token     ports.SHA256
-	created   time.Time
-	expires   time.Time
+	issuedNS  int64
+	expiresAt int64
 }
 
 type taskBrowser struct {
 	service  *Service
+	basePath string
 	mu       sync.Mutex
-	sessions map[ports.SHA256]browserSession
+	revoked  map[string]revokedSession
+	cutoff   map[ports.PrincipalID]int64
 }
 
 //go:embed task_browser.html
 var browserHTML string
 
 var taskPage = template.Must(template.New("task-page").Funcs(template.FuncMap{
-	"taskPath": presentation.TaskWebPath,
+	"taskPath": func(basePath string, id ports.TaskID) string {
+		return basePath + presentation.TaskWebPath(id)
+	},
+	"taskRow": func(basePath string, row presentation.TaskSurfaceRow) any {
+		return struct {
+			BasePath string
+			presentation.TaskSurfaceRow
+		}{basePath, row}
+	},
 	"time": func(t *time.Time) string {
 		if t == nil || t.IsZero() {
 			return "未知"
@@ -63,6 +89,7 @@ var taskPage = template.Must(template.New("task-page").Funcs(template.FuncMap{
 }).Parse(browserHTML))
 
 type taskPageData struct {
+	BasePath  string
 	ID        ports.TaskID
 	Question  ports.RequestID
 	Principal ports.PrincipalID
@@ -96,7 +123,7 @@ func (b *taskBrowser) serve(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	page := taskPageData{ID: ports.TaskID(id)}
+	page := taskPageData{BasePath: b.basePath, ID: ports.TaskID(id)}
 	current, session := b.principal(r, ports.OpTaskSurface)
 	page.Principal = current.Name
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
@@ -151,12 +178,12 @@ func (b *taskBrowser) serve(w http.ResponseWriter, r *http.Request) {
 				renderTaskPage(w, http.StatusUnauthorized, page)
 				return
 			}
-			b.remove(session)
 			if !b.login(w, p, strings.HasPrefix(origin[0], "https://")) {
 				http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
 				return
 			}
-			http.Redirect(w, r, presentation.TaskQuestionWebPath(page.ID, page.Question), http.StatusSeeOther)
+			b.revoke(session)
+			http.Redirect(w, r, b.basePath+presentation.TaskQuestionWebPath(page.ID, page.Question), http.StatusSeeOther)
 			return
 		}
 		if current.Name == "" {
@@ -164,10 +191,8 @@ func (b *taskBrowser) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.PostForm.Get("action") == "logout" {
-			b.remove(session)
-			http.SetCookie(w, &http.Cookie{Name: browserCookie, Path: "/", MaxAge: -1,
-				HttpOnly: true, Secure: strings.HasPrefix(origin[0], "https://"), SameSite: http.SameSiteLaxMode})
-			http.Redirect(w, r, presentation.TaskWebPath(page.ID), http.StatusSeeOther)
+			b.logout(w, session, strings.HasPrefix(origin[0], "https://"))
+			http.Redirect(w, r, b.basePath+presentation.TaskWebPath(page.ID), http.StatusSeeOther)
 			return
 		}
 		b.mutate(ctx, w, r, caller, page)
@@ -283,73 +308,169 @@ func isFormURLEncoded(r *http.Request) bool {
 	return err == nil && media == "application/x-www-form-urlencoded"
 }
 
-func (b *taskBrowser) principal(r *http.Request, required ports.Operation) (auth.Principal, ports.SHA256) {
-	cookie, err := r.Cookie(browserCookie)
-	if err != nil || len(cookie.Value) != 64 {
-		return auth.Principal{}, ""
+func (b *taskBrowser) sessionCookie(secure bool) *http.Cookie {
+	c := &http.Cookie{Name: browserCookie, Path: "/", HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode}
+	if b.basePath != "" {
+		c.Name += "_" + strings.TrimPrefix(b.basePath, "/")
+		c.Path = b.basePath
 	}
-	key := contract.SHA256([]byte(cookie.Value))
-	b.mu.Lock()
-	s := b.sessions[key]
-	b.mu.Unlock()
-	p := b.service.Config.Principals[s.principal]
-	if !p.Personal || !p.HasScope(required) || !time.Now().Before(s.expires) ||
-		contract.SHA256([]byte(p.Token)) != s.token {
-		return auth.Principal{}, key
-	}
-	if !b.activeSession(r.Context(), p) {
-		return auth.Principal{}, key
-	}
-	return p, key
+	return c
 }
 
-func (b *taskBrowser) remove(key ports.SHA256) {
+func browserSessionMAC(payload, token string) []byte {
+	key := sha256.Sum256([]byte("ato-browser-session-v1:" + token))
+	mac := hmac.New(sha256.New, key[:])
+	_, _ = mac.Write([]byte(payload))
+	return mac.Sum(nil)
+}
+
+func (b *taskBrowser) principal(r *http.Request, required ports.Operation) (auth.Principal, browserSession) {
+	cookie, err := r.Cookie(b.sessionCookie(false).Name)
+	if err != nil || len(cookie.Value) > 4096 {
+		return auth.Principal{}, browserSession{}
+	}
+	payload, signature, ok := strings.Cut(cookie.Value, ".")
+	if !ok {
+		return auth.Principal{}, browserSession{}
+	}
+	encoded := base64.RawURLEncoding
+	raw, err := encoded.DecodeString(payload)
+	var session browserSession
+	if err != nil || json.Unmarshal(raw, &session) != nil {
+		return auth.Principal{}, browserSession{}
+	}
+	p := b.service.Config.Principals[session.Principal]
+	now := time.Now().Unix()
+	if !p.Personal || p.Token == "" || p.Name != session.Principal ||
+		session.Version != browserSessionVersion || session.BasePath != b.basePath || session.Nonce == "" ||
+		session.IssuedNS < 0 || session.IssuedNS >= int32(time.Second) ||
+		session.IssuedAt > now+int64(browserClockSkew/time.Second) || session.ExpiresAt <= now ||
+		session.ExpiresAt != session.IssuedAt+int64(browserLifetime/time.Second) {
+		return auth.Principal{}, browserSession{}
+	}
+	provided, err := encoded.Strict().DecodeString(signature)
+	if err != nil || !hmac.Equal(provided, browserSessionMAC(payload, p.Token)) {
+		return auth.Principal{}, browserSession{}
+	}
+	issuedNS := session.issuedUnixNano()
+	b.mu.Lock()
+	revoked := b.revoked[session.Nonce].expiresAt > now ||
+		(b.cutoff != nil && b.cutoff[session.Principal] > 0 && issuedNS <= b.cutoff[session.Principal])
+	b.mu.Unlock()
+	if revoked {
+		return auth.Principal{}, browserSession{}
+	}
+	if !p.HasScope(required) || !b.activeSession(r.Context(), p) {
+		return auth.Principal{}, session
+	}
+	return p, session
+}
+
+func (b *taskBrowser) revoke(session browserSession) {
+	now := time.Now().Unix()
+	if session.ExpiresAt <= now || session.Nonce == "" || session.Principal == "" {
+		return
+	}
+	lifetimeSec := int64(browserLifetime / time.Second)
+	issuedNS := session.issuedUnixNano()
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	delete(b.sessions, key)
+	if b.revoked == nil {
+		b.revoked = make(map[string]revokedSession)
+	}
+	if b.cutoff == nil {
+		b.cutoff = make(map[ports.PrincipalID]int64)
+	}
+	for principal, cut := range b.cutoff {
+		if cut/int64(time.Second)+lifetimeSec <= now {
+			delete(b.cutoff, principal)
+		}
+	}
+	for nonce, entry := range b.revoked {
+		if entry.expiresAt <= now || (b.cutoff[entry.principal] > 0 && entry.issuedNS <= b.cutoff[entry.principal]) {
+			delete(b.revoked, nonce)
+		}
+	}
+	if b.cutoff[session.Principal] > 0 && issuedNS <= b.cutoff[session.Principal] {
+		return
+	}
+	if _, listed := b.revoked[session.Nonce]; !listed && len(b.revoked) >= maxBrowserRevocations {
+		// Compact the principal holding the most revocations into a per-principal
+		// cutoff so evicted logged-out cookies remain rejected until expiry.
+		counts := make(map[ports.PrincipalID]int)
+		earliest := make(map[ports.PrincipalID]int64)
+		for _, entry := range b.revoked {
+			counts[entry.principal]++
+			if prev, ok := earliest[entry.principal]; !ok || entry.issuedNS < prev {
+				earliest[entry.principal] = entry.issuedNS
+			}
+		}
+		var victim ports.PrincipalID
+		for principal, count := range counts {
+			if victim == "" || count > counts[victim] ||
+				(count == counts[victim] && (earliest[principal] < earliest[victim] ||
+					(earliest[principal] == earliest[victim] && principal < victim))) {
+				victim = principal
+			}
+		}
+		if cut := earliest[victim]; cut > b.cutoff[victim] {
+			b.cutoff[victim] = cut
+		}
+		for nonce, entry := range b.revoked {
+			if entry.principal == victim && entry.issuedNS <= b.cutoff[victim] {
+				delete(b.revoked, nonce)
+			}
+		}
+		if b.cutoff[session.Principal] > 0 && issuedNS <= b.cutoff[session.Principal] {
+			return
+		}
+	}
+	b.revoked[session.Nonce] = revokedSession{
+		principal: session.Principal,
+		issuedNS:  issuedNS,
+		expiresAt: session.ExpiresAt,
+	}
+}
+
+func (b *taskBrowser) logout(w http.ResponseWriter, session browserSession, secure bool) {
+	b.revoke(session)
+	cookie := b.sessionCookie(secure)
+	cookie.MaxAge = -1
+	http.SetCookie(w, cookie)
 }
 
 func (b *taskBrowser) login(w http.ResponseWriter, p auth.Principal, secure bool) bool {
-	var raw [32]byte
-	rand.Read(raw[:])
-	value := hex.EncodeToString(raw[:])
-	now := time.Now()
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	owned := 0
-	for key, session := range b.sessions {
-		if !now.Before(session.expires) {
-			delete(b.sessions, key)
-			continue
-		}
-		if session.principal == p.Name {
-			owned++
-		}
-	}
-	for owned >= maxSessionsPerPrincipal {
-		var oldestKey ports.SHA256
-		var oldestTime time.Time
-		found := false
-		for key, session := range b.sessions {
-			if session.principal != p.Name {
-				continue
-			}
-			if !found || session.created.Before(oldestTime) || (session.created.Equal(oldestTime) && key < oldestKey) {
-				oldestKey, oldestTime, found = key, session.created, true
-			}
-		}
-		if !found {
-			break
-		}
-		delete(b.sessions, oldestKey)
-		owned--
-	}
-	if len(b.sessions) >= maxBrowserSessions {
+	var nonce [32]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
 		return false
 	}
-	expires := now.Add(browserLifetime)
-	b.sessions[contract.SHA256([]byte(value))] = browserSession{p.Name, contract.SHA256([]byte(p.Token)), now, expires}
-	http.SetCookie(w, &http.Cookie{Name: browserCookie, Value: value, Path: "/", Expires: expires,
-		HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode})
+	encoded := base64.RawURLEncoding
+	now := time.Now()
+	ts := now.UnixNano()
+	b.mu.Lock()
+	if b.cutoff != nil && ts <= b.cutoff[p.Name] {
+		ts = b.cutoff[p.Name] + 1
+	}
+	b.mu.Unlock()
+	issuedAt := ts / int64(time.Second)
+	issuedNS := int32(ts % int64(time.Second))
+	if issuedAt > now.Unix()+int64(browserClockSkew/time.Second) {
+		return false
+	}
+	expiresAt := issuedAt + int64(browserLifetime/time.Second)
+	session := browserSession{
+		Version: browserSessionVersion, Principal: p.Name, BasePath: b.basePath,
+		IssuedAt: issuedAt, IssuedNS: issuedNS, ExpiresAt: expiresAt,
+		Nonce: encoded.EncodeToString(nonce[:]),
+	}
+	raw, err := json.Marshal(session)
+	if err != nil {
+		return false
+	}
+	payload := encoded.EncodeToString(raw)
+	cookie := b.sessionCookie(secure)
+	cookie.Value = payload + "." + encoded.EncodeToString(browserSessionMAC(payload, p.Token))
+	cookie.Expires = time.Unix(expiresAt, 0)
+	http.SetCookie(w, cookie)
 	return true
 }

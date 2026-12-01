@@ -407,6 +407,16 @@ func runTaskStyle(ctx context.Context, opts Options, op ports.Operation, argv []
 	return emit(opts, res)
 }
 
+func httpBasePathFlag(fs *flag.FlagSet) *string {
+	var basePath string
+	fs.Func("base-path", "mount HTTP routes under a single path segment such as /cluster", func(value string) error {
+		var err error
+		basePath, err = http.NormalizeBasePath(value)
+		return err
+	})
+	return &basePath
+}
+
 func runServe(ctx context.Context, opts Options, argv []string) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
@@ -416,6 +426,7 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 	fs.StringVar(&uds, "uds", "", "")
 	fs.StringVar(&configPath, "config", "", "")
 	fs.StringVar(&automationPath, "automation-config", "", "")
+	basePath := httpBasePathFlag(fs)
 	if err := fs.Parse(argv); err != nil || fs.NArg() != 0 || opts.Host == nil {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
@@ -437,10 +448,11 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.FromError(err))
 	}
 	svc := &http.Service{
-		Config:  cfg,
-		Gateway: opts.Gateway,
-		Ops:     catalog.ServerOperations(ports.LocalAuthority, opts.Gateway.Backend.Automation),
-		MCPPath: "/mcp",
+		Config:   cfg,
+		Gateway:  opts.Gateway,
+		Ops:      catalog.ServerOperations(ports.LocalAuthority, opts.Gateway.Backend.Automation),
+		MCPPath:  "/mcp",
+		BasePath: *basePath,
 	}
 	handler := svc.NewHandler()
 	stopProjects := startProjectDispatch(ctx, opts, opts.Gateway.Backend.Projects)

@@ -1,8 +1,8 @@
 # Standalone, cluster and node HTTP on one loopback port
 
-Run each selected ATO role in its own supervised process and put Apache httpd
-2.4 in front of the Unix sockets. Use the existing `server` or `cluster` extra
-for the roles you run. The [Apache configuration](../examples/cluster/colocated-httpd.conf)
+Run each selected role with the Go `ato` executable in its own supervised process
+and put Apache httpd 2.4 in front of the Unix sockets.
+The [Apache configuration](../examples/cluster/colocated-httpd.conf)
 listens at `127.0.0.1:8765` and requires that exact incoming Host, including the
 port. Apache passes through Host, Authorization, and backend status codes. Use
 this HTTP listener for local clients or a trusted tunnel. Keep the example
@@ -11,9 +11,9 @@ over untrusted networks. [Apache mod_proxy directives](https://httpd.apache.org/
 
 | Client path | Backend path |
 | --- | --- |
-| `/api/v1/...`, `/mcp`, `/health` | Same path on standalone |
-| `/cluster/api/v1/...`, `/cluster/mcp`, `/cluster/health` | `/api/v1/...`, `/mcp`, `/health` on cluster |
-| `/cluster` or `/cluster/` | `/` on cluster |
+| `/api/v1/...`, `/mcp`, `/health`, `/workbench`, `/tasks/{id}` | Same path on standalone |
+| `/cluster/api/v1/...`, `/cluster/mcp`, `/cluster/health`, `/cluster/workbench`, `/cluster/tasks/{id}` | Same path on cluster |
+| `/cluster` or `/cluster/` | `/cluster/` on cluster |
 | `/node/v1/rpc` | `/node/v1/rpc` on node |
 
 `/clustered` and other paths outside the exact `/cluster` segment use the
@@ -59,9 +59,19 @@ task IDs and authorization policies still apply.
 
    ```sh
    ato serve --config /etc/ato/server.json --uds /run/ato/standalone/http.sock
-   ato cluster serve --config /etc/ato/control.json --uds /run/ato/cluster/http.sock
+   ato cluster serve --config /etc/ato/control.json --uds /run/ato/cluster/http.sock --base-path /cluster
    ato node serve --config /etc/ato/node.json --uds /run/ato/node/http.sock
    ```
+
+   Apache preserves `/cluster` on upstream requests. The cluster service uses
+   that mount path in browser links and scopes its session cookie to `/cluster`.
+   For browser sign-in over the local listener, include `http://127.0.0.1:8765`
+   in `allowed_origins` for each browser-facing service. The standalone
+   workbench and task pages are available at `/workbench` and `/tasks/{id}`.
+
+   A cluster browser session works across controllers with the same mount path
+   and personal principal token. Signing out clears the browser cookie and
+   revokes that session in the controller's bounded local revocation cache.
 
 5. When the controller and scheduler are colocated with the node, their node
    registry entry can use `"url": "http://127.0.0.1:8765"` with `"allow_http": true`.
@@ -81,8 +91,11 @@ left by an interrupted process when the kernel refuses a connection. An unknown
 socket or unsafe filesystem entry blocks startup. After stopping all contenders,
 verify ownership and inactivity before manually removing an unrecognized entry.
 
-`--uds` is exclusive with explicit `--host`, `--port`, `--tls-cert`, and
-`--tls-key` options. Direct TCP serving still defaults to `127.0.0.1:8765`. The
+`--uds` cannot be combined with `--tls-cert` or `--tls-key`, and ignores
+`--host` and `--port` when opening the Unix socket. The Apache example listens
+on `127.0.0.1:8765`, while direct Go TCP listeners default to `127.0.0.1:8787`
+for standalone (`ato serve`), `127.0.0.1:8788` for cluster
+(`ato cluster serve`), and `127.0.0.1:8799` for node (`ato node serve`). The
 cluster and node launchers can still use their existing paired TLS settings.
 
 ## Keep existing HTTPS tunnel URLs

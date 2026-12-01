@@ -1,9 +1,11 @@
 "use strict";
 
-const apiRoot = "/workbench/api/v1";
 const content = document.querySelector("#content");
 const statusLine = document.querySelector("#status");
 const navigation = document.querySelector("#navigation");
+const basePath = navigation.dataset.basePath;
+const workbenchPath = basePath + "/workbench";
+const apiRoot = workbenchPath + "/api/v1";
 const writable = navigation.dataset.write === "true";
 const stages = {
   triage: "待梳理", development: "开发", review: "审阅",
@@ -49,6 +51,7 @@ const enc = encodeURIComponent;
 const issuePath = id => "/issues/" + enc(id);
 const projectPath = id => "/projects/" + enc(id);
 const taskPath = (issue, root) => issuePath(issue) + "/tasks/" + enc(root);
+const taskWebPath = id => basePath + "/tasks/" + enc(id);
 const csv = s => s.split(",").map(v => v.trim()).filter(Boolean);
 
 async function request(path, { method = "GET", body, requestID } = {}) {
@@ -168,7 +171,7 @@ async function inbox(panel, kind = "", showSnoozed = false) {
       const card = el("article", "", el("h3", item.title), el("p", inboxKinds[item.kind]));
       card.append(button("打开事项", open));
       if (item.task_id) {
-        const url = "/tasks/" + enc(item.task_id);
+        const url = taskWebPath(item.task_id);
         const question = enc(item.question_id || "");
         card.append(" ", link("打开任务", question ? url + "?question=" + question + "#" + question : url));
       }
@@ -462,7 +465,7 @@ function insightRunCard(r) {
     ? formatMoney(r.currency, r.native_cost)
     : r.estimate ? formatMoney(r.estimate.currency, r.estimate.amount) + " · 估算 · " + r.estimate.price_version : "未知";
   return el("article", "", el("h3", r.agent || [r.provider, r.model].filter(Boolean).join("/") || "未记录 Agent"),
-    link(r.task_id, "/tasks/" + enc(r.task_id)), el("p", r.run_id),
+    link(r.task_id, taskWebPath(r.task_id)), el("p", r.run_id),
     el("p", [r.state, r.failure].filter(Boolean).join(" · ")),
     el("p", "输入 " + unknown(r.input_tokens) + " · 输出 " + unknown(r.output_tokens) +
       " · 缓存读 " + unknown(r.cache_read_tokens) + " · 缓存写 " + unknown(r.cache_write_tokens)),
@@ -480,7 +483,7 @@ function executionTimeline(path, root, row, addEvent) {
     const hostPage = await request(path + query({ operation: "evidence", section: "execution_timeline", child_task_id: child, cursor }));
     for (const event of hostPage.events) {
       const caption = runtimeEventNames[event.kind] || event.kind;
-      addEvent(el("article", "", el("h3", caption), link(row.name || row.task_id, "/tasks/" + enc(row.task_id)),
+      addEvent(el("article", "", el("h3", caption), link(row.name || row.task_id, taskWebPath(row.task_id)),
         styled("p", "muted", [new Date(event.at).toLocaleString(), event.run_id].filter(Boolean).join(" · "))), event.at);
     }
     cursor = String(hostPage.next_cursor);
@@ -583,7 +586,7 @@ function taskRow(issue, item, row, member, details) {
   const child = row.task_id === item.root_task_id ? "" : row.task_id;
   const controls = new Set(row.next_actions?.map(action => action.operation));
   const section = el("section", "", el("h3", row.name || row.kind),
-    link(row.task_id, "/tasks/" + enc(row.task_id)),
+    link(row.task_id, taskWebPath(row.task_id)),
     el("p", [row.status, row.reason, row.responsible, row.run_id, row.evidence_at].filter(Boolean).join(" · ")));
   if (row.product) section.append(el("p", [row.product.product_id, row.product.commit].filter(Boolean).join(" · ")));
   if (row.inputs) section.append(el("p", "材料已存储修订 " + row.inputs.stored_revision + " · 已覆盖 " + (row.inputs.coverage?.revision ?? "未知")));
@@ -607,7 +610,7 @@ function taskRow(issue, item, row, member, details) {
     const actions = styled("div", "actions");
     for (const question of row.questions || []) {
       if (controls.has("answer")) {
-        actions.append(group("回答问题", link(question.text || question.question_id, "/tasks/" + enc(row.task_id) + "?question=" + enc(question.question_id)),
+        actions.append(group("回答问题", link(question.text || question.question_id, taskWebPath(row.task_id) + "?question=" + enc(question.question_id)),
           form([field("回答", "answer", "", "textarea")], "提交回答",
             execute("answer", f => ({ answer: f.get("answer"), question_id: question.question_id })))));
       }
@@ -698,7 +701,7 @@ function draftEdit(draft, projects) {
 }
 
 function openIssue(id) {
-  const url = "/workbench?issue=" + enc(id);
+  const url = workbenchPath + "?issue=" + enc(id);
   if (location.pathname + location.search !== url) history.pushState(null, "", url);
   return show(issueDetail, id);
 }
@@ -710,7 +713,7 @@ const screens = { inbox, projects, drafts };
 navigation.addEventListener("click", event => {
   const page = screens[event.target.dataset.screen];
   if (page) run(() => {
-    if (location.search) history.pushState(null, "", "/workbench");
+    if (location.search) history.pushState(null, "", workbenchPath);
     return show(page);
   });
 });

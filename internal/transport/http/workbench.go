@@ -118,20 +118,19 @@ func (b *taskBrowser) serveWorkbench(w http.ResponseWriter, r *http.Request) {
 				message, status = "个人凭据无效。", http.StatusUnauthorized
 				break
 			}
-			b.remove(session)
 			if !b.login(w, loggedIn, secure) {
 				http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
 				return
 			}
+			b.revoke(session)
 		case "logout":
-			b.remove(session)
-			http.SetCookie(w, &http.Cookie{Name: browserCookie, Path: "/", MaxAge: -1, HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode})
+			b.logout(w, session, secure)
 		default:
 			http.Error(w, "Bad request", http.StatusBadRequest)
 			return
 		}
 		if status == http.StatusOK {
-			target := workbenchPath
+			target := b.basePath + workbenchPath
 			if issueID != "" {
 				target += "?issue=" + issueID
 			}
@@ -150,9 +149,10 @@ func (b *taskBrowser) serveWorkbench(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_ = workbenchPage.Execute(w, struct {
+		BasePath  string
 		Principal ports.PrincipalID
 		Message   string
 		Issue     string
 		Write     bool
-	}{p.Name, message, issueID, p.HasScope(catalog.IssueCreate)})
+	}{b.basePath, p.Name, message, issueID, p.HasScope(catalog.IssueCreate)})
 }

@@ -2,14 +2,21 @@ package http
 
 import (
 	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
@@ -43,7 +50,7 @@ func testBrowserService() (*Service, *taskBrowser) {
 		Gateway: gw,
 		Ops:     catalog.ServerOperations(ports.LocalAuthority, false),
 	}
-	b := &taskBrowser{service: svc, sessions: make(map[ports.SHA256]browserSession)}
+	b := &taskBrowser{service: svc}
 	return svc, b
 }
 
@@ -71,60 +78,109 @@ func TestBrowserPrincipalChecksRequiredScope(t *testing.T) {
 	}
 }
 
-func TestBrowserSessionQuotaPerPrincipal(t *testing.T) {
+func TestBrowserLoginsDoNotConsumeSessionState(t *testing.T) {
 	_, b := testBrowserService()
 	alice := b.service.Config.Principals["alice"]
-	bob := b.service.Config.Principals["bob"]
-
-	var firstCookie, lastCookie *http.Cookie
-	for i := 0; i < maxSessionsPerPrincipal+10; i++ {
+	var firstCookie *http.Cookie
+	for i := range 513 {
 		rec := httptest.NewRecorder()
 		if !b.login(rec, alice, false) {
 			t.Fatalf("login %d for alice failed unexpectedly", i)
 		}
-		c := rec.Result().Cookies()[0]
 		if i == 0 {
-			firstCookie = c
+			firstCookie = rec.Result().Cookies()[0]
 		}
-		lastCookie = c
+	}
+	if len(b.revoked) != 0 {
+		t.Fatal("signing in added a revocation")
+	}
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8787/workbench", nil)
+	req.AddCookie(firstCookie)
+	if p, _ := b.principal(req, catalog.ProjectList); p.Name != alice.Name {
+		t.Fatalf("expected first cookie to remain valid, got %q", p.Name)
+	}
+}
+
+func TestBrowserRevocationsStayBounded(t *testing.T) {
+	svc, _ := testBrowserService()
+	svc.Gateway.Backend.Projects = &application.Projects{Repository: &browserProjectRepository{active: true}}
+	h := svc.NewHandler()
+	alice := svc.Config.Principals["alice"]
+	bob := svc.Config.Principals["bob"]
+
+	// Retain a real logged-out cookie for Alice and verify it never becomes valid again.
+	aliceLogin := sendBrowserRequest(h, "/workbench", url.Values{"action": {"login"}, "credential": {alice.Token}})
+	aliceLoggedOut := browserResponseCookie(t, aliceLogin, "/workbench")
+	_ = browserResponseCookie(t, sendBrowserRequest(h, "/workbench", url.Values{"action": {"logout"}}, aliceLoggedOut), "/workbench")
+	if w := sendBrowserRequest(h, "/workbench", nil, aliceLoggedOut); w.Code != http.StatusUnauthorized {
+		t.Fatalf("logged-out cookie accepted before overflow: %d", w.Code)
 	}
 
-	b.mu.Lock()
-	total := len(b.sessions)
-	b.mu.Unlock()
-	if total != maxSessionsPerPrincipal {
-		t.Fatalf("expected alice capped at %d sessions, got %d", maxSessionsPerPrincipal, total)
+	// Have Alice log in and out across the revocation cache capacity; every retained
+	// logged-out cookie must remain rejected while a fresh login succeeds.
+	_, b := testBrowserService()
+	loginCookie := func(p auth.Principal) (*http.Cookie, browserSession) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		if !b.login(rec, p, false) {
+			t.Fatalf("login failed for %s", p.Name)
+		}
+		cookie := rec.Result().Cookies()[0]
+		req := httptest.NewRequest(http.MethodGet, browserTestOrigin+"/workbench", nil)
+		req.AddCookie(cookie)
+		got, sess := b.principal(req, catalog.ProjectList)
+		if got.Name != p.Name {
+			t.Fatalf("fresh cookie rejected for %s", p.Name)
+		}
+		return cookie, sess
 	}
+	retainedCookie, retainedSess := loginCookie(alice)
+	b.revoke(retainedSess)
+	bobActiveCookie, _ := loginCookie(bob)
 
-	// Oldest cookie was evicted; newest remains valid.
-	reqOld := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8787/workbench", nil)
-	reqOld.AddCookie(firstCookie)
-	if p, _ := b.principal(reqOld, catalog.ProjectList); p.Name != "" {
-		t.Fatalf("expected oldest evicted session to be invalid, got %q", p.Name)
+	now := time.Now().Unix()
+	b.revoked["expired"] = revokedSession{principal: alice.Name, issuedNS: (now - int64(browserLifetime/time.Second) - 10) * int64(time.Second), expiresAt: now - 1}
+	for i := 1; i < maxBrowserRevocations; i++ {
+		b.revoked["fill-"+strconv.Itoa(i)] = revokedSession{
+			principal: alice.Name,
+			issuedNS:  retainedSess.issuedUnixNano() + int64(i),
+			expiresAt: retainedSess.ExpiresAt,
+		}
 	}
-	reqNew := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8787/workbench", nil)
-	reqNew.AddCookie(lastCookie)
-	if p, _ := b.principal(reqNew, catalog.ProjectList); p.Name != "alice" {
-		t.Fatalf("expected newest session to remain valid, got %q", p.Name)
+	// Trigger compaction by revoking one more Alice session.
+	latestCookie, latestSess := loginCookie(alice)
+	b.revoke(latestSess)
+	if len(b.revoked) > maxBrowserRevocations {
+		t.Fatalf("revocation cache exceeded bound: %d > %d", len(b.revoked), maxBrowserRevocations)
 	}
-
-	// Another principal is unaffected and can still sign in.
-	recBob := httptest.NewRecorder()
-	if !b.login(recBob, bob, false) {
-		t.Fatal("expected bob login to succeed")
+	if _, ok := b.revoked["expired"]; ok {
+		t.Fatal("expired revocation entry was not pruned")
 	}
-	reqBob := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8787/workbench", nil)
-	reqBob.AddCookie(recBob.Result().Cookies()[0])
-	if p, _ := b.principal(reqBob, catalog.ProjectList); p.Name != "bob" {
-		t.Fatalf("expected bob session to be valid, got %q", p.Name)
+	// The retained logged-out cookie (even though evicted from the nonce map) must still be rejected via cutoff.
+	for _, old := range []*http.Cookie{retainedCookie, latestCookie} {
+		req := httptest.NewRequest(http.MethodGet, browserTestOrigin+"/workbench", nil)
+		req.AddCookie(old)
+		if p, _ := b.principal(req, catalog.ProjectList); p.Name != "" {
+			t.Fatal("evicted logged-out cookie became valid again")
+		}
+	}
+	// Bob's unrelated active session must remain untouched by Alice's compaction.
+	bobReq := httptest.NewRequest(http.MethodGet, browserTestOrigin+"/workbench", nil)
+	bobReq.AddCookie(bobActiveCookie)
+	if p, _ := b.principal(bobReq, catalog.ProjectList); p.Name != bob.Name {
+		t.Fatal("Alice compaction invalidated Bob's active session")
+	}
+	// A fresh login for Alice must immediately succeed even in the same second.
+	freshCookie, _ := loginCookie(alice)
+	freshReq := httptest.NewRequest(http.MethodGet, browserTestOrigin+"/workbench", nil)
+	freshReq.AddCookie(freshCookie)
+	if p, _ := b.principal(freshReq, catalog.ProjectList); p.Name != alice.Name {
+		t.Fatal("fresh login after compaction was rejected")
 	}
 }
 
 func TestWorkbenchFormContentTypeWithCharset(t *testing.T) {
 	svc, b := testBrowserService()
-	// Projects must be nil here so activeSession returns true without a DB;
-	// test serveWorkbench directly.
-	_ = (*application.Projects)(nil)
 	form := url.Values{
 		"action":     {"login"},
 		"credential": {"alice-secret-token-value"},
@@ -153,5 +209,374 @@ func TestWorkbenchFormContentTypeWithCharset(t *testing.T) {
 	badReq.Header.Set("Content-Type", "text/plain; charset=utf-8")
 	if _, err := svc.parseRequest(badReq, rt, nil); err == nil {
 		t.Fatalf("expected non-JSON Content-Type to be rejected")
+	}
+}
+
+const (
+	browserTestOrigin   = "http://127.0.0.1:8787"
+	browserTestTaskPath = "/tasks/task-00000000000000000000000000000001"
+	browserTestQuestion = "request-00000000000000000000000000000002"
+	browserTestIssue    = "issue-00000000000000000000000000000003"
+)
+
+type browserProjectRepository struct {
+	ports.ProjectRepository
+	ports.ProjectReadTx
+	active bool
+}
+
+func (repo *browserProjectRepository) Control() ports.TaskControl {
+	return ports.TaskControl{Authority: ports.LocalAuthority}
+}
+
+func (repo *browserProjectRepository) Read(_ context.Context, read func(ports.ProjectReadTx) error) error {
+	return read(repo)
+}
+
+func (repo *browserProjectRepository) Identity(id ports.VerifiedIdentity) (ports.PrincipalID, error) {
+	if repo.active && id.Issuer == "ato-config" {
+		return ports.PrincipalID(id.Subject), nil
+	}
+	return "", &ports.APIError{Code: ports.ErrNotFound}
+}
+
+func (repo *browserProjectRepository) Principal(id ports.PrincipalID) (ports.ProjectPrincipal, error) {
+	return ports.ProjectPrincipal{ID: id, Active: repo.active}, nil
+}
+
+func (repo *browserProjectRepository) Projects(ports.PrincipalID, ports.WorkspaceID) ([]ports.Project, error) {
+	return []ports.Project{}, nil
+}
+
+func sendBrowserRequest(handler http.Handler, path string, form url.Values, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+	method := http.MethodGet
+	if form != nil {
+		method = http.MethodPost
+	}
+	req := httptest.NewRequest(method, browserTestOrigin+path, strings.NewReader(form.Encode()))
+	if form != nil {
+		req.Header.Set("Origin", browserTestOrigin)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	for _, cookie := range cookies {
+		req.AddCookie(cookie)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func browserResponseCookie(t *testing.T, rec *httptest.ResponseRecorder, location string) *http.Cookie {
+	t.Helper()
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != location {
+		t.Fatalf("expected redirect to %q, got %d %q: %s", location, rec.Code, rec.Header().Get("Location"), rec.Body)
+	}
+	cookies := rec.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatalf("expected one Set-Cookie, got %d", len(cookies))
+	}
+	return cookies[0]
+}
+
+func TestBrowserSessionAcrossServices(t *testing.T) {
+	first, _ := testBrowserService()
+	second, _ := testBrowserService()
+	firstRepo := &browserProjectRepository{active: true}
+	first.Gateway.Backend.Projects = &application.Projects{Repository: firstRepo}
+	second.Gateway.Backend.Projects = &application.Projects{Repository: &browserProjectRepository{active: true}}
+	a, b := first.NewHandler(), second.NewHandler()
+	alice := first.Config.Principals["alice"]
+
+	login := sendBrowserRequest(a, browserTestTaskPath, url.Values{
+		"action": {"login"}, "credential": {alice.Token}, "question_id": {browserTestQuestion},
+	})
+	cookie := browserResponseCookie(t, login, browserTestTaskPath+"?question="+browserTestQuestion+"#"+browserTestQuestion)
+	if cookie.Name != browserCookie || cookie.Path != "/" || cookie.SameSite != http.SameSiteLaxMode || !cookie.HttpOnly || cookie.Secure {
+		t.Fatalf("unexpected root session cookie attributes: %+v", cookie)
+	}
+	if w := sendBrowserRequest(b, "/workbench", nil, cookie); w.Code != http.StatusOK {
+		t.Fatalf("second controller rejected the first controller's cookie: %d", w.Code)
+	}
+	logout := sendBrowserRequest(b, browserTestTaskPath, url.Values{"action": {"logout"}}, cookie)
+	deleted := browserResponseCookie(t, logout, browserTestTaskPath)
+	if deleted.Name != cookie.Name || deleted.Path != cookie.Path || deleted.MaxAge >= 0 {
+		t.Fatalf("logout did not delete the session cookie: %+v", deleted)
+	}
+	if w := sendBrowserRequest(b, "/workbench", nil, cookie); w.Code != http.StatusUnauthorized {
+		t.Fatalf("logout replay on the same controller returned %d", w.Code)
+	}
+	if w := sendBrowserRequest(a, "/workbench", nil, cookie); w.Code != http.StatusOK {
+		t.Fatalf("local logout affected another controller: %d", w.Code)
+	}
+
+	alice.Token = "rotated-alice-secret-token"
+	first.Config.Principals["alice"] = alice
+	if w := sendBrowserRequest(a, "/workbench", nil, cookie); w.Code != http.StatusUnauthorized {
+		t.Fatalf("rotated token left the old cookie valid: %d", w.Code)
+	}
+	login = sendBrowserRequest(a, "/workbench", url.Values{"action": {"login"}, "credential": {alice.Token}})
+	cookie = browserResponseCookie(t, login, "/workbench")
+	if w := sendBrowserRequest(a, "/workbench", nil, cookie); w.Code != http.StatusOK {
+		t.Fatalf("sign-in after rotation returned %d", w.Code)
+	}
+	firstRepo.active = false
+	if w := sendBrowserRequest(a, "/workbench", nil, cookie); w.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked project identity left the session active: %d", w.Code)
+	}
+}
+
+func TestBrowserSessionValidation(t *testing.T) {
+	_, b := testBrowserService()
+	alice := b.service.Config.Principals["alice"]
+	rec := httptest.NewRecorder()
+	if !b.login(rec, alice, true) {
+		t.Fatal("login failed")
+	}
+	cookie := rec.Result().Cookies()[0]
+	if !cookie.Secure {
+		t.Fatal("HTTPS login omitted the Secure attribute")
+	}
+	read := func(value string) (auth.Principal, browserSession) {
+		req := httptest.NewRequest(http.MethodGet, browserTestOrigin+"/workbench", nil)
+		req.AddCookie(&http.Cookie{Name: cookie.Name, Value: value})
+		return b.principal(req, catalog.ProjectList)
+	}
+	p, session := read(cookie.Value)
+	if p.Name != alice.Name || session.ExpiresAt-session.IssuedAt != int64(browserLifetime/time.Second) ||
+		cookie.Expires.Unix() != session.ExpiresAt || strings.Contains(cookie.Value, alice.Token) {
+		t.Fatal("incorrect signed session")
+	}
+
+	payload, signature, _ := strings.Cut(cookie.Value, ".")
+	encoded := base64.RawURLEncoding
+	signed, err := encoded.DecodeString(signature)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed[0] ^= 1
+	if p, _ := read(payload + "." + encoded.EncodeToString(signed)); p.Name != "" {
+		t.Fatal("accepted a tampered signature")
+	}
+
+	sign := func(t *testing.T, claims browserSession) string {
+		t.Helper()
+		raw, err := json.Marshal(claims)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload := encoded.EncodeToString(raw)
+		return payload + "." + encoded.EncodeToString(browserSessionMAC(payload, alice.Token))
+	}
+	claims := session
+	claims.IssuedAt += 10
+	claims.ExpiresAt += 10
+	if p, _ := read(sign(t, claims)); p.Name != alice.Name {
+		t.Fatal("rejected a session from a controller with small clock skew")
+	}
+
+	for _, tt := range []struct {
+		name   string
+		change func(*browserSession)
+	}{
+		{"expired", func(s *browserSession) {
+			lifetime := int64(browserLifetime / time.Second)
+			s.IssuedAt -= lifetime
+			s.ExpiresAt -= lifetime
+		}},
+		{"future issue time", func(s *browserSession) {
+			s.IssuedAt += 3600
+			s.ExpiresAt += 3600
+		}},
+		{"wrong lifetime", func(s *browserSession) { s.ExpiresAt++ }},
+		{"wrong version", func(s *browserSession) { s.Version++ }},
+		{"wrong principal", func(s *browserSession) { s.Principal = "bob" }},
+		{"missing nonce", func(s *browserSession) { s.Nonce = "" }},
+		{"negative subsecond", func(s *browserSession) { s.IssuedNS = -1 }},
+		{"overflow subsecond", func(s *browserSession) { s.IssuedNS = int32(time.Second) }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			claims := session
+			tt.change(&claims)
+			if p, _ := read(sign(t, claims)); p.Name != "" {
+				t.Fatal("accepted invalid claims")
+			}
+		})
+	}
+}
+
+func TestNormalizeBasePath(t *testing.T) {
+	maxSeg := "/" + strings.Repeat("a", maxBasePathSegmentLen)
+	overSeg := "/" + strings.Repeat("a", maxBasePathSegmentLen+1)
+	for input, want := range map[string]string{
+		"": "", "/": "", "/cluster": "/cluster", "/cluster/": "/cluster", "/ato.v2_~edge-1": "/ato.v2_~edge-1", maxSeg: maxSeg,
+	} {
+		if got, err := NormalizeBasePath(input); got != want || err != nil {
+			t.Errorf("NormalizeBasePath(%q) = %q, %v, want %q", input, got, err, want)
+		}
+	}
+	for _, input := range []string{"cluster", "//", "/cluster//", "/cluster/sub", "/.", "/../", "/%2e%2e", "/bad\\path", "/x y", "/x?y", "/x#y", "/x\n", overSeg} {
+		if _, err := NormalizeBasePath(input); err == nil {
+			t.Errorf("NormalizeBasePath accepted %q", input)
+		}
+	}
+
+	// Verify browser login + subsequent GET succeeds at maxBasePathSegmentLen.
+	svc, _ := testBrowserService()
+	svc.Gateway.Backend.Projects = &application.Projects{Repository: &browserProjectRepository{active: true}}
+	svc.BasePath = maxSeg
+	h := svc.NewHandler()
+	wbPath := maxSeg + "/workbench"
+	login := sendBrowserRequest(h, wbPath, url.Values{"action": {"login"}, "credential": {svc.Config.Principals["alice"].Token}})
+	cookie := browserResponseCookie(t, login, wbPath)
+	if w := sendBrowserRequest(h, wbPath, nil, cookie); w.Code != http.StatusOK {
+		t.Fatalf("login cookie failed at max BasePath length: %d", w.Code)
+	}
+}
+
+func TestBrowserBasePathIsolation(t *testing.T) {
+	rootService, _ := testBrowserService()
+	clusterService, _ := testBrowserService()
+	rootService.Gateway.Backend.Projects = &application.Projects{Repository: &browserProjectRepository{active: true}}
+	clusterService.Gateway.Backend.Projects = &application.Projects{Repository: &browserProjectRepository{active: true}}
+	clusterService.BasePath = "/cluster/"
+	root, cluster := rootService.NewHandler(), clusterService.NewHandler()
+	const rootPath, clusterPath = "/workbench", "/cluster/workbench"
+
+	if w := sendBrowserRequest(cluster, clusterPath, nil); w.Code != http.StatusUnauthorized ||
+		!strings.Contains(w.Body.String(), `action="/cluster/workbench"`) {
+		t.Fatalf("invalid mounted login form: %d %s", w.Code, w.Body)
+	}
+	for _, path := range []string{rootPath, "/clustered/workbench", "/%63luster/workbench", "/cluster/workbenc%68"} {
+		if w := sendBrowserRequest(cluster, path, nil); w.Code != http.StatusNotFound {
+			t.Errorf("mounted service handled %q with status %d", path, w.Code)
+		}
+	}
+	if w := sendBrowserRequest(root, rootPath, nil); w.Code != http.StatusUnauthorized ||
+		!strings.Contains(w.Body.String(), `action="/workbench"`) {
+		t.Fatalf("invalid root login form: %d %s", w.Code, w.Body)
+	}
+
+	form := url.Values{"action": {"login"}, "credential": {rootService.Config.Principals["alice"].Token}, "issue_id": {browserTestIssue}}
+	rootCookie := browserResponseCookie(t, sendBrowserRequest(root, rootPath, form), rootPath+"?issue="+browserTestIssue)
+	form.Set("credential", clusterService.Config.Principals["bob"].Token)
+	clusterCookie := browserResponseCookie(t, sendBrowserRequest(cluster, clusterPath, form, rootCookie), clusterPath+"?issue="+browserTestIssue)
+	if rootCookie.Path != "/" || clusterCookie.Path != "/cluster" || rootCookie.Name == clusterCookie.Name {
+		t.Fatalf("cookies are not isolated: root %q at %q, cluster %q at %q",
+			rootCookie.Name, rootCookie.Path, clusterCookie.Name, clusterCookie.Path)
+	}
+	copied := *rootCookie
+	copied.Name = clusterCookie.Name
+	if w := sendBrowserRequest(cluster, clusterPath, nil, &copied); w.Code != http.StatusUnauthorized {
+		t.Fatalf("renamed root cookie authenticated on cluster: %d", w.Code)
+	}
+	copied = *clusterCookie
+	copied.Name = rootCookie.Name
+	if w := sendBrowserRequest(root, rootPath, nil, &copied); w.Code != http.StatusUnauthorized {
+		t.Fatalf("renamed cluster cookie authenticated on root: %d", w.Code)
+	}
+
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootURL := &url.URL{Scheme: "http", Host: "127.0.0.1:8787", Path: rootPath}
+	clusterURL := &url.URL{Scheme: rootURL.Scheme, Host: rootURL.Host, Path: clusterPath}
+	jar.SetCookies(rootURL, []*http.Cookie{rootCookie})
+	jar.SetCookies(clusterURL, []*http.Cookie{clusterCookie})
+	if cookies := jar.Cookies(rootURL); len(cookies) != 1 || cookies[0].Name != rootCookie.Name {
+		t.Fatalf("root cookie jar contains %v", cookies)
+	}
+	cookies := jar.Cookies(clusterURL)
+	if len(cookies) != 2 {
+		t.Fatalf("cluster requests should carry both cookies, got %d", len(cookies))
+	}
+	w := sendBrowserRequest(cluster, clusterPath, nil, cookies...)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "bob") ||
+		!strings.Contains(w.Body.String(), `src="/cluster/workbench/ui.js"`) ||
+		!strings.Contains(w.Body.String(), `data-base-path="/cluster"`) {
+		t.Fatalf("invalid mounted workbench: %d %s", w.Code, w.Body)
+	}
+	if w := sendBrowserRequest(cluster, clusterPath+"/ui.js", nil); w.Code != http.StatusOK ||
+		w.Header().Get("Content-Type") != "text/javascript; charset=utf-8" {
+		t.Fatalf("mounted script did not load: %d", w.Code)
+	}
+	if w := sendBrowserRequest(cluster, clusterPath+"/api/v1/projects", nil, cookies...); w.Code != http.StatusOK {
+		t.Fatalf("mounted workbench API did not authenticate: %d %s", w.Code, w.Body)
+	}
+	req := httptest.NewRequest(http.MethodGet, browserTestOrigin+"/cluster/api/v1/openapi.json", nil)
+	req.Header.Set("Authorization", "Bearer "+clusterService.Config.Principals["bob"].Token)
+	w = httptest.NewRecorder()
+	cluster.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("mounted REST API did not route: %d %s", w.Code, w.Body)
+	}
+	var schema struct {
+		Data struct {
+			Servers []struct{ URL string }
+		}
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &schema); err != nil || len(schema.Data.Servers) != 1 || schema.Data.Servers[0].URL != "/cluster" {
+		t.Fatalf("mounted OpenAPI server URL is incorrect: %v, %v", schema.Data.Servers, err)
+	}
+
+	taskPath := "/cluster" + browserTestTaskPath
+	form = url.Values{"action": {"login"}, "credential": {clusterService.Config.Principals["bob"].Token}, "question_id": {browserTestQuestion}}
+	if w := sendBrowserRequest(cluster, taskPath+"?question="+browserTestQuestion, nil); w.Code != http.StatusUnauthorized ||
+		!strings.Contains(w.Body.String(), `action="`+taskPath+`"`) {
+		t.Fatalf("invalid mounted task login form: %d %s", w.Code, w.Body)
+	}
+	taskCookie := browserResponseCookie(t, sendBrowserRequest(cluster, taskPath, form), taskPath+"?question="+browserTestQuestion+"#"+browserTestQuestion)
+	if taskCookie.Path != clusterCookie.Path || taskCookie.Name != clusterCookie.Name {
+		t.Fatalf("task and workbench cookie attributes differ: %+v", taskCookie)
+	}
+	if w := sendBrowserRequest(cluster, clusterPath, nil, taskCookie); w.Code != http.StatusOK {
+		t.Fatalf("mounted workbench rejected the mounted task session: %d", w.Code)
+	}
+	browserResponseCookie(t, sendBrowserRequest(cluster, taskPath, url.Values{"action": {"logout"}}, taskCookie), taskPath)
+
+	logout := sendBrowserRequest(cluster, clusterPath, url.Values{"action": {"logout"}}, cookies...)
+	deleted := browserResponseCookie(t, logout, clusterPath)
+	if deleted.Path != clusterCookie.Path || deleted.Name != clusterCookie.Name || deleted.MaxAge >= 0 {
+		t.Fatalf("logout did not delete the cluster cookie: %+v", deleted)
+	}
+	if w := sendBrowserRequest(cluster, clusterPath, nil, cookies...); w.Code != http.StatusUnauthorized {
+		t.Fatalf("mounted workbench accepted a replay after logout: %d", w.Code)
+	}
+	jar.SetCookies(clusterURL, []*http.Cookie{deleted})
+	if w := sendBrowserRequest(root, rootPath, nil, jar.Cookies(rootURL)...); w.Code != http.StatusOK ||
+		!strings.Contains(w.Body.String(), "alice") || !strings.Contains(w.Body.String(), `src="/workbench/ui.js"`) {
+		t.Fatalf("cluster logout affected the standalone workbench: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestMountedTaskPageLinks(t *testing.T) {
+	task := ports.TaskID("task-00000000000000000000000000000001")
+	parent := ports.TaskID("task-00000000000000000000000000000002")
+	member := ports.TaskID("task-00000000000000000000000000000003")
+	view := &presentation.TaskSurface{
+		Task: presentation.TaskSurfaceRow{
+			ID: task, Parent: &parent, DependsOn: []presentation.TaskDependency{{Task: member}},
+			Actions: []presentation.TaskSurfaceAction{{Name: "resume"}},
+		},
+		Members: []presentation.TaskSurfaceRow{{ID: member}},
+	}
+	for _, base := range []string{"", "/cluster"} {
+		w := httptest.NewRecorder()
+		renderTaskPage(w, http.StatusOK, taskPageData{BasePath: base, ID: task, Principal: "alice", View: view})
+		body := w.Body.String()
+		for _, id := range []ports.TaskID{task, parent, member} {
+			link := `href="` + base + "/tasks/" + string(id) + `"`
+			if !strings.Contains(body, link) {
+				t.Errorf("missing rendered link %q", link)
+			}
+		}
+		memberLink := `href="` + base + "/tasks/" + string(member) + `"`
+		if strings.Count(body, memberLink) != 2 {
+			t.Errorf("expected links for both the member and dependency at %q", memberLink)
+		}
+		action := `action="` + base + browserTestTaskPath + `"`
+		if !strings.Contains(body, action) || !strings.Contains(body, `value="resume"`) {
+			t.Errorf("missing rendered task form at %q", action)
+		}
 	}
 }

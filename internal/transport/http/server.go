@@ -4,10 +4,12 @@ package http
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -24,26 +26,49 @@ import (
 
 // Service binds gateway dispatch to REST routes from catalog.
 type Service struct {
-	Config  auth.Config
-	Gateway *gateway.Gateway
-	Ops     map[ports.Operation]catalog.OperationMeta
-	MCPPath string
-	routes  []catalog.Route
+	Config   auth.Config
+	Gateway  *gateway.Gateway
+	Ops      map[ports.Operation]catalog.OperationMeta
+	MCPPath  string
+	BasePath string // Optional single URL path segment under which the service is mounted.
+	routes   []catalog.Route
+}
+
+const maxBasePathSegmentLen = 64
+
+var basePathSegment = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
+
+// NormalizeBasePath validates a mount path and removes its optional trailing slash.
+func NormalizeBasePath(path string) (string, error) {
+	if path == "" || path == "/" {
+		return "", nil
+	}
+	segment, ok := strings.CutPrefix(strings.TrimSuffix(path, "/"), "/")
+	if !ok || len(segment) > maxBasePathSegmentLen || segment == "." || segment == ".." || !basePathSegment.MatchString(segment) {
+		return "", errors.New("base path must be / or a single URL path segment (<=64 chars) using letters, digits, '.', '_', '~', or '-'")
+	}
+	return "/" + segment, nil
 }
 
 // NewHandler returns the authenticated HTTP handler including MCP when configured.
 func (s *Service) NewHandler() http.Handler {
+	basePath, err := NormalizeBasePath(s.BasePath)
+	if err != nil {
+		return http.NotFoundHandler()
+	}
 	if s.Gateway.Backend.Projects == nil {
 		s.Ops = catalog.WithoutWorkbench(s.Ops)
 	}
 	s.routes = catalog.RoutesFor(s.Ops)
-	var inner http.Handler = http.HandlerFunc(s.dispatch)
+	var inner http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.dispatch(w, r, basePath)
+	})
 	if s.MCPPath != "" {
 		inner = wrapMCP(inner, s)
 	}
 	api := &auth.Boundary{Config: s.Config, Handler: inner, Reject: s.reject}
-	browser := taskBrowser{service: s, sessions: make(map[ports.SHA256]browserSession)}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	browser := taskBrowser{service: s, basePath: basePath}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.Gateway.Backend.Projects != nil && (r.URL.Path == workbenchPath || strings.HasPrefix(r.URL.Path, workbenchPath+"/")) {
 			browser.serveWorkbench(w, r)
 			return
@@ -53,6 +78,17 @@ func (s *Service) NewHandler() http.Handler {
 			return
 		}
 		api.ServeHTTP(w, r)
+	})
+	if basePath == "" {
+		return handler
+	}
+	mounted := http.StripPrefix(basePath, handler)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != basePath && !strings.HasPrefix(r.URL.Path, basePath+"/") {
+			http.NotFound(w, r)
+			return
+		}
+		mounted.ServeHTTP(w, r)
 	})
 }
 
@@ -85,13 +121,13 @@ func (s *Service) reject(r *http.Request, p auth.Principal, res envelope.Result)
 	return ingress.Finish(ctx, s.Gateway.Backend.Ingress, attempt, res)
 }
 
-func (s *Service) dispatch(w http.ResponseWriter, r *http.Request) {
+func (s *Service) dispatch(w http.ResponseWriter, r *http.Request, basePath string) {
 	switch {
 	case r.Method == "GET" && r.URL.Path == "/health":
 		s.health(w, r)
 		return
 	case r.Method == "GET" && r.URL.Path == "/api/v1/openapi.json":
-		s.openapi(w, r)
+		s.openapi(w, r, basePath)
 		return
 	}
 	matched, ok := matchRoute(r.Method, r.URL.Path, s.routes)
@@ -213,12 +249,15 @@ func (s *Service) health(w http.ResponseWriter, r *http.Request) {
 	write(w, envelope.OK(view))
 }
 
-func (s *Service) openapi(w http.ResponseWriter, r *http.Request) {
+func (s *Service) openapi(w http.ResponseWriter, r *http.Request, basePath string) {
 	if _, ok := auth.PrincipalFromContext(r.Context()); !ok {
 		write(w, envelope.Fail(ports.ErrAuthRequired, "", nil))
 		return
 	}
 	doc := minimalOpenAPI(s.Ops)
+	if basePath != "" {
+		doc["servers"] = []map[string]string{{"url": basePath}}
+	}
 	write(w, envelope.OK(doc))
 }
 
