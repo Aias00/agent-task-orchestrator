@@ -127,8 +127,8 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 			occurrence.TaskID = b.ID
 			out.AcceptanceOccurrence = occurrence
 		}
-		snapshot := record.Get[record.Object](document, "execution")
-		run := record.Get[*ports.RunID](snapshot, "run_id")
+		out.Execution.Environment = nil
+		run := snapshotRunID(t)
 		out.Criteria = unavailableCriteria(t.Spec, "source_unavailable")
 		if t.Placement.Node.Instance != "" && (run != nil || q.CheckHistory) {
 			backend := RemoteBackend{Timeout: s.RPCTimeout}
@@ -144,6 +144,7 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 					out.Checks = r.Status.Checks
 				}
 				if run != nil {
+					filterRunEnvironment(&r, t.Placement.Node, t.Placement.LocalTaskID, nil, run)
 					mergeNodeStatus(&out, r.Status, t.Placement.LocalTaskID, *run, nil)
 					if q.IncludeRecovery {
 						mergeNodeRecovery(&out, r.Status, t.Placement.LocalTaskID, *run, nil)
@@ -253,6 +254,7 @@ func mergeNodeStatus(out, observed *ports.StatusView, local ports.TaskID, run po
 		inputs.Pending = inputs.Covered == nil || *inputs.Covered < inputs.Stored
 	}
 	out.Execution.Inputs = inputs
+	out.Execution.Environment = observed.Execution.Environment
 	if proof := observed.Execution.Handoff; proof != nil &&
 		proof.Binding.RunID == run && proof.Binding.Task.ID == local &&
 		proof.Binding.Attempt == binding.Attempt && record.Equal(proof.Binding.Task.Generation, generation) {
@@ -488,7 +490,11 @@ func (s Service) readBound(ctx context.Context, b ports.TaskBinding, p *ports.Pa
 		return ports.NodeEvidence{}, err
 	}
 	defer cancel()
-	return s.NodesRPC.Evidence(call, row.Placement.Node, r)
+	data, err := s.NodesRPC.Evidence(call, row.Placement.Node, r)
+	if err == nil {
+		filterRunEnvironment(&data, row.Placement.Node, row.Placement.LocalTaskID, nil, snapshotRunID(row))
+	}
+	return data, err
 }
 
 func bindEvidence(r ports.NodeEvidenceRequest) ports.NodeEvidenceRequest {

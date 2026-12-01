@@ -72,6 +72,7 @@ func localBinding(t ports.ClusterTask) ports.TaskBinding {
 	b := t.Task
 	b.ID = t.Placement.LocalTaskID
 	b.LocalTaskID = nil
+	b.Node = &t.Placement.Node
 	return b
 }
 

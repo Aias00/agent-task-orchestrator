@@ -23,23 +23,42 @@ func cleaned(s ports.ProcessDisposition) bool {
 }
 
 func stopGroup(ctx context.Context, inspector ports.ProcessInspector, g ports.ProcessGroup) (ports.ProcessDisposition, error) {
+	state, _, err := observeStopGroup(ctx, inspector, g)
+	return state, err
+}
+
+func observeStopGroup(ctx context.Context, inspector ports.ProcessInspector, g ports.ProcessGroup) (ports.ProcessDisposition, ports.ProcessDisposition, error) {
 	if g.Leader.PID < 1 || g.Leader.Birth == "" || g.PGID < 1 {
-		return ports.ProcessUnknown, invalid(ports.ErrCleanupBlocked)
+		return ports.ProcessUnknown, ports.ProcessUnknown, invalid(ports.ErrCleanupBlocked)
 	}
 	obs, err := inspector.Inspect(ctx, g.Leader)
 	if err != nil {
-		return ports.ProcessUnknown, err
+		return ports.ProcessUnknown, ports.ProcessUnknown, err
 	}
-	if obs.Disposition == ports.ProcessLive || obs.Disposition == ports.ProcessExited {
-		if obs.GroupID == nil || *obs.GroupID != g.PGID {
-			return ports.ProcessUnknown, invalid(ports.ErrCleanupBlocked)
-		}
+	if obs.Identity != g.Leader || obs.Disposition == ports.ProcessUnknown ||
+		((obs.Disposition == ports.ProcessLive || obs.Disposition == ports.ProcessExited) &&
+			(obs.GroupID == nil || *obs.GroupID != g.PGID)) {
+		return ports.ProcessUnknown, ports.ProcessUnknown, invalid(ports.ErrCleanupBlocked)
 	}
-	res, err := inspector.StopOwnedGroup(ctx, g, time.Second)
+	var res, witness ports.ProcessDisposition
+	if evidence, ok := inspector.(interface {
+		StopOwnedGroupEvidence(context.Context, ports.ProcessGroup, time.Duration) (ports.ProcessDisposition, ports.ProcessDisposition, error)
+	}); ok {
+		res, witness, err = evidence.StopOwnedGroupEvidence(ctx, g, time.Second)
+	} else {
+		res, err = inspector.StopOwnedGroup(ctx, g, time.Second)
+		witness = res
+	}
+	if obs.Disposition == ports.ProcessOther {
+		witness = ports.ProcessOther
+	}
 	if err != nil || !cleaned(res) {
-		return ports.ProcessUnknown, invalid(ports.ErrCleanupBlocked)
+		if witness != ports.ProcessOther {
+			witness = ports.ProcessUnknown
+		}
+		return ports.ProcessUnknown, witness, invalid(ports.ErrCleanupBlocked)
 	}
-	return res, nil
+	return res, witness, nil
 }
 
 func stopIdentity(ctx context.Context, inspector ports.ProcessInspector, id *ports.ProcessIdentity) error {
@@ -111,27 +130,43 @@ func (s Stopper) Stop(ctx context.Context, req ports.StopRequest) (ports.Control
 		receipt.State = ports.EffectUnknown
 		return receipt, s.Runs.SettleStop(settle, req, ports.ProcessUnknown)
 	}
+	var earlyChild *ports.ProcessIdentity
+	earlyObservation := ports.ProcessUnknown
 	if r.State != ports.RunSettled || r.Launch != nil && !r.Launch.Claimed && r.Launch.Receipt.State == ports.EffectUnknown && r.Executor != nil {
 		// Check the recorded child while the executor can still help reap it,
 		// then reconcile the latest child after shutting down the executor.
-		_ = stopIdentity(settle, s.Inspector, r.Child)
+		if r.Child != nil {
+			earlyChild = r.Child
+			_, earlyObservation, _ = observeStopGroup(settle, s.Inspector, ports.ProcessGroup{Leader: *earlyChild, PGID: earlyChild.PID})
+		}
 		err = stopIdentity(settle, s.Inspector, r.Executor)
 		if err == nil && r.Executor == nil && r.State != ports.RunLaunching {
 			err = invalid(ports.ErrCleanupBlocked)
 		}
 	}
+	observedChild, observed := earlyChild, earlyObservation
 	if err == nil {
 		r, err = s.Rows.Run(settle, id)
-		if err == nil {
-			err = stopIdentity(settle, s.Inspector, r.Child)
+		if err == nil && r.Child != nil {
+			observedChild = r.Child
+			_, observed, err = observeStopGroup(settle, s.Inspector, ports.ProcessGroup{Leader: *r.Child, PGID: r.Child.PID})
+			if equal(earlyChild, observedChild) && earlyObservation == ports.ProcessOther {
+				observed = ports.ProcessOther
+			}
 		}
+	}
+	settleStop := func(disposition ports.ProcessDisposition) error {
+		if ledger, ok := s.Runs.(ports.RunProcessEvidenceTx); ok && observedChild != nil {
+			return ledger.SettleStopWithChild(settle, req, disposition, observedChild, observed)
+		}
+		return s.Runs.SettleStop(settle, req, disposition)
 	}
 	if err == nil && s.ACP != nil && hasACP(task.Reviewer) {
 		err = s.cleanACP(settle, req.TaskID, id)
 	}
 	if err != nil {
 		receipt.State = ports.EffectUnknown
-		return receipt, s.Runs.SettleStop(settle, req, ports.ProcessUnknown)
+		return receipt, settleStop(ports.ProcessUnknown)
 	}
 	if exit, ok := s.Runs.(ports.VerificationExitTx); ok && r.Executor != nil {
 		ref, attempt, err := exit.PendingVerification(settle, r.Binding)
@@ -151,7 +186,7 @@ func (s Stopper) Stop(ctx context.Context, req ports.StopRequest) (ports.Control
 			return receipt, err
 		}
 	}
-	return receipt, s.Runs.SettleStop(settle, req, ports.ProcessExited)
+	return receipt, settleStop(ports.ProcessExited)
 }
 
 func hasACP(cfg *ports.ReviewerConfig) bool {

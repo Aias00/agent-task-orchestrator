@@ -126,7 +126,8 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 		}
 	}
 	if p.Kind != ports.RunHostGit {
-		record, err = e.Runs.ClaimRun(call, ports.RunClaim{TaskID: p.Task.ID, RunID: p.RunID, Identity: identity, LaunchToken: p.LaunchToken, RuntimeVersion: e.Version})
+		record, err = e.Runs.ClaimRun(call, ports.RunClaim{TaskID: p.Task.ID, RunID: p.RunID, Identity: identity, LaunchToken: p.LaunchToken, RuntimeVersion: e.Version,
+			EnvironmentScope: contract.RunEnvironmentScope(p.Task, p.RunID)})
 	}
 	cancel()
 	if err != nil {
@@ -236,23 +237,12 @@ func (r *execution) progress(ctx context.Context, stage string) error {
 func (r *execution) hooks(ctx context.Context) ports.ProviderHooks {
 	return ports.ProviderHooks{
 		Exec: ports.ExecHooks{Stop: r.stop, Activity: r.touch, Started: func(g ports.ProcessGroup) error {
-			if err := r.cleanup(ctx); err != nil {
-				return err
-			}
-			r.children.Lock()
-			defer r.children.Unlock()
-			if r.group != nil || g.Leader.Birth == "" || g.PGID != g.Leader.PID {
-				return invalid(ports.ErrBindingChanged)
-			}
-			call, cancel := short(ctx)
-			defer cancel()
-			if err := r.engine.Runs.RecordChild(call, r.binding, &g.Leader); err != nil {
-				return err
-			}
-			r.group, r.launched = &g, true
-			r.verificationUnissued = false
-			return nil
+			return r.recordChildStart(ctx, g, nil)
 		}},
+		WorkerStarted: func(g ports.ProcessGroup, launch ports.WorkerLaunchEnvironment) error {
+			return r.recordChildStart(ctx, g, &launch)
+		},
+		WorkerWitness: r.recordWorkerWitness,
 		Event: func(ctx context.Context, e ports.ProviderEvent) error {
 			if !sameRun(r.binding, e.Run) {
 				return invalid(ports.ErrBindingChanged)
@@ -320,10 +310,16 @@ func (r *execution) cleanup(ctx context.Context) error {
 	}
 	call, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupWindow)
 	defer cancel()
-	if _, err := stopGroup(call, r.engine.Inspector, *r.group); err != nil {
+	_, disposition, err := observeStopGroup(call, r.engine.Inspector, *r.group)
+	if err != nil {
 		return err
 	}
-	if err := r.engine.Runs.RecordChild(call, r.binding, nil); err != nil {
+	if ledger, ok := r.engine.Runs.(ports.RunProcessEvidenceTx); ok {
+		err = ledger.RecordRunChildCleanup(call, r.binding, r.group.Leader, disposition)
+	} else {
+		err = r.engine.Runs.RecordChild(call, r.binding, nil)
+	}
+	if err != nil {
 		return err
 	}
 	r.group = nil

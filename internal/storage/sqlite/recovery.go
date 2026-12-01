@@ -173,6 +173,12 @@ func (s *Local) RecordRecovery(ctx context.Context, r ports.RecoveryResolution) 
 			if observation.Disposition != ports.ProcessAbsent && observation.Disposition != ports.ProcessOther {
 				return record.Error(ports.ErrCleanupBlocked)
 			}
+			if observation.Identity == *stored.Child {
+				if e = s.runProcessObservation(ctx, tx, stored, *stored.Child, ports.RunChildRecoveryEvent,
+					observation.Disposition, "recovery_identity_check"); e != nil {
+					return e
+				}
+			}
 		}
 		view, kind, offers, e := s.recoverable(ctx, tx, r.Run.Task.ID, r.Run.RunID)
 		if e != nil {
