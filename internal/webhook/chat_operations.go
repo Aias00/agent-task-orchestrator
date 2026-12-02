@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -362,7 +363,14 @@ func operationReply(op ports.Operation, r envelope.Result) string {
 	}
 	reply := strings.Join(lines, "\n")
 	if len(reply) > maxChatReplyBytes {
-		reply = reply[:strings.LastIndex(reply[:maxChatReplyBytes], "\n")] + "\n…"
+		cut := strings.LastIndex(reply[:maxChatReplyBytes], "\n")
+		if cut <= 0 {
+			cut = maxChatReplyBytes
+			for cut > 0 && !utf8.RuneStart(reply[cut]) {
+				cut--
+			}
+		}
+		reply = reply[:cut] + "\n…"
 	}
 	return reply
 }

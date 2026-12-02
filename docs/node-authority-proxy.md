@@ -80,6 +80,13 @@ The endpoint accepts JSON POST requests on allowed hosts. Its operations cover
 execution, observation, and settlement. Admission and scheduling remain on
 controller authority.
 
+Once execution nodes have the compatible decoder, a controller-first rolling
+upgrade can add fields to response payloads, including fence snapshots. Nodes
+ignore those additions. Keep the RPC envelope and request fields compatible with
+the running protocol version. Both ends reject invalid JSON and duplicate object
+members. The controller rejects unknown request fields, and nodes reject unknown
+response envelope fields.
+
 A begin request enters the existing PostgreSQL fence transaction and returns
 its snapshot with a random, node-scoped session ID. The node runs the existing
 short local callback under a deadline, then sends `finish_fence`. A successful

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -400,6 +401,49 @@ func TestNodeProxyAuthorityRoundTrip(t *testing.T) {
 	}
 }
 
+type proxyTestRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f proxyTestRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestNodeProxyAcceptsAdditiveResponseFields(t *testing.T) {
+	a := newProxyTestAuthority()
+	_, s := proxyServer(t, a, NodeProxyHandlerConfig{}, false)
+	c := testProxyClient(t, s, proxyNodeA, proxyTokenA)
+	transport := c.http.Transport.(*http.Transport)
+	t.Cleanup(transport.CloseIdleConnections)
+	c.http.Transport = proxyTestRoundTripper(func(r *http.Request) (*http.Response, error) {
+		response, err := transport.RoundTrip(r)
+		if err != nil {
+			return nil, err
+		}
+		body, err := io.ReadAll(response.Body)
+		response.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		body = bytes.Replace(body, []byte(`"data":{`), []byte(`"data":{"controller_field":true,`), 1)
+		body = bytes.Replace(body, []byte(`"snapshot":{`), []byte(`"snapshot":{"controller_field":true,`), 1)
+		response.Body = io.NopCloser(bytes.NewReader(body))
+		response.ContentLength = int64(len(body))
+		return response, nil
+	})
+	if task, err := c.ClusterTask(t.Context(), a.task.Task.ID); err != nil || task.Task.ID != a.task.Task.ID {
+		t.Fatalf("task with additive response field: %v, %v", task.Task.ID, err)
+	}
+	q := ports.LeaseCommand{Node: proxyNodeA, Lease: ports.TaskLease{TaskID: a.task.Task.ID}}
+	called := false
+	err := c.WithTaskCommandFence(t.Context(), q, func(_ context.Context, task ports.ClusterTask, cmd ports.CommandRecord) error {
+		called = true
+		if task.Task.ID != a.task.Task.ID || cmd.ID != a.command.ID {
+			t.Error("incorrect task command snapshot")
+		}
+		return nil
+	})
+	if err != nil || !called || proxyOutcome(t, a) != nil {
+		t.Fatalf("fence with additive response fields: callback ran=%t, err=%v", called, err)
+	}
+}
+
 func TestNodeProxyFenceRollbackAndCommitError(t *testing.T) {
 	a := newProxyTestAuthority()
 	_, s := proxyServer(t, a, NodeProxyHandlerConfig{}, false)
@@ -521,7 +565,7 @@ func TestNodeProxySecurityBoundary(t *testing.T) {
 		{"unknown field", proxyTokenA, append([]byte(`{"unexpected":true,`), valid[1:]...), 400, ports.ErrInvalidJSON, nil},
 		{"duplicate key", proxyTokenA, append([]byte(`{"protocol":1,`), valid[1:]...), 400, ports.ErrInvalidJSON, nil},
 		{"wrong key case", proxyTokenA, bytes.Replace(valid, []byte(`"node_binding"`), []byte(`"Node_Binding"`), 1), 400, ports.ErrInvalidJSON, nil},
-		{"unknown argument", proxyTokenA, bytes.Replace(valid, []byte(`"task_id"`), []byte(`"unknown"`), 1), 400, ports.ErrInvalidJSON, nil},
+		{"unknown argument", proxyTokenA, bytes.Replace(valid, []byte(`"arguments":{`), []byte(`"arguments":{"unknown":true,`), 1), 400, ports.ErrInvalidJSON, nil},
 		{"trailing body", proxyTokenA, append(bytes.Clone(valid), []byte(` {}`)...), 400, ports.ErrInvalidJSON, nil},
 		{"wrong cluster", proxyTokenA, proxyRequestBody(t, foreignCluster, opClusterTask, proxyTaskID{lease.TaskID}), 403, ports.ErrForbidden, nil},
 		{"foreign envelope node", proxyTokenB, valid, 403, ports.ErrForbidden, nil},

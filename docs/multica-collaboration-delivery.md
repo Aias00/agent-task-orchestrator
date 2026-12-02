@@ -24,7 +24,6 @@
 ```sh
 ato project call --config local.json issue-dispatch @dispatch.json
 ato project call --config local.json issue-dispatch-get '{"issue_id":"ISSUE_ID","dispatch_id":"DISPATCH_ID"}'
-ato project call --config local.json --automation-config automation.json trigger-rule-list '{"project_id":"PROJECT_ID"}'
 ato cluster issue-dispatch-get --config team.json --args '{"issue_id":"ISSUE_ID","dispatch_id":"DISPATCH_ID"}'
 ```
 
@@ -86,10 +85,10 @@ REST 使用 `POST /api/v1/issues/{issue_id}/dispatches` 与 `GET /api/v1/issues/
 
 ## 部署与迁移
 
-第六轮复用既有请求表和 JSON 记录。历史预览意图缺少发送阶段时按可能已发出处理。规则调用需要控制端装配当前仓库授权，本机自动化 CLI 使用 `--server-config` 加载仓库与主体，团队控制端从集群配置载入节点仓库授权。定时和 webhook 继续使用各自的部署配置。
+第六轮复用既有请求表和 JSON 记录。历史预览意图缺少发送阶段时按可能已发出处理。历史规则与回执按当前项目和仓库授权查询。[外部调度、交付与历史记录](trigger-vcs.md)
 
-- 本机运行 `ato project migrate --confirm --config local.json`，团队运行 `ato cluster project-migrate --config team.json --confirm`。本机可通过 `ATO_PROJECT_CONTROL_ID` 选定已有侧库的控制端标识。订阅存于既有工作台记录表，退修回执、规则主体和节点清理回执使用原文档的可选字段。协作库显式迁移至 v5，包含 v4 的退修待办修正和 v5 的未结算预览请求索引。升级保留原请求、回执和历史正文。旧任务库及 Python 状态版本沿用原格式。旧自动化规则缺少发布者时，只能沿用其已有执行主体及当前管理员授权。需要代执行的旧规则须按当前委托配置重发。
-- 启动相应 Go server 和父任务调度器，配置允许的 Host、Origin、仓库别名、个人凭据和项目成员。手机通过允许的 HTTPS Origin 访问。渠道密钥、Git 读写令牌和服务凭据在部署侧配置。自动化需要 `--automation-config` 载入远端和来源，外部 webhook 使用独立的 `ato automation serve-webhooks` 入口。代执行在该配置的 `trigger_delegations` 中列出 `publisher`、`executor`、`repository`、`action`。执行者使用有对应任务 scope、仓库授权及项目成员资格的服务主体。配置或委托变更后重启各使用进程。
+- 本机运行 `ato project migrate --confirm --config local.json`，团队运行 `ato cluster project-migrate --config team.json --confirm`。本机可通过 `ATO_PROJECT_CONTROL_ID` 选定已有侧库的控制端标识。订阅存于既有工作台记录表，退修回执、规则主体和节点清理回执使用原文档的可选字段。协作库显式迁移至 v5，包含 v4 的退修待办修正和 v5 的未结算预览请求索引。升级保留原请求、回执和历史正文。旧任务库及 Python 状态版本沿用原格式。按历史回执核对旧自动化投递，再由获授权的外部系统提交仍需执行的任务。
+- 启动相应 Go server 和父任务调度器，配置允许的 Host、Origin、仓库别名、个人凭据和项目成员。手机通过允许的 HTTPS Origin 访问。外部调度器或 Git 集成验证 webhook，并使用具备对应任务 scope、仓库和项目授权的服务凭据调用任务 API。飞书和 Telegram 继续通过 `ato-webhook` 接入。[外部调度、交付与历史记录](trigger-vcs.md)
 - 预览声明写在实际执行节点的 `$ATO_HOME/v2/project-previews.json`，配置固定参数、输出目录和有效期。团队使用配置中的认证节点 RPC，节点需升级到支持资源操作的 Go 版本。可传送的快照还受节点的 `max_body_bytes` 和 RPC 帧上限约束。声明更新后重新捕获资源版本。受限宿主应通过环境状态检查原生沙箱支持。可按需要配置 `insight_pricing` 并保留价目版本。 [单机与团队配置](workbench-self-hosting.md) · [部署示例](../examples/workbench)
 
 ## 复现与离线结果

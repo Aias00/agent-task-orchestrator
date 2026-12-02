@@ -167,7 +167,7 @@ func callNodeAuthority[T any](ctx context.Context, c *NodeProxyClient, binding p
 		}
 		return out, api
 	}
-	if response.StatusCode != http.StatusOK || jsonv2.Unmarshal(r.Data, &out, jsonv2.RejectUnknownMembers(true)) != nil {
+	if response.StatusCode != http.StatusOK || jsonv2.Unmarshal(r.Data, &out) != nil {
 		return out, bad
 	}
 	return out, nil
@@ -277,7 +277,7 @@ func runProxyFence[T any](ctx context.Context, c *NodeProxyClient, binding ports
 	timeout := time.Duration(session.Timeout)
 	var snapshot T
 	if timeout <= 0 || timeout > maxFenceTimeout || len(session.Data) == 0 || bytes.Equal(session.Data, []byte("null")) ||
-		jsonv2.Unmarshal(session.Data, &snapshot, jsonv2.RejectUnknownMembers(true)) != nil {
+		jsonv2.Unmarshal(session.Data, &snapshot) != nil {
 		return pub, contract.Error(ports.ErrNodeProtocolError, nil)
 	}
 	// The server starts its timer after the request was sent. Using the local

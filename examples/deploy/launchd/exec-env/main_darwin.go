@@ -1,6 +1,12 @@
+//go:build darwin && cgo
+
 // The system LaunchDaemon reads its private environment before dropping privileges
 // and replacing itself with the configured service.
 package main
+
+// #include <stdlib.h>
+// #include <unistd.h>
+import "C"
 
 import (
 	"errors"
@@ -15,9 +21,14 @@ import (
 	"strings"
 	"syscall"
 	"unicode/utf8"
+	"unsafe"
 )
 
 func loadEnv(path string) error {
+	return loadEnvForOwner(path, 0)
+}
+
+func loadEnvForOwner(path string, ownerUID uint32) error {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return err
@@ -27,7 +38,7 @@ func loadEnv(path string) error {
 	if err != nil {
 		return err
 	}
-	if !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 || st.Sys().(*syscall.Stat_t).Uid != 0 {
+	if !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 || st.Sys().(*syscall.Stat_t).Uid != ownerUID {
 		return errors.New("environment must be a root-owned regular file with private permissions")
 	}
 	const limit = 256 << 10
@@ -88,26 +99,15 @@ func launch() error {
 	if err != nil || gid <= 0 {
 		return errors.New("invalid service GID")
 	}
-	ids, err := account.GroupIds()
-	if err != nil {
-		return err
-	}
-	groups := []int{gid}
-	for _, id := range ids {
-		n, err := strconv.Atoi(id)
-		if err != nil {
-			return err
-		}
-		if n != gid {
-			groups = append(groups, n)
-		}
-	}
 	if err := loadEnv(*env); err != nil {
 		return err
 	}
 	syscall.Umask(0077)
-	if err := syscall.Setgroups(groups); err != nil {
-		return err
+	username := C.CString(account.Username)
+	result, err := C.initgroups(username, C.int(gid))
+	C.free(unsafe.Pointer(username))
+	if result != 0 {
+		return fmt.Errorf("initgroups: %w", err)
 	}
 	if err := syscall.Setgid(gid); err != nil {
 		return err
