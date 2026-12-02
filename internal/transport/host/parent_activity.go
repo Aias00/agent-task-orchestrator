@@ -25,13 +25,19 @@ type activityTarget struct {
 }
 
 type activitySamples struct {
-	mu     sync.Mutex
-	active int
-	recent map[activityTarget]activitySample
+	mu       sync.Mutex
+	active   int
+	recent   map[activityTarget]activitySample
+	inflight map[activityTarget]*activityFlight
 }
 
 type activitySample struct {
 	at     time.Time
+	result *ports.MemberActivity
+}
+
+type activityFlight struct {
+	done   chan struct{}
 	result *ports.MemberActivity
 }
 
@@ -104,7 +110,7 @@ func (q *LocalQueries) memberActivity(ctx context.Context, expected ports.TaskBi
 		}
 		return &ports.MemberActivity{Binding: b, Stage: first.stage, At: time.Now().UTC()}
 	}
-	return q.activities.sample(first, func() *ports.MemberActivity {
+	return q.activities.sample(ctx, first, func() *ports.MemberActivity {
 		s := &ports.MemberActivity{Binding: b, Stage: first.stage, ChildLive: true}
 		scan, stop := context.WithTimeout(ctx, 500*time.Millisecond)
 		dir, goTests, complete := inspector.ObserveGoTests(scan, first.child, first.worktree)
@@ -141,33 +147,55 @@ func (q *LocalQueries) memberActivity(ctx context.Context, expected ports.TaskBi
 	})
 }
 
-func (s *activitySamples) sample(target activityTarget, collect func() *ports.MemberActivity) *ports.MemberActivity {
+func (s *activitySamples) sample(ctx context.Context, target activityTarget, collect func() *ports.MemberActivity) *ports.MemberActivity {
 	const interval = 3 * time.Second
-	now := time.Now()
 	s.mu.Lock()
+	now := time.Now()
 	if recent, ok := s.recent[target]; ok && now.Sub(recent.at) < interval {
 		s.mu.Unlock()
 		return recent.result
+	}
+	if flight := s.inflight[target]; flight != nil {
+		s.mu.Unlock()
+		select {
+		case <-flight.done:
+			return flight.result
+		case <-ctx.Done():
+			return nil
+		}
 	}
 	for key, recent := range s.recent {
 		if now.Sub(recent.at) >= interval {
 			delete(s.recent, key)
 		}
 	}
-	if s.active >= 8 || len(s.recent) >= 128 {
+	if s.active >= 8 || len(s.recent)+s.active >= 128 {
 		s.mu.Unlock()
 		return nil
 	}
-	if s.recent == nil {
-		s.recent = make(map[activityTarget]activitySample)
+	if s.inflight == nil {
+		s.inflight = make(map[activityTarget]*activityFlight)
 	}
-	s.recent[target] = activitySample{at: now}
+	flight := &activityFlight{done: make(chan struct{})}
+	s.inflight[target] = flight
 	s.active++
 	s.mu.Unlock()
-	result := collect()
-	s.mu.Lock()
-	s.active--
-	s.recent[target] = activitySample{at: now, result: result}
-	s.mu.Unlock()
-	return result
+
+	completed := false
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.active--
+		delete(s.inflight, target)
+		if completed {
+			if s.recent == nil {
+				s.recent = make(map[activityTarget]activitySample)
+			}
+			s.recent[target] = activitySample{at: time.Now(), result: flight.result}
+		}
+		close(flight.done)
+	}()
+	flight.result = collect()
+	completed = true
+	return flight.result
 }

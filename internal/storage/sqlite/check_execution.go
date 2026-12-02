@@ -75,8 +75,10 @@ func (s *Local) StartCheckExecution(ctx context.Context, req ports.CheckRequest,
 	})
 }
 
-// ReadCheckExecution uses one read transaction for the claim and terminal event.
-// An exact ID can locate history. Discovery only observes the active run.
+// ReadCheckExecution reads the claim and terminal event in one snapshot.
+// If the executor is no longer live, it checks once for a terminal commit
+// that could have landed after that snapshot. An exact ID can locate history.
+// Discovery only observes the active run.
 func (s *Local) ReadCheckExecution(ctx context.Context, task ports.TaskID, active *ports.RunID, id string) (out ports.CheckExecution, err error) {
 	out = ports.CheckExecution{Task: task, State: "unregistered"}
 	var start checkExecutionStart
@@ -112,61 +114,21 @@ func (s *Local) ReadCheckExecution(ctx context.Context, task ports.TaskID, activ
 		out.Attempt, out.Generation = dispatch.Attempt, dispatch.Binding.Generation
 		out.Product, out.Input, out.InputDigest = dispatch.Product, dispatch.Revision, dispatch.Input
 		out.State = "unknown"
-		var event ports.EventID
-		var kind, raw string
-		e = tx.QueryRowContext(ctx, `SELECT id,kind,detail_json FROM events WHERE task_id=? AND run_id=? AND id>?
-			AND ((kind IN ('checks_finished','verification_dispatch_resolved') AND json_extract(detail_json,'$.dispatch_id')=?)
-				OR (kind='verification_dispatch_resolved' AND json_extract(detail_json,'$.reconciled_event_id')=?))
-			ORDER BY CASE WHEN kind='checks_finished' THEN 0 ELSE 1 END,id DESC LIMIT 1`,
-			task, out.Run, start.Dispatch, start.Dispatch, start.Dispatch).Scan(&event, &kind, &raw)
-		if errors.Is(e, sql.ErrNoRows) {
-			return tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM runs r JOIN tasks t ON t.active_run_id=r.id AND t.id=r.task_id
-				WHERE r.task_id=? AND r.id=? AND r.phase='running' AND r.pid=? AND r.pid_identity=?)`,
-				task, out.Run, start.Executor.PID, start.Executor.Birth).Scan(&liveOwner)
-		}
-		if e != nil {
+		if e := readCheckTerminal(ctx, tx, &out); e != nil || out.State != "unknown" {
 			return e
 		}
-		doc, e := record.Decode[record.Object](raw)
-		if e != nil {
-			return e
-		}
-		if kind == "checks_finished" {
-			passed := record.Get[*bool](doc, "passed")
-			if passed == nil || record.Get[ports.Attempt](doc, "attempt") != out.Attempt ||
-				!record.Equal(record.Get[*ports.ProductID](doc, "product_id"), out.Product) ||
-				record.Get[ports.SHA256](doc, "input_sha256") != out.InputDigest ||
-				!record.Equal(record.Get[*ports.Revision](doc, "input_revision"), out.Input) {
-				return record.Error(ports.ErrStateCorrupt)
-			}
-			receiptIDs, e := readRows(ctx, tx, func(row scanner) (string, error) {
-				var id string
-				err := row.Scan(&id)
-				return id, err
-			}, `SELECT receipt_id FROM checks WHERE task_id=? AND run_id=? AND attempt=?
-				AND id IN (SELECT value FROM json_each(?, '$.check_row_ids')) ORDER BY id`, task, out.Run, out.Attempt, raw)
-			if e != nil {
-				return e
-			}
-			if len(receiptIDs) != len(record.Get[[]int64](doc, "check_row_ids")) {
-				return record.Error(ports.ErrStateCorrupt)
-			}
-			out.State = "finished"
-			out.Result = &ports.CheckExecutionResult{Event: event, Passed: *passed, ReceiptIDs: receiptIDs,
-				Failure: record.Get[*ports.ErrorCode](doc, "failure"), Failed: record.Get[[]string](doc, "failed_criteria")}
-		} else if record.Get[ports.EventID](doc, "reconciled_event_id") == start.Dispatch {
-			out.State = "operator_reconciled"
-		} else if record.Get[ports.ErrorCode](doc, "exit_reason") == ports.ErrStopped {
-			out.State = "stopped"
-		} else {
-			out.State = "interrupted"
-		}
-		return nil
+		return tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM runs r JOIN tasks t ON t.active_run_id=r.id AND t.id=r.task_id
+			WHERE r.task_id=? AND r.id=? AND r.phase='running' AND r.pid=? AND r.pid_identity=?)`,
+			task, out.Run, start.Executor.PID, start.Executor.Birth).Scan(&liveOwner)
 	})
 	if err == nil && out.State == "unknown" && liveOwner && s.inspector != nil {
 		obs, e := s.inspector.Inspect(ctx, start.Executor)
 		if e == nil && obs.Identity == start.Executor && obs.Disposition == ports.ProcessLive {
 			out.State = "running"
+		} else {
+			err = s.read(ctx, func(tx *sql.Tx) error {
+				return readCheckTerminal(ctx, tx, &out)
+			})
 		}
 	}
 	return
@@ -203,4 +165,55 @@ func (s *Local) ReadCheckProgress(ctx context.Context, task ports.TaskID, run po
 		out.LastSettled = &prior
 	}
 	return out, err
+}
+
+func readCheckTerminal(ctx context.Context, tx *sql.Tx, out *ports.CheckExecution) error {
+	var event ports.EventID
+	var kind, raw string
+	e := tx.QueryRowContext(ctx, `SELECT id,kind,detail_json FROM events WHERE task_id=? AND run_id=? AND id>?
+		AND ((kind IN ('checks_finished','verification_dispatch_resolved') AND json_extract(detail_json,'$.dispatch_id')=?)
+			OR (kind='verification_dispatch_resolved' AND json_extract(detail_json,'$.reconciled_event_id')=?))
+		ORDER BY CASE WHEN kind='checks_finished' THEN 0 ELSE 1 END,id DESC LIMIT 1`,
+		out.Task, out.Run, out.Dispatch, out.Dispatch, out.Dispatch).Scan(&event, &kind, &raw)
+	if errors.Is(e, sql.ErrNoRows) {
+		return nil
+	}
+	if e != nil {
+		return e
+	}
+	doc, e := record.Decode[record.Object](raw)
+	if e != nil {
+		return e
+	}
+	if kind == "checks_finished" {
+		passed := record.Get[*bool](doc, "passed")
+		if passed == nil || record.Get[ports.Attempt](doc, "attempt") != out.Attempt ||
+			!record.Equal(record.Get[*ports.ProductID](doc, "product_id"), out.Product) ||
+			record.Get[ports.SHA256](doc, "input_sha256") != out.InputDigest ||
+			!record.Equal(record.Get[*ports.Revision](doc, "input_revision"), out.Input) {
+			return record.Error(ports.ErrStateCorrupt)
+		}
+		receiptIDs, e := readRows(ctx, tx, func(row scanner) (string, error) {
+			var id string
+			err := row.Scan(&id)
+			return id, err
+		}, `SELECT receipt_id FROM checks WHERE task_id=? AND run_id=? AND attempt=?
+			AND id IN (SELECT value FROM json_each(?, '$.check_row_ids')) ORDER BY id`, out.Task, out.Run, out.Attempt, raw)
+		if e != nil {
+			return e
+		}
+		if len(receiptIDs) != len(record.Get[[]int64](doc, "check_row_ids")) {
+			return record.Error(ports.ErrStateCorrupt)
+		}
+		out.State = "finished"
+		out.Result = &ports.CheckExecutionResult{Event: event, Passed: *passed, ReceiptIDs: receiptIDs,
+			Failure: record.Get[*ports.ErrorCode](doc, "failure"), Failed: record.Get[[]string](doc, "failed_criteria")}
+	} else if record.Get[ports.EventID](doc, "reconciled_event_id") == out.Dispatch {
+		out.State = "operator_reconciled"
+	} else if record.Get[ports.ErrorCode](doc, "exit_reason") == ports.ErrStopped {
+		out.State = "stopped"
+	} else {
+		out.State = "interrupted"
+	}
+	return nil
 }

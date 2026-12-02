@@ -9,7 +9,9 @@ import (
 	goruntime "runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -20,6 +22,110 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
 )
+
+func TestActivitySamplesShareInFlightResult(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var samples activitySamples
+		var probes atomic.Int32
+		target := activityTarget{stage: "verify"}
+		want := &ports.MemberActivity{Stage: target.stage}
+		release := make(chan struct{})
+		collect := func() *ports.MemberActivity {
+			probes.Add(1)
+			<-release
+			return want
+		}
+		const callers = 12
+		results := make(chan *ports.MemberActivity, callers)
+		for range callers {
+			go func() { results <- samples.sample(t.Context(), target, collect) }()
+		}
+		synctest.Wait()
+		started, earlyResults := probes.Load(), len(results)
+		close(release)
+		synctest.Wait()
+		if started != 1 || earlyResults != 0 || len(results) != callers {
+			t.Fatalf("probes=%d, early results=%d, completed results=%d", started, earlyResults, len(results))
+		}
+		for range callers {
+			if got := <-results; got != want {
+				t.Fatalf("shared sample = %+v, want %+v", got, want)
+			}
+		}
+		if got := samples.sample(t.Context(), target, collect); got != want || probes.Load() != 1 {
+			t.Fatalf("cached sample = %+v, probes=%d", got, probes.Load())
+		}
+	})
+}
+
+func TestActivitySamplesReleaseWaitersAndCapacityAfterPanic(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var samples activitySamples
+		target := activityTarget{stage: "verify"}
+		releasePanic := make(chan struct{})
+		panicked := make(chan any, 1)
+		go func() {
+			defer func() { panicked <- recover() }()
+			samples.sample(t.Context(), target, func() *ports.MemberActivity {
+				<-releasePanic
+				panic("fixture probe panic")
+			})
+		}()
+		synctest.Wait()
+
+		waiters := make(chan *ports.MemberActivity, 3)
+		for range cap(waiters) {
+			go func() {
+				waiters <- samples.sample(t.Context(), target, func() *ports.MemberActivity {
+					return &ports.MemberActivity{Stage: "duplicate"}
+				})
+			}()
+		}
+		synctest.Wait()
+		earlyResults := len(waiters)
+		close(releasePanic)
+		synctest.Wait()
+		if earlyResults != 0 || len(waiters) != cap(waiters) || <-panicked != "fixture probe panic" {
+			t.Fatalf("early waiters=%d, released waiters=%d", earlyResults, len(waiters))
+		}
+		for range cap(waiters) {
+			if got := <-waiters; got != nil {
+				t.Fatalf("panicking probe returned %+v to its waiter", got)
+			}
+		}
+
+		const capacity = 8
+		want := &ports.MemberActivity{Stage: target.stage}
+		started := make(chan struct{}, capacity)
+		release := make(chan struct{})
+		results := make(chan *ports.MemberActivity, capacity)
+		for pid := range capacity {
+			next := target
+			next.executor.PID = pid
+			go func() {
+				results <- samples.sample(t.Context(), next, func() *ports.MemberActivity {
+					started <- struct{}{}
+					<-release
+					return want
+				})
+			}()
+		}
+		synctest.Wait()
+		startedCount := len(started)
+		extra := activityTarget{stage: "extra"}
+		extraResult := samples.sample(t.Context(), extra, func() *ports.MemberActivity { return want })
+		close(release)
+		synctest.Wait()
+		if startedCount != capacity || extraResult != nil || len(results) != capacity {
+			t.Fatalf("started=%d, extra result=%+v, completed=%d", startedCount, extraResult, len(results))
+		}
+		for range capacity {
+			if got := <-results; got != want {
+				t.Fatalf("sample after panic = %+v, want %+v", got, want)
+			}
+		}
+	})
+}
 
 func TestParentActivitySummary(t *testing.T) {
 	ctx, stop := context.WithTimeout(t.Context(), time.Minute)
