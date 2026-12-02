@@ -410,8 +410,8 @@ func replaceReviewer(cfg *ports.ReviewerConfig, req ports.ReviewerRequest) (*por
 
 func (a *Local) Cleanup(ctx context.Context, c ports.Caller, req ports.CleanupRequest) (ports.ControlReceipt, error) {
 	call, cancel := rpc(ctx)
-	defer cancel()
 	t, other, err := a.selectTask(call, c, ports.OpCleanup, targetOf(req.TaskID))
+	cancel()
 	if err != nil {
 		return ports.ControlReceipt{}, err
 	}
@@ -421,7 +421,8 @@ func (a *Local) Cleanup(ctx context.Context, c ports.Caller, req ports.CleanupRe
 	if !req.Confirm {
 		return ports.ControlReceipt{}, api(ports.ErrUsage)
 	}
-	return a.removeTaskWorktree(call, t, false)
+	// Local Git work runs under the durable removal intent and the caller's context.
+	return a.removeTaskWorktree(ctx, t, false)
 }
 
 // RemoveTaskWorktree keeps the caller's distributed command unresolved when
