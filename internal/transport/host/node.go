@@ -21,12 +21,37 @@ type NodeConfig struct {
 	ID        ports.NodeID
 	Token     string
 	Capacity  int
-	Authority *postgres.Store
+	Authority *postgres.Store // Direct PostgreSQL mode.
+	Backend   cluster.NodeAuthorityBackend
 	Boundary  auth.Config
 }
 
+type postgresNodeAuthority struct{ *postgres.Store }
+
+func WrapPostgresNodeAuthority(store *postgres.Store) cluster.NodeAuthorityBackend {
+	return postgresNodeAuthority{store}
+}
+
+func (a postgresNodeAuthority) ClusterID() ports.ClusterID { return a.Cluster }
+
+func (a postgresNodeAuthority) Close() error {
+	a.Pool.Close()
+	return nil
+}
+
+func (c NodeConfig) NodeAuthority() cluster.NodeAuthorityBackend {
+	if c.Backend != nil {
+		return c.Backend
+	}
+	if c.Authority != nil {
+		return WrapPostgresNodeAuthority(c.Authority)
+	}
+	return nil
+}
+
 func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, error) {
-	if s.App == nil || !s.App.NodeStore || c.Authority == nil || c.Token == "" || c.Capacity < 1 {
+	authority := c.NodeAuthority()
+	if s.App == nil || !s.App.NodeStore || authority == nil || c.Token == "" || c.Capacity < 1 {
 		return nil, contract.Error(ports.ErrClusterTaskConfigRequired, nil)
 	}
 	layout := s.Layout
@@ -67,7 +92,7 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 	if err != nil {
 		return nil, errors.Join(err, closeAll())
 	}
-	s.stripLauncherCredentials(c.Boundary.CredentialNames)
+	s.stripLauncherCredentials(c.Boundary.CredentialNames, append(c.Boundary.ProtectedTokens(), c.Token)...)
 	s.Queries.Repos = c.Boundary.Repositories
 	aliases := make([]ports.RepoAlias, 0, len(c.Boundary.Repositories))
 	for alias := range c.Boundary.Repositories {
@@ -98,9 +123,9 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 			Capabilities: func(context.Context) (ports.DoctorReport, error) { return report, nil },
 		}
 	}
-	node, err := cluster.BindNode(ctx, c.Authority.Cluster, c.ID, cluster.NodeDependencies{
-		Authority: c.Authority, Parents: c.Authority, Mirror: parents, Journal: journal, Tasks: s.Local,
-		Launcher: s.App.Launcher, Host: s.Runtime, Git: s.Queries.Git, GitAuthority: c.Authority,
+	node, err := cluster.BindNode(ctx, authority.ClusterID(), c.ID, cluster.NodeDependencies{
+		Authority: authority, Parents: authority, Mirror: parents, Journal: journal, Tasks: s.Local,
+		Launcher: s.App.Launcher, Host: s.Runtime, Git: s.Queries.Git, GitAuthority: authority,
 		LegacyArtifactsDir: filepath.Join(filepath.Dir(layout.NodeJournalDB), "artifacts"),
 		Bundles: cluster.Bundles{Directory: filepath.Join(filepath.Dir(layout.NodeJournalDB), "bundles"),
 			LegacyDirectory: filepath.Join(filepath.Dir(layout.NodeJournalDB), "workflow-bundles"), Locks: platform.Locks{}},
@@ -112,7 +137,7 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 	if err != nil {
 		return nil, errors.Join(err, closeAll())
 	}
-	if err = observation(node.Binding).Bind(ctx, c.Authority, c.Boundary.Repositories, c.Token); err != nil {
+	if err = observation(node.Binding).Bind(ctx, authority, c.Boundary.Repositories, c.Token); err != nil {
 		return nil, errors.Join(err, closeAll())
 	}
 	s.Node = node

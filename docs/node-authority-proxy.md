@@ -1,0 +1,110 @@
+# Controller-proxied node authority
+
+Execution nodes can use HTTPS for shared authority while keeping their journal,
+workflow mirror, and repository operations local. The controller-side proxy
+uses PostgreSQL for leases, placement, commands, inputs, and heartbeats. The
+controller continues to dispatch work over the existing `/node/v2/rpc` route.
+
+## Controller setup
+
+Mount `cluster.NewNodeProxyHandler` at `cluster.NodeAuthorityPath`
+(`/controller/v1/node-authority`) on a controller-side HTTP server. Pass the
+controller's PostgreSQL store through `host.WrapPostgresNodeAuthority`. Supply
+`NodeTokens` from the controller's configured per-node tokens and `AllowedHosts`
+from the authority listener's host names, including the port when clients send
+it. Use TLS for remote nodes. The built-in `ato cluster serve` listener needs
+explicit route registration. This example mounts the handler in a controller
+host that composes its own mux.
+
+```go
+nodeAuthority := host.WrapPostgresNodeAuthority(store)
+proxy, err := cluster.NewNodeProxyHandler(cluster.NodeProxyHandlerConfig{
+    Backend:      nodeAuthority,
+    NodeTokens:   nodeTokens,
+    AllowedHosts: map[string]bool{"controller.example.com:8788": true},
+})
+if err != nil {
+    return err
+}
+mux.Handle(cluster.NodeAuthorityPath, proxy)
+```
+
+Call `proxy.Shutdown(ctx)` as soon as listener shutdown begins. It cancels
+active fence transactions and waits for cleanup up to the supplied context's
+deadline. `proxy.Close()` waits for all fence workers to exit. Shut down the
+handler and drain the HTTP listener before closing the shared store.
+
+## Node configuration
+
+Use the controller authority listener's origin as `controller_url` and supply
+the node-specific bearer credential via `token_env`.
+
+```json
+{
+  "cluster_id": "example",
+  "node_id": "worker-a",
+  "controller_url": "https://controller.example.com:8788",
+  "token_env": "ATO_CLUSTER_WORKER_A_TOKEN",
+  "capacity": 2,
+  "repositories": {"example": "/srv/repos/example"},
+  "allowed_hosts": ["worker-a.example.com:8799"]
+}
+```
+
+`allowed_hosts` in `node.json` controls inbound controller-to-node RPC. The
+controller proxy has its own host allowlist. `controller_url` takes an origin
+with no credentials, URL path beyond `/`, query, or fragment. Set `ca_file` to
+an absolute PEM path to trust a private CA for the controller. For local
+fixtures, `allow_http: true` permits an `http://` URL with a literal loopback
+IP such as `127.0.0.1` or `[::1]`.
+
+Start the node with `ato node serve --config /path/to/node.json`. It binds its
+existing journal incarnation to the controller and sends subsequent heartbeats
+through the same proxy. In this mode the node opens no PostgreSQL pool and
+requires no PostgreSQL credential or route to the database.
+
+## Security and fence sessions
+
+Every request carries a bearer token and cluster/node binding. A token
+identifies one configured node. The controller checks the operation's task or
+workflow placement against that identity, including the named child on child
+fences. Workflow participants can read the shared workflow snapshot because
+execution and bundle validation depend on its DAG. Parent command history
+exposes parent-wide commands and commands for the caller's placed members.
+The endpoint accepts JSON POST requests on allowed hosts. Its operations cover
+execution, observation, and settlement. Admission and scheduling remain on
+controller authority.
+
+A begin request enters the existing PostgreSQL fence transaction and returns
+its snapshot with a random, node-scoped session ID. The node runs the existing
+short local callback under a deadline, then sends `finish_fence`. A successful
+callback requests commit and receives the transaction result. A callback
+error, cancellation, or panic requests rollback. The controller also rolls
+back abandoned transactions when their deadline expires or it shuts down.
+The transaction budget starts before PostgreSQL acquires locks. It defaults
+to 10 seconds, with a maximum of 15 seconds. Each node has 64 active fence
+slots by default, including transactions waiting to acquire locks.
+
+Callbacks must honor their local deadline and keep external effects within the
+short operation that the original fence protected. The finish request reports
+the transaction outcome after rollback or commit. If the controller shuts
+down during a callback, the node discovers the rollback when it tries to
+finish. If connectivity fails during finish, the node can lose the commit
+result. Reconcile using the existing journal and durable state before
+retrying any local effect. An expired session ID cannot be reused.
+
+## Migration from direct PostgreSQL
+
+1. Stand up the controller-side authority route and verify the node can reach
+   it over TLS using its existing controller token and cluster registration.
+2. Stop one node. Replace `dsn_env` in its `node.json` with `controller_url` and
+   keep its cluster ID, node ID, token, repositories, and local state directory.
+3. Restart the node and verify its heartbeat, readiness, and task reconciliation
+   from the controller. Remove the database credential and network route from
+   the migrated node once verification passes.
+
+A node configured with `dsn_env` keeps the direct PostgreSQL mode. Provide
+exactly one of `dsn_env` and `controller_url` per node, so direct and proxied
+nodes can coexist during migration. Configure legacy Python workflow dispatch
+with direct PostgreSQL nodes. Proxied nodes serve the Go controller's typed
+node RPC operations.

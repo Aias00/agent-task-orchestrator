@@ -22,12 +22,15 @@ import (
 
 type nodeFile struct {
 	listenerPolicy
-	Cluster      ports.ClusterID            `json:"cluster_id"`
-	Node         ports.NodeID               `json:"node_id"`
-	DSNEnv       string                     `json:"dsn_env"`
-	TokenEnv     string                     `json:"token_env"`
-	Capacity     int                        `json:"capacity"`
-	Repositories map[ports.RepoAlias]string `json:"repositories"`
+	Cluster       ports.ClusterID            `json:"cluster_id"`
+	Node          ports.NodeID               `json:"node_id"`
+	DSNEnv        string                     `json:"dsn_env,omitempty"`
+	ControllerURL string                     `json:"controller_url,omitempty"`
+	AllowHTTP     bool                       `json:"allow_http,omitempty"`
+	CAFile        string                     `json:"ca_file,omitempty"`
+	TokenEnv      string                     `json:"token_env"`
+	Capacity      int                        `json:"capacity"`
+	Repositories  map[ports.RepoAlias]string `json:"repositories"`
 }
 
 func loadNode(ctx context.Context, path string) (host.NodeConfig, error) {
@@ -37,13 +40,22 @@ func loadNode(ctx context.Context, path string) (host.NodeConfig, error) {
 		return out, err
 	}
 	bad := contract.Error(ports.ErrInvalidServerConfig, nil)
-	dsn := os.Getenv(file.DSNEnv)
 	token := configuredSecret(file.TokenEnv, clusterSecretName)
 	if !filepath.IsAbs(os.Getenv("ATO_HOME")) || !filepath.IsAbs(os.Getenv("CODEX_HOME")) ||
 		!contract.ValidAlias(string(file.Cluster)) || !contract.ValidAlias(string(file.Node)) ||
-		!clusterSecretName.MatchString(file.DSNEnv) || dsn == "" || token == "" ||
+		(file.DSNEnv == "") == (file.ControllerURL == "") || token == "" ||
 		file.Capacity < 1 || file.Capacity > 1024 || len(file.Repositories) == 0 {
 		return out, bad
+	}
+	var dsn string
+	if file.DSNEnv != "" {
+		if !clusterSecretName.MatchString(file.DSNEnv) || file.AllowHTTP || file.CAFile != "" {
+			return out, bad
+		}
+		dsn = os.Getenv(file.DSNEnv)
+		if dsn == "" {
+			return out, bad
+		}
 	}
 	boundary, err := file.listenerPolicy.boundary()
 	if err != nil {
@@ -64,13 +76,26 @@ func loadNode(ctx context.Context, path string) (host.NodeConfig, error) {
 		repo.Alias = alias
 		boundary.Repositories[alias] = repo
 	}
-	boundary.CredentialNames = []string{file.DSNEnv, file.TokenEnv}
+	boundary.CredentialNames = []string{file.TokenEnv}
 	boundary.Principals = map[ports.PrincipalID]auth.Principal{"controller": {Name: "controller", Token: token, Authority: ports.ClusterAuthority}}
+	if file.ControllerURL != "" {
+		authority, err := cluster.NewNodeProxyClient(cluster.NodeProxyClientConfig{
+			Cluster: file.Cluster, Node: file.Node, ControllerURL: file.ControllerURL, Token: token, AllowHTTP: file.AllowHTTP, CAFile: file.CAFile,
+		})
+		if err != nil {
+			return out, err
+		}
+		return host.NodeConfig{Backend: authority, ID: file.Node, Token: token, Capacity: file.Capacity, Boundary: boundary}, nil
+	}
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		return out, bad
 	}
-	return host.NodeConfig{Authority: &postgres.Store{Pool: pool, Cluster: file.Cluster, Codec: codec, NodeTokenSHA: contract.SHA256([]byte(token))}, ID: file.Node, Token: token, Capacity: file.Capacity, Boundary: boundary}, nil
+	boundary.CredentialNames = []string{file.DSNEnv, file.TokenEnv}
+	authority := &postgres.Store{
+		Pool: pool, Cluster: file.Cluster, Codec: codec, NodeTokenSHA: contract.SHA256([]byte(token)),
+	}
+	return host.NodeConfig{Authority: authority, ID: file.Node, Token: token, Capacity: file.Capacity, Boundary: boundary}, nil
 }
 
 func runNode(ctx context.Context, opts Options, argv []string) int {
@@ -95,7 +120,8 @@ func runNode(ctx context.Context, opts Options, argv []string) int {
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
-	defer cfg.Authority.Pool.Close()
+	authority := cfg.NodeAuthority()
+	defer authority.Close()
 	s, err := host.Bootstrap(ctx)
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
@@ -124,7 +150,7 @@ func runNode(ctx context.Context, opts Options, argv []string) int {
 				return
 			case <-tick.C:
 				call, cancel := context.WithTimeout(heartbeatCtx, 5*time.Second)
-				err := s.Node.RecordHeartbeat(call, cfg.Authority)
+				err := s.Node.RecordHeartbeat(call, authority)
 				cancel()
 				if err != nil && heartbeatCtx.Err() == nil {
 					_, _ = fmt.Fprintln(opts.Err, envelope.FromError(err).Error.Code)
