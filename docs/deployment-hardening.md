@@ -73,9 +73,9 @@ examples/deploy/backup-sqlite.sh "$ATO_HOME" "$BACKUP_DEST" --webhook-state "$WE
 - 在备份目录验证摘要。Linux 用 `sha256sum -c SHA256SUMS`，macOS 用 `shasum -a 256 -c SHA256SUMS`。把匹配的文件放入全新的隔离恢复目录，主库及其侧库放在 `RESTORE_ATO_HOME/v2`，消息库放在配置指定的独立恢复 `state_dir`。恢复目录使用 `0700`，文件使用 `0600`，归对应服务账号所有。留存当前数据库、同名 WAL/SHM 和回执供对账。恢复目录从备份中的独立数据库文件开始，SQLite 在启动时自行创建所需的 WAL 与 SHM。
 - 在隔离环境对每个文件运行 `PRAGMA integrity_check` 并核对 schema、任务和输入进度、幂等回执、待发消息与未决外部效果。生产恢复前停止所有对应 writer，并核对恢复点之后已经发生的运行、Git 发布和供应商回复。确认原执行和投递 owner 退出且外部效果已对账后，再切换状态路径和恢复接入。[升级与回滚](go/operator/go-release.md)
 
-## Wave 2 路线图
+## Wave 2 已落地能力
 
-- **远程集群 ProjectResources RPC**。将本机资源捕获和预览操作扩展到绑定的执行节点。为版本、资源摘要、任务绑定和有效期定义一致的授权与重放语义。
-- **零停机配置和凭据重载**。先验证整份配置与凭据，按版本切换入口策略和连接池，在途请求按其已固定的配置完成。当前部署使用协调的维护窗口完成凭据轮换。
-- **控制端代理节点授权**。由控制端提供可验证、短时且绑定节点身份和任务栅栏的授权，逐步收回节点直连 PostgreSQL 的能力。
-- **按项目协作锁**。将当前 `collab_meta` 单例写锁缩小到项目维度，保留同一项目内顺序、幂等和跨项目事务规则。
+- **远程集群 ProjectResources RPC**。执行节点通过认证后的 `/node/v2/rpc` 承载远程资源捕获、预览启停和只读代理操作，控制端按节点授权、仓库范围、版本与摘要一致校验。
+- **零停机配置和凭据重载**。`ato serve` 与 `ato cluster serve` 支持 `SIGHUP` 热重载配置与 `token_file` 凭据，通过 `auth.ConfigStore` 原子切换新策略，在途请求继续固定在进入时的配置快照，轮换后旧 bearer 与无状态 HMAC 浏览器会话立即失效。[零停机配置重载](config-reload.md)
+- **控制端代理节点授权**。`ato cluster serve` 自动挂载 `/controller/v1/node-authority`，按每节点独立 bearer token 和任务/工作流放置校验范围，以短时受限栅栏会话代理 PostgreSQL 事务；执行节点可将 `node.json` 的 `dsn_env` 切换为 `controller_url`，实现零数据库凭据运行，同时保留 `dsn_env` 兼容迁移路径。[控制端代理节点授权](node-authority-proxy.md)
+- **按项目协作锁**。协作库通过 `ScopedProjectRepository` 将写锁从全局 `collab_meta` 缩小到项目维度（PostgreSQL 按项目 ID 排序获取事务级 `pg_advisory_xact_lock`，仅跨项目/全局操作保留全局锁），保留同项目内顺序、幂等回执与跨项目绑定重校验。[按项目协作写锁](collaboration-locking.md)

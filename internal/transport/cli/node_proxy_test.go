@@ -1,8 +1,12 @@
 package cli
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	nethttp "net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +15,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/cluster"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
 
 func TestLoadNodeAuthorityMode(t *testing.T) {
@@ -80,5 +85,97 @@ func TestLoadNodeAuthorityMode(t *testing.T) {
 				t.Fatal("proxied authority configured unexpected launcher credential names")
 			}
 		})
+	}
+}
+
+type stubClusterServeAuthority struct {
+	cluster.NodeAuthorityBackend
+	clusterID  ports.ClusterID
+	heartbeats int
+}
+
+func (s *stubClusterServeAuthority) ClusterID() ports.ClusterID { return s.clusterID }
+func (s *stubClusterServeAuthority) Close() error               { return nil }
+func (s *stubClusterServeAuthority) RecordNodeHeartbeat(context.Context, ports.NodeObservation) error {
+	s.heartbeats++
+	return nil
+}
+
+func TestClusterServeHandlerMountsNodeAuthorityProxy(t *testing.T) {
+	token := strings.Repeat("n", 32)
+	initial := auth.Config{
+		AllowedHosts: map[string]bool{"ctrl.internal:8788": true},
+		MaxBodyBytes: 65536,
+	}
+	store := auth.NewConfigStore(initial)
+	backend := &stubClusterServeAuthority{clusterID: "fixture"}
+	apiHits := 0
+	api := nethttp.HandlerFunc(func(w nethttp.ResponseWriter, r *nethttp.Request) {
+		apiHits++
+		w.WriteHeader(nethttp.StatusTeapot)
+	})
+	h, proxy, err := clusterServeHandler(backend, map[ports.NodeID]cluster.NodeEndpoint{
+		"node-a": {URL: "https://node-a.internal:8799", Token: token},
+	}, store, api, "/cluster")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = proxy.Close() })
+
+	binding := ports.NodeBinding{Cluster: "fixture", Node: "node-a", Instance: "inst-1"}
+	args, err := json.Marshal(struct {
+		Observation ports.NodeObservation `json:"observation"`
+	}{Observation: ports.NodeObservation{Binding: binding}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(struct {
+		Protocol  int               `json:"protocol"`
+		Binding   ports.NodeBinding `json:"node_binding"`
+		Operation string            `json:"operation"`
+		Arguments json.RawMessage   `json:"arguments"`
+	}{Protocol: 1, Binding: binding, Operation: "record_node_heartbeat", Arguments: args})
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := func(path, host string) int {
+		r := httptest.NewRequest(nethttp.MethodPost, "https://"+host+path, bytes.NewReader(body))
+		r.Host = host
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	if code := post(cluster.NodeAuthorityPath, "ctrl.internal:8788"); code != nethttp.StatusOK {
+		t.Fatalf("root node authority route: HTTP %d", code)
+	}
+	if code := post("/cluster"+cluster.NodeAuthorityPath, "ctrl.internal:8788"); code != nethttp.StatusOK {
+		t.Fatalf("base-path prefixed node authority route: HTTP %d", code)
+	}
+	if backend.heartbeats != 2 {
+		t.Fatalf("expected 2 heartbeats, got %d", backend.heartbeats)
+	}
+	// Reload allowed_hosts via ConfigStore and confirm NodeProxyHandler adopts it immediately.
+	if _, err := store.Reload(t.Context(), func(context.Context) (auth.Config, error) {
+		return auth.Config{
+			AllowedHosts: map[string]bool{"ctrl-next.internal:8788": true},
+			MaxBodyBytes: 65536,
+		}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code := post(cluster.NodeAuthorityPath, "ctrl.internal:8788"); code != nethttp.StatusForbidden {
+		t.Fatalf("old host after reload: HTTP %d", code)
+	}
+	if code := post(cluster.NodeAuthorityPath, "ctrl-next.internal:8788"); code != nethttp.StatusOK {
+		t.Fatalf("new host after reload: HTTP %d", code)
+	}
+	// Non-authority requests pass through to the cluster API handler untouched.
+	req := httptest.NewRequest(nethttp.MethodGet, "https://ctrl-next.internal:8788/cluster/health", nil)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != nethttp.StatusTeapot || apiHits != 1 {
+		t.Fatalf("api passthrough: code=%d hits=%d", w.Code, apiHits)
 	}
 }

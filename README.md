@@ -276,7 +276,10 @@ See the [documentation index](docs/README.md) for Go operator guides, project co
 - [Host Git finalization](docs/host-git-finalization.md) — opt-in host commit for standalone tasks after acceptance
 - [Codex ACP Reviewer](docs/acpx-reviewer.md) — optional runtime and launcher setup
 - [MCP & HTTP API](docs/mcp-api.md) — authenticated transports, scopes, deployment, idempotency and polling
-- [Deployment Hardening](docs/deployment-hardening.md) — dual-binary Go packaging, systemd/launchd supervision, PostgreSQL least-privilege roles, online SQLite WAL backups, and Wave 2 roadmap
+- [Deployment Hardening](docs/deployment-hardening.md) — dual-binary Go packaging, systemd/launchd supervision, PostgreSQL least-privilege roles, online SQLite WAL backups, and Wave 2 hardening
+- [Zero-Downtime Config Reload](docs/config-reload.md) — `SIGHUP` config and `token_file` credential rotation with in-flight snapshot pinning
+- [Controller-Proxied Node Authority](docs/node-authority-proxy.md) — execution nodes without direct PostgreSQL credentials via `/controller/v1/node-authority`
+- [Per-Project Collaboration Locking](docs/collaboration-locking.md) — project-scoped PostgreSQL advisory write locks and multi-project lock ordering
 - [HTTP Observability](docs/observability.md) — authenticated Prometheus `/metrics` exposition and structured access logging
 - [MCP controller migration](docs/mcp-controller.md) — distributable client examples and qualification boundaries
 - [Agent Skill](skills/ato/SKILL.md) — MCP-first controller instructions and authorized CLI fallback

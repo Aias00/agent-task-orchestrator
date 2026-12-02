@@ -7,14 +7,19 @@ controller continues to dispatch work over the existing `/node/v2/rpc` route.
 
 ## Controller setup
 
-Mount `cluster.NewNodeProxyHandler` at `cluster.NodeAuthorityPath`
-(`/controller/v1/node-authority`) on a controller-side HTTP server. Pass the
-controller's PostgreSQL store through `host.WrapPostgresNodeAuthority`. Supply
-`NodeTokens` from the controller's configured per-node tokens and `AllowedHosts`
-from the authority listener's host names, including the port when clients send
-it. Use TLS for remote nodes. The built-in `ato cluster serve` listener needs
-explicit route registration. This example mounts the handler in a controller
-host that composes its own mux.
+`ato cluster serve` automatically mounts `cluster.NewNodeProxyHandler` at
+`cluster.NodeAuthorityPath` (`/controller/v1/node-authority`) using the
+controller's PostgreSQL store (`host.WrapPostgresNodeAuthority`), per-node
+tokens from `nodes`, and reloadable `allowed_hosts`/`max_body_bytes` policy.
+When `--base-path` is configured (for example `--base-path /cluster`), both
+`/controller/v1/node-authority` and `<base-path>/controller/v1/node-authority`
+are routed to the node authority handler before user-principal auth. On
+shutdown (`SIGTERM`/`SIGINT`), `ato cluster serve` immediately calls
+`proxy.Shutdown` to cancel and roll back open fence transactions before closing
+the HTTP listener and PostgreSQL pool. Use TLS for remote nodes.
+
+A custom controller host that composes its own mux can also wire the handler
+directly:
 
 ```go
 nodeAuthority := host.WrapPostgresNodeAuthority(store)

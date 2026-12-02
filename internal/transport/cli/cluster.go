@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	nethttp "net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -195,10 +196,31 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	switch action {
 	case "serve":
 		defer startProjectDispatch(ctx, opts, gw.Backend.Projects)()
-		h := (&http.Service{
+		api := (&http.Service{
 			Gateway: gw, ConfigSource: store.Current, Ops: catalog.ServerOperations(ports.ClusterAuthority, gw.Backend.Automation),
 			MCPPath: "/mcp", Cluster: true, BasePath: *basePath, Role: "cluster",
 		}).NewHandler()
+		h, proxy, err := clusterServeHandler(host.WrapPostgresNodeAuthority(cfg.Store), cfg.RPC.Endpoints, store, api, *basePath)
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		stopProxy := make(chan struct{})
+		proxyDone := make(chan struct{})
+		go func() {
+			defer close(proxyDone)
+			select {
+			case <-ctx.Done():
+				shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = proxy.Shutdown(shutdown)
+				cancel()
+			case <-stopProxy:
+			}
+		}()
+		defer func() {
+			close(stopProxy)
+			<-proxyDone
+			_ = proxy.Close()
+		}()
 		defer watchConfigReload(ctx, opts.Err, store, func(ctx context.Context) (auth.Config, error) {
 			return reloadCluster(ctx, *config, cfg)
 		})()
@@ -311,4 +333,41 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		}
 	}
 	return finish(gw.Call(ctx, caller, op, args))
+}
+
+func clusterServeHandler(backend cluster.NodeAuthorityBackend, endpoints map[ports.NodeID]cluster.NodeEndpoint, store *auth.ConfigStore, api nethttp.Handler, basePath string) (nethttp.Handler, *cluster.NodeProxyHandler, error) {
+	normalized, err := http.NormalizeBasePath(basePath)
+	if err != nil {
+		return nil, nil, contract.Error(ports.ErrInvalidServerConfig, nil)
+	}
+	nodeTokens := make(map[ports.NodeID]string, len(endpoints))
+	for id, ep := range endpoints {
+		nodeTokens[id] = ep.Token
+	}
+	proxy, err := cluster.NewNodeProxyHandler(cluster.NodeProxyHandlerConfig{
+		Backend:    backend,
+		NodeTokens: nodeTokens,
+		PolicySource: func() (map[string]bool, int64) {
+			current := store.Current()
+			return current.AllowedHosts, current.MaxBodyBytes
+		},
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	prefixed := nethttp.Handler(proxy)
+	if normalized != "" {
+		prefixed = nethttp.StripPrefix(normalized, proxy)
+	}
+	return nethttp.HandlerFunc(func(w nethttp.ResponseWriter, r *nethttp.Request) {
+		if r.URL.Path == cluster.NodeAuthorityPath {
+			proxy.ServeHTTP(w, r)
+			return
+		}
+		if normalized != "" && r.URL.Path == normalized+cluster.NodeAuthorityPath {
+			prefixed.ServeHTTP(w, r)
+			return
+		}
+		api.ServeHTTP(w, r)
+	}), proxy, nil
 }

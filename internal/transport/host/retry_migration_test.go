@@ -14,7 +14,10 @@ import (
 )
 
 func TestRetryWorkerModelPrecedenceReachesCLI(t *testing.T) {
-	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	home := filepath.Join(root, "codex")
 	if err := os.Mkdir(home, 0700); err != nil {
 		t.Fatal(err)
