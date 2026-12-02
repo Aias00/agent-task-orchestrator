@@ -96,9 +96,11 @@ type chatAction struct {
 }
 
 type chatDecision struct {
-	Reply   string      `json:"reply"`
-	Inspect string      `json:"inspect"`
-	Action  *chatAction `json:"action"`
+	CleanupFirst int         `json:"cleanup_first"`
+	CleanupList  string      `json:"cleanup_list"`
+	Reply        string      `json:"reply"`
+	Inspect      string      `json:"inspect"`
+	Action       *chatAction `json:"action"`
 }
 
 type chatModel struct {
@@ -186,7 +188,7 @@ func parseChatDecision(content string) (chatDecision, error) {
 	switch {
 	case validMaterial(d.Reply, maxChatReplyBytes):
 		return d, nil
-	case contract.ValidAlias(d.Inspect):
+	case contract.ValidAlias(d.Inspect), contract.ValidAlias(d.CleanupList), d.CleanupFirst > 0:
 		return d, nil
 	case d.Action != nil &&
 		contract.ValidAlias(d.Action.Repo) && validMaterial(strings.TrimSpace(d.Action.Request), maxTaskBytes):

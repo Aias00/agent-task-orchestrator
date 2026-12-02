@@ -21,6 +21,7 @@ type queuedChat struct {
 	message
 	key, scope, previous string
 	admittedAt           int64
+	cleanupProgress      []byte
 }
 
 // Preserve ordinary replies to legacy jobs, but never treat a response to a
@@ -103,6 +104,14 @@ func chatPredecessor(ctx context.Context, tx *sql.Tx, m message, scope string, n
 		}
 		return key, err
 	}
+	// A delivered list belongs to its group. Any routed member may select
+	// from the exact quoted message, without sharing private chat history.
+	if !m.direct && m.parent != "" {
+		err := tx.QueryRowContext(ctx, `SELECT key FROM jobs WHERE provider=? AND tenant=? AND app=? AND chat_id=? AND direct=0 AND kind='chat' AND outcome='cleanup_list' AND reply_state='sent' AND reply_id=? AND admitted_at>=?`, m.provider, m.tenant, m.app, m.chat, m.parent, cutoff).Scan(&key)
+		if !errors.Is(err, sql.ErrNoRows) {
+			return key, err
+		}
+	}
 	for _, ref := range []string{m.parent, m.root} {
 		if ref == "" {
 			continue
@@ -131,9 +140,9 @@ func chatPredecessor(ctx context.Context, tx *sql.Tx, m message, scope string, n
 func (s *store) nextChat(ctx context.Context) (queuedChat, error) {
 	var c queuedChat
 	err := s.db.QueryRowContext(ctx, `SELECT key,chat_scope,chat_previous,provider,tenant,app,message_id,chat_id,sender_id,
-		direct,chat_prompt,admitted_at FROM jobs WHERE kind='chat' AND state='pending' ORDER BY rowid LIMIT 1`).
+		direct,chat_prompt,admitted_at,request FROM jobs WHERE kind='chat' AND state='pending' ORDER BY rowid LIMIT 1`).
 		Scan(&c.key, &c.scope, &c.previous, &c.provider, &c.tenant, &c.app, &c.id, &c.chat, &c.sender,
-			&c.direct, &c.material, &c.admittedAt)
+			&c.direct, &c.material, &c.admittedAt, &c.cleanupProgress)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
