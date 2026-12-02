@@ -180,8 +180,10 @@ func arguments(op ports.Operation, args map[string]any, localCLI, cluster bool) 
 			return nil, err
 		}
 	case ports.OpValidate, ports.OpSubmit:
-		if _, err := requireText(out, "repo"); err != nil {
-			return nil, err
+		if _, exists := out["repo"]; cluster || exists {
+			if _, err := requireText(out, "repo"); err != nil {
+				return nil, err
+			}
 		}
 		if _, err := requireAny(out, "spec"); err != nil {
 			return nil, err

@@ -21,6 +21,7 @@ type AuthorityRequest struct {
 	Task      *TaskTarget
 	Repo      *RepoAlias
 	Node      *NodeID
+	Workspace bool
 }
 
 type AuthorizedScope struct {

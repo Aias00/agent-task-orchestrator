@@ -4,12 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
-	"os/exec"
-	"os/signal"
 	"path/filepath"
-	"syscall"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -18,35 +14,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const supervisorArgument = "__ato_internal_project_preview_v1"
-
 type launchPlan struct {
 	Node        ports.NodeID
 	Target      ports.ResourceTarget
 	Launch      ports.RequestKey
 	Declaration Declaration
-}
-
-// Run the supervisor before normal host bootstrapping. It accepts the private
-// journal path and a pipe from the initiating process, never public request args.
-func init() {
-	if len(os.Args) != 3 || os.Args[1] != supervisorArgument {
-		return
-	}
-	input := os.NewFile(0, "preview launch")
-	decoder := json.NewDecoder(io.LimitReader(input, 512<<10))
-	var plan launchPlan
-	if decoder.Decode(&plan) != nil || !filepath.IsAbs(os.Args[2]) {
-		os.Exit(2)
-	}
-	_ = input.Close()
-	node := Node{Root: os.Args[2], ID: plan.Node}
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer cancel()
-	if node.runPreview(ctx, plan) != nil {
-		os.Exit(1)
-	}
-	os.Exit(0)
 }
 
 func loadRecord(dir string) (out environmentRecord, err error) {
@@ -201,7 +173,7 @@ func (n Node) start(ctx context.Context, c checkout, r *environmentRecord, d Dec
 
 func (n Node) spawnPreview(ctx context.Context, plan launchPlan) (ports.ProcessIdentity, error) {
 	if n.sandbox == nil {
-		return spawnSupervisor(ctx, n.Root, plan)
+		return ports.ProcessIdentity{}, problem(ports.ErrUnsupportedCapability)
 	}
 	id, err := (platform.Inspector{}).Identify(ctx, os.Getpid())
 	if err != nil {
@@ -213,40 +185,6 @@ func (n Node) spawnPreview(ctx context.Context, plan launchPlan) (ports.ProcessI
 			n.previewDone(err)
 		}
 	}()
-	return id, nil
-}
-
-func spawnSupervisor(ctx context.Context, root string, plan launchPlan) (ports.ProcessIdentity, error) {
-	self, err := os.Executable()
-	if err != nil {
-		return ports.ProcessIdentity{}, err
-	}
-	input, writer, err := os.Pipe()
-	if err != nil {
-		return ports.ProcessIdentity{}, err
-	}
-	defer input.Close()
-	defer writer.Close()
-	cmd := exec.Command(self, supervisorArgument, root)
-	cmd.Stdin, cmd.Env = input, []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err = cmd.Start(); err != nil {
-		return ports.ProcessIdentity{}, err
-	}
-	_ = input.Close()
-	// Identify while the child has no launch plan. A crash closes the pipe
-	// and a missing or mismatched journal prevents the command from starting.
-	id, err := (platform.Inspector{}).Identify(ctx, cmd.Process.Pid)
-	if err == nil {
-		err = json.NewEncoder(writer).Encode(plan)
-	}
-	_ = writer.Close()
-	if err != nil {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		return ports.ProcessIdentity{}, err
-	}
-	go func() { _ = cmd.Wait() }()
 	return id, nil
 }
 

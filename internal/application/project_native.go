@@ -164,11 +164,18 @@ func requireSubmissionRepository(actual ports.Repository, expected *ports.Reposi
 }
 
 func (a *Local) PrepareProjectSubmission(ctx context.Context, c ports.Caller, source ports.SpecSource) (*ports.Repository, error) {
-	if c.Authority != ports.LocalAuthority || source.RepoAlias == "" || source.LocalRepoPath != "" || source.SpecDirectory != "" {
+	if c.Authority != ports.LocalAuthority || source.LocalRepoPath != "" || source.SpecDirectory != "" {
 		return nil, api(ports.ErrUsage)
 	}
 	call, cancel := rpc(ctx)
 	defer cancel()
+	if a.workspaceSource(c, source) {
+		if err := a.workspaceAuthorized(call, c, ports.OpSubmit, source); err != nil {
+			return nil, err
+		}
+		_, _, err := a.workspaceSpec(source, ports.Repository{})
+		return nil, err
+	}
 	parent, err := contract.IsParentSpec(source.RawSpec)
 	if err != nil {
 		return nil, err
@@ -200,15 +207,20 @@ func (a *Local) PrepareProjectSubmission(ctx context.Context, c ports.Caller, so
 // for the host outbox only and does not resume a task or expose evidence.
 func (a *Local) LookupProjectSubmission(ctx context.Context, c ports.Caller, q ports.SubmitRequest) (*ports.TaskBinding, error) {
 	repo := q.ExpectedRepository
-	if c.Authority != ports.LocalAuthority || q.Key == nil || repo == nil ||
-		q.RepoAlias == "" || repo.Alias != q.RepoAlias || q.LocalRepoPath != "" || q.SpecDirectory != "" || q.Foreground {
+	workspace := a.workspaceSource(c, q.SpecSource)
+	if c.Authority != ports.LocalAuthority || q.Key == nil ||
+		workspace && (repo != nil || q.Node != nil) || !workspace && (repo == nil || repo.Alias != q.RepoAlias) ||
+		q.LocalRepoPath != "" || q.SpecDirectory != "" || q.Foreground {
 		return nil, api(ports.ErrUsage)
 	}
 	parent, err := contract.IsParentSpec(q.RawSpec)
 	if err != nil {
 		return nil, err
 	}
-	args := map[string]any{"repo": repo.Alias, "spec": q.RawSpec}
+	args := map[string]any{"spec": q.RawSpec}
+	if repo != nil {
+		args["repo"] = repo.Alias
+	}
 	if !parent && trustedLocal(c) {
 		args["foreground"] = false
 	}
@@ -244,6 +256,10 @@ func (a *Local) LookupProjectSubmission(ctx context.Context, c ports.Caller, q p
 	}
 	if err != nil {
 		return nil, err
+	}
+	if workspace {
+		expected := contract.WorkspaceRepository(a.WorkspaceDir, c.Principal, *id)
+		repo = &expected
 	}
 	binding := task.Summary.Task
 	binding.Repository.Alias = repo.Alias

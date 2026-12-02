@@ -93,6 +93,32 @@ func TestServiceIdentityConfiguration(t *testing.T) {
 	}
 }
 
+func TestServiceConfigAllowsOrdinaryTasksWithoutRepositories(t *testing.T) {
+	t.Setenv("ATO_SERVER_TOKEN_WORKSPACE_BOT", strings.Repeat("S", 32))
+	t.Setenv("ATO_SERVER_TOKEN_WORKSPACE_OPERATOR", strings.Repeat("R", 32))
+	path := filepath.Join(t.TempDir(), "server.json")
+	doc := []byte(`{
+		"allowed_hosts": ["fixture.invalid"],
+		"stdio_principal": "bot",
+		"principals": {
+			"bot": {"token_env": "ATO_SERVER_TOKEN_WORKSPACE_BOT", "scopes": ["read", "control"], "task_workspaces": true},
+			"operator": {"token_env": "ATO_SERVER_TOKEN_WORKSPACE_OPERATOR", "scopes": ["read", "human"], "personal": true, "task_workspace_owners": ["bot", "@local"]}
+		}
+	}`)
+	if err := os.WriteFile(path, doc, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadServerConfig(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, operator := cfg.Principals[cfg.StdioPrincipal], cfg.Principals["operator"]
+	if len(cfg.Repositories) != 0 || len(bot.Repos) != 0 || !bot.TaskWorkspaces || !bot.HasScope(ports.OpSubmit) ||
+		operator.TaskWorkspaces || !operator.WorkspaceOwners["bot"] || !operator.WorkspaceOwners["@local"] || !operator.HasScope(ports.OpAnswer) {
+		t.Fatal("ordinary task grants did not load as configured")
+	}
+}
+
 func TestServiceConfigRejectsListenerBoundaries(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("ATO_HOME", filepath.Join(root, "ato"))

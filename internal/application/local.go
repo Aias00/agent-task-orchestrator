@@ -10,6 +10,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	atoruntime "github.com/Aias00/agent-task-orchestrator/internal/runtime"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
 type Local struct {
@@ -27,6 +28,8 @@ type Local struct {
 	Stopper         atoruntime.Stopper
 	Locks           ports.HostLocks
 	StateRoot       string
+	WorkspaceDir    string
+	CreateWorkspace func(context.Context, ports.Repository) error
 	FollowupVersion string
 
 	Parent  ports.TaskCommands
@@ -180,9 +183,60 @@ func (a *Local) repository(ctx context.Context, c ports.Caller, op ports.Operati
 	return bound, nil
 }
 
+func (a *Local) workspaceSource(c ports.Caller, src ports.SpecSource) bool {
+	return c.Authority == ports.LocalAuthority && src.RepoAlias == "" && src.LocalRepoPath == ""
+}
+
+func (a *Local) workspaceAuthorized(ctx context.Context, c ports.Caller, op ports.Operation, src ports.SpecSource) error {
+	if a.NodeStore || src.Node != nil {
+		return api(ports.ErrClusterTaskConfigRequired)
+	}
+	if a.WorkspaceDir == "" || a.CreateWorkspace == nil {
+		return api(ports.ErrUnsupportedCapability)
+	}
+	if a.Authorization == nil {
+		return api(ports.ErrUnsupportedCapability)
+	}
+	_, err := a.Authorization.Authorize(ctx, ports.AuthorityRequest{Caller: c, Operation: op, Workspace: true})
+	return err
+}
+
+func (a *Local) workspaceSpec(src ports.SpecSource, repo ports.Repository) (ports.FrozenSpec, []string, error) {
+	spec, materials, err := contract.NormalizeWorkspace(src, repo)
+	if err != nil {
+		return spec, nil, err
+	}
+	total := 0
+	for _, material := range materials {
+		payload, err := task.InputPayload(ports.InputAddRequest{Text: material}, nil)
+		if err != nil {
+			return spec, nil, err
+		}
+		total += len(payload)
+		if total > task.MaxInputBytes {
+			return spec, nil, api(ports.ErrInputLimit)
+		}
+		if a.RejectMaterial != nil && a.RejectMaterial(payload) {
+			return spec, nil, api(ports.ErrInvalidEvidence)
+		}
+	}
+	return spec, materials, validateLocalTaskPolicy(spec)
+}
+
 func (a *Local) Validate(ctx context.Context, c ports.Caller, src ports.SpecSource) (ports.ValidationReceipt, error) {
 	call, cancel := rpc(ctx)
 	defer cancel()
+	if a.workspaceSource(c, src) {
+		if err := a.workspaceAuthorized(call, c, ports.OpValidate, src); err != nil {
+			return ports.ValidationReceipt{}, err
+		}
+		spec, _, err := a.workspaceSpec(src, ports.Repository{})
+		if err != nil {
+			return ports.ValidationReceipt{}, err
+		}
+		preview, err := contract.ValidationPreview(spec, ports.SpecNormalization{Source: src})
+		return ports.ValidationReceipt{Spec: &spec, Preview: preview}, err
+	}
 	repo, err := a.repository(call, c, ports.OpValidate, src)
 	if err != nil {
 		return ports.ValidationReceipt{}, err

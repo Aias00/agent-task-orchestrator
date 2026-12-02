@@ -89,15 +89,17 @@ var taskPage = template.Must(template.New("task-page").Funcs(template.FuncMap{
 }).Parse(browserHTML))
 
 type taskPageData struct {
-	BasePath  string
-	ID        ports.TaskID
-	Question  ports.RequestID
-	Principal ports.PrincipalID
-	View      *presentation.TaskSurface
-	Key       string
-	Message   string
-	Receipt   string
-	CanAdd    bool
+	BasePath    string
+	ID          ports.TaskID
+	Question    ports.RequestID
+	Principal   ports.PrincipalID
+	View        *presentation.TaskSurface
+	Key         string
+	Message     string
+	Receipt     string
+	CanAdd      bool
+	CanStop     bool
+	CanDownload bool
 }
 
 func (b *taskBrowser) serve(w http.ResponseWriter, r *http.Request) {
@@ -221,6 +223,9 @@ func (b *taskBrowser) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page.View, page.Key = &view, key
+	page.CanStop = !view.Task.Stopped && view.Task.Status != "completed" && current.HasScope(ports.OpStop)
+	page.CanDownload = current.Authority == ports.LocalAuthority && view.Task.Kind == ports.StandaloneTask && view.Task.Repo == "" &&
+		b.service.Ops[ports.OpArtifact].Operation != "" && current.HasScope(ports.OpArtifact)
 	page.CanAdd = !view.Task.Stopped && current.HasScope(ports.OpInputAdd) && slices.Contains(
 		[]string{"queued", "pending", "waiting_input", "blocked", "running"}, view.Task.Status)
 	renderTaskPage(w, http.StatusOK, page)
@@ -241,6 +246,8 @@ func (b *taskBrowser) mutate(ctx context.Context, w http.ResponseWriter, r *http
 		if occurrence := r.PostForm.Get("occurrence_id"); occurrence != "" {
 			args["occurrence_id"] = occurrence
 		}
+	case "stop":
+		op = ports.OpStop
 	case "resume":
 		op = ports.OpResume
 		binding, err := validate.StrictObject([]byte(r.PostForm.Get("binding")))

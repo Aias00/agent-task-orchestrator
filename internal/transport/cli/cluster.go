@@ -37,7 +37,6 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	fs := flag.NewFlagSet("cluster "+action, flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
 	config := fs.String("config", "", "")
-	automationPath := fs.String("automation-config", "", "")
 	address := fs.String("host", "127.0.0.1", "")
 	port := fs.String("port", "8788", "")
 	cert := fs.String("tls-cert", "", "")
@@ -66,7 +65,6 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		fs.BoolVar(&aggregate, "aggregate", false, "read authorized action items across tasks")
 	}
 	op := ports.Operation(strings.ReplaceAll(action, "-", "_"))
-	_, automationOperation := catalog.AutomationOperations[op]
 	projectOperation := catalog.WorkbenchOperation(op)
 	var overview bool
 	if op == ports.OpStatus {
@@ -98,9 +96,6 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		*parentNotices && action != "scheduler" ||
 		action != "rollback-check" && *targetSchema != 0 || action == "rollback-check" && (!*confirm || *targetSchema == 0) {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
-	}
-	if automationOperation && *automationPath == "" {
-		return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 	}
 	if action == "serve" {
 		if err := validateServeUnixFlags(fs); err != nil {
@@ -179,25 +174,12 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	if projects != nil {
 		gw.Backend.Resources = projects
 	}
-	background := action == "serve" || action == "mcp" || action == "scheduler"
-	if *automationPath != "" && (background || projectOperation) {
-		automation, err := loadAutomation(*automationPath)
-		if err != nil {
-			return emit(opts, envelope.FromError(err))
-		}
-		if _, err := automation.wire(gw, cfg.Auth); err != nil {
-			return emit(opts, envelope.FromError(err))
-		}
-		if background {
-			defer automationWorker(ctx, opts, gw)()
-		}
-	}
 	principal := cfg.Auth.Principals[cfg.Auth.StdioPrincipal]
 	switch action {
 	case "serve":
 		defer startProjectDispatch(ctx, opts, gw.Backend.Projects)()
 		api := (&http.Service{
-			Gateway: gw, ConfigSource: store.Current, Ops: catalog.ServerOperations(ports.ClusterAuthority, gw.Backend.Automation),
+			Gateway: gw, ConfigSource: store.Current, Ops: catalog.ServerOperations(ports.ClusterAuthority, false),
 			MCPPath: "/mcp", Cluster: true, BasePath: *basePath, Role: "cluster",
 		}).NewHandler()
 		h, proxy, err := clusterServeHandler(host.WrapPostgresNodeAuthority(cfg.Store), cfg.RPC.Endpoints, store, api, *basePath)

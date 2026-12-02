@@ -368,8 +368,10 @@ async function projectDetail(panel, project, filter = { layout: "list" }) {
 }
 
 function templateForm(project, current) {
+  const repoChoices = project.repositories.map(repo => [repo, repo]);
+  if (navigation.dataset.localTasks === "true") repoChoices.unshift(["", "普通任务"]);
   return form([field("模板名称", "name", current?.name), field("目标", "objective", current?.objective, "textarea"),
-    select("仓库", "repo", project.repositories.map(r => [r, r]), current?.repo),
+    select("仓库", "repo", repoChoices, current?.repo),
     field("节点", "node", current?.node, "text", false),
     field("任务规范 JSON", "spec", current ? JSON.stringify(current.spec, null, 2) : "", "textarea")],
   current ? "保存新版本" : "新建模板", async (f, requestID) => {
@@ -402,11 +404,7 @@ async function issueDetail(panel, id, showRepair = false) {
   const members = await optional(projectPath(issue.project_id) + "/members", []);
   panel.append(insightsPanel(path));
   const edit = writable && members.length;
-  const workflow = edit ? await optional(path + "/workflow", null).catch(error => {
-    statusLine.textContent = error.message;
-    return {};
-  }) : null;
-  if (edit) issueForms(panel, issue, members, Boolean(workflow));
+  if (edit) issueForms(panel, issue, members);
   const tasks = el("section", "", el("h3", "任务、依赖与证据"));
   const events = el("section", "", el("h3", "时间线"));
   const history = el("div");
@@ -421,12 +419,25 @@ async function issueDetail(panel, id, showRepair = false) {
   events.append(sources, history);
   panel.append(tasks, events);
   const links = await request(path + "/task-links");
-  if (members.length) {
+  if (members.length && links.length) {
     const team = issueWorkflowPanel(issue);
     panel.insertBefore(team, tasks);
     if (showRepair) team.open = true;
   }
-  if (links.length && navigation.dataset.automation === "true") panel.insertBefore(gitPanel(issue, links), events);
+  const primary = links.filter(item => item.primary);
+  if (edit && primary.length) {
+    tasks.append(group("登记外部交付", form([
+      select("任务", "task_id", primary.map(item => [item.root_task_id, item.purpose])),
+      field("结果链接", "url", "", "url", false),
+      field("错误", "error", "", "textarea", false),
+    ], "登记", async (f, requestID) => {
+      await request(path + "/deliveries", {method: "POST", requestID, body: {
+        revision: issue.revision, task_id: f.get("task_id"), url: f.get("url") || undefined, error: f.get("error") || undefined,
+      }});
+      await openIssue(issue.id);
+    })));
+  }
+  if (links.length && navigation.dataset.automation === "true") panel.insertBefore(gitPanel(issue), events);
   if (!links.length) tasks.append(el("p", "尚无可见的任务。"));
   for (const item of links) {
     const view = await optional(taskPath(id, item.root_task_id), null);
@@ -593,7 +604,7 @@ function executionTimeline(path, root, row, addEvent) {
   return group("执行时间线 · " + (row.name || row.task_id), feedback, update);
 }
 
-function issueForms(parent, issue, members, managed) {
+function issueForms(parent, issue, members) {
   const path = issuePath(issue.id);
   const update = (suffix, action, method = "POST") => async (f, requestID) => {
     await request(path + suffix, { method, requestID, body: { revision: issue.revision, ...action(f) } });
@@ -603,10 +614,10 @@ function issueForms(parent, issue, members, managed) {
   parent.append(
     group("编辑事项", form([
       field("标题", "title", issue.title), field("目标", "objective", issue.objective, "textarea"),
-      managed ? null : select("阶段", "stage", Object.entries(stages), issue.stage), field("优先级", "priority", issue.priority, "text", false),
+      select("阶段", "stage", Object.entries(stages), issue.stage), field("优先级", "priority", issue.priority, "text", false),
       field("期限", "due", issue.due, "date", false), field("标签，以逗号分隔", "labels", issue.labels?.join(","), "text", false),
     ], "保存", update("", f => ({ patch: { ...Object.fromEntries(f), labels: csv(f.get("labels")) } }), "PATCH"))),
-    managed ? null : group("指派", form([select("经办人", "principal", [["", "未指派"], ...active.filter(m => m.role !== "guest").map(m => [m.principal, m.principal])], issue.assignee),
+    group("指派", form([select("经办人", "principal", [["", "未指派"], ...active.filter(m => m.role !== "guest").map(m => [m.principal, m.principal])], issue.assignee),
       field("原因", "reason")], "指派", update("/assignments", f => Object.fromEntries(f)))),
     group("评论与附件", form([field("评论", "text", "", "textarea"), field("提及的主体 ID，以逗号分隔", "mentions", "", "text", false),
       field("附件名称", "name", "", "text", false), field("附件文本", "attachment", "", "textarea", false),
@@ -637,12 +648,16 @@ function issueForms(parent, issue, members, managed) {
 function eventRow(issue, event) {
   const types = {
     "issue.created": "创建", "issue.updated": "更新", "issue.assigned": "指派",
-    "issue.commented": "评论", "issue.related": "关联事项", "issue.task_linked": "关联任务",
+    "issue.commented": "评论", "issue.delivery_recorded": "外部交付", "issue.related": "关联事项", "issue.task_linked": "关联任务",
     "issue.task_input_add": "补充执行材料", "issue.task_answer": "回答", "issue.task_resume": "恢复",
     "issue.task_accept": "验收决定", "issue.dispatch_queued": "待派发", "issue.dispatch_accepted": "已受理", "issue.dispatch_denied": "派发被拒绝",
   };
   const card = el("article", "", el("h3", types[event.kind] || event.kind),
     styled("p", "muted", [event.actor, event.at, "修订 " + event.revision].join(" · ")));
+  if (event.delivery) {
+    if (event.delivery.url && /^https?:\/\//.test(event.delivery.url)) card.append(link("打开产物", event.delivery.url));
+    if (event.delivery.error) card.append(styled("p", "body", event.delivery.error));
+  }
   if (event.task_effect) {
     const e = event.task_effect;
     card.append(el("p", [e.state, e.task_id, e.run_id, e.product_id, e.command_id,
@@ -804,6 +819,64 @@ function draftEdit(draft, projects) {
   return editor;
 }
 
+async function downloadTaskArtifact(id) {
+  const endpoint = "/tasks/" + enc(id);
+  const manifest = await request(endpoint + "/artifact");
+  const parts = [];
+  let offset = 0;
+  do {
+    const chunk = await request(endpoint + "/artifacts/" + enc(manifest.ID) + query({offset}));
+    parts.push(Uint8Array.from(atob(chunk.Data || ""), c => c.charCodeAt(0)));
+    offset = chunk.NextOffset;
+  } while (offset != null);
+  const url = URL.createObjectURL(new Blob(parts, {type: "text/x-diff"}));
+  const download = link("下载任务产物", url);
+  download.download = id + ".patch";
+  download.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function tasks(panel) {
+  const output = el("div");
+  const page = async (cursor = "") => {
+    const data = await request("/tasks" + query({cursor, limit: 50}));
+    if (!cursor) output.replaceChildren();
+    for (const row of data.tasks) {
+      const card = el("article", "", link(row.task_id, taskWebPath(row.task_id)), el("p", [row.status, row.reason, row.repo].filter(Boolean).join(" · ")));
+      if (!row.repo && ["completed", "blocked", "stopped", "awaiting_acceptance"].includes(row.status)) {
+        card.append(button("下载报告产物", () => downloadTaskArtifact(row.task_id)));
+      }
+      output.append(card);
+    }
+    if (data.has_more) more(output, () => page(data.next_cursor));
+    if (!output.children.length) output.append(el("p", "暂无任务。"));
+  };
+  panel.append(el("h2", "任务"));
+  if (navigation.dataset.submit === "true") {
+    panel.append(group("提交普通任务", form([
+      field("目标", "objective", "", "textarea"),
+      field("输入材料", "material", "", "textarea", false),
+      field("验收条件", "acceptance", "", "textarea"),
+    ], "提交", async (f, requestID) => {
+      const material = String(f.get("material")).trim();
+      const spec = {
+        schema_version: 1,
+        worker_contract: {
+          objective: f.get("objective"),
+          scope: "Work in the isolated task workspace. Write the report and supporting files here.",
+          authorization: "Read the submitted materials and write task output in this workspace.",
+          acceptance: [{id: "report", kind: "manual", description: f.get("acceptance")}],
+        },
+        materials: material ? [material] : [],
+      };
+      const receipt = await request("/tasks", {method: "POST", requestID, body: {spec}});
+      location.assign(taskWebPath(receipt.task_id));
+    })));
+  }
+  panel.append(output);
+  await page();
+}
+
 function openIssue(id, showRepair = false) {
   const url = workbenchPath + "?issue=" + enc(id) + (showRepair ? "&repair=1" : "");
   if (location.pathname + location.search !== url) history.pushState(null, "", url);
@@ -817,6 +890,11 @@ function openProject(project) {
 
 async function locationScreen() {
   const parameters = new URLSearchParams(location.search);
+  const task = parameters.get("task");
+  if (navigation.dataset.localTasks === "true" && /^task-[0-9a-f]{32}$/.test(task || "")) {
+    return show(panel => Promise.resolve(panel.append(
+      el("h2", "任务产物"), link(task, taskWebPath(task)), button("下载报告产物", () => downloadTaskArtifact(task)))));
+  }
   const issue = parameters.get("issue");
   if (issue) return show(issueDetail, issue, parameters.get("repair") === "1");
   const project = parameters.get("project");
@@ -825,9 +903,9 @@ async function locationScreen() {
     const selected = available.find(item => item.id === project);
     if (selected) return show(projectDetail, selected);
   }
-  return show(inbox);
+  return show(navigation.dataset.projects === "true" ? inbox : tasks);
 }
-const screens = { inbox, projects, drafts };
+const screens = { inbox, projects, drafts, tasks };
 navigation.addEventListener("click", event => {
   const page = screens[event.target.dataset.screen];
   if (page) run(() => {

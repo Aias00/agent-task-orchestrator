@@ -21,6 +21,8 @@ type Principal struct {
 	Scopes           map[ports.Scope]bool
 	Repos            map[ports.RepoAlias]bool
 	WorktreeRepos    map[ports.RepoAlias]bool
+	WorkspaceOwners  map[ports.PrincipalID]bool
+	TaskWorkspaces   bool
 	Authority        ports.Authority
 	DSHSession       ports.DSHSessionID
 	LocalMaintenance bool // Opt in to standalone task maintenance over authenticated REST.

@@ -17,6 +17,7 @@ const (
 	IssueBatch              ports.Operation = "issue_batch"
 	IssueAssign             ports.Operation = "issue_assign"
 	IssueShare              ports.Operation = "issue_share"
+	IssueDelivery           ports.Operation = "issue_delivery"
 	IssueComment            ports.Operation = "issue_comment"
 	IssueAttachment         ports.Operation = "issue_attachment"
 	IssueRelate             ports.Operation = "issue_relate"
@@ -62,6 +63,7 @@ var workbench = []struct {
 	{Route{"POST", "/api/v1/issues/batch", IssueBatch}, "items", "Update issues independently. Supply an issue_id, revision, request_id and patch per item.", true},
 	{Route{"POST", "/api/v1/issues/{issue_id}/assignments", IssueAssign}, "issue_id revision principal reason", "Assign an issue and record the reason.", true},
 	{Route{"POST", "/api/v1/issues/{issue_id}/shares", IssueShare}, "issue_id revision principal active", "Set explicit issue sharing for a guest.", true},
+	{Route{"POST", "/api/v1/issues/{issue_id}/deliveries", IssueDelivery}, "issue_id revision task_id url error", "Record a result link or error for the issue's linked task.", true},
 	{Route{"POST", "/api/v1/issues/{issue_id}/comments", IssueComment}, "issue_id revision text mentions attachments", "Record a discussion comment and immutable text attachments.", true},
 	{Route{"GET", "/api/v1/issues/{issue_id}/attachments/{attachment_id}", IssueAttachment}, "issue_id attachment_id", "Read a permitted immutable attachment.", false},
 	{Route{"POST", "/api/v1/issues/{issue_id}/relationships", IssueRelate}, "issue_id revision related_issue_id", "Relate two visible issues.", true},
@@ -124,5 +126,6 @@ func WithoutWorkbench(ops map[ports.Operation]OperationMeta) map[ports.Operation
 func WorkbenchOperation(op ports.Operation) bool {
 	_, core := WorkbenchFields[op]
 	_, automation := AutomationOperations[op]
-	return core || Collaboration(op) || automation || IsResourceOperation(op)
+	_, history := HistoricalOperations[op]
+	return history || core || Collaboration(op) || automation || IsResourceOperation(op)
 }

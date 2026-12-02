@@ -25,10 +25,10 @@ var collaborationRoutes = []Route{
 
 var collaborationDescriptions = map[ports.Operation]string{
 	TeamResources:      "Read current or explicitly selected project Skill, Agent, Squad or workflow revisions.",
-	TeamResourceSave:   "Save a new immutable team resource revision with expected revision and request ID.",
+	TeamResourceSave:   "Save a Skill, Agent or Squad revision with expected revision and request ID.",
 	TeamAgentPreview:   "Preview authorized node matches and role instructions for a fixed Agent revision.",
 	TeamWorkflowGet:    "Read the current assignee, template version, evidence and repair state.",
-	TeamWorkflowAction: "Adopt, hand off, advance, propose, approve, reconcile or cancel issue repair.",
+	TeamWorkflowAction: "Propose a repair for a bound task product, approve or reconcile it, or hand off an assignment.",
 	TeamTaskFacts:      "Read the linked task's current evidence and graph fences for a workflow action.",
 }
 

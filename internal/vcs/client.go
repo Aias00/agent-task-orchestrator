@@ -96,6 +96,12 @@ func ValidBranch(s string) bool {
 	return true
 }
 
+func (c *Client) Alias() ports.RepoAlias                  { return c.Remote.Alias }
+func (c *Client) ValidBranch(name string) bool            { return ValidBranch(name) }
+func (c *Client) Rejected(err error) bool                 { return Rejected(err) }
+func (c *Client) CreateValidationRejected(err error) bool { return CreateValidationRejected(err) }
+func (c *Client) WriteDenied(err error) bool              { return WriteDenied(err) }
+
 func (c *Client) Binding() ports.SHA256 {
 	r := c.Remote
 	value, _ := contract.Digest([]string{"ato-vcs-remote-v1", r.Provider, strings.TrimRight(r.APIURL, "/"), r.Repository, string(r.Alias)})

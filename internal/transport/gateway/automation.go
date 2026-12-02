@@ -43,7 +43,8 @@ func (g *Gateway) callAutomation(ctx context.Context, c ports.Caller, op ports.O
 			return envelope.Fail(ports.ErrForbidden, "", nil)
 		}
 	}
-	if catalog.AutomationOperations[op].Mutation && ingress.Unavailable(ctx) {
+	meta, _ := catalog.Metadata(op)
+	if meta.Mutation && ingress.Unavailable(ctx) {
 		return envelope.Fail(ports.ErrBusy, "", nil)
 	}
 	bad := envelope.Fail(ports.ErrUsage, "", nil)
@@ -119,6 +120,29 @@ func (g *Gateway) callAutomation(ctx context.Context, c ports.Caller, op ports.O
 			q.Delivery.ID = string(q.Request)
 		}
 		return result(a.FireTrigger(ctx, c, q.Project, q.Rule, q.Delivery))
+	case catalog.OpTriggerReconcile:
+		var q struct {
+			Project ports.ProjectID  `json:"project_id"`
+			Rule    string           `json:"rule_id"`
+			ID      ports.RequestKey `json:"receipt_id"`
+			Key     ports.RequestKey `json:"request_id"`
+		}
+		if !automationArgs(args, &q) || !contract.ValidRequestKey(string(q.ID)) ||
+			!contract.ValidID(string(q.Project), "project") || !contract.ValidAlias(q.Rule) ||
+			!contract.ValidRequestKey(string(q.Key)) {
+			return bad
+		}
+		return result(a.ReconcileTrigger(ctx, c, q.Project, q.Rule, q.ID))
+	case catalog.OpVCSSettle:
+		var q struct {
+			ID  ports.RequestKey `json:"receipt_id"`
+			Key ports.RequestKey `json:"request_id"`
+			ports.ExternalDelivery
+		}
+		if !automationArgs(args, &q) {
+			return bad
+		}
+		return result(a.SettleHistoricalVCS(ctx, c, q.ID, q.Key, q.ExternalDelivery))
 	case catalog.OpVCSCreate:
 		var q application.VCSWriteRequest
 		if !automationArgs(args, &q) {

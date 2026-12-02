@@ -45,7 +45,7 @@ func localSpec(ctx context.Context, opts Options, argv []string, submit bool) in
 			return nil
 		})
 	}
-	if fs.Parse(argv) != nil || fs.NArg() != 0 || *repo == "" || *spec == "" || !submit && (*foreground || *request != "") {
+	if fs.Parse(argv) != nil || fs.NArg() != 0 || *repo == "@" || *spec == "" || !submit && (*foreground || *request != "") {
 		return finish(envelope.Fail(ports.ErrUsage, "", nil))
 	}
 	if opts.Host == nil || opts.Host.App == nil {

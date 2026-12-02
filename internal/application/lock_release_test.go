@@ -76,6 +76,7 @@ func TestCaptureResourceDoesNotHoldWriteLockDuringExternalIO(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	f := projectSetup(t)
+	f.app.LegacyBusiness, f.other.LegacyBusiness = true, true
 	f.app.ResourceAuth = staticRepoAuth{repo: ports.Repository{Alias: "demo", Key: "demo-key", Root: "/tmp/demo"}}
 	concurrentDone := make(chan error, 1)
 	f.app.ResourceNode = blockingResourceNode{
@@ -101,6 +102,7 @@ func TestApplyIssueRepairDoesNotHoldWriteLockDuringGraphRepair(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	f := projectSetup(t)
+	f.app.LegacyBusiness, f.other.LegacyBusiness = true, true
 	issue, native := triggerLinkedIssue(t, f)
 	childID := ports.TaskID("task-22222222222222222222222222222222")
 	runID := ports.RunID("run-11111111111111111111111111111111")

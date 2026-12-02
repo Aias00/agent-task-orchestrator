@@ -25,6 +25,7 @@ import (
 func TestCollaborationDeliveryTriggerRepositoryGrantsOnRESTAndMCP(t *testing.T) {
 	f := newIssueWorkbench(t, newLocal(t))
 	f.gw.Backend.Automation = true
+	f.gw.Backend.Projects.LegacyBusiness = true
 	f.handler = (&rest.Service{Config: f.cfg, Gateway: f.gw, Ops: catalog.Operations(true), MCPPath: "/mcp"}).NewHandler()
 	i, _ := deliveryStandalone(t, f, "blocked")
 	path := "/api/v1/projects/" + string(f.project.ID) + "/trigger-rules"
@@ -81,6 +82,7 @@ func (a *lostTriggerResumeResponse) TriggerResume(ctx context.Context, c ports.C
 
 func TestCollaborationDeliveryAutomaticResumeReconcilesNativeReceiptAfterRestart(t *testing.T) {
 	f := newIssueWorkbench(t, newLocal(t))
+	f.gw.Backend.Automation, f.projects.LegacyBusiness = true, true
 	f.handler = (&rest.Service{Config: f.cfg, Gateway: f.gw, Ops: catalog.Operations(true), MCPPath: "/mcp"}).NewHandler()
 	issue, row := deliveryStandalone(t, f, "blocked")
 	f.app.Worktrees = repairWorktree{}
@@ -117,8 +119,12 @@ func TestCollaborationDeliveryAutomaticResumeReconcilesNativeReceiptAfterRestart
 	}))
 	must(t, sqlite.DrainProjects(f.ctx, f.path, "local"))
 	f.projects.Repository, f.projects.Tasks = repo, native
-	f.projects.TriggerGrantCurrent = func(ports.Caller, ports.RepoAlias, ports.Scope) bool { return false }
-	must(t, f.projects.AdvanceTriggers(f.ctx))
+	f.gw.Backend.Automation, f.projects.LegacyBusiness = false, false
+	f.projects.TriggerGrantCurrent = func(c ports.Caller, alias ports.RepoAlias, scope ports.Scope) bool {
+		return c == auth.LocalCaller() && alias == "demo" && scope == ports.ScopeControl
+	}
+	_, err = f.projects.ReconcileTrigger(f.ctx, auth.LocalCaller(), f.project.ID, rule.ID, id)
+	must(t, err)
 	must(t, repo.Read(f.ctx, func(tx ports.ProjectReadTx) error {
 		r, err := tx.TriggerRecord(id)
 		if err == nil && (r.Receipt.State != "accepted" || r.Receipt.Root != taskOne) {
@@ -166,9 +172,9 @@ func TestTriggerVCSNativeScheduleAndRevocation(t *testing.T) {
 	executor := f.cfg.Principals["fixture"]
 	actor := auth.NetworkCaller(executor, ports.OriginREST, ports.LocalAuthority)
 	app := &application.Projects{
-		Repository: repo, Tasks: taskAuthority, TriggerGrantCurrent: host.ProjectTriggerGrant(f.cfg),
+		LegacyBusiness: true, Repository: repo, Tasks: taskAuthority, TriggerGrantCurrent: host.ProjectTriggerGrant(f.cfg),
 	}
-	f.gw.Backend.Projects = app
+	f.gw.Backend.Projects, f.gw.Backend.Automation = app, true
 	p, err := app.DefaultLocalProject(f.ctx, op, []ports.RepoAlias{"demo"})
 	must(t, err)
 	must(t, (application.ProjectIdentityAdmin{Repository: repo}).PutPrincipal(f.ctx, ports.ProjectPrincipal{ID: actor.Principal, Kind: ports.ServicePrincipal, Active: true}))
@@ -239,7 +245,7 @@ func TestTriggerVCSNativeScheduleAndRevocation(t *testing.T) {
 	var first atomic.Pointer[ports.TriggerReceipt]
 	var wg sync.WaitGroup
 	other := &application.Projects{
-		Repository: open(), Tasks: taskAuthority,
+		LegacyBusiness: true, Repository: open(), Tasks: taskAuthority,
 		TriggerGrantCurrent: app.TriggerGrantCurrent, TriggerDelegationCurrent: app.TriggerDelegationCurrent,
 	}
 	for _, client := range []*application.Projects{app, other, app, other} {

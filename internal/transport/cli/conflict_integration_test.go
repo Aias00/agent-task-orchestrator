@@ -56,12 +56,8 @@ func TestConflictIntegrationCollaborationHost(t *testing.T) {
 	before := gw.Backend.Projects
 	var out bytes.Buffer
 	opts := Options{Host: services, Gateway: gw, Out: &out, Err: &out}
-	automation := filepath.Join(dir, "automation.json")
-	must(os.WriteFile(automation, []byte(`{"control_id":"fixture"}`), 0600))
-	_, err = wireLocalAutomation(ctx, opts, automation, cfg)
-	must(err)
 	if gw.Backend.Projects != before || gw.Backend.Resources != before || before.TeamTasks == nil ||
-		before.ResolveAttachment == nil || !gw.Backend.Automation || before.Repository != services.ProjectStore {
+		before.ResolveAttachment == nil || gw.Backend.Automation || before.Repository != services.ProjectStore {
 		t.Fatal("listener capabilities are not attached to the same collaboration application")
 	}
 	_, err = before.SetProjectMember(ctx, auth.LocalCaller(), "grant", ports.ProjectMembership{
@@ -88,6 +84,14 @@ func TestConflictIntegrationCollaborationHost(t *testing.T) {
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)
 		return w
+	}
+	discovery := request(admin.Token, "GET", "/api/v1/openapi.json", "", "")
+	if discovery.Code != 200 || !bytes.Contains(discovery.Body.Bytes(), []byte(`"/api/v1/vcs/{receipt_id}"`)) ||
+		bytes.Contains(discovery.Body.Bytes(), []byte(`"/api/v1/vcs/{receipt_id}/reconcile"`)) {
+		t.Fatal("REST must discover the retained receipt without provider reconciliation")
+	}
+	if w := request(admin.Token, "POST", "/api/v1/vcs/old-receipt/reconcile", "", "retired-route"); w.Code != 404 {
+		t.Fatalf("retired provider reconciliation is still routed: %d %s", w.Code, w.Body.String())
 	}
 	call := func(token, method, route, body, key string, code ports.ErrorCode) json.RawMessage {
 		t.Helper()
@@ -147,11 +151,17 @@ func TestConflictIntegrationCollaborationHost(t *testing.T) {
 	call(reader.Token, "GET", projectPath+"/resources", "", "", ports.ErrNotFound)
 
 	triggers := projectPath + "/trigger-rules"
-	call(admin.Token, "POST", triggers,
-		`{"rule":{"id":"new","state":"active","source":"manual","repository":"demo","action":"create","template":{"objective":"only queue"},"title":"trigger task","objective":"queue"}}`,
-		"trigger-rule", "")
-	if got := call(admin.Token, "GET", triggers, "", "", ""); !bytes.Contains(got, []byte(`"id":"new"`)) {
-		t.Fatalf("trigger list did not return the published version: %s", got)
+	// Seed historical data without publishing an active rule through the service.
+	must(services.ProjectStore.Write(ctx, func(tx ports.ProjectWriteTx) error {
+		return tx.InsertTriggerVersion(ports.TriggerVersion{Rule: ports.TriggerRule{
+			Project: project.ID, ID: "old", Version: 1, Repository: "demo", State: "active", Source: "manual", Action: "create",
+		}})
+	}))
+	if got := call(admin.Token, "GET", triggers, "", "", ""); !bytes.Contains(got, []byte(`"id":"old"`)) {
+		t.Fatalf("historical rule missing: %s", got)
+	}
+	if w := request(admin.Token, "POST", triggers, `{"rule":{"id":"new"}}`, "trigger-rule"); w.Code != 404 {
+		t.Fatalf("retired trigger write is still mounted: %d %s", w.Code, w.Body)
 	}
 	_, err = before.SetProjectMember(ctx, auth.LocalCaller(), "grant-reader-project", ports.ProjectMembership{
 		Project: project.ID, Principal: reader.Name, Role: ports.ProjectAdmin, Active: true,
@@ -160,17 +170,11 @@ func TestConflictIntegrationCollaborationHost(t *testing.T) {
 	if got := call(reader.Token, "GET", triggers, "", "", ""); !bytes.Contains(got, []byte(`"items":[]`)) {
 		t.Fatalf("trigger list disclosed a rule without repository access: %s", got)
 	}
-	call(reader.Token, "GET", triggers+"/new", "", "", ports.ErrForbidden)
-	var triggered ports.TriggerReceipt
-	must(json.Unmarshal(call(admin.Token, "POST", triggers+"/new/deliveries",
-		`{"delivery":{"source":"manual"}}`, "trigger-fire", ""), &triggered))
-	if triggered.Dispatch == "" || triggered.Dispatch == manual.ID {
-		t.Fatalf("trigger did not persist a separate dispatch: %+v", triggered)
-	}
+	call(reader.Token, "GET", triggers+"/old", "", "", ports.ErrForbidden)
 	ready, err := before.ReadyProjectDispatches(ctx, 10)
 	must(err)
 	if len(ready) != 1 || ready[0] != manual.ID {
-		t.Fatalf("ordinary project worker selected a trigger-owned dispatch: %v", ready)
+		t.Fatalf("ordinary project worker lost its dispatch: %v", ready)
 	}
 
 	mcp := request(admin.Token, "POST", "/mcp", `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`, "")

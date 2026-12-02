@@ -55,7 +55,6 @@ func callWorkbench(ctx context.Context, opts Options, argv []string) int {
 	fs := flag.NewFlagSet("project call", flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
 	config := fs.String("config", "", "optional local service configuration")
-	automation := fs.String("automation-config", "", "optional automation configuration")
 	if fs.Parse(argv) != nil {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
@@ -66,10 +65,6 @@ func callWorkbench(ctx context.Context, opts Options, argv []string) int {
 	op := ports.Operation(strings.ReplaceAll(argv[0], "-", "_"))
 	if !catalog.WorkbenchOperation(op) {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
-	}
-	if _, requiresAutomation := catalog.AutomationOperations[op]; requiresAutomation && *automation == "" &&
-		(opts.Gateway == nil || !opts.Gateway.Backend.Automation) {
-		return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 	}
 	args, err := workbenchJSON(argv[1])
 	if err != nil {
@@ -87,9 +82,6 @@ func callWorkbench(ctx context.Context, opts Options, argv []string) int {
 		if err := opts.Host.ConfigureLocal(cfg); err != nil {
 			return emit(opts, envelope.FromError(err))
 		}
-	}
-	if _, err := wireLocalAutomation(ctx, opts, *automation, cfg); err != nil {
-		return emit(opts, envelope.FromError(err))
 	}
 	if catalog.IsResourceOperation(op) {
 		if opts.Host == nil {

@@ -87,6 +87,7 @@ func cloneConfig(cfg Config) Config {
 	for name, p := range cfg.Principals {
 		p.Scopes = maps.Clone(p.Scopes)
 		p.Repos = maps.Clone(p.Repos)
+		p.WorkspaceOwners = maps.Clone(p.WorkspaceOwners)
 		p.WorktreeRepos = maps.Clone(p.WorktreeRepos)
 		cfg.Principals[name] = p
 	}

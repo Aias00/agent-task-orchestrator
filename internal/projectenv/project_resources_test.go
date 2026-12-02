@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -334,44 +333,33 @@ func TestCollaborationDeliveryPreviewRejectsFailedDiagnosis(t *testing.T) {
 }
 
 func TestCollaborationDeliveryLinuxNativePreview(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("Linux bubblewrap and AppArmor are required")
-	}
-	for _, name := range []string{"bwrap", "aa-exec"} {
-		if _, err := exec.LookPath(name); err != nil {
-			t.Skipf("native Linux preview requires %s", name)
-		}
-	}
-	executable := exec.CommandContext(t.Context(), "/usr/bin/aa-exec", "-p", "ato-agent-v1", "--", "/bin/true")
-	if out, err := executable.CombinedOutput(); err != nil {
-		t.Skipf("native ATO AppArmor profile is unavailable: %s", out)
-	}
-	n, target, resource, _ := previewFixture(t, 30)
-	n.sandbox = nil
-	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_, _ = n.Environment(ctx, target, resource, nil, ports.ResourceCleanup, "native-fixture-cleanup")
-	}()
-	_, err := n.Environment(t.Context(), target, resource, nil, ports.ResourceStart, "native-start")
+	ctx := t.Context()
+	n, target, resource, done := previewFixture(t, 30)
+	_, err := n.Environment(ctx, target, resource, nil, ports.ResourceStart, "old-start")
 	fixtureRequire(t, err)
-	if content := awaitPreview(t, n, target, resource); string(content.Data) != "frozen fixture" {
-		t.Fatalf("native sandbox preview content: %q", content.Data)
-	}
-	stopped, err := n.Environment(t.Context(), target, resource, nil, ports.ResourceStop, "native-stop")
+	awaitPreview(t, n, target, resource)
+
+	retained := Node{ID: n.ID, Root: n.Root, TeardownOnly: true}
+	_, err = retained.Environment(ctx, target, resource, nil, ports.ResourceStart, "new-start")
+	fixtureCode(t, err, ports.ErrUnsupportedCapability)
+	_, err = retained.Environment(ctx, target, resource, nil, ports.ResourceStart, "old-start")
+	fixtureRequire(t, err)
+	_, err = retained.Content(ctx, target, resource, "index.html")
+	fixtureCode(t, err, ports.ErrUnsupportedCapability)
+	stopped, err := retained.Environment(ctx, target, resource, nil, ports.ResourceStop, "stop-old")
 	fixtureRequire(t, err)
 	if stopped.State != "stopped" {
-		t.Fatalf("native stop: %+v", stopped)
+		t.Fatalf("retired host could not stop old preview: %+v", stopped)
 	}
-	cleaned, err := n.Environment(t.Context(), target, resource, nil, ports.ResourceCleanup, "native-cleanup")
+	cleaned, err := retained.Environment(ctx, target, resource, nil, ports.ResourceCleanup, "clean-old")
 	fixtureRequire(t, err)
 	if cleaned.State != "cleaned" {
-		t.Fatalf("native cleanup: %+v", cleaned)
+		t.Fatalf("retired host could not clean old preview: %+v", cleaned)
 	}
-	c, err := n.checkout(target, resource)
-	fixtureRequire(t, err)
-	if _, err := os.Lstat(c.tree.Path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("native cleanup left the worktree: %v", err)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("retained preview did not exit")
 	}
 }
 

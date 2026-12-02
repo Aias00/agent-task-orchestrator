@@ -93,10 +93,9 @@ func (r route) freezeTask(m message, guidance string) (admission, error) {
 	if err != nil {
 		return admission{}, err
 	}
-	request := map[string]any{"repo": r.repo, "spec": spec}
-	if r.project != "" {
-		request["project_id"] = r.project
-		request["objective"] = objective
+	request := map[string]any{"spec": spec}
+	if r.repo != "" {
+		request["repo"] = r.repo
 	}
 	if r.node != "" {
 		request["node"] = r.node

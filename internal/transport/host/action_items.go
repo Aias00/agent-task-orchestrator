@@ -68,7 +68,7 @@ func (q *LocalQueries) ActionItems(ctx context.Context, c ports.Caller, req port
 			continue
 		}
 		alias := repoAlias(fact.Task.Repository)
-		if !local && alias == "" {
+		if !local && alias == "" && !contract.IsWorkspace(q.App.WorkspaceDir, fact.Task.Repository) {
 			continue
 		}
 		ok, err := visible(fact.Task.ID)
@@ -137,7 +137,7 @@ func (q *LocalQueries) ActionItems(ctx context.Context, c ports.Caller, req port
 			}
 		}
 	}
-	grants, err := json.Marshal(principal.Repos)
+	grants, err := json.Marshal([]any{principal.Repos, principal.WorkspaceOwners})
 	if err != nil {
 		return out, err
 	}

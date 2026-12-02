@@ -78,10 +78,7 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 	if err != nil {
 		return nil, errors.Join(err, closeAll())
 	}
-	resourceNode, err := projectNode(root)
-	if err != nil {
-		return nil, errors.Join(err, closeAll())
-	}
+	resourceNode := projectNode(root)
 	resourceNode.ID = c.ID
 	inspector := platform.Inspector{}
 	process, err := inspector.Identify(ctx, os.Getpid())

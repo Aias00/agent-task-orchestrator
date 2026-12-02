@@ -274,7 +274,8 @@ func compileTaskRoute(cfg routeConfig, anySender bool) (route, error) {
 
 func compileChannelRoute(cfg routeConfig, validSender func(string) bool, anySender bool) (route, error) {
 	var r route
-	if !contract.ValidAlias(cfg.Repo) || cfg.Node != "" && !contract.ValidAlias(cfg.Node) ||
+	if cfg.Repo == "" && cfg.Node != "" ||
+		cfg.Repo != "" && !contract.ValidAlias(cfg.Repo) || cfg.Node != "" && !contract.ValidAlias(cfg.Node) ||
 		(!anySender && len(cfg.SenderOpenIDs) == 0) || len(cfg.SenderOpenIDs) > 128 {
 		return r, errors.New("invalid repo alias, node alias or sender list size")
 	}
@@ -310,7 +311,7 @@ func compileChannelRoute(cfg routeConfig, validSender func(string) bool, anySend
 	}
 	for field := range r.spec {
 		switch field {
-		case "schema_version", "repo", "base_ref", "worker_contract", "reviewer", "worktree", "guardrails":
+		case "schema_version", "repo", "base_ref", "worker_contract", "reviewer", "worktree", "guardrails", "materials":
 		default:
 			return route{}, errors.New("spec fields must belong to a standalone task")
 		}
@@ -318,16 +319,22 @@ func compileChannelRoute(cfg routeConfig, validSender func(string) bool, anySend
 	var version int
 	var repo, base, scope, authorization string
 	var acceptance []json.RawMessage
+	if cfg.Repo == "" {
+		if _, _, err := contract.NormalizeWorkspace(ports.SpecSource{RawSpec: cfg.Spec}, ports.Repository{}); err != nil {
+			return route{}, errors.New("invalid task workspace spec")
+		}
+	} else if json.Unmarshal(r.spec["repo"], &repo) != nil || repo != cfg.Repo ||
+		json.Unmarshal(r.spec["base_ref"], &base) != nil || !contract.ValidOID(ports.GitOID(base)) {
+		return route{}, errors.New("Git task needs a matching repository and full base commit")
+	}
 	if json.Unmarshal(r.spec["schema_version"], &version) != nil || version != 1 ||
-		json.Unmarshal(r.spec["repo"], &repo) != nil || repo != cfg.Repo ||
-		json.Unmarshal(r.spec["base_ref"], &base) != nil || !contract.ValidOID(ports.GitOID(base)) ||
 		json.Unmarshal(r.spec["worker_contract"], &r.worker) != nil ||
 		json.Unmarshal(r.worker["objective"], &r.objective) != nil ||
 		json.Unmarshal(r.worker["scope"], &scope) != nil || !nonblank(scope) ||
 		json.Unmarshal(r.worker["authorization"], &authorization) != nil || !nonblank(authorization) ||
 		json.Unmarshal(r.worker["acceptance"], &acceptance) != nil || len(acceptance) == 0 || len(acceptance) > 64 ||
 		!nonblank(r.objective) || len(r.objective) > 8192 {
-		return route{}, errors.New("spec needs version 1, matching repo, full base commit and worker contract")
+		return route{}, errors.New("spec needs version 1 and a worker contract")
 	}
 	return r, nil
 }
