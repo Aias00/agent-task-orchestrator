@@ -30,7 +30,7 @@ arguments, envelopes, durable mutation recovery and authorized CLI mapping.
 | `templates/codex-stdio.toml`, `templates/codex-http.toml` | Official-field Codex configuration examples |
 | `templates/cursor-stdio.json`, `templates/cursor-http.json` | Official-field Cursor agent configuration examples |
 | `templates/dsh-stdio.patch.yml`, `templates/dsh-http.patch.yml` | [DeepSeek Harness controller profile patches](../skills/ato/references/dsh-controller.md) |
-| `scripts/dsh_intent.py` | Private SQLite store for DSH mutation arguments, request keys and task IDs |
+| `scripts/dsh_intent.mjs` | Private SQLite store for DSH mutation arguments, request keys and task IDs |
 
 `install.sh --skills-dir PATH` installs the Go binaries and copies the controller bundle. AGY secret injection and Grok Bot configuration are explicitly pending
 manual checks in setup.md, not speculative runnable JSON.

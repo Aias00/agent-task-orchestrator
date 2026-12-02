@@ -26,8 +26,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "runtime_status"
         ],
@@ -66,8 +66,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "runtime_drain"
         ],
@@ -106,8 +106,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "repositories"
         ],
@@ -146,8 +146,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "validate"
         ],
@@ -188,8 +188,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "submit"
         ],
@@ -231,8 +231,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "list"
         ],
@@ -274,8 +274,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "status"
         ],
@@ -319,8 +319,8 @@
       "validation": {
         "status": "partial",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "task_surface"
         ],
@@ -364,8 +364,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "diff"
         ],
@@ -405,8 +405,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "reviews"
         ],
@@ -446,8 +446,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "trace",
           "--postgres-bin",
@@ -492,8 +492,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "stop"
         ],
@@ -535,8 +535,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "recover"
         ],
@@ -577,8 +577,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "resume"
         ],
@@ -619,8 +619,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "input_add"
         ],
@@ -661,8 +661,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "input_list"
         ],
@@ -702,8 +702,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "receipts"
         ],
@@ -746,8 +746,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "receipt_ack"
         ],
@@ -791,8 +791,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "inbox"
         ],
@@ -834,8 +834,8 @@
       "validation": {
         "status": "partial",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "action_items",
           "--postgres-bin",
@@ -895,8 +895,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "answer"
         ],
@@ -938,8 +938,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "accept",
           "--postgres-bin",
@@ -980,8 +980,8 @@
       "validation": {
         "status": "partial",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "decision_receipt",
           "--postgres-bin",
@@ -1041,8 +1041,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "resolve"
         ],
@@ -1082,8 +1082,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "evidence"
         ],
@@ -1126,8 +1126,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "nodes"
         ],
@@ -1166,8 +1166,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "artifact"
         ],
@@ -1205,8 +1205,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "artifact_read"
         ],
@@ -1239,8 +1239,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "cli.serve"
         ],
@@ -1272,8 +1272,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "cli.mcp"
         ],
@@ -1305,8 +1305,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "cli.cluster.serve"
         ],
@@ -1338,8 +1338,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "cli.cluster.mcp"
         ],
@@ -1371,8 +1371,8 @@
       "validation": {
         "status": "partial",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "cli.cluster.init",
           "--postgres-bin",
@@ -1422,8 +1422,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "cli.cluster.migrate",
           "--postgres-bin",
@@ -1460,8 +1460,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "cli.cluster.configure",
           "--postgres-bin",
@@ -1496,8 +1496,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "cli.cluster.scheduler",
           "--postgres-bin",
@@ -1535,8 +1535,8 @@
       "validation": {
         "status": "partial",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "cli.node.serve"
         ],
@@ -1579,8 +1579,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "cli.guest-test"
         ],
@@ -1615,8 +1615,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "cli.project.recheck",
           "--postgres-bin",
@@ -1665,8 +1665,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "cli.project.cleanup",
           "--postgres-bin",
@@ -1712,8 +1712,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "cli.agent.doctor"
         ],
@@ -1745,8 +1745,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "cli.agent.binding"
         ],
@@ -1782,8 +1782,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "cli.agent.reviewer",
           "--postgres-bin",
@@ -1831,8 +1831,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "cli.agent.ask",
           "--postgres-bin",
@@ -1879,8 +1879,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "cli.system.status"
         ],
@@ -1912,8 +1912,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "cli.system.notification-policy"
         ],
@@ -1946,8 +1946,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "cli.system.notification-schema"
         ],
@@ -1979,8 +1979,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "cli.system.observer-start"
         ],
@@ -2013,8 +2013,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "cli.system.observer-stop"
         ],
@@ -2046,8 +2046,8 @@
       "validation": {
         "status": "checked",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "cli.--version"
         ],
@@ -2088,8 +2088,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "cli.--help"
         ],
@@ -2120,8 +2120,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "health"
         ],
@@ -2152,8 +2152,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "openapi"
         ],
@@ -2183,8 +2183,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "mcp.http"
         ],
@@ -2214,8 +2214,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "mcp.initialize"
         ],
@@ -2246,8 +2246,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "mcp.tools_list"
         ],
@@ -2278,8 +2278,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "mcp.tools_call"
         ],
@@ -2314,8 +2314,8 @@
       "validation": {
         "status": "partial",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "node.health"
         ],
@@ -2360,8 +2360,8 @@
       "validation": {
         "status": "partial",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "node.validate"
         ],
@@ -2403,8 +2403,8 @@
       "validation": {
         "status": "partial",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "node.apply",
           "--postgres-bin",
@@ -2456,8 +2456,8 @@
       "validation": {
         "status": "partial",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "node.reconcile"
         ],
@@ -2505,8 +2505,8 @@
       "validation": {
         "status": "partial",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "node.evidence"
         ],
@@ -2552,8 +2552,8 @@
       "validation": {
         "status": "partial",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "node.workflow_validate"
         ],
@@ -2595,8 +2595,8 @@
       "validation": {
         "status": "partial",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "node.workflow_query"
         ],
@@ -2639,8 +2639,8 @@
       "validation": {
         "status": "partial",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "node.workflow_evidence"
         ],
@@ -2682,8 +2682,8 @@
       "validation": {
         "status": "partial",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "node.workflow_submit"
         ],
@@ -2733,8 +2733,8 @@
       "validation": {
         "status": "partial",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "node.workflow_resume"
         ],
@@ -2785,8 +2785,8 @@
       "validation": {
         "status": "partial",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "node.workflow_stop"
         ],
@@ -2832,8 +2832,8 @@
       "validation": {
         "status": "partial",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "node.workflow_sync_input"
         ],
@@ -2880,8 +2880,8 @@
       "validation": {
         "status": "partial",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "node.workflow_answer"
         ],
@@ -2927,8 +2927,8 @@
       "validation": {
         "status": "partial",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "node.workflow_recover"
         ],
@@ -2968,8 +2968,8 @@
       "validation": {
         "status": "partial",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "node.workflow_control_reconcile"
         ],
@@ -3012,8 +3012,8 @@
       "validation": {
         "status": "partial",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "node.workflow_integrate"
         ],
@@ -3055,8 +3055,8 @@
       "validation": {
         "status": "partial",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "node.workflow_resolve"
         ],
@@ -3098,8 +3098,8 @@
       "validation": {
         "status": "partial",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "node.workflow_artifact"
         ],
@@ -3143,8 +3143,8 @@
       "validation": {
         "status": "partial",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "node.workflow_bundle_read"
         ],
@@ -3192,8 +3192,8 @@
       "validation": {
         "status": "partial",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "node.workflow_bundle_receive"
         ],
@@ -3237,8 +3237,8 @@
       "validation": {
         "status": "partial",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "node.workflow_bundle_publish"
         ],
@@ -3286,8 +3286,8 @@
       "validation": {
         "status": "partial",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "node.workflow_bundle_status"
         ],
@@ -3328,8 +3328,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "request.lookup_begin_finish"
         ],
@@ -3360,8 +3360,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "runtime.prepare_claim"
         ],
@@ -3394,8 +3394,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "runtime.launch"
         ],
@@ -3428,8 +3428,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "runtime.run"
         ],
@@ -3461,8 +3461,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "runtime.dispatch"
         ],
@@ -3494,8 +3494,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "runtime.input_freeze_offer"
         ],
@@ -3528,8 +3528,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "runtime.live_grant",
           "--postgres-bin",
@@ -3565,8 +3565,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "runtime.live_deliver"
         ],
@@ -3599,8 +3599,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "runtime.handoff"
         ],
@@ -3632,8 +3632,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "runtime.usage"
         ],
@@ -3666,8 +3666,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "runtime.stop_settle"
         ],
@@ -3699,8 +3699,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "runtime.settle"
         ],
@@ -3733,8 +3733,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "verification.checks"
         ],
@@ -3766,8 +3766,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "verification.review"
         ],
@@ -3800,8 +3800,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "verification.panel"
         ],
@@ -3834,8 +3834,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "verification.acp"
         ],
@@ -3868,8 +3868,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "verification.applicability"
         ],
@@ -3902,8 +3902,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "verification.approval"
         ],
@@ -3936,8 +3936,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "git.worktree"
         ],
@@ -3970,8 +3970,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "git.product"
         ],
@@ -4004,8 +4004,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "git.publish"
         ],
@@ -4038,8 +4038,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "platform.process"
         ],
@@ -4073,8 +4073,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "platform.sandbox"
         ],
@@ -4106,8 +4106,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "parent.advance"
         ],
@@ -4140,8 +4140,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "parent.launch"
         ],
@@ -4174,8 +4174,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "parent.integrate"
         ],
@@ -4208,8 +4208,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "parent.receipt_capture"
         ],
@@ -4241,8 +4241,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "cluster.admit",
           "--postgres-bin",
@@ -4276,8 +4276,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "cluster.lease",
           "--postgres-bin",
@@ -4311,8 +4311,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "cluster.parent_slot",
           "--postgres-bin",
@@ -4346,8 +4346,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "cluster.node_journal"
         ],
@@ -4381,8 +4381,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "cluster.publication",
           "--postgres-bin",
@@ -4416,8 +4416,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "cluster.heartbeat",
           "--postgres-bin",
@@ -4452,8 +4452,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "cluster.bundle"
         ],
@@ -4487,8 +4487,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "observer.watchdog"
         ],
@@ -4526,8 +4526,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "outbox.completion"
         ],
@@ -4563,8 +4563,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "outbox.failure"
         ],
@@ -4601,8 +4601,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "outbox.question"
         ],
@@ -4638,8 +4638,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "outbox.watchdog"
         ],
@@ -4675,8 +4675,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "outbox.parent_task_completion",
           "--postgres-bin",
@@ -4721,8 +4721,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "worker.codex.batch"
         ],
@@ -4755,8 +4755,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "worker.codex.app_server"
         ],
@@ -4789,8 +4789,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "worker.claude"
         ],
@@ -4823,8 +4823,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "worker.cursor"
         ],
@@ -4857,8 +4857,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "worker.pi"
         ],
@@ -4891,8 +4891,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "worker.dsh"
         ],
@@ -4925,8 +4925,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "reviewer.codex"
         ],
@@ -4959,8 +4959,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "reviewer.claude"
         ],
@@ -4993,8 +4993,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "reviewer.agy"
         ],
@@ -5027,8 +5027,8 @@
       "validation": {
         "status": "not_run",
         "command": [
-          "python3.12",
-          "scripts/run_operation_matrix.py",
+          "node",
+          "scripts/run_operation_matrix.mjs",
           "--only",
           "reviewer.codex_acpx"
         ],

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/platformprobe"
 	"golang.org/x/sys/unix"
 )
 
@@ -89,7 +90,7 @@ func preflightIPC(ctx context.Context) error {
 }
 
 func darwinIPCSlotLimit(ctx context.Context) (uint32, error) {
-	if err := checkIPCSandbox(); err != nil {
+	if err := platformprobe.CheckIPCSandbox(); err != nil {
 		return 0, err
 	}
 	output, err := ipcCommand(ctx, "/usr/sbin/sysctl", "-n", "kern.sysv.shmmni")
@@ -156,3 +157,5 @@ func parseDarwinInventory(output string) (map[int]ipcSegment, error) {
 	}
 	return rows, nil
 }
+
+func beginRehearsal(_ context.Context, data string) (*ipcCleanup, error) { return startDarwinIPC(data) }

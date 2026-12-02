@@ -2,16 +2,16 @@ package audit_test
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/json"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/regressionaudit"
 )
 
 const (
@@ -20,68 +20,26 @@ const (
 	fixtureTime    = "2026-01-01T00:00:00Z"
 )
 
-// The bridge calls the production functions and serializes their return values.
-const checkerBridge = `
-import contextlib
-import io
-import json
-import runpy
-import sys
-from types import SimpleNamespace
-
-checker = runpy.run_path(sys.argv[1])
-operation = sys.argv[2]
-args = json.load(sys.stdin)
-if operation == "passed_tests":
-    try:
-        result = {"passed": sorted(checker[operation](*args))}
-    except ValueError as error:
-        result = {"error": str(error)}
-elif operation == "report":
-    rows, evidence = args
-    runs = {(platform, layer): set(tests) for platform, layer, tests in evidence}
-    output = io.StringIO()
-    with contextlib.redirect_stdout(output):
-        errors = checker[operation](rows, [], runs)
-    result = {"errors": errors, "summary": output.getvalue()}
-elif operation == "read_results":
-    spec, module = args
-    runs, errors = checker[operation](SimpleNamespace(**spec), module)
-    result = {
-        "runs": {f"{platform}/{layer}": sorted(tests) if tests is not None else None
-                 for (platform, layer), tests in runs.items()},
-        "errors": errors,
-    }
-else:
-    result = checker[operation](*args)
-print(json.dumps(result))
-`
-
 func TestFrozenRegressionBaseline(t *testing.T) {
-	data := readAuditFile(t, "../../testdata/compat/python-go-regressions.json")
-	var rows []map[string]any
-	if err := json.Unmarshal(data, &rows); err != nil {
+	var rows []regressionaudit.Row
+	var decisions []regressionaudit.Decision
+	if err := json.Unmarshal(readAuditFile(t, "../../testdata/compat/python-go-regressions.json"), &rows); err != nil {
 		t.Fatal(err)
 	}
-	decisions := readAuditFile(t, "../../testdata/compat/python-go-decisions.json")
-	var errors []string
-	callChecker(t, "validate", &errors, rows, decisions)
-	if len(errors) != 0 {
-		t.Fatalf("original baseline rejected: %v", errors)
+	if err := json.Unmarshal(readAuditFile(t, "../../testdata/compat/python-go-decisions.json"), &decisions); err != nil {
+		t.Fatal(err)
 	}
-
-	t.Run("deleted ID", func(t *testing.T) {
-		assertFrozenBaselineError(t, rows[1:], decisions)
-	})
-	t.Run("replaced ID with the same row count", func(t *testing.T) {
-		replacement := slices.Clone(rows)
-		replacement[0] = maps.Clone(rows[0])
-		replacement[0]["python_id"] = "test_new_behavior.NewBehaviorTests.test_case"
-		slices.SortFunc(replacement, func(a, b map[string]any) int {
-			return cmp.Compare(a["python_id"].(string), b["python_id"].(string))
-		})
-		assertFrozenBaselineError(t, replacement, decisions)
-	})
+	if err := regressionaudit.Validate(rows, decisions); err != nil {
+		t.Fatal(err)
+	}
+	replacement := slices.Clone(rows)
+	replacement[0].ID = "test_new_behavior.NewBehaviorTests.test_case"
+	slices.SortFunc(replacement, func(a, b regressionaudit.Row) int { return strings.Compare(a.ID, b.ID) })
+	for _, invalid := range [][]regressionaudit.Row{rows[1:], replacement} {
+		if err := regressionaudit.Validate(invalid, decisions); err == nil || !strings.Contains(err.Error(), "differ from the frozen baseline") {
+			t.Fatalf("baseline mismatch: %v", err)
+		}
+	}
 }
 
 func TestCompletedGoEvents(t *testing.T) {
@@ -97,11 +55,9 @@ func TestCompletedGoEvents(t *testing.T) {
 		event("pass", "TestCases"),
 		event("pass", ""),
 	}
-	var result goEventsResult
-	callChecker(t, "passed_tests", &result, events, fixtureModule)
-	want := []string{"internal/fixture::TestCases/passed"}
-	if result.Error != "" || !slices.Equal(result.Passed, want) {
-		t.Fatalf("passed_tests = %+v, want passing tests %v", result, want)
+	got, err := regressionaudit.PassedTests(strings.NewReader(strings.Join(events, "\n")), fixtureModule)
+	if err != nil || !reflect.DeepEqual(got, regressionaudit.TestSet{"internal/fixture::TestCases/passed": true}) {
+		t.Fatalf("%v: %v", got, err)
 	}
 }
 
@@ -127,45 +83,37 @@ func TestInvalidGoEvents(t *testing.T) {
 		{"truncated package", []string{start, run, pass}, "incomplete Go test result"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var result goEventsResult
-			callChecker(t, "passed_tests", &result, tc.events, fixtureModule)
-			if !strings.Contains(result.Error, tc.error) || len(result.Passed) != 0 {
-				t.Fatalf("passed_tests = %+v, want ValueError containing %q", result, tc.error)
+			got, err := regressionaudit.PassedTests(strings.NewReader(strings.Join(tc.events, "\n")), fixtureModule)
+			if err == nil || !strings.Contains(err.Error(), tc.error) || len(got) != 0 {
+				t.Fatalf("got %v, %v; want %s", got, err, tc.error)
 			}
 		})
 	}
 }
 
 func TestPlatformAndLayerEvidence(t *testing.T) {
-	rows := []map[string]any{
-		{"python_id": "shared", "status": "added-go", "targets": []string{"first", "second"}},
-		{"python_id": "darwin", "status": "added-go", "targets": []string{"socket"}, "platforms": []string{"darwin"}},
-		{"python_id": "db", "status": "added-go", "targets": []string{"sql"}, "layer": "postgres"},
-	}
-	evidence := [][]any{
-		{"darwin", "native", []string{"first", "sql"}},
-		{"linux", "native", []string{"second", "socket", "sql"}},
-	}
-	var result struct {
-		Errors  []string
-		Summary string
-	}
-	callChecker(t, "report", &result, rows, evidence)
+	rows := []regressionaudit.Row{
+		{ID: "shared", Status: "added-go", Targets: []string{"first", "second"}},
+		{ID: "darwin", Status: "added-go", Targets: []string{"socket"}, Platforms: []string{"darwin"}},
+		{ID: "db", Status: "added-go", Targets: []string{"sql"}, Layer: "postgres"}}
+	runs := regressionaudit.Runs{"darwin/native": {"first": true, "sql": true}, "linux/native": {"second": true, "socket": true, "sql": true}}
+	var summary bytes.Buffer
+	problems := regressionaudit.Report(&summary, rows, 0, runs)
 	wantErrors := []string{
 		"darwin native shared: missing passing events for second",
 		"darwin native darwin: missing passing events for socket",
 		"linux native shared: missing passing events for first",
 	}
-	if !slices.Equal(result.Errors, wantErrors) {
-		t.Errorf("report errors = %q, want %q", result.Errors, wantErrors)
+	if !slices.Equal(problems, wantErrors) {
+		t.Errorf("report errors = %q, want %q", problems, wantErrors)
 	}
 	for _, want := range []string{
 		"darwin postgres: run pending, verified=0, pending=1",
 		"linux postgres: run pending, verified=0, pending=1",
 		"Go evidence on at least one applicable platform: verified=0, pending=3",
 	} {
-		if !strings.Contains(result.Summary, want) {
-			t.Errorf("report summary missing %q:\n%s", want, result.Summary)
+		if !strings.Contains(summary.String(), want) {
+			t.Errorf("report summary missing %q:\n%s", want, summary.String())
 		}
 	}
 }
@@ -176,28 +124,14 @@ func TestEvidenceFileReuse(t *testing.T) {
 	if err := os.WriteFile(path, []byte(strings.Join(events, "\n")), 0600); err != nil {
 		t.Fatal(err)
 	}
-	args := map[string]any{
-		"go_results":             []string{"darwin=" + path, "linux=" + path},
-		"postgres_results":       []string{},
-		"require_both_platforms": true,
+	runs, problems := regressionaudit.ReadResults([]string{"darwin=" + path, "linux=" + path}, nil, true, fixtureModule)
+	want := regressionaudit.Runs{"darwin/native": {"internal/fixture::TestCases": true}, "linux/native": nil}
+	if !reflect.DeepEqual(runs, want) {
+		t.Fatalf("got %v; want %v", runs, want)
 	}
-	var result struct {
-		Runs   map[string][]string
-		Errors []string
+	if len(problems) != 1 || !strings.Contains(problems[0], "same event file") {
+		t.Errorf("read_results errors = %q, want one error for the same event file", problems)
 	}
-	callChecker(t, "read_results", &result, args, fixtureModule)
-	wantRuns := map[string][]string{"darwin/native": {"internal/fixture::TestCases"}, "linux/native": nil}
-	if !reflect.DeepEqual(result.Runs, wantRuns) {
-		t.Errorf("read_results runs = %#v, want %#v", result.Runs, wantRuns)
-	}
-	if len(result.Errors) != 1 || !strings.Contains(result.Errors[0], "same event file") {
-		t.Errorf("read_results errors = %q, want one error for the same event file", result.Errors)
-	}
-}
-
-type goEventsResult struct {
-	Passed []string
-	Error  string
 }
 
 func readAuditFile(t *testing.T, path string) json.RawMessage {
@@ -207,17 +141,6 @@ func readAuditFile(t *testing.T, path string) json.RawMessage {
 		t.Fatal(err)
 	}
 	return data
-}
-
-func assertFrozenBaselineError(t *testing.T, rows []map[string]any, decisions json.RawMessage) {
-	t.Helper()
-	var errors []string
-	callChecker(t, "validate", &errors, rows, decisions)
-	if !slices.ContainsFunc(errors, func(message string) bool {
-		return strings.Contains(message, "differ from the frozen baseline")
-	}) {
-		t.Fatalf("validate errors = %q, want a frozen baseline mismatch", errors)
-	}
 }
 
 func event(action, test string, fields ...map[string]string) string {
@@ -230,43 +153,4 @@ func event(action, test string, fields ...map[string]string) string {
 	}
 	line, _ := json.Marshal(values)
 	return string(line)
-}
-
-func callChecker(t *testing.T, operation string, result any, args ...any) {
-	t.Helper()
-	checker, err := filepath.Abs("../../scripts/check_regression_map.py")
-	if err != nil {
-		t.Fatal(err)
-	}
-	input, err := json.Marshal(args)
-	if err != nil {
-		t.Fatal(err)
-	}
-	root := t.TempDir()
-	env := []string{"HOME=" + root, "ATO_HOME=" + filepath.Join(root, "ato"),
-		"CODEX_HOME=" + filepath.Join(root, "codex"), "TMPDIR=" + root}
-	for _, name := range []string{"python3.12", "python3", "python3.13", "python3.14"} {
-		python, err := exec.LookPath(name)
-		if err != nil {
-			continue
-		}
-		version := exec.CommandContext(t.Context(), python, "-IBS", "-c", "import sys; raise SystemExit(sys.version_info < (3, 12))")
-		version.Env = env
-		if err := version.Run(); err != nil {
-			continue
-		}
-		cmd := exec.CommandContext(t.Context(), python, "-IBS", "-c", checkerBridge, checker, operation)
-		cmd.Dir = root
-		cmd.Env = env
-		cmd.Stdin = bytes.NewReader(input)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("checker %s: %v\n%s", operation, err, out)
-		}
-		if err := json.Unmarshal(out, result); err != nil {
-			t.Fatalf("checker %s returned invalid JSON: %v\n%s", operation, err, out)
-		}
-		return
-	}
-	t.Fatal("Python 3.12 or newer is required for the regression audit tests")
 }

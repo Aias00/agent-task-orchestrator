@@ -71,8 +71,8 @@ worker read attempt against a harmless controller sentinel in qualification.
 Install or copy the whole `ato` skill to `$DSH_HOME/skills/ato`. DSH discovers
 that root. Launch `dsh --profile ato-controller` after provisioning the selected
 profile, then open a controller session with the private directory as its
-workspace. Make the skill and its `scripts/dsh_intent.py` available there and
-allow the controller to run the helper with an approved Python 3 interpreter
+workspace. Make the skill and its `scripts/dsh_intent.mjs` available there and
+allow the controller to run the helper with Node.js 22.13 or newer
 through `bash` or an operator terminal. Give the helper write access to the
 private workspace under the applicable DSH tool policy. Keep the ATO patch,
 controller skill and journal outside worker profiles and workspaces.
@@ -138,9 +138,9 @@ preparing a cluster standalone submission. Use the full absolute paths in a
 DSH `bash` call or in the controller operator's terminal.
 
 ```sh
-intent_script="$HOME/.local/share/ato-controller/dsh/skills/ato/scripts/dsh_intent.py"
+intent_script="$HOME/.local/share/ato-controller/dsh/skills/ato/scripts/dsh_intent.mjs"
 intent_db="$HOME/.local/share/ato-controller/intents.sqlite3"
-python3 "$intent_script" --store "$intent_db" \
+node "$intent_script" --store "$intent_db" \
   prepare standalone-demo-01 coordinator submit \
   < "$HOME/.local/share/ato-controller/submit-args.json"
 ```
@@ -165,18 +165,18 @@ With the paths above set, replace the illustrative `intent_key` with the saved
 key. Set the paths again when using a new DSH shell tool call.
 
 ```sh
-python3 "$intent_script" --store "$intent_db" list
+node "$intent_script" --store "$intent_db" list
 intent_key='submit-00000000000000000000000000000000'
-python3 "$intent_script" --store "$intent_db" show "$intent_key"
+node "$intent_script" --store "$intent_db" show "$intent_key"
 ```
 
 Record the reply when present, or pipe `null` when delivery is unknown.
 
 ```sh
-python3 "$intent_script" --store "$intent_db" record "$intent_key" \
+node "$intent_script" --store "$intent_db" record "$intent_key" \
   < "$HOME/.local/share/ato-controller/reply.json"
 # Unknown delivery
-printf '%s\n' null | python3 "$intent_script" --store "$intent_db" record "$intent_key"
+printf '%s\n' null | node "$intent_script" --store "$intent_db" record "$intent_key"
 ```
 
 ## Reconnect and follow the task

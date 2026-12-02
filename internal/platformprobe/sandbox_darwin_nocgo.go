@@ -1,9 +1,9 @@
 //go:build darwin && !cgo
 
-package postgresfixture
+package platformprobe
 
 import "errors"
 
-func checkIPCSandbox() error {
+func CheckIPCSandbox() error {
 	return errors.New("macOS ipc-sysv-shm preflight requires cgo; initdb was not started")
 }

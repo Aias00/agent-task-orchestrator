@@ -1,6 +1,6 @@
 //go:build darwin && cgo
 
-package postgresfixture
+package platformprobe
 
 /*
 #include <errno.h>
@@ -22,7 +22,7 @@ import (
 	"syscall"
 )
 
-func checkIPCSandbox() error {
+func CheckIPCSandbox() error {
 	decision := int(C.check_sysv_shm())
 	if decision < 0 {
 		return fmt.Errorf("cannot query ipc-sysv-shm: %w", syscall.Errno(-decision))

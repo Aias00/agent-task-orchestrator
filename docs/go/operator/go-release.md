@@ -98,14 +98,14 @@ Go 选中带 `codex-package.json` 的 standalone Codex Worker 时，`agent docto
 
 ## 隔离演练
 
-从仓库根目录运行。使用私有且足够短的 `TMPDIR`、已核对的上一 Go Node v2 产物及可启动临时 PostgreSQL 的宿主。先用 `--prepare-only` 核对本机父任务预览、重放和独立检查，再演练控制器和两个节点切换。
+从仓库根目录使用 Node.js 22.13 或更高版本运行。使用私有且足够短的 `TMPDIR`、已核对的上一 Go Node v2 产物及可启动临时 PostgreSQL 的宿主。先用 `--prepare-only` 核对本机父任务预览、重放和独立检查，再演练控制器和两个节点切换。
 
 ```sh
 GO_ATO="$TMPDIR/ato-cutover-candidate"
 go build -o "$GO_ATO" ./cmd/ato
-python3.12 -B scripts/rehearse_go_cutover.py --ato "$GO_ATO" --prepare-only
-python3.12 -B scripts/rehearse_go_cutover.py --ato "$GO_ATO" \
+node scripts/rehearse_go_cutover.mjs --ato "$GO_ATO" --prepare-only
+node scripts/rehearse_go_cutover.mjs --ato "$GO_ATO" \
   --previous-ato "$PREVIOUS_GO_ATO" --pg-bin "$PG_BIN"
 ```
 
-脚本在临时状态根使用合成 worker、Git 与 PostgreSQL，核对保留的节点实例和既有 journal，检查新版与上一 Go 版的切换、排空和再开放、跨节点产物与 final及原键重放。若成员完成却缺少可消费的产物，先核对同一已结算 run 的 `observed_product_id`，再检查 bundle 的绑定和内容摘要。 [演练脚本](../../../scripts/rehearse_go_cutover.py)
+脚本在临时状态根使用合成 worker、Git 与 PostgreSQL，核对保留的节点实例和既有 journal，检查新版与上一 Go 版的切换、排空和再开放、跨节点产物与 final及原键重放。若成员完成却缺少可消费的产物，先核对同一已结算 run 的 `observed_product_id`，再检查 bundle 的绑定和内容摘要。 [演练脚本](../../../scripts/rehearse_go_cutover.mjs)

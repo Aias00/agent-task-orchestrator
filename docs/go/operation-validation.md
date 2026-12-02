@@ -3,12 +3,12 @@
 [操作矩阵](operation-matrix.json)包含 126 个基线操作，以及 Go 新增的待办、决定回执与任务投影。每行的 `validation.cases` 列出精确测试选择器和对应断言，`results` 记录每个选择器的执行结果，`command` 给出复跑入口。初次采证以 `c3bdc04` 为基线，原矩阵保留 Python 契约和实施计划来源。提交 `1c9bbff` 保留退役前的 Python 选择器及其历史结果。当前矩阵仅运行 Go 选择器；用例集合发生变化的行标为 `not_run`，待重新采证。
 
 ```sh
-python3.12 scripts/run_operation_matrix.py --preflight --postgres-bin "$ATO_TEST_PG_BIN"
-python3.12 scripts/run_operation_matrix.py --only runtime_drain --only receipt_ack --plan
-python3.12 scripts/run_operation_matrix.py --only runtime_drain --only receipt_ack --log "$TMPDIR/ato-matrix-local.log"
-python3.12 scripts/run_operation_matrix.py --only cli.cluster.configure --postgres-bin "$ATO_TEST_PG_BIN" --preflight
-python3.12 scripts/run_operation_matrix.py --only cli.cluster.configure --postgres-bin "$ATO_TEST_PG_BIN"
-python3.12 scripts/run_operation_matrix.py --postgres-bin "$ATO_TEST_PG_BIN" --log "$TMPDIR/ato-matrix.log" > "$TMPDIR/ato-matrix.json"
+node scripts/run_operation_matrix.mjs --preflight --postgres-bin "$ATO_TEST_PG_BIN"
+node scripts/run_operation_matrix.mjs --only runtime_drain --only receipt_ack --plan
+node scripts/run_operation_matrix.mjs --only runtime_drain --only receipt_ack --log "$TMPDIR/ato-matrix-local.log"
+node scripts/run_operation_matrix.mjs --only cli.cluster.configure --postgres-bin "$ATO_TEST_PG_BIN" --preflight
+node scripts/run_operation_matrix.mjs --only cli.cluster.configure --postgres-bin "$ATO_TEST_PG_BIN"
+node scripts/run_operation_matrix.mjs --postgres-bin "$ATO_TEST_PG_BIN" --log "$TMPDIR/ato-matrix.log" > "$TMPDIR/ato-matrix.json"
 ```
 
 省略 `--only` 会复跑全部行。重复选择器执行一次，精确到 Go 测试或子测试。Go 关闭结果缓存和在线依赖解析，使用 PATH 中的 Go 和已准备好的可写 `GOCACHE`、`GOMODCACHE`、`GOTMPDIR`。Go 用例直接检查冻结的预期值。有 PG 选择器的行应将 `command` 中的占位参数换成已有 PG 工具目录。

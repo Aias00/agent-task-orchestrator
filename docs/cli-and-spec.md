@@ -79,7 +79,7 @@ answer authority use separate credentials; all task access is repository-scoped.
         "id": "unit-tests",
         "kind": "command",
         "description": "Test suite passes",
-        "checks": [["python3", "-m", "unittest"]]
+        "checks": [["go", "test", "./..."]]
       }
     ]
   },

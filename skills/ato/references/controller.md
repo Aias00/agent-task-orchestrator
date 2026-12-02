@@ -1,7 +1,7 @@
 # Controller contract and recovery
 
-Discovery is defined by `ato/server/service.py::MCP_OPERATIONS` and
-`ato/task_contract.py`. The same execution policy applies to CLI, REST, MCP
+Discovery is defined by `internal/transport/catalog` and
+`internal/contract`. The same execution policy applies to CLI, REST, MCP
 and cluster. Reconnect or rediscover tools after an authorized upgrade.
 
 | Tool | Exact arguments | Scope | Successful `data` |

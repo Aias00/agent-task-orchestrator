@@ -56,7 +56,7 @@ file delivery.
    these settings before submission. Validation starts no worker. MCP
    network/request timeouts govern only the connection or request.
 4. Before `ato_submit`, generate a unique operation key, e.g. `submit-` plus a UUID4
-   (`python3 -c 'import uuid; print("submit-" + uuid.uuid4().hex)'` where available).
+   (`node -e "console.log('submit-' + require('node:crypto').randomUUID().replaceAll('-', ''))"` where available).
    Durably save it with the server identity, principal name (no token), operation,
    exact arguments, known task ID and outcome in private controller task state.
    Keep this outside Git and worker prompts; retain it across restarts. If durable
@@ -207,11 +207,10 @@ runtime acknowledgement and verified product coverage as separate facts.
 
 When a worker will run tests that use Unix sockets, loopback TCP or PostgreSQL,
 check those capabilities under the same placement, adapter and sandbox policy
-as the suite. Set `ATO_SKILL_DIR` to the installed skill directory and select the
-checks the suite needs.
+as the suite. Select the checks the suite needs.
 
 ```sh
-python3 -I "$ATO_SKILL_DIR/scripts/check_worker_test_env.py" unix loopback darwin-pg-ipc
+ato system check-worker-test-env unix loopback darwin-pg-ipc
 ```
 
 `darwin-pg-ipc` queries macOS sandbox permission for System V shared memory.

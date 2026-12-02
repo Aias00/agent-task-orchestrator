@@ -45,7 +45,7 @@
 
 | 层级 | 落点和最小范围 | 期望验证 |
 | --- | --- | --- |
-| Adapter 协议 | 复用 `tests/fixtures/codex_native_rpc.py`、ACP/DSH 合成子进程和 `WorkerRequest/WorkerResult`。fake stdio 发送交错 RPC 回复、正确/错误 turn、丢包、无效结果。batch 以合成可执行文件覆盖 spawn、退出、stdout 与 STOP | 比较 typed failure 和 certainty、是否出现 dispatch/steer/interrupt、最终 payload 校验、只允许非秘密标识出现在 evidence |
+| Adapter 协议 | 复用 `tests/fixtures/codex_native_rpc.cjs`、ACP/DSH 合成子进程和 `WorkerRequest/WorkerResult`。fake stdio 发送交错 RPC 回复、正确/错误 turn、丢包、无效结果。batch 以合成可执行文件覆盖 spawn、退出、stdout 与 STOP | 比较 typed failure 和 certainty、是否出现 dispatch/steer/interrupt、最终 payload 校验、只允许非秘密标识出现在 evidence |
 | 执行编排 | 复用 executor 的 `worker_runner/reviewer_runner` 注入、本地临时 SQLite/worktree 与集群 node/controller 夹具。虚拟时钟控制 backoff/观测的新鲜度 | 验证相同产品下 checks/review/manual 的独立 gate、授权和 fencing，作为夹具失败注入次序的真值 |
 | 可读投影 | 输入人工构造的版本化事件/receipt 快照，固定业务快照 + 允许的缺项，喂 CLI/REST/MCP 共享检查 | 离线重建相同 facts，避免依赖 provider 返回措辞、PID 数值、绝对路径或实际系统时间 |
 

@@ -27,6 +27,9 @@ func RunStandalone(ctx context.Context, opts Options, argv []string) (int, bool)
 		return 0, false
 	}
 	group, action := argv[0], argv[1]
+	if group == "system" && action == "check-worker-test-env" {
+		return runWorkerProbe(ctx, opts, argv[2:]), true
+	}
 	if group == "project" && action == "archive" {
 		return runWorktreeArchive(ctx, opts, argv[2:]), true
 	}

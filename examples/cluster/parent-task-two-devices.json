@@ -28,9 +28,9 @@
         "description": "检查最终三个依赖文件和汇合说明均存在且内容一致",
         "checks": [
           [
-            "python3",
-            "-c",
-            "from pathlib import Path; p=Path('examples/task-demo'); assert all((p/(n+'.txt')).read_text().strip()==n for n in ('alpha','beta','gamma')); assert (p/'README.md').read_text().strip()"
+            "node",
+            "-e",
+            "const assert = require('node:assert/strict'); const read = name => require('node:fs').readFileSync('examples/task-demo/' + name, 'utf8').trim(); for (const n of ['alpha', 'beta', 'gamma']) assert.equal(read(n + '.txt'), n); assert.ok(read('README.md'))"
           ]
         ]
       },
@@ -62,9 +62,9 @@
             "description": "独立检查本节点应交付的文件和内容",
             "checks": [
               [
-                "python3",
-                "-c",
-                "from pathlib import Path; assert Path('examples/task-demo/alpha.txt').read_text().strip()=='alpha'"
+                "node",
+                "-e",
+                "require('node:assert/strict').equal(require('node:fs').readFileSync('examples/task-demo/alpha.txt', 'utf8').trim(), 'alpha')"
               ]
             ]
           }
@@ -95,9 +95,9 @@
             "description": "独立检查本节点应交付的文件和内容",
             "checks": [
               [
-                "python3",
-                "-c",
-                "from pathlib import Path; assert Path('examples/task-demo/beta.txt').read_text().strip()=='beta'"
+                "node",
+                "-e",
+                "require('node:assert/strict').equal(require('node:fs').readFileSync('examples/task-demo/beta.txt', 'utf8').trim(), 'beta')"
               ]
             ]
           }
@@ -128,9 +128,9 @@
             "description": "独立检查本节点应交付的文件和内容",
             "checks": [
               [
-                "python3",
-                "-c",
-                "from pathlib import Path; assert Path('examples/task-demo/gamma.txt').read_text().strip()=='gamma'"
+                "node",
+                "-e",
+                "require('node:assert/strict').equal(require('node:fs').readFileSync('examples/task-demo/gamma.txt', 'utf8').trim(), 'gamma')"
               ]
             ]
           }
@@ -162,9 +162,9 @@
             "description": "独立检查本节点应交付的文件和内容",
             "checks": [
               [
-                "python3",
-                "-c",
-                "from pathlib import Path; p=Path('examples/task-demo'); assert all((p/(n+'.txt')).read_text().strip()==n for n in ('alpha','beta','gamma')); assert (p/'README.md').read_text().strip()"
+                "node",
+                "-e",
+                "const assert = require('node:assert/strict'); const read = name => require('node:fs').readFileSync('examples/task-demo/' + name, 'utf8').trim(); for (const n of ['alpha', 'beta', 'gamma']) assert.equal(read(n + '.txt'), n); assert.ok(read('README.md'))"
               ]
             ]
           }

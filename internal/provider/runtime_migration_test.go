@@ -80,11 +80,11 @@ func (d *runtimePeerDelivery) Offer(ctx context.Context, run ports.RunBinding, t
 }
 
 func TestRuntimeAppServerSyntheticPeer(t *testing.T) {
-	python, err := exec.LookPath("python3")
+	node, err := exec.LookPath("node")
 	if err != nil {
-		t.Skip("Python 3 is required to drive the shared synthetic app-server peer")
+		t.Fatal("Node.js is required to drive the synthetic app-server peer")
 	}
-	fixture, err := filepath.Abs("../../tests/fixtures/codex_native_rpc.py")
+	fixture, err := filepath.Abs("../../tests/fixtures/codex_native_rpc.cjs")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestRuntimeAppServerSyntheticPeer(t *testing.T) {
 			off := false
 			req.Sandbox.NetworkAccess = &off
 			binary := filepath.Join(t.TempDir(), "fixture-codex")
-			if err := os.WriteFile(binary, append([]byte("#!"+python+"\n"), script...), 0700); err != nil {
+			if err := os.WriteFile(binary, append([]byte("#!"+node+"\n"), script...), 0700); err != nil {
 				t.Fatal(err)
 			}
 			home := t.TempDir()

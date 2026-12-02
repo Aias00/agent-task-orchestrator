@@ -60,7 +60,7 @@
 
 ## SQLite 在线备份与恢复
 
-以可读取 SQLite 文件及 WAL 的服务账号运行脚本。将备份目标放在受信任的独立存储上并限制访问。使用 Python 3 和与 SQLite WAL 兼容的本地源文件系统。
+以可读取 SQLite 文件及 WAL 的服务账号运行脚本。将备份目标放在受信任的独立存储上并限制访问。备份主机需要 `sqlite3` 命令行工具和支持 SQLite WAL 的本地源文件系统。
 
 ```sh
 examples/deploy/backup-sqlite.sh "$ATO_HOME" "$BACKUP_DEST"

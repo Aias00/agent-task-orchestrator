@@ -26,9 +26,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
       - name: Verify isolated installer handover and rollback
         run: bash packaging/go/tests/upgrade.sh
       - name: Vet Go packages
@@ -81,9 +78,9 @@ jobs:
     needs: go
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-go@v5
         with:
-          python-version: '3.12'
+          go-version-file: go.mod
       - uses: actions/download-artifact@v4
         continue-on-error: true
         with:
@@ -104,7 +101,7 @@ jobs:
           if [[ "$AUDIT_POSTGRES" == true ]]; then
             postgres_results=(--postgres-results "linux=$RUNNER_TEMP/go-results/postgres/go-postgres-events.jsonl")
           fi
-          python -B scripts/check_regression_map.py --require-both-platforms \
+          go run ./cmd/check-regression-map --require-both-platforms \
             "darwin=$RUNNER_TEMP/go-results/go-events-macos-latest/go-events.jsonl" \
             "linux=$RUNNER_TEMP/go-results/go-events-ubuntu-24.04/go-events.jsonl" \
             "${postgres_results[@]}" \

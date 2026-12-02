@@ -138,7 +138,7 @@ S0 先冻结共享契约，S1 交付基础修复，S2 完成本地和节点扩�
 
 **并发、持久化与优先级。** producer 先校验协议/身份、脱敏后非阻塞入队，满了丢可选样本；独立短预算批量 sink 在同一 SQLite 事务复核 producer 的 run/attempt/owner/epoch、查重、配额并追加原 events，必要时用限定 kind 唯一索引。重复相同返回原引用，冲突保留首证并记有界 conflict；先结果再 started 不倒退展示，旧 run 只可在原历史见证下读取，无法核对的迟到事件丢弃。记录 `gap` 或 dropped 计数；writer 崩溃丢计数则 completeness unknown。可选队列不要求 drain 完毕，禁止在控制路径同步写入或重试这些可选观测；既有 STOP、原生输入及终态控制回执仍按原同步事务提交。独立连接、短事务/锁预算，STOP、原生控制回执和 terminal 保留原优先级，禁在锁内写外部 I/O。宿主真实终态既有链照常完成。PG 仅带版本化摘要/能力/引用，节点同表保存明细，无全序复制。可选明细默认沿用任务历史的保留生命周期，以每 run 配额控制增量，不新增独立 TTL 或自动清理。未来若确有存储需求，再明确可选明细的保留策略、引用 tombstone/gap 与迁移；控制、验收、未决和 dedupe 见证继续保留。
 
-**入口、门槛与回退。** CLI/REST/MCP 经 UP-02 trace 和 UP-01 progress 读取，按主体 scope 过滤；缺字段、老节点、无法解析协议分层降级。使用 `tests/fixtures/codex_native_rpc.py` 等先做 version/hash、合成启动 profile、帧序、故障点、期望 receipts 的可重复向量。覆盖 MCP 排除及 socket opt-in，认证/429、错误 turn、重复/乱序、批式退出与 STOP。writer 默认关闭，只按已验证节点/adapter/协议显式启用。先验证旧 reader 不把新 kind 当控制或泄漏，然后才上写入；必要索引显式迁移。撤回先关采集，历史同样可读。
+**入口、门槛与回退。** CLI/REST/MCP 经 UP-02 trace 和 UP-01 progress 读取，按主体 scope 过滤；缺字段、老节点、无法解析协议分层降级。使用 `tests/fixtures/codex_native_rpc.cjs` 等先做 version/hash、合成启动 profile、帧序、故障点、期望 receipts 的可重复向量。覆盖 MCP 排除及 socket opt-in，认证/429、错误 turn、重复/乱序、批式退出与 STOP。writer 默认关闭，只按已验证节点/adapter/协议显式启用。先验证旧 reader 不把新 kind 当控制或泄漏，然后才上写入；必要索引显式迁移。撤回先关采集，历史同样可读。
 
 ### UP-07 · P1 验收来源与适用性；P2 闭合输入复用试点
 

@@ -64,7 +64,7 @@ the [ACP reviewer setup](docs/acpx-reviewer.md) for launcher requirements.
 
 ## Contributing
 
-Install the Go toolchain declared in [go.mod](go.mod), Git, and Python 3.12.
+Install the Go toolchain declared in [go.mod](go.mod), Git, and Node.js 22.13 or newer.
 Run the native Go suites with `sh scripts/run_go_tests.sh`. Set
 `ATO_INTEGRATION_GIT=1` to include the Git integration fixtures that CI enables
 on macOS and Ubuntu. The runner creates disposable ATO and Codex homes and
@@ -77,8 +77,7 @@ package also starts disposable fixtures when `initdb` and `pg_ctl` are present.
 The [regression map](testdata/compat/python-go-regressions.json) and
 [behavior decisions](testdata/compat/python-go-decisions.json) account for the
 415 frozen Python test IDs. The checker verifies their count and SHA-256 digest.
-Run the checker tests with `go test -count=1 ./tests/audit` using Python 3.12
-or newer. The Go race suite in CI also runs these tests.
+Run the checker tests with `go test -count=1 ./tests/audit`. The Go race suite in CI also runs these tests.
 The final legacy suite also had 29 later default tests outside this inventory.
 The map cites Go regressions. The decisions also identify retired Python distribution and launcher tests.
 
@@ -96,7 +95,7 @@ and `pg_ctl` on `PATH`.
 sh scripts/run_go_tests.sh -race -json \
   -run '^TestClusterClaimSkipsIdleAndLockedParentsAndReleasesRowLock$' \
   > /tmp/ato-postgres-events.jsonl
-python3.12 -B scripts/check_regression_map.py --require-both-platforms \
+go run ./cmd/check-regression-map --require-both-platforms \
   darwin=/tmp/ato-macos-events.jsonl linux=/tmp/ato-ubuntu-events.jsonl \
   --postgres-results linux=/tmp/ato-postgres-events.jsonl
 ```
