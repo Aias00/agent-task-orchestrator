@@ -68,7 +68,10 @@ func (a *Projects) QueueIssueDispatch(ctx context.Context, caller ports.Caller, 
 	if err != nil {
 		return out, err
 	}
-	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	err = writeProject(ctx, a.Repository, issue.Project, func(tx ports.ProjectWriteTx) error {
+		if err := verifyIssueProject(tx, q.Issue, issue.Project); err != nil {
+			return err
+		}
 		out, err = changeIssue(a, tx, caller, q.IssueMutation, ports.IssueWrite, operation, q,
 			func(i *ports.Issue, event *ports.IssueEvent) (ports.DispatchReceipt, error) {
 				if err := a.dispatchAllowed(tx, planned); err != nil {
@@ -222,10 +225,31 @@ func (a *Projects) ReadyProjectDispatches(ctx context.Context, size int) (out []
 	return out, err
 }
 
-func (a *Projects) claimDispatch(ctx context.Context, id ports.DispatchID) (d ports.ProjectDispatchIntent, claimed bool, err error) {
-	err = a.Repository.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
+func (a *Projects) claimDispatch(ctx context.Context, id ports.DispatchID) (d ports.ProjectDispatchIntent, project ports.ProjectID, claimed bool, err error) {
+	var issue ports.IssueID
+	if _, ok := a.Repository.(ports.ScopedProjectRepository); ok {
+		err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
+			prefetched, err := tx.Dispatch(id)
+			if isCode(err, ports.ErrNotFound) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			issue = prefetched.Receipt.Issue
+			project, err = dispatchIssueProject(tx, prefetched)
+			return err
+		})
+		if err != nil {
+			return
+		}
+	}
+	err = dispatchWriteProject(ctx, a.Repository, project, func(tx ports.ProjectWriteTx) error {
 		d, err = tx.Dispatch(id)
 		if err != nil {
+			return err
+		}
+		if err := verifyDispatchProject(tx, d, issue, project); err != nil {
 			return err
 		}
 		switch d.Receipt.State {
@@ -246,6 +270,49 @@ func (a *Projects) claimDispatch(ctx context.Context, id ports.DispatchID) (d po
 		return tx.UpdateDispatch(d, d.Attempt-1)
 	})
 	return
+}
+
+func dispatchIssueProject(tx ports.ProjectReadTx, d ports.ProjectDispatchIntent) (ports.ProjectID, error) {
+	// The SQL repository exposes IssueRecord on its read transaction, so a
+	// claimed dispatch can settle even after the initiating grant is revoked.
+	if reader, ok := tx.(interface {
+		IssueRecord(ports.IssueID) (ports.Issue, error)
+	}); ok {
+		issue, err := reader.IssueRecord(d.Receipt.Issue)
+		if isCode(err, ports.ErrNotFound) {
+			return "", nil
+		}
+		return issue.Project, err
+	}
+	visible, err := tx.Issue(d.Receipt.Issue, d.Caller.Principal)
+	if accessDenied(err) {
+		return "", nil
+	}
+	return visible.Issue.Project, err
+}
+
+func verifyDispatchProject(tx ports.ProjectWriteTx, d ports.ProjectDispatchIntent, issue ports.IssueID, project ports.ProjectID) error {
+	if project != "" && d.Receipt.Issue != issue {
+		return api(ports.ErrBindingChanged)
+	}
+	return verifyIssueProject(tx, d.Receipt.Issue, project)
+}
+
+func dispatchProjects(project ports.ProjectID, d ports.ProjectDispatchIntent) []ports.ProjectID {
+	if project == "" {
+		return nil
+	}
+	if trigger := dispatchTriggerProject(d); trigger != "" && trigger != project {
+		return []ports.ProjectID{project, trigger}
+	}
+	return []ports.ProjectID{project}
+}
+
+func dispatchTriggerProject(d ports.ProjectDispatchIntent) ports.ProjectID {
+	if d.Trigger == nil {
+		return ""
+	}
+	return d.Trigger.Project
 }
 
 func (a *Projects) dispatchAllowed(tx ports.ProjectReadTx, d ports.ProjectDispatchIntent) error {
@@ -286,13 +353,19 @@ func (a *Projects) dispatchAllowed(tx ports.ProjectReadTx, d ports.ProjectDispat
 	return nil
 }
 
-func (a *Projects) markIssued(ctx context.Context, d ports.ProjectDispatchIntent, repo *ports.Repository) (ports.ProjectDispatchIntent, error) {
-	err := a.Repository.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
-		if err := a.dispatchAllowed(tx, d); err != nil {
-			return err
-		}
+func (a *Projects) markIssued(ctx context.Context, d ports.ProjectDispatchIntent, project ports.ProjectID, repo *ports.Repository) (ports.ProjectDispatchIntent, error) {
+	err := writeProjects(ctx, a.Repository, dispatchProjects(project, d), true, func(tx ports.ProjectWriteTx) error {
 		current, err := tx.Dispatch(d.Receipt.ID)
 		if err != nil {
+			return err
+		}
+		if err := verifyDispatchProject(tx, current, d.Receipt.Issue, project); err != nil {
+			return err
+		}
+		if project != "" && dispatchTriggerProject(current) != dispatchTriggerProject(d) {
+			return api(ports.ErrBindingChanged)
+		}
+		if err := a.dispatchAllowed(tx, d); err != nil {
 			return err
 		}
 		now, err := tx.Now()
@@ -317,7 +390,7 @@ func (a *Projects) DispatchProjectIntent(ctx context.Context, id ports.DispatchI
 		return ports.DispatchReceipt{}, api(ports.ErrUnsupportedCapability)
 	}
 	started := time.Now()
-	d, claimed, err := a.claimDispatch(ctx, id)
+	d, project, claimed, err := a.claimDispatch(ctx, id)
 	if err != nil || !claimed {
 		return d.Receipt, err
 	}
@@ -333,52 +406,52 @@ func (a *Projects) DispatchProjectIntent(ctx context.Context, id ports.DispatchI
 		}
 		current := d.Request.ExpectedNodeInstances[*agent.Node]
 		if current != "" && current != agent.Instance {
-			return a.finishDispatch(ctx, d, nil, api(ports.ErrBindingChanged), !d.Issued)
+			return a.finishDispatch(ctx, d, project, nil, api(ports.ErrBindingChanged), !d.Issued)
 		}
 		d.Request.ExpectedNodeInstances[*agent.Node] = agent.Instance
 	}
 	if d.Issued {
 		task, err := a.Tasks.Lookup(call, d.Caller, d.Request)
 		if err != nil || task != nil {
-			return a.finishDispatch(ctx, d, task, err, false)
+			return a.finishDispatch(ctx, d, project, task, err, false)
 		}
 	}
 	err = a.Repository.Read(call, func(tx ports.ProjectReadTx) error { return a.dispatchAllowed(tx, d) })
 	if err != nil {
-		return a.finishDispatch(ctx, d, nil, err, true)
+		return a.finishDispatch(ctx, d, project, nil, err, true)
 	}
 	repo, err := a.Tasks.Prepare(call, d.Caller, d.Request.SpecSource)
 	if err != nil {
-		return a.finishDispatch(ctx, d, nil, err, true)
+		return a.finishDispatch(ctx, d, project, nil, err, true)
 	}
 	if err := a.checkFrozenTeamRequirements(call, d); err != nil {
-		return a.finishDispatch(ctx, d, nil, err, true)
+		return a.finishDispatch(ctx, d, project, nil, err, true)
 	}
 	if d.Continuation != nil {
 		facts, err := a.continuationEvidence(call, d.Caller, d.Receipt.Issue, d.Request.RepoAlias, d.Continuation.Continuation)
 		if err != nil {
-			return a.finishDispatch(ctx, d, nil, err, true)
+			return a.finishDispatch(ctx, d, project, nil, err, true)
 		}
 		if facts.Commit != d.Continuation.Commit || facts.InputSHA != d.Continuation.InputSHA ||
 			!record.Equal(facts.InputRevision, d.Continuation.InputRevision) {
-			return a.finishDispatch(ctx, d, nil, api(ports.ErrBindingChanged), true)
+			return a.finishDispatch(ctx, d, project, nil, api(ports.ErrBindingChanged), true)
 		}
 	}
-	issued, err := a.markIssued(call, d, repo)
+	issued, err := a.markIssued(call, d, project, repo)
 	if err != nil {
-		return a.finishDispatch(ctx, d, nil, err, true)
+		return a.finishDispatch(ctx, d, project, nil, err, true)
 	}
 	receipt, err := a.Tasks.Submit(call, d.Caller, issued.Request)
 	if err != nil {
 		if definitiveDispatchDenial(err) {
 			binding, lookupErr := a.Tasks.Lookup(call, d.Caller, issued.Request)
 			if lookupErr == nil {
-				return a.finishDispatch(ctx, issued, binding, err, binding == nil)
+				return a.finishDispatch(ctx, issued, project, binding, err, binding == nil)
 			}
 		}
-		return a.finishDispatch(ctx, issued, nil, err, false)
+		return a.finishDispatch(ctx, issued, project, nil, err, false)
 	}
-	return a.finishDispatch(ctx, issued, &receipt.Task, nil, false)
+	return a.finishDispatch(ctx, issued, project, &receipt.Task, nil, false)
 }
 
 func dispatchErrorCode(err error) ports.ErrorCode {
@@ -396,13 +469,20 @@ func definitiveDispatchDenial(err error) bool {
 		isCode(err, ports.ErrStopped) || isCode(err, ports.ErrStaleRequest) || isCode(err, ports.ErrChecksRequired)
 }
 
-func (a *Projects) finishDispatch(ctx context.Context, d ports.ProjectDispatchIntent, binding *ports.TaskBinding, cause error, confirmedAbsent bool) (out ports.DispatchReceipt, err error) {
+func (a *Projects) finishDispatch(ctx context.Context, d ports.ProjectDispatchIntent, project ports.ProjectID, binding *ports.TaskBinding, cause error, confirmedAbsent bool) (out ports.DispatchReceipt, err error) {
 	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	err = a.Repository.DispatchWrite(settle, func(tx ports.ProjectWriteTx) error {
+	var linkErr error
+	finish := func(tx ports.ProjectWriteTx) error {
 		current, err := tx.Dispatch(d.Receipt.ID)
 		if err != nil {
 			return err
+		}
+		if err := verifyDispatchProject(tx, current, d.Receipt.Issue, project); err != nil {
+			return err
+		}
+		if project != "" && dispatchTriggerProject(current) != dispatchTriggerProject(d) {
+			return api(ports.ErrBindingChanged)
 		}
 		if current.Attempt != d.Attempt || current.Receipt.State != ports.DispatchInFlight {
 			return api(ports.ErrLeaseLost)
@@ -413,6 +493,7 @@ func (a *Projects) finishDispatch(ctx context.Context, d ports.ProjectDispatchIn
 		case binding != nil && rootTask(*binding) && (binding.Owner == "" || binding.Owner == current.Caller.Principal):
 			linkAdded, err = a.settleDispatchLink(tx, &current, *binding)
 			if err != nil {
+				linkErr = err
 				return err
 			}
 		case confirmedAbsent && definitiveDispatchDenial(cause):
@@ -457,7 +538,14 @@ func (a *Projects) finishDispatch(ctx context.Context, d ports.ProjectDispatchIn
 			return tx.AppendEvent(event)
 		}
 		return nil
-	})
+	}
+	scope := dispatchProjects(project, d)
+	err = writeProjects(settle, a.Repository, scope, true, finish)
+	if project != "" && linkErr != nil && isCode(err, ports.ErrRequestConflict) {
+		// A concurrent cross-project link may have won the unique root.
+		// Re-read it in a new transaction to record the blocked dispatch.
+		err = writeProjects(settle, a.Repository, scope, true, finish)
+	}
 	return out, err
 }
 

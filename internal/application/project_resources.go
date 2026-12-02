@@ -62,7 +62,7 @@ func (a *Projects) CaptureResource(ctx context.Context, caller ports.Caller, key
 		return checkProjectRepo(tx, q.Project, q.Repository)
 	}
 	var prior *ports.ProjectResource
-	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	err = writeProject(ctx, a.Repository, q.Project, func(tx ports.ProjectWriteTx) error {
 		if err := authorize(tx); err != nil {
 			return err
 		}
@@ -85,7 +85,7 @@ func (a *Projects) CaptureResource(ctx context.Context, caller ports.Caller, key
 	if err := a.checkResourcePlacement(ctx, caller, ports.OpProjectResourceCapture, q.Repository, q.Nodes, &repo); err != nil {
 		return out, err
 	}
-	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	err = writeProject(ctx, a.Repository, q.Project, func(tx ports.ProjectWriteTx) error {
 		if err := authorize(tx); err != nil {
 			return err
 		}
@@ -225,7 +225,7 @@ func (a *Projects) ProjectResources(ctx context.Context, caller ports.Caller, pr
 func (a *Projects) RevokeResource(ctx context.Context, caller ports.Caller, key ports.RequestKey, project ports.ProjectID,
 	id ports.ProjectResourceID) (out ports.ProjectResource, err error) {
 	var resource ports.StoredProjectResource
-	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	err = writeProject(ctx, a.Repository, project, func(tx ports.ProjectWriteTx) error {
 		if err := a.projectRole(tx, caller, project, ports.IssueAdmin); err != nil {
 			return err
 		}
@@ -240,7 +240,7 @@ func (a *Projects) RevokeResource(ctx context.Context, caller ports.Caller, key 
 		return out, err
 	}
 	var revoked ports.StoredProjectResource
-	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	err = writeProject(ctx, a.Repository, project, func(tx ports.ProjectWriteTx) error {
 		if err := a.projectRole(tx, caller, project, ports.IssueAdmin); err != nil {
 			return err
 		}
@@ -400,7 +400,7 @@ func (a *Projects) ResourceEnvironment(ctx context.Context, caller ports.Caller,
 	if err != nil {
 		return out, err
 	}
-	err = a.Repository.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
+	err = dispatchWriteProject(ctx, a.Repository, target.Project, func(tx ports.ProjectWriteTx) error {
 		current, err := a.environmentAccess(tx, caller, target, ports.OpProjectResourceAction, true)
 		if err != nil {
 			return err
@@ -447,7 +447,7 @@ func (a *Projects) ResourceEnvironment(ctx context.Context, caller ports.Caller,
 	var readOnly bool
 	resource, err = a.authorizedEnvironment(ctx, caller, &nodeTarget, ports.OpProjectResourceAction, true)
 	if err != nil {
-		return out, a.rejectUnissuedEnvironment(ctx, caller, key, body, digest, err)
+		return out, a.rejectUnissuedEnvironment(ctx, caller, target.Project, key, body, digest, err)
 	}
 	err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
 		if !sameResourceNode(nodeTarget.Placement, intent.Placement) || resource.Repo != intent.Repository || resource.Summary.Digest != intent.Snapshot {
@@ -462,14 +462,14 @@ func (a *Projects) ResourceEnvironment(ctx context.Context, caller ports.Caller,
 		return nil
 	})
 	if err != nil {
-		return out, a.rejectUnissuedEnvironment(ctx, caller, key, body, digest, err)
+		return out, a.rejectUnissuedEnvironment(ctx, caller, target.Project, key, body, digest, err)
 	}
 	if readOnly && intent.Phase == "prepared" {
 		code := ports.ErrBindingChanged
 		if resource.Summary.Revoked {
 			code = ports.ErrForbidden
 		}
-		return out, a.rejectUnissuedEnvironment(ctx, caller, key, body, digest, api(code))
+		return out, a.rejectUnissuedEnvironment(ctx, caller, target.Project, key, body, digest, api(code))
 	}
 	effect, err := projectDigest([]any{caller.Principal, key})
 	if err != nil {
@@ -478,7 +478,7 @@ func (a *Projects) ResourceEnvironment(ctx context.Context, caller ports.Caller,
 	if !readOnly {
 		intent, out, err = a.issueEnvironment(ctx, caller, key, target, teardown, resource, intent, body, digest)
 		if err != nil {
-			return out, a.rejectUnissuedEnvironment(ctx, caller, key, body, digest, err)
+			return out, a.rejectUnissuedEnvironment(ctx, caller, target.Project, key, body, digest, err)
 		}
 		if intent == nil {
 			if out.Rejection != "" {
@@ -499,7 +499,7 @@ func (a *Projects) ResourceEnvironment(ctx context.Context, caller ports.Caller,
 	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	var revokedDuringRun bool
-	err = a.Repository.DispatchWrite(settle, func(tx ports.ProjectWriteTx) error {
+	err = dispatchWriteProject(settle, a.Repository, target.Project, func(tx ports.ProjectWriteTx) error {
 		current, err := tx.Resource(target.Project, target.Resource)
 		if err != nil {
 			return err
@@ -552,7 +552,7 @@ func (a *Projects) ResourceEnvironment(ctx context.Context, caller ports.Caller,
 
 func (a *Projects) issueEnvironment(ctx context.Context, caller ports.Caller, key ports.RequestKey, target ports.ResourceTarget,
 	teardown bool, resource ports.StoredProjectResource, frozen *resourceEffect, body any, digest ports.SHA256) (intent *resourceEffect, out ports.ResourceEnvironment, err error) {
-	err = a.Repository.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
+	err = dispatchWriteProject(ctx, a.Repository, target.Project, func(tx ports.ProjectWriteTx) error {
 		current, err := a.environmentAccess(tx, caller, target, ports.OpProjectResourceAction, teardown)
 		if err != nil {
 			return err
@@ -588,13 +588,13 @@ func (a *Projects) issueEnvironment(ctx context.Context, caller ports.Caller, ke
 	return
 }
 
-func (a *Projects) rejectUnissuedEnvironment(ctx context.Context, caller ports.Caller, key ports.RequestKey, body any, digest ports.SHA256, cause error) error {
+func (a *Projects) rejectUnissuedEnvironment(ctx context.Context, caller ports.Caller, project ports.ProjectID, key ports.RequestKey, body any, digest ports.SHA256, cause error) error {
 	if !definitiveDispatchDenial(cause) {
 		return cause
 	}
 	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	err := a.Repository.DispatchWrite(settle, func(tx ports.ProjectWriteTx) error {
+	err := dispatchWriteProject(settle, a.Repository, project, func(tx ports.ProjectWriteTx) error {
 		prior, _, err := readProjectRequest[resourceEffectReceipt](tx, caller, key, resourceEffectOperation, body)
 		if err != nil || prior == nil || prior.Pending == nil || prior.Pending.Phase != "prepared" {
 			return err

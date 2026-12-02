@@ -133,7 +133,8 @@ func (a *Projects) Comment(ctx context.Context, c ports.Caller, q ports.IssueMut
 			}
 		}
 	}
-	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	write := a.issueWriter(q.Issue, c.Principal)
+	err = write(ctx, false, func(tx ports.ProjectWriteTx) error {
 		out, err = changeIssue(a, tx, c, q, ports.IssueWrite, "issue.commented", comment, func(i *ports.Issue, e *ports.IssueEvent) (ports.IssueEvent, error) {
 			seen := make(map[ports.PrincipalID]bool, len(comment.Mentions))
 			for _, recipient := range comment.Mentions {
@@ -237,7 +238,31 @@ func (a *Projects) RelateIssue(ctx context.Context, c ports.Caller, q ports.Issu
 	if q.Issue == related {
 		return out, api(ports.ErrUsage)
 	}
-	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	var issueProject, relatedProject ports.ProjectID
+	if _, ok := a.Repository.(ports.ScopedProjectRepository); ok {
+		if err := a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
+			if v, err := tx.Issue(q.Issue, c.Principal); err == nil {
+				issueProject = v.Issue.Project
+			} else if !accessDenied(err) {
+				return err
+			}
+			if v, err := tx.Issue(related, c.Principal); err == nil {
+				relatedProject = v.Issue.Project
+			} else if !accessDenied(err) {
+				return err
+			}
+			return nil
+		}); err != nil {
+			return out, err
+		}
+	}
+	err = writeProjects(ctx, a.Repository, []ports.ProjectID{issueProject, relatedProject}, false, func(tx ports.ProjectWriteTx) error {
+		if err := verifyIssueProject(tx, q.Issue, issueProject); err != nil {
+			return err
+		}
+		if err := verifyIssueProject(tx, related, relatedProject); err != nil {
+			return err
+		}
 		if _, err := a.AuthorizeIssueIn(tx, c, related, ports.IssueRead); err != nil {
 			return err
 		}
@@ -255,7 +280,7 @@ func (a *Projects) SaveView(ctx context.Context, c ports.Caller, key ports.Reque
 		!slices.Contains([]string{"list", "board", "dependencies"}, v.Layout) {
 		return out, api(ports.ErrUsage)
 	}
-	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	err = writeProject(ctx, a.Repository, v.Project, func(tx ports.ProjectWriteTx) error {
 		if err := a.projectRole(tx, c, v.Project, ports.IssueRead); err != nil {
 			return err
 		}
@@ -292,7 +317,8 @@ func (a *Projects) Views(ctx context.Context, c ports.Caller, project ports.Proj
 }
 
 func (a *Projects) Snooze(ctx context.Context, c ports.Caller, key ports.RequestKey, issue ports.IssueID, until time.Time) (out time.Time, err error) {
-	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	write := a.issueWriter(issue, c.Principal)
+	err = write(ctx, false, func(tx ports.ProjectWriteTx) error {
 		if _, err := a.AuthorizeIssueIn(tx, c, issue, ports.IssueRead); err != nil {
 			return err
 		}
@@ -460,7 +486,8 @@ func (a *Projects) BeginIssueEffect(ctx context.Context, c ports.Caller, key por
 	if err := a.AuthorizeIssueAction(ctx, c, q.Issue, q.Target, q.Operation); err != nil {
 		return "", nil, err
 	}
-	err = a.Repository.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
+	write := a.issueWriter(q.Issue, c.Principal)
+	err = write(ctx, true, func(tx ports.ProjectWriteTx) error {
 		_, err := a.AuthorizeIssueIn(tx, c, q.Issue, ports.IssueWrite)
 		if err != nil {
 			return err
@@ -501,7 +528,8 @@ func (a *Projects) BeginIssueEffect(ctx context.Context, c ports.Caller, key por
 func (a *Projects) FinishIssueEffect(ctx context.Context, c ports.Caller, key ports.RequestKey, q IssueEffectRequest, effect ports.IssueTaskEffect) error {
 	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	return a.Repository.DispatchWrite(settle, func(tx ports.ProjectWriteTx) error {
+	write := a.issueWriter(q.Issue, c.Principal)
+	return write(settle, true, func(tx ports.ProjectWriteTx) error {
 		prior, digest, err := readProjectRequest[issueEffectIntent](tx, c, key, issueEffectOperation, q)
 		if err != nil {
 			return err
@@ -569,7 +597,8 @@ func (a *Projects) IssueSubscription(ctx context.Context, caller ports.Caller, i
 }
 
 func (a *Projects) SetIssueSubscription(ctx context.Context, caller ports.Caller, issue ports.IssueID, key ports.RequestKey, active bool) (out ports.IssueSubscription, err error) {
-	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	write := a.issueWriter(issue, caller.Principal)
+	err = write(ctx, false, func(tx ports.ProjectWriteTx) error {
 		if _, err := a.AuthorizeIssueIn(tx, caller, issue, ports.IssueRead); err != nil {
 			return err
 		}

@@ -4,9 +4,12 @@ package projectsql
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	_ "embed"
+	"encoding/binary"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -69,29 +72,48 @@ func (t SQLiteTx) Now(ctx context.Context) (time.Time, error) {
 
 type Transaction func(context.Context, bool, func(Executor) error) error
 
+// LockScope acquires transaction-held write locks before any mutable state is
+// read. The project IDs are sorted and unique. An empty scope is global.
+type LockScope func(context.Context, Executor, []ports.ProjectID) error
+
 type Store struct {
 	Binding ports.TaskControl
 	Tx      Transaction
+	Lock    LockScope
 }
 
 func (s Store) Control() ports.TaskControl { return s.Binding }
 
 func (s Store) Read(ctx context.Context, fn func(ports.ProjectReadTx) error) error {
-	return s.run(ctx, false, false, func(tx *transaction) error { return fn(tx) })
+	return s.run(ctx, false, false, nil, func(tx *transaction) error { return fn(tx) })
 }
 
 func (s Store) Write(ctx context.Context, fn func(ports.ProjectWriteTx) error) error {
-	return s.run(ctx, true, false, func(tx *transaction) error { return fn(tx) })
+	return s.WriteProjects(ctx, nil, fn)
 }
 
 func (s Store) DispatchWrite(ctx context.Context, fn func(ports.ProjectWriteTx) error) error {
-	return s.run(ctx, true, true, func(tx *transaction) error { return fn(tx) })
+	return s.DispatchWriteProjects(ctx, nil, fn)
 }
 
-func (s Store) run(ctx context.Context, write, dispatch bool, fn func(*transaction) error) error {
+func (s Store) WriteProjects(ctx context.Context, projects []ports.ProjectID, fn func(ports.ProjectWriteTx) error) error {
+	return s.run(ctx, true, false, canonicalProjects(projects), func(tx *transaction) error { return fn(tx) })
+}
+
+func (s Store) DispatchWriteProjects(ctx context.Context, projects []ports.ProjectID, fn func(ports.ProjectWriteTx) error) error {
+	return s.run(ctx, true, true, canonicalProjects(projects), func(tx *transaction) error { return fn(tx) })
+}
+
+func canonicalProjects(projects []ports.ProjectID) []ports.ProjectID {
+	sorted := slices.DeleteFunc(slices.Clone(projects), func(id ports.ProjectID) bool { return id == "" })
+	slices.Sort(sorted)
+	return slices.Compact(sorted)
+}
+
+func (s Store) run(ctx context.Context, write, dispatch bool, projects []ports.ProjectID, fn func(*transaction) error) error {
 	return s.Tx(ctx, write, func(executor Executor) error {
 		if write {
-			if err := lockWrites(ctx, executor); err != nil {
+			if err := s.lockWriteScope(ctx, executor, projects); err != nil {
 				return err
 			}
 		}
@@ -102,16 +124,25 @@ func (s Store) run(ctx context.Context, write, dispatch bool, fn func(*transacti
 		if write && (mode == ports.ProjectsDisabled || mode == ports.ProjectsDraining && !dispatch) {
 			return record.Error(ports.ErrRuntimeDraining)
 		}
-		return fn(&transaction{ctx: ctx, db: executor, mode: mode})
+		return fn(&transaction{ctx: ctx, db: executor, mode: mode, scoped: len(projects) > 0})
 	})
 }
 
-var _ ports.ProjectRepository = Store{}
+func (s Store) lockWriteScope(ctx context.Context, db Executor, projects []ports.ProjectID) error {
+	if s.Lock != nil {
+		return s.Lock(ctx, db, projects)
+	}
+	return LockGlobalWrites(ctx, db)
+}
+
+var _ ports.ScopedProjectRepository = Store{}
 
 type transaction struct {
-	ctx  context.Context
-	db   Executor
-	mode ports.ProjectMode
+	ctx          context.Context
+	db           Executor
+	mode         ports.ProjectMode
+	scoped       bool
+	requestSaved bool
 }
 
 func (t *transaction) exec(q string, a ...any) error {
@@ -150,12 +181,45 @@ func collect[T any](t *transaction, scan func(Row) (T, error), q string, args ..
 	return items, rows.Err()
 }
 
-// UPDATE takes a transaction-held lock before looking at any authorization,
-// outbox, or cursor state. A committed higher cursor cannot overtake a lower
-// one. PostgreSQL starts writable transactions at Read Committed.
-func lockWrites(ctx context.Context, db Executor) error {
+// LockGlobalWrites takes the legacy metadata row lock for a global write.
+// Adapters acquire any additional maintenance lock before calling it.
+func LockGlobalWrites(ctx context.Context, db Executor) error {
 	_, err := db.Exec(ctx, "UPDATE collab_meta SET position=position WHERE singleton=1")
 	return err
+}
+
+func LockPostgresMaintenance(ctx context.Context, db Executor) error {
+	_, err := db.Exec(ctx, "SELECT pg_advisory_xact_lock(817263021)")
+	return err
+}
+
+// LockPostgresWrites implements the maintenance and project lock hierarchy.
+func LockPostgresWrites(ctx context.Context, db Executor, projects []ports.ProjectID) error {
+	if len(projects) == 0 {
+		if err := LockPostgresMaintenance(ctx, db); err != nil {
+			return err
+		}
+		return LockGlobalWrites(ctx, db)
+	}
+	if _, err := db.Exec(ctx, "SELECT pg_advisory_xact_lock_shared(817263021)"); err != nil {
+		return err
+	}
+
+	// Negative bigint keys are reserved for projects. Sort the actual lock
+	// keys so even a hash collision cannot invert the acquisition order.
+	keys := make([]int64, 0, len(projects))
+	for _, project := range projects {
+		digest := sha256.Sum256([]byte("ato_collaboration/project/" + string(project)))
+		key := binary.BigEndian.Uint64(digest[:8]) | (1 << 63)
+		keys = append(keys, int64(key))
+	}
+	slices.Sort(keys)
+	for _, key := range slices.Compact(keys) {
+		if _, err := db.Exec(ctx, "SELECT pg_advisory_xact_lock($1::bigint)", key); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func missing(err error) bool {
@@ -200,7 +264,7 @@ func ExtensionSchema() string {
 
 // Upgrade runs inside the adapter's schema maintenance transaction.
 func Upgrade(ctx context.Context, db Executor, control ports.TaskControl, apply func(string) error) error {
-	if err := lockWrites(ctx, db); err != nil {
+	if err := LockGlobalWrites(ctx, db); err != nil {
 		return err
 	}
 	version, _, err := projectVersion(ctx, db, control)
@@ -259,7 +323,7 @@ func Seed(ctx context.Context, db Executor, control ports.TaskControl) error {
 }
 
 func ChangeMode(ctx context.Context, db Executor, control ports.TaskControl, target ports.ProjectMode, retain bool) error {
-	if err := lockWrites(ctx, db); err != nil {
+	if err := LockGlobalWrites(ctx, db); err != nil {
 		return err
 	}
 	mode, err := Mode(ctx, db, control)
@@ -364,7 +428,15 @@ func flag(value bool) int {
 	return 0
 }
 
+// The UPDATE holds the metadata row lock through commit so a higher cursor
+// cannot become visible before a lower one. In project-scoped transactions,
+// cursor allocation must occur before any globally keyed request receipt write
+// so concurrent scoped transactions cannot form a lock cycle between
+// collab_meta and collab_requests.
 func (t *transaction) nextPosition() (int64, error) {
+	if t.scoped && t.requestSaved {
+		return 0, record.Error(ports.ErrUsage)
+	}
 	var position int64
 	err := t.row("UPDATE collab_meta SET position=position+1 WHERE singleton=1 RETURNING position").Scan(&position)
 	return position, err

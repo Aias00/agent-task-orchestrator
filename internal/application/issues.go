@@ -41,11 +41,51 @@ func (a *Projects) AuthorizeIssue(ctx context.Context, caller ports.Caller, id p
 	return out, err
 }
 
+func verifyIssueProject(tx ports.ProjectWriteTx, id ports.IssueID, project ports.ProjectID) error {
+	if project == "" {
+		return nil
+	}
+	issue, err := tx.IssueRecord(id)
+	if isCode(err, ports.ErrNotFound) || err == nil && issue.Project != project {
+		return api(ports.ErrBindingChanged)
+	}
+	return err
+}
+
+// issueWriter keeps the same project binding across the phases of one command.
+func (a *Projects) issueWriter(id ports.IssueID, actor ports.PrincipalID) func(context.Context, bool, func(ports.ProjectWriteTx) error) error {
+	var project ports.ProjectID
+	resolved := false
+	return func(ctx context.Context, dispatch bool, fn func(ports.ProjectWriteTx) error) error {
+		if !resolved {
+			if _, ok := a.Repository.(ports.ScopedProjectRepository); ok {
+				if err := a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
+					visible, err := tx.Issue(id, actor)
+					if accessDenied(err) {
+						return nil
+					}
+					project = visible.Issue.Project
+					return err
+				}); err != nil {
+					return err
+				}
+			}
+			resolved = true
+		}
+		return writeProjects(ctx, a.Repository, []ports.ProjectID{project}, dispatch, func(tx ports.ProjectWriteTx) error {
+			if err := verifyIssueProject(tx, id, project); err != nil {
+				return err
+			}
+			return fn(tx)
+		})
+	}
+}
+
 func (a *Projects) CreateIssue(ctx context.Context, caller ports.Caller, q ports.CreateIssue) (out ports.Issue, err error) {
 	if !validText(q.Title, 512, true) || !validText(q.Objective, 65536, true) {
 		return out, api(ports.ErrUsage)
 	}
-	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	err = writeProject(ctx, a.Repository, q.Project, func(tx ports.ProjectWriteTx) error {
 		if err := a.projectRole(tx, caller, q.Project, ports.IssueWrite); err != nil {
 			return err
 		}
@@ -133,7 +173,7 @@ func (a *Projects) UpdateIssue(ctx context.Context, caller ports.Caller, q ports
 		labels = slices.Compact(labels)
 		patch.Labels = &labels
 	}
-	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	err = a.issueWriter(q.Issue, caller.Principal)(ctx, false, func(tx ports.ProjectWriteTx) error {
 		out, err = changeIssue(a, tx, caller, q, ports.IssueWrite, "issue.updated", patch,
 			func(i *ports.Issue, e *ports.IssueEvent) (ports.Issue, error) {
 				patchField(patch.Title, &i.Title, "title", e)
@@ -172,7 +212,7 @@ func (a *Projects) AssignIssue(ctx context.Context, caller ports.Caller, q ports
 	if !validText(reason, 4096, true) {
 		return out, api(ports.ErrUsage)
 	}
-	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	err = a.issueWriter(q.Issue, caller.Principal)(ctx, false, func(tx ports.ProjectWriteTx) error {
 		out, err = changeIssue(a, tx, caller, q, ports.IssueWrite, "issue.assigned", []any{assignee, reason},
 			func(i *ports.Issue, e *ports.IssueEvent) (ports.Issue, error) {
 				flow, err := tx.Workflow(i.ID)
@@ -205,7 +245,7 @@ func (a *Projects) AssignIssue(ctx context.Context, caller ports.Caller, q ports
 }
 
 func (a *Projects) ShareIssue(ctx context.Context, caller ports.Caller, q ports.IssueMutation, guest ports.PrincipalID, active bool) (out ports.Issue, err error) {
-	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	err = a.issueWriter(q.Issue, caller.Principal)(ctx, false, func(tx ports.ProjectWriteTx) error {
 		out, err = changeIssue(a, tx, caller, q, ports.IssueAdmin, "issue.sharing_changed", []any{guest, active},
 			func(i *ports.Issue, e *ports.IssueEvent) (ports.Issue, error) {
 				if active {

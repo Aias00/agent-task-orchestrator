@@ -36,6 +36,14 @@ func OpenProjects(ctx context.Context, taskDB, controlID string, readonly bool) 
 	s := &ProjectStore{db: db}
 	s.Store = projectsql.Store{
 		Binding: ports.TaskControl{Authority: ports.LocalAuthority, ID: controlID},
+		Lock: func(ctx context.Context, tx projectsql.Executor, projects []ports.ProjectID) error {
+			if len(projects) == 0 {
+				return projectsql.LockGlobalWrites(ctx, tx)
+			}
+			// BEGIN IMMEDIATE already serializes writers and maintenance
+			// across all connections to the sidecar.
+			return nil
+		},
 		Tx: func(c context.Context, write bool, fn func(projectsql.Executor) error) error {
 			run := db.read
 			if write {

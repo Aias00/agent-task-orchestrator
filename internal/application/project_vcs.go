@@ -121,7 +121,7 @@ func (a *Projects) BindVCS(ctx context.Context, c ports.Caller, key ports.Reques
 	if err := a.vcsAuthorize(ctx, c, s, r, true); err != nil {
 		return out, err
 	}
-	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	err = writeProject(ctx, a.Repository, s.Project, func(tx ports.ProjectWriteTx) error {
 		if err := a.vcsAllowed(tx, c, s, r, true); err != nil {
 			return err
 		}
@@ -166,7 +166,7 @@ func (a *Projects) CreateVCS(ctx context.Context, c ports.Caller, q VCSWriteRequ
 	if err != nil {
 		return out, err
 	}
-	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	err = writeProject(ctx, a.Repository, q.Subject.Project, func(tx ports.ProjectWriteTx) error {
 		if err := a.vcsAllowed(tx, c, q.Subject, r, true); err != nil {
 			return err
 		}
@@ -239,11 +239,14 @@ func (a *Projects) advanceVCS(ctx context.Context, c ports.Caller, id ports.Requ
 		return ports.VCSReceipt{}, api(ports.ErrForbidden)
 	}
 	var d ports.VCSIntent
-	err = a.Repository.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
+	err = dispatchWriteProject(ctx, a.Repository, initial.Receipt.Subject.Project, func(tx ports.ProjectWriteTx) error {
 		var err error
 		d, err = tx.VCSIntent(id)
 		if err != nil {
 			return err
+		}
+		if d.Receipt.Subject.Project != initial.Receipt.Subject.Project {
+			return api(ports.ErrBindingChanged)
 		}
 		if d.Receipt.State == "accepted" || d.Receipt.State == "failed" || lookupOnly && !d.Issued {
 			return nil
@@ -292,10 +295,13 @@ func (a *Projects) advanceVCS(ctx context.Context, c ports.Caller, id ports.Requ
 	settle, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
 	var out ports.VCSReceipt
-	err = a.Repository.DispatchWrite(settle, func(tx ports.ProjectWriteTx) error {
+	err = dispatchWriteProject(settle, a.Repository, d.Receipt.Subject.Project, func(tx ports.ProjectWriteTx) error {
 		current, err := tx.VCSIntent(id)
 		if err != nil {
 			return err
+		}
+		if current.Receipt.Subject.Project != d.Receipt.Subject.Project {
+			return api(ports.ErrBindingChanged)
 		}
 		if current.Attempt != d.Attempt || current.Receipt.State != "in_flight" {
 			return api(ports.ErrLeaseLost)
@@ -337,13 +343,16 @@ func (a *Projects) sendVCS(ctx context.Context, c ports.Caller, r *vcs.Client, d
 		}
 		return "pending", "write_authorization_unavailable", nil
 	}
-	err := a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	err := writeProject(ctx, a.Repository, s.Project, func(tx ports.ProjectWriteTx) error {
 		if err := a.vcsAllowed(tx, c, s, r, true); err != nil {
 			return err
 		}
 		current, err := tx.VCSIntent(d.Receipt.ID)
 		if err != nil {
 			return err
+		}
+		if current.Receipt.Subject.Project != s.Project {
+			return api(ports.ErrBindingChanged)
 		}
 		now, err := tx.Now()
 		if err != nil {
@@ -393,13 +402,16 @@ func (a *Projects) RefreshVCS(ctx context.Context, c ports.Caller, id ports.Requ
 		return ports.VCSReceipt{}, err
 	}
 	out := d.Receipt
-	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	err = writeProject(ctx, a.Repository, s.Project, func(tx ports.ProjectWriteTx) error {
 		if err := a.vcsAllowed(tx, c, s, r, false); err != nil {
 			return err
 		}
 		current, err := tx.VCSIntent(id)
 		if err != nil {
 			return err
+		}
+		if current.Receipt.Subject.Project != s.Project {
+			return api(ports.ErrBindingChanged)
 		}
 		out = current.Receipt
 		if current.Receipt.Fact.ObservedAt.After(f.ObservedAt) {

@@ -12,6 +12,15 @@ type (
 	DispatchID  string
 )
 
+// ScopedProjectRepository accepts the complete set of projects whose mutable
+// state the callback uses. An empty set (ignoring empty IDs) is a global write.
+// DispatchWriteProjects permits settlement while the repository is draining.
+type ScopedProjectRepository interface {
+	ProjectRepository
+	WriteProjects(context.Context, []ProjectID, func(ProjectWriteTx) error) error
+	DispatchWriteProjects(context.Context, []ProjectID, func(ProjectWriteTx) error) error
+}
+
 type PrincipalKind string
 
 const (

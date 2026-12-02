@@ -455,9 +455,9 @@ func (a *Projects) IssueTeamAction(ctx context.Context, c ports.Caller, q ports.
 }
 
 func (a *Projects) recordIssueTeamAction(ctx context.Context, c ports.Caller, q ports.IssueTeamAction) (out ports.IssueWorkflow, err error) {
-	write := a.Repository.Write
-	if q.Action == "reconcile_repair" {
-		write = a.Repository.DispatchWrite
+	writeIssue := a.issueWriter(q.Issue, c.Principal)
+	write := func(ctx context.Context, fn func(ports.ProjectWriteTx) error) error {
+		return writeIssue(ctx, q.Action == "reconcile_repair", fn)
 	}
 	var pre prefetchedTeam
 	if q.Action == "advance" || q.Action == "propose_repair" || q.Action == "reconcile_repair" {
@@ -665,6 +665,9 @@ func (a *Projects) returnRevokedWorkflows(tx ports.ProjectWriteTx, actor ports.P
 		if err != nil {
 			return err
 		}
+		if i.Project != p {
+			return api(ports.ErrBindingChanged)
+		}
 		flow, err := tx.Workflow(id)
 		if err != nil {
 			return err
@@ -702,7 +705,8 @@ func (a *Projects) applyIssueRepair(ctx context.Context, c ports.Caller, q ports
 		return out, api(ports.ErrUnsupportedCapability)
 	}
 	// Phase 1: persist approval and stable native key before crossing the DB boundary.
-	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	write := a.issueWriter(q.Issue, c.Principal)
+	err = write(ctx, false, func(tx ports.ProjectWriteTx) error {
 		p, err := a.principal(tx, c)
 		if err != nil {
 			return err
@@ -737,7 +741,7 @@ func (a *Projects) applyIssueRepair(ctx context.Context, c ports.Caller, q ports
 		return out, err
 	}
 	if out.Repair != nil && out.Repair.Standalone {
-		return a.resumeStandaloneRepair(ctx, c, q, out)
+		return a.resumeStandaloneRepair(ctx, c, q, out, write)
 	}
 	// Phase 2a: verify the durable intent under DispatchWrite and release the
 	// collaboration write lock before calling the native task engine.
@@ -747,7 +751,7 @@ func (a *Projects) applyIssueRepair(ctx context.Context, c ports.Caller, q ports
 		issueID       ports.IssueID
 		repairReq     ports.GraphRepair
 	)
-	err = a.Repository.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
+	err = write(ctx, true, func(tx ports.ProjectWriteTx) error {
 		visible, err := a.AuthorizeIssueIn(tx, c, q.Issue, ports.IssueWrite)
 		if err != nil {
 			return err
@@ -800,7 +804,7 @@ func (a *Projects) applyIssueRepair(ctx context.Context, c ports.Caller, q ports
 		settleCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 	}
-	err = a.Repository.DispatchWrite(settleCtx, func(tx ports.ProjectWriteTx) error {
+	err = write(settleCtx, true, func(tx ports.ProjectWriteTx) error {
 		visible, err := a.AuthorizeIssueIn(tx, c, q.Issue, ports.IssueWrite)
 		if err != nil {
 			return err
@@ -852,12 +856,13 @@ func (a *Projects) applyIssueRepair(ctx context.Context, c ports.Caller, q ports
 	return out, err
 }
 
-func (a *Projects) resumeStandaloneRepair(ctx context.Context, c ports.Caller, q ports.IssueTeamAction, out ports.IssueWorkflow) (ports.IssueWorkflow, error) {
+func (a *Projects) resumeStandaloneRepair(ctx context.Context, c ports.Caller, q ports.IssueTeamAction, out ports.IssueWorkflow,
+	write func(context.Context, bool, func(ports.ProjectWriteTx) error) error) (ports.IssueWorkflow, error) {
 	native, ok := a.TeamTasks.(ports.StandaloneTeamRepair)
 	if !ok {
 		return out, api(ports.ErrUnsupportedCapability)
 	}
-	err := a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	err := write(ctx, false, func(tx ports.ProjectWriteTx) error {
 		visible, err := a.AuthorizeIssueIn(tx, c, q.Issue, ports.IssueWrite)
 		if err != nil {
 			return err

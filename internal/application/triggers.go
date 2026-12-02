@@ -33,7 +33,7 @@ func (a *Projects) PutTriggerRule(ctx context.Context, caller ports.Caller, q Tr
 			return out, err
 		}
 	}
-	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	err = writeProject(ctx, a.Repository, r.Project, func(tx ports.ProjectWriteTx) error {
 		if err := a.projectRole(tx, caller, r.Project, ports.IssueAdmin); err != nil {
 			return err
 		}
@@ -312,7 +312,7 @@ func (a *Projects) admitTrigger(ctx context.Context, caller *ports.Caller, proje
 	if err != nil {
 		return out, err
 	}
-	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	err = writeProject(ctx, a.Repository, project, func(tx ports.ProjectWriteTx) error {
 		if caller != nil {
 			if err := a.projectRole(tx, *caller, project, ports.IssueWrite); err != nil {
 				return err
@@ -498,12 +498,32 @@ func (a *Projects) advanceTrigger(ctx context.Context, id ports.RequestKey) erro
 	var d ports.TriggerRecord
 	var v ports.TriggerVersion
 	var issue ports.Issue
+	var project ports.ProjectID
+	if _, ok := a.Repository.(ports.ScopedProjectRepository); ok {
+		if err := a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
+			rec, err := tx.TriggerRecord(id)
+			if err == nil {
+				project = rec.Receipt.Project
+			} else if !isCode(err, ports.ErrNotFound) {
+				return err
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
 	claimed := false
-	err := a.Repository.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
+	err := dispatchWriteProject(ctx, a.Repository, project, func(tx ports.ProjectWriteTx) error {
 		var err error
 		d, err = tx.TriggerRecord(id)
-		if err != nil || d.Receipt.State != "pending" && d.Receipt.State != "in_flight" && d.Receipt.State != "unknown" {
+		if err != nil {
 			return err
+		}
+		if project != "" && d.Receipt.Project != project {
+			return api(ports.ErrBindingChanged)
+		}
+		if d.Receipt.State != "pending" && d.Receipt.State != "in_flight" && d.Receipt.State != "unknown" {
+			return nil
 		}
 		now, err := tx.Now()
 		if err != nil || d.LeaseUntil.After(now) {
@@ -575,10 +595,13 @@ func (a *Projects) advanceTrigger(ctx context.Context, id ports.RequestKey) erro
 	}
 	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	return a.Repository.DispatchWrite(settle, func(tx ports.ProjectWriteTx) error {
+	return dispatchWriteProject(settle, a.Repository, d.Receipt.Project, func(tx ports.ProjectWriteTx) error {
 		current, err := tx.TriggerRecord(id)
 		if err != nil {
 			return err
+		}
+		if current.Receipt.Project != d.Receipt.Project {
+			return api(ports.ErrBindingChanged)
 		}
 		if current.Attempt != d.Attempt || current.Receipt.State != "in_flight" {
 			return api(ports.ErrLeaseLost)
@@ -724,7 +747,7 @@ func (a *Projects) resumeTrigger(ctx context.Context, d ports.TriggerRecord, v p
 		expected.Run = &status.Run.Binding.RunID
 	}
 	reason := ""
-	err = a.Repository.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
+	err = dispatchWriteProject(ctx, a.Repository, d.Receipt.Project, func(tx ports.ProjectWriteTx) error {
 		var err error
 		reason, err = a.triggerGate(tx, v, d.Receipt)
 		if err != nil || reason != "" {
@@ -733,6 +756,9 @@ func (a *Projects) resumeTrigger(ctx context.Context, d ports.TriggerRecord, v p
 		current, err := tx.TriggerRecord(d.Receipt.ID)
 		if err != nil {
 			return err
+		}
+		if current.Receipt.Project != d.Receipt.Project {
+			return api(ports.ErrBindingChanged)
 		}
 		now, err := tx.Now()
 		if err != nil {

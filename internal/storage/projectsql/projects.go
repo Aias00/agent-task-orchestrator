@@ -137,6 +137,7 @@ func (t *transaction) Request(actor ports.PrincipalID, key ports.RequestKey, dig
 }
 
 func (t *transaction) SaveRequest(actor ports.PrincipalID, key ports.RequestKey, digest ports.SHA256, doc ports.JSONDocument) error {
+	t.requestSaved = true
 	return t.exec("INSERT INTO collab_requests(principal,request_key,digest,receipt) VALUES($1,$2,$3,$4)",
 		actor, key, digest, string(doc))
 }
@@ -156,6 +157,7 @@ func (t *transaction) SettleRequest(actor ports.PrincipalID, key ports.RequestKe
 }
 
 func (t *transaction) UpdateResourceRequest(actor ports.PrincipalID, key ports.RequestKey, digest ports.SHA256, result ports.JSONDocument) error {
+	t.requestSaved = true
 	return t.one(ports.ErrStaleRequest, "UPDATE collab_requests SET receipt=$1 WHERE principal=$2 AND request_key=$3 AND digest=$4",
 		string(result), actor, key, digest)
 }

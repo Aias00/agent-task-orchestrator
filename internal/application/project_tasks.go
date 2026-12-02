@@ -54,7 +54,45 @@ func (a *Projects) LinkIssueTask(ctx context.Context, caller ports.Caller, q por
 	if q.Primary && target.Owner != caller.Principal {
 		return out, api(ports.ErrForbidden)
 	}
-	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	var projects []ports.ProjectID
+	var primaryProject, relatedProject ports.ProjectID
+	var relatedPrimary ports.IssueID
+	if _, ok := a.Repository.(ports.ScopedProjectRepository); ok {
+		if err := a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
+			visible, err := tx.Issue(q.Issue, caller.Principal)
+			if err == nil {
+				primaryProject = visible.Issue.Project
+				projects = append(projects, primaryProject)
+			} else if !accessDenied(err) {
+				return err
+			}
+			prior, err := tx.PrimaryLink(a.Repository.Control(), q.Root)
+			if err != nil {
+				return err
+			}
+			if prior.Root != "" && prior.Issue != q.Issue {
+				if rel, err := tx.Issue(prior.Issue, caller.Principal); err == nil {
+					relatedPrimary = prior.Issue
+					relatedProject = rel.Issue.Project
+					projects = append(projects, relatedProject)
+				} else if !accessDenied(err) {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return out, err
+		}
+	}
+	err = writeProjects(ctx, a.Repository, projects, false, func(tx ports.ProjectWriteTx) error {
+		if err := verifyIssueProject(tx, q.Issue, primaryProject); err != nil {
+			return err
+		}
+		if relatedPrimary != "" {
+			if err := verifyIssueProject(tx, relatedPrimary, relatedProject); err != nil {
+				return err
+			}
+		}
 		out, err = changeIssue(a, tx, caller, q.IssueMutation, ports.IssueWrite, "issue.task_linked", q,
 			func(i *ports.Issue, event *ports.IssueEvent) (ports.IssueTaskLink, error) {
 				link := ports.IssueTaskLink{Issue: i.ID, Control: a.Repository.Control(), Root: q.Root,

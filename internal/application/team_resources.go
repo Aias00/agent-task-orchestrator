@@ -50,7 +50,7 @@ func (a *Projects) SaveTeamResource(ctx context.Context, c ports.Caller, key por
 	if err != nil {
 		return out, err
 	}
-	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	err = writeProject(ctx, a.Repository, r.Project, func(tx ports.ProjectWriteTx) error {
 		p, err := a.principal(tx, c)
 		if err != nil {
 			return err

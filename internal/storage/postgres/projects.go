@@ -54,6 +54,7 @@ func (s *Store) OpenProjects(ctx context.Context, readonly bool) (ports.ProjectR
 	}
 	repo := projectsql.Store{
 		Binding: s.projectControl(),
+		Lock:    projectsql.LockPostgresWrites,
 		Tx: func(ctx context.Context, write bool, fn func(projectsql.Executor) error) error {
 			if write && readonly {
 				return record.Error(ports.ErrForbidden)
@@ -113,7 +114,7 @@ func (s *Store) setProjectMode(ctx context.Context, mode ports.ProjectMode, reta
 
 func (s *Store) maintainProjects(ctx context.Context, fn func(pgx.Tx) error) error {
 	return s.tx(ctx, false, true, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(817263021)"); err != nil {
+		if err := projectsql.LockPostgresMaintenance(ctx, projectTx{Tx: tx}); err != nil {
 			return err
 		}
 		if err := projectSearchPath(ctx, tx); err != nil {

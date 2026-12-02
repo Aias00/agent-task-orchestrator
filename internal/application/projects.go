@@ -35,6 +35,27 @@ var (
 	_ ports.ProjectResources = (*Projects)(nil)
 )
 
+func writeProject(ctx context.Context, repo ports.ProjectRepository, project ports.ProjectID, fn func(ports.ProjectWriteTx) error) error {
+	return writeProjects(ctx, repo, []ports.ProjectID{project}, false, fn)
+}
+
+func dispatchWriteProject(ctx context.Context, repo ports.ProjectRepository, project ports.ProjectID, fn func(ports.ProjectWriteTx) error) error {
+	return writeProjects(ctx, repo, []ports.ProjectID{project}, true, fn)
+}
+
+func writeProjects(ctx context.Context, repo ports.ProjectRepository, projects []ports.ProjectID, dispatch bool, fn func(ports.ProjectWriteTx) error) error {
+	if scoped, ok := repo.(ports.ScopedProjectRepository); ok {
+		if dispatch {
+			return scoped.DispatchWriteProjects(ctx, projects, fn)
+		}
+		return scoped.WriteProjects(ctx, projects, fn)
+	}
+	if dispatch {
+		return repo.DispatchWrite(ctx, fn)
+	}
+	return repo.Write(ctx, fn)
+}
+
 // ProjectIdentityAdmin is intended for trusted host provisioning. Login
 // handlers only call Projects.ResolvePrincipal after verifying issuer/subject.
 type ProjectIdentityAdmin struct {
@@ -259,7 +280,7 @@ func (a *Projects) SetProjectMember(ctx context.Context, caller ports.Caller, ke
 	if m.Role != ports.ProjectAdmin && m.Role != ports.ProjectMember && m.Role != ports.ProjectGuest {
 		return out, api(ports.ErrUsage)
 	}
-	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	err = writeProject(ctx, a.Repository, m.Project, func(tx ports.ProjectWriteTx) error {
 		if err := a.projectRole(tx, caller, m.Project, ports.IssueAdmin); err != nil {
 			return err
 		}
