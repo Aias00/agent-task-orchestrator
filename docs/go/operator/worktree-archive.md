@@ -25,13 +25,14 @@ It moves the original
 Git admin directory and index into the repository's private
 `ato-worktree-archives` directory under the common Git directory. ATO
 pins HEAD under `refs/ato/worktree-archives/` and privately preserves
-staged blobs that Git garbage collection could otherwise discard. A private
-copy of the index beside the checkout also supports recovery if the vaulted
-index is missing.
+staged blobs that Git garbage collection could otherwise discard, including
+blobs from unresolved merge conflicts. A private copy of the index beside the
+checkout also supports recovery if the vaulted index is missing.
 Keep the original repository and its task branch at the recorded HEAD while
 the checkout is archived. Run the restore command before using the checkout
-again. Restore requires the original path to be vacant and releases the
-protections created by ATO.
+again. Restore requires the original path to be vacant. It writes and
+verifies the staged blobs in Git's object store before removing the private
+copies and releasing the protections created by ATO.
 
 Archive operates independently of product cleanup and acceptance. It uses
 the existing task database and leaves frozen specs, product records, checks,
@@ -56,6 +57,7 @@ referencing that evidence.
 ```
 
 Pass `--execution-ended /path/to/evidence.json` alongside `--confirm`.
+Use an absolute path with no symlink components.
 Accepted states are `completed`, `failed`, and `canceled`. The operator
 verifies the external receipt. ATO verifies the task and run binding and
 records the file's SHA-256. It separately checks recorded local process

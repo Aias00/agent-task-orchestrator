@@ -339,7 +339,8 @@ func (a WorktreeArchive) move(ctx context.Context, wt ports.Worktree, loc ports.
 			return err
 		}
 	}
-	if err := archiveStaged(ctx, wt, loc, admin, restore); err != nil {
+	restoredBlobs, err := archiveStaged(ctx, wt, loc, admin, restore, moved)
+	if err != nil {
 		return err
 	}
 	if recorded {
@@ -393,7 +394,7 @@ func (a WorktreeArchive) move(ctx context.Context, wt ports.Worktree, loc ports.
 		return err
 	}
 	if restore {
-		if err := releaseArchive(ctx, wt, loc, admin); err != nil {
+		if err := releaseArchive(ctx, wt, loc, admin, restoredBlobs); err != nil {
 			return err
 		}
 		if err := unix.Unlinkat(int(vault.Fd()), loc.Name+".index", 0); err != nil && !errors.Is(err, unix.ENOENT) {
@@ -549,9 +550,23 @@ func protectArchive(ctx context.Context, wt ports.Worktree, loc ports.ArchiveLoc
 	return nil
 }
 
-func releaseArchive(ctx context.Context, wt ports.Worktree, loc ports.ArchiveLocation, admin *os.File) error {
+func releaseArchive(ctx context.Context, wt ports.Worktree, loc ports.ArchiveLocation, admin *os.File, restoredBlobs map[string]ports.FileIdentity) error {
 	ref, pinned, err := archivePin(ctx, wt, loc)
 	if err != nil {
+		return err
+	}
+	locked, err := verifyArchiveLock(admin, loc)
+	if err != nil {
+		return err
+	}
+	// The checkout and its index are registered again, so Git can retain
+	// these objects while we check them and release the recovery copies.
+	for _, oid := range sortedKeys(restoredBlobs) {
+		if err := verifyStoredArchiveBlob(ctx, wt.Task.Repository.Root, string(wt.Task.Repository.Key), oid); err != nil {
+			return err
+		}
+	}
+	if err := removeArchiveBlobs(admin, loc.Name, restoredBlobs); err != nil {
 		return err
 	}
 	if pinned {
@@ -559,10 +574,6 @@ func releaseArchive(ctx context.Context, wt ports.Worktree, loc ports.ArchiveLoc
 			"-d", ref, string(loc.Head)); err != nil {
 			return archiveIOError()
 		}
-	}
-	locked, err := verifyArchiveLock(admin, loc)
-	if err != nil {
-		return err
 	}
 	if locked && loc.ExistingLock == "" {
 		if err := unix.Unlinkat(int(admin.Fd()), "locked", 0); err != nil {
