@@ -35,13 +35,53 @@ func ancestor(ctx context.Context, root string, before, after ports.GitOID) (boo
 	return code == 0, err
 }
 
-func (r *Repository) RetainWorkflowProduct(ctx context.Context, wt ports.Worktree, product ports.Product) (ports.Product, error) {
+// RetainWorkflowProduct uses the caller's freshly verified worktree product.
+// The DAG supplies the pin from its current run and generation checkpoint.
+func (r *Repository) RetainWorkflowProduct(ctx context.Context, wt ports.Worktree, product ports.Product, pinned *ports.DependencyProduct, legacy bool) (ports.Product, error) {
 	if err := r.binding(wt); err != nil {
 		return product, err
 	}
 	if product.Run.Task.ID != wt.Task.ID || product.Run.RunID == "" || product.Base != wt.Base ||
 		!strings.HasPrefix(string(product.ID), "product-") || !digestPattern.MatchString(strings.TrimPrefix(string(product.ID), "product-")) {
 		return product, failure(ports.ErrInvalidEvidence, "workflow product does not bind the current run")
+	}
+	checkout := taskID(wt.Task)
+	if pinned != nil && legacy {
+		// Python used the logical ID even for generation-scoped checkouts.
+		checkout = pinned.TaskID
+	}
+	ref := "refs/ato/workflow-products/" + string(checkout) + "/" + string(product.ID)
+	if pinned != nil {
+		if pinned.TaskID != wt.Task.ID || pinned.RunID != product.Run.RunID || pinned.ProductID != product.ID ||
+			!taskPattern.MatchString(string(checkout)) || !oidPattern.MatchString(string(pinned.Commit)) || !oidPattern.MatchString(string(pinned.Tree)) {
+			return product, failure(ports.ErrInvalidEvidence, "invalid workflow product pin")
+		}
+		exists, err := workflowRefMatches(ctx, wt.Path, ref, pinned.Commit)
+		if err != nil {
+			return product, err
+		}
+		if exists {
+			commit, err := gitText(ctx, wt.Path, nil, "rev-parse", "--verify", string(pinned.Commit)+"^{commit}")
+			if err != nil || commit != string(pinned.Commit) {
+				return product, failure(ports.ErrInvalidEvidence, "workflow product pin does not name a commit")
+			}
+			tree, err := gitText(ctx, wt.Path, nil, "rev-parse", "--verify", commit+"^{tree}")
+			if err != nil || tree != string(pinned.Tree) {
+				return product, failure(ports.ErrInvalidEvidence, "retained workflow product tree differs from the pin")
+			}
+			yes, err := ancestor(ctx, wt.Path, wt.Base, pinned.Commit)
+			if err != nil {
+				return product, err
+			}
+			if !yes {
+				return product, failure(ports.ErrInvalidEvidence, "retained product does not descend from the frozen base")
+			}
+			product.Tree, product.Commit, product.RetainedCommit = &pinned.Tree, &pinned.Commit, &pinned.Commit
+			return product, nil
+		}
+		if legacy {
+			return product, failure(ports.ErrInvalidEvidence, "historical workflow product reference is missing")
+		}
 	}
 	retained, err := r.RetainProduct(ctx, wt, product.ID, false)
 	if err != nil {
@@ -50,6 +90,9 @@ func (r *Repository) RetainWorkflowProduct(ctx context.Context, wt ports.Worktre
 	if retained.Commit == nil || retained.Tree == nil {
 		return product, failure(ports.ErrInvalidEvidence, "workflow product requires a retained Git tree")
 	}
+	if pinned != nil && (*retained.Commit != pinned.Commit || *retained.Tree != pinned.Tree) {
+		return product, failure(ports.ErrProductChanged, "recreated workflow product differs from the pin")
+	}
 	yes, err := ancestor(ctx, wt.Path, wt.Base, *retained.Commit)
 	if err != nil {
 		return product, err
@@ -57,29 +100,40 @@ func (r *Repository) RetainWorkflowProduct(ctx context.Context, wt ports.Worktre
 	if !yes {
 		return product, failure(ports.ErrInvalidEvidence, "retained product does not descend from the frozen base")
 	}
-	ref := "refs/ato/workflow-products/" + string(taskID(wt.Task)) + "/" + string(product.ID)
-	old, code, err := gitLimit(ctx, wt.Path, nil, nil, 4096, "rev-parse", "--verify", "--quiet", ref)
-	if code == 0 && strings.TrimSpace(string(old)) == string(*retained.Commit) {
-		if err = directRef(ctx, wt.Path, ref); err != nil {
-			return product, err
-		}
-	} else {
-		if code != 1 {
-			return product, errors.Join(failure(ports.ErrInvalidEvidence, "workflow product reference differs from deterministic candidate"), err)
-		}
+	exists, err := workflowRefMatches(ctx, wt.Path, ref, *retained.Commit)
+	if err != nil {
+		return product, err
+	}
+	if !exists {
 		zero := strings.Repeat("0", len(*retained.Commit))
 		if _, err = git(ctx, wt.Path, nil, nil, "update-ref", "--no-deref", ref, string(*retained.Commit), zero); err != nil {
-			observed, checkErr := gitText(ctx, wt.Path, nil, "rev-parse", "--verify", ref)
-			if checkErr != nil || observed != string(*retained.Commit) {
-				return product, err
-			}
-			if err = directRef(ctx, wt.Path, ref); err != nil {
-				return product, err
+			matches, checkErr := workflowRefMatches(ctx, wt.Path, ref, *retained.Commit)
+			if !matches {
+				return product, errors.Join(checkErr, err)
 			}
 		}
 	}
 	product.Tree, product.Commit, product.RetainedCommit = retained.Tree, retained.Commit, retained.RetainedCommit
 	return product, nil
+}
+
+func workflowRefMatches(ctx context.Context, root, ref string, commit ports.GitOID) (bool, error) {
+	current, err := gitText(ctx, root, nil, "for-each-ref", "--count=1", "--format=%(refname) %(objectname) %(symref)", ref)
+	if err != nil {
+		return false, err
+	}
+	fields := strings.Fields(current)
+	if len(fields) == 0 || fields[0] != ref {
+		// The listing omits dangling symbolic refs.
+		return false, directRef(ctx, root, ref)
+	}
+	if len(fields) > 2 {
+		return false, failure(ports.ErrHostGitConflict, "workflow product reference is symbolic")
+	}
+	if len(fields) != 2 || fields[1] != string(commit) {
+		return false, failure(ports.ErrInvalidEvidence, "workflow product reference differs from the expected commit")
+	}
+	return true, nil
 }
 
 // MergeDependencies applies authorized, materialized dependency commits to an

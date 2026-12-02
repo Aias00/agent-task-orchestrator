@@ -261,6 +261,21 @@ func TestGenerationCheckoutChecksAndHistoricalProductExport(t *testing.T) {
 	if artifact.RunID != runOne || artifact.TaskID != child.ID || artifact.Generation != gen || artifact.ProductID != product.ID {
 		t.Fatalf("incorrect export: %+v", artifact)
 	}
+	// Historical artifacts omitted generation and retained the logical-ID ref.
+	ex.Child.Artifact = &artifact
+	ex.Child.Document = ports.JSONDocument(`{"artifact":{}}`)
+	prefix := "refs/ato/workflow-products/"
+	legacyRef := prefix + string(child.ID) + "/" + string(artifact.ProductID)
+	runGit(f.repo.Root, "update-ref", legacyRef, string(artifact.Commit))
+	runGit(f.repo.Root, "update-ref", "-d", prefix+string(checkout)+"/"+string(artifact.ProductID))
+	reused, err := backend.ExportChild(f.ctx, ex)
+	must(t, err)
+	if reused != artifact {
+		t.Fatalf("incorrect historical export: %+v", reused)
+	}
+	runGit(f.repo.Root, "update-ref", "-d", legacyRef)
+	_, err = backend.ExportChild(f.ctx, ex)
+	requireCode(t, err, ports.ErrInvalidEvidence)
 	backend.Runtime = historicalChildRuntime{store: f.store, attempt: 2}
 	_, err = backend.ExportChild(f.ctx, ex)
 	requireCode(t, err, ports.ErrProductChanged)

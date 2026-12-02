@@ -630,26 +630,22 @@ func (b LocalBackend) ExportChild(ctx context.Context, ex ports.ChildExecution) 
 	if err != nil {
 		return a, err
 	}
+	if t.Worktree == nil || t.Stop || t.Product == nil || t.Product.ID != r.Product.ID ||
+		t.Product.Run.RunID != r.Run.Binding.RunID || t.Spec.Digest != ex.Frozen.Digest {
+		return a, contract.Error(ports.ErrProductChanged, &ex.Child.Task.ID)
+	}
 	wt := childWorktree(ex, t)
+	legacy := false
 	if pinned := ex.Child.Artifact; pinned != nil {
+		if !artifactMatches(ex.Child, *pinned) || pinned.ProductID != r.Product.ID ||
+			(r.Product.Tree != nil && pinned.Tree != *r.Product.Tree) {
+			return a, contract.Error(ports.ErrProductChanged, &ex.Child.Task.ID)
+		}
 		child := record.Get[record.Object](record.Object{"child": ex.Child.Document}, "child")
 		fields := record.Get[record.Object](child, "artifact")
-		if fields != nil && fields["generation"] == nil {
-			if !artifactMatches(ex.Child, *pinned) || pinned.ProductID != r.Product.ID {
-				return a, contract.Error(ports.ErrProductChanged, &ex.Child.Task.ID)
-			}
-			// Python retained workflow products under the logical ID even for
-			// a generation-scoped checkout. Preserve that historical ref.
-			if err = verifyRetainedWorkflowProduct(ctx, wt.Path, pinned.TaskID, *pinned); err != nil {
-				return a, err
-			}
-			// The node verifies and attaches the frozen bundle separately.
-			product := *pinned
-			product.Bundle = nil
-			return product, nil
-		}
+		legacy = fields != nil && fields["generation"] == nil
 	}
-	p, err := b.Git.RetainWorkflowProduct(ctx, wt, *r.Product)
+	p, err := b.Git.RetainWorkflowProduct(ctx, wt, *r.Product, ex.Child.Artifact, legacy)
 	if err != nil {
 		return a, err
 	}

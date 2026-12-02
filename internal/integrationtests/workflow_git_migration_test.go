@@ -309,6 +309,105 @@ func TestWorkflowStableSnapshotBeforeCheckpoint(t *testing.T) {
 	}
 }
 
+func TestWorkflowPinnedProductHandoff(t *testing.T) {
+	for _, scenario := range []struct {
+		name  string
+		ready bool
+	}{
+		{name: "unchanged", ready: true},
+		{name: "missing ref", ready: true},
+		{name: "replaced ref"},
+		{name: "symbolic ref"},
+		{name: "worktree changed"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			g := newGitWorkflowFixture(t, []workflowNode{
+				{name: "research"}, {name: "packaging"}, {name: "publish", deps: []string{"research", "packaging"}},
+			}, false)
+			start, err := g.authority.Parent(g.ctx, g.parentID)
+			must(t, err)
+			updateWorkflowFixture(t, g.authority, start, func(doc map[string]any) {
+				doc["nodes"].(map[string]any)["research"].(map[string]any)["generation"] = 1
+			})
+			child := func(row ports.ParentSnapshot, name string) ports.ChildSnapshot {
+				t.Helper()
+				i := slices.IndexFunc(row.Children, func(ch ports.ChildSnapshot) bool { return ch.Task.ChildName == name })
+				if i < 0 {
+					t.Fatalf("missing child %q", name)
+				}
+				return row.Children[i]
+			}
+			g.tick(t)
+			g.finish(t, "research")
+			before := g.tick(t)
+			research := child(before, "research")
+			pin := research.Artifact
+			if research.State != "passed" || pin == nil || pin.Generation != 1 ||
+				child(before, "publish").State != "pending" {
+				t.Fatalf("expected the generation-one pin and a waiting dependent: %s", research.Document)
+			}
+			wt := g.launch(t, "research").Worktree
+			ref := "refs/ato/workflow-products/" + filepath.Base(wt.Path) + "/" + string(pin.ProductID)
+			switch scenario.name {
+			case "missing ref":
+				g.git(g.repo.Root, "update-ref", "-d", ref)
+			case "replaced ref":
+				replacement := string(g.git(g.repo.Root, "commit-tree", string(pin.Tree), "-p", string(pin.Commit), "-m", "replacement"))
+				g.git(g.repo.Root, "update-ref", ref, replacement)
+			case "symbolic ref":
+				target := "refs/ato/fixture-target"
+				g.git(g.repo.Root, "update-ref", target, string(pin.Commit))
+				g.git(g.repo.Root, "symbolic-ref", ref, target)
+			case "worktree changed":
+				must(t, os.WriteFile(filepath.Join(wt.Path, "research.txt"), []byte("changed after passing"), 0600))
+			}
+			g.finish(t, "packaging")
+			packagingRun := g.launch(t, "packaging")
+			reads := map[ports.TaskID]int{}
+			policy := g.repository.FrozenSpec
+			g.repository.FrozenSpec = func(ctx context.Context, b ports.TaskBinding) (ports.FrozenSpec, error) {
+				reads[b.ID]++
+				return policy(ctx, b)
+			}
+			after := g.tick(t)
+			packaging, publish := child(after, "packaging"), child(after, "publish")
+			checks, err := g.store.CurrentChecks(g.ctx, packaging.Task.ID, &packagingRun.RunID)
+			must(t, err)
+			if packaging.State != "passed" || packaging.Artifact == nil || packaging.Artifact.RunID != packagingRun.RunID ||
+				len(checks) != 1 || checks[0].State != "passed" || checks[0].Proof.Source != ports.ProofHostCheck ||
+				checks[0].Proof.Binding.ProductID == nil || *checks[0].Proof.Binding.ProductID != packaging.Artifact.ProductID {
+				t.Fatalf("packaging did not pass with a bound host check: %s", packaging.Document)
+			}
+			receipts, err := g.authority.ReadReceipts(g.ctx, "fixture", ports.ReceiptsRequest{ParentID: g.parentID, Consumer: "handoff"})
+			must(t, err)
+			if !slices.ContainsFunc(receipts.Receipts, func(r ports.ParentReceipt) bool {
+				return r.Kind == "passed" && r.ChildID != nil && *r.ChildID == packaging.Task.ID &&
+					r.RunID != nil && *r.RunID == packagingRun.RunID && r.CurrentGeneration && r.CurrentRun
+			}) {
+				t.Fatal("packaging has no current passed receipt")
+			}
+			if scenario.name == "unchanged" {
+				// QueryChild and ExportChild each check one snapshot. Running
+				// RetainProduct also reads policy, before its per-file Git export.
+				if reads[research.Task.ID] != 2 || reads[packaging.Task.ID] <= 2 {
+					t.Fatalf("policy reads for pinned and fresh products: research=%d packaging=%d", reads[research.Task.ID], reads[packaging.Task.ID])
+				}
+			}
+			if scenario.ready {
+				current := child(after, "research").Artifact
+				if publish.State != "running" || publish.Manifest == nil ||
+					!slices.Equal(publish.Manifest.Dependencies, []ports.DependencyProduct{*packaging.Artifact, *pin}) ||
+					current == nil || *current != *pin ||
+					string(g.git(g.repo.Root, "rev-parse", "--verify", ref)) != string(pin.Commit) {
+					t.Fatalf("downstream did not launch with both pinned products: %s", publish.Document)
+				}
+			} else if publish.RunID != nil || publish.Manifest != nil || len(g.launches) != 2 {
+				t.Fatalf("changed upstream evidence authorized a downstream launch: %s", publish.Document)
+			}
+		})
+	}
+}
+
 func TestWorkflowManualAcceptanceBinding(t *testing.T) {
 	g := newGitWorkflowFixture(t, []workflowNode{{name: "a", manual: true}, {name: "join", deps: []string{"a"}}}, true)
 	g.tick(t)

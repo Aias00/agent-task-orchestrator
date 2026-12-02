@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -58,6 +59,58 @@ func syntheticRepository(t *testing.T, raw bool) (*Repository, ports.Worktree, p
 		t.Fatal(err)
 	}
 	return adapter, wt, spec
+}
+
+func TestRetainWorkflowProductVerifiesPinnedTreeAndBase(t *testing.T) {
+	r, wt, _ := syntheticRepository(t, false)
+	ctx := t.Context()
+	if err := os.WriteFile(filepath.Join(wt.Path, "hello.txt"), []byte("verified content\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := r.Snapshot(ctx, wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Run = ports.RunBinding{Task: wt.Task, RunID: "run-0123456789abcdef0123456789abcdef"}
+	retained, err := r.RetainWorkflowProduct(ctx, wt, p, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := ports.DependencyProduct{TaskID: wt.Task.ID, RunID: p.Run.RunID, ProductID: p.ID, Commit: *retained.Commit, Tree: *retained.Tree}
+	r.FrozenSpec = func(context.Context, ports.TaskBinding) (ports.FrozenSpec, error) {
+		return ports.FrozenSpec{}, errors.New("retention must reuse the verified snapshot")
+	}
+	reused, err := r.RetainWorkflowProduct(ctx, wt, p, &pin, false)
+	if err != nil || reused.Commit == nil || *reused.Commit != pin.Commit || reused.Tree == nil || *reused.Tree != pin.Tree {
+		t.Fatalf("reuse failed: %+v, %v", reused, err)
+	}
+	reject := func(pin ports.DependencyProduct) {
+		t.Helper()
+		_, err := r.RetainWorkflowProduct(ctx, wt, p, &pin, false)
+		var api *ports.APIError
+		if !errors.As(err, &api) || api.Code != ports.ErrInvalidEvidence {
+			t.Fatalf("expected invalid pin to fail with %s, got %v", ports.ErrInvalidEvidence, err)
+		}
+	}
+	wrongTree := pin
+	baseTree, err := gitText(ctx, wt.Path, nil, "rev-parse", string(wt.Base)+"^{tree}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongTree.Tree = ports.GitOID(baseTree)
+	reject(wrongTree)
+
+	env := append(append([]string{}, gitEnvironment...), "GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@local", "GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@local")
+	unrelated, err := gitText(ctx, wt.Path, env, "commit-tree", string(pin.Tree), "-m", "unrelated root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := "refs/ato/workflow-products/" + string(wt.Task.ID) + "/" + string(p.ID)
+	if _, err = git(ctx, wt.Path, nil, nil, "update-ref", ref, unrelated, string(pin.Commit)); err != nil {
+		t.Fatal(err)
+	}
+	pin.Commit = ports.GitOID(unrelated)
+	reject(pin)
 }
 
 func TestDiffKeepsTrackedAndUntrackedPathsAndLineCounts(t *testing.T) {
