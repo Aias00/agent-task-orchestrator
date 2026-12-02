@@ -255,6 +255,7 @@ type WorkerContract struct {
 	Authorization        string
 	Agent                AgentSelection
 	LegacyModel          *string
+	QuotaRecovery        bool
 	Sandbox              SandboxPolicy
 	ValidationScope      ValidationScope // Empty when omitted from the frozen spec.
 	Acceptance           []Criterion
@@ -279,11 +280,12 @@ const (
 )
 
 type Criterion struct {
-	ID           string
-	Kind         CriterionKind
-	Description  string
-	CoversParent []string   `json:"covers_parent,omitempty"`
-	Checks       [][]string // Ordered argv, with cwd chosen by host.
+	ID             string
+	Kind           CriterionKind
+	Description    string
+	CoversParent   []string   `json:"covers_parent,omitempty"`
+	ContractSource string     `json:"source,omitempty"`
+	Checks         [][]string // Ordered argv, with cwd chosen by host.
 }
 
 type AgentSelection struct {

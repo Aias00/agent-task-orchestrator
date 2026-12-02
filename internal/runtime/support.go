@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -68,15 +69,36 @@ func equal[T comparable](a, b *T) bool {
 	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }
 
-func terminalNotice(t ports.TaskRecord, run ports.RunID, kind ports.NoticeKind, reason ports.ErrorCode) *ports.Notification {
+func terminalNotice(t ports.TaskRecord, run ports.RunID, attempt ports.Attempt, kind ports.NoticeKind, reason ports.ErrorCode) *ports.Notification {
 	state := ports.NoticeUnsupported
 	if t.Origin.Kind == "codex" && t.Origin.SessionID != nil && *t.Origin.SessionID != "" {
 		state = ports.NoticePending
 	}
 	id := string(t.Summary.Task.ID)
-	body := "ATO 任务 " + id + " 已完成。请用 ato status 查看产物和检查结果。"
+	round := ""
+	if attempt > 0 {
+		round = fmt.Sprintf("第 %d 轮", attempt)
+	}
+	body := fmt.Sprintf("ATO 任务 %s 的运行 %s %s已完成。请用 ato status 查看产物和检查结果。", id, run, round)
+	if kind == ports.NoticeCompletion && t.Summary.Task.Kind == ports.StandaloneTask {
+		manual := 0
+		hasChecks := false
+		for _, criterion := range t.Spec.Contract.Acceptance {
+			if criterion.Kind == ports.ManualCriterion {
+				manual++
+			}
+			hasChecks = hasChecks || criterion.Kind == ports.CommandCriterion
+		}
+		if manual > 0 {
+			checked := ""
+			if hasChecks {
+				checked = round + "宿主检查通过。"
+			}
+			body = fmt.Sprintf("ATO 任务 %s 的运行 %s 已结束。%s还有 %d 项待人工验收。请用 ato status 查看详情。", id, run, checked, manual)
+		}
+	}
 	if kind == ports.NoticeFailure {
-		body = "ATO 任务 " + id + " 已阻塞 (" + string(reason) + ")。请用 ato status 查看详情。"
+		body = fmt.Sprintf("ATO 任务 %s 的运行 %s %s已阻塞 (%s)。请用 ato status 查看详情及处置状态。", id, run, round, reason)
 	}
 	return &ports.Notification{
 		TaskID: t.Summary.Task.ID, Kind: kind, DedupeKey: string(kind) + ":" + id + ":" + string(run),

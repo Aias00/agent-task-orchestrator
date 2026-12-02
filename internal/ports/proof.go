@@ -205,11 +205,28 @@ type ProofRef struct {
 	Binding   ProofBinding
 }
 
+// AcceptanceSource locates the material behind a criterion. It conveys no
+// verification result or human decision.
+type AcceptanceSource struct {
+	Kind     string     `json:"kind"`
+	State    string     `json:"state"`
+	Task     TaskID     `json:"task_id,omitempty"`
+	Spec     SHA256     `json:"spec_sha256,omitempty"`
+	InputID  string     `json:"input_id,omitempty"`
+	Revision *Revision  `json:"revision,omitempty"`
+	Digest   SHA256     `json:"sha256,omitempty"`
+	Covered  *bool      `json:"covered_by_check,omitempty"`
+	Run      RunID      `json:"run_id,omitempty"`
+	Event    EventID    `json:"event_id,omitempty"`
+	Instance InstanceID `json:"source_instance,omitempty"`
+}
+
 type CriterionEvidence struct {
-	Criterion Criterion
-	State     string
-	Reason    *string
-	Source    *ProofRef
+	Provenance []AcceptanceSource `json:",omitempty"`
+	Criterion  Criterion
+	State      string
+	Reason     *string
+	Source     *ProofRef
 }
 
 type CheckInvocation struct {

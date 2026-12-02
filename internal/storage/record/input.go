@@ -119,6 +119,10 @@ func VerifyInput(codec ports.ContractCodec, r ports.InputRecord, id ports.TaskID
 }
 
 func AppendInput(codec ports.ContractCodec, rows []ports.InputRecord, id ports.TaskID, actor ports.PrincipalID, origin ports.Origin, req ports.InputAddRequest, allowed func() error) (ports.InputRecord, bool, error) {
+	if ref := req.SourceRef; ref != nil && contract.AcceptanceInputReference(ref) &&
+		(ref.Project != string(id) || ref.ExcerptSHA256 != Digest([]byte(req.Text))) {
+		return ports.InputRecord{}, false, Error(ports.ErrBindingChanged)
+	}
 	if req.Key == nil || *req.Key == "" || actor == "" || !contract.ValidInputAmendment(req) || req.Withdraws == "" && strings.TrimSpace(req.Text) == "" || strings.ContainsRune(req.Text, 0) || len(req.Text) > 8192 || len(req.Materials) > 8 {
 		return ports.InputRecord{}, false, Error(ports.ErrUsage)
 	}

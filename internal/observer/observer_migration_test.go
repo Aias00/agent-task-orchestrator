@@ -18,6 +18,7 @@ type observerSampleRows struct {
 	inventory []ports.TaskRecord
 	row       ports.TaskRecord
 	run       *ports.RunRecord
+	checks    ports.CheckProgress
 	readRuns  []ports.TaskID
 }
 
@@ -42,6 +43,10 @@ func (r *observerSampleRows) Runs(_ context.Context, id ports.TaskID) ([]ports.R
 
 func (*observerSampleRows) Events(context.Context, ports.TaskID, *ports.EventID, int) ([]ports.Event, error) {
 	return nil, nil
+}
+
+func (r *observerSampleRows) ReadCheckProgress(context.Context, ports.TaskID, ports.RunID) (ports.CheckProgress, error) {
+	return r.checks, nil
 }
 
 type observerSampleLedger struct {

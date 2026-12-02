@@ -30,6 +30,7 @@ func Frozen(codec ports.ContractCodec, repo ports.Repository, base ports.GitOID,
 			Agent           agentWire
 			Model           *string
 			Sandbox         ports.SandboxMode
+			QuotaRecovery   bool                  `json:"quota_recovery"`
 			MaxAttempts     int                   `json:"max_attempts"`
 			MaxNoProgress   *int                  `json:"max_no_progress_rounds"`
 			Timeout         *int64                `json:"timeout_seconds"`
@@ -63,7 +64,7 @@ func Frozen(codec ports.ContractCodec, repo ports.Repository, base ports.GitOID,
 	out.BaseTree = w.BaseTree
 	out.Legacy = w.Version != 1 || w.Worker.Timeout != nil
 	out.Contract = ports.WorkerContract{Objective: w.Worker.Objective, Scope: w.Worker.Scope, Authorization: w.Worker.Authorization,
-		Agent: w.Worker.Agent.agent(), LegacyModel: w.Worker.Model, Sandbox: ports.SandboxPolicy{Mode: w.Worker.Sandbox,
+		Agent: w.Worker.Agent.agent(), LegacyModel: w.Worker.Model, QuotaRecovery: w.Worker.QuotaRecovery, Sandbox: ports.SandboxPolicy{Mode: w.Worker.Sandbox,
 			NetworkAccess: w.Worker.Permissions.Network, WritableRoots: w.Worker.Permissions.Roots},
 		ValidationScope: w.Worker.ValidationScope, Acceptance: w.Worker.Acceptance, CommitOnCompletion: w.Worker.Commit, MaxAttempts: w.Worker.MaxAttempts,
 		MaxNoProgress: w.Worker.MaxNoProgress, LegacyTimeoutSeconds: w.Worker.Timeout}

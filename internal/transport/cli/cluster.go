@@ -85,6 +85,14 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		fs.Func(strings.ReplaceAll(name, "_", "-"), "", func(v string) error { args[name] = v; return nil })
 	}
 	if op == ports.OpInputAdd {
+		fs.Func("source-ref", "JSON task input source reference", func(value string) error {
+			source, err := validate.StrictObject([]byte(value))
+			if err != nil {
+				return err
+			}
+			args["source_ref"] = source
+			return nil
+		})
 		fs.Func("materials", "", func(value string) error {
 			var refs []any
 			if err := json.Unmarshal([]byte(value), &refs); err != nil {

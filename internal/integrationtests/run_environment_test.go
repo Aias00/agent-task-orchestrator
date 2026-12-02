@@ -547,6 +547,13 @@ func (a *environmentAuthority) ClusterTask(_ context.Context, id ports.TaskID) (
 	return a.row, nil
 }
 
+func (a *environmentAuthority) ClusterInputs(_ context.Context, id ports.TaskID) ([]ports.InputRecord, error) {
+	if id != a.row.Task.ID {
+		return nil, contract.Error(ports.ErrNotFound, &id)
+	}
+	return nil, nil
+}
+
 func (*environmentAuthority) WithTaskCommandFence(context.Context, ports.LeaseCommand, func(context.Context, ports.ClusterTask, ports.CommandRecord) error) error {
 	return contract.Error(ports.ErrUnsupportedCapability, nil)
 }

@@ -53,6 +53,11 @@ type workflowNode struct {
 
 func newGitWorkflowFixture(t *testing.T, nodes []workflowNode, manualFinal bool, finalReviewer ...map[string]any) *gitWorkflowFixture {
 	t.Helper()
+	return newGitWorkflowFixtureWithChecks(t, nodes, manualFinal, nil, finalReviewer...)
+}
+
+func newGitWorkflowFixtureWithChecks(t *testing.T, nodes []workflowNode, manualFinal bool, checkFor func(string) []string, finalReviewer ...map[string]any) *gitWorkflowFixture {
+	t.Helper()
 	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
 		t.Skip("requires opt-in to isolated Git integration")
 	}
@@ -64,7 +69,11 @@ func newGitWorkflowFixture(t *testing.T, nodes []workflowNode, manualFinal bool,
 	base := string(g.git(f.repo.Root, "rev-parse", "HEAD"))
 	codec := contract.Codec{Exec: platform.Executor{}, ATOHome: os.Getenv("ATO_HOME")}
 	makeContract := func(name string, agent ports.ProviderKind, manual bool) map[string]any {
-		check := map[string]any{"id": "fixture", "description": "fixture outcome", "kind": "command", "checks": [][]string{{"/usr/bin/true"}}}
+		argv := []string{"/usr/bin/true"}
+		if checkFor != nil {
+			argv = checkFor(name)
+		}
+		check := map[string]any{"id": "fixture", "description": "fixture outcome", "kind": "command", "checks": [][]string{argv}}
 		if manual {
 			check = map[string]any{"id": "fixture", "kind": "manual", "description": "inspect fixture artifact"}
 		}

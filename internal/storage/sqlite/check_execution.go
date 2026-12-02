@@ -171,3 +171,36 @@ func (s *Local) ReadCheckExecution(ctx context.Context, task ports.TaskID, activ
 	}
 	return
 }
+
+// ReadCheckProgress only joins host registrations to receipts in the same run.
+func (s *Local) ReadCheckProgress(ctx context.Context, task ports.TaskID, run ports.RunID) (ports.CheckProgress, error) {
+	var out ports.CheckProgress
+	latest, err := s.ReadCheckExecution(ctx, task, &run, "")
+	if err != nil || latest.ID == "" {
+		return out, err
+	}
+	if latest.Result != nil {
+		out.LastSettled = &latest
+		return out, nil
+	}
+	out.Current = &latest
+	var id string
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `SELECT json_extract(started.detail_json,'$.check_id')
+			FROM events finished JOIN events started ON started.task_id=finished.task_id AND started.run_id=finished.run_id
+				AND started.kind=? AND json_extract(started.detail_json,'$.dispatch_id')=json_extract(finished.detail_json,'$.dispatch_id')
+			WHERE finished.task_id=? AND finished.run_id=? AND finished.kind='checks_finished'
+				AND finished.id<? ORDER BY finished.id DESC LIMIT 1`, ports.CheckExecutionStartedEvent, task, run, latest.Dispatch).Scan(&id)
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	prior, err := s.ReadCheckExecution(ctx, task, &run, id)
+	if err == nil && prior.Result != nil && prior.Attempt < latest.Attempt && prior.Run == run {
+		out.LastSettled = &prior
+	}
+	return out, err
+}

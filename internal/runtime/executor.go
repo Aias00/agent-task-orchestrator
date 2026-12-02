@@ -442,7 +442,7 @@ func (r *execution) settle(ctx context.Context, state ports.TaskState, reason *p
 }
 
 func (r *execution) block(ctx context.Context, code ports.ErrorCode, next string) error {
-	return r.settle(ctx, "blocked", &code, next, terminalNotice(r.task, r.binding.RunID, ports.NoticeFailure, code))
+	return r.settle(ctx, "blocked", &code, next, terminalNotice(r.task, r.binding.RunID, r.binding.Attempt, ports.NoticeFailure, code))
 }
 
 func (r *execution) drive(ctx context.Context) error {
@@ -674,7 +674,7 @@ func (r *execution) drive(ctx context.Context) error {
 			// product. Product/input drift is checked again inside the fence.
 			return r.publish(ctx)
 		}
-		return r.settle(ctx, "completed", nil, "", terminalNotice(r.task, r.binding.RunID, ports.NoticeCompletion, ""))
+		return r.settle(ctx, "completed", nil, "", terminalNotice(r.task, r.binding.RunID, r.binding.Attempt, ports.NoticeCompletion, ""))
 	}
 }
 

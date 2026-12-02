@@ -320,28 +320,31 @@ type FollowupStatus struct {
 }
 
 type StatusView struct {
-	Task                 TaskSummary
-	Run                  *RunRecord
-	Commands             Page[CommandRecord]
-	ParentCommands       *Page[ParentCommand]
-	Execution            ExecutionView
-	Checks               []CheckReceipt
-	Criteria             []CriterionEvidence
-	Review               *ReviewReceipt
-	Parent               *ParentSnapshot
-	SummaryParent        *ParentSnapshot        `json:"-"`
-	ParentActivity       *ParentActivitySummary `json:"-"`
-	SurfaceMember        *ChildSnapshot         `json:"-"`
-	SurfaceStopped       bool                   `json:"-"`
-	SurfaceRun           *RunID                 `json:"-"`
-	SurfaceNode          *NodeID                `json:"-"`
-	NodeObservation      *NodeObservation
-	Document             JSONDocument            // Compatible fields supplied by the projections.
-	LegacyWorkflow       *WorkflowRunObservation `json:"-"`
-	ParentExceptionInbox []ParentExceptionNotice `json:"-"`
-	AcceptanceOccurrence *DecisionOccurrence     `json:",omitempty"`
-	RequirementProduct   *RequirementProduct     `json:",omitempty"`
-	RequirementCoverage  []RequirementCoverage   `json:"requirement_coverage,omitempty"`
+	// Node-to-controller receipts are filtered by caller authority before projection.
+	NodeAcceptanceSuggestions map[string]AcceptanceSource `json:",omitempty"`
+	Quota                     *QuotaStatus                `json:",omitempty"`
+	Task                      TaskSummary
+	Run                       *RunRecord
+	Commands                  Page[CommandRecord]
+	ParentCommands            *Page[ParentCommand]
+	Execution                 ExecutionView
+	Checks                    []CheckReceipt
+	Criteria                  []CriterionEvidence
+	Review                    *ReviewReceipt
+	Parent                    *ParentSnapshot
+	SummaryParent             *ParentSnapshot        `json:"-"`
+	ParentActivity            *ParentActivitySummary `json:"-"`
+	SurfaceMember             *ChildSnapshot         `json:"-"`
+	SurfaceStopped            bool                   `json:"-"`
+	SurfaceRun                *RunID                 `json:"-"`
+	SurfaceNode               *NodeID                `json:"-"`
+	NodeObservation           *NodeObservation
+	Document                  JSONDocument            // Compatible fields supplied by the projections.
+	LegacyWorkflow            *WorkflowRunObservation `json:"-"`
+	ParentExceptionInbox      []ParentExceptionNotice `json:"-"`
+	AcceptanceOccurrence      *DecisionOccurrence     `json:",omitempty"`
+	RequirementProduct        *RequirementProduct     `json:",omitempty"`
+	RequirementCoverage       []RequirementCoverage   `json:"requirement_coverage,omitempty"`
 }
 
 type WorkflowRunObservation struct {
@@ -354,6 +357,7 @@ type WorkflowRunObservation struct {
 }
 
 type ExecutionView struct {
+	CheckProgress *CheckProgress `json:",omitempty"`
 	Policy        string
 	Source        string
 	At            *time.Time

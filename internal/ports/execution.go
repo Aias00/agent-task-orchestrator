@@ -46,6 +46,7 @@ type DispatchIntent struct {
 }
 
 type RunPreparation struct {
+	Quota                 *QuotaResumeFence
 	Task                  TaskBinding
 	RunID                 RunID
 	Kind                  RunKind

@@ -39,6 +39,8 @@ type appServer struct {
 	lastError     object
 	fileEffect    bool
 	usageTotal    *int64
+	quota         *ports.ProviderQuota
+	modelBinding  []string
 }
 
 func textInput(prompt string) []map[string]string {
@@ -234,6 +236,10 @@ func (s *appServer) initialize(ctx context.Context, tmp string) (object, error) 
 	if err != nil {
 		return nil, err
 	}
+	if req.QuotaProbe && req.Agent.Model != nil && field[string](reply, "model") == *req.Agent.Model &&
+		field[string](reply, "modelProvider") == "openai" {
+		s.modelBinding = []string{"openai", *req.Agent.Model}
+	}
 	sandbox := field[object](reply, "sandbox")
 	kind := "readOnly"
 	if req.Sandbox.Mode == ports.SandboxWorkspaceWrite {
@@ -340,6 +346,11 @@ func (s *appServer) work(ctx context.Context, tmp string) error {
 	sandbox, err := s.initialize(ctx, tmp)
 	if err != nil {
 		return err
+	}
+	if s.req.QuotaProbe {
+		if err := s.checkQuota(ctx); err != nil {
+			return err
+		}
 	}
 	schema, err := contract.WorkerResultSchema()
 	if err != nil {
@@ -467,11 +478,19 @@ func (s *appServer) failure(err error) ports.WorkerResult {
 			code, category = "httpConnectionFailed_503", "overload"
 		}
 	}
+	if s.quota != nil && !s.submitted {
+		code, category, source, origin = string(ports.ErrProviderQuota), "quota", "account_rate_limits", "external"
+	} else if errors.Is(err, quotaUnverified) && !s.submitted {
+		code, category, source, origin = "PROVIDER_QUOTA_UNVERIFIED", "quota", "account_rate_limits", "external"
+	} else if errors.Is(err, quotaBindingChanged) && !s.submitted {
+		code, category, source = string(ports.ErrProviderBindingChanged), "auth", "account_read"
+	}
 	var api *ports.APIError
 	if errors.As(err, &api) && api.Code == ports.ErrInputDeliveryUnknown {
 		code = string(api.Code)
 	}
 	failure := workerFailure(ports.WorkerBlocked, ports.ErrorCode(code), "Codex app-server turn could not be verified.", nil)
+	failure.Quota = s.quota
 	failure.Metadata = workerIncident(s.req, source, code, category, phase, execution, files, origin)
 	if category == "auth" {
 		witness := "native_error"

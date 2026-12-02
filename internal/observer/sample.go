@@ -57,6 +57,8 @@ type sampleDetail struct {
 	Availability     ports.Observation          `json:"observation_state"`
 	Owner            ports.ProcessDisposition   `json:"owner_disposition,omitempty"`
 	Child            ports.ProcessDisposition   `json:"child_disposition,omitempty"`
+	Attempt          int                        `json:"attempt,omitempty"`
+	Checks           *ports.CheckProgress       `json:"check_progress,omitempty"`
 	Phase            ports.RunState             `json:"phase,omitempty"`
 	Stage            string                     `json:"stage,omitempty"`
 	Step             string                     `json:"step,omitempty"`
@@ -301,7 +303,14 @@ func (o *Observer) collect(ctx context.Context, row ports.TaskRecord, run *ports
 		if len(run.Stage) != 0 && json.Unmarshal(run.Stage, &stage) != nil {
 			return v, d, nil, errUnavailable
 		}
-		d.Stage, d.Elapsed = stage.ID, stage.Elapsed
+		d.Stage, d.Elapsed, d.Attempt = stage.ID, stage.Elapsed, stage.Turn
+		if reader, ok := o.d.Rows.(interface {
+			ReadCheckProgress(context.Context, ports.TaskID, ports.RunID) (ports.CheckProgress, error)
+		}); ok {
+			if checks, err := reader.ReadCheckProgress(ctx, row.Summary.Task.ID, run.Binding.RunID); err == nil {
+				d.Checks = &checks
+			}
+		}
 		if len(stage.Steps) > 0 {
 			d.Step = stage.Steps[0].ID
 		}
@@ -432,7 +441,7 @@ func (o *Observer) collect(ctx context.Context, row ports.TaskRecord, run *ports
 		d.Execution = "exited"
 	}
 	stage.Elapsed = nil // Duration alone cannot establish progress.
-	d.Progress = digest(runID(v.Run), d.Status, code, d.Phase, stage, d.Owner, d.Child, d.Bridge, d.Peers, d.NativeTurn, activity, v.Product)
+	d.Progress = digest(runID(v.Run), d.Status, code, d.Phase, stage, d.Owner, d.Child, d.Bridge, d.Peers, d.NativeTurn, activity, v.Product, d.Checks)
 	return v, d, findings, nil
 }
 
@@ -588,16 +597,7 @@ func (o *Observer) syncAlerts(ctx context.Context, task ports.TaskRecord, at tim
 		start := time.Unix(0, int64(*d.StartedAt*1e9))
 		key := ports.ProgressKey(string(*run), start, at, policy.ProgressInterval)
 		if key != "" && !keys[key] && policy.Enabled && !slices.Contains(policy.Muted, task.Summary.Task.Repository.Key) {
-			body := fmt.Sprintf("ATO 任务 %s 已运行 %d 分钟。%s 采样时执行状态为 %s。", id, int(at.Sub(start).Minutes()), at.UTC().Format(time.RFC3339), d.Execution)
-			switch d.Responsible {
-			case "worker":
-				body += "当前由 worker 执行。"
-			case "reviewer":
-				body += "当前处于审阅阶段。"
-			}
-			if d.OutputAt != nil {
-				body += fmt.Sprintf("最近一次输出或工具活动在 %s。", time.Unix(0, int64(*d.OutputAt*1e9)).UTC().Format(time.RFC3339))
-			}
+			body := progressBody(id, *run, start, at, d)
 			err = o.d.Outbox.Enqueue(ctx, ports.Notification{TaskID: id, Kind: ports.NoticeProgress, DedupeKey: key,
 				Target: task.Origin.SessionID, Origin: task.Origin, Repository: task.Summary.Task.Repository, Body: body})
 		}
@@ -606,6 +606,52 @@ func (o *Observer) syncAlerts(ctx context.Context, task ports.TaskRecord, at tim
 		return failureErr
 	}
 	return err
+}
+
+func progressBody(id ports.TaskID, run ports.RunID, start, at time.Time, d sampleDetail) string {
+	stage := d.Stage
+	if stage == "" {
+		stage = "未知"
+	}
+	attempt := "未知"
+	if d.Attempt > 0 {
+		attempt = fmt.Sprint(d.Attempt)
+	}
+	liveness := "未知"
+	switch d.Owner {
+	case ports.ProcessLive:
+		liveness = "存活"
+	case ports.ProcessExited, ports.ProcessAbsent, ports.ProcessOther:
+		liveness = "已退出"
+	}
+	body := fmt.Sprintf("ATO 任务 %s 已运行 %d 分钟。运行 %s，第 %s 轮，阶段 %s。活动 %s，执行进程 %s。",
+		id, int(at.Sub(start).Minutes()), run, attempt, stage, d.Execution, liveness)
+	if d.Stage == "verify" {
+		state := "未知"
+		if d.Checks != nil && d.Checks.Current != nil && d.Checks.Current.Attempt == ports.Attempt(d.Attempt) {
+			state = d.Checks.Current.State
+		} else if d.Checks != nil && d.Checks.LastSettled != nil && d.Checks.LastSettled.Attempt == ports.Attempt(d.Attempt) {
+			state = "已结算"
+		}
+		body += "本轮宿主检查 " + state + "。"
+	}
+	if d.Checks != nil && d.Checks.LastSettled != nil && d.Checks.LastSettled.Result != nil {
+		c := d.Checks.LastSettled
+		result := "failed"
+		if c.Result.Passed {
+			result = "passed"
+		}
+		body += fmt.Sprintf("最近宿主回执为第 %d 轮 %s，事件 %d。", c.Attempt, result, c.Result.Event)
+	}
+	if d.Owner == ports.ProcessLive {
+		body += "当前无需人工操作。"
+	} else {
+		body += "是否需要人工操作待核实。"
+	}
+	if d.OutputAt != nil {
+		body += fmt.Sprintf("最近一次输出或工具活动在 %s。", time.Unix(0, int64(*d.OutputAt*1e9)).UTC().Format(time.RFC3339))
+	}
+	return body
 }
 
 // Only a routable outbox item or an attempt that may have reached the target

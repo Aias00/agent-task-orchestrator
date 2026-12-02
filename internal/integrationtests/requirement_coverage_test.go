@@ -30,6 +30,7 @@ type requirementClusterAuthority struct {
 	cluster.ServiceAuthority
 	snapshot ports.ParentSnapshot
 	node     ports.NodeBinding
+	inputs   ports.ParentAuthority
 }
 
 func (a requirementClusterAuthority) Parent(context.Context, ports.TaskID) (ports.ParentSnapshot, error) {
@@ -47,6 +48,10 @@ func (a requirementClusterAuthority) ResolveMember(_ context.Context, id ports.T
 
 func (a requirementClusterAuthority) ParentCommandHistory(context.Context, ports.TaskID, ports.InputPage) (ports.Page[ports.ParentCommand], error) {
 	return ports.Page[ports.ParentCommand]{}, nil
+}
+
+func (a requirementClusterAuthority) ReadParentInputs(ctx context.Context, b ports.TaskBinding) ([]ports.InputRecord, error) {
+	return a.inputs.ReadParentInputs(ctx, b)
 }
 
 func (a requirementClusterAuthority) NodeInventory(context.Context) ([]ports.NodeObservation, error) {
@@ -182,7 +187,7 @@ func TestParentRequirementCoverage(t *testing.T) {
 		for i := range completed.Definition.Children {
 			completed.Definition.Children[i].Execution = &node
 		}
-		clusterState := requirementClusterAuthority{snapshot: completed, node: ports.NodeBinding{Node: node, Instance: "fixture-instance"}}
+		clusterState := requirementClusterAuthority{snapshot: completed, node: ports.NodeBinding{Node: node, Instance: "fixture-instance"}, inputs: f.authority}
 		rpc := &requirementClusterNode{authority: clusterState, host: &host.RuntimeHost{Queries: f.queries}}
 		grants := cluster.Grants{Authority: clusterState, Principals: map[ports.PrincipalID]cluster.PrincipalGrant{
 			"fixture": {Scopes: map[ports.Scope]bool{ports.ScopeRead: true},

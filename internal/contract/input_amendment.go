@@ -25,3 +25,8 @@ func ValidateInputTarget(records []ports.InputRecord, withdraws, supersedes stri
 	}
 	return 0, Error(ports.ErrStaleRequest, nil)
 }
+
+// AcceptanceInputReference reserves this scope for task-owned acceptance material.
+func AcceptanceInputReference(ref *ports.SourceRef) bool {
+	return ref != nil && ref.System == "ato" && ref.Scope == "acceptance"
+}

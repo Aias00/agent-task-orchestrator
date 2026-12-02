@@ -21,6 +21,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/http"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/mcpbridge"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
 )
 
 // Options configure CLI execution and long-running listeners.
@@ -96,6 +97,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	var offset int64
 	var withdraws, supersedes string
 	var materials []any
+	var sourceRef map[string]any
 	var timeout *int64
 	var generation int64
 	var foreground, checkHistory, details, overview bool
@@ -128,6 +130,11 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 		fs.StringVar(&withdraws, "withdraw-input-id", "", "")
 		fs.StringVar(&supersedes, "supersedes-input-id", "", "")
 		fs.Func("materials", "", func(value string) error { return json.Unmarshal([]byte(value), &materials) })
+		fs.Func("source-ref", "JSON task input source reference", func(value string) error {
+			var err error
+			sourceRef, err = validate.StrictObject([]byte(value))
+			return err
+		})
 	}
 	fs.StringVar(&consumer, "consumer", "", "")
 	fs.Func("receipt-id", "receipt ID for detail or acknowledgment", func(s string) error {
@@ -257,6 +264,9 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	if materials != nil {
 		args["materials"] = materials
 	}
+	if sourceRef != nil {
+		args["source_ref"] = sourceRef
+	}
 	if timeout != nil {
 		args["timeout_seconds"] = *timeout
 	}
@@ -374,6 +384,12 @@ func runSystem(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
 	switch argv[0] {
+	case "quota-grant", "quota-revoke":
+		if len(argv) != 3 || opts.Host == nil {
+			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+		}
+		status, err := opts.Host.SetQuotaGrant(ctx, ports.TaskID(argv[1]), ports.RunID(argv[2]), argv[0] == "quota-grant")
+		return emitValue(opts, status, err)
 	case "parent-scheduler":
 		if len(argv) != 1 || opts.Host == nil {
 			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))

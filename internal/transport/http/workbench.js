@@ -708,6 +708,10 @@ function taskRow(issue, item, row, member, details, personal) {
   if (row.foreground_closure) section.append(el("p", [
     "操作者接管记录", row.foreground_closure.receipt_id, row.foreground_closure.delivery_commit,
   ].join(" · ")));
+  if (row.quota) section.append(el("p", [
+    "配额 " + row.quota.provider, row.quota.code, row.quota.earliest_resume_at && "最早恢复 " + row.quota.earliest_resume_at,
+    row.quota.authorization, row.quota.recovery, row.quota.resumed_run_id,
+  ].filter(Boolean).join(" · ")));
   if (row.product) section.append(el("p", [row.product.product_id, row.product.commit].filter(Boolean).join(" · ")));
   if (member && item.primary) section.append(channelPanel(row));
   if (row.inputs) section.append(el("p", [

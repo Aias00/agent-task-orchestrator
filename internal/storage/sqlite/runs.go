@@ -285,6 +285,11 @@ func (s *Local) prepareRun(ctx context.Context, tx *sql.Tx, p ports.RunPreparati
 			return out, e
 		}
 	}
+	if p.Quota != nil {
+		if err := s.requireQuotaResume(ctx, tx, t, p); err != nil {
+			return out, err
+		}
+	}
 	if t.active != nil && *t.active == p.RunID {
 		existing, e := s.run(ctx, tx, t, p.RunID)
 		if e != nil {
@@ -395,6 +400,11 @@ func (s *Local) prepareRun(ctx context.Context, tx *sql.Tx, p ports.RunPreparati
 	}
 	if _, err = s.event(ctx, tx, p.Task.ID, &p.RunID, "run_prepared", runLifecycleFacts(ctx, p)); err != nil {
 		return out, err
+	}
+	if f := p.Quota; f != nil {
+		if _, err = s.event(ctx, tx, p.Task.ID, &p.RunID, quotaPreparedEvent, quotaPreparation{Run: f.Run, Evidence: f.Evidence, Spec: t.Spec.Digest}); err != nil {
+			return out, err
+		}
 	}
 	if err = bindRequest(); err != nil {
 		return out, err

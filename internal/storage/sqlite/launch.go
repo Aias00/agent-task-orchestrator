@@ -116,6 +116,24 @@ func (s *Local) ReserveRunLaunch(ctx context.Context, i ports.LaunchIntent) erro
 			!record.Equal(r.Binding.OwnerEpoch, i.Run.OwnerEpoch) {
 			return record.Error(ports.ErrRequestConflict)
 		}
+		if p, err := s.quotaPrepared(ctx, tx, t.Summary.Task.ID, i.Run.RunID); err != nil {
+			return err
+		} else if p != nil {
+			auth, err := quotaAuthorization(ctx, tx, t.Summary.Task.ID, p.Run, p.Evidence, p.Spec)
+			if err != nil {
+				return err
+			}
+			unchanged, err := quotaInputsUnchanged(ctx, tx, t.Summary.Task.ID, p.Run)
+			if err != nil {
+				return err
+			}
+			if !unchanged {
+				return record.Error(ports.ErrInputPending)
+			}
+			if p.Spec != t.Spec.Digest || auth != "granted" {
+				return record.Error(ports.ErrForbidden)
+			}
+		}
 		var raw string
 		e = tx.QueryRowContext(ctx, `SELECT detail_json FROM events WHERE task_id=? AND run_id=? AND kind='run_request_prepared' ORDER BY id DESC LIMIT 1`,
 			i.Run.Task.ID, i.Run.RunID).Scan(&raw)
