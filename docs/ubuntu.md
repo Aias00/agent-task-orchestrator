@@ -1,6 +1,6 @@
 # Ubuntu 24.04 LTS setup
 
-Install Git and Python 3.12 with venv support, then run `sh ./install.sh` as
+Install Git and the Go toolchain specified in `go.mod`, then run `sh ./install.sh` as
 your normal user. Install the agent CLIs you plan to use. Codex uses its
 own sandbox. The optional [codex_acpx reviewer](acpx-reviewer.md) needs its
 separately configured launcher.
@@ -17,8 +17,8 @@ policy files from a trusted ATO release or checkout:
 
 ```sh
 sudo apt-get install bubblewrap apparmor
-sudo install -m 0644 ato/adapters/apparmor/ato-agent-v1 /etc/apparmor.d/ato-agent-v1
-sudo install -m 0644 ato/adapters/apparmor/ato-bwrap-v1 /etc/apparmor.d/ato-bwrap-v1
+sudo install -m 0644 internal/platform/apparmor/ato-agent-v1 /etc/apparmor.d/ato-agent-v1
+sudo install -m 0644 internal/platform/apparmor/ato-bwrap-v1 /etc/apparmor.d/ato-bwrap-v1
 sudo apparmor_parser -r /etc/apparmor.d/ato-agent-v1
 sudo apparmor_parser -r /etc/apparmor.d/ato-bwrap-v1
 ```

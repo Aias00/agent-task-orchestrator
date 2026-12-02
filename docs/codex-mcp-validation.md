@@ -6,6 +6,8 @@ Qualification task: `task-95224f831c654fa096b616c941b5bbff`.
 The user explicitly authorized actual Codex calls and one tiny native worker.
 This authorization does not extend to other providers or future test runs.
 
+The collector and Python runtime described below belong to the archived qualification checkout. For existing captures, run the Go verifier with `--source-root` pointing at the matching source revision.
+
 ## Scope and method
 
 `scripts/check_codex_mcp.py --run` is an opt-in manual integration exercise,

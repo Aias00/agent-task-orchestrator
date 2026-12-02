@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -79,19 +78,6 @@ func TestOperationMatrixPublic(t *testing.T) {
 			if tc.fields != "" {
 				body = decode[map[string]any](t, []byte(tc.fields))
 			}
-			args := map[string]any{}
-			for k, v := range body {
-				args[k] = v
-			}
-			if strings.HasPrefix(tc.path, path) {
-				args["task_id"] = testID
-			}
-			if tc.operation == "answer" {
-				args["question_id"] = question
-			}
-			if tc.operation == "artifact_read" {
-				args["artifact_id"] = hash
-			}
 			target := tc.path
 			if tc.method == "GET" && len(body) > 0 {
 				query := url.Values{}
@@ -126,17 +112,29 @@ func TestOperationMatrixPublic(t *testing.T) {
 			if noScope != (matrixReply{403, 1, ports.ErrForbidden}) {
 				t.Fatalf("valid input denied at wrong boundary: %+v", noScope)
 			}
-			got := map[string]any{"scope_denied": noScope}
 			if tc.allowedCase {
 				code, reply := call(handler, principal.Token)
-				got["allowed"] = code
-				if code.Code != "" && code.Code != ports.ErrNotFound {
-					t.Fatalf("unexpected authorized outcome: %+v", code)
+				want := matrixReply{404, 1, ports.ErrNotFound}
+				switch tc.operation {
+				case "repositories", "list", "runtime_status", "runtime_drain":
+					want = matrixReply{200, 1, ""}
 				}
-				field := map[string]string{"repositories": "repositories", "list": "tasks",
-					"runtime_status": "Draining", "runtime_drain": "Draining"}[tc.operation]
-				if field != "" {
-					got["projection"] = fieldValue(t, reply, field)
+				if code != want {
+					t.Fatalf("authorized outcome = %+v, want %+v", code, want)
+				}
+				switch tc.operation {
+				case "repositories":
+					if got := jsonText(t, fieldValue(t, reply, "repositories")); got != `[{"alias":"demo"}]` {
+						t.Fatalf("repositories: %s", got)
+					}
+				case "list":
+					if got := jsonText(t, fieldValue(t, reply, "tasks")); got != "[]" {
+						t.Fatalf("tasks: %s", got)
+					}
+				case "runtime_status", "runtime_drain":
+					if got := fieldValue(t, reply, "Draining"); got != (tc.operation == "runtime_drain") {
+						t.Fatalf("draining: %v", got)
+					}
 				}
 				if tc.operation == "runtime_drain" {
 					// Reopen both ledgers and rebuild the public gateway wiring.
@@ -152,12 +150,12 @@ func TestOperationMatrixPublic(t *testing.T) {
 					_, report := matrixHTTP(t, handler, request(f.ctx, "GET", "/api/v1/runtime", "", ""))
 					body["mode"] = "open"
 					conflict, _ := call(handler, principal.Token)
-					got["drain"] = map[string]any{"replay": reflect.DeepEqual(replay, reply),
-						"persisted": fieldValue(t, report, "Draining"), "conflict": conflict}
+					if !reflect.DeepEqual(replay, reply) || fieldValue(t, report, "Draining") != true ||
+						conflict != (matrixReply{409, 1, ports.ErrRequestConflict}) {
+						t.Fatalf("drain after reopen: replay=%+v status=%+v conflict=%+v", replay, report, conflict)
+					}
 				}
 			}
-			comparePython(t, got, map[string]any{"operation": tc.operation, "scope": tc.scope,
-				"cluster": tc.cluster, "allowed_case": tc.allowedCase, "arguments": args})
 		})
 	}
 }
@@ -198,38 +196,6 @@ func jsonText(t *testing.T, data any) string {
 	return string(b)
 }
 
-func pythonMatrix(t *testing.T, input map[string]any) []byte {
-	t.Helper()
-	python := os.Getenv("ATO_MATRIX_PYTHON")
-	if python == "" {
-		t.Skip("use scripts/run_operation_matrix.py for the isolated Python reference")
-	}
-	// Give the reference its own task and request DB independent of the Go fixture.
-	root := t.TempDir()
-	repo, err := filepath.Abs("../..")
-	must(t, err)
-	cmd := exec.CommandContext(t.Context(), python, filepath.Join(repo, "tests", "operation_matrix_probe.py"))
-	cmd.Env = []string{"PYTHONPATH=" + repo, "PYTHONDONTWRITEBYTECODE=1", "PATH=" + os.Getenv("PATH"),
-		"HOME=" + root, "ATO_HOME=" + root, "CODEX_HOME=" + filepath.Join(root, "codex")}
-	cmd.Stdin = strings.NewReader(jsonText(t, input))
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	result, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("Python matrix reference: %v\n%s", err, stderr.String())
-	}
-	return result
-}
-
-func comparePython(t *testing.T, got any, input map[string]any) {
-	t.Helper()
-	observed := decode[any](t, []byte(jsonText(t, got)))
-	expected := decode[any](t, pythonMatrix(t, input))
-	if !reflect.DeepEqual(observed, expected) {
-		t.Fatalf("Go %s\nPython %s", jsonText(t, observed), jsonText(t, expected))
-	}
-}
-
 func TestOperationMatrixOpenAPI(t *testing.T) {
 	f := newLocal(t)
 	handler := f.handler()
@@ -246,14 +212,8 @@ func TestOperationMatrixOpenAPI(t *testing.T) {
 	goDoc := decode[map[string]any](t, reply.Data)
 	paths := goDoc["paths"].(map[string]any)
 	operation := paths["/api/v1/tasks"].(map[string]any)["get"].(map[string]any)
-	python := decode[map[string]any](t, pythonMatrix(t, map[string]any{"operation": "openapi", "cluster": true}))
-	if operation["operationId"] != "list" || goDoc["openapi"] != python["version"] || python["has_operation"] != true {
-		t.Fatalf("OpenAPI operation/version drift: Go %v, Python %v", operation, python)
-	}
-	// Documented compatibility gap: Python publishes a bare authenticated schema
-	// with bearer security and argument/response contracts; Go wraps a minimal one.
-	if _, has := goDoc["security"]; has || python["has_security"] != true || reply.SchemaVersion != 1 {
-		t.Fatal("Recheck the reported OpenAPI difference")
+	if operation["operationId"] != "list" || goDoc["openapi"] != "3.1.0" || reply.SchemaVersion != 1 {
+		t.Fatalf("OpenAPI version or list registration changed: %v", goDoc)
 	}
 }
 
@@ -341,12 +301,7 @@ func TestOperationMatrixHTTP(t *testing.T) {
 			if !slices.Equal(goRequired, wantRequired) {
 				t.Fatalf("Go MCP status requires %v, want %v", goRequired, wantRequired)
 			}
-			python := decode[struct {
-				Required []string `json:"status_required"`
-			}](t, pythonMatrix(t, map[string]any{"operation": operation, "cluster": false}))
-			if !slices.Equal(python.Required, goRequired) {
-				t.Fatalf("MCP status required fields differ: Go %v, Python %v", goRequired, python.Required)
-			}
+
 		})
 	}
 }
@@ -373,14 +328,8 @@ func TestOperationMatrixCLI(t *testing.T) {
 			var out, stderr bytes.Buffer
 			code := cli.Run(t.Context(), cli.Options{Out: &out, Err: &stderr, Host: &host.Services{}}, tc.args)
 			if tc.name == "version" {
-				reference := decode[struct {
-					Display      string `json:"display"`
-					Version      string `json:"version"`
-					CreatedState bool   `json:"created_state"`
-				}](t, pythonMatrix(t, map[string]any{"operation": "version"}))
-				if code != 0 || strings.TrimSpace(out.String()) != "ato "+host.Version ||
-					reference.Display != "ato "+reference.Version || reference.CreatedState {
-					t.Fatalf("unexpected version reports: Go %q, Python %+v", &out, reference)
+				if code != 0 || strings.TrimSpace(out.String()) != "ato "+host.Version {
+					t.Fatalf("unexpected version: %q (exit %d)", &out, code)
 				}
 				if _, err := os.Stat(host.LayoutFromEnv().TasksDB); !os.IsNotExist(err) {
 					t.Fatalf("Go version opened its task ledger: %v", err)
@@ -659,11 +608,7 @@ func TestOperationMatrixClusterAuthority(t *testing.T) {
 			}
 			requireReply(t, post(ports.ClusterAuthority), ports.ErrForbidden)
 			requireReply(t, post(ports.LocalAuthority), ports.ErrNotFound)
-			python := decode[matrixReply](t, pythonMatrix(t, map[string]any{"operation": "authority", "cluster": true,
-				"arguments": map[string]any{"operation": tc.operation}}))
-			if python != (matrixReply{404, 1, ports.ErrNotFound}) {
-				t.Fatalf("Python cluster facade rejection changed: %+v", python)
-			}
+
 		})
 	}
 }

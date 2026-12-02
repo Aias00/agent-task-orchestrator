@@ -138,46 +138,10 @@ def start(stack, root, name, argv, env):
     return process
 
 
-def legacy_ids(node):
-    number = NODES.index(node) + 1
-    return tuple(f"{kind}-{number:032x}" for kind in ("task", "command", "run"))
-
-
-def seed_python_journal(binary, env, node):
-    # Keep the v1 identity and a completed command from the Python journal API.
-    path = Path(env["ATO_HOME"]) / "v2/cluster-node"
-    source = """
-import sys
-from ato.cluster.journal import NodeJournal
-from ato.request_journal import Journal
-from ato.store import Store
-from ato.workflows.store import WorkflowStore
-path, node, task, command, run = sys.argv[1:]
-store = Store()
-WorkflowStore(store.db_file)
-Journal.for_task_db(store.db_file)
-journal = NodeJournal(path)
-journal.bind("cutover", node)
-intent = {"command_id": command, "task_id": task, "digest": "a" * 64, "version": 1, "kind": "submit"}
-journal.reserve(intent, 1)
-journal.prepared(command, run)
-journal.finish(command, {"run_id": run})
-print(journal.instance_id)
-"""
-    instance = run([sys.executable, "-c", source, path, node, *legacy_ids(node)],
-                   env, cwd=ROOT).stdout.strip()
-    result(run([binary, "system", "initialize", "--target", "node", "--confirm"], env))
-    write_json(path.parent / "settings.json", {"notifications_enabled": False})
-    return instance
-
-
-def check_journal_receipt(env, node):
-    db = Path(env["ATO_HOME"]) / "v2/cluster-node/node-journal.db"
-    task, command, run_id = legacy_ids(node)
-    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as connection:
-        row = connection.execute("SELECT state,run_id,result FROM commands WHERE id=? AND task_id=?",
-                                 (command, task)).fetchone()
-    assert row and row[:2] == ("recorded", run_id) and json.loads(row[2]) == {"run_id": run_id}, row
+def node_instance(env):
+    journal = Path(env["ATO_HOME"]) / "v2/cluster-node/node-journal.db"
+    with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as connection:
+        return connection.execute("SELECT instance FROM identity WHERE id=1").fetchone()[0]
 
 
 def host_check(env, member):
@@ -330,39 +294,13 @@ def prepare(root, binary, ports):
         else:
             run(["/usr/bin/git", "clone", "-q", "--no-local", root / f"{NODES[0]}-repo", repo], node_env)
         make_provider(node_env, node)
-        instances[node] = seed_python_journal(binary, node_env, node)
+        result(run([binary, "system", "initialize", "--target", "node", "--confirm"], node_env))
+        write_json(Path(node_env["ATO_HOME"]) / "v2/settings.json", {"notifications_enabled": False})
+        instances[node] = node_instance(node_env)
         write_json(root / f"{node}.json", {**options, "node_id": node, "token_env": token_env, "capacity": 1,
                     "repositories": {"demo": str(repo)}, "allowed_hosts": [f"127.0.0.1:{port}"]})
     config = write_json(root / "controller.json", control)
     return env, host_envs, instances, config, base
-
-
-def python_schema(config, env, instances):
-    # Use the existing Python schema and policy codec without an online Python
-    # service or an optional psycopg installation. psql executes this SQL later.
-    source = """
-import sys
-from ato.cluster import SCHEMA_VERSION
-from ato.cluster.config import ClusterConfig, NodeConfig
-from ato.cluster.store import DDL, COLLABORATION_DDL, RUNTIME_DDL, packed, policy_document
-from ato.cluster.workflow_store import DDL as WORKFLOW_DDL
-config = ClusterConfig.load(sys.argv[1])
-def lit(text):
-    return "'" + str(text).replace("'", "''") + "'"
-print("BEGIN;")
-print(DDL, COLLABORATION_DDL, RUNTIME_DDL, WORKFLOW_DDL)
-print("INSERT INTO ato_cluster.meta (version, cluster_id, policy_sha256, policy, draining) VALUES "
-      f"({SCHEMA_VERSION},{lit(config.cluster_id)},{lit(config.policy_sha256)},{lit(packed(policy_document(config.policy)))},true);")
-for node, instance, path in zip(sys.argv[2::3], sys.argv[3::3], sys.argv[4::3], strict=True):
-    cfg = NodeConfig.load(path)
-    binding = {k: {"root": r.root, "key": r.key} for k, r in cfg.repositories.items()}
-    repos, capabilities = packed(["demo"]), packed({"protocol": 1})
-    print("INSERT INTO ato_cluster.nodes (node_id,capacity,repositories,instance_id,binding,heartbeat,capabilities) VALUES "
-          f"({lit(node)},1,{lit(repos)},{lit(instance)},{lit(packed(binding))},clock_timestamp(),{lit(capabilities)});")
-print("COMMIT;")
-"""
-    args = [value for node in NODES for value in (node, instances[node], config.parent / f"{node}.json")]
-    return run([sys.executable, "-c", source, config, *args], env, cwd=ROOT).stdout
 
 
 def rehearse(root, binary, previous, pg_bin, prepare_only):
@@ -378,12 +316,9 @@ def rehearse(root, binary, previous, pg_bin, prepare_only):
             probe.bind(str(root / "probe"))
         (root / "probe").unlink()
     env, node_envs, instances, config, base = prepare(root, binary, ports)
-    for node, node_env in node_envs.items():
-        check_journal_receipt(node_env, node)
-    schema = python_schema(config, env, instances)
     if prepare_only:
         checks, witnesses = local_parent(root, binary, base)
-        return {"fixture": "prepared", "python_schema": 5, "node_journals": list(instances),
+        return {"fixture": "prepared", "node_journals": list(instances),
                 "local_parent": "completed", "host_check_receipts": checks, "members": witnesses}
 
     def pg(command, *args, stdin=None):
@@ -424,9 +359,6 @@ def rehearse(root, binary, previous, pg_bin, prepare_only):
         assert {row["node_id"] for row in inventory if row["ready"]} == set(NODES), inventory
         return runtimes
 
-    def rollback_check(ato, error=None):
-        return cli(ato, "rollback-check", "--target-schema", "5", "--confirm", error=error)
-
     def controller(stack, ato, phase):
         port = ports[-1]
         start(stack, root, f"{phase}-api", [ato, "cluster", "serve", "--config", config, "--port", str(port)], env)
@@ -435,10 +367,9 @@ def rehearse(root, binary, previous, pg_bin, prepare_only):
 
     data = root / "pg"
     with private_postgres(data, pg_bin, env, "fixture", PORT):
-        sql(schema)
-        assert sql("SELECT count(*) FROM ato_cluster.nodes WHERE capabilities->>'protocol'='1';") == "2"
-        cli(binary, "migrate", "--confirm")
-        assert rollback_check(binary)["Status"] == "pg_preflight_passed"
+        cli(binary, "init")
+        cli(binary, "project-migrate", "--confirm")
+        cli(binary, "runtime-drain", "--mode", "drain", "--request-id", "initial-drain")
 
         # First stage the candidate, then actually restart the previous Go binary
         # against the same authority and journals before any new task admission.
@@ -448,7 +379,6 @@ def rehearse(root, binary, previous, pg_bin, prepare_only):
         with ExitStack() as roles:
             nodes(roles, previous, "backout")
             controller(roles, previous, "backout")
-            assert rollback_check(previous)["Status"] == "pg_preflight_passed"
 
         files = {f"{node}.txt": node for node in NODES}
         spec = write_json(root / "parent.json", {"schema_version": 1, "repo": "demo", "base_ref": base,
@@ -490,11 +420,10 @@ def rehearse(root, binary, previous, pg_bin, prepare_only):
             eventually(lambda: sql("SELECT count(*) FROM ato_cluster.workflows WHERE lease_until > clock_timestamp();"),
                        lambda count: count == "0", "parent lease release")
         assert cli(binary, "submit", *submit) == receipt
-        rollback_check(binary, "RUNTIME_HANDOVER_INCOMPATIBLE")
         for node, node_env in node_envs.items():
-            check_journal_receipt(node_env, node)
+            assert node_instance(node_env) == instances[node]
     return {"cutover": "passed", "node_protocol": 2, "node_instances_preserved": 2,
-                      "previous_go_backout": "passed", "python_rollback_after_parent": "denied",
+                      "previous_go_backout": "passed",
                       "parent_task_id": task, "host_check_receipts": check_receipts, "members": witnesses}
 
 

@@ -320,37 +320,28 @@ type FollowupStatus struct {
 }
 
 type StatusView struct {
-	Task                 TaskSummary
-	Run                  *RunRecord
-	Commands             Page[CommandRecord]
-	ParentCommands       *Page[ParentCommand]
-	Execution            ExecutionView
-	Checks               []CheckReceipt
-	Criteria             []CriterionEvidence
-	Review               *ReviewReceipt
-	Parent               *ParentSnapshot
-	SummaryParent        *ParentSnapshot        `json:"-"`
-	ParentActivity       *ParentActivitySummary `json:"-"`
-	SurfaceMember        *ChildSnapshot         `json:"-"`
-	SurfaceStopped       bool                   `json:"-"`
-	SurfaceRun           *RunID                 `json:"-"`
-	SurfaceNode          *NodeID                `json:"-"`
-	NodeObservation      *NodeObservation
-	Document             JSONDocument            // Compatible fields supplied by the projections.
-	LegacyWorkflow       *WorkflowRunObservation `json:"-"`
+	Task            TaskSummary
+	Run             *RunRecord
+	Commands        Page[CommandRecord]
+	ParentCommands  *Page[ParentCommand]
+	Execution       ExecutionView
+	Checks          []CheckReceipt
+	Criteria        []CriterionEvidence
+	Review          *ReviewReceipt
+	Parent          *ParentSnapshot
+	SummaryParent   *ParentSnapshot        `json:"-"`
+	ParentActivity  *ParentActivitySummary `json:"-"`
+	SurfaceMember   *ChildSnapshot         `json:"-"`
+	SurfaceStopped  bool                   `json:"-"`
+	SurfaceRun      *RunID                 `json:"-"`
+	SurfaceNode     *NodeID                `json:"-"`
+	NodeObservation *NodeObservation
+	Document        JSONDocument // Compatible fields supplied by the projections.
+
 	ParentExceptionInbox []ParentExceptionNotice `json:"-"`
 	AcceptanceOccurrence *DecisionOccurrence     `json:",omitempty"`
 	RequirementProduct   *RequirementProduct     `json:",omitempty"`
 	RequirementCoverage  []RequirementCoverage   `json:"requirement_coverage,omitempty"`
-}
-
-type WorkflowRunObservation struct {
-	LaunchPending       bool
-	ExecutorLive        bool
-	ChildCleanupPending bool
-	Owner               *RuntimeInstance
-	Input               map[string]any
-	RuntimeEvidence     JSONDocument
 }
 
 type ExecutionView struct {

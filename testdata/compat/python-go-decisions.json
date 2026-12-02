@@ -28,6 +28,27 @@
     "decision": "A. Keep null for incomplete totals, which preserves the Go API guarantee that a numeric count describes all authorized members. B. Count observed questions when members are unavailable, matching Python and relying on clients to interpret unavailable alongside the partial count. Existing consumers of null would need to handle the new meaning."
   },
   {
+    "python_id": "test_code_slimming.LauncherTests.test_entrypoints_import_without_optional_dependencies",
+    "python_behavior": "Go verifies that the real CLI, standalone and cluster entrypoints import while Uvicorn, AnyIO, MCP, Starlette and psycopg are all absent. Requires an isolated Python 3.12+ interpreter with site packages disabled.",
+    "go_behavior": "ATO ships native Go executables and installs the controller skill from the source tree.",
+    "evidence": "install.sh, cmd/ato/controller_bundle_migration_test.go and go.mod.",
+    "decision": "Retired with the Python distribution and its service launchers."
+  },
+  {
+    "python_id": "test_code_slimming.LauncherTests.test_listener_options_and_tls_pair_remain_distinct",
+    "python_behavior": "Go checks the exact TCP options sent by both Python launchers, the normalized port, cluster-only TLS forwarding and rejection of each incomplete TLS pair and invalid port before Uvicorn runs. Requires Python 3.12+ with a Uvicorn call recorder.",
+    "go_behavior": "ATO ships native Go executables and installs the controller skill from the source tree.",
+    "evidence": "install.sh, cmd/ato/controller_bundle_migration_test.go and go.mod.",
+    "decision": "Retired with the Python distribution and its service launchers."
+  },
+  {
+    "python_id": "test_code_slimming.LauncherTests.test_logging_keeps_cluster_only_psycopg_suppression",
+    "python_behavior": "Go checks logger selection in order, CRITICAL levels, NullHandlers and propagation on real Python loggers, including whether psycopg reaches the root logger for each launcher. Requires Python 3.12+.",
+    "go_behavior": "ATO ships native Go executables and installs the controller skill from the source tree.",
+    "evidence": "install.sh, cmd/ato/controller_bundle_migration_test.go and go.mod.",
+    "decision": "Retired with the Python distribution and its service launchers."
+  },
+  {
     "python_id": "test_code_slimming.ProjectionTests.test_diff_retains_cli_status_and_same_metadata_without_extra_server_fields",
     "python_behavior": "CLI shows blocked for legacy advisory completion and includes the patch, base, branch, worktree state, summary and files. REST omits status while retaining the other fields. Stat omits patch collection.",
     "go_behavior": "CLI and REST share the bounded diff projection (task_id, base, truncated, optional files and patch_bytes). The stat switch disables the patch. Neither surface exposes patch contents or status, branch, worktree_state or summary in this operation.",
@@ -58,9 +79,16 @@
   {
     "python_id": "test_codex_and_adapters.CodexAndAdaptersTests.test_outer_capabilities_distinguish_roles_modes_and_network_on_protocol_one",
     "python_behavior": "Protocol 1 health distinguishes installed CLI, outer sandbox availability per mode, and a separate network-disabled result with its rejection reason. The Python node check can use those network-specific facts or fall back to a historical boolean capability.",
-    "go_behavior": "Go protocol 1 health represents worker/reviewer roles, CLI installation and ordinary sandbox mode availability. Its outer non-DSH modes lack a network_disabled field and a separate sandbox availability/rejection reason. DSH alone advertises an explicit offline refusal.",
-    "evidence": "internal/transport/node/provider_migration_test.go::TestProviderMigrationV1OuterFacts supplies a missing Pi, read-only-only Cursor and AGY reviewer to the real protocol 1 health route. internal/transport/node/legacy_capabilities.go::legacyCapabilities emits available for outer modes and explicit network_disabled only for DSH. internal/provider/doctor.go::Adapter.Diagnose probes the default network policy.",
-    "decision": "A: Keep the Go protocol 1 observation shape and require modern consumers to use the Go task authorization path for policy validation. B: Expose independently observed network-disabled and sandbox facts in legacy health and qualify older consumers on each host; B adds local sandbox probes and a public capability contract. Choose the supported legacy negotiation surface."
+    "go_behavior": "Nodes publish capabilities using the typed v2 protocol.",
+    "evidence": "internal/cluster/rpc.go and internal/transport/cli/node_test.go::TestExecutionNodeMuxMountsOnlyV2.",
+    "decision": "Node protocol v1 and its provider capability projection are retired."
+  },
+  {
+    "python_id": "test_controller_bundle.ControllerBundleTests.test_wheel_manifest_contains_entire_skill_and_relative_links_resolve",
+    "python_behavior": "Parses pyproject.toml in Go to check the empty base dependencies, every skill file's wheel data-files destination, and relative Markdown link targets in the source and wheel layout. No Python interpreter or wheel build is needed for this manifest check.",
+    "go_behavior": "ATO ships native Go executables and installs the controller skill from the source tree.",
+    "evidence": "install.sh, cmd/ato/controller_bundle_migration_test.go and go.mod.",
+    "decision": "Retired with the Python distribution and its service launchers."
   },
   {
     "python_id": "test_core_and_store.CoreAndStoreTests.test_existing_v2_schema_migration_is_idempotent_and_lossless",
@@ -117,6 +145,27 @@
     "go_behavior": "Local retention with updateBranch=true requires the task worktree to remain attached to the bound task branch. It returns BINDING_CHANGED for detached or switched HEAD both clean and dirty and leaves the task ref and worker commit intact.",
     "evidence": "tests/test_p0_regressions.py::test_retention_keeps_detached_and_switched_commits_clean_and_dirty; internal/gitops/publication.go::Repository.RetainProduct; internal/gitops/worktree.go::Repository.branchHead; internal/gitops::TestRuntimeRetentionFencesSwitchedOrDetachedBranch.",
     "decision": "Keep the branch-attachment fence and require explicit operator reconciliation. Or authorize a bound import of the reviewed detached or switched product with a frozen expected task ref, ancestry and product checks, and CAS, retaining worker commits with a new ref-publication authorization and conflict policy."
+  },
+  {
+    "python_id": "test_pi_and_install.PiWorkerAndInstallTests.test_install_sh_syntax_decoy_defense_and_editable_install",
+    "python_behavior": "Checks shell syntax and stdin decoy refusal, then runs the real installer in clean editable and installed modes and verifies launcher execution, import locations, copied skill bytes, file modes, the installed Pi guard, and the absence of a legacy integrations directory. Requires Python 3.12+ with venv and ensurepip for the real offline install.",
+    "go_behavior": "ATO ships native Go executables and installs the controller skill from the source tree.",
+    "evidence": "install.sh, cmd/ato/controller_bundle_migration_test.go and go.mod.",
+    "decision": "Retired with the Python distribution and its service launchers."
+  },
+  {
+    "python_id": "test_pi_and_install.PiWorkerAndInstallTests.test_install_switches_modes_and_quotes_launcher",
+    "python_behavior": "Runs installed-to-editable-to-installed transitions in a quoted venv path, checks launcher versions and inert substitution markers, import locations, the .pth and copied package, stale metadata and skill removal, and launcher and skill permissions. Requires Python 3.12+ with venv and ensurepip for the real offline install.",
+    "go_behavior": "ATO ships native Go executables and installs the controller skill from the source tree.",
+    "evidence": "install.sh, cmd/ato/controller_bundle_migration_test.go and go.mod.",
+    "decision": "Retired with the Python distribution and its service launchers."
+  },
+  {
+    "python_id": "test_pi_and_install.PiWorkerAndInstallTests.test_v2_package_has_no_circular_top_level_imports",
+    "python_behavior": "Enumerates the Python package and checks top-level import cycles with a graph and assertions in Go, including a synthetic cycle and a deferred import. Requires Python 3.12+ only to read the real Python AST.",
+    "go_behavior": "ATO ships native Go executables and installs the controller skill from the source tree.",
+    "evidence": "install.sh, cmd/ato/controller_bundle_migration_test.go and go.mod.",
+    "decision": "Retired with the Python distribution and its service launchers."
   },
   {
     "python_id": "test_process_regressions.SubprocessRegressions.test_stop_pid_group_kills_survivors_after_leader_exit",

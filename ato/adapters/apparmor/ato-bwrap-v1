@@ -1,6 +1,0 @@
-abi <abi/4.0>,
-
-# Ubuntu 24.04 restricts unprivileged user namespace creation by executable.
-profile ato-bwrap-v1 /usr/bin/bwrap flags=(unconfined) {
-  userns,
-}

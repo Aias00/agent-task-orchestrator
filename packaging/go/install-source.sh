@@ -28,9 +28,13 @@ stage=$(cd "$stage" && pwd -P)
 (cd "$src" && go build -mod=readonly -trimpath -o "$stage/" ./cmd/ato ./cmd/ato-webhook)
 if [[ -n $skills_dir ]]; then
     mkdir -p "$skills_dir/ato"
-    [[ $(cd "$skills_dir" && pwd -P) != "$(cd "$bin_dir" && pwd -P)" ]] || { echo 'Skills and bin directories must differ' >&2; exit 2; }
+    if [[ $(cd "$skills_dir/ato" && pwd -P) == "$(cd "$src/skills/ato" && pwd -P)" ]]; then skills_dir=; fi
+    [[ -z $skills_dir || $(cd "$skills_dir" && pwd -P) != "$(cd "$bin_dir" && pwd -P)" ]] || { echo 'Skills and bin directories must differ' >&2; exit 2; }
 fi
 bash "$src/packaging/go/activate.sh" "$stage/ato" "$stage/ato-webhook" "$bin_dir" ${services[@]+"${services[@]}"}
 if [[ -n $skills_dir ]]; then
-    cp -R "$src/skills/ato/." "$skills_dir/ato/"
+    rm -rf -- "$skills_dir/ato/references" "$skills_dir/ato/templates" "$skills_dir/ato/scripts"
+    cp "$src/skills/ato/SKILL.md" "$skills_dir/ato/"
+    cp -R "$src/skills/ato/references" "$src/skills/ato/templates" "$src/skills/ato/scripts" "$skills_dir/ato/"
+    find "$skills_dir/ato/SKILL.md" "$skills_dir/ato/references" "$skills_dir/ato/templates" "$skills_dir/ato/scripts" -type f -exec chmod 0644 {} +
 fi

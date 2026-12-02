@@ -8,8 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
+
 	"slices"
 	"strings"
 	"testing"
@@ -24,7 +23,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
-	nodev1 "github.com/Aias00/agent-task-orchestrator/internal/transport/node"
 )
 
 func TestParentLeasePreventsCompetingSchedulerAdmission(t *testing.T) {
@@ -453,70 +451,4 @@ func TestC16RESTMCPCredentialsAndNodeIncarnation(t *testing.T) {
 	if observed != 1 {
 		t.Fatalf("rejected wire reached observation: %d", observed)
 	}
-}
-
-func TestC02LegacyNodeWireStandalone(t *testing.T) {
-	f := newLocal(t)
-	codec, spec := configureAdmission(t, f)
-	binding := ports.NodeBinding{Cluster: "fixture", Node: "edge", Instance: "live"}
-	n := &cluster.Node{Binding: binding, Codec: codec, Repositories: map[ports.RepoAlias]ports.Repository{"demo": f.repo}}
-	v1 := &nodev1.Handler{Identity: nodev1.Identity{ClusterID: binding.Cluster, NodeID: binding.Node}, Node: n}
-	for _, test := range []struct {
-		file string
-		code ports.ErrorCode
-	}{
-		{"node-v1-hidden-repo.json", ports.ErrInvalidRepo},
-		{"node-v1-wrong-node.json", ports.ErrNodeIdentityMismatch},
-	} {
-		raw, err := os.ReadFile(filepath.Join("..", "..", "testdata", "compat", "integration", test.file))
-		must(t, err)
-		requireReply(t, replyFrom(t, v1, request(f.ctx, "POST", "/node/v1/rpc", string(raw), "")), test.code)
-	}
-	wire, err := json.Marshal(nodev1.RPCRequest{Protocol: nodev1.ProtocolVersion, ClusterID: binding.Cluster, NodeID: binding.Node, Operation: "validate",
-		Arguments: map[string]any{"repo": "demo", "spec": spec}})
-	must(t, err)
-	v1Reply := replyFrom(t, v1, request(f.ctx, "POST", "/node/v1/rpc", string(wire), ""))
-	restReply := replyFrom(t, f.handler(), request(f.ctx, "POST", "/api/v1/validate", submitBody(t, spec), ""))
-	requireReply(t, v1Reply, "")
-	requireReply(t, restReply, "")
-	type validation struct {
-		Digest ports.SHA256 `json:"spec_sha256"`
-	}
-	v1Digest, restDigest := decode[validation](t, v1Reply.Data), decode[validation](t, restReply.Data)
-	if v1Digest.Digest == "" || v1Digest != restDigest {
-		t.Fatalf("node and REST froze different contracts: %+v %+v", v1Digest, restDigest)
-	}
-	unpinned := decode[map[string]json.RawMessage](t, spec)
-	unpinned["base_ref"] = json.RawMessage(`"HEAD"`)
-	wire, err = json.Marshal(nodev1.RPCRequest{Protocol: nodev1.ProtocolVersion, ClusterID: binding.Cluster, NodeID: binding.Node, Operation: "validate",
-		Arguments: map[string]any{"repo": "demo", "spec": unpinned}})
-	must(t, err)
-	requireReply(t, replyFrom(t, v1, request(f.ctx, "POST", "/node/v1/rpc", string(wire), "")), ports.ErrInvalidSpec)
-	raw, err := os.ReadFile(filepath.Join("..", "..", "testdata", "compat", "integration", "node-v1-workflow-query.json"))
-	must(t, err)
-	workflow := decode[nodev1.RPCRequest](t, raw)
-	v1.Binding = binding
-	v1.LegacyParent = func(_ context.Context, actual ports.NodeBinding, parentID ports.TaskID, name string, fence *ports.ParentFence, op string, payload map[string]any) (any, error) {
-		if actual != binding || parentID != taskOne || op != "workflow_query" || fence != nil || len(payload) != 0 {
-			t.Fatalf("unexpected v1 query binding: %v, %s, %s, %v", actual, parentID, op, fence)
-		}
-		if name != "child" {
-			return nil, contract.Error(ports.ErrNotFound, nil)
-		}
-		return map[string]any{"state": "running", "run_id": "run-00000000000000000000000000000001"}, nil
-	}
-	query := replyFrom(t, v1, request(f.ctx, "POST", "/node/v1/rpc", string(raw), ""))
-	requireReply(t, query, "")
-	body := decode[map[string]string](t, query.Data)
-	if body["run_id"] != "run-00000000000000000000000000000001" || body["state"] != "running" {
-		t.Fatalf("unexpected v1 response: %+v", body)
-	}
-	workflow.Arguments["name"] = "other-member"
-	wire, err = json.Marshal(workflow)
-	must(t, err)
-	requireReply(t, replyFrom(t, v1, request(f.ctx, "POST", "/node/v1/rpc", string(wire), "")), ports.ErrNotFound)
-	workflow.NodeID = "other"
-	wire, err = json.Marshal(workflow)
-	must(t, err)
-	requireReply(t, replyFrom(t, v1, request(f.ctx, "POST", "/node/v1/rpc", string(wire), "")), ports.ErrNodeIdentityMismatch)
 }

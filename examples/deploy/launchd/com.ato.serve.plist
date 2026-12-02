@@ -6,8 +6,7 @@
 	<string>com.ato.serve</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/usr/bin/python3</string>
-		<string>/opt/ato/deploy/launchd-exec-env.py</string>
+		<string>/opt/ato/deploy/launchd-exec-env</string>
 		<string>--user</string>
 		<string>_ato</string>
 		<string>--group</string>

@@ -2,7 +2,7 @@
   "mcpServers": {
     "ato": {
       "type": "stdio",
-      "command": "/srv/ato/venv/bin/ato",
+      "command": "/srv/ato/bin/ato",
       "args": ["mcp", "--stdio", "--config", "/srv/ato/server-stdio.json"],
       "env": {
         "ATO_HOME": "/srv/ato/state",

@@ -13,9 +13,9 @@ func (a Adapter) dshPublicVersion(value string) *string {
 	return &value
 }
 
-// LegacyDSHCapabilities uses the same installation and sandbox checks as DSH
+// dshCapabilities uses the same installation and sandbox checks as DSH
 // dispatch. It never invokes the provider or modifies a host acceptance.
-func (a Adapter) LegacyDSHCapabilities(ctx context.Context) (ports.DSHCapabilityFacts, error) {
+func (a Adapter) dshCapabilities(ctx context.Context) (ports.DSHCapabilityFacts, error) {
 	out := ports.DSHCapabilityFacts{Models: map[string]ports.DSHModelCapability{}, Modes: map[ports.SandboxMode]ports.DSHModeCapability{}}
 	cfg, settingsErr := a.dshSettings("", "")
 	out.Installed = settingsErr == nil

@@ -83,7 +83,7 @@ def isolated_environment(root, pg_bin):
                GOSUMDB="off", GOFLAGS="-mod=readonly", XCRUN_NOCACHE="1",
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                GIT_TERMINAL_PROMPT="0", ATO_INTEGRATION_GIT="1",
-               ATO_MATRIX_PYTHON=sys.executable, PYTHONDONTWRITEBYTECODE="1",
+               PYTHONDONTWRITEBYTECODE="1",
                LC_ALL="en_US.UTF-8")
     return env
 

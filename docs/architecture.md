@@ -1,8 +1,7 @@
 # ATO v2 Architecture
 
 ATO uses the same task IDs and operations for standalone tasks, parents, children,
-and final acceptance. The host CLI and core runtime use the standard library.
-REST, MCP, and the PostgreSQL cluster have optional dependencies.
+and final acceptance. The Go executable includes the CLI, REST and MCP transports, and PostgreSQL cluster support.
 
 ## Task contracts and execution
 
@@ -42,8 +41,8 @@ flowchart TD
   characters and use the same task limits and defaults. Operation arguments
   define tool and request shapes and shallow validation. Workers, reviewers and
   independent checks use the same Observer policy across all entrypoints.
-  [Observer execution policy](observer-execution-policy.md) · [Specification](../ato/spec.py) ·
-  [Discovery](../ato/task_contract.py) · [Arguments](../ato/task_arguments.py)
+  [Observer execution policy](observer-execution-policy.md) · [Specification](../internal/contract/spec.go) ·
+  [Discovery](../internal/contract/schema.go) · [Arguments](../internal/contract/operations.go)
 - The local task application prepares and applies standalone submit, resume,
   STOP, answer, and acceptance. The CLI supplies files, foreground options,
   and optional injected runners. REST and MCP authorize repository aliases,
@@ -51,15 +50,15 @@ flowchart TD
   receipts. Both use the same local request journal when a key is present.
   Scope and binding checks precede receipt replay. The journal checks recorded
   requests before new-intent preflight, records intent before effects, and
-  keeps uncertain writes unresolved. [Application](../ato/local_application.py) ·
-  [Request journal](../ato/request_journal.py)
+  keeps uncertain writes unresolved. [Application](../internal/application) ·
+  [Request journal](../internal/storage/sqlite)
 - Parent task interfaces resolve child selectors, prepare control arguments,
   and project evidence. The DAG engine owns dependency order, frozen placement,
   capacity, and product authorization. Local controls use the SQLite workflow
   journal and host locks. Cluster controls enqueue fenced commands in the
   PostgreSQL authority. Remote reads go to the frozen execution node and may
-  report unavailable evidence or unknown execution. [Interfaces](../ato/workflows/interfaces.py) ·
-  [DAG engine](../ato/workflows/engine.py) · [Parent and child tasks](parent-child-tasks.md)
+  report unavailable evidence or unknown execution. [Interfaces](../internal/ports) ·
+  [DAG engine](../internal/parent/engine.go) · [Parent and child tasks](parent-child-tasks.md)
 - The task executor runs the worker, independent checks, guardrails, review,
   and settlement for one execution. The final verifier checks and reviews the
   integrated product directly. Adapters handle each provider's invocation,
@@ -67,7 +66,7 @@ flowchart TD
   liveness evidence. An opted-in standalone task freezes a verified product
   before publishing a Git commit. Local execution uses the same task/run store
   as verification. For cluster execution the bound node reconciles publication
-  under the shared task lease. [Task executor](../ato/executor.py) ·
+  under the shared task lease. [Task executor](../internal/runtime/executor.go) ·
   [Host Git finalization](host-git-finalization.md)
 
 ## State storage
@@ -93,8 +92,8 @@ The host runtime defaults to `$ATO_HOME/v2/` under `~/.local/share/ato/v2/`.
    `ato/<task_id>` while retaining the worktree. Cleanup retains the verified
    commit for opted-in tasks and uses the existing retention flow otherwise.
 2. **AGY/CLI default writable sandbox**: Codex workers default to `--sandbox workspace-write -c approval_policy="never"` unless overridden by a verified Codex controller session; read-only reviewers enforce `--sandbox read-only` or the [host outer sandbox](ubuntu.md).
-3. **Mutation tripwire**: `ato/reviewer.py` hashes the full worktree before and after every review turn and fails closed with `MUTATION_VIOLATION` if any file changed.
-4. **PID-reuse-safe termination**: `ato/process.py` records process birth identities and probes child exit without reaping before signaling process groups.
+3. **Mutation tripwire**: `internal/runtime/review.go` hashes the full worktree before and after every review turn and fails closed with `MUTATION_VIOLATION` if any file changed.
+4. **PID-reuse-safe termination**: `internal/platform` records process birth identities and probes child exit without reaping before signaling process groups.
 5. **Non-blocking advisory Watchdog & notifications**: Completion, question, failure, and watchdog notices use independent deduplication keys in SQLite so advisory alerts never head-of-line block business notifications.
 
 ## Verification evidence
@@ -128,7 +127,7 @@ records are committed in the same transaction as the blocked settlement.
 The Observer dispatches session notices to verified Codex origins through the
 Codex-specific `codex queue --thread … --message …` transport. AGY-origin
 notices record `unsupported` and the session can query ATO status by Task ID.
-[Observer routing](../ato/observer.py) · [Codex queue](../ato/codex_notify.py) · [Origin receipt](../ato/executor.py)
+[Observer routing](../internal/transport/host/observer.go) · [Codex queue](../internal/observer) · [Origin receipt](../internal/runtime/executor.go)
 
 The dispatch audit observed that AGY's `--conversation` with `--print` starts an
 agent turn. The existing AGY reviewer uses that active route to submit prompts.
@@ -137,12 +136,12 @@ no verified passive inbox transport. Passive same-session delivery requires a
 supported AGY enqueue operation that verifies the target session, returns a
 delivery receipt, and can enqueue without starting an agent turn. ATO would
 need an adapter for that operation under its existing notification policy.
-[AGY reviewer invocation](../ato/adapters/agy.py) · [Origin detection](../ato/config.py)
+[AGY reviewer invocation](../internal/provider/reviewer.go) · [Origin detection](../internal/transport/host/codex_session.go)
 
 
 ## Joint review
 
-`ato/joint_review.py` coordinates 2–8 named sequential members through the existing
+`internal/provider/team.go` coordinates 2–8 named sequential members through the existing
 read-only adapters. `review_groups` and `review_members` preserve partial results;
 a transaction writes the complete host aggregate to `reviews`. All-approve is
 required, together with matching product/configuration, owner identity, STOP and

@@ -11,7 +11,7 @@ channels in this scope change. External schedulers and Git event handlers
 submit ordinary authorized task requests. Execution dependencies, delivery
 receipts, artifact handoff, and independent acceptance remain task concerns.
 
-Go (`cmd/` and `internal/`) is the primary active runtime. Keep concise docs in `docs/`, Go tests alongside packages and in `internal/integrationtests/`, and legacy v2.4.0 Python compatibility code in `ato/`.
+Go (`cmd/` and `internal/`) is the sole ATO runtime. Keep concise docs in `docs/` and Go tests alongside packages and in `internal/integrationtests/`.
 Never commit task state, native conversation history, credentials, or operator evidence.
 Preserve isolated Git worktrees, independent host checks, opt-in guardrails, read-only reviewer mutation tripwires, PID-reuse-safe process-group cleanup, and AGY/CLI default `workspace-write` Codex execution.
 

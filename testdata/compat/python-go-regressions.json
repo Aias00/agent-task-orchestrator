@@ -246,30 +246,6 @@
     "reason": "The workflow provider boundary resolved the earlier choice between default and configuration-only filtering. Both the launcher and the provider strip host database credentials by default. A synthetic Pi worker launch checks all four libpq names and their exact-value aliases with and without explicit configuration, drops the Claude session, and retains KEEP."
   },
   {
-    "python_id": "test_code_slimming.LauncherTests.test_entrypoints_import_without_optional_dependencies",
-    "status": "added-go",
-    "targets": [
-      "internal/transport/cli::TestPythonEntrypointsImportWithoutServerExtras"
-    ],
-    "reason": "Go verifies that the real CLI, standalone and cluster entrypoints import while Uvicorn, AnyIO, MCP, Starlette and psycopg are all absent. Requires an isolated Python 3.12+ interpreter with site packages disabled."
-  },
-  {
-    "python_id": "test_code_slimming.LauncherTests.test_listener_options_and_tls_pair_remain_distinct",
-    "status": "added-go",
-    "targets": [
-      "internal/transport/cli::TestPythonListenerTCPOptionsAndTLS"
-    ],
-    "reason": "Go checks the exact TCP options sent by both Python launchers, the normalized port, cluster-only TLS forwarding and rejection of each incomplete TLS pair and invalid port before Uvicorn runs. Requires Python 3.12+ with a Uvicorn call recorder."
-  },
-  {
-    "python_id": "test_code_slimming.LauncherTests.test_logging_keeps_cluster_only_psycopg_suppression",
-    "status": "added-go",
-    "targets": [
-      "internal/transport/cli::TestPythonLoggingSuppressionByServiceRole"
-    ],
-    "reason": "Go checks logger selection in order, CRITICAL levels, NullHandlers and propagation on real Python loggers, including whether psycopg reaches the root logger for each launcher. Requires Python 3.12+."
-  },
-  {
     "python_id": "test_code_slimming.ProjectionTests.test_authentication_compares_every_digest_even_after_a_match",
     "status": "added-go",
     "targets": [
@@ -359,14 +335,6 @@
       "cmd/ato::TestControllerStdioHostTemplate"
     ],
     "reason": "Loads the shipped template with a synthetic bot credential and the stdio host defaults, checks principal scopes and credential removal from worker environment, calls repositories over the real stdio MCP command, and verifies HTTP template byte parity, operator/coordinator scopes, and host-policy validation. No Python interpreter is needed."
-  },
-  {
-    "python_id": "test_controller_bundle.ControllerBundleTests.test_wheel_manifest_contains_entire_skill_and_relative_links_resolve",
-    "status": "added-go",
-    "targets": [
-      "cmd/ato::TestControllerWheelManifest"
-    ],
-    "reason": "Parses pyproject.toml in Go to check the empty base dependencies, every skill file's wheel data-files destination, and relative Markdown link targets in the source and wheel layout. No Python interpreter or wheel build is needed for this manifest check."
   },
   {
     "python_id": "test_core_and_store.CoreAndStoreTests.test_admission_retries_after_sqlite_busy_timeout",
@@ -694,10 +662,9 @@
       "internal/provider::TestProviderMigrationDSHDoctorAndDispatch/registered",
       "internal/provider::TestProviderMigrationDSHDoctorAndDispatch/unregistered",
       "internal/provider::TestProviderMigrationDSHDoctorAndDispatch/unverified",
-      "internal/provider::TestProviderMigrationDSHDoctorAndDispatch/offline",
-      "internal/transport/node::TestV1HealthReportsLocalDSHFactsAndUnavailableModes"
+      "internal/provider::TestProviderMigrationDSHDoctorAndDispatch/offline"
     ],
-    "reason": "Passive doctor skips version execution; active local DSH facts use an isolated fake installation fingerprint and never invoke a provider. Node-style placement and dispatch admit the default or registered model in the accepted mode, and reject unknown aliases, unverified mode and offline policy before launch. Protocol 1 emits the observed modes."
+    "reason": "Passive doctor skips version execution; active local DSH facts use an isolated fake installation fingerprint and never invoke a provider. Node-style placement and dispatch admit the default or registered model in the accepted mode, and reject unknown aliases, unverified mode and offline policy before launch."
   },
   {
     "python_id": "test_dsh_worker.DshWorkerTests.test_mixed_workflow_admits_each_worker_at_its_own_site",
@@ -1665,22 +1632,6 @@
     "reason": "Checks schema enums, finding token and line patterns, length bounds, individual invalid field paths, duplicate IDs, verdict rules, list item paths and Unicode character-count limits."
   },
   {
-    "python_id": "test_pi_and_install.PiWorkerAndInstallTests.test_install_sh_syntax_decoy_defense_and_editable_install",
-    "status": "added-go",
-    "targets": [
-      "cmd/ato::TestPythonInstallShellAndDistribution"
-    ],
-    "reason": "Checks shell syntax and stdin decoy refusal, then runs the real installer in clean editable and installed modes and verifies launcher execution, import locations, copied skill bytes, file modes, the installed Pi guard, and the absence of a legacy integrations directory. Requires Python 3.12+ with venv and ensurepip for the real offline install."
-  },
-  {
-    "python_id": "test_pi_and_install.PiWorkerAndInstallTests.test_install_switches_modes_and_quotes_launcher",
-    "status": "added-go",
-    "targets": [
-      "cmd/ato::TestPythonInstallModeSwitchAndQuotedLauncher"
-    ],
-    "reason": "Runs installed-to-editable-to-installed transitions in a quoted venv path, checks launcher versions and inert substitution markers, import locations, the .pth and copied package, stale metadata and skill removal, and launcher and skill permissions. Requires Python 3.12+ with venv and ensurepip for the real offline install."
-  },
-  {
     "python_id": "test_pi_and_install.PiWorkerAndInstallTests.test_pi_path_guard_with_node",
     "status": "added-go",
     "targets": [
@@ -1729,14 +1680,6 @@
       "internal/provider::TestPiBatchLifecycle/malformed"
     ],
     "reason": "Malformed Pi output fails with the structured-result protocol diagnostic, using the Go adapter’s public error code."
-  },
-  {
-    "python_id": "test_pi_and_install.PiWorkerAndInstallTests.test_v2_package_has_no_circular_top_level_imports",
-    "status": "added-go",
-    "targets": [
-      "cmd/ato::TestPythonPackageTopLevelImportsAreAcyclic"
-    ],
-    "reason": "Enumerates the Python package and checks top-level import cycles with a graph and assertions in Go, including a synthetic cycle and a deferred import. Requires Python 3.12+ only to read the real Python AST."
   },
   {
     "python_id": "test_postgres_fixture_cleanup.PostgresFixtureCleanupTests.test_keep_ambiguous_segment_and_report",
@@ -2186,10 +2129,9 @@
     "python_id": "test_server_service.ServiceTests.test_missing_optional_dependencies_and_stdio_errors_are_actionable",
     "status": "added-go",
     "targets": [
-      "internal/transport/cli::TestPythonMissingServerExtrasAndMCPStdioUsage",
       "cmd/ato::TestMCPStdioUsageBeforeBootstrap"
     ],
-    "reason": "Go verifies the missing MCP distribution produces UNSUPPORTED_CAPABILITY with the server extra install hint on Python 3.12+, and verifies that missing stdio configuration exits 2 with a USAGE envelope on stderr and empty stdout through both CLI implementations."
+    "reason": "The Go CLI rejects missing stdio configuration before bootstrap with an actionable usage error. The former Python SDK install check is retired."
   },
   {
     "python_id": "test_server_service.ServiceTests.test_repo_and_question_authorization_before_any_effect",
@@ -2622,19 +2564,17 @@
     "python_id": "test_unix_listener.UnixListenerTests.test_uvicorn_receives_open_socket_and_failure_cleans_up",
     "status": "added-go",
     "targets": [
-      "internal/transport/cli::TestPythonUvicornReceivesOpenUnixSocketAndCleansUpOnFailure",
       "internal/transport/cli::TestServiceUnixOwnershipLifecycle"
     ],
-    "reason": "Go checks the exact Uvicorn Config, a single open AF_UNIX descriptor with the requested pathname passed to Server.run, and descriptor close and pathname removal after the startup error. The Uvicorn handoff requires Python 3.12+ with a Uvicorn call recorder. The existing Go HTTP test covers native socket ownership and cleanup."
+    "reason": "The native Go listener tracks ownership and removes its Unix socket after exit. The Uvicorn-specific behavior is retired."
   },
   {
     "python_id": "test_unix_listener.UnixListenerTests.test_uvicorn_signal_replay_happens_after_cleanup",
     "status": "added-go",
     "targets": [
-      "internal/transport/cli::TestPythonUvicornReplaysSignalAfterUnixSocketCleanup",
       "internal/transport/cli::TestServiceUnixOwnershipLifecycle"
     ],
-    "reason": "Go checks that SIGTERM first sets should_exit, then reaches the previous handler exactly once after descriptor close and pathname removal. Signal replay requires Python 3.12+ with a controlled Uvicorn run callback and real signals. The existing Go HTTP test covers native cancellation and cleanup."
+    "reason": "The native Go listener tracks ownership and removes its Unix socket after exit. The Uvicorn-specific behavior is retired."
   },
   {
     "python_id": "test_verification_settlement.VerificationSettlementTests.test_checks_only_requires_review_for_the_exact_product_and_config",

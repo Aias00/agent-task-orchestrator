@@ -140,7 +140,7 @@ more consecutive settled worker runs with the same recorded timeout. A new
 run uses the Observer policy regardless of the frozen value.
 [Observer execution policy](observer-execution-policy.md)
 
-The `pi` worker runs `pi --mode json --print` under the [outer sandbox](ubuntu.md) with `pi-path-guard.mjs` (see [ato/adapters/pi.py](../ato/adapters/pi.py)).
+The `pi` worker runs `pi --mode json --print` under the [outer sandbox](ubuntu.md) with `pi-path-guard.mjs` (see [internal/provider/assets/pi-path-guard.mjs](../internal/provider/assets/pi-path-guard.mjs)).
 
 Cursor is supported only as a worker (`"agent": {"kind": "cursor"}`), with no
 Cursor coordinator/controller or reviewer. Executable lookup uses `ATO_CURSOR_BIN`,

@@ -42,7 +42,7 @@ func (g *Gateway) presentReviews(page ports.ReviewPage, req ports.ReviewsRequest
 	if req.Target.ChildTaskID != nil {
 		id = *req.Target.ChildTaskID
 	}
-	view := presentation.LegacyNodeReviews(page, req, id)
+	view := presentation.ReviewDetails(page, req, id)
 	view["has_more"] = page.HasMore
 	return view
 }

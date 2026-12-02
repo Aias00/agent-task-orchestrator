@@ -765,3 +765,32 @@ func (s *Store) ClaimGraphRepair(ctx context.Context, id ports.TaskID, owner por
 	})
 	return
 }
+
+func requireParentOwner(ctx context.Context, tx pgx.Tx, p clusterParent, node ports.NodeBinding) error {
+	return requireParentGrant(ctx, tx, p.Task.Owner, node.Node, p.Task.Repository.Alias, "control")
+}
+
+func requireParentGrant(ctx context.Context, tx pgx.Tx, principal ports.PrincipalID, node ports.NodeID, repo ports.RepoAlias, scope string) error {
+	var allowed bool
+	err := tx.QueryRow(ctx, `SELECT COALESCE(
+		(policy->'principals'->$1::text->'scopes') ? $4::text AND
+		(policy->'principals'->$1::text->'grants'->$2::text) ? $3::text, false)
+		FROM ato_cluster.meta WHERE singleton`, principal, node, repo, scope).Scan(&allowed)
+	if err == nil && !allowed {
+		return record.Error(ports.ErrForbidden)
+	}
+	return err
+}
+
+func requireParentLaunchSlot(ctx context.Context, tx pgx.Tx, id ports.TaskID, name string, node ports.NodeID) error {
+	if err := requireAdmission(ctx, tx); err != nil {
+		return err
+	}
+	var reserved bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ato_cluster.workflow_slots
+		WHERE workflow_id=$1 AND name=$2 AND node_id=$3)`, id, name, node).Scan(&reserved)
+	if err == nil && !reserved {
+		return record.Error(ports.ErrNodeCapacity)
+	}
+	return err
+}
