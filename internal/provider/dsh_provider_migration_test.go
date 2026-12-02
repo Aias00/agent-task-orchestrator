@@ -245,7 +245,7 @@ func TestProviderMigrationDSHDoctorAndDispatch(t *testing.T) {
 		t.Fatalf("DSH installation: %s (%v)", fingerprint, err)
 	}
 	cfg.VerifiedModes[ports.SandboxWorkspaceWrite] = fingerprint
-	report, err := a.LegacyDSHCapabilities(t.Context())
+	report, err := a.dshCapabilities(t.Context())
 	if err != nil || report.ProtocolCompatible == nil || !*report.ProtocolCompatible || !report.Modes[ports.SandboxWorkspaceWrite].Available ||
 		report.Modes[ports.SandboxReadOnly].Available || len(report.Models) != 2 || workerCalls != 0 {
 		t.Fatalf("DSH doctor: %+v (%v)", report, err)

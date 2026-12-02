@@ -80,10 +80,7 @@ The [regression map](testdata/compat/python-go-regressions.json) and
 Run the checker tests with `go test -count=1 ./tests/audit` using Python 3.12
 or newer. The Go race suite in CI also runs these tests.
 The final legacy suite also had 29 later default tests outside this inventory.
-The map cites the Go tests for 381 IDs. The other 34 retain an explicit behavior
-or permission decision. Go is the regression entry point for the 23 migrated
-tests covering native evidence, PostgreSQL fixture cleanup, controller templates,
-installation and service launchers.
+The map cites Go regressions. The decisions also identify retired Python distribution and launcher tests.
 
 Capture real test events with the isolated runner. Save the output in a
 temporary directory with the platform in the filename.
@@ -108,75 +105,29 @@ The checker requires the exact test and its package to pass on each applicable
 platform and fixture. The Tests workflow runs the audit on pushes, pull requests
 and manual runs by default. Manual runs retain the `regression_audit` input.
 
-Nine of the migrated Go tests use Python 3.12+ to exercise the Python
-distribution. The two installer tests require `venv` and `ensurepip`, and the
-import-cycle test reads Python's AST. Six service tests exercise imports
-without extras, TCP/TLS options, logging, dependency and stdio diagnostics,
-and Unix socket failure and signal handling against the real Python launchers.
-The other fourteen use Go and synthetic local fixtures.
-
 ## Installation
 
-Go (`cmd/ato`, `cmd/ato-webhook`) is the primary active runtime on `main` (including the collaboration workbench, project resources, team workflows, triggers, and VCS delivery). See [Go packaging and installation](packaging/go/README.md) or build from source with Go (matching `go.mod`) and Git:
+ATO and its webhook listener are Go executables. Install Git, the Go toolchain specified in [go.mod](go.mod), and the provider CLI for your workers. To install from a local checkout:
 
 ```sh
-go build ./cmd/ato ./cmd/ato-webhook
+sh ./install.sh --skills-dir "$HOME/.codex/skills"
+export PATH="$HOME/.local/bin:$PATH"
+ato --version
 ```
 
-The legacy Python v2.4.0 runtime (`ato/`, `install.sh`) remains in compatibility mode and requires macOS or Ubuntu 24.04 LTS, Git, and Python 3.12+ (zero third-party core dependencies). Install the CLI for your chosen worker separately.
+The installer places `ato` and `ato-webhook` in `~/.local/bin`. Use `--bin-dir PATH` to choose another directory. For a versioned binary bundle, follow the [Go release installation guide](packaging/go/README.md).
 
-### Latest from GitHub `main`
-
-```sh
-curl -fsSL https://app.aias.eu.org/ato | sh
-```
-
-The short URL redirects to the GitHub installer. You can also use the direct URL.
+To build from GitHub:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Aias00/agent-task-orchestrator/main/install.sh | sh
 ```
 
-### Pin a version
-
-Set `ATO_INSTALL_REF` on the installer process to fetch a specific tag. Use the same tag in the URL to pin the installer script too.
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/Aias00/agent-task-orchestrator/v2.4.0/install.sh \
-  | ATO_INSTALL_REF=refs/tags/v2.4.0 sh
-```
-
-Existing task databases require an explicit SQLite v5 → v6 notification migration
-for v2.4.0. Drain and stop old writers before switching versions; follow the
-[upgrade and rollback instructions](docs/confirmed-fixes-implementation.md#sqlite-v5-到-v6).
-Behavior tests for this release have not been run; see the
-[release notes](docs/release-v2.4.0.md).
-
-### Install from a local checkout
-
-```sh
-sh ./install.sh --editable --skills-dir "$HOME/.codex/skills"
-```
-
-The launcher is installed in `~/.local/bin` by default.
-
-```sh
-export PATH="$HOME/.local/bin:$PATH"
-ato --version
-```
-
-Re-run your chosen install command to update a regular installation. For an editable installation, update the checkout. If the Observer is already running, restart it to load the updated code.
-
-```sh
-ato system observer-stop
-ato system observer-start
-ato system status
-```
+Set `ATO_INSTALL_REF` on the installer process to select a Go release tag or commit. To pin the installer too, use the same revision in the URL. Restart running services after replacing their executables.
 
 ## Optional distributed control plane
 
-The default local SQLite mode remains unchanged. The optional `.[cluster]` extra
-adds a shared PostgreSQL authority, multiple independent task-lease schedulers,
+ATO uses SQLite locally. Cluster mode adds a shared PostgreSQL authority, multiple independent task-lease schedulers,
 and explicitly selected HTTP(S) execution nodes. Each task's worker, host checks
 and all reviewers run on one node; controllers need no local repository mount.
 No Tailscale dependency is required.
@@ -199,19 +150,19 @@ Optional HTTP REST (`/api/v1`) and official MCP Streamable HTTP (`/mcp`) share o
 listener and the existing ATO engine. On the later deployment host:
 
 ```sh
-sh ./install.sh --server
+sh ./install.sh
 # Configure repository aliases, scopes and token environment variables first:
 ato serve --config /path/to/server.json
 # Local MCP clients may instead use an explicit configured stdio principal:
 ato mcp --stdio --config /path/to/server.json
 ```
 
-The Go listeners default to `127.0.0.1:8787` (`ato serve`), `127.0.0.1:8788` (`ato cluster serve`), and `127.0.0.1:8799` (`ato node serve`). The legacy Python `ato serve` defaults to `127.0.0.1:8765`. Both HTTP entrypoints require bearer
+The Go listeners default to `127.0.0.1:8787` (`ato serve`), `127.0.0.1:8788` (`ato cluster serve`), and `127.0.0.1:8799` (`ato node serve`). Both HTTP entrypoints require bearer
 authentication; human answers use a separate token from bot control. Submission
 is for trusted controllers because task specs authorize executable work/checks.
 See [MCP/API deployment and usage](docs/mcp-api.md) and the
-[safe host configuration example](docs/server-config.example.json) for optional
-dependency installation, TLS proxy policy, REST/SDK examples and crash-safe
+[safe host configuration example](docs/server-config.example.json) for
+TLS proxy policy, REST/SDK examples and crash-safe
 idempotency limitations. Poll task status and inbox through the management API.
 The separate Go webhook listener accepts Feishu commands and can reply with task receipts, status and input acknowledgments.
 See the [Feishu webhook operator guide](docs/feishu-webhook.md).

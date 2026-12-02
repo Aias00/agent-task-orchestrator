@@ -45,7 +45,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	stdio := fs.Bool("stdio", false, "")
 	parentNotices := fs.Bool("parent-notifications", false, "deliver parent status summaries and exceptions from this controller host")
 	confirm := fs.Bool("confirm", false, "")
-	targetSchema := fs.Int("target-schema", 0, "PG schema required by Python v2.4.0")
+
 	jsonArgs := fs.String("args", "{}", "collaboration arguments as JSON or @file")
 	expected := fs.String("expected-policy-sha256", "", "")
 	var full, internal bool
@@ -70,7 +70,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	if op == ports.OpStatus {
 		fs.BoolVar(&overview, "overview", false, "Show a compact parent task table")
 	}
-	if action != "project-migrate" && action != "serve" && action != "mcp" && action != "init" && action != "migrate" && action != "configure" && action != "scheduler" && action != "rollback-check" {
+	if action != "project-migrate" && action != "serve" && action != "mcp" && action != "init" && action != "migrate" && action != "configure" && action != "scheduler" {
 		if _, ok := catalog.Metadata(op); !ok {
 			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 		}
@@ -103,8 +103,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		fs.BoolFunc(strings.ReplaceAll(name, "_", "-"), "", func(v string) error { args[name] = v == "true"; return nil })
 	}
 	if fs.Parse(argv[1:]) != nil || fs.NArg() != 0 || *config == "" ||
-		*parentNotices && action != "scheduler" ||
-		action != "rollback-check" && *targetSchema != 0 || action == "rollback-check" && (!*confirm || *targetSchema == 0) {
+		*parentNotices && action != "scheduler" {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
 	if action == "serve" {
@@ -142,9 +141,6 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		return emitValue(opts, report, err)
 	case "migrate":
 		report, err := cfg.Store.Migrate(ctx, *confirm)
-		return emitValue(opts, report, err)
-	case "rollback-check":
-		report, err := cfg.Store.CheckPythonRollback(ctx, *targetSchema, *confirm)
 		return emitValue(opts, report, err)
 	case "configure":
 		report, err := cfg.Store.Configure(ctx, ports.SHA256(*expected), *confirm)

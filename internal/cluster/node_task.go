@@ -351,16 +351,6 @@ func (n *Node) settleRetained(ctx context.Context, l ports.TaskLease, t ports.Cl
 }
 
 func (n *Node) Reconcile(ctx context.Context, binding ports.NodeBinding, l ports.TaskLease) (ports.StatusView, error) {
-	return n.reconcile(ctx, binding, l, false)
-}
-
-// ReconcileLegacy persists the observation under the same host lock as the
-// local read. The v1 scheduler expects the node to perform that settlement.
-func (n *Node) ReconcileLegacy(ctx context.Context, binding ports.NodeBinding, l ports.TaskLease) (ports.StatusView, error) {
-	return n.reconcile(ctx, binding, l, true)
-}
-
-func (n *Node) reconcile(ctx context.Context, binding ports.NodeBinding, l ports.TaskLease, settle bool) (ports.StatusView, error) {
 	var out ports.StatusView
 	if err := n.verifyBinding(binding, false); err != nil {
 		return out, err
@@ -470,28 +460,7 @@ func (n *Node) reconcile(ctx context.Context, binding ports.NodeBinding, l ports
 		}
 		out, err = n.Runtime.InspectStandalone(ctx, t)
 	}
-	if err == nil && settle {
-		// The v1 controller expects reconciliation to settle a proved
-		// pre-dispatch absence as blocked. Unknown and stopped stay fenced.
-		if out.Task.State == "queued" && out.Run == nil {
-			fields, err := record.Decode[record.Object](string(out.Document))
-			if err != nil {
-				return out, err
-			}
-			execution := record.Get[record.Object](fields, "execution")
-			if record.Get[string](execution, "state") == "idle" && record.Get[bool](execution, "verified") {
-				out.Task.State = "blocked"
-				if err := fields.Set("status", out.Task.State); err != nil {
-					return out, err
-				}
-				out.Document, err = contract.Encode(fields)
-				if err != nil {
-					return out, err
-				}
-			}
-		}
-		err = n.Authority.SettleCommand(ctx, ports.ClusterSettlement{Lease: l, Snapshot: &out})
-	}
+
 	return out, err
 }
 

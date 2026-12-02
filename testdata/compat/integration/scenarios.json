@@ -39,7 +39,7 @@
       ],
       "path": "contract → SQLite → ReplayTask; REST → Gateway → Application → contract",
       "fault_and_assertions": "Legacy canonical bytes/digest and timeout, tampered digest, duplicate JSON, current digest comparison",
-      "coverage_boundary": "Static golden from compatibility fixture. Running the Python producer and comparing emitted historical ledgers needs separate authorization."
+      "coverage_boundary": "Frozen contract and replay fixtures."
     },
     {
       "id": "C02",
@@ -71,17 +71,7 @@
       ],
       "path": "CLI/REST → Gateway → LocalTrust → SQLite; Node v2 → cluster.Node → identity/codec; REST → parent selector",
       "fault_and_assertions": "Hidden repository, wrong protocol or node instance, foreign child selection and active typed route",
-      "coverage_boundary": "Fixture-level authority checks. Legacy wire sources are retained for historical reference under historical_wire_test_sources.",
-      "historical_wire_test_sources": [
-        {
-          "file": "internal/integrationtests/cluster_test.go",
-          "symbol": "TestC02LegacyNodeWireStandalone"
-        },
-        {
-          "file": "internal/storage/postgres/authority_test.go",
-          "symbol": "TestLegacyParentMemberUsesPinnedScopeLeaseAndSlot"
-        }
-      ]
+      "coverage_boundary": "Fixture-level authority and identity checks for the current node protocol."
     },
     {
       "id": "C03",
@@ -633,13 +623,7 @@
       ],
       "path": "cluster.Scheduler → RPCClient → in-process transport; optional private PostgreSQL → scheduler",
       "fault_and_assertions": "Competing controller, stale epoch, ambiguous apply, reconcile-only, actual capacity remains reserved in PG fixture",
-      "coverage_boundary": "Default uses an in-process lease authority. ATO_INTEGRATION_POSTGRES=1 adds a disposable socket-only PostgreSQL. No external cluster or DSN.",
-      "historical_wire_test_sources": [
-        {
-          "file": "internal/cluster/node_legacy_parent_test.go",
-          "symbol": "TestLegacyWorkflowReplaysRetainedRunAfterLostFence"
-        }
-      ]
+      "coverage_boundary": "Default uses an in-process lease authority. ATO_INTEGRATION_POSTGRES=1 adds a disposable socket-only PostgreSQL. No external cluster or DSN."
     },
     {
       "id": "C16",
@@ -782,10 +766,5 @@
       "coverage_boundary": "No actual binary replacement or package install. Authorized staging and old owner process verification remain separate."
     }
   ],
-  "execution": "not_run",
-  "wire_fixtures": [
-    "node-v1-hidden-repo.json",
-    "node-v1-wrong-node.json",
-    "node-v1-workflow-query.json"
-  ]
+  "execution": "not_run"
 }

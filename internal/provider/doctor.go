@@ -275,7 +275,7 @@ func (a Adapter) ValidatePlacement(ctx context.Context, spec ports.FrozenSpec, v
 			if policy.NetworkAccess != nil && !*policy.NetworkAccess || len(policy.WritableRoots) != 0 {
 				return contract.Error(ports.ErrUnsupportedCapability, nil)
 			}
-			facts, err := a.LegacyDSHCapabilities(ctx)
+			facts, err := a.dshCapabilities(ctx)
 			if err != nil {
 				return err
 			}

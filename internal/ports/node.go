@@ -231,17 +231,17 @@ type NodeJournal interface {
 }
 
 type NodeEvidenceRequest struct {
-	TaskID         TaskID
-	Operation      Operation
-	Status         *StatusRequest
-	Diff           *DiffRequest
-	Trace          *TraceRequest
-	Reviews        *ReviewsRequest
-	Inbox          *InboxRequest
-	Evidence       *EvidenceRequest
-	Artifact       *ArtifactReadRequest
-	LegacyWorkflow bool             `json:"-"`
-	Activity       *ActivityBinding `json:",omitempty"`
+	TaskID    TaskID
+	Operation Operation
+	Status    *StatusRequest
+	Diff      *DiffRequest
+	Trace     *TraceRequest
+	Reviews   *ReviewsRequest
+	Inbox     *InboxRequest
+	Evidence  *EvidenceRequest
+	Artifact  *ArtifactReadRequest
+
+	Activity *ActivityBinding `json:",omitempty"`
 
 	DecisionOccurrence string       `json:",omitempty"`
 	TimelinePrincipal  PrincipalID  `json:",omitempty"`
@@ -329,7 +329,7 @@ type NodeParentValidation struct {
 	Runtime      RuntimeInstance
 }
 
-// NodeRPC implementations on both sides map typed calls to wire v1. The
+// NodeRPC implementations on both sides map typed calls to wire v2. The
 // receiver loads durable authority and never treats DTOs as authority grants.
 type NodeRPC interface {
 	Health(context.Context, NodeBinding) (NodeObservation, error)

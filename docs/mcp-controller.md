@@ -32,10 +32,7 @@ arguments, envelopes, durable mutation recovery and authorized CLI mapping.
 | `templates/dsh-stdio.patch.yml`, `templates/dsh-http.patch.yml` | [DeepSeek Harness controller profile patches](../skills/ato/references/dsh-controller.md) |
 | `scripts/dsh_intent.py` | Private SQLite store for DSH mutation arguments, request keys and task IDs |
 
-`install.sh --skills-dir PATH` copies the entire bundle for either normal or
-editable installs; wheel data-files include the same files. Nothing auto-edits
-client settings. `--server` / `.[server]` remain opt-in; the core dependency list
-is empty. AGY secret injection and Grok Bot configuration are explicitly pending
+`install.sh --skills-dir PATH` installs the Go binaries and copies the controller bundle. AGY secret injection and Grok Bot configuration are explicitly pending
 manual checks in setup.md, not speculative runnable JSON.
 
 ## Qualification matrix

@@ -1,6 +1,6 @@
 # Future setup only; replace /srv/ato paths. See ../references/setup.md.
 [mcp_servers.ato]
-command = "/srv/ato/venv/bin/ato"
+command = "/srv/ato/bin/ato"
 args = ["mcp", "--stdio", "--config", "/srv/ato/server-stdio.json"]
 env_vars = ["ATO_SERVER_TOKEN_BOT"]
 

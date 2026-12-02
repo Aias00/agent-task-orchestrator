@@ -8,22 +8,13 @@ client matrix below. Other native controller connections remain untested.
 
 ## Host and distribution
 
-Core ATO remains dependency-free; MCP serving requires Python 3.12+ and the optional
-`.[server]` extra (official MCP SDK 2.3.x). From the selected release checkout:
+Install the Go CLI with its MCP server and controller skill from the selected checkout:
 
 ```sh
-# Later host setup only, not a command to update a live installation implicitly:
-sh ./install.sh --server --skills-dir /path/to/approved/skills
-# Or a private development environment:
-python3.12 -m venv .venv
-.venv/bin/python -m pip install -e '.[server]'
+sh ./install.sh --bin-dir /srv/ato/bin --skills-dir /path/to/approved/skills
 ```
 
-`--skills-dir` copies SKILL.md plus references/templates. It does not edit client
-settings. A wheel includes the same tree under
-`share/agent-task-orchestrator/skills/ato`. Copy/import the whole tree when a client
-supports skills, or explicitly attach SKILL.md and controller.md as instructions;
-these are not a promise that every client auto-discovers Codex skill locations.
+The skill directory contains SKILL.md, references, scripts and client templates. Import the whole directory when the client supports skills.
 
 For stdio copy `../templates/server-stdio.example.json` to a private host file,
 map `demo` to an existing Git root, and provision `ATO_SERVER_TOKEN_BOT` (at least
@@ -35,7 +26,7 @@ human credentials into a bot's process. Human answers use a separate authorized
 human process/channel; bots only relay linked questions.
 
 ```sh
-/srv/ato/venv/bin/ato mcp --stdio --config /srv/ato/server-stdio.json
+/srv/ato/bin/ato mcp --stdio --config /srv/ato/server-stdio.json
 ```
 
 For remote Streamable HTTP, deploy `ato serve --config /srv/ato/server.json` on the
@@ -168,8 +159,7 @@ does not establish that a running MCP service has been updated or tested.
 
 ## Optional cluster services
 
-For a separately authorized cluster deployment, use the optional `.[cluster]`
-extra and source checkout's `examples/cluster/` templates. Provision PostgreSQL
+For a separately authorized cluster deployment, use the Go binary and the source checkout's `examples/cluster/` templates. Provision PostgreSQL
 explicitly, run `ato cluster init`, start `ato node serve` on each worker with
 its own persistent ATO_HOME/CODEX_HOME and repository mappings, and run independent
 `ato cluster serve` plus `ato cluster scheduler` on each controller. An optional

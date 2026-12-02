@@ -32,12 +32,9 @@
           "runtime_status"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/runtime_status": "Python service and Go REST agree on valid-input scope denial. Compare the drain flag. drain also reopens both ledgers, replays a receipt and rejects changed intent."
+          "go:./internal/integrationtests#TestOperationMatrixPublic/runtime_status": "Assert REST scope denial. Check the drain flag. drain also reopens both ledgers, replays a receipt and rejects changed intent."
         },
-        "pending": "Compare cluster maintenance status, pending commands and live process identity under current grants.",
-        "differences": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/runtime_status": "Local REST data expresses the Python flag as maintenance.draining and the Go flag as Draining. The comparison projects the flag explicitly."
-        }
+        "pending": "Compare cluster maintenance status, pending commands and live process identity under current grants."
       },
       "binding": "runtime identity, drain, pending runs/commands",
       "go_source": [
@@ -75,12 +72,9 @@
           "runtime_drain"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/runtime_drain": "Python service and Go REST agree on valid-input scope denial. Compare the drain flag. drain also reopens both ledgers, replays a receipt and rejects changed intent."
+          "go:./internal/integrationtests#TestOperationMatrixPublic/runtime_drain": "Assert REST scope denial. Check the drain flag. drain also reopens both ledgers, replays a receipt and rejects changed intent."
         },
-        "pending": "Validate Go public controller drain/reopen with queued work and current scheduler ownership.",
-        "differences": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/runtime_drain": "Local REST mutation returns draining in Python and Draining in Go. The comparison also checks persistence and idempotency."
-        }
+        "pending": "Validate Go public controller drain/reopen with queued work and current scheduler ownership."
       },
       "binding": "admission flag and request receipt",
       "go_source": [
@@ -118,7 +112,7 @@
           "repositories"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/repositories": "Python service and Go REST agree on valid-input scope denial. Compare allowed alias or empty-list projection."
+          "go:./internal/integrationtests#TestOperationMatrixPublic/repositories": "Assert REST scope denial. Check allowed alias or empty-list projection."
         },
         "pending": "Exercise Go controller grant changes and per-node aliases against a temporary PG controller."
       },
@@ -158,7 +152,7 @@
           "validate"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/validate": "Python service and Go REST agree on valid-input scope denial. Compare authorized missing-task or ungranted-alias HTTP 404 and public error code.",
+          "go:./internal/integrationtests#TestOperationMatrixPublic/validate": "Assert REST scope denial. Check authorized missing-task or ungranted-alias HTTP 404 and public error code.",
           "go:./internal/integrationtests#TestC01HistoricalReplayAcrossSQLiteAndREST": "Go REST validates historical spec and rejects duplicate JSON.",
           "go:./internal/integrationtests#TestDeploymentHardeningLocalCLIParentValidateAndSubmit": "Validate a parent with a local path, submit without an alias and reject that request from REST."
         },
@@ -200,7 +194,7 @@
           "submit"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/submit": "Python service and Go REST agree on valid-input scope denial. Compare authorized missing-task or ungranted-alias HTTP 404 and public error code.",
+          "go:./internal/integrationtests#TestOperationMatrixPublic/submit": "Assert REST scope denial. Check authorized missing-task or ungranted-alias HTTP 404 and public error code.",
           "go:./internal/integrationtests#TestC04SubmitLossReplaysOriginalRun": "Lost Go submit reply reuses the original task/run.",
           "go:./internal/integrationtests#TestDeploymentHardeningLocalCLIParentValidateAndSubmit": "Validate a parent with a local path, submit without an alias and reject that request from REST.",
           "go:./internal/integrationtests#TestDSHParentInboxSurvivesOutageAndRequiresRegisteredMCPIdentity": "A registered synthetic DSH MCP principal gets an immutable parent origin."
@@ -243,7 +237,7 @@
           "list"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/list": "Python service and Go REST agree on valid-input scope denial. Compare allowed alias or empty-list projection.",
+          "go:./internal/integrationtests#TestOperationMatrixPublic/list": "Assert REST scope denial. Check allowed alias or empty-list projection.",
           "go:./internal/cluster#TestListUsesMemberIDsAndCurrentGrantsAcrossHistoricalPages": "Go controller read uses historical member IDs and current grants.",
           "go:./internal/integrationtests#TestC03HistoricalParentMemberPages": "Go local REST pages historical children and final, and rechecks current repository visibility.",
           "go:./cmd/ato#TestLocalListRepositoryPaths": "Go actual CLI lists only the selected canonical repository and enforces scoped aliases."
@@ -286,7 +280,7 @@
           "status"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/status": "Python service and Go REST agree on valid-input scope denial. Compare authorized missing-task or ungranted-alias HTTP 404 and public error code.",
+          "go:./internal/integrationtests#TestOperationMatrixPublic/status": "Assert REST scope denial. Check authorized missing-task or ungranted-alias HTTP 404 and public error code.",
           "go:./internal/integrationtests#TestC02TransportTaskBinding": "Go REST and local CLI reject unrelated task/child selection.",
           "go:./internal/storage/sqlite#TestHistoricalStatusFieldsAndDispatchRedaction": "Go historical rows retain run fields and redact dispatch details.",
           "go:./internal/integrationtests#TestRunEnvironment": "Check current run sampling, launch/worker witness, process groups, STOP and cleanup evidence.",
@@ -376,7 +370,7 @@
           "diff"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/diff": "Python service and Go REST agree on valid-input scope denial. Compare authorized missing-task or ungranted-alias HTTP 404 and public error code.",
+          "go:./internal/integrationtests#TestOperationMatrixPublic/diff": "Assert REST scope denial. Check authorized missing-task or ungranted-alias HTTP 404 and public error code.",
           "go:./internal/integrationtests#TestC13GitCASAndRESTDiff": "Go REST shows committed product diff after a Git CAS."
         },
         "pending": "Run bound cluster parent/default-final diff and compare redaction and cap at the public edge."
@@ -417,7 +411,7 @@
           "reviews"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/reviews": "Python service and Go REST agree on valid-input scope denial. Compare authorized missing-task or ungranted-alias HTTP 404 and public error code.",
+          "go:./internal/integrationtests#TestOperationMatrixPublic/reviews": "Assert REST scope denial. Check authorized missing-task or ungranted-alias HTTP 404 and public error code.",
           "go:./internal/presentation#TestPublicDTOPagingAndEvidence": "Go DTO read pagination and evidence shape."
         },
         "pending": "Compare actual Go REST/MCP cross-review section pages and optional historical diagnostics to Python."
@@ -460,7 +454,7 @@
           "<fixed PostgreSQL bin directory>"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/trace": "Python service and Go REST agree on valid-input scope denial. Compare authorized missing-task or ungranted-alias HTTP 404 and public error code.",
+          "go:./internal/integrationtests#TestOperationMatrixPublic/trace": "Assert REST scope denial. Check authorized missing-task or ungranted-alias HTTP 404 and public error code.",
           "go:./internal/integrationtests#TestC03TracePagesAndRevocation": "Go REST and evidence page task events with grant and cursor checks.",
           "go:./internal/integrationtests#TestRunTimeline": "Check fixed watermarks, exact event references, scope changes, source replacement and reconnection.",
           "go_pg:./internal/integrationtests#TestReferenceCrossAgent/two_nodes_partition_and_human_decision": "Continue a run from the same source after a partition and follow the linked run environment."
@@ -504,7 +498,7 @@
           "stop"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/stop": "Python service and Go REST agree on valid-input scope denial. Compare authorized missing-task or ungranted-alias HTTP 404 and public error code.",
+          "go:./internal/integrationtests#TestOperationMatrixPublic/stop": "Assert REST scope denial. Check authorized missing-task or ungranted-alias HTTP 404 and public error code.",
           "go:./internal/integrationtests#TestLocalControlsUseActiveRunWithHistoricalRuns": "Go bounds STOP to the active run.",
           "go:./internal/integrationtests#TestNodeV2MaintenanceEffectsAndReplay": "STOP fences a stale maintenance command and preserves its journal result."
         },
@@ -547,7 +541,7 @@
           "recover"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/recover": "Python service and Go REST agree on valid-input scope denial. Compare authorized missing-task or ungranted-alias HTTP 404 and public error code.",
+          "go:./internal/integrationtests#TestOperationMatrixPublic/recover": "Assert REST scope denial. Check authorized missing-task or ungranted-alias HTTP 404 and public error code.",
           "go:./internal/integrationtests#TestC07StopPreservesUnprovenCleanup": "Go STOP preserves unknown cleanup before reconciliation."
         },
         "pending": "Compare positive Go human reconciliation over public controller authority with wrong token and no implicit resume."
@@ -589,7 +583,7 @@
           "resume"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/resume": "Python service and Go REST agree on valid-input scope denial. Compare authorized missing-task or ungranted-alias HTTP 404 and public error code.",
+          "go:./internal/integrationtests#TestOperationMatrixPublic/resume": "Assert REST scope denial. Check authorized missing-task or ungranted-alias HTTP 404 and public error code.",
           "go:./internal/integrationtests#TestHistoricalLocalWorkflowReadmissionUsesAuthoritativeCheckpoint": "Go reads retained checkpoint, creates bound new run and preserves prior history."
         },
         "pending": "Exercise actual Go public resume on stopped parent and child in current PG with fresh epoch, and verify original run is retained."
@@ -631,7 +625,7 @@
           "input_add"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/input_add": "Python service and Go REST agree on valid-input scope denial. Compare authorized missing-task or ungranted-alias HTTP 404 and public error code.",
+          "go:./internal/integrationtests#TestOperationMatrixPublic/input_add": "Assert REST scope denial. Check authorized missing-task or ungranted-alias HTTP 404 and public error code.",
           "go:./internal/integrationtests#TestC04InputRequestLostResponse": "Go response-loss replay keeps exactly one revision."
         },
         "pending": "Compare Go public cluster append and exact node coverage on temporary PG, including optional native delivery."
@@ -673,7 +667,7 @@
           "input_list"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/input_list": "Python service and Go REST agree on valid-input scope denial. Compare authorized missing-task or ungranted-alias HTTP 404 and public error code.",
+          "go:./internal/integrationtests#TestOperationMatrixPublic/input_list": "Assert REST scope denial. Check authorized missing-task or ungranted-alias HTTP 404 and public error code.",
           "go:./internal/integrationtests#TestC04InputRequestLostResponse": "Go GET inputs sees one ordered revision after replay."
         },
         "pending": "Exercise Go public pagination from cluster authority after append, delayed node sync and reopening the controller."
@@ -714,7 +708,7 @@
           "receipts"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/receipts": "Python service and Go REST agree on valid-input scope denial. Compare authorized missing-task or ungranted-alias HTTP 404 and public error code.",
+          "go:./internal/integrationtests#TestOperationMatrixPublic/receipts": "Assert REST scope denial. Check authorized missing-task or ungranted-alias HTTP 404 and public error code.",
           "go:./internal/integrationtests#TestOperationMatrixParentReceipts": "Go public REST verifies exact child, parent-only access and per-consumer cursor after reopening the ledger."
         },
         "pending": "Compare current cluster receipt pagination and principal revocation through Go REST/MCP with temporary PG.",
@@ -758,7 +752,7 @@
           "receipt_ack"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/receipt_ack": "Python service and Go REST agree on valid-input scope denial. Compare authorized missing-task or ungranted-alias HTTP 404 and public error code.",
+          "go:./internal/integrationtests#TestOperationMatrixPublic/receipt_ack": "Assert REST scope denial. Check authorized missing-task or ungranted-alias HTTP 404 and public error code.",
           "go:./internal/integrationtests#TestOperationMatrixParentReceipts": "Go public REST rejects wrong cursor and receipt, replays same acknowledgement after reopen and preserves another consumer."
         },
         "pending": "Compare Go/Python cluster idempotency for changed ACK request intent and parent ownership with temporary PG.",
@@ -803,7 +797,7 @@
           "inbox"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/inbox": "Python service and Go REST agree on valid-input scope denial. Compare authorized missing-task or ungranted-alias HTTP 404 and public error code.",
+          "go:./internal/integrationtests#TestOperationMatrixPublic/inbox": "Assert REST scope denial. Check authorized missing-task or ungranted-alias HTTP 404 and public error code.",
           "go:./internal/integrationtests#TestLocalCLIInboxWithoutTaskKeepsNetworkTaskScope": "Go local global inbox and REST task scope differ intentionally."
         },
         "pending": "Compare cluster child/final question filtering after STOP and a revoked grant on a temporary controller."
@@ -907,7 +901,7 @@
           "answer"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/answer": "Python service and Go REST agree on valid-input scope denial. Compare authorized missing-task or ungranted-alias HTTP 404 and public error code.",
+          "go:./internal/integrationtests#TestOperationMatrixPublic/answer": "Assert REST scope denial. Check authorized missing-task or ungranted-alias HTTP 404 and public error code.",
           "go:./internal/integrationtests#TestC10QuestionRollbackAndAnswerBeforeBegin": "Go answer suppresses a claimed question notice and prevents send.",
           "go:./internal/integrationtests#TestReferenceCrossAgent/local_readback_and_retained_run": "Submit a Codex answer bound to a pending occurrence, then read its receipt in DSH and refresh pending items."
         },
@@ -952,7 +946,7 @@
           "<fixed PostgreSQL bin directory>"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/accept": "Python service and Go REST agree on valid-input scope denial. Compare authorized missing-task or ungranted-alias HTTP 404 and public error code.",
+          "go:./internal/integrationtests#TestOperationMatrixPublic/accept": "Assert REST scope denial. Check authorized missing-task or ungranted-alias HTTP 404 and public error code.",
           "go:./internal/integrationtests#TestDecisionReceipt/local_product": "Use the current product occurrence and confirm the item leaves pending results after DSH acceptance.",
           "go_pg:./internal/integrationtests#TestReferenceCrossAgent/two_nodes_partition_and_human_decision": "Reject an earlier member generation after the current occurrence changes."
         },
@@ -1053,7 +1047,7 @@
           "resolve"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/resolve": "Python service and Go REST agree on valid-input scope denial. Compare authorized missing-task or ungranted-alias HTTP 404 and public error code."
+          "go:./internal/integrationtests#TestOperationMatrixPublic/resolve": "Assert REST scope denial. Check authorized missing-task or ungranted-alias HTTP 404 and public error code."
         },
         "pending": "Add Go public parent conflict test with exact commit/ancestor checks, response-loss replay and a fresh generation."
       },
@@ -1094,7 +1088,7 @@
           "evidence"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/evidence": "Python service and Go REST agree on valid-input scope denial. Compare authorized missing-task or ungranted-alias HTTP 404 and public error code.",
+          "go:./internal/integrationtests#TestOperationMatrixPublic/evidence": "Assert REST scope denial. Check authorized missing-task or ungranted-alias HTTP 404 and public error code.",
           "go:./internal/presentation#TestMemberEvidenceKeepsPublicBindingAndOmitsBundleInternals": "Go evidence preserves public binding and hides internal bundle material.",
           "go:./internal/integrationtests#TestRunEnvironment": "Check status and execution evidence agree for the same run and omit mismatched node evidence.",
           "go:./internal/integrationtests#TestReferenceCrossAgent/local_readback_and_retained_run": "Follow an environment reference in MCP and CLI, keep the same evidence after a new active run, and reject a changed source."
@@ -1138,7 +1132,7 @@
           "nodes"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/nodes": "Python service and Go REST agree on valid-input scope denial.",
+          "go:./internal/integrationtests#TestOperationMatrixPublic/nodes": "Assert REST scope denial.",
           "go:./internal/storage/postgres#TestNodeCapabilityProtocolMatrix": "Go eligibility requires the correct typed protocol and confirmed capabilities."
         },
         "pending": "Go public nodes success needs a pinned current v2 heartbeat and verified grant/capacity projection through temporary PG."
@@ -1178,7 +1172,7 @@
           "artifact"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/artifact": "Python service and Go REST agree on valid-input scope denial."
+          "go:./internal/integrationtests#TestOperationMatrixPublic/artifact": "Assert REST scope denial."
         },
         "pending": "Run authorized Go cluster idle artifact export through the typed evidence RPC and assert its persisted manifest and cap."
       },
@@ -1217,7 +1211,7 @@
           "artifact_read"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/artifact_read": "Python service and Go REST agree on valid-input scope denial."
+          "go:./internal/integrationtests#TestOperationMatrixPublic/artifact_read": "Assert REST scope denial."
         },
         "pending": "Run Go controller-to-node chunk read through typed RPC and verify offset, digest and cross-task denial on an authorized archive."
       },
@@ -1438,15 +1432,13 @@
         "cases": {
           "go:./internal/integrationtests#TestOperationMatrixCLI/cluster.migrate": "Go CLI rejects omitted listener/controller configuration without starting a service.",
           "go_pg:./internal/storage/postgres#TestMigratePreservesRetiredWorkflowAndRollsBackDDL": "Go retains retired workflow and rolls back failed DDL.",
-          "go_pg:./internal/integrationtests#TestOperationMatrixClusterMaintenance/migrate": "Go actual CLI demands confirmation before upgrading a synthetic prior schema marker and preserves the policy.",
-          "go_pg:./internal/storage/postgres#TestPythonRollbackPreflightPreservesPGState": "Go PG preflight checks schema and drain, then refuses parent history."
+          "go_pg:./internal/integrationtests#TestOperationMatrixClusterMaintenance/migrate": "Go actual CLI demands confirmation before upgrading a synthetic prior schema marker and preserves the policy."
         },
         "pending": "Compare Go/Python explicit CLI confirmation and historical schema migration on the host with temporary PG."
       },
       "go_source": [
         "internal/transport/cli/cluster.go",
-        "internal/transport/cli/cluster_config.go",
-        "internal/storage/postgres/handover.go"
+        "internal/transport/cli/cluster_config.go"
       ],
       "remaining": "Forward migration and same-schema rollback preflight are explicit. PG 5 to 1–4 is outside the compatible target matrix."
     },
@@ -1534,7 +1526,7 @@
         "ato/cli.py::build_parser",
         "ato/cluster/entrypoints.py::run"
       ],
-      "go_target": "internal/transport/node",
+      "go_target": "internal/cluster/rpc.go",
       "owner": "distributed",
       "permission": "explicit operator configuration and relevant authority",
       "effect": "exclusive dedicated node and heartbeat",
@@ -1631,7 +1623,7 @@
           "<fixed PostgreSQL bin directory>"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixClusterAuthority/recheck": "Go exposes authenticated cluster REST/MCP; CLI requires a config and typed calls require write scope. The Python reference returns NOT_FOUND.",
+          "go:./internal/integrationtests#TestOperationMatrixClusterAuthority/recheck": "Go exposes authenticated cluster REST/MCP; CLI requires a config and typed calls require write scope.",
           "go:./internal/integrationtests#TestC12HostChecksRecordExecutionWithoutApprovingDrift": "Go records host receipts and cannot approve drift.",
           "go_pg:./internal/integrationtests#TestPGClusterMaintenancePublicEntrypoints": "Check authorized cluster maintenance through the public controller and its bound node.",
           "go:./internal/integrationtests#TestNodeV2MaintenanceEffectsAndReplay": "The node refuses recheck with an open question, then starts one verification-only checks-only run on the bound instance. Replays retain the original receipt."
@@ -1681,7 +1673,7 @@
           "<fixed PostgreSQL bin directory>"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixClusterAuthority/cleanup": "Go exposes authenticated cluster REST/MCP; CLI requires a config and typed calls require write scope. The Python reference returns NOT_FOUND.",
+          "go:./internal/integrationtests#TestOperationMatrixClusterAuthority/cleanup": "Go exposes authenticated cluster REST/MCP; CLI requires a config and typed calls require write scope.",
           "go:./internal/storage/sqlite#TestR2CleanupReplaysPreparedWitnessAfterRemovedCheckout": "Go finds the durable witness and refuses unsafe reuse after checkout removal.",
           "go_pg:./internal/integrationtests#TestPGClusterMaintenancePublicEntrypoints": "Check authorized cluster maintenance through the public controller and its bound node.",
           "go:./internal/integrationtests#TestNodeV2MaintenanceEffectsAndReplay": "The node requires confirmation, preserves a dirty checkout and removes only the verified clean checkout. Replays retain the original receipt."
@@ -1798,7 +1790,7 @@
           "<fixed PostgreSQL bin directory>"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixClusterAuthority/set_reviewer": "Go exposes authenticated cluster REST/MCP; CLI requires a config and typed calls require write scope. The Python reference returns NOT_FOUND.",
+          "go:./internal/integrationtests#TestOperationMatrixClusterAuthority/set_reviewer": "Go exposes authenticated cluster REST/MCP; CLI requires a config and typed calls require write scope.",
           "go_pg:./internal/integrationtests#TestPGClusterMaintenancePublicEntrypoints": "Check authorized cluster maintenance through the public controller and its bound node.",
           "go:./internal/integrationtests#TestNodeV2MaintenanceEffectsAndReplay": "The node applies the reviewer once and retains the rejected receipt for an invalid reviewer. Replays retain the original receipt."
         },
@@ -1847,7 +1839,7 @@
           "<fixed PostgreSQL bin directory>"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixClusterAuthority/ask": "Go exposes authenticated cluster REST/MCP; CLI requires a config and typed calls require write scope. The Python reference returns NOT_FOUND.",
+          "go:./internal/integrationtests#TestOperationMatrixClusterAuthority/ask": "Go exposes authenticated cluster REST/MCP; CLI requires a config and typed calls require write scope.",
           "go:./internal/integrationtests#TestC10QuestionRollbackAndAnswerBeforeBegin": "Go question and notification roll back together, a prior answer wins.",
           "go:./internal/integrationtests#TestOperationMatrixLocalCLI/ask": "Go public CLI rejects empty questions and persists the exact open question and outbox entry across reopening.",
           "go_pg:./internal/integrationtests#TestPGClusterMaintenancePublicEntrypoints": "Check authorized cluster maintenance through the public controller and its bound node.",
@@ -2061,7 +2053,7 @@
         ],
         "cases": {
           "go:./internal/transport/cli#TestStandaloneVersionAndInitialization": "Go version displays reporting binary version and opens no fresh ledger.",
-          "go:./internal/integrationtests#TestOperationMatrixCLI/version": "Go and Python CLI print their own binary version and create no task state."
+          "go:./internal/integrationtests#TestOperationMatrixCLI/version": "Check the Go CLI version and absence of task state."
         },
         "tested_baseline": "c3bdc04",
         "results": {
@@ -2166,10 +2158,7 @@
           "openapi"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixOpenAPI": "Executed Go HTTP and Python OpenAPI builder agree on version and list registration and expose response/schema differences."
-        },
-        "differences": {
-          "go:./internal/integrationtests#TestOperationMatrixOpenAPI": "Go returns an envelope with a minimal schema. Python returns a bare OpenAPI document with bearer security, arguments and response schemas."
+          "go:./internal/integrationtests#TestOperationMatrixOpenAPI": "Check authenticated OpenAPI version, envelope and list operation."
         }
       },
       "go_source": [

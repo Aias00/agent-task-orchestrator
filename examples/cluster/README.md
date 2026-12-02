@@ -1,6 +1,6 @@
 # Two controllers, two execution nodes, one PostgreSQL authority
 
-These are deployment templates, **not a deployment performed by this change**. Use a dedicated Python 3.12+ environment on each host and install the checkout with `python -m pip install '.[cluster]'` when installation is authorized. PostgreSQL 14+ is the intended baseline; database HA, backups, roles, certificates, firewalls and service supervision belong to the operator. Nothing requires Tailscale.
+These are deployment templates, **not a deployment performed by this change**. Install the Go ATO executable on each controller and execution host. PostgreSQL 14+ is the intended baseline; database HA, backups, roles, certificates, firewalls and service supervision belong to the operator. Nothing requires Tailscale.
 
 For roles on the same host, see the [single loopback Apache listener](../../docs/colocated-http.md).
 

@@ -34,4 +34,4 @@ packaging/go/install.sh "$VERSION" "$TRUSTED_MANIFEST_SHA256" "$BUNDLE" "$NEW_PR
 
 使用调用者拥有的现存私有目录作为新前缀的父目录，例如 `$HOME/.local/ato-go`。路径使用绝对规范路径，允许 ASCII 字母、数字、空格及 `_ . - /`。祖先必须是真实目录，归 root 或当前用户所有，且禁止组和其他用户写入。以受信任的用户和 ACL 配置维护这些目录。`NEW_PREFIX` 必须尚不存在。发行器和安装器在父目录中使用共享锁 `.ato-go-publish.lock` 串行化同一父目录下的并发发布（兼容大小写不敏感文件系统如 macOS APFS），安装器先在同父目录内校验全部文件并将两个二进制设为 `0755`，再以一次目录重命名发布完整前缀。操作期间由脚本独占新前缀。若中断后留下 `.ato-go-stage.*` 或 `.ato-go-publish.lock`，先确认发布进程已退出，再清理残留或改用新的前缀。仅含 `ato-go` 的旧包继续使用其发行版本对应的安装器。
 
-通过 `"$NEW_PREFIX/ato-go"` 直接调用主命令，通过 `"$NEW_PREFIX/ato-webhook" serve --config FILE` 启动消息网关。独立前缀可保留多个发行版本和原 Python `ato`。系统命令、PATH、服务、AppArmor 配置和数据库均由独立操作处理。参见 [部署加固](../../docs/deployment-hardening.md) 和 [升级与回滚](../../docs/go/operator/go-release.md)。
+通过 `"$NEW_PREFIX/ato-go"` 直接调用主命令，通过 `"$NEW_PREFIX/ato-webhook" serve --config FILE` 启动消息网关。独立前缀可保留多个 Go 发行版本。系统命令、PATH、服务、AppArmor 配置和数据库均由独立操作处理。参见 [部署加固](../../docs/deployment-hardening.md) 和 [升级与回滚](../../docs/go/operator/go-release.md)。

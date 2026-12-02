@@ -71,8 +71,8 @@ func TestControllerClientTemplates(t *testing.T) {
 		cfg  controllerClientConfig
 	}{{"Codex", codexStdio}, {"Cursor", cursorStdio}} {
 		wantArgs := []string{"mcp", "--stdio", "--config", "/srv/ato/server-stdio.json"}
-		if tc.cfg.Command != "/srv/ato/venv/bin/ato" || !slices.Equal(tc.cfg.Args, wantArgs) {
-			t.Errorf("%s stdio launcher = %q %q, want /srv/ato/venv/bin/ato %q", tc.name, tc.cfg.Command, tc.cfg.Args, wantArgs)
+		if tc.cfg.Command != "/srv/ato/bin/ato" || !slices.Equal(tc.cfg.Args, wantArgs) {
+			t.Errorf("%s stdio launcher = %q %q, want /srv/ato/bin/ato %q", tc.name, tc.cfg.Command, tc.cfg.Args, wantArgs)
 		}
 		if tc.cfg.Env["ATO_HOME"] != "/srv/ato/state" || tc.cfg.Env["CODEX_HOME"] != "/srv/ato/codex" {
 			t.Errorf("%s stdio must set ATO_HOME=/srv/ato/state and CODEX_HOME=/srv/ato/codex", tc.name)
@@ -119,7 +119,7 @@ func TestControllerStdioHostTemplate(t *testing.T) {
 	gitPath, err := exec.LookPath("git")
 	requireNoError(t, err)
 	env := []string{
-		"PATH=" + filepath.Dir(gitPath) + string(os.PathListSeparator) + toolPath, "HOME=" + root,
+		"PATH=" + filepath.Dir(gitPath) + string(os.PathListSeparator) + "/usr/bin:/bin", "HOME=" + root,
 		"ATO_HOME=" + os.Getenv("ATO_HOME"), "CODEX_HOME=" + os.Getenv("CODEX_HOME"),
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, controllerBotEnv + "=" + botToken,
 	}
@@ -230,40 +230,8 @@ func TestControllerStdioHostTemplate(t *testing.T) {
 	}
 }
 
-func TestControllerWheelManifest(t *testing.T) {
-	root := distributionRepoRoot(t)
-	var manifest struct {
-		Project struct {
-			Dependencies []string
-		}
-		Tool struct {
-			Setuptools struct {
-				DataFiles map[string][]string `toml:"data-files"`
-			}
-		}
-	}
-	requireNoError(t, toml.Unmarshal(readDistributionFile(t, filepath.Join(root, "pyproject.toml")), &manifest))
-	if deps := manifest.Project.Dependencies; deps == nil || len(deps) != 0 {
-		t.Error("base Python distribution must declare an empty dependency list")
-	}
-
-	sourceFS := os.DirFS(root)
-	packaged := make(map[string]string)
-	for dest, patterns := range manifest.Tool.Setuptools.DataFiles {
-		for _, pattern := range patterns {
-			sources, err := fs.Glob(sourceFS, pattern)
-			requireNoError(t, err)
-			for _, source := range sources {
-				installed := path.Join(dest, path.Base(source))
-				if previous, exists := packaged[source]; exists && previous != installed {
-					t.Errorf("wheel data-files sends %s to both %q and %q", source, previous, installed)
-				}
-				packaged[source] = installed
-			}
-		}
-	}
-
-	const installedBundle = "share/agent-task-orchestrator/skills/ato"
+func TestControllerSkillBundle(t *testing.T) {
+	sourceFS := os.DirFS(distributionRepoRoot(t))
 	link := regexp.MustCompile(`\]\(([^)]+)\)`)
 	requireNoError(t, fs.WalkDir(sourceFS, skillBundle, func(source string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
@@ -272,10 +240,6 @@ func TestControllerWheelManifest(t *testing.T) {
 		info, err := fs.Stat(sourceFS, source)
 		if err != nil || !info.Mode().IsRegular() {
 			return err
-		}
-		want := installedBundle + strings.TrimPrefix(source, skillBundle)
-		if got := packaged[source]; got != want {
-			t.Errorf("wheel destination of %s = %q, want %q", source, got, want)
 		}
 		if path.Ext(source) != ".md" {
 			return nil
@@ -291,10 +255,10 @@ func TestControllerWheelManifest(t *testing.T) {
 			}
 			file, _, _ := strings.Cut(target, "#")
 			linked := path.Join(path.Dir(source), file)
-			if info, err := fs.Stat(sourceFS, linked); err != nil || !info.Mode().IsRegular() {
+			if !strings.HasPrefix(linked, skillBundle+"/") {
+				t.Errorf("%s link %q leaves the installed skill", source, target)
+			} else if info, err := fs.Stat(sourceFS, linked); err != nil || !info.Mode().IsRegular() {
 				t.Errorf("%s link %q does not resolve to a source file", source, target)
-			} else if got, want := packaged[linked], path.Join(path.Dir(want), file); got != want {
-				t.Errorf("%s link %q resolves to %s in the wheel, target is packaged at %q", source, target, want, got)
 			}
 		}
 		return nil

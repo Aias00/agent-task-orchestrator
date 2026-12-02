@@ -472,7 +472,8 @@ func TestClusterParentEvidencePreservesAuthorizationAndPartialInbox(t *testing.T
 }
 
 type clusterParentFence struct {
-	replayLegacyParent
+	ParentNodeAuthority
+	p             ports.ParentSnapshot
 	active, stale bool
 	reads, writes int
 }
@@ -493,6 +494,12 @@ func (a *clusterParentFence) WithParentFence(ctx context.Context, _ ports.Parent
 	a.active = true
 	defer func() { a.active = false }()
 	return fn(ctx, a.p)
+}
+
+type clusterTestMirror struct{}
+
+func (clusterTestMirror) SaveClusterMirror(context.Context, ports.ParentSnapshot, ports.NodeBinding, ports.Repository, ports.SHA256) error {
+	return nil
 }
 
 type clusterChildStore struct {
@@ -516,7 +523,7 @@ func TestClusterWorkflowQueryAndStopFenceAroundHostEffect(t *testing.T) {
 		Children: []ports.ChildSnapshot{{Task: ports.TaskBinding{ID: child, ChildName: "branch", Kind: ports.ChildTask}, State: "running"}},
 		Document: ports.JSONDocument(`{"nodes":{"branch":{},"__final__":{}}}`),
 		Final:    ports.ChildSnapshot{Task: ports.TaskBinding{ChildName: parent.Final, Kind: ports.FinalTask}}}
-	a := &clusterParentFence{replayLegacyParent: replayLegacyParent{p: snapshot}}
+	a := &clusterParentFence{p: snapshot}
 	f := ports.ParentFence{ParentID: id, ChildName: "branch", Owner: "scheduler", Fence: 1, ControlEpoch: snapshot.Epoch}
 	effects := 0
 	local := clusterChildStore{task: func() {
@@ -529,7 +536,7 @@ func TestClusterWorkflowQueryAndStopFenceAroundHostEffect(t *testing.T) {
 		}
 	}}
 	n := &Node{Binding: b, Journal: &replayInputJournal{}, Repositories: map[ports.RepoAlias]ports.Repository{repo.Alias: repo},
-		Parent: &ParentNode{Authority: a, Mirror: replayLegacyMirror{}, Backend: parent.LocalBackend{Store: local}}}
+		Parent: &ParentNode{Authority: a, Mirror: clusterTestMirror{}, Backend: parent.LocalBackend{Store: local}}}
 	if r, err := n.QueryChild(t.Context(), b, f); err != nil || r.State != "absent" || a.writes != 0 || effects != 1 {
 		t.Fatalf("query = %+v, %v, %d writes, %d effects", r, err, a.writes, effects)
 	}

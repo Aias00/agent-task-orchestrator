@@ -6,75 +6,52 @@ fail() {
     exit 1
 }
 
-python_supported() {
-    command -v "$1" >/dev/null 2>&1 &&
-        "$1" -IB -c 'import sys; raise SystemExit(sys.version_info < (3, 12))' >/dev/null 2>&1
-}
-
-find_python() {
-    if [ -n "${ATO_INSTALL_PYTHON:-}" ]; then
-        python_supported "$ATO_INSTALL_PYTHON" || fail 'ATO_INSTALL_PYTHON must select Python 3.12 or later.'
-        printf '%s\n' "$ATO_INSTALL_PYTHON"
-        return
-    fi
-    for candidate in python3 python3.12 python3.13 python3.14; do
-        if python_supported "$candidate"; then
-            printf '%s\n' "$candidate"
-            return
-        fi
-    done
-    fail 'ATO requires Python 3.12 or later.'
-}
-
 usage() {
     cat <<'EOF'
-Install ATO v2 (lightweight editable or venv installation).
+Build and install the Go ATO CLI and webhook listener. Requires Go and Git.
 
 Usage: sh ./install.sh [options]
 Options:
-  --bin-dir PATH       Launcher directory (default: ~/.local/bin)
-  --venv-dir PATH      Virtualenv directory (default: ~/.local/share/ato/venv)
+  --bin-dir PATH       Binary directory (default: ~/.local/bin)
   --skills-dir PATH    Optional skill bundle destination (e.g. ~/.codex/skills)
-  --editable           Install local checkout in editable mode (changes take effect immediately)
-  --server             Opt in to pip installation of HTTP/MCP server dependencies
 
 Environment:
-  ATO_INSTALL_PYTHON   Select Python 3.12+ binary
   ATO_INSTALL_REF      Git branch, tag, or commit when installing via curl | sh
 EOF
 }
 
 main() {
     BIN_DIR="$HOME/.local/bin"
-    VENV_DIR="$HOME/.local/share/ato/venv"
     SKILLS_DIR=""
-    EDITABLE=0
-    SERVER=0
 
     while [ "$#" -gt 0 ]; do
         case "$1" in
             -h|--help) usage; return 0 ;;
             --bin-dir) [ "$#" -ge 2 ] && [ -n "$2" ] || fail '--bin-dir requires a non-empty path'; BIN_DIR="$2"; shift 2 ;;
-            --venv-dir) [ "$#" -ge 2 ] && [ -n "$2" ] || fail '--venv-dir requires a non-empty path'; VENV_DIR="$2"; shift 2 ;;
             --skills-dir) [ "$#" -ge 2 ] && [ -n "$2" ] || fail '--skills-dir requires a non-empty path'; SKILLS_DIR="$2"; shift 2 ;;
-            --editable) EDITABLE=1; shift ;;
-            --server) SERVER=1; shift ;;
             *) fail "Unknown option: $1" ;;
         esac
     done
 
     [ "$BIN_DIR" != "$SKILLS_DIR" ] || fail '--bin-dir and --skills-dir must be distinct'
     command -v git >/dev/null 2>&1 || fail 'ATO requires Git.'
-    PY=$(find_python)
 
+    command -v go >/dev/null 2>&1 || fail 'ATO requires the Go toolchain specified in go.mod.'
     SRC=""
     TMP_CHECKOUT=""
+    stage=""
+    cleanup() {
+        if [ -n "$stage" ]; then rm -rf -- "$stage"; fi
+        if [ -n "$TMP_CHECKOUT" ]; then rm -rf -- "$TMP_CHECKOUT"; fi
+    }
+    trap cleanup 0
+    trap 'exit 1' HUP INT TERM
     if [ -z "${ATO_INSTALL_REF:-}" ]; then
         case "$(basename -- "$0")" in
             install.sh)
                 if [ -f "$0" ]; then
                     CANDIDATE=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
-                    if [ -f "$CANDIDATE/pyproject.toml" ] && [ -d "$CANDIDATE/ato" ]; then
+                    if [ -f "$CANDIDATE/go.mod" ] && [ -d "$CANDIDATE/cmd/ato" ]; then
                         SRC="$CANDIDATE"
                     fi
                 fi
@@ -83,10 +60,7 @@ main() {
     fi
 
     if [ -z "$SRC" ]; then
-        [ "$EDITABLE" -eq 0 ] || fail '--editable requires running install.sh from a local checkout'
         TMP_CHECKOUT=$(mktemp -d "${TMPDIR:-/tmp}/ato-install.XXXXXXXX")
-        trap 'rm -rf -- "$TMP_CHECKOUT"' 0
-        trap 'exit 1' HUP INT TERM
         git init --quiet "$TMP_CHECKOUT"
         git -C "$TMP_CHECKOUT" fetch --quiet --depth=1 -- \
             https://github.com/Aias00/agent-task-orchestrator.git "${ATO_INSTALL_REF:-main}"
@@ -94,38 +68,25 @@ main() {
         SRC="$TMP_CHECKOUT"
     fi
 
-    mkdir -p "$BIN_DIR"
-    mkdir -p "$(dirname "$VENV_DIR")"
-    "$PY" -m venv "$VENV_DIR"
-
-    SITE=$("$VENV_DIR/bin/python" -c 'import site; print(site.getsitepackages()[0])')
-    rm -rf -- "$SITE/ato" "$SITE/ato_editable.pth" \
-        "$SITE"/__editable__.agent_task_orchestrator* "$SITE"/__editable___agent_task_orchestrator_*_finder.py \
-        "$SITE"/agent_task_orchestrator-*.dist-info
-    if [ "$EDITABLE" -eq 1 ]; then
-        printf '%s\n' "$SRC" > "$SITE/ato_editable.pth"
-    else
-        cp -R "$SRC/ato" "$SITE/ato"
-    fi
-
-    if [ "$SERVER" -eq 1 ]; then
-        if [ "$EDITABLE" -eq 1 ]; then
-            "$VENV_DIR/bin/python" -m pip install -e "$SRC[server]"
-        else
-            "$VENV_DIR/bin/python" -m pip install "$SRC[server]"
-        fi
-    fi
-
-    QUOTED_PY=$(printf '%s' "$VENV_DIR/bin/python" | sed "s/'/'\\\\''/g")
-    {
-        printf '%s\n' '#!/bin/sh'
-        printf "exec '%s' -m ato.cli \"\$@\"\n" "$QUOTED_PY"
-    } > "$BIN_DIR/ato.tmp"
-    chmod 0755 "$BIN_DIR/ato.tmp"
-    mv "$BIN_DIR/ato.tmp" "$BIN_DIR/ato"
-
     if [ -n "$SKILLS_DIR" ]; then
         mkdir -p "$SKILLS_DIR/ato"
+        dest_skill=$(CDPATH= cd -P -- "$SKILLS_DIR/ato" && pwd)
+        src_skill=$(CDPATH= cd -P -- "$SRC/skills/ato" && pwd)
+        if [ "$dest_skill" = "$src_skill" ]; then SKILLS_DIR=""; fi
+    fi
+
+    mkdir -p "$BIN_DIR"
+    BIN_DIR=$(CDPATH= cd -P -- "$BIN_DIR" && pwd)
+    stage=$(mktemp -d "$BIN_DIR/.ato-install.XXXXXXXX")
+    (cd "$SRC" && go build -trimpath -o "$stage/" ./cmd/ato ./cmd/ato-webhook)
+    for name in ato ato-webhook; do
+        [ ! -d "$BIN_DIR/$name" ] || fail "Destination is a directory: $BIN_DIR/$name"
+    done
+    for name in ato ato-webhook; do
+        mv -f "$stage/$name" "$BIN_DIR/$name"
+    done
+
+    if [ -n "$SKILLS_DIR" ]; then
         rm -rf -- "$SKILLS_DIR/ato/references" "$SKILLS_DIR/ato/templates" "$SKILLS_DIR/ato/scripts"
         cp "$SRC/skills/ato/SKILL.md" "$SKILLS_DIR/ato/SKILL.md"
         cp -R "$SRC/skills/ato/references" "$SKILLS_DIR/ato/"
@@ -135,7 +96,7 @@ main() {
             -type f -exec chmod 0644 {} +
     fi
 
-    printf 'Installed ato v2 -> %s (venv: %s)\n' "$BIN_DIR/ato" "$VENV_DIR"
+    printf 'Installed %s and %s\n' "$BIN_DIR/ato" "$BIN_DIR/ato-webhook"
 }
 
 main "$@"
