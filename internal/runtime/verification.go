@@ -35,6 +35,7 @@ func (r *execution) check(ctx context.Context, p ports.Product) (ports.Product, 
 	var set ports.CheckSet
 	req := ports.CheckRequest{Binding: r.binding, Worktree: r.wt, Criteria: r.task.Spec.Contract.Acceptance, Snapshot: &p.ID,
 		Inputs: r.inputs, Hooks: r.hooks(ctx).Exec}
+	req.Hooks.GoTestActivity = GoTestActivitySink(r.engine.RuntimeRoot, r.binding, r.goTestKey)
 	call, cancel := short(ctx)
 	ref, err := r.engine.Verify.OpenCheckDispatch(call, req)
 	cancel()

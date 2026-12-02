@@ -11,18 +11,20 @@ import (
 
 // ParentOverview is the compact status projection of an authorized checkpoint.
 type ParentOverview struct {
-	TaskID          ports.TaskID           `json:"task_id"`
-	Status          string                 `json:"status"`
-	Reason          string                 `json:"reason,omitempty"`
-	StopRequested   bool                   `json:"stop_requested"`
-	Source          string                 `json:"source"`
-	UpdatedAt       any                    `json:"updated_at"`
-	ChildCount      int                    `json:"child_count"`
-	Counts          map[string]int         `json:"counts"`
-	Children        []MemberOverview       `json:"children"`
-	FinalAcceptance *MemberOverview        `json:"final_acceptance"`
-	Summary         *ParentSummary         `json:"summary,omitempty"`
-	Personal        *ParentPersonalActions `json:"personal_actions,omitempty"`
+	TaskID              ports.TaskID                 `json:"task_id"`
+	Status              string                       `json:"status"`
+	Reason              string                       `json:"reason,omitempty"`
+	StopRequested       bool                         `json:"stop_requested"`
+	Source              string                       `json:"source"`
+	UpdatedAt           any                          `json:"updated_at"`
+	ChildCount          int                          `json:"child_count"`
+	Counts              map[string]int               `json:"counts"`
+	Children            []MemberOverview             `json:"children"`
+	FinalAcceptance     *MemberOverview              `json:"final_acceptance"`
+	Summary             *ParentSummary               `json:"summary,omitempty"`
+	Personal            *ParentPersonalActions       `json:"personal_actions,omitempty"`
+	Activity            *ports.ParentActivitySummary `json:"activity,omitempty"`
+	RequirementCoverage []ports.RequirementCoverage  `json:"requirement_coverage,omitempty"`
 }
 
 type OverviewMemberStatus struct {
@@ -57,6 +59,7 @@ func OverviewAt(parent ports.ParentSnapshot, allowed func(ports.ActionHint) bool
 		Reason: checkpointCode(stringField(parent.Document, "reason")), StopRequested: parent.Stop,
 		Source: "parent_checkpoint", UpdatedAt: publicTime(&parent.Updated),
 		Children: make([]MemberOverview, 0, len(parent.Children)), Counts: make(map[string]int),
+		Activity: parent.Activity,
 	}
 	definitions := make(map[string]ports.ChildDefinition, len(parent.Definition.Children))
 	for _, def := range parent.Definition.Children {

@@ -516,7 +516,9 @@ func (g *Gateway) queryStatus(ctx context.Context, caller ports.Caller, args map
 			return nil, contract.ErrorDetail(ports.ErrUsage, nil, "Overview requires a parent task ID.")
 		}
 		allowed := g.parentAllowed(ctx, caller)
-		return g.parentOverview(ctx, caller, presentation.VisibleParent(*view.Parent, allowed), allowed), nil
+		overview := g.parentOverview(ctx, caller, presentation.VisibleParent(*view.Parent, allowed), allowed)
+		overview.RequirementCoverage = view.RequirementCoverage
+		return overview, nil
 	}
 	result := g.presentStatus(view)
 	checkpoint := view.Parent

@@ -1,12 +1,14 @@
 package record
 
 import (
+	"bytes"
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
 	"slices"
 	"strings"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
@@ -316,6 +318,13 @@ func (p *Parent) Verify(codec ports.ContractCodec) error {
 	}
 	if Digest(c) != p.SpecDigest {
 		return Error(ports.ErrStateCorrupt)
+	}
+	// Historical specs keep their original reader. Coverage mappings use
+	// the versioned parent codec so references are checked on durable reads.
+	if bytes.Contains(c, []byte(`"covers_parent":`)) {
+		if _, err := contract.ReadFrozenParent(p.SpecDoc, p.SpecDigest, p.Task.Repository); err != nil {
+			return err
+		}
 	}
 	prepare := func(f *ports.FrozenSpec) error {
 		b, e := codec.CanonicalJSON(f.Document)

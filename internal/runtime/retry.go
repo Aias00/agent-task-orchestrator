@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"crypto/ed25519"
 	"fmt"
 	"slices"
 	"strings"
@@ -142,6 +143,10 @@ func (r *execution) stageDocument(state string) (ports.JSONDocument, error) {
 	case "host_finalization":
 		step = "git_commit"
 	}
+	var activityKey []byte
+	if state == "running" && r.stage == "verify" && r.goTestKey != nil {
+		activityKey = r.goTestKey.Public().(ed25519.PublicKey)
+	}
 	return document(struct {
 		retryStage
 		Stage     string           `json:"stage_id"`
@@ -153,7 +158,8 @@ func (r *execution) stageDocument(state string) (ports.JSONDocument, error) {
 		Elapsed   float64          `json:"elapsed_seconds"`
 		Policy    string           `json:"execution_policy"`
 		Deadline  *float64         `json:"execution_deadline"`
+		GoTestKey []byte           `json:"go_test_activity_key,omitempty"`
 	}{stage, r.stage, r.binding.Attempt, r.binding.Attempt, state,
 		[]map[string]any{{"stage_id": r.stage, "step_id": step, "state": state, "attempts": r.binding.Attempt}},
-		[]string{}, time.Since(r.started).Seconds(), ports.ObserverOnly, nil})
+		[]string{}, time.Since(r.started).Seconds(), ports.ObserverOnly, nil, activityKey})
 }

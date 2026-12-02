@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -421,6 +422,30 @@ func (r *Repository) Snapshot(ctx context.Context, wt ports.Worktree) (ports.Pro
 	}
 	product.ID = ports.ProductID("product-" + current)
 	return product, nil
+}
+
+// MatchingHeadTree returns the HEAD tree when it matches the visible product.
+// The comparison does not retain a tree or write Git objects.
+func (r *Repository) MatchingHeadTree(ctx context.Context, wt ports.Worktree) (ports.GitOID, error) {
+	spec, err := r.policy(ctx, wt)
+	if err != nil {
+		return "", err
+	}
+	expectedHead := wt.Head
+	wt, err = r.Verify(ctx, wt)
+	if err != nil {
+		return "", err
+	}
+	if expectedHead != nil && *wt.Head != *expectedHead {
+		return "", nil
+	}
+	wt.Base = *wt.Head
+	product, err := rawSnapshot(ctx, wt, spec.SharedEnvironmentLinks, false, nil)
+	if err != nil || !maps.Equal(product.baseline, product.entries) {
+		return "", err
+	}
+	tree, err := gitText(ctx, wt.Path, product.env, "rev-parse", "--verify", string(wt.Base)+"^{tree}")
+	return ports.GitOID(tree), err
 }
 
 func (r *Repository) MutationFingerprint(ctx context.Context, wt ports.Worktree) (ports.SHA256, error) {

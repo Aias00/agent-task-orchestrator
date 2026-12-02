@@ -27,6 +27,9 @@ func (p *Projector) ParentSnapshot(snap *ports.ParentSnapshot) map[string]any {
 		"runtime_evidence": ParentRuntimeEvidence(snap.Task.ID, members),
 		"execution_policy": ports.ObserverOnly, "execution_deadline": nil,
 	}
+	if snap.Activity != nil {
+		out["activity"] = snap.Activity
+	}
 	applyPublicIdentity(out, snap.Task)
 	if snap.Definition.Integration != nil {
 		out["integration_node_id"], out["backend"] = *snap.Definition.Integration, "cluster"

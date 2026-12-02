@@ -455,9 +455,10 @@ func TestOperationAndReceiptBoundaries(t *testing.T) {
 
 func TestClusterParentPlacementAssembly(t *testing.T) {
 	worker := ports.JSONDocument(`{"objective":"fixture","scope":"fixture","authorization":"Read fixture","acceptance":[{"id":"proof","kind":"manual","description":"Inspect fixture"}]}`)
+	child := ports.JSONDocument(`{"objective":"fixture","scope":"fixture","authorization":"Read fixture","validation_scope":"focused","acceptance":[{"id":"proof","kind":"command","description":"Check fixture","checks":[["fixture-check","--literal=$X"]]}]}`)
 	raw, err := Encode(object{"schema_version": 1, "repo": "demo", "base_ref": fixtureBase, "max_parallel": 2, "worker_contract": worker,
 		"integration_node_id": "integration", "final_node_id": "integration",
-		"children": []object{{"child_key": "generate", "depends_on": []string{}, "worker_contract": worker, "execution_node_id": "worker"}}})
+		"children": []object{{"child_key": "generate", "depends_on": []string{}, "worker_contract": child, "execution_node_id": "worker"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,6 +493,23 @@ func TestClusterParentPlacementAssembly(t *testing.T) {
 	reloaded, err := ReadFrozenParent(parent.Document, parent.Digest, ports.Repository{Alias: "demo"})
 	if err != nil || !bytes.Equal(parent.Document, reloaded.Document) {
 		t.Fatalf("cluster reload = %#v, %v", reloaded, err)
+	}
+	preview, err := ParentValidationPreview(reloaded)
+	if err != nil || !bytes.Contains(preview, []byte(`"backend":"cluster","base_commit"`)) ||
+		!bytes.Contains(preview, []byte(`"bindings":{"integration":{"repo":"demo"},"worker":{"repo":"demo"}}`)) {
+		t.Fatalf("cluster preview = %s, %v", preview, err)
+	}
+	fields, err := parseObject(preview, ports.ErrInvalidJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childPreview, err := Encode(fields["children"].([]any)[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkValidationPreview(t, childPreview, ports.ValidationFocused, ports.JSONDocument(`[{"checks":[["fixture-check","--literal=$X"]],"description":"Check fixture","id":"proof","kind":"command"}]`))
+	if reloaded.Spec.Contract.ValidationScope != "" || reloaded.Children[0].Spec.Contract.ValidationScope != ports.ValidationFocused {
+		t.Fatal("cluster reload lost or inherited a validation scope")
 	}
 	caps["worker"] = ports.JSONDocument(`{"runtime":{}}`)
 	_, err = AssembleClusterParent("demo", placement, sites, caps)

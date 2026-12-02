@@ -182,7 +182,8 @@ type StatusRequest struct {
 	// Bound by the local REST gateway to its authenticated principal.
 	ResultBinding string `json:"-"`
 	// Set by the authorized host, never by public status request parsing.
-	IncludeRecovery bool `json:",omitempty"`
+	IncludeRecovery          bool `json:",omitempty"`
+	VerifyRequirementProduct bool `json:",omitempty"`
 }
 
 type DiffRequest struct {
@@ -325,16 +326,19 @@ type StatusView struct {
 	Criteria             []CriterionEvidence
 	Review               *ReviewReceipt
 	Parent               *ParentSnapshot
-	SummaryParent        *ParentSnapshot `json:"-"`
-	SurfaceMember        *ChildSnapshot  `json:"-"`
-	SurfaceStopped       bool            `json:"-"`
-	SurfaceRun           *RunID          `json:"-"`
-	SurfaceNode          *NodeID         `json:"-"`
+	SummaryParent        *ParentSnapshot        `json:"-"`
+	ParentActivity       *ParentActivitySummary `json:"-"`
+	SurfaceMember        *ChildSnapshot         `json:"-"`
+	SurfaceStopped       bool                   `json:"-"`
+	SurfaceRun           *RunID                 `json:"-"`
+	SurfaceNode          *NodeID                `json:"-"`
 	NodeObservation      *NodeObservation
 	Document             JSONDocument            // Compatible fields supplied by the projections.
 	LegacyWorkflow       *WorkflowRunObservation `json:"-"`
 	ParentExceptionInbox []ParentExceptionNotice `json:"-"`
 	AcceptanceOccurrence *DecisionOccurrence     `json:",omitempty"`
+	RequirementProduct   *RequirementProduct     `json:",omitempty"`
+	RequirementCoverage  []RequirementCoverage   `json:"requirement_coverage,omitempty"`
 }
 
 type WorkflowRunObservation struct {

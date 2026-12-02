@@ -34,6 +34,7 @@ type child struct {
 	group           ports.ProcessGroup
 	in, out, errout *os.File
 	activity        func()
+	goTest          *goTestEvents
 	activityMu      sync.Mutex
 	mu              sync.Mutex
 	reapMu          sync.Mutex
@@ -122,6 +123,7 @@ func (e Executor) start(ctx context.Context, req ports.ExecRequest, hooks ports.
 		return fail(errors.Join(ErrProcessUnknown, err))
 	}
 	c := &child{inspector: e.Inspector, cmd: cmd, group: ports.ProcessGroup{Leader: id, PGID: id.PID}, in: pipes[0][1], out: pipes[1][0], errout: pipes[2][0], activity: hooks.Activity}
+	c.goTest = newGoTestEvents(req, program, hooks.GoTestActivity)
 	if hooks.Started != nil {
 		if err = hooks.Started(c.group); err != nil {
 			return fail(err)
@@ -421,7 +423,16 @@ func (e Executor) RunStream(ctx context.Context, req ports.ExecRequest, hooks po
 	defer cancel()
 	gone := make(chan capture, 1)
 	errorsOut := make(chan capture, 1)
-	go func() { gone <- drain(streams, limit, process.ReadStdout) }()
+	test := process.(*child).goTest
+	go func() {
+		gone <- drain(streams, limit, func(ctx context.Context, buf []byte) (int, error) {
+			n, err := process.ReadStdout(ctx, buf)
+			if test != nil {
+				test.feed(buf[:n])
+			}
+			return n, err
+		})
+	}()
 	go func() { errorsOut <- drain(streams, limit, process.ReadStderr) }()
 	inputDone := make(chan error, 1)
 	go func() { inputDone <- errors.Join(send(childInput{streams, process}), process.CloseInput()) }()
@@ -451,6 +462,9 @@ monitor:
 			if stopped || err != nil {
 				break
 			}
+		}
+		if test != nil {
+			test.publish(process.Group().Leader)
 		}
 		var state ports.ProcessDisposition
 		state, err = process.ProbeExit(ctx)

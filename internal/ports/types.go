@@ -256,12 +256,20 @@ type WorkerContract struct {
 	Agent                AgentSelection
 	LegacyModel          *string
 	Sandbox              SandboxPolicy
+	ValidationScope      ValidationScope // Empty when omitted from the frozen spec.
 	Acceptance           []Criterion
 	CommitOnCompletion   bool
 	MaxAttempts          int
 	MaxNoProgress        *int
 	LegacyTimeoutSeconds *int64
 }
+
+type ValidationScope string
+
+const (
+	ValidationFocused ValidationScope = "focused"
+	ValidationFull    ValidationScope = "full"
+)
 
 type CriterionKind string
 

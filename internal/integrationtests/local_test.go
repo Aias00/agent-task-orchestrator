@@ -70,9 +70,13 @@ type fakeProcess struct {
 	inspectError error
 	groupCalls   int
 	children     ports.ProcessInspector
+	self         *ports.ProcessIdentity
 }
 
 func (p *fakeProcess) Identify(ctx context.Context, pid int) (ports.ProcessIdentity, error) {
+	if p.self != nil && pid == p.self.PID {
+		return *p.self, nil
+	}
 	if p.children != nil && pid != os.Getpid() {
 		return p.children.Identify(ctx, pid)
 	}

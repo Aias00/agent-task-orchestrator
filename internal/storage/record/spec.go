@@ -24,18 +24,19 @@ func Frozen(codec ports.ContractCodec, repo ports.Repository, base ports.GitOID,
 		BaseTree ports.GitOID `json:"base_tree"`
 		Version  int          `json:"schema_version"`
 		Worker   struct {
-			Objective     string
-			Scope         string
-			Authorization string
-			Agent         agentWire
-			Model         *string
-			Sandbox       ports.SandboxMode
-			MaxAttempts   int    `json:"max_attempts"`
-			MaxNoProgress *int   `json:"max_no_progress_rounds"`
-			Timeout       *int64 `json:"timeout_seconds"`
-			Commit        bool   `json:"commit_on_completion"`
-			Acceptance    []ports.Criterion
-			Permissions   struct {
+			Objective       string
+			Scope           string
+			Authorization   string
+			Agent           agentWire
+			Model           *string
+			Sandbox         ports.SandboxMode
+			MaxAttempts     int                   `json:"max_attempts"`
+			MaxNoProgress   *int                  `json:"max_no_progress_rounds"`
+			Timeout         *int64                `json:"timeout_seconds"`
+			Commit          bool                  `json:"commit_on_completion"`
+			ValidationScope ports.ValidationScope `json:"validation_scope"`
+			Acceptance      []ports.Criterion
+			Permissions     struct {
 				Network *bool    `json:"network_access"`
 				Roots   []string `json:"writable_roots"`
 			}
@@ -64,7 +65,7 @@ func Frozen(codec ports.ContractCodec, repo ports.Repository, base ports.GitOID,
 	out.Contract = ports.WorkerContract{Objective: w.Worker.Objective, Scope: w.Worker.Scope, Authorization: w.Worker.Authorization,
 		Agent: w.Worker.Agent.agent(), LegacyModel: w.Worker.Model, Sandbox: ports.SandboxPolicy{Mode: w.Worker.Sandbox,
 			NetworkAccess: w.Worker.Permissions.Network, WritableRoots: w.Worker.Permissions.Roots},
-		Acceptance: w.Worker.Acceptance, CommitOnCompletion: w.Worker.Commit, MaxAttempts: w.Worker.MaxAttempts,
+		ValidationScope: w.Worker.ValidationScope, Acceptance: w.Worker.Acceptance, CommitOnCompletion: w.Worker.Commit, MaxAttempts: w.Worker.MaxAttempts,
 		MaxNoProgress: w.Worker.MaxNoProgress, LegacyTimeoutSeconds: w.Worker.Timeout}
 	if out.Contract.Agent.Transport == "" {
 		out.Contract.Agent.Transport = ports.WorkerBatch

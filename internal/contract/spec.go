@@ -183,8 +183,8 @@ func (c Codec) NormalizeTask(ctx context.Context, request ports.SpecNormalizatio
 		raw = legacyDefaults(raw)
 	}
 	spec, err := c.normalizeTask(ctx, request, raw)
-	if err == nil && !validParentCoverage(spec.Contract.Acceptance, nil) {
-		return ports.FrozenSpec{}, Error(invalidSpec, nil)
+	if err == nil && hasParentCoverage(spec.Contract.Acceptance) {
+		return ports.FrozenSpec{}, ErrorDetail(invalidSpec, nil, "covers_parent is only valid in a child worker contract.")
 	}
 	return spec, err
 }
@@ -597,6 +597,9 @@ func ValidationPreview(spec ports.FrozenSpec, request ports.SpecNormalization) (
 		"timeout_seconds":      spec.Contract.LegacyTimeoutSeconds,
 		"timeout_source":       workerSource,
 		"commit_on_completion": spec.Contract.CommitOnCompletion}
+	if spec.Contract.ValidationScope != "" {
+		addValidationPreview(preview, spec.Contract)
+	}
 	if spec.Reviewer == nil {
 		return Encode(preview)
 	}

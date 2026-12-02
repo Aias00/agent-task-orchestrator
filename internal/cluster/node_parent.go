@@ -6,6 +6,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/parent"
+	"github.com/Aias00/agent-task-orchestrator/internal/parentactivity"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
@@ -628,9 +629,10 @@ func (n *Node) ExportChild(ctx context.Context, b ports.NodeBinding, f ports.Par
 
 func (n *Node) ChildEvidence(ctx context.Context, b ports.NodeBinding, f ports.ParentFence, r ports.NodeEvidenceRequest) (ports.NodeEvidence, error) {
 	var ex ports.ChildExecution
+	var p ports.ParentSnapshot
 	var err error
 	if f.Owner != "" {
-		_, ex, err = n.childView(ctx, b, f, false, true)
+		p, ex, err = n.childView(ctx, b, f, false, true)
 	} else {
 		if err = n.verifyBinding(b, false); err != nil {
 			return ports.NodeEvidence{}, err
@@ -638,7 +640,6 @@ func (n *Node) ChildEvidence(ctx context.Context, b ports.NodeBinding, f ports.P
 		if n.Parent == nil {
 			return ports.NodeEvidence{}, contract.Error(ports.ErrClusterTaskConfigRequired, nil)
 		}
-		var p ports.ParentSnapshot
 		p, err = n.Parent.Authority.Parent(ctx, f.ParentID)
 		if err == nil {
 			ex, err = n.childExecution(p, f, false)
@@ -649,6 +650,13 @@ func (n *Node) ChildEvidence(ctx context.Context, b ports.NodeBinding, f ports.P
 	}
 	if r.TaskID != ex.Child.Task.ID {
 		return ports.NodeEvidence{}, contract.Error(ports.ErrNotFound, nil)
+	}
+	if r.Activity != nil {
+		binding, ok := parentactivity.Binding(p, ex.Child)
+		if !ok || *r.Activity != binding || r.Operation != ports.OpStatus {
+			return ports.NodeEvidence{}, contract.Error(ports.ErrStaleRequest, &r.TaskID)
+		}
+		return n.Parent.Runtime.ReadMemberEvidence(ctx, ex, r)
 	}
 	if err := n.bindRunTimeline(&r, ex.Child.Task); err != nil {
 		return ports.NodeEvidence{}, err
