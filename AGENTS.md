@@ -1,5 +1,16 @@
 # ATO v2 maintenance guidelines
 
+Scope new core features and acceptance criteria to task dispatch, interaction
+with agents, and tracking task execution. ATO should be able to report which
+run accepted a request and what it delivered. Provider-specific business
+operations such as reconciling GitHub PRs or GitLab MRs belong to the agent
+or tool performing that task.
+
+Keep the existing issue and project workbench, cost reports, and operator
+channels in this scope change. External schedulers and Git event handlers
+submit ordinary authorized task requests. Execution dependencies, delivery
+receipts, artifact handoff, and independent acceptance remain task concerns.
+
 Go (`cmd/` and `internal/`) is the primary active runtime. Keep concise docs in `docs/`, Go tests alongside packages and in `internal/integrationtests/`, and legacy v2.4.0 Python compatibility code in `ato/`.
 Never commit task state, native conversation history, credentials, or operator evidence.
 Preserve isolated Git worktrees, independent host checks, opt-in guardrails, read-only reviewer mutation tripwires, PID-reuse-safe process-group cleanup, and AGY/CLI default `workspace-write` Codex execution.
