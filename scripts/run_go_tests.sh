@@ -7,7 +7,11 @@ gocache=$(go env GOCACHE)
 gomodcache=$(go env GOMODCACHE)
 gopath=$(go env GOPATH)
 gotmpdir=$(go env GOTMPDIR)
-test_root=$(mktemp -d "${TMPDIR:-/tmp}/ato-go-tests.XXXXXXXX")
+# Go fixtures and the native provider tools must agree on the spelling of the
+# same directory (macOS exposes /private/var through the /var symlink).
+TMPDIR=$(CDPATH= cd -P -- "${TMPDIR:-/tmp}" && pwd -P)
+export TMPDIR
+test_root=$(mktemp -d "$TMPDIR/ato-go-tests.XXXXXXXX")
 trap 'rm -rf "$test_root"' EXIT
 mkdir -p "$test_root/home" "$test_root/ato" "$test_root/codex"
 export HOME="$test_root/home" ATO_HOME="$test_root/ato" CODEX_HOME="$test_root/codex"
