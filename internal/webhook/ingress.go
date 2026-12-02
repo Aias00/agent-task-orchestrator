@@ -121,6 +121,7 @@ func newIngress(db *store, cfg settings) *ingress {
 	cfg.feishu.groupUsers = cfg.groups
 	cfg.feishu.messaging = cfg.feishuSecret != ""
 	cfg.feishu.conversation = cfg.chat != nil
+	cfg.feishu.operations = cfg.chat != nil && cfg.chat.operations
 	adapters := map[string]adapter{}
 	if cfg.feishu.app != "" {
 		adapters[feishuPath] = cfg.feishu

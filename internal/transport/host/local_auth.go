@@ -38,6 +38,9 @@ func (a LocalTrust) Authorize(ctx context.Context, r ports.AuthorityRequest) (po
 		auth.NetworkCaller(p, c.Origin, c.Authority).DSHSession != c.DSHSession) {
 		return out, contract.Error(ports.ErrForbidden, nil)
 	}
+	if remote && ports.CommandKind(r.Operation).StandaloneMaintenance() && (c.Origin != ports.OriginREST || !p.LocalMaintenance) {
+		return out, contract.Error(ports.ErrForbidden, nil)
+	}
 	out.Principal, out.Scope = c.Principal, meta.Scope
 	if r.Repo != nil {
 		repo, ok := a.Repos[*r.Repo]

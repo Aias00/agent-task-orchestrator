@@ -110,7 +110,12 @@ func (a *Local) Ask(ctx context.Context, c ports.Caller, req ports.AskRequest) (
 	if other != nil {
 		return other.Ask(ctx, c, req)
 	}
-	return a.OpenTaskQuestion(call, t.Summary.Task.ID, "", req)
+	if err := task.ValidateQuestion(req); err != nil {
+		return out, err
+	}
+	return maintenanceEffect(call, a, c, ports.OpAsk, req.Key, t, map[string]any{"kind": req.Kind, "question": req.Question, "reason": req.Reason, "continuation": req.Continuation, "purpose_ref": req.PurposeRef}, func(ctx context.Context) (ports.Question, error) {
+		return a.OpenTaskQuestion(ctx, t.Summary.Task.ID, "", req)
+	})
 }
 
 func (a *Local) OpenTaskQuestion(ctx context.Context, id ports.TaskID, questionID ports.RequestID, req ports.AskRequest) (ports.Question, error) {
@@ -375,10 +380,12 @@ func (a *Local) SetReviewer(ctx context.Context, c ports.Caller, req ports.Revie
 	if other != nil {
 		return other.SetReviewer(ctx, c, req)
 	}
-	if t.Worktree == nil || !trustedLocal(c) {
+	if t.Worktree == nil || !trustedLocal(c) && !(c.Authority == ports.LocalAuthority && c.Origin == ports.OriginREST) {
 		return out, api(ports.ErrTaskControlUnsupported)
 	}
-	return a.ConfigureTaskReviewer(call, t, req)
+	return maintenanceEffect(call, a, c, ports.OpSetReviewer, req.Key, t, map[string]any{"agent": req.Agent, "member_id": req.MemberID, "evidence": req.Evidence}, func(ctx context.Context) (ports.ControlReceipt, error) {
+		return a.ConfigureTaskReviewer(ctx, t, req)
+	})
 }
 
 func (a *Local) ConfigureTaskReviewer(ctx context.Context, t ports.TaskRecord, req ports.ReviewerRequest) (ports.ControlReceipt, error) {
@@ -471,7 +478,9 @@ func (a *Local) Cleanup(ctx context.Context, c ports.Caller, req ports.CleanupRe
 		return ports.ControlReceipt{}, api(ports.ErrUsage)
 	}
 	// Local Git work runs under the durable removal intent and the caller's context.
-	return a.removeTaskWorktree(ctx, t, false)
+	return maintenanceEffect(ctx, a, c, ports.OpCleanup, req.Key, t, map[string]any{"confirm": true}, func(ctx context.Context) (ports.ControlReceipt, error) {
+		return a.removeTaskWorktree(ctx, t, false)
+	})
 }
 
 // RemoveTaskWorktree keeps the caller's distributed command unresolved when

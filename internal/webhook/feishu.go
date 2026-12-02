@@ -44,6 +44,7 @@ type feishuAdapter struct {
 	openChats       bool
 	acceptGroupText bool
 	conversation    bool
+	operations      bool
 }
 
 func newFeishu(tenant, app, bot, key, token string) feishuAdapter {
@@ -218,6 +219,10 @@ func (a feishuAdapter) normalize(e feishuEnvelope) (delivery, error) {
 		}
 		in.parent, in.root = m.Parent, m.Root
 		word, _ := splitWord(text)
+		if a.operations && isOperationCommand(text) && validMaterial(text, maxInputBytes) && (in.direct || mentioned || a.acceptGroupText || in.parent != "" || in.root != "") {
+			in.kind, in.material, in.chatFallback = chatTurn, text, true
+			return delivery{message: &in}, nil
+		}
 		if a.conversation && word != "状态" && word != "补充" && !strings.HasPrefix(text, "/") {
 			topLevel := in.direct || mentioned || a.acceptGroupText
 			if (topLevel || in.parent != "" || in.root != "") && validMaterial(text, maxInputBytes) {

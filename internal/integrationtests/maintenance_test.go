@@ -490,3 +490,45 @@ func TestClusterMaintenanceTransportScope(t *testing.T) {
 		t.Fatalf("unexpected REST dispatch: calls=%d origin=%s", recorder.calls, recorder.caller.Origin)
 	}
 }
+
+func TestStandaloneRESTCleanupWithRealWorktree(t *testing.T) {
+	f := newMaintenanceNode(t)
+	b := localDecisionProductTask(t, f)
+	row, err := f.store.Task(f.ctx, b.ID)
+	must(t, err)
+	path := row.Worktree.Path
+	principal := f.cfg.Principals["fixture"]
+	principal.LocalMaintenance = true
+	f.cfg.Principals["fixture"] = principal
+	reader := principal
+	reader.Name = "reader"
+	reader.Token = "reader-fixture"
+	reader.Scopes = map[ports.Scope]bool{ports.ScopeRead: true}
+	f.cfg.Principals["reader"] = reader
+	h := (&rest.Service{Config: f.cfg, Gateway: f.gw, Ops: catalog.NetworkOperations(ports.LocalAuthority)}).NewHandler()
+	post := func(token, body string) (int, envelope.Result) {
+		r := request(f.ctx, http.MethodPost, "/api/v1/tasks/"+string(b.ID)+"/cleanup", body, "feishu-clean-test")
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code, decode[envelope.Result](t, w.Body.Bytes())
+	}
+	_, res := post(reader.Token, `{"confirm":true}`)
+	requireReply(t, res, ports.ErrForbidden)
+	_, res = post(principal.Token, `{"confirm":false}`)
+	requireReply(t, res, ports.ErrUsage)
+	if _, err = os.Stat(path); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		status, reply := post(principal.Token, `{"confirm":true}`)
+		requireReply(t, reply, "")
+		rec := decode[ports.ControlReceipt](t, reply.Data)
+		if status != http.StatusAccepted || rec.Task.ID != b.ID || rec.State != ports.EffectApplied {
+			t.Fatalf("status=%d receipt=%+v", status, rec)
+		}
+	}
+	if _, err = os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("worktree still present: %v", err)
+	}
+}

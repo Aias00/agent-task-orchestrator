@@ -119,5 +119,9 @@ func (s submitter) taskRequest(ctx context.Context, method, id, resource, key st
 	if err != nil || int64(len(raw)) > limit || !decodeObject(raw, &result) || result.SchemaVersion != ports.EnvelopeVersion {
 		return result, false
 	}
-	return result, (result.OK == (result.Error == nil)) && resp.StatusCode == envelope.HTTPStatus(result)
+	status := envelope.HTTPStatus(result)
+	if result.OK && method == http.MethodPost && resource == "/cleanup" {
+		status = http.StatusAccepted
+	}
+	return result, (result.OK == (result.Error == nil)) && resp.StatusCode == status
 }

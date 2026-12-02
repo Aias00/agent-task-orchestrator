@@ -64,7 +64,7 @@ func reloadStandalone(ctx context.Context, path string, initial auth.Config, lau
 	// name or secret value (whether env-backed or file-backed) remains in the
 	// scrubbed launch environment.
 	if !maps.Equal(initial.Repositories, next.Repositories) || !reflect.DeepEqual(initial.InsightPricing, next.InsightPricing) ||
-		initial.StdioPrincipal != next.StdioPrincipal {
+		initial.StdioPrincipal != next.StdioPrincipal || hasLocalMaintenance(initial) != hasLocalMaintenance(next) {
 		return auth.Config{}, contract.Error(ports.ErrBindingChanged, nil)
 	}
 	tokens := next.ProtectedTokens()
@@ -80,6 +80,15 @@ func reloadStandalone(ctx context.Context, path string, initial auth.Config, lau
 		}
 	}
 	return next, nil
+}
+
+func hasLocalMaintenance(cfg auth.Config) bool {
+	for _, p := range cfg.Principals {
+		if p.Authority == ports.LocalAuthority && p.LocalMaintenance {
+			return true
+		}
+	}
+	return false
 }
 
 func reloadCluster(ctx context.Context, path string, initial controllerConfig) (auth.Config, error) {

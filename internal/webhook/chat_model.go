@@ -24,13 +24,14 @@ type chatConfig struct {
 	TokenEnv      string   `json:"token_env,omitempty"`
 	Model         string   `json:"model"`
 	WorktreeRepos []string `json:"worktree_repos,omitempty"`
+	ATOOperations bool     `json:"ato_operations,omitempty"`
 	AllowActions  bool     `json:"allow_actions,omitempty"`
 }
 
 type chatSettings struct {
 	endpoint, model, token, codexProvider string
 	worktrees                             map[string]bool
-	actions                               bool
+	actions, operations                   bool
 }
 
 func compileChat(cfg *chatConfig, appSecret string) (*chatSettings, error) {
@@ -54,7 +55,7 @@ func compileChat(cfg *chatConfig, appSecret string) (*chatSettings, error) {
 		return nil, errors.New("invalid conversation.base_url")
 	}
 	u.Path = "/v1/chat/completions"
-	s := &chatSettings{endpoint: u.String(), model: cfg.Model, actions: cfg.AllowActions, worktrees: map[string]bool{}}
+	s := &chatSettings{endpoint: u.String(), model: cfg.Model, actions: cfg.AllowActions, operations: cfg.ATOOperations, worktrees: map[string]bool{}}
 	if cfg.CodexProvider != "" {
 		if cfg.TokenEnv != "" || u.Scheme != "https" || !contract.ValidAlias(cfg.CodexProvider) {
 			return nil, errors.New("codex_provider requires a pinned HTTPS model origin and exclusive native authentication")
@@ -96,9 +97,11 @@ type chatAction struct {
 }
 
 type chatDecision struct {
-	Reply   string      `json:"reply"`
-	Inspect string      `json:"inspect"`
-	Action  *chatAction `json:"action"`
+	CleanupFirst int         `json:"cleanup_first"`
+	CleanupList  string      `json:"cleanup_list"`
+	Reply        string      `json:"reply"`
+	Inspect      string      `json:"inspect"`
+	Action       *chatAction `json:"action"`
 }
 
 type chatModel struct {
@@ -186,7 +189,7 @@ func parseChatDecision(content string) (chatDecision, error) {
 	switch {
 	case validMaterial(d.Reply, maxChatReplyBytes):
 		return d, nil
-	case contract.ValidAlias(d.Inspect):
+	case contract.ValidAlias(d.Inspect), contract.ValidAlias(d.CleanupList), d.CleanupFirst > 0:
 		return d, nil
 	case d.Action != nil &&
 		contract.ValidAlias(d.Action.Repo) && validMaterial(strings.TrimSpace(d.Action.Request), maxTaskBytes):
