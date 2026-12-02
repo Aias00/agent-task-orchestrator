@@ -1,6 +1,6 @@
 # ATO (`agent-task-orchestrator` v2)
 
-`ato` is a lightweight local orchestrator for durable coding agent tasks in isolated Git worktrees.
+`ato` is a lightweight orchestrator for durable agent tasks in isolated workspaces. Software tasks can use existing Git repositories. Ordinary local tasks can start with a goal and text materials. [Submit and retrieve an ordinary task](docs/go/task-workspaces.md).
 One Task ID tracks the task spec, execution runs, independent host checks, optional read-only technical review, human Q&A inbox, diff/guardrails, watchdog monitoring, and Codex completion notifications.
 
 When independent checks still fail after the allowed repair attempts, or fail during a recheck, the task is `blocked` with `reason="CHECKS_FAILED"`. ATO keeps the product and check receipts so you can inspect the failure and recheck after correcting it.
@@ -206,7 +206,7 @@ ato serve --config /path/to/server.json
 ato mcp --stdio --config /path/to/server.json
 ```
 
-The Go listeners default to `127.0.0.1:8787` (`ato serve`), `127.0.0.1:8788` (`ato cluster serve`), `127.0.0.1:8799` (`ato node serve`), and `127.0.0.1:8789` (`ato automation serve-webhooks`). The legacy Python `ato serve` defaults to `127.0.0.1:8765`. Both HTTP entrypoints require bearer
+The Go listeners default to `127.0.0.1:8787` (`ato serve`), `127.0.0.1:8788` (`ato cluster serve`), and `127.0.0.1:8799` (`ato node serve`). The legacy Python `ato serve` defaults to `127.0.0.1:8765`. Both HTTP entrypoints require bearer
 authentication; human answers use a separate token from bot control. Submission
 is for trusted controllers because task specs authorize executable work/checks.
 See [MCP/API deployment and usage](docs/mcp-api.md) and the
@@ -263,8 +263,9 @@ next run boundary. Parent controllers can page durable child receipts with
 [Task collaboration](docs/task-collaboration.md) describes the interfaces and
 continuation rules.
 
-The Go CLI also supports versioned trigger rules, signed webhooks, and Git
-delivery records. [Automation and Git delivery](docs/trigger-vcs.md)
+External schedulers and Git integrations use the authenticated task API. The Go
+control plane retains historical trigger and delivery receipts and records
+external results. [External scheduling and delivery](docs/trigger-vcs.md)
 
 ## Documentation
 

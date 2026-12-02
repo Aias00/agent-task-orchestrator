@@ -34,6 +34,7 @@ func (m issueChange) mutation() ports.IssueMutation {
 
 type workbenchArgs struct {
 	issueChange
+	ports.ExternalDelivery
 	Expected     *ports.Revision       `json:"expected_revision"`
 	Agents       []ports.TeamPlacement `json:"agents"`
 	Plan         *ports.DispatchPlan   `json:"plan"`
@@ -224,6 +225,8 @@ func (g *Gateway) dispatchWorkbench(ctx context.Context, c ports.Caller, op port
 		return a.ShareIssue(ctx, c, q.mutation(), q.Principal, *q.Active)
 	case catalog.IssueComment:
 		return a.Comment(ctx, c, q.mutation(), ports.IssueComment{Text: q.Text, Mentions: q.Mentions, Attachments: q.Attachments})
+	case catalog.IssueDelivery:
+		return a.RecordIssueDelivery(ctx, c, q.mutation(), q.Task, q.ExternalDelivery)
 	case catalog.IssueAttachment:
 		return a.Attachment(ctx, c, q.ID, q.Attachment)
 	case catalog.IssueRelate:

@@ -39,8 +39,18 @@ func submissionSchema(cluster bool) object {
 	}
 	parentProps["children"] = arrayRule(schema(childProps, childReq...), 1, 64)
 	parent := schema(parentProps, parentReq...)
-	return combine(schema(combine(parentProps, fields), taskRequired...), object{"oneOf": []object{single, parent},
-		"description": "A standalone or parent task using the Observer-only execution policy."})
+	variants := []object{single, parent}
+	props := combine(parentProps, fields)
+	required := taskRequired
+	if !cluster {
+		workspace := object{"schema_version": fields["schema_version"], "worker_contract": dagWorker,
+			"reviewer": fields["reviewer"], "guardrails": fields["guardrails"], "materials": arrayRule(boundedRule(8192), 0, 8)}
+		variants = append(variants, schema(workspace, "schema_version", "worker_contract"))
+		props["materials"] = workspace["materials"]
+		required = []string{"schema_version", "worker_contract"}
+	}
+	return combine(schema(props, required...), object{"oneOf": variants,
+		"description": "An isolated standalone task or a Git-backed task graph."})
 }
 
 func specProperties() object {

@@ -593,6 +593,12 @@ func ValidationPreview(spec ports.FrozenSpec, request ports.SpecNormalization) (
 		"timeout_seconds":      spec.Contract.LegacyTimeoutSeconds,
 		"timeout_source":       workerSource,
 		"commit_on_completion": spec.Contract.CommitOnCompletion}
+	if spec.Repo.Root == "" {
+		delete(preview, "repo")
+		delete(preview, "base_commit")
+		delete(preview, "spec_sha256")
+		preview["workspace"] = true
+	}
 	if spec.Reviewer == nil {
 		return Encode(preview)
 	}

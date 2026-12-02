@@ -64,6 +64,7 @@ function page(principal = "fixture") {
     "  replaceChildren(...nodes){this.children = nodes}, addEventListener(){}});",
     "button = (label, perform) => ({label, perform});",
     "group = (label, ...children) => Object.assign(el('details', label, ...children), {label});",
+    "onOpen = (details, load) => Object.assign(details, {load});",
     "const receipts = [];",
     "showDispatchReceipt = async (_, receipt) => receipts.push(receipt);",
     "({request, pendingRequest, dispatchForm, recoveryPanel, receipts, gitPanel})",
@@ -103,17 +104,12 @@ function page(principal = "fixture") {
   await reopened.dispatchForm({...retry, revision:retry.revision+1}).perform(fields, "dispatch-two", true);
   assert.notEqual(reopened.receipts[0].id, reopened.receipts[1].id);
 
-  const link = {primary:true, root_task_id:"task-00000000000000000000000000000001", purpose:"Fixture"};
-  const gitFields = new Map(Object.entries({root_task_id:link.root_task_id, remote:"github",
-    head:"fixture", base:"main", commit:"a".repeat(40), title:"Fixture PR"}));
-  const prForm = async view => view.gitPanel(retry, [link]).children.find(child => child.label === "创建 PR / MR");
-  const before = await prForm(reopened);
-  await before.children[0].perform(gitFields, "pr-submit");
-  const after = await prForm(page());
-  const pending = after.children[1];
-  assert.equal(pending.children.length, 1);
-  await pending.children[0].children[0].children[0].perform();
-  assert.equal(pending.children.length, 0);
+  const historical = reopened.gitPanel(retry);
+  await historical.load();
+  assert.equal(historical.children.some(child => child.label === "创建 PR / MR"), false);
+  const record = historical.children[0].children[0];
+  const settle = record.children.find(child => child?.perform && !child.label);
+  await settle.perform(new Map([["url","https://fixture.invalid/external/12"]]), "settle-key");
   lines.return();
 })().catch(err => { console.error(err); process.exitCode = 1; lines.return(); });
 `
@@ -129,10 +125,9 @@ function page(principal = "fixture") {
 	must(t, cmd.Start())
 	defer cmd.Process.Kill()
 	scanner := bufio.NewScanner(out)
-	keys := []string{"first-id", "first-id", "independent-id", "dispatch-one", "dispatch-one", "dispatch-two", "pr-submit", "", "pr-submit", ""}
+	keys := []string{"first-id", "first-id", "independent-id", "dispatch-one", "dispatch-one", "dispatch-two", "", "settle-key", ""}
 	var issueIDs []ports.IssueID
 	var dispatchIDs []ports.DispatchID
-	var prBody string
 	for i, key := range keys {
 		if !scanner.Scan() {
 			in.Close()
@@ -147,26 +142,22 @@ function page(principal = "fixture") {
 			t.Fatalf("browser request %d used %q", i, message.Headers["Idempotency-Key"])
 		}
 		if i >= 6 {
-			// Synthetic Git controller responses exercise both the creation
-			// form and the recovery action's actual request and persistence code.
-			var data any = []ports.VCSReceipt{}
+			receipt := ports.VCSReceipt{ID: "fixture-pr", State: "unknown",
+				Subject: ports.VCSSubject{Remote: "github", Head: "fixture"}}
+			var data any = []ports.VCSReceipt{receipt}
 			if key != "" {
-				if message.Path != "/workbench/api/v1/vcs/pull-requests" || message.Method != "POST" ||
-					!strings.Contains(message.Body, string(issueIDs[0])) {
-					t.Fatalf("unexpected browser PR request: %+v", message)
+				if message.Path != "/workbench/api/v1/vcs/fixture-pr/settle" || message.Method != "POST" ||
+					!strings.Contains(message.Body, "https://fixture.invalid/external/12") {
+					t.Fatalf("unexpected historical settlement request: %+v", message)
 				}
-				state := "unknown"
-				if i == 6 {
-					prBody = message.Body
-				} else {
-					if prBody != message.Body {
-						t.Fatalf("browser changed pending PR body: %s", message.Body)
-					}
-					state = "accepted"
-				}
-				data = ports.VCSReceipt{ID: "fixture-pr", State: state}
+				receipt.State = "accepted"
+				data = receipt
 			} else if message.Path != "/workbench/api/v1/issues/"+string(issueIDs[0])+"/vcs" || message.Method != "GET" {
 				t.Fatalf("unexpected browser VCS list request: %+v", message)
+			}
+			if i == 8 {
+				receipt.State = "accepted"
+				data = []ports.VCSReceipt{receipt}
 			}
 			raw, err := json.Marshal(envelope.OK(data))
 			must(t, err)

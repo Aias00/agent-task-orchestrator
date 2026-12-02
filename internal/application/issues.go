@@ -179,12 +179,14 @@ func (a *Projects) UpdateIssue(ctx context.Context, caller ports.Caller, q ports
 				patchField(patch.Title, &i.Title, "title", e)
 				patchField(patch.Objective, &i.Objective, "objective", e)
 				if patch.Stage != nil && *patch.Stage != i.Stage {
-					flow, err := tx.Workflow(i.ID)
-					if err != nil {
-						return ports.Issue{}, err
-					}
-					if flow != nil {
-						return ports.Issue{}, api(ports.ErrForbidden)
+					if a.LegacyBusiness {
+						flow, err := tx.Workflow(i.ID)
+						if err != nil {
+							return ports.Issue{}, err
+						}
+						if flow != nil {
+							return ports.Issue{}, api(ports.ErrForbidden)
+						}
 					}
 					patchField(patch.Stage, &i.Stage, "stage", e)
 				}
@@ -215,12 +217,14 @@ func (a *Projects) AssignIssue(ctx context.Context, caller ports.Caller, q ports
 	err = a.issueWriter(q.Issue, caller.Principal)(ctx, false, func(tx ports.ProjectWriteTx) error {
 		out, err = changeIssue(a, tx, caller, q, ports.IssueWrite, "issue.assigned", []any{assignee, reason},
 			func(i *ports.Issue, e *ports.IssueEvent) (ports.Issue, error) {
-				flow, err := tx.Workflow(i.ID)
-				if err != nil {
-					return ports.Issue{}, err
-				}
-				if flow != nil {
-					return ports.Issue{}, api(ports.ErrForbidden)
+				if a.LegacyBusiness {
+					flow, err := tx.Workflow(i.ID)
+					if err != nil {
+						return ports.Issue{}, err
+					}
+					if flow != nil {
+						return ports.Issue{}, api(ports.ErrForbidden)
+					}
 				}
 				if assignee != "" {
 					p, err := tx.Principal(assignee)
@@ -464,8 +468,22 @@ func (a *Projects) issueTimeline(ctx context.Context, caller ports.Caller, issue
 				e.Evidence, e.Reason = nil, ""
 			}
 		}
+		if e.Delivery != nil {
+			err := a.AuthorizeIssueTask(ctx, caller, issue, ports.TaskTarget{TaskID: e.DeliveryTask}, ports.OpEvidence)
+			if accessDenied(err) {
+				continue
+			}
+			if err != nil {
+				return ports.ProjectPage[ports.IssueEvent]{}, err
+			}
+		}
 		if e.Kind == "issue.vcs_observed" {
-			_, _, err := a.readVCS(ctx, caller, ports.RequestKey(e.Reason))
+			var err error
+			if a.LegacyBusiness {
+				_, _, err = a.readVCS(ctx, caller, ports.RequestKey(e.Reason))
+			} else {
+				_, err = a.historicalVCS(ctx, caller, ports.RequestKey(e.Reason))
+			}
 			if accessDenied(err) || isCode(err, ports.ErrBindingChanged) {
 				continue
 			}

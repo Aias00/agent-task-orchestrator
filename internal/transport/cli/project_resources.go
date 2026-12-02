@@ -79,8 +79,6 @@ func resourceCLIAction(action string, args map[string]any) (ports.Operation, boo
 		return ports.OpProjectResourceRevoke, false
 	case "status":
 		return ports.OpProjectResourceStatus, false
-	case "content":
-		return ports.OpProjectResourceContent, false
 	case "prepare", "start", "stop", "cleanup":
 		args["action"] = action
 		return ports.OpProjectResourceAction, false

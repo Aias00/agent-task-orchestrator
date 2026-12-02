@@ -3,7 +3,7 @@
 项目、事项和协作意图由项目所属控制端写入。Go 调用方通过
 `ports.ProjectCommands` 和 `ports.ProjectQueries` 使用
 `application.Projects`。仓储契约是 `ports.ProjectRepository`，SQLite 与
-PostgreSQL 共用存储实现和授权语义。仓库快照及预览操作见[项目资源与任务预览](project-resources.md)。
+PostgreSQL 共用存储实现和授权语义。仓库快照及历史预览清理见[项目资源与历史预览](project-resources.md)。
 
 ## 接入
 
@@ -22,7 +22,7 @@ PostgreSQL 共用存储实现和授权语义。仓库快照及预览操作见[�
   登录验证器核验签发方和 subject 后调用 `Projects.ResolvePrincipal`。
   每次业务访问传入认证层建立的 `ports.Caller`。登录入口负责重查绑定或
   让已经撤销的绑定失效。项目事务会重新核查 principal 的活动状态。
-- 网页、CLI、MCP、机器人和定时派发器可共用同一实例。派发器是可信宿主
+- 网页、CLI、MCP、机器人和外部调度器通过共享任务 API 派发。项目队列消费者是可信宿主
   入口，轮询 `ReadyProjectDispatches` 后调用 `DispatchProjectIntent`。
   用户入口通过 `QueueIssueDispatch` 和 `IssueDispatch` 写入及查询意图。
 
@@ -35,10 +35,9 @@ PostgreSQL 共用存储实现和授权语义。仓库快照及预览操作见[�
 按原回执重算未结算的退修索引，保留已有记录、请求回执、时间线游标以及控制端绑定，
 支持重复执行。
 
-本机使用既有的 `ATO_PROJECT_CONTROL_ID`，默认值为 `local`。同时启动 Workbench、
-资源和自动化时，自动化配置的 `control_id` 必须与同一个协作库的绑定一致。
-按正常方式为 `serve` 或 `mcp --stdio` 提供 `--automation-config` 启用自动化。
-手动排队的事项派发由项目 worker 消费，触发派发由自动化 worker 按规则重新鉴权并处理。
+本机使用既有的 `ATO_PROJECT_CONTROL_ID`，默认值为 `local`。事项队列由项目 worker 消费，
+旧自动化投递继续按记录中保留的绑定核对。外部事件和定时执行使用授权的普通任务入口。
+[历史记录与外部交付](../trigger-vcs.md)
 
 ## 授权和分页
 
@@ -71,7 +70,8 @@ PostgreSQL 共用存储实现和授权语义。仓库快照及预览操作见[�
 事项修订、入队事件、意图和幂等回执在同一协作事务提交。意图保存调用主体、
 来源、规格、仓库、节点和独立的原生提交键。派发取到租约后重新核对协作 ACL
 和现有任务准入。本机还保存并校对实际仓库绑定。提交在协作事务外使用原有
-任务服务，DAG 引擎写入权威父子及 final 关系。
+任务服务，DAG 引擎写入权威父子及 final 关系。单机事项也可派发普通任务，由服务
+创建每个任务的独立工作区。 [普通任务](task-workspaces.md)
 
 对发送结果未知的意图，派发器先按原主体、正文、绑定和原生键读任务日志。
 任务权威内存在已受理记录时，在协作事务中回填根链接和回执。新增主链接推进

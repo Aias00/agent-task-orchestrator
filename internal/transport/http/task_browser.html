@@ -62,6 +62,13 @@ button{padding:.35rem .75rem;border:1px solid var(--line);border-radius:.35rem;b
 <button name="action" value="accept">确认验收当前产物</button>
 </form>
 {{end}}
+{{if .CanDownload}}<p><a href="{{.BasePath}}/workbench?task={{.ID}}">取回任务产物</a></p>{{end}}
+{{if .CanStop}}
+<form method="post" action="{{taskPath .BasePath .ID}}">
+<input type="hidden" name="request_id" value="{{.Key}}-stop">
+<button name="action" value="stop">停止任务</button>
+</form>
+{{end}}
 {{if action .View.Task "resume"}}
 <form method="post" action="{{taskPath .BasePath .ID}}">
 <input type="hidden" name="request_id" value="{{.Key}}-resume">

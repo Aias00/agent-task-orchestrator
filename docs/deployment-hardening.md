@@ -7,7 +7,7 @@
 - 为本地任务服务预置专用账号及本地持久化的 `ATO_HOME` 和 `CODEX_HOME`，目录权限设为 `0700`。新状态用服务账号及相同环境运行 `ato-go system initialize --target local --confirm`。已有状态按当前 schema 选择维护入口。为服务配置固定的 Git、provider CLI、沙箱工具路径和管理员控制的仓库映射。
 - 通过 systemd 的 [ato-serve.service](../examples/deploy/systemd/ato-serve.service) 或 launchd 的 [com.ato.serve.plist](../examples/deploy/launchd/com.ato.serve.plist) 监听 `127.0.0.1:8787`。远程客户端经 TLS 反代访问，后端 `allowed_hosts` 和 `allowed_origins` 与实际入口一致。分别为自动提交、人工处置和只读客户端授予所需仓库与 scopes。转发 Authorization，同时从代理日志和诊断导出中排除认证头。[本地服务配置](server-config.example.json)
 - Observer 使用 `ato-go system observer-serve`，与本地服务共用状态目录和运行身份。macOS 可使用 [com.ato.observer.plist](../examples/deploy/launchd/com.ato.observer.plist)。接管前核对旧 Observer 已退出，每个状态目录只保留一个监督入口。本机父任务需要单独监督 `ato-go system parent-scheduler`。节点服务会启动自己的 Observer。[Observer 执行策略](observer-execution-policy.md)
-- 项目自动化由 [ato-automation-webhooks.service](../examples/deploy/systemd/ato-automation-webhooks.service) 运行。先用相同服务账号和 `control_id` 完成协作库迁移并配置项目与规则。通过 TLS 反代仅公开配置过的 `POST /webhooks/automation/<来源名>`，保留签名所覆盖的原始请求体。消息网关使用 [ato-webhook.service](../examples/deploy/systemd/ato-webhook.service) 或 [com.ato.webhook.plist](../examples/deploy/launchd/com.ato.webhook.plist)，使用独立服务账号和路由。将 `state_dir` 放在服务的持久目录下，如 Linux 的 `/var/lib/ato-webhook/state` 或 macOS 的 `/private/var/lib/ato-webhook/state`。将 standalone 的 `ato_url` 设为 `http://127.0.0.1:8787` 或对应的 HTTPS origin，将其 bearer 限定到网关所需的仓库和操作。[项目自动化](trigger-vcs.md) · [消息网关](feishu-webhook.md)
+- 外部调度器及 Git 集成使用授权的任务 API，切换步骤见 [外部调度与历史交付](trigger-vcs.md)。消息网关使用 [ato-webhook.service](../examples/deploy/systemd/ato-webhook.service) 或 [com.ato.webhook.plist](../examples/deploy/launchd/com.ato.webhook.plist)，使用独立服务账号和路由。将 `state_dir` 放在服务的持久目录下，如 Linux 的 `/var/lib/ato-webhook/state` 或 macOS 的 `/private/var/lib/ato-webhook/state`。将 standalone 的 `ato_url` 设为 `http://127.0.0.1:8787` 或对应的 HTTPS origin，将其 bearer 限定到网关所需的任务、仓库和操作。[消息网关](feishu-webhook.md)
 - systemd 环境文件由 root 所有，权限 `0600`，按服务分别注入所需变量。launchd 示例作为系统 LaunchDaemon 运行，先创建 plist 中的账号、组和工作目录，并将 [launchd-exec-env.py](../examples/deploy/launchd/launchd-exec-env.py) 安装到 `/opt/ato/deploy/launchd-exec-env.py`（`root:wheel 0755`）。环境文件由 `root:wheel` 所有并设为 `0600`（服务账号 `_ato` 及其拉起的 worker/验收命令均无权读取该文件），采用纯 `KEY=VALUE` 键值语法（不做 shell 求值）；LaunchDaemon 启动时以 root 读取环境文件，随即丢弃附加组并降权到目标服务账号后 `execve`。Observer 无需敏感环境变量，直接以 `_ato` 运行，可在 plist 的 `EnvironmentVariables` 设置受信任的 `PATH` 和 `ATO_QUEUE_BIN`。为日志设置受限访问和轮转。配置 JSON、TLS 私钥及其父目录由管理员控制，并授予对应服务账号所需的读取和遍历权限。可在部署主机执行 `systemd-analyze verify` 或 `plutil -lint` 后再加载模板，并检查认证后的健康状态与日志。
 - 为有 worker 的服务先核对所选沙箱与 helper。仅在其用到的 provider 和沙箱均支持时启用 `NoNewPrivileges=true`。计划重启前暂停新执行，核对活跃进程、待处理工作和回执，再按升级手册切换。systemd 停止服务时会处理同一服务 cgroup 内的子进程。
 
@@ -21,7 +21,7 @@
 
 - 每台控制主机分别监督 API 和 scheduler，二者连接同一 PostgreSQL 权威库并加载同一策略、注册表和 token 集。通过 [cluster API 单元](../examples/deploy/systemd/ato-cluster-serve.service) 和 [scheduler 单元](../examples/deploy/systemd/ato-cluster-scheduler.service) 运行。将示例回环监听地址改为受防火墙保护的私网地址，或由可信 TLS 入口转发。端口、证书 SAN、CA、注册 URL 和 Host 列表应与实际路由一致。
 - 每台执行主机使用 [node 单元](../examples/deploy/systemd/ato-node-serve.service)，用同一服务环境执行 `ato-go system initialize --target node --confirm` 初始化新节点。节点 ID、持久局部状态和仓库映射固定且唯一。节点只持有自己的 RPC token 和节点 DSN。节点 HTTPS 端口仅开放给控制主机。控制主机校验节点 TLS 证书和主机名。远程 PG DSN 使用 `sslmode=verify-full` 与受信 CA。
-- 若项目自动化使用集群权威库，将 automation 单元的 `--server-config` 替换为 `--cluster-config /etc/ato/control.json`，使用控制端专用环境和 `ato_controller` DSN，另行注入自动化来源及 VCS 凭据。该 Go 子命令仍经本地 Bootstrap，需要为它初始化独立的本地状态目录。迁移 PG 协作库后再启动监听。若消息网关访问集群，使用在根路径下提供 `/api/v1/` 的独立集群 API origin，以及对应的服务主体。`ato_url` 只接受 origin，使用 `/cluster` 前缀的反代部署可为网关单独配置一个直接映射到 cluster API 的虚拟主机。
+- 若消息网关访问集群，使用在根路径下提供 `/api/v1/` 的独立集群 API origin，以及对应的服务主体。`ato_url` 只接受 origin，使用 `/cluster` 前缀的反代部署可为网关单独配置一个直接映射到 cluster API 的虚拟主机。
 - 启动后核对已认证的控制端健康状态、节点实例绑定、仓库和新鲜心跳，确认 ready、可用容量与协议版本，再开始派发。断连时保留原任务 ID、请求键、节点 journal 和租约，对账后再继续。安排独立的 PostgreSQL 备份及恢复演练，并保留节点本地状态与 Git 发布证据。[集群示例与故障处置](../examples/cluster/README.md)
 
 ## PostgreSQL 最小权限
@@ -31,7 +31,7 @@
 | 角色 | 权限与用途 |
 | --- | --- |
 | `ato_migrator` | 拥有 ATO schema 与对象，执行显式 init、migrate、策略 configure 和协作库维护。凭据只在维护窗口提供。 |
-| `ato_controller` | 控制端、scheduler 和集群 automation 的运行期 DML。可更新 drain 字段，固定的 meta 策略、版本及 DDL 留给迁移角色。 |
+| `ato_controller` | 控制端和 scheduler 的运行期 DML。可更新 drain 字段，固定的 meta 策略、版本及 DDL 留给迁移角色。 |
 | `ato_node` | 只访问节点绑定和心跳、任务和输入、命令、父任务租约及保留位、生命周期流验证所需的显式表。可读取策略以验证绑定，写入范围由列权限限定。协作 schema 及 `collab_*` 表、meta 写入和 DDL 均不授予节点。 |
 
 1. 在新库中，以 DBA 的连接运行角色模板的 bootstrap 分支。下面用 libpq 服务名举例，连接配置及认证资料由 DBA 单独提供。
@@ -75,7 +75,7 @@ examples/deploy/backup-sqlite.sh "$ATO_HOME" "$BACKUP_DEST" --webhook-state "$WE
 
 ## Wave 2 已落地能力
 
-- **远程集群 ProjectResources RPC**。执行节点通过认证后的 `/node/v2/rpc` 承载远程资源捕获、预览启停和只读代理操作，控制端按节点授权、仓库范围、版本与摘要一致校验。
+- **远程集群 ProjectResources RPC**。执行节点通过认证后的 `/node/v2/rpc` 承载远程资源捕获及历史环境状态查询和清理，控制端按节点授权、仓库范围、版本与摘要一致校验。
 - **零停机配置和凭据重载**。`ato serve` 与 `ato cluster serve` 支持 `SIGHUP` 热重载配置与 `token_file` 凭据，通过 `auth.ConfigStore` 原子切换新策略，在途请求继续固定在进入时的配置快照，轮换后旧 bearer 与无状态 HMAC 浏览器会话立即失效。[零停机配置重载](config-reload.md)
 - **控制端代理节点授权**。`ato cluster serve` 自动挂载 `/controller/v1/node-authority`，按每节点独立 bearer token 和任务/工作流放置校验范围，以短时受限栅栏会话代理 PostgreSQL 事务；执行节点可将 `node.json` 的 `dsn_env` 切换为 `controller_url`，实现零数据库凭据运行，同时保留 `dsn_env` 兼容迁移路径。[控制端代理节点授权](node-authority-proxy.md)
 - **按项目协作锁**。协作库通过 `ScopedProjectRepository` 将写锁从全局 `collab_meta` 缩小到项目维度（PostgreSQL 按项目 ID 排序获取事务级 `pg_advisory_xact_lock`，仅跨项目/全局操作保留全局锁），保留同项目内顺序、幂等回执与跨项目绑定重校验。[按项目协作写锁](collaboration-locking.md)

@@ -103,7 +103,7 @@ func normalizeIssueDispatch(caller ports.Caller, q ports.QueueIssueDispatch) (po
 		r.Generation < 0 || !validText(r.Material, 8192, true) || q.Expected < 1) {
 		return q, api(ports.ErrUsage)
 	}
-	if !contract.ValidAlias(string(q.Repository)) || !validText(q.Purpose, 256, true) ||
+	if (q.Repository != "" || caller.Authority != ports.LocalAuthority) && !contract.ValidAlias(string(q.Repository)) || !validText(q.Purpose, 256, true) ||
 		len(q.Spec) > 1024*1024 || q.Node != nil && !contract.ValidToken(string(*q.Node)) {
 		return q, api(ports.ErrUsage)
 	}
@@ -119,7 +119,8 @@ func normalizeIssueDispatch(caller ports.Caller, q ports.QueueIssueDispatch) (po
 	if err != nil {
 		return q, err
 	}
-	if caller.Authority == ports.LocalAuthority && q.Node != nil ||
+	if q.Repository == "" && (parent || q.Continuation != nil) ||
+		caller.Authority == ports.LocalAuthority && q.Node != nil ||
 		caller.Authority == ports.ClusterAuthority && (parent && q.Node != nil || !parent && q.Node == nil && len(q.Agents) == 0) {
 		return q, api(ports.ErrUsage)
 	}
@@ -139,7 +140,7 @@ func (a *Projects) planIssueDispatch(ctx context.Context, tx ports.ProjectReadTx
 	if err != nil {
 		return ports.ProjectDispatchIntent{}, err
 	}
-	if !slices.Contains(p.Repositories, q.Repository) {
+	if q.Repository != "" && !slices.Contains(p.Repositories, q.Repository) {
 		return ports.ProjectDispatchIntent{}, api(ports.ErrForbidden)
 	}
 	parent, err := contract.IsParentSpec(q.Spec)
@@ -333,7 +334,7 @@ func (a *Projects) dispatchAllowed(tx ports.ProjectReadTx, d ports.ProjectDispat
 	if err != nil {
 		return err
 	}
-	if !slices.Contains(p.Repositories, d.Request.RepoAlias) {
+	if d.Request.RepoAlias != "" && !slices.Contains(p.Repositories, d.Request.RepoAlias) {
 		return api(ports.ErrForbidden)
 	}
 	if d.Continuation != nil {
@@ -376,7 +377,7 @@ func (a *Projects) markIssued(ctx context.Context, d ports.ProjectDispatchIntent
 			return api(ports.ErrLeaseLost)
 		}
 		frozen := current.Request.ExpectedRepository
-		if frozen != nil && (repo == nil || *frozen != *repo) || d.Caller.Authority == ports.LocalAuthority && repo == nil {
+		if frozen != nil && (repo == nil || *frozen != *repo) || d.Caller.Authority == ports.LocalAuthority && d.Request.RepoAlias != "" && repo == nil {
 			return api(ports.ErrBindingChanged)
 		}
 		d.Issued, d.Request.ExpectedRepository = true, repo
@@ -409,6 +410,13 @@ func (a *Projects) DispatchProjectIntent(ctx context.Context, id ports.DispatchI
 			return a.finishDispatch(ctx, d, project, nil, api(ports.ErrBindingChanged), !d.Issued)
 		}
 		d.Request.ExpectedNodeInstances[*agent.Node] = agent.Instance
+	}
+	if d.Trigger != nil && !a.LegacyBusiness {
+		if !d.Issued {
+			return a.finishDispatch(ctx, d, project, nil, api(ports.ErrUnsupportedCapability), true)
+		}
+		task, err := a.Tasks.Lookup(call, d.Caller, d.Request)
+		return a.finishDispatch(ctx, d, project, task, err, false)
 	}
 	if d.Issued {
 		task, err := a.Tasks.Lookup(call, d.Caller, d.Request)

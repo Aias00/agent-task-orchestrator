@@ -1,5 +1,9 @@
 # Deploying the MCP and HTTP entrypoints
 
+This guide documents the Python compatibility server. For the Go service and
+repository-free task specs, use the [Go operator guide](go/operator/README.md)
+and [ordinary task API guide](go/task-workspaces.md).
+
 ATO can expose its existing engine to a trusted external coordinator, including a bot
 running elsewhere. `ato serve` provides REST at `/api/v1` and **MCP Streamable HTTP at
 `/mcp` on the same listener**. `ato mcp --stdio` is a local process alternative.

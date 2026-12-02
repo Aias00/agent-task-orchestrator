@@ -135,42 +135,16 @@ export class AtoIssueWorkflow extends TeamPanel {
   async load() {
     const [issue, flow] = await Promise.all([this.call(this.issuePath), this.call(this.issuePath + '/workflow')]);
     this.issue = issue;
-    this.flow = flow?.template ? flow : null;
+    this.flow = flow;
     this.panel.replaceChildren(element('h2', issue.title));
     this.button(this.panel, 'Refresh', () => this.load());
-    if (!this.flow) {
-      const templates = await this.resources(issue.project_id, 'workflow');
-      if (!templates.length) {
-        this.panel.append(element('p', 'No project workflow templates are available.'));
-        return;
-      }
-      const { form, button } = this.form(this.panel, 'Adopt workflow', () =>
-        this.send('adopt', { template: reference(templates[Number(select.value)]) }));
-      const select = formField(form, 'Template', options(element('select'), templates.map((t, i) => [i, `${t.name} · revision ${t.revision}`])));
-      form.append(button);
-      return;
+    if (flow?.template?.name) {
+      this.panel.append(element('p', `Historical workflow ${flow.template.name} · ${flow.template.revision} · ${stages[flow.stage] || flow.stage}`));
     }
-
-    const [template] = await this.resources(issue.project_id, 'workflow', this.flow.template);
-    const [squad] = await this.resources(issue.project_id, 'squad', template.body.squad);
-    this.stage = template.body.stages.find(s => s.stage === this.flow.stage);
-    const facts = element('dl');
-    facts.append(element('dt', 'Stage'), element('dd', stages[this.flow.stage] || this.flow.stage),
-      element('dt', 'Assignee'), element('dd', this.flow.assignee || 'Unassigned'),
-      element('dt', 'Workflow revision'), element('dd', `${template.name} · ${template.revision}`));
-    if (this.flow.blocked) facts.append(element('dt', 'Status'), element('dd', blocks[this.flow.blocked] || this.flow.blocked));
-    this.panel.append(facts);
-    if (this.flow.stage !== 'archived') this.handoff(squad.body);
-    const repair = this.flow.repair;
+    const repair = this.flow?.repair;
     if (repair) this.repairDetails(repair);
-    if (repair && !repair.cancelled && !repair.receipt && !repair.resume || this.flow.stage === 'archived' && !this.stage?.return_to) return;
+    if (issue.stage !== 'archived' && (!repair || repair.cancelled || repair.receipt || repair.resume)) await this.evidenceForm();
 
-    if (this.stage?.gate === 'handoff' && this.flow.stage !== 'archived') {
-      const { form, button } = this.form(this.panel, 'Complete stage', () => this.send('advance', { reason: reason.value }));
-      const reason = formField(form, 'Handoff note', element('input', null, { required: '', maxlength: 4096 }));
-      form.append(button);
-    }
-    if (this.stage?.gate !== 'handoff' || this.stage?.return_to) await this.evidenceForm();
   }
 
   async send(action, fields, replay) {
@@ -181,14 +155,6 @@ export class AtoIssueWorkflow extends TeamPanel {
     await this.call(this.issuePath + '/workflow', body, key);
     this.pending = null;
     await this.load();
-  }
-
-  handoff(squad) {
-    const choices = [['', `Team lead (${squad.leader})`], ...squad.members.filter(id => id !== squad.leader).map(id => [id, id])];
-    const { form, button } = this.form(this.panel, 'Hand off', () => this.send('handoff', { to: to.value, reason: reason.value }));
-    const to = formField(form, 'Recipient', options(element('select'), choices));
-    const reason = formField(form, 'Reason', element('input', null, { required: '', maxlength: 4096 }));
-    form.append(button);
   }
 
   repairDetails(repair) {
@@ -248,16 +214,7 @@ export class AtoIssueWorkflow extends TeamPanel {
 
   evidenceActions(result, facts) {
     const target = facts.target;
-    const matches = (facts.child_key || '') === (this.stage.member || '');
-    const passes = facts.state === 'passed' || this.stage.gate === 'verified' && facts.state === 'awaiting_acceptance';
-    if (!facts.stopped && matches && passes && facts.product_id && this.stage.gate !== 'handoff' && this.flow.stage !== 'archived') {
-      const { form, button } = this.form(result, 'Complete stage', () => this.send('advance', {
-        reason: note.value, target, product_id: facts.product_id,
-      }));
-      const note = formField(form, 'Decision note', element('input', null, { required: '', maxlength: 4096 }));
-      form.append(button);
-    }
-    if (this.stage.return_to && (target.child_task_id || facts.state === "blocked" && facts.product_id) && !facts.stopped) {
+    if (!facts.stopped && facts.run_id && facts.product_id && (target.child_task_id || facts.state === "blocked")) {
       const { form, button } = this.form(result, 'Propose repair', () => this.send('propose_repair', {
         reason: reason.value,
         repair: { target, expected_graph_revision: facts.graph_revision, expected_epoch: facts.epoch,

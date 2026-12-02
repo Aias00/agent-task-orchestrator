@@ -9,12 +9,14 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/vcs"
 )
 
 // Projects serves project collaboration through one repository and one task
 // control authority. Use the same instance across REST, MCP, CLI and channels.
 type Projects struct {
+	// LegacyBusiness exercises the retired adapters in compatibility fixtures.
+	// Go service and CLI composition never enable it.
+	LegacyBusiness           bool
 	Repository               ports.ProjectRepository
 	Tasks                    ProjectTaskAuthority
 	ResolveAttachment        func(context.Context, ports.Caller, ports.GitAttachment, *ports.GitAttachmentSource) (ports.GitAttachmentData, error)
@@ -23,7 +25,7 @@ type Projects struct {
 	TeamTasks                ports.TeamTaskAuthority
 	TeamAuthorization        ports.Authorizer
 	TeamNodes                func(context.Context, ports.Caller) ([]ports.NodeObservation, error)
-	Remotes                  map[string]*vcs.Client
+	Remotes                  map[string]LegacyVCS
 	TriggerSourceCurrent     func(ports.ProjectID, string, string) ports.SHA256
 	TriggerGrantCurrent      func(ports.Caller, ports.RepoAlias, ports.Scope) bool
 	TriggerGrantCurrentCtx   func(context.Context, ports.Caller, ports.RepoAlias, ports.Scope) bool
@@ -304,7 +306,7 @@ func (a *Projects) SetProjectMember(ctx context.Context, caller ports.Caller, ke
 			if err := tx.PutMember(m); err != nil {
 				return out, err
 			}
-			if !m.Active || m.Role == ports.ProjectGuest {
+			if a.LegacyBusiness && (!m.Active || m.Role == ports.ProjectGuest) {
 				if err := a.returnRevokedWorkflows(tx, caller.Principal, m.Project, m.Principal); err != nil {
 					return out, err
 				}

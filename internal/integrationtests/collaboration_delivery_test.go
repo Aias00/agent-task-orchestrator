@@ -119,7 +119,7 @@ func deliveryGitAndPreview(t *testing.T, f *localFixture, app *application.Proje
 		Alias: "demo", Readers: []ports.PrincipalID{"fixture"}, Writers: []ports.PrincipalID{"fixture"}, AllowedBases: []string{"main"}},
 		"fixture-read", "fixture-write")
 	must(t, err)
-	app.Remotes = map[string]*vcs.Client{"github": remote}
+	app.Remotes = map[string]application.LegacyVCS{"github": remote}
 	subject := ports.VCSSubject{Project: delivery.Project, Issue: delivery.Issue, Root: delivery.Root, Remote: "github",
 		Head: "delivery", Commit: base, Base: "main"}
 	writes := 0

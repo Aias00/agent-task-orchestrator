@@ -17,6 +17,10 @@ For ingress references, task and run history, and remote node evidence, see the 
 2. `ato serve --config <file>` exposes `/api/v1/*`, `/health`, `/mcp`, and optional `/node/v2/rpc` when a node is bound.
 3. Mutations require `Idempotency-Key` (REST) or `request_id` (MCP/CLI network callers). CLI `@local` may omit keys; the journal replays prior receipts.
 
+Ordinary standalone tasks use a private workspace. A standalone service can omit
+repository configuration for principals with `task_workspaces` or delegated
+workspace access. [Ordinary tasks and task artifacts](../task-workspaces.md)
+
 ## Cluster controller
 
 1. Configure the cluster ID, PostgreSQL DSN environment alias, principals, grants and nodes in the controller config. `ato cluster serve --config <file>` mounts the cluster gateway. `ato cluster scheduler --config <file>` drives the configured standalone and parent authorities.

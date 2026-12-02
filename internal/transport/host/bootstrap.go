@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -91,14 +92,19 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 	if err != nil {
 		return nil, errors.Join(err, services.Close())
 	}
-	auth := LocalTrust{Rows: store, Repos: repos}
+	root, err := filepath.EvalSymlinks(layout.StateRoot)
+	if err != nil {
+		return nil, errors.Join(err, services.Close())
+	}
+	workspaces := filepath.Join(root, "task-workspaces")
+	auth := LocalTrust{Rows: store, Repos: repos, WorkspaceDir: workspaces}
 	app := &application.Local{
 		Rows: store, Runs: store, Control: store, Material: store, Journal: journal,
 		Authorization: auth, Codec: codec, Worktrees: git, Products: git, Launcher: NewLauncher(store, layout, exe),
 		Stopper: NewStopper(store, layout), Locks: platform.Locks{}, StateRoot: layout.StateRoot,
 		ResolveRepository: codec.ResolveRepository, Origin: SubmissionOrigin, NodeStore: nodeJournalExists(layout.NodeJournalDB),
 		RejectMaterial:  materialGuard(nil),
-		FollowupVersion: Version,
+		FollowupVersion: Version, WorkspaceDir: workspaces, CreateWorkspace: gitops.CreateWorkspace,
 	}
 	queries := &LocalQueries{App: app, Store: store, Git: git, Repos: repos, Auth: auth, Runtime: layout.RuntimeRoot, Layout: layout}
 	runtimeHost := &RuntimeHost{App: app, Queries: queries}
@@ -123,7 +129,7 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 			app.GlobalInboxQuestions = func(ctx context.Context) ([]ports.Question, error) {
 				return store.GlobalInboxQuestions(ctx, parents)
 			}
-			trust := LocalTrust{Rows: store, Repos: repos, Parents: parents}
+			trust := LocalTrust{Rows: store, Repos: repos, Parents: parents, WorkspaceDir: workspaces}
 			app.Authorization, queries.Auth, auth = trust, trust, trust
 			services.ParentEngine = parent.NewLocalEngine(parents, parent.LocalBackend{Store: store, Git: git, Launcher: app.Launcher, Runtime: runtimeHost, Live: runtimeHost.SyncMemberLive}, git, store)
 			fallback := *app
@@ -212,7 +218,7 @@ func (s *Services) ConfigureLocal(cfg auth.Config) error {
 	if s == nil || s.Local == nil || s.App.NodeStore {
 		return contract.Error(ports.ErrInvalidServerConfig, nil)
 	}
-	trust := LocalTrust{Rows: s.Local, Repos: cfg.Repositories}
+	trust := LocalTrust{Rows: s.Local, Repos: cfg.Repositories, WorkspaceDir: s.App.WorkspaceDir}
 	if s.Queries.Parent != nil {
 		trust.Parents = s.Parents
 		s.Queries.Parent.Service.Auth = trust

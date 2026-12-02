@@ -34,6 +34,7 @@ type Node struct {
 	ID           ports.NodeID
 	Root         string
 	Declarations []Declaration
+	TeardownOnly bool
 	sandbox      ports.Sandbox
 	previewDone  func(error)
 }
@@ -102,6 +103,9 @@ func (n Node) declaration(repo ports.RepoAlias, name string) (Declaration, error
 }
 
 func (n Node) Declaration(node ports.NodeID, repo ports.RepoAlias, name string) (ports.SHA256, error) {
+	if n.TeardownOnly && name != "" {
+		return "", problem(ports.ErrUnsupportedCapability)
+	}
 	if node == "" || node != n.ID {
 		return "", problem(ports.ErrForbidden)
 	}
@@ -405,6 +409,9 @@ func (n Node) Environment(ctx context.Context, target ports.ResourceTarget, reso
 		}
 	}
 	if action == ports.ResourcePrepare || action == ports.ResourceStart {
+		if n.TeardownOnly {
+			return c.reject(&r, key, action, ports.ErrUnsupportedCapability)
+		}
 		if resource.Summary.Revoked {
 			return c.reject(&r, key, action, ports.ErrForbidden)
 		}
@@ -510,6 +517,9 @@ func (n Node) Environment(ctx context.Context, target ports.ResourceTarget, reso
 }
 
 func (n Node) Content(ctx context.Context, target ports.ResourceTarget, resource ports.StoredProjectResource, name string) (ports.PreviewContent, error) {
+	if n.TeardownOnly {
+		return ports.PreviewContent{}, problem(ports.ErrUnsupportedCapability)
+	}
 	if resource.Summary.Revoked {
 		return ports.PreviewContent{}, problem(ports.ErrForbidden)
 	}

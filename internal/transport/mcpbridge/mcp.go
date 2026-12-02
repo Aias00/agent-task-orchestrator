@@ -166,6 +166,8 @@ var collaborationToolFields = map[ports.Operation]string{
 	catalog.OpTriggerList:          "project_id cursor",
 	catalog.OpTriggerFire:          "project_id rule_id delivery request_id",
 	catalog.OpTriggerReceipts:      "project_id rule_id",
+	catalog.OpTriggerReconcile:     "project_id rule_id receipt_id request_id",
+	catalog.OpVCSSettle:            "receipt_id url error request_id",
 	catalog.OpVCSCreate:            "subject title body request_id",
 	catalog.OpVCSBind:              "subject number request_id",
 	catalog.OpVCSRefresh:           "receipt_id",

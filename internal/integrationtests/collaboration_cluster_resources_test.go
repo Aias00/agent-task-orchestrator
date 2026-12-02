@@ -137,7 +137,7 @@ func TestCollaborationDeliveryClusterPreviewAndGitAttachment(t *testing.T) {
 	identities := application.ProjectIdentityAdmin{Repository: collab}
 	must(t, identities.EnrollConfigured(f.ctx, p.Name, true))
 	native := application.NativeProjectTasks{Authorizer: grants, Backend: service}
-	app := &application.Projects{Repository: collab, Tasks: native, ResourceAuth: grants, ResourceNode: remote,
+	app := &application.Projects{LegacyBusiness: true, Repository: collab, Tasks: native, ResourceAuth: grants, ResourceNode: remote,
 		ResolveAttachment: remote.ReadAttachment}
 	gw := &gateway.Gateway{Backend: gateway.Backend{Projects: app, Resources: app, Authorizer: grants}}
 	h := (&atohttp.Service{Config: f.cfg, Gateway: gw, Ops: catalog.Operations(true), MCPPath: "/mcp"}).NewHandler()

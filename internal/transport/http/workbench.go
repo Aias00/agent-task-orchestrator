@@ -16,6 +16,15 @@ import (
 
 const workbenchPath = "/workbench"
 
+func workbenchTaskOperation(op ports.Operation) bool {
+	switch op {
+	case ports.OpList, ports.OpSubmit, ports.OpArtifact, ports.OpArtifactRead:
+		return true
+	default:
+		return false
+	}
+}
+
 //go:embed workbench.html
 var workbenchHTML string
 
@@ -82,7 +91,7 @@ func (b *taskBrowser) serveWorkbench(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		op := matched.route.Operation
-		if !catalog.WorkbenchOperation(op) || catalog.IsResourceOperation(op) && b.service.Gateway.ProjectResourceBackend() == nil {
+		if !(catalog.WorkbenchOperation(op) || workbenchTaskOperation(op)) || catalog.IsResourceOperation(op) && b.service.Gateway.ProjectResourceBackend() == nil {
 			http.NotFound(w, r)
 			return
 		}
@@ -184,10 +193,16 @@ func (b *taskBrowser) serveWorkbench(w http.ResponseWriter, r *http.Request) {
 		Write      bool
 		Resources  bool
 		Automation bool
+		Projects   bool
+		LocalTasks bool
+		Submit     bool
 	}{
 		BasePath: b.basePath, Principal: p.Name, Message: message, Issue: issueID, Project: projectID,
 		Write: p.HasScope(catalog.IssueCreate), Resources: b.service.Gateway.ProjectResourceBackend() != nil &&
 			b.service.Ops[ports.OpProjectResourceList].Operation != "",
 		Automation: b.service.Ops[catalog.OpTriggerList].Operation != "",
+		Projects:   b.service.Gateway.Backend.Projects != nil,
+		LocalTasks: p.Authority == ports.LocalAuthority && p.HasScope(ports.OpList),
+		Submit:     p.Authority == ports.LocalAuthority && p.TaskWorkspaces && p.HasScope(ports.OpSubmit),
 	})
 }

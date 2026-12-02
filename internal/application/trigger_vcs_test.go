@@ -68,6 +68,7 @@ func triggerLinkedIssue(t *testing.T, f projectFixture) (ports.Issue, *triggerTa
 func TestCollaborationDeliveryTriggerDelegationWakeHandoffAndNativeGates(t *testing.T) {
 	ctx := t.Context()
 	f := projectSetup(t)
+	f.app.LegacyBusiness, f.other.LegacyBusiness = true, true
 	i, native := triggerLinkedIssue(t, f)
 	assignee := f.person(t, "recipient", ports.ProjectMember)
 	_, err := f.app.AssignIssue(ctx, operator, ports.IssueMutation{Issue: i.ID, Key: "assign", Expected: i.Revision}, assignee.Principal, "assigned")
@@ -238,6 +239,7 @@ func TestCollaborationDeliveryTriggerDelegationWakeHandoffAndNativeGates(t *test
 func TestCollaborationDeliveryVCSReplayAndReconciliation(t *testing.T) {
 	ctx := t.Context()
 	f := projectSetup(t)
+	f.app.LegacyBusiness, f.other.LegacyBusiness = true, true
 	i, native := triggerLinkedIssue(t, f)
 	reader := f.person(t, "git-reader", ports.ProjectMember)
 	outsider := f.person(t, "git-outsider", ports.ProjectMember)
@@ -320,7 +322,7 @@ func TestCollaborationDeliveryVCSReplayAndReconciliation(t *testing.T) {
 	r, err := vcs.NewClient(cfg, "read-fixture", "write-fixture")
 	projectMust(t, err)
 	r.HTTP.Transport = fixtureRoundTrip(handler)
-	f.app.Remotes = map[string]*vcs.Client{"remote": r}
+	f.app.Remotes = map[string]application.LegacyVCS{"remote": r}
 	q := application.VCSWriteRequest{Key: "create", Title: "Delivery", Subject: ports.VCSSubject{
 		Project: f.main.ID, Issue: i.ID, Root: native.binding.ID, Remote: "remote", Head: head, Commit: sha, Base: "main",
 	}}
@@ -362,7 +364,7 @@ func TestCollaborationDeliveryVCSReplayAndReconciliation(t *testing.T) {
 	r, err = vcs.NewClient(cfg, "read-fixture", "")
 	projectMust(t, err)
 	r.HTTP.Transport = fixtureRoundTrip(handler)
-	f.other.Remotes = map[string]*vcs.Client{"remote": r}
+	f.other.Remotes = map[string]application.LegacyVCS{"remote": r}
 	got, err := f.other.ReconcileVCS(ctx, reader, out.ID)
 	projectMust(t, err)
 	if got.State != "accepted" || got.Fact == nil || got.Fact.Number != 42 || got.Fact.Commit != sha || got.Fact.State != "open" ||
@@ -463,6 +465,7 @@ func (a *togglingTaskAuth) AuthorizeTask(ctx context.Context, c ports.Caller, ta
 func TestVCSPreIssuanceAuthDenialReleasesEffectKey(t *testing.T) {
 	ctx := t.Context()
 	f := projectSetup(t)
+	f.app.LegacyBusiness, f.other.LegacyBusiness = true, true
 	i, native := triggerLinkedIssue(t, f)
 	authWrap := &togglingTaskAuth{triggerTaskFixture: native, denyResumeAfter: 2}
 	f.app.Tasks = authWrap
@@ -490,7 +493,7 @@ func TestVCSPreIssuanceAuthDenialReleasesEffectKey(t *testing.T) {
 	r, err := vcs.NewClient(cfg, "read-fixture", "write-fixture")
 	projectMust(t, err)
 	r.HTTP.Transport = fixtureRoundTrip(handler)
-	f.app.Remotes = map[string]*vcs.Client{"remote": r}
+	f.app.Remotes = map[string]application.LegacyVCS{"remote": r}
 	subject := ports.VCSSubject{Project: f.main.ID, Issue: i.ID, Root: native.binding.ID, Remote: "remote", Head: head, Commit: sha, Base: "main"}
 	first, err := f.app.CreateVCS(ctx, operator, application.VCSWriteRequest{Key: "first-attempt", Title: "Denied mid-flight", Subject: subject})
 	projectMust(t, err)
@@ -507,6 +510,7 @@ func TestVCSPreIssuanceAuthDenialReleasesEffectKey(t *testing.T) {
 func TestBindVCSReplaysWithoutRemoteInspect(t *testing.T) {
 	ctx := t.Context()
 	f := projectSetup(t)
+	f.app.LegacyBusiness, f.other.LegacyBusiness = true, true
 	i, native := triggerLinkedIssue(t, f)
 	const head = "ato/bind-replay"
 	sha := ports.GitOID(strings.Repeat("d", 40))
@@ -532,7 +536,7 @@ func TestBindVCSReplaysWithoutRemoteInspect(t *testing.T) {
 	r, err := vcs.NewClient(cfg, "read-fixture", "write-fixture")
 	projectMust(t, err)
 	r.HTTP.Transport = fixtureRoundTrip(handler)
-	f.app.Remotes = map[string]*vcs.Client{"remote": r}
+	f.app.Remotes = map[string]application.LegacyVCS{"remote": r}
 	subject := ports.VCSSubject{Project: f.main.ID, Issue: i.ID, Root: native.binding.ID, Remote: "remote", Head: head, Commit: sha, Base: "main"}
 	first, err := f.app.BindVCS(ctx, operator, "bind-key", subject, 12)
 	projectMust(t, err)

@@ -107,10 +107,10 @@ func operationTable() []operation {
 			object{"mode": choice("drain", "open"), "request_id": keyRule}, "mode", "request_id"),
 		op(ports.OpRepositories, read, false, "List repository aliases available to this principal.", nil),
 		op(ports.OpWorktreeFacts, read, false, "Read narrowly granted live Git worktree facts for one repository.", object{"repo": aliasRule}, "repo"),
-		op(ports.OpValidate, control, false, "Validate an inline spec naming an allowed repository alias.",
-			object{"repo": stringRule(1, 8192, ""), "spec": object{"type": "object"}}, "repo", "spec"),
-		op(ports.OpSubmit, control, true, "Submit asynchronously. Poll status for task and evidence.",
-			object{"repo": stringRule(1, 8192, ""), "spec": object{"type": "object"}, "request_id": keyRule}, "repo", "spec", "request_id"),
+		op(ports.OpValidate, control, false, "Validate a local task workspace spec or a spec for an allowed repository.",
+			object{"repo": stringRule(1, 8192, ""), "spec": object{"type": "object"}}, "spec"),
+		op(ports.OpSubmit, control, true, "Submit asynchronously and use the returned task ID to read status and evidence.",
+			object{"repo": stringRule(1, 8192, ""), "spec": object{"type": "object"}, "request_id": keyRule}, "spec", "request_id"),
 		op(ports.OpList, read, false, "List authorized standalone tasks, parents and children.",
 			object{"repo": stringRule(1, 8192, ""), "parent_task_id": taskIDRule, "cursor": taskIDRule, "limit": page["limit"]}),
 		op(ports.OpStatus, read, false, "Read task execution, checks, reviewer, STOP and Git finalization facts.",
@@ -167,11 +167,11 @@ func sourceReferenceSchema() object {
 }
 
 func operationSet(cluster bool) []operation {
-	if !cluster {
-		return networkOperations
+	entries := slices.Clone(networkOperations)
+	if cluster {
+		entries = append(entries, op(ports.OpNodes, ports.ScopeRead, false, "List execution nodes available to this principal.", nil))
 	}
-	return append(slices.Clone(networkOperations),
-		op(ports.OpNodes, ports.ScopeRead, false, "List execution nodes available to this principal.", nil),
+	return append(entries,
 		op(ports.OpArtifact, ports.ScopeRead, false, "Export an idle task's complete binary patch and manifest.",
 			object{"task_id": taskIDRule}, "task_id"),
 		op(ports.OpArtifactRead, ports.ScopeRead, false, "Read a bounded artifact chunk.",
@@ -205,11 +205,16 @@ func Operations(cluster, mcp bool) ([]OperationDescription, error) {
 		if entry.op == ports.OpValidate || entry.op == ports.OpSubmit {
 			submission := submissionSchema(cluster)
 			props["spec"] = submission
+			specVariants := submission["oneOf"].([]object)
 			if cluster {
-				specVariants := submission["oneOf"].([]object)
 				variants = []object{
 					{"required": []string{"node"}, "properties": object{"spec": specVariants[0]}},
 					{"not": object{"required": []string{"node"}}, "properties": object{"spec": specVariants[1]}},
+				}
+			} else {
+				variants = []object{
+					{"required": []string{"repo"}, "properties": object{"spec": object{"oneOf": specVariants[:2]}}},
+					{"not": object{"required": []string{"repo"}}, "properties": object{"spec": specVariants[2]}},
 				}
 			}
 			if mcp {
@@ -219,7 +224,11 @@ func Operations(cluster, mcp bool) ([]OperationDescription, error) {
 		if mcp && entry.op == ports.OpStatus {
 			delete(props, "result_key")
 		}
-		shape := schema(props, entry.required...)
+		required := slices.Clone(entry.required)
+		if cluster && (entry.op == ports.OpSubmit || entry.op == ports.OpValidate) {
+			required = append(required, "repo")
+		}
+		shape := schema(props, required...)
 		if variants != nil {
 			shape["oneOf"] = variants
 		}
@@ -249,6 +258,9 @@ func ValidateArguments(operationID ports.Operation, args ports.JSONDocument, clu
 	raw, err := parseObject(args, ports.ErrUsage)
 	if err != nil {
 		return nil, err
+	}
+	if cluster && (operationID == ports.OpSubmit || operationID == ports.OpValidate) && raw["repo"] == nil {
+		return nil, Error(ports.ErrUsage, nil)
 	}
 	for _, key := range entry.required {
 		if _, exists := raw[key]; !exists {

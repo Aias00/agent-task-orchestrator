@@ -3,6 +3,7 @@ package host
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -95,9 +96,22 @@ func (h *RuntimeHost) ValidatePlacement(ctx context.Context, spec ports.FrozenSp
 	if !contract.ValidOID(spec.Base) || !contract.ValidSHA(spec.Digest) {
 		return contract.Error(ports.ErrInvalidSpec, nil)
 	}
-	current, err := (contract.Codec{Exec: adapter.Exec, ATOHome: h.Queries.Layout.Home}).ResolveRepository(ctx, spec.Repo.Root)
-	if err != nil || !repoMatches(current, spec.Repo) {
-		return contract.Error(ports.ErrBindingChanged, nil)
+	if contract.IsWorkspace(h.App.WorkspaceDir, spec.Repo) {
+		if spec.Base != contract.WorkspaceBase {
+			return contract.Error(ports.ErrBindingChanged, nil)
+		}
+		// Before admission the seed does not exist. Worktree creation
+		// checks the baseline; subsequent runs verify it here.
+		if _, err := os.Lstat(spec.Repo.Root); !errors.Is(err, os.ErrNotExist) {
+			if err := gitops.VerifyWorkspace(ctx, spec.Repo); err != nil {
+				return err
+			}
+		}
+	} else {
+		current, err := (contract.Codec{Exec: adapter.Exec, ATOHome: h.Queries.Layout.Home}).ResolveRepository(ctx, spec.Repo.Root)
+		if err != nil || !repoMatches(current, spec.Repo) {
+			return contract.Error(ports.ErrBindingChanged, nil)
+		}
 	}
 	return adapter.ValidatePlacement(ctx, spec, verificationOnly)
 }
@@ -245,6 +259,10 @@ func (h *RuntimeHost) ExportNodeArtifact(ctx context.Context, b ports.TaskBindin
 	if !contract.ValidID(string(logical), "task") || h.Node == nil || b.Node == nil || *h.Node != *b.Node {
 		return ports.ArtifactManifest{}, contract.Error(ports.ErrBindingChanged, &b.ID)
 	}
+	return h.exportArtifact(ctx, b, logical)
+}
+
+func (h *RuntimeHost) exportArtifact(ctx context.Context, b ports.TaskBinding, logical ports.TaskID) (ports.ArtifactManifest, error) {
 	lock, err := runtime.WorktreeLockPath(h.App.StateRoot, b.ID)
 	if err != nil {
 		return ports.ArtifactManifest{}, err

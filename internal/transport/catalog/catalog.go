@@ -2,8 +2,6 @@
 package catalog
 
 import (
-	"maps"
-
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
@@ -42,13 +40,13 @@ var LocalRoutes = []Route{
 	{"GET", "/api/v1/tasks/{task_id}/decisions/{occurrence_id}", ports.OpDecisionReceipt},
 	{"POST", "/api/v1/tasks/{task_id}/resolve", ports.OpResolve},
 	{"GET", "/api/v1/tasks/{task_id}/evidence", ports.OpEvidence},
+	{"GET", "/api/v1/tasks/{task_id}/artifact", ports.OpArtifact},
+	{"GET", "/api/v1/tasks/{task_id}/artifacts/{artifact_id}", ports.OpArtifactRead},
 }
 
 // ClusterRoutes extend the local surface for shared control planes.
 var ClusterRoutes = []Route{
 	{"GET", "/api/v1/nodes", ports.OpNodes},
-	{"GET", "/api/v1/tasks/{task_id}/artifact", ports.OpArtifact},
-	{"GET", "/api/v1/tasks/{task_id}/artifacts/{artifact_id}", ports.OpArtifactRead},
 	{"POST", "/api/v1/tasks/{task_id}/recheck", ports.OpRecheck},
 	{"POST", "/api/v1/tasks/{task_id}/cleanup", ports.OpCleanup},
 	{"POST", "/api/v1/tasks/{task_id}/ask", ports.OpAsk},
@@ -74,8 +72,8 @@ var LocalOperations = map[ports.Operation]OperationMeta{
 	ports.OpRuntimeDrain:  {ports.OpRuntimeDrain, ports.ScopeMaintain, "Persist a runtime admission drain or reopen admission.", true, "ato_runtime_drain"},
 	ports.OpRepositories:  {ports.OpRepositories, ports.ScopeRead, "List repository aliases available to this principal.", false, "ato_repositories"},
 	ports.OpWorktreeFacts: {ports.OpWorktreeFacts, ports.ScopeRead, "Read narrowly granted live Git worktree facts for one repository.", false, ""},
-	ports.OpValidate:      {ports.OpValidate, ports.ScopeControl, "Validate an inline spec naming an allowed repository alias.", false, "ato_validate"},
-	ports.OpSubmit:        {ports.OpSubmit, ports.ScopeControl, "Submit asynchronously. Poll status; submission is not completion.", true, "ato_submit"},
+	ports.OpValidate:      {ports.OpValidate, ports.ScopeControl, "Validate a local workspace spec or an allowed repository task spec.", false, "ato_validate"},
+	ports.OpSubmit:        {ports.OpSubmit, ports.ScopeControl, "Submit asynchronously and poll status by task ID.", true, "ato_submit"},
 	ports.OpList:          {ports.OpList, ports.ScopeRead, "List authorized standalone tasks, parents and children.", false, "ato_list"},
 	ports.OpStatus:        {ports.OpStatus, ports.ScopeRead, "Read current task, run, Observer samples, checks, reviewer, STOP and opt-in host Git finalization facts.", false, "ato_status"},
 	ports.OpTaskSurface:   {ports.OpTaskSurface, ports.ScopeRead, "Read who is waiting, why, the next action, and task input coverage.", false, "ato_task_surface"},
@@ -96,8 +94,8 @@ var LocalOperations = map[ports.Operation]OperationMeta{
 	ports.OpResolve:       {ports.OpResolve, ports.ScopeControl, "Record the exact resolved integration commit.", true, "ato_resolve"},
 	ports.OpEvidence:      {ports.OpEvidence, ports.ScopeRead, "Read task evidence.", false, "ato_evidence"},
 	ports.OpNodes:         {ports.OpNodes, ports.ScopeRead, "List execution nodes visible to this principal.", false, "ato_nodes"},
-	ports.OpArtifact:      {ports.OpArtifact, ports.ScopeRead, "Read artifact manifest for a cluster task.", false, "ato_artifact"},
-	ports.OpArtifactRead:  {ports.OpArtifactRead, ports.ScopeRead, "Read artifact bytes for a cluster task.", false, "ato_artifact_read"},
+	ports.OpArtifact:      {ports.OpArtifact, ports.ScopeRead, "Read artifact manifest for a local workspace or cluster task.", false, "ato_artifact"},
+	ports.OpArtifactRead:  {ports.OpArtifactRead, ports.ScopeRead, "Read artifact bytes for a local workspace or cluster task.", false, "ato_artifact_read"},
 	ports.OpBinding:       {ports.OpBinding, ports.ScopeRead, "Read agent binding witnessed for a task.", false, "ato_binding"},
 
 	ports.OpDecisionReceipt: {ports.OpDecisionReceipt, ports.ScopeHuman, "Read a recorded answer or acceptance decision.", false, "ato_decision_receipt"},
@@ -127,9 +125,9 @@ func NetworkOperations(authority ports.Authority) map[ports.Operation]OperationM
 
 // ServerOperations combines authority-specific task operations with enabled automation.
 func ServerOperations(authority ports.Authority, automation bool) map[ports.Operation]OperationMeta {
-	ops := maps.Clone(LocalOperations)
-	if automation {
-		maps.Copy(ops, AutomationOperations)
+	ops := Operations(automation)
+	if !automation {
+		delete(ops, ports.OpProjectResourceContent)
 	}
 	for op, meta := range LocalOperations {
 		if !ports.CommandKind(op).StandaloneMaintenance() {
@@ -147,13 +145,11 @@ func ServerOperations(authority ports.Authority, automation bool) map[ports.Oper
 
 // RoutesFor returns the active HTTP routes for the configured operation set.
 func RoutesFor(ops map[ports.Operation]OperationMeta) []Route {
-	allowed := make(map[ports.Operation]bool, len(ops))
-	for op := range ops {
-		allowed[op] = true
-	}
 	var out []Route
 	for _, r := range append(append(append([]Route{}, LocalRoutes...), ClusterRoutes...), automationRoutes...) {
-		if allowed[r.Operation] {
+		meta, ok := ops[r.Operation]
+		// The legacy provider operation used POST. Historical reads use GET.
+		if ok && (r.Operation != OpVCSReconcile || meta.Mutation == (r.Method == "POST")) {
 			out = append(out, r)
 		}
 	}

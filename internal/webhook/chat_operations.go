@@ -104,11 +104,14 @@ func (w chatWorker) runChatOperation(ctx context.Context, c queuedChat, routes p
 		r, ok := routes[repo]
 		material, _ := args["request"].(string)
 		if !ok || !validMaterial(material, maxTaskBytes) {
-			return finish("请提供 repo 和 request，ATO 将使用该仓库已配置的任务模板。", "operation_arguments")
+			return finish("请提供任务材料；有仓库的模板还需要 repo。", "operation_arguments")
 		}
 		delete(args, "request")
-		if (op == ports.OpSubmit || op == ports.OpValidate) && len(args) != 1 {
+		if (op == ports.OpSubmit || op == ports.OpValidate) && (len(args) > 1 || len(args) == 1 && args["repo"] == nil) {
 			return finish(operationUsage, "operation_arguments")
+		}
+		if repo == "" {
+			delete(args, "repo")
 		}
 		if op == ports.OpSubmit {
 			return w.store.dispatchChat(ctx, c, r, material, w.now())
@@ -160,7 +163,16 @@ func (w chatWorker) runChatOperation(ctx context.Context, c queuedChat, routes p
 	id, _ := args["task_id"].(string)
 	if strings.HasPrefix(rt.Path, "/api/v1/tasks/{task_id}") {
 		bound := false
-		for alias := range routes {
+		for alias, route := range routes {
+			if alias == "" && !(route.taskIDs[id] && !meta.Mutation) {
+				matches, err := w.store.bindings(ctx, control{message: c.message, project: route.project}, id, true)
+				if err != nil {
+					return err
+				}
+				if len(matches) != 1 || !matches[0].accepted() {
+					continue
+				}
+			}
 			if _, ok := w.ato.taskStatus(ctx, id, alias); ok {
 				bound = true
 				break
@@ -169,7 +181,7 @@ func (w chatWorker) runChatOperation(ctx context.Context, c queuedChat, routes p
 		if !bound {
 			return finish(taskUnavailable, "operation_task")
 		}
-	} else if !((op == ports.OpValidate || op == ports.OpWorktreeFacts || op == ports.OpList || op == ports.OpActionItems) && repo != "") && !w.ato.coversServiceRepos(ctx, routes) {
+	} else if !(op == ports.OpValidate || (op == ports.OpWorktreeFacts || op == ports.OpList || op == ports.OpActionItems) && repo != "") && !w.ato.coversServiceRepos(ctx, routes) {
 		return finish("此操作覆盖的仓库超出了当前会话范围，或无法核对服务仓库清单。", "operation_repo")
 	}
 	// Personal workbench data and saved executable templates use the user's own
@@ -219,8 +231,9 @@ func (s submitter) coversServiceRepos(ctx context.Context, routes projectGroup) 
 		Repositories []struct {
 			Alias string `json:"alias"`
 		} `json:"repositories"`
+		TaskWorkspaces bool `json:"task_workspaces"`
 	}
-	if !ok || !result.OK || !decodeObject(result.Data, &data) || len(data.Repositories) == 0 {
+	if !ok || !result.OK || !decodeObject(result.Data, &data) || data.TaskWorkspaces || len(data.Repositories) == 0 {
 		return false
 	}
 	for _, r := range data.Repositories {

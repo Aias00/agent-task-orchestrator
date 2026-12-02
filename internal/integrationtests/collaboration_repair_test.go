@@ -132,6 +132,7 @@ func (n *continuationSubmitBoundary) Submit(_ context.Context, c ports.Caller, _
 
 func TestCollaborationDeliveryStandaloneAcceptanceFromBrowser(t *testing.T) {
 	f := newIssueWorkbench(t, newLocal(t))
+	f.projects.LegacyBusiness = true
 	issue, row := deliveryStandalone(t, f, "completed")
 	native := application.NativeProjectTasks{Backend: f.app, Authorizer: f.app.Authorization, Queries: f.queries, Commands: f.app}
 	f.projects.TeamTasks = application.NativeTeamTasks{NativeProjectTasks: native, Queries: f.queries}
@@ -397,6 +398,7 @@ func (n interruptedTeamRepair) ResumeTeamRepair(ctx context.Context, c ports.Cal
 
 func deliveryRepair(t *testing.T, mode string) {
 	f := newIssueWorkbench(t, newLocal(t))
+	f.projects.LegacyBusiness = true
 	issue, row := deliveryStandalone(t, f, "blocked")
 	native := application.NativeProjectTasks{Backend: f.app, Authorizer: f.app.Authorization, Queries: f.queries, Commands: f.app}
 	tasks := application.NativeTeamTasks{NativeProjectTasks: native, Queries: f.queries}
