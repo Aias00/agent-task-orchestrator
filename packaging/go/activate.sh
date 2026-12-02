@@ -132,6 +132,7 @@ done
 # Explicit options cover site-specific wrapper scripts not visible to the manager.
 if [[ -x $cli || -x $bindir/ato-webhook ]]; then
     command -v jq >/dev/null || die 'upgrading an installed instance requires jq'
+    state_home=${ATO_HOME:-$HOME/.local/share/ato}
     pinned_cli=$(pinned_launcher "$cli")
     pinned_hook=$(pinned_launcher "$bindir/ato-webhook")
     if [[ $os == Darwin ]]; then
@@ -140,7 +141,11 @@ if [[ -x $cli || -x $bindir/ato-webhook ]]; then
             config=$(plutil -convert json -o - "$file") || die "cannot inspect $file"
             args='([.Program] + (.ProgramArguments // [])) | any(. == $c or . == $w)'
             if jq -e --arg c "$cli" --arg w "$bindir/ato-webhook" "$args" <<< "$config" >/dev/null; then
-                add_agent "$file"
+                other=$(jq -r '.EnvironmentVariables.ATO_HOME // empty' <<< "$config")
+                if [[ -n $other && $other != "$state_home" ]]; then
+                    label=$(jq -er '.Label' <<< "$config")
+                    if launchctl print "$domain/$label" >/dev/null 2>&1; then die "$label shares this launcher with a different ATO_HOME; coordinate both instances before upgrading"; fi
+                else add_agent "$file"; fi
             elif jq -e --arg c "$pinned_cli" --arg w "$pinned_hook" "$args" <<< "$config" >/dev/null; then
                 label=$(jq -er '.Label' <<< "$config")
                 if launchctl print "$domain/$label" >/dev/null 2>&1; then die "$label uses a pinned release path; unload it and update its definition before activating"; fi
@@ -152,7 +157,12 @@ if [[ -x $cli || -x $bindir/ato-webhook ]]; then
             [[ -n $unit ]] || continue
             command_line=$(systemctl --user show -p ExecStart --value "$unit") || die "cannot inspect $unit"
             case "$command_line" in
-                *"path=$cli ;"*|*"path=$bindir/ato-webhook ;"*) add_unit "$unit" ;;
+                *"path=$cli ;"*|*"path=$bindir/ato-webhook ;"*)
+                    environment=$(systemctl --user show -p Environment --value "$unit") || die "cannot inspect state home for $unit"
+                    if [[ " $environment " == *" ATO_HOME="* && " $environment " != *" ATO_HOME=$state_home "* ]]; then
+                        die "$unit shares this launcher with a different ATO_HOME; coordinate both instances before upgrading"
+                    fi
+                    add_unit "$unit" ;;
                 *"path=$pinned_cli ;"*|*"path=$pinned_hook ;"*) die "$unit uses a pinned release path; stop it and update its definition before activating" ;;
             esac
         done <<< "$units"
