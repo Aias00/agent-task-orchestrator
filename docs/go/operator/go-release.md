@@ -8,7 +8,7 @@
 
 为每个候选产物记录编译提交和二进制 SHA-256。同一开发版本号可对应多个构建。
 
-基线 `version`（等价 `--version`）在打开库之前输出 `ato <version>`。源码默认值是 `2.4.0-go-dev`，正式包装脚本通过 `-X` 为 `internal/transport/host.Version` 注入该 Go 产物的版本。Python `2.4.0` 同时保留自己的版本和运行 owner。普通入口包括 `list`、`status` 和 `system runtime-status`，当前共用正常 Bootstrap 并打开读写 Store。需要无写入观察时，使用离线一致性快照或经核验的只读工具。单独的 `agent doctor` 支持 `--probe-versions`，执行探测须纳入该窗口授权。
+基线 `version`（等价 `--version`）在打开库之前输出 `ato <version>`。v2.5.0 源码默认值是 `2.5.0`，正式包装脚本通过 `-X` 为 `internal/transport/host.Version` 注入该 Go 产物的版本。Python `2.4.0` 同时保留自己的版本和运行 owner。普通入口包括 `list`、`status` 和 `system runtime-status`，当前共用正常 Bootstrap 并打开读写 Store。需要无写入观察时，使用离线一致性快照或经核验的只读工具。单独的 `agent doctor` 支持 `--probe-versions`，执行探测须纳入该窗口授权。
 
 ## 盘点机器、状态与运行角色
 

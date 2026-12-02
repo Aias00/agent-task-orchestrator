@@ -28,7 +28,8 @@ stage=$(cd "$stage" && pwd -P)
 (cd "$src" && go build -mod=readonly -trimpath -o "$stage/" ./cmd/ato ./cmd/ato-webhook)
 if [[ -n $skills_dir ]]; then
     mkdir -p "$skills_dir/ato"
-    [[ $(cd "$skills_dir" && pwd -P) != "$(cd "$bin_dir" && pwd -P)" ]] || { echo 'Skills and bin directories must differ' >&2; exit 2; }
+    if [[ $(cd "$skills_dir/ato" && pwd -P) == "$(cd "$src/skills/ato" && pwd -P)" ]]; then skills_dir=; fi
+    [[ -z $skills_dir || $(cd "$skills_dir" && pwd -P) != "$(cd "$bin_dir" && pwd -P)" ]] || { echo 'Skills and bin directories must differ' >&2; exit 2; }
 fi
 bash "$src/packaging/go/activate.sh" "$stage/ato" "$stage/ato-webhook" "$bin_dir" ${services[@]+"${services[@]}"}
 if [[ -n $skills_dir ]]; then

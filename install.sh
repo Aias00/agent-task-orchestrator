@@ -138,6 +138,11 @@ main() {
     printf 'Installed ato v2 -> %s (venv: %s)\n' "$BIN_DIR/ato" "$VENV_DIR"
 }
 
+case "${1:-}" in --help|-h)
+    echo 'Usage: sh install.sh [--bin-dir PATH] [--skills-dir PATH] [--launch-agent PLIST | --user-unit UNIT] ...'
+    echo 'Legacy Python v2.4.0 installs select --venv-dir, --editable, or --server.'
+    exit 0 ;;
+esac
 # Historical distribution flags explicitly select the Python compatibility installer.
 for arg in "$@"; do
     case "$arg" in --editable|--venv-dir|--server) main "$@"; exit $? ;; esac

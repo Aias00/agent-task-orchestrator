@@ -149,8 +149,7 @@ curl -fsSL https://raw.githubusercontent.com/Aias00/agent-task-orchestrator/v2.5
 Existing task databases require an explicit SQLite v5 → v6 notification migration
 for v2.4.0. Drain and stop old writers before switching versions; follow the
 [upgrade and rollback instructions](docs/confirmed-fixes-implementation.md#sqlite-v5-到-v6).
-Behavior tests for this release have not been run; see the
-[release notes](docs/release-v2.4.0.md).
+See the [v2.5.0 release notes](docs/release-v2.5.0.md) for service handover and the [v2.4.0 notes](docs/release-v2.4.0.md) for legacy Python installations.
 
 ### Install from a local checkout
 
