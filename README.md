@@ -77,7 +77,8 @@ package also starts disposable fixtures when `initdb` and `pg_ctl` are present.
 The [regression map](testdata/compat/python-go-regressions.json) and
 [behavior decisions](testdata/compat/python-go-decisions.json) account for the
 415 frozen Python test IDs. The checker verifies their count and SHA-256 digest.
-Run its own tests with `python3.12 -B -m unittest discover -s tests/audit`.
+Run the checker tests with `go test -count=1 ./tests/audit` using Python 3.12
+or newer. The Go race suite in CI also runs these tests.
 The final legacy suite also had 29 later default tests outside this inventory.
 The map cites the Go tests for 381 IDs. The other 34 retain an explicit behavior
 or permission decision. Go is the regression entry point for the 23 migrated
