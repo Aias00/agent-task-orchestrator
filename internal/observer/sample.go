@@ -40,42 +40,44 @@ type stageFacts struct {
 }
 
 type sampleDetail struct {
-	MetricVersion   int                        `json:"metric_version,omitempty"`
-	Generation      *ports.Generation          `json:"generation,omitempty"`
-	PriorAt         *float64                   `json:"prior_sampled_at,omitempty"`
-	ObserverStarted float64                    `json:"observer_started_at,omitempty"`
-	Bridge          ports.ProcessDisposition   `json:"bridge_disposition,omitempty"`
-	Peers           []ports.ProcessDisposition `json:"peer_dispositions,omitempty"`
-	ExtraAttempts   *int                       `json:"extra_step_attempts"`
-	Revision        ports.Revision             `json:"observer_revision"`
-	Status          ports.TaskState            `json:"status"`
-	DiffError       string                     `json:"diff_error,omitempty"`
-	SampleError     bool                       `json:"sample_unavailable,omitempty"`
-	Progress        string                     `json:"observer_progress"`
-	Diff            string                     `json:"diff_signature,omitempty"`
-	Interval        float64                    `json:"interval_seconds"`
-	Availability    ports.Observation          `json:"observation_state"`
-	Owner           ports.ProcessDisposition   `json:"owner_disposition,omitempty"`
-	Child           ports.ProcessDisposition   `json:"child_disposition,omitempty"`
-	Phase           ports.RunState             `json:"phase,omitempty"`
-	Stage           string                     `json:"stage,omitempty"`
-	Step            string                     `json:"step,omitempty"`
-	Responsible     string                     `json:"responsible,omitempty"`
-	StartedAt       *float64                   `json:"started_at,omitempty"`
-	OutputAt        *float64                   `json:"output_or_tool_at,omitempty"`
-	NativeTurn      string                     `json:"native_turn,omitempty"`
-	Failure         string                     `json:"observer_failure_fingerprint,omitempty"`
-	FailureReason   string                     `json:"-"`
-	FailureCategory string                     `json:"-"`
-	Execution       string                     `json:"execution,omitempty"`
-	WallTime        *float64                   `json:"wall_seconds,omitempty"`
-	ActiveTime      *float64                   `json:"observed_active_seconds"`
-	WaitTime        *float64                   `json:"observed_wait_seconds"`
-	RunCount        *int                       `json:"run_count"`
-	ResumeCount     *int                       `json:"resume_count"`
-	RecheckCount    *int                       `json:"recheck_count"`
-	Elapsed         *float64                   `json:"kernel_execution_seconds,omitempty"`
-	Unverified      bool                       `json:"execution_unverified,omitempty"`
+	MetricVersion    int                        `json:"metric_version,omitempty"`
+	Generation       *ports.Generation          `json:"generation,omitempty"`
+	PriorAt          *float64                   `json:"prior_sampled_at,omitempty"`
+	ObserverStarted  float64                    `json:"observer_started_at,omitempty"`
+	Bridge           ports.ProcessDisposition   `json:"bridge_disposition,omitempty"`
+	Peers            []ports.ProcessDisposition `json:"peer_dispositions,omitempty"`
+	ExtraAttempts    *int                       `json:"extra_step_attempts"`
+	Revision         ports.Revision             `json:"observer_revision"`
+	Status           ports.TaskState            `json:"status"`
+	DiffError        string                     `json:"diff_error,omitempty"`
+	SampleError      bool                       `json:"sample_unavailable,omitempty"`
+	Progress         string                     `json:"observer_progress"`
+	Diff             string                     `json:"diff_signature,omitempty"`
+	Interval         float64                    `json:"interval_seconds"`
+	Availability     ports.Observation          `json:"observation_state"`
+	Owner            ports.ProcessDisposition   `json:"owner_disposition,omitempty"`
+	Child            ports.ProcessDisposition   `json:"child_disposition,omitempty"`
+	Phase            ports.RunState             `json:"phase,omitempty"`
+	Stage            string                     `json:"stage,omitempty"`
+	Step             string                     `json:"step,omitempty"`
+	Responsible      string                     `json:"responsible,omitempty"`
+	StartedAt        *float64                   `json:"started_at,omitempty"`
+	OutputAt         *float64                   `json:"output_or_tool_at,omitempty"`
+	NativeTurn       string                     `json:"native_turn,omitempty"`
+	Failure          string                     `json:"observer_failure_fingerprint,omitempty"`
+	FailureReason    string                     `json:"-"`
+	FailureCategory  string                     `json:"-"`
+	Execution        string                     `json:"execution,omitempty"`
+	WallTime         *float64                   `json:"wall_seconds,omitempty"`
+	ActiveTime       *float64                   `json:"observed_active_seconds"`
+	WaitTime         *float64                   `json:"observed_wait_seconds"`
+	RunCount         *int                       `json:"run_count"`
+	ResumeCount      *int                       `json:"resume_count"`
+	RecheckCount     *int                       `json:"recheck_count"`
+	Elapsed          *float64                   `json:"kernel_execution_seconds,omitempty"`
+	WorktreeChangeAt *time.Time                 `json:"worktree_change_at,omitempty"`
+	FullRace         *int                       `json:"full_race_commands,omitempty"`
+	Unverified       bool                       `json:"execution_unverified,omitempty"`
 }
 
 type alertDetail struct {
@@ -176,6 +178,12 @@ func (o *Observer) sampleTask(ctx context.Context, row ports.TaskRecord, started
 	}
 	changed := !sameRun || prior.Progress != detail.Progress ||
 		prior.Diff != "" && detail.Diff != "" && prior.Diff != detail.Diff
+	if sameRun && v.Run != nil && !prior.SampleError && prior.Diff != "" && detail.Diff != "" {
+		detail.WorktreeChangeAt = prior.WorktreeChangeAt
+		if prior.Diff != detail.Diff {
+			detail.WorktreeChangeAt = &now
+		}
+	}
 	if changed {
 		v.ActivityAt = &now
 	} else {
@@ -341,6 +349,13 @@ func (o *Observer) collect(ctx context.Context, row ports.TaskRecord, run *ports
 		}
 		if child := o.inspect(ctx, run.Child); child != nil {
 			d.Child = child.Disposition
+			if active && child.Disposition == ports.ProcessLive && row.Summary.Task.Kind != ports.StandaloneTask {
+				if sampler, ok := o.d.Inspect.(interface {
+					FullRaceCommands(context.Context, ports.ProcessIdentity) *int
+				}); ok {
+					d.FullRace = sampler.FullRaceCommands(ctx, child.Identity)
+				}
+			}
 		}
 		d.Unverified = run.State == ports.RunRunning && !active
 		findings[executionUnverified] = d.Unverified

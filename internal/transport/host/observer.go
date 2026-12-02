@@ -15,6 +15,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/observer"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
@@ -161,7 +162,12 @@ func (s *Services) ServeObserver(ctx context.Context) error {
 			return contract.Error(ports.ErrUnsupportedCapability, nil)
 		}
 		parents, role = s.Parents, observer.LocalAuthority
-		progress = layout.parentProgressSampler(s.Parents)
+		progress = layout.parentProgressSampler(s.Parents, func(p ports.ParentSnapshot, now time.Time) string {
+			if p.Task.Owner != "@local" {
+				return ""
+			}
+			return parentProgressBody(p, now)
+		})
 		parentOutbox = record.ParentOutbox{Store: s.Parents}
 	}
 	inspector := platform.Inspector{}
@@ -338,7 +344,7 @@ func (l Layout) ParentNotificationPolicy(_ context.Context, repo ports.Repositor
 	return policy, err
 }
 
-func (l Layout) parentProgressSampler(store record.ParentProgressStore) func(context.Context) error {
+func (l Layout) parentProgressSampler(store record.ParentProgressStore, render record.ParentProgressRenderer) func(context.Context) error {
 	return func(ctx context.Context) error {
 		cfg, err := readSettings(l)
 		if err != nil {
@@ -356,7 +362,7 @@ func (l Layout) parentProgressSampler(store record.ParentProgressStore) func(con
 				return err
 			}
 			for _, id := range ids {
-				if err := store.SampleParentProgress(ctx, id, policy.ProgressInterval); err != nil && firstErr == nil {
+				if err := store.SampleParentProgress(ctx, id, policy.ProgressInterval, render); err != nil && firstErr == nil {
 					firstErr = err
 				}
 			}
@@ -375,6 +381,16 @@ func (l Layout) ClusterParentObserver(store interface {
 	record.ParentProgressStore
 }, fault func(ports.ErrorCode)) func(context.Context) {
 	return func(ctx context.Context) {
-		observer.RunParentOutbox(ctx, record.ParentOutbox{Store: store}, codexNoticeSender{layout: l}, l.ParentNotificationPolicy, l.parentProgressSampler(store), fault)
+		observer.RunParentOutbox(ctx, record.ParentOutbox{Store: store}, codexNoticeSender{layout: l}, l.ParentNotificationPolicy, l.parentProgressSampler(store, parentProgressBody), fault)
 	}
+}
+
+// Store-side grants require parent read access (across all frozen placements)
+// for cluster progress. This message exposes only bounded status evidence.
+func parentProgressBody(p ports.ParentSnapshot, now time.Time) string {
+	allowed := func(a ports.ActionHint) bool {
+		return a.Operation == ports.OpStatus || a.Operation == ports.OpEvidence
+	}
+	overview := presentation.OverviewAt(p, allowed, now)
+	return "ATO parent " + string(p.Task.ID) + " · " + presentation.ParentSummaryText(overview)
 }

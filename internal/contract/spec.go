@@ -182,7 +182,11 @@ func (c Codec) NormalizeTask(ctx context.Context, request ports.SpecNormalizatio
 	if request.Historical {
 		raw = legacyDefaults(raw)
 	}
-	return c.normalizeTask(ctx, request, raw)
+	spec, err := c.normalizeTask(ctx, request, raw)
+	if err == nil && !validParentCoverage(spec.Contract.Acceptance, nil) {
+		return ports.FrozenSpec{}, Error(invalidSpec, nil)
+	}
+	return spec, err
 }
 
 func (c Codec) normalizeTask(ctx context.Context, request ports.SpecNormalization, raw object) (ports.FrozenSpec, error) {

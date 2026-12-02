@@ -111,6 +111,11 @@ func TestTaskSurfaceParentQuestionAndPersonalResume(t *testing.T) {
 		t.Fatalf("bad bot projection: %s", reply.Data)
 	}
 
+	if view.Summary == nil || view.Summary.Primary.Member == nil || view.Summary.Primary.Member.TaskID != id ||
+		view.Personal == nil || len(view.Personal.Items) != 1 || view.Personal.Items[0].Operation != "inspect" ||
+		view.Personal.Items[0].Occurrence != "" {
+		t.Fatalf("read-only caller did not get a safe parent action summary: %s", reply.Data)
+	}
 	path := presentation.TaskWebPath(id)
 	questionPath := presentation.TaskQuestionWebPath(id, openQuestion.ID)
 	sendPath := func(method, urlPath string, form url.Values, attestedOrigin string, cookie *http.Cookie) *httptest.ResponseRecorder {

@@ -54,6 +54,10 @@ func (a overviewAuthority) ParentCommandHistory(context.Context, ports.TaskID, p
 	return ports.Page[ports.ParentCommand]{}, nil
 }
 
+func (a overviewAuthority) NodeInventory(context.Context) ([]ports.NodeObservation, error) {
+	return nil, nil
+}
+
 func TestParentOverviewStatus(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("ATO_HOME", filepath.Join(root, "ato"))
@@ -191,5 +195,66 @@ func checkOverviewLegacyStatus(t *testing.T, wire []byte, local bool) {
 		doc["progress"] == nil || doc["children"] == nil || doc["final_acceptance"] == nil ||
 		doc["counts"] != nil || doc["overview"] != nil || (doc["parent"] != nil) != local {
 		t.Fatalf("default status changed: %s", wire)
+	}
+}
+
+type overviewSurfaceQueries struct {
+	ports.TaskQueries
+	parentSnapshot ports.ParentSnapshot
+}
+
+func (q overviewSurfaceQueries) Status(context.Context, ports.Caller, ports.StatusRequest) (ports.StatusView, error) {
+	p := q.parentSnapshot
+	return ports.StatusView{Task: ports.TaskSummary{Task: p.Task, State: p.Status, Updated: p.Updated}, Parent: &p}, nil
+}
+
+func (q overviewSurfaceQueries) ActionItems(context.Context, ports.Caller, ports.ActionItemsRequest) (ports.ActionItemsPage, error) {
+	return ports.ActionItemsPage{}, nil
+}
+
+func TestParentSummaryAcrossStatusAndTaskSurface(t *testing.T) {
+	now := time.Now().UTC()
+	id := ports.TaskID("task-00000000000000000000000000000021")
+	p := ports.ParentSnapshot{Task: ports.TaskBinding{ID: id, Kind: ports.ParentTask, Owner: "@local"},
+		Status: "running", Updated: now}
+	gen, count := ports.Generation(1), 2
+	run := ports.RunID("run-00000000000000000000000000000001")
+	for i, name := range []string{"build", "fixtures", "verify"} {
+		childID := ports.TaskID("task-0000000000000000000000000000002" + string(rune('2'+i)))
+		sample := ports.WorkerActivity{Task: childID, Run: run, Generation: &gen, At: now, FullRace: &count}
+		document, err := json.Marshal(map[string]any{"worker_activity": sample})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Children = append(p.Children, ports.ChildSnapshot{
+			Task:  ports.TaskBinding{ID: childID, ParentID: &id, ChildName: name, Kind: ports.ChildTask, Generation: &gen},
+			State: "running", Generation: gen, RunID: &run, Document: document})
+	}
+	authority := overviewAuthority{snapshot: p}
+	trust := host.LocalTrust{Parents: authority}
+	g := &gateway.Gateway{Backend: gateway.Backend{Queries: overviewSurfaceQueries{parentSnapshot: p}, Authorizer: trust, Projector: presentation.New()}}
+	ctx, c := t.Context(), auth.LocalCaller()
+	args := map[string]any{"task_id": string(id)}
+	surface := g.Call(ctx, c, ports.OpTaskSurface, args)
+	var workbench presentation.TaskSurface
+	if !surface.OK || json.Unmarshal(surface.Data, &workbench) != nil {
+		t.Fatalf("task surface response: %+v", surface)
+	}
+	status := g.Call(ctx, c, ports.OpStatus, args)
+	var doc struct {
+		Summary *presentation.ParentSummary `json:"summary"`
+	}
+	if !status.OK || json.Unmarshal(status.Data, &doc) != nil {
+		t.Fatalf("machine status response: %+v", status)
+	}
+	if doc.Summary == nil || !reflect.DeepEqual(doc.Summary, workbench.Summary) || doc.Summary.Activity.FullRace != 6 {
+		t.Fatalf("status and workbench disagree: %+v / %+v", doc.Summary, workbench.Summary)
+	}
+	var stdout, stderr bytes.Buffer
+	opts := Options{Gateway: g, Out: &stdout, Err: &stderr}
+	if code := Run(ctx, opts, []string{"status", string(id), "--overview"}); code != 0 ||
+		!strings.Contains(stdout.String(), "6 observed full race commands") ||
+		strings.Index(stdout.String(), "6 observed full race commands") > strings.Index(stdout.String(), "CHILD / ID") {
+		t.Fatalf("CLI overlooked the shared summary: %s (%d)", stdout.String(), code)
 	}
 }

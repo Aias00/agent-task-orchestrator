@@ -2,6 +2,7 @@ package presentation
 
 import (
 	"slices"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -10,16 +11,18 @@ import (
 
 // ParentOverview is the compact status projection of an authorized checkpoint.
 type ParentOverview struct {
-	TaskID          ports.TaskID     `json:"task_id"`
-	Status          string           `json:"status"`
-	Reason          string           `json:"reason,omitempty"`
-	StopRequested   bool             `json:"stop_requested"`
-	Source          string           `json:"source"`
-	UpdatedAt       any              `json:"updated_at"`
-	ChildCount      int              `json:"child_count"`
-	Counts          map[string]int   `json:"counts"`
-	Children        []MemberOverview `json:"children"`
-	FinalAcceptance *MemberOverview  `json:"final_acceptance"`
+	TaskID          ports.TaskID           `json:"task_id"`
+	Status          string                 `json:"status"`
+	Reason          string                 `json:"reason,omitempty"`
+	StopRequested   bool                   `json:"stop_requested"`
+	Source          string                 `json:"source"`
+	UpdatedAt       any                    `json:"updated_at"`
+	ChildCount      int                    `json:"child_count"`
+	Counts          map[string]int         `json:"counts"`
+	Children        []MemberOverview       `json:"children"`
+	FinalAcceptance *MemberOverview        `json:"final_acceptance"`
+	Summary         *ParentSummary         `json:"summary,omitempty"`
+	Personal        *ParentPersonalActions `json:"personal_actions,omitempty"`
 }
 
 type OverviewMemberStatus struct {
@@ -45,6 +48,10 @@ type OverviewAction struct {
 
 // Overview uses the DAG checkpoint for both local and cluster parents.
 func Overview(parent ports.ParentSnapshot, allowed func(ports.ActionHint) bool) ParentOverview {
+	return OverviewAt(parent, allowed, parent.Updated)
+}
+
+func OverviewAt(parent ports.ParentSnapshot, allowed func(ports.ActionHint) bool, now time.Time) ParentOverview {
 	out := ParentOverview{
 		TaskID: parent.Task.ID, Status: coalesce(string(parent.Status), "unknown"),
 		Reason: checkpointCode(stringField(parent.Document, "reason")), StopRequested: parent.Stop,
@@ -74,6 +81,7 @@ func Overview(parent ports.ParentSnapshot, allowed func(ports.ActionHint) bool) 
 		final := memberOverview(parent, parent.Final, task.FinalDefinition(parent.Definition), members, allowed)
 		out.FinalAcceptance = &final
 	}
+	out.Summary = parentSummary(parent, out, allowed, now)
 	return out
 }
 
@@ -91,14 +99,19 @@ func memberOverview(parent ports.ParentSnapshot, child ports.ChildSnapshot, def 
 		// Older checkpoints may not carry blocked_by. Frozen dependencies
 		// with a non-passing state are still known to be outstanding.
 		blockedBy := blockedByFromDocument(child.Document)
+		var unavailable bool
 		for _, name := range def.DependsOn {
 			dep, known := members[name]
 			if !known {
-				dep = OverviewMemberStatus{ChildKey: name, Status: "unknown"}
+				unavailable = true
+				continue
 			}
 			if dep.Status != "passed" || slices.Contains(blockedBy, name) || slices.Contains(blockedBy, string(dep.TaskID)) {
 				row.WaitingFor = append(row.WaitingFor, dep)
 			}
+		}
+		if unavailable {
+			row.WaitingFor = append(row.WaitingFor, OverviewMemberStatus{Status: "unknown"})
 		}
 	}
 
@@ -117,7 +130,7 @@ func memberOverview(parent ports.ParentSnapshot, child ports.ChildSnapshot, def 
 		row.Category = "completed"
 	case child.State == "running":
 		row.Category, row.Responsible, row.NextStep = "running", "unknown", "Monitor status"
-	case child.State == "blocked" || child.State == "invalidated" || child.State == "integration_conflict":
+	case child.State == "failed" || child.State == "blocked" || child.State == "invalidated" || child.State == "integration_conflict":
 		row.Category, row.Reason = "blocked", coalesce(row.Reason, "unknown")
 		row.Responsible = "unknown"
 		if explanation.Phase != "blocked" && explanation.Phase != "unknown" || explanation.ReasonCategory != "" {
@@ -159,7 +172,7 @@ func addOverviewActions(row *MemberOverview, explanation task.StatusExplanation,
 			continue
 		case ports.OpEvidence, ports.OpInbox, ports.OpNodes:
 		default:
-			if stopped {
+			if stopped || row.Category == "unknown" {
 				continue
 			}
 		}
@@ -177,4 +190,18 @@ func checkpointCode(code string) string {
 		return code
 	}
 	return ""
+}
+
+// VisibleParent applies member status visibility to additional projections.
+func VisibleParent(p ports.ParentSnapshot, allowed func(ports.ActionHint) bool) ports.ParentSnapshot {
+	visible := func(id ports.TaskID) bool {
+		return id != "" && allowed(ports.ActionHint{Operation: ports.OpStatus, Target: ports.TaskTarget{TaskID: id}})
+	}
+	p.Children = slices.DeleteFunc(slices.Clone(p.Children), func(m ports.ChildSnapshot) bool {
+		return !visible(m.Task.ID)
+	})
+	if !visible(p.Final.Task.ID) {
+		p.Final = ports.ChildSnapshot{}
+	}
+	return p
 }

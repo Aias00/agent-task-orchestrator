@@ -86,6 +86,10 @@ func DecodeParent(id ports.TaskID, owner ports.PrincipalID, spec string, digest 
 	p.Nodes = Get[map[string]Object](p.State, "nodes")
 	p.Task = ports.TaskBinding{ID: id, Owner: owner, Kind: ports.ParentTask, ControlEpoch: &epoch}
 	p.Stop, p.Epoch, p.Updated, p.Status, p.Document = stop, epoch, Time(at), Get[ports.TaskState](p.State, "status"), Document(state)
+	if stopAt := Get[float64](p.State, "stop_requested_at"); stop && stopAt > 0 {
+		when := Time(stopAt).UTC()
+		p.StopAt = &when
+	}
 	if p.Status == "" || p.Nodes == nil || p.Nodes[Final] == nil {
 		return p, Error(ports.ErrStateCorrupt)
 	}

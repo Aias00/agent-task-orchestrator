@@ -312,7 +312,14 @@ func (b LocalBackend) queryChild(ctx context.Context, ex ports.ChildExecution, l
 		if err != nil || legacy {
 			return report, err
 		}
-		return withActionItems(report, status)
+		report, err = withActionItems(report, status)
+		if err == nil && state == "blocked" && ex.Child.Task.Kind == ports.FinalTask {
+			report, err = withFinalCandidate(t.Product, status, ex.Manifest, report)
+		}
+		if err != nil || state != "running" {
+			return report, err
+		}
+		return b.withWorkerActivity(ctx, t, report)
 	}
 	if !idle || r.State != ports.RunSettled {
 		state := "unknown"

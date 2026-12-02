@@ -523,9 +523,17 @@ func (s *Store) RequestParentStop(ctx context.Context, id ports.TaskID, epoch po
 		if p.Stop {
 			return nil
 		}
-		return changed(ctx, tx, ports.ErrStaleRequest, `UPDATE ato_cluster.workflows SET stop_requested=true,control_epoch=control_epoch+1
-			WHERE id=$1 AND control_epoch=$2`, id, epoch)
+		return fenceParentStop(ctx, tx, id, epoch)
 	})
+}
+
+func fenceParentStop(ctx context.Context, tx pgx.Tx, id ports.TaskID, epoch ports.Epoch) error {
+	return changed(ctx, tx, ports.ErrStaleRequest, `UPDATE ato_cluster.workflows
+		SET stop_requested=true,control_epoch=control_epoch+1,
+			updated_at=extract(epoch FROM statement_timestamp()),
+			state=CASE WHEN stop_requested AND state ? 'stop_requested_at' THEN state
+				ELSE jsonb_set(state, '{stop_requested_at}', to_jsonb(extract(epoch FROM statement_timestamp()))) END
+		WHERE id=$1 AND control_epoch=$2`, id, epoch)
 }
 
 func (s *Store) ReserveChildSlot(ctx context.Context, slot ports.ParentSlot) error {

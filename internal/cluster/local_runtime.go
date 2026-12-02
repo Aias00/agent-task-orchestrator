@@ -596,6 +596,16 @@ func (r LocalNodeRuntime) ReconcileMemberControl(ctx context.Context, ex ports.C
 		Command: ports.CommandRecord{ID: c.ID, TaskID: b.ID, Kind: c.Kind, Principal: c.Principal, Payload: c.Arguments}})
 }
 func (r LocalNodeRuntime) ReadMemberEvidence(ctx context.Context, ex ports.ChildExecution, q ports.NodeEvidenceRequest) (ports.NodeEvidence, error) {
+	if q.Evidence != nil && q.Evidence.Section != nil && *q.Evidence.Section == ports.EvidenceVersionDiff && q.TimelineOptions() == nil {
+		reader, ok := r.Host.(interface {
+			ReadAcceptanceDelta(context.Context, ports.ChildSnapshot) (ports.EvidenceView, error)
+		})
+		if !ok {
+			return ports.NodeEvidence{}, contract.Error(ports.ErrUnsupportedCapability, &ex.Child.Task.ID)
+		}
+		view, err := reader.ReadAcceptanceDelta(ctx, ex.Child)
+		return ports.NodeEvidence{Evidence: &view}, err
+	}
 	q.TaskID = ex.Child.Task.ID
 	if q.TimelineOptions() != nil {
 		if _, err := r.Store.Task(ctx, q.TaskID); missing(err) {

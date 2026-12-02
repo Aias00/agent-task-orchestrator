@@ -11,13 +11,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/verification"
@@ -41,10 +44,11 @@ type gitWorkflowFixture struct {
 	git        func(string, ...string) []byte
 }
 type workflowNode struct {
-	name   string
-	deps   []string
-	agent  ports.ProviderKind
-	manual bool
+	name         string
+	deps         []string
+	agent        ports.ProviderKind
+	manual       bool
+	coversParent []string
 }
 
 func newGitWorkflowFixture(t *testing.T, nodes []workflowNode, manualFinal bool, finalReviewer ...map[string]any) *gitWorkflowFixture {
@@ -73,7 +77,11 @@ func newGitWorkflowFixture(t *testing.T, nodes []workflowNode, manualFinal bool,
 	children := make([]map[string]any, 0, len(nodes))
 	for _, n := range nodes {
 		deps := append([]string{}, n.deps...)
-		children = append(children, map[string]any{"child_key": n.name, "depends_on": deps, "worker_contract": makeContract(n.name, n.agent, n.manual)})
+		worker := makeContract(n.name, n.agent, n.manual)
+		if len(n.coversParent) != 0 {
+			worker["acceptance"].([]map[string]any)[0]["covers_parent"] = n.coversParent
+		}
+		children = append(children, map[string]any{"child_key": n.name, "depends_on": deps, "worker_contract": worker})
 	}
 	raw := map[string]any{"schema_version": 1, "repo": f.repo.Alias, "base_ref": base, "max_parallel": 2, "worker_contract": makeContract("integrate", "", manualFinal), "children": children}
 	if len(finalReviewer) > 0 {
@@ -227,6 +235,41 @@ func TestWorkflowBlockedBranchLeavesIndependentSlot(t *testing.T) {
 	next := g.tick(t)
 	if next.Children[0].State != "blocked" || next.Children[2].State != "running" || next.Children[3].State != "pending" || len(g.launches) != 3 {
 		t.Fatalf("children: %+v", next.Children)
+	}
+}
+
+func TestWorkflowAcceptanceDetailUsesBoundHostChecks(t *testing.T) {
+	g := newGitWorkflowFixture(t, []workflowNode{{name: "focused", coversParent: []string{"fixture"}}}, false)
+	trust := host.LocalTrust{Parents: g.authority, Rows: g.store, Repos: g.queries.Repos}
+	g.gw.Backend.Authorizer, g.queries.Auth = trust, trust
+	g.queries.Parent = &application.ParentCommands{Service: parent.Service{Authority: g.authority, Auth: trust}}
+	read := func() presentation.TaskSurface {
+		t.Helper()
+		reply := g.gw.Call(g.ctx, auth.LocalCaller(), ports.OpTaskSurface, map[string]any{"task_id": string(g.parentID)})
+		requireReply(t, reply, "")
+		return decode[presentation.TaskSurface](t, reply.Data)
+	}
+
+	g.tick(t)
+	g.finish(t, "focused")
+	g.tick(t)
+	pending := read()
+	if pending.Summary == nil || pending.Summary.Primary.Kind != "final_acceptance" || pending.AcceptanceDetail == nil ||
+		len(pending.AcceptanceDetail.Requirements) != 1 {
+		t.Fatalf("final verifier missing from task surface: %+v", pending)
+	}
+	row := pending.AcceptanceDetail.Requirements[0]
+	if row.State != "child_evidence_final_pending" || row.Final.State != "pending" ||
+		len(row.Children) != 1 || row.Children[0].State != "passed" || row.Children[0].EventID == nil {
+		t.Fatalf("child check did not remain distinct from the pending final check: %+v", row)
+	}
+	g.finish(t, parent.Final)
+	g.tick(t)
+	done := read()
+	row = done.AcceptanceDetail.Requirements[0]
+	if row.State != "passed" || row.Final.Source != ports.ProofHostCheck || row.Final.EventID == nil ||
+		row.Final.Version.Product == "" || done.AcceptanceDetail.Version.Product != row.Final.Version.Product {
+		t.Fatalf("final host proof was not bound to the displayed version: %+v", done.AcceptanceDetail)
 	}
 }
 

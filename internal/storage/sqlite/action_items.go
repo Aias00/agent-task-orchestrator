@@ -32,8 +32,12 @@ func (s *Local) ActionItemTasks(ctx context.Context) (rows []ActionItemTask, err
 			if t.Origin.Kind == "cluster" || t.Origin.Kind == "cluster_host_git" || t.Origin.Kind == "cluster_workflow" {
 				continue
 			}
-			id := t.Summary.Task.ID
-			obs := ports.ActionObservation{RunID: t.active, ObservedAt: &t.Summary.Updated, SourceSeq: &t.Revision}
+			binding, err := watchdogBinding(ctx, tx, t)
+			if err != nil {
+				return err
+			}
+			id := binding.ID
+			obs := ports.ActionObservation{RunID: t.active, Generation: binding.Generation, ObservedAt: &t.Summary.Updated, SourceSeq: &t.Revision}
 			if !t.Stop && t.Summary.State != "completed" {
 				questions, err := readRows(ctx, tx, scanQuestion, "SELECT "+questionFields+
 					" FROM questions WHERE task_id=? AND state='open' ORDER BY id", id)
@@ -62,8 +66,8 @@ func (s *Local) ActionItemTasks(ctx context.Context) (rows []ActionItemTask, err
 					obs.RecoveryEvent = proof.Event
 				}
 			}
-			if len(obs.Questions) != 0 || manual || unknown {
-				rows = append(rows, ActionItemTask{Task: t.Summary.Task, Origin: t.Origin.Kind, Manual: manual, Unknown: unknown, ActionObservation: obs})
+			if len(obs.Questions) != 0 || manual || unknown || t.Origin.Kind == "child_task" && t.Summary.State == "waiting_input" {
+				rows = append(rows, ActionItemTask{Task: binding, Origin: t.Origin.Kind, Manual: manual, Unknown: unknown, ActionObservation: obs})
 			}
 		}
 		return nil

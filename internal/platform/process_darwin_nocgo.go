@@ -11,3 +11,5 @@ func readProcess(int) (processInfo, error) { return processInfo{}, ErrProcessUnk
 func groupCandidates(int) ([]int, error)   { return nil, ErrProcessUnknown }
 
 func signalExact(ports.ProcessIdentity, int, unix.Signal) error { return ErrProcessUnknown }
+
+func processArguments(int) ([]string, error) { return nil, ErrProcessUnknown }

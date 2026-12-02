@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -514,21 +515,20 @@ func (g *Gateway) queryStatus(ctx context.Context, caller ports.Caller, args map
 		if view.Parent == nil || view.Parent.Task.ID != req.Target.TaskID {
 			return nil, contract.ErrorDetail(ports.ErrUsage, nil, "Overview requires a parent task ID.")
 		}
-		allowed := func(action ports.ActionHint) bool {
-			if principal, ok := auth.PrincipalFromContext(ctx); ok && !principal.HasScope(action.Operation) {
-				return false
-			}
-			if g.Backend.Authorizer == nil {
-				return caller == auth.LocalCaller()
-			}
-			_, err := g.Backend.Authorizer.Authorize(ctx, ports.AuthorityRequest{
-				Caller: caller, Operation: action.Operation, Task: &action.Target,
-			})
-			return err == nil
-		}
-		return presentation.Overview(*view.Parent, allowed), nil
+		allowed := g.parentAllowed(ctx, caller)
+		return g.parentOverview(ctx, caller, presentation.VisibleParent(*view.Parent, allowed), allowed), nil
 	}
-	return g.presentStatus(view), nil
+	result := g.presentStatus(view)
+	checkpoint := view.Parent
+	if checkpoint == nil {
+		checkpoint = view.SummaryParent
+	}
+	if doc, ok := result.(map[string]any); ok && checkpoint != nil {
+		allowed := g.parentAllowed(ctx, caller)
+		p := presentation.VisibleParent(*checkpoint, allowed)
+		doc["summary"] = presentation.OverviewAt(p, allowed, time.Now()).Summary
+	}
+	return result, nil
 }
 
 func (g *Gateway) queryDiff(ctx context.Context, caller ports.Caller, args map[string]any) (any, error) {

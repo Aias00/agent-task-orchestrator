@@ -431,9 +431,9 @@ async function issueDetail(panel, id, showRepair = false) {
   for (const item of links) {
     const view = await optional(taskPath(id, item.root_task_id), null);
     if (!view) continue;
-    const block = el("article", "", el("h3", item.purpose), graph(view));
+    const block = el("article", "", el("h3", item.purpose), parentTaskOverview(issue, item, view), graph(view));
     for (const row of [view.task, ...(view.members || [])]) {
-      block.append(taskRow(issue, item, row, Boolean(members.length), row === view.task ? view.details : null));
+      block.append(taskRow(issue, item, row, Boolean(members.length), row === view.task ? view.details : null, view.personal_actions));
       if (row.kind !== "parent") sources.append(executionTimeline(taskPath(id, item.root_task_id), item.root_task_id, row, addEvent));
     }
     tasks.append(block);
@@ -674,13 +674,22 @@ function eventRow(issue, event) {
   return card;
 }
 
-function taskRow(issue, item, row, member, details) {
+function taskRow(issue, item, row, member, details, personal) {
   const path = taskPath(issue.id, item.root_task_id);
   const child = row.task_id === item.root_task_id ? "" : row.task_id;
   const controls = new Set(row.next_actions?.map(action => action.operation));
   const section = el("section", "", el("h3", row.name || row.kind),
     link(row.task_id, taskWebPath(row.task_id)),
     el("p", [row.status, row.reason, row.responsible, row.run_id, row.evidence_at].filter(Boolean).join(" · ")));
+  section.id = "workbench-member-" + row.task_id;
+  section.tabIndex = -1;
+  if (personal && child) {
+    const current = operation => personal.items.some(action => action.task_id === row.task_id && action.operation === operation && action.freshness === "current");
+    if (!current("answer")) controls.delete("answer");
+    if (!current("accept")) controls.delete("accept");
+    if (row.status === "unknown" || personal.missing_sources?.some(gap => gap.task_id === row.task_id &&
+      ["source_unavailable", "source_binding_unavailable", "checkpoint_stale"].includes(gap.code))) controls.delete("resume");
+  }
   if (row.product) section.append(el("p", [row.product.product_id, row.product.commit].filter(Boolean).join(" · ")));
   if (member && item.primary) section.append(channelPanel(row));
   if (row.inputs) section.append(el("p", "材料已存储修订 " + row.inputs.stored_revision + " · 已覆盖 " + (row.inputs.coverage?.revision ?? "未知")));
@@ -710,7 +719,9 @@ function taskRow(issue, item, row, member, details) {
     }
     const actions = styled("div", "actions");
     for (const question of row.questions || []) {
-      if (controls.has("answer")) {
+      if (controls.has("answer") && (!personal || !child || personal.items.some(action =>
+        action.task_id === row.task_id && action.item_id === question.question_id && action.occurrence_id === question.occurrence_id &&
+        action.operation === "answer" && action.freshness === "current"))) {
         actions.append(group("回答问题", link(question.text || question.question_id, taskWebPath(row.task_id) + "?question=" + enc(question.question_id)),
           form([field("回答", "answer", "", "textarea")], "提交回答",
             execute("answer", f => ({ answer: f.get("answer"), question_id: question.question_id, occurrence_id: question.occurrence_id })))));
@@ -723,7 +734,9 @@ function taskRow(issue, item, row, member, details) {
     if (controls.has("resume")) actions.append(form([], "恢复任务", execute("resume", () => ({
       expected_binding: { run_id: row.run_id, generation: row.generation, control_epoch: row.control_epoch },
     }))));
-    if (controls.has("accept") && row.acceptance) {
+    if (controls.has("accept") && row.acceptance && (!personal || !child || personal.items.some(action =>
+      action.task_id === row.task_id && action.item_id === row.acceptance.product_id && action.occurrence_id === row.acceptance.occurrence_id &&
+      action.operation === "accept" && action.freshness === "current"))) {
       actions.append(form([field("验收说明", "evidence", "", "textarea")], "确认验收当前产物",
         execute("accept", f => ({ ...(row.acceptance.occurrence_id ? {occurrence_id: row.acceptance.occurrence_id} : row.acceptance), evidence: f.get("evidence") }))));
     }
