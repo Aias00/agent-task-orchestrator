@@ -38,7 +38,8 @@ func (b *taskBrowser) activeSession(ctx context.Context, p auth.Principal) bool 
 }
 
 func (b *taskBrowser) authenticate(ctx context.Context, credential string) (auth.Principal, error) {
-	p, err := b.service.Config.AuthenticateBearer("Bearer " + credential)
+	cfg := b.service.requestConfig(ctx)
+	p, err := cfg.AuthenticateBearer("Bearer " + credential)
 	if err == nil && (!p.Personal || !b.activeSession(ctx, p)) {
 		err = &ports.APIError{Code: ports.ErrAuthRequired}
 	}
@@ -46,7 +47,8 @@ func (b *taskBrowser) authenticate(ctx context.Context, credential string) (auth
 }
 
 func (b *taskBrowser) serveWorkbench(w http.ResponseWriter, r *http.Request) {
-	cfg := &b.service.Config
+	cfg := b.service.currentConfig()
+	r = r.WithContext(auth.WithConfig(r.Context(), cfg))
 	host := strings.ToLower(r.Host)
 	secure := cfg.AllowedOrigins["https://"+host]
 	plain := loopbackHost(host) && cfg.AllowedOrigins["http://"+host]

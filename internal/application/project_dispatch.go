@@ -317,7 +317,7 @@ func dispatchTriggerProject(d ports.ProjectDispatchIntent) ports.ProjectID {
 
 func (a *Projects) dispatchAllowed(tx ports.ProjectReadTx, d ports.ProjectDispatchIntent) error {
 	if d.Trigger != nil {
-		reason, err := a.currentTrigger(tx, *d.Trigger)
+		reason, err := a.currentTrigger(context.Background(), tx, *d.Trigger)
 		if err != nil {
 			return err
 		}

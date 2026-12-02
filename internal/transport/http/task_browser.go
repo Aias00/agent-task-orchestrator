@@ -112,7 +112,8 @@ func (b *taskBrowser) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	host := strings.ToLower(r.Host)
-	cfg := &b.service.Config
+	cfg := b.service.currentConfig()
+	r = r.WithContext(auth.WithConfig(r.Context(), cfg))
 	if !cfg.AllowedHosts[host] {
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
@@ -347,7 +348,7 @@ func (b *taskBrowser) principal(r *http.Request, required ports.Operation) (auth
 	if err != nil || json.Unmarshal(raw, &session) != nil {
 		return auth.Principal{}, browserSession{}
 	}
-	p := b.service.Config.Principals[session.Principal]
+	p := b.service.requestConfig(r.Context()).Principals[session.Principal]
 	now := time.Now().Unix()
 	if !p.Personal || p.Token == "" || p.Name != session.Principal ||
 		session.Version != browserSessionVersion || session.BasePath != b.basePath || session.Nonce == "" ||

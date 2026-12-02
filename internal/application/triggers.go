@@ -40,7 +40,7 @@ func (a *Projects) PutTriggerRule(ctx context.Context, caller ports.Caller, q Tr
 		input := []any{q, binding}
 		actor := caller
 		if r.State == "active" {
-			if err := a.triggerRepo(tx, caller, *r, ports.ScopeControl); err != nil {
+			if err := a.triggerRepo(ctx, tx, caller, *r, ports.ScopeControl); err != nil {
 				return err
 			}
 			if q.RunAs != "" && q.RunAs != caller.Principal {
@@ -49,7 +49,7 @@ func (a *Projects) PutTriggerRule(ctx context.Context, caller ports.Caller, q Tr
 				if err != nil || p.Kind != ports.ServicePrincipal || !a.triggerDelegated(caller, actor, *r) {
 					return api(ports.ErrForbidden)
 				}
-				if err := a.triggerRepo(tx, actor, *r, ports.ScopeControl); err != nil {
+				if err := a.triggerRepo(ctx, tx, actor, *r, ports.ScopeControl); err != nil {
 					return err
 				}
 			}
@@ -59,7 +59,7 @@ func (a *Projects) PutTriggerRule(ctx context.Context, caller ports.Caller, q Tr
 				return err
 			}
 			if retained != nil {
-				if err := a.triggerRepo(tx, caller, *retained, ports.ScopeControl); err != nil {
+				if err := a.triggerRepo(ctx, tx, caller, *retained, ports.ScopeControl); err != nil {
 					return err
 				}
 				out = *retained
@@ -72,7 +72,7 @@ func (a *Projects) PutTriggerRule(ctx context.Context, caller ports.Caller, q Tr
 				}
 				return err
 			}
-			if err := a.triggerRepo(tx, caller, prior.Rule, ports.ScopeControl); err != nil {
+			if err := a.triggerRepo(ctx, tx, caller, prior.Rule, ports.ScopeControl); err != nil {
 				return err
 			}
 		}
@@ -164,8 +164,15 @@ func (a *Projects) triggerDelegated(publisher, actor ports.Caller, r ports.Trigg
 		a.TriggerDelegationCurrent != nil && a.TriggerDelegationCurrent(publisher, actor, r.Repository, r.Action)
 }
 
-func (a *Projects) triggerRepo(tx ports.ProjectReadTx, caller ports.Caller, r ports.TriggerRule, scope ports.Scope) error {
-	if a.TriggerGrantCurrent == nil || !a.TriggerGrantCurrent(caller, r.Repository, scope) {
+func (a *Projects) triggerGrant(ctx context.Context, caller ports.Caller, repo ports.RepoAlias, scope ports.Scope) bool {
+	if a.TriggerGrantCurrentCtx != nil {
+		return a.TriggerGrantCurrentCtx(ctx, caller, repo, scope)
+	}
+	return a.TriggerGrantCurrent != nil && a.TriggerGrantCurrent(caller, repo, scope)
+}
+
+func (a *Projects) triggerRepo(ctx context.Context, tx ports.ProjectReadTx, caller ports.Caller, r ports.TriggerRule, scope ports.Scope) error {
+	if !a.triggerGrant(ctx, caller, r.Repository, scope) {
 		return api(ports.ErrForbidden)
 	}
 	if err := a.projectRole(tx, caller, r.Project, ports.IssueWrite); err != nil {
@@ -202,7 +209,7 @@ func (a *Projects) GetTriggerRule(ctx context.Context, caller ports.Caller, proj
 		if err != nil {
 			return err
 		}
-		if err := a.triggerRepo(tx, caller, v.Rule, ports.ScopeRead); err != nil {
+		if err := a.triggerRepo(ctx, tx, caller, v.Rule, ports.ScopeRead); err != nil {
 			return err
 		}
 		out = v.Rule
@@ -228,7 +235,7 @@ func (a *Projects) TriggerRules(ctx context.Context, caller ports.Caller, projec
 			}
 			for _, r := range rules {
 				after = r.ID
-				if err := a.triggerRepo(tx, caller, r, ports.ScopeRead); accessDenied(err) {
+				if err := a.triggerRepo(ctx, tx, caller, r, ports.ScopeRead); accessDenied(err) {
 					continue
 				} else if err != nil {
 					return err
@@ -262,7 +269,7 @@ func (a *Projects) TriggerReceipts(ctx context.Context, caller ports.Caller, pro
 			if err != nil {
 				return err
 			}
-			if err := a.triggerRepo(tx, caller, v.Rule, ports.ScopeRead); accessDenied(err) {
+			if err := a.triggerRepo(ctx, tx, caller, v.Rule, ports.ScopeRead); accessDenied(err) {
 				continue
 			} else if err != nil {
 				return err
@@ -328,7 +335,7 @@ func (a *Projects) admitTrigger(ctx context.Context, caller *ports.Caller, proje
 				return api(ports.ErrForbidden)
 			}
 			if caller != nil {
-				if err := a.triggerRepo(tx, *caller, v.Rule, ports.ScopeControl); err != nil {
+				if err := a.triggerRepo(ctx, tx, *caller, v.Rule, ports.ScopeControl); err != nil {
 					return err
 				}
 			}
@@ -349,7 +356,7 @@ func (a *Projects) admitTrigger(ctx context.Context, caller *ports.Caller, proje
 			return api(ports.ErrForbidden)
 		}
 		if caller != nil {
-			if err := a.triggerRepo(tx, *caller, v.Rule, ports.ScopeControl); err != nil {
+			if err := a.triggerRepo(ctx, tx, *caller, v.Rule, ports.ScopeControl); err != nil {
 				return err
 			}
 		}
@@ -364,7 +371,7 @@ func (a *Projects) admitTrigger(ctx context.Context, caller *ports.Caller, proje
 		case v.Rule.Event != d.Event:
 			out.State, out.Reason = "skipped", "event_filtered"
 		default:
-			reason, err := a.triggerGate(tx, v, out)
+			reason, err := a.triggerGate(ctx, tx, v, out)
 			if err != nil {
 				return err
 			}
@@ -393,7 +400,7 @@ func (a *Projects) admitTrigger(ctx context.Context, caller *ports.Caller, proje
 	return out, err
 }
 
-func (a *Projects) triggerGate(tx ports.ProjectReadTx, v ports.TriggerVersion, r ports.TriggerReceipt) (string, error) {
+func (a *Projects) triggerGate(ctx context.Context, tx ports.ProjectReadTx, v ports.TriggerVersion, r ports.TriggerReceipt) (string, error) {
 	current, err := tx.TriggerVersion(r.Project, r.Rule, 0)
 	if err != nil {
 		return "", err
@@ -425,13 +432,13 @@ func (a *Projects) triggerGate(tx ports.ProjectReadTx, v ports.TriggerVersion, r
 	}
 	err = a.projectRole(tx, publisher, r.Project, ports.IssueAdmin)
 	if err == nil {
-		err = a.triggerRepo(tx, publisher, v.Rule, ports.ScopeControl)
+		err = a.triggerRepo(ctx, tx, publisher, v.Rule, ports.ScopeControl)
 	}
 	if err == nil && !a.triggerDelegated(publisher, v.Caller, v.Rule) {
 		err = api(ports.ErrForbidden)
 	}
 	if err == nil {
-		err = a.triggerRepo(tx, v.Caller, v.Rule, ports.ScopeControl)
+		err = a.triggerRepo(ctx, tx, v.Caller, v.Rule, ports.ScopeControl)
 	}
 	if accessDenied(err) {
 		return "authorization_revoked", nil
@@ -449,12 +456,12 @@ func (a *Projects) triggerGate(tx ports.ProjectReadTx, v ports.TriggerVersion, r
 	return "", err
 }
 
-func (a *Projects) currentTrigger(tx ports.ProjectReadTx, r ports.TriggerReceipt) (string, error) {
+func (a *Projects) currentTrigger(ctx context.Context, tx ports.ProjectReadTx, r ports.TriggerReceipt) (string, error) {
 	v, err := tx.TriggerVersion(r.Project, r.Rule, r.Version)
 	if err != nil {
 		return "", err
 	}
-	return a.triggerGate(tx, v, r)
+	return a.triggerGate(ctx, tx, v, r)
 }
 
 func (a *Projects) queueTriggerIssue(tx ports.ProjectWriteTx, v ports.TriggerVersion, r *ports.TriggerReceipt) error {
@@ -533,7 +540,7 @@ func (a *Projects) advanceTrigger(ctx context.Context, id ports.RequestKey) erro
 		if err != nil {
 			return err
 		}
-		reason, err := a.triggerGate(tx, v, d.Receipt)
+		reason, err := a.triggerGate(ctx, tx, v, d.Receipt)
 		if err != nil {
 			return err
 		}
@@ -607,7 +614,7 @@ func (a *Projects) advanceTrigger(ctx context.Context, id ports.RequestKey) erro
 			return api(ports.ErrLeaseLost)
 		}
 		if state == "skipped" && d.Receipt.Dispatch != "" {
-			gate, err := a.triggerGate(tx, v, d.Receipt)
+			gate, err := a.triggerGate(settle, tx, v, d.Receipt)
 			if err != nil {
 				return err
 			}
@@ -749,7 +756,7 @@ func (a *Projects) resumeTrigger(ctx context.Context, d ports.TriggerRecord, v p
 	reason := ""
 	err = dispatchWriteProject(ctx, a.Repository, d.Receipt.Project, func(tx ports.ProjectWriteTx) error {
 		var err error
-		reason, err = a.triggerGate(tx, v, d.Receipt)
+		reason, err = a.triggerGate(ctx, tx, v, d.Receipt)
 		if err != nil || reason != "" {
 			return err
 		}

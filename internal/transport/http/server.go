@@ -9,9 +9,11 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -29,33 +31,75 @@ import (
 
 // Service binds gateway dispatch to REST routes from catalog.
 type Service struct {
-	Config    auth.Config
-	Gateway   *gateway.Gateway
-	Ops       map[ports.Operation]catalog.OperationMeta
-	MCPPath   string
-	Cluster   bool
-	BasePath  string              // Optional single URL path segment under which the service is mounted.
-	Role      string              // Optional service role for telemetry ("standalone", "cluster").
-	Telemetry *telemetry.Registry // Optional Prometheus registry; auto-initialized in NewHandler if nil.
-	AccessLog *telemetry.Logger   // Optional structured access logger.
-	routes    []catalog.Route
+	Config       auth.Config
+	ConfigSource func() auth.Config
+	Gateway      *gateway.Gateway
+	Ops          map[ports.Operation]catalog.OperationMeta
+	MCPPath      string
+	Cluster      bool
+	BasePath     string              // Optional single URL path segment under which the service is mounted.
+	Role         string              // Optional service role for telemetry ("standalone", "cluster").
+	Telemetry    *telemetry.Registry // Optional Prometheus registry; auto-initialized in NewHandler if nil.
+	AccessLog    AccessLogger        // Optional structured access logger.
+	routes       []catalog.Route
 }
 
-// NewAccessLogger returns a telemetry.Logger constrained to this service's
-// configured principal names and protected against emitting principal tokens.
-func (s *Service) NewAccessLogger(w io.Writer) *telemetry.Logger {
-	allowed := make(map[string]bool, len(s.Config.Principals))
-	protected := make([]string, 0, len(s.Config.Principals))
-	for name, p := range s.Config.Principals {
-		allowed[string(name)] = true
-		if p.Token != "" {
-			protected = append(protected, p.Token)
+func (s *Service) currentConfig() auth.Config {
+	if s.ConfigSource != nil {
+		return s.ConfigSource()
+	}
+	return s.Config
+}
+
+func (s *Service) requestConfig(ctx context.Context) auth.Config {
+	if cfg, ok := auth.ConfigFromContext(ctx); ok {
+		return cfg
+	}
+	return s.currentConfig()
+}
+
+// AccessLogger writes classified request events.
+type AccessLogger interface {
+	Log(telemetry.AccessEvent) error
+}
+
+// NewAccessLogger filters events using configured principal names and protects
+// tokens from the active configuration and earlier store generations.
+func (s *Service) NewAccessLogger(w io.Writer) AccessLogger {
+	protected := make(map[string]struct{})
+	for _, token := range s.currentConfig().ProtectedTokens() {
+		protected[token] = struct{}{}
+	}
+	return &reloadAccessLogger{w: w, source: s.currentConfig, protected: protected}
+}
+
+type reloadAccessLogger struct {
+	mu        sync.Mutex
+	w         io.Writer
+	source    func() auth.Config
+	protected map[string]struct{}
+}
+
+func (l *reloadAccessLogger) Log(event telemetry.AccessEvent) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	cfg := l.source()
+	for _, token := range cfg.ProtectedTokens() {
+		l.protected[token] = struct{}{}
+	}
+	for token := range l.protected {
+		for _, field := range []*string{&event.Principal, &event.Operation, &event.IngressID, &event.ErrorCode} {
+			if strings.Contains(*field, token) {
+				*field = ""
+			}
 		}
 	}
-	return telemetry.NewLoggerWithConfig(w, telemetry.LoggerConfig{
-		AllowedPrincipals: allowed,
-		ProtectedValues:   protected,
-	})
+	var allowed map[string]bool
+	if _, ok := cfg.Principals[ports.PrincipalID(event.Principal)]; ok {
+		allowed = map[string]bool{event.Principal: true}
+	}
+	return telemetry.NewLoggerWithConfig(l.w, telemetry.LoggerConfig{AllowedPrincipals: allowed}).Log(event)
 }
 
 func (s *Service) telemetryRole() string {
@@ -131,7 +175,7 @@ func (s *Service) NewHandler() http.Handler {
 	if s.MCPPath != "" {
 		inner = wrapMCP(inner, s)
 	}
-	api := &auth.Boundary{Config: s.Config, Handler: inner, Reject: s.reject}
+	api := &auth.Boundary{ConfigSource: s.currentConfig, Handler: inner, Reject: s.reject}
 	browser := taskBrowser{service: s, basePath: basePath}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.Gateway.Backend.Projects != nil && (r.URL.Path == workbenchPath || strings.HasPrefix(r.URL.Path, workbenchPath+"/")) {
@@ -158,10 +202,20 @@ func (s *Service) NewHandler() http.Handler {
 }
 
 func wrapMCP(next http.Handler, s *Service) http.Handler {
-	mcpHandler := mcpbridge.NewHTTP(s.Gateway, s.Config, s.Cluster)
+	cfg := s.currentConfig()
+	mcpHandler := mcpbridge.NewHTTP(s.Gateway, cfg, s.Cluster)
+	var mu sync.Mutex
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.isMCP(r) {
-			mcpHandler.ServeHTTP(w, r)
+			mu.Lock()
+			pinned := s.requestConfig(r.Context())
+			if !reflect.DeepEqual(cfg, pinned) {
+				cfg = pinned
+				mcpHandler = mcpbridge.NewHTTP(s.Gateway, cfg, s.Cluster)
+			}
+			handler := mcpHandler
+			mu.Unlock()
+			handler.ServeHTTP(w, r)
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -314,11 +368,12 @@ func (s *Service) parseRequest(r *http.Request, rt catalog.Route, vars map[strin
 			return nil, &ports.APIError{Code: ports.ErrUsage}
 		}
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, s.Config.MaxBodyBytes+1))
+	limit := s.requestConfig(r.Context()).MaxBodyBytes
+	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if err != nil {
 		return nil, &ports.APIError{Code: ports.ErrInvalidJSON}
 	}
-	if int64(len(body)) > s.Config.MaxBodyBytes {
+	if int64(len(body)) > limit {
 		return nil, &ports.APIError{Code: ports.ErrBodyTooLarge}
 	}
 	if len(body) == 0 {

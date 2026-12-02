@@ -1,0 +1,109 @@
+package auth
+
+import (
+	"context"
+	"maps"
+	"slices"
+	"sync"
+	"sync/atomic"
+)
+
+// ConfigStore publishes read-only configurations. Its zero value is not ready to use.
+type ConfigStore struct {
+	active  atomic.Pointer[Config]
+	version atomic.Uint64
+	mu      sync.Mutex
+}
+
+// NewConfigStore publishes a copy of initial as generation 1.
+func NewConfigStore(initial Config) *ConfigStore {
+	s := &ConfigStore{}
+	s.publish(initial)
+	return s
+}
+
+// Current returns the active configuration. Its maps and slices are read-only.
+func (s *ConfigStore) Current() Config { return *s.Snapshot() }
+
+// Snapshot returns the active configuration as a read-only pointer.
+func (s *ConfigStore) Snapshot() *Config { return s.active.Load() }
+
+// Version reports the latest published generation. A separate Snapshot call
+// may observe a different generation if a writer publishes concurrently.
+func (s *ConfigStore) Version() uint64 { return s.version.Load() }
+
+// Swap copies and publishes next, returning its generation.
+func (s *ConfigStore) Swap(next Config) uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.publish(next)
+}
+
+// Reload serializes loading and publishing. A load error retains the old snapshot.
+func (s *ConfigStore) Reload(ctx context.Context, load func(context.Context) (Config, error)) (uint64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next, err := load(ctx)
+	if err != nil {
+		return s.Version(), err
+	}
+	return s.publish(next), nil
+}
+
+func (s *ConfigStore) publish(next Config) uint64 {
+	next = cloneConfig(next)
+	next.protectedTokens = make(map[string]struct{}, len(next.Principals))
+	if previous := s.active.Load(); previous != nil {
+		maps.Copy(next.protectedTokens, previous.protectedTokens)
+	}
+	for _, p := range next.Principals {
+		if p.Token != "" {
+			next.protectedTokens[p.Token] = struct{}{}
+		}
+	}
+	s.active.Store(&next)
+	return s.version.Add(1)
+}
+
+// ProtectedTokens returns a copy of the active and previously published
+// principal tokens for credential filtering. A plain Config has no history.
+func (c Config) ProtectedTokens() []string {
+	if c.protectedTokens != nil {
+		return slices.Collect(maps.Keys(c.protectedTokens))
+	}
+	tokens := make([]string, 0, len(c.Principals))
+	for _, p := range c.Principals {
+		if p.Token != "" {
+			tokens = append(tokens, p.Token)
+		}
+	}
+	return tokens
+}
+
+func cloneConfig(cfg Config) Config {
+	cfg.AllowedHosts = maps.Clone(cfg.AllowedHosts)
+	cfg.AllowedOrigins = maps.Clone(cfg.AllowedOrigins)
+	cfg.Principals = maps.Clone(cfg.Principals)
+	for name, p := range cfg.Principals {
+		p.Scopes = maps.Clone(p.Scopes)
+		p.Repos = maps.Clone(p.Repos)
+		p.WorktreeRepos = maps.Clone(p.WorktreeRepos)
+		cfg.Principals[name] = p
+	}
+	cfg.Repositories = maps.Clone(cfg.Repositories)
+	cfg.CredentialNames = slices.Clone(cfg.CredentialNames)
+	cfg.InsightPricing.Rates = slices.Clone(cfg.InsightPricing.Rates)
+	for i, rate := range cfg.InsightPricing.Rates {
+		cfg.InsightPricing.Rates[i].Input = copyRate(rate.Input)
+		cfg.InsightPricing.Rates[i].Output = copyRate(rate.Output)
+	}
+	return cfg
+}
+
+func copyRate(rate *float64) *float64 {
+	if rate == nil {
+		return nil
+	}
+	value := *rate
+	return &value
+}

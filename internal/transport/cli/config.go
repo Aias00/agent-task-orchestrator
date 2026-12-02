@@ -2,12 +2,16 @@ package cli
 
 import (
 	"context"
+	"io"
+	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
+	"golang.org/x/sys/unix"
 )
 
 type configFile struct {
@@ -19,6 +23,7 @@ type configFile struct {
 
 type configPrincipal struct {
 	TokenEnv             string             `json:"token_env"`
+	TokenFile            string             `json:"token_file,omitempty"`
 	Scopes               []string           `json:"scopes"`
 	Repositories         []string           `json:"repositories"`
 	WorktreeRepositories []string           `json:"worktree_repositories,omitempty"`
@@ -77,7 +82,7 @@ func loadServerConfig(ctx context.Context, path string, defaultHosts []string) (
 	tokens := map[string]bool{}
 	dshSessions := map[ports.DSHSessionID]bool{}
 	for name, entry := range file.Principals {
-		token := configuredSecret(entry.TokenEnv, serverSecretName)
+		token := configuredPrincipalSecret(entry.TokenEnv, entry.TokenFile)
 		if !contract.ValidAlias(name) || token == "" || tokens[token] || len(entry.Scopes) == 0 || len(entry.Repositories) == 0 {
 			return auth.Config{}, bad
 		}
@@ -113,7 +118,9 @@ func loadServerConfig(ctx context.Context, path string, defaultHosts []string) (
 				p.WorktreeRepos[alias] = true
 			}
 		}
-		cfg.CredentialNames = append(cfg.CredentialNames, entry.TokenEnv)
+		if entry.TokenEnv != "" {
+			cfg.CredentialNames = append(cfg.CredentialNames, entry.TokenEnv)
+		}
 		cfg.Principals[p.Name] = p
 	}
 	if cfg.StdioPrincipal != "" {
@@ -122,4 +129,72 @@ func loadServerConfig(ctx context.Context, path string, defaultHosts []string) (
 		}
 	}
 	return cfg, nil
+}
+
+// configuredPrincipalSecret returns an empty value for any invalid selection.
+func configuredPrincipalSecret(env, path string) string {
+	if (env == "") == (path == "") {
+		return ""
+	}
+	if path != "" {
+		return configuredSecretFile(path)
+	}
+	return configuredSecret(env, serverSecretName)
+}
+
+func openRegularNoFollow(path string) (*os.File, error) {
+	if !filepath.IsAbs(path) || strings.ContainsRune(path, 0) {
+		return nil, os.ErrInvalid
+	}
+	trimmed := strings.TrimPrefix(path, "/")
+	if trimmed == "" || strings.HasSuffix(path, "/") {
+		return nil, os.ErrInvalid
+	}
+	parts := strings.Split(trimmed, "/")
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			return nil, os.ErrInvalid
+		}
+	}
+	dirFD, err := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	for _, dir := range parts[:len(parts)-1] {
+		next, err := unix.Openat(dirFD, dir, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		_ = unix.Close(dirFD)
+		if err != nil {
+			return nil, err
+		}
+		dirFD = next
+	}
+	leafFD, err := unix.Openat(dirFD, parts[len(parts)-1], unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	_ = unix.Close(dirFD)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(leafFD), path), nil
+}
+
+func configuredSecretFile(path string) string {
+	const maxSize = 8192
+	f, err := openRegularNoFollow(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || info.Size() > maxSize {
+		return ""
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxSize+1))
+	if err != nil || len(raw) > maxSize {
+		return ""
+	}
+	// Accept surrounding spaces and tabs and a single optional LF or CRLF.
+	line := strings.TrimSuffix(string(raw), "\n")
+	if len(line) != len(raw) {
+		line = strings.TrimSuffix(line, "\r")
+	}
+	return validSecret(strings.Trim(line, " \t"))
 }

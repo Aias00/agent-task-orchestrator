@@ -227,12 +227,24 @@ func (s *Services) ConfigureLocal(cfg auth.Config) error {
 	s.Gateway.Backend.Authorizer = trust
 	s.Gateway.Backend.Pricing = cfg.InsightPricing
 	s.configureProjects(cfg)
-	s.stripLauncherCredentials(cfg.CredentialNames)
+	s.stripLauncherCredentials(cfg.CredentialNames, cfg.ProtectedTokens()...)
 	return nil
 }
 
 // ProtectCredentials removes integration secrets from the execution environment.
 func (s *Services) ProtectCredentials(names []string) { s.stripLauncherCredentials(names) }
+
+// LauncherEnvironment returns a copy of the scrubbed launch environment.
+func (s *Services) LauncherEnvironment() []string {
+	if s == nil || s.App == nil {
+		return nil
+	}
+	launcher, ok := s.App.Launcher.(*runtime.Launcher)
+	if !ok || launcher == nil {
+		return nil
+	}
+	return slices.Clone(launcher.Environment)
+}
 
 func materialGuard(principals map[ports.PrincipalID]auth.Principal) func([]byte) bool {
 	var values []string
@@ -248,7 +260,7 @@ func materialGuard(principals map[ports.PrincipalID]auth.Principal) func([]byte)
 	}
 }
 
-func (s *Services) stripLauncherCredentials(configured []string) {
+func (s *Services) stripLauncherCredentials(configured []string, extraValues ...string) {
 	launcher := s.App.Launcher.(*runtime.Launcher)
 	names := append(credentialNames(), configured...)
 	env := provider.ControllerEnvironment(launcher.Environment, names)
@@ -256,6 +268,11 @@ func (s *Services) stripLauncherCredentials(configured []string) {
 	for _, name := range names {
 		if value := os.Getenv(name); value != "" {
 			values = append(values, value)
+		}
+	}
+	for _, secret := range extraValues {
+		if secret != "" {
+			values = append(values, secret)
 		}
 	}
 	launcher.Environment = slices.DeleteFunc(env, func(entry string) bool {

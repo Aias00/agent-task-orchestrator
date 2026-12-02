@@ -2,6 +2,7 @@
 package auth
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
@@ -40,6 +41,7 @@ type Config struct {
 	Principals      map[ports.PrincipalID]Principal
 	Repositories    map[ports.RepoAlias]ports.Repository
 	InsightPricing  ports.InsightPricing
+	protectedTokens map[string]struct{}
 }
 
 // LocalCaller is the trusted OS operator used by the local CLI.
@@ -87,14 +89,37 @@ func matchBearerDigest(principals map[ports.PrincipalID]Principal, received [sha
 	return matched, found
 }
 
+type configContextKey struct{}
+
+// WithConfig pins a read-only configuration to an HTTP request.
+func WithConfig(ctx context.Context, cfg Config) context.Context {
+	return context.WithValue(ctx, configContextKey{}, cfg)
+}
+
+// ConfigFromContext returns the configuration pinned to the request, if any.
+func ConfigFromContext(ctx context.Context) (Config, bool) {
+	cfg, ok := ctx.Value(configContextKey{}).(Config)
+	return cfg, ok
+}
+
 // Boundary enforces Host/Origin/header policy before handing the request to handlers.
 type Boundary struct {
-	Config  Config
-	Handler http.Handler
-	Reject  func(*http.Request, Principal, envelope.Result) envelope.Result
+	Config       Config
+	ConfigSource func() Config
+	Handler      http.Handler
+	Reject       func(*http.Request, Principal, envelope.Result) envelope.Result
+}
+
+func (b *Boundary) currentConfig() Config {
+	if b.ConfigSource != nil {
+		return b.ConfigSource()
+	}
+	return b.Config
 }
 
 func (b *Boundary) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	cfg := b.currentConfig()
+	r = r.WithContext(WithConfig(r.Context(), cfg))
 	deny := func(p Principal, res envelope.Result) {
 		if b.Reject != nil {
 			res = b.Reject(r, p, res)
@@ -120,25 +145,25 @@ func (b *Boundary) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	host := strings.ToLower(r.Host)
-	if !b.Config.AllowedHosts[host] {
+	if !cfg.AllowedHosts[host] {
 		deny(Principal{}, envelope.Fail(ports.ErrForbidden, "", nil))
 		return
 	}
-	if origin := headers["origin"]; origin != "" && !b.Config.AllowedOrigins[origin] {
+	if origin := headers["origin"]; origin != "" && !cfg.AllowedOrigins[origin] {
 		deny(Principal{}, envelope.Fail(ports.ErrForbidden, "", nil))
 		return
 	}
-	principal, err := b.Config.AuthenticateBearer(headers["authorization"])
+	principal, err := cfg.AuthenticateBearer(headers["authorization"])
 	if err != nil {
 		deny(Principal{}, envelope.FromError(err))
 		return
 	}
-	if b.Config.MaxBodyBytes > 0 && r.ContentLength > b.Config.MaxBodyBytes {
+	if cfg.MaxBodyBytes > 0 && r.ContentLength > cfg.MaxBodyBytes {
 		deny(principal, envelope.Fail(ports.ErrBodyTooLarge, "", nil))
 		return
 	}
 	if cl := headers["content-length"]; cl != "" {
-		if n, err := parseContentLength(cl); err != nil || n > b.Config.MaxBodyBytes {
+		if n, err := parseContentLength(cl); err != nil || n > cfg.MaxBodyBytes {
 			deny(principal, envelope.Fail(ports.ErrBodyTooLarge, "", nil))
 			return
 		}

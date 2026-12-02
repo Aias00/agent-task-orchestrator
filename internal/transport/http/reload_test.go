@@ -1,0 +1,257 @@
+package http
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/application"
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/telemetry"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
+)
+
+const rotatedBrowserToken = "fixture-rotated-personal-token-now"
+
+type reloadHealth struct{}
+
+func (reloadHealth) Health(context.Context, ports.Caller) (ports.HealthView, error) {
+	return ports.HealthView{Status: "ready"}, nil
+}
+
+func reloadHealthStatus(h http.Handler, host, origin, token string) int {
+	req := httptest.NewRequest(http.MethodGet, "http://"+host+"/health", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	return w.Code
+}
+
+func rotatedConfig(store *auth.ConfigStore) auth.Config {
+	cfg := store.Current()
+	cfg.Principals = maps.Clone(cfg.Principals)
+	p := cfg.Principals["alice"]
+	p.Token = rotatedBrowserToken
+	cfg.Principals["alice"] = p
+	return cfg
+}
+
+func TestReloadRotatesBearerAndBrowserCredentials(t *testing.T) {
+	svc, _ := testBrowserService()
+	svc.Gateway.Backend.Health = reloadHealth{}
+	svc.Gateway.Backend.Projects = &application.Projects{Repository: &browserProjectRepository{active: true}}
+	store := auth.NewConfigStore(svc.Config)
+	svc.ConfigSource = store.Current
+	h := svc.NewHandler()
+	old := svc.Config.Principals["alice"].Token
+	bearer := func(token string, want int) {
+		t.Helper()
+		if got := reloadHealthStatus(h, "127.0.0.1:8787", browserTestOrigin, token); got != want {
+			t.Fatalf("bearer response = %d, want %d", got, want)
+		}
+	}
+	login := func(token string) *http.Cookie {
+		t.Helper()
+		form := url.Values{"action": {"login"}, "credential": {token}}
+		return browserResponseCookie(t, sendBrowserRequest(h, browserTestTaskPath, form), browserTestTaskPath)
+	}
+	session := func(cookie *http.Cookie, want int) {
+		t.Helper()
+		if w := sendBrowserRequest(h, "/workbench", nil, cookie); w.Code != want {
+			t.Fatalf("browser session response = %d, want %d", w.Code, want)
+		}
+	}
+	bearer(old, http.StatusOK)
+	cookie := login(old)
+	session(cookie, http.StatusOK)
+
+	rejected := errors.New("fixture validation failed")
+	if v, err := store.Reload(t.Context(), func(context.Context) (auth.Config, error) {
+		return rotatedConfig(store), rejected
+	}); v != 1 || err != rejected {
+		t.Fatalf("invalid candidate returned version %d and error %v", v, err)
+	}
+	bearer(old, http.StatusOK)
+	bearer(rotatedBrowserToken, http.StatusUnauthorized)
+	session(cookie, http.StatusOK)
+
+	if v, err := store.Reload(t.Context(), func(context.Context) (auth.Config, error) {
+		return rotatedConfig(store), nil
+	}); v != 2 || err != nil {
+		t.Fatalf("valid candidate returned version %d and error %v", v, err)
+	}
+	bearer(rotatedBrowserToken, http.StatusOK)
+	bearer(old, http.StatusUnauthorized)
+	session(cookie, http.StatusUnauthorized)
+	session(login(rotatedBrowserToken), http.StatusOK)
+}
+
+type reloadIngress struct {
+	ports.IngressStore
+	entered chan struct{}
+	resume  chan struct{}
+}
+
+func (i reloadIngress) StartIngress(ctx context.Context, _ ports.IngressAttempt) error {
+	close(i.entered)
+	<-i.resume
+	return nil
+}
+
+func (reloadIngress) FinishIngress(context.Context, ports.IngressAttempt) error { return nil }
+
+type reloadQueries struct {
+	ports.TaskQueries
+}
+
+func (reloadQueries) Validate(context.Context, ports.Caller, ports.SpecSource) (ports.ValidationReceipt, error) {
+	return ports.ValidationReceipt{}, nil
+}
+
+func TestInFlightRequestUsesPinnedPolicyAndBodyLimit(t *testing.T) {
+	svc, _ := testBrowserService()
+	svc.Config.Principals["alice"].Scopes[ports.ScopeControl] = true
+	store := auth.NewConfigStore(svc.Config)
+	svc.ConfigSource = store.Current
+	ingress := reloadIngress{entered: make(chan struct{}), resume: make(chan struct{})}
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(ingress.resume) }) }
+	defer unblock()
+	svc.Gateway.Backend.Ingress = ingress
+	svc.Gateway.Backend.Health = reloadHealth{}
+	svc.Gateway.Backend.Codec = contract.Codec{}
+	svc.Gateway.Backend.Queries = reloadQueries{}
+	h := svc.NewHandler()
+
+	old := svc.Config.Principals["alice"].Token
+	const newHost, newOrigin = "new.test", "https://new.test"
+	req := httptest.NewRequest(http.MethodPost, browserTestOrigin+"/api/v1/validate", strings.NewReader(
+		`{"repo":"demo","spec":{"text":"`+strings.Repeat("a", 2048)+`"}}`))
+	req.ContentLength = -1
+	req.Header.Set("Origin", browserTestOrigin)
+	req.Header.Set("Authorization", "Bearer "+old)
+	w := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.ServeHTTP(w, req)
+	}()
+	select {
+	case <-ingress.entered:
+	case <-done:
+		t.Fatalf("request finished before reaching the reload barrier with status %d", w.Code)
+	case <-time.After(5 * time.Second):
+		t.Fatal("request did not reach the reload barrier")
+	}
+	next := rotatedConfig(store)
+	next.AllowedHosts = map[string]bool{newHost: true}
+	next.AllowedOrigins = map[string]bool{newOrigin: true}
+	next.MaxBodyBytes = 1024
+	store.Swap(next)
+	for _, check := range []struct {
+		host, origin, token string
+		want                int
+	}{
+		{"127.0.0.1:8787", "", rotatedBrowserToken, http.StatusForbidden},
+		{newHost, browserTestOrigin, rotatedBrowserToken, http.StatusForbidden},
+		{newHost, newOrigin, old, http.StatusUnauthorized},
+		{newHost, newOrigin, rotatedBrowserToken, http.StatusOK},
+	} {
+		if code := reloadHealthStatus(h, check.host, check.origin, check.token); code != check.want {
+			t.Errorf("new request returned %d, want %d", code, check.want)
+		}
+	}
+	unblock()
+	select {
+	case <-done:
+		if w.Code != http.StatusOK {
+			t.Fatalf("in-flight request returned %d: %s", w.Code, w.Body)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("in-flight request did not finish")
+	}
+}
+
+func TestReloadAccessLogProtectsUnobservedRotations(t *testing.T) {
+	const initial = "initial-token-fixture-never-logged"
+	const intermediate = "between-requests-token-never-logged"
+	const active = "current-token-fixture-never-logged"
+	config := func(token string) auth.Config {
+		return auth.Config{Principals: map[ports.PrincipalID]auth.Principal{
+			"alice": {Name: "alice", Token: token},
+		}}
+	}
+	store := auth.NewConfigStore(config(initial))
+	svc := &Service{Config: store.Current()}
+	var out bytes.Buffer
+	logger := svc.NewAccessLogger(&out)
+	svc.ConfigSource = store.Current
+	store.Swap(config(intermediate))
+	next := config(active)
+	for _, name := range []string{initial, intermediate, active, "new-principal"} {
+		id := ports.PrincipalID(name)
+		next.Principals[id] = auth.Principal{Name: id}
+	}
+	store.Swap(next)
+	for _, name := range []string{initial, intermediate, active, "new-principal", "unknown-principal"} {
+		if err := logger.Log(telemetry.AccessEvent{Principal: name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := out.String()
+	for _, name := range []string{initial, intermediate, active, "unknown-principal"} {
+		if strings.Contains(got, name) {
+			t.Fatal("access log emitted restricted metadata")
+		}
+	}
+	if !strings.Contains(got, `"principal":"new-principal"`) {
+		t.Fatal("access log dropped a configured principal")
+	}
+}
+
+func TestMCPReloadUsesNewPrincipalAndScopes(t *testing.T) {
+	svc, _ := testBrowserService()
+	svc.MCPPath = "/mcp"
+	store := auth.NewConfigStore(svc.Config)
+	svc.ConfigSource = store.Current
+	h := svc.NewHandler()
+	list := func(token string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, browserTestOrigin+"/mcp",
+			strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Accept", "application/json, text/event-stream")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	old := svc.Config.Principals["alice"].Token
+	if w := list(old); w.Code != http.StatusOK || strings.Contains(w.Body.String(), `"name":"ato_stop"`) {
+		t.Fatalf("read-only tools list returned %d: %s", w.Code, w.Body)
+	}
+	next := rotatedConfig(store)
+	principal := next.Principals["alice"]
+	delete(next.Principals, "alice")
+	principal.Name = "new-operator"
+	principal.Scopes = map[ports.Scope]bool{ports.ScopeRead: true, ports.ScopeControl: true}
+	next.Principals[principal.Name] = principal
+	store.Swap(next)
+	if w := list(old); w.Code != http.StatusUnauthorized {
+		t.Fatalf("retired MCP principal returned %d", w.Code)
+	}
+	if w := list(rotatedBrowserToken); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"name":"ato_stop"`) {
+		t.Fatalf("reloaded tools list returned %d: %s", w.Code, w.Body)
+	}
+}

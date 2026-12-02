@@ -489,21 +489,28 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
-	if opts.Gateway.Backend.Automation {
-		defer automationWorker(ctx, opts, opts.Gateway)()
-	}
 	if err := openProjectResourceListener(ctx, opts); err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
+	store := auth.NewConfigStore(cfg)
+	wireLocalCredentialReload(opts.Host, store)
+	wireProjectConfigReload(opts.Gateway.Backend.Projects, store, nil)
+	if opts.Gateway.Backend.Automation {
+		defer automationWorker(ctx, opts, opts.Gateway)()
+	}
 	svc := &http.Service{
-		Config:   cfg,
-		Gateway:  opts.Gateway,
-		Ops:      catalog.ServerOperations(ports.LocalAuthority, opts.Gateway.Backend.Automation),
-		MCPPath:  "/mcp",
-		BasePath: *basePath,
-		Role:     "standalone",
+		ConfigSource: store.Current,
+		Gateway:      opts.Gateway,
+		Ops:          catalog.ServerOperations(ports.LocalAuthority, opts.Gateway.Backend.Automation),
+		MCPPath:      "/mcp",
+		BasePath:     *basePath,
+		Role:         "standalone",
 	}
 	handler := svc.NewHandler()
+	launcherEnv := opts.Host.LauncherEnvironment()
+	defer watchConfigReload(ctx, opts.Err, store, func(ctx context.Context) (auth.Config, error) {
+		return reloadStandalone(ctx, configPath, cfg, launcherEnv)
+	})()
 	stopProjects := startProjectDispatch(ctx, opts, opts.Gateway.Backend.Projects)
 	defer stopProjects()
 	return serveRole(ctx, opts, netJoin(address, port), uds, "", "", handler)

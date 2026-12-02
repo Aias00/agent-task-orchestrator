@@ -168,6 +168,13 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.FromError(err))
 	}
 	gw.Backend.Projects = projects
+	var store *auth.ConfigStore
+	if action == "serve" {
+		store = auth.NewConfigStore(cfg.Auth)
+		backend := &reloadableClusterService{Service: service, config: store}
+		gw.Backend.Commands = backend
+		wireProjectConfigReload(projects, store, backend)
+	}
 	if projects != nil {
 		gw.Backend.Resources = projects
 	}
@@ -189,9 +196,12 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	case "serve":
 		defer startProjectDispatch(ctx, opts, gw.Backend.Projects)()
 		h := (&http.Service{
-			Gateway: gw, Config: cfg.Auth, Ops: catalog.ServerOperations(ports.ClusterAuthority, gw.Backend.Automation),
+			Gateway: gw, ConfigSource: store.Current, Ops: catalog.ServerOperations(ports.ClusterAuthority, gw.Backend.Automation),
 			MCPPath: "/mcp", Cluster: true, BasePath: *basePath, Role: "cluster",
 		}).NewHandler()
+		defer watchConfigReload(ctx, opts.Err, store, func(ctx context.Context) (auth.Config, error) {
+			return reloadCluster(ctx, *config, cfg)
+		})()
 		return serveRole(ctx, opts, netJoin(*address, *port), *uds, *cert, *key, h)
 	case "mcp":
 		if !*stdio || principal.Name == "" {

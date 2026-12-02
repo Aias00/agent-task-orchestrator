@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/cluster"
@@ -27,12 +29,36 @@ var clusterSecretName = regexp.MustCompile(`^ATO_CLUSTER_[A-Z0-9_]+$`)
 var serverSecretName = regexp.MustCompile(`^ATO_SERVER_TOKEN_[A-Z0-9_]+$`)
 
 func configuredSecret(name string, pattern *regexp.Regexp) string {
-	v := os.Getenv(name)
-	if !pattern.MatchString(name) || len(v) < 32 || len(v) > 4096 ||
+	if !pattern.MatchString(name) {
+		return ""
+	}
+	return validSecret(os.Getenv(name))
+}
+
+func validSecret(v string) string {
+	if len(v) < 32 || len(v) > 4096 ||
 		strings.IndexFunc(v, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
 		return ""
 	}
 	return v
+}
+
+func readRegularFileLimited(path string, maxBytes int64) ([]byte, error) {
+	// Nonblocking open avoids hanging reload/shutdown if path points to a FIFO.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxBytes {
+		return nil, os.ErrInvalid
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil || int64(len(raw)) > maxBytes {
+		return nil, os.ErrInvalid
+	}
+	return raw, nil
 }
 
 func readConfig(path string, dst any) error {
@@ -111,6 +137,7 @@ type controllerFile struct {
 	} `json:"nodes"`
 	Principals map[ports.PrincipalID]struct {
 		TokenEnv   string                             `json:"token_env"`
+		TokenFile  string                             `json:"token_file,omitempty"`
 		Personal   bool                               `json:"personal,omitempty"`
 		Scopes     []ports.Scope                      `json:"scopes"`
 		Grants     map[ports.NodeID][]ports.RepoAlias `json:"grants"`
@@ -119,7 +146,16 @@ type controllerFile struct {
 }
 
 type controllerConfig struct {
-	Store   *postgres.Store
+	controllerSettings
+	Store *postgres.Store
+}
+
+type controllerSettings struct {
+	Cluster ports.ClusterID
+	DSN     string
+	Nodes   map[ports.NodeID]postgres.NodeConfig
+	NodeCAs map[string]ports.SHA256
+	Policy  []byte
 	RPC     cluster.RPCClient
 	Grants  map[ports.PrincipalID]cluster.PrincipalGrant
 	Auth    auth.Config
@@ -128,7 +164,47 @@ type controllerConfig struct {
 }
 
 func loadController(ctx context.Context, path string) (controllerConfig, error) {
-	var out controllerConfig
+	settings, err := readControllerSettings(path, "")
+	if err != nil {
+		return controllerConfig{}, err
+	}
+	pool, err := pgxpool.New(ctx, settings.DSN)
+	if err != nil {
+		return controllerConfig{}, contract.Error(ports.ErrInvalidServerConfig, nil)
+	}
+	store := &postgres.Store{Pool: pool, Cluster: settings.Cluster, PolicySHA: contract.SHA256(settings.Policy),
+		Policy: settings.Policy, Nodes: settings.Nodes, Codec: contract.Codec{}}
+	return controllerConfig{controllerSettings: settings, Store: store}, nil
+}
+
+// ReloadControllerAuth validates controller credentials and grants without opening a database pool.
+func ReloadControllerAuth(ctx context.Context, path string, expectedCluster ports.ClusterID) (auth.Config, map[ports.PrincipalID]cluster.PrincipalGrant, []string, error) {
+	settings, err := reloadControllerSettings(ctx, path, expectedCluster)
+	if err != nil {
+		return auth.Config{}, nil, nil, err
+	}
+	return settings.Auth, settings.Grants, settings.Secrets, nil
+}
+
+func reloadControllerSettings(ctx context.Context, path string, expectedCluster ports.ClusterID) (controllerSettings, error) {
+	if err := ctx.Err(); err != nil {
+		return controllerSettings{}, err
+	}
+	if expectedCluster == "" {
+		return controllerSettings{}, contract.Error(ports.ErrInvalidServerConfig, nil)
+	}
+	settings, err := readControllerSettings(path, expectedCluster)
+	if err != nil {
+		return controllerSettings{}, err
+	}
+	if _, err := pgxpool.ParseConfig(settings.DSN); err != nil {
+		return controllerSettings{}, contract.Error(ports.ErrInvalidServerConfig, nil)
+	}
+	return settings, nil
+}
+
+func readControllerSettings(path string, expectedCluster ports.ClusterID) (controllerSettings, error) {
+	var out controllerSettings
 	var file controllerFile
 	if err := readConfig(path, &file); err != nil {
 		return out, err
@@ -136,6 +212,9 @@ func loadController(ctx context.Context, path string) (controllerConfig, error) 
 	bad := contract.Error(ports.ErrInvalidServerConfig, nil)
 	dsn := os.Getenv(file.DSNEnv)
 	if !contract.ValidAlias(string(file.Cluster)) || !clusterSecretName.MatchString(file.DSNEnv) || dsn == "" || len(file.Nodes) == 0 || len(file.Principals) == 0 {
+		return out, bad
+	}
+	if expectedCluster != "" && file.Cluster != expectedCluster {
 		return out, bad
 	}
 	if file.Lease == 0 {
@@ -159,6 +238,7 @@ func loadController(ctx context.Context, path string) (controllerConfig, error) 
 	grants := map[ports.PrincipalID]cluster.PrincipalGrant{}
 	transport := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, ForceAttemptHTTP2: true}
 	transports := map[string]*http.Transport{}
+	caDigests := map[string]ports.SHA256{}
 	out.Secrets = []string{dsn}
 	for id, node := range file.Nodes {
 		token := configuredSecret(node.TokenEnv, clusterSecretName)
@@ -182,7 +262,7 @@ func loadController(ctx context.Context, path string) (controllerConfig, error) 
 			if !filepath.IsAbs(node.CAFile) || u.Scheme != "https" {
 				return out, bad
 			}
-			cert, err := os.ReadFile(node.CAFile)
+			cert, err := readRegularFileLimited(node.CAFile, 1<<20)
 			if err != nil {
 				return out, bad
 			}
@@ -196,6 +276,7 @@ func loadController(ctx context.Context, path string) (controllerConfig, error) 
 			t := transport.Clone()
 			t.TLSClientConfig.RootCAs = pool
 			transports[u.Host] = t
+			caDigests[u.Host] = contract.SHA256(cert)
 		}
 		seenTokens[digest] = true
 		target := strings.TrimSuffix(node.URL, "/")
@@ -205,7 +286,7 @@ func loadController(ctx context.Context, path string) (controllerConfig, error) 
 		policyNodes[id] = map[string]any{"url": target, "token_sha256": digest, "repositories": repos, "capacity": node.Capacity}
 	}
 	for id, raw := range file.Principals {
-		token := configuredSecret(raw.TokenEnv, serverSecretName)
+		token := configuredPrincipalSecret(raw.TokenEnv, raw.TokenFile)
 		digest := contract.SHA256([]byte(token))
 		if !contract.ValidAlias(string(id)) || token == "" || seenTokens[digest] || len(raw.Grants) == 0 || len(raw.Scopes) == 0 {
 			return out, bad
@@ -270,11 +351,7 @@ func loadController(ctx context.Context, path string) (controllerConfig, error) 
 	if err != nil {
 		return out, err
 	}
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		return out, bad
-	}
-	out.Store = &postgres.Store{Pool: pool, Cluster: file.Cluster, PolicySHA: contract.SHA256(policy), Policy: policy, Nodes: nodes, Codec: contract.Codec{}}
+	out.Cluster, out.DSN, out.Nodes, out.NodeCAs, out.Policy = file.Cluster, dsn, nodes, caDigests, policy
 	out.Auth, out.Grants, out.Lease = cfg, grants, time.Duration(file.Lease)*time.Second
 	out.RPC = cluster.RPCClient{Cluster: file.Cluster, Endpoints: endpoints, HTTP: &http.Client{Transport: nodeTransport{fallback: transport, custom: transports}}}
 	return out, nil
