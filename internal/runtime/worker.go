@@ -23,14 +23,16 @@ type workerDecision struct {
 }
 
 type failureEvidence struct {
-	Source      string          `json:"source"`
-	Code        ports.ErrorCode `json:"code"`
-	Category    string          `json:"category"`
-	Phase       string          `json:"phase"`
-	Execution   string          `json:"execution"`
-	SideEffects string          `json:"side_effects"`
-	Origin      string          `json:"origin"`
-	RetryAfter  *float64        `json:"retry_after_seconds"`
+	Source       string          `json:"source"`
+	Code         ports.ErrorCode `json:"code"`
+	Category     string          `json:"category"`
+	Phase        string          `json:"phase"`
+	Execution    string          `json:"execution"`
+	SideEffects  string          `json:"side_effects"`
+	Origin       string          `json:"origin"`
+	RetryAfter   *float64        `json:"retry_after_seconds"`
+	QuotaReset   *time.Time      `json:"quota_reset_at,omitempty"`
+	QuotaBinding ports.SHA256    `json:"quota_binding,omitempty"`
 }
 
 func classifyWorker(w ports.WorkerResult, runErr error, launched bool) workerDecision {
@@ -138,6 +140,19 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 	r.children.Unlock()
 	req := ports.WorkerRequest{Dispatch: intent, Worktree: r.wt.Path, RuntimeDir: path, Prompt: prompt,
 		Sandbox: r.task.Spec.Contract.Sandbox, Agent: r.agent, ControllerArgs: args, Hooks: r.hooks(ports.WithWorkerPickup(ctx, intent.Ref.ID))}
+	if r.task.Spec.Contract.QuotaRecovery && r.binding.Task.Kind == ports.StandaloneTask && r.binding.Task.Node == nil {
+		req.QuotaProbe = true
+		if ledger, ok := r.engine.Rows.(interface {
+			QuotaWorkerBinding(context.Context, ports.TaskID, ports.RunID) (ports.SHA256, error)
+		}); ok {
+			call, cancel := short(ctx)
+			req.QuotaBinding, err = ledger.QuotaWorkerBinding(call, r.binding.Task.ID, r.binding.RunID)
+			cancel()
+			if err != nil {
+				return result, decision, errors.Join(err, r.resolveWorker(ctx, intent, ports.EffectNotIssued, nil))
+			}
+		}
+	}
 	if r.agent.Transport == ports.WorkerAppServer {
 		req.LiveInput = nativeDelivery{
 			NativeDelivery: provider.NativeDelivery{Tx: r.engine.Live, Tasks: r.engine.Rows, Materials: r.engine.Material, Run: r.binding, Selected: r.inputs},
@@ -184,6 +199,20 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 	}
 	receipt := map[string]any{"attempt": r.binding.Attempt, "status": result.Status, "dispatch_id": intent.Ref.ID,
 		"reported": result.Reported, "failure_code": result.FailureCode, "exit_code": result.ExitCode}
+	if decision.effect == ports.EffectApplied && result.Reported {
+		var suggestions []string
+		for _, criterion := range r.task.Spec.Contract.Acceptance {
+			if slices.Contains(result.AcceptanceSuggestions, criterion.ID) {
+				suggestions = append(suggestions, criterion.ID)
+			}
+			if len(suggestions) == 16 {
+				break
+			}
+		}
+		if len(suggestions) != 0 {
+			receipt["acceptance_suggestions"] = suggestions
+		}
+	}
 	if cleanup := result.TempCleanupFailure; cleanup != nil {
 		receipt["temp_cleanup"] = map[string]string{"state": "failed", "directory": cleanup.Directory, "reason": cleanup.Reason}
 	}
@@ -224,6 +253,13 @@ func (r *execution) workerFailure(ctx context.Context, d workerDecision, result 
 	}
 	if d.reason == "AUTH_BLOCKED" && result.AuthWitness != nil {
 		f.Source, f.Category = *result.AuthWitness, "auth"
+	}
+	// Only typed adapter evidence may supply a reset or a private binding.
+	f.QuotaReset, f.QuotaBinding = nil, ""
+	if q := result.Quota; q != nil && f.Category == "quota" && f.Source == "account_rate_limits" &&
+		f.Code == ports.ErrProviderQuota && contract.ValidSHA(q.Binding) && !q.ResetAt.IsZero() {
+		reset := q.ResetAt.UTC()
+		f.QuotaReset, f.QuotaBinding = &reset, q.Binding
 	}
 	fingerprint, err := contract.Digest([]string{string(r.agent.Kind), string(r.agent.Transport), f.Source, string(f.Code), f.Category, f.Phase})
 	if err != nil {

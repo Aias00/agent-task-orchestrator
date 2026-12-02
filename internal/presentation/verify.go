@@ -1,6 +1,8 @@
 package presentation
 
 import (
+	"encoding/json"
+
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
@@ -13,6 +15,10 @@ func (p *Projector) VerificationRows(criteria []ports.CriterionEvidence) []map[s
 			"kind":         string(row.Criterion.Kind),
 			"description":  row.Criterion.Description,
 			"state":        row.State,
+		}
+		if len(row.Provenance) > 0 {
+			raw, _ := json.Marshal(row.Provenance)
+			item["provenance"] = json.RawMessage(raw)
 		}
 		if row.Reason != nil {
 			item["reason"] = *row.Reason
@@ -89,6 +95,9 @@ func proofRef(ref *ports.ProofRef) map[string]any {
 	}
 	if b.Base != nil {
 		out["base_commit"] = string(*b.Base)
+	}
+	if ref.Event != nil && ref.Event.TaskID == b.TaskID {
+		out["event_id"] = ref.Event.ID
 	}
 	if ref.RowID != nil {
 		out["check_row_id"] = *ref.RowID

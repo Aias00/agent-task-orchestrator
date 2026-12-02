@@ -541,6 +541,9 @@ func (g *Gateway) queryStatus(ctx context.Context, caller ports.Caller, args map
 		allowed := g.parentAllowed(ctx, caller)
 		p := presentation.VisibleParent(*checkpoint, allowed)
 		doc["summary"] = presentation.OverviewAt(p, allowed, time.Now()).Summary
+		if detail := presentation.AcceptanceDetail(p, allowed); detail != nil {
+			doc["acceptance_detail"] = detail
+		}
 	}
 	return result, nil
 }

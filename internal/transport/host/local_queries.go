@@ -269,7 +269,7 @@ func (q *LocalQueries) Status(ctx context.Context, c ports.Caller, req ports.Sta
 				coverage := parent.ReadRequirementCoverage(ctx, p, q.Parent.Service.Authority, q.Auth, c, func(member ports.ChildSnapshot) *ports.StatusView {
 					member.Observation = nil
 					read := ports.StatusRequest{CheckHistory: req.CheckHistory, VerifyRequirementProduct: true}
-					if q.observeMember(ctx, read, &member) == nil {
+					if q.observeMember(ctx, c, read, &member, p.Definition.Digest) == nil {
 						observations[member.Task.ID] = member.Observation
 					}
 					return member.Observation
@@ -292,7 +292,7 @@ func (q *LocalQueries) Status(ctx context.Context, c ports.Caller, req ports.Sta
 						}
 						return nil
 					}
-					return q.observeMember(ctx, req, member)
+					return q.observeMember(ctx, c, req, member, p.Definition.Digest)
 				}
 				for i := range p.Children {
 					if err := observe(&p.Children[i]); err != nil {
@@ -366,6 +366,11 @@ func (q *LocalQueries) Status(ctx context.Context, c ports.Caller, req ports.Sta
 					AcceptanceOccurrence: task.PendingMemberDecision(p.Stop, *ch), Execution: ports.ExecutionView{Activity: ports.ObservationUnknown, Policy: ports.ObserverOnly, Source: "local_parent"}}, nil
 			}
 			view, err := q.status(ctx, req, row, active)
+			if err == nil {
+				source := row.Spec
+				source.Digest = p.Definition.Digest
+				q.acceptanceSources(ctx, c, &view, source)
+			}
 			view.Task.Task = ch.Task
 			view.AcceptanceOccurrence = task.PendingMemberDecision(p.Stop, *ch)
 			view.Task.Task.Repository = q.publicRepository(ctx, c, ch.Task.Repository)
@@ -390,7 +395,11 @@ func (q *LocalQueries) Status(ctx context.Context, c ports.Caller, req ports.Sta
 		}
 	}
 	row.Summary.Task.Repository = q.publicRepository(ctx, c, row.Summary.Task.Repository)
-	return q.status(ctx, req, row, active)
+	view, err := q.status(ctx, req, row, active)
+	if err == nil {
+		q.acceptanceSources(ctx, c, &view, row.Spec)
+	}
+	return view, err
 }
 
 func (q *LocalQueries) publicRepository(ctx context.Context, c ports.Caller, repository ports.Repository) ports.Repository {
@@ -410,7 +419,7 @@ func (q *LocalQueries) publicRepository(ctx context.Context, c ports.Caller, rep
 	return repository
 }
 
-func (q *LocalQueries) observeMember(ctx context.Context, req ports.StatusRequest, member *ports.ChildSnapshot) error {
+func (q *LocalQueries) observeMember(ctx context.Context, c ports.Caller, req ports.StatusRequest, member *ports.ChildSnapshot, parentSpec ports.SHA256) error {
 	if member.RunID == nil {
 		return nil
 	}
@@ -434,6 +443,9 @@ func (q *LocalQueries) observeMember(ctx context.Context, req ports.StatusReques
 		return nil
 	}
 	if err == nil {
+		source := row.Spec
+		source.Digest = parentSpec
+		q.acceptanceSources(ctx, c, &view, source)
 		member.Observation = &view
 	}
 	return err
@@ -516,6 +528,16 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 	checks, criteria, err := q.Store.VerificationSnapshot(ctx, row.Summary.Task, req.CheckHistory)
 	if err != nil {
 		return ports.StatusView{}, err
+	}
+	if run != nil {
+		if progress, err := q.Store.ReadCheckProgress(ctx, row.Summary.Task.ID, run.Binding.RunID); err == nil &&
+			(progress.Current != nil || progress.LastSettled != nil) {
+			view.Execution.CheckProgress = &progress
+		}
+		view.Quota, err = q.Store.QuotaStatus(ctx, row.Summary.Task.ID, runID(run), time.Now())
+		if err != nil {
+			return ports.StatusView{}, err
+		}
 	}
 	view.Checks, view.Criteria = checks, criteria
 	if req.VerifyRequirementProduct && view.Execution.Explanation.State != "unknown" {
@@ -989,8 +1011,7 @@ func (q *LocalQueries) evidence(ctx context.Context, req ports.EvidenceRequest, 
 		view.Document, err = json.Marshal(data)
 		return view, err
 	case ports.EvidenceSpec:
-		raw, _ := contract.Encode(row.Spec)
-		view.Document = raw
+		return presentation.New().SpecEvidence(row.Summary.Task, row.Spec, row.Spec.Digest)
 	case ports.EvidenceDiff:
 		if row.Worktree == nil {
 			return view, contract.Error(ports.ErrNotFound, &row.Summary.Task.ID)

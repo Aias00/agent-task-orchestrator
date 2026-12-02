@@ -44,15 +44,16 @@ type AcceptanceRequirement struct {
 }
 
 type AcceptanceProof struct {
-	TaskID    ports.TaskID        `json:"task_id"`
-	ChildKey  string              `json:"child_key,omitempty"`
-	Criterion string              `json:"criterion"`
-	State     string              `json:"state"`
-	Reason    string              `json:"reason,omitempty"`
-	Version   *AcceptanceVersion  `json:"version,omitempty"`
-	EventID   *ports.EventID      `json:"event_id,omitempty"`
-	Source    ports.ProofSource   `json:"source,omitempty"`
-	Evidence  *ParentEvidenceLink `json:"evidence,omitempty"`
+	Provenance []ports.AcceptanceSource `json:"provenance,omitempty"`
+	TaskID     ports.TaskID             `json:"task_id"`
+	ChildKey   string                   `json:"child_key,omitempty"`
+	Criterion  string                   `json:"criterion"`
+	State      string                   `json:"state"`
+	Reason     string                   `json:"reason,omitempty"`
+	Version    *AcceptanceVersion       `json:"version,omitempty"`
+	EventID    *ports.EventID           `json:"event_id,omitempty"`
+	Source     ports.ProofSource        `json:"source,omitempty"`
+	Evidence   *ParentEvidenceLink      `json:"evidence,omitempty"`
 }
 
 type AcceptanceReview struct {
@@ -165,6 +166,21 @@ func boundMemberObservation(m ports.ChildSnapshot) *ports.StatusView {
 func acceptanceProof(p ports.ParentSnapshot, m ports.ChildSnapshot, c ports.Criterion, version AcceptanceVersion) AcceptanceProof {
 	row := AcceptanceProof{TaskID: m.Task.ID, ChildKey: m.Task.ChildName, Criterion: c.ID, State: "pending", Version: &version,
 		Evidence: &ParentEvidenceLink{TaskID: m.Task.ID, Section: ports.EvidenceTimeline}}
+	if bound := boundMemberObservation(m); bound != nil {
+		for _, item := range bound.Criteria {
+			if item.Criterion.ID == c.ID && item.Criterion.Kind == c.Kind {
+				row.Provenance = item.Provenance
+				break
+			}
+		}
+	}
+	if row.Provenance == nil {
+		source := ports.AcceptanceSource{Kind: "unknown", State: "unknown"}
+		if c.ContractSource == "task_contract" && contract.ValidSHA(p.Definition.Digest) {
+			source = ports.AcceptanceSource{Kind: "task_contract", State: "verified", Task: m.Task.ID, Spec: p.Definition.Digest}
+		}
+		row.Provenance = []ports.AcceptanceSource{source}
+	}
 	if version.Product == "" || m.State == "unknown" {
 		if m.RunID != nil {
 			row.Reason = "evidence_unavailable"

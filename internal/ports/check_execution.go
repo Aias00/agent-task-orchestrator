@@ -35,3 +35,10 @@ type CheckExecutionResult struct {
 	ReceiptIDs []string   `json:"receipt_ids"`
 	Failed     []string   `json:"failed_criteria"`
 }
+
+// CheckProgress keeps an in-flight execution distinct from the latest settled
+// receipt in the same run. Either can be absent when the ledger has a gap.
+type CheckProgress struct {
+	Current     *CheckExecution `json:"current,omitempty"`
+	LastSettled *CheckExecution `json:"last_settled,omitempty"`
+}

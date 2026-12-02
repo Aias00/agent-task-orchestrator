@@ -24,22 +24,7 @@ func (p *Projector) MemberEvidence(parent *ports.ParentSnapshot, child ports.Chi
 				break
 			}
 		}
-		fields := publicObject(frozen.Document)
-		spec := selectEvidenceFields(fields, "schema_version", "base_ref", "guardrails")
-		spec["repo"] = child.Task.Repository.Alias
-		worker := publicObject(fields["worker_contract"])
-		publicWorker := selectEvidenceFields(worker, "objective", "scope", "authorization", "acceptance", "validation_scope")
-		publicWorker["agent"] = selectEvidenceFields(publicObject(worker["agent"]), "kind", "model", "transport")
-		publicWorker["sandbox"] = selectEvidenceFields(publicObject(worker["sandbox"]), "mode")
-		publicWorker["permissions"] = selectEvidenceFields(publicObject(worker["permissions"]), "network_access")
-		spec["worker_contract"] = publicWorker
-		spec["reviewer"] = nil
-		if reviewer := publicObject(fields["reviewer"]); reviewer != nil {
-			public := selectEvidenceFields(reviewer, "session_mode", "max_rounds", "cross_review", "assessment_required")
-			public["agent"] = selectEvidenceFields(publicObject(reviewer["agent"]), "kind", "model", "transport")
-			spec["reviewer"] = public
-		}
-		doc = map[string]any{"spec_sha256": parent.Definition.Digest, "spec": spec}
+		return p.SpecEvidence(child.Task, frozen, parent.Definition.Digest)
 	} else {
 		view.Section = ports.EvidenceManifest
 		doc, _ = childSnapshot(p, parent, child)
@@ -70,6 +55,28 @@ func (p *Projector) MemberEvidence(parent *ports.ParentSnapshot, child ports.Chi
 	raw, err := json.Marshal(doc)
 	view.Document = raw
 	return view, err
+}
+
+// SpecEvidence exposes the submitted authorization and criteria without the
+// execution host's private repository and sandbox bindings.
+func (p *Projector) SpecEvidence(task ports.TaskBinding, frozen ports.FrozenSpec, digest ports.SHA256) (ports.EvidenceView, error) {
+	fields := publicObject(frozen.Document)
+	spec := selectEvidenceFields(fields, "schema_version", "base_ref", "guardrails")
+	spec["repo"] = task.Repository.Alias
+	worker := publicObject(fields["worker_contract"])
+	publicWorker := selectEvidenceFields(worker, "objective", "scope", "authorization", "acceptance", "validation_scope", "quota_recovery")
+	publicWorker["agent"] = selectEvidenceFields(publicObject(worker["agent"]), "kind", "model", "transport")
+	publicWorker["sandbox"] = selectEvidenceFields(publicObject(worker["sandbox"]), "mode")
+	publicWorker["permissions"] = selectEvidenceFields(publicObject(worker["permissions"]), "network_access")
+	spec["worker_contract"] = publicWorker
+	spec["reviewer"] = nil
+	if reviewer := publicObject(fields["reviewer"]); reviewer != nil {
+		public := selectEvidenceFields(reviewer, "session_mode", "max_rounds", "cross_review", "assessment_required")
+		public["agent"] = selectEvidenceFields(publicObject(reviewer["agent"]), "kind", "model", "transport")
+		spec["reviewer"] = public
+	}
+	raw, err := contract.Encode(map[string]any{"spec_sha256": digest, "spec": spec})
+	return ports.EvidenceView{Target: task, Section: ports.EvidenceSpec, Document: raw}, err
 }
 
 func selectEvidenceFields(fields map[string]json.RawMessage, keys ...string) map[string]any {

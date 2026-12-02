@@ -51,6 +51,8 @@ type SurfaceAcceptance struct {
 }
 
 type TaskSurfaceRow struct {
+	Quota       *ports.QuotaStatus  `json:"quota,omitempty"`
+	Criteria    []map[string]any    `json:"criterion_evidence,omitempty"`
 	Acceptance  *SurfaceAcceptance  `json:"acceptance,omitempty"`
 	ID          ports.TaskID        `json:"task_id"`
 	Parent      *ports.TaskID       `json:"parent_task_id"`
@@ -245,8 +247,11 @@ func TaskSurfaceProjection(view ports.StatusView, inbox *ports.Page[ports.Questi
 
 func surfaceRow(view ports.StatusView, inbox *ports.Page[ports.Question], includeText bool) TaskSurfaceRow {
 	b := view.Task.Task
-	out := TaskSurfaceRow{ID: b.ID, Parent: b.ParentID, Kind: b.Kind, Name: b.ChildName, Owner: b.Owner,
+	out := TaskSurfaceRow{Quota: view.Quota, ID: b.ID, Parent: b.ParentID, Kind: b.Kind, Name: b.ChildName, Owner: b.Owner,
 		Repo: b.Repository.Alias, Generation: b.Generation, Epoch: b.ControlEpoch, Actions: []TaskSurfaceAction{}}
+	if b.Kind == ports.StandaloneTask && len(view.Criteria) != 0 {
+		out.Criteria = New().VerificationRows(view.Criteria)
+	}
 	if b.Node != nil {
 		out.Node = &b.Node.Node
 	} else if view.SurfaceMember != nil {

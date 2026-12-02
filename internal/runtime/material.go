@@ -13,7 +13,7 @@ import (
 
 const promptLimit = 128 * 1024
 
-const workerOutputInstruction = "Complete the objective inside this repository worktree. Return a JSON object with fields status (completed|blocked|needs_input), summary, blocker, next_step."
+const workerOutputInstruction = "Complete the objective inside this repository worktree. Return a JSON object with fields status (completed|blocked|needs_input), summary, blocker, next_step, and acceptance_suggestions (criterion IDs to flag for operator review, or an empty array)."
 
 func bounded(s string, n int) string {
 	if len(s) <= n {

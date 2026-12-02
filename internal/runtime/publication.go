@@ -95,7 +95,7 @@ func (r *execution) publishFenced(ctx context.Context, fence nodePublicationFenc
 	}
 	outcome := ports.RunOutcome{Run: r.binding, ExpectedRevision: revision, ExpectedInputs: snap,
 		Stage:  []byte(`{"stage_id":"host_finalization","steps":[]}`),
-		Notify: terminalNotice(t, r.binding.RunID, ports.NoticeCompletion, "")}
+		Notify: terminalNotice(t, r.binding.RunID, r.binding.Attempt, ports.NoticeCompletion, "")}
 	effect := func(ctx context.Context) (ports.GitPublication, error) {
 		var pub ports.GitPublication
 		var err error

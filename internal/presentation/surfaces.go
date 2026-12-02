@@ -145,6 +145,11 @@ func publicTraceDetail(event ports.Event) ports.JSONDocument {
 		return body
 	case "notification_enqueued", "notification_disposed", "notification_dispatch_intent", "notification_sent", "followup_queued":
 		return nil
+	case "worker_failure_evidence":
+		fields := publicObject(event.Detail)
+		delete(fields, "quota_binding")
+		data, _ := json.Marshal(fields)
+		return data
 	case "question_answered", "acceptance_recorded":
 		fields := publicObject(event.Detail)
 		delete(fields, "decision")

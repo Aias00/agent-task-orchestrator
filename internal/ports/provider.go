@@ -25,6 +25,8 @@ const (
 )
 
 type WorkerRequest struct {
+	QuotaProbe     bool
+	QuotaBinding   SHA256
 	Dispatch       DispatchIntent
 	Worktree       string
 	RuntimeDir     string
@@ -46,17 +48,19 @@ const (
 )
 
 type WorkerResult struct {
-	Status             WorkerStatus
-	Summary            string
-	Blocker            string
-	NextStep           string
-	ExitCode           *int
-	Reported           bool
-	FailureCode        *ErrorCode
-	AuthWitness        *string
-	Native             *NativeTurn
-	Metadata           JSONDocument
-	TempCleanupFailure *TempCleanupFailure
+	Quota                 *ProviderQuota
+	AcceptanceSuggestions []string
+	Status                WorkerStatus
+	Summary               string
+	Blocker               string
+	NextStep              string
+	ExitCode              *int
+	Reported              bool
+	FailureCode           *ErrorCode
+	AuthWitness           *string
+	Native                *NativeTurn
+	Metadata              JSONDocument
+	TempCleanupFailure    *TempCleanupFailure
 }
 
 // Only host-generated identifiers and path-free errors enter the public trace.

@@ -56,7 +56,7 @@ func submissionSchema(cluster bool) object {
 func specProperties() object {
 	argv := arrayRule(stringRule(1, MaxSpecBytes, `^[^\u0000]+$`), 1, 128)
 	falsy := object{"enum": []any{nil, false, 0, "", []any{}, object{}}}
-	criterion := schema(object{"id": memberRule, "kind": choice("command", "manual"), "description": boundedRule(4096),
+	criterion := schema(object{"id": memberRule, "kind": choice("command", "manual"), "description": boundedRule(4096), "source": choice("task_contract"),
 		"checks": object{"anyOf": []object{arrayRule(argv, 1, 32), falsy}}}, "id", "kind", "description")
 	criterion["allOf"] = []object{{"if": object{"properties": object{"kind": object{"const": "command"}}},
 		"then": object{"required": []string{"checks"}, "properties": object{"checks": object{"type": "array", "minItems": 1}}},
@@ -69,8 +69,8 @@ func specProperties() object {
 		"model": model, "sandbox": defaultRule(choice("workspace-write", "read-only"), "workspace-write"),
 		"permissions": perms, "commit_on_completion": defaultRule(booleanRule, false),
 		"max_attempts": defaultRule(intRule(1, 10), 3), "max_no_progress_rounds": defaultRule(intRule(1, 10), 2),
-		"validation_scope": choice(string(ports.ValidationFocused), string(ports.ValidationFull)),
-		"timeout_seconds":  legacyTimeoutRule, "memory": object{"deprecated": true}}, workerFields...)
+		"quota_recovery": booleanRule, "validation_scope": choice(string(ports.ValidationFocused), string(ports.ValidationFull)),
+		"timeout_seconds": legacyTimeoutRule, "memory": object{"deprecated": true}}, workerFields...)
 	pathRule := stringRule(1, 1024, relativePathPattern)
 	guardPath := stringRule(1, 1025, relativePathPattern[:len(relativePathPattern)-1]+"/?$")
 	guardPaths := combine(defaultRule(arrayRule(guardPath, 0, 128), []string{}), object{"uniqueItems": true})
@@ -117,5 +117,5 @@ func reviewerSchema(model, pathRule object) object {
 
 func WorkerResultSchema() (ports.JSONDocument, error) {
 	return Encode(schema(object{"status": choice("completed", "blocked", "needs_input"), "summary": stringRule(1, 8192, ""),
-		"blocker": stringRule(0, 4096, ""), "next_step": stringRule(0, 4096, "")}, "status", "summary", "blocker", "next_step"))
+		"blocker": stringRule(0, 4096, ""), "next_step": stringRule(0, 4096, ""), "acceptance_suggestions": arrayRule(memberRule, 0, 16)}, "status", "summary", "blocker", "next_step", "acceptance_suggestions"))
 }

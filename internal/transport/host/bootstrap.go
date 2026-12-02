@@ -296,5 +296,14 @@ func (s *Services) ServeParentScheduler(ctx context.Context, report func(error))
 	if s.ParentEngine == nil {
 		return contract.Error(ports.ErrLocalSchemaMismatch, nil)
 	}
-	return s.ParentEngine.RunLocal(ctx, 2*time.Second, report)
+	scheduler, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.serveQuotaRecovery(scheduler, report)
+	}()
+	err := s.ParentEngine.RunLocal(scheduler, 2*time.Second, report)
+	cancel()
+	<-done
+	return err
 }

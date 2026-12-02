@@ -354,9 +354,25 @@ function parentEvidenceButton(issue, item, ref, label, version) {
   });
 }
 
+function acceptanceSources(sources) {
+  const labels = {task_contract: "初始任务合同", input_revision: "用户材料修订", worker_suggestion: "Worker 建议", unknown: "来源未知"};
+  const states = {verified: "已核实", forbidden: "无查看权限", unavailable: "暂不可用", suggested: "建议",
+    superseded: "已替代", withdrawn: "已撤回", stale_spec: "合同版本已变化", invalid_binding: "来源归属无效"};
+  return sources?.length ? el("ul", "", ...sources.map(source => el("li", [
+    labels[source.kind], states[source.state], source.task_id,
+    source.spec_sha256, source.input_id, source.revision && "修订 " + source.revision,
+    source.run_id, source.event_id && "事件 " + source.event_id,
+    source.covered_by_check === true && "本次检查已覆盖该修订",
+  ].filter(Boolean).join(" · ")))) : null;
+}
+
 function parentTaskOverview(issue, item, view) {
   const summary = view.summary;
-  if (!summary) return null;
+  if (!summary) {
+    const criteria = view.task?.criterion_evidence;
+    return criteria?.length ? group("验收详情", ...criteria.map(row => el("section", "",
+      el("h4", row.criterion_id + " · " + row.description), el("p", row.state), acceptanceSources(row.provenance)))) : null;
+  }
   const focus = (id, label) => button(label, () => {
     const row = document.getElementById("workbench-member-" + id);
     row?.scrollIntoView({block: "start"});
@@ -428,6 +444,7 @@ function parentAcceptancePanel(issue, item, view, focus) {
       el("p", [label, row.criterion, states[row.state], row.source,
         row.event_id && "事件 " + row.event_id, row.reason === "evidence_unavailable" && "证据暂缺"].filter(Boolean).join(" · ")),
       row !== requirement.final && row.version ? renderVersion(row.version) : null,
+      acceptanceSources(row.provenance),
       parentEvidenceButton(issue, item, row.evidence, "查看运行证据"));
     contents.append(el("section", "", el("h4", requirement.id + " · " + requirement.description),
       el("p", states[requirement.state] || requirement.state), proof(requirement.final, requirement.kind === "command" ? "最终宿主检查" : "最终人工验收"),

@@ -56,7 +56,7 @@ func publicDocument(doc ports.JSONDocument) ports.JSONDocument {
 					obj[k] = json.RawMessage(`"[host-path]"`)
 					continue
 				}
-			case "recovery_token", "controller_token", "token_sha256", "origin_session_id", "native_thread_id", "native_turn_id":
+			case "recovery_token", "controller_token", "token_sha256", "origin_session_id", "native_thread_id", "native_turn_id", "quota_binding":
 				delete(obj, k)
 				continue
 			}
@@ -152,6 +152,9 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 			out.AcceptanceOccurrence = occurrence
 		}
 		out.Execution.Environment = nil
+		out.Execution.CheckProgress = nil
+		out.Quota = nil
+		out.NodeAcceptanceSuggestions = nil
 		run := snapshotRunID(t)
 		if q.Surface {
 			out.SurfaceRun = run
@@ -184,18 +187,24 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 				}
 			}
 		}
+		s.acceptanceSources(ctx, c, &out, t.Spec, t.Placement.LocalTaskID)
 		return out, nil
 	}
 	if ch != nil {
 		out.Task = childSummary(*ch, *p)
 		out.AcceptanceOccurrence = task.PendingMemberDecision(p.Stop, *ch)
 		out.Execution = ports.ExecutionView{Policy: ports.ObserverOnly, Source: "parent_checkpoint", At: &p.Updated, Activity: ports.ObservationUnknown, Inputs: ch.Input}
-		if d, err := definition(*p, ch.Task.ChildName); err == nil {
+		d, definitionErr := definition(*p, ch.Task.ChildName)
+		if definitionErr == nil {
 			out.Criteria = unavailableCriteria(d.Spec, "source_unavailable")
 		}
 		out.Execution.Explanation = explainMember(*p, *ch, out.Task)
 		s.memberObservation(ctx, *p, *ch, q, &out)
 		parent.ApplyAcceptanceEvidence(*p, *ch, out.Criteria)
+		if definitionErr == nil {
+			d.Spec.Digest = p.Definition.Digest
+			s.acceptanceSources(ctx, c, &out, d.Spec, ch.Task.ID)
+		}
 		if q.Surface {
 			ch.Observation = &out
 			return presentation.MemberSurfaceView(*p, *ch), nil
@@ -229,16 +238,18 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 	}
 	for _, child := range p.Children {
 		statuses = append(statuses, describe(child))
-		if !q.Surface {
-			runtimeMembers = append(runtimeMembers, s.memberRuntime(ctx, *p, child, requirementObservations[child.Task.ID]))
-		}
 	}
 	if q.Surface {
 		s.observeParentMembers(ctx, c, p)
 		out.Parent = p
 		out.Execution.Source = "parent_checkpoint"
 	} else {
-		runtimeMembers = append(runtimeMembers, s.memberRuntime(ctx, *p, p.Final, requirementObservations[p.Final.Task.ID]))
+		p.Children = slices.Clone(p.Children)
+		for i := range p.Children {
+			child := &p.Children[i]
+			runtimeMembers = append(runtimeMembers, s.memberRuntime(ctx, c, *p, child, requirementObservations[child.Task.ID]))
+		}
+		runtimeMembers = append(runtimeMembers, s.memberRuntime(ctx, c, *p, &p.Final, requirementObservations[p.Final.Task.ID]))
 	}
 	fields := map[string]any{"task_id": p.Task.ID, "status": p.Status, "reason": out.Task.Blocker, "role": "parent", "backend": "cluster",
 		"control_epoch": p.Epoch, "stop_requested": p.Stop, "graph_revision": len(p.Graph), "children": statuses, "final_acceptance": describe(p.Final),
@@ -286,6 +297,10 @@ func (s Service) observeParentMembers(ctx context.Context, c ports.Caller, p *po
 			}
 			status := ports.StatusView{Task: childSummary(*ch, snapshot)}
 			s.memberObservation(ctx, snapshot, *ch, ports.StatusRequest{Surface: true}, &status)
+			if d, err := definition(snapshot, ch.Task.ChildName); err == nil {
+				d.Spec.Digest = snapshot.Definition.Digest
+				s.acceptanceSources(ctx, c, &status, d.Spec, ch.Task.ID)
+			}
 			if status.Run != nil {
 				ch.Observation = &status
 			}
@@ -327,10 +342,17 @@ func (s Service) memberObservation(ctx context.Context, p ports.ParentSnapshot, 
 	}
 }
 
-func (s Service) memberRuntime(ctx context.Context, p ports.ParentSnapshot, ch ports.ChildSnapshot, observed *ports.StatusView) presentation.MemberRuntimeEvidence {
+func (s Service) memberRuntime(ctx context.Context, c ports.Caller, p ports.ParentSnapshot, ch *ports.ChildSnapshot, observed *ports.StatusView) presentation.MemberRuntimeEvidence {
 	if observed == nil {
-		observed = &ports.StatusView{Task: childSummary(ch, p)}
-		s.memberObservation(ctx, p, ch, ports.StatusRequest{}, observed)
+		observed = &ports.StatusView{Task: childSummary(*ch, p)}
+		s.memberObservation(ctx, p, *ch, ports.StatusRequest{}, observed)
+	}
+	if observed.Run != nil {
+		if d, err := definition(p, ch.Task.ChildName); err == nil {
+			d.Spec.Digest = p.Definition.Digest
+			s.acceptanceSources(ctx, c, observed, d.Spec, ch.Task.ID)
+		}
+		ch.Observation = observed
 	}
 	return presentation.MemberRuntimeEvidence{Task: ch.Task.ID, Final: ch.Task.Kind == ports.FinalTask,
 		Document: record.Get[ports.JSONDocument](record.Get[record.Object](record.Object{"status": observed.Document}, "status"), "runtime_evidence")}
@@ -361,6 +383,20 @@ func mergeNodeStatus(out, observed *ports.StatusView, local ports.TaskID, run po
 	}
 	out.Execution.Inputs = inputs
 	out.Execution.Environment = observed.Execution.Environment
+	if progress := observed.Execution.CheckProgress; progress != nil {
+		bind := func(check *ports.CheckExecution) *ports.CheckExecution {
+			if check == nil || check.Task != local || check.Run != run || !record.Equal(check.Generation, generation) {
+				return nil
+			}
+			copy := *check
+			copy.Task = out.Task.Task.ID
+			return &copy
+		}
+		current, settled := bind(progress.Current), bind(progress.LastSettled)
+		if current != nil || settled != nil {
+			out.Execution.CheckProgress = &ports.CheckProgress{Current: current, LastSettled: settled}
+		}
+	}
 	if coverage := observed.Execution.InputCoverage; coverage != nil && coverage.Run == run &&
 		record.Equal(coverage.Generation, generation) {
 		out.Execution.InputCoverage = coverage
@@ -389,6 +425,15 @@ func mergeNodeStatus(out, observed *ports.StatusView, local ports.TaskID, run po
 	}
 	out.Document, _ = contract.Encode(fields)
 	out.Checks, out.Review = observed.Checks, observed.Review
+	out.NodeAcceptanceSuggestions = make(map[string]ports.AcceptanceSource)
+	for criterion, suggestion := range observed.NodeAcceptanceSuggestions {
+		if suggestion.Task == local && suggestion.Run == run {
+			out.NodeAcceptanceSuggestions[criterion] = suggestion
+		}
+	}
+	if q := observed.Quota; q != nil && q.Run == run && q.Authorization == "ineligible" {
+		out.Quota = q
+	}
 	if len(observed.Criteria) > 0 {
 		out.Criteria = observed.Criteria
 	}
@@ -752,6 +797,15 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 		member := *ch
 		member.Task = publicTask(b)
 		view, err := presentation.New().MemberEvidence(p, member, ports.EvidenceSection(section))
+		view.Document = publicDocument(view.Document)
+		return view, err
+	}
+	if p == nil && section == string(ports.EvidenceSpec) {
+		row, err := s.Authority.ClusterTask(ctx, b.ID)
+		if err != nil {
+			return ports.EvidenceView{}, err
+		}
+		view, err := presentation.New().SpecEvidence(publicTask(b), row.Spec, row.Spec.Digest)
 		view.Document = publicDocument(view.Document)
 		return view, err
 	}

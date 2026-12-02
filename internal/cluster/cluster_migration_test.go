@@ -567,7 +567,8 @@ func TestClusterParentValidationOnlyReturnsAliasBindings(t *testing.T) {
 		calls++
 		return n.ValidateParent(ctx, b, q)
 	}}
-	s := Service{Authority: a, NodesRPC: rpc, RPCTimeout: time.Second, Auth: Grants{Authority: a, Principals: map[ports.PrincipalID]PrincipalGrant{
+	// Node validation runs real Git commands against the fixture repository.
+	s := Service{Authority: a, NodesRPC: rpc, RPCTimeout: 30 * time.Second, Auth: Grants{Authority: a, Principals: map[ports.PrincipalID]PrincipalGrant{
 		"bot": {Scopes: map[ports.Scope]bool{ports.ScopeControl: true}, Repositories: map[ports.NodeID]map[ports.RepoAlias]bool{b.Node: {repo.Alias: true}}}}}}
 	c := ports.Caller{Principal: "bot", Authority: ports.ClusterAuthority, Origin: ports.OriginREST}
 	v, err := s.Validate(t.Context(), c, ports.SpecSource{RepoAlias: repo.Alias, RawSpec: raw})

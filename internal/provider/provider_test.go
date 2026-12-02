@@ -279,6 +279,7 @@ type appChild struct {
 	stdout       *bytes.Buffer
 	writes       []string
 	threadParams object
+	quota        *appQuotaFixture
 }
 
 func (c *appChild) Group() ports.ProcessGroup {
@@ -299,8 +300,22 @@ func (c *appChild) Write(_ context.Context, data []byte) error {
 			"codexHome": "/synthetic/home", "platformFamily": "unix", "platformOs": "synthetic", "userAgent": "fixture"}}}
 	case "thread/start":
 		c.threadParams = field[object](row, "params")
-		replies = []any{map[string]any{"id": row["id"], "result": map[string]any{"cwd": c.work, "approvalPolicy": "never",
-			"sandbox": map[string]string{"type": "workspaceWrite"}, "thread": map[string]string{"id": "thread-native"}}}}
+		result := map[string]any{"cwd": c.work, "approvalPolicy": "never",
+			"sandbox": map[string]string{"type": "workspaceWrite"}, "thread": map[string]string{"id": "thread-native"}}
+		if c.quota != nil {
+			result["model"], result["modelProvider"] = c.quota.model, "openai"
+		}
+		replies = []any{map[string]any{"id": row["id"], "result": result}}
+	case "account/read":
+		if c.quota != nil {
+			replies = []any{map[string]any{"id": row["id"], "result": map[string]any{"account": map[string]string{
+				"type": "chatgpt", "email": "same-email@fixture.invalid"}, "userId": c.quota.user}}}
+		}
+	case "account/rateLimits/read":
+		if c.quota != nil {
+			replies = []any{map[string]any{"id": row["id"], "result": map[string]any{
+				"rateLimits": c.quota.limits, "accountId": c.quota.account, "ordinaryUsageAllowed": c.quota.allowed}}}
+		}
 	case "turn/start":
 		replies = []any{
 			map[string]any{"method": "item/completed", "params": map[string]any{"threadId": "wrong-thread", "turnId": "turn-false",

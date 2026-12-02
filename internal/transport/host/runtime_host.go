@@ -140,6 +140,9 @@ func (h *RuntimeHost) ReadEvidence(ctx context.Context, b ports.TaskBinding, req
 		row.Summary.Task.Node, row.Summary.Task.Generation = b.Node, b.Generation
 		row.Summary.Task.Repository.Alias = b.Repository.Alias
 		v, err := h.Queries.status(ctx, *req.Status, row, run)
+		if err == nil && run != nil && h.Node != nil {
+			v.NodeAcceptanceSuggestions, _ = h.Queries.Store.AcceptanceSuggestions(ctx, row.Summary.Task.ID, run.Binding.RunID)
+		}
 		v.Task.Task = b
 		out.Status = &v
 		return out, err

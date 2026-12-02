@@ -130,7 +130,7 @@ func TestServiceNestedRequestSchema(t *testing.T) {
 			}
 			fields := worker.object(t, "properties")
 			fields.keys(t, "objective", "scope", "authorization", "acceptance", "agent", "model", "sandbox",
-				"permissions", "max_attempts", "max_no_progress_rounds", "timeout_seconds", "memory", "commit_on_completion", "validation_scope")
+				"permissions", "max_attempts", "max_no_progress_rounds", "timeout_seconds", "memory", "commit_on_completion", "validation_scope", "quota_recovery")
 			fields.object(t, "validation_scope").expects(t, "enum", `["focused","full"]`)
 			fields.object(t, "agent").object(t, "properties").object(t, "kind").expects(t, "enum", `["codex","claude","cursor","pi","dsh"]`)
 			sandbox := fields.object(t, "sandbox")
@@ -170,6 +170,12 @@ func TestServiceNestedRequestSchema(t *testing.T) {
 				object(t, "requestBody").object(t, "content").object(t, "application/json").object(t, "schema").
 				object(t, "properties").object(t, "spec").values(t, "oneOf")[0].object(t, "properties")
 			restWorker := restSpec.object(t, "worker_contract")
+			for _, contract := range []serviceSchema{worker, restWorker} {
+				contract.object(t, "properties").object(t, "quota_recovery").expects(t, "type", `"boolean"`)
+				if slices.Contains(decode[[]string](t, contract["required"]), "quota_recovery") {
+					t.Error("quota_recovery must remain optional")
+				}
+			}
 			restReview := restSpec.object(t, "reviewer").values(t, "oneOf")[0]
 			for _, pair := range [][2]serviceSchema{{fields, restWorker.object(t, "properties")}, {reviewer, restReview.object(t, "properties")}} {
 				timeout := pair[0].object(t, "timeout_seconds")

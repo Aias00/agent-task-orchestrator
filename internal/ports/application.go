@@ -320,6 +320,10 @@ type FollowupStatus struct {
 }
 
 type StatusView struct {
+	// Node-to-controller receipts are filtered by caller authority before projection.
+	NodeAcceptanceSuggestions map[string]AcceptanceSource `json:",omitempty"`
+	Quota                     *QuotaStatus                `json:",omitempty"`
+
 	Task            TaskSummary
 	Run             *RunRecord
 	Commands        Page[CommandRecord]
@@ -345,6 +349,7 @@ type StatusView struct {
 }
 
 type ExecutionView struct {
+	CheckProgress *CheckProgress `json:",omitempty"`
 	Policy        string
 	Source        string
 	At            *time.Time

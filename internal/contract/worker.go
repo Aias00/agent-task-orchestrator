@@ -14,7 +14,7 @@ var reviewerKinds = []string{"codex", "claude", "agy", "codex_acpx"}
 var efforts = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
 var sessionModes = []string{"fresh_only", "resume_if_supported", "require_resume"}
 var workerFields = []string{"objective", "scope", "authorization", "acceptance"}
-var workerOptional = []string{"agent", "model", "sandbox", "permissions", "max_attempts", "max_no_progress_rounds", "timeout_seconds", "memory", "commit_on_completion", "validation_scope"}
+var workerOptional = []string{"agent", "model", "sandbox", "permissions", "max_attempts", "max_no_progress_rounds", "timeout_seconds", "memory", "commit_on_completion", "validation_scope", "quota_recovery"}
 
 func normalizeAgent(value any, reviewer bool) (ports.AgentSelection, object, error) {
 	var out ports.AgentSelection
@@ -112,6 +112,13 @@ func normalizeWorker(value any, stored bool) (ports.WorkerContract, object, erro
 	if err != nil {
 		return out, nil, err
 	}
+	if value, exists := raw["quota_recovery"]; exists {
+		enabled, ok := value.(bool)
+		if !ok || enabled && (selection.Kind != ports.ProviderCodex || selection.Transport != ports.WorkerAppServer || selection.Model == nil) {
+			return out, nil, ErrorDetail(invalidSpec, nil, "quota_recovery requires Codex app_server and an explicit agent model.")
+		}
+		out.QuotaRecovery, doc["quota_recovery"] = enabled, enabled
+	}
 	out.Agent, doc["agent"] = selection, agentDoc
 	if raw["model"] != nil {
 		model, ok := raw["model"].(string)
@@ -199,7 +206,7 @@ func normalizeCriteria(value any) ([]ports.Criterion, []object, error) {
 	seen := make(map[string]bool)
 	for _, item := range raw {
 		entry, _ := item.(object)
-		if !hasFields(entry, []string{"id", "kind", "description"}, []string{"checks", "covers_parent"}) {
+		if !hasFields(entry, []string{"id", "kind", "description"}, []string{"checks", "covers_parent", "source"}) {
 			return nil, nil, bad
 		}
 		id, _ := entry["id"].(string)
@@ -210,6 +217,12 @@ func normalizeCriteria(value any) ([]ports.Criterion, []object, error) {
 		}
 		seen[id] = true
 		criterion := ports.Criterion{ID: id, Kind: ports.CriterionKind(kind), Description: desc}
+		if value, present := entry["source"]; present {
+			if value != "task_contract" {
+				return nil, nil, bad
+			}
+			criterion.ContractSource = "task_contract"
+		}
 		if value, present := entry["covers_parent"]; present {
 			refs, ok := textList(value, 64, ValidToken, true)
 			if !ok || len(refs) == 0 {
@@ -247,6 +260,9 @@ func criterionObject(c ports.Criterion) object {
 	doc := object{"id": c.ID, "kind": c.Kind, "description": c.Description}
 	if c.Kind == ports.CommandCriterion {
 		doc["checks"] = c.Checks
+	}
+	if c.ContractSource == "task_contract" {
+		doc["source"] = "task_contract"
 	}
 	if len(c.CoversParent) != 0 {
 		doc["covers_parent"] = c.CoversParent
