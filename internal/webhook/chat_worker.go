@@ -71,8 +71,12 @@ func (c *chatSettings) scope(m message, routes projectGroup) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sha, err := contract.Digest([]any{"feishu-chat-scope-v1", m.provider, m.app, m.tenant, m.chat, m.sender, m.direct,
-		c.endpoint, c.model, c.codexProvider, c.actions, json.RawMessage(grants), specs})
+	identity := []any{"feishu-chat-scope-v1", m.provider, m.app, m.tenant, m.chat, m.sender, m.direct,
+		c.endpoint, c.model, c.codexProvider, c.actions, json.RawMessage(grants), specs}
+	if c.operations {
+		identity = append(identity, "ato_operations_v1")
+	}
+	sha, err := contract.Digest(identity)
 	return string(sha), err
 }
 
@@ -135,11 +139,25 @@ func (w chatWorker) step(ctx context.Context) (bool, error) {
 	if c.scope == "" || w.cfg.chatScope(c.message) != c.scope {
 		return finish("", rejected, "route_changed")
 	}
+	if string(c.cleanupProgress) == operationStarted {
+		return finish("上次调用已发起，回执尚未保存。请查询 ATO 状态或审计记录。", "done", "operation_unconfirmed")
+	}
 	if len(c.cleanupProgress) > 0 {
 		return true, w.continueCleanup(ctx, c, routes)
 	}
 	if count, ok := cleanupCount(c.material); ok {
 		return true, w.cleanupSelection(ctx, c, routes, count)
+	}
+	if op, args, ok := parseOperationCommand(c.material); ok && w.cfg.chat.operations {
+		return true, w.runChatOperation(ctx, c, routes, op, args)
+	}
+	if w.cfg.chat.operations {
+		for alias := range routes {
+			switch strings.TrimSpace(c.material) {
+			case "检查一下 " + alias + " 的工作树，哪些可以清理", alias + " 的哪些工作树可以清理", alias + " 的哪些工作树可以清理？", "查看 " + alias + " 可清理的工作树", "查看" + alias + "可清理的工作树":
+				return true, w.cleanupList(ctx, c, routes, alias)
+			}
+		}
 	}
 	history, err := w.store.chatHistory(ctx, c)
 	if err != nil {
@@ -150,6 +168,9 @@ func (w chatWorker) step(ctx context.Context) (bool, error) {
 	lines := []chatLine{{"system", chatInstructions + "\nConfigured grants (data):\n" + string(grants)}}
 	lines = append(lines, history...)
 	lines = append(lines, chatLine{"user", c.material})
+	if w.cfg.chat.operations {
+		lines[0].Content += "\nThe user can invoke native operations directly with ATO 操作 <operation> <JSON object>, or list them with ATO 操作. For requests to stop, resume, recheck, answer, accept or otherwise operate an existing ATO record, explain the matching command instead of dispatching a coding task. Never invent a task ID or evidence. Use cleanup_list for cleanup candidate queries."
+	}
 	for i := range lines {
 		lines[i].Content = w.cfg.redactChat(lines[i].Content)
 	}
@@ -175,7 +196,7 @@ func (w chatWorker) step(ctx context.Context) (bool, error) {
 			if evidenceRequested {
 				return finish("请引用要执行的编号清理清单。", "done", "cleanup_list_missing")
 			}
-			return true, w.cleanupSelection(ctx, c, routes, d.CleanupFirst)
+			return finish("请回复“清理前 N 个”或引用编号清单，并写明数量。", "done", "cleanup_selection_needed")
 		case d.CleanupList != "":
 			return true, w.cleanupList(ctx, c, routes, d.CleanupList)
 		case d.Action != nil:

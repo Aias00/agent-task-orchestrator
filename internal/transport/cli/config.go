@@ -23,6 +23,7 @@ type configPrincipal struct {
 	Repositories         []string           `json:"repositories"`
 	WorktreeRepositories []string           `json:"worktree_repositories,omitempty"`
 	DSHSession           ports.DSHSessionID `json:"dsh_session_id"`
+	LocalMaintenance     bool               `json:"local_task_maintenance,omitempty"`
 	Personal             bool               `json:"personal,omitempty"`
 }
 
@@ -72,7 +73,7 @@ func LoadServerConfig(ctx context.Context, path string) (auth.Config, error) {
 			return auth.Config{}, bad
 		}
 		tokens[token] = true
-		p := auth.Principal{Name: ports.PrincipalID(name), Token: token, Personal: entry.Personal, Authority: ports.LocalAuthority,
+		p := auth.Principal{Name: ports.PrincipalID(name), Token: token, Personal: entry.Personal, LocalMaintenance: entry.LocalMaintenance, Authority: ports.LocalAuthority,
 			Scopes: map[ports.Scope]bool{}, Repos: map[ports.RepoAlias]bool{}}
 		for _, name := range entry.Scopes {
 			scope := ports.Scope(name)

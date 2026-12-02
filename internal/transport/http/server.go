@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"net/url"
@@ -111,6 +112,18 @@ func (s *Service) NewHandler() http.Handler {
 	}
 	if s.Gateway.Backend.Projects == nil {
 		s.Ops = catalog.WithoutWorkbench(s.Ops)
+	}
+	for _, p := range s.Config.Principals {
+		if p.Authority == ports.LocalAuthority && p.LocalMaintenance {
+			ops := maps.Clone(s.Ops)
+			for op, meta := range catalog.LocalOperations {
+				if ports.CommandKind(op).StandaloneMaintenance() {
+					ops[op] = meta
+				}
+			}
+			s.Ops = ops
+			break
+		}
 	}
 	s.routes = catalog.RoutesFor(s.Ops)
 	metricsHandler := s.Telemetry.Handler()

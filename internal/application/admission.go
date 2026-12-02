@@ -382,7 +382,22 @@ func (a *Local) Recheck(ctx context.Context, c ports.Caller, req ports.RecheckRe
 	if other != nil {
 		return other.Recheck(ctx, c, req)
 	}
-	p, err := a.PrepareRecheck(call, t, req.ChecksOnly)
+	if !trustedLocal(c) {
+		return maintenanceEffect(call, a, c, ports.OpRecheck, req.Key, t, map[string]any{"checks_only": req.ChecksOnly}, func(ctx context.Context) (ports.ControlReceipt, error) {
+			return a.recheck(ctx, t, req.ChecksOnly)
+		})
+	}
+	out, err = a.recheck(call, t, req.ChecksOnly)
+	cancel()
+	if err == nil && out.State == ports.EffectApplied && out.RunID != nil {
+		out.Detail, err = a.await(ctx, *out.RunID)
+	}
+	return out, err
+}
+
+func (a *Local) recheck(call context.Context, t ports.TaskRecord, checksOnly bool) (ports.ControlReceipt, error) {
+	var out ports.ControlReceipt
+	p, err := a.PrepareRecheck(call, t, checksOnly)
 	if err != nil {
 		return out, err
 	}
@@ -395,12 +410,7 @@ func (a *Local) Recheck(ctx context.Context, c ports.Caller, req ports.RecheckRe
 		return out, err
 	}
 	l := a.launch(call, p)
-	out = receiptFor(p.Task, &p.RunID, l.State, launchDetail(l))
-	cancel()
-	if trustedLocal(c) && l.State == ports.EffectApplied {
-		out.Detail, err = a.await(ctx, p.RunID)
-	}
-	return out, err
+	return receiptFor(p.Task, &p.RunID, l.State, launchDetail(l)), nil
 }
 
 // PrepareRecheck validates a retained task before reserving a verification run.

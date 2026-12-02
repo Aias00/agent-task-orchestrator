@@ -221,3 +221,16 @@ func decodeControl(binding ports.TaskBinding) func(ports.JSONDocument) (ports.Co
 		return out, nil
 	}
 }
+
+// Local REST maintenance shares the request journal used by other remote mutations.
+func maintenanceEffect[T any](ctx context.Context, a *Local, c ports.Caller, op ports.Operation, key *ports.RequestKey, t ports.TaskRecord, args map[string]any, effect func(context.Context) (T, error)) (T, error) {
+	if trustedLocal(c) {
+		return effect(ctx)
+	}
+	intent, err := mutationIntent(c, op, ports.Mutation{Key: key, Target: ports.TaskTarget{TaskID: t.Summary.Task.ID}}, t, args)
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	return perform(ctx, a, intent, nil, effect, nil, nil)
+}

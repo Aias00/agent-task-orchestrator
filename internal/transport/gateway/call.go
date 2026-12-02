@@ -25,7 +25,13 @@ func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operat
 		return g.workbench(ctx, caller, op, fields, args)
 	}
 	meta, ok := catalog.LocalOperations[op]
-	if !ok || ports.CommandKind(op).StandaloneMaintenance() && caller.Authority != ports.ClusterAuthority {
+	if ports.CommandKind(op).StandaloneMaintenance() && caller.Authority != ports.ClusterAuthority {
+		p, verified := auth.PrincipalFromContext(ctx)
+		if caller.Origin != ports.OriginREST || caller.Authority != ports.LocalAuthority || !verified || !p.LocalMaintenance || p.Name != caller.Principal || p.Authority != caller.Authority {
+			return envelope.Fail(ports.ErrNotFound, "", nil)
+		}
+	}
+	if !ok {
 		return envelope.Fail(ports.ErrNotFound, "", nil)
 	}
 	if catalog.Collaboration(op) {

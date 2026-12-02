@@ -191,6 +191,9 @@ func (w chatWorker) removeCandidate(ctx context.Context, key, id string) string 
 	}
 	var receipt ports.ControlReceipt
 	if ok && res.OK && decodeObject(res.Data, &receipt) && string(receipt.Task.ID) == id && receipt.State == ports.EffectApplied {
+		if receipt.Command != nil {
+			return "ATO 已受理，请查询命令状态"
+		}
 		return "已清理"
 	}
 	return "未取得有效回执"

@@ -40,7 +40,7 @@ func (s *store) admitChat(ctx context.Context, m message, cfg *chatSettings, rou
 		return false, err
 	}
 	defer tx.Rollback()
-	if m.parent != "" {
+	if m.parent != "" && !(cfg.operations && isOperationCommand(m.material)) {
 		if legacy, err := legacyChatParent(ctx, tx, m, routes); err != nil || legacy {
 			return legacy, err
 		}
@@ -165,7 +165,7 @@ func (s *store) chatHistory(ctx context.Context, c queuedChat) ([]chatLine, erro
 		if err != nil {
 			return nil, err
 		}
-		if t.answer != "" {
+		if t.answer != "" && !isOperationCommand(t.prompt) {
 			history = append(history, t)
 		}
 	}
@@ -202,4 +202,12 @@ func (s *store) dispatchChat(ctx context.Context, c queuedChat, r route, materia
 func completionReplyKey(key string) (string, error) {
 	digest, err := contract.Digest([]string{"feishu-chat-completion", key})
 	return webhookKeyPrefix + string(digest), err
+}
+
+const operationStarted = "ato_operation_started_v1"
+
+// Reserve before sending a write. After interruption, report uncertainty instead
+// of applying another effect (including batch operations with nested receipts).
+func (s *store) reserveChatOperation(ctx context.Context, key string) error {
+	return expectOne(s.db.ExecContext(ctx, `UPDATE jobs SET request=? WHERE key=? AND kind='chat' AND state='pending' AND length(request)=0`, []byte(operationStarted), key))
 }

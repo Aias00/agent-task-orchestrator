@@ -24,13 +24,14 @@ type chatConfig struct {
 	TokenEnv      string   `json:"token_env,omitempty"`
 	Model         string   `json:"model"`
 	WorktreeRepos []string `json:"worktree_repos,omitempty"`
+	ATOOperations bool     `json:"ato_operations,omitempty"`
 	AllowActions  bool     `json:"allow_actions,omitempty"`
 }
 
 type chatSettings struct {
 	endpoint, model, token, codexProvider string
 	worktrees                             map[string]bool
-	actions                               bool
+	actions, operations                   bool
 }
 
 func compileChat(cfg *chatConfig, appSecret string) (*chatSettings, error) {
@@ -54,7 +55,7 @@ func compileChat(cfg *chatConfig, appSecret string) (*chatSettings, error) {
 		return nil, errors.New("invalid conversation.base_url")
 	}
 	u.Path = "/v1/chat/completions"
-	s := &chatSettings{endpoint: u.String(), model: cfg.Model, actions: cfg.AllowActions, worktrees: map[string]bool{}}
+	s := &chatSettings{endpoint: u.String(), model: cfg.Model, actions: cfg.AllowActions, operations: cfg.ATOOperations, worktrees: map[string]bool{}}
 	if cfg.CodexProvider != "" {
 		if cfg.TokenEnv != "" || u.Scheme != "https" || !contract.ValidAlias(cfg.CodexProvider) {
 			return nil, errors.New("codex_provider requires a pinned HTTPS model origin and exclusive native authentication")
