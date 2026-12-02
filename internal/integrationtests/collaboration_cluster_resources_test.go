@@ -83,7 +83,8 @@ func TestCollaborationDeliveryClusterPreviewAndGitAttachment(t *testing.T) {
 	done := make(chan error, 4)
 	preview := (projectenv.Node{Root: filepath.Join(f.root, "cluster-environments"), ID: binding.Node,
 		Declarations: []projectenv.Declaration{{Repository: "demo", Name: "fixture", Argv: []string{"/bin/sh", "-c",
-			"printf 'node preview' > \"$ATO_PREVIEW_OUTPUT/index.html\"; sleep 20"}, Output: "output", TTLSeconds: 30}}}).
+			`cd "$ATO_PREVIEW_OUTPUT" && printf 'node preview' > .index.html.tmp && mv .index.html.tmp index.html && sleep 20`},
+			Output: "output", TTLSeconds: 30}}}).
 		WithPreviewSandbox(deliveryPreviewSandbox{}, func(err error) { done <- err })
 	handler := cluster.RPCHandler{Node: &cluster.Node{Binding: binding, Authority: resourceNodeAuthority{source: authority},
 		Repositories: map[ports.RepoAlias]ports.Repository{"demo": f.repo}},

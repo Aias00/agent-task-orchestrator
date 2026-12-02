@@ -22,4 +22,14 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_CONFIG GIT_CONFIG_
 unset PGSERVICE PGSERVICEFILE PGHOST PGHOSTADDR PGPORT PGUSER PGDATABASE PGOPTIONS PGPASSFILE PGPASSWORD
 unset PGSSLROOTCERT PGSSLCERT PGSSLKEY PGTARGETSESSIONATTRS
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+# Race-instrumented packages run real subprocess fixtures with deadlines.
+# Avoid competing package binaries by default, with an explicit -p override.
+for arg do
+    case "$arg" in
+        -race|-race=true)
+            set -- -p=1 "$@"
+            break
+            ;;
+    esac
+done
 go test -count=1 -timeout=45m "$@" ./...

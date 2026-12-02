@@ -162,55 +162,63 @@ func (p Inspector) stopGroup(ctx context.Context, group ports.ProcessGroup, grac
 		return (obs.Disposition == ports.ProcessLive || obs.Disposition == ports.ProcessExited) && obs.GroupID != nil && *obs.GroupID == group.PGID
 	}
 	check := func() ([]ports.ProcessIdentity, bool, error) {
-		leader, err := p.Inspect(ctx, group.Leader)
-		if err != nil {
-			return nil, false, err
-		}
-		if reused != nil && leader.Disposition == ports.ProcessOther {
-			*reused = true
-		}
-		var anchor ports.ProcessIdentity
-		if matches(leader) {
-			anchor = group.Leader
-		} else if leader.Disposition != ports.ProcessOther && !waitOwned {
-			for _, id := range witnesses[1:] {
-				obs, err := p.Inspect(ctx, id)
-				if err == nil && matches(obs) {
-					anchor = id
-					break
+		for attempt := 0; ; attempt++ {
+			leader, err := p.Inspect(ctx, group.Leader)
+			if err != nil {
+				return nil, false, err
+			}
+			if reused != nil && leader.Disposition == ports.ProcessOther {
+				*reused = true
+			}
+			var anchor ports.ProcessIdentity
+			if matches(leader) {
+				anchor = group.Leader
+			} else if leader.Disposition != ports.ProcessOther && !waitOwned {
+				for _, id := range witnesses[1:] {
+					obs, err := p.Inspect(ctx, id)
+					if err == nil && matches(obs) {
+						anchor = id
+						break
+					}
 				}
 			}
-		}
-		members, err := p.Members(ctx, group.PGID)
-		if err != nil {
-			return nil, false, err
-		}
-		if len(members) == 0 && leader.Disposition != ports.ProcessLive {
-			// Darwin can omit a terminating process from the group listing before
-			// its exact PID reports an exit. Check the last known identities
-			// before treating an empty listing as proof of cleanup.
-			for _, id := range witnesses {
-				obs, err := p.Inspect(ctx, id)
-				if err != nil {
-					return nil, false, err
+			members, err := p.Members(ctx, group.PGID)
+			if err != nil {
+				return nil, false, err
+			}
+			if len(members) == 0 && leader.Disposition != ports.ProcessLive {
+				// Darwin can omit a terminating process from the group listing before
+				// its exact PID reports an exit. Check the last known identities
+				// before treating an empty listing as proof of cleanup.
+				for _, id := range witnesses {
+					obs, err := p.Inspect(ctx, id)
+					if err != nil {
+						return nil, false, err
+					}
+					if obs.Disposition == ports.ProcessLive && matches(obs) {
+						members = append(members, id)
+					}
 				}
-				if obs.Disposition == ports.ProcessLive && matches(obs) {
-					members = append(members, id)
+				if len(members) == 0 {
+					return nil, true, nil
 				}
 			}
-			if len(members) == 0 {
-				return nil, true, nil
+			if anchor.PID == 0 {
+				return nil, false, ErrProcessUnknown
 			}
+			again, err := p.Inspect(ctx, anchor)
+			if err != nil || !matches(again) {
+				// The last known member can finish after enumeration. Require
+				// a fresh listing and the same identity checks before settling.
+				if err == nil && !waitOwned && again.Disposition == ports.ProcessAbsent &&
+					len(members) == 1 && members[0] == anchor && attempt == 0 {
+					continue
+				}
+				return nil, false, errors.Join(ErrProcessUnknown, err)
+			}
+			witnesses = append([]ports.ProcessIdentity{group.Leader}, members...)
+			return members, false, nil
 		}
-		if anchor.PID == 0 {
-			return nil, false, ErrProcessUnknown
-		}
-		again, err := p.Inspect(ctx, anchor)
-		if err != nil || !matches(again) {
-			return nil, false, errors.Join(ErrProcessUnknown, err)
-		}
-		witnesses = append([]ports.ProcessIdentity{group.Leader}, members...)
-		return members, false, nil
 	}
 	for _, sig := range []unix.Signal{unix.SIGTERM, unix.SIGKILL} {
 		members, gone, err := check()
