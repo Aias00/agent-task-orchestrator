@@ -167,7 +167,7 @@ func (a *Local) PrepareProjectSubmission(ctx context.Context, c ports.Caller, so
 	if c.Authority != ports.LocalAuthority || source.LocalRepoPath != "" || source.SpecDirectory != "" {
 		return nil, api(ports.ErrUsage)
 	}
-	call, cancel := rpc(ctx)
+	call, cancel := context.WithTimeout(ctx, placementTimeout)
 	defer cancel()
 	if a.workspaceSource(c, source) {
 		if err := a.workspaceAuthorized(call, c, ports.OpSubmit, source); err != nil {

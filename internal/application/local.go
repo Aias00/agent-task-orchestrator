@@ -54,7 +54,11 @@ type Local struct {
 
 var _ ports.TaskCommands = (*Local)(nil)
 
-const rpcTimeout = 5 * time.Second
+const (
+	rpcTimeout = 5 * time.Second
+	// Placement includes multiple Git probes and, on submit, worktree creation.
+	placementTimeout = 15 * time.Second
+)
 
 func rpc(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(ctx, rpcTimeout)
@@ -224,7 +228,7 @@ func (a *Local) workspaceSpec(src ports.SpecSource, repo ports.Repository) (port
 }
 
 func (a *Local) Validate(ctx context.Context, c ports.Caller, src ports.SpecSource) (ports.ValidationReceipt, error) {
-	call, cancel := rpc(ctx)
+	call, cancel := context.WithTimeout(ctx, placementTimeout)
 	defer cancel()
 	if a.workspaceSource(c, src) {
 		if err := a.workspaceAuthorized(call, c, ports.OpValidate, src); err != nil {

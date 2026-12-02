@@ -13,7 +13,7 @@ import (
 
 func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequest) (ports.SubmissionReceipt, error) {
 	var out ports.SubmissionReceipt
-	call, cancel := rpc(ctx)
+	call, cancel := context.WithTimeout(ctx, placementTimeout)
 	defer cancel()
 	if req.Foreground && !trustedLocal(c) {
 		return out, api(ports.ErrForbidden)
@@ -340,7 +340,7 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 	if req.LegacyTimeoutSeconds != nil && *req.LegacyTimeoutSeconds < 0 {
 		return out, api(ports.ErrUsage)
 	}
-	call, cancel := rpc(ctx)
+	call, cancel := context.WithTimeout(ctx, placementTimeout)
 	defer cancel()
 	t, other, err := a.selectTask(call, c, ports.OpResume, req.Target)
 	if err != nil {

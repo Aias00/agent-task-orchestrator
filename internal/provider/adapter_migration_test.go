@@ -244,13 +244,15 @@ func TestDSHProviderEnvironmentDropsCredentialAliases(t *testing.T) {
 func TestWorkerOutputRedactionPreservesBinaryData(t *testing.T) {
 	const secret = "synthetic-worker-secret"
 	// Simulate bytes outside UTF-8, an embedded NUL, and distinct line endings on each stream.
+	// The second line encodes the first character of the credential with a JSON escape.
+	stdout := "\xff" + secret + "\x00\r\n" + `{"text":"\u0073ynthetic-worker-secret"}` + "\n"
 	req := workerRequest(t, ports.ProviderPi, ports.WorkerBatch)
-	a, _ := batchAdapter(t, ports.ProviderPi, "\xff"+secret+"\x00\r\n", "\xfe"+secret+"\r", 0)
+	a, _ := batchAdapter(t, ports.ProviderPi, stdout, "\xfe"+secret+"\r", 0)
 	a.Config.Env = append(a.Config.Env, "ATO_TEST_API_KEY="+secret)
 	if _, err := a.RunWorker(t.Context(), req); err != nil {
 		t.Fatal(err)
 	}
-	for name, want := range map[string]string{"stdout.jsonl": "\xff[redacted]\x00\r\n", "stderr.log": "\xfe[redacted]\r"} {
+	for name, want := range map[string]string{"stdout.jsonl": "\xff[redacted]\x00\r\n[redacted]\n", "stderr.log": "\xfe[redacted]\r"} {
 		files, err := filepath.Glob(filepath.Join(req.RuntimeDir, "worker-*", name))
 		if err != nil || len(files) != 1 {
 			t.Fatalf("expected one file %s, got %v: %v", name, files, err)

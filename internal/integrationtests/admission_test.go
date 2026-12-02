@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -16,6 +17,8 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/cli"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 )
 
@@ -81,6 +84,42 @@ func submitBody(t *testing.T, raw ports.JSONDocument) string {
 	b, err := json.Marshal(map[string]any{"repo": "demo", "spec": raw})
 	must(t, err)
 	return string(b)
+}
+
+func TestStandaloneCLIAdmissionWithSlowPlacement(t *testing.T) {
+	f := newLocal(t)
+	_, raw := configureAdmission(t, f)
+	path := filepath.Join(f.root, "spec.json")
+	must(t, os.WriteFile(path, raw, 0600))
+	trees := &fixtureWorktrees{root: f.root}
+	f.app.Worktrees = trees
+	f.app.Preflight = func(ctx context.Context, _ ports.FrozenSpec) error {
+		timer := time.NewTimer(5100 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+		case <-timer.C:
+		}
+		return ctx.Err()
+	}
+	launches := 0
+	f.app.Launcher = launchFunc{launch: func(_ context.Context, prep ports.RunPreparation) (ports.LaunchReceipt, error) {
+		launches++
+		f.claim(t, prep.Task.ID, prep.RunID)
+		return ports.LaunchReceipt{State: ports.EffectApplied}, nil
+	}}
+	var out bytes.Buffer
+	opts := cli.Options{Gateway: f.gw, Host: &host.Services{App: f.app}, Out: &out, Err: &out}
+	if exit := cli.Run(f.ctx, opts, []string{"run", "--repo", "@demo", "--spec", path}); exit != 0 {
+		t.Fatalf("ato run returned %d: %s", exit, out.String())
+	}
+	reply := decode[envelope.Result](t, out.Bytes())
+	requireReply(t, reply, "")
+	tasks, err := f.store.Tasks(f.ctx, nil)
+	must(t, err)
+	if trees.creates != 1 || launches != 1 || len(tasks) != 1 {
+		t.Fatalf("worktrees=%d launches=%d tasks=%d", trees.creates, launches, len(tasks))
+	}
 }
 
 func TestInvalidParentSpecHasNoAdmissionEffects(t *testing.T) {

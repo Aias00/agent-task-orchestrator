@@ -68,6 +68,69 @@ func TestHistoricalBusinessHandoffAndDelivery(t *testing.T) {
 	}
 }
 
+func TestHistoricalTriggerDispatchReconcilesWithoutSubmitting(t *testing.T) {
+	ctx := t.Context()
+	f := projectSetup(t)
+	issue := f.issue(t, "historical-trigger-issue", "Existing triggered issue")
+	rule := ports.TriggerRule{Project: issue.Project, ID: "legacy-create", Version: 1, Repository: "demo", Source: "schedule", Action: "create"}
+	f.app.TriggerGrantCurrent = func(_ ports.Caller, repo ports.RepoAlias, _ ports.Scope) bool { return repo == "demo" }
+	root := ports.TaskBinding{ID: "task-11111111111111111111111111111111", Kind: ports.StandaloneTask, Owner: operator.Principal}
+	lookups := 0
+	f.app.Tasks = projectDispatchFixture{
+		submit: func(context.Context, ports.Caller, ports.SubmitRequest) (ports.SubmissionReceipt, error) {
+			t.Fatal("historical reconciliation attempted to submit a task")
+			return ports.SubmissionReceipt{}, nil
+		},
+		lookup: func(_ context.Context, caller ports.Caller, req ports.SubmitRequest) (*ports.TaskBinding, error) {
+			lookups++
+			if caller != operator || req.Key == nil || *req.Key != "legacy-issued" {
+				t.Fatalf("lookup lost the original request binding: %+v %+v", caller, req)
+			}
+			return &root, nil
+		},
+	}
+	pending := ports.TriggerReceipt{ID: "legacy-pending", Project: issue.Project, Rule: rule.ID, Version: 1,
+		Issue: issue.ID, Dispatch: "dispatch-11111111111111111111111111111111", State: "pending", At: time.Now()}
+	issued := pending
+	issued.ID, issued.Dispatch, issued.State = "legacy-issued", "dispatch-22222222222222222222222222222222", "in_flight"
+	projectMust(t, f.app.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+		if err := tx.InsertTriggerVersion(ports.TriggerVersion{Rule: rule, Caller: operator}); err != nil {
+			return err
+		}
+		for _, r := range []ports.TriggerReceipt{pending, issued} {
+			d := ports.ProjectDispatchIntent{Receipt: ports.DispatchReceipt{ID: r.Dispatch, Issue: issue.ID, State: ports.DispatchPending},
+				Caller: operator, Purpose: "historical fixture", Trigger: &r, Request: ports.SubmitRequest{
+					Key: &r.ID, SpecSource: ports.SpecSource{RepoAlias: "demo", RawSpec: ports.JSONDocument(`{"objective":"synthetic"}`)},
+				}}
+			if err := tx.InsertDispatch(d); err != nil {
+				return err
+			}
+			if r.ID == issued.ID {
+				d.Issued, d.Attempt, d.Receipt.State = true, 1, ports.DispatchInFlight
+				if err := tx.UpdateDispatch(d, 0); err != nil {
+					return err
+				}
+			}
+			if err := tx.InsertTriggerRecord(ports.TriggerRecord{Receipt: r}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	ready, err := f.app.ReadyProjectDispatches(ctx, 10)
+	projectMust(t, err)
+	if len(ready) != 0 {
+		t.Fatalf("ordinary background queue selected historical trigger dispatches: %v", ready)
+	}
+	handoff, err := f.app.ReconcileTrigger(ctx, operator, issue.Project, rule.ID, pending.ID)
+	projectMust(t, err)
+	settled, err := f.app.ReconcileTrigger(ctx, operator, issue.Project, rule.ID, issued.ID)
+	projectMust(t, err)
+	if handoff.State != "skipped" || handoff.Reason != "external_handoff" || settled.State != "accepted" || settled.Root != root.ID || lookups != 1 {
+		t.Fatalf("historical dispatch results: handoff=%+v settled=%+v lookups=%d", handoff, settled, lookups)
+	}
+}
+
 func TestTaskRepairWithoutOrganizationStage(t *testing.T) {
 	f := projectSetup(t)
 	issue, native := triggerLinkedIssue(t, f)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -46,6 +47,9 @@ func newRuntimeCLI(t *testing.T, script string) runtimeCLI {
 		"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.DevNull, "ATO_FIXTURE_ROOT": root} {
 		t.Setenv(k, v)
 	}
+	// Each CLI helper reexecutes this test binary. Skip the race runtime's
+	// one-second exit delay in those processes while keeping race reporting.
+	t.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"))
 	// The subprocess helper receives this through the process environment,
 	// and every provider path points to the synthetic command.
 	requireNoError(t, os.WriteFile(provider, []byte("#!/bin/sh\n"+script), 0700))
@@ -71,6 +75,7 @@ func newRuntimeCLI(t *testing.T, script string) runtimeCLI {
 
 func (f runtimeCLI) call(t *testing.T, args ...string) json.RawMessage {
 	t.Helper()
+	started := time.Now()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, f.bin, append([]string{"--ato-cli-fixture"}, args...)...)
@@ -78,9 +83,60 @@ func (f runtimeCLI) call(t *testing.T, args ...string) json.RawMessage {
 	raw, err := cmd.Output()
 	var reply envelope.Result
 	if unmarshal := json.Unmarshal(raw, &reply); err != nil || unmarshal != nil || !reply.OK {
-		t.Fatalf("ato %q: %v: %s", args, err, raw)
+		if ctx.Err() != nil {
+			f.logRuntimeState(t)
+		}
+		var stderr []byte
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			stderr = exit.Stderr
+		}
+		t.Fatalf("ato %q after %s: process=%v context=%v json=%v\nstdout: %s\nstderr: %s",
+			args, time.Since(started).Round(time.Millisecond), err, ctx.Err(), unmarshal, raw, stderr)
 	}
 	return reply.Data
+}
+
+func (f runtimeCLI) logRuntimeState(t *testing.T) {
+	t.Helper()
+	if f.store == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	tasks, err := f.store.Tasks(ctx, nil)
+	if err != nil || len(tasks) == 0 {
+		t.Logf("fixture ledger has %d tasks: %v", len(tasks), err)
+		return
+	}
+	for _, task := range tasks {
+		id := task.Summary.Task.ID
+		run, runErr := f.store.ActiveRunID(ctx, id)
+		t.Logf("fixture task %s: state=%s run_lookup_error=%v", id, task.Summary.State, runErr)
+		if run == nil {
+			continue
+		}
+		record, err := f.store.Run(ctx, *run)
+		if err != nil {
+			t.Logf("fixture run %s lookup: %v", *run, err)
+		} else if record.Executor != nil {
+			process, err := (platform.Inspector{}).Inspect(ctx, *record.Executor)
+			t.Logf("fixture run %s: state=%s executor=%s inspection_error=%v", *run, record.State, process.Disposition, err)
+		}
+		events, eventErr := f.store.Events(ctx, id, nil, 20)
+		var stages []string
+		for _, event := range events {
+			stages = append(stages, event.Kind+"@"+event.OccurredAt.Format(time.RFC3339Nano))
+		}
+		logPath := filepath.Join(host.LayoutFromEnv().RuntimeRoot, string(id), string(*run), "runner.log")
+		log, logErr := os.Open(logPath)
+		var diagnostic []byte
+		if logErr == nil {
+			diagnostic, logErr = io.ReadAll(io.LimitReader(log, 4096))
+			log.Close()
+		}
+		t.Logf("fixture run %s events=%v (err=%v) runner.log=%q (err=%v)", *run, stages, eventErr, diagnostic, logErr)
+	}
 }
 
 func (f runtimeCLI) spec(t *testing.T, worker, reviewer string) []string {
@@ -179,6 +235,47 @@ func TestRuntimeCLILifecycle(t *testing.T) {
 	}
 }
 
+func TestRuntimeCLIWorkspace(t *testing.T) {
+	f := newRuntimeCLI(t, fixtureFindOutput+`/bin/cat > "$ATO_FIXTURE_ROOT/prompt"
+printf 'workspace report\n' > report.md
+`+fixtureWorkerOK)
+	t.Setenv("ATO_REPO_ROOT", "")
+	t.Setenv("ATO_REPO_ALIAS", "")
+	spec := filepath.Join(f.root, "report.json")
+	requireNoError(t, os.WriteFile(spec, []byte(`{
+		"schema_version":1,
+		"worker_contract":{
+			"objective":"Produce report.md",
+			"scope":"task workspace",
+			"authorization":"synthetic fixture",
+			"acceptance":[{"id":"report","kind":"command","description":"Check the report",
+				"checks":[["/bin/sh","-c","test \"$(cat report.md)\" = 'workspace report'"]]}]
+		},
+		"materials":["Synthetic report source"]
+	}`), 0600))
+	id := runtimeTaskID(t, f.call(t, "run", "--foreground", "--spec", spec))
+	record := requireRuntimeState(t, f, id, "completed", "")
+	if !contract.IsWorkspace(filepath.Join(host.LayoutFromEnv().StateRoot, "task-workspaces"), record.Spec.Repo) ||
+		record.Spec.Base != contract.WorkspaceBase {
+		t.Fatalf("unexpected placement: %+v at %s", record.Spec.Repo, record.Spec.Base)
+	}
+	prompt, err := os.ReadFile(filepath.Join(f.root, "prompt"))
+	requireNoError(t, err)
+	if !strings.Contains(string(prompt), "Synthetic report source") {
+		t.Fatalf("worker prompt is missing the supplied material: %s", prompt)
+	}
+	view := f.call(t, "task-surface", string(id))
+	if !strings.Contains(string(view), string(id)) {
+		t.Fatalf("task surface is missing the workspace task: %s", view)
+	}
+	manifest := value[ports.ArtifactManifest](t, f.call(t, "artifact", string(id)))
+	chunk := value[ports.ArtifactChunk](t, f.call(t, "artifact-read", string(id), "--artifact-id", string(manifest.ID), "--offset", "0"))
+	if manifest.Task != id || manifest.Bytes == 0 || !strings.Contains(string(chunk.Data), "+workspace report") ||
+		chunk.ChunkSHA != contract.SHA256(chunk.Data) {
+		t.Fatalf("workspace artifact: manifest=%+v chunk=%+v", manifest, chunk)
+	}
+}
+
 func TestRuntimeCLIGuardrailStopResume(t *testing.T) {
 	f := newRuntimeCLI(t, fixtureFindOutput+`if [ -e "$ATO_FIXTURE_ROOT/repair" ]; then
  printf 'fixture\n' > README.md
@@ -211,6 +308,21 @@ func TestRuntimeCLICodexLargeEventBeforeResult(t *testing.T) {
 	row := requireRuntimeState(t, f, task, "completed", "")
 	if row.Product == nil {
 		t.Fatal("worker output prevented the verified product from settling")
+	}
+	run, err := f.store.ActiveRunID(t.Context(), task)
+	requireNoError(t, err)
+	if run == nil {
+		t.Fatal("settled task has no run")
+	}
+	logs, err := filepath.Glob(filepath.Join(host.LayoutFromEnv().RuntimeRoot, string(task), string(*run), "attempt-1", "worker-*", "stdout.jsonl"))
+	requireNoError(t, err)
+	if len(logs) != 1 {
+		t.Fatalf("expected one captured output file, found %v", logs)
+	}
+	raw, err := os.ReadFile(logs[0])
+	requireNoError(t, err)
+	if len(raw) != (2<<20)+1 || raw[len(raw)-1] != '\n' {
+		t.Fatalf("worker output did not retain the full 2 MiB line and newline, got %d bytes", len(raw))
 	}
 }
 

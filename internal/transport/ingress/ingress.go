@@ -34,6 +34,16 @@ func Transport(ctx context.Context, fallback string) string {
 	return fallback
 }
 
+func journalContext(ctx context.Context, principal ports.PrincipalID) (context.Context, context.CancelFunc) {
+	limit := 100 * time.Millisecond
+	if principal != "" {
+		// Leave room for the authenticated attempt to get through SQLite's
+		// 500 ms busy wait and commit its audit record.
+		limit = time.Second
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), limit)
+}
+
 func Start(ctx context.Context, store ports.IngressStore, caller ports.Caller, transport string, op ports.Operation) (context.Context, *ports.IngressAttempt) {
 	if store == nil || ctx.Value(startedContext{}) != nil {
 		return ctx, nil
@@ -44,7 +54,7 @@ func Start(ctx context.Context, store ports.IngressStore, caller ports.Caller, t
 		return ctx, nil
 	}
 	a := &ports.IngressAttempt{ID: id, Transport: transport, Operation: op, Principal: caller.Principal, Authority: caller.Authority}
-	call, cancel := context.WithTimeout(context.WithoutCancel(ctx), 100*time.Millisecond)
+	call, cancel := journalContext(ctx, a.Principal)
 	defer cancel()
 	if err := store.StartIngress(call, *a); err != nil {
 		return ctx, nil
@@ -81,7 +91,7 @@ func Finish(ctx context.Context, store ports.IngressStore, a *ports.IngressAttem
 			a.Outcome = "failed"
 		}
 	}
-	call, cancel := context.WithTimeout(context.WithoutCancel(ctx), 100*time.Millisecond)
+	call, cancel := journalContext(ctx, a.Principal)
 	defer cancel()
 	if err := store.FinishIngress(call, *a); err != nil {
 		// The operation can already be committed. Keep its actual result and

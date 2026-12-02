@@ -224,7 +224,7 @@ func redactLines(data []byte, secrets []string) []byte {
 	lines := bytes.Split(data, []byte("\n"))
 	for i, line := range lines {
 		clean := Redact(line, secrets)
-		if bytes.Equal(clean, line) && containsSecret(line, secrets) {
+		if bytes.Equal(clean, line) && containsEncodedSecret(line, secrets) {
 			clean = []byte("[redacted]")
 		}
 		lines[i] = clean

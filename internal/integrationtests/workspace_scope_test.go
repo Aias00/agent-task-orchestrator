@@ -115,6 +115,24 @@ func TestStandaloneWorkspaceAcrossRESTAndMCP(t *testing.T) {
 	requireReply(t, call("GET", "/surface", "", "", "other-token"), ports.ErrNotFound)
 	requireReply(t, call("GET", "/surface", "", "", "reviewer-token"), "")
 	requireReply(t, call("GET", "/inputs", "", "", ""), "")
+	question, err := f.app.OpenTaskQuestion(f.ctx, ports.TaskID(id), "", ports.AskRequest{
+		Kind: "clarification", Question: "Which report should be retained?", Reason: "Synthetic workspace question",
+	})
+	must(t, err)
+	inbox := call("GET", "/inbox", "", "", "")
+	requireReply(t, inbox, "")
+	if !bytes.Contains(inbox.Data, []byte(question.ID)) {
+		t.Fatalf("workspace inbox is missing its question: %s", inbox.Data)
+	}
+	answerPath := "/questions/" + string(question.ID) + "/answer"
+	answer := `{"answer":"Keep report.md."}`
+	requireReply(t, call("POST", answerPath, answer, "workspace-answer", "other-token"), ports.ErrNotFound)
+	requireReply(t, call("POST", answerPath, answer, "workspace-answer", ""), "")
+	answered, err := f.store.Question(f.ctx, question.ID)
+	must(t, err)
+	if answered.TaskID != ports.TaskID(id) || answered.State != "answered" || answered.Answer == nil || *answered.Answer != "Keep report.md." {
+		t.Fatalf("workspace answer was not retained: %+v", answered)
+	}
 	requireReply(t, call("POST", "/stop", "", "ordinary-stop", ""), "")
 	requireReply(t, call("POST", "/resume", "", "ordinary-resume", ""), "")
 	if launches != 2 {
