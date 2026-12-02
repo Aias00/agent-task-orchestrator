@@ -14,7 +14,7 @@ var _ ports.TaskRows = (*Local)(nil)
 
 const taskColumns = `id,repo_root,repo_key,base_commit,branch,worktree_path,worktree_state,spec_json,spec_sha256,
 	origin_kind,origin_session_id,status,reason,stop_requested,revision,active_run_id,product_json,acceptance_json,reviewer_json,stage_json,updated_at,
-	spec_timeout_source,reviewer_sources_json`
+	spec_timeout_source,reviewer_sources_json,` + foregroundClosureColumn
 
 type taskRow struct {
 	ports.TaskRecord
@@ -27,13 +27,21 @@ type taskRow struct {
 func (s *Local) scanTask(row scanner) (taskRow, error) {
 	var t taskRow
 	var worktreeState, branch, spec string
-	var path, product, acceptance, reviewer, reviewerSources *string
+	var path, product, acceptance, reviewer, reviewerSources, foregroundClosure *string
 	var updated float64
 	err := row.Scan(&t.Summary.Task.ID, &t.Summary.Task.Repository.Root, &t.Summary.Task.Repository.Key, &t.Spec.Base, &branch, &path, &worktreeState,
 		&spec, &t.Spec.Digest, &t.Origin.Kind, &t.Origin.SessionID, &t.Summary.State, &t.Summary.Blocker, &t.Stop, &t.Revision, &t.active,
-		&product, &acceptance, &reviewer, &t.stage, &updated, &t.LegacySpecTimeoutSource, &reviewerSources)
+		&product, &acceptance, &reviewer, &t.stage, &updated, &t.LegacySpecTimeoutSource, &reviewerSources, &foregroundClosure)
 	if err != nil {
 		return t, err
+	}
+	if foregroundClosure != nil {
+		closure, err := record.Decode[ports.ForegroundClosure](*foregroundClosure)
+		if err != nil || closure.Version != 1 || closure.TaskID != t.Summary.Task.ID || t.active == nil || closure.RunID != *t.active ||
+			closure.Source != "operator_attestation" || closure.Actor != "@local" || closure.RunOutcome == "" {
+			return t, record.Error(ports.ErrStateCorrupt)
+		}
+		t.Summary.ForegroundClosure = &closure
 	}
 	if reviewerSources != nil {
 		sources, e := record.Decode[record.Object](*reviewerSources)

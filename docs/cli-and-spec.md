@@ -17,6 +17,7 @@
 | `ato inbox [--task-id ID] [--child-task-id ID]` | List open human questions across tasks or in one task |
 | `ato answer REQUEST_ID --answer TEXT` | Record a user reply to an open question |
 | `ato accept TASK_ID [--evidence FILE]` | Record human acceptance. Parent/child acceptance binds the product, run, generation and input digest |
+| `ato project close-foreground TASK_ID --run-id RUN_ID --operator NAME --delivery-repo REPO --commit OID --static-review EVIDENCE --product-tests RESULT` | Record an operator's external delivery for a stopped local standalone task. [Go CLI procedure](host-validation-handoff.md#登记前台接管结案) |
 | `ato project validate --repo PATH --spec FILE` | Validate and preview normalized spec digest |
 | `ato project diff TASK_ID [--stat]` | Show structured diff summary (and unified patch unless `--stat`) |
 | `ato project trace TASK_ID` | Show bounded task lifecycle event timeline |

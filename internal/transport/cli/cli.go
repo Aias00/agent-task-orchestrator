@@ -317,6 +317,8 @@ func runProject(ctx context.Context, opts Options, argv []string) int {
 		return localSpec(ctx, opts, argv[1:], false)
 	case "recheck", "cleanup":
 		return runProjectControl(ctx, opts, argv)
+	case "close-foreground":
+		return runForegroundClose(ctx, opts, argv[1:])
 	case "trace":
 		if isFullTrace(argv[1:]) {
 			return traceFlags(ctx, opts, argv[1:])
@@ -584,4 +586,5 @@ func emit(opts Options, res envelope.Result) int {
 func printUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "Usage: ato <run|list|trace|status|task-surface|stop|resume|recover|inbox|answer|accept|decision-receipt|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|automation|guest-test> [options]")
 	_, _ = fmt.Fprintln(w, "Read cross-task action items with ato inbox --aggregate or ato cluster inbox --aggregate --config FILE.")
+	_, _ = fmt.Fprintln(w, "Record a local operator's foreground delivery with ato project close-foreground TASK_ID --help.")
 }

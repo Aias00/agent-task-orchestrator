@@ -124,6 +124,10 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 		doc["watchdog"] = watched.Watchdog
 	}
 	mergeLegacyDocument(doc, view.Document)
+	applyForegroundClosure(doc, view.Task.ForegroundClosure)
+	if view.Task.ForegroundClosure != nil {
+		doc["next_step"] = nil
+	}
 	if view.AcceptanceOccurrence != nil {
 		raw, _ := json.Marshal(view.AcceptanceOccurrence)
 		doc["acceptance_occurrence"] = json.RawMessage(raw)
@@ -132,6 +136,14 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 		doc["parent_exception_inbox"] = view.ParentExceptionInbox
 	}
 	return doc
+}
+
+func applyForegroundClosure(doc map[string]any, closure *ports.ForegroundClosure) {
+	if closure != nil {
+		doc["status"] = "completed"
+		doc["reason"] = "FOREGROUND_CLOSED"
+		doc["foreground_closure"] = closure
+	}
 }
 
 func factsFromView(view ports.StatusView) task.StatusFacts {
@@ -197,6 +209,9 @@ func (p *Projector) progressMetaFromView(view ports.StatusView) ProgressMeta {
 }
 
 func legacyStatus(view ports.StatusView, legacy bool) string {
+	if view.Task.ForegroundClosure != nil {
+		return "completed"
+	}
 	status := coalesce(string(view.Task.State), "unknown")
 	if legacy {
 		return "blocked"

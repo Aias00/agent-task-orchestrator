@@ -299,12 +299,13 @@ type TaskState string
 type RunState string
 
 type TaskSummary struct {
-	Task         TaskBinding
-	State        TaskState
-	Blocker      *ErrorCode
-	Updated      time.Time
-	Dependencies []TaskID        `json:"-"`
-	Followup     *FollowupStatus `json:"-"`
+	Task              TaskBinding
+	State             TaskState
+	Blocker           *ErrorCode
+	Updated           time.Time
+	Dependencies      []TaskID           `json:"-"`
+	Followup          *FollowupStatus    `json:"-"`
+	ForegroundClosure *ForegroundClosure `json:"-"`
 }
 
 type FollowupStatus struct {

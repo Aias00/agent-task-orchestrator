@@ -291,6 +291,9 @@ func (s *Local) prepareRun(ctx context.Context, tx *sql.Tx, p ports.RunPreparati
 	if t.Revision != p.ExpectedRowRevision {
 		return out, record.Error(ports.ErrBusy)
 	}
+	if t.Summary.ForegroundClosure != nil {
+		return out, record.Error(ports.ErrNotResumable)
+	}
 	if err = admission(ctx, tx); err != nil {
 		return out, err
 	}

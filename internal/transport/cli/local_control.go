@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -11,6 +12,47 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/ingress"
 )
+
+func runForegroundClose(ctx context.Context, opts Options, argv []string) int {
+	if len(argv) < 1 || opts.Host == nil || opts.Host.App == nil {
+		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+	}
+	fs := flag.NewFlagSet("close-foreground", flag.ContinueOnError)
+	fs.SetOutput(opts.Err)
+	fs.Usage = func() {
+		_, _ = opts.Err.Write([]byte("Usage: ato project close-foreground TASK_ID [options]\n"))
+		fs.PrintDefaults()
+	}
+	required := map[string]string{
+		"run-id": "Settled run ID of the stopped task", "operator": "Accountable operator's name or identifier",
+		"delivery-repo": "Delivered repository reference", "commit": "Full delivery commit ID",
+		"static-review": "Static review result and evidence reference",
+		"product-tests": "Reported product test result (not_run, passed, failed)",
+	}
+	values := make(map[string]string, len(required))
+	for name, help := range required {
+		fs.Func(name, help, func(value string) error {
+			if _, exists := values[name]; exists {
+				return fmt.Errorf("--%s may only be supplied once", name)
+			}
+			values[name] = value
+			return nil
+		})
+	}
+	if argv[0] == "--help" || argv[0] == "-h" {
+		fs.Usage()
+		return 0
+	}
+	if err := fs.Parse(argv[1:]); err == flag.ErrHelp {
+		return 0
+	} else if err != nil || fs.NArg() != 0 || len(values) != len(required) {
+		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+	}
+	delivery := ports.ForegroundDelivery{Operator: values["operator"], DeliveryRepo: values["delivery-repo"],
+		DeliveryCommit: ports.GitOID(values["commit"]), StaticReview: values["static-review"], ProductTests: values["product-tests"]}
+	value, err := opts.Host.App.CloseForeground(ctx, auth.LocalCaller(), ports.TaskID(argv[0]), ports.RunID(values["run-id"]), delivery)
+	return emitValue(opts, value, err)
+}
 
 func runProjectControl(ctx context.Context, opts Options, argv []string) int {
 	caller := auth.LocalCaller()

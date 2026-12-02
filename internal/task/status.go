@@ -80,6 +80,8 @@ func Explain(f StatusFacts) StatusExplanation {
 	active := oneOf(state, "active", "running")
 
 	switch {
+	case f.Task.ForegroundClosure != nil:
+		phase, responsible, actions, code = "completed", "", []string{}, "FOREGROUND_CLOSED"
 	case offlineReason(raw):
 		if raw == "NODE_UNAVAILABLE" {
 			phase = "node_offline"

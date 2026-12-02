@@ -300,7 +300,7 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 	if err != nil {
 		return out, err
 	}
-	if trustedLocal(c) && !req.Automatic && req.Expected == nil && req.LegacyTimeoutSeconds == nil &&
+	if t.Summary.ForegroundClosure == nil && trustedLocal(c) && !req.Automatic && req.Expected == nil && req.LegacyTimeoutSeconds == nil &&
 		(t.Summary.State == "queued" || t.Summary.State == "stopped") {
 		if queue, ok := a.Rows.(ports.LocalFollowups); ok {
 			pending, err := queue.Followup(call, t.Summary.Task.ID, a.FollowupVersion)
@@ -325,6 +325,9 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 	}
 	var prep ports.RunPreparation
 	preflight := func(ctx context.Context) error {
+		if t.Summary.ForegroundClosure != nil {
+			return api(ports.ErrNotResumable)
+		}
 		taskID := t.Summary.Task.ID
 		active, err := a.Rows.ActiveRunID(ctx, taskID)
 		if err != nil {
@@ -508,6 +511,9 @@ func (a *Local) recheck(call context.Context, c ports.Caller, t ports.TaskRecord
 // PrepareRecheck validates a retained task before reserving a verification run.
 func (a *Local) PrepareRecheck(ctx context.Context, t ports.TaskRecord, checksOnly bool) (ports.RunPreparation, error) {
 	var out ports.RunPreparation
+	if t.Summary.ForegroundClosure != nil {
+		return out, api(ports.ErrNotResumable)
+	}
 	if t.Spec.Contract.CommitOnCompletion && (t.HostGit == nil || t.HostGit.State != ports.EffectApplied) {
 		return out, api(ports.ErrNotResumable)
 	}

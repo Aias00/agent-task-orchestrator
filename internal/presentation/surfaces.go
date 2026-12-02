@@ -49,6 +49,7 @@ func (p *Projector) TaskSummary(t ports.TaskSummary) map[string]any {
 		}
 		out["dependencies"] = dependencies
 	}
+	applyForegroundClosure(out, t.ForegroundClosure)
 	return out
 }
 
