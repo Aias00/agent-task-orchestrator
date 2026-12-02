@@ -106,6 +106,9 @@ func TestWorktreeArchiveStandaloneCLI(t *testing.T) {
 	}
 
 	archiveSQL(t, db, `UPDATE runs SET phase='settled',outcome='completed',settled_at=1 WHERE id=?`, archiveRunID)
+	archiveSQL(t, db, "UPDATE tasks SET active_run_id=NULL WHERE id=?", task)
+	archiveCLI(t, f, ports.ErrInvalidEvidence, task, "--confirm")
+	archiveSQL(t, db, "UPDATE tasks SET active_run_id=? WHERE id=?", archiveRunID, task)
 	// These frozen bytes model both legacy successful evidence and a product
 	// which no longer matches current checkout contents.
 	const product = `{"product_id":"recorded-historical-hash","worktree":"legacy-location"}`
@@ -283,7 +286,9 @@ func TestWorktreeArchiveParentLegacyCLI(t *testing.T) {
 	archiveCLI(t, f, ports.ErrBusy, args...)
 	requireNoError(t, lease.Release())
 	archiveSQL(t, db, "PRAGMA user_version=5")
-	archiveSQL(t, parentDB, "PRAGMA user_version=2")
+	archiveSQL(t, db, "DROP TRIGGER notifications_legacy_insert")
+	archiveSQL(t, db, "ALTER TABLE notifications DROP COLUMN delivery_json")
+	requireNoError(t, sqlite.MigrateParents(ctx, layout.TasksDB, true))
 	archiveCLI(t, f, ports.ErrParentTaskControl, string(member), "--confirm")
 	got := archiveCLI(t, f, "", args...)
 	if got.ParentID == nil || *got.ParentID != parent.Task.ID || got.Generation == nil || *got.Generation != 2 ||
@@ -322,6 +327,10 @@ func TestWorktreeArchiveUnknownCLI(t *testing.T) {
 	}
 	proof("run-00000000000000000000000000000032", "canceled")
 	args := []string{task, "--confirm", "--execution-ended", path}
+	archiveCLI(t, f, ports.ErrCleanupBlocked, args...)
+	archiveSQL(t, db, "UPDATE runs SET child_pid=NULL WHERE id=?", archiveRunID)
+	archiveCLI(t, f, ports.ErrCleanupBlocked, args...)
+	archiveSQL(t, db, "UPDATE runs SET child_pid=?,child_pid_identity='invalid-birth' WHERE id=?", identity.PID, archiveRunID)
 	archiveCLI(t, f, ports.ErrCleanupBlocked, args...)
 	archiveSQL(t, db, "UPDATE runs SET child_pid=NULL,child_pid_identity=NULL WHERE id=?", archiveRunID)
 	archiveCLI(t, f, ports.ErrExecutionUnknown, args...)

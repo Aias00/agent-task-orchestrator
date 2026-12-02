@@ -19,12 +19,17 @@ func validArchiveEvidence(task ports.TaskID, proof *ports.ArchiveExecutionEnd) b
 
 func (s *Local) archiveIdle(ctx context.Context, tx *sql.Tx, t taskRow, intent archiveRecord) error {
 	id := t.Summary.Task.ID
+	if t.active == nil {
+		return record.Error(ports.ErrInvalidEvidence)
+	}
 	if t.HostGit != nil && t.HostGit.State != ports.EffectApplied && t.HostGit.State != ports.EffectRejected {
 		return record.Error(ports.ErrCleanupBlocked)
 	}
 	var pending bool
-	if err := tx.QueryRowContext(ctx, "SELECT "+pendingWorktreeRemoval+" OR EXISTS(SELECT 1 FROM acpx_reviews WHERE task_id=? AND "+acpUnresolved+")",
-		id, id).Scan(&pending); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT "+pendingWorktreeRemoval+" OR EXISTS(SELECT 1 FROM acpx_reviews WHERE task_id=? AND "+acpUnresolved+`)
+		OR EXISTS(SELECT 1 FROM runs WHERE task_id=? AND
+			(pid IS NULL AND pid_identity IS NOT NULL OR child_pid IS NULL AND child_pid_identity IS NOT NULL))`,
+		id, id, id).Scan(&pending); err != nil {
 		return err
 	}
 	if pending {
@@ -42,11 +47,14 @@ func (s *Local) archiveIdle(ctx context.Context, tx *sql.Tx, t taskRow, intent a
 	if err != nil {
 		return err
 	}
-	activeFound := t.active == nil
+	activeFound := false
 	endedFound := intent.EndedRun == nil
 	for _, r := range runs {
 		run := r.Binding.RunID
-		active := t.active != nil && *t.active == run
+		if !contract.ValidID(string(run), "run") {
+			return record.Error(ports.ErrInvalidEvidence)
+		}
+		active := *t.active == run
 		activeFound = activeFound || active
 		if r.State != ports.RunSettled || r.FinishedAt == nil {
 			return record.Error(ports.ErrBusy)
@@ -84,7 +92,7 @@ func (s *Local) archiveIdle(ctx context.Context, tx *sql.Tx, t taskRow, intent a
 			endedFound = true
 		}
 	}
-	if !activeFound || !endedFound || len(runs) == 0 && t.Summary.Blocker != nil && unknownArchiveReason(*t.Summary.Blocker) {
+	if !activeFound || !endedFound {
 		return record.Error(ports.ErrInvalidEvidence)
 	}
 	// Legacy events without a run binding cannot be reconciled by supplying
@@ -140,7 +148,10 @@ func archiveRunUnknown(ctx context.Context, tx *sql.Tx, task ports.TaskID, run *
 // A recycled PID that now leads a new process group proves the previous
 // group ID is no longer in use. No signal is sent to the replacement.
 func archiveProcessExited(ctx context.Context, inspector ports.ProcessInspector, id ports.ProcessIdentity) error {
-	if inspector != nil && id.PID > 1 && id.Birth != "" {
+	if !contract.ValidSHA(ports.SHA256(id.Birth)) {
+		return record.Error(ports.ErrCleanupBlocked)
+	}
+	if inspector != nil && id.PID > 1 {
 		obs, err := inspector.Inspect(ctx, id)
 		if err == nil && obs.Identity == id && obs.Disposition == ports.ProcessOther && obs.GroupID != nil && *obs.GroupID == id.PID {
 			return nil

@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -18,8 +19,8 @@ func (p *archiveGroupObservation) Inspect(_ context.Context, id ports.ProcessIde
 }
 
 func TestArchiveRecycledProcessGroup(t *testing.T) {
-	original := ports.ProcessIdentity{PID: 42, Birth: "prior-process"}
-	current := ports.ProcessIdentity{PID: 42, Birth: "replacement"}
+	original := ports.ProcessIdentity{PID: 42, Birth: strings.Repeat("a", 64)}
+	current := ports.ProcessIdentity{PID: 42, Birth: strings.Repeat("b", 64)}
 	p := archiveGroupObservation{r2Inspector: r2Inspector{members: []ports.ProcessIdentity{current}}, disposition: ports.ProcessOther, group: 42}
 	if err := archiveProcessExited(t.Context(), &p, original); err != nil {
 		t.Fatalf("recycled group blocked archive: %v", err)
