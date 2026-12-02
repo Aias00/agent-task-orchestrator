@@ -67,6 +67,54 @@ func (h *RuntimeHost) Stop(ctx context.Context, b ports.TaskBinding, expected *p
 	return err
 }
 
+// StopDescendants runs on the execution host after the parent has fenced STOP.
+// The parent's current member binding and the host's active run must agree.
+func (h *RuntimeHost) StopDescendants(ctx context.Context, b ports.TaskBinding, run ports.RunID) (*ports.DescendantCleanup, error) {
+	if b.Generation == nil || b.ParentID == nil {
+		return nil, contract.Error(ports.ErrBindingChanged, &b.ID)
+	}
+	out := &ports.DescendantCleanup{Run: run, Generation: *b.Generation, Coverage: "unobserved"}
+	row, active, err := h.bound(ctx, b)
+	if err != nil {
+		return nil, err
+	}
+	currentRun := active != nil && active.Binding.RunID == run
+	if currentRun && !row.Stop && active.State != ports.RunSettled {
+		out.Coverage = "unavailable"
+		return out, nil
+	}
+	sample, err := h.Queries.Store.ReadDescendantObservation(ctx, b.ID, run)
+	if !currentRun {
+		out.Coverage = "binding_mismatch"
+	}
+	if err != nil || sample == nil {
+		return out, err
+	}
+	out.SampledAt = &sample.At
+	if !currentRun || sample.Task != b.ID || sample.Run != run ||
+		sample.Parent != *b.ParentID || sample.Generation != *b.Generation {
+		out.Coverage, out.Unverified = "binding_mismatch", len(sample.Processes)
+		return out, nil
+	}
+	out.Coverage = "sampled"
+	if sample.Partial {
+		out.Coverage = "partial"
+	}
+	cleanup, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	for _, state := range (platform.Inspector{}).StopObservedProcesses(cleanup, sample.Processes) {
+		switch state {
+		case ports.ProcessExited, ports.ProcessAbsent:
+			out.Exited++
+		case ports.ProcessOther:
+			out.Replaced++
+		default:
+			out.Unverified++
+		}
+	}
+	return out, nil
+}
+
 func sameRunID(a, b *ports.RunID) bool {
 	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }

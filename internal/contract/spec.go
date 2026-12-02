@@ -186,6 +186,9 @@ func (c Codec) NormalizeTask(ctx context.Context, request ports.SpecNormalizatio
 	if err == nil && hasParentCoverage(spec.Contract.Acceptance) {
 		return ports.FrozenSpec{}, ErrorDetail(invalidSpec, nil, "covers_parent is only valid in a child worker contract.")
 	}
+	if err == nil && hasFinalOnlyCriterion(spec.Contract.Acceptance) {
+		return ports.FrozenSpec{}, ErrorDetail(invalidSpec, nil, "final_only is only valid in a parent worker contract.")
+	}
 	return spec, err
 }
 

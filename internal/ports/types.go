@@ -285,6 +285,7 @@ type Criterion struct {
 	Description    string
 	CoversParent   []string   `json:"covers_parent,omitempty"`
 	ContractSource string     `json:"source,omitempty"`
+	FinalOnly      bool       `json:"final_only,omitempty"` // Explicit final-stage evidence intent for a parent criterion.
 	Checks         [][]string // Ordered argv, with cwd chosen by host.
 }
 

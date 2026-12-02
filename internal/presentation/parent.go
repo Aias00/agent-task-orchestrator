@@ -1,6 +1,8 @@
 package presentation
 
 import (
+	"encoding/json"
+
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
@@ -60,6 +62,9 @@ func childSnapshot(p *Projector, parent *ports.ParentSnapshot, c ports.ChildSnap
 	out := p.Status(view)
 	out["run_id"], out["parent_status"] = nullableRunID(c.RunID), parent.Status
 	out["stop_requested"] = parent.Stop
+	if cleanup := descendantCleanup(c); cleanup != nil {
+		out["descendant_cleanup"] = cleanup
+	}
 	if repair := c.ConflictRepair; repair != nil {
 		out["conflict_repair"] = repair
 		if repair.Reason == "REPAIR_CLEANUP_UNVERIFIED" {
@@ -69,6 +74,17 @@ func childSnapshot(p *Projector, parent *ports.ParentSnapshot, c ports.ChildSnap
 		}
 	}
 	return out, runtime
+}
+
+func descendantCleanup(c ports.ChildSnapshot) *ports.DescendantCleanup {
+	var fields struct {
+		Cleanup *ports.DescendantCleanup `json:"descendant_cleanup"`
+	}
+	if c.RunID == nil || json.Unmarshal(c.Document, &fields) != nil || fields.Cleanup == nil ||
+		fields.Cleanup.Run != *c.RunID || fields.Cleanup.Generation != c.Generation {
+		return nil
+	}
+	return fields.Cleanup
 }
 
 // ReceiptDetail projects one authorized receipt binding.

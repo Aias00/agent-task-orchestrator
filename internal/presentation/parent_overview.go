@@ -35,12 +35,13 @@ type OverviewMemberStatus struct {
 
 type MemberOverview struct {
 	OverviewMemberStatus
-	Category    string                 `json:"category"`
-	Reason      string                 `json:"reason,omitempty"`
-	WaitingFor  []OverviewMemberStatus `json:"waiting_for"`
-	Responsible string                 `json:"responsible,omitempty"`
-	NextStep    string                 `json:"next_step,omitempty"`
-	NextActions []OverviewAction       `json:"next_actions"`
+	DescendantCleanup *ports.DescendantCleanup `json:"descendant_cleanup,omitempty"`
+	Category          string                   `json:"category"`
+	Reason            string                   `json:"reason,omitempty"`
+	WaitingFor        []OverviewMemberStatus   `json:"waiting_for"`
+	Responsible       string                   `json:"responsible,omitempty"`
+	NextStep          string                   `json:"next_step,omitempty"`
+	NextActions       []OverviewAction         `json:"next_actions"`
 }
 
 type OverviewAction struct {
@@ -96,7 +97,8 @@ func memberOverview(parent ports.ParentSnapshot, child ports.ChildSnapshot, def 
 	members map[string]OverviewMemberStatus, allowed func(ports.ActionHint) bool) MemberOverview {
 	row := MemberOverview{
 		OverviewMemberStatus: overviewIdentity(child), WaitingFor: []OverviewMemberStatus{}, NextActions: []OverviewAction{},
-		Reason: checkpointCode(stringField(child.Document, "error")),
+		Reason:            checkpointCode(stringField(child.Document, "error")),
+		DescendantCleanup: descendantCleanup(child),
 	}
 	if !parent.Stop && slices.Contains([]string{"pending", "queued", "retry_pending", "reserved", "preparing"}, child.State) {
 		// Older checkpoints may not carry blocked_by. Frozen dependencies
