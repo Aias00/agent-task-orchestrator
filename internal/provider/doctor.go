@@ -25,7 +25,11 @@ var declarations = []ports.CapabilityDeclaration{
 }
 
 func (a Adapter) Diagnose(ctx context.Context, req ports.DoctorRequest) (ports.DoctorReport, error) {
-	out := ports.DoctorReport{Declarations: append([]ports.CapabilityDeclaration(nil), declarations...),
+	return a.diagnose(ctx, req, declarations)
+}
+
+func (a Adapter) diagnose(ctx context.Context, req ports.DoctorRequest, selected []ports.CapabilityDeclaration) (ports.DoctorReport, error) {
+	out := ports.DoctorReport{Declarations: append([]ports.CapabilityDeclaration(nil), selected...),
 		Diagnostics: []ports.CapabilityDiagnostic{}, Witnesses: []ports.CapabilityWitness{}}
 	versions := map[string]*string{}
 	for _, d := range out.Declarations {
@@ -229,20 +233,35 @@ func ACPWitness(receipt ports.ACPReceipt, ref ports.EventRef, at time.Time) (por
 // ValidatePlacement checks declarations and installed host support without
 // sending a provider request or selecting alternate agents.
 func (a Adapter) ValidatePlacement(ctx context.Context, spec ports.FrozenSpec, verificationOnly bool) error {
-	report, err := a.Diagnose(ctx, ports.DoctorRequest{})
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// Placement shares the submission deadline. Probe only the selected roles,
+	// once per declaration even if several reviewers use the same provider.
+	verified := make(map[ports.CapabilityDeclaration]bool)
 	check := func(kind ports.ProviderKind, role ports.ProcessRole, protocol string) error {
-		for _, d := range report.Diagnostics {
-			if d.Declaration.Provider != kind || d.Declaration.Role != role || protocol != "" && d.Declaration.Protocol != protocol {
+		for _, decl := range declarations {
+			if decl.Provider != kind || decl.Role != role || string(decl.Name) != string(role) || protocol != "" && decl.Protocol != protocol {
 				continue
 			}
-			if d.Installed != nil && *d.Installed && (d.Available == nil || *d.Available) {
+			if verified[decl] {
 				return nil
 			}
-			if kind == ports.ProviderCodex && role == ports.ProcessWorker && d.Path != nil && d.Reason != nil && *d.Reason == noExecutable {
-				return contract.ErrorDetail(ports.ErrUnsupportedCapability, nil, d.Detail)
+			report, err := a.diagnose(ctx, ports.DoctorRequest{}, []ports.CapabilityDeclaration{decl})
+			if err != nil {
+				return err
+			}
+			for _, d := range report.Diagnostics {
+				if d.Declaration != decl {
+					continue
+				}
+				if d.Installed != nil && *d.Installed && (d.Available == nil || *d.Available) {
+					verified[decl] = true
+					return nil
+				}
+				if kind == ports.ProviderCodex && role == ports.ProcessWorker && d.Path != nil && d.Reason != nil && *d.Reason == noExecutable {
+					return contract.ErrorDetail(ports.ErrUnsupportedCapability, nil, d.Detail)
+				}
 			}
 		}
 		return contract.Error(ports.ErrUnsupportedCapability, nil)

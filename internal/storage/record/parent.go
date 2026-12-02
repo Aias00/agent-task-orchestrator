@@ -503,6 +503,13 @@ func (p Parent) ReadReceipts(codec ports.ContractCodec, actor ports.PrincipalID,
 		return out, e
 	}
 	out.AcknowledgedCursor = o.Consumers[key].Cursor
+	if req.ReceiptID != "" {
+		if req.Page.Cursor != nil || req.Page.Limit != nil {
+			return out, Error(ports.ErrUsage)
+		}
+		out.Detail, err = p.receiptDetail(o, req.ReceiptID, out.AcknowledgedCursor)
+		return out, err
+	}
 	cursor, limit := out.AcknowledgedCursor, 20
 	if req.Page.Cursor != nil {
 		cursor = *req.Page.Cursor
@@ -635,7 +642,7 @@ func (p *Parent) Capture(codec ports.ContractCodec) error {
 		o.Keys[id] = cursor
 		body["receipt_id"], body["cursor"], body["created_at"] = id, cursor, Now()
 		body["evidence"] = map[string]any{"task_id": body["child_id"], "run_id": body["run_id"], "generation": body["generation"],
-			"operation": "evidence", "section": "execution", "historical_section": "history"}
+			"operation": ports.OpEvidence, "section": ports.EvidenceExecution, "historical_section": ports.EvidenceHistory}
 		doc, e = JSON(body)
 		if e != nil {
 			return e

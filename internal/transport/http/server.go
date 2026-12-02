@@ -551,8 +551,11 @@ func openAPIDocument(ops map[ports.Operation]catalog.OperationMeta, cluster bool
 			body["required"], _ = json.Marshal(required)
 			body["properties"], _ = json.Marshal(props)
 			entry["requestBody"] = map[string]any{"required": len(required) > 0, "content": map[string]any{"application/json": map[string]any{"schema": body}}}
-		case ports.OpReviews:
-			var schema struct{ Properties map[string]json.RawMessage }
+		case ports.OpReviews, ports.OpReceipts:
+			var schema struct {
+				Properties map[string]json.RawMessage
+				Required   []string
+			}
 			if err := json.Unmarshal(schemas[rt.Operation], &schema); err != nil {
 				return nil, err
 			}
@@ -567,7 +570,7 @@ func openAPIDocument(ops map[ports.Operation]catalog.OperationMeta, cluster bool
 				if name == "task_id" {
 					location = "path"
 				}
-				params = append(params, map[string]any{"name": name, "in": location, "required": location == "path", "schema": schema.Properties[name]})
+				params = append(params, map[string]any{"name": name, "in": location, "required": slices.Contains(schema.Required, name), "schema": schema.Properties[name]})
 			}
 			entry["parameters"] = params
 		}

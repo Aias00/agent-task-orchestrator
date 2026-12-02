@@ -360,7 +360,8 @@ local and cluster entrypoints.
 | --- | --- | --- |
 | `ato_input_add` | control | `{"task_id":"TASK","request_id":"note-1","text":"Use the existing helper","materials":[{"path":"src/helper.py"}]}` |
 | `ato_input_list` | read | `{"task_id":"TASK","limit":20}` |
-| `ato_receipts` | read, parent owner | `{"task_id":"PARENT","consumer":"coordinator","limit":20}` |
+| `ato_receipts` | read, parent owner in cluster | `{"task_id":"PARENT","consumer":"coordinator","limit":20}` |
+| `ato_receipts` detail | read, same access as the receipt list | `{"task_id":"PARENT","consumer":"coordinator","receipt_id":"RECEIPT"}` |
 | `ato_receipt_ack` | control, parent owner | `{"task_id":"PARENT","consumer":"coordinator","cursor":1,"receipt_id":"RECEIPT","request_id":"ack-1"}` |
 
 REST uses `POST/GET /api/v1/tasks/{task_id}/inputs` and
@@ -369,8 +370,12 @@ REST uses `POST/GET /api/v1/tasks/{task_id}/inputs` and
 `Idempotency-Key` header. Use the actual IDs returned by submission or status.
 
 A pull preserves unacknowledged receipts for reconnect. Persist consumer
-effects by receipt ID, then acknowledge. Read `status.explanation` for input
-coverage, execution evidence and allowed continuation. Current adapters
+effects by receipt ID, then acknowledge. Pass `receipt_id` without `cursor`
+or `limit` to retrieve a recorded delivery, including after acknowledgment.
+See [receipt detail fields and evidence queries](task-collaboration.md#read-one-receipt).
+
+Read `status.explanation` for input coverage, execution evidence and allowed
+continuation. Current adapters
 expose next-run delivery. See [task collaboration](task-collaboration.md).
 
 ## Idempotency and recovery

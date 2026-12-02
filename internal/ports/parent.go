@@ -100,14 +100,54 @@ type ReceiptsView struct {
 	Consumer           string
 	AcknowledgedCursor int64
 	Receipts           []ParentReceipt
+	Detail             *ParentReceiptDetail `json:",omitempty"`
 	NextCursor         int64
 	HasMore            bool
 }
 
+type ParentReceiptDetail struct {
+	ID                  string           `json:"receipt_id"`
+	Cursor              int64            `json:"cursor"`
+	Kind                string           `json:"kind,omitempty"`
+	At                  *int64           `json:"at"`
+	ChildID             *TaskID          `json:"child_task_id"`
+	ChildKey            string           `json:"child_key,omitempty"`
+	Role                string           `json:"role,omitempty"`
+	Generation          *Generation      `json:"generation"`
+	RunID               *RunID           `json:"run_id"`
+	RunOutcome          *string          `json:"run_outcome"`
+	RunError            *ErrorCode       `json:"run_error"`
+	ProductID           *ProductID       `json:"product_id"`
+	InputRevision       *Revision        `json:"input_revision"`
+	InputMaterialSHA256 *SHA256          `json:"input_material_sha256"`
+	InputSHA256         *SHA256          `json:"input_sha256"`
+	Reason              *ErrorCode       `json:"reason"`
+	CurrentGeneration   bool             `json:"current_generation"`
+	CurrentRun          bool             `json:"current_run"`
+	Acknowledged        bool             `json:"acknowledged"`
+	Evidence            *ReceiptEvidence `json:"evidence"`
+}
+
+type ReceiptEvidence struct {
+	Operation Operation             `json:"operation"`
+	Execution *ReceiptEvidenceQuery `json:"execution,omitempty"`
+	History   *ReceiptEvidenceQuery `json:"history,omitempty"`
+}
+
+// ReceiptEvidenceQuery contains arguments for the existing evidence operation.
+type ReceiptEvidenceQuery struct {
+	TaskID  TaskID          `json:"task_id"`
+	Section EvidenceSection `json:"section"`
+	RunID   *RunID          `json:"run_id,omitempty"`
+	Cursor  *int            `json:"cursor,omitempty"`
+	Limit   int             `json:"limit,omitempty"`
+}
+
 type ReceiptsRequest struct {
-	ParentID TaskID
-	Consumer string
-	Page     InputPage
+	ParentID  TaskID
+	Consumer  string
+	ReceiptID string
+	Page      InputPage
 }
 
 type ReceiptAckRequest struct {

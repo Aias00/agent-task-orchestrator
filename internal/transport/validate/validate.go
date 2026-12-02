@@ -367,6 +367,16 @@ func arguments(op ports.Operation, args map[string]any, localCLI, cluster bool) 
 			if _, err := requireKey(out, "consumer"); err != nil {
 				return nil, err
 			}
+			if _, detail := out["receipt_id"]; detail {
+				_, cursor := out["cursor"]
+				_, limit := out["limit"]
+				if cursor || limit {
+					return nil, usage()
+				}
+				if _, err := requireReceipt(out, "receipt_id"); err != nil {
+					return nil, err
+				}
+			}
 		}
 		optionalIntRange(out, "cursor", 0, math.MaxInt64)
 		optionalIntRange(out, "limit", 1, 100)

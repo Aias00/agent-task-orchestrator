@@ -671,6 +671,7 @@ func (g *Gateway) queryReceipts(ctx context.Context, caller ports.Caller, args m
 		ParentID: ports.TaskID(args["task_id"].(string)),
 		Consumer: args["consumer"].(string),
 	}
+	req.ReceiptID, _ = args["receipt_id"].(string)
 	if v, ok := args["cursor"].(int64); ok {
 		req.Page.Cursor = &v
 	}
