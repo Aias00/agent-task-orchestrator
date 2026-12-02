@@ -12,6 +12,40 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
+func (a *ParentCommands) Recover(ctx context.Context, c ports.Caller, req ports.RecoverRequest) (ports.ControlReceipt, error) {
+	ctx, cancel := rpc(ctx)
+	defer cancel()
+	var out ports.ControlReceipt
+	p, ch, err := a.Service.Target(ctx, c, ports.OpRecover, req.Target, "")
+	if err != nil {
+		return out, err
+	}
+	if ch == nil || ch.RunID == nil || *ch.RunID != req.RunID {
+		return out, api(ports.ErrStaleRequest)
+	}
+	authority, ok := a.Service.Authority.(interface {
+		WithLocalAnswerFence(context.Context, ports.ParentFence, ports.TaskID, func(context.Context) error) error
+	})
+	if !ok {
+		return out, api(ports.ErrUnsupportedCapability)
+	}
+	fence := ports.ParentFence{ParentID: p.Task.ID, ChildName: ch.Task.ChildName, ControlEpoch: p.Epoch,
+		Generation: ch.Generation, RunID: ch.RunID}
+	err = authority.WithLocalAnswerFence(ctx, fence, ch.Task.ID, func(ctx context.Context) error {
+		row, err := a.Rows.Task(ctx, ch.Task.ID)
+		if err != nil {
+			return err
+		}
+		if row.Origin.Kind != "child_task" || row.Summary.Task.Repository.Key != p.Task.Repository.Key ||
+			row.Summary.Task.Repository.Root != p.Task.Repository.Root {
+			return api(ports.ErrBindingChanged)
+		}
+		out, err = a.recoverRun(ctx, c, req, row)
+		return err
+	})
+	return out, err
+}
+
 func (a *ParentCommands) Answer(ctx context.Context, c ports.Caller, req ports.AnswerRequest) (ports.ControlReceipt, error) {
 	if !contract.ValidID(string(req.QuestionID), "request") || strings.TrimSpace(req.Answer) == "" ||
 		len(req.Answer) > 8192 || strings.ContainsRune(req.Answer, 0) {

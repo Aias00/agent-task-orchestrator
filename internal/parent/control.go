@@ -567,7 +567,7 @@ func (e *Engine) RecheckFinalLocal(ctx context.Context, id ports.TaskID, checksO
 
 func (e *Engine) recheckFinal(ctx context.Context, c *checkpoint, checksOnly bool) error {
 	ch := c.snapshot.Final
-	if c.snapshot.Stop || ch.RunID == nil || ch.Manifest == nil || occupies(ch.State) || c.snapshot.Status == "notifying" {
+	if c.snapshot.Stop || ch.RunID == nil || ch.Manifest == nil || (occupies(ch.State) && ch.State != "unknown") || c.snapshot.Status == "notifying" {
 		return contract.Error(ports.ErrNotResumable, &ch.Task.ID)
 	}
 	for _, name := range c.definitions[Final].DependsOn {
@@ -584,6 +584,13 @@ func (e *Engine) recheckFinal(ctx context.Context, c *checkpoint, checksOnly boo
 		return err
 	}
 	if !reportBinds(ex, r) || r.Run.State != ports.RunSettled || r.State == "unknown" || r.State == "waiting_input" {
+		return contract.Error(ports.ErrRequestUnresolved, &ch.Task.ID)
+	}
+	// The scheduler may still show the previous unknown observation after
+	// the operator reconciled this exact run in the execution store.
+	if ch.State == "unknown" && (r.Run.Binding.RunID != *ch.RunID || r.State != "blocked" ||
+		record.Get[string](reportFields(r), "error") != "RECOVERY_RECORDED" ||
+		record.Get[ports.RunID](c.nodes[Final], "resume_from") != "") {
 		return contract.Error(ports.ErrRequestUnresolved, &ch.Task.ID)
 	}
 	n := c.nodes[Final]

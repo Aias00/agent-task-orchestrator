@@ -69,6 +69,11 @@ func (a *Local) Recover(ctx context.Context, c ports.Caller, req ports.RecoverRe
 	if other != nil {
 		return other.Recover(ctx, c, req)
 	}
+	return a.recoverRun(call, c, req, t)
+}
+
+func (a *Local) recoverRun(call context.Context, c ports.Caller, req ports.RecoverRequest, t ports.TaskRecord) (ports.ControlReceipt, error) {
+	var out ports.ControlReceipt
 	if !contract.ValidID(string(req.RunID), "run") || !contract.ValidSHA(req.RecoveryToken) || !contract.ValidSHA(req.EvidenceSHA256) {
 		return out, api(ports.ErrUsage)
 	}

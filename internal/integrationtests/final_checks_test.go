@@ -7,8 +7,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/parent"
@@ -17,6 +19,8 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 	"github.com/Aias00/agent-task-orchestrator/internal/verification"
 )
 
@@ -160,6 +164,52 @@ func (f *gitGraphFixture) tick(t *testing.T) ports.ParentSnapshot {
 	current, err := f.authority.Parent(f.ctx, f.parentID)
 	must(t, err)
 	return current
+}
+
+func TestParentRecoversUnknownFinalVerification(t *testing.T) {
+	f := newGitGraph(t, 1, "true", graphChild{name: "child"})
+	f.tick(t)
+	must(t, f.executor.Execute(f.ctx, f.launched[0]))
+	f.tick(t)
+	final := f.launched[1]
+	checks := f.executor.Checks.(verification.Checks)
+	checks.Exec = fixtureExec(func(context.Context, ports.ExecRequest, ports.ExecHooks) (ports.ProcessResult, error) {
+		return ports.ProcessResult{Cleanup: ports.ProcessUnknown}, platform.ErrProcessUnknown
+	})
+	f.executor.Checks = checks
+	_ = f.executor.Execute(f.ctx, final)
+	if snapshot := f.tick(t); snapshot.Final.State != "unknown" {
+		t.Fatalf("unresolved final dispatch reported %s", snapshot.Final.State)
+	}
+	requireCode(t, f.engine.RecheckFinalLocal(f.ctx, f.parentID, true), ports.ErrRequestUnresolved)
+	pending, err := f.store.RecoveryEvidence(f.ctx, final.Task.ID, final.RunID)
+	must(t, err)
+	token := decode[struct {
+		Token ports.SHA256 `json:"recovery_token"`
+	}](t, pending).Token
+	trust := host.LocalTrust{Parents: f.authority, Rows: f.store, Repos: f.queries.Repos}
+	f.app.Authorization = trust
+	f.app.Parent = &application.ParentCommands{Local: f.app, Service: parent.Service{Authority: f.authority, Auth: trust}, Engine: f.engine}
+	req := ports.RecoverRequest{Mutation: ports.Mutation{Target: ports.TaskTarget{TaskID: f.parentID, ChildTaskID: &final.Task.ID}},
+		RunID: runTwo, RecoveryToken: token, EvidenceSHA256: ports.SHA256(strings.Repeat("a", 64))}
+	_, err = f.app.Recover(f.ctx, auth.LocalCaller(), req)
+	requireCode(t, err, ports.ErrStaleRequest)
+	req.RunID = final.RunID
+	key := ports.RequestKey("recover-final")
+	req.Key = &key
+	saved, err := f.app.Recover(f.ctx, auth.LocalCaller(), req)
+	must(t, err)
+	req.Target = ports.TaskTarget{TaskID: final.Task.ID}
+	replay, err := f.app.Recover(f.ctx, auth.LocalCaller(), req)
+	must(t, err)
+	if saved.Task.ID != final.Task.ID || !slices.Equal(saved.Detail, replay.Detail) || len(f.launched) != 2 {
+		t.Fatal("final recovery lost its binding or launched another run")
+	}
+	must(t, f.engine.RecheckFinalLocal(f.ctx, f.parentID, true))
+	f.tick(t)
+	if len(f.launched) != 3 || f.launched[2].RunID == final.RunID || !f.launched[2].VerificationOnly {
+		t.Fatal("explicit recheck did not launch a fresh verification run")
+	}
 }
 
 func TestFinalCheckProductBinding(t *testing.T) {
