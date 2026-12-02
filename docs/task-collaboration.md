@@ -68,10 +68,9 @@ The separate handoff change at `9ffb100` also touches executor, reviewer, store,
 node, CLI and controller docs. This design uses the fixed baseline interfaces.
 Reconcile the overlapping settlement and recovery logic when integrating it.
 
-Verification for this delivery is limited to source and text parsing and Git
-diff formatting. Run `sh scripts/run_go_tests.sh` in a separately authorized
-validation session using isolated fixtures. PostgreSQL, native delivery and
-provider behavior require their own acceptance evidence.
+Run `go vet ./...` and `ATO_INTEGRATION_GIT=1 sh scripts/run_go_tests.sh -race`
+for the Go regressions. The cluster receipt detail test uses the opt-in
+socket-only PostgreSQL fixture (`ATO_INTEGRATION_POSTGRES=1`).
 
 ## Interfaces
 
@@ -103,13 +102,54 @@ cannot authorize any dependent product. Its explicit resume rebuilds through
 the existing generation gates when execution already produced a settled result.
 Appending to a stopped task leaves the STOP in force until explicit resume.
 
-Receipt pages return `next_cursor`, `has_more`, `current_generation`, and
-`current_run`. For reconnect, omit `cursor` to start at the principal and
-consumer's durable acknowledgment. Ack is cumulative through the supplied
-cursor and requires the receipt ID at that position. The principal must own the
-parent for remote receipt reads; ack also requires control scope. Keep the same
-consumer name and deduplicate effects by `receipt_id`. Old generations remain
-available for audit.
+The Go receipt list returns `receipts` and includes `next_cursor` and
+`has_more` when another page is available. Omit `cursor` to start at the
+principal and consumer's durable acknowledgment. Ack is cumulative through
+the supplied cursor and requires the receipt ID at that position. Cluster
+reads require the parent's owner and its repository grants. Local HTTP and
+MCP reads use the principal's read scope and repository visibility. Ack
+requires control scope. Keep the same consumer name and deduplicate effects
+by `receipt_id`.
+
+### Read one receipt
+
+Set `PARENT` to the parent task ID and `RECEIPT` to the full `receipt_id`
+from a receipt list. Use the consumer whose acknowledgment you want to see.
+
+```sh
+ato receipts "$PARENT" --consumer coordinator --receipt-id "$RECEIPT"
+ato cluster receipts --config "$CONFIG" --task-id "$PARENT" \
+  --consumer coordinator --receipt-id "$RECEIPT"
+curl --get "$ATO_URL/api/v1/tasks/$PARENT/receipts" \
+  -H "Authorization: Bearer $ATO_TOKEN" \
+  --data-urlencode 'consumer=coordinator' --data-urlencode "receipt_id=$RECEIPT"
+```
+
+For MCP, call `ato_receipts` with `task_id`, `consumer` and `receipt_id`.
+Omit `cursor` and `limit` in detail mode. Either parameter together with
+`receipt_id` returns `USAGE`, including `cursor=0`. The ID is looked up
+within the authorized parent. A missing receipt returns `NOT_FOUND`.
+Detail reads work after ack and have no effect on the consumer cursor or DAG.
+
+The response contains `parent_id`, `consumer` and one `receipt` object.
+
+| Fields | Meaning |
+| --- | --- |
+| `receipt_id`, `cursor`, `kind`, `at` | Persistent receipt ID, position, event type and Unix timestamp in seconds. |
+| `child_task_id`, `child_key`, `role`, `generation`, `run_id`, `product_id` | Task, generation, run and product recorded when the event occurred. The role is `child` or `final_acceptance`. |
+| `input_revision`, `input_material_sha256`, `input_sha256` | Recorded material revision, material digest and integration manifest digest. |
+| `reason`, `run_outcome`, `run_error` | Recorded lifecycle reason, run outcome and run error code. |
+| `current_generation`, `current_run`, `acknowledged` | The binding's currentness in the checkpoint and whether this principal and consumer have acknowledged through this receipt. Currentness requires a known matching binding. |
+| `evidence` | Arguments for the existing evidence read. `execution` selects run environment evidence by run ID. `history` selects a retained checkpoint row by child, section, cursor and limit. |
+
+Unknown historical bindings and optional recorded values appear as `null`.
+`kind`, `child_key` and `role` are omitted when unavailable. Evidence can be `null`
+when the receipt lacks a usable locator. For an earlier delivery, use
+`evidence.history` when present. Pass its fields to `ato_evidence`, or use
+its `task_id` in `GET /api/v1/tasks/{task_id}/evidence` and pass the remaining
+fields as query parameters. `evidence.execution` uses the same entry point
+and requires the execution authority to retain that run. Historical values
+come from the selected receipt.
 
 The native parent completion outbox uses a recoverable `claimed` lease before
 sending. It records `unknown` before crossing the external send boundary. An

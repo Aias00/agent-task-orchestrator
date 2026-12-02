@@ -69,6 +69,9 @@ func (g *Gateway) presentInbox(page ports.Page[ports.Question]) any {
 }
 
 func (g *Gateway) presentReceipts(view ports.ReceiptsView) any {
+	if view.Detail != nil {
+		return presentation.ReceiptDetail(view)
+	}
 	if p := g.projector(); p != nil {
 		return p.ReceiptsPage(view)
 	}

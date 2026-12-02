@@ -71,6 +71,11 @@ func childSnapshot(p *Projector, parent *ports.ParentSnapshot, c ports.ChildSnap
 	return out, runtime
 }
 
+// ReceiptDetail projects one authorized receipt binding.
+func ReceiptDetail(view ports.ReceiptsView) map[string]any {
+	return map[string]any{"parent_id": view.ParentID, "consumer": view.Consumer, "receipt": view.Detail}
+}
+
 // ReceiptsPage projects parent collaboration cursors.
 func (p *Projector) ReceiptsPage(view ports.ReceiptsView) map[string]any {
 	items := make([]map[string]any, 0, len(view.Receipts))

@@ -78,6 +78,7 @@ var (
 	taskIDRule        = stringRule(0, 37, pattern(`task-[0-9a-f]{32}`))
 	runIDRule         = stringRule(0, 36, pattern(`run-[0-9a-f]{32}`))
 	keyRule           = stringRule(0, 128, pattern(keyPattern))
+	receiptIDRule     = stringRule(1, 72, pattern(`receipt-[0-9a-f]{64}`))
 	memberRule        = stringRule(0, 128, pattern(tokenPattern))
 	shaRule           = stringRule(1, 64, pattern(`[0-9a-f]{64}`))
 	commitRule        = stringRule(1, 64, pattern(oidPattern))
@@ -132,11 +133,11 @@ func operationTable() []operation {
 			combine(mut, object{"text": boundedRule(8192), "materials": arrayRule(material, 0, 8), "source_ref": sourceReferenceSchema()}),
 			"task_id", "request_id", "text"),
 		op(ports.OpInputList, read, false, "Read ordered task input records.", combine(child, page), "task_id"),
-		op(ports.OpReceipts, read, false, "Read a parent receipt page.",
-			combine(task, page, object{"consumer": keyRule}), "task_id", "consumer"),
+		op(ports.OpReceipts, read, false, "Read a parent receipt page or one receipt by ID. Omit cursor and limit for detail.",
+			combine(task, page, object{"consumer": keyRule, "receipt_id": receiptIDRule}), "task_id", "consumer"),
 		op(ports.OpReceiptAck, control, true, "Acknowledge a parent receipt cursor for this consumer.",
 			combine(task, object{"consumer": keyRule, "request_id": keyRule,
-				"cursor": intRule(1, math.MaxInt64), "receipt_id": stringRule(1, 72, pattern(`receipt-[0-9a-f]{64}`))}),
+				"cursor": intRule(1, math.MaxInt64), "receipt_id": receiptIDRule}),
 			"task_id", "consumer", "request_id", "cursor", "receipt_id"),
 		op(ports.OpInbox, read, false, "Read open human questions for one allowed task.", combine(child, page), "task_id"),
 		op(ports.OpActionItems, read, false, "Page authorized human questions, manual acceptance, and reconciliation.",
@@ -232,6 +233,12 @@ func Operations(cluster, mcp bool) ([]OperationDescription, error) {
 		if variants != nil {
 			shape["oneOf"] = variants
 		}
+		if entry.op == ports.OpReceipts {
+			shape["not"] = object{"anyOf": []object{
+				{"required": []string{"receipt_id", "cursor"}},
+				{"required": []string{"receipt_id", "limit"}},
+			}}
+		}
 		doc, err := Encode(shape)
 		if err != nil {
 			return nil, err
@@ -274,6 +281,13 @@ func ValidateArguments(operationID ports.Operation, args ports.JSONDocument, clu
 		}
 	}
 	switch operationID {
+	case ports.OpReceipts:
+		_, detail := raw["receipt_id"]
+		_, cursor := raw["cursor"]
+		_, limit := raw["limit"]
+		if detail && (cursor || limit) {
+			return nil, Error(ports.ErrUsage, nil)
+		}
 	case ports.OpStatus:
 		raw["check_history"] = fallback(raw, "check_history", false)
 	case ports.OpDiff:

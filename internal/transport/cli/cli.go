@@ -97,7 +97,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	var timeout *int64
 	var generation int64
 	var foreground, checkHistory, details, overview bool
-	var aggregate, inboxCursorSet bool
+	var aggregate, inboxCursorSet, receiptSet bool
 	var cursor, limit int64
 	fs.StringVar(&repo, "repo", "", "")
 	fs.StringVar(&taskID, "task-id", "", "")
@@ -123,7 +123,10 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	}
 	fs.StringVar(&text, "text", "", "")
 	fs.StringVar(&consumer, "consumer", "", "")
-	fs.StringVar(&receipt, "receipt-id", "", "")
+	fs.Func("receipt-id", "receipt ID for detail or acknowledgment", func(s string) error {
+		receipt, receiptSet = s, true
+		return nil
+	})
 	fs.StringVar(&parentID, "parent-task-id", "", "")
 	if argv[0] == "resume" {
 		fs.Func("timeout-seconds", "", func(value string) error {
@@ -234,6 +237,10 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 			args[key] = value
 		}
 	}
+	detail := op == ports.OpReceipts && receiptSet
+	if detail {
+		args["receipt_id"] = receipt
+	}
 	if timeout != nil {
 		args["timeout_seconds"] = *timeout
 	}
@@ -255,10 +262,13 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	if cursor != 0 {
 		args["cursor"] = cursor
 	}
-	if op == ports.OpInbox || op == ports.OpActionItems {
+	if op == ports.OpInbox || op == ports.OpActionItems || detail {
 		fs.Visit(func(f *flag.Flag) {
-			if f.Name == "limit" {
+			switch {
+			case f.Name == "limit":
 				args["limit"] = limit
+			case detail && f.Name == "cursor":
+				args["cursor"] = cursor
 			}
 		})
 	} else if limit != 0 {

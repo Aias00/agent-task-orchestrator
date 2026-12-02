@@ -85,7 +85,7 @@ var LocalOperations = map[ports.Operation]OperationMeta{
 	ports.OpResume:        {ports.OpResume, ports.ScopeControl, "Resume an eligible task.", true, "ato_resume"},
 	ports.OpInputAdd:      {ports.OpInputAdd, ports.ScopeControl, "Persist bounded task material.", true, "ato_input_add"},
 	ports.OpInputList:     {ports.OpInputList, ports.ScopeRead, "Read ordered task input records.", false, "ato_input_list"},
-	ports.OpReceipts:      {ports.OpReceipts, ports.ScopeRead, "Read a parent receipt page.", false, "ato_receipts"},
+	ports.OpReceipts:      {ports.OpReceipts, ports.ScopeRead, "Read a parent receipt page or one receipt by ID. Omit cursor and limit for detail.", false, "ato_receipts"},
 	ports.OpReceiptAck:    {ports.OpReceiptAck, ports.ScopeControl, "Acknowledge processing through a receipt cursor.", true, "ato_receipt_ack"},
 	ports.OpInbox:         {ports.OpInbox, ports.ScopeRead, "Read open human questions for one allowed task.", false, "ato_inbox"},
 	ports.OpActionItems:   {ports.OpActionItems, ports.ScopeRead, "Page authorized human questions, manual acceptance, and reconciliation.", false, "ato_action_items"},
