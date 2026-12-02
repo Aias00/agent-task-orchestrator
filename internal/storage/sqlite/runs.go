@@ -203,11 +203,17 @@ func (s *Local) idle(ctx context.Context, tx *sql.Tx, t taskRow) error {
 	return s.idleWithRemoval(ctx, tx, t, false)
 }
 
+const pendingWorktreeRemoval = `EXISTS(SELECT 1 FROM events e WHERE e.task_id=? AND e.kind='worktree_removal_intent'
+		AND NOT EXISTS (SELECT 1 FROM events f WHERE f.task_id=e.task_id AND f.kind='worktree_removed' AND f.id>e.id))`
+
 func (s *Local) idleWithRemoval(ctx context.Context, tx *sql.Tx, t taskRow, removal bool) error {
+	switch t.WorktreeState {
+	case "archiving", "archived", "restoring":
+		return record.Error(ports.ErrCleanupBlocked)
+	}
 	if !removal {
 		var pending bool
-		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events e WHERE e.task_id=? AND e.kind='worktree_removal_intent'
-			AND NOT EXISTS (SELECT 1 FROM events f WHERE f.task_id=e.task_id AND f.kind='worktree_removed' AND f.id>e.id))`, t.Summary.Task.ID).Scan(&pending)
+		err := tx.QueryRowContext(ctx, "SELECT "+pendingWorktreeRemoval, t.Summary.Task.ID).Scan(&pending)
 		if err != nil {
 			return err
 		}

@@ -43,6 +43,11 @@ workspace access. [Ordinary tasks and task artifacts](../task-workspaces.md)
 
 Start with `ato inbox --aggregate` locally or `ato cluster inbox --aggregate --config FILE` on the controller. Copy the occurrence ID into the authorized answer or acceptance, read back the decision receipt, then refresh the list. Use the run ID to open a versioned trace and follow its environment reference. [Action items](../action-items.md) · [Decision receipts](../decision-receipts.md) · [Run timeline](../run-timeline.md) · [Run environment](../run-environment.md)
 
+## Worktree archive
+
+The local Go CLI can archive and restore terminal standalone and parent
+member checkouts. [Archive and restore local task worktrees](worktree-archive.md)
+
 ## MCP example (stdio)
 
 ```bash

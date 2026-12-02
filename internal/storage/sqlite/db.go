@@ -247,9 +247,17 @@ func lock(ctx context.Context, path string, exclusive, wait bool) (ports.FileLea
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, mapError(err)
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
 	if err != nil {
+		if errors.Is(err, unix.ELOOP) {
+			return nil, record.Error(ports.ErrBindingChanged)
+		}
 		return nil, mapError(err)
+	}
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		f.Close()
+		return nil, record.Error(ports.ErrBindingChanged)
 	}
 	flag := unix.LOCK_SH | unix.LOCK_NB
 	if exclusive {
@@ -259,6 +267,11 @@ func lock(ctx context.Context, path string, exclusive, wait bool) (ports.FileLea
 	for {
 		err = unix.Flock(int(f.Fd()), flag)
 		if err == nil {
+			current, err := os.Lstat(path)
+			if err != nil || !os.SameFile(info, current) {
+				f.Close()
+				return nil, record.Error(ports.ErrBindingChanged)
+			}
 			return &fileLease{file: f}, nil
 		}
 		if !errors.Is(err, unix.EWOULDBLOCK) {
