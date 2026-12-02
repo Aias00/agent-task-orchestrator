@@ -123,7 +123,7 @@ Go (`cmd/ato`, `cmd/ato-webhook`) is the primary active runtime on `main` (inclu
 go build ./cmd/ato ./cmd/ato-webhook
 ```
 
-The legacy Python v2.4.0 runtime (`ato/`, `install.sh`) remains in compatibility mode and requires macOS or Ubuntu 24.04 LTS, Git, and Python 3.12+ (zero third-party core dependencies). Install the CLI for your chosen worker separately.
+The root installer builds the Go commands by default. See the [v2.5.0 release and upgrade instructions](docs/release-v2.5.0.md). The legacy Python v2.4.0 runtime (`ato/`) remains in compatibility mode and requires macOS or Ubuntu 24.04 LTS, Git, and Python 3.12+ (zero third-party core dependencies). Install the CLI for your chosen worker separately.
 
 ### Latest from GitHub `main`
 
@@ -142,8 +142,8 @@ curl -fsSL https://raw.githubusercontent.com/Aias00/agent-task-orchestrator/main
 Set `ATO_INSTALL_REF` on the installer process to fetch a specific tag. Use the same tag in the URL to pin the installer script too.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Aias00/agent-task-orchestrator/v2.4.0/install.sh \
-  | ATO_INSTALL_REF=refs/tags/v2.4.0 sh
+curl -fsSL https://raw.githubusercontent.com/Aias00/agent-task-orchestrator/v2.5.0/install.sh \
+  | ATO_INSTALL_REF=refs/tags/v2.5.0 sh
 ```
 
 Existing task databases require an explicit SQLite v5 → v6 notification migration
@@ -155,7 +155,7 @@ Behavior tests for this release have not been run; see the
 ### Install from a local checkout
 
 ```sh
-sh ./install.sh --editable --skills-dir "$HOME/.codex/skills"
+sh ./install.sh --skills-dir "$HOME/.codex/skills"
 ```
 
 The launcher is installed in `~/.local/bin` by default.

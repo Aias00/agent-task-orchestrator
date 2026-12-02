@@ -27,7 +27,7 @@ check_path "$repo"
 
 prepare_destination "$5"
 mkdir "$stage/source" "$stage/payload"
-git --no-replace-objects -C "$repo" archive --format=tar "$commit" -- go.mod go.sum LICENSE cmd/ato cmd/ato-webhook internal > "$stage/source.tar"
+git --no-replace-objects -C "$repo" archive --format=tar "$commit" -- go.mod go.sum LICENSE cmd/ato cmd/ato-webhook internal packaging/go/activate.sh > "$stage/source.tar"
 tar -xf "$stage/source.tar" -C "$stage/source"
 cd "$stage/source"
 
@@ -75,6 +75,7 @@ while IFS=$'\t' read -r module revision dir; do
     [[ $found_license == yes ]] || die "module license needs explicit packaging: $module"
 done < "$stage/modules" >> "$notices"
 cp LICENSE "$stage/payload/LICENSE"
+cp packaging/go/activate.sh "$stage/payload/activate.sh"
 if [[ $target_os == linux ]]; then
     for name in ato-agent-v1 ato-bwrap-v1; do
         cp "internal/platform/apparmor/$name" "$stage/payload/$name"

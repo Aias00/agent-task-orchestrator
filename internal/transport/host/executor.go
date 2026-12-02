@@ -17,7 +17,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/verification"
 )
 
-var Version = "2.4.0-go-dev"
+var Version = "2.5.0"
 
 type settings struct {
 	Guest             *platform.GuestSettings `json:"macos_test_guest"`

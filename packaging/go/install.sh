@@ -2,7 +2,16 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
-[[ $# == 4 ]] || die 'usage: install.sh VERSION MANIFEST_SHA256 BUNDLE_DIR NEW_INSTALL_PREFIX'
+[[ $# -ge 4 ]] || die 'usage: install.sh VERSION MANIFEST_SHA256 BUNDLE_DIR NEW_PREFIX [--activate BIN_DIR [--launch-agent PLIST | --user-unit UNIT] ...]'
+prefix=$4
+activate_dir=
+if (( $# > 4 )); then
+    [[ ${5:-} == --activate && -n ${6:-} ]] || die 'expected --activate BIN_DIR'
+    activate_dir=$6
+    shift_count=6
+else
+    shift_count=4
+fi
 version=$1
 expected_sha=$2
 bundle=$3
@@ -17,7 +26,8 @@ cgo=0
 toolchain=$RELEASE_GO_VERSION
 select_payload
 check_path "$bundle"
-prepare_destination "$4"
+shift "$shift_count"
+prepare_destination "$prefix"
 mkdir "$stage/payload"
 
 # Read fixed regular files only. Verify the staged bytes that will be installed.
@@ -34,10 +44,13 @@ valid_commit "$commit" || die 'invalid manifest source commit'
 write_manifest "$stage/payload" > "$stage/expected-manifest"
 cmp -s "$stage/expected-manifest" "$stage/payload/MANIFEST" ||
     die 'release version, host target, build metadata, or artifact checksum mismatch'
-chmod 755 "$stage/payload/ato-go" "$stage/payload/ato-webhook"
+chmod 755 "$stage/payload/activate.sh" "$stage/payload/ato-go" "$stage/payload/ato-webhook"
 chmod 644 "$stage/payload/MANIFEST" "$stage/payload/LICENSE" "$stage/payload/THIRD-PARTY-NOTICES.txt"
 if [[ $target_os == linux ]]; then
     chmod 644 "$stage/payload/ato-agent-v1" "$stage/payload/ato-bwrap-v1"
 fi
 publish
 printf 'Installed: %s/ato-go\nInstalled: %s/ato-webhook\n' "$destination" "$destination"
+if [[ -n $activate_dir ]]; then
+    bash "$destination/activate.sh" "$destination/ato-go" "$destination/ato-webhook" "$activate_dir" "$@"
+fi

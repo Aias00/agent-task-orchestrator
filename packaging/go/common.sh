@@ -79,7 +79,7 @@ sha256() {
 }
 
 select_payload() {
-    payload=(ato-go ato-webhook LICENSE THIRD-PARTY-NOTICES.txt)
+    payload=(ato-go ato-webhook activate.sh LICENSE THIRD-PARTY-NOTICES.txt)
     if [[ $target_os == linux ]]; then
         payload+=(ato-agent-v1 ato-bwrap-v1)
     fi
