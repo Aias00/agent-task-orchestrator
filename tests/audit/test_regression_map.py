@@ -1,4 +1,4 @@
-"""Check audit behavior outside the frozen compatibility discovery."""
+"""Check the frozen regression inventory and Go event evidence."""
 import contextlib
 import io
 import json
@@ -23,19 +23,17 @@ def event(action, test=None, **fields):
 
 
 class RegressionMapAuditTests(unittest.TestCase):
-    def test_frozen_baseline_allows_additions_to_discovery(self):
+    def test_frozen_baseline_requires_the_original_ids(self):
         rows = json.loads((audit.COMPAT / "python-go-regressions.json").read_text(encoding="utf-8"))
         decisions = json.loads((audit.COMPAT / "python-go-decisions.json").read_text(encoding="utf-8"))
-        baseline = [item["python_id"] for item in rows + decisions]
         added = "test_new_behavior.NewBehaviorTests.test_case"
-        self.assertEqual(audit.validate(rows, decisions, [*baseline, added]), [])
-
-        errors = audit.validate(rows, decisions, [*baseline[1:], added])
-        self.assertTrue(any(baseline[0] in error for error in errors))
+        self.assertEqual(audit.validate(rows, decisions), [])
+        errors = audit.validate(rows[1:], decisions)
+        self.assertTrue(any("differ from the frozen baseline" in error for error in errors))
 
         replacement = [dict(rows[0], python_id=added), *rows[1:]]
         replacement.sort(key=lambda row: row["python_id"])
-        errors = audit.validate(replacement, decisions, [*baseline, added])
+        errors = audit.validate(replacement, decisions)
         self.assertTrue(any("differ from the frozen baseline" in error for error in errors))
 
     def test_exact_results_come_from_completed_packages(self):

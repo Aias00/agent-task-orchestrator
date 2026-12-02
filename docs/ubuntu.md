@@ -79,12 +79,6 @@ Provider TCP/UDP networking is available by default. Set
 network namespace on Ubuntu or a Seatbelt network deny on macOS. Use this
 setting for offline agents or fixtures that require no provider connection.
 
-The Ubuntu CI job installs the profiles and runs the synthetic CLI tests
-under the real kernel as an ordinary user:
-
-```sh
-python3.12 scripts/run_tests.py --linux-sandbox --wheel
-```
-
-The wheel check uses preinstalled setuptools (77 or newer) and wheel.
-The real sandbox tests fail if the host cannot establish either mode.
+The Ubuntu CI job runs the Go regression suite with Git integration and
+the race detector. Use `ATO_INTEGRATION_GIT=1 sh scripts/run_go_tests.sh -race`
+to run it locally.

@@ -70,23 +70,15 @@ Run the native Go suites with `sh scripts/run_go_tests.sh`. Set
 on macOS and Ubuntu. The runner creates disposable ATO and Codex homes and
 keeps the build paths from `go env`.
 
-Run `python3.12 scripts/run_tests.py` for the full offline Python compatibility
-suite. Add `--wheel` with the wheel build dependencies installed, or `--server`
-with the `server` extra installed. Ubuntu CI loads the AppArmor profiles and runs
-the real bubblewrap sandbox tests with `--linux-sandbox --wheel`. See the
-[Ubuntu setup](docs/ubuntu.md) for the local prerequisites.
-
-For database integration, make local PostgreSQL server tools available on
-`PATH`. Run `ATO_INTEGRATION_POSTGRES=1 sh scripts/run_go_tests.sh` for the Go
-integration layer, and `python3.12 scripts/run_cluster_tests.py` with the
-`cluster` extra for Python compatibility. Both start their own PostgreSQL
-fixture. The Go storage package also runs its database fixtures when
-`initdb` and `pg_ctl` are present.
+For database integration, put the local PostgreSQL server tools on `PATH`
+and run `ATO_INTEGRATION_POSTGRES=1 sh scripts/run_go_tests.sh`. The Go storage
+package also starts disposable fixtures when `initdb` and `pg_ctl` are present.
 
 The [regression map](testdata/compat/python-go-regressions.json) and
 [behavior decisions](testdata/compat/python-go-decisions.json) account for the
-415 frozen Python test IDs. The checker requires discovery to include every
-frozen ID and allows new tests in `python3.12 scripts/run_tests.py --list`.
+415 frozen Python test IDs. The checker verifies their count and SHA-256 digest.
+Run its own tests with `python3.12 -B -m unittest discover -s tests/audit`.
+The final legacy suite also had 29 later default tests outside this inventory.
 The map cites the Go tests for 381 IDs. The other 34 retain an explicit behavior
 or permission decision. Go is the regression entry point for the 23 migrated
 tests covering native evidence, PostgreSQL fixture cleanup, controller templates,
@@ -120,9 +112,7 @@ distribution. The two installer tests require `venv` and `ensurepip`, and the
 import-cycle test reads Python's AST. Six service tests exercise imports
 without extras, TCP/TLS options, logging, dependency and stdio diagnostics,
 and Unix socket failure and signal handling against the real Python launchers.
-The other fourteen use Go and synthetic local fixtures. CI still runs the
-Python compatibility suite, including the wheel and Linux sandbox tests on
-Ubuntu.
+The other fourteen use Go and synthetic local fixtures.
 
 ## Installation
 

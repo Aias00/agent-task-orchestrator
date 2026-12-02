@@ -58,21 +58,9 @@ They do not qualify this patch.
 
 ## Tests to run only after explicit instruction
 
-Using an already prepared Python 3.12 environment (optional transport dependencies
-must already be available; installing them requires separate authorization):
-
-```sh
-python3.12 scripts/run_tests.py
-python3.12 scripts/run_tests.py --server
-python3.12 scripts/check_server_transport.py
-```
-
-The first command covers dependency-free service/schema/journal tests plus the
-existing CLI/default/timeout/STOP regressions. The second additionally covers
-actual SDK tools/list, raw HTTP-MCP and stdio calls with synthetic child dispatch.
-The harness covers a real loopback socket and CLI stdio using temporary stores;
-it never invokes a provider. No native/provider qualification command is required
-or authorized by this implementation task.
+Run the current regression suite with `sh scripts/run_go_tests.sh`.
+The earlier SDK and transport qualification commands apply to the revisions
+recorded in the reports above.
 
 Pending regression coverage:
 

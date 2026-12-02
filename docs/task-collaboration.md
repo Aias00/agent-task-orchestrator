@@ -69,7 +69,7 @@ node, CLI and controller docs. This design uses the fixed baseline interfaces.
 Reconcile the overlapping settlement and recovery logic when integrating it.
 
 Verification for this delivery is limited to source and text parsing and Git
-diff formatting. Run `python3.12 scripts/run_tests.py` in a separately authorized
+diff formatting. Run `sh scripts/run_go_tests.sh` in a separately authorized
 validation session using isolated fixtures. PostgreSQL, native delivery and
 provider behavior require their own acceptance evidence.
 

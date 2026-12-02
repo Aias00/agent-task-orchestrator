@@ -7,7 +7,6 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import subprocess
 import sys
 
 
@@ -117,16 +116,10 @@ def nonempty(value):
     return isinstance(value, str) and bool(value.strip())
 
 
-def validate(rows, decisions, python_ids):
-    if not isinstance(python_ids, list) or any(not nonempty(value) for value in python_ids):
-        return ["Python discovery must contain an array of nonempty test IDs"]
-    errors = []
-    discovered = set(python_ids)
-    if len(discovered) != len(python_ids):
-        errors.append(f"duplicate Python discovery IDs: {', '.join(duplicates(python_ids))}")
+def validate(rows, decisions):
     if not isinstance(rows, list) or not isinstance(decisions, list):
-        return [*errors, "regression and decision files must each contain a JSON array"]
-
+        return ["regression and decision files must each contain a JSON array"]
+    errors = []
     mapped = []
     for index, row in enumerate(rows, 1):
         required = {"python_id", "status", "targets", "reason"}
@@ -166,18 +159,13 @@ def validate(rows, decisions, python_ids):
 
     if mapped != sorted(mapped) or choices != sorted(choices):
         errors.append("regression and decision rows must each be sorted by python_id")
-    # The two inventories identify the frozen tests. Discovery can grow, but
-    # it must still contain every frozen ID and cannot redefine the inventory.
     accounted = mapped + choices
     digest = hashlib.sha256("\n".join(sorted(accounted)).encode()).hexdigest()
     if len(accounted) != BASELINE_COUNT or digest != BASELINE_DIGEST:
         errors.append(f"regression and decision IDs differ from the frozen baseline ({len(accounted)} IDs, SHA-256 {digest})")
-    for label, values in (
-        ("Duplicate IDs", duplicates(accounted)),
-        ("Frozen IDs missing from Python discovery", sorted(set(accounted) - discovered)),
-    ):
-        if values:
-            errors.append(f"{label} ({len(values)}):\n  " + "\n  ".join(values))
+    repeated = duplicates(accounted)
+    if repeated:
+        errors.append("Duplicate IDs: " + ", ".join(repeated))
     return errors
 
 
@@ -253,17 +241,14 @@ def main():
     args = parser.parse_args()
 
     try:
-        discovery = subprocess.check_output([sys.executable, "-B", str(ROOT / "scripts/run_tests.py"), "--list"], text=True)
-        python_ids = json.loads(discovery)
         module = (ROOT / "go.mod").read_text(encoding="utf-8").splitlines()[0].split()[1]
         rows = json.loads((COMPAT / "python-go-regressions.json").read_text(encoding="utf-8"))
         decisions = json.loads((COMPAT / "python-go-decisions.json").read_text(encoding="utf-8"))
-        errors = validate(rows, decisions, python_ids)
+        errors = validate(rows, decisions)
         if not errors:
-            print(f"Python discovery: {len(python_ids)} IDs, {len(python_ids) - BASELINE_COUNT} added since the frozen baseline")
             runs, errors = read_results(args, module)
             errors.extend(report(rows, decisions, runs))
-    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+    except (OSError, ValueError) as exc:
         parser.exit(1, f"{exc}\n")
     if errors:
         print("\n".join(errors), file=sys.stderr)

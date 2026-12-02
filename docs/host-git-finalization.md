@@ -56,5 +56,5 @@ STOP 后保留 intent，恢复需要显式 resume。CAS 遇到其他提交时保
 
 本次交付包含隔离回归源码，覆盖显式开关、内容与证据、CAS、STOP、owner 丢失、
 崩溃恢复及节点边界。验证仅使用 Python AST、JSON/TOML 文本解析及 `git diff --check`。
-行为测试待后续授权。可运行 `python3.12 scripts/run_tests.py` 验证本地路径，使用
-`python3.12 scripts/run_cluster_tests.py` 验证隔离 PostgreSQL 和节点路径。
+行为测试待后续授权。可运行 `sh scripts/run_go_tests.sh` 验证本地路径，使用
+`ATO_INTEGRATION_POSTGRES=1 sh scripts/run_go_tests.sh` 验证隔离 PostgreSQL 和节点路径。

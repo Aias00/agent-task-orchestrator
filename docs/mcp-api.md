@@ -424,38 +424,9 @@ from the engine's durable final status and its independent check/reviewer eviden
 
 ## Repeating isolated validation
 
-The Observer execution policy has static validation and pending behavior tests.
-Prior qualification reports apply to their recorded revisions.
-Run the commands below only after explicit testing authorization.
-
-All fixtures use temporary ATO_HOME/CODEX_HOME and synthetic Git repositories;
-worker dispatch is intercepted and no external provider is contacted. In an
-authorized test checkout with Python 3.12+:
-
-```sh
-python3.12 -m venv .venv
-.venv/bin/python -m pip install -e '.[server]'
-.venv/bin/python scripts/run_tests.py --server
-.venv/bin/python scripts/check_server_transport.py
-git diff --check
-```
-
-Missing SDK dependencies fail the optional suite rather than silently skipping it;
-the runner prints separate discovery counts and rejects skips or empty server
-discovery. `python3.12 scripts/run_tests.py` still runs the dependency-free suite.
-The optional unit suite uses ASGI in process. The separate transport script uses
-a real uvicorn socket bound only to `127.0.0.1` on an ephemeral port and the official
-MCP client, then the actual `ato mcp --stdio` CLI in a child process. It has a
-90-second operation deadline plus bounded cleanup, asserts child exit and listener
-closure, and returns a nonzero exit status on failure. Its synthetic dispatch
-records an event and leaves tasks queued; it never executes a provider worker.
-Tests cover
-credential failures, scope and cross-repo isolation, human separation, inline
-specs, async dispatch/origin/environment, persistent collision/restart/concurrent
-intents, HTTP routes/errors/limits and real SDK tool calls. Only the recorded local
-dependency/platform combination is qualified. Public HTTPS/proxy behavior, Grok Bot,
-real model execution and the selected deployment host remain unqualified.
-
+Run the current transport and service regressions with `sh scripts/run_go_tests.sh`.
+The [Python SDK validation report](mcp-api-validation.md) records the loopback
+and stdio results for the legacy implementation at its tested revision.
 
 ## Joint review
 

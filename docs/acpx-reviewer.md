@@ -83,17 +83,7 @@ operator command that clears an unknown delivery record.
 
 ## Offline tests
 
-`python3.12 scripts/run_tests.py` runs the deterministic ATO cases. To also run
-the same scenarios through the actual fork and a synthetic ACP peer, point
-`ATO_TEST_ACPX_RUNTIME` at the verified built module.
-
-```sh
-ATO_TEST_ACPX_RUNTIME=/absolute/path/to/acpx/dist/runtime.js python3.12 scripts/run_tests.py
-```
-
-Set `ATO_TEST_ACPX_NODE` to an absolute Node executable if it differs from the
-Node found on your test PATH.
-
+Run the ACP provider regressions with `sh scripts/run_go_tests.sh -run ACP`.
 
 Joint panels may contain multiple `codex_acpx` members with distinct stable IDs.
 Each gets a separate bridge, fresh native home, request/dispatch/receipt/cleanup

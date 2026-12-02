@@ -12,27 +12,22 @@ import socket
 import subprocess
 import sys
 import tempfile
-import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
 MATRIX = ROOT / "docs/go/operation-matrix.json"
-SUITES = {"go", "go_pg", "python", "python_server", "python_socket", "python_pg"}
+SUITES = {"go", "go_pg"}
 
 
 def selector(case):
     suite, separator, target = case.partition(":")
     if not separator or suite not in SUITES or not target:
         raise ValueError(f"Invalid case selector {case!r}")
-    if suite in {"go", "go_pg"}:
-        package, separator, test = target.partition("#")
-        if (not separator or not re.fullmatch(r"\./(?:internal|cmd)/[a-z0-9_/]+", package)
-                or not re.fullmatch(r"Test\w+(?:/[\w.-]+)*", test)):
-            raise ValueError(f"Invalid Go case selector {case!r}")
-        return suite, package, test
-    if not re.fullmatch(r"test_\w+\.\w+\.test_\w+", target):
-        raise ValueError(f"Invalid Python case selector {case!r}")
-    return suite, None, target
+    package, separator, test = target.partition("#")
+    if (not separator or not re.fullmatch(r"\./(?:internal|cmd)/[a-z0-9_/]+", package)
+            or not re.fullmatch(r"Test\w+(?:/[\w.-]+)*", test)):
+        raise ValueError(f"Invalid Go case selector {case!r}")
+    return suite, package, test
 
 
 def load_matrix():
@@ -94,37 +89,22 @@ def isolated_environment(root, pg_bin):
 
 
 def prerequisites(suite, env, pg_bin):
-    if suite.startswith("go") and not shutil.which("go", path=env["PATH"]):
+    if not shutil.which("go", path=env["PATH"]):
         return "Go toolchain missing from PATH"
-    if suite in {"python_server", "python_pg"}:
-        modules = "import mcp, httpx2, starlette" + (", psycopg" if suite == "python_pg" else "")
-        probe = subprocess.run([sys.executable, "-c", modules], env=env, capture_output=True, text=True)
-        if probe.returncode:
-            detail = probe.stderr.strip().splitlines()
-            return f"Python fixture prerequisite: {detail[-1] if detail else probe.returncode}"
-    if suite.endswith("_pg"):
+    if suite == "go_pg":
         if not pg_bin:
             return "Pass --postgres-bin to authorize the disposable socket-only PostgreSQL fixture"
         for binary in ("initdb", "pg_ctl", "createdb", "postgres", "pg_isready"):
             if not (pg_bin / binary).is_file() or not os.access(pg_bin / binary, os.X_OK):
                 return f"Executable {binary} missing from --postgres-bin"
-    if suite.endswith("_pg") or suite == "python_socket":
-        socket_root, prefix, socket_name = "/tmp", "ato-mx-", ".s.PGSQL.55432"
-        if suite == "python_pg":
-            socket_root = env["TMPDIR"]
-        if suite == "python_socket":
-            socket_root = env.get("ATO_TEST_SOCKET_DIR", env["TMPDIR"])
-            if "ATO_TEST_SOCKET_DIR" not in env and len(os.fsencode(Path(socket_root) / "ato-uds-0123456789/alias/http.sock")) > 103:
-                socket_root = "/tmp"
-            prefix, socket_name = "ato-uds-", "http.sock"
         try:
-            with tempfile.TemporaryDirectory(prefix=prefix, dir=socket_root) as folder:
+            with tempfile.TemporaryDirectory(prefix="ato-mx-", dir="/tmp") as folder:
                 with socket.socket(socket.AF_UNIX) as listener:
-                    listener.bind(str(Path(folder).resolve() / socket_name))
+                    listener.bind(str(Path(folder).resolve() / ".s.PGSQL.55432"))
                     listener.listen()
         except OSError as exc:
             return f"Private Unix socket unavailable: {exc.strerror}"
-    if suite.endswith("_pg") and sys.platform == "darwin":
+    if suite == "go_pg" and sys.platform == "darwin":
         ipc = ROOT / "internal/testfixture/postgres/check_ipc.py"
         probe = subprocess.run([sys.executable, "-I", "-S", str(ipc)], env=env,
                                capture_output=True, text=True)
@@ -175,66 +155,6 @@ def run_go(suite, entries, env, log):
     return out
 
 
-class PythonResults(unittest.TextTestResult):
-    def __init__(self, *args):
-        super().__init__(*args)
-        self.outcomes = {}
-
-    def addSuccess(self, test):
-        super().addSuccess(test)
-        self.outcomes.setdefault(test.id(), {"status": "pass"})
-
-    def addError(self, test, err):
-        super().addError(test, err)
-        self.outcomes[test.id()] = {"status": "fail"}
-
-    def addFailure(self, test, err):
-        super().addFailure(test, err)
-        self.outcomes[test.id()] = {"status": "fail"}
-
-    def addSkip(self, test, reason):
-        super().addSkip(test, reason)
-        self.outcomes[getattr(test, "test_case", test).id()] = {"status": "skip", "reason": reason}
-
-    def addSubTest(self, test, subtest, err):
-        super().addSubTest(test, subtest, err)
-        if err is not None:
-            self.outcomes[test.id()] = {"status": "fail"}
-
-
-def python_child(suite, output, names):
-    sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
-
-    def execute():
-        selected = unittest.TestLoader().loadTestsFromNames(names)
-        result = unittest.TextTestRunner(verbosity=2, resultclass=PythonResults).run(selected)
-        Path(output).write_text(json.dumps(result.outcomes), encoding="utf-8")
-        return 0 if result.wasSuccessful() else 1
-
-    if suite == "python_pg":
-        from run_cluster_tests import with_private_database
-        sys.path.insert(0, str(ROOT / "tests/cluster"))
-        return with_private_database(execute, tmpdir=os.environ["TMPDIR"])
-    if suite == "python_server":
-        sys.path.insert(0, str(ROOT / "tests/server"))
-    return execute()
-
-
-def run_python(suite, entries, env, log, root):
-    output = root / f"{suite}.json"
-    argv = [sys.executable, __file__, "--python-child", suite, str(output),
-            *(test for _, _, test in entries)]
-    print(f"# {suite}: {argv}", file=log, flush=True)
-    process = subprocess.run(argv, env=env, cwd=ROOT, stdout=log, stderr=log)
-    results = json.loads(output.read_text()) if output.exists() else {}
-    missing = {"status": "missing", "reason": f"Python fixture exited {process.returncode} without a case result"}
-    outcomes = {case: results.get(test, missing) for case, _, test in entries}
-    if process.returncode and all(result["status"] in {"pass", "skip"} for result in outcomes.values()):
-        return {case: {"status": "fail", "reason": "Python fixture failed after its test results"}
-                for case in outcomes}
-    return outcomes
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--only", action="append", metavar="OPERATION", help="run selected rows; repeatable")
@@ -273,11 +193,9 @@ def main():
                 reason = reasons[suite]
                 if reason:
                     results.update({case: {"status": "blocked", "reason": reason} for case, _, _ in entries})
-                elif suite.startswith("go"):
+                else:
                     go_env = {**env, "ATO_INTEGRATION_POSTGRES": "1"} if suite == "go_pg" else env
                     results.update(run_go(suite, entries, go_env, log))
-                else:
-                    results.update(run_python(suite, entries, env, log, root))
         finally:
             if args.log:
                 log.close()
@@ -311,13 +229,4 @@ def main():
 if __name__ == "__main__":
     if sys.version_info < (3, 12):
         raise SystemExit("Python 3.12+ is required")
-    if sys.argv[1:2] == ["--python-child"]:
-        _, suite, output, *names = sys.argv[1:]
-        fixture = Path(output).resolve().parent
-        if (suite not in {"python", "python_server", "python_socket", "python_pg"}
-                or not fixture.name.startswith("ato-matrix-")
-                or any(Path(os.environ.get(key, "")) != fixture / name for key, name in
-                       (("HOME", "home"), ("ATO_HOME", "ato"), ("CODEX_HOME", "codex"), ("TMPDIR", "tmp")))):
-            raise SystemExit("Python test child requires the matrix runner's isolated environment")
-        raise SystemExit(python_child(suite, output, names))
     raise SystemExit(main())

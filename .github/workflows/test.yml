@@ -109,35 +109,3 @@ jobs:
             "linux=$RUNNER_TEMP/go-results/go-events-ubuntu-24.04/go-events.jsonl" \
             "${postgres_results[@]}" \
             | tee -a "$GITHUB_STEP_SUMMARY"
-  macos:
-    runs-on: macos-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: python scripts/run_tests.py
-  ubuntu:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Install Ubuntu sandbox and load ATO profiles
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y bubblewrap apparmor
-          sudo install -m 0644 ato/adapters/apparmor/ato-agent-v1 /etc/apparmor.d/ato-agent-v1
-          sudo install -m 0644 ato/adapters/apparmor/ato-bwrap-v1 /etc/apparmor.d/ato-bwrap-v1
-          sudo apparmor_parser -r /etc/apparmor.d/ato-agent-v1
-          sudo apparmor_parser -r /etc/apparmor.d/ato-bwrap-v1
-      - name: Install wheel build tools
-        run: python -m pip install 'setuptools>=77' wheel
-      - name: Run offline core, real sandbox, and wheel tests
-        run: python scripts/run_tests.py --linux-sandbox --wheel
