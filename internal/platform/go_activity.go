@@ -2,18 +2,17 @@ package platform
 
 import (
 	"context"
+	"debug/buildinfo"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
-const (
-	activityProcessLimit = 512
-	activityArgLimit     = 64 * 1024
-)
+const activityProcessLimit = 512
 
 type ObservedGoTest struct {
 	Identity ports.ProcessIdentity
@@ -194,11 +193,24 @@ func insideWorktree(root, cwd string) bool {
 }
 
 func isGoTest(args []string) bool {
-	_, ok := goTestArgs(args)
+	_, ok := goTestCommand(args)
 	return ok
 }
 
+func isGoToolchain(path string) (bool, error) {
+	info, err := buildinfo.ReadFile(path)
+	if err != nil {
+		return false, ErrProcessUnknown
+	}
+	return info.Path == "cmd/go", nil
+}
+
 func goTestArgs(argv []string) ([]string, bool) {
+	args, ok := goTestCommand(argv)
+	return withoutGoChdir(args), ok
+}
+
+func goTestCommand(argv []string) ([]string, bool) {
 	if len(argv) < 2 {
 		return nil, false
 	}
@@ -206,7 +218,7 @@ func goTestArgs(argv []string) ([]string, bool) {
 	if len(args) == 0 || args[0] != "test" {
 		return nil, false
 	}
-	return withoutGoChdir(args[1:]), true
+	return args[1:], true
 }
 
 func withoutGoChdir(args []string) []string {
@@ -226,40 +238,89 @@ func withoutGoChdir(args []string) []string {
 // Only an unfiltered race invocation over the worktree-root package pattern
 // supplies full-suite evidence. Unrecognized options preserve the test class
 // without assuming its coverage.
-func goTestKind(args []string, atRoot bool) ports.GoTestKind {
-	args, ok := goTestArgs(args)
+func goTestKind(argv []string, atRoot bool) ports.GoTestKind {
+	args, ok := goTestArgs(argv)
 	if !ok {
 		return ""
 	}
-	race, all, filtered := false, false, false
+	filtered := false
+	race, all, dryRun := false, false, false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		flag, value, assigned := strings.Cut(arg, "=")
-		flag = strings.TrimPrefix(flag, "-")
-		flag = strings.TrimPrefix(flag, "-")
-		flag = strings.TrimPrefix(flag, "test.")
-		switch {
-		case arg == "./...":
+		if arg == "./..." {
 			all = true
-		case arg == "--" || flag == "args":
+			continue
+		}
+		if arg == "--" {
 			return ports.GoTestFocused
-		case flag == "list" || flag == "c" && (!assigned || value == "true"):
+		}
+		name, isFlag := strings.CutPrefix(arg, "-")
+		if !isFlag {
+			filtered = true
+			continue
+		}
+		flag, value, assigned := strings.Cut(strings.TrimPrefix(name, "-"), "=")
+		switch flag {
+		case "args":
+			return ports.GoTestFocused
+		case "list", "test.list":
 			return ""
-		case flag == "race" && strings.HasPrefix(arg, "-"):
-			race = !assigned || value == "true"
-		case slices.Contains([]string{"json", "v", "failfast", "cover", "vet"}, flag) && strings.HasPrefix(arg, "-"):
-			// These options do not select Go packages or tests.
-		case slices.Contains([]string{"count", "timeout", "p", "parallel", "gcflags", "ldflags", "mod", "shuffle"}, flag) && strings.HasPrefix(arg, "-"):
-			if !assigned && i+1 < len(args) {
+		case "short", "test.short":
+			filtered = true
+		case "race", "n", "c", "a", "asan", "buildvcs", "cover", "json", "linkshared", "modcacherw", "msan", "trimpath", "work", "x",
+			"artifacts", "test.artifacts", "benchmem", "test.benchmem", "failfast", "test.failfast",
+			"fullpath", "test.fullpath", "v", "test.v":
+			enabled := true
+			switch {
+			case !assigned:
+			case flag == "buildvcs" && (value == "auto" || value == ""):
+			case (flag == "v" || flag == "test.v") && value == "test2json":
+			default:
+				var err error
+				enabled, err = strconv.ParseBool(value)
+				if err != nil {
+					filtered = true
+					continue
+				}
+			}
+			switch flag {
+			case "race":
+				race = enabled
+			case "n":
+				dryRun = enabled
+			case "c":
+				if enabled {
+					return ""
+				}
+				filtered = true
+			}
+		case "asmflags", "buildmode", "compiler", "covermode", "coverpkg", "exec", "gccgoflags", "gcflags",
+			"installsuffix", "ldflags", "mod", "modfile", "o", "overlay", "p", "pgo", "pkgdir", "tags", "toolexec", "vet",
+			"benchtime", "test.benchtime", "blockprofile", "test.blockprofile", "blockprofilerate", "test.blockprofilerate",
+			"count", "test.count", "coverprofile", "test.coverprofile", "cpu", "test.cpu", "cpuprofile", "test.cpuprofile",
+			"fuzztime", "test.fuzztime", "fuzzminimizetime", "test.fuzzminimizetime", "memprofile", "test.memprofile",
+			"memprofilerate", "test.memprofilerate", "mutexprofile", "test.mutexprofile", "mutexprofilefraction", "test.mutexprofilefraction",
+			"outputdir", "test.outputdir", "parallel", "test.parallel", "shuffle", "test.shuffle", "timeout", "test.timeout", "trace", "test.trace",
+			"bench", "test.bench", "fuzz", "test.fuzz", "run", "test.run", "skip", "test.skip":
+			if !assigned {
+				if i+1 == len(args) {
+					return ports.GoTestFocused
+				}
 				i++
 				value = args[i]
 			}
-			filtered = filtered || flag == "count" && value == "0"
+			switch strings.TrimPrefix(flag, "test.") {
+			case "run", "skip", "bench", "fuzz":
+				filtered = true
+			case "count":
+				count, err := strconv.ParseInt(value, 0, strconv.IntSize)
+				filtered = filtered || err != nil || count <= 0
+			}
 		default:
 			filtered = true
 		}
 	}
-	if atRoot && race && all && !filtered {
+	if atRoot && race && all && !filtered && !dryRun {
 		return ports.GoTestFullRace
 	}
 	return ports.GoTestFocused

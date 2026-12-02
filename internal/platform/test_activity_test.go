@@ -1,6 +1,23 @@
 package platform
 
-import "testing"
+import (
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+const activityFixtureEnv = "ATO_TEST_GO_ACTIVITY_FIXTURE"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(activityFixtureEnv) == "1" {
+		// Keep the copy of this test executable alive with its synthetic argv.
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		return
+	}
+	os.Exit(m.Run())
+}
 
 func TestFullRaceActivityRecognizesTopLevelCommands(t *testing.T) {
 	for _, tc := range []struct {
@@ -20,5 +37,40 @@ func TestFullRaceActivityRecognizesTopLevelCommands(t *testing.T) {
 		if got := isFullRace(tc.args); got != tc.want {
 			t.Errorf("isFullRace(%q) = %v, want %v", tc.args, got, tc.want)
 		}
+	}
+}
+
+func TestFullRaceCommandsRejectsExecutableNamedGo(t *testing.T) {
+	requireActivityProcessReader(t)
+	testExe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(testExe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeGo := filepath.Join(t.TempDir(), "go")
+	if err := os.WriteFile(fakeGo, data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(fakeGo, "test", "-vet", "off", "-race", "./...")
+	cmd.Env = []string{activityFixtureEnv + "=1"}
+	startActivityFixture(t, cmd)
+
+	argv, err := processArguments(cmd.Process.Pid)
+	if err != nil || !isFullRace(argv) {
+		t.Fatalf("fixture argv = %q, err = %v, want full-race arguments", argv, err)
+	}
+	if argv, _, err := activityGoCommand(cmd.Process.Pid); len(argv) != 0 || err != nil {
+		t.Fatalf("activityGoCommand = (%q, %v), want no Go command", argv, err)
+	}
+	p := Inspector{}
+	leader, err := p.Identify(t.Context(), cmd.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count := p.FullRaceCommands(t.Context(), leader); count == nil || *count != 0 {
+		t.Fatalf("FullRaceCommands = %v, want a verified count of zero", count)
 	}
 }

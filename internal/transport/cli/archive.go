@@ -6,14 +6,12 @@ import (
 	"encoding/json"
 	"flag"
 	"io"
-	"os"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
-	"golang.org/x/sys/unix"
 )
 
 func runWorktreeArchive(ctx context.Context, opts Options, argv []string) int {
@@ -61,11 +59,10 @@ func runWorktreeArchive(ctx context.Context, opts Options, argv []string) int {
 
 func readArchiveEvidence(path string) (*ports.ArchiveExecutionEnd, error) {
 	bad := contract.Error(ports.ErrInvalidEvidence, nil)
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
+	file, err := openRegularNoFollow(path)
 	if err != nil {
 		return nil, bad
 	}
-	file := os.NewFile(uintptr(fd), path)
 	defer file.Close()
 	if st, err := file.Stat(); err != nil || !st.Mode().IsRegular() {
 		return nil, bad

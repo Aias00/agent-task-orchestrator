@@ -2,7 +2,6 @@ package platform
 
 import (
 	"context"
-	"debug/buildinfo"
 	"fmt"
 	"io"
 	"os"
@@ -54,25 +53,32 @@ func activityGoCommand(pid int) ([]string, string, error) {
 	if err != nil || filepath.Base(exe) != "go" {
 		return nil, "", err
 	}
-	cmd, err := os.Open(root + "cmdline")
+	args, err := processArguments(pid)
 	if err != nil {
 		return nil, "", err
 	}
-	defer cmd.Close()
-	raw, err := io.ReadAll(io.LimitReader(cmd, activityArgLimit+1))
-	if err != nil {
-		return nil, "", err
-	}
-	if len(raw) == 0 || len(raw) > activityArgLimit || raw[len(raw)-1] != 0 {
-		return nil, "", ErrProcessUnknown
-	}
-	args := strings.Split(string(raw[:len(raw)-1]), "\x00")
 	if !isGoTest(args) {
-		return args, "", nil
+		return nil, "", nil
 	}
-	info, err := buildinfo.ReadFile(root + "exe")
-	if err != nil || info.Path != "cmd/go" {
-		return nil, "", ErrProcessUnknown
+	if trusted, err := isGoToolchain(root + "exe"); !trusted {
+		return nil, "", err
 	}
 	return args, root + "cwd", nil
+}
+
+func processArguments(pid int) ([]string, error) {
+	const limit = 64 << 10
+	cmd, err := os.Open(fmt.Sprintf("/proc/%d/cmdline", pid))
+	if err != nil {
+		return nil, err
+	}
+	defer cmd.Close()
+	raw, err := io.ReadAll(io.LimitReader(cmd, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 || len(raw) > limit || raw[len(raw)-1] != 0 {
+		return nil, ErrProcessUnknown
+	}
+	return strings.Split(string(raw[:len(raw)-1]), "\x00"), nil
 }
