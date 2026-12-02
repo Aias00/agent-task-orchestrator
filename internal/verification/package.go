@@ -77,7 +77,7 @@ func (p Packages) PrepareReview(ctx context.Context, pkg ports.ReviewPackage) (p
 	if err != nil {
 		return req, mutation, err
 	}
-	inputs, err := reviewInputs(pkg.Inputs.Records)
+	inputs, err := reviewInputs(ports.ActiveInputs(pkg.Inputs.Records))
 	if err != nil {
 		return req, mutation, err
 	}
@@ -299,7 +299,7 @@ func reviewInputs(records []ports.InputRecord) (string, error) {
 			return "", err
 		}
 		row := map[string]json.RawMessage{}
-		for _, field := range []string{"input_id", "actor", "source", "revision", "text", "materials", "source_ref"} {
+		for _, field := range []string{"input_id", "actor", "source", "revision", "text", "materials", "source_ref", "supersedes_input_id"} {
 			if fields[field] != nil {
 				row[field] = fields[field]
 			}

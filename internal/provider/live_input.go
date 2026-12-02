@@ -41,7 +41,7 @@ func inputPrompt(records []ports.InputRecord) (string, error) {
 			return "", err
 		}
 		row := object{}
-		for _, key := range []string{"input_id", "actor", "source", "revision", "text", "materials", "source_ref"} {
+		for _, key := range []string{"input_id", "actor", "source", "revision", "text", "materials", "source_ref", "supersedes_input_id"} {
 			if saved[key] != nil {
 				row[key] = saved[key]
 			}
@@ -135,7 +135,10 @@ func (n NativeDelivery) Offer(ctx context.Context, run ports.RunBinding, native 
 		return nil, err
 	}
 	through := field[ports.Revision](grant, "revision")
-	for _, record := range records[n.Selected.Revision:] {
+	for _, record := range ports.ActiveInputs(records) {
+		if record.Revision <= n.Selected.Revision {
+			continue
+		}
 		if record.Revision > through {
 			break
 		}

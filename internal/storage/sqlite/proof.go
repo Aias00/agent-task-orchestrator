@@ -34,6 +34,15 @@ func (s *Local) OpenCheckDispatch(ctx context.Context, r ports.CheckRequest) (ou
 		if pending {
 			return record.Error(ports.ErrExecutionUnknown)
 		}
+		var registered bool
+		if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events WHERE task_id=? AND run_id=?
+			AND kind='verification_dispatch_open' AND json_extract(detail_json,'$.source')='checks'
+			AND json_extract(detail_json,'$.attempt')=?)`, r.Binding.Task.ID, r.Binding.RunID, r.Binding.Attempt).Scan(&registered); e != nil {
+			return e
+		}
+		if registered {
+			return record.Error(ports.ErrRequestConflict)
+		}
 		rows, e := inputs(ctx, tx, r.Binding.Task.ID)
 		if e != nil {
 			return e

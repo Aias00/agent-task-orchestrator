@@ -289,8 +289,15 @@ func (a *ParentCommands) InputAdd(ctx context.Context, c ports.Caller, req ports
 		k := ports.RequestKey(id)
 		key = &k
 	}
-	intent, err := intentFor(c, ports.OpInputAdd, key, map[string]any{"task_id": req.Target.TaskID, "child_task_id": req.Target.ChildTaskID,
-		"text": req.Text, "materials": req.Materials, "source_ref": req.SourceRef}, &b.Repository, &b)
+	args := map[string]any{"task_id": req.Target.TaskID, "child_task_id": req.Target.ChildTaskID,
+		"text": req.Text, "materials": req.Materials, "source_ref": req.SourceRef}
+	if req.Withdraws != "" {
+		args["withdraw_input_id"] = req.Withdraws
+	}
+	if req.Supersedes != "" {
+		args["supersedes_input_id"] = req.Supersedes
+	}
+	intent, err := intentFor(c, ports.OpInputAdd, key, args, &b.Repository, &b)
 	if err != nil {
 		return ports.InputRecord{}, err
 	}

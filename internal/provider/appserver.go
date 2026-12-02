@@ -318,8 +318,10 @@ func (s *appServer) steer(ctx context.Context) (bool, error) {
 	switch {
 	case rpcErr == nil && field[string](reply, "turnId") == s.native.TurnID:
 		receipt.State = ports.EffectApplied
-	case errors.As(rpcErr, &rejection) && (rejection.code == -32601 || rejection.data["activeTurnNotSteerable"] != nil):
-		receipt.State = ports.EffectRejected
+	case errors.As(rpcErr, &rejection) && rejection.code == -32601:
+		receipt.State, receipt.Rejection = ports.EffectRejected, "live_unsupported"
+	case rejection.data["activeTurnNotSteerable"] != nil:
+		receipt.State, receipt.Rejection = ports.EffectRejected, "turn_not_steerable"
 	}
 	now := timeNow()
 	receipt.ObservedAt = &now

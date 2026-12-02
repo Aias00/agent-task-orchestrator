@@ -161,16 +161,41 @@ usage and its native USD cost field, and Pi reports assistant deltas and
 available CLI cost estimates separately. Unknown components stay null. ATO
 does not compute prices, enforce spending limits, or send telemetry.
 
-## Delivery and acceptance
+## Waiting for a registered host check
 
-- [x] Durable failure evidence, retry policy, STOP and explicit reconciliation
-- [x] Local and cluster drain, runtime report and process/journal handover guards
-- [x] Structured handoff in resume and repair prompts
-- [x] Opt-in Codex app-server and authority-owned live input routing
-- [x] Incident aggregation and usage on local, parent and cluster task interfaces
-- [x] Isolated regression source for the new paths
+A command batch started by the host verifier claims its existing verification
+dispatch before launching any command. Use the task evidence endpoint to
+discover the active run's check ID. Then use that ID to wait on the same
+execution from another authorized reader.
 
-This change is delivered for static acceptance. Run the isolated suites after
-the user authorizes tests. Behavior, real Codex provider authentication and
-steering, cross-node delivery, and the actual operator upgrade remain pending
-acceptance. Perform production operations under separate authorization.
+```sh
+ato project evidence TASK --section checks
+ato project evidence TASK --section checks --check-id CHECK --wait-seconds 5
+```
+
+The REST endpoint is `GET /api/v1/tasks/TASK/evidence?section=checks` and
+accepts `check_id` and `wait_seconds`. MCP uses the same fields with
+`ato_evidence`. The cluster CLI uses the same flags and the controller's
+configured `--config` and `--task-id`. A wait lasts up to five seconds per
+request. Repeat with the returned ID while the state is `running`. A wait
+can be canceled independently. Authorized callers receive the same result
+event and command receipt IDs for a finished execution.
+
+Each registration belongs to one host dispatch and is bound to its task,
+run, attempt, authority and generation, worktree and product, frozen inputs,
+check arguments, sanitized environment and execution class. A new run after a
+source change executes its own checks. Use an exact check ID to read retained
+history. The host reopens the journal on restart and reports `unknown` when
+it lacks a terminal receipt and cannot witness the recorded owner. Use the
+existing `recover` flow to reconcile that dispatch. A reconciliation is an
+operator record and has no command result. An old run without a registration
+appears as `unregistered`.
+
+## Foreground takeover
+
+The local `ato project close-foreground` receipt records the operator's
+declaration for the stopped run and captures the stored material revision
+and frozen spec digest at closure. The task status and workbench identify
+the operator receipt with the declared delivery commit. Product checks,
+acceptance and native input acknowledgements retain the evidence from their
+original producers. See [operator handoff](host-validation-handoff.md).

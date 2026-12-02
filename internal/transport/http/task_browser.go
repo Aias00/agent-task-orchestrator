@@ -272,7 +272,14 @@ func (b *taskBrowser) mutate(ctx context.Context, w http.ResponseWriter, r *http
 		}
 	case "input_add":
 		op = ports.OpInputAdd
-		args["text"] = r.PostForm.Get("text")
+		if id := r.PostForm.Get("withdraw_input_id"); id != "" {
+			args["withdraw_input_id"] = id
+		} else {
+			args["text"] = r.PostForm.Get("text")
+			if replaces := r.PostForm.Get("supersedes_input_id"); replaces != "" {
+				args["supersedes_input_id"] = replaces
+			}
+		}
 	default:
 		http.Error(w, "Bad request", http.StatusBadRequest)
 		return

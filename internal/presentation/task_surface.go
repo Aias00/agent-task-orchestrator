@@ -76,6 +76,16 @@ type TaskSurfaceRow struct {
 	Product     *TaskSurfaceProduct `json:"product,omitempty"`
 	InboxIssue  ports.ErrorCode     `json:"inbox_unavailable,omitempty"`
 	DependsOn   []TaskDependency    `json:"blocked_by,omitempty"`
+
+	Takeover *TaskTakeoverReceipt `json:"foreground_closure,omitempty"`
+}
+
+type TaskTakeoverReceipt struct {
+	ID            string         `json:"receipt_id"`
+	Run           ports.RunID    `json:"run_id"`
+	Source        string         `json:"source"`
+	Commit        ports.GitOID   `json:"delivery_commit"`
+	InputRevision ports.Revision `json:"input_revision"`
 }
 
 type TaskSurfaceAction struct {
@@ -103,12 +113,15 @@ type TaskQuestion struct {
 }
 
 type TaskInputSummary struct {
-	Stored       ports.Revision       `json:"stored_revision"`
-	Selected     *ports.Revision      `json:"selected_revision,omitempty"`
-	Prepared     *ports.Revision      `json:"prepared_revision,omitempty"`
-	Acknowledged *ports.Revision      `json:"native_ack_revision,omitempty"`
-	Covered      *ports.InputCoverage `json:"coverage"`
-	Pending      bool                 `json:"pending"`
+	Stored         ports.Revision       `json:"stored_revision"`
+	Selected       *ports.Revision      `json:"selected_revision,omitempty"`
+	Prepared       *ports.Revision      `json:"prepared_revision,omitempty"`
+	DeliveryMode   string               `json:"delivery_mode,omitempty"`
+	NativeDelivery string               `json:"native_delivery_state,omitempty"`
+	Offered        *ports.Revision      `json:"native_offered_revision,omitempty"`
+	Acknowledged   *ports.Revision      `json:"native_ack_revision,omitempty"`
+	Covered        *ports.InputCoverage `json:"coverage"`
+	Pending        bool                 `json:"pending"`
 }
 
 type TaskDetails struct {
@@ -119,11 +132,13 @@ type TaskDetails struct {
 }
 
 type StoredInput struct {
-	ID       string            `json:"input_id"`
-	Revision ports.Revision    `json:"revision"`
-	Actor    ports.PrincipalID `json:"actor"`
-	At       time.Time         `json:"stored_at"`
-	Digest   ports.SHA256      `json:"sha256"`
+	Withdraws  string            `json:"withdraw_input_id,omitempty"`
+	Supersedes string            `json:"supersedes_input_id,omitempty"`
+	ID         string            `json:"input_id"`
+	Revision   ports.Revision    `json:"revision"`
+	Actor      ports.PrincipalID `json:"actor"`
+	At         time.Time         `json:"stored_at"`
+	Digest     ports.SHA256      `json:"sha256"`
 }
 
 type TaskInputReceipt struct {
@@ -138,6 +153,7 @@ type TaskInputReceipt struct {
 	Attempt    *ports.Attempt    `json:"attempt,omitempty"`
 	Dispatch   *ports.EventID    `json:"dispatch_event_id,omitempty"`
 	Recipient  string            `json:"recipient,omitempty"`
+	Rejection  string            `json:"rejection,omitempty"`
 	CurrentRun bool              `json:"current_run"`
 }
 
@@ -352,8 +368,13 @@ func surfaceRow(view ports.StatusView, inbox *ports.Page[ports.Question], includ
 			}
 		}
 	}
+	if closure := view.Task.ForegroundClosure; closure != nil {
+		out.Takeover = &TaskTakeoverReceipt{ID: closure.ReceiptID, Run: closure.RunID, Source: closure.Source,
+			Commit: closure.DeliveryCommit, InputRevision: closure.InputRevision}
+	}
 	if c := view.Execution.InputCoverage; f.Inputs.Stored > 0 || c != nil {
 		out.Inputs = &TaskInputSummary{Stored: f.Inputs.Stored, Selected: f.Inputs.Selected, Prepared: f.Inputs.Prepared,
+			DeliveryMode: f.Inputs.DeliveryMode, Offered: f.Inputs.NativeOffered, NativeDelivery: f.Inputs.NativeDelivery,
 			Acknowledged: f.Inputs.NativeAck, Covered: c, Pending: f.Inputs.Stored > 0 && (c == nil || f.Inputs.Stored > c.Revision)}
 		if c != nil && out.Product == nil {
 			out.Product = &TaskSurfaceProduct{ID: c.Product}
@@ -371,6 +392,7 @@ type inputReceiptFields struct {
 	Generation *ports.Generation `json:"generation,omitempty"`
 	Dispatch   *ports.EventID    `json:"dispatch_id,omitempty"`
 	Recipient  string            `json:"recipient,omitempty"`
+	Rejection  string            `json:"rejection,omitempty"`
 }
 
 // InputReceiptDetail only exposes the fields needed to bind an input receipt
@@ -386,8 +408,16 @@ func InputReceiptDetail(event ports.Event) ports.JSONDocument {
 	if !surfaceLabel.MatchString(d.Recipient) {
 		d.Recipient = ""
 	}
+	d.Rejection = inputReceiptRejection(event.Kind, d.Rejection)
 	raw, _ := json.Marshal(d)
 	return raw
+}
+
+func inputReceiptRejection(kind, value string) string {
+	if kind == "native_input_rejected" && (value == "live_unsupported" || value == "turn_not_steerable") {
+		return value
+	}
+	return ""
 }
 
 func InputReceipts(row TaskSurfaceRow, events []ports.Event, stored ports.Revision) []TaskInputReceipt {
@@ -411,6 +441,10 @@ func InputReceipts(row TaskSurfaceRow, events []ports.Event, stored ports.Revisi
 			kind = "offered"
 		case "native_input_ack":
 			kind = "acknowledged"
+		case "native_input_rejected":
+			kind = "native_rejected"
+		case "native_input_reconciled":
+			kind = "operator_reconciled"
 		case "worker_input_provided":
 			if d.Version == 1 && d.Dispatch != nil && *d.Dispatch > 0 {
 				kind = "provided"
@@ -429,7 +463,8 @@ func InputReceipts(row TaskSurfaceRow, events []ports.Event, stored ports.Revisi
 		}
 		out = append(out, TaskInputReceipt{Stage: kind, Event: event.Ref.ID, Run: *event.Ref.RunID,
 			Generation: d.Generation, At: event.OccurredAt, Revision: *d.Revision, Input: d.Input,
-			Product: d.Product, Attempt: d.Attempt, Dispatch: d.Dispatch, Recipient: d.Recipient, CurrentRun: current})
+			Product: d.Product, Attempt: d.Attempt, Dispatch: d.Dispatch, Recipient: d.Recipient,
+			Rejection: inputReceiptRejection(event.Kind, d.Rejection), CurrentRun: current})
 	}
 	return out
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
@@ -26,13 +27,15 @@ type source struct {
 }
 
 type inputPayload struct {
-	Text      string     `json:"text"`
-	Materials []material `json:"materials"`
-	Source    *source    `json:"source_ref,omitempty"`
+	Text       string     `json:"text"`
+	Materials  []material `json:"materials"`
+	Withdraws  string     `json:"withdraw_input_id,omitempty"`
+	Supersedes string     `json:"supersedes_input_id,omitempty"`
+	Source     *source    `json:"source_ref,omitempty"`
 }
 
-func payload(text string, materials []ports.MaterialRef, ref *ports.SourceRef) inputPayload {
-	p := inputPayload{Text: text, Materials: make([]material, len(materials))}
+func payload(text string, materials []ports.MaterialRef, ref *ports.SourceRef, withdraws, supersedes string) inputPayload {
+	p := inputPayload{Text: text, Withdraws: withdraws, Supersedes: supersedes, Materials: make([]material, len(materials))}
 	for i, m := range materials {
 		p.Materials[i] = material(m)
 	}
@@ -63,7 +66,7 @@ func EncodeInput(r ports.InputRecord) (string, error) {
 	if strings.HasSuffix(at, ".") {
 		at += "0"
 	}
-	return JSON(inputWire{inputPayload: payload(r.Text, r.Materials, r.SourceRef), ID: r.ID, Task: r.TaskID, Revision: r.Revision, Actor: r.Actor, Origin: r.Origin, Key: r.Key,
+	return JSON(inputWire{inputPayload: payload(r.Text, r.Materials, r.SourceRef, r.Withdraws, r.Supersedes), ID: r.ID, Task: r.TaskID, Revision: r.Revision, Actor: r.Actor, Origin: r.Origin, Key: r.Key,
 		At: json.Number(at), Digest: r.Digest, Bytes: r.Bytes, State: "stored"})
 }
 
@@ -77,7 +80,7 @@ func DecodeInput(s string) (ports.InputRecord, error) {
 	if err != nil || w.State != "stored" {
 		return r, Error(ports.ErrStateCorrupt)
 	}
-	r = ports.InputRecord{ID: w.ID, TaskID: w.Task, Revision: w.Revision, Actor: w.Actor, Origin: w.Origin, Key: w.Key, At: Time(at), Text: w.Text, Digest: w.Digest, Bytes: w.Bytes,
+	r = ports.InputRecord{ID: w.ID, TaskID: w.Task, Revision: w.Revision, Actor: w.Actor, Origin: w.Origin, Key: w.Key, At: Time(at), Text: w.Text, Withdraws: w.Withdraws, Supersedes: w.Supersedes, Digest: w.Digest, Bytes: w.Bytes,
 		Materials: make([]ports.MaterialRef, len(w.Materials))}
 	for i, m := range w.Materials {
 		r.Materials[i] = ports.MaterialRef(m)
@@ -105,21 +108,21 @@ func inputDigest(codec ports.ContractCodec, p inputPayload) (ports.SHA256, int, 
 }
 
 func VerifyInput(codec ports.ContractCodec, r ports.InputRecord, id ports.TaskID, rev ports.Revision) error {
-	d, n, err := inputDigest(codec, payload(r.Text, r.Materials, r.SourceRef))
+	d, n, err := inputDigest(codec, payload(r.Text, r.Materials, r.SourceRef, r.Withdraws, r.Supersedes))
 	if err != nil {
 		return err
 	}
-	if id != r.TaskID || rev != r.Revision || r.ID == "" || r.Actor == "" || r.Key == "" || d != r.Digest || n != r.Bytes {
+	if !contract.ValidInputAmendment(ports.InputAddRequest{Text: r.Text, Materials: r.Materials, SourceRef: r.SourceRef, Withdraws: r.Withdraws, Supersedes: r.Supersedes}) || id != r.TaskID || rev != r.Revision || r.ID == "" || r.Actor == "" || r.Key == "" || d != r.Digest || n != r.Bytes {
 		return Error(ports.ErrBindingChanged)
 	}
 	return nil
 }
 
 func AppendInput(codec ports.ContractCodec, rows []ports.InputRecord, id ports.TaskID, actor ports.PrincipalID, origin ports.Origin, req ports.InputAddRequest, allowed func() error) (ports.InputRecord, bool, error) {
-	if req.Key == nil || *req.Key == "" || actor == "" || strings.TrimSpace(req.Text) == "" || strings.ContainsRune(req.Text, 0) || len(req.Text) > 8192 || len(req.Materials) > 8 {
+	if req.Key == nil || *req.Key == "" || actor == "" || !contract.ValidInputAmendment(req) || req.Withdraws == "" && strings.TrimSpace(req.Text) == "" || strings.ContainsRune(req.Text, 0) || len(req.Text) > 8192 || len(req.Materials) > 8 {
 		return ports.InputRecord{}, false, Error(ports.ErrUsage)
 	}
-	d, n, err := inputDigest(codec, payload(req.Text, req.Materials, req.SourceRef))
+	d, n, err := inputDigest(codec, payload(req.Text, req.Materials, req.SourceRef, req.Withdraws, req.Supersedes))
 	if err != nil {
 		return ports.InputRecord{}, false, err
 	}
@@ -133,6 +136,9 @@ func AppendInput(codec ports.ContractCodec, rows []ports.InputRecord, id ports.T
 		}
 		total += r.Bytes
 	}
+	if _, err := contract.ValidateInputTarget(rows, req.Withdraws, req.Supersedes); err != nil {
+		return ports.InputRecord{}, false, err
+	}
 	if err := allowed(); err != nil {
 		return ports.InputRecord{}, false, err
 	}
@@ -144,5 +150,5 @@ func AppendInput(codec ports.ContractCodec, rows []ports.InputRecord, id ports.T
 		return ports.InputRecord{}, false, err
 	}
 	return ports.InputRecord{ID: key, TaskID: id, Revision: ports.Revision(len(rows) + 1), Actor: actor, Origin: origin, Key: *req.Key, At: Time(Now()),
-		Text: req.Text, Materials: req.Materials, SourceRef: req.SourceRef, Digest: d, Bytes: n}, true, nil
+		Text: req.Text, Materials: req.Materials, SourceRef: req.SourceRef, Withdraws: req.Withdraws, Supersedes: req.Supersedes, Digest: d, Bytes: n}, true, nil
 }

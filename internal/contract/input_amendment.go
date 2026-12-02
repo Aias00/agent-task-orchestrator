@@ -1,0 +1,27 @@
+package contract
+
+import "github.com/Aias00/agent-task-orchestrator/internal/ports"
+
+func ValidInputAmendment(request ports.InputAddRequest) bool {
+	if request.Withdraws != "" {
+		return ValidID(request.Withdraws, "input") && request.Supersedes == "" &&
+			request.Text == "" && len(request.Materials) == 0 && request.SourceRef == nil
+	}
+	return request.Supersedes == "" || ValidID(request.Supersedes, "input")
+}
+
+func ValidateInputTarget(records []ports.InputRecord, withdraws, supersedes string) (ports.Revision, error) {
+	target := withdraws
+	if target == "" {
+		target = supersedes
+	}
+	if target == "" {
+		return 0, nil
+	}
+	for _, row := range ports.ActiveInputs(records) {
+		if row.ID == target {
+			return row.Revision, nil
+		}
+	}
+	return 0, Error(ports.ErrStaleRequest, nil)
+}

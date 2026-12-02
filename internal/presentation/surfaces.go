@@ -236,6 +236,12 @@ func (p *Projector) InputList(view ports.InputListView) map[string]any {
 			}
 			row["materials"] = materials
 		}
+		if r.Withdraws != "" {
+			row["withdraw_input_id"] = r.Withdraws
+		}
+		if r.Supersedes != "" {
+			row["supersedes_input_id"] = r.Supersedes
+		}
 		if r.SourceRef != nil {
 			row["source_ref"] = r.SourceRef
 		}
@@ -300,6 +306,9 @@ func (p *Projector) Evidence(view ports.EvidenceView) map[string]any {
 	}
 	var keys []string
 	switch view.Section {
+	case ports.EvidenceChecks:
+		keys = []string{"check_id", "state", "run_id", "attempt", "generation", "execution_class",
+			"source_instance", "dispatch_event_id", "product_id", "input_revision", "input_sha256", "result"}
 	case ports.EvidenceRuntime:
 		keys = []string{"usage", "incidents", "incidents_truncated", "unobserved_tasks"}
 	case ports.EvidenceUsage:

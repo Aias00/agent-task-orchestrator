@@ -831,14 +831,14 @@ func (q *LocalQueries) trace(ctx context.Context, req ports.TraceRequest, row po
 	for i := range view.Events {
 		event := &view.Events[i]
 		switch event.Kind {
-		case "task_input_snapshot", "task_input_offer", "native_input_ack", "native_input_offered",
+		case "task_input_snapshot", "task_input_offer", "native_input_ack", "native_input_offered", "native_input_rejected", "native_input_reconciled",
 			"worker_input_provided", "task_input_covered":
 			if req.InputReceipts {
 				event.Detail = presentation.InputReceiptDetail(*event)
 			} else {
 				event.Detail = nil
 			}
-		case "worker_dispatch_open", "worker_handoff", "dependency_manifest", "native_input_grant", "runtime_incident":
+		case ports.CheckExecutionStartedEvent, "worker_dispatch_open", "worker_handoff", "dependency_manifest", "native_input_grant", "runtime_incident":
 			// These internal records can contain private paths, inputs or
 			// provider metadata. Publish only the event reference in trace.
 			event.Detail = nil
@@ -882,7 +882,7 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 		return ports.EvidenceView{}, contract.Error(ports.ErrParentTaskControl, &binding.ID)
 	}
 	if parent != nil && child == nil {
-		if section == ports.EvidenceUsage || section == ports.EvidenceIncidents || section == ports.EvidenceRunUsage || section == ports.EvidenceTimeline {
+		if section == ports.EvidenceChecks || section == ports.EvidenceUsage || section == ports.EvidenceIncidents || section == ports.EvidenceRunUsage || section == ports.EvidenceTimeline {
 			return ports.EvidenceView{}, contract.Error(ports.ErrParentTaskControl, &binding.ID)
 		}
 		if section == "" || section == ports.EvidenceManifest {
@@ -934,6 +934,11 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 		}
 		return q.runEnvironment(ctx, req, binding, row, run, expected)
 	}
+	if section == ports.EvidenceChecks && req.CheckID == "" && child != nil &&
+		(!record.Equal(runID(run), child.RunID) || !record.Equal(row.Summary.Task.Generation, &child.Generation) ||
+			!record.Equal(row.Summary.Task.ParentID, child.Task.ParentID)) {
+		return ports.EvidenceView{}, contract.Error(ports.ErrBindingChanged, &binding.ID)
+	}
 	// Read evidence with the stored run binding and present the authorized target.
 	view, err := q.evidence(ctx, req, row, run)
 	view.Target = binding
@@ -951,6 +956,10 @@ func (q *LocalQueries) evidence(ctx context.Context, req ports.EvidenceRequest, 
 	}
 	view := ports.EvidenceView{Target: row.Summary.Task, Section: section}
 	switch section {
+	case ports.EvidenceChecks:
+		var err error
+		view.Document, err = q.checkEvidence(ctx, req, row, run)
+		return view, err
 	case ports.EvidenceRunUsage, ports.EvidenceTimeline:
 		cursor, limit := int64(0), 20
 		if req.Cursor != nil {

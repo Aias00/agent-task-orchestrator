@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -122,6 +123,9 @@ func perform[T any](ctx context.Context, a *Local, i *ports.RequestIntent, prefl
 	}
 	out, err := effect(ctx)
 	if err != nil {
+		if i.Operation == ports.OpInputAdd {
+			return out, inputRequestError(ctx, a, *i, err)
+		}
 		if (i.Operation == ports.OpAnswer || i.Operation == ports.OpAccept) && task.DecisionRejection(err) {
 			return out, err
 		}
@@ -131,16 +135,39 @@ func perform[T any](ctx context.Context, a *Local, i *ports.RequestIntent, prefl
 }
 
 func retain[T any](ctx context.Context, a *Local, i ports.RequestIntent, out T) (T, error) {
-	raw, err := json.Marshal(retained[T]{Schema: ports.EnvelopeVersion, OK: true, Data: out})
+	err := finishRequest(ctx, a, i, retained[T]{Schema: ports.EnvelopeVersion, OK: true, Data: out})
+	return out, err
+}
+
+// Input admission rejections from the material transaction have no external
+// effect. Retain them so a retry reports the same decision even if the run
+// advanced between calls.
+func inputRequestError(ctx context.Context, a *Local, i ports.RequestIntent, err error) error {
+	var rejected *ports.APIError
+	if errors.As(err, &rejected) {
+		switch rejected.Code {
+		case ports.ErrStaleRequest, ports.ErrInputRebuildRequired, ports.ErrInputTaskCompleted, ports.ErrInputLimit,
+			ports.ErrBindingChanged, ports.ErrRequestConflict, ports.ErrStopped, ports.ErrNotResumable, ports.ErrProductChanged:
+			if e := finishRequest(ctx, a, i, retained[ports.InputRecord]{Schema: ports.EnvelopeVersion, Error: rejected}); e != nil {
+				return e
+			}
+			return rejected
+		}
+	}
+	return contract.Error(ports.ErrRequestUnresolved, i.TaskID)
+}
+
+func finishRequest[T any](ctx context.Context, a *Local, i ports.RequestIntent, result retained[T]) error {
+	raw, err := json.Marshal(result)
 	if err != nil {
-		return out, err
+		return err
 	}
 	call, cancel := rpc(context.WithoutCancel(ctx))
 	defer cancel()
 	if _, err = a.Journal.FinishRequest(call, i, raw); err != nil {
-		return out, contract.Error(ports.ErrRequestUnresolved, i.TaskID)
+		return contract.Error(ports.ErrRequestUnresolved, i.TaskID)
 	}
-	return out, nil
+	return nil
 }
 
 func mutationIntent(c ports.Caller, op ports.Operation, m ports.Mutation, t ports.TaskRecord, args map[string]any) (*ports.RequestIntent, error) {

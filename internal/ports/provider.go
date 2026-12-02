@@ -110,6 +110,7 @@ type LiveInputReceipt struct {
 	RequestID  *RequestID
 	State      EffectState
 	ObservedAt *time.Time
+	Rejection  string // A classified protocol rejection.
 	Ref        *EventRef
 }
 

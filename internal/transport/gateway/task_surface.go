@@ -79,7 +79,7 @@ func (g *Gateway) taskSurface(ctx context.Context, caller ports.Caller, args map
 			return presentation.TaskSurface{}, &ports.APIError{Code: ports.ErrBindingChanged}
 		}
 		out.Details.Inputs = append(out.Details.Inputs, presentation.StoredInput{
-			ID: in.ID, Revision: in.Revision, Actor: in.Actor, At: in.At, Digest: in.Digest,
+			ID: in.ID, Withdraws: in.Withdraws, Supersedes: in.Supersedes, Revision: in.Revision, Actor: in.Actor, At: in.At, Digest: in.Digest,
 		})
 	}
 	if out.Task.Inputs != nil || inputs.StoredRevision > 0 {

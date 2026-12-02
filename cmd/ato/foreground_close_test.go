@@ -79,10 +79,12 @@ func verifyForegroundClose(t *testing.T, outcome string) {
 	if string(before["status"]) != `"stopped"` {
 		t.Fatalf("initial task state: %s", before["status"])
 	}
+	call("", "input-add", task, "--request-id", "operator-handoff-context", "--text", "Synthetic operator context")
 	call(ports.ErrStaleRequest, request("run-"+strings.Repeat("0", 32), "not_run")...)
 	call(ports.ErrInvalidEvidence, request(string(runID), "unknown")...)
 	receipt := value[ports.ForegroundClosure](t, call("", req...))
 	if receipt.TaskID != taskID || receipt.RunID != runID || receipt.RunOutcome != outcome || receipt.Source != "operator_attestation" ||
+		receipt.InputRevision != 1 || receipt.SpecDigest != prepared.Spec.Digest || receipt.ObservedProduct != "" ||
 		receipt.Actor != "@local" || receipt.Operator != "Fixture owner" || receipt.ProductTests != "not_run" || receipt.ReceiptID == "" ||
 		receipt.DeliveryRepo != "team/external" || receipt.StaticReview != "Approved in review 42" || string(receipt.DeliveryCommit) != strings.Repeat("a", 40) {
 		t.Fatalf("wrong closure receipt: %+v", receipt)
@@ -91,6 +93,7 @@ func verifyForegroundClose(t *testing.T, outcome string) {
 		t.Fatalf("replayed receipt changed: %+v", replay)
 	}
 	call(ports.ErrDecisionConflict, request(string(runID), "passed")...)
+	call(ports.ErrInputTaskCompleted, "input-add", task, "--request-id", "post-closure", "--text", "Late synthetic context")
 	call(ports.ErrNotResumable, "resume", task)
 	call(ports.ErrNotResumable, "project", "recheck", task)
 	call(ports.ErrChecksRequired, "accept", task)

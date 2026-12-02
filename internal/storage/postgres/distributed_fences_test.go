@@ -217,3 +217,49 @@ func TestInputFenceCallbackErrorKeepsUnknownCapacity(t *testing.T) {
 		t.Fatalf("unknown effect released capacity: %v", err)
 	}
 }
+
+func TestClusterInputAmendmentFencesLeasedTask(t *testing.T) {
+	s, ctx := testAuthority(t)
+	admission := fixtureAdmission("input-amendment", "task-00000000000000000000000000000001")
+	if _, err := s.AdmitCommand(ctx, admission); err != nil {
+		t.Fatal(err)
+	}
+	b := admission.Task
+	input, err := appendFixtureInput(ctx, s, b, "first-input")
+	if err != nil {
+		t.Fatal(err)
+	}
+	amend := func(key ports.RequestKey, request ports.InputAddRequest) (ports.InputRecord, error) {
+		request.Key = &key
+		return s.AppendClusterInput(ctx, b, ports.RequestIntent{Operation: ports.OpInputAdd,
+			Caller: ports.Caller{Principal: "fixture", Origin: ports.OriginCLI}, Key: key, Digest: record.Digest([]byte(key))}, request)
+	}
+	withdraw := ports.InputAddRequest{Withdraws: input.ID}
+	stored, err := amend("withdraw-input", withdraw)
+	if err != nil || stored.Withdraws != input.ID || stored.Revision != 2 {
+		t.Fatalf("withdraw before dispatch = %+v, %v", stored, err)
+	}
+	late, err := appendFixtureInput(ctx, s, b, "second-input")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := s.ClaimTask(ctx, "fixture-owner", time.Minute)
+	if err != nil || lease == nil {
+		t.Fatalf("claim = %+v, %v", lease, err)
+	}
+	if _, err = amend("withdraw-after-claim", ports.InputAddRequest{Withdraws: late.ID}); !record.Is(err, ports.ErrInputRebuildRequired) {
+		t.Fatalf("withdrawal crossed the host lease: %v", err)
+	}
+	if replay, err := amend("withdraw-input", withdraw); err != nil || replay.ID != stored.ID {
+		t.Fatalf("idempotent withdrawal = %+v, %v", replay, err)
+	}
+	replacement, err := amend("replace-input", ports.InputAddRequest{Text: "revised fixture", Supersedes: late.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.ClusterInputs(ctx, b.ID)
+	active := ports.ActiveInputs(rows)
+	if err != nil || len(rows) != 4 || len(active) != 1 || active[0].ID != replacement.ID {
+		t.Fatalf("bad retained input history: %+v, %v", rows, err)
+	}
+}

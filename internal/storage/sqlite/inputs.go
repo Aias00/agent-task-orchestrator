@@ -7,6 +7,7 @@ import (
 	"errors"
 	"reflect"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
@@ -60,7 +61,8 @@ func (s *Local) AppendInput(ctx context.Context, b ports.TaskBinding, actor port
 		if e != nil {
 			return e
 		}
-		r, created, e := record.AppendInput(s.codec, inputRecords(rows), b.ID, actor, origin, req, func() error {
+		records := inputRecords(rows)
+		r, created, e := record.AppendInput(s.codec, records, b.ID, actor, origin, req, func() error {
 			if p := req.ExpectedProduct; p != nil {
 				if b.Kind != ports.StandaloneTask || t.Summary.Task.Kind != ports.StandaloneTask {
 					return record.Error(ports.ErrUsage)
@@ -78,8 +80,27 @@ func (s *Local) AppendInput(ctx context.Context, b ports.TaskBinding, actor port
 					return record.Error(ports.ErrNotResumable)
 				}
 			}
-			if t.Summary.State == "completed" {
+			if t.Summary.State == "completed" || t.Summary.ForegroundClosure != nil {
 				return record.Error(ports.ErrInputTaskCompleted)
+			}
+			if req.Withdraws != "" {
+				rev, e := contract.ValidateInputTarget(records, req.Withdraws, "")
+				if e != nil {
+					return e
+				}
+				var offered bool
+				if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events offer WHERE offer.task_id=? AND
+					((offer.kind='native_input_offered' AND json_extract(offer.detail_json,'$.input_id')=? AND
+					 NOT EXISTS(SELECT 1 FROM events outcome WHERE outcome.task_id=offer.task_id AND outcome.run_id=offer.run_id
+					 AND outcome.id>offer.id AND outcome.kind='native_input_rejected'
+					 AND json_extract(outcome.detail_json,'$.input_id')=json_extract(offer.detail_json,'$.input_id')))
+					 OR (offer.kind='task_input_offer' AND json_extract(offer.detail_json,'$.revision')>=?)))`,
+					b.ID, req.Withdraws, rev).Scan(&offered); e != nil {
+					return e
+				}
+				if offered {
+					return record.Error(ports.ErrInputRebuildRequired)
+				}
 			}
 			return nil
 		})
@@ -181,9 +202,10 @@ func (s *Local) SyncInputs(ctx context.Context, b ports.RunBinding, incoming []p
 }
 
 type snapshotDocument struct {
-	Revision ports.Revision `json:"revision"`
-	Digest   ports.SHA256   `json:"sha256"`
-	IDs      []string       `json:"input_ids"`
+	Revision   ports.Revision    `json:"revision"`
+	Digest     ports.SHA256      `json:"sha256"`
+	IDs        []string          `json:"input_ids"`
+	Generation *ports.Generation `json:"generation,omitempty"`
 }
 
 func (s *Local) snapshot(ctx context.Context, tx *sql.Tx, b ports.RunBinding, rows []inputRow, create bool) (ports.InputSnapshot, error) {
@@ -217,7 +239,7 @@ func (s *Local) snapshot(ctx context.Context, tx *sql.Tx, b ports.RunBinding, ro
 		return out, record.Error(ports.ErrInvalidJSON)
 	}
 	raw := make([]json.RawMessage, 0, len(rows))
-	d := snapshotDocument{Revision: ports.Revision(len(rows)), IDs: make([]string, 0, len(rows))}
+	d := snapshotDocument{Revision: ports.Revision(len(rows)), IDs: make([]string, 0, len(rows)), Generation: b.Task.Generation}
 	for _, row := range rows {
 		raw = append(raw, row.doc)
 		d.IDs = append(d.IDs, row.input.ID)
@@ -266,11 +288,20 @@ func (s *Local) OfferInputs(ctx context.Context, b ports.RunBinding, snapshot po
 		if saved.Revision != snapshot.Revision || saved.Digest != snapshot.Digest || (snapshot.Ref != nil && !reflect.DeepEqual(saved.Ref, snapshot.Ref)) {
 			return record.Error(ports.ErrBindingChanged)
 		}
+		// Freeze is a historical selection. Verify the selected records still
+		// exist in the active view before crossing the adapter boundary.
+		for _, selected := range ports.ActiveInputs(saved.Records) {
+			for _, late := range rows[saved.Revision:] {
+				if late.input.Withdraws == selected.ID {
+					return record.Error(ports.ErrStaleRequest)
+				}
+			}
+		}
 		if snapshot.Revision == 0 {
 			return nil
 		}
 		ref, e = s.event(ctx, tx, b.Task.ID, &b.RunID, "task_input_offer", map[string]any{"revision": saved.Revision, "sha256": saved.Digest,
-			"attempt": b.Attempt, "recipient": role, "member_id": member, "state": "prepared_for_adapter", "prompt_sha256": prompt, "format_retry": nil})
+			"attempt": b.Attempt, "generation": b.Task.Generation, "recipient": role, "member_id": member, "state": "prepared_for_adapter", "prompt_sha256": prompt, "format_retry": nil})
 		return e
 	})
 	return

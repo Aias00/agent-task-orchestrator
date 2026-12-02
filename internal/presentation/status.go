@@ -477,6 +477,7 @@ func ExecutionEvidence(run ports.RunID, inputs ports.InputProgress, handoff *por
 		"inputs": map[string]any{
 			"stored_revision": inputs.Stored, "selected_revision": inputs.Selected,
 			"prepared_revision": inputs.Prepared, "native_ack_revision": inputs.NativeAck,
+			"native_offered_revision": inputs.NativeOffered, "native_delivery_state": inputs.NativeDelivery, "delivery_mode": inputs.DeliveryMode,
 			"covered_revision": inputs.Covered, "pending": inputs.Pending,
 		},
 	}

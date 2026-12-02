@@ -389,12 +389,15 @@ func TestWorkflowStandaloneResumeFreezesPendingInput(t *testing.T) {
 	must(t, err)
 	id := submitted.Task.ID
 	const material = "Use synthetic revision one."
+	const replacement = "Use the amended synthetic requirement."
+	var firstMaterial ports.InputRecord
 	var prompts []string
 	g.executor.Workers[ports.ProviderCodex] = workflowFixtureWorker(func(ctx context.Context, req ports.WorkerRequest) (ports.WorkerResult, error) {
 		prompts = append(prompts, req.Prompt)
 		if len(prompts) == 1 {
 			key := ports.RequestKey("late")
-			_, err := g.app.InputAdd(ctx, caller, ports.InputAddRequest{Mutation: ports.Mutation{Target: ports.TaskTarget{TaskID: id}, Key: &key}, Text: material})
+			var err error
+			firstMaterial, err = g.app.InputAdd(ctx, caller, ports.InputAddRequest{Mutation: ports.Mutation{Target: ports.TaskTarget{TaskID: id}, Key: &key}, Text: material})
 			if err != nil {
 				return ports.WorkerResult{}, err
 			}
@@ -417,10 +420,19 @@ func TestWorkflowStandaloneResumeFreezesPendingInput(t *testing.T) {
 	}
 	first, pending := inputState(launched[0])
 	if first.Summary.Blocker == nil || *first.Summary.Blocker != ports.ErrInputPending || !pending.Pending || pending.Stored != 1 ||
-		pending.NativeAck != nil || len(prompts) != 1 || strings.Contains(prompts[0], material) {
+		pending.NativeAck != nil || pending.DeliveryMode != "batch_next_run" || len(prompts) != 1 || strings.Contains(prompts[0], material) {
 		t.Fatalf("running append changed first run: blocker=%v inputs=%+v", first.Summary.Blocker, pending)
 	}
-	_, err = g.app.Resume(g.ctx, caller, ports.ResumeRequest{Mutation: ports.Mutation{Target: ports.TaskTarget{TaskID: id}}})
+	transientKey, removeKey, reviseKey := ports.RequestKey("temporary"), ports.RequestKey("withdraw"), ports.RequestKey("replace")
+	target := ports.TaskTarget{TaskID: id}
+	transient, err := g.app.InputAdd(g.ctx, caller, ports.InputAddRequest{Mutation: ports.Mutation{Target: target, Key: &transientKey}, Text: "Temporary fixture detail"})
+	must(t, err)
+	_, err = g.app.InputAdd(g.ctx, caller, ports.InputAddRequest{Mutation: ports.Mutation{Target: target, Key: &removeKey}, Withdraws: transient.ID})
+	must(t, err)
+	revised, err := g.app.InputAdd(g.ctx, caller, ports.InputAddRequest{Mutation: ports.Mutation{Target: target, Key: &reviseKey},
+		Text: replacement, Supersedes: firstMaterial.ID})
+	must(t, err)
+	_, err = g.app.Resume(g.ctx, caller, ports.ResumeRequest{Mutation: ports.Mutation{Target: target}})
 	must(t, err)
 	if len(launched) != 2 {
 		t.Fatalf("resume did not reserve a new run: %d", len(launched))
@@ -428,8 +440,10 @@ func TestWorkflowStandaloneResumeFreezesPendingInput(t *testing.T) {
 	must(t, g.executor.Execute(g.ctx, launched[1]))
 	last, progress := inputState(launched[1])
 	_, history := inputState(launched[0])
-	if last.Summary.State != "completed" || len(prompts) != 2 || !strings.Contains(prompts[1], material) ||
-		progress.NativeAck != nil || progress.Prepared == nil || *progress.Prepared != 1 || progress.Covered == nil || *progress.Covered != 1 ||
+	if last.Summary.State != "completed" || len(prompts) != 2 || !strings.Contains(prompts[1], replacement) ||
+		strings.Contains(prompts[1], material) || strings.Contains(prompts[1], "Temporary fixture detail") ||
+		progress.NativeAck != nil || progress.Prepared == nil || *progress.Prepared != revised.Revision ||
+		progress.Covered == nil || *progress.Covered != revised.Revision ||
 		history.Selected == nil || *history.Selected != 0 {
 		t.Fatalf("resume lost input provenance: state=%s current=%+v historical=%+v", last.Summary.State, progress, history)
 	}

@@ -194,7 +194,7 @@ func (a *Local) InputAdd(ctx context.Context, c ports.Caller, req ports.InputAdd
 	if other != nil {
 		return other.InputAdd(ctx, c, req)
 	}
-	if req.Key == nil || strings.TrimSpace(req.Text) == "" || len(req.Text) > 8192 || strings.ContainsRune(req.Text, 0) || len(req.Materials) > 8 {
+	if req.Key == nil || !contract.ValidInputAmendment(req) || req.Withdraws == "" && strings.TrimSpace(req.Text) == "" || len(req.Text) > 8192 || strings.ContainsRune(req.Text, 0) || len(req.Materials) > 8 {
 		return out, api(ports.ErrUsage)
 	}
 	items := make([]map[string]any, 0, len(req.Materials))
@@ -218,6 +218,12 @@ func (a *Local) InputAdd(ctx context.Context, c ports.Caller, req ports.InputAdd
 		items = append(items, item)
 	}
 	args := map[string]any{"text": req.Text, "materials": items}
+	if req.Withdraws != "" {
+		args["withdraw_input_id"] = req.Withdraws
+	}
+	if req.Supersedes != "" {
+		args["supersedes_input_id"] = req.Supersedes
+	}
 	if binding := req.ExpectedProduct; binding != nil {
 		if !task.ValidStandaloneDecisionBinding(*binding) {
 			return out, api(ports.ErrUsage)
@@ -268,7 +274,7 @@ func (a *Local) InputAdd(ctx context.Context, c ports.Caller, req ports.InputAdd
 		}
 		retained, err := effect(ctx)
 		if err != nil {
-			return retained, err
+			return retained, inputRequestError(ctx, a, *intent, err)
 		}
 		return retain(ctx, a, *intent, retained)
 	}, decodeInput(b.ID))

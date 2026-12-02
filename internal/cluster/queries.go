@@ -602,7 +602,8 @@ func (s Service) readBound(ctx context.Context, b ports.TaskBinding, p *ports.Pa
 	}
 	defer cancel()
 	timeline := r.TimelineOptions() != nil
-	if timeline || r.Evidence != nil && r.Evidence.RunEnvironment != nil {
+	if timeline || r.Evidence != nil && (r.Evidence.RunEnvironment != nil ||
+		r.Evidence.Section != nil && *r.Evidence.Section == ports.EvidenceChecks) {
 		if row.Task.Repository != b.Repository || b.Node != nil && row.Placement.Node != *b.Node {
 			return ports.NodeEvidence{}, contract.Error(ports.ErrBindingChanged, &b.ID)
 		}
@@ -736,7 +737,7 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 		case "", "manifest":
 			doc, err := contract.Encode(presentation.New().ParentSnapshot(p))
 			return ports.EvidenceView{Target: publicTask(p.Task), Section: ports.EvidenceManifest, Document: doc}, err
-		case "usage", "incidents", "run_usage", "execution_timeline":
+		case "usage", "incidents", "run_usage", "execution_timeline", "checks":
 			return ports.EvidenceView{}, contract.Error(ports.ErrParentTaskControl, &p.Task.ID)
 		default:
 			return s.aggregateEvidence(ctx, c, *p, q, section)
@@ -756,6 +757,11 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 	}
 	if section == string(ports.EvidenceVersionDiff) && ch == nil {
 		return ports.EvidenceView{}, contract.Error(ports.ErrTaskControlUnsupported, &b.ID)
+	}
+	if q.CheckWaitSeconds > 0 {
+		// Leave time for the node request and response within the caller's
+		// configured RPC budget. A short response can be polled by ID.
+		q.CheckWaitSeconds = min(q.CheckWaitSeconds, max(0, int((s.RPCTimeout-250*time.Millisecond)/time.Second)))
 	}
 	nodeReq := ports.NodeEvidenceRequest{Operation: ports.OpEvidence, Evidence: &q}
 	if q.Timeline != nil {
@@ -797,6 +803,15 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 		data.Evidence.Target = publicTask(b)
 		data.Evidence.Document, _ = contract.Encode(map[string]any{"run_id": q.RunEnvironment.RunID})
 		return *data.Evidence, nil
+	}
+	if section == string(ports.EvidenceChecks) {
+		var check ports.CheckExecution
+		if data.Evidence.Section != ports.EvidenceChecks || json.Unmarshal(data.Evidence.Document, &check) != nil ||
+			check.Task != b.ID || q.CheckID != "" && q.CheckID != check.ID ||
+			ch != nil && q.CheckID == "" && check.ID != "" &&
+				(!record.Equal(check.Generation, &ch.Generation) || !record.Equal(&check.Run, ch.RunID)) {
+			return ports.EvidenceView{}, contract.Error(ports.ErrBindingChanged, &b.ID)
+		}
 	}
 	if section == string(ports.EvidenceRunUsage) || section == string(ports.EvidenceTimeline) {
 		if string(data.Evidence.Section) != section || !record.Equal(data.Evidence.Target.Generation, b.Generation) {

@@ -69,6 +69,64 @@ func TestRunEnvironment(t *testing.T) {
 			t.Fatalf("launch was confused with protocol evidence: %+v %+v", got.Declared, attempt)
 		}
 	})
+	t.Run("material_native_ack", func(t *testing.T) {
+		f := newLocal(t)
+		ctx, cancel := context.WithTimeout(f.ctx, 15*time.Second)
+		defer cancel()
+		p := seedEnvironmentRun(t, f, ports.ProviderCodex, nil)
+		codexHome := os.Getenv("CODEX_HOME")
+		must(t, os.MkdirAll(codexHome, 0700))
+		adapter := provider.Adapter{Exec: platform.Executor{}, Inspector: platform.Inspector{}, Config: provider.Config{
+			Env: []string{"HOME=" + f.root, "CODEX_HOME=" + codexHome}, CodexHome: codexHome,
+			Executables: map[ports.ProviderKind]string{ports.ProviderCodex: fixtureEnvironmentExecutable(t, f.root, "steer")},
+		}}
+		executor := environmentRunExecutor(f, p, adapter)
+		done := make(chan struct{})
+		var runErr error
+		go func() {
+			runErr = executor.Execute(ctx, p)
+			close(done)
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
+		ticker := time.NewTicker(20 * time.Millisecond)
+		defer ticker.Stop()
+		cursor := ports.EventID(0)
+		started := false
+		for !started {
+			events, err := f.store.Events(ctx, taskOne, &cursor, 200)
+			must(t, err)
+			for _, event := range events {
+				cursor = event.Ref.ID
+				started = started || event.Kind == "native_turn_started"
+			}
+			if started {
+				break
+			}
+			select {
+			case <-done:
+				t.Fatalf("run settled before the turn started: %v", runErr)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			case <-ticker.C:
+			}
+		}
+		h := f.handler()
+		path := "/api/v1/tasks/" + string(taskOne)
+		added := replyFrom(t, h, request(ctx, "POST", path+"/inputs", `{"text":"live fixture material"}`, "runtime-steer"))
+		requireReply(t, added, "")
+		<-done
+		must(t, runErr)
+		res := replyFrom(t, h, request(ctx, "GET", path+"/surface?details=true", "", ""))
+		requireReply(t, res, "")
+		got := decode[presentation.TaskSurface](t, res.Data).Task.Inputs
+		if got == nil || got.NativeDelivery != "runtime_acknowledged" || got.Acknowledged == nil ||
+			*got.Acknowledged != 1 || got.Covered != nil || !got.Pending {
+			t.Fatalf("native steer receipt failed to reach task surface: %s", res.Data)
+		}
+	})
 	t.Run("codex_missing_version_and_explicit_override", func(t *testing.T) {
 		f := newLocal(t)
 		p := seedEnvironmentRun(t, f, ports.ProviderCodex, nil)
@@ -274,13 +332,17 @@ func seedEnvironmentRun(t *testing.T, f *localFixture, kind ports.ProviderKind, 
 	return p
 }
 
-func executeEnvironmentRun(t *testing.T, f *localFixture, p ports.RunPreparation, adapter provider.Adapter) {
-	t.Helper()
-	executor := runtime.Executor{Rows: f.store, Runs: f.store, Control: f.store, Material: f.store, Live: f.store,
+func environmentRunExecutor(f *localFixture, p ports.RunPreparation, adapter provider.Adapter) *runtime.Executor {
+	return &runtime.Executor{Rows: f.store, Runs: f.store, Control: f.store, Material: f.store, Live: f.store,
 		Worktrees: environmentWorktree{}, Inspector: environmentInspector{owner: f.process}, Locks: platform.Locks{}, Codec: contract.Codec{},
 		RuntimeRoot: filepath.Join(f.root, "runtime"), StateRoot: f.root, Version: "synthetic-runtime",
 		Workers: map[ports.ProviderKind]ports.WorkerAdapter{p.Frozen.Contract.Agent.Kind: adapter},
 	}
+}
+
+func executeEnvironmentRun(t *testing.T, f *localFixture, p ports.RunPreparation, adapter provider.Adapter) {
+	t.Helper()
+	executor := environmentRunExecutor(f, p, adapter)
 	must(t, executor.Execute(f.ctx, p))
 	if p.RunID == runOne {
 		row, err := f.store.Task(f.ctx, p.Task.ID)
@@ -370,6 +432,14 @@ func runEnvironmentAgent(mode string) {
 				"thread": map[string]string{"id": "private-native-thread"}})
 		case "turn/start":
 			reply(map[string]any{"turn": map[string]string{"id": "synthetic-turn"}})
+			if mode == "steer" {
+				continue
+			}
+			fallthrough
+		case "turn/steer":
+			if row.Method == "turn/steer" {
+				reply(map[string]string{"turnId": "synthetic-turn"})
+			}
 			_ = output.Encode(map[string]any{"method": "item/completed", "params": map[string]any{
 				"threadId": "private-native-thread", "turnId": "synthetic-turn",
 				"item": map[string]string{"type": "agentMessage", "phase": "final_answer", "text": fixtureWorkerResult},

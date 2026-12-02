@@ -3,6 +3,7 @@ package verification
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"reflect"
@@ -113,6 +114,26 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (out port
 	}
 	secrets := provider.Secrets(env, explicit)
 	env = provider.Environment(env, c.TransportCredentialNames, c.TransportCredentialValues)
+	if registry, ok := c.Tx.(ports.CheckExecutionTx); ok &&
+		slices.ContainsFunc(req.Criteria, func(criterion ports.Criterion) bool { return criterion.Kind == ports.CommandCriterion }) {
+		// The dispatch anchors task, run, criteria, authority and frozen
+		// input. This additional digest binds the actual process setup.
+		profile, err := json.Marshal(struct {
+			Worktree    ports.Worktree
+			Product     ports.ProductID
+			Environment []string
+			Role        ports.ProcessRole
+			MaxOutput   int
+		}{wt, product.ID, env, ports.ProcessCheck, 8 << 20})
+		if err != nil {
+			return out, err
+		}
+		claim := req
+		claim.Dispatch = dispatch
+		if err = registry.StartCheckExecution(ctx, claim, contract.SHA256(profile)); err != nil {
+			return out, err
+		}
+	}
 	changed := product.ID != *req.Snapshot || product.Base != wt.Base
 	for _, criterion := range row.Spec.Contract.Acceptance {
 		if criterion.Kind != ports.CommandCriterion {

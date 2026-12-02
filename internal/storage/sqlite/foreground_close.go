@@ -51,10 +51,18 @@ func (s *Local) CloseForeground(ctx context.Context, expected ports.TaskRecord, 
 		if run.Outcome == nil || *run.Outcome == "" {
 			return record.Error(ports.ErrNotResumable)
 		}
+		materials, err := inputs(ctx, tx, id)
+		if err != nil {
+			return err
+		}
 		out = ports.ForegroundClosure{
 			Version: 1, ReceiptID: "foreground-close-" + strings.TrimPrefix(string(id), "task-"),
 			Source: "operator_attestation", Actor: "@local", TaskID: id, RunID: runID,
+			SpecDigest: t.Spec.Digest, InputRevision: ports.Revision(len(materials)),
 			RunOutcome: *run.Outcome, RecordedAt: record.Now(), ForegroundDelivery: delivery,
+		}
+		if t.Product != nil && t.Product.Run.RunID == runID {
+			out.ObservedProduct = t.Product.ID
 		}
 		if _, err = s.event(ctx, tx, id, &runID, ports.ForegroundClosedEvent, out); err != nil {
 			return err

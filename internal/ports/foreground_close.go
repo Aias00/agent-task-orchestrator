@@ -13,13 +13,16 @@ type ForegroundDelivery struct {
 
 // ForegroundClosure binds that declaration to the stopped run observed by ATO.
 type ForegroundClosure struct {
-	Version    int         `json:"version"`
-	ReceiptID  string      `json:"receipt_id"`
-	Source     string      `json:"source"`
-	Actor      PrincipalID `json:"actor"`
-	TaskID     TaskID      `json:"task_id"`
-	RunID      RunID       `json:"run_id"`
-	RunOutcome string      `json:"run_outcome"`
-	RecordedAt float64     `json:"recorded_at"`
+	Version         int         `json:"version"`
+	ReceiptID       string      `json:"receipt_id"`
+	Source          string      `json:"source"`
+	Actor           PrincipalID `json:"actor"`
+	TaskID          TaskID      `json:"task_id"`
+	RunID           RunID       `json:"run_id"`
+	RunOutcome      string      `json:"run_outcome"`
+	InputRevision   Revision    `json:"input_revision,omitempty"`
+	SpecDigest      SHA256      `json:"spec_sha256,omitempty"`
+	ObservedProduct ProductID   `json:"observed_product_id,omitempty"`
+	RecordedAt      float64     `json:"recorded_at"`
 	ForegroundDelivery
 }

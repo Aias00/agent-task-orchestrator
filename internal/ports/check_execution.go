@@ -1,0 +1,37 @@
+package ports
+
+import "context"
+
+const CheckExecutionStartedEvent = "check_execution_started"
+const CheckWaitMaxSeconds = 5
+
+// CheckExecutionTx claims the existing owner-fenced dispatch before executing
+// any command in an acceptance batch.
+type CheckExecutionTx interface {
+	StartCheckExecution(context.Context, CheckRequest, SHA256) error
+}
+
+// CheckExecution is a read-only receipt for one host dispatch.
+type CheckExecution struct {
+	ID          string                `json:"check_id,omitempty"`
+	State       string                `json:"state"`
+	Task        TaskID                `json:"task_id"`
+	Run         RunID                 `json:"run_id,omitempty"`
+	Attempt     Attempt               `json:"attempt,omitempty"`
+	Generation  *Generation           `json:"generation,omitempty"`
+	Class       string                `json:"execution_class,omitempty"`
+	Source      InstanceID            `json:"source_instance,omitempty"`
+	Dispatch    EventID               `json:"dispatch_event_id,omitempty"`
+	Product     *ProductID            `json:"product_id,omitempty"`
+	Input       *Revision             `json:"input_revision,omitempty"`
+	InputDigest SHA256                `json:"input_sha256,omitempty"`
+	Result      *CheckExecutionResult `json:"result,omitempty"`
+}
+
+type CheckExecutionResult struct {
+	Event      EventID    `json:"event_id"`
+	Passed     bool       `json:"passed"`
+	Failure    *ErrorCode `json:"failure,omitempty"`
+	ReceiptIDs []string   `json:"receipt_ids"`
+	Failed     []string   `json:"failed_criteria"`
+}
