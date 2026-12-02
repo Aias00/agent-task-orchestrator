@@ -110,12 +110,19 @@ type VCSFact struct {
 	ObservedAt  time.Time  `json:"observed_at"`
 }
 
+type ExternalDelivery struct {
+	URL   string `json:"url,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
 type VCSReceipt struct {
-	ID      RequestKey `json:"id"`
-	Subject VCSSubject `json:"subject"`
-	State   string     `json:"state"`
-	Reason  string     `json:"reason,omitempty"`
-	Fact    *VCSFact   `json:"fact,omitempty"`
+	ID          RequestKey        `json:"id"`
+	Subject     VCSSubject        `json:"subject"`
+	State       string            `json:"state"`
+	Reason      string            `json:"reason,omitempty"`
+	Fact        *VCSFact          `json:"fact,omitempty"`
+	External    *ExternalDelivery `json:"external,omitempty"`
+	Correlation string            `json:"correlation,omitempty"`
 }
 
 type VCSIntent struct {

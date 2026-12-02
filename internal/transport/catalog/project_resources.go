@@ -20,7 +20,7 @@ func init() {
 		{ports.OpProjectResourceCapture, ports.ScopeControl, "Capture a selected project repository snapshot.", true, ""},
 		{ports.OpProjectResourceRevoke, ports.ScopeControl, "Revoke a resource version and delete its snapshot payload.", true, ""},
 		{ports.OpProjectResourceStatus, ports.ScopeRead, "Read a task preview environment state.", false, ""},
-		{ports.OpProjectResourceAction, ports.ScopeControl, "Prepare, start, stop or clean a task preview environment.", true, ""},
+		{ports.OpProjectResourceAction, ports.ScopeControl, "Stop or clean an existing preview environment or recover a retained receipt.", true, ""},
 		{ports.OpProjectResourceContent, ports.ScopeRead, "Read content from an active task preview.", false, ""},
 	} {
 		m.MCPTool = "ato_" + string(m.Operation)

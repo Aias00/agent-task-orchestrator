@@ -13,7 +13,7 @@ import (
 
 func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequest) (ports.SubmissionReceipt, error) {
 	var out ports.SubmissionReceipt
-	call, cancel := rpc(ctx)
+	call, cancel := context.WithTimeout(ctx, placementTimeout)
 	defer cancel()
 	if req.Foreground && !trustedLocal(c) {
 		return out, api(ports.ErrForbidden)
@@ -48,19 +48,33 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 		}
 		return a.Parent.Submit(ctx, c, req)
 	}
-	repo, err := a.repository(call, c, ports.OpSubmit, req.SpecSource)
-	if err != nil {
-		return out, err
-	}
-	if err := requireSubmissionRepository(repo, req.ExpectedRepository); err != nil {
-		return out, err
-	}
-	args := map[string]any{"repo": repo.Alias, "spec": req.RawSpec}
-	if req.RepoAlias == "" {
-		args["repo"] = repo.Root
-	}
-	if req.SpecDirectory != "" {
-		args["spec_directory"] = req.SpecDirectory
+	workspace := a.workspaceSource(c, req.SpecSource)
+	var repo ports.Repository
+	var requestRepo *ports.Repository
+	args := map[string]any{"spec": req.RawSpec}
+	if workspace {
+		if req.After != "" || req.ExpectedRepository != nil {
+			return out, api(ports.ErrUsage)
+		}
+		if err := a.workspaceAuthorized(call, c, ports.OpSubmit, req.SpecSource); err != nil {
+			return out, err
+		}
+	} else {
+		repo, err = a.repository(call, c, ports.OpSubmit, req.SpecSource)
+		if err != nil {
+			return out, err
+		}
+		if err := requireSubmissionRepository(repo, req.ExpectedRepository); err != nil {
+			return out, err
+		}
+		requestRepo = &repo
+		args["repo"] = repo.Alias
+		if req.RepoAlias == "" {
+			args["repo"] = repo.Root
+		}
+		if req.SpecDirectory != "" {
+			args["spec_directory"] = req.SpecDirectory
+		}
 	}
 	if trustedLocal(c) {
 		args["foreground"] = req.Foreground
@@ -68,9 +82,27 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 	if req.After != "" {
 		args["after_task_id"] = req.After
 	}
-	intent, err := intentFor(c, ports.OpSubmit, req.Key, args, &repo, nil)
+	intent, err := intentFor(c, ports.OpSubmit, req.Key, args, requestRepo, nil)
 	if err != nil {
 		return out, err
+	}
+	if workspace && intent != nil {
+		id, err := newTaskID(c, intent)
+		if err != nil {
+			return out, err
+		}
+		lock, err := atoruntime.WorktreeLockPath(a.StateRoot, id)
+		if err != nil {
+			return out, err
+		}
+		if a.Locks == nil {
+			return out, api(ports.ErrUnsupportedCapability)
+		}
+		lease, err := a.Locks.Acquire(call, lock+".admission", true)
+		if err != nil {
+			return out, err
+		}
+		defer lease.Release()
 	}
 	if parent, ok := a.Parent.(*ParentCommands); ok && intent != nil {
 		// Parent rows also reserve keys for submissions written before the
@@ -85,6 +117,16 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 	}
 	var task ports.TaskRecord
 	var prep ports.RunPreparation
+	var preflight func(context.Context) error
+	var effect func(context.Context) (ports.SubmissionReceipt, error)
+	var recoveringWorkspace bool
+	var materials []string
+	repositoryFor := func(id ports.TaskID) ports.Repository {
+		if workspace {
+			return contract.WorkspaceRepository(a.WorkspaceDir, c.Principal, id)
+		}
+		return repo
+	}
 
 	decode := func(doc ports.JSONDocument) (ports.SubmissionReceipt, error) {
 		var w struct {
@@ -100,7 +142,7 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 		if id == "" {
 			id = w.Data.ID
 		}
-		b, err := a.boundSubmission(call, c, id, repo)
+		b, err := a.boundSubmission(call, c, id, repositoryFor(id))
 		if err != nil {
 			return out, err
 		}
@@ -111,11 +153,25 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 			return out, api(ports.ErrRequestUnresolved)
 		}
 		id := *old.Intent.TaskID
-		b, err := a.boundSubmission(ctx, c, id, repo)
+		b, err := a.boundSubmission(ctx, c, id, repositoryFor(id))
 		if isCode(err, ports.ErrNotFound) {
 			// An interrupted submit may reserve its ID before a task exists.
 			// A retained task must still pass the current task grant.
 			if _, lookupErr := a.Rows.Task(ctx, id); isCode(lookupErr, ports.ErrNotFound) {
+				if workspace {
+					if err := preflight(ctx); err != nil {
+						return out, err
+					}
+					if prep.Task.ID != id {
+						return out, api(ports.ErrBindingChanged)
+					}
+					recoveringWorkspace = true
+					result, err := effect(ctx)
+					if err != nil {
+						return out, contract.Error(ports.ErrRequestUnresolved, &id)
+					}
+					return retain(ctx, a, old.Intent, result)
+				}
 				return out, contract.Error(ports.ErrRequestUnresolved, &id)
 			}
 		}
@@ -139,7 +195,7 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 		}
 		return retain(ctx, a, old.Intent, ports.SubmissionReceipt{Task: b, RunID: &run.Binding.RunID, Detail: launchDetail(l)})
 	}
-	preflight := func(ctx context.Context) error {
+	preflight = func(ctx context.Context) error {
 		if req.After != "" {
 			previous, delegated, err := a.selectTask(ctx, c, ports.OpStatus, targetOf(req.After))
 			if err != nil {
@@ -149,16 +205,22 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 				return api(ports.ErrBindingChanged)
 			}
 		}
+		id, err := newTaskID(c, intent)
+		if err != nil {
+			return err
+		}
+		repo := repositoryFor(id)
 		norm := ports.SpecNormalization{Source: req.SpecSource, Repository: repo}
-		spec, err := a.Codec.NormalizeTask(ctx, norm)
+		var spec ports.FrozenSpec
+		if workspace {
+			spec, materials, err = a.workspaceSpec(req.SpecSource, repo)
+		} else {
+			spec, err = a.Codec.NormalizeTask(ctx, norm)
+		}
 		if err != nil {
 			return err
 		}
 		if err = a.preflight(ctx, spec); err != nil {
-			return err
-		}
-		id, err := newTaskID(c, intent)
-		if err != nil {
 			return err
 		}
 		run, err := contract.NewID("run")
@@ -188,13 +250,24 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 		prep = ports.RunPreparation{Task: b, RunID: ports.RunID(run), Kind: ports.RunInitial, Frozen: spec, Request: intent}
 		return nil
 	}
-	effect := func(ctx context.Context) (ports.SubmissionReceipt, error) {
+	effect = func(ctx context.Context) (ports.SubmissionReceipt, error) {
+		if workspace {
+			if err := a.CreateWorkspace(ctx, prep.Task.Repository); err != nil {
+				return out, err
+			}
+		}
 		wt, err := a.Worktrees.Create(ctx, prep.Task, prep.Frozen)
+		if recoveringWorkspace && isCode(err, ports.ErrBusy) {
+			wt, err = a.Worktrees.Verify(ctx, wt)
+			if err == nil && (wt.Head == nil || *wt.Head != prep.Frozen.Base) {
+				err = api(ports.ErrBindingChanged)
+			}
+		}
 		if err != nil {
 			return out, err
 		}
 		task.Worktree, prep.Worktree = &wt, &wt
-		creation := ports.TaskCreation{Task: task, Run: &prep}
+		creation := ports.TaskCreation{Task: task, Run: &prep, InitialMaterials: materials, Submitter: c}
 		if req.After != "" {
 			creation.Run = nil
 			creation.Followup = &ports.FollowupIntent{After: req.After, Run: prep.RunID, Version: a.FollowupVersion,
@@ -267,7 +340,7 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 	if req.LegacyTimeoutSeconds != nil && *req.LegacyTimeoutSeconds < 0 {
 		return out, api(ports.ErrUsage)
 	}
-	call, cancel := rpc(ctx)
+	call, cancel := context.WithTimeout(ctx, placementTimeout)
 	defer cancel()
 	t, other, err := a.selectTask(call, c, ports.OpResume, req.Target)
 	if err != nil {

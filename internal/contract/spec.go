@@ -600,6 +600,12 @@ func ValidationPreview(spec ports.FrozenSpec, request ports.SpecNormalization) (
 	if spec.Contract.ValidationScope != "" {
 		addValidationPreview(preview, spec.Contract)
 	}
+	if spec.Repo.Root == "" {
+		delete(preview, "repo")
+		delete(preview, "base_commit")
+		delete(preview, "spec_sha256")
+		preview["workspace"] = true
+	}
 	if spec.Reviewer == nil {
 		return Encode(preview)
 	}

@@ -534,9 +534,10 @@ func redact(data []byte, secrets []string, replacement string) []byte {
 }
 
 func containsSecret(doc []byte, secrets []string) bool {
-	if !bytes.Equal(doc, Redact(doc, secrets)) {
-		return true
-	}
+	return !bytes.Equal(doc, Redact(doc, secrets)) || containsEncodedSecret(doc, secrets)
+}
+
+func containsEncodedSecret(doc []byte, secrets []string) bool {
 	var value any
 	if json.Unmarshal(doc, &value) == nil {
 		encoded, err := contract.Encode(value)

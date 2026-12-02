@@ -3,12 +3,15 @@ package integrationtests
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"fmt"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/cli"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
@@ -147,6 +150,51 @@ type failIngressStart struct{ ports.IngressStore }
 
 func (failIngressStart) StartIngress(context.Context, ports.IngressAttempt) error {
 	return contract.Error(ports.ErrBusy, nil)
+}
+
+type ingressStartHook struct {
+	ports.IngressStore
+	onStart func()
+}
+
+func (h ingressStartHook) StartIngress(ctx context.Context, attempt ports.IngressAttempt) error {
+	h.onStart()
+	return h.IngressStore.StartIngress(ctx, attempt)
+}
+
+func TestLifecycleIssueCreationWaitsForIngressWriter(t *testing.T) {
+	local := newLocal(t)
+	f := newIssueWorkbench(t, local)
+	must(t, f.journal.EnsureIngress(f.ctx))
+	db, err := sql.Open("sqlite", sqlite.RequestPath(f.path))
+	must(t, err)
+	defer db.Close()
+	conn, err := db.Conn(f.ctx)
+	must(t, err)
+	defer conn.Close()
+	_, err = conn.ExecContext(f.ctx, "BEGIN IMMEDIATE")
+	must(t, err)
+	released := make(chan error, 1)
+	f.gw.Backend.Ingress = ingressStartHook{f.journal, func() {
+		time.AfterFunc(200*time.Millisecond, func() {
+			_, err := conn.ExecContext(f.ctx, "ROLLBACK")
+			released <- err
+		})
+	}}
+	result := f.call(t, "POST", "/api/v1/issues", "issue-during-audit-write",
+		map[string]any{"project_id": f.project.ID, "title": "Fixture", "objective": "Prove the audit reservation survives brief write contention"})
+	select {
+	case err := <-released:
+		must(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the ingress writer fixture was not released")
+	}
+	requireReply(t, result, "")
+	a, err := f.journal.ReadIngress(f.ctx, result.IngressID)
+	must(t, err)
+	if a.Principal != "fixture" || a.Outcome != "accepted" || a.Finished == nil {
+		t.Fatalf("issue ingress was not durably settled: %+v", a)
+	}
 }
 
 func TestLifecycleUnavailableReservationBlocksSubmission(t *testing.T) {

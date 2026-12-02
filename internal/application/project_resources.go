@@ -78,6 +78,9 @@ func (a *Projects) CaptureResource(ctx context.Context, caller ports.Caller, key
 	if prior != nil {
 		return *prior, nil
 	}
+	if q.Preview != "" && !a.LegacyBusiness {
+		return out, api(ports.ErrUnsupportedCapability)
+	}
 	repo, declaration, snapshot, err := a.captureResource(ctx, caller, q)
 	if err != nil {
 		return out, err
@@ -392,6 +395,7 @@ func (a *Projects) ResourceEnvironment(ctx context.Context, caller ports.Caller,
 	if !teardown && action != ports.ResourcePrepare && action != ports.ResourceStart {
 		return out, api(ports.ErrUsage)
 	}
+	retired := !teardown && !a.LegacyBusiness
 	body := []any{target, action}
 	var intent *resourceEffect
 	var digest ports.SHA256
@@ -424,6 +428,9 @@ func (a *Projects) ResourceEnvironment(ctx context.Context, caller ports.Caller,
 			}
 			return nil
 		}
+		if retired {
+			return api(ports.ErrUnsupportedCapability)
+		}
 		if !teardown && current.Summary.Revoked {
 			return api(ports.ErrForbidden)
 		}
@@ -453,7 +460,7 @@ func (a *Projects) ResourceEnvironment(ctx context.Context, caller ports.Caller,
 		if !sameResourceNode(nodeTarget.Placement, intent.Placement) || resource.Repo != intent.Repository || resource.Summary.Digest != intent.Snapshot {
 			return api(ports.ErrBindingChanged)
 		}
-		readOnly = !record.Equal(nodeTarget.Placement, intent.Placement) || !teardown && resource.Summary.Revoked
+		readOnly = retired || !record.Equal(nodeTarget.Placement, intent.Placement) || !teardown && resource.Summary.Revoked
 		if !teardown && !readOnly {
 			var err error
 			entries, err = tx.ResourceEntries(target.Resource)
@@ -466,7 +473,9 @@ func (a *Projects) ResourceEnvironment(ctx context.Context, caller ports.Caller,
 	}
 	if readOnly && intent.Phase == "prepared" {
 		code := ports.ErrBindingChanged
-		if resource.Summary.Revoked {
+		if retired {
+			code = ports.ErrUnsupportedCapability
+		} else if resource.Summary.Revoked {
 			code = ports.ErrForbidden
 		}
 		return out, a.rejectUnissuedEnvironment(ctx, caller, target.Project, key, body, digest, api(code))
@@ -616,6 +625,9 @@ func (a *Projects) PreviewContent(ctx context.Context, caller ports.Caller, targ
 	resource, err := a.authorizedEnvironment(ctx, caller, &target, ports.OpProjectResourceContent, false)
 	if err != nil {
 		return out, err
+	}
+	if !a.LegacyBusiness {
+		return out, api(ports.ErrUnsupportedCapability)
 	}
 	return a.ResourceNode.Content(ctx, target, resource, path)
 }

@@ -191,7 +191,7 @@ func (s *Service) NewHandler() http.Handler {
 	api := &auth.Boundary{ConfigSource: s.currentConfig, Handler: inner, Reject: s.reject}
 	browser := taskBrowser{service: s, basePath: basePath}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.Gateway.Backend.Projects != nil && (r.URL.Path == workbenchPath || strings.HasPrefix(r.URL.Path, workbenchPath+"/")) {
+		if (s.Gateway.Backend.Projects != nil || !s.Cluster && s.Ops[ports.OpSubmit].Operation != "") && (r.URL.Path == workbenchPath || strings.HasPrefix(r.URL.Path, workbenchPath+"/")) {
 			browser.serveWorkbench(w, r)
 			return
 		}

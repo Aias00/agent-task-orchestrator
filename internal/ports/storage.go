@@ -36,9 +36,11 @@ type TaskRows interface {
 }
 
 type TaskCreation struct {
-	Task     TaskRecord
-	Run      *RunPreparation // nil for separately admitted DAG members and queued follow-ups.
-	Followup *FollowupIntent
+	Task             TaskRecord
+	Run              *RunPreparation // nil for separately admitted DAG members and queued follow-ups.
+	Followup         *FollowupIntent
+	InitialMaterials []string
+	Submitter        Caller
 }
 
 type FollowupIntent struct {

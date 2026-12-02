@@ -3,13 +3,8 @@ package cli
 import (
 	"context"
 	"flag"
-	"fmt"
-	"net"
-	"os"
-	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/cluster"
@@ -22,156 +17,18 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/ingress"
-	"github.com/Aias00/agent-task-orchestrator/internal/vcs"
-	"github.com/Aias00/agent-task-orchestrator/internal/webhook"
 )
 
-type triggerDelegation struct {
-	Publisher  ports.PrincipalID `json:"publisher"`
-	Executor   ports.PrincipalID `json:"executor"`
-	Repository ports.RepoAlias   `json:"repository"`
-	Action     string            `json:"action"`
-}
-
-type automationConfig struct {
-	Delegations  []triggerDelegation                 `json:"trigger_delegations,omitempty"`
-	Control      string                              `json:"control_id"`
-	Remotes      map[string]vcs.Remote               `json:"remotes"`
-	Sources      map[string]webhook.AutomationSource `json:"sources"`
-	AllowedHosts []string                            `json:"allowed_hosts,omitempty"`
-}
-
-type automationSettings struct {
-	delegations     []triggerDelegation
-	control         string
-	remotes         map[string]*vcs.Client
-	ingress         webhook.AutomationIngress
-	credentialNames []string
-}
-
-func loadAutomation(path string) (out automationSettings, err error) {
-	var raw automationConfig
-	if err := readConfig(path, &raw); err != nil || !contract.ValidToken(raw.Control) {
-		return out, contract.Error(ports.ErrInvalidServerConfig, nil)
+func readHistoricalControl(path string) (string, error) {
+	var config map[string]any
+	if err := readConfig(path, &config); err != nil {
+		return "", err
 	}
-	for _, grant := range raw.Delegations {
-		if (grant.Publisher != "@local" && !contract.ValidAlias(string(grant.Publisher))) ||
-			!contract.ValidAlias(string(grant.Executor)) || grant.Publisher == grant.Executor ||
-			!contract.ValidAlias(string(grant.Repository)) ||
-			!slices.Contains([]string{"create", "remind", "resume"}, grant.Action) {
-			return out, contract.Error(ports.ErrInvalidServerConfig, nil)
-		}
+	id, _ := config["control_id"].(string)
+	if !contract.ValidToken(id) {
+		return "", contract.Error(ports.ErrInvalidServerConfig, nil)
 	}
-	out.delegations = raw.Delegations
-	out.control, out.remotes = raw.Control, map[string]*vcs.Client{}
-	out.ingress.Sources = map[string]webhook.AutomationSource{}
-	out.ingress.Slots = make(chan struct{}, 32)
-	if len(raw.AllowedHosts) != 0 {
-		out.ingress.AllowedHosts = make(map[string]bool, len(raw.AllowedHosts))
-		for _, host := range raw.AllowedHosts {
-			if host == "" || host != strings.ToLower(host) || strings.ContainsFunc(host, func(r rune) bool {
-				return unicode.IsSpace(r) || unicode.IsControl(r)
-			}) {
-				return out, contract.Error(ports.ErrInvalidServerConfig, nil)
-			}
-			out.ingress.AllowedHosts[host] = true
-		}
-	}
-	for name, remote := range raw.Remotes {
-		if !contract.ValidAlias(name) {
-			return out, contract.Error(ports.ErrInvalidServerConfig, nil)
-		}
-		for _, key := range []string{remote.ReadTokenEnv, remote.WriteTokenEnv} {
-			if key == "" {
-				continue
-			}
-			if !contract.ValidAlias(key) || os.Getenv(key) == "" {
-				return out, contract.Error(ports.ErrInvalidServerConfig, nil)
-			}
-			out.credentialNames = append(out.credentialNames, key)
-		}
-		r, err := vcs.NewClient(remote, os.Getenv(remote.ReadTokenEnv), os.Getenv(remote.WriteTokenEnv))
-		if err != nil {
-			return out, err
-		}
-		out.remotes[name] = r
-	}
-	for name, source := range raw.Sources {
-		s, err := webhook.LoadAutomationSource(name, source)
-		if err != nil {
-			return out, err
-		}
-		out.ingress.Sources[name] = s
-		out.credentialNames = append(out.credentialNames, s.SecretEnv)
-	}
-	return out, nil
-}
-
-func (a automationSettings) wire(gw *gateway.Gateway, cfg auth.Config) (webhook.AutomationIngress, error) {
-	app := gw.Backend.Projects
-	if app == nil {
-		return a.ingress, contract.Error(ports.ErrUnsupportedVersion, nil)
-	}
-	control := app.Repository.Control()
-	if control.ID != a.control {
-		return a.ingress, contract.Error(ports.ErrBindingChanged, nil)
-	}
-	app.Remotes, app.TriggerSourceCurrent = a.remotes, a.ingress.Binding
-	if app.TriggerGrantCurrent == nil {
-		app.TriggerGrantCurrent = host.ProjectTriggerGrant(cfg)
-	}
-	app.TriggerDelegationCurrent = func(publisher, executor ports.Caller, repo ports.RepoAlias, action string) bool {
-		return slices.Contains(a.delegations, triggerDelegation{Publisher: publisher.Principal, Executor: executor.Principal, Repository: repo, Action: action})
-	}
-	gw.Backend.Automation = true
-	a.ingress.Receiver = app
-	return a.ingress, nil
-}
-
-func wireLocalAutomation(ctx context.Context, opts Options, path string, cfg auth.Config) (webhook.AutomationIngress, error) {
-	var empty webhook.AutomationIngress
-	if path == "" {
-		return empty, nil
-	}
-	if opts.Host == nil || opts.Host.App == nil || opts.Host.App.NodeStore {
-		return empty, contract.Error(ports.ErrUnsupportedCapability, nil)
-	}
-	a, err := loadAutomation(path)
-	if err != nil {
-		return empty, err
-	}
-	opts.Host.ProtectCredentials(a.credentialNames)
-	if err := opts.Host.OpenProjects(ctx, a.control, cfg); err != nil {
-		return empty, err
-	}
-	return a.wire(opts.Gateway, cfg)
-}
-
-func automationWorker(ctx context.Context, opts Options, gw *gateway.Gateway) func() {
-	app := gw.Backend.Projects
-	if app == nil {
-		return func() {}
-	}
-	run, stop := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		tick := time.NewTicker(time.Second)
-		defer tick.Stop()
-		for run.Err() == nil {
-			if err := app.AdvanceTriggers(run); err != nil && run.Err() == nil {
-				code := envelope.FromError(err).Error.Code
-				if code != ports.ErrRuntimeDraining {
-					_, _ = fmt.Fprintln(opts.Err, code)
-				}
-			}
-			select {
-			case <-run.Done():
-			case <-tick.C:
-			}
-		}
-	}()
-	return func() { stop(); <-done }
+	return id, nil
 }
 
 func runAutomation(ctx context.Context, opts Options, argv []string) int {
@@ -181,66 +38,46 @@ func runAutomation(ctx context.Context, opts Options, argv []string) int {
 	}
 	action := argv[0]
 	op := ports.Operation(strings.ReplaceAll(action, "-", "_"))
-	_, operation := catalog.AutomationOperations[op]
-	if !operation && action != "migrate" && action != "drain" && action != "disable" && action != "serve-webhooks" &&
-		action != "advance" && action != "bootstrap" && action != "principal-put" && action != "member-put" &&
+	_, operation := catalog.HistoricalOperations[op]
+	if !operation && action != "migrate" && action != "drain" && action != "disable" &&
+		action != "bootstrap" && action != "principal-put" && action != "member-put" &&
 		action != "issue-create" && action != "issue-assign" && action != "issue-link" && action != "issue-timeline" {
 		return bad()
 	}
 	fs := flag.NewFlagSet("automation "+action, flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
-	config := fs.String("config", "", "Automation config file")
+	config := fs.String("config", "", "Existing collaboration control configuration")
 	server := fs.String("server-config", "", "Local task server config")
 	controller := fs.String("cluster-config", "", "Cluster controller config")
 	input := fs.String("input", "", "JSON object file")
-	const defaultWebhookListen = "127.0.0.1:8789"
-	listen := fs.String("listen", defaultWebhookListen, "Webhook TCP address (loopback IP required without TLS)")
 	retain := fs.Bool("retain-unresolved", false, "Keep unresolved receipts when disabling collaboration writes")
-	var uds, cert, key string
-	var noWorker bool
-	if action == "serve-webhooks" {
-		fs.StringVar(&uds, "uds", "", "Webhook Unix domain socket path")
-		fs.StringVar(&cert, "tls-cert", "", "Webhook TLS certificate file")
-		fs.StringVar(&key, "tls-key", "", "Webhook TLS private key file")
-		fs.BoolVar(&noWorker, "no-worker", false, "Skip the local automation worker")
-	}
-	if fs.Parse(argv[1:]) != nil || fs.NArg() != 0 || *config == "" || *server != "" && *controller != "" || *retain && action != "disable" {
+	if fs.Parse(argv[1:]) != nil || fs.NArg() != 0 || *server != "" && *controller != "" || *retain && action != "disable" {
 		return bad()
 	}
-	if action == "serve-webhooks" {
-		var emptyPath bool
-		fs.Visit(func(f *flag.Flag) {
-			switch f.Name {
-			case "uds", "tls-cert", "tls-key":
-				emptyPath = emptyPath || f.Value.String() == ""
-			}
-		})
-		if emptyPath || (cert == "") != (key == "") || uds != "" && (cert != "" || *listen != defaultWebhookListen) {
-			return bad()
-		}
-		if uds == "" {
-			host, _, err := net.SplitHostPort(*listen)
-			if err != nil || cert == "" && !net.ParseIP(host).IsLoopback() {
-				return bad()
-			}
-		}
+	var control struct {
+		ID string `json:"control_id"`
 	}
-	a, err := loadAutomation(*config)
-	if err != nil {
-		return emit(opts, envelope.FromError(err))
+	if *config != "" {
+		// Read only the control binding. Legacy sources and credentials
+		// are not opened for historical operations.
+		var err error
+		control.ID, err = readHistoricalControl(*config)
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
 	}
 	c := auth.LocalCaller()
 	gw := opts.Gateway
-	var hooks webhook.AutomationIngress
 	var repos map[ports.RepoAlias]ports.Repository
 	var cfg auth.Config
+	var err error
 	if *controller != "" {
 		cc, err := loadController(ctx, *controller)
 		if err != nil {
 			return emit(opts, envelope.FromError(err))
 		}
 		defer cc.Store.Pool.Close()
-		if string(cc.Store.Cluster) != a.control {
+		if control.ID != "" && string(cc.Store.Cluster) != control.ID {
 			return emit(opts, envelope.Fail(ports.ErrBindingChanged, "", nil))
 		}
 		switch action {
@@ -269,7 +106,7 @@ func runAutomation(ctx context.Context, opts Options, argv []string) int {
 		gw = &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Authorizer: service.Auth, Ingress: cc.Store}}
 		cfg = cc.Auth
 		p, ok := cfg.Principals[cfg.StdioPrincipal]
-		if !ok && action != "advance" && action != "serve-webhooks" && action != "principal-put" {
+		if !ok && action != "principal-put" {
 			return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 		}
 		c, ctx = auth.NetworkCaller(p, ports.OriginMCP, ports.ClusterAuthority), auth.WithPrincipal(ctx, p)
@@ -277,22 +114,21 @@ func runAutomation(ctx context.Context, opts Options, argv []string) int {
 		if err != nil {
 			return emit(opts, envelope.FromError(err))
 		}
-		hooks, err = a.wire(gw, cfg)
-		if err != nil {
-			return emit(opts, envelope.FromError(err))
-		}
 	} else {
 		if opts.Host == nil {
 			return bad()
 		}
+		if control.ID == "" {
+			control.ID = host.LocalProjectControl()
+		}
 		db := opts.Host.Layout.TasksDB
 		switch action {
 		case "migrate":
-			return emitValue(opts, nil, sqlite.MigrateProjects(ctx, db, a.control))
+			return emitValue(opts, nil, sqlite.MigrateProjects(ctx, db, control.ID))
 		case "drain":
-			return emitValue(opts, nil, sqlite.DrainProjects(ctx, db, a.control))
+			return emitValue(opts, nil, sqlite.DrainProjects(ctx, db, control.ID))
 		case "disable":
-			return emitValue(opts, nil, sqlite.DowngradeProjects(ctx, db, a.control, *retain))
+			return emitValue(opts, nil, sqlite.DowngradeProjects(ctx, db, control.ID, *retain))
 		}
 		if *server != "" {
 			cfg, err = LoadServerConfig(ctx, *server)
@@ -303,22 +139,12 @@ func runAutomation(ctx context.Context, opts Options, argv []string) int {
 				return emit(opts, envelope.FromError(err))
 			}
 		}
-		hooks, err = wireLocalAutomation(ctx, opts, *config, cfg)
-		if err != nil {
+		if err := opts.Host.OpenProjects(ctx, control.ID, cfg); err != nil {
 			return emit(opts, envelope.FromError(err))
 		}
 		repos = opts.Host.Queries.Repos
 	}
 	app := gw.Backend.Projects
-	switch action {
-	case "advance":
-		return emitValue(opts, nil, app.AdvanceTriggers(ctx))
-	case "serve-webhooks":
-		if !noWorker {
-			defer automationWorker(ctx, opts, gw)()
-		}
-		return serveRole(ctx, opts, *listen, uds, cert, key, hooks)
-	}
 	var args map[string]any
 	if *input != "" {
 		if err := readConfig(*input, &args); err != nil {

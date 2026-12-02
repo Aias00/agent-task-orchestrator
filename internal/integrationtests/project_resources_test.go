@@ -106,7 +106,7 @@ func TestProjectResourcesSnapshotAndEnvironment(t *testing.T) {
 	must(t, err)
 	t.Cleanup(func() { must(t, store.Close()) })
 	node := projectenv.Node{ID: "local", Root: filepath.Join(f.root, "project-environments")}
-	projects := &application.Projects{Repository: store, ResourceAuth: f.gw.Backend.Authorizer,
+	projects := &application.Projects{LegacyBusiness: true, Repository: store, ResourceAuth: f.gw.Backend.Authorizer,
 		Tasks: application.NativeProjectTasks{Authorizer: f.gw.Backend.Authorizer, Backend: f.app}, ResourceNode: node}
 	f.gw.Backend.Resources = projects
 	operator := auth.LocalCaller()

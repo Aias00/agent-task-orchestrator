@@ -49,11 +49,17 @@ func checkProjectRepo(tx ports.ProjectReadTx, project ports.ProjectID, alias por
 }
 
 func (a *Projects) SaveTemplate(ctx context.Context, c ports.Caller, key ports.RequestKey, v ports.IssueTemplate) (out ports.IssueTemplate, err error) {
-	if !validText(v.Name, 256, true) || !validText(v.Objective, 65536, true) || v.Repository == "" || len(v.Spec) == 0 {
+	if !validText(v.Name, 256, true) || !validText(v.Objective, 65536, true) || len(v.Spec) == 0 ||
+		v.Repository == "" && (c.Authority != ports.LocalAuthority || v.Node != nil) {
 		return out, api(ports.ErrUsage)
 	}
 	if v.Spec, err = validateDraftSpec(v.Repository, v.Node, v.Spec); err != nil {
 		return out, err
+	}
+	if v.Repository == "" {
+		if _, _, err := contract.NormalizeWorkspace(ports.SpecSource{RawSpec: v.Spec}, ports.Repository{}); err != nil {
+			return out, err
+		}
 	}
 	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
 		if err := a.projectRole(tx, c, v.Project, ports.IssueAdmin); err != nil {

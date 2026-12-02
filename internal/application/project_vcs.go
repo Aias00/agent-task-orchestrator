@@ -8,8 +8,24 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/vcs"
 )
+
+// LegacyVCS is the adapter used by historical provider compatibility tests.
+// The Go control plane stores and reads delivery results without supplying one.
+type LegacyVCS interface {
+	Alias() ports.RepoAlias
+	Binding() ports.SHA256
+	CanRead(ports.PrincipalID) bool
+	CanWrite(ports.PrincipalID, string) bool
+	ValidBranch(string) bool
+	VerifyHead(context.Context, ports.VCSSubject) error
+	Inspect(context.Context, ports.VCSSubject, int64) (ports.VCSFact, error)
+	Find(context.Context, ports.VCSSubject, string) (*ports.VCSFact, error)
+	Create(context.Context, ports.VCSSubject, string, string, string) (ports.VCSFact, error)
+	Rejected(error) bool
+	CreateValidationRejected(error) bool
+	WriteDenied(error) bool
+}
 
 type VCSWriteRequest struct {
 	Key     ports.RequestKey `json:"request_id"`
@@ -18,19 +34,22 @@ type VCSWriteRequest struct {
 	Body    string           `json:"body,omitempty"`
 }
 
-func (a *Projects) vcsRemote(c ports.Caller, s ports.VCSSubject, write bool) (*vcs.Client, error) {
+func (a *Projects) vcsRemote(c ports.Caller, s ports.VCSSubject, write bool) (LegacyVCS, error) {
+	r := a.Remotes[s.Remote]
+	if r == nil {
+		return nil, api(ports.ErrForbidden)
+	}
 	if !contract.ValidID(string(s.Root), "task") || s.Child != nil && !contract.ValidID(string(*s.Child), "task") ||
-		!vcs.ValidBranch(s.Head) || !vcs.ValidBranch(s.Base) || s.Head == s.Base || !contract.ValidOID(s.Commit) {
+		!r.ValidBranch(s.Head) || !r.ValidBranch(s.Base) || s.Head == s.Base || !contract.ValidOID(s.Commit) {
 		return nil, api(ports.ErrUsage)
 	}
-	r := a.Remotes[s.Remote]
-	if r == nil || !r.CanRead(c.Principal) || write && !r.CanWrite(c.Principal, s.Base) {
+	if !r.CanRead(c.Principal) || write && !r.CanWrite(c.Principal, s.Base) {
 		return nil, api(ports.ErrForbidden)
 	}
 	return r, nil
 }
 
-func (a *Projects) vcsAllowed(tx ports.ProjectReadTx, c ports.Caller, s ports.VCSSubject, r *vcs.Client, write bool) error {
+func (a *Projects) vcsAllowed(tx ports.ProjectReadTx, c ports.Caller, s ports.VCSSubject, r LegacyVCS, write bool) error {
 	access := ports.IssueRead
 	if write {
 		access = ports.IssueWrite
@@ -49,7 +68,7 @@ func (a *Projects) vcsAllowed(tx ports.ProjectReadTx, c ports.Caller, s ports.VC
 	if err != nil {
 		return err
 	}
-	if !slices.Contains(p.Repositories, r.Remote.Alias) {
+	if !slices.Contains(p.Repositories, r.Alias()) {
 		return api(ports.ErrForbidden)
 	}
 	link, err := tx.PrimaryLink(a.Repository.Control(), s.Root)
@@ -59,7 +78,7 @@ func (a *Projects) vcsAllowed(tx ports.ProjectReadTx, c ports.Caller, s ports.VC
 	return err
 }
 
-func (a *Projects) vcsAuthorize(ctx context.Context, c ports.Caller, s ports.VCSSubject, r *vcs.Client, write bool) error {
+func (a *Projects) vcsAuthorize(ctx context.Context, c ports.Caller, s ports.VCSSubject, r LegacyVCS, write bool) error {
 	if a.Tasks == nil {
 		return api(ports.ErrUnsupportedCapability)
 	}
@@ -81,10 +100,10 @@ func (a *Projects) vcsAuthorize(ctx context.Context, c ports.Caller, s ports.VCS
 	if repos, ok := a.Tasks.(interface {
 		CheckProjectTaskRepo(context.Context, ports.Caller, ports.TaskBinding, ports.Operation, ports.RepoAlias) error
 	}); ok {
-		if err := repos.CheckProjectTaskRepo(ctx, c, b, op, r.Remote.Alias); err != nil {
+		if err := repos.CheckProjectTaskRepo(ctx, c, b, op, r.Alias()); err != nil {
 			return err
 		}
-	} else if b.Repository.Alias != r.Remote.Alias {
+	} else if b.Repository.Alias != r.Alias() {
 		return api(ports.ErrBindingChanged)
 	}
 	return a.Repository.Read(ctx, run)
@@ -93,6 +112,9 @@ func (a *Projects) vcsAuthorize(ctx context.Context, c ports.Caller, s ports.VCS
 // BindVCS associates an observed pull request with a task. RefreshVCS updates
 // the observation as the platform reports new CI and merge evidence.
 func (a *Projects) BindVCS(ctx context.Context, c ports.Caller, key ports.RequestKey, s ports.VCSSubject, number int64) (out ports.VCSReceipt, err error) {
+	if !a.LegacyBusiness {
+		return ports.VCSReceipt{}, api(ports.ErrUnsupportedCapability)
+	}
 	if !contract.ValidRequestKey(string(key)) {
 		return out, api(ports.ErrUsage)
 	}
@@ -142,6 +164,9 @@ func (a *Projects) BindVCS(ctx context.Context, c ports.Caller, key ports.Reques
 }
 
 func (a *Projects) CreateVCS(ctx context.Context, c ports.Caller, q VCSWriteRequest) (out ports.VCSReceipt, err error) {
+	if !a.LegacyBusiness {
+		return ports.VCSReceipt{}, api(ports.ErrUnsupportedCapability)
+	}
 	if !contract.ValidRequestKey(string(q.Key)) || !validText(q.Title, 256, true) || !validText(q.Body, 65536, false) ||
 		strings.Contains(q.Body, "<!-- ato-vcs:") {
 		return out, api(ports.ErrUsage)
@@ -202,10 +227,29 @@ func (a *Projects) CreateVCS(ctx context.Context, c ports.Caller, q VCSWriteRequ
 }
 
 func (a *Projects) ReconcileVCS(ctx context.Context, c ports.Caller, id ports.RequestKey) (ports.VCSReceipt, error) {
+	if !a.LegacyBusiness {
+		d, err := a.historicalVCS(ctx, c, id)
+		if err != nil || !d.Issued || !unsettledDelivery(d.Receipt.State) {
+			return d.Receipt, err
+		}
+		subject := d.Receipt.Subject
+		err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
+			return a.projectRole(tx, c, subject.Project, ports.IssueAdmin)
+		})
+		if err == nil {
+			_, err = a.Tasks.AuthorizeTask(ctx, c, ports.TaskTarget{TaskID: subject.Root, ChildTaskID: subject.Child}, ports.OpResume)
+		}
+		if err == nil {
+			d.Receipt.Correlation = d.Marker
+		} else if !accessDenied(err) {
+			return ports.VCSReceipt{}, err
+		}
+		return d.Receipt, nil
+	}
 	return a.advanceVCS(ctx, c, id, true)
 }
 
-func (a *Projects) readVCS(ctx context.Context, c ports.Caller, id ports.RequestKey) (d ports.VCSIntent, remote *vcs.Client, err error) {
+func (a *Projects) readVCS(ctx context.Context, c ports.Caller, id ports.RequestKey) (d ports.VCSIntent, remote LegacyVCS, err error) {
 	err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
 		var err error
 		d, err = tx.VCSIntent(id)
@@ -329,10 +373,10 @@ func (a *Projects) advanceVCS(ctx context.Context, c ports.Caller, id ports.Requ
 	return out, nil
 }
 
-func (a *Projects) sendVCS(ctx context.Context, c ports.Caller, r *vcs.Client, d ports.VCSIntent, marker string) (string, string, *ports.VCSFact) {
+func (a *Projects) sendVCS(ctx context.Context, c ports.Caller, r LegacyVCS, d ports.VCSIntent, marker string) (string, string, *ports.VCSFact) {
 	s := d.Receipt.Subject
 	if err := r.VerifyHead(ctx, s); err != nil {
-		if isCode(err, ports.ErrBindingChanged) || vcs.Rejected(err) {
+		if isCode(err, ports.ErrBindingChanged) || r.Rejected(err) {
 			return "failed", "remote_head_unavailable", nil
 		}
 		return "pending", "remote_read_unavailable", nil
@@ -372,10 +416,10 @@ func (a *Projects) sendVCS(ctx context.Context, c ports.Caller, r *vcs.Client, d
 	}
 	f, err := r.Create(ctx, s, d.Title, d.Body, marker)
 	if err != nil {
-		if vcs.CreateValidationRejected(err) {
+		if r.CreateValidationRejected(err) {
 			return "failed", "external_validation_rejected", nil
 		}
-		if vcs.WriteDenied(err) {
+		if r.WriteDenied(err) {
 			return "failed", "external_write_denied", nil
 		}
 		// A duplicate or a proxy error can race the original accepted POST.
@@ -386,6 +430,9 @@ func (a *Projects) sendVCS(ctx context.Context, c ports.Caller, r *vcs.Client, d
 }
 
 func (a *Projects) RefreshVCS(ctx context.Context, c ports.Caller, id ports.RequestKey) (ports.VCSReceipt, error) {
+	if !a.LegacyBusiness {
+		return ports.VCSReceipt{}, api(ports.ErrUnsupportedCapability)
+	}
 	d, r, err := a.readVCS(ctx, c, id)
 	if err != nil {
 		return ports.VCSReceipt{}, err
@@ -453,7 +500,13 @@ func (a *Projects) IssueVCS(ctx context.Context, c ports.Caller, issue ports.Iss
 		return nil, err
 	}
 	for _, r := range candidates {
-		d, _, err := a.readVCS(ctx, c, r.ID)
+		var d ports.VCSIntent
+		var err error
+		if a.LegacyBusiness {
+			d, _, err = a.readVCS(ctx, c, r.ID)
+		} else {
+			d, err = a.historicalVCS(ctx, c, r.ID)
+		}
 		if err == nil {
 			out = append(out, d.Receipt)
 		} else if !accessDenied(err) && !isCode(err, ports.ErrBindingChanged) {

@@ -119,3 +119,30 @@ func TestCodexPlacementDoesNotProbeUnselectedSandbox(t *testing.T) {
 		t.Fatalf("reviewer probes = %v", probes)
 	}
 }
+
+func TestPlacementProbesOnlySelectedAgents(t *testing.T) {
+	root := t.TempDir()
+	executable := filepath.Join(root, "fixture")
+	if err := os.WriteFile(executable, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var probes []ports.SandboxRequest
+	a := Adapter{Config: Config{Env: []string{}, Executables: map[ports.ProviderKind]string{
+		ports.ProviderCodex: executable, ports.ProviderClaude: executable, ports.ProviderCursor: executable,
+	}}, Exec: platform.Executor{}, Inspector: platform.Inspector{}, Sandbox: migrationSandbox{
+		diagnose: func(req ports.SandboxRequest) ports.CapabilityDiagnostic {
+			probes = append(probes, req)
+			available := false
+			return ports.CapabilityDiagnostic{Available: &available}
+		},
+	}}
+	spec := ports.FrozenSpec{Contract: ports.WorkerContract{Agent: ports.AgentSelection{Kind: ports.ProviderCodex}}}
+	if err := a.ValidatePlacement(t.Context(), spec, false); err != nil || len(probes) != 0 {
+		t.Fatalf("Codex placement: err=%v sandbox probes=%v", err, probes)
+	}
+	spec.Reviewer = &ports.ReviewerConfig{Agent: ports.AgentSelection{Kind: ports.ProviderClaude}}
+	if err := a.ValidatePlacement(t.Context(), spec, false); err == nil || len(probes) != 1 ||
+		probes[0].Provider != ports.ProviderClaude || probes[0].Role != ports.ProcessReviewer {
+		t.Fatalf("unavailable selected reviewer: err=%v sandbox probes=%v", err, probes)
+	}
+}

@@ -63,7 +63,7 @@ func Run(ctx context.Context, opts Options, argv []string) int {
 		return traceFlags(ctx, opts, argv[1:])
 	case "run":
 		return localSpec(ctx, opts, argv[1:], true)
-	case "list", "status", "task-surface", "stop", "resume", "inbox", "answer", "accept", "decision-receipt", "resolve", "recover", "input-add", "input-list", "receipts", "receipt-ack":
+	case "list", "status", "task-surface", "artifact", "artifact-read", "stop", "resume", "inbox", "answer", "accept", "decision-receipt", "resolve", "recover", "input-add", "input-list", "receipts", "receipt-ack":
 		return runTaskCommand(ctx, opts, argv)
 	case "project":
 		return runProject(ctx, opts, argv[1:])
@@ -92,7 +92,8 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	fs := flag.NewFlagSet(argv[0], flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
 	var repo, taskID, childID, requestID, questionID, answer, commit, product, inputDigest, run, recoverToken, recoverDigest, listCursor string
-	var text, consumer, receipt, parentID, occurrence, evidence string
+	var text, consumer, receipt, parentID, occurrence, evidence, artifactID string
+	var offset int64
 	var timeout *int64
 	var generation int64
 	var foreground, checkHistory, details, overview bool
@@ -100,6 +101,10 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	var cursor, limit int64
 	fs.StringVar(&repo, "repo", "", "")
 	fs.StringVar(&taskID, "task-id", "", "")
+	if argv[0] == "artifact-read" {
+		fs.StringVar(&artifactID, "artifact-id", "", "artifact ID from ato artifact")
+		fs.Int64Var(&offset, "offset", 0, "byte offset")
+	}
 	fs.StringVar(&questionID, "question-id", "", "")
 	if len(argv) > 1 && !strings.HasPrefix(argv[1], "-") && argv[0] != "run" && argv[0] != "list" {
 		if argv[0] == "answer" && contract.ValidID(argv[1], "request") {
@@ -172,6 +177,9 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 		listCursor = ""
 	}
 	args := map[string]any{}
+	if op == ports.OpArtifactRead {
+		args["artifact_id"], args["offset"] = artifactID, offset
+	}
 	if repo != "" {
 		if op == ports.OpActionItems {
 			args["repo"] = strings.TrimPrefix(repo, "@")
@@ -273,7 +281,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 
 func mapCommand(name string) ports.Operation {
 	switch name {
-	case "input-add", "input-list", "receipt-ack", "decision-receipt", "task-surface":
+	case "artifact-read", "input-add", "input-list", "receipt-ack", "decision-receipt", "task-surface":
 		return ports.Operation(strings.ReplaceAll(name, "-", "_"))
 	case "run":
 		return ports.OpSubmit
@@ -459,12 +467,11 @@ func httpBasePathFlag(fs *flag.FlagSet) *string {
 func runServe(ctx context.Context, opts Options, argv []string) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
-	var address, port, uds, configPath, automationPath string
+	var address, port, uds, configPath string
 	fs.StringVar(&address, "host", "127.0.0.1", "")
 	fs.StringVar(&port, "port", "8787", "")
 	fs.StringVar(&uds, "uds", "", "")
 	fs.StringVar(&configPath, "config", "", "")
-	fs.StringVar(&automationPath, "automation-config", "", "")
 	basePath := httpBasePathFlag(fs)
 	if err := fs.Parse(argv); err != nil || fs.NArg() != 0 {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
@@ -487,23 +494,16 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 	if err := opts.Host.ConfigureLocal(cfg); err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
-	_, err = wireLocalAutomation(ctx, opts, automationPath, cfg)
-	if err != nil {
-		return emit(opts, envelope.FromError(err))
-	}
 	if err := openProjectResourceListener(ctx, opts); err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
 	store := auth.NewConfigStore(cfg)
 	wireLocalCredentialReload(opts.Host, store)
 	wireProjectConfigReload(opts.Gateway.Backend.Projects, store, nil)
-	if opts.Gateway.Backend.Automation {
-		defer automationWorker(ctx, opts, opts.Gateway)()
-	}
 	svc := &http.Service{
 		ConfigSource: store.Current,
 		Gateway:      opts.Gateway,
-		Ops:          catalog.ServerOperations(ports.LocalAuthority, opts.Gateway.Backend.Automation),
+		Ops:          catalog.ServerOperations(ports.LocalAuthority, false),
 		MCPPath:      "/mcp",
 		BasePath:     *basePath,
 		Role:         "standalone",
@@ -522,10 +522,9 @@ func runMCP(ctx context.Context, opts Options, argv []string) int {
 	opts.MCPMode = true
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
-	var configPath, automationPath string
+	var configPath string
 	var stdio bool
 	fs.StringVar(&configPath, "config", "", "")
-	fs.StringVar(&automationPath, "automation-config", "", "")
 	fs.BoolVar(&stdio, "stdio", false, "")
 	if err := fs.Parse(argv); err != nil || fs.NArg() != 0 || !stdio || configPath == "" {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
@@ -548,13 +547,6 @@ func runMCP(ctx context.Context, opts Options, argv []string) int {
 	}
 	if err := opts.Host.ConfigureLocal(cfg); err != nil {
 		return emit(opts, envelope.FromError(err))
-	}
-	_, err = wireLocalAutomation(ctx, opts, automationPath, cfg)
-	if err != nil {
-		return emit(opts, envelope.FromError(err))
-	}
-	if opts.Gateway.Backend.Automation {
-		defer automationWorker(ctx, opts, opts.Gateway)()
 	}
 	if err := openProjectResourceListener(ctx, opts); err != nil {
 		return emit(opts, envelope.FromError(err))
@@ -584,7 +576,7 @@ func emit(opts Options, res envelope.Result) int {
 }
 
 func printUsage(w io.Writer) {
-	_, _ = fmt.Fprintln(w, "Usage: ato <run|list|trace|status|task-surface|stop|resume|recover|inbox|answer|accept|decision-receipt|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|automation|guest-test> [options]")
+	_, _ = fmt.Fprintln(w, "Usage: ato <run|list|trace|status|task-surface|artifact|artifact-read|stop|resume|recover|inbox|answer|accept|decision-receipt|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|automation|guest-test> [options]")
 	_, _ = fmt.Fprintln(w, "Read cross-task action items with ato inbox --aggregate or ato cluster inbox --aggregate --config FILE.")
 	_, _ = fmt.Fprintln(w, "Record a local operator's foreground delivery with ato project close-foreground TASK_ID --help.")
 }

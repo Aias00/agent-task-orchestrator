@@ -1,12 +1,12 @@
 # 自托管工作台
 
-[协作交付与验收入口](multica-collaboration-delivery.md)串联团队、自动化、Git 和预览操作。
+[普通任务](go/task-workspaces.md)及[外部调度、交付与历史记录](trigger-vcs.md)说明当前 Go 服务入口。
 
 桌面和手机使用同一套 Go 工作台。在 `/workbench` 用个人凭据登录，从项目或事项打开「运行、用量与故障」。事项时间线按时间显示讨论、交接与已读取的任务执行事件。飞书和 Telegram 可以在已配置的会话中受理任务、查询状态和保存补充材料。人工回答和验收使用浏览器中的个人会话，规则沿用原任务的授权和产物绑定。
 
 ## 单人运行
 
-复制[本机示例](../examples/workbench/local.json)，填写已有 Git 仓库的绝对路径。为个人和渠道服务主体分别提供配置引用的环境变量。已有任务库按当前 Go 版本维护。新目录先显式初始化。
+复制[本机示例](../examples/workbench/local.json)。Git 任务填写已有仓库的绝对路径。仅使用普通任务时可省略仓库配置，为提交主体开启 `task_workspaces`，并按需为个人凭据配置 `task_workspace_owners`。为个人和渠道服务主体分别提供配置引用的环境变量。已有任务库按当前 Go 版本维护。新目录先显式初始化。
 
 ```sh
 ato system initialize --target local --confirm
@@ -38,7 +38,7 @@ ato cluster scheduler --config team.json
 
 ## Telegram
 
-复制 [Telegram 示例](../examples/workbench/telegram.json)，换入 BotFather 发给该机器人的 Bot API 令牌，将随机 webhook secret 放到单独的环境变量。把已知聊天 ID 与可信发送人 ID 写成十进制字符串。每个会话配置仓库别名与固定提交的任务规范。集群部署还需要在聊天路由中设置 `node`，并给服务主体同一节点和仓库授权。现有飞书配置可与 Telegram 共存。
+复制 [Telegram 示例](../examples/workbench/telegram.json)，换入 BotFather 发给该机器人的 Bot API 令牌，将随机 webhook secret 放到单独的环境变量。把已知聊天 ID 与可信发送人 ID 写成十进制字符串。普通单机任务使用省略 repo 和 base_ref 的规范。Git 任务配置仓库别名与固定提交。集群部署还需要在聊天路由中设置 `node`，并给服务主体同一节点和仓库授权。现有飞书配置可与 Telegram 共存。
 
 ```sh
 ato-webhook serve --config telegram.json

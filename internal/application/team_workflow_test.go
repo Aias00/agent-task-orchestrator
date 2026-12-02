@@ -48,10 +48,11 @@ func (a *denyLaunch) Prepare(context.Context, ports.Caller, ports.SpecSource) (*
 func TestTeamWorkflowSkillsPlacementAndPendingGrantRevocation(t *testing.T) {
 	ctx := t.Context()
 	f := projectSetup(t)
+	f.app.LegacyBusiness, f.other.LegacyBusiness = true, true
 	owner := f.person(t, "team-owner", ports.ProjectAdmin)
 	user := f.person(t, "engineer", ports.ProjectMember)
 	owner.Authority, user.Authority = ports.ClusterAuthority, ports.ClusterAuthority
-	a := &application.Projects{Repository: clusterTeamRepository{f.app.Repository}, TeamAuthorization: teamRepoGrant{}}
+	a := &application.Projects{LegacyBusiness: true, Repository: clusterTeamRepository{f.app.Repository}, TeamAuthorization: teamRepoGrant{}}
 	launcher := &denyLaunch{}
 	a.Tasks = launcher
 	installed := true
@@ -133,6 +134,7 @@ func TestTeamWorkflowSkillsPlacementAndPendingGrantRevocation(t *testing.T) {
 func TestTeamWorkflowPinnedTemplateLeaderHandoffAndRevocation(t *testing.T) {
 	ctx := t.Context()
 	f := projectSetup(t)
+	f.app.LegacyBusiness, f.other.LegacyBusiness = true, true
 	leader := f.person(t, "leader", ports.ProjectMember)
 	engineer := f.person(t, "engineer", ports.ProjectMember)
 	reviewer := f.person(t, "reviewer", ports.ProjectMember)
@@ -215,10 +217,11 @@ func (p *placementTaskBoundary) Submit(context.Context, ports.Caller, ports.Subm
 func TestCollaborationDeliveryFrozenAgentCapabilityRecheck(t *testing.T) {
 	ctx := t.Context()
 	f := projectSetup(t)
+	f.app.LegacyBusiness, f.other.LegacyBusiness = true, true
 	owner := f.person(t, "capacity-owner", ports.ProjectAdmin)
 	owner.Authority = ports.ClusterAuthority
 	boundary := &placementTaskBoundary{}
-	app := &application.Projects{Repository: clusterTeamRepository{f.app.Repository}, TeamAuthorization: teamRepoGrant{}, Tasks: boundary}
+	app := &application.Projects{LegacyBusiness: true, Repository: clusterTeamRepository{f.app.Repository}, TeamAuthorization: teamRepoGrant{}, Tasks: boundary}
 	decl := ports.CapabilityDeclaration{Name: "worker", Provider: ports.ProviderCodex, Role: ports.ProcessWorker, Protocol: "app_server", Supported: true}
 	live := decl
 	live.Name = "live_input"

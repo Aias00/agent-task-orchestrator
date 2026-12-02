@@ -141,22 +141,24 @@ type ProjectPage[T any] struct {
 }
 
 type IssueEvent struct {
-	Issue    IssueID          `json:"issue_id"`
-	Revision Revision         `json:"revision"`
-	Kind     string           `json:"kind"`
-	Actor    PrincipalID      `json:"actor"`
-	At       time.Time        `json:"at"`
-	Fields   []string         `json:"fields,omitempty"`
-	From     PrincipalID      `json:"from,omitempty"`
-	To       PrincipalID      `json:"to,omitempty"`
-	Reason   string           `json:"reason,omitempty"`
-	Comment  *IssueComment    `json:"comment,omitempty"`
-	Related  IssueID          `json:"related_issue_id,omitempty"`
-	Dispatch DispatchID       `json:"dispatch_id,omitempty"`
-	Effect   *IssueTaskEffect `json:"task_effect,omitempty"`
-	Evidence *TeamTaskFacts   `json:"evidence,omitempty"`
-	Repair   *IssueRepair     `json:"repair,omitempty"`
-	VCS      *VCSFact         `json:"vcs,omitempty"`
+	Issue        IssueID           `json:"issue_id"`
+	Revision     Revision          `json:"revision"`
+	Kind         string            `json:"kind"`
+	Actor        PrincipalID       `json:"actor"`
+	At           time.Time         `json:"at"`
+	Fields       []string          `json:"fields,omitempty"`
+	From         PrincipalID       `json:"from,omitempty"`
+	To           PrincipalID       `json:"to,omitempty"`
+	Reason       string            `json:"reason,omitempty"`
+	Comment      *IssueComment     `json:"comment,omitempty"`
+	Related      IssueID           `json:"related_issue_id,omitempty"`
+	Dispatch     DispatchID        `json:"dispatch_id,omitempty"`
+	Effect       *IssueTaskEffect  `json:"task_effect,omitempty"`
+	Evidence     *TeamTaskFacts    `json:"evidence,omitempty"`
+	Repair       *IssueRepair      `json:"repair,omitempty"`
+	DeliveryTask TaskID            `json:"delivery_task_id,omitempty"`
+	Delivery     *ExternalDelivery `json:"delivery,omitempty"`
+	VCS          *VCSFact          `json:"vcs,omitempty"`
 }
 
 type ProjectAccess string

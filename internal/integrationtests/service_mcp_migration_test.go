@@ -101,9 +101,13 @@ func TestServiceNestedRequestSchema(t *testing.T) {
 	for _, op := range []string{"ato_validate", "ato_submit"} {
 		t.Run(op, func(t *testing.T) {
 			spec := tool[op].object(t, "properties").object(t, "spec").values(t, "oneOf")
-			if len(spec) != 2 {
-				t.Fatalf("submission variants: %v", spec)
+			if len(spec) != 3 {
+				t.Fatalf("submission variants = %d, want Git standalone, Git parent, and workspace", len(spec))
 			}
+			spec[2].expects(t, "required", `["schema_version","worker_contract"]`)
+			workspace := spec[2].object(t, "properties")
+			workspace.keys(t, "schema_version", "worker_contract", "reviewer", "guardrails", "materials")
+			workspace.object(t, "materials").expects(t, "maxItems", "8")
 			required := decode[[]string](t, spec[0]["required"])
 			slices.Sort(required)
 			if !slices.Equal(required, []string{"base_ref", "repo", "schema_version", "worker_contract"}) {

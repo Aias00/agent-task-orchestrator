@@ -1117,7 +1117,7 @@ func (q *LocalQueries) RuntimeStatus(ctx context.Context, c ports.Caller) (ports
 		id := row.Summary.Task.ID
 		if c.Origin != ports.OriginCLI {
 			principal, ok := auth.PrincipalFromContext(ctx)
-			if !ok || !principal.HasScope(ports.OpRuntimeStatus) || !((LocalTrust{Repos: q.Repos}).visible(row.Summary.Task.Repository, principal)) {
+			if !ok || !principal.HasScope(ports.OpRuntimeStatus) || !(LocalTrust{Repos: q.Repos, WorkspaceDir: q.App.WorkspaceDir}).visibleTask(row.Summary.Task, principal) {
 				continue
 			}
 		}
@@ -1152,14 +1152,28 @@ func (q *LocalQueries) Artifact(ctx context.Context, c ports.Caller, id ports.Ta
 	if err := q.authorize(ctx, c, ports.OpArtifact, &ports.TaskTarget{TaskID: id}, nil); err != nil {
 		return ports.ArtifactManifest{}, err
 	}
-	return ports.ArtifactManifest{}, contract.Error(ports.ErrClusterTaskConfigRequired, &id)
+	row, err := q.Store.Task(ctx, id)
+	if err != nil {
+		return ports.ArtifactManifest{}, err
+	}
+	if !contract.IsWorkspace(q.App.WorkspaceDir, row.Summary.Task.Repository) || q.App.NodeStore {
+		return ports.ArtifactManifest{}, contract.Error(ports.ErrUnsupportedCapability, &id)
+	}
+	return (&RuntimeHost{App: q.App, Queries: q}).exportArtifact(ctx, row.Summary.Task, id)
 }
 
 func (q *LocalQueries) ArtifactRead(ctx context.Context, c ports.Caller, req ports.ArtifactReadRequest) (ports.ArtifactChunk, error) {
 	if err := q.authorize(ctx, c, ports.OpArtifactRead, &ports.TaskTarget{TaskID: req.TaskID}, nil); err != nil {
 		return ports.ArtifactChunk{}, err
 	}
-	return ports.ArtifactChunk{}, contract.Error(ports.ErrClusterTaskConfigRequired, &req.TaskID)
+	row, err := q.Store.Task(ctx, req.TaskID)
+	if err != nil {
+		return ports.ArtifactChunk{}, err
+	}
+	if !contract.IsWorkspace(q.App.WorkspaceDir, row.Summary.Task.Repository) || q.App.NodeStore {
+		return ports.ArtifactChunk{}, contract.Error(ports.ErrUnsupportedCapability, &req.TaskID)
+	}
+	return q.Git.ReadArtifact(ctx, req)
 }
 
 func (q *LocalQueries) Health(ctx context.Context, c ports.Caller) (ports.HealthView, error) {

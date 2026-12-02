@@ -19,7 +19,10 @@ import (
 func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operation, args map[string]any) (result envelope.Result) {
 	ctx, attempt := ingress.Start(ctx, g.Backend.Ingress, caller, ingress.Transport(ctx, string(caller.Origin)), op)
 	defer func() { result = ingress.Finish(ctx, g.Backend.Ingress, attempt, result) }()
-	if _, automation := catalog.AutomationOperations[op]; automation {
+	if _, historical := catalog.HistoricalOperations[op]; historical {
+		return g.callAutomation(ctx, caller, op, args)
+	}
+	if _, automation := catalog.AutomationOperations[op]; automation && g.Backend.Automation {
 		return g.callAutomation(ctx, caller, op, args)
 	}
 	if fields, ok := catalog.WorkbenchFields[op]; ok {
@@ -158,7 +161,11 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		for _, a := range repos {
 			aliases = append(aliases, map[string]string{"alias": string(a)})
 		}
-		return map[string]any{"repositories": aliases}, nil
+		result := map[string]any{"repositories": aliases}
+		if p, ok := auth.PrincipalFromContext(ctx); ok && (p.TaskWorkspaces || len(p.WorkspaceOwners) > 0) {
+			result["task_workspaces"] = true
+		}
+		return result, nil
 	case ports.OpWorktreeFacts:
 		reader, ok := g.Backend.Queries.(interface {
 			WorktreeFacts(context.Context, ports.Caller, ports.RepoAlias) (any, error)
@@ -171,17 +178,17 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		if g.Backend.Queries == nil || g.Backend.Codec == nil {
 			return nil, missing("TaskQueries/ContractCodec")
 		}
-		repo := ports.RepoAlias(args["repo"].(string))
+		repo, _ := args["repo"].(string)
 		spec, _ := json.Marshal(args["spec"])
-		receipt, err := g.Backend.Queries.Validate(ctx, caller, sourceFromArgs(repo, spec, args))
+		receipt, err := g.Backend.Queries.Validate(ctx, caller, sourceFromArgs(ports.RepoAlias(repo), spec, args))
 		return receipt.Preview, err
 	case ports.OpSubmit:
 		if g.Backend.Commands == nil {
 			return nil, missing("TaskCommands")
 		}
-		repo := ports.RepoAlias(args["repo"].(string))
+		repo, _ := args["repo"].(string)
 		spec, _ := json.Marshal(args["spec"])
-		req := ports.SubmitRequest{SpecSource: sourceFromArgs(repo, spec, args)}
+		req := ports.SubmitRequest{SpecSource: sourceFromArgs(ports.RepoAlias(repo), spec, args)}
 		if value, ok := args["request_id"].(string); ok {
 			key := ports.RequestKey(value)
 			req.Key = &key
@@ -193,6 +200,9 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		}
 		receipt, err := g.Backend.Commands.Submit(ctx, caller, req)
 		ports.BindIngress(ctx, receipt.Task, receipt.RunID, receipt.Command)
+		if caller != auth.LocalCaller() && repo == "" {
+			receipt.Task.Repository = ports.Repository{}
+		}
 		return presentation.Submission(receipt), err
 	case ports.OpList:
 		if g.Backend.Queries == nil {

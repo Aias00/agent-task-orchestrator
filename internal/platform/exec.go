@@ -381,8 +381,9 @@ func drain(ctx context.Context, limit int64, read func(context.Context, []byte) 
 func (e Executor) Run(ctx context.Context, req ports.ExecRequest, hooks ports.ExecHooks) (ports.ProcessResult, error) {
 	return e.RunStream(ctx, req, hooks, func(w io.Writer) error {
 		_, err := w.Write(req.Stdin)
-		// A command may exit successfully without consuming its optional input.
-		if errors.Is(err, unix.EPIPE) {
+		// The command may exit before consuming optional input, and the
+		// reaper may close the pipe before the pending write returns.
+		if errors.Is(err, unix.EPIPE) || errors.Is(err, os.ErrClosed) {
 			return nil
 		}
 		return err

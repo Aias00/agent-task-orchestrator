@@ -22,14 +22,16 @@ type configFile struct {
 }
 
 type configPrincipal struct {
-	TokenEnv             string             `json:"token_env"`
-	TokenFile            string             `json:"token_file,omitempty"`
-	Scopes               []string           `json:"scopes"`
-	Repositories         []string           `json:"repositories"`
-	WorktreeRepositories []string           `json:"worktree_repositories,omitempty"`
-	DSHSession           ports.DSHSessionID `json:"dsh_session_id"`
-	LocalMaintenance     bool               `json:"local_task_maintenance,omitempty"`
-	Personal             bool               `json:"personal,omitempty"`
+	TokenEnv             string              `json:"token_env"`
+	TokenFile            string              `json:"token_file,omitempty"`
+	Scopes               []string            `json:"scopes"`
+	Repositories         []string            `json:"repositories"`
+	TaskWorkspaces       bool                `json:"task_workspaces,omitempty"`
+	WorkspaceOwners      []ports.PrincipalID `json:"task_workspace_owners,omitempty"`
+	WorktreeRepositories []string            `json:"worktree_repositories,omitempty"`
+	DSHSession           ports.DSHSessionID  `json:"dsh_session_id"`
+	LocalMaintenance     bool                `json:"local_task_maintenance,omitempty"`
+	Personal             bool                `json:"personal,omitempty"`
 }
 
 func registerDSHSession(p *auth.Principal, id ports.DSHSessionID, seen map[ports.DSHSessionID]bool) bool {
@@ -56,7 +58,7 @@ func loadServerConfig(ctx context.Context, path string, defaultHosts []string) (
 	bad := &ports.APIError{Code: ports.ErrInvalidServerConfig}
 	// Decode over the defaults so explicit null and empty host lists still fail validation.
 	file := configFile{listenerPolicy: listenerPolicy{AllowedHosts: defaultHosts}}
-	if err := readConfig(path, &file); err != nil || len(file.Repositories) == 0 || len(file.Principals) == 0 {
+	if err := readConfig(path, &file); err != nil || len(file.Principals) == 0 {
 		return auth.Config{}, bad
 	}
 	cfg, err := file.listenerPolicy.boundary()
@@ -84,7 +86,8 @@ func loadServerConfig(ctx context.Context, path string, defaultHosts []string) (
 	dshSessions := map[ports.DSHSessionID]bool{}
 	for name, entry := range file.Principals {
 		token := configuredPrincipalSecret(entry.TokenEnv, entry.TokenFile)
-		if !contract.ValidAlias(name) || token == "" || tokens[token] || len(entry.Scopes) == 0 || len(entry.Repositories) == 0 {
+		if !contract.ValidAlias(name) || token == "" || tokens[token] || len(entry.Scopes) == 0 ||
+			len(entry.Repositories) == 0 && !entry.TaskWorkspaces && len(entry.WorkspaceOwners) == 0 {
 			return auth.Config{}, bad
 		}
 		tokens[token] = true
@@ -122,7 +125,31 @@ func loadServerConfig(ctx context.Context, path string, defaultHosts []string) (
 		if entry.TokenEnv != "" {
 			cfg.CredentialNames = append(cfg.CredentialNames, entry.TokenEnv)
 		}
+		if entry.TaskWorkspaces && !p.Scopes[ports.ScopeControl] {
+			return auth.Config{}, bad
+		}
+		p.TaskWorkspaces = entry.TaskWorkspaces
+		if len(entry.WorkspaceOwners) > 64 || len(entry.WorkspaceOwners) > 0 && !p.Personal {
+			return auth.Config{}, bad
+		}
+		p.WorkspaceOwners = map[ports.PrincipalID]bool{}
+		for _, owner := range entry.WorkspaceOwners {
+			if owner == p.Name || owner != "@local" && !contract.ValidAlias(string(owner)) || p.WorkspaceOwners[owner] {
+				return auth.Config{}, bad
+			}
+			p.WorkspaceOwners[owner] = true
+		}
 		cfg.Principals[p.Name] = p
+	}
+	for _, p := range cfg.Principals {
+		for owner := range p.WorkspaceOwners {
+			if owner != "@local" {
+				source, ok := cfg.Principals[owner]
+				if !ok || !source.Scopes[ports.ScopeControl] {
+					return auth.Config{}, bad
+				}
+			}
+		}
 	}
 	if cfg.StdioPrincipal != "" {
 		if _, ok := cfg.Principals[cfg.StdioPrincipal]; !ok {

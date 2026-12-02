@@ -23,6 +23,9 @@ type TriggerAdminRequest struct {
 }
 
 func (a *Projects) PutTriggerRule(ctx context.Context, caller ports.Caller, q TriggerAdminRequest, binding ports.SHA256) (out ports.TriggerRule, err error) {
+	if !a.LegacyBusiness {
+		return out, api(ports.ErrUnsupportedCapability)
+	}
 	r := &q.Rule
 	if !contract.ValidAlias(r.ID) || r.Version != 0 || r.TemplateSHA != "" || r.Publisher != "" || r.Executor != "" || q.Expected < 0 ||
 		!slices.Contains([]string{"active", "paused", "revoked"}, r.State) {
@@ -298,6 +301,9 @@ func (a *Projects) ReceiveTrigger(ctx context.Context, project ports.ProjectID, 
 }
 
 func (a *Projects) admitTrigger(ctx context.Context, caller *ports.Caller, project ports.ProjectID, rule string, d ports.TriggerDelivery) (out ports.TriggerReceipt, err error) {
+	if !a.LegacyBusiness {
+		return out, api(ports.ErrUnsupportedCapability)
+	}
 	if !contract.ValidAlias(rule) || !contract.ValidAlias(d.Source) {
 		return out, api(ports.ErrUsage)
 	}
@@ -485,6 +491,9 @@ func (a *Projects) queueTriggerIssue(tx ports.ProjectWriteTx, v ports.TriggerVer
 // AdvanceTriggers processes durable admissions, including those left by a
 // disconnected ingress. The task outbox remains the submission authority.
 func (a *Projects) AdvanceTriggers(ctx context.Context) error {
+	if !a.LegacyBusiness {
+		return api(ports.ErrUnsupportedCapability)
+	}
 	var ids []ports.RequestKey
 	if err := a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
 		var err error

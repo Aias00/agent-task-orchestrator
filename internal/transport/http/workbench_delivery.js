@@ -32,7 +32,7 @@ function issueWorkflowPanel(issue) {
 function teamProjectPanel(project, member) {
   const path = projectPath(project.id);
   const output = el("div");
-  const kinds = [["agent", "Agent"], ["skill", "Skill"], ["squad", "团队"], ["workflow", "工作流"]];
+  const kinds = [["agent", "Agent"], ["skill", "Skill"], ["squad", "团队"]];
   const pool = el("div");
   const details = group("团队与 Agent", pool, output);
   const repos = project.repositories || [];
@@ -78,7 +78,7 @@ function teamProjectPanel(project, member) {
 
 function dispatchForm(issue, source, repo = "") {
   return form([
-    field("仓库别名", "repo", repo), field("执行节点", "node", "", "text", false),
+    field("仓库别名", "repo", repo, "text", Boolean(source) || navigation.dataset.localTasks !== "true"), field("执行节点", "node", "", "text", false),
     field("用途", "purpose"), field("任务规范 JSON", "spec", "", "textarea"),
     field("本次目标", "objective", issue.objective, "textarea"),
     field("输入引用，每行一项", "inputs", "", "textarea", false),
@@ -89,7 +89,7 @@ function dispatchForm(issue, source, repo = "") {
     field("明确共享证据", "share", false, "checkbox"),
   ], source ? "提交续办" : "排队派发", async (f, requestID, fresh) => {
     const body = {
-      revision: issue.revision, repo: f.get("repo"), node: f.get("node") || undefined,
+      revision: issue.revision, repo: f.get("repo") || undefined, node: f.get("node") || undefined,
       purpose: f.get("purpose"), spec: JSON.parse(f.get("spec")), share: f.has("share"),
     };
     if (f.has("objective")) body.plan = {objective: f.get("objective"), inputs: lines(f.get("inputs")),
@@ -171,12 +171,12 @@ function wakeupsPanel() {
 
 function triggerPanel(project) {
   const path = projectPath(project.id) + "/trigger-rules";
-  const details = group("自动化规则");
+  const details = group("历史自动化投递");
   const output = el("div");
   const page = async (cursor = "") => {
     const data = await optional(path + query({cursor}), null);
     if (!data) {
-      output.replaceChildren(el("p", "规则管理需要项目管理员权限。"));
+      output.replaceChildren(el("p", "查看历史规则需要项目管理员权限。"));
       return;
     }
     if (!cursor) output.replaceChildren();
@@ -186,50 +186,31 @@ function triggerPanel(project) {
       const card = el("article", "", el("h3", rule.id), el("p", [rule.action, rule.source, rule.state, "v" + rule.version, rule.publisher, rule.executor].join(" · ")));
       const read = async () => {
         const rows = await request(item + "/deliveries");
-        receipts.replaceChildren(...((rows || []).map(row => el("div", "", el("p", [row.id, row.state, row.reason,
-          row.merged_into, row.root_task_id].filter(Boolean).join(" · ")),
-          row.issue_id ? button("查看事项", () => openIssue(row.issue_id)) : null))));
+        receipts.replaceChildren(...((rows || []).map(row => {
+          const entry = el("div", "", el("p", [row.id, row.state, row.reason, row.merged_into, row.root_task_id].filter(Boolean).join(" · ")),
+            row.issue_id ? button("查看事项", () => openIssue(row.issue_id)) : null);
+          if (writable && ["pending", "in_flight", "unknown"].includes(row.state)) {
+            entry.append(form([], "核对旧投递", async (_, requestID) => {
+              await request(item + "/deliveries/" + enc(row.id) + "/reconcile", {method: "POST", requestID});
+              await read();
+            }));
+          }
+          return entry;
+        })));
         if (!rows?.length) receipts.append(el("p", "暂无投递。"));
       };
       card.append(button("查询投递回执", read), receipts);
-      if (writable && rule.state === "active" && rule.source === "manual") {
-        card.append(form([], "手动触发", async (_, requestID) => {
-          await request(item + "/deliveries", {method: "POST", requestID, body: {delivery: {source: "manual"}}});
-          await read();
-        }));
-      }
-      if (writable) {
-        if (rule.state === "active") card.append(form([], "暂停", (_, k) => save({id: rule.id, state: "paused"}, rule.version, "", k)));
-        if (rule.state !== "revoked") card.append(form([], "撤销", (_, k) => save({id: rule.id, state: "revoked"}, rule.version, "", k)));
-        const editable = {...rule, state: "active"};
-        delete editable.version;
-        delete editable.template_sha256;
-        delete editable.publisher;
-        delete editable.executor;
-        card.append(group("发布规则新版本", edit(editable, rule.version, rule.executor === rule.publisher ? "" : rule.executor)));
-      }
       output.append(card);
     }
     if (data.has_more) more(output, () => page(data.next_cursor));
   };
-  const save = async (rule, expected_version, run_as, requestID) => {
-    await request(path, {method: "POST", requestID, body: {rule, expected_version, run_as: run_as || undefined}});
-    await page();
-  };
-  const edit = (rule, version, executor = "") => form([
-    field("规则 JSON", "rule", JSON.stringify(rule, null, 2), "textarea"),
-    field("发起服务主体（留空为当前用户）", "run_as", executor, "text", false),
-  ], "发布", (f, k) => save(JSON.parse(f.get("rule")), version, f.get("run_as"), k));
   details.append(output);
-  if (writable) details.append(group("新建规则", edit({state: "active", source: "manual", action: "create"}, 0)));
   return onOpen(details, page);
 }
 
-const unfinishedVCS = receipt => ["pending", "in_flight", "unknown"].includes(receipt.state);
-
-function gitPanel(issue, links) {
+function gitPanel(issue) {
   const path = issuePath(issue.id) + "/vcs";
-  const details = group("Git 交付与 CI");
+  const details = group("历史 Git 交付");
   const output = el("div");
   const load = async () => {
     const rows = await request(path);
@@ -243,52 +224,31 @@ function gitPanel(issue, links) {
         card.append(el("p", [f.state, "CI " + f.ci_state, f.merge_commit, f.merged_at].filter(Boolean).join(" · ")),
           ...((f.ci || []).map(check => el("p", [check.name, check.state, check.conclusion].filter(Boolean).join(" · ")))));
       }
-      const refresh = async suffix => {
-        await request("/vcs/" + enc(row.id) + suffix, {method: "POST"});
-        await load();
-      };
-      if (f) card.append(button("刷新外部状态", () => refresh("/refresh")));
-      if (row.state === "unknown") card.append(button("对账", () => refresh("/reconcile")));
+      if (row.external?.url && /^https?:\/\//.test(row.external.url)) card.append(link("打开外部产物", row.external.url));
+      if (row.external?.error) card.append(el("p", row.external.error));
+      if (writable && ["pending", "in_flight", "unknown"].includes(row.state)) {
+        card.append(button("读取核对标记", async () => {
+          const retained = await request("/vcs/" + enc(row.id));
+          card.append(el("p", retained.correlation || retained.state));
+        }));
+        card.append(form([field("外部结果链接", "url", "", "url", false),
+          field("外部错误", "error", "", "textarea", false)], "登记结算", async (f, requestID) => {
+          await request("/vcs/" + enc(row.id) + "/settle", {method: "POST", requestID,
+            body: {url: f.get("url") || undefined, error: f.get("error") || undefined}});
+          await load();
+        }));
+      }
       output.append(card);
     }
     if (!rows?.length) output.append(el("p", "暂无可见 Git 回执。"));
   };
   details.append(output);
-  const roots = links.filter(link => link.primary).map(link => [link.root_task_id, link.purpose + " · " + link.root_task_id]);
-  const recovery = path;
-  const pending = el("div");
-  const refreshPending = () => pending.replaceChildren(...[recoveryPanel(recovery, "继续原创建请求", async () => {
-    await load();
-    refreshPending();
-  }, unfinishedVCS)].filter(Boolean));
-  const edit = bind => form([
-    select("根任务", "root_task_id", roots),
-    field("子任务 ID", "child_task_id", "", "text", false),
-    field("远端配置名称", "remote"), field("Head 分支", "head"), field("完整提交 ID", "commit"), field("Base 分支", "base"),
-    bind ? field("PR / MR 编号", "number", "", "number") : field("标题", "title"),
-  ], bind ? "绑定" : "创建 PR / MR", async (f, requestID) => {
-    const {number, title, ...subject} = Object.fromEntries(f);
-    Object.assign(subject, {issue_id: issue.id, project_id: issue.project_id});
-    if (!subject.child_task_id) delete subject.child_task_id;
-    try {
-      await request(bind ? "/vcs/bindings" : "/vcs/pull-requests", {method: "POST", requestID,
-        body: bind ? {subject, number: Number(number)} : {subject, title},
-        recovery: bind ? undefined : recovery, keep: bind ? undefined : unfinishedVCS});
-    } finally {
-      refreshPending();
-    }
-    await load();
-  });
-  if (writable && roots.length) {
-    refreshPending();
-    details.append(group("绑定已有 PR / MR", edit(true)), group("创建 PR / MR", edit(false), pending));
-  }
   return onOpen(details, load);
 }
 
 function resourcePanel(project, target) {
   const path = projectPath(project.id) + "/resources";
-  const details = group(target ? "任务环境与预览" : "项目资源与快照");
+  const details = group(target ? "历史预览清理" : "项目资源与快照");
   const output = el("div");
   const page = async (cursor = "") => {
     const resources = await request(path + query({cursor}));
@@ -298,7 +258,7 @@ function resourcePanel(project, target) {
       const card = el("article", "", el("h3", resource.preview || resource.id),
         el("p", [resource.repository, resource.base_commit, resource.sha256, resource.revoked && "已撤销"].filter(Boolean).join(" · ")),
         group("快照清单", ...((resource.files || []).map(f => el("p", [f.path, f.deleted ? "删除" : f.sha256].join(" · "))))));
-      if (target && resource.repository === target.repo && resource.nodes?.includes(target.node)) {
+      if (target && resource.preview && resource.repository === target.repo && resource.nodes?.includes(target.node)) {
         card.append(environmentPanel(item, resource, target));
       }
       if (!target && writable) card.append(form([], resource.revoked ? "重试清理" : "撤销快照", async (_, requestID) => {
@@ -313,11 +273,10 @@ function resourcePanel(project, target) {
   if (writable && !target && project.repositories?.length) {
     const repo = select("仓库", "repo", project.repositories.map(r => [r, r]));
     const node = select("执行节点", "node", []);
-    const editor = form([repo, node, field("所选路径，每行一项", "paths", "", "textarea", false),
-      field("预览声明名称", "preview", "", "text", false)], "捕获", async (f, requestID) => {
+    const editor = form([repo, node, field("所选路径，每行一项", "paths", "", "textarea", false)], "捕获", async (f, requestID) => {
       if (!f.get("node")) throw new Error("请选择可用节点。");
       await request(path, {method: "POST", requestID, body: {
-        repo: f.get("repo"), paths: lines(f.get("paths")), nodes: [f.get("node")], preview: f.get("preview") || undefined,
+        repo: f.get("repo"), paths: lines(f.get("paths")), nodes: [f.get("node")],
       }});
       await page();
     });
@@ -347,8 +306,7 @@ function environmentPanel(path, resource, target) {
       showState(r);
       refreshPending();
     })].filter(Boolean));
-    for (const [action, label] of [["prepare", "准备"], ["start", "启动"], ["stop", "停止"], ["cleanup", "清理"]]) {
-      if (resource.revoked && (action === "prepare" || action === "start")) continue;
+    for (const [action, label] of [["stop", "停止"], ["cleanup", "清理"]]) {
       panel.append(form([], label, async (_, requestID) => {
         try {
           showState(await request(env, {method: "POST", requestID, body: {...args, action}, recovery}));
@@ -360,11 +318,6 @@ function environmentPanel(path, resource, target) {
     refreshPending();
     panel.append(pending);
   }
-  if (resource.preview && !resource.revoked) panel.append(form([field("预览文件", "path", "index.html")], "读取预览内容", async f => {
-    const data = await request(env + "/content" + query({...args, path: f.get("path")}));
-    const bytes = Uint8Array.from(atob(data.data || ""), c => c.charCodeAt(0));
-    result.replaceChildren(el("p", data.content_type), el("pre", new TextDecoder().decode(bytes)));
-  }));
   return panel;
 }
 

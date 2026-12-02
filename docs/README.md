@@ -17,7 +17,8 @@
 
 - [Multica 协作交付与验收入口](multica-collaboration-delivery.md)
 - [工作台部署](workbench-self-hosting.md)
-- [自动化与 Git 交付](trigger-vcs.md)
+- [普通任务与项目协作](go/task-workspaces.md)
+- [外部调度、交付与历史记录](trigger-vcs.md)
 - [飞书接入](feishu-webhook.md)
 
 ## 设计和历史基线

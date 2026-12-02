@@ -50,8 +50,8 @@ func TestWorkflowLocalMCPDiscovery(t *testing.T) {
 	}
 	t.Run("parent_submit", func(t *testing.T) {
 		spec := schemas["ato_submit"].Properties["spec"]
-		if len(spec.OneOf) != 2 {
-			t.Fatalf("expected standalone and parent variants: %+v", spec)
+		if len(spec.OneOf) != 3 {
+			t.Fatalf("expected Git standalone, Git parent, and workspace variants, got %d", len(spec.OneOf))
 		}
 		variant := spec.OneOf[1]
 		items := variant.Properties["children"].Items
@@ -72,6 +72,18 @@ func TestWorkflowLocalMCPDiscovery(t *testing.T) {
 		for name := range schemas {
 			if len(name) >= len("ato_workflow_") && name[:len("ato_workflow_")] == "ato_workflow_" {
 				t.Fatalf("unexpected separate workflow operation %q", name)
+			}
+		}
+	})
+	t.Run("ordinary_workspace", func(t *testing.T) {
+		submit := schemas["ato_submit"]
+		workspace := submit.Properties["spec"].OneOf[2]
+		if slices.Contains(submit.Required, "repo") || len(submit.OneOf) != 2 || workspace.Properties["materials"].Type != "array" {
+			t.Fatal("ordinary submission is missing the repo-free schema")
+		}
+		for _, field := range []string{"repo", "base_ref", "children", "worktree"} {
+			if _, ok := workspace.Properties[field]; ok {
+				t.Fatalf("ordinary workspace exposes Git or graph field %q", field)
 			}
 		}
 	})

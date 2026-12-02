@@ -181,8 +181,12 @@ func (s submitter) submitProject(ctx context.Context, j job, project ports.Proje
 		// Replaying creation supplies the original revision even when the
 		// dispatch committed before losing its response.
 		var issue ports.Issue
+		title := "渠道提交"
+		if j.repo != "" {
+			title += " · " + j.repo
+		}
 		result, ok := s.projectCall(ctx, http.MethodPost, "/issues", j.key+"-issue", map[string]any{
-			"project_id": project, "title": "渠道提交 · " + j.repo, "objective": frozen.Objective,
+			"project_id": project, "title": title, "objective": frozen.Objective,
 		}, &issue)
 		if !ok {
 			return result
@@ -193,7 +197,10 @@ func (s submitter) submitProject(ctx context.Context, j job, project ports.Proje
 		}
 		j.issue = issue.ID
 		args := map[string]any{
-			"revision": issue.Revision, "repo": j.repo, "spec": frozen.Spec, "purpose": "渠道提交",
+			"revision": issue.Revision, "spec": frozen.Spec, "purpose": "渠道提交",
+		}
+		if j.repo != "" {
+			args["repo"] = j.repo
 		}
 		if frozen.Node != "" {
 			args["node"] = frozen.Node

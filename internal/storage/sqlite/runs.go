@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strconv"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -101,6 +102,19 @@ func (s *Local) createTask(ctx context.Context, creation ports.TaskCreation, man
 			if e = s.recordFollowup(ctx, tx, t, *creation.Followup); e != nil {
 				return e
 			}
+		}
+		var initial []ports.InputRecord
+		for index, material := range creation.InitialMaterials {
+			key := ports.RequestKey("initial-" + string(b.ID) + "-" + strconv.Itoa(index+1))
+			input, _, err := record.AppendInput(s.codec, initial, b.ID, creation.Submitter.Principal, creation.Submitter.Origin,
+				ports.InputAddRequest{Mutation: ports.Mutation{Key: &key}, Text: material}, func() error { return nil })
+			if err != nil {
+				return err
+			}
+			if err := s.saveInput(ctx, tx, b.ID, input); err != nil {
+				return err
+			}
+			initial = append(initial, input)
 		}
 		if creation.Run != nil {
 			p := *creation.Run
