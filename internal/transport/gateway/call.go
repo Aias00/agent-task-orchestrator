@@ -311,8 +311,10 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		return g.controlMutation(ctx, caller, func(c ports.TaskCommands) (any, error) {
 			req := ports.InputAddRequest{
 				Mutation: mutationFromArgs(args),
-				Text:     args["text"].(string),
 			}
+			req.Text, _ = args["text"].(string)
+			req.Withdraws, _ = args["withdraw_input_id"].(string)
+			req.Supersedes, _ = args["supersedes_input_id"].(string)
 			if raw, ok := args["materials"]; ok {
 				refs, err := materialRefs(raw)
 				if err != nil {
@@ -603,6 +605,10 @@ func (g *Gateway) queryEvidence(ctx context.Context, caller ports.Caller, args m
 		return nil, missing("TaskQueries")
 	}
 	req := ports.EvidenceRequest{Target: targetFromArgs(args), Timeline: validate.TimelineQuery(args)}
+	req.CheckID, _ = args["check_id"].(string)
+	if v, ok := args["wait_seconds"].(int64); ok {
+		req.CheckWaitSeconds = int(v)
+	}
 	if v, ok := args["section"].(string); ok {
 		s := ports.EvidenceSection(v)
 		req.Section = &s

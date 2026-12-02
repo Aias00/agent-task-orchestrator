@@ -255,6 +255,7 @@ const (
 	EvidenceHistory     EvidenceSection = "history"
 	EvidenceSpec        EvidenceSection = "spec"
 	EvidenceExecution   EvidenceSection = "execution"
+	EvidenceChecks      EvidenceSection = "checks"
 	EvidenceDiff        EvidenceSection = "diff"
 	EvidenceReviews     EvidenceSection = "reviews"
 	EvidenceTrace       EvidenceSection = "trace"
@@ -280,7 +281,9 @@ type EvidenceRequest struct {
 
 	Timeline *TimelineQuery `json:",omitempty"`
 	// RunEnvironment selects execution environment evidence for an exact run.
-	RunEnvironment *RunEnvironmentSelector `json:",omitempty"`
+	RunEnvironment   *RunEnvironmentSelector `json:",omitempty"`
+	CheckID          string                  `json:",omitempty"`
+	CheckWaitSeconds int                     `json:",omitempty"`
 }
 
 type EvidenceView struct {

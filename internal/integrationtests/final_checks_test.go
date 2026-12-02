@@ -164,6 +164,17 @@ func TestFinalCheckProductBinding(t *testing.T) {
 				!receipts[0].Invocations[0].Passed || receipts[0].Invocations[0].ExitCode != 0 {
 				t.Fatalf("expected evidence of a successful command: %+v", receipts)
 			}
+			child := f.launched[0]
+			implementation, err := f.store.ReadCheckExecution(f.ctx, child.Task.ID, &child.RunID, "")
+			must(t, err)
+			acceptance, err := f.store.ReadCheckExecution(f.ctx, final.Task.ID, &final.RunID, "")
+			must(t, err)
+			if implementation.ID == "" || acceptance.ID == "" || implementation.ID == acceptance.ID ||
+				implementation.Class != "implementation_host_checks" || acceptance.Class != "final_host_checks" ||
+				acceptance.State != "finished" || acceptance.Result == nil || acceptance.Result.Passed == scenario.mutates ||
+				!slices.Equal(acceptance.Result.ReceiptIDs, []string{receipts[0].Proof.ReceiptID}) {
+				t.Fatalf("host check registration mixed execution classes or proofs: %+v / %+v", implementation, acceptance)
+			}
 			if !scenario.mutates {
 				if current.Final.State != "passed" || current.Final.Artifact == nil || current.Status != "completed" {
 					t.Fatalf("unchanged integrated product failed final acceptance: final=%+v parent=%s", current.Final, current.Status)

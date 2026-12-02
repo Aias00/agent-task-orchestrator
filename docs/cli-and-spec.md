@@ -33,7 +33,7 @@
 | `ato system observer-start` / `observer-stop` | Start or stop the background Observer/Watchdog daemon |
 
 `ato project evidence TASK_ID` reads task evidence, with `--section` to select a
-manifest, history, spec, execution, diff, reviews or trace. Use the child ID or
+manifest, history, spec, execution, checks, diff, reviews or trace. Use the child ID or
 `--child-task-id` on the parent to select the execution. `ato resolve TASK_ID
 --commit SHA` records a retained integration conflict resolution.
 

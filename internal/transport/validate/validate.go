@@ -308,6 +308,17 @@ func arguments(op ports.Operation, args map[string]any, localCLI, cluster bool) 
 		if op == ports.OpEvidence {
 			optionalBool(out, "stat")
 			optionalBool(out, "check_history")
+			if value, exists := out["check_id"]; exists {
+				id, ok := value.(string)
+				if out["section"] != "checks" || !ok || !contract.ValidID(id, "check") {
+					return nil, usage()
+				}
+			}
+			if _, exists := out["wait_seconds"]; exists {
+				if _, err := requireIntRange(out, "wait_seconds", 0, ports.CheckWaitMaxSeconds); out["section"] != "checks" || err != nil {
+					return nil, usage()
+				}
+			}
 		}
 		if op == ports.OpInbox {
 			for key, bounds := range map[string][2]int64{"cursor": {0, math.MaxInt64}, "limit": {1, 100}} {
@@ -355,8 +366,19 @@ func arguments(op ports.Operation, args map[string]any, localCLI, cluster bool) 
 		if _, err := requireKey(out, "request_id"); err != nil {
 			return nil, err
 		}
-		if _, err := requireText(out, "text"); err != nil {
-			return nil, err
+		withdraw, _ := out["withdraw_input_id"].(string)
+		supersedes, _ := out["supersedes_input_id"].(string)
+		if withdraw != "" {
+			if !contract.ValidID(withdraw, "input") || out["text"] != nil || out["materials"] != nil || out["source_ref"] != nil || out["supersedes_input_id"] != nil {
+				return nil, usage()
+			}
+		} else {
+			if _, err := requireText(out, "text"); err != nil {
+				return nil, err
+			}
+			if out["withdraw_input_id"] != nil || out["supersedes_input_id"] != nil && !contract.ValidID(supersedes, "input") {
+				return nil, usage()
+			}
 		}
 		optionalTask(out, "child_task_id")
 	case ports.OpInputList, ports.OpReceipts:
@@ -575,6 +597,8 @@ func knownField(op ports.Operation, field string, localCLI, cluster bool) bool {
 		"commit": true, "evidence": true, "product_id": true, "generation": true, "input_sha256": true,
 		"group_id": true, "review_id": true, "member_id": true, "section": true, "review_section": true,
 		"artifact_id": true, "timeout_seconds": true, "offset": true, "node": op == ports.OpValidate || op == ports.OpSubmit,
+		"withdraw_input_id": op == ports.OpInputAdd, "supersedes_input_id": op == ports.OpInputAdd,
+		"check_id": op == ports.OpEvidence, "wait_seconds": op == ports.OpEvidence,
 		"details":          op == ports.OpTaskSurface,
 		"expected_binding": op == ports.OpResume,
 		"foreground":       localCLI && (op == ports.OpSubmit || op == ports.OpResume),

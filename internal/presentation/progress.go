@@ -131,6 +131,15 @@ func inputProgress(p ports.InputProgress) map[string]any {
 	if p.Prepared != nil {
 		out["prepared_revision"] = int64(*p.Prepared)
 	}
+	if p.DeliveryMode != "" {
+		out["delivery_mode"] = p.DeliveryMode
+	}
+	if p.NativeOffered != nil {
+		out["native_offered_revision"] = int64(*p.NativeOffered)
+	}
+	if p.NativeDelivery != "" {
+		out["native_delivery_state"] = p.NativeDelivery
+	}
 	if p.NativeAck != nil {
 		out["native_ack_revision"] = int64(*p.NativeAck)
 	}

@@ -26,6 +26,8 @@ type InputAddRequest struct {
 	Mutation
 	Text            string
 	Materials       []MaterialRef
+	Withdraws       string
+	Supersedes      string
 	SourceRef       *SourceRef         // UP-03 versioned extension; absent in baseline requests.
 	ExpectedProduct *AcceptanceBinding `json:"-"` // Internal fence for inputs attached to a standalone repair.
 }
@@ -42,18 +44,40 @@ type InputListView struct {
 }
 
 type InputRecord struct {
-	ID        string
-	TaskID    TaskID
-	Revision  Revision
-	Actor     PrincipalID
-	Origin    Origin
-	Key       RequestKey
-	At        time.Time
-	Text      string
-	Materials []MaterialRef
-	SourceRef *SourceRef
-	Digest    SHA256
-	Bytes     int
+	ID         string
+	TaskID     TaskID
+	Revision   Revision
+	Actor      PrincipalID
+	Origin     Origin
+	Key        RequestKey
+	At         time.Time
+	Text       string
+	Materials  []MaterialRef
+	SourceRef  *SourceRef
+	Withdraws  string `json:",omitempty"`
+	Supersedes string `json:",omitempty"`
+	Digest     SHA256
+	Bytes      int
+}
+
+// ActiveInputs resolves the immutable amendment records in this input prefix.
+func ActiveInputs(records []InputRecord) []InputRecord {
+	inactive := make(map[string]bool)
+	for _, r := range records {
+		if r.Withdraws != "" {
+			inactive[r.Withdraws] = true
+		}
+		if r.Supersedes != "" {
+			inactive[r.Supersedes] = true
+		}
+	}
+	active := make([]InputRecord, 0, len(records))
+	for _, r := range records {
+		if r.Withdraws == "" && !inactive[r.ID] {
+			active = append(active, r)
+		}
+	}
+	return active
 }
 
 type InputSnapshot struct {
@@ -73,13 +97,16 @@ type InputCoverage struct {
 }
 
 type InputProgress struct {
-	Stored    Revision
-	Selected  *Revision
-	Prepared  *Revision
-	NativeAck *Revision
-	Consumed  *Revision
-	Covered   *Revision
-	Pending   bool
+	Stored         Revision
+	Selected       *Revision
+	Prepared       *Revision
+	NativeOffered  *Revision
+	NativeDelivery string
+	DeliveryMode   string
+	NativeAck      *Revision
+	Consumed       *Revision
+	Covered        *Revision
+	Pending        bool
 }
 
 type ContextItem struct {

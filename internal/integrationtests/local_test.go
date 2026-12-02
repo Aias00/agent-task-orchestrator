@@ -68,6 +68,7 @@ func isolated(t *testing.T) string {
 type fakeProcess struct {
 	disposition  ports.ProcessDisposition
 	inspectError error
+	onInspect    func(context.Context)
 	groupCalls   int
 	children     ports.ProcessInspector
 }
@@ -79,6 +80,9 @@ func (p *fakeProcess) Identify(ctx context.Context, pid int) (ports.ProcessIdent
 	return ports.ProcessIdentity{PID: pid, Birth: "fixture-birth"}, nil
 }
 func (p *fakeProcess) Inspect(ctx context.Context, id ports.ProcessIdentity) (ports.ProcessObservation, error) {
+	if p.onInspect != nil {
+		p.onInspect(ctx)
+	}
 	if p.children != nil && id.PID != os.Getpid() {
 		return p.children.Inspect(ctx, id)
 	}

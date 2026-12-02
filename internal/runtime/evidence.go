@@ -57,6 +57,17 @@ func readExecutionEvidence(ctx context.Context, rows ports.TaskRows, material po
 	if task.Product != nil {
 		progress.Covered = task.Product.InputRevision
 	}
+	agent := task.Spec.Contract.Agent
+	if run.Kind == ports.RunRecheck || run.Kind == ports.RunHostGit ||
+		run.Preparation != nil && run.Preparation.VerificationOnly {
+		progress.DeliveryMode = "verification"
+	} else if agent.Transport == ports.WorkerAppServer {
+		progress.DeliveryMode = "native"
+	} else if agent.Kind == "" || agent.Kind == ports.ProviderCodex {
+		progress.DeliveryMode = "batch_next_run"
+	} else {
+		progress.DeliveryMode = "live_unsupported"
+	}
 	progress.Pending = progress.Stored > 0 && (progress.Covered == nil || progress.Stored > *progress.Covered)
 	var handoff *ports.Handoff
 
@@ -69,9 +80,10 @@ func readExecutionEvidence(ctx context.Context, rows ports.TaskRows, material po
 			environment.observe(e)
 		}
 		switch e.Kind {
-		case "task_input_snapshot", "task_input_offer", "native_input_ack":
+		case "task_input_snapshot", "task_input_offer", "native_input_offered", "native_input_ack", "native_input_rejected", "native_input_reconciled":
 			var d struct {
-				Revision *ports.Revision `json:"revision"`
+				Revision  *ports.Revision `json:"revision"`
+				Rejection string          `json:"rejection"`
 			}
 			if json.Unmarshal(e.Detail, &d) != nil || d.Revision == nil || *d.Revision < 0 || *d.Revision > progress.Stored {
 				evidenceErr = invalid(ports.ErrStateCorrupt)
@@ -82,7 +94,18 @@ func readExecutionEvidence(ctx context.Context, rows ports.TaskRows, material po
 				progress.Selected = d.Revision
 			case "task_input_offer":
 				progress.Prepared = d.Revision
+			case "native_input_offered":
+				progress.NativeOffered, progress.NativeDelivery = d.Revision, "delivery_unknown"
+			case "native_input_rejected":
+				progress.NativeDelivery = "native_rejected"
+				switch d.Rejection {
+				case "live_unsupported", "turn_not_steerable":
+					progress.NativeDelivery = d.Rejection
+				}
+			case "native_input_reconciled":
+				progress.NativeDelivery = "operator_reconciled"
 			case "native_input_ack":
+				progress.NativeDelivery = "runtime_acknowledged"
 				if progress.NativeAck == nil || *d.Revision > *progress.NativeAck {
 					progress.NativeAck = d.Revision
 				}

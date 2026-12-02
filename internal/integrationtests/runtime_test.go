@@ -175,6 +175,7 @@ func TestC08NativeAckDoesNotCoverInput(t *testing.T) {
 			must(t, f.store.GrantLiveInput(f.ctx, ports.LiveInputGrant{Run: b, Records: inputs}))
 			n := provider.NativeDelivery{Tx: f.store, Tasks: f.store, Materials: f.store, Run: b, Selected: snap}
 			turn := ports.NativeTurn{ThreadID: "fixture-thread", TurnID: "fixture-turn"}
+			f.nativeTurnEvent(t, b, turn, "native_turn_started")
 			offer, err := n.Offer(f.ctx, b, turn)
 			must(t, err)
 			if offer == nil || offer.Through != 1 {

@@ -408,6 +408,13 @@ func (p *Parent) Append(codec ports.ContractCodec, b ports.TaskBinding, i ports.
 		if b.ParentID == nil {
 			return nil
 		}
+		// Once dispatched, the authority cannot atomically exclude a node
+		// offer from its checkpoint. Use a new, ordered replacement instead.
+		if req.Withdraws != "" && (Get[string](n, "state") != "pending" ||
+			Get[*ports.RunID](n, "run_id") != nil || Get[ports.Generation](n, "generation") != 0 ||
+			Get[int](n, "launch_attempts") != 0 || len(Get[[]json.RawMessage](n, "history")) != 0) {
+			return Error(ports.ErrInputRebuildRequired)
+		}
 		switch Get[string](n, "state") {
 		case "passed", "awaiting_acceptance", "invalidating", "invalidated":
 			return Error(ports.ErrInputRebuildRequired)

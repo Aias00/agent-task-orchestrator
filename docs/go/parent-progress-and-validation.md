@@ -43,3 +43,23 @@ Python 退役任务曾有三个运行中的 worker，同时执行六轮全量 Go
 - 从摘要打开「本版产物验收详情」，可查看运行、代次、提交和集成输入树。退修或重新检查后，详情显示上一版保留的原因和本版宿主检查；两版输入树可用时，通过 `evidence --section version_diff` 查看版本间的文件变化。执行节点无法读取树对象时，从历史仍可核对已记录的版本。工作台继续使用当前 `occurrence_id` 提交现有人工操作，源缺失或记录仅为最后已知时提供只读入口。
 
 合成回归覆盖 0 项通过时三 worker 的六轮可归属采样、失败传递范围、子项已有证据而最终待验、断联与旧运行证据、权限差异及 CLI、工作台和通知的投影一致性。版本差异测试在临时 Git 仓库比较两棵固定树。
+
+## 等待同一次宿主检查
+
+对正在验证的成员，在 `ato project evidence TASK --section checks` 查询登记 ID。
+使用 `--check-id CHECK --wait-seconds 5` 等待对应批次。父任务查询可用
+`--child-task-id CHILD` 指定成员或最终验收任务。两个有读取权限的等待方
+可以独立取消请求，完成后读取同一结果事件和命令回执。重新验证会生成
+新登记，可用原 ID 查历史。未知执行通过现有恢复流程核对。
+
+Observer 的 `suspected_duplicate` 继续表示普通 shell 活动的采样提示。
+worker 自测、执行节点的宿主检查和独立宿主验收各自保留原有证据来源。
+
+以下定向回归使用隔离 SQLite、合成原生回执和临时检查命令，覆盖输入
+修订、撤回与 offer 竞争、原生未知与确认、两个等待方、取消、重新打开
+存储和人工对账。
+
+```sh
+ATO_INTEGRATION_GIT=1 sh scripts/run_go_tests.sh -race -run 'Test(MaterialAmendments|MaterialNativeReceipt|RegisteredCheckShared|WorkflowStandaloneResumeFreezesPendingInput|FinalCheckProductBinding|ForegroundClose)'
+ATO_INTEGRATION_GIT=1 sh scripts/run_go_tests.sh -race -run '^TestRunEnvironment$/^material_native_ack$'
+```

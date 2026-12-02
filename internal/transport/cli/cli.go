@@ -92,7 +92,8 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	fs := flag.NewFlagSet(argv[0], flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
 	var repo, taskID, childID, requestID, questionID, answer, commit, product, inputDigest, run, recoverToken, recoverDigest, listCursor string
-	var text, consumer, receipt, parentID, occurrence, evidence string
+	var text, consumer, receipt, parentID, occurrence, evidence, withdraws, supersedes string
+	var materials []any
 	var timeout *int64
 	var generation int64
 	var foreground, checkHistory, details, overview bool
@@ -117,6 +118,11 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 		fs.StringVar(&evidence, "evidence", "", "read acceptance evidence from a regular file")
 	}
 	fs.StringVar(&text, "text", "", "")
+	if argv[0] == "input-add" {
+		fs.StringVar(&withdraws, "withdraw-input-id", "", "")
+		fs.StringVar(&supersedes, "supersedes-input-id", "", "")
+		fs.Func("materials", "", func(value string) error { return json.Unmarshal([]byte(value), &materials) })
+	}
 	fs.StringVar(&consumer, "consumer", "", "")
 	fs.StringVar(&receipt, "receipt-id", "", "")
 	fs.StringVar(&parentID, "parent-task-id", "", "")
@@ -225,6 +231,15 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 		if value != "" {
 			args[key] = value
 		}
+	}
+	if withdraws != "" {
+		args["withdraw_input_id"] = withdraws
+	}
+	if supersedes != "" {
+		args["supersedes_input_id"] = supersedes
+	}
+	if materials != nil {
+		args["materials"] = materials
 	}
 	if timeout != nil {
 		args["timeout_seconds"] = *timeout
@@ -432,6 +447,8 @@ func runTaskStyle(ctx context.Context, opts Options, op ports.Operation, argv []
 	if op == ports.OpEvidence {
 		fs.Bool("check-history", false, "")
 		fs.String("review-section", "", "")
+		fs.String("check-id", "", "")
+		fs.Int("wait-seconds", 0, "")
 	}
 	if op == ports.OpDiff || op == ports.OpEvidence {
 		fs.Bool("stat", false, "")

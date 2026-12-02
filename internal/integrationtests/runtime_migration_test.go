@@ -473,6 +473,7 @@ func TestRuntimeLiveGrantReplacementFencesOldOffer(t *testing.T) {
 	must(t, err)
 	n := provider.NativeDelivery{Tx: f.store, Tasks: f.store, Materials: f.store, Run: b, Selected: snap}
 	turn := ports.NativeTurn{ThreadID: "fixture-thread", TurnID: "fixture-turn"}
+	f.nativeTurnEvent(t, b, turn, "native_turn_started")
 	got, err := n.Offer(f.ctx, b, turn)
 	must(t, err)
 	if got != nil {

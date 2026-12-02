@@ -690,9 +690,20 @@ function taskRow(issue, item, row, member, details, personal) {
     if (row.status === "unknown" || personal.missing_sources?.some(gap => gap.task_id === row.task_id &&
       ["source_unavailable", "source_binding_unavailable", "checkpoint_stale"].includes(gap.code))) controls.delete("resume");
   }
+  if (row.foreground_closure) section.append(el("p", [
+    "操作者接管记录", row.foreground_closure.receipt_id, row.foreground_closure.delivery_commit,
+  ].join(" · ")));
   if (row.product) section.append(el("p", [row.product.product_id, row.product.commit].filter(Boolean).join(" · ")));
   if (member && item.primary) section.append(channelPanel(row));
-  if (row.inputs) section.append(el("p", "材料已存储修订 " + row.inputs.stored_revision + " · 已覆盖 " + (row.inputs.coverage?.revision ?? "未知")));
+  if (row.inputs) section.append(el("p", [
+    "材料已存储修订 " + row.inputs.stored_revision,
+    row.inputs.selected_revision != null && "已选取 " + row.inputs.selected_revision,
+    row.inputs.prepared_revision != null && "已准备 " + row.inputs.prepared_revision,
+    row.inputs.native_offered_revision != null && "原生投递修订 " + row.inputs.native_offered_revision,
+    row.inputs.native_ack_revision != null && "执行端已确认修订 " + row.inputs.native_ack_revision,
+    "已覆盖 " + (row.inputs.coverage?.revision ?? "未知"),
+    row.inputs.native_delivery_state || row.inputs.delivery_mode,
+  ].filter(Boolean).join(" · ")));
   section.append(styled("div", "toolbar", "", ...[["evidence", "验收证据"], ["diff", "变更差异"], ["reviews", "审阅记录"]].map(([op, text]) =>
     button(text, async () => {
       const data = await request(path + query({ child_task_id: child, operation: op }));
@@ -700,9 +711,15 @@ function taskRow(issue, item, row, member, details, personal) {
       section.lastElementChild.open = true;
     }))));
   if (child) section.append(productHistoryPanel(issue, child, item, row.repo));
+  if (details?.stored_inputs?.length) {
+    section.append(group("已存储材料", ...details.stored_inputs.map(r =>
+      el("p", ["修订 " + r.revision, r.input_id, r.actor,
+        r.withdraw_input_id && "撤回 " + r.withdraw_input_id,
+        r.supersedes_input_id && "替代 " + r.supersedes_input_id].filter(Boolean).join(" · ")))));
+  }
   if (details?.input_receipts?.length) {
     section.append(group("输入回执", ...details.input_receipts.map(r =>
-      el("p", [r.stage, "修订 " + r.revision, r.run_id, r.current_run ? "当前运行" : "历史运行"].join(" · ")))));
+      el("p", [r.stage, r.rejection, "修订 " + r.revision, r.run_id, r.current_run ? "当前运行" : "历史运行"].filter(Boolean).join(" · ")))));
   }
   const execute = (operation, args) => async (f, requestID) => {
     await request(path + "/actions", { method: "POST", requestID, recovery: issuePath(issue.id) + "/task-actions", body: {
@@ -728,8 +745,10 @@ function taskRow(issue, item, row, member, details, personal) {
       }
     }
     if (writable && row.kind !== "parent" && !row.stop_requested && ["queued", "pending", "waiting_input", "blocked", "running"].includes(row.status)) {
-      actions.append(group("补充执行材料", form([field("材料", "text", "", "textarea")], "保存材料",
-        execute("input_add", f => ({ text: f.get("text") })))));
+      actions.append(group("补充执行材料", form([field("材料", "text", "", "textarea"), field("替代的材料 ID（可选）", "supersedes_input_id", "", "text", false)], "保存材料",
+        execute("input_add", f => ({ text: f.get("text"), supersedes_input_id: f.get("supersedes_input_id") || undefined }))),
+        form([field("待撤回的材料 ID", "withdraw_input_id")], "撤回材料",
+          execute("input_add", f => ({ withdraw_input_id: f.get("withdraw_input_id") })))));
     }
     if (controls.has("resume")) actions.append(form([], "恢复任务", execute("resume", () => ({
       expected_binding: { run_id: row.run_id, generation: row.generation, control_epoch: row.control_epoch },

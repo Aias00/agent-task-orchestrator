@@ -128,9 +128,11 @@ func operationTable() []operation {
 			"task_id", "request_id", "run_id", "recovery_token", "evidence_sha256"),
 		op(ports.OpResume, control, true, "Resume an eligible task or retry verified Git publication.",
 			combine(mut, object{"timeout_seconds": legacyTimeoutRule}), "task_id", "request_id"),
-		op(ports.OpInputAdd, control, true, "Persist bounded task material.",
-			combine(mut, object{"text": boundedRule(8192), "materials": arrayRule(material, 0, 8), "source_ref": sourceReferenceSchema()}),
-			"task_id", "request_id", "text"),
+		op(ports.OpInputAdd, control, true, "Store, withdraw or supersede bounded task material.",
+			combine(mut, object{"text": boundedRule(8192), "materials": arrayRule(material, 0, 8), "source_ref": sourceReferenceSchema(),
+				"withdraw_input_id":   stringRule(1, 38, pattern(`input-[0-9a-f]{32}`)),
+				"supersedes_input_id": stringRule(1, 38, pattern(`input-[0-9a-f]{32}`))}),
+			"task_id", "request_id"),
 		op(ports.OpInputList, read, false, "Read ordered task input records.", combine(child, page), "task_id"),
 		op(ports.OpReceipts, read, false, "Read a parent receipt page.",
 			combine(task, page, object{"consumer": keyRule}), "task_id", "consumer"),
@@ -154,7 +156,8 @@ func operationTable() []operation {
 			combine(mut, object{"commit": commitRule}), "task_id", "request_id", "commit"),
 		op(ports.OpEvidence, read, false, "Read authorized task evidence.",
 			combine(child, tracePage, timeline, reviewIDs, object{"section": choice("manifest", "history", "spec", "execution", "diff",
-				"reviews", "trace", "runtime", "usage", "incidents", "run_usage", "execution_timeline", "verification_plan", "dependency_preview", "version_diff"),
+				"reviews", "trace", "runtime", "usage", "incidents", "run_usage", "execution_timeline", "verification_plan", "dependency_preview", "version_diff", "checks"),
+				"check_id": stringRule(1, 38, pattern(`check-[0-9a-f]{32}`)), "wait_seconds": intRule(0, ports.CheckWaitMaxSeconds),
 				"review_section": choice(reviewSections...), "stat": booleanRule, "check_history": booleanRule}), "task_id"),
 	}
 }
@@ -267,7 +270,9 @@ func ValidateArguments(operationID ports.Operation, args ports.JSONDocument, clu
 	case ports.OpDiff:
 		raw["stat"] = fallback(raw, "stat", false)
 	case ports.OpInputAdd:
-		raw["materials"] = fallback(raw, "materials", []any{})
+		if raw["withdraw_input_id"] == nil {
+			raw["materials"] = fallback(raw, "materials", []any{})
+		}
 	}
 	return Encode(raw)
 }

@@ -568,6 +568,17 @@ func (r LocalNodeRuntime) EvidenceStandalone(ctx context.Context, t ports.Cluste
 		return out, err
 	}
 	if out.Evidence != nil {
+		if out.Evidence.Section == ports.EvidenceChecks {
+			var check ports.CheckExecution
+			if json.Unmarshal(out.Evidence.Document, &check) != nil || check.Task != local.ID {
+				return ports.NodeEvidence{}, contract.Error(ports.ErrBindingChanged, &t.Task.ID)
+			}
+			check.Task = t.Task.ID
+			out.Evidence.Document, err = json.Marshal(check)
+			if err != nil {
+				return ports.NodeEvidence{}, err
+			}
+		}
 		out.Evidence.Target = t.Task
 	}
 	if q.Status != nil {

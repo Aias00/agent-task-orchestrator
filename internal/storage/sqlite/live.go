@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
@@ -177,10 +178,23 @@ func (s *Local) AppendProviderEvent(ctx context.Context, event ports.ProviderEve
 	if e = doc.Set("attempt", b.Attempt); e != nil {
 		return out, e
 	}
+	if b.Task.Generation != nil {
+		if e = doc.Set("generation", b.Task.Generation); e != nil {
+			return out, e
+		}
+	}
+	if b.Task.ControlEpoch != nil {
+		if e = doc.Set("control_epoch", b.Task.ControlEpoch); e != nil {
+			return out, e
+		}
+	}
 	err = s.write(ctx, func(tx *sql.Tx) error {
-		t, _, e := s.owned(ctx, tx, b, event.Kind != "native_input_offered")
+		t, run, e := s.owned(ctx, tx, b, event.Kind != "native_input_offered")
 		if e != nil {
 			return e
+		}
+		if !record.Equal(run.Binding.OwnerEpoch, b.OwnerEpoch) {
+			return record.Error(ports.ErrBindingChanged)
 		}
 		if !appServer(t.Spec.Document) {
 			return record.Error(ports.ErrUnsupportedCapability)
@@ -197,6 +211,34 @@ func (s *Local) AppendProviderEvent(ctx context.Context, event ports.ProviderEve
 			return record.Error(ports.ErrBindingChanged)
 		}
 		if event.Kind == "native_input_offered" {
+			var kind, turn string
+			e = tx.QueryRowContext(ctx, `SELECT kind,detail_json FROM events WHERE task_id=? AND run_id=?
+				AND kind IN ('native_turn_started','native_turn_terminal') AND json_extract(detail_json,'$.attempt')=?
+				ORDER BY id DESC LIMIT 1`, b.Task.ID, b.RunID, b.Attempt).Scan(&kind, &turn)
+			if e != nil && !errors.Is(e, sql.ErrNoRows) {
+				return e
+			}
+			if kind != "native_turn_started" {
+				return record.Error(ports.ErrBindingChanged)
+			}
+			witness, e := record.Decode[record.Object](turn)
+			if e != nil {
+				return e
+			}
+			digest, e := contract.Digest([]string{event.Native.ThreadID, event.Native.TurnID})
+			if e != nil {
+				return e
+			}
+			saved := record.Get[ports.SHA256](witness, "native_binding_sha256")
+			if saved != "" {
+				if saved != digest || !record.Equal(record.Get[*ports.Generation](witness, "generation"), b.Task.Generation) ||
+					!record.Equal(record.Get[*ports.Epoch](witness, "control_epoch"), b.Task.ControlEpoch) {
+					return record.Error(ports.ErrBindingChanged)
+				}
+			} else if record.Get[string](witness, "thread_id") != event.Native.ThreadID ||
+				record.Get[string](witness, "turn_id") != event.Native.TurnID || b.Task.Generation != nil || b.Task.ControlEpoch != nil {
+				return record.Error(ports.ErrBindingChanged)
+			}
 			if len(pending) > 0 {
 				return record.Error(ports.ErrInputDeliveryUnknown)
 			}
@@ -215,7 +257,12 @@ func (s *Local) AppendProviderEvent(ctx context.Context, event ports.ProviderEve
 				AND json_extract(detail_json,'$.input_id')=?)`, b.Task.ID, input).Scan(&duplicate); e != nil {
 				return e
 			}
-			if duplicate || rev <= base.Revision || int(rev) > len(rows) || rows[rev-1].input.ID != input {
+			for _, row := range rows {
+				if row.input.Withdraws == input || row.input.Supersedes == input {
+					return record.Error(ports.ErrStaleRequest)
+				}
+			}
+			if duplicate || rev <= base.Revision || int(rev) > len(rows) || rows[rev-1].input.ID != input || rows[rev-1].input.Withdraws != "" {
 				return record.Error(ports.ErrBindingChanged)
 			}
 			var grant string
@@ -264,6 +311,10 @@ func (s *Local) AppendProviderEvent(ctx context.Context, event ports.ProviderEve
 				if e != nil {
 					return e
 				}
+				if event.Input != nil && (event.Input.Ref == nil || event.Input.Ref.ID != row.ref.ID ||
+					event.Input.Ref.SourceInstance != s.instance) {
+					continue
+				}
 				if string(past) == string(want) {
 					matched = true
 					break
@@ -271,6 +322,14 @@ func (s *Local) AppendProviderEvent(ctx context.Context, event ports.ProviderEve
 			}
 			if !matched {
 				return record.Error(ports.ErrStaleRequest)
+			}
+		}
+		if event.Kind == "native_input_rejected" && event.Input != nil {
+			switch event.Input.Rejection {
+			case "live_unsupported", "turn_not_steerable":
+				if e = doc.Set("rejection", event.Input.Rejection); e != nil {
+					return e
+				}
 			}
 		}
 		if event.Kind == "native_input_ack" {

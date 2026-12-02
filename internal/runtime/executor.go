@@ -304,7 +304,7 @@ func (r *execution) hooks(ctx context.Context) ports.ProviderHooks {
 				}
 				r.touch()
 				return r.event(ctx, e.Kind, map[string]any{"attempt": r.binding.Attempt, "status": detail.Status,
-					"native_binding_sha256": digest})
+					"native_binding_sha256": digest, "generation": r.binding.Task.Generation, "control_epoch": r.binding.Task.ControlEpoch})
 			default:
 				r.touch()
 				return nil

@@ -246,6 +246,13 @@ func (h *Handler) legacyEvidence(ctx context.Context, args map[string]any) (any,
 				cursor := ports.EventID(*page.Cursor)
 				req.Trace.Cursor = &cursor
 			}
+		case ports.EvidenceChecks:
+			v := ports.EvidenceChecks
+			r.Section = &v
+			r.CheckID, _ = normalized["check_id"].(string)
+			wait, _ := normalized["wait_seconds"].(int64)
+			r.CheckWaitSeconds = int(wait)
+			req.Evidence = &r
 		case ports.EvidenceRuntime, ports.EvidenceUsage, ports.EvidenceIncidents:
 			v := ports.EvidenceSection(section)
 			r.Section = &v

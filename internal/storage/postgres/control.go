@@ -325,6 +325,15 @@ func (s *Store) AppendClusterInput(ctx context.Context, b ports.TaskBinding, i p
 			if t.Status == "completed" {
 				return record.Error(ports.ErrInputTaskCompleted)
 			}
+			if req.Withdraws != "" {
+				var neverClaimed bool
+				if e := tx.QueryRow(ctx, "SELECT epoch=0 FROM ato_cluster.tasks WHERE task_id=$1", b.ID).Scan(&neverClaimed); e != nil {
+					return e
+				}
+				if !neverClaimed || t.Status != "queued" || t.Lease != nil || t.Snapshot != nil {
+					return record.Error(ports.ErrInputRebuildRequired)
+				}
+			}
 			if t.PublishRun != nil {
 				return record.Error(ports.ErrBusy)
 			}

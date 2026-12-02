@@ -64,15 +64,6 @@ to govern effects. Neither controller makes an execution-host filesystem edit.
 Upgrade PostgreSQL explicitly with the existing offline cluster migration command
 before bringing upgraded controllers and nodes online.
 
-The separate handoff change at `9ffb100` also touches executor, reviewer, store,
-node, CLI and controller docs. This design uses the fixed baseline interfaces.
-Reconcile the overlapping settlement and recovery logic when integrating it.
-
-Verification for this delivery is limited to source and text parsing and Git
-diff formatting. Run `sh scripts/run_go_tests.sh` in a separately authorized
-validation session using isolated fixtures. PostgreSQL, native delivery and
-provider behavior require their own acceptance evidence.
-
 ## Interfaces
 
 MCP uses the same fields as the REST JSON body and query parameters. REST
@@ -150,3 +141,45 @@ verified product. Late acknowledgements do not advance product coverage.
 An unresolved offer requires human reconciliation before a new execution.
 Batch, parent-controller input and final verification keep their existing
 delivery modes. See [native execution and recovery](runtime-reliability.md).
+
+## Withdrawing and superseding material
+
+Use the ID returned by `input-add` or shown by `input-list` and the workbench.
+The task accepts an amendment as a new ordered revision. Earlier records and
+frozen snapshots remain readable.
+
+```sh
+ato input-add TASK --request-id withdraw-1 --withdraw-input-id INPUT
+ato input-add TASK --request-id revise-1 --supersedes-input-id INPUT --text 'Use the revised requirement'
+ato task-surface TASK --details
+```
+
+REST and MCP use `withdraw_input_id` or `supersedes_input_id` on the existing
+input-add operation. Withdrawal takes only an input ID. Supersession takes the
+replacement text and can carry the usual references. The workbench exposes
+both operations in the material form. A later amendment must address the active
+record for that task. The frozen revision counts the whole amendment history.
+Prompts assembled from that revision include the active material. The same
+record format is stored in the SQLite event log and PostgreSQL JSON records.
+
+For a local standalone task, withdrawal and the offer fence use the same
+SQLite transaction boundary. If withdrawal wins before the prepared prompt
+crosses that boundary, the stale prompt is rejected. Withdrawal is available
+after a correlated native rejection. A prepared prompt offer or a native offer
+with possible delivery requires supersession. The controller can withdraw
+parent-level material and material for a member before its first dispatch.
+Once a member has been dispatched, node delivery may have crossed the authority
+boundary. Use supersession when the authority cannot prove the record was
+unoffered. Cluster standalone withdrawal is available while the initial task is
+queued before its first host claim. This rule preserves node-owned
+delivery decisions during a disconnect.
+
+`task-surface --details` shows stored revisions and historical selection,
+preparation, offer, runtime acknowledgement, reconciliation and product coverage
+receipts. `status` shows the delivery mode and the latest native outcome.
+`batch_next_run` uses the next snapshot. `live_unsupported` indicates an
+adapter or protocol without live steering. `turn_not_steerable` identifies
+a known rejection by the provider. An unresolved native offer is
+`delivery_unknown`. Acknowledgement means the native runtime accepted the
+steer request. Product coverage advances only with independent settlement of
+the selected revision.

@@ -70,6 +70,9 @@ button{padding:.35rem .75rem;border:1px solid var(--line);border-radius:.35rem;b
 </form>
 {{end}}
 </article>
+{{with .View.Task.Takeover}}
+<section><h2>操作者接管记录</h2><p><code>{{.ID}}</code> · <code>{{.Run}}</code> · <code>{{.Commit}}</code></p></section>
+{{end}}
 {{if .View.Members}}
 <h2>子任务与最终验收</h2>
 <div class="grid">{{range .View.Members}}<article>{{template "task" (taskRow $page.BasePath .)}}</article>{{end}}</div>
@@ -79,17 +82,23 @@ button{padding:.35rem .75rem;border:1px solid var(--line);border-radius:.35rem;b
 <form method="post" action="{{taskPath .BasePath .ID}}">
 <input type="hidden" name="request_id" value="{{.Key}}-input">
 <label>执行材料 <textarea name="text" required rows="3" maxlength="8192"></textarea></label>
+<label>替代的材料 ID（可选） <input name="supersedes_input_id" maxlength="38"></label>
 <button name="action" value="input_add">保存材料</button>
+</form>
+<form method="post" action="{{taskPath .BasePath .ID}}">
+<input type="hidden" name="request_id" value="{{.Key}}-withdraw">
+<label>待撤回的材料 ID <input name="withdraw_input_id" maxlength="38" required></label>
+<button name="action" value="input_add">撤回材料</button>
 </form></section>
 {{end}}
 {{with .View.Details}}
 <section><h2>输入修订与回执</h2>
 {{if .Inputs}}<ol class="receipts">{{range .Inputs}}
-<li value="{{.Revision}}">已存储 · {{.Actor}} · {{time .At}} · <code>{{.ID}}</code></li>
+<li value="{{.Revision}}">已存储 · {{.Actor}} · {{time .At}} · <code>{{.ID}}</code>{{if .Withdraws}} · 撤回 <code>{{.Withdraws}}</code>{{end}}{{if .Supersedes}} · 替代 <code>{{.Supersedes}}</code>{{end}}</li>
 {{end}}</ol>{{else}}<p>暂无输入修订。</p>{{end}}
 {{if .HistoryIssue}}<p>运行回执暂不可读取 · {{.HistoryIssue}}</p>{{end}}
 {{if .Receipts}}<ul class="receipts">{{range .Receipts}}
-<li>修订 {{.Revision}} · {{.Stage}} · {{if .CurrentRun}}当前运行{{else}}历史运行{{end}} <code>{{.Run}}</code>{{if .Generation}} · 代次 {{.Generation}}{{end}}{{if .Attempt}} · 尝试 {{.Attempt}}{{end}} · {{time .At}}{{if .Product}} · <code>{{.Product}}</code>{{end}}</li>
+<li>修订 {{.Revision}} · {{.Stage}}{{if .Rejection}} · {{.Rejection}}{{end}} · {{if .CurrentRun}}当前运行{{else}}历史运行{{end}} <code>{{.Run}}</code>{{if .Generation}} · 代次 {{.Generation}}{{end}}{{if .Attempt}} · 尝试 {{.Attempt}}{{end}} · {{time .At}}{{if .Product}} · <code>{{.Product}}</code>{{end}}</li>
 {{end}}</ul>{{end}}
 {{if .NextCursor}}<a href="?cursor={{.NextCursor}}">后续回执</a>{{end}}
 </section>
@@ -114,7 +123,7 @@ button{padding:.35rem .75rem;border:1px solid var(--line);border-radius:.35rem;b
 <dt>最近证据</dt><dd>{{time .EvidenceAt}} · {{.Source}}</dd>
 {{if .InboxIssue}}<dt>问题读取</dt><dd>{{.InboxIssue}}</dd>{{end}}
 {{if .Questions}}<dt>待回答</dt><dd>{{len .Questions}} 个问题</dd>{{end}}
-{{with .Inputs}}<dt>输入修订</dt><dd>已存储 {{.Stored}}{{if .Selected}} · 已选取 {{.Selected}}{{end}}{{if .Prepared}} · 已准备 {{.Prepared}}{{end}}{{if .Acknowledged}} · 执行端已确认修订 {{.Acknowledged}}{{end}} · 已覆盖 {{with .Covered}}{{.Revision}}{{else}}未知{{end}}{{if .Pending}} · 待覆盖{{end}}</dd>{{end}}
+{{with .Inputs}}<dt>输入修订</dt><dd>已存储 {{.Stored}}{{if .Selected}} · 已选取 {{.Selected}}{{end}}{{if .Prepared}} · 已准备 {{.Prepared}}{{end}}{{if .Offered}} · 原生投递修订 {{.Offered}}{{end}}{{if .Acknowledged}} · 执行端已确认修订 {{.Acknowledged}}{{end}} · 已覆盖 {{with .Covered}}{{.Revision}}{{else}}未知{{end}}{{if .NativeDelivery}} · {{.NativeDelivery}}{{else if .DeliveryMode}} · {{.DeliveryMode}}{{end}}{{if .Pending}} · 待覆盖{{end}}</dd>{{end}}
 {{with .Product}}<dt>产物</dt><dd><code>{{.ID}}</code>{{if .Commit}}<br><code>{{.Commit}}</code>{{end}}</dd>{{end}}
 </dl>
 {{end}}
