@@ -10,17 +10,18 @@ import (
 
 // ParentOverview is the compact status projection of an authorized checkpoint.
 type ParentOverview struct {
-	TaskID          ports.TaskID                 `json:"task_id"`
-	Status          string                       `json:"status"`
-	Reason          string                       `json:"reason,omitempty"`
-	StopRequested   bool                         `json:"stop_requested"`
-	Source          string                       `json:"source"`
-	UpdatedAt       any                          `json:"updated_at"`
-	ChildCount      int                          `json:"child_count"`
-	Counts          map[string]int               `json:"counts"`
-	Children        []MemberOverview             `json:"children"`
-	FinalAcceptance *MemberOverview              `json:"final_acceptance"`
-	Activity        *ports.ParentActivitySummary `json:"activity,omitempty"`
+	TaskID              ports.TaskID                 `json:"task_id"`
+	Status              string                       `json:"status"`
+	Reason              string                       `json:"reason,omitempty"`
+	StopRequested       bool                         `json:"stop_requested"`
+	Source              string                       `json:"source"`
+	UpdatedAt           any                          `json:"updated_at"`
+	ChildCount          int                          `json:"child_count"`
+	Counts              map[string]int               `json:"counts"`
+	Children            []MemberOverview             `json:"children"`
+	FinalAcceptance     *MemberOverview              `json:"final_acceptance"`
+	Activity            *ports.ParentActivitySummary `json:"activity,omitempty"`
+	RequirementCoverage []ports.RequirementCoverage  `json:"requirement_coverage,omitempty"`
 }
 
 type OverviewMemberStatus struct {

@@ -199,7 +199,7 @@ func normalizeCriteria(value any) ([]ports.Criterion, []object, error) {
 	seen := make(map[string]bool)
 	for _, item := range raw {
 		entry, _ := item.(object)
-		if !hasFields(entry, []string{"id", "kind", "description"}, []string{"checks"}) {
+		if !hasFields(entry, []string{"id", "kind", "description"}, []string{"checks", "covers_parent"}) {
 			return nil, nil, bad
 		}
 		id, _ := entry["id"].(string)
@@ -210,6 +210,13 @@ func normalizeCriteria(value any) ([]ports.Criterion, []object, error) {
 		}
 		seen[id] = true
 		criterion := ports.Criterion{ID: id, Kind: ports.CriterionKind(kind), Description: desc}
+		if value, present := entry["covers_parent"]; present {
+			refs, ok := textList(value, 64, ValidToken, true)
+			if !ok || len(refs) == 0 {
+				return nil, nil, ErrorDetail(invalidSpec, nil, "covers_parent requires distinct parent acceptance IDs.")
+			}
+			criterion.CoversParent = refs
+		}
 		switch criterion.Kind {
 		case ports.CommandCriterion:
 			checks, ok := entry["checks"].([]any)
@@ -240,6 +247,9 @@ func criterionObject(c ports.Criterion) object {
 	doc := object{"id": c.ID, "kind": c.Kind, "description": c.Description}
 	if c.Kind == ports.CommandCriterion {
 		doc["checks"] = c.Checks
+	}
+	if len(c.CoversParent) != 0 {
+		doc["covers_parent"] = c.CoversParent
 	}
 	return doc
 }

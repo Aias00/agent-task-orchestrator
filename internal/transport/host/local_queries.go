@@ -257,23 +257,54 @@ func (q *LocalQueries) Status(ctx context.Context, c ports.Caller, req ports.Sta
 				return ports.StatusView{}, err
 			}
 			if ch == nil {
-				activity := parentactivity.Summary(p, q.parentActivity(ctx, p), time.Now().UTC())
+				samples := parentactivity.Collect(ctx, p, func(ctx context.Context, child ports.ChildSnapshot, binding ports.ActivityBinding) *ports.MemberActivity {
+					if !parent.MemberStatusAllowed(ctx, q.Auth, c, child) {
+						return nil
+					}
+					return q.memberActivity(ctx, child.Task, binding, nil)
+				})
+				activity := parentactivity.Summary(p, samples, time.Now().UTC())
 				p.Activity = &activity
+				observations := make(map[ports.TaskID]*ports.StatusView)
+				coverage := parent.ReadRequirementCoverage(ctx, p, q.Parent.Service.Authority, q.Auth, c, func(member ports.ChildSnapshot) *ports.StatusView {
+					member.Observation = nil
+					read := ports.StatusRequest{CheckHistory: req.CheckHistory, VerifyRequirementProduct: true}
+					if q.observeMember(ctx, read, &member) == nil {
+						observations[member.Task.ID] = member.Observation
+					}
+					return member.Observation
+				})
 				if req.Overview {
-					return ports.StatusView{Task: ports.TaskSummary{Task: p.Task, State: p.Status, Updated: p.Updated}, Parent: &p}, nil
+					return ports.StatusView{Task: ports.TaskSummary{Task: p.Task, State: p.Status, Updated: p.Updated},
+						Parent: &p, RequirementCoverage: coverage}, nil
 				}
 				req.IncludeRecovery = false
+				observe := func(member *ports.ChildSnapshot) error {
+					if !parent.MemberStatusAllowed(ctx, q.Auth, c, *member) {
+						member.Observation, member.Artifact, member.Approval = nil, nil, nil
+						return nil
+					}
+					if observed, read := observations[member.Task.ID]; read {
+						if observed != nil {
+							public := *observed
+							public.RequirementProduct = nil
+							member.Observation = &public
+						}
+						return nil
+					}
+					return q.observeMember(ctx, req, member)
+				}
 				for i := range p.Children {
-					if err := q.observeMember(ctx, req, &p.Children[i]); err != nil {
+					if err := observe(&p.Children[i]); err != nil {
 						return ports.StatusView{}, err
 					}
 				}
-				if err := q.observeMember(ctx, req, &p.Final); err != nil {
+				if err := observe(&p.Final); err != nil {
 					return ports.StatusView{}, err
 				}
 				p.Task.Repository = q.publicRepository(ctx, c, p.Task.Repository)
 				view := ports.StatusView{Task: ports.TaskSummary{Task: p.Task, State: p.Status, Updated: p.Updated}, Parent: &p,
-					Execution: ports.ExecutionView{Policy: ports.ObserverOnly, Source: "local_parent"}}
+					Execution: ports.ExecutionView{Policy: ports.ObserverOnly, Source: "local_parent"}, RequirementCoverage: coverage}
 				view.ParentExceptionInbox, err = parent.ReadExceptionInbox(ctx, q.Parent.Service.Authority, c, p.Task.ID, q.Layout.ParentNotificationPolicy)
 				if err != nil {
 					return ports.StatusView{}, err
@@ -399,6 +430,9 @@ func (q *LocalQueries) observeMember(ctx context.Context, req ports.StatusReques
 		return nil
 	}
 	view, err := q.status(ctx, req, row, run)
+	if err != nil && contract.PublicError(err).Code == ports.ErrBindingChanged {
+		return nil
+	}
 	if err == nil {
 		member.Observation = &view
 	}
@@ -484,6 +518,9 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 		return ports.StatusView{}, err
 	}
 	view.Checks, view.Criteria = checks, criteria
+	if req.VerifyRequirementProduct && view.Execution.Explanation.State != "unknown" {
+		view.RequirementProduct = q.requirementProduct(ctx, row, run)
+	}
 	sample, alerts, sampleErr := q.Store.ReadWatchdog(ctx, row.Summary.Task.ID)
 	service, watchErr := q.Layout.ObserverStatus(ctx)
 	observerView := presentation.Watchdog(row, run, sample, alerts, service, time.Now())
@@ -722,13 +759,49 @@ func (q *LocalQueries) Diff(ctx context.Context, c ports.Caller, req ports.DiffR
 }
 
 func (q *LocalQueries) readDiff(ctx context.Context, binding ports.TaskBinding, row ports.TaskRecord, patch bool) (ports.DiffView, error) {
+	return q.Git.Diff(ctx, boundWorktree(binding, row), patch)
+}
+
+func boundWorktree(binding ports.TaskBinding, row ports.TaskRecord) ports.Worktree {
 	wt := *row.Worktree
 	wt.Ref = strings.TrimPrefix(wt.Ref, "refs/heads/")
 	if binding.ParentID != nil && binding.Generation != nil && *binding.Generation > 0 {
 		id := record.StableTaskID(*binding.ParentID, fmt.Sprintf("execution/%s/%d", binding.ChildName, *binding.Generation))
 		wt.Task.LocalTaskID = &id
 	}
-	return q.Git.Diff(ctx, wt, patch)
+	return wt
+}
+
+func (q *LocalQueries) requirementProduct(ctx context.Context, row ports.TaskRecord, run *ports.RunRecord) *ports.RequirementProduct {
+	member := row.Summary.Task
+	p := row.Product
+	checkFailed := row.Summary.State == "blocked" && row.Summary.Blocker != nil && *row.Summary.Blocker == "CHECKS_FAILED"
+	failedRecheck := checkFailed && run != nil && run.Kind == ports.RunRecheck
+	if q.Git == nil || row.Worktree == nil || row.Stop || row.LegacyAdvisoryCompletion ||
+		(member.Kind != ports.ChildTask && member.Kind != ports.FinalTask) || member.ParentID == nil ||
+		run == nil || run.State != ports.RunSettled || run.Stop || run.Outcome == nil ||
+		(!checkFailed && (row.Summary.State != "completed" || *run.Outcome != "completed")) ||
+		p == nil || p.Base != row.Spec.Base || (p.Run.RunID != run.Binding.RunID && !failedRecheck) {
+		return nil
+	}
+	call, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	wt, err := q.Git.Verify(call, boundWorktree(member, row))
+	if err != nil || wt.Head == nil {
+		return nil
+	}
+	current, err := q.Git.Snapshot(call, wt)
+	if err != nil || current.ID != p.ID {
+		return nil
+	}
+	witness := &ports.RequirementProduct{ID: p.ID, Base: p.Base, Head: *wt.Head, SpecSHA: row.Spec.Digest, FailedRecheck: failedRecheck}
+	if p.InputRevision != nil {
+		witness.InputRevision = *p.InputRevision
+	}
+	if checkFailed && member.Kind == ports.FinalTask {
+		witness.HeadTree, _ = q.Git.MatchingHeadTree(call, wt)
+	}
+	return witness
 }
 
 func (q *LocalQueries) Trace(ctx context.Context, c ports.Caller, req ports.TraceRequest) (ports.TraceView, error) {

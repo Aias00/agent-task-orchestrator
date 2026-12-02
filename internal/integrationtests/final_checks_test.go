@@ -33,6 +33,8 @@ type graphChild struct {
 	name            string
 	dependsOn       []string
 	validationScope ports.ValidationScope
+	covers          bool
+	manual          bool
 }
 
 type gitGraphFixture struct {
@@ -49,6 +51,11 @@ type gitGraphFixture struct {
 
 func newGitGraph(t *testing.T, maxParallel int, finalCommand string, children ...graphChild) *gitGraphFixture {
 	t.Helper()
+	return newGitGraphWithManual(t, maxParallel, finalCommand, false, children...)
+}
+
+func newGitGraphWithManual(t *testing.T, maxParallel int, finalCommand string, finalManual bool, children ...graphChild) *gitGraphFixture {
+	t.Helper()
 	f := &gitGraphFixture{localFixture: newLocal(t)}
 	must(t, os.Mkdir(f.repo.Root, 0700))
 	git := fixtureGit(t, f.localFixture)
@@ -56,16 +63,28 @@ func newGitGraph(t *testing.T, maxParallel int, finalCommand string, children ..
 	git(f.repo.Root, "commit", "--allow-empty", "-m", "base")
 	f.base = ports.GitOID(git(f.repo.Root, "rev-parse", "HEAD"))
 	codec := contract.Codec{Exec: platform.Executor{}, ATOHome: os.Getenv("ATO_HOME")}
-	workerContract := func(command string) map[string]any {
+	workerContract := func(command string, covers, manual bool) map[string]any {
+		check := map[string]any{"id": "check", "kind": "command", "description": "check fixture",
+			"checks": [][]string{{"/bin/sh", "-c", command}}}
+		if covers {
+			check["covers_parent"] = []string{"check"}
+		}
+		criteria := []map[string]any{check}
+		if manual {
+			review := map[string]any{"id": "inspect", "kind": "manual", "description": "inspect fixture"}
+			if covers {
+				review["covers_parent"] = []string{"inspect"}
+			}
+			criteria = append(criteria, review)
+		}
 		return map[string]any{
 			"objective": "verify fixture product", "scope": "temporary checkout", "authorization": "fixture files",
-			"acceptance": []map[string]any{{"id": "check", "kind": "command", "description": "check fixture",
-				"checks": [][]string{{"/bin/sh", "-c", command}}}},
+			"acceptance": criteria,
 		}
 	}
 	nodes := make([]map[string]any, 0, len(children))
 	for _, child := range children {
-		worker := workerContract("test -f " + child.name + ".txt")
+		worker := workerContract("test -f "+child.name+".txt", child.covers, child.manual)
 		if child.validationScope != "" {
 			worker["validation_scope"] = child.validationScope
 		}
@@ -74,7 +93,7 @@ func newGitGraph(t *testing.T, maxParallel int, finalCommand string, children ..
 	}
 	raw, err := contract.Encode(map[string]any{
 		"schema_version": 1, "repo": f.repo.Alias, "base_ref": f.base, "max_parallel": maxParallel,
-		"worker_contract": workerContract(finalCommand), "children": nodes,
+		"worker_contract": workerContract(finalCommand, false, finalManual), "children": nodes,
 	})
 	must(t, err)
 	definition, err := codec.NormalizeParent(f.ctx, ports.SpecNormalization{
@@ -103,10 +122,15 @@ func newGitGraph(t *testing.T, maxParallel int, finalCommand string, children ..
 			cmd := exec.CommandContext(ctx, req.Argv[0], req.Argv[1:]...)
 			cmd.Dir, cmd.Env = req.Directory, []string{"HOME=" + f.root, "PATH=/usr/bin:/bin"}
 			out, err := cmd.CombinedOutput()
+			exit := 0
 			if err != nil {
-				t.Fatalf("host check %q in %s: %v\n%s", req.Argv, req.Directory, err, out)
+				var failure *exec.ExitError
+				if !errors.As(err, &failure) {
+					t.Fatalf("host check %q in %s: %v\n%s", req.Argv, req.Directory, err, out)
+				}
+				exit = failure.ExitCode()
 			}
-			return ports.ProcessResult{Code: platform.OK, ExitCode: pointer(0), Cleanup: ports.ProcessExited, Stdout: out}, nil
+			return ports.ProcessResult{Code: platform.OK, ExitCode: pointer(exit), Cleanup: ports.ProcessExited, Stdout: out}, nil
 		}),
 	}
 	f.executor = &runtime.Executor{Rows: f.store, Runs: f.store, Material: f.store, Verify: f.store,

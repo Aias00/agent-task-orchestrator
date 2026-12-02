@@ -179,6 +179,9 @@ func (c Codec) NormalizeParent(ctx context.Context, request ports.SpecNormalizat
 	if err != nil {
 		return ports.ParentDefinition{}, err
 	}
+	if err := validateParentCoverage(out, invalidSpec); err != nil {
+		return ports.ParentDefinition{}, err
+	}
 	doc := parentObject(out)
 	data, err := Encode(doc)
 	if err != nil || len(data) > MaxParentBytes {
@@ -344,6 +347,9 @@ func AssembleClusterParent(alias ports.RepoAlias, definition ports.ParentDefinit
 	for i, planned := range definition.Children {
 		out.Children[i] = sites[*planned.Execution].Children[i]
 	}
+	if err := validateParentCoverage(out, ports.ErrBindingChanged); err != nil {
+		return ports.ParentDefinition{}, err
+	}
 	doc := parentObject(out)
 	doc["repo_root"], doc["repo_key"], doc["repo_alias"] = alias, alias, alias
 	doc["integration_node_id"], doc["final_node_id"] = *definition.Integration, *definition.FinalExecution
@@ -369,11 +375,30 @@ func sameParentPlan(a, b ports.ParentDefinition) bool {
 	for i, child := range a.Children {
 		other := b.Children[i]
 		if child.Name != other.Name || !slices.Equal(child.DependsOn, other.DependsOn) ||
-			child.Execution == nil || other.Execution == nil || *child.Execution != *other.Execution {
+			child.Execution == nil || other.Execution == nil || *child.Execution != *other.Execution ||
+			!sameCriterionCoverage(child.Spec.Contract.Acceptance, other.Spec.Contract.Acceptance) {
 			return false
 		}
 	}
 	return true
+}
+
+func sameCriterionCoverage(a, b []ports.Criterion) bool {
+	mapped := make(map[string][]string)
+	for _, c := range a {
+		if len(c.CoversParent) != 0 {
+			mapped[c.ID] = c.CoversParent
+		}
+	}
+	for _, c := range b {
+		if len(c.CoversParent) != 0 {
+			if !slices.Equal(mapped[c.ID], c.CoversParent) {
+				return false
+			}
+			delete(mapped, c.ID)
+		}
+	}
+	return len(mapped) == 0
 }
 
 // RebaseTask freezes the selected integration commit for child/final execution.
@@ -527,8 +552,35 @@ func readFrozenParent(data ports.JSONDocument, expected ports.SHA256, repo ports
 	if placement != nil && !sameParentPlan(out, *placement) {
 		return ports.ParentDefinition{}, Error(ports.ErrBindingChanged, nil)
 	}
+	if err := validateParentCoverage(out, ports.ErrStateCorrupt); err != nil {
+		return ports.ParentDefinition{}, err
+	}
 	out.Document, out.Digest = bytes.Clone(data), expected
 	return out, nil
+}
+
+func hasParentCoverage(criteria []ports.Criterion) bool {
+	return slices.ContainsFunc(criteria, func(c ports.Criterion) bool { return len(c.CoversParent) != 0 })
+}
+
+func validateParentCoverage(parent ports.ParentDefinition, code ports.ErrorCode) error {
+	if hasParentCoverage(parent.Spec.Contract.Acceptance) {
+		return ErrorDetail(code, nil, "covers_parent is only valid in a child worker contract.")
+	}
+	ids := make(map[string]bool, len(parent.Spec.Contract.Acceptance))
+	for _, criterion := range parent.Spec.Contract.Acceptance {
+		ids[criterion.ID] = true
+	}
+	for _, child := range parent.Children {
+		for _, criterion := range child.Spec.Contract.Acceptance {
+			for _, ref := range criterion.CoversParent {
+				if !ids[ref] {
+					return ErrorDetail(code, nil, "covers_parent references an unknown parent acceptance ID.")
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func readSiteBindings(raw object, expectedAlias ports.RepoAlias) (*ports.NodeID, *ports.NodeID, map[ports.NodeID]ports.Repository, error) {
@@ -610,6 +662,11 @@ func ClusterParentPlacement(source ports.SpecSource) (ports.ParentDefinition, er
 	}
 	out.Spec.Base, out.MaxParallel = ports.GitOID(base), int(parallel)
 	out.Integration, out.FinalExecution = integration, final
+	parentWorker, _ := raw["worker_contract"].(object)
+	out.Spec.Contract.Acceptance, _, err = normalizeCriteria(parentWorker["acceptance"])
+	if err != nil {
+		return ports.ParentDefinition{}, err
+	}
 	for _, item := range items {
 		child, _ := item.(object)
 		deps, valid := textList(child["depends_on"], 64, ValidToken, true)
@@ -620,10 +677,20 @@ func ClusterParentPlacement(source ports.SpecSource) (ports.ParentDefinition, er
 			return ports.ParentDefinition{}, bad
 		}
 		slices.Sort(deps)
-		out.Children = append(out.Children, ports.ChildDefinition{Name: name, DependsOn: deps, Execution: execution})
+		worker, _ := child["worker_contract"].(object)
+		criteria, _, err := normalizeCriteria(worker["acceptance"])
+		if err != nil {
+			return ports.ParentDefinition{}, err
+		}
+		out.Children = append(out.Children, ports.ChildDefinition{
+			Name: name, DependsOn: deps, Execution: execution, Spec: ports.FrozenSpec{Contract: ports.WorkerContract{Acceptance: criteria}},
+		})
 	}
 	out.Children, err = orderChildren(out.Children)
 	if err != nil {
+		return ports.ParentDefinition{}, err
+	}
+	if err := validateParentCoverage(out, invalidSpec); err != nil {
 		return ports.ParentDefinition{}, err
 	}
 	return out, nil

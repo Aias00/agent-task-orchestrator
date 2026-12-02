@@ -526,7 +526,9 @@ func (g *Gateway) queryStatus(ctx context.Context, caller ports.Caller, args map
 			})
 			return err == nil
 		}
-		return presentation.Overview(*view.Parent, allowed), nil
+		overview := presentation.Overview(*view.Parent, allowed)
+		overview.RequirementCoverage = view.RequirementCoverage
+		return overview, nil
 	}
 	return g.presentStatus(view), nil
 }

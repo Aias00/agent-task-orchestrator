@@ -182,7 +182,11 @@ func (c Codec) NormalizeTask(ctx context.Context, request ports.SpecNormalizatio
 	if request.Historical {
 		raw = legacyDefaults(raw)
 	}
-	return c.normalizeTask(ctx, request, raw)
+	spec, err := c.normalizeTask(ctx, request, raw)
+	if err == nil && hasParentCoverage(spec.Contract.Acceptance) {
+		return ports.FrozenSpec{}, ErrorDetail(invalidSpec, nil, "covers_parent is only valid in a child worker contract.")
+	}
+	return spec, err
 }
 
 func (c Codec) normalizeTask(ctx context.Context, request ports.SpecNormalization, raw object) (ports.FrozenSpec, error) {

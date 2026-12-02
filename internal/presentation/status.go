@@ -120,6 +120,9 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 	if view.ParentCommands != nil {
 		doc["parent_commands"] = view.ParentCommands.Items
 	}
+	if len(view.RequirementCoverage) > 0 {
+		doc["requirement_coverage"] = view.RequirementCoverage
+	}
 	var watched struct {
 		Watchdog json.RawMessage `json:"watchdog"`
 	}
