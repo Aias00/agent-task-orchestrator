@@ -380,7 +380,7 @@ func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operat
 	}
 	if q.Section != "" {
 		if q.Operation != ports.OpEvidence || (q.Section != ports.EvidenceRunUsage && q.Section != ports.EvidenceTimeline &&
-			q.Section != ports.EvidenceHistory && q.Section != ports.EvidenceUsage && q.Section != ports.EvidenceIncidents && q.Section != ports.EvidenceExecution) {
+			q.Section != ports.EvidenceHistory && q.Section != ports.EvidenceVersionDiff && q.Section != ports.EvidenceManifest && q.Section != ports.EvidenceReviews && q.Section != ports.EvidenceUsage && q.Section != ports.EvidenceIncidents && q.Section != ports.EvidenceExecution) {
 			return nil, contract.Error(ports.ErrUsage, nil)
 		}
 		args["section"] = string(q.Section)

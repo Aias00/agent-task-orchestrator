@@ -15,6 +15,9 @@ import (
 )
 
 func (q *LocalQueries) ActionItems(ctx context.Context, c ports.Caller, req ports.ActionItemsRequest) (out ports.ActionItemsPage, err error) {
+	if q.Store == nil {
+		return out, contract.Error(ports.ErrUnsupportedCapability, nil)
+	}
 	if req.Node != nil {
 		return out, contract.Error(ports.ErrUsage, nil)
 	}
@@ -51,6 +54,7 @@ func (q *LocalQueries) ActionItems(ctx context.Context, c ports.Caller, req port
 		return ""
 	}
 	var rows []ports.ActionItem
+	var gaps []ports.ActionItemGap
 	facts, err := q.Store.ActionItemTasks(ctx)
 	if err != nil {
 		return out, err
@@ -124,15 +128,26 @@ func (q *LocalQueries) ActionItems(ctx context.Context, c ports.Caller, req port
 				obs := task.ParentActionObservation(ch)
 				obs.Questions, obs.RecoveryEvent, obs.ObservedAt = nil, nil, &p.Updated
 				unknown := task.UnknownActionState(ch.State, nil)
-				if fact, found := members[ch.Task.ID]; found && repoMatches(fact.Task.Repository, ch.Task.Repository) &&
-					record.Equal(fact.RunID, ch.RunID) && ch.RunID != nil {
+				fact, found := members[ch.Task.ID]
+				matched := found && repoMatches(fact.Task.Repository, ch.Task.Repository) &&
+					record.Equal(fact.Task.ParentID, ch.Task.ParentID) &&
+					record.Equal(fact.RunID, ch.RunID) && record.Equal(fact.Task.Generation, &ch.Generation) && ch.RunID != nil
+				if matched {
 					if !p.Stop && ch.State != "stopped" && ch.State != "invalidated" && ch.State != "invalidating" {
 						obs.Questions, obs.QuestionOccurrences = fact.Questions, fact.QuestionOccurrences
 					}
 					obs.RecoveryEvent = fact.RecoveryEvent
 					unknown = unknown || fact.Unknown
 				}
-				base := task.ActionItemBase(ch.Task, alias, nil, obs, "current")
+				freshness := "current"
+				if !p.Stop && ch.State == "waiting_input" && !matched {
+					freshness = "last_known"
+					gaps = append(gaps, ports.ActionItemGap{Source: "local", TaskID: ch.Task.ID, ObservedAt: obs.ObservedAt, Code: "question_refs_unavailable"})
+				}
+				if !p.Stop && task.ParentAwaitingAcceptance(ch) && obs.Acceptance == nil {
+					gaps = append(gaps, ports.ActionItemGap{Source: "local", TaskID: ch.Task.ID, ObservedAt: obs.ObservedAt, Code: "product_binding_unavailable"})
+				}
+				base := task.ActionItemBase(ch.Task, alias, nil, obs, freshness)
 				rows = task.AppendActionItems(rows, base, obs, !p.Stop && task.ParentAwaitingAcceptance(ch), unknown, "")
 			}
 		}
@@ -142,5 +157,5 @@ func (q *LocalQueries) ActionItems(ctx context.Context, c ports.Caller, req port
 		return out, err
 	}
 	key := auth.ActionItemsCursorKey(ctx, c, q.Layout.TasksDB) + "\x00" + string(grants)
-	return task.PageActionItems(c, key, req, rows, nil)
+	return task.PageActionItems(c, key, req, rows, gaps)
 }

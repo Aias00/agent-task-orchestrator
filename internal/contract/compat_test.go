@@ -499,3 +499,50 @@ func TestClusterParentPlacementAssembly(t *testing.T) {
 		t.Fatalf("missing run policy error = %v", err)
 	}
 }
+
+func TestParentAcceptanceCoverageFreezesExplicitReferences(t *testing.T) {
+	codec, repo := fixtureCodec(t)
+	parentCriterion := object{"id": "parent-proof", "kind": "manual", "description": "Verify the integration"}
+	worker := func(criterion object) object {
+		return object{"objective": "fixtures", "scope": "fixture scope", "authorization": "Read fixture",
+			"acceptance": []object{criterion}}
+	}
+	root := object{"schema_version": 1, "repo": "demo", "base_ref": fixtureBase, "worker_contract": worker(parentCriterion)}
+	request := func(doc object) ports.SpecNormalization {
+		t.Helper()
+		raw, err := Encode(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ports.SpecNormalization{Source: ports.SpecSource{RepoAlias: "demo", RawSpec: raw}, Repository: repo}
+	}
+	if _, err := codec.NormalizeTask(t.Context(), request(root)); err != nil {
+		t.Fatal(err)
+	}
+	criterion := object{"id": "child-proof", "kind": "manual", "description": "Verify the child"}
+	root["children"] = []object{{"child_key": "child", "depends_on": []string{}, "worker_contract": worker(criterion)}}
+	root["max_parallel"] = 1
+	for _, refs := range [][]string{{}, {"missing"}, {"parent-proof", "parent-proof"}, {"parent-proof"}} {
+		criterion["covers_parent"] = refs
+		frozen, err := codec.NormalizeParent(t.Context(), request(root))
+		if len(refs) != 1 || refs[0] != "parent-proof" {
+			if err == nil {
+				t.Fatalf("accepted invalid coverage %q", refs)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := ReadFrozenParent(frozen.Document, frozen.Digest, repo)
+		if err != nil || !slices.Equal(loaded.Children[0].Spec.Contract.Acceptance[0].CoversParent, refs) {
+			t.Fatalf("coverage did not survive freeze: %+v (%v)", loaded, err)
+		}
+	}
+	delete(root, "children")
+	delete(root, "max_parallel")
+	parentCriterion["covers_parent"] = []string{"parent-proof"}
+	if _, err := codec.NormalizeTask(t.Context(), request(root)); err == nil {
+		t.Fatal("accepted parent coverage on a standalone task")
+	}
+}

@@ -74,6 +74,7 @@ type ParentSnapshot struct {
 	Children   []ChildSnapshot
 	Final      ChildSnapshot
 	Stop       bool
+	StopAt     *time.Time `json:"-"`
 	Status     TaskState
 	Epoch      Epoch
 	Updated    time.Time

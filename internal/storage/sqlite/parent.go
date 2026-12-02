@@ -140,7 +140,23 @@ func (s *Parents) parent(ctx context.Context, tx *sql.Tx, id ports.TaskID) (reco
 }
 
 func (s *Parents) Parent(ctx context.Context, id ports.TaskID) (out ports.ParentSnapshot, err error) {
-	err = s.read(ctx, func(tx *sql.Tx) error { p, e := s.parent(ctx, tx, id); out = p.ParentSnapshot; return e })
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		p, err := s.parent(ctx, tx, id)
+		out = p.ParentSnapshot
+		if err != nil || !p.Stop || !s.lifecycle {
+			return err
+		}
+		var at float64
+		err = tx.QueryRowContext(ctx, `SELECT at FROM lifecycle_parent WHERE parent=? AND kind='parent_stop_requested' ORDER BY seq DESC LIMIT 1`, id).Scan(&at)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err == nil {
+			when := record.Time(at).UTC()
+			out.StopAt = &when
+		}
+		return err
+	})
 	return
 }
 

@@ -329,6 +329,8 @@ func (p *Projector) Evidence(view ports.EvidenceView) map[string]any {
 		keys = []string{"spec_sha256", "spec"}
 	case ports.EvidenceHistory:
 		keys = []string{"items", "next_cursor"}
+	case ports.EvidenceVersionDiff:
+		keys = []string{"before_tree", "after_tree", "run_id", "generation", "changes"}
 	case ports.EvidenceDiff:
 		keys = []string{"base", "branch", "worktree_state", "summary", "files", "patch", "truncated", "patch_bytes"}
 	case ports.EvidenceExecution:

@@ -107,6 +107,9 @@ func (c Codec) NormalizeParent(ctx context.Context, request ports.SpecNormalizat
 	if len(parent.Contract.Sandbox.WritableRoots) != 0 {
 		return ports.ParentDefinition{}, Error(ports.ErrForbidden, nil)
 	}
+	if !validParentCoverage(parent.Contract.Acceptance, nil) {
+		return ports.ParentDefinition{}, bad
+	}
 	parent.Contract.Sandbox.WritableRoots = []string{}
 	parent.Contract.MaxAttempts = 1
 	if err := rewriteWorker(&parent, true); err != nil {
@@ -133,6 +136,9 @@ func (c Codec) NormalizeParent(ctx context.Context, request ports.SpecNormalizat
 		child, err := c.normalizeTask(ctx, request, entryRaw)
 		if err != nil {
 			return ports.ParentDefinition{}, err
+		}
+		if !validParentCoverage(child.Contract.Acceptance, parent.Contract.Acceptance) {
+			return ports.ParentDefinition{}, bad
 		}
 		if err := inheritWorker(parent.Contract, &child.Contract); err != nil {
 			return ports.ParentDefinition{}, err
@@ -456,6 +462,9 @@ func readFrozenParent(data ports.JSONDocument, expected ports.SHA256, repo ports
 	if err != nil {
 		return ports.ParentDefinition{}, err
 	}
+	if !validParentCoverage(out.Spec.Contract.Acceptance, nil) {
+		return ports.ParentDefinition{}, bad
+	}
 	nodeRequired := []string{"id", "depends_on", "spec"}
 	used := make(map[ports.NodeID]bool)
 	if cluster {
@@ -490,6 +499,9 @@ func readFrozenParent(data ports.JSONDocument, expected ports.SHA256, repo ports
 		child.Spec, err = readEmbeddedSpec(n["spec"], childRepo, ports.GitOID(base))
 		if err != nil {
 			return ports.ParentDefinition{}, err
+		}
+		if !validParentCoverage(child.Spec.Contract.Acceptance, out.Spec.Contract.Acceptance) {
+			return ports.ParentDefinition{}, bad
 		}
 		out.Children = append(out.Children, child)
 	}
@@ -605,4 +617,19 @@ func ClusterParentPlacement(source ports.SpecSource) (ports.ParentDefinition, er
 		return ports.ParentDefinition{}, err
 	}
 	return out, nil
+}
+
+func validParentCoverage(criteria, parent []ports.Criterion) bool {
+	ids := make(map[string]bool, len(parent))
+	for _, criterion := range parent {
+		ids[criterion.ID] = true
+	}
+	for _, criterion := range criteria {
+		for _, ref := range criterion.CoversParent {
+			if !ids[ref] {
+				return false
+			}
+		}
+	}
+	return true
 }

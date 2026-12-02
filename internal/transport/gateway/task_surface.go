@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
@@ -26,21 +27,34 @@ func (g *Gateway) taskSurface(ctx context.Context, caller ports.Caller, args map
 	_, shared := ports.ProjectEvidence(ctx, caller)
 	if !shared && (details || view.Task.State == "waiting_input" || view.Task.State == "stopped" ||
 		view.Parent != nil && (slices.ContainsFunc(view.Parent.Children, waitsForQuestion) || waitsForQuestion(view.Parent.Final))) {
-		if err := g.surfaceAuthority(ctx, caller, ports.OpInbox, target); err != nil {
-			return presentation.TaskSurface{}, err
-		}
-		limit := 100
-		page, err := queries.Inbox(ctx, caller, ports.InboxRequest{Target: &target, Page: ports.InputPage{Limit: &limit}})
-		if err != nil {
-			code, recoverable := surfaceReadIssue(err)
-			if !recoverable {
-				return presentation.TaskSurface{}, err
+		if err := g.surfaceAuthority(ctx, caller, ports.OpInbox, target); err == nil {
+			limit := 100
+			page, err := queries.Inbox(ctx, caller, ports.InboxRequest{Target: &target, Page: ports.InputPage{Limit: &limit}})
+			if err != nil {
+				code, recoverable := surfaceReadIssue(err)
+				if !recoverable {
+					return presentation.TaskSurface{}, err
+				}
+				page.Unavailable = []ports.InboxUnavailable{{Task: view.Task.Task.ID, Code: code}}
 			}
-			page.Unavailable = []ports.InboxUnavailable{{Task: view.Task.Task.ID, Code: code}}
+			inbox = &page
 		}
-		inbox = &page
+	}
+	allowed := g.parentAllowed(ctx, caller)
+	var personal *presentation.ParentPersonalActions
+	if view.Parent != nil {
+		p := presentation.VisibleParent(*view.Parent, allowed)
+		page := g.parentActions(ctx, caller, p.Task.ID)
+		personal = presentation.PersonalActions(p, page, allowed)
+		p = presentation.ParentSourceStatus(p, page)
+		view.Parent = &p
 	}
 	out := presentation.TaskSurfaceProjection(view, inbox, details)
+	if view.Parent != nil {
+		out.Summary = presentation.OverviewAt(*view.Parent, allowed, time.Now()).Summary
+		out.Personal = personal
+		out.AcceptanceDetail = presentation.AcceptanceDetail(*view.Parent, allowed)
+	}
 	g.surfaceActions(ctx, caller, &out.Task)
 	for i := range out.Members {
 		g.surfaceActions(ctx, caller, &out.Members[i])

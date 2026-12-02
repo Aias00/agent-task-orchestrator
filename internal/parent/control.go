@@ -380,6 +380,9 @@ func (e *Engine) resume(ctx context.Context, c *checkpoint, name string) error {
 					return err
 				}
 			} else {
+				if n == Final {
+					archiveFinalRun(c.nodes[n])
+				}
 				_ = c.nodes[n].Set("resume_from", ch.RunID)
 				delete(c.nodes[n], "launch_attempts")
 				c.set(n, "retry_pending", "")
@@ -428,7 +431,7 @@ func (c *checkpoint) rebuild(name string) error {
 		ch := c.child(n)
 		node := c.nodes[n]
 		previous := record.Object{}
-		for _, key := range []string{"generation", "run_id", "manifest", "artifact", "acceptance", "state", "error", "input_revision", "input_material_sha256", "observed_product_id", "run_outcome", "run_error", "conflict_repairs"} {
+		for _, key := range []string{"generation", "run_id", "manifest", "artifact", "acceptance", "state", "error", "input_revision", "input_material_sha256", "observed_product_id", "acceptance_candidate", "run_outcome", "run_error", "conflict_repairs"} {
 			previous[key] = node[key]
 			if key != "generation" {
 				_ = node.Set(key, nil)
@@ -584,17 +587,11 @@ func (e *Engine) recheckFinal(ctx context.Context, c *checkpoint, checksOnly boo
 		return contract.Error(ports.ErrRequestUnresolved, &ch.Task.ID)
 	}
 	n := c.nodes[Final]
-	history := record.Get[[]record.Object](n, "history")
-	entry := record.Object{}
-	for _, key := range []string{"generation", "run_id", "manifest", "artifact", "acceptance", "state", "error", "input_revision",
-		"input_material_sha256", "observed_product_id", "run_outcome", "run_error", "conflict_repairs"} {
-		entry[key] = n[key]
-	}
-	_ = n.Set("history", append(history, entry))
+	archiveFinalRun(n)
 	_ = n.Set("resume_from", ch.RunID)
 	_ = n.Set("retry_kind", ports.RunRecheck)
 	_ = n.Set("checks_only", checksOnly)
-	for _, key := range []string{"artifact", "acceptance", "input_revision", "input_material_sha256", "observed_product_id", "launch_attempts"} {
+	for _, key := range []string{"artifact", "acceptance", "input_revision", "input_material_sha256", "observed_product_id", "acceptance_candidate", "launch_attempts"} {
 		delete(n, key)
 	}
 	_ = c.state.Set("product", nil)
@@ -602,4 +599,14 @@ func (e *Engine) recheckFinal(ctx context.Context, c *checkpoint, checksOnly boo
 	c.set(Final, "retry_pending", "")
 	c.status("queued", nil)
 	return nil
+}
+
+func archiveFinalRun(n record.Object) {
+	history := record.Get[[]record.Object](n, "history")
+	entry := record.Object{}
+	for _, key := range []string{"generation", "run_id", "manifest", "artifact", "acceptance", "state", "error", "input_revision",
+		"input_material_sha256", "observed_product_id", "acceptance_candidate", "run_outcome", "run_error", "conflict_repairs"} {
+		entry[key] = n[key]
+	}
+	_ = n.Set("history", append(history, entry))
 }

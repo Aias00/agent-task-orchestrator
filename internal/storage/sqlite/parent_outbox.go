@@ -48,7 +48,7 @@ func (s *Parents) WithParentNotice(ctx context.Context, id ports.TaskID, notice 
 	})
 }
 
-func (s *Parents) SampleParentProgress(ctx context.Context, id ports.TaskID, interval time.Duration) error {
+func (s *Parents) SampleParentProgress(ctx context.Context, id ports.TaskID, interval time.Duration, render record.ParentProgressRenderer) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		p, err := s.parent(ctx, tx, id)
 		if err != nil || p.Mirror || p.Backend != "local" || p.Status != "running" {
@@ -58,7 +58,7 @@ func (s *Parents) SampleParentProgress(ctx context.Context, id ports.TaskID, int
 		if err := tx.QueryRowContext(ctx, "SELECT created_at FROM workflows WHERE id=?", id).Scan(&created); err != nil {
 			return err
 		}
-		if !p.CaptureProgress(record.Time(created), time.Now().UTC(), interval) {
+		if !p.CaptureProgress(record.Time(created), time.Now().UTC(), interval, render) {
 			return nil
 		}
 		return saveParentOutbox(ctx, tx, &p)

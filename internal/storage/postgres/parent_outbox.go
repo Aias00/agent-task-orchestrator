@@ -39,6 +39,9 @@ func (s *Store) WithParentNotice(ctx context.Context, id ports.TaskID, notice po
 		if authorize {
 			for node := range p.Definition.NodeRepositories {
 				err := requireParentGrant(ctx, tx, p.Task.Owner, node, p.Task.Repository.Alias, "control")
+				if err == nil && n.Notice.Kind == ports.NoticeProgress {
+					err = requireParentGrant(ctx, tx, p.Task.Owner, node, p.Definition.NodeRepositories[node].Alias, "read")
+				}
 				if record.Is(err, ports.ErrForbidden) {
 					allowed = false
 					break
@@ -62,7 +65,7 @@ func (s *Store) WithParentNotice(ctx context.Context, id ports.TaskID, notice po
 	})
 }
 
-func (s *Store) SampleParentProgress(ctx context.Context, id ports.TaskID, interval time.Duration) error {
+func (s *Store) SampleParentProgress(ctx context.Context, id ports.TaskID, interval time.Duration, render record.ParentProgressRenderer) error {
 	return s.tx(ctx, false, true, func(tx pgx.Tx) error {
 		p, err := s.parent(ctx, tx, id, true)
 		if err != nil || p.Status != "running" {
@@ -73,8 +76,23 @@ func (s *Store) SampleParentProgress(ctx context.Context, id ports.TaskID, inter
 		if err := tx.QueryRow(ctx, "SELECT created_at,clock_timestamp() FROM ato_cluster.workflows WHERE id=$1", id).Scan(&created, &now); err != nil {
 			return err
 		}
-		if !p.CaptureProgress(record.Time(created), now.UTC(), interval) {
-			return nil
+		var grantErr error
+		authorized := func(snapshot ports.ParentSnapshot, at time.Time) string {
+			if render == nil || len(snapshot.Definition.NodeRepositories) == 0 {
+				return ""
+			}
+			for node, repo := range snapshot.Definition.NodeRepositories {
+				if err := requireParentGrant(ctx, tx, snapshot.Task.Owner, node, repo.Alias, "read"); err != nil {
+					if !record.Is(err, ports.ErrForbidden) {
+						grantErr = err
+					}
+					return ""
+				}
+			}
+			return render(snapshot, at)
+		}
+		if !p.CaptureProgress(record.Time(created), now.UTC(), interval, authorized) {
+			return grantErr
 		}
 		return saveParentOutbox(ctx, tx, &p.Parent)
 	})

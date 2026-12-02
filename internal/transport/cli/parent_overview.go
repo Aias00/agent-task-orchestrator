@@ -40,6 +40,9 @@ func writeParentOverview(out io.Writer, view presentation.ParentOverview) error 
 		parent += "  " + view.Reason
 	}
 	fmt.Fprintln(table, parent)
+	if summary := presentation.ParentSummaryText(view); summary != "" {
+		fmt.Fprintln(table, summary)
+	}
 	var counts []string
 	for _, category := range []string{"running", "blocked", "waiting_dependencies", "waiting_human", "queued", "transitioning", "completed", "stopped", "unknown"} {
 		if n := view.Counts[category]; n > 0 {
@@ -49,17 +52,17 @@ func writeParentOverview(out io.Writer, view presentation.ParentOverview) error 
 	fmt.Fprintf(table, "Children (%d)  %s\n\n", view.ChildCount, strings.Join(counts, ", "))
 	fmt.Fprintln(table, "CHILD / ID\tSTATUS\tREASON\tNEXT / OWNER\tWAITING FOR")
 	for _, row := range view.Children {
-		writeOverviewMember(table, row.ChildKey, row)
+		writeOverviewMember(table, row.ChildKey, row, view.Personal)
 	}
 	if view.FinalAcceptance != nil {
-		writeOverviewMember(table, "Final verifier", *view.FinalAcceptance)
+		writeOverviewMember(table, "Final verifier", *view.FinalAcceptance, view.Personal)
 	} else {
 		fmt.Fprintln(table, "Final verifier\tunknown")
 	}
 	return table.Flush()
 }
 
-func writeOverviewMember(table io.Writer, name string, row presentation.MemberOverview) {
+func writeOverviewMember(table io.Writer, name string, row presentation.MemberOverview, personal *presentation.ParentPersonalActions) {
 	status := row.Status
 	if row.Category == "waiting_dependencies" {
 		status += " (dependencies)"
@@ -69,11 +72,21 @@ func writeOverviewMember(table io.Writer, name string, row presentation.MemberOv
 	}
 	var waiting []string
 	for _, dep := range row.WaitingFor {
-		waiting = append(waiting, overviewCell(dep.ChildKey, string(dep.TaskID)))
+		waiting = append(waiting, overviewCell(dep.ChildKey, string(dep.TaskID), dep.Status))
 	}
 	var actions []string
 	for _, action := range row.NextActions {
+		if action.Operation == "accept" && personal != nil {
+			continue
+		}
 		actions = append(actions, strings.ReplaceAll(action.Operation, "_", " "))
+	}
+	if personal != nil {
+		for _, item := range personal.Items {
+			if item.TaskID == row.TaskID && item.Freshness == "current" && (item.Operation == "accept" || item.Operation == "answer") {
+				actions = append(actions, item.Operation+" "+item.Path)
+			}
+		}
 	}
 	next := overviewCell(strings.Join(actions, ", "), row.NextStep)
 	if row.Responsible != "" {

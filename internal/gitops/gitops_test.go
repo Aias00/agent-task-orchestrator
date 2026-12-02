@@ -483,3 +483,30 @@ func TestIssueWorkbenchGitAttachmentReadsFrozenCommit(t *testing.T) {
 		t.Fatal("accepted a path outside the commit")
 	}
 }
+
+func TestAcceptanceVersionDiffReadsPinnedTrees(t *testing.T) {
+	repo, wt, _ := syntheticRepository(t, false)
+	ctx := t.Context()
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := gitText(ctx, wt.Path, nil, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	before := ports.GitOID(run("rev-parse", "HEAD^{tree}"))
+	if err := os.WriteFile(filepath.Join(wt.Path, "hello.txt"), []byte("changed\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "--", "hello.txt")
+	after := ports.GitOID(run("write-tree"))
+	if err := os.WriteFile(filepath.Join(wt.Path, "untracked.txt"), []byte("not in either tree\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	diff, err := repo.CompareTrees(ctx, wt.Task.Repository, before, after)
+	if err != nil || diff.Truncated || len(diff.Files) != 1 ||
+		diff.Files[0].Path != "hello.txt" || diff.Files[0].Status != "M" {
+		t.Fatalf("comparison did not use the exact trees: %+v (%v)", diff, err)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -111,6 +112,14 @@ func (c *checkpoint) execution(name string) (ports.ChildExecution, error) {
 
 func (c *checkpoint) set(name, state string, reason ports.ErrorCode) {
 	n := c.nodes[name]
+	previous := record.Get[string](n, "state")
+	if state == "unknown" && previous != "unknown" && previous != "" {
+		_ = n.Set("last_known_state", map[string]any{"state": previous, "at": record.Get[*time.Time](n, "state_at"),
+			"run_id": record.Get[*ports.RunID](n, "run_id"), "generation": record.Get[ports.Generation](n, "generation")})
+	}
+	if previous != state || record.Get[ports.ErrorCode](n, "error") != reason {
+		_ = n.Set("state_at", time.Now().UTC())
+	}
 	_ = n.Set("state", state)
 	if reason == "" {
 		_ = n.Set("error", nil)
@@ -120,6 +129,9 @@ func (c *checkpoint) set(name, state string, reason ports.ErrorCode) {
 }
 
 func (c *checkpoint) status(state ports.TaskState, reason any) {
+	if record.Get[ports.TaskState](c.state, "status") != state {
+		_ = c.state.Set("state_at", time.Now().UTC())
+	}
 	_ = c.state.Set("status", state)
 	_ = c.state.Set("reason", reason)
 }

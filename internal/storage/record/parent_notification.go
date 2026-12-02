@@ -278,7 +278,7 @@ func (n ParentNotification) binding() ports.SHA256 {
 }
 
 // CaptureProgress records one aggregate snapshot per due window on the owning authority.
-func (p *Parent) CaptureProgress(created, now time.Time, interval time.Duration) bool {
+func (p *Parent) CaptureProgress(created, now time.Time, interval time.Duration, render ParentProgressRenderer) bool {
 	origin := p.noticeOrigin()
 	if origin.Kind != "codex" || p.Status != "running" || p.Stop {
 		return false
@@ -291,24 +291,12 @@ func (p *Parent) CaptureProgress(created, now time.Time, interval time.Duration)
 	if _, exists := p.Notifications[id]; exists {
 		return false
 	}
-	passed, running := 0, 0
-	for _, c := range p.Children {
-		switch c.State {
-		case "passed":
-			passed++
-		case "running":
-			running++
-		}
+	if render == nil {
+		return false
 	}
-	body := fmt.Sprintf("ATO 父任务 %s 已创建 %d 分钟。子任务 %d/%d 已通过，%d 项处于运行状态。", p.Task.ID, int(now.Sub(created).Minutes()), passed, len(p.Children), running)
-	if p.Final.State == "running" {
-		body += "当前正在最终验收。"
-	}
-	if receipts, err := p.outbox(); err == nil && len(receipts.Events) > 0 {
-		var last ReceiptEvent
-		if json.Unmarshal(receipts.Events[len(receipts.Events)-1], &last) == nil && last.At > 0 {
-			body += fmt.Sprintf("最近阶段回执时间 %s。", Time(last.At).UTC().Format(time.RFC3339))
-		}
+	body := render(p.ParentSnapshot, now)
+	if body == "" {
+		return false
 	}
 	if p.Notifications == nil {
 		p.Notifications = make(map[ports.NoticeID]ParentNotification)
@@ -320,9 +308,11 @@ func (p *Parent) CaptureProgress(created, now time.Time, interval time.Duration)
 	return true
 }
 
+type ParentProgressRenderer func(ports.ParentSnapshot, time.Time) string
+
 type ParentProgressStore interface {
 	ActiveParents(context.Context, *ports.TaskID, int) ([]ports.TaskID, error)
-	SampleParentProgress(context.Context, ports.TaskID, time.Duration) error
+	SampleParentProgress(context.Context, ports.TaskID, time.Duration, ParentProgressRenderer) error
 }
 
 type ParentNoticeStore interface {

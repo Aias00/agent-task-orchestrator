@@ -158,10 +158,22 @@ func (e *Engine) observe(ctx context.Context, c *checkpoint, name string) (bool,
 		return false, nil
 	}
 	run := r.Run
+	if prior := record.Get[ports.RunID](n, "resume_from"); prior == run.Binding.RunID && occupies(ch.State) {
+		c.set(name, "unknown", ports.ErrExecutionUnknown)
+		return false, c.save(ctx, e.Authority, false)
+	}
 	saveActionObservation(n, ch, r)
+	saveWorkerActivity(n, ch, r)
 	_ = n.Set("run_id", run.Binding.RunID)
 	_ = n.Set("run_outcome", run.Outcome)
 	_ = n.Set("run_error", run.Reason)
+	if name == Final && r.State == "blocked" {
+		candidate := record.Get[ports.DependencyProduct](reportFields(r), "acceptance_candidate")
+		if candidate.TaskID == ch.Task.ID && candidate.RunID == run.Binding.RunID && candidate.Generation == ch.Generation &&
+			contract.ValidProduct(candidate.ProductID) {
+			_ = n.Set("acceptance_candidate", dependencyDocument(candidate))
+		}
+	}
 	if run.State != ports.RunSettled {
 		if ch.Artifact != nil {
 			return false, e.invalidate(ctx, c, name)
@@ -182,11 +194,6 @@ func (e *Engine) observe(ctx context.Context, c *checkpoint, name string) (bool,
 			}
 			return false, nil
 		}
-		c.set(name, "unknown", ports.ErrExecutionUnknown)
-		return false, c.save(ctx, e.Authority, false)
-	}
-	// On a resumed launch an observation of the prior run is historical only.
-	if prior := record.Get[ports.RunID](n, "resume_from"); prior == run.Binding.RunID && occupies(ch.State) {
 		c.set(name, "unknown", ports.ErrExecutionUnknown)
 		return false, c.save(ctx, e.Authority, false)
 	}

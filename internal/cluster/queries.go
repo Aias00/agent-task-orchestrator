@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/parent"
@@ -182,6 +184,7 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		return out, nil
 	}
 	out.Task = parentSummary(*p)
+	out.SummaryParent = p
 	out.ParentExceptionInbox, err = parent.ReadExceptionInbox(ctx, s.Authority, c, p.Task.ID, s.ParentNoticePolicy)
 	if err != nil {
 		return out, err
@@ -204,6 +207,7 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		}
 	}
 	if q.Surface {
+		s.observeParentMembers(ctx, c, p)
 		out.Parent = p
 		out.Execution.Source = "parent_checkpoint"
 	} else {
@@ -226,8 +230,49 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 	return out, err
 }
 
+// Parent surface reads use one deadline for member enrichment. Individual
+// failures leave the authoritative checkpoint available for the first screen.
+func (s Service) observeParentMembers(ctx context.Context, c ports.Caller, p *ports.ParentSnapshot) {
+	if s.NodesRPC == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 8)
+	snapshot := *p
+	snapshot.Children = slices.Clone(p.Children)
+	observe := func(ch *ports.ChildSnapshot) {
+		if ch.Task.ID == "" || ch.RunID == nil || ctx.Err() != nil {
+			return
+		}
+		target := ports.TaskTarget{TaskID: ch.Task.ID}
+		if _, err := s.authorize(ctx, c, ports.OpEvidence, &target, nil, nil); err != nil {
+			return
+		}
+		wg.Go(func() {
+			select {
+			case <-ctx.Done():
+				return
+			case slots <- struct{}{}:
+				defer func() { <-slots }()
+			}
+			status := ports.StatusView{Task: childSummary(*ch, snapshot)}
+			s.memberObservation(ctx, snapshot, *ch, ports.StatusRequest{Surface: true}, &status)
+			if status.Run != nil {
+				ch.Observation = &status
+			}
+		})
+	}
+	for i := range p.Children {
+		observe(&p.Children[i])
+	}
+	observe(&p.Final)
+	wg.Wait()
+}
+
 func (s Service) memberObservation(ctx context.Context, p ports.ParentSnapshot, ch ports.ChildSnapshot, q ports.StatusRequest, out *ports.StatusView) {
-	if ch.RunID == nil {
+	if ch.RunID == nil || s.NodesRPC == nil {
 		return
 	}
 	ex, err := parent.Execution(p, ch.Task.ChildName, nil)
@@ -271,7 +316,7 @@ func mergeNodeStatus(out, observed *ports.StatusView, local ports.TaskID, run po
 	}
 	out.Run = &ports.RunRecord{
 		Binding: ports.RunBinding{Task: out.Task.Task, RunID: run, Attempt: binding.Attempt},
-		State:   observed.Run.State, Stop: observed.Run.Stop,
+		State:   observed.Run.State, Stop: observed.Run.Stop, StartedAt: observed.Run.StartedAt, FinishedAt: observed.Run.FinishedAt,
 	}
 	out.Execution.Source = "node_read"
 	out.Execution.At = observed.Execution.At
@@ -675,6 +720,9 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 		view.Document = publicDocument(view.Document)
 		return view, err
 	}
+	if section == string(ports.EvidenceVersionDiff) && ch == nil {
+		return ports.EvidenceView{}, contract.Error(ports.ErrTaskControlUnsupported, &b.ID)
+	}
 	nodeReq := ports.NodeEvidenceRequest{Operation: ports.OpEvidence, Evidence: &q}
 	if q.Timeline != nil {
 		nodeReq.TimelinePrincipal = c.Principal
@@ -685,6 +733,17 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 	}
 	if data.Evidence == nil || data.Evidence.Target.ID != b.ID {
 		return ports.EvidenceView{}, contract.Error(ports.ErrNodeProtocolError, nil)
+	}
+	if section == string(ports.EvidenceVersionDiff) {
+		before, after, ok := presentation.AcceptanceDiffTrees(*ch)
+		fields := record.Get[record.Object](record.Object{"diff": data.Evidence.Document}, "diff")
+		if !ok || data.Evidence.Section != ports.EvidenceVersionDiff ||
+			!record.Equal(data.Evidence.Target.Generation, &ch.Generation) ||
+			!record.Equal(record.Get[*ports.Generation](fields, "generation"), &ch.Generation) ||
+			!record.Equal(record.Get[*ports.RunID](fields, "run_id"), ch.RunID) ||
+			record.Get[ports.GitOID](fields, "before_tree") != before || record.Get[ports.GitOID](fields, "after_tree") != after {
+			return ports.EvidenceView{}, contract.Error(ports.ErrBindingChanged, &b.ID)
+		}
 	}
 	if q.Timeline != nil {
 		if data.Evidence.Section != ports.EvidenceTrace {

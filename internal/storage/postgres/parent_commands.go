@@ -153,8 +153,7 @@ func (s *Store) EnqueueParentControl(ctx context.Context, a ports.ParentControlA
 			if a.ChildName != nil {
 				return record.Error(ports.ErrUsage)
 			}
-			if e = changed(ctx, tx, ports.ErrStaleRequest, `UPDATE ato_cluster.workflows SET stop_requested=true,control_epoch=control_epoch+1
-				WHERE id=$1 AND control_epoch=$2`, p.Task.ID, p.Epoch); e != nil {
+			if e = fenceParentStop(ctx, tx, p.Task.ID, p.Epoch); e != nil {
 				return e
 			}
 			if _, e = tx.Exec(ctx, `UPDATE ato_cluster.workflow_commands SET state='superseded' WHERE workflow_id=$1 AND operation='resume'

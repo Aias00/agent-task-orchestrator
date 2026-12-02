@@ -367,3 +367,132 @@ function environmentPanel(path, resource, target) {
   }));
   return panel;
 }
+
+const parentAttentionLabels = {
+  parent_state: "父任务状态", final_acceptance: "最终验收", blocked: "交付受阻", waiting_human: "等待人工处理",
+  waiting_dependencies: "依赖证据待核对", unknown: "执行状态待对账", accepted_product: "已验收产物",
+  activity: "最近运行采样", worktree_changed: "宿主观测到工作树变化", checkpoint: "当前检查点",
+};
+
+function parentActionText(action) {
+  const labels = {question: "待回答问题", manual_acceptance: "待验收", reconciliation: "待对账"};
+  const freshness = {last_known: "最后已知", unknown: "状态待核实"};
+  return [labels[action.item_type], freshness[action.freshness], action.observed_at].filter(Boolean).join(" · ");
+}
+
+function parentEvidenceButton(issue, item, ref, label, version) {
+  if (!ref) return null;
+  const out = el("div");
+  return onOpen(group(label, out), async () => {
+    const child = ref.task_id === item.root_task_id ? "" : ref.task_id;
+    const data = await request(taskPath(issue.id, item.root_task_id) + query({child_task_id: child, operation: "evidence", section: ref.section}));
+    if (ref.section === "version_diff") {
+      if (version && (data.run_id !== version.run_id || data.generation !== version.generation || data.after_tree !== version.input_tree)) {
+        out.replaceChildren(el("p", "产物版本已变化，请刷新事项。"));
+        return;
+      }
+      const files = data.changes?.files || [];
+      out.replaceChildren(el("p", data.before_tree + " → " + data.after_tree),
+        files.length ? el("ul", "", ...files.map(file => el("li", file.status + " · " + file.path))) : el("p", "两版输入树无文件差异。"),
+        data.changes?.truncated ? el("p", "文件列表已截断。") : null);
+      return;
+    }
+    out.replaceChildren(el("pre", JSON.stringify(data, null, 2)));
+  });
+}
+
+function parentTaskOverview(issue, item, view) {
+  const summary = view.summary;
+  if (!summary) return null;
+  const focus = (id, label) => button(label, () => {
+    const row = document.getElementById("workbench-member-" + id);
+    row?.scrollIntoView({block: "start"});
+    row?.focus({preventScroll: true});
+  });
+  const attention = current => el("div", "",
+    el("p", [parentAttentionLabels[current.kind], current.member?.child_key, current.status,
+      current.reason, current.responsible, current.at].filter(Boolean).join(" · ")),
+    current.last_known ? el("p", ["最后核实状态", current.last_known.status, current.last_known_at].filter(Boolean).join(" · ")) : null,
+    current.affected?.length ? el("p", "影响 " + current.affected.map(m => m.child_key || m.task_id).join("、")) : null,
+    current.member ? focus(current.member.task_id, "成员详情") : null,
+    parentEvidenceButton(issue, item, current.evidence, "查看证据"));
+  const body = el("section", "", el("h4", "交付进展"), attention(summary.primary));
+  if (summary.recent_progress) body.append(attention(summary.recent_progress));
+  if (summary.other?.length) body.append(group("其他交付事项", ...summary.other.map(attention)));
+  const children = (view.members || []).filter(row => row.kind === "child");
+  const passed = children.filter(row => ["passed", "completed"].includes(row.status)).length;
+  const running = children.filter(row => row.status === "running").length;
+  body.append(el("p", passed + "/" + children.length + " 子任务通过 · " + running + " 项运行"));
+  const activity = summary.activity;
+  if (activity) body.append(el("p", [
+    activity.members + " 个成员有活动采样", activity.at,
+    activity.full_race ? activity.full_race + " 轮可归属的全量 race" : "",
+    activity.suspected_duplicate ? "同一成员内疑似重复执行" : "",
+  ].filter(Boolean).join(" · ")));
+
+  if (activity?.samples?.length) body.append(group("成员活动采样", ...activity.samples.map(sample =>
+    el("p", [sample.child_key, sample.at, sample.full_race ? sample.full_race + " 轮全量 race" : ""].filter(Boolean).join(" · "),
+      focus(sample.task_id, "成员详情")))));
+
+  const actions = view.personal_actions;
+  if (actions) {
+    body.append(el("h4", "当前待办"));
+    for (const action of actions.items) {
+      const actionLabel = ["answer", "accept"].includes(action.operation) ? "处理" : "查看";
+      const detail = action.item_type === "question" && action.path
+        ? link(actionLabel, basePath + action.path)
+        : focus(action.task_id, actionLabel);
+      body.append(el("p", parentActionText(action) + " ", detail));
+    }
+    if (actions.state !== "current") body.append(el("p", "待办来源不完整，显示已核实或最后已知的记录。"));
+    if (actions.has_more) body.append(el("p", "还有待办，请从任务待办入口继续查看。"));
+    else if (actions.state === "current" && !actions.items.length) body.append(el("p", "当前没有可见待办。"));
+    if (actions.missing_sources?.length) body.append(group("缺失来源", ...actions.missing_sources.map(gap =>
+      el("p", [gap.source, gap.code, gap.observed_at].filter(Boolean).join(" · "), focus(gap.task_id, "成员详情")))));
+  }
+  if (view.acceptance_detail) body.append(parentAcceptancePanel(issue, item, view, focus));
+  return body;
+}
+
+function parentAcceptancePanel(issue, item, view, focus) {
+  const detail = view.acceptance_detail;
+  const states = {pending: "待验", child_evidence_final_pending: "子项已有证据，最终待验", passed: "通过",
+    failed: "未通过", blocked: "审查受阻", approve: "审查通过", reject: "审查拒绝", request_changes: "审查要求修改"};
+  const renderVersion = v => el("p", [v.state, v.reason, "代次 " + v.generation, v.run_id, v.product_id,
+    v.commit && "提交 " + v.commit, v.base_commit && "集成基线 " + v.base_commit,
+    v.input_tree && "集成树 " + v.input_tree, v.tree && "产物树 " + v.tree].filter(Boolean).join(" · "));
+  const contents = el("div", "", renderVersion(detail.version));
+  if (detail.previous) {
+    const labels = {commit: "提交", tree: "产物树", integration_base: "集成基线", product: "产物", run: "运行"};
+    contents.append(el("h4", "上一版"), renderVersion(detail.previous));
+    if (detail.changes?.length) contents.append(el("p", "已核实的版本变化 · " + detail.changes.map(change => labels[change]).join("、")));
+    contents.append(detail.difference
+      ? parentEvidenceButton(issue, item, detail.difference, "比较两版最终验收输入", detail.version)
+      : el("p", "缺少可比较的最终验收输入树。"));
+  }
+  for (const requirement of detail.requirements) {
+    const proof = (row, label) => el("div", "",
+      el("p", [label, row.criterion, states[row.state], row.source,
+        row.event_id && "事件 " + row.event_id, row.reason === "evidence_unavailable" && "证据暂缺"].filter(Boolean).join(" · ")),
+      row !== requirement.final && row.version ? renderVersion(row.version) : null,
+      parentEvidenceButton(issue, item, row.evidence, "查看运行证据"));
+    contents.append(el("section", "", el("h4", requirement.id + " · " + requirement.description),
+      el("p", states[requirement.state] || requirement.state), proof(requirement.final, requirement.kind === "command" ? "最终宿主检查" : "最终人工验收"),
+      ...(requirement.children || []).map(row => proof(row, row.child_key))));
+  }
+  const final = (view.members || []).find(row => row.task_id === detail.final.task_id);
+  if (detail.review) contents.append(el("p", [states[detail.review.state], detail.review.at].filter(Boolean).join(" · ")),
+    parentEvidenceButton(issue, item, {task_id: detail.final.task_id, section: "reviews"}, "查看审查"));
+  else if (detail.review_configured) contents.append(el("p", "本版审查证据待核实。"));
+  const decisions = view.personal_actions?.items.filter(action => action.task_id === detail.final.task_id) || [];
+  if (decisions.length) contents.append(el("h4", "最终验收待办"));
+  for (const decision of decisions) {
+    if (decision.operation === "accept" && final?.acceptance?.occurrence_id === decision.occurrence_id && item.primary) {
+      contents.append(el("p", parentActionText(decision) + " ", focus(final.task_id, "打开验收操作")));
+    } else {
+      contents.append(el("p", parentActionText(decision) + " ", focus(decision.task_id, "成员详情")));
+    }
+  }
+  if (detail.history && final) contents.append(productHistoryPanel(issue, final.task_id, item, final.repo));
+  return group("本版产物验收详情", contents);
+}

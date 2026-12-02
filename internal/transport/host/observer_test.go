@@ -4,8 +4,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 )
 
 func TestQueueBinaryAndObserverEnvironment(t *testing.T) {
@@ -68,5 +72,21 @@ func TestProgressNotificationPolicy(t *testing.T) {
 		if !policy.Enabled || policy.ProgressInterval != time.Duration(tc.minutes)*time.Minute {
 			t.Errorf("setting %q yielded %+v", tc.raw, policy)
 		}
+	}
+}
+
+func TestParentProgressNotificationUsesPublicSummary(t *testing.T) {
+	now := time.Date(2026, 12, 1, 10, 30, 0, 0, time.UTC)
+	id := ports.TaskID("task-parent")
+	p := ports.ParentSnapshot{Task: ports.TaskBinding{ID: id}, Status: "running", Updated: now,
+		Children: []ports.ChildSnapshot{{Task: ports.TaskBinding{ID: "task-child", ChildName: "fixture"}, State: "waiting_input",
+			Document: []byte(`{"error":"NEEDS_INPUT","question_text":"fixture-private-question"}`)}}}
+	overview := presentation.OverviewAt(p, func(a ports.ActionHint) bool {
+		return a.Operation == ports.OpStatus || a.Operation == ports.OpEvidence
+	}, now)
+	body := parentProgressBody(p, now)
+	if !strings.Contains(body, presentation.ParentSummaryText(overview)) ||
+		!strings.Contains(body, "waiting human") || strings.Contains(body, "fixture-private-question") {
+		t.Fatalf("progress delivery differs from the public summary: %s", body)
 	}
 }

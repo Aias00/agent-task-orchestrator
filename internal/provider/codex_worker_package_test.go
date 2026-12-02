@@ -57,3 +57,35 @@ func TestStandaloneCodexWorkerPackagePreflight(t *testing.T) {
 		t.Fatalf("incomplete replacement accepted: %v", err)
 	}
 }
+
+func TestPlacementProbesOnlySelectedRoles(t *testing.T) {
+	exe := fixtureExecutable(t)
+	var probes []ports.SandboxRequest
+	allowed := false
+	a := Adapter{
+		Config: Config{Env: []string{}, Executables: map[ports.ProviderKind]string{
+			ports.ProviderCodex: exe, ports.ProviderClaude: exe, ports.ProviderPi: exe,
+		}},
+		Exec: platform.Executor{}, Inspector: platform.Inspector{},
+		Sandbox: migrationSandbox{diagnose: func(q ports.SandboxRequest) ports.CapabilityDiagnostic {
+			probes = append(probes, q)
+			return ports.CapabilityDiagnostic{Available: &allowed}
+		}},
+	}
+	spec := ports.FrozenSpec{Contract: ports.WorkerContract{Agent: ports.AgentSelection{Kind: ports.ProviderCodex}}}
+	if err := a.ValidatePlacement(t.Context(), spec, false); err != nil || len(probes) != 0 {
+		t.Fatalf("Codex placement probed unrelated sandboxes: %d probes, %v", len(probes), err)
+	}
+	member := ports.ReviewMemberConfig{Agent: ports.AgentSelection{Kind: ports.ProviderClaude}}
+	spec.Reviewer = &ports.ReviewerConfig{Members: []ports.ReviewMemberConfig{member, member}}
+	if err := a.ValidatePlacement(t.Context(), spec, true); err == nil || contract.PublicError(err).Code != ports.ErrUnsupportedCapability {
+		t.Fatalf("review-only placement accepted an unavailable reviewer: %v", err)
+	}
+	allowed, probes = true, nil
+	if err := a.ValidatePlacement(t.Context(), spec, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(probes) != 1 || probes[0].Provider != ports.ProviderClaude || probes[0].Role != ports.ProcessReviewer || probes[0].Policy.Mode != ports.SandboxReadOnly {
+		t.Fatalf("expected one read-only Claude reviewer probe, got %+v", probes)
+	}
+}

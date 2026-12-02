@@ -129,14 +129,16 @@ func TestParentProgressDedupesAndCancelsAfterStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if err := p.SampleParentProgress(ctx, f.ParentID, 10*time.Minute); err != nil {
+		if err := p.SampleParentProgress(ctx, f.ParentID, 10*time.Minute, func(p ports.ParentSnapshot, _ time.Time) string {
+			return "checkpoint " + p.Children[0].State
+		}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	box := record.ParentOutbox{Store: p}
 	pending, err := box.Pending(ctx)
 	if err != nil || len(pending) != 1 || pending[0].Kind != ports.NoticeProgress ||
-		pending[0].TaskID != f.ParentID || !strings.Contains(pending[0].Body, "1 项处于运行状态") {
+		pending[0].TaskID != f.ParentID || !strings.Contains(pending[0].Body, "checkpoint running") {
 		t.Fatalf("expected one parent summary, got %+v %v", pending, err)
 	}
 	claim, err := box.Claim(ctx, pending[0])

@@ -250,18 +250,19 @@ type ReviewPage struct {
 type EvidenceSection string
 
 const (
-	EvidenceManifest  EvidenceSection = "manifest"
-	EvidenceHistory   EvidenceSection = "history"
-	EvidenceSpec      EvidenceSection = "spec"
-	EvidenceExecution EvidenceSection = "execution"
-	EvidenceDiff      EvidenceSection = "diff"
-	EvidenceReviews   EvidenceSection = "reviews"
-	EvidenceTrace     EvidenceSection = "trace"
-	EvidenceRuntime   EvidenceSection = "runtime"
-	EvidenceUsage     EvidenceSection = "usage"
-	EvidenceIncidents EvidenceSection = "incidents"
-	EvidenceRunUsage  EvidenceSection = "run_usage"
-	EvidenceTimeline  EvidenceSection = "execution_timeline"
+	EvidenceManifest    EvidenceSection = "manifest"
+	EvidenceVersionDiff EvidenceSection = "version_diff"
+	EvidenceHistory     EvidenceSection = "history"
+	EvidenceSpec        EvidenceSection = "spec"
+	EvidenceExecution   EvidenceSection = "execution"
+	EvidenceDiff        EvidenceSection = "diff"
+	EvidenceReviews     EvidenceSection = "reviews"
+	EvidenceTrace       EvidenceSection = "trace"
+	EvidenceRuntime     EvidenceSection = "runtime"
+	EvidenceUsage       EvidenceSection = "usage"
+	EvidenceIncidents   EvidenceSection = "incidents"
+	EvidenceRunUsage    EvidenceSection = "run_usage"
+	EvidenceTimeline    EvidenceSection = "execution_timeline"
 )
 
 type EvidenceRequest struct {
@@ -324,10 +325,11 @@ type StatusView struct {
 	Criteria             []CriterionEvidence
 	Review               *ReviewReceipt
 	Parent               *ParentSnapshot
-	SurfaceMember        *ChildSnapshot `json:"-"`
-	SurfaceStopped       bool           `json:"-"`
-	SurfaceRun           *RunID         `json:"-"`
-	SurfaceNode          *NodeID        `json:"-"`
+	SummaryParent        *ParentSnapshot `json:"-"`
+	SurfaceMember        *ChildSnapshot  `json:"-"`
+	SurfaceStopped       bool            `json:"-"`
+	SurfaceRun           *RunID          `json:"-"`
+	SurfaceNode          *NodeID         `json:"-"`
 	NodeObservation      *NodeObservation
 	Document             JSONDocument            // Compatible fields supplied by the projections.
 	LegacyWorkflow       *WorkflowRunObservation `json:"-"`

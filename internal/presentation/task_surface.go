@@ -27,11 +27,14 @@ func TaskQuestionWebPath(id ports.TaskID, question ports.RequestID) string {
 }
 
 type TaskSurface struct {
-	Version int              `json:"version"`
-	Task    TaskSurfaceRow   `json:"task"`
-	Members []TaskSurfaceRow `json:"members,omitempty"`
-	Details *TaskDetails     `json:"details,omitempty"`
-	Edges   []TaskEdge       `json:"edges,omitempty"`
+	Version          int                     `json:"version"`
+	Task             TaskSurfaceRow          `json:"task"`
+	Members          []TaskSurfaceRow        `json:"members,omitempty"`
+	Details          *TaskDetails            `json:"details,omitempty"`
+	Summary          *ParentSummary          `json:"summary,omitempty"`
+	Personal         *ParentPersonalActions  `json:"personal_actions,omitempty"`
+	AcceptanceDetail *ParentAcceptanceDetail `json:"acceptance_detail,omitempty"`
+	Edges            []TaskEdge              `json:"edges,omitempty"`
 }
 
 type TaskEdge struct {
@@ -203,11 +206,15 @@ func TaskSurfaceProjection(view ports.StatusView, inbox *ports.Page[ports.Questi
 		for _, member := range p.Children {
 			out.Members = append(out.Members, surfaceRow(MemberSurfaceView(*p, member), inbox, false))
 		}
-		out.Members = append(out.Members, surfaceRow(MemberSurfaceView(*p, p.Final), inbox, false))
+		if p.Final.Task.ID != "" {
+			out.Members = append(out.Members, surfaceRow(MemberSurfaceView(*p, p.Final), inbox, false))
+		}
 		members := make(map[string]ports.TaskID, len(p.Children))
 		for _, child := range p.Children {
 			members[child.Task.ChildName] = child.Task.ID
-			out.Edges = append(out.Edges, TaskEdge{From: child.Task.ID, To: p.Final.Task.ID})
+			if p.Final.Task.ID != "" {
+				out.Edges = append(out.Edges, TaskEdge{From: child.Task.ID, To: p.Final.Task.ID})
+			}
 		}
 		for _, child := range p.Definition.Children {
 			for _, dependency := range child.DependsOn {
@@ -261,7 +268,7 @@ func surfaceRow(view ports.StatusView, inbox *ports.Page[ports.Question], includ
 			f.AuthorityIdle, f.ReportedState = true, "idle"
 		}
 		if p := m.Artifact; p != nil && m.RunID != nil && p.RunID == *m.RunID && p.Generation == m.Generation &&
-			p.TaskID == b.ID && m.State != "invalidated" && m.State != "invalidating" && m.State != "resetting" {
+			p.TaskID == b.ID && m.State != "unknown" && m.State != "invalidated" && m.State != "invalidating" && m.State != "resetting" {
 			out.Product = &TaskSurfaceProduct{ID: p.ProductID, Commit: p.Commit,
 				ContinuationReady: m.State == "passed" && !f.Stop && m.Manifest != nil &&
 					contract.ValidSHA(m.Manifest.Digest) && contract.ValidOID(p.Commit)}

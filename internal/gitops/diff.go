@@ -500,3 +500,28 @@ func IsTestPath(name string) bool {
 	stem := parts[len(parts)-1]
 	return strings.HasPrefix(stem, "test_") || testName.MatchString(stem)
 }
+
+// CompareTrees reads a bounded file list for two trees pinned by the caller.
+func (r *Repository) CompareTrees(ctx context.Context, repo ports.Repository, before, after ports.GitOID) (ports.DiffView, error) {
+	view := ports.DiffView{Base: before}
+	if !oidPattern.MatchString(string(before)) || !oidPattern.MatchString(string(after)) {
+		return view, failure(ports.ErrInvalidEvidence, "invalid acceptance tree")
+	}
+	if err := verifyRoot(ctx, repo.Root, repo.Key); err != nil {
+		return view, err
+	}
+	args := append(append([]string{}, diffFlags...), "--name-status", "-z", string(before)+"^{tree}", string(after)+"^{tree}", "--")
+	raw, _, err := gitLimit(ctx, repo.Root, nil, nil, diffPatchLimit, args...)
+	if err != nil && len(raw) != diffPatchLimit {
+		return view, err
+	}
+	fields := nul(raw)
+	view.Truncated = len(raw) == diffPatchLimit || len(fields)/2 > diffFileLimit
+	for i := 0; i+1 < len(fields) && len(view.Files) < diffFileLimit; i += 2 {
+		if i+2 == len(fields) && len(raw) == diffPatchLimit && raw[len(raw)-1] != 0 {
+			break
+		}
+		view.Files = append(view.Files, diffRow(fields[i+1], fields[i], nil, nil, false))
+	}
+	return view, nil
+}

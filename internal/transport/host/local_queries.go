@@ -829,6 +829,12 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 			return ports.EvidenceView{Target: binding, Section: section, Document: doc}, err
 		}
 	}
+	if section == ports.EvidenceVersionDiff {
+		if child == nil {
+			return ports.EvidenceView{}, contract.Error(ports.ErrTaskControlUnsupported, &binding.ID)
+		}
+		return q.acceptanceDelta(ctx, binding, *child)
+	}
 	if child != nil && (section == "" || section == ports.EvidenceManifest || section == ports.EvidenceHistory || section == ports.EvidenceSpec) {
 		switch section {
 		case "", ports.EvidenceManifest, ports.EvidenceSpec:
