@@ -174,6 +174,9 @@ func (s *Local) OpenQuestion(ctx context.Context, q ports.Question, notice *port
 		} else if notice != nil {
 			return record.Error(ports.ErrBindingChanged)
 		}
+		if e := s.markBoardPhase(ctx, tx, q.TaskID); e != nil {
+			return e
+		}
 		out, e = question(ctx, tx, q.ID)
 		return e
 	})
@@ -240,6 +243,9 @@ func (s *Local) RecordAnswer(ctx context.Context, id ports.TaskID, req ports.Ans
 			}
 		}
 		if _, e = s.event(ctx, tx, id, t.active, "question_answered", detail); e != nil {
+			return e
+		}
+		if e := s.markBoardPhase(ctx, tx, q.TaskID); e != nil {
 			return e
 		}
 		out, e = question(ctx, tx, q.ID)
@@ -359,7 +365,7 @@ func (s *Local) RecordAcceptance(ctx context.Context, expected ports.TaskRecord,
 			return e
 		}
 		out = ports.ControlReceipt{Task: t.Summary.Task, RunID: t.active, State: ports.EffectApplied, Detail: record.Document(doc)}
-		return nil
+		return s.markBoardPhase(ctx, tx, id)
 	})
 	return
 }
