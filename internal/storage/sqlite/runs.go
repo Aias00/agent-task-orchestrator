@@ -372,7 +372,7 @@ func (s *Local) prepareRun(ctx context.Context, tx *sql.Tx, p ports.RunPreparati
 		if e != nil {
 			return out, e
 		}
-		if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE tasks SET active_run_id=?,stop_requested=0,status='blocked',reason=?,product_json=?,
+		if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE tasks SET active_run_id=?,stage_json=NULL,stop_requested=0,status='blocked',reason=?,product_json=?,
 			revision=revision+1,updated_at=? WHERE id=? AND revision=?`, p.RunID, ports.ErrHostFinalizationPending, string(product.Document), now, p.Task.ID, t.Revision); e != nil {
 			return out, e
 		}
@@ -382,7 +382,7 @@ func (s *Local) prepareRun(ctx context.Context, tx *sql.Tx, p ports.RunPreparati
 		if e = bindRequest(); e != nil {
 			return out, e
 		}
-		t.active, t.Stop = &p.RunID, false
+		t.active, t.stage, t.Stop = &p.RunID, nil, false
 		return s.run(ctx, tx, t, p.RunID)
 	default:
 		return out, record.Error(ports.ErrUsage)
@@ -400,7 +400,7 @@ func (s *Local) prepareRun(ctx context.Context, tx *sql.Tx, p ports.RunPreparati
 		VALUES(?,?,?,'launching',?,?,?) ON CONFLICT(id) DO NOTHING`, p.RunID, p.Task.ID, p.Kind, now, timeout, source); err != nil {
 		return out, err
 	}
-	if err = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE tasks SET active_run_id=?,stop_requested=0,status='queued',reason=NULL,
+	if err = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE tasks SET active_run_id=?,stage_json=NULL,stop_requested=0,status='queued',reason=NULL,
 		revision=revision+1,updated_at=? WHERE id=? AND revision=?`, p.RunID, now, p.Task.ID, t.Revision); err != nil {
 		return out, err
 	}
@@ -415,8 +415,7 @@ func (s *Local) prepareRun(ctx context.Context, tx *sql.Tx, p ports.RunPreparati
 	if err = bindRequest(); err != nil {
 		return out, err
 	}
-	t.active = &p.RunID
-	t.Stop = false
+	t.active, t.stage, t.Stop = &p.RunID, nil, false
 	return s.run(ctx, tx, t, p.RunID)
 }
 
@@ -576,6 +575,13 @@ func (s *Local) SaveProgress(ctx context.Context, p ports.RunProgress) error {
 		}
 		if len(p.Stage) == 0 {
 			return nil
+		}
+		// Store the run that wrote the task-level stage. Older executors
+		// can leave the preceding run's stage in place when preparing a run.
+		var stage record.Object
+		if json.Unmarshal(p.Stage, &stage) == nil && stage != nil {
+			stage["run_id"], _ = json.Marshal(p.Run.RunID)
+			p.Stage, _ = json.Marshal(stage)
 		}
 		return affectedRow(tx, ctx, ports.ErrBusy, "UPDATE tasks SET stage_json=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?",
 			string(p.Stage), record.Now(), p.Run.Task.ID, t.Revision)

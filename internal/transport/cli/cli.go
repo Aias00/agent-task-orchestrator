@@ -545,7 +545,7 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 	}
 	store := auth.NewConfigStore(cfg)
 	wireLocalCredentialReload(opts.Host, store)
-	wireProjectConfigReload(opts.Gateway.Backend.Projects, store, nil)
+	wireProjectConfigReload(opts.Gateway.Backend.Projects, store)
 	svc := &http.Service{
 		ConfigSource: store.Current,
 		Gateway:      opts.Gateway,

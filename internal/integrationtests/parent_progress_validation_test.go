@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -17,6 +18,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
@@ -39,6 +41,15 @@ func (a progressNodeAuthority) Parent(ctx context.Context, id ports.TaskID) (por
 	return a.checkpoint.Parent(ctx, id)
 }
 
+type progressClusterAuthority struct {
+	requirementClusterAuthority
+}
+
+func (a progressClusterAuthority) NodeInventory(context.Context) ([]ports.NodeObservation, error) {
+	ready := a.node.Instance != ""
+	return []ports.NodeObservation{{Binding: a.node, Current: ready, Ready: ready}}, nil
+}
+
 func TestParentProgressValidationFlow(t *testing.T) {
 	const finalCheck = "test -f alpha.txt && test -f beta.txt"
 	f, spec := prepareGitGraph(t, 1, finalCheck, false,
@@ -59,6 +70,10 @@ func TestParentProgressValidationFlow(t *testing.T) {
 		return ports.SubmissionOrigin{Kind: "codex", SessionID: pointer(session)}, nil
 	}
 
+	operator := f.cfg.Principals["fixture"]
+	operator.Personal = true
+	f.cfg.Principals["fixture"] = operator
+	f.cfg.AllowedOrigins = map[string]bool{taskBrowserFixtureOrigin: true}
 	handler := f.handler()
 	body := submitBody(t, spec)
 	validated := replyFrom(t, handler, request(f.ctx, "POST", "/api/v1/validate", body, ""))
@@ -84,6 +99,8 @@ func TestParentProgressValidationFlow(t *testing.T) {
 	state, err := f.authority.Parent(f.ctx, f.parentID)
 	must(t, err)
 	alpha, beta := state.Children[0].Task.ID, state.Children[1].Task.ID
+	browserPath := presentation.TaskWebPath(f.parentID)
+	cookie := signInTaskBrowser(t, handler, browserPath, operator.Token)
 	if state.Definition.Digest != preview.SpecSHA || state.Definition.Children[0].Spec.Contract.ValidationScope != ports.ValidationFocused ||
 		bytes.Contains(state.Definition.Children[1].Spec.Document, []byte(`"validation_scope"`)) {
 		t.Fatalf("frozen graph differs from the preview: %s", state.Definition.Document)
@@ -130,6 +147,15 @@ func TestParentProgressValidationFlow(t *testing.T) {
 				!strings.Contains(req.Prompt, "Worker validation scope is focused.") ||
 				!strings.Contains(req.Prompt, `"covers_parent":["check"]`) {
 				t.Fatalf("child dispatch lost the frozen validation plan: %s", req.Prompt)
+			}
+			run := req.Dispatch.Run
+			row := fmt.Sprintf(`id="progress-%s-%s-%d-implement-worker-1"`, alpha, run.RunID, *run.Task.Generation)
+			link := presentation.TaskWebPath(alpha) + "?run_id=" + string(run.RunID)
+			page := readTaskBrowser(handler, browserPath, cookie)
+			body := page.Body.String()
+			if page.Code != 200 || !strings.Contains(body, "子任务已验收 <strong>0 / 2</strong>") ||
+				strings.Count(body, row) != 1 || !strings.Contains(body, `href="`+link+`"`) {
+				t.Fatalf("parent browser lost active child progress with zero accepted: %d %s", page.Code, body)
 			}
 		case beta:
 			if strings.Contains(req.Prompt, `"validation_scope"`) {
@@ -268,11 +294,13 @@ func checkClusterProgress(t *testing.T, f *gitGraphFixture, checkpoint ports.Par
 	for i := range d.Children {
 		d.Children[i].Execution = &node.Node
 	}
-	authority := requirementClusterAuthority{snapshot: checkpoint, node: node}
+	authority := progressClusterAuthority{requirementClusterAuthority{snapshot: checkpoint, node: node, inputs: f.authority}}
 	queries := &host.RuntimeHost{Queries: f.queries, Node: &node}
 	rpc := &cluster.Node{Binding: node, Repositories: f.queries.Repos, Parent: &cluster.ParentNode{
-		Authority: progressNodeAuthority{checkpoint: authority},
+		Authority: progressNodeAuthority{checkpoint: authority.requirementClusterAuthority},
 		Runtime:   cluster.LocalNodeRuntime{Store: f.store, Host: queries},
+	}, Observation: func(context.Context) (ports.NodeObservation, error) {
+		return ports.NodeObservation{Binding: node, Current: true, Ready: true}, nil
 	}}
 	grants := cluster.Grants{Authority: authority, Principals: map[ports.PrincipalID]cluster.PrincipalGrant{
 		"fixture": {Scopes: map[ports.Scope]bool{ports.ScopeRead: true},
@@ -301,7 +329,31 @@ func checkClusterProgress(t *testing.T, f *gitGraphFixture, checkpoint ports.Par
 		activity.Members[0].TaskID != running || activity.Members[0].Stage != "verify" {
 		t.Fatalf("cluster public status differs from local: %+v, %+v", activity, clusterCoverage)
 	}
+	surface := func() presentation.TaskSurface {
+		reply := gateway.Call(ctx, caller, ports.OpTaskSurface, map[string]any{"task_id": string(f.parentID)})
+		requireReply(t, reply, "")
+		return decode[presentation.TaskSurface](t, reply.Data)
+	}
+	view := surface()
+	if len(view.Members) < 2 {
+		t.Fatalf("cluster surface lost checkpoint members: %+v", view.Members)
+	}
+	row := view.Members[1]
+	if view.AcceptanceProgress == nil || view.AcceptanceProgress.Passed != 1 || view.AcceptanceProgress.Total != 2 ||
+		row.ID != running || row.Progress == nil || row.Progress.Stage != "verify" || row.Progress.Step != "checks" ||
+		row.TimelineRun == nil || row.Run == nil || *row.TimelineRun != *row.Run {
+		t.Fatalf("cluster surface lost active progress or trace binding: %+v", view)
+	}
 	trust.hidden = running
+	view = surface()
+	if view.AcceptanceProgress == nil || !view.AcceptanceProgress.VisibleOnly || view.AcceptanceProgress.Total != 1 {
+		t.Fatalf("cluster surface exposed counts outside the member grant: %+v", view.AcceptanceProgress)
+	}
+	for _, row := range view.Members {
+		if row.ID == running {
+			t.Fatalf("cluster surface exposed activity outside the member grant: %+v", row)
+		}
+	}
 	activity, clusterCoverage = status()
 	if activity.Observed != 0 || activity.Running != 1 || !reflect.DeepEqual(clusterCoverage, coverage) {
 		t.Fatalf("cluster status exposed activity outside the member grant: %+v, %+v", activity, clusterCoverage)
@@ -323,6 +375,15 @@ func checkClusterProgress(t *testing.T, f *gitGraphFixture, checkpoint ports.Par
 		clusterCoverage[0].Status != "pending" || len(clusterCoverage[0].Contributions) != 1 ||
 		clusterCoverage[0].Contributions[0].ReceiptID != "" {
 		t.Fatalf("unreachable node lost checkpoint progress or supplied evidence: %+v, %+v", activity, clusterCoverage)
+	}
+	view = surface()
+	if len(view.Members) < 2 || view.Members[1].ID != running {
+		t.Fatalf("unreachable node lost checkpoint members: %+v", view.Members)
+	}
+	row = view.Members[1]
+	if row.Run == nil || row.Generation == nil || row.Progress == nil || row.Progress.State != "unknown" ||
+		row.Progress.Stage != "" || row.Progress.Step != "" {
+		t.Fatalf("unreachable node lost the run binding or supplied activity: %+v", row)
 	}
 	controller.Authority = authority
 	return controller

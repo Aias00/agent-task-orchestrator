@@ -13,7 +13,7 @@ import (
 
 const promptLimit = 128 * 1024
 
-const workerOutputInstruction = "Complete the objective inside this repository worktree. Return a JSON object with fields status (completed|blocked|needs_input), summary, blocker, next_step, and acceptance_suggestions (criterion IDs to flag for operator review, or an empty array)."
+const workerOutputInstruction = "Complete the objective inside this repository worktree. Return a JSON object with fields status (completed|blocked|needs_input), summary, blocker, next_step, and acceptance_suggestions (criterion IDs to flag for operator review, or an empty array). For blocked or needs_input, optionally include blocker_details version 1. Use category (missing_interface|missing_evidence|dependency|permission|other), missing (interfaces or evidence), evidence (path, lines such as L12-L16, observation), affected (task keys or capabilities), suggested_owner (role label), and next_step. Use repository-relative paths and omit credentials, private material, and host paths. Keep each list to four items and each prose field to 256 characters. Use null for blocker_details when the schema requires a value and no details apply."
 
 func bounded(s string, n int) string {
 	if len(s) <= n {

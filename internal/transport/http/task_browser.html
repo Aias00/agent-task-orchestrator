@@ -25,10 +25,28 @@ button{padding:.35rem .75rem;border:1px solid var(--line);border-radius:.35rem;b
 <h2>个人登录</h2>
 <form method="post" action="{{taskPath .BasePath .ID}}">
 {{if .Question}}<input type="hidden" name="question_id" value="{{.Question}}">{{end}}
+{{if .Run}}<input type="hidden" name="run_id" value="{{.Run}}">{{end}}
+{{if .PageCursor}}<input type="hidden" name="page_cursor" value="{{.PageCursor}}">{{end}}
 <label>ATO 个人凭据 <input type="password" name="credential" required maxlength="4096" autocomplete="current-password"></label>
 <button name="action" value="login">登录</button>
 </form>
 </section>
+{{else if .Timeline}}
+<p><a href="{{taskPath .BasePath .ID}}">返回任务详情</a></p>
+{{with .Timeline}}
+<section><h2>运行时间线</h2>
+<p><code>{{.RunID}}</code>{{if .Generation}} · 当前授权绑定代次 {{.Generation}}{{end}}</p>
+{{if .Gap}}<p>时间线有缺口 · {{.Gap.Reason}}{{with .Gap.LastObservedAt}} · 最近观测 {{eventTime .}}{{end}}</p>{{end}}
+{{with .Lifecycle}}{{if .Gaps}}<p>缺少的运行证据{{range .Gaps}} · {{.}}{{end}}</p>{{end}}{{end}}
+{{if .Events}}<ol class="receipts">{{range .Events}}
+<li id="event-{{.ID}}">{{eventTime .CreatedAt}} · {{.Kind}} · <a href="#event-{{.ID}}">#{{.ID}}</a>
+{{with .WorkerBlocker}}{{template "blocker" .}}{{end}}</li>
+{{end}}</ol>{{else}}<p>此页暂无可读取的运行事件。</p>{{end}}
+{{if .NextCursor}}<a href="?run_id={{.RunID}}&amp;page_cursor={{.NextCursor}}">后续事件</a>
+{{else if .CheckpointCursor}}<a href="?run_id={{.RunID}}&amp;page_cursor={{.CheckpointCursor}}">查看新增事件</a>
+{{else if .Gap}}<a href="?run_id={{.RunID}}">重新读取时间线</a>{{end}}
+</section>
+{{end}}
 {{else if .View}}
 {{$page := .}}
 <article>{{template "task" (taskRow .BasePath .View.Task)}}
@@ -80,8 +98,9 @@ button{padding:.35rem .75rem;border:1px solid var(--line);border-radius:.35rem;b
 {{with .View.Task.Takeover}}
 <section><h2>操作者接管记录</h2><p><code>{{.ID}}</code> · <code>{{.Run}}</code> · <code>{{.Commit}}</code></p></section>
 {{end}}
-{{if .View.Members}}
+{{if or .View.Members .View.AcceptanceProgress}}
 <h2>子任务与最终验收</h2>
+{{with .View.AcceptanceProgress}}<p>{{if .VisibleOnly}}可见子任务{{else}}子任务{{end}}已验收 <strong>{{.Passed}} / {{.Total}}</strong> · <a href="{{taskPath $page.BasePath $page.ID}}">刷新进度</a></p>{{end}}
 <div class="grid">{{range .View.Members}}<article>{{template "task" (taskRow $page.BasePath .)}}</article>{{end}}</div>
 {{end}}
 {{if .CanAdd}}
@@ -120,17 +139,45 @@ button{padding:.35rem .75rem;border:1px solid var(--line);border-radius:.35rem;b
 <p><code>{{.ID}}</code></p>
 {{if .Parent}}<p><a href="{{taskPath .BasePath .Parent}}">返回父任务</a></p>{{end}}
 <dl>
-<dt>状态</dt><dd>{{.Status}} · {{.Reason}}</dd>
+<dt>状态{{if and .Parent .Progress (eq .Progress.State "settled")}}（父任务记录）{{end}}</dt><dd>{{.Status}} · {{.Reason}}</dd>
 {{if .Owner}}<dt>任务所有者</dt><dd>{{.Owner}}</dd>{{end}}
 {{if .Responsible}}<dt>当前处理方</dt><dd>{{.Responsible}}</dd>{{end}}
 <dt>下一步</dt><dd>{{if .NextStep}}{{.NextStep}}{{else}}—{{end}}</dd>
 {{if .DependsOn}}<dt>等待依赖</dt><dd>{{range .DependsOn}}<div><a href="{{taskPath $.BasePath .Task}}">{{.Task}}</a> · {{.Reason}}</div>{{end}}</dd>{{end}}
 <dt>执行代次</dt><dd>{{if .Generation}}{{.Generation}}{{else}}未知{{end}}</dd>
-{{if .Run}}<dt>当前运行</dt><dd><code>{{.Run}}</code></dd>{{end}}
+{{if .Run}}<dt>当前运行</dt><dd><code>{{.Run}}</code>{{with .TimelineRun}} · <a href="{{taskPath $.BasePath $.ID}}?run_id={{.}}">运行时间线</a>{{end}}</dd>{{end}}
+{{with .Progress}}
+<dt>执行进度</dt><dd id="progress-{{$.ID}}-{{$.Run}}-{{$.Generation}}-{{.Stage}}-{{.Step}}-{{.Attempt}}">
+{{if eq .State "settled"}}运行已结算{{if .ObservedAt}} · {{time .ObservedAt}}{{end}}
+{{else}}
+{{if .Stage}}{{.Stage}}{{if .Step}} · {{.Step}}{{end}}{{if .Attempt}} · 尝试 {{.Attempt}}{{end}}
+{{else}}当前步骤未知{{end}}
+{{if eq .ChildProcess "running"}} · 子进程运行中{{else}} · 子进程状态未知{{end}}
+{{if .ObservedAt}} · {{time .ObservedAt}}{{end}}
+{{if .LastKnownState}}<br>最近已知状态 {{.LastKnownState}}{{if .LastKnownAt}} · {{time .LastKnownAt}}{{end}}{{end}}
+{{if .GoTests}}<ul class="receipts">{{range .GoTests}}<li>{{.Kind}} · {{.Commands}} 个运行命令{{if .PackagesPassed}} · {{if gt .Commands 1}}其中一条命令{{end}}已观察到 {{.PackagesPassed}} 个包通过{{else}} · 包进度未知{{end}}{{if .LastEventAt}} · {{time .LastEventAt}}{{end}}</li>{{end}}</ul>
+{{else if eq .GoTestEvidence "complete"}}<br>采样时未观察到 Go 测试命令
+{{else if eq .Stage "verify"}}<br>Go 测试活动未知{{end}}
+{{end}}
+</dd>
+{{end}}
 <dt>最近证据</dt><dd>{{time .EvidenceAt}} · {{.Source}}</dd>
 {{if .InboxIssue}}<dt>问题读取</dt><dd>{{.InboxIssue}}</dd>{{end}}
 {{if .Questions}}<dt>待回答</dt><dd>{{len .Questions}} 个问题</dd>{{end}}
 {{with .Inputs}}<dt>输入修订</dt><dd>已存储 {{.Stored}}{{if .Selected}} · 已选取 {{.Selected}}{{end}}{{if .Prepared}} · 已准备 {{.Prepared}}{{end}}{{if .Offered}} · 原生投递修订 {{.Offered}}{{end}}{{if .Acknowledged}} · 执行端已确认修订 {{.Acknowledged}}{{end}} · 已覆盖 {{with .Covered}}{{.Revision}}{{else}}未知{{end}}{{if .NativeDelivery}} · {{.NativeDelivery}}{{else if .DeliveryMode}} · {{.DeliveryMode}}{{end}}{{if .Pending}} · 待覆盖{{end}}</dd>{{end}}
 {{with .Product}}<dt>产物</dt><dd><code>{{.ID}}</code>{{if .Commit}}<br><code>{{.Commit}}</code>{{end}}</dd>{{end}}
+</dl>
+{{with .WorkerBlocker}}{{template "blocker" .}}{{end}}
+{{end}}
+{{define "blocker"}}
+<h3>Worker 阻塞回执</h3>
+<dl>
+<dt>来源</dt><dd>{{.Source}} · <code>{{.Run}}</code> · #{{.Event}}</dd>
+<dt>分类</dt><dd>{{.Details.Category}}</dd>
+{{with .Details.Missing}}<dt>缺失接口或证据</dt><dd>{{range .}}<div>{{.}}</div>{{end}}</dd>{{end}}
+{{with .Details.Evidence}}<dt>定位依据</dt><dd>{{range .}}<div><code>{{.Path}}{{if .Lines}}:{{.Lines}}{{end}}</code> · {{.Observation}}</div>{{end}}</dd>{{end}}
+{{with .Details.Affected}}<dt>影响范围</dt><dd>{{range .}}<div>{{.}}</div>{{end}}</dd>{{end}}
+{{with .Details.SuggestedOwner}}<dt>建议负责人</dt><dd>{{.}}</dd>{{end}}
+{{with .Details.NextStep}}<dt>建议下一步</dt><dd>{{.}}</dd>{{end}}
 </dl>
 {{end}}

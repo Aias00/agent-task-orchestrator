@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/credential"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"golang.org/x/sys/unix"
 )
@@ -54,7 +55,6 @@ type DSHConfig struct {
 }
 
 var (
-	dshKey             = regexp.MustCompile(`^(?:DEEPSEEK_API_KEY|ATO_DSH_PROVIDER_[A-Z0-9_]*KEY)$`)
 	dshModelName       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:/-]*(?:\[[A-Za-z][A-Za-z0-9_-]*=[A-Za-z0-9_.:/-]+(?:,[A-Za-z][A-Za-z0-9_-]*=[A-Za-z0-9_.:/-]+)*\])?$`)
 	dshNodeVersion     = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
 	dshReportedVersion = regexp.MustCompile(`^[0-9A-Za-z.-]{1,80}$`)
@@ -108,7 +108,7 @@ func (a Adapter) dshSettings(work, run string) (DSHConfig, error) {
 	cfg.Executable = a.dshInstallationPath(cfg.Executable, work, run, false)
 	cfg.Node = a.dshInstallationPath(cfg.Node, work, run, true)
 	if cfg.Executable == "" || cfg.Node == "" || !slices.Contains([]string{".js", ".mjs", ".cjs"}, filepath.Ext(cfg.Executable)) ||
-		!dshKey.MatchString(cfg.APIKeyEnv) || len(cfg.Models) < 1 || len(cfg.Models) > 64 {
+		!credential.IsDSHKeyEnvName(cfg.APIKeyEnv) || len(cfg.Models) < 1 || len(cfg.Models) > 64 {
 		return DSHConfig{}, contract.ErrorDetail(ports.ErrUnsupportedCapability, nil, "Invalid DSH configuration or installation.")
 	}
 	if cfg.CAFile != "" {

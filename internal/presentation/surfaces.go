@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 // TaskList projects list pagination with legacy task summary fields.
@@ -150,6 +151,8 @@ func publicTraceDetail(event ports.Event) ports.JSONDocument {
 		delete(fields, "quota_binding")
 		data, _ := json.Marshal(fields)
 		return data
+	case "worker_finished":
+		return record.StripWorkerBlockerDetail(event.Detail)
 	case "question_answered", "acceptance_recorded":
 		fields := publicObject(event.Detail)
 		delete(fields, "decision")

@@ -318,7 +318,7 @@ func TestTriggerGrantPinsRequestSnapshot(t *testing.T) {
 	}
 	store := auth.NewConfigStore(initial)
 	projects := &application.Projects{}
-	wireProjectConfigReload(projects, store, nil)
+	wireProjectConfigReload(projects, store)
 
 	pinnedCtx := auth.WithConfig(t.Context(), store.Current())
 	// Swap to a new generation that revokes alice's access to demo.

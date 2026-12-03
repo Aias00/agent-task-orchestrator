@@ -35,11 +35,12 @@ type TimelineRef struct {
 }
 
 type TimelineEvent struct {
-	ID        EventID     `json:"id"`
-	RunID     *RunID      `json:"run_id"`
-	Kind      string      `json:"kind"`
-	CreatedAt float64     `json:"created_at"`
-	Ref       TimelineRef `json:"evidence_ref"`
+	ID            EventID               `json:"id"`
+	RunID         *RunID                `json:"run_id"`
+	Kind          string                `json:"kind"`
+	CreatedAt     float64               `json:"created_at"`
+	Ref           TimelineRef           `json:"evidence_ref"`
+	WorkerBlocker *WorkerBlockerReceipt `json:"worker_blocker,omitempty"`
 }
 
 type TimelineTerminal struct {

@@ -18,7 +18,7 @@ import (
 // Call executes one catalog operation for a caller with shallow-validated arguments.
 func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operation, args map[string]any) (result envelope.Result) {
 	ctx, attempt := ingress.Start(ctx, g.Backend.Ingress, caller, ingress.Transport(ctx, string(caller.Origin)), op)
-	defer func() { result = ingress.Finish(ctx, g.Backend.Ingress, attempt, result) }()
+	defer func() { result = g.FinishResponse(ctx, attempt, op, result) }()
 	if _, historical := catalog.HistoricalOperations[op]; historical {
 		return g.callAutomation(ctx, caller, op, args)
 	}
@@ -111,6 +111,13 @@ func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operat
 		return result
 	}
 	return marshalData(data)
+}
+
+// FinishResponse closes the ingress attempt and applies the final public policy.
+func (g *Gateway) FinishResponse(ctx context.Context, attempt *ports.IngressAttempt, op ports.Operation, result envelope.Result) envelope.Result {
+	result = ingress.Finish(ctx, g.Backend.Ingress, attempt, result)
+	g.protectPublicWorkerBlockers(op, &result)
+	return result
 }
 
 func marshalData(data any) envelope.Result {

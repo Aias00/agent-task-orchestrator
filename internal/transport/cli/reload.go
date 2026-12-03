@@ -14,7 +14,6 @@ import (
 	"syscall"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/application"
-	"github.com/Aias00/agent-task-orchestrator/internal/cluster"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/provider"
@@ -121,7 +120,7 @@ func wireLocalCredentialReload(services *host.Services, store *auth.ConfigStore)
 	}
 }
 
-func wireProjectConfigReload(projects *application.Projects, store *auth.ConfigStore, clusterBackend *reloadableClusterService) {
+func wireProjectConfigReload(projects *application.Projects, store *auth.ConfigStore) {
 	if projects == nil {
 		return
 	}
@@ -134,10 +133,6 @@ func wireProjectConfigReload(projects *application.Projects, store *auth.ConfigS
 	}
 	update := func(tasks application.NativeProjectTasks) application.NativeProjectTasks {
 		tasks.Reload = reload
-		if clusterBackend != nil {
-			tasks.Backend = clusterBackend
-			tasks.Commands = clusterBackend
-		}
 		return tasks
 	}
 	if tasks, ok := projects.Tasks.(application.NativeProjectTasks); ok {
@@ -157,38 +152,4 @@ func wireProjectConfigReload(projects *application.Projects, store *auth.ConfigS
 		}
 		return host.ProjectTriggerGrant(cfg)(c, repo, scope)
 	}
-}
-
-// reloadableClusterService keeps cluster grants and durable bindings fixed.
-// Each material-bearing operation uses a private service value with the
-// credential history, including rotations that happened after authentication.
-type reloadableClusterService struct {
-	cluster.Service
-	config *auth.ConfigStore
-}
-
-func (s reloadableClusterService) protectCredentials() cluster.Service {
-	service := s.Service
-	service.ProtectedValues = slices.Concat(service.ProtectedValues, s.config.Current().ProtectedTokens())
-	return service
-}
-
-func (s reloadableClusterService) Submit(ctx context.Context, c ports.Caller, q ports.SubmitRequest) (ports.SubmissionReceipt, error) {
-	return s.protectCredentials().Submit(ctx, c, q)
-}
-
-func (s reloadableClusterService) PrepareProjectSubmission(ctx context.Context, c ports.Caller, q ports.SpecSource) (*ports.Repository, error) {
-	return s.protectCredentials().PrepareProjectSubmission(ctx, c, q)
-}
-
-func (s reloadableClusterService) InputAdd(ctx context.Context, c ports.Caller, q ports.InputAddRequest) (ports.InputRecord, error) {
-	return s.protectCredentials().InputAdd(ctx, c, q)
-}
-
-func (s reloadableClusterService) Ask(ctx context.Context, c ports.Caller, q ports.AskRequest) (ports.Question, error) {
-	return s.protectCredentials().Ask(ctx, c, q)
-}
-
-func (s reloadableClusterService) SetReviewer(ctx context.Context, c ports.Caller, q ports.ReviewerRequest) (ports.ControlReceipt, error) {
-	return s.protectCredentials().SetReviewer(ctx, c, q)
 }

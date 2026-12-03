@@ -225,7 +225,7 @@ func (s *Services) ConfigureLocal(cfg auth.Config) error {
 		s.Queries.Parent.Local.Authorization = trust
 	}
 	s.App.Authorization = trust
-	s.App.RejectMaterial = materialGuard(cfg.Principals)
+	s.App.RejectMaterial = materialGuard(cfg.CredentialNames, cfg.ProtectedTokens()...)
 	if s.Queries.Parent != nil {
 		s.Queries.Parent.Local.RejectMaterial = s.App.RejectMaterial
 	}
@@ -252,12 +252,9 @@ func (s *Services) LauncherEnvironment() []string {
 	return slices.Clone(launcher.Environment)
 }
 
-func materialGuard(principals map[ports.PrincipalID]auth.Principal) func([]byte) bool {
-	var values []string
-	for _, principal := range principals {
-		values = append(values, principal.Token)
-	}
-	for _, name := range credentialNames() {
+func materialGuard(configured []string, protected ...string) func([]byte) bool {
+	values := slices.Clone(protected)
+	for _, name := range append(credentialNames(), configured...) {
 		values = append(values, os.Getenv(name))
 	}
 	secrets := provider.Secrets(os.Environ(), values)

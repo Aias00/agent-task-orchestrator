@@ -164,6 +164,7 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 			backend := RemoteBackend{Timeout: s.RPCTimeout}
 			call, cancel, callErr := backend.callContext(ctx, ports.ChildExecution{})
 			if callErr != nil {
+				protectStatusWorkerBlocker(&out, s.protectedValues())
 				return out, nil
 			}
 			request := bindEvidence(ports.NodeEvidenceRequest{TaskID: b.ID, Operation: ports.OpStatus, Status: &q})
@@ -175,7 +176,7 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 				}
 				if run != nil && r.Status.Task.State == t.Status {
 					filterRunEnvironment(&r, t.Placement.Node, t.Placement.LocalTaskID, nil, run)
-					mergeNodeStatus(&out, r.Status, t.Placement.LocalTaskID, *run, nil)
+					s.mergeNodeStatus(&out, r.Status, t.Placement.LocalTaskID, *run, nil)
 					if q.Surface && out.Execution.Source == "node_read" {
 						out.Execution.Explanation.State = r.Status.Execution.Explanation.State
 						out.Execution.Activity = r.Status.Execution.Activity
@@ -188,6 +189,7 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 			}
 		}
 		s.acceptanceSources(ctx, c, &out, t.Spec, t.Placement.LocalTaskID)
+		protectStatusWorkerBlocker(&out, s.protectedValues())
 		return out, nil
 	}
 	if ch != nil {
@@ -205,6 +207,7 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 			d.Spec.Digest = p.Definition.Digest
 			s.acceptanceSources(ctx, c, &out, d.Spec, ch.Task.ID)
 		}
+		protectStatusWorkerBlocker(&out, s.protectedValues())
 		if q.Surface {
 			ch.Observation = &out
 			return presentation.MemberSurfaceView(*p, *ch), nil
@@ -215,6 +218,9 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 	out.SummaryParent = p
 	activity := parentactivity.Summary(*p, s.parentActivity(ctx, *p, c), time.Now().UTC())
 	out.ParentActivity = &activity
+	if q.Surface {
+		p.Activity = &activity
+	}
 	out.ParentExceptionInbox, err = parent.ReadExceptionInbox(ctx, s.Authority, c, p.Task.ID, s.ParentNoticePolicy)
 	if err != nil {
 		return out, err
@@ -240,7 +246,6 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		statuses = append(statuses, describe(child))
 	}
 	if q.Surface {
-		s.observeParentMembers(ctx, c, p)
 		out.Parent = p
 		out.Execution.Source = "parent_checkpoint"
 	} else {
@@ -265,6 +270,9 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		}
 	}
 	out.Document, err = contract.Encode(fields)
+	if err == nil && q.Surface {
+		s.observeParentMembers(ctx, c, p)
+	}
 	return out, err
 }
 
@@ -279,7 +287,7 @@ func (s Service) observeParentMembers(ctx context.Context, c ports.Caller, p *po
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, 8)
 	snapshot := *p
-	snapshot.Children = slices.Clone(p.Children)
+	p.Children = slices.Clone(snapshot.Children)
 	observe := func(ch *ports.ChildSnapshot) {
 		if ch.Task.ID == "" || ch.RunID == nil || ctx.Err() != nil {
 			return
@@ -311,6 +319,20 @@ func (s Service) observeParentMembers(ctx context.Context, c ports.Caller, p *po
 	}
 	observe(&p.Final)
 	wg.Wait()
+	// A later member's read can overlap a credential rotation after an earlier
+	// member has already returned. Use the live history after all reads finish.
+	protected := s.protectedValues()
+	protect := func(ch *ports.ChildSnapshot) {
+		if ch.Observation != nil {
+			status := *ch.Observation
+			protectStatusWorkerBlocker(&status, protected)
+			ch.Observation = &status
+		}
+	}
+	for i := range p.Children {
+		protect(&p.Children[i])
+	}
+	protect(&p.Final)
 }
 
 func (s Service) memberObservation(ctx context.Context, p ports.ParentSnapshot, ch ports.ChildSnapshot, q ports.StatusRequest, out *ports.StatusView) {
@@ -325,7 +347,7 @@ func (s Service) memberObservation(ctx context.Context, p ports.ParentSnapshot, 
 	request := bindEvidence(ports.NodeEvidenceRequest{TaskID: ch.Task.ID, Operation: ports.OpStatus, Status: &q})
 	r, err := backend.Evidence(ctx, ex, request)
 	if err == nil {
-		mergeNodeStatus(out, r.Status, ch.Task.ID, *ch.RunID, &ch.Generation)
+		s.mergeNodeStatus(out, r.Status, ch.Task.ID, *ch.RunID, &ch.Generation)
 		if q.VerifyRequirementProduct && out.Execution.Source == "node_read" &&
 			record.Equal(r.Status.Task.Task.ParentID, ch.Task.ParentID) &&
 			r.Status.Task.Task.Kind == ch.Task.Kind && r.Status.Task.Task.ChildName == ch.Task.ChildName {
@@ -360,7 +382,7 @@ func (s Service) memberRuntime(ctx context.Context, c ports.Caller, p ports.Pare
 
 // The caller binds the RPC to the frozen node instance. PG owns task status
 // and the expected run; the node contributes only matched read evidence.
-func mergeNodeStatus(out, observed *ports.StatusView, local ports.TaskID, run ports.RunID, generation *ports.Generation) {
+func (s Service) mergeNodeStatus(out, observed *ports.StatusView, local ports.TaskID, run ports.RunID, generation *ports.Generation) {
 	if observed == nil || observed.Run == nil || observed.Task.Task.ID != local {
 		return
 	}
@@ -373,6 +395,7 @@ func mergeNodeStatus(out, observed *ports.StatusView, local ports.TaskID, run po
 	out.Run = &ports.RunRecord{
 		Binding: ports.RunBinding{Task: out.Task.Task, RunID: run, Attempt: binding.Attempt},
 		State:   observed.Run.State, Stop: observed.Run.Stop, StartedAt: observed.Run.StartedAt, FinishedAt: observed.Run.FinishedAt,
+		Stage: parentactivity.PublicStage(observed.Run.Stage, run),
 	}
 	out.Execution.Source = "node_read"
 	out.Execution.At = observed.Execution.At
@@ -418,7 +441,10 @@ func mergeNodeStatus(out, observed *ports.StatusView, local ports.TaskID, run po
 		fields = make(record.Object)
 	}
 	for _, key := range []string{"runtime_evidence", "run_history", "execution_uncertainty", "repeated_worker_timeout", "product",
-		"reviewer_configured", "review", "review_panel", "stop_requested", "legacy_advisory_completion"} {
+		"reviewer_configured", "review", "review_panel", "stop_requested", "legacy_advisory_completion", "worker_blocker"} {
+		if key == "worker_blocker" {
+			delete(fields, key)
+		}
 		if raw := observedDocument[key]; len(raw) != 0 {
 			fields[key] = publicDocument(raw)
 		}
@@ -737,15 +763,20 @@ func (s Service) Trace(ctx context.Context, c ports.Caller, q ports.TraceRequest
 		return ports.TraceView{}, contract.Error(ports.ErrNodeProtocolError, nil)
 	}
 	if q.Timeline != nil {
-		if err := verifyRunTimeline(data.Trace.Timeline, binding); err != nil {
+		if err := verifyRunTimeline(data.Trace.Timeline, binding, q.Timeline); err != nil {
 			return ports.TraceView{}, err
 		}
+		data.Trace.Timeline = s.protectTimelineWorkerBlockers(data.Trace.Timeline)
 		return *data.Trace, nil
 	}
 	data.Trace.TaskID = binding.ID
 	for i := range data.Trace.Events {
-		data.Trace.Events[i].Ref.TaskID = binding.ID
-		data.Trace.Events[i].Detail = publicDocument(data.Trace.Events[i].Detail)
+		event := &data.Trace.Events[i]
+		event.Ref.TaskID = binding.ID
+		if event.Kind == "worker_finished" {
+			event.Detail = record.StripWorkerBlockerDetail(event.Detail)
+		}
+		event.Detail = publicDocument(event.Detail)
 	}
 	return *data.Trace, nil
 }
@@ -843,10 +874,11 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 		if data.Evidence.Section != ports.EvidenceTrace {
 			return ports.EvidenceView{}, contract.Error(ports.ErrNodeProtocolError, nil)
 		}
-		if err := verifyRunTimeline(data.Evidence.Timeline, b); err != nil {
+		if err := verifyRunTimeline(data.Evidence.Timeline, b, q.Timeline); err != nil {
 			return ports.EvidenceView{}, err
 		}
 		data.Evidence.Target = publicTask(b)
+		data.Evidence.Timeline = s.protectTimelineWorkerBlockers(data.Evidence.Timeline)
 		return *data.Evidence, nil
 	}
 	if q.RunEnvironment != nil {
@@ -892,7 +924,7 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 		}
 	}
 	data.Evidence.Target = publicTask(data.Evidence.Target)
-	data.Evidence.Document = publicDocument(data.Evidence.Document)
+	data.Evidence.Document = publicEvidenceDocument(*data.Evidence)
 	return *data.Evidence, nil
 }
 
@@ -929,7 +961,7 @@ func (s Service) aggregateEvidence(ctx context.Context, c ports.Caller, p ports.
 			}
 			rows = append(rows, map[string]any{"task_id": ch.Task.ID, "error": errorCode(err)})
 		} else if data.Evidence != nil {
-			rows = append(rows, map[string]any{"task_id": ch.Task.ID, "evidence": publicDocument(data.Evidence.Document)})
+			rows = append(rows, map[string]any{"task_id": ch.Task.ID, "evidence": publicEvidenceDocument(*data.Evidence)})
 		}
 	}
 	var err error

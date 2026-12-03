@@ -82,6 +82,9 @@ var taskPage = template.Must(template.New("task-page").Funcs(template.FuncMap{
 		}
 		return t.UTC().Format("2006-01-02 15:04:05 UTC")
 	},
+	"eventTime": func(at float64) string {
+		return time.UnixMilli(int64(at * 1000)).UTC().Format("2006-01-02 15:04:05 UTC")
+	},
 	"action": func(row presentation.TaskSurfaceRow, name string) bool {
 		return slices.ContainsFunc(row.Actions, func(a presentation.TaskSurfaceAction) bool { return a.Name == name })
 	},
@@ -92,8 +95,11 @@ type taskPageData struct {
 	BasePath    string
 	ID          ports.TaskID
 	Question    ports.RequestID
+	Run         ports.RunID
+	PageCursor  string
 	Principal   ports.PrincipalID
 	View        *presentation.TaskSurface
+	Timeline    *ports.TimelinePage
 	Key         string
 	Message     string
 	Receipt     string
@@ -137,7 +143,23 @@ func (b *taskBrowser) serve(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		query, err := url.ParseQuery(r.URL.RawQuery)
-		if err != nil || len(query) > 1 {
+		if err != nil {
+			http.Error(w, "Bad request", http.StatusBadRequest)
+			return
+		}
+		if query.Has("run_id") {
+			if len(query) != 1 && (len(query) != 2 || !query.Has("page_cursor")) || !page.setTimelineTarget(query) {
+				http.Error(w, "Bad request", http.StatusBadRequest)
+				return
+			}
+			if current.Name == "" {
+				renderTaskPage(w, http.StatusUnauthorized, page)
+				return
+			}
+			b.timeline(ctx, w, caller, page, page.Run, page.PageCursor)
+			return
+		}
+		if len(query) > 1 {
 			http.Error(w, "Bad request", http.StatusBadRequest)
 			return
 		}
@@ -172,6 +194,11 @@ func (b *taskBrowser) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.PostForm.Get("action") == "login" {
+			if (r.PostForm.Has("run_id") || r.PostForm.Has("page_cursor")) &&
+				(r.PostForm.Has("question_id") || !page.setTimelineTarget(r.PostForm)) {
+				http.Error(w, "Bad request", http.StatusBadRequest)
+				return
+			}
 			if id := r.PostForm.Get("question_id"); contract.ValidID(id, "request") {
 				page.Question = ports.RequestID(id)
 			}
@@ -186,7 +213,15 @@ func (b *taskBrowser) serve(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			b.revoke(session)
-			http.Redirect(w, r, b.basePath+presentation.TaskQuestionWebPath(page.ID, page.Question), http.StatusSeeOther)
+			target := presentation.TaskQuestionWebPath(page.ID, page.Question)
+			if page.Run != "" {
+				query := url.Values{"run_id": {string(page.Run)}}
+				if page.PageCursor != "" {
+					query.Set("page_cursor", page.PageCursor)
+				}
+				target = presentation.TaskWebPath(page.ID) + "?" + query.Encode()
+			}
+			http.Redirect(w, r, b.basePath+target, http.StatusSeeOther)
 			return
 		}
 		if current.Name == "" {
@@ -228,6 +263,37 @@ func (b *taskBrowser) serve(w http.ResponseWriter, r *http.Request) {
 		b.service.Ops[ports.OpArtifact].Operation != "" && current.HasScope(ports.OpArtifact)
 	page.CanAdd = !view.Task.Stopped && current.HasScope(ports.OpInputAdd) && slices.Contains(
 		[]string{"queued", "pending", "waiting_input", "blocked", "running"}, view.Task.Status)
+	renderTaskPage(w, http.StatusOK, page)
+}
+
+func (page *taskPageData) setTimelineTarget(values url.Values) bool {
+	run, cursor := values.Get("run_id"), values.Get("page_cursor")
+	if len(values["run_id"]) != 1 || !contract.ValidID(run, "run") ||
+		values.Has("page_cursor") && (len(values["page_cursor"]) != 1 || cursor == "" || len(cursor) > ports.TimelineCursorMax) {
+		return false
+	}
+	page.Run, page.PageCursor = ports.RunID(run), cursor
+	return true
+}
+
+func (b *taskBrowser) timeline(ctx context.Context, w http.ResponseWriter, caller ports.Caller, page taskPageData, run ports.RunID, cursor string) {
+	args := map[string]any{"task_id": string(page.ID), "run_id": string(run)}
+	if cursor != "" {
+		args["page_cursor"] = cursor
+	}
+	result := b.service.Gateway.Call(ctx, caller, ports.OpTrace, args)
+	if !result.OK {
+		page.Message = result.Error.Message
+		renderTaskPage(w, envelope.HTTPStatus(result), page)
+		return
+	}
+	var timeline ports.TimelinePage
+	if json.Unmarshal(result.Data, &timeline) != nil || timeline.Version != ports.TimelineVersion ||
+		timeline.TaskID != page.ID || timeline.RunID == nil || *timeline.RunID != run {
+		http.Error(w, "Invalid timeline response", http.StatusBadGateway)
+		return
+	}
+	page.Timeline = &timeline
 	renderTaskPage(w, http.StatusOK, page)
 }
 

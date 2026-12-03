@@ -217,6 +217,26 @@ Use `children` with unique `child_key` values and sibling-key dependencies in
 The parent contract controls authorization and final acceptance. Each child
 worker runs in its own worktree. Keep the submitted graph fixed.
 
+Use the authorized Agent catalog when a project has team configuration. Read
+`body.role` and `body.capabilities` from the selected Agent revision using
+`ato_team_resources` with `kind: "agent"`, `name` and `revision`. When
+available, call the project `agent-preview` with the same pinned
+`{name, revision}` as `agent` and the authorized `repo`. Check candidates,
+the required `start` or `read_only_review` capability, and any reasons a
+candidate is unavailable. The issue dispatch
+accepts pinned choices in `agents`, keyed by `child` for workers on a DAG.
+The same graph can use native `worker_contract.agent` when the team catalog
+is unavailable. In both cases, ATO validates contracts and freezes placement.
+
+The controller call example uses native Codex workers. The interface producer
+owns `alpha.txt` and its single-line format. Two independent content authors
+can prepare `beta.txt` and `gamma.txt` in parallel. The documentation
+integrator consumes the single-line `alpha.txt` interface, so `join` names
+`alpha` in `depends_on` and can start while the independent authors are
+still working. Final acceptance checks all three source files and verifies
+the correspondence between `README.md` and `alpha.txt`. The role rationale
+and each consumed file appear in the worker objectives.
+
 The parent status contains `children` and `final_acceptance`. Pass the child
 `task_id` to the normal status, inbox, diff, reviews and trace tools. Use
 `ato_evidence` with `section` for the input manifest, history or execution.

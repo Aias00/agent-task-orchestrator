@@ -352,7 +352,7 @@ func (s *appServer) work(ctx context.Context, tmp string) error {
 			return err
 		}
 	}
-	schema, err := contract.WorkerResultSchema()
+	schema, err := contract.CodexWorkerResultSchema()
 	if err != nil {
 		return err
 	}

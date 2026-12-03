@@ -83,19 +83,43 @@ func timelineUnavailable(ctx context.Context, inventory func(context.Context) ([
 	return gapTimeline(q, b, node.Node, gap, false)
 }
 
-func verifyRunTimeline(page *ports.TimelinePage, binding ports.TaskBinding) error {
+func verifyRunTimeline(page *ports.TimelinePage, binding ports.TaskBinding, query *ports.TimelineQuery) error {
 	if page == nil {
 		return contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
 	if page.Version != ports.TimelineVersion || page.TaskID != binding.ID ||
-		!record.Equal(page.Generation, binding.Generation) || binding.Node != nil && page.Source != binding.Node.Node {
+		!record.Equal(page.Generation, binding.Generation) || binding.Node != nil && page.Source != binding.Node.Node ||
+		(query.RunID != nil || query.PageCursor == nil) && !record.Equal(page.RunID, query.RunID) {
+		return contract.Error(ports.ErrBindingChanged, &binding.ID)
+	}
+	if page.Gap != nil {
+		if len(page.Events) != 0 || page.Event != nil {
+			return contract.Error(ports.ErrNodeProtocolError, &binding.ID)
+		}
+	} else if query.SourceInstance != nil && page.SourceInstance != *query.SourceInstance {
 		return contract.Error(ports.ErrBindingChanged, &binding.ID)
 	}
 	if ref := page.Environment; ref != nil && (page.Gap != nil || page.RunID == nil || ref.RunID != *page.RunID ||
 		ref.TaskID != page.TaskID || ref.Section != ports.EvidenceExecution || ref.SourceInstance != page.SourceInstance) {
 		return contract.Error(ports.ErrNodeProtocolError, &binding.ID)
 	}
+	for _, event := range page.Events {
+		if !timelineEventMatches(page, query.EventID, event) {
+			return contract.Error(ports.ErrNodeProtocolError, &binding.ID)
+		}
+	}
+	if page.Event != nil && (query.EventID == nil || !timelineEventMatches(page, query.EventID, *page.Event)) ||
+		page.Event == nil && query.EventID != nil && page.Gap == nil {
+		return contract.Error(ports.ErrNodeProtocolError, &binding.ID)
+	}
 	return nil
+}
+
+func timelineEventMatches(page *ports.TimelinePage, requested *ports.EventID, event ports.TimelineEvent) bool {
+	ref := event.Ref
+	return page.SourceInstance != "" && ref.SourceInstance == page.SourceInstance && ref.TaskID == page.TaskID &&
+		event.ID > 0 && ref.EventID == event.ID && record.Equal(ref.RunID, event.RunID) &&
+		(page.RunID == nil || record.Equal(page.RunID, event.RunID)) && (requested == nil || *requested == event.ID)
 }
 
 func (n *Node) legacyMemberTimeline(ctx context.Context, ex ports.ChildExecution, q *ports.TimelineQuery, args map[string]any) (any, error) {

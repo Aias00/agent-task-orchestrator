@@ -33,6 +33,7 @@ import (
 )
 
 const timelineOtherRun ports.RunID = "run-00000000000000000000000000000003"
+const timelineBlockerDetail = `{"reported":true,"status":"blocked","blocker_details":{"version":1,"category":"missing_interface","missing":["launchId"],"affected":["storage"]}}`
 
 func TestRunTimeline(t *testing.T) {
 	t.Run("fixed_run_window", testTimelineWindow)
@@ -505,6 +506,24 @@ func (a timelineNodeAuthority) ClusterTask(ctx context.Context, id ports.TaskID)
 	return a.state.ClusterTask(ctx, id)
 }
 
+type timelineNodeResponse struct {
+	ports.NodeRPC
+	rewrite func(*ports.TimelinePage)
+}
+
+func (n *timelineNodeResponse) Evidence(ctx context.Context, node ports.NodeBinding, query ports.NodeEvidenceRequest) (ports.NodeEvidence, error) {
+	out, err := n.NodeRPC.Evidence(ctx, node, query)
+	if err == nil && n.rewrite != nil {
+		if out.Evidence != nil && out.Evidence.Timeline != nil {
+			n.rewrite(out.Evidence.Timeline)
+		}
+		if out.Trace != nil && out.Trace.Timeline != nil {
+			n.rewrite(out.Trace.Timeline)
+		}
+	}
+	return out, err
+}
+
 func testTimelineNode(t *testing.T) {
 	f := newLocal(t)
 	binding := ports.NodeBinding{Cluster: "fixture", Node: "edge", Instance: "node-first"}
@@ -536,11 +555,13 @@ func testTimelineNode(t *testing.T) {
 	grant := cluster.PrincipalGrant{Scopes: map[ports.Scope]bool{ports.ScopeRead: true},
 		Repositories: map[ports.NodeID]map[ports.RepoAlias]bool{binding.Node: {f.repo.Alias: true}}}
 	grants := cluster.Grants{Authority: a, Principals: map[ports.PrincipalID]cluster.PrincipalGrant{"fixture": grant}}
-	service := cluster.Service{Authority: a, Auth: grants, NodesRPC: client, RPCTimeout: 5 * time.Second}
+	responses := &timelineNodeResponse{NodeRPC: client}
+	service := cluster.Service{Authority: a, Auth: grants, NodesRPC: responses, RPCTimeout: 5 * time.Second}
 	gw := &gateway.Gateway{Backend: gateway.Backend{Queries: service, Authorizer: grants, Projector: presentation.New()}}
 	p := f.cfg.Principals["fixture"]
-	p.Authority = ports.ClusterAuthority
+	p.Authority, p.Personal = ports.ClusterAuthority, true
 	f.cfg.Principals["fixture"] = p
+	f.cfg.AllowedOrigins = map[string]bool{taskBrowserFixtureOrigin: true}
 	handler := (&rest.Service{Config: f.cfg, Gateway: gw, Ops: catalog.NetworkOperations(ports.ClusterAuthority)}).NewHandler()
 	get := func(v url.Values) envelope.Result {
 		return timelineREST(t, f.ctx, handler, public.ID, false, "fixture-token", v)
@@ -592,7 +613,84 @@ func testTimelineNode(t *testing.T) {
 		t.Fatalf("node incarnation change continued the old stream: %+v", swapped)
 	}
 
+	testTimelineNodeReceiptBinding(t, f, local, run, responses, get)
 	testTimelineMember(t, f, a, n, handler, spec)
+}
+
+func testTimelineNodeReceiptBinding(t *testing.T, f *localFixture, task ports.TaskBinding, old ports.RunBinding,
+	responses *timelineNodeResponse, get func(url.Values) envelope.Result) {
+	t.Helper()
+	for _, run := range []ports.RunID{old.RunID, timelineOtherRun} {
+		binding := old
+		if run != old.RunID {
+			row := settleTimelineRun(t, f, old)
+			_, err := f.store.PrepareRun(f.ctx, ports.RunPreparation{Task: task, Frozen: row.Spec,
+				RunID: run, Kind: ports.RunResume, ExpectedRowRevision: row.Revision})
+			must(t, err)
+			binding = f.claim(t, task.ID, run)
+		}
+		must(t, f.store.SaveProgress(f.ctx, ports.RunProgress{Run: binding, Event: &ports.Event{
+			Kind: "worker_finished", Detail: json.RawMessage(timelineBlockerDetail),
+		}}))
+	}
+	history := readTimeline(t, get(url.Values{"trace_version": {"1"}}))
+	receipts := make(map[ports.RunID]ports.TimelineEvent)
+	for _, event := range history.Events {
+		if event.WorkerBlocker != nil {
+			receipts[event.WorkerBlocker.Run] = event
+		}
+	}
+	first, foreign := receipts[old.RunID], receipts[timelineOtherRun]
+	if history.RunID != nil || len(receipts) != 2 || first.ID == 0 || foreign.ID == 0 {
+		t.Fatalf("authorized task timeline lost its cross-run history: %+v", history)
+	}
+	list := url.Values{"run_id": {string(old.RunID)}}
+	point := url.Values{"run_id": {string(old.RunID)}, "event_id": {fmt.Sprint(first.ID)},
+		"source_instance": {string(history.SourceInstance)}}
+	if page := readTimeline(t, get(point)); page.Event == nil || page.Event.WorkerBlocker == nil {
+		t.Fatalf("bound exact event lost its receipt: %+v", page)
+	}
+	for name, alter := range map[string]func(*ports.TimelineEvent){
+		"run": func(e *ports.TimelineEvent) {
+			// Keep the event ID so a point lookup must check the run as well.
+			id := e.ID
+			*e = foreign
+			e.ID, e.Ref.EventID = id, id
+			receipt := *foreign.WorkerBlocker
+			receipt.Event = id
+			e.WorkerBlocker = &receipt
+		},
+		"task":            func(e *ports.TimelineEvent) { e.Ref.TaskID = task.ID },
+		"source instance": func(e *ports.TimelineEvent) { e.Ref.SourceInstance = "another-instance" },
+		"reference run":   func(e *ports.TimelineEvent) { e.Ref.RunID = foreign.RunID },
+		"reference event": func(e *ports.TimelineEvent) { e.Ref.EventID++ },
+	} {
+		t.Run(name, func(t *testing.T) {
+			defer func() { responses.rewrite = nil }()
+			responses.rewrite = func(page *ports.TimelinePage) {
+				if page.Event != nil {
+					alter(page.Event)
+					return
+				}
+				for i := range page.Events {
+					if page.Events[i].WorkerBlocker != nil {
+						alter(&page.Events[i])
+					}
+				}
+			}
+			requireReply(t, get(list), ports.ErrNodeProtocolError)
+			requireReply(t, get(point), ports.ErrNodeProtocolError)
+		})
+	}
+	t.Run("page run", func(t *testing.T) {
+		defer func() { responses.rewrite = nil }()
+		responses.rewrite = func(page *ports.TimelinePage) {
+			page.RunID = foreign.RunID
+			page.Events = []ports.TimelineEvent{foreign}
+		}
+		requireReply(t, get(list), ports.ErrBindingChanged)
+		requireReply(t, get(point), ports.ErrBindingChanged)
+	})
 }
 
 type timelineParentAuthority struct {
@@ -618,11 +716,15 @@ func testTimelineMember(t *testing.T, f *localFixture, a *timelineAuthority, n *
 	b.Repository = f.repo
 	a.parent = &p
 	n.Parent = &cluster.ParentNode{Authority: timelineParentAuthority{state: a}, Runtime: n.Runtime.(cluster.LocalNodeRuntime)}
+	wt := &ports.Worktree{Task: b, Path: filepath.Join(f.root, string(b.ID)), Ref: "ato/" + string(b.ID), Base: spec.Base}
 	_, err := f.store.CreateTask(f.ctx, ports.TaskCreation{Task: ports.TaskRecord{Summary: ports.TaskSummary{Task: b},
-		Spec: spec, Origin: ports.SubmissionOrigin{Kind: "child_task"}},
-		Run: &ports.RunPreparation{Task: b, RunID: runTwo, Kind: ports.RunInitial, Frozen: spec}})
+		Spec: spec, Worktree: wt, Origin: ports.SubmissionOrigin{Kind: "child_task"}},
+		Run: &ports.RunPreparation{Task: b, RunID: runTwo, Kind: ports.RunInitial, Frozen: spec, Worktree: wt}})
 	must(t, err)
-	f.claim(t, b.ID, runTwo)
+	run := f.claim(t, b.ID, runTwo)
+	must(t, f.store.SaveProgress(f.ctx, ports.RunProgress{Run: run, Event: &ports.Event{
+		Kind: "worker_finished", Detail: json.RawMessage(timelineBlockerDetail),
+	}}))
 	member.RunID = pointer(runTwo)
 
 	values := url.Values{"child_task_id": {string(b.ID)}, "trace_version": {"1"}, "run_id": {string(runTwo)}, "limit": {"1"}}
@@ -640,8 +742,30 @@ func testTimelineMember(t *testing.T, f *localFixture, a *timelineAuthority, n *
 	if replayed.SourceInstance != first.SourceInstance || replayed.HighWatermark != first.HighWatermark || len(replayed.Events) == 0 {
 		t.Fatalf("direct member route changed the authorized cursor binding: %+v", replayed)
 	}
+	found := slices.IndexFunc(replayed.Events, func(event ports.TimelineEvent) bool {
+		d := event.WorkerBlocker
+		return d != nil && d.Run == runTwo && d.Event == event.ID && d.Source == "worker" &&
+			slices.Equal(d.Details.Missing, []string{"launchId"})
+	})
+	if found < 0 {
+		t.Fatalf("cluster timeline lost the worker receipt: %+v", replayed.Events)
+	}
 	requireReply(t, get(taskOne, next), ports.ErrForbidden)
+	browserPath := presentation.TaskWebPath(b.ID)
+	cookie := signInTaskBrowser(t, handler, browserPath, "fixture-token")
+	oldRunPath := browserPath + "?run_id=" + string(runTwo)
+	before := readTaskBrowser(handler, oldRunPath, cookie)
+	if before.Code != 200 || !strings.Contains(before.Body.String(), fmt.Sprintf("当前授权绑定代次 %d", member.Generation)) {
+		t.Fatalf("browser did not show the initial authorization binding: %d %s", before.Code, before.Body)
+	}
 	member.Generation++
 	member.Task.Generation = &member.Generation
+	member.RunID = pointer(timelineOtherRun)
 	requireReply(t, get(b.ID, next), ports.ErrForbidden)
+	history := readTaskBrowser(handler, oldRunPath, cookie)
+	body := history.Body.String()
+	if history.Code != 200 || !strings.Contains(body, string(runTwo)) || !strings.Contains(body, "worker_finished") ||
+		!strings.Contains(body, fmt.Sprintf("当前授权绑定代次 %d", member.Generation)) || strings.Contains(body, "</code> · 代次 ") {
+		t.Fatalf("historical timeline did not distinguish its current authorization binding: %d %s", history.Code, body)
+	}
 }

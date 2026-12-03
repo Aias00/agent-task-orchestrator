@@ -54,7 +54,7 @@ func ValidateWorkerResult(doc ports.JSONDocument) (ports.WorkerResult, error) {
 	if err != nil {
 		return out, err
 	}
-	if !hasFields(raw, []string{"status", "summary", "blocker", "next_step"}, []string{"acceptance_suggestions"}) {
+	if !hasFields(raw, []string{"status", "summary", "blocker", "next_step"}, []string{"acceptance_suggestions", "blocker_details"}) {
 		return out, Error(ports.ErrInvalidEvidence, nil)
 	}
 	status, _ := raw["status"].(string)
@@ -74,7 +74,17 @@ func ValidateWorkerResult(doc ports.JSONDocument) (ports.WorkerResult, error) {
 			return out, Error(ports.ErrInvalidEvidence, nil)
 		}
 	}
-	return ports.WorkerResult{AcceptanceSuggestions: suggestions, Status: ports.WorkerStatus(status), Summary: summary, Blocker: blocker, NextStep: next, Reported: true}, nil
+	result := ports.WorkerResult{AcceptanceSuggestions: suggestions, Status: ports.WorkerStatus(status), Summary: summary, Blocker: blocker, NextStep: next, Reported: true}
+	if details := raw["blocker_details"]; details != nil {
+		if result.Status != ports.WorkerBlocked && result.Status != ports.WorkerNeedsInput {
+			return out, Error(ports.ErrInvalidEvidence, nil)
+		}
+		result.BlockerDetails, err = workerBlockerDetails(details)
+		if err != nil {
+			return out, err
+		}
+	}
+	return result, nil
 }
 
 func ValidateReviewVerdict(doc ports.JSONDocument, assessmentsRequired bool) (ports.ReviewVerdict, error) {

@@ -32,10 +32,12 @@ both `repo` fields. A standalone task uses the existing single-worker spec.
   and `final_node_id` on the parent. Submit these to the configured cluster
   service. The outer `node` argument is for standalone cluster tasks.
 
-From the source checkout, the local [example](../examples/parent-task.json)
-runs three independent branches and then a join. Commands for a configured
-cluster use the [two-device example](../examples/cluster/parent-task-two-devices.json),
-where the cluster alias and fixed base must match the operator's repositories.
+In the local example, `join` reads the `alpha.txt` interface. It can start
+while `beta` and `gamma` are still running. Final acceptance checks all three
+files and the README entry derived from `alpha.txt`. [Local spec](../examples/parent-task.json)
+
+For a configured cluster, set the repository alias and the same fixed base
+on each participating node. [Two-device spec](../examples/cluster/parent-task-two-devices.json)
 
 ```sh
 ato project validate --repo . --spec examples/parent-task.json

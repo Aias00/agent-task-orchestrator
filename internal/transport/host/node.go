@@ -89,7 +89,8 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 	if err != nil {
 		return nil, errors.Join(err, closeAll())
 	}
-	s.stripLauncherCredentials(c.Boundary.CredentialNames, append(c.Boundary.ProtectedTokens(), c.Token)...)
+	protected := append(c.Boundary.ProtectedTokens(), c.Token)
+	s.stripLauncherCredentials(c.Boundary.CredentialNames, protected...)
 	s.Queries.Repos = c.Boundary.Repositories
 	aliases := make([]ports.RepoAlias, 0, len(c.Boundary.Repositories))
 	for alias := range c.Boundary.Repositories {
@@ -139,6 +140,7 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 	}
 	s.Node = node
 	s.Runtime.Node = &node.Binding
+	s.App.RejectMaterial = materialGuard(c.Boundary.CredentialNames, protected...)
 	s.NodeRPC = cluster.RPCHandler{Node: node, ProjectNode: resourceNode, ResolveRepository: s.App.ResolveRepository,
 		ControllerToken: c.Token, AllowedHosts: c.Boundary.AllowedHosts,
 		AllowedOrigins: c.Boundary.AllowedOrigins, MaxBodyBytes: c.Boundary.MaxBodyBytes}

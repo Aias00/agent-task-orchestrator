@@ -115,8 +115,13 @@ func Summary(p ports.ParentSnapshot, samples []ports.MemberActivity, now time.Ti
 			return
 		}
 		delete(current, b)
-		row := ports.MemberActivitySummary{TaskID: m.Task.ID, ObservedAt: sample.At, Stage: Stage(sample.Stage),
+		stage := Stage(sample.Stage)
+		row := ports.MemberActivitySummary{TaskID: m.Task.ID, Run: b.Run, Generation: b.Generation,
+			ObservedAt: sample.At, Stage: stage, Attempt: max(0, sample.Attempt),
 			ChildProcess: "unknown", GoTestEvidence: "unknown"}
+		if row.Attempt > 0 {
+			row.Step = Step(stage, sample.Step)
+		}
 		if sample.ChildLive {
 			row.ChildProcess = "running"
 		}

@@ -27,19 +27,28 @@ type ParentIndex interface {
 }
 
 type Service struct {
-	Authority          ServiceAuthority
-	Auth               ports.Authorizer
-	NodesRPC           ports.NodeRPC
-	RPCTimeout         time.Duration
-	Index              ParentIndex
-	ProtectedValues    []string
-	Origin             func(context.Context, ports.Caller) (ports.SubmissionOrigin, error)
-	ParentNoticePolicy func(context.Context, ports.Repository) (ports.NotificationPolicy, error)
+	Authority       ServiceAuthority
+	Auth            ports.Authorizer
+	NodesRPC        ports.NodeRPC
+	RPCTimeout      time.Duration
+	Index           ParentIndex
+	ProtectedValues []string
+	// CurrentProtectedValues supplies reloadable credentials at the point of use.
+	CurrentProtectedValues func() []string
+	Origin                 func(context.Context, ports.Caller) (ports.SubmissionOrigin, error)
+	ParentNoticePolicy     func(context.Context, ports.Repository) (ports.NotificationPolicy, error)
 }
 
 var _ ports.TaskCommands = Service{}
 var _ ports.TaskQueries = Service{}
 var _ ports.ServiceHealth = Service{}
+
+func (s Service) protectedValues() []string {
+	if s.CurrentProtectedValues == nil {
+		return s.ProtectedValues
+	}
+	return slices.Concat(s.ProtectedValues, s.CurrentProtectedValues())
+}
 
 func (s Service) request(caller ports.Caller, op ports.Operation, key *ports.RequestKey, id *ports.TaskID, args map[string]any) (ports.RequestIntent, error) {
 	var i ports.RequestIntent
@@ -276,7 +285,7 @@ func (s Service) Submit(ctx context.Context, caller ports.Caller, q ports.Submit
 }
 
 func (s Service) checkSubmissionDocument(raw ports.JSONDocument) error {
-	for _, value := range s.ProtectedValues {
+	for _, value := range s.protectedValues() {
 		if value != "" && documentHas(raw, value) {
 			return contract.Error(ports.ErrInvalidSpec, nil)
 		}
@@ -396,9 +405,11 @@ func (s Service) admitControl(ctx context.Context, caller ports.Caller, op ports
 			commandArgs = payload
 		}
 	}
-	for _, value := range s.ProtectedValues {
-		if kind.StandaloneMaintenance() && value != "" && documentHas(intent.Arguments, value) {
-			return out, contract.Error(ports.ErrUsage, &b.ID)
+	if kind.StandaloneMaintenance() {
+		for _, value := range s.protectedValues() {
+			if value != "" && documentHas(intent.Arguments, value) {
+				return out, contract.Error(ports.ErrUsage, &b.ID)
+			}
 		}
 	}
 	var r ports.AdmissionReceipt
@@ -485,7 +496,7 @@ func (s Service) InputAdd(ctx context.Context, c ports.Caller, q ports.InputAddR
 	if err != nil {
 		return ports.InputRecord{}, err
 	}
-	payload, err := task.InputPayload(q, s.ProtectedValues)
+	payload, err := task.InputPayload(q, s.protectedValues())
 	if err != nil {
 		return ports.InputRecord{}, err
 	}

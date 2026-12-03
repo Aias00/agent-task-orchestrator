@@ -18,6 +18,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/cluster"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/credential"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/postgres"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
@@ -25,8 +26,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-var clusterSecretName = regexp.MustCompile(`^ATO_CLUSTER_[A-Z0-9_]+$`)
-var serverSecretName = regexp.MustCompile(`^ATO_SERVER_TOKEN_[A-Z0-9_]+$`)
+var clusterSecretName = regexp.MustCompile(`^` + credential.ClusterSecretEnvNamePattern + `$`)
+var serverSecretName = regexp.MustCompile(`^` + credential.ServerTokenEnvNamePattern + `$`)
 
 func configuredSecret(name string, pattern *regexp.Regexp) string {
 	if !pattern.MatchString(name) {

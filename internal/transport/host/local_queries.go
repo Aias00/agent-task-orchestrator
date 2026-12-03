@@ -552,6 +552,20 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 	}
 	id := row.Summary.Task.ID
 	document := map[string]any{"legacy_advisory_completion": row.LegacyAdvisoryCompletion, "watchdog": observerView}
+	if run != nil && row.Summary.Blocker != nil &&
+		(*row.Summary.Blocker == "WORKER_BLOCKED" || *row.Summary.Blocker == "NEEDS_INPUT") {
+		receipt, err := q.Store.WorkerBlocker(ctx, id, run.Binding.RunID)
+		if err != nil {
+			return ports.StatusView{}, err
+		}
+		if q.allowsWorkerBlocker(receipt) {
+			raw, err := json.Marshal(receipt)
+			if err != nil {
+				return ports.StatusView{}, err
+			}
+			document["worker_blocker"] = json.RawMessage(raw)
+		}
+	}
 	if row.Summary.Task.Kind == ports.StandaloneTask && row.Summary.State == "completed" &&
 		row.Origin.Kind == contract.FeishuTaskOrigin && row.Origin.SessionID != nil &&
 		req.ResultBinding != "" && *row.Origin.SessionID == req.ResultBinding && row.Product != nil {
@@ -857,6 +871,8 @@ func (q *LocalQueries) trace(ctx context.Context, req ports.TraceRequest, row po
 	for i := range view.Events {
 		event := &view.Events[i]
 		switch event.Kind {
+		case "worker_finished":
+			event.Detail = record.StripWorkerBlockerDetail(event.Detail)
 		case "task_input_snapshot", "task_input_offer", "native_input_ack", "native_input_offered", "native_input_rejected", "native_input_reconciled",
 			"worker_input_provided", "task_input_covered":
 			if req.InputReceipts {

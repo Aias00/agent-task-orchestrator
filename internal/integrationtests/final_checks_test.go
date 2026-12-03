@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -16,6 +17,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
@@ -426,6 +428,8 @@ func TestParentAdmissionRecoversWithoutDuplicateRuns(t *testing.T) {
 				wantLaunches = 0
 			} else if first.Children[0].State != "unknown" {
 				t.Fatalf("lost launch result was treated as known: %+v", first.Children[0])
+			} else {
+				checkUnknownLaunchPage(t, f, first.Children[0])
 			}
 			if len(f.launched) != wantLaunches {
 				t.Fatalf("launches at the fault boundary = %d, want %d", len(f.launched), wantLaunches)
@@ -472,5 +476,34 @@ func TestParentAdmissionRecoversWithoutDuplicateRuns(t *testing.T) {
 			_, err = f.authority.FindParentRequest(f.ctx, intent)
 			requireCode(t, err, ports.ErrRequestConflict)
 		})
+	}
+}
+
+func checkUnknownLaunchPage(t *testing.T, f *gitGraphFixture, member ports.ChildSnapshot) {
+	t.Helper()
+	node := record.Get[record.Object](record.Object{"node": member.Document}, "node")
+	last := record.Get[record.Object](node, "last_known_state")
+	at := record.Get[*time.Time](last, "at")
+	if member.RunID != nil || at == nil || record.Get[string](last, "state") != "launching" {
+		t.Fatalf("fixture did not lose the launch reply: %+v, %s", member, member.Document)
+	}
+	trust := host.LocalTrust{Rows: f.store, Parents: f.authority, Repos: f.queries.Repos}
+	f.queries.Parent = &application.ParentCommands{Local: f.app, Engine: f.engine,
+		Service: parent.Service{Authority: f.authority, Auth: trust}}
+	f.queries.Auth, f.gw.Backend.Authorizer = trust, trust
+	operator := f.cfg.Principals["fixture"]
+	operator.Personal = true
+	f.cfg.Principals["fixture"] = operator
+	f.cfg.AllowedOrigins = map[string]bool{taskBrowserFixtureOrigin: true}
+	handler := f.handler()
+	parentPath := presentation.TaskWebPath(f.parentID)
+	session := signInTaskBrowser(t, handler, parentPath, operator.Token)
+	for _, path := range []string{parentPath, presentation.TaskWebPath(member.Task.ID)} {
+		page := readTaskBrowser(handler, path, session)
+		body := page.Body.String()
+		if page.Code != 200 || !strings.Contains(body, "当前步骤未知") ||
+			!strings.Contains(body, "最近已知状态 launching · "+at.UTC().Format("2006-01-02 15:04:05 UTC")) {
+			t.Fatalf("%s did not show the last known launch state and time: %d %s", path, page.Code, body)
+		}
 	}
 }

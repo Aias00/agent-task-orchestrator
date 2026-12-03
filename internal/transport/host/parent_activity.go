@@ -20,6 +20,8 @@ type activityTarget struct {
 	child     ports.ProcessIdentity
 	worktree  string
 	stage     string
+	step      string
+	attempt   ports.Attempt
 	goTestKey [ed25519.PublicKeySize]byte
 	hasGoKey  bool
 }
@@ -64,13 +66,14 @@ func (q *LocalQueries) activityTarget(ctx context.Context, expected ports.TaskBi
 		return activityTarget{}, nil, false
 	}
 	var stage struct {
-		ID        string `json:"stage_id"`
 		GoTestKey []byte `json:"go_test_activity_key"`
 	}
 	if len(run.Stage) <= 64<<10 {
 		_ = json.Unmarshal(run.Stage, &stage)
 	}
-	target := activityTarget{binding: b, executor: *run.Executor, worktree: row.Worktree.Path, stage: parentactivity.Stage(stage.ID)}
+	projection := parentactivity.ReadStage(run.Stage, b.Run)
+	target := activityTarget{binding: b, executor: *run.Executor, worktree: row.Worktree.Path, stage: projection.ID,
+		step: projection.CurrentStep(), attempt: projection.Attempt}
 	if len(stage.GoTestKey) == ed25519.PublicKeySize && target.stage == "verify" {
 		copy(target.goTestKey[:], stage.GoTestKey)
 		target.hasGoKey = true
@@ -108,10 +111,13 @@ func (q *LocalQueries) memberActivity(ctx context.Context, expected ports.TaskBi
 		if !ok || first != last {
 			return nil
 		}
-		return &ports.MemberActivity{Binding: b, Stage: first.stage, At: time.Now().UTC()}
+		sample := memberStageSample(first)
+		sample.At = time.Now().UTC()
+		return sample
 	}
 	return q.activities.sample(ctx, first, func() *ports.MemberActivity {
-		s := &ports.MemberActivity{Binding: b, Stage: first.stage, ChildLive: true}
+		s := memberStageSample(first)
+		s.ChildLive = true
 		scan, stop := context.WithTimeout(ctx, 500*time.Millisecond)
 		dir, goTests, complete := inspector.ObserveGoTests(scan, first.child, first.worktree)
 		stop()
@@ -145,6 +151,14 @@ func (q *LocalQueries) memberActivity(ctx context.Context, expected ports.TaskBi
 		s.At = time.Now().UTC()
 		return s
 	})
+}
+
+func memberStageSample(target activityTarget) *ports.MemberActivity {
+	sample := &ports.MemberActivity{Binding: target.binding, Stage: target.stage, Step: target.step, Attempt: target.attempt}
+	if target.stage != "" {
+		sample.StageRun = target.binding.Run
+	}
+	return sample
 }
 
 func (s *activitySamples) sample(ctx context.Context, target activityTarget, collect func() *ports.MemberActivity) *ports.MemberActivity {

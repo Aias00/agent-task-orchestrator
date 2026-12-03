@@ -27,14 +27,15 @@ func TaskQuestionWebPath(id ports.TaskID, question ports.RequestID) string {
 }
 
 type TaskSurface struct {
-	Version          int                     `json:"version"`
-	Task             TaskSurfaceRow          `json:"task"`
-	Members          []TaskSurfaceRow        `json:"members,omitempty"`
-	Details          *TaskDetails            `json:"details,omitempty"`
-	Summary          *ParentSummary          `json:"summary,omitempty"`
-	Personal         *ParentPersonalActions  `json:"personal_actions,omitempty"`
-	AcceptanceDetail *ParentAcceptanceDetail `json:"acceptance_detail,omitempty"`
-	Edges            []TaskEdge              `json:"edges,omitempty"`
+	Version            int                     `json:"version"`
+	Task               TaskSurfaceRow          `json:"task"`
+	Members            []TaskSurfaceRow        `json:"members,omitempty"`
+	Details            *TaskDetails            `json:"details,omitempty"`
+	Summary            *ParentSummary          `json:"summary,omitempty"`
+	Personal           *ParentPersonalActions  `json:"personal_actions,omitempty"`
+	AcceptanceDetail   *ParentAcceptanceDetail `json:"acceptance_detail,omitempty"`
+	Edges              []TaskEdge              `json:"edges,omitempty"`
+	AcceptanceProgress *TaskAcceptanceProgress `json:"acceptance_progress,omitempty"`
 }
 
 type TaskEdge struct {
@@ -51,33 +52,36 @@ type SurfaceAcceptance struct {
 }
 
 type TaskSurfaceRow struct {
-	Quota       *ports.QuotaStatus  `json:"quota,omitempty"`
-	Criteria    []map[string]any    `json:"criterion_evidence,omitempty"`
-	Acceptance  *SurfaceAcceptance  `json:"acceptance,omitempty"`
-	ID          ports.TaskID        `json:"task_id"`
-	Parent      *ports.TaskID       `json:"parent_task_id"`
-	Kind        ports.TaskKind      `json:"kind"`
-	Name        string              `json:"name,omitempty"`
-	Repo        ports.RepoAlias     `json:"repo,omitempty"`
-	Node        *ports.NodeID       `json:"node,omitempty"`
-	Owner       ports.PrincipalID   `json:"owner,omitempty"`
-	Status      string              `json:"status"`
-	Phase       string              `json:"phase"`
-	Reason      string              `json:"reason"`
-	Responsible string              `json:"responsible,omitempty"`
-	Run         *ports.RunID        `json:"run_id"`
-	Generation  *ports.Generation   `json:"generation"`
-	Epoch       *ports.Epoch        `json:"control_epoch"`
-	EvidenceAt  *time.Time          `json:"evidence_at"`
-	Source      string              `json:"evidence_source"`
-	NextStep    string              `json:"next_step,omitempty"`
-	Stopped     bool                `json:"stop_requested"`
-	Actions     []TaskSurfaceAction `json:"next_actions"`
-	Questions   []TaskQuestion      `json:"questions,omitempty"`
-	Inputs      *TaskInputSummary   `json:"inputs,omitempty"`
-	Product     *TaskSurfaceProduct `json:"product,omitempty"`
-	InboxIssue  ports.ErrorCode     `json:"inbox_unavailable,omitempty"`
-	DependsOn   []TaskDependency    `json:"blocked_by,omitempty"`
+	Quota         *ports.QuotaStatus          `json:"quota,omitempty"`
+	Criteria      []map[string]any            `json:"criterion_evidence,omitempty"`
+	Acceptance    *SurfaceAcceptance          `json:"acceptance,omitempty"`
+	ID            ports.TaskID                `json:"task_id"`
+	Parent        *ports.TaskID               `json:"parent_task_id"`
+	Kind          ports.TaskKind              `json:"kind"`
+	Name          string                      `json:"name,omitempty"`
+	Repo          ports.RepoAlias             `json:"repo,omitempty"`
+	Node          *ports.NodeID               `json:"node,omitempty"`
+	Owner         ports.PrincipalID           `json:"owner,omitempty"`
+	Status        string                      `json:"status"`
+	Phase         string                      `json:"phase"`
+	Reason        string                      `json:"reason"`
+	Responsible   string                      `json:"responsible,omitempty"`
+	Run           *ports.RunID                `json:"run_id"`
+	Generation    *ports.Generation           `json:"generation"`
+	Epoch         *ports.Epoch                `json:"control_epoch"`
+	EvidenceAt    *time.Time                  `json:"evidence_at"`
+	Source        string                      `json:"evidence_source"`
+	NextStep      string                      `json:"next_step,omitempty"`
+	Stopped       bool                        `json:"stop_requested"`
+	Actions       []TaskSurfaceAction         `json:"next_actions"`
+	Questions     []TaskQuestion              `json:"questions,omitempty"`
+	Inputs        *TaskInputSummary           `json:"inputs,omitempty"`
+	Product       *TaskSurfaceProduct         `json:"product,omitempty"`
+	InboxIssue    ports.ErrorCode             `json:"inbox_unavailable,omitempty"`
+	DependsOn     []TaskDependency            `json:"blocked_by,omitempty"`
+	Progress      *TaskProgress               `json:"activity_progress,omitempty"`
+	TimelineRun   *ports.RunID                `json:"timeline_run_id,omitempty"`
+	WorkerBlocker *ports.WorkerBlockerReceipt `json:"worker_blocker,omitempty"`
 
 	Takeover *TaskTakeoverReceipt `json:"foreground_closure,omitempty"`
 }
@@ -220,12 +224,31 @@ var surfaceLabel = regexp.MustCompile(`^[A-Za-z0-9_@.:-]{1,128}$`)
 
 func TaskSurfaceProjection(view ports.StatusView, inbox *ports.Page[ports.Question], includeText bool) TaskSurface {
 	out := TaskSurface{Version: 1, Task: surfaceRow(view, inbox, includeText)}
+	now := time.Now()
+	if member := view.SurfaceMember; member != nil {
+		applyMemberProgress(&out.Task, *member, ports.MemberActivitySummary{}, now)
+	}
 	if p := view.Parent; p != nil {
+		out.AcceptanceProgress = &TaskAcceptanceProgress{}
+		samples := make(map[ports.TaskID]ports.MemberActivitySummary)
+		if p.Activity != nil {
+			for _, sample := range p.Activity.Members {
+				samples[sample.TaskID] = sample
+			}
+		}
 		for _, member := range p.Children {
-			out.Members = append(out.Members, surfaceRow(MemberSurfaceView(*p, member), inbox, false))
+			out.AcceptanceProgress.Total++
+			if member.State == "passed" {
+				out.AcceptanceProgress.Passed++
+			}
+			row := surfaceRow(MemberSurfaceView(*p, member), inbox, false)
+			applyMemberProgress(&row, member, samples[member.Task.ID], now)
+			out.Members = append(out.Members, row)
 		}
 		if p.Final.Task.ID != "" {
-			out.Members = append(out.Members, surfaceRow(MemberSurfaceView(*p, p.Final), inbox, false))
+			row := surfaceRow(MemberSurfaceView(*p, p.Final), inbox, false)
+			applyMemberProgress(&row, p.Final, samples[p.Final.Task.ID], now)
+			out.Members = append(out.Members, row)
 		}
 		members := make(map[string]ports.TaskID, len(p.Children))
 		for _, child := range p.Children {
@@ -338,9 +361,17 @@ func surfaceRow(view ports.StatusView, inbox *ports.Page[ports.Question], includ
 	if view.Run != nil && view.Run.State == ports.RunSettled && f.ReportedState == "idle" && out.InboxIssue == "" {
 		f.AuthorityIdle = true
 	}
+	out.Run, out.Status, out.Stopped = f.RunID, string(f.Task.State), f.Stop
+	out.Progress = currentRunProgress(out, view)
+	if out.Progress != nil && (out.Progress.State == string(ports.RunSettled) ||
+		out.Progress.State == "unknown" && out.Progress.Source == "run_ledger") {
+		// A settled or unbound stage cannot explain the current task phase.
+		f.StageID, f.NoProgressStreak = "", 0
+	}
 	e := task.Explain(f)
-	out.Run, out.Status, out.Phase, out.Responsible, out.Reason = e.RunID, string(f.Task.State), e.Phase, e.Responsible, e.Reason
+	out.Phase, out.Responsible, out.Reason = e.Phase, e.Responsible, e.Reason
 	out.EvidenceAt, out.Source, out.Stopped = e.At, coalesce(e.Source, "task_record"), e.Stop
+	out.WorkerBlocker = WorkerBlocker(view)
 	if len(e.ActionNames) != 0 {
 		out.NextStep = e.ActionNames[0]
 		if len(out.Questions) != 0 && e.Responsible == "human" {

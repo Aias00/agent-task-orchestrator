@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/parent"
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
@@ -25,6 +27,80 @@ import (
 type taskSurfaceBackend struct {
 	ports.ChildBackend
 	f *localFixture
+}
+
+const taskBrowserFixtureOrigin = "https://fixture.invalid"
+
+func signInTaskBrowser(t *testing.T, h http.Handler, path, token string) *http.Cookie {
+	t.Helper()
+	form := url.Values{"action": {"login"}, "credential": {token}}
+	r := httptest.NewRequest(http.MethodPost, taskBrowserFixtureOrigin+path, strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", taskBrowserFixtureOrigin)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	cookies := w.Result().Cookies()
+	if w.Code != http.StatusSeeOther || len(cookies) != 1 {
+		t.Fatalf("browser login failed: %d", w.Code)
+	}
+	return cookies[0]
+}
+
+func readTaskBrowser(h http.Handler, path string, cookie *http.Cookie) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodGet, taskBrowserFixtureOrigin+path, nil)
+	r.AddCookie(cookie)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func TestTaskSurfaceResumedRunStartsWithoutStage(t *testing.T) {
+	f := newLocal(t)
+	f.seed(t, taskOne, runOne, f.repo)
+	old := f.claim(t, taskOne, runOne)
+	row, err := f.store.Task(f.ctx, taskOne)
+	must(t, err)
+	stage := json.RawMessage(`{"stage_id":"verify","turn":3,"steps":[{"stage_id":"verify","step_id":"checks","state":"running","attempts":3}]}`)
+	settled, err := f.store.SettleRun(f.ctx, ports.RunOutcome{Run: old, ExpectedRevision: row.Revision, State: "blocked", Stage: stage})
+	must(t, err)
+	previous, err := f.store.Run(f.ctx, settled.Binding.RunID)
+	must(t, err)
+	if string(previous.Stage) != string(stage) {
+		t.Fatal("fixture did not persist the old stage")
+	}
+	row, err = f.store.Task(f.ctx, taskOne)
+	must(t, err)
+	prepared, err := f.store.PrepareRun(f.ctx, ports.RunPreparation{Task: row.Summary.Task, Frozen: row.Spec,
+		RunID: runTwo, Kind: ports.RunResume, ExpectedRowRevision: row.Revision})
+	must(t, err)
+	identity, err := (platform.Inspector{}).Identify(f.ctx, os.Getpid())
+	must(t, err)
+	f.process.self = &identity
+	current, err := f.store.ClaimRun(f.ctx, ports.RunClaim{TaskID: taskOne, RunID: runTwo, Identity: identity})
+	must(t, err)
+
+	operator := f.cfg.Principals["fixture"]
+	operator.Personal = true
+	f.cfg.Principals["fixture"] = operator
+	f.cfg.AllowedOrigins = map[string]bool{taskBrowserFixtureOrigin: true}
+	h := f.handler()
+	path := presentation.TaskWebPath(taskOne)
+	cookie := signInTaskBrowser(t, h, path, operator.Token)
+	page := readTaskBrowser(h, path, cookie)
+	body := page.Body.String()
+	if page.Code != 200 || !strings.Contains(body, string(runTwo)) || !strings.Contains(body, "当前步骤未知") ||
+		strings.Contains(body, "verify") || strings.Contains(body, "尝试 3") {
+		t.Fatalf("resumed run inherited the previous stage: %d %s", page.Code, body)
+	}
+	if len(prepared.Stage) != 0 || len(current.Stage) != 0 {
+		t.Fatal("storage returned the previous run's current stage")
+	}
+	stage = json.RawMessage(`{"stage_id":"implement","turn":1,"steps":[{"stage_id":"implement","step_id":"worker","state":"running","attempts":1}]}`)
+	must(t, f.store.SaveProgress(f.ctx, ports.RunProgress{Run: current.Binding, Stage: stage}))
+	page = readTaskBrowser(h, path, cookie)
+	if page.Code != 200 || !strings.Contains(page.Body.String(), "implement · worker · 尝试 1") {
+		t.Fatalf("first stage update did not appear on the resumed run: %d %s", page.Code, page.Body)
+	}
 }
 
 func (b taskSurfaceBackend) QueryChild(ctx context.Context, ex ports.ChildExecution) (ports.ChildReport, error) {
@@ -160,6 +236,25 @@ func TestTaskSurfaceParentQuestionAndPersonalResume(t *testing.T) {
 		!strings.Contains(page.Body.String(), "提交回答") || strings.Contains(page.Body.String(), "恢复任务") {
 		t.Fatalf("open question page %d: %s", page.Code, page.Body)
 	}
+	timelinePath := path + "?run_id=" + string(runOne)
+	if !strings.Contains(page.Body.String(), `href="`+timelinePath+`"`) {
+		t.Fatalf("authorized page missing exact run timeline link: %s", page.Body)
+	}
+	if w := sendPath("GET", timelinePath, nil, "", nil); w.Code != http.StatusUnauthorized ||
+		!strings.Contains(w.Body.String(), `name="run_id" value="`+string(runOne)+`"`) ||
+		strings.Contains(w.Body.String(), "运行时间线") || strings.Contains(w.Body.String(), "question_opened") {
+		t.Fatalf("unauthenticated timeline response: %d %s", w.Code, w.Body)
+	}
+	if w := sendPath("GET", timelinePath, nil, "", cookie); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "运行时间线") ||
+		!strings.Contains(w.Body.String(), "question_opened") || strings.Contains(w.Body.String(), "Keep") {
+		t.Fatalf("run timeline did not retain bounded events: %d %s", w.Code, w.Body)
+	}
+	delete(operator.Repos, "demo")
+	if w := sendPath("GET", timelinePath, nil, "", cookie); w.Code != http.StatusForbidden && w.Code != http.StatusNotFound ||
+		strings.Contains(w.Body.String(), "question_opened") {
+		t.Fatalf("timeline exposed after repository grant revocation: %d %s", w.Code, w.Body)
+	}
+	operator.Repos["demo"] = true
 	form := url.Values{"action": {"answer"}, "request_id": {"personal-answer"}, "question_id": {string(openQuestion.ID)}, "answer": {"Keep it."}}
 	if w := send("POST", form, "https://other.invalid", cookie); w.Code != http.StatusForbidden {
 		t.Fatalf("accepted cross-origin POST: %d", w.Code)

@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -211,6 +212,15 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 		}
 		if len(suggestions) != 0 {
 			receipt["acceptance_suggestions"] = suggestions
+		}
+	}
+	if decision.effect == ports.EffectApplied && result.Reported && !pendingInput && result.BlockerDetails != nil &&
+		(result.Status == ports.WorkerBlocked || result.Status == ports.WorkerNeedsInput) && r.engine.Redact != nil {
+		raw, err := document(result.BlockerDetails)
+		if err == nil && bytes.Equal(raw, []byte(r.engine.Redact(string(raw)))) {
+			if details, err := contract.DecodeWorkerBlocker(raw); err == nil {
+				receipt["blocker_details"] = details
+			}
 		}
 	}
 	if cleanup := result.TempCleanupFailure; cleanup != nil {

@@ -20,6 +20,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/credential"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"golang.org/x/sys/unix"
@@ -466,7 +467,8 @@ func Secrets(env, explicit []string) []string {
 	out := slices.Clone(explicit)
 	for _, entry := range env {
 		key, value, _ := strings.Cut(entry, "=")
-		if len(value) >= 8 && secretName.MatchString(key) {
+		if value != "" && (credential.IsDSHKeyEnvName(key) || key == credential.FeishuEncryptKeyEnvName ||
+			len(value) >= 8 && secretName.MatchString(key)) {
 			out = append(out, value)
 		}
 	}
@@ -485,8 +487,6 @@ func (a Adapter) secrets() []string {
 func Redact(data []byte, secrets []string) []byte {
 	return redact(data, secrets, "[redacted]")
 }
-
-var credentialPattern = regexp.MustCompile(`(?i)\b(?:sk-[a-z0-9_-]{16,}|gh[pousr]_[a-z0-9]{16,}|github_pat_[a-z0-9_]{16,}|bearer\s+[a-z0-9._~+/=-]{16,}|eyJ[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]{8,})`)
 
 func redact(data []byte, secrets []string, replacement string) []byte {
 	forms := make(map[string]bool)
@@ -530,7 +530,7 @@ func redact(data []byte, secrets []string, replacement string) []byte {
 	for _, form := range ordered {
 		data = bytes.ReplaceAll(data, []byte(form), []byte(replacement))
 	}
-	return credentialPattern.ReplaceAllLiteral(data, []byte(replacement))
+	return credential.RedactTokens(data, replacement)
 }
 
 func containsSecret(doc []byte, secrets []string) bool {

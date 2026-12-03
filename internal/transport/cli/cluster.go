@@ -166,6 +166,11 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.FromError(err))
 	}
 	service.ProtectedValues = cfg.Secrets
+	var store *auth.ConfigStore
+	if action == "serve" {
+		store = auth.NewConfigStore(cfg.Auth)
+		service.CurrentProtectedValues = func() []string { return store.Current().ProtectedTokens() }
+	}
 	service.ParentNoticePolicy = host.LayoutFromEnv().ParentNotificationPolicy
 	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Health: service, Authorizer: service.Auth,
 		Codec: contract.Codec{}, Projector: presentation.New(), Pricing: cfg.Auth.InsightPricing}}
@@ -178,12 +183,8 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.FromError(err))
 	}
 	gw.Backend.Projects = projects
-	var store *auth.ConfigStore
-	if action == "serve" {
-		store = auth.NewConfigStore(cfg.Auth)
-		backend := &reloadableClusterService{Service: service, config: store}
-		gw.Backend.Commands = backend
-		wireProjectConfigReload(projects, store, backend)
+	if store != nil {
+		wireProjectConfigReload(projects, store)
 	}
 	if projects != nil {
 		gw.Backend.Resources = projects

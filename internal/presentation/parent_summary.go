@@ -129,14 +129,10 @@ func parentSummary(p ports.ParentSnapshot, overview ParentOverview, allowed func
 			Reason: row.Reason, Responsible: row.Responsible, At: checkpointAt(member.Document, "state_at"),
 			Affected: affected(row.TaskID), Evidence: evidence(row.TaskID, ports.EvidenceTimeline)}
 		if row.Category == "unknown" {
-			node := publicObject(member.Document)
-			last := record.Get[record.Object](node, "last_known_state")
-			if state := checkpointCode(record.Get[string](last, "state")); state != "" &&
-				record.Equal(record.Get[*ports.RunID](last, "run_id"), member.RunID) &&
-				record.Equal(record.Get[*ports.Generation](last, "generation"), &member.Generation) {
+			if state, at := lastKnownMemberState(member); state != "" {
 				identity := row.OverviewMemberStatus
 				identity.Status = state
-				item.LastKnown, item.LastKnownAt = &identity, record.Get[*time.Time](last, "at")
+				item.LastKnown, item.LastKnownAt = &identity, at
 			}
 		}
 		if isFinal && item.Responsible == "unknown" && row.Category == "running" {
@@ -219,6 +215,15 @@ func parentSummary(p ports.ParentSnapshot, overview ParentOverview, allowed func
 		summary.Primary = ParentAttention{Kind: "checkpoint", Status: overview.Status, Responsible: "scheduler"}
 	}
 	return summary
+}
+
+func lastKnownMemberState(member ports.ChildSnapshot) (string, *time.Time) {
+	last := record.Get[record.Object](publicObject(member.Document), "last_known_state")
+	if !record.Equal(record.Get[*ports.RunID](last, "run_id"), member.RunID) ||
+		!record.Equal(record.Get[*ports.Generation](last, "generation"), &member.Generation) {
+		return "", nil
+	}
+	return checkpointCode(record.Get[string](last, "state")), record.Get[*time.Time](last, "at")
 }
 
 func currentArtifact(m ports.ChildSnapshot) bool {
@@ -308,6 +313,10 @@ func parentActivity(members []ports.ChildSnapshot, now time.Time) *ParentActivit
 
 func currentWorkerActivity(member ports.ChildSnapshot, now time.Time) (ports.WorkerActivity, bool) {
 	if member.State != "running" || member.RunID == nil {
+		return ports.WorkerActivity{}, false
+	}
+	if obs := member.Observation; obs != nil && matchesProgressRun(obs.Run, member.Task.ID, member.RunID, &member.Generation) &&
+		obs.Run.State == ports.RunSettled {
 		return ports.WorkerActivity{}, false
 	}
 	sample := record.Get[ports.WorkerActivity](publicObject(member.Document), "worker_activity")

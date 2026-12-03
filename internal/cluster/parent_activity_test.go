@@ -74,7 +74,8 @@ func TestParentActivitySummary(t *testing.T) {
 	}
 	progress := out.Parent.Activity
 	if progress.Running != 3 || progress.Observed != 1 || progress.FullRace != 1 ||
-		progress.Members[0].TaskID != a.Task.ID || calls.Load() != 3 {
+		progress.Members[0].TaskID != a.Task.ID || progress.Members[0].Stage != "" ||
+		progress.Members[0].Attempt != 0 || progress.Members[0].ChildProcess != "running" || calls.Load() != 3 {
 		t.Fatalf("partial node activity %+v, node reads %d", progress, calls.Load())
 	}
 	if samples := s.ParentActivity(t.Context(), p); len(samples) != 1 || samples[0].Binding.Task != a.Task.ID {

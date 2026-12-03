@@ -4,7 +4,7 @@
   "base_ref": "HEAD",
   "max_parallel": 3,
   "worker_contract": {
-    "objective": "汇合三个并行分支，生成互相一致的示例文件与说明",
+    "objective": "汇合 alpha.txt 的单行接口、独立的 beta.txt 和 gamma.txt 以及 join 生成的 README.md。最终验收在同一集成工作树检查三个文件的内容，并验证 README.md 与 alpha.txt 一致。",
     "scope": "仅 examples/task-demo/；禁止推送、部署或修改凭据。",
     "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
     "agent": {
@@ -18,12 +18,12 @@
       {
         "id": "integrated-files",
         "kind": "command",
-        "description": "检查最终三个依赖文件和汇合说明均存在且内容一致",
+        "description": "检查三个单行文件的内容，以及 README.md 与 alpha.txt 的对应关系",
         "checks": [
           [
             "node",
             "-e",
-            "const assert = require('node:assert/strict'); const read = name => require('node:fs').readFileSync('examples/task-demo/' + name, 'utf8').trim(); for (const n of ['alpha', 'beta', 'gamma']) assert.equal(read(n + '.txt'), n); assert.ok(read('README.md'))"
+            "const assert = require('node:assert/strict'); const read = name => require('node:fs').readFileSync('examples/task-demo/' + name, 'utf8').trim(); for (const n of ['alpha', 'beta', 'gamma']) assert.equal(read(n + '.txt'), n); assert.equal(read('README.md'), 'alpha.txt: ' + read('alpha.txt'))"
           ]
         ]
       },
@@ -38,7 +38,7 @@
     {
       "depends_on": [],
       "worker_contract": {
-        "objective": "创建 examples/task-demo/alpha.txt，包含 alpha。",
+        "objective": "角色为接口定义者，负责确定消费者读取的格式。创建 examples/task-demo/alpha.txt，内容为单行 alpha，供 join 生成索引。",
         "scope": "仅 examples/task-demo/；禁止推送、部署或修改凭据。",
         "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
         "validation_scope": "focused",
@@ -69,7 +69,7 @@
     {
       "depends_on": [],
       "worker_contract": {
-        "objective": "创建 examples/task-demo/beta.txt，包含 beta。",
+        "objective": "角色为独立内容作者，负责 beta 条目。创建 examples/task-demo/beta.txt，内容为单行 beta，可与 alpha、gamma 和就绪后的 join 并行，交给最终集成。",
         "scope": "仅 examples/task-demo/；禁止推送、部署或修改凭据。",
         "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
         "validation_scope": "focused",
@@ -100,7 +100,7 @@
     {
       "depends_on": [],
       "worker_contract": {
-        "objective": "创建 examples/task-demo/gamma.txt，包含 gamma。",
+        "objective": "角色为独立内容作者，负责 gamma 条目。创建 examples/task-demo/gamma.txt，内容为单行 gamma，可与 alpha、beta 和就绪后的 join 并行，交给最终集成。",
         "scope": "仅 examples/task-demo/；禁止推送、部署或修改凭据。",
         "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
         "validation_scope": "focused",
@@ -130,12 +130,10 @@
     },
     {
       "depends_on": [
-        "alpha",
-        "beta",
-        "gamma"
+        "alpha"
       ],
       "worker_contract": {
-        "objective": "读取三个依赖文件，创建 examples/task-demo/README.md 解释其内容；保留三个文件。",
+        "objective": "角色为文档集成者，负责验证交接格式。消费 alpha 提供的 alpha.txt 单行接口，读取该文件并据此写入 README.md，格式为「alpha.txt: 内容」。",
         "scope": "仅 examples/task-demo/；禁止推送、部署或修改凭据。",
         "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
         "agent": {
@@ -154,7 +152,7 @@
               [
                 "node",
                 "-e",
-                "const assert = require('node:assert/strict'); const read = name => require('node:fs').readFileSync('examples/task-demo/' + name, 'utf8').trim(); for (const n of ['alpha', 'beta', 'gamma']) assert.equal(read(n + '.txt'), n); assert.ok(read('README.md'))"
+                "const assert = require('node:assert/strict'); const read = name => require('node:fs').readFileSync('examples/task-demo/' + name, 'utf8').trim(); assert.equal(read('alpha.txt'), 'alpha'); assert.equal(read('README.md'), 'alpha.txt: ' + read('alpha.txt'))"
               ]
             ]
           }

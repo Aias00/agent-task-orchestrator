@@ -33,6 +33,11 @@ func (s Service) parentActivity(ctx context.Context, p ports.ParentSnapshot, c p
 		if err != nil {
 			return nil
 		}
-		return out.Activity
+		if out.Activity == nil || out.Activity.StageRun == b.Run {
+			return out.Activity
+		}
+		sample := *out.Activity
+		sample.Stage, sample.Step, sample.Attempt = "", "", 0
+		return &sample
 	})
 }

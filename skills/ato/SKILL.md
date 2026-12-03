@@ -78,7 +78,24 @@ mutation merely because the client could not parse its reply.
 
 For a frozen multi-worker scope, submit the overall objective once with
 `children` and `max_parallel` through the same `ato_validate` and `ato_submit`
-tools. The Observer policy covers every child, reviewer and final check. On a cluster, set each child's `execution_node_id` and the parent's
+tools. Inventory the authorized project Agent roles and capabilities before
+choosing assignments. When the Agent preview operation is available, check the
+pinned Agent revision against the repository, required capability and candidate
+placement. For a configured project dispatch, use the existing issue dispatch
+`agents` selection. Without team configuration, use native `worker_contract.agent`
+selections that the task authority validates.
+
+For each child, identify its product and which products it consumes. Put the
+producer's child key in the consumer's `depends_on` only when the consumer needs
+that product. Leave independent producers free to run concurrently. Record the
+role choice and the product consumed by each edge in the child's `objective`
+or `scope`. In the parent `objective` and `acceptance`, name the integrated
+products and the checks that verify their compatibility. See the concrete
+`parent_task_examples.validate` spec in the
+[controller calls](templates/controller-calls.example.json). Schedule using the
+validated spec and frozen placement.
+
+The Observer policy covers every child, reviewer and final check. On a cluster, set each child's `execution_node_id` and the parent's
 `integration_node_id` and `final_node_id` using authorized placement from
 `ato_nodes`. Use the returned parent and child task IDs.
 
@@ -101,6 +118,10 @@ use the current product ID, run ID, generation and input digest.
   are not approval. `complete` describes the group; `approval_usable` also needs
   a completed run and matching configuration/product. Check task status and
   manual acceptance separately. Never infer a pass from a truncated trace.
+- A `worker_blocker` receipt in status or the run timeline identifies the worker
+  as the source and preserves the run and event ID. Check its reported gap and
+  affected products against authorized evidence. Route any repair through the
+  existing proposal, authorization and independent acceptance steps.
 - Poll status/inbox at a bounded cadence only while this controller is executing
   (e.g. 5 seconds, back off to 30 seconds). On a local wait deadline retain the
   Task ID and report current facts; it does not stop the task or authorize a retry.

@@ -63,7 +63,12 @@ func (a Adapter) runBatch(ctx context.Context, req ports.WorkerRequest, exe stri
 	if err != nil {
 		return ports.WorkerResult{}, err
 	}
-	schema, err := contract.WorkerResultSchema()
+	kind := req.Agent.Kind
+	resultSchema := contract.WorkerResultSchema
+	if kind == ports.ProviderCodex {
+		resultSchema = contract.CodexWorkerResultSchema
+	}
+	schema, err := resultSchema()
 	if err != nil {
 		return ports.WorkerResult{}, err
 	}
@@ -73,7 +78,6 @@ func (a Adapter) runBatch(ctx context.Context, req ports.WorkerRequest, exe stri
 	launch := ports.WorkerLaunchEnvironment{Platform: runtime.GOOS, LocalSocketPolicy: "unsampled", BasicMemory: "unknown"}
 	prompt := req.Prompt
 	readonly := req.Sandbox.Mode == ports.SandboxReadOnly
-	kind := req.Agent.Kind
 	if kind != ports.ProviderCodex {
 		launch.SandboxBackend = "required_outer"
 		outer = &ports.SandboxRequest{Role: ports.ProcessWorker, Provider: kind, Policy: req.Sandbox,

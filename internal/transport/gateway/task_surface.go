@@ -42,8 +42,10 @@ func (g *Gateway) taskSurface(ctx context.Context, caller ports.Caller, args map
 	}
 	allowed := g.parentAllowed(ctx, caller)
 	var personal *presentation.ParentPersonalActions
+	var visibleOnly bool
 	if view.Parent != nil {
 		p := presentation.VisibleParent(*view.Parent, allowed)
+		visibleOnly = len(p.Children) != len(view.Parent.Children)
 		page := g.parentActions(ctx, caller, p.Task.ID)
 		personal = presentation.PersonalActions(p, page, allowed)
 		p = presentation.ParentSourceStatus(p, page)
@@ -51,13 +53,21 @@ func (g *Gateway) taskSurface(ctx context.Context, caller ports.Caller, args map
 	}
 	out := presentation.TaskSurfaceProjection(view, inbox, details)
 	if view.Parent != nil {
+		out.AcceptanceProgress.VisibleOnly = visibleOnly
 		out.Summary = presentation.OverviewAt(*view.Parent, allowed, time.Now()).Summary
 		out.Personal = personal
 		out.AcceptanceDetail = presentation.AcceptanceDetail(*view.Parent, allowed)
 	}
 	g.surfaceActions(ctx, caller, &out.Task)
+	timeline := func(row *presentation.TaskSurfaceRow) {
+		if !shared && row.Run != nil && allowed(ports.ActionHint{Operation: ports.OpTrace, Target: ports.TaskTarget{TaskID: row.ID}}) {
+			row.TimelineRun = row.Run
+		}
+	}
+	timeline(&out.Task)
 	for i := range out.Members {
 		g.surfaceActions(ctx, caller, &out.Members[i])
+		timeline(&out.Members[i])
 	}
 	if !details {
 		return out, nil

@@ -250,7 +250,7 @@ func timelineAnchor(ctx context.Context, tx *sql.Tx, task ports.TaskID, id ports
 }
 
 func timelineEvents(ctx context.Context, tx *sql.Tx, page ports.TimelinePage, local ports.TaskID, suffix string, bounds []any) ([]ports.TimelineEvent, error) {
-	query := "SELECT id,run_id,kind,created_at" + timelineEventRows
+	query := "SELECT id,run_id,kind,created_at,CASE WHEN kind='worker_finished' THEN detail_json ELSE '' END" + timelineEventRows
 	args := []any{local}
 	if page.RunID != nil {
 		query += " AND run_id=?"
@@ -258,12 +258,16 @@ func timelineEvents(ctx context.Context, tx *sql.Tx, page ports.TimelinePage, lo
 	}
 	rows, err := readRows(ctx, tx, func(row scanner) (ports.TimelineEvent, error) {
 		var e ports.TimelineEvent
-		err := row.Scan(&e.ID, &e.RunID, &e.Kind, &e.CreatedAt)
+		var detail string
+		err := row.Scan(&e.ID, &e.RunID, &e.Kind, &e.CreatedAt, &detail)
 		e.Kind = timelineLabel(e.Kind, "unknown_event")
 		if e.RunID != nil && !contract.ValidID(string(*e.RunID), "run") {
 			e.RunID = nil
 		}
 		e.Ref = ports.TimelineRef{SourceInstance: page.SourceInstance, TaskID: page.TaskID, RunID: e.RunID, EventID: e.ID}
+		if e.Kind == "worker_finished" && e.RunID != nil {
+			e.WorkerBlocker = record.WorkerBlocker(detail, *e.RunID, e.ID)
+		}
 		return e, err
 	}, query+suffix, append(args, bounds...)...)
 	if rows == nil && err == nil {

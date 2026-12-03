@@ -61,6 +61,30 @@ type WorkerResult struct {
 	Native                *NativeTurn
 	Metadata              JSONDocument
 	TempCleanupFailure    *TempCleanupFailure
+	BlockerDetails        *WorkerBlockerDetails
+}
+
+type WorkerBlockerDetails struct {
+	Version        int                     `json:"version"`
+	Category       string                  `json:"category"`
+	Missing        []string                `json:"missing,omitempty"`
+	Evidence       []WorkerBlockerEvidence `json:"evidence,omitempty"`
+	Affected       []string                `json:"affected,omitempty"`
+	SuggestedOwner string                  `json:"suggested_owner,omitempty"`
+	NextStep       string                  `json:"next_step,omitempty"`
+}
+
+type WorkerBlockerEvidence struct {
+	Path        string `json:"path"`
+	Lines       string `json:"lines,omitempty"`
+	Observation string `json:"observation"`
+}
+
+type WorkerBlockerReceipt struct {
+	Source  string               `json:"source"`
+	Run     RunID                `json:"run_id"`
+	Event   EventID              `json:"event_id"`
+	Details WorkerBlockerDetails `json:"details"`
 }
 
 // Only host-generated identifiers and path-free errors enter the public trace.

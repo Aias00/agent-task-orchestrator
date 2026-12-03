@@ -322,7 +322,7 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 	}
 	ctx, cancel := context.WithTimeout(traceCtx, 15*time.Second)
 	defer cancel()
-	res := ingress.Finish(traceCtx, s.Gateway.Backend.Ingress, attempt, s.Gateway.Call(ctx, caller, rt.Operation, args))
+	res := s.Gateway.FinishResponse(traceCtx, attempt, rt.Operation, s.Gateway.Call(ctx, caller, rt.Operation, args))
 	status := envelope.HTTPStatus(res)
 	if !res.OK && res.Error != nil && res.Error.Code == ports.ErrAuthRequired {
 		w.Header().Set("WWW-Authenticate", "Bearer")

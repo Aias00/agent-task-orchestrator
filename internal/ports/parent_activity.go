@@ -42,6 +42,9 @@ type MemberActivity struct {
 	Binding   ActivityBinding
 	At        time.Time
 	Stage     string
+	StageRun  RunID   `json:",omitempty"`
+	Step      string  `json:",omitempty"`
+	Attempt   Attempt `json:",omitempty"`
 	ChildLive bool
 	Scan      string
 	Worktree  SHA256
@@ -52,8 +55,12 @@ type ParentActivityReader func(context.Context, ParentSnapshot) []MemberActivity
 
 type MemberActivitySummary struct {
 	TaskID         TaskID           `json:"task_id"`
+	Run            RunID            `json:"run_id"`
+	Generation     Generation       `json:"generation"`
 	ObservedAt     time.Time        `json:"observed_at"`
 	Stage          string           `json:"stage,omitempty"`
+	Step           string           `json:"step,omitempty"`
+	Attempt        Attempt          `json:"attempt,omitempty"`
 	ChildProcess   string           `json:"child_process"`
 	GoTestEvidence string           `json:"go_test_evidence"`
 	GoTests        []GoTestActivity `json:"go_tests,omitempty"`

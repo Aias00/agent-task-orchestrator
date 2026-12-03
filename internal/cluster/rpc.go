@@ -10,10 +10,12 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 )
 
@@ -22,6 +24,11 @@ import (
 const RPCVersion = 2
 const NodeRPCPath = "/node/v2/rpc"
 const maxRPCBytes = 8 << 20
+
+// Baseline v2 nodes ignore this request header, and baseline controllers
+// strictly decode the response. Expand the typed evidence only on opt-in.
+const nodeEvidenceHeader = "Ato-Node-Evidence"
+const workerDetailsV1 = "worker-details-v1"
 
 type rpcRequest struct {
 	Version   int              `json:"protocol"`
@@ -71,7 +78,7 @@ func (h RPCHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(envelope.Fail(ports.ErrMethodNotAllowed, "", nil))
 		return
 	}
-	for _, key := range []string{"Authorization", "Origin", "Content-Type"} {
+	for _, key := range []string{"Authorization", "Origin", "Content-Type", nodeEvidenceHeader} {
 		if len(r.Header.Values(key)) > 1 {
 			reply(envelope.Fail(ports.ErrUsage, "", nil))
 			return
@@ -139,7 +146,51 @@ func (h RPCHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(res)
 		return
 	}
+	if evidence, ok := data.(ports.NodeEvidence); ok {
+		data = nodeEvidenceForWire(evidence, r.Header.Get(nodeEvidenceHeader) == workerDetailsV1)
+	}
 	reply(envelope.OK(data))
+}
+
+func nodeEvidenceForWire(out ports.NodeEvidence, extended bool) ports.NodeEvidence {
+	if !extended && out.Activity != nil {
+		sample := *out.Activity
+		sample.StageRun, sample.Step, sample.Attempt = "", "", 0
+		out.Activity = &sample
+	}
+	if out.Trace != nil {
+		trace := *out.Trace
+		if !extended && trace.Timeline != nil {
+			trace.Timeline = baselineTimeline(*trace.Timeline)
+		}
+		trace.Events = slices.Clone(trace.Events)
+		for i := range trace.Events {
+			event := &trace.Events[i]
+			if event.Kind == "worker_finished" {
+				event.Detail = record.StripWorkerBlockerDetail(event.Detail)
+			}
+		}
+		out.Trace = &trace
+	}
+	if !extended && out.Evidence != nil && out.Evidence.Timeline != nil {
+		evidence := *out.Evidence
+		evidence.Timeline = baselineTimeline(*evidence.Timeline)
+		out.Evidence = &evidence
+	}
+	return out
+}
+
+func baselineTimeline(page ports.TimelinePage) *ports.TimelinePage {
+	page.Events = slices.Clone(page.Events)
+	for i := range page.Events {
+		page.Events[i].WorkerBlocker = nil
+	}
+	if page.Event != nil {
+		event := *page.Event
+		event.WorkerBlocker = nil
+		page.Event = &event
+	}
+	return &page
 }
 
 func decodeStrict(raw []byte, dst any) error {
@@ -303,6 +354,9 @@ func callRPC[T any](c RPCClient, ctx context.Context, b ports.NodeBinding, name 
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+endpoint.Token)
+	if name == "evidence" || name == "workflow_evidence" {
+		req.Header.Set(nodeEvidenceHeader, workerDetailsV1)
+	}
 	client := c.HTTP
 	if client == nil {
 		client = http.DefaultClient

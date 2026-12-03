@@ -35,6 +35,16 @@ func TestParentSummarySampledActivityAndOfflineMembers(t *testing.T) {
 		!strings.Contains(ParentSummaryText(v), "6 observed full race commands") {
 		t.Fatalf("running checks disappeared: %+v", v.Summary)
 	}
+	settled := p.Children[0].Task
+	settled.Generation = &gen
+	p.Children[0].Observation = &ports.StatusView{Run: &ports.RunRecord{
+		Binding: ports.RunBinding{Task: settled, RunID: run}, State: ports.RunSettled,
+	}}
+	v = OverviewAt(p, nil, at)
+	if v.Counts["completed"] != 0 || v.Summary.Activity == nil ||
+		v.Summary.Activity.Members != 2 || v.Summary.Activity.FullRace != 4 {
+		t.Fatalf("settled checks were counted as current or accepted: %+v", v.Summary)
+	}
 	p.Children[0].RunID = &old
 	p.Children[1].State = "unknown"
 	v = Overview(p, nil)

@@ -566,12 +566,16 @@ func TestMountedTaskPageLinks(t *testing.T) {
 	task := ports.TaskID("task-00000000000000000000000000000001")
 	parent := ports.TaskID("task-00000000000000000000000000000002")
 	member := ports.TaskID("task-00000000000000000000000000000003")
+	run := ports.RunID("run-00000000000000000000000000000004")
+	generation := ports.Generation(2)
 	view := &presentation.TaskSurface{
 		Task: presentation.TaskSurfaceRow{
 			ID: task, Parent: &parent, DependsOn: []presentation.TaskDependency{{Task: member}},
 			Actions: []presentation.TaskSurfaceAction{{Name: "resume"}},
 		},
-		Members: []presentation.TaskSurfaceRow{{ID: member}},
+		AcceptanceProgress: &presentation.TaskAcceptanceProgress{Passed: 0, Total: 1},
+		Members: []presentation.TaskSurfaceRow{{ID: member, Parent: &task, Run: &run, Generation: &generation, TimelineRun: &run,
+			Progress: &presentation.TaskProgress{Stage: "verify", Step: "checks", Attempt: 2, ChildProcess: "running"}}},
 	}
 	for _, base := range []string{"", "/cluster"} {
 		w := httptest.NewRecorder()
@@ -591,5 +595,95 @@ func TestMountedTaskPageLinks(t *testing.T) {
 		if !strings.Contains(body, action) || !strings.Contains(body, `value="resume"`) {
 			t.Errorf("missing rendered task form at %q", action)
 		}
+		link := `href="` + base + "/tasks/" + string(member) + "?run_id=" + string(run) + `"`
+		progress := `id="progress-` + string(member) + "-" + string(run) + `-2-verify-checks-2"`
+		if !strings.Contains(body, link) || strings.Count(body, progress) != 1 ||
+			!strings.Contains(body, "子任务已验收 <strong>0 / 1</strong>") || !strings.Contains(body, "verify · checks") {
+			t.Errorf("rendered page lost its run-bound step or independent acceptance count: %s", body)
+		}
+		settled := *view
+		settled.Members = []presentation.TaskSurfaceRow{view.Members[0]}
+		settled.Members[0].Progress = &presentation.TaskProgress{State: "settled", Source: "run_ledger"}
+		w = httptest.NewRecorder()
+		renderTaskPage(w, http.StatusOK, taskPageData{BasePath: base, ID: task, Principal: "alice", View: &settled})
+		body = w.Body.String()
+		if !strings.Contains(body, link) || !strings.Contains(body, "运行已结算") || !strings.Contains(body, "状态（父任务记录）") ||
+			strings.Contains(body, "当前步骤未知") || strings.Contains(body, "子进程") || strings.Contains(body, "verify · checks") {
+			t.Errorf("rendered page lost the settlement or showed live activity: %s", body)
+		}
+	}
+}
+
+type browserTimelineQueries struct {
+	ports.TaskQueries
+	trace func(ports.Caller, ports.TraceRequest) (ports.TraceView, error)
+}
+
+func (q browserTimelineQueries) Trace(_ context.Context, c ports.Caller, req ports.TraceRequest) (ports.TraceView, error) {
+	return q.trace(c, req)
+}
+
+func TestTaskTimelineLoginRetainsHistoricalRun(t *testing.T) {
+	const run ports.RunID = "run-00000000000000000000000000000002"
+	const cursor = "fixture-historical-page"
+	svc, b := testBrowserService()
+	svc.BasePath, b.basePath = "/cluster", "/cluster"
+	path := svc.BasePath + browserTestTaskPath
+	query := url.Values{"run_id": {string(run)}, "page_cursor": {cursor}}
+	location := path + "?" + query.Encode()
+	principal := svc.Config.Principals["alice"]
+	now := time.Now().Add(-time.Minute)
+	raw, err := json.Marshal(browserSession{
+		Version: browserSessionVersion, Principal: principal.Name, BasePath: svc.BasePath,
+		IssuedAt: now.Add(-browserLifetime).Unix(), ExpiresAt: now.Unix(), Nonce: "fixture",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := base64.RawURLEncoding.EncodeToString(raw)
+	expired := b.sessionCookie(false)
+	expired.Value = payload + "." + base64.RawURLEncoding.EncodeToString(browserSessionMAC(payload, principal.Token))
+	calls, allowed := 0, true
+	svc.Gateway.Backend.Projector = presentation.New()
+	svc.Gateway.Backend.Queries = browserTimelineQueries{trace: func(c ports.Caller, req ports.TraceRequest) (ports.TraceView, error) {
+		calls++
+		if c.Principal != principal.Name || req.Target.TaskID != "task-00000000000000000000000000000001" ||
+			req.Timeline == nil || req.Timeline.RunID == nil || *req.Timeline.RunID != run ||
+			req.Timeline.PageCursor == nil || *req.Timeline.PageCursor != cursor {
+			t.Fatalf("incorrect historical trace request: %+v %+v", c, req)
+		}
+		if !allowed {
+			return ports.TraceView{}, &ports.APIError{Code: ports.ErrForbidden}
+		}
+		return ports.TraceView{Timeline: &ports.TimelinePage{Version: ports.TimelineVersion,
+			TaskID: req.Target.TaskID, RunID: req.Timeline.RunID, Events: []ports.TimelineEvent{}}}, nil
+	}}
+	h := svc.NewHandler()
+	hasTarget := func(w *httptest.ResponseRecorder) bool {
+		body := w.Body.String()
+		return strings.Contains(body, `name="run_id" value="`+string(run)+`"`) &&
+			strings.Contains(body, `name="page_cursor" value="`+cursor+`"`)
+	}
+	if w := sendBrowserRequest(h, location, nil, expired); w.Code != http.StatusUnauthorized || !hasTarget(w) || calls != 0 {
+		t.Fatalf("expired session lost its return target or read the timeline: %d %s", w.Code, w.Body)
+	}
+	form := url.Values{"action": {"login"}, "credential": {"invalid"}, "run_id": {string(run)}, "page_cursor": {cursor}}
+	if w := sendBrowserRequest(h, path, form, expired); w.Code != http.StatusUnauthorized || !hasTarget(w) || calls != 0 {
+		t.Fatalf("failed login lost its return target: %d %s", w.Code, w.Body)
+	}
+	form.Set("credential", principal.Token)
+	login := sendBrowserRequest(h, path, form, expired)
+	cookie := browserResponseCookie(t, login, location)
+	if w := sendBrowserRequest(h, location, nil, cookie); w.Code != http.StatusOK || calls != 1 ||
+		!strings.Contains(w.Body.String(), "运行时间线") || !strings.Contains(w.Body.String(), string(run)) {
+		t.Fatalf("login did not reopen the historical timeline: %d %s", w.Code, w.Body)
+	}
+	allowed = false
+	if w := sendBrowserRequest(h, location, nil, cookie); w.Code != http.StatusForbidden || calls != 2 {
+		t.Fatalf("redirected timeline did not reauthorize: %d %s", w.Code, w.Body)
+	}
+	form.Set("run_id", "//outside.invalid")
+	if w := sendBrowserRequest(h, path, form, expired); w.Code != http.StatusBadRequest || w.Header().Get("Location") != "" {
+		t.Fatalf("invalid timeline target accepted: %d %s", w.Code, w.Body)
 	}
 }

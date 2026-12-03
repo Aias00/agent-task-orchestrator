@@ -138,6 +138,9 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 		doc["watchdog"] = watched.Watchdog
 	}
 	mergeLegacyDocument(doc, view.Document)
+	if receipt := WorkerBlocker(view); receipt != nil {
+		doc["worker_blocker"] = receipt
+	}
 	applyForegroundClosure(doc, view.Task.ForegroundClosure)
 	if view.Task.ForegroundClosure != nil {
 		doc["next_step"] = nil

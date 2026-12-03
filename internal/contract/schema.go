@@ -131,6 +131,34 @@ func reviewerSchema(model, pathRule object) object {
 }
 
 func WorkerResultSchema() (ports.JSONDocument, error) {
+	return workerResultSchema(false)
+}
+
+// Codex structured output requires every property to be declared required.
+// A null details value represents an omitted receipt on that wire.
+func CodexWorkerResultSchema() (ports.JSONDocument, error) {
+	return workerResultSchema(true)
+}
+
+func workerResultSchema(strict bool) (ports.JSONDocument, error) {
+	evidenceFields := []string{"path", "observation"}
+	detailFields := []string{"version", "category"}
+	fields := []string{"status", "summary", "blocker", "next_step", "acceptance_suggestions"}
+	if strict {
+		evidenceFields = append(evidenceFields, "lines")
+		detailFields = append(detailFields, "missing", "evidence", "affected", "suggested_owner", "next_step")
+		fields = append(fields, "blocker_details")
+	}
+	evidence := schema(object{"path": stringRule(1, blockerPathMax, pattern(blockerPathPattern)),
+		"lines": stringRule(0, 32, pattern("(?:"+linePattern+")?")), "observation": stringRule(1, blockerTextMax, "")}, evidenceFields...)
+	details := schema(object{"version": intRule(1, 1), "category": choice(blockerCategories...),
+		"missing":         arrayRule(stringRule(1, blockerTextMax, ""), 0, blockerListMax),
+		"evidence":        arrayRule(evidence, 0, blockerListMax),
+		"affected":        arrayRule(stringRule(1, blockerLabelMax, pattern(blockerLabelPattern)), 0, blockerListMax),
+		"suggested_owner": stringRule(0, blockerLabelMax, pattern("(?:"+blockerLabelPattern+")?")),
+		"next_step":       stringRule(0, blockerTextMax, "")}, detailFields...)
 	return Encode(schema(object{"status": choice("completed", "blocked", "needs_input"), "summary": stringRule(1, 8192, ""),
-		"blocker": stringRule(0, 4096, ""), "next_step": stringRule(0, 4096, ""), "acceptance_suggestions": arrayRule(memberRule, 0, 16)}, "status", "summary", "blocker", "next_step", "acceptance_suggestions"))
+		"blocker": stringRule(0, 4096, ""), "next_step": stringRule(0, 4096, ""),
+		"acceptance_suggestions": arrayRule(memberRule, 0, 16),
+		"blocker_details":        object{"anyOf": []object{details, {"type": "null"}}}}, fields...))
 }

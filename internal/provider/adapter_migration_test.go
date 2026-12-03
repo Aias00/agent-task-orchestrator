@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/google/jsonschema-go/jsonschema"
 )
 
 // Inject the process at the sandbox boundary while exercising RunWorker's normal dispatch.
@@ -140,6 +141,132 @@ func TestCursorCredentialSuppression(t *testing.T) {
 				data, err := os.ReadFile(paths[0])
 				if err != nil || string(data) != "[REDACTED]\n" {
 					t.Fatalf("%s was not fully suppressed", name)
+				}
+			}
+		})
+	}
+}
+
+func TestWorkerBlockerRejectsSensitiveDetails(t *testing.T) {
+	t.Run("unconfigured GitLab PAT", func(t *testing.T) {
+		body := `{"status":"blocked","summary":"fixture","blocker":"","next_step":"","blocker_details":{"version":1,"category":"missing_evidence","evidence":[{"path":"config.toml","observation":"glpat-` + strings.Repeat("x", 20) + `"}]}}`
+		a, _ := batchAdapter(t, ports.ProviderCursor, body, "", 0)
+		out, err := a.RunWorker(t.Context(), workerRequest(t, ports.ProviderCursor, ports.WorkerBatch))
+		if err != nil || out.Reported || out.BlockerDetails != nil || out.Blocker != "SECRET_IN_WORKER_OUTPUT" {
+			t.Fatalf("credential in receipt was accepted: code=%s err=%v", out.Blocker, err)
+		}
+	})
+
+	for name, secret := range map[string]string{
+		"CURSOR_API_KEY":            "synthetic-inline-credential",
+		"ATO_DSH_PROVIDER_TEST_KEY": "providerFixture69qN2",
+		"ATO_DSH_PROVIDER_KEY":      "providerFixture52kR8",
+		"ATO_FEISHU_ENCRYPT_KEY":    "encryptFixture84sV6",
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := `{"status":"blocked","summary":"fixture","blocker":"","next_step":"","blocker_details":{"version":1,"category":"missing_evidence","missing":["` + secret + `"]}}`
+			a, _ := batchAdapter(t, ports.ProviderCursor, body, "", 0)
+			a.Config.Env = append(a.Config.Env, name+"="+secret)
+			out, err := a.RunWorker(t.Context(), workerRequest(t, ports.ProviderCursor, ports.WorkerBatch))
+			if err != nil || out.Reported || out.BlockerDetails != nil || out.Blocker != "SECRET_IN_WORKER_OUTPUT" {
+				t.Fatalf("credential in receipt was accepted: code=%s err=%v", out.Blocker, err)
+			}
+		})
+	}
+
+	for name, observation := range map[string]string{
+		"credential_assignment":    "password=synthetic-inline-credential",
+		"service_token_assignment": "ATO_SERVER_TOKEN_OPERATOR_2=zU4PVcR2mSDY8VkL6qF0xJQn5RkC3wTa",
+		"cluster_token_assignment": "ATO_CLUSTER_FIXTURE_NODE=w5F4Ts9qP8rZ2mY6sD3kL1XcV7nJ0uHb",
+		"dsh_key_assignment":       "export ATO_DSH_PROVIDER_TEST_KEY=providerFixture69qN2",
+		"dsh_short_key_assignment": "ATO_DSH_PROVIDER_KEY: 'providerFixture52kR8'",
+		"feishu_key_assignment":    "ATO_FEISHU_ENCRYPT_KEY='encryptFixture84sV6'",
+		"basic_authorization":      "Authorization: Basic Zml4dHVyZTpwYXNz",
+		"cookie_header":            "Cookie: sessionid=fixture-request-session",
+		"set_cookie_header":        "Set-Cookie: sessionid=fixture-response-session; HttpOnly",
+		"compiler_include":         "Compiler used -I/Users/fixture/private-include",
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := `{"status":"blocked","summary":"fixture","blocker":"","next_step":"","blocker_details":{"version":1,"category":"missing_evidence","evidence":[{"path":"config.toml","observation":"` + observation + `"}]}}`
+			a, _ := batchAdapter(t, ports.ProviderCursor, body, "", 0)
+			out, err := a.RunWorker(t.Context(), workerRequest(t, ports.ProviderCursor, ports.WorkerBatch))
+			if err != nil || out.Reported || out.BlockerDetails != nil || out.Blocker != string(badProtocol) {
+				t.Fatalf("sensitive receipt was accepted: code=%s err=%v", out.Blocker, err)
+			}
+		})
+	}
+
+	const observation = "Check whether ATO_DSH_PROVIDER_TEST_KEY, ATO_DSH_PROVIDER_KEY and ATO_FEISHU_ENCRYPT_KEY are set"
+	body := `{"status":"blocked","summary":"fixture","blocker":"","next_step":"","blocker_details":{"version":1,"category":"missing_evidence","evidence":[{"path":"config.toml","observation":"` + observation + `"}]}}`
+	a, _ := batchAdapter(t, ports.ProviderCursor, body, "", 0)
+	out, err := a.RunWorker(t.Context(), workerRequest(t, ports.ProviderCursor, ports.WorkerBatch))
+	if err != nil || !out.Reported || out.Status != ports.WorkerBlocked || out.BlockerDetails == nil ||
+		len(out.BlockerDetails.Evidence) != 1 || out.BlockerDetails.Evidence[0].Observation != observation {
+		t.Fatalf("variable name diagnostic was not preserved: %+v, err=%v", out, err)
+	}
+}
+
+func TestBatchWorkerPublishesProviderResultSchema(t *testing.T) {
+	for _, kind := range []ports.ProviderKind{ports.ProviderCodex, ports.ProviderClaude, ports.ProviderCursor, ports.ProviderPi} {
+		t.Run(string(kind), func(t *testing.T) {
+			a, sandbox := batchAdapter(t, kind, completed, "", 0)
+			var wire []byte
+			if kind == ports.ProviderCodex {
+				a.Exec = recordedExec{run: func(_ context.Context, cmd ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
+					i := slices.Index(cmd.Argv, "--output-schema")
+					if i < 0 || i+1 >= len(cmd.Argv) {
+						t.Fatal("Codex schema argument missing")
+					}
+					var err error
+					wire, err = os.ReadFile(cmd.Argv[i+1])
+					return ports.ProcessResult{Code: ok}, err
+				}}
+			}
+			if _, err := a.RunWorker(t.Context(), workerRequest(t, kind, ports.WorkerBatch)); err != nil {
+				t.Fatal(err)
+			}
+			if kind != ports.ProviderCodex {
+				if len(sandbox.commands) != 1 {
+					t.Fatalf("dispatch count = %d", len(sandbox.commands))
+				}
+				cmd := sandbox.commands[0]
+				_, promptSchema, found := strings.Cut(string(cmd.Stdin), "schema:\n")
+				if !found {
+					t.Fatal("worker schema missing from prompt")
+				}
+				wire = []byte(promptSchema)
+				if kind == ports.ProviderClaude {
+					i := slices.Index(cmd.Argv, "--json-schema")
+					if i < 0 || i+1 >= len(cmd.Argv) || cmd.Argv[i+1] != promptSchema {
+						t.Fatal("Claude flag and prompt must publish the same schema")
+					}
+				}
+			}
+			var schema jsonschema.Schema
+			if err := json.Unmarshal(wire, &schema); err != nil {
+				t.Fatal(err)
+			}
+			resolved, err := schema.Resolve(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const base = `{"status":"blocked","summary":"fixture","blocker":"","next_step":"","acceptance_suggestions":[]`
+			for _, tc := range []struct {
+				name, doc   string
+				allowStrict bool
+			}{
+				{"legacy", base + "}", false},
+				{"minimum details", base + `,"blocker_details":{"version":1,"category":"other"}}`, false},
+				{"null details", base + `,"blocker_details":null}`, true},
+				{"all details", base + `,"blocker_details":{"version":1,"category":"other","missing":[],"evidence":[],"affected":[],"suggested_owner":"","next_step":""}}`, true},
+			} {
+				var result any
+				if err := json.Unmarshal([]byte(tc.doc), &result); err != nil {
+					t.Fatal(err)
+				}
+				want := kind != ports.ProviderCodex || tc.allowStrict
+				if err := resolved.Validate(result); (err == nil) != want {
+					t.Errorf("%s accepted = %t, want %t (%v)", tc.name, err == nil, want, err)
 				}
 			}
 		})
