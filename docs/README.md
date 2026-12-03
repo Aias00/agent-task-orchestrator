@@ -23,6 +23,9 @@
 
 ## 设计和历史基线
 
+- [执行工作台（Circle 基线）与任务协调改造总计划](plane-workbench-plan.md)（范围、实施依赖与发布）
+- [Go 执行状态与工作台接口设计](go/execution-workbench-design.md)
+- [ATO 任务协作与飞书连续会话方案](task-coordination-plan.md)
 - [Go 集成与操作矩阵](go/implementation.md)
 - [Go 架构改造计划](go-rearchitecture-plan.md)
 - [参考升级计划](reference-upgrade-plan.md)
