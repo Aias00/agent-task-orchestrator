@@ -163,3 +163,38 @@ func TestLocalLaunchFenceKeepsStopSerializedThroughCallbackError(t *testing.T) {
 		t.Fatalf("stopped replay returned %v", err)
 	}
 }
+
+func TestInvalidatingChildOnlyAllowsStoppingRecovery(t *testing.T) {
+	p, ctx, member, fence := fixtureParentLaunch(t)
+	if err := p.write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE workflows SET status='stopping',
+			state_json=json_set(state_json,'$.status','stopping','$.nodes.child.state','invalidating') WHERE id=?`, fence.ParentID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	decide := func(_ context.Context, ch ports.ChildSnapshot) error {
+		calls++
+		if ch.State != "invalidating" || ch.RunID == nil || *ch.RunID != *fence.RunID {
+			t.Fatalf("unexpected decision binding: %+v", ch)
+		}
+		return nil
+	}
+	if err := p.WithLocalDecisionFence(ctx, fence, member.ID, ports.OpRecover, decide); !record.Is(err, ports.ErrStaleRequest) {
+		t.Fatalf("recovery before STOP: %v", err)
+	}
+	if err := p.RequestParentStop(ctx, fence.ParentID, fence.ControlEpoch); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.WithLocalDecisionFence(ctx, fence, member.ID, ports.OpRecover, decide); !record.Is(err, ports.ErrStaleRequest) {
+		t.Fatalf("recovery at old epoch: %v", err)
+	}
+	fence.ControlEpoch++
+	if err := p.WithLocalDecisionFence(ctx, fence, member.ID, ports.OpAnswer, decide); !record.Is(err, ports.ErrStaleRequest) {
+		t.Fatalf("answer during invalidation: %v", err)
+	}
+	if err := p.WithLocalDecisionFence(ctx, fence, member.ID, ports.OpRecover, decide); err != nil || calls != 1 {
+		t.Fatalf("stopping recovery: calls=%d, err=%v", calls, err)
+	}
+}

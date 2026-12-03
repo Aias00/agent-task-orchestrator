@@ -656,3 +656,30 @@ type runtimeRemovalProbe struct {
 func (p runtimeRemovalProbe) RemoveAndRecord(ctx context.Context, task ports.TaskRecord, _ ports.WorktreeRemoval) error {
 	return p.remove(ctx, task)
 }
+
+func TestRecoveryOfStandaloneStopQueuesOneNotice(t *testing.T) {
+	f := newLocal(t)
+	f.seed(t, taskOne, runOne, f.repo)
+	binding := f.claim(t, taskOne, runOne)
+	fixtureSQL(t, f, `INSERT INTO events(task_id,run_id,kind,detail_json,created_at)
+		VALUES(?,?,'worker_dispatch_open','{"attempt":1}',1)`, taskOne, runOne)
+	stop := ports.StopRequest{TaskID: taskOne, ExpectedRun: &binding.RunID}
+	_, err := f.store.RequestStop(f.ctx, stop)
+	must(t, err)
+	must(t, f.store.SettleStop(f.ctx, stop, ports.ProcessExited))
+	pending, err := f.store.RecoveryEvidence(f.ctx, taskOne, runOne)
+	must(t, err)
+	token := decode[struct {
+		Token ports.SHA256 `json:"recovery_token"`
+	}](t, pending).Token
+	req := ports.RecoveryResolution{Run: binding, Actor: "fixture", Token: token, Evidence: ports.SHA256(strings.Repeat("a", 64))}
+	for range 2 {
+		_, err = f.store.RecordRecovery(f.ctx, req)
+		must(t, err)
+	}
+	notices, err := f.store.NoticeHistory(f.ctx, taskOne)
+	must(t, err)
+	if len(notices) != 1 || notices[0].Kind != ports.NoticeStopped || notices[0].DedupeKey != "stopped:"+string(taskOne)+":"+string(runOne) {
+		t.Fatalf("stopped recovery notice: %+v", notices)
+	}
+}

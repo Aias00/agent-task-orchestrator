@@ -754,19 +754,7 @@ func (s *Local) settleStop(ctx context.Context, req ports.StopRequest, process p
 		if _, e = s.event(ctx, tx, req.TaskID, t.active, "stop_observed", map[string]any{"state": state}); e != nil {
 			return e
 		}
-		if state != "stopped" || t.Summary.State == "stopped" || t.Origin.Kind != "codex" || t.Origin.SessionID == nil || *t.Origin.SessionID == "" {
-			return nil
-		}
-		key := "stopped:" + string(req.TaskID)
-		subject := "ATO 任务 " + string(req.TaskID)
-		if t.active != nil {
-			key += ":" + string(*t.active)
-			subject += " 的运行 " + string(*t.active)
-		}
-		return insertNotice(ctx, tx, ports.Notification{
-			TaskID: req.TaskID, Kind: ports.NoticeStopped, Target: t.Origin.SessionID,
-			DedupeKey: key, Body: subject + " 已确认停止。可用 ato status " + string(req.TaskID) + " 查看验收和交付状态。",
-		})
+		return enqueueConfirmedStop(ctx, tx, t, state)
 	})
 }
 

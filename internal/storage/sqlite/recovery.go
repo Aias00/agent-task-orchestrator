@@ -225,6 +225,9 @@ func (s *Local) RecordRecovery(ctx context.Context, r ports.RecoveryResolution) 
 			WHERE id=? AND revision=?`, state, code, "Inspect the reconciliation and request a separate resume if authorized.", record.Now(), r.Run.Task.ID, t.Revision); e != nil {
 			return e
 		}
+		if e = enqueueConfirmedStop(ctx, tx, t, state); e != nil {
+			return e
+		}
 		raw, e := record.JSON(detail)
 		out.Detail = record.Document(raw)
 		return e

@@ -123,7 +123,9 @@ Global notification and repository mute settings also apply.
 When a local standalone task from a Codex session reaches `stopped`, ATO
 queues one stop notice for its originating session. The notice identifies
 the task and its run when one exists. Repeated STOP requests share the
-same notice. This also works with periodic summaries disabled.
+same notice. A recovery that confirms a previously unresolved STOP queues the
+notice in the same transaction as the recovery receipt. This also works with
+periodic summaries disabled.
 
 A standalone run's first summary is due after a full interval. Local and
 cluster parent authorities send one aggregate with passed and running child

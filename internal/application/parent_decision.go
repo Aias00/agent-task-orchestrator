@@ -24,14 +24,14 @@ func (a *ParentCommands) Recover(ctx context.Context, c ports.Caller, req ports.
 		return out, api(ports.ErrStaleRequest)
 	}
 	authority, ok := a.Service.Authority.(interface {
-		WithLocalAnswerFence(context.Context, ports.ParentFence, ports.TaskID, func(context.Context) error) error
+		WithLocalDecisionFence(context.Context, ports.ParentFence, ports.TaskID, ports.Operation, func(context.Context, ports.ChildSnapshot) error) error
 	})
 	if !ok {
 		return out, api(ports.ErrUnsupportedCapability)
 	}
 	fence := ports.ParentFence{ParentID: p.Task.ID, ChildName: ch.Task.ChildName, ControlEpoch: p.Epoch,
 		Generation: ch.Generation, RunID: ch.RunID}
-	err = authority.WithLocalAnswerFence(ctx, fence, ch.Task.ID, func(ctx context.Context) error {
+	err = authority.WithLocalDecisionFence(ctx, fence, ch.Task.ID, ports.OpRecover, func(ctx context.Context, current ports.ChildSnapshot) error {
 		row, err := a.Rows.Task(ctx, ch.Task.ID)
 		if err != nil {
 			return err
@@ -39,6 +39,9 @@ func (a *ParentCommands) Recover(ctx context.Context, c ports.Caller, req ports.
 		if row.Origin.Kind != "child_task" || row.Summary.Task.Repository.Key != p.Task.Repository.Key ||
 			row.Summary.Task.Repository.Root != p.Task.Repository.Root {
 			return api(ports.ErrBindingChanged)
+		}
+		if current.State == "invalidating" && !row.Stop {
+			return api(ports.ErrStaleRequest)
 		}
 		out, err = a.recoverRun(ctx, c, req, row)
 		return err
@@ -61,7 +64,7 @@ func (a *ParentCommands) Answer(ctx context.Context, c ports.Caller, req ports.A
 		return ports.ControlReceipt{}, api(ports.ErrParentTaskControl)
 	}
 	authority, ok := a.Service.Authority.(interface {
-		WithLocalAnswerFence(context.Context, ports.ParentFence, ports.TaskID, func(context.Context) error) error
+		WithLocalDecisionFence(context.Context, ports.ParentFence, ports.TaskID, ports.Operation, func(context.Context, ports.ChildSnapshot) error) error
 	})
 	if !ok {
 		return ports.ControlReceipt{}, api(ports.ErrUnsupportedCapability)
@@ -95,7 +98,7 @@ func (a *ParentCommands) Answer(ctx context.Context, c ports.Caller, req ports.A
 			return ports.Question{}, err
 		}
 		var saved ports.Question
-		err = authority.WithLocalAnswerFence(ctx, fence, ch.Task.ID, func(ctx context.Context) error {
+		err = authority.WithLocalDecisionFence(ctx, fence, ch.Task.ID, ports.OpAnswer, func(ctx context.Context, _ ports.ChildSnapshot) error {
 			var err error
 			saved, err = a.Control.RecordAnswer(ctx, ch.Task.ID, req)
 			return err

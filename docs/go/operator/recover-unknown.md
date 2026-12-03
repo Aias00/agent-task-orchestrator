@@ -14,7 +14,7 @@ ato recover <task-id> \
   [--request-id <idempotency>]
 ```
 
-The command maps to `ports.OpRecover` (human scope). It records the operator reconciliation against the specific run evidence; it does not start a new attempt.
+The command maps to `ports.OpRecover` (human scope). It records the operator reconciliation against the specific run evidence; it does not start a new attempt. A stopping local parent can reconcile an invalidating child whose own STOP is recorded. The request must match the current epoch, generation, child and run. The scheduler can then finish the pending invalidation.
 
 ## Worker temporary directory cleanup
 

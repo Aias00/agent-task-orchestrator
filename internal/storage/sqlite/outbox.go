@@ -58,6 +58,23 @@ func noticeByID(ctx context.Context, tx *sql.Tx, id ports.NoticeID) (*noticeRow,
 	return &n, err
 }
 
+func enqueueConfirmedStop(ctx context.Context, tx *sql.Tx, t taskRow, state string) error {
+	if state != "stopped" || t.Summary.State == "stopped" || t.Origin.Kind != "codex" || t.Origin.SessionID == nil || *t.Origin.SessionID == "" {
+		return nil
+	}
+	id := t.Summary.Task.ID
+	key := "stopped:" + string(id)
+	subject := "ATO 任务 " + string(id)
+	if t.active != nil {
+		key += ":" + string(*t.active)
+		subject += " 的运行 " + string(*t.active)
+	}
+	return insertNotice(ctx, tx, ports.Notification{
+		TaskID: id, Kind: ports.NoticeStopped, Target: t.Origin.SessionID,
+		DedupeKey: key, Body: subject + " 已确认停止。可用 ato status " + string(id) + " 查看验收和交付状态。",
+	})
+}
+
 func knownNotice(kind ports.NoticeKind) bool {
 	switch kind {
 	case ports.NoticeProgress, ports.NoticeCompletion, ports.NoticeStopped, ports.NoticeFailure, ports.NoticeQuestion, ports.NoticeWatchdog, ports.NoticeParent, ports.NoticeParentBlocked, ports.NoticeParentInput:

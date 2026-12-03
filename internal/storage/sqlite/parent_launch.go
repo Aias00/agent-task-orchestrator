@@ -77,9 +77,12 @@ func (s *Parents) WithLocalLaunchFence(ctx context.Context, f ports.ParentFence,
 	return err
 }
 
-// WithLocalAnswerFence excludes local DAG transitions while the question
-// store records a decision. Answering leaves a concurrent STOP in place.
-func (s *Parents) WithLocalAnswerFence(ctx context.Context, f ports.ParentFence, member ports.TaskID, answer func(context.Context) error) error {
+// WithLocalDecisionFence holds the local DAG stable while a child decision
+// is recorded in the task store.
+func (s *Parents) WithLocalDecisionFence(ctx context.Context, f ports.ParentFence, member ports.TaskID, operation ports.Operation, decide func(context.Context, ports.ChildSnapshot) error) error {
+	if operation != ports.OpAnswer && operation != ports.OpRecover {
+		return record.Error(ports.ErrUnsupportedCapability)
+	}
 	lease, err := s.AcquireParentLease(ctx, f.ParentID, true)
 	if err != nil {
 		return err
@@ -99,14 +102,15 @@ func (s *Parents) WithLocalAnswerFence(ctx context.Context, f ports.ParentFence,
 		if err != nil {
 			return err
 		}
+		stoppingRecovery := operation == ports.OpRecover && p.Stop && p.Status == "stopping"
 		if p.Epoch != f.ControlEpoch || p.Status == "completed" || p.Status == "notifying" ||
 			ch.Task.ID != member || ch.Generation != f.Generation || f.RunID == nil || !record.Equal(ch.RunID, f.RunID) ||
-			ch.State == "invalidating" || ch.State == "invalidated" || ch.State == "resetting" {
+			(ch.State == "invalidating" && !stoppingRecovery) || ch.State == "invalidated" || ch.State == "resetting" {
 			return record.Error(ports.ErrStaleRequest)
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		return answer(ctx)
+		return decide(ctx, ch)
 	})
 }
