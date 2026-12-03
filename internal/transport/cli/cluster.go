@@ -80,7 +80,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		"request_id", "run_id", "recovery_token", "evidence_sha256", "question_id", "answer", "occurrence_id", "consumer", "receipt_id", "mode", "text",
 		"product_id", "generation", "input_sha256", "commit", "group_id", "review_id", "member_id", "section", "review_section", "artifact_id", "offset",
 		"kind", "question", "reason", "continuation", "purpose_ref", "model", "effort", "evidence",
-		"trace_version", "event_id", "page_cursor", "source_instance", "check_id", "wait_seconds", "withdraw_input_id", "supersedes_input_id"} {
+		"trace_version", "event_id", "attempt", "page_cursor", "source_instance", "check_id", "wait_seconds", "withdraw_input_id", "supersedes_input_id"} {
 		name := name
 		fs.Func(strings.ReplaceAll(name, "_", "-"), "", func(v string) error { args[name] = v; return nil })
 	}

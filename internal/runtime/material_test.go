@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,10 +15,11 @@ type handoffLedger struct {
 	ports.TaskRows
 	ports.LocalRunTx
 	events []ports.Event
+	runs   []ports.RunRecord
 }
 
 func (l *handoffLedger) Runs(context.Context, ports.TaskID) ([]ports.RunRecord, error) {
-	return nil, nil
+	return l.runs, nil
 }
 
 func (l *handoffLedger) Events(_ context.Context, _ ports.TaskID, cursor *ports.EventID, limit int) ([]ports.Event, error) {
@@ -119,7 +121,7 @@ func TestHandoffDispatchBindsExactAttemptAndSnapshot(t *testing.T) {
 	ledger := &handoffLedger{}
 	ledger.append(binding, "native_input_ack", []byte(`{"revision":1}`))
 	x := execution{engine: &Executor{Rows: ledger, Runs: ledger}, binding: binding, task: row, inputs: inputs}
-	ref, _, err := x.handoff(ctx, nil, "")
+	ref, _, _, err := x.handoff(ctx, nil, "")
 	if err != nil || ref.ID != 2 {
 		t.Fatalf("handoff ref = %+v, err = %v", ref, err)
 	}
@@ -144,4 +146,201 @@ func TestHandoffDispatchBindsExactAttemptAndSnapshot(t *testing.T) {
 			t.Fatalf("unexpected ACK or coverage: %+v", progress)
 		}
 	}
+}
+
+func TestHandoffDeltaRespectsRemainingBudget(t *testing.T) {
+	ref := ports.EventRef{TaskID: "task-0123456789abcdef0123456789abcdef", ID: 12}
+	items := make([]deltaItem, 32)
+	for i := range items {
+		items[i] = deltaItem{Kind: "supplemental_material", Ref: ref, Input: strings.Repeat("a", 200), Revision: ports.Revision(i + 1)}
+	}
+	var prompt strings.Builder
+	prompt.WriteString(strings.Repeat("a", promptLimit-len(workerOutputInstruction)-900))
+	before := prompt.String()
+	delta := &handoffDelta{Items: items}
+	var intent ports.DispatchIntent
+	appendHandoffDelta(&prompt, &intent, delta)
+	if prompt.Len()+len(workerOutputInstruction) > promptLimit || !strings.HasPrefix(prompt.String(), before) ||
+		len(intent.Assembly.Items) != 1 || !intent.Assembly.Items[0].Included ||
+		!strings.Contains(prompt.String()[len(before):], "observations_omitted") || delta.Omitted == 0 {
+		t.Fatalf("optional summary exceeded remaining context or lost the omission count: %+v", intent.Assembly)
+	}
+
+	prompt.Reset()
+	prompt.WriteString(strings.Repeat("a", promptLimit-len(workerOutputInstruction)))
+	appendHandoffDelta(&prompt, &intent, &handoffDelta{Unknown: []string{"previous_dispatch"}})
+	last := intent.Assembly.Items[1]
+	if last.Included || last.Reason != "context_budget_exceeded" || prompt.Len()+len(workerOutputInstruction) != promptLimit {
+		t.Fatalf("near-full required context changed: %+v", last)
+	}
+}
+
+func TestResumeHandoffUsesLastDispatchAcrossUndispatchedRun(t *testing.T) {
+	const product = ports.ProductID("product-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	task := ports.TaskBinding{ID: "fixture-task", Kind: ports.StandaloneTask}
+	a := ports.RunBinding{Task: task, RunID: "run-a", Attempt: 1}
+	b := ports.RunBinding{Task: task, RunID: "run-b", Attempt: 1}
+	c := ports.RunBinding{Task: task, RunID: "run-c", Attempt: 1}
+	launch := ports.RunBinding{Task: task, RunID: "run-failed-launch", Attempt: 1}
+	recheck := ports.RunBinding{Task: task, RunID: "run-recheck", Attempt: 1}
+	reason, launchReason := ports.ErrStopped, ports.ErrLaunchFailed
+	ledger := &handoffLedger{runs: []ports.RunRecord{
+		{Binding: c, Kind: ports.RunResume}, {Binding: recheck, Kind: ports.RunRecheck},
+		{Binding: b, Kind: ports.RunResume, State: ports.RunSettled, Reason: &reason},
+		{Binding: launch, Kind: ports.RunResume, State: ports.RunSettled, Reason: &launchReason},
+		{Binding: a, Kind: ports.RunInitial, State: ports.RunSettled},
+	}}
+	appendEvent := func(run ports.RunBinding, kind string, fields map[string]any) ports.EventRef {
+		t.Helper()
+		doc, err := document(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ledger.append(run, kind, doc)
+		return ledger.events[len(ledger.events)-1].Ref
+	}
+	empty := contract.SHA256([]byte("[]"))
+	dispatch := appendEvent(a, "worker_dispatch_open", map[string]any{"attempt": 1, "revision": 0, "input_sha256": empty})
+	appendEvent(a, "worker_dispatch_resolved", map[string]any{"dispatch_id": dispatch.ID, "state": ports.EffectApplied})
+	review := appendEvent(a, "review_result_recorded", map[string]any{"attempt": 1, "product_id": product, "verdict": "request_changes"})
+	appendEvent(a, "run_settled", map[string]any{"outcome": "blocked"})
+	failedLaunch := appendEvent(launch, "run_launch_settled", map[string]any{"State": ports.EffectNotIssued, "Reason": launchReason})
+	stopped := appendEvent(b, "stop_observed", map[string]any{"state": "stopped"})
+	appendEvent(recheck, "worker_dispatch_open", map[string]any{"attempt": 1, "revision": 0, "input_sha256": empty})
+	recheckCheck := appendEvent(recheck, "checks_finished", map[string]any{"attempt": 1, "product_id": product, "passed": true})
+	unrelated := appendEvent(recheck, "review_result_recorded",
+		map[string]any{"attempt": 1, "product_id": "product-" + strings.Repeat("a", 64), "verdict": "approve"})
+	recheckReview := appendEvent(recheck, "review_result_recorded",
+		map[string]any{"attempt": 1, "product_id": product, "verdict": "request_changes"})
+	row := ports.InputRecord{ID: "fixture-input", Revision: 1, Text: "Supplement after review.", Digest: contract.SHA256([]byte("supplement"))}
+	supplement := appendEvent(c, "task_input_stored", map[string]any{"input_id": row.ID, "revision": row.Revision, "sha256": row.Digest})
+	snapshot := appendEvent(c, "task_input_snapshot", map[string]any{"revision": row.Revision})
+	spec := materialTestSpec(t, "fixture")
+	x := execution{engine: &Executor{Rows: ledger, Runs: ledger, Codec: contract.Codec{}}, binding: c,
+		task: ports.TaskRecord{Spec: spec}, prep: ports.RunPreparation{Kind: ports.RunResume},
+		inputs: ports.InputSnapshot{Ref: &snapshot, Revision: 1, Digest: row.Digest, Records: []ports.InputRecord{row}}}
+	prompt, _, err := x.material(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, found := strings.Cut(prompt, "Changes since the previous worker dispatch.")
+	_, summary, hasLine := strings.Cut(section, "\n")
+	var delta handoffDelta
+	if !found || !hasLine || json.NewDecoder(strings.NewReader(summary)).Decode(&delta) != nil {
+		t.Fatalf("missing handoff summary: %s", prompt)
+	}
+	if delta.PriorRun == nil || *delta.PriorRun != a.RunID || delta.Dispatch == nil ||
+		delta.Dispatch.Ref.ID != dispatch.ID || delta.Dispatch.Revision != 0 {
+		t.Fatalf("incremental baseline = %+v", delta)
+	}
+	want := map[ports.EventID]deltaItem{
+		review.ID:        {Kind: "review_result_recorded", Product: product, Result: "request_changes"},
+		stopped.ID:       {Kind: "intervening_run_settled", Result: string(reason)},
+		failedLaunch.ID:  {Kind: "intervening_run_settled", Result: string(launchReason)},
+		recheckCheck.ID:  {Kind: "checks_finished", Product: product, Result: "passed"},
+		recheckReview.ID: {Kind: "review_result_recorded", Product: product, Result: "request_changes"},
+		supplement.ID:    {Kind: "supplemental_material", Input: row.ID, Revision: row.Revision},
+	}
+	for _, item := range delta.Items {
+		if item.Ref.ID == unrelated.ID {
+			t.Fatalf("included an unrelated recheck result: %+v", item)
+		}
+		if expected, ok := want[item.Ref.ID]; ok {
+			if item.Kind != expected.Kind || item.Product != expected.Product || item.Result != expected.Result ||
+				item.Input != expected.Input || item.Revision != expected.Revision {
+				t.Fatalf("observation = %+v, want %+v", item, expected)
+			}
+			delete(want, item.Ref.ID)
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing observations: %v", want)
+	}
+}
+
+func TestHandoffRetryKeepsBaselineAcrossNotIssuedAttempt(t *testing.T) {
+	run := ports.RunID("run-a")
+	delta := handoffDelta{retryRun: run, retryAttempt: 3, runs: map[ports.RunID]ports.RunRecord{run: {}}}
+	observe := func(id ports.EventID, kind string, detail string) {
+		t.Helper()
+		delta.observe(ports.Event{Ref: ports.EventRef{RunID: &run, ID: id}, Kind: kind, Detail: ports.JSONDocument(detail)})
+	}
+	observe(1, "worker_dispatch_open", `{"attempt":1}`)
+	observe(2, "worker_dispatch_resolved", `{"dispatch_id":1,"state":"applied"}`)
+	observe(3, "review_result_recorded", `{"attempt":1,"verdict":"request_changes"}`)
+	observe(4, "worker_dispatch_open", `{"attempt":2}`)
+	observe(5, "worker_dispatch_resolved", `{"dispatch_id":1,"state":"not_issued"}`)
+	if delta.Dispatch == nil || delta.Dispatch.Ref.ID != 1 || delta.open == nil || delta.open.Ref.ID != 4 {
+		t.Fatalf("a receipt for another dispatch changed the baseline or pending dispatch: %+v", delta)
+	}
+	observe(6, "worker_dispatch_resolved", `{"dispatch_id":4,"state":"not_issued"}`)
+	observe(7, "worker_finished", `{"attempt":2,"status":"failed"}`)
+	observe(8, "worker_dispatch_open", `{"attempt":3}`)
+	delta.finish()
+	if delta.Dispatch == nil || delta.Dispatch.Ref.ID != 1 || len(delta.Items) != 2 ||
+		delta.Items[0].Ref.ID != 3 || delta.Items[0].Kind != "review_result_recorded" ||
+		delta.Items[1].Ref.ID != 6 || delta.Items[1].Dispatch != 4 || delta.Items[1].Result != string(ports.EffectNotIssued) {
+		t.Fatalf("retry lost the preceding attempt and its observations: %+v", delta)
+	}
+}
+
+func TestInitialRepairMemberHandoffFitsRemainingMaterialBudget(t *testing.T) {
+	for _, name := range []string{"new_generation", "repair_input"} {
+		t.Run(name, func(t *testing.T) {
+			task := ports.TaskBinding{ID: "fixture-task", Kind: ports.ChildTask}
+			binding := ports.RunBinding{Task: task, RunID: "fixture-run", Attempt: 1}
+			ref := ports.EventRef{TaskID: task.ID, RunID: &binding.RunID, ID: 1}
+			ledger := &handoffLedger{}
+			ledger.append(binding, "task_input_snapshot", nil)
+			input := ports.InputRecord{ID: "fixture-input", Revision: 1, Text: "frozen material"}
+			input.Digest = contract.SHA256([]byte(input.Text))
+			x := execution{engine: &Executor{Rows: ledger, Runs: ledger, Codec: contract.Codec{}}, binding: binding,
+				task: ports.TaskRecord{Spec: materialTestSpec(t, "fixture")}, prep: ports.RunPreparation{Kind: ports.RunInitial},
+				inputs: ports.InputSnapshot{Ref: &ref, Revision: 1, Digest: input.Digest, Records: []ports.InputRecord{input}}}
+			ordinary, _, err := x.material(t.Context(), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			x.task.Spec = materialTestSpec(t, "fixture"+strings.Repeat("x", promptLimit-len(ordinary)-16))
+			if name == "new_generation" {
+				generation := ports.Generation(1)
+				x.binding.Task.Generation = &generation
+			} else {
+				input.Repair = &ports.RepairInputSource{Task: "task-0123456789abcdef0123456789abcdef"}
+			}
+			x.inputs.Records[0] = input
+			prompt, intent, err := x.material(t.Context(), "")
+			if err != nil || len(prompt) != promptLimit-16 || !strings.Contains(prompt, input.Text) ||
+				intent.Inputs.Digest != x.inputs.Digest || intent.Handoff == nil || intent.PromptSHA != contract.SHA256([]byte(prompt)) {
+				t.Fatalf("near-full initial dispatch material bytes=%d handoff=%+v err=%v", len(prompt), intent.Handoff, err)
+			}
+			items := map[string]ports.ContextItem{}
+			for _, item := range intent.Assembly.Items {
+				items[item.Kind] = item
+			}
+			for _, kind := range []string{"worker_handoff", "handoff_delta"} {
+				if item := items[kind]; item.Required || item.Included || item.Reason != "context_budget_exceeded" {
+					t.Fatalf("omission of %s missing from assembly: %+v", kind, item)
+				}
+			}
+			x.prep.Kind = ports.RunResume
+			if _, _, err := x.material(t.Context(), ""); codeOf(err, "") != "WORKER_CONTEXT_TOO_LARGE" {
+				t.Fatalf("resume must retain the required handoff: %v", err)
+			}
+		})
+	}
+}
+
+func materialTestSpec(t *testing.T, checkArg string) ports.FrozenSpec {
+	t.Helper()
+	base := ports.GitOID("0000000000000000000000000000000000000001")
+	criteria := []map[string]any{{"id": "fixture", "kind": "command", "description": "Fixture check", "checks": [][]string{{"fixture-check", checkArg}}}}
+	builder := map[string]any{"base_ref": base, "worker_contract": map[string]any{
+		"acceptance": criteria, "objective": "Fixture objective", "scope": "Fixture scope", "authorization": "Fixture authorization",
+	}}
+	doc, err := contract.Encode(builder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ports.FrozenSpec{Document: doc, Digest: contract.SHA256(doc), Base: base}
 }

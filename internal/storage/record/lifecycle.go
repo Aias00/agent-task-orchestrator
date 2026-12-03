@@ -107,9 +107,9 @@ func LifecycleFacts(kind, raw string) (string, map[string]any) {
 	switch kind {
 	case "node_command", "task_created", "run_prepared", "run_request_prepared", "run_launch_reserved", "run_launch_settled", "run_launch_reconciled",
 		"runtime_run_owner", "worker_dispatch_open", "worker_dispatch_resolved", "worker_started", "worker_finished", "worker_usage",
-		"worker_process_observed", "native_turn_started", "native_turn_terminal", "native_input_rejected", "worker_handoff", "worker_context_rejected", "worker_failure_evidence", "worker_cleanup_blocked", "runtime_incident", "runtime_reconciliation",
+		ports.AttemptBeforeEvent, ports.AttemptAfterEvent, "worker_process_observed", "native_turn_started", "native_turn_terminal", "native_input_rejected", "worker_handoff", "worker_context_rejected", "worker_failure_evidence", "worker_cleanup_blocked", "runtime_incident", "runtime_reconciliation",
 		"verification_dispatch_open", "verification_dispatch_resolved", ports.CheckExecutionStartedEvent, "checks_finished", "recheck_completed",
-		"review_turn_started", "review_turn_recorded", "review_turn_failed", "review_group_interrupted",
+		"review_turn_started", "review_turn_recorded", "review_result_recorded", "review_turn_failed", "review_group_interrupted",
 		"acpx_ack_intent", "acpx_ack", "acpx_capability_witness", "question_opened", "question_answered", "acceptance_recorded",
 		"task_input_stored", "task_input_snapshot", "task_input_offer", "native_input_grant", "native_input_offered", "native_input_ack",
 		"native_input_reconciled", "task_input_continuation_required", "host_git_finalization", "stop_requested", "stop_observed",

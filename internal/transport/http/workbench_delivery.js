@@ -449,3 +449,169 @@ function parentAcceptancePanel(issue, item, view, focus) {
   if (detail.history && final) contents.append(productHistoryPanel(issue, final.task_id, item, final.repo));
   return group("本版产物验收详情", contents);
 }
+
+function attemptReviewPanel(issue, item, row, child, canPropose) {
+  const path = taskPath(issue.id, item.root_task_id);
+  const workflow = issuePath(issue.id) + "/workflow";
+  const recovery = workflow + "/line-review/" + enc(row.task_id);
+  const choices = el("div");
+  const selected = el("div");
+  const pending = el("div");
+  const details = group("按运行和尝试审阅", pending, choices, selected);
+  const refreshPending = () => pending.replaceChildren(...[recoveryPanel(recovery, "重放行评提交", async receipt => {
+    await openIssue(issue.id, true);
+    statusLine.textContent = "已核对退修提案 " + receipt.repair.request_id;
+  })].filter(Boolean));
+  const page = async (cursor = "") => {
+    const result = await request(path + query({child_task_id: child, operation: "evidence", section: "attempts", cursor}));
+    for (const attempt of result.items || []) {
+      choices.append(button(attempt.run_id + " · 尝试 " + attempt.attempt, () => load(attempt)));
+    }
+    if (!cursor && !result.items?.length) choices.append(el("p", "暂无已派发的 worker 尝试。"));
+    if (result.next_cursor) more(choices, () => page(result.next_cursor));
+  };
+  let loadNumber = 0;
+  const load = async attempt => {
+    const current = ++loadNumber;
+    const data = await request(path + query({child_task_id: child, operation: "diff", run_id: attempt.run_id, attempt: attempt.attempt}));
+    if (current !== loadNumber) return;
+    const diff = data.attempt_diff;
+    if (!diff) throw new Error("缺少尝试差异。");
+    selected.replaceChildren(el("h4", diff.run_id + " · 尝试 " + diff.attempt));
+    if (diff.generation != null) selected.append(el("p", "代次 " + diff.generation));
+    if (diff.gap) {
+      const gaps = {
+        snapshot_unobserved: "该尝试缺少快照记录", snapshot_pending: "等待尝试快照", attempt_interrupted: "尝试中断，缺少结束快照",
+        before_snapshot_unavailable: "缺少启动前快照", after_snapshot_unavailable: "缺少结束快照",
+        content_limit: "差异内容超出采集上限", collection_failed: "快照采集失败",
+        binding_changed: "采集期间工作树绑定变化", worker_cleanup_unverified: "工作进程清理状态未知",
+        artifact_unavailable: "差异产物不可用", artifact_unverified: "差异产物校验失败",
+      };
+      selected.append(el("p", gaps[diff.gap] || diff.gap));
+      return;
+    }
+    selected.append(el("p", diff.before.tree + " → " + diff.after.tree));
+    if (!diff.files?.length) selected.append(el("p", "两次快照之间没有文件变化。"));
+    const writableAttempt = canPropose && diff.current_product_id && diff.current_product_run_id &&
+      (child ? ["passed", "completed", "awaiting_acceptance", "blocked", "integration_conflict", "invalidated"].includes(row.status) : row.status === "blocked");
+    let addComment;
+    if (writableAttempt) {
+      const comments = new Map();
+      const editors = el("div");
+      const reason = field("退修说明", "reason", "", "textarea");
+      reason.querySelector("textarea").maxLength = 4096;
+      const submit = form([editors, reason], "批量提交退修提案", async (f, requestID) => {
+        const batch = [...comments.values()].map(({anchor, input}) => ({...anchor, text: input.value.trim()})).filter(note => note.text);
+        if (!batch.length) throw new Error("请填写至少一条行评。");
+        const target = {task_id: item.root_task_id, child_task_id: child || undefined};
+        const facts = await request(workflow + "/evidence", {method: "POST", body: {target}});
+        if (facts.stopped || facts.product_id !== diff.current_product_id || facts.run_id !== diff.current_product_run_id ||
+            (facts.generation ?? 0) !== (diff.generation ?? 0)) {
+          throw new Error("产物或成员代次已变化，请刷新后核对。");
+        }
+        try {
+          const receipt = await request(workflow, {method: "POST", requestID, recovery, body: {
+            action: "propose_repair", expected_revision: issue.revision, reason: f.get("reason"), repair: {
+              target, expected_graph_revision: facts.graph_revision, expected_epoch: facts.epoch, generation: facts.generation,
+              run_id: diff.current_product_run_id, product_id: diff.current_product_id,
+              review: {run_id: diff.run_id, attempt: diff.attempt, artifact_sha256: diff.artifact_sha256, comments: batch},
+            },
+          }});
+          await openIssue(issue.id, true);
+          statusLine.textContent = "已提交退修提案 " + receipt.repair.request_id;
+        } finally {
+          refreshPending();
+        }
+      });
+      addComment = (anchor, source) => {
+        const id = JSON.stringify(anchor);
+        const prior = comments.get(id);
+        if (prior) {
+          prior.input.focus();
+          return;
+        }
+        if (comments.size >= 24) throw new Error("一次最多提交 24 条行评。");
+        const label = anchor.path + " · " + (anchor.side === "before" ? "原 " : "新 ") + anchor.line;
+        const editor = field(label, "comment", "", "textarea", false);
+        const input = editor.querySelector("textarea");
+        input.maxLength = 1500;
+        const entry = el("div", "", el("pre", source), editor, button("移除", () => {
+          comments.delete(id);
+          entry.remove();
+        }));
+        comments.set(id, {anchor, input});
+        editors.append(entry);
+        input.focus();
+      };
+      selected.append(submit);
+    }
+    for (const file of diff.files || []) {
+      const rows = el("div");
+      const fileDetails = group(file.status + " · " + file.path, rows);
+      selected.append(onOpen(fileDetails, () => renderAttemptPatch(rows, file, addComment)));
+    }
+  };
+  refreshPending();
+  return onOpen(details, page);
+}
+
+function renderAttemptPatch(container, file, addComment) {
+  if (file.line_gap) {
+    const gaps = {binary: "二进制文件", symlink: "符号链接", submodule: "子模块", non_utf8: "补丁包含非 UTF-8 内容"};
+    container.append(el("p", gaps[file.line_gap] || file.line_gap));
+    if (file.patch) container.append(el("pre", file.patch));
+    return;
+  }
+  const rows = file.patch?.split("\n") || [];
+  let before = 0;
+  let after = 0;
+  let beforeLeft = 0;
+  let afterLeft = 0;
+  let valid = true;
+  let offset = 0;
+  const next = () => {
+    const end = Math.min(rows.length, offset + 200);
+    for (; offset < end; offset++) {
+      const row = rows[offset];
+      const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(row);
+      if (row.startsWith("@@ ")) {
+        if (!hunk || beforeLeft || afterLeft) valid = false;
+      }
+      if (hunk && valid) {
+        before = Number(hunk[1]);
+        beforeLeft = Number(hunk[2] ?? 1);
+        after = Number(hunk[3]);
+        afterLeft = Number(hunk[4] ?? 1);
+        valid = [before, beforeLeft, after, afterLeft].every(Number.isSafeInteger) &&
+          (!beforeLeft || before > 0) && (!afterLeft || after > 0);
+      }
+      const code = el("code", row);
+      const deleted = valid && beforeLeft > 0 && row.startsWith("-");
+      const added = valid && afterLeft > 0 && row.startsWith("+");
+      if (deleted || added) {
+        const line = deleted ? before++ : after++;
+        if (deleted) beforeLeft--;
+        else afterLeft--;
+        const label = (deleted ? "原 " : "新 ") + line;
+        const marker = addComment
+          ? button(label + " ＋", () => addComment({path: file.path, side: deleted ? "before" : "after", line}, row))
+          : styled("span", "muted", label);
+        container.append(styled("div", "patch-row", "", marker, code));
+      } else {
+        if (valid && !hunk && (beforeLeft || afterLeft) && row !== "\\ No newline at end of file") {
+          if (beforeLeft && afterLeft && (row === "" || row.startsWith(" "))) {
+            before++;
+            after++;
+            beforeLeft--;
+            afterLeft--;
+          } else {
+            valid = false;
+          }
+        }
+        container.append(styled("div", "patch-row", "", code));
+      }
+    }
+    if (offset < rows.length) more(container, next);
+  };
+  next();
+}

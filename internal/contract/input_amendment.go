@@ -25,3 +25,10 @@ func ValidateInputTarget(records []ports.InputRecord, withdraws, supersedes stri
 	}
 	return 0, Error(ports.ErrStaleRequest, nil)
 }
+
+func ValidRepairInputSource(ref *ports.RepairInputSource) bool {
+	return ref == nil || ValidID(string(ref.Task), "task") &&
+		(ref.Run == "" || ValidID(string(ref.Run), "run")) &&
+		(ref.Product == "" || ValidProduct(ref.Product)) &&
+		(ref.Generation == nil || *ref.Generation >= 0)
+}

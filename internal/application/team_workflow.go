@@ -439,6 +439,17 @@ func (a *Projects) prefetchTeamAction(ctx context.Context, write func(context.Co
 		}
 		pre.facts, pre.factsTarget = &facts, factsTarget
 	}
+	if previewReq.Review != nil {
+		validator, ok := a.TeamTasks.(interface {
+			ValidateAttemptReview(context.Context, ports.Caller, ports.GraphRepair) error
+		})
+		if !ok {
+			return pre, false, replayOut, api(ports.ErrUnsupportedCapability)
+		}
+		if err := validator.ValidateAttemptReview(ctx, c, previewReq); err != nil {
+			return pre, false, replayOut, err
+		}
+	}
 	if needPreview {
 		preview, err := a.TeamTasks.GraphRepair(ctx, c, q.Key, previewReq, false)
 		if err != nil {
@@ -463,6 +474,13 @@ func (a *Projects) IssueTeamAction(ctx context.Context, c ports.Caller, q ports.
 	if !slices.Contains([]string{"adopt", "handoff", "advance", "propose_repair", "apply_repair", "cancel_repair", "reconcile_repair"}, q.Action) ||
 		!validText(q.Reason, 4096, q.Action != "adopt") {
 		return out, api(ports.ErrUsage)
+	}
+	if q.Repair != nil && q.Repair.Review != nil {
+		repair := *q.Repair
+		repair.Reason = q.Reason
+		if q.Action != "propose_repair" || !contract.ValidAttemptReview(repair) {
+			return out, api(ports.ErrUsage)
+		}
 	}
 	if q.Action == "apply_repair" {
 		out, err = a.applyIssueRepair(ctx, c, q)

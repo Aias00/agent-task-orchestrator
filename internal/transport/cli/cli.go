@@ -473,6 +473,10 @@ func runTaskStyle(ctx context.Context, opts Options, op ports.Operation, argv []
 	}
 	if op == ports.OpDiff || op == ports.OpEvidence {
 		fs.Bool("stat", false, "")
+		fs.Int64("attempt", 0, "")
+	}
+	if op == ports.OpDiff {
+		fs.String("run-id", "", "")
 	}
 	if err := fs.Parse(argv); err != nil || fs.NArg() != 0 {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))

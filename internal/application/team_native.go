@@ -57,6 +57,45 @@ func (a NativeTeamTasks) TeamFacts(ctx context.Context, c ports.Caller, t ports.
 	return out, nil
 }
 
+func (a NativeTeamTasks) ValidateAttemptReview(ctx context.Context, c ports.Caller, r ports.GraphRepair) error {
+	if a.Queries == nil {
+		return api(ports.ErrUnsupportedCapability)
+	}
+	if !contract.ValidAttemptReview(r) || r.Review == nil {
+		return api(ports.ErrUsage)
+	}
+	view, err := a.Queries.Diff(ctx, c, ports.DiffRequest{Target: ports.TaskTarget(r.Target), Attempt: &r.Review.AttemptSelector})
+	if err != nil {
+		return err
+	}
+	diff := view.Attempt
+	task := r.Target.TaskID
+	if r.Target.ChildTaskID != nil {
+		task = *r.Target.ChildTaskID
+	}
+	if diff == nil || diff.Task != task || diff.AttemptSelector != r.Review.AttemptSelector ||
+		diff.Gap != "" || diff.Artifact != r.Review.Artifact {
+		return api(ports.ErrInvalidEvidence)
+	}
+	gen := ports.Generation(0)
+	if diff.Generation != nil {
+		gen = *diff.Generation
+	}
+	if diff.CurrentProduct != r.Product || diff.CurrentRun != *r.Run || gen != r.Generation {
+		return api(ports.ErrProductChanged)
+	}
+	files := make(map[string]ports.AttemptDiffFile, len(diff.Files))
+	for _, file := range diff.Files {
+		files[file.Path] = file
+	}
+	for _, comment := range r.Review.Comments {
+		if !contract.AttemptLineExists(files[comment.Path], comment.Side, comment.Line) {
+			return api(ports.ErrInvalidEvidence)
+		}
+	}
+	return nil
+}
+
 func (a NativeTeamTasks) GraphRepair(ctx context.Context, c ports.Caller, k ports.RequestKey, r ports.GraphRepair, apply bool) (out ports.GraphReceipt, err error) {
 	if a.Repair == nil {
 		return out, api(ports.ErrUnsupportedCapability)
@@ -129,7 +168,7 @@ func (a NativeTeamTasks) ResumeTeamRepair(ctx context.Context, c ports.Caller, k
 }
 
 func teamRepairInput(r ports.GraphRepair) string {
-	return fmt.Sprintf("团队退修（产物 %s，运行 %s）\n%s", r.Product, *r.Run, r.Reason)
+	return fmt.Sprintf("团队退修（产物 %s，运行 %s）\n%s", r.Product, *r.Run, r.Reason) + contract.RepairReviewMaterial(r.Review)
 }
 
 func teamRepairResume(key ports.RequestKey, r ports.GraphRepair) ports.ResumeRequest {

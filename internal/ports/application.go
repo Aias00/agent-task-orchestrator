@@ -187,8 +187,9 @@ type StatusRequest struct {
 }
 
 type DiffRequest struct {
-	Target TaskTarget
-	Stat   bool
+	Target  TaskTarget
+	Stat    bool
+	Attempt *AttemptSelector `json:",omitempty"`
 }
 
 type TraceRequest struct {
@@ -258,6 +259,7 @@ const (
 	EvidenceExecution   EvidenceSection = "execution"
 	EvidenceChecks      EvidenceSection = "checks"
 	EvidenceDiff        EvidenceSection = "diff"
+	EvidenceAttempts    EvidenceSection = "attempts"
 	EvidenceReviews     EvidenceSection = "reviews"
 	EvidenceTrace       EvidenceSection = "trace"
 	EvidenceRuntime     EvidenceSection = "runtime"
@@ -268,6 +270,7 @@ const (
 )
 
 type EvidenceRequest struct {
+	Attempt       *AttemptSelector `json:",omitempty"`
 	Target        TaskTarget
 	Section       *EvidenceSection
 	Run           *RunID // Optional exact history selection for EvidenceRunUsage.

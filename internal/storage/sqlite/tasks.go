@@ -83,15 +83,17 @@ func (s *Local) scanTask(row scanner) (taskRow, error) {
 	}
 	if product != nil && *product != "null" {
 		var wire struct {
-			ID          ports.ProductID `json:"product_id"`
-			RunID       ports.RunID     `json:"run_id"`
-			Base        ports.GitOID    `json:"base"`
-			Tree        *ports.GitOID   `json:"tree"`
-			Commit      *ports.GitOID   `json:"commit"`
-			Retained    *ports.GitOID   `json:"retained_commit"`
-			Fingerprint ports.SHA256    `json:"checks_sha256"`
-			Worktree    string          `json:"worktree"`
-			Input       *struct {
+			ID           ports.ProductID `json:"product_id"`
+			RunID        ports.RunID     `json:"run_id"`
+			ProducingRun ports.RunID     `json:"producing_run_id"`
+			Attempt      ports.Attempt   `json:"attempt"`
+			Base         ports.GitOID    `json:"base"`
+			Tree         *ports.GitOID   `json:"tree"`
+			Commit       *ports.GitOID   `json:"commit"`
+			Retained     *ports.GitOID   `json:"retained_commit"`
+			Fingerprint  ports.SHA256    `json:"checks_sha256"`
+			Worktree     string          `json:"worktree"`
+			Input        *struct {
 				Revision ports.Revision `json:"revision"`
 				SHA      ports.SHA256   `json:"sha256"`
 				RunID    ports.RunID    `json:"run_id"`
@@ -106,7 +108,9 @@ func (s *Local) scanTask(row scanner) (taskRow, error) {
 			wire.Input != nil && t.active != nil && wire.Input.RunID == *t.active {
 			wire.RunID = wire.Input.RunID
 		}
-		t.Product = &ports.Product{ID: wire.ID, Run: ports.RunBinding{Task: t.Summary.Task, RunID: wire.RunID}, Base: wire.Base, Tree: wire.Tree, Commit: wire.Commit, RetainedCommit: wire.Retained, Branch: branch, ChecksSHA256: wire.Fingerprint, Document: record.Document(*product)}
+		t.Product = &ports.Product{ID: wire.ID, Run: ports.RunBinding{Task: t.Summary.Task, RunID: wire.RunID},
+			ProducingRun: wire.ProducingRun, ProducingAttempt: wire.Attempt, Base: wire.Base, Tree: wire.Tree, Commit: wire.Commit,
+			RetainedCommit: wire.Retained, Branch: branch, ChecksSHA256: wire.Fingerprint, Document: record.Document(*product)}
 		if wire.Input != nil {
 			t.Product.InputRevision = &wire.Input.Revision
 			t.Product.InputSHA256 = &wire.Input.SHA

@@ -153,7 +153,7 @@ func publicTraceDetail(event ports.Event) ports.JSONDocument {
 		return data
 	case ports.WorktreeArchiveIntentEvent, ports.WorktreeArchivedEvent, ports.WorktreeRestoreIntentEvent, ports.WorktreeRestoredEvent,
 		ports.RunEnvironmentSamplingEvent, ports.RunChildStartedEvent, ports.RunChildCleanupEvent, ports.RunChildRecoveryEvent, ports.WorkerEnvironmentEvent,
-		"worker_handoff", "worker_dispatch_open", "dependency_manifest", "task_input_snapshot",
+		"worker_handoff", "worker_dispatch_open", ports.AttemptBeforeEvent, ports.AttemptAfterEvent, "dependency_manifest", "task_input_snapshot",
 		"task_input_offer", "native_input_ack", "native_input_grant", "native_input_offered", "runtime_incident", "feishu_final_result":
 		return nil
 	}
@@ -162,10 +162,16 @@ func publicTraceDetail(event ports.Event) ports.JSONDocument {
 
 // Diff projects authorized diff metadata.
 func (p *Projector) Diff(view ports.DiffView, taskID ports.TaskID) map[string]any {
+	if view.Attempt != nil {
+		taskID = view.Attempt.Task
+	}
 	out := map[string]any{
 		"task_id":   string(taskID),
 		"base":      string(view.Base),
 		"truncated": view.Truncated,
+	}
+	if view.Attempt != nil {
+		out["attempt_diff"] = view.Attempt
 	}
 	if len(view.Files) > 0 {
 		files := make([]map[string]any, 0, len(view.Files))
@@ -222,6 +228,9 @@ func (p *Projector) InputList(view ports.InputListView) map[string]any {
 		}
 		if r.SourceRef != nil {
 			row["source_ref"] = r.SourceRef
+		}
+		if r.Repair != nil {
+			row["repair_source"] = r.Repair
 		}
 		items = append(items, row)
 	}
@@ -318,8 +327,10 @@ func (p *Projector) Evidence(view ports.EvidenceView) map[string]any {
 		keys = []string{"items", "next_cursor"}
 	case ports.EvidenceVersionDiff:
 		keys = []string{"before_tree", "after_tree", "run_id", "generation", "changes"}
+	case ports.EvidenceAttempts:
+		keys = []string{"items", "next_cursor"}
 	case ports.EvidenceDiff:
-		keys = []string{"base", "branch", "worktree_state", "summary", "files", "patch", "truncated", "patch_bytes"}
+		keys = []string{"base", "branch", "worktree_state", "summary", "files", "patch", "truncated", "patch_bytes", "attempt_diff"}
 	case ports.EvidenceExecution:
 		keys = []string{"run_id", "execution_policy", "execution_deadline", "inputs", "handoff"}
 	default:

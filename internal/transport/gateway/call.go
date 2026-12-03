@@ -549,7 +549,7 @@ func (g *Gateway) queryDiff(ctx context.Context, caller ports.Caller, args map[s
 	if g.Backend.Queries == nil {
 		return nil, missing("TaskQueries")
 	}
-	req := ports.DiffRequest{Target: targetFromArgs(args)}
+	req := ports.DiffRequest{Target: targetFromArgs(args), Attempt: attemptSelector(args)}
 	if v, ok := args["stat"].(bool); ok {
 		req.Stat = v
 	}
@@ -612,11 +612,21 @@ func (g *Gateway) queryReviews(ctx context.Context, caller ports.Caller, args ma
 	return g.presentReviews(page, req), nil
 }
 
+func attemptSelector(args map[string]any) *ports.AttemptSelector {
+	if n, ok := args["attempt"].(int64); ok {
+		return &ports.AttemptSelector{Run: ports.RunID(args["run_id"].(string)), Attempt: ports.Attempt(n)}
+	}
+	return nil
+}
+
 func (g *Gateway) queryEvidence(ctx context.Context, caller ports.Caller, args map[string]any) (any, error) {
 	if g.Backend.Queries == nil {
 		return nil, missing("TaskQueries")
 	}
-	req := ports.EvidenceRequest{Target: targetFromArgs(args), Timeline: validate.TimelineQuery(args)}
+	req := ports.EvidenceRequest{Target: targetFromArgs(args), Attempt: attemptSelector(args)}
+	if req.Attempt == nil {
+		req.Timeline = validate.TimelineQuery(args)
+	}
 	req.CheckID, _ = args["check_id"].(string)
 	if v, ok := args["wait_seconds"].(int64); ok {
 		req.CheckWaitSeconds = int(v)

@@ -187,6 +187,14 @@ func headEnv(ctx context.Context, wt ports.Worktree) (string, []string, error) {
 }
 
 func fingerprint(ctx context.Context, root string, links []string) (string, error) {
+	return fingerprintWithLimit(ctx, root, links, -1)
+}
+
+func fingerprintWithLimit(ctx context.Context, root string, links []string, limit int64) (string, error) {
+	fileLimit := limit
+	if limit >= 0 {
+		fileLimit++
+	}
 	env, err := checkoutEnv(ctx, root)
 	if err != nil {
 		return "", err
@@ -233,9 +241,12 @@ func fingerprint(ctx context.Context, root string, links []string) (string, erro
 		if err := checkUTF8(name); err != nil {
 			return "", err
 		}
-		file, err := readVisible(fd, name, -1)
+		file, err := readVisible(fd, name, fileLimit)
 		if err != nil {
 			return "", err
+		}
+		if file != nil && limit >= 0 && int64(len(file.data)) > limit {
+			return "", failure(ports.ErrArtifactTooLarge, "attempt product file exceeds the collection limit")
 		}
 		switch {
 		case file == nil:
@@ -292,7 +303,16 @@ type rawProduct struct {
 }
 
 func rawSnapshot(ctx context.Context, wt ports.Worktree, links []string, write bool, expected entries) (rawProduct, error) {
+	return collectRawSnapshot(ctx, wt, links, write, expected, false)
+}
+
+func collectRawSnapshot(ctx context.Context, wt ports.Worktree, links []string, write bool, expected entries, bounded bool) (rawProduct, error) {
 	var p rawProduct
+	var changedBytes int
+	var fileLimit int64 = -1
+	if bounded {
+		fileLimit = attemptFileBytes + 1
+	}
 	env, err := checkoutEnv(ctx, wt.Path)
 	if err != nil {
 		return p, err
@@ -362,26 +382,51 @@ func rawSnapshot(ctx context.Context, wt ports.Worktree, links []string, write b
 			}
 			continue
 		}
-		file, err := readVisible(fd, name, -1)
+		file, err := readVisible(fd, name, fileLimit)
 		if err != nil {
 			return p, err
 		}
 		stagedEntry := staged[name]
 		if file == nil || file.kind == unix.S_IFDIR {
-			if stagedEntry.mode == "160000" {
-				p.entries[name] = stagedEntry
-				rows = append(rows, [3]string{hex.EncodeToString([]byte(name)), stagedEntry.mode, stagedEntry.oid})
+			if stagedEntry.mode != "160000" {
+				continue
 			}
+			rows = append(rows, [3]string{hex.EncodeToString([]byte(name)), stagedEntry.mode, stagedEntry.oid})
+			gitlink := stagedEntry
+			if bounded {
+				// The publication fingerprint uses the index entry above.
+				// Attempt trees omit gitlinks whose checkout is absent.
+				if file == nil {
+					continue
+				}
+				gitlink, err = observedGitlink(ctx, filepath.Join(wt.Path, name), env, stagedEntry)
+				if err != nil {
+					return p, err
+				}
+				if gitlink.mode == "" {
+					continue
+				}
+			}
+			p.entries[name] = gitlink
 			continue
 		}
 		if file.kind != unix.S_IFREG && file.kind != unix.S_IFLNK {
 			return p, failure(ports.ErrHostGitFailed, "unsupported file type in product")
+		}
+		if bounded && len(file.data) > attemptFileBytes {
+			return p, failure(ports.ErrArtifactTooLarge, "attempt snapshot file exceeds the collection limit")
 		}
 		oid, err := rawOID(format, file.data)
 		if err != nil {
 			return p, err
 		}
 		current := entry{file.mode(), oid}
+		if bounded && original.oid != current.oid {
+			changedBytes += len(file.data)
+			if changedBytes > attemptSnapshotBytes {
+				return p, failure(ports.ErrArtifactTooLarge, "attempt snapshot exceeds the changed content limit")
+			}
+		}
 		p.entries[name] = current
 		rows = append(rows, [3]string{hex.EncodeToString([]byte(name)), current.mode, sha(file.data)})
 		if write && original.oid != current.oid {
@@ -400,6 +445,25 @@ func rawSnapshot(ctx context.Context, wt ports.Worktree, links []string, write b
 	}
 	p.id = ports.ProductID("product-" + sha(payload))
 	return p, nil
+}
+
+func observedGitlink(ctx context.Context, dir string, env []string, indexed entry) (entry, error) {
+	if _, err := os.Lstat(filepath.Join(dir, ".git")); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return entry{}, nil
+		}
+		return entry{}, err
+	}
+	// A blank prefix proves Git resolved HEAD at the submodule root.
+	head, err := gitText(ctx, dir, env, "rev-parse", "--show-prefix", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return entry{}, err
+	}
+	oid, atRoot := strings.CutPrefix(head, "\n")
+	if !atRoot || !oidPattern.MatchString(oid) || len(oid) != len(indexed.oid) {
+		return entry{}, failure(ports.ErrInvalidEvidence, "submodule HEAD could not be represented in the parent tree")
+	}
+	return entry{indexed.mode, oid}, nil
 }
 
 func (r *Repository) Snapshot(ctx context.Context, wt ports.Worktree) (ports.Product, error) {

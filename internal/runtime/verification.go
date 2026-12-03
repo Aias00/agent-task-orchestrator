@@ -77,6 +77,14 @@ func (r *execution) check(ctx context.Context, p ports.Product) (ports.Product, 
 		ids = append(ids, row.Proof.ReceiptID)
 	}
 	p.Run = r.binding
+	if !r.verificationOnly() {
+		p.ProducingAttempt = r.binding.Attempt
+	} else if old := r.task.Product; r.prep.Kind == ports.RunRecheck && old != nil && old.ID == p.ID && old.ProducingAttempt > 0 {
+		p.ProducingAttempt, p.ProducingRun = old.ProducingAttempt, old.ProducingRun
+		if p.ProducingRun == "" {
+			p.ProducingRun = old.Run.RunID
+		}
+	}
 	p.ChecksSHA256, err = contract.ProductChecksDigest(ids)
 	if err != nil {
 		return p, set, err
@@ -93,6 +101,12 @@ func (r *execution) check(ctx context.Context, p ports.Product) (ports.Product, 
 func productDocument(p ports.Product) (ports.JSONDocument, error) {
 	doc := map[string]any{"product_id": p.ID, "run_id": p.Run.RunID, "base": p.Base,
 		"branch": strings.TrimPrefix(p.Branch, "refs/heads/"), "checks_sha256": p.ChecksSHA256}
+	if p.ProducingAttempt > 0 {
+		doc["attempt"] = p.ProducingAttempt
+		if p.ProducingRun != "" {
+			doc["producing_run_id"] = p.ProducingRun
+		}
+	}
 	if p.InputRevision != nil && p.InputSHA256 != nil {
 		doc["task_input"] = map[string]any{"revision": *p.InputRevision, "sha256": *p.InputSHA256, "run_id": p.Run.RunID}
 	}

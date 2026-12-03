@@ -665,16 +665,36 @@ func bindEvidence(r ports.NodeEvidenceRequest) ports.NodeEvidenceRequest {
 }
 
 func (s Service) Diff(ctx context.Context, c ports.Caller, q ports.DiffRequest) (ports.DiffView, error) {
-	data, err := s.read(ctx, c, q.Target, "", ports.NodeEvidenceRequest{Operation: ports.OpDiff, Diff: &q})
+	b, p, ch, err := s.target(ctx, c, ports.OpDiff, q.Target, "")
+	if err != nil {
+		return ports.DiffView{}, err
+	}
+	data, err := s.readBound(ctx, b, p, ch, ports.NodeEvidenceRequest{Operation: ports.OpDiff, Diff: &q})
 	if err != nil {
 		return ports.DiffView{}, err
 	}
 	if data.Diff == nil {
 		return ports.DiffView{}, contract.Error(ports.ErrNodeProtocolError, nil)
 	}
+	if q.Attempt != nil && (data.Diff.Attempt == nil || !boundAttemptDiff(*data.Diff.Attempt, *q.Attempt, b, ch)) {
+		return ports.DiffView{}, contract.Error(ports.ErrBindingChanged, &b.ID)
+	}
 	data.Diff.Summary = publicDocument(data.Diff.Summary)
 	return *data.Diff, nil
 }
+func boundAttemptDiff(diff ports.AttemptDiff, sel ports.AttemptSelector, task ports.TaskBinding, child *ports.ChildSnapshot) bool {
+	if diff.Task != task.ID || diff.AttemptSelector != sel {
+		return false
+	}
+	if diff.CurrentProduct == "" {
+		return diff.CurrentRun == ""
+	}
+	if !contract.ValidID(string(diff.CurrentRun), "run") || !record.Equal(diff.Generation, task.Generation) {
+		return false
+	}
+	return child == nil || currentMemberAttempt(diff, *child)
+}
+
 func (s Service) Trace(ctx context.Context, c ports.Caller, q ports.TraceRequest) (ports.TraceView, error) {
 	binding, parent, child, err := s.target(ctx, c, ports.OpTrace, q.Target, "")
 	if err != nil {
@@ -773,6 +793,15 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 	}
 	if data.Evidence == nil || data.Evidence.Target.ID != b.ID {
 		return ports.EvidenceView{}, contract.Error(ports.ErrNodeProtocolError, nil)
+	}
+	if q.Attempt != nil {
+		var fields struct {
+			Diff *ports.AttemptDiff `json:"attempt_diff"`
+		}
+		if data.Evidence.Section != ports.EvidenceDiff || json.Unmarshal(data.Evidence.Document, &fields) != nil ||
+			fields.Diff == nil || !boundAttemptDiff(*fields.Diff, *q.Attempt, b, ch) {
+			return ports.EvidenceView{}, contract.Error(ports.ErrBindingChanged, &b.ID)
+		}
 	}
 	if section == string(ports.EvidenceVersionDiff) {
 		before, after, ok := presentation.AcceptanceDiffTrees(*ch)

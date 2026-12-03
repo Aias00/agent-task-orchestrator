@@ -118,7 +118,7 @@ func operationTable() []operation {
 			combine(child, object{"check_history": booleanRule, "overview": booleanRule, "result_key": keyRule}), "task_id"),
 		op(ports.OpTaskSurface, read, false, "Read task coordination and input coverage.",
 			combine(child, object{"details": booleanRule, "cursor": tracePage["cursor"]}), "task_id"),
-		op(ports.OpDiff, read, false, "Read bounded task changes.", combine(child, object{"stat": booleanRule}), "task_id"),
+		op(ports.OpDiff, read, false, "Read bounded task changes.", combine(child, object{"stat": booleanRule, "run_id": runIDRule, "attempt": intRule(1, math.MaxInt32)}), "task_id"),
 		op(ports.OpReviews, read, false, "Read paginated review history and cross-review responses.",
 			combine(child, tracePage, reviewIDs, object{"section": choice(reviewSections...)}), "task_id"),
 		op(ports.OpTrace, read, false, "Read recent task events or page forward by task event ID.",
@@ -157,9 +157,9 @@ func operationTable() []operation {
 			combine(mut, object{"commit": commitRule}), "task_id", "request_id", "commit"),
 		op(ports.OpEvidence, read, false, "Read authorized task evidence.",
 			combine(child, tracePage, timeline, reviewIDs, object{"section": choice("manifest", "history", "spec", "execution", "diff",
-				"reviews", "trace", "runtime", "usage", "incidents", "run_usage", "execution_timeline", "verification_plan", "dependency_preview", "version_diff", "checks"),
+				"reviews", "trace", "runtime", "usage", "incidents", "run_usage", "execution_timeline", "attempts", "verification_plan", "dependency_preview", "version_diff", "checks"),
 				"check_id": stringRule(1, 38, pattern(`check-[0-9a-f]{32}`)), "wait_seconds": intRule(0, ports.CheckWaitMaxSeconds),
-				"review_section": choice(reviewSections...), "stat": booleanRule, "check_history": booleanRule}), "task_id"),
+				"review_section": choice(reviewSections...), "stat": booleanRule, "check_history": booleanRule, "attempt": intRule(1, math.MaxInt32)}), "task_id"),
 	}
 }
 
