@@ -107,7 +107,7 @@ func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.No
 			return o.dispose(read, box, *c, ports.NoticeUnsupported, "INVALID_NOTICE_TARGET")
 		}
 		// The Store rechecks membership, origin and current exception inside Begin.
-	case ports.NoticeProgress, ports.NoticeCompletion, ports.NoticeFailure, ports.NoticeQuestion, ports.NoticeWatchdog:
+	case ports.NoticeProgress, ports.NoticeCompletion, ports.NoticeStopped, ports.NoticeFailure, ports.NoticeQuestion, ports.NoticeWatchdog:
 		if n.Origin.Kind != "codex" || n.Origin.SessionID == nil || *n.Origin.SessionID != *n.Target {
 			return o.dispose(read, box, *c, ports.NoticeUnsupported, "INVALID_NOTICE_TARGET")
 		}

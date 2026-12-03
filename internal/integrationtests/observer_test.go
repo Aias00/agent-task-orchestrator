@@ -154,6 +154,27 @@ func noticeFixture(t *testing.T, f *localFixture, kind ports.NoticeKind) (ports.
 	key := string(kind) + "-fixture"
 	var parents *sqlite.Parents
 	switch kind {
+	case ports.NoticeStopped:
+		f.seed(t, id, runOne, f.repo)
+		f.claim(t, id, runOne)
+		stop := ports.StopRequest{TaskID: id, ExpectedRun: pointer(runOne)}
+		_, err := f.store.RequestStop(f.ctx, stop)
+		must(t, err)
+		must(t, f.store.SettleStop(f.ctx, stop, ports.ProcessUnknown))
+		before, err := f.store.NoticeHistory(f.ctx, id)
+		must(t, err)
+		if len(before) != 0 {
+			t.Fatalf("unconfirmed stop queued %d notices", len(before))
+		}
+		must(t, f.store.SettleStop(f.ctx, stop, ports.ProcessExited))
+		must(t, f.store.SettleStop(f.ctx, stop, ports.ProcessExited))
+		after, err := f.store.NoticeHistory(f.ctx, id)
+		must(t, err)
+		if len(after) != 1 || after[0].Kind != kind || after[0].DedupeKey != "stopped:"+string(id)+":"+string(runOne) ||
+			!strings.Contains(after[0].Body, string(runOne)) {
+			t.Fatalf("expected one stop notice for run %s, got %+v", runOne, after)
+		}
+		return id, nil
 	case ports.NoticeParentBlocked, ports.NoticeParentInput:
 		p, before := seedParent(t, f)
 		child := before.Children[0]
@@ -230,7 +251,7 @@ func noticeFixture(t *testing.T, f *localFixture, kind ports.NoticeKind) (ports.
 
 func TestC09OutboxEffectFaultMatrix(t *testing.T) {
 	const receipt = "12345678-1234-4234-9234-123456789abd"
-	for _, kind := range []ports.NoticeKind{ports.NoticeCompletion, ports.NoticeFailure, ports.NoticeQuestion, ports.NoticeWatchdog, ports.NoticeParent, ports.NoticeParentBlocked, ports.NoticeParentInput} {
+	for _, kind := range []ports.NoticeKind{ports.NoticeCompletion, ports.NoticeStopped, ports.NoticeFailure, ports.NoticeQuestion, ports.NoticeWatchdog, ports.NoticeParent, ports.NoticeParentBlocked, ports.NoticeParentInput} {
 		for _, stage := range []string{"claim", "begin", "send", "finish", "success"} {
 			t.Run(string(kind)+"/"+stage, func(t *testing.T) {
 				f := newLocal(t)

@@ -120,6 +120,11 @@ Missing settings use the default. The Observer reads changes during sampling
 and delivery. Inspect the effective interval with `ato system notification-policy`.
 Global notification and repository mute settings also apply.
 
+When a local standalone task from a Codex session reaches `stopped`, ATO
+queues one stop notice for its originating session. The notice identifies
+the task and its run when one exists. Repeated STOP requests share the
+same notice. This also works with periodic summaries disabled.
+
 A standalone run's first summary is due after a full interval. Local and
 cluster parent authorities send one aggregate with passed and running child
 counts and final acceptance status while the parent is running. The parent

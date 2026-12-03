@@ -60,7 +60,7 @@ func noticeByID(ctx context.Context, tx *sql.Tx, id ports.NoticeID) (*noticeRow,
 
 func knownNotice(kind ports.NoticeKind) bool {
 	switch kind {
-	case ports.NoticeProgress, ports.NoticeCompletion, ports.NoticeFailure, ports.NoticeQuestion, ports.NoticeWatchdog, ports.NoticeParent, ports.NoticeParentBlocked, ports.NoticeParentInput:
+	case ports.NoticeProgress, ports.NoticeCompletion, ports.NoticeStopped, ports.NoticeFailure, ports.NoticeQuestion, ports.NoticeWatchdog, ports.NoticeParent, ports.NoticeParentBlocked, ports.NoticeParentInput:
 		return true
 	}
 	return false

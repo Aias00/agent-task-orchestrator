@@ -18,6 +18,7 @@ func (id DSHSessionID) Valid() bool { return dshSessionID.MatchString(string(id)
 const (
 	NoticeProgress      NoticeKind = "progress"
 	NoticeCompletion    NoticeKind = "completion"
+	NoticeStopped       NoticeKind = "stopped"
 	NoticeFailure       NoticeKind = "failure"
 	NoticeQuestion      NoticeKind = "question"
 	NoticeWatchdog      NoticeKind = "watchdog"
