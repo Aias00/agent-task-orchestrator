@@ -119,7 +119,7 @@ func (r *execution) repeatedPause(ctx context.Context, feedback *string) (bool, 
 	warning := fmt.Sprintf("Repeated issue (%s, no-progress streak %d/%d): %s. Resolve these issues with a substantive change before retrying.",
 		*m.RepeatedKind, m.Streak, m.MaxNoProgress, items)
 	*feedback += "\nWARNING: " + warning
-	if m.MaxNoProgress <= 0 || m.Streak < m.MaxNoProgress {
+	if !m.repeatedLimit() {
 		return false, nil
 	}
 	m.Category = "repeated_no_progress"
@@ -127,6 +127,10 @@ func (r *execution) repeatedPause(ctx context.Context, feedback *string) (bool, 
 		return true, err
 	}
 	return true, r.block(ctx, "REPEATED_NO_PROGRESS", bounded(warning, 4000))
+}
+
+func (s *retryTrack) repeatedLimit() bool {
+	return s.Streak > 0 && s.RepeatedKind != nil && s.MaxNoProgress > 0 && s.Streak >= s.MaxNoProgress
 }
 
 func (r *execution) stageDocument(state string) (ports.JSONDocument, error) {

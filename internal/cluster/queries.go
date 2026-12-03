@@ -153,6 +153,7 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		}
 		out.Execution.Environment = nil
 		out.Execution.CheckProgress = nil
+		out.Execution.Verification = record.Get[*ports.VerificationLedger](document, "verification_ledger")
 		out.Quota = nil
 		out.NodeAcceptanceSuggestions = nil
 		run := snapshotRunID(t)
@@ -383,6 +384,9 @@ func mergeNodeStatus(out, observed *ports.StatusView, local ports.TaskID, run po
 	}
 	out.Execution.Inputs = inputs
 	out.Execution.Environment = observed.Execution.Environment
+	if observed.Execution.Verification != nil {
+		out.Execution.Verification = observed.Execution.Verification
+	}
 	if progress := observed.Execution.CheckProgress; progress != nil {
 		bind := func(check *ports.CheckExecution) *ports.CheckExecution {
 			if check == nil || check.Task != local || check.Run != run || !record.Equal(check.Generation, generation) {

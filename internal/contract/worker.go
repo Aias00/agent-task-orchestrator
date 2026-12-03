@@ -14,7 +14,7 @@ var reviewerKinds = []string{"codex", "claude", "agy", "codex_acpx"}
 var efforts = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
 var sessionModes = []string{"fresh_only", "resume_if_supported", "require_resume"}
 var workerFields = []string{"objective", "scope", "authorization", "acceptance"}
-var workerOptional = []string{"agent", "model", "sandbox", "permissions", "max_attempts", "max_no_progress_rounds", "timeout_seconds", "memory", "commit_on_completion", "validation_scope", "quota_recovery"}
+var workerOptional = []string{"agent", "model", "sandbox", "permissions", "max_attempts", "max_no_progress_rounds", "timeout_seconds", "memory", "commit_on_completion", "validation_scope", "verification_policy", "quota_recovery"}
 
 func normalizeAgent(value any, reviewer bool) (ports.AgentSelection, object, error) {
 	var out ports.AgentSelection
@@ -133,6 +133,15 @@ func normalizeWorker(value any, stored bool) (ports.WorkerContract, object, erro
 			return out, nil, bad
 		}
 		out.CommitOnCompletion, doc["commit_on_completion"] = flag, flag
+	}
+	if v, exists := raw["verification_policy"]; exists {
+		policy, _ := v.(string)
+		switch ports.VerificationPolicy(policy) {
+		case ports.VerificationObserveV1, ports.VerificationFingerprintV1:
+			out.VerificationPolicy, doc["verification_policy"] = ports.VerificationPolicy(policy), policy
+		default:
+			return out, nil, ErrorDetail(invalidSpec, nil, "worker_contract.verification_policy must be observe_v1 or fingerprint_v1.")
+		}
 	}
 	sandbox, _ := fallback(raw, "sandbox", "workspace-write").(string)
 	if sandbox != string(ports.SandboxReadOnly) && sandbox != string(ports.SandboxWorkspaceWrite) {

@@ -82,6 +82,9 @@ func executionPhase(f ports.ExecutionPhaseFacts, openQuestion bool) (ports.Displ
 	case executionMemberPassed(f) || !member && state == "completed" && (f.Kind == ports.ParentTask || reason == ""):
 		return ports.PhasePassed, ports.ResponsibleNone, reason, ""
 	case state == "blocked" || state == "failed" || state == "completed" && !member && reason != "" || member && state == "integration_conflict":
+		if reason == ports.ErrVerificationEnvironment {
+			return ports.PhaseBlocked, ports.ResponsibleExecutionHost, reason, "Restore the host prerequisites and recheck the candidate"
+		}
 		if state == "integration_conflict" && f.ConflictRepair != nil && f.ConflictRepair.Reason != "" {
 			reason = f.ConflictRepair.Reason
 		}

@@ -1,0 +1,399 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"slices"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
+)
+
+var _ ports.VerificationDispositionTx = (*Local)(nil)
+var _ ports.VerificationLedgerReader = (*Local)(nil)
+var _ ports.VerificationRecoveryReader = (*Local)(nil)
+
+type verificationLedgerEvent struct {
+	disposition ports.VerificationDisposition
+	recheck     ports.VerificationRecheckEvidence
+}
+
+func loadVerificationEvents(ctx context.Context, tx *sql.Tx, id ports.TaskID) ([]verificationLedgerEvent, error) {
+	return readRows(ctx, tx, func(row scanner) (verificationLedgerEvent, error) {
+		var entry verificationLedgerEvent
+		var id ports.EventID
+		var kind, raw string
+		if err := row.Scan(&id, &kind, &raw); err != nil {
+			return entry, err
+		}
+		var err error
+		if kind == ports.VerificationDispositionEvent {
+			entry.disposition, err = record.Decode[ports.VerificationDisposition](raw)
+			entry.disposition.Event = id
+		} else {
+			entry.recheck, err = record.Decode[ports.VerificationRecheckEvidence](raw)
+			entry.recheck.Event = id
+		}
+		return entry, err
+	}, `SELECT id,kind,detail_json FROM events WHERE task_id=? AND kind IN (?,?) ORDER BY id`, id,
+		ports.VerificationDispositionEvent, ports.VerificationRecheckEvent)
+}
+
+func verificationIssues(events []verificationLedgerEvent) ([]ports.VerificationLedgerIssue, map[ports.VerificationIssueKey]int) {
+	issues := make([]ports.VerificationLedgerIssue, 0)
+	index := make(map[ports.VerificationIssueKey]int)
+	for _, entry := range events {
+		d := entry.disposition
+		for _, issue := range d.Issues {
+			value := ports.VerificationLedgerIssue{VerificationIssue: issue, Event: d.Event, Run: d.Run,
+				Product: d.Product, InputRevision: d.InputRevision}
+			i, exists := index[issue.VerificationIssueKey]
+			if exists {
+				issues[i] = value
+			} else {
+				index[issue.VerificationIssueKey] = len(issues)
+				issues = append(issues, value)
+			}
+		}
+		for _, key := range entry.recheck.Issues {
+			if i, ok := index[key]; ok {
+				issues[i].EnvironmentRechecks++
+			}
+		}
+	}
+	return issues, index
+}
+
+func (s *Local) ReadVerificationLedger(ctx context.Context, target ports.TaskBinding, history bool) (out *ports.VerificationLedger, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		t, err := s.task(ctx, tx, target.ID)
+		if err != nil {
+			return err
+		}
+		if !taskBindingMatches(t.Summary.Task, target) {
+			return record.Error(ports.ErrBindingChanged)
+		}
+		events, err := loadVerificationEvents(ctx, tx, target.ID)
+		if err != nil {
+			return err
+		}
+		if len(events) == 0 && t.Spec.Contract.VerificationPolicy == "" {
+			return nil
+		}
+		out = &ports.VerificationLedger{Policy: t.Spec.Contract.VerificationPolicy.Effective()}
+		pending, err := pendingVerificationEnvironment(ctx, tx, t)
+		if err != nil {
+			return err
+		}
+		if pending != nil {
+			out.EnvironmentCandidate = &pending.Product
+		}
+		out.Issues, _ = verificationIssues(events)
+		for _, entry := range events {
+			if d := entry.disposition; d.Event != 0 {
+				out.Latest = &d
+				if history {
+					out.History = append(out.History, d)
+				}
+			}
+			if history && entry.recheck.Event != 0 {
+				out.Rechecks = append(out.Rechecks, entry.recheck)
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
+func (s *Local) DecideVerification(ctx context.Context, req ports.VerificationDecision) (out ports.VerificationDisposition, err error) {
+	b := req.Run
+	err = s.write(ctx, func(tx *sql.Tx) error {
+		t, run, err := s.owned(ctx, tx, b, false)
+		if err != nil {
+			return err
+		}
+		if b.Attempt < 1 || run.Child != nil || !record.Equal(run.Binding.OwnerEpoch, b.OwnerEpoch) ||
+			!contract.ValidProduct(req.Product) || req.Guardrail == (req.Dispatch != nil) {
+			return record.Error(ports.ErrInvalidEvidence)
+		}
+		out = ports.VerificationDisposition{Run: b.RunID, Attempt: b.Attempt, Product: req.Product,
+			InputRevision: req.Input.Revision, Policy: t.Spec.Contract.VerificationPolicy.Effective()}
+		if err = s.verificationFailureEvidence(ctx, tx, req, &out); err != nil {
+			return err
+		}
+		events, err := loadVerificationEvents(ctx, tx, b.Task.ID)
+		if err != nil {
+			return err
+		}
+		for _, entry := range events {
+			prior := entry.disposition
+			if prior.Run == out.Run && prior.Attempt == out.Attempt {
+				if !record.Equal(prior.Dispatch, out.Dispatch) || !record.Equal(prior.Guardrail, out.Guardrail) || prior.Product != out.Product ||
+					prior.InputRevision != out.InputRevision {
+					return record.Error(ports.ErrRequestConflict)
+				}
+				out = prior
+				return nil
+			}
+		}
+		stage, err := record.Decode[record.Object](string(run.Stage))
+		if err != nil || record.Get[ports.Attempt](stage, "turn") != b.Attempt || record.Get[string](stage, "stage_id") != "verify" {
+			return record.Error(ports.ErrBindingChanged)
+		}
+		issues, index := verificationIssues(events)
+		for i, issue := range out.Issues {
+			if n, ok := index[issue.VerificationIssueKey]; ok {
+				out.Issues[i].AutoReworks = issues[n].AutoReworks
+				out.Issues[i].EnvironmentRechecks = issues[n].EnvironmentRechecks
+			}
+		}
+		failures := record.Get[int](stage, "verification_failures")
+		eligible := req.RepairEligible && failures+1 < max(1, t.Spec.Contract.MaxAttempts) && run.Kind != ports.RunRecheck &&
+			(run.Preparation == nil || !run.Preparation.VerificationOnly)
+		out.Action, out.Reason = verificationAction(out.Policy, eligible, out.Issues)
+		out.RepairAuthorized = out.Action == "worker_rework"
+		out.Responsible = "controller"
+		if out.Action == "host_recheck" {
+			out.Responsible = "execution_host"
+		}
+		if out.RepairAuthorized {
+			out.Responsible = "worker"
+			for i := range out.Issues {
+				out.Issues[i].AutoReworks++
+			}
+		}
+		ref, err := s.event(ctx, tx, b.Task.ID, &b.RunID, ports.VerificationDispositionEvent, out)
+		out.Event = ref.ID
+		return err
+	})
+	return out, err
+}
+
+func verificationAction(policy ports.VerificationPolicy, eligible bool, issues []ports.VerificationIssue) (string, string) {
+	if policy == ports.VerificationFingerprintV1 {
+		if slices.ContainsFunc(issues, func(i ports.VerificationIssue) bool { return i.Attribution == ports.VerificationHostEnvironment }) {
+			return "host_recheck", "structured_host_error"
+		}
+		if slices.ContainsFunc(issues, func(i ports.VerificationIssue) bool { return i.Attribution == ports.VerificationUnknown }) {
+			return "controller_review", "diagnosis_required"
+		}
+		if slices.ContainsFunc(issues, func(i ports.VerificationIssue) bool { return i.AutoReworks >= 1 }) {
+			return "controller_review", "fingerprint_rework_consumed"
+		}
+	}
+	if eligible {
+		return "worker_rework", "verification_retry_available"
+	}
+	return "controller_review", "verification_retry_unavailable"
+}
+
+func (s *Local) verificationFailureEvidence(ctx context.Context, tx *sql.Tx, req ports.VerificationDecision, d *ports.VerificationDisposition) error {
+	b := req.Run
+	if req.Guardrail {
+		var raw string
+		var id ports.EventID
+		err := tx.QueryRowContext(ctx, `SELECT id,detail_json FROM events WHERE task_id=? AND run_id=? AND kind='guardrail_violation'
+			AND json_extract(detail_json,'$.attempt')=? AND json_extract(detail_json,'$.product_id')=?
+			AND json_extract(detail_json,'$.input_revision')=? AND json_extract(detail_json,'$.input_sha256')=? ORDER BY id DESC LIMIT 1`,
+			b.Task.ID, b.RunID, b.Attempt, req.Product, req.Input.Revision, req.Input.Digest).Scan(&id, &raw)
+		if err != nil {
+			return err
+		}
+		doc, err := record.Decode[record.Object](raw)
+		if err != nil {
+			return err
+		}
+		violations := record.Get[[]task.GuardrailViolation](doc, "violations")
+		if len(violations) == 0 {
+			return record.Error(ports.ErrInvalidEvidence)
+		}
+		d.Guardrail = &id
+		for _, v := range violations {
+			signature, err := contract.Digest([]string{v.Rule, v.Path, v.Change})
+			if err != nil {
+				return err
+			}
+			issue, err := contract.GuardrailVerificationIssue(signature)
+			if err != nil {
+				return err
+			}
+			if !slices.ContainsFunc(d.Issues, func(other ports.VerificationIssue) bool {
+				return issue.VerificationIssueKey == other.VerificationIssueKey
+			}) {
+				d.Issues = append(d.Issues, issue)
+			}
+		}
+		return nil
+	}
+	ref := req.Dispatch
+	if ref.SourceInstance != s.instance || ref.TaskID != b.Task.ID || !record.Equal(ref.RunID, &b.RunID) {
+		return record.Error(ports.ErrBindingChanged)
+	}
+	var failure *ports.ErrorCode
+	err := tx.QueryRowContext(ctx, `SELECT json_extract(detail_json,'$.failure')
+		FROM events WHERE task_id=? AND run_id=? AND kind='checks_finished'
+		AND json_extract(detail_json,'$.passed')=0 AND json_extract(detail_json,'$.dispatch_id')=?
+		AND json_extract(detail_json,'$.attempt')=? AND json_extract(detail_json,'$.product_id')=?
+		AND json_extract(detail_json,'$.input_revision')=? AND json_extract(detail_json,'$.input_sha256')=?`,
+		b.Task.ID, b.RunID, ref.ID, b.Attempt, req.Product, req.Input.Revision, req.Input.Digest).Scan(&failure)
+	if err != nil {
+		return err
+	}
+	d.Dispatch = &ref.ID
+	if failure != nil {
+		issue, err := contract.CheckBatchVerificationIssue(*failure)
+		d.Issues = []ports.VerificationIssue{issue}
+		return err
+	}
+	rows, err := s.checkRows(ctx, tx, "SELECT "+checkFields+",0 FROM checks c WHERE c.task_id=? AND c.run_id=? AND c.attempt=? AND c.state='failed' ORDER BY c.id",
+		b.Task.ID, b.RunID, b.Attempt)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if row.Diagnostic == nil || !record.Equal(row.Proof.Binding.ProductID, &req.Product) {
+			return record.Error(ports.ErrInvalidEvidence)
+		}
+		issue, err := contract.CheckVerificationIssue(row)
+		if err != nil {
+			return err
+		}
+		d.Issues = append(d.Issues, issue)
+	}
+	if len(d.Issues) == 0 {
+		return record.Error(ports.ErrInvalidEvidence)
+	}
+	return nil
+}
+
+func pendingVerificationEnvironment(ctx context.Context, tx *sql.Tx, t taskRow) (*ports.VerificationDisposition, error) {
+	if t.Product == nil || t.Spec.Contract.VerificationPolicy != ports.VerificationFingerprintV1 {
+		return nil, nil
+	}
+	var id ports.EventID
+	var raw string
+	err := tx.QueryRowContext(ctx, `SELECT e.id,e.detail_json FROM events e
+		JOIN runs r ON r.id=e.run_id AND r.task_id=e.task_id
+		WHERE e.task_id=? AND e.kind=? AND r.error_code=? AND json_extract(e.detail_json,'$.product_id')=?
+		AND NOT EXISTS(SELECT 1 FROM events later WHERE later.task_id=e.task_id AND later.id>e.id
+			AND later.kind='checks_finished' AND json_extract(later.detail_json,'$.product_id')=?
+			AND json_extract(later.detail_json,'$.failure') IS NULL)
+		ORDER BY e.id DESC LIMIT 1`, t.Summary.Task.ID, ports.VerificationDispositionEvent,
+		ports.ErrVerificationEnvironment, t.Product.ID, t.Product.ID).Scan(&id, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	d, err := record.Decode[ports.VerificationDisposition](raw)
+	if err != nil {
+		return nil, err
+	}
+	if d.Action != "host_recheck" {
+		return nil, record.Error(ports.ErrInvalidEvidence)
+	}
+	d.Event = id
+	return &d, nil
+}
+
+func (s *Local) VerificationRecoveryCandidate(ctx context.Context, target ports.TaskBinding) (out *ports.ProductID, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		t, err := s.task(ctx, tx, target.ID)
+		if err != nil {
+			return err
+		}
+		if !taskBindingMatches(t.Summary.Task, target) {
+			return record.Error(ports.ErrBindingChanged)
+		}
+		d, err := pendingVerificationEnvironment(ctx, tx, t)
+		if d != nil {
+			out = &d.Product
+		}
+		return err
+	})
+	return out, err
+}
+
+func boundVerificationRecheck(ctx context.Context, tx *sql.Tx, b ports.RunBinding, product ports.ProductID) (bool, error) {
+	evidence, err := readVerificationRecheck(ctx, tx, b.Task.ID, b.RunID)
+	return evidence != nil && evidence.Product == product, err
+}
+
+func readVerificationRecheck(ctx context.Context, tx *sql.Tx, task ports.TaskID, run ports.RunID) (*ports.VerificationRecheckEvidence, error) {
+	var raw string
+	err := tx.QueryRowContext(ctx, `SELECT detail_json FROM events WHERE task_id=? AND run_id=? AND kind=? ORDER BY id DESC LIMIT 1`,
+		task, run, ports.VerificationRecheckEvent).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	evidence, err := record.Decode[ports.VerificationRecheckEvidence](raw)
+	return &evidence, err
+}
+
+// BindVerificationRecheck pins an environment recovery run and counts it once.
+func (s *Local) BindVerificationRecheck(ctx context.Context, b ports.RunBinding, product ports.ProductID) (bound bool, err error) {
+	err = s.write(ctx, func(tx *sql.Tx) error {
+		t, run, err := s.owned(ctx, tx, b, false)
+		if err != nil {
+			return err
+		}
+		if run.Kind != ports.RunRecheck || !record.Equal(run.Binding.OwnerEpoch, b.OwnerEpoch) {
+			return record.Error(ports.ErrBindingChanged)
+		}
+		prior, err := readVerificationRecheck(ctx, tx, b.Task.ID, b.RunID)
+		if err != nil {
+			return err
+		}
+		if prior != nil {
+			if prior.Product != product {
+				return record.Error(ports.ErrProductChanged)
+			}
+			bound = true
+			return nil
+		}
+		d, err := pendingVerificationEnvironment(ctx, tx, t)
+		if err != nil || d == nil {
+			return err
+		}
+		if d.Product != product {
+			return record.Error(ports.ErrProductChanged)
+		}
+		e := ports.VerificationRecheckEvidence{Product: product, Run: b.RunID, FailureEvent: d.Event}
+		failedRun, err := s.run(ctx, tx, t, d.Run)
+		if err != nil {
+			return err
+		}
+		if failedRun.Kind != ports.RunRecheck {
+			e.WorkerRun, e.WorkerAttempt = d.Run, d.Attempt
+		} else {
+			source, err := readVerificationRecheck(ctx, tx, b.Task.ID, d.Run)
+			if err != nil {
+				return err
+			}
+			if source != nil && source.Product == product {
+				e.WorkerRun, e.WorkerAttempt = source.WorkerRun, source.WorkerAttempt
+			}
+		}
+		for _, issue := range d.Issues {
+			if issue.Attribution == ports.VerificationHostEnvironment {
+				e.Issues = append(e.Issues, issue.VerificationIssueKey)
+			}
+		}
+		if len(e.Issues) == 0 {
+			return record.Error(ports.ErrInvalidEvidence)
+		}
+		if _, err = s.event(ctx, tx, b.Task.ID, &b.RunID, ports.VerificationRecheckEvent, e); err != nil {
+			return err
+		}
+		bound = true
+		return nil
+	})
+	return bound, err
+}

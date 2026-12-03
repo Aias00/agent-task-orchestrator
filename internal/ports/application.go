@@ -352,7 +352,8 @@ type StatusView struct {
 }
 
 type ExecutionView struct {
-	CheckProgress *CheckProgress `json:",omitempty"`
+	CheckProgress *CheckProgress      `json:",omitempty"`
+	Verification  *VerificationLedger `json:",omitempty"`
 	Policy        string
 	Source        string
 	At            *time.Time

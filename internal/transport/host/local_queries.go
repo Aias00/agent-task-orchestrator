@@ -540,6 +540,10 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 		}
 	}
 	view.Checks, view.Criteria = checks, criteria
+	view.Execution.Verification, err = q.Store.ReadVerificationLedger(ctx, row.Summary.Task, req.CheckHistory)
+	if err != nil {
+		return ports.StatusView{}, err
+	}
 	if req.VerifyRequirementProduct && view.Execution.Explanation.State != "unknown" {
 		view.RequirementProduct = q.requirementProduct(ctx, row, run)
 	}

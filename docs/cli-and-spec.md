@@ -197,6 +197,20 @@ neither failure budget. Exhausted command checks and failed rechecks settle as
 `blocked` with reason `CHECKS_FAILED`. Status keeps the product, latest receipts,
 and a recovery command. The existing failure notification policy applies.
 
+Set `worker_contract.verification_policy` to `fingerprint_v1` when freezing a task
+to enable one automatic rework per verification fingerprint across resumes.
+The current run must also have remaining `verification_failures` capacity.
+`observe_v1` shows attribution and records dispositions while using the existing
+retry rules. Omitting the field has the same behavior and preserves the
+original canonical document and digest.
+
+Under `fingerprint_v1`, a structured launch failure from the execution host,
+such as a missing check command on its PATH, blocks with
+`VERIFICATION_ENVIRONMENT`. Restore the prerequisite and use `recheck` on the
+retained candidate. These rechecks count separately from worker rework.
+An ambiguous invocation can run one auxiliary probe of the same frozen argv
+on the candidate. The original receipt determines the acceptance result.
+
 Optional `worker_contract.max_no_progress_rounds` defaults at runtime to **2**
 (integer range **1..10**). Omission adds no field to the normalized contract,
 preserving the existing canonical spec and digest. The first failure or blocker
@@ -211,7 +225,7 @@ trace event, and a failure notice. If command checks reach their repair cap on
 the same turn, they settle with `CHECKS_FAILED`. Inspect the issue before resuming.
 
 `stage` exposes the category (`implement`, `execution_failure`, `review_rework`,
-`verification_repair`, or `repeated_no_progress`), monotonic `turn`/`attempts`,
+`verification_repair`, `verification_environment`, or `repeated_no_progress`), monotonic `turn`/`attempts`,
 independent counters and limits, `progress_made`, `repeated_kind`, and
 `repeated_items`. Runtime directories use `attempt-{turn}` across all cycles.
 Watchdog's advisory `EXECUTION_FAILURE_RETRY` signals repeated execution failures;
@@ -275,6 +289,14 @@ The latest recorded `checks` round can describe an earlier run or product.
 Use `criterion_evidence` to confirm which receipts apply to the current product
 and frozen criteria. Review the execution-host diagnostic when a check could
 not start. [Worker handoff and host validation](host-validation-handoff.md)
+
+`verification_ledger` reports the policy, the most recent recorded disposition,
+and per-fingerprint evidence and counters. Each disposition records the
+candidate, input revision, run and verification attempt. Its issues include
+the attribution, responsible party, basis, and available receipt references.
+`ato status TASK_ID --check-history` includes disposition history and environment
+recheck references. The execution host owns the ledger. Cluster status can
+display the last reported ledger from the controller's status snapshot.
 
 Use a manual item for a result that must come from another platform. In this
 example, `completed` describes execution and Ubuntu still needs verification.
