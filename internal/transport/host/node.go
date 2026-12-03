@@ -138,6 +138,7 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 	if err = observation(node.Binding).Bind(ctx, authority, c.Boundary.Repositories, c.Token); err != nil {
 		return nil, errors.Join(err, closeAll())
 	}
+	node.BoardObservations = s.Local.BoardObservations
 	s.Node = node
 	s.Runtime.Node = &node.Binding
 	s.App.RejectMaterial = materialGuard(c.Boundary.CredentialNames, protected...)

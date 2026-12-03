@@ -73,6 +73,18 @@ func (s Service) ActionItems(ctx context.Context, c ports.Caller, req ports.Acti
 		return out, err
 	}
 	s.finishActionItems(ctx, &view)
+	if req.QuestionsOnly {
+		view.items, err = task.AnswerableActionItems(view.items, func(id ports.TaskID) (bool, error) {
+			_, err := s.authorize(ctx, c, ports.OpAnswer, &ports.TaskTarget{TaskID: id}, req.Repo, req.Node)
+			if missing(err) || errorCode(err) == ports.ErrForbidden {
+				return false, nil
+			}
+			return err == nil, err
+		})
+		if err != nil {
+			return out, err
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return out, err
 	}

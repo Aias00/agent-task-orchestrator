@@ -15,7 +15,7 @@ import (
 
 // Native input grants are private coordination records that may be deleted by
 // the writer. The public timeline and its anchors use the durable event ledger.
-const timelineEventRows = ` FROM events WHERE task_id=? AND kind<>'native_input_grant'`
+const timelineEventRows = ` FROM events WHERE task_id=? AND kind NOT IN ('native_input_grant','execution_board_phase')`
 
 const timelineCursorLifetime = 24 * time.Hour
 

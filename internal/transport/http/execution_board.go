@@ -1,0 +1,205 @@
+package http
+
+import (
+	"encoding/json"
+	"mime"
+	"net/http"
+	"path"
+	"strings"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
+)
+
+const boardPath = workbenchPath + "/board"
+const workbenchAPIPath = workbenchPath + "/api/v1/"
+const boardCSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+
+var executionBoardRoute = catalog.Route{Method: http.MethodGet, Path: "/api/v1/execution-board", Operation: ports.OpExecutionBoard}
+
+func boardTaskOperation(op ports.Operation, actions bool) bool {
+	switch op {
+	case ports.OpExecutionBoard, ports.OpBoardNotificationRead, ports.OpStatus, ports.OpInbox, ports.OpTrace, ports.OpEvidence,
+		ports.OpDiff, ports.OpReviews, ports.OpActionItems, ports.OpInputList, ports.OpDecisionReceipt, catalog.ViewList, catalog.ViewSave:
+		return true
+	case ports.OpAnswer, ports.OpResume, ports.OpStop, ports.OpInputAdd, ports.OpValidate:
+		return actions
+	}
+	return false
+}
+
+func (b *taskBrowser) serveBoard(w http.ResponseWriter, r *http.Request) {
+	cfg := b.service.requestConfig(r.Context())
+	if !cfg.ExecutionBoardEnabled {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Security-Policy", boardCSP)
+	// Browsers serialize the Origin of a same-origin form POST as null when
+	// the page uses no-referrer. Keep external referrers suppressed while
+	// allowing the login form to satisfy the existing strict Origin check.
+	w.Header().Set("Referrer-Policy", "same-origin")
+	w.Header().Add("Vary", "Cookie")
+	relative := strings.TrimPrefix(r.URL.Path, boardPath+"/")
+	asset := strings.HasPrefix(relative, "assets/")
+	p, session := b.principal(r, "")
+	page := r.URL.Path == boardPath || relative == "" || path.Clean("/"+relative) == "/"+relative &&
+		!strings.Contains(relative, ".") && !strings.Contains(relative, "\\") && relative != "assets" &&
+		relative != "api" && !strings.HasPrefix(relative, "api/")
+	if asset && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		if p.Name == "" {
+			http.NotFound(w, r)
+			return
+		}
+		b.service.ExecutionBoardAssets.serve(w, r, relative)
+		return
+	}
+	if !page || r.Method != http.MethodPost && !boardNavigation(r, r.URL.Path == boardPath || relative == "") {
+		http.NotFound(w, r)
+		return
+	}
+	mount := b.basePath + boardPath + "/"
+	status, message := http.StatusOK, ""
+	switch r.Method {
+	case http.MethodPost:
+		if !isFormURLEncoded(r) {
+			http.Error(w, "Bad request", http.StatusBadRequest)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, min(cfg.MaxBodyBytes, 32<<10))
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "Bad request", http.StatusBadRequest)
+			return
+		}
+		secure := strings.HasPrefix(r.Header.Get("Origin"), "https://")
+		switch r.PostForm.Get("action") {
+		case "login":
+			loggedIn, err := b.authenticate(r.Context(), r.PostForm.Get("credential"))
+			if err != nil {
+				status, message = http.StatusUnauthorized, "个人凭据无效。"
+				p = auth.Principal{}
+				break
+			}
+			if !b.login(w, loggedIn, secure) {
+				http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			b.revoke(session)
+		case "logout":
+			b.logout(w, session, secure)
+		default:
+			http.Error(w, "Bad request", http.StatusBadRequest)
+			return
+		}
+		if status == http.StatusOK {
+			target := b.basePath + r.URL.EscapedPath()
+			if r.URL.RawQuery != "" {
+				target += "?" + r.URL.RawQuery
+			}
+			http.Redirect(w, r, target, http.StatusSeeOther)
+			return
+		}
+	case http.MethodGet, http.MethodHead:
+		if p.Name == "" {
+			status = http.StatusUnauthorized
+		}
+	default:
+		w.Header().Set("Allow", "GET, HEAD, POST")
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	view := struct {
+		Mount, API, Entry, Message string
+		Preload, CSS               []string
+		Actions                    bool
+		ReadViews, SaveViews       bool
+		Validate                   bool
+	}{
+		Mount: mount, API: b.basePath + workbenchAPIPath, Message: message, Actions: cfg.ExecutionBoardActions,
+		ReadViews: b.service.Gateway.Backend.Projects != nil && p.HasScope(catalog.ViewList),
+		SaveViews: b.service.Gateway.Backend.Projects != nil && p.HasScope(catalog.ViewSave),
+		Validate:  cfg.ExecutionBoardActions && p.HasScope(ports.OpValidate) && b.service.Ops[ports.OpValidate].Operation != "",
+	}
+	if status == http.StatusOK {
+		assets := b.service.ExecutionBoardAssets
+		if assets == nil {
+			http.Error(w, "Execution board release unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		view.Entry, view.Preload, view.CSS = assets.entry, assets.preload, assets.css
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	if r.Method != http.MethodHead {
+		_ = boardPage.Execute(w, view)
+	}
+}
+
+func boardNavigation(r *http.Request, root bool) bool {
+	if mode := r.Header.Get("Sec-Fetch-Mode"); mode != "" {
+		return mode == "navigate"
+	}
+	accept := r.Header.Get("Accept")
+	if root && accept == "" {
+		return true
+	}
+	for media := range strings.SplitSeq(accept, ",") {
+		kind, params, err := mime.ParseMediaType(strings.TrimSpace(media))
+		if err == nil && kind == "text/html" && params["q"] != "0" {
+			return true
+		}
+	}
+	return false
+}
+
+// Reserve the response order before reading the snapshot. The counter is local
+// to the HTTP service. Cache validators ignore it and the ingress attempt ID.
+func (s *Service) nextBoardSequence() ports.Revision {
+	now := time.Now().UnixMicro()
+	for {
+		last := s.boardSequence.Load()
+		next := max(now, last+1)
+		if s.boardSequence.CompareAndSwap(last, next) {
+			return ports.Revision(next)
+		}
+	}
+}
+
+func (s *Service) writeExecutionBoard(w http.ResponseWriter, r *http.Request, caller ports.Caller, args map[string]any, res envelope.Result, sequence ports.Revision) int {
+	query, err := validate.ExecutionBoardQuery(args)
+	var page ports.ExecutionBoardPage
+	if err != nil || json.Unmarshal(res.Data, &page) != nil {
+		write(w, envelope.Fail(ports.ErrInternal, "", nil))
+		return http.StatusInternalServerError
+	}
+	cfg := s.requestConfig(r.Context())
+	page.Sequence = 0
+	payload, _ := json.Marshal(page)
+	identity, _ := json.Marshal([]any{caller.Authority, caller.Principal, cfg.Generation(), query, contract.SHA256(payload)})
+	etag := `"` + string(contract.SHA256(identity)) + `"`
+	// A policy published during the read invalidates the in-flight response.
+	if s.currentConfig().Generation() != cfg.Generation() {
+		write(w, envelope.Fail(ports.ErrStaleRequest, "", nil))
+		return http.StatusConflict
+	}
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "private, no-cache")
+	for _, header := range r.Header.Values("If-None-Match") {
+		for token := range strings.SplitSeq(header, ",") {
+			token = strings.TrimSpace(token)
+			if strings.TrimPrefix(token, "W/") == etag {
+				w.WriteHeader(http.StatusNotModified)
+				return http.StatusNotModified
+			}
+		}
+	}
+	page.Sequence = sequence
+	res.Data, _ = json.Marshal(page)
+	writeEnvelopeBody(w, res, http.StatusOK)
+	return http.StatusOK
+}

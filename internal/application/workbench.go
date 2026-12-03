@@ -280,6 +280,24 @@ func (a *Projects) SaveView(ctx context.Context, c ports.Caller, key ports.Reque
 		!slices.Contains([]string{"list", "board", "dependencies"}, v.Layout) {
 		return out, api(ports.ErrUsage)
 	}
+	if e := v.Execution; e != nil {
+		if v.Layout == "dependencies" || !validText(e.Search, 512, false) ||
+			!slices.Contains([]string{"board", "inbox", "standalone"}, e.View) ||
+			!slices.Contains([]string{"parent", "none"}, e.GroupBy) ||
+			!slices.Contains([]string{"authority", "title", "recent"}, e.Sort) ||
+			e.DisplayPhase != "" && !contract.ValidToken(string(e.DisplayPhase)) ||
+			e.Responsible != "" && !contract.ValidToken(string(e.Responsible)) ||
+			e.Node != "" && !contract.ValidAlias(string(e.Node)) {
+			return out, api(ports.ErrUsage)
+		}
+		seen := map[string]bool{}
+		for _, property := range e.Properties {
+			if seen[property] || !slices.Contains([]string{"id", "project", "node", "responsible"}, property) {
+				return out, api(ports.ErrUsage)
+			}
+			seen[property] = true
+		}
+	}
 	err = writeProject(ctx, a.Repository, v.Project, func(tx ports.ProjectWriteTx) error {
 		if err := a.projectRole(tx, c, v.Project, ports.IssueRead); err != nil {
 			return err

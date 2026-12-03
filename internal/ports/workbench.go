@@ -66,14 +66,30 @@ type IssueTemplate struct {
 }
 
 type SavedIssueView struct {
-	ID       string      `json:"id"`
-	Project  ProjectID   `json:"project_id"`
-	Revision Revision    `json:"revision"`
-	Name     string      `json:"name"`
-	Layout   string      `json:"layout"`
-	Search   string      `json:"search,omitempty"`
-	Stage    IssueStage  `json:"stage,omitempty"`
-	Assignee PrincipalID `json:"assignee,omitempty"`
+	ID        string              `json:"id"`
+	Project   ProjectID           `json:"project_id"`
+	Revision  Revision            `json:"revision"`
+	Name      string              `json:"name"`
+	Layout    string              `json:"layout"`
+	Search    string              `json:"search,omitempty"`
+	Stage     IssueStage          `json:"stage,omitempty"`
+	Assignee  PrincipalID         `json:"assignee,omitempty"`
+	Execution *SavedExecutionView `json:"execution,omitempty"`
+}
+
+// SavedExecutionView augments a personal project view with execution filters
+// and presentation preferences. The outer issue fields retain their meaning.
+type SavedExecutionView struct {
+	View         string               `json:"view"`
+	Search       string               `json:"search,omitempty"`
+	DisplayPhase DisplayPhase         `json:"display_phase,omitempty"`
+	Responsible  ExecutionResponsible `json:"responsible,omitempty"`
+	Node         NodeID               `json:"node,omitempty"`
+	AssignedToMe bool                 `json:"assigned_to_me,omitempty"`
+	GroupBy      string               `json:"group_by"`
+	Sort         string               `json:"sort"`
+	Properties   []string             `json:"properties"`
+	HidePassed   bool                 `json:"hide_passed"`
 }
 
 type IssueInboxItem struct {

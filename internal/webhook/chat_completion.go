@@ -20,6 +20,9 @@ func (s *store) dueCompletion(ctx context.Context, now time.Time) (completionWat
 		j.chat_id,j.sender_id,j.direct,j.chat_scope,j.repo,j.task_id,j.admitted_at
 		FROM jobs j LEFT JOIN jobs draft ON draft.kind='project_choice' AND draft.state='chosen' AND draft.explicit_id=j.key
 		WHERE j.completion_state='pending' AND j.next_at<=? AND j.reply_state NOT IN ('pending','in_flight')
+		AND NOT EXISTS (SELECT 1 FROM feishu_notice_receipts r WHERE r.task_id=j.task_id
+			AND r.target=j.tenant||'/'||j.app||'/'||CASE WHEN j.direct=1 THEN j.sender_id ELSE j.chat_id END
+			AND r.state IN ('uncertain','confirm_pending','sent') AND r.kind IN ('completed','stopped','failed'))
 		ORDER BY j.next_at,j.key LIMIT 1`, now.UnixMilli()).
 		Scan(&c.key, &c.provider, &c.tenant, &c.app, &c.id, &c.chat, &c.sender, &c.direct, &c.scope, &c.repo, &c.taskID, &c.admittedAt)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -29,6 +32,9 @@ func (s *store) dueCompletion(ctx context.Context, now time.Time) (completionWat
 }
 
 func (w chatWorker) stepCompletion(ctx context.Context) (bool, error) {
+	if w.cfg.notificationOutbox {
+		return false, nil
+	}
 	c, err := w.store.dueCompletion(ctx, w.now())
 	if err != nil || c.key == "" {
 		return false, err

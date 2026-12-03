@@ -247,9 +247,18 @@ type CheckInvocation struct {
 }
 
 type CheckDiagnostic struct {
-	CommandIndex int       `json:"command_index"`
-	Code         ErrorCode `json:"code"`
-	ExitCode     int       `json:"returncode"`
+	CommandIndex int                `json:"command_index"`
+	Code         ErrorCode          `json:"code"`
+	ExitCode     int                `json:"returncode"`
+	FailureIDs   []string           `json:"failure_ids,omitempty"`
+	OutputSHA256 SHA256             `json:"failure_output_sha256,omitempty"`
+	Probe        *CheckFailureProbe `json:"diagnostic_probe,omitempty"`
+}
+
+type CheckFailureProbe struct {
+	Code     ErrorCode `json:"code"`
+	ExitCode *int      `json:"returncode,omitempty"`
+	Result   string    `json:"result"`
 }
 
 type CheckReceipt struct {

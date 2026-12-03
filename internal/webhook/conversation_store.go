@@ -14,6 +14,8 @@ type control struct {
 	message
 	key, repo, state, taskID string
 	admittedAt               int64
+	association, inputID     string
+	inputRevision            ports.Revision
 	project                  ports.ProjectID
 	node                     string
 }
@@ -22,11 +24,12 @@ func (s *store) dueControl(ctx context.Context, now time.Time) (control, error) 
 	var c control
 	err := s.db.QueryRowContext(ctx, `
 SELECT key,provider,tenant,app,message_id,chat_id,sender_id,kind,repo,parent_id,root_id,explicit_id,direct,
-       request,state,task_id,admitted_at,project_id,route_node
+       request,state,task_id,admitted_at,project_id,route_node,conversation_id,association_id,input_receipt_id,input_receipt_revision
 FROM jobs WHERE kind<>'' AND kind<>'chat' AND state IN ('pending','in_flight') AND next_at<=?
+AND ((kind<>'followup' AND association_id IN ('','none')) OR conversation_id='' OR `+feishuPreviousActive+`)
 ORDER BY next_at,admitted_at,key LIMIT 1`, now.UnixMilli()).Scan(&c.key, &c.provider, &c.tenant, &c.app,
 		&c.id, &c.chat, &c.sender, &c.kind, &c.repo, &c.parent, &c.root, &c.target, &c.direct,
-		&c.material, &c.state, &c.taskID, &c.admittedAt, &c.project, &c.node)
+		&c.material, &c.state, &c.taskID, &c.admittedAt, &c.project, &c.node, &c.conversation, &c.association, &c.inputID, &c.inputRevision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return control{}, nil
 	}
@@ -122,13 +125,13 @@ WHERE key=? AND state=? AND (task_id='' OR task_id=?)`, c.taskID, now.UnixMilli(
 
 func (s *store) finishControl(ctx context.Context, c control, result controlResult, now time.Time) error {
 	replyState := ""
-	if result.text != "" || result.code == "status_surface" {
+	if result.text != "" || result.code == "status_surface" || result.code == "followup_status" {
 		replyState = pending
 	}
 	written, err := s.db.ExecContext(ctx, `
-UPDATE jobs SET state=?,outcome=?,task_id=?,ambiguous=?,request=X'',reply_state=?,reply_text=?,updated_at=?
+UPDATE jobs SET state=?,outcome=?,task_id=?,ambiguous=?,request=X'',reply_state=?,reply_text=?,updated_at=?,input_receipt_id=?,input_receipt_revision=?
 WHERE key=? AND state=?`, result.state, result.code, c.taskID, result.state == uncertain,
-		replyState, result.text, now.UnixMilli(), c.key, c.state)
+		replyState, result.text, now.UnixMilli(), c.inputID, c.inputRevision, c.key, c.state)
 	return expectOne(written, err)
 }
 
@@ -136,6 +139,8 @@ type replyIntent struct {
 	message
 	key, repo, text, taskID, outcome string
 	chatScope                        string
+	association, inputID, kind       string
+	inputRevision                    ports.Revision
 	project                          ports.ProjectID
 	node                             string
 }
@@ -144,9 +149,10 @@ func (s *store) dueReply(ctx context.Context) (replyIntent, error) {
 	var r replyIntent
 	err := s.db.QueryRowContext(ctx, `
 SELECT key,provider,tenant,app,message_id,chat_id,sender_id,direct,repo,reply_text,task_id,outcome,project_id,route_node,
-       CASE WHEN chat_prompt<>'' OR kind='chat_completion' THEN chat_scope ELSE '' END
+       CASE WHEN chat_prompt<>'' OR kind='chat_completion' THEN chat_scope ELSE '' END, kind,
+       conversation_id, association_id, input_receipt_id, input_receipt_revision
 FROM jobs WHERE reply_state='pending' ORDER BY updated_at,key LIMIT 1`).Scan(&r.key, &r.provider, &r.tenant,
-		&r.app, &r.id, &r.chat, &r.sender, &r.direct, &r.repo, &r.text, &r.taskID, &r.outcome, &r.project, &r.node, &r.chatScope)
+		&r.app, &r.id, &r.chat, &r.sender, &r.direct, &r.repo, &r.text, &r.taskID, &r.outcome, &r.project, &r.node, &r.chatScope, &r.kind, &r.conversation, &r.association, &r.inputID, &r.inputRevision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return replyIntent{}, nil
 	}

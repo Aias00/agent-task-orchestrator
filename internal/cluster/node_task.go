@@ -3,6 +3,7 @@ package cluster
 import (
 	"context"
 	"encoding/json"
+	"sync"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -48,6 +49,9 @@ type Node struct {
 	Codec             ports.ContractCodec
 	Repositories      map[ports.RepoAlias]ports.Repository
 	Observation       func(context.Context) (ports.NodeObservation, error)
+	BoardObservations func(context.Context, ports.TaskID) ([]ports.BoardObservation, error)
+	boardAfter        ports.TaskID
+	boardMu           sync.Mutex
 	ValidatePlacement func(context.Context, ports.FrozenSpec, bool) error
 	Parent            *ParentNode
 }

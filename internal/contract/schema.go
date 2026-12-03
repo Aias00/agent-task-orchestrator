@@ -28,8 +28,11 @@ func submissionSchema(cluster bool) object {
 		"covers_parent": combine(arrayRule(memberRule, 1, 64), object{"uniqueItems": true}),
 	})
 	parentWorker := withCriterionProperties(dagWorker, object{"final_only": object{"type": "boolean", "const": true}})
+	consumption := schema(object{"child_key": memberRule, "deliverable": memberRule}, "child_key", "deliverable")
 	childProps := object{"child_key": memberRule, "depends_on": combine(arrayRule(memberRule, 0, 64), object{"uniqueItems": true}),
-		"worker_contract": childWorker, "reviewer": fields["reviewer"]}
+		"worker_contract": childWorker, "reviewer": fields["reviewer"],
+		"deliverables": combine(arrayRule(memberRule, 0, 64), object{"uniqueItems": true}),
+		"consumes":     combine(arrayRule(consumption, 0, 64), object{"uniqueItems": true})}
 	childReq := []string{"child_key", "depends_on", "worker_contract"}
 	parentProps := object{"schema_version": fields["schema_version"], "repo": fields["repo"], "base_ref": fields["base_ref"],
 		"worker_contract": parentWorker, "reviewer": fields["reviewer"], "guardrails": fields["guardrails"],
@@ -85,7 +88,8 @@ func specProperties() object {
 		"permissions": perms, "commit_on_completion": defaultRule(booleanRule, false),
 		"max_attempts": defaultRule(intRule(1, 10), 3), "max_no_progress_rounds": defaultRule(intRule(1, 10), 2),
 		"quota_recovery": booleanRule, "validation_scope": choice(string(ports.ValidationFocused), string(ports.ValidationFull)),
-		"timeout_seconds": legacyTimeoutRule, "memory": object{"deprecated": true}}, workerFields...)
+		"verification_policy": choice(string(ports.VerificationObserveV1), string(ports.VerificationFingerprintV1)),
+		"timeout_seconds":     legacyTimeoutRule, "memory": object{"deprecated": true}}, workerFields...)
 	pathRule := stringRule(1, 1024, relativePathPattern)
 	guardPath := stringRule(1, 1025, relativePathPattern[:len(relativePathPattern)-1]+"/?$")
 	guardPaths := combine(defaultRule(arrayRule(guardPath, 0, 128), []string{}), object{"uniqueItems": true})

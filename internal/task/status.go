@@ -11,33 +11,34 @@ import (
 // StatusFacts carries authorized observations used by the shared status view.
 // A stale remote sample may retain its reported state and must mark Current false.
 type StatusFacts struct {
-	Task               ports.TaskSummary
-	RunID              *ports.RunID
-	ReportedState      string
-	HasExecution       bool
-	Stop               bool
-	Current            bool
-	AuthorityIdle      bool
-	Source             string
-	ObservedAt         *time.Time
-	StageID            string
-	NoProgressStreak   int
-	PublicationSealed  bool
-	OpenQuestions      int
-	QuestionsKnown     bool
-	Recoverable        bool
-	BlockedBy          []string
-	Dependencies       []ports.DependencyExplanation
-	Inputs             ports.InputProgress
-	Criteria           []ports.CriterionEvidence
-	ExplicitManual     bool
-	HumanReceipt       bool
-	ReviewerConfigured *bool
-	ApprovalUsable     bool
-	CurrentReview      bool
-	ReviewVerdict      string
-	AuthWitness        string
-	AuthRef            *ports.EventRef
+	Task                    ports.TaskSummary
+	RunID                   *ports.RunID
+	ReportedState           string
+	HasExecution            bool
+	Stop                    bool
+	Current                 bool
+	AuthorityIdle           bool
+	Source                  string
+	ObservedAt              *time.Time
+	StageID                 string
+	NoProgressStreak        int
+	PublicationSealed       bool
+	OpenQuestions           int
+	QuestionsKnown          bool
+	Recoverable             bool
+	BlockedBy               []string
+	Dependencies            []ports.DependencyExplanation
+	Inputs                  ports.InputProgress
+	Criteria                []ports.CriterionEvidence
+	ExplicitManual          bool
+	HumanReceipt            bool
+	ReviewerConfigured      *bool
+	ApprovalUsable          bool
+	CurrentReview           bool
+	ReviewVerdict           string
+	AuthWitness             string
+	AuthRef                 *ports.EventRef
+	VerificationResponsible string
 }
 
 type StatusExplanation struct {
@@ -138,8 +139,13 @@ func Explain(f StatusFacts) StatusExplanation {
 		}
 	case f.StageID == "host_finalization":
 		phase, responsible = "finalization", "execution_host"
+	case raw == string(ports.ErrVerificationEnvironment):
+		phase, responsible = "host_checks", "execution_host"
+		if idle {
+			actions = append(actions, "recheck")
+		}
 	case f.StageID == "verify" || oneOf(raw, "CHECKS_FAILED", "CHECKS_REQUIRED", "GUARDRAIL_VIOLATION"):
-		phase, responsible, code = "host_checks", "execution_host", valueOr(raw, "HOST_CHECKS_RUNNING")
+		phase, responsible, code = "host_checks", valueOr(f.VerificationResponsible, "execution_host"), valueOr(raw, "HOST_CHECKS_RUNNING")
 	case oneOf(f.StageID, "review", "review_rework") || oneOf(raw, "REVIEW_REQUIRED", "REVIEW_CHANGES_REQUESTED", "REVIEW_BLOCKED"):
 		phase, responsible, code = "review", "reviewer", valueOr(raw, "REVIEW_RUNNING")
 	case active && f.StageID != "":

@@ -28,6 +28,9 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 		raw, _ := json.Marshal(view.Execution.CheckProgress)
 		doc["host_check_progress"] = json.RawMessage(raw)
 	}
+	if view.Execution.Verification != nil {
+		doc["verification_ledger"] = view.Execution.Verification
+	}
 	if view.Quota != nil {
 		raw, _ := json.Marshal(view.Quota)
 		doc["quota"] = json.RawMessage(raw)
@@ -178,6 +181,10 @@ func factsFromView(view ports.StatusView) task.StatusFacts {
 		f.RunID = &rid
 		f.Stop = view.Run.Stop
 		f.HasExecution = view.Run.State == ports.RunRunning || view.Run.State == ports.RunLaunching
+		if ledger := view.Execution.Verification; ledger != nil && ledger.Policy == ports.VerificationFingerprintV1 &&
+			ledger.Latest != nil && ledger.Latest.Run == rid && view.Task.State == "blocked" && view.Run.State == ports.RunSettled {
+			f.VerificationResponsible = ledger.Latest.Responsible
+		}
 		if view.Execution.Current && f.Task.Blocker == nil && view.Run.Reason != nil {
 			f.Task.Blocker = view.Run.Reason
 		}

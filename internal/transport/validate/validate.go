@@ -148,6 +148,10 @@ func arguments(op ports.Operation, args map[string]any, localCLI, cluster bool) 
 	if ports.CommandKind(op).StandaloneMaintenance() {
 		return out, maintenanceArguments(op, out)
 	}
+	if op == ports.OpExecutionBoard {
+		_, err := ExecutionBoardQuery(out)
+		return out, err
+	}
 	if op == ports.OpActionItems {
 		return out, actionItemsArguments(out)
 	}

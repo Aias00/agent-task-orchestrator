@@ -52,6 +52,13 @@ func (r LocalNodeRuntime) verification(ctx context.Context, target ports.TaskBin
 		}
 		status.Checks, status.Criteria = checks, criteria
 	}
+	if store, ok := r.Store.(ports.VerificationLedgerReader); ok && status != nil {
+		ledger, err := store.ReadVerificationLedger(ctx, target, history)
+		if err != nil {
+			return err
+		}
+		status.Execution.Verification = ledger
+	}
 	return nil
 }
 
@@ -170,6 +177,14 @@ func (r LocalNodeRuntime) InspectStandalone(ctx context.Context, t ports.Cluster
 	_ = fields.Set("execution", map[string]any{"state": state, "verified": idle || state == "running", "stop_requested": row.Stop, "run_id": runID})
 	_ = fields.Set("execution_policy", ports.ObserverOnly)
 	_ = fields.Set("execution_deadline", nil)
+	if out.Execution.Verification != nil {
+		ledger := *out.Execution.Verification
+		ledger.History = nil
+		ledger.Rechecks = nil
+		if err := fields.Set("verification_ledger", ledger); err != nil {
+			return out, err
+		}
+	}
 	details := standaloneActionDetails{}
 	if row.Product != nil && runID != nil && row.Product.Run.RunID == *runID {
 		details.InputSHA = row.Product.InputSHA256

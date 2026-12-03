@@ -9,9 +9,9 @@ import (
 )
 
 const (
-	LocalSchemaVersion     = 6
+	LocalSchemaVersion     = 7
 	ParentSchemaVersion    = 3
-	PGSchemaVersion        = 5
+	PGSchemaVersion        = 7
 	NodeWireVersion        = 1
 	RuntimeHandoverVersion = 1
 	EnvelopeVersion        = 1
@@ -258,6 +258,7 @@ type WorkerContract struct {
 	QuotaRecovery        bool
 	Sandbox              SandboxPolicy
 	ValidationScope      ValidationScope // Empty when omitted from the frozen spec.
+	VerificationPolicy   VerificationPolicy
 	Acceptance           []Criterion
 	CommitOnCompletion   bool
 	MaxAttempts          int

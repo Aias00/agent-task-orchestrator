@@ -100,6 +100,9 @@ func projectCheckDiagnostic(c *ports.CheckReceipt) error {
 	exit := record.Get[*int](doc, "returncode")
 	if index != nil && code != "" && exit != nil {
 		c.Diagnostic = &ports.CheckDiagnostic{CommandIndex: *index, Code: code, ExitCode: *exit}
+		c.Diagnostic.FailureIDs = record.Get[[]string](doc, "failure_ids")
+		c.Diagnostic.OutputSHA256 = record.Get[ports.SHA256](doc, "failure_output_sha256")
+		c.Diagnostic.Probe = record.Get[*ports.CheckFailureProbe](doc, "diagnostic_probe")
 	}
 	if raw := record.Get[[]json.RawMessage](doc, "invocations"); raw != nil {
 		invocations := make([]ports.CheckInvocation, 0, len(raw))
@@ -166,6 +169,15 @@ func checkDiagnostic(r ports.CheckReceipt) (string, error) {
 	}
 	if r.Diagnostic != nil {
 		d["command_index"], d["returncode"], d["code"] = r.Diagnostic.CommandIndex, r.Diagnostic.ExitCode, r.Diagnostic.Code
+		if len(r.Diagnostic.FailureIDs) > 0 {
+			d["failure_ids"] = r.Diagnostic.FailureIDs
+		}
+		if r.Diagnostic.OutputSHA256 != "" {
+			d["failure_output_sha256"] = r.Diagnostic.OutputSHA256
+		}
+		if r.Diagnostic.Probe != nil {
+			d["diagnostic_probe"] = r.Diagnostic.Probe
+		}
 	}
 	return record.JSON(d)
 }

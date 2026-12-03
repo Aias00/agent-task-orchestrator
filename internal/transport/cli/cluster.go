@@ -13,12 +13,11 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/cluster"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/observer"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
-	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/http"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/ingress"
@@ -50,9 +49,10 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	expected := fs.String("expected-policy-sha256", "", "")
 	var full, internal bool
 	var ingressID, source string
-	var basePath *string
+	var basePath, dist *string
 	if action == "serve" {
 		basePath = httpBasePathFlag(fs)
+		dist = fs.String("execution-board-dist", "", "override the bundled execution board with a Vite release directory")
 	}
 	if action == "trace" {
 		fs.BoolVar(&full, "full", false, "")
@@ -68,7 +68,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	projectOperation := catalog.WorkbenchOperation(op)
 	var overview bool
 	if op == ports.OpStatus {
-		fs.BoolVar(&overview, "overview", false, "Show a compact parent task table")
+		fs.BoolVar(&overview, "overview", false, "Show a compact execution overview")
 	}
 	if action != "project-migrate" && action != "serve" && action != "mcp" && action != "init" && action != "migrate" && action != "configure" && action != "scheduler" {
 		if _, ok := catalog.Metadata(op); !ok {
@@ -172,12 +172,10 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		service.CurrentProtectedValues = func() []string { return store.Current().ProtectedTokens() }
 	}
 	service.ParentNoticePolicy = host.LayoutFromEnv().ParentNotificationPolicy
-	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Health: service, Authorizer: service.Auth,
-		Codec: contract.Codec{}, Projector: presentation.New(), Pricing: cfg.Auth.InsightPricing}}
 	if err := cfg.Store.EnsureLifecycle(ctx); err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
-	gw.Backend.Ingress = cfg.Store
+	gw := host.NewClusterGateway(service, cfg.Auth.InsightPricing, cfg.Store)
 	projects, err := openClusterProjects(ctx, cfg, service, scheduler, false)
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
@@ -192,10 +190,16 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	principal := cfg.Auth.Principals[cfg.Auth.StdioPrincipal]
 	switch action {
 	case "serve":
+		assets, closeAssets, err := loadExecutionBoardRelease(*dist)
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		defer closeAssets()
 		defer startProjectDispatch(ctx, opts, gw.Backend.Projects)()
+		defer startBoardNotificationOutbox(ctx, opts, gw, store)()
 		api := (&http.Service{
 			Gateway: gw, ConfigSource: store.Current, Ops: catalog.ServerOperations(ports.ClusterAuthority, false),
-			MCPPath: "/mcp", Cluster: true, BasePath: *basePath, Role: "cluster",
+			MCPPath: "/mcp", Cluster: true, BasePath: *basePath, Role: "cluster", ExecutionBoardAssets: assets,
 		}).NewHandler()
 		h, proxy, err := clusterServeHandler(host.WrapPostgresNodeAuthority(cfg.Store), cfg.RPC.Endpoints, store, api, *basePath)
 		if err != nil {
@@ -235,9 +239,14 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		stopProjects := startProjectDispatch(ctx, opts, projects)
 		defer stopProjects()
 		if *parentNotices {
-			run := host.LayoutFromEnv().ClusterParentObserver(cfg.Store, func(code ports.ErrorCode) {
-				_, _ = fmt.Fprintln(opts.Err, code)
-			}, service.ParentActivity)
+			layout := host.LayoutFromEnv()
+			fault := func(code ports.ErrorCode) { _, _ = fmt.Fprintln(opts.Err, code) }
+			run := layout.ClusterParentObserver(cfg.Store, fault, service.ParentActivity)
+			notificationConfig := auth.NewConfigStore(cfg.Auth)
+			defer watchConfigReload(ctx, opts.Err, notificationConfig, func(ctx context.Context) (auth.Config, error) {
+				return reloadCluster(ctx, *config, cfg)
+			})()
+			pollBoard := layout.BoardCodexPoll(gw, notificationConfig.Current, fault)
 			release, err := cfg.Store.AcquireParentObserver(ctx)
 			if err != nil {
 				return emit(opts, envelope.FromError(err))
@@ -247,7 +256,13 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
+				boardDone := make(chan struct{})
+				go func() {
+					defer close(boardDone)
+					observer.RunBoardCodex(observe, pollBoard)
+				}()
 				run(observe)
+				<-boardDone
 			}()
 			defer func() {
 				stop()

@@ -196,7 +196,7 @@ func TestParentValidateEvidencePlan(t *testing.T) {
 		fields := decode[map[string]json.RawMessage](t, reply.Data)
 		delete(fields, "evidence_plan")
 		wantKeys := []string{"valid", "role", "repo", "spec_sha256", "base_commit", "max_parallel",
-			"execution_policy", "execution_deadline", "backend", "order"}
+			"execution_policy", "execution_deadline", "backend", "order", "dependency_graph"}
 		if len(fields) != len(wantKeys) {
 			t.Fatalf("legacy summary fields changed: %s", reply.Data)
 		}

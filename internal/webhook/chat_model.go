@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -46,13 +45,9 @@ func compileChat(cfg *chatConfig, appSecret string) (*chatSettings, error) {
 	}
 	// Apply the same fixed-origin restrictions as ATO. The inference route
 	// never follows redirects, uses a proxy, or accepts a model-supplied URL.
-	origin, err := atoEndpoint(cfg.BaseURL)
+	u, err := serviceBaseURL(cfg.BaseURL, false)
 	if err != nil {
 		return nil, errors.New("conversation.base_url must be an HTTPS origin or a loopback HTTP origin")
-	}
-	u, err := url.Parse(origin)
-	if err != nil {
-		return nil, errors.New("invalid conversation.base_url")
 	}
 	u.Path = "/v1/chat/completions"
 	s := &chatSettings{endpoint: u.String(), model: cfg.Model, actions: cfg.AllowActions, operations: cfg.ATOOperations, worktrees: map[string]bool{}}

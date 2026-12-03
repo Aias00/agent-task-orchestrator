@@ -15,10 +15,14 @@ import (
 type taskStatus struct {
 	TaskID  string          `json:"task_id"`
 	Repo    string          `json:"repo"`
+	Parent  string          `json:"parent_task_id"`
 	State   string          `json:"status"`
 	Reason  ports.ErrorCode `json:"reason"`
 	Summary string          `json:"final_summary"`
-	Checks  []struct {
+	Product struct {
+		ID ports.ProductID `json:"product_id"`
+	} `json:"product"`
+	Checks []struct {
 		State string `json:"state"`
 	} `json:"checks"`
 	Execution struct {

@@ -128,6 +128,9 @@ func (s *Local) createTask(ctx context.Context, creation ports.TaskCreation, man
 				return e
 			}
 		}
+		if e := s.markBoardPhase(ctx, tx, b.ID); e != nil {
+			return e
+		}
 		r, e := s.task(ctx, tx, b.ID)
 		out = r.TaskRecord
 		if manifest != nil {
@@ -341,8 +344,17 @@ func (s *Local) prepareRun(ctx context.Context, tx *sql.Tx, p ports.RunPreparati
 			return out, record.Error(ports.ErrNotResumable)
 		}
 	case ports.RunRecheck:
-		if !t.present || hostGitEnabled(t.Spec.Document) && (t.HostGit == nil || t.HostGit.State != ports.EffectApplied) {
+		if !t.present {
 			return out, record.Error(ports.ErrNotResumable)
+		}
+		if hostGitEnabled(t.Spec.Document) && (t.HostGit == nil || t.HostGit.State != ports.EffectApplied) {
+			d, err := pendingVerificationEnvironment(ctx, tx, t)
+			if err != nil {
+				return out, err
+			}
+			if d == nil || (p.ChecksOnly && t.Reviewer != nil) {
+				return out, record.Error(ports.ErrNotResumable)
+			}
 		}
 	case ports.RunHostGit:
 		h, e := receiptFromProduct(t.Product)
@@ -383,6 +395,9 @@ func (s *Local) prepareRun(ctx context.Context, tx *sql.Tx, p ports.RunPreparati
 			return out, e
 		}
 		t.active, t.stage, t.Stop = &p.RunID, nil, false
+		if e = s.markBoardPhase(ctx, tx, p.Task.ID); e != nil {
+			return out, e
+		}
 		return s.run(ctx, tx, t, p.RunID)
 	default:
 		return out, record.Error(ports.ErrUsage)
@@ -416,6 +431,9 @@ func (s *Local) prepareRun(ctx context.Context, tx *sql.Tx, p ports.RunPreparati
 		return out, err
 	}
 	t.active, t.stage, t.Stop = &p.RunID, nil, false
+	if e := s.markBoardPhase(ctx, tx, p.Task.ID); e != nil {
+		return out, e
+	}
 	return s.run(ctx, tx, t, p.RunID)
 }
 
@@ -471,6 +489,9 @@ func (s *Local) transitionRun(ctx context.Context, c ports.RunClaim, claim bool)
 			}
 			if e = affectedRow(tx, ctx, ports.ErrStopped, `UPDATE tasks SET status='running',reason=NULL,revision=revision+1,updated_at=?
 				WHERE id=? AND active_run_id=? AND stop_requested=0`, record.Now(), c.TaskID, c.RunID); e != nil {
+				return e
+			}
+			if e := s.markBoardPhase(ctx, tx, c.TaskID); e != nil {
 				return e
 			}
 		}
@@ -583,8 +604,27 @@ func (s *Local) SaveProgress(ctx context.Context, p ports.RunProgress) error {
 			stage["run_id"], _ = json.Marshal(p.Run.RunID)
 			p.Stage, _ = json.Marshal(stage)
 		}
-		return affectedRow(tx, ctx, ports.ErrBusy, "UPDATE tasks SET stage_json=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?",
-			string(p.Stage), record.Now(), p.Run.Task.ID, t.Revision)
+		if t.Origin.Kind == "cluster" || t.Origin.Kind == "child_task" {
+			stage := boardStage(p.Stage)
+			changed := stage != "" && (t.stage == nil || stage != boardStage(record.Document(*t.stage)))
+			if stage != "" && !changed {
+				if err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM events
+					WHERE task_id=? AND run_id=? AND kind='execution_stage_changed')`, p.Run.Task.ID, p.Run.RunID).Scan(&changed); err != nil {
+					return err
+				}
+			}
+			if changed {
+				if _, err := s.event(ctx, tx, p.Run.Task.ID, &p.Run.RunID, "execution_stage_changed",
+					map[string]string{"stage": stage}); err != nil {
+					return err
+				}
+			}
+		}
+		if e := affectedRow(tx, ctx, ports.ErrBusy, "UPDATE tasks SET stage_json=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?",
+			string(p.Stage), record.Now(), p.Run.Task.ID, t.Revision); e != nil {
+			return e
+		}
+		return s.saveBoardPhase(ctx, tx, p.Run.Task.ID, true)
 	})
 }
 
@@ -697,6 +737,9 @@ func (s *Local) RequestStop(ctx context.Context, req ports.StopRequest) (out por
 			}
 		}
 		out = ports.ControlReceipt{Task: t.Summary.Task, RunID: t.active, State: ports.EffectApplied}
+		if !t.Stop && t.Summary.State != "completed" {
+			return s.markBoardPhase(ctx, tx, req.TaskID)
+		}
 		return nil
 	})
 	return
@@ -758,6 +801,9 @@ func (s *Local) settleStop(ctx context.Context, req ports.StopRequest, process p
 			return e
 		}
 		if _, e = s.event(ctx, tx, req.TaskID, t.active, "stop_observed", map[string]any{"state": state}); e != nil {
+			return e
+		}
+		if e := s.markBoardPhase(ctx, tx, req.TaskID); e != nil {
 			return e
 		}
 		return enqueueConfirmedStop(ctx, tx, t, state)
@@ -848,9 +894,18 @@ func (s *Local) settleRun(ctx context.Context, tx *sql.Tx, o ports.RunOutcome, r
 		o.Product = t.Product
 	}
 	if o.Reason != nil && *o.Reason == ports.ErrHostFinalizationPending {
-		if o.State != "blocked" || o.Product == nil || o.Notify != nil || r.Kind == ports.RunRecheck ||
+		if o.State != "blocked" || o.Product == nil || o.Notify != nil ||
 			t.HostGit != nil && t.HostGit.State == ports.EffectApplied {
 			return r, record.Error(ports.ErrInvalidEvidence)
+		}
+		if r.Kind == ports.RunRecheck {
+			bound, err := boundVerificationRecheck(ctx, tx, o.Run, o.Product.ID)
+			if err != nil {
+				return r, err
+			}
+			if !bound {
+				return r, record.Error(ports.ErrInvalidEvidence)
+			}
 		}
 		cfg, e := s.publicationEvidence(ctx, tx, t, *o.Product, o.Run.RunID)
 		if e != nil {
@@ -937,6 +992,9 @@ func (s *Local) settleRun(ctx context.Context, tx *sql.Tx, o ports.RunOutcome, r
 		if e = insertNotice(ctx, tx, *o.Notify); e != nil {
 			return r, e
 		}
+	}
+	if e := s.markBoardPhase(ctx, tx, o.Run.Task.ID); e != nil {
+		return r, e
 	}
 	t.stage = nil
 	if len(o.Stage) > 0 {

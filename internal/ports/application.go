@@ -270,18 +270,19 @@ const (
 )
 
 type EvidenceRequest struct {
-	Attempt       *AttemptSelector `json:",omitempty"`
-	Target        TaskTarget
-	Section       *EvidenceSection
-	Run           *RunID // Optional exact history selection for EvidenceRunUsage.
-	Cursor        *int64
-	Limit         *int
-	Stat          bool
-	CheckHistory  bool
-	GroupID       *int64
-	ReviewID      *int64
-	MemberID      *string
-	ReviewSection *ReviewSection
+	Attempt        *AttemptSelector `json:",omitempty"`
+	Target         TaskTarget
+	Section        *EvidenceSection
+	Run            *RunID // Optional exact history selection for EvidenceRunUsage.
+	Cursor         *int64
+	Limit          *int
+	Stat           bool
+	CheckHistory   bool
+	GroupID        *int64
+	ReviewID       *int64
+	MemberID       *string
+	ReviewSection  *ReviewSection
+	ParentSpecOnly bool `json:"-"` // Local selector for the parent contract rather than aggregate member evidence.
 
 	Timeline *TimelineQuery `json:",omitempty"`
 	// RunEnvironment selects execution environment evidence for an exact run.
@@ -301,6 +302,9 @@ type EvidenceView struct {
 type InboxRequest struct {
 	Target *TaskTarget // nil is the trusted local global inbox.
 	Page   InputPage
+	// CurrentOnly restricts a personal workbench read to the selected task's
+	// current run, including questions opened before its first run.
+	CurrentOnly bool `json:"-"`
 }
 
 type TaskState string
@@ -352,7 +356,8 @@ type StatusView struct {
 }
 
 type ExecutionView struct {
-	CheckProgress *CheckProgress `json:",omitempty"`
+	CheckProgress *CheckProgress      `json:",omitempty"`
+	Verification  *VerificationLedger `json:",omitempty"`
 	Policy        string
 	Source        string
 	At            *time.Time

@@ -52,6 +52,7 @@ type Parent struct {
 	Cluster       ports.ClusterID
 	Nodes         map[string]Object
 	Notifications map[ports.NoticeID]ParentNotification
+	BoardPhases   map[ports.TaskID]BoardPhase
 }
 
 func DecodeParent(id ports.TaskID, owner ports.PrincipalID, spec string, digest ports.SHA256, state string, stop bool, epoch ports.Epoch, at float64) (Parent, error) {
@@ -72,8 +73,18 @@ func DecodeParent(id ports.TaskID, owner ports.PrincipalID, spec string, digest 
 		if err := json.Unmarshal(raw, &p.Notifications); err != nil || p.Notifications == nil {
 			return p, Error(ports.ErrStateCorrupt)
 		}
+	}
+	if raw, ok := outbox[BoardPhaseField]; ok {
+		if err := json.Unmarshal(raw, &p.BoardPhases); err != nil || p.BoardPhases == nil {
+			return p, Error(ports.ErrStateCorrupt)
+		}
+	}
+	if p.Notifications != nil || p.BoardPhases != nil {
 		delete(outbox, ParentNoticeField)
-		if err := p.State.Set("receipt_outbox", outbox); err != nil {
+		delete(outbox, BoardPhaseField)
+		if len(outbox) == 0 {
+			delete(p.State, "receipt_outbox")
+		} else if err := p.State.Set("receipt_outbox", outbox); err != nil {
 			return p, err
 		}
 		public, err := JSON(p.State)
@@ -106,10 +117,12 @@ func DecodeParent(id ports.TaskID, owner ports.PrincipalID, spec string, digest 
 	var specWire struct {
 		Parent json.RawMessage `json:"parent"`
 		Nodes  []struct {
-			ID      string          `json:"id"`
-			NodeID  *ports.NodeID   `json:"node_id"`
-			Depends []string        `json:"depends_on"`
-			Spec    json.RawMessage `json:"spec"`
+			ID           string                         `json:"id"`
+			NodeID       *ports.NodeID                  `json:"node_id"`
+			Depends      []string                       `json:"depends_on"`
+			Spec         json.RawMessage                `json:"spec"`
+			Deliverables []string                       `json:"deliverables"`
+			Consumes     []ports.DeliverableConsumption `json:"consumes"`
 		} `json:"nodes"`
 		Order       []string      `json:"order"`
 		Max         int           `json:"max_parallel"`
@@ -144,7 +157,8 @@ func DecodeParent(id ports.TaskID, owner ports.PrincipalID, spec string, digest 
 		if e != nil {
 			return p, e
 		}
-		p.Definition.Children = append(p.Definition.Children, ports.ChildDefinition{Name: n.ID, DependsOn: n.Depends, Execution: n.NodeID, Spec: sp})
+		p.Definition.Children = append(p.Definition.Children, ports.ChildDefinition{Name: n.ID, DependsOn: n.Depends,
+			Execution: n.NodeID, Spec: sp, Deliverables: n.Deliverables, Consumes: n.Consumes})
 	}
 	if err := p.readGraph(); err != nil {
 		return p, err
@@ -319,8 +333,9 @@ func (p *Parent) Verify(codec ports.ContractCodec) error {
 	if Digest(c) != p.SpecDigest {
 		return Error(ports.ErrStateCorrupt)
 	}
-	// Validate the evidence plan declarations on durable reads.
-	if bytes.Contains(c, []byte(`"covers_parent":`)) || bytes.Contains(c, []byte(`"final_only":`)) {
+	// Validate optional plan declarations on durable reads.
+	if bytes.Contains(c, []byte(`"covers_parent":`)) || bytes.Contains(c, []byte(`"final_only":`)) ||
+		bytes.Contains(c, []byte(`"deliverables":`)) || bytes.Contains(c, []byte(`"consumes":`)) {
 		if _, err := contract.ReadFrozenParent(p.SpecDoc, p.SpecDigest, p.Task.Repository); err != nil {
 			return err
 		}

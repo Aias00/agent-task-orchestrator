@@ -20,6 +20,13 @@ both `repo` fields. A standalone task uses the existing single-worker spec.
 - Give each of the 1–64 children a unique `child_key`, lists of sibling keys in
   `depends_on`, a `worker_contract`, and optionally a `reviewer`. The graph
   must be acyclic. `max_parallel` is an integer from 1 through 16.
+- A child can declare `deliverables` as a list of interface or artifact IDs.
+  A consumer can declare `consumes` as a list of objects such as
+  `{"child_key":"generate","deliverable":"api_schema"}`. Each list allows up to
+  64 unique entries. Use the same ID syntax as `child_key`. The referenced
+  child must be reachable through the consumer's `depends_on` graph. These
+  declarations freeze with the parent graph. The scheduler uses `depends_on`
+  to determine when a child can run.
 - Parents, children and final verification use the same execution policy.
   Omit timeouts from worker and reviewer contracts. Each command remains
   independently witnessed and STOP can interrupt the run.
@@ -52,6 +59,19 @@ before dispatch. Replay uses the same principal and persistent authority.
 Local authenticated REST and MCP share an owner and journal. Local CLI keys are
 scoped to the host operator. Cluster CLI, REST and MCP share the PostgreSQL
 authority when using the same principal. A submission only admits the task.
+
+Parent `validate` responses include a `dependency_graph`. Its `nodes` array
+lists children in topological order with their `child_key`, `depends_on`,
+`deliverables`, and `execution_node_id` for cluster placements. Its `handoffs`
+array identifies the `provider_child_key`, `consumer_child_key`, `deliverable`,
+`status`, and planned `available_when` for each handoff.
+
+- `declared` identifies an interface listed by the named provider. The planned
+  availability is `provider_passed`, when that child passes with its product.
+- `unassigned` identifies an interface missing from the named provider's list.
+  The authority accepts the graph with a hint to complete or correct the declaration.
+- `coarse` identifies a direct `depends_on` edge without a matching `consumes`
+  entry. The edge is valid and its `deliverable` is `null`.
 
 ## Observe and control
 

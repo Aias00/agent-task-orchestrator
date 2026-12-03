@@ -22,7 +22,7 @@ packaging/go/release.sh "$VERSION" "$SOURCE_REPO" "$SOURCE_COMMIT" "$TARGET" "$N
 
 `SOURCE_REPO` 是可信 Git 工作树的绝对规范根路径。发行器从完整的 40 位提交 SHA 导出编译输入，忽略工作树未提交内容，将显式发布版本注入 Go 入口和宿主运行时声明，生成一个新发行目录。发布者负责记录获准的版本、提交和目标对应关系并公布清单 SHA256。脚本输出 SHA256，发布渠道的真实性须另行保证。
 
-发行目录包含两个二进制、项目许可、`THIRD-PARTY-NOTICES.txt`、`MANIFEST`，以及 Linux 的两份 AppArmor profile 源文件。声明文件覆盖目标平台上两个二进制的模块依赖并集。SQLite/PG SQL 与 Node bridge/path guard 已嵌入二进制。Linux profile 由操作员按部署要求配置。发布者可将目录封装用于传输，安装器读取放在可信目录里的固定文件集合。Go CLI 仍按能力需要 Git、provider CLI、Node、沙箱工具和用户自定义验收命令。签名、公证、依赖许可完整性审阅和实机资格须在正式发行前完成。
+发行目录包含两个二进制、项目许可、`THIRD-PARTY-NOTICES.txt`、`MANIFEST`，以及 Linux 的两份 AppArmor profile 源文件。声明文件覆盖目标平台上两个二进制的模块依赖并集及 Circle 工作台的许可。`ato-go` 嵌入所选提交的 Circle 发布目录，支持直接启用同源工作台。打包与部署可使用已构建的静态包。SQLite/PG SQL 与 Node bridge/path guard 已嵌入二进制。Linux profile 由操作员按部署要求配置。发布者可将目录封装用于传输，安装器读取放在可信目录里的固定文件集合。Go CLI 仍按能力需要 Git、provider CLI、Node、沙箱工具和用户自定义验收命令。签名、公证、依赖许可完整性审阅和实机资格须在正式发行前完成。 [工作台灰度与回退](../../docs/go/operator/go-release.md#执行工作台灰度与回退)
 
 ## 安装与升级二进制
 

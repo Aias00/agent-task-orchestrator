@@ -1,0 +1,488 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation/execution"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
+)
+
+type boardLocalRow struct {
+	taskRow
+	run       *ports.ExecutionRunObservation
+	settled   bool
+	runs      int
+	starts    *int
+	manifest  boardManifest
+	sample    boardSample
+	phase     record.BoardPhase
+	questions []ports.Question
+	check     boardCheck
+	review    boardReview
+	updated   time.Time
+}
+
+type boardManifest struct {
+	Parent     ports.TaskID     `json:"parent_task_id"`
+	Name       string           `json:"child_name"`
+	Generation ports.Generation `json:"generation"`
+	Input      ports.SHA256     `json:"input_digest"`
+}
+
+type boardSample struct {
+	run       *ports.RunID
+	revision  *ports.Revision
+	at        *time.Time
+	witnessed bool
+	detail    string
+}
+
+type boardCheck struct {
+	At      float64       `json:"at"`
+	Event   ports.EventID `json:"event"`
+	Receipt struct {
+		Passed   bool            `json:"passed"`
+		Attempt  ports.Attempt   `json:"attempt"`
+		Product  ports.ProductID `json:"product_id"`
+		Input    ports.SHA256    `json:"input_sha256"`
+		Revision *ports.Revision `json:"input_revision"`
+		Dispatch ports.EventID   `json:"dispatch_id"`
+		Binding  *checkBindingV1 `json:"check_binding"`
+	} `json:"receipt"`
+	LastDispatch ports.EventID `json:"last_dispatch"`
+	Rows         []struct {
+		Criterion string          `json:"criterion"`
+		State     string          `json:"state"`
+		Receipt   string          `json:"receipt"`
+		Base      ports.GitOID    `json:"base"`
+		Product   ports.ProductID `json:"product"`
+	} `json:"rows"`
+	Input snapshotDocument `json:"input"`
+}
+
+type boardReview struct {
+	Product       ports.ProductID        `json:"product"`
+	Config        ports.SHA256           `json:"config"`
+	Verdict       string                 `json:"verdict"`
+	Adapter       ports.ProviderKind     `json:"adapter"`
+	At            float64                `json:"at"`
+	Applicability *approvalApplicability `json:"applicability"`
+}
+
+const boardLocalOrigins = "origin_kind NOT IN ('cluster','cluster_host_git','cluster_workflow','workflow')"
+
+// A dispatch may be canceled after worker_started and before the adapter
+// starts. Count the process witness once per dispatch when it is available.
+const boardWorkerStartsSQL = `(SELECT CASE WHEN EXISTS(SELECT 1 FROM events
+	WHERE task_id=t.id AND kind='worker_started' AND json_extract(detail_json,'$.dispatch_id') IS NULL)
+	THEN NULL ELSE count(DISTINCT json_extract(detail_json,'$.dispatch_id')) END
+	FROM events WHERE task_id=t.id AND kind='worker_process_observed')`
+
+// These scalar lookups use the existing task, run and event indexes. Only
+// current-run arguments and receipt bindings enter the projection query.
+const boardMetadataSQL = `SELECT t.id,
+	(SELECT count(*) FROM runs WHERE task_id=t.id),
+	` + boardWorkerStartsSQL + `,
+	r.phase,r.kind,r.settled_at,
+	(SELECT detail_json FROM events WHERE task_id=t.id AND run_id=r.id AND kind='run_prepared' ORDER BY id DESC LIMIT 1),
+	(SELECT detail_json FROM events WHERE task_id=t.id AND kind='dependency_manifest'
+		AND json_extract(detail_json,'$.version')=1 AND json_extract(detail_json,'$.producer') IN ('parent_admission','parent_readmission')
+		AND json_extract(detail_json,'$.worktree')=t.worktree_path AND json_extract(detail_json,'$.spec_sha256')=t.spec_sha256
+		AND json_extract(detail_json,'$.repo_root')=t.repo_root AND json_extract(detail_json,'$.repo_key')=t.repo_key
+		ORDER BY id DESC LIMIT 1),
+	w.run_id,w.revision,w.sampled_at,COALESCE(w.evidence_complete AND w.sample_error IS NULL,0),COALESCE(w.metrics_json,'{}'),
+	(SELECT detail_json FROM events WHERE task_id=t.id AND kind='execution_board_phase' ORDER BY id DESC LIMIT 1),
+	(SELECT json_object('event',e.id,'at',e.created_at,'receipt',json(e.detail_json),
+		'last_dispatch',(SELECT id FROM events WHERE task_id=t.id AND run_id=r.id AND kind='verification_dispatch_open'
+			AND json_extract(detail_json,'$.source')='checks' ORDER BY id DESC LIMIT 1),
+		'rows',json((SELECT json_group_array(json_object('criterion',criterion_id,'state',state,'receipt',receipt_id,'base',base_commit,'product',product_id) ORDER BY id)
+			FROM checks WHERE task_id=t.id AND run_id=r.id AND attempt=json_extract(e.detail_json,'$.attempt'))),
+		'input',json((SELECT detail_json FROM events WHERE task_id=t.id AND run_id=r.id AND kind='task_input_snapshot' ORDER BY id DESC LIMIT 1)))
+		FROM events e WHERE e.task_id=t.id AND e.run_id=r.id AND e.kind='checks_finished' ORDER BY e.id DESC LIMIT 1),
+	(SELECT json_object('product',v.product_id,'config',v.reviewer_sha256,'verdict',v.verdict,'adapter',v.reviewer_kind,'at',v.created_at,
+		'applicability',json((SELECT detail_json FROM events WHERE task_id=t.id AND run_id=r.id AND kind='single_review_applicability'
+			AND json_extract(detail_json,'$.review_id')=v.id ORDER BY id DESC LIMIT 1)))
+		FROM reviews v WHERE v.task_id=t.id AND v.run_id=r.id ORDER BY v.id DESC LIMIT 1),
+	(SELECT created_at FROM events WHERE task_id=t.id AND run_id=r.id AND kind IN
+		('checks_finished','verification_dispatch_open','single_review_applicability','task_input_snapshot') ORDER BY id DESC LIMIT 1)
+	FROM tasks t LEFT JOIN runs r ON r.id=t.active_run_id AND r.task_id=t.id
+	LEFT JOIN watchdog_state w ON w.task_id=t.id WHERE t.` + boardLocalOrigins
+
+func (s *Local) boardRows(ctx context.Context) (out map[ports.TaskID]boardLocalRow, err error) {
+	out = map[ports.TaskID]boardLocalRow{}
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		rows, err := readRows(ctx, tx, s.scanTask, "SELECT "+taskColumns+" FROM tasks WHERE "+boardLocalOrigins)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			out[row.Summary.Task.ID] = boardLocalRow{taskRow: row}
+		}
+		metadata, err := tx.QueryContext(ctx, boardMetadataSQL)
+		if err != nil {
+			return err
+		}
+		defer metadata.Close()
+		for metadata.Next() {
+			var id ports.TaskID
+			var runs int
+			var starts *int
+			var phase *ports.RunState
+			var kind *ports.RunKind
+			var settled, sampled, changed *float64
+			var prepared, manifest, anchor, check, review *string
+			var sample boardSample
+			if err := metadata.Scan(&id, &runs, &starts, &phase, &kind, &settled, &prepared, &manifest, &sample.run,
+				&sample.revision, &sampled, &sample.witnessed, &sample.detail, &anchor, &check, &review, &changed); err != nil {
+				return err
+			}
+			row := out[id]
+			row.runs, row.starts, row.sample = runs, starts, sample
+			row.sample.at = boardTime(sampled)
+			row.updated = row.Summary.Updated
+			if at := boardTime(changed); at != nil && at.After(row.updated) {
+				row.updated = *at
+			}
+			for _, pair := range []struct {
+				raw *string
+				dst any
+			}{{manifest, &row.manifest}, {anchor, &row.phase}, {check, &row.check}, {review, &row.review}} {
+				if pair.raw != nil && json.Unmarshal([]byte(*pair.raw), pair.dst) != nil {
+					return record.Error(ports.ErrStateCorrupt)
+				}
+			}
+			if at := boardTime(&row.review.At); at != nil && at.After(row.updated) {
+				row.updated = *at
+			}
+			if phase != nil {
+				run := ports.RunRecord{Binding: ports.RunBinding{Task: row.Summary.Task, RunID: *row.active},
+					Kind: *kind, State: *phase, FinishedAt: boardTime(settled), Stop: row.Stop}
+				if row.stage != nil && record.Equal(row.phase.StageRun, row.active) {
+					run.Stage = record.Document(*row.stage)
+				}
+				if err := applyRunPreparation(&run, prepared); err != nil {
+					return err
+				}
+				row.run = execution.ObserveExecutionRun(run, true)
+				row.settled = *phase == ports.RunSettled
+			}
+			out[id] = row
+		}
+		if err := metadata.Err(); err != nil {
+			return err
+		}
+		questions, err := readRows(ctx, tx, scanBoardQuestion, "SELECT "+boardQuestionFields+`
+			FROM questions WHERE state='open' AND task_id IN (SELECT id FROM tasks WHERE `+boardLocalOrigins+") ORDER BY id")
+		if err != nil {
+			return err
+		}
+		for _, q := range questions {
+			row := out[q.TaskID]
+			row.questions = append(row.questions, q)
+			out[q.TaskID] = row
+		}
+		return nil
+	})
+	return
+}
+
+const boardQuestionFields = `id,task_id,created_at,
+	(SELECT e.run_id FROM events e WHERE e.task_id=questions.task_id
+		AND e.kind='question_opened' AND json_extract(e.detail_json,'$.request_id')=questions.id ORDER BY e.id DESC LIMIT 1),
+	(SELECT json_extract(e.detail_json,'$.occurrence') FROM events e WHERE e.task_id=questions.task_id
+		AND e.kind='question_opened' AND json_extract(e.detail_json,'$.request_id')=questions.id ORDER BY e.id DESC LIMIT 1)`
+
+func scanBoardQuestion(row scanner) (q ports.Question, err error) {
+	var at float64
+	var occurrence *string
+	if err = row.Scan(&q.ID, &q.TaskID, &at, &q.RunID, &occurrence); err != nil {
+		return
+	}
+	q.OpenedAt = record.Time(at)
+	if occurrence != nil {
+		// A missing or historically malformed occurrence cannot authorize an answer.
+		_ = json.Unmarshal([]byte(*occurrence), &q.Occurrence)
+	}
+	return
+}
+
+func boardTime(value *float64) *time.Time {
+	if value == nil || *value <= 0 {
+		return nil
+	}
+	t := record.Time(*value)
+	return &t
+}
+
+func boardGap(f *ports.ExecutionPhaseFacts, instance ports.InstanceID, at *time.Time, code string) {
+	f.MissingSources = append(f.MissingSources, ports.ActionItemGap{
+		Source: "local", TaskID: f.TaskID, SourceInstance: instance, ObservedAt: at, Code: code,
+	})
+}
+
+func (r boardLocalRow) belongsToMember(b ports.TaskBinding) bool {
+	return r.Origin.Kind == "child_task" && b.ParentID != nil && r.manifest.Parent == *b.ParentID &&
+		r.manifest.Name == b.ChildName && r.Summary.Task.Repository.Root == b.Repository.Root &&
+		r.Summary.Task.Repository.Key == b.Repository.Key
+}
+
+func (r boardLocalRow) matchesMember(ch ports.ChildSnapshot) bool {
+	return r.belongsToMember(ch.Task) && r.manifest.Generation == ch.Generation && ch.Manifest != nil &&
+		r.manifest.Input == ch.Manifest.Digest && record.Equal(r.active, ch.RunID)
+}
+
+func (r boardLocalRow) apply(instance ports.InstanceID, now time.Time, f *ports.ExecutionPhaseFacts) {
+	f.Title = boardTitle(r.Spec.Contract.Objective)
+	if r.run != nil {
+		run := *r.run
+		run.Generation = f.Generation
+		f.Run = &run
+	} else if f.RunID != nil {
+		boardGap(f, "", nil, "run_unavailable")
+	}
+	if r.Product != nil && f.ProductID == "" && f.RunID != nil && r.Product.Run.RunID == *f.RunID &&
+		r.Product.Base == r.Spec.Base && contract.ValidProduct(r.Product.ID) {
+		f.ProductID = r.Product.ID
+		if f.Kind != ports.StandaloneTask && r.manifest.Input != "" {
+			f.InputSHA = r.manifest.Input
+		}
+	}
+	f.Technical = execution.ExecutionTechnicalContract(r.Spec)
+	f.Technical.ReviewerConfigured = r.Reviewer != nil
+	r.applyChecks(f)
+	r.applyReview(f)
+	r.applySample(instance, now, f)
+	r.applyQuestions(instance, f)
+	applyBoardPhase(r.phase, f)
+	if f.PhaseSince == nil && execution.ProjectExecutionPhase(f.TaskID, *f).DisplayPhase == ports.PhaseAwaitingParentReceipt {
+		f.PhaseSince = f.ChecksPassedAt
+		if f.Technical.ReviewPassed != nil {
+			if at := boardTime(&r.review.At); at != nil && (f.PhaseSince == nil || at.After(*f.PhaseSince)) {
+				f.PhaseSince = at
+			}
+		}
+	}
+}
+
+func (r boardLocalRow) applyReview(f *ports.ExecutionPhaseFacts) {
+	v := r.review
+	if r.Reviewer == nil || v.Config != r.Reviewer.Digest || v.Product == "" || v.Product != f.ProductID || v.Verdict != "approve" {
+		return
+	}
+	if len(r.Reviewer.Members) > 1 {
+		if v.Adapter != "panel" {
+			return
+		}
+	} else {
+		a := v.Applicability
+		if v.Adapter != r.Reviewer.Agent.Kind || a == nil || a.Config != v.Config || a.Spec != r.Spec.Digest ||
+			a.Product != v.Product || a.Base != r.Spec.Base || !contract.ValidSHA(a.Input.Digest) {
+			return
+		}
+		if r.Product != nil && r.Product.ID == v.Product && r.Product.InputSHA256 != nil &&
+			(*r.Product.InputSHA256 != a.Input.Digest || r.Product.InputRevision != nil && *r.Product.InputRevision != a.Input.Revision) {
+			return
+		}
+		if f.Technical.Checks != nil && (r.check.Receipt.Input != a.Input.Digest || *r.check.Receipt.Revision != a.Input.Revision) {
+			return
+		}
+	}
+	binding := f.ExecutionProductBinding
+	f.Technical.ReviewPassed = &binding
+}
+
+func (r boardLocalRow) applyChecks(f *ports.ExecutionPhaseFacts) {
+	c := r.check
+	receipt := c.Receipt
+	if f.RunID == nil || c.Event == 0 || !receipt.Passed || receipt.Attempt < 1 || receipt.Dispatch == 0 ||
+		receipt.Dispatch != c.LastDispatch || !contract.ValidProduct(receipt.Product) ||
+		!contract.ValidSHA(receipt.Input) || receipt.Input != c.Input.Digest ||
+		receipt.Revision == nil || *receipt.Revision != c.Input.Revision ||
+		!record.Equal(c.Input.Generation, f.Generation) ||
+		receipt.Binding != nil && (receipt.Binding.Spec != r.Spec.Digest || !record.Equal(receipt.Binding.Generation, f.Generation)) ||
+		f.ProductID != "" && f.ProductID != receipt.Product {
+		return
+	}
+	if f.ProductID == "" && (f.Run == nil || !f.Run.Active || f.Run.Stage != "verify" && f.Run.Stage != "review") {
+		return
+	}
+	required := f.Technical.CommandCriteria
+	if len(c.Rows) != len(required) {
+		return
+	}
+	passed, ids := make([]string, 0, len(required)), make([]string, 0, len(required))
+	for _, check := range c.Rows {
+		if check.Product != receipt.Product || check.Base != r.Spec.Base || check.State != "passed" || check.Receipt == "" ||
+			!slices.Contains(required, check.Criterion) || slices.Contains(passed, check.Criterion) {
+			return
+		}
+		passed, ids = append(passed, check.Criterion), append(ids, check.Receipt)
+	}
+	if p := r.Product; p != nil && p.ID == receipt.Product && p.Run.RunID == *f.RunID {
+		if p.InputSHA256 != nil && *p.InputSHA256 != receipt.Input || p.InputRevision != nil && *p.InputRevision != *receipt.Revision {
+			return
+		}
+		if p.ChecksSHA256 != "" {
+			digest, err := contract.ProductChecksDigest(ids)
+			if err != nil || digest != p.ChecksSHA256 {
+				return
+			}
+		}
+	}
+	if f.ProductID == "" {
+		f.ProductID = receipt.Product
+	}
+	if f.InputSHA == "" {
+		f.InputSHA = receipt.Input
+		if f.Kind != ports.StandaloneTask {
+			f.InputSHA = r.manifest.Input
+		}
+	}
+	f.Technical.Checks = &ports.ExecutionCheckEvidence{Binding: f.ExecutionProductBinding, PassedCriteria: passed}
+	f.ChecksPassedAt = boardTime(&c.At)
+}
+
+func (r boardLocalRow) applySample(instance ports.InstanceID, now time.Time, f *ports.ExecutionPhaseFacts) {
+	s := r.sample
+	if s.at == nil {
+		if f.RunID != nil {
+			boardGap(f, "", nil, "observation_unavailable")
+		}
+		return
+	}
+	var details struct {
+		Instance   ports.InstanceID  `json:"source_instance"`
+		Generation *ports.Generation `json:"generation"`
+		Execution  string            `json:"execution"`
+	}
+	_ = json.Unmarshal([]byte(s.detail), &details)
+	f.LastObservedAt = s.at
+	if !s.witnessed || details.Instance == "" || details.Instance != instance || !record.Equal(s.run, f.RunID) ||
+		!record.Equal(details.Generation, f.Generation) || s.revision == nil || *s.revision != r.Revision {
+		boardGap(f, details.Instance, s.at, "observation_unavailable")
+		return
+	}
+	if slices.Contains([]string{"quiet", "progressing", "active", "exited"}, details.Execution) {
+		f.ActiveWorkerAt = s.at
+	}
+	if now.Before(*s.at) || !r.settled && now.Sub(*s.at) > task.ActionObservationTTL {
+		boardGap(f, details.Instance, s.at, "observation_stale")
+		return
+	}
+	switch details.Execution {
+	case "quiet", "progressing", "active", "exited":
+		f.Activity = details.Execution
+		active := details.Execution != "exited"
+		f.ActiveWorker = &active
+		if f.Run != nil && f.Run.Active && !active {
+			f.Run.Active = false
+			boardGap(f, details.Instance, s.at, "worker_exit_unsettled")
+		}
+	default:
+		boardGap(f, details.Instance, s.at, "active_worker_unavailable")
+	}
+}
+
+func (r boardLocalRow) applyQuestions(instance ports.InstanceID, f *ports.ExecutionPhaseFacts) {
+	if f.StopRequested || r.Stop || slices.Contains([]ports.TaskState{"stopped", "cancelled", "passed", "completed", "awaiting_acceptance", "invalidated", "invalidating", "resetting"}, f.RawStatus) ||
+		r.Summary.State == "completed" || r.Summary.State == "stopped" {
+		return
+	}
+	for _, q := range r.questions {
+		if !record.Equal(q.RunID, f.RunID) {
+			boardGap(f, instance, &q.OpenedAt, "question_binding_unavailable")
+			continue
+		}
+		binding := r.Summary.Task
+		binding.ParentID, binding.Generation = nil, f.Generation
+		obs := ports.ActionObservation{RunID: q.RunID, Generation: f.Generation, ObservedAt: &q.OpenedAt, SourceSeq: &r.Revision}
+		task.ObserveActionQuestion(&obs, q.ID, q.Occurrence, q.TaskID, f.TaskID)
+		base := task.ActionItemBase(binding, binding.Repository.Alias, binding.Node, obs, "current")
+		base.SourceInstance = instance
+		items := task.AppendActionItems(nil, base, obs, false, false, "")
+		if len(items) == 0 {
+			boardGap(f, instance, &q.OpenedAt, "question_occurrence_unavailable")
+		}
+		for _, item := range items {
+			f.Questions = append(f.Questions, ports.ExecutionQuestion{Item: item})
+		}
+	}
+	if f.RawStatus == "waiting_input" && len(f.Questions) == 0 {
+		boardGap(f, instance, f.LastObservedAt, "question_refs_unavailable")
+	}
+}
+
+func (s *Local) markBoardPhase(ctx context.Context, tx *sql.Tx, id ports.TaskID) error {
+	return s.saveBoardPhase(ctx, tx, id, false)
+}
+
+func (s *Local) saveBoardPhase(ctx context.Context, tx *sql.Tx, id ports.TaskID, stageSaved bool) error {
+	t, err := s.task(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	switch t.Origin.Kind {
+	case "cluster", "cluster_host_git", "cluster_workflow", "workflow":
+		return nil
+	}
+	var raw string
+	var prior record.BoardPhase
+	err = tx.QueryRowContext(ctx, `SELECT detail_json FROM events WHERE task_id=? AND kind='execution_board_phase' ORDER BY id DESC LIMIT 1`, id).Scan(&raw)
+	if err == nil {
+		prior, err = record.Decode[record.BoardPhase](raw)
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	binding, err := watchdogBinding(ctx, tx, t)
+	if err != nil {
+		return err
+	}
+	t.Summary.Task = binding
+	if t.Product != nil {
+		t.Product.Run.Task = binding
+	}
+	f := execution.StandaloneExecutionPhaseFacts(t.TaskRecord, t.active)
+	f.DependenciesReady = true
+	var stageRun *ports.RunID
+	if stageSaved || record.Equal(prior.StageRun, t.active) {
+		stageRun = t.active
+	} else {
+		t.stage = nil
+	}
+	if t.active != nil {
+		r, err := s.run(ctx, tx, t, *t.active)
+		if err != nil {
+			return err
+		}
+		f.Run = execution.ObserveExecutionRun(r, true)
+	}
+	if t.Summary.State == "waiting_input" || t.Summary.State == "running" {
+		questions, err := readRows(ctx, tx, scanBoardQuestion, "SELECT "+boardQuestionFields+" FROM questions WHERE task_id=? AND state='open' ORDER BY id", id)
+		if err != nil {
+			return err
+		}
+		row := boardLocalRow{taskRow: t, questions: questions}
+		row.applyQuestions(s.instance, &f)
+	}
+	phase := execution.ProjectExecutionPhase(id, f).DisplayPhase
+	at := record.Now()
+	if prior.Matches(f, phase) {
+		if record.Equal(prior.StageRun, stageRun) {
+			return nil
+		}
+		at = prior.At
+	}
+	anchor := record.NewBoardPhase(f, phase, at)
+	anchor.StageRun = stageRun
+	_, err = s.event(ctx, tx, id, t.active, "execution_board_phase", anchor)
+	return err
+}

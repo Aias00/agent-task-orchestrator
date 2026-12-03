@@ -26,6 +26,16 @@ func emitTaskStatus(opts Options, res envelope.Result, overview bool) int {
 	if opts.MCPMode {
 		out = opts.Err
 	}
+	if view.Source != "parent_checkpoint" {
+		var card ports.ExecutionCard
+		if json.Unmarshal(res.Data, &card) != nil || card.Kind != ports.StandaloneTask || card.TaskID == "" {
+			return emit(opts, envelope.Fail(ports.ErrInternal, "", nil))
+		}
+		if _, err := fmt.Fprintf(out, "Task %s  %s [%s]\n", card.TaskID, card.RawStatus, card.DisplayPhase); err != nil {
+			return envelope.ExitCode(ports.ErrInternal)
+		}
+		return 0
+	}
 	if err := writeParentOverview(out, view); err != nil {
 		return envelope.ExitCode(ports.ErrInternal)
 	}
@@ -35,6 +45,9 @@ func emitTaskStatus(opts Options, res envelope.Result, overview bool) int {
 func writeParentOverview(out io.Writer, view presentation.ParentOverview) error {
 	table := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	parent := "Parent " + string(view.TaskID) + "  " + view.Status
+	if view.DisplayPhase != "" {
+		parent += " [" + string(view.DisplayPhase) + "]"
+	}
 	if view.StopRequested {
 		parent += "  STOP requested"
 	}
@@ -100,6 +113,9 @@ func writeParentOverview(out io.Writer, view presentation.ParentOverview) error 
 
 func writeOverviewMember(table io.Writer, name string, row presentation.MemberOverview, personal *presentation.ParentPersonalActions, stage string) {
 	status := row.Status
+	if row.DisplayPhase != "" {
+		status += " [" + string(row.DisplayPhase) + "]"
+	}
 	if stage != "" {
 		status += " (" + stage + ")"
 	}
