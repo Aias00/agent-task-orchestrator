@@ -280,7 +280,35 @@ func arguments(op ports.Operation, args map[string]any, localCLI, cluster bool) 
 		if op == ports.OpDiff {
 			optionalBool(out, "stat")
 		}
-		if op == ports.OpTrace || op == ports.OpEvidence {
+		if op == ports.OpDiff || op == ports.OpEvidence && out["section"] == "diff" {
+			_, run := out["run_id"]
+			_, attempt := out["attempt"]
+			if run != attempt {
+				return nil, usage()
+			}
+			if attempt {
+				if _, err := requireRun(out, "run_id"); err != nil {
+					return nil, err
+				}
+				if _, err := requireIntRange(out, "attempt", 1, math.MaxInt32); err != nil {
+					return nil, err
+				}
+				for key := range out {
+					switch key {
+					case "task_id", "child_task_id", "section", "run_id", "attempt", "stat":
+					default:
+						return nil, usage()
+					}
+				}
+			} else if op == ports.OpEvidence {
+				if err := normalizeTimeline(op, out); err != nil {
+					return nil, err
+				}
+			}
+		} else if op == ports.OpTrace || op == ports.OpEvidence {
+			if _, exists := out["attempt"]; exists {
+				return nil, usage()
+			}
 			if err := normalizeTimeline(op, out); err != nil {
 				return nil, err
 			}
@@ -610,6 +638,7 @@ func knownField(op ports.Operation, field string, localCLI, cluster bool) bool {
 		"group_id": true, "review_id": true, "member_id": true, "section": true, "review_section": true,
 		"artifact_id": true, "timeout_seconds": true, "offset": true, "node": op == ports.OpValidate || op == ports.OpSubmit,
 		"withdraw_input_id": op == ports.OpInputAdd, "supersedes_input_id": op == ports.OpInputAdd,
+		"attempt":  op == ports.OpDiff || op == ports.OpEvidence,
 		"check_id": op == ports.OpEvidence, "wait_seconds": op == ports.OpEvidence,
 		"details":          op == ports.OpTaskSurface,
 		"expected_binding": op == ports.OpResume,

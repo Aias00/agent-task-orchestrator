@@ -729,6 +729,7 @@ function taskRow(issue, item, row, member, details, personal) {
       section.append(group(text, el("pre", JSON.stringify(data, null, 2))));
       section.lastElementChild.open = true;
     }))));
+  if (row.kind !== "parent") section.append(attemptReviewPanel(issue, item, row, child, writable && member && item.primary));
   if (child) section.append(productHistoryPanel(issue, child, item, row.repo));
   if (details?.stored_inputs?.length) {
     section.append(group("已存储材料", ...details.stored_inputs.map(r =>

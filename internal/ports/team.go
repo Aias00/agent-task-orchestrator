@@ -165,6 +165,7 @@ type GraphRepair struct {
 	Reason      string         `json:"reason"`
 	RepairChild string         `json:"repair_child,omitempty"`
 	Impact      SHA256         `json:"impact_sha256,omitempty"`
+	Review      *AttemptReview `json:"review,omitempty"`
 }
 
 type GraphReceipt struct {

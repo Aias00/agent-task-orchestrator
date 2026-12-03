@@ -478,6 +478,11 @@ func (s *Local) SaveReview(ctx context.Context, r ports.ReviewReceipt) (out port
 				return e
 			}
 		}
+		if _, e = s.event(ctx, tx, b.Run.Task.ID, &b.Run.RunID, "review_result_recorded", map[string]any{
+			"attempt": b.Run.Attempt, "review_id": id, "round": b.Round, "product_id": b.Product, "verdict": r.Result.Verdict.Verdict,
+		}); e != nil {
+			return e
+		}
 		out = ports.ProofRef{Source: ports.ProofReviewer, Instance: s.instance, RowID: &id, Binding: ports.ProofBinding{TaskID: b.Run.Task.ID, RunID: &b.Run.RunID, ProductID: &b.Product, ConfigSHA: &b.ConfigSHA}}
 		return nil
 	})
@@ -776,6 +781,11 @@ func (s *Local) FinishReviewGroup(ctx context.Context, f ports.GroupFinish) (out
 			}
 			if _, e = tx.ExecContext(ctx, `INSERT INTO reviews(task_id,run_id,round,reviewer_kind,verdict,verdict_json,product_id,reviewer_sha256,created_at)
 				VALUES(?,?,?,'panel',?,?,?,?,?)`, b.Run.Task.ID, b.Run.RunID, b.Round, decision, doc, b.Product, g.Binding.ConfigSHA, now); e != nil {
+				return e
+			}
+			if _, e = s.event(ctx, tx, b.Run.Task.ID, &b.Run.RunID, "review_result_recorded", map[string]any{
+				"attempt": b.Run.Attempt, "group_id": g.ID, "round": b.Round, "product_id": b.Product, "verdict": decision,
+			}); e != nil {
 				return e
 			}
 		}

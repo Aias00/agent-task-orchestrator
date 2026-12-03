@@ -136,6 +136,14 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 	if err = r.requireRunning(ctx); err != nil {
 		return result, decision, errors.Join(err, r.resolveWorker(ctx, intent, ports.EffectNotIssued, nil))
 	}
+	artifacts, capture := r.engine.Products.(ports.AttemptArtifacts)
+	var before ports.AttemptBoundary
+	if capture {
+		before = r.attemptBoundary(ctx, artifacts, intent, nil, true)
+		if err = r.requireRunning(ctx); err != nil {
+			return result, decision, errors.Join(err, r.resolveWorker(ctx, intent, ports.EffectNotIssued, nil))
+		}
+	}
 	r.children.Lock()
 	r.launched = false
 	r.children.Unlock()
@@ -163,7 +171,11 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 	}
 	var runErr error
 	result, runErr = adapter.RunWorker(ctx, req)
-	if err = r.cleanup(ctx); err != nil {
+	err = r.cleanup(ctx)
+	if capture {
+		r.attemptBoundary(ctx, artifacts, intent, &before, err == nil)
+	}
+	if err != nil {
 		return result, decision, err
 	}
 	r.children.Lock()

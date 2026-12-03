@@ -28,3 +28,53 @@
 
 - Axel 的上下文装配、轮次快照及批量行评见 [catchup.rs](https://github.com/lgalabru/axel/blob/2be8f915a2775435e4455ee0c533ccabdf7fbe93/crates/acp/src/catchup.rs)、[checkpoint.rs](https://github.com/lgalabru/axel/blob/2be8f915a2775435e4455ee0c533ccabdf7fbe93/crates/acp/src/checkpoint.rs)、[diff.rs](https://github.com/lgalabru/axel/blob/2be8f915a2775435e4455ee0c533ccabdf7fbe93/crates/axel/src/cmd/diff.rs)。
 - ATO 实施前核对的基线为 `9272e140c980`。已有契约见[任务协作](task-collaboration.md)、[运行时间线](go/run-timeline.md)和[交接与退修](go/team-workflow.md)。
+
+## 操作示例
+
+在工作台的事项任务卡中打开「按运行和尝试审阅」，选择一个 run 下的 attempt，再展开变更文件。当前可退修产物的增删行带有加号。分别填写行评和退修说明后，点「批量提交退修提案」。任务所有者在同一事项的「团队交接与退修」审批。遇到响应丢失时使用「重放行评提交」，浏览器会用原正文和原幂等键查回提案。历史尝试仍可点开到原行，历史提案可用原请求重放。独立任务沿用已结算且阻塞的退修条件，成员任务沿用当前图版本、产品与代次的审批条件。
+
+```sh
+ato project evidence "$task" --section attempts --limit 20
+ato project diff "$task" --run-id "$run" --attempt 2
+ato project evidence "$task" --section diff --run-id "$run" --attempt 2
+ato cluster evidence --config controller.json --task-id "$task" --section diff --run-id "$run" --attempt 2
+```
+
+父任务使用 `--child-task-id` 选定成员。REST 对应 `GET /api/v1/tasks/{task_id}/diff?run_id=…&attempt=2`，也可在 `/evidence?section=diff` 追加同样的选择参数。通过 `/evidence?section=attempts` 获取最近派发，使用 `next_cursor` 继续。MCP 的 `ato_diff` 和 `ato_evidence` 使用 `run_id`、`attempt`、`child_task_id` 等同名参数。省略尝试选择时，原查询保留原行为。
+
+浏览器通过已有的 `POST /api/v1/issues/{issue_id}/workflow` 提案。先从 `/workflow/evidence` 读取目标的当前产品、图版本和代次。第一次提交和重放使用同一个 `Idempotency-Key` 和正文。以下示例省略实际 ID 的后缀，发请求时使用查询返回的完整值。
+
+```json
+{
+  "action": "propose_repair",
+  "expected_revision": 7,
+  "reason": "核对变更涉及的两处边界条件",
+  "repair": {
+    "target": {"task_id": "task-…"},
+    "expected_graph_revision": 0,
+    "expected_epoch": 0,
+    "generation": 0,
+    "run_id": "run-current-…",
+    "product_id": "product-…",
+    "review": {
+      "run_id": "run-original-…",
+      "attempt": 2,
+      "artifact_sha256": "…",
+      "comments": [
+        {"path": "app.go", "side": "before", "line": 18, "text": "保留空输入检查"},
+        {"path": "app.go", "side": "after", "line": 20, "text": "补上失败返回"}
+      ]
+    }
+  }
+}
+```
+
+`repair.run_id` 绑定当前退修授权，对应差异响应的 `current_product_run_id`。同一产物经复检退回时，这里填复检 run。查看原意见时使用 `repair.review.run_id` 和 `attempt` 打开原差异，再按 `path`、`side` 和 `line` 定位。两处 run ID 在原产出 run 直接退回时相同。`before` 定位删除行，`after` 定位新增行。绑定使用尝试开始和结束的 Git 树对象 ID、派发事件号以及宿主产物的 SHA-256。产物保存有限的、逐文件的 Git 补丁，工作树清理或后续相同行被修改后仍可按摘要读取。
+
+采集使用可见工作树字节，沿用宿主产品对忽略文件、共享环境链接和运行状态目录的规则。Git index 与分支引用只读，临时 index 用于构建快照。差异描述两个宿主观测点间的变化，作者归属需要额外证据。二进制、符号链接、子模块和非 UTF-8 补丁在对应文件标记行级证据缺口。二进制文件仅记录路径和变更状态，文本文件仍可使用补丁预算。切换子模块检出的提交、反初始化后留下空目录，或移除其工作目录时，尝试差异会显示该路径和子模块行级缺口。每次采集限 200 个变更文件和 256 KiB 补丁，单文件观测限 16 MiB，单边相对基线的变更内容限 32 MiB。旧运行、采集中断、内容超限与产物缺失会返回 `attempt_diff.gap`。
+
+恢复、同一 run 的重试与成员退修后的重建会在现有 worker 交接中附上前次派发的增量。摘要给出前次派发、失败检查或审阅决定、产品和新材料各自的事件引用。通过任务 trace 的 `event_id` 可定位这些记录。冻结输入中保留材料正文，批准的退修材料可通过 `GET /api/v1/tasks/{task_id}/inputs` 的 `repair_source` 字段核对产品来源。摘要最多占 8 KiB，并使用必需上下文及既有反馈之后的余量。缺失事实显示为未知，超出预算时记录省略数量或派发组装中的 `context_budget_exceeded`。
+
+跨 run 恢复以最近一次有执行确认的派发为增量基线。摘要引用其后同任务相关产物的复检检查和审阅决定，各自保留复检 run 和事件号。未派发即结算的 run 会单独显示终止原因。已打开但确认未执行的派发会附上结算回执和原派发事件号。中断且执行效果未知的派发同样保留原事件号，有人工核对时还会引用结算和核对记录。恢复交接继续列出上一次确认执行后收到的材料和审阅证据。成员首次派发的交接正文使用剩余预算，冻结输入仍完整保留。如果已有开始快照，同一 run 中后续尝试已派发或原派发已结束时，缺失的结束快照会显示为已中断。
+
+采集版本与材料来源用现有持久记录的可选字段和新事件保存。读取历史记录时缺失字段保留缺失状态，原材料摘要与审批回执仍可校验。

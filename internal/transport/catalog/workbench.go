@@ -76,7 +76,7 @@ var workbench = []struct {
 	{Route{"POST", "/api/v1/issues/{issue_id}/task-links", IssueLink}, "issue_id revision expected_revision task_id root_task_id purpose primary share", "Link an existing standalone or root task.", true},
 	{Route{"POST", "/api/v1/issues/{issue_id}/dispatches", IssueDispatch}, "issue_id revision expected_revision repo node spec purpose share agents plan continuation", "Queue native submission for an issue.", true},
 	{Route{"GET", "/api/v1/issues/{issue_id}/dispatches/{dispatch_id}", IssueDispatchGet}, "issue_id dispatch_id", "Read a dispatch receipt.", false},
-	{Route{"GET", "/api/v1/issues/{issue_id}/tasks/{root_task_id}", IssueTaskRead}, "issue_id root_task_id child_task_id operation section cursor limit", "Read authorized task surface or evidence.", false},
+	{Route{"GET", "/api/v1/issues/{issue_id}/tasks/{root_task_id}", IssueTaskRead}, "issue_id root_task_id child_task_id operation section cursor limit run_id attempt", "Read authorized task surface or evidence.", false},
 	{Route{"POST", "/api/v1/issues/{issue_id}/tasks/{root_task_id}/actions", IssueTaskAct}, "issue_id root_task_id child_task_id operation arguments", "Run a native input_add, answer, accept or resume operation on a linked task.", true},
 	{Route{"GET", "/api/v1/me/drafts", DraftList}, "cursor limit", "List the caller's private drafts.", false},
 	{Route{"POST", "/api/v1/me/drafts", DraftSave}, "draft", "Create or edit a private draft with optional template version and private messages.", true},

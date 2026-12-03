@@ -75,7 +75,7 @@ func (e *Engine) graphRepair(ctx context.Context, caller ports.Caller, key ports
 	id := req.Target.TaskID
 	if caller.Principal == "" || !contract.ValidRequestKey(string(key)) || req.Target.ChildTaskID == nil ||
 		!utf8.ValidString(req.Reason) || strings.TrimSpace(req.Reason) == "" || strings.ContainsRune(req.Reason, 0) || len(req.Reason) > 4096 ||
-		req.RepairChild != "" && (!contract.ValidToken(req.RepairChild) || req.RepairChild == Final) {
+		!contract.ValidAttemptReview(req) || req.RepairChild != "" && (!contract.ValidToken(req.RepairChild) || req.RepairChild == Final) {
 		return out, contract.Error(ports.ErrUsage, &id)
 	}
 	c, err := e.checkpoint(ctx, id, lease)
@@ -212,11 +212,18 @@ func repairMaterial(node record.Object, caller ports.Caller, key ports.RequestKe
 		return err
 	}
 	materialKey := ports.RequestKey("repair-" + string(contract.SHA256([]byte(key))))
-	reason := "Return for repair: " + req.Reason
+	reason := "Return for repair: " + req.Reason + contract.RepairReviewMaterial(req.Review)
 	if req.Criterion != "" {
 		reason += "\nAcceptance criterion: " + req.Criterion
 	}
-	material := ports.InputAddRequest{Mutation: ports.Mutation{Key: &materialKey}, Text: reason}
+	source := &ports.RepairInputSource{Task: *req.Target.ChildTaskID, Generation: &req.Generation}
+	if contract.ValidProduct(req.Product) {
+		source.Product = req.Product
+	}
+	if req.Run != nil && contract.ValidID(string(*req.Run), "run") {
+		source.Run = *req.Run
+	}
+	material := ports.InputAddRequest{Mutation: ports.Mutation{Key: &materialKey}, Text: reason, RepairSource: source}
 	input, created, err := record.AppendInput(contract.Codec{}, rows, record.Get[ports.TaskID](node, "task_id"), caller.Principal, caller.Origin, material, func() error { return nil })
 	if err != nil || !created {
 		return err

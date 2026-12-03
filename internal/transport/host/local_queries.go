@@ -777,9 +777,16 @@ func (q *LocalQueries) readTarget(ctx context.Context, c ports.Caller, op ports.
 }
 
 func (q *LocalQueries) Diff(ctx context.Context, c ports.Caller, req ports.DiffRequest) (ports.DiffView, error) {
-	binding, _, _, err := q.readTarget(ctx, c, ports.OpDiff, req.Target, "")
+	binding, _, child, err := q.readTarget(ctx, c, ports.OpDiff, req.Target, "")
 	if err != nil {
 		return ports.DiffView{}, err
+	}
+	if req.Attempt != nil {
+		row, run, err := q.Store.WatchdogTarget(ctx, binding.ID)
+		if err != nil {
+			return ports.DiffView{}, err
+		}
+		return q.attemptDiff(ctx, binding, row, attemptProductRun(run, child), *req.Attempt, req.Stat)
 	}
 	if q.Git == nil {
 		return ports.DiffView{}, contract.Error(ports.ErrUnsupportedCapability, nil)
@@ -982,6 +989,9 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 			!record.Equal(row.Summary.Task.ParentID, child.Task.ParentID)) {
 		return ports.EvidenceView{}, contract.Error(ports.ErrBindingChanged, &binding.ID)
 	}
+	if section == ports.EvidenceDiff && req.Attempt != nil {
+		return q.attemptDiffEvidence(ctx, binding, row, attemptProductRun(run, child), req)
+	}
 	// Read evidence with the stored run binding and present the authorized target.
 	view, err := q.evidence(ctx, req, row, run)
 	view.Target = binding
@@ -1032,7 +1042,25 @@ func (q *LocalQueries) evidence(ctx context.Context, req ports.EvidenceRequest, 
 		return view, err
 	case ports.EvidenceSpec:
 		return presentation.New().SpecEvidence(row.Summary.Task, row.Spec, row.Spec.Digest)
+	case ports.EvidenceAttempts:
+		var cursor int64
+		limit := 20
+		if req.Cursor != nil {
+			cursor = *req.Cursor
+		}
+		if req.Limit != nil {
+			limit = *req.Limit
+		}
+		list, err := q.Store.AttemptList(ctx, row.Summary.Task.ID, cursor, limit)
+		if err != nil {
+			return view, err
+		}
+		view.Document, err = json.Marshal(list)
+		return view, err
 	case ports.EvidenceDiff:
+		if req.Attempt != nil {
+			return q.attemptDiffEvidence(ctx, row.Summary.Task, row, run, req)
+		}
 		if row.Worktree == nil {
 			return view, contract.Error(ports.ErrNotFound, &row.Summary.Task.ID)
 		}

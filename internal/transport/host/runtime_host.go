@@ -198,6 +198,10 @@ func (h *RuntimeHost) ReadEvidence(ctx context.Context, b ports.TaskBinding, req
 		if req.Diff == nil {
 			break
 		}
+		if req.Diff.Attempt != nil {
+			v, err := h.Queries.attemptDiff(ctx, b, row, run, *req.Diff.Attempt, req.Diff.Stat)
+			return ports.NodeEvidence{Diff: &v}, err
+		}
 		if row.Worktree == nil {
 			return out, contract.Error(ports.ErrNotFound, &b.ID)
 		}

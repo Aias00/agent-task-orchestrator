@@ -29,6 +29,7 @@ type InputAddRequest struct {
 	Withdraws       string
 	Supersedes      string
 	SourceRef       *SourceRef         // UP-03 versioned extension; absent in baseline requests.
+	RepairSource    *RepairInputSource `json:"-"` // Internal provenance for parent graph repairs.
 	ExpectedProduct *AcceptanceBinding `json:"-"` // Internal fence for inputs attached to a standalone repair.
 }
 
@@ -43,6 +44,13 @@ type InputListView struct {
 	Page[InputRecord]
 }
 
+type RepairInputSource struct {
+	Task       TaskID      `json:"task_id"`
+	Run        RunID       `json:"run_id,omitempty"`
+	Product    ProductID   `json:"product_id,omitempty"`
+	Generation *Generation `json:"generation,omitempty"`
+}
+
 type InputRecord struct {
 	ID         string
 	TaskID     TaskID
@@ -54,8 +62,9 @@ type InputRecord struct {
 	Text       string
 	Materials  []MaterialRef
 	SourceRef  *SourceRef
-	Withdraws  string `json:",omitempty"`
-	Supersedes string `json:",omitempty"`
+	Repair     *RepairInputSource `json:",omitempty"`
+	Withdraws  string             `json:",omitempty"`
+	Supersedes string             `json:",omitempty"`
 	Digest     SHA256
 	Bytes      int
 }
@@ -154,6 +163,7 @@ type DiffFile struct {
 }
 
 type DiffView struct {
+	Attempt   *AttemptDiff `json:",omitempty"`
 	Base      GitOID
 	Files     []DiffFile
 	Patch     []byte
@@ -162,17 +172,20 @@ type DiffView struct {
 }
 
 type Product struct {
-	ID             ProductID
-	Run            RunBinding
-	Base           GitOID
-	Tree           *GitOID
-	Commit         *GitOID
-	Branch         string
-	ChecksSHA256   SHA256
-	InputRevision  *Revision
-	InputSHA256    *SHA256
-	RetainedCommit *GitOID
-	Document       JSONDocument
+	// ProducingRun is set when verification rebinds a product to a later run.
+	ProducingRun     RunID   `json:",omitempty"`
+	ProducingAttempt Attempt `json:",omitempty"`
+	ID               ProductID
+	Run              RunBinding
+	Base             GitOID
+	Tree             *GitOID
+	Commit           *GitOID
+	Branch           string
+	ChecksSHA256     SHA256
+	InputRevision    *Revision
+	InputSHA256      *SHA256
+	RetainedCommit   *GitOID
+	Document         JSONDocument
 }
 
 type ProofSource string

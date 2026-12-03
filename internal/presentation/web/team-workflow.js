@@ -175,6 +175,14 @@ export class AtoIssueWorkflow extends TeamPanel {
     if (repair.failure) facts.push(repair.failure);
     for (const fact of facts) items.append(element('li', fact));
     box.append(items);
+    const review = repair.request.review;
+    if (review) {
+      const notes = element('ul');
+      for (const note of review.comments) {
+        notes.append(element('li', `${note.path} · ${note.side} ${note.line} · ${note.text}`));
+      }
+      box.append(element('p', `${review.run_id} · Attempt ${review.attempt} · ${review.artifact_sha256}`), notes);
+    }
     this.panel.append(box);
     if (repair.cancelled || repair.receipt || repair.resume) return;
     if (repair.apply_key) {

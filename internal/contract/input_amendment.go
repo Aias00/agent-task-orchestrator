@@ -30,3 +30,10 @@ func ValidateInputTarget(records []ports.InputRecord, withdraws, supersedes stri
 func AcceptanceInputReference(ref *ports.SourceRef) bool {
 	return ref != nil && ref.System == "ato" && ref.Scope == "acceptance"
 }
+
+func ValidRepairInputSource(ref *ports.RepairInputSource) bool {
+	return ref == nil || ValidID(string(ref.Task), "task") &&
+		(ref.Run == "" || ValidID(string(ref.Run), "run")) &&
+		(ref.Product == "" || ValidProduct(ref.Product)) &&
+		(ref.Generation == nil || *ref.Generation >= 0)
+}

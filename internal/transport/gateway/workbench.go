@@ -72,6 +72,7 @@ type workbenchArgs struct {
 	Section      ports.EvidenceSection `json:"section"`
 	Agent        string                `json:"agent"`
 	Run          ports.RunID           `json:"run_id"`
+	Attempt      *int64                `json:"attempt"`
 	Arguments    json.RawMessage       `json:"arguments"`
 	Draft        ports.Draft           `json:"draft"`
 	DraftID      string                `json:"draft_id"`
@@ -107,9 +108,9 @@ func (g *Gateway) workbench(ctx context.Context, c ports.Caller, op ports.Operat
 		}
 		if s, ok := value.(string); ok {
 			switch name {
-			case "limit":
+			case "limit", "attempt":
 				n, err := strconv.Atoi(s)
-				if err != nil || n < 1 || n > 200 {
+				if err != nil || n < 1 || name == "limit" && n > 200 {
 					return envelope.Fail(ports.ErrUsage, "", nil)
 				}
 				value = n
@@ -383,7 +384,7 @@ func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operat
 	}
 	if q.Section != "" {
 		if q.Operation != ports.OpEvidence || (q.Section != ports.EvidenceRunUsage && q.Section != ports.EvidenceTimeline &&
-			q.Section != ports.EvidenceHistory && q.Section != ports.EvidenceVersionDiff && q.Section != ports.EvidenceManifest && q.Section != ports.EvidenceReviews && q.Section != ports.EvidenceUsage && q.Section != ports.EvidenceIncidents && q.Section != ports.EvidenceExecution) {
+			q.Section != ports.EvidenceHistory && q.Section != ports.EvidenceDiff && q.Section != ports.EvidenceAttempts && q.Section != ports.EvidenceVersionDiff && q.Section != ports.EvidenceManifest && q.Section != ports.EvidenceReviews && q.Section != ports.EvidenceUsage && q.Section != ports.EvidenceIncidents && q.Section != ports.EvidenceExecution) {
 			return nil, contract.Error(ports.ErrUsage, nil)
 		}
 		args["section"] = string(q.Section)
@@ -393,6 +394,12 @@ func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operat
 			return nil, contract.Error(ports.ErrUsage, nil)
 		}
 		args["limit"] = q.Limit
+	}
+	if q.Run != "" || q.Attempt != nil {
+		if q.Run == "" || q.Attempt == nil || q.Operation != ports.OpDiff && (q.Operation != ports.OpEvidence || q.Section != ports.EvidenceDiff) {
+			return nil, contract.Error(ports.ErrUsage, nil)
+		}
+		args["run_id"], args["attempt"] = string(q.Run), *q.Attempt
 	}
 	authorization := q.Operation
 	if authorization == ports.OpTaskSurface {

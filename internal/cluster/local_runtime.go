@@ -567,7 +567,34 @@ func (r LocalNodeRuntime) EvidenceStandalone(ctx context.Context, t ports.Cluste
 	if err != nil {
 		return out, err
 	}
+	if out.Diff != nil && out.Diff.Attempt != nil {
+		if out.Diff.Attempt.Task != local.ID {
+			return ports.NodeEvidence{}, contract.Error(ports.ErrBindingChanged, &t.Task.ID)
+		}
+		out.Diff.Attempt.Task = t.Task.ID
+	}
 	if out.Evidence != nil {
+		if q.Evidence != nil && q.Evidence.Attempt != nil {
+			var fields map[string]json.RawMessage
+			var diff ports.AttemptDiff
+			if json.Unmarshal(out.Evidence.Document, &fields) != nil || json.Unmarshal(fields["attempt_diff"], &diff) != nil ||
+				diff.Task != local.ID || diff.AttemptSelector != *q.Evidence.Attempt {
+				return ports.NodeEvidence{}, contract.Error(ports.ErrBindingChanged, &t.Task.ID)
+			}
+			diff.Task = t.Task.ID
+			fields["task_id"], err = json.Marshal(t.Task.ID)
+			if err != nil {
+				return ports.NodeEvidence{}, err
+			}
+			fields["attempt_diff"], err = json.Marshal(diff)
+			if err != nil {
+				return ports.NodeEvidence{}, err
+			}
+			out.Evidence.Document, err = json.Marshal(fields)
+			if err != nil {
+				return ports.NodeEvidence{}, err
+			}
+		}
 		if out.Evidence.Section == ports.EvidenceChecks {
 			var check ports.CheckExecution
 			if json.Unmarshal(out.Evidence.Document, &check) != nil || check.Task != local.ID {
@@ -626,6 +653,24 @@ func (r LocalNodeRuntime) ReadMemberEvidence(ctx context.Context, ex ports.Child
 		}
 	}
 	out, err := r.Host.ReadEvidence(ctx, ex.Child.Task, bindEvidence(q))
+	if err == nil && out.Diff != nil && out.Diff.Attempt != nil && !currentMemberAttempt(*out.Diff.Attempt, ex.Child) {
+		out.Diff.Attempt.CurrentProduct, out.Diff.Attempt.CurrentRun = "", ""
+	}
+	if err == nil && q.Evidence != nil && q.Evidence.Attempt != nil && out.Evidence != nil {
+		var fields map[string]json.RawMessage
+		var diff ports.AttemptDiff
+		if json.Unmarshal(out.Evidence.Document, &fields) != nil || json.Unmarshal(fields["attempt_diff"], &diff) != nil {
+			return ports.NodeEvidence{}, contract.Error(ports.ErrInvalidEvidence, &ex.Child.Task.ID)
+		}
+		if !currentMemberAttempt(diff, ex.Child) {
+			diff.CurrentProduct, diff.CurrentRun = "", ""
+			fields["attempt_diff"], err = json.Marshal(diff)
+			if err != nil {
+				return ports.NodeEvidence{}, err
+			}
+			out.Evidence.Document, err = json.Marshal(fields)
+		}
+	}
 	if err != nil || q.Status == nil || out.Status == nil {
 		return out, err
 	}
@@ -648,4 +693,8 @@ func (r LocalNodeRuntime) ReadMemberEvidence(ctx context.Context, ex ports.Child
 		status.Execution.Handoff = &bound
 	}
 	return out, nil
+}
+
+func currentMemberAttempt(diff ports.AttemptDiff, child ports.ChildSnapshot) bool {
+	return child.RunID != nil && *child.RunID == diff.CurrentRun && diff.Generation != nil && *diff.Generation == child.Generation
 }

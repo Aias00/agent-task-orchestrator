@@ -49,7 +49,7 @@ func sourceRefObject(ref *ports.SourceRef) map[string]any {
 		"witness": ref.Witness, "excerpt_sha256": ref.ExcerptSHA256}
 }
 
-func inputObject(text string, refs []ports.MaterialRef, source *ports.SourceRef, withdraws, supersedes string) map[string]any {
+func inputObject(text string, refs []ports.MaterialRef, source *ports.SourceRef, withdraws, supersedes string, repair *ports.RepairInputSource) map[string]any {
 	materials := make([]map[string]any, 0, len(refs))
 	for _, ref := range refs {
 		entry := make(map[string]any, 2)
@@ -64,6 +64,19 @@ func inputObject(text string, refs []ports.MaterialRef, source *ports.SourceRef,
 	doc := map[string]any{"text": text, "materials": materials}
 	if source != nil {
 		doc["source_ref"] = sourceRefObject(source)
+	}
+	if repair != nil {
+		fields := map[string]any{"task_id": repair.Task}
+		if repair.Generation != nil {
+			fields["generation"] = *repair.Generation
+		}
+		if repair.Run != "" {
+			fields["run_id"] = repair.Run
+		}
+		if repair.Product != "" {
+			fields["product_id"] = repair.Product
+		}
+		doc["repair_source"] = fields
 	}
 	if withdraws != "" {
 		doc["withdraw_input_id"] = withdraws
@@ -108,7 +121,7 @@ func secretForms(values []string) []string {
 // passes the configured protected values. The function does no environment I/O.
 func InputPayload(request ports.InputAddRequest, protectedValues []string) (ports.JSONDocument, error) {
 	bad := contract.Error(ports.ErrUsage, nil)
-	if !contract.ValidInputAmendment(request) || !utf8.ValidString(request.Text) || len(request.Text) > 8192 || strings.ContainsRune(request.Text, 0) ||
+	if !contract.ValidRepairInputSource(request.RepairSource) || !contract.ValidInputAmendment(request) || !utf8.ValidString(request.Text) || len(request.Text) > 8192 || strings.ContainsRune(request.Text, 0) ||
 		request.Withdraws == "" && strings.TrimFunc(request.Text, inputWhitespace) == "" || len(request.Materials) > 8 {
 		return nil, bad
 	}
@@ -145,7 +158,7 @@ func InputPayload(request ports.InputAddRequest, protectedValues []string) (port
 			return nil, contract.Error(ports.ErrInvalidEvidence, nil)
 		}
 	}
-	return contract.Encode(inputObject(request.Text, request.Materials, request.SourceRef, request.Withdraws, request.Supersedes))
+	return contract.Encode(inputObject(request.Text, request.Materials, request.SourceRef, request.Withdraws, request.Supersedes, request.RepairSource))
 }
 
 // AppendInput is evaluated inside the owner's admission transaction.
@@ -208,11 +221,11 @@ func AppendInput(records []ports.InputRecord, request ports.InputAddRequest, act
 	}
 	return ports.InputRecord{ID: id, TaskID: taskID, Revision: ports.Revision(len(records) + 1),
 		Actor: actor, Origin: origin, Key: *request.Key, Text: request.Text, Materials: materials,
-		SourceRef: source, Withdraws: request.Withdraws, Supersedes: request.Supersedes, At: at, Digest: digest, Bytes: len(payload)}, true, nil
+		SourceRef: source, Repair: request.RepairSource, Withdraws: request.Withdraws, Supersedes: request.Supersedes, At: at, Digest: digest, Bytes: len(payload)}, true, nil
 }
 
 func InputRecordDocument(record ports.InputRecord) (ports.JSONDocument, error) {
-	doc := inputObject(record.Text, record.Materials, record.SourceRef, record.Withdraws, record.Supersedes)
+	doc := inputObject(record.Text, record.Materials, record.SourceRef, record.Withdraws, record.Supersedes, record.Repair)
 	doc["task_id"], doc["input_id"], doc["actor"], doc["source"] = record.TaskID, record.ID, record.Actor, record.Origin
 	doc["request_id"], doc["revision"], doc["sha256"], doc["bytes"] = record.Key, record.Revision, record.Digest, record.Bytes
 	doc["created_at"], doc["state"] = float64(record.At.Unix())+float64(record.At.Nanosecond())/1e9, "stored"
@@ -239,12 +252,13 @@ func InputRecordFromDocument(doc ports.JSONDocument) (ports.InputRecord, error) 
 			Path   *string       `json:"path"`
 			Commit *ports.GitOID `json:"commit"`
 		} `json:"materials"`
-		Withdraws  string             `json:"withdraw_input_id"`
-		Supersedes string             `json:"supersedes_input_id"`
-		Source     ports.JSONDocument `json:"source_ref"`
-		Digest     ports.SHA256       `json:"sha256"`
-		Bytes      int                `json:"bytes"`
-		State      string             `json:"state"`
+		Withdraws  string                   `json:"withdraw_input_id"`
+		Supersedes string                   `json:"supersedes_input_id"`
+		Source     ports.JSONDocument       `json:"source_ref"`
+		Repair     *ports.RepairInputSource `json:"repair_source"`
+		Digest     ports.SHA256             `json:"sha256"`
+		Bytes      int                      `json:"bytes"`
+		State      string                   `json:"state"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(checked))
 	decoder.DisallowUnknownFields()
@@ -252,7 +266,7 @@ func InputRecordFromDocument(doc ports.JSONDocument) (ports.InputRecord, error) 
 		fields.Revision < 1 || fields.Revision > MaxInputRecords || !contract.ValidID(fields.ID, "input") ||
 		!contract.ValidID(string(fields.TaskID), "task") || fields.Actor == "" || fields.Origin == "" ||
 		fields.Key == "" || fields.Materials == nil || len(fields.Materials) > 8 ||
-		fields.Bytes < 1 || fields.Bytes > MaxInputBytes {
+		fields.Bytes < 1 || fields.Bytes > MaxInputBytes || !contract.ValidRepairInputSource(fields.Repair) {
 		return out, bad
 	}
 	seconds, frac := math.Modf(*fields.At)
@@ -261,7 +275,7 @@ func InputRecordFromDocument(doc ports.JSONDocument) (ports.InputRecord, error) 
 	}
 	out = ports.InputRecord{ID: fields.ID, TaskID: fields.TaskID, Revision: fields.Revision, Actor: fields.Actor,
 		Origin: fields.Origin, Key: fields.Key, At: time.Unix(int64(seconds), int64(math.Round(frac*1e9))).UTC(),
-		Text: fields.Text, Withdraws: fields.Withdraws, Supersedes: fields.Supersedes, Digest: fields.Digest, Bytes: fields.Bytes, Materials: make([]ports.MaterialRef, 0, len(fields.Materials))}
+		Text: fields.Text, Repair: fields.Repair, Withdraws: fields.Withdraws, Supersedes: fields.Supersedes, Digest: fields.Digest, Bytes: fields.Bytes, Materials: make([]ports.MaterialRef, 0, len(fields.Materials))}
 	for _, ref := range fields.Materials {
 		if ref.Path == nil && ref.Commit == nil || ref.Path != nil && !validMaterialPath(*ref.Path) ||
 			ref.Commit != nil && !contract.ValidOID(*ref.Commit) {
@@ -275,7 +289,7 @@ func InputRecordFromDocument(doc ports.JSONDocument) (ports.InputRecord, error) 
 			return ports.InputRecord{}, bad
 		}
 	}
-	payload, err := contract.Encode(inputObject(out.Text, out.Materials, out.SourceRef, out.Withdraws, out.Supersedes))
+	payload, err := contract.Encode(inputObject(out.Text, out.Materials, out.SourceRef, out.Withdraws, out.Supersedes, out.Repair))
 	if err != nil || !contract.ValidInputAmendment(ports.InputAddRequest{Text: out.Text, Materials: out.Materials, SourceRef: out.SourceRef, Withdraws: out.Withdraws, Supersedes: out.Supersedes}) || len(payload) != fields.Bytes || contract.SHA256(payload) != fields.Digest {
 		return ports.InputRecord{}, bad
 	}
