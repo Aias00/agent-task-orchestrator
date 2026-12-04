@@ -11,6 +11,9 @@ import (
 
 func RunStandalone(ctx context.Context, opts Options, argv []string) (int, bool) {
 	opts = opts.withDefaults()
+	if len(argv) > 0 && argv[0] == "open" {
+		return openWorkbench(ctx, opts, argv[1:]), true
+	}
 	if len(argv) > 0 && argv[0] == "serve" {
 		return runServe(ctx, opts, argv[1:]), true
 	}

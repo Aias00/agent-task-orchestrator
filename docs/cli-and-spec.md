@@ -4,6 +4,7 @@
 
 | Command | Description |
 | --- | --- |
+| `ato open [--print-url]` | Open the execution workbench in the default browser on macOS or Linux. Use `--print-url` in a terminal without a desktop. The default is `http://127.0.0.1:8765/workbench/board/`. For a remote workbench, set `ATO_WORKBENCH_URL` or save its full URL in `~/.config/ato/workbench-url` (under `$XDG_CONFIG_HOME/ato/` when set). The environment variable takes precedence. |
 | `ato serve --config FILE [--host ADDRESS] [--port PORT]` | Optional authenticated REST and MCP Streamable HTTP listener, default `127.0.0.1:8765`; requires server extra |
 | `ato serve`, `ato cluster serve`, `ato node serve` with `--config FILE --uds ABSOLUTE_PATH` | HTTP over a private Unix socket, exclusive with TCP/TLS options. [Colocated Apache example](colocated-http.md) |
 | `ato mcp --stdio --config FILE` | Official SDK MCP over local stdio using the host-configured principal |
