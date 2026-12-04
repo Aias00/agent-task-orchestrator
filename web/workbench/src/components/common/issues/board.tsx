@@ -1,6 +1,6 @@
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { responsibleLabel } from '@/board-data';
-import { phaseInfo, visibleColumns, type Card, type Gap, type Lane } from '@/board-model';
+import { boardColumn, boardColumns, phaseInfo, type Card, type Gap, type Lane } from '@/board-model';
 import { Button } from '@/components/ui/button';
 import { useDisplay } from '@/display-store';
 import { cardOrder } from '@/insights-data';
@@ -33,8 +33,9 @@ function LaneHeader({ lane, collapsed, toggle, onPeek, showGaps }: {
    );
 }
 
-export function Board({ groups, selectedPhase, inbox, onPeek, onMembers, memberPage, showGaps }: {
+export function Board({ groups, selectedPhase, inbox, onPeek, onMembers, memberPage, showGaps, actionLink }: {
    showGaps: ShowGaps; groups: Lane[];
+   actionLink: (card: Card) => { href: string; label: string } | undefined;
    selectedPhase?: string;
    inbox: boolean;
    onPeek: (card: Card, trigger: HTMLButtonElement) => void;
@@ -50,24 +51,38 @@ export function Board({ groups, selectedPhase, inbox, onPeek, onMembers, memberP
    const orderedGroups = [...groups].sort((a, b) => compare(a.root, b.root));
    const displayGroups = flat ? groups.map((lane) => lane.kind === 'parent' && lane.root_matched
       ? { ...lane, cards: [lane.root, ...lane.cards] } : lane) : groups;
-   const columns = visibleColumns(displayGroups, collapsePassed, selectedPhase);
-   const collapsedCount = collapsePassed
-      ? displayGroups.reduce((count, lane) => count + lane.cards.filter((card) => card.display_phase === 'passed').length, 0) : 0;
-   const grid = { gridTemplateColumns: 'repeat(' + columns.length + ', minmax(14rem, 1fr))' };
+   const pageCards = displayGroups.flatMap(({ cards }) => cards);
+   const shown = visibleCards(pageCards);
+   const passedCount = shown.filter(card => card.display_phase === 'passed').length;
+   const stoppedCount = shown.filter(card => card.display_phase === 'stopped').length;
+   const totals = new Map<string, number>();
+   for (const card of shown) {
+      const column = boardColumn(card);
+      if (column) totals.set(column, (totals.get(column) ?? 0) + 1);
+   }
+   const collapsedCount = collapsePassed ? pageCards.length - shown.length : 0;
+   const grid = { gridTemplateColumns: `repeat(${boardColumns.length}, 16rem)` };
 
    function renderCards(cards: Card[]) {
-      return board && columns.length > 0 ? (
+      if (!board) return cards.map((card) => <IssueGrid key={card.task_id} card={card} onPeek={onPeek} list />);
+      if (!cards.some(card => boardColumn(card))) return null;
+      return (
          <div className="grid gap-2 px-4 py-2 bg-muted/15" style={grid}>
-            {columns.map(([phase]) => <div className="flex flex-col gap-2 min-h-12" key={phase}>
-               {cards.filter((card) => phaseInfo(card.display_phase)[0] === phase).map((card) =>
-                  <IssueGrid key={card.task_id} card={card} onPeek={onPeek} />)}
+            {boardColumns.map(([column]) => <div className="flex flex-col gap-2" key={column}>
+               {cards.filter((card) => boardColumn(card) === column).map((card) => {
+                  const action = actionLink(card);
+                  return <div key={card.task_id}>
+                     <IssueGrid card={card} onPeek={onPeek} />
+                     {action && <a href={action.href} className="inline-block px-2 py-1 text-xs underline">{action.label}</a>}
+                  </div>;
+               })}
             </div>)}
          </div>
-      ) : cards.map((card) => <IssueGrid key={card.task_id} card={card} onPeek={onPeek} list />);
+      );
    }
 
    return (
-      <div className={board ? 'min-w-max' : 'w-full'}>
+      <div className={board ? 'min-w-min' : 'w-full'}>
          {collapsedCount > 0 && (
             <div className="border-b px-4 py-1.5">
                <Button size="xs" variant="ghost" onClick={() => setHidePassed(false)}>
@@ -75,12 +90,21 @@ export function Board({ groups, selectedPhase, inbox, onPeek, onMembers, memberP
                </Button>
             </div>
          )}
-         {board && columns.length > 0 && (
+         {board && (
             <div className="grid gap-2 px-4 py-2 bg-container sticky top-0 z-10 border-b" style={grid}>
-               {columns.map(([phase]) => <div className="px-1" key={phase}><PhaseBadge phase={phase} /></div>)}
+               {boardColumns.map(([column, label]) => <h2 className="flex items-center gap-2 px-1 text-sm font-medium" key={column}>
+                  {label}<span title="本页卡片数" className="text-xs tabular-nums text-muted-foreground">{totals.get(column) ?? 0}</span>
+                  {column === 'ended' && (passedCount > 0 || stoppedCount > 0) &&
+                     <span className="text-xs font-normal text-muted-foreground">通过 {passedCount} · 停止 {stoppedCount}</span>}
+               </h2>)}
             </div>
          )}
-         {flat && renderCards(visibleCards(displayGroups.flatMap(({ cards }) => cards)))}
+         {flat && board && shown.filter(card => card.display_phase === 'notifying').map(card =>
+            <div key={card.task_id} className="flex items-center gap-2 border-b px-4 py-1">
+               <Button size="xs" variant="ghost" onClick={event => onPeek(card, event.currentTarget)}>{card.title}</Button>
+               <PhaseBadge phase={card.display_phase} />
+            </div>)}
+         {flat && renderCards(shown)}
          {orderedGroups.map((lane) => {
             const closed = collapsed.has(lane.root_task_id);
             const member = memberPage?.root === lane.root_task_id ? memberPage : undefined;

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import './packaged.test.mjs';
 import { BoardRequestError, canKeepPreviousPage, createHTTPData, normalizeBoard, preferBoardPage } from '../src/board-data.ts';
-import { gapText, hostCheckProgress, sameTask, visibleColumns, visibleGroups } from '../src/board-model.ts';
+import { boardColumn, boardColumns, gapText, hostCheckProgress, sameTask, visibleGroups } from '../src/board-model.ts';
 import { readRoute, routeHref } from '../src/board-routes.ts';
 import { readTask, readTimeline, readUsage } from '../src/task-data.ts';
 
@@ -74,8 +74,13 @@ test('Go root, ordinary members and final acceptance project to authorized lanes
    assert.match(gapText(page.missing_sources[0]), /node-a.*最近一次执行采样已过期.*2026-12-02/);
    assert.match(gapText({ ...gap, code: 'diff_unavailable' }), /node-a.*无法读取 Git 差异.*2026-12-02/);
    assert.deepEqual(page.filters.phases, [{ id: 'running', label: '执行中' }, { id: 'notifying', label: '交付通知中' }]);
-   assert.equal(visibleColumns(page.groups, true).some(([phase]) => phase === 'passed'), false);
-   assert.equal(visibleColumns(page.groups, false).some(([phase]) => phase === 'passed'), true);
+   assert.deepEqual(boardColumns.map(([, label]) => label), ['等待中', '执行中', '校验中', '待处理', '已结束']);
+   assert.deepEqual(parent.cards.map(boardColumn), ['attention', 'ended', 'running', 'attention', 'waiting']);
+   assert.equal(boardColumn(parent.root), null);
+   assert.equal(boardColumn(card(child, 'unknown')), null);
+   assert.equal(boardColumn(card(child, 'awaiting_parent_receipt')), 'checking');
+   assert.equal(boardColumn(card(child, 'reconciling', { responsible: 'operator' })), 'attention');
+   assert.equal(boardColumn(card(child, 'reconciling', { responsible: 'parent_scheduler' })), 'running');
    assert.ok(sameTask(current, { ...current, run_id: oldRun }));
    assert.ok(!preferBoardPage(page, { ...page, snapshot_sequence: 99 }));
 });

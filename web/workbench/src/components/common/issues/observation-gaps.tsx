@@ -46,6 +46,7 @@ export function ObservationGaps({ gaps, lanes, data, linkFor, openTask }: {
             <ul aria-label="观测缺口明细" className="min-h-0 flex-1 overflow-y-auto divide-y px-4 pb-4">
                {gaps.map((gap, index) => {
                   const lane = lanes.find(item => item.root_task_id === gap.task_id ||
+                     item.cards.some(card => card.task_id === gap.task_id) ||
                      item.missing_sources?.some(source => source.task_id === gap.task_id));
                   const card = lane && [lane.root, ...lane.cards].find(row => row.task_id === gap.task_id);
                   const target = lane && { root_task_id: lane.root_task_id, task_id: gap.task_id };

@@ -15,7 +15,7 @@ export interface DisplayPreferences {
 }
 
 export const defaultDisplay: DisplayPreferences = {
-   layout: 'board', hide_passed: true, group_by: 'parent', sort: 'authority', properties: ['id', 'project'],
+   layout: 'board', hide_passed: false, group_by: 'parent', sort: 'authority', properties: ['id', 'project'],
 };
 
 export interface SavedView {

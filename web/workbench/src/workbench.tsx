@@ -1,6 +1,6 @@
 import { type MouseEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, FolderKanban } from 'lucide-react';
-import { sameTask, visibleGroups, type Card, type Filters, type Gap, type Lane, type Target } from './board-model';
+import { canAppearInInbox, sameTask, visibleGroups, type Card, type Filters, type Gap, type Lane, type Target } from './board-model';
 import { isAccessDenied, type WorkbenchData } from './board-data';
 import { readRoute, routeHref, type Route, type View } from './board-routes';
 import { ObservationGaps } from './components/common/issues/observation-gaps';
@@ -48,6 +48,23 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
    const activePage = page && memberActive && memberLane
       ? { ...page, groups: page.groups.map((lane) => lane.root_task_id === member.root ? memberLane : lane) } : page;
    const groups = visibleGroups(activePage, view);
+   const gaps = [...(page?.missing_sources ?? [])];
+   const gapKey = (gap: Gap) => JSON.stringify([gap.source, gap.task_id, gap.code, gap.observed_at]);
+   const knownGaps = new Set(gaps.map(gapKey));
+   for (const lane of groups) {
+      const cards = lane.kind === 'parent' && lane.root_matched ? [lane.root, ...lane.cards] : lane.cards;
+      for (const card of cards) {
+         if (card.display_phase !== 'unknown') continue;
+         const missing = card.missing_sources?.length ? card.missing_sources : [{
+            task_id: card.task_id, source: 'execution_phase', code: 'phase_unavailable', observed_at: card.last_observed_at,
+         }];
+         for (const gap of missing) {
+            const key = gapKey(gap);
+            if (!knownGaps.has(key)) gaps.push(gap);
+            knownGaps.add(key);
+         }
+      }
+   }
    const selectedCard = selection && groups.flatMap((lane) => [lane.root, ...lane.cards]).find((card) => sameTask(selection, card));
    const peek = useTask(data, selectedCard ? selection : undefined, refreshVersion, true, page?.snapshot_sequence);
    const task = useTask(data, accessDenied ? undefined : target, refreshVersion, false, page?.snapshot_sequence);
@@ -110,6 +127,13 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
       return routeHref(base, { view, filters, target: task });
    }
 
+   function actionLink(card: Card) {
+      if (actions && canAppearInInbox(card)) return { href: linkFor(card), label: '答复问题' };
+      if (card.display_phase === 'awaiting_acceptance' && base.endsWith('/workbench/board/')) {
+         return { href: base.slice(0, -'/workbench/board/'.length) + '/tasks/' + encodeURIComponent(card.task_id), label: '前往原入口验收' };
+      }
+   }
+
    function showGaps(gaps: Gap[], lanes: Lane[]) {
       return data && <ObservationGaps gaps={gaps} lanes={lanes} data={data} linkFor={linkFor}
          openTask={task => navigate({ view, filters, target: task }, false)} />;
@@ -169,8 +193,8 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
             </Header>}>
             {!data && <Status>当前页面未配置执行看板接口。</Status>}
             {error && <Status>{error}{page && ' 正在显示上次成功读取的看板。'}</Status>}
-            {!!page?.missing_sources?.length && (
-               <div className="border-b px-4 py-2">{showGaps(page.missing_sources, page.groups)}</div>
+            {!!gaps.length && activePage && (
+               <div className="border-b px-4 py-2">{showGaps(gaps, activePage.groups)}</div>
             )}
             {target ? (
                <>
@@ -200,13 +224,13 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
                         ))}
                      </ul> : <Status>暂无授权可见的项目。</Status>
                   )}
-                  {page && view !== 'projects' && (
-                     groups.length ? <Board showGaps={showGaps} groups={groups} selectedPhase={filters.display_phase} inbox={view === 'inbox'} onPeek={openPeek}
+                  {page && view !== 'projects' && <>
+                     <Board showGaps={showGaps} actionLink={actionLink} groups={groups} selectedPhase={filters.display_phase} inbox={view === 'inbox'} onPeek={openPeek}
                         onMembers={paginateMembers} memberPage={memberActive && member ? {
                            root: member.root, loading: continued.loading, error: continued.error,
                         } : undefined} />
-                        : <Status>{view === 'inbox' ? '暂无当前可答复的问题。' : '暂无符合条件的任务。'}</Status>
-                  )}
+                     {!groups.length && <Status>{view === 'inbox' ? '暂无当前可答复的问题。' : '暂无符合条件的任务。'}</Status>}
+                  </>}
                   {view !== 'projects' && (cursors.length > 0 || page?.next_cursor) && (
                      <nav aria-label="任务分页" className="px-4 py-3 flex gap-2">
                         <Button size="xs" variant="outline" disabled={loading || !cursors.length}

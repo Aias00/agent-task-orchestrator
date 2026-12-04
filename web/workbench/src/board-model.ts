@@ -198,6 +198,7 @@ export function canAppearInInbox(card: Card) {
 }
 
 const gapReasons: Record<string, string> = {
+   phase_unavailable: '缺少确定执行阶段的记录',
    diff_unavailable: '无法读取 Git 差异',
    observation_unavailable: '缺少可核实的执行采样',
    execution_binding_unavailable: '无法将父任务登记的运行与本地执行记录关联',
@@ -226,13 +227,31 @@ export function visibleGroups(page: BoardPage | undefined, view: string) {
    });
 }
 
-export function visibleColumns(groups: Lane[], hidePassed: boolean, selectedPhase?: string) {
-   const occupied = new Set(groups.flatMap((lane) => lane.cards.map((card) => phaseInfo(card.display_phase)[0])));
-   if (selectedPhase) return phases.filter(([phase]) => phase === selectedPhase);
-   return phases.filter(([phase]) => {
-      if (phase === 'passed' && hidePassed) return false;
-      return occupied.has(phase);
-   });
+export const boardColumns = [
+   ['waiting', '等待中'], ['running', '执行中'], ['checking', '校验中'],
+   ['attention', '待处理'], ['ended', '已结束'],
+] as const;
+
+type BoardColumn = (typeof boardColumns)[number][0];
+
+export function boardColumn(card: Card): BoardColumn | null {
+   switch (card.display_phase) {
+      case 'waiting_dependency':
+      case 'queued': return 'waiting';
+      case 'running':
+      case 'stopping': return 'running';
+      case 'verifying':
+      case 'awaiting_parent_receipt': return 'checking';
+      case 'needs_input':
+      case 'awaiting_acceptance':
+      case 'blocked': return 'attention';
+      case 'reconciling':
+         return card.responsible === 'operator' || card.responsible === 'human' ? 'attention' : 'running';
+      case 'passed':
+      case 'stopped': return 'ended';
+      case 'notifying':
+      case 'unknown': return null;
+   }
 }
 
 export function sameTask(a: Target, b: Target) {
