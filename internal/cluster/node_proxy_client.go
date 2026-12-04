@@ -189,7 +189,17 @@ func (c *NodeProxyClient) sendHeartbeat(ctx context.Context, op string, heartbea
 	observation := &heartbeat.Observation
 	_, err := callNodeAuthority[struct{}](ctx, c, observation.Binding, op, heartbeat)
 	// Older controllers reject unknown fields while decoding the heartbeat,
-	// before recording any observation. Preserve the existing report on retry.
+	// before recording any observation. Drop fields in reverse release order
+	// so a controller that supports worker starts can still receive them.
+	if record.Is(err, ports.ErrInvalidJSON) && slices.ContainsFunc(observation.Board, func(sample ports.BoardObservation) bool {
+		return sample.DiffUnavailableAt != nil
+	}) {
+		observation.Board = slices.Clone(observation.Board)
+		for i := range observation.Board {
+			observation.Board[i].DiffUnavailableAt = nil
+		}
+		_, err = callNodeAuthority[struct{}](ctx, c, observation.Binding, op, heartbeat)
+	}
 	if record.Is(err, ports.ErrInvalidJSON) && slices.ContainsFunc(observation.Board, func(sample ports.BoardObservation) bool {
 		return sample.WorkerStarts != nil
 	}) {

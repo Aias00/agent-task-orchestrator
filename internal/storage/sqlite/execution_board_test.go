@@ -96,7 +96,7 @@ func TestBoardLocalProjectionRunProofAndObserverAcrossReopen(t *testing.T) {
 	}
 	at := time.Now().Add(-time.Second)
 	sample := ports.WatchdogSample{Task: current.Summary.Task, Run: &run.Binding, Revision: current.Revision, At: at,
-		State: ports.ObservationWitnessed, Detail: json.RawMessage(`{"execution":"quiet","stage":"implement","source_instance":"forged"}`)}
+		State: ports.ObservationWitnessed, Detail: json.RawMessage(`{"execution":"quiet","owner_disposition":"live","stage":"implement","source_instance":"forged"}`)}
 	if err := f.SaveWatchdog(ctx, sample, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -412,7 +412,7 @@ func TestBoardLocalProjectionProjectsOnlyCurrentMemberObservations(t *testing.T)
 	}
 	at := time.Now().Add(-time.Second)
 	must(s.SaveWatchdog(ctx, ports.WatchdogSample{Task: row.Summary.Task, Revision: row.Revision, At: at,
-		State: ports.ObservationWitnessed, Detail: record.Document(`{"execution":"exited"}`)}, nil))
+		State: ports.ObservationWitnessed, Detail: record.Document(`{"execution":"unknown"}`)}, nil))
 	visible := map[ports.TaskID]ports.TaskBinding{parent.Task.ID: parent.Task, binding.ID: binding}
 	b := ExecutionBoard{Tasks: s, Parents: p, Auth: boardTestAuth{rows: visible, human: true}}
 	page := boardTestPage(t, ctx, b, ports.ExecutionBoardQuery{})
@@ -420,8 +420,8 @@ func TestBoardLocalProjectionProjectsOnlyCurrentMemberObservations(t *testing.T)
 		t.Fatalf("prelaunch member cannot record a decision without a run %+v", page)
 	}
 	got := page.Groups[0].Members[0]
-	if got.Generation == nil || *got.Generation != 0 || got.ActiveWorker == nil ||
-		*got.ActiveWorker || len(got.Questions) != 0 || question.Occurrence == nil ||
+	if got.Generation == nil || *got.Generation != 0 || got.ActiveWorker != nil ||
+		len(got.Questions) != 0 || question.Occurrence == nil ||
 		!slices.ContainsFunc(got.MissingSources, func(g ports.ActionItemGap) bool { return g.Code == "question_binding_unavailable" }) {
 		t.Fatalf("incorrect member projection %+v", got)
 	}

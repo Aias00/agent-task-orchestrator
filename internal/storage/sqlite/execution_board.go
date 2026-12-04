@@ -120,7 +120,7 @@ func (b ExecutionBoard) ReadExecutionBoard(ctx context.Context, caller ports.Cal
 				row.apply(b.Tasks.instance, now, &f)
 			} else if ch.RunID != nil {
 				if known && row.belongsToMember(ch.Task) {
-					f.LastObservedAt = row.sample.at
+					f.LastObservedAt = boardTime(row.sample.sampled)
 				}
 				boardGap(&f, "", f.LastObservedAt, "execution_binding_unavailable")
 			}

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -806,21 +805,11 @@ func (q *LocalQueries) Diff(ctx context.Context, c ports.Caller, req ports.DiffR
 }
 
 func (q *LocalQueries) readDiff(ctx context.Context, binding ports.TaskBinding, row ports.TaskRecord, patch bool) (ports.DiffView, error) {
-	wt := boundWorktree(binding, row)
+	wt := record.BoundWorktree(binding, *row.Worktree)
 	if binding.ParentID != nil && row.WorktreeState == "removed" && row.Product != nil && row.Product.RetainedCommit != nil {
 		return q.Git.DiffRetained(ctx, wt, *row.Product.RetainedCommit, patch)
 	}
 	return q.Git.Diff(ctx, wt, patch)
-}
-
-func boundWorktree(binding ports.TaskBinding, row ports.TaskRecord) ports.Worktree {
-	wt := *row.Worktree
-	wt.Ref = strings.TrimPrefix(wt.Ref, "refs/heads/")
-	if binding.ParentID != nil && binding.Generation != nil && *binding.Generation > 0 {
-		id := record.StableTaskID(*binding.ParentID, fmt.Sprintf("execution/%s/%d", binding.ChildName, *binding.Generation))
-		wt.Task.LocalTaskID = &id
-	}
-	return wt
 }
 
 func (q *LocalQueries) requirementProduct(ctx context.Context, row ports.TaskRecord, run *ports.RunRecord) *ports.RequirementProduct {
@@ -837,7 +826,7 @@ func (q *LocalQueries) requirementProduct(ctx context.Context, row ports.TaskRec
 	}
 	call, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	wt, err := q.Git.Verify(call, boundWorktree(member, row))
+	wt, err := q.Git.Verify(call, record.BoundWorktree(member, *row.Worktree))
 	if err != nil || wt.Head == nil {
 		return nil
 	}

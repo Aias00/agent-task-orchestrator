@@ -140,7 +140,8 @@ export function canAppearInInbox(card: Card) {
 }
 
 export function gapText({ source, task_id, code, observed_at }: Gap) {
-   return [source, task_id, code, observed_at].filter(Boolean).join(' · ');
+   const reason = code === 'diff_unavailable' ? '无法读取 Git 差异' : code;
+   return [source, task_id, reason, observed_at].filter(Boolean).join(' · ');
 }
 
 export function visibleGroups(page: BoardPage | undefined, view: string) {
