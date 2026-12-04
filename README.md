@@ -174,6 +174,11 @@ accept `--uds` behind [one loopback Apache HTTP listener](docs/colocated-http.md
 
 ## CLI quick start (operators and authorized fallback)
 
+With the execution workbench running, use `ato web` to open the task board in
+your default browser. From an SSH session, use `ato web --print-url` to print
+the address. If the workbench runs on another host or port, set
+`ATO_WORKBENCH_URL` to its full URL. [Workbench URL configuration](docs/cli-and-spec.md#commands)
+
 ```sh
 # 1. Validate a task spec using the format in the CLI & Spec Reference
 ato project validate --repo /path/to/repo --spec ./task.json
