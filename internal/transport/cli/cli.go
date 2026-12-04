@@ -48,7 +48,7 @@ func Run(ctx context.Context, opts Options, argv []string) int {
 	case "--help", "-h", "help":
 		printUsage(opts.Out)
 		return 0
-	case "open":
+	case "web":
 		return openWorkbench(ctx, opts, argv[1:])
 	case "agent":
 		return runAgent(ctx, opts, argv[1:])
@@ -650,8 +650,8 @@ func emit(opts Options, res envelope.Result) int {
 }
 
 func printUsage(w io.Writer) {
-	_, _ = fmt.Fprintln(w, "Usage: ato <open|run|list|trace|status|task-surface|artifact|artifact-read|stop|resume|recover|inbox|answer|accept|decision-receipt|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|automation|guest-test> [options]")
-	_, _ = fmt.Fprintln(w, "Open the execution workbench in your browser with ato open.")
+	_, _ = fmt.Fprintln(w, "Usage: ato <web|run|list|trace|status|task-surface|artifact|artifact-read|stop|resume|recover|inbox|answer|accept|decision-receipt|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|automation|guest-test> [options]")
+	_, _ = fmt.Fprintln(w, "Open the execution workbench in your browser with ato web.")
 	_, _ = fmt.Fprintln(w, "Read cross-task action items with ato inbox --aggregate or ato cluster inbox --aggregate --config FILE.")
 	_, _ = fmt.Fprintln(w, "Archive a terminal local worktree with ato project archive --help.\nConfigure local placement with ato system worktree-storage get, set ABSOLUTE_PATH, or reset.")
 	_, _ = fmt.Fprintln(w, "Review completed parent worktrees with ato project retire-worktrees --help.")

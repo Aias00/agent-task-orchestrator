@@ -11,7 +11,7 @@ import (
 
 func RunStandalone(ctx context.Context, opts Options, argv []string) (int, bool) {
 	opts = opts.withDefaults()
-	if len(argv) > 0 && argv[0] == "open" {
+	if len(argv) > 0 && argv[0] == "web" {
 		return openWorkbench(ctx, opts, argv[1:]), true
 	}
 	if len(argv) > 0 && argv[0] == "serve" {

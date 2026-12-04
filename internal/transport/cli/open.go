@@ -47,7 +47,7 @@ func workbenchURL() (string, error) {
 }
 
 func openWorkbench(ctx context.Context, opts Options, args []string) int {
-	fs := flag.NewFlagSet("ato open", flag.ContinueOnError)
+	fs := flag.NewFlagSet("ato web", flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
 	printURL := fs.Bool("print-url", false, "Print the workbench URL without launching a browser")
 	if err := fs.Parse(args); err == flag.ErrHelp {
@@ -69,7 +69,7 @@ func openWorkbench(ctx context.Context, opts Options, args []string) int {
 		launcher = "open"
 	}
 	if err := exec.CommandContext(ctx, launcher, address).Run(); err != nil {
-		fmt.Fprintf(opts.Err, "Could not open the browser (%s): %v. Use ato open --print-url to get the address.\n", launcher, err)
+		fmt.Fprintf(opts.Err, "Could not open the browser (%s): %v. Use ato web --print-url to get the address.\n", launcher, err)
 		return 1
 	}
 	return 0

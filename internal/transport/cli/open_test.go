@@ -14,7 +14,7 @@ func TestOpenWorkbenchWithoutLocalService(t *testing.T) {
 	check := func(want string) {
 		t.Helper()
 		var out bytes.Buffer
-		code, handled := RunStandalone(t.Context(), Options{Out: &out}, []string{"open", "--print-url"})
+		code, handled := RunStandalone(t.Context(), Options{Out: &out}, []string{"web", "--print-url"})
 		if !handled || code != 0 || out.String() != want+"\n" {
 			t.Fatalf("handled=%v code=%d output=%q", handled, code, out.String())
 		}
