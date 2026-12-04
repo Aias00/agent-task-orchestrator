@@ -22,6 +22,7 @@ type BoardObservation struct {
 	Product           *BoardVerifiedProduct `json:"product,omitempty"`
 	ExecutionCount    int                   `json:"execution_count"`
 	WorkerStarts      *int                  `json:"worker_starts,omitempty"`
+	HostCheck         *HostCheckGuidance    `json:"host_check_handoff,omitempty"`
 }
 
 // BoardVerifiedProduct summarizes only effective proof for the sampled run.

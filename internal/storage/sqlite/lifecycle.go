@@ -56,6 +56,9 @@ func (s *Local) LifecycleEvents(ctx context.Context, id ports.TaskID, run *ports
 func runLifecycleFacts(ctx context.Context, p ports.RunPreparation) map[string]any {
 	facts := map[string]any{"checks_only": p.ChecksOnly, "verification_only": p.VerificationOnly,
 		"run_kind": p.Kind, "provider": p.Frozen.Contract.Agent.Kind, "worker_transport": p.Frozen.Contract.Agent.Transport}
+	if p.ForceHostCheckResume {
+		facts["force_host_check_resume"] = true
+	}
 	if p.Task.Generation != nil {
 		facts["generation"] = *p.Task.Generation
 	}

@@ -139,6 +139,8 @@ func Explain(f StatusFacts) StatusExplanation {
 		}
 	case f.StageID == "host_finalization":
 		phase, responsible = "finalization", "execution_host"
+	case raw == string(ports.ErrHostCheckHandoffPending) || raw == string(ports.ErrHostCheckCapabilityMissing):
+		phase, responsible = "host_checks", "execution_host"
 	case raw == string(ports.ErrVerificationEnvironment):
 		phase, responsible = "host_checks", "execution_host"
 		if idle {

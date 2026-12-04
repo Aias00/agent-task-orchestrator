@@ -115,7 +115,7 @@ function checkReceipt(receipt: DecisionReceipt, target: Target, question: Decisi
 
 const labels: Record<string, string> = {
    none: '无', execution_host: '执行宿主', parent_scheduler: '父任务调度器', operator: '操作者',
-   controller: '控制端', human: '人工', worker: '执行器', node: '节点', upstream_member: '上游任务',
+   controller: '控制端', human: '人工', worker: '执行器', reviewer: '审阅方', node: '节点', upstream_member: '上游任务',
 };
 
 export function responsibleLabel(id: string) {

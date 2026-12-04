@@ -531,14 +531,14 @@ func reduceAlerts(v ports.WatchdogSample, d sampleDetail, history []ports.Watchd
 	return updates
 }
 
-func (o *Observer) syncAlerts(ctx context.Context, task ports.TaskRecord, at time.Time) error {
-	id := task.Summary.Task.ID
+func (o *Observer) syncAlerts(ctx context.Context, row ports.TaskRecord, at time.Time) error {
+	id := row.Summary.Task.ID
 	sample, alerts, err := o.d.Watchdog.ReadWatchdog(ctx, id)
 	if err != nil || sample == nil || !sameSampleTime(sample.At, at) {
 		return err
 	}
 	d := readSampleDetail(sample)
-	if task.Stop || d.SampleError || d.Revision != task.Revision {
+	if row.Stop || d.SampleError || d.Revision != row.Revision {
 		return nil
 	}
 	history, err := o.d.History.NoticeHistory(ctx, id)
@@ -580,29 +580,37 @@ func (o *Observer) syncAlerts(ctx context.Context, task ports.TaskRecord, at tim
 				continue
 			}
 		}
-		n := ports.Notification{TaskID: id, Kind: ports.NoticeWatchdog, DedupeKey: key, Repository: task.Summary.Task.Repository,
-			Origin: task.Origin, Target: task.Origin.SessionID, State: ports.NoticePending,
+		n := ports.Notification{TaskID: id, Kind: ports.NoticeWatchdog, DedupeKey: key, Repository: row.Summary.Task.Repository,
+			Origin: row.Origin, Target: row.Origin.SessionID, State: ports.NoticePending,
 			Body: fmt.Sprintf("ATO 任务 %s 监控提示 %s。请用 ato status %s 核对证据与最新状态。", id, a.Kind, id)}
-		if task.Origin.Kind != "codex" || n.Target == nil || !uuid.MatchString(*n.Target) {
+		if row.Origin.Kind != "codex" || n.Target == nil || !uuid.MatchString(*n.Target) {
 			n.Target, n.State = nil, ports.NoticeUnsupported
 		}
 		if e := o.d.Outbox.Enqueue(ctx, n); e != nil {
 			err = errUnavailable
 		}
 	}
-	if err == nil && failureErr == nil && o.d.Policy != nil && task.Summary.State == "running" && task.Origin.Kind == "codex" &&
-		task.Summary.Task.ParentID == nil && task.Origin.SessionID != nil && uuid.MatchString(*task.Origin.SessionID) &&
+	if err == nil && failureErr == nil && o.d.Policy != nil && row.Summary.State == "running" && row.Origin.Kind == "codex" &&
+		row.Summary.Task.ParentID == nil && row.Origin.SessionID != nil && uuid.MatchString(*row.Origin.SessionID) &&
 		run != nil && d.Phase == ports.RunRunning && d.StartedAt != nil {
-		policy, e := o.d.Policy(ctx, &task.Summary.Task.Repository.Key)
+		policy, e := o.d.Policy(ctx, &row.Summary.Task.Repository.Key)
 		if e != nil {
 			return e
 		}
 		start := time.Unix(0, int64(*d.StartedAt*1e9))
 		key := ports.ProgressKey(string(*run), start, at, policy.ProgressInterval)
-		if key != "" && !keys[key] && policy.Enabled && !slices.Contains(policy.Muted, task.Summary.Task.Repository.Key) {
+		if key != "" && !keys[key] && policy.Enabled && !slices.Contains(policy.Muted, row.Summary.Task.Repository.Key) {
 			body := progressBody(id, *run, start, at, d)
+			if reader, ok := o.d.Rows.(ports.HostCheckHandoffTx); ok {
+				if h, err := reader.ReadHostCheckHandoff(ctx, ports.HostCheckHandoffRef{Task: id}); err == nil {
+					if g := task.HostCheckTaskGuidance(h, row, run); g != nil && g.Phase != "" {
+						task.SetHostContinuationStage(g, d.Stage)
+						body += " " + g.Description()
+					}
+				}
+			}
 			err = o.d.Outbox.Enqueue(ctx, ports.Notification{TaskID: id, Kind: ports.NoticeProgress, DedupeKey: key,
-				Target: task.Origin.SessionID, Origin: task.Origin, Repository: task.Summary.Task.Repository, Body: body})
+				Target: row.Origin.SessionID, Origin: row.Origin, Repository: row.Summary.Task.Repository, Body: body})
 		}
 	}
 	if failureErr != nil {
@@ -636,7 +644,10 @@ func progressBody(id ports.TaskID, run ports.RunID, start, at time.Time, d sampl
 		} else if d.Checks != nil && d.Checks.LastSettled != nil && d.Checks.LastSettled.Attempt == ports.Attempt(d.Attempt) {
 			state = "已结算"
 		}
-		body += "本轮宿主检查 " + state + "。"
+		body += "本轮宿主检查 " + state + "。责任方为执行宿主，等待本轮验收回执。"
+	}
+	if d.Stage == "implement" || d.Stage == "verification_repair" {
+		body += "当前由 worker 处理，等待 worker 提交候选产物。"
 	}
 	if d.Checks != nil && d.Checks.LastSettled != nil && d.Checks.LastSettled.Result != nil {
 		c := d.Checks.LastSettled

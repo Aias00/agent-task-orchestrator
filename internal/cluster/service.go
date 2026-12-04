@@ -405,6 +405,51 @@ func (s Service) admitControl(ctx context.Context, caller ports.Caller, op ports
 			commandArgs = payload
 		}
 	}
+	if kind == ports.CommandResume {
+		var pending bool
+		var next string
+		if p == nil {
+			current, err := s.Authority.ClusterTask(ctx, b.ID)
+			if err != nil {
+				return out, err
+			}
+			if current.Desired == "run" && current.Snapshot != nil {
+				var saved struct {
+					Reason   ports.ErrorCode          `json:"reason"`
+					Check    *ports.HostCheckProgress `json:"host_check_handoff"`
+					Guidance *ports.HostCheckGuidance `json:"host_check_guidance"`
+				}
+				if json.Unmarshal(current.Snapshot.Document, &saved) == nil && saved.Reason == ports.ErrHostCheckHandoffPending {
+					pending = true
+					if g := boundHostCheckGuidance(saved.Guidance, snapshotRunID(current)); g != nil && g.Phase != "" {
+						next = g.Description()
+					} else if saved.Check != nil {
+						next = saved.Check.NextStep
+					}
+				}
+			}
+		} else if ch != nil && !p.Stop {
+			fields := record.Object{"child": ch.Document}
+			pending = record.Get[ports.ErrorCode](record.Get[record.Object](fields, "child"), "error") == ports.ErrHostCheckHandoffPending
+			if pending {
+				view, err := s.Status(ctx, caller, ports.StatusRequest{Target: m.Target})
+				if err == nil && view.HostCheckHandoff != nil && view.HostCheckHandoff.Phase != "" {
+					next = view.HostCheckHandoff.Description()
+				}
+			}
+		}
+		if pending {
+			if prior, err := s.Authority.FindClusterRequest(ctx, intent); err != nil {
+				return out, err
+			} else if prior != nil {
+				return *prior, nil
+			}
+			if next == "" {
+				next = "Inspect the authorized host check and its receipt in task status."
+			}
+			return out, contract.ErrorDetail(ports.ErrHostCheckHandoffPending, &b.ID, next)
+		}
+	}
 	if kind.StandaloneMaintenance() {
 		for _, value := range s.protectedValues() {
 			if value != "" && documentHas(intent.Arguments, value) {
@@ -450,7 +495,7 @@ func (s Service) Stop(ctx context.Context, c ports.Caller, q ports.Mutation) (po
 	return s.control(ctx, c, ports.OpStop, q, nil)
 }
 func (s Service) Resume(ctx context.Context, c ports.Caller, q ports.ResumeRequest) (ports.ControlReceipt, error) {
-	if q.Foreground {
+	if q.Foreground || q.Force {
 		return ports.ControlReceipt{}, contract.Error(ports.ErrUsage, nil)
 	}
 	args := map[string]any{}

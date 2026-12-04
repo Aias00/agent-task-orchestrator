@@ -48,6 +48,7 @@ type workflowNode struct {
 	deps         []string
 	agent        ports.ProviderKind
 	manual       bool
+	loopback     bool
 	coversParent []string
 }
 
@@ -87,6 +88,9 @@ func newGitWorkflowFixtureWithChecks(t *testing.T, nodes []workflowNode, manualF
 	for _, n := range nodes {
 		deps := append([]string{}, n.deps...)
 		worker := makeContract(n.name, n.agent, n.manual)
+		if n.loopback {
+			worker["acceptance"].([]map[string]any)[0]["requires_loopback"] = true
+		}
 		if len(n.coversParent) != 0 {
 			worker["acceptance"].([]map[string]any)[0]["covers_parent"] = n.coversParent
 		}

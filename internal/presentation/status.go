@@ -13,6 +13,16 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 	meta := p.progressMetaFromView(view)
 	facts.Task.State = ports.TaskState(legacyStatus(view, meta.LegacyAdvisory))
 	explanation := task.Explain(facts)
+	guidance := view.HostCheckHandoff
+	hostCheckActive := guidance != nil && guidance.Phase != "" && !facts.Stop &&
+		explanation.Phase != "waiting_human" && explanation.Phase != "completed"
+	if hostCheckActive {
+		g := guidance
+		explanation.Phase, explanation.Responsible = g.Phase, string(g.Owner)
+		if g.ProgressAt != nil {
+			explanation.At = g.ProgressAt
+		}
+	}
 	doc := map[string]any{
 		"task_id":     string(view.Task.Task.ID),
 		"repo":        view.Task.Task.Repository.Alias,
@@ -24,9 +34,18 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 		"checks":      checkSummaries(view.Checks),
 		"review":      reviewSummary(view.Review),
 	}
+	if view.Execution.HostCheck != nil {
+		doc["host_check_execution"] = view.Execution.HostCheck
+	}
 	if view.Execution.CheckProgress != nil {
 		raw, _ := json.Marshal(view.Execution.CheckProgress)
 		doc["host_check_progress"] = json.RawMessage(raw)
+	}
+	if view.HostCheckHandoff != nil {
+		doc["host_check_handoff"] = view.HostCheckHandoff
+		if hostCheckActive && view.HostCheckHandoff.Next != "" {
+			doc["next_step"] = view.HostCheckHandoff.Next
+		}
 	}
 	if view.Execution.Verification != nil {
 		doc["verification_ledger"] = view.Execution.Verification
@@ -287,11 +306,15 @@ func explanationLegacy(e task.StatusExplanation, binding ports.TaskBinding) map[
 func checkSummaries(checks []ports.CheckReceipt) []map[string]any {
 	out := make([]map[string]any, 0, len(checks))
 	for _, c := range checks {
-		out = append(out, map[string]any{
+		row := map[string]any{
 			"criterion_id": c.Criterion,
 			"state":        c.State,
 			"receipt_id":   c.Proof.ReceiptID,
-		})
+		}
+		if c.Delegated != nil {
+			row["host_check_receipt_event_id"] = c.Delegated.ID
+		}
+		out = append(out, row)
 	}
 	return out
 }

@@ -53,6 +53,63 @@ export interface Dependency {
    product?: ProductBinding;
 }
 
+const hostCheckPhases: Record<string, string> = {
+   waiting_host: '等待授权宿主',
+   host_check_claimed: '宿主已领取验收',
+   host_check_running: '宿主正在执行验收',
+   importing_host_receipt: '正在导入宿主回执',
+   worker_reconciliation: '待原 worker 核对回执',
+   continuation_host_checks: '核对后的宿主验收',
+   continuation_review: '核对后的审阅',
+   product_repair: '验收失败，待修复产物',
+   host_environment: '待恢复宿主环境',
+   check_diagnosis: '待核对验收诊断',
+   refresh_host_plan: '待更新宿主检查计划',
+};
+
+const hostCheckMilestones: Record<string, string> = {
+   handoff_opened: '已登记宿主交接',
+   host_placement_recorded: '已登记检查宿主',
+   host_claim_recorded: '已记录宿主领取',
+   host_receipt_recorded: '已记录宿主回执',
+   receipt_input_recorded: '回执已写入任务输入',
+   worker_continuation_prepared: '已准备同任务续跑',
+   continuation_checks_failed: '续跑验收失败',
+   continuation_checks_blocked: '续跑验收受宿主环境阻塞',
+};
+
+interface HostCheckHandoff {
+   phase: string;
+   origin_run_id?: string;
+   continuation_run_id?: string;
+   assigned_node?: { node?: string; instance?: string };
+   receipt_node?: { node?: string; instance?: string };
+   receipt_event_id?: number;
+   host_result?: string;
+   last_progress?: string;
+   last_progress_at?: string;
+   missing?: string[];
+   failed_criteria?: string[];
+}
+
+export function hostCheckProgress(card: Card) {
+   const handoff = card.host_check_handoff;
+   if (!handoff || !card.run_id || (handoff.continuation_run_id ?? handoff.origin_run_id) !== card.run_id) return;
+   const phase = hostCheckPhases[handoff.phase];
+   if (!phase) return;
+   const result: Record<string, string> = { passed: '通过', failed: '失败', incomplete: '未完成' };
+   const source = handoff.receipt_node?.node || handoff.receipt_node?.instance;
+   return {
+      phase,
+      assignee: handoff.assigned_node?.node || handoff.assigned_node?.instance,
+      lastProgress: handoff.last_progress && hostCheckMilestones[handoff.last_progress],
+      progressAt: handoff.last_progress_at,
+      hostReceipt: handoff.receipt_event_id && [result[handoff.host_result ?? ''], source, '#' + handoff.receipt_event_id].filter(Boolean).join(' · '),
+      missing: handoff.missing?.join('、'),
+      failedCriteria: handoff.failed_criteria?.join('、'),
+   };
+}
+
 export interface Card extends Target {
    kind: 'standalone' | 'parent' | 'child' | 'final';
    title: string;
@@ -65,6 +122,7 @@ export interface Card extends Target {
    generation?: number | null;
    product_id?: string;
    responsible?: string;
+   host_check_handoff?: HostCheckHandoff;
    node?: string | null;
    phase_since?: string | null;
    last_observed_at?: string | null;

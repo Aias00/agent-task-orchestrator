@@ -244,7 +244,7 @@ func (a *ParentCommands) Stop(ctx context.Context, c ports.Caller, req ports.Mut
 }
 
 func (a *ParentCommands) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequest) (ports.ControlReceipt, error) {
-	if req.Foreground {
+	if req.Foreground || req.Force {
 		return ports.ControlReceipt{}, api(ports.ErrUnsupportedCapability)
 	}
 	return a.control(ctx, c, ports.OpResume, req.Mutation, parent.Control{Kind: ports.CommandResume, ExpectedResume: req.Expected, Automatic: req.Automatic})

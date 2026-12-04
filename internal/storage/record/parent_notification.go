@@ -201,6 +201,11 @@ func (p *Parent) CaptureParentNotifications(codec ports.ContractCodec, now time.
 			subject += fmt.Sprintf(" 的阶段 %s（子任务 %s）", name, member)
 		}
 		body := fmt.Sprintf("%s 需要处理，原因 %s。请查看父任务 status 和 inbox，通过父任务执行处理。", subject, reason)
+		if kind == ports.NoticeParentBlocked {
+			if g := Get[*ports.HostCheckGuidance](p.Nodes[name], "host_check_guidance"); g.BindsRun(run) && g.Phase != "" {
+				body += " " + g.Description()
+			}
+		}
 		if p.Notifications == nil {
 			p.Notifications = make(map[ports.NoticeID]ParentNotification)
 		}

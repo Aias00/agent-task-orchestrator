@@ -47,7 +47,8 @@ type LocalBackend struct {
 	LaunchAuthority LocalLaunchAuthority
 	// Live synchronizes only the authorized current native run. It records
 	// a grant/offer through the runtime's normal input path.
-	Live func(context.Context, ports.ChildExecution) error
+	Live             func(context.Context, ports.ChildExecution) error
+	AdvanceHostCheck func(context.Context, ports.TaskBinding, ports.RunID) error
 }
 
 var _ ports.ChildBackend = LocalBackend{}
@@ -200,6 +201,8 @@ func (b LocalBackend) PrepareRun(ctx context.Context, ex ports.ChildExecution, k
 	}
 	if missing {
 		_, err = b.Store.PrepareReadmittedChildRun(ctx, p, ex.Manifest, ch.RunID)
+	} else if kind == ports.RunResume && t.Summary.Blocker != nil && *t.Summary.Blocker == ports.ErrHostCheckHandoffPending {
+		err = b.prepareHostCheckResume(ctx, ex, t, p)
 	} else {
 		_, err = b.Store.PrepareRun(ctx, p)
 	}
@@ -314,6 +317,10 @@ func (b LocalBackend) queryChild(ctx context.Context, ex ports.ChildExecution, l
 		report, err := childReport(state, r, p, inputs, notIssued, open, reason)
 		if err != nil || legacy {
 			return report, err
+		}
+		if g := status.HostCheckHandoff; g.BindsRun(&r.Binding.RunID) && g.Phase != "" {
+			summary := g.Summary()
+			report.HostCheck = &summary
 		}
 		report, err = withActionItems(report, status)
 		if err == nil && state == "blocked" && ex.Child.Task.Kind == ports.FinalTask {

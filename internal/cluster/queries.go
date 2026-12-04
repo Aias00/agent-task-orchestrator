@@ -154,9 +154,15 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		out.Execution.Environment = nil
 		out.Execution.CheckProgress = nil
 		out.Execution.Verification = record.Get[*ports.VerificationLedger](document, "verification_ledger")
+		out.Execution.HostCheck = record.Get[*ports.HostCheckProgress](document, "host_check_handoff")
+		if out.Task.Blocker == nil && t.Status == "blocked" && record.Get[ports.ErrorCode](document, "reason") == ports.ErrHostCheckHandoffPending {
+			reason := ports.ErrHostCheckHandoffPending
+			out.Task.Blocker = &reason
+		}
 		out.Quota = nil
 		out.NodeAcceptanceSuggestions = nil
 		run := snapshotRunID(t)
+		out.HostCheckHandoff = boundHostCheckGuidance(record.Get[*ports.HostCheckGuidance](document, "host_check_guidance"), run)
 		if q.Surface {
 			out.SurfaceRun = run
 		}
@@ -407,6 +413,15 @@ func (s Service) mergeNodeStatus(out, observed *ports.StatusView, local ports.Ta
 	}
 	out.Execution.Inputs = inputs
 	out.Execution.Environment = observed.Execution.Environment
+	if check := observed.Execution.HostCheck; check != nil && check.Open.TaskID == local && record.Equal(check.Open.RunID, &run) {
+		copy := *check
+		copy.Open.TaskID = out.Task.Task.ID
+		out.Execution.HostCheck = &copy
+	}
+	out.HostCheckHandoff = boundHostCheckGuidance(observed.HostCheckHandoff, &run)
+	if g := out.HostCheckHandoff; g != nil && (out.Task.State == "waiting_input" || out.Task.State == "completed" || out.Task.State == "passed" || out.Run.Stop) {
+		g.Phase, g.Owner, g.Next, g.Assignee, g.LeaseUntil, g.Missing = "", "", "", nil, nil, nil
+	}
 	if observed.Execution.Verification != nil {
 		out.Execution.Verification = observed.Execution.Verification
 	}
@@ -1352,4 +1367,13 @@ func (s Service) List(ctx context.Context, c ports.Caller, q ports.ListRequest) 
 		out.NextCursor = &out.Tasks[len(out.Tasks)-1].Task.ID
 	}
 	return out, nil
+}
+
+// A continuation supersedes its original run as the source of current guidance.
+func boundHostCheckGuidance(g *ports.HostCheckGuidance, run *ports.RunID) *ports.HostCheckGuidance {
+	if g.BindsRun(run) {
+		current := g.At(time.Now())
+		return &current
+	}
+	return nil
 }

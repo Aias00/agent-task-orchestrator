@@ -19,12 +19,13 @@ func errorCode(err error) ports.ErrorCode {
 }
 
 type Scheduler struct {
-	Authority     ports.ClusterAuthorityTx
-	Nodes         ports.NodeRPC
-	Owner         ports.OwnerID
-	LeaseDuration time.Duration
-	RPCTimeout    time.Duration
-	Parents       *ParentScheduler
+	Authority      ports.ClusterAuthorityTx
+	Nodes          ports.NodeRPC
+	Owner          ports.OwnerID
+	LeaseDuration  time.Duration
+	RPCTimeout     time.Duration
+	Parents        *ParentScheduler
+	HostCheckGrant checkGrant
 }
 
 // Tick claims one standalone task. Unknown commands are handled exclusively
@@ -73,6 +74,14 @@ func (s *Scheduler) Tick(ctx context.Context) (bool, error) {
 	}
 	if err = s.Authority.SettleCommand(ctx, ports.ClusterSettlement{Lease: *l, Snapshot: &snapshot}); err != nil {
 		return true, err
+	}
+	handoffPending := snapshot.Task.Blocker != nil && *snapshot.Task.Blocker == ports.ErrHostCheckHandoffPending
+	handoffLaunching := snapshot.Execution.HostCheck != nil && snapshot.Execution.HostCheck.State == ports.HostHandoffContinued &&
+		snapshot.Run != nil && snapshot.Run.State == ports.RunLaunching && snapshot.Run.Launch == nil && snapshot.Run.Executor == nil
+	if command == nil && t.Desired == "run" && (handoffPending || handoffLaunching) {
+		c, cancel := context.WithTimeout(ctx, s.RPCTimeout)
+		defer cancel()
+		return true, s.advanceStandaloneHostCheck(c, t, *l)
 	}
 	command, err = s.Authority.PendingCommand(ctx, l.TaskID)
 	if err != nil || command == nil || command.State != ports.CommandPending {

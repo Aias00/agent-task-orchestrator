@@ -55,6 +55,7 @@ type RunPreparation struct {
 	Worktree              *Worktree
 	ChecksOnly            bool
 	VerificationOnly      bool // Final runs skip worker dispatch.
+	ForceHostCheckResume  bool `json:",omitempty"`
 	Request               *RequestIntent
 	FollowupVersion       string
 	LaunchToken           SHA256

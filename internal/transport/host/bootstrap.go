@@ -116,6 +116,7 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 	services.App, services.Queries, services.Runtime = app, queries, runtimeHost
 	services.Executor = newExecutor(store, layout, git, providerAdapter(layout, cfg))
 	services.Executor.GuestTestConfigured = cfg.Guest != nil
+	services.Executor.HostCheckLauncher = app.Launcher
 	app.Executor = services.Executor
 	app.Preflight = func(ctx context.Context, spec ports.FrozenSpec) error {
 		return runtimeHost.ValidatePlacement(ctx, spec, false)
@@ -136,7 +137,7 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 			}
 			trust := LocalTrust{Rows: store, Repos: repos, Parents: parents, WorkspaceDir: workspaces}
 			app.Authorization, queries.Auth, auth = trust, trust, trust
-			services.ParentEngine = parent.NewLocalEngine(parents, parent.LocalBackend{Store: store, Git: git, Launcher: app.Launcher, Runtime: runtimeHost, Live: runtimeHost.SyncMemberLive}, git, store)
+			services.ParentEngine = parent.NewLocalEngine(parents, parent.LocalBackend{Store: store, Git: git, Launcher: app.Launcher, Runtime: runtimeHost, Live: runtimeHost.SyncMemberLive, AdvanceHostCheck: services.Executor.AdvanceMemberHostCheck}, git, store)
 			fallback := *app
 			commands := &application.ParentCommands{Local: &fallback, Service: parent.Service{Authority: parents, Auth: trust}, Engine: services.ParentEngine}
 			app.Parent = commands

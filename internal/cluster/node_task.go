@@ -54,6 +54,7 @@ type Node struct {
 	boardMu           sync.Mutex
 	ValidatePlacement func(context.Context, ports.FrozenSpec, bool) error
 	Parent            *ParentNode
+	HostChecks        *NodeHostChecks
 }
 
 var _ ports.NodeRPC = (*Node)(nil)

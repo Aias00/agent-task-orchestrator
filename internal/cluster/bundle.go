@@ -331,14 +331,11 @@ func (s Bundles) ReadBundle(ctx context.Context, m ports.BundleManifest, offset 
 
 func (s Bundles) ReceiveBundle(ctx context.Context, m ports.BundleManifest, ch ports.BundleChunk) (ports.BundleStatus, error) {
 	var out ports.BundleStatus
-	if _, err := parseBundle(m); err != nil || ch.Offset < 0 || ch.Offset > m.Bytes || len(ch.Data) > BundleChunkBytes ||
-		int64(len(ch.Data)) > m.Bytes-ch.Offset || contract.SHA256(ch.Data) != ch.Digest {
+	if _, err := parseBundle(m); err != nil {
 		return out, invalidBundle()
 	}
-	end := ch.Offset + int64(len(ch.Data))
-	if end < m.Bytes && (len(ch.Data) == 0 || ch.NextOffset == nil || *ch.NextOffset != end) ||
-		end == m.Bytes && ch.NextOffset != nil {
-		return out, invalidBundle()
+	if err := validateBundleChunk(m.Bytes, ch); err != nil {
+		return out, err
 	}
 	stored, incoming, err := s.storedBundle(m.ID)
 	if err != nil {
@@ -353,13 +350,32 @@ func (s Bundles) ReceiveBundle(ctx context.Context, m ports.BundleManifest, ch p
 	if known, err := s.publishedMarker(m); err != nil || known {
 		return ports.BundleStatus{Published: known}, err
 	}
-	f, err := os.OpenFile(s.path(m.ID, incoming), os.O_RDWR|os.O_CREATE, 0600)
+	return receiveBundleChunk(s.path(m.ID, incoming), m.Bytes, ch)
+}
+
+func validateBundleChunk(size int64, ch ports.BundleChunk) error {
+	if ch.Offset < 0 || ch.Offset > size || len(ch.Data) > BundleChunkBytes ||
+		int64(len(ch.Data)) > size-ch.Offset || contract.SHA256(ch.Data) != ch.Digest {
+		return invalidBundle()
+	}
+	end := ch.Offset + int64(len(ch.Data))
+	if end < size && (len(ch.Data) == 0 || ch.NextOffset == nil || *ch.NextOffset != end) ||
+		end == size && ch.NextOffset != nil {
+		return invalidBundle()
+	}
+	return nil
+}
+
+func receiveBundleChunk(path string, size int64, ch ports.BundleChunk) (ports.BundleStatus, error) {
+	var out ports.BundleStatus
+	end := ch.Offset + int64(len(ch.Data))
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0600)
 	if err != nil {
 		return out, err
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() < ch.Offset || info.Size() > m.Bytes {
+	if err != nil || !info.Mode().IsRegular() || info.Size() < ch.Offset || info.Size() > size {
 		return out, invalidBundle()
 	}
 	overlap := min(info.Size()-ch.Offset, int64(len(ch.Data)))

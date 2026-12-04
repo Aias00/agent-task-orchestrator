@@ -320,6 +320,7 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 	case ports.OpResume:
 		return g.controlMutation(ctx, caller, func(c ports.TaskCommands) (any, error) {
 			req := ports.ResumeRequest{Mutation: mutationFromArgs(args)}
+			req.Force, _ = args["force"].(bool)
 			if v, ok := args["expected_binding"]; ok {
 				b, err := parseResumeBinding(v)
 				if err != nil {

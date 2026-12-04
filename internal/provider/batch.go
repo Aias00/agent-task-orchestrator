@@ -258,6 +258,10 @@ func (a Adapter) batchResult(ctx context.Context, req ports.WorkerRequest, stdou
 				continue
 			}
 			switch field[string](row, "type") {
+			case "item.completed":
+				if err := observeWorkerLoopback(ctx, req, field[object](row, "item"), "command_execution", "aggregated_output", "exit_code"); err != nil {
+					return nil, nil, false, err
+				}
 			case "thread.started":
 				thread = field[string](row, "thread_id")
 			case "turn.completed":

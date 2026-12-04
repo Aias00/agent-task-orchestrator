@@ -15,6 +15,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/postgres"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
+	"github.com/Aias00/agent-task-orchestrator/internal/verification"
 )
 
 type NodeConfig struct {
@@ -139,6 +140,11 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 		return nil, errors.Join(err, closeAll())
 	}
 	node.BoardObservations = s.Local.BoardObservations
+	if checks, ok := s.Executor.Checks.(verification.Checks); ok {
+		checks.TransportCredentialNames = append(slices.Clone(checks.TransportCredentialNames), c.Boundary.CredentialNames...)
+		node.HostChecks = &cluster.NodeHostChecks{Store: s.Local, Git: s.Queries.Git, Checks: checks,
+			Root: root, Locks: platform.Locks{}, Inspector: inspector, Lifetime: ctx, Continue: s.App.ContinueHostCheck}
+	}
 	s.Node = node
 	s.Runtime.Node = &node.Binding
 	s.App.RejectMaterial = materialGuard(c.Boundary.CredentialNames, protected...)

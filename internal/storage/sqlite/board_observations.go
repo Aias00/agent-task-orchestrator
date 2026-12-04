@@ -14,10 +14,13 @@ import (
 // transaction. Questions are exported as references and occurrence bindings.
 func (s *Local) BoardObservations(ctx context.Context, after ports.TaskID) (out []ports.BoardObservation, err error) {
 	err = s.read(ctx, func(tx *sql.Tx) error {
-		var products []ports.TaskID
+		var products, handoffs []ports.TaskID
 		now := time.Now()
 		scan := func(row scanner) (ports.BoardObservation, error) {
-			sample, hasProduct, err := scanBoardObservation(row, s.instance, now)
+			sample, hasProduct, hasHandoff, err := scanBoardObservation(row, s.instance, now)
+			if hasHandoff {
+				handoffs = append(handoffs, sample.TaskID)
+			}
 			if hasProduct {
 				products = append(products, sample.TaskID)
 			}
@@ -46,7 +49,8 @@ func (s *Local) BoardObservations(ctx context.Context, after ports.TaskID) (out 
 					AND json_extract(ev.detail_json,'$.spec_sha256')=t.spec_sha256
 					AND json_extract(ev.detail_json,'$.worktree')=t.worktree_path
 					AND json_extract(ev.detail_json,'$.repo_key')=t.repo_key
-					AND json_extract(ev.detail_json,'$.repo_root')=t.repo_root ORDER BY ev.id DESC LIMIT 1)
+					AND json_extract(ev.detail_json,'$.repo_root')=t.repo_root ORDER BY ev.id DESC LIMIT 1),
+				EXISTS(SELECT 1 FROM events WHERE task_id=t.id AND kind='host_check_handoff_opened')
 			FROM tasks t JOIN runs r ON r.id=t.active_run_id AND r.task_id=t.id
 			LEFT JOIN watchdog_state w ON w.task_id=t.id
 			WHERE t.id>? AND t.origin_kind IN ('cluster','child_task','cluster_host_git')
@@ -65,6 +69,17 @@ func (s *Local) BoardObservations(ctx context.Context, after ports.TaskID) (out 
 		}
 		for _, id := range products {
 			if err := s.boardProduct(ctx, tx, byID[id]); err != nil {
+				return err
+			}
+		}
+		for _, id := range handoffs {
+			row, err := s.task(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			sample := byID[id]
+			sample.HostCheck, err = s.boardHostCheck(ctx, tx, row, sample.RunID)
+			if err != nil {
 				return err
 			}
 		}
@@ -121,13 +136,13 @@ func (s *Local) BoardObservations(ctx context.Context, after ports.TaskID) (out 
 	return
 }
 
-func scanBoardObservation(row scanner, instance ports.InstanceID, now time.Time) (out ports.BoardObservation, product bool, err error) {
+func scanBoardObservation(row scanner, instance ports.InstanceID, now time.Time) (out ports.BoardObservation, product, handoff bool, err error) {
 	var changed *float64
 	var running bool
 	var sample boardSample
 	err = row.Scan(&out.TaskID, &out.RunID, &out.Revision, &out.Cursor, &out.ExecutionCount, &out.WorkerStarts, &out.Stage,
 		&out.ChecksOnly, &changed, &running, &sample.run, &sample.revision, &sample.sampled, &sample.failed,
-		&sample.diffError, &sample.detail, &product, &out.Generation)
+		&sample.diffError, &sample.detail, &product, &out.Generation, &handoff)
 	if err != nil {
 		return
 	}

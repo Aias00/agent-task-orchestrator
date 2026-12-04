@@ -21,7 +21,10 @@ var reviewResponsesDDL string
 //go:embed maintenance.sql
 var maintenanceDDL string
 
-const previousLocalSchema = ports.LocalSchemaVersion - 1
+const notificationRollbackSchema = 6
+
+//go:embed host_check_handoff.sql
+var hostCheckHandoffDDL string
 
 const quarantine = `delivery_json=json_object('previous_state',state,'previous_error',error,'previous_updated_at',updated_at),
 	state='unknown',error='LEGACY_DELIVERY_UNCONFIRMED',receipt_id=NULL`
@@ -62,7 +65,7 @@ func MigrateLocal(ctx context.Context, path string, mode ports.NotificationSchem
 	case ports.NotificationUpgrade:
 		return ports.LocalSchemaVersion, localMaintenance(ctx, path, false, mode)
 	case ports.NotificationRollback:
-		return previousLocalSchema, localMaintenance(ctx, path, false, mode)
+		return notificationRollbackSchema, localMaintenance(ctx, path, false, mode)
 	default:
 		return 0, record.Error(ports.ErrUsage)
 	}
@@ -90,7 +93,7 @@ func localMaintenance(ctx context.Context, path string, create bool, mode ports.
 		if v < 0 || v > ports.LocalSchemaVersion || (create && v != 0 && v != ports.LocalSchemaVersion) || (!create && v == 0) {
 			return record.Error(ports.ErrLocalSchemaMismatch)
 		}
-		if (mode == ports.NotificationUpgrade && v == ports.LocalSchemaVersion) || (mode == ports.NotificationRollback && v == previousLocalSchema) {
+		if (mode == ports.NotificationUpgrade && v == ports.LocalSchemaVersion) || (mode == ports.NotificationRollback && v == notificationRollbackSchema) {
 			return nil
 		}
 		if v != 0 {
@@ -103,8 +106,15 @@ func localMaintenance(ctx context.Context, path string, create bool, mode ports.
 			}
 		}
 		if mode == ports.NotificationRollback {
-			if v != ports.LocalSchemaVersion {
+			if v != 7 && v != ports.LocalSchemaVersion {
 				return record.Error(ports.ErrLocalSchemaMismatch)
+			}
+			var pending bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM tasks WHERE reason=?)", ports.ErrHostCheckHandoffPending).Scan(&pending); err != nil {
+				return err
+			}
+			if pending {
+				return record.Error(ports.ErrHostCheckHandoffPending)
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE notifications SET `+quarantine+`,updated_at=? WHERE state IN ('pending','claimed')`, record.Now()); err != nil {
 				return err
@@ -118,7 +128,7 @@ func localMaintenance(ctx context.Context, path string, create bool, mode ports.
 					return err
 				}
 			}
-			return setVersion(ctx, tx, previousLocalSchema)
+			return setVersion(ctx, tx, notificationRollbackSchema)
 		}
 		if _, err := tx.ExecContext(ctx, localDDL); err != nil {
 			return err
@@ -174,6 +184,9 @@ func localMaintenance(ctx context.Context, path string, create bool, mode ports.
 		if _, err := tx.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_checks_attempt ON checks(task_id,run_id,attempt,criterion_id) WHERE attempt IS NOT NULL`); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, hostCheckHandoffDDL); err != nil {
+			return err
+		}
 		return setVersion(ctx, tx, ports.LocalSchemaVersion)
 	})
 }
@@ -200,7 +213,7 @@ func DrainLegacyLocal(ctx context.Context, path string, actor ports.PrincipalID)
 	}
 	defer maintenance.Release()
 	return initialize(ctx, path, false, func(tx *sql.Tx, v int) error {
-		if v != 5 && v != previousLocalSchema {
+		if v != 5 && v != notificationRollbackSchema && v != 7 {
 			return record.Error(ports.ErrLocalSchemaMismatch)
 		}
 		if _, err := tx.ExecContext(ctx, maintenanceDDL); err != nil {

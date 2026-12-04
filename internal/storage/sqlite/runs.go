@@ -11,6 +11,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
 var _ ports.LocalRunTx = (*Local)(nil)
@@ -241,24 +242,35 @@ func (s *Local) idleWithRemoval(ctx context.Context, tx *sql.Tx, t taskRow, remo
 }
 
 func (s *Local) PrepareRun(ctx context.Context, p ports.RunPreparation) (out ports.RunRecord, err error) {
-	maintenance, e := lock(ctx, s.path+".maintenance.lock", false, true)
-	if e != nil {
-		return out, e
-	}
-	defer maintenance.Release()
-	w, e := s.worktreeLock(ctx, p.Task.ID)
-	if e != nil {
-		return out, e
-	}
-	defer w.Release()
-	err = s.write(ctx, func(tx *sql.Tx) error { out, err = s.prepareRun(ctx, tx, p); return err })
+	err = s.withRunPreparation(ctx, p.Task.ID, func(tx *sql.Tx) error {
+		out, err = s.prepareRun(ctx, tx, p)
+		return err
+	})
 	if err != nil {
 		return ports.RunRecord{}, err
 	}
 	return
 }
 
+func (s *Local) withRunPreparation(ctx context.Context, id ports.TaskID, action func(*sql.Tx) error) error {
+	maintenance, e := lock(ctx, s.path+".maintenance.lock", false, true)
+	if e != nil {
+		return e
+	}
+	defer maintenance.Release()
+	w, e := s.worktreeLock(ctx, id)
+	if e != nil {
+		return e
+	}
+	defer w.Release()
+	return s.write(ctx, action)
+}
+
 func (s *Local) prepareRun(ctx context.Context, tx *sql.Tx, p ports.RunPreparation) (ports.RunRecord, error) {
+	return s.prepareRunWithHandoff(ctx, tx, p, false)
+}
+
+func (s *Local) prepareRunWithHandoff(ctx context.Context, tx *sql.Tx, p ports.RunPreparation, continuingHandoff bool) (ports.RunRecord, error) {
 	var out ports.RunRecord
 	if p.RunID == "" || p.ExpectedRowRevision < 1 {
 		return out, record.Error(ports.ErrUsage)
@@ -280,7 +292,7 @@ func (s *Local) prepareRun(ctx context.Context, tx *sql.Tx, p ports.RunPreparati
 		}
 		old, e := preparedRequest(ctx, tx, p.Task.ID, request)
 		if e == nil {
-			if old != p.RunID {
+			if continuingHandoff || old != p.RunID {
 				return out, record.Error(ports.ErrRequestConflict)
 			}
 			existing, err := s.run(ctx, tx, t, old)
@@ -321,6 +333,10 @@ func (s *Local) prepareRun(ctx context.Context, tx *sql.Tx, p ports.RunPreparati
 	}
 	if t.Summary.ForegroundClosure != nil {
 		return out, record.Error(ports.ErrNotResumable)
+	}
+	if !continuingHandoff && !(p.ForceHostCheckResume && p.Kind == ports.RunResume && p.Task.Kind == ports.StandaloneTask && p.Task.Node == nil) &&
+		t.Summary.Blocker != nil && *t.Summary.Blocker == ports.ErrHostCheckHandoffPending {
+		return out, record.Error(ports.ErrHostCheckHandoffPending)
 	}
 	if err = admission(ctx, tx); err != nil {
 		return out, err
@@ -989,7 +1005,22 @@ func (s *Local) settleRun(ctx context.Context, tx *sql.Tx, o ports.RunOutcome, r
 		if o.Notify.TaskID != o.Run.Task.ID {
 			return r, record.Error(ports.ErrBindingChanged)
 		}
-		if e = insertNotice(ctx, tx, *o.Notify); e != nil {
+		notice := *o.Notify
+		if notice.Kind == ports.NoticeFailure && o.Reason != nil {
+			switch *o.Reason {
+			case ports.ErrHostCheckHandoffPending, "CHECKS_FAILED", ports.ErrVerificationEnvironment:
+				noticeTask := t
+				noticeTask.Summary.State, noticeTask.Summary.Blocker, noticeTask.Summary.Updated = o.State, o.Reason, record.Time(now)
+				h, err := s.hostCheckLedger(ctx, tx, noticeTask, 0)
+				if err != nil {
+					return r, err
+				}
+				if g := task.HostCheckTaskGuidance(h.HostCheckHandoff, noticeTask.TaskRecord, &o.Run.RunID); g != nil && g.Phase != "" {
+					notice.Body = "ATO 任务 " + string(o.Run.Task.ID) + "。" + g.Description()
+				}
+			}
+		}
+		if e = insertNotice(ctx, tx, notice); e != nil {
 			return r, e
 		}
 	}

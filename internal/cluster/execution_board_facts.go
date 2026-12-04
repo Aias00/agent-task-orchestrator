@@ -269,6 +269,12 @@ func (v boardView) observe(f *ports.ExecutionPhaseFacts, node ports.NodeBinding,
 		record.Equal(sample.RunID, f.RunID) && record.Equal(sample.Generation, f.Generation)
 	if bound {
 		f.LastObservedAt = &sample.ObservedAt
+		if sample.Node == node && boardFresh(v.authority.Now, sample.ObservedAt, task.ActionObservationTTL) {
+			if sample.HostCheck.BindsRun(f.RunID) {
+				current := sample.HostCheck.At(v.authority.Now)
+				f.HostCheck = &current
+			}
+		}
 		if sample.Node == node && f.Technical != nil {
 			boardTechnicalProof(f, reviewer, manifest, sample.Product)
 		}

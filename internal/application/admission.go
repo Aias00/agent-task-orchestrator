@@ -340,6 +340,9 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 	if req.LegacyTimeoutSeconds != nil && *req.LegacyTimeoutSeconds < 0 {
 		return out, api(ports.ErrUsage)
 	}
+	if req.Force && (!trustedLocal(c) || req.Automatic) {
+		return out, api(ports.ErrForbidden)
+	}
 	call, cancel := context.WithTimeout(ctx, placementTimeout)
 	defer cancel()
 	t, other, err := a.selectTask(call, c, ports.OpResume, req.Target)
@@ -355,6 +358,9 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 	args := map[string]any{}
 	if req.Automatic {
 		args["automatic"] = true
+	}
+	if req.Force {
+		args["force"] = true
 	}
 	if req.LegacyTimeoutSeconds != nil {
 		if trustedLocal(c) {
@@ -409,6 +415,9 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 		if x := req.Expected; x != nil && (!record.Equal(x.Run, active) ||
 			!record.Equal(x.Generation, t.Summary.Task.Generation) || !record.Equal(x.Epoch, t.Summary.Task.ControlEpoch)) {
 			return api(ports.ErrStaleRequest)
+		}
+		if t.Summary.Blocker != nil && *t.Summary.Blocker == ports.ErrHostCheckHandoffPending && !req.Force {
+			return a.diagnoseHostCheckResume(ctx, t)
 		}
 		if req.Automatic {
 			if t.Stop {
@@ -483,7 +492,7 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 			return err
 		}
 		prep = ports.RunPreparation{Task: b, RunID: ports.RunID(id), Kind: kind, ExpectedRowRevision: t.Revision,
-			Frozen: t.Spec, Worktree: &wt, Request: intent}
+			Frozen: t.Spec, Worktree: &wt, Request: intent, ForceHostCheckResume: req.Force}
 		if trustedLocal(c) && !req.Automatic {
 			prep.FollowupVersion = a.FollowupVersion
 		}
@@ -627,4 +636,22 @@ func (a *Local) preflight(ctx context.Context, spec ports.FrozenSpec) error {
 		return api(ports.ErrUnsupportedCapability)
 	}
 	return nil
+}
+
+func (a *Local) RetryHostCheck(ctx context.Context, c ports.Caller, target ports.TaskTarget) (ports.ControlReceipt, error) {
+	var out ports.ControlReceipt
+	if !trustedLocal(c) || target.ChildTaskID != nil {
+		return out, api(ports.ErrForbidden)
+	}
+	call, cancel := rpc(ctx)
+	row, other, err := a.selectTask(call, c, ports.OpResume, target)
+	cancel()
+	if err != nil {
+		return out, err
+	}
+	executor, ok := a.Executor.(*atoruntime.Executor)
+	if other != nil || !ok || a.NodeStore {
+		return out, api(ports.ErrUnsupportedCapability)
+	}
+	return executor.RetryHostCheck(ctx, row.Summary.Task)
 }

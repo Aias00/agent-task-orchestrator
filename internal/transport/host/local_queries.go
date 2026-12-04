@@ -539,6 +539,19 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 		}
 	}
 	view.Checks, view.Criteria = checks, criteria
+	handoff, err := q.Store.ReadHostCheckHandoff(ctx, ports.HostCheckHandoffRef{Task: row.Summary.Task.ID})
+	if err != nil {
+		return ports.StatusView{}, err
+	}
+	if handoff.Open != nil {
+		view.HostCheckHandoff = task.HostCheckTaskGuidance(handoff, row, runID(run))
+		if run != nil && run.State == ports.RunRunning && view.Execution.Activity == ports.ObservationWitnessed {
+			task.SetHostContinuationStage(view.HostCheckHandoff, parentactivity.ReadStage(run.Stage, run.Binding.RunID).ID)
+		}
+		if handoff.Plan != nil && handoff.Plan.Environment == nil {
+			view.Execution.HostCheck = task.ExplainHostCheck(handoff)
+		}
+	}
 	view.Execution.Verification, err = q.Store.ReadVerificationLedger(ctx, row.Summary.Task, req.CheckHistory)
 	if err != nil {
 		return ports.StatusView{}, err
