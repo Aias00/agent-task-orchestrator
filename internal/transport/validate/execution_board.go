@@ -47,7 +47,7 @@ func ExecutionBoardQuery(args map[string]any) (ports.ExecutionBoardQuery, error)
 			switch q.Responsible {
 			case ports.ResponsibleNone, ports.ResponsibleExecutionHost, ports.ResponsibleParentScheduler,
 				ports.ResponsibleOperator, ports.ResponsibleController, ports.ResponsibleHuman,
-				ports.ResponsibleWorker, ports.ResponsibleNode, ports.ResponsibleUpstreamMember:
+				ports.ResponsibleWorker, ports.ResponsibleReviewer, ports.ResponsibleNode, ports.ResponsibleUpstreamMember:
 			default:
 				return q, usage()
 			}

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import './packaged.test.mjs';
 import { BoardRequestError, canKeepPreviousPage, createHTTPData, normalizeBoard, preferBoardPage } from '../src/board-data.ts';
-import { gapText, sameTask, visibleColumns, visibleGroups } from '../src/board-model.ts';
+import { gapText, hostCheckProgress, sameTask, visibleColumns, visibleGroups } from '../src/board-model.ts';
 import { readRoute, routeHref } from '../src/board-routes.ts';
 import { readTask, readTimeline, readUsage } from '../src/task-data.ts';
 
@@ -265,4 +265,28 @@ test('answer and resume use scoped idempotent writes and the exact question rece
    assert.equal(calls[1].url.searchParams.get('child_task_id'), child);
    assert.equal(calls[3].request.headers.get('Idempotency-Key'), 'resume-key');
    assert.deepEqual(JSON.parse(calls[3].request.body), { child_task_id: child });
+});
+
+test('host check cards show durable ownership and outcomes for the selected current run', () => {
+   const progress = (display_phase, host_check_handoff) => hostCheckProgress(card(child, display_phase, {
+      run_id: run, host_check_handoff,
+   }));
+   const pending = { phase: 'waiting_host', origin_run_id: run, suggested_owner: 'checker', missing: ['successful host loopback probe'] };
+   assert.equal(progress('blocked', pending).phase, '等待授权宿主');
+   assert.equal(progress('blocked', pending).assignee, undefined);
+   assert.equal(progress('blocked', pending).missing, 'successful host loopback probe');
+   assert.equal(progress('verifying', { ...pending, phase: 'host_check_claimed', assigned_node: { node: 'checker' } }).assignee, 'checker');
+
+   const receipt = {
+      origin_run_id: oldRun, continuation_run_id: run, receipt_event_id: 32,
+      host_result: 'failed', receipt_node: { node: 'checker' }, failed_criteria: ['behavior'],
+      last_progress: 'worker_continuation_prepared', last_progress_at: '2026-12-02T04:01:00Z',
+   };
+   const reconciling = progress('verifying', { ...receipt, phase: 'worker_reconciliation' });
+   assert.equal(reconciling.assignee, undefined);
+   assert.equal(reconciling.hostReceipt, '失败 · checker · #32');
+   assert.equal(reconciling.lastProgress, '已准备同任务续跑');
+   assert.equal(progress('blocked', { ...receipt, phase: 'product_repair' }).failedCriteria, 'behavior');
+   assert.equal(progress('running', { ...pending, origin_run_id: oldRun }), undefined);
+   assert.equal(progress('needs_input', { ...receipt, phase: '' }), undefined);
 });

@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"strings"
 	"time"
 )
 
@@ -231,6 +232,16 @@ type HostCheckAssessment struct {
 type HostCheckGuidance struct {
 	State       HostCheckHandoffState `json:"state"`
 	Open        EventID               `json:"open_event_id"`
+	OriginRun   *RunID                `json:"origin_run_id,omitempty"`
+	Phase       string                `json:"phase,omitempty"`
+	Assignee    *NodeBinding          `json:"assigned_node,omitempty"`
+	LeaseUntil  *time.Time            `json:"lease_expires_at,omitempty"`
+	Progress    string                `json:"last_progress,omitempty"`
+	ProgressAt  *time.Time            `json:"last_progress_at,omitempty"`
+	WorkerProbe *HostCheckProbe       `json:"worker_probe,omitempty"`
+	HostNode    *NodeBinding          `json:"receipt_node,omitempty"`
+	HostResult  string                `json:"host_result,omitempty"`
+	Failed      []string              `json:"failed_criteria,omitempty"`
 	Receipt     EventID               `json:"receipt_event_id,omitempty"`
 	Input       *Revision             `json:"input_revision,omitempty"`
 	Covered     bool                  `json:"input_covered"`
@@ -240,6 +251,66 @@ type HostCheckGuidance struct {
 	Next        string                `json:"next_step"`
 	Checks      *HostCheckAssessment  `json:"checks,omitempty"`
 	Environment Observation           `json:"environment_readiness"`
+}
+
+func (g HostCheckGuidance) Description() string {
+	phase := g.Phase
+	if phase == "" {
+		phase = string(g.State)
+	}
+	parts := []string{phase}
+	if g.Owner != "" {
+		parts = append(parts, "Responsible: "+string(g.Owner))
+	}
+	if g.Assignee != nil {
+		node := string(g.Assignee.Node)
+		if node == "" {
+			node = string(g.Assignee.Instance)
+		}
+		parts = append(parts, "Assigned node: "+node)
+	}
+	if g.Progress != "" {
+		progress := g.Progress
+		if g.ProgressAt != nil {
+			progress += " at " + g.ProgressAt.UTC().Format(time.RFC3339)
+		}
+		parts = append(parts, "Last progress: "+progress)
+	}
+	if len(g.Missing) > 0 {
+		parts = append(parts, "Missing: "+strings.Join(g.Missing, ", "))
+	}
+	return strings.Join(parts, ". ") + ". " + g.Next
+}
+
+// BindsRun associates the retained evidence with its continuation, or with the
+// original run before a continuation has been prepared.
+func (g *HostCheckGuidance) BindsRun(run *RunID) bool {
+	if g == nil || run == nil || g.Open <= 0 {
+		return false
+	}
+	bound := g.OriginRun
+	if g.Run != nil {
+		bound = g.Run
+	}
+	return bound != nil && *bound == *run
+}
+
+// At removes a lease assignment that expired after a checkpoint was sampled.
+func (g HostCheckGuidance) At(now time.Time) HostCheckGuidance {
+	if g.Assignee == nil || g.LeaseUntil == nil || now.Before(*g.LeaseUntil) {
+		return g
+	}
+	g.State, g.Phase, g.Assignee = HostHandoffExpired, "waiting_host", nil
+	g.Environment = ObservationUnknown
+	g.Missing = []string{"prior execution reconciliation", "authorized host receipt"}
+	g.Next = "Reconcile the expired execution before the checker claims the plan again."
+	return g
+}
+
+func (g HostCheckGuidance) Summary() HostCheckGuidance {
+	g.Checks, g.WorkerProbe = nil, nil
+	g.Failed = g.Failed[:min(len(g.Failed), 16)]
+	return g
 }
 
 type HostCheckCandidateObserver interface {
@@ -260,15 +331,18 @@ const (
 )
 
 type HostCheckHandoff struct {
-	State        HostCheckHandoffState  `json:"state"`
-	Open         *EventRef              `json:"open,omitempty"`
-	Plan         *HostCheckPlan         `json:"plan,omitempty"`
-	PlanSHA      SHA256                 `json:"plan_sha256,omitempty"`
-	StoredInput  *Revision              `json:"stored_input_revision,omitempty"`
-	Leases       []HostCheckLease       `json:"leases,omitempty"`
-	Receipt      *HostCheckReceipt      `json:"receipt,omitempty"`
-	Input        *HostCheckInput        `json:"input,omitempty"`
-	Continuation *HostCheckContinuation `json:"continuation,omitempty"`
+	State           HostCheckHandoffState  `json:"state"`
+	Open            *EventRef              `json:"open,omitempty"`
+	Plan            *HostCheckPlan         `json:"plan,omitempty"`
+	PlanSHA         SHA256                 `json:"plan_sha256,omitempty"`
+	StoredInput     *Revision              `json:"stored_input_revision,omitempty"`
+	Leases          []HostCheckLease       `json:"leases,omitempty"`
+	Receipt         *HostCheckReceipt      `json:"receipt,omitempty"`
+	Input           *HostCheckInput        `json:"input,omitempty"`
+	Continuation    *HostCheckContinuation `json:"continuation,omitempty"`
+	LastEventAt     *time.Time             `json:"-"`
+	LastEvent       string                 `json:"-"`
+	ProcessRecorded bool                   `json:"-"`
 }
 
 // HostCheckHandoffTx lives at the original task's execution authority.

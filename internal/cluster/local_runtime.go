@@ -190,6 +190,11 @@ func (r LocalNodeRuntime) InspectStandalone(ctx context.Context, t ports.Cluster
 			return out, err
 		}
 	}
+	if out.HostCheckHandoff != nil {
+		if err := fields.Set("host_check_guidance", out.HostCheckHandoff); err != nil {
+			return out, err
+		}
+	}
 	details := standaloneActionDetails{}
 	if row.Product != nil && runID != nil && row.Product.Run.RunID == *runID {
 		details.InputSHA = row.Product.InputSHA256

@@ -17,6 +17,33 @@ func ProjectExecutionPhase(root ports.TaskID, f ports.ExecutionPhaseFacts) ports
 	}
 	questions, questionGaps, openQuestion := executionQuestions(f)
 	phase, responsible, reason, next := executionPhase(f, openQuestion)
+	var hostCheck *ports.HostCheckGuidance
+	if g := f.HostCheck; g != nil && !f.StopRequested && !openQuestion && f.RawStatus != "waiting_input" &&
+		!(phase == ports.PhaseStopped || phase == ports.PhasePassed || phase == ports.PhaseAwaitingAcceptance || phase == ports.PhaseReconciling) {
+		switch g.Phase {
+		case "waiting_host", "host_environment", "refresh_host_plan", "product_repair", "check_diagnosis":
+			phase = ports.PhaseBlocked
+		case "host_check_claimed", "host_check_running", "importing_host_receipt", "worker_reconciliation", "continuation_host_checks", "continuation_review":
+			phase = ports.PhaseVerifying
+		}
+		if g.Phase != "" {
+			hostCheck = g
+			next = g.Next
+			if g.Phase != "continuation_host_checks" && g.Phase != "continuation_review" {
+				f.PhaseSince = g.ProgressAt
+			}
+			switch g.Owner {
+			case ports.ProcessCheck:
+				responsible = ports.ResponsibleExecutionHost
+			case ports.ProcessExecutor:
+				responsible = ports.ResponsibleController
+			case ports.ProcessWorker:
+				responsible = ports.ResponsibleWorker
+			case ports.ProcessReviewer:
+				responsible = ports.ResponsibleReviewer
+			}
+		}
+	}
 	if phase == ports.PhaseAwaitingAcceptance || phase == ports.PhaseReconciling {
 		questions = nil
 	}
@@ -25,7 +52,7 @@ func ProjectExecutionPhase(root ports.TaskID, f ports.ExecutionPhaseFacts) ports
 		RootTaskID: root, ExecutionBinding: f.ExecutionBinding, ProductID: f.ProductID,
 		Kind: f.Kind, Title: f.Title, ChildKey: f.ChildKey, Node: f.Node,
 		RawStatus: f.RawStatus, RawReason: f.RawReason, DisplayPhase: phase, Responsible: responsible,
-		Reason: reason, NextStep: next, Review: executionReview(f),
+		Reason: reason, NextStep: next, Review: executionReview(f), HostCheck: hostCheck,
 		Activity: f.Activity, ActiveWorker: f.ActiveWorker, ActiveWorkerAt: f.ActiveWorkerAt, WorkerStarts: f.WorkerStarts,
 		PhaseSince: f.PhaseSince, LastObservedAt: f.LastObservedAt, ChecksPassedAt: f.ChecksPassedAt,
 		Dependencies: f.Dependencies, WaitingFor: f.WaitingFor, Reconciliation: f.Reconciliation, Questions: questions, AssignedToMe: answerable,
@@ -47,7 +74,7 @@ func ProjectExecutionPhase(root ports.TaskID, f ports.ExecutionPhaseFacts) ports
 				continue
 			}
 		case "resume":
-			if openQuestion {
+			if openQuestion || hostCheck != nil && f.RawReason == ports.ErrHostCheckHandoffPending {
 				continue
 			}
 		}

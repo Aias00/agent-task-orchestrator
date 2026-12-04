@@ -28,6 +28,7 @@ type boardLocalRow struct {
 	check     boardCheck
 	review    boardReview
 	updated   time.Time
+	hostCheck *ports.HostCheckGuidance
 }
 
 type boardManifest struct {
@@ -112,7 +113,8 @@ const boardMetadataSQL = `SELECT t.id,
 			AND json_extract(detail_json,'$.review_id')=v.id ORDER BY id DESC LIMIT 1)))
 		FROM reviews v WHERE v.task_id=t.id AND v.run_id=r.id ORDER BY v.id DESC LIMIT 1),
 	(SELECT created_at FROM events WHERE task_id=t.id AND run_id=r.id AND kind IN
-		('checks_finished','verification_dispatch_open','single_review_applicability','task_input_snapshot') ORDER BY id DESC LIMIT 1)
+		('checks_finished','verification_dispatch_open','single_review_applicability','task_input_snapshot') ORDER BY id DESC LIMIT 1),
+	EXISTS(SELECT 1 FROM events WHERE task_id=t.id AND kind='host_check_handoff_opened')
 	FROM tasks t LEFT JOIN runs r ON r.id=t.active_run_id AND r.task_id=t.id
 	LEFT JOIN watchdog_state w ON w.task_id=t.id WHERE t.` + boardLocalOrigins
 
@@ -131,18 +133,23 @@ func (s *Local) boardRows(ctx context.Context) (out map[ports.TaskID]boardLocalR
 			return err
 		}
 		defer metadata.Close()
+		var handoffs []ports.TaskID
 		for metadata.Next() {
 			var id ports.TaskID
 			var runs int
 			var starts *int
+			var hasHandoff bool
 			var phase *ports.RunState
 			var kind *ports.RunKind
 			var settled, sampled, changed *float64
 			var prepared, manifest, anchor, check, review *string
 			var sample boardSample
 			if err := metadata.Scan(&id, &runs, &starts, &phase, &kind, &settled, &prepared, &manifest, &sample.run,
-				&sample.revision, &sampled, &sample.witnessed, &sample.detail, &anchor, &check, &review, &changed); err != nil {
+				&sample.revision, &sampled, &sample.witnessed, &sample.detail, &anchor, &check, &review, &changed, &hasHandoff); err != nil {
 				return err
+			}
+			if hasHandoff {
+				handoffs = append(handoffs, id)
 			}
 			row := out[id]
 			row.runs, row.starts, row.sample = runs, starts, sample
@@ -178,6 +185,20 @@ func (s *Local) boardRows(ctx context.Context) (out map[ports.TaskID]boardLocalR
 		}
 		if err := metadata.Err(); err != nil {
 			return err
+		}
+		if err := metadata.Close(); err != nil {
+			return err
+		}
+		for _, id := range handoffs {
+			row := out[id]
+			row.hostCheck, err = s.boardHostCheck(ctx, tx, row.taskRow, row.active)
+			if err != nil {
+				return err
+			}
+			if g := row.hostCheck; g != nil && g.ProgressAt != nil && g.ProgressAt.After(row.updated) {
+				row.updated = *g.ProgressAt
+			}
+			out[id] = row
 		}
 		questions, err := readRows(ctx, tx, scanBoardQuestion, "SELECT "+boardQuestionFields+`
 			FROM questions WHERE state='open' AND task_id IN (SELECT id FROM tasks WHERE `+boardLocalOrigins+") ORDER BY id")
@@ -241,6 +262,7 @@ func (r boardLocalRow) matchesMember(ch ports.ChildSnapshot) bool {
 
 func (r boardLocalRow) apply(instance ports.InstanceID, now time.Time, f *ports.ExecutionPhaseFacts) {
 	f.Title = boardTitle(r.Spec.Contract.Objective)
+	f.HostCheck = r.hostCheck
 	if r.run != nil {
 		run := *r.run
 		run.Generation = f.Generation
@@ -485,4 +507,24 @@ func (s *Local) saveBoardPhase(ctx context.Context, tx *sql.Tx, id ports.TaskID,
 	anchor.StageRun = stageRun
 	_, err = s.event(ctx, tx, id, t.active, "execution_board_phase", anchor)
 	return err
+}
+
+func (s *Local) boardHostCheck(ctx context.Context, tx *sql.Tx, row taskRow, run *ports.RunID) (*ports.HostCheckGuidance, error) {
+	h, err := s.hostCheckLedger(ctx, tx, row, 0)
+	if err != nil {
+		return nil, err
+	}
+	g := task.HostCheckTaskGuidance(h.HostCheckHandoff, row.TaskRecord, run)
+	if g == nil || g.Phase == "" {
+		return nil, nil
+	}
+	if row.Summary.State == "running" && row.stage != nil && run != nil {
+		fields := record.Get[record.Object](record.Object{"stage": record.Document(*row.stage)}, "stage")
+		if record.Get[ports.RunID](fields, "run_id") == *run {
+			task.SetHostContinuationStage(g, record.Get[string](fields, "stage_id"))
+		}
+	}
+	// Keep the board observation bounded and leave candidate details to status.
+	summary := g.Summary()
+	return &summary, nil
 }

@@ -59,9 +59,10 @@ func (s *Local) hostCheckLedger(ctx context.Context, tx *sql.Tx, t taskRow, id p
 	h := hostCheckLedger{HostCheckHandoff: ports.HostCheckHandoff{State: ports.HostHandoffUnknown}}
 	ref := ports.EventRef{TaskID: t.Summary.Task.ID}
 	var raw string
-	err := tx.QueryRowContext(ctx, `SELECT id,run_id,detail_json FROM events
+	var at float64
+	err := tx.QueryRowContext(ctx, `SELECT id,run_id,detail_json,created_at FROM events
 		WHERE task_id=? AND kind=? AND (?=0 OR id=?) ORDER BY id DESC LIMIT 1`,
-		ref.TaskID, hostCheckOpened, id, id).Scan(&ref.ID, &ref.RunID, &raw)
+		ref.TaskID, hostCheckOpened, id, id).Scan(&ref.ID, &ref.RunID, &raw, &at)
 	if errors.Is(err, sql.ErrNoRows) && id == 0 {
 		return h, nil
 	}
@@ -80,6 +81,7 @@ func (s *Local) hostCheckLedger(ctx context.Context, tx *sql.Tx, t taskRow, id p
 	}
 	ref.SourceInstance = plan.Dispatch.SourceInstance
 	h.Open, h.Plan, h.PlanSHA = &ref, &plan, record.Digest([]byte(raw))
+	h.LastEvent, h.LastEventAt = hostCheckOpened, boardTime(&at)
 	h.openSHA = h.PlanSHA
 	if err := h.readEvents(ctx, tx); err != nil {
 		return h, err
@@ -104,6 +106,10 @@ func (s *Local) hostCheckLedger(ctx context.Context, tx *sql.Tx, t taskRow, id p
 		h.State = ports.HostHandoffPending
 	case time.Now().Before(h.Leases[len(h.Leases)-1].ExpiresAt):
 		h.State = ports.HostHandoffClaimed
+		if err := tx.QueryRowContext(ctx, "SELECT child_pid IS NOT NULL FROM runs WHERE id=? AND task_id=?", *ref.RunID, ref.TaskID).
+			Scan(&h.ProcessRecorded); err != nil {
+			return h, err
+		}
 	default:
 		h.State = ports.HostHandoffExpired
 	}
@@ -111,7 +117,7 @@ func (s *Local) hostCheckLedger(ctx context.Context, tx *sql.Tx, t taskRow, id p
 }
 
 func (h *hostCheckLedger) readEvents(ctx context.Context, tx *sql.Tx) error {
-	rows, err := tx.QueryContext(ctx, `SELECT id,kind,detail_json FROM events
+	rows, err := tx.QueryContext(ctx, `SELECT id,kind,detail_json,created_at FROM events
 		WHERE task_id=? AND run_id=? AND kind IN (?,?,?,?,?)
 		AND json_extract(detail_json,'$.open_event_id')=? ORDER BY id`,
 		h.Open.TaskID, h.Open.RunID, hostCheckPlaced, hostCheckClaimed, hostCheckReceived, hostCheckImported, hostCheckContinued, h.Open.ID)
@@ -122,9 +128,11 @@ func (h *hostCheckLedger) readEvents(ctx context.Context, tx *sql.Tx) error {
 	for rows.Next() {
 		event := *h.Open
 		var kind, raw string
-		if err := rows.Scan(&event.ID, &kind, &raw); err != nil {
+		var at float64
+		if err := rows.Scan(&event.ID, &kind, &raw, &at); err != nil {
 			return err
 		}
+		h.LastEvent, h.LastEventAt = kind, boardTime(&at)
 		switch kind {
 		case hostCheckPlaced:
 			row, err := record.Decode[hostCheckEvent[hostCheckPlacement]](raw)

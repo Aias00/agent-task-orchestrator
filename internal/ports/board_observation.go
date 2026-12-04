@@ -10,6 +10,7 @@ type BoardObservation struct {
 	Cursor           EventID               `json:"cursor"`
 	Revision         Revision              `json:"revision"`
 	Stage            string                `json:"stage,omitempty"`
+	HostCheck        *HostCheckGuidance    `json:"host_check_handoff,omitempty"`
 	StageSince       *time.Time            `json:"stage_since,omitempty"`
 	ChecksOnly       bool                  `json:"checks_only,omitempty"`
 	RunActive        bool                  `json:"run_active,omitempty"`

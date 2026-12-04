@@ -545,21 +545,10 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 		return ports.StatusView{}, err
 	}
 	if handoff.Open != nil {
-		guidance := task.HostCheckResumeGuidance(handoff)
-		if row.Product != nil && guidance.Run != nil && guidance.Input != nil && row.Product.InputRevision != nil {
-			guidance.Covered = (row.Product.Run.RunID == *guidance.Run || row.Product.ProducingRun == *guidance.Run) &&
-				*row.Product.InputRevision >= *guidance.Input
+		view.HostCheckHandoff = task.HostCheckTaskGuidance(handoff, row, runID(run))
+		if run != nil && run.State == ports.RunRunning && view.Execution.Activity == ports.ObservationWitnessed {
+			task.SetHostContinuationStage(view.HostCheckHandoff, parentactivity.ReadStage(run.Stage, run.Binding.RunID).ID)
 		}
-		if guidance.Covered && row.Summary.State == "completed" {
-			guidance.Missing, guidance.Next = nil, ""
-		} else if guidance.Run != nil && guidance.Checks != nil && row.Summary.State == "blocked" && len(guidance.Checks.Rerun) != 0 {
-			guidance.Missing = []string{"passing results for the listed criteria"}
-			guidance.Next = "Inspect the failed cases and assertions, repair the candidate, and rerun the listed criteria."
-		}
-		if handoff.State == ports.HostHandoffInactive {
-			guidance.Missing, guidance.Next, guidance.Owner = nil, "", ""
-		}
-		view.HostCheckHandoff = &guidance
 		if handoff.Plan != nil && handoff.Plan.Environment == nil {
 			view.Execution.HostCheck = task.ExplainHostCheck(handoff)
 		}

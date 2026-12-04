@@ -244,6 +244,7 @@ type ChildExecution struct {
 }
 
 type ChildReport struct {
+	HostCheck   *HostCheckGuidance `json:",omitempty"`
 	State       string
 	Run         *RunRecord
 	Product     *Product

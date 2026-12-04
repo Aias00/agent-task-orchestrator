@@ -403,8 +403,9 @@ func surfaceRow(view ports.StatusView, inbox *ports.Page[ports.Question], includ
 	}
 	if g := view.HostCheckHandoff; g != nil {
 		out.HostCheck = g
-		if g.Next != "" && out.Status == "blocked" {
-			out.Responsible, out.NextStep = string(g.Owner), "host_check_handoff"
+		if g.Phase != "" && !out.Stopped && out.Status != "waiting_input" && out.Status != "awaiting_acceptance" && len(out.Questions) == 0 {
+			out.Phase, out.Responsible, out.NextStep = g.Phase, string(g.Owner), "host_check_handoff"
+			out.EvidenceAt = g.ProgressAt
 		}
 	}
 	// A recorded question can be answered even if the host's idleness is

@@ -28,11 +28,11 @@ func TestHostCheckReceiptAndResume(t *testing.T) {
 		t.Skip("requires temporary local Git worktrees")
 	}
 	for _, scenario := range []string{"passed", "failed", "changed", "equivalent", "input changed"} {
-		t.Run(scenario, func(t *testing.T) { testHostCheckReceiptAndResume(t, scenario) })
+		t.Run(scenario, func(t *testing.T) { testHostCheckReceiptAndResume(t, scenario, false) })
 	}
 }
 
-func testHostCheckReceiptAndResume(t *testing.T, scenario string) {
+func testHostCheckReceiptAndResume(t *testing.T, scenario string, operatorSurface bool) {
 	r := newReviewRegression(t, nil, nil, func(w map[string]any) {
 		w["max_attempts"] = 1
 		w["acceptance"] = []map[string]any{
@@ -54,6 +54,9 @@ func testHostCheckReceiptAndResume(t *testing.T, scenario string) {
 	git(wt.Path, "commit", "-m", "worker product")
 	candidate, err := repo.ObserveHostCheckCandidate(r.ctx, wt)
 	must(t, err)
+	if operatorSurface {
+		fixtureSQL(t, r.localFixture, "UPDATE tasks SET origin_kind='codex',origin_session_id=? WHERE id=?", session, taskOne)
+	}
 	b := r.claim(t, taskOne, runOne)
 	b.Attempt = 1
 	snapshot, err := r.store.FreezeInputs(r.ctx, b)
@@ -86,6 +89,15 @@ func testHostCheckReceiptAndResume(t *testing.T, scenario string) {
 	handoff, err := r.store.OpenHostCheckHandoff(r.ctx, worker, ports.HostCheckHandoffOpen{Run: b, ExpectedRevision: origin.Revision, Plan: plan})
 	must(t, err)
 	ref := ports.HostCheckHandoffRef{Task: taskOne, Open: handoff.Open.ID}
+	if operatorSurface {
+		assertHostOperatorSurface(t, r, runOne, "waiting_host", ports.ResponsibleExecutionHost, "", "")
+		notices, err := r.store.NoticeHistory(r.ctx, taskOne)
+		must(t, err)
+		if len(notices) != 1 || notices[0].Kind != ports.NoticeFailure || !strings.Contains(notices[0].Body, "successful host loopback probe") ||
+			!strings.Contains(notices[0].Body, "Last progress: handoff_opened") || strings.Contains(notices[0].Body, "Assigned node:") {
+			t.Fatalf("incorrect handoff notice: %+v", notices)
+		}
+	}
 	var out, stderr bytes.Buffer
 	code := cli.Run(r.ctx, cli.Options{Gateway: r.gw, Out: &out, Err: &stderr}, []string{"resume", string(taskOne)})
 	if code == 0 {
@@ -101,6 +113,9 @@ func testHostCheckReceiptAndResume(t *testing.T, scenario string) {
 	must(t, err)
 	if !fresh {
 		t.Fatal("initial claim should be fresh")
+	}
+	if operatorSurface {
+		assertHostOperatorSurface(t, r, runOne, "host_check_claimed", ports.ResponsibleExecutionHost, "check", "")
 	}
 	result := executeHostCheckFixture(t, r.ctx, wt, commands, checkNode)
 	report := ports.HostCheckReport{Key: "result", Lease: lease.Event.ID, PlanSHA: handoff.PlanSHA,
@@ -134,6 +149,9 @@ func testHostCheckReceiptAndResume(t *testing.T, scenario string) {
 	}
 	receipt, err := r.store.RecordHostCheckReceipt(r.ctx, checker, ref, report)
 	must(t, err)
+	if operatorSurface {
+		assertHostOperatorSurface(t, r, runOne, "importing_host_receipt", ports.ResponsibleController, "", "failed")
+	}
 	if scenario == "input changed" {
 		testHostCheckChangedInput(t, r, ref, owner)
 		return
@@ -164,6 +182,9 @@ func testHostCheckReceiptAndResume(t *testing.T, scenario string) {
 	must(t, err)
 	if parked.Continuation == nil || parked.Input == nil || parked.Input.Receipt != receipt.Event.ID || row.Product != nil || r.workerCalls != 0 {
 		t.Fatalf("receipt should prepare exactly one continuation before product approval: %+v", parked)
+	}
+	if operatorSurface {
+		assertHostOperatorSurface(t, r, parked.Continuation.Run, "worker_reconciliation", ports.ResponsibleWorker, "", "failed")
 	}
 	assessment := parked.Continuation.Assessment
 	if assessment.Applicable != (scenario != "changed") || (scenario == "failed" || scenario == "changed") &&
@@ -264,6 +285,19 @@ func testHostCheckReceiptAndResume(t *testing.T, scenario string) {
 	}
 	if delegated != wantDelegated {
 		t.Fatalf("wrong delegated check provenance: %+v", checks)
+	}
+	if operatorSurface {
+		assertHostOperatorSurface(t, r, *last.RunID, "product_repair", ports.ResponsibleWorker, "", "failed")
+		notices, err := restarted.NoticeHistory(r.ctx, taskOne)
+		must(t, err)
+		found := false
+		for _, n := range notices {
+			found = found || n.Kind == ports.NoticeFailure && strings.Contains(n.Body, "product_repair") &&
+				strings.Contains(n.Body, "Responsible: worker") && strings.Contains(n.Body, "passing results")
+		}
+		if !found {
+			t.Fatalf("missing repair notice: %+v", notices)
+		}
 	}
 	status, err := r.queries.Status(r.ctx, ports.Caller{Authority: ports.LocalAuthority, Origin: ports.OriginCLI, Principal: "@local"}, ports.StatusRequest{Target: ports.TaskTarget{TaskID: taskOne}})
 	must(t, err)

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ArrowUpRight, Link2 } from 'lucide-react';
-import { gapText, type Card, type Target } from '@/board-model';
+import { gapText, hostCheckProgress, type Card, type Target } from '@/board-model';
 import { responsibleLabel, type WorkbenchData } from '@/board-data';
 import type { TaskDetail } from '@/task-data';
 import { RunEvidence, timeLabel } from './run-evidence';
@@ -12,10 +12,13 @@ import { EffectiveUsage } from './usage-details';
 
 export function CardProperties({ card }: { card: Card }) {
    const review = { not_applicable: '不适用', pending: '待完成', passed: '已通过', unknown: '未知' };
+   const host = hostCheckProgress(card);
    const fields = [
       ['任务', card.task_id], ['根任务', card.root_task_id], ['原始状态', card.raw_status],
       ['运行', card.run_id], ['代次', card.generation], ['产物', card.product_id],
-      ['责任方', card.responsible && responsibleLabel(card.responsible)], ['节点', card.node],
+      ['责任方', card.responsible && responsibleLabel(card.responsible)], ['任务节点', card.node],
+      ['已接单节点', host?.assignee], ['最近进展', host && [host.lastProgress, host.progressAt && timeLabel(host.progressAt)].filter(Boolean).join(' · ')],
+      ['独立宿主回执', host?.hostReceipt], ['宿主待通过项', host?.failedCriteria], ['缺少证据', host?.missing],
       ['审阅', card.review && (review[card.review as keyof typeof review] ?? card.review)],
       ['阶段原因', card.reason], ['原始原因', card.raw_reason], ['活动', card.activity],
       ['执行器', card.active_worker == null ? '未知' : card.active_worker ? '活跃' : '未活跃'],
@@ -25,7 +28,7 @@ export function CardProperties({ card }: { card: Card }) {
    return (
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-2 text-xs">
          <dt className="text-muted-foreground">执行阶段</dt>
-         <dd><PhaseBadge phase={card.display_phase} /></dd>
+         <dd><PhaseBadge phase={card.display_phase} detail={host?.phase} /></dd>
          {fields.map(([label, value]) => value != null && value !== '' && (
             <div key={label} className="contents">
                <dt className="text-muted-foreground">{label}</dt>

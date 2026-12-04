@@ -41,6 +41,7 @@ const (
 	ResponsibleController      ExecutionResponsible = "controller"
 	ResponsibleHuman           ExecutionResponsible = "human"
 	ResponsibleWorker          ExecutionResponsible = "worker"
+	ResponsibleReviewer        ExecutionResponsible = "reviewer"
 	ResponsibleNode            ExecutionResponsible = "node"
 	ResponsibleUpstreamMember  ExecutionResponsible = "upstream_member"
 )
@@ -144,6 +145,7 @@ type ExecutionPhaseFacts struct {
 	Technical           *ExecutionTechnicalFacts
 	Questions           []ExecutionQuestion
 	Run                 *ExecutionRunObservation
+	HostCheck           *HostCheckGuidance
 	DependenciesReady   bool // Confirmed for the frozen set, including a known empty set.
 	DependenciesPending bool // Also true for a known outstanding edge whose identity is hidden.
 	Dependencies        []ExecutionDependency
@@ -183,6 +185,7 @@ type ExecutionCard struct {
 	Responsible  ExecutionResponsible `json:"responsible"`
 	NextStep     string               `json:"next_step,omitempty"`
 	Review       string               `json:"review"`
+	HostCheck    *HostCheckGuidance   `json:"host_check_handoff,omitempty"`
 
 	Activity        string                   `json:"activity,omitempty"`
 	ActiveWorker    *bool                    `json:"active_worker"`

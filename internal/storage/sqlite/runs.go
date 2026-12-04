@@ -11,6 +11,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
 var _ ports.LocalRunTx = (*Local)(nil)
@@ -1004,7 +1005,22 @@ func (s *Local) settleRun(ctx context.Context, tx *sql.Tx, o ports.RunOutcome, r
 		if o.Notify.TaskID != o.Run.Task.ID {
 			return r, record.Error(ports.ErrBindingChanged)
 		}
-		if e = insertNotice(ctx, tx, *o.Notify); e != nil {
+		notice := *o.Notify
+		if notice.Kind == ports.NoticeFailure && o.Reason != nil {
+			switch *o.Reason {
+			case ports.ErrHostCheckHandoffPending, "CHECKS_FAILED", ports.ErrVerificationEnvironment:
+				noticeTask := t
+				noticeTask.Summary.State, noticeTask.Summary.Blocker, noticeTask.Summary.Updated = o.State, o.Reason, record.Time(now)
+				h, err := s.hostCheckLedger(ctx, tx, noticeTask, 0)
+				if err != nil {
+					return r, err
+				}
+				if g := task.HostCheckTaskGuidance(h.HostCheckHandoff, noticeTask.TaskRecord, &o.Run.RunID); g != nil && g.Phase != "" {
+					notice.Body = "ATO 任务 " + string(o.Run.Task.ID) + "。" + g.Description()
+				}
+			}
+		}
+		if e = insertNotice(ctx, tx, notice); e != nil {
 			return r, e
 		}
 	}

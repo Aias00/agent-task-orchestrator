@@ -165,6 +165,10 @@ func (e *Engine) observe(ctx context.Context, c *checkpoint, name string) (bool,
 	saveActionObservation(n, ch, r)
 	saveWorkerActivity(n, ch, r)
 	_ = n.Set("run_id", run.Binding.RunID)
+	delete(n, "host_check_guidance")
+	if g := r.HostCheck; g.BindsRun(&run.Binding.RunID) && g.Phase != "" {
+		_ = n.Set("host_check_guidance", g.Summary())
+	}
 	_ = n.Set("run_outcome", run.Outcome)
 	_ = n.Set("run_error", run.Reason)
 	if name == Final && r.State == "blocked" {

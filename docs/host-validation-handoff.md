@@ -35,7 +35,19 @@ ato project close-foreground "$TASK_ID" --run-id "$RUN_ID" \
 
 在冻结的 command criterion 中设定 `requires_loopback: true`，可对整项验收声明 TCP loopback 需求。Codex worker 的工具事件记录实际沙箱探测，worker 可继续离线实现。已授权的检查主机独立探测 bind 和 connect，通过后才领取并运行该项的冻结 argv。原任务权威把回执写入同一 task ID 的普通输入，再启动原角色续办。DAG 成员沿用父任务的输入与启动围栏。候选和输入仍适用时，续办复用带原回执引用的检查结果，并在原节点运行其余验收项。
 
-`ato status TASK_ID` 的 `host_check_handoff` 显示处理角色、缺少的证据和下一步。自动派发检查的 `host_check_execution` 记录执行节点、沙箱与主机的探测结果。普通 `ato resume TASK_ID` 会报告现有解除条件。本地独立任务可在探测条件恢复后运行 `ato project retry-host-check TASK_ID`。已有回执时，该入口继续导入或启动，过期租约则要求先核对原执行。
+用 `ato status TASK_ID` 或执行工作台查看当前阶段、责任方、最近进展、缺失证据和下一步。DAG 成员用父任务 ID 和 `--child-task-id MEMBER_ID` 定位。
+
+| 阶段 | 查看证据和下一步 |
+| --- | --- |
+| Worker 实现 | 查看当前运行和阶段。`worker_probe` 记录 worker 沙箱的探测结果 |
+| 等待授权宿主 | 查看缺少的宿主探测或回执。等待授权宿主探测并领取计划 |
+| 宿主领取或执行验收 | `assigned_node` 来自有效领取记录。看到本地命令进程登记时会显示正在验收 |
+| 导入宿主回执 | 用 `host_result`、`receipt_node`、`receipt_event_id` 核对独立宿主结果，等待原执行权威核验并入账 |
+| 待原 worker 核对 | 核对 `input_revision` 和 `continuation_run_id`。产物覆盖该输入后显示 `input_covered` |
+| 验收失败待修复 | 查看失败标准和断言。续跑失败时根据检查记录修复产物或恢复宿主环境 |
+| 用户决策 | 通过原入口查看并答复当前问题，或核对人工验收凭证 |
+
+`last_progress_at` 取自保存的交接事件或续跑结算记录。`suggested_owner` 是 worker 的建议。自动派发仍可在 `host_check_execution` 查看计划和探测。普通 `ato resume TASK_ID` 显示当前解除条件。探测条件恢复后，本地独立任务可运行 `ato project retry-host-check TASK_ID`。已有回执时，该入口继续导入或启动，过期租约则要求先核对原执行。工作台写开关、权限和通知投递仍按现有配置。
 
 Go 调用方通过 `ports.HostCheckHandoffTx` 在原任务的执行权威登记和读取交接。当前持久化实现在本地任务 SQLite 上。适配器从已认证身份和实际授权构造 `HostCheckActor`，按冻结任务合同和节点授权构造各步的 `HostCheckRequirement`。DAG 调用方在现有 placement、generation 和控制围栏内使用此接口。跨节点调用在原任务权威提交，读取也要经过原任务访问控制。
 

@@ -415,12 +415,15 @@ func (s Service) admitControl(ctx context.Context, caller ports.Caller, op ports
 			}
 			if current.Desired == "run" && current.Snapshot != nil {
 				var saved struct {
-					Reason ports.ErrorCode          `json:"reason"`
-					Check  *ports.HostCheckProgress `json:"host_check_handoff"`
+					Reason   ports.ErrorCode          `json:"reason"`
+					Check    *ports.HostCheckProgress `json:"host_check_handoff"`
+					Guidance *ports.HostCheckGuidance `json:"host_check_guidance"`
 				}
 				if json.Unmarshal(current.Snapshot.Document, &saved) == nil && saved.Reason == ports.ErrHostCheckHandoffPending {
 					pending = true
-					if saved.Check != nil {
+					if g := boundHostCheckGuidance(saved.Guidance, snapshotRunID(current)); g != nil && g.Phase != "" {
+						next = g.Description()
+					} else if saved.Check != nil {
 						next = saved.Check.NextStep
 					}
 				}
@@ -428,6 +431,12 @@ func (s Service) admitControl(ctx context.Context, caller ports.Caller, op ports
 		} else if ch != nil && !p.Stop {
 			fields := record.Object{"child": ch.Document}
 			pending = record.Get[ports.ErrorCode](record.Get[record.Object](fields, "child"), "error") == ports.ErrHostCheckHandoffPending
+			if pending {
+				view, err := s.Status(ctx, caller, ports.StatusRequest{Target: m.Target})
+				if err == nil && view.HostCheckHandoff != nil && view.HostCheckHandoff.Phase != "" {
+					next = view.HostCheckHandoff.Description()
+				}
+			}
 		}
 		if pending {
 			if prior, err := s.Authority.FindClusterRequest(ctx, intent); err != nil {

@@ -1,5 +1,5 @@
 import { CircleDot, MoveRight } from 'lucide-react';
-import { phaseInfo, type Card } from '@/board-model';
+import { hostCheckProgress, phaseInfo, type Card } from '@/board-model';
 import { responsibleLabel } from '@/board-data';
 import { useDisplay } from '@/display-store';
 import { cn } from '@/lib/utils';
@@ -10,12 +10,12 @@ interface IssueGridProps {
    list?: boolean;
 }
 
-export function PhaseBadge({ phase }: { phase: string }) {
+export function PhaseBadge({ phase, detail }: { phase: string; detail?: string }) {
    const [, label, tone] = phaseInfo(phase);
    return (
       <span className="inline-flex items-center gap-1.5 shrink-0 text-xs text-muted-foreground">
          <CircleDot aria-hidden="true" className={cn('size-3.5', tone)} />
-         {label}
+         {detail ?? label}
       </span>
    );
 }
@@ -38,7 +38,7 @@ export function IssueGrid({ card, onPeek, list }: IssueGridProps) {
          )}>
          <span className={cn('flex items-center gap-2 justify-between', list ? 'shrink-0' : 'mb-2')}>
             {properties.includes('id') && <span className="max-w-36 truncate text-xs text-muted-foreground font-medium">{card.task_id}</span>}
-            <PhaseBadge phase={card.display_phase} />
+            <PhaseBadge phase={card.display_phase} detail={hostCheckProgress(card)?.phase} />
          </span>
          <span className={cn('min-w-0 text-sm font-semibold', list ? 'flex-1 truncate' : 'block line-clamp-2')}>{title}</span>
          {fields.length > 0 && <span className={cn('truncate text-xs text-muted-foreground', list ? 'hidden md:inline' : 'mt-2 block')}>

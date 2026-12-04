@@ -395,6 +395,7 @@ func (e *Engine) resume(ctx context.Context, c *checkpoint, name string) error {
 	}
 	found := false
 	var pending *ports.TaskID
+	var pendingGuidance *ports.HostCheckGuidance
 	for _, n := range c.order {
 		if name != "" && name != n {
 			continue
@@ -410,6 +411,10 @@ func (e *Engine) resume(ctx context.Context, c *checkpoint, name string) error {
 		}
 		if record.Get[ports.ErrorCode](c.nodes[n], "error") == ports.ErrHostCheckHandoffPending && !c.snapshot.Stop {
 			pending = &ch.Task.ID
+			pendingGuidance = record.Get[*ports.HostCheckGuidance](c.nodes[n], "host_check_guidance")
+			if !pendingGuidance.BindsRun(ch.RunID) {
+				pendingGuidance = nil
+			}
 			continue
 		}
 		if ch.RunID == nil {
@@ -446,7 +451,11 @@ func (e *Engine) resume(ctx context.Context, c *checkpoint, name string) error {
 	}
 	if !found {
 		if pending != nil {
-			return contract.ErrorDetail(ports.ErrHostCheckHandoffPending, pending, "Inspect the authorized host check and its receipt in task status.")
+			next := "Inspect the authorized host check and its receipt in task status."
+			if pendingGuidance != nil && pendingGuidance.Phase != "" {
+				next = pendingGuidance.Description()
+			}
+			return contract.ErrorDetail(ports.ErrHostCheckHandoffPending, pending, next)
 		}
 		return contract.Error(ports.ErrNotResumable, &c.snapshot.Task.ID)
 	}

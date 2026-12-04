@@ -271,25 +271,65 @@ func validHostFinding(command, finding ports.HostCheckResult) bool {
 }
 
 func HostCheckResumeGuidance(h ports.HostCheckHandoff) ports.HostCheckGuidance {
-	g := ports.HostCheckGuidance{State: h.State, Owner: ports.ProcessCheck, Environment: ports.ObservationUnknown, Missing: []string{"authorized host receipt"},
-		Next: "Have the authorized checker return the frozen command results."}
+	g := ports.HostCheckGuidance{
+		State: h.State, Phase: "waiting_host", Owner: ports.ProcessCheck, Environment: ports.ObservationUnknown,
+		Missing: []string{"authorized host receipt"}, Next: "Have the authorized checker return the frozen command results.",
+	}
 	if h.Open == nil || h.Plan == nil {
 		return g
 	}
-	g.Open = h.Open.ID
-	if len(h.Leases) != 0 && h.State != ports.HostHandoffExpired {
-		g.Environment = h.Leases[len(h.Leases)-1].Claim.Probe.State
+	g.Open, g.OriginRun, g.WorkerProbe = h.Open.ID, h.Open.RunID, &h.Plan.WorkerProbe
+	g.Progress, g.ProgressAt = "handoff_opened", h.LastEventAt
+	if h.LastEvent == "host_check_handoff_placed" {
+		g.Progress = "host_placement_recorded"
 	}
-	if h.State == ports.HostHandoffExpired {
+	if probe := h.Plan.HostProbe; probe != nil {
+		g.Environment = probe.State
+	}
+	switch h.State {
+	case ports.HostHandoffPending:
+		if g.Environment != ports.ObservationWitnessed {
+			g.Missing = append(g.Missing, "successful host loopback probe")
+			g.Next = "Verify loopback bind and connect on an authorized host, then retry the check handoff."
+		}
+	case ports.HostHandoffClaimed:
+		if len(h.Leases) == 0 {
+			return g
+		}
+		lease := h.Leases[len(h.Leases)-1]
+		g.Phase, g.Assignee, g.Environment = "host_check_claimed", &lease.Executor.Node, lease.Claim.Probe.State
+		g.LeaseUntil = &lease.ExpiresAt
+		g.Progress, g.Next = "host_claim_recorded", "Wait for the checker holding the lease to record the result."
+		if h.ProcessRecorded {
+			g.Phase = "host_check_running"
+		}
+	case ports.HostHandoffExpired:
+		g.Progress, g.Environment = "host_claim_recorded", ports.ObservationUnknown
 		g.Missing = []string{"prior execution reconciliation", "authorized host receipt"}
 		g.Next = "Reconcile the expired execution before the checker claims the plan again."
 	}
-	if h.Receipt != nil {
-		g.Receipt, g.Owner = h.Receipt.Event.ID, ports.ProcessExecutor
+	if receipt := h.Receipt; receipt != nil {
+		g.Receipt, g.HostNode, g.HostResult = receipt.Event.ID, &receipt.Executor.Node, "passed"
+		for i, result := range receipt.Report.Commands {
+			if result.Result == ports.HostCheckPassed {
+				continue
+			}
+			if i < len(h.Plan.Commands) && !slices.Contains(g.Failed, h.Plan.Commands[i].Criterion) {
+				g.Failed = append(g.Failed, h.Plan.Commands[i].Criterion)
+			}
+			switch {
+			case result.Result == ports.HostCheckFailed && result.ExitCode != nil && *result.ExitCode >= 0:
+				g.HostResult = "failed"
+			case g.HostResult != "failed":
+				g.HostResult = "incomplete"
+			}
+		}
+		g.Phase, g.Owner, g.Progress = "importing_host_receipt", ports.ProcessExecutor, "host_receipt_recorded"
 		g.Missing, g.Next = []string{"verified task input"}, "Verify and import the receipt at the original execution authority."
 	}
 	if h.Input != nil {
-		g.Input = &h.Input.Revision
+		g.Input, g.Progress = &h.Input.Revision, "receipt_input_recorded"
+		g.Phase = "worker_reconciliation"
 		g.Missing, g.Next = []string{"original worker reconciliation"}, "Continue the original worker with the imported receipt."
 	}
 	expected := h.Plan.InputRevision
@@ -297,15 +337,76 @@ func HostCheckResumeGuidance(h ports.HostCheckHandoff) ports.HostCheckGuidance {
 		expected = h.Input.Revision
 	}
 	if h.StoredInput != nil && *h.StoredInput != expected && h.Continuation == nil {
-		g.Owner = ports.ProcessWorker
+		g.Phase, g.Owner, g.Assignee, g.LeaseUntil = "refresh_host_plan", ports.ProcessWorker, nil, nil
 		g.Missing = []string{"host checks for the updated input revision"}
 		g.Next = "Refresh the check plan for the current input; use explicit resume to reopen the worker when needed."
 	}
 	if h.Continuation != nil {
 		g.Run, g.Checks, g.Owner = &h.Continuation.Run, h.Continuation.Assessment, ports.ProcessWorker
+		g.Progress = "worker_continuation_prepared"
+		g.Next = "Have the original worker reconcile the host receipt against the current candidate."
+	}
+	if h.State == ports.HostHandoffInactive {
+		g.Phase, g.Owner, g.Missing, g.Next = "", "", nil, ""
 	}
 	return g
 }
+
+// HostCheckTaskGuidance applies the task's current run and outcome to the saved
+// handoff. A historical handoff cannot take responsibility from a newer run.
+func HostCheckTaskGuidance(h ports.HostCheckHandoff, row ports.TaskRecord, run *ports.RunID) *ports.HostCheckGuidance {
+	if h.Open == nil {
+		return nil
+	}
+	g := HostCheckResumeGuidance(h)
+	if row.Stop || row.Summary.ForegroundClosure != nil || !g.BindsRun(run) {
+		g.Phase, g.Owner, g.Assignee, g.LeaseUntil, g.Missing, g.Next = "", "", nil, nil, nil, ""
+		return &g
+	}
+	if product := row.Product; product != nil && g.Run != nil && g.Input != nil && product.InputRevision != nil {
+		g.Covered = (product.Run.RunID == *g.Run || product.ProducingRun == *g.Run) && *product.InputRevision >= *g.Input
+	}
+	switch {
+	case row.Summary.State == "completed" || row.Summary.State == "waiting_input" || row.Summary.State == "awaiting_acceptance":
+		g.Phase, g.Owner, g.Missing, g.Next = "", "", nil, ""
+	case g.Run != nil && row.Summary.State == "blocked" && row.Summary.Blocker != nil:
+		switch *row.Summary.Blocker {
+		case "CHECKS_FAILED":
+			if g.HostResult == "incomplete" {
+				g.Phase, g.Owner, g.Progress, g.ProgressAt = "check_diagnosis", ports.ProcessCheck, "continuation_checks_failed", &row.Summary.Updated
+				g.Missing = []string{"conclusive check diagnostics"}
+				g.Next = "Inspect the continuation check diagnostics to resolve the failed or incomplete command."
+				break
+			}
+			g.Phase, g.Progress, g.ProgressAt = "product_repair", "continuation_checks_failed", &row.Summary.Updated
+			g.Missing = []string{"passing results for the failed criteria"}
+			g.Next = "Inspect the failing criteria, repair the candidate, and rerun the required checks."
+		case ports.ErrVerificationEnvironment:
+			g.Phase, g.Owner, g.Progress, g.ProgressAt = "host_environment", ports.ProcessCheck, "continuation_checks_blocked", &row.Summary.Updated
+			g.Missing = []string{"usable host check environment"}
+			g.Next = "Restore the host prerequisites and recheck the candidate."
+		default:
+			g.Phase, g.Owner, g.Missing, g.Next = "", "", nil, ""
+		}
+	}
+	return &g
+}
+
+// SetHostContinuationStage uses a stage already bound to the current run.
+func SetHostContinuationStage(g *ports.HostCheckGuidance, stage string) {
+	if g == nil || g.Phase != "worker_reconciliation" || g.Run == nil {
+		return
+	}
+	switch stage {
+	case "verify":
+		g.Phase, g.Owner = "continuation_host_checks", ports.ProcessCheck
+		g.Missing, g.Next = []string{"continuation check results"}, "Wait for acceptance results for the candidate being reconciled."
+	case "review":
+		g.Phase, g.Owner = "continuation_review", ports.ProcessReviewer
+		g.Missing, g.Next = []string{"continuation review result"}, "Wait for the reviewer to record a verdict."
+	}
+}
+
 func ExplainHostCheck(h ports.HostCheckHandoff) *ports.HostCheckProgress {
 	if h.Open == nil || h.Plan == nil {
 		return nil

@@ -59,6 +59,19 @@ func (s *Local) SampleParentException(ctx context.Context, id ports.TaskID) erro
 				}
 			}
 			body := fmt.Sprintf("ATO 父任务 %s 的阶段 %s（子任务 %s）需要处理，原因 %s。请查看父任务 status 和 inbox，通过父任务执行处理。", p.Task.ID, child.Task.ChildName, id, reason)
+			if kind == ports.NoticeParentBlocked && child.RunID != nil {
+				row, err := s.task(ctx, tx, id)
+				if err != nil {
+					return err
+				}
+				g, err := s.boardHostCheck(ctx, tx, row, child.RunID)
+				if err != nil {
+					return err
+				}
+				if g != nil {
+					body += " " + g.Description()
+				}
+			}
 			return insertNotice(ctx, tx, ports.Notification{Kind: kind, TaskID: id, Target: target, DedupeKey: key, Body: body})
 		})
 	})

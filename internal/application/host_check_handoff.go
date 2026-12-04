@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -182,8 +181,7 @@ func verifyHostCheckObjects(ctx context.Context, h ports.HostCheckHandoff, read 
 
 func hostCheckResumeError(id ports.TaskID, g ports.HostCheckGuidance) error {
 	return contract.ErrorDetail(ports.ErrHostCheckHandoffPending, &id,
-		fmt.Sprintf("Host check %s. Responsible: %s. Missing: %s. %s",
-			g.State, g.Owner, strings.Join(g.Missing, ", "), g.Next))
+		g.Description())
 }
 
 func (a *Local) diagnoseHostCheckResume(ctx context.Context, row ports.TaskRecord) error {
@@ -197,12 +195,6 @@ func (a *Local) diagnoseHostCheckResume(ctx context.Context, row ports.TaskRecor
 		return err
 	}
 	g := task.HostCheckResumeGuidance(h)
-	if h.Plan != nil && h.Plan.Environment == nil {
-		if progress := task.ExplainHostCheck(h); progress != nil && progress.NextStep != "" {
-			g.Missing = append(g.Missing, progress.Missing)
-			g.Next = progress.NextStep
-		}
-	}
 	if h.Plan != nil && row.Worktree != nil {
 		if a.Products != nil {
 			current, err := observeContinuationCandidate(ctx, a.Products, h, atoruntime.Worktree(*row.Worktree))
@@ -211,7 +203,7 @@ func (a *Local) diagnoseHostCheckResume(ctx context.Context, row ports.TaskRecor
 				g.Missing = append(g.Missing, "current candidate witness")
 			case current != h.Plan.Candidate && (h.Receipt == nil || current != h.Receipt.Report.Candidate):
 				g.Missing = append(g.Missing, "checks for the changed candidate")
-				g.Owner = ports.ProcessWorker
+				g.Phase, g.Owner, g.Assignee = "refresh_host_plan", ports.ProcessWorker, nil
 				g.Next = "Have the original worker reconcile the candidate and refresh the required checks. A local operator can reopen the worker with --force."
 			}
 		}

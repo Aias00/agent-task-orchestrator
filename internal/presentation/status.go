@@ -13,6 +13,16 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 	meta := p.progressMetaFromView(view)
 	facts.Task.State = ports.TaskState(legacyStatus(view, meta.LegacyAdvisory))
 	explanation := task.Explain(facts)
+	guidance := view.HostCheckHandoff
+	hostCheckActive := guidance != nil && guidance.Phase != "" && !facts.Stop &&
+		explanation.Phase != "waiting_human" && explanation.Phase != "completed"
+	if hostCheckActive {
+		g := guidance
+		explanation.Phase, explanation.Responsible = g.Phase, string(g.Owner)
+		if g.ProgressAt != nil {
+			explanation.At = g.ProgressAt
+		}
+	}
 	doc := map[string]any{
 		"task_id":     string(view.Task.Task.ID),
 		"repo":        view.Task.Task.Repository.Alias,
@@ -33,6 +43,9 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 	}
 	if view.HostCheckHandoff != nil {
 		doc["host_check_handoff"] = view.HostCheckHandoff
+		if hostCheckActive && view.HostCheckHandoff.Next != "" {
+			doc["next_step"] = view.HostCheckHandoff.Next
+		}
 	}
 	if view.Execution.Verification != nil {
 		doc["verification_ledger"] = view.Execution.Verification
