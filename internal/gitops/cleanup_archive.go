@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"golang.org/x/sys/unix"
@@ -22,13 +23,15 @@ import (
 // CleanupSnapshot describes one registered checkout and its exact recoverable
 // contents. Index bytes are included independently of the visible files.
 type CleanupSnapshot struct {
-	Present   bool
-	Head      ports.GitOID
-	Digest    ports.SHA256
-	Changes   []string
-	Committed []string
+	Present      bool
+	PrunableHead ports.GitOID
+	Head         ports.GitOID
+	Digest       ports.SHA256
+	Changes      []string
+	Committed    []string
 
 	gitdir  string
+	admin   fs.FileInfo
 	root    fs.FileInfo
 	marker  fs.FileInfo
 	staged  []byte
@@ -53,26 +56,39 @@ func (r *Repository) InspectCleanup(ctx context.Context, wt ports.Worktree) (Cle
 	if err != nil {
 		return s, err
 	}
-	listed, bound, locked := false, false, false
+	listed, bound := false, false
+	var fact WorktreeFact
 	for i, row := range strings.Split(strings.TrimSuffix(string(list), "\x00"), "\x00\x00") {
-		fact, path := parseWorktreeFact(row)
+		observed, path := parseWorktreeFact(row)
 		if path == wt.Path {
+			if listed {
+				return s, failure(ports.ErrBindingChanged, "cleanup checkout has multiple registrations")
+			}
+			fact = observed
 			listed = true
-			bound = i != 0 && fact.Branch == wt.Ref && !fact.Bare && !fact.Detached && !fact.Prunable
-			locked = fact.Locked
-		} else if fact.Branch == wt.Ref {
+			bound = i != 0 && fact.Branch == wt.Ref && !fact.Bare && !fact.Detached
+		} else if observed.Branch == wt.Ref {
 			return s, failure(ports.ErrBindingChanged, "cleanup branch is checked out at another path")
 		}
 	}
 	s.root, err = os.Lstat(wt.Path)
-	if errors.Is(err, os.ErrNotExist) && !listed {
-		return s, nil
+	if errors.Is(err, os.ErrNotExist) {
+		if !listed {
+			return s, nil
+		}
+		// Git suppresses the prunable flag for a checkout protected by an ATO
+		// storage lock. binding has already verified that its volume is online.
+		recoverable := !fact.Locked && fact.Prunable || fact.Locked && r.matchesStorageLock(wt, fact.lockReason)
+		if bound && recoverable && fact.Head != "" {
+			s.PrunableHead = ports.GitOID(fact.Head)
+			return s, nil
+		}
 	}
 	s.Present = true
-	if err != nil || !bound || !s.root.IsDir() {
+	if err != nil || !bound || fact.Prunable || !s.root.IsDir() {
 		return s, failure(ports.ErrCleanupBlocked, "cleanup checkout is missing or has an unverified registration")
 	}
-	s.Head, err = r.branchHead(ctx, wt)
+	s.Head, s.gitdir, err = r.verifiedBranchHead(ctx, wt)
 	if err != nil {
 		return s, err
 	}
@@ -80,9 +96,9 @@ func (r *Repository) InspectCleanup(ctx context.Context, wt ports.Worktree) (Cle
 	if err != nil || !s.marker.Mode().IsRegular() {
 		return s, failure(ports.ErrBindingChanged, "cleanup Git marker changed")
 	}
-	s.gitdir, err = gitText(ctx, wt.Path, nil, "rev-parse", "--absolute-git-dir")
-	if err != nil {
-		return s, err
+	s.admin, err = os.Lstat(s.gitdir)
+	if err != nil || !s.admin.IsDir() {
+		return s, failure(ports.ErrBindingChanged, "cleanup Git metadata directory changed")
 	}
 	for _, name := range []string{"index.lock", "HEAD.lock", "config.worktree", "commondir.lock",
 		"rebase-apply", "rebase-merge", "sequencer", "BISECT_START", "MERGE_AUTOSTASH"} {
@@ -152,7 +168,7 @@ func (r *Repository) InspectCleanup(ctx context.Context, wt ports.Worktree) (Cle
 		s.Committed = nul(raw)
 	}
 	s.Digest, err = cleanupContents(ctx, wt.Path, s.gitdir, "", s.Head)
-	if err == nil && locked && !r.storageOwnsLock(wt, s.gitdir) {
+	if err == nil && fact.Locked && !r.storageOwnsLock(wt, s.gitdir) {
 		err = failure(ports.ErrCleanupBlocked, "cleanup checkout is locked")
 	}
 	return s, err
@@ -365,8 +381,7 @@ func (r *Repository) ArchiveCleanup(ctx context.Context, wt ports.Worktree, pare
 	for _, oid := range commits {
 		objects[string(oid)] = true
 	}
-	if _, err = git(ctx, wt.Path, nil, []byte(strings.Join(sortedKeys(objects), "\n")+"\n"),
-		"-c", "core.fsync=all", "pack-objects", "--revs", filepath.Join(scratch, ".git", "objects", "pack", "pack")); err != nil {
+	if err = packCleanupObjects(ctx, wt.Path, scratch, sortedKeys(objects)); err != nil {
 		return "", err
 	}
 	for _, oid := range commits {
@@ -384,6 +399,39 @@ func (r *Repository) ArchiveCleanup(ctx context.Context, wt ports.Worktree, pare
 		return "", err
 	}
 	return path, syncCleanupParents(dir, r.ArtifactsDir)
+}
+
+func packCleanupObjects(ctx context.Context, source, archive string, objects []string) error {
+	// Git stages named packs in the source object store before renaming
+	// them. Stream the pack so index-pack writes on the archive volume.
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer reader.Close()
+	defer writer.Close()
+	pack := gitCommand(ctx, source, nil, "pack-objects", "--stdout", "--revs")
+	pack.Stdin = strings.NewReader(strings.Join(objects, "\n") + "\n")
+	pack.Stdout = writer
+	index := gitCommand(ctx, archive, nil, "-c", "core.fsync=all", "index-pack", "--stdin")
+	index.Stdin = reader
+	if err := index.Start(); err != nil {
+		return err
+	}
+	_ = reader.Close()
+	err = pack.Start()
+	_ = writer.Close()
+	if err != nil {
+		cancel()
+		return errors.Join(err, index.Wait())
+	}
+	err = errors.Join(pack.Wait(), index.Wait())
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 func verifyCleanupArchive(ctx context.Context, path string, s CleanupSnapshot, commits []ports.GitOID) error {
@@ -484,14 +532,28 @@ func (r *Repository) VerifyCleanupArchive(ctx context.Context, wt ports.Worktree
 	return verifyCleanupArchive(ctx, path, CleanupSnapshot{Head: head, Digest: digest}, commits)
 }
 
-func (r *Repository) RemoveArchivedCheckout(ctx context.Context, wt ports.Worktree, s CleanupSnapshot) error {
+// CheckUse probes both directories that Git removes for a linked checkout.
+func (s CleanupSnapshot) CheckUse(ctx context.Context, wt ports.Worktree, check func(context.Context, string) error) error {
+	if err := check(ctx, wt.Path); err != nil {
+		return err
+	}
+	return check(ctx, s.gitdir)
+}
+
+func (r *Repository) RemoveArchivedCheckout(ctx context.Context, wt ports.Worktree, s CleanupSnapshot, registration *ports.CleanupRegistration) error {
 	current, err := r.InspectCleanup(ctx, wt)
 	if err != nil {
 		return err
 	}
 	if !current.Present || current.Head != s.Head || current.Digest != s.Digest || current.gitdir != s.gitdir ||
-		!os.SameFile(current.root, s.root) || !os.SameFile(current.marker, s.marker) {
+		!os.SameFile(current.root, s.root) || !os.SameFile(current.marker, s.marker) || !os.SameFile(current.admin, s.admin) {
 		return failure(ports.ErrProductChanged, "checkout changed after the archive was prepared")
+	}
+	if registration != nil {
+		actual, err := current.Registration(wt)
+		if err != nil || actual != *registration {
+			return cleanupRegistrationChanged()
+		}
 	}
 	if err = r.Remove(ctx, wt); err != nil {
 		return err
@@ -500,7 +562,7 @@ func (r *Repository) RemoveArchivedCheckout(ctx context.Context, wt ports.Worktr
 	if err != nil {
 		return err
 	}
-	if after.Present {
+	if after.Present || after.PrunableHead != "" {
 		return failure(ports.ErrRequestUnresolved, "checkout removal could not be verified")
 	}
 	return nil

@@ -22,6 +22,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const worktreeArchiveVault = "ato-worktree-archives"
+
 // Keep the original admin directory (index, shared indexes, per-worktree refs,
 // config and reflogs) on the same filesystem as the Git repository, outside
 // Git's worktrees directory. Its gitdir backlink remains valid on restore.
@@ -42,14 +44,13 @@ func archiveRegistry(ctx context.Context, wt ports.Worktree, loc ports.ArchiveLo
 		return nil, archiveBindingError()
 	}
 	defer registrations.Close()
-	const vaultName = "ato-worktree-archives"
-	if err = unix.Mkdirat(int(common.Fd()), vaultName, 0700); err != nil && !errors.Is(err, unix.EEXIST) {
+	if err = unix.Mkdirat(int(common.Fd()), worktreeArchiveVault, 0700); err != nil && !errors.Is(err, unix.EEXIST) {
 		return nil, err
 	}
 	if err = common.Sync(); err != nil {
 		return nil, err
 	}
-	vault, err := openArchiveDir(filepath.Join(root, vaultName))
+	vault, err := openArchiveDir(filepath.Join(root, worktreeArchiveVault))
 	if err != nil {
 		return nil, archiveBindingError()
 	}
@@ -100,7 +101,7 @@ func archiveRegistry(ctx context.Context, wt ports.Worktree, loc ports.ArchiveLo
 }
 
 func parkArchiveRegistration(wt ports.Worktree, loc ports.ArchiveLocation, admin *os.File) error {
-	vaultPath := filepath.Join(string(wt.Task.Repository.Key), "ato-worktree-archives")
+	vaultPath := filepath.Join(string(wt.Task.Repository.Key), worktreeArchiveVault)
 	if admin.Name() == filepath.Join(vaultPath, loc.Name) {
 		return nil
 	}

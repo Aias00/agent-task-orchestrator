@@ -59,6 +59,7 @@ static int ato_grouplist(int pgid, int *pids, int size) {
 import "C"
 
 import (
+	"context"
 	"fmt"
 	"syscall"
 	"unsafe"
@@ -67,6 +68,21 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+func (Inspector) ProcessGroups(ctx context.Context) (map[int]struct{}, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	rows, err := unix.SysctlKinfoProcSlice("kern.proc.all")
+	if err != nil {
+		return nil, err
+	}
+	groups := make(map[int]struct{})
+	for _, row := range rows {
+		groups[int(row.Eproc.Pgid)] = struct{}{}
+	}
+	return groups, ctx.Err()
+}
 
 func readProcess(pid int) (processInfo, error) {
 	var row C.struct_proc_bsdinfo

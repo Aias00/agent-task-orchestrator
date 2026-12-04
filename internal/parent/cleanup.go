@@ -30,13 +30,18 @@ type cleanupWorktree struct {
 }
 
 type cleanupGeneration struct {
-	runCleanup  map[ports.RunID]ports.DescendantCleanup
-	descendants []ports.ParentDescendantEvidence
-	repairs     []record.ConflictRepair
-	runIDs      map[ports.RunID]bool
+	runCleanup    map[ports.RunID]ports.DescendantCleanup
+	descendants   []ports.ParentDescendantEvidence
+	repairs       []record.ConflictRepair
+	runIDs        map[ports.RunID]bool
+	legacyPartial bool
 }
 
 func (e *Engine) CleanupLocal(ctx context.Context, id ports.TaskID, confirm bool) (ports.ParentCleanupReport, error) {
+	return e.cleanupLocal(ctx, id, confirm, nil)
+}
+
+func (e *Engine) cleanupLocal(ctx context.Context, id ports.TaskID, confirm bool, retirement *cleanupRetirement) (ports.ParentCleanupReport, error) {
 	out := ports.ParentCleanupReport{Parent: id, Confirmed: confirm, Worktrees: []ports.ParentCleanupWorktree{}}
 	b, ok := e.Backend.(LocalBackend)
 	if !ok || b.Git == nil || e.LocalLeases == nil || e.repair == nil {
@@ -64,22 +69,47 @@ func (e *Engine) CleanupLocal(ctx context.Context, id ports.TaskID, confirm bool
 	if record.Get[bool](c.state, "cluster_mirror") || record.Get[string](c.state, "backend") != "local" {
 		return out, contract.Error(ports.ErrUnsupportedCapability, &id)
 	}
+	if retirement != nil {
+		if err := e.validateRetirementParent(ctx, c); err != nil {
+			return out, err
+		}
+	}
 	saved := record.Get[map[ports.TaskID]ports.ParentCleanupWorktree](c.state, cleanupReceipts)
+	inspector := e.repair.inspect
+	if retirement != nil {
+		inspector = retirementInspector(ctx, inspector)
+	}
+	var reviewed []cleanupReview
+	seen := make(map[ports.TaskID]bool)
 	for _, name := range c.order {
 		ch := c.child(name)
 		if ch.Task.Node != nil || c.definitions[name].Execution != nil {
 			return out, contract.Error(ports.ErrUnsupportedCapability, &id)
 		}
-		worktrees, generations, row, err := b.cleanupMember(ctx, c, ch)
+		worktrees, generations, row, err := b.cleanupMember(ctx, c, ch, retirement != nil)
 		if err != nil {
 			return out, err
 		}
-		blocked, err := b.cleanupActivity(ctx, c, ch, row, generations, store, e.repair.inspect)
+		blocked, err := b.cleanupActivity(ctx, c, ch, row, generations, store, inspector, retirement != nil)
 		if err != nil {
 			return out, err
 		}
 		for _, w := range worktrees {
-			result, show := e.cleanupOne(ctx, c, store, b.Git, w, saved[w.ID], blocked[w.Generation], confirm)
+			g := generations[w.Generation]
+			if retirement != nil {
+				if seen[w.ID] {
+					return out, contract.Error(ports.ErrBindingChanged, &w.Task)
+				}
+				seen[w.ID] = true
+				w.Descendants = g.descendants
+				block := blocked[w.Generation]
+				if block == "" && (!g.legacyPartial || w.Kind == "repair") {
+					block = "no_eligible_legacy_partial_checkout"
+				}
+				reviewed = append(reviewed, cleanupReview{worktree: w, saved: saved[w.ID], block: block})
+				continue
+			}
+			result, show := e.cleanupOne(ctx, c, store, b.Git, w, saved[w.ID], blocked[w.Generation], confirm, nil)
 			if show {
 				result.Descendants = generations[w.Generation].descendants
 				out.Worktrees = append(out.Worktrees, result)
@@ -89,10 +119,13 @@ func (e *Engine) CleanupLocal(ctx context.Context, id ports.TaskID, confirm bool
 			}
 		}
 	}
+	if retirement != nil {
+		return e.retireReviewed(ctx, c, store, b.Git, out, reviewed, retirement)
+	}
 	return out, nil
 }
 
-func (b LocalBackend) cleanupMember(ctx context.Context, c *checkpoint, ch ports.ChildSnapshot) ([]cleanupWorktree, map[ports.Generation]*cleanupGeneration, *ports.TaskRecord, error) {
+func (b LocalBackend) cleanupMember(ctx context.Context, c *checkpoint, ch ports.ChildSnapshot, requireIntegrationBinding bool) ([]cleanupWorktree, map[ports.Generation]*cleanupGeneration, *ports.TaskRecord, error) {
 	ex := ports.ChildExecution{Parent: c.snapshot.Task.ID, Child: ch, Frozen: c.definitions[ch.Task.ChildName].Spec}
 	repo := ex.Frozen.Repo
 	node := c.nodes[ch.Task.ChildName]
@@ -153,11 +186,12 @@ func (b LocalBackend) cleanupMember(ctx context.Context, c *checkpoint, ch ports
 		if binding != nil || len(record.Get[[]record.Object](manifest, "dependencies")) > 0 {
 			id := integrationCheckoutID(ex.Parent, ch.Task.ChildName, gen)
 			integration := add("integration", id, gen, initial)
-			integration.invalid = integration.invalid || binding != nil && (record.Get[ports.TaskID](binding, "id") != id ||
-				record.Get[ports.RepoKey](binding, "repo_key") != repo.Key || record.Get[string](binding, "repo_root") != repo.Root ||
-				record.Get[ports.GitOID](binding, "base_commit") != initial ||
-				record.Get[string](binding, "worktree_path") != integration.Path || record.Get[string](binding, "branch") != integration.Branch ||
-				record.Get[string](binding, "worktree_state") != "present")
+			integration.invalid = integration.invalid || requireIntegrationBinding && binding == nil ||
+				binding != nil && (record.Get[ports.TaskID](binding, "id") != id ||
+					record.Get[ports.RepoKey](binding, "repo_key") != repo.Key || record.Get[string](binding, "repo_root") != repo.Root ||
+					record.Get[ports.GitOID](binding, "base_commit") != initial ||
+					record.Get[string](binding, "worktree_path") != integration.Path || record.Get[string](binding, "branch") != integration.Branch ||
+					record.Get[string](binding, "worktree_state") != "present")
 			for _, dep := range record.Get[[]record.Object](manifest, "dependencies") {
 				p := cleanupProduct(dep, 0)
 				upstream := c.child(record.Get[string](dep, "node"))
@@ -272,7 +306,7 @@ func appendCleanupProduct(list []ports.CleanupProduct, p ports.CleanupProduct) [
 }
 
 func (b LocalBackend) cleanupActivity(ctx context.Context, c *checkpoint, ch ports.ChildSnapshot, row *ports.TaskRecord,
-	generations map[ports.Generation]*cleanupGeneration, store cleanupStore, inspector ports.ProcessInspector) (map[ports.Generation]string, error) {
+	generations map[ports.Generation]*cleanupGeneration, store cleanupStore, inspector ports.ProcessInspector, retire bool) (map[ports.Generation]string, error) {
 	blocked := make(map[ports.Generation]string)
 	if c.snapshot.Status != "completed" && !c.snapshot.Stop {
 		for gen := range generations {
@@ -314,7 +348,12 @@ func (b LocalBackend) cleanupActivity(ctx context.Context, c *checkpoint, ch por
 			break
 		}
 	}
-	if !idle {
+	if retire && (!idle || currentGen != ch.Generation || active == nil || ch.RunID == nil || *active != *ch.RunID ||
+		row.Summary.State != "completed" || row.Stop) {
+		for gen := range generations {
+			blocked[gen] = "member_execution_unsettled"
+		}
+	} else if !idle {
 		blocked[currentGen] = "member_execution_unsettled"
 	}
 	runs, err := b.Store.Runs(ctx, ch.Task.ID)
@@ -364,9 +403,12 @@ func (b LocalBackend) cleanupActivity(ctx context.Context, c *checkpoint, ch por
 			}
 		}
 		result := generations[gen].runCleanup[id]
-		evidence, reason := cleanupRunActivity(ctx, inspector, c.snapshot.Task.ID, ch.Task.ID, gen, run, result, history)
+		evidence, reason := cleanupRunActivity(ctx, inspector, c.snapshot.Task.ID, ch.Task.ID, gen, run, result, history, retire)
 		if known {
 			generations[gen].descendants = append(generations[gen].descendants, evidence)
+			if retire && reason == "" && slices.Contains(evidence.Gaps, "legacy_sample_incomplete") {
+				generations[gen].legacyPartial = true
+			}
 		}
 		if reason == "" {
 			continue
@@ -395,7 +437,7 @@ func (b LocalBackend) cleanupActivity(ctx context.Context, c *checkpoint, ch por
 }
 
 func (e *Engine) cleanupOne(ctx context.Context, c *checkpoint, store cleanupStore, git *gitops.Repository,
-	w cleanupWorktree, saved ports.ParentCleanupWorktree, block string, confirm bool) (ports.ParentCleanupWorktree, bool) {
+	w cleanupWorktree, saved ports.ParentCleanupWorktree, block string, confirm bool, retirement *cleanupRetirement) (ports.ParentCleanupWorktree, bool) {
 	entry := w.ParentCleanupWorktree
 	entry.Action = "keep"
 	if saved.Receipt != nil {
@@ -405,6 +447,11 @@ func (e *Engine) cleanupOne(ctx context.Context, c *checkpoint, store cleanupSto
 			return entry, true
 		}
 		entry.Receipt = saved.Receipt
+		entry.PriorRetirements = saved.PriorRetirements
+		if saved.Receipt.State == "prepared" && (saved.RetirementToken != "") != (retirement != nil) {
+			entry.Reason = "use_original_cleanup_command"
+			return entry, true
+		}
 	}
 	snapshot, err := git.InspectCleanup(ctx, w.worktree)
 	entry.Head, entry.Changes, entry.Committed = snapshot.Head, snapshot.Changes, snapshot.Committed
@@ -416,6 +463,11 @@ func (e *Engine) cleanupOne(ctx context.Context, c *checkpoint, store cleanupSto
 		return entry, true
 	}
 	if !snapshot.Present {
+		if snapshot.PrunableHead != "" &&
+			(retirement == nil || saved.Receipt == nil || saved.Receipt.State != "prepared" || saved.Receipt.Registration == nil) {
+			entry.Reason = "checkout_has_unverified_prunable_registration"
+			return entry, true
+		}
 		if saved.Receipt == nil {
 			if w.current != nil {
 				entry.Reason = "checkout_absent_without_archive"
@@ -430,18 +482,40 @@ func (e *Engine) cleanupOne(ctx context.Context, c *checkpoint, store cleanupSto
 		entry.Action = "finish_removal_receipt"
 		if block != "" {
 			entry.Action, entry.Reason = "keep", block
-		} else if confirm {
+			entry.RetirementToken = ""
+			return entry, true
+		}
+		if retirement != nil && w.unbound {
+			entry.Action, entry.Reason, entry.RetirementToken = "keep", "checkout_has_no_frozen_execution_binding", ""
+			return entry, true
+		}
+		if retirement != nil || confirm {
 			err = git.VerifyCleanupArchive(ctx, w.worktree, c.snapshot.Task.ID, saved.Receipt.Archive, saved.Head, saved.Receipt.Contents, cleanupCommits(saved))
+		}
+		var checkUse func(context.Context, string) error
+		if retirement != nil {
+			checkUse = retirement.checkUse
+			if err == nil && !confirm {
+				_, err = git.RecoverCleanupRemoval(ctx, w.worktree, saved.Head, saved.Receipt.Registration, saved.RetirementToken, checkUse, false)
+			}
+		}
+		if err != nil && !confirm {
+			entry.Action, entry.Reason, entry.RetirementToken = "keep", err.Error(), ""
+			return entry, true
+		}
+		if confirm {
+			var parked string
 			if err == nil {
 				err = markCleanupRemoval(ctx, store, w, entry, func() error {
-					current, err := git.InspectCleanup(ctx, w.worktree)
-					if err == nil && current.Present {
-						return contract.Error(ports.ErrProductChanged, &entry.Task)
-					}
+					var err error
+					parked, err = git.RecoverCleanupRemoval(ctx, w.worktree, saved.Head, saved.Receipt.Registration, saved.RetirementToken, checkUse, true)
 					return err
 				})
 			}
 			if err == nil {
+				receipt := *entry.Receipt
+				receipt.QuarantinedRegistration = parked
+				entry.Receipt = &receipt
 				entry, err = e.finishCleanup(ctx, c, entry)
 			}
 			if err != nil {
@@ -454,7 +528,8 @@ func (e *Engine) cleanupOne(ctx context.Context, c *checkpoint, store cleanupSto
 		entry.Reason = "checkout_reappeared_after_removal"
 		return entry, true
 	}
-	if saved.Receipt != nil && (snapshot.Head != saved.Head || snapshot.Digest != saved.Receipt.Contents) {
+	rearchive := saved.Receipt != nil && (snapshot.Head != saved.Head || snapshot.Digest != saved.Receipt.Contents)
+	if rearchive && retirement == nil {
 		entry.Reason = "checkout_changed_after_archive"
 		return entry, true
 	}
@@ -465,6 +540,41 @@ func (e *Engine) cleanupOne(ctx context.Context, c *checkpoint, store cleanupSto
 	if block != "" {
 		entry.Reason = block
 		return entry, true
+	}
+	var retirementToken ports.SHA256
+	var registration *ports.CleanupRegistration
+	if retirement != nil {
+		if err := snapshot.CheckUse(ctx, w.worktree, retirement.checkUse); err != nil {
+			entry.Reason = err.Error()
+			return entry, true
+		}
+		registered, err := snapshot.Registration(w.worktree)
+		if err != nil {
+			entry.Reason = err.Error()
+			return entry, true
+		}
+		registration = &registered
+		if saved.Receipt != nil && saved.Receipt.Registration != nil && *saved.Receipt.Registration != registered {
+			entry.Reason = "prepared_registration_changed"
+			return entry, true
+		}
+		var predecessor ports.SHA256
+		if rearchive {
+			// An earlier authorization stays superseded even if its contents return.
+			predecessor = saved.RetirementToken
+		} else if n := len(saved.PriorRetirements); n > 0 {
+			predecessor = saved.PriorRetirements[n-1].Token
+		}
+		retirementToken, err = cleanupRetirementToken(c, w, snapshot, registered, predecessor)
+		if err != nil {
+			entry.Reason = err.Error()
+			return entry, true
+		}
+		if !rearchive && saved.RetirementToken != "" && saved.RetirementToken != retirementToken ||
+			confirm && !retirement.confirmations[retirementToken] {
+			entry.Reason = "checkout_changed_since_review"
+			return entry, true
+		}
 	}
 	parent := c.snapshot.Task.ID
 	row := w.current
@@ -492,6 +602,10 @@ func (e *Engine) cleanupOne(ctx context.Context, c *checkpoint, store cleanupSto
 		}
 	}
 	entry.Action = "archive_and_remove"
+	entry.RetirementToken = retirementToken
+	if rearchive {
+		entry.Receipt = nil
+	}
 	if !confirm {
 		return entry, true
 	}
@@ -505,15 +619,32 @@ func (e *Engine) cleanupOne(ctx context.Context, c *checkpoint, store cleanupSto
 		}
 	}
 	if err == nil {
-		entry.Receipt = &ports.ParentCleanupReceipt{Version: 1, Archive: path, Contents: snapshot.Digest, State: "prepared"}
+		if rearchive {
+			entry.PriorRetirements = append(slices.Clone(saved.PriorRetirements), ports.ParentCleanupRetirement{
+				Head: saved.Head, Token: saved.RetirementToken, Receipt: *saved.Receipt,
+			})
+		}
+		entry.Receipt = &ports.ParentCleanupReceipt{Version: 1, Archive: path, Contents: snapshot.Digest, State: "prepared", Registration: registration}
 		err = e.saveCleanup(ctx, c, entry)
+		if err != nil {
+			entry.Receipt = saved.Receipt
+			if rearchive {
+				entry.Receipt = nil
+			}
+			entry.PriorRetirements = saved.PriorRetirements
+		}
 	}
 	if err == nil {
 		err = markCleanupRemoval(ctx, store, w, entry, func() error {
 			if err := git.VerifyCleanupArchive(ctx, w.worktree, parent, entry.Receipt.Archive, entry.Head, entry.Receipt.Contents, commits); err != nil {
 				return err
 			}
-			return git.RemoveArchivedCheckout(ctx, w.worktree, snapshot)
+			if retirement != nil {
+				if err := snapshot.CheckUse(ctx, w.worktree, retirement.checkUse); err != nil {
+					return err
+				}
+			}
+			return git.RemoveArchivedCheckout(ctx, w.worktree, snapshot, registration)
 		})
 	}
 	if err == nil {

@@ -36,6 +36,9 @@ func RunStandalone(ctx context.Context, opts Options, argv []string) (int, bool)
 	if group == "project" && action == "archive" {
 		return runWorktreeArchive(ctx, opts, argv[2:]), true
 	}
+	if group == "project" && action == "retire-worktrees" {
+		return runParentRetirement(ctx, opts, argv[2:]), true
+	}
 	if group == "system" && action == "collaboration-schema" {
 		return migrateLocalCollaboration(ctx, opts, argv[2:]), true
 	}
