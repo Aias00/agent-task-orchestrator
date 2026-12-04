@@ -1,13 +1,15 @@
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { responsibleLabel } from '@/board-data';
-import { gapText, phaseInfo, visibleColumns, type Card, type Lane } from '@/board-model';
+import { phaseInfo, visibleColumns, type Card, type Gap, type Lane } from '@/board-model';
 import { Button } from '@/components/ui/button';
 import { useDisplay } from '@/display-store';
 import { cardOrder } from '@/insights-data';
 import { IssueGrid, PhaseBadge } from './issue-grid';
 
-function LaneHeader({ lane, collapsed, toggle, onPeek }: {
-   lane: Lane; collapsed: boolean; toggle: () => void; onPeek: (card: Card, trigger: HTMLButtonElement) => void;
+type ShowGaps = (gaps: Gap[], lanes: Lane[]) => React.ReactNode;
+
+function LaneHeader({ lane, collapsed, toggle, onPeek, showGaps }: {
+   showGaps: ShowGaps; lane: Lane; collapsed: boolean; toggle: () => void; onPeek: (card: Card, trigger: HTMLButtonElement) => void;
 }) {
    const Chevron = collapsed ? ChevronRight : ChevronDown;
    const { summary, root } = lane;
@@ -25,14 +27,14 @@ function LaneHeader({ lane, collapsed, toggle, onPeek }: {
          <span>观测活跃 {summary.active_workers ?? '未知'} · 成员覆盖 {summary.observed_members}/{Math.max(0, summary.total_count - 1)}</span>
          <span>运行 {summary.execution_count} · Worker 启动观测 {summary.worker_starts ?? '未知'}</span>
          {wait && <span>等待 {[wait.task_id, phaseInfo(wait.display_phase)[1], responsibleLabel(wait.responsible), wait.reason].filter(Boolean).join(' · ')}</span>}
-         {!!lane.missing_sources?.length && <span title={lane.missing_sources.map(gapText).join('\n')}>观测缺口 {lane.missing_sources.length}</span>}
+         {!!lane.missing_sources?.length && showGaps(lane.missing_sources, [lane])}
          <Button aria-haspopup="dialog" size="xs" variant="ghost" onClick={(event) => onPeek(root, event.currentTarget)}>预览父任务</Button>
       </div>
    );
 }
 
-export function Board({ groups, selectedPhase, inbox, onPeek, onMembers, memberPage }: {
-   groups: Lane[];
+export function Board({ groups, selectedPhase, inbox, onPeek, onMembers, memberPage, showGaps }: {
+   showGaps: ShowGaps; groups: Lane[];
    selectedPhase?: string;
    inbox: boolean;
    onPeek: (card: Card, trigger: HTMLButtonElement) => void;
@@ -85,7 +87,7 @@ export function Board({ groups, selectedPhase, inbox, onPeek, onMembers, memberP
             if (flat && !lane.next_member_cursor && !member) return null;
             return (
                <section key={lane.root_task_id} aria-label={lane.title}>
-                  {!flat && lane.kind === 'parent' && <LaneHeader lane={lane} collapsed={closed}
+                  {!flat && lane.kind === 'parent' && <LaneHeader showGaps={showGaps} lane={lane} collapsed={closed}
                      toggle={() => toggleLane(lane.root_task_id)} onPeek={onPeek} />}
                   {!flat && !closed && renderCards(visibleCards(lane.cards))}
                   {(flat || !closed) && (lane.next_member_cursor || member) && <div className="flex gap-2 items-center px-4 py-2">

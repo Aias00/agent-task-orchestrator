@@ -139,8 +139,21 @@ export function canAppearInInbox(card: Card) {
       card.questions?.some((ref) => Boolean(ref.occurrence_id)) === true;
 }
 
+const gapReasons: Record<string, string> = {
+   diff_unavailable: '无法读取 Git 差异',
+   observation_unavailable: '缺少可核实的执行采样',
+   execution_binding_unavailable: '无法将父任务登记的运行与本地执行记录关联',
+   observation_stale: '最近一次执行采样已过期',
+   active_worker_unavailable: '缺少执行器活动记录',
+   worker_exit_unsettled: '执行器已退出，运行结果尚待登记',
+};
+
+export function gapReason(code: string) {
+   return gapReasons[code] ?? code;
+}
+
 export function gapText({ source, task_id, code, observed_at }: Gap) {
-   const reason = code === 'diff_unavailable' ? '无法读取 Git 差异' : code;
+   const reason = gapReason(code);
    return [source, task_id, reason, observed_at].filter(Boolean).join(' · ');
 }
 

@@ -1,8 +1,9 @@
 import { type MouseEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, FolderKanban } from 'lucide-react';
-import { gapText, sameTask, visibleGroups, type Card, type Filters, type Target } from './board-model';
+import { sameTask, visibleGroups, type Card, type Filters, type Gap, type Lane, type Target } from './board-model';
 import { isAccessDenied, type WorkbenchData } from './board-data';
 import { readRoute, routeHref, type Route, type View } from './board-routes';
+import { ObservationGaps } from './components/common/issues/observation-gaps';
 import { Board } from './components/common/issues/board';
 import IssueDetails from './components/common/issues/details/issue-details';
 import { Peek } from './components/common/issues/details/peek';
@@ -109,6 +110,11 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
       return routeHref(base, { view, filters, target: task });
    }
 
+   function showGaps(gaps: Gap[], lanes: Lane[]) {
+      return data && <ObservationGaps gaps={gaps} lanes={lanes} data={data} linkFor={linkFor}
+         openTask={task => navigate({ view, filters, target: task }, false)} />;
+   }
+
    function onView(next: View) {
       navigate({ view: next, filters: next === 'inbox' ? { assigned_to_me: true } : {} });
    }
@@ -164,12 +170,7 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
             {!data && <Status>当前页面未配置执行看板接口。</Status>}
             {error && <Status>{error}{page && ' 正在显示上次成功读取的看板。'}</Status>}
             {!!page?.missing_sources?.length && (
-               <details className="border-b px-4 py-2 text-xs text-amber-700 dark:text-amber-300">
-                  <summary>观测缺口 {page.missing_sources.length}</summary>
-                  <ul className="mt-1 break-all">
-                     {page.missing_sources.map((gap, index) => <li key={index}>{gapText(gap)}</li>)}
-                  </ul>
-               </details>
+               <div className="border-b px-4 py-2">{showGaps(page.missing_sources, page.groups)}</div>
             )}
             {target ? (
                <>
@@ -200,7 +201,7 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
                      </ul> : <Status>暂无授权可见的项目。</Status>
                   )}
                   {page && view !== 'projects' && (
-                     groups.length ? <Board groups={groups} selectedPhase={filters.display_phase} inbox={view === 'inbox'} onPeek={openPeek}
+                     groups.length ? <Board showGaps={showGaps} groups={groups} selectedPhase={filters.display_phase} inbox={view === 'inbox'} onPeek={openPeek}
                         onMembers={paginateMembers} memberPage={memberActive && member ? {
                            root: member.root, loading: continued.loading, error: continued.error,
                         } : undefined} />
