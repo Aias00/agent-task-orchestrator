@@ -244,6 +244,12 @@ type ProcessInspector interface {
 	StopOwnedGroup(context.Context, ProcessGroup, time.Duration) (ProcessDisposition, error)
 }
 
+// ProcessGroupSnapshotter is an optional process-table prefilter for bulk
+// historical lookups. Listed groups still require live membership checks.
+type ProcessGroupSnapshotter interface {
+	ProcessGroups(context.Context) (map[int]struct{}, error)
+}
+
 type FileLease interface {
 	Release() error
 }

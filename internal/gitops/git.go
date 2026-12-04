@@ -79,12 +79,7 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 func gitLimit(ctx context.Context, root string, env []string, input []byte, limit int64, args ...string) ([]byte, int, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	prefix := []string{"-C", root, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false", "-c", "protocol.allow=never", "-c", "core.pager=cat"}
-	cmd := exec.CommandContext(ctx, "/usr/bin/git", append(prefix, args...)...)
-	cmd.Env = env
-	if cmd.Env == nil {
-		cmd.Env = gitEnvironment
-	}
+	cmd := gitCommand(ctx, root, env, args...)
 	if input != nil {
 		cmd.Stdin = bytes.NewReader(input)
 	}
@@ -102,6 +97,16 @@ func gitLimit(ctx context.Context, root string, env []string, input []byte, limi
 		return out.buf.Bytes(), exit.ExitCode(), err
 	}
 	return out.buf.Bytes(), -1, err
+}
+
+func gitCommand(ctx context.Context, root string, env []string, args ...string) *exec.Cmd {
+	prefix := []string{"-C", root, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false", "-c", "protocol.allow=never", "-c", "core.pager=cat"}
+	cmd := exec.CommandContext(ctx, "/usr/bin/git", append(prefix, args...)...)
+	if env == nil {
+		env = gitEnvironment
+	}
+	cmd.Env = env
+	return cmd
 }
 
 func gitText(ctx context.Context, root string, env []string, args ...string) (string, error) {

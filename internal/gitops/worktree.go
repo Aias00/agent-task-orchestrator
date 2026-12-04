@@ -156,24 +156,29 @@ func (r *Repository) Create(ctx context.Context, task ports.TaskBinding, spec po
 }
 
 func (r *Repository) Verify(ctx context.Context, wt ports.Worktree) (ports.Worktree, error) {
+	verified, _, err := r.verifyLinkedWorktree(ctx, wt)
+	return verified, err
+}
+
+func (r *Repository) verifyLinkedWorktree(ctx context.Context, wt ports.Worktree) (ports.Worktree, string, error) {
 	if err := r.binding(wt); err != nil {
-		return wt, err
+		return wt, "", err
 	}
 	if err := verifyRoot(ctx, wt.Path, wt.Task.Repository.Key); err != nil {
-		return wt, err
+		return wt, "", err
 	}
 	// Bind the exact linked checkout, not a repo with a spoofed common dir.
 	gitdir, err := gitText(ctx, wt.Path, nil, "rev-parse", "--absolute-git-dir")
 	if err != nil {
-		return wt, err
+		return wt, "", err
 	}
 	gitdir, err = filepath.EvalSymlinks(gitdir)
 	if err != nil || filepath.Dir(gitdir) != filepath.Join(string(wt.Task.Repository.Key), "worktrees") {
-		return wt, failure(ports.ErrBindingChanged, "linked Git metadata changed")
+		return wt, "", failure(ports.ErrBindingChanged, "linked Git metadata changed")
 	}
 	marker := filepath.Join(wt.Path, ".git")
 	if _, err = readRegular(marker, 64<<10); err != nil {
-		return wt, err
+		return wt, "", err
 	}
 	back, err := readRegular(filepath.Join(gitdir, "gitdir"), 64<<10)
 	pointer := strings.TrimSuffix(string(back), "\n")
@@ -181,15 +186,15 @@ func (r *Repository) Verify(ctx context.Context, wt ports.Worktree) (ports.Workt
 		pointer = filepath.Join(gitdir, pointer)
 	}
 	if err != nil || pointer != marker {
-		return wt, failure(ports.ErrBindingChanged, "linked Git metadata points elsewhere")
+		return wt, "", failure(ports.ErrBindingChanged, "linked Git metadata points elsewhere")
 	}
 	head, err := gitText(ctx, wt.Path, nil, "rev-parse", "--verify", "HEAD")
 	if err != nil || !oidPattern.MatchString(head) {
-		return wt, failure(ports.ErrBindingChanged, "worktree HEAD is unavailable")
+		return wt, "", failure(ports.ErrBindingChanged, "worktree HEAD is unavailable")
 	}
 	oid := ports.GitOID(head)
 	wt.Head = &oid
-	return wt, nil
+	return wt, gitdir, nil
 }
 
 func (r *Repository) Remove(ctx context.Context, wt ports.Worktree) error {
@@ -292,20 +297,26 @@ func directRef(ctx context.Context, root, ref string) error {
 }
 
 func (r *Repository) branchHead(ctx context.Context, wt ports.Worktree) (ports.GitOID, error) {
-	if _, err := r.Verify(ctx, wt); err != nil {
-		return "", err
+	head, _, err := r.verifiedBranchHead(ctx, wt)
+	return head, err
+}
+
+func (r *Repository) verifiedBranchHead(ctx context.Context, wt ports.Worktree) (ports.GitOID, string, error) {
+	_, gitdir, err := r.verifyLinkedWorktree(ctx, wt)
+	if err != nil {
+		return "", "", err
 	}
 	ref := branchRef(taskID(wt.Task))
 	symbol, err := gitText(ctx, wt.Path, nil, "symbolic-ref", "--quiet", "--no-recurse", "HEAD")
 	if err != nil || symbol != ref {
-		return "", failure(ports.ErrBindingChanged, "worktree HEAD is attached to a different branch")
+		return "", "", failure(ports.ErrBindingChanged, "worktree HEAD is attached to a different branch")
 	}
 	if err = directRef(ctx, wt.Path, ref); err != nil {
-		return "", err
+		return "", "", err
 	}
 	head, err := gitText(ctx, wt.Path, nil, "rev-parse", "--verify", ref)
 	if err != nil || !oidPattern.MatchString(head) {
-		return "", failure(ports.ErrHostGitConflict, "task branch head is unavailable")
+		return "", "", failure(ports.ErrHostGitConflict, "task branch head is unavailable")
 	}
-	return ports.GitOID(head), nil
+	return ports.GitOID(head), gitdir, nil
 }

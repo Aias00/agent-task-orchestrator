@@ -3,10 +3,41 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"path/filepath"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
+
+// OpenParentCleanupLocal is only for local retirement. Schema 6 lacks the
+// board notification table, which is outside the cleanup transaction.
+func OpenParentCleanupLocal(ctx context.Context, path string, codec ports.ContractCodec, inspector ports.ProcessInspector) (*Local, error) {
+	s, err := OpenLocal(ctx, path, codec, "local", false, inspector)
+	if !record.Is(err, ports.ErrLocalSchemaMismatch) {
+		return s, err
+	}
+	db, err := open(ctx, path, 6, ports.ErrLocalSchemaMismatch, false)
+	if err != nil {
+		return nil, err
+	}
+	return &Local{database: db, codec: codec, instance: "local", inspector: inspector}, nil
+}
+
+// WithParentCleanupSchemas fences schema changes while retirement is updating
+// its parent receipt and local task row across separate databases.
+func WithParentCleanupSchemas(ctx context.Context, taskDB string, cleanup func() error) error {
+	task, err := lock(ctx, taskDB+".maintenance.lock", false, false)
+	if err != nil {
+		return err
+	}
+	defer task.Release()
+	parent, err := lock(ctx, filepath.Join(parentLocks(ParentPath(taskDB)), "schema.lock"), false, false)
+	if err != nil {
+		return err
+	}
+	defer parent.Release()
+	return cleanup()
+}
 
 // WithParentWorktreeRemoval fences the current execution checkout against
 // local run preparation. The parent journal already holds the prepared archive
