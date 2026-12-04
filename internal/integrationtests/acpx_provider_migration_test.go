@@ -301,13 +301,23 @@ func TestProviderMigrationACPReview(t *testing.T) {
 			}}
 			cancelRun := func() {
 				t.Helper()
+				// Entering the review runs real Git subprocesses under the race detector.
+				const fixtureTimeout = 30 * time.Second
+				ctx, cancel := context.WithCancel(r.ctx)
 				result := make(chan error, 1)
-				go func() { result <- r.engine.Execute(r.ctx, r.prep) }()
+				go func() {
+					defer close(result)
+					result <- r.engine.Execute(ctx, r.prep)
+				}()
+				defer func() {
+					cancel()
+					<-result
+				}()
 				select {
 				case <-prompts:
 				case err := <-result:
 					t.Fatalf("review finished before cancellation injection: %v", err)
-				case <-time.After(8 * time.Second):
+				case <-time.After(fixtureTimeout):
 					t.Fatal("synthetic ACP bridge never received the prompt")
 				}
 				if mode == "cancel" {
@@ -319,7 +329,7 @@ func TestProviderMigrationACPReview(t *testing.T) {
 				select {
 				case err := <-result:
 					must(t, err)
-				case <-time.After(8 * time.Second):
+				case <-time.After(fixtureTimeout):
 					t.Fatal("STOP did not settle the ACP run")
 				}
 				run, err := r.store.Run(r.ctx, r.prep.RunID)

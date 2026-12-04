@@ -44,13 +44,14 @@ type DescendantHistory struct {
 
 // ParentDescendantEvidence explains cleanup eligibility without exposing PIDs.
 type ParentDescendantEvidence struct {
-	Run        RunID    `json:"run_id"`
-	Coverage   string   `json:"coverage"`
-	Gaps       []string `json:"coverage_gaps,omitempty"`
-	Exited     int      `json:"exited"`
-	Replaced   int      `json:"pid_reused"`
-	Live       int      `json:"live"`
-	Unverified int      `json:"unverified"`
+	Run                RunID    `json:"run_id"`
+	Coverage           string   `json:"coverage"`
+	Gaps               []string `json:"coverage_gaps,omitempty"`
+	Exited             int      `json:"exited"`
+	Replaced           int      `json:"pid_reused"`
+	Live               int      `json:"live"`
+	Unverified         int      `json:"unverified"`
+	ExecutorUnverified bool     `json:"executor_identity_unverified,omitempty"`
 }
 
 type DescendantObservations interface {

@@ -30,7 +30,11 @@ func parseLinuxStat(raw string) (processInfo, error) {
 	if _, err = strconv.ParseUint(fields[19], 10, 64); err != nil {
 		return processInfo{}, err
 	}
-	return processInfo{pgid: pgid, parent: parent, zombie: fields[0] == "Z" || fields[0] == "X", stamp: fields[19]}, nil
+	// stat reports the leader's state and the thread group's num_threads.
+	// A zombie leader can still have running threads. Require the leader to
+	// be the only remaining thread before treating the process as exited.
+	zombie := (fields[0] == "Z" || fields[0] == "X") && fields[17] == "1"
+	return processInfo{pgid: pgid, parent: parent, zombie: zombie, stamp: fields[19]}, nil
 }
 
 func readProcess(pid int) (processInfo, error) {

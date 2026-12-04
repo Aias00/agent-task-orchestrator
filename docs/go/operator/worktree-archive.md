@@ -110,3 +110,41 @@ it is back at its original path. Task trace records `worktree_archived` and
 If a path is occupied or a binding has changed, verify the original paths and
 Git registration before retrying. Preserve the SQLite ledgers, archive
 directory, and Git worktree metadata together for recovery.
+
+## Retire completed parent worktrees with legacy observations
+
+Run the release binary from outside the target worktrees on the checkout
+host with `ATO_HOME` set to the local instance. The parent must be completed
+and its members must have run locally in the same repository. This command
+supports task schemas 6 and 7 with workflow schema 3 without store migration
+or service restart.
+
+```sh
+ato project retire-worktrees PARENT_ID
+ato project retire-worktrees PARENT_ID --confirm EXECUTION_TOKEN --confirm INTEGRATION_TOKEN
+```
+
+Review the dry-run report's generation, path, changes, and
+`descendant_evidence`. Copy the `retirement_token` from each checkout
+you authorize. Execution and integration checkouts have separate tokens.
+Confirmation checks the reviewed contents and bindings again. Known live
+descendants and visible users of the checkout or its private Git directory
+block retirement. ATO checks executor and launch groups and checks whether
+a sampled PID still names a process group after the leader exits or is
+reaped. A surviving group or a group that cannot be ruled out blocks
+retirement. Keep the selected paths quiescent during confirmation.
+Ordinary cleanup keeps checkouts whose historical descendant coverage is
+incomplete.
+
+The parent records the token, partial evidence, and a verified independent
+Git checkout under `artifacts/cleanup/PARENT_ID/` before removal.
+Use the receipt's archive path to recover files or the staged index.
+For a `prepared` receipt or a lost response, repeat the same confirmation
+and check each selected checkout for `receipt.state: removed`. If Git still
+lists the exact prepared registration as prunable, retry moves its admin
+directory to the receipt's `quarantined_git_dir` and preserves other Git
+registrations. A replacement at the original path or Git admin directory
+blocks recovery. If the checkout contents changed after its archive was
+prepared, review a fresh dry-run
+report and confirm its new token. The replacement receipt lists the earlier
+archive and its authorization under `prior_retirements`.
