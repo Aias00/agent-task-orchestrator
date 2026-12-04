@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -52,9 +53,27 @@ func (a *Local) ContinueHostCheck(ctx context.Context, ref ports.HostCheckHandof
 			return out, hostCheckResumeError(ref.Task, task.HostCheckResumeGuidance(h))
 		}
 		guidance := task.HostCheckResumeGuidance(h)
-		if h.StoredInput != nil && ((h.Input == nil && *h.StoredInput != h.Plan.InputRevision && *h.StoredInput != h.Plan.InputRevision+1) ||
-			(h.Input != nil && *h.StoredInput != h.Input.Revision)) {
-			return out, contract.ErrorDetail(ports.ErrInputPending, &ref.Task, guidance.Next)
+		expectedRevision := h.Plan.InputRevision
+		if h.Input != nil {
+			expectedRevision = h.Input.Revision
+		}
+		if h.StoredInput != nil && *h.StoredInput != expectedRevision {
+			pending := contract.ErrorDetail(ports.ErrInputPending, &ref.Task, guidance.Next)
+			if h.Input != nil || *h.StoredInput != expectedRevision+1 || a.Material == nil {
+				return out, pending
+			}
+			// A remote authority may have already added this exact receipt.
+			rows, err := a.Material.StoredInputs(ctx, ref.Task)
+			if err != nil {
+				return out, err
+			}
+			req := task.HostCheckInputRequest(ref.Task, h)
+			if !slices.ContainsFunc(rows, func(in ports.InputRecord) bool {
+				return in.Revision == *h.StoredInput && in.Actor == importer.Identity.Principal && in.Key == *req.Key &&
+					in.Text == req.Text && in.SourceRef != nil && *in.SourceRef == *req.SourceRef
+			}) {
+				return out, pending
+			}
 		}
 		if h.Input == nil {
 			if err = verifyHostCheckObjects(ctx, h, readObject); err != nil {
@@ -178,6 +197,12 @@ func (a *Local) diagnoseHostCheckResume(ctx context.Context, row ports.TaskRecor
 		return err
 	}
 	g := task.HostCheckResumeGuidance(h)
+	if h.Plan != nil && h.Plan.Environment == nil {
+		if progress := task.ExplainHostCheck(h); progress != nil && progress.NextStep != "" {
+			g.Missing = append(g.Missing, progress.Missing)
+			g.Next = progress.NextStep
+		}
+	}
 	if h.Plan != nil && row.Worktree != nil {
 		if a.Products != nil {
 			current, err := observeContinuationCandidate(ctx, a.Products, h, atoruntime.Worktree(*row.Worktree))

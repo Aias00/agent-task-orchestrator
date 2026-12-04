@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"time"
@@ -233,8 +234,15 @@ func (s *Local) OpenHostCheckHandoff(ctx context.Context, actor ports.HostCheckA
 		if p.HostProbe != nil && p.HostProbe.State != ports.ObservationWitnessed {
 			next = "The authorized check host needs a successful loopback bind and connect probe."
 		}
+		notice := req.Notify
+		if notice == nil && t.Origin.Kind == "codex" && t.Origin.SessionID != nil && *t.Origin.SessionID != "" {
+			notice = &ports.Notification{TaskID: b.Task.ID, Kind: ports.NoticeFailure,
+				DedupeKey: fmt.Sprintf("failure:%s:%s", b.Task.ID, b.RunID), Target: t.Origin.SessionID,
+				Body:   fmt.Sprintf("ATO 任务 %s 正在等待授权检查方提交冻结命令的回执。请在 ato status 查看处理角色、缺失证据和下一步。", b.Task.ID),
+				Origin: t.Origin, Repository: t.Summary.Task.Repository, State: ports.NoticePending}
+		}
 		_, e = s.settleRun(ctx, tx, ports.RunOutcome{Run: b, ExpectedRevision: req.ExpectedRevision, State: "blocked",
-			Reason: &reason, NextStep: &next, Notify: req.Notify, Stage: record.Document(`{"stage_id":"host_check_handoff","steps":[]}`)}, nil)
+			Reason: &reason, NextStep: &next, Notify: notice, Stage: record.Document(`{"stage_id":"host_check_handoff","steps":[]}`)}, nil)
 		if e == nil {
 			out = ports.HostCheckHandoff{Open: &ref, Plan: &p, PlanSHA: sha, State: ports.HostHandoffPending, StoredInput: &p.InputRevision}
 		}
@@ -672,34 +680,37 @@ func (s *Local) validateAutomaticHostCheckReceipts(ctx context.Context, tx *sql.
 	// The separate environment/assessment contract validates its own proof
 	// applicability when those fields are present.
 	if h.Plan.Environment != nil {
+		if h.Continuation.Assessment == nil {
+			return record.Error(ports.ErrInvalidEvidence)
+		}
 		passed := task.HostCheckPassedCriteria(h.HostCheckHandoff, *set.DelegatedCandidate)
 		for _, c := range set.Receipts {
 			if c.Delegated != nil && (!slices.Contains(passed, c.Criterion) || c.State != "passed" || !sameCheckEvent(c.Delegated, &h.Receipt.Event)) {
 				return record.Error(ports.ErrInvalidEvidence)
 			}
 		}
-		return nil
-	}
-	if h.Plan.Candidate != *set.DelegatedCandidate ||
-		"product-"+string(h.Plan.Candidate.SourceSHA) != string(*set.Binding.ProductID) ||
-		task.ValidateMarkedHostChecks(*h.Plan, t.Spec) != nil {
-		return record.Error(ports.ErrBindingChanged)
-	}
-	results := map[string][]ports.HostCheckCommandResult{}
-	for j, cmd := range h.Plan.Commands {
-		results[cmd.Criterion] = append(results[cmd.Criterion], h.Receipt.Report.Commands[j])
-	}
-	for _, c := range set.Receipts {
-		if c.Delegated == nil {
-			continue
+	} else {
+		if len(h.Plan.Commands) != len(h.Receipt.Report.Commands) || set.Binding.ProductID == nil || h.Plan.Candidate != *set.DelegatedCandidate ||
+			"product-"+string(h.Plan.Candidate.SourceSHA) != string(*set.Binding.ProductID) ||
+			task.ValidateMarkedHostChecks(*h.Plan, t.Spec) != nil {
+			return record.Error(ports.ErrBindingChanged)
 		}
-		if !sameCheckEvent(c.Delegated, &h.Receipt.Event) || len(c.Invocations) == 0 || len(c.Invocations) > len(results[c.Criterion]) {
-			return record.Error(ports.ErrInvalidEvidence)
+		results := map[string][]ports.HostCheckCommandResult{}
+		for j, cmd := range h.Plan.Commands {
+			results[cmd.Criterion] = append(results[cmd.Criterion], h.Receipt.Report.Commands[j])
 		}
-		for j, inv := range c.Invocations {
-			result := results[c.Criterion][j]
-			if result.ExitCode == nil || inv.ExitCode != *result.ExitCode || inv.Passed != (result.Result == ports.HostCheckPassed) {
+		for _, c := range set.Receipts {
+			if c.Delegated == nil {
+				continue
+			}
+			if !sameCheckEvent(c.Delegated, &h.Receipt.Event) || len(c.Invocations) == 0 || len(c.Invocations) > len(results[c.Criterion]) {
 				return record.Error(ports.ErrInvalidEvidence)
+			}
+			for j, inv := range c.Invocations {
+				result := results[c.Criterion][j]
+				if result.ExitCode == nil || inv.ExitCode != *result.ExitCode || inv.Passed != (result.Result == ports.HostCheckPassed) {
+					return record.Error(ports.ErrInvalidEvidence)
+				}
 			}
 		}
 	}

@@ -100,7 +100,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	var sourceRef map[string]any
 	var timeout *int64
 	var generation int64
-	var foreground, checkHistory, details, overview bool
+	var foreground, checkHistory, details, overview, force bool
 	var aggregate, inboxCursorSet, receiptSet bool
 	var cursor, limit int64
 	fs.StringVar(&repo, "repo", "", "")
@@ -143,6 +143,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	})
 	fs.StringVar(&parentID, "parent-task-id", "", "")
 	if argv[0] == "resume" {
+		fs.BoolVar(&force, "force", false, "reopen the worker while a handoff awaits refreshed checks")
 		fs.Func("timeout-seconds", "", func(value string) error {
 			if timeout != nil || value == "" || strings.ContainsFunc(value, func(r rune) bool { return r < '0' || r > '9' }) {
 				return fmt.Errorf("expected one nonnegative decimal timeout")
@@ -269,6 +270,9 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	}
 	if timeout != nil {
 		args["timeout_seconds"] = *timeout
+	}
+	if force {
+		args["force"] = true
 	}
 	if generation >= 0 {
 		args["generation"] = generation

@@ -52,37 +52,38 @@ type SurfaceAcceptance struct {
 }
 
 type TaskSurfaceRow struct {
-	HostCheck     *ports.HostCheckProgress    `json:"host_check_handoff,omitempty"`
-	Quota         *ports.QuotaStatus          `json:"quota,omitempty"`
-	Criteria      []map[string]any            `json:"criterion_evidence,omitempty"`
-	Acceptance    *SurfaceAcceptance          `json:"acceptance,omitempty"`
-	ID            ports.TaskID                `json:"task_id"`
-	Parent        *ports.TaskID               `json:"parent_task_id"`
-	Kind          ports.TaskKind              `json:"kind"`
-	Name          string                      `json:"name,omitempty"`
-	Repo          ports.RepoAlias             `json:"repo,omitempty"`
-	Node          *ports.NodeID               `json:"node,omitempty"`
-	Owner         ports.PrincipalID           `json:"owner,omitempty"`
-	Status        string                      `json:"status"`
-	Phase         string                      `json:"phase"`
-	Reason        string                      `json:"reason"`
-	Responsible   string                      `json:"responsible,omitempty"`
-	Run           *ports.RunID                `json:"run_id"`
-	Generation    *ports.Generation           `json:"generation"`
-	Epoch         *ports.Epoch                `json:"control_epoch"`
-	EvidenceAt    *time.Time                  `json:"evidence_at"`
-	Source        string                      `json:"evidence_source"`
-	NextStep      string                      `json:"next_step,omitempty"`
-	Stopped       bool                        `json:"stop_requested"`
-	Actions       []TaskSurfaceAction         `json:"next_actions"`
-	Questions     []TaskQuestion              `json:"questions,omitempty"`
-	Inputs        *TaskInputSummary           `json:"inputs,omitempty"`
-	Product       *TaskSurfaceProduct         `json:"product,omitempty"`
-	InboxIssue    ports.ErrorCode             `json:"inbox_unavailable,omitempty"`
-	DependsOn     []TaskDependency            `json:"blocked_by,omitempty"`
-	Progress      *TaskProgress               `json:"activity_progress,omitempty"`
-	TimelineRun   *ports.RunID                `json:"timeline_run_id,omitempty"`
-	WorkerBlocker *ports.WorkerBlockerReceipt `json:"worker_blocker,omitempty"`
+	HostCheck          *ports.HostCheckGuidance    `json:"host_check_handoff,omitempty"`
+	HostCheckExecution *ports.HostCheckProgress    `json:"host_check_execution,omitempty"`
+	Quota              *ports.QuotaStatus          `json:"quota,omitempty"`
+	Criteria           []map[string]any            `json:"criterion_evidence,omitempty"`
+	Acceptance         *SurfaceAcceptance          `json:"acceptance,omitempty"`
+	ID                 ports.TaskID                `json:"task_id"`
+	Parent             *ports.TaskID               `json:"parent_task_id"`
+	Kind               ports.TaskKind              `json:"kind"`
+	Name               string                      `json:"name,omitempty"`
+	Repo               ports.RepoAlias             `json:"repo,omitempty"`
+	Node               *ports.NodeID               `json:"node,omitempty"`
+	Owner              ports.PrincipalID           `json:"owner,omitempty"`
+	Status             string                      `json:"status"`
+	Phase              string                      `json:"phase"`
+	Reason             string                      `json:"reason"`
+	Responsible        string                      `json:"responsible,omitempty"`
+	Run                *ports.RunID                `json:"run_id"`
+	Generation         *ports.Generation           `json:"generation"`
+	Epoch              *ports.Epoch                `json:"control_epoch"`
+	EvidenceAt         *time.Time                  `json:"evidence_at"`
+	Source             string                      `json:"evidence_source"`
+	NextStep           string                      `json:"next_step,omitempty"`
+	Stopped            bool                        `json:"stop_requested"`
+	Actions            []TaskSurfaceAction         `json:"next_actions"`
+	Questions          []TaskQuestion              `json:"questions,omitempty"`
+	Inputs             *TaskInputSummary           `json:"inputs,omitempty"`
+	Product            *TaskSurfaceProduct         `json:"product,omitempty"`
+	InboxIssue         ports.ErrorCode             `json:"inbox_unavailable,omitempty"`
+	DependsOn          []TaskDependency            `json:"blocked_by,omitempty"`
+	Progress           *TaskProgress               `json:"activity_progress,omitempty"`
+	TimelineRun        *ports.RunID                `json:"timeline_run_id,omitempty"`
+	WorkerBlocker      *ports.WorkerBlockerReceipt `json:"worker_blocker,omitempty"`
 
 	Takeover *TaskTakeoverReceipt `json:"foreground_closure,omitempty"`
 }
@@ -389,16 +390,22 @@ func surfaceRow(view ports.StatusView, inbox *ports.Page[ports.Question], includ
 		}
 	}
 	if out.Reason == string(ports.ErrHostCheckHandoffPending) {
-		out.HostCheck = view.Execution.HostCheck
-		if out.HostCheck != nil && out.HostCheck.NextStep != "" {
+		out.HostCheckExecution = view.Execution.HostCheck
+		if out.HostCheckExecution != nil && out.HostCheckExecution.NextStep != "" {
 			out.NextStep = "host_check_handoff"
 		}
 	}
 	for i, action := range e.NextActions {
-		if out.HostCheck != nil && e.ActionNames[i] == "resume" {
+		if (view.HostCheckHandoff != nil || out.HostCheckExecution != nil) && out.Reason == string(ports.ErrHostCheckHandoffPending) && e.ActionNames[i] == "resume" {
 			continue
 		}
 		out.Actions = append(out.Actions, TaskSurfaceAction{Name: e.ActionNames[i], Task: action.Target.TaskID})
+	}
+	if g := view.HostCheckHandoff; g != nil {
+		out.HostCheck = g
+		if g.Next != "" && out.Status == "blocked" {
+			out.Responsible, out.NextStep = string(g.Owner), "host_check_handoff"
+		}
 	}
 	// A recorded question can be answered even if the host's idleness is
 	// unknown. The resume action still requires an independent idle witness.

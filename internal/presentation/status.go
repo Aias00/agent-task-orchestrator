@@ -25,11 +25,14 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 		"review":      reviewSummary(view.Review),
 	}
 	if view.Execution.HostCheck != nil {
-		doc["host_check_handoff"] = view.Execution.HostCheck
+		doc["host_check_execution"] = view.Execution.HostCheck
 	}
 	if view.Execution.CheckProgress != nil {
 		raw, _ := json.Marshal(view.Execution.CheckProgress)
 		doc["host_check_progress"] = json.RawMessage(raw)
+	}
+	if view.HostCheckHandoff != nil {
+		doc["host_check_handoff"] = view.HostCheckHandoff
 	}
 	if view.Execution.Verification != nil {
 		doc["verification_ledger"] = view.Execution.Verification
@@ -290,11 +293,15 @@ func explanationLegacy(e task.StatusExplanation, binding ports.TaskBinding) map[
 func checkSummaries(checks []ports.CheckReceipt) []map[string]any {
 	out := make([]map[string]any, 0, len(checks))
 	for _, c := range checks {
-		out = append(out, map[string]any{
+		row := map[string]any{
 			"criterion_id": c.Criterion,
 			"state":        c.State,
 			"receipt_id":   c.Proof.ReceiptID,
-		})
+		}
+		if c.Delegated != nil {
+			row["host_check_receipt_event_id"] = c.Delegated.ID
+		}
+		out = append(out, row)
 	}
 	return out
 }

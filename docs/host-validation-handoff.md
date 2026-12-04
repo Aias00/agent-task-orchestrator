@@ -35,7 +35,7 @@ ato project close-foreground "$TASK_ID" --run-id "$RUN_ID" \
 
 在冻结的 command criterion 中设定 `requires_loopback: true`，可对整项验收声明 TCP loopback 需求。Codex worker 的工具事件记录实际沙箱探测，worker 可继续离线实现。已授权的检查主机独立探测 bind 和 connect，通过后才领取并运行该项的冻结 argv。原任务权威把回执写入同一 task ID 的普通输入，再启动原角色续办。DAG 成员沿用父任务的输入与启动围栏。候选和输入仍适用时，续办复用带原回执引用的检查结果，并在原节点运行其余验收项。
 
-`ato status TASK_ID` 的 `host_check_handoff` 显示检查负责人、沙箱与主机探测、缺少的证据和下一步。普通 `ato resume TASK_ID` 会报告现有解除条件。本地独立任务可在探测条件恢复后运行 `ato project retry-host-check TASK_ID`。已有回执时，该入口继续导入或启动，过期租约则要求先核对原执行。
+`ato status TASK_ID` 的 `host_check_handoff` 显示处理角色、缺少的证据和下一步。自动派发检查的 `host_check_execution` 记录执行节点、沙箱与主机的探测结果。普通 `ato resume TASK_ID` 会报告现有解除条件。本地独立任务可在探测条件恢复后运行 `ato project retry-host-check TASK_ID`。已有回执时，该入口继续导入或启动，过期租约则要求先核对原执行。
 
 Go 调用方通过 `ports.HostCheckHandoffTx` 在原任务的执行权威登记和读取交接。当前持久化实现在本地任务 SQLite 上。适配器从已认证身份和实际授权构造 `HostCheckActor`，按冻结任务合同和节点授权构造各步的 `HostCheckRequirement`。DAG 调用方在现有 placement、generation 和控制围栏内使用此接口。跨节点调用在原任务权威提交，读取也要经过原任务访问控制。
 
@@ -54,6 +54,12 @@ Go 调用方通过 `ports.HostCheckHandoffTx` 在原任务的执行权威登记�
 
 日志与制品引用包含源节点、对象 ID 和 SHA256，读取方通过相应资源授权获取并校验字节。自动检查的终态回执携带脱敏摘要。独立验收仍按任务原有检查和交付规则判定。
 
-普通 resume 在挂起时返回 `HOST_CHECK_HANDOFF_PENDING`。输入修订变化会阻止入账或续办，原回执保留。STOP 使未续办交接失效，历史各阶段仍可按交接事件 ID 读取。读取接口用事件 ID 0 查找该任务最近一次交接，没有交接的旧记录返回 `unknown`。
+跨机检查适配器先观测候选及环境，再执行冻结命令。计划可以冻结操作系统、架构、工具链摘要及各命令必须通过的用例、业务断言和制品。回执回填环境及输入修订和摘要。日志与制品引用包含源节点、对象 ID 和 SHA256，原执行权威通过资源授权读取并校验实际字节。不同提交之间复用证据需要授权检查方提供相同 Git 树、可见源码摘要和各命令的同摘要制品。相同提交上的临时改动也会改变可见源码摘要。
+
+独立任务执行权威使用 Go 的 `application.Local.ContinueHostCheck` 串联校验、入账、续办及启动对账。它使用适配器提供的入账和续办身份、当前能力授权及对象读取函数。DAG 启动适配器可在既有 placement 和 launch 围栏内调用共享账本的续办准备接口。入账事务保留原 run 和回执，续办事务只准备一个新 run。可验证回执进入原 worker 的输入，续办记录保留计划、实测和当前候选以及需要重跑的条件。
+
+worker 必须处理包含该回执的修订并报告完成，执行器才会在交付检查中采用适用的通过证据。检查历史保留原回执事件引用。失败、跳过和候选变化按受影响的冻结条件重新检查。环境就绪独立于业务通过。旧记录仍可读取和按原账本接口对账。
+
+普通 `resume` 在挂起时返回 `HOST_CHECK_HANDOFF_PENDING`，说明欠缺的证据、处理角色及下一步。输入修订变化会阻止入账或续办，原回执保留。本地独立任务可用 `ato resume TASK_ID --force` 重新打开 worker 以准备更新后的检查，后续交付仍经过冻结验收。STOP 使未续办交接失效，历史各阶段仍可按交接事件 ID 读取。读取接口用事件 ID 0 查找最近一次交接。
 
 本地 schema 8 通过显式维护迁移添加事件索引，保留已有检查、输入和交接事件。仍有交接挂起时，旧版通知兼容回滚会返回 `HOST_CHECK_HANDOFF_PENDING`。升级历史的入口与 drain 要求见维护文档。[维护与迁移](go/operator/go-release.md#维护入口与数据门槛)

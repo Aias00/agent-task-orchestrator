@@ -75,7 +75,7 @@ func writeSurfaceRow(text *strings.Builder, row presentation.TaskSurfaceRow, ori
 	// viewing the link receives their own allowed actions from the service.
 	if len(row.Questions) > 0 {
 		text.WriteString("\n下一步 · 打开问题，由授权人员回答")
-	} else if check := row.HostCheck; check != nil && check.NextStep != "" {
+	} else if check := row.HostCheckExecution; check != nil && check.NextStep != "" {
 		fmt.Fprintf(text, "\n检查主体 · %s", check.Executor.Principal)
 		if check.Executor.Node.Node != "" {
 			fmt.Fprintf(text, " · %s", check.Executor.Node.Node)
@@ -84,6 +84,11 @@ func writeSurfaceRow(text *strings.Builder, row presentation.TaskSurfaceRow, ori
 			fmt.Fprintf(text, "\n缺少证据 · %s", check.Missing)
 		}
 		fmt.Fprintf(text, "\n下一步 · %s", check.NextStep)
+	} else if g := row.HostCheck; g != nil && g.Next != "" && row.Status == "blocked" {
+		if len(g.Missing) != 0 {
+			fmt.Fprintf(text, "\n缺少证据 · %s", strings.Join(g.Missing, ", "))
+		}
+		fmt.Fprintf(text, "\n下一步 · %s", g.Next)
 	} else if row.NextStep != "" {
 		fmt.Fprintf(text, "\n下一步 · %s", surfaceCode(row.NextStep))
 	} else if row.Responsible == "human" {

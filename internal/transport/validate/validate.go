@@ -646,6 +646,7 @@ func knownField(op ports.Operation, field string, localCLI, cluster bool) bool {
 		"check_id": op == ports.OpEvidence, "wait_seconds": op == ports.OpEvidence,
 		"details":          op == ports.OpTaskSurface,
 		"expected_binding": op == ports.OpResume,
+		"force":            localCLI && op == ports.OpResume,
 		"foreground":       localCLI && (op == ports.OpSubmit || op == ports.OpResume),
 		"local_repo_path":  localCLI && op == ports.OpList,
 		"overview":         op == ports.OpStatus,
