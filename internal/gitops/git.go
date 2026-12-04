@@ -64,17 +64,39 @@ func git(ctx context.Context, root string, env []string, input []byte, args ...s
 var errGitLimit = errors.New("Git output exceeds collection limit")
 
 type boundedBuffer struct {
-	buf   bytes.Buffer
-	limit int64
+	buf      bytes.Buffer
+	limit    int64
+	exceeded bool
+	cancel   context.CancelFunc
 }
 
 func (b *boundedBuffer) Write(p []byte) (int, error) {
 	room := b.limit - int64(b.buf.Len())
 	if int64(len(p)) > room {
 		n, _ := b.buf.Write(p[:int(room)])
+		b.exceeded = true
+		if b.cancel != nil {
+			b.cancel()
+		}
 		return n, errGitLimit
 	}
 	return b.buf.Write(p)
+}
+
+// ReadOnlyGit executes a hardened, bounded Git command rooted at root using
+// the fixed system git binary, suppressed global/system configs, disabled
+// hooks/fsmonitor/submodules/protocols, a 30s timeout, and optional filter.*/merge.*
+// driver neutralization.
+func ReadOnlyGit(ctx context.Context, root string, suppressFilters bool, limit int64, args ...string) ([]byte, int, error) {
+	var env []string
+	if suppressFilters {
+		var err error
+		env, err = checkoutEnv(ctx, root)
+		if err != nil {
+			return nil, -1, err
+		}
+	}
+	return gitLimit(ctx, root, env, nil, limit, args...)
 }
 
 func gitLimit(ctx context.Context, root string, env []string, input []byte, limit int64, args ...string) ([]byte, int, error) {
@@ -89,9 +111,12 @@ func gitLimit(ctx context.Context, root string, env []string, input []byte, limi
 	if input != nil {
 		cmd.Stdin = bytes.NewReader(input)
 	}
-	out := boundedBuffer{limit: limit}
+	out := boundedBuffer{limit: limit, cancel: cancel}
 	cmd.Stdout = &out
 	err := cmd.Run()
+	if out.exceeded {
+		return out.buf.Bytes(), -1, errGitLimit
+	}
 	if ctx.Err() != nil {
 		return out.buf.Bytes(), -1, ctx.Err()
 	}

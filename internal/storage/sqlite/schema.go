@@ -21,6 +21,8 @@ var reviewResponsesDDL string
 //go:embed maintenance.sql
 var maintenanceDDL string
 
+const previousLocalSchema = ports.LocalSchemaVersion - 1
+
 const quarantine = `delivery_json=json_object('previous_state',state,'previous_error',error,'previous_updated_at',updated_at),
 	state='unknown',error='LEGACY_DELIVERY_UNCONFIRMED',receipt_id=NULL`
 
@@ -60,7 +62,7 @@ func MigrateLocal(ctx context.Context, path string, mode ports.NotificationSchem
 	case ports.NotificationUpgrade:
 		return ports.LocalSchemaVersion, localMaintenance(ctx, path, false, mode)
 	case ports.NotificationRollback:
-		return 5, localMaintenance(ctx, path, false, mode)
+		return previousLocalSchema, localMaintenance(ctx, path, false, mode)
 	default:
 		return 0, record.Error(ports.ErrUsage)
 	}
@@ -88,7 +90,7 @@ func localMaintenance(ctx context.Context, path string, create bool, mode ports.
 		if v < 0 || v > ports.LocalSchemaVersion || (create && v != 0 && v != ports.LocalSchemaVersion) || (!create && v == 0) {
 			return record.Error(ports.ErrLocalSchemaMismatch)
 		}
-		if (mode == ports.NotificationUpgrade && v == ports.LocalSchemaVersion) || (mode == ports.NotificationRollback && v == 5) {
+		if (mode == ports.NotificationUpgrade && v == ports.LocalSchemaVersion) || (mode == ports.NotificationRollback && v == previousLocalSchema) {
 			return nil
 		}
 		if v != 0 {
@@ -107,10 +109,16 @@ func localMaintenance(ctx context.Context, path string, create bool, mode ports.
 			if _, err := tx.ExecContext(ctx, `UPDATE notifications SET `+quarantine+`,updated_at=? WHERE state IN ('pending','claimed')`, record.Now()); err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, "DROP TRIGGER IF EXISTS notifications_legacy_insert"); err != nil {
+			var hasOutbox bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='notification_outbox' AND type='table')").Scan(&hasOutbox); err != nil {
 				return err
 			}
-			return setVersion(ctx, tx, 5)
+			if hasOutbox {
+				if _, err := tx.ExecContext(ctx, "UPDATE notification_outbox SET state='cancelled' WHERE state='pending'"); err != nil {
+					return err
+				}
+			}
+			return setVersion(ctx, tx, previousLocalSchema)
 		}
 		if _, err := tx.ExecContext(ctx, localDDL); err != nil {
 			return err
@@ -180,7 +188,7 @@ func drainState(ctx context.Context, tx *sql.Tx) (bool, error) {
 	return draining, err
 }
 
-// DrainLegacyLocal records admission drain in an existing schema-5 database.
+// DrainLegacyLocal records admission drain in an existing schema-5 or schema-6 database.
 // The operator must stop legacy writers that do not honor runtime_maintenance.
 func DrainLegacyLocal(ctx context.Context, path string, actor ports.PrincipalID) error {
 	if actor == "" {
@@ -192,7 +200,7 @@ func DrainLegacyLocal(ctx context.Context, path string, actor ports.PrincipalID)
 	}
 	defer maintenance.Release()
 	return initialize(ctx, path, false, func(tx *sql.Tx, v int) error {
-		if v != 5 {
+		if v != 5 && v != previousLocalSchema {
 			return record.Error(ports.ErrLocalSchemaMismatch)
 		}
 		if _, err := tx.ExecContext(ctx, maintenanceDDL); err != nil {

@@ -1012,6 +1012,36 @@ func (s Service) aggregateEvidence(ctx context.Context, c ports.Caller, p ports.
 	return out, err
 }
 
+func closedStandaloneInbox(row ports.ClusterTask) bool {
+	return row.Desired == "stop" || slices.Contains([]ports.TaskState{"completed", "stopped", "cancelled", "awaiting_acceptance"}, row.Status)
+}
+
+func closedParentInbox(p ports.ParentSnapshot, ch ports.ChildSnapshot) bool {
+	if p.Stop || slices.Contains([]ports.TaskState{"completed", "notifying", "stopped", "cancelled"}, p.Status) {
+		return true
+	}
+	return slices.Contains([]string{"stopped", "cancelled", "passed", "awaiting_acceptance", "invalidating", "invalidated", "resetting"}, ch.State)
+}
+
+func validInboxPage(page ports.InputPage) error {
+	cursor, limit := int64(0), 100
+	if page.Cursor != nil {
+		cursor = *page.Cursor
+	}
+	if page.Limit != nil {
+		limit = *page.Limit
+	}
+	if cursor < 0 || limit < 1 || limit > 100 {
+		return contract.Error(ports.ErrUsage, nil)
+	}
+	return nil
+}
+
+func emptyInboxPage(id ports.TaskID) ports.Page[ports.Question] {
+	total := int64(0)
+	return ports.Page[ports.Question]{Items: []ports.Question{}, InboxTask: &id, InboxTotal: &total}
+}
+
 func (s Service) Inbox(ctx context.Context, c ports.Caller, q ports.InboxRequest) (ports.Page[ports.Question], error) {
 	var out ports.Page[ports.Question]
 	if q.Target == nil {
@@ -1025,6 +1055,29 @@ func (s Service) Inbox(ctx context.Context, c ports.Caller, q ports.InboxRequest
 		return out, contract.Error(ports.ErrParentTaskControl, nil)
 	}
 	if p == nil || q.CurrentOnly && ch != nil {
+		var expectedRun *ports.RunID
+		var localTask ports.TaskID
+		if q.CurrentOnly {
+			if err := validInboxPage(q.Page); err != nil {
+				return out, err
+			}
+			if ch != nil {
+				if closedParentInbox(*p, *ch) || ch.RunID == nil {
+					return emptyInboxPage(binding.ID), nil
+				}
+				expectedRun = ch.RunID
+			} else {
+				row, err := s.Authority.ClusterTask(ctx, binding.ID)
+				if err != nil {
+					return out, err
+				}
+				if closedStandaloneInbox(row) {
+					return emptyInboxPage(binding.ID), nil
+				}
+				expectedRun = snapshotRunID(row)
+				localTask = row.Placement.LocalTaskID
+			}
+		}
 		data, err := s.readBound(ctx, binding, p, ch, ports.NodeEvidenceRequest{Operation: ports.OpInbox, Inbox: &q})
 		if err != nil {
 			return out, err
@@ -1032,11 +1085,30 @@ func (s Service) Inbox(ctx context.Context, c ports.Caller, q ports.InboxRequest
 		if data.Inbox == nil {
 			return out, contract.Error(ports.ErrNodeProtocolError, nil)
 		}
-		if q.CurrentOnly && ch != nil {
+		if q.CurrentOnly {
+			filtered := make([]ports.Question, 0, len(data.Inbox.Items))
+			dropped := false
 			for _, question := range data.Inbox.Items {
-				if question.TaskID != ch.Task.ID || !record.Equal(question.RunID, ch.RunID) {
+				if ch != nil && question.TaskID != ch.Task.ID {
 					return out, contract.Error(ports.ErrNodeProtocolError, nil)
 				}
+				if ch == nil && question.TaskID != localTask && question.TaskID != binding.ID {
+					return out, contract.Error(ports.ErrNodeProtocolError, nil)
+				}
+				if !record.Equal(question.RunID, expectedRun) {
+					dropped = true
+					continue
+				}
+				filtered = append(filtered, question)
+			}
+			if dropped {
+				if len(filtered) == 0 {
+					return emptyInboxPage(binding.ID), nil
+				}
+				data.Inbox.Items = filtered
+				total := int64(len(filtered))
+				data.Inbox.InboxTotal = &total
+				data.Inbox.NextCursor = nil
 			}
 		}
 		data.Inbox.InboxTask = &binding.ID

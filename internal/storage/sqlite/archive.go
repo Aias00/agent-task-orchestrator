@@ -44,18 +44,23 @@ type archiveRecord struct {
 	Evidence ports.SHA256          `json:"external_execution_evidence_sha256,omitempty"`
 }
 
-// OpenArchiveLocal accepts the previous notification schema without migrating
-// it. Archive uses columns and events shared by both formats.
+// OpenArchiveLocal accepts the prior local schemas (6 and 5) without migrating
+// them. Archive uses columns and events shared across these formats.
 func OpenArchiveLocal(ctx context.Context, path string, codec ports.ContractCodec, inspector ports.ProcessInspector) (*Local, error) {
 	s, err := OpenLocal(ctx, path, codec, "local", false, inspector)
 	if !record.Is(err, ports.ErrLocalSchemaMismatch) {
 		return s, err
 	}
-	db, err := open(ctx, path, 5, ports.ErrLocalSchemaMismatch, false)
-	if err != nil {
-		return nil, err
+	for _, legacy := range []int{previousLocalSchema, 5} {
+		db, err := open(ctx, path, legacy, ports.ErrLocalSchemaMismatch, false)
+		if err == nil {
+			return &Local{database: db, codec: codec, instance: "local", inspector: inspector}, nil
+		}
+		if !record.Is(err, ports.ErrLocalSchemaMismatch) {
+			return nil, err
+		}
 	}
-	return &Local{database: db, codec: codec, instance: "local", inspector: inspector}, nil
+	return nil, record.Error(ports.ErrLocalSchemaMismatch)
 }
 
 func OpenArchiveParents(ctx context.Context, taskDB string, codec ports.ContractCodec) (*Parents, error) {

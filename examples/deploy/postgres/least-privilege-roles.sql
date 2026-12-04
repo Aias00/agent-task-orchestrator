@@ -23,6 +23,10 @@ REVOKE ALL ON ALL TABLES IN SCHEMA ato_cluster FROM PUBLIC, ato_controller, ato_
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA ato_cluster FROM PUBLIC, ato_controller, ato_node;
 GRANT USAGE ON SCHEMA ato_cluster TO ato_controller, ato_node;
 
+REVOKE ALL ON FUNCTION ato_cluster.record_board_phase() FROM PUBLIC, ato_controller, ato_node;
+ALTER FUNCTION ato_cluster.record_board_phase() OWNER TO ato_migrator;
+ALTER FUNCTION ato_cluster.record_board_phase() SECURITY DEFINER SET search_path = pg_catalog;
+
 GRANT SELECT ON ALL TABLES IN SCHEMA ato_cluster TO ato_controller;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA ato_cluster TO ato_controller;
 -- Runtime drain may change these fields. Policy, cluster ID and version are
@@ -33,22 +37,26 @@ GRANT UPDATE (draining, maintenance_changed_at) ON ato_cluster.meta TO ato_contr
 GRANT UPDATE (heartbeat) ON ato_cluster.nodes TO ato_controller;
 GRANT INSERT, UPDATE ON ato_cluster.tasks, ato_cluster.commands,
     ato_cluster.workflows, ato_cluster.workflow_commands, ato_cluster.runtime_instances,
-    ato_cluster.lifecycle_stream TO ato_controller;
+    ato_cluster.lifecycle_stream, ato_cluster.board_observation,
+    ato_cluster.notification_routes, ato_cluster.notification_outbox TO ato_controller;
 GRANT INSERT ON ato_cluster.requests, ato_cluster.task_inputs,
     ato_cluster.workflow_tasks, ato_cluster.lifecycle_dag TO ato_controller;
 GRANT INSERT, DELETE ON ato_cluster.workflow_slots, ato_cluster.lifecycle_node_event TO ato_controller;
 GRANT INSERT, UPDATE, DELETE ON ato_cluster.lifecycle_ingress TO ato_controller;
 
 -- Node startup, heartbeat, task/command fencing and settlement, input
--- publication, parent fencing/command reads, and lifecycle stream verification.
+-- publication, parent fencing/command reads, board observations, and lifecycle stream verification.
 GRANT SELECT (singleton, version, cluster_id, policy_sha256, policy, draining)
     ON ato_cluster.meta TO ato_node;
 GRANT SELECT (node_id, capacity, repositories, binding, instance_id, capabilities)
     ON ato_cluster.nodes TO ato_node;
 GRANT UPDATE (binding, instance_id, heartbeat, capabilities) ON ato_cluster.nodes TO ato_node;
 GRANT SELECT ON ato_cluster.tasks, ato_cluster.commands, ato_cluster.task_inputs,
-    ato_cluster.workflows, ato_cluster.workflow_slots, ato_cluster.workflow_commands,
-    ato_cluster.lifecycle_stream TO ato_node;
+    ato_cluster.workflows, ato_cluster.workflow_tasks, ato_cluster.workflow_slots,
+    ato_cluster.workflow_commands, ato_cluster.lifecycle_stream,
+    ato_cluster.board_observation TO ato_node;
+GRANT INSERT, UPDATE ON ato_cluster.board_observation TO ato_node;
+GRANT USAGE ON SEQUENCE ato_cluster.board_revision TO ato_node;
 GRANT UPDATE (state, result) ON ato_cluster.commands TO ato_node;
 GRANT UPDATE (desired, status, error, snapshot, observed_at, reserved, input_publish_run, updated_at)
     ON ato_cluster.tasks TO ato_node;
@@ -71,6 +79,8 @@ BEGIN
             ato_collaboration.collab_events, ato_collaboration.collab_requests,
             ato_collaboration.collab_team_resources, ato_collaboration.collab_trigger_versions,
             ato_collaboration.collab_workbench TO ato_controller;
+        GRANT UPDATE (receipt) ON ato_collaboration.collab_requests TO ato_controller;
+        GRANT INSERT, DELETE ON ato_collaboration.collab_resource_pending TO ato_controller;
         GRANT INSERT, UPDATE ON ato_collaboration.collab_principals, ato_collaboration.collab_identities,
             ato_collaboration.collab_members, ato_collaboration.collab_issues, ato_collaboration.collab_issue_shares,
             ato_collaboration.collab_task_links, ato_collaboration.collab_dispatch, ato_collaboration.collab_resources,

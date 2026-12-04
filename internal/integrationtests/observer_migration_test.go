@@ -224,7 +224,7 @@ func TestObserverSchemaQuarantineAndAttemptHistory(t *testing.T) {
 	must(t, db.QueryRowContext(f.ctx, "PRAGMA user_version").Scan(&version))
 	must(t, db.QueryRowContext(f.ctx, "SELECT count(*) FROM notifications WHERE state IN ('pending','claimed')").Scan(&ready))
 	must(t, db.QueryRowContext(f.ctx, "SELECT json_extract(delivery_json,'$.attempt') FROM notifications WHERE id=?", n.ID).Scan(&attempt))
-	if version != 5 || ready != 0 || attempt != a.AttemptID {
+	if version != ports.LocalSchemaVersion-1 || ready != 0 || attempt != a.AttemptID {
 		t.Fatalf("rollback lost the attempt: schema=%d ready=%d attempt=%s", version, ready, attempt)
 	}
 	requireReply(t, maintenance(t, f.ctx, "system", "migrate", "--confirm"), "")

@@ -79,7 +79,7 @@ func ExecutionBoardQuery(args map[string]any) (ports.ExecutionBoardQuery, error)
 		case "limit", "member_limit":
 			n, err := asInt(value)
 			if err != nil || n < 1 {
-				return q, err
+				return q, usage()
 			}
 			if field == "limit" {
 				q.Limit = int(min(n, ports.ExecutionBoardMaxLimit))

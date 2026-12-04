@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	atoruntime "github.com/Aias00/agent-task-orchestrator/internal/runtime"
 )
@@ -108,16 +108,15 @@ func (a *Local) cleanupEffect(t ports.TaskRecord) ports.WorktreeRemoval {
 	}
 }
 
+const cleanupGitOutputLimit = 16 << 20
+
 func cleanupGit(ctx context.Context, root string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}, args...)...)
-	cmd.Dir = root
-	for _, entry := range os.Environ() {
-		if !strings.HasPrefix(entry, "GIT_") {
-			cmd.Env = append(cmd.Env, entry)
-		}
-	}
-	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
-	return cmd.Output()
+	out, _, err := cleanupGitCode(ctx, root, args...)
+	return out, err
+}
+
+func cleanupGitCode(ctx context.Context, root string, args ...string) ([]byte, int, error) {
+	return gitops.ReadOnlyGit(ctx, root, true, cleanupGitOutputLimit, args...)
 }
 
 func cleanupClean(ctx context.Context, wt ports.Worktree, shared []string) error {
@@ -165,12 +164,11 @@ func checkRetainedRef(ctx context.Context, wt ports.Worktree, witness ports.Remo
 	if err != nil || canonical != string(wt.Task.Repository.Key) {
 		return api(ports.ErrBindingChanged)
 	}
-	_, err = cleanupGit(ctx, root, "symbolic-ref", "--quiet", "--no-recurse", ref)
+	_, code, err := cleanupGitCode(ctx, root, "symbolic-ref", "--quiet", "--no-recurse", ref)
 	if canceled := ctx.Err(); canceled != nil {
 		return canceled
 	}
-	var result *exec.ExitError
-	if !errors.As(err, &result) || result.ExitCode() != 1 {
+	if err == nil || code != 1 {
 		return api(ports.ErrHostGitConflict)
 	}
 	head, err := cleanupGit(ctx, root, "rev-parse", "--verify", ref)

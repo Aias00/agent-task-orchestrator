@@ -303,7 +303,9 @@ type InboxRequest struct {
 	Target *TaskTarget // nil is the trusted local global inbox.
 	Page   InputPage
 	// CurrentOnly restricts a personal workbench read to the selected task's
-	// current run, including questions opened before its first run.
+	// active non-closed authority state and current run, including questions
+	// opened before its first run. Enforced on the authority side without
+	// altering the NodeWireVersion=1 RPC JSON schema.
 	CurrentOnly bool `json:"-"`
 }
 

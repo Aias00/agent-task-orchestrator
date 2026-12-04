@@ -184,14 +184,22 @@ func (s *Local) boardProduct(ctx context.Context, tx *sql.Tx, sample *ports.Boar
 		proof.InputSHA = *p.InputSHA256
 	}
 	if sample.Generation != nil {
+		if t.Worktree == nil {
+			return nil
+		}
+		var manifest sql.NullString
 		err = tx.QueryRowContext(ctx, `SELECT json_extract(detail_json,'$.input_digest') FROM events
 			WHERE task_id=? AND kind='dependency_manifest' AND json_extract(detail_json,'$.generation')=?
 				AND json_extract(detail_json,'$.spec_sha256')=? AND json_extract(detail_json,'$.worktree')=?
 				AND json_extract(detail_json,'$.producer') IN ('parent_admission','parent_readmission')
-			ORDER BY id DESC LIMIT 1`, sample.TaskID, sample.Generation, t.Spec.Digest, t.Worktree.Path).Scan(&proof.ManifestSHA)
+			ORDER BY id DESC LIMIT 1`, sample.TaskID, sample.Generation, t.Spec.Digest, t.Worktree.Path).Scan(&manifest)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && (!manifest.Valid || manifest.String == "") {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
+		proof.ManifestSHA = ports.SHA256(manifest.String)
 	}
 	if err = s.requireCompletionChecks(ctx, tx, t, p.Run, p, true); err != nil {
 		if record.Is(err, ports.ErrChecksRequired) || record.Is(err, ports.ErrInvalidEvidence) {

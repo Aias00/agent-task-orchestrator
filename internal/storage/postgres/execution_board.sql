@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS ato_cluster.board_authority_phase (
 );
 CREATE INDEX IF NOT EXISTS board_authority_revision ON ato_cluster.board_authority_phase(revision DESC);
 
-CREATE OR REPLACE FUNCTION ato_cluster.record_board_phase() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION ato_cluster.record_board_phase() RETURNS trigger
+ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
 BEGIN
  IF TG_TABLE_NAME='tasks' THEN
   INSERT INTO ato_cluster.board_authority_phase AS prior(task_id,state,stop,run_id)

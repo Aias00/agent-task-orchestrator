@@ -1134,7 +1134,9 @@ func (q *LocalQueries) Inbox(ctx context.Context, c ports.Caller, req ports.Inbo
 	if child != nil {
 		members = []ports.ChildSnapshot{*child}
 	}
-	if req.CurrentOnly && (p.Stop || p.Status == "completed" || p.Status == "notifying") {
+	if req.CurrentOnly && (p.Stop ||
+		slices.Contains([]ports.TaskState{"completed", "notifying", "stopped", "cancelled"}, p.Status) ||
+		child != nil && slices.Contains([]string{"stopped", "cancelled", "passed", "awaiting_acceptance", "invalidating", "invalidated", "resetting"}, child.State)) {
 		members = nil
 	}
 	return q.inbox(ctx, req.Target.TaskID, members, req.Page)

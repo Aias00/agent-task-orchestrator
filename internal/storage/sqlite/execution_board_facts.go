@@ -373,6 +373,15 @@ func (r boardLocalRow) applyChecks(f *ports.ExecutionPhaseFacts) {
 		if f.Kind != ports.StandaloneTask {
 			f.InputSHA = r.manifest.Input
 		}
+		if f.InputSHA != "" {
+			if f.ManualPending != nil && f.ManualPending.ProductID == f.ProductID && f.ManualPending.InputSHA == "" {
+				f.ManualPending.InputSHA = f.InputSHA
+			}
+			if f.ParentCheckpoint != nil && f.ParentCheckpoint.Passed != nil &&
+				f.ParentCheckpoint.Passed.ProductID == f.ProductID && f.ParentCheckpoint.Passed.InputSHA == "" {
+				f.ParentCheckpoint.Passed.InputSHA = f.InputSHA
+			}
+		}
 	}
 	f.Technical.Checks = &ports.ExecutionCheckEvidence{Binding: f.ExecutionProductBinding, PassedCriteria: passed}
 	f.ChecksPassedAt = boardTime(&c.At)
