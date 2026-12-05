@@ -1,4 +1,4 @@
-# ATO (`agent-task-orchestrator` v2)
+# <img src="web/workbench/ato-logo.svg" width="40" height="40" alt=""> ATO (`agent-task-orchestrator` v2)
 
 `ato` is a lightweight orchestrator for durable agent tasks in isolated workspaces. Software tasks can use existing Git repositories. Ordinary local tasks can start with a goal and text materials. [Submit and retrieve an ordinary task](docs/go/task-workspaces.md).
 One Task ID tracks the task spec, execution runs, independent host checks, optional read-only technical review, human Q&A inbox, diff/guardrails, watchdog monitoring, and Codex completion notifications.
