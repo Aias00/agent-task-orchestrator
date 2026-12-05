@@ -25,4 +25,4 @@ node scripts/run_operation_matrix.mjs --postgres-bin "$ATO_TEST_PG_BIN" --log "$
 
 确认环境和报告后，用 `--record <基线>` 写入选中行的结果。对仍需新增的用例，按 `pending` 中的场景补上断言和选择器，再运行该行。真实主机、用户会话、provider、guest 或登录恢复验收使用用户选择的运行环境。
 
-对于 Unix socket、loopback 或 PostgreSQL 的前置条件，可在执行夹具的同一环境运行[本地预检](../../skills/ato/SKILL.md#worker-side-test-prerequisites)。能绑定本地 socket 与通过 PostgreSQL 行为验证分别记录。
+对于 Unix socket、loopback 或 PostgreSQL 的前置条件，可在执行夹具的同一环境运行`ato system check-worker-test-env unix loopback darwin-pg-ipc`，按需选择探测项。能绑定本地 socket 与通过 PostgreSQL 行为验证分别记录。

@@ -80,4 +80,4 @@ examples/deploy/backup-sqlite.sh "$ATO_HOME" "$BACKUP_DEST" --webhook-state "$WE
 - **远程集群 ProjectResources RPC**。执行节点通过认证后的 `/node/v2/rpc` 承载远程资源捕获及历史环境状态查询和清理，控制端按节点授权、仓库范围、版本与摘要一致校验。
 - **零停机配置和凭据重载**。`ato serve` 与 `ato cluster serve` 支持 `SIGHUP` 热重载配置与 `token_file` 凭据，通过 `auth.ConfigStore` 原子切换新策略，在途请求继续固定在进入时的配置快照，轮换后旧 bearer 与无状态 HMAC 浏览器会话立即失效。[零停机配置重载](config-reload.md)
 - **控制端代理节点授权**。`ato cluster serve` 自动挂载 `/controller/v1/node-authority`，按每节点独立 bearer token 和任务/工作流放置校验范围，以短时受限栅栏会话代理 PostgreSQL 事务；执行节点可将 `node.json` 的 `dsn_env` 切换为 `controller_url`，实现零数据库凭据运行，同时保留 `dsn_env` 兼容迁移路径。[控制端代理节点授权](node-authority-proxy.md)
-- **按项目协作锁**。协作库通过 `ScopedProjectRepository` 将写锁从全局 `collab_meta` 缩小到项目维度（PostgreSQL 按项目 ID 排序获取事务级 `pg_advisory_xact_lock`，仅跨项目/全局操作保留全局锁），保留同项目内顺序、幂等回执与跨项目绑定重校验。[按项目协作写锁](collaboration-locking.md)
+- **按项目协作锁**。协作库通过 `ScopedProjectRepository` 将写锁从全局 `collab_meta` 缩小到项目维度（PostgreSQL 按项目 ID 排序获取事务级 `pg_advisory_xact_lock`，仅跨项目/全局操作保留全局锁），保留同项目内顺序、幂等回执与跨项目绑定重校验。[按项目协作写锁](https://github.com/Aias00/agent-task-orchestrator/blob/bf9bb704623c655814e430d8274da9eb89fec4bd/docs/collaboration-locking.md)

@@ -102,7 +102,7 @@ Go 选中带 `codex-package.json` 的 standalone Codex Worker 时，`agent docto
 
 ## 跨主控派工验收
 
-在选定节点上使用合成 Git 仓库的同一个完整 base commit。分别从 Codex 发给 DSH worker、从 DSH 发给 Codex worker。按 [DSH 主控配置](../../../skills/ato/references/dsh-controller.md) 检查 MCP discovery、validate、submit 和同请求键重放，再核对目标节点、实际 provider、独立检查及产物内容。跨节点父任务明确指定子任务节点、集成节点和最终验收节点，并验证最终验收读取各成员被冻结的产物。真实 DSH worker 需要完成 [节点资格核验](../../dsh-worker.md)。
+在选定节点上使用合成 Git 仓库的同一个完整 base commit。分别从 Codex 发给 DSH worker、从 DSH 发给 Codex worker。按 [DSH 主控配置](../../mcp-controller.md) 检查 MCP discovery、validate、submit 和同请求键重放，再核对目标节点、实际 provider、独立检查及产物内容。跨节点父任务明确指定子任务节点、集成节点和最终验收节点，并验证最终验收读取各成员被冻结的产物。真实 DSH worker 需要完成 [节点资格核验](../../dsh-worker.md)。
 
 父异常投递另做测试。Codex 队列投递使用能在本机验证原生线程的 CLI 提交，`SubmissionOrigin` 在 `CODEX_HOME` 下核对线程索引和 rollout。普通 MCP 提交不会绑定本机 Codex 线程。DSH 使用已经注册的 MCP principal，以同一身份回读父异常。核对 STOP、换代和撤权，并确认不确定发送留在原意图中。 [来源验证](../../../internal/transport/host/codex_session.go) · [DSH 回读用例](../../../internal/integrationtests/dsh_notice_test.go)
 

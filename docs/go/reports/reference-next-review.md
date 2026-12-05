@@ -2,7 +2,7 @@
 
 **REVIEW_ACCEPTED**
 
-复审对象为第 1 代集成提交 `86010ca6acf8d751de9916afcc794be37a3ab656`。当前工作树基线、集成提交与时间线整改产物 `63ad8dd8cd9cf2c9c89e27ac6a6358fbf44636c5` 的 Git tree 均为 `f3f33093af04b4da60a79903a51949dead27a384`。复用同树的本机公开入口、合成节点与独立负例结果，上一代发现的 SQLite 两种恢复顺序问题已复验关闭。本轮 worker 在 Linux 容器内实际通过同树的三项 PostgreSQL 检查，独立 Darwin 宿主也通过三项。本次验收覆盖四项能力的隔离复审范围。 [升级计划](../../reference-upgrade-plan.md) · [Go 交付说明](../delivery.md)
+复审对象为第 1 代集成提交 `86010ca6acf8d751de9916afcc794be37a3ab656`。当前工作树基线、集成提交与时间线整改产物 `63ad8dd8cd9cf2c9c89e27ac6a6358fbf44636c5` 的 Git tree 均为 `f3f33093af04b4da60a79903a51949dead27a384`。复用同树的本机公开入口、合成节点与独立负例结果，上一代发现的 SQLite 两种恢复顺序问题已复验关闭。本轮 worker 在 Linux 容器内实际通过同树的三项 PostgreSQL 检查，独立 Darwin 宿主也通过三项。本次验收覆盖四项能力的隔离复审范围。 [升级计划](https://github.com/Aias00/agent-task-orchestrator/blob/bf9bb704623c655814e430d8274da9eb89fec4bd/docs/reference-upgrade-plan.md) · [Go 交付说明](../delivery.md)
 
 ## 公开入口与行为证据
 

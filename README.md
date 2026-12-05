@@ -7,7 +7,7 @@ When independent checks still fail after the allowed repair attempts, or fail du
 
 ## Controllers and execution agents
 
-Controllers use [MCP first](skills/ato/SKILL.md) for discovery, validate/submit,
+Controllers can use MCP for discovery, validate/submit,
 list/status/diff/trace/inbox and STOP/resume. HTTP API and CLI remain supported for
 operators and scripts. See the [migration and qualification guide](docs/mcp-controller.md)
 for Codex, Cursor agent, AGY (Antigravity) and Grok Bot setup and limitations.
@@ -24,7 +24,7 @@ To dispatch from DSH, configure the ATO MCP client in a dedicated controller
 profile. For a headless controller, explicitly enable the `credentials` plugin
 so the MCP token reference resolves. To dispatch **to** DSH, configure the
 execution node's provider and model alias, then select `"agent": {"kind": "dsh"}`
-in the worker contract. See the [controller setup](skills/ato/references/dsh-controller.md)
+in the worker contract. See the [controller setup](docs/mcp-controller.md)
 and [worker setup](docs/dsh-worker.md).
 
 Workers and reviewers run on the execution host. See the platform matrix
@@ -113,6 +113,8 @@ sh ./install.sh --skills-dir "$HOME/.codex/skills"
 export PATH="$HOME/.local/bin:$PATH"
 ato --version
 ```
+
+The optional `--skills-dir` installs the controller templates and journal helper under `DIR/ato`. Upgrades remove the old packaged skill manifest and references.
 
 The installer places `ato` and `ato-webhook` in `~/.local/bin`. Use `--bin-dir PATH` to choose another directory. For a versioned binary bundle, follow the [Go release installation guide](packaging/go/README.md).
 
@@ -226,7 +228,7 @@ external results. [External scheduling and delivery](docs/trigger-vcs.md)
 
 See the [documentation index](docs/README.md) for Go operator guides, project collaboration, and versioned design references.
 
-- [Architecture](docs/architecture.md) — task contracts, local and cluster execution, and safety invariants
+- [Task interfaces](internal/ports) and [execution](internal/runtime)
 - [CLI & Spec Reference](docs/cli-and-spec.md) — task specification, verification history, retry policy, and CLI commands
 - [Worker handoff and host validation](docs/host-validation-handoff.md) — frozen checks, independent review, and recheck evidence
 - [Host Git finalization](docs/host-git-finalization.md) — opt-in host commit for standalone tasks after acceptance
@@ -235,10 +237,9 @@ See the [documentation index](docs/README.md) for Go operator guides, project co
 - [Deployment Hardening](docs/deployment-hardening.md) — dual-binary Go packaging, systemd/launchd supervision, PostgreSQL least-privilege roles, online SQLite WAL backups, and Wave 2 hardening
 - [Zero-Downtime Config Reload](docs/config-reload.md) — `SIGHUP` config and `token_file` credential rotation with in-flight snapshot pinning
 - [Controller-Proxied Node Authority](docs/node-authority-proxy.md) — execution nodes without direct PostgreSQL credentials via `/controller/v1/node-authority`
-- [Per-Project Collaboration Locking](docs/collaboration-locking.md) — project-scoped PostgreSQL advisory write locks and multi-project lock ordering
+- [Per-Project Collaboration Locking](https://github.com/Aias00/agent-task-orchestrator/blob/bf9bb704623c655814e430d8274da9eb89fec4bd/docs/collaboration-locking.md) — project-scoped PostgreSQL advisory write locks and multi-project lock ordering
 - [HTTP Observability](docs/observability.md) — authenticated Prometheus `/metrics` exposition and structured access logging
 - [MCP controller migration](docs/mcp-controller.md) — distributable client examples and qualification boundaries
-- [Agent Skill](skills/ato/SKILL.md) — MCP-first controller instructions and authorized CLI fallback
 
 ### Parent and child tasks
 

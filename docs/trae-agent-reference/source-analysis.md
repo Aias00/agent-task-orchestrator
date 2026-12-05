@@ -1,6 +1,6 @@
 # 固定源码分析
 
-[返回结论与能力矩阵](../trae-agent-reference-design.md)
+[返回结论与能力矩阵](https://github.com/Aias00/agent-task-orchestrator/blob/bf9bb704623c655814e430d8274da9eb89fec4bd/docs/trae-agent-reference-design.md)
 
 ## Trae Agent 从入口到结束
 

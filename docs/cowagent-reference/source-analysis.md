@@ -1,6 +1,6 @@
 # CowAgent 源码链路与 ATO 差距
 
-[返回主文档](../cowagent-reference-design.md) · [增量设计](design.md) · [实施与验收](acceptance.md)
+[返回主文档](https://github.com/Aias00/agent-task-orchestrator/blob/bf9bb704623c655814e430d8274da9eb89fec4bd/docs/cowagent-reference-design.md) · [增量设计](https://github.com/Aias00/agent-task-orchestrator/blob/bf9bb704623c655814e430d8274da9eb89fec4bd/docs/cowagent-reference/design.md) · [实施与验收](https://github.com/Aias00/agent-task-orchestrator/blob/bf9bb704623c655814e430d8274da9eb89fec4bd/docs/cowagent-reference/acceptance.md)
 
 ## 渠道进入模型及返回原渠道
 

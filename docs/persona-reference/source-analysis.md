@@ -1,6 +1,6 @@
 # Persona 固定源码分析
 
-[返回入口](../persona-reference-design.md)
+[返回入口](https://github.com/Aias00/agent-task-orchestrator/blob/bf9bb704623c655814e430d8274da9eb89fec4bd/docs/persona-reference-design.md)
 
 以下链路是固定提交的静态阅读结果。引擎类别、可调用接口和真实环境可用性分别记录。
 

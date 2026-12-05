@@ -1,6 +1,6 @@
 # 固定源码调用链
 
-[返回设计总览](../pentagi-reference-design.md)。下文的 PentAGI 链接固定到 `cffed9485aa1cca70762cd08a57ac62a80406258`，ATO 链接固定到 `a56573469b3941c542b9c48fa59f6cf5e97a74ec`。符号和行号用于定位源码行为。运行效果、吞吐、安全强度与真实 provider 行为均未验证。
+[返回设计总览](https://github.com/Aias00/agent-task-orchestrator/blob/bf9bb704623c655814e430d8274da9eb89fec4bd/docs/pentagi-reference-design.md)。下文的 PentAGI 链接固定到 `cffed9485aa1cca70762cd08a57ac62a80406258`，ATO 链接固定到 `a56573469b3941c542b9c48fa59f6cf5e97a74ec`。符号和行号用于定位源码行为。运行效果、吞吐、安全强度与真实 provider 行为均未验证。
 
 ## 1. 入口、决策与执行
 

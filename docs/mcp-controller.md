@@ -1,39 +1,17 @@
-# MCP-first ATO controllers
+# Configure an MCP controller
 
-The distributed [ATO skill](../skills/ato/SKILL.md) now prefers MCP for controller
-operations. It uses the existing API/MCP engine from baseline `9ab0bd5`; Worker and
-Reviewer execution remains native. No new provider, scheduler, poller or webhook
-was added. CLI and HTTP remain supported for operations and scripts.
+Use a private controller identity with the repository grants for its tasks. Start a local stdio service or connect to the deployed HTTP endpoint. Configure the client from the matching [controller templates](../skills/ato/templates). The service setup is in the [MCP operator guide](mcp-api.md).
 
-The [Observer execution policy](observer-execution-policy.md) makes timeout fields
-optional legacy metadata. MCP discovery exposes
-validation previews. Reconnect/rediscover tools after upgrading, inspect effective
-settings before submitting, and preserve exact historical retry arguments.
-This patch is not yet tested; qualification below describes prior revisions only.
+For DSH, merge the stdio or HTTP patch into the dedicated controller profile. The headless profile needs its credentials service enabled. Provision the template’s token reference in the private DSH credential store. The stdio patch forwards the token and selects the service state directories.
 
-Use the portable [setup/migration guide](../skills/ato/references/setup.md) for
-host prerequisites, local stdio and remote Streamable HTTP, per-client official
-sources (checked 2026-11-27), and future acceptance. The
-[contract reference](../skills/ato/references/controller.md) supplies exact tool
-arguments, envelopes, durable mutation recovery and authorized CLI mapping.
+The [intent journal](../skills/ato/scripts/dsh_intent.mjs) records the service, principal, operation and exact arguments before a mutation. Prepare the request in a directory owned by the controller with mode 0700. After a lost reply, retrieve the saved request with `show` and use its existing key on the same service. Node.js 22.13 or newer runs the helper.
 
-## Distributed artifacts
+```sh
+node dsh_intent.mjs --store "$intent_db" prepare "$service" "$principal" submit < args.json
+node dsh_intent.mjs --store "$intent_db" show "$request_id"
+```
 
-| Path under `skills/ato/` | Purpose |
-| --- | --- |
-| `SKILL.md` | Discover capability/aliases, submit once, inspect independent evidence, STOP/resume and route human input |
-| `references/controller.md` | Tool/response contract, private durable intents, ambiguity and CLI fallback |
-| `references/setup.md` | Client migration, official sources and future acceptance checklist |
-| `templates/controller-calls.example.json` | Observer-policy contract examples. Replace sample IDs, keys and specs before use. |
-| `templates/server-stdio.example.json` | Local bot-only principal, avoiding human credentials in the controller process |
-| `templates/server-http.example.json` | Host-only config with separate coordinator/human principals; never pass human token to clients |
-| `templates/codex-stdio.toml`, `templates/codex-http.toml` | Official-field Codex configuration examples |
-| `templates/cursor-stdio.json`, `templates/cursor-http.json` | Official-field Cursor agent configuration examples |
-| `templates/dsh-stdio.patch.yml`, `templates/dsh-http.patch.yml` | [DeepSeek Harness controller profile patches](../skills/ato/references/dsh-controller.md) |
-| `scripts/dsh_intent.mjs` | Private SQLite store for DSH mutation arguments, request keys and task IDs |
-
-`install.sh --skills-dir PATH` installs the Go binaries and copies the controller bundle. AGY secret injection and Grok Bot configuration are explicitly pending
-manual checks in setup.md, not speculative runnable JSON.
+Before putting a DSH controller into service, verify the worker cannot read a harmless sentinel beside its private intent store. Run the check with the deployed worker identity and sandbox. A controller on a separate device or OS account can provide this boundary.
 
 ## Qualification matrix
 
@@ -48,29 +26,3 @@ manual checks in setup.md, not speculative runnable JSON.
 | AGY controller | Official transport fields + installed help; manual setup checklist | Secure token reference/forwarding and actual connection not exercised |
 | Grok Bot (`https://x.ai/bot`) | Product-specific official docs; manual capability checklist | Exact ATO-compatible client config/auth, durable keys, network access and actual connection not established |
 | Native notification delivery | Existing origin-aware mechanisms preserved | New MCP/API task origin does not bind/wake a native session; polling is not push |
-
-## Operating boundaries
-
-Native `codex exec` defaults can reject mutation tools when approval policy is `never`.
-The isolated qualification used supported `--approve-for-me` automatic review with
-workspace-write sandboxing and temporary project trust; it did not bypass approvals.
-See the [exact scope and failed initial attempt](codex-mcp-validation.md).
-
-Controller credentials have read/control only. Human credentials stay in a
-separate human-controlled channel; `ato_answer` records only actual authorized
-input linked to the Task ID and question ID. `ato_accept` requires human scope.
-Recheck, cleanup, merge and deploy use separate operator interfaces. No secrets
-belong in specs, worker subprocesses or committed examples.
-
-An RPC timeout never proves a write failed. Persist each new operation key before
-sending, replay only that key and exact arguments, then poll fresh task facts.
-`REQUEST_UNRESOLVED` requires host reconciliation, even if a reserved task ID
-currently returns 404. Do not submit again through CLI or change principal/store
-on denial or ambiguity. CLI fallback requires both unavailable MCP and existing
-CLI authorization; explain the fallback and preserve task/evidence semantics.
-
-Future migration: choose an approved deployment and client version, provision
-aliases/credentials privately, import the bundle, verify discovery under read and
-control scopes, then authorize a synthetic lifecycle exercise including replay,
-STOP, resume and human routing. Keep existing task IDs/provenance and worker
-configuration. Record actual client/network evidence before claiming deployment.

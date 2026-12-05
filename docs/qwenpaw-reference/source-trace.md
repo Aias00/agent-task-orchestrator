@@ -1,6 +1,6 @@
 # QwenPaw 固定源码调用链
 
-[返回总览](../qwenpaw-reference-design.md) · [ATO 模块与契约](ato-design.md) · [实施与验收](rollout.md)
+[返回总览](https://github.com/Aias00/agent-task-orchestrator/blob/bf9bb704623c655814e430d8274da9eb89fec4bd/docs/qwenpaw-reference-design.md) · [ATO 模块与契约](https://github.com/Aias00/agent-task-orchestrator/blob/bf9bb704623c655814e430d8274da9eb89fec4bd/docs/qwenpaw-reference/ato-design.md) · [实施与验收](https://github.com/Aias00/agent-task-orchestrator/blob/bf9bb704623c655814e430d8274da9eb89fec4bd/docs/qwenpaw-reference/rollout.md)
 
 ## 证据口径
 

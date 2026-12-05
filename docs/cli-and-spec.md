@@ -82,44 +82,8 @@ arbitrary file reads, shell dispatch, accept, cleanup, merge, deploy or recheck.
 Recheck runs checks and remains outside API v1. Bot control and human question
 answer authority use separate credentials; all task access is repository-scoped.
 
-```json
-{
-  "schema_version": 1,
-  "repo": "/path/to/repo",
-  "base_ref": "HEAD",
-  "worker_contract": {
-    "objective": "Implement feature X with unit tests",
-    "scope": "Only files under src/ and tests/",
-    "authorization": "Local edits and test execution only",
-    "agent": {"kind": "codex"},
-    "sandbox": "workspace-write",
-    "max_attempts": 3,
-    "acceptance": [
-      {
-        "id": "unit-tests",
-        "kind": "command",
-        "description": "Test suite passes",
-        "checks": [["go", "test", "./..."]]
-      }
-    ]
-  },
-  "reviewer": {
-    "agent": {"kind": "codex"},
-    "max_review_rounds": 10
-  },
-  "guardrails": {
-    "protected_paths": ["README.md"],
-    "forbid_delete_paths": ["tests"]
-  },
-  "worktree": {
-    "shared_env_links": [".venv"]
-  }
-}
-```
+Start from the [standalone task](../examples/task-spec.json) or [joint review](../examples/joint-review.json) example. Validate the edited file with `ato project validate --repo PATH --spec FILE`.
 
-Supported worker kinds include `codex`, `claude`, `cursor`, `pi`, and [`dsh`](dsh-worker.md).
-Supported reviewer kinds are `codex`, `claude`, `agy`, and the opt-in
-[Codex ACP Reviewer](acpx-reviewer.md) (`codex_acpx`).
 For a Codex worker, an explicit `worker_contract.agent.model` or
 `worker_contract.model` takes precedence over the local
 `codex_worker_default_model` and the submitting Codex session model, in that
@@ -150,15 +114,7 @@ Validation reports the effective option. For enabled tasks, status and trace
 report the verified product, source run and publication receipt. See
 [host Git finalization](host-git-finalization.md).
 
-For new specs, omit `timeout_seconds` on the worker and any reviewer.
-Validation and fresh execution status show `execution_policy: "observer_only"`
-and `execution_deadline: null`. Resume uses the existing task and worktree.
-The deprecated `--timeout-seconds` option can be retained by older clients as
-metadata. The run history and trace preserve the frozen value and its source
-when present. A historical `repeated_worker_timeout` still summarizes two or
-more consecutive settled worker runs with the same recorded timeout. A new
-run uses the Observer policy regardless of the frozen value.
-[Observer execution policy](observer-execution-policy.md)
+Omit legacy timeout metadata on new runs. Inspect historical values in `ato status TASK_ID --check-history`. [Observer execution policy](observer-execution-policy.md)
 
 The `pi` worker runs `pi --mode json --print` under the [outer sandbox](ubuntu.md) with `pi-path-guard.mjs` (see [internal/provider/assets/pi-path-guard.mjs](../internal/provider/assets/pi-path-guard.mjs)).
 
@@ -183,60 +139,9 @@ valid worker result JSON object, optionally enclosed in a single JSON code fence
 
 ## Rework, retries, and no progress
 
-`reviewer.max_review_rounds` defaults to **10** (integer range **1..50**), including
-reviewers selected with `ato agent reviewer`. This limits review turns, including
-the initial review. A `request_changes` verdict continues normal rework while
-progress is made; reaching the limit blocks with `REVIEW_CHANGES_REQUESTED`.
-Previous blocker findings are supplied to the next reviewer turn.
+Inspect `stage` and `criterion_evidence` in `ato status TASK_ID` to see which failure budget or review limit stopped a run. For `REPEATED_NO_PROGRESS`, inspect the repeated findings before resuming. For `CHECKS_FAILED`, correct the cause and run `ato project recheck TASK_ID`.
 
-`worker_contract.max_attempts` (default 3) caps execution failures separately from
-review rework. Only a failed worker execution increments `execution_failures`;
-exhaustion blocks with `WORKER_FAILED`. Guardrail and independent check failures
-use a separate `verification_failures` repair counter with the same cap, reset
-once both pass and execution advances to review. Normal review rework consumes
-neither failure budget. Exhausted command checks and failed rechecks settle as
-`blocked` with reason `CHECKS_FAILED`. Status keeps the product, latest receipts,
-and a recovery command. The existing failure notification policy applies.
-
-Set `worker_contract.verification_policy` to `fingerprint_v1` when freezing a task
-to enable one automatic rework per verification fingerprint across resumes.
-The current run must also have remaining `verification_failures` capacity.
-`observe_v1` shows attribution and records dispositions while using the existing
-retry rules. Omitting the field has the same behavior and preserves the
-original canonical document and digest.
-
-Under `fingerprint_v1`, a structured launch failure from the execution host,
-such as a missing check command on its PATH, blocks with
-`VERIFICATION_ENVIRONMENT`. Restore the prerequisite and use `recheck` on the
-retained candidate. These rechecks count separately from worker rework.
-An ambiguous invocation can run one auxiliary probe of the same frozen argv
-on the candidate. The original receipt determines the acceptance result.
-
-Optional `worker_contract.max_no_progress_rounds` defaults at runtime to **2**
-(integer range **1..10**). Omission adds no field to the normalized contract,
-preserving the existing canonical spec and digest. The first failure or blocker
-round establishes a baseline (streak 0). Consecutive identical execution, check,
-or guardrail failures on an unchanged tree increase the streak. Review rework
-also increases it when all previous blockers remain, even if the tree changed;
-blockers are matched by file, category, and case/whitespace-normalized title.
-Resolving a previous blocker resets the review streak. At streak 1, worker
-feedback warns about the repeated issue. At the configured limit the run pauses
-with `status=blocked`, `reason=REPEATED_NO_PROGRESS`, an actionable next step, a
-trace event, and a failure notice. If command checks reach their repair cap on
-the same turn, they settle with `CHECKS_FAILED`. Inspect the issue before resuming.
-
-`stage` exposes the category (`implement`, `execution_failure`, `review_rework`,
-`verification_repair`, `verification_environment`, or `repeated_no_progress`), monotonic `turn`/`attempts`,
-independent counters and limits, `progress_made`, `repeated_kind`, and
-`repeated_items`. Runtime directories use `attempt-{turn}` across all cycles.
-Watchdog's advisory `EXECUTION_FAILURE_RETRY` signals repeated execution failures;
-healthy review rework produces no failure alert. `REPEATED_NO_PROGRESS` signals a
-repeat from streak 1 or a run paused for that reason. `UNHANDLED_FAILURE` includes
-the failure category. Watchdog does not itself stop or resume execution.
-
-Once a terminal task has a matching successful sample and no active or pending
-alerts, Watchdog reports `state="settled"`. Cached settled samples stay settled
-even after the 180-second freshness window; changed tasks require a new sample.
+Set `worker_contract.verification_policy` to `fingerprint_v1` to limit automatic rework for the same verification failure across resumes. For `VERIFICATION_ENVIRONMENT`, restore the missing prerequisite on the execution host and recheck the retained candidate.
 
 ## Worker validation scope
 
@@ -299,40 +204,7 @@ the attribution, responsible party, basis, and available receipt references.
 recheck references. The execution host owns the ledger. Cluster status can
 display the last reported ledger from the controller's status snapshot.
 
-Use a manual item for a result that must come from another platform. In this
-example, `completed` describes execution and Ubuntu still needs verification.
-
-```json
-{
-  "status": "completed",
-  "criterion_evidence": [
-    {
-      "criterion_id": "macos",
-      "kind": "command",
-      "description": "Run the local macOS suite",
-      "state": "passed",
-      "reason": null,
-      "evidence": {
-        "source": "host_check",
-        "state": "passed",
-        "receipt_id": "<receipt hash>",
-        "run_id": "<run ID>",
-        "attempt": 1,
-        "product_id": "<product ID>",
-        "base_commit": "<base commit>"
-      }
-    },
-    {
-      "criterion_id": "ubuntu",
-      "kind": "manual",
-      "description": "Verify the suite on Ubuntu",
-      "state": "pending",
-      "reason": "no_evidence",
-      "evidence": null
-    }
-  ]
-}
-```
+Use a manual item for a result that must come from another platform. Inspect that item’s evidence before recording acceptance. The [snapshot-mismatch fixture](../testdata/compat/presentation/criterion_snapshot_mismatch.json) exercises an older receipt against a changed product.
 
 `checks` continues to show the latest recorded verification round.
 `ato status TASK_ID --check-history` adds `check_history` with criterion states
@@ -371,8 +243,7 @@ the returned `data.task_id`. In the AGY-origin session, run
 `ato list --repo PATH`. For synchronous use, add `--foreground` to submission.
 The CLI exit code and JSON `ok` describe the command itself. The Task result
 appears in `data.status`. AGY-origin tasks report
-`completion_notification.state: unsupported`. See the
-[delivery architecture](architecture.md#origin-session-delivery).
+`completion_notification.state: unsupported`.
 
 
 ## Joint-review configuration and history
@@ -406,20 +277,12 @@ member's history for a panel. For cross-review responses, read
 `revised_assessments` on the member summary or `assessments` on the member's
 `revised_findings` page. Historical receipts may lack assessments.
 
-`reviewer` accepts either the existing single `agent` configuration or a panel
-with 2–8 uniquely named `members`; these forms cannot be mixed. See
-[the design and implementation mapping](joint-review.md) and
-[the complete example](../examples/joint-review.json). All members are mandatory,
-execute sequentially and use `policy: "all"`. Shared and member checklists both
-apply. `max_review_rounds` counts full panel rounds (default 10, range 1..50).
-Each member retains the ordinary reviewer kind/model/effort/session validation.
-Each member runs under the Observer execution policy.
+Use the [panel spec](../examples/joint-review.json) to configure mandatory reviewers.
 
 Set `reviewer.cross_review: true` with one AGY member and one native Codex CLI
 member to exchange findings and collect revised verdicts on the same product.
 The two initial reviews and two responses count as one round. See the
-[AGY + Codex specification](../examples/cross-review.json) and
-[exchange rules](joint-review.md#agy-与-codex-双向回应).
+[AGY + Codex specification](../examples/cross-review.json).
 
 `status.review` keeps its single-reviewer shape. Panels use `review_panel`, with
 configuration, legacy timeout metadata, member states, current member, group verdict and
@@ -461,9 +324,6 @@ panel requires `--reviewer-id ID`; it cannot silently become a single reviewer.
 Updates require idle state and revision/worktree fencing and revalidate the entire
 configuration. A changed completed task becomes `REVIEW_REQUIRED`. Member addition
 or removal belongs in a new task spec. Full recheck invokes the whole panel.
-
-The implementation is present in source; tests and deployment await separate
-user authorization. See [the pending acceptance report](joint-review-implementation.md).
 
 ## Runtime controls and worker evidence
 

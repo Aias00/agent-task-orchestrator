@@ -822,7 +822,7 @@
         "mcp": "ato_action_items"
       },
       "source": [
-        "docs/reference-upgrade-plan.md::UP-09"
+        "https://github.com/Aias00/agent-task-orchestrator/blob/bf9bb704623c655814e430d8274da9eb89fec4bd/docs/reference-upgrade-plan.md#L167"
       ],
       "go_target": "internal/ports.ActionItemsReader.ActionItems",
       "owner": "presentation",
@@ -968,7 +968,7 @@
         "mcp": "ato_decision_receipt"
       },
       "source": [
-        "docs/reference-upgrade-plan.md::UP-05"
+        "https://github.com/Aias00/agent-task-orchestrator/blob/bf9bb704623c655814e430d8274da9eb89fec4bd/docs/reference-upgrade-plan.md#L121"
       ],
       "go_target": "internal/ports.TaskQueries.DecisionReceipt",
       "owner": "runtime",

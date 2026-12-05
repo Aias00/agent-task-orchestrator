@@ -28,6 +28,9 @@ PostgreSQL 共用存储实现和授权语义。仓库快照及历史预览清理
 
 ## 升级协作库
 
+PostgreSQL processes that still use the legacy metadata-row-only write path
+need to be stopped before starting writers that use project advisory locks.
+
 协作 schema 版本 4 支持事项工作台、项目资源、团队工作流、触发器及 VCS 台账。
 版本 1 至 3 均需执行显式迁移。本机执行
 `ato project migrate --confirm`，控制端执行
