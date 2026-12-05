@@ -109,3 +109,15 @@ test('Inbox guards roots, children and pending acceptance across every grouping 
    snapshot.groups[0].root = root;
    assert.deepEqual(ids(visibleGroups(snapshot, 'inbox')[0].cards), ['child']);
 });
+
+test('project and responsible ordering use actual card data, put missing values last and stay local', () => {
+   const card = (task_id, project_id, responsible) => ({ task_id, title: task_id, project_id, responsible });
+   const cards = [card('A', undefined, 'agent'), card('B', 'zeta', null), card('C', 'alpha', 'operator')];
+   const lanes = cards.map(root => ({ root, kind: 'standalone', cards: [root] }));
+   for (const [sort, ids] of [['project', ['C', 'B', 'A']], ['responsible', ['A', 'C', 'B']]]) {
+      const display = { ...defaultBrowserDisplay('board'), sort };
+      assert.deepEqual(displayPage(lanes, display, false, undefined, 'en').cards.map(card => card.task_id), ids);
+      assert.equal(namedDisplay(display), undefined);
+      assert.equal(readDisplays({ getItem: () => JSON.stringify({ board: display }) }).board.sort, sort);
+   }
+});

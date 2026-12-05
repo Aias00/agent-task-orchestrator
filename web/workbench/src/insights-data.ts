@@ -67,9 +67,17 @@ export function saveView(project: string, name: string, view: View, filters: Fil
    } };
 }
 
-export function cardOrder(a: Card, b: Card, sort: DisplayPreferences['sort']) {
+export function cardOrder(a: Card, b: Card, sort: DisplayPreferences['sort'] | 'project' | 'responsible', locale = 'zh-CN') {
    const byID = () => a.task_id.localeCompare(b.task_id);
-   if (sort === 'title') return a.title.localeCompare(b.title, 'zh-CN') || byID();
+   if (sort === 'project' || sort === 'responsible') {
+      const field = sort === 'project' ? 'project_id' : 'responsible';
+      const left = a[field] ?? '';
+      const right = b[field] ?? '';
+      if (left && !right) return -1;
+      if (!left && right) return 1;
+      return left.localeCompare(right, locale) || a.title.localeCompare(b.title, locale) || byID();
+   }
+   if (sort === 'title') return a.title.localeCompare(b.title, locale) || byID();
    if (sort === 'recent') {
       const observed = (card: Card) => Date.parse(card.last_observed_at ?? '') || 0;
       return observed(b) - observed(a) || byID();

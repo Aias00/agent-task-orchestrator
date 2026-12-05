@@ -8,9 +8,9 @@ interface DisplaySection {
    cards: Card[];
 }
 
-export function displayPage(groups: Lane[], display: BrowserDisplay, inbox: boolean, selectedPhase?: string) {
+export function displayPage(groups: Lane[], display: BrowserDisplay, inbox: boolean, selectedPhase?: string, locale = 'zh-CN') {
    const { group_by, sort, hide_passed, show_children } = display;
-   const compare = (a: Card, b: Card) => cardOrder(a, b, sort);
+   const compare = (a: Card, b: Card) => cardOrder(a, b, sort, locale);
    const collapsePassed = hide_passed && !inbox && !selectedPhase;
    const showMembers = inbox || show_children;
    const ordered = [...groups].sort((a, b) => compare(a.root, b.root));

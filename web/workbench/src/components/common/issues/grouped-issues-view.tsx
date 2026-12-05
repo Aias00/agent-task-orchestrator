@@ -55,12 +55,12 @@ export function GroupedIssuesView({ groups, projects, display, selectedPhase, in
    onMembers: (root: string, next?: string) => void;
    memberPage?: { root: string; loading: boolean; error?: Notice };
 }) {
-   const { t, formatNotice } = useLocale();
+   const { t, locale, formatNotice } = useLocale();
    const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
    const { group_by, layout } = display;
    const board = layout === 'board';
    const flat = group_by === 'none';
-   const { cards: shown, sections, ordered, showMembers, parentSummaries, collapsedCount } = displayPage(groups, display, inbox, selectedPhase);
+   const { cards: shown, sections, ordered, showMembers, parentSummaries, collapsedCount } = displayPage(groups, display, inbox, selectedPhase, locale);
    const columns = boardColumns.map(([column, name]) => ({
       column, name: t(name), issues: shown.filter((card) => boardColumn(card) === column),
    }));

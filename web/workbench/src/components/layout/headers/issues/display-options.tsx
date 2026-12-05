@@ -70,6 +70,10 @@ export function DisplayOptions({ collection, phaseFiltered, children }: {
                   <option value="authority">{t('serverOrder')}</option>
                   <option value="title">{t('taskTitle')}</option>
                   <option value="recent">{t('lastObserved')}</option>
+                  <optgroup label={t('thisBrowser')}>
+                     <option value="project">{t('project')}</option>
+                     <option value="responsible">{t('responsible')}</option>
+                  </optgroup>
                </select>
             </label>
          </div>

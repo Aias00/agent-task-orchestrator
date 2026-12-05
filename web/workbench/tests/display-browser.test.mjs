@@ -180,10 +180,14 @@ test('packaged Display controls work with passwordless reads and the existing na
       await menu.getByRole('button', { name: 'Run ID' }).click();
       await menu.getByLabel('Group by', { exact: true }).selectOption('responsible');
       const save = menu.getByRole('button', { name: 'Save current view as new' });
-      await menu.getByText('Choose no grouping or parent task grouping to save this view.').waitFor();
+      await menu.getByText(/To save a named view, choose a shared grouping and sort order/).waitFor();
       assert.equal(await save.isDisabled(), true);
       assert.deepEqual(writes, []);
+      const sorting = menu.getByLabel('Sort current page', { exact: true });
+      await sorting.selectOption('project');
       await menu.getByLabel('Group by', { exact: true }).selectOption('parent');
+      assert.equal(await save.isDisabled(), true);
+      await sorting.selectOption('authority');
       await save.click();
       await menu.getByText('Saved revision 1', { exact: false }).waitFor();
       assert.deepEqual(writes, [{ path: '/local/workbench/api/v1/projects/' + alpha + '/views', view: {

@@ -288,7 +288,7 @@ export const messages = {
    thisBrowser: ['This browser only', '仅当前浏览器'],
    phaseFilterVisibility: ['The phase filter takes precedence.', '阶段筛选优先。'],
    resetDisplay: ['Reset display', '重置显示'],
-   savedViewGrouping: ['Choose no grouping or parent task grouping to save this view.', '选择无分组或按父任务分组后，即可保存视图。'],
+   savedViewGrouping: ['To save a named view, choose a shared grouping and sort order. Project and responsible party are browser-only options.', '要保存命名视图，请选用可共享的分组和排序。按项目、责任方分组或排序仅保存在此浏览器。'],
    refresh: ['Refresh', '刷新'],
    viewsLoadFailed: ['Could not load saved views', '视图读取失败'],
    saveViewFailed: ['Could not save view', '保存失败'],
