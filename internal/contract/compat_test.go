@@ -165,7 +165,7 @@ func (f fixtureExec) Run(_ context.Context, request ports.ExecRequest, _ ports.E
 		output = "false\n" + f.common + "\n"
 	case slices.Contains(request.Argv, "worktree"):
 		output = "worktree " + f.root + "\x00\x00"
-	case slices.Contains(request.Argv, string(fixtureBase)+"^{commit}"):
+	case slices.Contains(request.Argv, string(fixtureBase)+"^{commit}"), slices.Contains(request.Argv, "HEAD^{commit}"):
 		output = string(fixtureBase) + "\n"
 	case slices.Contains(request.Argv, string(fixtureBase)+"^{tree}"):
 		output = string(fixtureTree) + "\n"
@@ -562,5 +562,32 @@ func TestParentAcceptanceCoverageFreezesExplicitReferences(t *testing.T) {
 	parentCriterion["covers_parent"] = []string{"parent-proof"}
 	if _, err := codec.NormalizeTask(t.Context(), request(root)); err == nil {
 		t.Fatal("accepted parent coverage on a standalone task")
+	}
+}
+
+func TestDistributedTaskSpecExamples(t *testing.T) {
+	codec, repo := fixtureCodec(t)
+	for _, tc := range []struct {
+		path  string
+		alias ports.RepoAlias
+	}{
+		{path: "examples/task-spec.json"},
+		{path: "examples/joint-review.json"},
+		{path: "examples/cross-review.json"},
+		{path: "skills/ato/templates/joint-review-spec.example.json", alias: "demo"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Join("..", "..", tc.path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = codec.NormalizeTask(t.Context(), ports.SpecNormalization{
+				Source:     ports.SpecSource{RawSpec: data, RepoAlias: tc.alias, SpecDirectory: repo.Root},
+				Repository: repo,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
