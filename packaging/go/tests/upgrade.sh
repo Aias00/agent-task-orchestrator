@@ -173,7 +173,7 @@ SH
 cat > "$root/shims/cp" <<'SH'
 #!/usr/bin/env bash
 set -eu
-if [[ ${FAULT:-} == skill-stage && "$*" == *'/new/SKILL.md' ]]; then exit 1; fi
+if [[ ${FAULT:-} == skill-stage && "$*" == *'/new/templates' ]]; then exit 1; fi
 exec "$REAL_CP" "$@"
 SH
 cat > "$root/shims/go" <<'SH'
@@ -230,11 +230,13 @@ agent() {
 skill_destination() {
     mkdir -p "$CASE/skills/ato/scripts"
     printf 'old skill\n' > "$CASE/skills/ato/SKILL.md"
+    mkdir -p "$CASE/skills/ato/references"
+    touch "$CASE/skills/ato/references/old.md"
     printf 'operator file\n' > "$CASE/skills/ato/custom"
     printf 'old script\n' > "$CASE/skills/ato/scripts/old"
 }
 old_skill() {
-    [[ $(cat "$CASE/skills/ato/SKILL.md") == 'old skill' &&
+    [[ $(cat "$CASE/skills/ato/SKILL.md") == 'old skill' && -f $CASE/skills/ato/references/old.md &&
        $(cat "$CASE/skills/ato/custom") == 'operator file' && -f $CASE/skills/ato/scripts/old ]]
 }
 
@@ -409,8 +411,27 @@ new_case skill-install Linux
 skill_destination
 source_install --skills-dir "$CASE/skills"
 pair new
-cmp "$repo/skills/ato/SKILL.md" "$CASE/skills/ato/SKILL.md"
+diff -r "$repo/skills/ato/templates" "$CASE/skills/ato/templates"
+diff -r "$repo/skills/ato/scripts" "$CASE/skills/ato/scripts"
+[[ ! -e $CASE/skills/ato/references/old.md ]]
 [[ $(cat "$CASE/skills/ato/custom") == 'operator file' && ! -e $CASE/skills/ato/scripts/old ]]
+clean
+new_case asset-only-upgrade Linux
+skill_destination
+assets=$CASE/assets
+mkdir -p "$assets/templates" "$assets/scripts"
+echo example > "$assets/templates/config"
+activate --skills-source "$assets" --skills-dir "$CASE/skills"
+cmp "$assets/templates/config" "$CASE/skills/ato/templates/config"
+[[ ! -e $CASE/skills/ato/SKILL.md && ! -e $CASE/skills/ato/references && -f $CASE/skills/ato/custom ]]
+clean
+new_case full-skill-install Linux
+mkdir -p "$assets/references"
+echo manifest > "$assets/SKILL.md"
+echo guide > "$assets/references/guide.md"
+activate --skills-source "$assets" --skills-dir "$CASE/skills"
+cmp "$assets/SKILL.md" "$CASE/skills/ato/SKILL.md"
+cmp "$assets/references/guide.md" "$CASE/skills/ato/references/guide.md"
 clean
 new_case skill-same-source Linux
 # A symlink to the source is a no-op for skill installation.
