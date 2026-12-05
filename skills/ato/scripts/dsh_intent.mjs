@@ -120,6 +120,7 @@ function run(argv) {
     let result;
     if (action === 'prepare') {
       const [service, principal, operation] = args;
+      requireValue(service.trim() !== '' && principal.trim() !== '', 'Expected service and principal identities');
       requireValue(
         operations.includes(operation) &&
           value &&

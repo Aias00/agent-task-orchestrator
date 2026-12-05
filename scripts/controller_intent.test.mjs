@@ -60,8 +60,12 @@ test('lost delivery and ambiguous errors persist until a success receipt', t => 
   assert.equal(record(null).outcome, 'resolved');
 });
 
-test('rejects duplicate JSON fields and a non-private intent directory', t => {
+test('rejects missing bindings, duplicate JSON fields and a non-private intent directory', t => {
   const { dir, run } = store(t);
+  for (const [service, principal] of [['', 'principal'], ['service', '  ']]) {
+    const result = run(['prepare', service, principal, 'submit'], '{}');
+    assert.match(result.stderr, /Expected service and principal/);
+  }
   const prepare = ['prepare', 'service', 'principal', 'submit'];
   assert.match(run(prepare, '{"spec":{"x":1,"x":2}}').stderr, /Duplicate JSON key/);
   chmodSync(dir, 0o755);
