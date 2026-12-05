@@ -75,7 +75,7 @@ func TestBoardObservationBatchFencesReplaysAndRetainsPhaseTime(t *testing.T) {
 }
 
 func TestBoardPostgresTaskLifecycleMigrationAndObservation(t *testing.T) {
-	s, ctx := testAuthority(t)
+	s, ctx := testAuthorityWithCapacity(t, 2)
 	const legacy = ports.TaskID("task-00000000000000000000000000000001")
 	const current = ports.TaskID("task-00000000000000000000000000000002")
 	must := func(err error) {

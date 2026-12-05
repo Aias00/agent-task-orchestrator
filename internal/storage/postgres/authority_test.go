@@ -32,6 +32,11 @@ func (fixtureCodec) CanonicalJSON(d ports.JSONDocument) ([]byte, error) {
 
 func testAuthority(t *testing.T) (*Store, context.Context) {
 	t.Helper()
+	return testAuthorityWithCapacity(t, 1)
+}
+
+func testAuthorityWithCapacity(t *testing.T, capacity int) (*Store, context.Context) {
+	t.Helper()
 	initDB, e := exec.LookPath("initdb")
 	if e != nil {
 		t.Skip("isolated PostgreSQL fixture requires initdb")
@@ -83,7 +88,7 @@ func testAuthority(t *testing.T) (*Store, context.Context) {
 	}
 	t.Cleanup(pool.Close)
 	token := record.Digest([]byte("synthetic-node-token"))
-	node := NodeConfig{Capacity: 1, Repositories: []ports.RepoAlias{"fixture"}, TokenSHA: token}
+	node := NodeConfig{Capacity: capacity, Repositories: []ports.RepoAlias{"fixture"}, TokenSHA: token}
 	nodes := map[ports.NodeID]NodeConfig{"node": node}
 	policy, e := record.JSON(map[string]any{"nodes": nodes})
 	if e != nil {
@@ -99,7 +104,7 @@ func testAuthority(t *testing.T) (*Store, context.Context) {
 		t.Fatal(e)
 	}
 	now := time.Now()
-	observation := ports.NodeObservation{Binding: ports.NodeBinding{Cluster: "fixture", Node: "node", Instance: "fixture-node"}, Capacity: 1,
+	observation := ports.NodeObservation{Binding: ports.NodeBinding{Cluster: "fixture", Node: "node", Instance: "fixture-node"}, Capacity: capacity,
 		Repositories: node.Repositories, ObservedAt: &now}
 	if e = s.BindNodeHeartbeat(ctx, observation, []ports.Repository{{Alias: "fixture", Root: "/fixture", Key: "/fixture/.git"}}, token); e != nil {
 		t.Fatal(e)
