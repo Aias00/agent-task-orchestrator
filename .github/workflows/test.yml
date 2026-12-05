@@ -29,7 +29,7 @@ jobs:
       - name: Check Git-tracked paths for private runtime artifacts
         run: |
           node scripts/check_tracked_artifacts.mjs
-          node --test scripts/check_tracked_artifacts.test.mjs
+          node --test scripts/check_tracked_artifacts.test.mjs scripts/controller_intent.test.mjs
       - name: Verify isolated installer handover and rollback
         run: bash packaging/go/tests/upgrade.sh
       - name: Rehearse release packaging and publication with local fixtures

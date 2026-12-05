@@ -36,7 +36,9 @@ function record(db, row, receipt) {
   }
   requireValue(
     receipt &&
-      Object.keys(receipt).sort().join(',') === 'data,error,ok,schema_version' &&
+      Object.keys(receipt).every(key => ['data', 'error', 'ok', 'schema_version', 'ingress_id', 'ingress_state'].includes(key)) &&
+      (!Object.hasOwn(receipt, 'ingress_id') || (typeof receipt.ingress_id === 'string' && /^ingress-[a-f0-9]{32}$/.test(receipt.ingress_id))) &&
+      (!Object.hasOwn(receipt, 'ingress_state') || (receipt.ingress_id && receipt.ingress_state === 'unconfirmed')) &&
       receipt.schema_version === 1,
     'Expected a schema_version 1 envelope',
   );
