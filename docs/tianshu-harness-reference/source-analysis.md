@@ -1,6 +1,6 @@
 # 固定源码证据与能力矩阵
 
-[返回设计总览](../tianshu-harness-reference-design.md)
+[返回设计总览](https://github.com/Aias00/agent-task-orchestrator/blob/bf9bb704623c655814e430d8274da9eb89fec4bd/docs/tianshu-harness-reference-design.md)
 
 ## Tianshu 的 CVM 如何运行
 

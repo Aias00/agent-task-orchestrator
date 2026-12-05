@@ -102,6 +102,6 @@ interoperability. Actual Codex, Cursor, AGY and Grok Bot integration was not
 exercised. AGY secret injection and Grok Bot's exact ATO-compatible client/auth
 capabilities remain pending. Public networking, TLS/proxy behavior, deployment
 load, other platforms/dependency versions, real provider execution and OS/power
-crash recovery remain unqualified. Read the [migration checklist](../skills/ato/references/setup.md)
+crash recovery remain unqualified. Read the [migration checklist](https://github.com/Aias00/agent-task-orchestrator/blob/bf9bb704623c655814e430d8274da9eb89fec4bd/skills/ato/references/setup.md)
 before a separately authorized client/host rollout. MCP/API submissions still do
 not bind or wake native conversations; MCP polling is not push delivery.

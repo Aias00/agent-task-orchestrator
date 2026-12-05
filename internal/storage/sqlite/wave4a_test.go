@@ -182,7 +182,7 @@ func TestOpenArchiveLocalSupportsCurrentAndLegacySchemas(t *testing.T) {
 	}
 	defer raw.Close()
 
-	for _, ver := range []int{ports.LocalSchemaVersion, 7, 6, 5} {
+	for ver := 5; ver <= ports.LocalSchemaVersion; ver++ {
 		if _, err := raw.ExecContext(ctx, "PRAGMA user_version="+strconv.Itoa(ver)); err != nil {
 			t.Fatal(err)
 		}
@@ -206,6 +206,15 @@ func TestOpenArchiveLocalSupportsCurrentAndLegacySchemas(t *testing.T) {
 }
 
 func TestDrainLegacyLocalUpgradesV6AndRollsBackToV6(t *testing.T) {
+	for _, source := range []int{7, ports.LocalSchemaVersion} {
+		t.Run(strconv.Itoa(source), func(t *testing.T) {
+			checkNotificationRollback(t, source)
+		})
+	}
+}
+
+func checkNotificationRollback(t *testing.T, source int) {
+	t.Helper()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "ato.db")
 	if err := InitializeLocal(ctx, path); err != nil {
@@ -229,7 +238,7 @@ func TestDrainLegacyLocalUpgradesV6AndRollsBackToV6(t *testing.T) {
 		t.Fatalf("schema=%d err=%v, want 6", schema, err)
 	}
 	if ver, err := MigrateLocal(ctx, path, ports.NotificationUpgrade); err != nil || ver != ports.LocalSchemaVersion {
-		t.Fatalf("upgrade from v6 failed: ver=%d err=%v", ver, err)
+		t.Fatalf("migrate from v6: got %d, want %d: %v", ver, ports.LocalSchemaVersion, err)
 	}
 
 	// Seed notification_outbox pending, uncertain, and sent rows.
@@ -244,10 +253,13 @@ func TestDrainLegacyLocalUpgradesV6AndRollsBackToV6(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Roll back to v6 (idempotent on second call).
+	// Exercise the historical and current schema markers on the same outbox layout.
+	if _, err := raw.ExecContext(ctx, "PRAGMA user_version="+strconv.Itoa(source)); err != nil {
+		t.Fatal(err)
+	}
 	ver, err := MigrateLocal(ctx, path, ports.NotificationRollback)
 	if err != nil || ver != 6 {
-		t.Fatalf("rollback to v6 failed: ver=%d err=%v", ver, err)
+		t.Fatalf("rollback from v%d: got %d, want 6: %v", source, ver, err)
 	}
 	if ver2, err := MigrateLocal(ctx, path, ports.NotificationRollback); err != nil || ver2 != 6 {
 		t.Fatalf("idempotent rollback at v6 failed: ver=%d err=%v", ver2, err)
@@ -259,7 +271,7 @@ func TestDrainLegacyLocalUpgradesV6AndRollsBackToV6(t *testing.T) {
 	// Legacy insert trigger preserved for v6.
 	var trigCount int
 	if err := raw.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema WHERE type='trigger' AND name='notifications_legacy_insert'").Scan(&trigCount); err != nil || trigCount != 1 {
-		t.Fatalf("notifications_legacy_insert trigger dropped on rollback to v6: count=%d err=%v", trigCount, err)
+		t.Fatalf("notifications_legacy_insert trigger count after rollback: %d (%v)", trigCount, err)
 	}
 
 	// Outbox pending cancelled; uncertain and sent preserved.

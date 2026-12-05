@@ -1,6 +1,6 @@
 # Raven 固定源码分析
 
-[返回主文档](../raven-reference-design.md) · [ATO 增量契约](ato-design.md)
+[返回主文档](https://github.com/Aias00/agent-task-orchestrator/blob/bf9bb704623c655814e430d8274da9eb89fec4bd/docs/raven-reference-design.md) · [ATO 增量契约](https://github.com/Aias00/agent-task-orchestrator/blob/bf9bb704623c655814e430d8274da9eb89fec4bd/docs/raven-reference/ato-design.md)
 
 **证据范围。** 固定本地 checkout 为稀疏检出。引用的已取得文件逐一与 Git blob 对照，树外和未取回正文的条目单独说明。下文的源码事实指固定版本内可追踪的分支和数据写入。设计判断是基于这些分支的推断。维护者记录和 benchmark 数字属于作者声明。端到端运行、断电恢复、供应商适配和真实环境效果属于未验证。入口与重点模块以本地固定 Git 对象核对，Raven 未安装、导入或执行。
 

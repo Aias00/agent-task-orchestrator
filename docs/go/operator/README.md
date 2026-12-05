@@ -71,4 +71,4 @@ DSH parent exceptions are available to the original registered MCP controller
 as soon as its authority commits the checkpoint. They stay readable across MCP
 disconnects and Observer outages. The DSH controller can use a recurring
 reminder targeted at the original conversation to poll after a DSH restart.
-[DSH session registration and polling](../../../skills/ato/references/dsh-controller.md#receive-parent-exceptions-in-the-controller-session)
+Register the native conversation ID as `dsh_session_id` on its dedicated MCP principal before submitting the parent. Keep that principal’s credential private to that conversation. After reconnecting with the same principal, read `parent_exception_inbox` in the parent status.

@@ -627,8 +627,13 @@ if [[ -n $skills_dir ]]; then
         case $skill_target/ in "$bindir/"*) die 'skill destination must be outside the launcher directory' ;; esac
         case $bindir/ in "$skill_target/"*) die 'launcher directory must be outside the skill destination' ;; esac
         [[ ! -L $skill_target && ( ! -e $skill_target || -d $skill_target ) ]] || die "unsafe skill destination: $skill_target"
-        [[ -f $skill_source/SKILL.md ]] || die 'skill source is missing SKILL.md'
-        for item in references templates scripts; do
+        skill_items=(templates scripts)
+        if [[ -e $skill_source/SKILL.md || -L $skill_source/SKILL.md || -e $skill_source/references || -L $skill_source/references ]]; then
+            [[ -f $skill_source/SKILL.md && ! -L $skill_source/SKILL.md ]] || die 'invalid skill manifest'
+            [[ -d $skill_source/references && ! -L $skill_source/references ]] || die 'invalid skill references'
+            skill_items+=(SKILL.md references)
+        fi
+        for item in templates scripts; do
             [[ -d $skill_source/$item && ! -L $skill_source/$item ]] || die "skill source is missing $item"
         done
         skill_lock=$skills_dir/.ato-skill-upgrade.lock
@@ -638,11 +643,11 @@ if [[ -n $skills_dir ]]; then
             skill_had_old=1
             cp -pR "$skill_target" "$skill_lock/new"
         else mkdir "$skill_lock/new"; fi
-        for item in SKILL.md references templates scripts; do
-            rm -rf -- "$skill_lock/new/$item"
+        rm -rf -- "$skill_lock/new/SKILL.md" "$skill_lock/new/references" "$skill_lock/new/templates" "$skill_lock/new/scripts"
+        for item in "${skill_items[@]}"; do
             cp -pR "$skill_source/$item" "$skill_lock/new/$item"
+            find "$skill_lock/new/$item" -type f -exec chmod 0644 {} +
         done
-        find "$skill_lock/new/SKILL.md" "$skill_lock/new/references" "$skill_lock/new/templates" "$skill_lock/new/scripts" -type f -exec chmod 0644 {} +
         remember "skill backup: $skill_lock"
     fi
 fi

@@ -43,7 +43,7 @@ Starlette 0.52.1、Uvicorn 0.54.0、httpx2 2.16.2、AnyIO 4.16.0。
 
 ## 交付与静态核对
 
-详细文件对应见 [设计的实现映射](joint-review.md#实现映射2026-11-28)。
+详细文件对应见 [设计的实现映射](https://github.com/Aias00/agent-task-orchestrator/blob/bf9bb704623c655814e430d8274da9eb89fec4bd/docs/joint-review.md#实现映射2026-11-28)。
 
 - 配置：单 reviewer canonical 形态不增字段；panel 支持 2–8 位稳定 ID 成员、
   `all`、公共/成员 checklist、冻结设计文档。完整嵌套 schema 与 normalize 共用

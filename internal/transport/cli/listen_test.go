@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/testfixture/socketdir"
 )
 
 func TestNewHTTPServerTimeouts(t *testing.T) {
@@ -23,22 +25,7 @@ func TestNewHTTPServerTimeouts(t *testing.T) {
 }
 
 func TestServeRoleUnixSocketLeaseAndCleanup(t *testing.T) {
-	base, err := filepath.EvalSymlinks(os.TempDir())
-	if err != nil {
-		t.Fatalf("eval temp dir: %v", err)
-	}
-	dir, err := os.MkdirTemp(base, "ato-uds-")
-	if err != nil {
-		t.Fatalf("mkdir temp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	if err := os.Chmod(dir, 0700); err != nil {
-		t.Fatalf("chmod dir: %v", err)
-	}
-	sock := filepath.Join(dir, "s.sock")
-	if len(sock) > 103 {
-		t.Skipf("socket path too long for unix domain socket: %d", len(sock))
-	}
+	sock := filepath.Join(socketdir.New(t), "s.sock")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -62,6 +49,7 @@ func TestServeRoleUnixSocketLeaseAndCleanup(t *testing.T) {
 		Timeout: time.Second,
 	}
 	var resp *http.Response
+	var err error
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		resp, err = client.Get("http://unix/ping")

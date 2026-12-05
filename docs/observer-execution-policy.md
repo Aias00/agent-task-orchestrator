@@ -102,14 +102,6 @@ prerequisite migrations from older releases using the [runtime handover
 procedure](runtime-reliability.md#maintenance-and-controller-handover). This
 policy adds no database schema change and does not migrate frozen records.
 
-Sync the installed copy of `skills/ato/SKILL.md`,
-`skills/ato/references/controller.md`, `skills/ato/references/setup.md`,
-`skills/ato/references/dsh-controller.md`,
-`skills/ato/templates/controller-calls.example.json` and
-`skills/ato/templates/joint-review-spec.example.json` during that rollout.
-The repository changes themselves do not update running services, existing
-tasks, installed skills or credentials.
-
 ## Running-task notifications in the Go runtime
 
 With the Observer running and an eligible Codex origin, ATO sends one status

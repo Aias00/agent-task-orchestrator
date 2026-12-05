@@ -34,10 +34,14 @@ function record(db, row, receipt) {
     );
     return;
   }
+  const { ingress_id: ingress, ingress_state: state, ...body } = receipt;
+  const validIngress = ingress === undefined ||
+    (typeof ingress === 'string' && /^ingress-[a-f0-9]{32}$/.test(ingress));
   requireValue(
-    receipt &&
-      Object.keys(receipt).sort().join(',') === 'data,error,ok,schema_version' &&
-      receipt.schema_version === 1,
+    Object.keys(body).sort().join(',') === 'data,error,ok,schema_version' &&
+      body.schema_version === 1 &&
+      validIngress &&
+      (state === undefined || (ingress !== undefined && state === 'unconfirmed')),
     'Expected a schema_version 1 envelope',
   );
   let outcome,
@@ -118,6 +122,7 @@ function run(argv) {
     let result;
     if (action === 'prepare') {
       const [service, principal, operation] = args;
+      requireValue(service.trim() !== '' && principal.trim() !== '', 'Expected service and principal identities');
       requireValue(
         operations.includes(operation) &&
           value &&

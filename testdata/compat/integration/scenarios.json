@@ -1,5 +1,5 @@
 {
-  "source": "docs/go-rearchitecture-plan.md",
+  "source": "https://github.com/Aias00/agent-task-orchestrator/blob/bf9bb704623c655814e430d8274da9eb89fec4bd/docs/go-rearchitecture-plan.md",
   "cases": [
     {
       "id": "C01",

@@ -1,6 +1,6 @@
 # Prime Agent 固定源码调用链
 
-[返回主文档](../prime-agent-reference-design.md) · [ATO 契约与设计](contracts.md) · [路线与验收](delivery.md)
+[返回主文档](https://github.com/Aias00/agent-task-orchestrator/blob/bf9bb704623c655814e430d8274da9eb89fec4bd/docs/prime-agent-reference-design.md) · [ATO 契约与设计](https://github.com/Aias00/agent-task-orchestrator/blob/bf9bb704623c655814e430d8274da9eb89fec4bd/docs/prime-agent-reference/contracts.md) · [路线与验收](https://github.com/Aias00/agent-task-orchestrator/blob/bf9bb704623c655814e430d8274da9eb89fec4bd/docs/prime-agent-reference/delivery.md)
 
 参考版本为 [Prime Agent 546aacfa3ed50e89bea6bd535909b74f2eb2d189](https://github.com/PrimeIntellect-ai/prime-agent/commit/546aacfa3ed50e89bea6bd535909b74f2eb2d189)。下述范围覆盖 Rust CLI、agent loop、core、daemon、Python runtime 与内置 skills。本文以 daemon-backed 路径为主，另指出 print/daemonless 路径的不同。使用固定树读取实现。README 仅作为作者定义和风险声明，测试源码仅提供设计意图和覆盖线索。
 

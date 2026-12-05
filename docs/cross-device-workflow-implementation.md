@@ -12,7 +12,7 @@ Historical design or implementation record. The current execution contract is de
 
 2026-11-28，基线 `ccb4ab925fa40eb353093369aa2c0bef8534c673`。本报告是代码、测试源码和静态审查交付，**没有运行单测、集成、冒烟、测试构建、服务或真实 provider，没有部署或修改生产数据库**。双机实际执行、SQL 运行语义、传输和故障恢复仍待通知验证；不能把下述实现描述当成测试通过或生产验收。
 
-设计见 [cross-device-workflow.md](cross-device-workflow.md)。本机注册由主控独立负责，本任务未读取节点私密配置、执行 SSH、改路由、凭据或白名单，未合并 main、push 或发版。
+设计见 [cross-device-workflow.md](https://github.com/Aias00/agent-task-orchestrator/blob/bf9bb704623c655814e430d8274da9eb89fec4bd/docs/cross-device-workflow.md)。本机注册由主控独立负责，本任务未读取节点私密配置、执行 SSH、改路由、凭据或白名单，未合并 main、push 或发版。
 
 ## 已接通的链路
 

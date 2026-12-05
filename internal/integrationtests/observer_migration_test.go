@@ -225,8 +225,11 @@ func TestObserverSchemaQuarantineAndAttemptHistory(t *testing.T) {
 	must(t, db.QueryRowContext(f.ctx, "SELECT count(*) FROM notifications WHERE state IN ('pending','claimed')").Scan(&ready))
 	must(t, db.QueryRowContext(f.ctx, "SELECT json_extract(delivery_json,'$.attempt') FROM notifications WHERE id=?", n.ID).Scan(&attempt))
 	// Notification rollback targets schema 6 across subsequent local upgrades.
-	if version != 6 || ready != 0 || attempt != a.AttemptID {
-		t.Fatalf("rollback lost the attempt: schema=%d ready=%d attempt=%s", version, ready, attempt)
+	if version != 6 {
+		t.Fatalf("notification rollback schema = %d, want 6", version)
+	}
+	if ready != 0 || attempt != a.AttemptID {
+		t.Fatalf("rollback ready=%d attempt=%s, want 0 and %s", ready, attempt, a.AttemptID)
 	}
 	requireReply(t, maintenance(t, f.ctx, "system", "migrate", "--confirm"), "")
 	rows, err = f.store.NoticeHistory(f.ctx, taskOne)

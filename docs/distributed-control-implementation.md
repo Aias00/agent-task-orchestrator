@@ -10,7 +10,7 @@ Historical design or implementation record. The current execution contract is de
 
 状态：2026-11-28，**代码、文档及合成测试代码已实现，待用户通知执行测试**。本报告中的“静态审查”指源码/调用链/SQL/协议审查，不代表 PostgreSQL、进程竞态、TLS、SDK、真实设备或 provider 已通过验证。本轮没有运行测试、构建、数据库初始化、部署、真实 provider；没有修改真实任务、凭据、白名单或现有服务。
 
-目标来源：[已确认设计](distributed-control.md)。首版所有 worker、独立检查、单 reviewer 或联合 reviewer 均留在用户明确指定的同一执行节点。网络仅需可达的管理员配置 HTTP(S) 服务和可用 PostgreSQL；没有 Tailscale 依赖。
+目标来源：[已确认设计](https://github.com/Aias00/agent-task-orchestrator/blob/bf9bb704623c655814e430d8274da9eb89fec4bd/docs/distributed-control.md)。首版所有 worker、独立检查、单 reviewer 或联合 reviewer 均留在用户明确指定的同一执行节点。网络仅需可达的管理员配置 HTTP(S) 服务和可用 PostgreSQL；没有 Tailscale 依赖。
 
 ## 实现和验收映射
 

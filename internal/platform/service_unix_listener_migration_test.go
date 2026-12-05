@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/testfixture/socketdir"
 	"golang.org/x/sys/unix"
 )
 
@@ -30,19 +31,7 @@ func TestUnixListenerRejectsNonCanonicalAddress(t *testing.T) {
 
 func serviceSocketFixture(t *testing.T) string {
 	t.Helper()
-	base, err := filepath.EvalSymlinks(os.TempDir())
-	if err != nil || ValidateUnixSocketPath(filepath.Join(base, "ato-uds-0123456789", "http.sock")) != nil {
-		// The default per-user directory on macOS can exceed the socket path limit.
-		base, err = filepath.EvalSymlinks("/tmp")
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir, err := os.MkdirTemp(base, "ato-uds-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	dir := socketdir.New(t)
 	probe, err := net.Listen("unix", filepath.Join(dir, "probe"))
 	if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
 		t.Skipf("fixture cannot bind AF_UNIX: %v", err)
