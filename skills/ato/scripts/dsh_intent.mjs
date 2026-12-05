@@ -34,12 +34,14 @@ function record(db, row, receipt) {
     );
     return;
   }
+  const { ingress_id: ingress, ingress_state: state, ...body } = receipt;
+  const validIngress = ingress === undefined ||
+    (typeof ingress === 'string' && /^ingress-[a-f0-9]{32}$/.test(ingress));
   requireValue(
-    receipt &&
-      Object.keys(receipt).every(key => ['data', 'error', 'ok', 'schema_version', 'ingress_id', 'ingress_state'].includes(key)) &&
-      (!Object.hasOwn(receipt, 'ingress_id') || (typeof receipt.ingress_id === 'string' && /^ingress-[a-f0-9]{32}$/.test(receipt.ingress_id))) &&
-      (!Object.hasOwn(receipt, 'ingress_state') || (receipt.ingress_id && receipt.ingress_state === 'unconfirmed')) &&
-      receipt.schema_version === 1,
+    Object.keys(body).sort().join(',') === 'data,error,ok,schema_version' &&
+      body.schema_version === 1 &&
+      validIngress &&
+      (state === undefined || (ingress !== undefined && state === 'unconfirmed')),
     'Expected a schema_version 1 envelope',
   );
   let outcome,
