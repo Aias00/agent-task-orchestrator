@@ -6,7 +6,7 @@ import type { DisplayCollection } from '@/display-preferences';
 import HeaderNav from './header-nav';
 import HeaderOptions from './header-options';
 
-export default function Header({ title, filters, options, onFilter, onSort, onResetSort, sort, onRefresh, collection, displayContent, utility, children }: {
+export default function Header({ title, filters, options, onFilter, onSort, onResetSort, sort, onRefresh, collection, displayContent, insightsControl, utility, children }: {
    title: string;
    filters: Filters;
    options?: BoardPage['filters'];
@@ -17,6 +17,7 @@ export default function Header({ title, filters, options, onFilter, onSort, onRe
    onRefresh: () => void;
    collection?: DisplayCollection;
    displayContent?: React.ReactNode;
+   insightsControl?: React.ReactNode;
    utility?: React.ReactNode;
    children?: React.ReactNode;
 }) {
@@ -30,7 +31,7 @@ export default function Header({ title, filters, options, onFilter, onSort, onRe
             </Button>
          </HeaderNav>
          {children ?? (collection ? <HeaderOptions filters={filters} options={options} onFilter={onFilter} collection={collection}
-            sort={sort} onSort={onSort} onResetSort={onResetSort} displayContent={displayContent} utility={utility} /> :
+            sort={sort} onSort={onSort} onResetSort={onResetSort} displayContent={displayContent} insightsControl={insightsControl} utility={utility} /> :
             utility && <div className="w-full border-b px-3 py-1.5 sm:px-6">{utility}</div>)}
       </header>
    );

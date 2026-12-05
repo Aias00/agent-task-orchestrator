@@ -14,6 +14,8 @@
 
 向 API 前缀下的 `execution-board` 发 GET。可按 `project_id`、`display_phase`、`responsible`、`node`、`assigned_to_me`、`search` 筛选。`limit` 和 `member_limit` 默认 20，最高 50。根任务翻页把 `next_cursor` 作为 `cursor`，组内翻页改用 `root_task_id` 和 `next_member_cursor` 对应的 `member_cursor`。继续传入原筛选与页大小。筛选本人当前可答复问题及渲染角标均使用看板查询。
 
+可选的 `data.insights` 返回 `matching`、`standalone`、`inbox` 三组 `{display_phase, responsible, count}`。SQLite 和集群投影在应用授权与查询筛选后、根任务和成员分页前按任务 ID 去重。`root_task_id` 将聚合限定在对应根任务组。仅当父任务本身匹配时才计入父任务，符合条件的子任务和最终验收分别计数。`standalone` 仅计无项目归属的独立任务。`inbox` 仅计具有当前授权可答复问题的任务，人工验收不计入。该字段随原有 ETag 更新，空数组表示该集合零匹配，旧服务可以省略统计字段。`unknown` 阶段保留可见任务的观测缺口。
+
 首次读取保存 `ETag`，同一查询轮询携带 `If-None-Match`。304 时复用已有数据。200 响应的 `data.snapshot_sequence` 用于丢弃较早开始的并发请求返回的快照。授权或筛选变化后重新读取第一页。查看问题正文时读取对应任务的 `inbox`，通过父任务查看成员时附 `child_task_id`。写请求携带 `Idempotency-Key`，普通问题答复同时提交当前 `occurrence_id`。人工验收仍在原工作台或 CLI 办理。
 
 搜索覆盖当前授权任务摘要，可用 `task:`、`run:`、`product:`、`error:` 限定字段。历史运行可从目标任务详情打开。列表和看板共用排序选择。创建和更新时间支持 `sort=created_desc`、`created_asc`、`updated_desc`、`updated_asc`，挂载路径、详情深链和项目个人视图可以保存排序。标题、最近观测、项目、责任方只重排当前页，项目和责任方排序仅保存在浏览器。独立任务页按时间排序时加 `standalone_only=true`，在分页前选取未关联项目的独立任务。

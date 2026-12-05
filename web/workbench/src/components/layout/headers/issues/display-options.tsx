@@ -23,12 +23,12 @@ export function LayoutShortcuts({ collection }: { collection: DisplayCollection 
    </Tabs>;
 }
 
-export function SortOptions({ sort, onSort }: { sort: BoardSort; onSort: (sort: BoardSort) => void }) {
+export function SortOptions({ sort, onSort, label }: { sort: BoardSort; onSort: (sort: BoardSort) => void; label?: string }) {
    const { t } = useLocale();
    return <label className="flex min-w-0 items-center gap-1.5 text-xs">
       <ArrowUpNarrowWide aria-hidden="true" className="size-3.5 shrink-0" />{t('sortTasks')}
       <select className="h-7 min-w-0 rounded-md border bg-background px-1.5 text-xs" value={sort}
-         aria-label={t('sortTasks')} aria-describedby={sort !== 'authority' ? 'task-sort-scope' : undefined}
+         aria-label={label ?? t('sortTasks')} aria-describedby={sort !== 'authority' ? 'task-sort-scope' : undefined}
          onChange={(event) => {
             if (isBoardSort(event.target.value)) onSort(event.target.value);
          }}>
@@ -50,8 +50,8 @@ function toggle<T>(values: T[], value: T) {
    return values.includes(value) ? values.filter((item) => item !== value) : [...values, value];
 }
 
-export function DisplayOptions({ collection, phaseFiltered, onResetSort, children }: {
-   collection: DisplayCollection; phaseFiltered: boolean; onResetSort: () => void; children?: React.ReactNode;
+export function DisplayOptions({ collection, phaseFiltered, sort, onSort, onResetSort, children }: {
+   collection: DisplayCollection; phaseFiltered: boolean; sort: BoardSort; onSort: (sort: BoardSort) => void; onResetSort: () => void; children?: React.ReactNode;
 }) {
    const { t } = useLocale();
    const { layout, group_by, hide_passed, show_children, properties, local_properties } = useDisplay(collection);
@@ -75,6 +75,7 @@ export function DisplayOptions({ collection, phaseFiltered, onResetSort, childre
             </div>
          </div>
          <div className="space-y-2.5 px-3 pb-3">
+            <SortOptions sort={sort} onSort={onSort} label={t('displaySortOrder')} />
             <label className="flex items-center justify-between gap-2">
                <span className="flex items-center gap-1.5 text-muted-foreground"><ArrowUpDown aria-hidden="true" className="size-3.5" />{t('groupBy')}</span>
                <select aria-label={t('groupBy')} className={selectStyle} value={group_by}

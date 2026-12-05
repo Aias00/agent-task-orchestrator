@@ -1,5 +1,6 @@
 import { localizedLabel, type MessageKey, type Translate } from './locale.ts';
 import type { PlannedHandoff } from './insights-data.ts';
+import type { BoardInsights } from './board-insights.ts';
 
 export const phases = [
    ['waiting_dependency', 'phaseWaitingDependency', 'text-slate-500'],
@@ -215,6 +216,7 @@ export interface BoardPage {
    assigned_count: number;
    missing_sources: Gap[];
    filters: { projects: Option[]; phases: Option[]; responsible: Option[]; nodes: Option[] };
+   insights?: BoardInsights;
 }
 
 export function canAppearInInbox(card: Card) {

@@ -1,12 +1,13 @@
 import { errorNotice, type Notice } from './locale';
 import { useLocale } from '@/locale-provider';
 import { type MouseEvent, useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, FolderKanban } from 'lucide-react';
+import { ArrowLeft, BarChart3, FolderKanban } from 'lucide-react';
 import { canAppearInInbox, isTemporalSort, sameTask, visibleGroups, type BoardSort, type Card, type Filters, type Gap, type Lane, type Target } from './board-model';
 import { isAccessDenied, type WorkbenchData } from './board-data';
 import { readRoute, routeHref, viewTitles, type Route, type View } from './board-routes';
 import { ObservationGaps } from './components/common/issues/observation-gaps';
 import { GroupedIssuesView } from './components/common/issues/grouped-issues-view';
+import { InsightsPanel, insightsPanelID } from './components/common/issues/insights-panel';
 import IssueDetails from './components/common/issues/details/issue-details';
 import { Peek } from './components/common/issues/details/peek';
 import { TaskActions } from './components/common/issues/details/task-actions';
@@ -20,6 +21,7 @@ import { useBoard } from './use-board';
 import { useTask } from './use-task';
 import { displayCollection } from './display-preferences';
 import { changeDisplay, useDisplay } from './display-store';
+import { useIsMobile } from './hooks/use-mobile';
 import type { openSavedView } from './insights-data';
 
 function Status({ children }: { children: React.ReactNode }) {
@@ -37,8 +39,11 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
    const [refreshVersion, setRefreshVersion] = useState(0);
    const [viewVersion, setViewVersion] = useState(0);
    const [denied, setDenied] = useState<Notice>();
+   const [insightsOpen, setInsightsOpen] = useState(false);
    const [dark, setDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches);
    const peekTrigger = useRef<HTMLButtonElement>(null);
+   const insightsTrigger = useRef<HTMLButtonElement>(null);
+   const drawer = useIsMobile(1024);
    const { view, target } = route;
    const collection = displayCollection(view, route.filters.project_id);
    const browserDisplay = useDisplay(collection);
@@ -83,10 +88,23 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
    const peek = useTask(data, selectedCard, refreshVersion, true, page?.snapshot_sequence, temporalSort);
    const task = useTask(data, accessDenied ? undefined : target, refreshVersion, false, page?.snapshot_sequence, temporalSort);
    const projects = page?.filters?.projects ?? [];
-   const title = view === 'board' && filters.project_id
-      ? projects.find(({ id }) => id === filters.project_id)?.label ?? filters.project_id
-      : t(viewTitles[view]);
+   const projectTitle = projects.find(({ id }) => id === filters.project_id)?.label ?? filters.project_id;
+   const title = view === 'board' && projectTitle ? projectTitle : t(viewTitles[view]);
    const heading = target ? t('taskDetails') : title;
+   const insightsAvailable = !target && view !== 'projects';
+   const insightsVisible = insightsAvailable && insightsOpen;
+   const projectScope = projectTitle && t('insightsProject', { project: projectTitle });
+   const insightsScope = projectScope && view === 'board'
+      ? projectScope : [title, projectScope].filter(Boolean).join(' · ');
+
+   function restoreInsightsFocus() {
+      insightsTrigger.current?.focus({ preventScroll: true });
+   }
+
+   function closeInsights() {
+      setInsightsOpen(false);
+      if (!drawer) restoreInsightsFocus();
+   }
 
    useEffect(() => {
       document.documentElement.classList.toggle('dark', dark);
@@ -228,6 +246,12 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
             header={<Header key={target ? 'detail' : 'browse'} title={heading} filters={filters} options={page?.filters} onFilter={onFilter} onRefresh={refresh}
                sort={display.sort} onSort={onSort} onResetSort={onResetSort}
                collection={view === 'projects' ? undefined : collection} displayContent={displayContent}
+               insightsControl={insightsAvailable && <Button ref={insightsTrigger} type="button" size="xs" className="size-7"
+                  variant={insightsVisible ? 'secondary' : 'ghost'} title={t('insights')} aria-label={t('insights')}
+                  aria-expanded={insightsVisible} aria-haspopup={drawer ? 'dialog' : undefined}
+                  aria-controls={insightsVisible ? insightsPanelID : undefined} onClick={() => setInsightsOpen(!insightsOpen)}>
+                  <BarChart3 aria-hidden="true" className="size-4" />
+               </Button>}
                utility={validate && data && view !== 'inbox' && <Preflight data={data} />}>
                {target && <div className="w-full border-b px-3 py-2 sm:px-6">
                   <Button size="xs" variant="ghost" asChild>
@@ -235,44 +259,50 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
                   </Button>
                </div>}
             </Header>}>
-            <div className={target ? 'hidden' : 'flex h-full min-h-0 flex-col'}>
-               {!data && <Status>{t('boardNotConfigured')}</Status>}
-               {stale || memberActive && continued.stale ? <div className="flex items-center gap-2 px-4 py-2 text-sm" role="status">
-                  {t('taskSortChanged')}<Button size="xs" variant="outline" onClick={() => paginate([])}>{t('restartTaskPages')}</Button>
-               </div> : error && <Status>{formatNotice(error)}{page && t('staleBoard')}</Status>}
-               {!!gaps.length && activePage && (
-                  <div className="border-b px-4 py-2">{showGaps(gaps, activePage.groups)}</div>
-               )}
-               {loading && <Status>{t('loadingBoard')}</Status>}
-               {page && view === 'projects' && (
-                  projects.length ? <ul className="min-h-0 flex-1 divide-y divide-border overflow-y-auto">
-                     {projects.map((project) => (
-                        <li key={project.id}>
-                           <Button variant="ghost" className="w-full justify-start rounded-none px-4" asChild>
-                              <a href={routeHref(base, { view: 'board', filters: { project_id: project.id, sort: temporalSort } })}>
-                                 <FolderKanban className="size-4 text-muted-foreground" />{project.label}
-                              </a>
-                           </Button>
-                        </li>
-                     ))}
-                  </ul> : <Status>{t('noProjects')}</Status>
-               )}
-               {view !== 'projects' && data &&
-                  <GroupedIssuesView key={collection} showGaps={showGaps} actionLink={actionLink} groups={groups}
-                     display={display} projects={projects} pageLoaded={Boolean(page)}
-                     expandPassedTasks={() => changeDisplay(collection, { hide_passed: false })}
-                     selectedPhase={filters.display_phase} inbox={inbox} onPeek={openPeek}
-                     onMembers={paginateMembers} memberPage={memberActive && member ? {
-                        root: member.root, loading: continued.loading, error: continued.error,
-                     } : undefined} />}
-               {view !== 'projects' && (cursors.length > 0 || page?.next_cursor) && (
-                  <nav aria-label={t('taskPagination')} className="flex shrink-0 gap-2 border-t px-4 py-2">
-                     <Button size="xs" variant="outline" disabled={loading || !cursors.length}
-                        onClick={() => paginate(cursors.slice(0, -1))}>{t('previousPage')}</Button>
-                     <Button size="xs" variant="outline" disabled={loading || !page?.next_cursor}
-                        onClick={() => { if (page?.next_cursor) paginate([...cursors, page.next_cursor]); }}>{t('nextPage')}</Button>
-                  </nav>
-               )}
+            <div className={target ? 'hidden' : 'flex h-full min-h-0 min-w-0'}>
+               <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                  {!data && <Status>{t('boardNotConfigured')}</Status>}
+                  {stale || memberActive && continued.stale ? <div className="flex items-center gap-2 px-4 py-2 text-sm" role="status">
+                     {t('taskSortChanged')}<Button size="xs" variant="outline" onClick={() => paginate([])}>{t('restartTaskPages')}</Button>
+                  </div> : error && <Status>{formatNotice(error)}{page && t('staleBoard')}</Status>}
+                  {!!gaps.length && activePage && (
+                     <div className="border-b px-4 py-2">{showGaps(gaps, activePage.groups)}</div>
+                  )}
+                  {loading && <Status>{t('loadingBoard')}</Status>}
+                  {page && view === 'projects' && (
+                     projects.length ? <ul className="min-h-0 flex-1 divide-y divide-border overflow-y-auto">
+                        {projects.map((project) => (
+                           <li key={project.id}>
+                              <Button variant="ghost" className="w-full justify-start rounded-none px-4" asChild>
+                                 <a href={routeHref(base, { view: 'board', filters: { project_id: project.id, sort: temporalSort } })}>
+                                    <FolderKanban className="size-4 text-muted-foreground" />{project.label}
+                                 </a>
+                              </Button>
+                           </li>
+                        ))}
+                     </ul> : <Status>{t('noProjects')}</Status>
+                  )}
+                  {view !== 'projects' && data &&
+                     <GroupedIssuesView key={collection} showGaps={showGaps} actionLink={actionLink} groups={groups}
+                        display={display} projects={projects} pageLoaded={Boolean(page)}
+                        expandPassedTasks={() => changeDisplay(collection, { hide_passed: false })}
+                        selectedPhase={filters.display_phase} inbox={inbox} onPeek={openPeek}
+                        onMembers={paginateMembers} memberPage={memberActive && member ? {
+                           root: member.root, loading: continued.loading, error: continued.error,
+                        } : undefined} />}
+                  {view !== 'projects' && (cursors.length > 0 || page?.next_cursor) && (
+                     <nav aria-label={t('taskPagination')} className="flex shrink-0 gap-2 border-t px-4 py-2">
+                        <Button size="xs" variant="outline" disabled={loading || !cursors.length}
+                           onClick={() => paginate(cursors.slice(0, -1))}>{t('previousPage')}</Button>
+                        <Button size="xs" variant="outline" disabled={loading || !page?.next_cursor}
+                           onClick={() => { if (page?.next_cursor) paginate([...cursors, page.next_cursor]); }}>{t('nextPage')}</Button>
+                     </nav>
+                  )}
+               </div>
+               {insightsVisible && <InsightsPanel view={view} collection={insightsScope} insights={page?.insights}
+                  phase={filters.display_phase} loading={loading} failed={Boolean(error)} mobile={drawer}
+                  onPhase={(display_phase) => onFilter({ ...filters, display_phase })}
+                  close={closeInsights} restoreFocus={restoreInsightsFocus} />}
             </div>
             {target && <IssueDetails key={JSON.stringify(target)} detail={detail} data={data}
                target={target} linkFor={linkFor} onDenied={onDenied} actions={actions} refresh={refresh}

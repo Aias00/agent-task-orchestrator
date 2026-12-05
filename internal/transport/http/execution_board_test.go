@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -221,6 +222,12 @@ func testExecutionBoardLocal(t *testing.T, questionActions bool) {
 		firstPage.NextCursor == nil || firstPage.Sequence <= 0 || etag == "" ||
 		firstResponse.Header().Get("Cache-Control") != "private, no-cache" {
 		t.Fatalf("first root page %+v %v", firstPage, firstResponse.Header())
+	}
+	card := firstPage.Groups[0].Root
+	want := []ports.ExecutionInsightsBucket{{DisplayPhase: card.DisplayPhase, Responsible: card.Responsible, Count: 2}}
+	if firstPage.Insights == nil || !slices.Equal(firstPage.Insights.Matching, want) ||
+		!slices.Equal(firstPage.Insights.Standalone, want) || len(firstPage.Insights.Inbox) != 0 {
+		t.Fatalf("board HTTP returned incorrect authorized insights: %+v", firstPage.Insights)
 	}
 	next := boardPage(t, get(target+"&cursor="+url.QueryEscape(*firstPage.NextCursor), alice, nil))
 	if len(next.Groups) != 1 || next.Groups[0].Root.TaskID != second || next.NextCursor != nil || next.Sequence <= firstPage.Sequence {

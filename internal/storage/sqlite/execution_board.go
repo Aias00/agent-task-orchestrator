@@ -76,8 +76,9 @@ func (b ExecutionBoard) ReadExecutionBoard(ctx context.Context, caller ports.Cal
 	}
 	now := time.Now()
 	var groups []boardGroup
+	var insights execution.BoardInsights
 	add := func(project *ports.ProjectID, root boardCandidate, members []boardCandidate, p *record.Parent) error {
-		group, visible, err := b.boardGroup(ctx, caller, query, project, root, members, p, &out)
+		group, visible, err := b.boardGroup(ctx, caller, query, project, root, members, p, &out, &insights)
 		if err == nil && visible {
 			groups = append(groups, group)
 		}
@@ -132,6 +133,7 @@ func (b ExecutionBoard) ReadExecutionBoard(ctx context.Context, caller ports.Cal
 			return out, err
 		}
 	}
+	out.Insights = insights.Result()
 	return b.boardPage(ctx, caller, query, out, groups)
 }
 
@@ -213,11 +215,25 @@ func (b ExecutionBoard) boardAllowed(ctx context.Context, c ports.Caller, bindin
 }
 
 func (b ExecutionBoard) boardGroup(ctx context.Context, c ports.Caller, q ports.ExecutionBoardQuery, project *ports.ProjectID,
-	root boardCandidate, candidates []boardCandidate, p *record.Parent, out *ports.ExecutionBoardSnapshot) (group boardGroup, visible bool, err error) {
+	root boardCandidate, candidates []boardCandidate, p *record.Parent, out *ports.ExecutionBoardSnapshot,
+	insights *execution.BoardInsights) (group boardGroup, visible bool, err error) {
 	if visible, err = b.boardAllowed(ctx, c, root.binding, ports.OpStatus); err != nil || !visible {
 		return
 	}
 	group.ProjectID, group.Root = project, root.facts
+	groupInScope := (!q.StandaloneOnly || p == nil && project == nil) &&
+		(q.RootTaskID == nil || *q.RootTaskID == root.binding.ID) &&
+		(q.ProjectID == nil || record.Equal(q.ProjectID, project))
+	match := func(card ports.ExecutionCard) bool {
+		matched := execution.MatchesExecutionBoardCard(q, card)
+		if matched {
+			group.Summary.MatchedCount++
+			if groupInScope {
+				insights.Add(project, card)
+			}
+		}
+		return matched
+	}
 	if project != nil {
 		out.Filters.Projects = append(out.Filters.Projects, *project)
 	}
@@ -314,10 +330,7 @@ func (b ExecutionBoard) boardGroup(ctx context.Context, c ports.Caller, q ports.
 	if err != nil {
 		return group, false, err
 	}
-	group.RootMatched = execution.MatchesExecutionBoardCard(q, rootView)
-	if group.RootMatched {
-		group.Summary.MatchedCount++
-	}
+	group.RootMatched = match(rootView)
 	var all []ports.ExecutionPhaseFacts
 	var definitions map[string]ports.ChildDefinition
 	visibleDeliverables := make(map[string][]string, len(members))
@@ -346,10 +359,7 @@ func (b ExecutionBoard) boardGroup(ctx context.Context, c ports.Caller, q ports.
 			return group, false, err
 		}
 		all = append(all, f)
-		matched := execution.MatchesExecutionBoardCard(q, view)
-		if matched {
-			group.Summary.MatchedCount++
-		}
+		matched := match(view)
 		if f.Kind == ports.FinalTask {
 			if matched {
 				group.FinalAcceptance = &f
@@ -369,9 +379,7 @@ func (b ExecutionBoard) boardGroup(ctx context.Context, c ports.Caller, q ports.
 		group.Summary.WorkerStarts = rootView.WorkerStarts
 	}
 	out.MissingSources = append(out.MissingSources, group.MissingSources...)
-	return group, group.Summary.MatchedCount > 0 && (q.RootTaskID == nil || *q.RootTaskID == root.binding.ID) &&
-		(!q.StandaloneOnly || p == nil && project == nil) &&
-		(q.ProjectID == nil || record.Equal(q.ProjectID, project)), nil
+	return group, group.Summary.MatchedCount > 0 && groupInScope, nil
 }
 
 func boardDependencies(f *ports.ExecutionPhaseFacts, d ports.ChildDefinition, authority, visible map[string]ports.ExecutionPhaseFacts) {

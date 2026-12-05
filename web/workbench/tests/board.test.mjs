@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BoardRequestError, canKeepPreviousPage, createHTTPData, normalizeBoard, preferBoardPage } from '../src/board-data.ts';
+import { insightsBreakdown } from '../src/board-insights.ts';
 import { listLabel, timeLabel, translator } from '../src/locale.ts';
 import { boardColumn, boardColumns, gapText, hostCheckProgress, sameTask, visibleGroups } from '../src/board-model.ts';
 import { readRoute, routeHref } from '../src/board-routes.ts';
@@ -79,6 +80,24 @@ test('temporal routes carry both sort and direction through mounts, details and 
       {}, { sort: 'updated_asc', standalone_only: 'true' },
    ]);
    assert.deepEqual(readRoute(new URL(base + '?sort=invalid', origin), base).filters, {});
+});
+
+test('optional board insights retain all-page arithmetic and distinguish empty, missing and unfamiliar values', () => {
+   const bucket = (display_phase, responsible, count) => ({ display_phase, responsible, count });
+   const matching = [bucket('running', 'worker', 9), bucket('unknown', 'operator', 2),
+      bucket('running', 'controller', 3), bucket('future-phase', 'future-owner', 1), bucket('running', 'worker', 2)];
+   const page = normalizeBoard({ ...wirePage, insights: { matching, standalone: [], inbox: [bucket('needs_input', 'human', 1)] } });
+   const chart = insightsBreakdown(page.insights.matching);
+   assert.equal(chart.total, 17);
+   assert.deepEqual(chart.rows.map(({ phase, total }) => [phase, total]), [['running', 14], ['unknown', 2], ['other', 1]]);
+   assert.equal(chart.rows[0].counts.get('worker'), 11);
+   assert.equal(chart.rows[0].counts.get('controller'), 3);
+   assert.equal(chart.rows[2].counts.get('unknown'), 1);
+   assert.deepEqual(chart.series.map(([id]) => id), ['operator', 'controller', 'worker', 'unknown']);
+   assert.equal(insightsBreakdown(page.insights.standalone).total, 0);
+   assert.equal(insightsBreakdown(page.insights.inbox).total, 1);
+   assert.equal(normalizeBoard(wirePage).insights, undefined);
+   assert.equal(normalizeBoard({ ...wirePage, insights: { matching: [bucket('running', 'worker', -4)], standalone: [], inbox: [] } }).insights, undefined);
 });
 
 test('Go root, ordinary members and final acceptance project to authorized lanes without changing progress', () => {

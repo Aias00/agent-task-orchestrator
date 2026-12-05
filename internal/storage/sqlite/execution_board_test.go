@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -42,6 +43,25 @@ func boardTestPage(t *testing.T, ctx context.Context, b ExecutionBoard, q ports.
 		t.Fatal(err)
 	}
 	return execution.ProjectExecutionBoard(snapshot)
+}
+
+func checkBoardInsights(t *testing.T, page ports.ExecutionBoardPage, matching, standalone, inbox int) {
+	t.Helper()
+	if page.Insights == nil {
+		t.Fatal("missing insights")
+	}
+	for _, scope := range []struct {
+		counts []ports.ExecutionInsightsBucket
+		want   int
+	}{{page.Insights.Matching, matching}, {page.Insights.Standalone, standalone}, {page.Insights.Inbox, inbox}} {
+		total := 0
+		for _, bucket := range scope.counts {
+			total += bucket.Count
+		}
+		if scope.counts == nil || total != scope.want {
+			t.Fatalf("expected %d tasks, got %+v", scope.want, scope.counts)
+		}
+	}
 }
 
 func TestBoardLocalProjectionRunProofAndObserverAcrossReopen(t *testing.T) {
@@ -179,7 +199,7 @@ func TestBoardLocalProjectionRunProofAndObserverAcrossReopen(t *testing.T) {
 	}
 }
 
-func TestBoardLocalProjectionQuestionsConcealDeniedAndHistoricalOccurrences(t *testing.T) {
+func TestExecutionBoardInsightsLocalInbox(t *testing.T) {
 	s, ctx, task := fixtureLocal(t)
 	t.Setenv("HOME", filepath.Dir(s.path))
 	binding := task.Summary.Task
@@ -195,12 +215,17 @@ func TestBoardLocalProjectionQuestionsConcealDeniedAndHistoricalOccurrences(t *t
 	}
 	query := ports.ExecutionBoardQuery{AssignedToMe: true, Sort: ports.BoardUpdatedNewest}
 	denied := boardTestPage(t, ctx, b, query)
+	checkBoardInsights(t, denied, 0, 0, 0)
 	if denied.AssignedCount != 0 || len(denied.Groups) != 0 {
 		t.Fatalf("read-only caller received an answerable question %+v", denied)
 	}
 	auth.human = true
 	b.Auth = auth
 	page := boardTestPage(t, ctx, b, query)
+	checkBoardInsights(t, page, 1, 1, 1)
+	if got := page.Insights.Inbox[0]; got.DisplayPhase != ports.PhaseNeedsInput || got.Responsible != ports.ResponsibleHuman {
+		t.Fatalf("wrong inbox bucket %+v", got)
+	}
 	if len(page.Groups) != 1 || page.AssignedCount != 1 {
 		t.Fatalf("answerable question missing %+v", page)
 	}
@@ -227,6 +252,7 @@ func TestBoardLocalProjectionQuestionsConcealDeniedAndHistoricalOccurrences(t *t
 		t.Fatal(err)
 	}
 	historical := boardTestPage(t, ctx, b, ports.ExecutionBoardQuery{})
+	checkBoardInsights(t, historical, 1, 1, 0)
 	if len(historical.Groups) != 1 || historical.AssignedCount != 0 {
 		t.Fatalf("historical row missing or answerable %+v", historical)
 	}
@@ -237,7 +263,7 @@ func TestBoardLocalProjectionQuestionsConcealDeniedAndHistoricalOccurrences(t *t
 	}
 }
 
-func TestBoardLocalProjectionParentRootMemberPaginationAndStop(t *testing.T) {
+func TestExecutionBoardInsightsLocalPaginationAndAuthorization(t *testing.T) {
 	p, ctx, _, _ := fixtureParentLaunch(t)
 	t.Setenv("HOME", filepath.Dir(p.taskDB))
 	s, err := OpenLocal(ctx, p.taskDB, fixtureCodec{}, "fixture", true)
@@ -262,16 +288,21 @@ func TestBoardLocalProjectionParentRootMemberPaginationAndStop(t *testing.T) {
 	}
 	root := parent.Task.ID
 	one, two, secret := parent.Children[0], parent.Children[1], parent.Children[2]
-	b := ExecutionBoard{Tasks: s, Parents: p, Auth: boardTestAuth{rows: map[ports.TaskID]ports.TaskBinding{
+	authorized := map[ports.TaskID]ports.TaskBinding{
 		fixtureTask: standalone.Summary.Task, root: parent.Task, one.Task.ID: one.Task, two.Task.ID: two.Task, parent.Final.Task.ID: parent.Final.Task,
-	}}}
+	}
+	b := ExecutionBoard{Tasks: s, Parents: p, Auth: boardTestAuth{rows: authorized}}
 	query := ports.ExecutionBoardQuery{Limit: 1, MemberLimit: 1}
 	first := boardTestPage(t, ctx, b, query)
+	checkBoardInsights(t, first, 5, 1, 0)
 	if len(first.Groups) != 1 || first.Groups[0].Root.TaskID != fixtureTask || first.NextCursor == nil {
 		t.Fatalf("unexpected first page %+v", first)
 	}
 	query.Cursor = *first.NextCursor
 	second := boardTestPage(t, ctx, b, query)
+	if !reflect.DeepEqual(first.Insights, second.Insights) {
+		t.Fatalf("root cursor changed insights: %+v vs %+v", first.Insights, second.Insights)
+	}
 	if len(second.Groups) != 1 || second.NextCursor != nil {
 		t.Fatalf("unexpected second page %+v", second)
 	}
@@ -286,6 +317,10 @@ func TestBoardLocalProjectionParentRootMemberPaginationAndStop(t *testing.T) {
 		t.Fatal("hidden child entered the visible projection")
 	}
 	projected := boardTestPage(t, ctx, b, ports.ExecutionBoardQuery{RootTaskID: &root, Search: "task:" + string(one.Task.ID)})
+	checkBoardInsights(t, projected, 1, 0, 0)
+	if projected.Groups[0].RootMatched || projected.Insights.Matching[0].DisplayPhase != ports.PhaseWaitingDependency {
+		t.Fatalf("unmatched parent in member search: %+v", projected)
+	}
 	if len(projected.Groups) != 1 || len(projected.Groups[0].Members) != 1 {
 		t.Fatalf("member search: %+v", projected)
 	}
@@ -294,6 +329,7 @@ func TestBoardLocalProjectionParentRootMemberPaginationAndStop(t *testing.T) {
 	}
 	query.Cursor, query.RootTaskID, query.MemberCursor = "", &root, *g.NextMemberCursor
 	continuation := boardTestPage(t, ctx, b, query)
+	checkBoardInsights(t, continuation, 4, 0, 0)
 	last := continuation.Groups[0]
 	if len(last.Members) != 1 || last.Members[0].TaskID == g.Members[0].TaskID || last.NextMemberCursor != nil || last.Summary.TotalCount != 4 {
 		t.Fatalf("invalid member continuation %+v", last)
@@ -310,9 +346,11 @@ func TestBoardLocalProjectionParentRootMemberPaginationAndStop(t *testing.T) {
 		!got.PhaseSince.After(*g.Root.PhaseSince) {
 		t.Fatalf("stop transition %+v", got)
 	}
+	delete(authorized, root)
+	checkBoardInsights(t, boardTestPage(t, ctx, b, ports.ExecutionBoardQuery{}), 1, 1, 0)
 }
 
-func TestBoardLocalProjectionProjectOwnershipAndRevocation(t *testing.T) {
+func TestExecutionBoardInsightsLocalProjectOwnershipAndRevocation(t *testing.T) {
 	s, ctx, row := fixtureLocal(t)
 	t.Setenv("HOME", filepath.Dir(s.path))
 	must := func(err error) {
@@ -347,6 +385,7 @@ func TestBoardLocalProjectionProjectOwnershipAndRevocation(t *testing.T) {
 	b := ExecutionBoard{Tasks: s, Projects: projects, Auth: boardTestAuth{rows: map[ports.TaskID]ports.TaskBinding{root: row.Summary.Task}}}
 	query := ports.ExecutionBoardQuery{ProjectID: &project.ID, Sort: ports.BoardCreatedOldest}
 	page := boardTestPage(t, ctx, b, query)
+	checkBoardInsights(t, page, 1, 0, 0)
 	if len(page.Groups) != 1 || !record.Equal(page.Groups[0].ProjectID, &project.ID) || !slices.Equal(page.Filters.Projects, []ports.ProjectID{project.ID}) {
 		t.Fatalf("linked project missing %+v", page)
 	}
@@ -363,6 +402,7 @@ func TestBoardLocalProjectionProjectOwnershipAndRevocation(t *testing.T) {
 	member.Active = false
 	must(projects.Write(ctx, func(tx ports.ProjectWriteTx) error { return tx.PutMember(member) }))
 	page = boardTestPage(t, ctx, b, query)
+	checkBoardInsights(t, page, 0, 0, 0)
 	if len(page.Groups) != 0 || len(page.Filters.Projects) != 0 {
 		t.Fatalf("revoked project entered the projection %+v", page)
 	}

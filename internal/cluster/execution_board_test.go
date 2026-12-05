@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -76,7 +77,7 @@ func boardTestSample(row ports.ClusterTask, at time.Time, occurrence bool) ports
 	}
 }
 
-func TestBoardClusterProjectionAuthorizedPageAndPolling(t *testing.T) {
+func TestExecutionBoardInsightsClusterPaginationAndAuthorization(t *testing.T) {
 	now := time.Now().UTC()
 	hub := ports.NodeBinding{Cluster: "fixture", Node: "hub", Instance: "instance-hub"}
 	offline := ports.NodeBinding{Cluster: "fixture", Node: "offline", Instance: "instance-offline"}
@@ -107,6 +108,11 @@ func TestBoardClusterProjectionAuthorizedPageAndPolling(t *testing.T) {
 		page.NextCursor == nil || page.Groups[0].Root.TaskID != first.Task.ID || a.reads != 1 || a.scope.Principal != c.Principal {
 		t.Fatalf("unexpected authorized first page: %+v, %v", page, err)
 	}
+	wantInbox := []ports.ExecutionInsightsBucket{{DisplayPhase: ports.PhaseNeedsInput, Responsible: ports.ResponsibleHuman, Count: 1}}
+	if page.Insights == nil || !slices.Equal(page.Insights.Inbox, wantInbox) ||
+		boardInsightsTotal(page.Insights.Matching) != 4 || boardInsightsTotal(page.Insights.Standalone) != 3 {
+		t.Fatalf("wrong authorized insights: %+v", page.Insights)
+	}
 	card := presentation.ProjectExecutionBoard(page).Groups[0].Root
 	if card.DisplayPhase != ports.PhaseNeedsInput || !card.AssignedToMe || len(card.Questions) != 1 || card.Questions[0].OccurrenceID == "" {
 		t.Fatalf("wrong live question projection: %+v", card)
@@ -125,9 +131,15 @@ func TestBoardClusterProjectionAuthorizedPageAndPolling(t *testing.T) {
 	if err != nil || len(next.Groups) != 1 || next.Groups[0].Root.TaskID != stale.Task.ID || next.AssignedCount != 1 {
 		t.Fatalf("wrong continuation: %+v, %v", next, err)
 	}
+	if !reflect.DeepEqual(page.Insights, next.Insights) {
+		t.Fatalf("root cursor changed insights: %+v vs %+v", page.Insights, next.Insights)
+	}
 	mine, err := reader.ReadExecutionBoard(ctx, c, ports.ExecutionBoardQuery{AssignedToMe: true, ProjectID: &project, Sort: ports.BoardUpdatedNewest})
 	if err != nil || len(mine.Groups) != 1 || mine.Groups[0].Root.TaskID != first.Task.ID {
 		t.Fatalf("wrong project question view: %+v, %v", mine, err)
+	}
+	if !slices.Equal(mine.Insights.Matching, wantInbox) || len(mine.Insights.Standalone) != 0 || !slices.Equal(mine.Insights.Inbox, wantInbox) {
+		t.Fatalf("project or assignment filter ignored: %+v", mine.Insights)
 	}
 	grants := reader.Auth.(Grants)
 	delete(grants.Principals[c.Principal].Scopes, ports.ScopeHuman)
@@ -135,6 +147,9 @@ func TestBoardClusterProjectionAuthorizedPageAndPolling(t *testing.T) {
 	if err != nil || revoked.AssignedCount != 0 || len(revoked.Groups) != 4 ||
 		presentation.ProjectExecutionBoard(revoked).Groups[0].Root.AssignedToMe {
 		t.Fatalf("human permission leaked after revocation: %+v, %v", revoked, err)
+	}
+	if len(revoked.Insights.Inbox) != 0 {
+		t.Fatalf("human permission leaked in insights: %+v", revoked.Insights)
 	}
 	if _, err := reader.ReadExecutionBoard(ctx, c, ports.ExecutionBoardQuery{Cursor: *page.NextCursor}); errorCode(err) != ports.ErrStaleRequest {
 		t.Fatalf("cursor survived grant change: %v", err)
@@ -245,7 +260,7 @@ func TestExecutionBoardOrderingClusterRootAndMemberPages(t *testing.T) {
 	}
 }
 
-func TestBoardClusterProjectionMemberGenerationBinding(t *testing.T) {
+func TestExecutionBoardInsightsClusterMembersAndParents(t *testing.T) {
 	now := time.Now().UTC()
 	node := ports.NodeBinding{Cluster: "fixture", Node: "hub", Instance: "instance-hub"}
 	a := &boardTestAuthority{view: ports.ClusterBoardAuthorityView{Now: now, Sequence: 3, Nodes: map[ports.NodeID]ports.NodeObservation{
@@ -280,6 +295,9 @@ func TestBoardClusterProjectionMemberGenerationBinding(t *testing.T) {
 		page.Groups[0].NextMemberCursor == nil || page.Groups[0].FinalAcceptance == nil {
 		t.Fatalf("old generation affected current board: %+v %v", page, err)
 	}
+	if page.Insights == nil || boardInsightsTotal(page.Insights.Matching) != 4 || len(page.Insights.Inbox) != 0 {
+		t.Fatalf("wrong parent aggregate: %+v", page.Insights)
+	}
 	hasDiffGap := func(f ports.ExecutionPhaseFacts) bool {
 		return slices.ContainsFunc(f.MissingSources, func(g ports.ActionItemGap) bool { return g.Code == "diff_unavailable" })
 	}
@@ -291,6 +309,9 @@ func TestBoardClusterProjectionMemberGenerationBinding(t *testing.T) {
 		len(next.Groups[0].Members[0].WaitingFor) != 1 || next.Groups[0].Summary.ChildCount != 2 {
 		t.Fatalf("member continuation lost authorized totals/dependency: %+v %v", next, err)
 	}
+	if !reflect.DeepEqual(page.Insights, next.Insights) {
+		t.Fatalf("member cursor changed insights: %+v vs %+v", page.Insights, next.Insights)
+	}
 	sample.Generation = &current
 	occurrence.Generation = &current
 	occurrence = task.BindDecision(occurrence)
@@ -298,6 +319,11 @@ func TestBoardClusterProjectionMemberGenerationBinding(t *testing.T) {
 	updated, err := reader.ReadExecutionBoard(t.Context(), c, ports.ExecutionBoardQuery{AssignedToMe: true})
 	if err != nil || updated.AssignedCount != 1 || len(updated.Groups) != 1 || updated.Groups[0].Summary.MatchedCount != 1 {
 		t.Fatalf("current member question missing: %+v %v", updated, err)
+	}
+	if updated.Groups[0].RootMatched || len(updated.Insights.Matching) != 1 ||
+		updated.Insights.Matching[0] != (ports.ExecutionInsightsBucket{DisplayPhase: ports.PhaseNeedsInput, Responsible: ports.ResponsibleHuman, Count: 1}) ||
+		!slices.Equal(updated.Insights.Matching, updated.Insights.Inbox) {
+		t.Fatalf("wrong member-only aggregate: %+v", updated.Insights)
 	}
 	if got := updated.Groups[0].Members[0]; got.Activity != "quiet" || got.ActiveWorker == nil || !*got.ActiveWorker || !hasDiffGap(got) {
 		t.Fatalf("missing current activity or diff gap: %+v", got)
@@ -312,4 +338,16 @@ func TestBoardClusterProjectionMemberGenerationBinding(t *testing.T) {
 	if got := updated.Groups[0].Members[0]; got.Activity != "" || got.ActiveWorker != nil || hasDiffGap(got) {
 		t.Fatalf("stale worker evidence survived a fresh heartbeat: %+v", got)
 	}
+	a.view.Projects = map[ports.TaskID]ports.ProjectID{p.Task.ID: ""} // Linked, but project access is denied.
+	hidden, err := reader.ReadExecutionBoard(t.Context(), c, ports.ExecutionBoardQuery{})
+	if err != nil || len(hidden.Groups) != 0 || len(hidden.Insights.Matching) != 0 {
+		t.Fatalf("unauthorized root or members counted: %+v, %v", hidden, err)
+	}
+}
+
+func boardInsightsTotal(buckets []ports.ExecutionInsightsBucket) (total int) {
+	for _, bucket := range buckets {
+		total += bucket.Count
+	}
+	return total
 }

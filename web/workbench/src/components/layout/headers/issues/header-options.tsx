@@ -5,7 +5,7 @@ import type { DisplayCollection } from '@/display-preferences';
 import { DisplayOptions, LayoutShortcuts, SortOptions } from './display-options';
 import { Filter } from './filter';
 
-export default function HeaderOptions({ filters, options, onFilter, onSort, onResetSort, sort, collection, displayContent, utility }: {
+export default function HeaderOptions({ filters, options, onFilter, onSort, onResetSort, sort, collection, displayContent, insightsControl, utility }: {
    filters: Filters;
    options?: BoardPage['filters'];
    onFilter: (filters: Filters) => void;
@@ -14,6 +14,7 @@ export default function HeaderOptions({ filters, options, onFilter, onSort, onRe
    onResetSort: () => void;
    collection: DisplayCollection;
    displayContent?: React.ReactNode;
+   insightsControl?: React.ReactNode;
    utility?: React.ReactNode;
 }) {
    const { t } = useLocale();
@@ -41,7 +42,8 @@ export default function HeaderOptions({ filters, options, onFilter, onSort, onRe
             {utility}
             <SortOptions sort={sort} onSort={onSort} />
             <LayoutShortcuts collection={collection} />
-            <DisplayOptions collection={collection} phaseFiltered={Boolean(filters.display_phase)} onResetSort={onResetSort}>{displayContent}</DisplayOptions>
+            {insightsControl}
+            <DisplayOptions collection={collection} sort={sort} onSort={onSort} phaseFiltered={Boolean(filters.display_phase)} onResetSort={onResetSort}>{displayContent}</DisplayOptions>
          </div>
          {sort !== 'authority' && <p id="task-sort-scope" className="basis-full text-xs text-muted-foreground">
             {t(isTemporalSort(sort) ? 'taskSortScope' : 'sortCurrentPage')}

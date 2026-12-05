@@ -1,6 +1,7 @@
 import { localizedLabel, WorkbenchError, type MessageKey, type Translate } from './locale.ts';
 import { type BoardPage, type Card, type Filters, type Gap, type Target } from './board-model.ts';
 import { filterParams } from './board-routes.ts';
+import { normalizeInsights } from './board-insights.ts';
 import type { EffectiveUsagePage, FrozenInstructions, InputPage, SavedView, ValidationPreview, ViewPage } from './insights-data.ts';
 
 export type BoardResult = { page: BoardPage; etag?: string } | { notModified: true };
@@ -23,8 +24,9 @@ interface WireGroup {
    missing_sources: Gap[] | null;
 }
 
-interface WirePage extends Omit<BoardPage, 'groups' | 'filters'> {
+interface WirePage extends Omit<BoardPage, 'groups' | 'filters' | 'insights'> {
    groups: WireGroup[];
+   insights?: unknown;
    filters: {
       projects: string[] | null;
       display_phases: string[] | null;
@@ -136,6 +138,7 @@ export function normalizeBoard(wire: WirePage): BoardPage {
       assigned_count: wire.assigned_count,
       next_cursor: wire.next_cursor,
       missing_sources: wire.missing_sources ?? [],
+      insights: normalizeInsights(wire.insights),
       filters: {
          projects: options(wire.filters.projects),
          phases: options(wire.filters.display_phases),

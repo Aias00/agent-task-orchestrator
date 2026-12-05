@@ -13,7 +13,8 @@ func ProjectExecutionBoard(snapshot ports.ExecutionBoardSnapshot) ports.Executio
 	page := ports.ExecutionBoardPage{
 		Sequence: snapshot.Sequence, NextCursor: snapshot.NextCursor, AssignedCount: snapshot.AssignedCount,
 		Filters: snapshot.Filters, MissingSources: append([]ports.ActionItemGap{}, snapshot.MissingSources...),
-		Groups: make([]ports.ExecutionBoardGroup, 0, len(snapshot.Groups)),
+		Insights: snapshot.Insights,
+		Groups:   make([]ports.ExecutionBoardGroup, 0, len(snapshot.Groups)),
 	}
 	for _, source := range snapshot.Groups {
 		root := source.Root.TaskID
