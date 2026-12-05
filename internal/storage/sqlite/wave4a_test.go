@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -169,7 +170,7 @@ func TestApplyChecksKeepsManualPendingInputSHAInSync(t *testing.T) {
 	}
 }
 
-func TestOpenArchiveLocalSupportsSchemas7_6_And_5(t *testing.T) {
+func TestOpenArchiveLocalSupportsCurrentAndLegacySchemas(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "ato.db")
 	if err := InitializeLocal(ctx, path); err != nil {
@@ -181,8 +182,8 @@ func TestOpenArchiveLocalSupportsSchemas7_6_And_5(t *testing.T) {
 	}
 	defer raw.Close()
 
-	for _, ver := range []int{7, 6, 5} {
-		if _, err := raw.ExecContext(ctx, "PRAGMA user_version="+itoa(ver)); err != nil {
+	for _, ver := range []int{ports.LocalSchemaVersion, 7, 6, 5} {
+		if _, err := raw.ExecContext(ctx, "PRAGMA user_version="+strconv.Itoa(ver)); err != nil {
 			t.Fatal(err)
 		}
 		s, err := OpenArchiveLocal(ctx, path, fixtureCodec{}, nil)
@@ -191,8 +192,8 @@ func TestOpenArchiveLocalSupportsSchemas7_6_And_5(t *testing.T) {
 		}
 		_ = s.Close()
 	}
-	for _, ver := range []int{4, 8} {
-		if _, err := raw.ExecContext(ctx, "PRAGMA user_version="+itoa(ver)); err != nil {
+	for _, ver := range []int{4, ports.LocalSchemaVersion + 1} {
+		if _, err := raw.ExecContext(ctx, "PRAGMA user_version="+strconv.Itoa(ver)); err != nil {
 			t.Fatal(err)
 		}
 		if s, err := OpenArchiveLocal(ctx, path, fixtureCodec{}, nil); !record.Is(err, ports.ErrLocalSchemaMismatch) {
@@ -204,7 +205,7 @@ func TestOpenArchiveLocalSupportsSchemas7_6_And_5(t *testing.T) {
 	}
 }
 
-func TestDrainLegacyLocalAcceptsV6AndRollbackStepsV7ToV6(t *testing.T) {
+func TestDrainLegacyLocalUpgradesV6AndRollsBackToV6(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "ato.db")
 	if err := InitializeLocal(ctx, path); err != nil {
@@ -216,7 +217,7 @@ func TestDrainLegacyLocalAcceptsV6AndRollbackStepsV7ToV6(t *testing.T) {
 	}
 	defer raw.Close()
 
-	// Drain v6 without changing schema version, then migrate to v7.
+	// Drain v6 without changing schema version, then migrate to the current schema.
 	if _, err := raw.ExecContext(ctx, "PRAGMA user_version=6; DELETE FROM runtime_maintenance"); err != nil {
 		t.Fatal(err)
 	}
@@ -227,8 +228,8 @@ func TestDrainLegacyLocalAcceptsV6AndRollbackStepsV7ToV6(t *testing.T) {
 	if err := raw.QueryRowContext(ctx, "PRAGMA user_version").Scan(&schema); err != nil || schema != 6 {
 		t.Fatalf("schema=%d err=%v, want 6", schema, err)
 	}
-	if ver, err := MigrateLocal(ctx, path, ports.NotificationUpgrade); err != nil || ver != 7 {
-		t.Fatalf("migrate v6->v7 failed: ver=%d err=%v", ver, err)
+	if ver, err := MigrateLocal(ctx, path, ports.NotificationUpgrade); err != nil || ver != ports.LocalSchemaVersion {
+		t.Fatalf("upgrade from v6 failed: ver=%d err=%v", ver, err)
 	}
 
 	// Seed notification_outbox pending, uncertain, and sent rows.
@@ -243,10 +244,10 @@ func TestDrainLegacyLocalAcceptsV6AndRollbackStepsV7ToV6(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Rollback v7 -> v6 (idempotent on second call).
+	// Roll back to v6 (idempotent on second call).
 	ver, err := MigrateLocal(ctx, path, ports.NotificationRollback)
 	if err != nil || ver != 6 {
-		t.Fatalf("rollback v7->v6 failed: ver=%d err=%v", ver, err)
+		t.Fatalf("rollback to v6 failed: ver=%d err=%v", ver, err)
 	}
 	if ver2, err := MigrateLocal(ctx, path, ports.NotificationRollback); err != nil || ver2 != 6 {
 		t.Fatalf("idempotent rollback at v6 failed: ver=%d err=%v", ver2, err)
@@ -258,7 +259,7 @@ func TestDrainLegacyLocalAcceptsV6AndRollbackStepsV7ToV6(t *testing.T) {
 	// Legacy insert trigger preserved for v6.
 	var trigCount int
 	if err := raw.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema WHERE type='trigger' AND name='notifications_legacy_insert'").Scan(&trigCount); err != nil || trigCount != 1 {
-		t.Fatalf("notifications_legacy_insert trigger dropped on 7->6 rollback: count=%d err=%v", trigCount, err)
+		t.Fatalf("notifications_legacy_insert trigger dropped on rollback to v6: count=%d err=%v", trigCount, err)
 	}
 
 	// Outbox pending cancelled; uncertain and sent preserved.
@@ -278,8 +279,4 @@ func TestDrainLegacyLocalAcceptsV6AndRollbackStepsV7ToV6(t *testing.T) {
 	if states["del-pending"] != "cancelled" || states["del-uncertain"] != "uncertain" || states["del-sent"] != "sent" {
 		t.Fatalf("unexpected outbox states after rollback: %+v", states)
 	}
-}
-
-func itoa(v int) string {
-	return string(rune('0' + v))
 }
