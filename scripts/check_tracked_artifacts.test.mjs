@@ -116,3 +116,14 @@ test('fails closed when Git cannot list the index', t => {
   assert.equal(result.status, 2, result.error?.message);
   assert.match(result.stderr, /Unable to list tracked artifacts/);
 });
+
+test('detects a private key in the index under an ordinary filename', t => {
+  const { cwd, git, write, check } = fixture(t);
+  git('init', '--quiet', '--template=');
+  write('notes/example.txt', ['-----BEGIN OPENSSH PRIVATE KEY-----', 'synthetic body'].join('\n'));
+  git('add', '--', 'notes/example.txt');
+  write('notes/example.txt', 'working tree is clean of private material');
+  const result = check(join(cwd, 'notes'));
+  assert.equal(result.status, 1);
+  assert.equal(result.stderr, 'Forbidden tracked private key: "notes/example.txt"\n');
+});

@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 
 // Match runtime layouts and credential paths. Compatibility fixtures under
 // testdata/compat/provider use their own filenames and remain trackable.
@@ -45,6 +45,17 @@ function checkTrackedArtifacts() {
       console.error(`Forbidden tracked ${rule[0]}: ${JSON.stringify(path)}`);
       status = 1;
     }
+  }
+  const keys = spawnSync('git', ['grep', '--cached', '--full-name', '-IlzE', '-e',
+    '^-----BEGIN ((OPENSSH |ENCRYPTED |RSA |DSA |EC )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----', '--', ':/'],
+    { encoding: 'utf8' });
+  if (keys.error || (keys.status !== 0 && keys.status !== 1)) {
+    console.error('Unable to inspect staged blobs for private keys.');
+    return 2;
+  }
+  for (const path of keys.stdout.split('\0').filter(Boolean)) {
+    console.error(`Forbidden tracked private key: ${JSON.stringify(path)}`);
+    status = 1;
   }
   return status;
 }
