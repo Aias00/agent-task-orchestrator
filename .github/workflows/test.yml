@@ -26,10 +26,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Check Git-tracked paths for private runtime artifacts
+      - name: Check tracked files for private runtime artifacts
         run: |
           node scripts/check_tracked_artifacts.mjs
-          node --test scripts/check_tracked_artifacts.test.mjs scripts/controller_intent.test.mjs
+          node --test scripts/check_tracked_artifacts.test.mjs
+      - name: Verify controller intent replay
+        run: node --test scripts/controller_intent.test.mjs
       - name: Verify isolated installer handover and rollback
         run: bash packaging/go/tests/upgrade.sh
       - name: Rehearse release packaging and publication with local fixtures
