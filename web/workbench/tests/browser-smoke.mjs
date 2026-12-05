@@ -278,6 +278,12 @@ try {
    await page.getByRole('heading', { name: 'Execution tasks', exact: true }).waitFor();
    assert.equal(await page.locator('html').getAttribute('lang'), 'en');
    assert.equal(await page.title(), 'ATO Execution Workbench');
+   const favicon = await page.locator('head link[rel="icon"]').evaluate(link => link.href);
+   assert.equal(new URL(favicon).origin, new URL(boardURL).origin);
+   const iconResponse = await page.request.get(favicon);
+   assert.equal(iconResponse.status(), 200);
+   assert.equal(iconResponse.headers()['content-type'], 'image/png');
+   assert.deepEqual((await iconResponse.body()).subarray(0, 8), Buffer.from('89504e470d0a1a0a', 'hex'));
    assert.equal(await page.getByRole('link', { name: 'ATO GitHub repository' }).getAttribute('href'), repoHref);
    await changeLanguage(enLanguage, 'zh-CN');
    assert.equal(await page.title(), 'ATO 执行工作台');

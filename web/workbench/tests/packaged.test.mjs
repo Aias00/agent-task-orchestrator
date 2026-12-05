@@ -11,7 +11,7 @@ const release = new URL('../release/', import.meta.url);
 const readRelease = (file) => readFile(new URL(file, release), 'utf8');
 const manifest = JSON.parse(await readRelease('.vite/manifest.json'));
 const html = await readRelease('index.html');
-const hashedAsset = /^assets\/[-\w]+-[-\w]{8}\.(js|css|woff2)$/;
+const hashedAsset = /^assets\/[-\w]+-[-\w]{8}\.(js|css|woff2|png)$/;
 
 function startupAssets(entry) {
    const visited = new Set();

@@ -4,6 +4,7 @@ import { mountPaths } from './board-routes';
 import { Workbench } from './workbench';
 import { LocaleProvider, useLocale } from './locale-provider';
 import { WorkbenchError } from './locale';
+import favicon from '../ato-favicon.png';
 import '@fontsource-variable/geist/wght.css';
 import './theme.css';
 
@@ -26,4 +27,7 @@ function board() {
    }
 }
 
-createRoot(document.getElementById('root')!).render(<LocaleProvider>{board()}</LocaleProvider>);
+createRoot(document.getElementById('root')!).render(<>
+   <link rel="icon" type="image/png" sizes="32x32" href={favicon} />
+   <LocaleProvider>{board()}</LocaleProvider>
+</>);
