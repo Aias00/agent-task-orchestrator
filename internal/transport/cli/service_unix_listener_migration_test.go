@@ -17,28 +17,10 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/testfixture/socketdir"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"golang.org/x/sys/unix"
 )
-
-func serviceUnixDir(t *testing.T) string {
-	t.Helper()
-	// Prefer the test runner's temporary directory when it fits sockaddr_un.
-	base, err := filepath.EvalSymlinks(os.TempDir())
-	if err != nil || platform.ValidateUnixSocketPath(filepath.Join(base, "ato-uds-0123456789", "http.sock")) != nil {
-		// macOS's default per-user directory can be too long. Resolve /tmp's symlink.
-		base, err = filepath.EvalSymlinks("/tmp")
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir, err := os.MkdirTemp(base, "ato-uds-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	return dir
-}
 
 func requireServiceUnixBind(t *testing.T, dir string) {
 	t.Helper()
@@ -63,7 +45,7 @@ func serviceUnixError(t *testing.T, want ports.ErrorCode, code int, output []byt
 }
 
 func TestServiceUnixFlagsBeforeBootstrap(t *testing.T) {
-	dir := serviceUnixDir(t)
+	dir := socketdir.New(t)
 	for _, role := range [][]string{{"serve"}, {"cluster", "serve"}, {"node", "serve"}} {
 		t.Run(strings.Join(role, "_"), func(t *testing.T) {
 			base := append(append([]string{}, role...), "--config", filepath.Join(dir, "missing.json"), "--uds")
@@ -160,7 +142,7 @@ func rejectServiceUnix(t *testing.T, path string, want ports.ErrorCode) {
 }
 
 func TestServiceUnixOwnershipLifecycle(t *testing.T) {
-	dir := serviceUnixDir(t)
+	dir := socketdir.New(t)
 	requireServiceUnixBind(t, dir)
 	path, other := filepath.Join(dir, "http.sock"), filepath.Join(dir, "other.sock")
 	stop := startServiceUnix(t, path)
@@ -189,7 +171,7 @@ func TestServiceUnixOwnershipLifecycle(t *testing.T) {
 }
 
 func TestServiceUnixReverseProxyGroup(t *testing.T) {
-	dir := serviceUnixDir(t)
+	dir := socketdir.New(t)
 	requireServiceUnixBind(t, dir)
 	// A Darwin temporary directory may inherit wheel, which an ordinary
 	// test user cannot mark setgid. Provision a group the service owns.
@@ -213,7 +195,7 @@ func TestServiceUnixReverseProxyGroup(t *testing.T) {
 }
 
 func TestServiceUnixCleanupPreservesReplacement(t *testing.T) {
-	dir := serviceUnixDir(t)
+	dir := socketdir.New(t)
 	requireServiceUnixBind(t, dir)
 	path := filepath.Join(dir, "http.sock")
 	stop := startServiceUnix(t, path)
@@ -232,7 +214,7 @@ func TestServiceUnixCleanupPreservesReplacement(t *testing.T) {
 }
 
 func TestServiceUnixStaleSocketOwnership(t *testing.T) {
-	dir := serviceUnixDir(t)
+	dir := socketdir.New(t)
 	requireServiceUnixBind(t, dir)
 	path := filepath.Join(dir, "http.sock")
 	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM, 0)
@@ -297,7 +279,7 @@ func TestServiceUnixLeaveOwnedSocket(t *testing.T) {
 }
 
 func TestServiceUnixPreservesUnsafeEntries(t *testing.T) {
-	dir := serviceUnixDir(t)
+	dir := socketdir.New(t)
 	real := filepath.Join(dir, "real")
 	link := filepath.Join(dir, "alias")
 	target := filepath.Join(real, "keep")

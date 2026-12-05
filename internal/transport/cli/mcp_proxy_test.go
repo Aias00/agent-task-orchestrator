@@ -14,13 +14,14 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/testfixture/socketdir"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
 	rest "github.com/Aias00/agent-task-orchestrator/internal/transport/http"
 )
 
 func TestMCPDiscoveryThroughHostPreservingUnixProxy(t *testing.T) {
-	dir := serviceUnixDir(t)
+	dir := socketdir.New(t)
 	requireServiceUnixBind(t, dir)
 	socket := filepath.Join(dir, "http.sock")
 	ln, err := net.Listen("unix", socket)
