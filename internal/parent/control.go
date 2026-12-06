@@ -96,6 +96,10 @@ func (e *Engine) stop(ctx context.Context, c *checkpoint) error {
 			unsettled = unsettled || occupies(c.child(name).State)
 			continue
 		}
+		if ex.Child.State == "unknown" && e.waitingForStopRecovery(ctx, ex) {
+			unsettled = true
+			continue
+		}
 		if err = e.Backend.StopChild(ctx, ex); err != nil {
 			c.set(name, "unknown", code(err))
 			unsettled = true
@@ -135,6 +139,21 @@ func (e *Engine) stop(ctx context.Context, c *checkpoint) error {
 		c.status("stopped", ports.ErrStopped)
 	}
 	return c.save(ctx, e.Authority, false)
+}
+
+func (e *Engine) waitingForStopRecovery(ctx context.Context, ex ports.ChildExecution) bool {
+	if backend, ok := e.Backend.(interface {
+		waitingForStopRecovery(context.Context, ports.ChildExecution) bool
+	}); ok && backend.waitingForStopRecovery(ctx, ex) {
+		return true
+	}
+	r, err := e.Backend.QueryChild(ctx, ex)
+	return err == nil && r.State == "unknown" && reportBinds(ex, r) && stopRecoveryRun(r.Run) &&
+		record.Get[ports.ErrorCode](reportFields(r), "error") == ports.ErrExecutionUnknown
+}
+
+func stopRecoveryRun(run *ports.RunRecord) bool {
+	return run != nil && run.Stop && run.State == ports.RunSettled && run.Child == nil
 }
 
 type descendantStopBackend interface {
