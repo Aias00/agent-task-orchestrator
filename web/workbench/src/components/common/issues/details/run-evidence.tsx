@@ -42,6 +42,34 @@ export function CheckEvidence({ detail }: { detail: TaskDetail }) {
    );
 }
 
+function sameTraceSource(first: Timeline, next: Timeline) {
+   // The backend serializes an unavailable instance as an empty string.
+   const missingGapInstance = next.gap?.reason === 'source_unavailable' &&
+      (next.source_instance === '' || next.source_instance == null);
+   return first.task_id === next.task_id && first.run_id === next.run_id &&
+      first.source === next.source && first.generation === next.generation &&
+      (first.source_instance === next.source_instance || missingGapInstance);
+}
+
+function canRetainTrace(previous: Timeline, update: Timeline) {
+   return !previous.gap && !previous.resync_required && !update.resync_required &&
+      (!update.gap || update.gap.reason === 'source_unavailable') && sameTraceSource(previous, update);
+}
+
+function mergeEvents(previous: TraceEvent[], incoming: TraceEvent[]) {
+   const events = new Map(previous.map((event) => [event.id, event]));
+   for (const event of incoming) events.set(event.id, event);
+   return [...events.values()].sort((a, b) => a.id - b.id);
+}
+
+interface TraceState {
+   detail: TaskDetail;
+   page?: Timeline;
+   display?: Timeline;
+   events: TraceEvent[];
+   keepContinuation: boolean;
+}
+
 export function RunEvidence({ run, detail, data, target, linkFor, onDenied }: {
    run: string;
    detail: TaskDetail;
@@ -51,21 +79,45 @@ export function RunEvidence({ run, detail, data, target, linkFor, onDenied }: {
    onDenied: (error: unknown) => void;
 }) {
    const { t, formatNotice, formatNumber } = useLocale();
-   const [trace, setTrace] = useState<{ page: Timeline; events: TraceEvent[] }>();
-   const [runPages, setRunPages] = useState<{ rows: TaskDetail['runs']; cursor: TaskDetail['nextUsageCursor'] }>();
-   const [pagedUsage, setPagedUsage] = useState<Pick<TaskDetail, 'usage' | 'priceEstimate'>>();
+   const [savedTrace, setTrace] = useState<TraceState>();
+   const [usagePage, setUsagePage] = useState<Pick<TaskDetail, 'usage' | 'priceEstimate'> & {
+      detail: TaskDetail; rows: TaskDetail['runs']; cursor: TaskDetail['nextUsageCursor'];
+   }>();
    const [pending, setPending] = useState(false);
    const [message, setMessage] = useState<Notice>();
    const request = useRef<AbortController>(null);
-   useLayoutEffect(() => () => request.current?.abort(), []);
-
-   const timeline = trace?.page ?? detail.timeline;
-   const events = trace?.events ?? detail.timeline?.events ?? [];
-   const usage = detail.usage ?? pagedUsage?.usage;
-   const priceEstimate = detail.usage ? detail.priceEstimate : pagedUsage?.priceEstimate;
-   const runs = [...new Map([...detail.runs, ...(runPages?.rows ?? [])].map((row) => [row.run_id, row])).values()];
+   let trace = savedTrace;
+   if (trace?.detail !== detail) {
+      const first = detail.timeline;
+      // Use the fresh snapshot for status and retain pagination across refreshes
+      // while the binding still matches, including during transient outages.
+      const retained = trace?.page && first && (trace.keepContinuation || first.gap?.reason === 'source_unavailable') &&
+         canRetainTrace(trace.page, first) ? trace : undefined;
+      trace = {
+         detail, page: retained?.page ?? first, display: first,
+         events: mergeEvents(retained?.events ?? [], first?.events ?? []),
+         keepContinuation: Boolean(retained),
+      };
+      setTrace(trace);
+   }
+   const { page: continuation, display: timeline, events } = trace;
+   const runPages = usagePage?.detail === detail ? usagePage : undefined;
+   const usage = detail.usage ?? runPages?.usage;
+   const priceEstimate = detail.usage ? detail.priceEstimate : runPages?.priceEstimate;
+   const runs = new Map(detail.runs.map((row) => [row.run_id, row]));
+   for (const row of runPages?.rows ?? []) {
+      if (!runs.has(row.run_id)) runs.set(row.run_id, row);
+   }
    const usageCursor = runPages ? runPages.cursor : detail.nextUsageCursor;
 
+   useLayoutEffect(() => {
+      setPending(false);
+      setMessage(undefined);
+      return () => {
+         request.current?.abort();
+         request.current = null;
+      };
+   }, [detail]);
    async function load(kind: 'timeline' | 'usage') {
       if (request.current) return;
       const controller = new AbortController();
@@ -77,16 +129,28 @@ export function RunEvidence({ run, detail, data, target, linkFor, onDenied }: {
             const page = await readUsage(data, target, controller.signal, usageCursor ?? undefined);
             if (controller.signal.aborted) return;
             const rows = page.runs ?? [];
-            setRunPages({ rows: [...(runPages?.rows ?? []), ...rows], cursor: page.next_cursor });
             const selected = rows.find((row) => row.run_id === run);
-            if (selected) setPagedUsage({ usage: selected, priceEstimate: page.price_estimates?.[run] });
+            setUsagePage({
+               detail, rows: [...(runPages?.rows ?? []), ...rows], cursor: page.next_cursor,
+               usage: selected ?? runPages?.usage,
+               priceEstimate: selected ? page.price_estimates?.[run] : runPages?.priceEstimate,
+            });
          } else {
-            const cursor = timeline?.resync_required ? undefined : timeline?.next_cursor || timeline?.checkpoint_cursor || undefined;
+            const cursor = continuation?.resync_required ? undefined
+               : continuation?.next_cursor ?? continuation?.checkpoint_cursor ?? undefined;
             const page = await readTimeline(data, target, run, controller.signal, cursor);
             if (controller.signal.aborted) return;
-            const prior = !cursor || page.resync_required ? [] : events;
-            const next = [...prior, ...page.events ?? []];
-            setTrace({ page, events: [...new Map(next.map((event) => [event.evidence_ref.source_instance + ':' + event.id, event])).values()] });
+            const continuous = cursor && continuation && canRetainTrace(continuation, page);
+            if (continuous && page.gap?.reason === 'source_unavailable') {
+               setTrace({ detail, page: continuation, display: page, events, keepContinuation: true });
+               return;
+            }
+            setTrace({
+               detail, page,
+               display: continuous && cursor === continuation.next_cursor && timeline && !timeline.gap ? timeline : page,
+               events: mergeEvents(continuous ? events : [], page.events ?? []),
+               keepContinuation: true,
+            });
          }
       } catch (error) {
          if (!controller.signal.aborted) {
@@ -101,7 +165,7 @@ export function RunEvidence({ run, detail, data, target, linkFor, onDenied }: {
       }
    }
 
-   const history = runs.find((row) => row.run_id === run);
+   const history = runs.get(run);
    const status = history?.outcome || history?.state;
    const current = detail.card.run_id === run;
    const errors = [...new Set([history?.error_code, usage?.failure, detail.checks?.result?.failure,
@@ -121,7 +185,7 @@ export function RunEvidence({ run, detail, data, target, linkFor, onDenied }: {
    return (
       <div className="space-y-5">
          <nav aria-label={t('selectRun')} className="flex flex-wrap gap-1.5">
-            {runs.map(({ run_id }) => (
+            {[...runs.values()].map(({ run_id }) => (
                <Button key={run_id} asChild size="xs" variant={run_id === run ? 'secondary' : 'outline'}>
                   <a href={linkFor({ ...target, run_id })} aria-current={run_id === run ? 'page' : undefined}>{run_id}</a>
                </Button>
@@ -132,7 +196,7 @@ export function RunEvidence({ run, detail, data, target, linkFor, onDenied }: {
          <CheckEvidence detail={detail} />
          <ActivityFeed timeline={timeline} events={events}>
             <Button size="xs" variant="outline" disabled={pending} onClick={() => void load('timeline')}>
-               {timeline?.resync_required ? t('reloadTrace') : timeline?.next_cursor ? t('moreEvents') : t('refreshTrace')}
+               {continuation?.resync_required ? t('reloadTrace') : continuation?.next_cursor ? t('moreEvents') : t('refreshTrace')}
             </Button>
          </ActivityFeed>
          <section className="space-y-2">

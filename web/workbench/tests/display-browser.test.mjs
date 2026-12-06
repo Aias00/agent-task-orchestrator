@@ -38,6 +38,7 @@ test('packaged Display controls work with passwordless reads and the existing na
       page.setDefaultTimeout(4000);
       const writes = [];
       const errors = [];
+      const memberQueries = [];
       let withViews = false;
       let withPagination = false;
       page.on('pageerror', (error) => errors.push(error.message));
@@ -62,13 +63,21 @@ test('packaged Display controls work with passwordless reads and the existing na
                { project_id: beta, root: isolated, root_matched: true, members: [], summary },
             ];
             if (withPagination) {
-               const memberPage = searchParams.has('member_cursor');
+               const memberCursor = searchParams.get('member_cursor');
+               const memberPage = Boolean(memberCursor);
                const rootPage = searchParams.has('cursor');
                const rootDetail = searchParams.has('root_task_id');
+               const nextMember = 'member-' + searchParams.get('sort');
+               if (memberPage) {
+                  memberQueries.push(memberCursor);
+                  if (memberCursor !== nextMember) {
+                     return route.fulfill({ status: 409, json: { schema_version: 1, ok: false, error: { code: 'STALE_REQUEST' } } });
+                  }
+               }
                if (rootPage && searchParams.get('sort') === 'updated_asc') {
                   return route.fulfill({ status: 409, json: { schema_version: 1, ok: false, error: { code: 'STALE_REQUEST' } } });
                }
-               const firstGroup = { ...groups[0], members: memberPage ? [handoff] : [compile], next_member_cursor: memberPage ? null : 'member-next' };
+               const firstGroup = { ...groups[0], members: memberPage ? [handoff] : [compile], next_member_cursor: memberPage ? null : nextMember };
                return wrap(route, {
                   groups: rootPage ? [groups[1]] : [firstGroup],
                   snapshot_sequence: 1, assigned_count: 1, next_cursor: rootPage || rootDetail ? null : 'root-next',
@@ -235,7 +244,7 @@ test('packaged Display controls work with passwordless reads and the existing na
             absent.every((key) => !url.searchParams.has(key));
       });
       await Promise.all([
-         expectQuery({ sort: 'created_desc', root_task_id: 'parent', member_cursor: 'member-next' }),
+         expectQuery({ sort: 'created_desc', root_task_id: 'parent', member_cursor: 'member-created_desc' }),
          page.getByRole('button', { name: 'Next members', exact: true }).click(),
       ]);
       await card(list, 'Awaiting input').waitFor();
@@ -268,6 +277,30 @@ test('packaged Display controls work with passwordless reads and the existing na
          expectQuery({ sort: 'created_desc', search: 'fixture' }, ['cursor', 'member_cursor']),
          filterSearch.press('Enter'),
       ]);
+      await page.goto(origin + base + 'tasks/parent?sort=created_desc');
+      const article = page.getByRole('article', { name: 'Task detail content' });
+      const assignmentPages = article.getByRole('navigation', { name: 'Assignment pages' });
+      const nextMembers = assignmentPages.getByRole('button', { name: 'Next members' });
+      const previousMembers = assignmentPages.getByRole('button', { name: 'Previous members' });
+      await Promise.all([
+         expectQuery({ sort: 'created_desc', root_task_id: 'parent', member_cursor: 'member-created_desc' }),
+         nextMembers.click(),
+      ]);
+      await article.getByRole('link', { name: /Awaiting input/ }).waitFor();
+      await page.evaluate(() => {
+         const url = new URL(location.href);
+         url.searchParams.set('sort', 'updated_asc');
+         history.pushState(null, '', url);
+         dispatchEvent(new PopStateEvent('popstate'));
+      });
+      await article.getByRole('link', { name: /Compile/ }).waitFor();
+      assert.equal(await previousMembers.isDisabled(), true);
+      await Promise.all([
+         expectQuery({ sort: 'updated_asc', root_task_id: 'parent', member_cursor: 'member-updated_asc' }),
+         nextMembers.click(),
+      ]);
+      await article.getByRole('link', { name: /Awaiting input/ }).waitFor();
+      assert.deepEqual(memberQueries, ['member-created_desc', 'member-created_desc', 'member-updated_asc']);
       assert.equal(writes.length, 1);
       assert.deepEqual(errors, []);
    } finally {

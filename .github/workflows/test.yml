@@ -19,21 +19,33 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'macos-latest' && 80 || 55 }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
       - name: Check tracked files for private runtime artifacts
         run: |
           node scripts/check_tracked_artifacts.mjs
           node --test scripts/check_tracked_artifacts.test.mjs
+      - name: Verify Workbench tests and committed release
+        shell: bash
+        run: |
+          out=$(mktemp -d "$RUNNER_TEMP/workbench-release.XXXXXXXX")
+          trap 'rm -rf -- "$out"' EXIT
+          npm --prefix web/workbench ci
+          (cd web/workbench && ./node_modules/.bin/tsc --noEmit)
+          npm --prefix web/workbench test
+          (cd web/workbench && ./node_modules/.bin/vite build --outDir "$out" --emptyOutDir)
+          diff -rq web/workbench/release "$out"
       - name: Verify controller intent replay
         run: node --test scripts/controller_intent.test.mjs
       - name: Verify isolated installer handover and rollback
-        run: bash packaging/go/tests/upgrade.sh
+        run: |
+          bash packaging/go/tests/upgrade.sh
+          bash web/workbench/tests/launch-agent-upgrade.sh
       - name: Rehearse release packaging and publication with local fixtures
         run: bash packaging/go/tests/release.sh
       - name: Check task core dependencies
@@ -56,9 +68,18 @@ jobs:
           GORACE: atexit_sleep_ms=0
         run: sh scripts/run_go_tests.sh -race -json | tee "$RUNNER_TEMP/go-events.jsonl"
       - name: Build Go binaries
+        if: runner.os == 'Linux'
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
           go build -o "$RUNNER_TEMP/bin/" ./cmd/ato ./cmd/ato-webhook
+      - name: Build the macOS release with no inherited SDKROOT
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          runner_temp=$(cd -P "$RUNNER_TEMP" && pwd)
+          out=$(mktemp -d "$runner_temp/go-release-smoke.XXXXXXXX")
+          trap 'rm -rf -- "$out"' EXIT
+          env -u SDKROOT bash packaging/go/release.sh 0.0.0 "$(pwd -P)" "$(git rev-parse HEAD)" darwin/arm64 "$out/bundle"
       - name: Record isolated PostgreSQL case for the regression audit
         id: postgres
         if: runner.os == 'Linux' && (github.event_name != 'workflow_dispatch' || inputs.regression_audit)
@@ -69,14 +90,14 @@ jobs:
           sh scripts/run_go_tests.sh -race -timeout=5m -json \
             -run '^TestClusterClaimSkipsIdleAndLockedParentsAndReleasesRowLock$' \
             | tee "$RUNNER_TEMP/go-postgres-events.jsonl"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() && (steps.native.outcome == 'success' || steps.native.outcome == 'failure') }}
         with:
           name: go-events-${{ matrix.os }}
           path: ${{ runner.temp }}/go-events.jsonl
           if-no-files-found: error
           retention-days: 1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() && (steps.postgres.outcome == 'success' || steps.postgres.outcome == 'failure') }}
         with:
           name: go-postgres-linux
@@ -88,16 +109,16 @@ jobs:
     runs-on: ubuntu-24.04
     needs: go
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         continue-on-error: true
         with:
           pattern: go-events-*
           path: ${{ runner.temp }}/go-results
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         if: github.event_name != 'workflow_dispatch' || inputs.regression_audit
         continue-on-error: true
         with:

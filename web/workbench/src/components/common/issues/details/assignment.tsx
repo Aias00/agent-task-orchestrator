@@ -2,7 +2,7 @@ import { errorNotice, notice, type Notice } from '@/locale';
 import { useLocale } from '@/locale-provider';
 import { useEffect, useRef, useState } from 'react';
 import { BoardRequestError, responsibleLabel, type WorkbenchData } from '@/board-data';
-import { phaseInfo, type Card, type Lane, type Target } from '@/board-model';
+import { phaseInfo, type Card, type Lane, type Target, type TemporalSort } from '@/board-model';
 import { Button } from '@/components/ui/button';
 import type { FrozenInstructions, InputPage, InputProgress } from '@/insights-data';
 import { useBoard } from '@/use-board';
@@ -167,13 +167,15 @@ export function Assignment({ card, data, progress, selectedRevision, actions, re
    </div>;
 }
 
-export function ParentAssignments({ lane, data, linkFor, actions, refresh, onDenied }: {
+export function ParentAssignments({ lane, data, linkFor, actions, refresh, onDenied, sort, refreshVersion }: {
    lane: Lane; data: WorkbenchData; linkFor: (target: Target) => string; actions: boolean; refresh: () => void; onDenied: Reject;
+   sort?: TemporalSort; refreshVersion: number;
 }) {
    const { t, formatNotice, formatNumber } = useLocale();
    const [trail, setTrail] = useState<string[]>([]);
    const [expanded, setExpanded] = useState('');
-   const continuation = useBoard(trail.length ? data : undefined, {}, { root: lane.root_task_id, memberCursor: trail.at(-1) }, 0);
+   const continuation = useBoard(trail.length ? data : undefined, sort ? { sort } : {},
+      { root: lane.root_task_id, memberCursor: trail.at(-1) }, refreshVersion);
    useEffect(() => {
       if (continuation.accessDenied) onDenied(new BoardRequestError(403));
    }, [continuation.accessDenied, continuation.error, onDenied]);
