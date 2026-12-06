@@ -36,14 +36,7 @@ func (s *Local) RecordRunChildCleanup(ctx context.Context, b ports.RunBinding, c
 }
 
 func (s *Local) SettleStopWithChild(ctx context.Context, req ports.StopRequest, disposition ports.ProcessDisposition, child *ports.ProcessIdentity, observed ports.ProcessDisposition) error {
-	return s.settleStop(ctx, req, disposition, func(tx *sql.Tx, r ports.RunRecord) error {
-		// The executor can record cleanup itself while STOP is inspecting.
-		// Only the still-retained child can receive the STOP observation.
-		if child == nil || r.Child == nil || *r.Child != *child {
-			return nil
-		}
-		return s.runProcessObservation(ctx, tx, r, *child, ports.RunChildCleanupEvent, observed, "stop_cleanup")
-	})
+	return s.settleStop(ctx, req, disposition, child, observed)
 }
 
 func (s *Local) runProcessObservation(ctx context.Context, tx *sql.Tx, r ports.RunRecord, child ports.ProcessIdentity, kind string, disposition ports.ProcessDisposition, source string) error {

@@ -116,7 +116,7 @@ directory, and Git worktree metadata together for recovery.
 Run the release binary from outside the target worktrees on the checkout
 host with `ATO_HOME` set to the local instance. The parent must be completed
 and its members must have run locally in the same repository. This command
-supports task schemas 6 and 7 with workflow schema 3 without store migration
+supports task schemas 6, 7, and 8 with workflow schema 3 without store migration
 or service restart.
 
 ```sh

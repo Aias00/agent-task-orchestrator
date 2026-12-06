@@ -762,10 +762,10 @@ func (s *Local) RequestStop(ctx context.Context, req ports.StopRequest) (out por
 }
 
 func (s *Local) SettleStop(ctx context.Context, req ports.StopRequest, process ports.ProcessDisposition) error {
-	return s.settleStop(ctx, req, process, nil)
+	return s.settleStop(ctx, req, process, nil, ports.ProcessUnknown)
 }
 
-func (s *Local) settleStop(ctx context.Context, req ports.StopRequest, process ports.ProcessDisposition, receipt func(*sql.Tx, ports.RunRecord) error) error {
+func (s *Local) settleStop(ctx context.Context, req ports.StopRequest, process ports.ProcessDisposition, child *ports.ProcessIdentity, observed ports.ProcessDisposition) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		t, e := s.task(ctx, tx, req.TaskID)
 		if e != nil {
@@ -790,14 +790,23 @@ func (s *Local) settleStop(ctx context.Context, req ports.StopRequest, process p
 			state, code = "stopped", ports.ErrStopped
 		}
 		now := record.Now()
-		if t.active != nil && (clean || receipt != nil) {
+		if t.active != nil && (clean || child != nil) {
 			r, e := s.run(ctx, tx, t, *t.active)
 			if e != nil {
 				return e
 			}
-			if receipt != nil {
-				if e = receipt(tx, r); e != nil {
+			// The executor can record cleanup while STOP is inspecting.
+			if child != nil && r.Child != nil && *child == *r.Child {
+				if e = s.runProcessObservation(ctx, tx, r, *child, ports.RunChildCleanupEvent, observed, "stop_cleanup"); e != nil {
 					return e
+				}
+				// A host-check child can be recorded after the run has settled.
+				childClean := observed == ports.ProcessAbsent || observed == ports.ProcessExited || observed == ports.ProcessOther
+				if r.State == ports.RunSettled && childClean {
+					if _, e = tx.ExecContext(ctx, `UPDATE runs SET child_pid=NULL,child_pid_identity=NULL
+						WHERE id=? AND phase='settled' AND child_pid=? AND child_pid_identity=?`, r.Binding.RunID, child.PID, child.Birth); e != nil {
+						return e
+					}
 				}
 			}
 			if clean {

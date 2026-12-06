@@ -110,7 +110,8 @@ func localMaintenance(ctx context.Context, path string, create bool, mode ports.
 				return record.Error(ports.ErrLocalSchemaMismatch)
 			}
 			var pending bool
-			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM tasks WHERE reason=?)", ports.ErrHostCheckHandoffPending).Scan(&pending); err != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE reason=?)
+				OR EXISTS(SELECT 1 FROM runs WHERE phase='settled' AND child_pid IS NOT NULL)`, ports.ErrHostCheckHandoffPending).Scan(&pending); err != nil {
 				return err
 			}
 			if pending {

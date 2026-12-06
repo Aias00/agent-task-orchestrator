@@ -9,18 +9,23 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
-// OpenParentCleanupLocal is only for local retirement. Schema 6 lacks the
-// board notification table, which is outside the cleanup transaction.
+// OpenParentCleanupLocal accepts local schemas 6, 7, and 8 for retirement
+// without migrating them. Cleanup uses the columns shared by these schemas.
 func OpenParentCleanupLocal(ctx context.Context, path string, codec ports.ContractCodec, inspector ports.ProcessInspector) (*Local, error) {
 	s, err := OpenLocal(ctx, path, codec, "local", false, inspector)
 	if !record.Is(err, ports.ErrLocalSchemaMismatch) {
 		return s, err
 	}
-	db, err := open(ctx, path, 6, ports.ErrLocalSchemaMismatch, false)
-	if err != nil {
-		return nil, err
+	for _, legacy := range []int{7, notificationRollbackSchema} {
+		db, err := open(ctx, path, legacy, ports.ErrLocalSchemaMismatch, false)
+		if err == nil {
+			return &Local{database: db, codec: codec, instance: "local", inspector: inspector}, nil
+		}
+		if !record.Is(err, ports.ErrLocalSchemaMismatch) {
+			return nil, err
+		}
 	}
-	return &Local{database: db, codec: codec, instance: "local", inspector: inspector}, nil
+	return nil, record.Error(ports.ErrLocalSchemaMismatch)
 }
 
 // WithParentCleanupSchemas fences schema changes while retirement is updating
