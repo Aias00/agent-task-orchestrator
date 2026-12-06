@@ -17,7 +17,7 @@ jobs:
       matrix:
         os: [macos-latest, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 55
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 80 || 55 }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -53,6 +53,7 @@ jobs:
         env:
           GOTOOLCHAIN: local
           ATO_INTEGRATION_GIT: '1'
+          GORACE: atexit_sleep_ms=0
         run: sh scripts/run_go_tests.sh -race -json | tee "$RUNNER_TEMP/go-events.jsonl"
       - name: Build Go binaries
         run: |

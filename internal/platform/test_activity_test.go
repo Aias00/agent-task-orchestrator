@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"bufio"
 	"io"
 	"os"
 	"os/exec"
@@ -13,6 +14,9 @@ const activityFixtureEnv = "ATO_TEST_GO_ACTIVITY_FIXTURE"
 func TestMain(m *testing.M) {
 	if os.Getenv(activityFixtureEnv) == "1" {
 		// Keep the copy of this test executable alive with its synthetic argv.
+		if _, err := os.Stdout.WriteString("ready\n"); err != nil {
+			os.Exit(1)
+		}
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		return
 	}
@@ -56,7 +60,15 @@ func TestFullRaceCommandsRejectsExecutableNamedGo(t *testing.T) {
 	}
 	cmd := exec.Command(fakeGo, "test", "-vet", "off", "-race", "./...")
 	cmd.Env = []string{activityFixtureEnv + "=1"}
+	ready, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	startActivityFixture(t, cmd)
+	message, err := bufio.NewReader(ready).ReadString('\n')
+	if err != nil || message != "ready\n" {
+		t.Fatalf("fixture startup: got %q, err = %v", message, err)
+	}
 
 	argv, err := processArguments(cmd.Process.Pid)
 	if err != nil || !isFullRace(argv) {
