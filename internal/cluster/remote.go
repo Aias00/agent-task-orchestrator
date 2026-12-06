@@ -2,10 +2,12 @@ package cluster
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 type RemoteBackend struct {
@@ -114,7 +116,36 @@ func (r RemoteBackend) QueryChild(ctx context.Context, ex ports.ChildExecution) 
 		return ports.ChildReport{}, err
 	}
 	defer cancel()
-	return r.Nodes.QueryChild(c, node, ex.Control)
+	report, err := r.Nodes.QueryChild(c, node, ex.Control)
+	if err != nil || report.Run == nil || report.Run.Reason == nil || *report.Run.Reason != ports.ErrHostCheckHandoffPending {
+		return report, err
+	}
+	rpc, ok := r.Nodes.(hostCheckRPC)
+	if !ok {
+		return report, nil
+	}
+	out, err := rpc.HostCheck(c, node, hostCheckRequest{Operation: "inspect", Fence: &hostCheckFence{Member: &ex.Control}})
+	if err != nil || out.Recovery == "" || out.Key.Task != ex.Child.Task.ID || out.Key.Run != report.Run.Binding.RunID {
+		// A first observation can precede the parent's run checkpoint.
+		// HostCheckInput will retry under the newly recorded run fence.
+		return report, nil
+	}
+	fields, err := record.Decode[record.Object](string(report.Document))
+	if err != nil || fields == nil {
+		return report, contract.Error(ports.ErrInvalidEvidence, &ex.Child.Task.ID)
+	}
+	reason := ports.ErrExecutionUnknown
+	run := *report.Run
+	run.Reason = &reason
+	report.Run, report.State, report.HostCheck = &run, "blocked", hostCheckRecoveryGuidance(out.Key, out.Recovery)
+	if err = fields.Set("error", reason); err != nil {
+		return report, err
+	}
+	if err = fields.Set("next_step", report.HostCheck.Next); err != nil {
+		return report, err
+	}
+	report.Document, err = json.Marshal(fields)
+	return report, err
 }
 
 func (r RemoteBackend) StopChild(ctx context.Context, ex ports.ChildExecution) error {
@@ -349,7 +380,12 @@ func (r RemoteBackend) HostCheckInput(ctx context.Context, ex ports.ChildExecuti
 		frozen, exists := p.Definition.NodeRepositories[node]
 		return exists && frozen.Alias == repo && r.HostCheckGrant(owner, node, repo)
 	}
-	out, err := driveHostCheck(c, rpc, nodes, grant, source, p.Task.Owner, ex.Frozen.Repo.Alias, hostCheckFence{Member: &ex.Control})
+	if ex.Child.RunID == nil {
+		return nil, contract.Error(ports.ErrBindingChanged, &ex.Child.Task.ID)
+	}
+	target := hostCheckTarget{Spec: ex.Frozen, Task: ex.Child.Task.ID, Run: *ex.Child.RunID,
+		Generation: &ex.Control.Generation, ControlEpoch: &ex.Control.ControlEpoch}
+	out, err := driveHostCheck(c, rpc, nodes, grant, source, p.Task.Owner, target, hostCheckFence{Member: &ex.Control})
 	if err == nil && out.Input != nil && (out.Key.Task != ex.Child.Task.ID || ex.Child.RunID == nil || out.Key.Run != *ex.Child.RunID) {
 		return nil, contract.Error(ports.ErrBindingChanged, &ex.Child.Task.ID)
 	}

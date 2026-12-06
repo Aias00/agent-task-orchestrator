@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
@@ -602,4 +603,49 @@ func (s *Store) WithTaskCommandFence(ctx context.Context, l ports.LeaseCommand, 
 		}
 		return fn(ctx, t.ClusterTask, c)
 	})
+}
+
+// VerifyHostCheckSite grants only a check at the caller's current registered
+// repository. Cross-node task reads remain behind the source lease.
+func (s *Store) VerifyHostCheckSite(ctx context.Context, source, site ports.NodeBinding, owner ports.PrincipalID, alias ports.RepoAlias) (repo ports.Repository, err error) {
+	err = s.tx(ctx, true, true, func(tx pgx.Tx) error {
+		if site.Cluster != s.Cluster || source.Cluster != s.Cluster || site.Instance == "" || source.Instance == "" || owner == "" || alias == "" {
+			return record.Error(ports.ErrForbidden)
+		}
+		var instance, sourceInstance *ports.InstanceID
+		var repos record.Object
+		var allowed bool
+		var token ports.SHA256
+		e := tx.QueryRow(ctx, `SELECT n.instance_id,src.instance_id,n.binding,
+			COALESCE(m.policy->'principals'->$3::text->'grants'->$1::text ? $2::text,false),
+			COALESCE(m.policy->'nodes'->$1::text->>'token_sha256','')
+			FROM ato_cluster.nodes n CROSS JOIN ato_cluster.meta m
+			JOIN ato_cluster.nodes src ON src.node_id=$4
+			WHERE n.node_id=$1 AND m.singleton`,
+			site.Node, alias, owner, source.Node).Scan(&instance, &sourceInstance, &repos, &allowed, &token)
+		if e != nil {
+			return e
+		}
+		if instance == nil || *instance != site.Instance || sourceInstance == nil || *sourceInstance != source.Instance {
+			return record.Error(ports.ErrNodeIdentityMismatch)
+		}
+		if !allowed || s.NodeTokenSHA != "" && subtle.ConstantTimeCompare([]byte(token), []byte(s.NodeTokenSHA)) != 1 {
+			return record.Error(ports.ErrForbidden)
+		}
+		current := record.Get[nodeRepository](repos, string(alias))
+		if current.Root == "" || current.Key == "" {
+			return record.Error(ports.ErrForbidden)
+		}
+		repo = ports.Repository{Alias: alias, Root: current.Root, Key: current.Key}
+		return nil
+	})
+	return
+}
+
+// FenceHostCheckParent checks the source placement under the DAG lease.
+// The check-site operation separately authenticates the destination's token.
+func (s *Store) FenceHostCheckParent(ctx context.Context, f ports.ParentFence, source ports.NodeBinding) (ports.ParentSnapshot, error) {
+	authority := *s
+	authority.NodeTokenSHA = ""
+	return authority.FenceParent(ctx, f, source)
 }

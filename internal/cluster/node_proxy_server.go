@@ -152,6 +152,9 @@ func (h *NodeProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		data := json.RawMessage("null")
 		var api *ports.APIError
 		if ok {
+			if !hostCheckOptIn(r.Header) {
+				out = baselineNodeAuthorityData(out)
+			}
 			var marshalErr error
 			data, marshalErr = json.Marshal(out)
 			if marshalErr != nil || len(data) > maxRPCBytes-256 {
@@ -226,7 +229,15 @@ func (h *NodeProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(ports.ErrClusterUnavailable)
 		return
 	}
-	out, err := h.dispatch(r.Context(), request)
+	extended := hostCheckOptIn(r.Header)
+	if extended {
+		w.Header().Set(nodeCapabilitiesHeader, hostCheckV1)
+	}
+	if (request.Operation == opProxyCapabilities || request.Operation == opVerifyHostCheck) && !extended {
+		fail(ports.ErrUnsupportedCapability)
+		return
+	}
+	out, err := h.dispatchWire(r.Context(), request, extended)
 	reply(out, err)
 }
 
@@ -290,10 +301,27 @@ func parentWire(p ports.ParentSnapshot) proxyParentSnapshot {
 	return proxyParentSnapshot{p, p.Graph}
 }
 
-func (h *NodeProxyHandler) dispatch(ctx context.Context, r nodeAuthorityRequest) (any, error) {
+func (h *NodeProxyHandler) dispatchWire(ctx context.Context, r nodeAuthorityRequest, extended bool) (any, error) {
 	binding := r.Binding
 	forbidden := contract.Error(ports.ErrForbidden, nil)
 	switch r.Operation {
+	case opProxyCapabilities:
+		_, err := decodeNodeAuthorityObject[struct{}](r.Arguments)
+		return struct{}{}, err
+	case opVerifyHostCheck:
+		args, err := decodeNodeAuthorityObject[proxyCheckSite](r.Arguments)
+		if err != nil {
+			return nil, err
+		}
+		q := checkSiteRequest{Fence: args.Fence, Key: args.Key, Repo: args.Repo}
+		if len(args.Manifest) > 0 && string(args.Manifest) != "null" {
+			manifest, err := rpcArgs[checkTransferManifest](args.Manifest)
+			if err != nil {
+				return nil, contract.Error(ports.ErrInvalidJSON, nil)
+			}
+			q.Manifest = &manifest
+		}
+		return nil, verifyCheckSite(ctx, h.backend, nil, binding, q)
 	case opBindHeartbeat, opRecordHeartbeat:
 		q, err := decodeNodeAuthorityObject[proxyHeartbeat](r.Arguments)
 		if err != nil {
@@ -427,7 +455,7 @@ func (h *NodeProxyHandler) dispatch(ctx context.Context, r nodeAuthorityRequest)
 		if binding.Instance == "" {
 			return nil, forbidden
 		}
-		return h.beginFence(ctx, binding, r)
+		return h.beginFence(ctx, binding, r, extended)
 	case opFinishFence:
 		q, err := decodeNodeAuthorityObject[proxyFenceFinish](r.Arguments)
 		if err != nil {
@@ -450,7 +478,7 @@ type nodeFenceSession struct {
 	finishing   bool // guarded by NodeProxyHandler.mu
 }
 
-func (h *NodeProxyHandler) beginFence(ctx context.Context, binding ports.NodeBinding, r nodeAuthorityRequest) (proxyFenceStart, error) {
+func (h *NodeProxyHandler) beginFence(ctx context.Context, binding ports.NodeBinding, r nodeAuthorityRequest, extended bool) (proxyFenceStart, error) {
 	h.mu.Lock()
 	if h.ctx.Err() != nil || ctx.Err() != nil {
 		h.mu.Unlock()
@@ -486,6 +514,9 @@ func (h *NodeProxyHandler) beginFence(ctx context.Context, binding ports.NodeBin
 		}()
 		wait := func(snapshot any) (ports.GitPublication, error) {
 			var pub ports.GitPublication
+			if !extended {
+				snapshot = baselineNodeAuthorityData(snapshot)
+			}
 			data, err := json.Marshal(snapshot)
 			if err != nil || len(data) > maxRPCBytes-512 {
 				return pub, contract.Error(ports.ErrBodyTooLarge, nil)

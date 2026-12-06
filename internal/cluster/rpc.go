@@ -29,6 +29,12 @@ const maxRPCBytes = 8 << 20
 // strictly decode the response. Expand the typed evidence only on opt-in.
 const nodeEvidenceHeader = "Ato-Node-Evidence"
 const workerDetailsV1 = "worker-details-v1"
+const nodeCapabilitiesHeader = "Ato-Node-Capabilities"
+const hostCheckV1 = "host-check-v1"
+
+func hostCheckOptIn(h http.Header) bool {
+	return len(h.Values(nodeCapabilitiesHeader)) == 1 && h.Get(nodeCapabilitiesHeader) == hostCheckV1
+}
 
 type rpcRequest struct {
 	Version   int              `json:"protocol"`
@@ -78,7 +84,7 @@ func (h RPCHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(envelope.Fail(ports.ErrMethodNotAllowed, "", nil))
 		return
 	}
-	for _, key := range []string{"Authorization", "Origin", "Content-Type", nodeEvidenceHeader} {
+	for _, key := range []string{"Authorization", "Origin", "Content-Type", nodeEvidenceHeader, nodeCapabilitiesHeader} {
 		if len(r.Header.Values(key)) > 1 {
 			reply(envelope.Fail(ports.ErrUsage, "", nil))
 			return
@@ -131,6 +137,14 @@ func (h RPCHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(envelope.FromError(err))
 		return
 	}
+	extendedChecks := hostCheckOptIn(r.Header)
+	if extendedChecks {
+		w.Header().Set(nodeCapabilitiesHeader, hostCheckV1)
+	}
+	if (req.Operation == "host_check" || req.Operation == "host_check_capabilities") && !extendedChecks {
+		reply(envelope.Fail(ports.ErrUnsupportedCapability, "", nil))
+		return
+	}
 	data, err := h.dispatch(r.Context(), binding, req)
 	if err != nil {
 		var api *ports.APIError
@@ -147,7 +161,14 @@ func (h RPCHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if evidence, ok := data.(ports.NodeEvidence); ok {
+		if evidence.Status != nil && h.Node.HostChecks != nil && h.Node.HostChecks.Store != nil {
+			status := h.Node.HostChecks.recoverStatus(r.Context(), *evidence.Status)
+			evidence.Status = &status
+		}
 		data = nodeEvidenceForWire(evidence, r.Header.Get(nodeEvidenceHeader) == workerDetailsV1)
+	}
+	if !extendedChecks {
+		data = baselineHostCheckData(data)
 	}
 	reply(envelope.OK(data))
 }
@@ -178,6 +199,103 @@ func nodeEvidenceForWire(out ports.NodeEvidence, extended bool) ports.NodeEviden
 		out.Evidence = &evidence
 	}
 	return out
+}
+
+// Project typed fields only. Opaque documents retain their original content
+// and digests, including a FrozenSpec's normalized document.
+func baselineHostCheckData(data any) any {
+	switch v := data.(type) {
+	case ports.NodeObservation:
+		v.Board = baselineCheckBoard(v.Board)
+		return v
+	case ports.StatusView:
+		return baselineCheckStatus(v)
+	case ports.NodeEvidence:
+		v.Status = baselineCheckStatusPtr(v.Status)
+		if v.Trace != nil && v.Trace.Execution != nil && v.Trace.Execution.HostCheck != nil {
+			trace, execution := *v.Trace, *v.Trace.Execution
+			execution.HostCheck = nil
+			trace.Execution = &execution
+			v.Trace = &trace
+		}
+		return v
+	case ports.ChildReport:
+		v.HostCheck = nil
+		return v
+	case ports.NodeValidation:
+		v.Spec = baselineCheckSpec(v.Spec)
+		return v
+	case ports.NodeParentValidation:
+		v.Definition = baselineCheckDefinition(v.Definition)
+		v.Board = baselineCheckBoard(v.Board)
+		return v
+	}
+	return data
+}
+
+func baselineCheckBoard(v []ports.BoardObservation) []ports.BoardObservation {
+	out := slices.Clone(v)
+	for i := range out {
+		out[i].HostCheck = nil
+	}
+	return out
+}
+
+func baselineCheckSpec(v ports.FrozenSpec) ports.FrozenSpec {
+	v.Contract.Acceptance = slices.Clone(v.Contract.Acceptance)
+	for i := range v.Contract.Acceptance {
+		v.Contract.Acceptance[i].RequiresLoopback = false
+	}
+	return v
+}
+
+func baselineCheckDefinition(v ports.ParentDefinition) ports.ParentDefinition {
+	v.Spec = baselineCheckSpec(v.Spec)
+	v.Children = slices.Clone(v.Children)
+	for i := range v.Children {
+		v.Children[i].Spec = baselineCheckSpec(v.Children[i].Spec)
+	}
+	return v
+}
+
+func baselineCheckParent(v ports.ParentSnapshot) ports.ParentSnapshot {
+	v.Definition = baselineCheckDefinition(v.Definition)
+	v.Children = slices.Clone(v.Children)
+	for i := range v.Children {
+		v.Children[i].Observation = baselineCheckStatusPtr(v.Children[i].Observation)
+	}
+	v.Final.Observation = baselineCheckStatusPtr(v.Final.Observation)
+	return v
+}
+
+func baselineCheckStatusPtr(v *ports.StatusView) *ports.StatusView {
+	if v == nil {
+		return nil
+	}
+	out := baselineCheckStatus(*v)
+	return &out
+}
+
+func baselineCheckStatus(v ports.StatusView) ports.StatusView {
+	v.HostCheckHandoff, v.Execution.HostCheck = nil, nil
+	v.Checks = slices.Clone(v.Checks)
+	for i := range v.Checks {
+		v.Checks[i].Delegated = nil
+	}
+	v.Criteria = slices.Clone(v.Criteria)
+	for i := range v.Criteria {
+		v.Criteria[i].Criterion.RequiresLoopback = false
+	}
+	if v.Parent != nil {
+		p := baselineCheckParent(*v.Parent)
+		v.Parent = &p
+	}
+	if v.NodeObservation != nil {
+		o := *v.NodeObservation
+		o.Board = baselineCheckBoard(o.Board)
+		v.NodeObservation = &o
+	}
+	return v
 }
 
 func baselineTimeline(page ports.TimelinePage) *ports.TimelinePage {
@@ -239,6 +357,14 @@ func (h RPCHandler) dispatch(ctx context.Context, b ports.NodeBinding, r rpcRequ
 	switch r.Operation {
 	case "project_capture", "project_environment", "project_environment_receipt", "project_content", "project_cleanup", "project_attachment":
 		return h.projectOperation(ctx, b, r)
+	case "host_check_capabilities":
+		if _, err := rpcArgs[struct{}](r.Arguments); err != nil {
+			return nil, err
+		}
+		if n.HostChecks == nil {
+			return nil, contract.Error(ports.ErrUnsupportedCapability, nil)
+		}
+		return struct{}{}, nil
 	case "host_check":
 		return invoke(ctx, b, r, n.HostCheck)
 	case "health":
@@ -356,6 +482,7 @@ func callRPC[T any](c RPCClient, ctx context.Context, b ports.NodeBinding, name 
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+endpoint.Token)
+	req.Header.Set(nodeCapabilitiesHeader, hostCheckV1)
 	if name == "evidence" || name == "workflow_evidence" {
 		req.Header.Set(nodeEvidenceHeader, workerDetailsV1)
 	}
@@ -398,6 +525,9 @@ func callRPC[T any](c RPCClient, ctx context.Context, b ports.NodeBinding, name 
 	}
 	if response.StatusCode != envelope.HTTPStatus(reply.Result) || reply.OK != (reply.Error == nil) || len(reply.Data) == 0 {
 		return out, contract.Error(ports.ErrNodeProtocolError, nil)
+	}
+	if (name == "host_check" || name == "host_check_capabilities") && !hostCheckOptIn(response.Header) {
+		return out, contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
 	if reply.OK || name == "workflow_integrate" && reply.Error.Code == ports.ErrDecisionConflict {
 		if err = decodeStrict(reply.Data, &out); err != nil {
@@ -488,5 +618,11 @@ func (c RPCClient) ReadLifecycle(ctx context.Context, b ports.NodeBinding, q por
 }
 
 func (c RPCClient) HostCheck(ctx context.Context, b ports.NodeBinding, req hostCheckRequest) (hostCheckResponse, error) {
+	switch req.Operation {
+	case "upload", "start", "start-upload", "poll":
+		if _, err := callRPC[struct{}](c, ctx, b, "host_check_capabilities", struct{}{}); err != nil {
+			return hostCheckResponse{}, err
+		}
+	}
 	return callRPC[hostCheckResponse](c, ctx, b, "host_check", req)
 }
