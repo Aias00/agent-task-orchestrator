@@ -46,6 +46,7 @@ func PostgresNotificationSQL(query string) string {
 }
 
 const routeColumns = "id,owner,root_id,task_id,channel,target,events,revoked"
+const maxNotificationPageSize = 100
 
 func scanNotificationRoute(row interface{ Scan(...any) error }) (out ports.NotificationRoute, err error) {
 	var events string
@@ -70,8 +71,18 @@ func (s NotificationLedger) PutNotificationRoute(ctx context.Context, route port
 		}
 		row := q.Row("SELECT "+routeColumns+" FROM notification_routes WHERE id=? OR (owner=? AND task_id=? AND channel=? AND target=? AND revoked=false) ORDER BY CASE WHEN id=? THEN 0 ELSE 1 END LIMIT 1",
 			route.ID, route.Owner, route.Task, route.Channel, route.Target, route.ID)
-		out, err = scanNotificationRoute(row)
-		return err
+		existing, err := scanNotificationRoute(row)
+		if err != nil {
+			return err
+		}
+		if existing.Owner != route.Owner {
+			return Error(ports.ErrForbidden)
+		}
+		if existing.Revoked {
+			return Error(ports.ErrRequestConflict)
+		}
+		out = existing
+		return nil
 	})
 	return
 }
@@ -85,10 +96,13 @@ func (s NotificationLedger) NotificationRoute(ctx context.Context, id string) (o
 }
 
 func (s NotificationLedger) NotificationRoutes(ctx context.Context, owner ports.PrincipalID, channel ports.NotificationChannel, after string, limit int) (out []ports.NotificationRoute, err error) {
+	if limit <= 0 {
+		return nil, Error(ports.ErrUsage)
+	}
 	out = []ports.NotificationRoute{}
 	err = s.Run(ctx, false, func(q NotificationQuery) error {
 		return q.Rows("SELECT "+routeColumns+` FROM notification_routes
-			WHERE owner=? AND channel=? AND id>? AND revoked=false ORDER BY id LIMIT ?`, []any{owner, channel, after, limit}, func(rows NotificationRows) error {
+			WHERE owner=? AND channel=? AND id>? AND revoked=false ORDER BY id LIMIT ?`, []any{owner, channel, after, min(limit, maxNotificationPageSize)}, func(rows NotificationRows) error {
 			for rows.Next() {
 				route, err := scanNotificationRoute(rows)
 				if err != nil {
@@ -100,6 +114,25 @@ func (s NotificationLedger) NotificationRoutes(ctx context.Context, owner ports.
 		})
 	})
 	return
+}
+
+// NotificationRoutesActive checks an entire page selection in one SQL snapshot.
+func (s NotificationLedger) NotificationRoutesActive(ctx context.Context, owner ports.PrincipalID, channel ports.NotificationChannel, ids []string) (bool, error) {
+	if len(ids) == 0 || len(ids) > maxNotificationPageSize {
+		return false, Error(ports.ErrUsage)
+	}
+	args := make([]any, 0, len(ids)+2)
+	args = append(args, owner, channel)
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	var count int
+	err := s.Run(ctx, false, func(q NotificationQuery) error {
+		return q.Row(`SELECT count(*) FROM notification_routes
+			WHERE owner=? AND channel=? AND revoked=false AND id IN (?`+
+			strings.Repeat(",?", len(ids)-1)+")", args...).Scan(&count)
+	})
+	return err == nil && count == len(ids), err
 }
 
 func (s NotificationLedger) RevokeNotificationRoute(ctx context.Context, owner ports.PrincipalID, id string) (ok bool, err error) {
@@ -164,10 +197,13 @@ func (s NotificationLedger) BoardNotice(ctx context.Context, route, id string) (
 }
 
 func (s NotificationLedger) BoardNoticeReceipts(ctx context.Context, route string, state ports.BoardNoticeState, after string, limit int) (out []ports.BoardNotice, err error) {
+	if limit <= 0 {
+		return nil, Error(ports.ErrUsage)
+	}
 	out = []ports.BoardNotice{}
 	err = s.Run(ctx, false, func(q NotificationQuery) error {
 		return q.Rows("SELECT "+noticeColumns+` FROM notification_outbox
-			WHERE route_id=? AND state=? AND id>? ORDER BY id LIMIT ?`, []any{route, state, after, limit}, func(rows NotificationRows) error {
+			WHERE route_id=? AND state=? AND id>? ORDER BY id LIMIT ?`, []any{route, state, after, min(limit, maxNotificationPageSize)}, func(rows NotificationRows) error {
 			for rows.Next() {
 				entry, err := scanBoardNotice(rows)
 				if err != nil {

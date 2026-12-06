@@ -4,17 +4,22 @@ import (
 	"cmp"
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
+	"weak"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation/execution"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/projectsql"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
@@ -25,12 +30,14 @@ import (
 type ExecutionBoard struct {
 	Tasks    *Local
 	Parents  *Parents
-	Projects ports.ProjectRepository
+	Projects *ProjectStore
 	Auth     ports.Authorizer
 	// AuthorizeBinding can check the existing policy against the supplied
 	// persisted binding without reloading each target from storage.
 	AuthorizeBinding func(context.Context, ports.Caller, ports.TaskBinding, ports.Operation) (bool, error)
 	CursorKey        string
+	// CursorKeyFor overrides CursorKey for a request with an authenticated view.
+	CursorKeyFor     func(context.Context, ports.Caller) string
 	PolicyGeneration func(context.Context) uint64
 	ProtectTitle     func(context.Context, string) string
 }
@@ -161,36 +168,57 @@ func (b ExecutionBoard) boardProjects(ctx context.Context, caller ports.Caller, 
 	if b.Projects == nil {
 		return projects, hidden, nil
 	}
+	roots := make([]ports.TaskID, 0, len(rows)+len(parents))
+	for id, row := range rows {
+		if row.Origin.Kind != "child_task" {
+			roots = append(roots, id)
+		}
+	}
+	for _, p := range parents {
+		roots = append(roots, p.Task.ID)
+	}
+	if len(roots) == 0 {
+		return projects, hidden, nil
+	}
+	// Bind roots as one parameter to stay within SQLite's variable limit.
+	ids, err := record.JSON(roots)
+	if err != nil {
+		return nil, nil, err
+	}
 	control := b.Projects.Control()
-	err := b.Projects.Read(ctx, func(tx ports.ProjectReadTx) error {
-		assign := func(id ports.TaskID) error {
-			link, err := tx.PrimaryLink(control, id)
-			if err != nil || link.Issue == "" {
-				return err
-			}
-			issue, err := tx.Issue(link.Issue, caller.Principal)
-			if record.Is(err, ports.ErrNotFound) || record.Is(err, ports.ErrForbidden) {
-				hidden[id] = true
-				return nil
-			}
-			if err == nil {
-				projects[id] = &issue.Issue.Project
-			}
+	err = b.Projects.db.read(ctx, func(tx *sql.Tx) error {
+		if _, err := projectsql.Mode(ctx, projectsql.SQLiteTx{Tx: tx}, control); err != nil {
 			return err
 		}
-		for id, row := range rows {
-			if row.Origin.Kind != "child_task" {
-				if err := assign(id); err != nil {
-					return err
-				}
-			}
+		links, err := tx.QueryContext(ctx, `
+			SELECT l.root,CASE WHEN a.active=1 AND (w.owner=?1 OR m.role IN ('admin','member')
+				OR (m.role='guest' AND sh.active=1 AND l.shared=1)) THEN i.project ELSE '' END
+			FROM collab_task_links l
+			LEFT JOIN collab_issues i ON i.id=l.issue
+			LEFT JOIN collab_projects p ON p.id=i.project
+			LEFT JOIN collab_workspaces w ON w.id=p.workspace
+			LEFT JOIN collab_principals a ON a.id=?1
+			LEFT JOIN collab_members m ON m.project=p.id AND m.principal=?1 AND m.active=1
+			LEFT JOIN collab_issue_shares sh ON sh.issue=i.id AND sh.principal=?1
+			WHERE l.is_primary=1 AND l.authority=?2 AND l.control_id=?3
+				AND l.root IN (SELECT value FROM json_each(?4))`, caller.Principal, control.Authority, control.ID, ids)
+		if err != nil {
+			return err
 		}
-		for _, p := range parents {
-			if err := assign(p.Task.ID); err != nil {
+		defer links.Close()
+		for links.Next() {
+			var id ports.TaskID
+			var project ports.ProjectID
+			if err := links.Scan(&id, &project); err != nil {
 				return err
 			}
+			if project == "" {
+				hidden[id] = true
+			} else {
+				projects[id] = &project
+			}
 		}
-		return nil
+		return links.Err()
 	})
 	return projects, hidden, err
 }
@@ -379,7 +407,7 @@ func (b ExecutionBoard) boardGroup(ctx context.Context, c ports.Caller, q ports.
 		group.Summary.WorkerStarts = rootView.WorkerStarts
 	}
 	out.MissingSources = append(out.MissingSources, group.MissingSources...)
-	return group, group.Summary.MatchedCount > 0 && groupInScope, nil
+	return group, (group.Summary.MatchedCount > 0 || q.RootTaskID != nil) && groupInScope, nil
 }
 
 func boardDependencies(f *ports.ExecutionPhaseFacts, d ports.ChildDefinition, authority, visible map[string]ports.ExecutionPhaseFacts) {
@@ -418,6 +446,32 @@ func uniqueBoardValues[T cmp.Ordered](values []T) []T {
 	return slices.Compact(values)
 }
 
+// Boards built without a key share a random fallback for the lifetime of their
+// task reader. Keeping it on the reader identity also supports value copies.
+var boardReaderKeys sync.Map
+
+func (b ExecutionBoard) cursorKey(ctx context.Context, c ports.Caller) string {
+	if b.CursorKeyFor != nil {
+		if key := b.CursorKeyFor(ctx, c); key != "" {
+			return key
+		}
+	}
+	if b.CursorKey != "" {
+		return b.CursorKey
+	}
+	reader := weak.Make(b.Tasks)
+	if key, ok := boardReaderKeys.Load(reader); ok {
+		return key.(string)
+	}
+	var secret [32]byte
+	rand.Read(secret[:])
+	key, loaded := boardReaderKeys.LoadOrStore(reader, string(secret[:]))
+	if !loaded {
+		runtime.AddCleanup(b.Tasks, func(reader weak.Pointer[Local]) { boardReaderKeys.Delete(reader) }, reader)
+	}
+	return key.(string)
+}
+
 func (b ExecutionBoard) boardPage(ctx context.Context, c ports.Caller, q ports.ExecutionBoardQuery, out ports.ExecutionBoardSnapshot, groups []boardGroup) (ports.ExecutionBoardSnapshot, error) {
 	out.Filters.Projects = uniqueBoardValues(out.Filters.Projects)
 	out.Filters.Phases = uniqueBoardValues(out.Filters.Phases)
@@ -433,15 +487,13 @@ func (b ExecutionBoard) boardPage(ctx context.Context, c ports.Caller, q ports.E
 	if q.RootTaskID != nil && len(groups) == 0 {
 		return out, record.Error(ports.ErrNotFound)
 	}
-	key := b.CursorKey
-	if key == "" {
-		key = b.Tasks.path
-	}
 	cursor, memberCursor := q.Cursor, q.MemberCursor
+	limit, memberLimit := q.Limit, q.MemberLimit
 	q.Cursor, q.MemberCursor, q.RootTaskID = "", "", nil
-	hash := hmac.New(sha256.New, []byte(key))
+	q.Limit, q.MemberLimit = 0, 0
+	hash := hmac.New(sha256.New, []byte(b.cursorKey(ctx, c)))
 	_ = json.NewEncoder(hash).Encode([]any{"ato-execution-board-v1", c, q})
-	if q.Sort.Temporal() && b.PolicyGeneration != nil {
+	if b.PolicyGeneration != nil {
 		_ = json.NewEncoder(hash).Encode(b.PolicyGeneration(ctx))
 	}
 	scope := hash.Sum(nil)
@@ -454,13 +506,15 @@ func (b ExecutionBoard) boardPage(ctx context.Context, c ports.Caller, q ports.E
 	rootOrder := execution.BoardOrderDigest(q.Sort, groups, func(g boardGroup) ports.ExecutionPhaseFacts { return g.Root })
 	start := 0
 	if cursor != "" {
-		index := slices.IndexFunc(groups, func(g boardGroup) bool { return cursor == cursorFor("root", "", g.Root.TaskID, rootOrder) })
+		index := slices.IndexFunc(groups, func(g boardGroup) bool {
+			return hmac.Equal([]byte(cursor), []byte(cursorFor("root", "", g.Root.TaskID, rootOrder)))
+		})
 		if index < 0 {
 			return out, record.Error(ports.ErrStaleRequest)
 		}
 		start = index + 1
 	}
-	end := min(start+q.Limit, len(groups))
+	end := min(start+limit, len(groups))
 	if end < len(groups) {
 		next := cursorFor("root", "", groups[end-1].Root.TaskID, rootOrder)
 		out.NextCursor = &next
@@ -472,15 +526,18 @@ func (b ExecutionBoard) boardPage(ctx context.Context, c ports.Caller, q ports.E
 		first := 0
 		if memberCursor != "" {
 			index := slices.IndexFunc(g.matched, func(f ports.ExecutionPhaseFacts) bool {
-				return memberCursor == cursorFor("member", g.Root.TaskID, f.TaskID, memberOrder)
+				return hmac.Equal([]byte(memberCursor), []byte(cursorFor("member", g.Root.TaskID, f.TaskID, memberOrder)))
 			})
 			if index < 0 {
 				return out, record.Error(ports.ErrStaleRequest)
 			}
 			first = index + 1
 		}
-		last := min(first+q.MemberLimit, len(g.matched))
+		last := min(first+memberLimit, len(g.matched))
 		g.Members = g.matched[first:last]
+		if g.Members == nil {
+			g.Members = []ports.ExecutionPhaseFacts{}
+		}
 		if last < len(g.matched) {
 			next := cursorFor("member", g.Root.TaskID, g.matched[last-1].TaskID, memberOrder)
 			g.NextMemberCursor = &next

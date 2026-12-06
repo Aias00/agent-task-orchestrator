@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -299,6 +300,7 @@ func TestExecutionBoardInsightsLocalPaginationAndAuthorization(t *testing.T) {
 		t.Fatalf("unexpected first page %+v", first)
 	}
 	query.Cursor = *first.NextCursor
+	query.Limit = 2
 	second := boardTestPage(t, ctx, b, query)
 	if !reflect.DeepEqual(first.Insights, second.Insights) {
 		t.Fatalf("root cursor changed insights: %+v vs %+v", first.Insights, second.Insights)
@@ -328,6 +330,7 @@ func TestExecutionBoardInsightsLocalPaginationAndAuthorization(t *testing.T) {
 		t.Fatalf("authorized preflight rows %+v", got)
 	}
 	query.Cursor, query.RootTaskID, query.MemberCursor = "", &root, *g.NextMemberCursor
+	query.MemberLimit = 2
 	continuation := boardTestPage(t, ctx, b, query)
 	checkBoardInsights(t, continuation, 4, 0, 0)
 	last := continuation.Groups[0]
@@ -338,6 +341,16 @@ func TestExecutionBoardInsightsLocalPaginationAndAuthorization(t *testing.T) {
 	if _, err := b.ReadExecutionBoard(ctx, boardCaller, query); !record.Is(err, ports.ErrStaleRequest) {
 		t.Fatalf("cross-root cursor returned %v", err)
 	}
+	noMatch := ports.ExecutionBoardQuery{RootTaskID: &root, Search: "no matching fixture card"}
+	snapshot, err := b.ReadExecutionBoard(ctx, boardCaller, noMatch)
+	if err != nil || len(snapshot.Groups) != 1 {
+		t.Fatalf("visible root with zero matches: %+v, %v", snapshot, err)
+	}
+	empty := snapshot.Groups[0]
+	if empty.Root.TaskID != root || empty.RootMatched || empty.Summary.MatchedCount != 0 ||
+		empty.Members == nil || len(empty.Members) != 0 || empty.FinalAcceptance != nil || empty.NextMemberCursor != nil {
+		t.Fatalf("zero-match group: %+v", empty)
+	}
 	if err := p.RequestParentStop(ctx, root, parent.Epoch); err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +360,159 @@ func TestExecutionBoardInsightsLocalPaginationAndAuthorization(t *testing.T) {
 		t.Fatalf("stop transition %+v", got)
 	}
 	delete(authorized, root)
+	if _, err := b.ReadExecutionBoard(ctx, boardCaller, noMatch); !record.Is(err, ports.ErrNotFound) {
+		t.Fatalf("hidden root with zero matches returned %v", err)
+	}
 	checkBoardInsights(t, boardTestPage(t, ctx, b, ports.ExecutionBoardQuery{}), 1, 1, 0)
+}
+
+func TestExecutionBoardLocalBatchHonorsGuestAndPrincipalGrants(t *testing.T) {
+	s, ctx, task := fixtureLocal(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(MigrateProjects(ctx, s.path, "board"))
+	store, err := OpenProjects(ctx, s.path, "board", false)
+	must(err)
+	defer store.Close()
+	private := task.Summary.Task.ID
+	const shared = ports.TaskID("shared-parent")
+	const unsharedIssue = ports.TaskID("private-issue")
+	const localOwned = ports.TaskID("local-owned")
+	const child = ports.TaskID("child-task")
+	const foreign = ports.TaskID("foreign-control")
+	const standalone = ports.TaskID("standalone")
+	must(store.db.write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO collab_principals VALUES ('owner','human',1),('member','human',1),('guest','human',1),('inactive','human',0),('@local','human',1);
+			INSERT INTO collab_workspaces VALUES ('workspace','Workspace','owner'),('local-workspace','Local','@local');
+			INSERT INTO collab_projects VALUES ('project','workspace','Project','[]'),('local-project','local-workspace','Local','[]');
+			INSERT INTO collab_members VALUES ('project','member','member',1),('project','guest','guest',1),
+				('project','inactive','member',1),('project','@local','guest',1);
+			INSERT INTO collab_issues VALUES ('open','project',1,1,'Open','','triage','','{}'),
+				('closed','project',2,1,'Closed','','triage','','{}'),('local','local-project',3,1,'Local','','triage','','{}');
+			INSERT INTO collab_issue_shares VALUES ('open','guest',1),('open','@local',1),('closed','@local',0);
+			INSERT INTO collab_task_links VALUES
+				('open','local','board',?1,'delivery',1,0,'','owner','owner'),
+				('open','local','board',?2,'delivery',1,1,'','owner','owner'),
+				('closed','local','board',?3,'delivery',1,1,'','owner','owner'),
+				('local','local','board',?4,'delivery',1,0,'','@local','@local'),
+				('open','local','board',?5,'delivery',1,1,'','owner','owner'),
+				('open','local','other',?6,'delivery',1,1,'','owner','owner');`, private, shared, unsharedIssue, localOwned, child, foreign)
+		return err
+	}))
+	rows := map[ports.TaskID]boardLocalRow{private: {}, unsharedIssue: {}, localOwned: {}, child: {}, foreign: {}, standalone: {}}
+	childRow := rows[child]
+	childRow.Origin.Kind = "child_task"
+	rows[child] = childRow
+	for i := range 1100 {
+		rows[ports.TaskID(fmt.Sprintf("unlinked-%d", i))] = boardLocalRow{}
+	}
+	parents := []record.Parent{{ParentSnapshot: ports.ParentSnapshot{Task: ports.TaskBinding{ID: shared}}}}
+	board := ExecutionBoard{Tasks: s, Projects: store, Auth: boardTestAuth{rows: map[ports.TaskID]ports.TaskBinding{private: task.Summary.Task}}}
+	for _, tc := range []struct {
+		actor   ports.PrincipalID
+		visible []ports.TaskID
+		hidden  []ports.TaskID
+	}{
+		{"@local", []ports.TaskID{shared, localOwned}, []ports.TaskID{private, unsharedIssue}},
+		{"guest", []ports.TaskID{shared}, []ports.TaskID{private, unsharedIssue, localOwned}},
+		{"member", []ports.TaskID{private, shared, unsharedIssue}, []ports.TaskID{localOwned}},
+		{"inactive", nil, []ports.TaskID{private, shared, unsharedIssue, localOwned}},
+		{"missing", nil, []ports.TaskID{private, shared, unsharedIssue, localOwned}},
+	} {
+		t.Run(string(tc.actor), func(t *testing.T) {
+			projects, hidden, err := board.boardProjects(ctx, ports.Caller{Principal: tc.actor}, rows, parents)
+			if err != nil || len(projects) != len(tc.visible) || len(hidden) != len(tc.hidden) {
+				t.Fatalf("visible = %v, hidden = %v, %v", projects, hidden, err)
+			}
+			for _, id := range tc.visible {
+				want := ports.ProjectID("project")
+				if id == localOwned {
+					want = "local-project"
+				}
+				if got := projects[id]; got == nil || *got != want {
+					t.Errorf("task %s project = %v, want %s", id, got, want)
+				}
+			}
+			for _, id := range tc.hidden {
+				if !hidden[id] {
+					t.Errorf("task %s was visible", id)
+				}
+			}
+		})
+	}
+	caller := ports.Caller{Principal: "@local", Authority: ports.LocalAuthority, Origin: ports.OriginCLI}
+	if _, err := board.ReadExecutionBoard(ctx, caller, ports.ExecutionBoardQuery{RootTaskID: &private}); !record.Is(err, ports.ErrNotFound) {
+		t.Fatalf("private guest link was returned by the board: %v", err)
+	}
+}
+
+func TestExecutionBoardSQLiteCursorRejectsPolicyChanges(t *testing.T) {
+	for _, sort := range []ports.ExecutionBoardSort{"", ports.BoardCreatedNewest} {
+		t.Run(string(sort), func(t *testing.T) {
+			ctx := t.Context()
+			generation := uint64(1)
+			board := ExecutionBoard{Tasks: &Local{}, PolicyGeneration: func(context.Context) uint64 { return generation }}
+			root := ports.TaskID("task-1")
+			groups := []boardGroup{
+				{ExecutionBoardGroupSnapshot: ports.ExecutionBoardGroupSnapshot{Root: ports.ExecutionPhaseFacts{TaskID: root}},
+					matched: []ports.ExecutionPhaseFacts{{TaskID: "task-3"}, {TaskID: "task-4"}}},
+				{ExecutionBoardGroupSnapshot: ports.ExecutionBoardGroupSnapshot{Root: ports.ExecutionPhaseFacts{TaskID: "task-2"}}},
+			}
+			q := ports.ExecutionBoardQuery{Limit: 1, MemberLimit: 1, Sort: sort}
+			first, err := board.boardPage(ctx, boardCaller, q, ports.ExecutionBoardSnapshot{}, groups)
+			if err != nil || first.NextCursor == nil || len(first.Groups) != 1 || first.Groups[0].NextMemberCursor == nil {
+				t.Fatalf("first page = %+v, %v", first, err)
+			}
+			q.Cursor = *first.NextCursor
+			member := ports.ExecutionBoardQuery{RootTaskID: &root, MemberCursor: *first.Groups[0].NextMemberCursor, Limit: 2, MemberLimit: 2, Sort: sort}
+			read := func(b ExecutionBoard, query ports.ExecutionBoardQuery, candidates []boardGroup) error {
+				_, err := b.boardPage(ctx, boardCaller, query, ports.ExecutionBoardSnapshot{}, candidates)
+				return err
+			}
+			if err := read(board, q, groups); err != nil {
+				t.Fatalf("cursor failed in the same reader: %v", err)
+			}
+			if err := read(board, member, groups[:1]); err != nil {
+				t.Fatalf("member cursor failed with new limits: %v", err)
+			}
+			other := board
+			other.Tasks = &Local{}
+			if err := read(other, q, groups); !record.Is(err, ports.ErrStaleRequest) {
+				t.Fatalf("cursor accepted by another task reader: %v", err)
+			}
+			generation++
+			if err := read(board, q, groups); !record.Is(err, ports.ErrStaleRequest) {
+				t.Errorf("root cursor survived policy reload: %v", err)
+			}
+			if err := read(board, member, groups[:1]); !record.Is(err, ports.ErrStaleRequest) {
+				t.Errorf("member cursor survived policy reload: %v", err)
+			}
+		})
+	}
+}
+
+func TestExecutionBoardLocalReadersShareFallbackKeyAcrossConcurrentCopies(t *testing.T) {
+	ctx := t.Context()
+	board := ExecutionBoard{Tasks: &Local{}}
+	const readers = 16
+	keys := make(chan string, readers)
+	for range readers {
+		go func(b ExecutionBoard) { keys <- b.cursorKey(ctx, boardCaller) }(board)
+	}
+	want := <-keys
+	if len(want) != 32 {
+		t.Fatalf("fallback key length = %d", len(want))
+	}
+	for range readers - 1 {
+		if <-keys != want {
+			t.Fatal("concurrent reads selected different fallback keys")
+		}
+	}
 }
 
 func TestExecutionBoardInsightsLocalProjectOwnershipAndRevocation(t *testing.T) {

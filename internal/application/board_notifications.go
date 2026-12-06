@@ -53,6 +53,12 @@ type NotificationRoutePage struct {
 	Next   string                    `json:"next_cursor,omitempty"`
 }
 
+const notificationPageSize = 50
+
+type notificationRouteSnapshot interface {
+	NotificationRoutesActive(context.Context, ports.PrincipalID, ports.NotificationChannel, []string) (bool, error)
+}
+
 func (s BoardNotifications) Subscribe(ctx context.Context, c ports.Caller, key ports.RequestKey, route ports.NotificationRoute) (ports.NotificationRoute, error) {
 	if route.Root == "" {
 		route.Root = route.Task
@@ -125,20 +131,69 @@ func (s BoardNotifications) Routes(ctx context.Context, c ports.Caller, channel 
 	if s.Store == nil {
 		return out, contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
-	const pageSize = 50
-	routes, err := s.Store.NotificationRoutes(ctx, c.Principal, channel, after, pageSize+1)
-	if err != nil {
-		return out, err
-	}
-	if len(routes) > pageSize {
-		out.Next, routes = routes[pageSize-1].ID, routes[:pageSize]
-	}
-	for _, route := range routes {
-		if _, _, err := s.current(ctx, c, route); err == nil {
-			out.Routes = append(out.Routes, route)
-		} else if !record.Is(err, ports.ErrNotFound) && !record.Is(err, ports.ErrForbidden) {
+	selected := make([]ports.NotificationRoute, 0, notificationPageSize+1)
+	for len(selected) <= notificationPageSize {
+		routes, err := s.Store.NotificationRoutes(ctx, c.Principal, channel, after, notificationPageSize+1)
+		if err != nil {
 			return out, err
 		}
+		for _, route := range routes {
+			if _, _, err := s.current(ctx, c, route); err != nil {
+				if record.Is(err, ports.ErrNotFound) || record.Is(err, ports.ErrForbidden) {
+					continue
+				}
+				return out, err
+			}
+			selected = append(selected, route)
+			if len(selected) > notificationPageSize {
+				break
+			}
+		}
+		if len(routes) < notificationPageSize+1 {
+			break
+		}
+		after = routes[len(routes)-1].ID
+	}
+	// Recheck authorization for the whole selection, including the lookahead.
+	ids := make([]string, len(selected))
+	for i, route := range selected {
+		saved, err := s.owned(ctx, c, route.ID)
+		if err == nil {
+			if saved.Channel != channel {
+				return out, contract.Error(ports.ErrStaleRequest, nil)
+			}
+			_, _, err = s.current(ctx, c, saved)
+		}
+		if record.Is(err, ports.ErrNotFound) || record.Is(err, ports.ErrForbidden) {
+			return out, contract.Error(ports.ErrStaleRequest, nil)
+		}
+		if err != nil {
+			return out, err
+		}
+		selected[i] = saved
+		ids[i] = saved.ID
+	}
+	// Authorization can overlap a revocation. Verify all IDs in one ledger
+	// snapshot after the callbacks have finished.
+	if len(ids) > 0 {
+		ledger, ok := s.Store.(notificationRouteSnapshot)
+		if !ok {
+			return out, contract.Error(ports.ErrUnsupportedCapability, nil)
+		}
+		active, err := ledger.NotificationRoutesActive(ctx, c.Principal, channel, ids)
+		if err != nil {
+			return out, err
+		}
+		if !active {
+			return out, contract.Error(ports.ErrStaleRequest, nil)
+		}
+	}
+	if s.PolicyCurrent != nil && !s.PolicyCurrent(ctx) {
+		return out, contract.Error(ports.ErrStaleRequest, nil)
+	}
+	out.Routes = selected[:min(len(selected), notificationPageSize)]
+	if len(selected) > notificationPageSize {
+		out.Next = out.Routes[notificationPageSize-1].ID
 	}
 	return out, nil
 }
@@ -156,30 +211,66 @@ func (s BoardNotifications) Pending(ctx context.Context, c ports.Caller, routeID
 }
 
 func (s BoardNotifications) Receipts(ctx context.Context, c ports.Caller, routeID string, state ports.BoardNoticeState, after string) (BoardNoticeReceiptPage, error) {
-	out := BoardNoticeReceiptPage{Deliveries: []ports.BoardNotice{}}
+	empty := BoardNoticeReceiptPage{Deliveries: []ports.BoardNotice{}}
 	if state != ports.BoardNoticeUncertain && state != ports.BoardNoticeSent ||
 		after != "" && !contract.ValidSHA(ports.SHA256(after)) {
-		return out, contract.Error(ports.ErrUsage, nil)
+		return empty, contract.Error(ports.ErrUsage, nil)
 	}
 	route, err := s.owned(ctx, c, routeID)
 	if err != nil {
-		return out, err
+		return empty, err
 	}
 	if _, _, err := s.current(ctx, c, route); err != nil {
-		return out, err
+		return empty, err
 	}
-	const pageSize = 50
-	notices, err := s.Store.BoardNoticeReceipts(ctx, routeID, state, after, pageSize+1)
-	if err != nil {
-		return out, err
-	}
-	if len(notices) > pageSize {
-		out.Next, notices = notices[pageSize-1].ID, notices[:pageSize]
-	}
-	for _, n := range notices {
-		if s.canDisclose(ctx, c, route, n) {
-			out.Deliveries = append(out.Deliveries, n)
+	selected := make([]ports.BoardNotice, 0, notificationPageSize+1)
+	for len(selected) <= notificationPageSize {
+		notices, err := s.Store.BoardNoticeReceipts(ctx, routeID, state, after, notificationPageSize+1)
+		if err != nil {
+			return empty, err
 		}
+		for _, n := range notices {
+			if !s.canDisclose(ctx, c, route, n) {
+				continue
+			}
+			selected = append(selected, n)
+			if len(selected) > notificationPageSize {
+				break
+			}
+		}
+		if len(notices) < notificationPageSize+1 {
+			break
+		}
+		after = notices[len(notices)-1].ID
+	}
+	// Revocation leaves historical receipts in the outbox and can occur
+	// between batches without a configuration reload.
+	route, err = s.owned(ctx, c, routeID)
+	if err != nil {
+		return empty, err
+	}
+	if _, _, err := s.current(ctx, c, route); err != nil {
+		return empty, err
+	}
+	for _, n := range selected {
+		if !s.canDisclose(ctx, c, route, n) {
+			return empty, contract.Error(ports.ErrStaleRequest, nil)
+		}
+	}
+	// A decision callback may overlap route revocation.
+	saved, err := s.owned(ctx, c, routeID)
+	if err != nil {
+		return empty, err
+	}
+	if saved.Revoked {
+		return empty, contract.Error(ports.ErrNotFound, nil)
+	}
+	if s.PolicyCurrent != nil && !s.PolicyCurrent(ctx) {
+		return empty, contract.Error(ports.ErrStaleRequest, nil)
+	}
+	out := BoardNoticeReceiptPage{Deliveries: selected[:min(len(selected), notificationPageSize)]}
+	if len(selected) > notificationPageSize {
+		out.Next = out.Deliveries[notificationPageSize-1].ID
 	}
 	return out, nil
 }

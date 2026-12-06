@@ -14,4 +14,4 @@ CREATE TABLE IF NOT EXISTS notification_outbox (
         (state='uncertain' AND attempt<>'' AND receipt='') OR
         (state='sent' AND attempt<>'' AND receipt<>''))
 );
-CREATE INDEX IF NOT EXISTS board_delivery_route_state ON notification_outbox(route_id,state);
+CREATE INDEX IF NOT EXISTS board_delivery_route_state_id ON notification_outbox(route_id,state,id);

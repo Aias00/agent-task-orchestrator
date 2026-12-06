@@ -83,6 +83,18 @@ func (s *Store) ClusterBoardAuthority(ctx context.Context, scope ports.ClusterBo
 	return
 }
 
+const boardProjectsSQL = `
+		SELECT l.root,CASE WHEN a.active=1 AND (w.owner=$1 OR m.role IN ('admin','member')
+			OR (m.role='guest' AND sh.active=1 AND l.shared=1)) THEN i.project ELSE '' END
+		FROM ato_collaboration.collab_task_links l
+		JOIN ato_collaboration.collab_issues i ON i.id=l.issue
+		JOIN ato_collaboration.collab_projects p ON p.id=i.project
+		JOIN ato_collaboration.collab_workspaces w ON w.id=p.workspace
+		LEFT JOIN ato_collaboration.collab_principals a ON a.id=$1
+		LEFT JOIN ato_collaboration.collab_members m ON m.project=p.id AND m.principal=$1 AND m.active=1
+		LEFT JOIN ato_collaboration.collab_issue_shares sh ON sh.issue=i.id AND sh.principal=$1
+		WHERE l.is_primary=1 AND l.authority='cluster' AND l.control_id=$2 AND l.root=ANY($3)`
+
 func (s *Store) boardProjects(ctx context.Context, tx pgx.Tx, roots []ports.TaskID, actor ports.PrincipalID) (map[ports.TaskID]ports.ProjectID, error) {
 	projects := map[ports.TaskID]ports.ProjectID{}
 	if len(roots) == 0 {
@@ -92,17 +104,7 @@ func (s *Store) boardProjects(ctx context.Context, tx pgx.Tx, roots []ports.Task
 	if err := tx.QueryRow(ctx, "SELECT to_regclass('ato_collaboration.collab_meta') IS NOT NULL").Scan(&exists); err != nil || !exists {
 		return projects, err
 	}
-	rows, err := tx.Query(ctx, `
-		SELECT l.root,CASE WHEN a.active=1 AND (w.owner=$1 OR m.role IN ('admin','member')
-			OR (m.role='guest' AND sh.active=1)) THEN i.project ELSE '' END
-		FROM ato_collaboration.collab_task_links l
-		JOIN ato_collaboration.collab_issues i ON i.id=l.issue
-		JOIN ato_collaboration.collab_projects p ON p.id=i.project
-		JOIN ato_collaboration.collab_workspaces w ON w.id=p.workspace
-		LEFT JOIN ato_collaboration.collab_principals a ON a.id=$1
-		LEFT JOIN ato_collaboration.collab_members m ON m.project=p.id AND m.principal=$1 AND m.active=1
-		LEFT JOIN ato_collaboration.collab_issue_shares sh ON sh.issue=i.id AND sh.principal=$1
-		WHERE l.is_primary=1 AND l.authority='cluster' AND l.control_id=$2 AND l.root=ANY($3)`, actor, s.Cluster, roots)
+	rows, err := tx.Query(ctx, boardProjectsSQL, actor, s.Cluster, roots)
 	if err != nil {
 		return nil, err
 	}

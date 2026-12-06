@@ -3,6 +3,10 @@ package host
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -164,19 +168,32 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 }
 
 func (s *Services) configureExecutionBoard(trust LocalTrust) {
-	reader := sqlite.ExecutionBoard{Tasks: s.Local, Parents: s.Parents, Auth: trust,
+	reader := sqlite.ExecutionBoard{Tasks: s.Local, Parents: s.Parents, Projects: s.ProjectStore, Auth: trust,
 		AuthorizeBinding: trust.authorizeExecutionBoardBinding, ProtectTitle: protectExecutionBoardTitle,
+		CursorKeyFor: newExecutionBoardCursorKey(),
 		PolicyGeneration: func(ctx context.Context) uint64 {
 			cfg, _ := auth.ConfigFromContext(ctx)
 			return cfg.Generation()
 		},
 	}
-	if projects := s.Gateway.Backend.Projects; projects != nil {
-		reader.Projects = projects.Repository
-	}
 	s.Gateway.Backend.ExecutionBoard = application.ExecutionBoard{Reader: reader}
 	if !s.App.NodeStore {
 		s.Gateway.Backend.Notifications = application.BoardNotifications{Store: s.Local.BoardNotifications(), AuthorizeTarget: auth.AuthorizeNotificationTarget, CanDecide: auth.NotificationDecisionGrant(trust), QuestionActor: auth.NotificationQuestionActor, CanReadRoute: auth.NotificationOperatorGrant(trust)}
+	}
+}
+
+func newExecutionBoardCursorKey() func(context.Context, ports.Caller) string {
+	var secret [32]byte
+	rand.Read(secret[:])
+	return func(ctx context.Context, caller ports.Caller) string {
+		p, _ := auth.PrincipalFromContext(ctx)
+		if p.Name != caller.Principal || p.Authority != caller.Authority {
+			return string(secret[:])
+		}
+		mac := hmac.New(sha256.New, secret[:])
+		_ = json.NewEncoder(mac).Encode([]any{auth.ActionItemsCursorKey(ctx, caller, ""),
+			p.Scopes, p.Repos, p.WorkspaceOwners, p.TaskWorkspaces})
+		return string(mac.Sum(nil))
 	}
 }
 

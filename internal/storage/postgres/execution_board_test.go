@@ -1,12 +1,71 @@
 package postgres
 
 import (
+	"database/sql"
+	"maps"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/projectsql"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	_ "modernc.org/sqlite"
 )
+
+func TestBoardProjectsSQLRequiresGuestIssueAndLinkShares(t *testing.T) {
+	ctx := t.Context()
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.ExecContext(ctx, projectsql.Schema+`
+		INSERT INTO collab_principals VALUES ('owner','human',1),('member','human',1),('guest','human',1),('inactive','human',0);
+		INSERT INTO collab_workspaces VALUES ('workspace','Workspace','owner');
+		INSERT INTO collab_projects VALUES ('project','workspace','Project','[]');
+		INSERT INTO collab_members VALUES ('project','member','member',1),('project','guest','guest',1),('project','inactive','guest',1);
+		INSERT INTO collab_issues VALUES ('open','project',1,1,'Open','','triage','','{}'),('closed','project',2,1,'Closed','','triage','','{}');
+		INSERT INTO collab_issue_shares VALUES ('open','guest',1),('closed','guest',0),('open','inactive',1);
+		INSERT INTO collab_task_links VALUES
+			('open','cluster','control','shared','delivery',1,1,'','owner','owner'),
+			('open','cluster','control','unshared','delivery',1,0,'','owner','owner'),
+			('closed','cluster','control','private','delivery',1,1,'','owner','owner'),
+			('open','cluster','other','foreign','delivery',1,1,'','owner','owner');`); err != nil {
+		t.Fatal(err)
+	}
+	// Run the production visibility predicates without a PostgreSQL fixture.
+	query := strings.NewReplacer("ato_collaboration.", "", "l.root=ANY($3)", "l.root IN (SELECT value FROM json_each($3))").Replace(boardProjectsSQL)
+	for _, tc := range []struct {
+		actor string
+		want  map[string]string
+	}{
+		{"guest", map[string]string{"shared": "project", "unshared": "", "private": ""}},
+		{"inactive", map[string]string{"shared": "", "unshared": "", "private": ""}},
+		{"owner", map[string]string{"shared": "project", "unshared": "project", "private": "project"}},
+		{"member", map[string]string{"shared": "project", "unshared": "project", "private": "project"}},
+	} {
+		t.Run(tc.actor, func(t *testing.T) {
+			rows, err := db.QueryContext(ctx, query, tc.actor, "control", `["shared","unshared","private","foreign"]`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			got := map[string]string{}
+			for rows.Next() {
+				var root, project string
+				if err := rows.Scan(&root, &project); err != nil {
+					t.Fatal(err)
+				}
+				got[root] = project
+			}
+			if err := rows.Err(); err != nil || !maps.Equal(got, tc.want) {
+				t.Fatalf("board project visibility = %v, %v, want %v", got, err, tc.want)
+			}
+		})
+	}
+}
 
 func TestBoardObservationBatchFencesReplaysAndRetainsPhaseTime(t *testing.T) {
 	s, ctx := testAuthority(t)
