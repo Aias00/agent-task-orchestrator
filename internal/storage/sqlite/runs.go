@@ -164,7 +164,7 @@ func dispatchPending(ctx context.Context, tx *sql.Tx, id ports.TaskID) (bool, er
 	return pending, err
 }
 
-func blockers(ctx context.Context, tx *sql.Tx, id ports.TaskID) (ports.ErrorCode, error) {
+func reviewBlocker(ctx context.Context, tx *sql.Tx, id ports.TaskID) (ports.ErrorCode, error) {
 	var pending, unknown bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM acpx_reviews WHERE task_id=? AND
 		(bridge_closed=0 OR (dispatch_json IS NOT NULL AND receipt_json IS NULL) OR json_extract(receipt_json,'$.delivery')='unknown')),
@@ -179,17 +179,26 @@ func blockers(ctx context.Context, tx *sql.Tx, id ports.TaskID) (ports.ErrorCode
 	if pending {
 		return ports.ErrCleanupBlocked, nil
 	}
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events e JOIN tasks t ON t.id=e.task_id AND t.active_run_id=e.run_id
+	return "", nil
+}
+
+func executionPending(ctx context.Context, tx *sql.Tx, id ports.TaskID) (bool, error) {
+	var pending bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events e JOIN tasks t ON t.id=e.task_id AND t.active_run_id=e.run_id
 		WHERE t.id=? AND e.kind='run_launch_reserved' AND NOT EXISTS (SELECT 1 FROM events f
 		WHERE f.task_id=e.task_id AND f.run_id=e.run_id AND f.id>e.id AND (f.kind IN ('runtime_run_owner','run_launch_reconciled')
 			OR f.kind='run_launch_settled' AND json_extract(f.detail_json,'$.State')='not_issued')))`, id).Scan(&pending)
-	if err != nil {
-		return "", err
+	if err != nil || pending {
+		return pending, err
 	}
-	if pending {
-		return ports.ErrExecutionUnknown, nil
+	return dispatchPending(ctx, tx, id)
+}
+
+func blockers(ctx context.Context, tx *sql.Tx, id ports.TaskID) (ports.ErrorCode, error) {
+	if code, err := reviewBlocker(ctx, tx, id); err != nil || code != "" {
+		return code, err
 	}
-	pending, err = dispatchPending(ctx, tx, id)
+	pending, err := executionPending(ctx, tx, id)
 	if err != nil {
 		return "", err
 	}
@@ -765,6 +774,31 @@ func (s *Local) SettleStop(ctx context.Context, req ports.StopRequest, process p
 	return s.settleStop(ctx, req, process, nil, ports.ProcessUnknown)
 }
 
+// The launch and dispatch barriers depend only on the active run and append-only
+// execution events. Use the task index to detect new evidence in the same read
+// transaction. Mutable review state is checked independently on every read.
+const stopRecoveryTip = `SELECT coalesce(max(id),0) FROM events WHERE task_id=?`
+
+type stopRecoveryKey struct {
+	run ports.RunID
+	tip ports.EventID
+}
+
+func (s *Local) rememberStopWait(id ports.TaskID, key stopRecoveryKey) {
+	s.stopWaitMu.Lock()
+	defer s.stopWaitMu.Unlock()
+	if s.stopWait == nil {
+		s.stopWait = make(map[ports.TaskID]stopRecoveryKey)
+	}
+	if _, exists := s.stopWait[id]; !exists && len(s.stopWait) >= 256 {
+		for old := range s.stopWait {
+			delete(s.stopWait, old)
+			break
+		}
+	}
+	s.stopWait[id] = key
+}
+
 // ReadStopRecoveryTarget reads the task, active run and pending execution
 // blocker from one snapshot, without building a status view from event pages.
 func (s *Local) ReadStopRecoveryTarget(ctx context.Context, id ports.TaskID) (task ports.TaskRecord, active *ports.RunRecord, pending bool, err error) {
@@ -788,8 +822,25 @@ func (s *Local) ReadStopRecoveryTarget(ctx context.Context, id ports.TaskID) (ta
 		}
 		// Verification exit can commit its resolution before STOP updates
 		// the task. Use the same barriers as settlement and RuntimeIdle.
-		code, err := blockers(ctx, tx, id)
-		pending = code == ports.ErrExecutionUnknown
+		if code, err := reviewBlocker(ctx, tx, id); err != nil || code != "" {
+			return err
+		}
+		var tip ports.EventID
+		if err := tx.QueryRowContext(ctx, stopRecoveryTip, id).Scan(&tip); err != nil {
+			return err
+		}
+		key := stopRecoveryKey{run.Binding.RunID, tip}
+		s.stopWaitMu.Lock()
+		previous, found := s.stopWait[id]
+		s.stopWaitMu.Unlock()
+		if found && previous == key {
+			pending = true
+			return nil
+		}
+		pending, err = executionPending(ctx, tx, id)
+		if err == nil && pending {
+			s.rememberStopWait(id, key)
+		}
 		return err
 	})
 	return

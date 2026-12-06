@@ -179,8 +179,21 @@ uses_launcher() {
     done <<< "$1"
     return 1
 }
+# 0: a known launcher, 1: unrelated, 2: unresolved without the loaded PATH.
+loaded_launcher() {
+    local program args command
+    program=$(agent_field "$1" program)
+    args=$(agent_arguments "$1")
+    command="$program"$'\n'"$args"
+    uses_launcher "$command" && return 0
+    if grep -Fxq -e ato -e ato-webhook <<< "$command" ||
+        [[ ( -z $program || $program == '(null)' ) && -z $args ]]; then
+        return 2
+    fi
+    return 1
+}
 inspect_unlabeled_agent() {
-    local file=$1 labels label record rc origin program args unknown=0
+    local file=$1 labels label record rc origin unknown=0
     # Labels need not match filenames. Use the domain inventory and each
     # loaded job's original plist path, even if the file was edited later.
     labels=$(awk '
@@ -203,17 +216,12 @@ inspect_unlabeled_agent() {
         fi
         origin=$(agent_field "$record" path)
         if [[ $origin == /* && $origin != "$file" && ! $origin -ef $file ]]; then continue; fi
-        program=$(agent_field "$record" program)
-        args=$(agent_arguments "$record")
-        if uses_launcher "$program"$'\n'"$args"; then
+        if loaded_launcher "$record"; then
             if [[ $origin == "$file" || $origin -ef $file ]]; then
                 die "loaded $label uses this launcher but $file has no usable label; restore its plist before upgrading"
             fi
             unknown=1
-        elif grep -Fxq -e ato -e ato-webhook <<< "$program"$'\n'"$args"; then
-            # The loaded job may resolve a bare launcher name through PATH.
-            unknown=1
-        elif [[ ( -z $program || $program == '(null)' ) && -z $args ]]; then
+        elif [[ $? == 2 ]]; then
             unknown=1
         fi
     done <<< "$labels"
@@ -289,11 +297,10 @@ add_agent() {
         die "cannot query $domain/$label; verify the login domain and loaded jobs"
     fi
     if (( ! explicit && ! relevant )); then
-        args=$(agent_arguments "$record")
-        program=$(agent_field "$record" program)
-        [[ -n $program || -n $args ]] || die "cannot establish the loaded program for $label"
-        if uses_launcher "$program"$'\n'"$args"; then
+        if loaded_launcher "$record"; then
             die "loaded $label uses this launcher but $file has changed; reconcile it before upgrading"
+        elif [[ $? == 2 ]]; then
+            die "cannot establish whether loaded $label uses this launcher; reconcile it before upgrading"
         fi
         return 0
     fi

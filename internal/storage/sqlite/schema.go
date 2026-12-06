@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
@@ -39,6 +40,8 @@ type Local struct {
 	instance     ports.InstanceID
 	inspector    ports.ProcessInspector
 	timelineFile os.FileInfo
+	stopWaitMu   sync.Mutex
+	stopWait     map[ports.TaskID]stopRecoveryKey
 }
 
 func OpenLocal(ctx context.Context, path string, codec ports.ContractCodec, instance ports.InstanceID, readonly bool, inspector ...ports.ProcessInspector) (*Local, error) {

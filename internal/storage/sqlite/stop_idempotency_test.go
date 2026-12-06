@@ -259,3 +259,47 @@ func TestSettleStopWithChildClearsSettledHostCheckOnce(t *testing.T) {
 		t.Fatalf("host-check cleanup: run = %+v (%v), ledger = %+v, before = %+v", run, err, after, before)
 	}
 }
+
+// With a warm probe, SQLite only needs the indexed event high water mark.
+// Make event-kind reads fail on the reader connection to catch an accidental
+// return to scanning launch or dispatch history on unchanged scheduler ticks.
+func TestStopRecoveryWaitReadsOnlyEventTipAfterFirstProbe(t *testing.T) {
+	f := newR2Fixture(t, false, nil)
+	f.claim(t, r2Run)
+	f.openChecks(t)
+	req := requestFixtureStop(t, f)
+	if err := f.SettleStop(f.ctx, req, ports.ProcessExited); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.writer.ExecContext(f.ctx, `WITH RECURSIVE n(i) AS
+        (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<8000)
+        INSERT INTO events(task_id,run_id,kind,detail_json,created_at)
+        SELECT ?,?,'stop_observed','{"state":"blocked"}',0 FROM n`, req.TaskID, r2Run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.reader.SetMaxOpenConns(1)
+	probe := func() {
+		t.Helper()
+		_, _, pending, err := f.ReadStopRecoveryTarget(f.ctx, req.TaskID)
+		if err != nil || !pending {
+			t.Fatalf("waiting = %v, err = %v", pending, err)
+		}
+	}
+	probe()
+	if _, err := f.reader.ExecContext(f.ctx, `CREATE TEMP VIEW events AS SELECT id,task_id,run_id,detail_json,created_at,
+        json_extract('not JSON', '$') AS kind FROM main.events`); err != nil {
+		t.Fatal(err)
+	}
+	probe()
+	if _, err := f.writer.ExecContext(f.ctx, `INSERT INTO events(task_id,run_id,kind,detail_json,created_at)
+        VALUES (?,?,'verification_dispatch_resolved','{}',0)`, req.TaskID, r2Run); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.reader.ExecContext(f.ctx, "DROP VIEW temp.events"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, pending, err := f.ReadStopRecoveryTarget(f.ctx, req.TaskID); err != nil || pending {
+		t.Fatalf("new resolution must invalidate the cached wait: pending=%v err=%v", pending, err)
+	}
+}

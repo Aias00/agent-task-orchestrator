@@ -22,7 +22,12 @@ printf 'dir: %s\n' "$HOME"
 SH
 cat > "$root/shims/plutil" <<'SH'
 #!/usr/bin/env bash
-# Neither whole-plist conversion nor individual keys are available.
+if [[ ${FIXTURE_CASE:-} == recovered-* && $* == *"02 renamed.plist" ]]; then
+    case "$1/$2" in
+        -type/Label) echo string; exit 0 ;;
+        -extract/Label) printf actual.ato; exit 0 ;;
+    esac
+fi
 exit 1
 SH
 cat > "$root/shims/launchctl" <<'SH'
@@ -38,8 +43,8 @@ case "$1/$2" in
         echo ato >> "$FIXTURE_ROOT/queried"
         launcher=$FIXTURE_ROOT/bin/ato
         case $FIXTURE_CASE in
-            path-ato) launcher=ato ;;
-            path-webhook) launcher=ato-webhook ;;
+            path-ato|recovered-ato) launcher=ato ;;
+            path-webhook|recovered-webhook) launcher=ato-webhook ;;
         esac
         printf 'job = {\n\tprogram = /usr/bin/env\n\targuments = {\n\t\t/usr/bin/env\n\t\t%s\n\t\tserve\n\t}\n' "$launcher"
         if [[ $FIXTURE_CASE != unknown ]]; then printf '\tpath = %s\n' "$HOME/Library/LaunchAgents/02 renamed.plist"; fi
@@ -69,7 +74,7 @@ chmod +x "$root/shims/"* "$root/bin/"* "$root/new"
 
 activate() { bash "$repo/packaging/go/activate.sh" "$root/new" "$root/new" "$root/bin"; }
 
-for scenario in loaded unknown path-ato path-webhook; do
+for scenario in loaded unknown path-ato path-webhook recovered-ato recovered-webhook; do
     export FIXTURE_CASE=$scenario
     if activate > "$root/result" 2>&1; then
         printf 'Unexpected upgrade with %s launchd evidence\n' "$scenario" >&2
