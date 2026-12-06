@@ -255,7 +255,10 @@ func (s *Local) SettleRunLaunch(ctx context.Context, set ports.LaunchSettlement)
 		if _, e = s.event(ctx, tx, b.Task.ID, &b.RunID, "run_launch_settled", out); e != nil {
 			return e
 		}
-		return s.markBoardPhase(ctx, tx, b.Task.ID)
+		if e = s.markBoardPhase(ctx, tx, b.Task.ID); e != nil {
+			return e
+		}
+		return enqueueConfirmedStop(ctx, tx, t, state)
 	})
 	if err != nil {
 		return ports.LaunchReceipt{}, err

@@ -30,6 +30,11 @@ func TestFullRaceActivityRecognizesTopLevelCommands(t *testing.T) {
 	}{
 		{[]string{"/usr/local/go/bin/go", "test", "-race", "./..."}, true},
 		{[]string{"go", "test", "./...", "-race=true", "-count=1"}, true},
+		{[]string{"go", "-C", "subdir", "test", "-race", "./..."}, false},
+		{[]string{"go", "test", "-C", "subdir", "-race", "./..."}, false},
+		{[]string{"go", "--C=subdir", "test", "-race", "./..."}, false},
+		{[]string{"go", "test", "-C=..", "-race", "./..."}, false},
+		{[]string{"go", "test", "-C=./", "-race", "./..."}, true},
 		{[]string{"go", "test", "-race", "./internal/task"}, false},
 		{[]string{"go", "test", "-race", "-race=false", "./..."}, false},
 		{[]string{"go", "test", "./...", "-args", "-race"}, false},

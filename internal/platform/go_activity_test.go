@@ -76,6 +76,23 @@ func TestGoTestKind(t *testing.T) {
 	}
 }
 
+func TestGoTestKindUsesEffectiveProcessDirectory(t *testing.T) {
+	for _, argv := range [][]string{
+		{"go", "-C", "checkout", "test", "-race", "./..."},
+		{"go", "test", "-C=checkout", "-race", "./..."},
+	} {
+		if isFullRace(argv) {
+			t.Fatalf("argv alone implies root coverage for %q", argv)
+		}
+		if got := goTestKind(argv, true); got != ports.GoTestFullRace {
+			t.Errorf("argv %q with verified root cwd = %s", argv, got)
+		}
+		if got := goTestKind(argv, false); got != ports.GoTestFocused {
+			t.Errorf("argv %q with verified subdirectory cwd = %s", argv, got)
+		}
+	}
+}
+
 func TestGoTestKindValueFlags(t *testing.T) {
 	for _, tc := range []struct {
 		flag  string

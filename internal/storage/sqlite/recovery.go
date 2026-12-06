@@ -219,7 +219,15 @@ func (s *Local) RecordRecovery(ctx context.Context, r ports.RecoveryResolution) 
 		}
 		state, code := "blocked", "RECOVERY_RECORDED"
 		if t.Stop {
-			state, code = "stopped", string(ports.ErrStopped)
+			remaining, e := blockers(ctx, tx, r.Run.Task.ID)
+			if e != nil {
+				return e
+			}
+			if remaining == "" {
+				state, code = "stopped", string(ports.ErrStopped)
+			} else {
+				code = string(remaining)
+			}
 		}
 		if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE tasks SET status=?,reason=?,next_step=?,revision=revision+1,updated_at=?
 			WHERE id=? AND revision=?`, state, code, "Inspect the reconciliation and request a separate resume if authorized.", record.Now(), r.Run.Task.ID, t.Revision); e != nil {

@@ -235,7 +235,7 @@ func insideWorktree(root, cwd string) bool {
 }
 
 func isGoTest(args []string) bool {
-	_, ok := goTestCommand(args)
+	_, _, ok := goTestCommand(args)
 	return ok
 }
 
@@ -248,33 +248,35 @@ func isGoToolchain(path string) (bool, error) {
 }
 
 func goTestArgs(argv []string) ([]string, bool) {
-	args, ok := goTestCommand(argv)
-	return withoutGoChdir(args), ok
+	args, _, ok := goTestCommand(argv)
+	return args, ok
 }
 
-func goTestCommand(argv []string) ([]string, bool) {
+func goTestCommand(argv []string) (args []string, changesDir, ok bool) {
 	if len(argv) < 2 {
-		return nil, false
+		return nil, false, false
 	}
-	args := withoutGoChdir(argv[1:])
+	args, beforeTest := splitGoChdir(argv[1:])
 	if len(args) == 0 || args[0] != "test" {
-		return nil, false
+		return nil, false, false
 	}
-	return args[1:], true
+	args, afterTest := splitGoChdir(args[1:])
+	return args, beforeTest || afterTest, true
 }
 
-func withoutGoChdir(args []string) []string {
+func splitGoChdir(args []string) (rest []string, changesDir bool) {
 	if len(args) == 0 {
-		return args
+		return args, false
 	}
-	flag, _, assigned := strings.Cut(args[0], "=")
-	if flag == "-C" || flag == "--C" {
-		if assigned {
-			return args[1:]
-		}
-		return args[min(2, len(args)):]
+	flag, dir, assigned := strings.Cut(args[0], "=")
+	if flag != "-C" && flag != "--C" {
+		return args, false
 	}
-	return args
+	rest = args[1:]
+	if !assigned && len(rest) > 0 {
+		dir, rest = rest[0], rest[1:]
+	}
+	return rest, strings.TrimRight(dir, "/") != "."
 }
 
 // Only an unfiltered race invocation over the worktree-root package pattern
@@ -285,6 +287,10 @@ func goTestKind(argv []string, atRoot bool) ports.GoTestKind {
 	if !ok {
 		return ""
 	}
+	return classifyGoTest(args, atRoot)
+}
+
+func classifyGoTest(args []string, atRoot bool) ports.GoTestKind {
 	filtered := false
 	race, all, dryRun := false, false, false
 	for i := 0; i < len(args); i++ {

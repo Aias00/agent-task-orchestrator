@@ -10,7 +10,7 @@ import (
 // FullRaceCommands reads the verified worker's process group. It returns
 // only a count of top-level full race invocations.
 func (p Inspector) FullRaceCommands(ctx context.Context, leader ports.ProcessIdentity) *int {
-	ctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
 	live := func(id ports.ProcessIdentity) bool {
 		o, err := p.Inspect(ctx, id)
@@ -47,5 +47,6 @@ func (p Inspector) FullRaceCommands(ctx context.Context, leader ports.ProcessIde
 }
 
 func isFullRace(argv []string) bool {
-	return goTestKind(argv, true) == ports.GoTestFullRace
+	args, changesDir, ok := goTestCommand(argv)
+	return ok && classifyGoTest(args, !changesDir) == ports.GoTestFullRace
 }

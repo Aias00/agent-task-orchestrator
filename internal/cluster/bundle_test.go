@@ -2,7 +2,9 @@ package cluster
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -11,6 +13,21 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
+
+func TestBundleGitOutputLimit(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	out := &cappedOutput{limit: 3, cancel: cancel}
+	if n, err := out.Write([]byte("abc")); n != 3 || err != nil || ctx.Err() != nil {
+		t.Fatalf("exact limit: bytes=%d, write=%v, context=%v", n, err, ctx.Err())
+	}
+	if n, err := out.Write([]byte("d")); n != 0 || !errors.Is(err, errOutputLimit) || ctx.Err() != context.Canceled {
+		t.Fatalf("overflow: bytes=%d, write=%v, context=%v", n, err, ctx.Err())
+	}
+	if got, err := bundleGit(t.Context(), t.TempDir(), nil, 3, "version"); got != nil || !errors.Is(err, errOutputLimit) {
+		t.Fatalf("Git stdout overflow returned %q, %v", got, err)
+	}
+}
 
 func TestBundleTransferPreservesBinding(t *testing.T) {
 	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {

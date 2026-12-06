@@ -23,8 +23,12 @@ var blockerCategories = []string{"missing_interface", "missing_evidence", "depen
 var blockerPath = fullPattern(blockerPathPattern)
 var blockerLabel = fullPattern(blockerLabelPattern)
 
-// Include compiler options that accept a path immediately after the flag.
-var privateLocator = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_./-])(?:-(?:[ILFB]|isystem|iquote|idirafter|iframework|include(?:-pch)?|imacros|isysroot|iprefix|iwithprefix(?:before)?))?(?:[a-z]:)?[/~][^ ]|://|(?:^|[/ ])\.\.(?:/|$)`)
+// Require a path or URL with identifying content. A slash route label or
+// a bare scheme separator can occur in an ordinary diagnostic.
+var privateLocator = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_./-])(?:[a-z]:/[^\s]+|~[a-z0-9_.-]*/[^\s]+|//?[^/\s]+/[^\s]+|/(?:Users|home|private|tmp|var|Volumes|opt|etc|run|mnt|bin|sbin|usr|dev|proc|sys|root)(?:$|[\s,;"'\x60)])|[a-z][a-z0-9+.-]*://[^/\s?#"'\x60]+|file:///[^\s]+)|(?:^|[/ ])\.\.(?:/|$)`)
+
+// The worker protocol rejects explicit credentials and absolute compiler arguments.
+var privateCompilerPath = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_./-])-(?:[ILFB]|isystem|iquote|idirafter|iframework|include(?:-pch)?|imacros|isysroot|iprefix|iwithprefix(?:before)?)[ \t]*["'\x60]?(?:[a-z]:[/\\]|[/~]|\\\\)`)
 
 // DecodeWorkerBlocker also guards reads of older, absent or malformed event
 // receipts. It accepts the same detail shape as the provider result parser.
@@ -32,6 +36,9 @@ func DecodeWorkerBlocker(data ports.JSONDocument) (*ports.WorkerBlockerDetails, 
 	raw, err := parseObject(data, ports.ErrInvalidEvidence)
 	if err != nil {
 		return nil, err
+	}
+	if containsSensitiveWorkerText(raw) {
+		return nil, Error(ports.ErrInvalidEvidence, nil)
 	}
 	return workerBlockerDetails(raw)
 }
@@ -97,7 +104,7 @@ func workerBlockerDetails(value any) (*ports.WorkerBlockerDetails, error) {
 			observation, _ := ref["observation"].(string)
 			if !hasFields(ref, []string{"path", "observation"}, []string{"lines"}) ||
 				len(path) > blockerPathMax || !blockerPath.MatchString(path) || !cleanReviewPath(path) ||
-				privateBlockerPath(path) || credential.Contains(path) || !blockerTextOK(observation) {
+				privateBlockerPath(path) || !blockerTextOK(observation) {
 				return nil, bad
 			}
 			lines := ""
@@ -116,11 +123,29 @@ func workerBlockerDetails(value any) (*ports.WorkerBlockerDetails, error) {
 func blockerTextOK(s string) bool {
 	return validChars(s, 1, blockerTextMax) && strings.TrimSpace(s) != "" &&
 		!strings.ContainsFunc(s, unicode.IsControl) && !strings.ContainsRune(s, '\\') &&
-		!privateLocator.MatchString(s) && !credential.Contains(s)
+		!privateLocator.MatchString(s)
 }
 
 func blockerLabelOK(s string) bool {
-	return len(s) <= blockerLabelMax && blockerLabel.MatchString(s) && !credential.Contains(s)
+	return len(s) <= blockerLabelMax && blockerLabel.MatchString(s)
+}
+
+// Inspect decoded strings before validating the optional structure so a
+// malformed field cannot hide a credential or absolute compiler argument.
+func containsSensitiveWorkerText(value any) bool {
+	switch value := value.(type) {
+	case string:
+		return credential.Contains(value) || privateCompilerPath.MatchString(value)
+	case object:
+		for key, field := range value {
+			if containsSensitiveWorkerText(key) || containsSensitiveWorkerText(field) {
+				return true
+			}
+		}
+	case []any:
+		return slices.ContainsFunc(value, containsSensitiveWorkerText)
+	}
+	return false
 }
 
 func privateBlockerPath(path string) bool {
