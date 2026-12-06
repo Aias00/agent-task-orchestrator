@@ -131,15 +131,15 @@ func (h RPCHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(envelope.Fail(ports.ErrUnsupportedVersion, "", nil))
 		return
 	}
+	extendedChecks := hostCheckOptIn(r.Header)
+	if extendedChecks {
+		w.Header().Set(nodeCapabilitiesHeader, hostCheckV1)
+	}
 	binding := ports.NodeBinding{Cluster: req.Cluster, Node: req.Node, Instance: req.Instance}
 	first := req.Operation == "health" || req.Operation == "validate" || req.Operation == "workflow_validate"
 	if err = h.Node.verifyBinding(binding, first); err != nil {
 		reply(envelope.FromError(err))
 		return
-	}
-	extendedChecks := hostCheckOptIn(r.Header)
-	if extendedChecks {
-		w.Header().Set(nodeCapabilitiesHeader, hostCheckV1)
 	}
 	if (req.Operation == "host_check" || req.Operation == "host_check_capabilities") && !extendedChecks {
 		reply(envelope.Fail(ports.ErrUnsupportedCapability, "", nil))
