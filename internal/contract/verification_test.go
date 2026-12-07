@@ -138,3 +138,21 @@ func TestIdentifyCheckFailureSortsUniqueItemsBeforeLimit(t *testing.T) {
 		t.Fatalf("package error hash changed with ordering or duplication: %+v, %+v", got, expected)
 	}
 }
+
+func TestIdentifyCheckFailureIgnoresGoEventTiming(t *testing.T) {
+	identify := func(elapsed, diagnostic string) ports.CheckDiagnostic {
+		output := fmt.Sprintf(`{"Action":"output","Package":"example.org/fixture","Output":%q}
+{"Action":"fail","Package":"example.org/fixture","Elapsed":%s}`, diagnostic+"\n", elapsed)
+		var d ports.CheckDiagnostic
+		IdentifyCheckFailure(&d, output, "", "")
+		return d
+	}
+	first := identify("0.21", "panic: missing fixture")
+	second := identify("1.48", "panic: missing fixture")
+	if first.OutputSHA256 == "" || first.OutputSHA256 != second.OutputSHA256 || !slices.Equal(first.FailureIDs, []string{"package:example.org/fixture"}) {
+		t.Fatalf("equivalent diagnostics differ: %+v, %+v", first, second)
+	}
+	if different := identify("0.21", "panic: invalid fixture"); different.OutputSHA256 == "" || different.OutputSHA256 == first.OutputSHA256 {
+		t.Fatalf("distinct package error merged: %+v", different)
+	}
+}

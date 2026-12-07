@@ -188,41 +188,37 @@ uses_launcher() {
 }
 # 0: a known launcher, 1: unrelated, 2: executable location unresolved.
 loaded_launcher() {
-    local program args command arg workdir directory unresolved=0
+    local program args arg workdir
+    local agent_command_path agent_wrapper_home agent_wrapper_state
+    local -a argv=()
     program=$(agent_field "$1" program)
     args=$(agent_arguments "$1")
-    command="$program"$'\n'"$args"
-    uses_launcher "$command" && return 0
+    while IFS= read -r arg; do argv+=("$arg"); done <<< "$args"
+    if [[ -z $program || $program == '(null)' ]]; then program=${argv[0]}; fi
     if [[ $program == /usr/bin/env ]]; then
-        # launchctl prints argv[0] first. Locate the utility without evaluating
-        # shell text or treating the utility's ordinary arguments as commands.
-        local first=1
-        while IFS= read -r arg; do
-            if (( first )); then first=0; continue; fi
-            case $arg in
-                -i|--ignore-environment|--) continue ;;
-                [a-zA-Z_]*=*) [[ ${arg%%=*} =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || return 2; continue ;;
-                -*|'') return 2 ;;
-                */env|*/ato_macos_volume_gate.sh|*/sh|*/bash|*/zsh) break ;;
-                *) command=$arg; break ;;
-            esac
-        done <<< "$args"
+        # Discovery needs only the executable. An env reset changes its
+        # environment but has no effect on an absolute utility path.
+        while [[ ${argv[1]:-} == -i || ${argv[1]:-} == --ignore-environment || ${argv[1]:-} == -- ]]; do
+            argv=("$program" "${argv[@]:2}")
+        done
     fi
-    workdir=$(agent_field "$1" 'working directory')
-    while IFS= read -r arg; do
-        case $arg in
-            /*) ;;
-            ato|ato-webhook) unresolved=1 ;;
-            */ato|*/ato-webhook)
-                if [[ $workdir == /* ]] && directory=$(cd -P "$workdir/${arg%/*}" 2>/dev/null && pwd); then
-                    arg=$directory/${arg##*/}
-                    if same_launcher "$arg" || pinned_only "$arg"; then return 0; fi
-                else
-                    unresolved=1
-                fi ;;
-        esac
-    done <<< "$command"
-    if (( unresolved )) || [[ ( -z $program || $program == '(null)' ) && -z $args ]]; then return 2; fi
+    if ! agent_command "$program" "${argv[@]:1}"; then
+        uses_launcher "$args" && return 0
+        return 2
+    fi
+    case $agent_command_path in
+        */ato_macos_volume_gate.sh|*/env|*/sh|*/bash|*/zsh)
+            uses_launcher "$args" && return 0 ;;
+    esac
+    case $agent_command_path in
+        /*) ;;
+        ato|ato-webhook) return 2 ;;
+        */*)
+            workdir=$(agent_field "$1" 'working directory')
+            [[ $workdir == /* ]] && workdir=$(cd -P "$workdir/${agent_command_path%/*}" 2>/dev/null && pwd) || return 2
+            agent_command_path=$workdir/${agent_command_path##*/} ;;
+    esac
+    if same_launcher "$agent_command_path" || pinned_only "$agent_command_path"; then return 0; fi
     return 1
 }
 inspect_agent_origin() {
@@ -276,8 +272,8 @@ agent_command() {
                 HOME=*) agent_wrapper_home=$arg ;;
                 ATO_HOME=*) agent_wrapper_state=$arg ;;
                 [a-zA-Z_]*=*) [[ ${arg%%=*} =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || return 1 ;;
-                /*) agent_command_path=$arg; break ;;
-                *) return 1 ;;
+                ''|-*|*=*) return 1 ;;
+                *) agent_command_path=$arg; break ;;
             esac
         done
     fi
