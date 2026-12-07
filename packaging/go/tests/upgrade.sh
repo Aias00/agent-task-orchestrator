@@ -96,7 +96,16 @@ case $1 in
 getenv)
     case $2 in HOME) echo "$HOME";; ATO_HOME) [[ ! -f $CASE/domain-state ]] || cat "$CASE/domain-state";; esac ;;
 print)
-    if [[ $2 != */test.ato ]]; then echo 'synthetic GUI domain'; exit 0; fi
+    if [[ $2 != */test.ato ]]; then
+        printf 'gui = {\n\tservices = {\n'
+        if [[ -f $CASE/agent ]]; then
+            pid=-
+            if [[ -f $CASE/agent-pid ]]; then pid=$(cat "$CASE/agent-pid"); fi
+            printf '\t\t%s 0 test.ato\n' "$pid"
+        fi
+        printf '\t}\n}\n'
+        exit 0
+    fi
     [[ ! -f $CASE/agent-query-fail ]] || { echo 'Permission denied' >&2; exit 1; }
     [[ -f $CASE/agent ]] || { echo 'Could not find service "test.ato" in domain' >&2; exit 113; }
     program=$(jq -r '.Program // .ProgramArguments[0]' "$agent")

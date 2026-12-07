@@ -75,6 +75,10 @@ type proxyCheckSite struct {
 	Repo     ports.Repository
 }
 
+type proxyCheckSiteDecision struct {
+	VerifiedInputRevision *ports.Revision `json:"verified_input_revision,omitempty"`
+}
+
 type proxyHeartbeat struct {
 	Observation  ports.NodeObservation `json:"observation"`
 	Repositories []ports.Repository    `json:"repositories"`

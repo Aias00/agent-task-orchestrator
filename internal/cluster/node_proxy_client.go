@@ -481,6 +481,14 @@ func (c *NodeProxyClient) verifyHostCheck(ctx context.Context, b ports.NodeBindi
 	if err != nil {
 		return err
 	}
-	_, err = callNodeAuthority[struct{}](ctx, c, b, opVerifyHostCheck, proxyCheckSite{q.Fence, q.Key, raw, q.Repo})
-	return err
+	decision, err := callNodeAuthority[proxyCheckSiteDecision](ctx, c, b, opVerifyHostCheck, proxyCheckSite{q.Fence, q.Key, raw, q.Repo})
+	if err != nil {
+		return err
+	}
+	// Older proxies advertise host-check-v1 and return null without checking
+	// the manifest's input revision. A key-only lookup needs no revision proof.
+	if q.Manifest != nil && (decision.VerifiedInputRevision == nil || *decision.VerifiedInputRevision != q.Manifest.Plan.InputRevision) {
+		return contract.Error(ports.ErrUnsupportedCapability, &q.Key.Task)
+	}
+	return nil
 }

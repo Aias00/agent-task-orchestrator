@@ -321,7 +321,13 @@ func (h *NodeProxyHandler) dispatchWire(ctx context.Context, r nodeAuthorityRequ
 			}
 			q.Manifest = &manifest
 		}
-		return nil, verifyCheckSite(ctx, h.backend, nil, binding, q)
+		if err := verifyCheckSite(ctx, h.backend, nil, binding, q); err != nil {
+			return nil, err
+		}
+		if q.Manifest == nil {
+			return nil, nil
+		}
+		return proxyCheckSiteDecision{VerifiedInputRevision: &q.Manifest.Plan.InputRevision}, nil
 	case opBindHeartbeat, opRecordHeartbeat:
 		q, err := decodeNodeAuthorityObject[proxyHeartbeat](r.Arguments)
 		if err != nil {

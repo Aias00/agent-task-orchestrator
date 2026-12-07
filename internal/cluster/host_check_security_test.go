@@ -1175,6 +1175,72 @@ func TestHostCheckProxyVerifiesWithoutExposingSourceTask(t *testing.T) {
 	}
 }
 
+func TestHostCheckDestinationRejectsStaleInputThroughCandidateProxy(t *testing.T) {
+	for _, name := range []string{"standalone", "DAG member"} {
+		t.Run(name, func(t *testing.T) {
+			member := name == "DAG member"
+			a, _, fence, x := newCheckSecurityFixture(t, member)
+			repo := a.parent.Definition.NodeRepositories[x.Key.Site.Node]
+			appendCheckSecurityInput(t, a, member, x.Key.Task)
+
+			var keyChecks, manifestChecks int
+			proxy := &NodeProxyClient{
+				binding: x.Key.Site, url: "https://fixture.invalid" + NodeAuthorityPath, token: proxyTokenA,
+				http: &http.Client{Transport: proxyTestRoundTripper(func(r *http.Request) (*http.Response, error) {
+					var req nodeAuthorityRequest
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+						t.Fatal(err)
+					}
+					if req.Operation != "verify_host_check_site" || req.Binding != x.Key.Site || !hostCheckOptIn(r.Header) {
+						t.Fatalf("unexpected proxy request: %s, %v", req.Operation, req.Binding)
+					}
+					args, err := decodeNodeAuthorityObject[proxyCheckSite](req.Arguments)
+					if err != nil || args.Key != x.Key {
+						t.Fatalf("invalid site arguments: %v", err)
+					}
+					if string(args.Manifest) == "null" {
+						keyChecks++
+					} else {
+						manifest, err := rpcArgs[checkTransferManifest](args.Manifest)
+						if err != nil || manifest.Plan.InputRevision != x.Plan.InputRevision {
+							t.Fatalf("expected the stale manifest: %v", err)
+						}
+						manifestChecks++
+					}
+					// The candidate verifies site authority without comparing
+					// inputs, and returns a null decision with host-check-v1.
+					w := httptest.NewRecorder()
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set(nodeCapabilitiesHeader, hostCheckV1)
+					_, err = io.WriteString(w, `{"protocol":1,"ok":true,"data":null,"error":null}`)
+					return w.Result(), err
+				})},
+			}
+			h := &NodeHostChecks{Root: t.TempDir(), Probe: func(context.Context, string) error { return nil }}
+			n := Node{Binding: x.Key.Site, Authority: proxy, HostChecks: h,
+				Repositories: map[ports.RepoAlias]ports.Repository{repo.Alias: repo}}
+			start := hostCheckRequest{Operation: "start", Fence: &fence, Transfer: &x}
+			_, startErr := n.HostCheck(t.Context(), n.Binding, start)
+			if entries, err := os.ReadDir(h.Root); err != nil || len(entries) != 0 || len(h.jobs) != 0 || errorCode(startErr) != ports.ErrUnsupportedCapability {
+				t.Fatalf("stale start: error = %v, entries = %v (%v), jobs = %d", startErr, entries, err, len(h.jobs))
+			}
+
+			if err := h.reserve(x); err != nil {
+				t.Fatal(err)
+			}
+			pulse := time.Now().Add(-time.Second)
+			h.jobs = map[hostCheckKey]*hostCheckJob{x.Key: {pulse: pulse, expiry: x.Lease.ExpiresAt}}
+			poll := hostCheckRequest{Operation: "poll", Fence: &fence, Key: x.Key}
+			if _, err := n.HostCheck(t.Context(), n.Binding, poll); errorCode(err) != ports.ErrUnsupportedCapability || h.jobs[x.Key].pulse != pulse {
+				t.Fatalf("stale poll: error = %v, heartbeat = %v, want %v", err, h.jobs[x.Key].pulse, pulse)
+			}
+			if keyChecks != 1 || manifestChecks != 2 {
+				t.Fatalf("proxy verification calls: key = %d, manifest = %d", keyChecks, manifestChecks)
+			}
+		})
+	}
+}
+
 type checkRecoveryAuthority struct {
 	schedulerTestAuthority
 	nodes []ports.NodeObservation
