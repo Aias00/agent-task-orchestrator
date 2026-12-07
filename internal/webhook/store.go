@@ -287,6 +287,17 @@ func (s *store) initialize(ctx context.Context, endpoint, token string) error {
 		if _, err := tx.ExecContext(ctx, addFeishuSessions+backfillFeishuSessions); err != nil {
 			return errors.New("cannot migrate webhook Feishu session state to version 5")
 		}
+	} else {
+		// Earlier version 5 stores may lack the reserved Feishu principal column.
+		var installed bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name='ato_principal')").Scan(&installed); err != nil {
+			return errors.New("cannot read webhook Feishu session schema")
+		}
+		if !installed {
+			if _, err := tx.ExecContext(ctx, addFeishuPrincipal); err != nil {
+				return errors.New("cannot add webhook Feishu principal column")
+			}
+		}
 	}
 	// A previous process may have crossed the Feishu send boundary.
 	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET reply_state='uncertain',reply_text='' WHERE reply_state='in_flight'`); err != nil {

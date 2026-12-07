@@ -8,12 +8,14 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 )
 
@@ -228,6 +230,9 @@ func noticeText(route ports.NotificationRoute, n ports.BoardNotice, origin strin
 		}
 		title = "ATO 待处理 · 有问题需要答复"
 	case ports.BoardNoticeAcceptance:
+		if n.OccurrenceID != "" && !task.ValidOccurrence(n.OccurrenceID) {
+			return ""
+		}
 		title, path = "ATO 待处理 · 等待人工验收", "/workbench"
 	case ports.BoardNoticeBlocked:
 		title = "ATO 待处理 · 任务受阻"
@@ -244,11 +249,23 @@ func noticeText(route ports.NotificationRoute, n ports.BoardNotice, origin strin
 		return ""
 	}
 	values := url.Values{"task_id": {string(n.TaskID)}}
-	if route.Root != n.TaskID {
+	if n.Kind == ports.BoardNoticeAcceptance || route.Root != n.TaskID {
 		values.Set("root_task_id", string(route.Root))
 	}
 	if n.OccurrenceID != "" && contract.ValidToken(n.OccurrenceID) {
 		values.Set("occurrence_id", n.OccurrenceID)
+	} else if n.Kind == ports.BoardNoticeAcceptance {
+		// Board notices can precede the creation of an acceptance occurrence.
+		// Keep the advertised product bound even if the recipient opens it later.
+		if contract.ValidProduct(n.ProductID) {
+			values.Set("product_id", string(n.ProductID))
+		}
+		if n.RunID != nil && contract.ValidID(string(*n.RunID), "run") {
+			values.Set("run_id", string(*n.RunID))
+		}
+		if route.Root != n.TaskID && n.Generation != nil && *n.Generation >= 0 {
+			values.Set("generation", strconv.FormatInt(int64(*n.Generation), 10))
+		}
 	}
 	text := fmt.Sprintf("%s\n任务 %s", title, n.TaskID)
 	if contract.ValidToken(string(n.Reason)) {

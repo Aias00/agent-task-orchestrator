@@ -14,6 +14,59 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 )
 
+func TestTaskSurfaceSanitizesHostCheckGuidance(t *testing.T) {
+	const origin = "https://tasks.example.invalid"
+	view := presentation.TaskSurface{
+		Task: presentation.TaskSurfaceRow{ID: fixtureTaskID, Status: "blocked"},
+	}
+	row := &view.Task
+	check := &ports.HostCheckProgress{
+		Executor: ports.HostCheckIdentity{Principal: "check-host", Node: ports.NodeBinding{Node: "node-a"}},
+		Missing:  "host_check_receipt",
+		NextStep: "Wait for the authorized host to execute the frozen checks.",
+	}
+	row.HostCheckExecution = check
+	wantLink := origin + presentation.TaskWebPath(row.ID)
+	for _, want := range []string{"检查主体 · check-host · node-a", "缺少证据 · host_check_receipt", "下一步 · " + check.NextStep, wantLink} {
+		if got := FormatTaskStatus(view, origin); !strings.Contains(got, want) {
+			t.Errorf("missing %q in %q", want, got)
+		}
+	}
+	check.Executor.Principal = "check-host\r\n注入"
+	check.Executor.Node.Node = "node-a\t注入"
+	check.Missing = "host_check_receipt\u2028注入"
+	check.NextStep = "Wait\n注入 https://injected.example.invalid"
+	assertSafe := func(want string) {
+		t.Helper()
+		got := FormatTaskStatus(view, origin)
+		if !strings.Contains(got, want) || !strings.Contains(got, wantLink) ||
+			strings.Contains(got, "注入") || strings.Contains(got, "injected") ||
+			strings.ContainsAny(got, "\r\t\u2028\u202e") || strings.Count(got, "https://") != 1 {
+			t.Fatalf("unsafe host-check guidance: %q", got)
+		}
+	}
+	assertSafe("检查主体 · unknown\n缺少证据 · unknown\n下一步 · unknown")
+	check.Executor.Principal = ports.PrincipalID(strings.Repeat("a", 65))
+	check.Executor.Node.Node = ports.NodeID(strings.Repeat("a", 65))
+	check.Missing = strings.Repeat("a", 129)
+	check.NextStep = strings.Repeat("a", 241)
+	assertSafe("检查主体 · unknown\n缺少证据 · unknown\n下一步 · unknown")
+
+	row.HostCheckExecution = nil
+	row.HostCheck = &ports.HostCheckGuidance{
+		Missing: []string{"authorized host receipt", "successful host loopback probe"},
+		Next:    "Refresh the check plan for the current input; use explicit resume to reopen the worker when needed.",
+	}
+	assertSafe("缺少证据 · authorized host receipt, successful host loopback probe\n下一步 · " + row.HostCheck.Next)
+	row.HostCheck.Missing = []string{"valid evidence", "broken\r\n注入", "injected.example.invalid",
+		"strings\u202e注入", strings.Repeat("a", 241), "sftp://injected.example.invalid", "over-budget"}
+	row.HostCheck.Next = "Open injected.example.invalid"
+	assertSafe("缺少证据 · valid evidence, unknown, unknown, unknown, unknown, unknown\n下一步 · unknown")
+	if got := FormatTaskStatus(view, origin); strings.Contains(got, "over-budget") {
+		t.Fatalf("missing evidence was unbounded: %s", got)
+	}
+}
+
 func TestTaskSurfaceFeishuExistingParentAndRevocation(t *testing.T) {
 	cfg := conversationSettings(t)
 	const webOrigin = "https://tasks.example.invalid"

@@ -193,7 +193,10 @@ func (h *ingress) revokeFeishu(ctx context.Context, personal submitter, id strin
 		return association{}, err
 	}
 	p, ok := personal.feishuAccess(ctx, a.source, a.Task, a.Repo, "revoke")
-	if !ok || p.Service != "" || p.Operator != a.Operator {
+	if !ok || p.Service != "" {
+		return association{}, errAssociationDenied
+	}
+	if p.Operator != a.Operator && !personal.canMaintain(ctx) {
 		return association{}, errAssociationDenied
 	}
 	if err := expectOne(h.store.db.ExecContext(ctx, `UPDATE feishu_associations SET revoked_at=CASE WHEN revoked_at=0 THEN ? ELSE revoked_at END WHERE id=?`,
@@ -201,6 +204,22 @@ func (h *ingress) revokeFeishu(ctx context.Context, personal submitter, id strin
 		return association{}, err
 	}
 	return readAssociation(ctx, h.store.db, "a.id=?", a.ID)
+}
+
+func (s submitter) canMaintain(ctx context.Context) bool {
+	// Runtime status requires global maintain scope. Its HTTP status is enough
+	// to check that grant without downloading the runtime inventory.
+	s.endpoint = strings.TrimSuffix(s.endpoint, submitPath)
+	req, err := s.request(ctx, http.MethodGet, "/api/v1/runtime", "", nil)
+	if err != nil {
+		return false
+	}
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
 }
 
 type rowReader interface {

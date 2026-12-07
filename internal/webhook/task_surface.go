@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -76,19 +77,28 @@ func writeSurfaceRow(text *strings.Builder, row presentation.TaskSurfaceRow, ori
 	if len(row.Questions) > 0 {
 		text.WriteString("\n下一步 · 打开问题，由授权人员回答")
 	} else if check := row.HostCheckExecution; check != nil && check.NextStep != "" {
-		fmt.Fprintf(text, "\n检查主体 · %s", check.Executor.Principal)
-		if check.Executor.Node.Node != "" {
+		principal := "unknown"
+		if contract.ValidAlias(string(check.Executor.Principal)) {
+			principal = string(check.Executor.Principal)
+		}
+		fmt.Fprintf(text, "\n检查主体 · %s", principal)
+		if contract.ValidAlias(string(check.Executor.Node.Node)) {
 			fmt.Fprintf(text, " · %s", check.Executor.Node.Node)
 		}
 		if check.Missing != "" {
-			fmt.Fprintf(text, "\n缺少证据 · %s", check.Missing)
+			fmt.Fprintf(text, "\n缺少证据 · %s", surfaceCode(check.Missing))
 		}
-		fmt.Fprintf(text, "\n下一步 · %s", check.NextStep)
+		fmt.Fprintf(text, "\n下一步 · %s", surfaceGuidance(check.NextStep))
 	} else if g := row.HostCheck; g != nil && g.Next != "" && row.Status == "blocked" {
 		if len(g.Missing) != 0 {
-			fmt.Fprintf(text, "\n缺少证据 · %s", strings.Join(g.Missing, ", "))
+			count := min(len(g.Missing), 6)
+			missing := make([]string, 0, count)
+			for _, item := range g.Missing[:count] {
+				missing = append(missing, surfaceGuidance(item))
+			}
+			fmt.Fprintf(text, "\n缺少证据 · %s", strings.Join(missing, ", "))
 		}
-		fmt.Fprintf(text, "\n下一步 · %s", g.Next)
+		fmt.Fprintf(text, "\n下一步 · %s", surfaceGuidance(g.Next))
 	} else if row.NextStep != "" {
 		fmt.Fprintf(text, "\n下一步 · %s", surfaceCode(row.NextStep))
 	} else if row.Responsible == "human" {
@@ -126,4 +136,18 @@ func surfaceCode(value string) string {
 		return value
 	}
 	return "unknown"
+}
+
+// Guidance can include prose. Periods are allowed at sentence boundaries,
+// where they cannot join domain labels. Invalid fields are replaced as a unit.
+var surfaceSentence = regexp.MustCompile(`^[\pL\pM\pN _,;!?()'-]+(?:\. [\pL\pM\pN _,;!?()'-]+)*\.?$`)
+
+func surfaceGuidance(value string) string {
+	if len(value) > 240 || !surfaceSentence.MatchString(value) {
+		return "unknown"
+	}
+	if value = strings.TrimSpace(value); value == "" {
+		return "unknown"
+	}
+	return value
 }

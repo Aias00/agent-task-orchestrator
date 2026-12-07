@@ -140,6 +140,10 @@ func newIngress(db *store, cfg settings) *ingress {
 }
 
 func (h *ingress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if len(r.Header.Values("Origin")) > 0 {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
 	if r.URL.Path == associationPath && h.cfg.feishuSecret != "" {
 		h.manageFeishu(w, r)
 		return
