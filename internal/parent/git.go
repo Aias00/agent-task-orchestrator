@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
@@ -158,12 +157,7 @@ func (g GitIntegration) boundIntegration(ctx context.Context, ex ports.ChildExec
 }
 
 func localGit(ctx context.Context, root string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	prefix := []string{"-C", root, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false", "-c", "protocol.allow=never"}
-	cmd := exec.CommandContext(ctx, "/usr/bin/git", append(prefix, args...)...)
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1", "GIT_ALLOW_PROTOCOL="}
-	data, err := cmd.Output()
+	data, _, err := gitops.ReadOnlyGit(ctx, root, true, 8<<20, args...)
 	return strings.TrimSpace(string(data)), err
 }
 

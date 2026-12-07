@@ -306,6 +306,7 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
             </div>
             {target && <IssueDetails key={JSON.stringify(target)} detail={detail} data={data}
                target={target} linkFor={linkFor} onDenied={onDenied} actions={actions} refresh={refresh}
+               sort={temporalSort} refreshVersion={refreshVersion}
                originalTaskHref={detail && originalTaskHref(detail.card)} status={
                   detailError ? <Status>{formatNotice(detailError)}</Status>
                      : task.loading || loading ? <Status>{t('loadingTask')}</Status>

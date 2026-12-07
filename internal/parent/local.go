@@ -257,6 +257,22 @@ func (b LocalBackend) QueryLegacyChild(ctx context.Context, ex ports.ChildExecut
 }
 
 func (b LocalBackend) queryChild(ctx context.Context, ex ports.ChildExecution, legacy bool) (ports.ChildReport, error) {
+	// The remote parent can wait using the same bound read as the local scheduler.
+	if !legacy && ex.Authority != nil && ex.Authority.Stop && ex.Child.State == "unknown" {
+		if run := b.boundStopRecoveryRun(ctx, ex); run != nil {
+			reason := ports.ErrExecutionUnknown
+			report, err := childReport("unknown", run, nil, ports.InputProgress{}, false, false, &reason)
+			if err != nil {
+				return report, err
+			}
+			fields := reportFields(report)
+			if err := fields.Set(stopRecoveryPendingField, true); err != nil {
+				return report, err
+			}
+			report.Document, err = contract.Encode(fields)
+			return report, err
+		}
+	}
 	t, err := b.Store.Task(ctx, ex.Child.Task.ID)
 	if isAbsent(err) {
 		return childReport("absent", nil, nil, ports.InputProgress{}, true, false, nil)

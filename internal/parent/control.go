@@ -96,6 +96,10 @@ func (e *Engine) stop(ctx context.Context, c *checkpoint) error {
 			unsettled = unsettled || occupies(c.child(name).State)
 			continue
 		}
+		if ex.Child.State == "unknown" && e.waitingForStopRecovery(ctx, ex, record.Get[ports.ErrorCode](c.nodes[name], "error")) {
+			unsettled = true
+			continue
+		}
 		if err = e.Backend.StopChild(ctx, ex); err != nil {
 			c.set(name, "unknown", code(err))
 			unsettled = true
@@ -135,6 +139,33 @@ func (e *Engine) stop(ctx context.Context, c *checkpoint) error {
 		c.status("stopped", ports.ErrStopped)
 	}
 	return c.save(ctx, e.Authority, false)
+}
+
+const stopRecoveryPendingField = "stop_recovery_pending"
+
+func (e *Engine) waitingForStopRecovery(ctx context.Context, ex ports.ChildExecution, lastError ports.ErrorCode) bool {
+	// A rejected or undelivered STOP must be retried before polling the child.
+	switch lastError {
+	case ports.ErrNodeUnavailable, ports.ErrNodeTimeout, ports.ErrNodeAuthRequired, ports.ErrForbidden:
+		return false
+	}
+	if backend, ok := e.Backend.(interface {
+		waitingForStopRecovery(context.Context, ports.ChildExecution) bool
+	}); ok {
+		return backend.waitingForStopRecovery(ctx, ex)
+	}
+	r, err := e.Backend.QueryChild(ctx, ex)
+	if err != nil || r.State != "unknown" || !reportBinds(ex, r) || !stopRecoveryRun(r.Run) {
+		return false
+	}
+	// The task blocker can outlive the dispatch barrier on the execution node.
+	fields := reportFields(r)
+	return record.Get[ports.ErrorCode](fields, "error") == ports.ErrExecutionUnknown &&
+		record.Get[bool](fields, stopRecoveryPendingField)
+}
+
+func stopRecoveryRun(run *ports.RunRecord) bool {
+	return run != nil && run.Stop && run.State == ports.RunSettled && run.Child == nil
 }
 
 type descendantStopBackend interface {

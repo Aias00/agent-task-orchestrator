@@ -2,7 +2,7 @@ import { executionNextStep } from '@/execution-labels';
 import { useLocale } from '@/locale-provider';
 import { useState } from 'react';
 import { ArrowUpRight, Link2 } from 'lucide-react';
-import { gapText, type Target } from '@/board-model';
+import { gapText, type Target, type TemporalSort } from '@/board-model';
 import type { WorkbenchData } from '@/board-data';
 import type { TaskDetail } from '@/task-data';
 import { RunEvidence } from './run-evidence';
@@ -102,7 +102,7 @@ export function DetailNotices({ detail, preview }: { detail: TaskDetail; preview
    </>;
 }
 
-export default function IssueDetails({ detail, data, target, linkFor, onDenied, actions, refresh, originalTaskHref, status, children }: {
+export default function IssueDetails({ detail, data, target, linkFor, onDenied, actions, refresh, sort, refreshVersion, originalTaskHref, status, children }: {
    detail?: TaskDetail;
    data?: WorkbenchData;
    target: Target;
@@ -110,6 +110,8 @@ export default function IssueDetails({ detail, data, target, linkFor, onDenied, 
    onDenied: (error: unknown) => void;
    actions: boolean;
    refresh: () => void;
+   sort?: TemporalSort;
+   refreshVersion: number;
    originalTaskHref?: string;
    status?: React.ReactNode;
    children?: React.ReactNode;
@@ -136,8 +138,8 @@ export default function IssueDetails({ detail, data, target, linkFor, onDenied, 
                {children}
                {detail && card && data && <>
                   {detail.parentLane && <div className="mt-8">
-                     <ParentAssignments lane={detail.parentLane} data={data} linkFor={linkFor}
-                        actions={actions} refresh={refresh} onDenied={onDenied} />
+                     <ParentAssignments key={sort ?? 'authority'} lane={detail.parentLane} data={data} linkFor={linkFor}
+                        actions={actions} refresh={refresh} onDenied={onDenied} sort={sort} refreshVersion={refreshVersion} />
                   </div>}
                   <div className="mt-8">
                      <Assignment card={card} data={data} progress={detail.inputProgress} selectedRevision={detail.executionHandoff?.selected_revision}

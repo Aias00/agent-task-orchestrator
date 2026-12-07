@@ -3,11 +3,13 @@ package cluster
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 func errorCode(err error) ports.ErrorCode {
@@ -72,16 +74,35 @@ func (s *Scheduler) Tick(ctx context.Context) (bool, error) {
 	if snapshot.Task.Task.ID != t.Placement.LocalTaskID && snapshot.Task.Task.ID != t.Task.ID {
 		return true, contract.Error(ports.ErrNodeIdentityMismatch, &l.TaskID)
 	}
+	handoffPending := snapshot.Task.Blocker != nil && *snapshot.Task.Blocker == ports.ErrHostCheckHandoffPending
+	if handoffPending && snapshot.Run != nil {
+		binding := snapshot.Run.Binding
+		fields, err := record.Decode[record.Object](string(snapshot.Document))
+		if err != nil || fields == nil {
+			return true, contract.Error(ports.ErrInvalidEvidence, &l.TaskID)
+		}
+		if err = fields.Set(hostCheckRunField, standaloneCheckRun{Run: binding.RunID, Generation: binding.Task.Generation,
+			ControlEpoch: binding.Task.ControlEpoch}); err != nil {
+			return true, err
+		}
+		snapshot.Document, err = json.Marshal(fields)
+		if err != nil {
+			return true, err
+		}
+	}
 	if err = s.Authority.SettleCommand(ctx, ports.ClusterSettlement{Lease: *l, Snapshot: &snapshot}); err != nil {
 		return true, err
 	}
-	handoffPending := snapshot.Task.Blocker != nil && *snapshot.Task.Blocker == ports.ErrHostCheckHandoffPending
 	handoffLaunching := snapshot.Execution.HostCheck != nil && snapshot.Execution.HostCheck.State == ports.HostHandoffContinued &&
 		snapshot.Run != nil && snapshot.Run.State == ports.RunLaunching && snapshot.Run.Launch == nil && snapshot.Run.Executor == nil
 	if command == nil && t.Desired == "run" && (handoffPending || handoffLaunching) {
 		c, cancel := context.WithTimeout(ctx, s.RPCTimeout)
-		defer cancel()
-		return true, s.advanceStandaloneHostCheck(c, t, *l)
+		out, err := s.advanceStandaloneHostCheck(c, t, *l, snapshot)
+		cancel()
+		if out.Recovery != "" && handoffPending && snapshot.Run != nil && out.Key.Run == snapshot.Run.Binding.RunID {
+			return true, s.settleHostCheckRecovery(ctx, *l, snapshot, out.Key, out.Recovery)
+		}
+		return true, err
 	}
 	command, err = s.Authority.PendingCommand(ctx, l.TaskID)
 	if err != nil || command == nil || command.State != ports.CommandPending {
@@ -162,4 +183,45 @@ func (s *Scheduler) Run(ctx context.Context, interval time.Duration, onError fun
 			timer.Reset(interval)
 		}
 	}
+}
+
+func (s *Scheduler) settleHostCheckRecovery(ctx context.Context, lease ports.TaskLease, snapshot ports.StatusView, key hostCheckKey, cause ports.ErrorCode) error {
+	snapshot, err := hostCheckRecoveryStatus(snapshot, key, cause)
+	if err != nil {
+		return err
+	}
+	return s.Authority.SettleCommand(ctx, ports.ClusterSettlement{Lease: lease, Snapshot: &snapshot, Fault: snapshot.Task.Blocker})
+}
+
+func hostCheckRecoveryStatus(snapshot ports.StatusView, key hostCheckKey, cause ports.ErrorCode) (ports.StatusView, error) {
+	fields, err := record.Decode[record.Object](string(snapshot.Document))
+	if err != nil || fields == nil {
+		return snapshot, contract.Error(ports.ErrInvalidEvidence, &key.Task)
+	}
+	reason := ports.ErrExecutionUnknown
+	snapshot.Task.State, snapshot.Task.Blocker = "blocked", &reason
+	snapshot.Execution.HostCheck = nil
+	guidance := hostCheckRecoveryGuidance(key, cause)
+	snapshot.HostCheckHandoff = guidance
+	if snapshot.Run != nil {
+		run := *snapshot.Run
+		run.Reason = &reason
+		snapshot.Run = &run
+	}
+	delete(fields, "host_check_handoff")
+	delete(fields, hostCheckRunField)
+	if err = fields.Set("status", snapshot.Task.State); err != nil {
+		return snapshot, err
+	}
+	if err = fields.Set("reason", reason); err != nil {
+		return snapshot, err
+	}
+	if err = fields.Set("next_step", guidance.Next); err != nil {
+		return snapshot, err
+	}
+	if err = fields.Set("host_check_guidance", guidance); err != nil {
+		return snapshot, err
+	}
+	snapshot.Document, err = json.Marshal(fields)
+	return snapshot, err
 }

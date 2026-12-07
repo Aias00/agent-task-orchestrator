@@ -39,7 +39,9 @@ export GOOS=$target_os GOARCH=$target_arch CGO_ENABLED=$cgo GOAMD64=v1 GOARM64=v
 if [[ $cgo == 1 ]]; then
     [[ $(sysctl -n hw.optional.arm64) == 1 ]] || die 'Darwin requires a native Apple Silicon host'
     CC=$(xcrun --find clang)
-    export CC
+    SDKROOT=$(xcrun --show-sdk-path) || die 'cannot locate the macOS SDK'
+    [[ -n $SDKROOT ]] || die 'cannot locate the macOS SDK'
+    export CC SDKROOT
 fi
 go build -mod=readonly -trimpath -buildvcs=false \
     -ldflags "-X github.com/Aias00/agent-task-orchestrator/internal/transport/host.Version=$version" \

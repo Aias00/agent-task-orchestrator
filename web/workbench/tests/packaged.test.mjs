@@ -9,7 +9,8 @@ const mount = '/cluster/workbench/board/';
 const api = '/cluster/workbench/api/v1/';
 const release = new URL('../release/', import.meta.url);
 const readRelease = (file) => readFile(new URL(file, release), 'utf8');
-const manifest = JSON.parse(await readRelease('.vite/manifest.json'));
+const manifestText = await readRelease('.vite/manifest.json');
+const manifest = JSON.parse(manifestText);
 const html = await readRelease('index.html');
 const hashedAsset = /^assets\/[-\w]+-[-\w]{8}\.(js|css|woff2|png)$/;
 
@@ -31,6 +32,7 @@ function startupAssets(entry) {
 }
 
 test('the shipped Vite page and manifest reference exactly the local hashed startup assets', async () => {
+   assert.doesNotMatch(manifestText, /\.\.\//);
    const entry = manifest['index.html'];
    assert.equal(entry.isEntry, true);
    assert.match(entry.file, /\.js$/);
@@ -77,6 +79,30 @@ test('the shipped Vite page and manifest reference exactly the local hashed star
    assert.match(await readRelease('LICENSE-Geist.txt'), /SIL OPEN FONT LICENSE/i);
    assert.match(await readRelease('LICENSE-Tailwind-CSS.txt'), /Tailwind Labs/);
    assert.match(await readRelease('THIRD-PARTY.md'), /## react-dom - 19\./);
+});
+
+test('the shipped Workbench includes the shadcn/ui and scroll-bar MIT notices', async () => {
+   const notice = await readRelease('NOTICE.md');
+   assert.equal(notice, await readFile(new URL('../public/NOTICE.md', import.meta.url), 'utf8'));
+   const scrollBarManifest = new URL(import.meta.resolve('react-remove-scroll-bar/package.json'));
+   const { name, version, author, license: declaration } = JSON.parse(await readFile(scrollBarManifest, 'utf8'));
+   const scrollBar = 'react-remove-scroll-bar 2.3.8';
+   const authorCredit = author.split(' <')[0];
+   const packageFiles = await readdir(new URL('.', scrollBarManifest));
+   assert.equal(`${name} ${version}`, scrollBar);
+   assert.equal(authorCredit, 'Anton Korzunov');
+   assert.equal(declaration, 'MIT');
+   assert.equal(packageFiles.some((file) => /^(licen[cs]e|copying|notice)\b/i.test(file)), false);
+   const mit = (await readRelease('LICENSE-Circle.md')).split('\n').slice(4).join('\n');
+   for (const [project, file, attribution] of [
+      ['shadcn/ui', 'LICENSE-shadcn-ui.txt', 'Copyright (c) 2023 shadcn'],
+      [scrollBar, 'LICENSE-react-remove-scroll-bar.txt', `${scrollBar}\nAuthor: ${authorCredit}`],
+   ]) {
+      const license = await readRelease(file);
+      assert.equal(license, 'MIT License\n\n' + attribution + '\n\n' + mit);
+      assert.ok(notice.includes('## ' + project + '\n\n```text\n' + license + '```\n'));
+      assert.equal(license, await readFile(new URL('../public/' + file, import.meta.url), 'utf8'));
+   }
 });
 
 test('Go can anchor the manifest assets at a subpath during a full member deep-link refresh', () => {

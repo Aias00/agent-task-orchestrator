@@ -7,6 +7,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
 type checkGrant func(ports.PrincipalID, ports.NodeID, ports.RepoAlias) bool
@@ -15,10 +17,37 @@ type checkGrant func(ports.PrincipalID, ports.NodeID, ports.RepoAlias) bool
 // task/member fence. Each poll renews a worker at the check site only after
 // verifying the originating placement, run, and current input at the source.
 func driveHostCheck(ctx context.Context, rpc hostCheckRPC, inventory []ports.NodeObservation, grant checkGrant,
-	source ports.NodeBinding, owner ports.PrincipalID, repo ports.RepoAlias, f hostCheckFence) (hostCheckResponse, error) {
+	source ports.NodeBinding, owner ports.PrincipalID, target hostCheckTarget, f hostCheckFence) (hostCheckResponse, error) {
+	repo := target.Spec.Repo.Alias
 	out, err := rpc.HostCheck(ctx, source, hostCheckRequest{Operation: "inspect", Fence: &f})
 	if err != nil {
 		return out, err
+	}
+	switch out.State {
+	case ports.HostHandoffPending, ports.HostHandoffClaimed, ports.HostHandoffExpired, ports.HostHandoffReceived, ports.HostHandoffImported:
+		if out.Key.Source != source || out.Key.Task != target.Task || out.Key.Run != target.Run || out.Base != target.Spec.Base {
+			return hostCheckResponse{}, contract.Error(ports.ErrBindingChanged, &target.Task)
+		}
+	}
+	if out.Recovery != "" {
+		if !validHostCheckRecovery(out.Recovery) {
+			return hostCheckResponse{}, contract.Error(ports.ErrBindingChanged, &target.Task)
+		}
+		return out, hostCheckRecoveryError(out.Key, out.Recovery)
+	}
+	fail := func(state hostCheckResponse, err error) (hostCheckResponse, error) {
+		code := errorCode(err)
+		if !validHostCheckRecovery(code) {
+			return state, err
+		}
+		failed, saveErr := rpc.HostCheck(ctx, source, hostCheckRequest{Operation: "fail", Fence: &f, Key: state.Key, Recovery: code})
+		if saveErr != nil {
+			return state, saveErr
+		}
+		if failed.Key != state.Key || !validHostCheckRecovery(failed.Recovery) {
+			return state, contract.Error(ports.ErrBindingChanged, &state.Key.Task)
+		}
+		return failed, hostCheckRecoveryError(state.Key, failed.Recovery)
 	}
 	authorized := func(site ports.NodeBinding) bool {
 		if grant == nil || !grant(owner, site.Node, repo) || site.Cluster != source.Cluster {
@@ -53,16 +82,17 @@ func driveHostCheck(ctx context.Context, rpc hostCheckRPC, inventory []ports.Nod
 				return out, err
 			}
 			if next.Transfer == nil || next.Key != next.Transfer.Key || next.Key.Source != source || next.Key.Site != node ||
-				next.Key.Task != out.Key.Task || next.Key.Run != out.Key.Run || next.Key.Open != out.Key.Open || next.Transfer.Repo != repo {
+				next.Key.Task != out.Key.Task || next.Key.Run != out.Key.Run || next.Key.Open != out.Key.Open ||
+				next.Transfer.matches(target) != nil {
 				return out, contract.Error(ports.ErrBindingChanged, &out.Key.Task)
 			}
-			return next, startHostCheck(ctx, rpc, next.Transfer)
+			return fail(next, startHostCheck(ctx, rpc, f, next.Transfer))
 		}
 	case ports.HostHandoffClaimed:
 		if !authorized(out.Key.Site) {
-			return out, contract.Error(ports.ErrHostCheckCapabilityMissing, &out.Key.Task)
+			return fail(out, contract.Error(ports.ErrExecutionUnknown, &out.Key.Task))
 		}
-		reply, err := rpc.HostCheck(ctx, out.Key.Site, hostCheckRequest{Operation: "poll", Key: out.Key})
+		reply, err := rpc.HostCheck(ctx, out.Key.Site, hostCheckRequest{Operation: "poll", Fence: &f, Key: out.Key})
 		if errorCode(err) == ports.ErrNotFound {
 			// The source claim was durable, but no destination dispatch
 			// reservation exists. Retry transport under the same lease.
@@ -70,13 +100,19 @@ func driveHostCheck(ctx context.Context, rpc hostCheckRPC, inventory []ports.Nod
 			if err != nil {
 				return out, err
 			}
-			if next.Key != out.Key || next.Transfer == nil || next.Transfer.Key != out.Key {
+			if next.Key != out.Key || next.Transfer == nil || next.Transfer.Key != out.Key || next.Transfer.matches(target) != nil {
 				return out, contract.Error(ports.ErrBindingChanged, &out.Key.Task)
 			}
-			return out, startHostCheck(ctx, rpc, next.Transfer)
+			return fail(out, startHostCheck(ctx, rpc, f, next.Transfer))
 		}
 		if err != nil || reply.Report == nil {
-			return out, err
+			switch errorCode(err) {
+			case ports.ErrForbidden, ports.ErrNodeIdentityMismatch:
+				err = contract.Error(ports.ErrExecutionUnknown, &target.Task)
+			case ports.ErrUnsupportedVersion:
+				err = contract.Error(ports.ErrUnsupportedCapability, &target.Task)
+			}
+			return fail(out, err)
 		}
 		if reply.Key != out.Key {
 			return out, contract.Error(ports.ErrBindingChanged, &out.Key.Task)
@@ -86,74 +122,76 @@ func driveHostCheck(ctx context.Context, rpc hostCheckRPC, inventory []ports.Nod
 			return out, err
 		}
 		return rpc.HostCheck(ctx, source, hostCheckRequest{Operation: "inspect", Fence: &f})
+	case ports.HostHandoffExpired:
+		return fail(out, contract.Error(ports.ErrExecutionUnknown, &out.Key.Task))
 	}
 	return out, nil
 }
 
-func (s *Scheduler) advanceStandaloneHostCheck(ctx context.Context, t ports.ClusterTask, l ports.TaskLease) error {
+func (s *Scheduler) advanceStandaloneHostCheck(ctx context.Context, t ports.ClusterTask, l ports.TaskLease, snapshot ports.StatusView) (hostCheckResponse, error) {
+	var empty hostCheckResponse
 	rpc, ok := s.Nodes.(hostCheckRPC)
 	if !ok || s.HostCheckGrant == nil {
-		return contract.Error(ports.ErrUnsupportedCapability, &t.Task.ID)
+		return empty, contract.Error(ports.ErrUnsupportedCapability, &t.Task.ID)
 	}
 	nodes, err := s.Authority.NodeInventory(ctx)
 	if err != nil {
-		return err
+		return empty, err
 	}
-	// Standalone authority rows carry a scheduler lease owner. The first
-	// durable command identifies the principal who authorized this task.
-	owner := t.Task.Owner
-	if owner == "" {
-		limit := 1
-		history, err := s.Authority.CommandHistory(ctx, t.Task.ID, ports.InputPage{Limit: &limit})
-		if err != nil {
-			return err
-		}
-		if len(history.Items) != 1 || history.Items[0].Kind != ports.CommandSubmit || history.Items[0].TaskID != t.Task.ID ||
-			history.Items[0].Sequence != 1 || history.Items[0].Principal == "" {
-			return contract.Error(ports.ErrInvalidEvidence, &t.Task.ID)
-		}
-		owner = history.Items[0].Principal
+	owner, err := hostCheckOwner(ctx, s.Authority, t)
+	if err != nil {
+		return empty, err
+	}
+	target := hostCheckTarget{Spec: t.Spec, Task: t.Placement.LocalTaskID}
+	if snapshot.Run != nil {
+		target.Run = snapshot.Run.Binding.RunID
+		target.Generation = snapshot.Run.Binding.Task.Generation
+		target.ControlEpoch = snapshot.Run.Binding.Task.ControlEpoch
 	}
 	f := hostCheckFence{Task: &l}
-	out, err := driveHostCheck(ctx, rpc, nodes, s.HostCheckGrant, t.Placement.Node, owner, t.Placement.Repo, f)
+	out, err := driveHostCheck(ctx, rpc, nodes, s.HostCheckGrant, t.Placement.Node, owner, target, f)
 	if err != nil {
-		return err
+		return out, err
 	}
 	if out.State == ports.HostHandoffContinued {
 		_, err := rpc.HostCheck(ctx, t.Placement.Node, hostCheckRequest{Operation: "continue", Fence: &f, Key: out.Key})
-		return err
+		return out, err
 	}
 	if out.Input == nil {
-		return nil
+		return out, nil
 	}
 	in := *out.Input
-	if out.Key.Task != t.Task.ID || in.Request.Key == nil {
-		return contract.Error(ports.ErrBindingChanged, &t.Task.ID)
+	if out.Key.Task != target.Task || in.Request.Key == nil {
+		return out, contract.Error(ports.ErrBindingChanged, &t.Task.ID)
 	}
 	in.Request.HostCheckRevision = &in.Revision
 	raw, err := canonicalStruct(in.Request)
 	if err != nil {
-		return err
+		return out, err
 	}
 	intent := ports.RequestIntent{Operation: ports.OpInputAdd, TaskID: &t.Task.ID, Key: *in.Request.Key, Digest: contract.SHA256(raw),
 		Arguments: raw, Caller: ports.Caller{Principal: in.Actor, Authority: ports.ClusterAuthority, Origin: ports.Origin("host_check")}}
 	if _, err = s.Authority.AppendClusterInput(ctx, t.Task, intent, in.Request); err != nil {
-		return err
+		return out, err
 	}
 	_, err = rpc.HostCheck(ctx, t.Placement.Node, hostCheckRequest{Operation: "continue", Fence: &f, Key: out.Key})
-	return err
+	return out, err
 }
 
-func startHostCheck(ctx context.Context, rpc hostCheckRPC, t *checkTransfer) error {
+func startHostCheck(ctx context.Context, rpc hostCheckRPC, f hostCheckFence, t *checkTransfer) error {
 	doc, err := json.Marshal(t)
 	if err != nil {
 		return err
 	}
 	if len(doc) <= BundleChunkBytes {
-		_, err := rpc.HostCheck(ctx, t.Key.Site, hostCheckRequest{Operation: "start", Transfer: t})
+		_, err := rpc.HostCheck(ctx, t.Key.Site, hostCheckRequest{Operation: "start", Fence: &f, Transfer: t})
 		return err
 	}
-	upload := checkUpload{Bytes: int64(len(doc)), Digest: contract.SHA256(doc)}
+	doc, err = json.Marshal(t.Bytes)
+	if err != nil {
+		return err
+	}
+	upload := checkUpload{Bytes: int64(len(doc)), Digest: contract.SHA256(doc), TransferHash: t.Hash}
 	for start := 0; start < len(doc); {
 		end := min(start+BundleChunkBytes, len(doc))
 		chunk := ports.BundleChunk{Offset: int64(start), Data: doc[start:end], Digest: contract.SHA256(doc[start:end])}
@@ -162,12 +200,61 @@ func startHostCheck(ctx context.Context, rpc hostCheckRPC, t *checkTransfer) err
 			chunk.NextOffset = &next
 		}
 		upload.Chunk = &chunk
-		if _, err := rpc.HostCheck(ctx, t.Key.Site, hostCheckRequest{Operation: "upload", Key: t.Key, Upload: &upload}); err != nil {
+		if _, err := rpc.HostCheck(ctx, t.Key.Site, hostCheckRequest{Operation: "upload", Fence: &f, Key: t.Key, Manifest: &t.checkTransferManifest, Upload: &upload}); err != nil {
 			return err
 		}
 		start = end
 	}
 	upload.Chunk = nil
-	_, err = rpc.HostCheck(ctx, t.Key.Site, hostCheckRequest{Operation: "start-upload", Key: t.Key, Upload: &upload})
+	_, err = rpc.HostCheck(ctx, t.Key.Site, hostCheckRequest{Operation: "start-upload", Fence: &f, Key: t.Key, Manifest: &t.checkTransferManifest, Upload: &upload})
 	return err
+}
+
+// The scheduler lease epoch changes at every claim. The handoff instead
+// binds the control epoch of the original run.
+type hostCheckTarget struct {
+	Spec         ports.FrozenSpec
+	Task         ports.TaskID
+	Run          ports.RunID
+	Generation   *ports.Generation
+	ControlEpoch *ports.Epoch
+}
+
+func (m checkTransferManifest) matches(t hostCheckTarget) error {
+	if m.Key.Task != t.Task || m.Key.Run != t.Run || m.Repo != t.Spec.Repo.Alias ||
+		m.Commit != t.Spec.Contract.CommitOnCompletion || !slices.Equal(m.Links, t.Spec.SharedEnvironmentLinks) ||
+		!record.Equal(m.Plan.Generation, t.Generation) || !record.Equal(m.Plan.ControlEpoch, t.ControlEpoch) ||
+		task.ValidateHostCheckPlan(m.Plan, t.Spec) != nil || task.ValidateMarkedHostChecks(m.Plan, t.Spec) != nil {
+		return contract.Error(ports.ErrBindingChanged, &t.Task)
+	}
+	return nil
+}
+
+func hostCheckOwner(ctx context.Context, a ports.ClusterAuthorityTx, t ports.ClusterTask) (ports.PrincipalID, error) {
+	if t.Task.Owner != "" {
+		return t.Task.Owner, nil
+	}
+	limit := 1
+	history, err := a.CommandHistory(ctx, t.Task.ID, ports.InputPage{Limit: &limit})
+	if err != nil {
+		return "", err
+	}
+	if len(history.Items) != 1 || history.Items[0].Kind != ports.CommandSubmit || history.Items[0].TaskID != t.Task.ID ||
+		history.Items[0].Sequence != 1 || history.Items[0].Principal == "" {
+		return "", contract.Error(ports.ErrInvalidEvidence, &t.Task.ID)
+	}
+	return history.Items[0].Principal, nil
+}
+
+func hostCheckRecoveryError(key hostCheckKey, code ports.ErrorCode) error {
+	return contract.ErrorDetail(ports.ErrExecutionUnknown, &key.Task, hostCheckRecoveryNext(key, code))
+}
+
+func hostCheckRecoveryNext(key hostCheckKey, code ports.ErrorCode) string {
+	return "Host check ended with " + string(code) + ". Verify cleanup on check node " + string(key.Site.Node) + " before retrying."
+}
+
+func hostCheckRecoveryGuidance(key hostCheckKey, code ports.ErrorCode) *ports.HostCheckGuidance {
+	return &ports.HostCheckGuidance{State: ports.HostHandoffInactive, Phase: "host_check_recovery_required",
+		Open: key.Open, OriginRun: &key.Run, Assignee: &key.Site, Owner: ports.ProcessExecutor, Next: hostCheckRecoveryNext(key, code)}
 }

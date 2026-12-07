@@ -164,7 +164,7 @@ func dispatchPending(ctx context.Context, tx *sql.Tx, id ports.TaskID) (bool, er
 	return pending, err
 }
 
-func blockers(ctx context.Context, tx *sql.Tx, id ports.TaskID) (ports.ErrorCode, error) {
+func reviewBlocker(ctx context.Context, tx *sql.Tx, id ports.TaskID) (ports.ErrorCode, error) {
 	var pending, unknown bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM acpx_reviews WHERE task_id=? AND
 		(bridge_closed=0 OR (dispatch_json IS NOT NULL AND receipt_json IS NULL) OR json_extract(receipt_json,'$.delivery')='unknown')),
@@ -179,17 +179,26 @@ func blockers(ctx context.Context, tx *sql.Tx, id ports.TaskID) (ports.ErrorCode
 	if pending {
 		return ports.ErrCleanupBlocked, nil
 	}
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events e JOIN tasks t ON t.id=e.task_id AND t.active_run_id=e.run_id
+	return "", nil
+}
+
+func executionPending(ctx context.Context, tx *sql.Tx, id ports.TaskID) (bool, error) {
+	var pending bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events e JOIN tasks t ON t.id=e.task_id AND t.active_run_id=e.run_id
 		WHERE t.id=? AND e.kind='run_launch_reserved' AND NOT EXISTS (SELECT 1 FROM events f
 		WHERE f.task_id=e.task_id AND f.run_id=e.run_id AND f.id>e.id AND (f.kind IN ('runtime_run_owner','run_launch_reconciled')
 			OR f.kind='run_launch_settled' AND json_extract(f.detail_json,'$.State')='not_issued')))`, id).Scan(&pending)
-	if err != nil {
-		return "", err
+	if err != nil || pending {
+		return pending, err
 	}
-	if pending {
-		return ports.ErrExecutionUnknown, nil
+	return dispatchPending(ctx, tx, id)
+}
+
+func blockers(ctx context.Context, tx *sql.Tx, id ports.TaskID) (ports.ErrorCode, error) {
+	if code, err := reviewBlocker(ctx, tx, id); err != nil || code != "" {
+		return code, err
 	}
-	pending, err = dispatchPending(ctx, tx, id)
+	pending, err := executionPending(ctx, tx, id)
 	if err != nil {
 		return "", err
 	}
@@ -765,6 +774,78 @@ func (s *Local) SettleStop(ctx context.Context, req ports.StopRequest, process p
 	return s.settleStop(ctx, req, process, nil, ports.ProcessUnknown)
 }
 
+// The launch and dispatch barriers depend only on the active run and append-only
+// execution events. Use the task index to detect new evidence in the same read
+// transaction. Mutable review state is checked independently on every read.
+const stopRecoveryTip = `SELECT coalesce(max(id),0) FROM events WHERE task_id=?`
+
+type stopRecoveryKey struct {
+	run ports.RunID
+	tip ports.EventID
+}
+
+func (s *Local) rememberStopWait(id ports.TaskID, key stopRecoveryKey) {
+	s.stopWaitMu.Lock()
+	defer s.stopWaitMu.Unlock()
+	if s.stopWait == nil {
+		s.stopWait = make(map[ports.TaskID]stopRecoveryKey)
+	}
+	if _, exists := s.stopWait[id]; !exists && len(s.stopWait) >= 256 {
+		for old := range s.stopWait {
+			delete(s.stopWait, old)
+			break
+		}
+	}
+	s.stopWait[id] = key
+}
+
+// ReadStopRecoveryTarget reads the task, active run and pending execution
+// blocker from one snapshot, without building a status view from event pages.
+func (s *Local) ReadStopRecoveryTarget(ctx context.Context, id ports.TaskID) (task ports.TaskRecord, active *ports.RunRecord, pending bool, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		t, err := s.task(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		task = t.TaskRecord
+		if t.active == nil {
+			return nil
+		}
+		run, err := scanRun(tx.QueryRowContext(ctx, "SELECT "+runColumns+" FROM runs WHERE id=? AND task_id=?", *t.active, id), t)
+		if err != nil {
+			return err
+		}
+		active = &run
+		if !run.Stop || run.State != ports.RunSettled || run.Child != nil ||
+			t.Summary.State != "blocked" || t.Summary.Blocker == nil || *t.Summary.Blocker != ports.ErrExecutionUnknown {
+			return nil
+		}
+		// Verification exit can commit its resolution before STOP updates
+		// the task. Use the same barriers as settlement and RuntimeIdle.
+		if code, err := reviewBlocker(ctx, tx, id); err != nil || code != "" {
+			return err
+		}
+		var tip ports.EventID
+		if err := tx.QueryRowContext(ctx, stopRecoveryTip, id).Scan(&tip); err != nil {
+			return err
+		}
+		key := stopRecoveryKey{run.Binding.RunID, tip}
+		s.stopWaitMu.Lock()
+		previous, found := s.stopWait[id]
+		s.stopWaitMu.Unlock()
+		if found && previous == key {
+			pending = true
+			return nil
+		}
+		pending, err = executionPending(ctx, tx, id)
+		if err == nil && pending {
+			s.rememberStopWait(id, key)
+		}
+		return err
+	})
+	return
+}
+
 func (s *Local) settleStop(ctx context.Context, req ports.StopRequest, process ports.ProcessDisposition, child *ports.ProcessIdentity, observed ports.ProcessDisposition) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		t, e := s.task(ctx, tx, req.TaskID)
@@ -785,41 +866,52 @@ func (s *Local) settleStop(ctx context.Context, req ports.StopRequest, process p
 		if !clean && code == "" {
 			code = ports.ErrCleanupBlocked
 		}
-		state := "blocked"
+		state := ports.TaskState("blocked")
 		if code == "" {
 			state, code = "stopped", ports.ErrStopped
 		}
 		now := record.Now()
+		var runChanges int64
 		if t.active != nil && (clean || child != nil) {
 			r, e := s.run(ctx, tx, t, *t.active)
 			if e != nil {
 				return e
 			}
 			// The executor can record cleanup while STOP is inspecting.
-			if child != nil && r.Child != nil && *child == *r.Child {
-				if e = s.runProcessObservation(ctx, tx, r, *child, ports.RunChildCleanupEvent, observed, "stop_cleanup"); e != nil {
+			matchingChild := child != nil && r.Child != nil && *child == *r.Child
+			childClean := observed == ports.ProcessAbsent || observed == ports.ProcessExited || observed == ports.ProcessOther
+			unknownLaunch := clean && r.Executor == nil && (r.State == ports.RunLaunching && r.Preparation == nil ||
+				r.Launch != nil && !r.Launch.Claimed && r.Launch.Receipt.State != ports.EffectNotIssued)
+			if unknownLaunch {
+				state, code = "blocked", ports.ErrExecutionUnknown
+			}
+			var result sql.Result
+			// A host-check child can be recorded after the run has settled.
+			switch {
+			case r.State == ports.RunSettled && matchingChild && childClean:
+				result, e = tx.ExecContext(ctx, `UPDATE runs SET child_pid=NULL,child_pid_identity=NULL
+					WHERE id=? AND phase='settled' AND child_pid=? AND child_pid_identity=?`, r.Binding.RunID, child.PID, child.Birth)
+			case clean && !unknownLaunch && r.State != ports.RunSettled:
+				result, e = tx.ExecContext(ctx, `UPDATE runs SET phase='settled',outcome=?,error_code=?,settled_at=?,child_pid=NULL,child_pid_identity=NULL
+					WHERE id=? AND phase<>'settled'`, state, code, now, r.Binding.RunID)
+			}
+			if e != nil {
+				return e
+			}
+			if result != nil {
+				if runChanges, e = result.RowsAffected(); e != nil {
 					return e
 				}
-				// A host-check child can be recorded after the run has settled.
-				childClean := observed == ports.ProcessAbsent || observed == ports.ProcessExited || observed == ports.ProcessOther
-				if r.State == ports.RunSettled && childClean {
-					if _, e = tx.ExecContext(ctx, `UPDATE runs SET child_pid=NULL,child_pid_identity=NULL
-						WHERE id=? AND phase='settled' AND child_pid=? AND child_pid_identity=?`, r.Binding.RunID, child.PID, child.Birth); e != nil {
-						return e
-					}
-				}
 			}
-			if clean {
-				if r.Executor == nil && (r.State == ports.RunLaunching && r.Preparation == nil ||
-					r.Launch != nil && !r.Launch.Claimed && r.Launch.Receipt.State != ports.EffectNotIssued) {
-					return affectedRow(tx, ctx, ports.ErrBusy, "UPDATE tasks SET status='blocked',reason=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?",
-						ports.ErrExecutionUnknown, now, req.TaskID, t.Revision)
-				}
-				if _, e = tx.ExecContext(ctx, `UPDATE runs SET phase='settled',outcome=?,error_code=?,settled_at=?,child_pid=NULL,child_pid_identity=NULL
-					WHERE id=? AND phase<>'settled'`, state, code, now, t.active); e != nil {
+			if matchingChild {
+				changed := runChanges > 0 || t.Summary.State != state || !record.Equal(t.Summary.Blocker, &code)
+				if e = s.observeStopChild(ctx, tx, r, *child, observed, changed); e != nil {
 					return e
 				}
 			}
+		}
+		if runChanges == 0 && t.Summary.State == state && record.Equal(t.Summary.Blocker, &code) {
+			return nil
 		}
 		if e = affectedRow(tx, ctx, ports.ErrBusy, "UPDATE tasks SET status=?,reason=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?",
 			state, code, now, req.TaskID, t.Revision); e != nil {
@@ -831,8 +923,24 @@ func (s *Local) settleStop(ctx context.Context, req ports.StopRequest, process p
 		if e := s.markBoardPhase(ctx, tx, req.TaskID); e != nil {
 			return e
 		}
-		return enqueueConfirmedStop(ctx, tx, t, state)
+		return enqueueConfirmedStop(ctx, tx, t, string(state))
 	})
+}
+
+func (s *Local) observeStopChild(ctx context.Context, tx *sql.Tx, r ports.RunRecord, child ports.ProcessIdentity, observed ports.ProcessDisposition, changed bool) error {
+	if !changed {
+		// A new start or a different disposition is fresh cleanup evidence.
+		var repeated bool
+		err := tx.QueryRowContext(ctx, `SELECT COALESCE((
+			SELECT kind=? AND json_extract(detail_json,'$.source')='stop_cleanup' AND json_extract(detail_json,'$.disposition')=?
+			FROM events WHERE task_id=? AND run_id=? AND kind IN (?, ?, ?) ORDER BY id DESC LIMIT 1),0)`,
+			ports.RunChildCleanupEvent, observed, r.Binding.Task.ID, r.Binding.RunID,
+			ports.RunChildStartedEvent, ports.RunChildCleanupEvent, ports.RunChildRecoveryEvent).Scan(&repeated)
+		if err != nil || repeated {
+			return err
+		}
+	}
+	return s.runProcessObservation(ctx, tx, r, child, ports.RunChildCleanupEvent, observed, "stop_cleanup")
 }
 
 func (s *Local) settleRun(ctx context.Context, tx *sql.Tx, o ports.RunOutcome, recheck func(context.Context) error) (ports.RunRecord, error) {

@@ -1,6 +1,9 @@
 package credential
 
-import "regexp"
+import (
+	"regexp"
+	"strings"
+)
 
 const (
 	// ServerTokenEnvNamePattern matches a server principal's token variable name.
@@ -9,11 +12,13 @@ const (
 	ClusterSecretEnvNamePattern = `ATO_CLUSTER_[A-Z0-9_]+`
 	dshKeyEnvNamePattern        = `(?:DEEPSEEK_API_KEY|ATO_DSH_PROVIDER_[A-Z0-9_]*KEY)`
 	FeishuEncryptKeyEnvName     = "ATO_FEISHU_ENCRYPT_KEY"
+	bearerValuePattern          = `[a-z0-9._~+/=-]{16,}`
 )
 
 var dshKeyEnvName = regexp.MustCompile(`^` + dshKeyEnvNamePattern + `$`)
-var token = regexp.MustCompile(`(?i)\b(?:sk-[a-z0-9_-]{16,}|gh[pousr]_[a-z0-9]{16,}|github_pat_[a-z0-9_]{16,}|glpat-[a-z0-9_-]{20,}|bearer\s+[a-z0-9._~+/=-]{16,}|eyJ[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]{8,})`)
-var assignment = regexp.MustCompile(`(?i)(bearer\s+|(?:\b(?:` +
+var token = regexp.MustCompile(`(?i)\b(?:sk-[a-z0-9_-]{16,}|gh[pousr]_[a-z0-9]{16,}|github_pat_[a-z0-9_]{16,}|glpat-[a-z0-9_-]{20,}|bearer\s+` + bearerValuePattern + `|eyJ[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]{8,})`)
+var bareBearer = regexp.MustCompile(`(?i)\bbearer\s+[a-z0-9._~+/=-]+`)
+var assignment = regexp.MustCompile(`(?i)(\b(?:proxy-)?authorization["'\x60]?\s*[:=]\s*["'\x60]?bearer\s+|(?:\b(?:` +
 	ServerTokenEnvNamePattern + `|` + ClusterSecretEnvNamePattern + `|` + dshKeyEnvNamePattern + `|` + FeishuEncryptKeyEnvName + `)` +
 	`|api[_-]?key|token|password|secret)["'\x60]?\s*[:=]\s*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\x60[^\x60]*\x60|[^\s,;"']+)`)
 var credentialHeader = regexp.MustCompile(`(?i)\b(?:(?:proxy-)?authorization|(?:set-)?cookie)["'\x60]?\s*[:=]\s*["'\x60]?[^\s"'\x60,;]+`)
@@ -31,5 +36,15 @@ func RedactTokens(data []byte, replacement string) []byte {
 }
 
 func RedactAssignments(s string) string {
-	return assignment.ReplaceAllString(s, "${1}[redacted]")
+	s = assignment.ReplaceAllString(s, "${1}[redacted]")
+	// Public review evidence can contain short opaque values. Preserve common
+	// diagnostic nouns, while explicit Authorization headers were handled above.
+	return bareBearer.ReplaceAllStringFunc(s, func(match string) string {
+		value := strings.Fields(match)[1]
+		switch strings.ToLower(value) {
+		case "token", "tokens", "credential", "credentials", "authentication", "authorization":
+			return match
+		}
+		return strings.TrimSuffix(match, value) + "[redacted]"
+	})
 }

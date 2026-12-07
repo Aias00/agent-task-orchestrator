@@ -57,6 +57,9 @@ func ValidateWorkerResult(doc ports.JSONDocument) (ports.WorkerResult, error) {
 	if !hasFields(raw, []string{"status", "summary", "blocker", "next_step"}, []string{"acceptance_suggestions", "blocker_details"}) {
 		return out, Error(ports.ErrInvalidEvidence, nil)
 	}
+	if containsSensitiveWorkerText(raw) {
+		return out, Error(ports.ErrInvalidEvidence, nil)
+	}
 	status, _ := raw["status"].(string)
 	summary, summaryOK := raw["summary"].(string)
 	blocker, blockerOK := raw["blocker"].(string)
@@ -75,14 +78,9 @@ func ValidateWorkerResult(doc ports.JSONDocument) (ports.WorkerResult, error) {
 		}
 	}
 	result := ports.WorkerResult{AcceptanceSuggestions: suggestions, Status: ports.WorkerStatus(status), Summary: summary, Blocker: blocker, NextStep: next, Reported: true}
-	if details := raw["blocker_details"]; details != nil {
-		if result.Status != ports.WorkerBlocked && result.Status != ports.WorkerNeedsInput {
-			return out, Error(ports.ErrInvalidEvidence, nil)
-		}
-		result.BlockerDetails, err = workerBlockerDetails(details)
-		if err != nil {
-			return out, err
-		}
+	if details := raw["blocker_details"]; details != nil && (result.Status == ports.WorkerBlocked || result.Status == ports.WorkerNeedsInput) {
+		// Malformed optional details do not invalidate the worker outcome.
+		result.BlockerDetails, _ = workerBlockerDetails(details)
 	}
 	return result, nil
 }

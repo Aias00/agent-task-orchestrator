@@ -91,6 +91,11 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 		return nil, errors.Join(err, closeAll())
 	}
 	protected := append(c.Boundary.ProtectedTokens(), c.Token)
+	checks, hasChecks := s.Executor.Checks.(verification.Checks)
+	if hasChecks {
+		checks.TransportCredentialNames = append(slices.Clone(checks.TransportCredentialNames), c.Boundary.CredentialNames...)
+		checks.TransportCredentialValues = hostCheckCredentialValues(checks, protected)
+	}
 	s.stripLauncherCredentials(c.Boundary.CredentialNames, protected...)
 	s.Queries.Repos = c.Boundary.Repositories
 	aliases := make([]ports.RepoAlias, 0, len(c.Boundary.Repositories))
@@ -140,8 +145,8 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 		return nil, errors.Join(err, closeAll())
 	}
 	node.BoardObservations = s.Local.BoardObservations
-	if checks, ok := s.Executor.Checks.(verification.Checks); ok {
-		checks.TransportCredentialNames = append(slices.Clone(checks.TransportCredentialNames), c.Boundary.CredentialNames...)
+	if hasChecks {
+		checks.Env = s.LauncherEnvironment()
 		node.HostChecks = &cluster.NodeHostChecks{Store: s.Local, Git: s.Queries.Git, Checks: checks,
 			Root: root, Locks: platform.Locks{}, Inspector: inspector, Lifetime: ctx, Continue: s.App.ContinueHostCheck}
 	}
@@ -152,4 +157,14 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 		ControllerToken: c.Token, AllowedHosts: c.Boundary.AllowedHosts,
 		AllowedOrigins: c.Boundary.AllowedOrigins, MaxBodyBytes: c.Boundary.MaxBodyBytes}
 	return closeAll, nil
+}
+
+func hostCheckCredentialValues(checks verification.Checks, protected []string) []string {
+	values := append(slices.Clone(checks.TransportCredentialValues), protected...)
+	for _, name := range checks.TransportCredentialNames {
+		if value := os.Getenv(name); value != "" {
+			values = append(values, value)
+		}
+	}
+	return values
 }

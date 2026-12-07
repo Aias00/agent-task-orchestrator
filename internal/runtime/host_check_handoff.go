@@ -274,6 +274,8 @@ func (r *execution) executeHostHandoff(ctx context.Context, h ports.HostCheckHan
 		}
 	}
 	report, err := site.ExecuteHandoff(ctx, ref, lease, hooks)
+	localStopped := r.binding.Task.Kind == ports.StandaloneTask && r.binding.Task.Node == nil &&
+		(r.shutdown != nil && r.shutdown.Err() != nil || ctx.Err() != nil || codeOf(err, "") == ports.ErrStopped)
 	if group != nil {
 		// A stop or failed dispatch can close the gate before the regular
 		// reaper runs. Use the same PID-birth and process-group checks.
@@ -281,15 +283,74 @@ func (r *execution) executeHostHandoff(ctx context.Context, h ports.HostCheckHan
 		_, cleanupErr := stopGroup(call, r.engine.Inspector, *group)
 		cancel()
 		if cleanupErr != nil {
-			return ports.HostCheckReceipt{}, errors.Join(err, cleanupErr)
+			reapErr = cleanupErr
+		} else {
+			hooks.Reaped(ctx, group.Leader, false)
 		}
-		hooks.Reaped(ctx, group.Leader, false)
 	}
 	err = errors.Join(err, reapErr)
+	if localStopped {
+		disposition := ports.ProcessExited
+		if reapErr != nil || codeOf(err, "") == ports.ErrCleanupBlocked {
+			disposition = ports.ProcessUnknown
+		}
+		return ports.HostCheckReceipt{}, errors.Join(err, r.settleLocalHostCheckStop(ctx, disposition))
+	}
 	if err != nil {
 		return ports.HostCheckReceipt{}, err
 	}
 	return tx.RecordHostCheckReceipt(ctx, actor, ref, report)
+}
+
+func (r *execution) settleLocalHostCheckStop(ctx context.Context, disposition ports.ProcessDisposition) error {
+	call, cancel := short(context.WithoutCancel(ctx))
+	defer cancel()
+	code := ports.ErrStopped
+	q := ports.StopRequest{TaskID: r.binding.Task.ID, ExpectedRun: &r.binding.RunID, RequireExpectedRun: true, Reason: &code}
+	if _, err := r.engine.Runs.RequestStop(call, q); err != nil {
+		return err
+	}
+	if r.stage == "host_check_handoff" {
+		// Execute will observe STOP and settle it using the retained
+		// child witness. Manual retries have no outer executor.
+		return invalid(ports.ErrStopped)
+	}
+	if err := r.engine.Runs.SettleStop(call, q, disposition); err != nil {
+		return err
+	}
+	if disposition == ports.ProcessUnknown {
+		return invalid(ports.ErrCleanupBlocked)
+	}
+	return invalid(ports.ErrStopped)
+}
+
+func (r *execution) recoverLocalHostCheck(ctx context.Context, h ports.HostCheckHandoff) error {
+	if h.Plan == nil || h.Open == nil || h.Open.RunID == nil || *h.Open.RunID != r.binding.RunID ||
+		len(h.Leases) == 0 || h.Plan.Offer.Executor.Node != h.Plan.Execute.Executor.Node {
+		return invalid(ports.ErrBindingChanged)
+	}
+	call, cancel := short(context.WithoutCancel(ctx))
+	defer cancel()
+	run, err := r.engine.Rows.Run(call, r.binding.RunID)
+	if err != nil {
+		return err
+	}
+	disposition := ports.ProcessExited
+	if run.Child != nil {
+		disposition = ports.ProcessUnknown
+		ledger, ok := r.engine.HostCheckHandoffs.(ports.HostCheckProcessTx)
+		if ok && r.engine.Inspector != nil {
+			group := ports.ProcessGroup{PGID: run.Child.PID, Leader: *run.Child}
+			if state, err := stopGroup(call, r.engine.Inspector, group); err == nil {
+				ref := ports.HostCheckHandoffRef{Task: r.binding.Task.ID, Open: h.Open.ID}
+				actor := ports.HostCheckActor{Identity: h.Plan.Execute.Executor, Capabilities: []ports.CapabilityName{ports.CapabilityExecuteHostCheck}}
+				if err = ledger.RecordHostCheckProcess(call, actor, ref, h.Leases[len(h.Leases)-1].Event.ID, *run.Child, true); err == nil {
+					disposition = state
+				}
+			}
+		}
+	}
+	return r.settleLocalHostCheckStop(call, disposition)
 }
 
 func (r *execution) hostReceiptContext(ctx context.Context) (ports.JSONDocument, *ports.EventRef, error) {
@@ -400,10 +461,14 @@ func (e *Executor) RetryHostCheck(ctx context.Context, target ports.TaskBinding)
 		return out, err
 	}
 	switch h.State {
-	case ports.HostHandoffClaimed:
-		return out, invalid(ports.ErrBusy)
-	case ports.HostHandoffExpired:
-		return out, contract.ErrorDetail(ports.ErrExecutionUnknown, &target.ID, "Reconcile the prior host check process and lease before retrying.")
+	case ports.HostHandoffClaimed, ports.HostHandoffExpired:
+		// We hold the exclusive worktree lock. A claimed check left
+		// behind here has no current executor to complete the handoff.
+		if h.Open == nil || h.Open.RunID == nil {
+			return out, invalid(ports.ErrInvalidEvidence)
+		}
+		r := execution{engine: e, binding: ports.RunBinding{Task: target, RunID: *h.Open.RunID}}
+		return out, r.recoverLocalHostCheck(ctx, h)
 	case ports.HostHandoffPending, ports.HostHandoffReceived, ports.HostHandoffImported:
 	default:
 		return out, invalid(ports.ErrNotResumable)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
+	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
@@ -41,16 +42,20 @@ type checkCandidateBytes struct {
 	Modes   map[string]uint32
 }
 
-type checkTransfer struct {
+type checkTransferManifest struct {
 	Key    hostCheckKey
-	Hash   ports.SHA256
 	Repo   ports.RepoAlias
 	Open   ports.EventRef
 	Plan   ports.HostCheckPlan
 	Lease  ports.HostCheckLease
 	Commit bool
 	Links  []string
-	Bytes  checkCandidateBytes
+}
+
+type checkTransfer struct {
+	checkTransferManifest
+	Hash  ports.SHA256
+	Bytes checkCandidateBytes
 }
 
 type hostCheckRequest struct {
@@ -62,6 +67,8 @@ type hostCheckRequest struct {
 	Site      ports.NodeBinding
 	Probe     *ports.HostCheckProbe
 	Transfer  *checkTransfer
+	Manifest  *checkTransferManifest `json:",omitempty"`
+	Recovery  ports.ErrorCode        `json:",omitempty"`
 	Upload    *checkUpload
 	Report    *ports.HostCheckReport
 }
@@ -74,6 +81,7 @@ type hostCheckResponse struct {
 	Transfer *checkTransfer
 	Report   *ports.HostCheckReport
 	Input    *ports.HostCheckInputDraft
+	Recovery ports.ErrorCode `json:",omitempty"`
 }
 
 type hostCheckRPC interface {
@@ -101,6 +109,8 @@ type NodeHostChecks struct {
 
 	mu   sync.Mutex
 	jobs map[hostCheckKey]*hostCheckJob
+
+	afterReservationCreated func()
 }
 
 type hostCheckJob struct {
@@ -126,6 +136,14 @@ func checkAuthority(node ports.NodeBinding) ports.HostCheckActor {
 	}
 }
 
+func isDestinationCheck(operation string) bool {
+	switch operation {
+	case "upload", "start", "start-upload", "poll":
+		return true
+	}
+	return false
+}
+
 func (n *Node) HostCheck(ctx context.Context, node ports.NodeBinding, req hostCheckRequest) (hostCheckResponse, error) {
 	var out hostCheckResponse
 	if err := n.verifyBinding(node, false); err != nil {
@@ -134,6 +152,9 @@ func (n *Node) HostCheck(ctx context.Context, node ports.NodeBinding, req hostCh
 	h := n.HostChecks
 	if h == nil {
 		return out, contract.Error(ports.ErrUnsupportedCapability, nil)
+	}
+	if isDestinationCheck(req.Operation) {
+		return n.destinationCheck(ctx, req)
 	}
 	switch req.Operation {
 	case "probe":
@@ -147,19 +168,7 @@ func (n *Node) HostCheck(ctx context.Context, node ports.NodeBinding, req hostCh
 		p, err := (verification.LocalCheckSite{Identity: checkIdentity(node), Probe: h.Probe}).ProbeLoopback(ctx)
 		out.Probe = &p
 		return out, err
-	case "upload":
-		return out, h.receive(ctx, node, req.Key, req.Upload)
-	case "start":
-		return out, h.start(ctx, n.Repositories, node, req.Transfer)
-	case "start-upload":
-		transfer, err := h.uploaded(ctx, node, req.Key, req.Upload)
-		if err != nil {
-			return out, err
-		}
-		return out, h.start(ctx, n.Repositories, node, transfer)
-	case "poll":
-		return h.poll(ctx, node, req.Key)
-	case "inspect", "prepare", "receive", "continue":
+	case "inspect", "prepare", "receive", "continue", "fail":
 		if req.Fence != nil {
 			return n.sourceCheck(ctx, req)
 		}
@@ -167,35 +176,61 @@ func (n *Node) HostCheck(ctx context.Context, node ports.NodeBinding, req hostCh
 	return out, contract.Error(ports.ErrUsage, nil)
 }
 
-func (n *Node) sourceCheckBinding(ctx context.Context, f hostCheckFence) (ports.TaskBinding, *ports.RunID, int, error) {
+func (n *Node) sourceCheckBinding(ctx context.Context, f hostCheckFence) (ports.TaskBinding, *ports.RunID, []ports.InputRecord, error) {
 	var empty ports.TaskBinding
 	if f.Task != nil && f.Member == nil {
+		if n.Authority == nil {
+			return empty, nil, nil, contract.Error(ports.ErrClusterTaskConfigRequired, &f.Task.TaskID)
+		}
 		t, err := n.Authority.FenceTask(ctx, *f.Task, &n.Binding)
 		if err != nil {
-			return empty, nil, 0, err
+			return empty, nil, nil, err
+		}
+		if t.Task.ID != f.Task.TaskID {
+			return empty, nil, nil, contract.Error(ports.ErrBindingChanged, &f.Task.TaskID)
 		}
 		if err = n.checkPlacement(t); err != nil {
-			return empty, nil, 0, err
+			return empty, nil, nil, err
 		}
 		if t.Desired != "run" {
-			return empty, nil, 0, contract.Error(ports.ErrStopped, &t.Task.ID)
+			return empty, nil, nil, contract.Error(ports.ErrStopped, &t.Task.ID)
 		}
 		inputs, err := n.Authority.ClusterInputs(ctx, t.Task.ID)
-		return localBinding(t), nil, len(inputs), err
+		return localBinding(t), nil, inputs, err
 	}
 	if f.Member != nil && f.Task == nil {
 		_, ex, err := n.childView(ctx, n.Binding, *f.Member, false, false)
 		if err != nil {
-			return empty, nil, 0, err
+			return empty, nil, nil, err
 		}
-		return ex.Child.Task, ex.Child.RunID, len(ex.Inputs), nil
+		return ex.Child.Task, ex.Child.RunID, ex.Inputs, nil
 	}
-	return empty, nil, 0, contract.Error(ports.ErrUsage, nil)
+	return empty, nil, nil, contract.Error(ports.ErrUsage, nil)
+}
+
+// The sole input beyond the frozen prefix can be the receipt already
+// appended by this handoff's authority before an inspect or continue replay.
+func matchingHostCheckInput(owner, localID ports.TaskID, h ports.HostCheckHandoff, inputs []ports.InputRecord) bool {
+	switch h.State {
+	case ports.HostHandoffReceived, ports.HostHandoffImported, ports.HostHandoffContinued:
+	default:
+		return false
+	}
+	revision := h.Plan.InputRevision + 1
+	if h.Receipt == nil || len(inputs) == 0 || ports.Revision(len(inputs)) != revision {
+		return false
+	}
+	in := inputs[len(inputs)-1]
+	req := task.HostCheckInputRequest(localID, h)
+	return in.TaskID == owner && in.Revision == revision && in.Origin == ports.Origin("host_check") &&
+		in.Actor == h.Plan.Import.Executor.Principal && in.Key == *req.Key && in.Text == req.Text &&
+		record.Equal(in.SourceRef, req.SourceRef) && len(in.Materials) == 0 && in.Repair == nil &&
+		in.Withdraws == "" && in.Supersedes == ""
 }
 
 func (n *Node) sourceCheck(ctx context.Context, req hostCheckRequest) (hostCheckResponse, error) {
 	var out hostCheckResponse
-	b, run, inputCount, err := n.sourceCheckBinding(ctx, *req.Fence)
+	b, run, inputs, err := n.sourceCheckBinding(ctx, *req.Fence)
 	if err != nil {
 		return out, err
 	}
@@ -222,13 +257,6 @@ func (n *Node) sourceCheck(ctx context.Context, req hostCheckRequest) (hostCheck
 		run != nil && *run != *h.Open.RunID && (h.Continuation == nil || *run != h.Continuation.Run) {
 		return out, contract.Error(ports.ErrBindingChanged, &b.ID)
 	}
-	allowedCount := int(h.Plan.InputRevision)
-	if req.Operation == "continue" || req.Operation == "inspect" {
-		allowedCount++
-	}
-	if inputCount > allowedCount {
-		return out, contract.Error(ports.ErrInputPending, &b.ID)
-	}
 	ref.Open = h.Open.ID
 	key := hostCheckKey{Source: n.Binding, Site: h.Plan.Execute.Executor.Node, Task: b.ID,
 		Run: *h.Open.RunID, Open: ref.Open, Plan: h.PlanSHA}
@@ -236,6 +264,28 @@ func (n *Node) sourceCheck(ctx context.Context, req hostCheckRequest) (hostCheck
 		key.Lease = h.Leases[len(h.Leases)-1].Event.ID
 	}
 	out.Key = key
+	if key.Lease != 0 && h.State != ports.HostHandoffContinued {
+		if req.Operation == "fail" && (req.Key != key || !validHostCheckRecovery(req.Recovery) ||
+			h.State != ports.HostHandoffClaimed && h.State != ports.HostHandoffExpired) {
+			return out, contract.Error(ports.ErrBindingChanged, &b.ID)
+		}
+		out.Recovery, err = service.checkRecovery(key, req.Operation == "fail", req.Recovery)
+		if err != nil || out.Recovery != "" {
+			if err == nil && req.Operation != "inspect" && req.Operation != "fail" {
+				err = hostCheckRecoveryError(key, out.Recovery)
+			}
+			return out, err
+		}
+	}
+	inputOwner := b.ID
+	if req.Fence.Task != nil {
+		inputOwner = req.Fence.Task.TaskID
+	}
+	replay := (req.Operation == "inspect" || req.Operation == "continue") && matchingHostCheckInput(inputOwner, b.ID, h, inputs)
+	if ports.Revision(len(inputs)) != h.Plan.InputRevision && !replay {
+		return out, contract.Error(ports.ErrInputPending, &b.ID)
+	}
+
 	switch req.Operation {
 	case "inspect":
 		if h.State == ports.HostHandoffReceived || h.State == ports.HostHandoffImported {
@@ -273,7 +323,7 @@ func (n *Node) sourceCheck(ctx context.Context, req hostCheckRequest) (hostCheck
 		// Local run preparation acquires its own exclusive worktree lock.
 		err := n.Authority.WithStandaloneInputs(ctx, *req.Fence.Task, n.Binding,
 			func(c context.Context, t ports.ClusterTask, inputs []ports.InputRecord) error {
-				if t.Desired != "run" || len(inputs) != int(h.Plan.InputRevision)+1 {
+				if t.Desired != "run" || !matchingHostCheckInput(t.Task.ID, b.ID, h, inputs) {
 					return contract.Error(ports.ErrInputPending, &b.ID)
 				}
 				if err := n.Runtime.SyncStandalone(c, t, inputs, ports.TaskLease{}); err != nil {
@@ -370,8 +420,8 @@ func (s *NodeHostChecks) prepare(ctx context.Context, b ports.TaskBinding, h por
 		}
 	}
 	key.Site, key.Plan, key.Lease = site, h.PlanSHA, lease.Event.ID
-	transfer := &checkTransfer{Key: key, Repo: b.Repository.Alias, Open: *h.Open, Plan: *h.Plan, Lease: lease,
-		Commit: row.Spec.Contract.CommitOnCompletion, Links: row.Spec.SharedEnvironmentLinks, Bytes: bytes}
+	transfer := &checkTransfer{checkTransferManifest: checkTransferManifest{Key: key, Repo: b.Repository.Alias, Open: *h.Open, Plan: *h.Plan, Lease: lease,
+		Commit: row.Spec.Contract.CommitOnCompletion, Links: row.Spec.SharedEnvironmentLinks}, Bytes: bytes}
 	transfer.Hash, err = transfer.digest()
 	return hostCheckResponse{State: ports.HostHandoffClaimed, Key: key, Transfer: transfer}, err
 }
@@ -387,12 +437,19 @@ func (t checkTransfer) validate(node ports.NodeBinding) error {
 	if err != nil {
 		return err
 	}
+	if hash != t.Hash || len(t.Bytes.Visible)+len(t.Bytes.Staged)+len(t.Bytes.Pack) > 4<<20 {
+		return contract.Error(ports.ErrInvalidEvidence, &t.Key.Task)
+	}
+	return t.checkTransferManifest.validate(node)
+}
+
+func (t checkTransferManifest) validate(node ports.NodeBinding) error {
 	plan, err := record.JSON(t.Plan)
 	if err != nil {
 		return err
 	}
 	k, p, l := t.Key, t.Plan, t.Lease
-	if hash != t.Hash || k.Site != node || k.Source.Cluster != node.Cluster || k.Source.Instance == "" ||
+	if k.Site != node || k.Source.Cluster != node.Cluster || k.Source.Instance == "" ||
 		k.Plan != record.Digest([]byte(plan)) || t.Open.TaskID != k.Task || !record.Equal(t.Open.RunID, &k.Run) ||
 		t.Open.ID != k.Open || !record.Equal(p.Dispatch.RunID, &k.Run) || p.Dispatch.TaskID != k.Task ||
 		p.Offer.Executor.Node != k.Source || p.Execute.Executor != checkIdentity(node) ||
@@ -401,20 +458,13 @@ func (t checkTransfer) validate(node ports.NodeBinding) error {
 		t.Open.SourceInstance != p.Dispatch.SourceInstance || l.Event.SourceInstance != t.Open.SourceInstance ||
 		k.Open <= 0 || k.Lease <= k.Open || !contract.ValidID(string(k.Task), "task") ||
 		!contract.ValidID(string(k.Run), "run") || !task.ValidHostCandidate(p.Candidate) ||
-		p.Candidate.Head == "" || p.Candidate.SourceSHA == "" || len(t.Bytes.Visible)+len(t.Bytes.Staged)+len(t.Bytes.Pack) > 4<<20 ||
-		!time.Now().Before(l.ExpiresAt) || l.ExpiresAt.Sub(l.ClaimedAt) != time.Hour {
+		p.Candidate.Head == "" || p.Candidate.SourceSHA == "" || l.ExpiresAt.Sub(l.ClaimedAt) != time.Hour {
 		return contract.Error(ports.ErrInvalidEvidence, &k.Task)
 	}
 	return verification.ValidateLoopbackWitness(l.Executor, l.Claim.Probe)
 }
 
-func (s *NodeHostChecks) start(ctx context.Context, repos map[ports.RepoAlias]ports.Repository, node ports.NodeBinding, transfer *checkTransfer) error {
-	if transfer == nil {
-		return contract.Error(ports.ErrUsage, nil)
-	}
-	if err := transfer.validate(node); err != nil {
-		return err
-	}
+func (s *NodeHostChecks) start(ctx context.Context, repos map[ports.RepoAlias]ports.Repository, node ports.NodeBinding, transfer *checkTransfer, authorize func() error) error {
 	repo, ok := repos[transfer.Repo]
 	if !ok || repo.Alias != transfer.Repo {
 		return contract.Error(ports.ErrForbidden, nil)
@@ -425,6 +475,9 @@ func (s *NodeHostChecks) start(ctx context.Context, repos map[ports.RepoAlias]po
 	}
 	if probe.State != ports.ObservationWitnessed {
 		return contract.Error(ports.ErrHostCheckCapabilityMissing, &transfer.Key.Task)
+	}
+	if err := authorize(); err != nil {
+		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -443,7 +496,7 @@ func (s *NodeHostChecks) start(ctx context.Context, repos map[ports.RepoAlias]po
 		}
 		return nil
 	}
-	if err := s.reserve(transfer.Key, transfer.Hash); err != nil {
+	if err := s.reserve(*transfer); err != nil {
 		return err
 	}
 	job := &hostCheckJob{hash: transfer.Hash, pulse: now, expiry: transfer.Lease.ExpiresAt}
@@ -455,14 +508,27 @@ func (s *NodeHostChecks) start(ctx context.Context, repos map[ports.RepoAlias]po
 	go func() {
 		call, cancel := context.WithDeadline(lifetime, job.expiry)
 		defer cancel()
+		go s.watchCheckHeartbeat(call, cancel, job)
 		hooks := s.jobHooks(transfer.Key, func(context.Context) (bool, error) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			return time.Since(job.pulse) > checkHeartbeat, nil
 		})
 		report, err := s.run(call, repo, *transfer, hooks)
-		if writeErr := s.saveCheckResult(transfer.Key, report, err); writeErr != nil {
-			err = writeErr
+		if err != nil {
+			cleanup, stop := context.WithTimeout(context.WithoutCancel(call), 5*time.Second)
+			if cleanupErr := s.reapCheckProcess(cleanup, transfer.Key); cleanupErr != nil {
+				err = cleanupErr
+			} else if !validHostCheckRecovery(errorCode(err)) {
+				err = contract.Error(ports.ErrExecutionUnknown, &transfer.Key.Task)
+			}
+			stop()
+		}
+		if call.Err() != nil && errorCode(err) != ports.ErrCleanupBlocked {
+			err = contract.Error(ports.ErrExecutionUnknown, &transfer.Key.Task)
+		}
+		if writeErr := s.saveCheckResult(transfer.Key, report, err); writeErr != nil && errorCode(err) != ports.ErrCleanupBlocked {
+			err = contract.Error(ports.ErrExecutionUnknown, &transfer.Key.Task)
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -476,21 +542,61 @@ func (s *NodeHostChecks) start(ctx context.Context, repos map[ports.RepoAlias]po
 
 const checkHeartbeat = 30 * time.Second
 
-func (s *NodeHostChecks) poll(ctx context.Context, node ports.NodeBinding, key hostCheckKey) (hostCheckResponse, error) {
+// Bound checkout preparation and lock acquisition as well as the check process.
+func (s *NodeHostChecks) watchCheckHeartbeat(ctx context.Context, cancel context.CancelFunc, job *hostCheckJob) {
+	for {
+		s.mu.Lock()
+		remaining := time.Until(job.pulse.Add(checkHeartbeat))
+		s.mu.Unlock()
+		if remaining <= 0 {
+			cancel()
+			return
+		}
+		timer := time.NewTimer(remaining)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+func (s *NodeHostChecks) poll(ctx context.Context, node ports.NodeBinding, key hostCheckKey, authorize func(*checkTransferManifest) error) (hostCheckResponse, error) {
 	if key.Site != node || key.Lease <= key.Open {
 		return hostCheckResponse{}, contract.Error(ports.ErrLeaseLost, &key.Task)
 	}
+	// start publishes the claim and registers its job while holding this lock.
+	// A poll must see both or neither before interpreting an incomplete journal.
 	s.mu.Lock()
 	job := s.jobs[key]
-	if job == nil {
+	manifest, err := s.reservedManifest(key)
+	if err != nil {
 		s.mu.Unlock()
+		return hostCheckResponse{}, err
+	}
+	if manifest == nil {
+		defer s.mu.Unlock()
+		if job != nil {
+			return hostCheckResponse{}, contract.Error(ports.ErrCleanupBlocked, &key.Task)
+		}
 		return s.restoreCheckResult(ctx, key)
 	}
-	defer s.mu.Unlock()
-	if !time.Now().Before(job.expiry) || job.report == nil && job.err == nil && time.Since(job.pulse) > checkHeartbeat {
-		return hostCheckResponse{}, contract.Error(ports.ErrLeaseLost, &key.Task)
+	s.mu.Unlock()
+
+	if err := authorize(manifest); err != nil {
+		return hostCheckResponse{}, err
 	}
-	job.pulse = time.Now()
+	if job == nil {
+		// A published claim prevents start from creating a new job for this key.
+		return s.restoreCheckResult(ctx, key)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	if job.report == nil && job.err == nil && now.Before(job.expiry) && now.Before(job.pulse.Add(checkHeartbeat)) {
+		job.pulse = now
+	}
 	return hostCheckResponse{State: ports.HostHandoffClaimed, Key: key, Report: job.report}, job.err
 }
 
@@ -575,4 +681,231 @@ func (s *NodeHostChecks) run(ctx context.Context, repo ports.Repository, t check
 	}
 	checks.Products = git
 	return checks.ExecuteFrozenHostCheck(ctx, h, t.Lease, wt, hooks)
+}
+
+// The proxy executes this verification on its authority and returns only a
+// decision. Ordinary task and parent reads remain scoped to the source node.
+type hostCheckSiteAuthority interface {
+	VerifyHostCheckSite(ctx context.Context, source, site ports.NodeBinding, owner ports.PrincipalID, repo ports.RepoAlias) (ports.Repository, error)
+}
+
+type hostCheckParentAuthority interface {
+	FenceHostCheckParent(context.Context, ports.ParentFence, ports.NodeBinding) (ports.ParentSnapshot, error)
+}
+
+type checkSiteRequest struct {
+	Fence    hostCheckFence
+	Key      hostCheckKey
+	Manifest *checkTransferManifest
+	Repo     ports.Repository
+}
+
+type standaloneCheckRun struct {
+	Run          ports.RunID
+	Generation   *ports.Generation
+	ControlEpoch *ports.Epoch
+}
+
+const hostCheckRunField = "host_check_run_binding"
+
+func (n *Node) destinationCheck(ctx context.Context, req hostCheckRequest) (hostCheckResponse, error) {
+	var out hostCheckResponse
+	key, manifest := req.Key, req.Manifest
+	if req.Operation == "start" && req.Transfer != nil {
+		key, manifest = req.Transfer.Key, &req.Transfer.checkTransferManifest
+	}
+	if req.Fence == nil || n.Authority == nil {
+		return out, contract.Error(ports.ErrLeaseLost, &key.Task)
+	}
+	verify := func(m *checkTransferManifest) error {
+		q := checkSiteRequest{Fence: *req.Fence, Key: key, Manifest: m}
+		if m != nil {
+			q.Repo = n.Repositories[m.Repo]
+		}
+		var err error
+		if proxy, ok := n.Authority.(*NodeProxyClient); ok {
+			err = proxy.verifyHostCheck(ctx, n.Binding, q)
+		} else {
+			err = verifyCheckSite(ctx, n.Authority, n.Parent, n.Binding, q)
+		}
+		if errorCode(err) == ports.ErrNotFound {
+			return contract.Error(ports.ErrBindingChanged, &key.Task)
+		}
+		return err
+	}
+	h := n.HostChecks
+	switch req.Operation {
+	case "upload":
+		if manifest == nil {
+			return out, contract.Error(ports.ErrBindingChanged, &key.Task)
+		}
+		if err := verify(manifest); err != nil {
+			return out, err
+		}
+		return out, h.receive(ctx, n.Binding, key, req.Upload, func() error {
+			if !time.Now().Before(manifest.Lease.ExpiresAt) {
+				return contract.Error(ports.ErrExecutionUnknown, &key.Task)
+			}
+			return verify(manifest)
+		})
+	case "poll":
+		if err := verify(nil); err != nil {
+			return out, err
+		}
+		return h.poll(ctx, n.Binding, key, verify)
+	case "start-upload":
+		if manifest == nil {
+			return out, contract.Error(ports.ErrBindingChanged, &key.Task)
+		}
+		if err := verify(manifest); err != nil {
+			return out, err
+		}
+		var err error
+		req.Transfer, err = h.uploaded(ctx, n.Binding, *manifest, req.Upload)
+		if err != nil {
+			return out, err
+		}
+	}
+	if req.Transfer == nil {
+		return out, invalidBundle()
+	}
+	if err := verify(&req.Transfer.checkTransferManifest); err != nil {
+		return out, err
+	}
+	if err := req.Transfer.validate(n.Binding); err != nil {
+		return out, err
+	}
+	return out, h.start(ctx, n.Repositories, n.Binding, req.Transfer, func() error {
+		if !time.Now().Before(req.Transfer.Lease.ExpiresAt) {
+			return contract.Error(ports.ErrExecutionUnknown, &key.Task)
+		}
+		return verify(&req.Transfer.checkTransferManifest)
+	})
+}
+
+func verifyCheckSite(ctx context.Context, a NodeAuthority, pn *ParentNode, destination ports.NodeBinding, q checkSiteRequest) error {
+	k, f := q.Key, q.Fence
+	bindingChanged := contract.Error(ports.ErrBindingChanged, &k.Task)
+	if k.Site != destination || k.Site.Instance == "" || k.Site.Cluster == "" || k.Site.Cluster != k.Source.Cluster ||
+		k.Source.Instance == "" || k.Open <= 0 || k.Lease <= k.Open || !contract.ValidSHA(k.Plan) ||
+		!contract.ValidID(string(k.Task), "task") || !contract.ValidID(string(k.Run), "run") {
+		return bindingChanged
+	}
+
+	var target hostCheckTarget
+	var owner ports.PrincipalID
+	var pinned ports.Repository
+	var stopped bool
+	var inputRevision ports.Revision
+	switch {
+	case f.Task != nil && f.Member == nil:
+		t, err := a.FenceTask(ctx, *f.Task, &k.Source)
+		if err != nil {
+			return err
+		}
+		stopped = t.Desired != "run"
+		if t.Task.ID != f.Task.TaskID || t.Placement.LocalTaskID != k.Task || t.Placement.Node != k.Source ||
+			t.Spec.Repo.Alias != t.Placement.Repo || t.Snapshot == nil || !stopped && !t.Placement.Reserved {
+			return bindingChanged
+		}
+		var doc struct {
+			Run    standaloneCheckRun `json:"host_check_run_binding"`
+			Reason ports.ErrorCode    `json:"reason"`
+		}
+		if json.Unmarshal(t.Snapshot.Document, &doc) != nil || doc.Reason != ports.ErrHostCheckHandoffPending {
+			return bindingChanged
+		}
+		target = hostCheckTarget{Spec: t.Spec, Task: k.Task, Run: doc.Run.Run,
+			Generation: doc.Run.Generation, ControlEpoch: doc.Run.ControlEpoch}
+		owner, err = hostCheckOwner(ctx, a, t)
+		if err != nil {
+			return err
+		}
+	case f.Member != nil && f.Task == nil:
+		pa, ok := a.(hostCheckParentAuthority)
+		if !ok && pn != nil {
+			pa, ok = pn.Authority.(hostCheckParentAuthority)
+		}
+		if !ok {
+			return contract.Error(ports.ErrUnsupportedCapability, &k.Task)
+		}
+		control := *f.Member
+		if control.ChildName == "" || control.RunID == nil {
+			return bindingChanged
+		}
+		p, err := pa.FenceHostCheckParent(ctx, control, k.Source)
+		if err != nil {
+			return err
+		}
+		stopped = p.Stop
+		assigned, err := site(p, control.ChildName, false)
+		if err != nil || assigned != k.Source.Node || p.Task.ID != control.ParentID {
+			return bindingChanged
+		}
+		ex, err := parent.Execution(p, control.ChildName, &ports.TaskLease{TaskID: control.ParentID, Owner: control.Owner, Epoch: control.Fence})
+		if err != nil {
+			return err
+		}
+		var checkpoint struct {
+			Reason ports.ErrorCode `json:"error"`
+		}
+		if ex.Child.Task.ID != k.Task || ex.Child.State != "blocked" ||
+			!stopped && (json.Unmarshal(ex.Child.Document, &checkpoint) != nil || checkpoint.Reason != ports.ErrHostCheckHandoffPending) ||
+			ex.Control.ControlEpoch != control.ControlEpoch ||
+			ex.Control.Generation != control.Generation || !record.Equal(ex.Control.RunID, control.RunID) ||
+			!record.Equal(ex.Control.ManifestSHA, control.ManifestSHA) {
+			return bindingChanged
+		}
+		sourceRepo := p.Definition.NodeRepositories[assigned]
+		pinned = p.Definition.NodeRepositories[destination.Node]
+		if sourceRepo.Alias == "" || pinned.Alias != sourceRepo.Alias {
+			return contract.Error(ports.ErrForbidden, &k.Task)
+		}
+		ex.Frozen.Repo = sourceRepo
+		target = hostCheckTarget{Spec: ex.Frozen, Task: k.Task, Run: *ex.Control.RunID,
+			Generation: &ex.Control.Generation, ControlEpoch: &ex.Control.ControlEpoch}
+		owner = p.Task.Owner
+		inputRevision = ports.Revision(len(ex.Inputs))
+	default:
+		return contract.Error(ports.ErrLeaseLost, &k.Task)
+	}
+	if k.Run != target.Run {
+		return bindingChanged
+	}
+	grants, ok := a.(hostCheckSiteAuthority)
+	if !ok {
+		return contract.Error(ports.ErrUnsupportedCapability, &k.Task)
+	}
+	repo, err := grants.VerifyHostCheckSite(ctx, k.Source, destination, owner, target.Spec.Repo.Alias)
+	if errorCode(err) == ports.ErrNotFound || err == nil && pinned.Alias != "" && pinned != repo {
+		return bindingChanged
+	}
+	if err != nil {
+		return err
+	}
+	if stopped {
+		return contract.Error(ports.ErrStopped, &k.Task)
+	}
+	if q.Manifest != nil {
+		if q.Manifest.Key != k || q.Repo != repo {
+			return bindingChanged
+		}
+		if err := q.Manifest.matches(target); err != nil {
+			return err
+		}
+		if err := q.Manifest.validate(destination); err != nil {
+			return err
+		}
+		if f.Task != nil {
+			inputs, err := a.ClusterInputs(ctx, f.Task.TaskID)
+			if err != nil {
+				return err
+			}
+			inputRevision = ports.Revision(len(inputs))
+		}
+		if q.Manifest.Plan.InputRevision != inputRevision {
+			return contract.Error(ports.ErrInputPending, &k.Task)
+		}
+	}
+	return nil
 }

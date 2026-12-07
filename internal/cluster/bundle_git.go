@@ -19,18 +19,22 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
-var errOutputLimit = errors.New("Git output limit exceeded")
+var errOutputLimit = contract.Error(ports.ErrArtifactTooLarge, nil)
 
 type cappedOutput struct {
-	bytes.Buffer
-	limit int
+	buf      bytes.Buffer
+	limit    int
+	cancel   context.CancelFunc
+	exceeded bool
 }
 
 func (w *cappedOutput) Write(p []byte) (int, error) {
-	if len(p) > w.limit-w.Len() {
+	if len(p) > w.limit-w.buf.Len() {
+		w.exceeded = true
+		w.cancel()
 		return 0, errOutputLimit
 	}
-	return w.Buffer.Write(p)
+	return w.buf.Write(p)
 }
 
 func bundleGit(ctx context.Context, root string, input []byte, limit int, args ...string) ([]byte, error) {
@@ -39,21 +43,24 @@ func bundleGit(ctx context.Context, root string, input []byte, limit int, args .
 	options := []string{"-C", root, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false",
 		"-c", "protocol.allow=never", "-c", "gc.auto=0", "-c", "maintenance.auto=false"}
 	cmd := exec.CommandContext(c, "/usr/bin/git", append(options, args...)...)
+	// A Git subprocess can inherit the pipes after its parent is canceled.
+	cmd.WaitDelay = time.Second
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1", "GIT_ALLOW_PROTOCOL="}
 	cmd.Stdin = bytes.NewReader(input)
-	out := &cappedOutput{limit: limit}
+	out := &cappedOutput{limit: limit, cancel: cancel}
 	cmd.Stdout = out
-	if err := cmd.Run(); err != nil {
-		if errors.Is(err, errOutputLimit) {
-			return nil, contract.Error(ports.ErrArtifactTooLarge, nil)
-		}
+	err := cmd.Run()
+	if out.exceeded {
+		return nil, errOutputLimit
+	}
+	if err != nil {
 		if c.Err() != nil {
 			return nil, c.Err()
 		}
 		return nil, err
 	}
-	return out.Bytes(), nil
+	return out.buf.Bytes(), nil
 }
 
 func bundleGitText(ctx context.Context, root string, args ...string) (string, error) {

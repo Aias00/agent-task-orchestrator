@@ -26,6 +26,13 @@ func (a Adapter) acpHost(worktree string) (ACPXConfig, bool) {
 	if a.Config.ACPX == nil || runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		return ACPXConfig{}, false
 	}
+	if worktree != "" {
+		resolved, err := filepath.EvalSymlinks(worktree)
+		if err != nil || !filepath.IsAbs(resolved) {
+			return ACPXConfig{}, false
+		}
+		worktree = resolved
+	}
 	cfg := *a.Config.ACPX
 	cfg.Node, cfg.Runtime, cfg.Launcher = regularPath(cfg.Node, true), regularPath(cfg.Runtime, false), regularPath(cfg.Launcher, true)
 	for _, path := range []string{cfg.Node, cfg.Runtime, cfg.Launcher} {

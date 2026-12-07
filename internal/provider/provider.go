@@ -79,7 +79,7 @@ func (a Adapter) environment() []string {
 }
 
 // Environment removes origin identity, DSH credentials and the configured
-// transport credentials (including exact-value aliases) before spawning.
+// transport credentials, including credentials embedded in other values.
 func Environment(env, credentialNames, credentialValues []string) []string {
 	return filterEnvironment(env, credentialNames, credentialValues, true)
 }
@@ -112,26 +112,32 @@ func filterEnvironment(env, credentialNames, credentialValues []string, provider
 			strings.HasPrefix(name, "ATO_SERVER_") || strings.HasPrefix(name, "ATO_CLUSTER_")
 	}
 	values := make(map[string]bool)
-	var serverTokens []string
+	var embeddedSecrets []string
 	for _, value := range credentialValues {
 		if value != "" {
 			values[value] = true
+			if len(value) >= 8 {
+				embeddedSecrets = append(embeddedSecrets, value)
+			}
 		}
 	}
 	for _, entry := range env {
 		key, value, _ := strings.Cut(entry, "=")
 		if value != "" && strings.HasPrefix(key, "ATO_SERVER_TOKEN_") {
-			serverTokens = append(serverTokens, value)
+			embeddedSecrets = append(embeddedSecrets, value)
 		}
 		if value != "" && (names[key] || provider && strings.HasPrefix(key, "ATO_DSH_PROVIDER_")) {
 			values[value] = true
+			if len(value) >= 8 {
+				embeddedSecrets = append(embeddedSecrets, value)
+			}
 		}
 	}
 	out := make([]string, 0, len(env))
 	for _, entry := range env {
 		name, value, valid := strings.Cut(entry, "=")
 		if valid && !private(name) && !values[value] &&
-			!slices.ContainsFunc(serverTokens, func(token string) bool { return strings.Contains(value, token) }) {
+			!slices.ContainsFunc(embeddedSecrets, func(token string) bool { return strings.Contains(value, token) }) {
 			out = append(out, entry)
 		}
 	}

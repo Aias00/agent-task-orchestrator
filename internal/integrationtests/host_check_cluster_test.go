@@ -33,6 +33,7 @@ type checkClusterAuthority struct {
 	cluster.NodeAuthority
 	fixture fixtureAuthority
 	nodes   []ports.NodeObservation
+	repos   map[ports.NodeID]ports.Repository
 	inputs  []ports.InputRecord
 }
 
@@ -80,6 +81,19 @@ func (a *checkClusterAuthority) SettleCommand(ctx context.Context, s ports.Clust
 func (a *checkClusterAuthority) NodeInventory(context.Context) ([]ports.NodeObservation, error) {
 	return a.nodes, nil
 }
+func (a *checkClusterAuthority) VerifyHostCheckSite(_ context.Context, source, site ports.NodeBinding, owner ports.PrincipalID, repo ports.RepoAlias) (ports.Repository, error) {
+	if source != a.fixture.task.Placement.Node {
+		return ports.Repository{}, contract.Error(ports.ErrNodeIdentityMismatch, nil)
+	}
+	for _, node := range a.nodes {
+		registered := a.repos[node.Binding.Node]
+		if node.Binding == site && node.Current && node.Ready && owner == "owner" && registered.Alias == repo {
+			return registered, nil
+		}
+	}
+	return ports.Repository{}, contract.Error(ports.ErrForbidden, nil)
+}
+
 func (a *checkClusterAuthority) AppendClusterInput(_ context.Context, b ports.TaskBinding, i ports.RequestIntent, req ports.InputAddRequest) (ports.InputRecord, error) {
 	in, created, err := record.AppendInput(contract.Codec{}, a.inputs, b.ID, i.Caller.Principal, i.Caller.Origin, req, func() error { return nil })
 	if created {
@@ -89,6 +103,20 @@ func (a *checkClusterAuthority) AppendClusterInput(_ context.Context, b ports.Ta
 }
 
 func testClusterHostCheckPlacement(t *testing.T, mode string) {
+	testClusterHostCheckPlacementWithProbe(t, mode, nil)
+}
+
+func TestHostCheckCapabilityPlacementOffline(t *testing.T) {
+	// Keep the real loopback test and also exercise the full transport in
+	// sandboxes that cannot bind sockets.
+	for _, mode := range []string{"success", "lost-start", "lost-continue", "distinct-local-replay", "chunked", "wrong-digest", "stopped-before-receipt"} {
+		t.Run(mode, func(t *testing.T) {
+			testClusterHostCheckPlacementWithProbe(t, mode, func(context.Context, string) error { return nil })
+		})
+	}
+}
+
+func testClusterHostCheckPlacementWithProbe(t *testing.T, mode string, probe func(context.Context, string) error) {
 	f := newLocal(t)
 	f.process.children = platform.Inspector{}
 	git := fixtureGit(t, f)
@@ -104,6 +132,9 @@ func testClusterHostCheckPlacement(t *testing.T, mode string) {
 	helper, err := os.Executable()
 	must(t, err)
 	argv := []string{helper, "-test.run=^TestFixtureHostSocketProcess$", "--", "socket"}
+	if probe != nil {
+		argv = []string{"/usr/bin/true"}
+	}
 	if mode == "startup" {
 		argv = []string{"ato-synthetic-missing-check-node-tool"}
 	}
@@ -207,7 +238,12 @@ func testClusterHostCheckPlacement(t *testing.T, mode string) {
 		must(t, os.WriteFile(filepath.Join(wt.Path, "fixture.txt"), []byte("changed after offer"), 0600))
 	}
 	a := &checkClusterAuthority{fixture: fixtureAuthority{task: ports.ClusterTask{Task: binding, Spec: spec, Desired: "run", Version: 1,
-		Placement: ports.Placement{Node: source, Repo: f.repo.Alias, LocalTaskID: binding.ID, Reserved: true}}}}
+		Placement: ports.Placement{Node: source, Repo: f.repo.Alias, LocalTaskID: binding.ID, Reserved: true}}},
+		repos: map[ports.NodeID]ports.Repository{source.Node: f.repo, remote.Node: remoteRepo}}
+	if mode == "distinct-local-replay" {
+		a.fixture.task.Task.ID = "task-11111111111111111111111111111111"
+	}
+	lostContinue := mode == "lost-continue" || mode == "distinct-local-replay"
 	a.fixture.task.Task.Owner = "" // Reconstructed rows recover the owner from submit history.
 	for _, node := range []ports.NodeBinding{source, remote} {
 		a.nodes = append(a.nodes, ports.NodeObservation{Binding: node, Ready: true, Current: true, Repositories: []ports.RepoAlias{f.repo.Alias}})
@@ -216,8 +252,8 @@ func testClusterHostCheckPlacement(t *testing.T, mode string) {
 		Runtime: cluster.LocalNodeRuntime{Store: f.store, Journal: journal, Git: sourceGit, Launcher: launcher,
 			Host: &host.RuntimeHost{App: f.app, Queries: f.queries, Node: &source}},
 		HostChecks: &cluster.NodeHostChecks{Store: f.store, Git: sourceGit, Checks: checks, Root: f.root, Locks: platform.Locks{}, Probe: deny, Continue: f.app.ContinueHostCheck}}
-	destinationNode := &cluster.Node{Binding: remote, Codec: codec, Repositories: map[ports.RepoAlias]ports.Repository{remoteRepo.Alias: remoteRepo},
-		HostChecks: &cluster.NodeHostChecks{Checks: destination, Root: remoteDir, Locks: platform.Locks{}}}
+	destinationNode := &cluster.Node{Binding: remote, Authority: a, Codec: codec, Repositories: map[ports.RepoAlias]ports.Repository{remoteRepo.Alias: remoteRepo},
+		HostChecks: &cluster.NodeHostChecks{Checks: destination, Root: remoteDir, Locks: platform.Locks{}, Probe: probe, Inspector: platform.Inspector{}}}
 	handlers := map[string]cluster.RPCHandler{}
 	client := cluster.RPCClient{Cluster: source.Cluster, Endpoints: map[ports.NodeID]cluster.NodeEndpoint{}}
 	for _, node := range []*cluster.Node{local, destinationNode} {
@@ -225,7 +261,7 @@ func testClusterHostCheckPlacement(t *testing.T, mode string) {
 		handlers[name] = cluster.RPCHandler{Node: node, ControllerToken: "fixture-token", AllowedHosts: map[string]bool{name: true}}
 		client.Endpoints[node.Binding.Node] = cluster.NodeEndpoint{URL: "https://" + name, Token: "fixture-token"}
 	}
-	var startLost bool
+	var requestLost bool
 	var uploads int
 	client.HTTP = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 		var data map[string]any
@@ -234,13 +270,13 @@ func testClusterHostCheckPlacement(t *testing.T, mode string) {
 		if args["Operation"] == "upload" {
 			uploads++
 		}
+		if !requestLost && (mode == "lost-start" && args["Operation"] == "start" ||
+			lostContinue && args["Operation"] == "continue") {
+			requestLost = true
+			return nil, errors.New("fixture lost request before delivery")
+		}
 		if args["Operation"] == "start" {
 			switch mode {
-			case "lost-start":
-				if !startLost {
-					startLost = true
-					return nil, errors.New("fixture lost start before delivery")
-				}
 			case "wrong-instance":
 				data["instance_id"] = "wrong-instance"
 			case "wrong-digest":
@@ -294,6 +330,10 @@ func testClusterHostCheckPlacement(t *testing.T, mode string) {
 				requireCode(t, err, ports.ErrStopped)
 				break
 			}
+			if lostContinue && err != nil && continuation == nil && len(a.inputs) == 1 {
+				requireCode(t, err, ports.ErrNodeUnavailable)
+				continue
+			}
 			must(t, err)
 		}
 	}
@@ -318,6 +358,13 @@ func testClusterHostCheckPlacement(t *testing.T, mode string) {
 	}
 	if mode == "chunked" && uploads < 2 {
 		t.Fatalf("candidate transfer did not use bounded chunks: %d", uploads)
+	}
+	if lostContinue && !requestLost {
+		t.Fatal("fixture did not exercise continuation replay")
+	}
+	if mode == "distinct-local-replay" && (a.inputs[0].TaskID != a.fixture.task.Task.ID || a.inputs[0].SourceRef == nil ||
+		a.inputs[0].SourceRef.Project != string(binding.ID)) {
+		t.Fatalf("receipt input lost its authoritative owner or local source: %+v", a.inputs[0])
 	}
 	result := handoff.Receipt.Report.Commands[0]
 	if mode == "startup" {

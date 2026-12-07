@@ -2,6 +2,7 @@ package parent
 
 import (
 	"context"
+	"path/filepath"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -29,6 +30,41 @@ func NewLocalEngine(a LocalAuthority, backend LocalBackend, git *gitops.Reposito
 		}
 	}
 	return e
+}
+
+func (b LocalBackend) waitingForStopRecovery(ctx context.Context, ex ports.ChildExecution) bool {
+	return b.boundStopRecoveryRun(ctx, ex) != nil
+}
+
+func (b LocalBackend) boundStopRecoveryRun(ctx context.Context, ex ports.ChildExecution) *ports.RunRecord {
+	store, ok := b.Store.(interface {
+		ReadStopRecoveryTarget(context.Context, ports.TaskID) (ports.TaskRecord, *ports.RunRecord, bool, error)
+	})
+	if !ok {
+		return nil
+	}
+	t, run, pending, err := store.ReadStopRecoveryTarget(ctx, ex.Child.Task.ID)
+	// Inspection can still report the original blocker after its dispatch
+	// resolves, if something else keeps the runtime from becoming idle.
+	if err != nil || !pending || !stopRecoveryRun(run) ||
+		t.Summary.State != "blocked" || t.Summary.Blocker == nil || *t.Summary.Blocker != ports.ErrExecutionUnknown {
+		return nil
+	}
+	// Match the physical generation and spec before applying the logical
+	// run binding, as QueryChild does for a resumed run.
+	repo := t.Summary.Task.Repository
+	if t.Summary.Task.ID != ex.Child.Task.ID || t.Origin.Kind != "child_task" || t.Worktree == nil ||
+		repo.Key != ex.Frozen.Repo.Key || repo.Key != ex.Child.Task.Repository.Key || repo.Root != ex.Child.Task.Repository.Root ||
+		filepath.Base(t.Worktree.Path) != string(generationCheckout(ex, ex.Child.Generation)) ||
+		(ex.Manifest.Base != "" && t.Spec.Digest != ex.Frozen.Digest) {
+		return nil
+	}
+	bound := *run
+	bound.Binding.Task = ex.Child.Task
+	if !reportBinds(ex, ports.ChildReport{Run: &bound}) {
+		return nil
+	}
+	return &bound
 }
 
 func enqueueCompletion(ctx context.Context, outbox CompletionOutbox, p ports.ParentSnapshot) (string, error) {

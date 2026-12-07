@@ -172,6 +172,64 @@ agent_arguments() {
         /^[[:space:]]*}/ {args=0}
         args {sub(/^[[:space:]]+/, ""); print}' <<< "$1"
 }
+uses_launcher() {
+    local arg
+    while IFS= read -r arg; do
+        if same_launcher "$arg" || pinned_only "$arg"; then return 0; fi
+    done <<< "$1"
+    return 1
+}
+# 0: a known launcher, 1: unrelated, 2: unresolved without the loaded PATH.
+loaded_launcher() {
+    local program args command
+    program=$(agent_field "$1" program)
+    args=$(agent_arguments "$1")
+    command="$program"$'\n'"$args"
+    uses_launcher "$command" && return 0
+    if grep -Fxq -e ato -e ato-webhook <<< "$command" ||
+        [[ ( -z $program || $program == '(null)' ) && -z $args ]]; then
+        return 2
+    fi
+    return 1
+}
+inspect_agent_origin() {
+    local file=$1 declared_label=$2 checked_label=${3:-} labels label record rc origin unknown=0
+    # Labels need not match filenames. Use the domain inventory and each
+    # loaded job's original plist path, even if the file was edited later.
+    labels=$(awk '
+        /^[[:space:]]*services = \{[[:space:]]*$/ {if (seen++) exit 1; scanning=1; next}
+        scanning && /^[[:space:]]*}[[:space:]]*$/ {scanning=0; next}
+        scanning && NF {
+            if (!sub(/^[[:space:]]+[-0-9]+[[:space:]]+[-0-9]+[[:space:]]+/, "") ||
+                $0 == "" || $0 ~ /[\/[:cntrl:]]/) exit 1
+            print
+        }
+        END {if (seen != 1 || scanning) exit 1}' <<< "$domain_record") ||
+        die "cannot inventory loaded LaunchAgents to establish relevance of $file"
+    while IFS= read -r label; do
+        [[ -n $label && $label != "$checked_label" ]] || continue
+        if record=$(agent_record "$domain/$label"); then :
+        else
+            rc=$?
+            if (( rc != 3 )); then unknown=1; fi
+            continue
+        fi
+        origin=$(agent_field "$record" path)
+        if [[ $origin == /* && $origin != "$file" && ! $origin -ef $file ]]; then continue; fi
+        if loaded_launcher "$record"; then
+            if [[ $origin == /* && ( $origin == "$file" || $origin -ef $file ) ]]; then
+                if [[ -z $declared_label ]]; then
+                    die "loaded $label uses this launcher but $file has no usable label; restore its plist before upgrading"
+                fi
+                die "loaded $label uses this launcher but $file now declares $declared_label; reconcile it before upgrading"
+            fi
+            unknown=1
+        elif [[ $? == 2 ]]; then
+            unknown=1
+        fi
+    done <<< "$labels"
+    (( ! unknown )) || die "cannot establish whether $file belongs to a loaded ATO LaunchAgent; reconcile loaded jobs before upgrading"
+}
 agent_command() {
     local program=$1 arg
     shift
@@ -192,37 +250,70 @@ agent_command() {
     fi
     [[ -n $agent_command_path ]]
 }
+agent_plist_fields() {
+    local file=$1 key type value config='{}'
+    # Other keys may hold plist dates or data that cannot be converted to JSON.
+    for key in Label Program ProgramArguments UserName RootDirectory EnvironmentVariables.HOME EnvironmentVariables.ATO_HOME \
+        KeepAlive RunAtLoad StartInterval StartCalendarInterval WatchPaths QueueDirectories Sockets MachServices; do
+        type=$(plutil -type "$key" "$file" 2>/dev/null) || continue
+        case $key:$type in
+            ProgramArguments:array)
+                value=$(plutil -extract "$key" json -expect array -o - "$file" 2>/dev/null) || value='{}' ;;
+            KeepAlive:bool|RunAtLoad:bool)
+                value=$(plutil -extract "$key" raw -expect bool -o - "$file" 2>/dev/null) || return 1 ;;
+            StartInterval:*|StartCalendarInterval:*|WatchPaths:*|QueueDirectories:*|Sockets:*|MachServices:*)
+                value=true ;;
+            Label:string|Program:string|UserName:string|RootDirectory:string|EnvironmentVariables.*:string)
+                value=$(plutil -extract "$key" raw -expect string -n -o - "$file" 2>/dev/null | jq -Rs .) || return 1 ;;
+            *) value='{}' ;;
+        esac
+        config=$(jq -c --arg key "$key" --argjson value "$value" 'setpath($key | split("."); $value)' <<< "$config") || return 1
+    done
+    printf '%s\n' "$config"
+}
+
 add_agent() {
     local file=$1 explicit=$2 config label record rc program declared loaded home path cfg_home cfg_path pid birth running args arg relevant=0
     local -a argv loaded_argv
     [[ $os == Darwin && $file == /* && -f $file ]] || die "expected an absolute LaunchAgent plist: $file"
-    config=$(plutil -convert json -o - "$file") || die "cannot inspect $file"
-    label=$(jq -er '.Label | strings' <<< "$config") || die "cannot read label from $file"
-    [[ $label =~ ^[a-zA-Z0-9._-]+$ ]] || die "invalid LaunchAgent label in $file"
+    if ! config=$(plutil -convert json -o - "$file" 2>/dev/null); then
+        (( ! explicit )) || die "cannot inspect $file"
+        config=$(agent_plist_fields "$file") || config='{}'
+    fi
+    args=$(jq -r 'objects | ([.Program] + (.ProgramArguments | arrays // []))[] | strings' <<< "$config")
+    if uses_launcher "$args"; then relevant=1; fi
+    if ! label=$(jq -er 'objects | .Label | strings | select(length > 0 and (test("[/[:cntrl:]]") | not))' <<< "$config"); then
+        (( ! explicit )) || die "cannot read a usable LaunchAgent label from $file"
+        inspect_agent_origin "$file" ""
+        (( ! relevant )) || die "cannot read a usable LaunchAgent label from $file"
+        return
+    fi
+    if (( explicit )) && [[ ! $label =~ ^[a-zA-Z0-9._-]+$ ]]; then
+        die "invalid LaunchAgent label in $file"
+    fi
     if (( headless )); then return 0; fi
-    args=$(jq -r '([.Program] + (.ProgramArguments // []))[] | strings' <<< "$config")
-    while IFS= read -r arg; do
-        if same_launcher "$arg" || pinned_only "$arg"; then relevant=1; break; fi
-    done <<< "$args"
     if record=$(agent_record "$domain/$label"); then :
     else
         rc=$?
-        if (( rc == 3 )); then return 0; fi
+        if (( rc == 3 )); then
+            inspect_agent_origin "$file" "$label"
+            return 0
+        fi
+        # The loaded program may still use ATO after its plist was edited.
         die "cannot query $domain/$label; verify the login domain and loaded jobs"
     fi
     if (( ! explicit && ! relevant )); then
-        args=$(agent_arguments "$record")
-        args=$(agent_field "$record" program)$'\n'$args
-        while IFS= read -r arg; do
-            if same_launcher "$arg" || pinned_only "$arg"; then
-                die "loaded $label uses this launcher but $file has changed; reconcile it before upgrading"
-            fi
-        done <<< "$args"
+        if loaded_launcher "$record"; then
+            die "loaded $label uses this launcher but $file has changed; reconcile it before upgrading"
+        elif [[ $? == 2 ]]; then
+            die "cannot establish whether loaded $label uses this launcher; reconcile it before upgrading"
+        fi
+        inspect_agent_origin "$file" "$label"
         return 0
     fi
     (( ! no_services )) || die "$label is loaded; remove --no-services and select the correct instance"
     jq -e '(.UserName // "") == "" and (.RootDirectory // "") == "" and
-        ((.ProgramArguments // []) | all(type == "string" and (test("[\\n\\r]") | not)))' <<< "$config" >/dev/null ||
+        ((.ProgramArguments // []) | type == "array" and all(type == "string" and (test("[\\n\\r]") | not)))' <<< "$config" >/dev/null ||
         die "cannot establish execution environment for $label"
     program=$(jq -er '.Program // .ProgramArguments[0] | strings' <<< "$config") || die "missing program for $label"
     args=$(jq -r '(.ProgramArguments // [])[1:][]' <<< "$config")
@@ -244,6 +335,7 @@ add_agent() {
         agent_command "$loaded" "${loaded_argv[@]:1}" &&
         [[ $agent_command_path == "$declared" && $cfg_home == "$agent_wrapper_home" && $cfg_path == "$agent_wrapper_state" ]] ||
         die "loaded definition for $label differs from $file; reconcile it before upgrading"
+    inspect_agent_origin "$file" "$label" "$label"
 
     if ! home=$(agent_env "$record" HOME); then home=$login_home; fi
     if ! path=$(agent_env "$record" ATO_HOME); then path=; fi
@@ -552,29 +644,30 @@ if (( existing || ${#requested_agents[@]} || ${#requested_units[@]} )); then
     command -v jq >/dev/null || die 'upgrading an installed instance or selecting services requires jq'
 fi
 if [[ $os == Darwin ]]; then
-    headless=0
-    login_home=$(account_home) || login_home=
     if (( existing || ${#requested_agents[@]} )); then
+        headless=0
         if domain_record=$(launchctl print "$domain" 2>&1); then :
         elif [[ $domain_record == *"Could not find domain"* ]] || (( no_services )); then headless=1
         else die 'cannot inventory launchd login domain; verify its jobs or use --no-services for a verified standalone instance'; fi
-    fi
-    domain_home=$(launchctl getenv HOME 2>/dev/null) || domain_home=
-    domain_state=$(launchctl getenv ATO_HOME 2>/dev/null) || domain_state=
-    if [[ -z $domain_home ]]; then domain_home=$login_home; fi
-    for file in "${requested_agents[@]}"; do add_agent "$file" 1; done
-    for file in "$HOME"/Library/LaunchAgents/*.plist; do
-        [[ -f $file ]] || continue
-        if (( headless )); then continue; fi
-        command -v jq >/dev/null || die 'inspecting LaunchAgents requires jq'
-        add_agent "$file" 0
-    done
-    if [[ -n $login_home && $login_home != "$HOME" && $headless == 0 ]]; then
-        for file in "$login_home"/Library/LaunchAgents/*.plist; do
-            [[ -f $file ]] || continue
-            command -v jq >/dev/null || die 'inspecting LaunchAgents requires jq'
-            add_agent "$file" 0
-        done
+        if (( ! headless )); then
+            login_home=$(account_home) || login_home=
+            domain_home=$(launchctl getenv HOME 2>/dev/null) || domain_home=
+            domain_state=$(launchctl getenv ATO_HOME 2>/dev/null) || domain_state=
+            if [[ -z $domain_home ]]; then domain_home=$login_home; fi
+        fi
+        for file in "${requested_agents[@]}"; do add_agent "$file" 1; done
+        if (( ! headless )); then
+            for file in "$HOME"/Library/LaunchAgents/*.plist; do
+                [[ -f $file ]] || continue
+                add_agent "$file" 0
+            done
+            if [[ -n $login_home && $login_home != "$HOME" ]]; then
+                for file in "$login_home"/Library/LaunchAgents/*.plist; do
+                    [[ -f $file ]] || continue
+                    add_agent "$file" 0
+                done
+            fi
+        fi
     fi
 elif (( existing || ${#requested_units[@]} )); then
     if units=$(systemctl --user list-units --type=service --all --full --plain --no-legend --no-pager); then

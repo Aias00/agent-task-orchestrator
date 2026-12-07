@@ -4,6 +4,7 @@ import { mountPaths } from './board-routes';
 import { Workbench } from './workbench';
 import { LocaleProvider, useLocale } from './locale-provider';
 import { WorkbenchError } from './locale';
+import { ErrorBoundary } from './components/common/error-boundary';
 import favicon from '../ato-favicon.png';
 import '@fontsource-variable/geist/wght.css';
 import './theme.css';
@@ -15,7 +16,7 @@ function MountError({ error }: { error: unknown }) {
    return <p role="alert" className="p-4 text-sm">{t(error instanceof WorkbenchError ? error.messageKey : 'invalidMountPath')}</p>;
 }
 
-function board() {
+function Board() {
    try {
       const { base, api } = mountPaths(origin, import.meta.url, meta('ato-board-base'), meta('ato-api-base'));
       return <Workbench base={base} actions={meta('ato-board-actions') === 'true'}
@@ -27,7 +28,7 @@ function board() {
    }
 }
 
-createRoot(document.getElementById('root')!).render(<>
+createRoot(document.getElementById('root')!).render(<ErrorBoundary>
    <link rel="icon" type="image/png" sizes="32x32" href={favicon} />
-   <LocaleProvider>{board()}</LocaleProvider>
-</>);
+   <LocaleProvider><Board /></LocaleProvider>
+</ErrorBoundary>);

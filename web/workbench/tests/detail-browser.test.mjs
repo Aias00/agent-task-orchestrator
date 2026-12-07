@@ -1,0 +1,95 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import { pathToFileURL } from 'node:url';
+
+const playwright = process.env.ATO_BOARD_PLAYWRIGHT;
+const release = new URL('../release/', import.meta.url);
+const origin = 'https://ato.invalid';
+const base = '/workbench/board/';
+const task_id = 'task-fixture';
+const run_id = 'run-fixture';
+const card = { task_id, root_task_id: task_id, run_id, title: 'Fixture task', kind: 'standalone', display_phase: 'running' };
+
+test('packaged details refresh run evidence and recover from a render error', {
+   skip: !playwright && 'Set ATO_BOARD_PLAYWRIGHT to run the listener-free browser fixture',
+}, async () => {
+   const { chromium } = await import(pathToFileURL(playwright).href);
+   const browser = await chromium.launch({ args: process.platform === 'darwin' ? ['--single-process'] : [] });
+   try {
+      const page = await browser.newPage({ locale: 'en-GB' });
+      page.setDefaultTimeout(4_000);
+      await page.clock.install();
+      const html = (await readFile(new URL('index.html', release), 'utf8')).replaceAll('./assets/', base + 'assets/');
+      const cursors = [];
+      let sequence = 1;
+      await page.route(origin + '/**', (route) => {
+         const { pathname, searchParams } = new URL(route.request().url());
+         const wrap = (data) => route.fulfill({ json: { schema_version: 1, ok: true, data } });
+         if (pathname.endsWith('/execution-board')) {
+            return wrap({ groups: [{ root: card, members: [], summary: {} }], filters: {},
+               assigned_count: 0, snapshot_sequence: sequence });
+         }
+         if (pathname.endsWith('/trace')) {
+            const cursor = searchParams.get('page_cursor');
+            cursors.push(cursor);
+            const source_instance = 'source-fixture';
+            const event = (id, kind) => ({
+               id, kind, run_id, created_at: 200, evidence_ref: { task_id, run_id, source_instance, event_id: id },
+            });
+            return wrap({ task_id, run_id, source_instance, trace_version: 1,
+               events: cursor === 'older' ? [event(2, 'paged-event')] :
+                  cursor === 'checkpoint' ? [event(4, 'checkpoint-event')] :
+                  sequence === 1 ? [event(1, 'initial-event')] : [event(1, 'refreshed-event'), event(3, 'new-event')],
+               next_cursor: !cursor && sequence === 1 ? 'older' : null,
+               checkpoint_cursor: cursor ? 'checkpoint' : 'first-checkpoint',
+            });
+         }
+         if (pathname.endsWith('/evidence')) {
+            if (searchParams.get('section') !== 'run_usage') return wrap({ task_id });
+            if (searchParams.has('cursor')) return wrap({ task_id, runs: [{ run_id: 'older-run-fixture' }] });
+            return wrap({ task_id, runs: [{ run_id, input_tokens: sequence === 1 ? 111 : 222 }], next_cursor: 20 });
+         }
+         if (pathname.endsWith('/inputs')) return wrap({ task_id, inputs: [] });
+         if (pathname.includes('/api/')) return wrap({ task_id, run_id, role: 'standalone' });
+         if (pathname.startsWith(base + 'assets/')) return route.fulfill({ path: new URL(pathname.slice(base.length), release).pathname });
+         return route.fulfill({ contentType: 'text/html', body: html });
+      });
+
+      await page.goto(origin + base + 'tasks/' + task_id);
+      const evidence = page.getByRole('region', { name: 'Run evidence' });
+      await evidence.getByText(/initial-event/).waitFor();
+      await evidence.getByRole('button', { name: 'Load more events' }).click();
+      await evidence.getByText(/paged-event/).waitFor();
+      await evidence.getByRole('button', { name: 'More runs' }).click();
+      await evidence.getByRole('link', { name: 'older-run-fixture' }).waitFor();
+      assert.equal(await evidence.getByRole('button', { name: 'More runs' }).count(), 0);
+
+      sequence = 2;
+      await page.clock.fastForward(16_000);
+      await evidence.getByText(/new-event/).waitFor();
+      await evidence.getByText('222', { exact: true }).waitFor();
+      assert.equal(await evidence.getByText(/initial-event/).count(), 0);
+      assert.equal(await evidence.getByText(/paged-event/).count(), 1);
+      await evidence.getByRole('button', { name: 'More runs' }).waitFor();
+      await evidence.getByRole('button', { name: 'Refresh Trace' }).click();
+      await evidence.getByText(/checkpoint-event/).waitFor();
+      assert.deepEqual(cursors, [null, 'older', null, 'checkpoint']);
+
+      await page.addInitScript(() => {
+         if (sessionStorage.getItem('render-error')) return;
+         sessionStorage.setItem('render-error', 'triggered');
+         window.matchMedia = () => { throw new Error('fixture render error'); };
+      });
+      await page.reload();
+      const alert = page.getByRole('alert');
+      await alert.waitFor();
+      assert.equal(await alert.textContent(), 'The Workbench encountered an error. Reload the page to continue.');
+      assert.equal(await page.getByText(/fixture render error/).count(), 0);
+      await page.getByRole('button', { name: 'Reload page' }).click();
+      await evidence.getByText(/new-event/).waitFor();
+      assert.equal(await alert.count(), 0);
+   } finally {
+      await browser.close();
+   }
+});

@@ -19,6 +19,8 @@ const (
 	maxFenceTimeout      = 15 * time.Second
 	defaultFenceLimit    = 64
 
+	opProxyCapabilities = "node_authority_capabilities"
+	opVerifyHostCheck   = "verify_host_check_site"
 	opBindHeartbeat     = "bind_node_heartbeat"
 	opRecordHeartbeat   = "record_node_heartbeat"
 	opClusterTask       = "cluster_task"
@@ -62,6 +64,15 @@ type nodeAuthorityResponse struct {
 	OK       *bool           `json:"ok"`
 	Data     json.RawMessage `json:"data"`
 	Error    *ports.APIError `json:"error"`
+}
+
+// The manifest uses the node RPC's v1 JSON representation of the
+// lease duration. Decode it with the same strict typed parser as the RPC.
+type proxyCheckSite struct {
+	Fence    hostCheckFence
+	Key      hostCheckKey
+	Manifest json.RawMessage
+	Repo     ports.Repository
 }
 
 type proxyHeartbeat struct {
@@ -146,4 +157,27 @@ func proxyTaskErrorID(api *ports.APIError) *ports.TaskID {
 		return api.TaskID
 	}
 	return nil
+}
+
+func baselineNodeAuthorityData(out any) any {
+	switch v := out.(type) {
+	case ports.ClusterTask:
+		return baselineClusterTask(v)
+	case proxyParentSnapshot:
+		v.ParentSnapshot = baselineCheckParent(v.ParentSnapshot)
+		return v
+	case proxyTaskCommandSnapshot:
+		v.Task = baselineClusterTask(v.Task)
+		return v
+	case proxyStandaloneSnapshot:
+		v.Task = baselineClusterTask(v.Task)
+		return v
+	}
+	return out
+}
+
+func baselineClusterTask(v ports.ClusterTask) ports.ClusterTask {
+	v.Spec = baselineCheckSpec(v.Spec)
+	v.Snapshot = baselineCheckStatusPtr(v.Snapshot)
+	return v
 }
