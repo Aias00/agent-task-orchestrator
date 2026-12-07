@@ -124,7 +124,7 @@ To build from GitHub:
 curl -fsSL https://raw.githubusercontent.com/Aias00/agent-task-orchestrator/main/install.sh | sh
 ```
 
-Set `ATO_INSTALL_REF` on the installer process to select a Go release tag or commit. To pin the installer too, use the same revision in the URL. For the stable release use `v2.6.2/install.sh` with `ATO_INSTALL_REF=refs/tags/v2.6.2`. On upgrade the installer checks for active work, drains, unloads the selected services, switches the launchers and restores the previous service state. See [v2.6.2 release notes](docs/release-v2.6.2.md).
+Set `ATO_INSTALL_REF` on the installer process to select a Go release tag or commit. To pin the installer too, use the same revision in the URL. For the stable release use `v2.6.3/install.sh` with `ATO_INSTALL_REF=refs/tags/v2.6.3`. On upgrade the installer checks for active work, drains, unloads the selected services, switches the launchers and restores the previous service state. See [v2.6.3 release notes](docs/release-v2.6.3.md).
 
 ## Optional distributed control plane
 
