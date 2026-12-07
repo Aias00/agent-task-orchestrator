@@ -110,7 +110,7 @@ func (s *NodeHostChecks) reserve(transfer checkTransfer) error {
 		return err
 	}
 	if s.afterReservationCreated != nil {
-		s.afterReservationCreated()
+		s.afterReservationCreated(key)
 	}
 	raw, err := json.Marshal(checkReservation{Hash: transfer.Hash, Manifest: transfer.checkTransferManifest})
 	if err != nil {

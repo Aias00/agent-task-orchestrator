@@ -107,18 +107,33 @@ type NodeHostChecks struct {
 	Lifetime  context.Context
 	Continue  func(context.Context, ports.HostCheckHandoffRef, ports.HostCheckActor, ports.HostCheckActor, func(context.Context, ports.HostCheckObjectRef) ([]byte, error)) (ports.ControlReceipt, error)
 
-	mu   sync.Mutex
-	jobs map[hostCheckKey]*hostCheckJob
+	mu    sync.Mutex
+	jobs  map[hostCheckKey]*hostCheckJob
+	gates map[hostCheckKey]chan struct{}
 
-	afterReservationCreated func()
+	afterReservationCreated func(hostCheckKey)
 }
 
 type hostCheckJob struct {
 	hash   ports.SHA256
-	pulse  time.Time
 	expiry time.Time
+
+	mu     sync.Mutex
+	pulse  time.Time
 	report *ports.HostCheckReport
 	err    error
+}
+
+func (j *hostCheckJob) finished() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.report != nil || j.err != nil
+}
+
+func (j *hostCheckJob) heartbeatRemaining() time.Duration {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return time.Until(j.pulse.Add(checkHeartbeat))
 }
 
 func checkIdentity(node ports.NodeBinding) ports.HostCheckIdentity {
@@ -464,6 +479,38 @@ func (t checkTransferManifest) validate(node ports.NodeBinding) error {
 	return verification.ValidateLoopbackWitness(l.Executor, l.Claim.Probe)
 }
 
+// Serialize publication and poll authorization for a single lease. The
+// watchdog never waits for this gate or the authority behind it.
+func (s *NodeHostChecks) lockCheck(ctx context.Context, key hostCheckKey) (func(), error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		gate := s.gates[key]
+		if gate == nil {
+			gate = make(chan struct{})
+			if s.gates == nil {
+				s.gates = make(map[hostCheckKey]chan struct{})
+			}
+			s.gates[key] = gate
+			s.mu.Unlock()
+			return func() {
+				s.mu.Lock()
+				delete(s.gates, key)
+				close(gate)
+				s.mu.Unlock()
+			}, nil
+		}
+		s.mu.Unlock()
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
 func (s *NodeHostChecks) start(ctx context.Context, repos map[ports.RepoAlias]ports.Repository, node ports.NodeBinding, transfer *checkTransfer, authorize func() error) error {
 	repo, ok := repos[transfer.Repo]
 	if !ok || repo.Alias != transfer.Repo {
@@ -476,21 +523,24 @@ func (s *NodeHostChecks) start(ctx context.Context, repos map[ports.RepoAlias]po
 	if probe.State != ports.ObservationWitnessed {
 		return contract.Error(ports.ErrHostCheckCapabilityMissing, &transfer.Key.Task)
 	}
+	unlock, err := s.lockCheck(ctx, transfer.Key)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if err := authorize(); err != nil {
 		return err
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.jobs == nil {
-		s.jobs = make(map[hostCheckKey]*hostCheckJob)
-	}
 	now := time.Now()
 	for key, job := range s.jobs {
-		if now.After(job.expiry) && (job.report != nil || job.err != nil) {
+		if now.After(job.expiry) && job.finished() {
 			delete(s.jobs, key)
 		}
 	}
-	if prior := s.jobs[transfer.Key]; prior != nil {
+	prior := s.jobs[transfer.Key]
+	s.mu.Unlock()
+	if prior != nil {
 		if prior.hash != transfer.Hash {
 			return contract.Error(ports.ErrRequestConflict, &transfer.Key.Task)
 		}
@@ -502,14 +552,23 @@ func (s *NodeHostChecks) start(ctx context.Context, repos map[ports.RepoAlias]po
 	// Reservation publication can block. Recheck the fence and manifest
 	// before handing execution to the node lifetime. Retain the claim so
 	// recovery can resolve it without ever dispatching this lease again.
+	pulse := time.Now()
 	if err := authorize(); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	job := &hostCheckJob{hash: transfer.Hash, pulse: time.Now(), expiry: transfer.Lease.ExpiresAt}
+	if time.Since(pulse) >= checkHeartbeat {
+		return contract.Error(ports.ErrExecutionUnknown, &transfer.Key.Task)
+	}
+	job := &hostCheckJob{hash: transfer.Hash, pulse: pulse, expiry: transfer.Lease.ExpiresAt}
+	s.mu.Lock()
+	if s.jobs == nil {
+		s.jobs = make(map[hostCheckKey]*hostCheckJob)
+	}
 	s.jobs[transfer.Key] = job
+	s.mu.Unlock()
 	lifetime := s.Lifetime
 	if lifetime == nil {
 		lifetime = context.Background()
@@ -517,11 +576,9 @@ func (s *NodeHostChecks) start(ctx context.Context, repos map[ports.RepoAlias]po
 	go func() {
 		call, cancel := context.WithDeadline(lifetime, job.expiry)
 		defer cancel()
-		go s.watchCheckHeartbeat(call, cancel, job)
+		go job.watchHeartbeat(call, cancel)
 		hooks := s.jobHooks(transfer.Key, func(context.Context) (bool, error) {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			return time.Since(job.pulse) > checkHeartbeat, nil
+			return job.heartbeatRemaining() <= 0, nil
 		})
 		report, err := s.run(call, repo, *transfer, hooks)
 		if err != nil {
@@ -539,8 +596,8 @@ func (s *NodeHostChecks) start(ctx context.Context, repos map[ports.RepoAlias]po
 		if writeErr := s.saveCheckResult(transfer.Key, report, err); writeErr != nil && errorCode(err) != ports.ErrCleanupBlocked {
 			err = contract.Error(ports.ErrExecutionUnknown, &transfer.Key.Task)
 		}
-		s.mu.Lock()
-		defer s.mu.Unlock()
+		job.mu.Lock()
+		defer job.mu.Unlock()
 		if err == nil {
 			job.report = &report
 		}
@@ -552,11 +609,9 @@ func (s *NodeHostChecks) start(ctx context.Context, repos map[ports.RepoAlias]po
 const checkHeartbeat = 30 * time.Second
 
 // Bound checkout preparation and lock acquisition as well as the check process.
-func (s *NodeHostChecks) watchCheckHeartbeat(ctx context.Context, cancel context.CancelFunc, job *hostCheckJob) {
+func (j *hostCheckJob) watchHeartbeat(ctx context.Context, cancel context.CancelFunc) {
 	for {
-		s.mu.Lock()
-		remaining := time.Until(job.pulse.Add(checkHeartbeat))
-		s.mu.Unlock()
+		remaining := j.heartbeatRemaining()
 		if remaining <= 0 {
 			cancel()
 			return
@@ -575,24 +630,29 @@ func (s *NodeHostChecks) poll(ctx context.Context, node ports.NodeBinding, key h
 	if key.Site != node || key.Lease <= key.Open {
 		return hostCheckResponse{}, contract.Error(ports.ErrLeaseLost, &key.Task)
 	}
-	// start publishes the claim and registers its job while holding this lock.
-	// A poll must see both or neither before interpreting an incomplete journal.
+	unlock, err := s.lockCheck(ctx, key)
+	if err != nil {
+		return hostCheckResponse{}, err
+	}
+	defer unlock()
+	// A poll can read the journal once start has published the claim and
+	// registered the job, or left a durable claim for recovery.
 	s.mu.Lock()
 	job := s.jobs[key]
+	s.mu.Unlock()
 	manifest, err := s.reservedManifest(key)
 	if err != nil {
-		s.mu.Unlock()
 		return hostCheckResponse{}, err
 	}
 	if manifest == nil {
-		defer s.mu.Unlock()
 		if job != nil {
 			return hostCheckResponse{}, contract.Error(ports.ErrCleanupBlocked, &key.Task)
 		}
 		return s.restoreCheckResult(ctx, key)
 	}
-	s.mu.Unlock()
-
+	// Capture the renewal time after waiting for the key, before the final
+	// authority read. Time spent waiting on that read grants no extra lease.
+	pulse := time.Now()
 	if err := authorize(manifest); err != nil {
 		return hostCheckResponse{}, err
 	}
@@ -600,11 +660,14 @@ func (s *NodeHostChecks) poll(ctx context.Context, node ports.NodeBinding, key h
 		// A published claim prevents start from creating a new job for this key.
 		return s.restoreCheckResult(ctx, key)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	job.mu.Lock()
+	defer job.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return hostCheckResponse{}, err
+	}
 	now := time.Now()
 	if job.report == nil && job.err == nil && now.Before(job.expiry) && now.Before(job.pulse.Add(checkHeartbeat)) {
-		job.pulse = now
+		job.pulse = pulse
 	}
 	return hostCheckResponse{State: ports.HostHandoffClaimed, Key: key, Report: job.report}, job.err
 }

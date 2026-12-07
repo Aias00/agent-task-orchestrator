@@ -9,10 +9,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -386,8 +388,8 @@ func (e *recordingHostCheckExec) Run(context.Context, ports.ExecRequest, ports.E
 	return ports.ProcessResult{Code: platform.OK, ExitCode: &exit, Cleanup: ports.ProcessExited}, nil
 }
 
-func TestHostCheckPollDuringReservationPublication(t *testing.T) {
-	a, _, fence, x := newCheckSecurityFixture(t, false)
+func prepareCheckSecurityRepository(t *testing.T, a *checkSecurityAuthority, x *checkTransfer) string {
+	t.Helper()
 	repo := a.parent.Definition.NodeRepositories[x.Key.Site.Node]
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -426,14 +428,21 @@ func TestHostCheckPollDuringReservationPublication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sealCheckTransfer(t, &x)
+	sealCheckTransfer(t, x)
+	return root
+}
+
+func TestHostCheckPollDuringReservationPublication(t *testing.T) {
+	a, _, fence, x := newCheckSecurityFixture(t, false)
+	root := prepareCheckSecurityRepository(t, a, &x)
+	repo := a.parent.Definition.NodeRepositories[x.Key.Site.Node]
 	exec := &recordingHostCheckExec{}
 	created, publish := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(publish) })
 	defer release()
 	h := &NodeHostChecks{Root: root, Probe: func(context.Context, string) error { return nil },
 		Checks: verification.Checks{Exec: exec, Env: []string{}},
-		afterReservationCreated: func() {
+		afterReservationCreated: func(hostCheckKey) {
 			close(created)
 			<-publish
 		},
@@ -447,9 +456,8 @@ func TestHostCheckPollDuringReservationPublication(t *testing.T) {
 		for {
 			h.mu.Lock()
 			job := h.jobs[x.Key]
-			done := job == nil || job.report != nil || job.err != nil
 			h.mu.Unlock()
-			if done {
+			if job == nil || job.finished() {
 				if calls := exec.calls.Load(); calls != 0 {
 					t.Errorf("stale authority invoked %d check commands", calls)
 				}
@@ -510,6 +518,154 @@ func TestHostCheckPollDuringReservationPublication(t *testing.T) {
 	if _, err := h.restoreCheckResult(t.Context(), x.Key); errorCode(err) != ports.ErrExecutionUnknown {
 		t.Fatalf("recovery did not find the retained claim: %v", err)
 	}
+}
+
+type waitingHostCheckExec struct {
+	ports.Exec
+	running chan struct{}
+	stopped chan error
+}
+
+func (e waitingHostCheckExec) Run(ctx context.Context, _ ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
+	close(e.running)
+	<-ctx.Done()
+	e.stopped <- ctx.Err()
+	return ports.ProcessResult{}, ctx.Err()
+}
+
+func TestHostCheckHeartbeatExpiresDuringOtherReservation(t *testing.T) {
+	a, _, _, first := newCheckSecurityFixture(t, false)
+	root := prepareCheckSecurityRepository(t, a, &first)
+	repo := a.parent.Definition.NodeRepositories[first.Key.Site.Node]
+	repos := map[ports.RepoAlias]ports.Repository{repo.Alias: repo}
+	second := first
+	second.Key.Lease++
+	second.Lease.Event.ID++
+	sealCheckTransfer(t, &second)
+
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		exec := waitingHostCheckExec{running: make(chan struct{}), stopped: make(chan error, 1)}
+		created, publish := make(chan struct{}), make(chan struct{})
+		release := sync.OnceFunc(func() { close(publish) })
+		defer release()
+		h := &NodeHostChecks{Root: root, Lifetime: ctx, Probe: func(context.Context, string) error { return nil },
+			Checks: verification.Checks{Exec: exec, Env: []string{}},
+			afterReservationCreated: func(key hostCheckKey) {
+				if key == second.Key {
+					close(created)
+					<-publish
+				}
+			},
+		}
+		if err := h.start(ctx, repos, first.Key.Site, &first, func() error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-exec.running:
+		case <-time.After(checkHeartbeat / 2):
+			t.Fatal("first check never entered its command")
+		}
+		publication := make(chan error, 1)
+		go func() {
+			publication <- h.start(ctx, repos, second.Key.Site, &second, func() error {
+				select {
+				case <-publish:
+					return contract.Error(ports.ErrInputPending, &second.Key.Task)
+				default:
+					return nil
+				}
+			})
+		}()
+		select {
+		case <-created:
+		case err := <-publication:
+			t.Fatalf("second check did not pause during publication: %v", err)
+		case <-time.After(checkHeartbeat / 2):
+			t.Fatal("second check did not reach its reservation")
+		}
+		select {
+		case err := <-exec.stopped:
+			if err != context.Canceled {
+				t.Fatalf("first check stopped with %v", err)
+			}
+		case <-time.After(checkHeartbeat + time.Second):
+			t.Fatal("first check ran past its heartbeat while the second claim was paused")
+		}
+		release()
+		if err := <-publication; errorCode(err) != ports.ErrInputPending {
+			t.Fatalf("second check published without revalidating: %v", err)
+		}
+	})
+}
+
+func TestHostCheckQueuedPollRevalidatesInputRevision(t *testing.T) {
+	a, _, fence, x := newCheckSecurityFixture(t, false)
+	repo := a.parent.Definition.NodeRepositories[x.Key.Site.Node]
+	h := &NodeHostChecks{Root: t.TempDir()}
+	if err := h.reserve(x); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		pulse := time.Now().Add(-time.Second)
+		job := &hostCheckJob{pulse: pulse, expiry: x.Lease.ExpiresAt}
+		h.jobs = map[hostCheckKey]*hostCheckJob{x.Key: job}
+		go job.watchHeartbeat(ctx, cancel)
+		unlock, err := h.lockCheck(ctx, x.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		release := sync.OnceFunc(unlock)
+		defer release()
+		n := Node{Binding: x.Key.Site, Authority: a, HostChecks: h,
+			Repositories: map[ports.RepoAlias]ports.Repository{repo.Alias: repo}}
+		polled := make(chan error, 1)
+		go func() {
+			_, err := n.HostCheck(ctx, n.Binding, hostCheckRequest{Operation: "poll", Fence: &fence, Key: x.Key})
+			polled <- err
+		}()
+		synctest.Wait()
+		select {
+		case err := <-polled:
+			t.Fatalf("poll completed while renewal was gated: %v", err)
+		default:
+		}
+		appendCheckSecurityInput(t, a, false, x.Key.Task)
+		release()
+		if err := <-polled; errorCode(err) != ports.ErrInputPending || job.pulse != pulse {
+			t.Fatalf("queued poll after input changed: error = %v, pulse = %v, want %v", err, job.pulse, pulse)
+		}
+	})
+}
+
+func TestHostCheckPollRenewalUsesActiveContextAndValidationStart(t *testing.T) {
+	_, _, _, x := newCheckSecurityFixture(t, false)
+	h := &NodeHostChecks{Root: t.TempDir()}
+	if err := h.reserve(x); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		begin := time.Now()
+		job := &hostCheckJob{pulse: begin.Add(-time.Second), expiry: x.Lease.ExpiresAt}
+		h.jobs = map[hostCheckKey]*hostCheckJob{x.Key: job}
+		if _, err := h.poll(ctx, x.Key.Site, x.Key, func(*checkTransferManifest) error {
+			time.Sleep(time.Second)
+			return nil
+		}); err != nil || job.pulse != begin {
+			t.Fatalf("delayed validation: error = %v, pulse = %v, want %v", err, job.pulse, begin)
+		}
+		if _, err := h.poll(ctx, x.Key.Site, x.Key, func(*checkTransferManifest) error {
+			cancel()
+			return nil
+		}); err != context.Canceled || job.pulse != begin {
+			t.Fatalf("canceled validation: error = %v, pulse = %v, want %v", err, job.pulse, begin)
+		}
+	})
 }
 
 func TestHostCheckExtraInputMustMatchReceipt(t *testing.T) {
@@ -602,7 +758,7 @@ func TestHostCheckLatePollDoesNotRenewAndRestartRequiresRecovery(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	h.watchCheckHeartbeat(ctx, cancel, h.jobs[x.Key])
+	h.jobs[x.Key].watchHeartbeat(ctx, cancel)
 	if ctx.Err() == nil {
 		t.Fatal("expired heartbeat allowed checkout preparation to continue")
 	}
@@ -686,34 +842,97 @@ func TestHostCheckRPCNegotiatesBaselineHealthAndStatus(t *testing.T) {
 }
 
 func TestHostCheckRPCSeparatesUnsupportedPeerFromMissingReservation(t *testing.T) {
-	_, _, f, x := newCheckSecurityFixture(t, false)
-	for _, extended := range []bool{false, true} {
-		calls := 0
-		client := RPCClient{Cluster: x.Key.Site.Cluster, Endpoints: map[ports.NodeID]NodeEndpoint{x.Key.Site.Node: {URL: "https://fixture.invalid", Token: "fixture"}},
-			HTTP: &http.Client{Transport: proxyTestRoundTripper(func(r *http.Request) (*http.Response, error) {
-				calls++
-				var q rpcRequest
-				if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
+	a, _, fence, x := newCheckSecurityFixture(t, false)
+	site := x.Key.Site
+	current := RPCHandler{Node: &Node{Binding: site, Authority: a, HostChecks: &NodeHostChecks{Root: t.TempDir()}},
+		ControllerToken: "fixture", AllowedHosts: map[string]bool{"fixture.invalid": true}}
+	client := RPCClient{Cluster: site.Cluster, Endpoints: map[ports.NodeID]NodeEndpoint{
+		site.Node: {URL: "https://fixture.invalid", Token: "fixture"},
+	}, HTTP: &http.Client{Transport: proxyTestRoundTripper(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		current.ServeHTTP(w, r)
+		return w.Result(), nil
+	})}}
+	_, err := client.HostCheck(t.Context(), site, hostCheckRequest{Operation: "poll", Fence: &fence, Key: x.Key})
+	if errorCode(err) != ports.ErrNotFound {
+		t.Fatalf("current listener's missing reservation returned %v", err)
+	}
+}
+
+func TestHostCheckRPCRejectsCandidateListenerWithoutRetryingTransfer(t *testing.T) {
+	for _, rollback := range []bool{false, true} {
+		name := "candidate listener"
+		if rollback {
+			name = "rollback after the fenced probe"
+		}
+		t.Run(name, func(t *testing.T) {
+			a, target, fence, x := newCheckSecurityFixture(t, false)
+			site := x.Key.Site
+			current := RPCHandler{Node: &Node{Binding: site, HostChecks: &NodeHostChecks{}},
+				ControllerToken: "fixture", AllowedHosts: map[string]bool{"fixture.invalid": true}}
+			var operations []string
+			client := RPCClient{Cluster: site.Cluster, Endpoints: map[ports.NodeID]NodeEndpoint{
+				site.Node: {URL: "https://fixture.invalid", Token: "fixture"},
+			}, HTTP: &http.Client{Transport: proxyTestRoundTripper(func(r *http.Request) (*http.Response, error) {
+				raw, err := io.ReadAll(r.Body)
+				if err != nil {
 					t.Fatal(err)
 				}
-				out := envelope.Fail(ports.ErrNotFound, "", nil)
-				headers := http.Header{"Content-Type": {"application/json"}}
-				if extended {
-					headers.Set(nodeCapabilitiesHeader, hostCheckV1)
-					if q.Operation == "host_check_capabilities" {
-						out = envelope.OK(struct{}{})
-					}
+				var q rpcRequest
+				if err := json.Unmarshal(raw, &q); err != nil {
+					t.Fatal(err)
 				}
-				body, err := json.Marshal(rpcResponse{out, RPCVersion, x.Key.Site.Cluster, x.Key.Site.Node, x.Key.Site.Instance})
+				operations = append(operations, q.Operation)
+				if q.Instance != site.Instance {
+					t.Fatalf("unexpected instance %q", q.Instance)
+				}
+				if rollback && len(operations) == 1 {
+					r.Body = io.NopCloser(bytes.NewReader(raw))
+					w := httptest.NewRecorder()
+					current.ServeHTTP(w, r)
+					return w.Result(), nil
+				}
+				// The candidate echoes host-check-v1 even for unknown operations.
+				out := envelope.Fail(ports.ErrNotFound, "", nil)
+				if q.Operation == "host_check_capabilities" {
+					out = envelope.OK(struct{}{})
+				}
+				body, err := json.Marshal(rpcResponse{out, RPCVersion, site.Cluster, site.Node, site.Instance})
+				headers := http.Header{nodeCapabilitiesHeader: {hostCheckV1}}
 				return &http.Response{StatusCode: envelope.HTTPStatus(out), Header: headers, Body: io.NopCloser(bytes.NewReader(body))}, err
 			})}}
-		want, wantCalls := ports.ErrUnsupportedCapability, 1
-		if extended {
-			want, wantCalls = ports.ErrNotFound, 2
-		}
-		if _, err := client.HostCheck(t.Context(), x.Key.Site, hostCheckRequest{Operation: "poll", Fence: &f, Key: x.Key}); errorCode(err) != want || calls != wantCalls {
-			t.Fatalf("extended=%v got %v after %d calls", extended, err, calls)
-		}
+			var pollErr error
+			rpc := hostCheckRPCFunc(func(ctx context.Context, b ports.NodeBinding, req hostCheckRequest) (hostCheckResponse, error) {
+				out := hostCheckResponse{State: ports.HostHandoffClaimed, Key: x.Key, Base: target.Spec.Base}
+				switch req.Operation {
+				case "inspect":
+					return out, nil
+				case "poll":
+					reply, err := client.HostCheck(ctx, b, req)
+					pollErr = err
+					return reply, err
+				case "fail":
+					out.Recovery = req.Recovery
+					return out, nil
+				default:
+					t.Fatalf("unsupported peer triggered %s", req.Operation)
+					return hostCheckResponse{}, nil
+				}
+			})
+			grant := func(ports.PrincipalID, ports.NodeID, ports.RepoAlias) bool { return true }
+			out, err := driveHostCheck(t.Context(), rpc, a.nodes, grant, x.Key.Source, "owner", target, fence)
+			if errorCode(pollErr) != ports.ErrUnsupportedCapability || out.Recovery != ports.ErrUnsupportedCapability ||
+				errorCode(err) != ports.ErrExecutionUnknown {
+				t.Fatalf("poll = %v, recovery = %s, scheduler = %v", pollErr, out.Recovery, err)
+			}
+			want := []string{rpcFencedHostCheckCapabilities}
+			if rollback {
+				want = append(want, rpcFencedHostCheck)
+			}
+			if !slices.Equal(operations, want) {
+				t.Fatalf("sent %v, want %v", operations, want)
+			}
+		})
 	}
 }
 

@@ -31,7 +31,9 @@ const nodeEvidenceHeader = "Ato-Node-Evidence"
 const workerDetailsV1 = "worker-details-v1"
 const nodeCapabilitiesHeader = "Ato-Node-Capabilities"
 const hostCheckV1 = "host-check-v1"
+const fencedHostCheckV1 = "host-check-fenced-v1"
 const rpcFencedHostCheck = "host_check_fenced"
+const rpcFencedHostCheckCapabilities = "host_check_fenced_capabilities"
 
 func requiresFencedHostCheck(operation string) bool {
 	switch operation {
@@ -42,8 +44,14 @@ func requiresFencedHostCheck(operation string) bool {
 	}
 }
 
-func requiresHostCheckOptIn(op string) bool {
-	return op == "host_check" || op == "host_check_capabilities" || op == rpcFencedHostCheck
+func hostCheckResponseCapability(op string) string {
+	switch op {
+	case rpcFencedHostCheck, rpcFencedHostCheckCapabilities:
+		return fencedHostCheckV1
+	case "host_check", "host_check_capabilities":
+		return hostCheckV1
+	}
+	return ""
 }
 
 func hostCheckOptIn(h http.Header) bool {
@@ -146,8 +154,13 @@ func (h RPCHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	extendedChecks := hostCheckOptIn(r.Header)
+	checkCapability := hostCheckResponseCapability(req.Operation)
 	if extendedChecks {
-		w.Header().Set(nodeCapabilitiesHeader, hostCheckV1)
+		capability := hostCheckV1
+		if checkCapability != "" {
+			capability = checkCapability
+		}
+		w.Header().Set(nodeCapabilitiesHeader, capability)
 	}
 	binding := ports.NodeBinding{Cluster: req.Cluster, Node: req.Node, Instance: req.Instance}
 	first := req.Operation == "health" || req.Operation == "validate" || req.Operation == "workflow_validate"
@@ -155,7 +168,7 @@ func (h RPCHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(envelope.FromError(err))
 		return
 	}
-	if requiresHostCheckOptIn(req.Operation) && !extendedChecks {
+	if checkCapability != "" && !extendedChecks {
 		reply(envelope.Fail(ports.ErrUnsupportedCapability, "", nil))
 		return
 	}
@@ -371,7 +384,7 @@ func (h RPCHandler) dispatch(ctx context.Context, b ports.NodeBinding, r rpcRequ
 	switch r.Operation {
 	case "project_capture", "project_environment", "project_environment_receipt", "project_content", "project_cleanup", "project_attachment":
 		return h.projectOperation(ctx, b, r)
-	case "host_check_capabilities":
+	case "host_check_capabilities", rpcFencedHostCheckCapabilities:
 		if _, err := rpcArgs[struct{}](r.Arguments); err != nil {
 			return nil, err
 		}
@@ -547,7 +560,8 @@ func callRPC[T any](c RPCClient, ctx context.Context, b ports.NodeBinding, name 
 	if response.StatusCode != envelope.HTTPStatus(reply.Result) || reply.OK != (reply.Error == nil) || len(reply.Data) == 0 {
 		return out, contract.Error(ports.ErrNodeProtocolError, nil)
 	}
-	if requiresHostCheckOptIn(name) && !hostCheckOptIn(response.Header) {
+	if capability := hostCheckResponseCapability(name); capability != "" &&
+		(len(response.Header.Values(nodeCapabilitiesHeader)) != 1 || response.Header.Get(nodeCapabilitiesHeader) != capability) {
 		return out, contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
 	if reply.OK || name == "workflow_integrate" && reply.Error.Code == ports.ErrDecisionConflict {
@@ -640,11 +654,11 @@ func (c RPCClient) ReadLifecycle(ctx context.Context, b ports.NodeBinding, q por
 
 func (c RPCClient) HostCheck(ctx context.Context, b ports.NodeBinding, req hostCheckRequest) (hostCheckResponse, error) {
 	if requiresFencedHostCheck(req.Operation) {
-		if _, err := callRPC[struct{}](c, ctx, b, "host_check_capabilities", struct{}{}); err != nil {
+		if _, err := callRPC[struct{}](c, ctx, b, rpcFencedHostCheckCapabilities, struct{}{}); err != nil {
 			return hostCheckResponse{}, err
 		}
 		// A listener can roll back after negotiation while keeping its
-		// instance ID. The baseline dispatcher rejects this operation.
+		// instance ID. Require the fenced capability on every response.
 		return callRPC[hostCheckResponse](c, ctx, b, rpcFencedHostCheck, req)
 	}
 	return callRPC[hostCheckResponse](c, ctx, b, "host_check", req)
