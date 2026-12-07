@@ -53,7 +53,7 @@ case "$1/$2" in
         exit 1 ;;
     print/gui/*/vendor\ helper)
         echo third-party >> "$FIXTURE_ROOT/queried"
-        printf 'job = {\n\tpath = %s\n\tprogram = /opt/vendor/helper\n}\n' "$HOME/Library/LaunchAgents/01 third party.plist" ;;
+        printf 'job = {\n\tpath = %s\n\tprogram = /usr/bin/env\n\targuments = {\n\t\t/usr/bin/env\n\t\t-i\n\t\t/bin/echo\n\t\tato\n\t}\n}\n' "$HOME/Library/LaunchAgents/01 third party.plist" ;;
     print/gui/*/vendor.collision)
         echo collision >> "$FIXTURE_ROOT/queried"
         printf 'job = {\n\tprogram = /opt/vendor/helper\n'
@@ -74,7 +74,11 @@ case "$1/$2" in
             path-webhook|recovered-webhook) launcher=ato-webhook ;;
             edited-label-relative|edited-label-no-workdir) launcher=./ato ;;
         esac
+        if [[ $FIXTURE_CASE == volume-gate-env ]]; then
+            printf 'job = {\n\tprogram = /opt/ato_macos_volume_gate.sh\n\targuments = {\n\t\t/opt/ato_macos_volume_gate.sh\n\t\t--\n\t\t/usr/bin/env\n\t\t%s\n\t\tserve\n\t}\n' "$launcher"
+        else
         printf 'job = {\n\tprogram = /usr/bin/env\n\targuments = {\n\t\t/usr/bin/env\n\t\t%s\n\t\tserve\n\t}\n' "$launcher"
+        fi
         if [[ $FIXTURE_CASE == edited-label-relative ]]; then printf '\tworking directory = %s/bin\n' "$FIXTURE_ROOT"; fi
         if [[ $FIXTURE_CASE != unknown ]]; then printf '\tpath = %s\n' "$HOME/Library/LaunchAgents/02 renamed.plist"; fi
         printf '\tenvironment = {\n\t\tPATH => %s/bin:/usr/bin:/bin\n\t}\n\tstate = running\n\tpid = 413\n}\n' "$FIXTURE_ROOT" ;;
@@ -105,7 +109,7 @@ chmod +x "$root/shims/"* "$root/bin/"* "$root/new"
 
 activate() { bash "$repo/packaging/go/activate.sh" "$root/new" "$root/new" "$root/bin"; }
 
-for scenario in loaded unknown path-ato path-webhook recovered-ato recovered-webhook edited-label \
+for scenario in loaded volume-gate-env unknown path-ato path-webhook recovered-ato recovered-webhook edited-label \
     edited-label-relative edited-label-no-workdir \
     recovered-vendor-missing recovered-vendor-relative recovered-vendor-same-origin recovered-vendor-hardlink \
     recovered-two-ato; do
@@ -115,7 +119,7 @@ for scenario in loaded unknown path-ato path-webhook recovered-ato recovered-web
         exit 1
     fi
     case $scenario in
-        loaded) grep -F 'loaded actual.ato uses this launcher' "$root/result" ;;
+        loaded|volume-gate-env) grep -F 'loaded actual.ato uses this launcher' "$root/result" ;;
         edited-label|edited-label-relative) grep -F 'now declares edited.ato' "$root/result" ;;
         recovered-vendor-*)
             grep -F 'loaded actual.ato uses this launcher' "$root/result" | grep -F 'now declares vendor.collision'

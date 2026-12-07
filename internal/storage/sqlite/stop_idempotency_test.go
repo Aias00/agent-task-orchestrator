@@ -8,6 +8,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	driver "modernc.org/sqlite"
 )
 
 type stopLedger struct {
@@ -180,8 +181,49 @@ func TestReadStopRecoveryTargetTracksVerificationExit(t *testing.T) {
 	if err := f.SettleStop(f.ctx, req, ports.ProcessExited); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := f.writer.ExecContext(f.ctx, `WITH RECURSIVE retained(n) AS (
+		VALUES(1) UNION ALL SELECT n+1 FROM retained WHERE n<20000
+	) INSERT INTO events(task_id,run_id,kind,detail_json,created_at)
+		SELECT ?,?,'stop_observed','{"state":"blocked"}',1 FROM retained`, req.TaskID, *req.ExpectedRun); err != nil {
+		t.Fatal(err)
+	}
+	// Count SQLite page accesses, including cache hits, so warm pages
+	// cannot hide a scan. Use one reader connection for all samples.
+	f.reader.SetMaxOpenConns(1)
+	pagesRead := func() int {
+		t.Helper()
+		conn, err := f.reader.Conn(f.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		var pages int
+		if err := conn.Raw(func(raw any) error {
+			status := raw.(driver.DBStatus)
+			for _, op := range []driver.DBStatusOp{driver.DBStatusCacheHit, driver.DBStatusCacheMiss} {
+				count, _, err := status.Status(op, false)
+				if err != nil {
+					return err
+				}
+				pages += count
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return pages
+	}
 	if _, _, pending, err := f.ReadStopRecoveryTarget(f.ctx, req.TaskID); err != nil || !pending {
 		t.Fatalf("open verification dispatch: pending = %t, err = %v", pending, err)
+	}
+	for range 3 {
+		before := pagesRead()
+		if _, _, pending, err := f.ReadStopRecoveryTarget(f.ctx, req.TaskID); err != nil || !pending {
+			t.Fatalf("unchanged verification dispatch: pending = %t, err = %v", pending, err)
+		}
+		if accesses := pagesRead() - before; accesses > 128 {
+			t.Fatalf("unchanged verification dispatch accessed %d SQLite pages", accesses)
+		}
 	}
 	before := readStopLedger(t, f)
 	if err := f.SettleVerificationExit(f.ctx, ports.VerificationExit{

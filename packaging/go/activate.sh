@@ -193,6 +193,21 @@ loaded_launcher() {
     args=$(agent_arguments "$1")
     command="$program"$'\n'"$args"
     uses_launcher "$command" && return 0
+    if [[ $program == /usr/bin/env ]]; then
+        # launchctl prints argv[0] first. Locate the utility without evaluating
+        # shell text or treating the utility's ordinary arguments as commands.
+        local first=1
+        while IFS= read -r arg; do
+            if (( first )); then first=0; continue; fi
+            case $arg in
+                -i|--ignore-environment|--) continue ;;
+                [a-zA-Z_]*=*) [[ ${arg%%=*} =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || return 2; continue ;;
+                -*|'') return 2 ;;
+                */env|*/ato_macos_volume_gate.sh|*/sh|*/bash|*/zsh) break ;;
+                *) command=$arg; break ;;
+            esac
+        done <<< "$args"
+    fi
     workdir=$(agent_field "$1" 'working directory')
     while IFS= read -r arg; do
         case $arg in
