@@ -274,8 +274,10 @@ func (r *execution) executeHostHandoff(ctx context.Context, h ports.HostCheckHan
 		}
 	}
 	report, err := site.ExecuteHandoff(ctx, ref, lease, hooks)
-	localStopped := r.binding.Task.Kind == ports.StandaloneTask && r.binding.Task.Node == nil &&
-		(r.shutdown != nil && r.shutdown.Err() != nil || ctx.Err() != nil || codeOf(err, "") == ports.ErrStopped)
+	leaseExpired := err != nil && !time.Now().Before(lease.ExpiresAt)
+	local := r.binding.Task.Kind == ports.StandaloneTask && r.binding.Task.Node == nil
+	localStopped := local &&
+		(r.shutdown != nil && r.shutdown.Err() != nil || ctx.Err() != nil || codeOf(err, "") == ports.ErrStopped || leaseExpired)
 	if group != nil {
 		// A stop or failed dispatch can close the gate before the regular
 		// reaper runs. Use the same PID-birth and process-group checks.
@@ -299,7 +301,11 @@ func (r *execution) executeHostHandoff(ctx context.Context, h ports.HostCheckHan
 	if err != nil {
 		return ports.HostCheckReceipt{}, err
 	}
-	return tx.RecordHostCheckReceipt(ctx, actor, ref, report)
+	receipt, err := tx.RecordHostCheckReceipt(ctx, actor, ref, report)
+	if err != nil && local && !time.Now().Before(lease.ExpiresAt) {
+		return ports.HostCheckReceipt{}, errors.Join(err, r.settleLocalHostCheckStop(ctx, ports.ProcessExited))
+	}
+	return receipt, err
 }
 
 func (r *execution) settleLocalHostCheckStop(ctx context.Context, disposition ports.ProcessDisposition) error {

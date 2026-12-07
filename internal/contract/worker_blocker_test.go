@@ -63,7 +63,9 @@ func TestWorkerBlockerValidation(t *testing.T) {
 		"cluster token assignment":    strings.Replace(valid, "Read internal/upstream.go", "Logged export ATO_CLUSTER_FIXTURE_NODE=w5F4Ts9qP8rZ2mY6sD3kL1XcV7nJ0uHb", 1),
 		"quoted cluster token key":    header + `,"next_step":"Logged \"ATO_CLUSTER_FIXTURE_NODE\": \"fixture-opaque-value\""}`,
 		"quoted secret":               header + `,"next_step":"Look up api_key = \"fixture credential\""}`,
-		"bearer value":                header + `,"missing":["Saw bearer fixture-012345678901"]}`,
+		"short bearer value":          header + `,"missing":["Saw bearer fixture-value"]}`,
+		"short padded bearer value":   header + `,"missing":["Saw bearer YWJjZA=="]}`,
+		"long bearer value":           header + `,"missing":["Saw bearer fixture-012345678901"]}`,
 		"basic header":                header + `,"missing":["Saw Authorization: Basic Zml4dHVyZTpwYXNz"]}`,
 		"quoted header":               header + `,"next_step":"Inspect \"Proxy-Authorization\": \"Digest username=fixture\""}`,
 		"logged header":               header + ",\"next_step\":\"Logged Authorization=`Basic Zml4dHVyZTpwYXNz`\"}",
@@ -96,12 +98,26 @@ func TestWorkerBlockerValidation(t *testing.T) {
 			}
 		})
 	}
-	complete := strings.Replace(strings.TrimSuffix(legacy, "}")+`,"blocker_details":`+valid+"}", "blocked", "completed", 1)
-	if got, err := ValidateWorkerResult([]byte(complete)); err != nil || got.Status != ports.WorkerCompleted || got.BlockerDetails != nil {
-		t.Fatalf("completed result = %+v, %v", got, err)
+	for _, details := range []string{valid, invalid["private prose"], sensitive["include flag"]} {
+		complete := strings.Replace(strings.TrimSuffix(legacy, "}")+`,"blocker_details":`+details+"}", "blocked", "completed", 1)
+		if got, err := ValidateWorkerResult([]byte(complete)); err != nil || !got.Reported ||
+			got.Status != ports.WorkerCompleted || got.Summary != "fixture" || got.BlockerDetails != nil {
+			t.Fatalf("completed result = %+v, %v", got, err)
+		}
 	}
-	if got, err := ValidateWorkerResult([]byte(strings.Replace(legacy, "legacy action", "Authorization: Bearer short", 1))); err == nil || got.Reported {
-		t.Fatalf("sensitive top-level text was not rejected: %+v, %v", got, err)
+	for _, name := range []string{"basic header", "cookie header", "bare GitLab PAT"} {
+		complete := strings.Replace(strings.TrimSuffix(legacy, "}")+`,"blocker_details":`+sensitive[name]+"}", "blocked", "completed", 1)
+		if got, err := ValidateWorkerResult([]byte(complete)); err == nil || got.Reported {
+			t.Fatalf("completed receipt containing %s was accepted", name)
+		}
+	}
+	for _, status := range []string{"blocked", "completed"} {
+		doc := strings.Replace(legacy, "blocked", status, 1)
+		for _, value := range []string{"Authorization: Bearer short", "Compiler used -I/Users/fixture/include"} {
+			if got, err := ValidateWorkerResult([]byte(strings.Replace(doc, "legacy action", value, 1))); err == nil || got.Reported {
+				t.Fatalf("sensitive top-level text was not rejected: %+v, %v", got, err)
+			}
+		}
 	}
 }
 

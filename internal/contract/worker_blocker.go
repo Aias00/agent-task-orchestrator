@@ -133,17 +133,23 @@ func blockerLabelOK(s string) bool {
 // Inspect decoded strings before validating the optional structure so a
 // malformed field cannot hide a credential or absolute compiler argument.
 func containsSensitiveWorkerText(value any) bool {
+	return workerTextMatches(value, func(s string) bool {
+		return credential.Contains(s) || privateCompilerPath.MatchString(s)
+	})
+}
+
+func workerTextMatches(value any, matches func(string) bool) bool {
 	switch value := value.(type) {
 	case string:
-		return credential.Contains(value) || privateCompilerPath.MatchString(value)
+		return matches(value)
 	case object:
 		for key, field := range value {
-			if containsSensitiveWorkerText(key) || containsSensitiveWorkerText(field) {
+			if matches(key) || workerTextMatches(field, matches) {
 				return true
 			}
 		}
 	case []any:
-		return slices.ContainsFunc(value, containsSensitiveWorkerText)
+		return slices.ContainsFunc(value, func(field any) bool { return workerTextMatches(field, matches) })
 	}
 	return false
 }

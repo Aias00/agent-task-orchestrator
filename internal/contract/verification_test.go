@@ -26,6 +26,60 @@ func TestIdentifyCheckFailureNormalizesPackageErrors(t *testing.T) {
 	}
 }
 
+func TestIdentifyCheckFailureKeepsMixedPackageDiagnostics(t *testing.T) {
+	identify := func(lines ...string) ports.CheckDiagnostic {
+		var d ports.CheckDiagnostic
+		IdentifyCheckFailure(&d, strings.Join(lines, "\n"), "", "")
+		return d
+	}
+	const (
+		buildHeader = "# example.org/compiler"
+		compiler    = "file.go:12:3: undefined: fixture"
+		setup       = "go: dependency unavailable"
+		setupStatus = "FAIL example.org/setup [setup failed]"
+	)
+	first := identify(buildHeader, compiler, setup, setupStatus, "ok\texample.org/passing\t0.120s")
+	reordered := identify(setupStatus, "ok\texample.org/passing\t(cached)", setup, buildHeader,
+		"file.go:42:17: undefined: fixture", setup, setupStatus)
+	changed := identify(buildHeader, compiler, "go: ambiguous dependency", setupStatus)
+	if first.OutputSHA256 == "" || first.OutputSHA256 != reordered.OutputSHA256 || first.OutputSHA256 == changed.OutputSHA256 ||
+		!slices.Equal(first.FailureIDs, []string{"package:example.org/compiler", "package:example.org/setup"}) ||
+		!slices.Equal(first.FailureIDs, reordered.FailureIDs) || !slices.Equal(first.FailureIDs, changed.FailureIDs) {
+		t.Fatalf("mixed diagnostics: original %+v, reordered %+v, changed %+v", first, reordered, changed)
+	}
+}
+
+func TestIdentifyCheckFailureHashesGoJSONDiagnostics(t *testing.T) {
+	for _, action := range []string{"output", "build-output"} {
+		t.Run(action, func(t *testing.T) {
+			identify := func(diagnostic, elapsed, passing string, line int) ports.CheckDiagnostic {
+				t.Helper()
+				build := ""
+				if action == "build-output" {
+					build = fmt.Sprintf(`{"Action":"build-output","ImportPath":"example.org/fixture [example.org/fixture.test]","Output":"file.go:%d: %s\n"}`+"\n"+
+						`{"Action":"build-fail","ImportPath":"example.org/fixture [example.org/fixture.test]"}`+"\n", line, diagnostic)
+					diagnostic = "setup failed"
+				}
+				output := build + fmt.Sprintf(`{"Action":"output","Package":"example.org/other","Output":%q}
+{"Action":"pass","Package":"example.org/other","Elapsed":%s}
+{"Action":"output","Package":"example.org/fixture","Output":"file.go:%d: %s\n"}
+{"Action":"fail","Package":"example.org/fixture","Elapsed":%s}`, passing, elapsed, line, diagnostic, elapsed)
+				var d ports.CheckDiagnostic
+				IdentifyCheckFailure(&d, output, "", "")
+				return d
+			}
+			first := identify("dependency unavailable", "0.013", "passing output", 17)
+			second := identify("dependency unavailable", "1.54", "different passing output", 43)
+			changed := identify("ambiguous dependency", "1.54", "different passing output", 43)
+			if first.OutputSHA256 == "" || first.OutputSHA256 != second.OutputSHA256 || second.OutputSHA256 == changed.OutputSHA256 ||
+				!slices.Equal(first.FailureIDs, []string{"package:example.org/fixture"}) ||
+				!slices.Equal(first.FailureIDs, changed.FailureIDs) {
+				t.Fatalf("original %+v, timing changed %+v, diagnostic changed %+v", first, second, changed)
+			}
+		})
+	}
+}
+
 func TestIdentifyCheckFailureRequiresGoOutputEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name, output string
@@ -67,7 +121,7 @@ func TestIdentifyCheckFailureSortsUniqueItemsBeforeLimit(t *testing.T) {
 		t.Fatal("failure IDs changed with ordering or duplication")
 	}
 	header := []string{"# example.org/fixture"}
-	expected := identify(append(slices.Clone(header), diagnostics[:256]...))
+	expected := identify(append(slices.Clone(header), diagnostics[:255]...))
 	slices.Reverse(diagnostics)
 	got := identify(append(append(slices.Clone(header), diagnostics...), diagnostics...))
 	if got.OutputSHA256 == "" || got.OutputSHA256 != expected.OutputSHA256 {

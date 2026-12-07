@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/credential"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"golang.org/x/text/cases"
 )
@@ -57,10 +58,18 @@ func ValidateWorkerResult(doc ports.JSONDocument) (ports.WorkerResult, error) {
 	if !hasFields(raw, []string{"status", "summary", "blocker", "next_step"}, []string{"acceptance_suggestions", "blocker_details"}) {
 		return out, Error(ports.ErrInvalidEvidence, nil)
 	}
+	status, _ := raw["status"].(string)
+	// Completed outcomes never consume blocker details. Continue screening
+	// their credentials, but ignore compiler paths in the discarded field.
+	if status == string(ports.WorkerCompleted) {
+		if workerTextMatches(raw["blocker_details"], credential.Contains) {
+			return out, Error(ports.ErrInvalidEvidence, nil)
+		}
+		delete(raw, "blocker_details")
+	}
 	if containsSensitiveWorkerText(raw) {
 		return out, Error(ports.ErrInvalidEvidence, nil)
 	}
-	status, _ := raw["status"].(string)
 	summary, summaryOK := raw["summary"].(string)
 	blocker, blockerOK := raw["blocker"].(string)
 	next, nextOK := raw["next_step"].(string)
@@ -78,8 +87,7 @@ func ValidateWorkerResult(doc ports.JSONDocument) (ports.WorkerResult, error) {
 		}
 	}
 	result := ports.WorkerResult{AcceptanceSuggestions: suggestions, Status: ports.WorkerStatus(status), Summary: summary, Blocker: blocker, NextStep: next, Reported: true}
-	if details := raw["blocker_details"]; details != nil && (result.Status == ports.WorkerBlocked || result.Status == ports.WorkerNeedsInput) {
-		// Malformed optional details do not invalidate the worker outcome.
+	if details := raw["blocker_details"]; details != nil {
 		result.BlockerDetails, _ = workerBlockerDetails(details)
 	}
 	return result, nil

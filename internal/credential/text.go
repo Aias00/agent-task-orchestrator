@@ -18,6 +18,11 @@ const (
 var dshKeyEnvName = regexp.MustCompile(`^` + dshKeyEnvNamePattern + `$`)
 var token = regexp.MustCompile(`(?i)\b(?:sk-[a-z0-9_-]{16,}|gh[pousr]_[a-z0-9]{16,}|github_pat_[a-z0-9_]{16,}|glpat-[a-z0-9_-]{20,}|bearer\s+` + bearerValuePattern + `|eyJ[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]{8,})`)
 var bareBearer = regexp.MustCompile(`(?i)\bbearer\s+[a-z0-9._~+/=-]+`)
+
+// Short bare values need an opaque token shape to distinguish them from
+// prose such as "bearer token missing". Explicit headers are checked separately.
+var opaqueBearer = regexp.MustCompile(`(?i)(\bbearer[ \t]+)(?:` + bearerValuePattern +
+	`|[a-z0-9+/]+={1,2}|[a-z0-9]+[._~+/=-][a-z0-9][a-z0-9._~+/=-]*|[a-z0-9]*[0-9][a-z0-9._~+/=-]*)`)
 var assignment = regexp.MustCompile(`(?i)(\b(?:proxy-)?authorization["'\x60]?\s*[:=]\s*["'\x60]?bearer\s+|(?:\b(?:` +
 	ServerTokenEnvNamePattern + `|` + ClusterSecretEnvNamePattern + `|` + dshKeyEnvNamePattern + `|` + FeishuEncryptKeyEnvName + `)` +
 	`|api[_-]?key|token|password|secret)["'\x60]?\s*[:=]\s*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\x60[^\x60]*\x60|[^\s,;"']+)`)
@@ -28,7 +33,7 @@ func IsDSHKeyEnvName(name string) bool {
 }
 
 func Contains(s string) bool {
-	return token.MatchString(s) || assignment.MatchString(s) || credentialHeader.MatchString(s)
+	return token.MatchString(s) || opaqueBearer.MatchString(s) || assignment.MatchString(s) || credentialHeader.MatchString(s)
 }
 
 func RedactTokens(data []byte, replacement string) []byte {
@@ -41,7 +46,7 @@ func RedactAssignments(s string) string {
 	// diagnostic nouns, while explicit Authorization headers were handled above.
 	return bareBearer.ReplaceAllStringFunc(s, func(match string) string {
 		value := strings.Fields(match)[1]
-		switch strings.ToLower(value) {
+		switch strings.TrimRight(strings.ToLower(value), ".") {
 		case "token", "tokens", "credential", "credentials", "authentication", "authorization":
 			return match
 		}

@@ -15,6 +15,7 @@ var (
 	goFailedPackage     = regexp.MustCompile(`^FAIL\s+([^\s\[]+)(?:\s|$)`)
 	goBuildPackage      = regexp.MustCompile(`^# ([^\s]+)( \[[^\s]+\])?$`)
 	goCompilerLocation  = regexp.MustCompile(`\.go:[0-9]+(?::[0-9]+)?:`)
+	goPassedPackage     = regexp.MustCompile(`^(?:ok|\?)[ \t]+[^\s]+[ \t]+(?:[0-9]+(?:\.[0-9]+)?s|\(cached\)|\[no test files\])$`)
 	failureName         = regexp.MustCompile(`^[\pL\pN_./~@%+,:= <>-]{1,256}$`)
 	unstableFailureText = []struct {
 		pattern     *regexp.Regexp
@@ -30,6 +31,49 @@ var (
 	}
 )
 
+type goCheckEvent struct {
+	action, pkg, test, output string
+}
+
+func readGoCheckEvent(line string) (goCheckEvent, bool) {
+	var fields map[string]json.RawMessage
+	if !strings.HasPrefix(strings.TrimSpace(line), "{") || json.Unmarshal([]byte(line), &fields) != nil {
+		return goCheckEvent{}, false
+	}
+	// Map keys remain case-sensitive, unlike JSON decoding into a struct.
+	var event goCheckEvent
+	if json.Unmarshal(fields["Action"], &event.action) != nil {
+		return goCheckEvent{}, false
+	}
+	key := "Package"
+	switch event.action {
+	case "build-output", "build-fail":
+		key = "ImportPath"
+	case "start", "run", "pause", "cont", "pass", "bench", "fail", "output", "skip":
+	default:
+		return goCheckEvent{}, false
+	}
+	if json.Unmarshal(fields[key], &event.pkg) != nil {
+		return goCheckEvent{}, false
+	}
+	if key == "ImportPath" {
+		// Build events may identify a test variant as "pkg [pkg.test]".
+		if match := goBuildPackage.FindStringSubmatch("# " + event.pkg); match != nil {
+			event.pkg = match[1]
+		}
+	}
+	if !failureName.MatchString(event.pkg) {
+		return goCheckEvent{}, false
+	}
+	_ = json.Unmarshal(fields["Test"], &event.test)
+	if event.action == "output" || event.action == "build-output" {
+		if json.Unmarshal(fields["Output"], &event.output) != nil {
+			return goCheckEvent{}, false
+		}
+	}
+	return event, true
+}
+
 // IdentifyCheckFailure receives only redacted output from the failed invocation.
 // Native Go events take precedence over text summaries of the same invocation.
 func IdentifyCheckFailure(d *ports.CheckDiagnostic, output, cwd, temp string) {
@@ -41,40 +85,28 @@ func IdentifyCheckFailure(d *ports.CheckDiagnostic, output, cwd, temp string) {
 		}
 	}
 	hasTest := false
-	for line := range strings.SplitSeq(output, "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "{") {
+	events := make(map[int]goCheckEvent)
+	lines := strings.Split(output, "\n")
+	for i, line := range lines {
+		event, ok := readGoCheckEvent(line)
+		if !ok {
 			continue
 		}
-		// Go's event keys are case-sensitive. Struct decoding also accepts
-		// lowercase keys, which can misidentify unrelated JSON as Go output.
-		var event map[string]json.RawMessage
-		if json.Unmarshal([]byte(line), &event) != nil {
-			continue
-		}
-		var action, pkg, test string
-		if json.Unmarshal(event["Action"], &action) != nil {
-			continue
-		}
-		switch action {
+		events[i] = event
+		switch event.action {
 		case "fail":
-			if json.Unmarshal(event["Package"], &pkg) != nil || !failureName.MatchString(pkg) {
-				continue
-			}
-			add("package", pkg)
-			if json.Unmarshal(event["Test"], &test) == nil && test != "" && failureName.MatchString(pkg+"/"+test) {
-				add("test", pkg+"/"+test)
+			add("package", event.pkg)
+			if test := event.pkg + "/" + event.test; event.test != "" && failureName.MatchString(test) {
+				add("test", test)
 				hasTest = true
 			}
 		case "build-fail":
-			if json.Unmarshal(event["ImportPath"], &pkg) == nil {
-				add("package", pkg)
-			}
+			add("package", event.pkg)
 		}
 	}
 	if len(names) == 0 {
 		var buildPackage string
-		for line := range strings.SplitSeq(output, "\n") {
+		for _, line := range lines {
 			if buildPackage != "" && goCompilerLocation.MatchString(line) {
 				add("package", buildPackage)
 			}
@@ -110,18 +142,27 @@ func IdentifyCheckFailure(d *ports.CheckDiagnostic, output, cwd, temp string) {
 		return
 	}
 	if len(d.FailureIDs) != 0 {
-		// Distinct compiler errors in the same package should have distinct
-		// fingerprints. Source line shifts do not change the diagnostic.
+		// Keep compiler and setup diagnostics from the same invocation.
+		// Source line shifts and passing package summaries are incidental.
 		var diagnostics []string
-		for line := range strings.SplitSeq(output, "\n") {
-			if goCompilerLocation.MatchString(line) {
-				line = goCompilerLocation.ReplaceAllString(line, ".go:")
-				diagnostics = append(diagnostics, normalizedFailureText(line, cwd, temp))
+		for i, line := range lines {
+			if event, ok := events[i]; ok {
+				if _, failed := names["package:"+event.pkg]; !failed {
+					continue
+				}
+				switch event.action {
+				case "fail", "build-fail":
+					line = event.action + " " + event.pkg
+				default:
+					line = event.output
+				}
 			}
-		}
-		if len(diagnostics) == 0 {
-			for line := range strings.SplitSeq(output, "\n") {
-				if normalized := normalizedFailureText(line, cwd, temp); normalized != "" {
+			for part := range strings.SplitSeq(line, "\n") {
+				if goPassedPackage.MatchString(strings.TrimSpace(part)) {
+					continue
+				}
+				part = goCompilerLocation.ReplaceAllString(part, ".go:")
+				if normalized := normalizedFailureText(part, cwd, temp); normalized != "" {
 					diagnostics = append(diagnostics, normalized)
 				}
 			}

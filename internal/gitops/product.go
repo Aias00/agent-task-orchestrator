@@ -176,10 +176,6 @@ func headEnv(ctx context.Context, wt ports.Worktree) (string, []string, error) {
 	return head, env, err
 }
 
-func fingerprint(ctx context.Context, root string, links []string) (string, error) {
-	return fingerprintWithLimit(ctx, ports.Worktree{Path: root}, links, -1, "")
-}
-
 func fingerprintWithLimit(ctx context.Context, wt ports.Worktree, links []string, limit int64, attemptGitDir string) (string, error) {
 	root := wt.Path
 	fileLimit := limit
@@ -220,7 +216,7 @@ func fingerprintWithLimit(ctx context.Context, wt ports.Worktree, links []string
 			gitlinks[name] = ""
 		}
 	}
-	fd, err := worktreeFD(root)
+	fd, err := openAbsoluteDirectory(root)
 	if err != nil {
 		return "", err
 	}
@@ -255,24 +251,12 @@ func fingerprintWithLimit(ctx context.Context, wt ports.Worktree, links []string
 			rows = append(rows, []any{name, "file", uint32(file.stat.Mode) & 07777, sha(file.data)})
 		case file.kind == unix.S_IFDIR && gitlinks[name] != "":
 			var submodule any
-			if attemptGitDir != "" {
-				gitlink, err := observedGitlink(ctx, fd, wt, attemptGitDir, name, file.stat, gitlinks[name])
-				if err != nil {
-					return "", err
-				}
-				if gitlink.head != "" {
-					submodule = gitlink.head
-				}
-			} else {
-				dir := filepath.Join(root, name)
-				if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
-					submodule, err = gitText(ctx, dir, env, "rev-parse", "--verify", "HEAD")
-					if err != nil {
-						return "", err
-					}
-				} else if !errors.Is(err, os.ErrNotExist) {
-					return "", err
-				}
+			gitlink, err := observedGitlink(ctx, fd, wt, attemptGitDir, name, file.stat, gitlinks[name])
+			if err != nil {
+				return "", err
+			}
+			if gitlink.head != "" {
+				submodule = gitlink.head
 			}
 			rows = append(rows, []any{name, "gitlink", submodule})
 		default:
@@ -671,7 +655,8 @@ func gitlinkHEAD(dir, common int) (string, error) {
 }
 
 func (r *Repository) Snapshot(ctx context.Context, wt ports.Worktree) (ports.Product, error) {
-	if _, err := r.Verify(ctx, wt); err != nil {
+	_, gitDir, err := r.verifyLinkedWorktree(ctx, wt)
+	if err != nil {
 		return ports.Product{}, err
 	}
 	spec, err := r.policy(ctx, wt)
@@ -684,7 +669,7 @@ func (r *Repository) Snapshot(ctx context.Context, wt ports.Worktree) (ports.Pro
 		product.ID = raw.id
 		return product, err
 	}
-	current, err := fingerprint(ctx, wt.Path, spec.SharedEnvironmentLinks)
+	current, err := fingerprintWithLimit(ctx, wt, spec.SharedEnvironmentLinks, -1, gitDir)
 	if err != nil {
 		return ports.Product{}, err
 	}
@@ -765,14 +750,15 @@ func (r *Repository) MatchingHeadTree(ctx context.Context, wt ports.Worktree) (p
 }
 
 func (r *Repository) MutationFingerprint(ctx context.Context, wt ports.Worktree) (ports.SHA256, error) {
-	if _, err := r.Verify(ctx, wt); err != nil {
+	_, gitDir, err := r.verifyLinkedWorktree(ctx, wt)
+	if err != nil {
 		return "", err
 	}
 	spec, err := r.policy(ctx, wt)
 	if err != nil {
 		return "", err
 	}
-	digest, err := fingerprint(ctx, wt.Path, spec.SharedEnvironmentLinks)
+	digest, err := fingerprintWithLimit(ctx, wt, spec.SharedEnvironmentLinks, -1, gitDir)
 	return ports.SHA256(digest), err
 }
 

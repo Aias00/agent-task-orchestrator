@@ -3,10 +3,12 @@ package runtime
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/verification"
 )
 
 type shutdownCheckLedger struct {
@@ -17,6 +19,10 @@ type shutdownCheckLedger struct {
 
 func (l *shutdownCheckLedger) ClaimHostCheckHandoff(context.Context, ports.HostCheckActor, ports.HostCheckHandoffRef, ports.HostCheckClaim) (ports.HostCheckLease, bool, error) {
 	return l.lease, true, nil
+}
+
+func (l *shutdownCheckLedger) ReadHostCheckHandoff(context.Context, ports.HostCheckHandoffRef) (ports.HostCheckHandoff, error) {
+	return ports.HostCheckHandoff{State: ports.HostHandoffClaimed, Leases: []ports.HostCheckLease{l.lease}}, nil
 }
 
 func (l *shutdownCheckLedger) RecordHostCheckProcess(_ context.Context, _ ports.HostCheckActor, _ ports.HostCheckHandoffRef, lease ports.EventID, child ports.ProcessIdentity, reaped bool) error {
@@ -123,5 +129,59 @@ func TestLocalInterruptedHostCheckRequiresCleanupWhenIdentityUnverified(t *testi
 	err := r.recoverLocalHostCheck(t.Context(), handoff)
 	if codeOf(err, "") != ports.ErrCleanupBlocked || runs.disposition != ports.ProcessUnknown {
 		t.Fatalf("uncertain cleanup settled as %q, error=%v", runs.disposition, err)
+	}
+}
+
+type deadlineCheckExecutor struct {
+	ports.Exec
+	run func(context.Context, ports.ExecHooks) error
+}
+
+func (e deadlineCheckExecutor) Run(ctx context.Context, _ ports.ExecRequest, hooks ports.ExecHooks) (ports.ProcessResult, error) {
+	return ports.ProcessResult{}, e.run(ctx, hooks)
+}
+
+func TestLocalClaimedHostCheckExpirySettlesAfterReap(t *testing.T) {
+	ctx := t.Context()
+	id, run := ports.TaskID("task-fixture"), ports.RunID("run-fixture")
+	actor := ports.HostCheckActor{Identity: ports.HostCheckIdentity{Node: ports.NodeBinding{Instance: "fixture"}}}
+	lease := ports.HostCheckLease{Event: ports.EventRef{ID: 3}, ExpiresAt: time.Now().Add(250 * time.Millisecond)}
+	ledger := &shutdownCheckLedger{lease: lease}
+	runs := &shutdownCheckRuns{task: id, run: run}
+	r := execution{engine: &Executor{Runs: runs, HostCheckHandoffs: ledger, Rows: interruptedCheckRows{
+		run: ports.RunRecord{State: ports.RunSettled},
+	}}, stage: "host_check_handoff", shutdown: ctx,
+		binding: ports.RunBinding{Task: ports.TaskBinding{ID: id, Kind: ports.StandaloneTask}, RunID: run}}
+	head := ports.GitOID(strings.Repeat("a", 40))
+	digest := ports.SHA256(strings.Repeat("b", 64))
+	handoff := ports.HostCheckHandoff{Open: &ports.EventRef{ID: 2, TaskID: id}, Plan: &ports.HostCheckPlan{
+		Offer: ports.HostCheckRequirement{Executor: actor.Identity}, Candidate: ports.HostCheckCandidate{Base: head, SourceSHA: digest},
+		Commands: []ports.HostCheckCommand{{Criterion: "fixture", Argv: []string{"unused"}}},
+	}}
+	group := ports.ProcessGroup{PGID: 42, Leader: ports.ProcessIdentity{PID: 42, Birth: "fixture"}}
+	checks := verification.Checks{
+		Products: &publicationProductFixture{product: ports.Product{Base: head, ID: ports.ProductID("product-" + string(digest))}},
+		Exec: deadlineCheckExecutor{run: func(checkCtx context.Context, hooks ports.ExecHooks) error {
+			if err := hooks.Started(group); err != nil {
+				return err
+			}
+			<-checkCtx.Done()
+			hooks.Reaped(checkCtx, group.Leader, false)
+			if runs.requested {
+				t.Fatal("expiry settlement preceded cleanup")
+			}
+			return checkCtx.Err()
+		}},
+	}
+	site := shutdownCheckSite{run: func(ctx context.Context, hooks ports.ExecHooks) error {
+		_, err := checks.ExecuteFrozenHostCheck(ctx, handoff, lease, ports.Worktree{Base: head}, hooks)
+		return err
+	}}
+	_, err := r.executeHostHandoff(ctx, handoff, site, actor, ports.HostCheckProbe{})
+	if ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) || !ledger.recorded || !ledger.reaped || !runs.requested {
+		t.Fatalf("lease expiry: recorded=%v, reaped=%v, stop=%v, context=%v, error=%v", ledger.recorded, ledger.reaped, runs.requested, ctx.Err(), err)
+	}
+	if err := r.finishStop(ctx); err != nil || runs.disposition != ports.ProcessExited {
+		t.Fatalf("expiry settlement = %q, error=%v", runs.disposition, err)
 	}
 }
