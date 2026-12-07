@@ -208,9 +208,15 @@ func TestAttemptSnapshotReadsAbsorbedGitlink(t *testing.T) {
 	if want := "160000 commit " + observed + "\t" + module; err != nil || got != want {
 		t.Fatalf("snapshot gitlink = %q, %v, want %q", got, err, want)
 	}
-	// The original HEAD^{commit} lookup also peels a tag that names a commit.
-	run(checkout, nil, "tag", "-am", "fixture tag", "observed")
+	// The loose tag's target is in a pack that has not yet been added to
+	// the private object view. Resolving it requires reading the tag header.
+	message := filepath.Join(t.TempDir(), "annotation")
+	writeGitlinkFixture(t, message, strings.Repeat("fixture annotation\n", 8192))
+	run(checkout, nil, "tag", "-a", "-F", message, "observed")
 	tag := run(checkout, nil, "rev-parse", "refs/tags/observed")
+	if _, err := os.Stat(filepath.Join(gitdir, "objects", tag[:2], tag[2:])); err != nil {
+		t.Fatalf("fixture tag is not loose: %v", err)
+	}
 	writeGitlinkFixture(t, filepath.Join(gitdir, "HEAD"), tag+"\n")
 	product, err := repo.Snapshot(ctx, wt)
 	if err != nil {

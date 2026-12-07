@@ -126,7 +126,8 @@ func filterEnvironment(env, credentialNames, credentialValues []string, provider
 		if value != "" && strings.HasPrefix(key, "ATO_SERVER_TOKEN_") {
 			embeddedSecrets = append(embeddedSecrets, value)
 		}
-		if value != "" && (names[key] || provider && strings.HasPrefix(key, "ATO_DSH_PROVIDER_")) {
+		if value != "" && (names[key] || strings.HasPrefix(key, "ATO_CLUSTER_") ||
+			provider && strings.HasPrefix(key, "ATO_DSH_PROVIDER_")) {
 			values[value] = true
 			if len(value) >= 8 {
 				embeddedSecrets = append(embeddedSecrets, value)

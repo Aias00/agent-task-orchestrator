@@ -499,7 +499,16 @@ func (s *NodeHostChecks) start(ctx context.Context, repos map[ports.RepoAlias]po
 	if err := s.reserve(*transfer); err != nil {
 		return err
 	}
-	job := &hostCheckJob{hash: transfer.Hash, pulse: now, expiry: transfer.Lease.ExpiresAt}
+	// Reservation publication can block. Recheck the fence and manifest
+	// before handing execution to the node lifetime. Retain the claim so
+	// recovery can resolve it without ever dispatching this lease again.
+	if err := authorize(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	job := &hostCheckJob{hash: transfer.Hash, pulse: time.Now(), expiry: transfer.Lease.ExpiresAt}
 	s.jobs[transfer.Key] = job
 	lifetime := s.Lifetime
 	if lifetime == nil {
@@ -776,10 +785,13 @@ func (n *Node) destinationCheck(ctx context.Context, req hostCheckRequest) (host
 		return out, err
 	}
 	return out, h.start(ctx, n.Repositories, n.Binding, req.Transfer, func() error {
+		if err := verify(&req.Transfer.checkTransferManifest); err != nil {
+			return err
+		}
 		if !time.Now().Before(req.Transfer.Lease.ExpiresAt) {
 			return contract.Error(ports.ErrExecutionUnknown, &key.Task)
 		}
-		return verify(&req.Transfer.checkTransferManifest)
+		return nil
 	})
 }
 

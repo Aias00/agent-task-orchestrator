@@ -8,12 +8,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
@@ -372,13 +375,64 @@ func (a *observingCheckAuthority) VerifyHostCheckSite(ctx context.Context, sourc
 	return result, err
 }
 
+type recordingHostCheckExec struct {
+	ports.Exec
+	calls atomic.Int32
+}
+
+func (e *recordingHostCheckExec) Run(context.Context, ports.ExecRequest, ports.ExecHooks) (ports.ProcessResult, error) {
+	e.calls.Add(1)
+	exit := 0
+	return ports.ProcessResult{Code: platform.OK, ExitCode: &exit, Cleanup: ports.ProcessExited}, nil
+}
+
 func TestHostCheckPollDuringReservationPublication(t *testing.T) {
 	a, _, fence, x := newCheckSecurityFixture(t, false)
 	repo := a.parent.Definition.NodeRepositories[x.Key.Site.Node]
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo.Root = filepath.Join(root, "registered")
+	if err := os.Mkdir(repo.Root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	repo.Key = ports.RepoKey(filepath.Join(repo.Root, ".git"))
+	runGit := func(args ...string) string {
+		t.Helper()
+		out, err := bundleGitText(t.Context(), repo.Root,
+			append([]string{"-c", "user.name=Fixture", "-c", "user.email=fixture@invalid"}, args...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	runGit("init", "--object-format=sha1")
+	runGit("commit", "--allow-empty", "-m", "fixture base")
+	a.parent.Definition.NodeRepositories[x.Key.Site.Node] = repo
+	spec := a.clusterTask.Spec
+	spec.Base = ports.GitOID(runGit("rev-parse", "HEAD"))
+	a.clusterTask.Spec.Base = spec.Base
+	git, private, err := gitops.NewCheckCandidateRepository(t.Context(), root, repo, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.Repo = private
+	wt, err := git.Create(t.Context(), ports.TaskBinding{ID: x.Key.Task, Repository: private, Node: &x.Key.Site}, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.Plan.Candidate, err = verification.ObserveHostCheckCandidate(t.Context(), git, wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealCheckTransfer(t, &x)
+	exec := &recordingHostCheckExec{}
 	created, publish := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(publish) })
 	defer release()
-	h := &NodeHostChecks{Root: t.TempDir(), Probe: func(context.Context, string) error { return nil },
+	h := &NodeHostChecks{Root: root, Probe: func(context.Context, string) error { return nil },
+		Checks: verification.Checks{Exec: exec, Env: []string{}},
 		afterReservationCreated: func() {
 			close(created)
 			<-publish
@@ -396,6 +450,9 @@ func TestHostCheckPollDuringReservationPublication(t *testing.T) {
 			done := job == nil || job.report != nil || job.err != nil
 			h.mu.Unlock()
 			if done {
+				if calls := exec.calls.Load(); calls != 0 {
+					t.Errorf("stale authority invoked %d check commands", calls)
+				}
 				return
 			}
 			if time.Now().After(deadline) {
@@ -438,11 +495,20 @@ func TestHostCheckPollDuringReservationPublication(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 	release()
-	if err := <-started; err != nil {
-		t.Fatal(err)
+	if err := <-started; errorCode(err) != ports.ErrInputPending {
+		t.Errorf("start did not revalidate the published claim: %v", err)
 	}
 	if err := <-polled; errorCode(err) != ports.ErrInputPending {
-		t.Fatalf("poll did not verify the published manifest: %v", err)
+		t.Errorf("poll did not verify the published manifest: %v", err)
+	}
+	h.mu.Lock()
+	job := h.jobs[x.Key]
+	h.mu.Unlock()
+	if job != nil {
+		t.Fatal("stale authority registered a check job")
+	}
+	if _, err := h.restoreCheckResult(t.Context(), x.Key); errorCode(err) != ports.ErrExecutionUnknown {
+		t.Fatalf("recovery did not find the retained claim: %v", err)
 	}
 }
 

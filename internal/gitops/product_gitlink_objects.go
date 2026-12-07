@@ -93,18 +93,42 @@ func (v *gitlinkObjectView) commit(ctx context.Context, common int, head string)
 		}
 		// A tag might refer to another object not yet in this view. Verify
 		// the original HEAD again once that object is available.
-		tag, err := v.read(ctx, "cat-file", "tag", oid)
+		target, err := v.tagTarget(ctx, oid)
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		line, _, _ := strings.Cut(tag, "\n")
-		target, ok := strings.CutPrefix(line, "object ")
-		if err != nil || !ok || !validGitlinkOID(target, len(oid)) {
+		if err != nil || !validGitlinkOID(target, len(oid)) {
 			return "", invalid
 		}
 		oid = target
 	}
 	return "", invalid
+}
+
+func (v *gitlinkObjectView) tagTarget(ctx context.Context, oid string) (string, error) {
+	cmd := gitCommand(ctx, v.root, nil, "cat-file", "tag", oid)
+	cmd.ExtraFiles = v.files
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return "", err
+	}
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+	// Only the first header has the target. Drain the annotation without
+	// retaining it and check Git's exit before trusting the header.
+	const prefix = "object "
+	header := make([]byte, len(prefix)+len(oid)+1)
+	_, readErr := io.ReadFull(stdout, header)
+	_, drainErr := io.Copy(io.Discard, stdout)
+	if err := errors.Join(readErr, drainErr, cmd.Wait()); err != nil {
+		return "", err
+	}
+	target, ok := strings.CutPrefix(string(header), prefix)
+	if !ok || !strings.HasSuffix(target, "\n") {
+		return "", failure(ports.ErrInvalidEvidence, "invalid submodule tag target header")
+	}
+	return strings.TrimSuffix(target, "\n"), nil
 }
 
 type gitlinkObjectView struct {
