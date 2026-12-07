@@ -25,7 +25,7 @@ cat > "$root/shims/plutil" <<'SH'
 #!/usr/bin/env bash
 if [[ $* == *"02 renamed.plist" ]]; then
     case ${FIXTURE_CASE:-} in
-        edited-label) label=edited.ato ;;
+        edited-label|edited-label-*) label=edited.ato ;;
         recovered-vendor-*) label=vendor.collision ;;
         recovered-two-ato) label=current.ato ;;
         recovered-*) label=actual.ato ;;
@@ -72,8 +72,10 @@ case "$1/$2" in
         case $FIXTURE_CASE in
             path-ato|recovered-ato) launcher=ato ;;
             path-webhook|recovered-webhook) launcher=ato-webhook ;;
+            edited-label-relative|edited-label-no-workdir) launcher=./ato ;;
         esac
         printf 'job = {\n\tprogram = /usr/bin/env\n\targuments = {\n\t\t/usr/bin/env\n\t\t%s\n\t\tserve\n\t}\n' "$launcher"
+        if [[ $FIXTURE_CASE == edited-label-relative ]]; then printf '\tworking directory = %s/bin\n' "$FIXTURE_ROOT"; fi
         if [[ $FIXTURE_CASE != unknown ]]; then printf '\tpath = %s\n' "$HOME/Library/LaunchAgents/02 renamed.plist"; fi
         printf '\tenvironment = {\n\t\tPATH => %s/bin:/usr/bin:/bin\n\t}\n\tstate = running\n\tpid = 413\n}\n' "$FIXTURE_ROOT" ;;
     print/gui/*)
@@ -104,6 +106,7 @@ chmod +x "$root/shims/"* "$root/bin/"* "$root/new"
 activate() { bash "$repo/packaging/go/activate.sh" "$root/new" "$root/new" "$root/bin"; }
 
 for scenario in loaded unknown path-ato path-webhook recovered-ato recovered-webhook edited-label \
+    edited-label-relative edited-label-no-workdir \
     recovered-vendor-missing recovered-vendor-relative recovered-vendor-same-origin recovered-vendor-hardlink \
     recovered-two-ato; do
     export FIXTURE_CASE=$scenario
@@ -113,7 +116,7 @@ for scenario in loaded unknown path-ato path-webhook recovered-ato recovered-web
     fi
     case $scenario in
         loaded) grep -F 'loaded actual.ato uses this launcher' "$root/result" ;;
-        edited-label) grep -F 'now declares edited.ato' "$root/result" ;;
+        edited-label|edited-label-relative) grep -F 'now declares edited.ato' "$root/result" ;;
         recovered-vendor-*)
             grep -F 'loaded actual.ato uses this launcher' "$root/result" | grep -F 'now declares vendor.collision'
             grep -qx collision "$root/queried" ;;

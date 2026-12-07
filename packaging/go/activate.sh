@@ -143,7 +143,14 @@ agent_record() {
     else return 1; fi
 }
 agent_pid() { awk '$1=="pid" && $2=="=" && $3~/^[0-9]+$/ {print $3; exit}' <<< "$1"; }
-agent_field() { awk -v key="$2" '$1==key && $2=="=" {sub(/^[^=]*= /,""); print; exit}' <<< "$1"; }
+agent_field() {
+    awk -v key="$2" '
+        {sub(/^[[:space:]]+/, "")}
+        index($0,key)==1 {
+            value=substr($0,length(key)+1)
+            if (sub(/^[[:space:]]+=[[:space:]]/, "", value)) {print value; exit}
+        }' <<< "$1"
+}
 process_birth() {
     local output rc
     if output=$(ps -p "$1" -o lstart= 2>&1); then
@@ -179,17 +186,28 @@ uses_launcher() {
     done <<< "$1"
     return 1
 }
-# 0: a known launcher, 1: unrelated, 2: unresolved without the loaded PATH.
+# 0: a known launcher, 1: unrelated, 2: executable location unresolved.
 loaded_launcher() {
-    local program args command
+    local program args command arg workdir directory unresolved=0
     program=$(agent_field "$1" program)
     args=$(agent_arguments "$1")
     command="$program"$'\n'"$args"
     uses_launcher "$command" && return 0
-    if grep -Fxq -e ato -e ato-webhook <<< "$command" ||
-        [[ ( -z $program || $program == '(null)' ) && -z $args ]]; then
-        return 2
-    fi
+    workdir=$(agent_field "$1" 'working directory')
+    while IFS= read -r arg; do
+        case $arg in
+            /*) ;;
+            ato|ato-webhook) unresolved=1 ;;
+            */ato|*/ato-webhook)
+                if [[ $workdir == /* ]] && directory=$(cd -P "$workdir/${arg%/*}" 2>/dev/null && pwd); then
+                    arg=$directory/${arg##*/}
+                    if same_launcher "$arg" || pinned_only "$arg"; then return 0; fi
+                else
+                    unresolved=1
+                fi ;;
+        esac
+    done <<< "$command"
+    if (( unresolved )) || [[ ( -z $program || $program == '(null)' ) && -z $args ]]; then return 2; fi
     return 1
 }
 inspect_agent_origin() {

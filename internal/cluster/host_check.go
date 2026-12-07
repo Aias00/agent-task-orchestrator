@@ -291,6 +291,11 @@ func (n *Node) sourceCheck(ctx context.Context, req hostCheckRequest) (hostCheck
 			}
 			return out, err
 		}
+		// The scheduler needs the expired lease to record terminal recovery.
+		// New inputs still fence preparation, receipt recording and continuation.
+		if req.Operation == "inspect" && h.State == ports.HostHandoffExpired {
+			return out, nil
+		}
 	}
 	inputOwner := b.ID
 	if req.Fence.Task != nil {

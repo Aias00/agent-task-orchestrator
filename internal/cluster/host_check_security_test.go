@@ -1267,6 +1267,76 @@ func (r checkRecoveryRPC) QueryChild(context.Context, ports.NodeBinding, ports.P
 	return ports.ChildReport{State: "blocked", Run: r.snapshot.Run, Document: json.RawMessage(`{"error":"HOST_CHECK_HANDOFF_PENDING"}`)}, nil
 }
 
+type checkRecoveryHandoffStore struct {
+	hostCheckStore
+	handoff ports.HostCheckHandoff
+}
+
+func (s *checkRecoveryHandoffStore) ReadHostCheckHandoff(_ context.Context, ref ports.HostCheckHandoffRef) (ports.HostCheckHandoff, error) {
+	h := s.handoff
+	if ref.Task != h.Open.TaskID {
+		return ports.HostCheckHandoff{}, contract.Error(ports.ErrBindingChanged, &ref.Task)
+	}
+	if !time.Now().Before(h.Leases[0].ExpiresAt) {
+		h.State = ports.HostHandoffExpired
+	}
+	return h, nil
+}
+
+func TestHostCheckSchedulerRecoversExpiredClaimAfterNewInput(t *testing.T) {
+	a, target, fence, x := newCheckSecurityFixture(t, false)
+	store := &checkRecoveryHandoffStore{handoff: ports.HostCheckHandoff{
+		State: ports.HostHandoffClaimed, Open: &x.Open, Plan: &x.Plan, PlanSHA: x.Key.Plan, Leases: []ports.HostCheckLease{x.Lease},
+	}}
+	service := &NodeHostChecks{Store: store, Root: t.TempDir(), Locks: platform.Locks{}}
+	source := Node{Binding: x.Key.Source, Authority: a, HostChecks: service,
+		Repositories: map[ports.RepoAlias]ports.Repository{x.Repo: target.Spec.Repo}}
+	inspect := hostCheckRequest{Operation: "inspect", Fence: &fence}
+	if out, err := source.HostCheck(t.Context(), source.Binding, inspect); err != nil || out.State != ports.HostHandoffClaimed {
+		t.Fatalf("initial claim: %+v, %v", out, err)
+	}
+	a.inputs = []ports.InputRecord{{TaskID: a.clusterTask.Task.ID, Revision: x.Plan.InputRevision + 1, Text: "ordinary input"}}
+	if _, err := source.HostCheck(t.Context(), source.Binding, inspect); errorCode(err) != ports.ErrInputPending {
+		t.Fatalf("stale claim before expiry: %v", err)
+	}
+	store.handoff.Leases[0].ExpiresAt = time.Now().Add(-time.Second)
+	for _, operation := range []string{"prepare", "receive", "continue"} {
+		req := hostCheckRequest{Operation: operation, Fence: &fence, Key: x.Key, Report: &ports.HostCheckReport{}}
+		if _, err := source.HostCheck(t.Context(), source.Binding, req); errorCode(err) != ports.ErrInputPending {
+			t.Fatalf("stale %s after expiry: %v", operation, err)
+		}
+	}
+	var calls []string
+	rpc := hostCheckRPCFunc(func(ctx context.Context, node ports.NodeBinding, req hostCheckRequest) (hostCheckResponse, error) {
+		calls = append(calls, req.Operation)
+		if node != source.Binding || req.Operation != "inspect" && req.Operation != "fail" {
+			t.Fatalf("expired claim issued %s to %s", req.Operation, node.Node)
+		}
+		return source.HostCheck(ctx, node, req)
+	})
+	reason := ports.ErrHostCheckHandoffPending
+	nodes := checkRecoveryRPC{checkRemoteRPC: checkRemoteRPC{hostCheckRPCFunc: rpc}, snapshot: ports.StatusView{
+		Task:     ports.TaskSummary{Task: a.clusterTask.Task, State: "blocked", Blocker: &reason},
+		Run:      &ports.RunRecord{Binding: ports.RunBinding{RunID: x.Key.Run, Task: a.clusterTask.Task}, State: ports.RunSettled, Reason: &reason},
+		Document: a.clusterTask.Snapshot.Document,
+	}}
+	backend := &checkRecoveryAuthority{schedulerTestAuthority: schedulerTestAuthority{lease: a.lease, task: a.clusterTask}, nodes: a.nodes}
+	s := Scheduler{Authority: backend, Nodes: nodes, Owner: a.lease.Owner, LeaseDuration: time.Minute, RPCTimeout: time.Second,
+		HostCheckGrant: func(ports.PrincipalID, ports.NodeID, ports.RepoAlias) bool { return true }}
+	if worked, err := s.Tick(t.Context()); err != nil || !worked {
+		t.Fatalf("expired claim tick: worked = %t, err = %v", worked, err)
+	}
+	if w := backend.settlement; w == nil || w.Fault == nil || *w.Fault != ports.ErrExecutionUnknown || !backend.released {
+		t.Fatalf("expired claim settlement: %+v, released = %t", w, backend.released)
+	}
+	if !slices.Equal(calls, []string{"inspect", "fail"}) {
+		t.Fatalf("expired claim RPCs: %v", calls)
+	}
+	if out, err := source.HostCheck(t.Context(), source.Binding, inspect); err != nil || out.Recovery != ports.ErrExecutionUnknown || out.Input != nil {
+		t.Fatalf("persisted recovery: %+v, %v", out, err)
+	}
+}
+
 func TestHostCheckRecoverySettlesStandaloneAndProjectsParentBlock(t *testing.T) {
 	a, target, _, x := newCheckSecurityFixture(t, false)
 	reason := ports.ErrHostCheckHandoffPending
