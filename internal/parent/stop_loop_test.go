@@ -206,14 +206,15 @@ func (s *stopRecoveryStore) Events(_ context.Context, task ports.TaskID, after *
 
 type stopRecoveryRuntime struct {
 	ChildRuntime
-	store     *stopRecoveryStore
-	stopCalls int
+	store          *stopRecoveryStore
+	stopCalls      int
+	cleanupPending bool
 }
 
 func (h *stopRecoveryRuntime) Inspect(ctx context.Context, _ ports.TaskBinding) (ports.StatusView, bool, error) {
 	s := h.store
 	_, _, _, err := runtime.ReadExecutionView(ctx, s, s, s.task, s.run)
-	return ports.StatusView{Task: s.task.Summary, Run: &s.run}, !s.pending, err
+	return ports.StatusView{Task: s.task.Summary, Run: &s.run}, !s.pending && !h.cleanupPending, err
 }
 
 func (h *stopRecoveryRuntime) Stop(_ context.Context, _ ports.TaskBinding, expected *ports.RunID) error {
@@ -224,6 +225,7 @@ func (h *stopRecoveryRuntime) Stop(_ context.Context, _ ports.TaskBinding, expec
 	h.store.task.Stop = true
 	h.store.run.Stop = true
 	if !h.store.pending {
+		h.cleanupPending = false
 		reason := ports.ErrStopped
 		h.store.task.Summary.State, h.store.task.Summary.Blocker = "stopped", &reason
 	}
@@ -235,18 +237,20 @@ func TestLocalStopRecoveryWaitSkipsEventHistory(t *testing.T) {
 		name             string
 		resumed          bool
 		taskSettledFirst bool
+		cleanupPending   bool
 	}{
 		{name: "operator recovery", taskSettledFirst: true},
 		{name: "dispatch resolved before task settlement"},
+		{name: "dispatch resolved with cleanup pending", cleanupPending: true},
 		{name: "resumed run before checkpoint", resumed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			testLocalStopRecoveryWait(t, tc.resumed, tc.taskSettledFirst)
+			testLocalStopRecoveryWait(t, tc.resumed, tc.taskSettledFirst, tc.cleanupPending)
 		})
 	}
 }
 
-func testLocalStopRecoveryWait(t *testing.T, resumed, taskSettledFirst bool) {
+func testLocalStopRecoveryWait(t *testing.T, resumed, taskSettledFirst, cleanupPending bool) {
 	t.Helper()
 	e, a, b := newStopLoopFixture(t, "unknown")
 	if resumed {
@@ -298,6 +302,7 @@ func testLocalStopRecoveryWait(t *testing.T, resumed, taskSettledFirst bool) {
 	// The dispatch can resolve in its own transaction while the task still
 	// carries the original blocker. The next tick must finish STOP either way.
 	s.pending = false
+	h.cleanupPending = cleanupPending
 	if taskSettledFirst {
 		stopped := ports.ErrStopped
 		s.task.Summary.State, s.task.Summary.Blocker = "stopped", &stopped

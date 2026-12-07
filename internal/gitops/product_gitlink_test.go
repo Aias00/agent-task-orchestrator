@@ -121,7 +121,7 @@ func TestObservedGitlinkMetadata(t *testing.T) {
 				t.Fatal(err)
 			}
 			indexed := entry{"160000", strings.Repeat("b", 40)}
-			got, err := observedGitlink(fd, wt, name, expected, indexed)
+			got, err := observedGitlink(fd, wt, "", name, expected, indexed)
 			if tc.invalid {
 				if err == nil || got != (entry{}) {
 					t.Fatalf("unsafe metadata returned %+v, %v", got, err)
@@ -157,7 +157,7 @@ func TestGitlinkHEADUsesOpenedDirectoryAfterRename(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer unix.Close(checkoutFD)
-	fd, err := openGitlinkPointer(rootFD, ports.Worktree{Path: root}, "module", checkoutFD)
+	fd, err := openGitlinkPointer(rootFD, ports.Worktree{Path: root}, "", "module", checkoutFD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,6 +191,53 @@ func TestAttemptSnapshotReadsAbsorbedGitlink(t *testing.T) {
 	got, err := gitText(ctx, wt.Path, nil, "ls-tree", string(snapshot.Tree), "--", module)
 	if want := "160000 commit " + observed + "\t" + module; err != nil || got != want {
 		t.Fatalf("snapshot gitlink = %q, %v, want %q", got, err, want)
+	}
+}
+
+func TestAttemptSnapshotReadsLinkedWorktreeSubmodule(t *testing.T) {
+	repo, wt, _ := syntheticRepository(t, false)
+	ctx := t.Context()
+	const module = "module"
+	source := t.TempDir()
+	run := func(dir string, env []string, args ...string) string {
+		t.Helper()
+		argv := append([]string{"-c", "user.name=Fixture", "-c", "user.email=fixture@invalid"}, args...)
+		out, err := gitText(ctx, dir, env, argv...)
+		if err != nil {
+			t.Fatalf("git %q: %v", args, err)
+		}
+		return out
+	}
+	run(source, nil, "init", "--object-format=sha1")
+	run(source, nil, "commit", "--allow-empty", "-m", "initial submodule")
+	first := run(source, nil, "rev-parse", "HEAD")
+	run(source, nil, "commit", "--allow-empty", "-m", "later submodule")
+	second := run(source, nil, "rev-parse", "HEAD")
+	localClone := append(append([]string(nil), gitEnvironment...), "GIT_ALLOW_PROTOCOL=file")
+	run(wt.Path, localClone, "submodule", "add", "--", source, module)
+	checkout := filepath.Join(wt.Path, module)
+	run(checkout, nil, "checkout", "--detach", first)
+	gitDir := run(wt.Path, nil, "rev-parse", "--absolute-git-dir")
+	if got, want := run(checkout, nil, "rev-parse", "--absolute-git-dir"), filepath.Join(gitDir, "modules", module); got != want {
+		t.Fatalf("submodule Git directory = %q, want %q", got, want)
+	}
+	staged := run(wt.Path, nil, "ls-files", "--stage", "--", module)
+	if !strings.HasPrefix(staged, "160000 "+second+" ") {
+		t.Fatalf("staged gitlink = %q, want commit %s", staged, second)
+	}
+	snapshot, err := repo.AttemptSnapshot(ctx, wt, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := run(wt.Path, nil, "ls-tree", string(snapshot.Tree), "--", module), "160000 commit "+first+"\t"+module; got != want {
+		t.Fatalf("snapshot gitlink = %q, want %q", got, want)
+	}
+
+	otherModules := filepath.Join(filepath.Dir(gitDir), "other-worktree", "modules", module)
+	writeGitlinkFixture(t, filepath.Join(otherModules, "HEAD"), first+"\n")
+	writeGitlinkFixture(t, filepath.Join(checkout, ".git"), "gitdir: "+otherModules+"\n")
+	if _, err := repo.AttemptSnapshot(ctx, wt, false); err == nil {
+		t.Fatal("snapshot accepted a gitlink pointing to another worktree's modules directory")
 	}
 }
 

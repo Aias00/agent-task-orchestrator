@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"testing"
 
@@ -261,8 +262,8 @@ func TestSettleStopWithChildClearsSettledHostCheckOnce(t *testing.T) {
 }
 
 // With a warm probe, SQLite only needs the indexed event high water mark.
-// Make event-kind reads fail on the reader connection to catch an accidental
-// return to scanning launch or dispatch history on unchanged scheduler ticks.
+// Make event-kind reads and visits to older rows fail on the reader connection
+// to catch a history scan on unchanged scheduler ticks.
 func TestStopRecoveryWaitReadsOnlyEventTipAfterFirstProbe(t *testing.T) {
 	f := newR2Fixture(t, false, nil)
 	f.claim(t, r2Run)
@@ -279,6 +280,10 @@ func TestStopRecoveryWaitReadsOnlyEventTipAfterFirstProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.reader.SetMaxOpenConns(1)
+	var tip ports.EventID
+	if err := f.reader.QueryRowContext(f.ctx, "SELECT max(id) FROM events").Scan(&tip); err != nil {
+		t.Fatal(err)
+	}
 	probe := func() {
 		t.Helper()
 		_, _, pending, err := f.ReadStopRecoveryTarget(f.ctx, req.TaskID)
@@ -287,8 +292,10 @@ func TestStopRecoveryWaitReadsOnlyEventTipAfterFirstProbe(t *testing.T) {
 		}
 	}
 	probe()
-	if _, err := f.reader.ExecContext(f.ctx, `CREATE TEMP VIEW events AS SELECT id,task_id,run_id,detail_json,created_at,
-        json_extract('not JSON', '$') AS kind FROM main.events`); err != nil {
+	view := fmt.Sprintf(`CREATE TEMP VIEW events AS SELECT id,task_id,run_id,detail_json,created_at,
+        json_extract('not JSON', '$') AS kind FROM main.events
+        WHERE CASE WHEN id >= %d THEN 1 ELSE json_extract('not JSON', '$') END`, tip)
+	if _, err := f.reader.ExecContext(f.ctx, view); err != nil {
 		t.Fatal(err)
 	}
 	probe()

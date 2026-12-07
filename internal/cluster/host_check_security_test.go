@@ -470,6 +470,63 @@ func TestHostCheckRPCSeparatesUnsupportedPeerFromMissingReservation(t *testing.T
 	}
 }
 
+func TestHostCheckRPCRejectsDestinationDispatchAfterListenerRollback(t *testing.T) {
+	_, _, fence, transfer := newCheckSecurityFixture(t, false)
+	site := transfer.Key.Site
+	current := RPCHandler{Node: &Node{Binding: site, HostChecks: &NodeHostChecks{}},
+		ControllerToken: "fixture", AllowedHosts: map[string]bool{"fixture.invalid": true}}
+	for _, operation := range []string{"upload", "start", "start-upload", "poll"} {
+		t.Run(operation, func(t *testing.T) {
+			calls, legacyDispatches := 0, 0
+			client := RPCClient{Cluster: site.Cluster, Endpoints: map[ports.NodeID]NodeEndpoint{
+				site.Node: {URL: "https://fixture.invalid", Token: "fixture"},
+			}, HTTP: &http.Client{Transport: proxyTestRoundTripper(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if calls == 1 {
+					w := httptest.NewRecorder()
+					current.ServeHTTP(w, r)
+					return w.Result(), nil
+				}
+				var q rpcRequest
+				if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
+					t.Fatal(err)
+				}
+				if q.Instance != site.Instance {
+					t.Fatalf("the fixture must keep the instance ID across rollback: %q", q.Instance)
+				}
+				// The baseline dispatcher recognizes the old outer operation
+				// and would hand it to the handler that can start or renew work.
+				out := envelope.Fail(ports.ErrNotFound, "", nil)
+				if q.Operation == "host_check" {
+					legacyDispatches++
+					out = envelope.OK(hostCheckResponse{})
+				}
+				body, err := json.Marshal(rpcResponse{out, RPCVersion, site.Cluster, site.Node, site.Instance})
+				return &http.Response{StatusCode: envelope.HTTPStatus(out), Body: io.NopCloser(bytes.NewReader(body))}, err
+			})}}
+			q := hostCheckRequest{Operation: operation, Fence: &fence, Key: transfer.Key}
+			if operation == "start" {
+				q.Transfer = &transfer
+			}
+			_, err := client.HostCheck(t.Context(), site, q)
+			if errorCode(err) != ports.ErrUnsupportedCapability || calls != 2 || legacyDispatches != 0 {
+				t.Fatalf("rollback returned %v after %d calls and %d legacy dispatches", err, calls, legacyDispatches)
+			}
+			_, err = callRPC[hostCheckResponse](RPCClient{
+				Cluster: site.Cluster, Endpoints: client.Endpoints,
+				HTTP: &http.Client{Transport: proxyTestRoundTripper(func(r *http.Request) (*http.Response, error) {
+					w := httptest.NewRecorder()
+					current.ServeHTTP(w, r)
+					return w.Result(), nil
+				})},
+			}, t.Context(), site, "host_check", q)
+			if errorCode(err) != ports.ErrUnsupportedCapability {
+				t.Fatalf("current listener accepted destination work on the old operation: %v", err)
+			}
+		})
+	}
+}
+
 func TestHostCheckProxyHeartbeatNegotiatesBeforeSendingAdditiveFields(t *testing.T) {
 	type baselineBoard struct {
 		ports.ExecutionBinding

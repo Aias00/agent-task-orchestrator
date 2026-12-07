@@ -293,13 +293,16 @@ type rawProduct struct {
 }
 
 func rawSnapshot(ctx context.Context, wt ports.Worktree, links []string, write bool, expected entries) (rawProduct, error) {
-	return collectRawSnapshot(ctx, wt, links, write, expected, false)
+	return collectRawSnapshot(ctx, wt, links, write, expected, "")
 }
 
-func collectRawSnapshot(ctx context.Context, wt ports.Worktree, links []string, write bool, expected entries, bounded bool) (rawProduct, error) {
+// A verified attemptGitDir enables the bounded attempt snapshot and identifies
+// the worktree's private modules directory.
+func collectRawSnapshot(ctx context.Context, wt ports.Worktree, links []string, write bool, expected entries, attemptGitDir string) (rawProduct, error) {
 	var p rawProduct
 	var changedBytes int
 	var fileLimit int64 = -1
+	bounded := attemptGitDir != ""
 	if bounded {
 		fileLimit = attemptFileBytes + 1
 	}
@@ -394,7 +397,7 @@ func collectRawSnapshot(ctx context.Context, wt ports.Worktree, links []string, 
 				if file == nil {
 					continue
 				}
-				gitlink, err = observedGitlink(fd, wt, name, file.stat, stagedEntry)
+				gitlink, err = observedGitlink(fd, wt, attemptGitDir, name, file.stat, stagedEntry)
 				if err != nil {
 					return p, err
 				}
@@ -442,7 +445,7 @@ func collectRawSnapshot(ctx context.Context, wt ports.Worktree, links []string, 
 	return p, nil
 }
 
-func observedGitlink(rootFD int, wt ports.Worktree, name string, expected unix.Stat_t, indexed entry) (entry, error) {
+func observedGitlink(rootFD int, wt ports.Worktree, gitDir, name string, expected unix.Stat_t, indexed entry) (entry, error) {
 	parent, leaf, err := parentFD(rootFD, name)
 	if err != nil {
 		return entry{}, err
@@ -460,18 +463,18 @@ func observedGitlink(rootFD int, wt ports.Worktree, name string, expected unix.S
 	if actual.Dev != expected.Dev || actual.Ino != expected.Ino {
 		return entry{}, failure(ports.ErrProductChanged, "submodule checkout changed during observation")
 	}
-	gitDir, err := unix.Openat(checkout, ".git", directoryOpenFlags, 0)
+	gitFD, err := unix.Openat(checkout, ".git", directoryOpenFlags, 0)
 	if errors.Is(err, unix.ENOENT) {
 		return entry{}, nil
 	}
 	if errors.Is(err, unix.ENOTDIR) {
-		gitDir, err = openGitlinkPointer(rootFD, wt, name, checkout)
+		gitFD, err = openGitlinkPointer(rootFD, wt, gitDir, name, checkout)
 	}
 	if err != nil {
 		return entry{}, err
 	}
-	defer unix.Close(gitDir)
-	oid, err := gitlinkHEAD(gitDir)
+	defer unix.Close(gitFD)
+	oid, err := gitlinkHEAD(gitFD)
 	if err != nil {
 		return entry{}, err
 	}
@@ -481,7 +484,7 @@ func observedGitlink(rootFD int, wt ports.Worktree, name string, expected unix.S
 	return entry{indexed.mode, oid}, nil
 }
 
-func openGitlinkPointer(rootFD int, wt ports.Worktree, name string, checkout int) (int, error) {
+func openGitlinkPointer(rootFD int, wt ports.Worktree, gitDir, name string, checkout int) (int, error) {
 	data, err := readGitlinkFile(checkout, ".git", 64<<10)
 	if err != nil {
 		return -1, err
@@ -519,11 +522,14 @@ func openGitlinkPointer(rootFD int, wt ports.Worktree, name string, checkout int
 	if rel, err := filepath.Rel(wt.Path, target); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, "../") {
 		return openDirectoryAt(rootFD, rel)
 	}
-	modules := filepath.Join(string(wt.Task.Repository.Key), "modules")
-	if !filepath.IsAbs(modules) || !strings.HasPrefix(target, modules+"/") {
-		return -1, invalid
+	// Git can absorb submodule metadata into the common directory or the
+	// admin directory of this verified linked worktree.
+	for _, dir := range []string{string(wt.Task.Repository.Key), gitDir} {
+		if filepath.IsAbs(dir) && strings.HasPrefix(target, filepath.Join(dir, "modules")+"/") {
+			return openAbsoluteDirectory(target)
+		}
 	}
-	return openAbsoluteDirectory(target)
+	return -1, invalid
 }
 
 func openAbsoluteDirectory(path string) (int, error) {

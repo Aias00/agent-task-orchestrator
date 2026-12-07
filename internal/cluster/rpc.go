@@ -31,6 +31,11 @@ const nodeEvidenceHeader = "Ato-Node-Evidence"
 const workerDetailsV1 = "worker-details-v1"
 const nodeCapabilitiesHeader = "Ato-Node-Capabilities"
 const hostCheckV1 = "host-check-v1"
+const rpcFencedHostCheck = "host_check_fenced_destination"
+
+func requiresHostCheckOptIn(op string) bool {
+	return op == "host_check" || op == "host_check_capabilities" || op == rpcFencedHostCheck
+}
 
 func hostCheckOptIn(h http.Header) bool {
 	return len(h.Values(nodeCapabilitiesHeader)) == 1 && h.Get(nodeCapabilitiesHeader) == hostCheckV1
@@ -141,7 +146,7 @@ func (h RPCHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(envelope.FromError(err))
 		return
 	}
-	if (req.Operation == "host_check" || req.Operation == "host_check_capabilities") && !extendedChecks {
+	if requiresHostCheckOptIn(req.Operation) && !extendedChecks {
 		reply(envelope.Fail(ports.ErrUnsupportedCapability, "", nil))
 		return
 	}
@@ -365,8 +370,15 @@ func (h RPCHandler) dispatch(ctx context.Context, b ports.NodeBinding, r rpcRequ
 			return nil, contract.Error(ports.ErrUnsupportedCapability, nil)
 		}
 		return struct{}{}, nil
-	case "host_check":
-		return invoke(ctx, b, r, n.HostCheck)
+	case "host_check", rpcFencedHostCheck:
+		q, err := rpcArgs[hostCheckRequest](r.Arguments)
+		if err != nil {
+			return nil, err
+		}
+		if isDestinationCheck(q.Operation) != (r.Operation == rpcFencedHostCheck) {
+			return nil, contract.Error(ports.ErrUnsupportedCapability, nil)
+		}
+		return n.HostCheck(ctx, b, q)
 	case "health":
 		if _, err := rpcArgs[struct{}](r.Arguments); err != nil {
 			return nil, err
@@ -526,7 +538,7 @@ func callRPC[T any](c RPCClient, ctx context.Context, b ports.NodeBinding, name 
 	if response.StatusCode != envelope.HTTPStatus(reply.Result) || reply.OK != (reply.Error == nil) || len(reply.Data) == 0 {
 		return out, contract.Error(ports.ErrNodeProtocolError, nil)
 	}
-	if (name == "host_check" || name == "host_check_capabilities") && !hostCheckOptIn(response.Header) {
+	if requiresHostCheckOptIn(name) && !hostCheckOptIn(response.Header) {
 		return out, contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
 	if reply.OK || name == "workflow_integrate" && reply.Error.Code == ports.ErrDecisionConflict {
@@ -618,11 +630,13 @@ func (c RPCClient) ReadLifecycle(ctx context.Context, b ports.NodeBinding, q por
 }
 
 func (c RPCClient) HostCheck(ctx context.Context, b ports.NodeBinding, req hostCheckRequest) (hostCheckResponse, error) {
-	switch req.Operation {
-	case "upload", "start", "start-upload", "poll":
+	if isDestinationCheck(req.Operation) {
 		if _, err := callRPC[struct{}](c, ctx, b, "host_check_capabilities", struct{}{}); err != nil {
 			return hostCheckResponse{}, err
 		}
+		// A listener can roll back after negotiation while keeping its
+		// instance ID. The baseline dispatcher rejects this operation.
+		return callRPC[hostCheckResponse](c, ctx, b, rpcFencedHostCheck, req)
 	}
 	return callRPC[hostCheckResponse](c, ctx, b, "host_check", req)
 }

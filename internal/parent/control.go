@@ -143,9 +143,11 @@ func (e *Engine) stop(ctx context.Context, c *checkpoint) error {
 
 func (e *Engine) waitingForStopRecovery(ctx context.Context, ex ports.ChildExecution) bool {
 	if backend, ok := e.Backend.(interface {
-		waitingForStopRecovery(context.Context, ports.ChildExecution) bool
-	}); ok && backend.waitingForStopRecovery(ctx, ex) {
-		return true
+		waitingForStopRecovery(context.Context, ports.ChildExecution) (waiting, known bool)
+	}); ok {
+		if waiting, known := backend.waitingForStopRecovery(ctx, ex); known {
+			return waiting
+		}
 	}
 	r, err := e.Backend.QueryChild(ctx, ex)
 	return err == nil && r.State == "unknown" && reportBinds(ex, r) && stopRecoveryRun(r.Run) &&

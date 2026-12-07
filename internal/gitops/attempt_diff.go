@@ -23,7 +23,7 @@ var _ ports.AttemptArtifacts = (*Repository)(nil)
 
 func (r *Repository) AttemptSnapshot(ctx context.Context, wt ports.Worktree, end bool) (ports.AttemptSnapshot, error) {
 	var out ports.AttemptSnapshot
-	verified, err := r.Verify(ctx, wt)
+	verified, gitDir, err := r.verifyLinkedWorktree(ctx, wt)
 	if err != nil {
 		return out, err
 	}
@@ -40,11 +40,11 @@ func (r *Repository) AttemptSnapshot(ctx context.Context, wt ports.Worktree, end
 			return out, err
 		}
 	}
-	before, err := collectRawSnapshot(ctx, wt, spec.SharedEnvironmentLinks, false, nil, true)
+	before, err := collectRawSnapshot(ctx, wt, spec.SharedEnvironmentLinks, false, nil, gitDir)
 	if err != nil {
 		return out, err
 	}
-	captured, err := collectRawSnapshot(ctx, wt, spec.SharedEnvironmentLinks, true, before.entries, true)
+	captured, err := collectRawSnapshot(ctx, wt, spec.SharedEnvironmentLinks, true, before.entries, gitDir)
 	if err != nil {
 		return out, err
 	}
@@ -61,11 +61,11 @@ func (r *Repository) AttemptSnapshot(ctx context.Context, wt ports.Worktree, end
 			out.Product = ports.ProductID("product-" + digest)
 		}
 	}
-	after, err := r.Verify(ctx, wt)
+	after, afterGitDir, err := r.verifyLinkedWorktree(ctx, wt)
 	if err != nil {
 		return out, err
 	}
-	if captured.id != before.id || !maps.Equal(captured.entries, before.entries) || *after.Head != *verified.Head {
+	if afterGitDir != gitDir || captured.id != before.id || !maps.Equal(captured.entries, before.entries) || *after.Head != *verified.Head {
 		return out, failure(ports.ErrProductChanged, "worktree changed while capturing attempt")
 	}
 	out.Base, out.Head = wt.Base, *after.Head

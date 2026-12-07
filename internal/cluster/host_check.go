@@ -134,6 +134,14 @@ func checkAuthority(node ports.NodeBinding) ports.HostCheckActor {
 	}
 }
 
+func isDestinationCheck(operation string) bool {
+	switch operation {
+	case "upload", "start", "start-upload", "poll":
+		return true
+	}
+	return false
+}
+
 func (n *Node) HostCheck(ctx context.Context, node ports.NodeBinding, req hostCheckRequest) (hostCheckResponse, error) {
 	var out hostCheckResponse
 	if err := n.verifyBinding(node, false); err != nil {
@@ -142,6 +150,9 @@ func (n *Node) HostCheck(ctx context.Context, node ports.NodeBinding, req hostCh
 	h := n.HostChecks
 	if h == nil {
 		return out, contract.Error(ports.ErrUnsupportedCapability, nil)
+	}
+	if isDestinationCheck(req.Operation) {
+		return n.destinationCheck(ctx, req)
 	}
 	switch req.Operation {
 	case "probe":
@@ -155,8 +166,6 @@ func (n *Node) HostCheck(ctx context.Context, node ports.NodeBinding, req hostCh
 		p, err := (verification.LocalCheckSite{Identity: checkIdentity(node), Probe: h.Probe}).ProbeLoopback(ctx)
 		out.Probe = &p
 		return out, err
-	case "upload", "start", "start-upload", "poll":
-		return n.destinationCheck(ctx, req)
 	case "inspect", "prepare", "receive", "continue", "fail":
 		if req.Fence != nil {
 			return n.sourceCheck(ctx, req)

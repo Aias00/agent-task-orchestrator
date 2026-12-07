@@ -192,8 +192,8 @@ loaded_launcher() {
     fi
     return 1
 }
-inspect_unlabeled_agent() {
-    local file=$1 labels label record rc origin unknown=0
+inspect_agent_origin() {
+    local file=$1 declared_label=$2 labels label record rc origin unknown=0
     # Labels need not match filenames. Use the domain inventory and each
     # loaded job's original plist path, even if the file was edited later.
     labels=$(awk '
@@ -217,8 +217,11 @@ inspect_unlabeled_agent() {
         origin=$(agent_field "$record" path)
         if [[ $origin == /* && $origin != "$file" && ! $origin -ef $file ]]; then continue; fi
         if loaded_launcher "$record"; then
-            if [[ $origin == "$file" || $origin -ef $file ]]; then
-                die "loaded $label uses this launcher but $file has no usable label; restore its plist before upgrading"
+            if [[ $origin == /* && ( $origin == "$file" || $origin -ef $file ) ]]; then
+                if [[ -z $declared_label ]]; then
+                    die "loaded $label uses this launcher but $file has no usable label; restore its plist before upgrading"
+                fi
+                die "loaded $label uses this launcher but $file now declares $declared_label; reconcile it before upgrading"
             fi
             unknown=1
         elif [[ $? == 2 ]]; then
@@ -270,7 +273,7 @@ agent_plist_fields() {
 }
 
 add_agent() {
-    local file=$1 explicit=$2 config label record rc program declared loaded home path cfg_home cfg_path pid birth running args arg relevant=0
+    local file=$1 explicit=$2 config label record rc program declared loaded origin home path cfg_home cfg_path pid birth running args arg relevant=0
     local -a argv loaded_argv
     [[ $os == Darwin && $file == /* && -f $file ]] || die "expected an absolute LaunchAgent plist: $file"
     if ! config=$(plutil -convert json -o - "$file" 2>/dev/null); then
@@ -281,7 +284,7 @@ add_agent() {
     if uses_launcher "$args"; then relevant=1; fi
     if ! label=$(jq -er 'objects | .Label | strings | select(length > 0 and (test("[/[:cntrl:]]") | not))' <<< "$config"); then
         (( ! explicit )) || die "cannot read a usable LaunchAgent label from $file"
-        inspect_unlabeled_agent "$file"
+        inspect_agent_origin "$file" ""
         (( ! relevant )) || die "cannot read a usable LaunchAgent label from $file"
         return
     fi
@@ -292,7 +295,10 @@ add_agent() {
     if record=$(agent_record "$domain/$label"); then :
     else
         rc=$?
-        if (( rc == 3 )); then return 0; fi
+        if (( rc == 3 )); then
+            inspect_agent_origin "$file" "$label"
+            return 0
+        fi
         # The loaded program may still use ATO after its plist was edited.
         die "cannot query $domain/$label; verify the login domain and loaded jobs"
     fi
@@ -301,6 +307,10 @@ add_agent() {
             die "loaded $label uses this launcher but $file has changed; reconcile it before upgrading"
         elif [[ $? == 2 ]]; then
             die "cannot establish whether loaded $label uses this launcher; reconcile it before upgrading"
+        fi
+        origin=$(agent_field "$record" path)
+        if [[ $origin != /* || ( $origin != "$file" && ! $origin -ef $file ) ]]; then
+            inspect_agent_origin "$file" "$label"
         fi
         return 0
     fi

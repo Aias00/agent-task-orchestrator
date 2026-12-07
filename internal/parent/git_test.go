@@ -1,6 +1,7 @@
 package parent
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,8 +16,12 @@ func TestLocalGitSuppressesFiltersAndBoundsOutput(t *testing.T) {
 		cmd := exec.CommandContext(t.Context(), "/usr/bin/git", append([]string{"-C", root}, args...)...)
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 		cmd.Stdin = strings.NewReader(input)
-		out, err := cmd.CombinedOutput()
+		out, err := cmd.Output()
 		if err != nil {
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				t.Fatalf("git %q: %v (%s)", args, err, exit.Stderr)
+			}
 			t.Fatalf("git %q: %v (%s)", args, err, out)
 		}
 		return strings.TrimSpace(string(out))

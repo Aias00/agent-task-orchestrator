@@ -22,10 +22,16 @@ printf 'dir: %s\n' "$HOME"
 SH
 cat > "$root/shims/plutil" <<'SH'
 #!/usr/bin/env bash
-if [[ ${FIXTURE_CASE:-} == recovered-* && $* == *"02 renamed.plist" ]]; then
+if [[ $* == *"02 renamed.plist" ]]; then
+    case ${FIXTURE_CASE:-} in
+        edited-label) label=edited.ato ;;
+        recovered-vendor-*) label=vendor.collision ;;
+        recovered-*) label=actual.ato ;;
+        *) exit 1 ;;
+    esac
     case "$1/$2" in
         -type/Label) echo string; exit 0 ;;
-        -extract/Label) printf actual.ato; exit 0 ;;
+        -extract/Label) printf '%s' "$label"; exit 0 ;;
     esac
 fi
 exit 1
@@ -36,9 +42,17 @@ set -eu
 case "$1/$2" in
     getenv/HOME) echo "$HOME" ;;
     getenv/ATO_HOME) echo "$ATO_HOME" ;;
+    print/gui/*/edited.ato)
+        printf 'Could not find service edited.ato\n' >&2
+        exit 1 ;;
     print/gui/*/vendor\ helper)
         echo third-party >> "$FIXTURE_ROOT/queried"
         printf 'job = {\n\tpath = %s\n\tprogram = /opt/vendor/helper\n}\n' "$HOME/Library/LaunchAgents/01 third party.plist" ;;
+    print/gui/*/vendor.collision)
+        echo collision >> "$FIXTURE_ROOT/queried"
+        printf 'job = {\n\tprogram = /opt/vendor/helper\n'
+        if [[ $FIXTURE_CASE == recovered-vendor-relative ]]; then printf '\tpath = relative.plist\n'; fi
+        printf '}\n' ;;
     print/gui/*/actual.ato)
         echo ato >> "$FIXTURE_ROOT/queried"
         launcher=$FIXTURE_ROOT/bin/ato
@@ -51,6 +65,7 @@ case "$1/$2" in
         printf '\tenvironment = {\n\t\tPATH => %s/bin:/usr/bin:/bin\n\t}\n\tstate = running\n\tpid = 413\n}\n' "$FIXTURE_ROOT" ;;
     print/gui/*)
         printf 'domain = {\n\tservices = {\n\t\t    0      -  vendor helper\n'
+        if [[ $FIXTURE_CASE == recovered-vendor-* ]]; then printf '\t\t    0      -  vendor.collision\n'; fi
         if [[ $FIXTURE_CASE != unrelated ]]; then printf '\t\t  413      0  actual.ato\n'; fi
         printf '\t}\n}\n' ;;
     *) exit 1 ;;
@@ -74,7 +89,7 @@ chmod +x "$root/shims/"* "$root/bin/"* "$root/new"
 
 activate() { bash "$repo/packaging/go/activate.sh" "$root/new" "$root/new" "$root/bin"; }
 
-for scenario in loaded unknown path-ato path-webhook recovered-ato recovered-webhook; do
+for scenario in loaded unknown path-ato path-webhook recovered-ato recovered-webhook edited-label recovered-vendor-missing recovered-vendor-relative; do
     export FIXTURE_CASE=$scenario
     if activate > "$root/result" 2>&1; then
         printf 'Unexpected upgrade with %s launchd evidence\n' "$scenario" >&2
@@ -82,6 +97,10 @@ for scenario in loaded unknown path-ato path-webhook recovered-ato recovered-web
     fi
     case $scenario in
         loaded) grep -F 'loaded actual.ato uses this launcher' "$root/result" ;;
+        edited-label) grep -F 'now declares edited.ato' "$root/result" ;;
+        recovered-vendor-*)
+            grep -F 'loaded actual.ato uses this launcher' "$root/result" | grep -F 'now declares vendor.collision'
+            grep -qx collision "$root/queried" ;;
         *) grep -F 'cannot establish whether' "$root/result" ;;
     esac
     grep -qx third-party "$root/queried"
