@@ -27,12 +27,17 @@ if [[ $* == *"02 renamed.plist" ]]; then
     case ${FIXTURE_CASE:-} in
         edited-label) label=edited.ato ;;
         recovered-vendor-*) label=vendor.collision ;;
+        recovered-two-ato) label=current.ato ;;
         recovered-*) label=actual.ato ;;
         *) exit 1 ;;
     esac
     case "$1/$2" in
         -type/Label) echo string; exit 0 ;;
         -extract/Label) printf '%s' "$label"; exit 0 ;;
+        -type/Program)
+            if [[ $label == current.ato ]]; then echo string; exit 0; fi ;;
+        -extract/Program)
+            if [[ $label == current.ato ]]; then printf '%s' "$FIXTURE_ROOT/bin/ato"; exit 0; fi ;;
     esac
 fi
 exit 1
@@ -58,6 +63,9 @@ case "$1/$2" in
             recovered-vendor-hardlink) printf '\tpath = %s\n' "$FIXTURE_ROOT/vendor.plist" ;;
         esac
         printf '}\n' ;;
+    print/gui/*/current.ato)
+        echo current >> "$FIXTURE_ROOT/queried"
+        printf 'job = {\n\tpath = %s\n\tprogram = %s\n}\n' "$HOME/Library/LaunchAgents/02 renamed.plist" "$FIXTURE_ROOT/bin/ato" ;;
     print/gui/*/actual.ato)
         echo ato >> "$FIXTURE_ROOT/queried"
         launcher=$FIXTURE_ROOT/bin/ato
@@ -71,6 +79,7 @@ case "$1/$2" in
     print/gui/*)
         printf 'domain = {\n\tservices = {\n\t\t    0      -  vendor helper\n'
         if [[ $FIXTURE_CASE == recovered-vendor-* ]]; then printf '\t\t    0      -  vendor.collision\n'; fi
+        if [[ $FIXTURE_CASE == recovered-two-ato ]]; then printf '\t\t    0      -  current.ato\n'; fi
         if [[ $FIXTURE_CASE != unrelated ]]; then printf '\t\t  413      0  actual.ato\n'; fi
         printf '\t}\n}\n' ;;
     *) exit 1 ;;
@@ -95,7 +104,8 @@ chmod +x "$root/shims/"* "$root/bin/"* "$root/new"
 activate() { bash "$repo/packaging/go/activate.sh" "$root/new" "$root/new" "$root/bin"; }
 
 for scenario in loaded unknown path-ato path-webhook recovered-ato recovered-webhook edited-label \
-    recovered-vendor-missing recovered-vendor-relative recovered-vendor-same-origin recovered-vendor-hardlink; do
+    recovered-vendor-missing recovered-vendor-relative recovered-vendor-same-origin recovered-vendor-hardlink \
+    recovered-two-ato; do
     export FIXTURE_CASE=$scenario
     if activate > "$root/result" 2>&1; then
         printf 'Unexpected upgrade with %s launchd evidence\n' "$scenario" >&2
@@ -107,6 +117,9 @@ for scenario in loaded unknown path-ato path-webhook recovered-ato recovered-web
         recovered-vendor-*)
             grep -F 'loaded actual.ato uses this launcher' "$root/result" | grep -F 'now declares vendor.collision'
             grep -qx collision "$root/queried" ;;
+        recovered-two-ato)
+            grep -F 'loaded actual.ato uses this launcher' "$root/result" | grep -F 'now declares current.ato'
+            grep -qx current "$root/queried" ;;
         *) grep -F 'cannot establish whether' "$root/result" ;;
     esac
     grep -qx third-party "$root/queried"

@@ -256,12 +256,12 @@ func fingerprintWithLimit(ctx context.Context, wt ports.Worktree, links []string
 		case file.kind == unix.S_IFDIR && gitlinks[name] != "":
 			var submodule any
 			if attemptGitDir != "" {
-				gitlink, err := observedGitlink(fd, wt, attemptGitDir, name, file.stat, entry{"160000", gitlinks[name]})
+				gitlink, err := observedGitlink(ctx, fd, wt, attemptGitDir, name, file.stat, gitlinks[name])
 				if err != nil {
 					return "", err
 				}
-				if gitlink.oid != "" {
-					submodule = gitlink.oid
+				if gitlink.head != "" {
+					submodule = gitlink.head
 				}
 			} else {
 				dir := filepath.Join(root, name)
@@ -412,13 +412,14 @@ func collectRawSnapshot(ctx context.Context, wt ports.Worktree, links []string, 
 				if file == nil {
 					continue
 				}
-				gitlink, err = observedGitlink(fd, wt, attemptGitDir, name, file.stat, stagedEntry)
+				observed, err := observedGitlink(ctx, fd, wt, attemptGitDir, name, file.stat, stagedEntry.oid)
 				if err != nil {
 					return p, err
 				}
-				if gitlink.mode == "" {
+				if observed.commit == "" {
 					continue
 				}
+				gitlink.oid = observed.commit
 			}
 			p.entries[name] = gitlink
 			continue
@@ -460,56 +461,69 @@ func collectRawSnapshot(ctx context.Context, wt ports.Worktree, links []string, 
 	return p, nil
 }
 
-func observedGitlink(rootFD int, wt ports.Worktree, gitDir, name string, expected unix.Stat_t, indexed entry) (entry, error) {
+type gitlinkObservation struct{ head, commit string }
+
+func observedGitlink(ctx context.Context, rootFD int, wt ports.Worktree, gitDir, name string, expected unix.Stat_t, indexedOID string) (gitlinkObservation, error) {
 	parent, leaf, err := parentFD(rootFD, name)
 	if err != nil {
-		return entry{}, err
+		return gitlinkObservation{}, err
 	}
 	defer unix.Close(parent)
 	checkout, err := unix.Openat(parent, leaf, directoryOpenFlags, 0)
 	if err != nil {
-		return entry{}, err
+		return gitlinkObservation{}, err
 	}
 	defer unix.Close(checkout)
 	var actual unix.Stat_t
 	if err = unix.Fstat(checkout, &actual); err != nil {
-		return entry{}, err
+		return gitlinkObservation{}, err
 	}
 	if actual.Dev != expected.Dev || actual.Ino != expected.Ino {
-		return entry{}, failure(ports.ErrProductChanged, "submodule checkout changed during observation")
+		return gitlinkObservation{}, failure(ports.ErrProductChanged, "submodule checkout changed during observation")
 	}
 	gitFD, err := unix.Openat(checkout, ".git", directoryOpenFlags, 0)
+	gitPath := filepath.Join(wt.Path, name, ".git")
 	if errors.Is(err, unix.ENOENT) {
-		return entry{}, nil
+		return gitlinkObservation{}, nil
 	}
 	if errors.Is(err, unix.ENOTDIR) {
-		gitFD, err = openGitlinkPointer(rootFD, wt, gitDir, name, checkout)
+		gitFD, gitPath, err = openGitlinkPointer(rootFD, wt, gitDir, name, checkout)
 	}
 	if err != nil {
-		return entry{}, err
+		return gitlinkObservation{}, err
 	}
 	defer unix.Close(gitFD)
-	oid, err := gitlinkHEAD(gitFD)
-	if err != nil {
-		return entry{}, err
+	commonFD := gitFD
+	common, err := readGitlinkFile(gitFD, "commondir", 64<<10)
+	if err == nil {
+		commonFD, _, err = openGitlinkDirectory(rootFD, wt, gitDir, gitPath, strings.TrimRight(string(common), "\r\n"))
+		if err != nil {
+			return gitlinkObservation{}, err
+		}
+		defer unix.Close(commonFD)
+	} else if !errors.Is(err, unix.ENOENT) {
+		return gitlinkObservation{}, err
 	}
-	if !oidPattern.MatchString(oid) || len(oid) != len(indexed.oid) || strings.Trim(oid, "0") == "" {
-		return entry{}, failure(ports.ErrInvalidEvidence, "submodule HEAD could not be represented in the parent tree")
-	}
-	return entry{indexed.mode, oid}, nil
+	return gitlinkEvidence(ctx, gitFD, commonFD, len(indexedOID))
 }
 
-func openGitlinkPointer(rootFD int, wt ports.Worktree, gitDir, name string, checkout int) (int, error) {
+func openGitlinkPointer(rootFD int, wt ports.Worktree, gitDir, name string, checkout int) (int, string, error) {
 	data, err := readGitlinkFile(checkout, ".git", 64<<10)
 	if err != nil {
-		return -1, err
+		return -1, "", err
 	}
 	target, ok := strings.CutPrefix(strings.TrimRight(string(data), "\r\n"), "gitdir: ")
-	invalid := failure(ports.ErrInvalidEvidence, "submodule Git directory is invalid or outside the repository")
-	if !ok || target == "" || strings.ContainsAny(target, "\x00\r\n") {
-		return -1, invalid
+	if !ok {
+		return -1, "", failure(ports.ErrInvalidEvidence, "invalid submodule gitfile")
 	}
-	base := filepath.Join(wt.Path, name)
+	return openGitlinkDirectory(rootFD, wt, gitDir, filepath.Join(wt.Path, name), target)
+}
+
+func openGitlinkDirectory(rootFD int, wt ports.Worktree, gitDir, base, target string) (int, string, error) {
+	invalid := failure(ports.ErrInvalidEvidence, "submodule Git directory is invalid or outside the repository")
+	if target == "" || strings.ContainsAny(target, "\x00\r\n") {
+		return -1, "", invalid
+	}
 	absolute := filepath.IsAbs(target)
 	if !absolute {
 		// Git writes leading ../ components for absorbed submodules. Never
@@ -523,10 +537,13 @@ func openGitlinkPointer(rootFD int, wt ports.Worktree, gitDir, name string, chec
 				break
 			}
 		}
+		if target == ".." {
+			base, target = filepath.Dir(base), ""
+		}
 	}
 	for part := range strings.SplitSeq(target, "/") {
 		if part == ".." {
-			return -1, invalid
+			return -1, "", invalid
 		}
 	}
 	if absolute {
@@ -535,16 +552,18 @@ func openGitlinkPointer(rootFD int, wt ports.Worktree, gitDir, name string, chec
 		target = filepath.Join(base, target)
 	}
 	if rel, err := filepath.Rel(wt.Path, target); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, "../") {
-		return openDirectoryAt(rootFD, rel)
+		fd, err := openDirectoryAt(rootFD, rel)
+		return fd, target, err
 	}
 	// Git can absorb submodule metadata into the common directory or the
 	// admin directory of this verified linked worktree.
 	for _, dir := range []string{string(wt.Task.Repository.Key), gitDir} {
 		if filepath.IsAbs(dir) && strings.HasPrefix(target, filepath.Join(dir, "modules")+"/") {
-			return openAbsoluteDirectory(target)
+			fd, err := openAbsoluteDirectory(target)
+			return fd, target, err
 		}
 	}
-	return -1, invalid
+	return -1, "", invalid
 }
 
 func openAbsoluteDirectory(path string) (int, error) {
@@ -602,8 +621,15 @@ func readGitlinkFile(dir int, leaf string, limit int64) ([]byte, error) {
 	return data, nil
 }
 
-func gitlinkHEAD(dir int) (string, error) {
+const reftableDummyHEAD = "ref: refs/heads/.invalid"
+
+var errGitlinkReftable = errors.New("submodule uses reftable refs")
+
+func gitlinkHEAD(dir, common int) (string, error) {
 	data, err := readGitlinkFile(dir, "HEAD", 4096)
+	if err == nil && strings.TrimRight(string(data), "\r\n") == reftableDummyHEAD {
+		return "", errGitlinkReftable
+	}
 	for range 5 {
 		if err != nil {
 			return "", err
@@ -617,14 +643,18 @@ func gitlinkHEAD(dir int) (string, error) {
 			strings.Contains(ref, "@{") || strings.ContainsAny(ref, " \r\n\t~^:?*[\\") {
 			return "", failure(ports.ErrInvalidEvidence, "invalid submodule symbolic ref")
 		}
-		parent, leaf, openErr := parentFD(dir, ref)
+		refs := common
+		if strings.HasPrefix(ref, "refs/bisect/") || strings.HasPrefix(ref, "refs/worktree/") || strings.HasPrefix(ref, "refs/rewritten/") {
+			refs = dir
+		}
+		parent, leaf, openErr := parentFD(refs, ref)
 		err = openErr
 		if err == nil {
 			data, err = readGitlinkFile(parent, leaf, 4096)
 			unix.Close(parent)
 		}
 		if errors.Is(err, unix.ENOENT) {
-			packed, err := readGitlinkFile(dir, "packed-refs", 8<<20)
+			packed, err := readGitlinkFile(refs, "packed-refs", 8<<20)
 			if err != nil {
 				return "", err
 			}

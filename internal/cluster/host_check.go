@@ -109,6 +109,8 @@ type NodeHostChecks struct {
 
 	mu   sync.Mutex
 	jobs map[hostCheckKey]*hostCheckJob
+
+	afterReservationCreated func()
 }
 
 type hostCheckJob struct {
@@ -560,16 +562,36 @@ func (s *NodeHostChecks) watchCheckHeartbeat(ctx context.Context, cancel context
 	}
 }
 
-func (s *NodeHostChecks) poll(ctx context.Context, node ports.NodeBinding, key hostCheckKey) (hostCheckResponse, error) {
+func (s *NodeHostChecks) poll(ctx context.Context, node ports.NodeBinding, key hostCheckKey, authorize func(*checkTransferManifest) error) (hostCheckResponse, error) {
 	if key.Site != node || key.Lease <= key.Open {
 		return hostCheckResponse{}, contract.Error(ports.ErrLeaseLost, &key.Task)
 	}
+	// start publishes the claim and registers its job while holding this lock.
+	// A poll must see both or neither before interpreting an incomplete journal.
 	s.mu.Lock()
 	job := s.jobs[key]
-	if job == nil {
+	manifest, err := s.reservedManifest(key)
+	if err != nil {
 		s.mu.Unlock()
+		return hostCheckResponse{}, err
+	}
+	if manifest == nil {
+		defer s.mu.Unlock()
+		if job != nil {
+			return hostCheckResponse{}, contract.Error(ports.ErrCleanupBlocked, &key.Task)
+		}
 		return s.restoreCheckResult(ctx, key)
 	}
+	s.mu.Unlock()
+
+	if err := authorize(manifest); err != nil {
+		return hostCheckResponse{}, err
+	}
+	if job == nil {
+		// A published claim prevents start from creating a new job for this key.
+		return s.restoreCheckResult(ctx, key)
+	}
+	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
 	if job.report == nil && job.err == nil && now.Before(job.expiry) && now.Before(job.pulse.Add(checkHeartbeat)) {
@@ -730,19 +752,7 @@ func (n *Node) destinationCheck(ctx context.Context, req hostCheckRequest) (host
 		if err := verify(nil); err != nil {
 			return out, err
 		}
-		manifest, err := h.reservedManifest(key)
-		if err != nil {
-			return out, err
-		}
-		if manifest == nil {
-			// A missing or legacy reservation has no input revision to
-			// verify. Preserve the existing restart and recovery path.
-			return h.restoreCheckResult(ctx, key)
-		}
-		if err := verify(manifest); err != nil {
-			return out, err
-		}
-		return h.poll(ctx, n.Binding, key)
+		return h.poll(ctx, n.Binding, key, verify)
 	case "start-upload":
 		if manifest == nil {
 			return out, contract.Error(ports.ErrBindingChanged, &key.Task)

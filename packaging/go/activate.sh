@@ -193,7 +193,7 @@ loaded_launcher() {
     return 1
 }
 inspect_agent_origin() {
-    local file=$1 declared_label=$2 labels label record rc origin unknown=0
+    local file=$1 declared_label=$2 checked_label=${3:-} labels label record rc origin unknown=0
     # Labels need not match filenames. Use the domain inventory and each
     # loaded job's original plist path, even if the file was edited later.
     labels=$(awk '
@@ -207,7 +207,7 @@ inspect_agent_origin() {
         END {if (seen != 1 || scanning) exit 1}' <<< "$domain_record") ||
         die "cannot inventory loaded LaunchAgents to establish relevance of $file"
     while IFS= read -r label; do
-        [[ -n $label ]] || continue
+        [[ -n $label && $label != "$checked_label" ]] || continue
         if record=$(agent_record "$domain/$label"); then :
         else
             rc=$?
@@ -335,6 +335,7 @@ add_agent() {
         agent_command "$loaded" "${loaded_argv[@]:1}" &&
         [[ $agent_command_path == "$declared" && $cfg_home == "$agent_wrapper_home" && $cfg_path == "$agent_wrapper_state" ]] ||
         die "loaded definition for $label differs from $file; reconcile it before upgrading"
+    inspect_agent_origin "$file" "$label" "$label"
 
     if ! home=$(agent_env "$record" HOME); then home=$login_home; fi
     if ! path=$(agent_env "$record" ATO_HOME); then path=; fi

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -359,6 +360,92 @@ func TestHostCheckDestinationRejectsStaleInput(t *testing.T) {
 	}
 }
 
+type observingCheckAuthority struct {
+	*checkSecurityAuthority
+	once sync.Once
+	seen chan struct{}
+}
+
+func (a *observingCheckAuthority) VerifyHostCheckSite(ctx context.Context, source, site ports.NodeBinding, owner ports.PrincipalID, repo ports.RepoAlias) (ports.Repository, error) {
+	result, err := a.checkSecurityAuthority.VerifyHostCheckSite(ctx, source, site, owner, repo)
+	a.once.Do(func() { close(a.seen) })
+	return result, err
+}
+
+func TestHostCheckPollDuringReservationPublication(t *testing.T) {
+	a, _, fence, x := newCheckSecurityFixture(t, false)
+	repo := a.parent.Definition.NodeRepositories[x.Key.Site.Node]
+	created, publish := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(publish) })
+	defer release()
+	h := &NodeHostChecks{Root: t.TempDir(), Probe: func(context.Context, string) error { return nil },
+		afterReservationCreated: func() {
+			close(created)
+			<-publish
+		},
+	}
+	n := Node{Binding: x.Key.Site, Authority: a, HostChecks: h,
+		Repositories: map[ports.RepoAlias]ports.Repository{repo.Alias: repo}}
+	// Collect the synthetic job's completion before removing its journal.
+	t.Cleanup(func() {
+		release()
+		deadline := time.Now().Add(time.Second)
+		for {
+			h.mu.Lock()
+			job := h.jobs[x.Key]
+			done := job == nil || job.report != nil || job.err != nil
+			h.mu.Unlock()
+			if done {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Error("fixture job did not finish")
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	})
+	started := make(chan error, 1)
+	go func() {
+		_, err := n.HostCheck(t.Context(), n.Binding, hostCheckRequest{Operation: "start", Fence: &fence, Transfer: &x})
+		started <- err
+	}()
+	select {
+	case <-created:
+	case err := <-started:
+		t.Fatalf("start did not pause during publication: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("start did not reach the reservation directory")
+	}
+	appendCheckSecurityInput(t, a, false, x.Key.Task)
+	pollAuthority := &observingCheckAuthority{checkSecurityAuthority: a, seen: make(chan struct{})}
+	pollNode := Node{Binding: n.Binding, Authority: pollAuthority, HostChecks: h, Repositories: n.Repositories}
+	polled := make(chan error, 1)
+	go func() {
+		_, err := pollNode.HostCheck(t.Context(), n.Binding, hostCheckRequest{Operation: "poll", Fence: &fence, Key: x.Key})
+		polled <- err
+	}()
+	select {
+	case <-pollAuthority.seen:
+	case err := <-polled:
+		t.Fatalf("poll did not reach destination authorization: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("poll did not reach destination authorization")
+	}
+	select {
+	case err := <-polled:
+		t.Fatalf("poll interpreted the journal before claim publication: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	release()
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-polled; errorCode(err) != ports.ErrInputPending {
+		t.Fatalf("poll did not verify the published manifest: %v", err)
+	}
+}
+
 func TestHostCheckExtraInputMustMatchReceipt(t *testing.T) {
 	_, _, _, x := newCheckSecurityFixture(t, false)
 	h := ports.HostCheckHandoff{State: ports.HostHandoffReceived, Open: &x.Open, Plan: &x.Plan, PlanSHA: x.Key.Plan,
@@ -443,7 +530,8 @@ func TestHostCheckLatePollDoesNotRenewAndRestartRequiresRecovery(t *testing.T) {
 	}
 	pulse := time.Now().Add(-2 * checkHeartbeat)
 	h.jobs = map[hostCheckKey]*hostCheckJob{x.Key: {pulse: pulse, expiry: x.Lease.ExpiresAt}}
-	if _, err := h.poll(t.Context(), x.Key.Site, x.Key); err != nil || h.jobs[x.Key].pulse != pulse {
+	allow := func(*checkTransferManifest) error { return nil }
+	if _, err := h.poll(t.Context(), x.Key.Site, x.Key, allow); err != nil || h.jobs[x.Key].pulse != pulse {
 		t.Fatalf("late poll changed the watchdog: %v", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -457,7 +545,7 @@ func TestHostCheckLatePollDoesNotRenewAndRestartRequiresRecovery(t *testing.T) {
 	if err != nil || manifest == nil || manifest.Key != x.Key {
 		t.Fatalf("reservation missing after restart: %v", err)
 	}
-	if _, err := restarted.poll(t.Context(), x.Key.Site, x.Key); errorCode(err) != ports.ErrExecutionUnknown {
+	if _, err := restarted.poll(t.Context(), x.Key.Site, x.Key, allow); errorCode(err) != ports.ErrExecutionUnknown {
 		t.Fatalf("interrupted reservation did not surface recovery: %v", err)
 	}
 	path, err := restarted.checkPath(x.Key)
@@ -467,7 +555,7 @@ func TestHostCheckLatePollDoesNotRenewAndRestartRequiresRecovery(t *testing.T) {
 	if err := os.WriteFile(path+"/result", []byte(`{"Report":null}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := restarted.poll(t.Context(), x.Key.Site, x.Key); errorCode(err) != ports.ErrExecutionUnknown {
+	if _, err := restarted.poll(t.Context(), x.Key.Site, x.Key, allow); errorCode(err) != ports.ErrExecutionUnknown {
 		t.Fatalf("unusable result did not surface recovery: %v", err)
 	}
 }
