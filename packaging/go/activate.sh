@@ -208,15 +208,21 @@ loaded_launcher() {
     fi
     case $agent_command_path in
         */ato_macos_volume_gate.sh|*/env|*/sh|*/bash|*/zsh)
-            uses_launcher "$args" && return 0 ;;
+            # Arguments can identify an exact launcher. Other shell command
+            # strings and nested wrappers cannot be attributed without execution.
+            uses_launcher "$args" && return 0
+            return 2 ;;
     esac
     case $agent_command_path in
         /*) ;;
-        ato|ato-webhook) return 2 ;;
         */*)
             workdir=$(agent_field "$1" 'working directory')
             [[ $workdir == /* ]] && workdir=$(cd -P "$workdir/${agent_command_path%/*}" 2>/dev/null && pwd) || return 2
             agent_command_path=$workdir/${agent_command_path##*/} ;;
+        *)
+            # A bare alias depends on the job's historical PATH, which env
+            # may also override. The loaded record does not pin its target.
+            return 2 ;;
     esac
     if same_launcher "$agent_command_path" || pinned_only "$agent_command_path"; then return 0; fi
     return 1

@@ -81,9 +81,15 @@ case "$1/$2" in
             path-webhook|recovered-webhook) launcher=ato-webhook ;;
             edited-label-relative|edited-label-no-workdir) launcher=./ato ;;
             edited-label-relative-alias) launcher=./runner ;;
+            edited-label-bare-alias|edited-label-env-path) launcher=runner ;;
         esac
         if [[ $FIXTURE_CASE == volume-gate-env ]]; then
             printf 'job = {\n\tprogram = /opt/ato_macos_volume_gate.sh\n\targuments = {\n\t\t/opt/ato_macos_volume_gate.sh\n\t\t--\n\t\t/usr/bin/env\n\t\t%s\n\t\tserve\n\t}\n' "$launcher"
+        elif [[ $FIXTURE_CASE == edited-label-shell || $FIXTURE_CASE == edited-label-shell-command ]]; then
+            if [[ $FIXTURE_CASE == edited-label-shell-command ]]; then launcher="exec '$launcher' serve"; fi
+            printf 'job = {\n\tprogram = /bin/sh\n\targuments = {\n\t\t/bin/sh\n\t\t-c\n\t\t%s\n\t}\n' "$launcher"
+        elif [[ $FIXTURE_CASE == edited-label-env-path ]]; then
+            printf 'job = {\n\tprogram = /usr/bin/env\n\targuments = {\n\t\t/usr/bin/env\n\t\tPATH=%s/bin\n\t\t%s\n\t}\n' "$FIXTURE_ROOT" "$launcher"
         else
             printf 'job = {\n\tprogram = /usr/bin/env\n\targuments = {\n\t\t/usr/bin/env\n\t\t%s\n\t\tserve\n\t}\n' "$launcher"
         fi
@@ -122,6 +128,7 @@ activate() { bash "$repo/packaging/go/activate.sh" "$root/new" "$root/new" "$roo
 
 for scenario in loaded volume-gate-env unknown path-ato path-webhook recovered-ato recovered-webhook edited-label \
     edited-label-relative edited-label-relative-alias edited-label-no-workdir \
+    edited-label-bare-alias edited-label-env-path edited-label-shell edited-label-shell-command \
     recovered-vendor-missing recovered-vendor-relative recovered-vendor-same-origin recovered-vendor-hardlink \
     recovered-two-ato; do
     export FIXTURE_CASE=$scenario
@@ -131,7 +138,7 @@ for scenario in loaded volume-gate-env unknown path-ato path-webhook recovered-a
     fi
     case $scenario in
         loaded|volume-gate-env) grep -F 'loaded actual.ato uses this launcher' "$root/result" ;;
-        edited-label|edited-label-relative|edited-label-relative-alias) grep -F 'now declares edited.ato' "$root/result" ;;
+        edited-label|edited-label-relative|edited-label-relative-alias|edited-label-shell) grep -F 'now declares edited.ato' "$root/result" ;;
         recovered-vendor-*)
             grep -F 'loaded actual.ato uses this launcher' "$root/result" | grep -F 'now declares vendor.collision'
             grep -qx collision "$root/queried" ;;
