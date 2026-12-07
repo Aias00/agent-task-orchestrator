@@ -96,7 +96,7 @@ func (e *Engine) stop(ctx context.Context, c *checkpoint) error {
 			unsettled = unsettled || occupies(c.child(name).State)
 			continue
 		}
-		if ex.Child.State == "unknown" && e.waitingForStopRecovery(ctx, ex) {
+		if ex.Child.State == "unknown" && e.waitingForStopRecovery(ctx, ex, record.Get[ports.ErrorCode](c.nodes[name], "error")) {
 			unsettled = true
 			continue
 		}
@@ -141,7 +141,12 @@ func (e *Engine) stop(ctx context.Context, c *checkpoint) error {
 	return c.save(ctx, e.Authority, false)
 }
 
-func (e *Engine) waitingForStopRecovery(ctx context.Context, ex ports.ChildExecution) bool {
+func (e *Engine) waitingForStopRecovery(ctx context.Context, ex ports.ChildExecution, lastError ports.ErrorCode) bool {
+	// A rejected or undelivered STOP must be retried before polling the child.
+	switch lastError {
+	case ports.ErrNodeUnavailable, ports.ErrNodeTimeout, ports.ErrNodeAuthRequired, ports.ErrForbidden:
+		return false
+	}
 	if backend, ok := e.Backend.(interface {
 		waitingForStopRecovery(context.Context, ports.ChildExecution) (waiting, known bool)
 	}); ok {

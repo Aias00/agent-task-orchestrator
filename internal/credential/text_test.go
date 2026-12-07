@@ -19,3 +19,11 @@ func TestBearerCredentialDetectionPreservesProse(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicBearerRedactionIncludesShortValues(t *testing.T) {
+	for _, value := range []string{"short", "fake-token", "a1"} {
+		if got := RedactAssignments("uses bearer " + value); got != "uses bearer [redacted]" {
+			t.Errorf("short bearer value was not redacted: %q", got)
+		}
+	}
+}
