@@ -231,11 +231,12 @@ inspect_agent_origin() {
     local file=$1 declared_label=$2 checked_label=${3:-} labels label record rc origin unknown=0
     # Labels need not match filenames. Use the domain inventory and each
     # loaded job's original plist path, even if the file was edited later.
+    # macOS also reports (pe) and (jt) in the service status column.
     labels=$(awk '
         /^[[:space:]]*services = \{[[:space:]]*$/ {if (seen++) exit 1; scanning=1; next}
         scanning && /^[[:space:]]*}[[:space:]]*$/ {scanning=0; next}
         scanning && NF {
-            if (!sub(/^[[:space:]]+[-0-9]+[[:space:]]+[-0-9]+[[:space:]]+/, "") ||
+            if (!sub(/^[[:space:]]+[-0-9]+[[:space:]]+([-0-9]+|\(pe\)|\(jt\))[[:space:]]+/, "") ||
                 $0 == "" || $0 ~ /[\/[:cntrl:]]/) exit 1
             print
         }
