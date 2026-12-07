@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -216,85 +215,31 @@ func TestBoardPostgresHeartbeatAdmission(t *testing.T) {
 	}
 }
 
-func TestBoardMigrationInstallsWorkflowCommandIndex(t *testing.T) {
-	const current = ports.PGSchemaVersion
-	for _, tc := range []struct {
-		name    string
-		version int
-		indexed bool
-		busy    bool
-		want    []string
-	}{
-		{name: "busy legacy upgrade", version: 4, busy: true, want: []string{"parent", "quiescence"}},
-		{name: "legacy upgrade", version: 4, want: []string{"parent", "quiescence", "inputs", "runtime", "board", "notifications", "version"}},
-		{name: "v6 upgrade", version: 6, want: []string{"parent", "board", "notifications", "version"}},
-		{name: "v7 upgrade", version: 7, want: []string{"parent", "board", "notifications", "version"}},
-		{name: "already indexed", version: current, indexed: true, want: []string{"index"}},
-		{name: "v8 missing index", version: current, want: []string{"index", "parent"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var steps []string
-			tx := boardTestTx{
-				query: func(query string, args ...any) pgx.Row {
-					var value bool
-					switch {
-					case query == "SELECT to_regclass('ato_cluster.workflow_commands_workflow_seq') IS NOT NULL":
-						steps, value = append(steps, "index"), tc.indexed
-					case strings.HasPrefix(query, "SELECT EXISTS("):
-						steps, value = append(steps, "quiescence"), tc.busy
-						if len(args) != 1 || args[0] != false ||
-							!strings.Contains(query, "workflow_commands WHERE state IN ('pending','executing','unknown')") {
-							t.Fatalf("wrong quiescence fence: %s %v", query, args)
-						}
-					default:
-						t.Fatalf("unexpected query: %s", query)
-					}
-					return boardTestRow(func(dst ...any) error {
-						*dst[0].(*bool) = value
-						return nil
-					})
-				},
-				exec: func(query string, args ...any) {
-					switch query {
-					case parentDDL:
-						steps = append(steps, "parent")
-						if !strings.Contains(query, "CREATE INDEX IF NOT EXISTS workflow_commands_workflow_seq ON ato_cluster.workflow_commands(workflow_id, seq)") {
-							t.Fatal("workflow command sequence index is missing")
-						}
-					case inputsDDL:
-						steps = append(steps, "inputs")
-					case runtimeDDL:
-						steps = append(steps, "runtime")
-					case executionBoardDDL:
-						steps = append(steps, "board")
-					case record.PostgresNotificationSQL(record.BoardNotificationDDL):
-						steps = append(steps, "notifications")
-					case "UPDATE ato_cluster.meta SET version=$1 WHERE singleton":
-						steps = append(steps, "version")
-						if len(args) != 1 || args[0] != current {
-							t.Fatalf("wrong migration version: %v", args)
-						}
-					default:
-						t.Fatalf("unexpected execution: %s", query)
-					}
-				},
-			}
-			err := migrateSchema(t.Context(), tx, tc.version)
-			if !slices.Equal(steps, tc.want) || err != nil && !record.Is(err, ports.ErrBusy) || (err != nil) != tc.busy {
-				t.Fatalf("wrong migration decision: steps=%v, want %v, err=%v", steps, tc.want, err)
-			}
-		})
-	}
-}
-
 func TestBoardPostgresMigrationAddsIndexToExistingV8(t *testing.T) {
 	s, ctx := testAuthority(t)
-	if _, err := s.Pool.Exec(ctx, "DROP INDEX ato_cluster.workflow_commands_workflow_seq"); err != nil {
+	exec := func(query string) {
+		t.Helper()
+		if _, err := s.Pool.Exec(ctx, query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("DROP INDEX ato_cluster.workflow_commands_workflow_seq")
+	if _, err := s.Migrate(ctx, true); !record.Is(err, ports.ErrBusy) {
+		t.Fatalf("expected busy without draining: %v", err)
+	}
+	const id = ports.TaskID("task-00000000000000000000000000000001")
+	if _, err := s.AdmitCommand(ctx, fixtureAdmission("pending-before-index-repair", id)); err != nil {
 		t.Fatal(err)
 	}
+	exec("UPDATE ato_cluster.meta SET draining=true WHERE singleton")
+	if _, err := s.Migrate(ctx, true); !record.Is(err, ports.ErrBusy) {
+		t.Fatalf("expected busy while draining with a pending task: %v", err)
+	}
+	completeMigrationFixtureTask(t, ctx, s, id)
 	if _, err := s.Migrate(ctx, true); err != nil {
-		t.Fatal(err)
+		t.Fatalf("index repair while drained and quiescent: %v", err)
 	}
+	exec("UPDATE ato_cluster.meta SET draining=false WHERE singleton")
 	if _, err := s.Migrate(ctx, true); err != nil {
 		t.Fatalf("migration should be a no-op with the index installed: %v", err)
 	}
@@ -321,8 +266,16 @@ func TestBoardPostgresMigrationPreservesExistingTask(t *testing.T) {
 	exec("DROP TRIGGER board_task_update_time ON ato_cluster.tasks")
 	exec("ALTER TABLE ato_cluster.tasks DROP COLUMN task_updated_at")
 	exec("DROP INDEX ato_cluster.workflow_commands_workflow_seq")
+	exec("UPDATE ato_cluster.meta SET version=7,draining=false WHERE singleton")
+	if _, err := s.Migrate(ctx, true); !record.Is(err, ports.ErrBusy) {
+		t.Fatalf("expected busy without draining: %v", err)
+	}
+	exec("UPDATE ato_cluster.meta SET draining=true WHERE singleton")
+	if _, err := s.Migrate(ctx, true); !record.Is(err, ports.ErrBusy) {
+		t.Fatalf("expected busy while draining with a pending task: %v", err)
+	}
+	completeMigrationFixtureTask(t, ctx, s, id)
 	exec("TRUNCATE ato_cluster.board_authority_phase")
-	exec("UPDATE ato_cluster.meta SET version=7,draining=false")
 
 	if health, err := s.Migrate(ctx, true); err != nil || health.Schema == nil || *health.Schema != ports.PGSchemaVersion {
 		t.Fatalf("upgrade failed: %+v %v", health, err)
@@ -333,5 +286,17 @@ func TestBoardPostgresMigrationPreservesExistingTask(t *testing.T) {
 		task_updated_at IS NULL FROM ato_cluster.tasks WHERE task_id=$1`, id).
 		Scan(&indexed, &hasPhase, &taskTimeMissing); err != nil || !indexed || hasPhase || !taskTimeMissing {
 		t.Fatalf("unexpected migration result: index=%v phase=%v task update time missing=%v err=%v", indexed, hasPhase, taskTimeMissing, err)
+	}
+}
+
+func completeMigrationFixtureTask(t *testing.T, ctx context.Context, s *Store, id ports.TaskID) {
+	t.Helper()
+	// Set up settled historical rows even where the schema predates the current store API.
+	_, err := s.Pool.Exec(ctx, `WITH settled AS (
+		UPDATE ato_cluster.commands SET state=$2 WHERE task_id=$1
+	) UPDATE ato_cluster.tasks SET status='completed',reserved=false,lease_until=NULL WHERE task_id=$1`,
+		id, ports.CommandAcknowledged)
+	if err != nil {
+		t.Fatal(err)
 	}
 }

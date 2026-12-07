@@ -50,15 +50,16 @@ func TestOperationMatrixClusterMaintenance(t *testing.T) {
 			requireReply(t, run("init"), "")
 			var version, capacity int
 			var policy string
+			var draining bool
 			snapshot := func() {
 				t.Helper()
-				must(t, pool.QueryRow(ctx, `SELECT version,policy_sha256 FROM ato_cluster.meta`).Scan(&version, &policy))
+				must(t, pool.QueryRow(ctx, `SELECT version,policy_sha256,draining FROM ato_cluster.meta`).Scan(&version, &policy, &draining))
 				must(t, pool.QueryRow(ctx, `SELECT capacity FROM ato_cluster.nodes WHERE node_id='edge'`).Scan(&capacity))
 			}
 			snapshot()
 			initialPolicy := policy
-			if version != ports.PGSchemaVersion || capacity != 1 || len(policy) != 64 {
-				t.Fatalf("unexpected initialized authority %d/%d/%s", version, capacity, policy)
+			if version != ports.PGSchemaVersion || capacity != 1 || len(policy) != 64 || draining {
+				t.Fatalf("unexpected initialized authority %d/%d/%s draining=%v", version, capacity, policy, draining)
 			}
 			switch action {
 			case "init":
@@ -76,15 +77,24 @@ func TestOperationMatrixClusterMaintenance(t *testing.T) {
 				_, err := pool.Exec(ctx, `UPDATE ato_cluster.meta SET version=$1`, ports.PGSchemaVersion-1)
 				must(t, err)
 				requireReply(t, run("migrate"), ports.ErrUsage)
+				requireReply(t, run("migrate", "--confirm"), ports.ErrBusy)
 				snapshot()
-				if version != ports.PGSchemaVersion-1 {
-					t.Fatal("unconfirmed migration changed schema")
+				if version != ports.PGSchemaVersion-1 || policy != initialPolicy || capacity != 1 || draining {
+					t.Fatal("refused migration changed schema, policy, capacity, or drain state")
 				}
-				requireReply(t, run("migrate", "--confirm"), "")
+				_, err = pool.Exec(ctx, `UPDATE ato_cluster.meta SET draining=true WHERE singleton`)
+				must(t, err)
 				requireReply(t, run("migrate", "--confirm"), "")
 				snapshot()
-				if version != ports.PGSchemaVersion || policy != initialPolicy {
-					t.Fatal("migration failed to retain policy and advance schema exactly once")
+				if version != ports.PGSchemaVersion || policy != initialPolicy || capacity != 1 || !draining {
+					t.Fatal("migration failed to advance schema and retain policy, capacity, and drain state")
+				}
+				_, err = pool.Exec(ctx, `UPDATE ato_cluster.meta SET draining=false WHERE singleton`)
+				must(t, err)
+				requireReply(t, run("migrate", "--confirm"), "")
+				snapshot()
+				if version != ports.PGSchemaVersion || policy != initialPolicy || capacity != 1 || draining {
+					t.Fatal("idempotent migration changed schema, policy, capacity, or drain state")
 				}
 			case "configure":
 				node["capacity"] = 2

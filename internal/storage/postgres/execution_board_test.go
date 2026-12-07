@@ -145,11 +145,14 @@ func TestBoardPostgresTaskLifecycleMigrationAndObservation(t *testing.T) {
 	}
 	_, err := s.AdmitCommand(ctx, fixtureAdmission("legacy-board-time", legacy))
 	must(err)
+	completeMigrationFixtureTask(t, ctx, s, legacy)
 	_, err = s.Pool.Exec(ctx, `DROP TRIGGER board_task_update_time ON ato_cluster.tasks;
 		ALTER TABLE ato_cluster.tasks DROP COLUMN task_updated_at;
-		UPDATE ato_cluster.meta SET version=7`)
+		UPDATE ato_cluster.meta SET version=7,draining=true WHERE singleton`)
 	must(err)
 	_, err = s.Migrate(ctx, true)
+	must(err)
+	_, err = s.Pool.Exec(ctx, `UPDATE ato_cluster.meta SET draining=false WHERE singleton`)
 	must(err)
 	read := func(id ports.TaskID) ports.ClusterTask {
 		t.Helper()

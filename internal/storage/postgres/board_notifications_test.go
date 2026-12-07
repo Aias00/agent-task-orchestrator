@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 func TestBoardNotificationRoutesPostgresLedger(t *testing.T) {
@@ -19,6 +20,13 @@ func TestBoardNotificationRoutesPostgresLedger(t *testing.T) {
 	if _, err := store.Pool.Exec(ctx, `UPDATE ato_cluster.meta SET version=6`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := store.Migrate(ctx, true); !record.Is(err, ports.ErrBusy) {
+		t.Fatalf("expected busy before draining: %v", err)
+	}
+	if _, err := store.Pool.Exec(ctx, `UPDATE ato_cluster.meta SET draining=true WHERE singleton`); err != nil {
+		t.Fatal(err)
+	}
+	completeMigrationFixtureTask(t, ctx, store, taskID)
 	if health, err := store.Migrate(ctx, true); err != nil || health.Schema == nil || *health.Schema != ports.PGSchemaVersion {
 		t.Fatalf("upgrade v6 cluster: %+v %v", health, err)
 	}

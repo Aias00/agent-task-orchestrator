@@ -304,9 +304,17 @@ func migrateSchema(ctx context.Context, tx pgx.Tx, version int) error {
 		if err != nil || indexed {
 			return err
 		}
-		return execDDL(ctx, tx, parentDDL)
 	}
-	if err := execDDL(ctx, tx, parentDDL); err != nil {
+	if version >= 5 {
+		var draining bool
+		if err := tx.QueryRow(ctx, "SELECT draining FROM ato_cluster.meta WHERE singleton").Scan(&draining); err != nil {
+			return err
+		}
+		if !draining || quiescent(ctx, tx, false) != nil {
+			return record.Error(ports.ErrBusy)
+		}
+	}
+	if err := execDDL(ctx, tx, parentDDL); err != nil || version == ports.PGSchemaVersion {
 		return err
 	}
 	if version < 5 {
