@@ -2,6 +2,8 @@ package postgres
 
 import (
 	"context"
+	"slices"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -9,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func saveBoardObservations(ctx context.Context, tx pgx.Tx, o ports.NodeObservation) error {
+func saveBoardObservations(ctx context.Context, tx pgx.Tx, o ports.NodeObservation, receipt time.Time) error {
 	if len(o.Board) > ports.BoardObservationBatchSize {
 		return record.Error(ports.ErrInvalidEvidence)
 	}
@@ -24,13 +26,48 @@ func saveBoardObservations(ctx context.Context, tx pgx.Tx, o ports.NodeObservati
 		}
 		seen[sample.TaskID] = true
 	}
-	data, err := record.JSON(o.Board)
+	data, err := record.JSON(boardSamplesOnReceiptClock(o.Board, *o.ObservedAt, receipt))
 	if err != nil {
 		return err
 	}
 	// A direct node and a proxy node use the same admission fence. A sample
 	// that raced a new run or generation is simply absent from the join.
-	_, err = tx.Exec(ctx, `
+	_, err = tx.Exec(ctx, saveBoardObservationsSQL, o.Binding.Node, o.Binding.Instance, receipt, data)
+	return err
+}
+
+// Keep worker and diff sample ages relative to the heartbeat while admitting
+// freshness on the authority clock. Validate event times on the source
+// clock and retain them so heartbeat latency cannot move a transition.
+func boardSamplesOnReceiptClock(samples []ports.BoardObservation, observed, receipt time.Time) []ports.BoardObservation {
+	onReceiptClock := func(at *time.Time) *time.Time {
+		if at == nil || at.IsZero() {
+			return at
+		}
+		t := receipt.Add(at.Sub(observed)).UTC()
+		return &t
+	}
+	out := slices.Clone(samples)
+	for i := range out {
+		s := &out[i]
+		s.ActiveWorkerAt = onReceiptClock(s.ActiveWorkerAt)
+		s.DiffUnavailableAt = onReceiptClock(s.DiffUnavailableAt)
+		if s.StageSince != nil && s.StageSince.After(observed) {
+			s.StageSince = nil
+		}
+		s.Questions = slices.Clone(s.Questions)
+		for j := range s.Questions {
+			if at := s.Questions[j].OpenedAt; at != nil && at.After(observed) {
+				s.Questions[j].OpenedAt = nil
+			}
+		}
+	}
+	return out
+}
+
+// saveHeartbeatSQL holds the node write lock and rejects reordered heartbeats.
+// The tuple here rejects regressed task samples from a newer heartbeat.
+const saveBoardObservationsSQL = `
 		WITH samples AS (
 			SELECT sample,sample->>'task_id' AS task,sample->>'run_id' AS run,
 				(sample->>'generation')::bigint AS generation,
@@ -58,10 +95,6 @@ func saveBoardObservations(ctx context.Context, tx pgx.Tx, o ports.NodeObservati
 			run_id=excluded.run_id,generation=excluded.generation,cursor=excluded.cursor,
 			source_revision=excluded.source_revision,observed_at=excluded.observed_at,sample=excluded.sample,
 			revision=excluded.revision
-		WHERE prior.observed_at<excluded.observed_at AND (
-			coalesce(prior.generation,-1)<coalesce(excluded.generation,-1) OR
+		WHERE coalesce(prior.generation,-1)<coalesce(excluded.generation,-1) OR
 			(prior.generation IS NOT DISTINCT FROM excluded.generation AND
-			 (prior.cursor,prior.source_revision)<=(excluded.cursor,excluded.source_revision)))`,
-		o.Binding.Node, o.Binding.Instance, *o.ObservedAt, data)
-	return err
-}
+			 (prior.cursor,prior.source_revision)<=(excluded.cursor,excluded.source_revision))`

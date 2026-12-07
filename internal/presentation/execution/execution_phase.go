@@ -18,7 +18,7 @@ func ProjectExecutionPhase(root ports.TaskID, f ports.ExecutionPhaseFacts) ports
 	questions, questionGaps, openQuestion := executionQuestions(f)
 	phase, responsible, reason, next := executionPhase(f, openQuestion)
 	var hostCheck *ports.HostCheckGuidance
-	if g := f.HostCheck; g != nil && !f.StopRequested && !openQuestion && f.RawStatus != "waiting_input" &&
+	if g := f.HostCheck; g != nil && !f.StopRequested && !f.StopSettled && !openQuestion && f.RawStatus != "waiting_input" &&
 		!(phase == ports.PhaseStopped || phase == ports.PhasePassed || phase == ports.PhaseAwaitingAcceptance || phase == ports.PhaseReconciling) {
 		switch g.Phase {
 		case "waiting_host", "host_environment", "refresh_host_plan", "product_repair", "check_diagnosis":
@@ -87,11 +87,13 @@ func ProjectExecutionPhase(root ports.TaskID, f ports.ExecutionPhaseFacts) ports
 func executionPhase(f ports.ExecutionPhaseFacts, openQuestion bool) (ports.DisplayPhase, ports.ExecutionResponsible, ports.ErrorCode, string) {
 	state, reason := f.RawStatus, f.RawReason
 	member := executionMember(f.Kind)
-	active := f.Run != nil && f.Run.Current && f.Run.Active && f.RunID != nil && *f.RunID != "" &&
+	currentRun := f.Run != nil && f.Run.Current && f.RunID != nil && *f.RunID != "" &&
 		sameExecutionRun(f.ExecutionBinding, f.Run.ExecutionBinding)
+	active := currentRun && f.Run.Active
 	waiting := f.DependenciesPending || len(f.WaitingFor) != 0
 	switch {
-	case f.StopRequested && !f.StopSettled:
+	case f.StopRequested && (!f.StopSettled || member && active &&
+		slices.Contains([]ports.TaskState{"passed", "completed", "failed", "blocked"}, state)):
 		return ports.PhaseStopping, ports.ResponsibleExecutionHost, reason, "Wait for stop settlement and cleanup"
 	case terminalExecutionStop(state):
 		return ports.PhaseStopped, ports.ResponsibleNone, reason, ""
@@ -101,7 +103,7 @@ func executionPhase(f ports.ExecutionPhaseFacts, openQuestion bool) (ports.Displ
 		return ports.PhaseReconciling, executionOwner(f.Responsible, ports.ResponsibleParentScheduler, ports.ResponsibleOperator), reconciliationReason(f), "Reconcile the current product bindings"
 	case f.Kind == ports.ParentTask && state == "notifying":
 		return ports.PhaseNotifying, ports.ResponsibleParentScheduler, reason, "Delivery notification in progress"
-	case !f.StopRequested && f.Kind != ports.ParentTask && (!member || f.Generation != nil && f.InputSHA != "") &&
+	case !f.StopRequested && !f.StopSettled && f.Kind != ports.ParentTask && (!member || f.Generation != nil && f.InputSHA != "") &&
 		sameExecutionProduct(f.ExecutionProductBinding, f.ManualPending):
 		return ports.PhaseAwaitingAcceptance, ports.ResponsibleHuman, reason, "Review the current product in the original workbench or CLI"
 	case member && state == "integration_conflict" && f.ConflictRepair != nil && f.ConflictRepair.State == "running":
@@ -110,6 +112,9 @@ func executionPhase(f ports.ExecutionPhaseFacts, openQuestion bool) (ports.Displ
 		return ports.PhaseQueued, ports.ResponsibleParentScheduler, f.ConflictRepair.Reason, "Wait for the scheduler to apply the repair"
 	case executionMemberPassed(f) || !member && state == "completed" && (f.Kind == ports.ParentTask || reason == ""):
 		return ports.PhasePassed, ports.ResponsibleNone, reason, ""
+	case state == "blocked" && reason == ports.ErrHostFinalizationPending && !f.StopRequested && !f.StopSettled &&
+		currentRun && f.Run.Stage == "host_finalization":
+		return ports.PhaseVerifying, ports.ResponsibleExecutionHost, reason, "Wait for host verification"
 	case state == "blocked" || state == "failed" || state == "completed" && !member && reason != "" || member && state == "integration_conflict":
 		if reason == ports.ErrVerificationEnvironment {
 			return ports.PhaseBlocked, ports.ResponsibleExecutionHost, reason, "Restore the host prerequisites and recheck the candidate"
@@ -122,7 +127,7 @@ func executionPhase(f ports.ExecutionPhaseFacts, openQuestion bool) (ports.Displ
 		return ports.PhaseNeedsInput, ports.ResponsibleHuman, reason, "Review the current question"
 	case member && f.ParentCheckpoint != nil && !sameExecutionProduct(f.ExecutionProductBinding, f.ParentCheckpoint.Passed) && executionTechnicalPassed(f):
 		return ports.PhaseAwaitingParentReceipt, ports.ResponsibleParentScheduler, reason, "Wait for the parent to record the current product"
-	case member && state == "integrating" || active && (f.Run.Stage == "verify" || f.Run.Stage == "review"):
+	case member && state == "integrating" || active && (f.Run.Stage == "verify" || f.Run.Stage == "review" || f.Run.Stage == "host_finalization"):
 		return ports.PhaseVerifying, ports.ResponsibleExecutionHost, reason, "Wait for host verification"
 	case active && !f.Run.ChecksOnly && slices.Contains([]string{"implement", "review_rework", "verification_repair"}, f.Run.Stage):
 		return ports.PhaseRunning, ports.ResponsibleWorker, reason, "Monitor the current run"
@@ -188,7 +193,7 @@ func executionReview(f ports.ExecutionPhaseFacts) string {
 }
 
 func executionQuestions(f ports.ExecutionPhaseFacts) ([]ports.ExecutionQuestionRef, []ports.ActionItemGap, bool) {
-	if f.StopRequested || slices.Contains([]ports.TaskState{"stopped", "cancelled", "passed", "completed", "awaiting_acceptance"}, f.RawStatus) {
+	if f.StopRequested || f.StopSettled || slices.Contains([]ports.TaskState{"stopped", "cancelled", "passed", "completed", "awaiting_acceptance"}, f.RawStatus) {
 		return nil, nil, false
 	}
 	var refs []ports.ExecutionQuestionRef

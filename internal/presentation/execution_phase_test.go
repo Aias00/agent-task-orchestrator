@@ -364,6 +364,11 @@ func TestPhaseProjectionRunAndReconciliation(t *testing.T) {
 	if card := ProjectExecutionPhase("task-root", f); card.DisplayPhase != ports.PhaseVerifying {
 		t.Fatalf("current check-only run: %+v", card)
 	}
+	run.Stage = json.RawMessage(`{"stage_id":"host_finalization"}`)
+	f.Run = ObserveExecutionRun(run, true)
+	if card := ProjectExecutionPhase("task-root", f); card.DisplayPhase != ports.PhaseVerifying || card.Responsible != ports.ResponsibleExecutionHost {
+		t.Fatalf("host finalization phase: %+v", card)
+	}
 	f.Run = ObserveExecutionRun(run, false)
 	if card := ProjectExecutionPhase("task-root", f); card.DisplayPhase != ports.PhaseUnknown {
 		t.Fatalf("stale run observation: %+v", card)
@@ -375,5 +380,83 @@ func TestPhaseProjectionRunAndReconciliation(t *testing.T) {
 	if card.DisplayPhase != ports.PhaseReconciling || card.Responsible != ports.ResponsibleParentScheduler || card.RawReason != f.RawReason ||
 		card.Reason != f.Reconciliation.Reason || len(card.Reconciliation.Affected) != 1 || card.Reconciliation.Product.ProductID != f.ProductID {
 		t.Fatalf("reconciliation lost authority details: %+v", card)
+	}
+}
+
+func TestPhaseProjectionSettledHostFinalization(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*ports.ExecutionPhaseFacts)
+		want ports.DisplayPhase
+	}{
+		{name: "current handoff", want: ports.PhaseVerifying},
+		{name: "stale run", edit: func(f *ports.ExecutionPhaseFacts) { f.Run.Current = false }, want: ports.PhaseBlocked},
+		{name: "another run", edit: func(f *ports.ExecutionPhaseFacts) { f.Run.RunID = new(ports.RunID("run-old")) }, want: ports.PhaseBlocked},
+		{name: "another stage", edit: func(f *ports.ExecutionPhaseFacts) { f.Run.Stage = "verify" }, want: ports.PhaseBlocked},
+		{name: "stop requested", edit: func(f *ports.ExecutionPhaseFacts) { f.StopRequested = true }, want: ports.PhaseStopping},
+		{name: "completed", edit: func(f *ports.ExecutionPhaseFacts) { f.RawStatus, f.RawReason = "completed", "" }, want: ports.PhasePassed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := phaseFixture()
+			f.Kind, f.RawStatus, f.RawReason = ports.StandaloneTask, "blocked", ports.ErrHostFinalizationPending
+			f.Run.Active, f.Run.Stage = false, "host_finalization"
+			if tc.edit != nil {
+				tc.edit(&f)
+			}
+			if card := ProjectExecutionPhase("", f); card.DisplayPhase != tc.want ||
+				tc.want == ports.PhaseVerifying && card.Responsible != ports.ResponsibleExecutionHost {
+				t.Fatalf("settled host finalization: %+v", card)
+			}
+		})
+	}
+}
+
+func TestMemberPhaseDuringAndAfterParentStopDrain(t *testing.T) {
+	run := ports.RunID("run-current")
+	for _, tc := range []struct {
+		name, state string
+		parentState ports.TaskState
+		run         *ports.RunID
+		cleanup     string
+		active      bool
+		want        ports.DisplayPhase
+	}{
+		{name: "unlaunched cancelled", state: "cancelled", want: ports.PhaseStopped},
+		{name: "unlaunched stopped", state: "stopped", want: ports.PhaseStopped},
+		{name: "passed", state: "passed", run: &run, want: ports.PhasePassed},
+		{name: "completed without checkpoint pass", state: "completed", run: &run, want: ports.PhaseUnknown},
+		{name: "failed", state: "failed", run: &run, want: ports.PhaseBlocked},
+		{name: "blocked idle", state: "blocked", run: &run, want: ports.PhaseBlocked},
+		{name: "blocked active", state: "blocked", run: &run, active: true, want: ports.PhaseStopping},
+		{name: "blocked with cached active run after stop", state: "blocked", parentState: "stopped", run: &run, active: true, want: ports.PhaseBlocked},
+		{name: "blocked with cached active run after cancellation", state: "blocked", parentState: "cancelled", run: &run, active: true, want: ports.PhaseBlocked},
+		{name: "blocked with pending cleanup", state: "blocked", run: &run, cleanup: "unavailable", want: ports.PhaseStopping},
+		{name: "blocked with settled cleanup", state: "blocked", run: &run, cleanup: "binding_mismatch", want: ports.PhaseBlocked},
+		{name: "launched stopped with pending cleanup", state: "stopped", run: &run, want: ports.PhaseStopping},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := ports.ParentSnapshot{Stop: true, Status: tc.parentState}
+			if parent.Status == "" {
+				parent.Status = "stopping"
+			}
+			member := ports.ChildSnapshot{Task: ports.TaskBinding{ID: "task-child", Kind: ports.ChildTask},
+				State: tc.state, RunID: tc.run,
+				Artifact: &ports.DependencyProduct{TaskID: "task-child", RunID: run, ProductID: "product-current"}}
+			if tc.cleanup != "" {
+				doc, err := json.Marshal(map[string]any{"descendant_cleanup": ports.DescendantCleanup{Coverage: tc.cleanup, Run: run}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				member.Document = doc
+			}
+			f := MemberExecutionPhaseFacts(parent, member, false)
+			if tc.active {
+				f.Run = &ports.ExecutionRunObservation{ExecutionBinding: f.ExecutionBinding, Current: true, Active: true}
+				f.HostCheck = &ports.HostCheckGuidance{Phase: "host_check_running", Owner: ports.ProcessCheck}
+			}
+			if card := ProjectExecutionPhase("", f); card.DisplayPhase != tc.want {
+				t.Fatalf("phase = %s, want %s: %+v", card.DisplayPhase, tc.want, f)
+			}
+		})
 	}
 }

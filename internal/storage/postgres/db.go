@@ -287,30 +287,43 @@ func (s *Store) Migrate(ctx context.Context, confirmed bool) (out ports.HealthVi
 		if e != nil {
 			return e
 		}
-		if v == ports.PGSchemaVersion {
-			return nil
-		}
-		if v < 5 {
-			if e = execDDL(ctx, tx, parentDDL); e != nil {
-				return e
-			}
-			if e = quiescent(ctx, tx, false); e != nil {
-				return e
-			}
-			if e = execDDL(ctx, tx, inputsDDL, runtimeDDL); e != nil {
-				return e
-			}
-		}
-		if e = execDDL(ctx, tx, executionBoardDDL, record.PostgresNotificationSQL(record.BoardNotificationDDL)); e != nil {
-			return e
-		}
-		_, e = tx.Exec(ctx, "UPDATE ato_cluster.meta SET version=$1 WHERE singleton", ports.PGSchemaVersion)
-		return e
+		return migrateSchema(ctx, tx, v)
 	})
 	if err == nil {
 		out = s.health()
 	}
 	return
+}
+
+// The caller holds the exclusive policy lock throughout migration.
+func migrateSchema(ctx context.Context, tx pgx.Tx, version int) error {
+	if version == ports.PGSchemaVersion {
+		// The workflow command index was added after the v8 schema shipped.
+		var indexed bool
+		err := tx.QueryRow(ctx, "SELECT to_regclass('ato_cluster.workflow_commands_workflow_seq') IS NOT NULL").Scan(&indexed)
+		if err != nil || indexed {
+			return err
+		}
+		return execDDL(ctx, tx, parentDDL)
+	}
+	if err := execDDL(ctx, tx, parentDDL); err != nil {
+		return err
+	}
+	if version < 5 {
+		if err := quiescent(ctx, tx, false); err != nil {
+			return err
+		}
+		if err := execDDL(ctx, tx, inputsDDL, runtimeDDL); err != nil {
+			return err
+		}
+	}
+	// Absent board_authority_phase rows leave the authority phase time unknown
+	// until a later authority write records the phase and its binding.
+	if err := execDDL(ctx, tx, executionBoardDDL, record.PostgresNotificationSQL(record.BoardNotificationDDL)); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, "UPDATE ato_cluster.meta SET version=$1 WHERE singleton", ports.PGSchemaVersion)
+	return err
 }
 
 func (s *Store) Configure(ctx context.Context, expected ports.SHA256, confirmed bool) (out ports.HealthView, err error) {

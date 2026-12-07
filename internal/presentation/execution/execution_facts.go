@@ -7,6 +7,10 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
+// BoardSettledExitActivity carries a run settlement witness in the existing
+// board observation activity field. Cards display the activity as "exited".
+const BoardSettledExitActivity = "settled_exit"
+
 // StandaloneExecutionPhaseFacts extracts the authority facts common to local
 // and cluster standalone rows. Readers add persisted observations and
 // caller-authorized action summaries.
@@ -60,13 +64,22 @@ func MemberExecutionPhaseFacts(p ports.ParentSnapshot, member ports.ChildSnapsho
 		}
 	}
 	f.ParentCheckpoint = &ports.ExecutionParentCheckpoint{}
-	f.StopRequested = p.Stop
+	parentStopSettled := terminalExecutionStop(p.Status)
+	// Only a draining parent can resume waiting for a member's active run.
+	f.StopRequested = p.Stop && !parentStopSettled
 	fields := executionObject(member.Document)
 	cleanup := record.Get[*ports.DescendantCleanup](fields, "descendant_cleanup")
 	if cleanup != nil && (member.RunID == nil || cleanup.Run != *member.RunID || cleanup.Generation != member.Generation) {
 		cleanup = nil
 	}
-	f.StopSettled = terminalExecutionStop(p.Status) || terminalExecutionStop(f.RawStatus) && cleanup != nil && cleanup.IsSettled()
+	f.StopSettled = parentStopSettled || terminalExecutionStop(f.RawStatus) &&
+		(member.RunID == nil || cleanup != nil && cleanup.IsSettled())
+	if f.StopRequested {
+		switch f.RawStatus {
+		case "passed", "completed", "failed", "blocked":
+			f.StopSettled = cleanup == nil || cleanup.IsSettled()
+		}
+	}
 	a := member.Artifact
 	if a != nil && a.ProductID != "" && member.RunID != nil && a.TaskID == member.Task.ID &&
 		a.Generation == member.Generation && a.RunID == *member.RunID {

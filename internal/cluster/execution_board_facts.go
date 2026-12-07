@@ -93,16 +93,16 @@ func (v boardView) standalone(row ports.ClusterTask) ports.ExecutionBoardGroupSn
 	}
 	f.AllowedActions = v.actions(true)
 	questionsCurrent := row.Desired != "stop" && row.Status != "queued" && row.Status != "dispatch_unknown" &&
-		row.Status != "reconciling" && row.Fault == nil
+		row.Status != "reconciling" && row.Fault == nil && !boardTerminal(row.Status)
 	count := v.observe(&f, row.Placement.Node, row.Placement.LocalTaskID, questionsCurrent, row.Spec.Reviewer, "")
-	v.authorityPhase(&f)
+	v.authorityPhase(&f, f.StopRequested)
 	return ports.ExecutionBoardGroupSnapshot{Root: f, Summary: ports.ExecutionGroupSummary{TotalCount: 1, ExecutionCount: count, WorkerStarts: f.WorkerStarts}}
 }
 
 func (v boardView) parent(p ports.ParentSnapshot) ports.ExecutionBoardGroupSnapshot {
 	root := presentation.ParentExecutionPhaseFacts(p)
 	root.Title, root.AllowedActions = v.title(p.Definition.Spec, ""), v.actions(p.Task.Owner == v.principal)
-	v.authorityPhase(&root)
+	v.authorityPhase(&root, p.Stop)
 	group := ports.ExecutionBoardGroupSnapshot{Root: root, Summary: ports.ExecutionGroupSummary{MaxParallel: p.Definition.MaxParallel}}
 
 	frozen := make(map[string]ports.ChildDefinition, len(p.Definition.Children)+1)
@@ -141,8 +141,9 @@ func (v boardView) parent(p ports.ParentSnapshot) ports.ExecutionBoardGroupSnaps
 		if ch.Manifest != nil {
 			manifest = ch.Manifest.Digest
 		}
-		group.Summary.ExecutionCount += v.observe(&f, node, ch.Task.ID, !p.Stop &&
-			(p.Status != "completed" && p.Status != "stopped") && ch.State == "waiting_input", def.Spec.Reviewer, manifest)
+		questionsCurrent := !p.Stop && !slices.Contains([]ports.TaskState{"completed", "notifying", "stopped", "cancelled"}, p.Status) &&
+			slices.Contains([]string{"waiting_input", "running", "blocked", "unknown"}, ch.State)
+		group.Summary.ExecutionCount += v.observe(&f, node, ch.Task.ID, questionsCurrent, def.Spec.Reviewer, manifest)
 		if f.ActiveWorker != nil {
 			group.Summary.ObservedMembers++
 			if *f.ActiveWorker {
@@ -167,7 +168,7 @@ func (v boardView) parent(p ports.ParentSnapshot) ports.ExecutionBoardGroupSnaps
 		f.Deliverables = def.Deliverables
 		f.PlannedHandoffs = contract.ChildPlannedHandoffs(def, visibleDeliverables)
 		v.dependencies(f, def, ch.Manifest, byKey)
-		v.authorityPhase(f)
+		v.authorityPhase(f, p.Stop)
 		if f.Kind == ports.FinalTask || f.ChildKey == "__final__" {
 			group.FinalAcceptance = f
 			continue
@@ -237,7 +238,7 @@ func (v boardView) dependencies(f *ports.ExecutionPhaseFacts, def ports.ChildDef
 	}
 }
 
-func (v boardView) authorityPhase(f *ports.ExecutionPhaseFacts) {
+func (v boardView) authorityPhase(f *ports.ExecutionPhaseFacts, authorityStop bool) {
 	if f.PhaseSince != nil {
 		return
 	}
@@ -251,7 +252,7 @@ func (v boardView) authorityPhase(f *ports.ExecutionPhaseFacts) {
 		}
 	}
 	p, found := v.authority.Phases[f.TaskID]
-	if found && p.Stop == f.StopRequested && p.State == f.RawStatus &&
+	if found && p.Stop == authorityStop && p.State == f.RawStatus &&
 		record.Equal(p.Generation, f.Generation) && record.Equal(p.RunID, f.RunID) {
 		f.PhaseSince = &p.Since
 	}
@@ -259,7 +260,12 @@ func (v boardView) authorityPhase(f *ports.ExecutionPhaseFacts) {
 
 func boardRepairAuthorized(p ports.ParentSnapshot, ch ports.ChildSnapshot, def ports.ChildDefinition) bool {
 	rc := record.CurrentConflictRepair(p.Task.ID, ch, record.Get[record.Object](record.Object{"child": ch.Document}, "child"))
-	return rc.Authorization != "" && rc.Authorization == task.ConflictRepairAuthorization(p.Definition.Spec.Contract, def.Spec.Contract)
+	return record.RepairAllowed(p.Task.ID) && rc.Authorization != "" &&
+		rc.Authorization == task.ConflictRepairAuthorization(p.Definition.Spec.Contract, def.Spec.Contract)
+}
+
+func boardTerminal(state ports.TaskState) bool {
+	return slices.Contains([]ports.TaskState{"passed", "completed", "stopped", "cancelled"}, state)
 }
 
 func (v boardView) observe(f *ports.ExecutionPhaseFacts, node ports.NodeBinding, local ports.TaskID, questionsCurrent bool,
@@ -270,16 +276,18 @@ func (v boardView) observe(f *ports.ExecutionPhaseFacts, node ports.NodeBinding,
 		record.Equal(sample.RunID, f.RunID) && record.Equal(sample.Generation, f.Generation)
 	if bound {
 		f.LastObservedAt = &sample.ObservedAt
-		if sample.Node == node && boardFresh(v.authority.Now, sample.ObservedAt, task.ActionObservationTTL) {
-			if sample.HostCheck.BindsRun(f.RunID) {
-				current := sample.HostCheck.At(v.authority.Now)
-				f.HostCheck = &current
-			}
-		}
 		if sample.Node == node && f.Technical != nil {
 			boardTechnicalProof(f, reviewer, manifest, sample.Product)
 		}
 	}
+	// Nodes stop exporting settled tasks after five minutes. Old rows can lack
+	// lifecycle times, in which case the last observation is the best anchor.
+	exportAnchor := f.TaskLifecycleTimes.UpdatedAt
+	if exportAnchor == nil {
+		exportAnchor = f.LastObservedAt
+	}
+	quietTerminal := !questionsCurrent && boardTerminal(f.RawStatus) &&
+		(exportAnchor == nil || v.authority.Now.Sub(*exportAnchor) > 5*time.Minute+task.ActionObservationTTL)
 	gap := func(code string) {
 		source := node
 		if bound {
@@ -297,20 +305,42 @@ func (v boardView) observe(f *ports.ExecutionPhaseFacts, node ports.NodeBinding,
 	case f.RunID == nil:
 		return 0
 	case !bound:
-		gap("checkpoint_unavailable")
+		if !quietTerminal {
+			gap("checkpoint_unavailable")
+		}
 	case !boardFresh(v.authority.Now, sample.ObservedAt, task.ActionObservationTTL):
-		gap("checkpoint_stale")
+		if !quietTerminal {
+			gap("checkpoint_stale")
+		}
 	default:
+		// Event times are validated on ingest in the node's clock. The
+		// admitted source clock can lead the receipt clock by one TTL.
+		eventCutoff := sample.ObservedAt.Add(task.ActionObservationTTL)
+		if sample.HostCheck.BindsRun(f.RunID) {
+			current := sample.HostCheck.At(v.authority.Now)
+			f.HostCheck = &current
+		}
 		if sample.DiffUnavailableAt != nil && boardFresh(v.authority.Now, *sample.DiffUnavailableAt, ports.WorkerActivityTTL) {
 			f.MissingSources = append(f.MissingSources, ports.ActionItemGap{
 				Source: string(node.Node), SourceInstance: node.Instance, TaskID: f.TaskID,
 				ObservedAt: sample.DiffUnavailableAt, Code: "diff_unavailable",
 			})
 		}
-		if sample.ActiveWorkerAt != nil && boardFresh(v.authority.Now, *sample.ActiveWorkerAt, ports.WorkerActivityTTL) {
-			f.ActiveWorker, f.ActiveWorkerAt, f.Activity = sample.ActiveWorker, sample.ActiveWorkerAt, sample.Activity
+		activity := sample.Activity
+		settledExit := activity == execution.BoardSettledExitActivity && sample.ActiveWorker != nil && !*sample.ActiveWorker && !sample.RunActive
+		if activity == execution.BoardSettledExitActivity {
+			activity = "exited"
+		}
+		at := sample.ActiveWorkerAt
+		workerCurrent := at != nil && !at.IsZero() &&
+			(boardFresh(v.authority.Now, *at, ports.WorkerActivityTTL) || settledExit && !at.After(sample.ObservedAt))
+		if workerCurrent {
+			f.ActiveWorker, f.ActiveWorkerAt, f.Activity = sample.ActiveWorker, at, activity
+		}
+		// A persisted handoff needs the bound stage even without worker telemetry.
+		if workerCurrent || f.RawStatus == "blocked" && f.RawReason == ports.ErrHostFinalizationPending && sample.Stage == "host_finalization" {
 			f.Run = &ports.ExecutionRunObservation{ExecutionBinding: f.ExecutionBinding, Current: true,
-				Active: sample.RunActive, Stage: sample.Stage, ChecksOnly: sample.ChecksOnly}
+				Active: workerCurrent && sample.RunActive, Stage: sample.Stage, ChecksOnly: sample.ChecksOnly}
 		}
 		if questionsCurrent {
 			seen := make(map[ports.RequestID]bool, len(sample.Questions))
@@ -321,7 +351,7 @@ func (v boardView) observe(f *ports.ExecutionPhaseFacts, node ports.NodeBinding,
 				}
 				seen[q.ID] = true
 				occurrence := task.PublicActionOccurrence(q.Occurrence, local, f.TaskID)
-				if occurrence != nil && q.OpenedAt != nil && !q.OpenedAt.After(sample.ObservedAt) && (opened == nil || q.OpenedAt.Before(*opened)) {
+				if occurrence != nil && q.OpenedAt != nil && !q.OpenedAt.After(eventCutoff) && (opened == nil || q.OpenedAt.Before(*opened)) {
 					opened = q.OpenedAt
 				}
 				f.Questions = append(f.Questions, ports.ExecutionQuestion{
@@ -340,7 +370,7 @@ func (v boardView) observe(f *ports.ExecutionPhaseFacts, node ports.NodeBinding,
 				gap("question_refs_unavailable")
 			}
 		}
-		if f.Run != nil && f.Run.Active && sample.StageSince != nil && !sample.StageSince.After(sample.ObservedAt) && f.RawStatus != "integrating" {
+		if f.Run != nil && f.Run.Active && sample.StageSince != nil && !sample.StageSince.After(eventCutoff) && f.RawStatus != "integrating" {
 			phase := presentation.ProjectExecutionPhase("", *f).DisplayPhase
 			if phase == ports.PhaseRunning && f.ConflictRepair == nil || phase == ports.PhaseVerifying {
 				f.PhaseSince = sample.StageSince

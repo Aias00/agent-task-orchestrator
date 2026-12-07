@@ -2,8 +2,10 @@ package cluster
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
@@ -12,6 +14,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
@@ -338,10 +341,358 @@ func TestExecutionBoardInsightsClusterMembersAndParents(t *testing.T) {
 	if got := updated.Groups[0].Members[0]; got.Activity != "" || got.ActiveWorker != nil || hasDiffGap(got) {
 		t.Fatalf("stale worker evidence survived a fresh heartbeat: %+v", got)
 	}
+	memberView := boardView{authority: a.view, grant: PrincipalGrant{
+		Repositories: map[ports.NodeID]map[ports.RepoAlias]bool{node.Node: {"demo": true}},
+	}}
+	for _, state := range []string{"running", "blocked", "unknown"} {
+		p.Children[0].State = state
+		if got := memberView.parent(p).Members[0]; len(got.Questions) != 1 {
+			t.Errorf("member in %s lost its current question: %+v", state, got)
+		}
+	}
+	for _, state := range []ports.TaskState{"completed", "notifying", "stopped", "cancelled"} {
+		p.Status = state
+		if got := memberView.parent(p).Members[0]; len(got.Questions) != 0 {
+			t.Errorf("member of %s workflow exposed questions: %+v", state, got)
+		}
+	}
 	a.view.Projects = map[ports.TaskID]ports.ProjectID{p.Task.ID: ""} // Linked, but project access is denied.
 	hidden, err := reader.ReadExecutionBoard(t.Context(), c, ports.ExecutionBoardQuery{})
 	if err != nil || len(hidden.Groups) != 0 || len(hidden.Insights.Matching) != 0 {
 		t.Fatalf("unauthorized root or members counted: %+v, %v", hidden, err)
+	}
+}
+
+func TestBoardHostCheckRequiresReadyBoundNode(t *testing.T) {
+	now := time.Now()
+	node := ports.NodeBinding{Cluster: "fixture", Node: "node", Instance: "current"}
+	run := ports.RunID(boardTestID("run", 1))
+	binding := ports.ExecutionBinding{TaskID: ports.TaskID(boardTestID("task", 1)), RunID: &run}
+	sample := ports.ClusterBoardObservation{Node: node, ObservedAt: now, BoardObservation: ports.BoardObservation{
+		ExecutionBinding: binding, HostCheck: &ports.HostCheckGuidance{
+			Open: 1, OriginRun: &run, Phase: "host_check_running", Owner: ports.ProcessCheck, Next: "Inspect the check receipt",
+		},
+	}}
+	for _, tc := range []struct {
+		name           string
+		current, ready bool
+		instance       ports.InstanceID
+		gap            string
+	}{
+		{"ready", true, true, node.Instance, ""},
+		{"disconnected", false, true, node.Instance, "source_unavailable"},
+		{"unready", true, false, node.Instance, "source_unavailable"},
+		{"rebound", true, true, "replacement", "source_binding_unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			actual := node
+			actual.Instance = tc.instance
+			v := boardView{authority: ports.ClusterBoardAuthorityView{Now: now,
+				Nodes:        map[ports.NodeID]ports.NodeObservation{node.Node: {Binding: actual, Current: tc.current, Ready: tc.ready}},
+				Observations: map[ports.TaskID]ports.ClusterBoardObservation{binding.TaskID: sample},
+			}}
+			f := ports.ExecutionPhaseFacts{Kind: ports.StandaloneTask, RawStatus: "blocked",
+				ExecutionProductBinding: ports.ExecutionProductBinding{ExecutionBinding: binding}}
+			want := presentation.ProjectExecutionPhase("", f)
+			v.observe(&f, node, f.TaskID, true, nil, "")
+			got := presentation.ProjectExecutionPhase("", f)
+			if tc.gap == "" {
+				if got.HostCheck == nil || got.DisplayPhase != ports.PhaseVerifying ||
+					got.Responsible != ports.ResponsibleExecutionHost || got.NextStep != sample.HostCheck.Next {
+					t.Fatalf("lost ready host-check guidance: %+v", got)
+				}
+			} else if got.HostCheck != nil || got.DisplayPhase != want.DisplayPhase ||
+				got.Responsible != want.Responsible || got.NextStep != want.NextStep ||
+				len(got.MissingSources) != 1 || got.MissingSources[0].Code != tc.gap {
+				t.Fatalf("unavailable source affected phase or guidance: %+v", got)
+			}
+		})
+	}
+}
+
+func TestBoardTerminalObservationExpiresQuietly(t *testing.T) {
+	now := time.Now()
+	old := now.Add(-5*time.Minute - task.ActionObservationTTL - time.Second)
+	recent := now.Add(-2 * task.ActionObservationTTL)
+	node := ports.NodeBinding{Cluster: "fixture", Node: "node", Instance: "current"}
+	run := ports.RunID(boardTestID("run", 1))
+	binding := ports.ExecutionBinding{TaskID: ports.TaskID(boardTestID("task", 1)), RunID: &run}
+	for _, tc := range []struct {
+		name, gap string
+		state     ports.TaskState
+		updated   time.Time
+		sample    bool
+	}{
+		{"passed after cutoff", "", "passed", old, true},
+		{"completed after cutoff", "", "completed", old, true},
+		{"stopped after cutoff", "", "stopped", old, true},
+		{"cancelled without retained sample", "", "cancelled", old, false},
+		{"completed in export window", "checkpoint_stale", "completed", recent, true},
+		{"missing during export window", "checkpoint_unavailable", "completed", recent, false},
+		{"running after cutoff", "checkpoint_stale", "running", old, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := boardView{authority: ports.ClusterBoardAuthorityView{Now: now,
+				Nodes: map[ports.NodeID]ports.NodeObservation{node.Node: {Binding: node, Current: true, Ready: true}},
+			}}
+			if tc.sample {
+				v.authority.Observations = map[ports.TaskID]ports.ClusterBoardObservation{binding.TaskID: {
+					Node: node, ObservedAt: recent, BoardObservation: ports.BoardObservation{ExecutionBinding: binding,
+						RunActive: true, ActiveWorker: new(true), ActiveWorkerAt: &now},
+				}}
+			}
+			f := ports.ExecutionPhaseFacts{RawStatus: tc.state, TaskLifecycleTimes: ports.TaskLifecycleTimes{UpdatedAt: &tc.updated},
+				ExecutionProductBinding: ports.ExecutionProductBinding{ExecutionBinding: binding}}
+			v.observe(&f, node, f.TaskID, tc.state == "running", nil, "")
+			if f.ActiveWorker != nil || f.Run != nil || tc.sample && !record.Equal(f.LastObservedAt, &recent) ||
+				tc.gap == "" && len(f.MissingSources) != 0 ||
+				tc.gap != "" && (len(f.MissingSources) != 1 || f.MissingSources[0].Code != tc.gap) {
+				t.Fatalf("unexpected expired observation: %+v", f)
+			}
+		})
+	}
+}
+
+func boardProjectionLedger(t *testing.T, node ports.NodeBinding) (*sqlite.Local, *sql.DB, sqlite.ExecutionBoard) {
+	t.Helper()
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "ato.db")
+	boardMust(t, sqlite.InitializeLocal(ctx, path))
+	ledger, err := sqlite.OpenLocal(ctx, path, nil, node.Instance, false)
+	boardMust(t, err)
+	t.Cleanup(func() { ledger.Close() })
+	db, err := sql.Open("sqlite", path)
+	boardMust(t, err)
+	t.Cleanup(func() { db.Close() })
+	localBoard := sqlite.ExecutionBoard{Tasks: ledger, AuthorizeBinding: func(context.Context, ports.Caller, ports.TaskBinding, ports.Operation) (bool, error) {
+		return true, nil
+	}}
+	return ledger, db, localBoard
+}
+
+func boardMust(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func boardLocalCard(t *testing.T, board sqlite.ExecutionBoard) ports.ExecutionCard {
+	t.Helper()
+	local, err := board.ReadExecutionBoard(t.Context(), ports.Caller{Authority: ports.LocalAuthority, Principal: "alice"}, ports.ExecutionBoardQuery{})
+	boardMust(t, err)
+	if len(local.Groups) != 1 {
+		t.Fatalf("expected one local task, got %d", len(local.Groups))
+	}
+	return presentation.ProjectExecutionBoard(local).Groups[0].Root
+}
+
+func boardLedgerSample(t *testing.T, ledger *sqlite.Local, node ports.NodeBinding, observed time.Time) ports.ClusterBoardObservation {
+	t.Helper()
+	samples, err := ledger.BoardObservations(t.Context(), "")
+	boardMust(t, err)
+	if len(samples) != 1 {
+		t.Fatalf("expected one exported sample, got %d", len(samples))
+	}
+	return ports.ClusterBoardObservation{Node: node, ObservedAt: observed, BoardObservation: samples[0]}
+}
+
+func boardSampleView(row ports.ClusterTask, sample ports.ClusterBoardObservation) boardView {
+	return boardView{authority: ports.ClusterBoardAuthorityView{Now: sample.ObservedAt,
+		Nodes:        map[ports.NodeID]ports.NodeObservation{sample.Node.Node: {Binding: sample.Node, Current: true, Ready: true}},
+		Observations: map[ports.TaskID]ports.ClusterBoardObservation{row.Task.ID: sample},
+	}}
+}
+
+func TestBoardPersistedHostFinalizationMatchesLocalCard(t *testing.T) {
+	node := ports.NodeBinding{Cluster: "fixture", Node: "node", Instance: "current"}
+	row := boardTestTask(1, node, "blocked")
+	localID := row.Placement.LocalTaskID
+	run := ports.RunID(boardTestID("run", 1))
+	row.Snapshot.Document = json.RawMessage(fmt.Sprintf(
+		`{"status":"blocked","reason":"HOST_FINALIZATION_PENDING","execution":{"run_id":%q},"active_run":{"run_id":%q,"state":"settled"}}`, run, run))
+	ledger, db, localBoard := boardProjectionLedger(t, node)
+	now := time.Now().UTC()
+	at := record.Unix(now)
+	_, err := db.ExecContext(t.Context(), `INSERT INTO tasks(id,repo_root,repo_key,base_commit,branch,spec_json,spec_sha256,
+		status,reason,stage_json,active_run_id,created_at,updated_at)
+		VALUES(?, '/repo', '/repo/.git', 'base', 'branch', '{}', 'spec', 'blocked', ?,
+			'{"stage_id":"host_finalization","state":"blocked"}', ?, ?, ?)`, localID, ports.ErrHostFinalizationPending, run, at, at)
+	boardMust(t, err)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO runs(id,task_id,kind,phase,outcome,error_code,created_at,settled_at)
+		VALUES(?,?,'initial','settled','blocked',?,?,?)`, run, localID, ports.ErrHostFinalizationPending, at, at)
+	boardMust(t, err)
+
+	local := boardLocalCard(t, localBoard)
+	_, err = db.ExecContext(t.Context(), "UPDATE tasks SET origin_kind='cluster' WHERE id=?", localID)
+	boardMust(t, err)
+	sample := boardLedgerSample(t, ledger, node, now)
+	v := boardSampleView(row, sample)
+	cluster := presentation.ProjectExecutionPhase("", v.standalone(row).Root)
+	for _, card := range []ports.ExecutionCard{local, cluster} {
+		if card.RawStatus != "blocked" || card.RawReason != ports.ErrHostFinalizationPending ||
+			card.DisplayPhase != ports.PhaseVerifying || card.Responsible != ports.ResponsibleExecutionHost || card.ActiveWorker != nil {
+			t.Errorf("persisted handoff: %+v", card)
+		}
+	}
+	v.authority.Now = now.Add(task.ActionObservationTTL + time.Second)
+	if card := presentation.ProjectExecutionPhase("", v.standalone(row).Root); card.DisplayPhase != ports.PhaseBlocked {
+		t.Errorf("stale handoff: %+v", card)
+	}
+}
+
+func TestBoardWorkerExitExpiryMatchesLocalCard(t *testing.T) {
+	for _, tc := range []struct {
+		name, owner string
+		status      ports.TaskState
+		phase       ports.RunState
+		wantPhase   ports.DisplayPhase
+	}{
+		{name: "settled", owner: "unknown", status: "blocked", phase: ports.RunSettled, wantPhase: ports.PhaseBlocked},
+		{name: "unsettled", owner: "exited", status: "running", phase: ports.RunRunning, wantPhase: ports.PhaseUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			node := ports.NodeBinding{Cluster: "fixture", Node: "node", Instance: "current"}
+			row := boardTestTask(1, node, tc.status)
+			localID := row.Placement.LocalTaskID
+			run := ports.RunID(boardTestID("run", 1))
+			ledger, db, localBoard := boardProjectionLedger(t, node)
+			ctx := t.Context()
+			setOrigin := func(origin string) {
+				t.Helper()
+				_, err := db.ExecContext(ctx, "UPDATE tasks SET origin_kind=? WHERE id=?", origin, localID)
+				boardMust(t, err)
+			}
+			now := time.Now().UTC().Truncate(time.Second)
+			exitedAt := now.Add(-ports.WorkerActivityTTL / 2)
+			_, err := db.ExecContext(ctx, `INSERT INTO tasks(id,repo_root,repo_key,base_commit,branch,spec_json,spec_sha256,
+				status,stage_json,active_run_id,created_at,updated_at)
+				VALUES(?, '/repo', '/repo/.git', 'base', 'branch', '{}', 'spec', ?, '{"stage_id":"implement"}', ?, ?, ?)`,
+				localID, tc.status, run, record.Unix(exitedAt), record.Unix(exitedAt))
+			boardMust(t, err)
+			var outcome, settledAt any
+			if tc.phase == ports.RunSettled {
+				outcome, settledAt = "blocked", record.Unix(exitedAt)
+			}
+			_, err = db.ExecContext(ctx, `INSERT INTO runs(id,task_id,kind,phase,outcome,created_at,settled_at)
+				VALUES(?,?,'initial',?,?,?,?)`, run, localID, tc.phase, outcome, record.Unix(exitedAt), settledAt)
+			boardMust(t, err)
+			_, err = db.ExecContext(ctx, `INSERT INTO events(task_id,run_id,kind,detail_json,created_at)
+				VALUES(?,?,'execution_board_phase',json_object('stage_run_id',?),?)`, localID, run, run, record.Unix(exitedAt))
+			boardMust(t, err)
+			if tc.phase == ports.RunRunning {
+				if card := boardLocalCard(t, localBoard); card.DisplayPhase != ports.PhaseRunning {
+					t.Fatalf("expected running card with a bound implement stage before recording the exit: %+v", card)
+				}
+			}
+			_, err = db.ExecContext(ctx, `INSERT INTO watchdog_state(task_id,revision,run_id,status,sampled_at,evidence_complete,metrics_json)
+				SELECT id,revision,active_run_id,status,?,1,
+					json_object('metric_version',1,'source_instance',?,'execution','exited','owner_disposition',?)
+				FROM tasks WHERE id=?`, record.Unix(exitedAt), node.Instance, tc.owner, localID)
+			boardMust(t, err)
+
+			local := boardLocalCard(t, localBoard)
+			setOrigin("cluster")
+			v := boardSampleView(row, boardLedgerSample(t, ledger, node, now))
+			compare := func(local ports.ExecutionCard, at, clusterAt *time.Time) {
+				t.Helper()
+				f := v.standalone(row).Root
+				cluster := presentation.ProjectExecutionPhase("", f)
+				if at == nil && f.Run != nil || at != nil && (f.Run == nil || f.Run.Active || f.Run.Stage != "implement") ||
+					!record.Equal(cluster.ActiveWorkerAt, clusterAt) || !record.Equal(local.ActiveWorkerAt, at) ||
+					cluster.Activity != local.Activity || !record.Equal(cluster.ActiveWorker, local.ActiveWorker) ||
+					cluster.DisplayPhase != tc.wantPhase || local.DisplayPhase != tc.wantPhase {
+					t.Fatalf("worker exit diverged at %s: local=%+v cluster=%+v", v.authority.Now, local, cluster)
+				}
+				if at != nil && (local.Activity != "exited" || !record.Equal(local.ActiveWorker, new(false))) ||
+					at == nil && (local.Activity != "" || local.ActiveWorker != nil) {
+					t.Fatalf("unexpected exit at %s: %+v", v.authority.Now, local)
+				}
+			}
+			compare(local, &exitedAt, &exitedAt)
+
+			// Advance the cluster read clock without refreshing its checkpoint.
+			// Age the SQLite witness by the same amount for the wall-clock local reader.
+			elapsed := 3 * ports.WorkerActivityTTL / 4
+			v.authority.Now = now.Add(elapsed)
+			if !boardFresh(v.authority.Now, now, task.ActionObservationTTL) {
+				t.Fatal("checkpoint expired before the worker TTL assertion")
+			}
+			setOrigin("cli")
+			aged := exitedAt.Add(-elapsed)
+			_, err = db.ExecContext(ctx, "UPDATE watchdog_state SET sampled_at=? WHERE task_id=?", record.Unix(aged), localID)
+			boardMust(t, err)
+			local = boardLocalCard(t, localBoard)
+			if tc.phase == ports.RunSettled {
+				compare(local, &aged, &exitedAt)
+			} else {
+				compare(local, nil, nil)
+			}
+			v.authority.Now = now.Add(task.ActionObservationTTL + time.Second)
+			if stale := v.standalone(row).Root; stale.Activity != "" || stale.ActiveWorker != nil || stale.Run != nil {
+				t.Fatalf("stale checkpoint retained worker facts: %+v", stale)
+			}
+		})
+	}
+}
+
+func TestBoardKeepsEventTimesFromFastNode(t *testing.T) {
+	now := time.Now()
+	node := ports.NodeBinding{Cluster: "fixture", Node: "node", Instance: "current"}
+	run := ports.RunID(boardTestID("run", 1))
+	binding := ports.ExecutionBinding{TaskID: ports.TaskID(boardTestID("task", 1)), RunID: &run}
+	stage, opened := now.Add(40*time.Second), now.Add(45*time.Second)
+	q := ports.RequestID(boardTestID("request", 1))
+	occurrence := task.BindDecision(ports.DecisionOccurrence{Kind: ports.CommandAnswer, TaskID: binding.TaskID, RunID: &run, QuestionID: q})
+	v := boardView{authority: ports.ClusterBoardAuthorityView{
+		Nodes:        map[ports.NodeID]ports.NodeObservation{node.Node: {Binding: node, Current: true, Ready: true}},
+		Observations: make(map[ports.TaskID]ports.ClusterBoardObservation),
+	}}
+	for _, receipt := range []time.Time{now, now.Add(20 * time.Second)} {
+		v.authority.Now = receipt
+		v.authority.Observations[binding.TaskID] = ports.ClusterBoardObservation{Node: node, ObservedAt: receipt,
+			BoardObservation: ports.BoardObservation{ExecutionBinding: binding, RunActive: true,
+				Stage: "host_finalization", StageSince: &stage, ActiveWorkerAt: &receipt,
+				Questions: []ports.BoardQuestion{{ID: q, Occurrence: &occurrence, OpenedAt: &opened}},
+			},
+		}
+		for _, questionsCurrent := range []bool{false, true} {
+			f := ports.ExecutionPhaseFacts{Kind: ports.StandaloneTask, RawStatus: "running",
+				ExecutionProductBinding: ports.ExecutionProductBinding{ExecutionBinding: binding}}
+			v.observe(&f, node, f.TaskID, questionsCurrent, nil, "")
+			want := &stage
+			if questionsCurrent {
+				want = &opened
+			}
+			if !record.Equal(f.PhaseSince, want) {
+				t.Fatalf("receipt %s, questions current %v: phase since %v, want %s", receipt, questionsCurrent, f.PhaseSince, want)
+			}
+		}
+	}
+}
+
+func TestBoardRepairRequiresParentAllowlist(t *testing.T) {
+	parentID := ports.TaskID(boardTestID("task", 1))
+	w := ports.WorkerContract{Authorization: "Repair the authorized conflict", Sandbox: ports.SandboxPolicy{Mode: ports.SandboxWorkspaceWrite}}
+	p := ports.ParentSnapshot{Task: ports.TaskBinding{ID: parentID}, Definition: ports.ParentDefinition{Spec: ports.FrozenSpec{Contract: w}}}
+	def := ports.ChildDefinition{Spec: ports.FrozenSpec{Contract: w}}
+	ch := ports.ChildSnapshot{Task: ports.TaskBinding{ID: ports.TaskID(boardTestID("task", 2))}, State: "integration_conflict",
+		Manifest: &ports.IntegrationManifest{Document: json.RawMessage(`{"conflict":{"previous_head":"before","commit":"incoming"}}`)}}
+	key := record.ConflictKey(parentID, ch)
+	doc, err := json.Marshal(map[string]any{"conflict_repairs": map[string]record.ConflictRepair{
+		key: {Authorization: task.ConflictRepairAuthorization(w, w)},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch.Document = doc
+	t.Setenv("ATO_CONFLICT_REPAIR_PARENTS", string(parentID))
+	if !boardRepairAuthorized(p, ch, def) {
+		t.Fatal("matching repair authority denied")
+	}
+	t.Setenv("ATO_CONFLICT_REPAIR_PARENTS", boardTestID("task", 3))
+	if boardRepairAuthorized(p, ch, def) {
+		t.Fatal("repair remained authorized after removing the parent")
 	}
 }
 

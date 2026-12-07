@@ -76,7 +76,8 @@ func OpenArchiveParents(ctx context.Context, taskDB string, codec ports.Contract
 }
 
 // ArchiveWorktree is a maintenance path shared by legacy and current local
-// task ledgers. The parent writer also excludes controls that bypass its lease.
+// task ledgers. Filesystem effects are protected by the task worktree lock
+// and, for members of completed workflows, the parent lease.
 func (s *Local) ArchiveWorktree(ctx context.Context, parents *Parents, req ports.WorktreeArchiveRequest, fs ports.ArchiveWorktrees) (out ports.ArchiveReceipt, err error) {
 	if !req.Confirm || !taskIDPattern.MatchString(string(req.TaskID)) || fs == nil ||
 		req.Child != nil && !taskIDPattern.MatchString(string(*req.Child)) || req.Restore && req.ExecutionEnded != nil {
@@ -96,19 +97,20 @@ func (s *Local) ArchiveWorktree(ctx context.Context, parents *Parents, req ports
 			return out, err
 		}
 		defer lease.Release()
-		err = parents.write(context.WithoutCancel(ctx), func(tx *sql.Tx) error {
-			member, err := parents.archiveMember(ctx, tx, req.TaskID, *req.Child)
-			if err == nil {
-				out, err = s.archiveTask(ctx, *req.Child, &member, req, fs)
-			}
+		var member archiveMember
+		err = parents.write(ctx, func(tx *sql.Tx) error {
+			member, err = parents.archiveMember(ctx, tx, req.TaskID, *req.Child)
 			return err
 		})
-		return out, err
+		if err != nil {
+			return out, err
+		}
+		return s.archiveTask(ctx, *req.Child, &member, req, fs)
 	}
 	if parents == nil {
 		return s.archiveTask(ctx, req.TaskID, nil, req, fs)
 	}
-	err = parents.write(context.WithoutCancel(ctx), func(tx *sql.Tx) error {
+	err = parents.write(ctx, func(tx *sql.Tx) error {
 		var parentOrChild bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM workflows WHERE id=? UNION ALL
 			SELECT 1 FROM workflow_tasks WHERE task_id=?)`, req.TaskID, req.TaskID).Scan(&parentOrChild); err != nil {
@@ -117,10 +119,12 @@ func (s *Local) ArchiveWorktree(ctx context.Context, parents *Parents, req ports
 		if parentOrChild {
 			return record.Error(ports.ErrParentTaskControl)
 		}
-		out, err = s.archiveTask(ctx, req.TaskID, nil, req, fs)
-		return err
+		return nil
 	})
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	return s.archiveTask(ctx, req.TaskID, nil, req, fs)
 }
 
 func (s *Parents) archiveMember(ctx context.Context, tx *sql.Tx, id, member ports.TaskID) (out archiveMember, err error) {
@@ -241,20 +245,29 @@ func (s *Local) archiveTask(ctx context.Context, id ports.TaskID, member *archiv
 	defer lease.Release()
 	var saved archiveRecord
 	var wt ports.Worktree
-	var pending, finished, start, end string
+	var pending, intent, finished, start, end string
 	if req.Restore {
 		start, pending, finished, end = "archived", "restoring", ports.WorktreeRestoredEvent, "present"
+		intent = ports.WorktreeRestoreIntentEvent
 	} else {
 		start, pending, finished, end = "present", "archiving", ports.WorktreeArchivedEvent, "archived"
+		intent = ports.WorktreeArchiveIntentEvent
 	}
-	alreadyDone := false
-	err = s.write(ctx, func(tx *sql.Tx) error {
+	load := func(ctx context.Context, tx *sql.Tx) (taskRow, archiveBinding, error) {
 		t, err := s.task(ctx, tx, id)
 		if err != nil {
-			return err
+			return t, archiveBinding{}, err
 		}
-		var binding archiveBinding
-		wt, binding, err = s.archiveTaskBinding(ctx, tx, t, member)
+		current, binding, err := s.archiveTaskBinding(ctx, tx, t, member)
+		if err == nil {
+			wt = current
+		}
+		return t, binding, err
+	}
+	var prepare, alreadyDone bool
+	var prepareRevision ports.Revision
+	err = s.write(ctx, func(tx *sql.Tx) error {
+		t, binding, err := load(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -272,34 +285,24 @@ func (s *Local) archiveTask(ctx context.Context, id ports.TaskID, member *archiv
 		switch {
 		case event == finished && t.WorktreeState == end:
 			alreadyDone = true
-			if !req.Restore {
-				return fs.Archive(ctx, wt, saved.Location, true)
-			}
 			return nil
-		case !req.Restore && event == ports.WorktreeArchiveIntentEvent && t.WorktreeState == pending,
-			req.Restore && event == ports.WorktreeRestoreIntentEvent && t.WorktreeState == pending:
-			if t.Revision != saved.Revision {
+		case event == intent && t.WorktreeState == pending:
+			if t.Revision < saved.Revision {
 				return record.Error(ports.ErrBindingChanged)
 			}
-			return nil
+			return s.archiveIdle(ctx, tx, t, saved)
 		case !req.Restore && (event == "" || event == ports.WorktreeRestoredEvent) && t.WorktreeState == start:
 			saved = archiveRecord{Version: 1, Actor: "@local", Binding: binding}
 			if req.ExecutionEnded != nil {
 				saved.EndedRun, saved.Evidence = &req.ExecutionEnded.RunID, req.ExecutionEnded.Digest
 			}
-			if err := s.archiveIdle(ctx, tx, t, saved); err != nil {
-				return err
-			}
-			saved.Location, err = fs.Prepare(ctx, wt)
-			if err != nil {
-				return err
-			}
-			return s.archiveTransition(ctx, tx, t, &saved, pending, ports.WorktreeArchiveIntentEvent)
+			prepare, prepareRevision = true, t.Revision
+			return s.archiveIdle(ctx, tx, t, saved)
 		case req.Restore && event == ports.WorktreeArchivedEvent && t.WorktreeState == start:
 			if err := s.archiveIdle(ctx, tx, t, saved); err != nil {
 				return err
 			}
-			return s.archiveTransition(ctx, tx, t, &saved, pending, ports.WorktreeRestoreIntentEvent)
+			return s.archiveTransition(ctx, tx, t, &saved, pending, intent)
 		default:
 			return record.Error(ports.ErrCleanupBlocked)
 		}
@@ -307,38 +310,65 @@ func (s *Local) archiveTask(ctx context.Context, id ports.TaskID, member *archiv
 	if err != nil {
 		return out, err
 	}
-	if !alreadyDone {
-		// Keep the writer until the durable rename is reconciled, even if the
-		// caller disconnects after the rename. The intent survives process loss.
-		commit := context.WithoutCancel(ctx)
-		moved := false
-		err = s.write(commit, func(tx *sql.Tx) error {
-			t, err := s.task(commit, tx, id)
+	if prepare {
+		saved.Location, err = fs.Prepare(ctx, wt)
+		if err != nil {
+			return out, err
+		}
+		err = s.write(ctx, func(tx *sql.Tx) error {
+			t, binding, err := load(ctx, tx)
 			if err != nil {
 				return err
 			}
-			current, binding, err := s.archiveTaskBinding(commit, tx, t, member)
-			if err != nil {
-				return err
-			}
-			if t.Revision != saved.Revision || t.WorktreeState != pending || !sameArchiveBinding(saved.Binding, binding) {
+			if t.Revision != prepareRevision || t.WorktreeState != start || !sameArchiveBinding(saved.Binding, binding) {
 				return record.Error(ports.ErrBindingChanged)
 			}
+			if err := s.archiveIdle(ctx, tx, t, saved); err != nil {
+				return err
+			}
+			return s.archiveTransition(ctx, tx, t, &saved, pending, intent)
+		})
+		if err != nil {
+			return out, err
+		}
+	}
+	if alreadyDone {
+		if !req.Restore {
+			err = fs.Archive(ctx, wt, saved.Location, true)
+		}
+	} else {
+		if req.Restore {
+			err = fs.Restore(ctx, wt, saved.Location)
+		} else {
+			err = fs.Archive(ctx, wt, saved.Location, false)
+		}
+		if err != nil {
+			return out, err
+		}
+		// The intent survives process loss. Record completion even if the
+		// request was cancelled after the filesystem move.
+		commit := context.WithoutCancel(ctx)
+		err = s.write(commit, func(tx *sql.Tx) error {
+			t, binding, err := load(commit, tx)
+			if err != nil {
+				return err
+			}
+			current, event, err := readArchive(commit, tx, id)
+			if err != nil {
+				return err
+			}
+			if t.WorktreeState != pending || event != intent || current.Revision != saved.Revision || t.Revision < saved.Revision ||
+				!sameArchiveBinding(saved.Binding, binding) || !sameArchiveBinding(saved.Binding, current.Binding) ||
+				current.Location != saved.Location || current.Evidence != saved.Evidence || !record.Equal(current.EndedRun, saved.EndedRun) {
+				return record.Error(ports.ErrBindingChanged)
+			}
+			// Recheck liveness and pending effects after releasing the writer.
 			if err := s.archiveIdle(commit, tx, t, saved); err != nil {
 				return err
 			}
-			if req.Restore {
-				err = fs.Restore(ctx, current, saved.Location)
-			} else {
-				err = fs.Archive(ctx, current, saved.Location, false)
-			}
-			if err != nil {
-				return err
-			}
-			moved = true
 			return s.archiveTransition(commit, tx, t, &saved, end, finished)
 		})
-		if err != nil && moved {
+		if err != nil {
 			return out, &ports.APIError{Code: ports.ErrRequestUnresolved, TaskID: &id,
 				Message: "Worktree moved. Repeat the same archive or restore command to record its receipt."}
 		}

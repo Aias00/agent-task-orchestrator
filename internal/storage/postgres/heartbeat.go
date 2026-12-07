@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"slices"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
@@ -86,6 +88,14 @@ func sameAliases(a, b []ports.RepoAlias) bool {
 	return slices.Equal(left, right)
 }
 
+// Both callers lock the node before sampling the receipt clock.
+const saveHeartbeatSQL = `WITH receipt AS (SELECT clock_timestamp() AS at)
+	UPDATE ato_cluster.nodes SET heartbeat=receipt.at,capabilities=coalesce(capabilities,'{}'::jsonb) ||
+	$1::jsonb || jsonb_build_object('ato_observed_at',$2::timestamptz) FROM receipt WHERE node_id=$3
+	AND $2::timestamptz BETWEEN receipt.at-interval '90 seconds' AND receipt.at+interval '90 seconds'
+	AND (capabilities->>'ato_observed_at' IS NULL OR (capabilities->>'ato_observed_at')::timestamptz<$2)
+	RETURNING heartbeat`
+
 func (s *Store) saveHeartbeat(ctx context.Context, tx pgx.Tx, o ports.NodeObservation) error {
 	if o.ObservedAt == nil || o.ObservedAt.IsZero() {
 		return record.Error(ports.ErrInvalidEvidence)
@@ -110,13 +120,13 @@ func (s *Store) saveHeartbeat(ctx context.Context, tx pgx.Tx, o ports.NodeObserv
 	if e != nil {
 		return e
 	}
-	tag, e := tx.Exec(ctx, `UPDATE ato_cluster.nodes SET heartbeat=clock_timestamp(),capabilities=coalesce(capabilities,'{}'::jsonb) ||
-		$1::jsonb || jsonb_build_object('ato_observed_at',$2::timestamptz) WHERE node_id=$3
-		AND $2::timestamptz BETWEEN clock_timestamp()-interval '90 seconds' AND clock_timestamp()+interval '90 seconds'
-		AND (capabilities->>'ato_observed_at' IS NULL OR (capabilities->>'ato_observed_at')::timestamptz<$2)`, doc, *o.ObservedAt, o.Binding.Node)
-	if e != nil || tag.RowsAffected() == 0 || len(o.Board) == 0 {
+	var receipt time.Time
+	e = tx.QueryRow(ctx, saveHeartbeatSQL, doc, *o.ObservedAt, o.Binding.Node).Scan(&receipt)
+	if errors.Is(e, pgx.ErrNoRows) {
+		return nil
+	}
+	if e != nil || len(o.Board) == 0 {
 		return e
 	}
-	return saveBoardObservations(ctx, tx, o)
-
+	return saveBoardObservations(ctx, tx, o, receipt)
 }

@@ -20,3 +20,4 @@ CREATE TABLE IF NOT EXISTS ato_cluster.workflow_commands (
  seq bigint GENERATED ALWAYS AS IDENTITY, operation text NOT NULL, principal text NOT NULL,
  arguments jsonb NOT NULL, state text NOT NULL DEFAULT 'pending', result jsonb
 );
+CREATE INDEX IF NOT EXISTS workflow_commands_workflow_seq ON ato_cluster.workflow_commands(workflow_id, seq);

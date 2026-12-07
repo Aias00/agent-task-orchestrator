@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation/execution"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
@@ -39,9 +40,9 @@ func (s *Local) BoardObservations(ctx context.Context, after ports.TaskID) (out 
 					AND ev.kind='execution_stage_changed'
 					AND json_extract(ev.detail_json,'$.stage')=json_extract(t.stage_json,'$.stage_id')
 					ORDER BY ev.id DESC LIMIT 1),
-				r.phase='running' AND r.settled_at IS NULL AND NOT t.stop_requested,
+				r.phase='running' AND r.settled_at IS NULL AND NOT t.stop_requested,r.phase='settled',
 				`+boardSampleColumns+`,
-				t.product_json IS NOT NULL AND t.product_json<>'null' AND r.phase='settled' AND r.outcome='completed',
+				t.product_json IS NOT NULL AND t.product_json<>'null',
 				(SELECT json_extract(ev.detail_json,'$.generation') FROM events ev
 				 WHERE ev.task_id=t.id AND t.origin_kind='child_task' AND ev.kind='dependency_manifest'
 					AND json_extract(ev.detail_json,'$.version')=1
@@ -54,7 +55,7 @@ func (s *Local) BoardObservations(ctx context.Context, after ports.TaskID) (out 
 			FROM tasks t JOIN runs r ON r.id=t.active_run_id AND r.task_id=t.id
 			LEFT JOIN watchdog_state w ON w.task_id=t.id
 			WHERE t.id>? AND t.origin_kind IN ('cluster','child_task','cluster_host_git')
-				AND (t.status NOT IN ('completed','stopped','cancelled') OR t.updated_at>=?)
+				AND (t.status NOT IN ('passed','completed','stopped','cancelled') OR t.updated_at>=?)
 			ORDER BY t.id LIMIT ?`, after, record.Now()-300, ports.BoardObservationBatchSize)
 		if e != nil || len(rows) == 0 {
 			return e
@@ -89,13 +90,15 @@ func (s *Local) BoardObservations(ctx context.Context, after ports.TaskID) (out 
 		}
 		questions, e := tx.QueryContext(ctx, `
 			WITH open AS (
-				SELECT q.id,q.task_id, row_number() OVER (PARTITION BY q.task_id ORDER BY q.id) AS position
+				SELECT q.id,q.task_id,json_extract(e.detail_json,'$.occurrence') AS occurrence,e.created_at,
+					row_number() OVER (PARTITION BY q.task_id ORDER BY q.id) AS position
 				FROM questions q JOIN json_each(?) ids ON ids.value=q.task_id
-				WHERE q.state='open')
-			SELECT q.id,q.task_id,e.run_id,json_extract(e.detail_json,'$.occurrence'),e.created_at
-			FROM open q LEFT JOIN events e ON e.id=(
-				SELECT ev.id FROM events ev WHERE ev.task_id=q.task_id AND ev.kind='question_opened'
-					AND json_extract(ev.detail_json,'$.request_id')=q.id ORDER BY ev.id DESC LIMIT 1)
+				JOIN tasks t ON t.id=q.task_id
+				JOIN events e ON e.id=(
+					SELECT ev.id FROM events ev WHERE ev.task_id=q.task_id AND ev.kind='question_opened'
+						AND json_extract(ev.detail_json,'$.request_id')=q.id ORDER BY ev.id DESC LIMIT 1)
+				WHERE q.state='open' AND e.run_id=t.active_run_id)
+			SELECT q.id,q.task_id,q.occurrence,q.created_at FROM open q
 			WHERE q.position<=? ORDER BY q.task_id,q.position`, arg, ports.BoardQuestionLimit+1)
 		if e != nil {
 			return e
@@ -104,16 +107,12 @@ func (s *Local) BoardObservations(ctx context.Context, after ports.TaskID) (out 
 		for questions.Next() {
 			var q ports.BoardQuestion
 			var id ports.TaskID
-			var run *ports.RunID
 			var raw *string
 			var opened *float64
-			if err := questions.Scan(&q.ID, &id, &run, &raw, &opened); err != nil {
+			if err := questions.Scan(&q.ID, &id, &raw, &opened); err != nil {
 				return err
 			}
 			sample := byID[id]
-			if run != nil && !record.Equal(run, sample.RunID) {
-				continue
-			}
 			if len(sample.Questions) == ports.BoardQuestionLimit {
 				sample.QuestionsPartial = true
 				continue
@@ -138,36 +137,31 @@ func (s *Local) BoardObservations(ctx context.Context, after ports.TaskID) (out 
 
 func scanBoardObservation(row scanner, instance ports.InstanceID, now time.Time) (out ports.BoardObservation, product, handoff bool, err error) {
 	var changed *float64
-	var running bool
+	var running, settled bool
 	var sample boardSample
 	err = row.Scan(&out.TaskID, &out.RunID, &out.Revision, &out.Cursor, &out.ExecutionCount, &out.WorkerStarts, &out.Stage,
-		&out.ChecksOnly, &changed, &running, &sample.run, &sample.revision, &sample.sampled, &sample.failed,
+		&out.ChecksOnly, &changed, &running, &settled, &sample.run, &sample.revision, &sample.sampled, &sample.failed,
 		&sample.diffError, &sample.detail, &product, &out.Generation, &handoff)
 	if err != nil {
 		return
 	}
 	at := boardTime(sample.sampled)
 	details, bound := sample.bound(instance, out.RunID, out.Generation, out.Revision)
-	if at != nil && bound && !now.Before(*at) && now.Sub(*at) <= ports.WorkerActivityTTL {
-		if sample.diffUnavailable() {
+	if at != nil && bound && boardSampleCurrent(now, *at, settled) {
+		if sample.diffUnavailable() && boardSampleCurrent(now, *at, false) {
 			out.DiffUnavailableAt = at
 		}
-		if running && details.liveActivity() {
-			out.RunActive = true
-			out.ActiveWorkerAt = at
-			out.Activity = details.Execution
-			switch details.Child {
-			case ports.ProcessLive, ports.ProcessAbsent, ports.ProcessExited:
-				active := details.Child == ports.ProcessLive
-				out.ActiveWorker = &active
+		if activity, worker := details.activity(running, settled); activity != "" {
+			out.RunActive = activity != "exited"
+			if settled && activity == "exited" {
+				activity = execution.BoardSettledExitActivity
 			}
+			out.ActiveWorkerAt = at
+			out.Activity = activity
+			out.ActiveWorker = worker
 		}
 	}
-	switch out.Stage {
-	case "implement", "review_rework", "verification_repair", "verify", "review":
-	default:
-		out.Stage = ""
-	}
+	out.Stage = boardExecutionStage(out.Stage)
 	if changed != nil && out.Stage != "" {
 		at := record.Time(*changed)
 		out.StageSince = &at
@@ -177,8 +171,12 @@ func scanBoardObservation(row scanner, instance ports.InstanceID, now time.Time)
 
 func boardStage(doc ports.JSONDocument) string {
 	stage := record.Get[string](record.Get[record.Object](record.Object{"raw": doc}, "raw"), "stage_id")
+	return boardExecutionStage(stage)
+}
+
+func boardExecutionStage(stage string) string {
 	switch stage {
-	case "implement", "review_rework", "verification_repair", "verify", "review":
+	case "implement", "review_rework", "verification_repair", "verify", "review", "host_finalization":
 		return stage
 	default:
 		return ""
@@ -190,8 +188,8 @@ func (s *Local) boardProduct(ctx context.Context, tx *sql.Tx, sample *ports.Boar
 	if err != nil {
 		return err
 	}
-	p := t.Product
-	if p == nil || p.Run.RunID != *sample.RunID {
+	p := boardBoundProduct(t, sample.RunID)
+	if p == nil {
 		return nil
 	}
 	proof := ports.BoardVerifiedProduct{ID: p.ID}
@@ -205,9 +203,12 @@ func (s *Local) boardProduct(ctx context.Context, tx *sql.Tx, sample *ports.Boar
 		var manifest sql.NullString
 		err = tx.QueryRowContext(ctx, `SELECT json_extract(detail_json,'$.input_digest') FROM events
 			WHERE task_id=? AND kind='dependency_manifest' AND json_extract(detail_json,'$.generation')=?
+				AND json_extract(detail_json,'$.version')=1
 				AND json_extract(detail_json,'$.spec_sha256')=? AND json_extract(detail_json,'$.worktree')=?
+				AND json_extract(detail_json,'$.repo_key')=? AND json_extract(detail_json,'$.repo_root')=?
 				AND json_extract(detail_json,'$.producer') IN ('parent_admission','parent_readmission')
-			ORDER BY id DESC LIMIT 1`, sample.TaskID, sample.Generation, t.Spec.Digest, t.Worktree.Path).Scan(&manifest)
+			ORDER BY id DESC LIMIT 1`, sample.TaskID, sample.Generation, t.Spec.Digest, t.Worktree.Path,
+			t.Summary.Task.Repository.Key, t.Summary.Task.Repository.Root).Scan(&manifest)
 		if errors.Is(err, sql.ErrNoRows) || err == nil && (!manifest.Valid || manifest.String == "") {
 			return nil
 		}
@@ -216,47 +217,43 @@ func (s *Local) boardProduct(ctx context.Context, tx *sql.Tx, sample *ports.Boar
 		}
 		proof.ManifestSHA = ports.SHA256(manifest.String)
 	}
-	if err = s.requireCompletionChecks(ctx, tx, t, p.Run, p, true); err != nil {
-		if record.Is(err, ports.ErrChecksRequired) || record.Is(err, ports.ErrInvalidEvidence) {
-			return nil
-		}
+	row := boardLocalRow{taskRow: t, manifest: boardManifest{Input: proof.ManifestSHA}}
+	var check, review *string
+	if err := tx.QueryRowContext(ctx, "SELECT "+boardCheckSQL+","+boardReviewSQL+`
+		FROM tasks t JOIN runs r ON r.id=t.active_run_id AND r.task_id=t.id WHERE t.id=? AND r.id=?`,
+		sample.TaskID, sample.RunID).Scan(&check, &review); err != nil {
 		return err
 	}
-	var checked float64
-	err = tx.QueryRowContext(ctx, `SELECT created_at FROM events WHERE task_id=? AND run_id=? AND kind='checks_finished'
-		AND json_extract(detail_json,'$.product_id')=? AND json_extract(detail_json,'$.input_sha256')=?
-		AND json_extract(detail_json,'$.passed')=1 ORDER BY id DESC LIMIT 1`,
-		sample.TaskID, sample.RunID, proof.ID, proof.InputSHA).Scan(&checked)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	at := record.Time(checked).UTC()
-	proof.ChecksPassedAt = &at
-	if t.Reviewer != nil {
-		if len(t.Reviewer.Members) > 0 {
-			err = s.requirePanelApproval(ctx, tx, t, p, *sample.RunID, true)
-			if err != nil && !record.Is(err, ports.ErrInvalidEvidence) {
-				return err
-			}
-			if err == nil {
-				proof.ReviewerSHA = t.Reviewer.Digest
-			}
-		} else {
-			var approved bool
-			err = tx.QueryRowContext(ctx, `SELECT coalesce((SELECT run_id=? AND product_id=? AND reviewer_sha256=? AND verdict='approve'
-				FROM reviews WHERE task_id=? AND reviewer_kind<>'panel' ORDER BY id DESC LIMIT 1),0)`,
-				sample.RunID, proof.ID, t.Reviewer.Digest, sample.TaskID).Scan(&approved)
-			if err != nil {
-				return err
-			}
-			if approved {
-				proof.ReviewerSHA = t.Reviewer.Digest
-			}
+	if check != nil {
+		row.check, err = record.Decode[boardCheck](*check)
+		if err != nil {
+			return err
 		}
 	}
-	sample.Product = &proof
+	if review != nil {
+		row.review, err = record.Decode[boardReview](*review)
+		if err != nil {
+			return err
+		}
+		if err := s.verifyBoardPanel(ctx, tx, &row); err != nil {
+			return err
+		}
+	}
+	f := ports.ExecutionPhaseFacts{
+		ExecutionProductBinding: ports.ExecutionProductBinding{ExecutionBinding: sample.ExecutionBinding, ProductID: proof.ID, InputSHA: proof.InputSHA},
+		Kind:                    t.Summary.Task.Kind, Technical: execution.ExecutionTechnicalContract(t.Spec),
+	}
+	if sample.Generation != nil {
+		f.InputSHA = proof.ManifestSHA
+	}
+	row.applyChecks(&f)
+	row.applyReview(&f)
+	proof.ChecksPassedAt = f.ChecksPassedAt
+	if f.Technical.ReviewPassed != nil {
+		proof.ReviewerSHA = t.Reviewer.Digest
+	}
+	if proof.ChecksPassedAt != nil || proof.ReviewerSHA != "" {
+		sample.Product = &proof
+	}
 	return nil
 }

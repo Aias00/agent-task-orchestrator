@@ -48,6 +48,7 @@ type boardSample struct {
 }
 
 type boardSampleDetails struct {
+	MetricVersion int                      `json:"metric_version"`
 	Instance      ports.InstanceID         `json:"source_instance"`
 	Generation    *ports.Generation        `json:"generation"`
 	Execution     string                   `json:"execution"`
@@ -69,8 +70,31 @@ func (s boardSample) diffUnavailable() bool {
 	return s.diffError != nil && *s.diffError == "DIFF_UNAVAILABLE"
 }
 
-func (d boardSampleDetails) liveActivity() bool {
-	return d.Owner == ports.ProcessLive && (d.Execution == "quiet" || d.Execution == "progressing" || d.Execution == "active")
+func boardSampleCurrent(now, at time.Time, settled bool) bool {
+	return !now.Before(at) && (settled || now.Sub(at) <= ports.WorkerActivityTTL)
+}
+
+func (d boardSampleDetails) activity(running, settled bool) (string, *bool) {
+	if d.Execution == "exited" && (settled || d.Owner == ports.ProcessAbsent ||
+		d.Owner == ports.ProcessExited || d.Owner == ports.ProcessOther) {
+		return d.Execution, new(false)
+	}
+	if !running || d.Owner != ports.ProcessLive ||
+		(d.Execution != "quiet" && d.Execution != "progressing" && d.Execution != "active") {
+		return "", nil
+	}
+	switch d.Child {
+	case ports.ProcessLive:
+		return d.Execution, new(true)
+	case ports.ProcessAbsent, ports.ProcessExited, ports.ProcessOther:
+		return d.Execution, new(false)
+	case "":
+		// Pre-metric watchdog records use the live owner as their worker witness.
+		if d.MetricVersion == 0 {
+			return d.Execution, new(true)
+		}
+	}
+	return d.Execution, nil
 }
 
 type boardCheck struct {
@@ -103,6 +127,8 @@ type boardReview struct {
 	Adapter       ports.ProviderKind     `json:"adapter"`
 	At            float64                `json:"at"`
 	Applicability *approvalApplicability `json:"applicability"`
+	Input         snapshotDocument       `json:"input"`
+	panelApproved bool
 }
 
 const boardLocalOrigins = "origin_kind NOT IN ('cluster','cluster_host_git','cluster_workflow','workflow')"
@@ -115,6 +141,24 @@ const boardWorkerStartsSQL = `(SELECT CASE WHEN EXISTS(SELECT 1 FROM events
 	WHERE task_id=t.id AND kind='worker_started' AND json_extract(detail_json,'$.dispatch_id') IS NULL)
 	THEN NULL ELSE count(DISTINCT json_extract(detail_json,'$.dispatch_id')) END
 	FROM events WHERE task_id=t.id AND kind='worker_process_observed')`
+
+const boardInputSQL = `(SELECT detail_json FROM events WHERE task_id=t.id AND run_id=r.id AND kind='task_input_snapshot' ORDER BY id DESC LIMIT 1)`
+
+const boardCheckSQL = `
+	(SELECT json_object('event',e.id,'at',e.created_at,'receipt',json(e.detail_json),
+		'last_dispatch',(SELECT id FROM events WHERE task_id=t.id AND run_id=r.id AND kind='verification_dispatch_open'
+			AND json_extract(detail_json,'$.source')='checks' ORDER BY id DESC LIMIT 1),
+		'rows',json((SELECT json_group_array(json_object('criterion',criterion_id,'state',state,'receipt',receipt_id,'base',base_commit,'product',product_id) ORDER BY id)
+			FROM checks WHERE task_id=t.id AND run_id=r.id AND attempt=json_extract(e.detail_json,'$.attempt'))),
+		'input',json(` + boardInputSQL + `))
+		FROM events e WHERE e.task_id=t.id AND e.run_id=r.id AND e.kind='checks_finished' ORDER BY e.id DESC LIMIT 1)`
+
+const boardReviewSQL = `
+	(SELECT json_object('product',v.product_id,'config',v.reviewer_sha256,'verdict',v.verdict,'adapter',v.reviewer_kind,'at',v.created_at,
+		'input',json(` + boardInputSQL + `),
+		'applicability',json((SELECT detail_json FROM events WHERE task_id=t.id AND run_id=r.id AND kind='single_review_applicability'
+			AND json_extract(detail_json,'$.review_id')=v.id ORDER BY id DESC LIMIT 1)))
+		FROM reviews v WHERE v.task_id=t.id AND v.run_id=r.id ORDER BY v.id DESC LIMIT 1)`
 
 // These scalar lookups use the existing task, run and event indexes. Only
 // current-run arguments and receipt bindings enter the projection query.
@@ -130,17 +174,7 @@ const boardMetadataSQL = `SELECT t.id,
 		ORDER BY id DESC LIMIT 1),
 	` + boardSampleColumns + `,
 	(SELECT detail_json FROM events WHERE task_id=t.id AND kind='execution_board_phase' ORDER BY id DESC LIMIT 1),
-	(SELECT json_object('event',e.id,'at',e.created_at,'receipt',json(e.detail_json),
-		'last_dispatch',(SELECT id FROM events WHERE task_id=t.id AND run_id=r.id AND kind='verification_dispatch_open'
-			AND json_extract(detail_json,'$.source')='checks' ORDER BY id DESC LIMIT 1),
-		'rows',json((SELECT json_group_array(json_object('criterion',criterion_id,'state',state,'receipt',receipt_id,'base',base_commit,'product',product_id) ORDER BY id)
-			FROM checks WHERE task_id=t.id AND run_id=r.id AND attempt=json_extract(e.detail_json,'$.attempt'))),
-		'input',json((SELECT detail_json FROM events WHERE task_id=t.id AND run_id=r.id AND kind='task_input_snapshot' ORDER BY id DESC LIMIT 1)))
-		FROM events e WHERE e.task_id=t.id AND e.run_id=r.id AND e.kind='checks_finished' ORDER BY e.id DESC LIMIT 1),
-	(SELECT json_object('product',v.product_id,'config',v.reviewer_sha256,'verdict',v.verdict,'adapter',v.reviewer_kind,'at',v.created_at,
-		'applicability',json((SELECT detail_json FROM events WHERE task_id=t.id AND run_id=r.id AND kind='single_review_applicability'
-			AND json_extract(detail_json,'$.review_id')=v.id ORDER BY id DESC LIMIT 1)))
-		FROM reviews v WHERE v.task_id=t.id AND v.run_id=r.id ORDER BY v.id DESC LIMIT 1),
+	` + boardCheckSQL + `,` + boardReviewSQL + `,
 	(SELECT created_at FROM events WHERE task_id=t.id AND run_id=r.id AND kind IN
 		('checks_finished','verification_dispatch_open','single_review_applicability','task_input_snapshot') ORDER BY id DESC LIMIT 1),
 	EXISTS(SELECT 1 FROM events WHERE task_id=t.id AND kind='host_check_handoff_opened')
@@ -162,7 +196,7 @@ func (s *Local) boardRows(ctx context.Context) (out map[ports.TaskID]boardLocalR
 			return err
 		}
 		defer metadata.Close()
-		var handoffs []ports.TaskID
+		var handoffs, panels []ports.TaskID
 		for metadata.Next() {
 			var id ports.TaskID
 			var runs int
@@ -197,10 +231,13 @@ func (s *Local) boardRows(ctx context.Context) (out map[ports.TaskID]boardLocalR
 			if at := boardTime(&row.review.At); at != nil && at.After(row.updated) {
 				row.updated = *at
 			}
+			if row.Reviewer != nil && len(row.Reviewer.Members) > 0 && row.review.Adapter == "panel" {
+				panels = append(panels, id)
+			}
 			if phase != nil {
 				run := ports.RunRecord{Binding: ports.RunBinding{Task: row.Summary.Task, RunID: *row.active},
 					Kind: *kind, State: *phase, FinishedAt: boardTime(settled), Stop: row.Stop}
-				if row.stage != nil && record.Equal(row.phase.StageRun, row.active) {
+				if row.stage != nil && (record.Equal(row.phase.StageRun, row.active) || row.hasBoardFinalizationStage(*phase)) {
 					run.Stage = record.Document(*row.stage)
 				}
 				if err := applyRunPreparation(&run, prepared); err != nil {
@@ -216,6 +253,13 @@ func (s *Local) boardRows(ctx context.Context) (out map[ports.TaskID]boardLocalR
 		}
 		if err := metadata.Close(); err != nil {
 			return err
+		}
+		for _, id := range panels {
+			row := out[id]
+			if err := s.verifyBoardPanel(ctx, tx, &row); err != nil {
+				return err
+			}
+			out[id] = row
 		}
 		for _, id := range handoffs {
 			row := out[id]
@@ -288,6 +332,17 @@ func (r boardLocalRow) matchesMember(ch ports.ChildSnapshot) bool {
 		r.manifest.Input == ch.Manifest.Digest && record.Equal(r.active, ch.RunID)
 }
 
+// Receipt applicability follows the current product binding. A verified
+// product can remain bound even when new input blocks settlement.
+func boardBoundProduct(t taskRow, run *ports.RunID) *ports.Product {
+	p := t.Product
+	if p == nil || run == nil || !record.Equal(run, t.active) ||
+		p.Run.RunID != *run || p.Base != t.Spec.Base || !contract.ValidProduct(p.ID) {
+		return nil
+	}
+	return p
+}
+
 func (r boardLocalRow) apply(instance ports.InstanceID, now time.Time, f *ports.ExecutionPhaseFacts) {
 	f.Title = boardTitle(r.Spec.Contract.Objective)
 	f.HostCheck = r.hostCheck
@@ -298,9 +353,8 @@ func (r boardLocalRow) apply(instance ports.InstanceID, now time.Time, f *ports.
 	} else if f.RunID != nil {
 		boardGap(f, "", nil, "run_unavailable")
 	}
-	if r.Product != nil && f.ProductID == "" && f.RunID != nil && r.Product.Run.RunID == *f.RunID &&
-		r.Product.Base == r.Spec.Base && contract.ValidProduct(r.Product.ID) {
-		f.ProductID = r.Product.ID
+	if p := boardBoundProduct(r.taskRow, f.RunID); p != nil && f.ProductID == "" {
+		f.ProductID = p.ID
 		if f.Kind != ports.StandaloneTask && r.manifest.Input != "" {
 			f.InputSHA = r.manifest.Input
 		}
@@ -327,18 +381,19 @@ func (r boardLocalRow) applyReview(f *ports.ExecutionPhaseFacts) {
 	if r.Reviewer == nil || v.Config != r.Reviewer.Digest || v.Product == "" || v.Product != f.ProductID || v.Verdict != "approve" {
 		return
 	}
-	if len(r.Reviewer.Members) > 1 {
-		if v.Adapter != "panel" {
+	if len(r.Reviewer.Members) > 0 {
+		if !v.panelApproved {
 			return
 		}
 	} else {
 		a := v.Applicability
 		if v.Adapter != r.Reviewer.Agent.Kind || a == nil || a.Config != v.Config || a.Spec != r.Spec.Digest ||
-			a.Product != v.Product || a.Base != r.Spec.Base || !contract.ValidSHA(a.Input.Digest) {
+			a.Product != v.Product || a.Base != r.Spec.Base || !contract.ValidSHA(a.Input.Digest) ||
+			a.Input.Digest != v.Input.Digest || a.Input.Revision != v.Input.Revision {
 			return
 		}
-		if r.Product != nil && r.Product.ID == v.Product && r.Product.InputSHA256 != nil &&
-			(*r.Product.InputSHA256 != a.Input.Digest || r.Product.InputRevision != nil && *r.Product.InputRevision != a.Input.Revision) {
+		if p := r.Product; p != nil && p.ID == v.Product &&
+			(p.InputSHA256 != nil && *p.InputSHA256 != a.Input.Digest || p.InputRevision != nil && *p.InputRevision != a.Input.Revision) {
 			return
 		}
 		if f.Technical.Checks != nil && (r.check.Receipt.Input != a.Input.Digest || *r.check.Receipt.Revision != a.Input.Revision) {
@@ -349,10 +404,25 @@ func (r boardLocalRow) applyReview(f *ports.ExecutionPhaseFacts) {
 	f.Technical.ReviewPassed = &binding
 }
 
+func (s *Local) verifyBoardPanel(ctx context.Context, tx *sql.Tx, r *boardLocalRow) error {
+	v := &r.review
+	if r.active == nil || r.Reviewer == nil || len(r.Reviewer.Members) == 0 || v.Adapter != "panel" ||
+		v.Verdict != "approve" || v.Config != r.Reviewer.Digest || !contract.ValidProduct(v.Product) {
+		return nil
+	}
+	err := s.requirePanelApproval(ctx, tx, r.taskRow, &ports.Product{ID: v.Product}, *r.active, true)
+	if record.Is(err, ports.ErrInvalidEvidence) {
+		return nil
+	}
+	v.panelApproved = err == nil
+	return err
+}
+
 func (r boardLocalRow) applyChecks(f *ports.ExecutionPhaseFacts) {
 	c := r.check
 	receipt := c.Receipt
-	if f.RunID == nil || c.Event == 0 || !receipt.Passed || receipt.Attempt < 1 || receipt.Dispatch == 0 ||
+	at := boardTime(&c.At)
+	if f.RunID == nil || c.Event == 0 || at == nil || !receipt.Passed || receipt.Attempt < 1 || receipt.Dispatch == 0 ||
 		receipt.Dispatch != c.LastDispatch || !contract.ValidProduct(receipt.Product) ||
 		!contract.ValidSHA(receipt.Input) || receipt.Input != c.Input.Digest ||
 		receipt.Revision == nil || *receipt.Revision != c.Input.Revision ||
@@ -376,13 +446,21 @@ func (r boardLocalRow) applyChecks(f *ports.ExecutionPhaseFacts) {
 		}
 		passed, ids = append(passed, check.Criterion), append(ids, check.Receipt)
 	}
+	legacyManualBinding := false
 	if p := r.Product; p != nil && p.ID == receipt.Product && p.Run.RunID == *f.RunID {
-		if p.InputSHA256 != nil && *p.InputSHA256 != receipt.Input || p.InputRevision != nil && *p.InputRevision != *receipt.Revision {
+		// A recheck can retain the producing attempt of an earlier run.
+		producedHere := p.ProducingRun == "" || p.ProducingRun == *f.RunID
+		if p.Base != r.Spec.Base || producedHere && p.ProducingAttempt > 0 && p.ProducingAttempt != receipt.Attempt ||
+			p.InputSHA256 != nil && *p.InputSHA256 != receipt.Input || p.InputRevision != nil && *p.InputRevision != *receipt.Revision {
 			return
 		}
-		if p.ChecksSHA256 != "" {
-			digest, err := contract.ProductChecksDigest(ids)
-			if err != nil || digest != p.ChecksSHA256 {
+		digest, err := contract.ProductChecksDigest(ids)
+		if err != nil || digest != p.ChecksSHA256 {
+			// Legacy tasks awaiting manual acceptance can recover their input
+			// binding from the receipt without claiming verified product checks.
+			legacyManualBinding = p.ChecksSHA256 == "" && p.InputSHA256 == nil && p.InputRevision == nil &&
+				f.Kind == ports.StandaloneTask && f.ManualPending != nil
+			if !legacyManualBinding {
 				return
 			}
 		}
@@ -405,8 +483,11 @@ func (r boardLocalRow) applyChecks(f *ports.ExecutionPhaseFacts) {
 			}
 		}
 	}
+	if legacyManualBinding {
+		return
+	}
 	f.Technical.Checks = &ports.ExecutionCheckEvidence{Binding: f.ExecutionProductBinding, PassedCriteria: passed}
-	f.ChecksPassedAt = boardTime(&c.At)
+	f.ChecksPassedAt = at
 }
 
 func (r boardLocalRow) applySample(instance ports.InstanceID, now time.Time, f *ports.ExecutionPhaseFacts) {
@@ -424,32 +505,37 @@ func (r boardLocalRow) applySample(instance ports.InstanceID, now time.Time, f *
 		boardGap(f, details.Instance, at, "observation_unavailable")
 		return
 	}
-	if now.Before(*at) || !r.settled && now.Sub(*at) > task.ActionObservationTTL {
+	var activity string
+	var worker *bool
+	exitUnsettled := false
+	if f.Run != nil && !at.After(now) {
+		activity, worker = details.activity(f.Run.Active, r.settled)
+		exitUnsettled = activity == "exited" && f.Run.Active
+		if exitUnsettled {
+			// Telemetry expiry hides worker activity. The bound exit still
+			// prevents the unsettled ledger row from projecting a live run.
+			f.Run.Active = false
+		}
+	}
+	if !boardSampleCurrent(now, *at, r.settled) {
 		boardGap(f, details.Instance, at, "observation_stale")
 		return
 	}
 	if s.diffUnavailable() {
 		boardGap(f, details.Instance, at, "diff_unavailable")
 	}
-	switch {
-	case f.Run != nil && f.Run.Active && details.liveActivity():
-		active := true
-		f.Activity, f.ActiveWorker, f.ActiveWorkerAt = details.Execution, &active, at
-	case f.Run != nil && details.Execution == "exited" && (r.settled || details.Owner == ports.ProcessAbsent ||
-		details.Owner == ports.ProcessExited || details.Owner == ports.ProcessOther):
-		active := false
-		f.Activity, f.ActiveWorker, f.ActiveWorkerAt = details.Execution, &active, at
-		if f.Run.Active {
-			f.Run.Active = false
+	if activity != "" {
+		f.Activity, f.ActiveWorker, f.ActiveWorkerAt = activity, worker, at
+		if exitUnsettled {
 			boardGap(f, details.Instance, at, "worker_exit_unsettled")
 		}
-	default:
-		boardGap(f, details.Instance, at, "active_worker_unavailable")
+		return
 	}
+	boardGap(f, details.Instance, at, "active_worker_unavailable")
 }
 
 func (r boardLocalRow) applyQuestions(instance ports.InstanceID, f *ports.ExecutionPhaseFacts) {
-	if f.StopRequested || r.Stop || slices.Contains([]ports.TaskState{"stopped", "cancelled", "passed", "completed", "awaiting_acceptance", "invalidated", "invalidating", "resetting"}, f.RawStatus) ||
+	if f.StopRequested || f.StopSettled || r.Stop || slices.Contains([]ports.TaskState{"stopped", "cancelled", "passed", "completed", "awaiting_acceptance", "invalidated", "invalidating", "resetting"}, f.RawStatus) ||
 		r.Summary.State == "completed" || r.Summary.State == "stopped" {
 		return
 	}
@@ -479,6 +565,13 @@ func (r boardLocalRow) applyQuestions(instance ports.InstanceID, f *ports.Execut
 
 func (s *Local) markBoardPhase(ctx context.Context, tx *sql.Tx, id ports.TaskID) error {
 	return s.saveBoardPhase(ctx, tx, id, false)
+}
+
+func (t taskRow) hasBoardFinalizationStage(phase ports.RunState) bool {
+	// Settlement writes the stage and blocker together on the current task.
+	return phase == ports.RunSettled && t.Summary.State == "blocked" && t.Summary.Blocker != nil &&
+		*t.Summary.Blocker == ports.ErrHostFinalizationPending && t.stage != nil &&
+		boardStage(record.Document(*t.stage)) == "host_finalization"
 }
 
 func (s *Local) saveBoardPhase(ctx context.Context, tx *sql.Tx, id ports.TaskID, stageSaved bool) error {
@@ -512,13 +605,16 @@ func (s *Local) saveBoardPhase(ctx context.Context, tx *sql.Tx, id ports.TaskID,
 	var stageRun *ports.RunID
 	if stageSaved || record.Equal(prior.StageRun, t.active) {
 		stageRun = t.active
-	} else {
-		t.stage = nil
 	}
 	if t.active != nil {
 		r, err := s.run(ctx, tx, t, *t.active)
 		if err != nil {
 			return err
+		}
+		if t.hasBoardFinalizationStage(r.State) {
+			stageRun = t.active
+		} else if stageRun == nil {
+			r.Stage = nil
 		}
 		f.Run = execution.ObserveExecutionRun(r, true)
 	}
