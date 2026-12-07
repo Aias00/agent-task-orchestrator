@@ -222,6 +222,9 @@ type stopRecoveryRuntime struct {
 	cleanupPending bool
 }
 
+// A remote backend exposes QueryChild over RPC and cannot use the local probe.
+type stopQueryBackend struct{ ports.ChildBackend }
+
 func (h *stopRecoveryRuntime) Inspect(ctx context.Context, _ ports.TaskBinding) (ports.StatusView, bool, error) {
 	s := h.store
 	_, _, _, err := runtime.ReadExecutionView(ctx, s, s, s.task, s.run)
@@ -323,7 +326,15 @@ func testLocalStopRecoveryWait(t *testing.T, resumed, taskSettledFirst, cleanupP
 		}
 	}
 	if cleanupPending {
-		checkReport(true)
+		e.Backend = stopQueryBackend{e.Backend}
+		s.eventPages, s.probeCalls = 0, 0
+		for range 3 {
+			tick()
+		}
+		if s.probeCalls != 3 || s.eventPages != 0 || h.stopCalls != 1 || a.writes != 0 {
+			t.Fatalf("remote wait: probes = %d, event pages = %d, STOP calls = %d, writes = %d",
+				s.probeCalls, s.eventPages, h.stopCalls, a.writes)
+		}
 	}
 	// The dispatch can resolve in its own transaction while the task still
 	// carries the original blocker. The next tick must finish STOP either way.

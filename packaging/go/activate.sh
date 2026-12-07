@@ -273,7 +273,7 @@ agent_plist_fields() {
 }
 
 add_agent() {
-    local file=$1 explicit=$2 config label record rc program declared loaded origin home path cfg_home cfg_path pid birth running args arg relevant=0
+    local file=$1 explicit=$2 config label record rc program declared loaded home path cfg_home cfg_path pid birth running args arg relevant=0
     local -a argv loaded_argv
     [[ $os == Darwin && $file == /* && -f $file ]] || die "expected an absolute LaunchAgent plist: $file"
     if ! config=$(plutil -convert json -o - "$file" 2>/dev/null); then
@@ -308,10 +308,7 @@ add_agent() {
         elif [[ $? == 2 ]]; then
             die "cannot establish whether loaded $label uses this launcher; reconcile it before upgrading"
         fi
-        origin=$(agent_field "$record" path)
-        if [[ $origin != /* || ( $origin != "$file" && ! $origin -ef $file ) ]]; then
-            inspect_agent_origin "$file" "$label"
-        fi
+        inspect_agent_origin "$file" "$label"
         return 0
     fi
     (( ! no_services )) || die "$label is loaded; remove --no-services and select the correct instance"

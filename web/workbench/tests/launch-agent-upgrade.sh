@@ -11,6 +11,7 @@ agents=$HOME/Library/LaunchAgents
 mkdir -p "$agents" "$ATO_HOME" "$root/shims" "$root/bin"
 printf '<plist><dict>\n' > "$agents/01 third party.plist"
 printf '<plist><dict><key>Label</key>\n' > "$agents/02 renamed.plist"
+ln "$agents/02 renamed.plist" "$root/vendor.plist"
 
 cat > "$root/shims/uname" <<'SH'
 #!/usr/bin/env bash
@@ -51,7 +52,11 @@ case "$1/$2" in
     print/gui/*/vendor.collision)
         echo collision >> "$FIXTURE_ROOT/queried"
         printf 'job = {\n\tprogram = /opt/vendor/helper\n'
-        if [[ $FIXTURE_CASE == recovered-vendor-relative ]]; then printf '\tpath = relative.plist\n'; fi
+        case $FIXTURE_CASE in
+            recovered-vendor-relative) printf '\tpath = relative.plist\n' ;;
+            recovered-vendor-same-origin) printf '\tpath = %s\n' "$HOME/Library/LaunchAgents/02 renamed.plist" ;;
+            recovered-vendor-hardlink) printf '\tpath = %s\n' "$FIXTURE_ROOT/vendor.plist" ;;
+        esac
         printf '}\n' ;;
     print/gui/*/actual.ato)
         echo ato >> "$FIXTURE_ROOT/queried"
@@ -89,7 +94,8 @@ chmod +x "$root/shims/"* "$root/bin/"* "$root/new"
 
 activate() { bash "$repo/packaging/go/activate.sh" "$root/new" "$root/new" "$root/bin"; }
 
-for scenario in loaded unknown path-ato path-webhook recovered-ato recovered-webhook edited-label recovered-vendor-missing recovered-vendor-relative; do
+for scenario in loaded unknown path-ato path-webhook recovered-ato recovered-webhook edited-label \
+    recovered-vendor-missing recovered-vendor-relative recovered-vendor-same-origin recovered-vendor-hardlink; do
     export FIXTURE_CASE=$scenario
     if activate > "$root/result" 2>&1; then
         printf 'Unexpected upgrade with %s launchd evidence\n' "$scenario" >&2

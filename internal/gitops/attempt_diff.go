@@ -35,7 +35,7 @@ func (r *Repository) AttemptSnapshot(ctx context.Context, wt ports.Worktree, end
 	// fingerprint. Bracket the visible-tree scan with that same observation.
 	var productFingerprint string
 	if end && !spec.Contract.CommitOnCompletion {
-		productFingerprint, err = fingerprintWithLimit(ctx, wt.Path, spec.SharedEnvironmentLinks, attemptFileBytes)
+		productFingerprint, err = fingerprintWithLimit(ctx, wt, spec.SharedEnvironmentLinks, attemptFileBytes, gitDir)
 		if err != nil {
 			return out, err
 		}
@@ -51,7 +51,7 @@ func (r *Repository) AttemptSnapshot(ctx context.Context, wt ports.Worktree, end
 	if end {
 		out.Product = captured.id
 		if !spec.Contract.CommitOnCompletion {
-			digest, err := fingerprintWithLimit(ctx, wt.Path, spec.SharedEnvironmentLinks, attemptFileBytes)
+			digest, err := fingerprintWithLimit(ctx, wt, spec.SharedEnvironmentLinks, attemptFileBytes, gitDir)
 			if err != nil {
 				return out, err
 			}

@@ -370,20 +370,20 @@ func TestHostCheckExtraInputMustMatchReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	inputs := []ports.InputRecord{in}
-	if !matchingHostCheckInput(x.Key.Task, h, inputs) {
+	if !matchingHostCheckInput(x.Key.Task, x.Key.Task, h, inputs) {
 		t.Fatal("matching receipt input was rejected")
 	}
 	inputs[0].Origin = "fixture"
-	if matchingHostCheckInput(x.Key.Task, h, inputs) {
+	if matchingHostCheckInput(x.Key.Task, x.Key.Task, h, inputs) {
 		t.Fatal("ordinary input was accepted as receipt replay")
 	}
 	inputs[0] = in
 	inputs[0].SourceRef = nil
-	if matchingHostCheckInput(x.Key.Task, h, inputs) {
+	if matchingHostCheckInput(x.Key.Task, x.Key.Task, h, inputs) {
 		t.Fatal("input without the matching receipt reference was accepted")
 	}
 	h.State = ports.HostHandoffClaimed
-	if matchingHostCheckInput(x.Key.Task, h, []ports.InputRecord{in}) {
+	if matchingHostCheckInput(x.Key.Task, x.Key.Task, h, []ports.InputRecord{in}) {
 		t.Fatal("a claimed handoff accepted an extra input")
 	}
 }
@@ -563,13 +563,16 @@ func TestHostCheckRPCSeparatesUnsupportedPeerFromMissingReservation(t *testing.T
 	}
 }
 
-func TestHostCheckRPCRejectsDestinationDispatchAfterListenerRollback(t *testing.T) {
+func TestHostCheckRPCRejectsFencedDispatchAfterListenerRollback(t *testing.T) {
 	_, _, fence, transfer := newCheckSecurityFixture(t, false)
-	site := transfer.Key.Site
-	current := RPCHandler{Node: &Node{Binding: site, HostChecks: &NodeHostChecks{}},
-		ControllerToken: "fixture", AllowedHosts: map[string]bool{"fixture.invalid": true}}
-	for _, operation := range []string{"upload", "start", "start-upload", "poll"} {
+	for _, operation := range []string{"upload", "start", "start-upload", "poll", "prepare", "receive", "continue", "fail"} {
 		t.Run(operation, func(t *testing.T) {
+			site := transfer.Key.Source
+			if isDestinationCheck(operation) {
+				site = transfer.Key.Site
+			}
+			current := RPCHandler{Node: &Node{Binding: site, HostChecks: &NodeHostChecks{}},
+				ControllerToken: "fixture", AllowedHosts: map[string]bool{"fixture.invalid": true}}
 			calls, legacyDispatches := 0, 0
 			client := RPCClient{Cluster: site.Cluster, Endpoints: map[ports.NodeID]NodeEndpoint{
 				site.Node: {URL: "https://fixture.invalid", Token: "fixture"},
@@ -587,8 +590,8 @@ func TestHostCheckRPCRejectsDestinationDispatchAfterListenerRollback(t *testing.
 				if q.Instance != site.Instance {
 					t.Fatalf("the fixture must keep the instance ID across rollback: %q", q.Instance)
 				}
-				// The baseline dispatcher recognizes the old outer operation
-				// and would hand it to the handler that can start or renew work.
+				// Count delivery to a state-changing handler as a failure, even
+				// if the caller later rejects the response header.
 				out := envelope.Fail(ports.ErrNotFound, "", nil)
 				if q.Operation == "host_check" {
 					legacyDispatches++
@@ -614,7 +617,7 @@ func TestHostCheckRPCRejectsDestinationDispatchAfterListenerRollback(t *testing.
 				})},
 			}, t.Context(), site, "host_check", q)
 			if errorCode(err) != ports.ErrUnsupportedCapability {
-				t.Fatalf("current listener accepted destination work on the old operation: %v", err)
+				t.Fatalf("current listener accepted %s on the old operation: %v", operation, err)
 			}
 		})
 	}

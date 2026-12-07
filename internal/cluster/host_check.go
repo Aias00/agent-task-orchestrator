@@ -184,6 +184,9 @@ func (n *Node) sourceCheckBinding(ctx context.Context, f hostCheckFence) (ports.
 		if err != nil {
 			return empty, nil, nil, err
 		}
+		if t.Task.ID != f.Task.TaskID {
+			return empty, nil, nil, contract.Error(ports.ErrBindingChanged, &f.Task.TaskID)
+		}
 		if err = n.checkPlacement(t); err != nil {
 			return empty, nil, nil, err
 		}
@@ -205,7 +208,7 @@ func (n *Node) sourceCheckBinding(ctx context.Context, f hostCheckFence) (ports.
 
 // The sole input beyond the frozen prefix can be the receipt already
 // appended by this handoff's authority before an inspect or continue replay.
-func matchingHostCheckInput(id ports.TaskID, h ports.HostCheckHandoff, inputs []ports.InputRecord) bool {
+func matchingHostCheckInput(owner, localID ports.TaskID, h ports.HostCheckHandoff, inputs []ports.InputRecord) bool {
 	switch h.State {
 	case ports.HostHandoffReceived, ports.HostHandoffImported, ports.HostHandoffContinued:
 	default:
@@ -216,8 +219,8 @@ func matchingHostCheckInput(id ports.TaskID, h ports.HostCheckHandoff, inputs []
 		return false
 	}
 	in := inputs[len(inputs)-1]
-	req := task.HostCheckInputRequest(id, h)
-	return in.TaskID == id && in.Revision == revision && in.Origin == ports.Origin("host_check") &&
+	req := task.HostCheckInputRequest(localID, h)
+	return in.TaskID == owner && in.Revision == revision && in.Origin == ports.Origin("host_check") &&
 		in.Actor == h.Plan.Import.Executor.Principal && in.Key == *req.Key && in.Text == req.Text &&
 		record.Equal(in.SourceRef, req.SourceRef) && len(in.Materials) == 0 && in.Repair == nil &&
 		in.Withdraws == "" && in.Supersedes == ""
@@ -272,7 +275,11 @@ func (n *Node) sourceCheck(ctx context.Context, req hostCheckRequest) (hostCheck
 			return out, err
 		}
 	}
-	replay := (req.Operation == "inspect" || req.Operation == "continue") && matchingHostCheckInput(b.ID, h, inputs)
+	inputOwner := b.ID
+	if req.Fence.Task != nil {
+		inputOwner = req.Fence.Task.TaskID
+	}
+	replay := (req.Operation == "inspect" || req.Operation == "continue") && matchingHostCheckInput(inputOwner, b.ID, h, inputs)
 	if ports.Revision(len(inputs)) != h.Plan.InputRevision && !replay {
 		return out, contract.Error(ports.ErrInputPending, &b.ID)
 	}
@@ -314,7 +321,7 @@ func (n *Node) sourceCheck(ctx context.Context, req hostCheckRequest) (hostCheck
 		// Local run preparation acquires its own exclusive worktree lock.
 		err := n.Authority.WithStandaloneInputs(ctx, *req.Fence.Task, n.Binding,
 			func(c context.Context, t ports.ClusterTask, inputs []ports.InputRecord) error {
-				if t.Desired != "run" || !matchingHostCheckInput(b.ID, h, inputs) {
+				if t.Desired != "run" || !matchingHostCheckInput(t.Task.ID, b.ID, h, inputs) {
 					return contract.Error(ports.ErrInputPending, &b.ID)
 				}
 				if err := n.Runtime.SyncStandalone(c, t, inputs, ports.TaskLease{}); err != nil {

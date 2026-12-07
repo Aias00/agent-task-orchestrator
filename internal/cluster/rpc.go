@@ -31,7 +31,16 @@ const nodeEvidenceHeader = "Ato-Node-Evidence"
 const workerDetailsV1 = "worker-details-v1"
 const nodeCapabilitiesHeader = "Ato-Node-Capabilities"
 const hostCheckV1 = "host-check-v1"
-const rpcFencedHostCheck = "host_check_fenced_destination"
+const rpcFencedHostCheck = "host_check_fenced"
+
+func requiresFencedHostCheck(operation string) bool {
+	switch operation {
+	case "prepare", "receive", "continue", "fail":
+		return true
+	default:
+		return isDestinationCheck(operation)
+	}
+}
 
 func requiresHostCheckOptIn(op string) bool {
 	return op == "host_check" || op == "host_check_capabilities" || op == rpcFencedHostCheck
@@ -375,7 +384,7 @@ func (h RPCHandler) dispatch(ctx context.Context, b ports.NodeBinding, r rpcRequ
 		if err != nil {
 			return nil, err
 		}
-		if isDestinationCheck(q.Operation) != (r.Operation == rpcFencedHostCheck) {
+		if requiresFencedHostCheck(q.Operation) != (r.Operation == rpcFencedHostCheck) {
 			return nil, contract.Error(ports.ErrUnsupportedCapability, nil)
 		}
 		return n.HostCheck(ctx, b, q)
@@ -630,7 +639,7 @@ func (c RPCClient) ReadLifecycle(ctx context.Context, b ports.NodeBinding, q por
 }
 
 func (c RPCClient) HostCheck(ctx context.Context, b ports.NodeBinding, req hostCheckRequest) (hostCheckResponse, error) {
-	if isDestinationCheck(req.Operation) {
+	if requiresFencedHostCheck(req.Operation) {
 		if _, err := callRPC[struct{}](c, ctx, b, "host_check_capabilities", struct{}{}); err != nil {
 			return hostCheckResponse{}, err
 		}

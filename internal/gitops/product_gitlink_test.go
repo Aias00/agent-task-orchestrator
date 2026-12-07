@@ -1,6 +1,7 @@
 package gitops
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -232,12 +233,24 @@ func TestAttemptSnapshotReadsLinkedWorktreeSubmodule(t *testing.T) {
 	if got, want := run(wt.Path, nil, "ls-tree", string(snapshot.Tree), "--", module), "160000 commit "+first+"\t"+module; got != want {
 		t.Fatalf("snapshot gitlink = %q, want %q", got, want)
 	}
+	product, err := repo.Snapshot(ctx, wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closing, err := repo.AttemptSnapshot(ctx, wt, true)
+	if err != nil || closing.Tree != snapshot.Tree || closing.Product != product.ID {
+		t.Fatalf("closing snapshot = %+v, %v, want tree %s and product %s", closing, err, snapshot.Tree, product.ID)
+	}
 
 	otherModules := filepath.Join(filepath.Dir(gitDir), "other-worktree", "modules", module)
 	writeGitlinkFixture(t, filepath.Join(otherModules, "HEAD"), first+"\n")
 	writeGitlinkFixture(t, filepath.Join(checkout, ".git"), "gitdir: "+otherModules+"\n")
-	if _, err := repo.AttemptSnapshot(ctx, wt, false); err == nil {
-		t.Fatal("snapshot accepted a gitlink pointing to another worktree's modules directory")
+	for _, end := range []bool{false, true} {
+		_, err := repo.AttemptSnapshot(ctx, wt, end)
+		var api *ports.APIError
+		if !errors.As(err, &api) || api.Code != ports.ErrInvalidEvidence {
+			t.Fatalf("snapshot end=%t: expected metadata boundary error, got %v", end, err)
+		}
 	}
 }
 

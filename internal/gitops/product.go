@@ -177,10 +177,11 @@ func headEnv(ctx context.Context, wt ports.Worktree) (string, []string, error) {
 }
 
 func fingerprint(ctx context.Context, root string, links []string) (string, error) {
-	return fingerprintWithLimit(ctx, root, links, -1)
+	return fingerprintWithLimit(ctx, ports.Worktree{Path: root}, links, -1, "")
 }
 
-func fingerprintWithLimit(ctx context.Context, root string, links []string, limit int64) (string, error) {
+func fingerprintWithLimit(ctx context.Context, wt ports.Worktree, links []string, limit int64, attemptGitDir string) (string, error) {
+	root := wt.Path
 	fileLimit := limit
 	if limit >= 0 {
 		fileLimit++
@@ -201,18 +202,22 @@ func fingerprintWithLimit(ctx context.Context, root string, links []string, limi
 	if err != nil {
 		return "", err
 	}
-	names := map[string]bool{}
+	gitlinks := map[string]string{}
 	for _, line := range nul(staged) {
 		meta, name, ok := strings.Cut(line, "\t")
 		fields := strings.Fields(meta)
 		if !ok || len(fields) != 4 {
 			return "", failure(ports.ErrInvalidEvidence, "invalid tripwire index entry")
 		}
-		names[name] = names[name] || fields[1] == "160000"
+		if fields[1] == "160000" {
+			gitlinks[name] = fields[2]
+		} else if _, ok := gitlinks[name]; !ok {
+			gitlinks[name] = ""
+		}
 	}
 	for _, name := range nul(other) {
-		if _, ok := names[name]; !ok {
-			names[name] = false
+		if _, ok := gitlinks[name]; !ok {
+			gitlinks[name] = ""
 		}
 	}
 	fd, err := worktreeFD(root)
@@ -220,8 +225,8 @@ func fingerprintWithLimit(ctx context.Context, root string, links []string, limi
 		return "", err
 	}
 	defer unix.Close(fd)
-	rows := make([][]any, 0, len(names))
-	for _, name := range sortedKeys(names) {
+	rows := make([][]any, 0, len(gitlinks))
+	for _, name := range sortedKeys(gitlinks) {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
@@ -248,16 +253,26 @@ func fingerprintWithLimit(ctx context.Context, root string, links []string, limi
 			rows = append(rows, []any{name, "link", string(file.data)})
 		case file.kind == unix.S_IFREG:
 			rows = append(rows, []any{name, "file", uint32(file.stat.Mode) & 07777, sha(file.data)})
-		case file.kind == unix.S_IFDIR && names[name]:
+		case file.kind == unix.S_IFDIR && gitlinks[name] != "":
 			var submodule any
-			dir := filepath.Join(root, name)
-			if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
-				submodule, err = gitText(ctx, dir, env, "rev-parse", "--verify", "HEAD")
+			if attemptGitDir != "" {
+				gitlink, err := observedGitlink(fd, wt, attemptGitDir, name, file.stat, entry{"160000", gitlinks[name]})
 				if err != nil {
 					return "", err
 				}
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return "", err
+				if gitlink.oid != "" {
+					submodule = gitlink.oid
+				}
+			} else {
+				dir := filepath.Join(root, name)
+				if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+					submodule, err = gitText(ctx, dir, env, "rev-parse", "--verify", "HEAD")
+					if err != nil {
+						return "", err
+					}
+				} else if !errors.Is(err, os.ErrNotExist) {
+					return "", err
+				}
 			}
 			rows = append(rows, []any{name, "gitlink", submodule})
 		default:

@@ -109,7 +109,7 @@ func testClusterHostCheckPlacement(t *testing.T, mode string) {
 func TestHostCheckCapabilityPlacementOffline(t *testing.T) {
 	// Keep the real loopback test and also exercise the full transport in
 	// sandboxes that cannot bind sockets.
-	for _, mode := range []string{"success", "lost-start", "lost-continue", "chunked", "wrong-digest", "stopped-before-receipt"} {
+	for _, mode := range []string{"success", "lost-start", "lost-continue", "distinct-local-replay", "chunked", "wrong-digest", "stopped-before-receipt"} {
 		t.Run(mode, func(t *testing.T) {
 			testClusterHostCheckPlacementWithProbe(t, mode, func(context.Context, string) error { return nil })
 		})
@@ -240,6 +240,10 @@ func testClusterHostCheckPlacementWithProbe(t *testing.T, mode string, probe fun
 	a := &checkClusterAuthority{fixture: fixtureAuthority{task: ports.ClusterTask{Task: binding, Spec: spec, Desired: "run", Version: 1,
 		Placement: ports.Placement{Node: source, Repo: f.repo.Alias, LocalTaskID: binding.ID, Reserved: true}}},
 		repos: map[ports.NodeID]ports.Repository{source.Node: f.repo, remote.Node: remoteRepo}}
+	if mode == "distinct-local-replay" {
+		a.fixture.task.Task.ID = "task-11111111111111111111111111111111"
+	}
+	lostContinue := mode == "lost-continue" || mode == "distinct-local-replay"
 	a.fixture.task.Task.Owner = "" // Reconstructed rows recover the owner from submit history.
 	for _, node := range []ports.NodeBinding{source, remote} {
 		a.nodes = append(a.nodes, ports.NodeObservation{Binding: node, Ready: true, Current: true, Repositories: []ports.RepoAlias{f.repo.Alias}})
@@ -267,7 +271,7 @@ func testClusterHostCheckPlacementWithProbe(t *testing.T, mode string, probe fun
 			uploads++
 		}
 		if !requestLost && (mode == "lost-start" && args["Operation"] == "start" ||
-			mode == "lost-continue" && args["Operation"] == "continue") {
+			lostContinue && args["Operation"] == "continue") {
 			requestLost = true
 			return nil, errors.New("fixture lost request before delivery")
 		}
@@ -326,7 +330,7 @@ func testClusterHostCheckPlacementWithProbe(t *testing.T, mode string, probe fun
 				requireCode(t, err, ports.ErrStopped)
 				break
 			}
-			if mode == "lost-continue" && err != nil && continuation == nil && len(a.inputs) == 1 {
+			if lostContinue && err != nil && continuation == nil && len(a.inputs) == 1 {
 				requireCode(t, err, ports.ErrNodeUnavailable)
 				continue
 			}
@@ -355,8 +359,12 @@ func testClusterHostCheckPlacementWithProbe(t *testing.T, mode string, probe fun
 	if mode == "chunked" && uploads < 2 {
 		t.Fatalf("candidate transfer did not use bounded chunks: %d", uploads)
 	}
-	if mode == "lost-continue" && !requestLost {
+	if lostContinue && !requestLost {
 		t.Fatal("fixture did not exercise continuation replay")
+	}
+	if mode == "distinct-local-replay" && (a.inputs[0].TaskID != a.fixture.task.Task.ID || a.inputs[0].SourceRef == nil ||
+		a.inputs[0].SourceRef.Project != string(binding.ID)) {
+		t.Fatalf("receipt input lost its authoritative owner or local source: %+v", a.inputs[0])
 	}
 	result := handoff.Receipt.Report.Commands[0]
 	if mode == "startup" {
