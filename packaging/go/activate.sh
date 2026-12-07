@@ -252,6 +252,13 @@ inspect_agent_origin() {
         fi
         origin=$(agent_field "$record" path)
         if [[ $origin == /* && $origin != "$file" && ! $origin -ef $file ]]; then continue; fi
+        # An opaque Service Management login item has no on-disk plist origin.
+        # Keep checking submitted jobs that expose a program or arguments.
+        if [[ $origin =~ ^\(submitted\ by\ smd\.[0-9]+\)$ && $(agent_field "$record" type) == Submitted &&
+            -n $(agent_field "$record" 'parent bundle identifier') &&
+            -z $(agent_field "$record" program) && -z $(agent_arguments "$record") ]]; then
+            continue
+        fi
         if loaded_launcher "$record"; then
             if [[ $origin == /* && ( $origin == "$file" || $origin -ef $file ) ]]; then
                 if [[ -z $declared_label ]]; then
