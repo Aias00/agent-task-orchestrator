@@ -318,6 +318,17 @@ func (b LocalBackend) queryChild(ctx context.Context, ex ports.ChildExecution, l
 		if err != nil || legacy {
 			return report, err
 		}
+		if state == "unknown" && ex.Authority != nil && ex.Authority.Stop &&
+			reason != nil && *reason == ports.ErrExecutionUnknown && stopRecoveryRun(r) && b.waitingForStopRecovery(ctx, ex) {
+			fields := reportFields(report)
+			if err := fields.Set(stopRecoveryPendingField, true); err != nil {
+				return report, err
+			}
+			report.Document, err = contract.Encode(fields)
+			if err != nil {
+				return report, err
+			}
+		}
 		if g := status.HostCheckHandoff; g.BindsRun(&r.Binding.RunID) && g.Phase != "" {
 			summary := g.Summary()
 			report.HostCheck = &summary

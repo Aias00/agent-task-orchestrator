@@ -16,6 +16,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/verification"
 )
@@ -35,6 +36,7 @@ type checkSecurityAuthority struct {
 	NodeAuthority
 	ports.ParentAuthority
 	clusterTask ports.ClusterTask
+	inputs      []ports.InputRecord
 	parent      ports.ParentSnapshot
 	nodes       []ports.NodeObservation
 	lease       ports.TaskLease
@@ -46,6 +48,13 @@ func (a *checkSecurityAuthority) FenceTask(_ context.Context, l ports.TaskLease,
 		return ports.ClusterTask{}, contract.Error(ports.ErrLeaseLost, nil)
 	}
 	return a.clusterTask, nil
+}
+
+func (a *checkSecurityAuthority) ClusterInputs(_ context.Context, id ports.TaskID) ([]ports.InputRecord, error) {
+	if id != a.clusterTask.Task.ID {
+		return nil, contract.Error(ports.ErrNotFound, &id)
+	}
+	return a.inputs, nil
 }
 
 func (a *checkSecurityAuthority) Parent(_ context.Context, id ports.TaskID) (ports.ParentSnapshot, error) {
@@ -292,6 +301,90 @@ func TestHostCheckDestinationRejectsInvalidAuthority(t *testing.T) {
 		if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
 			t.Fatalf("member %v wrote a reservation or upload: %v, %v", member, entries, err)
 		}
+	}
+}
+
+func appendCheckSecurityInput(t *testing.T, a *checkSecurityAuthority, member bool, id ports.TaskID) {
+	t.Helper()
+	key := ports.RequestKey("fixture-input")
+	input, _, err := record.AppendInput(contract.Codec{}, nil, id, "owner", "fixture",
+		ports.InputAddRequest{Mutation: ports.Mutation{Key: &key}, Text: "ordinary input after prepare"}, func() error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !member {
+		a.inputs = []ports.InputRecord{input}
+		return
+	}
+	doc, err := record.EncodeInput(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.parent.Document = json.RawMessage(`{"nodes":{"test":{"error":"HOST_CHECK_HANDOFF_PENDING","task_inputs":[` + doc + `]},"__final__":{}}}`)
+}
+
+func TestHostCheckDestinationRejectsStaleInput(t *testing.T) {
+	for _, name := range []string{"standalone", "DAG member"} {
+		t.Run(name, func(t *testing.T) {
+			member := name == "DAG member"
+			a, _, fence, x := newCheckSecurityFixture(t, member)
+			repo := a.parent.Definition.NodeRepositories[x.Key.Site.Node]
+			h := &NodeHostChecks{Root: t.TempDir(), Probe: func(context.Context, string) error { return nil }}
+			n := Node{Binding: x.Key.Site, Authority: a, HostChecks: h,
+				Repositories: map[ports.RepoAlias]ports.Repository{repo.Alias: repo}}
+			q := checkSiteRequest{Fence: fence, Key: x.Key, Manifest: &x.checkTransferManifest, Repo: repo}
+			if err := verifyCheckSite(t.Context(), a, nil, n.Binding, q); err != nil {
+				t.Fatalf("prepared plan rejected before input change: %v", err)
+			}
+
+			appendCheckSecurityInput(t, a, member, x.Key.Task)
+			start := hostCheckRequest{Operation: "start", Fence: &fence, Transfer: &x}
+			_, startErr := n.HostCheck(t.Context(), n.Binding, start)
+			if entries, err := os.ReadDir(h.Root); err != nil || len(entries) != 0 || len(h.jobs) != 0 || errorCode(startErr) != ports.ErrInputPending {
+				t.Fatalf("stale start: error = %v, entries = %v (%v), jobs = %d", startErr, entries, err, len(h.jobs))
+			}
+
+			// Simulate a job reserved before the input changed and a
+			// heartbeat still within the renewal window.
+			if err := h.reserve(x); err != nil {
+				t.Fatal(err)
+			}
+			pulse := time.Now().Add(-time.Second)
+			h.jobs = map[hostCheckKey]*hostCheckJob{x.Key: {pulse: pulse, expiry: x.Lease.ExpiresAt}}
+			poll := hostCheckRequest{Operation: "poll", Fence: &fence, Key: x.Key}
+			if _, err := n.HostCheck(t.Context(), n.Binding, poll); errorCode(err) != ports.ErrInputPending || h.jobs[x.Key].pulse != pulse {
+				t.Fatalf("stale poll: error = %v, heartbeat = %v, want %v", err, h.jobs[x.Key].pulse, pulse)
+			}
+		})
+	}
+}
+
+func TestHostCheckExtraInputMustMatchReceipt(t *testing.T) {
+	_, _, _, x := newCheckSecurityFixture(t, false)
+	h := ports.HostCheckHandoff{State: ports.HostHandoffReceived, Open: &x.Open, Plan: &x.Plan, PlanSHA: x.Key.Plan,
+		Receipt: &ports.HostCheckReceipt{Event: ports.EventRef{ID: x.Key.Lease + 1}, Digest: x.Hash, Executor: x.Lease.Executor}}
+	req := task.HostCheckInputRequest(x.Key.Task, h)
+	in, _, err := record.AppendInput(contract.Codec{}, nil, x.Key.Task, h.Plan.Import.Executor.Principal, "host_check",
+		req, func() error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs := []ports.InputRecord{in}
+	if !matchingHostCheckInput(x.Key.Task, h, inputs) {
+		t.Fatal("matching receipt input was rejected")
+	}
+	inputs[0].Origin = "fixture"
+	if matchingHostCheckInput(x.Key.Task, h, inputs) {
+		t.Fatal("ordinary input was accepted as receipt replay")
+	}
+	inputs[0] = in
+	inputs[0].SourceRef = nil
+	if matchingHostCheckInput(x.Key.Task, h, inputs) {
+		t.Fatal("input without the matching receipt reference was accepted")
+	}
+	h.State = ports.HostHandoffClaimed
+	if matchingHostCheckInput(x.Key.Task, h, []ports.InputRecord{in}) {
+		t.Fatal("a claimed handoff accepted an extra input")
 	}
 }
 
@@ -650,6 +743,9 @@ type checkSiteProxyBackend struct {
 func (a checkSiteProxyBackend) FenceTask(ctx context.Context, l ports.TaskLease, source *ports.NodeBinding) (ports.ClusterTask, error) {
 	return a.authority.FenceTask(ctx, l, source)
 }
+func (a checkSiteProxyBackend) ClusterInputs(ctx context.Context, id ports.TaskID) ([]ports.InputRecord, error) {
+	return a.authority.ClusterInputs(ctx, id)
+}
 func (a checkSiteProxyBackend) FenceHostCheckParent(ctx context.Context, f ports.ParentFence, source ports.NodeBinding) (ports.ParentSnapshot, error) {
 	return a.authority.FenceHostCheckParent(ctx, f, source)
 }
@@ -694,6 +790,11 @@ func TestHostCheckProxyVerifiesWithoutExposingSourceTask(t *testing.T) {
 		x.Commit = false
 		if err := c.verifyHostCheck(t.Context(), x.Key.Site, q); errorCode(err) != ports.ErrBindingChanged {
 			t.Fatalf("tampered commit flag: %v", err)
+		}
+		x.Commit = true
+		appendCheckSecurityInput(t, a, member, x.Key.Task)
+		if err := c.verifyHostCheck(t.Context(), x.Key.Site, q); errorCode(err) != ports.ErrInputPending {
+			t.Fatalf("stale input through proxy: %v", err)
 		}
 	}
 }

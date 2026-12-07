@@ -109,7 +109,7 @@ func testClusterHostCheckPlacement(t *testing.T, mode string) {
 func TestHostCheckCapabilityPlacementOffline(t *testing.T) {
 	// Keep the real loopback test and also exercise the full transport in
 	// sandboxes that cannot bind sockets.
-	for _, mode := range []string{"success", "lost-start", "chunked", "wrong-digest", "stopped-before-receipt"} {
+	for _, mode := range []string{"success", "lost-start", "lost-continue", "chunked", "wrong-digest", "stopped-before-receipt"} {
 		t.Run(mode, func(t *testing.T) {
 			testClusterHostCheckPlacementWithProbe(t, mode, func(context.Context, string) error { return nil })
 		})
@@ -257,7 +257,7 @@ func testClusterHostCheckPlacementWithProbe(t *testing.T, mode string, probe fun
 		handlers[name] = cluster.RPCHandler{Node: node, ControllerToken: "fixture-token", AllowedHosts: map[string]bool{name: true}}
 		client.Endpoints[node.Binding.Node] = cluster.NodeEndpoint{URL: "https://" + name, Token: "fixture-token"}
 	}
-	var startLost bool
+	var requestLost bool
 	var uploads int
 	client.HTTP = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 		var data map[string]any
@@ -266,13 +266,13 @@ func testClusterHostCheckPlacementWithProbe(t *testing.T, mode string, probe fun
 		if args["Operation"] == "upload" {
 			uploads++
 		}
+		if !requestLost && (mode == "lost-start" && args["Operation"] == "start" ||
+			mode == "lost-continue" && args["Operation"] == "continue") {
+			requestLost = true
+			return nil, errors.New("fixture lost request before delivery")
+		}
 		if args["Operation"] == "start" {
 			switch mode {
-			case "lost-start":
-				if !startLost {
-					startLost = true
-					return nil, errors.New("fixture lost start before delivery")
-				}
 			case "wrong-instance":
 				data["instance_id"] = "wrong-instance"
 			case "wrong-digest":
@@ -326,6 +326,10 @@ func testClusterHostCheckPlacementWithProbe(t *testing.T, mode string, probe fun
 				requireCode(t, err, ports.ErrStopped)
 				break
 			}
+			if mode == "lost-continue" && err != nil && continuation == nil && len(a.inputs) == 1 {
+				requireCode(t, err, ports.ErrNodeUnavailable)
+				continue
+			}
 			must(t, err)
 		}
 	}
@@ -350,6 +354,9 @@ func testClusterHostCheckPlacementWithProbe(t *testing.T, mode string, probe fun
 	}
 	if mode == "chunked" && uploads < 2 {
 		t.Fatalf("candidate transfer did not use bounded chunks: %d", uploads)
+	}
+	if mode == "lost-continue" && !requestLost {
+		t.Fatal("fixture did not exercise continuation replay")
 	}
 	result := handoff.Receipt.Report.Commands[0]
 	if mode == "startup" {

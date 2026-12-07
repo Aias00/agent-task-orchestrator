@@ -99,6 +99,14 @@ func newStopLoopFixture(t *testing.T, childState string) (*Engine, *stopLoopAuth
 	if err != nil {
 		t.Fatal(err)
 	}
+	fields := reportFields(report)
+	if err := fields.Set(stopRecoveryPendingField, true); err != nil {
+		t.Fatal(err)
+	}
+	report.Document, err = contract.Encode(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
 	b := &stopLoopBackend{report: report, stopErr: contract.Error(ports.ErrCleanupBlocked, &child.Task.ID)}
 	return &Engine{Authority: a, LocalLeases: stopLoopLease{}, Backend: b}, a, b
 }
@@ -153,6 +161,9 @@ func TestStopRetriesWithoutSettledRecoveryBlocker(t *testing.T) {
 		{"missing run", "unknown", func(b *stopLoopBackend) { b.report.Run = nil }},
 		{"cleanup blocked", "unknown", func(b *stopLoopBackend) {
 			b.report.Document = record.Document(`{"error":"CLEANUP_BLOCKED"}`)
+		}},
+		{"stale blocker without dispatch evidence", "unknown", func(b *stopLoopBackend) {
+			b.report.Document = record.Document(`{"error":"EXECUTION_UNKNOWN"}`)
 		}},
 		{"missing blocker", "unknown", func(b *stopLoopBackend) { b.report.Document = nil }},
 		{"mismatched run", "unknown", func(b *stopLoopBackend) { b.report.Run.Binding.RunID = "different-run" }},
@@ -299,10 +310,28 @@ func testLocalStopRecoveryWait(t *testing.T, resumed, taskSettledFirst, cleanupP
 		t.Fatalf("waiting: probes = %d, event pages = %d, STOP calls = %d, writes = %d, parent = %s",
 			s.probeCalls, s.eventPages, h.stopCalls, a.writes, a.current.Status)
 	}
+	checkReport := func(pending bool) {
+		t.Helper()
+		execution, err := Execution(a.current, "member", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		report, err := e.Backend.QueryChild(t.Context(), execution)
+		if err != nil || report.State != "unknown" || record.Get[ports.ErrorCode](reportFields(report), "error") != reason ||
+			record.Get[bool](reportFields(report), stopRecoveryPendingField) != pending {
+			t.Fatalf("reported STOP recovery pending = %v: %+v, %v", pending, report, err)
+		}
+	}
+	if cleanupPending {
+		checkReport(true)
+	}
 	// The dispatch can resolve in its own transaction while the task still
 	// carries the original blocker. The next tick must finish STOP either way.
 	s.pending = false
 	h.cleanupPending = cleanupPending
+	if cleanupPending {
+		checkReport(false)
+	}
 	if taskSettledFirst {
 		stopped := ports.ErrStopped
 		s.task.Summary.State, s.task.Summary.Blocker = "stopped", &stopped

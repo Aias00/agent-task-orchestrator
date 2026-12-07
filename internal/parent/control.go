@@ -141,6 +141,8 @@ func (e *Engine) stop(ctx context.Context, c *checkpoint) error {
 	return c.save(ctx, e.Authority, false)
 }
 
+const stopRecoveryPendingField = "stop_recovery_pending"
+
 func (e *Engine) waitingForStopRecovery(ctx context.Context, ex ports.ChildExecution, lastError ports.ErrorCode) bool {
 	// A rejected or undelivered STOP must be retried before polling the child.
 	switch lastError {
@@ -148,15 +150,18 @@ func (e *Engine) waitingForStopRecovery(ctx context.Context, ex ports.ChildExecu
 		return false
 	}
 	if backend, ok := e.Backend.(interface {
-		waitingForStopRecovery(context.Context, ports.ChildExecution) (waiting, known bool)
+		waitingForStopRecovery(context.Context, ports.ChildExecution) bool
 	}); ok {
-		if waiting, known := backend.waitingForStopRecovery(ctx, ex); known {
-			return waiting
-		}
+		return backend.waitingForStopRecovery(ctx, ex)
 	}
 	r, err := e.Backend.QueryChild(ctx, ex)
-	return err == nil && r.State == "unknown" && reportBinds(ex, r) && stopRecoveryRun(r.Run) &&
-		record.Get[ports.ErrorCode](reportFields(r), "error") == ports.ErrExecutionUnknown
+	if err != nil || r.State != "unknown" || !reportBinds(ex, r) || !stopRecoveryRun(r.Run) {
+		return false
+	}
+	// The task blocker can outlive the dispatch barrier on the execution node.
+	fields := reportFields(r)
+	return record.Get[ports.ErrorCode](fields, "error") == ports.ErrExecutionUnknown &&
+		record.Get[bool](fields, stopRecoveryPendingField)
 }
 
 func stopRecoveryRun(run *ports.RunRecord) bool {

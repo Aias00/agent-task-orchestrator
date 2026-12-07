@@ -174,38 +174,58 @@ func (n *Node) HostCheck(ctx context.Context, node ports.NodeBinding, req hostCh
 	return out, contract.Error(ports.ErrUsage, nil)
 }
 
-func (n *Node) sourceCheckBinding(ctx context.Context, f hostCheckFence) (ports.TaskBinding, *ports.RunID, int, error) {
+func (n *Node) sourceCheckBinding(ctx context.Context, f hostCheckFence) (ports.TaskBinding, *ports.RunID, []ports.InputRecord, error) {
 	var empty ports.TaskBinding
 	if f.Task != nil && f.Member == nil {
 		if n.Authority == nil {
-			return empty, nil, 0, contract.Error(ports.ErrClusterTaskConfigRequired, &f.Task.TaskID)
+			return empty, nil, nil, contract.Error(ports.ErrClusterTaskConfigRequired, &f.Task.TaskID)
 		}
 		t, err := n.Authority.FenceTask(ctx, *f.Task, &n.Binding)
 		if err != nil {
-			return empty, nil, 0, err
+			return empty, nil, nil, err
 		}
 		if err = n.checkPlacement(t); err != nil {
-			return empty, nil, 0, err
+			return empty, nil, nil, err
 		}
 		if t.Desired != "run" {
-			return empty, nil, 0, contract.Error(ports.ErrStopped, &t.Task.ID)
+			return empty, nil, nil, contract.Error(ports.ErrStopped, &t.Task.ID)
 		}
 		inputs, err := n.Authority.ClusterInputs(ctx, t.Task.ID)
-		return localBinding(t), nil, len(inputs), err
+		return localBinding(t), nil, inputs, err
 	}
 	if f.Member != nil && f.Task == nil {
 		_, ex, err := n.childView(ctx, n.Binding, *f.Member, false, false)
 		if err != nil {
-			return empty, nil, 0, err
+			return empty, nil, nil, err
 		}
-		return ex.Child.Task, ex.Child.RunID, len(ex.Inputs), nil
+		return ex.Child.Task, ex.Child.RunID, ex.Inputs, nil
 	}
-	return empty, nil, 0, contract.Error(ports.ErrUsage, nil)
+	return empty, nil, nil, contract.Error(ports.ErrUsage, nil)
+}
+
+// The sole input beyond the frozen prefix can be the receipt already
+// appended by this handoff's authority before an inspect or continue replay.
+func matchingHostCheckInput(id ports.TaskID, h ports.HostCheckHandoff, inputs []ports.InputRecord) bool {
+	switch h.State {
+	case ports.HostHandoffReceived, ports.HostHandoffImported, ports.HostHandoffContinued:
+	default:
+		return false
+	}
+	revision := h.Plan.InputRevision + 1
+	if h.Receipt == nil || len(inputs) == 0 || ports.Revision(len(inputs)) != revision {
+		return false
+	}
+	in := inputs[len(inputs)-1]
+	req := task.HostCheckInputRequest(id, h)
+	return in.TaskID == id && in.Revision == revision && in.Origin == ports.Origin("host_check") &&
+		in.Actor == h.Plan.Import.Executor.Principal && in.Key == *req.Key && in.Text == req.Text &&
+		record.Equal(in.SourceRef, req.SourceRef) && len(in.Materials) == 0 && in.Repair == nil &&
+		in.Withdraws == "" && in.Supersedes == ""
 }
 
 func (n *Node) sourceCheck(ctx context.Context, req hostCheckRequest) (hostCheckResponse, error) {
 	var out hostCheckResponse
-	b, run, inputCount, err := n.sourceCheckBinding(ctx, *req.Fence)
+	b, run, inputs, err := n.sourceCheckBinding(ctx, *req.Fence)
 	if err != nil {
 		return out, err
 	}
@@ -252,11 +272,8 @@ func (n *Node) sourceCheck(ctx context.Context, req hostCheckRequest) (hostCheck
 			return out, err
 		}
 	}
-	allowedCount := int(h.Plan.InputRevision)
-	if req.Operation == "continue" || req.Operation == "inspect" {
-		allowedCount++
-	}
-	if inputCount > allowedCount {
+	replay := (req.Operation == "inspect" || req.Operation == "continue") && matchingHostCheckInput(b.ID, h, inputs)
+	if ports.Revision(len(inputs)) != h.Plan.InputRevision && !replay {
 		return out, contract.Error(ports.ErrInputPending, &b.ID)
 	}
 
@@ -297,7 +314,7 @@ func (n *Node) sourceCheck(ctx context.Context, req hostCheckRequest) (hostCheck
 		// Local run preparation acquires its own exclusive worktree lock.
 		err := n.Authority.WithStandaloneInputs(ctx, *req.Fence.Task, n.Binding,
 			func(c context.Context, t ports.ClusterTask, inputs []ports.InputRecord) error {
-				if t.Desired != "run" || len(inputs) != int(h.Plan.InputRevision)+1 {
+				if t.Desired != "run" || !matchingHostCheckInput(b.ID, h, inputs) {
 					return contract.Error(ports.ErrInputPending, &b.ID)
 				}
 				if err := n.Runtime.SyncStandalone(c, t, inputs, ports.TaskLease{}); err != nil {
@@ -710,10 +727,13 @@ func (n *Node) destinationCheck(ctx context.Context, req hostCheckRequest) (host
 		if err != nil {
 			return out, err
 		}
-		if manifest != nil {
-			if err := verify(manifest); err != nil {
-				return out, err
-			}
+		if manifest == nil {
+			// A missing or legacy reservation has no input revision to
+			// verify. Preserve the existing restart and recovery path.
+			return h.restoreCheckResult(ctx, key)
+		}
+		if err := verify(manifest); err != nil {
+			return out, err
 		}
 		return h.poll(ctx, n.Binding, key)
 	case "start-upload":
@@ -759,6 +779,7 @@ func verifyCheckSite(ctx context.Context, a NodeAuthority, pn *ParentNode, desti
 	var owner ports.PrincipalID
 	var pinned ports.Repository
 	var stopped bool
+	var inputRevision ports.Revision
 	switch {
 	case f.Task != nil && f.Member == nil:
 		t, err := a.FenceTask(ctx, *f.Task, &k.Source)
@@ -827,6 +848,7 @@ func verifyCheckSite(ctx context.Context, a NodeAuthority, pn *ParentNode, desti
 		target = hostCheckTarget{Spec: ex.Frozen, Task: k.Task, Run: *ex.Control.RunID,
 			Generation: &ex.Control.Generation, ControlEpoch: &ex.Control.ControlEpoch}
 		owner = p.Task.Owner
+		inputRevision = ports.Revision(len(ex.Inputs))
 	default:
 		return contract.Error(ports.ErrLeaseLost, &k.Task)
 	}
@@ -856,6 +878,16 @@ func verifyCheckSite(ctx context.Context, a NodeAuthority, pn *ParentNode, desti
 		}
 		if err := q.Manifest.validate(destination); err != nil {
 			return err
+		}
+		if f.Task != nil {
+			inputs, err := a.ClusterInputs(ctx, f.Task.TaskID)
+			if err != nil {
+				return err
+			}
+			inputRevision = ports.Revision(len(inputs))
+		}
+		if q.Manifest.Plan.InputRevision != inputRevision {
+			return contract.Error(ports.ErrInputPending, &k.Task)
 		}
 	}
 	return nil
