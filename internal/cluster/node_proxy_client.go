@@ -162,18 +162,24 @@ func callNodeAuthority[T any](ctx context.Context, c *NodeProxyClient, binding p
 	if r.Protocol != nodeAuthorityVersion {
 		return out, contract.Error(ports.ErrUnsupportedVersion, nil)
 	}
-	if (op == opProxyCapabilities || op == opVerifyHostCheck) && !hostCheckOptIn(response.Header) {
-		return out, contract.Error(ports.ErrUnsupportedCapability, nil)
-	}
 	if r.Error != nil {
 		api := contract.Error(r.Error.Code, proxyTaskErrorID(r.Error))
 		if r.Error.Code != api.Code || response.StatusCode != contract.HTTPStatus(api) || !bytes.Equal(r.Data, []byte("null")) {
 			return out, bad
 		}
+		// The baseline proxy rejects the unknown capability probe as
+		// forbidden. Verify calls preserve the authority's actual decision.
+		if (op == opProxyCapabilities || op == opHostCheckDispatch) && !hostCheckOptIn(response.Header) && api.Code == ports.ErrForbidden &&
+			r.Error.TaskID == nil {
+			return out, contract.Error(ports.ErrUnsupportedCapability, nil)
+		}
 		return out, api
 	}
 	if response.StatusCode != http.StatusOK || jsonv2.Unmarshal(r.Data, &out) != nil {
 		return out, bad
+	}
+	if (op == opProxyCapabilities || op == opVerifyHostCheck || op == opHostCheckDispatch) && !hostCheckOptIn(response.Header) {
+		return out, contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
 	return out, nil
 }
@@ -491,4 +497,16 @@ func (c *NodeProxyClient) verifyHostCheck(ctx context.Context, b ports.NodeBindi
 		return contract.Error(ports.ErrUnsupportedCapability, &q.Key.Task)
 	}
 	return nil
+}
+
+func (c *NodeProxyClient) withHostCheckDispatch(ctx context.Context, b ports.NodeBinding, q checkSiteRequest, release func(context.Context) error) error {
+	raw, err := json.Marshal(q.Manifest)
+	if err != nil {
+		return err
+	}
+	_, err = runProxyFence(ctx, c, b, opHostCheckDispatch, proxyCheckSite{q.Fence, q.Key, raw, q.Repo},
+		func(ctx context.Context, _ struct{}) (ports.GitPublication, error) {
+			return ports.GitPublication{}, release(ctx)
+		})
+	return err
 }

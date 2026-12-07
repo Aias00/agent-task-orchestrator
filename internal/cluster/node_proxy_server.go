@@ -233,7 +233,7 @@ func (h *NodeProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if extended {
 		w.Header().Set(nodeCapabilitiesHeader, hostCheckV1)
 	}
-	if (request.Operation == opProxyCapabilities || request.Operation == opVerifyHostCheck) && !extended {
+	if (request.Operation == opProxyCapabilities || request.Operation == opVerifyHostCheck || request.Operation == opHostCheckDispatch) && !extended {
 		fail(ports.ErrUnsupportedCapability)
 		return
 	}
@@ -309,17 +309,9 @@ func (h *NodeProxyHandler) dispatchWire(ctx context.Context, r nodeAuthorityRequ
 		_, err := decodeNodeAuthorityObject[struct{}](r.Arguments)
 		return struct{}{}, err
 	case opVerifyHostCheck:
-		args, err := decodeNodeAuthorityObject[proxyCheckSite](r.Arguments)
+		q, err := decodeProxyCheckSite(r.Arguments)
 		if err != nil {
 			return nil, err
-		}
-		q := checkSiteRequest{Fence: args.Fence, Key: args.Key, Repo: args.Repo}
-		if len(args.Manifest) > 0 && string(args.Manifest) != "null" {
-			manifest, err := rpcArgs[checkTransferManifest](args.Manifest)
-			if err != nil {
-				return nil, contract.Error(ports.ErrInvalidJSON, nil)
-			}
-			q.Manifest = &manifest
 		}
 		if err := verifyCheckSite(ctx, h.backend, nil, binding, q); err != nil {
 			return nil, err
@@ -457,7 +449,7 @@ func (h *NodeProxyHandler) dispatchWire(ctx context.Context, r nodeAuthorityRequ
 			return nil, forbidden
 		}
 		return parentWire(p), err
-	case opTaskCommandFence, opTaskCommandInputs, opStandaloneInputs, opParentFence, opPublicationFence:
+	case opTaskCommandFence, opTaskCommandInputs, opStandaloneInputs, opParentFence, opPublicationFence, opHostCheckDispatch:
 		if binding.Instance == "" {
 			return nil, forbidden
 		}
@@ -595,6 +587,15 @@ func (h *NodeProxyHandler) runFence(ctx context.Context, binding ports.NodeBindi
 	wait func(any) (ports.GitPublication, error)) (pub ports.GitPublication, err error) {
 	forbidden := contract.Error(ports.ErrForbidden, nil)
 	switch r.Operation {
+	case opHostCheckDispatch:
+		q, err := decodeProxyCheckSite(r.Arguments)
+		if err != nil {
+			return pub, err
+		}
+		return pub, withCheckSiteDispatch(ctx, h.backend, binding, q, func(context.Context) error {
+			_, err := wait(struct{}{})
+			return err
+		})
 	case opTaskCommandFence, opTaskCommandInputs:
 		q, err := decodeNodeAuthorityObject[ports.LeaseCommand](r.Arguments)
 		if err != nil {

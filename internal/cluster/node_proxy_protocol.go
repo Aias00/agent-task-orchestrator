@@ -21,6 +21,7 @@ const (
 
 	opProxyCapabilities = "node_authority_capabilities"
 	opVerifyHostCheck   = "verify_host_check_site"
+	opHostCheckDispatch = "begin_host_check_dispatch_fence"
 	opBindHeartbeat     = "bind_node_heartbeat"
 	opRecordHeartbeat   = "record_node_heartbeat"
 	opClusterTask       = "cluster_task"
@@ -77,6 +78,22 @@ type proxyCheckSite struct {
 
 type proxyCheckSiteDecision struct {
 	VerifiedInputRevision *ports.Revision `json:"verified_input_revision,omitempty"`
+}
+
+func decodeProxyCheckSite(raw json.RawMessage) (checkSiteRequest, error) {
+	args, err := decodeNodeAuthorityObject[proxyCheckSite](raw)
+	if err != nil {
+		return checkSiteRequest{}, err
+	}
+	q := checkSiteRequest{Fence: args.Fence, Key: args.Key, Repo: args.Repo}
+	if len(args.Manifest) > 0 && string(args.Manifest) != "null" {
+		manifest, err := rpcArgs[checkTransferManifest](args.Manifest)
+		if err != nil {
+			return checkSiteRequest{}, contract.Error(ports.ErrInvalidJSON, nil)
+		}
+		q.Manifest = &manifest
+	}
+	return q, nil
 }
 
 type proxyHeartbeat struct {

@@ -385,7 +385,8 @@ func (r RemoteBackend) HostCheckInput(ctx context.Context, ex ports.ChildExecuti
 	}
 	target := hostCheckTarget{Spec: ex.Frozen, Task: ex.Child.Task.ID, Run: *ex.Child.RunID,
 		Generation: &ex.Control.Generation, ControlEpoch: &ex.Control.ControlEpoch}
-	out, err := driveHostCheck(c, rpc, nodes, grant, source, p.Task.Owner, target, hostCheckFence{Member: &ex.Control})
+	claims, _ := r.Authority.(hostCheckClaimRecorder)
+	out, err := driveHostCheck(c, rpc, nodes, grant, source, p.Task.Owner, target, hostCheckFence{Member: &ex.Control}, claims)
 	if err == nil && out.Input != nil && (out.Key.Task != ex.Child.Task.ID || ex.Child.RunID == nil || out.Key.Run != *ex.Child.RunID) {
 		return nil, contract.Error(ports.ErrBindingChanged, &ex.Child.Task.ID)
 	}

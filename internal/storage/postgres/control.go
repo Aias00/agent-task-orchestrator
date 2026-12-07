@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -162,6 +163,32 @@ func (s *Store) SettleCommand(ctx context.Context, w ports.ClusterSettlement) er
 		doc := w.Snapshot.Document
 		if !json.Valid(doc) || json.Unmarshal(doc, &snapshot) != nil || snapshot.Status == "" {
 			return record.Error(ports.ErrInvalidEvidence)
+		}
+		next, err := record.Decode[record.Object](string(doc))
+		if err != nil {
+			return err
+		}
+		scrubbed := false
+		for key := range next {
+			if strings.EqualFold(key, "host_check_claim") {
+				delete(next, key)
+				scrubbed = true
+			}
+		}
+		if snapshot.Reason != nil && *snapshot.Reason == ports.ErrHostCheckHandoffPending {
+			prior, _ := record.Decode[record.Object](string(t.snapshot))
+			run := hostCheckSnapshotRun(next)
+			if priorClaim := record.Get[storedHostCheckClaim](prior, "host_check_claim"); run != "" && priorClaim.Run == run &&
+				record.Get[ports.ErrorCode](prior, "reason") == ports.ErrHostCheckHandoffPending {
+				next["host_check_claim"] = prior["host_check_claim"]
+				scrubbed = true
+			}
+		}
+		if scrubbed {
+			doc, err = json.Marshal(next)
+			if err != nil {
+				return err
+			}
 		}
 		idle := snapshot.Execution.State == "idle" && snapshot.Execution.Verified
 		if c := w.Command; c != nil && c.Kind == ports.CommandRecheck && c.State == ports.CommandFailed &&
@@ -609,37 +636,92 @@ func (s *Store) WithTaskCommandFence(ctx context.Context, l ports.LeaseCommand, 
 // repository. Cross-node task reads remain behind the source lease.
 func (s *Store) VerifyHostCheckSite(ctx context.Context, source, site ports.NodeBinding, owner ports.PrincipalID, alias ports.RepoAlias) (repo ports.Repository, err error) {
 	err = s.tx(ctx, true, true, func(tx pgx.Tx) error {
-		if site.Cluster != s.Cluster || source.Cluster != s.Cluster || site.Instance == "" || source.Instance == "" || owner == "" || alias == "" {
-			return record.Error(ports.ErrForbidden)
-		}
-		var instance, sourceInstance *ports.InstanceID
-		var repos record.Object
-		var allowed bool
-		var token ports.SHA256
-		e := tx.QueryRow(ctx, `SELECT n.instance_id,src.instance_id,n.binding,
+		repo, err = s.verifyHostCheckSite(ctx, tx, source, site, owner, alias)
+		return err
+	})
+	return
+}
+
+func (s *Store) verifyHostCheckSite(ctx context.Context, tx pgx.Tx, source, site ports.NodeBinding, owner ports.PrincipalID, alias ports.RepoAlias) (repo ports.Repository, err error) {
+	if site.Cluster != s.Cluster || source.Cluster != s.Cluster || site.Instance == "" || source.Instance == "" || owner == "" || alias == "" {
+		return repo, record.Error(ports.ErrForbidden)
+	}
+	var instance, sourceInstance *ports.InstanceID
+	var repos record.Object
+	var allowed bool
+	var token ports.SHA256
+	err = tx.QueryRow(ctx, `SELECT n.instance_id,src.instance_id,n.binding,
 			COALESCE(m.policy->'principals'->$3::text->'grants'->$1::text ? $2::text,false),
 			COALESCE(m.policy->'nodes'->$1::text->>'token_sha256','')
 			FROM ato_cluster.nodes n CROSS JOIN ato_cluster.meta m
 			JOIN ato_cluster.nodes src ON src.node_id=$4
 			WHERE n.node_id=$1 AND m.singleton`,
-			site.Node, alias, owner, source.Node).Scan(&instance, &sourceInstance, &repos, &allowed, &token)
-		if e != nil {
-			return e
+		site.Node, alias, owner, source.Node).Scan(&instance, &sourceInstance, &repos, &allowed, &token)
+	if err != nil {
+		return repo, err
+	}
+	if instance == nil || *instance != site.Instance || sourceInstance == nil || *sourceInstance != source.Instance {
+		return repo, record.Error(ports.ErrNodeIdentityMismatch)
+	}
+	if !allowed || s.NodeTokenSHA != "" && subtle.ConstantTimeCompare([]byte(token), []byte(s.NodeTokenSHA)) != 1 {
+		return repo, record.Error(ports.ErrForbidden)
+	}
+	current := record.Get[nodeRepository](repos, string(alias))
+	if current.Root == "" || current.Key == "" {
+		return repo, record.Error(ports.ErrForbidden)
+	}
+	return ports.Repository{Alias: alias, Root: current.Root, Key: current.Key}, nil
+}
+
+// The scheduler can release its lease while the destination prepares checkout.
+// The claim's control version still fences dispatch. Pin node bindings and
+// policy, and serialize with STOP on the task or workflow row until gate release.
+func (s *Store) WithHostCheckDispatch(ctx context.Context, taskLease *ports.TaskLease, member *ports.ParentFence, source, site ports.NodeBinding,
+	fn func(context.Context, ports.ClusterTask, ports.ParentSnapshot, ports.Revision, func(ports.PrincipalID, ports.RepoAlias) (ports.Repository, error)) error) error {
+	if (taskLease == nil) == (member == nil) || fn == nil {
+		return record.Error(ports.ErrBindingChanged)
+	}
+	return s.tx(ctx, false, true, func(tx pgx.Tx) error {
+		first, second := source, site
+		if first.Node > second.Node {
+			first, second = second, first
 		}
-		if instance == nil || *instance != site.Instance || sourceInstance == nil || *sourceInstance != source.Instance {
-			return record.Error(ports.ErrNodeIdentityMismatch)
+		if err := s.pinTaskNode(ctx, tx, first); err != nil {
+			return err
 		}
-		if !allowed || s.NodeTokenSHA != "" && subtle.ConstantTimeCompare([]byte(token), []byte(s.NodeTokenSHA)) != 1 {
-			return record.Error(ports.ErrForbidden)
+		if first != second {
+			if err := s.pinTaskNode(ctx, tx, second); err != nil {
+				return err
+			}
 		}
-		current := record.Get[nodeRepository](repos, string(alias))
-		if current.Root == "" || current.Key == "" {
-			return record.Error(ports.ErrForbidden)
+		grant := func(owner ports.PrincipalID, repo ports.RepoAlias) (ports.Repository, error) {
+			return s.verifyHostCheckSite(ctx, tx, source, site, owner, repo)
 		}
-		repo = ports.Repository{Alias: alias, Root: current.Root, Key: current.Key}
-		return nil
+		if taskLease != nil {
+			t, err := s.task(ctx, tx, taskLease.TaskID, true)
+			if err != nil {
+				return err
+			}
+			cmd, err := scanCommand(tx.QueryRow(ctx, "SELECT "+commandFields+" FROM ato_cluster.commands WHERE task_id=$1 AND seq=1", t.Task.ID))
+			if err != nil {
+				return err
+			}
+			if cmd.Kind != ports.CommandSubmit || cmd.Principal == "" {
+				return record.Error(ports.ErrInvalidEvidence)
+			}
+			t.Task.Owner = cmd.Principal
+			var revision ports.Revision
+			if err := tx.QueryRow(ctx, "SELECT COALESCE(MAX(revision),0) FROM ato_cluster.task_inputs WHERE task_id=$1", t.Task.ID).Scan(&revision); err != nil {
+				return err
+			}
+			return fn(ctx, t.ClusterTask, ports.ParentSnapshot{}, revision, grant)
+		}
+		p, err := s.parent(ctx, tx, member.ParentID, true)
+		if err != nil {
+			return err
+		}
+		return fn(ctx, ports.ClusterTask{}, p.ParentSnapshot, 0, grant)
 	})
-	return
 }
 
 // FenceHostCheckParent checks the source placement under the DAG lease.
@@ -648,4 +730,85 @@ func (s *Store) FenceHostCheckParent(ctx context.Context, f ports.ParentFence, s
 	authority := *s
 	authority.NodeTokenSHA = ""
 	return authority.FenceParent(ctx, f, source)
+}
+
+type storedHostCheckClaim struct {
+	Run     ports.RunID
+	KeySHA  ports.SHA256
+	Expires time.Time
+	Version int64
+}
+
+func hostCheckSnapshotRun(doc record.Object) ports.RunID {
+	return record.Get[ports.RunID](record.Get[record.Object](doc, "host_check_run_binding"), "Run")
+}
+
+// RecordHostCheckClaim checkpoints the source node's claim under the current
+// scheduler fence. The claim remains usable across scheduler lease turnover.
+func (s *Store) RecordHostCheckClaim(ctx context.Context, taskLease *ports.TaskLease, member *ports.ParentFence, source ports.NodeBinding,
+	taskID ports.TaskID, run ports.RunID, keySHA ports.SHA256, expires time.Time) error {
+	if (taskLease == nil) == (member == nil) || taskID == "" || run == "" || keySHA == "" || expires.IsZero() {
+		return record.Error(ports.ErrBindingChanged)
+	}
+	claim := storedHostCheckClaim{Run: run, KeySHA: keySHA, Expires: expires.UTC()}
+	return s.tx(ctx, false, true, func(tx pgx.Tx) error {
+		check := func(prior storedHostCheckClaim) (bool, error) {
+			if prior.Run != run {
+				return false, nil
+			}
+			if prior.KeySHA != claim.KeySHA || !prior.Expires.Equal(claim.Expires) || prior.Version != claim.Version {
+				return false, record.Error(ports.ErrBindingChanged)
+			}
+			return true, nil
+		}
+		if taskLease != nil {
+			t, err := s.fence(ctx, tx, *taskLease, &source)
+			if err != nil {
+				return err
+			}
+			if t.Desired != "run" {
+				return record.Error(ports.ErrStopped)
+			}
+			doc, err := record.Decode[record.Object](string(t.snapshot))
+			if err != nil || !t.Placement.Reserved || t.Placement.LocalTaskID != taskID || hostCheckSnapshotRun(doc) != run ||
+				record.Get[ports.ErrorCode](doc, "reason") != ports.ErrHostCheckHandoffPending {
+				return record.Error(ports.ErrBindingChanged)
+			}
+			claim.Version = t.Version
+			if same, err := check(record.Get[storedHostCheckClaim](doc, "host_check_claim")); same || err != nil {
+				return err
+			}
+			raw, err := record.JSON(claim)
+			if err != nil {
+				return err
+			}
+			_, err = tx.Exec(ctx, `UPDATE ato_cluster.tasks SET snapshot=jsonb_set(snapshot, '{host_check_claim}', $2::jsonb) WHERE task_id=$1`,
+				taskLease.TaskID, raw)
+			return err
+		}
+		p, err := s.parentFence(ctx, tx, *member, false)
+		if err != nil {
+			return err
+		}
+		if err := s.verifyParentNode(ctx, tx, p, member.ChildName, source); err != nil {
+			return err
+		}
+		ch, err := p.Child(member.ChildName)
+		if err != nil || ch.Task.ID != taskID || !record.Equal(ch.RunID, &run) || ch.State != "blocked" ||
+			record.Get[ports.ErrorCode](p.Nodes[member.ChildName], "error") != ports.ErrHostCheckHandoffPending {
+			return record.Error(ports.ErrBindingChanged)
+		}
+		claims := record.Get[record.Object](p.State, "host_check_claims")
+		if same, err := check(record.Get[storedHostCheckClaim](claims, member.ChildName)); same || err != nil {
+			return err
+		}
+		raw, err := record.JSON(claim)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE ato_cluster.workflows SET state=jsonb_set(state, '{host_check_claims}',
+			COALESCE(state->'host_check_claims','{}'::jsonb) || jsonb_build_object($2::text,$3::jsonb)) WHERE id=$1`,
+			member.ParentID, member.ChildName, raw)
+		return err
+	})
 }

@@ -13,6 +13,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -31,19 +33,27 @@ import (
 
 type checkClusterAuthority struct {
 	cluster.NodeAuthority
+	mu      sync.Mutex
 	fixture fixtureAuthority
 	nodes   []ports.NodeObservation
 	repos   map[ports.NodeID]ports.Repository
 	inputs  []ports.InputRecord
+	claim   json.RawMessage
 }
 
 func (a *checkClusterAuthority) ClaimTask(ctx context.Context, owner ports.OwnerID, d time.Duration) (*ports.TaskLease, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	return a.fixture.ClaimTask(ctx, owner, d)
 }
 func (a *checkClusterAuthority) ReleaseLease(ctx context.Context, l ports.TaskLease) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	return a.fixture.ReleaseLease(ctx, l)
 }
 func (a *checkClusterAuthority) FenceTask(ctx context.Context, l ports.TaskLease, b *ports.NodeBinding) (ports.ClusterTask, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	task, err := a.fixture.FenceTask(ctx, l, b)
 	if err == nil && b != nil && *b != task.Placement.Node {
 		return task, contract.Error(ports.ErrNodeIdentityMismatch, nil)
@@ -51,30 +61,77 @@ func (a *checkClusterAuthority) FenceTask(ctx context.Context, l ports.TaskLease
 	task.Task.ControlEpoch = &l.Epoch // The standalone PG fence changes on each tick.
 	return task, err
 }
+func (a *checkClusterAuthority) ClusterTask(context.Context, ports.TaskID) (ports.ClusterTask, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.fixture.task, nil
+}
+func (a *checkClusterAuthority) RecordHostCheckClaim(_ context.Context, _ *ports.TaskLease, _ *ports.ParentFence,
+	_ ports.NodeBinding, _ ports.TaskID, run ports.RunID, key ports.SHA256, expires time.Time) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	raw, err := json.Marshal(map[string]any{"Run": run, "KeySHA": key, "Expires": expires, "Version": a.fixture.task.Version})
+	if err != nil {
+		return err
+	}
+	if a.claim != nil && !bytes.Equal(a.claim, raw) {
+		return contract.Error(ports.ErrBindingChanged, nil)
+	}
+	a.claim = raw
+	return a.setSnapshot(a.fixture.task.Snapshot)
+}
+func (a *checkClusterAuthority) setSnapshot(snapshot *ports.StatusView) error {
+	fields, err := record.Decode[record.Object](string(snapshot.Document))
+	if err != nil {
+		return err
+	}
+	if a.claim != nil {
+		fields["host_check_claim"] = a.claim
+	}
+	view := *snapshot
+	view.Document, err = json.Marshal(fields)
+	a.fixture.task.Snapshot = &view
+	return err
+}
+func (a *checkClusterAuthority) stop() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.fixture.task.Desired = "stop"
+}
 func (a *checkClusterAuthority) CommandHistory(_ context.Context, id ports.TaskID, _ ports.InputPage) (ports.Page[ports.CommandRecord], error) {
 	return ports.Page[ports.CommandRecord]{Items: []ports.CommandRecord{
 		{TaskID: id, Kind: ports.CommandSubmit, Sequence: 1, Principal: "owner"},
 	}}, nil
 }
 func (a *checkClusterAuthority) ClusterInputs(context.Context, ports.TaskID) ([]ports.InputRecord, error) {
-	return a.inputs, nil
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.inputs), nil
 }
 func (a *checkClusterAuthority) WithStandaloneInputs(ctx context.Context, l ports.TaskLease, b ports.NodeBinding, call func(context.Context, ports.ClusterTask, []ports.InputRecord) error) error {
 	task, err := a.FenceTask(ctx, l, &b)
 	if err != nil {
 		return err
 	}
-	return call(ctx, task, a.inputs)
+	inputs, err := a.ClusterInputs(ctx, task.Task.ID)
+	if err != nil {
+		return err
+	}
+	return call(ctx, task, inputs)
 }
 func (a *checkClusterAuthority) PendingCommand(context.Context, ports.TaskID) (*ports.CommandRecord, error) {
 	return nil, nil
 }
 func (a *checkClusterAuthority) SettleCommand(ctx context.Context, s ports.ClusterSettlement) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if s.Fault != nil {
 		return contract.Error(*s.Fault, nil)
 	}
 	if s.Snapshot != nil {
-		a.fixture.task.Snapshot = s.Snapshot
+		if err := a.setSnapshot(s.Snapshot); err != nil {
+			return err
+		}
 	}
 	return a.fixture.SettleCommand(ctx, s)
 }
@@ -94,7 +151,20 @@ func (a *checkClusterAuthority) VerifyHostCheckSite(_ context.Context, source, s
 	return ports.Repository{}, contract.Error(ports.ErrForbidden, nil)
 }
 
+func (a *checkClusterAuthority) WithHostCheckDispatch(ctx context.Context, _ *ports.TaskLease, _ *ports.ParentFence, source, site ports.NodeBinding,
+	fn func(context.Context, ports.ClusterTask, ports.ParentSnapshot, ports.Revision, func(ports.PrincipalID, ports.RepoAlias) (ports.Repository, error)) error) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	task := a.fixture.task
+	task.Task.Owner = "owner"
+	return fn(ctx, task, ports.ParentSnapshot{}, ports.Revision(len(a.inputs)), func(owner ports.PrincipalID, repo ports.RepoAlias) (ports.Repository, error) {
+		return a.VerifyHostCheckSite(ctx, source, site, owner, repo)
+	})
+}
+
 func (a *checkClusterAuthority) AppendClusterInput(_ context.Context, b ports.TaskBinding, i ports.RequestIntent, req ports.InputAddRequest) (ports.InputRecord, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	in, created, err := record.AppendInput(contract.Codec{}, a.inputs, b.ID, i.Caller.Principal, i.Caller.Origin, req, func() error { return nil })
 	if created {
 		a.inputs = append(a.inputs, in)
@@ -109,7 +179,7 @@ func testClusterHostCheckPlacement(t *testing.T, mode string) {
 func TestHostCheckCapabilityPlacementOffline(t *testing.T) {
 	// Keep the real loopback test and also exercise the full transport in
 	// sandboxes that cannot bind sockets.
-	for _, mode := range []string{"success", "lost-start", "lost-continue", "distinct-local-replay", "chunked", "wrong-digest", "stopped-before-receipt"} {
+	for _, mode := range []string{"success", "lost-start", "lost-continue", "distinct-local-replay", "chunked", "wrong-instance", "wrong-digest", "stopped-before-receipt", "stopped-before-dispatch"} {
 		t.Run(mode, func(t *testing.T) {
 			testClusterHostCheckPlacementWithProbe(t, mode, func(context.Context, string) error { return nil })
 		})
@@ -174,7 +244,8 @@ func testClusterHostCheckPlacementWithProbe(t *testing.T, mode string, probe fun
 	_, err = f.store.PrepareRun(f.ctx, prep)
 	must(t, err)
 
-	var localChecks, remoteChecks atomic.Int64
+	var localChecks, remoteChecks, dispatched atomic.Int64
+	atGate, resume := make(chan struct{}), make(chan struct{})
 	checks := verification.Checks{Tx: f.store, Tasks: f.store, Products: sourceGit, Handoffs: f.store,
 		Exec: fixtureExec(func(ctx context.Context, q ports.ExecRequest, hooks ports.ExecHooks) (ports.ProcessResult, error) {
 			localChecks.Add(1)
@@ -188,6 +259,26 @@ func testClusterHostCheckPlacementWithProbe(t *testing.T, mode string, probe fun
 		remoteChecks.Add(1)
 		if q.Argv[0] != argv[0] || q.Directory == wt.Path {
 			return ports.ProcessResult{}, errors.New("wrong frozen command or destination checkout")
+		}
+		if mode == "stopped-before-dispatch" {
+			started := hooks.Started
+			hooks.Started = func(group ports.ProcessGroup) error {
+				if err := started(group); err != nil {
+					return err
+				}
+				close(atGate)
+				select {
+				case <-resume:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			launch := hooks.Dispatched
+			hooks.Dispatched = func(child ports.ProcessIdentity) {
+				dispatched.Add(1)
+				launch(child)
+			}
 		}
 		return (platform.Executor{}).Run(ctx, q, hooks)
 	})
@@ -294,7 +385,7 @@ func testClusterHostCheckPlacementWithProbe(t *testing.T, mode string, probe fun
 			}
 			must(t, json.Unmarshal(w.Body.Bytes(), &response))
 			if len(response.Data.Report) > 0 && string(response.Data.Report) != "null" {
-				a.fixture.task.Desired = "stop"
+				a.stop()
 			}
 		}
 		if w.Code >= 400 {
@@ -316,6 +407,33 @@ func testClusterHostCheckPlacementWithProbe(t *testing.T, mode string, probe fun
 		requireCode(t, err, ports.ErrProductChanged)
 	case "denied":
 		must(t, err)
+	case "stopped-before-dispatch":
+		must(t, err)
+		select {
+		case <-atGate:
+		case <-time.After(10 * time.Second):
+			t.Fatal("remote command never reached its closed launch gate")
+		}
+		// The scheduler has already released the lease from its first tick.
+		// Commit STOP while checkout is ready and the command gate is closed.
+		a.stop()
+		close(resume)
+		for until := time.Now().Add(10 * time.Second); time.Now().Before(until); {
+			results, err := filepath.Glob(filepath.Join(remoteDir, "host-check-journal", "*", "result"))
+			must(t, err)
+			if len(results) == 1 {
+				body, err := os.ReadFile(results[0])
+				must(t, err)
+				var outcome struct{ Code ports.ErrorCode }
+				must(t, json.Unmarshal(body, &outcome))
+				if outcome.Code != ports.ErrStopped || dispatched.Load() != 0 {
+					t.Fatalf("STOP at gate yielded %q after %d command launches", outcome.Code, dispatched.Load())
+				}
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("stopped remote check did not record its terminal outcome")
 	case "lost-start":
 		requireCode(t, err, ports.ErrNodeUnavailable)
 		fallthrough

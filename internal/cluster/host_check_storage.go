@@ -161,7 +161,7 @@ func (s *NodeHostChecks) reservedManifest(key hostCheckKey) (*checkTransferManif
 
 func validHostCheckRecovery(code ports.ErrorCode) bool {
 	switch code {
-	case ports.ErrStopped, ports.ErrExecutionUnknown, ports.ErrCleanupBlocked, ports.ErrUnsupportedCapability:
+	case ports.ErrStopped, ports.ErrExecutionUnknown, ports.ErrCleanupBlocked, ports.ErrUnsupportedCapability, ports.ErrInputPending:
 		return true
 	default:
 		return false
