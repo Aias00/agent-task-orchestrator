@@ -52,8 +52,9 @@ func TestObserverBoardWithSQLiteGitWorktree(t *testing.T) {
 	if row.Worktree.Ref != "refs/heads/"+worktree.Ref {
 		t.Fatalf("fixture did not restore a full ref: %s", row.Worktree.Ref)
 	}
-	_, err = f.store.ClaimRun(f.ctx, ports.RunClaim{TaskID: taskOne, RunID: runOne, Identity: identity})
+	run, err := f.store.ClaimRun(f.ctx, ports.RunClaim{TaskID: taskOne, RunID: runOne, Identity: identity})
 	must(t, err)
+	must(t, f.store.RecordChild(f.ctx, run.Binding, &identity))
 	must(t, os.WriteFile(filepath.Join(worktree.Path, "changed.txt"), []byte("synthetic change\n"), 0600))
 
 	o, err := observer.New(observer.Dependencies{
