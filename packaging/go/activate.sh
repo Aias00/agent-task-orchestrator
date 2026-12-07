@@ -228,7 +228,7 @@ loaded_launcher() {
     return 1
 }
 inspect_agent_origin() {
-    local file=$1 declared_label=$2 checked_label=${3:-} labels label record rc origin unknown=0
+    local file=$1 declared_label=$2 checked_label=${3:-} labels label record rc origin args executable unknown=0
     # Labels need not match filenames. Use the domain inventory and each
     # loaded job's original plist path, even if the file was edited later.
     # macOS also reports (pe) and (jt) in the service status column.
@@ -252,12 +252,16 @@ inspect_agent_origin() {
         fi
         origin=$(agent_field "$record" path)
         if [[ $origin == /* && $origin != "$file" && ! $origin -ef $file ]]; then continue; fi
-        # An opaque Service Management login item has no on-disk plist origin.
-        # Keep checking submitted jobs that expose a program or arguments.
+        # Service Management login items can have no executable or a bundle-relative one.
         if [[ $origin =~ ^\(submitted\ by\ smd\.[0-9]+\)$ && $(agent_field "$record" type) == Submitted &&
             -n $(agent_field "$record" 'parent bundle identifier') &&
-            -z $(agent_field "$record" program) && -z $(agent_arguments "$record") ]]; then
-            continue
+            -z $(agent_field "$record" program) ]]; then
+            args=$(agent_arguments "$record")
+            executable=${args%%$'\n'*}
+            if [[ -z $args ]]; then continue; fi
+            if [[ $executable == Contents/* && /$executable/ != */../* ]] && ! uses_launcher "$args"; then
+                continue
+            fi
         fi
         if loaded_launcher "$record"; then
             if [[ $origin == /* && ( $origin == "$file" || $origin -ef $file ) ]]; then
