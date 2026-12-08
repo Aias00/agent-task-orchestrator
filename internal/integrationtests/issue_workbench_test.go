@@ -265,6 +265,7 @@ func TestIssueWorkbenchSessionAttachmentsBatchAndRevocation(t *testing.T) {
 	requireReply(t, newIssue, "")
 	issue := decode[ports.Issue](t, newIssue.Data)
 	path := "/api/v1/issues/" + string(issue.ID)
+	issueLink := "/workbench?issue=" + string(issue.ID)
 	origin := "https://fixture.invalid"
 	browser := func(method, path, from, contentType, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, origin+path, strings.NewReader(body))
@@ -283,22 +284,36 @@ func TestIssueWorkbenchSessionAttachmentsBatchAndRevocation(t *testing.T) {
 	}
 	login := func(name ports.PrincipalID) *httptest.ResponseRecorder {
 		return browser("POST", "/workbench", origin, "application/x-www-form-urlencoded",
-			url.Values{"action": {"login"}, "credential": {f.cfg.Principals[name].Token}}.Encode(), nil)
+			url.Values{"action": {"login"}, "credential": {f.cfg.Principals[name].Token}, "issue_id": {string(issue.ID)}}.Encode(), nil)
+	}
+	if w := browser("GET", issueLink, "", "", "", nil); w.Code != http.StatusUnauthorized ||
+		!strings.Contains(w.Body.String(), `name="issue_id" value="`+string(issue.ID)+`"`) ||
+		strings.Contains(w.Body.String(), issue.Title) {
+		t.Fatalf("unauthenticated issue link: %d %s", w.Code, w.Body)
 	}
 	if w := login("bot"); w.Code != 401 {
 		t.Fatalf("service login: %d", w.Code)
 	}
 	w := login("fixture")
-	if w.Code != 303 || len(w.Result().Cookies()) != 1 {
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != issueLink || len(w.Result().Cookies()) != 1 {
 		t.Fatalf("login: %d %s", w.Code, w.Body)
 	}
 	cookie := w.Result().Cookies()[0]
 	if !cookie.HttpOnly || !cookie.Secure || cookie.Path != "/" {
 		t.Fatalf("cookie: %+v", cookie)
 	}
-	w = browser("GET", "/workbench", "", "", "", cookie)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "/workbench/ui.js") {
-		t.Fatalf("browser shell: %d %s", w.Code, w.Body)
+	w = browser("GET", w.Header().Get("Location"), "", "", "", cookie)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), issue.Title) ||
+		!strings.Contains(w.Body.String(), issue.Objective) || strings.Contains(w.Body.String(), "<script") {
+		t.Fatalf("browser issue context: %d %s", w.Code, w.Body)
+	}
+	otherLogin := login(f.other.Name)
+	if otherLogin.Code != http.StatusSeeOther || len(otherLogin.Result().Cookies()) != 1 {
+		t.Fatalf("other tenant login: %d %s", otherLogin.Code, otherLogin.Body)
+	}
+	if w := browser("GET", issueLink, "", "", "", otherLogin.Result().Cookies()[0]); w.Code != http.StatusNotFound ||
+		strings.Contains(w.Body.String(), issue.Title) {
+		t.Fatalf("issue context escaped its tenant: %d %s", w.Code, w.Body)
 	}
 	if w = browser("POST", "/workbench"+path+"/comments", "https://other.invalid", "application/json", `{}`, cookie); w.Code != 403 {
 		t.Fatalf("cross-origin write: %d", w.Code)

@@ -1,6 +1,7 @@
 package http
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -334,9 +335,11 @@ func newWorkbenchCheckout(t *testing.T, s *Service, f *workbenchAcceptanceFixtur
 		cmd := exec.CommandContext(ctx, "/usr/bin/git", args...)
 		cmd.Dir = dir
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ALLOW_PROTOCOL="}
-		out, err := cmd.CombinedOutput()
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
 		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
+			t.Fatalf("git %v: %v\n%s%s", args, err, out, stderr.String())
 		}
 		return strings.TrimSpace(string(out))
 	}
@@ -689,23 +692,113 @@ func TestWorkbenchAcceptanceRejectsUnauthorizedAndStaleLinks(t *testing.T) {
 	expect(sendBrowserRequest(h, linkWithoutOccurrence, nil, alice), http.StatusOK)
 }
 
-func TestWorkbenchAcceptancePreservesIssueAndProjectLinks(t *testing.T) {
-	s, h := workbenchAcceptanceHandler(acceptanceFixture("completed", ports.StandaloneTask), false)
-	for _, tc := range []struct{ query, field, id string }{
-		{"issue", "issue_id", browserTestIssue},
-		{"project", "project_id", "project-10000000000000000000000000000001"},
-	} {
-		link := "/mounted/workbench?" + tc.query + "=" + tc.id
-		w := sendBrowserRequest(h, link, nil)
-		if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), `name="`+tc.field+`" value="`+tc.id+`"`) {
-			t.Fatalf("legacy login link %s: %d %s", link, w.Code, w.Body)
+func TestWorkbenchPreservesProjectLink(t *testing.T) {
+	s, _ := workbenchAcceptanceHandler(acceptanceFixture("completed", ports.StandaloneTask), false)
+	s.Config.ExecutionBoardEnabled = true
+	s.ExecutionBoardAssets = browserTestBoardAssets(t)
+	h := s.NewHandler()
+	const project = "project-10000000000000000000000000000001"
+	link := "/mounted/workbench?project=" + project
+	w := sendBrowserRequest(h, link, nil)
+	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), `name="project_id" value="`+project+`"`) {
+		t.Fatalf("workbench login link %s: %d %s", link, w.Code, w.Body)
+	}
+	cookie := browserResponseCookie(t, sendBrowserRequest(h, "/mounted/workbench", url.Values{
+		"action": {"login"}, "credential": {s.Config.Principals["alice"].Token}, "project_id": {project},
+	}), link)
+	w = sendBrowserRequest(h, link, nil, cookie)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `href="/mounted/workbench/board/?project_id=`+project+`"`) {
+		t.Fatalf("workbench board link %s: %d %s", link, w.Code, w.Body)
+	}
+}
+
+type workbenchArtifactFixture struct {
+	*workbenchAcceptanceFixture
+	patch    []byte
+	manifest ports.ArtifactManifest
+	reads    []int64
+}
+
+func (f *workbenchArtifactFixture) Inbox(context.Context, ports.Caller, ports.InboxRequest) (ports.Page[ports.Question], error) {
+	return ports.Page[ports.Question]{}, nil
+}
+
+func (f *workbenchArtifactFixture) InputList(context.Context, ports.Caller, ports.InputListRequest) (ports.InputListView, error) {
+	return ports.InputListView{}, nil
+}
+
+func (f *workbenchArtifactFixture) Artifact(_ context.Context, _ ports.Caller, id ports.TaskID) (ports.ArtifactManifest, error) {
+	if id != f.manifest.Task {
+		return ports.ArtifactManifest{}, contract.Error(ports.ErrNotFound, nil)
+	}
+	return f.manifest, nil
+}
+
+func (f *workbenchArtifactFixture) ArtifactRead(_ context.Context, _ ports.Caller, req ports.ArtifactReadRequest) (ports.ArtifactChunk, error) {
+	if req.TaskID != f.manifest.Task || req.ArtifactID != f.manifest.ID || req.Offset < 0 || req.Offset >= f.manifest.Bytes {
+		return ports.ArtifactChunk{}, contract.Error(ports.ErrNotFound, nil)
+	}
+	f.reads = append(f.reads, req.Offset)
+	end := min(req.Offset+8, f.manifest.Bytes)
+	chunk := ports.ArtifactChunk{Manifest: f.manifest, Offset: req.Offset, Data: f.patch[req.Offset:end]}
+	if end < f.manifest.Bytes {
+		chunk.NextOffset = &end
+	}
+	return chunk, nil
+}
+
+func (f *workbenchArtifactFixture) Authorize(ctx context.Context, req ports.AuthorityRequest) (ports.AuthorizedScope, error) {
+	if req.Operation == ports.OpArtifactRead && req.Caller.Principal != "alice" {
+		return ports.AuthorizedScope{}, contract.Error(ports.ErrNotFound, nil)
+	}
+	return f.workbenchAcceptanceFixture.Authorize(ctx, req)
+}
+
+func TestWorkbenchDownloadsArtifactFromTaskPage(t *testing.T) {
+	patch := []byte("diff --git a/file b/file\n\x00\xff\n")
+	f := &workbenchArtifactFixture{
+		workbenchAcceptanceFixture: acceptanceFixture("completed", ports.StandaloneTask),
+		patch:                      patch,
+		manifest: ports.ArtifactManifest{
+			ID: contract.SHA256([]byte("manifest")), Task: acceptanceTask,
+			Bytes: int64(len(patch)), PatchSHA: contract.SHA256(patch),
+		},
+	}
+	s, _ := workbenchAcceptanceHandler(f.workbenchAcceptanceFixture, false)
+	s.Gateway.Backend.Queries, s.Gateway.Backend.Authorizer = f, f
+	h := s.NewHandler()
+
+	const entry = "/mounted/workbench"
+	login := func(name, field, target string) *http.Cookie {
+		t.Helper()
+		form := url.Values{"action": {"login"}, "credential": {s.Config.Principals[ports.PrincipalID(name)].Token}}
+		if field != "" {
+			form.Set(field, acceptanceTask)
 		}
-		cookie := browserResponseCookie(t, sendBrowserRequest(h, "/mounted/workbench", url.Values{
-			"action": {"login"}, "credential": {s.Config.Principals["alice"].Token}, tc.field: {tc.id},
-		}), link)
-		w = sendBrowserRequest(h, link, nil, cookie)
-		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `src="/mounted/workbench/ui.js"`) {
-			t.Fatalf("legacy workbench %s: %d %s", link, w.Code, w.Body)
-		}
+		return browserResponseCookie(t, sendBrowserRequest(h, entry, form), target)
+	}
+	cookie := login("alice", "", entry)
+	w := sendBrowserRequest(h, "/mounted/tasks/"+acceptanceTask, nil, cookie)
+	match := regexp.MustCompile(`href="([^"]+)">取回任务产物</a>`).FindStringSubmatch(w.Body.String())
+	if w.Code != http.StatusOK || match == nil {
+		t.Fatalf("task page did not link to its artifact: %d %s", w.Code, w.Body)
+	}
+	link := match[1]
+	w = sendBrowserRequest(h, link, nil)
+	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), `name="task_id" value="`+acceptanceTask+`"`) ||
+		len(f.reads) != 0 {
+		t.Fatalf("unauthenticated download did not preserve the task: %d %s", w.Code, w.Body)
+	}
+	cookie = login("alice", "task_id", link)
+	w = sendBrowserRequest(h, link, nil, cookie)
+	if w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), patch) || len(f.reads) < 2 ||
+		w.Header().Get("Content-Disposition") != `attachment; filename="`+acceptanceTask+`.patch"` {
+		t.Fatalf("task artifact download failed: %d %q %v", w.Code, w.Body.Bytes(), w.Header())
+	}
+	bob := login("bob", "", entry)
+	reads := len(f.reads)
+	if w := sendBrowserRequest(h, link, nil, bob); w.Code != http.StatusNotFound || len(f.reads) != reads ||
+		w.Header().Get("Content-Disposition") != "" {
+		t.Fatalf("denied caller reached the artifact read: %d %s", w.Code, w.Body)
 	}
 }

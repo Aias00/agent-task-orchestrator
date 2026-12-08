@@ -1,6 +1,7 @@
 package http
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -17,7 +18,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
-	"github.com/Aias00/agent-task-orchestrator/internal/presentation/web"
 	atoruntime "github.com/Aias00/agent-task-orchestrator/internal/runtime"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
@@ -48,12 +48,6 @@ func workbenchTaskOperation(op ports.Operation) bool {
 
 //go:embed workbench.html
 var workbenchHTML string
-
-//go:embed workbench.js
-var workbenchJS string
-
-//go:embed workbench_delivery.js
-var workbenchDeliveryJS string
 
 var workbenchPage = template.Must(template.New("workbench").Parse(workbenchHTML))
 
@@ -105,54 +99,48 @@ func (b *taskBrowser) serveWorkbench(w http.ResponseWriter, r *http.Request) {
 		b.serveWorkbenchAPI(w, r, api)
 		return
 	}
-	query, queryErr := url.ParseQuery(r.URL.RawQuery)
-	if r.URL.Path == workbenchPath {
-		if queryErr != nil {
-			http.Error(w, "Bad request", http.StatusBadRequest)
+	if r.URL.Path != workbenchPath {
+		http.NotFound(w, r)
+		return
+	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		http.Error(w, "Bad request", http.StatusBadRequest)
+		return
+	}
+	if query.Has("task_id") || query.Has("root_task_id") || query.Has("occurrence_id") {
+		if b.service.Ops[ports.OpTaskSurface].Operation == "" {
+			http.NotFound(w, r)
 			return
 		}
-		if query.Has("task_id") || query.Has("root_task_id") || query.Has("occurrence_id") {
-			if b.service.Ops[ports.OpTaskSurface].Operation == "" {
-				http.NotFound(w, r)
-				return
-			}
-			b.serveWorkbenchAcceptance(w, r, secure, query)
-			return
-		}
+		b.serveWorkbenchAcceptance(w, r, secure, query)
+		return
 	}
 	if !b.service.projectWorkbenchAvailable() {
 		http.NotFound(w, r)
 		return
 	}
-	p, session := b.principal(r, catalog.ProjectList)
-	if r.Method == http.MethodGet {
-		var script string
-		switch r.URL.Path {
-		case workbenchPath + "/ui.js":
-			script = workbenchJS
-		case workbenchPath + "/delivery.js":
-			script = workbenchDeliveryJS
-		case workbenchPath + "/team.js":
-			script = web.TeamWorkflow
-		}
-		if script != "" {
-			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-			_, _ = w.Write([]byte(script))
-			return
-		}
-	}
-	if r.URL.Path != workbenchPath {
-		http.NotFound(w, r)
+	taskID := query.Get("task")
+	if query.Has("task") && (len(query["task"]) != 1 || !contract.ValidID(taskID, "task")) {
+		http.Error(w, "Bad request", http.StatusBadRequest)
 		return
 	}
-	message := ""
-	issueID := query.Get("issue")
-	if !contract.ValidID(issueID, "issue") {
-		issueID = ""
+	w.Header().Add("Vary", "Cookie")
+	p, session := b.principal(r, catalog.ProjectList)
+	page := struct {
+		BasePath, BoardURL, Message, IssueID, ProjectID, TaskID string
+		Principal                                               ports.PrincipalID
+		Issue                                                   *ports.Issue
+		BoardEnabled                                            bool
+	}{
+		BasePath: b.basePath, Principal: p.Name, TaskID: taskID,
+		BoardEnabled: cfg.ExecutionBoardEnabled,
 	}
-	projectID := query.Get("project")
-	if !contract.ValidID(projectID, "project") {
-		projectID = ""
+	if id := query.Get("issue"); contract.ValidID(id, "issue") {
+		page.IssueID = id
+	}
+	if id := query.Get("project"); contract.ValidID(id, "project") {
+		page.ProjectID = id
 	}
 	status := http.StatusOK
 	switch r.Method {
@@ -169,14 +157,22 @@ func (b *taskBrowser) serveWorkbench(w http.ResponseWriter, r *http.Request) {
 		switch r.PostForm.Get("action") {
 		case "login":
 			if id := r.PostForm.Get("issue_id"); contract.ValidID(id, "issue") {
-				issueID = id
+				page.IssueID = id
 			}
 			if id := r.PostForm.Get("project_id"); contract.ValidID(id, "project") {
-				projectID = id
+				page.ProjectID = id
+			}
+			if id := r.PostForm.Get("task_id"); r.PostForm.Has("task_id") {
+				if !contract.ValidID(id, "task") || len(r.PostForm["task_id"]) != 1 {
+					http.Error(w, "Bad request", http.StatusBadRequest)
+					return
+				}
+				page.TaskID = id
 			}
 			loggedIn, err := b.authenticate(r.Context(), r.PostForm.Get("credential"))
 			if err != nil || !loggedIn.HasScope(catalog.ProjectList) {
-				message, status = "个人凭据无效。", http.StatusUnauthorized
+				page.Principal = ""
+				page.Message, status = "个人凭据无效。", http.StatusUnauthorized
 				break
 			}
 			if !b.login(w, loggedIn, secure) {
@@ -191,47 +187,121 @@ func (b *taskBrowser) serveWorkbench(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if status == http.StatusOK {
-			target := b.basePath + workbenchPath
-			if issueID != "" {
-				target += "?issue=" + issueID
-			} else if projectID != "" {
-				target += "?project=" + projectID
+			target := url.URL{Path: b.basePath + workbenchPath}
+			params := url.Values{}
+			switch {
+			case page.TaskID != "":
+				params.Set("task", page.TaskID)
+			case page.IssueID != "":
+				params.Set("issue", page.IssueID)
+			case page.ProjectID != "":
+				params.Set("project", page.ProjectID)
 			}
-			http.Redirect(w, r, target, http.StatusSeeOther)
+			target.RawQuery = params.Encode()
+			http.Redirect(w, r, target.String(), http.StatusSeeOther)
 			return
 		}
 	case http.MethodGet:
 		if p.Name == "" {
 			status = http.StatusUnauthorized
+			break
+		}
+		ctx, cancel := context.WithTimeout(auth.WithPrincipal(r.Context(), p), 15*time.Second)
+		defer cancel()
+		caller := auth.NetworkCaller(p, ports.OriginREST, p.Authority)
+		if page.TaskID != "" {
+			if p.Authority != ports.LocalAuthority || b.service.Ops[ports.OpArtifact].Operation == "" ||
+				b.service.Ops[ports.OpArtifactRead].Operation == "" {
+				http.NotFound(w, r)
+				return
+			}
+			b.writeWorkbenchArtifact(ctx, w, caller, page.TaskID)
+			return
+		}
+		projectID := page.ProjectID
+		if page.IssueID != "" {
+			if b.service.Ops[catalog.IssueGet].Operation == "" {
+				http.NotFound(w, r)
+				return
+			}
+			result := b.service.Gateway.Call(ctx, caller, catalog.IssueGet, map[string]any{"issue_id": page.IssueID})
+			if !result.OK {
+				page.Message, status = result.Error.Message, envelope.HTTPStatus(result)
+			} else {
+				var issue ports.Issue
+				if json.Unmarshal(result.Data, &issue) != nil || string(issue.ID) != page.IssueID {
+					http.Error(w, "Invalid issue response", http.StatusInternalServerError)
+					return
+				}
+				page.Issue = &issue
+				projectID = string(issue.Project)
+			}
+		}
+		if cfg.ExecutionBoardEnabled && b.service.ExecutionBoardAssets != nil {
+			board := url.URL{Path: b.basePath + boardPath + "/"}
+			if projectID != "" {
+				board.RawQuery = url.Values{"project_id": {projectID}}.Encode()
+			}
+			page.BoardURL = board.String()
 		}
 	default:
 		w.Header().Set("Allow", "GET, POST")
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	// Same-origin form posts must carry the Origin enforced by serveWorkbench.
+	w.Header().Set("Referrer-Policy", "same-origin")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	_ = workbenchPage.Execute(w, struct {
-		BasePath   string
-		Principal  ports.PrincipalID
-		Message    string
-		Issue      string
-		Project    string
-		Write      bool
-		Resources  bool
-		Automation bool
-		Projects   bool
-		LocalTasks bool
-		Submit     bool
-	}{
-		BasePath: b.basePath, Principal: p.Name, Message: message, Issue: issueID, Project: projectID,
-		Write: p.HasScope(catalog.IssueCreate), Resources: b.service.Gateway.ProjectResourceBackend() != nil &&
-			b.service.Ops[ports.OpProjectResourceList].Operation != "",
-		Automation: b.service.Ops[catalog.OpTriggerList].Operation != "",
-		Projects:   b.service.Gateway.Backend.Projects != nil,
-		LocalTasks: p.Authority == ports.LocalAuthority && p.HasScope(ports.OpList),
-		Submit:     p.Authority == ports.LocalAuthority && p.TaskWorkspaces && p.HasScope(ports.OpSubmit),
-	})
+	_ = workbenchPage.Execute(w, page)
+}
+
+func (b *taskBrowser) writeWorkbenchArtifact(ctx context.Context, w http.ResponseWriter, caller ports.Caller, taskID string) {
+	result := b.service.Gateway.Call(ctx, caller, ports.OpArtifact, map[string]any{"task_id": taskID})
+	if !result.OK {
+		http.Error(w, result.Error.Message, envelope.HTTPStatus(result))
+		return
+	}
+	var manifest ports.ArtifactManifest
+	if json.Unmarshal(result.Data, &manifest) != nil || string(manifest.Task) != taskID ||
+		!contract.ValidSHA(manifest.ID) || !contract.ValidSHA(manifest.PatchSHA) || manifest.Bytes < 0 {
+		http.Error(w, "Invalid artifact manifest", http.StatusInternalServerError)
+		return
+	}
+	// Read the full patch before sending headers so a failed chunk cannot leave a partial download.
+	var patch bytes.Buffer
+	for offset := int64(0); ; {
+		result := b.service.Gateway.Call(ctx, caller, ports.OpArtifactRead, map[string]any{
+			"task_id": taskID, "artifact_id": string(manifest.ID), "offset": offset,
+		})
+		if !result.OK {
+			http.Error(w, result.Error.Message, envelope.HTTPStatus(result))
+			return
+		}
+		var chunk ports.ArtifactChunk
+		if json.Unmarshal(result.Data, &chunk) != nil || chunk.Offset != offset || chunk.Manifest.ID != manifest.ID ||
+			int64(len(chunk.Data)) > manifest.Bytes-offset {
+			http.Error(w, "Invalid artifact chunk", http.StatusInternalServerError)
+			return
+		}
+		patch.Write(chunk.Data)
+		offset += int64(len(chunk.Data))
+		if chunk.NextOffset == nil {
+			break
+		}
+		if *chunk.NextOffset != offset || len(chunk.Data) == 0 || offset == manifest.Bytes {
+			http.Error(w, "Invalid artifact offset", http.StatusInternalServerError)
+			return
+		}
+	}
+	if int64(patch.Len()) != manifest.Bytes || contract.SHA256(patch.Bytes()) != manifest.PatchSHA {
+		http.Error(w, "Invalid artifact patch", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+taskID+`.patch"`)
+	w.Header().Set("Content-Length", strconv.FormatInt(manifest.Bytes, 10))
+	_, _ = w.Write(patch.Bytes())
 }
 
 var workbenchAcceptancePage = template.Must(template.New("workbench-acceptance").Parse(`<!doctype html>

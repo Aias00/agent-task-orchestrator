@@ -20,6 +20,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
+	"github.com/Aias00/agent-task-orchestrator/web/workbench"
 )
 
 func testBrowserService() (*Service, *taskBrowser) {
@@ -433,12 +434,27 @@ func TestNormalizeBasePath(t *testing.T) {
 	}
 }
 
+func browserTestBoardAssets(t *testing.T) *ExecutionBoardAssets {
+	t.Helper()
+	release, err := workbench.Release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	assets, err := LoadExecutionBoardAssets(release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return assets
+}
+
 func TestBrowserBasePathIsolation(t *testing.T) {
 	rootService, _ := testBrowserService()
 	clusterService, _ := testBrowserService()
 	rootService.Gateway.Backend.Projects = &application.Projects{Repository: &browserProjectRepository{active: true}}
 	clusterService.Gateway.Backend.Projects = &application.Projects{Repository: &browserProjectRepository{active: true}}
 	clusterService.BasePath = "/cluster/"
+	clusterService.Config.ExecutionBoardEnabled = true
+	clusterService.ExecutionBoardAssets = browserTestBoardAssets(t)
 	root, cluster := rootService.NewHandler(), clusterService.NewHandler()
 	const rootPath, clusterPath = "/workbench", "/cluster/workbench"
 
@@ -500,18 +516,21 @@ func TestBrowserBasePathIsolation(t *testing.T) {
 	}
 	w := sendBrowserRequest(cluster, clusterPath, nil, cookies...)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "bob") ||
-		!strings.Contains(w.Body.String(), `src="/cluster/workbench/ui.js"`) ||
-		!strings.Contains(w.Body.String(), `data-base-path="/cluster"`) {
+		!strings.Contains(w.Body.String(), `href="/cluster/workbench/board/"`) ||
+		strings.Contains(w.Body.String(), "<script") {
 		t.Fatalf("invalid mounted workbench: %d %s", w.Code, w.Body)
 	}
 	for _, script := range []string{"/ui.js", "/delivery.js", "/team.js"} {
-		if !strings.Contains(w.Body.String(), `src="/cluster/workbench`+script+`"`) {
-			t.Fatalf("mounted workbench did not include %s", script)
+		if got := sendBrowserRequest(root, rootPath+script, nil); got.Code != http.StatusNotFound {
+			t.Errorf("retired root script %s returned %d", script, got.Code)
 		}
-		if got := sendBrowserRequest(cluster, clusterPath+script, nil); got.Code != http.StatusOK ||
-			got.Header().Get("Content-Type") != "text/javascript; charset=utf-8" {
-			t.Fatalf("mounted script %s did not load: %d", script, got.Code)
+		if got := sendBrowserRequest(cluster, clusterPath+script, nil, cookies...); got.Code != http.StatusNotFound {
+			t.Errorf("retired mounted script %s returned %d", script, got.Code)
 		}
+	}
+	if w := sendBrowserRequest(cluster, clusterPath+"/board/", nil, cookies...); w.Code != http.StatusOK ||
+		!strings.Contains(w.Body.String(), `<script type="module" src="/cluster/workbench/board/assets/`) {
+		t.Fatalf("mounted React board did not load: %d %s", w.Code, w.Body)
 	}
 	if w := sendBrowserRequest(cluster, clusterPath+"/api/v1/projects", nil, cookies...); w.Code != http.StatusOK {
 		t.Fatalf("mounted workbench API did not authenticate: %d %s", w.Code, w.Body)
@@ -556,9 +575,14 @@ func TestBrowserBasePathIsolation(t *testing.T) {
 		t.Fatalf("mounted workbench accepted a replay after logout: %d", w.Code)
 	}
 	jar.SetCookies(clusterURL, []*http.Cookie{deleted})
-	if w := sendBrowserRequest(root, rootPath, nil, jar.Cookies(rootURL)...); w.Code != http.StatusOK ||
-		!strings.Contains(w.Body.String(), "alice") || !strings.Contains(w.Body.String(), `src="/workbench/ui.js"`) {
-		t.Fatalf("cluster logout affected the standalone workbench: %d %s", w.Code, w.Body)
+	rootCookies := jar.Cookies(rootURL)
+	if w := sendBrowserRequest(root, rootPath, nil, rootCookies...); w.Code != http.StatusOK ||
+		!strings.Contains(w.Body.String(), "alice") || !strings.Contains(w.Body.String(), "执行看板未启用。") ||
+		strings.Contains(w.Body.String(), `href="/workbench/board/"`) || !strings.Contains(w.Body.String(), `value="logout"`) {
+		t.Fatalf("standalone shell with the board disabled: %d %s", w.Code, w.Body)
+	}
+	if w := sendBrowserRequest(root, rootPath+"/board/", nil, rootCookies...); w.Code != http.StatusNotFound {
+		t.Fatalf("disabled board returned %d", w.Code)
 	}
 }
 

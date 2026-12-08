@@ -196,11 +196,15 @@ func (s *Service) NewHandler() http.Handler {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		if p == workbenchPath || strings.HasPrefix(p, workbenchPath+"/") {
-			cfg := s.currentConfig()
 			board := p == boardPath || strings.HasPrefix(p, boardPath+"/") ||
 				strings.TrimSuffix(p, "/") == workbenchAPIPath+"execution-board"
-			if board || s.legacyWorkbenchAvailable() ||
-				cfg.ExecutionBoardEnabled && strings.HasPrefix(p, workbenchAPIPath) {
+			workbenchAPI := strings.HasPrefix(p, workbenchAPIPath)
+			if p != workbenchPath && !board && !workbenchAPI {
+				http.NotFound(w, r)
+				return
+			}
+			cfg := s.currentConfig()
+			if board || s.legacyWorkbenchAvailable() || cfg.ExecutionBoardEnabled && workbenchAPI {
 				browser.serveWorkbench(w, r.WithContext(auth.WithConfig(r.Context(), cfg)))
 				return
 			}
