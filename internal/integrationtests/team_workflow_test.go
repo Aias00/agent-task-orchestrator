@@ -178,7 +178,7 @@ func TestTeamWorkflowRepairRebuildsOnlyAffectedProducts(t *testing.T) {
 		}
 		return receipt, err
 	}
-	app := &application.Projects{LegacyBusiness: true, Repository: store, Tasks: native, TeamTasks: application.NativeTeamTasks{NativeProjectTasks: native, Parents: parents, Queries: f.queries, Repair: repairAuthority}}
+	app := &application.Projects{Repository: store, Tasks: native, TeamTasks: application.NativeTeamTasks{NativeProjectTasks: native, Parents: parents, Queries: f.queries, Repair: repairAuthority}}
 	f.gw.Backend.Projects = app
 	id := application.ProjectIdentityAdmin{Repository: store}
 	must(t, id.PutPrincipal(f.ctx, ports.ProjectPrincipal{ID: "fixture", Kind: ports.HumanPrincipal, Active: true}))
@@ -200,19 +200,13 @@ func TestTeamWorkflowRepairRebuildsOnlyAffectedProducts(t *testing.T) {
 		rest("POST", base+"/team/"+kind, "write-"+kind, map[string]any{"name": "development", "expected_revision": 0, "body": body})
 	}
 	save("squad", ports.SquadConfig{Leader: "fixture", Members: []ports.PrincipalID{"fixture"}})
-	save("workflow", ports.TeamTemplate{Squad: ports.TeamRef{Name: "development", Revision: 1}, Stages: []ports.TeamStage{
-		{Stage: ports.IssueDevelop, Assignee: "fixture", Gate: ports.GateVerified, Member: "upstream"},
-		{Stage: ports.IssueReview, Assignee: "fixture", Gate: ports.GatePassed, ReturnTo: ports.IssueDevelop},
-		{Stage: ports.IssueArchived, Gate: ports.GateHandoff},
-	}})
 	act := func(action, key string, body map[string]any) ports.IssueWorkflow {
 		current := decode[ports.Issue](t, rest("GET", issuePath, "", nil))
 		body["action"], body["expected_revision"] = action, current.Revision
 		return decode[ports.IssueWorkflow](t, rest("POST", issuePath+"/workflow", key, body))
 	}
-	act("adopt", "adopt", map[string]any{"template": ports.TeamRef{Name: "development", Revision: 1}})
 	queued := decode[ports.DispatchReceipt](t, rest("POST", issuePath+"/dispatches", "dispatch", map[string]any{
-		"expected_revision": 2, "repo": "demo", "spec": spec, "purpose": "DAG delivery",
+		"expected_revision": i.Revision, "repo": "demo", "spec": spec, "purpose": "DAG delivery",
 	}))
 	receipt, err := app.DispatchProjectIntent(f.ctx, queued.ID)
 	must(t, err)
@@ -248,7 +242,8 @@ func TestTeamWorkflowRepairRebuildsOnlyAffectedProducts(t *testing.T) {
 	if old.State != "awaiting_acceptance" || old.Artifact == nil {
 		t.Fatalf("expected reviewable product: %+v", old)
 	}
-	act("advance", "review", map[string]any{"reason": "Ready for technical review", "target": target, "product_id": old.Artifact.ProductID})
+	review := decode[ports.Issue](t, rest("GET", issuePath, "", nil))
+	rest("PATCH", issuePath, "mark-review", map[string]any{"revision": review.Revision, "patch": map[string]any{"stage": ports.IssueReview}})
 	acceptance := map[string]any{"operation": "accept", "child_task_id": old.Task.ID, "arguments": map[string]any{
 		"product_id": old.Artifact.ProductID, "run_id": old.Artifact.RunID, "generation": old.Generation,
 		"input_sha256": old.Manifest.Digest, "evidence": "Examined this product",
@@ -298,8 +293,8 @@ func TestTeamWorkflowRepairRebuildsOnlyAffectedProducts(t *testing.T) {
 	}
 	applied := decode[ports.IssueWorkflow](t, rest("POST", issuePath+"/workflow", "apply", approval))
 	replay := decode[ports.IssueWorkflow](t, rest("POST", issuePath+"/workflow", "apply", approval))
-	if applied.Stage != ports.IssueDevelop || applied.Repair.Receipt == nil || replay.Repair.Receipt.Revision != 1 || replay.Repair.Receipt.Digest != applied.Repair.Receipt.Digest {
-		t.Fatalf("repair must return to development with a replayable graph receipt: %+v %+v", applied, replay)
+	if applied.Stage != ports.IssueReview || applied.Repair.Receipt == nil || replay.Repair.Receipt.Revision != 1 || replay.Repair.Receipt.Digest != applied.Repair.Receipt.Digest {
+		t.Fatalf("repair must preserve the issue stage and record a replayable graph receipt: %+v %+v", applied, replay)
 	}
 	after := snapshot()
 	changed := teamChild(t, after, "upstream")
@@ -364,14 +359,7 @@ func TestTeamWorkflowRepairRebuildsOnlyAffectedProducts(t *testing.T) {
 		t.Fatalf("unexpected execution after repair: %+v", node.launches)
 	}
 	latest := decode[ports.Issue](t, rest("GET", issuePath, "", nil))
-	stale, err := json.Marshal(map[string]any{"action": "advance", "expected_revision": latest.Revision, "reason": "Old review record", "target": target, "product_id": old.Artifact.ProductID})
-	must(t, err)
-	requireReply(t, replyFrom(t, h, request(f.ctx, "POST", issuePath+"/workflow", string(stale), "old-product")), ports.ErrChecksRequired)
-	act("advance", "review-new", map[string]any{"reason": "Fresh development product", "target": target, "product_id": fresh.Artifact.ProductID})
-	finished := act("advance", "close-new", map[string]any{"reason": "Accepted rebuilt graph", "target": ports.TeamTaskTarget{TaskID: root}, "product_id": snapshot().Final.Artifact.ProductID})
-	if finished.Stage != ports.IssueArchived {
-		t.Fatalf("issue failed to complete after repair: %+v", finished)
-	}
+	rest("PATCH", issuePath, "archive-completed-issue", map[string]any{"revision": latest.Revision, "patch": map[string]any{"stage": ports.IssueArchived}})
 	c := auth.NetworkCaller(f.cfg.Principals["fixture"], ports.OriginREST, ports.LocalAuthority)
 	repair.Reason = "Try a competing old plan"
 	_, err = engine.GraphRepairLocal(f.ctx, c, "old-graph", repair, true)
@@ -563,10 +551,8 @@ func TestCollaborationDeliveryWorkbench(t *testing.T) {
 		}
 		return receipt, err
 	}
-	app := &application.Projects{LegacyBusiness: true, Repository: store, Tasks: native, TeamTasks: application.NativeTeamTasks{NativeProjectTasks: native, Parents: parents, Queries: f.queries, Repair: repairAuthority}}
+	app := &application.Projects{Repository: store, Tasks: native, TeamTasks: application.NativeTeamTasks{NativeProjectTasks: native, Parents: parents, Queries: f.queries, Repair: repairAuthority}}
 	f.gw.Backend.Projects, f.gw.Backend.Resources = app, app
-	f.gw.Backend.Automation = true
-	f.gw.Backend.Projects.LegacyBusiness = true
 	app.ResourceAuth, app.TeamAuthorization = trust, trust
 	available := true
 	app.TeamNodes = func(context.Context, ports.Caller) ([]ports.NodeObservation, error) {
@@ -574,14 +560,10 @@ func TestCollaborationDeliveryWorkbench(t *testing.T) {
 			Capabilities: ports.DoctorReport{Diagnostics: []ports.CapabilityDiagnostic{{Installed: pointer(true),
 				Declaration: ports.CapabilityDeclaration{Name: "worker", Provider: ports.ProviderCodex, Role: ports.ProcessWorker, Protocol: "batch", Supported: true}}}}}}, nil
 	}
-	previewDone := make(chan error, 1)
-	preview := projectenv.Node{ID: "local", Root: filepath.Join(f.root, "environments"),
-		Declarations: []projectenv.Declaration{{Name: "interface", Repository: "demo", Output: "site", TTLSeconds: 30,
-			Argv: []string{"/bin/sh", "-c", `/bin/cat interface.txt > "$ATO_PREVIEW_OUTPUT/index.html"; while :; do /bin/sleep 1; done`}}}}
-	app.ResourceNode = preview.WithPreviewSandbox(deliveryPreviewSandbox{}, func(err error) { previewDone <- err })
+	app.ResourceNode = projectenv.Node{ID: "local", Root: filepath.Join(f.root, "environments")}
 	must(t, host.EnrollProjects(f.ctx, store, f.cfg))
 	must(t, (application.ProjectIdentityAdmin{Repository: store}).PutPrincipal(f.ctx, ports.ProjectPrincipal{ID: "@local", Kind: ports.HumanPrincipal, Active: true}))
-	h := (&atohttp.Service{Config: f.cfg, Gateway: f.gw, Ops: catalog.Operations(true), MCPPath: "/mcp"}).NewHandler()
+	h := (&atohttp.Service{Config: f.cfg, Gateway: f.gw, Ops: catalog.Operations(false), MCPPath: "/mcp"}).NewHandler()
 	const origin = "https://fixture.invalid"
 	var cookie *http.Cookie
 	browser := func(method, path string, values url.Values) *httptest.ResponseRecorder {
@@ -634,19 +616,13 @@ func TestCollaborationDeliveryWorkbench(t *testing.T) {
 	save("agent", ports.TeamAgentConfig{Provider: ports.ProviderCodex, Role: ports.ProcessWorker, Protocol: "batch",
 		Repositories: []ports.RepoAlias{"demo"}, Model: "fixture-model"})
 	save("squad", ports.SquadConfig{Leader: "fixture", Members: []ports.PrincipalID{"fixture"}})
-	save("workflow", ports.TeamTemplate{Squad: ports.TeamRef{Name: "development", Revision: 1}, Stages: []ports.TeamStage{
-		{Stage: ports.IssueDevelop, Assignee: "fixture", Gate: ports.GateVerified, Member: "upstream"},
-		{Stage: ports.IssueReview, Assignee: "fixture", Gate: ports.GatePassed, ReturnTo: ports.IssueDevelop},
-		{Stage: ports.IssueArchived, Gate: ports.GateHandoff},
-	}})
 	act := func(action, key string, body map[string]any) ports.IssueWorkflow {
 		current := decode[ports.Issue](t, rest("GET", issuePath, "", nil))
 		body["action"], body["expected_revision"] = action, current.Revision
 		return decode[ports.IssueWorkflow](t, rest("POST", issuePath+"/workflow", key, body))
 	}
-	act("adopt", "adopt", map[string]any{"template": ports.TeamRef{Name: "development", Revision: 1}})
 	queued := decode[ports.DispatchReceipt](t, rest("POST", issuePath+"/dispatches", "dispatch", map[string]any{
-		"expected_revision": 2, "repo": "demo", "spec": spec, "purpose": "DAG delivery",
+		"expected_revision": i.Revision, "repo": "demo", "spec": spec, "purpose": "DAG delivery",
 	}))
 	receipt, err := app.DispatchProjectIntent(f.ctx, queued.ID)
 	must(t, err)
@@ -688,13 +664,6 @@ func TestCollaborationDeliveryWorkbench(t *testing.T) {
 		t.Fatalf("could not sign in through Feishu link: %d %s", wLogin.Code, wLogin.Body)
 	}
 	cookie = wLogin.Result().Cookies()[0]
-	if w := browser("GET", "/workbench?issue="+string(i.ID), nil); w.Code != 200 ||
-		!strings.Contains(w.Body.String(), "/workbench/delivery.js") || !strings.Contains(w.Body.String(), "/workbench/team.js") {
-		t.Fatalf("workbench page did not load collaboration panels: %d %s", w.Code, w.Body)
-	}
-	if w := browser("GET", "/workbench/team.js", nil); w.Code != 200 || !strings.Contains(w.Body.String(), "ato-issue-workflow") {
-		t.Fatalf("team workflow component not served: %d", w.Code)
-	}
 	if w := browser("GET", deepLink, nil); w.Code != 200 || !strings.Contains(w.Body.String(), question.Text) {
 		t.Fatalf("question page: %d %s", w.Code, w.Body)
 	}
@@ -722,7 +691,8 @@ func TestCollaborationDeliveryWorkbench(t *testing.T) {
 	if old.State != "awaiting_acceptance" || old.Artifact == nil || old.Input.Covered == nil || *old.Input.Covered != 1 {
 		t.Fatalf("expected reviewable product: %+v", old)
 	}
-	act("advance", "review", map[string]any{"reason": "Ready for technical review", "target": target, "product_id": old.Artifact.ProductID})
+	review := decode[ports.Issue](t, rest("GET", issuePath, "", nil))
+	rest("PATCH", issuePath, "mark-review", map[string]any{"revision": review.Revision, "patch": map[string]any{"stage": ports.IssueReview}})
 	acceptance := map[string]any{"operation": "accept", "child_task_id": old.Task.ID, "arguments": map[string]any{
 		"product_id": old.Artifact.ProductID, "run_id": old.Artifact.RunID, "generation": old.Generation,
 		"input_sha256": old.Manifest.Digest, "evidence": "Examined this product",
@@ -765,8 +735,8 @@ func TestCollaborationDeliveryWorkbench(t *testing.T) {
 	}
 	applied := decode[ports.IssueWorkflow](t, rest("POST", issuePath+"/workflow", "apply", approval))
 	replay := decode[ports.IssueWorkflow](t, rest("POST", issuePath+"/workflow", "apply", approval))
-	if applied.Stage != ports.IssueDevelop || applied.Repair.Receipt == nil || replay.Repair.Receipt.Revision != 1 || replay.Repair.Receipt.Digest != applied.Repair.Receipt.Digest {
-		t.Fatalf("repair must return to development with a replayable graph receipt: %+v %+v", applied, replay)
+	if applied.Stage != ports.IssueReview || applied.Repair.Receipt == nil || replay.Repair.Receipt.Revision != 1 || replay.Repair.Receipt.Digest != applied.Repair.Receipt.Digest {
+		t.Fatalf("repair must preserve the issue stage and record a replayable graph receipt: %+v %+v", applied, replay)
 	}
 	after := snapshot()
 	changed := teamChild(t, after, "upstream")
@@ -818,14 +788,7 @@ func TestCollaborationDeliveryWorkbench(t *testing.T) {
 		t.Fatalf("unexpected execution after repair: %+v", node.launches)
 	}
 	latest := decode[ports.Issue](t, rest("GET", issuePath, "", nil))
-	stale, err := json.Marshal(map[string]any{"action": "advance", "expected_revision": latest.Revision, "reason": "Old review record", "target": target, "product_id": old.Artifact.ProductID})
-	must(t, err)
-	requireReply(t, replyFrom(t, h, request(f.ctx, "POST", issuePath+"/workflow", string(stale), "old-product")), ports.ErrChecksRequired)
-	act("advance", "review-new", map[string]any{"reason": "Fresh development product", "target": target, "product_id": fresh.Artifact.ProductID})
-	finished := act("advance", "close-new", map[string]any{"reason": "Accepted rebuilt graph", "target": ports.TeamTaskTarget{TaskID: root}, "product_id": snapshot().Final.Artifact.ProductID})
-	if finished.Stage != ports.IssueArchived {
-		t.Fatalf("issue failed to complete after repair: %+v", finished)
-	}
+	rest("PATCH", issuePath, "archive-completed-issue", map[string]any{"revision": latest.Revision, "patch": map[string]any{"stage": ports.IssueArchived}})
 	// The old executor is unavailable. Historical evidence and continuation
 	// still use the accepted product retained by the controller.
 	node.offline = true
@@ -927,7 +890,7 @@ func TestCollaborationDeliveryWorkbench(t *testing.T) {
 		t.Fatalf("revoked authorization crossed native admission: %+v", revoked)
 	}
 	requireReply(t, call("POST", base+"/issues", "other-issue", map[string]any{"title": "Conflicting input", "objective": "Different material"}, true), ports.ErrRequestConflict)
-	deliveryGitAndPreview(t, f, app, base, "/api/v1/issues/"+string(other.ID), other, raw, baseCommit, previewDone, rest, call)
+	deliveryReadback(t, f, app, base, other.ID, otherRun.Root, baseCommit, rest, call)
 	mcpReply := deliveryMCP(t, f, h, "project_resource_list", map[string]any{"project_id": p.ID})
 	requireReply(t, mcpReply, "")
 	if resources := decode[ports.ProjectPage[ports.ProjectResource]](t, mcpReply.Data); len(resources.Items) != 1 {

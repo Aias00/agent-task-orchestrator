@@ -3,9 +3,9 @@ package integrationtests
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -106,7 +106,7 @@ func TestProjectResourcesSnapshotAndEnvironment(t *testing.T) {
 	must(t, err)
 	t.Cleanup(func() { must(t, store.Close()) })
 	node := projectenv.Node{ID: "local", Root: filepath.Join(f.root, "project-environments")}
-	projects := &application.Projects{LegacyBusiness: true, Repository: store, ResourceAuth: f.gw.Backend.Authorizer,
+	projects := &application.Projects{Repository: store, ResourceAuth: f.gw.Backend.Authorizer,
 		Tasks: application.NativeProjectTasks{Authorizer: f.gw.Backend.Authorizer, Backend: f.app}, ResourceNode: node}
 	f.gw.Backend.Resources = projects
 	operator := auth.LocalCaller()
@@ -163,21 +163,29 @@ func TestProjectResourcesSnapshotAndEnvironment(t *testing.T) {
 
 	target := ports.ResourceTarget{Project: project.ID, Resource: resource.ID, Task: ports.TaskTarget{TaskID: taskOne}, Node: "local"}
 	envRoute := fmt.Sprintf("%s/%s/environments/%s", route, resource.ID, taskOne)
-	results := make(chan []byte, 2)
-	for range 2 {
-		go func() {
-			w := httptest.NewRecorder()
-			h.ServeHTTP(w, request(f.ctx, http.MethodPost, envRoute, `{"node":"local","action":"prepare"}`, "prepare"))
-			results <- w.Body.Bytes()
-		}()
-	}
-	for range 2 {
-		prep := decode[envelope.Result](t, <-results)
-		requireReply(t, prep, "")
-		if decode[ports.ResourceEnvironment](t, prep.Data).State != "ready" {
-			t.Fatalf("unexpected environment: %s", prep.Data)
+	requireReply(t, replyFrom(t, h, request(f.ctx, http.MethodPost, envRoute, `{"node":"local","action":"prepare"}`, "prepare")), ports.ErrUnsupportedCapability)
+	stored, entries := historicalResource(t, f.ctx, store, target)
+	seedCheckout := func(effect ports.RequestKey) {
+		t.Helper()
+		view, err := node.Environment(f.ctx, target, stored, entries, ports.ResourcePrepare, effect)
+		must(t, err)
+		if view.State != "ready" {
+			t.Fatalf("historical checkout was not prepared: %+v", view)
 		}
 	}
+	prepareKey := ports.RequestKey("retained-prepare")
+	prepareEffect := resourceRequestHash(t, []any{operator.Principal, prepareKey})
+	seedCheckout(ports.RequestKey(prepareEffect))
+	seedResourceRequest(t, f.ctx, store, operator, prepareKey, target, ports.ResourcePrepare, stored, "issued")
+	prepared, err := projects.ResourceEnvironment(f.ctx, operator, prepareKey, target, ports.ResourcePrepare)
+	must(t, err)
+	if prepared.State != "ready" {
+		t.Fatalf("issued prepare receipt was not recovered: %+v", prepared)
+	}
+	unissuedKey := ports.RequestKey("retained-unissued-prepare")
+	seedResourceRequest(t, f.ctx, store, operator, unissuedKey, target, ports.ResourcePrepare, stored, "prepared")
+	_, err = projects.ResourceEnvironment(f.ctx, operator, unissuedKey, target, ports.ResourcePrepare)
+	requireCode(t, err, ports.ErrUnsupportedCapability)
 	trees, err := os.ReadDir(filepath.Join(node.Root, "worktrees"))
 	must(t, err)
 	if len(trees) != 1 {
@@ -230,28 +238,26 @@ func TestProjectResourcesSnapshotAndEnvironment(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		go func() {
-			_, err := projects.ResourceEnvironment(ctx, operator, "unavailable-prepare", target, ports.ResourcePrepare)
+			_, err := projects.ResourceEnvironment(ctx, operator, "unavailable-cleanup", target, ports.ResourceCleanup)
 			waiting <- err
 		}()
 		select {
 		case <-entered:
 		case err := <-waiting:
-			t.Fatalf("prepare did not reach the environment adapter: %v", err)
+			t.Fatalf("cleanup did not reach the environment adapter: %v", err)
 		case <-ctx.Done():
 			<-waiting
-			t.Fatal("prepare did not reach the environment adapter before timeout")
+			t.Fatal("cleanup did not reach the environment adapter before timeout")
 		}
 		writeCtx, stopWrite := context.WithTimeout(ctx, 2*time.Second)
 		_, err := projects.CreateIssue(writeCtx, operator, ports.CreateIssue{
-			Key: "issue-during-prepare", Project: otherProject.ID, Title: "Unrelated write", Objective: "Keep the ledger responsive",
+			Key: "issue-during-cleanup", Project: otherProject.ID, Title: "Unrelated write", Objective: "Keep the ledger responsive",
 		})
 		stopWrite()
 		close(release)
 		requireCode(t, <-waiting, ports.ErrNodeUnavailable)
 		must(t, err)
 	})
-	_, err = projects.ResourceEnvironment(f.ctx, operator, "unavailable-prepare", target, ports.ResourcePrepare)
-	must(t, err)
 
 	projects.Repository = resourceReceiptFailure{store}
 	_, lostErr := projects.ResourceEnvironment(f.ctx, operator, "cleanup-replay", target, ports.ResourceCleanup)
@@ -260,8 +266,7 @@ func TestProjectResourcesSnapshotAndEnvironment(t *testing.T) {
 	if _, err := os.Lstat(wt); !os.IsNotExist(err) {
 		t.Fatalf("metadata failure rolled back the independent checkout cleanup: %v", err)
 	}
-	_, err = projects.ResourceEnvironment(f.ctx, operator, "prepare-after-cleanup", target, ports.ResourcePrepare)
-	must(t, err)
+	seedCheckout("prepare-after-cleanup")
 	cleaned, err := projects.ResourceEnvironment(f.ctx, operator, "cleanup-replay", target, ports.ResourceCleanup)
 	must(t, err)
 	if cleaned.State != "cleaned" {
@@ -292,7 +297,7 @@ func TestProjectResourcesSnapshotAndEnvironment(t *testing.T) {
 		t.Fatalf("revocation did not remove the isolated checkout: %v", err)
 	}
 	_, err = projects.ResourceEnvironment(f.ctx, operator, "prepare-again", target, ports.ResourcePrepare)
-	requireCode(t, err, ports.ErrForbidden)
+	requireCode(t, err, ports.ErrUnsupportedCapability)
 	receipt, err := projects.ResourceEnvironment(f.ctx, operator, "cleanup", target, ports.ResourceCleanup)
 	must(t, err)
 	if receipt.State != "cleaned" {
@@ -307,4 +312,45 @@ func TestProjectResourcesSnapshotAndEnvironment(t *testing.T) {
 	if decode[ports.ResourceEnvironment](t, r.Data).State != "cleaned" {
 		t.Fatal("durable cleanup receipt was lost")
 	}
+}
+
+// historicalResource reads the storage fixture used to prepare a retained node checkout.
+func historicalResource(t *testing.T, ctx context.Context, store ports.ProjectRepository, target ports.ResourceTarget) (ports.StoredProjectResource, []ports.SnapshotEntry) {
+	t.Helper()
+	var stored ports.StoredProjectResource
+	var entries []ports.SnapshotEntry
+	must(t, store.Read(ctx, func(tx ports.ProjectReadTx) error {
+		var err error
+		stored, err = tx.Resource(target.Project, target.Resource)
+		if err == nil {
+			entries, err = tx.ResourceEntries(target.Resource)
+		}
+		return err
+	}))
+	return stored, entries
+}
+
+func resourceRequestHash(t *testing.T, value any) ports.SHA256 {
+	t.Helper()
+	doc, err := json.Marshal(value)
+	must(t, err)
+	digest, err := contract.Digest(ports.JSONDocument(doc))
+	must(t, err)
+	return digest
+}
+
+func seedResourceRequest(t *testing.T, ctx context.Context, store ports.ProjectRepository, caller ports.Caller, key ports.RequestKey,
+	target ports.ResourceTarget, action ports.ResourceAction, resource ports.StoredProjectResource, phase string) {
+	t.Helper()
+	requestTarget := target
+	requestTarget.Placement = nil
+	request := []any{requestTarget, action}
+	digest := resourceRequestHash(t, []any{"resource.environment", request})
+	doc, err := json.Marshal(map[string]any{"pending": map[string]any{
+		"Placement": target.Placement, "Repository": resource.Repo, "Snapshot": resource.Summary.Digest, "phase": phase,
+	}})
+	must(t, err)
+	must(t, store.Write(ctx, func(tx ports.ProjectWriteTx) error {
+		return tx.SaveResourceRequest(caller.Principal, key, digest, doc)
+	}))
 }

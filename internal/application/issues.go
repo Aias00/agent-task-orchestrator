@@ -179,15 +179,6 @@ func (a *Projects) UpdateIssue(ctx context.Context, caller ports.Caller, q ports
 				patchField(patch.Title, &i.Title, "title", e)
 				patchField(patch.Objective, &i.Objective, "objective", e)
 				if patch.Stage != nil && *patch.Stage != i.Stage {
-					if a.LegacyBusiness {
-						flow, err := tx.Workflow(i.ID)
-						if err != nil {
-							return ports.Issue{}, err
-						}
-						if flow != nil {
-							return ports.Issue{}, api(ports.ErrForbidden)
-						}
-					}
 					patchField(patch.Stage, &i.Stage, "stage", e)
 				}
 				patchField(patch.Priority, &i.Priority, "priority", e)
@@ -217,15 +208,6 @@ func (a *Projects) AssignIssue(ctx context.Context, caller ports.Caller, q ports
 	err = a.issueWriter(q.Issue, caller.Principal)(ctx, false, func(tx ports.ProjectWriteTx) error {
 		out, err = changeIssue(a, tx, caller, q, ports.IssueWrite, "issue.assigned", []any{assignee, reason},
 			func(i *ports.Issue, e *ports.IssueEvent) (ports.Issue, error) {
-				if a.LegacyBusiness {
-					flow, err := tx.Workflow(i.ID)
-					if err != nil {
-						return ports.Issue{}, err
-					}
-					if flow != nil {
-						return ports.Issue{}, api(ports.ErrForbidden)
-					}
-				}
 				if assignee != "" {
 					p, err := tx.Principal(assignee)
 					if err != nil {
@@ -478,12 +460,7 @@ func (a *Projects) issueTimeline(ctx context.Context, caller ports.Caller, issue
 			}
 		}
 		if e.Kind == "issue.vcs_observed" {
-			var err error
-			if a.LegacyBusiness {
-				_, _, err = a.readVCS(ctx, caller, ports.RequestKey(e.Reason))
-			} else {
-				_, err = a.historicalVCS(ctx, caller, ports.RequestKey(e.Reason))
-			}
+			_, err := a.historicalVCS(ctx, caller, ports.RequestKey(e.Reason))
 			if accessDenied(err) || isCode(err, ports.ErrBindingChanged) {
 				continue
 			}

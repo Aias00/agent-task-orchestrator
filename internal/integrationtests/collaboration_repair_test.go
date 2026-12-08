@@ -132,21 +132,11 @@ func (n *continuationSubmitBoundary) Submit(_ context.Context, c ports.Caller, _
 
 func TestCollaborationDeliveryStandaloneAcceptanceFromBrowser(t *testing.T) {
 	f := newIssueWorkbench(t, newLocal(t))
-	f.projects.LegacyBusiness = true
 	issue, row := deliveryStandalone(t, f, "completed")
 	native := application.NativeProjectTasks{Backend: f.app, Authorizer: f.app.Authorization, Queries: f.queries, Commands: f.app}
 	f.projects.TeamTasks = application.NativeTeamTasks{NativeProjectTasks: native, Queries: f.queries}
 	boundary := &continuationSubmitBoundary{ProjectTaskAuthority: f.projects.Tasks, repository: f.repo}
 	f.projects.Tasks = boundary
-	projectPath := "/api/v1/projects/" + string(f.project.ID)
-	requireReply(t, f.call(t, "POST", projectPath+"/team/squad", "gate-squad", map[string]any{
-		"name": "gate", "body": ports.SquadConfig{Leader: "fixture", Members: []ports.PrincipalID{"fixture"}}}), "")
-	template := ports.TeamTemplate{Squad: ports.TeamRef{Name: "gate", Revision: 1}, Stages: []ports.TeamStage{
-		{Stage: ports.IssueDevelop, Assignee: "fixture", Gate: ports.GatePassed},
-		{Stage: ports.IssueReview, Assignee: "fixture", Gate: ports.GatePassed, ReturnTo: ports.IssueDevelop},
-		{Stage: ports.IssueArchived, Gate: ports.GateHandoff},
-	}}
-	requireReply(t, f.call(t, "POST", projectPath+"/team/workflow", "gate-flow", map[string]any{"name": "gate", "body": template}), "")
 	snapshot := &changingProduct{id: row.Product.ID}
 	f.app.Products, f.app.Locks = snapshot, platform.Locks{}
 	path := "/api/v1/issues/" + string(issue.ID)
@@ -196,11 +186,7 @@ func TestCollaborationDeliveryStandaloneAcceptanceFromBrowser(t *testing.T) {
 		req.AddCookie(cookie)
 		requireReply(t, replyFrom(t, f.handler, req), code)
 	}
-	workflow := path + "/workflow"
 	workflowRev := issue.Revision
-	requireReply(t, f.call(t, "POST", workflow, "adopt-gate", map[string]any{"action": "adopt", "expected_revision": workflowRev,
-		"template": ports.TeamRef{Name: "gate", Revision: 1}}), "")
-	workflowRev++
 	patch := map[string]any{"revision": workflowRev, "patch": map[string]any{
 		"title": "Edited workflow issue", "objective": "Preserve the current assignment", "stage": "development",
 		"priority": "high", "due": "2026-12-21", "labels": []string{"fixture"},
@@ -212,21 +198,7 @@ func TestCollaborationDeliveryStandaloneAcceptanceFromBrowser(t *testing.T) {
 		t.Fatalf("ordinary edit changed workflow state: %+v", editedIssue)
 	}
 	workflowRev++
-	requireReply(t, f.call(t, "PATCH", path, "managed-stage-change", map[string]any{
-		"revision": workflowRev, "patch": map[string]any{"stage": "archived"},
-	}), ports.ErrForbidden)
-	requireReply(t, f.call(t, "POST", path+"/assignments", "managed-assignment-change", map[string]any{
-		"revision": workflowRev, "reason": "Bypass workflow",
-	}), ports.ErrForbidden)
 	target := ports.TeamTaskTarget{TaskID: taskOne}
-	advance := func(key string, product ports.ProductID, want ports.ErrorCode) {
-		t.Helper()
-		requireReply(t, f.call(t, "POST", workflow, key, map[string]any{"action": "advance", "expected_revision": workflowRev,
-			"target": target, "product_id": product, "reason": "Pass the product gate"}), want)
-		if want == "" {
-			workflowRev++
-		}
-	}
 	continueFrom := func(key string, binding *presentation.SurfaceAcceptance, want ports.ErrorCode) ports.DispatchReceipt {
 		t.Helper()
 		reply := f.call(t, "POST", path+"/dispatches", key, map[string]any{"expected_revision": workflowRev, "repo": "demo",
@@ -239,7 +211,6 @@ func TestCollaborationDeliveryStandaloneAcceptanceFromBrowser(t *testing.T) {
 		workflowRev++
 		return decode[ports.DispatchReceipt](t, reply.Data)
 	}
-	advance("gate-pending-old", old.Product, ports.ErrChecksRequired)
 	continueFrom("continue-pending-old", old, ports.ErrChecksRequired)
 	f.app.Journal = &lostNativeDecisionReceipt{RequestJournal: f.journal}
 	accept("accepted-old", old, ports.ErrRequestUnresolved)
@@ -247,7 +218,6 @@ func TestCollaborationDeliveryStandaloneAcceptanceFromBrowser(t *testing.T) {
 	project(true) // Native acceptance was already recorded even though its response was lost.
 	accept("accepted-old", old, "")
 	project(true)
-	advance("gate-old", old.Product, "")
 	queued := continueFrom("continue-old", old, "")
 	var retained ports.ProjectDispatchIntent
 	must(t, f.projects.Repository.Read(f.ctx, func(tx ports.ProjectReadTx) error {
@@ -282,13 +252,10 @@ func TestCollaborationDeliveryStandaloneAcceptanceFromBrowser(t *testing.T) {
 	if current == nil || current.Run != runTwo || current.Product != newProduct.ID {
 		t.Fatalf("new product projection: %+v", current)
 	}
-	advance("gate-stale-old", old.Product, ports.ErrChecksRequired)
-	advance("gate-pending-new", current.Product, ports.ErrChecksRequired)
 	continueFrom("continue-stale-old", old, ports.ErrStaleRequest)
 	continueFrom("continue-pending-new", current, ports.ErrChecksRequired)
 	accept("accepted-new", current, "")
 	project(true)
-	advance("gate-new", current.Product, "")
 	queued = continueFrom("continue-new", current, "")
 	dispatched, err := f.projects.DispatchProjectIntent(dispatchCtx, queued.ID)
 	must(t, err)
@@ -398,7 +365,6 @@ func (n interruptedTeamRepair) ResumeTeamRepair(ctx context.Context, c ports.Cal
 
 func deliveryRepair(t *testing.T, mode string) {
 	f := newIssueWorkbench(t, newLocal(t))
-	f.projects.LegacyBusiness = true
 	issue, row := deliveryStandalone(t, f, "blocked")
 	native := application.NativeProjectTasks{Backend: f.app, Authorizer: f.app.Authorization, Queries: f.queries, Commands: f.app}
 	tasks := application.NativeTeamTasks{NativeProjectTasks: native, Queries: f.queries}
@@ -416,18 +382,20 @@ func deliveryRepair(t *testing.T, mode string) {
 		f.claim(t, p.Task.ID, p.RunID)
 		return ports.LaunchReceipt{State: ports.EffectApplied}, nil
 	}}
-	projectPath := "/api/v1/projects/" + string(f.project.ID)
 	_, err := f.projects.SetProjectMember(f.ctx, auth.LocalCaller(), "repair-member", ports.ProjectMembership{
 		Project: f.project.ID, Principal: f.other.Name, Active: true, Role: ports.ProjectAdmin})
 	must(t, err)
-	squad := ports.SquadConfig{Leader: "fixture", Members: []ports.PrincipalID{"fixture", f.other.Name}}
-	requireReply(t, f.call(t, "POST", projectPath+"/team/squad", "save-squad", map[string]any{"name": "repair", "expected_revision": 0, "body": squad}), "")
-	template := ports.TeamTemplate{Squad: ports.TeamRef{Name: "repair", Revision: 1}, Stages: []ports.TeamStage{
-		{Stage: ports.IssueDevelop, Assignee: f.other.Name, Gate: ports.GateHandoff},
-		{Stage: ports.IssueReview, Assignee: "fixture", Gate: ports.GateHandoff, ReturnTo: ports.IssueDevelop},
-		{Stage: ports.IssueArchived, Gate: ports.GateHandoff},
-	}}
-	requireReply(t, f.call(t, "POST", projectPath+"/team/workflow", "save-workflow", map[string]any{"name": "repair", "expected_revision": 0, "body": template}), "")
+	issuePath := "/api/v1/issues/" + string(issue.ID)
+	updated := f.call(t, "PATCH", issuePath, "mark-review", map[string]any{
+		"revision": issue.Revision, "patch": map[string]any{"stage": ports.IssueReview},
+	})
+	requireReply(t, updated, "")
+	issue = decode[ports.Issue](t, updated.Data)
+	assigned := f.call(t, "POST", issuePath+"/assignments", "assign-review", map[string]any{
+		"revision": issue.Revision, "principal": "fixture", "reason": "Review the report",
+	})
+	requireReply(t, assigned, "")
+	issue = decode[ports.Issue](t, assigned.Data)
 	path := "/api/v1/issues/" + string(issue.ID) + "/workflow"
 	act := func(key string, rev ports.Revision, action string, args map[string]any) *http.Request {
 		t.Helper()
@@ -436,11 +404,9 @@ func deliveryRepair(t *testing.T, mode string) {
 		must(t, err)
 		return request(f.ctx, "POST", path, string(data), key)
 	}
-	requireReply(t, replyFrom(t, f.handler, act("adopt", issue.Revision, "adopt", map[string]any{"template": ports.TeamRef{Name: "repair", Revision: 1}})), "")
-	requireReply(t, replyFrom(t, f.handler, act("advance", issue.Revision+1, "advance", map[string]any{"reason": "Ready for review"})), "")
 	r := ports.GraphRepair{Target: ports.TeamTaskTarget{TaskID: taskOne}, Product: row.Product.ID, Run: pointer(runTwo)}
 	proposal := func(key string) *http.Request {
-		return act(key, issue.Revision+2, "propose_repair", map[string]any{"repair": r, "reason": "Correct the report appendix"})
+		return act(key, issue.Revision, "propose_repair", map[string]any{"repair": r, "reason": "Correct the report appendix"})
 	}
 	requireReply(t, replyFrom(t, f.handler, proposal("stale-repair")), ports.ErrProductChanged)
 	r.Run = pointer(runOne)
@@ -451,7 +417,7 @@ func deliveryRepair(t *testing.T, mode string) {
 	if len(items) != 1 || items[0].Repair == nil || items[0].Repair.Request.Reason != "Correct the report appendix" {
 		t.Fatalf("pending repair was not visible as a proposal: %+v", items)
 	}
-	approveRevision := issue.Revision + 3
+	approveRevision := issue.Revision + 1
 	if mode == "success" {
 		gate := &workflowTaskVisibility{ProjectTaskAuthority: f.projects.Tasks, denied: true}
 		f.projects.Tasks = gate
@@ -494,7 +460,7 @@ func deliveryRepair(t *testing.T, mode string) {
 		approveRevision++
 	}
 	approve := func() *http.Request {
-		return act("approve", approveRevision, "apply_repair", map[string]any{"reason": "Return to development"})
+		return act("approve", approveRevision, "apply_repair", map[string]any{"reason": "Approve repair"})
 	}
 	got := replyFrom(t, f.handler, approve())
 	var results [][]byte
@@ -524,6 +490,10 @@ func deliveryRepair(t *testing.T, mode string) {
 		requireReply(t, reconciled, "")
 		results = [][]byte{reconciled.Data, f.call(t, "POST", path, "reconcile", body, f.other.Token).Data}
 	}
+	wantAssignee := issue.Assignee
+	if mode == "success" {
+		wantAssignee = f.other.Name
+	}
 	for _, result := range results {
 		flow := decode[ports.IssueWorkflow](t, result)
 		if mode == "never_issued" {
@@ -532,9 +502,9 @@ func deliveryRepair(t *testing.T, mode string) {
 			}
 			continue
 		}
-		if flow.Stage != ports.IssueDevelop || flow.Assignee != f.other.Name || flow.Repair == nil || flow.Repair.Resume == nil ||
+		if flow.Stage != issue.Stage || flow.Assignee != wantAssignee || flow.Repair == nil || flow.Repair.Resume == nil ||
 			flow.Repair.Resume.Run == nil || *flow.Repair.Resume.Run == runOne || flow.Repair.Resume.InputRevision != 1 || launches != 1 {
-			t.Fatalf("repair did not return with a single native receipt: %+v (launches=%d)", flow, launches)
+			t.Fatalf("repair did not settle with a single native receipt: %+v (launches=%d)", flow, launches)
 		}
 	}
 	if mode == "success" {

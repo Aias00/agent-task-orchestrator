@@ -9,79 +9,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
-func validateTeamTemplate(tx ports.ProjectReadTx, p ports.ProjectID, template ports.TeamTemplate) error {
-	if template.Squad.Revision < 1 || len(template.Stages) < 2 || len(template.Stages) > 5 || template.Stages[len(template.Stages)-1].Stage != ports.IssueArchived {
-		return api(ports.ErrUsage)
-	}
-	squad, err := teamResource[ports.SquadConfig](tx, p, ports.TeamSquad, template.Squad)
-	if err != nil {
-		return err
-	}
-	if template.Escalation != "" {
-		if err = membersAllowed(tx, p, []ports.PrincipalID{template.Escalation}, true); err != nil {
-			return err
-		}
-	}
-	seen := map[ports.IssueStage]bool{}
-	for _, stage := range template.Stages {
-		if !issueStageValid(stage.Stage) || seen[stage.Stage] || stage.Member != "" && (!contract.ValidToken(stage.Member) && stage.Member != contract.FinalChild || stage.Gate == ports.GateHandoff) || stage.ReturnTo != "" && !seen[stage.ReturnTo] ||
-			stage.Assignee != "" && !slices.Contains(squad.Members, stage.Assignee) ||
-			!slices.Contains([]ports.TeamGate{ports.GateHandoff, ports.GateVerified, ports.GatePassed}, stage.Gate) {
-			return api(ports.ErrUsage)
-		}
-		seen[stage.Stage] = true
-	}
-	return nil
-}
-
-func workflowTemplate(tx ports.ProjectReadTx, p ports.ProjectID, ref ports.TeamRef) (ports.TeamTemplate, ports.SquadConfig, error) {
-	template, err := teamResource[ports.TeamTemplate](tx, p, ports.TeamWorkflow, ref)
-	if err != nil {
-		return template, ports.SquadConfig{}, err
-	}
-	squad, err := teamResource[ports.SquadConfig](tx, p, ports.TeamSquad, template.Squad)
-	return template, squad, err
-}
-
-func workflowAssignee(tx ports.ProjectReadTx, p ports.ProjectID, preferred ports.PrincipalID, template ports.TeamTemplate, squad ports.SquadConfig) (ports.PrincipalID, error) {
-	for _, id := range []ports.PrincipalID{preferred, squad.Leader, template.Escalation} {
-		active, err := activeTeamMember(tx, p, id, true)
-		if err != nil {
-			return "", err
-		}
-		if active {
-			return id, nil
-		}
-	}
-	project, err := tx.Project(p)
-	if err != nil {
-		return "", err
-	}
-	workspace, err := tx.Workspace(project.Workspace)
-	if err != nil {
-		return "", err
-	}
-	active, err := activeTeamMember(tx, p, workspace.Owner, true)
-	if !active || err != nil {
-		return "", err
-	}
-	return workspace.Owner, nil
-}
-
-func setTeamStage(tx ports.ProjectReadTx, i *ports.Issue, flow *ports.IssueWorkflow, stage ports.TeamStage, template ports.TeamTemplate, squad ports.SquadConfig) error {
-	who, err := workflowAssignee(tx, i.Project, stage.Assignee, template, squad)
-	if err != nil {
-		return err
-	}
-	flow.Stage, flow.Assignee, flow.Blocked = stage.Stage, who, ""
-	flow.Visited = []ports.PrincipalID{who}
-	if who == "" {
-		flow.Blocked = "no_available_assignee"
-	}
-	i.Stage, i.Assignee = flow.Stage, flow.Assignee
-	return nil
-}
-
 func sameTeamTarget(a, b ports.TeamTaskTarget) bool {
 	if a.TaskID != b.TaskID {
 		return false
@@ -168,7 +95,7 @@ func (a *Projects) authorizeRepairApprover(ctx context.Context, tx ports.Project
 func (a *Projects) projectIssueWorkflow(ctx context.Context, c ports.Caller, id ports.IssueID, retained *ports.IssueWorkflow) (out *ports.IssueWorkflow, err error) {
 	var repairTarget *ports.TeamTaskTarget
 	err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
-		visible, err := a.AuthorizeIssueIn(tx, c, id, ports.IssueWrite)
+		_, err := a.AuthorizeIssueIn(tx, c, id, ports.IssueWrite)
 		if err != nil {
 			return err
 		}
@@ -199,26 +126,6 @@ func (a *Projects) projectIssueWorkflow(ctx context.Context, c ports.Caller, id 
 			}
 			if !allowed {
 				out.Evidence = nil
-			}
-		}
-		if retained != nil || !a.LegacyBusiness {
-			return nil
-		}
-		active, err := activeTeamMember(tx, visible.Issue.Project, out.Assignee, true)
-		if err != nil {
-			return err
-		}
-		if !active {
-			template, squad, err := workflowTemplate(tx, visible.Issue.Project, out.Template)
-			if err != nil {
-				return err
-			}
-			out.Assignee, err = workflowAssignee(tx, visible.Issue.Project, "", template, squad)
-			if err != nil {
-				return err
-			}
-			if out.Blocked == "" {
-				out.Blocked = "assignee_unavailable"
 			}
 		}
 		return nil
@@ -322,7 +229,7 @@ func (a *Projects) prefetchTeamAction(ctx context.Context, write func(context.Co
 		if err != nil {
 			return err
 		}
-		if !a.LegacyBusiness && q.Action == "propose_repair" {
+		if q.Action == "propose_repair" {
 			if q.Repair == nil || i.Stage == ports.IssueArchived {
 				return api(ports.ErrUsage)
 			}
@@ -345,88 +252,21 @@ func (a *Projects) prefetchTeamAction(ctx context.Context, write func(context.Co
 			return nil
 		}
 		issueID = i.ID
-		if q.Action == "reconcile_repair" {
-			if err := a.projectRole(tx, c, i.Project, ports.IssueAdmin); err != nil {
-				return err
-			}
-			repair := flow.Repair
-			if !repair.AwaitingReceipt() {
-				return api(ports.ErrNotResumable)
-			}
-			if a.TeamTasks == nil {
-				return api(ports.ErrUnsupportedCapability)
-			}
-			if err := a.requirePrimaryTeamLink(tx, i.ID, repair.Request.Target.TaskID); err != nil {
-				return err
-			}
-			needReconcile = !repair.Standalone
-			reconcileTarget, reconcileApprover, reconcileKey = repair.Request.Target, repair.Approver, repair.ApplyKey
-			return nil
-		}
-		template, squad, err := workflowTemplate(tx, i.Project, flow.Template)
-		if err != nil {
+		if err := a.projectRole(tx, c, i.Project, ports.IssueAdmin); err != nil {
 			return err
 		}
-		role, err := tx.ProjectRole(i.Project, c.Principal)
-		if err != nil {
+		repair := flow.Repair
+		if !repair.AwaitingReceipt() {
+			return api(ports.ErrNotResumable)
+		}
+		if a.TeamTasks == nil {
+			return api(ports.ErrUnsupportedCapability)
+		}
+		if err := a.requirePrimaryTeamLink(tx, i.ID, repair.Request.Target.TaskID); err != nil {
 			return err
 		}
-		current, err := workflowAssignee(tx, i.Project, flow.Assignee, template, squad)
-		if err != nil {
-			return err
-		}
-		if c.Principal != current && c.Principal != squad.Leader && c.Principal != template.Escalation && role != ports.ProjectAdmin {
-			return api(ports.ErrForbidden)
-		}
-		index := slices.IndexFunc(template.Stages, func(s ports.TeamStage) bool { return s.Stage == flow.Stage })
-		if index < 0 {
-			return api(ports.ErrStateCorrupt)
-		}
-		stage := template.Stages[index]
-		pending := flow.Repair.Pending()
-		if pending {
-			return api(ports.ErrBusy)
-		}
-		switch q.Action {
-		case "advance":
-			if index+1 >= len(template.Stages) {
-				return api(ports.ErrNotResumable)
-			}
-			if stage.Gate != ports.GateHandoff {
-				if q.Target == nil || q.Product == "" {
-					return api(ports.ErrUsage)
-				}
-				if a.TeamTasks == nil {
-					return api(ports.ErrUnsupportedCapability)
-				}
-				if err := a.requirePrimaryTeamLink(tx, i.ID, q.Target.TaskID); err != nil {
-					return err
-				}
-				needFacts, factsTarget = true, *q.Target
-			} else if flow.Evidence != nil {
-				if a.TeamTasks == nil {
-					return api(ports.ErrUnsupportedCapability)
-				}
-				if err := a.requirePrimaryTeamLink(tx, i.ID, flow.Evidence.Target.TaskID); err != nil {
-					return err
-				}
-				needFacts, factsTarget = true, flow.Evidence.Target
-			}
-		case "propose_repair":
-			if stage.ReturnTo == "" || q.Repair == nil {
-				return api(ports.ErrUsage)
-			}
-			if a.TeamTasks == nil {
-				return api(ports.ErrUnsupportedCapability)
-			}
-			if err := a.requirePrimaryTeamLink(tx, i.ID, q.Repair.Target.TaskID); err != nil {
-				return err
-			}
-			previewReq = *q.Repair
-			previewReq.Reason = q.Reason
-			needFacts, factsTarget = true, previewReq.Target
-			needPreview = previewReq.Target.ChildTaskID != nil
-		}
+		needReconcile = !repair.Standalone
+		reconcileTarget, reconcileApprover, reconcileKey = repair.Request.Target, repair.Approver, repair.ApplyKey
 		return nil
 	})
 	if err != nil || replayed {
@@ -468,11 +308,11 @@ func (a *Projects) prefetchTeamAction(ctx context.Context, write func(context.Co
 }
 
 func (a *Projects) IssueTeamAction(ctx context.Context, c ports.Caller, q ports.IssueTeamAction) (out ports.IssueWorkflow, err error) {
-	if !a.LegacyBusiness && (q.Action == "adopt" || q.Action == "advance" || q.Template != nil) {
+	if q.Action == "adopt" || q.Action == "advance" || q.Template != nil {
 		return out, api(ports.ErrUnsupportedCapability)
 	}
-	if !slices.Contains([]string{"adopt", "handoff", "advance", "propose_repair", "apply_repair", "cancel_repair", "reconcile_repair"}, q.Action) ||
-		!validText(q.Reason, 4096, q.Action != "adopt") {
+	if !slices.Contains([]string{"handoff", "propose_repair", "apply_repair", "cancel_repair", "reconcile_repair"}, q.Action) ||
+		!validText(q.Reason, 4096, true) {
 		return out, api(ports.ErrUsage)
 	}
 	if q.Repair != nil && q.Repair.Review != nil {
@@ -503,7 +343,7 @@ func (a *Projects) recordIssueTeamAction(ctx context.Context, c ports.Caller, q 
 		return writeIssue(ctx, q.Action == "reconcile_repair", fn)
 	}
 	var pre prefetchedTeam
-	if q.Action == "advance" || q.Action == "propose_repair" || q.Action == "reconcile_repair" {
+	if q.Action == "propose_repair" || q.Action == "reconcile_repair" {
 		var replayed bool
 		pre, replayed, out, err = a.prefetchTeamAction(ctx, write, c, q)
 		if err != nil || replayed {
@@ -524,7 +364,7 @@ func (a *Projects) recordIssueTeamAction(ctx context.Context, c ports.Caller, q 
 				return out, err
 			}
 			prior := i.Assignee
-			if !a.LegacyBusiness && q.Action != "reconcile_repair" {
+			if q.Action != "reconcile_repair" {
 				if flow == nil && q.Action == "propose_repair" {
 					flow = &ports.IssueWorkflow{Stage: i.Stage, Assignee: i.Assignee}
 				}
@@ -534,37 +374,17 @@ func (a *Projects) recordIssueTeamAction(ctx context.Context, c ports.Caller, q 
 				if err := a.changeIssueTaskRepair(tx, c, i, flow, q, pre); err != nil {
 					return out, err
 				}
-			} else if flow == nil {
-				if q.Action != "adopt" || q.Template == nil || q.Template.Revision < 1 {
+			} else {
+				if flow == nil {
 					return out, api(ports.ErrUsage)
 				}
-				if err = a.projectRole(tx, c, i.Project, ports.IssueAdmin); err != nil {
+				if err := a.reconcileIssueRepair(ctx, tx, c, i, flow, pre); err != nil {
 					return out, err
 				}
-				flow = &ports.IssueWorkflow{Template: *q.Template}
-				template, squad, err := workflowTemplate(tx, i.Project, flow.Template)
-				if err != nil {
-					return out, err
-				}
-				if i.Stage != ports.IssueTriage && i.Stage != template.Stages[0].Stage {
-					return out, api(ports.ErrStaleRequest)
-				}
-				if err = setTeamStage(tx, i, flow, template.Stages[0], template, squad); err != nil {
-					return out, err
-				}
-			} else if q.Action == "reconcile_repair" {
-				if err = a.reconcileIssueRepair(ctx, tx, c, i, flow, pre); err != nil {
-					return out, err
-				}
-			} else if err = a.changeTeamWorkflow(tx, c, i, flow, q, pre); err != nil {
-				return out, err
 			}
-			event.From, event.To, event.Reason, event.Fields = prior, i.Assignee, q.Reason, []string{"workflow", "stage", "assignee"}
-			if !a.LegacyBusiness {
-				event.Fields = []string{"workflow"}
-				if q.Action == "handoff" {
-					event.Fields = append(event.Fields, "assignee")
-				}
+			event.From, event.To, event.Reason, event.Fields = prior, i.Assignee, q.Reason, []string{"workflow"}
+			if q.Action == "handoff" {
+				event.Fields = append(event.Fields, "assignee")
 			}
 			event.Evidence, event.Repair = flow.Evidence, flow.Repair
 			return *flow, tx.PutWorkflow(i.ID, *flow)
@@ -572,115 +392,6 @@ func (a *Projects) recordIssueTeamAction(ctx context.Context, c ports.Caller, q 
 		return err
 	})
 	return out, err
-}
-
-func (a *Projects) changeTeamWorkflow(tx ports.ProjectReadTx, c ports.Caller, i *ports.Issue, flow *ports.IssueWorkflow, q ports.IssueTeamAction, pre prefetchedTeam) error {
-	template, squad, err := workflowTemplate(tx, i.Project, flow.Template)
-	if err != nil {
-		return err
-	}
-	role, err := tx.ProjectRole(i.Project, c.Principal)
-	if err != nil {
-		return err
-	}
-	current, err := workflowAssignee(tx, i.Project, flow.Assignee, template, squad)
-	if err != nil {
-		return err
-	}
-	if c.Principal != current && c.Principal != squad.Leader && c.Principal != template.Escalation && role != ports.ProjectAdmin {
-		return api(ports.ErrForbidden)
-	}
-	index := slices.IndexFunc(template.Stages, func(s ports.TeamStage) bool { return s.Stage == flow.Stage })
-	if index < 0 {
-		return api(ports.ErrStateCorrupt)
-	}
-	stage := template.Stages[index]
-	pending := flow.Repair.Pending()
-	if pending && q.Action != "cancel_repair" && q.Action != "handoff" {
-		return api(ports.ErrBusy)
-	}
-	switch q.Action {
-	case "handoff":
-		if flow.Stage == ports.IssueArchived {
-			return api(ports.ErrNotResumable)
-		}
-		if q.To != "" && !slices.Contains(squad.Members, q.To) {
-			return api(ports.ErrForbidden)
-		}
-		active, err := activeTeamMember(tx, i.Project, q.To, true)
-		if err != nil {
-			return err
-		}
-		reroute := flow.Blocked != "" && (c.Principal == squad.Leader || c.Principal == template.Escalation || role == ports.ProjectAdmin)
-		flow.Blocked = ""
-		switch {
-		case q.To != "" && active && (reroute || !slices.Contains(flow.Visited, q.To)):
-			flow.Assignee = q.To
-			if reroute {
-				flow.Visited = []ports.PrincipalID{c.Principal}
-			}
-			flow.Visited = append(flow.Visited, q.To)
-		default:
-			flow.Assignee, err = workflowAssignee(tx, i.Project, "", template, squad)
-			if err != nil {
-				return err
-			}
-			if q.To != "" && active {
-				flow.Blocked = "handoff_loop"
-			} else if q.To != "" || flow.Assignee != squad.Leader {
-				flow.Blocked = "assignee_unavailable"
-			}
-		}
-		i.Assignee = flow.Assignee
-		if pending {
-			flow.Blocked = "repair_pending"
-		}
-	case "advance":
-		if index+1 >= len(template.Stages) {
-			return api(ports.ErrNotResumable)
-		}
-		if stage.Gate != ports.GateHandoff {
-			if q.Target == nil || q.Product == "" {
-				return api(ports.ErrUsage)
-			}
-			if err := a.requirePrimaryTeamLink(tx, i.ID, q.Target.TaskID); err != nil {
-				return err
-			}
-			if pre.facts == nil || !sameTeamTarget(pre.factsTarget, *q.Target) {
-				return api(ports.ErrStaleRequest)
-			}
-			facts := *pre.facts
-			if facts.Child != stage.Member || facts.Product != q.Product || facts.Run == nil || facts.Stopped ||
-				facts.State != "passed" && (stage.Gate != ports.GateVerified || facts.State != "awaiting_acceptance") {
-				return api(ports.ErrChecksRequired)
-			}
-			flow.Evidence = &facts
-		} else if flow.Evidence != nil {
-			if err := a.requirePrimaryTeamLink(tx, i.ID, flow.Evidence.Target.TaskID); err != nil {
-				return err
-			}
-			if pre.facts == nil || !sameTeamTarget(pre.factsTarget, flow.Evidence.Target) {
-				return api(ports.ErrStaleRequest)
-			}
-			if !sameTeamProduct(*flow.Evidence, *pre.facts) {
-				return api(ports.ErrProductChanged)
-			}
-		}
-		return setTeamStage(tx, i, flow, template.Stages[index+1], template, squad)
-	case "propose_repair":
-		if stage.ReturnTo == "" || q.Repair == nil {
-			return api(ports.ErrUsage)
-		}
-		return a.proposeTeamRepair(tx, c, i, flow, q, pre)
-	case "cancel_repair":
-		if !pending || flow.Repair.ApplyKey != "" {
-			return api(ports.ErrNotResumable)
-		}
-		flow.Repair.Cancelled, flow.Blocked = true, ""
-	default:
-		return api(ports.ErrUsage)
-	}
-	return nil
 }
 
 func (a *Projects) changeIssueTaskRepair(tx ports.ProjectReadTx, c ports.Caller, issue *ports.Issue, flow *ports.IssueWorkflow,
@@ -761,51 +472,6 @@ func (a *Projects) proposeTeamRepair(tx ports.ProjectReadTx, c ports.Caller, i *
 	request.Impact = preview.Impact
 	flow.Repair = &ports.IssueRepair{Actor: c.Principal, Key: q.Key, Request: request, Preview: preview}
 	flow.Blocked = "repair_pending"
-	return nil
-}
-
-func (a *Projects) returnRevokedWorkflows(tx ports.ProjectWriteTx, actor ports.PrincipalID, p ports.ProjectID, revoked ports.PrincipalID) error {
-	ids, err := tx.AssignedWorkflows(p, revoked)
-	if err != nil {
-		return err
-	}
-	for _, id := range ids {
-		i, err := tx.IssueRecord(id)
-		if err != nil {
-			return err
-		}
-		if i.Project != p {
-			return api(ports.ErrBindingChanged)
-		}
-		flow, err := tx.Workflow(id)
-		if err != nil {
-			return err
-		}
-		if flow == nil {
-			return api(ports.ErrStateCorrupt)
-		}
-		template, squad, err := workflowTemplate(tx, p, flow.Template)
-		if err != nil {
-			return err
-		}
-		flow.Assignee, err = workflowAssignee(tx, p, "", template, squad)
-		if err != nil {
-			return err
-		}
-		flow.Blocked = "assignee_revoked"
-		i.Assignee = flow.Assignee
-		start := i.Revision
-		i.Revision++
-		if err = tx.PutWorkflow(id, *flow); err != nil {
-			return err
-		}
-		if err = tx.UpdateIssue(i, start); err != nil {
-			return err
-		}
-		if err = tx.AppendEvent(ports.IssueEvent{Issue: id, Revision: i.Revision, Actor: actor, At: time.Now().UTC(), Kind: "team.assignee_revoked", From: revoked, To: i.Assignee, Fields: []string{"assignee", "workflow"}}); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 
@@ -943,9 +609,7 @@ func (a *Projects) applyIssueRepair(ctx context.Context, c ports.Caller, q ports
 			flow.Repair.Cancelled, flow.Repair.Failure = true, nativeFailure
 			flow.Blocked, event.Kind = "repair_stale", "team.repair_stale"
 		} else {
-			if err = a.settleTeamRepair(tx, &issue, flow, receipt); err != nil {
-				return err
-			}
+			flow.Blocked, flow.Repair.Receipt = "", &receipt
 			event.Kind = "team.repair_applied"
 		}
 		issue.Revision++
@@ -1007,10 +671,7 @@ func (a *Projects) resumeStandaloneRepair(ctx context.Context, c ports.Caller, q
 			flow.Repair.Cancelled, flow.Repair.Failure = true, code
 			flow.Blocked, event.Kind = "repair_stale", "team.repair_stale"
 		} else {
-			if err := a.returnTeamRepair(tx, &issue, flow); err != nil {
-				return err
-			}
-			flow.Repair.Resume, event.Kind = &result, "team.repair_applied"
+			flow.Blocked, flow.Repair.Resume, event.Kind = "", &result, "team.repair_applied"
 		}
 		issue.Revision++
 		event.Revision, event.To, event.Repair = issue.Revision, issue.Assignee, flow.Repair
@@ -1031,38 +692,6 @@ func (a *Projects) resumeStandaloneRepair(ctx context.Context, c ports.Caller, q
 
 func nativeGraphKey(issue ports.IssueID, key ports.RequestKey) ports.RequestKey {
 	return ports.RequestKey("graph-" + string(contract.SHA256([]byte(string(issue)+"/"+string(key)))))
-}
-
-func (a *Projects) settleTeamRepair(tx ports.ProjectReadTx, issue *ports.Issue, flow *ports.IssueWorkflow, receipt ports.GraphReceipt) error {
-	if err := a.returnTeamRepair(tx, issue, flow); err != nil {
-		return err
-	}
-	flow.Repair.Receipt = &receipt
-	return nil
-}
-
-func (a *Projects) returnTeamRepair(tx ports.ProjectReadTx, issue *ports.Issue, flow *ports.IssueWorkflow) error {
-	if !a.LegacyBusiness {
-		flow.Blocked = ""
-		return nil
-	}
-	template, squad, err := workflowTemplate(tx, issue.Project, flow.Template)
-	if err != nil {
-		return err
-	}
-	from := slices.IndexFunc(template.Stages, func(s ports.TeamStage) bool { return s.Stage == flow.Stage })
-	if from < 0 {
-		return api(ports.ErrStateCorrupt)
-	}
-	to := slices.IndexFunc(template.Stages, func(s ports.TeamStage) bool { return s.Stage == template.Stages[from].ReturnTo })
-	if to < 0 {
-		return api(ports.ErrStateCorrupt)
-	}
-	if err = setTeamStage(tx, issue, flow, template.Stages[to], template, squad); err != nil {
-		return err
-	}
-	flow.Evidence = nil
-	return nil
 }
 
 func (a *Projects) reconcileIssueRepair(ctx context.Context, tx ports.ProjectReadTx, c ports.Caller, i *ports.Issue, flow *ports.IssueWorkflow, pre prefetchedTeam) error {
@@ -1099,10 +728,7 @@ func (a *Projects) reconcileIssueRepair(ctx context.Context, tx ports.ProjectRea
 			repair.Cancelled, repair.Failure, flow.Blocked = true, ports.ErrNotResumable, ""
 			return nil
 		}
-		if err := a.returnTeamRepair(tx, i, flow); err != nil {
-			return err
-		}
-		repair.Resume = &result
+		flow.Blocked, repair.Resume = "", &result
 		return nil
 	}
 	if !pre.hasReceipt || pre.reconciled != repair.ApplyKey {
@@ -1112,7 +738,8 @@ func (a *Projects) reconcileIssueRepair(ctx context.Context, tx ports.ProjectRea
 		repair.Cancelled, flow.Blocked = true, ""
 		return nil
 	}
-	return a.settleTeamRepair(tx, i, flow, *pre.receipt)
+	flow.Blocked, repair.Receipt = "", pre.receipt
+	return nil
 }
 
 func (a *Projects) IssueTeamEvidence(ctx context.Context, c ports.Caller, id ports.IssueID, target ports.TeamTaskTarget) (out ports.TeamTaskFacts, err error) {
