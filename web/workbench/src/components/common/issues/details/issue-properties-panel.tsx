@@ -18,9 +18,25 @@ const reviewStatuses: Partial<Record<string, MessageKey>> = {
    not_applicable: 'notApplicable', pending: 'pending', passed: 'phasePassed', unknown: 'unknown',
 };
 
+const deliveryStatuses: Partial<Record<string, MessageKey>> = {
+   pending: 'noticeQueued', claimed: 'noticeQueued', sent: 'noticeSent', unknown: 'noticeUnknown',
+   unsupported: 'noticeUnavailable', muted: 'noticeMuted', cancelled: 'noticeCancelled', available: 'noticeAvailable', not_queued: 'noticeNotQueued',
+};
+const deliveryDestinations: Partial<Record<string, MessageKey>> = {
+   origin_codex: 'noticeOriginCodex', codex: 'noticeBoundCodex', feishu: 'noticeFeishu',
+   workbench: 'inbox', workbench_inbox: 'inbox',
+};
+const deliveryReasons: Partial<Record<string, MessageKey>> = {
+   NO_ORIGIN_DESTINATION: 'noticeNoOrigin', INVALID_NOTICE_TARGET: 'noticeInvalidTarget',
+   NOTIFICATIONS_DISABLED: 'noticeDisabled', REPOSITORY_MUTED: 'noticeRepositoryMuted',
+   ORIGIN_PREFERRED: 'noticeOriginPreferred', NOTICE_NOT_QUEUED: 'noticeNotQueued',
+   AWAITING_OBSERVER: 'noticeAwaitingObserver',
+};
+
 export function CardProperties({ card, parentHref }: { card: Card; parentHref?: string }) {
    const { t, formatTime, formatList } = useLocale();
    const host = hostCheckProgress(card, t, formatList);
+   const notice = card.intervention_notice;
    const fields = [
       [t('responsible'), card.responsible && responsibleLabel(card.responsible, t)], [t('taskNode'), card.node],
       [t('task'), card.task_id], [t('rawStatus'), card.raw_status],
@@ -50,6 +66,24 @@ export function CardProperties({ card, parentHref }: { card: Card; parentHref?: 
                <dd className="break-all">{value}</dd>
             </div>
          ))}
+         {notice && <>
+            <dt className="text-muted-foreground">{t(notice.event === 'stalled' ? 'noticeStalled' : 'noticeIntervention')}</dt>
+            <dd className="space-y-2">
+               {notice.deliveries.map(({ destination, state, updated_at, reason, route_id }) => (
+                  <div key={route_id ?? destination} className="break-words">
+                     {[
+                        localizedLabel(deliveryDestinations, destination, t), localizedLabel(deliveryStatuses, state, t),
+                        reason && Object.hasOwn(deliveryReasons, reason) && deliveryReasons[reason] !== deliveryStatuses[state] &&
+                           localizedLabel(deliveryReasons, reason, t),
+                        updated_at && formatTime(updated_at),
+                     ].filter(Boolean).join(' · ')}
+                     {route_id && <div className="font-mono text-muted-foreground" title={route_id}>{route_id.slice(0, 12)}</div>}
+                  </div>
+               ))}
+               {notice.next_step && <p>{t(notice.deliveries.some(({ state }) => state === 'muted') ? 'noticeCheckPolicy' :
+                  notice.deliveries.some(({ reason }) => reason === 'AWAITING_OBSERVER') ? 'noticeCheckObserver' : 'noticeBindDestination')}</p>}
+            </dd>
+         </>}
       </dl>
    );
 }

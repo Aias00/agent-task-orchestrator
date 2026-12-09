@@ -47,6 +47,9 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 			doc["next_step"] = view.HostCheckHandoff.Next
 		}
 	}
+	if view.Intervention != nil {
+		doc["intervention_notice"] = view.Intervention
+	}
 	if view.Execution.Verification != nil {
 		doc["verification_ledger"] = view.Execution.Verification
 	}
@@ -157,7 +160,7 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 		Watchdog json.RawMessage `json:"watchdog"`
 	}
 	if json.Unmarshal(view.Document, &watched) == nil && len(watched.Watchdog) > 0 {
-		doc["watchdog"] = watched.Watchdog
+		doc["watchdog"] = watchdogDelivery(watched.Watchdog, view.Intervention)
 	}
 	mergeLegacyDocument(doc, view.Document)
 	if receipt := WorkerBlocker(view); receipt != nil {

@@ -177,6 +177,9 @@ func (r LocalNodeRuntime) InspectStandalone(ctx context.Context, t ports.Cluster
 	_ = fields.Set("execution", map[string]any{"state": state, "verified": idle || state == "running", "stop_requested": row.Stop, "run_id": runID})
 	_ = fields.Set("execution_policy", ports.ObserverOnly)
 	_ = fields.Set("execution_deadline", nil)
+	if out.Intervention != nil {
+		_ = fields.Set("intervention_notice", out.Intervention)
+	}
 	if out.Execution.Verification != nil {
 		ledger := *out.Execution.Verification
 		ledger.History = nil

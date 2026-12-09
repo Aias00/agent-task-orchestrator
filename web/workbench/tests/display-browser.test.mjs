@@ -167,7 +167,7 @@ test('packaged Display controls work with passwordless reads and the existing na
 
       const inbox = page.getByRole('button', { name: /My inbox/ });
       await inbox.click();
-      await inbox.getByLabel('1 current question').waitFor();
+      await inbox.getByLabel('1 action item').waitFor();
       await card(list, 'Awaiting input').waitFor();
       assert.equal(await list.getByRole('button', { name: /^Preview / }).count(), 1);
       await togglePanel();
@@ -186,7 +186,7 @@ test('packaged Display controls work with passwordless reads and the existing na
       const search = page.getByRole('searchbox', { name: 'Search tasks' });
       await search.fill('missing');
       await search.press('Enter');
-      await page.getByText('No questions currently available to answer.').waitFor();
+      await page.getByText('Nothing needs your attention.').waitFor();
       assert.deepEqual(await byParent.getByTitle('Cards on this page').allTextContents(), ['0', '0', '0', '0', '0']);
       const filteredURL = page.url();
       await togglePanel();
@@ -194,7 +194,7 @@ test('packaged Display controls work with passwordless reads and the existing na
       assert.equal(await layout('List').getAttribute('aria-selected'), 'true');
       assert.equal(page.url(), filteredURL);
       await page.reload();
-      await page.getByText('No questions currently available to answer.').waitFor();
+      await page.getByText('Nothing needs your attention.').waitFor();
       assert.equal(await layout('List').getAttribute('aria-selected'), 'true');
       await page.getByRole('combobox', { name: 'Interface language' }).selectOption('zh-CN');
       await page.getByRole('button', { name: '显示', exact: true }).click();

@@ -238,6 +238,8 @@ func noticeText(route ports.NotificationRoute, n ports.BoardNotice, origin strin
 		title, path = "ATO 待处理 · 等待人工验收", "/workbench"
 	case ports.BoardNoticeBlocked:
 		title = "ATO 待处理 · 任务受阻"
+	case ports.BoardNoticeStalled:
+		title = "ATO 运行仍存活 · 长时间无可见进展"
 	case ports.BoardNoticeCompleted:
 		title = "ATO 完成 · 已通过验收"
 	case ports.BoardNoticeStopped:
@@ -254,7 +256,7 @@ func noticeText(route ports.NotificationRoute, n ports.BoardNotice, origin strin
 	if n.Kind == ports.BoardNoticeAcceptance || route.Root != n.TaskID {
 		values.Set("root_task_id", string(route.Root))
 	}
-	if n.OccurrenceID != "" && contract.ValidToken(n.OccurrenceID) {
+	if n.Kind != ports.BoardNoticeStalled && n.OccurrenceID != "" && contract.ValidToken(n.OccurrenceID) {
 		values.Set("occurrence_id", n.OccurrenceID)
 	} else if n.Kind == ports.BoardNoticeAcceptance {
 		// Board notices can precede the creation of an acceptance occurrence.

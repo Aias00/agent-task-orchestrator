@@ -134,6 +134,22 @@ export function hostCheckProgress(card: Card, t: Translate, formatList: (items: 
    };
 }
 
+export interface InterventionNotice {
+   task_id: string;
+   run_id: string | null;
+   generation: number | null;
+   event: 'blocked' | 'failed' | 'stalled';
+   reason?: string;
+   next_step?: string;
+   deliveries: {
+      destination: string;
+      state: string;
+      reason?: string;
+      updated_at?: string;
+      route_id?: string;
+   }[];
+}
+
 export interface Card extends Target {
    kind: 'standalone' | 'parent' | 'child' | 'final';
    title: string;
@@ -147,6 +163,8 @@ export interface Card extends Target {
    product_id?: string;
    responsible?: string;
    host_check_handoff?: HostCheckHandoff;
+   intervention_notice?: InterventionNotice;
+   needs_intervention?: boolean;
    node?: string | null;
    phase_since?: string | null;
    created_at?: string | null;
@@ -220,9 +238,20 @@ export interface BoardPage {
 }
 
 export function canAppearInInbox(card: Card) {
+   return card.assigned_to_me === true && (
+      (card.display_phase === 'blocked' && card.needs_intervention === true) || hasAnswerableQuestion(card));
+}
+
+export function hasAnswerableQuestion(card: Card) {
    return card.display_phase !== 'awaiting_acceptance' && card.assigned_to_me === true &&
       card.allowed_actions?.includes('answer') === true &&
       card.questions?.some((ref) => Boolean(ref.occurrence_id)) === true;
+}
+
+export function currentIntervention(card: Card, notice: InterventionNotice | undefined, selectedRun?: string | null) {
+   if (notice?.task_id === card.task_id && (notice.run_id ?? null) === (card.run_id ?? null) &&
+       (notice.generation ?? null) === (card.generation ?? null) &&
+       (selectedRun == null || selectedRun === notice.run_id)) return notice;
 }
 
 const gapReasons: Partial<Record<string, MessageKey>> = {

@@ -191,11 +191,53 @@ func watchdogAlertEvidence(alert ports.WatchdogAlert) map[string]any {
 }
 
 func watchdogNotificationState(alert ports.WatchdogAlert) string {
-	if alert.NoticeID == nil && (alert.NotificationState == "" || alert.NotificationState == "pending") &&
-		boolField(alert.Detail, "baseline_only") {
-		return "baseline_only"
+	if alert.NoticeID == nil && (alert.NotificationState == "" || alert.NotificationState == "pending") {
+		if boolField(alert.Detail, "baseline_only") {
+			return "baseline_only"
+		}
+		return string(ports.NoticeUnqueued)
 	}
 	return alert.NotificationState
+}
+
+// watchdogDelivery projects the receipt for the selected alert occurrence,
+// including a failure sent through the primary run outbox.
+func watchdogDelivery(raw json.RawMessage, notice *ports.InterventionNotice) json.RawMessage {
+	if notice == nil || notice.Occurrence == "" || len(notice.Deliveries) == 0 {
+		return raw
+	}
+	view := publicObject(raw)
+	var alerts []map[string]any
+	if json.Unmarshal(view["alerts"], &alerts) != nil {
+		return raw
+	}
+	d := notice.Deliveries[0]
+	// An explicitly routed delivery has its own destination. Prefer it in
+	// the single-alert summary only when native delivery was unavailable.
+	if d.State == ports.NoticeUnsupported || d.State == ports.NoticeCancelled || d.State == ports.NoticeUnqueued {
+		for _, delivery := range notice.Deliveries[1:] {
+			switch delivery.State {
+			case ports.NoticeSent, ports.NoticeUnknown, ports.NoticePending, ports.NoticeMuted, ports.NoticeAvailable:
+				d = delivery
+			}
+			if d.State == ports.NoticeSent {
+				break
+			}
+		}
+	}
+	for _, alert := range alerts {
+		if alert["id"] == notice.Occurrence {
+			alert["notification"] = map[string]any{"state": d.State, "error": d.Reason, "destination": d.Destination,
+				"updated_at": d.At, "route_id": d.RouteID}
+			view["alerts"], _ = json.Marshal(alerts)
+			projected, err := json.Marshal(view)
+			if err == nil {
+				return projected
+			}
+			return raw
+		}
+	}
+	return raw
 }
 
 func notificationError(alert ports.WatchdogAlert) any {

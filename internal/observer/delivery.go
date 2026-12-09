@@ -3,6 +3,7 @@ package observer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -131,6 +132,11 @@ func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.No
 	}); ok {
 		valid, err := verifier.VerifyTarget(read, *n.Target)
 		if err != nil {
+			var capability *ports.APIError
+			if (n.Kind == ports.NoticeFailure || n.Kind == ports.NoticeWatchdog) &&
+				errors.As(err, &capability) && capability.Code == ports.ErrUnsupportedCapability {
+				return o.dispose(read, box, *c, ports.NoticeUnsupported, "INVALID_NOTICE_TARGET")
+			}
 			return o.release(read, box, *c, err)
 		}
 		if !valid {

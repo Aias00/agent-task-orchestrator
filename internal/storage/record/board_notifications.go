@@ -116,6 +116,23 @@ func (s NotificationLedger) NotificationRoutes(ctx context.Context, owner ports.
 	return
 }
 
+func (s NotificationLedger) TaskNotificationRoutes(ctx context.Context, owner ports.PrincipalID, task ports.TaskID, after string, limit int) (out []ports.NotificationRoute, err error) {
+	err = s.Run(ctx, false, func(q NotificationQuery) error {
+		return q.Rows("SELECT "+routeColumns+` FROM notification_routes
+			WHERE owner=? AND task_id=? AND id>? AND revoked=false ORDER BY id LIMIT ?`, []any{owner, task, after, limit}, func(rows NotificationRows) error {
+			for rows.Next() {
+				route, err := scanNotificationRoute(rows)
+				if err != nil {
+					return err
+				}
+				out = append(out, route)
+			}
+			return rows.Err()
+		})
+	})
+	return out, err
+}
+
 // NotificationRoutesActive checks an entire page selection in one SQL snapshot.
 func (s NotificationLedger) NotificationRoutesActive(ctx context.Context, owner ports.PrincipalID, channel ports.NotificationChannel, ids []string) (bool, error) {
 	if len(ids) == 0 || len(ids) > maxNotificationPageSize {
@@ -165,6 +182,8 @@ func scanBoardNotice(row interface{ Scan(...any) error }) (out ports.BoardNotice
 }
 
 func (s NotificationLedger) PutBoardNotice(ctx context.Context, event ports.BoardNotice) (out ports.BoardNotice, err error) {
+	now := Time(Now())
+	event.UpdatedAt = &now
 	doc, err := JSON(event)
 	if err != nil {
 		return out, err
@@ -218,6 +237,10 @@ func (s NotificationLedger) BoardNoticeReceipts(ctx context.Context, route strin
 }
 
 func (s NotificationLedger) AdvanceBoardNotice(ctx context.Context, old, next ports.BoardNotice) (ok bool, err error) {
+	doc, err := JSON(next)
+	if err != nil {
+		return false, err
+	}
 	err = s.Run(ctx, true, func(q NotificationQuery) error {
 		if next.State == ports.BoardNoticeUncertain {
 			n, err := q.Exec("UPDATE notification_routes SET revoked=false WHERE id=? AND revoked=false", old.RouteID)
@@ -225,9 +248,9 @@ func (s NotificationLedger) AdvanceBoardNotice(ctx context.Context, old, next po
 				return err
 			}
 		}
-		changed, err := q.Exec(`UPDATE notification_outbox SET state=?,attempt=?,receipt=?
+		changed, err := q.Exec(`UPDATE notification_outbox SET state=?,attempt=?,receipt=?,event=?
 			WHERE id=? AND route_id=? AND state=? AND attempt=? AND receipt=?`,
-			next.State, next.Attempt, next.Receipt, old.ID, old.RouteID, old.State, old.Attempt, old.Receipt)
+			next.State, next.Attempt, next.Receipt, doc, old.ID, old.RouteID, old.State, old.Attempt, old.Receipt)
 		ok = changed == 1
 		return err
 	})

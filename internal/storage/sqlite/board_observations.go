@@ -51,7 +51,9 @@ func (s *Local) BoardObservations(ctx context.Context, after ports.TaskID) (out 
 					AND json_extract(ev.detail_json,'$.worktree')=t.worktree_path
 					AND json_extract(ev.detail_json,'$.repo_key')=t.repo_key
 					AND json_extract(ev.detail_json,'$.repo_root')=t.repo_root ORDER BY ev.id DESC LIMIT 1),
-				EXISTS(SELECT 1 FROM events WHERE task_id=t.id AND kind='host_check_handoff_opened')
+				EXISTS(SELECT 1 FROM events WHERE task_id=t.id AND kind='host_check_handoff_opened'),
+				(SELECT a.id FROM watchdog_alerts a WHERE a.task_id=t.id AND a.run_id=r.id AND a.code='EXECUTION_STALLED'
+					AND a.state='active' AND a.last_seen=w.sampled_at ORDER BY a.first_seen DESC LIMIT 1)
 			FROM tasks t JOIN runs r ON r.id=t.active_run_id AND r.task_id=t.id
 			LEFT JOIN watchdog_state w ON w.task_id=t.id
 			WHERE t.id>? AND t.origin_kind IN ('cluster','child_task','cluster_host_git')
@@ -139,15 +141,23 @@ func scanBoardObservation(row scanner, instance ports.InstanceID, now time.Time)
 	var changed *float64
 	var running, settled bool
 	var sample boardSample
+	var alert *string
 	err = row.Scan(&out.TaskID, &out.RunID, &out.Revision, &out.Cursor, &out.ExecutionCount, &out.WorkerStarts, &out.Stage,
 		&out.ChecksOnly, &changed, &running, &settled, &sample.run, &sample.revision, &sample.sampled, &sample.failed,
-		&sample.diffError, &sample.detail, &product, &out.Generation, &handoff)
+		&sample.diffError, &sample.detail, &product, &out.Generation, &handoff, &alert)
 	if err != nil {
 		return
 	}
 	at := boardTime(sample.sampled)
 	details, bound := sample.bound(instance, out.RunID, out.Generation, out.Revision)
 	if at != nil && bound && boardSampleCurrent(now, *at, settled) {
+		if alert != nil && running && details.StallReady && details.Execution == "quiet" &&
+			details.Interval > 0 && details.Interval <= 3600 && !sample.diffUnavailable() {
+			expires := at.Add(time.Duration(2 * details.Interval * float64(time.Second)))
+			if !now.After(expires) {
+				out.Stall = &ports.StallObservation{AlertID: *alert, ObservedAt: *at, ExpiresAt: expires}
+			}
+		}
 		if sample.diffUnavailable() && boardSampleCurrent(now, *at, false) {
 			out.DiffUnavailableAt = at
 		}

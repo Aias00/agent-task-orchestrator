@@ -103,9 +103,13 @@ func terminalNotice(t ports.TaskRecord, run ports.RunID, attempt ports.Attempt, 
 			body = fmt.Sprintf("ATO 任务 %s 的运行 %s 正在等待授权检查主机。缺少 TCP loopback 监听与连接成功的证据。请用 ato status 查看检查节点和下一步。", id, run)
 		}
 	}
+	var deliveryReason *ports.ErrorCode
+	if kind == ports.NoticeFailure && state == ports.NoticeUnsupported {
+		deliveryReason = new(ports.ErrorCode("NO_ORIGIN_DESTINATION"))
+	}
 	return &ports.Notification{
 		TaskID: t.Summary.Task.ID, Kind: kind, DedupeKey: string(kind) + ":" + id + ":" + string(run),
-		Target: t.Origin.SessionID, Body: body, Origin: t.Origin, Repository: t.Summary.Task.Repository, State: state,
+		Target: t.Origin.SessionID, Body: body, Origin: t.Origin, Repository: t.Summary.Task.Repository, State: state, Reason: deliveryReason,
 	}
 }
 

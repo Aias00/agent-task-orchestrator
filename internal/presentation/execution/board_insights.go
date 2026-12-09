@@ -38,9 +38,7 @@ func (b *BoardInsights) Add(project *ports.ProjectID, card ports.ExecutionCard) 
 	if project == nil && card.Kind == ports.StandaloneTask {
 		counts.standalone++
 	}
-	// Use the workbench inbox eligibility rule. A binding without a current,
-	// answerable occurrence and manual acceptance are both outside that view.
-	if card.DisplayPhase != ports.PhaseAwaitingAcceptance && card.AssignedToMe &&
+	if card.NeedsIntervention || card.DisplayPhase != ports.PhaseAwaitingAcceptance && card.AssignedToMe &&
 		slices.Contains(card.AllowedActions, "answer") && slices.ContainsFunc(card.Questions, func(ref ports.ExecutionQuestionRef) bool {
 		return ref.OccurrenceID != ""
 	}) {

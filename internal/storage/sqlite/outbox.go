@@ -363,6 +363,25 @@ func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parentCurr
 				return affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state='cancelled',error='PROGRESS_RUN_INACTIVE',updated_at=?,delivery_json='{}' WHERE id=? AND state='claimed'`, record.Unix(now), row.ID)
 			}
 		}
+		if row.Kind == ports.NoticeFailure && strings.HasPrefix(row.DedupeKey, "failure:"+string(row.TaskID)+":") {
+			var current bool
+			e = tx.QueryRowContext(ctx, `SELECT EXISTS(
+				SELECT 1 FROM tasks t JOIN runs r ON r.id=t.active_run_id AND r.task_id=t.id
+				JOIN notifications n ON n.id=? AND n.task_id=t.id
+				WHERE t.id=? AND t.status IN ('blocked','failed') AND NOT t.stop_requested
+				AND r.outcome=t.status AND r.error_code IS t.reason AND n.created_at>=r.settled_at
+				AND (n.dedupe_key='failure:'||t.id||':'||r.id OR n.dedupe_key=(
+					SELECT 'failure:'||e.task_id||':'||json_extract(e.detail_json,'$.fingerprint')
+					FROM events e WHERE e.task_id=t.id AND e.run_id=r.id AND e.kind IN ('worker_failure_evidence','runtime_incident')
+					AND length(json_extract(e.detail_json,'$.fingerprint'))=64 ORDER BY e.id DESC LIMIT 1)))`,
+				row.ID, row.TaskID).Scan(&current)
+			if e != nil {
+				return e
+			}
+			if !current {
+				return s.disposeNotice(ctx, tx, row, ports.NoticeCancelled, new(ports.ErrorCode("FAILURE_INACTIVE")))
+			}
+		}
 		if row.Kind == ports.NoticeQuestion {
 			var open bool
 			if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM questions q JOIN tasks t ON t.id=q.task_id
@@ -390,6 +409,19 @@ func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parentCurr
 				// The next sample can revalidate this alert. No send intent exists
 				// yet, so release the claim without consuming the dedupe key.
 				return affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state='pending',error=NULL,updated_at=?,delivery_json='{}' WHERE id=? AND state='claimed'`, record.Unix(now), row.ID)
+			}
+		}
+		if row.Kind == ports.NoticeWatchdog || row.Kind == ports.NoticeFailure && strings.HasPrefix(row.DedupeKey, "failure:"+string(row.TaskID)+":") {
+			competing, e := s.competingIntervention(ctx, tx, row)
+			if e != nil {
+				return e
+			}
+			if competing != nil {
+				var reason *ports.ErrorCode
+				if *competing == ports.NoticeCancelled {
+					reason = new(ports.ErrorCode("ORIGIN_PREFERRED"))
+				}
+				return s.disposeNotice(ctx, tx, row, *competing, reason)
 			}
 		}
 		id, e := record.ID("claim")

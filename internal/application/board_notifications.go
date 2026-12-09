@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -41,6 +42,8 @@ type BoardNotifications struct {
 	CanReadRoute    func(context.Context, ports.Caller, ports.NotificationRoute) bool
 	// PolicyCurrent detects a configuration reload during a task read.
 	PolicyCurrent func(context.Context) bool
+	DeliveryMute  func(context.Context, ports.Caller, ports.TaskID) (ports.ErrorCode, error)
+	StallCurrent  func(context.Context, *time.Time) bool
 }
 
 type BoardNoticeReceiptPage struct {
@@ -65,7 +68,7 @@ func (s BoardNotifications) Subscribe(ctx context.Context, c ports.Caller, key p
 	}
 	if !contract.ValidRequestKey(string(key)) || !contract.ValidID(string(route.Task), "task") ||
 		!contract.ValidID(string(route.Root), "task") || !ValidNotificationTarget(route.Channel, route.Target) ||
-		len(route.Events) == 0 || len(route.Events) > 6 {
+		len(route.Events) == 0 || len(route.Events) > 7 {
 		return ports.NotificationRoute{}, contract.Error(ports.ErrUsage, nil)
 	}
 	route.Owner = c.Principal
@@ -73,7 +76,7 @@ func (s BoardNotifications) Subscribe(ctx context.Context, c ports.Caller, key p
 	slices.Sort(route.Events)
 	for i, event := range route.Events {
 		switch event {
-		case ports.BoardNoticeQuestion, ports.BoardNoticeAcceptance, ports.BoardNoticeBlocked, ports.BoardNoticeCompleted, ports.BoardNoticeStopped, ports.BoardNoticeFailed:
+		case ports.BoardNoticeQuestion, ports.BoardNoticeAcceptance, ports.BoardNoticeBlocked, ports.BoardNoticeCompleted, ports.BoardNoticeStopped, ports.BoardNoticeFailed, ports.BoardNoticeStalled:
 		default:
 			return ports.NotificationRoute{}, contract.Error(ports.ErrUsage, nil)
 		}
@@ -299,7 +302,7 @@ func (s BoardNotifications) Receipt(ctx context.Context, c ports.Caller, routeID
 		return ports.BoardNotice{}, contract.Error(ports.ErrNotFound, nil)
 	}
 	if notice.State == ports.BoardNoticePending {
-		current, err := currentBoardNotice(route, card, final, notice)
+		current, err := s.currentBoardNotice(ctx, c, route, card, final, notice)
 		if err != nil {
 			return ports.BoardNotice{}, err
 		}
@@ -328,7 +331,7 @@ func (s BoardNotifications) Begin(ctx context.Context, c ports.Caller, channel p
 	if notice.State != ports.BoardNoticePending {
 		return ports.BoardNotice{}, contract.Error(ports.ErrRequestConflict, nil)
 	}
-	current, err := currentBoardNotice(route, card, final, notice)
+	current, err := s.currentBoardNotice(ctx, c, route, card, final, notice)
 	if err != nil {
 		return ports.BoardNotice{}, err
 	}
@@ -341,6 +344,8 @@ func (s BoardNotifications) Begin(ctx context.Context, c ports.Caller, channel p
 		return ports.BoardNotice{}, err
 	}
 	next.State = ports.BoardNoticeUncertain
+	next.UpdatedAt = new(time.Now().UTC())
+	next.DeliveryIssue = ""
 	if s.PolicyCurrent != nil && !s.PolicyCurrent(ctx) {
 		return ports.BoardNotice{}, contract.Error(ports.ErrStaleRequest, nil)
 	}
@@ -358,11 +363,15 @@ func (s BoardNotifications) Begin(ctx context.Context, c ports.Caller, channel p
 // channel crosses the network boundary. Reading a historical receipt alone
 // does not grant permission to send.
 func (s BoardNotifications) VerifyFeishuAttempt(ctx context.Context, c ports.Caller, routeID, id, attempt string) (ports.BoardNotice, error) {
+	return s.VerifyAttempt(ctx, c, ports.ChannelFeishu, routeID, id, attempt)
+}
+
+func (s BoardNotifications) VerifyAttempt(ctx context.Context, c ports.Caller, channel ports.NotificationChannel, routeID, id, attempt string) (ports.BoardNotice, error) {
 	route, notice, err := s.delivery(ctx, c, routeID, id)
 	if err != nil {
 		return ports.BoardNotice{}, err
 	}
-	if route.Channel != ports.ChannelFeishu || !contract.ValidID(attempt, "claim") ||
+	if route.Channel != channel || !contract.ValidID(attempt, "claim") ||
 		notice.State != ports.BoardNoticeUncertain || notice.Attempt != attempt {
 		return ports.BoardNotice{}, contract.Error(ports.ErrNotFound, nil)
 	}
@@ -370,7 +379,7 @@ func (s BoardNotifications) VerifyFeishuAttempt(ctx context.Context, c ports.Cal
 	if err != nil {
 		return ports.BoardNotice{}, err
 	}
-	current, err := currentBoardNotice(route, card, final, notice)
+	current, err := s.currentBoardNotice(ctx, c, route, card, final, notice)
 	if err != nil {
 		return ports.BoardNotice{}, err
 	}
@@ -385,6 +394,17 @@ func (s BoardNotifications) VerifyFeishuAttempt(ctx context.Context, c ports.Cal
 		return ports.BoardNotice{}, contract.Error(ports.ErrStaleRequest, nil)
 	}
 	return notice, nil
+}
+
+func (s BoardNotifications) UnavailableCodexDestination(ctx context.Context, c ports.Caller, routeID, id string) error {
+	notice, err := s.Receipt(ctx, c, routeID, id)
+	if err != nil || notice.State != ports.BoardNoticePending || notice.DeliveryIssue == "INVALID_NOTICE_TARGET" {
+		return err
+	}
+	next := notice
+	next.DeliveryIssue, next.UpdatedAt = "INVALID_NOTICE_TARGET", new(time.Now().UTC())
+	_, err = s.Store.AdvanceBoardNotice(ctx, notice, next)
+	return err
 }
 
 func (s BoardNotifications) Confirm(ctx context.Context, c ports.Caller, channel ports.NotificationChannel, routeID, id, attempt, message string) (ports.BoardNotice, error) {
@@ -420,6 +440,7 @@ func (s BoardNotifications) Confirm(ctx context.Context, c ports.Caller, channel
 	}
 	next := notice
 	next.State, next.Receipt = ports.BoardNoticeSent, message
+	next.UpdatedAt = new(time.Now().UTC())
 	if s.PolicyCurrent != nil && !s.PolicyCurrent(ctx) {
 		return ports.BoardNotice{}, contract.Error(ports.ErrStaleRequest, nil)
 	}
@@ -537,16 +558,63 @@ func (s BoardNotifications) materialize(ctx context.Context, c ports.Caller, rou
 		if err != nil {
 			return nil, err
 		}
-		if sendable && entry.State == ports.BoardNoticePending {
+		if !sendable || entry.State != ports.BoardNoticePending {
+			continue
+		}
+		delay, err := s.deliveryDelay(ctx, c, route, card, event)
+		if err != nil {
+			return nil, err
+		}
+		if delay == "" {
 			pending = append(pending, entry)
 		}
 	}
 	return pending, nil
 }
 
-func currentBoardNotice(route ports.NotificationRoute, card ports.ExecutionCard, final *ports.ExecutionCard, notice ports.BoardNotice) (bool, error) {
+func (s BoardNotifications) currentBoardNotice(ctx context.Context, c ports.Caller, route ports.NotificationRoute, card ports.ExecutionCard, final *ports.ExecutionCard, notice ports.BoardNotice) (bool, error) {
 	events, sendable, err := boardNoticeEvents(route, card, final)
-	return sendable && slices.ContainsFunc(events, func(event ports.BoardNotice) bool { return event.ID == notice.ID }), err
+	if err != nil || !sendable || !slices.ContainsFunc(events, func(event ports.BoardNotice) bool { return event.ID == notice.ID }) {
+		return false, err
+	}
+	delay, err := s.deliveryDelay(ctx, c, route, card, notice)
+	return delay == "", err
+}
+
+func (s BoardNotifications) deliveryDelay(ctx context.Context, c ports.Caller, route ports.NotificationRoute, card ports.ExecutionCard, event ports.BoardNotice) (ports.ErrorCode, error) {
+	if event.Kind == ports.BoardNoticeStalled && s.StallCurrent != nil &&
+		(card.Intervention == nil || !s.StallCurrent(ctx, card.Intervention.ObservedAt)) {
+		return "WATCHDOG_SAMPLE_STALE", nil
+	}
+	if route.Channel == ports.ChannelWorkbenchInbox {
+		return "", nil
+	}
+	intervention := event.Kind == ports.BoardNoticeBlocked || event.Kind == ports.BoardNoticeFailed || event.Kind == ports.BoardNoticeStalled
+	if s.DeliveryMute != nil && (intervention || route.Channel == ports.ChannelCodex) {
+		if reason, err := s.DeliveryMute(ctx, c, card.TaskID); reason != "" || err != nil {
+			return reason, err
+		}
+	}
+	switch event.Kind {
+	case ports.BoardNoticeBlocked, ports.BoardNoticeFailed, ports.BoardNoticeStalled:
+		if n := card.Intervention; n != nil && n.Event == event.Kind {
+			for _, d := range n.Deliveries {
+				if d.Destination != "origin_codex" {
+					continue
+				}
+				switch d.State {
+				case ports.NoticePending, ports.NoticeClaimed, ports.NoticeSent, ports.NoticeUnknown:
+					return "ORIGIN_PREFERRED", nil
+				case ports.NoticeMuted:
+					return d.Reason, nil
+				}
+				if d.Reason == "AWAITING_OBSERVER" {
+					return "ORIGIN_PREFERRED", nil
+				}
+			}
+		}
+	}
+	return "", nil
 }
 
 func boardNoticeEvents(route ports.NotificationRoute, card ports.ExecutionCard, final *ports.ExecutionCard) ([]ports.BoardNotice, bool, error) {
@@ -564,7 +632,7 @@ func boardNoticeEvents(route ports.NotificationRoute, card ports.ExecutionCard, 
 		if kind == ports.BoardNoticeAcceptance {
 			event.Path = "/workbench"
 		}
-		if occurrence != "" {
+		if occurrence != "" && kind != ports.BoardNoticeStalled {
 			params.Set("occurrence_id", occurrence)
 		}
 		event.Path += "?" + params.Encode()
@@ -593,6 +661,11 @@ func boardNoticeEvents(route ports.NotificationRoute, card ports.ExecutionCard, 
 			add(ports.BoardNoticeQuestion, question.OccurrenceID)
 		}
 	}
+	if n := card.Intervention; n != nil && n.Event == ports.BoardNoticeStalled && contract.ValidID(n.Occurrence, "alert") &&
+		card.RunID != nil && contract.ValidID(string(*card.RunID), "run") && n.TaskID == card.TaskID &&
+		pointerEqual(n.RunID, card.RunID) && pointerEqual(n.Generation, card.Generation) {
+		add(ports.BoardNoticeStalled, n.Occurrence)
+	}
 	switch card.DisplayPhase {
 	case ports.PhaseNotifying, ports.PhasePassed:
 		if card.Kind != ports.ParentTask || final != nil && final.DisplayPhase == ports.PhasePassed {
@@ -618,7 +691,7 @@ func boardNoticeEvents(route ports.NotificationRoute, card ports.ExecutionCard, 
 			binding = final.ExecutionBinding
 		}
 		revision := ""
-		if event.Kind != ports.BoardNoticeCompleted && event.Kind != ports.BoardNoticeQuestion && card.PhaseSince != nil {
+		if event.Kind != ports.BoardNoticeCompleted && event.Kind != ports.BoardNoticeQuestion && event.Kind != ports.BoardNoticeStalled && card.PhaseSince != nil {
 			revision = card.PhaseSince.UTC().String()
 		}
 		digest, err := contract.Digest([]any{route.ID, event.Kind, binding.TaskID, binding.RunID, binding.Generation, event.ProductID, event.OccurrenceID, event.Reason, revision})

@@ -93,3 +93,51 @@ test('packaged details refresh run evidence and recover from a render error', {
       await browser.close();
    }
 });
+
+test('packaged inbox opens a blocked task and shows the current delivery receipt', {
+   skip: !playwright && 'Set ATO_BOARD_PLAYWRIGHT to run the listener-free browser fixture',
+}, async () => {
+   const { chromium } = await import(pathToFileURL(playwright).href);
+   const browser = await chromium.launch({ args: process.platform === 'darwin' ? ['--single-process'] : [] });
+   try {
+      const page = await browser.newPage({ locale: 'en-GB' });
+      page.setDefaultTimeout(4_000);
+      const html = (await readFile(new URL('index.html', release), 'utf8')).replaceAll('./assets/', base + 'assets/');
+      const blocked = {
+         ...card, display_phase: 'blocked', raw_status: 'blocked', reason: 'REVIEW_CHANGES_REQUESTED',
+         assigned_to_me: true, needs_intervention: true,
+      };
+      const status = { task_id, run_id, status: 'blocked', role: 'standalone',
+         intervention_notice: { task_id, run_id, generation: null, event: 'blocked', deliveries: [
+            { destination: 'workbench', state: 'unsupported', reason: 'NO_ORIGIN_DESTINATION' },
+            { destination: 'feishu', state: 'sent', updated_at: '2026-12-02T04:00:00Z', route_id: 'b'.repeat(64) },
+         ] } };
+      await page.route(origin + '/**', (route) => {
+         const { pathname, searchParams } = new URL(route.request().url());
+         const wrap = (data) => route.fulfill({ json: { schema_version: 1, ok: true, data } });
+         if (pathname.endsWith('/execution-board')) {
+            return wrap({ groups: [{ root: blocked, members: [], summary: {} }], filters: {},
+               assigned_count: 1, snapshot_sequence: 1 });
+         }
+         if (pathname.endsWith('/evidence')) return wrap({ task_id, runs: [] });
+         if (pathname.endsWith('/trace')) return wrap({ task_id, run_id: searchParams.get('run_id'), trace_version: 1, events: [] });
+         if (pathname.endsWith('/inputs')) return wrap({ task_id, inputs: [] });
+         if (pathname.endsWith('/tasks/' + task_id) && pathname.includes('/api/')) return wrap(status);
+         if (pathname.includes('/api/')) return wrap({ task_id });
+         if (pathname.startsWith(base + 'assets/')) return route.fulfill({ path: new URL(pathname.slice(base.length), release).pathname });
+         return route.fulfill({ contentType: 'text/html', body: html });
+      });
+      await page.goto(origin + base + 'inbox');
+      await page.getByRole('button', { name: /Fixture task/ }).click();
+      await page.getByText('Intervention notice', { exact: true }).waitFor();
+      await page.getByText(/Feishu · Delivery confirmed/).waitFor();
+      await page.getByText(/Push unavailable · No origin destination/).waitFor();
+      const history = new URL(page.url());
+      history.searchParams.set('run', 'old-run');
+      await page.goto(history.href);
+      await page.getByRole('heading', { name: 'Fixture task', exact: true }).waitFor();
+      assert.equal(await page.getByText(/Delivery confirmed/).count(), 0);
+   } finally {
+      await browser.close();
+   }
+});
