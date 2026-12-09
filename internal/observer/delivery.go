@@ -41,6 +41,7 @@ func (o *Observer) dispatchOutbox(ctx context.Context, box ports.Outbox, parentA
 		o.fault(ctx, "OUTBOX_READ_FAILED")
 		return
 	}
+	slots := make(queueSlots)
 	for _, n := range rows {
 		if ctx.Err() != nil {
 			break
@@ -48,13 +49,16 @@ func (o *Observer) dispatchOutbox(ctx context.Context, box ports.Outbox, parentA
 		if n.State != ports.NoticePending && n.State != ports.NoticeClaimed {
 			continue
 		}
-		if o.deliverFrom(ctx, box, n, parentAuthority) != nil {
+		if n.Target != nil && slots[strings.ToLower(*n.Target)] {
+			continue
+		}
+		if o.deliverFrom(ctx, box, n, parentAuthority, slots) != nil {
 			o.fault(ctx, "OUTBOX_DELIVERY_UNCONFIRMED")
 		}
 	}
 }
 
-func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.Notification, parentAuthority bool) error {
+func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.Notification, parentAuthority bool, slots queueSlots) error {
 	read, cancel := context.WithTimeout(ctx, o.s.ReadTimeout)
 	defer cancel()
 	c, err := box.Claim(read, n)
@@ -152,10 +156,16 @@ func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.No
 			return o.dispose(read, box, *c, state, "WATCHDOG_ALERT_INACTIVE")
 		}
 	}
+	release, ready, err := slots.acquire(read, o.d.Sender, *n.Target)
+	if err != nil || !ready {
+		return o.release(read, box, *c, err)
+	}
+	defer release()
 	a, err := box.Begin(read, *c, witness)
 	if err != nil || a == nil {
 		return err
 	}
+	slots.attempted(o.d.Sender, *n.Target)
 	// Begin is the point of no return. Cancellation and any ambiguous result
 	// leave the durable attempt unknown and outside Pending, across restarts.
 	send, stop := context.WithTimeout(ctx, o.s.SendTimeout)

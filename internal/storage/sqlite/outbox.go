@@ -363,6 +363,22 @@ func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parentCurr
 				return affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state='cancelled',error='PROGRESS_RUN_INACTIVE',updated_at=?,delivery_json='{}' WHERE id=? AND state='claimed'`, record.Unix(now), row.ID)
 			}
 		}
+		if row.Kind == ports.NoticeCompletion || row.Kind == ports.NoticeStopped {
+			prefix := string(row.Kind) + ":" + string(row.TaskID)
+			if strings.HasPrefix(row.DedupeKey, prefix+":") || row.DedupeKey == prefix {
+				var current bool
+				e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?
+					AND status=? AND ?=?||COALESCE(':'||active_run_id, ''))`,
+					row.TaskID, map[ports.NoticeKind]string{ports.NoticeCompletion: "completed", ports.NoticeStopped: "stopped"}[row.Kind],
+					row.DedupeKey, prefix).Scan(&current)
+				if e != nil {
+					return e
+				}
+				if !current {
+					return s.disposeNotice(ctx, tx, row, ports.NoticeCancelled, new(ports.ErrorCode("TERMINAL_NOTICE_INACTIVE")))
+				}
+			}
+		}
 		if row.Kind == ports.NoticeFailure && strings.HasPrefix(row.DedupeKey, "failure:"+string(row.TaskID)+":") {
 			var current bool
 			e = tx.QueryRowContext(ctx, `SELECT EXISTS(

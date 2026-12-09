@@ -1,0 +1,37 @@
+package observer
+
+import (
+	"context"
+	"strings"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+)
+
+// A slot spans the native queue check and send. A nil lease means the target
+// already has queued input. Do not begin a durable send in either failure case.
+type queueSlotSender interface {
+	AcquireQueueSlot(context.Context, string) (ports.FileLease, error)
+}
+
+// Remember occupied destinations only for this pass. Stale notices cancelled by
+// Begin do not use a slot, so a current notice can still be delivered this pass.
+type queueSlots map[string]bool
+
+func (slots queueSlots) acquire(ctx context.Context, sender ports.NoticeSender, target string) (release func(), ready bool, err error) {
+	gate, ok := sender.(queueSlotSender)
+	if !ok {
+		return func() {}, true, nil
+	}
+	lease, err := gate.AcquireQueueSlot(ctx, target)
+	if err != nil || lease == nil {
+		slots[strings.ToLower(target)] = true
+		return nil, false, err
+	}
+	return func() { _ = lease.Release() }, true, nil
+}
+
+func (slots queueSlots) attempted(sender ports.NoticeSender, target string) {
+	if _, ok := sender.(queueSlotSender); ok {
+		slots[strings.ToLower(target)] = true
+	}
+}
