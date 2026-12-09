@@ -14,8 +14,9 @@ import (
 type handoffLedger struct {
 	ports.TaskRows
 	ports.LocalRunTx
-	events []ports.Event
-	runs   []ports.RunRecord
+	events  []ports.Event
+	runs    []ports.RunRecord
+	answers []ports.Question
 }
 
 func (l *handoffLedger) Runs(context.Context, ports.TaskID) ([]ports.RunRecord, error) {
@@ -50,7 +51,62 @@ type handoffInputs struct {
 }
 
 func (l *handoffLedger) Questions(context.Context, *ports.TaskID, *string) ([]ports.Question, error) {
-	return nil, nil
+	return l.answers, nil
+}
+
+type materialHostLedger struct {
+	*handoffLedger
+	ports.HostCheckHandoffTx
+	handoff ports.HostCheckHandoff
+}
+
+func (l materialHostLedger) ReadHostCheckHandoff(context.Context, ports.HostCheckHandoffRef) (ports.HostCheckHandoff, error) {
+	return l.handoff, nil
+}
+
+func TestMaterialRecordsSectionBytes(t *testing.T) {
+	const fixtureText = "合成提示材料🙂"
+	binding := ports.RunBinding{Task: ports.TaskBinding{ID: "fixture-task", Kind: ports.StandaloneTask}, RunID: "fixture-run", Attempt: 1}
+	ledger := &handoffLedger{answers: []ports.Question{{TaskID: binding.Task.ID, Text: "Fixture question?", Answer: new(fixtureText)}}}
+	ledger.append(binding, "task_input_snapshot", nil)
+	ref := ledger.events[0].Ref
+	input := ports.InputRecord{ID: "fixture-input", Revision: 1, Text: fixtureText, Digest: contract.SHA256([]byte(fixtureText))}
+	host := materialHostLedger{handoffLedger: ledger, handoff: ports.HostCheckHandoff{
+		Continuation: &ports.HostCheckContinuation{Run: binding.RunID, Assessment: &ports.HostCheckAssessment{}},
+		Input:        &ports.HostCheckInput{InputID: input.ID, Revision: input.Revision},
+		Receipt:      &ports.HostCheckReceipt{Event: ref, Digest: input.Digest},
+	}}
+	x := execution{engine: &Executor{Codec: contract.Codec{}, Rows: host, Runs: ledger}, binding: binding,
+		prep: ports.RunPreparation{Kind: ports.RunResume}, task: ports.TaskRecord{Spec: materialTestSpec(t, fixtureText)},
+		inputs:     ports.InputSnapshot{Revision: 1, Ref: &ref, Digest: input.Digest, Records: []ports.InputRecord{input}},
+		dependency: &dependencyReceipt{Ref: ref, Doc: ports.JSONDocument(`{"note":"` + fixtureText + `"}`), Digest: input.Digest}}
+	prompt, intent, err := x.material(t.Context(), fixtureText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headings := map[string]string{
+		"worker_contract": "Frozen worker contract:", "dependency_manifest": "Frozen dependency manifest.",
+		"answered_questions": "Answers to prior questions.", "input_snapshot": "Frozen task input revision ",
+		"host_check_receipt": "Reconcile the host receipt", "worker_handoff": "ATO handoff.",
+		"prior_feedback": "Prior feedback.", "handoff_delta": "Changes since the previous worker dispatch.",
+	}
+	for _, item := range intent.Assembly.Items {
+		heading := headings[item.Kind]
+		_, body, found := strings.Cut(prompt, heading)
+		section, _, terminated := strings.Cut(body, "\n\n")
+		want := len(heading) + len(section) + len("\n\n")
+		if heading == "" || !found || !terminated || !item.Included || item.Bytes == nil || *item.Bytes != want {
+			t.Fatalf("incorrect section byte count for %s: %+v, want %d", item.Kind, item, want)
+		}
+		delete(headings, item.Kind)
+	}
+	if len(headings) != 0 {
+		t.Fatalf("missing assembly sections: %v", headings)
+	}
+	raw, err := json.Marshal(intent.Assembly)
+	if err != nil || strings.Count(string(raw), `"bytes":`) != 8 || strings.Contains(string(raw), fixtureText) {
+		t.Fatalf("assembly should contain byte counts and metadata: %s (%v)", raw, err)
+	}
 }
 
 func (handoffInputs) StoredInputs(context.Context, ports.TaskID) ([]ports.InputRecord, error) {
@@ -319,9 +375,20 @@ func TestInitialRepairMemberHandoffFitsRemainingMaterialBudget(t *testing.T) {
 				items[item.Kind] = item
 			}
 			for _, kind := range []string{"worker_handoff", "handoff_delta"} {
-				if item := items[kind]; item.Required || item.Included || item.Reason != "context_budget_exceeded" {
+				if item := items[kind]; item.Required || item.Included || item.Bytes != nil || item.Reason != "context_budget_exceeded" {
 					t.Fatalf("omission of %s missing from assembly: %+v", kind, item)
 				}
+			}
+			const notice = "Changes since the previous worker dispatch omitted due to the context budget.\n\n"
+			x.task.Spec = materialTestSpec(t, "fixture"+strings.Repeat("x", promptLimit-len(ordinary)-len(notice)))
+			prompt, intent, err = x.material(t.Context(), "")
+			if err != nil || len(prompt) != promptLimit || !strings.HasSuffix(prompt, notice+workerOutputInstruction) {
+				t.Fatalf("prompt with handoff notice: bytes=%d err=%v", len(prompt), err)
+			}
+			item := intent.Assembly.Items[len(intent.Assembly.Items)-1]
+			if item.Kind != "handoff_delta" || item.Included || item.Reason != "context_budget_exceeded" ||
+				item.Bytes == nil || *item.Bytes != len(notice) {
+				t.Fatalf("handoff notice bytes: %+v", item)
 			}
 			x.prep.Kind = ports.RunResume
 			if _, _, err := x.material(t.Context(), ""); codeOf(err, "") != "WORKER_CONTEXT_TOO_LARGE" {
