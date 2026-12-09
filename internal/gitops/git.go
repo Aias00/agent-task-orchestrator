@@ -126,7 +126,7 @@ func gitLimit(ctx context.Context, root string, env []string, input []byte, limi
 }
 
 func gitCommand(ctx context.Context, root string, env []string, args ...string) *exec.Cmd {
-	prefix := []string{"-C", root, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false", "-c", "protocol.allow=never", "-c", "core.pager=cat"}
+	prefix := []string{"-C", root, "-c", "safe.directory=" + root, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false", "-c", "protocol.allow=never", "-c", "core.pager=cat"}
 	cmd := exec.CommandContext(ctx, "/usr/bin/git", append(prefix, args...)...)
 	if env == nil {
 		env = gitEnvironment

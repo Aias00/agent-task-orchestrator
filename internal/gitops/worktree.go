@@ -97,6 +97,15 @@ func verifyRoot(ctx context.Context, root string, repoKey ports.RepoKey) error {
 	return nil
 }
 
+// VerifyRepository checks that the authorized repository root and Git common
+// directory still match before a keyed submission reserves a journal row.
+func (r *Repository) VerifyRepository(ctx context.Context, repo ports.Repository) error {
+	if !filepath.IsAbs(repo.Root) || !filepath.IsAbs(string(repo.Key)) {
+		return failure(ports.ErrBindingChanged, "invalid task worktree binding")
+	}
+	return verifyRoot(ctx, repo.Root, repo.Key)
+}
+
 func (r *Repository) Create(ctx context.Context, task ports.TaskBinding, spec ports.FrozenSpec) (ports.Worktree, error) {
 	id := taskID(task)
 	wt, _, err := r.expectedWorktree(task, spec.Base)

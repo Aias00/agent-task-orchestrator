@@ -40,7 +40,7 @@ func (w *cappedOutput) Write(p []byte) (int, error) {
 func bundleGit(ctx context.Context, root string, input []byte, limit int, args ...string) ([]byte, error) {
 	c, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	options := []string{"-C", root, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false",
+	options := []string{"-C", root, "-c", "safe.directory=" + root, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false",
 		"-c", "protocol.allow=never", "-c", "gc.auto=0", "-c", "maintenance.auto=false"}
 	cmd := exec.CommandContext(c, "/usr/bin/git", append(options, args...)...)
 	// A Git subprocess can inherit the pipes after its parent is canceled.

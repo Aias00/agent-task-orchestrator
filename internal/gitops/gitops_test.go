@@ -510,3 +510,34 @@ func TestAcceptanceVersionDiffReadsPinnedTrees(t *testing.T) {
 		t.Fatalf("comparison did not use the exact trees: %+v (%v)", diff, err)
 	}
 }
+
+func TestGitCommandScopesSafeDirectoryToRoot(t *testing.T) {
+	root := "/mnt/e/example/repo"
+	cmd := gitCommand(t.Context(), root, nil, "rev-parse", "--show-toplevel")
+	if !slices.Contains(cmd.Args, "safe.directory="+root) {
+		t.Fatalf("expected scoped safe.directory=%s in args: %v", root, cmd.Args)
+	}
+	if slices.Contains(cmd.Args, "safe.directory=*") {
+		t.Fatalf("wildcard safe.directory must not be used: %v", cmd.Args)
+	}
+	if !slices.Contains(cmd.Env, "GIT_CONFIG_GLOBAL=/dev/null") || !slices.Contains(cmd.Env, "GIT_CONFIG_NOSYSTEM=1") {
+		t.Fatalf("expected isolated git environment: %v", cmd.Env)
+	}
+}
+
+func TestVerifyRepositoryValidAndBindingMismatch(t *testing.T) {
+	repo, _, spec := syntheticRepository(t, false)
+	if err := repo.VerifyRepository(t.Context(), spec.Repo); err != nil {
+		t.Fatalf("VerifyRepository valid repo: %v", err)
+	}
+	mismatch := spec.Repo
+	mismatch.Key = ports.RepoKey(filepath.Join(spec.Repo.Root, "other.git"))
+	err := repo.VerifyRepository(t.Context(), mismatch)
+	if err == nil {
+		t.Fatal("expected VerifyRepository to reject mismatched RepoKey")
+	}
+	apiErr, ok := err.(*ports.APIError)
+	if !ok || apiErr.Code != ports.ErrBindingChanged {
+		t.Fatalf("expected ErrBindingChanged, got %T %v", err, err)
+	}
+}
