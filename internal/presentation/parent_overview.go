@@ -27,6 +27,7 @@ type ParentOverview struct {
 	Personal            *ParentPersonalActions       `json:"personal_actions,omitempty"`
 	Activity            *ports.ParentActivitySummary `json:"activity,omitempty"`
 	RequirementCoverage []ports.RequirementCoverage  `json:"requirement_coverage,omitempty"`
+	DependencyIndex     *ParentDependencyIndex       `json:"dependency_index,omitempty"`
 }
 
 type OverviewMemberStatus struct {
@@ -45,6 +46,13 @@ type MemberOverview struct {
 	Responsible       string                   `json:"responsible,omitempty"`
 	NextStep          string                   `json:"next_step,omitempty"`
 	NextActions       []OverviewAction         `json:"next_actions"`
+	Generation        ports.Generation         `json:"generation"`
+	RunID             *ports.RunID             `json:"run_id,omitempty"`
+	ProductID         *ports.ProductID         `json:"product_id,omitempty"`
+	Commit            ports.GitOID             `json:"commit,omitempty"`
+	RegistrationGap   string                   `json:"registration_gap,omitempty"`
+	DependsOn         []DependencyEdge         `json:"depends_on,omitempty"`
+	DependedBy        []DependencyEdge         `json:"depended_by,omitempty"`
 }
 
 type OverviewAction struct {
@@ -75,11 +83,17 @@ func OverviewAt(parent ports.ParentSnapshot, allowed func(ports.ActionHint) bool
 			members[child.Task.ChildName] = overviewIdentity(child)
 		}
 	}
+	index := parentDependencyIndex(parent)
+	if len(index) > 0 {
+		out.DependencyIndex = &index
+	}
 	for _, child := range parent.Children {
 		if child.Task.Kind == ports.FinalTask || child.Task.ID == parent.Final.Task.ID {
 			continue
 		}
 		row := memberOverview(parent, child, definitions[child.Task.ChildName], members, allowed)
+		edges := index[child.Task.ID]
+		row.DependsOn, row.DependedBy = edges.DependsOn, edges.DependedBy
 		out.Children = append(out.Children, row)
 		out.Counts[row.Category]++
 	}
@@ -102,6 +116,13 @@ func memberOverview(parent ports.ParentSnapshot, child ports.ChildSnapshot, def 
 		OverviewMemberStatus: overviewIdentity(child), WaitingFor: []OverviewMemberStatus{}, NextActions: []OverviewAction{},
 		Reason:            checkpointCode(stringField(child.Document, "error")),
 		DescendantCleanup: descendantCleanup(child),
+		Generation:        child.Generation,
+		RunID:             child.RunID,
+	}
+	if product := checkpointProduct(child); product != nil {
+		row.ProductID, row.Commit = &product.ProductID, product.Commit
+	} else if waitingForRegistration(child) {
+		row.RegistrationGap = waitingParentRegistration
 	}
 	if !parent.Stop && slices.Contains([]string{"pending", "queued", "retry_pending", "reserved", "preparing"}, child.State) {
 		// Older checkpoints may not carry blocked_by. Frozen dependencies

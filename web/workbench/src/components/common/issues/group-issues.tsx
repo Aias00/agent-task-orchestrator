@@ -54,12 +54,13 @@ export function IssueGridList({ issues, onPeek, actionLink, parentSummaries, sel
    );
 }
 
-export function GroupIssues({ column, name, issues, children, ...props }: Parameters<typeof IssueGridList>[0] & {
-   column: Column; name: string; children?: React.ReactNode;
+export function GroupIssues({ column, name, issues, count = issues.length, control, children, ...props }: Parameters<typeof IssueGridList>[0] & {
+   column: Column; name: string; count?: number; control?: React.ReactNode; children?: React.ReactNode;
 }) {
    return (
       <section aria-label={name} className="flex h-full w-64 shrink-0 flex-col overflow-hidden rounded-md">
-         <GroupHeader column={column} name={name} count={issues.length}>{children}</GroupHeader>
+         <GroupHeader column={column} name={name} count={count}>{children}</GroupHeader>
+         {control}
          <IssueGridList issues={issues} {...props} />
       </section>
    );

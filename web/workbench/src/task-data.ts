@@ -39,6 +39,8 @@ interface StatusData {
    reason?: string;
    child_key?: string;
    execution_node_id?: string;
+   explanation?: { responsible?: string; evidence?: ObservationEvidence };
+   next_step?: string;
    generation?: number;
    run_id?: string;
    active_run?: RunRef;
@@ -47,6 +49,44 @@ interface StatusData {
    execution_evidence?: { run_id: string; handoff?: ExecutionHandoff };
    input?: InputProgress;
    verification_ledger?: VerificationLedger;
+}
+
+interface ObservationEvidence {
+   source?: string;
+   at?: number | string | null;
+}
+
+export interface DependencyEdge {
+   task_id?: string;
+   child_key: string;
+   status: string;
+   satisfied: boolean;
+   gap?: string;
+   deliverables?: string[];
+}
+
+interface MemberDependencies {
+   depends_on?: DependencyEdge[];
+   depended_by?: DependencyEdge[];
+}
+
+interface CheckpointMember extends MemberDependencies {
+   task_id?: string;
+   status: string;
+   generation: number;
+   run_id?: string;
+   product_id?: string;
+   commit?: string;
+   registration_gap?: string;
+}
+
+interface ParentOverview {
+   task_id: string;
+   source?: string;
+   updated_at?: number | string | null;
+   children?: CheckpointMember[];
+   final_acceptance?: CheckpointMember | null;
+   dependency_index?: Record<string, MemberDependencies>;
 }
 
 interface DependencyPin extends ProductBinding {
@@ -165,6 +205,8 @@ export interface TaskDetail {
    inputProgress?: InputProgress;
    verification?: VerificationDisposition;
    parentLane?: Lane;
+   checkpoint?: { member: CheckpointMember; edges?: MemberDependencies; evidence: ObservationEvidence };
+   statusEvidence?: ObservationEvidence;
    unavailable: MessageKey[];
 }
 
@@ -175,6 +217,26 @@ async function optional<T>(promise: Promise<T>, field: MessageKey, unavailable: 
       if (!(error instanceof BoardRequestError) || error.status === 401 || error.status === 403) throw error;
       unavailable.push(field);
    }
+}
+
+async function readCheckpoint(data: WorkbenchData, card: Card, signal: AbortSignal): Promise<TaskDetail['checkpoint']> {
+   const root = { root_task_id: card.root_task_id, task_id: card.root_task_id };
+   let overview: ParentOverview;
+   try {
+      overview = await data.readTaskData<ParentOverview>(root, '', { overview: 'true' }, signal);
+   } catch (error) {
+      // Reading a member does not grant access to its parent overview.
+      if (!(error instanceof BoardRequestError) || error.status === 401) throw error;
+      return;
+   }
+   const member = card.kind === 'final' ? overview.final_acceptance :
+      overview.children?.find(({ task_id }) => task_id === card.task_id);
+   if (member?.task_id !== card.task_id || member.generation !== card.generation ||
+       (member.run_id ?? null) !== (card.run_id ?? null)) return;
+   const indexed = overview.dependency_index && Object.hasOwn(overview.dependency_index, card.task_id);
+   const edges = indexed ? overview.dependency_index?.[card.task_id] :
+      member.depends_on || member.depended_by ? member : undefined;
+   return { member, edges, evidence: { source: overview.source, at: overview.updated_at } };
 }
 
 export async function readTimeline(data: WorkbenchData, target: Target, run: string, signal: AbortSignal, cursor?: string) {
@@ -268,6 +330,8 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
       kind: status.role === 'final_acceptance' ? 'final' : status.role === 'child' || status.role === 'parent' ? status.role : 'standalone',
       display_phase: projected?.display_phase ?? 'unknown',
       raw_status: status.status, reason: projected?.reason || status.reason,
+      responsible: projected?.responsible || status.explanation?.responsible,
+      next_step: projected?.next_step || status.next_step,
       node: projected?.node || status.execution_node_id, generation: status.generation, run_id: run,
    };
    // Peek uses the run shown on the board, which may differ from the authority
@@ -292,16 +356,18 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
    const inspectRun = !preview && card.kind !== 'parent' && Boolean(selectedRun);
    const selectedCurrent = Boolean(selectedRun && selectedRun === run);
    const inspectQuestions = (!target.run_id || selectedCurrent) && canAppearInInbox(card);
-   const [manifest, usage, check, timeline, questions] = await Promise.all([
+   const [manifest, usage, check, timeline, questions, checkpoint] = await Promise.all([
       inspectManifest ? optional(data.readTaskData<ManifestData>(target, '/evidence', { section: 'manifest' }, signal), 'handoffEvidence', unavailable) : undefined,
       inspectRun ? optional(readUsage(data, target, signal), 'tokenUsage', unavailable) : undefined,
       selectedCurrent ? optional(data.readTaskData<HostCheck>(target, '/evidence', { section: 'checks' }, signal), 'hostChecks', unavailable) : undefined,
       inspectRun && selectedRun ? optional(readTimeline(data, target, selectedRun, signal), 'trace', unavailable) : undefined,
       inspectQuestions ? optional(readQuestions(data, target, card, signal), 'questionDetails', unavailable) : undefined,
+      member && !preview ? readCheckpoint(data, card, signal) : undefined,
    ]);
    const pins = (manifest && matchesCurrent(card, manifest.run_id, manifest.generation)) ? manifest : undefined;
    const receipt = pins?.registered_receipt;
-   const registeredReceipt = receipt?.task_id === card.task_id && receipt.product_id === card.product_id &&
+   const registeredReceipt = receipt?.task_id === card.task_id && receipt.product_id &&
+      (!card.product_id || receipt.product_id === card.product_id) &&
       matchesCurrent(card, receipt.run_id, receipt.generation) ? receipt : undefined;
    const checks = check?.check_id && matchesCurrent(card, check.run_id, check.generation) &&
       (!card.product_id || card.product_id === check.product_id) ? check : undefined;
@@ -317,7 +383,8 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
    return {
       card, selectedRun, runs: [...runs.values()], usage: selectedUsage?.runs?.find((row) => row.run_id === selectedRun),
       priceEstimate: selectedRun ? selectedUsage?.price_estimates?.[selectedRun] : undefined,
-      nextUsageCursor: usage?.next_cursor, timeline, checks, registeredReceipt, questions, unavailable,
+      nextUsageCursor: usage?.next_cursor, timeline, checks, registeredReceipt, questions, checkpoint,
+      statusEvidence: status.explanation?.evidence, unavailable,
       dependencies: handoffs(card.dependencies ?? [], [...card.waiting_for ?? [], ...card.reconciliation?.affected_dependencies ?? []],
          pins?.manifest?.dependencies ?? []),
       inputDigest: pins?.input_sha256,

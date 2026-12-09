@@ -1,7 +1,7 @@
 import { errorNotice, notice, type Notice } from '@/locale';
 import { useLocale } from '@/locale-provider';
 import { useEffect, useRef, useState } from 'react';
-import { BoardRequestError, type WorkbenchData } from '@/board-data';
+import { BoardRequestError, isIssueConflict, type WorkbenchData } from '@/board-data';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -23,14 +23,14 @@ export function PlannedHandoffs({ rows, outputs = [] }: { rows: PlannedHandoff[]
    </>;
 }
 
-function PreviewForm({ data }: { data: WorkbenchData }) {
+function PreviewForm({ data, refresh }: { data: WorkbenchData; refresh: () => void }) {
    const { t, formatList, formatNotice } = useLocale();
    const [spec, setSpec] = useState('');
    const [repo, setRepo] = useState('');
    const [node, setNode] = useState('');
    const [busy, setBusy] = useState(false);
    const [result, setResult] = useState<ValidationPreview>();
-   const [message, setMessage] = useState<{ notice: Notice; diagnostic?: string }>();
+   const [message, setMessage] = useState<{ notice: Notice; diagnostic?: string; conflict?: boolean }>();
    const pending = useRef<AbortController>(null);
    useEffect(() => () => pending.current?.abort(), []);
 
@@ -53,10 +53,14 @@ function PreviewForm({ data }: { data: WorkbenchData }) {
          const preview = await data.validateSpec(parsed, repo.trim(), node.trim(), controller.signal);
          if (!controller.signal.aborted) setResult(preview);
       } catch (error) {
-         if (!controller.signal.aborted) setMessage({
-            notice: errorNotice(error, 'preflightFailed'),
+         if (controller.signal.aborted) return;
+         const conflict = isIssueConflict(error);
+         setMessage({
+            conflict,
+            notice: conflict ? notice('reviewPreflightConflict') : errorNotice(error, 'preflightFailed'),
             diagnostic: error instanceof BoardRequestError ? [error.serverMessage, error.code].filter(Boolean).join(' · ') : undefined,
          });
+         if (conflict) refresh();
       } finally {
          if (!controller.signal.aborted) {
             pending.current = null;
@@ -76,8 +80,13 @@ function PreviewForm({ data }: { data: WorkbenchData }) {
          <textarea className="mt-1 w-full rounded border bg-background p-2 font-mono" rows={5} required value={spec}
             disabled={busy} onChange={(event) => { setSpec(event.target.value); setResult(undefined); }} />
       </label>
-      <Button type="submit" variant="outline" size="xs" disabled={busy}>{busy ? t('checkingSpec') : t('validateAndPreview')}</Button>
-      {message && <p role="status" className="text-xs">{[formatNotice(message.notice), message.diagnostic].filter(Boolean).join(' · ')}</p>}
+      <Button type="submit" variant="outline" size="xs" disabled={busy}>
+         {t(busy ? 'checkingSpec' : message?.conflict ? 'confirmPreflightAgain' : 'validateAndPreview')}
+      </Button>
+      {message && <p role={message.conflict ? 'alert' : 'status'}
+         className={message.conflict ? 'rounded border border-amber-500/50 p-2 text-xs' : 'text-xs'}>
+         {[formatNotice(message.notice), message.diagnostic].filter(Boolean).join(' · ')}
+      </p>}
       {result && <section className="space-y-2 text-xs">
          <h3 className="font-medium">{result.valid ? t('specValid') : t('specInvalid')}</h3>
          {result.dependency_graph && <>
@@ -91,12 +100,12 @@ function PreviewForm({ data }: { data: WorkbenchData }) {
    </form>;
 }
 
-export function Preflight({ data }: { data: WorkbenchData }) {
+export function Preflight({ data, refresh }: { data: WorkbenchData; refresh: () => void }) {
    const { t } = useLocale();
    return <Popover>
       <PopoverTrigger asChild><Button size="xs" variant="outline">{t('dispatchPreflight')}</Button></PopoverTrigger>
       <PopoverContent align="end" className="max-h-[75vh] w-[min(26rem,92vw)] overflow-auto">
-         <PreviewForm data={data} />
+         <PreviewForm data={data} refresh={refresh} />
       </PopoverContent>
    </Popover>;
 }

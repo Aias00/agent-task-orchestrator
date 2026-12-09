@@ -50,3 +50,28 @@ func TestParentOverviewCheckpointDependencies(t *testing.T) {
 		t.Fatalf("dependency wait overrode the parent STOP: %+v", stopping)
 	}
 }
+
+func TestParentOverviewDependenciesSurviveTerminalStates(t *testing.T) {
+	run := ports.RunID("run-provider")
+	for _, state := range []ports.TaskState{"failed", "stopped", "completed"} {
+		t.Run(string(state), func(t *testing.T) {
+			parent := ports.ParentSnapshot{
+				Status: state, Stop: state == "stopped",
+				Definition: ports.ParentDefinition{Children: []ports.ChildDefinition{
+					{Name: "provider"}, {Name: "consumer", DependsOn: []string{"provider"}},
+				}},
+				Children: []ports.ChildSnapshot{
+					{Task: ports.TaskBinding{ID: "task-provider", ChildName: "provider"}, RunID: &run, State: "completed"},
+					{Task: ports.TaskBinding{ID: "task-consumer", ChildName: "consumer"}, State: "stopped"},
+				},
+			}
+			overview := Overview(parent, nil)
+			provider, consumer := overview.Children[0], overview.Children[1]
+			if overview.DependencyIndex == nil || len((*overview.DependencyIndex)["task-provider"].DependedBy) != 1 ||
+				len(provider.DependedBy) != 1 || len(consumer.DependsOn) != 1 ||
+				provider.RegistrationGap != waitingParentRegistration || consumer.DependsOn[0].Gap != waitingParentRegistration {
+				t.Fatalf("terminal overview lost its dependency graph: %+v", overview)
+			}
+		})
+	}
+}

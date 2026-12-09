@@ -1,11 +1,23 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { boardColumn, temporalSorts, visibleGroups } from '../src/board-model.ts';
-import { displayPage } from '../src/display-model.ts';
+import { displayPage, endedColumn, ENDED_COLUMN_COLLAPSE_THRESHOLD } from '../src/display-model.ts';
 import {
    defaultBrowserDisplay, displayCollection, displayStorageKey, namedDisplay, readDisplays, writeDisplays,
 } from '../src/display-preferences.ts';
 import { openSavedView, saveView } from '../src/insights-data.ts';
+
+test('ended column folds only overflow and keeps the first ten in display order', () => {
+   assert.equal(ENDED_COLUMN_COLLAPSE_THRESHOLD, 10);
+   const cards = Array.from({ length: 13 }, (_, index) => ({ task_id: 'ended-' + index }));
+   for (const count of [0, 1, 10]) {
+      const items = cards.slice(0, count);
+      assert.deepEqual(endedColumn(items, false), { visible: items, overflow: 0 });
+   }
+   assert.deepEqual(endedColumn(cards, false), { visible: cards.slice(0, 10), overflow: 3 });
+   assert.deepEqual(endedColumn(cards, true), { visible: cards, overflow: 3 });
+   assert.deepEqual(endedColumn(cards, false).visible, cards.slice(0, 10));
+});
 
 test('display storage restores browser settings, fills older defaults and tolerates unavailable storage', () => {
    const storage = new Map();

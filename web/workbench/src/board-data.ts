@@ -55,6 +55,15 @@ export function isAccessDenied(error: unknown) {
    return error instanceof BoardRequestError && [401, 403, 404].includes(error.status);
 }
 
+const issueConflictCodes = new Set([
+   'CONFLICT', 'ISSUE_CONFLICT', 'STALE_REQUEST', 'DECISION_CONFLICT', 'PRODUCT_CHANGED',
+   'IDEMPOTENCY_CONFLICT', 'BINDING_CHANGED', 'STOPPED',
+]);
+
+export function isIssueConflict(error: unknown) {
+   return error instanceof BoardRequestError && (error.status === 409 || issueConflictCodes.has(error.code ?? ''));
+}
+
 export function canKeepPreviousPage(error: unknown) {
    return !(error instanceof BoardRequestError && [400, 401, 403, 404, 409].includes(error.status));
 }

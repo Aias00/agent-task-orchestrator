@@ -1,4 +1,3 @@
-import { executionNextStep } from '@/execution-labels';
 import { useLocale } from '@/locale-provider';
 import { useState } from 'react';
 import { ArrowUpRight, Link2 } from 'lucide-react';
@@ -7,7 +6,7 @@ import type { WorkbenchData } from '@/board-data';
 import type { TaskDetail } from '@/task-data';
 import { RunEvidence } from './run-evidence';
 import { Button } from '@/components/ui/button';
-import { ContentBlocks } from './content-blocks';
+import { FourQuestions } from './four-questions';
 import { IssuePropertiesPanel } from './issue-properties-panel';
 import { Assignment, ParentAssignments } from './assignment';
 import { PlannedHandoffs } from './preflight';
@@ -125,9 +124,7 @@ export default function IssueDetails({ detail, data, target, linkFor, onDenied, 
          <article aria-label={t('taskDetailBody')} className="min-w-0 lg:h-full lg:flex-1 lg:overflow-y-auto">
             <div className="mx-auto max-w-3xl px-4 py-6 sm:px-8 sm:py-10">
                {card && <h1 className="break-words text-3xl font-semibold leading-tight text-balance">{card.title}</h1>}
-               {card?.next_step && <div className="mt-6">
-                  <ContentBlocks blocks={[{ type: 'paragraph', text: executionNextStep(card.next_step, t) }]} />
-               </div>}
+               {detail && <FourQuestions detail={detail} linkFor={linkFor} />}
                {originalTaskHref && <div className="mt-6 flex items-center gap-3 text-muted-foreground">
                   <Button size="xs" variant="outline" asChild>
                      <a href={originalTaskHref}><ArrowUpRight aria-hidden="true" />{t('viewOriginalTask')}</a>

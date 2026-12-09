@@ -2,6 +2,16 @@ import { isTemporalSort, type Card, type Lane } from './board-model.ts';
 import type { BrowserDisplay } from './display-preferences.ts';
 import { cardOrder } from './insights-data.ts';
 
+export const ENDED_COLUMN_COLLAPSE_THRESHOLD = 10;
+
+export function endedColumn<T>(items: T[], expanded: boolean) {
+   const overflow = Math.max(0, items.length - ENDED_COLUMN_COLLAPSE_THRESHOLD);
+   return {
+      visible: overflow && !expanded ? items.slice(0, ENDED_COLUMN_COLLAPSE_THRESHOLD) : items,
+      overflow,
+   };
+}
+
 interface DisplaySection {
    key: string | null;
    lane?: Lane;

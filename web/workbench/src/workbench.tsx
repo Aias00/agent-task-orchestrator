@@ -252,7 +252,7 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
                   aria-controls={insightsVisible ? insightsPanelID : undefined} onClick={() => setInsightsOpen(!insightsOpen)}>
                   <BarChart3 aria-hidden="true" className="size-4" />
                </Button>}
-               utility={validate && data && view !== 'inbox' && <Preflight data={data} />}>
+               utility={validate && data && view !== 'inbox' && <Preflight data={data} refresh={refresh} />}>
                {target && <div className="w-full border-b px-3 py-2 sm:px-6">
                   <Button size="xs" variant="ghost" asChild>
                      <a href={browseHref}><ArrowLeft className="size-3.5" />{t('backToView', { view: title })}</a>

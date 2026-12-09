@@ -7,7 +7,7 @@ import { responsibleLabel } from '@/board-data';
 import { boardColumn, boardColumns, phaseInfo, sameTask, type Card, type Gap, type Lane, type Option } from '@/board-model';
 import { Button } from '@/components/ui/button';
 import type { BrowserDisplay } from '@/display-preferences';
-import { displayPage } from '@/display-model';
+import { displayPage, endedColumn } from '@/display-model';
 import { GroupHeader, GroupIssues, IssueGridList, type ActionLink } from './group-issues';
 import { PhaseBadge, type IssueProps } from './issue-grid';
 import { IssueLine } from './issue-line';
@@ -57,6 +57,7 @@ export function GroupedIssuesView({ groups, projects, display, selectedPhase, in
 }) {
    const { t, locale, formatNotice } = useLocale();
    const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+   const [endedExpanded, setEndedExpanded] = useState(false);
    const { group_by, layout } = display;
    const board = layout === 'board';
    const flat = group_by === 'none';
@@ -64,6 +65,15 @@ export function GroupedIssuesView({ groups, projects, display, selectedPhase, in
    const columns = boardColumns.map(([column, name]) => ({
       column, name: t(name), issues: shown.filter((card) => boardColumn(card) === column),
    }));
+   const endedCards = (flat ? shown : sections.flatMap(({ lane, cards }) =>
+      !inbox && lane?.kind === 'parent' && collapsed.has(lane.root_task_id) ? [] : cards))
+      .filter((card) => boardColumn(card) === 'ended');
+   const ended = endedColumn(endedCards, endedExpanded);
+   const visibleEnded = new Set(ended.visible.map(({ task_id }) => task_id));
+   const endedToggle = ended.overflow > 0 && <Button type="button" size="xs" variant="ghost"
+      aria-expanded={endedExpanded} onClick={() => setEndedExpanded((expanded) => !expanded)}>
+      {t(endedExpanded ? 'collapseEnded' : 'expandEnded', { count: ended.overflow })}
+   </Button>;
    const passed = shown.filter((card) => card.display_phase === 'passed').length;
    const stopped = shown.filter((card) => card.display_phase === 'stopped').length;
    const outsideColumns = (cards: Card[]) => cards.filter((card) =>
@@ -123,7 +133,8 @@ export function GroupedIssuesView({ groups, projects, display, selectedPhase, in
             <BoardSelection>{(selected) => (
                <div className="flex h-full min-w-max gap-3 px-2 py-2">
                   {columns.map(({ column, name, issues }) => (
-                     <GroupIssues key={column} column={column} name={name} issues={issues}
+                     <GroupIssues key={column} column={column} name={name} count={issues.length}
+                        issues={column === 'ended' ? ended.visible : issues} control={column === 'ended' && endedToggle}
                         onPeek={onPeek} actionLink={cardAction} display={display} parentSummaries={parentSummaries} selected={selected}>
                         {column === 'ended' && endedCounts}
                      </GroupIssues>
@@ -163,6 +174,7 @@ export function GroupedIssuesView({ groups, projects, display, selectedPhase, in
                      <GroupHeader column={column} name={name} count={issues.length}>
                         {column === 'ended' && endedCounts}
                      </GroupHeader>
+                     {column === 'ended' && endedToggle}
                   </div>)}
                </div>
             )}
@@ -180,7 +192,8 @@ export function GroupedIssuesView({ groups, projects, display, selectedPhase, in
                         {renderLines(outsideColumns(cards))}
                         {cards.some(boardColumn) && <div className="flex gap-3 px-2">
                            {boardColumns.map(([column]) => <div className="w-64 shrink-0" key={column}>
-                              <IssueGridList issues={cards.filter((card) => boardColumn(card) === column)}
+                              <IssueGridList issues={cards.filter((card) => boardColumn(card) === column &&
+                                 (column !== 'ended' || visibleEnded.has(card.task_id)))}
                                  onPeek={onPeek} actionLink={cardAction} display={display} parentSummaries={parentSummaries} />
                            </div>)}
                         </div>}

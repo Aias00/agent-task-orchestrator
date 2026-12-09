@@ -9,12 +9,13 @@ import * as boardData from '../src/board-data.ts';
 import * as boardModel from '../src/board-model.ts';
 import * as locale from '../src/locale.ts';
 import * as taskData from '../src/task-data.ts';
+import { fourQuestions } from '../src/four-questions-model.ts';
 
 const require = createRequire(import.meta.url);
 const Button = () => null;
 const ActivityFeed = () => null;
 const stub = () => null;
-const localeContext = { t: (key) => key, formatNumber: String };
+const localeContext = { t: (key) => key, formatNumber: String, formatNotice: (message) => message.key };
 const target = { task_id: 'task-fixture', root_task_id: 'task-fixture' };
 const linkFor = ({ run_id }) => '#' + run_id;
 
@@ -33,6 +34,7 @@ function loadDetail(name, imports) {
       '@/components/ui/button': { Button },
       './preflight': { PlannedHandoffs: stub },
       './content-blocks': { ContentBlocks: stub },
+      './four-questions': { FourQuestions: stub },
       './usage-details': { EffectiveUsage: stub },
       ...imports,
    };
@@ -41,17 +43,37 @@ function loadDetail(name, imports) {
    return exports;
 }
 
-function mount(Component) {
+function mount(Component, runEffects = false) {
    const state = [];
+   const effects = [];
    let index = 0;
    function useState(initial) {
       const slot = index++;
-      if (!(slot in state)) state[slot] = initial;
-      return [state[slot], (value) => { state[slot] = value; }];
+      if (!(slot in state)) state[slot] = typeof initial === 'function' ? initial() : initial;
+      return [state[slot], (value) => { state[slot] = typeof value === 'function' ? value(state[slot]) : value; }];
    }
-   const hooks = { useState, useRef: (initial) => useState({ current: initial })[0], useEffect: stub, useLayoutEffect: stub };
+   function useEffect(effect, dependencies) {
+      if (!runEffects) return;
+      const slot = index++;
+      const previous = effects[slot];
+      if (previous && dependencies?.every((value, i) => Object.is(value, previous.dependencies?.[i]))) return;
+      effects[slot] = { dependencies, run: () => {
+         previous?.cleanup?.();
+         effects[slot].cleanup = effect();
+         effects[slot].run = undefined;
+      } };
+   }
+   const hooks = {
+      useState, useRef: (initial) => useState({ current: initial })[0],
+      useCallback: (callback) => callback, useEffect, useLayoutEffect: stub,
+   };
    const render = Component(hooks);
-   return (props) => { index = 0; return render(props); };
+   return (props) => {
+      index = 0;
+      const tree = render(props);
+      for (const effect of effects) effect?.run?.();
+      return tree;
+   };
 }
 
 function find(node, type, predicate = () => true) {
@@ -65,6 +87,177 @@ function button(tree, message) {
    assert.ok(element, `Expected button ${message}`);
    return element.props;
 }
+
+test('detail summary attributes checkpoint waits, authorized dependents and registered products', () => {
+   const run = 'run-fixture';
+   const gap = 'waiting_parent_checkpoint_registration';
+   const consumer = { task_id: 'task-consumer', child_key: 'consumer', status: 'pending', satisfied: false };
+   const evidence = { source: 'parent_checkpoint', at: 123 };
+   const member = { ...target, generation: 2, status: 'completed', run_id: run, registration_gap: gap };
+   const detail = {
+      card: { ...target, kind: 'child', run_id: run, raw_status: 'completed', responsible: 'parent_scheduler' },
+      checkpoint: { member, edges: { depended_by: [consumer, { ...consumer, task_id: undefined, child_key: 'hidden' }] }, evidence },
+      selectedRun: run,
+   };
+   const summary = fourQuestions(detail, locale.translator('en'));
+   assert.deepEqual(summary.map(({ question }) => question),
+      ['questionHandling', 'questionWaitingOn', 'questionWaitingOnThis', 'questionDelivered']);
+   assert.equal(summary[0].values[0].text, 'Parent scheduler');
+   assert.equal(summary[1].values[0].text, 'Waiting for parent checkpoint registration');
+   assert.equal(summary[1].at, 123);
+   assert.deepEqual(summary[2].values, [{ text: 'consumer', taskId: 'task-consumer' }]);
+   assert.equal(summary[2].source, 'parent_checkpoint');
+   assert.equal(fourQuestions(detail, locale.translator('zh-CN'))[1].values[0].text, '等待父任务登记产物');
+
+   const upstream = { ...consumer, task_id: 'task-provider', child_key: 'provider', gap };
+   const pending = { ...detail, card: { ...detail.card, raw_status: 'pending', waiting_for: [{ upstream_task_id: upstream.task_id }] },
+      checkpoint: { ...detail.checkpoint, member: { ...member, registration_gap: undefined }, edges: { depends_on: [upstream] } } };
+   assert.equal(fourQuestions(pending, locale.translator('en'))[1].values[0].text,
+      'provider · Waiting for parent checkpoint registration');
+   assert.equal(fourQuestions({ ...detail, checkpoint: undefined }, locale.translator('en'))[2].values[0].text, 'Unknown');
+   const candidate = fourQuestions({ ...detail, checkpoint: undefined, card: {
+      ...detail.card, display_phase: 'awaiting_parent_receipt', product_id: 'candidate',
+      next_step: 'Wait for the parent to record the current product',
+   } }, locale.translator('en'));
+   assert.equal(candidate[1].values[0].text, 'Waiting for parent checkpoint registration');
+   assert.match(candidate[3].values[0].text, /^Candidate next step/);
+
+   const registered = { ...detail, checkpoint: { ...detail.checkpoint, edges: {}, member: {
+      ...member, registration_gap: undefined, product_id: 'product-fixture', commit: 'abc123',
+   } } };
+   const after = fourQuestions(registered, locale.translator('en'));
+   assert.equal(after[2].values[0].text, 'None');
+   assert.deepEqual(after[3].values.map(({ text }) => text), ['Registered product product-fixture', 'Commit abc123', 'Run run-fixture']);
+   const historical = fourQuestions({ ...registered, selectedRun: 'old-run' }, locale.translator('en'));
+   assert.equal(historical[3].values[0].text, 'Unknown');
+});
+
+function mountAnswer(question) {
+   return mount((hooks) => {
+      const react = { ...hooks, useEffect: stub, useRef: () => ({ current: null }), useState: () => [[], stub] };
+      const { TaskActions } = loadDetail('task-actions', { react });
+      const tree = TaskActions({ detail: { questions: [question] }, actions: true, target });
+      const answer = find(tree, 'div', ({ children }) => isValidElement(children) && children.type.name === 'Answer').props.children;
+      Object.assign(react, hooks);
+      return (props) => answer.type({ ...answer.props, ...props });
+   }, true);
+}
+
+test('answer conflicts keep drafts through refresh and require an explicit new submission', async () => {
+   const question = { id: 'question', occurrenceId: 'occurrence', text: 'Current question' };
+   for (const code of [undefined, 'CONFLICT', 'ISSUE_CONFLICT', 'STALE_REQUEST', 'DECISION_CONFLICT']) {
+      const render = mountAnswer(question);
+      const sends = [];
+      let refreshes = 0;
+      let receiptReads = 0;
+      const alreadyRecorded = code === 'DECISION_CONFLICT';
+      const props = { current: question, target, refresh: () => { refreshes++; }, onDenied: assert.fail, data: {
+         async answer(_target, _question, text, key) {
+            sends.push({ text, key });
+            if (sends.length === 1) throw new boardData.BoardRequestError(409, code);
+            return { receipt_id: 'new-receipt' };
+         },
+         async readDecision() {
+            receiptReads++;
+            if (alreadyRecorded) return { receipt_id: 'existing-receipt' };
+            throw new boardData.BoardRequestError(404);
+         },
+      } };
+      const event = { preventDefault: stub };
+      find(render(props), 'textarea').props.onChange({ target: { value: 'Draft to keep' } });
+      await find(render(props), 'form').props.onSubmit(event);
+      assert.equal(refreshes, 1);
+      const duringRefresh = render({ ...props, current: undefined });
+      assert.equal(find(duringRefresh, 'textarea').props.value, 'Draft to keep');
+      assert.equal(find(duringRefresh, 'textarea').props.readOnly, true);
+      assert.equal(find(duringRefresh, 'p', ({ role }) => role === 'alert').props.children, 'reviewConflict');
+      await setImmediate();
+      const refreshed = render(props);
+      assert.equal(receiptReads, 1);
+      assert.equal(sends.length, 1);
+      assert.equal(button(refreshed, 'confirmAgain').disabled, alreadyRecorded);
+      if (alreadyRecorded) {
+         await find(refreshed, 'form').props.onSubmit(event);
+         assert.equal(sends.length, 1);
+      } else {
+         await find(refreshed, 'form').props.onSubmit(event);
+         assert.equal(sends[1].text, 'Draft to keep');
+         assert.notEqual(sends[1].key, sends[0].key);
+      }
+   }
+});
+
+test('preflight conflict preserves all inputs and only validates again on confirmation', async () => {
+   const PopoverContent = () => null;
+   const Input = () => null;
+   const calls = [];
+   let refreshes = 0;
+   const props = { refresh: () => { refreshes++; }, data: { async validateSpec(spec, repo, node) {
+      calls.push({ spec, repo, node });
+      if (calls.length === 1) throw new boardData.BoardRequestError(409, 'ISSUE_CONFLICT');
+      return { valid: true };
+   } } };
+   const render = mount((react) => {
+      const { Preflight } = loadDetail('preflight', { react,
+         '@/components/ui/input': { Input },
+         '@/components/ui/popover': { Popover: stub, PopoverContent, PopoverTrigger: stub },
+      });
+      const preview = find(Preflight(props), PopoverContent).props.children;
+      return () => preview.type(preview.props);
+   });
+   const form = render();
+   find(form, 'label', ({ children }) => children[0] === 'repoAlias').props.children[1].props.onChange({ target: { value: 'repo' } });
+   find(form, 'label', ({ children }) => children[0] === 'clusterExecutionNode').props.children[1].props.onChange({ target: { value: 'host' } });
+   find(form, 'textarea').props.onChange({ target: { value: '{"goal":"fixture"}' } });
+   render().props.onSubmit({ preventDefault: stub });
+   await setImmediate();
+   const conflicted = render();
+   assert.equal(find(conflicted, 'p', ({ role }) => role === 'alert').props.children, 'reviewPreflightConflict · ISSUE_CONFLICT');
+   assert.equal(find(conflicted, 'textarea').props.value, '{"goal":"fixture"}');
+   assert.equal(refreshes, 1);
+   assert.deepEqual(calls, [{ spec: { goal: 'fixture' }, repo: 'repo', node: 'host' }]);
+   assert.ok(button(conflicted, 'confirmPreflightAgain'));
+   conflicted.props.onSubmit({ preventDefault: stub });
+   await setImmediate();
+   assert.deepEqual(calls, [calls[0], calls[0]]);
+});
+
+test('input submission conflict refreshes revisions and retains the draft', async () => {
+   const sends = [];
+   let reads = 0;
+   const props = {
+      card: { ...target, display_phase: 'running', allowed_actions: ['input_add'] }, actions: true,
+      refresh: assert.fail, onDenied: assert.fail,
+      data: {
+         async readInputs() { return { stored_revision: ++reads, inputs: [] }; },
+         async addInput(_target, body, key) {
+            sends.push({ body, key });
+            if (sends.length === 1) throw new boardData.BoardRequestError(409, 'STALE_REQUEST');
+            return { Revision: 3 };
+         },
+      },
+   };
+   const render = mount((react) => {
+      const { Assignment } = loadDetail('assignment', { react, '@/use-board': {}, '../issue-grid': {} });
+      const input = Assignment(props).props.children[1];
+      return () => input.type(input.props);
+   }, true);
+   render();
+   await setImmediate();
+   find(render(), 'textarea').props.onChange({ target: { value: 'Supplemental draft' } });
+   find(render(), 'form').props.onSubmit({ preventDefault: stub });
+   await setImmediate();
+   assert.equal(find(render(), 'p', ({ role }) => role === 'alert').props.children, 'reviewConflict');
+   assert.equal(find(render(), 'textarea').props.value, 'Supplemental draft');
+   await setImmediate();
+   assert.equal(sends.length, 1);
+   assert.equal(reads, 2);
+   assert.equal(button(render(), 'confirmAgain').disabled, false);
+   find(render(), 'form').props.onSubmit({ preventDefault: stub });
+   await setImmediate();
+   assert.deepEqual(sends[1].body, sends[0].body);
+   assert.notEqual(sends[1].key, sends[0].key);
+});
 
 test('parent detail binds continuation requests and pagination state to the current sort', () => {
    const calls = [];

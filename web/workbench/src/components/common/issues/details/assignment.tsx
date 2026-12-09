@@ -1,7 +1,7 @@
 import { errorNotice, notice, type Notice } from '@/locale';
 import { useLocale } from '@/locale-provider';
 import { useEffect, useRef, useState } from 'react';
-import { BoardRequestError, responsibleLabel, type WorkbenchData } from '@/board-data';
+import { BoardRequestError, isIssueConflict, responsibleLabel, type WorkbenchData } from '@/board-data';
 import { phaseInfo, type Card, type Lane, type Target, type TemporalSort } from '@/board-model';
 import { Button } from '@/components/ui/button';
 import type { FrozenInstructions, InputPage, InputProgress } from '@/insights-data';
@@ -56,6 +56,7 @@ function InputRevisions({ data, target, progress, selectedRevision, writable, re
    const [message, setMessage] = useState<Notice>();
    const lifetime = useRef<AbortController>(null);
    const request = useRef<{ body: string; key: string }>(null);
+   const [conflict, setConflict] = useState(false);
 
    useEffect(() => {
       const controller = new AbortController();
@@ -74,9 +75,12 @@ function InputRevisions({ data, target, progress, selectedRevision, writable, re
       return () => controller.abort();
    }, [data, target.root_task_id, target.task_id, trail, onDenied]);
 
+   const amended = new Set(page?.inputs.flatMap((row) => [row.withdraw_input_id, row.supersedes_input_id]));
+   const canSubmit = writable && page && (!amend || !amended.has(amend.id)) &&
+      (amend?.kind === 'withdraw' || text.trim());
    async function submit() {
       const signal = lifetime.current?.signal;
-      if (!signal || busy || !writable || amend?.kind !== 'withdraw' && !text.trim()) return;
+      if (!signal || busy || !canSubmit) return;
       if (amend?.kind === 'withdraw' && !window.confirm(t('confirmWithdraw', { id: amend.id }))) return;
       const body = amend?.kind === 'withdraw' ? { withdraw_input_id: amend.id }
          : { text, ...(amend && { supersedes_input_id: amend.id }) };
@@ -89,6 +93,7 @@ function InputRevisions({ data, target, progress, selectedRevision, writable, re
          const record = await data.addInput(target, body, request.current.key, signal);
          if (signal.aborted) return;
          request.current = null;
+         setConflict(false);
          setText('');
          setAmend(undefined);
          revision = record.Revision;
@@ -100,6 +105,10 @@ function InputRevisions({ data, target, progress, selectedRevision, writable, re
          if (signal.aborted) return;
          if (revision != null) {
             setMessage(notice('storedRevisionRefreshFailed', { revision: String(revision) }));
+         } else if (isIssueConflict(error)) {
+            request.current = null;
+            setConflict(true);
+            setTrail([]);
          } else {
             setMessage(errorNotice(error, 'submitInputFailed'));
          }
@@ -114,11 +123,10 @@ function InputRevisions({ data, target, progress, selectedRevision, writable, re
       [t('inputPrepared'), progress?.prepared_revision], [t('inputOffered'), progress?.native_offered_revision],
       [t('inputAcknowledged'), progress?.native_ack_revision], [t('inputConsumed'), progress?.consumed_revision], [t('inputCovered'), progress?.covered_revision],
    ] as const;
-   const amended = new Set(page?.inputs.flatMap((row) => [row.withdraw_input_id, row.supersedes_input_id]));
    return <section className="space-y-2">
       <div className="flex items-center gap-2">
          <h3 className="font-medium">{t('inputRevisions')}</h3>
-         <Button size="xs" variant="ghost" disabled={busy} onClick={refresh}>{t('refreshTask')}</Button>
+         <Button size="xs" variant="ghost" disabled={busy} onClick={conflict ? () => setTrail([]) : refresh}>{t('refreshTask')}</Button>
       </div>
       <dl className="flex flex-wrap gap-3 text-xs">
          {revisions.map(([label, revision]) => <div key={label}><dt className="inline text-muted-foreground">{label} </dt><dd className="inline">{revision ?? t('unknown')}</dd></div>)}
@@ -140,13 +148,14 @@ function InputRevisions({ data, target, progress, selectedRevision, writable, re
          <Button size="xs" variant="outline" disabled={busy || page?.next_cursor == null}
             onClick={() => { if (page?.next_cursor != null) setTrail([...trail, page.next_cursor]); }}>{t('nextPage')}</Button>
       </nav>}
-      {writable && page && <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+      {conflict && <p role="alert" className="rounded border border-amber-500/50 p-2 text-sm">{t('reviewConflict')}</p>}
+      {writable && (page || conflict) && <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
          {amend && <p className="break-all text-xs">{t(amend.kind === 'withdraw' ? 'withdrawInput' : 'replaceInput', { id: amend.id })}</p>}
          {amend?.kind !== 'withdraw' && <textarea aria-label={t('supplementalInput')} placeholder={t('supplementalInput')} className="w-full rounded border bg-background p-2 text-sm"
             rows={3} maxLength={8192} value={text} disabled={busy} onChange={(event) => setText(event.target.value)} />}
          <div className="flex gap-2">
-            <Button size="xs" variant="outline" type="submit" disabled={busy || amend?.kind !== 'withdraw' && !text.trim()}>
-               {amend?.kind === 'withdraw' ? t('submitWithdrawal') : amend?.kind === 'replace' ? t('saveReplacement') : t('appendInput')}
+            <Button size="xs" variant="outline" type="submit" disabled={busy || !canSubmit}>
+               {t(conflict ? 'confirmAgain' : amend?.kind === 'withdraw' ? 'submitWithdrawal' : amend?.kind === 'replace' ? 'saveReplacement' : 'appendInput')}
             </Button>
             {amend && <Button size="xs" variant="ghost" type="button" disabled={busy} onClick={() => { setAmend(undefined); setText(''); }}>{t('cancelRevision')}</Button>}
          </div>

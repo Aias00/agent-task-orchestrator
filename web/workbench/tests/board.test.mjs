@@ -187,6 +187,11 @@ function mockRead(overrides = {}) {
       status: { task_id: child, role: 'child', parent_task_id: root, generation: 2, status: 'running', active_run: { run_id: run },
          execution_evidence: { run_id: run, handoff: { status: 'prepared', selected_revision: 0, dispatch_event_id: 10 } } },
       manifest, checks,
+      overview: {
+         task_id: root, source: 'parent_checkpoint', updated_at: 100,
+         children: [{ task_id: child, generation: 2, run_id: run, status: 'running' }],
+         dependency_index: { [child]: { depended_by: [{ task_id: 'authorized-consumer', child_key: 'consumer', status: 'pending', satisfied: false }] } },
+      },
       run_usage: { task_id: child, runs: [usage, { run_id: oldRun, input_tokens: 8 }], next_cursor: 20 },
       trace: timeline,
       inbox: { task_id: root, requests: [
@@ -201,10 +206,10 @@ function mockRead(overrides = {}) {
    const data = createHTTPData(api, async (href, request) => {
       const url = new URL(href, origin);
       const segment = url.pathname.split('/').at(-1);
-      const key = segment === 'execution-board' ? 'board' : segment === root ? 'status'
+      const key = segment === 'execution-board' ? 'board' : segment === root ? url.searchParams.has('overview') ? 'overview' : 'status'
          : segment === 'evidence' ? url.searchParams.get('section') : segment;
       calls.push({ key, url, request });
-      if (!['board', 'status'].includes(key)) assert.equal(url.searchParams.get('child_task_id'), child);
+      if (!['board', 'status', 'overview'].includes(key)) assert.equal(url.searchParams.get('child_task_id'), child);
       assert.ok(replies[key], 'unexpected request ' + url.href);
       return replies[key] instanceof Response ? replies[key] : envelope(replies[key]);
    });
@@ -225,6 +230,8 @@ test('targeted member reads keep planned inputs, authorized pins, usage and chec
    assert.equal(detail.usage.native_cost, 0);
    assert.equal(detail.executionHandoff.dispatch_event_id, 10);
    assert.equal(detail.registeredReceipt.receipt_id, 'receipt-parent');
+   assert.equal(detail.checkpoint.edges.depended_by[0].task_id, 'authorized-consumer');
+   assert.equal(calls.find(({ key }) => key === 'overview').url.searchParams.has('child_task_id'), false);
    assert.equal(detail.checks.result.diagnostics[0].code, 'CHECK_FAILED');
    assert.deepEqual(detail.questions, [{ id: question.question_id, occurrenceId: question.occurrence_id, text: 'current question' }]);
    assert.equal(detail.timeline.events[0].evidence_ref.event_id, detail.checks.result.event_id);
@@ -248,8 +255,18 @@ test('historical run deep links keep filters and never use current-check or curr
    assert.equal(detail.questions, undefined);
    assert.equal(detail.executionHandoff, undefined);
    assert.equal(detail.dependencies[0].pin, undefined);
-   assert.deepEqual(calls.map(({ key }) => key), ['board', 'status', 'run_usage', 'trace']);
-   assert.equal(calls.at(-1).url.searchParams.get('run_id'), oldRun);
+   assert.deepEqual(calls.map(({ key }) => key), ['board', 'status', 'run_usage', 'trace', 'overview']);
+   assert.equal(calls.find(({ key }) => key === 'trace').url.searchParams.get('run_id'), oldRun);
+});
+
+test('member details discard denied and mismatched parent dependency data', async () => {
+   const denied = mockRead({ overview: new Response(null, { status: 403 }) });
+   assert.equal((await readTask(denied.data, target, signal)).checkpoint, undefined);
+   const mismatched = mockRead({ overview: {
+      task_id: root, children: [{ task_id: child, generation: 1, run_id: run }],
+      dependency_index: { [child]: { depended_by: [{ task_id: 'stale-consumer' }] } },
+   } });
+   assert.equal((await readTask(mismatched.data, target, signal)).checkpoint, undefined);
 });
 
 test('a revoked task, mismatched trace or stale result cannot be displayed', async () => {

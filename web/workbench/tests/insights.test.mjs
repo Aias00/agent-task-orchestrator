@@ -146,6 +146,7 @@ test('failure attribution and prices come from run-bound Go records; sample tota
       estimated_cost: 0.1, estimated_currency: 'EUR' };
    const { client, calls } = fixture(({ url }) => {
       if (url.pathname.endsWith('/execution-board')) return wrap(board);
+      if (url.searchParams.has('overview')) return wrap({ task_id: parent.task_id });
       if (url.pathname.endsWith('/trace')) return wrap({ task_id: member.task_id, trace_version: 1,
          run_id: url.searchParams.get('run_id'), events: [] });
       switch (url.searchParams.get('section')) {
