@@ -67,6 +67,14 @@ pending intents across exit. Eligibility uses the recorded Codex origin,
 current parent owner and grants, control epoch, generation and STOP state.
 An ambiguous handoff stays `unknown` and remains visible in the parent status.
 
+A Codex queue receipt confirms that a message entered the thread queue. Before
+sending another notification, ATO checks `thread/queue/list` through Codex
+app-server. While input is queued, task notifications stay pending in ATO and
+the Observer checks the thread again after 30 seconds. A queue read failure
+also leaves the notification pending. A custom `codex_queue_bin` must target
+the same local queue as the Codex CLI used for the check (`ATO_CODEX_BIN` or
+`codex` on PATH).
+
 DSH parent exceptions are available to the original registered MCP controller
 as soon as its authority commits the checkpoint. They stay readable across MCP
 disconnects and Observer outages. The DSH controller can use a recurring

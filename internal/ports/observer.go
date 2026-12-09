@@ -121,6 +121,9 @@ type NotificationPolicy struct {
 	Sender           CapabilityDiagnostic
 }
 
+// QueueOccupied is a pre-send delay. The notification is still pending.
+const QueueOccupied ErrorCode = "CODEX_QUEUE_OCCUPIED"
+
 const WatchdogStalled = "EXECUTION_STALLED"
 
 // InterventionNotice binds delivery evidence to one current task occurrence.

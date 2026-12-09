@@ -42,6 +42,14 @@ func (o *Observer) dispatchOutbox(ctx context.Context, box ports.Outbox, parentA
 		return
 	}
 	slots := make(queueSlots)
+	now := time.Now()
+	for _, n := range rows {
+		if n.State == ports.NoticePending && n.Target != nil && n.Reason != nil && *n.Reason == ports.QueueOccupied {
+			if age := now.Sub(n.UpdatedAt); age >= 0 && age < 30*time.Second {
+				slots[strings.ToLower(*n.Target)] = true
+			}
+		}
+	}
 	for _, n := range rows {
 		if ctx.Err() != nil {
 			break
@@ -157,8 +165,12 @@ func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.No
 		}
 	}
 	release, ready, err := slots.acquire(read, o.d.Sender, *n.Target)
-	if err != nil || !ready {
+	if err != nil {
 		return o.release(read, box, *c, err)
+	}
+	if !ready {
+		_, err := box.DisposeBeforeSend(read, *c, ports.NoticePending, new(ports.QueueOccupied))
+		return err
 	}
 	defer release()
 	a, err := box.Begin(read, *c, witness)

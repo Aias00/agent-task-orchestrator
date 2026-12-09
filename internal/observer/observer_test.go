@@ -68,12 +68,12 @@ func (m *memoryOutbox) Finish(_ context.Context, a ports.NoticeAttempt, r ports.
 	return true, nil
 }
 
-func (m *memoryOutbox) DisposeBeforeSend(_ context.Context, _ ports.NoticeClaim, state ports.NoticeState, _ *ports.ErrorCode) (bool, error) {
+func (m *memoryOutbox) DisposeBeforeSend(_ context.Context, _ ports.NoticeClaim, state ports.NoticeState, reason *ports.ErrorCode) (bool, error) {
 	m.chain = append(m.chain, "dispose")
 	if m.row.State != ports.NoticeClaimed {
 		return false, nil
 	}
-	m.row.State = state
+	m.row.State, m.row.Reason, m.row.UpdatedAt = state, reason, time.Now()
 	return true, nil
 }
 
@@ -497,35 +497,13 @@ func (q *occupiedQueue) Send(_ context.Context, a ports.NoticeAttempt) (*ports.Q
 	return &ports.QueueReceipt{AttemptID: a.AttemptID, Binding: a.Binding, Target: target, MessageID: "33333333-3333-4333-8333-333333333333"}, nil
 }
 
-type multipleOutbox struct {
-	*memoryOutbox
-	rows []*memoryOutbox
-}
-
-func (m *multipleOutbox) Pending(ctx context.Context) (out []ports.Notification, err error) {
-	for _, b := range m.rows {
-		rows, _ := b.Pending(ctx)
-		out = append(out, rows...)
-	}
-	return
-}
-func (m *multipleOutbox) Claim(ctx context.Context, n ports.Notification) (*ports.NoticeClaim, error) {
-	for _, b := range m.rows {
-		if b.row.ID == n.ID {
-			m.memoryOutbox = b
-			return b.Claim(ctx, n)
-		}
-	}
-	return nil, nil
-}
-
 func TestBusyQueueDrainsOnlyCurrentNotices(t *testing.T) {
 	q := &occupiedQueue{occupied: map[string]bool{session: true}}
-	box := &multipleOutbox{}
+	box := &observerMultiOutbox{}
 	for i, target := range []string{session, session, session, message} {
 		n := ports.Notification{ID: ports.NoticeID(string(rune('a' + i))), TaskID: "task", Target: &target,
 			State: ports.NoticePending, Kind: ports.NoticeCompletion, Origin: ports.SubmissionOrigin{Kind: "codex", SessionID: &target}}
-		box.rows = append(box.rows, &memoryOutbox{row: n, closed: i == 0})
+		box.boxes = append(box.boxes, &memoryOutbox{row: n, closed: i == 0})
 	}
 	o := Observer{d: Dependencies{Outbox: box, Sender: q, Policy: func(context.Context, *ports.RepoKey) (ports.NotificationPolicy, error) {
 		return ports.NotificationPolicy{Enabled: true}, nil
@@ -533,23 +511,24 @@ func TestBusyQueueDrainsOnlyCurrentNotices(t *testing.T) {
 	for range 3 {
 		o.dispatch(t.Context())
 	}
-	if q.probes != 4 || box.rows[3].row.State != ports.NoticeSent || box.rows[1].row.State != ports.NoticePending || q.leased {
-		t.Fatalf("busy target interfered with dispatch: probes %d, rows %v", q.probes, box.rows)
+	if q.probes != 2 || box.boxes[3].row.State != ports.NoticeSent || box.boxes[1].row.State != ports.NoticePending || q.leased {
+		t.Fatalf("busy target interfered with dispatch: probes %d, rows %v", q.probes, box.boxes)
 	}
+	box.boxes[0].row.UpdatedAt = time.Now().Add(-time.Minute)
 	delete(q.occupied, session)
 	q.failed = true
 	o.dispatch(t.Context())
-	if box.rows[0].row.State != ports.NoticePending {
+	if box.boxes[0].row.State != ports.NoticePending {
 		t.Fatal("probe failure crossed Begin")
 	}
 	q.failed = false
 	o.dispatch(t.Context())
-	if box.rows[0].row.State != ports.NoticeCancelled || box.rows[1].row.State != ports.NoticeSent || box.rows[2].row.State != ports.NoticePending {
+	if box.boxes[0].row.State != ports.NoticeCancelled || box.boxes[1].row.State != ports.NoticeSent || box.boxes[2].row.State != ports.NoticePending {
 		t.Fatal("queue becoming available did not revalidate the old notice and send one current notice")
 	}
 	delete(q.occupied, session)
 	o.dispatch(t.Context())
-	if box.rows[2].row.State != ports.NoticeSent || q.leased {
+	if box.boxes[2].row.State != ports.NoticeSent || q.leased {
 		t.Fatal("second current notice lost")
 	}
 }

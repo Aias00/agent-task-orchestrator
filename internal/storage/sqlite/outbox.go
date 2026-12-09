@@ -366,10 +366,14 @@ func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parentCurr
 		if row.Kind == ports.NoticeCompletion || row.Kind == ports.NoticeStopped {
 			prefix := string(row.Kind) + ":" + string(row.TaskID)
 			if strings.HasPrefix(row.DedupeKey, prefix+":") || row.DedupeKey == prefix {
+				state := "completed"
+				if row.Kind == ports.NoticeStopped {
+					state = "stopped"
+				}
 				var current bool
 				e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?
 					AND status=? AND ?=?||COALESCE(':'||active_run_id, ''))`,
-					row.TaskID, map[ports.NoticeKind]string{ports.NoticeCompletion: "completed", ports.NoticeStopped: "stopped"}[row.Kind],
+					row.TaskID, state,
 					row.DedupeKey, prefix).Scan(&current)
 				if e != nil {
 					return e
@@ -542,6 +546,11 @@ func (s *Local) disposeNotice(ctx context.Context, tx *sql.Tx, row *noticeRow, s
 	if err := affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state=?,error=?,updated_at=?,delivery_json='{}' WHERE id=? AND state=?`,
 		state, reason, record.Now(), row.ID, row.State); err != nil {
 		return err
+	}
+	// A busy thread can remain unattended for days. The pending row records
+	// the retry time without appending a task event on every probe.
+	if state == ports.NoticePending && reason != nil && *reason == ports.QueueOccupied {
+		return nil
 	}
 	_, err := s.event(ctx, tx, row.TaskID, nil, "notification_disposed", map[string]any{"notice_id": row.ID, "state": state})
 	return err

@@ -443,6 +443,9 @@ func (o ParentOutbox) Claim(ctx context.Context, n ports.Notification) (out *por
 }
 
 func (n *ParentNotification) setState(state ports.NoticeState, now time.Time) {
+	if n.Notice.Reason != nil && *n.Notice.Reason == ports.QueueOccupied {
+		n.Notice.Reason = nil
+	}
 	n.Notice.State, n.Notice.UpdatedAt = state, now
 	n.Token, n.Expires = "", time.Time{}
 	if state != ports.NoticePending && state != ports.NoticeClaimed {
