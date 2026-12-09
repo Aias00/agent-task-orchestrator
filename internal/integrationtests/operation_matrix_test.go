@@ -554,6 +554,9 @@ func TestOperationMatrixParentReceipts(t *testing.T) {
 func TestOperationMatrixClusterAuthority(t *testing.T) {
 	clusterOps := catalog.NetworkOperations(ports.ClusterAuthority)
 	routes := catalog.RoutesFor(clusterOps)
+	node := ports.NodeBinding{Cluster: "fixture", Node: "east", Instance: "instance-east"}
+	data := newActionItemsMemory(t, node.Cluster, map[ports.NodeBinding][]ports.Repository{node: {{Alias: "demo"}}})
+	data.insert(taskOne, node.Node, "demo", "completed", nil)
 	for _, tc := range []struct {
 		operation ports.Operation
 		path      string
@@ -580,7 +583,7 @@ func TestOperationMatrixClusterAuthority(t *testing.T) {
 			if !slices.Contains(routes, catalog.Route{Method: http.MethodPost, Path: "/api/v1/tasks/{task_id}/" + tc.path, Operation: tc.operation}) {
 				t.Fatalf("missing cluster REST route for %s", tc.operation)
 			}
-			typed := cluster.Service{Auth: cluster.Grants{Principals: map[ports.PrincipalID]cluster.PrincipalGrant{
+			typed := cluster.Service{Auth: cluster.Grants{Authority: data.authority, Principals: map[ports.PrincipalID]cluster.PrincipalGrant{
 				"reader": {Scopes: map[ports.Scope]bool{ports.ScopeRead: true}},
 			}}}
 			caller := ports.Caller{Authority: ports.ClusterAuthority, Principal: "reader", Origin: ports.OriginREST}
@@ -595,7 +598,7 @@ func TestOperationMatrixClusterAuthority(t *testing.T) {
 			case ports.OpSetReviewer:
 				_, err = typed.SetReviewer(f.ctx, caller, ports.ReviewerRequest{TaskID: taskOne})
 			}
-			requireCode(t, err, ports.ErrForbidden)
+			requireCode(t, err, ports.ErrNotFound)
 			reader := auth.Principal{Name: "reader", Token: fixturePrincipalToken, Authority: ports.ClusterAuthority,
 				Scopes: map[ports.Scope]bool{ports.ScopeRead: true}}
 			gw := &gateway.Gateway{Backend: gateway.Backend{Commands: typed, Authorizer: typed.Auth}}
@@ -609,7 +612,7 @@ func TestOperationMatrixClusterAuthority(t *testing.T) {
 				req.Header.Set("Authorization", "Bearer "+reader.Token)
 				return replyFrom(t, h, req)
 			}
-			requireReply(t, post(ports.ClusterAuthority), ports.ErrForbidden)
+			requireReply(t, post(ports.ClusterAuthority), ports.ErrNotFound)
 			requireReply(t, post(ports.LocalAuthority), ports.ErrNotFound)
 
 		})

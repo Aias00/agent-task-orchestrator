@@ -370,7 +370,13 @@ func testClusterActionItems(t *testing.T, postgresFixture bool) {
 	}
 	delete(grants["human"].Repositories, west)
 	requireReply(t, list("human", parentQuery+"&node=east"), ports.ErrNotFound)
-	requireReply(t, list("unscoped", ""), ports.ErrForbidden)
+	controlPage := actionItemsPage(t, list("unscoped", ""))
+	readPage := actionItemsPage(t, list("observer", ""))
+	if readPage.Count == 0 || !slices.EqualFunc(controlPage.Items, readPage.Items, func(a, b ports.ActionItem) bool {
+		return a.ID == b.ID && a.TaskID == b.TaskID && a.Type == b.Type
+	}) {
+		t.Fatal("equal repository grants returned different action items for read and control scopes")
+	}
 	requireReply(t, list("restricted", "?node=west"), ports.ErrNotFound)
 	requireReply(t, list("restricted", "?repo=hidden"), ports.ErrNotFound)
 	requireReply(t, list("restricted", "?cursor="+*page1.NextCursor), ports.ErrStaleRequest)
