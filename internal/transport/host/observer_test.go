@@ -1,6 +1,8 @@
 package host
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -88,5 +90,55 @@ func TestParentProgressNotificationUsesPublicSummary(t *testing.T) {
 	if !strings.Contains(body, presentation.ParentSummaryText(overview)) ||
 		!strings.Contains(body, "waiting human") || strings.Contains(body, "fixture-private-question") {
 		t.Fatalf("progress delivery differs from the public summary: %s", body)
+	}
+}
+
+func TestCodexQueueSlotUsesNativeListAndSharedLease(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CODEX_HOME", root)
+	probe := filepath.Join(root, "codex")
+	t.Setenv("ATO_CODEX_BIN", probe)
+	const target = "12345678-1234-4234-9234-123456789abc"
+	const script = `#!/bin/sh
+[ "$*" = "app-server --listen stdio://" ] || exit 1
+read -r init
+case "$init" in *'"experimentalApi":true'*) ;; *) exit 2;; esac
+echo '{"id":1,"result":{}}'
+read -r initialized
+read -r request
+case "$request" in *'"method":"thread/queue/list"'*'"limit":1'*'"threadId":"12345678-1234-4234-9234-123456789abc"'*) ;; *) exit 3;; esac
+cat "$CODEX_HOME/reply"
+`
+	if err := os.WriteFile(probe, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	sender := codexNoticeSender{layout: Layout{StateRoot: root}}
+	for _, tc := range []struct {
+		reply          string
+		ready, failure bool
+	}{
+		{`{"id":2,"result":{"data":[{"id":"queued"}]}}`, false, false},
+		{`{"id":2,"result":{"data":null}}`, false, true},
+		{`{"id":2,"error":{"code":-32601}}`, false, true},
+		{`{"id":2,"result":{"data":[]}}`, true, false},
+	} {
+		if err := os.WriteFile(filepath.Join(root, "reply"), []byte(tc.reply+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		slot, err := sender.AcquireQueueSlot(t.Context(), target)
+		if (err != nil) != tc.failure || (slot != nil) != tc.ready {
+			t.Fatalf("ready %v, error %v for %s", slot != nil, err, tc.reply)
+		}
+		if slot != nil {
+			wait, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+			second, err := sender.AcquireQueueSlot(wait, strings.ToUpper(target))
+			cancel()
+			if second != nil || !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("second sender entered slot: %v", err)
+			}
+			if err := slot.Release(); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }

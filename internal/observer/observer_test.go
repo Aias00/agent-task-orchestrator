@@ -465,3 +465,91 @@ func TestAuthorityCodexQueueRecoversFromPreflightOutage(t *testing.T) {
 		t.Fatalf("DSH origin reached the Codex route: state=%s sends=%d", box.row.State, sends)
 	}
 }
+
+type occupiedQueue struct {
+	occupied map[string]bool
+	leased   bool
+	probes   int
+	failed   bool
+}
+type testSlot struct{ queue *occupiedQueue }
+
+func (l testSlot) Release() error { l.queue.leased = false; return nil }
+
+func (q *occupiedQueue) AcquireQueueSlot(_ context.Context, target string) (ports.FileLease, error) {
+	q.probes++
+	if q.failed {
+		return nil, errors.New("queue read failed")
+	}
+	if q.occupied[target] {
+		return nil, nil
+	}
+	q.leased = true
+	return testSlot{q}, nil
+}
+
+func (q *occupiedQueue) Send(_ context.Context, a ports.NoticeAttempt) (*ports.QueueReceipt, error) {
+	target := *a.Notice.Target
+	if !q.leased || q.occupied[target] {
+		return nil, errors.New("attempted to stack queued messages")
+	}
+	q.occupied[target] = true
+	return &ports.QueueReceipt{AttemptID: a.AttemptID, Binding: a.Binding, Target: target, MessageID: "33333333-3333-4333-8333-333333333333"}, nil
+}
+
+type multipleOutbox struct {
+	*memoryOutbox
+	rows []*memoryOutbox
+}
+
+func (m *multipleOutbox) Pending(ctx context.Context) (out []ports.Notification, err error) {
+	for _, b := range m.rows {
+		rows, _ := b.Pending(ctx)
+		out = append(out, rows...)
+	}
+	return
+}
+func (m *multipleOutbox) Claim(ctx context.Context, n ports.Notification) (*ports.NoticeClaim, error) {
+	for _, b := range m.rows {
+		if b.row.ID == n.ID {
+			m.memoryOutbox = b
+			return b.Claim(ctx, n)
+		}
+	}
+	return nil, nil
+}
+
+func TestBusyQueueDrainsOnlyCurrentNotices(t *testing.T) {
+	q := &occupiedQueue{occupied: map[string]bool{session: true}}
+	box := &multipleOutbox{}
+	for i, target := range []string{session, session, session, message} {
+		n := ports.Notification{ID: ports.NoticeID(string(rune('a' + i))), TaskID: "task", Target: &target,
+			State: ports.NoticePending, Kind: ports.NoticeCompletion, Origin: ports.SubmissionOrigin{Kind: "codex", SessionID: &target}}
+		box.rows = append(box.rows, &memoryOutbox{row: n, closed: i == 0})
+	}
+	o := Observer{d: Dependencies{Outbox: box, Sender: q, Policy: func(context.Context, *ports.RepoKey) (ports.NotificationPolicy, error) {
+		return ports.NotificationPolicy{Enabled: true}, nil
+	}}, s: Schedule{ReadTimeout: time.Second, SendTimeout: time.Second}, report: ports.ObserverReport{Counts: map[ports.NoticeState]int64{}}}
+	for range 3 {
+		o.dispatch(t.Context())
+	}
+	if q.probes != 4 || box.rows[3].row.State != ports.NoticeSent || box.rows[1].row.State != ports.NoticePending || q.leased {
+		t.Fatalf("busy target interfered with dispatch: probes %d, rows %v", q.probes, box.rows)
+	}
+	delete(q.occupied, session)
+	q.failed = true
+	o.dispatch(t.Context())
+	if box.rows[0].row.State != ports.NoticePending {
+		t.Fatal("probe failure crossed Begin")
+	}
+	q.failed = false
+	o.dispatch(t.Context())
+	if box.rows[0].row.State != ports.NoticeCancelled || box.rows[1].row.State != ports.NoticeSent || box.rows[2].row.State != ports.NoticePending {
+		t.Fatal("queue becoming available did not revalidate the old notice and send one current notice")
+	}
+	delete(q.occupied, session)
+	o.dispatch(t.Context())
+	if box.rows[2].row.State != ports.NoticeSent || q.leased {
+		t.Fatal("second current notice lost")
+	}
+}

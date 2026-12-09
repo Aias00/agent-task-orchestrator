@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -282,6 +283,34 @@ func (s codexNoticeSender) VerifyTarget(ctx context.Context, target string) (boo
 	return queue.VerifyTarget(ctx, target)
 }
 
+// Local, cluster-parent and board observers sharing a Codex home must not
+// both observe an empty thread and then each enqueue a message.
+func (s codexNoticeSender) AcquireQueueSlot(ctx context.Context, target string) (ports.FileLease, error) {
+	target = strings.ToLower(target)
+	if !submissionUUID.MatchString(target) {
+		return nil, contract.Error(ports.ErrInvalidEvidence, nil)
+	}
+	home := privateHome("CODEX_HOME", ".codex")
+	slot, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	lock, err := (platform.Locks{}).Acquire(slot, filepath.Join(home, "ato-queue-"+target+".lock"), true)
+	if err != nil {
+		return nil, err
+	}
+	inspector := platform.Inspector{}
+	adapter := provider.Adapter{Exec: platform.Executor{Inspector: inspector}, Inspector: inspector}
+	binary := adapter.ResolveExecutable(ports.ProviderCodex)
+	empty, err := adapter.CodexQueueEmpty(slot, ports.ExecRequest{
+		Role: ports.ProcessProbe, Argv: []string{binary, "app-server", "--listen", "stdio://"},
+		Directory: s.layout.StateRoot, Env: append(queueEnvironment(), "CODEX_HOME="+home), NewSession: true,
+	}, target)
+	if err != nil || !empty {
+		_ = lock.Release()
+		return nil, err
+	}
+	return lock, nil
+}
+
 func (s codexNoticeSender) Send(ctx context.Context, attempt ports.NoticeAttempt) (*ports.QueueReceipt, error) {
 	queue, err := queueSender(s.layout)
 	if err != nil || queue == nil {
@@ -299,16 +328,20 @@ func queueSender(layout Layout) (*observer.QueueSender, error) {
 	if err != nil || binary == "" {
 		return nil, err
 	}
+	return observer.NewQueueSender(observer.QueueConfig{
+		Exec: platform.Executor{Inspector: platform.Inspector{}}, Binary: binary, Directory: layout.StateRoot,
+		CodexHome: privateHome("CODEX_HOME", ".codex"), Environment: queueEnvironment(), VerifySession: verifyCodexSession,
+	})
+}
+
+func queueEnvironment() []string {
 	env := []string{}
 	for _, key := range []string{"PATH", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR"} {
 		if value, ok := os.LookupEnv(key); ok {
 			env = append(env, key+"="+value)
 		}
 	}
-	return observer.NewQueueSender(observer.QueueConfig{
-		Exec: platform.Executor{Inspector: platform.Inspector{}}, Binary: binary, Directory: layout.StateRoot,
-		CodexHome: privateHome("CODEX_HOME", ".codex"), Environment: env, VerifySession: verifyCodexSession,
-	})
+	return env
 }
 
 func queueBinary(configured string) (string, error) {

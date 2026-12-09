@@ -259,3 +259,29 @@ func TestObserverUnfinishedVerificationFencesNextRun(t *testing.T) {
 		t.Fatalf("unexpected run history: %+v %v", runs, err)
 	}
 }
+
+func TestDelayedTerminalNoticeRevalidatesRun(t *testing.T) {
+	for _, tc := range []struct {
+		kind  ports.NoticeKind
+		state string
+	}{{ports.NoticeCompletion, "completed"}, {ports.NoticeStopped, "stopped"}} {
+		t.Run(tc.state, func(t *testing.T) {
+			f := newR2Fixture(t, false, nil)
+			observerSQL(t, f.Local, f.ctx, "UPDATE tasks SET status=?,origin_kind='codex',origin_session_id=? WHERE id=?", tc.state, fixtureSession, fixtureTask)
+			for _, run := range []ports.RunID{r2Next, r2Run} {
+				target := fixtureSession
+				n, err := f.EnqueueNotice(f.ctx, ports.Notification{TaskID: fixtureTask, Kind: tc.kind, Target: &target, Body: "synthetic", DedupeKey: string(tc.kind) + ":" + string(fixtureTask) + ":" + string(run)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				a, err := f.Begin(f.ctx, observerClaim(t, f.Local, f.ctx, n), nil)
+				if err != nil || (a != nil) != (run == r2Run) {
+					t.Fatalf("unexpected attempt for %s: %v, %v", run, a, err)
+				}
+				if run != r2Run && observerHistory(t, f.Local, f.ctx, n.ID).State != ports.NoticeCancelled {
+					t.Fatal("superseded notice remained pending")
+				}
+			}
+		})
+	}
+}

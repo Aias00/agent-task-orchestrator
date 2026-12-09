@@ -22,6 +22,7 @@ func DeliverBoardCodex(ctx context.Context, s application.BoardNotifications, ca
 	reauthenticate func(context.Context) context.Context, sender BoardCodexSender,
 ) error {
 	var firstErr error
+	slots := make(queueSlots)
 	for cursor := ""; ctx.Err() == nil; {
 		page, err := s.Routes(reauthenticate(ctx), caller, ports.ChannelCodex, cursor)
 		if err != nil {
@@ -36,7 +37,10 @@ func DeliverBoardCodex(ctx context.Context, s application.BoardNotifications, ca
 				continue
 			}
 			for _, notice := range notices {
-				if err := deliverBoardCodex(ctx, s, caller, reauthenticate, sender, route, notice); err != nil && firstErr == nil {
+				if slots[strings.ToLower(route.Target)] {
+					break
+				}
+				if err := deliverBoardCodex(ctx, s, caller, reauthenticate, sender, route, notice, slots); err != nil && firstErr == nil {
 					firstErr = err
 				}
 			}
@@ -50,7 +54,7 @@ func DeliverBoardCodex(ctx context.Context, s application.BoardNotifications, ca
 }
 
 func deliverBoardCodex(ctx context.Context, s application.BoardNotifications, c ports.Caller,
-	reauthenticate func(context.Context) context.Context, sender BoardCodexSender, route ports.NotificationRoute, n ports.BoardNotice,
+	reauthenticate func(context.Context) context.Context, sender BoardCodexSender, route ports.NotificationRoute, n ports.BoardNotice, slots queueSlots,
 ) error {
 	read, stopRead := context.WithTimeout(ctx, 15*time.Second)
 	defer stopRead()
@@ -58,6 +62,11 @@ func deliverBoardCodex(ctx context.Context, s application.BoardNotifications, c 
 	if err != nil || !ok {
 		return err
 	}
+	release, ready, err := slots.acquire(read, sender, route.Target)
+	if err != nil || !ready {
+		return err
+	}
+	defer release()
 	intent, err := s.Begin(reauthenticate(read), c, ports.ChannelCodex, route.ID, n.ID)
 	if record.Is(err, ports.ErrNotFound) || record.Is(err, ports.ErrStaleRequest) || record.Is(err, ports.ErrRequestConflict) {
 		return nil
@@ -70,6 +79,7 @@ func deliverBoardCodex(ctx context.Context, s application.BoardNotifications, c 
 			Body: fmt.Sprintf("ATO %s · %s\n%s", intent.TaskID, intent.Kind, intent.Path)},
 		AttemptID: intent.Attempt, Binding: ports.SHA256(intent.ID),
 	}
+	slots.attempted(sender, route.Target)
 	send, stopSend := context.WithTimeout(ctx, 25*time.Second)
 	receipt, err := sender.Send(send, a)
 	stopSend()
