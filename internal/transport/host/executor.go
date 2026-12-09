@@ -18,7 +18,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/verification"
 )
 
-var Version = "2.6.3"
+var Version = "2.7.0"
 
 var probePath = regexp.MustCompile(`^/[A-Za-z0-9_./-]+$`)
 
