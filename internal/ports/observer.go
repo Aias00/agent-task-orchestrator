@@ -119,6 +119,9 @@ type NotificationPolicy struct {
 	Sender           CapabilityDiagnostic
 }
 
+// QueueOccupied is a pre-send delay. The notification is still pending.
+const QueueOccupied ErrorCode = "CODEX_QUEUE_OCCUPIED"
+
 type WatchdogSample struct {
 	Revision   Revision
 	Task       TaskBinding
