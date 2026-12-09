@@ -106,16 +106,4 @@ Go 选中带 `codex-package.json` 的 standalone Codex Worker 时，`agent docto
 
 父异常投递另做测试。Codex 队列投递使用能在本机验证原生线程的 CLI 提交，`SubmissionOrigin` 在 `CODEX_HOME` 下核对线程索引和 rollout。普通 MCP 提交不会绑定本机 Codex 线程。DSH 使用已经注册的 MCP principal，以同一身份回读父异常。核对 STOP、换代和撤权，并确认不确定发送留在原意图中。 [来源验证](../../../internal/transport/host/codex_session.go) · [DSH 回读用例](../../../internal/integrationtests/dsh_notice_test.go)
 
-## 隔离演练
-
-从仓库根目录使用 Node.js 22.13 或更高版本运行。使用私有且足够短的 `TMPDIR`、已核对的上一 Go Node v2 产物及可启动临时 PostgreSQL 的宿主。先用 `--prepare-only` 核对本机父任务预览、重放和独立检查，再演练控制器和两个节点切换。
-
-```sh
-GO_ATO="$TMPDIR/ato-cutover-candidate"
-go build -o "$GO_ATO" ./cmd/ato
-node scripts/rehearse_go_cutover.mjs --ato "$GO_ATO" --prepare-only
-node scripts/rehearse_go_cutover.mjs --ato "$GO_ATO" \
-  --previous-ato "$PREVIOUS_GO_ATO" --pg-bin "$PG_BIN"
-```
-
-脚本在临时状态根使用合成 worker、Git 与 PostgreSQL，核对保留的节点实例和既有 journal，检查新版与上一 Go 版的切换、排空和再开放、跨节点产物与 final及原键重放。若成员完成却缺少可消费的产物，先核对同一已结算 run 的 `observed_product_id`，再检查 bundle 的绑定和内容摘要。 [演练脚本](../../../scripts/rehearse_go_cutover.mjs)
+> 历史 Go Node v2 一次性切换演练脚本已随切换完成退役；升级与跨节点回归现由 Go 集成测试套件（`./internal/integrationtests/...` 与 `./tests/audit`）覆盖。若成员完成却缺少可消费产物，仍先核对同一已结算 run 的 `observed_product_id`，再检查 bundle 的绑定和内容摘要。
