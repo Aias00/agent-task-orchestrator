@@ -27,9 +27,10 @@ func TestWave2ConfigHotReloadInvalidatesSessionAndPinsInFlight(t *testing.T) {
 	_ = newIssueWorkbench(t, f)
 	f.seed(t, taskOne, "", f.repo)
 
+	const origin = "http://127.0.0.1:8765"
 	initial := f.cfg
 	initial.AllowedHosts = map[string]bool{"127.0.0.1:8765": true}
-	initial.AllowedOrigins = map[string]bool{"http://127.0.0.1:8765": true}
+	initial.AllowedOrigins = map[string]bool{origin: true}
 	oldToken := initial.Principals["fixture"].Token
 	newToken := strings.Repeat("r", 32)
 
@@ -44,26 +45,28 @@ func TestWave2ConfigHotReloadInvalidatesSessionAndPinsInFlight(t *testing.T) {
 	}
 	handler := svc.NewHandler()
 
-	// 1. Login with initial token to mint stateless HMAC cookie.
-	loginReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8765/workbench",
-		strings.NewReader(url.Values{"action": {"login"}, "credential": {oldToken}}.Encode()))
-	loginReq.Header.Set("Origin", "http://127.0.0.1:8765")
-	loginReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	loginRec := httptest.NewRecorder()
-	handler.ServeHTTP(loginRec, loginReq)
-	if loginRec.Code != http.StatusSeeOther || len(loginRec.Result().Cookies()) == 0 {
-		t.Fatalf("initial login failed: HTTP %d", loginRec.Code)
-	}
-	oldCookie := loginRec.Result().Cookies()[0]
+	checkSession := func(stage string, h http.Handler, cookie *http.Cookie, status int, action string) {
+		t.Helper()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, origin+"/workbench", nil)
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != status || !strings.Contains(rec.Body.String(), `name="action" value="`+action+`"`) {
+			t.Fatalf("%s: GET /workbench returned HTTP %d, want %d and the %s form", stage, rec.Code, status, action)
+		}
 
-	// Confirm cookie works before reload.
-	wbReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8765/workbench", nil)
-	wbReq.AddCookie(oldCookie)
-	wbRec := httptest.NewRecorder()
-	handler.ServeHTTP(wbRec, wbReq)
-	if wbRec.Code != http.StatusOK || !strings.Contains(wbRec.Body.String(), "fixture") {
-		t.Fatalf("workbench access before reload failed: HTTP %d", wbRec.Code)
+		req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, origin+"/workbench/api/v1/tasks", nil)
+		req.AddCookie(cookie)
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != status {
+			t.Fatalf("%s: GET /workbench/api/v1/tasks returned HTTP %d, want %d: %s", stage, rec.Code, status, rec.Body)
+		}
 	}
+
+	// 1. Mint and verify a session with the initial token.
+	oldCookie := loginWorkbenchSession(t, handler, origin, oldToken)
+	checkSession("before reload", handler, oldCookie, http.StatusOK, "logout")
 
 	// 2. Start an in-flight request through auth.Boundary that pauses across store.Reload.
 	entered := make(chan struct{})
@@ -85,7 +88,7 @@ func TestWave2ConfigHotReloadInvalidatesSessionAndPinsInFlight(t *testing.T) {
 	}
 	inFlightDone := make(chan int, 1)
 	go func() {
-		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8765/health", nil)
+		req := httptest.NewRequest(http.MethodGet, origin+"/health", nil)
 		req.Header.Set("Authorization", "Bearer "+oldToken)
 		rec := httptest.NewRecorder()
 		boundary.ServeHTTP(rec, req)
@@ -114,7 +117,7 @@ func TestWave2ConfigHotReloadInvalidatesSessionAndPinsInFlight(t *testing.T) {
 	}
 
 	// 4. Old bearer token and old HMAC browser cookie are immediately invalidated.
-	oldBearerReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8765/api/v1/tasks", nil)
+	oldBearerReq := httptest.NewRequest(http.MethodGet, origin+"/api/v1/tasks", nil)
 	oldBearerReq.Header.Set("Authorization", "Bearer "+oldToken)
 	oldBearerRec := httptest.NewRecorder()
 	handler.ServeHTTP(oldBearerRec, oldBearerReq)
@@ -122,16 +125,10 @@ func TestWave2ConfigHotReloadInvalidatesSessionAndPinsInFlight(t *testing.T) {
 		t.Fatalf("old bearer token accepted after reload: HTTP %d", oldBearerRec.Code)
 	}
 
-	oldCookieReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8765/workbench", nil)
-	oldCookieReq.AddCookie(oldCookie)
-	oldCookieRec := httptest.NewRecorder()
-	handler.ServeHTTP(oldCookieRec, oldCookieReq)
-	if strings.Contains(oldCookieRec.Body.String(), `data-principal="fixture"`) {
-		t.Fatalf("old stateless HMAC cookie remained authenticated after token rotation")
-	}
+	checkSession("old cookie after reload", handler, oldCookie, http.StatusUnauthorized, "login")
 
 	// 5. New bearer token succeeds immediately without restart, and a new login cookie works on a peer controller.
-	newBearerReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8765/api/v1/tasks", nil)
+	newBearerReq := httptest.NewRequest(http.MethodGet, origin+"/api/v1/tasks", nil)
 	newBearerReq.Header.Set("Authorization", "Bearer "+newToken)
 	newBearerRec := httptest.NewRecorder()
 	handler.ServeHTTP(newBearerRec, newBearerReq)
@@ -139,23 +136,10 @@ func TestWave2ConfigHotReloadInvalidatesSessionAndPinsInFlight(t *testing.T) {
 		t.Fatalf("new bearer token rejected after reload: HTTP %d body=%s", newBearerRec.Code, newBearerRec.Body.String())
 	}
 
-	loginNewReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8765/workbench",
-		strings.NewReader(url.Values{"action": {"login"}, "credential": {newToken}}.Encode()))
-	loginNewReq.Header.Set("Origin", "http://127.0.0.1:8765")
-	loginNewReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	loginNewRec := httptest.NewRecorder()
-	handler.ServeHTTP(loginNewRec, loginNewReq)
-	if loginNewRec.Code != http.StatusSeeOther || len(loginNewRec.Result().Cookies()) == 0 {
-		t.Fatalf("reloaded login failed: HTTP %d", loginNewRec.Code)
-	}
+	newCookie := loginWorkbenchSession(t, handler, origin, newToken)
 	peer := (&rest.Service{Config: store.Current(), Gateway: f.gw, Ops: ops, MCPPath: "/mcp", Role: "standalone"}).NewHandler()
-	peerReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8765/workbench", nil)
-	peerReq.AddCookie(loginNewRec.Result().Cookies()[0])
-	peerRec := httptest.NewRecorder()
-	peer.ServeHTTP(peerRec, peerReq)
-	if peerRec.Code != http.StatusOK || !strings.Contains(peerRec.Body.String(), `data-principal="fixture"`) {
-		t.Fatalf("peer controller rejected post-reload stateless cookie: HTTP %d", peerRec.Code)
-	}
+	checkSession("old cookie on peer", peer, oldCookie, http.StatusUnauthorized, "login")
+	checkSession("new cookie on peer", peer, newCookie, http.StatusOK, "logout")
 }
 
 type wave2ProxyAuthority struct {
