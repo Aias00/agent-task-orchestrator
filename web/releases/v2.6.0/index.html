@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ATO v2.6.0 发布｜多台设备并行干活，一个工作台看清任务全程</title>
+<meta name="description" content="让不同设备上的 Worker 并行开发，把主机验收回执带回原任务，在五列看板里追踪交付。">
+<link rel="canonical" href="https://app.aias.eu.org/ato/releases/v2.6.0/">
+<meta property="og:type" content="article"><meta property="og:locale" content="zh_CN"><meta property="og:site_name" content="Agent Task Orchestrator">
+<meta property="og:title" content="ATO v2.6.0｜多设备 Worker，一个执行工作台">
+<meta property="og:description" content="以 ATO 的 Go 重构为例，看多个 Worker 怎样分头实现任务派发与结果回写，再一起完成联调。">
+<meta property="og:url" content="https://app.aias.eu.org/ato/releases/v2.6.0/"><meta property="og:image" content="https://app.aias.eu.org/ato/releases/v2.6.0/cover.png?rev=4">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="ATO v2.6.0 发布：多设备 Worker，一个执行工作台">
+<meta name="twitter:card" content="summary_large_image"><link rel="stylesheet" href="./release.css?rev=6"><script defer src="./share.js?rev=6"></script>
+<script defer src="./long-image.js"></script>
+</head>
+<body>
+<header><div class="wrap bar"><a href="#top" class="brand"><i class="mark" aria-hidden="true"></i> ATO</a><span class="wordmark">Agent Task Orchestrator</span><nav><a href="/ato/releases/">最新版本</a><a href="#features">版本亮点</a><a href="#share">分享</a></nav></div></header>
+<main id="top">
+<div class="hero"><div class="wrap hero-grid"><div>
+<p class="eyebrow"><b></b> RELEASE NOTES <span>/</span> v2.6.0</p>
+<h1>多台设备并行干活，<br>一个工作台看清全程。</h1>
+<p class="lead">把代码交给沙箱，把联调交给真实主机。<br>以 ATO 的 Go 重构为例，跟一次任务从提交走到交付。</p>
+<div class="actions"><a class="primary" href="./ATO-v2.6.0.png" download="ATO-v2.6.0.png" data-export>保存正文长图</a><a class="secondary" href="#share">分享此版本</a></div>
+</div><figure class="editorial-art"><img src="./devices.webp" width="900" height="600" alt="笔记本电脑连接桌面执行节点和 Linux 服务器的示意插画"></figure></div></div>
+<div class="wrap body-grid" id="features"><aside aria-label="本文目录"><strong>本次发布</strong><a href="#devices">多设备派工</a><a href="#handoff">主机验收交接</a><a href="#board">五列任务看板</a><a href="#observer">执行观测</a><a href="#cli">打开工作台</a></aside>
+<article>
+<p class="intro">用 ATO 自身的 Go 重构举个例子。假设这次只改一条路径：用户提交任务后，由 Go 服务派给 Worker；Worker 完成后，用户能用最初拿到的任务号查到结果。这句话就可以作为父任务的交付目标。</p>
+<p>先约定交接时要带哪些信息：任务号、这一次的运行编号、完成状态和产物位置。有了这份约定，负责派工的人和负责收结果的人就能同时开工。看板上为这次重构建三张子任务卡。</p>
+
+<section id="devices"><h2>把 Go 重构拆成三张卡</h2>
+<figure class="article-figure"><img src="./task-dependencies.png" width="1120" height="590" alt="ATO Go 重构依赖图：任务派发与结果回写并行，端到端联调依赖两者"><figcaption>派发与回写可以同时开始，联调依赖两项交付。</figcaption></figure>
+<ol class="steps">
+<li><strong>任务派发</strong><span>从 MacBook 下发任务，让 Mac mini 上的 Worker 实现 Go 派发逻辑。它负责接收请求、登记这次运行，把任务和运行编号交给执行端。这张卡要回答“谁接了这项工作”。</span></li>
+<li><strong>结果回写</strong><span>Linux 主机上的另一个 Worker 按同一份约定处理执行结果，把完成状态和产物登记到对应的任务和运行。它可以先用一份示例回执独立开发。这张卡要回答“这一轮交了什么”。</span></li>
+<li><strong>端到端联调</strong><span>这张卡依赖前两张。两份 Go 改动都交付后，把它们集成到同一候选版本，构建服务，再走一遍真实的提交流程。</span></li></ol>
+<p>在这个例子里，Mac mini 和 Linux 主机都是派工时指定的执行节点。前两张卡各有自己的工作树，任何一方都能先交付。父任务保留两项产物与联调卡的依赖关系。</p>
+</section>
+
+<section id="handoff"><h2>怎样确认新版真的能处理一项任务？</h2>
+<figure class="article-figure"><img src="./execution-flow.png" width="1120" height="610" alt="样例任务的验收路径：提交任务、核对代码差异、用原任务号查结果"><figcaption>用同一个样例任务串起请求、实际修改和最终状态。</figcaption></figure>
+<p>联调 Worker 可以给新版 ATO 派一件很小、结果一眼能看懂的工作：“给示例仓库的 README 补上启动命令。”重构项目里的联调卡负责验证；新服务接到的这项样例任务有自己的任务号。</p>
+<ol class="steps">
+<li><strong>提交一项样例任务</strong><span>在隔离的任务库中启动候选 Go 服务，通过正常入口提交 README 修改请求，记下返回的任务号。若沙箱无法监听本地端口，可将声明了监听需求的联调检查交给授权主机。</span></li>
+<li><strong>跟到 Worker 的实际交付</strong><span>用样例任务号查看哪一轮运行接了请求，再核对该轮交付的代码差异：启动命令有没有写进预期的 README？</span></li>
+<li><strong>回到最初的任务号查结果</strong><span>确认用户从这个任务号能查到完成状态、刚才那一轮运行和对应产物。主机把候选版本、用例结果与日志交回重构项目的联调卡，由联调 Worker 核对。</span></li></ol>
+<p>假如 README 已经改好，样例任务却一直显示“执行中”，这一轮就能抓到一个很具体的问题。沿运行编号查 Worker 是否发出了完成回执、Go 服务是否收到并登记，便能缩小排查范围。修复后，仍可在原联调卡里对照前后两轮检查。</p>
+</section>
+
+<section id="board"><h2>把一个项目展开，看见每张卡在等什么</h2>
+<div class="lanes" aria-label="看板五列"><span>等待中</span><span>执行中</span><span>校验中</span><span>待处理</span><span>已结束</span></div>
+<p>五列始终可见，空列保留，已通过的卡片默认展开。按父任务切换泳道后，一条泳道里可以同时看到正在实现的子任务、等待上游的子任务，以及已经交付的产物。项目还在进行，不会遮住其中已经完成的工作。</p>
+<p>打开“ATO Go 重构”这条泳道，可能看到“任务派发”已结束、“结果回写”仍在执行、“端到端联调”正在等待。此时能直接看出下一步要等回写代码交付。联调开始后，点开第三张卡的双栏详情，就能核对这一次用的是哪版代码、哪一项检查需要跟进。</p>
+<p>在终端里处理人工问题时，先用 <code>ato inbox --task-id TASK_ID</code> 找到实际的问题和请求号，再用 <code>ato answer REQUEST_ID --answer "答复内容"</code> 回复。这份决定会有对应的任务记录。</p></section>
+
+<section id="observer"><h2>卡片半小时没动，先看最后发生了什么</h2>
+<p>一轮测试可能长时间只输出很少的日志。一边看 Git 差异，一边看时间戳和进程活动，往往比单看卡片所处的列更容易判断下一步。v2.6.0 将两类观测独立记录：一次采样读不到 Git 差异，仍然可以展示同次已经采到的进程活动。</p>
+<p>点开“观测缺口”，可以查看缺了哪一类信息、最近观测时间和关联任务。若要判断某轮检查到底有没有通过，再去读主机回执。终端也有两个入口：</p>
+<dl class="commands"><dt><code>ato project trace TASK_ID</code></dt><dd>按时间看任务经历了哪些阶段，最近一次交接发生在哪里。</dd><dt><code>ato status TASK_ID --check-history</code></dt><dd>回看各轮检查、结果和适用的产物，定位第一次失败的验收项。</dd></dl></section>
+
+<section id="cli"><h2>选对发行包，打开自己的工作台</h2>
+<p>GitHub Release 提供 macOS Apple Silicon、Linux amd64 和 Linux arm64 发行包，同时附有 SHA-256 校验清单。在运行 ATO 的设备上选好系统和架构；若从 v2.5.0 升级，先核对活动任务并备份任务库，再按升级手册处理迁移。</p>
+<pre><code><span>$</span> ato web</code></pre>
+<p>配置好的桌面终端运行 <code>ato web</code>，默认浏览器就会打开看板。通过 SSH 登录时，用 <code>ato web --print-url</code> 获取入口；工作台部署在其他主机时，可用 <code>ATO_WORKBENCH_URL</code> 指定完整地址。</p>
+</section>
+</article>
+</div>
+<section id="share" class="share" aria-labelledby="media-title" data-release-url="https://github.com/Aias00/agent-task-orchestrator/releases/tag/v2.6.0">
+<div class="wrap">
+<h2 id="media-title">版本宣传素材</h2>
+<div class="media-grid">
+<section class="media-item">
+  <h3>封面图</h3>
+  <div class="media-frame"><img src="./cover.png?rev=4" width="1200" height="630" loading="lazy" alt="ATO Go 重构封面，两台设备分别处理派发与回写"></div>
+  <a href="./cover.png?rev=4" download="ATO-v2.6.0-cover.png">下载封面图</a>
+</section>
+<section class="media-item">
+  <h3>正文长图</h3>
+  <div class="media-frame long-strip"><img src="./ATO-v2.6.0.png" width="900" height="5849" loading="lazy" alt="整篇发布说明的长图，预览显示开头部分"></div>
+  <a href="./ATO-v2.6.0.png" download="ATO-v2.6.0.png" data-export>查看并保存完整长图</a>
+</section>
+<section class="media-item">
+  <h3>视频</h3>
+  <div class="media-frame film"><video controls playsinline preload="metadata" aria-label="ATO Go 重构，12 秒任务协作示例" src="./ATO-v2.6.0.mp4"></video></div>
+  <a href="./ATO-v2.6.0.mp4" download="ATO-v2.6.0.mp4">下载视频</a>
+</section>
+</div>
+<section class="promo-text">
+  <h3>宣传文字</h3>
+  <p id="promo-copy">ATO v2.6.0 发布。一次 Go 重构，可以交给两台设备上的 Worker 并行处理：一个实现任务派发，一个负责把结果写回。等两份代码都交付，再给新版派一项修改 README 的任务，用最初的任务号核对实际改动。打开 ATO 的五列看板，就能看到哪项工作已经完成、哪项还在等，以及联调结果交回了谁。</p>
+  <button type="button" id="copy-promo" hidden>复制宣传文字和版本地址</button>
+  <p role="status" aria-live="polite" id="copy-status"></p>
+  <textarea hidden id="copy-fallback" readonly aria-label="可手动复制的宣传文字和版本地址"></textarea>
+</section>
+</div></section>
+</main><footer class="wrap"><b>ATO</b><span>Agent Task Orchestrator · v2.6.0</span></footer>
+<dialog id="export-dialog" aria-labelledby="export-heading">
+<div class="export-bar"><h2 id="export-heading">正文长图</h2><button type="button" data-close>关闭</button></div>
+<p role="status" id="export-status"></p>
+<a class="export-link" id="save-png" href="./ATO-v2.6.0.png" download="ATO-v2.6.0.png">下载 PNG</a>
+<div class="export-preview"><img id="export-preview" alt="ATO v2.6.0 发布图文长图"></div>
+</dialog>
+</body></html>
