@@ -9,12 +9,14 @@
 - [Worker 交付与宿主验收](host-validation-handoff.md)
 - [Go 操作手册](go/operator/README.md)
 - [Go 发行、升级与回滚](go/operator/go-release.md)
+- [v2.6.2 发行说明](release-v2.6.2.md)
 - [服务部署](deployment-hardening.md)
 - [HTTP 观测](observability.md)
 - [MCP 和 HTTP API](mcp-api.md)
 
 ## 项目协作
 
+- [执行工作台使用与功能说明](go/execution-workbench.md)
 - [Multica 协作交付与验收入口](multica-collaboration-delivery.md)
 - [工作台部署](workbench-self-hosting.md)
 - [普通任务与项目协作](go/task-workspaces.md)
