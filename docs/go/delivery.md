@@ -33,12 +33,12 @@
 
 CLI 使用 `ato cluster <command> --config FILE --task-id TASK --request-id KEY`。REST 使用 `POST /api/v1/tasks/{task_id}/<path>` 和 `Idempotency-Key` 头。MCP 参数包含 `task_id` 和 `request_id`。
 
-| CLI 命令 | REST 路径末段 | MCP 工具 | 权限和参数 |
+| CLI 命令 | REST 路径末段 | MCP 工具 | 参数 |
 | --- | --- | --- | --- |
-| `recheck` | `recheck` | `ato_recheck` | `maintain`，可选 `checks_only` 或 CLI `--checks-only` |
-| `cleanup` | `cleanup` | `ato_cleanup` | `maintain`，显式 `confirm: true` 或 CLI `--confirm` |
-| `ask` | `ask` | `ato_ask` | `control`，提供 `kind`、`question`，可选 `reason`、`continuation`、`purpose_ref` |
-| `set-reviewer` | `reviewer` | `ato_set_reviewer` | `maintain`，提供 `kind`，可选 `model`、`effort`，审阅组通过 `member_id` 选择现有成员 |
+| `recheck` | `recheck` | `ato_recheck` | 可选 `checks_only` 或 CLI `--checks-only` |
+| `cleanup` | `cleanup` | `ato_cleanup` | 显式 `confirm: true` 或 CLI `--confirm` |
+| `ask` | `ask` | `ato_ask` | 提供 `kind`、`question`，可选 `reason`、`continuation`、`purpose_ref` |
+| `set-reviewer` | `reviewer` | `ato_set_reviewer` | 提供 `kind`，可选 `model`、`effort`，审阅组通过 `member_id` 选择现有成员 |
 
 操作需要目标仓库和节点授权。四项命令支持独立任务。以父任务 ID 发起 `recheck` 时，DAG 调度器在冻结的最终验收节点和代次上重新排队。请求成功时先返回命令 ID。同一调用方可以用相同键和参数查询命令回执，也可以通过任务状态查看命令历史。Ask 在问题写入后可通过 `inbox` 查看，答复仍需要人工权限。
 

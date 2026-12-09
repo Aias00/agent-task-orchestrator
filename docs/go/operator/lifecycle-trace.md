@@ -19,7 +19,7 @@ ato cluster trace --config controller.json --run-id RUN_ID
 
 Use the cursor returned by the source you’re paging. Available sources include local `runtime`, parent `dag` and `receipts`, distributed `controller` and `commands`, and `ingress`. A cluster trace lists the node streams for an authorized task or parent. Use `node_streams_next_cursor` with `--source streams`, or select a stream by its ID to page its events. Parent results also link to each child and final task. A member’s ingress page includes requests for the member and its parent. The original `ato project trace TASK_ID` and cluster trace without full-trace options still use the legacy event response.
 
-The local OS operator can look up local rejected attempts. Cluster lookup uses the configured CLI principal, requires read scope, and checks current task or repository visibility. The cluster operator can use `--ingress ID --internal` with read and maintain scopes. Ingress records store bounded error codes and references. They exclude request bodies, prompts, answers, credentials, native session IDs, and user-supplied correlation headers.
+The local OS operator can look up local rejected attempts. Cluster lookup uses the configured CLI principal and checks current task or repository visibility. The configured cluster principal can use `--ingress ID --internal`. Ingress records store bounded error codes and references. They exclude request bodies, prompts, answers, credentials, native session IDs, and user-supplied correlation headers.
 
 ## Reading the evidence
 

@@ -58,7 +58,7 @@ func init() {
 
 // AllowsScope permits a human review credential to participate in the
 // collaboration workflow. Execution approval also checks the native task scope.
-func AllowsScope(op ports.Operation, scopes map[ports.Scope]bool) bool {
+func AllowsScope(authority ports.Authority, op ports.Operation, scopes map[ports.Scope]bool) bool {
 	meta, ok := Metadata(op)
-	return ok && (scopes[meta.Scope] || op == TeamWorkflowAction && scopes[ports.ScopeHuman])
+	return ok && (authority.GrantsScope(scopes, meta.Scope) || op == TeamWorkflowAction && scopes[ports.ScopeHuman])
 }

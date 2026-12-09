@@ -88,7 +88,7 @@ func ProjectTriggerGrant(cfg auth.Config) func(ports.Caller, ports.RepoAlias, po
 			return exists
 		}
 		p, ok := cfg.Principals[c.Principal]
-		return ok && p.Authority == c.Authority && p.Repos[alias] && p.Scopes[scope]
+		return ok && p.Authority == c.Authority && p.Repos[alias] && p.Authority.GrantsScope(p.Scopes, scope)
 	}
 }
 

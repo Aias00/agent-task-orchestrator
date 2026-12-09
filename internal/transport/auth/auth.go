@@ -34,7 +34,7 @@ type Principal struct {
 
 // HasScope reports whether the principal may invoke operations in a scope.
 func (p Principal) HasScope(op ports.Operation) bool {
-	return catalog.AllowsScope(op, p.Scopes)
+	return catalog.AllowsScope(p.Authority, op, p.Scopes)
 }
 
 // Config is the on-disk server configuration consumed by REST/MCP listeners.
@@ -61,7 +61,7 @@ func LocalCaller() ports.Caller {
 // NetworkCaller builds a caller from an authenticated principal and origin.
 func NetworkCaller(p Principal, origin ports.Origin, authority ports.Authority) ports.Caller {
 	c := ports.Caller{Principal: p.Name, Origin: origin, Authority: authority}
-	if origin == ports.OriginMCP && p.DSHSession.Valid() && p.Scopes[ports.ScopeRead] && p.Scopes[ports.ScopeControl] {
+	if origin == ports.OriginMCP && p.DSHSession.Valid() && p.HasScope(ports.OpStatus) && p.HasScope(ports.OpSubmit) {
 		c.DSHSession = p.DSHSession
 	}
 	return c

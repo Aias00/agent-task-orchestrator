@@ -43,7 +43,7 @@ func registerDSHSession(p *auth.Principal, id ports.DSHSessionID, seen map[ports
 	if id == "" {
 		return true
 	}
-	if !id.Valid() || seen[id] || !p.Scopes[ports.ScopeRead] || !p.Scopes[ports.ScopeControl] {
+	if !id.Valid() || seen[id] || !p.HasScope(ports.OpStatus) || !p.HasScope(ports.OpSubmit) {
 		return false
 	}
 	seen[id], p.DSHSession = true, id
@@ -240,7 +240,7 @@ func configuredSecretFile(path string) string {
 
 func configureNotificationTargets(principal *auth.Principal, targets map[ports.NotificationChannel][]string) bool {
 	for channel, values := range targets {
-		if !principal.Scopes[ports.ScopeRead] || (channel != ports.ChannelFeishu && channel != ports.ChannelCodex) ||
+		if !principal.HasScope(ports.OpBoardNotificationRoute) || (channel != ports.ChannelFeishu && channel != ports.ChannelCodex) ||
 			len(values) == 0 || len(values) > 64 {
 			return false
 		}
@@ -255,8 +255,8 @@ func configureNotificationTargets(principal *auth.Principal, targets map[ports.N
 }
 
 func configureFeishuFollowup(p *auth.Principal, operator ports.PrincipalID, targets []string) bool {
-	if operator != "" && (!contract.ValidAlias(string(operator)) || p.Personal || p.Scopes[ports.ScopeHuman] || !p.Scopes[ports.ScopeRead]) ||
-		len(targets) > 64 || len(targets) > 0 && (!p.Scopes[ports.ScopeRead] || !p.Personal && operator == "") {
+	if operator != "" && (!contract.ValidAlias(string(operator)) || p.Personal || p.Scopes[ports.ScopeHuman] || !p.HasScope(ports.OpFeishuAccess)) ||
+		len(targets) > 64 || len(targets) > 0 && (!p.HasScope(ports.OpFeishuAccess) || !p.Personal && operator == "") {
 		return false
 	}
 	for i, target := range targets {

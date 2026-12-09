@@ -38,9 +38,9 @@ func (s *Store) WithParentNotice(ctx context.Context, id ports.TaskID, notice po
 		allowed := true
 		if authorize {
 			for node := range p.Definition.NodeRepositories {
-				err := requireParentGrant(ctx, tx, p.Task.Owner, node, p.Task.Repository.Alias, "control")
+				err := requireParentGrant(ctx, tx, p.Task.Owner, node, p.Task.Repository.Alias)
 				if err == nil && n.Notice.Kind == ports.NoticeProgress {
-					err = requireParentGrant(ctx, tx, p.Task.Owner, node, p.Definition.NodeRepositories[node].Alias, "read")
+					err = requireParentGrant(ctx, tx, p.Task.Owner, node, p.Definition.NodeRepositories[node].Alias)
 				}
 				if record.Is(err, ports.ErrForbidden) {
 					allowed = false
@@ -72,7 +72,7 @@ func (s *Store) SampleParentProgress(ctx context.Context, id ports.TaskID, inter
 			return
 		}
 		for node, repo := range p.Definition.NodeRepositories {
-			if grantErr := requireParentGrant(ctx, tx, p.Task.Owner, node, repo.Alias, "read"); grantErr != nil {
+			if grantErr := requireParentGrant(ctx, tx, p.Task.Owner, node, repo.Alias); grantErr != nil {
 				if !record.Is(grantErr, ports.ErrForbidden) {
 					err = grantErr
 				}
@@ -143,7 +143,7 @@ func (s *Store) ReadParentNoticeInbox(ctx context.Context, id ports.TaskID, c po
 			return err
 		}
 		for node := range p.Definition.NodeRepositories {
-			if err := requireParentGrant(ctx, tx, c.Principal, node, p.Task.Repository.Alias, "read"); err != nil {
+			if err := requireParentGrant(ctx, tx, c.Principal, node, p.Task.Repository.Alias); err != nil {
 				if record.Is(err, ports.ErrForbidden) {
 					return nil
 				}
@@ -161,8 +161,7 @@ func (s *Store) dshSessionRegistered(ctx context.Context, tx pgx.Tx, c ports.Cal
 		return false, nil
 	}
 	err = tx.QueryRow(ctx, `SELECT COALESCE(policy_sha256=$3 AND
-		policy->'principals'->$1::text->>'dsh_session_id'=$2 AND
-		(policy->'principals'->$1::text->'scopes') ?& ARRAY['read','control'], false)
+		policy->'principals'->$1::text->>'dsh_session_id'=$2, false)
 		FROM ato_cluster.meta WHERE singleton`, c.Principal, c.DSHSession, s.PolicySHA).Scan(&registered)
 	return
 }

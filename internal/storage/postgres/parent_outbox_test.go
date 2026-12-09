@@ -76,7 +76,7 @@ func TestClusterDSHParentInboxUsesRegisteredPolicyAndImmutableOrigin(t *testing.
 	}
 	prior := s.PolicySHA
 	policy, err := record.JSON(map[string]any{"nodes": s.Nodes, "principals": map[string]any{"fixture": map[string]any{
-		"dsh_session_id": target, "grants": map[string][]string{"node": {"fixture"}}, "scopes": []string{"read", "control"},
+		"dsh_session_id": target, "grants": map[string][]string{"node": {"fixture"}},
 	}}})
 	if err != nil {
 		t.Fatal(err)

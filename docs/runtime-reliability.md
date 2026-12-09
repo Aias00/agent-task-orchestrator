@@ -58,8 +58,7 @@ A local operator can use `ato system drain --mode drain` and
 `ato system runtime-status`. Reopen admission with `ato system drain --mode
 open`. Cluster equivalents are `ato cluster runtime-drain --config CONFIG
 --mode drain --request-id KEY` and `ato cluster runtime-status --config CONFIG`.
-REST and MCP require an explicitly configured `maintain` principal for the
-global runtime inventory and drain operations.
+Every authenticated cluster principal can inspect global runtime inventory and drain or reopen cluster admission. Standalone REST and MCP require the `maintain` scope for these operations.
 
 Drain is persistent. It blocks fresh standalone admissions, new worker launch
 intents, and DAG dispatch. Existing executor processes continue. Already

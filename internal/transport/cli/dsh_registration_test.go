@@ -67,9 +67,15 @@ func TestControllerConfigRegistersExclusiveDSHSession(t *testing.T) {
 		t.Fatalf("duplicate session registration = %v", err)
 	}
 	delete(principals, "other")
-	controller["scopes"] = []string{"read"}
-	if _, err := load(); !record.Is(err, ports.ErrInvalidServerConfig) {
-		t.Fatalf("read-only session registration = %v", err)
+	delete(controller, "scopes")
+	cfg, err := load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p = cfg.Auth.Principals["dsh"]
+	if auth.NetworkCaller(p, ports.OriginMCP, p.Authority).DSHSession != id ||
+		!p.HasScope(ports.OpStatus) || !p.HasScope(ports.OpSubmit) || !p.HasScope(ports.OpRuntimeDrain) || p.HasScope(ports.OpAccept) {
+		t.Fatal("unexpected cluster grants with omitted scopes")
 	}
 	controller["scopes"], controller["dsh_session_id"] = []string{"read", "control"}, "https://fixture.invalid/notify"
 	if _, err := load(); !record.Is(err, ports.ErrInvalidServerConfig) {

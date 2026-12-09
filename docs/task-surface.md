@@ -10,7 +10,7 @@ Go 本机服务和集群控制端提供下列入口。任务查询沿用现有�
 
 ## 浏览器登录和操作
 
-在 `ato serve` 或 `ato cluster serve` 配置中，为用户的 ATO principal 设置 `"personal": true`，并授予所需仓库及 scope。读取需要 `read`，回答需要 `human`，恢复和补充需要 `control`。同一个个人 principal 可以配置 `read`、`human` 和 `control`。集群中的恢复仍须具备该任务的原有控制授权。飞书服务 principal 使用原有 scopes。
+工作台登录需要设置 `"personal": true` 并授权目标仓库。单机服务读取需要 `read`，恢复和补充材料需要 `control`。集群主体可直接执行这三类操作，恢复仍检查该任务的控制授权。两个模式下，人工答复和验收都需要 `human`。
 
 把浏览器地址的 host 和完整 origin 写入 `allowed_hosts`、`allowed_origins`。使用 HTTPS，或为本机启用 `http://127.0.0.1:<port>`。登录表单使用 personal principal 对应的令牌创建八小时服务器会话。会话只保留在服务进程内，浏览器收到 HttpOnly Cookie。服务重启后重新登录，退出会立即注销当前会话。
 

@@ -65,6 +65,17 @@ const (
 	ClusterAuthority Authority = "cluster"
 )
 
+// GrantsScope evaluates an operation scope for an already identified principal.
+func (a Authority) GrantsScope(scopes map[Scope]bool, required Scope) bool {
+	if a == ClusterAuthority {
+		switch required {
+		case ScopeRead, ScopeControl, ScopeMaintain:
+			return true
+		}
+	}
+	return scopes[required]
+}
+
 // Caller comes from authenticated transport state. Business arguments cannot
 // set these fields. Local CLI uses the trusted OS user through @local.
 type Caller struct {

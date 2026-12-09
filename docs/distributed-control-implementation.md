@@ -49,7 +49,7 @@ Historical design or implementation record. The current execution contract is de
 
 允许的内部操作为 `health`、`validate`、`reconcile`、`apply`、`evidence`。`apply` 不接受调用者携带的 spec、动作、文件路径、URL 或人类答案：只接受共享记录的命令 ID，节点从权威数据库取动作与参数。首次出现的高 epoch 不构成授权。响应带 `protocol/cluster_id/node_id` 及既有 `ok/data/error` envelope；节点身份、版本、内容类型、响应体上限都由客户端核对。禁止重定向和继承 HTTP proxy；HTTPS 验证服务器证书/hostname，可配置私有 CA。HTTP 必须在节点配置中显式 `allow_http`，不提供密码学服务器身份，应仅用于管理员保护的本机/可信隧道链路。
 
-用户凭据、节点凭据与数据库凭据分开。用户的授权是明确的 `(node_id, repo_alias)` 配对，并检查 read/control/human；control 和 human 不能同时属于一个 principal。数据库服务账号及执行节点 OS 管理员属于可信基础设施，不把数据库直接开放给普通用户。节点专用 home 不用于普通本机任务；直接使用本机 CLI 改动集群任务属于带外管理员操作，不受集群配额协调，不能用于常规恢复。集群快照 next_step 使用集群提示，原 runner 的本机提示单独标作 node_next_step。worker 子进程不继承集群/入口凭据或 DSN 环境变量。
+用户凭据、节点凭据与数据库凭据分开。已配置的集群主体可以读取、控制和维护任务，任务访问仍检查 `(node_id, repo_alias)` 配对及适用的所有者规则。集群的 `scopes` 可省略，旧配置中的 `read`、`control`、`maintain` 兼容保留。原来只有 `read` 的凭据也可以停止任务、清理符合条件的工作树以及暂停整个集群接单。人工答复、验收和执行状态裁定仍需显式配置 `human`。数据库服务账号及执行节点 OS 管理员属于可信基础设施，不把数据库直接开放给普通用户。节点专用 home 不用于普通本机任务；直接使用本机 CLI 改动集群任务属于带外管理员操作，不受集群配额协调，不能用于常规恢复。集群快照 next_step 使用集群提示，原 runner 的本机提示单独标作 node_next_step。worker 子进程不继承集群/入口凭据或 DSN 环境变量。
 
 ## 租约、fencing 与失败窗口
 

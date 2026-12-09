@@ -784,15 +784,14 @@ func (s *Store) ClaimGraphRepair(ctx context.Context, id ports.TaskID, owner por
 }
 
 func requireParentOwner(ctx context.Context, tx pgx.Tx, p clusterParent, node ports.NodeBinding) error {
-	return requireParentGrant(ctx, tx, p.Task.Owner, node.Node, p.Task.Repository.Alias, "control")
+	return requireParentGrant(ctx, tx, p.Task.Owner, node.Node, p.Task.Repository.Alias)
 }
 
-func requireParentGrant(ctx context.Context, tx pgx.Tx, principal ports.PrincipalID, node ports.NodeID, repo ports.RepoAlias, scope string) error {
+func requireParentGrant(ctx context.Context, tx pgx.Tx, principal ports.PrincipalID, node ports.NodeID, repo ports.RepoAlias) error {
 	var allowed bool
 	err := tx.QueryRow(ctx, `SELECT COALESCE(
-		(policy->'principals'->$1::text->'scopes') ? $4::text AND
 		(policy->'principals'->$1::text->'grants'->$2::text) ? $3::text, false)
-		FROM ato_cluster.meta WHERE singleton`, principal, node, repo, scope).Scan(&allowed)
+		FROM ato_cluster.meta WHERE singleton`, principal, node, repo).Scan(&allowed)
 	if err == nil && !allowed {
 		return record.Error(ports.ErrForbidden)
 	}

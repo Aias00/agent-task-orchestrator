@@ -75,7 +75,7 @@ func TestWorkflowControllerBoundaries(t *testing.T) {
 }
 
 func TestWorkflowControllerPairedGrants(t *testing.T) {
-	for _, key := range []string{"unknown node", "unknown repo", "human and control"} {
+	for _, key := range []string{"unknown node", "unknown repo", "unknown scope"} {
 		t.Run(key, func(t *testing.T) {
 			raw := workflowControllerConfig(t)
 			bot := raw["principals"].(map[string]any)["bot"].(map[string]any)
@@ -84,8 +84,8 @@ func TestWorkflowControllerPairedGrants(t *testing.T) {
 				bot["grants"] = map[string]any{"other": []string{"demo"}}
 			case "unknown repo":
 				bot["grants"] = map[string]any{"edge": []string{"other"}}
-			case "human and control":
-				bot["scopes"] = []string{"read", "human", "control"}
+			case "unknown scope":
+				bot["scopes"] = []string{"unknown"}
 			}
 			readWorkflowController(t, raw, false)
 		})

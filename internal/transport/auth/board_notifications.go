@@ -10,7 +10,7 @@ import (
 func AuthorizeNotificationTarget(ctx context.Context, caller ports.Caller, route ports.NotificationRoute) bool {
 	p, ok := PrincipalFromContext(ctx)
 	if !ok || caller != NetworkCaller(p, ports.OriginREST, p.Authority) ||
-		caller.Principal != route.Owner || !p.Scopes[ports.ScopeRead] {
+		caller.Principal != route.Owner || !p.HasScope(ports.OpBoardNotificationRoute) {
 		return false
 	}
 	if route.Channel == ports.ChannelWorkbenchInbox {

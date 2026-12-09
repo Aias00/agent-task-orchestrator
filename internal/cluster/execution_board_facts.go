@@ -194,7 +194,7 @@ func (v boardView) actions(controlOwner bool) []string {
 	if v.grant.Scopes[ports.ScopeHuman] {
 		out = append(out, "answer")
 	}
-	if controlOwner && v.grant.Scopes[ports.ScopeControl] {
+	if controlOwner {
 		out = append(out, "resume", "stop", "input_add")
 	}
 	return out

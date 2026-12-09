@@ -108,9 +108,12 @@ func TestOperationMatrixPublic(t *testing.T) {
 				r.Header.Set("Authorization", "Bearer "+token)
 				return matrixHTTP(t, h, r)
 			}
-			noScope, _ := call(handler, denied.Token)
-			if noScope != (matrixReply{403, 1, ports.ErrForbidden}) {
-				t.Fatalf("valid input denied at wrong boundary: %+v", noScope)
+			token, wantDenied := denied.Token, matrixReply{403, 1, ports.ErrForbidden}
+			if tc.cluster {
+				token, wantDenied = "unregistered", matrixReply{401, 1, ports.ErrAuthRequired}
+			}
+			if got, _ := call(handler, token); got != wantDenied {
+				t.Fatalf("valid input denied at wrong boundary: got %+v, want %+v", got, wantDenied)
 			}
 			if tc.allowedCase {
 				code, reply := call(handler, principal.Token)
