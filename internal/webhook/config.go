@@ -17,7 +17,6 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	transporthttp "github.com/Aias00/agent-task-orchestrator/internal/transport/http"
 )
 
 const (
@@ -39,7 +38,7 @@ type config struct {
 	Routes        map[string]routeConfig        `json:"routes,omitempty"`
 	ProjectGroups map[string]projectGroupConfig `json:"project_groups,omitempty"`
 	DirectRoutes  []routeConfig                 `json:"direct_routes,omitempty"`
-	Conversation  *chatConfig                   `json:"conversation,omitempty"`
+	Conversation  json.RawMessage               `json:"conversation,omitempty"`
 	Telegram      *telegramConfig               `json:"telegram,omitempty"`
 }
 
@@ -77,8 +76,10 @@ type settings struct {
 	directRoutes       map[string]route
 	groups             map[string]projectGroup
 	openGroup          projectGroup
-	chat               *chatSettings
-	chatSecrets        []string
+	conversation       json.RawMessage
+	chat               ChatRuntime
+	chatAccess         chatAccess
+	hostSecrets        []string
 	telegram           *telegramSettings
 }
 
@@ -143,14 +144,15 @@ func compileSettings(cfg config) (settings, error) {
 		return settings{}, errors.New("ato_token_env must name a bearer credential without whitespace")
 	}
 	base.Path += submitPath
-	out := settings{listen: cfg.Listen, stateDir: cfg.StateDir, endpoint: base.String(), token: token, taskWebURL: webBase}
+	out := settings{listen: cfg.Listen, stateDir: cfg.StateDir, endpoint: base.String(), token: token, taskWebURL: webBase, hostSecrets: []string{token}}
 	if cfg.Telegram != nil {
 		out.telegram, err = compileTelegram(*cfg.Telegram)
 		if err != nil {
 			return settings{}, err
 		}
+		out.hostSecrets = append(out.hostSecrets, out.telegram.token)
 	}
-	if cfg.Conversation == nil && cfg.Feishu == (feishuConfig{}) && len(cfg.Routes)+len(cfg.ProjectGroups)+len(cfg.DirectRoutes) == 0 && out.telegram != nil {
+	if (len(cfg.Conversation) == 0 || bytes.Equal(cfg.Conversation, []byte("null"))) && cfg.Feishu == (feishuConfig{}) && len(cfg.Routes)+len(cfg.ProjectGroups)+len(cfg.DirectRoutes) == 0 && out.telegram != nil {
 		return out, nil
 	}
 	if (cfg.Feishu.TenantKey != "" && !contract.ValidToken(cfg.Feishu.TenantKey)) || !feishuID(cfg.Feishu.AppID, "cli_") ||
@@ -217,18 +219,8 @@ func compileSettings(cfg config) (settings, error) {
 	adapter.openChats = cfg.Feishu.AllowUnlistedGroupChats
 	adapter.acceptGroupText = cfg.Feishu.AcceptGroupText
 	adapter.openPrivate = open != nil
-	chat, err := compileChat(cfg.Conversation, appSecret)
-	if err != nil {
-		return settings{}, err
-	}
-	out.chat = chat
-	out.chatSecrets = []string{token, key, verify, appSecret}
-	if out.telegram != nil {
-		out.chatSecrets = append(out.chatSecrets, out.telegram.token)
-	}
-	if chat != nil {
-		out.chatSecrets = append(out.chatSecrets, chat.token)
-	}
+	out.hostSecrets = append(out.hostSecrets, key, verify, appSecret)
+	out.conversation = cfg.Conversation
 	out.feishu, out.feishuSecret = adapter, appSecret
 	out.routes, out.directRoutes, out.groups, out.openGroup = routes, directRoutes, groups, open
 	return out, nil
@@ -366,7 +358,7 @@ func serviceBaseURL(raw string, allowBasePath bool) (*url.URL, error) {
 		(u.Scheme != "https" && (u.Scheme != "http" || !net.ParseIP(u.Hostname()).IsLoopback())) {
 		return nil, bad
 	}
-	u.Path, err = transporthttp.NormalizeBasePath(u.Path)
+	u.Path, err = normalizeBasePath(u.Path)
 	if err != nil || !allowBasePath && u.Path != "" {
 		return nil, bad
 	}
@@ -398,4 +390,20 @@ func visible(value string, max int) bool {
 
 func validStateDir(path string) bool {
 	return len(path) <= 4096 && filepath.IsAbs(path) && filepath.Clean(path) != "/" && !strings.ContainsRune(path, 0)
+}
+
+const maxBasePathSegmentLen = 64
+
+var basePathSegment = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
+
+// normalizeBasePath validates a mount path and removes its optional trailing slash.
+func normalizeBasePath(path string) (string, error) {
+	if path == "" || path == "/" {
+		return "", nil
+	}
+	segment, ok := strings.CutPrefix(strings.TrimSuffix(path, "/"), "/")
+	if !ok || len(segment) > maxBasePathSegmentLen || segment == "." || segment == ".." || !basePathSegment.MatchString(segment) {
+		return "", errors.New("base path must be / or a single URL path segment (<=64 chars) using letters, digits, '.', '_', '~', or '-'")
+	}
+	return "/" + segment, nil
 }

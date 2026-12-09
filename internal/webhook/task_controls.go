@@ -3,7 +3,6 @@ package webhook
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -20,7 +19,11 @@ type controlResult struct {
 	state, code, text string
 }
 
-type conversationWorker struct {
+func usesFollowup(kind, association string) bool {
+	return kind == followupCommand || kind == inputCommand && association != "" && association != "none"
+}
+
+type controlWorker struct {
 	store *store
 	cfg   settings
 	ato   submitter
@@ -28,7 +31,7 @@ type conversationWorker struct {
 	now   func() time.Time
 }
 
-func (w *conversationWorker) step(ctx context.Context) (bool, error) {
+func (w *controlWorker) step(ctx context.Context) (bool, error) {
 	// Resolve callbacks only after any send in this worker has finished saving
 	// its receipt. The HTTP listener can queue them while the send is underway.
 	sent, err := w.stepReply(ctx)
@@ -42,22 +45,25 @@ func (w *conversationWorker) step(ctx context.Context) (bool, error) {
 	return true, w.handle(ctx, c)
 }
 
-func (w *conversationWorker) stepReply(ctx context.Context) (bool, error) {
+func (w *controlWorker) stepReply(ctx context.Context) (bool, error) {
 	r, err := w.store.dueReply(ctx)
 	if err != nil || r.key == "" {
 		return false, err
 	}
 	route, _ := w.cfg.messageRoute(r.message)
 	allowed := w.cfg.allows(r.message, r.repo) && route.project == r.project &&
-		(r.project == "" || route.node == r.node)
-	associated := strings.HasPrefix(r.outcome, "followup_")
+		(r.project == "" && route.node == "" || route.node == r.node)
+	associated := usesFollowup(r.kind, r.association)
+	statusSurface := r.kind == statusCommand && r.outcome == "status_surface"
 	if associated || r.kind == newTopicCommand {
 		allowed = len(w.cfg.followupRoutes(r.message)) > 0
 	}
-	if r.chatScope != "" {
+	if r.kind == ChatCompletion || r.kind == "" && r.chatScope != "" {
+		allowed = w.cfg.chatPlacementAllowed(r.message, r.chatScope, r.repo, r.project, r.node)
+	} else if r.chatScope != "" {
 		allowed = w.cfg.chatScope(r.message) == r.chatScope && (r.repo == "" || allowed)
 	}
-	if allowed && r.kind == chatCompletion {
+	if allowed && r.kind == ChatCompletion {
 		var issued bool
 		if !w.cfg.notificationOutbox {
 			issued, err = w.store.terminalNoticeIssued(ctx, r.taskID, feishuTarget(r.message))
@@ -67,7 +73,7 @@ func (w *conversationWorker) stepReply(ctx context.Context) (bool, error) {
 		}
 		allowed = !w.cfg.notificationOutbox && !issued
 	}
-	if allowed && !associated && r.taskID != "" && (r.project != "" || r.outcome == "status_surface" && !route.taskIDs[r.taskID]) {
+	if allowed && !associated && r.taskID != "" && (r.project != "" || statusSurface && !route.taskIDs[r.taskID]) {
 		scope := control{message: r.message, repo: r.repo, project: r.project, node: r.node}
 		allowed, err = w.authorizedTask(ctx, scope, r.taskID)
 		if err != nil {
@@ -78,12 +84,11 @@ func (w *conversationWorker) stepReply(ctx context.Context) (bool, error) {
 		return true, w.store.finishReply(ctx, r, pending, "skipped", "")
 	}
 	if associated {
-		r.text, err = w.associatedReply(ctx, r)
+		r.text, err = w.followupReply(ctx, r)
 		if err != nil {
 			return false, err
 		}
-	}
-	if r.outcome == "status_surface" {
+	} else if statusSurface {
 		if w.cfg.taskWebURL == "" {
 			return true, w.store.finishReply(ctx, r, pending, "skipped", "")
 		}
@@ -99,17 +104,64 @@ func (w *conversationWorker) stepReply(ctx context.Context) (bool, error) {
 	if err := w.store.reserveReply(ctx, r); err != nil {
 		return false, err
 	}
+	r.text = w.cfg.redactHost(r.text)
 	id, state := w.send(ctx, r)
 	return true, w.store.finishReply(ctx, r, inFlight, state, id)
 }
 
-func (w *conversationWorker) handle(ctx context.Context, c control) error {
+func (w *controlWorker) followupReply(ctx context.Context, r replyIntent) (string, error) {
+	if r.outcome == "followup_denied" {
+		return followupDenied, nil
+	}
+	host := chatHost{store: w.store, cfg: w.cfg, ato: w.ato, reply: &r}
+	if _, allowed, err := host.Association(ctx); err != nil || !allowed {
+		return followupDenied, err
+	}
+	if w.cfg.chat == nil {
+		if r.outcome == "followup_input_unconfirmed" {
+			return inputUncertain, nil
+		}
+		return followupDenied, nil
+	}
+	text, err := w.cfg.chat.FollowupReply(ctx, host, ChatReply{
+		ChatMessage: r.message.forChat(), Outcome: r.outcome, Association: r.association,
+		TaskID: r.taskID, Text: r.text, InputRevision: r.inputRevision,
+	})
+	if err != nil {
+		return "", err
+	}
+	// The association can be revoked while the extension formats the reply.
+	if _, allowed, err := host.Association(ctx); err != nil || !allowed {
+		return followupDenied, err
+	}
+	return text, nil
+}
+
+func (w *controlWorker) handle(ctx context.Context, c control) error {
 	finish := func(result controlResult) error { return w.store.finishControl(ctx, c, result, w.now()) }
-	if c.kind == followupCommand || c.kind == inputCommand && c.association != "" && c.association != "none" {
-		return w.handleAssociation(ctx, c)
+	if usesFollowup(c.kind, c.association) {
+		if w.cfg.chat == nil {
+			if c.state == inFlight {
+				// The previous process may have committed the append at ATO.
+				return finish(controlResult{uncertain, "followup_input_unconfirmed", inputUncertain})
+			}
+			return finish(controlResult{rejected, "followup_denied", followupDenied})
+		}
+		bound := c
+		updated, result, err := w.cfg.chat.Followup(ctx, chatHost{store: w.store, cfg: w.cfg, ato: w.ato, control: &bound}, ChatControl{
+			ChatMessage: c.message.forChat(), Key: c.key, State: c.state, TaskID: c.taskID,
+			Association: c.association,
+		}, w.now())
+		if err != nil {
+			return err
+		}
+		c.state, c.taskID = updated.State, updated.TaskID
+		c.inputID, c.inputRevision = bound.inputID, bound.inputRevision
+		return finish(controlResult{result.State, result.Code, result.Text})
 	}
 	route, _ := w.cfg.messageRoute(c.message)
-	if !w.cfg.allows(c.message, c.repo) || route.project != c.project || c.project != "" && route.node != c.node {
+	if !w.cfg.allows(c.message, c.repo) || route.project != c.project ||
+		(c.project != "" || route.node != "") && route.node != c.node {
 		if c.state == inFlight {
 			return finish(controlResult{uncertain, "route_changed_after_attempt", ""})
 		}
@@ -215,7 +267,7 @@ func (w *conversationWorker) handle(ctx context.Context, c control) error {
 	if c.kind == statusCommand {
 		return finish(controlResult{"done", "status_read", fmt.Sprintf("任务 %s 当前状态为 %s。", c.taskID, status.State)})
 	}
-	if !status.acceptsInput() {
+	if !status.AcceptsInput() {
 		if c.state == inFlight {
 			return finish(controlResult{uncertain, "input_unconfirmed", inputUncertain})
 		}
@@ -237,7 +289,7 @@ func (w *conversationWorker) handle(ctx context.Context, c control) error {
 	return finish(result)
 }
 
-func (w *conversationWorker) authorizedTask(ctx context.Context, c control, id string) (bool, error) {
+func (w *controlWorker) authorizedTask(ctx context.Context, c control, id string) (bool, error) {
 	matches, err := w.store.bindings(ctx, c, id, true)
 	if err != nil || len(matches) != 1 || !matches[0].accepted() {
 		return false, err
@@ -259,7 +311,7 @@ func unresolved(c control) controlResult {
 
 // Feishu's root can identify a relevant thread, but cannot say which message
 // the user directly replied to. It never supplies an ATO mutation target.
-func (w *conversationWorker) rootHint(ctx context.Context, c control) (bool, error) {
+func (w *controlWorker) rootHint(ctx context.Context, c control) (bool, error) {
 	if c.root == "" || c.root == c.parent {
 		return false, nil
 	}

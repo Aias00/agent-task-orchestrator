@@ -1,4 +1,4 @@
-package webhook
+package chatbot
 
 import (
 	"bytes"
@@ -12,9 +12,7 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
-	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
+	"github.com/Aias00/agent-task-orchestrator/internal/webhook"
 )
 
 type chatConfig struct {
@@ -33,11 +31,11 @@ type chatSettings struct {
 	actions, operations                   bool
 }
 
-func compileChat(cfg *chatConfig, appSecret string) (*chatSettings, error) {
+func compileChat(cfg *chatConfig, replies bool) (*chatSettings, error) {
 	if cfg == nil {
 		return nil, nil
 	}
-	if appSecret == "" {
+	if !replies {
 		return nil, errors.New("conversation requires Feishu replies")
 	}
 	if !visible(cfg.Model, 128) || strings.ContainsRune(cfg.Model, ' ') {
@@ -45,7 +43,7 @@ func compileChat(cfg *chatConfig, appSecret string) (*chatSettings, error) {
 	}
 	// Apply the same fixed-origin restrictions as ATO. The inference route
 	// never follows redirects, uses a proxy, or accepts a model-supplied URL.
-	u, err := serviceBaseURL(cfg.BaseURL, false)
+	u, err := webhook.InferenceOrigin(cfg.BaseURL)
 	if err != nil {
 		return nil, errors.New("conversation.base_url must be an HTTPS origin or a loopback HTTP origin")
 	}
@@ -62,7 +60,7 @@ func compileChat(cfg *chatConfig, appSecret string) (*chatSettings, error) {
 			return nil, errors.New("configured Codex inference provider could not be matched")
 		}
 	} else if cfg.TokenEnv != "" {
-		s.token, err = secret(cfg.TokenEnv, "conversation.token_env")
+		s.token, err = webhook.EnvironmentSecret(cfg.TokenEnv, "conversation.token_env")
 		if err != nil || strings.ContainsRune(s.token, ' ') {
 			return nil, errors.New("conversation.token_env must name a bearer credential without whitespace")
 		}
@@ -194,30 +192,6 @@ func parseChatDecision(content string) (chatDecision, error) {
 	}
 }
 
-func (s submitter) worktreeFacts(ctx context.Context, alias string) (gitops.WorktreeFacts, bool) {
-	var facts gitops.WorktreeFacts
-	if !contract.ValidAlias(alias) {
-		return facts, false
-	}
-	endpoint := strings.TrimSuffix(s.endpoint, submitPath) + "/api/v1/repositories/" + alias + "/worktrees"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return facts, false
-	}
-	req.Header.Set("Authorization", "Bearer "+s.token)
-	resp, err := s.client.Do(req)
-	if err != nil {
-		return facts, false
-	}
-	defer resp.Body.Close()
-	var result envelope.Result
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxReceiptBytes+1))
-	ok := err == nil && len(raw) <= maxReceiptBytes && resp.StatusCode == http.StatusOK &&
-		decodeObject(raw, &result) && result.OK && result.Error == nil && result.SchemaVersion == ports.EnvelopeVersion &&
-		decodeObject(result.Data, &facts) && string(facts.Repo) == alias && len(facts.Worktrees) <= 32
-	return facts, ok
-}
-
 func newChatModel(cfg *chatSettings) chatModel {
-	return chatModel{cfg: cfg, client: directClient(90*time.Second, 60*time.Second)}
+	return chatModel{cfg: cfg, client: webhook.NewDirectClient(90*time.Second, 60*time.Second)}
 }

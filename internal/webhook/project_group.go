@@ -101,7 +101,7 @@ const projectChoice = "project_choice"
 
 // Reserve the inbound message, choose its template and consume any referenced
 // draft in the same transaction. Retries never choose a second repository.
-func (s *store) admitGroup(ctx context.Context, m message, g projectGroup, chat *chatSettings, now time.Time) error {
+func (s *store) admitGroup(ctx context.Context, m message, g projectGroup, cfg settings, now time.Time) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -185,7 +185,7 @@ func (s *store) admitGroup(ctx context.Context, m message, g projectGroup, chat 
 			}
 		}
 	}
-	job, err := chat.freezeCommand(m, selected, g)
+	job, err := cfg.freezeCommand(m, selected, g)
 	if err != nil {
 		return err
 	}

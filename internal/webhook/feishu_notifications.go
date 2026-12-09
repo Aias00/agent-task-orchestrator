@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
@@ -71,7 +70,10 @@ func (w feishuNoticeWorker) poll(ctx context.Context) error {
 		return err
 	}
 	for cursor := ""; ctx.Err() == nil; {
-		var page application.NotificationRoutePage
+		var page struct {
+			Routes []ports.NotificationRoute `json:"routes"`
+			Next   string                    `json:"next_cursor,omitempty"`
+		}
 		args := map[string]any{"channel": "feishu"}
 		if cursor != "" {
 			args["cursor"] = cursor
@@ -172,7 +174,7 @@ func (w feishuNoticeWorker) deliver(ctx context.Context, route ports.Notificatio
 		return expectOne(w.store.db.ExecContext(ctx, `UPDATE feishu_notice_receipts SET state='withheld' WHERE route_id=? AND delivery_id=?`,
 			record.route, record.id))
 	}
-	record.message = w.client.sendNotice(ctx, token, kind, id, n.ID, text)
+	record.message = w.client.sendNotice(ctx, token, kind, id, n.ID, w.cfg.redactHost(text))
 	if record.message == "" {
 		return nil
 	}
@@ -188,19 +190,19 @@ func (w feishuNoticeWorker) deliver(ctx context.Context, route ports.Notificatio
 
 func (w feishuNoticeWorker) privateResult(ctx context.Context, n ports.BoardNotice, recipient string) (string, error) {
 	var m message
-	var key, repo, scope string
-	err := w.store.db.QueryRowContext(ctx, `SELECT key,repo,chat_scope,provider,tenant,app,chat_id,sender_id,direct FROM jobs
+	var key, repo, node, scope string
+	err := w.store.db.QueryRowContext(ctx, `SELECT key,repo,route_node,chat_scope,provider,tenant,app,chat_id,sender_id,direct FROM jobs
 		WHERE kind='' AND state='submitted' AND project_id='' AND chat_scope<>'' AND provider='feishu'
 		AND task_id=? AND tenant=? AND app=? AND direct=1 AND sender_id=? ORDER BY rowid LIMIT 1`,
 		n.TaskID, w.cfg.feishu.tenant, w.cfg.feishu.app, recipient).
-		Scan(&key, &repo, &scope, &m.provider, &m.tenant, &m.app, &m.chat, &m.sender, &m.direct)
+		Scan(&key, &repo, &node, &scope, &m.provider, &m.tenant, &m.app, &m.chat, &m.sender, &m.direct)
 	if err == sql.ErrNoRows {
 		return "", nil
 	}
 	if err != nil {
 		return "", err
 	}
-	if _, allowed := w.cfg.followupRoutes(m)[repo]; !allowed || scope != w.cfg.chatScope(m) {
+	if _, allowed := w.cfg.followupRoutes(m)[repo]; !allowed || !w.cfg.chatPlacementAllowed(m, scope, repo, "", node) {
 		return "", nil
 	}
 	status, ok := w.ato.taskStatusWithResult(ctx, string(n.TaskID), repo, chatResultKey(key))

@@ -121,8 +121,10 @@ type ingress struct {
 func newIngress(db *store, cfg settings) *ingress {
 	cfg.feishu.groupUsers = cfg.groups
 	cfg.feishu.messaging = cfg.feishuSecret != ""
-	cfg.feishu.conversation = cfg.chat != nil
-	cfg.feishu.operations = cfg.chat != nil && cfg.chat.operations
+	cfg.feishu.conversation = cfg.chat != nil && cfg.chat.ModelEnabled()
+	if cfg.feishu.conversation {
+		cfg.feishu.isOperation = cfg.chat.IsOperation
+	}
 	adapters := map[string]adapter{}
 	if cfg.feishu.app != "" {
 		adapters[feishuPath] = cfg.feishu
@@ -213,22 +215,23 @@ func (h *ingress) admit(ctx context.Context, m message, now time.Time) error {
 		}
 		return h.store.admitSpecial(ctx, job, now)
 	}
-	if m.kind == chatTurn {
+	if m.kind == ChatTurn {
 		routes := h.cfg.chatRoutes(m)
 		if len(routes) == 0 {
 			return nil
 		}
-		legacy, err := h.store.admitChat(ctx, m, h.cfg.chat, routes, now)
+		host := chatHost{store: h.store, cfg: h.cfg, ato: h.ato, inbound: &chatAdmission{message: m, routes: routes, now: now}}
+		legacy, err := h.cfg.chat.Admit(ctx, host, m.forChat(), routes.forChat(), now)
 		if err != nil || !legacy {
 			return err
 		}
 		m.kind = inputCommand
 	}
 	if group := h.cfg.groupFor(m); group != nil {
-		return h.store.admitGroup(ctx, m, group, h.cfg.chat, now)
+		return h.store.admitGroup(ctx, m, group, h.cfg, now)
 	}
 	if route, ok := h.cfg.messageRoute(m); ok && (!m.direct || !m.plain) {
-		job, err := h.cfg.chat.freezeCommand(m, route, projectGroup{route.repo: route})
+		job, err := h.cfg.freezeCommand(m, route, projectGroup{route.repo: route})
 		if err != nil {
 			return err
 		}
@@ -236,18 +239,6 @@ func (h *ingress) admit(ctx context.Context, m message, now time.Time) error {
 		return h.store.admit(ctx, job, now)
 	}
 	return nil
-}
-
-func (c *chatSettings) freezeCommand(m message, r route, routes projectGroup) (admission, error) {
-	if c == nil || r.project != "" || m.provider != "feishu" || m.kind != "" {
-		return r.freeze(m)
-	}
-	a, err := r.freezeWithChatResult(m)
-	if err != nil {
-		return admission{}, err
-	}
-	a.chatScope, err = c.scope(m, routes)
-	return a, err
 }
 
 func decodeObject(raw []byte, dst any) bool {

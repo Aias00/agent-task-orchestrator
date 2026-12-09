@@ -327,9 +327,9 @@ func (s *store) admit(ctx context.Context, a admission, now time.Time) error {
 		var relevant bool
 		err := tx.QueryRowContext(ctx, `
 SELECT EXISTS(SELECT 1 FROM jobs WHERE key=?) OR EXISTS(
-  SELECT 1 FROM jobs WHERE provider=? AND tenant=? AND app=? AND chat_id=? AND repo=? AND project_id=? AND (project_id='' OR route_node=?) AND `+referenceableJob+` AND
+  SELECT 1 FROM jobs WHERE provider=? AND tenant=? AND app=? AND chat_id=? AND repo=? AND project_id=? AND `+bindingPlacement+` AND `+referenceableJob+` AND
     (message_id IN (?,?) OR (reply_id IN (?,?) AND reply_state='sent') OR reply_state='in_flight')
-)`, a.key, m.provider, m.tenant, m.app, m.chat, a.repo, a.project, a.node, m.parent, m.root, m.parent, m.root).Scan(&relevant)
+)`, a.key, m.provider, m.tenant, m.app, m.chat, a.repo, a.project, a.node, a.node, m.parent, m.root, m.parent, m.root).Scan(&relevant)
 		if err != nil || !relevant {
 			return err
 		}
@@ -362,7 +362,7 @@ WHERE jobs.fingerprint<>excluded.fingerprint`,
 	if err != nil {
 		return err
 	}
-	return saveFeishuSummary(ctx, tx, a)
+	return nil
 }
 
 type job struct {

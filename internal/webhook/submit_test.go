@@ -319,7 +319,7 @@ func TestCollaborationDeliveryFeishuProjectSubmissionReplay(t *testing.T) {
 		t.Fatalf("late project receipt did not retain native task: %+v", state)
 	}
 	replies := map[string]string{}
-	conversation := &conversationWorker{store: db, cfg: cfg, ato: submitter, now: func() time.Time { return now },
+	conversation := &controlWorker{store: db, cfg: cfg, ato: submitter, now: func() time.Time { return now },
 		send: func(_ context.Context, r replyIntent) (string, string) {
 			replies[r.id] = r.text
 			return r.id + "_reply", "sent"

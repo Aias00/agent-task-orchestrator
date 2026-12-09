@@ -1,0 +1,13 @@
+# Feishu conversation runtime
+
+`cmd/ato-webhook` passes `chatbot.New` to `webhook.ServeWithOptions`. Chatbot reads the existing `conversation` configuration and owns inference, model history selection, natural-language intent matching, and followup and completion decisions. Signed Feishu followups can run without a model.
+
+Webhook authenticates provider callbacks and owns the journal, task submission, notification outboxes, and ATO credentials. Route snapshots are detached from the receiver’s configuration. `ChatHost` reconstructs operations from the persisted signed turn and applies the route grants. Issue relationships check both projects. Task operations, issue link mutations, deliveries, team evidence, and dispatch continuations check each targeted task. Git attachments on new comments require a repository grant in the issue’s project. Resource capture requires a matching repository and explicit route node.
+
+The webhook directs users to a personal ATO session for runtime status, drain, and reopening, issue link, dispatch, and attachment reads, project membership changes, project template and resource lists, resource node discovery and revocation, and task or action-item lists on task-restricted routes. Workspace-wide workbench commands, team workflow reads and actions, team agent previews, issue timelines and subscription events, and issue and project insights also use a personal session. On task-restricted routes, batch cleanup checks each candidate against the same binding required by native task operations.
+
+The journal supplies history and cleanup-list scope from the turn key and reply destinations from the completion watch key. Queued task handoffs, completion replies, and private outbox summaries accept the base-version scope when the frozen repository, project, and node still match the current route. Webhook uses the persisted command and association ID to identify followup replies. It checks the association before giving a receipt to the runtime and again before sending its formatted reply. Append preflight exposes whether the task accepts input. Task status requires a query grant. Input delivery lookups use the persisted receipt and expose its revision, withdrawal, supersession, and coverage to the formatter.
+
+Without a model worker, webhook settles pending conversation turns in topic order so queued core work can proceed. Turns with reserved operations are marked uncertain.
+
+To extract chatbot into another repository, carry the exported message, route, and runtime contracts and provide a `ChatHost` adapter over the ATO HTTP API and webhook journal. The chatbot worker needs no database connection or schema.

@@ -323,16 +323,11 @@ type worker struct {
 	now    func() time.Time
 }
 
-func (w worker) run(ctx context.Context, messaging *conversationWorker) error {
+func (r *Receiver) run(ctx context.Context) error {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for ctx.Err() == nil {
-		worked, err := w.step(ctx)
-		if err == nil && messaging != nil && ctx.Err() == nil {
-			var handled bool
-			handled, err = messaging.step(ctx)
-			worked = worked || handled
-		}
+		worked, err := r.Step(ctx)
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -347,6 +342,15 @@ func (w worker) run(ctx context.Context, messaging *conversationWorker) error {
 		}
 	}
 	return nil
+}
+
+func (w worker) stepWithControls(ctx context.Context, messaging *controlWorker) (bool, error) {
+	worked, err := w.step(ctx)
+	if err == nil && messaging != nil && ctx.Err() == nil {
+		handled, err := messaging.step(ctx)
+		return worked || handled, err
+	}
+	return worked, err
 }
 
 func (w worker) step(ctx context.Context) (bool, error) {

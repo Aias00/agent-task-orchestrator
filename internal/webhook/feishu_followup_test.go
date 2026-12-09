@@ -1,7 +1,6 @@
 package webhook
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -109,113 +107,6 @@ func postAssociation(t *testing.T, h http.Handler, token string, req association
 		t.Fatalf("bad association receipt %s", w.Body)
 	}
 	return receipt
-}
-
-func TestFeishuAuthorizedFollowupAssociation(t *testing.T) {
-	f := newFollowupFixture(t)
-	cfg := f.settings(t)
-	dir := filepath.Join(t.TempDir(), "state")
-	db := openFixtureStore(t, dir, cfg.endpoint)
-	h := newIngress(db, cfg)
-	h.ato.client.Transport = staticTransport(f.transport)
-	var replies []replyIntent
-	msg := &conversationWorker{store: db, cfg: cfg, ato: h.ato, now: time.Now, send: func(_ context.Context, r replyIntent) (string, string) {
-		replies = append(replies, r)
-		return r.id + "_receipt", "sent"
-	}}
-	sendConversation(t, h, "om_topic", "oc_example", "", "", "跟进 "+fixtureTaskID)
-	row := statusFixture(t, dir)[0]
-	grant := associationRequest{Action: "grant", RequestID: "followup-read", Conversation: row.Conversation,
-		SourceKey: row.Key, Task: fixtureTaskID, Repo: "demo", Query: true}
-	postAssociation(t, h, fixtureBearer, grant, http.StatusNotFound)
-	postAssociation(t, h, followupOtherToken, grant, http.StatusNotFound)
-	a := postAssociation(t, h, followupOwnerToken, grant, http.StatusOK)
-	if a.ID == "" || a.Operator != "owner" || a.Service != "receiver" || !a.Query || a.Append {
-		t.Fatalf("bad grant receipt: %+v", a)
-	}
-	if replay := postAssociation(t, h, followupOwnerToken, grant, http.StatusOK); replay.ID != a.ID {
-		t.Fatalf("grant replay changed receipt: %+v", replay)
-	}
-
-	expectReply := func(want string) {
-		t.Helper()
-		before := len(replies)
-		if !stepFixture(t, msg.step) || !stepFixture(t, msg.step) || len(replies) != before+1 ||
-			!strings.Contains(replies[before].text, want) || strings.Contains(replies[before].text, "FIXTURE_PRIVATE") {
-			t.Fatalf("want %q from pending callback, got %+v", want, replies[before:])
-		}
-	}
-	expectReply(followupDenied) // Grant cannot retroactively authorize an already admitted callback.
-	sendConversation(t, h, "om_status", "oc_example", "om_topic", "om_topic", "跟进 "+fixtureTaskID)
-	expectReply("当前状态为")
-	sendConversation(t, h, "om_other_topic", "oc_example", "", "", "跟进 "+fixtureTaskID)
-	expectReply(followupDenied)
-	sendConversation(t, h, "om_other_chat", "oc_other", "om_topic", "om_topic", "跟进 "+fixtureTaskID)
-	expectReply(followupDenied)
-	sendConversation(t, h, "om_no_append", "oc_example", "om_topic", "om_topic", "补充 "+fixtureTaskID+" 输入内容")
-	expectReply(followupDenied)
-
-	current := f.config.Current()
-	owner := current.Principals["owner"]
-	owner.Scopes = map[ports.Scope]bool{ports.ScopeRead: true}
-	current.Principals["owner"] = owner
-	f.config.Swap(current)
-	appendGrant := grant
-	appendGrant.RequestID, appendGrant.Append, appendGrant.Query = "followup-append", true, false
-	postAssociation(t, h, followupOwnerToken, appendGrant, http.StatusNotFound)
-	owner.Scopes = map[ports.Scope]bool{ports.ScopeRead: true, ports.ScopeControl: true, ports.ScopeHuman: true}
-	current.Principals["owner"] = owner
-	f.config.Swap(current)
-	b := postAssociation(t, h, followupOwnerToken, appendGrant, http.StatusOK)
-	if b.ID == a.ID || b.Query || !b.Append {
-		t.Fatalf("expected append-only replacement: %+v", b)
-	}
-	original := postAssociation(t, h, followupOwnerToken, grant, http.StatusOK)
-	if original.Revoked == 0 {
-		t.Fatal("replacement left the original grant active")
-	}
-	sendConversation(t, h, "om_append_only_status", "oc_example", "om_topic", "om_topic", "跟进 "+fixtureTaskID)
-	expectReply(followupDenied)
-	for range 2 {
-		sendConversation(t, h, "om_append", "oc_example", "om_topic", "om_topic", "补充 "+fixtureTaskID+" 输入内容")
-	}
-	expectReply("已保存补充材料，修订 1")
-	if stepFixture(t, msg.step) {
-		t.Fatal("provider replay repeated an append")
-	}
-	sendConversation(t, h, "om_revoked_before_reply", "oc_example", "om_topic", "om_topic", "补充 "+fixtureTaskID+" 待核对")
-	if !stepFixture(t, msg.step) {
-		t.Fatal("append was not handled")
-	}
-	postAssociation(t, h, followupOtherToken, associationRequest{Action: "revoke", ID: b.ID}, http.StatusNotFound)
-	revoke := postAssociation(t, h, followupOwnerToken, associationRequest{Action: "revoke", ID: b.ID}, http.StatusOK)
-	if revoke.Revoked == 0 {
-		t.Fatal("missing revocation receipt")
-	}
-	if err := db.close(); err != nil {
-		t.Fatal(err)
-	}
-	db = openFixtureStore(t, dir, cfg.endpoint)
-	h, msg.store = newIngress(db, cfg), db
-	h.ato.client.Transport = staticTransport(f.transport)
-	if !stepFixture(t, msg.step) || replies[len(replies)-1].text != followupDenied {
-		t.Fatalf("revoked grant disclosed its receipt: %+v", replies)
-	}
-	sendConversation(t, h, "om_after_revoke", "oc_example", "om_topic", "om_topic", "补充 "+fixtureTaskID+" 授权已撤销")
-	expectReply(followupDenied)
-	res, ok := h.ato.taskRequest(t.Context(), http.MethodGet, fixtureTaskID, "/inputs", "", nil, maxReceiptBytes)
-	var inputs struct {
-		StoredRevision ports.Revision `json:"stored_revision"`
-		Items          []struct {
-			Actor string `json:"actor"`
-		} `json:"inputs"`
-	}
-	if !ok || !res.OK || !decodeObject(res.Data, &inputs) || inputs.StoredRevision != 2 {
-		t.Fatalf("expected exactly two stored appends: %+v %s", inputs, res.Data)
-	}
-	if len(inputs.Items) != 2 || inputs.Items[0].Actor != "receiver" {
-		t.Fatalf("append impersonated the owner: %+v", inputs.Items)
-	}
 }
 
 func TestFeishuAuthorizedFollowupOutbox(t *testing.T) {
@@ -383,91 +274,5 @@ func TestFeishuAuthorizedFollowupOutbox(t *testing.T) {
 	if err := db.db.QueryRow("SELECT state FROM feishu_notice_receipts WHERE kind='stopped'").Scan(&deliveryState); err != nil ||
 		deliveryState != uncertain {
 		t.Fatalf("missing uncertain receipt %s %v", deliveryState, err)
-	}
-}
-
-func TestFeishuAuthorizedFollowupTopics(t *testing.T) {
-	cfg := chatFixture(t)
-	cfg.feishu = fixtureFeishu()
-	cfg.feishu.acceptGroupText = true
-	cfg.routes = map[string]route{"oc_example": fixtureRoute(t, fixtureSpec)}
-	cfg.directRoutes = map[string]route{"ou_sender": fixtureRoute(t, fixtureSpec)}
-	dir := filepath.Join(t.TempDir(), "state")
-	db := openFixtureStore(t, dir, cfg.endpoint)
-	h := newIngress(db, cfg)
-	private := func(id, parent, text string) {
-		t.Helper()
-		raw := strings.NewReplacer("om_example", id, "oc_example", "oc_private", quotedGroup, quotedPrivate, `"message_type":`,
-			fmt.Sprintf(`"parent_id":%q,"message_type":`, parent)).Replace(fixtureEvent(t, id, text))
-		if got := sendFixture(h, encryptFixture(t, raw), true); got.Code != http.StatusOK {
-			t.Fatalf("private callback failed: %d", got.Code)
-		}
-	}
-	private("om_first", "", "决定：保留旧接口")
-	private("om_next", "", "继续讨论")
-	private("om_reset", "", "换个话题")
-	private("om_second", "", "新的讨论")
-	private("om_return", "om_first", "回到旧话题")
-	sendConversation(t, h, "om_group_a", "oc_example", "", "", "备选：FIXTURE_PRIVATE_LOG")
-	sendConversation(t, h, "om_group_b", "oc_example", "", "", "新群话题")
-	sendConversation(t, h, "om_group_c", "oc_example", "", "om_group_a", "接着聊")
-	topics := make(map[string]string)
-	for _, row := range statusFixture(t, dir) {
-		topics[row.MessageID] = row.Conversation
-	}
-	if topics["om_first"] == "" || topics["om_first"] != topics["om_next"] || topics["om_first"] != topics["om_return"] ||
-		topics["om_first"] == topics["om_reset"] || topics["om_reset"] != topics["om_second"] ||
-		topics["om_group_a"] == "" || topics["om_group_a"] == topics["om_group_b"] || topics["om_group_a"] != topics["om_group_c"] {
-		t.Fatalf("incorrect topic routing: %+v", topics)
-	}
-	var raw, summary string
-	if err := db.db.QueryRow(`SELECT j.source_text,f.items FROM jobs j JOIN feishu_summaries f ON f.key=j.key WHERE j.message_id='om_group_a'`).
-		Scan(&raw, &summary); err != nil || !strings.Contains(raw, "FIXTURE_PRIVATE_LOG") ||
-		!strings.Contains(summary, "om_group_a") || strings.Contains(summary, "FIXTURE_PRIVATE_LOG") {
-		t.Fatalf("incorrect source or shared summary %q %q %v", raw, summary, err)
-	}
-}
-
-func TestFeishuAuthorizedFollowupCutover(t *testing.T) {
-	cfg := chatFixture(t)
-	cfg.feishu = fixtureFeishu()
-	cfg.feishu.acceptGroupText = true
-	cfg.routes = map[string]route{"oc_example": fixtureRoute(t, fixtureSpec)}
-	db := openFixtureStore(t, filepath.Join(t.TempDir(), "state"), cfg.endpoint)
-	callbacks := newIngress(db, cfg)
-	sendConversation(t, callbacks, "om_pending_legacy", "oc_example", "", "", "/ato run synthetic work")
-	submit := worker{db, func(context.Context, job) outcome { return outcome{state: submitted, taskID: fixtureTaskID} }, time.Now}
-	messaging := conversationWorker{cfg: cfg, store: db, now: time.Now, send: func(context.Context, replyIntent) (string, string) {
-		return "om_acceptance_receipt", "sent"
-	}}
-	if !stepFixture(t, submit.step) || !stepFixture(t, messaging.stepReply) {
-		t.Fatal("legacy task fixture did not reach its completion watch")
-	}
-	watch, err := db.dueCompletion(t.Context(), time.Now())
-	if err != nil || watch.key == "" {
-		t.Fatalf("missing legacy completion watch: %+v %v", watch, err)
-	}
-	cfg.notificationOutbox = true
-	chat := chatWorker{cfg: cfg, store: db, now: time.Now}
-	if stepFixture(t, chat.stepCompletion) {
-		t.Fatal("legacy completion polling remained active during outbox mode")
-	}
-	if _, err := db.db.Exec(`INSERT INTO feishu_notice_receipts(route_id,delivery_id,attempt_id,task_id,target,kind,state)
-		VALUES ('synthetic-route','synthetic-delivery','synthetic-attempt',?,?,'completed','uncertain')`, fixtureTaskID, followupChatTarget); err != nil {
-		t.Fatal(err)
-	}
-	chat.cfg.notificationOutbox = false
-	if stepFixture(t, chat.stepCompletion) {
-		t.Fatal("legacy rollback retried a potentially sent outbox completion")
-	}
-	if err := db.finishCompletion(t.Context(), watch, "旧终态回信", time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	messaging.send = func(context.Context, replyIntent) (string, string) {
-		t.Fatal("rollback delivered an already queued legacy reply for an uncertain outbox delivery")
-		return "", ""
-	}
-	if !stepFixture(t, messaging.stepReply) {
-		t.Fatal("the queued legacy reply was not resolved on rollback")
 	}
 }

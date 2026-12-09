@@ -121,7 +121,7 @@ func TestInsightsChannelsTelegramReceiptReplayAndRevocation(t *testing.T) {
 	})
 	now := func() time.Time { return time.Now().Add(time.Second) }
 	taskWorker := worker{db, func(ctx context.Context, j job) outcome { return cfg.submitOnRoute(ctx, ato, j) }, now}
-	conversation := conversationWorker{store: db, cfg: cfg, ato: ato, send: sender.send, now: now}
+	conversation := controlWorker{store: db, cfg: cfg, ato: ato, send: sender.send, now: now}
 	if !stepFixture(t, taskWorker.step) || stepFixture(t, taskWorker.step) || !stepFixture(t, conversation.step) || submissions != 1 ||
 		len(replies) != 1 || !strings.Contains(replies[0], fixtureTaskID) {
 		t.Fatalf("submission or Telegram acceptance reply: %d %v", submissions, replies)
@@ -223,7 +223,7 @@ func TestCollaborationDeliveryTelegramExistingTaskRoute(t *testing.T) {
 		return w.Result(), nil
 	})
 	var replies []string
-	w := conversationWorker{store: db, cfg: cfg, ato: ato, now: func() time.Time { return time.Now().Add(time.Minute) },
+	w := controlWorker{store: db, cfg: cfg, ato: ato, now: func() time.Time { return time.Now().Add(time.Minute) },
 		send: func(_ context.Context, r replyIntent) (string, string) {
 			replies = append(replies, r.text)
 			return strconv.Itoa(50 + len(replies)), "sent"

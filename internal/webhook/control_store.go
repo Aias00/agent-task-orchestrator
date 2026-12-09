@@ -46,8 +46,9 @@ func bindStandaloneStatus(ctx context.Context, tx *sql.Tx, m *message, repo stri
 	var id string
 	err := tx.QueryRowContext(ctx, `SELECT task_id FROM jobs
 WHERE provider=? AND tenant=? AND app=? AND chat_id=? AND sender_id=? AND direct=?
- AND (?='' OR repo=?) AND project_id=? AND (project_id='' OR route_node=?) AND kind='' AND task_id<>'' AND state IN ('submitted','dispatch_failed')
-ORDER BY admitted_at DESC, rowid DESC LIMIT 1`, m.provider, m.tenant, m.app, m.chat, m.sender, m.direct, repo, repo, project, node).Scan(&id)
+ AND (?='' OR repo=?) AND project_id=? AND `+bindingPlacement+` AND kind='' AND task_id<>'' AND state IN ('submitted','dispatch_failed')
+ORDER BY admitted_at DESC, rowid DESC LIMIT 1`,
+		m.provider, m.tenant, m.app, m.chat, m.sender, m.direct, repo, repo, project, node, node).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -78,11 +79,14 @@ const referenceableJob = `(kind='' OR (kind='project_choice' AND state='chosen')
     state IN ('pending','in_flight') OR (state='done' AND
     (outcome IN ('status_read','input_stored') OR (outcome='status_surface' AND reply_state='sent'))))))`
 
+// Project routes and node-pinned routes require the original placement.
+const bindingPlacement = `((project_id='' AND ?='') OR route_node=?)`
+
 // Explicit IDs resolve through the original submission. Additional messages
 // in the same conversation must not make this lookup ambiguous.
 func (s *store) bindings(ctx context.Context, c control, id string, explicit bool) ([]binding, error) {
-	const scope = ` FROM jobs WHERE provider=? AND tenant=? AND app=? AND chat_id=? AND repo=? AND project_id=? AND (project_id='' OR route_node=?) AND (?=0 OR (direct=1 AND sender_id=?)) AND `
-	args := []any{c.provider, c.tenant, c.app, c.chat, c.repo, c.project, c.node, c.direct, c.sender, id}
+	const scope = ` FROM jobs WHERE provider=? AND tenant=? AND app=? AND chat_id=? AND repo=? AND project_id=? AND ` + bindingPlacement + ` AND (?=0 OR (direct=1 AND sender_id=?)) AND `
+	args := []any{c.provider, c.tenant, c.app, c.chat, c.repo, c.project, c.node, c.node, c.direct, c.sender, id}
 	query := "SELECT task_id,state,reply_state,next_at,issue_id,dispatch_id" + scope + `kind='' AND task_id=? AND state IN ('submitted','dispatch_failed')`
 	if !explicit {
 		// A choice links the original question and the bot's prompt to the
@@ -147,11 +151,19 @@ type replyIntent struct {
 
 func (s *store) dueReply(ctx context.Context) (replyIntent, error) {
 	var r replyIntent
+	// Base-version completion replies omitted the route placement. Resolve it
+	// from the source watch recorded in explicit_id for every completion.
 	err := s.db.QueryRowContext(ctx, `
-SELECT key,provider,tenant,app,message_id,chat_id,sender_id,direct,repo,reply_text,task_id,outcome,project_id,route_node,
-       CASE WHEN chat_prompt<>'' OR kind='chat_completion' THEN chat_scope ELSE '' END, kind,
-       conversation_id, association_id, input_receipt_id, input_receipt_revision
-FROM jobs WHERE reply_state='pending' ORDER BY updated_at,key LIMIT 1`).Scan(&r.key, &r.provider, &r.tenant,
+SELECT r.key,r.provider,r.tenant,r.app,r.message_id,r.chat_id,r.sender_id,r.direct,r.repo,r.reply_text,r.task_id,r.outcome,
+       COALESCE(source.project_id,r.project_id),COALESCE(source.route_node,r.route_node),
+       CASE WHEN r.kind='chat_completion' THEN COALESCE(source.chat_scope,'')
+            WHEN r.chat_prompt<>'' THEN r.chat_scope ELSE '' END, r.kind,
+       r.conversation_id,r.association_id,r.input_receipt_id,r.input_receipt_revision
+FROM jobs r LEFT JOIN jobs source ON r.kind='chat_completion' AND source.key=r.explicit_id
+    AND source.completion_state='queued' AND source.kind='' AND source.task_id=r.task_id AND source.repo=r.repo
+    AND source.chat_scope=r.chat_scope AND source.provider=r.provider AND source.tenant=r.tenant AND source.app=r.app
+    AND source.chat_id=r.chat_id AND source.sender_id=r.sender_id AND source.direct=r.direct
+WHERE r.reply_state='pending' ORDER BY r.updated_at,r.key LIMIT 1`).Scan(&r.key, &r.provider, &r.tenant,
 		&r.app, &r.id, &r.chat, &r.sender, &r.direct, &r.repo, &r.text, &r.taskID, &r.outcome, &r.project, &r.node, &r.chatScope, &r.kind, &r.conversation, &r.association, &r.inputID, &r.inputRevision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return replyIntent{}, nil

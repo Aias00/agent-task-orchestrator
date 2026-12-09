@@ -81,7 +81,7 @@ func TestTaskSurfaceFeishuExistingParentAndRevocation(t *testing.T) {
 	var reads int
 	controllerRevoked := false
 	var sent []string
-	w := conversationWorker{store: db, cfg: cfg, ato: newSubmitter(endpoint, fixtureBearer), now: func() time.Time { return now },
+	w := controlWorker{store: db, cfg: cfg, ato: newSubmitter(endpoint, fixtureBearer), now: func() time.Time { return now },
 		send: func(_ context.Context, r replyIntent) (string, string) {
 			sent = append(sent, r.text)
 			return r.id + "_reply", "sent"
@@ -148,7 +148,7 @@ func TestCollaborationDeliveryFeishuExistingParentAndRevocation(t *testing.T) {
 	var reads int
 	controllerRevoked := false
 	var sent []string
-	w := conversationWorker{store: db, cfg: cfg, ato: newSubmitter(endpoint, fixtureBearer), now: func() time.Time { return now },
+	w := controlWorker{store: db, cfg: cfg, ato: newSubmitter(endpoint, fixtureBearer), now: func() time.Time { return now },
 		send: func(_ context.Context, r replyIntent) (string, string) {
 			sent = append(sent, r.text)
 			return r.id + "_reply", "sent"

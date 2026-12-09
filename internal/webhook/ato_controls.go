@@ -12,7 +12,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 )
 
-type taskStatus struct {
+type TaskStatus struct {
 	TaskID  string          `json:"task_id"`
 	Repo    string          `json:"repo"`
 	Parent  string          `json:"parent_task_id"`
@@ -30,7 +30,7 @@ type taskStatus struct {
 	} `json:"execution"`
 }
 
-func (t taskStatus) acceptsInput() bool {
+func (t TaskStatus) AcceptsInput() bool {
 	if t.Execution.StopRequested {
 		return false
 	}
@@ -45,22 +45,22 @@ func (t taskStatus) acceptsInput() bool {
 	return false
 }
 
-func (s submitter) taskStatus(ctx context.Context, id, repo string) (taskStatus, bool) {
+func (s submitter) taskStatus(ctx context.Context, id, repo string) (TaskStatus, bool) {
 	return s.taskStatusWithResult(ctx, id, repo, "")
 }
 
-func (s submitter) taskStatusWithResult(ctx context.Context, id, repo, key string) (taskStatus, bool) {
-	var t taskStatus
+func (s submitter) taskStatusWithResult(ctx context.Context, id, repo, key string) (TaskStatus, bool) {
+	var t TaskStatus
 	var query string
 	if key != "" {
 		if !contract.ValidFeishuResultKey(key) {
-			return taskStatus{}, false
+			return TaskStatus{}, false
 		}
 		query = "?result_key=" + key
 	}
 	res, ok := s.taskRequest(ctx, http.MethodGet, id, query, "", nil, 512<<10)
 	if !ok || !res.OK || !decodeObject(res.Data, &t) || t.TaskID != id || t.Repo != repo {
-		return taskStatus{}, false
+		return TaskStatus{}, false
 	}
 	// Echo only known ATO status labels. The API can carry extensive evidence
 	// and worker-supplied strings, none of which belong in the chat response.
@@ -70,7 +70,7 @@ func (s submitter) taskStatusWithResult(ctx context.Context, id, repo, key strin
 		"dispatch_unknown", "reconciling", "reserved", "launching", "retry_pending", "invalidated":
 		return t, true
 	}
-	return taskStatus{}, false
+	return TaskStatus{}, false
 }
 
 func (s submitter) appendInput(ctx context.Context, c control) controlResult {

@@ -84,7 +84,7 @@ func TestConversationReceiptRacesAndScopedOperations(t *testing.T) {
 	send("om_original", "oc_example", "", "", "/ato run one")
 	send("om_early", "oc_example", "om_original", "om_original", "状态")
 	send("om_chatter", "oc_example", "om_unrelated", "om_unrelated", "ordinary group reply")
-	controls := &conversationWorker{store: db, cfg: cfg, ato: newSubmitter(endpoint, fixtureBearer), now: func() time.Time { return now }}
+	controls := &controlWorker{store: db, cfg: cfg, ato: newSubmitter(endpoint, fixtureBearer), now: func() time.Time { return now }}
 	controls.ato.client.Transport = staticTransport(func(r *http.Request) (*http.Response, error) {
 		w := httptest.NewRecorder()
 		ato.ServeHTTP(w, r)
