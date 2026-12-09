@@ -9,7 +9,7 @@
 - [Worker 交付与宿主验收](host-validation-handoff.md)
 - [Go 操作手册](go/operator/README.md)
 - [Go 发行、升级与回滚](go/operator/go-release.md)
-- [v2.6.2 发行说明](release-v2.6.2.md)
+- [v2.6.3 发行说明](release-v2.6.3.md) · [v2.6.2 发行说明](release-v2.6.2.md)
 - [服务部署](deployment-hardening.md)
 - [HTTP 观测](observability.md)
 - [MCP 和 HTTP API](mcp-api.md)

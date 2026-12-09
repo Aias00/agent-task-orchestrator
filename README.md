@@ -6,7 +6,7 @@ One Task ID tracks the frozen task spec, execution runs, independent host accept
 
 When independent checks still fail after the allowed repair attempts, or fail during a recheck, the task settles as `blocked` with `reason="CHECKS_FAILED"` while retaining the product and check receipts so operators can inspect the failure and recheck after fixing it.
 
-## Highlights (`v2.6.2` & current `main`)
+## Highlights (`v2.6.3` & current `main`)
 
 - **Single Packaged React Execution Workbench (`/workbench/board/*`)**: Retired the duplicate legacy hand-written JS workbench frontend. Ships the packaged React SPA with five fixed phase columns, automatic overflow folding for the `ended` column (`> 10` items), a top-of-detail 4-question summary card (explicitly distinguishing *"Waiting for parent checkpoint registration"*), `IssueConflict` (`409`) draft preservation without auto-resubmitting, acceptance deep links (`/workbench?task_id=...`), Insights, and English / Chinese localization.
 - **Bidirectional Parent-Child Dependency Index**: Parent overviews project both `depends_on` and `depended_by` edges (including declared `consumes` deliverables) from frozen definitions and current-generation checkpoints, permission-filtered before emission and preserved across `failed`, `stopped`, and `completed` states.
@@ -39,12 +39,12 @@ ato --version
 # Latest main:
 curl -fsSL https://raw.githubusercontent.com/Aias00/agent-task-orchestrator/main/install.sh | sh
 
-# Pinned stable release (v2.6.2):
-curl -fsSL https://raw.githubusercontent.com/Aias00/agent-task-orchestrator/v2.6.2/install.sh \
-  | ATO_INSTALL_REF=refs/tags/v2.6.2 sh
+# Pinned stable release (v2.6.3):
+curl -fsSL https://raw.githubusercontent.com/Aias00/agent-task-orchestrator/v2.6.3/install.sh \
+  | ATO_INSTALL_REF=refs/tags/v2.6.3 sh
 ```
 
-During upgrades, the installer checks for active work and loaded launchers (including macOS LaunchAgent aliases and shell wrappers), drains and unloads selected services, switches binaries, and restores the prior service state. See [v2.6.2 release notes](docs/release-v2.6.2.md) and the [Go release, upgrade & rollback guide](docs/go/operator/go-release.md).
+During upgrades, the installer checks for active work and loaded launchers (including macOS LaunchAgent aliases, login items, and shell wrappers), drains and unloads selected services, switches binaries, and restores the prior service state. See [v2.6.3 release notes](docs/release-v2.6.3.md) and the [Go release, upgrade & rollback guide](docs/go/operator/go-release.md).
 
 ## Quick start (CLI & Execution Workbench)
 
@@ -253,4 +253,4 @@ See the full [documentation index](docs/README.md) for Go operator runbooks, pro
 - [Per-Project Collaboration Locking](https://github.com/Aias00/agent-task-orchestrator/blob/bf9bb704623c655814e430d8274da9eb89fec4bd/docs/collaboration-locking.md) — project-scoped PostgreSQL advisory write locks and multi-project lock ordering
 - [HTTP Observability](docs/observability.md) — authenticated Prometheus `/metrics` exposition and structured access logging
 - [MCP Controller Migration](docs/mcp-controller.md) — distributable client examples and qualification boundaries
-- [Release Notes (`v2.6.2`)](docs/release-v2.6.2.md)
+- [Release Notes (`v2.6.3`)](docs/release-v2.6.3.md) · [(`v2.6.2`)](docs/release-v2.6.2.md)
