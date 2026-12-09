@@ -33,6 +33,21 @@ type Options struct {
 	MCPMode bool
 }
 
+// RunReadOnly handles commands that can bypass writable host startup.
+func RunReadOnly(ctx context.Context, opts Options, argv []string) (int, bool) {
+	if len(argv) == 0 {
+		return 0, false
+	}
+	switch argv[0] {
+	case "wait":
+		return waitFlags(ctx, opts.withDefaults(), argv[1:]), true
+	case "trace":
+		return traceFlags(ctx, opts.withDefaults(), argv[1:]), true
+	default:
+		return 0, false
+	}
+}
+
 // Run parses argv and either starts a listener or dispatches a single operation.
 func Run(ctx context.Context, opts Options, argv []string) int {
 	opts = opts.withDefaults()
@@ -64,6 +79,8 @@ func Run(ctx context.Context, opts Options, argv []string) int {
 		return runNode(ctx, opts, argv[1:])
 	case "trace":
 		return traceFlags(ctx, opts, argv[1:])
+	case "wait":
+		return waitFlags(ctx, opts, argv[1:])
 	case "run":
 		return localSpec(ctx, opts, argv[1:], true)
 	case "list", "status", "task-surface", "artifact", "artifact-read", "stop", "resume", "inbox", "answer", "accept", "decision-receipt", "resolve", "recover", "input-add", "input-list", "receipts", "receipt-ack":
@@ -650,7 +667,7 @@ func emit(opts Options, res envelope.Result) int {
 }
 
 func printUsage(w io.Writer) {
-	_, _ = fmt.Fprintln(w, "Usage: ato <web|run|list|trace|status|task-surface|artifact|artifact-read|stop|resume|recover|inbox|answer|accept|decision-receipt|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|automation|guest-test> [options]")
+	_, _ = fmt.Fprintln(w, "Usage: ato <web|run|list|trace|status|wait|task-surface|artifact|artifact-read|stop|resume|recover|inbox|answer|accept|decision-receipt|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|automation|guest-test> [options]")
 	_, _ = fmt.Fprintln(w, "Open the execution workbench in your browser with ato web.")
 	_, _ = fmt.Fprintln(w, "Read cross-task action items with ato inbox --aggregate or ato cluster inbox --aggregate --config FILE.")
 	_, _ = fmt.Fprintln(w, "Archive a terminal local worktree with ato project archive --help.\nConfigure local placement with ato system worktree-storage get, set ABSOLUTE_PATH, or reset.")

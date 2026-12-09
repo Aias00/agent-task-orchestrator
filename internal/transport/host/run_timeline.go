@@ -3,10 +3,33 @@ package host
 import (
 	"context"
 	"encoding/json"
+	"slices"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
+
+// traceWithoutParentHistory projects the empty DAG page on ledgers that
+// predate lifecycle recording.
+type traceWithoutParentHistory struct{ *LocalQueries }
+
+func (q traceWithoutParentHistory) Lifecycle(ctx context.Context, c ports.Caller, req ports.LifecycleRequest) (ports.LifecycleView, error) {
+	switch req.Source {
+	case "":
+		req.Source = "runtime"
+	case "dag":
+		// The ingress source builds the same local view without paging
+		// runtime or DAG events. CLI ingress lookup uses the original source.
+		req.Source = "ingress"
+	default:
+		return q.LocalQueries.Lifecycle(ctx, c, req)
+	}
+	view, err := q.LocalQueries.Lifecycle(ctx, c, req)
+	if err == nil && view.Kind != ports.StandaloneTask {
+		view.Sources["dag"] = ports.LifecyclePage{Entries: []ports.LifecycleEntry{}}
+	}
+	return view, err
+}
 
 func (q *LocalQueries) timelineTrace(ctx context.Context, c ports.Caller, binding ports.TaskBinding, local ports.TaskID, req ports.TraceRequest) (ports.TraceView, error) {
 	view, err := q.publicRunTimeline(ctx, c, binding, local, req.Timeline, req.Cursor, req.Limit)
@@ -33,6 +56,9 @@ func (q *LocalQueries) publicRunTimeline(ctx context.Context, c ports.Caller, bi
 	}
 	for i := range view.Events {
 		event := &view.Events[i]
+		if len(options.EventKinds) != 0 && !slices.Contains(options.EventKinds, event.Kind) {
+			return ports.TimelinePage{}, contract.Error(ports.ErrStateCorrupt, nil)
+		}
 		if !q.allowsWorkerBlocker(event.WorkerBlocker) {
 			event.WorkerBlocker = nil
 		}

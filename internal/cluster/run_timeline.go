@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"context"
+	"slices"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -104,7 +105,8 @@ func verifyRunTimeline(page *ports.TimelinePage, binding ports.TaskBinding, quer
 		return contract.Error(ports.ErrNodeProtocolError, &binding.ID)
 	}
 	for _, event := range page.Events {
-		if !timelineEventMatches(page, query.EventID, event) {
+		if !timelineEventMatches(page, query.EventID, event) ||
+			len(query.EventKinds) != 0 && !slices.Contains(query.EventKinds, event.Kind) {
 			return contract.Error(ports.ErrNodeProtocolError, &binding.ID)
 		}
 	}
@@ -143,6 +145,11 @@ func (n *Node) legacyMemberTimeline(ctx context.Context, ex ports.ChildExecution
 	}
 	if out.Trace == nil || out.Trace.Timeline == nil {
 		return nil, contract.Error(ports.ErrUnsupportedCapability, nil)
+	}
+	if len(q.EventKinds) != 0 {
+		if err := verifyRunTimeline(out.Trace.Timeline, *req.TimelineTask, q); err != nil {
+			return nil, err
+		}
 	}
 	doc := presentation.New().TraceForTask(*out.Trace, id)
 	doc["parent_task_id"], doc["child_key"] = ex.Parent, ex.Child.Task.ChildName

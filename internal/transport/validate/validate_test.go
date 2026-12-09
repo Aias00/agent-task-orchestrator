@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -48,6 +50,51 @@ func TestEvidenceTracePaginationWithTimeline(t *testing.T) {
 	args["review_id"] = json.Number("3")
 	if _, err := Arguments(ports.OpEvidence, args); err == nil {
 		t.Fatal("trace evidence accepted a review filter")
+	}
+}
+
+func TestTimelineEventKindsArguments(t *testing.T) {
+	for _, op := range []ports.Operation{ports.OpTrace, ports.OpEvidence} {
+		args := map[string]any{"task_id": "task-0123456789abcdef0123456789abcdef"}
+		if op == ports.OpEvidence {
+			args["section"] = "trace"
+		}
+		args["event_kinds"] = []any{"worker_started", "worker-finished", "worker_started"}
+		got, err := Arguments(op, args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if q := TimelineQuery(got); q == nil || !slices.Equal(q.EventKinds, []string{"worker-finished", "worker_started"}) {
+			t.Fatalf("%s query = %+v", op, q)
+		}
+		args["event_id"] = json.Number("1")
+		if _, err := Arguments(op, args); err == nil {
+			t.Fatalf("%s combined exact event and whitelist", op)
+		}
+		delete(args, "event_id")
+		for _, bad := range []any{nil, "worker_started", []any{true}, []any{""}, []any{"upperCASE"}, []any{"a,b"},
+			[]any{strings.Repeat("a", 65)}, slices.Repeat([]string{"valid"}, 33)} {
+			args["event_kinds"] = bad
+			var api *ports.APIError
+			if _, err := Arguments(op, args); !errors.As(err, &api) || api.Code != ports.ErrUsage {
+				t.Fatalf("%s accepted invalid event kinds %v: %v", op, bad, err)
+			}
+		}
+		args["event_kinds"] = []any{}
+		got, err = Arguments(op, args)
+		if err != nil || TimelineQuery(got) != nil {
+			t.Fatalf("%s empty event kinds changed legacy format: %v %v", op, got, err)
+		}
+	}
+	args := map[string]any{"task_id": "task-0123456789abcdef0123456789abcdef", "section": "run_usage",
+		"run_id": "run-0123456789abcdef0123456789abcdef", "event_kinds": []string{"worker_started"}}
+	if _, err := Arguments(ports.OpEvidence, args); err == nil {
+		t.Fatal("non-trace evidence accepted an event filter")
+	}
+	legacy, _ := json.Marshal(ports.TimelineQuery{})
+	empty, _ := json.Marshal(ports.TimelineQuery{EventKinds: []string{}})
+	if string(legacy) != "{}" || string(empty) != string(legacy) {
+		t.Fatalf("legacy timeline wire changed: %s %s", legacy, empty)
 	}
 }
 

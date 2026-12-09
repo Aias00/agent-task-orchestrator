@@ -45,6 +45,77 @@ type Services struct {
 	Node         *cluster.Node
 	NodeRPC      cluster.RPCHandler
 	Cluster      cluster.Service
+	waitLedgers  []string
+}
+
+// BootstrapReadOnly opens the ledgers needed for task status and structured trace.
+func BootstrapReadOnly(ctx context.Context) (*Services, error) {
+	layout := LayoutFromEnv()
+	if _, err := os.Stat(layout.TasksDB); err != nil {
+		if os.IsNotExist(err) {
+			return nil, contract.Error(ports.ErrLocalSchemaMismatch, nil)
+		}
+		return nil, err
+	}
+	codec := contract.Codec{Exec: platform.Executor{}, ATOHome: layout.Home}
+	store, err := sqlite.OpenLocal(ctx, layout.TasksDB, codec, "local", true)
+	if err != nil {
+		return nil, err
+	}
+	s := &Services{Layout: layout, Local: store, waitLedgers: []string{layout.TasksDB}}
+	root, err := filepath.EvalSymlinks(layout.StateRoot)
+	if err != nil {
+		return nil, errors.Join(err, s.Close())
+	}
+	trust := LocalTrust{Rows: store, WorkspaceDir: filepath.Join(root, "task-workspaces")}
+	s.App = &application.Local{FollowupVersion: Version, RejectMaterial: materialGuard(nil)}
+	queries := &LocalQueries{App: s.App, Store: store, Runtime: layout.RuntimeRoot, Layout: layout}
+	if !nodeJournalExists(layout.NodeJournalDB) {
+		if _, err := os.Stat(sqlite.ParentPath(layout.TasksDB)); err == nil {
+			s.Parents, err = sqlite.OpenParents(ctx, layout.TasksDB, codec, true)
+			if err != nil {
+				return nil, errors.Join(err, s.Close())
+			}
+			trust.Parents = s.Parents
+			queries.Parent = &application.ParentCommands{Service: parent.Service{Authority: s.Parents, Auth: trust}}
+			s.waitLedgers = append(s.waitLedgers, sqlite.ParentPath(layout.TasksDB))
+		} else if !os.IsNotExist(err) {
+			return nil, errors.Join(err, s.Close())
+		}
+	}
+	queries.Auth = trust
+	s.Queries = queries
+	s.Gateway = &gateway.Gateway{Backend: gateway.Backend{
+		Authorizer: trust, Queries: queries, Codec: codec, Projector: presentation.New(),
+	}}
+	return s, nil
+}
+
+// BootstrapTraceReadOnly also exposes the existing legacy lifecycle sources.
+func BootstrapTraceReadOnly(ctx context.Context) (*Services, error) {
+	s, err := BootstrapReadOnly(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s.Parents != nil {
+		ready, err := s.Parents.ReadExistingLifecycle(ctx)
+		if err != nil {
+			return nil, errors.Join(err, s.Close())
+		}
+		if !ready {
+			s.Gateway.Backend.Queries = traceWithoutParentHistory{s.Queries}
+		}
+	}
+	ingress, err := sqlite.OpenTraceIngressReadOnly(ctx, s.Layout.RequestsDB, s.Gateway.Backend.Codec)
+	if os.IsNotExist(err) {
+		return s, nil
+	}
+	if err != nil {
+		return nil, errors.Join(err, s.Close())
+	}
+	s.Requests = ingress.Requests
+	s.Gateway.Backend.Ingress = ingress
+	return s, nil
 }
 
 // Bootstrap wires local services against an initialized task and request ledger.
@@ -75,6 +146,9 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 	services.Requests = journal
 	if err := journal.EnsureIngress(ctx); err != nil {
 		return nil, errors.Join(err, journal.Close(), store.Close())
+	}
+	if err := store.EnsureTimelineKeys(); err != nil {
+		return nil, errors.Join(err, services.Close())
 	}
 	repos, err := repositoriesFromEnv(ctx, codec)
 	if err != nil {

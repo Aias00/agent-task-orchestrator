@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -26,9 +27,67 @@ type timelineLifecycle struct {
 	Environment bool `json:",omitempty"`
 }
 
-func timelineScope(caller ports.Caller, task ports.TaskBinding, local ports.TaskID, run *ports.RunID) ports.SHA256 {
-	raw, _ := json.Marshal([]any{caller.Principal, caller.Authority, task.ID, task.Kind, task.ParentID,
-		task.ChildName, task.Generation, task.Repository, local, run})
+// ReadExistingLifecycle enables parent trace reads using an existing ledger table.
+func (s *Parents) ReadExistingLifecycle(ctx context.Context) (bool, error) {
+	err := s.read(ctx, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='lifecycle_parent')").
+			Scan(&s.lifecycle)
+	})
+	return s.lifecycle, err
+}
+
+// TraceIngress reads ingress history from a request ledger. Older ledgers may
+// have no history table until their next writable startup.
+type TraceIngress struct {
+	*Requests
+	hasHistory bool
+}
+
+// OpenTraceIngressReadOnly opens a private request ledger for trace queries.
+func OpenTraceIngressReadOnly(ctx context.Context, path string, codec ports.ContractCodec) (*TraceIngress, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	// Enforce the same file restrictions as Requests.EnsureIngress.
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+		return nil, contract.Error(ports.ErrForbidden, nil)
+	}
+	requests, err := OpenRequests(ctx, path, codec, true)
+	if err != nil {
+		return nil, err
+	}
+	ingress := &TraceIngress{Requests: requests}
+	if err := requests.read(ctx, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='lifecycle_ingress')").
+			Scan(&ingress.hasHistory)
+	}); err != nil {
+		return nil, errors.Join(err, requests.Close())
+	}
+	return ingress, nil
+}
+
+func (s *TraceIngress) ReadIngress(ctx context.Context, id string) (ports.IngressAttempt, error) {
+	if !s.hasHistory {
+		return ports.IngressAttempt{}, contract.Error(ports.ErrNotFound, nil)
+	}
+	return s.Requests.ReadIngress(ctx, id)
+}
+
+func (s *TraceIngress) TaskIngress(ctx context.Context, tasks []ports.TaskID, principal ports.PrincipalID, authority ports.Authority, cursor int64, limit int) ([]ports.IngressAttempt, error) {
+	if !s.hasHistory {
+		return nil, nil
+	}
+	return s.Requests.TaskIngress(ctx, tasks, principal, authority, cursor, limit)
+}
+
+func timelineScope(caller ports.Caller, task ports.TaskBinding, local ports.TaskID, run *ports.RunID, eventKinds ports.SHA256) ports.SHA256 {
+	scope := []any{caller.Principal, caller.Authority, task.ID, task.Kind, task.ParentID,
+		task.ChildName, task.Generation, task.Repository, local, run}
+	if eventKinds != "" {
+		scope = append(scope, eventKinds)
+	}
+	raw, _ := json.Marshal(scope)
 	return contract.SHA256(raw)
 }
 
@@ -78,12 +137,28 @@ func (s *Local) RunTimeline(ctx context.Context, caller ports.Caller, task ports
 	if err := contract.ValidateTimeline(q, start, limit); err != nil {
 		return page, err
 	}
+	kinds, err := contract.NormalizeEventKinds(q.EventKinds)
+	if err != nil {
+		return page, err
+	}
+	var kindDigest ports.SHA256
+	if len(kinds) != 0 {
+		kindDigest = contract.SHA256([]byte(strings.Join(kinds, ",")))
+	}
 	page.RunID = q.RunID
 
-	cursorKey, err := s.timelineCursorKey(q.PageCursor == nil)
+	// Standalone store callers retain lazy key installation for legacy queries.
+	// Host startup provisions keys before serving filtered queries.
+	createLegacyKeys := len(kinds) == 0 && s.writer != nil
+	cursorKey, err := s.timelineCursorKey(q.PageCursor == nil, createLegacyKeys)
 	if err != nil {
-		if q.PageCursor != nil && errors.Is(err, os.ErrNotExist) {
-			return page, contract.Error(ports.ErrUsage, nil)
+		if errors.Is(err, os.ErrNotExist) {
+			if q.PageCursor != nil {
+				return page, contract.Error(ports.ErrUsage, nil)
+			}
+			if !createLegacyKeys {
+				return page, contract.ErrorDetail(ports.ErrUnsupportedCapability, nil, "The read-only timeline requires existing cursor keys.")
+			}
 		}
 		return page, mapError(err)
 	}
@@ -98,20 +173,26 @@ func (s *Local) RunTimeline(ctx context.Context, caller ports.Caller, task ports
 			return page, err
 		}
 		if q.RunID != nil && (cursor.Run == nil || *q.RunID != *cursor.Run) ||
-			cursor.Scope != timelineScope(caller, task, local, cursor.Run) {
+			cursor.EventKinds != kindDigest || cursor.Scope != timelineScope(caller, task, local, cursor.Run, kindDigest) {
 			return page, contract.Error(ports.ErrForbidden, nil)
 		}
 		page.RunID = cursor.Run
 	} else {
-		cursor.Scope, cursor.Run = timelineScope(caller, task, local, q.RunID), q.RunID
+		cursor.Scope, cursor.Run = timelineScope(caller, task, local, q.RunID, kindDigest), q.RunID
+		cursor.EventKinds = kindDigest
 		if start != nil {
 			cursor.After = *start
 		}
 	}
-	sourceKey, err := s.timelineKey(q.PageCursor == nil && s.writer != nil)
+	sourceKey, err := s.timelineKey(q.PageCursor == nil && createLegacyKeys)
 	if err != nil {
-		if q.PageCursor != nil && errors.Is(err, os.ErrNotExist) {
-			return resyncTimeline(page, "source_changed"), nil
+		if errors.Is(err, os.ErrNotExist) {
+			if q.PageCursor != nil {
+				return resyncTimeline(page, "source_changed"), nil
+			}
+			if !createLegacyKeys {
+				return page, contract.ErrorDetail(ports.ErrUnsupportedCapability, nil, "The read-only timeline requires an existing source key.")
+			}
 		}
 		return page, mapError(err)
 	}
@@ -145,7 +226,7 @@ func (s *Local) RunTimeline(ctx context.Context, caller ports.Caller, task ports
 		}
 
 		if q.EventID != nil {
-			events, e := timelineEvents(ctx, tx, page, local, " AND id=?", []any{*q.EventID})
+			events, e := timelineEvents(ctx, tx, page, local, nil, " AND id=?", []any{*q.EventID})
 			if e != nil {
 				return e
 			}
@@ -204,7 +285,7 @@ func (s *Local) RunTimeline(ctx context.Context, caller ports.Caller, task ports
 				Section: ports.EvidenceExecution, SourceInstance: page.SourceInstance}
 		}
 		var e error
-		page.Events, e = timelineEvents(ctx, tx, page, local, " AND id>? AND id<=? ORDER BY id LIMIT ?",
+		page.Events, e = timelineEvents(ctx, tx, page, local, kinds, " AND id>? AND id<=? ORDER BY id LIMIT ?",
 			[]any{cursor.After, cursor.High, count + 1})
 		if e != nil {
 			return e
@@ -249,12 +330,18 @@ func timelineAnchor(ctx context.Context, tx *sql.Tx, task ports.TaskID, id ports
 	return contract.SHA256(raw), err
 }
 
-func timelineEvents(ctx context.Context, tx *sql.Tx, page ports.TimelinePage, local ports.TaskID, suffix string, bounds []any) ([]ports.TimelineEvent, error) {
+func timelineEvents(ctx context.Context, tx *sql.Tx, page ports.TimelinePage, local ports.TaskID, kinds []string, suffix string, bounds []any) ([]ports.TimelineEvent, error) {
 	query := "SELECT id,run_id,kind,created_at,CASE WHEN kind='worker_finished' THEN detail_json ELSE '' END" + timelineEventRows
 	args := []any{local}
 	if page.RunID != nil {
 		query += " AND run_id=?"
 		args = append(args, *page.RunID)
+	}
+	if len(kinds) != 0 {
+		query += " AND kind IN (?" + strings.Repeat(",?", len(kinds)-1) + ")"
+		for _, kind := range kinds {
+			args = append(args, kind)
+		}
 	}
 	rows, err := readRows(ctx, tx, func(row scanner) (ports.TimelineEvent, error) {
 		var e ports.TimelineEvent

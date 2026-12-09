@@ -38,14 +38,82 @@ func traceFlags(ctx context.Context, opts Options, argv []string) int {
 	fs.StringVar(&run, "run-id", "", "")
 	fs.StringVar(&source, "source", "", "")
 	fs.StringVar(&consumer, "consumer", "", "")
+	var kinds []string
+	fs.Func("event-kind", "Filter the structured timeline by comma-separated event kinds. Repeat to add kinds.", func(value string) error {
+		kinds = append(kinds, strings.Split(value, ",")...)
+		return nil
+	})
+	fs.String("page-cursor", "", "Continue a structured timeline with the same event kinds.")
 	cursor := fs.Int64("cursor", 0, "")
 	limit := fs.Int("limit", 50, "")
-	fs.Bool("full", false, "")
+	full := fs.Bool("full", false, "")
 	if err := fs.Parse(argv); err != nil || fs.NArg() != 0 {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
-	args := traceOptions{Task: task, Ingress: id, Run: run, Source: source, Consumer: consumer, Cursor: *cursor, Limit: *limit}
-	return emit(opts, lifecycle(ctx, opts.Gateway, auth.LocalCaller(), args, true))
+	args := map[string]any{}
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "cursor", "limit", "page-cursor", "run-id":
+			args[strings.ReplaceAll(f.Name, "-", "_")] = f.Value.(flag.Getter).Get()
+		}
+	})
+	if len(kinds) != 0 || args["page_cursor"] != nil {
+		if id != "" || source != "" || consumer != "" || *full {
+			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+		}
+		if _, err := contract.NormalizeEventKinds(kinds); err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		if opts.Gateway.Backend.Queries == nil {
+			services, err := host.BootstrapReadOnly(ctx)
+			if err != nil {
+				return emit(opts, envelope.FromError(err))
+			}
+			defer services.Close()
+			opts.Gateway = services.Gateway
+		}
+		caller := auth.LocalCaller()
+		if task == "" && contract.ValidID(run, "run") {
+			reader, ok := opts.Gateway.Backend.Queries.(ports.LifecycleReader)
+			if !ok {
+				return emit(opts, envelope.Fail(ports.ErrUnsupportedCapability, "", nil))
+			}
+			resolved, err := reader.LifecycleTask(ctx, caller, ports.RunID(run))
+			if err != nil {
+				return emit(opts, envelope.FromError(err))
+			}
+			task = string(resolved)
+		}
+		args["task_id"] = task
+		if len(kinds) != 0 {
+			args["event_kinds"] = kinds
+		}
+		gw := *opts.Gateway
+		gw.Backend.Ingress = nil
+		return emit(opts, gw.Call(ctx, caller, ports.OpTrace, args))
+	}
+	if opts.Gateway.Backend.Queries == nil && opts.Gateway.Backend.Ingress == nil {
+		services, err := host.BootstrapTraceReadOnly(ctx)
+		if err == nil {
+			defer services.Close()
+			opts.Gateway = services.Gateway
+		} else if id == "" {
+			return emit(opts, envelope.FromError(err))
+		} else {
+			store, openErr := sqlite.OpenTraceIngressReadOnly(ctx, host.LayoutFromEnv().RequestsDB, contract.Codec{})
+			if openErr != nil {
+				if contract.PublicError(openErr).Code == ports.ErrForbidden {
+					err = openErr
+				}
+				return emit(opts, envelope.FromError(err))
+			}
+			defer store.Close()
+			opts.Gateway.Backend.Ingress = store
+		}
+	}
+	return emit(opts, lifecycle(ctx, opts.Gateway, auth.LocalCaller(), traceOptions{
+		Task: task, Ingress: id, Run: run, Source: source, Consumer: consumer, Cursor: *cursor, Limit: *limit,
+	}, true))
 }
 
 type traceOptions struct {
@@ -183,10 +251,10 @@ func lifecycle(ctx context.Context, gw *gateway.Gateway, c ports.Caller, args tr
 	return envelope.OK(view)
 }
 
-// RunWithIngressOnly handles queries and records run bootstrap failures when
+// RunWithIngressOnly records run bootstrap failures when
 // the request ledger is readable but task services could not be opened.
 func RunWithIngressOnly(ctx context.Context, opts Options, argv []string, bootstrapErr error) (int, bool) {
-	if len(argv) == 0 || argv[0] != "run" && (argv[0] != "trace" || len(argv) < 2 || argv[1] != "--ingress") {
+	if len(argv) == 0 || argv[0] != "run" {
 		return 0, false
 	}
 	opts = opts.withDefaults()
@@ -200,10 +268,6 @@ func RunWithIngressOnly(ctx context.Context, opts Options, argv []string, bootst
 	defer store.Close()
 	if err := store.EnsureIngress(call); err != nil {
 		return 0, false
-	}
-	if argv[0] == "trace" {
-		opts.Gateway.Backend.Ingress = store
-		return traceFlags(ctx, opts, argv[1:]), true
 	}
 	trace, attempt := ingress.Start(ctx, store, auth.LocalCaller(), ingress.CLI, ports.OpSubmit)
 	return emit(opts, ingress.Finish(trace, store, attempt, envelope.FromError(bootstrapErr))), true

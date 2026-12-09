@@ -33,6 +33,8 @@ type timelineCursor struct {
 	Expires    int64
 	ObservedAt float64
 	Lifecycle  *timelineLifecycle
+	// The digest binds even the largest whitelist within the cursor size limit.
+	EventKinds ports.SHA256 `json:"event_kinds,omitempty"`
 }
 
 func (c timelineCursor) seal(aead cipher.AEAD) (string, error) {
@@ -107,16 +109,28 @@ func (s *Local) timelineKey(create bool) ([]byte, error) {
 	return installTimelineKey(path, nil)
 }
 
+// EnsureTimelineKeys provisions the keys during writable host startup.
+func (s *Local) EnsureTimelineKeys() error {
+	if s.writer == nil {
+		return contract.Error(ports.ErrForbidden, nil)
+	}
+	if _, err := s.timelineCursorKey(true, true); err != nil {
+		return mapError(err)
+	}
+	_, err := s.timelineKey(true)
+	return mapError(err)
+}
+
 // The cursor key survives a ledger restore. Reuse the original key on upgrade
 // so that already issued version 1 cursors still authenticate.
-func (s *Local) timelineCursorKey(initial bool) ([]byte, error) {
+func (s *Local) timelineCursorKey(initial, create bool) ([]byte, error) {
 	path := s.path + timelineCursorKeySuffix
 	key, err := readTimelineKey(path)
 	if !errors.Is(err, os.ErrNotExist) {
 		return key, err
 	}
 	key, err = readTimelineKey(s.path + timelineKeySuffix)
-	if s.writer == nil || err != nil && (!initial || !errors.Is(err, os.ErrNotExist)) {
+	if !create || err != nil && (!initial || !errors.Is(err, os.ErrNotExist)) {
 		return key, err
 	}
 	return installTimelineKey(path, key)

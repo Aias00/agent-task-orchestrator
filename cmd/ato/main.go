@@ -21,6 +21,9 @@ func run(ctx context.Context) int {
 	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
+	if code, handled := cli.RunReadOnly(ctx, cli.Options{}, os.Args[1:]); handled {
+		return code
+	}
 	if code, handled := cli.RunStandalone(ctx, cli.Options{}, os.Args[1:]); handled {
 		return code
 	}

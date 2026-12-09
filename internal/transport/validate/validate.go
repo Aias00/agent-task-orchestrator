@@ -629,7 +629,7 @@ func knownField(op ports.Operation, field string, localCLI, cluster bool) bool {
 	if field == "occurrence_id" {
 		return op == ports.OpAnswer || op == ports.OpAccept
 	}
-	if field == "trace_version" || field == "page_cursor" || field == "event_id" || field == "source_instance" {
+	if field == "trace_version" || field == "page_cursor" || field == "event_id" || field == "source_instance" || field == "event_kinds" {
 		return op == ports.OpTrace || op == ports.OpEvidence
 	}
 	// Allow path parameters and operation fields only.

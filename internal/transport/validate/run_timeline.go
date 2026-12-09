@@ -15,6 +15,23 @@ func normalizeTimeline(op ports.Operation, args map[string]any) error {
 	_, page := args["page_cursor"]
 	_, cursor := args["cursor"]
 	_, limit := args["limit"]
+	if value, present := args["event_kinds"]; present {
+		if op == ports.OpEvidence && args["section"] != "trace" {
+			return usage()
+		}
+		kinds, err := timelineEventKinds(value)
+		if err != nil {
+			return err
+		}
+		if event && len(kinds) != 0 {
+			return usage()
+		}
+		if len(kinds) == 0 {
+			delete(args, "event_kinds")
+		} else {
+			args["event_kinds"] = kinds
+		}
+	}
 	if op == ports.OpEvidence && args["section"] == "run_usage" && run {
 		if version || event || source || page || cursor {
 			return usage()
@@ -44,7 +61,7 @@ func normalizeTimeline(op ports.Operation, args map[string]any) error {
 	}
 	for key := range args {
 		switch key {
-		case "task_id", "child_task_id", "section", "run_id", "source_instance", "page_cursor":
+		case "task_id", "child_task_id", "section", "run_id", "source_instance", "page_cursor", "event_kinds":
 		case "trace_version":
 			if _, err := requireIntRange(args, key, 1, 1); err != nil {
 				return err
@@ -83,6 +100,28 @@ func normalizeTimeline(op ports.Operation, args map[string]any) error {
 	return nil
 }
 
+func timelineEventKinds(value any) ([]string, error) {
+	switch v := value.(type) {
+	case []string:
+		return contract.NormalizeEventKinds(v)
+	case []any:
+		if len(v) > contract.MaxTimelineEventKinds {
+			return nil, usage()
+		}
+		kinds := make([]string, len(v))
+		for i, item := range v {
+			kind, ok := item.(string)
+			if !ok {
+				return nil, usage()
+			}
+			kinds[i] = kind
+		}
+		return contract.NormalizeEventKinds(kinds)
+	default:
+		return nil, usage()
+	}
+}
+
 // TimelineQuery decodes the additive options after validation. Numeric-only
 // requests keep their existing cursor and response format.
 func TimelineQuery(args map[string]any) *ports.TimelineQuery {
@@ -106,7 +145,8 @@ func TimelineQuery(args map[string]any) *ports.TimelineQuery {
 		id := ports.InstanceID(v)
 		q.SourceInstance = &id
 	}
-	if q == (ports.TimelineQuery{}) {
+	q.EventKinds, _ = args["event_kinds"].([]string)
+	if q.IsZero() {
 		return nil
 	}
 	return &q

@@ -11,6 +11,13 @@ type TimelineQuery struct {
 	EventID        *EventID    `json:",omitempty"`
 	PageCursor     *string     `json:",omitempty"`
 	SourceInstance *InstanceID `json:",omitempty"`
+	EventKinds     []string    `json:"event_kinds,omitempty"`
+}
+
+// IsZero reports whether the query has any structured timeline options.
+func (q TimelineQuery) IsZero() bool {
+	return q.Version == nil && q.RunID == nil && q.EventID == nil && q.PageCursor == nil &&
+		q.SourceInstance == nil && len(q.EventKinds) == 0
 }
 
 func (r NodeEvidenceRequest) TimelineOptions() *TimelineQuery {
