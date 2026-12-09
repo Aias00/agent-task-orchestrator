@@ -230,7 +230,7 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		if caller != auth.LocalCaller() && repo == "" {
 			receipt.Task.Repository = ports.Repository{}
 		}
-		return presentation.Submission(receipt), err
+		return g.PresentSubmission(ctx, receipt), err
 	case ports.OpList:
 		if g.Backend.Queries == nil {
 			return nil, missing("TaskQueries")
@@ -558,6 +558,7 @@ func (g *Gateway) queryStatus(ctx context.Context, caller ports.Caller, args map
 	if req.Overview {
 		return g.statusOverview(ctx, caller, view, req.Target.TaskID)
 	}
+	view.Intervention = g.projectIntervention(ctx, caller, view)
 	result := g.presentStatus(view)
 	checkpoint := view.Parent
 	if checkpoint == nil {

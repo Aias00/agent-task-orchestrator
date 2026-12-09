@@ -202,6 +202,9 @@ func (f *boardFilter) match(root ports.TaskID, facts ports.ExecutionPhaseFacts) 
 			f.questions[string(card.TaskID)+"\x00"+q.OccurrenceID] = true
 		}
 	}
+	if card.NeedsIntervention {
+		f.questions[string(card.TaskID)+"\x00intervention"] = true
+	}
 	f.gaps = append(f.gaps, card.MissingSources...)
 	return card, presentation.MatchesExecutionBoardCard(f.query, card)
 }

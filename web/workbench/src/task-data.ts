@@ -1,6 +1,6 @@
 import { WorkbenchError, type MessageKey } from './locale.ts';
 import { BoardRequestError, type WorkbenchData } from './board-data.ts';
-import { canAppearInInbox, sameTask, type Card, type Dependency, type Lane, type ProductBinding, type Target, type TemporalSort } from './board-model.ts';
+import { currentIntervention, hasAnswerableQuestion, sameTask, type Card, type Dependency, type InterventionNotice, type Lane, type ProductBinding, type Target, type TemporalSort } from './board-model.ts';
 import { verificationForRun, type InputProgress, type PriceEstimate, type VerificationDisposition, type VerificationLedger } from './insights-data.ts';
 
 interface RunRef {
@@ -49,6 +49,7 @@ interface StatusData {
    execution_evidence?: { run_id: string; handoff?: ExecutionHandoff };
    input?: InputProgress;
    verification_ledger?: VerificationLedger;
+   intervention_notice?: InterventionNotice;
 }
 
 interface ObservationEvidence {
@@ -316,7 +317,9 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
    const lane = result && 'page' in result && result.page.groups.find((entry) => entry.root_task_id === target.root_task_id);
    const projected = lane ? [lane.root, ...lane.cards].find((card) => sameTask(card, target)) : undefined;
    if (projected?.kind === 'parent') {
-      return { card: projected, runs: [], dependencies: [], unavailable, ...(!preview && lane && { parentLane: lane }) };
+      const status = projected.display_phase === 'blocked' && await data.readTaskData<StatusData>(target, '', {}, signal);
+      const card = { ...projected, intervention_notice: status ? currentIntervention(projected, status.intervention_notice) : undefined };
+      return { card, runs: [], dependencies: [], unavailable, ...(!preview && lane && { parentLane: lane }) };
    }
    const status = await data.readTaskData<StatusData>(target, '', target.run_id ? { check_history: 'true' } : {}, signal);
    if ((status.parent_task_id || status.task_id) !== target.root_task_id) {
@@ -351,11 +354,12 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
    }
 
    const selectedRun = target.run_id || run || status.run_history?.[0]?.run_id;
+   card.intervention_notice = currentIntervention(card, status.intervention_notice, target.run_id);
    const member = card.kind === 'child' || card.kind === 'final';
    const inspectManifest = member && (!selectedRun || selectedRun === run);
    const inspectRun = !preview && card.kind !== 'parent' && Boolean(selectedRun);
    const selectedCurrent = Boolean(selectedRun && selectedRun === run);
-   const inspectQuestions = (!target.run_id || selectedCurrent) && canAppearInInbox(card);
+   const inspectQuestions = (!target.run_id || selectedCurrent) && hasAnswerableQuestion(card);
    const [manifest, usage, check, timeline, questions, checkpoint] = await Promise.all([
       inspectManifest ? optional(data.readTaskData<ManifestData>(target, '/evidence', { section: 'manifest' }, signal), 'handoffEvidence', unavailable) : undefined,
       inspectRun ? optional(readUsage(data, target, signal), 'tokenUsage', unavailable) : undefined,

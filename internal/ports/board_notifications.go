@@ -1,6 +1,9 @@
 package ports
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 const (
 	OpBoardNotificationRead  Operation = "board_notification_read"
@@ -25,6 +28,7 @@ const (
 	BoardNoticeCompleted  BoardNoticeKind = "completed"
 	BoardNoticeStopped    BoardNoticeKind = "stopped"
 	BoardNoticeFailed     BoardNoticeKind = "failed"
+	BoardNoticeStalled    BoardNoticeKind = "stalled"
 )
 
 type NotificationRoute struct {
@@ -54,15 +58,17 @@ type BoardNotice struct {
 	RouteID string          `json:"route_id"`
 	Kind    BoardNoticeKind `json:"kind"`
 	ExecutionBinding
-	ProductID    ProductID                `json:"product_id,omitempty"`
-	Settlement   *ExecutionProductBinding `json:"settlement,omitempty"`
-	OccurrenceID string                   `json:"occurrence_id,omitempty"`
-	Responsible  ExecutionResponsible     `json:"responsible,omitempty"`
-	Reason       ErrorCode                `json:"reason,omitempty"`
-	State        BoardNoticeState         `json:"state"`
-	Attempt      string                   `json:"attempt_id,omitempty"`
-	Receipt      string                   `json:"receipt_id,omitempty"`
-	Path         string                   `json:"path"`
+	ProductID     ProductID                `json:"product_id,omitempty"`
+	Settlement    *ExecutionProductBinding `json:"settlement,omitempty"`
+	OccurrenceID  string                   `json:"occurrence_id,omitempty"`
+	Responsible   ExecutionResponsible     `json:"responsible,omitempty"`
+	Reason        ErrorCode                `json:"reason,omitempty"`
+	State         BoardNoticeState         `json:"state"`
+	Attempt       string                   `json:"attempt_id,omitempty"`
+	Receipt       string                   `json:"receipt_id,omitempty"`
+	Path          string                   `json:"path"`
+	UpdatedAt     *time.Time               `json:"updated_at,omitempty"`
+	DeliveryIssue ErrorCode                `json:"delivery_issue,omitempty"`
 }
 
 // BoardNotificationStore persists routes and arbitrates transitions. Advance

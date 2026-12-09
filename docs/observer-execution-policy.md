@@ -61,9 +61,10 @@ Cluster status also records the node ID, node observation timestamp and
 heartbeat. PID probes occur on the execution node.
 
 Watchdog may persist a deduplicated alert when it finds an actual fault or
-unverified ownership. Long elapsed time, quiet samples, and an Observer
-outage do not issue STOP, start a replacement, clear unknown execution, or
-release capacity. The Observer can exit or restart while execution continues.
+unverified ownership. It can also alert on a sustained quiet interval with a
+verified live owner. Long elapsed time, quiet samples, and an Observer outage
+do not issue STOP, start a replacement, clear unknown execution, or release
+capacity. The Observer can exit or restart while execution continues.
 It resumes sampling current runs and reuses stored alert and delivery receipts.
 An ambiguous alert send stays `unknown`. Unsettled dispatches with a lost owner
 use the existing STOP, cleanup and human recovery flow. Elapsed time alone
@@ -127,3 +128,19 @@ scheduler's parent notification loop on the controller. Each host uses its
 own instance settings. Sampling, dispatch, and queue availability affect
 delivery time. Only the current interval is eligible after downtime. A new
 standalone run has its own clock, and a settled run's queued summary expires.
+
+Set `"stall_notification_minutes": 30` in the execution host's
+`$ATO_HOME/v2/settings.json` to configure when Watchdog reports that a run is
+still alive and has shown no visible progress. The default is 30 minutes.
+The setting accepts positive whole minutes and uses the default for invalid
+values. It applies while `progress_notification_interval_minutes` is `0`.
+Check the effective local settings using `ato system notification-policy`.
+
+Watchdog requires at least two consecutive quiet intervals with comparable
+live-owner, phase, output, check receipt, and worktree observations. A gap
+greater than twice the sample interval, an unavailable sample, or a restart
+requires fresh observations before the duration can qualify again. After an
+alert, a gap alone preserves that quiet occurrence. Observed activity or a
+stage change can end it and allow one reminder for a later quiet period in
+the same run. Watchdog records `EXECUTION_STALLED`. For a bound destination
+select `stalled` in the [notification route](go/board-notifications.md).

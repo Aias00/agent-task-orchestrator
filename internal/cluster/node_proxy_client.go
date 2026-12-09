@@ -209,6 +209,15 @@ func (c *NodeProxyClient) sendHeartbeat(ctx context.Context, op string, heartbea
 		}
 	}
 	_, err := callNodeAuthority[struct{}](ctx, c, observation.Binding, op, heartbeat)
+	if record.Is(err, ports.ErrInvalidJSON) && slices.ContainsFunc(observation.Board, func(sample ports.BoardObservation) bool {
+		return sample.Stall != nil
+	}) {
+		observation.Board = slices.Clone(observation.Board)
+		for i := range observation.Board {
+			observation.Board[i].Stall = nil
+		}
+		_, err = callNodeAuthority[struct{}](ctx, c, observation.Binding, op, heartbeat)
+	}
 	// The controller can roll back between negotiation and the heartbeat.
 	if hasHostCheck && record.Is(err, ports.ErrInvalidJSON) {
 		observation.Board = baselineCheckBoard(observation.Board)

@@ -300,3 +300,24 @@ func completeMigrationFixtureTask(t *testing.T, ctx context.Context, s *Store, i
 		t.Fatal(err)
 	}
 }
+
+func TestInterventionNoticeStallReceiptClock(t *testing.T) {
+	receipt := time.Now().UTC()
+	source := receipt.Add(40 * time.Second)
+	stall := &ports.StallObservation{
+		AlertID: "alert-00000000000000000000000000000001", ObservedAt: source.Add(-time.Minute),
+		ExpiresAt: source.Add(time.Minute),
+	}
+	sample := ports.BoardObservation{RunActive: true, Activity: "quiet", Stall: stall}
+	got := boardSamplesOnReceiptClock([]ports.BoardObservation{sample}, source, receipt)[0].Stall
+	if got == nil || !got.ObservedAt.Equal(receipt.Add(-time.Minute)) || !got.ExpiresAt.Equal(receipt.Add(time.Minute)) ||
+		!sample.Stall.ObservedAt.Equal(source.Add(-time.Minute)) {
+		t.Fatalf("clock normalization changed stall age or the source sample: %+v", got)
+	}
+	if stale := boardSamplesOnReceiptClock([]ports.BoardObservation{sample}, source.Add(2*time.Minute), receipt)[0]; stale.Stall != nil {
+		t.Fatalf("a new heartbeat refreshed stale stall evidence: %+v", stale)
+	}
+	if active := boardSamplesOnReceiptClock([]ports.BoardObservation{{RunActive: true, Activity: "progressing", Stall: stall}}, source, receipt)[0]; active.Stall != nil {
+		t.Fatalf("an active phase retained a stale stall: %+v", active)
+	}
+}

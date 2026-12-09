@@ -422,7 +422,16 @@ func (p *Projector) Binding(b ports.AgentBinding) map[string]any {
 }
 
 // Submission exposes the public identifiers used by status and evidence calls.
-func Submission(receipt ports.SubmissionReceipt) any {
+type SubmissionView struct {
+	ports.SubmissionReceipt
+	TaskID   ports.TaskID  `json:"task_id"`
+	Run      *ports.RunID  `json:"run_id,omitempty"`
+	Status   string        `json:"status,omitempty"`
+	After    ports.TaskID  `json:"after_task_id,omitempty"`
+	Sequence ports.EventID `json:"sequence,omitempty"`
+}
+
+func Submission(receipt ports.SubmissionReceipt) SubmissionView {
 	var pending struct {
 		Dispatch string        `json:"dispatch"`
 		After    ports.TaskID  `json:"after_task_id"`
@@ -432,14 +441,7 @@ func Submission(receipt ports.SubmissionReceipt) any {
 	if json.Unmarshal(receipt.Detail, &pending) == nil && pending.Dispatch == "queued" && pending.After != "" {
 		status = "queued"
 	}
-	return struct {
-		ports.SubmissionReceipt
-		TaskID   ports.TaskID  `json:"task_id"`
-		Run      *ports.RunID  `json:"run_id,omitempty"`
-		Status   string        `json:"status,omitempty"`
-		After    ports.TaskID  `json:"after_task_id,omitempty"`
-		Sequence ports.EventID `json:"sequence,omitempty"`
-	}{SubmissionReceipt: receipt, TaskID: receipt.Task.ID, Run: receipt.RunID, Status: status, After: pending.After, Sequence: pending.Sequence}
+	return SubmissionView{SubmissionReceipt: receipt, TaskID: receipt.Task.ID, Run: receipt.RunID, Status: status, After: pending.After, Sequence: pending.Sequence}
 }
 
 // HostCheckTraceDetail keeps command and output material at the receipt

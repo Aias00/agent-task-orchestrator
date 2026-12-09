@@ -55,7 +55,14 @@ func deliverBoardCodex(ctx context.Context, s application.BoardNotifications, c 
 	read, stopRead := context.WithTimeout(ctx, 15*time.Second)
 	defer stopRead()
 	ok, err := sender.VerifyTarget(read, route.Target)
-	if err != nil || !ok {
+	if err != nil && !record.Is(err, ports.ErrUnsupportedCapability) {
+		return err
+	}
+	if !ok {
+		err := s.UnavailableCodexDestination(reauthenticate(read), c, route.ID, n.ID)
+		if record.Is(err, ports.ErrNotFound) || record.Is(err, ports.ErrStaleRequest) {
+			return nil
+		}
 		return err
 	}
 	intent, err := s.Begin(reauthenticate(read), c, ports.ChannelCodex, route.ID, n.ID)
@@ -65,9 +72,16 @@ func deliverBoardCodex(ctx context.Context, s application.BoardNotifications, c 
 	if err != nil {
 		return err
 	}
+	if _, err := s.VerifyAttempt(reauthenticate(read), c, ports.ChannelCodex, route.ID, intent.ID, intent.Attempt); err != nil {
+		return err
+	}
+	body := fmt.Sprintf("ATO %s · %s\n%s", intent.TaskID, intent.Kind, intent.Path)
+	if intent.Kind == ports.BoardNoticeStalled {
+		body = fmt.Sprintf("ATO %s 的运行 %s 仍存活，长时间无可见进展。\n%s", intent.TaskID, *intent.RunID, intent.Path)
+	}
 	a := ports.NoticeAttempt{
 		Notice: ports.Notification{TaskID: intent.TaskID, Target: &route.Target, State: ports.NoticeUnknown,
-			Body: fmt.Sprintf("ATO %s · %s\n%s", intent.TaskID, intent.Kind, intent.Path)},
+			Body: body},
 		AttemptID: intent.Attempt, Binding: ports.SHA256(intent.ID),
 	}
 	send, stopSend := context.WithTimeout(ctx, 25*time.Second)

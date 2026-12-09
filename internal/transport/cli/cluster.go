@@ -279,7 +279,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 	}
 	caller := auth.NetworkCaller(principal, ports.OriginCLI, ports.ClusterAuthority)
-	ctx = auth.WithPrincipal(ctx, principal)
+	ctx = auth.WithPrincipal(auth.WithConfig(ctx, cfg.Auth), principal)
 	if action == "trace" && (full || ingressID != "" || source != "" || internal || (args["run_id"] != nil && args["trace_version"] == nil && args["page_cursor"] == nil && args["event_id"] == nil && args["source_instance"] == nil)) {
 		query := traceOptions{Ingress: ingressID, Source: source, Limit: 50}
 		query.Task, _ = args["task_id"].(string)

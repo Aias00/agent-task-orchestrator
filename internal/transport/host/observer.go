@@ -37,6 +37,10 @@ func (l Layout) observerPath() string {
 	return filepath.Join(l.StateRoot, "observer.json")
 }
 
+func currentObserverSample(report ports.ObserverReport, at *time.Time) bool {
+	return report.Current && report.StartedAt != nil && at != nil && !at.Before(*report.StartedAt)
+}
+
 func (l Layout) ObserverStatus(ctx context.Context) (ports.ObserverReport, error) {
 	var report ports.ObserverReport
 	raw, err := os.ReadFile(l.observerPath())
@@ -181,6 +185,14 @@ func (s *Services) ServeObserverWithNotifications(ctx context.Context, poll func
 		return err
 	}
 	sender := codexNoticeSender{layout: layout}
+	settings, err := readSettings(layout)
+	if err != nil {
+		return err
+	}
+	sampleInterval := time.Minute
+	if settings.SampleSeconds >= 1 && settings.SampleSeconds <= 3600 {
+		sampleInterval = time.Duration(settings.SampleSeconds) * time.Second
+	}
 	// Keep the external launch/stop boundary serialized through the state
 	// publication, including removal before another Observer can publish.
 	publication, err := (platform.Locks{}).Acquire(ctx, filepath.Join(layout.StateRoot, "observer-publish.lock"), true)
@@ -212,7 +224,7 @@ func (s *Services) ServeObserverWithNotifications(ctx context.Context, poll func
 			}
 			return policy, err
 		}, Sender: sender,
-	}, observer.Schedule{Poll: observerPoll, Sample: time.Minute, ReadTimeout: 2 * time.Minute, SendTimeout: 25 * time.Second})
+	}, observer.Schedule{Poll: observerPoll, Sample: sampleInterval, ReadTimeout: 2 * time.Minute, SendTimeout: 25 * time.Second})
 	if err != nil {
 		return err
 	}
@@ -337,7 +349,15 @@ func (cfg settings) noticePolicy() ports.NotificationPolicy {
 	if minutes > 0 && minutes <= math.MaxInt64/int64(time.Minute) {
 		interval = time.Duration(minutes) * time.Minute
 	}
-	return ports.NotificationPolicy{Enabled: cfg.Notifications == nil || *cfg.Notifications, ProgressInterval: interval}
+	stall := int64(30)
+	if len(cfg.StallMinutes) != 0 {
+		var configured int64
+		if json.Unmarshal(cfg.StallMinutes, &configured) == nil && configured > 0 && configured <= math.MaxInt64/int64(time.Minute) {
+			stall = configured
+		}
+	}
+	return ports.NotificationPolicy{Enabled: cfg.Notifications == nil || *cfg.Notifications, ProgressInterval: interval,
+		StallInterval: time.Duration(stall) * time.Minute}
 }
 
 func (l Layout) ParentNotificationPolicy(_ context.Context, repo ports.Repository) (ports.NotificationPolicy, error) {

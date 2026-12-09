@@ -36,7 +36,7 @@ type boardRouteFixture struct {
 	handler http.Handler
 }
 
-func setupBoardRouteFixture(t *testing.T) *boardRouteFixture {
+func setupBoardRouteFixture(t *testing.T, origin ...ports.SubmissionOrigin) *boardRouteFixture {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("HOME", filepath.Join(dir, "home"))
@@ -67,10 +67,17 @@ func setupBoardRouteFixture(t *testing.T) *boardRouteFixture {
 		}
 	})
 	document := ports.JSONDocument(`{"worker_contract":{"objective":"SYNTHETIC_PRIVATE_OBJECTIVE","acceptance":[]}}`)
+	var source ports.SubmissionOrigin
+	var worktree *ports.Worktree
+	if len(origin) > 0 {
+		source = origin[0]
+		worktree = &ports.Worktree{Path: filepath.Join(dir, "synthetic-worktree"), Ref: "refs/heads/ato/" + string(fixtureNotificationTask)}
+	}
 	if _, err := f.local.Local.CreateTask(t.Context(), ports.TaskCreation{Task: ports.TaskRecord{
 		Summary: ports.TaskSummary{Task: ports.TaskBinding{ID: fixtureNotificationTask, Kind: ports.StandaloneTask,
 			Repository: contract.WorkspaceRepository(f.local.App.WorkspaceDir, alice.Name, fixtureNotificationTask)}},
-		Spec: ports.FrozenSpec{Document: document, Base: ports.GitOID(strings.Repeat("a", 40)), Digest: contract.SHA256(document)},
+		Spec:   ports.FrozenSpec{Document: document, Base: ports.GitOID(strings.Repeat("a", 40)), Digest: contract.SHA256(document)},
+		Origin: source, Worktree: worktree,
 	}}); err != nil {
 		t.Fatal(err)
 	}

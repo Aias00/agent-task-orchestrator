@@ -567,7 +567,21 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 			"observation": map[string]any{"state": "observer_unavailable", "current": false}}
 	}
 	id := row.Summary.Task.ID
-	document := map[string]any{"legacy_advisory_completion": row.LegacyAdvisoryCompletion, "watchdog": observerView}
+	view.Intervention, err = q.Store.Intervention(ctx, row, runID(run))
+	if err != nil {
+		return ports.StatusView{}, err
+	}
+	if n := view.Intervention; n != nil && n.Event == ports.BoardNoticeStalled && !currentObserverSample(service, n.ObservedAt) {
+		view.Intervention = nil
+	}
+	document := map[string]any{"legacy_advisory_completion": row.LegacyAdvisoryCompletion, "watchdog": observerView, "stop_requested": row.Stop}
+	if view.Intervention != nil {
+		raw, err := json.Marshal(view.Intervention)
+		if err != nil {
+			return ports.StatusView{}, err
+		}
+		document["intervention_notice"] = json.RawMessage(raw)
+	}
 	if run != nil && row.Summary.Blocker != nil &&
 		(*row.Summary.Blocker == "WORKER_BLOCKED" || *row.Summary.Blocker == "NEEDS_INPUT") {
 		receipt, err := q.Store.WorkerBlocker(ctx, id, run.Binding.RunID)

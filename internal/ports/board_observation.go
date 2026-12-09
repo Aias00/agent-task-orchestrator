@@ -23,6 +23,13 @@ type BoardObservation struct {
 	ExecutionCount    int                   `json:"execution_count"`
 	WorkerStarts      *int                  `json:"worker_starts,omitempty"`
 	HostCheck         *HostCheckGuidance    `json:"host_check_handoff,omitempty"`
+	Stall             *StallObservation     `json:"stall,omitempty"`
+}
+
+type StallObservation struct {
+	AlertID    string    `json:"alert_id"`
+	ObservedAt time.Time `json:"observed_at"`
+	ExpiresAt  time.Time `json:"expires_at"`
 }
 
 // BoardVerifiedProduct summarizes only effective proof for the sampled run.

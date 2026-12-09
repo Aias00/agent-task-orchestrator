@@ -11,7 +11,6 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/ingress"
@@ -101,5 +100,5 @@ func localSpec(ctx context.Context, opts Options, argv []string, submit bool) in
 	if err != nil {
 		return finish(envelope.FromError(err))
 	}
-	return finish(envelope.OK(presentation.Submission(result)))
+	return finish(envelope.OK(opts.Gateway.PresentSubmission(ctx, result)))
 }
