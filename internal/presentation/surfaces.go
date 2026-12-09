@@ -181,7 +181,15 @@ func (p *Projector) Diff(view ports.DiffView, taskID ports.TaskID) map[string]an
 		"truncated": view.Truncated,
 	}
 	if view.Attempt != nil {
-		out["attempt_diff"] = view.Attempt
+		attempt := *view.Attempt
+		if attempt.ReviewCoverage == nil {
+			coverage := attempt.Coverage(view.Truncated)
+			attempt.ReviewCoverage = &coverage
+		}
+		out["attempt_diff"] = &attempt
+		out["review_coverage"] = attempt.ReviewCoverage
+	} else {
+		out["review_coverage"] = diffCoverage(view)
 	}
 	if len(view.Files) > 0 {
 		files := make([]map[string]any, 0, len(view.Files))
@@ -201,6 +209,30 @@ func (p *Projector) Diff(view ports.DiffView, taskID ports.TaskID) map[string]an
 		out["patch_bytes"] = len(view.Patch)
 	}
 	return out
+}
+
+func diffCoverage(view ports.DiffView) *ports.DiffReviewCoverage {
+	unreviewable := 0
+	for _, file := range view.Files {
+		if (file.Binary != nil && *file.Binary) || !ports.HasLineChanges(file.Added, file.Deleted) {
+			unreviewable++
+		}
+	}
+	// The Git summary retains the total when the public file list is capped.
+	var summary struct {
+		Added     int  `json:"added_count"`
+		Modified  int  `json:"modified_count"`
+		Deleted   int  `json:"deleted_count"`
+		Truncated bool `json:"truncated"`
+	}
+	total := len(view.Files)
+	truncated := view.Truncated
+	if json.Unmarshal(view.Summary, &summary) == nil {
+		total = max(total, summary.Added+summary.Modified+summary.Deleted)
+		truncated = truncated || summary.Truncated || total > len(view.Files)
+	}
+	coverage := ports.NewDiffReviewCoverage(total, unreviewable+(total-len(view.Files)), truncated, "")
+	return &coverage
 }
 
 // InputList projects material pagination.
@@ -340,7 +372,7 @@ func (p *Projector) Evidence(view ports.EvidenceView) map[string]any {
 	case ports.EvidenceAttempts:
 		keys = []string{"items", "next_cursor"}
 	case ports.EvidenceDiff:
-		keys = []string{"base", "branch", "worktree_state", "summary", "files", "patch", "truncated", "patch_bytes", "attempt_diff"}
+		keys = []string{"base", "branch", "worktree_state", "summary", "files", "patch", "truncated", "patch_bytes", "attempt_diff", "review_coverage"}
 	case ports.EvidenceExecution:
 		keys = []string{"run_id", "execution_policy", "execution_deadline", "inputs", "handoff"}
 	default:

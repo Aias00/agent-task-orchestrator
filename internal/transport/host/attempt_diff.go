@@ -17,6 +17,10 @@ func (q *LocalQueries) attemptDiff(ctx context.Context, binding ports.TaskBindin
 		return ports.DiffView{}, err
 	}
 	view := ports.DiffView{Base: row.Spec.Base, Attempt: &diff}
+	defer func() {
+		coverage := diff.Coverage(view.Truncated)
+		diff.ReviewCoverage = &coverage
+	}()
 	if diff.Before != nil {
 		view.Base = diff.Before.Base
 	} else if diff.After != nil {
