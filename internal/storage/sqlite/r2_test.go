@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -39,6 +40,11 @@ const r2Next ports.RunID = "run-00000000000000000000000000000002"
 
 func newR2Fixture(t *testing.T, publish bool, request *ports.RequestIntent) r2Fixture {
 	t.Helper()
+	return newR2FixtureWithVerificationPolicy(t, publish, request, "")
+}
+
+func newR2FixtureWithVerificationPolicy(t *testing.T, publish bool, request *ports.RequestIntent, policy ports.VerificationPolicy) r2Fixture {
+	t.Helper()
 	ctx := context.Background()
 	home := t.TempDir()
 	t.Setenv("ATO_HOME", home)
@@ -57,6 +63,9 @@ func newR2Fixture(t *testing.T, publish bool, request *ports.RequestIntent) r2Fi
 	specDoc := `{"schema_version":1,"worker_contract":{"acceptance":[{"id":"check","kind":"command","checks":[["fixture","--literal"]]}]}}`
 	if publish {
 		specDoc = strings.Replace(specDoc, `"acceptance":`, `"commit_on_completion":true,"acceptance":`, 1)
+	}
+	if policy != "" {
+		specDoc = strings.Replace(specDoc, `"acceptance":`, `"verification_policy":"`+string(policy)+`","acceptance":`, 1)
 	}
 	spec := ports.FrozenSpec{Base: ports.GitOID(strings.Repeat("1", 40)), Digest: contract.SHA256([]byte(specDoc)), Document: record.Document(specDoc)}
 	wt := ports.Worktree{Task: b, Path: filepath.Join(home, "checkout"), Ref: "ato/" + string(b.ID), Base: spec.Base}
@@ -362,24 +371,34 @@ func (f r2Fixture) current(t *testing.T) ports.TaskRecord {
 	return row
 }
 
-func TestR2PublicationAndRecheckPreserveOriginalGitReceipt(t *testing.T) {
-	f := newR2Fixture(t, true, nil)
-	f.claim(t, r2Run)
+func (f *r2Fixture) finishWorker(t *testing.T, run ports.RunID) {
+	t.Helper()
+	f.claim(t, run)
 	for _, kind := range []string{"worker_started", "worker_finished"} {
 		e := &ports.Event{Kind: kind, Detail: record.Document(`{"attempt":1,"status":"completed"}`)}
 		if err := f.SaveProgress(f.ctx, ports.RunProgress{Run: f.run.Binding, Event: e}); err != nil {
 			t.Fatal(err)
 		}
 	}
+}
+
+func (f *r2Fixture) preparePublication(t *testing.T, run ports.RunID) (ports.GitCandidate, ports.RunOutcome) {
+	t.Helper()
+	f.finishWorker(t, run)
 	checks, product := f.openChecks(t)
 	if err := f.SaveChecks(f.ctx, checks); err != nil {
 		t.Fatal(err)
 	}
 	// An unbound historical approval can satisfy its original run.
 	f.approve(t, product, "")
+	return f.openPublication(t, checks.ExpectedInputs, product)
+}
+
+func (f r2Fixture) openPublication(t *testing.T, inputs ports.InputSnapshot, product ports.Product) (ports.GitCandidate, ports.RunOutcome) {
+	t.Helper()
 	code := ports.ErrHostFinalizationPending
 	outcome := ports.RunOutcome{Run: f.run.Binding, State: "blocked", Reason: &code, Product: &product,
-		ExpectedInputs: checks.ExpectedInputs, ExpectedRevision: f.current(t).Revision}
+		ExpectedInputs: inputs, ExpectedRevision: f.current(t).Revision}
 	if _, err := f.SettleRun(f.ctx, outcome); err != nil {
 		t.Fatal(err)
 	}
@@ -387,11 +406,48 @@ func TestR2PublicationAndRecheckPreserveOriginalGitReceipt(t *testing.T) {
 	c := pending.HostGit.Candidate
 	c.Run = f.run.Binding
 	c.Expected, c.Tree, c.Commit = product.Base, ports.GitOID(strings.Repeat("2", 40)), ports.GitOID(strings.Repeat("3", 40))
-	open, err := f.OpenPublication(f.ctx, c, checks.ExpectedInputs)
+	open, err := f.OpenPublication(f.ctx, c, inputs)
 	if err != nil || open.State != ports.EffectPrepared {
 		t.Fatalf("first candidate: %+v %v", open, err)
 	}
 	outcome.ExpectedRevision = f.current(t).Revision
+	return c, outcome
+}
+
+func (f *r2Fixture) prepareRecheck(t *testing.T, run ports.RunID, checksOnly bool) (ports.CheckSet, ports.Product) {
+	t.Helper()
+	current := f.current(t)
+	_, err := f.PrepareRun(f.ctx, ports.RunPreparation{Task: current.Summary.Task, RunID: run, Kind: ports.RunRecheck,
+		Frozen: current.Spec, ExpectedRowRevision: current.Revision, VerificationOnly: true, ChecksOnly: checksOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.claim(t, run)
+	set, p := f.openChecks(t)
+	if err = f.SaveChecks(f.ctx, set); err != nil {
+		t.Fatal(err)
+	}
+	return set, p
+}
+
+func TestR2PublicationAndRecheckPreserveOriginalGitReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name, missingEvent string
+	}{
+		{name: "complete publication history"},
+		{name: "pending-only event history", missingEvent: "completion"},
+		{name: "completion with only the opening pending event", missingEvent: "candidate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testR2PublicationAndRecheckPreserveOriginalGitReceipt(t, tc.missingEvent)
+		})
+	}
+}
+
+func testR2PublicationAndRecheckPreserveOriginalGitReceipt(t *testing.T, missingEvent string) {
+	t.Helper()
+	f := newR2Fixture(t, true, nil)
+	c, outcome := f.preparePublication(t, r2Run)
 	calls := 0
 	gitApplied := false
 	crash := func(context.Context) (ports.GitPublication, error) {
@@ -401,13 +457,13 @@ func TestR2PublicationAndRecheckPreserveOriginalGitReceipt(t *testing.T) {
 	}
 	stale := outcome
 	stale.ExpectedRevision--
-	if _, err = f.PublishAndFinish(f.ctx, c, stale, crash); err == nil || calls != 0 {
+	if _, err := f.PublishAndFinish(f.ctx, c, stale, crash); err == nil || calls != 0 {
 		t.Fatalf("stale publication crossed writer fence: %v count=%d", err, calls)
 	}
-	if _, err = f.PublishAndFinish(f.ctx, c, outcome, crash); err == nil || !gitApplied {
+	if _, err := f.PublishAndFinish(f.ctx, c, outcome, crash); err == nil || !gitApplied {
 		t.Fatalf("injected loss did not follow effect: %v applied=%v", err, gitApplied)
 	}
-	reopened, err := f.OpenPublication(f.ctx, c, checks.ExpectedInputs)
+	reopened, err := f.OpenPublication(f.ctx, c, outcome.ExpectedInputs)
 	if err != nil || reopened.State != ports.EffectUnknown || f.current(t).Summary.State != "blocked" {
 		t.Fatalf("lost settlement discarded the candidate: %+v %v", reopened, err)
 	}
@@ -421,22 +477,20 @@ func TestR2PublicationAndRecheckPreserveOriginalGitReceipt(t *testing.T) {
 	if err != nil || original.Summary.State != "completed" {
 		t.Fatalf("reconciliation did not complete: %+v %v", original.Summary, err)
 	}
-	recheck := func(run ports.RunID, only bool) (ports.CheckSet, ports.Product) {
-		t.Helper()
-		current := f.current(t)
-		_, err := f.PrepareRun(f.ctx, ports.RunPreparation{Task: current.Summary.Task, RunID: run, Kind: ports.RunRecheck,
-			Frozen: current.Spec, ExpectedRowRevision: current.Revision, VerificationOnly: true, ChecksOnly: only})
-		if err != nil {
+	switch missingEvent {
+	case "candidate":
+		f.removePendingPublicationEvent(t, r2Run, true)
+	case "completion":
+		// Model legacy event history where completion survived only in the product.
+		if err := f.write(f.ctx, func(tx *sql.Tx) error {
+			return affectedRow(tx, f.ctx, ports.ErrInvalidEvidence, `DELETE FROM events
+				WHERE task_id=? AND run_id=? AND kind='host_git_finalization'
+					AND json_extract(detail_json,'$.state')='completed'`, fixtureTask, r2Run)
+		}); err != nil {
 			t.Fatal(err)
 		}
-		f.claim(t, run)
-		set, p := f.openChecks(t)
-		if err = f.SaveChecks(f.ctx, set); err != nil {
-			t.Fatal(err)
-		}
-		return set, p
 	}
-	set, checked := recheck(r2Next, true)
+	set, checked := f.prepareRecheck(t, r2Next, true)
 	outcome = ports.RunOutcome{Run: f.run.Binding, State: "completed", Product: &checked, ExpectedInputs: set.ExpectedInputs,
 		ExpectedRevision: f.current(t).Revision}
 	observe := func(context.Context) error { return nil }
@@ -449,7 +503,7 @@ func TestR2PublicationAndRecheckPreserveOriginalGitReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	const third ports.RunID = "run-00000000000000000000000000000003"
-	set, checked = recheck(third, false)
+	set, checked = f.prepareRecheck(t, third, false)
 	f.approve(t, checked, set.ExpectedInputs.Digest)
 	outcome = ports.RunOutcome{Run: f.run.Binding, State: "completed", Product: &checked, ExpectedInputs: set.ExpectedInputs,
 		ExpectedRevision: f.current(t).Revision}
@@ -457,7 +511,7 @@ func TestR2PublicationAndRecheckPreserveOriginalGitReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	const fourth ports.RunID = "run-00000000000000000000000000000004"
-	set, checked = recheck(fourth, true)
+	set, checked = f.prepareRecheck(t, fourth, true)
 	outcome = ports.RunOutcome{Run: f.run.Binding, State: "completed", Product: &checked, ExpectedInputs: set.ExpectedInputs,
 		ExpectedRevision: f.current(t).Revision}
 	if _, err = f.SettleRecheck(f.ctx, outcome, observe); err != nil {
@@ -469,5 +523,64 @@ func TestR2PublicationAndRecheckPreserveOriginalGitReceipt(t *testing.T) {
 		saved.State != receipt.State || saved.Run != receipt.Run || saved.Verified != receipt.Verified ||
 		saved.Commit != receipt.Commit || !record.Equal(saved.Published, receipt.Published) || calls != 1 {
 		t.Fatalf("recheck overwrote publication provenance: %+v %+v %v", ok.Summary, saved, err)
+	}
+	view, err := f.RunCompare(f.ctx, fixtureTask, ports.RunComparePair{LeftRunID: third, RightRunID: fourth})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, side := range []ports.RunCompareSide{view.Left, view.Right} {
+		if side.State != "completed" || !record.Equal(side.ProductID, &c.Product.ID) || !record.Equal(side.Commit, &c.Commit) {
+			t.Fatalf("successful recheck lost its published commit: %+v", side)
+		}
+	}
+	view, err = f.RunCompare(f.ctx, fixtureTask, ports.RunComparePair{LeftRunID: r2Run, RightRunID: fourth})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !record.Equal(view.Left.ProductID, &c.Product.ID) || !record.Equal(view.Left.Commit, &c.Commit) {
+		t.Fatalf("producer lost its published commit: %+v", view.Left)
+	}
+	if missingEvent != "completion" {
+		return
+	}
+	// An event appended after the producer's settlement cannot change its publication.
+	blocked := receipt
+	blocked.State, blocked.Published = "blocked", nil
+	if err := f.write(f.ctx, func(tx *sql.Tx) error {
+		_, err := f.event(f.ctx, tx, fixtureTask, &blocked.Run, "host_git_finalization", blocked)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view, err = f.RunCompare(f.ctx, fixtureTask, ports.RunComparePair{LeftRunID: third, RightRunID: fourth})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, side := range []ports.RunCompareSide{view.Left, view.Right} {
+		if !record.Equal(side.ProductID, &c.Product.ID) || !record.Equal(side.Commit, &c.Commit) {
+			t.Fatalf("late blocked receipt hid a historical publication: %+v", view)
+		}
+	}
+	view, err = f.RunCompare(f.ctx, fixtureTask, ports.RunComparePair{LeftRunID: r2Run, RightRunID: fourth})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !record.Equal(view.Left.ProductID, &c.Product.ID) || !record.Equal(view.Left.Commit, &c.Commit) {
+		t.Fatalf("late blocked receipt hid the producer's publication: %+v", view.Left)
+	}
+	const fifth ports.RunID = "run-00000000000000000000000000000005"
+	set, checked = f.prepareRecheck(t, fifth, true)
+	outcome = ports.RunOutcome{Run: f.run.Binding, State: "completed", Product: &checked, ExpectedInputs: set.ExpectedInputs,
+		ExpectedRevision: f.current(t).Revision}
+	if _, err = f.SettleRecheck(f.ctx, outcome, observe); err != nil {
+		t.Fatal(err)
+	}
+	view, err = f.RunCompare(f.ctx, fixtureTask, ports.RunComparePair{LeftRunID: fourth, RightRunID: fifth})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !record.Equal(view.Left.ProductID, &c.Product.ID) || !record.Equal(view.Right.ProductID, &c.Product.ID) ||
+		!record.Equal(view.Left.Commit, &c.Commit) || !record.Equal(view.Right.Commit, &c.Commit) {
+		t.Fatalf("late blocked receipt changed the inherited publication: %+v", view)
 	}
 }
