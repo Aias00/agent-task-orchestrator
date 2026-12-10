@@ -308,6 +308,14 @@ func (r *execution) workerFailure(ctx context.Context, d workerDecision, result 
 	if err != nil {
 		return err
 	}
+	var cause ports.FailureCause
+	var binding ports.SHA256
+	if result.FailureCause.Known() {
+		cause = result.FailureCause
+		if contract.ValidSHA(result.FailureBinding) {
+			binding = result.FailureBinding
+		}
+	}
 	return r.event(ctx, "worker_failure_evidence", struct {
 		failureEvidence
 		Provider    ports.ProviderKind    `json:"provider"`
@@ -316,7 +324,9 @@ func (r *execution) workerFailure(ctx context.Context, d workerDecision, result 
 		Attempt     ports.Attempt         `json:"attempt"`
 		Dispatch    ports.EventID         `json:"dispatch_id"`
 		SafeToRetry bool                  `json:"safe_to_retry"`
-	}{f, r.agent.Kind, r.agent.Transport, fingerprint, r.binding.Attempt, intent.Ref.ID, d.retry})
+		Cause       ports.FailureCause    `json:"failure_cause,omitempty"`
+		Binding     ports.SHA256          `json:"failure_binding_sha256,omitempty"`
+	}{f, r.agent.Kind, r.agent.Transport, fingerprint, r.binding.Attempt, intent.Ref.ID, d.retry, cause, binding})
 }
 
 func (r *execution) resolveWorker(ctx context.Context, intent ports.DispatchIntent, state ports.EffectState, reason *ports.ErrorCode) error {

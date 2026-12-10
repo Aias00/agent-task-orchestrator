@@ -249,9 +249,9 @@ func (r *execution) readReviewInitials(ctx context.Context, group ports.ReviewGr
 	return doc, peer, err
 }
 
-func wireVerdict(v *ports.ReviewVerdict) map[string]any {
-	findings := make([]any, 0, len(v.Findings))
-	for _, f := range v.Findings {
+func wireFindings(rows []ports.Finding) []any {
+	findings := make([]any, 0, len(rows))
+	for _, f := range rows {
 		if len(f.Document) > 0 {
 			findings = append(findings, f.Document)
 			continue
@@ -259,7 +259,11 @@ func wireVerdict(v *ports.ReviewVerdict) map[string]any {
 		findings = append(findings, map[string]string{"id": f.ID, "severity": f.Severity, "category": f.Category, "file": f.File,
 			"lines": f.Lines, "title": f.Title, "evidence": f.Evidence, "required_fix": f.RequiredFix})
 	}
-	verdict := map[string]any{"verdict": v.Verdict, "summary": v.Summary, "findings": findings,
+	return findings
+}
+
+func wireVerdict(v *ports.ReviewVerdict) map[string]any {
+	verdict := map[string]any{"verdict": v.Verdict, "summary": v.Summary, "findings": wireFindings(v.Findings),
 		"checked_items": append([]string{}, v.CheckedItems...), "residual_risks": append([]string{}, v.Risks...)}
 	if v.Assessments != nil {
 		a := v.Assessments

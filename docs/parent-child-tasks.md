@@ -214,5 +214,5 @@ evidence to inspect independent checks, review and any human acceptance.
 Parent completion notices from supported local Codex origins use the existing
 outbox and are deduplicated by parent and integrated commit.
 
-See the [implementation report](parent-child-tasks-implementation.md) for the
+See the [implementation report](history/records/parent-child-tasks-implementation.md) for the
 breaking API change, upgrade procedure and verification status.

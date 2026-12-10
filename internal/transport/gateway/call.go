@@ -673,7 +673,7 @@ func (g *Gateway) queryEvidence(ctx context.Context, caller ports.Caller, args m
 		s := ports.EvidenceSection(v)
 		req.Section = &s
 		req.ParentSpecOnly = boardRequest(ctx) && s == ports.EvidenceSpec && req.Target.ChildTaskID == nil
-		if s == ports.EvidenceRunUsage && req.Timeline != nil {
+		if (s == ports.EvidenceRunUsage || s == ports.EvidenceDelivery) && req.Timeline != nil {
 			req.Run, req.Timeline = req.Timeline.RunID, nil
 		}
 		if s == ports.EvidenceExecution && req.Timeline != nil && req.Timeline.RunID != nil {
@@ -710,6 +710,21 @@ func (g *Gateway) queryEvidence(ctx context.Context, caller ports.Caller, args m
 	view, err := g.Backend.Queries.Evidence(ctx, caller, req)
 	if err != nil {
 		return nil, err
+	}
+	if boardRequest(ctx) && view.Section == ports.EvidenceDelivery && g.projector() != nil {
+		doc := g.projector().Evidence(view)
+		if reader, ok := g.Backend.Ingress.(interface {
+			LatestCleanup(context.Context, ports.TaskID, ports.Caller) (*ports.IngressAttempt, error)
+		}); ok && view.Target.ID == req.Target.TaskID && view.Target.Kind == ports.StandaloneTask {
+			if a, err := reader.LatestCleanup(ctx, view.Target.ID, caller); err == nil {
+				doc["cleanup"] = nil
+				if a != nil {
+					doc["cleanup"] = map[string]any{"ingress_id": a.ID, "outcome": a.Outcome,
+						"reason": a.Reason, "started_at": a.Started, "finished_at": a.Finished}
+				}
+			}
+		}
+		return doc, nil
 	}
 	if boardRequest(ctx) && view.Section == ports.EvidenceRunUsage && g.projector() != nil {
 		var page ports.RunUsagePage

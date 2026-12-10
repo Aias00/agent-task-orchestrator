@@ -50,6 +50,9 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 	if view.Intervention != nil {
 		doc["intervention_notice"] = view.Intervention
 	}
+	if view.RetryLineage != nil {
+		doc["retry_lineage"] = view.RetryLineage
+	}
 	if view.Execution.Verification != nil {
 		doc["verification_ledger"] = view.Execution.Verification
 	}

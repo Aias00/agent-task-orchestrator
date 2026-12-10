@@ -17,10 +17,10 @@ Before putting a DSH controller into service, verify the worker cannot read a ha
 
 | Layer | Evidence | What is not established |
 | --- | --- | --- |
-| Existing native Worker/Reviewer adapters | Prior implementation retained; [Codex qualification](codex-mcp-validation.md) adds one bounded real Codex worker and independent marker check | Other providers/reviewers are not newly qualified |
-| Service + official MCP SDK | Prior 126-test report plus [current regression](mcp-controller-validation.md); actual SDK in-process calls including packaged examples | Does not establish any native client UI/tool approval behavior |
+| Existing native Worker/Reviewer adapters | Prior implementation retained; [Codex qualification](history/records/codex-mcp-validation.md) adds one bounded real Codex worker and independent marker check | Other providers/reviewers are not newly qualified |
+| Service + official MCP SDK | Prior 126-test report plus [current regression](history/records/mcp-controller-validation.md); actual SDK in-process calls including packaged examples | Does not establish any native client UI/tool approval behavior |
 | Actual loopback + stdio | Bounded HTTP/MCP socket and CLI stdio harness with temporary stores, synthetic credentials and intercepted dispatch | Public network, reverse proxy/TLS, deployment load, OS/power crash recovery |
-| Codex CLI 0.171.0 controller | [Native qualification](codex-mcp-validation.md): actual stdio + loopback HTTP tool calls, exact replay, one real worker, synthetic STOP/resume and offline evidence verification | Requires an available mutation approval route; does not qualify Work/app, public TLS/proxy or push wakeup |
+| Codex CLI 0.171.0 controller | [Native qualification](history/records/codex-mcp-validation.md): actual stdio + loopback HTTP tool calls, exact replay, one real worker, synthetic STOP/resume and offline evidence verification | Requires an available mutation approval route; does not qualify Work/app, public TLS/proxy or push wakeup |
 | Cursor controller config | Official schema + installed help; template syntax, install and SDK contract tests | Actual client connection not exercised |
 | DeepSeek Harness controller | Mac mini, DSH 0.2.2-rc.2: stdio discovery, validation, submission to a real Codex worker and status/diff after session resume | DSH over HTTP and lost-submit-reply replay pending |
 | AGY controller | Official transport fields + installed help; manual setup checklist | Secure token reference/forwarding and actual connection not exercised |

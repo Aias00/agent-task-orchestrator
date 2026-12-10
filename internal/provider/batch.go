@@ -202,6 +202,20 @@ func (a Adapter) runBatch(ctx context.Context, req ports.WorkerRequest, exe stri
 		out.Metadata = workerIncident(req, "spawn", "EAGAIN", "provider_error", "pre_execution", "none", "none", "ato")
 		return out, nil
 	}
+	var piFailure *piTerminalFailure
+	if !result.Truncated && errors.As(parseErr, &piFailure) && (code == ok || code == processError) {
+		failureCode := code
+		if failureCode == ok {
+			failureCode = badProtocol
+		}
+		out := workerFailure(status, failureCode, "Pi returned a terminal provider error.", result.ExitCode)
+		out.FailureCause = piFailure.cause
+		if nativeID.MatchString(piFailure.provider) && appSelectionID.MatchString(piFailure.model) &&
+			!containsSecret([]byte(piFailure.provider), secrets) && !containsSecret([]byte(piFailure.model), secrets) {
+			out.FailureBinding, _ = contract.Digest([]string{"pi-batch", piFailure.provider, piFailure.model})
+		}
+		return out, nil
+	}
 	if code != ok || streamError {
 		out := workerFailure(status, processError, fmt.Sprintf("%s worker process failed.", kind), result.ExitCode)
 		if code != ok {
@@ -388,8 +402,11 @@ func piResult(ctx context.Context, req ports.WorkerRequest, stdout []byte) ([]by
 			return nil, nil, err
 		}
 		switch field[string](row, "type") {
+		case "agent_start", "turn_start", "message_start", "message_update":
+			final = nil
+			terminal = false
 		case "agent_end", "agent_settled":
-			terminal = true
+			terminal = final != nil
 		case "session":
 			if session == "" {
 				session = field[string](row, "id")
@@ -397,9 +414,15 @@ func piResult(ctx context.Context, req ports.WorkerRequest, stdout []byte) ([]by
 		case "message_end":
 			msg := field[object](row, "message")
 			if field[string](msg, "role") == "assistant" {
+				terminal = false
 				final = msg
 				messages = append(messages, msg)
 			}
+		}
+	}
+	if terminal && field[string](final, "stopReason") == "error" {
+		if failure := piFailureFromMessage(final); failure != nil {
+			return nil, nil, failure
 		}
 	}
 	if !terminal || field[string](final, "stopReason") != "stop" {

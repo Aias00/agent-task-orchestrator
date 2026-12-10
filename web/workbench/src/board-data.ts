@@ -179,6 +179,8 @@ export function preferBoardPage(previous: BoardPage | undefined, incoming: Board
    return !previous || incoming.snapshot_sequence >= previous.snapshot_sequence;
 }
 
+type TaskReadPath = '' | '/trace' | '/evidence' | '/inbox' | '/inputs' | '/delivery-facts';
+
 export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
    const taskPath = (target: Target) => 'tasks/' + encodeURIComponent(target.root_task_id);
    const childSelector = (target: Target): Record<string, string> =>
@@ -209,7 +211,7 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
    }
 
    async function readTaskData<T extends { task_id?: string }>(
-      target: Target, path: '' | '/trace' | '/evidence' | '/inbox' | '/inputs',
+      target: Target, path: TaskReadPath,
       query: Record<string, string>, signal: AbortSignal,
    ): Promise<T> {
       const params = new URLSearchParams({ ...query, ...childSelector(target) });
@@ -243,6 +245,10 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
          const params = new URLSearchParams(childSelector(target));
          if (after) params.set('after_cursor', after);
          return unwrap<ActivityPage>(await get(taskPath(target) + '/activity', params, new Headers({ Accept: 'application/json' }), signal));
+      },
+      taskReadHref(target: Target, path: TaskReadPath, query: Record<string, string> = {}) {
+         const params = new URLSearchParams({ ...query, ...childSelector(target) }).toString();
+         return apiBase + taskPath(target) + path + (params ? '?' + params : '');
       },
       async readViews(project: string, signal: AbortSignal, cursor?: string) {
          const params = new URLSearchParams(cursor ? { cursor } : {});

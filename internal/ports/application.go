@@ -13,8 +13,25 @@ type SpecSource struct {
 	SpecDirectory string // CLI only
 	Node          *NodeID
 	RawSpec       JSONDocument
+	RetryFrom     *RetrySource `json:"-"` // Explicit standalone local replacement.
 	// ExpectedNodeInstances fences selection for a persisted project dispatch.
 	ExpectedNodeInstances map[NodeID]InstanceID `json:"-"`
+}
+
+type RetrySource struct {
+	Task   TaskID `json:"task_id"`
+	Run    RunID  `json:"run_id"`
+	Commit GitOID `json:"commit,omitempty"`
+}
+
+type RetryRelation struct {
+	Source      RetrySource `json:"source"`
+	Replacement TaskID      `json:"replacement_task_id"`
+}
+
+type RetryLineage struct {
+	Predecessor  *RetryRelation  `json:"predecessor,omitempty"`
+	Replacements []RetryRelation `json:"replacements,omitempty"`
 }
 
 type SubmitRequest struct {
@@ -270,6 +287,7 @@ const (
 	EvidenceIncidents   EvidenceSection = "incidents"
 	EvidenceRunUsage    EvidenceSection = "run_usage"
 	EvidenceTimeline    EvidenceSection = "execution_timeline"
+	EvidenceDelivery    EvidenceSection = "standalone_delivery"
 )
 
 type EvidenceRequest struct {
@@ -338,6 +356,7 @@ type StatusView struct {
 	Quota                     *QuotaStatus                `json:",omitempty"`
 	HostCheckHandoff          *HostCheckGuidance          `json:",omitempty"`
 	Intervention              *InterventionNotice         `json:"-"`
+	RetryLineage              *RetryLineage               `json:"retry_lineage,omitempty"`
 
 	Task            TaskSummary
 	Run             *RunRecord

@@ -232,6 +232,8 @@ func (g *Gateway) dispatchWorkbench(ctx context.Context, c ports.Caller, op port
 		return a.Attachment(ctx, c, q.ID, q.Attachment)
 	case catalog.IssueRelate:
 		return a.RelateIssue(ctx, c, q.mutation(), q.Related)
+	case catalog.TaskDeliveryFacts:
+		return a.TaskDeliveryFacts(ctx, c, q.Task)
 	case catalog.IssueTimeline:
 		return a.IssueTimeline(ctx, c, q.ID, q.Cursor, q.Limit)
 	case catalog.IssueSubscription:

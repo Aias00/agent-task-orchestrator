@@ -121,6 +121,9 @@ func setInterventionNextStep(n *ports.InterventionNotice) {
 			return
 		case ports.NoticeMuted:
 			n.NextStep = "Inspect this task in the workbench. Check the notification policy for this repository."
+			if d.Reason == ports.TaskFailureMuted {
+				n.NextStep = "Inspect this task in the workbench. Check the failure notification policy for this task."
+			}
 		case ports.NoticeUnqueued:
 			if d.Reason == "AWAITING_OBSERVER" {
 				n.NextStep = "Check the execution host Observer. The originating session is selected for this event."

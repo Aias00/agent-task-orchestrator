@@ -19,6 +19,9 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 	var out ports.SubmissionReceipt
 	call, cancel := context.WithTimeout(ctx, placementTimeout)
 	defer cancel()
+	if err := a.retryAccess(c, req.RetryFrom); err != nil {
+		return out, err
+	}
 	if req.Foreground && !trustedLocal(c) {
 		return out, api(ports.ErrForbidden)
 	}
@@ -26,7 +29,7 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 		if !trustedLocal(c) || a.NodeStore {
 			return out, api(ports.ErrForbidden)
 		}
-		if req.Foreground || !contract.ValidID(string(req.After), "task") {
+		if req.Foreground || req.RetryFrom != nil || !contract.ValidID(string(req.After), "task") {
 			return out, api(ports.ErrUsage)
 		}
 		if a.FollowupVersion == "" {
@@ -44,7 +47,7 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 		return a.Cluster.Submit(ctx, c, req)
 	}
 	if parent {
-		if req.After != "" {
+		if req.After != "" || req.RetryFrom != nil {
 			return out, api(ports.ErrUsage)
 		}
 		if a.Parent == nil {
@@ -57,7 +60,7 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 	var requestRepo *ports.Repository
 	args := map[string]any{"spec": req.RawSpec}
 	if workspace {
-		if req.After != "" || req.ExpectedRepository != nil {
+		if req.After != "" || req.ExpectedRepository != nil || req.RetryFrom != nil {
 			return out, api(ports.ErrUsage)
 		}
 		if err := a.workspaceAuthorized(call, c, ports.OpSubmit, req.SpecSource); err != nil {
@@ -85,6 +88,9 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 	}
 	if req.After != "" {
 		args["after_task_id"] = req.After
+	}
+	if req.RetryFrom != nil {
+		args["retry_from"] = req.RetryFrom
 	}
 	intent, err := intentFor(c, ports.OpSubmit, req.Key, args, requestRepo, nil)
 	if err != nil {
@@ -224,6 +230,9 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 		if err != nil {
 			return err
 		}
+		if err = a.validateRetrySource(ctx, c, spec, req.RetryFrom); err != nil {
+			return err
+		}
 		if !workspace {
 			if verifier, ok := a.Worktrees.(repositoryVerifier); ok {
 				if err = verifier.VerifyRepository(ctx, spec.Repo); err != nil {
@@ -278,7 +287,7 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 			return out, err
 		}
 		task.Worktree, prep.Worktree = &wt, &wt
-		creation := ports.TaskCreation{Task: task, Run: &prep, InitialMaterials: materials, Submitter: c}
+		creation := ports.TaskCreation{Task: task, Run: &prep, RetryFrom: req.RetryFrom, InitialMaterials: materials, Submitter: c}
 		if req.After != "" {
 			creation.Run = nil
 			creation.Followup = &ports.FollowupIntent{After: req.After, Run: prep.RunID, Version: a.FollowupVersion,

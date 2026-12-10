@@ -29,6 +29,20 @@ before using the frozen document. A replay with the original key returns the
 original receipt. Use fresh status for current facts. A separately authorized
 resume creates a run on the upgraded executor under this policy.
 
+For standalone Codex app-server and Pi batch runs, `run_history` shows recognized
+failure causes and records the delivery disposition for each run. Pi uses the
+final assistant error in a settled event stream to recognize model-not-found,
+upstream HTTP 502 and TLS connection reset errors. Earlier runs without recorded
+cause and binding evidence remain unclassified for delivery. When the same
+destination already has a witnessed send attempt for the same provider, model,
+and cause within the retry episode, the next notice records `FAILURE_COALESCED`.
+The lookup follows the task's own runs and the predecessor chain up to each
+explicitly linked source run. Observer fallback uses the same rule. A different cause or destination, or
+missing provider evidence, remains eligible for delivery. A successful worker
+run or confirmed STOP ends the episode. Manually reconciling uncertain
+execution records the operator's evidence and permits a resume.
+[Link an explicit replacement task](cli-and-spec.md#replace-a-standalone-task).
+
 ## Read observations
 
 The existing Observer drives Watchdog on the execution host. Start it with
@@ -112,6 +126,26 @@ for a 20-minute cadence, or set it to `0` to turn off periodic summaries.
 Missing settings use the default. The Observer reads changes during sampling
 and delivery. Inspect the effective interval with `ato system notification-policy`.
 Global notification and repository mute settings also apply.
+
+Use the full local Task ID to mute, inspect, or unmute failure notifications.
+
+```sh
+ato system notification-policy --task-id "$TASK_ID" --mute-failures
+ato system notification-policy --task-id "$TASK_ID"
+ato system notification-policy --task-id "$TASK_ID" --unmute-failures
+```
+
+The response reports the saved setting in `task_failure_muted` and the first
+applicable policy in `task_failure_mute_reason`. The setting applies to
+the local Observer's origin failure notice and its `UNHANDLED_FAILURE` watchdog
+fallback. It persists across Observer restarts and later runs of the same task.
+Other task IDs, questions, completions, stops, and ordinary progress follow
+their existing policy. Failure diagnostics remain available in status and trace.
+
+Muting records pending and claimed failures as `muted` up to the point where
+the outbox commits send intent. Receipts already marked `sent` or `unknown`
+retain their delivery history. Unmuting allows new failures under the current
+repository and global settings. Suppressed notices stay muted in history.
 
 When a local standalone task from a Codex session reaches `stopped`, ATO
 queues one stop notice for its originating session. The notice identifies

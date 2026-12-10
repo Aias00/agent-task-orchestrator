@@ -374,13 +374,13 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 	if res.OK && board && s.currentConfig().Generation() != s.requestConfig(r.Context()).Generation() {
 		switch rt.Operation {
 		case ports.OpInbox, ports.OpDecisionReceipt, ports.OpStatus, ports.OpEvidence, ports.OpInputList, catalog.ViewList, ports.OpValidate,
-			ports.OpActivity, ports.OpTrace, ports.OpDiff, ports.OpReviews, ports.OpActionItems:
+			ports.OpActivity, ports.OpTrace, ports.OpDiff, ports.OpReviews, ports.OpActionItems, catalog.TaskDeliveryFacts:
 			res = envelope.Fail(ports.ErrStaleRequest, "", nil)
 		}
 	}
 	res = s.Gateway.FinishResponse(traceCtx, attempt, rt.Operation, res)
 	if stream && res.OK {
-		s.streamActivity(w, r, caller, args, board, res)
+		s.streamActivity(w, r.WithContext(traceCtx), caller, args, board, res)
 		return
 	}
 	if rt.Operation == ports.OpExecutionBoard && res.OK {

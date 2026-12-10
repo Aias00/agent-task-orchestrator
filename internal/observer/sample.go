@@ -18,7 +18,7 @@ import (
 const (
 	executionUnverified = "EXECUTION_UNVERIFIED"
 	scopeChanged        = "DECLARED_SCOPE_CHANGED"
-	unhandledFailure    = "UNHANDLED_FAILURE"
+	unhandledFailure    = ports.WatchdogUnhandledFailure
 )
 
 type stepFacts struct {
@@ -430,7 +430,7 @@ func (o *Observer) collect(ctx context.Context, row ports.TaskRecord, run *ports
 	findings["EXECUTION_FAILURE_RETRY"] = !terminal(d.Status) && !healthyRework && (legacyRetry || stage.Failures != nil && *stage.Failures >= 2)
 	findings["REPEATED_NO_PROGRESS"] = code == "REPEATED_NO_PROGRESS" || !terminal(d.Status) && stage.NoProgress > 0
 	findings["STAGES_INCOMPLETE"] = code == "STAGES_INCOMPLETE" || d.Status == "completed" && len(stage.Remaining) > 0
-	findings[unhandledFailure] = d.Status == "blocked" && !active && !row.LegacyAdvisoryCompletion
+	findings[unhandledFailure] = d.Status == "blocked" && !active && code != "RECOVERY_RECORDED" && !row.LegacyAdvisoryCompletion
 	if findings[unhandledFailure] {
 		d.FailureReason, d.FailureCategory = code, stage.Category
 		switch code {
@@ -631,6 +631,9 @@ func (o *Observer) syncAlerts(ctx context.Context, row ports.TaskRecord, at time
 				continue
 			}
 			if d := currentBlock.Deliveries[0]; d.Destination == "origin_codex" {
+				if d.State == ports.NoticeCancelled && d.Reason == ports.NoticeFailureCoalesced {
+					continue
+				}
 				switch d.State {
 				case ports.NoticePending, ports.NoticeClaimed, ports.NoticeSent, ports.NoticeUnknown, ports.NoticeMuted:
 					continue

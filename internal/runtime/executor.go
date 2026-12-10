@@ -537,6 +537,22 @@ func (r *execution) drive(ctx context.Context) error {
 	track.progress()
 	var feedback string
 	var previous []ports.Finding
+	if r.reviewBudget > 0 {
+		p := r.task.Product
+		if p == nil || r.task.Reviewer == nil || r.engine.Proof == nil {
+			return invalid(ports.ErrInvalidEvidence)
+		}
+		call, cancel := short(ctx)
+		previous, err = r.engine.Proof.ReworkFindings(call, r.binding.Task.ID, p.Run.RunID, p.ID, r.task.Reviewer.Digest)
+		cancel()
+		if err != nil {
+			return err
+		}
+		feedback, err = reviewFeedback(previous)
+		if err != nil {
+			return err
+		}
+	}
 	var reviewSessions map[string]string
 	var reviewRound, failedTransport int
 	verificationOnly := r.verificationOnly()
@@ -651,14 +667,10 @@ func (r *execution) drive(ctx context.Context) error {
 			case "request_changes":
 				track.ReviewReworks++
 				previous = verdict.Findings
-				raw, err := document(verdict.Findings)
+				feedback, err = reviewFeedback(previous)
 				if err != nil {
 					return err
 				}
-				if len(raw) > 24*1024 {
-					return r.block(ctx, "REVIEW_FEEDBACK_TOO_LARGE", "Inspect the retained review findings.")
-				}
-				feedback = "Reviewer requested changes:\n" + string(raw)
 				track.reviewFailure(verdict.Findings)
 				if !verificationOnly && reviewRound >= track.MaxReviewRounds {
 					titles := make([]string, 0, min(len(verdict.Findings), 4))

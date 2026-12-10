@@ -114,6 +114,15 @@ func insertNotice(ctx context.Context, tx *sql.Tx, n ports.Notification) error {
 	default:
 		return record.Error(ports.ErrUsage)
 	}
+	if n.State == ports.NoticePending {
+		muted, err := failureNoticeMuted(ctx, tx, n)
+		if err != nil {
+			return err
+		}
+		if muted {
+			n.State, n.Reason = ports.NoticeMuted, new(ports.TaskFailureMuted)
+		}
+	}
 	if n.ID == "" {
 		id, err := record.ID("notice")
 		if err != nil {
@@ -352,6 +361,13 @@ func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parentCurr
 		} else if row.Origin.Kind != "codex" || !record.Equal(row.Origin.SessionID, row.Target) {
 			return nil
 		}
+		muted, e := failureNoticeMuted(ctx, tx, row.Notification)
+		if e != nil {
+			return e
+		}
+		if muted {
+			return s.disposeNotice(ctx, tx, row, ports.NoticeMuted, new(ports.TaskFailureMuted))
+		}
 		if row.Kind == ports.NoticeProgress {
 			var run ports.RunID
 			if e = tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT r.id FROM tasks t JOIN runs r ON r.id=t.active_run_id AND r.task_id=t.id
@@ -443,6 +459,9 @@ func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parentCurr
 				}
 				return s.disposeNotice(ctx, tx, row, *competing, reason)
 			}
+		}
+		if coalesced, e := s.coalesceRetryNotice(ctx, tx, *row); e != nil || coalesced {
+			return e
 		}
 		id, e := record.ID("claim")
 		if e != nil {

@@ -455,6 +455,33 @@ func decodeVerdict(doc *string) (*ports.ReviewVerdict, error) {
 	return out, nil
 }
 
+// Single and panel reviews both publish their final round verdict in reviews.
+func (s *Local) ReworkFindings(ctx context.Context, task ports.TaskID, run ports.RunID, product ports.ProductID, config ports.SHA256) ([]ports.Finding, error) {
+	var findings []ports.Finding
+	err := s.read(ctx, func(tx *sql.Tx) error {
+		var doc string
+		err := tx.QueryRowContext(ctx, `SELECT verdict_json FROM reviews
+			WHERE task_id=? AND run_id=? AND product_id=? AND reviewer_sha256=? ORDER BY id DESC LIMIT 1`,
+			task, run, product, config).Scan(&doc)
+		if errors.Is(err, sql.ErrNoRows) {
+			return record.Error(ports.ErrInvalidEvidence)
+		}
+		if err != nil {
+			return err
+		}
+		v, err := decodeVerdict(&doc)
+		if err != nil {
+			return err
+		}
+		if v == nil || v.Verdict != "request_changes" || len(v.Findings) == 0 {
+			return record.Error(ports.ErrInvalidEvidence)
+		}
+		findings = v.Findings
+		return nil
+	})
+	return findings, err
+}
+
 func (s *Local) SaveReview(ctx context.Context, r ports.ReviewReceipt) (out ports.ProofRef, err error) {
 	b := r.Binding
 	if !r.Result.OK || r.Result.Verdict == nil || b.Round < 1 || b.ConfigSHA == "" || b.Product == "" || r.Tripwire == nil ||

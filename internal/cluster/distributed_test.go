@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -21,6 +22,8 @@ type schedulerTestAuthority struct {
 	task       ports.ClusterTask
 	command    ports.CommandRecord
 	settlement *ports.ClusterSettlement
+	settleErr  error
+	releaseErr error
 	released   bool
 	protocol   *ports.APIError
 }
@@ -42,11 +45,11 @@ func (a *schedulerTestAuthority) PendingCommand(context.Context, ports.TaskID) (
 }
 func (a *schedulerTestAuthority) SettleCommand(_ context.Context, s ports.ClusterSettlement) error {
 	a.settlement = &s
-	return nil
+	return a.settleErr
 }
 func (a *schedulerTestAuthority) ReleaseLease(context.Context, ports.TaskLease) error {
 	a.released = true
-	return nil
+	return a.releaseErr
 }
 
 type nodeTestRPC struct {
@@ -55,11 +58,12 @@ type nodeTestRPC struct {
 	applies        int
 	inputSyncs     int
 	reconcileError ports.ErrorCode
+	applyReply     ports.CommandRecord
 }
 
 func (n *nodeTestRPC) Apply(context.Context, ports.NodeBinding, ports.LeaseCommand) (ports.CommandRecord, error) {
 	n.applies++
-	return ports.CommandRecord{}, nil
+	return n.applyReply, nil
 }
 func (n *nodeTestRPC) Reconcile(context.Context, ports.NodeBinding, ports.TaskLease) (ports.StatusView, error) {
 	n.reconciles++
@@ -119,6 +123,39 @@ func TestRemotePrelaunchInputSyncLeavesPrefixToFencedLaunch(t *testing.T) {
 	r.Authority, r.Inventory, ex.Child = a, a, ch
 	if err := r.SyncChildInputs(t.Context(), ex); err != nil || n.inputSyncs != 1 {
 		t.Fatalf("live synchronization lost its RPC: err=%v calls=%d", err, n.inputSyncs)
+	}
+}
+
+func TestTickDoesNotRepeatAppliedStopOnReleaseFailure(t *testing.T) {
+	release := errors.New("release failed")
+	cmd := ports.CommandRecord{TaskID: "task-stop", Kind: ports.CommandStop, State: ports.CommandPending}
+	a := &schedulerTestAuthority{lease: ports.TaskLease{TaskID: cmd.TaskID}, command: cmd, releaseErr: release}
+	n := &nodeTestRPC{applyReply: cmd}
+	n.applyReply.State = ports.CommandAcknowledged
+	s := Scheduler{Authority: a, Nodes: n, Owner: "owner", LeaseDuration: time.Minute, RPCTimeout: time.Second}
+	worked, err := s.Tick(t.Context())
+	if !worked || !errors.Is(err, release) || n.applies != 1 || n.reconciles != 0 ||
+		a.settlement == nil || a.settlement.Command == nil || a.settlement.Command.State != ports.CommandUnknown {
+		t.Fatalf("worked=%v err=%v node=%+v settlement=%+v", worked, err, n, a.settlement)
+	}
+}
+
+func TestTickReportsReleaseFailure(t *testing.T) {
+	release := errors.New("release failed")
+	for _, operation := range []error{nil, errors.New("settle failed")} {
+		a := &schedulerTestAuthority{
+			lease:      ports.TaskLease{TaskID: "task-release"},
+			command:    ports.CommandRecord{State: ports.CommandUnknown},
+			settleErr:  operation,
+			releaseErr: release,
+		}
+		n := &nodeTestRPC{}
+		s := Scheduler{Authority: a, Nodes: n, Owner: "owner", LeaseDuration: time.Minute, RPCTimeout: time.Second}
+		worked, err := s.Tick(t.Context())
+		if !worked || !errors.Is(err, release) || !strings.Contains(err.Error(), string(a.lease.TaskID)) ||
+			(operation != nil && !errors.Is(err, operation)) || n.applies != 0 || n.reconciles != 1 {
+			t.Fatalf("worked=%v err=%v node=%+v", worked, err, n)
+		}
 	}
 }
 

@@ -400,6 +400,17 @@ func (q *LocalQueries) Status(ctx context.Context, c ports.Caller, req ports.Sta
 	view, err := q.status(ctx, req, row, active)
 	if err == nil {
 		q.acceptanceSources(ctx, c, &view, row.Spec)
+		var lineage ports.RetryLineage
+		lineage, err = q.Store.RetryLineage(ctx, req.Target.TaskID)
+		if lineage.Predecessor != nil && q.authorize(ctx, c, ports.OpStatus, &ports.TaskTarget{TaskID: lineage.Predecessor.Source.Task}, nil) != nil {
+			lineage.Predecessor = nil
+		}
+		lineage.Replacements = slices.DeleteFunc(lineage.Replacements, func(relation ports.RetryRelation) bool {
+			return q.authorize(ctx, c, ports.OpStatus, &ports.TaskTarget{TaskID: relation.Replacement}, nil) != nil
+		})
+		if lineage.Predecessor != nil || len(lineage.Replacements) != 0 {
+			view.RetryLineage = &lineage
+		}
 	}
 	return view, err
 }
@@ -687,7 +698,7 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 		var reason any
 		if n.Reason != nil {
 			switch *n.Reason {
-			case "REPOSITORY_MUTED", "NOTIFICATIONS_DISABLED", "INVALID_NOTICE_TARGET", "QUESTION_NOT_OPEN",
+			case ports.TaskFailureMuted, "REPOSITORY_MUTED", "NOTIFICATIONS_DISABLED", "INVALID_NOTICE_TARGET", "QUESTION_NOT_OPEN",
 				"WATCHDOG_ALERT_INACTIVE", "PROGRESS_RUN_INACTIVE", "PROGRESS_WINDOW_EXPIRED", "PARENT_TASK_NOT_COMPLETED", "PARENT_EXCEPTION_INACTIVE":
 				reason = *n.Reason
 			default:
@@ -971,6 +982,9 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 	if req.Timeline != nil {
 		return q.timelineEvidence(ctx, c, binding, binding.ID, req)
 	}
+	if section == ports.EvidenceDelivery && (binding.Kind != ports.StandaloneTask || req.Target.ChildTaskID != nil) {
+		return ports.EvidenceView{}, contract.Error(ports.ErrNotFound, nil)
+	}
 	if req.RunEnvironment != nil && parent != nil && child == nil {
 		return ports.EvidenceView{}, contract.Error(ports.ErrParentTaskControl, &binding.ID)
 	}
@@ -1055,6 +1069,23 @@ func (q *LocalQueries) evidence(ctx context.Context, req ports.EvidenceRequest, 
 	}
 	view := ports.EvidenceView{Target: row.Summary.Task, Section: section}
 	switch section {
+	case ports.EvidenceDelivery:
+		if row.Summary.Task.Kind != ports.StandaloneTask || req.Target.ChildTaskID != nil {
+			return ports.EvidenceView{}, contract.Error(ports.ErrNotFound, nil)
+		}
+		facts, err := q.Store.StandaloneDeliveryFacts(ctx, row.Summary.Task, req.Run)
+		if err != nil {
+			return view, err
+		}
+		if facts.Run != nil {
+			for _, c := range row.Spec.Contract.Acceptance {
+				if c.Kind == ports.CommandCriterion {
+					facts.Run.Criteria = append(facts.Run.Criteria, ports.DeliveryCriterion{ID: c.ID, Description: c.Description})
+				}
+			}
+		}
+		view.Document, err = json.Marshal(facts)
+		return view, err
 	case ports.EvidenceChecks:
 		var err error
 		view.Document, err = q.checkEvidence(ctx, req, row, run)

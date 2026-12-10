@@ -39,6 +39,7 @@ type TaskCreation struct {
 	Task             TaskRecord
 	Run              *RunPreparation // nil for separately admitted DAG members and queued follow-ups.
 	Followup         *FollowupIntent
+	RetryFrom        *RetrySource
 	InitialMaterials []string
 	Submitter        Caller
 }

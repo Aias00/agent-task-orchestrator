@@ -3,12 +3,14 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { isValidElement } from 'react';
+import { createElement, isValidElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import * as boardData from '../src/board-data.ts';
 import * as boardModel from '../src/board-model.ts';
 import * as locale from '../src/locale.ts';
 import * as taskData from '../src/task-data.ts';
+import * as standaloneDelivery from '../src/standalone-delivery.ts';
 import { fourQuestions } from '../src/four-questions-model.ts';
 
 const require = createRequire(import.meta.url);
@@ -35,6 +37,7 @@ function loadDetail(name, imports) {
       './preflight': { PlannedHandoffs: stub },
       './content-blocks': { ContentBlocks: stub },
       './four-questions': { FourQuestions: stub },
+      './standalone-delivery': { StandaloneDeliveryEvidence: stub },
       './usage-details': { EffectiveUsage: stub },
       ...imports,
    };
@@ -410,4 +413,109 @@ test('run evidence retries the saved cursor after automatic and explicit source 
    assert.deepEqual(queries, ['first', 'saved', 'saved']);
    assert.equal(feed(disconnected).timeline.gap, undefined);
    assert.deepEqual(feed(disconnected).events.map(({ id }) => id), [1, 2, 3]);
+});
+
+test('W6-3 delivery shows independent evidence and reloads the authorized reports', async () => {
+   const { task_id } = target;
+   const run_id = 'run-accepted';
+   const older = 'run-older';
+   const source_instance = 'a'.repeat(64);
+   const worktree = { state: 'archived', last_completion: { kind: 'worktree_archived', event_id: 29, at: 145 } };
+   const host = { run_id, product_id: 'product-w6', commit: null, product_source: 'task_product',
+      checks_passed: true, checks_event_id: 11, checks_at: 100,
+      checks: ['lint', 'tests'].map((criterion_id) => ({ criterion_id, state: 'passed',
+         receipt_id: 'receipt-' + criterion_id, source_instance, recorded_at: 99, product_id: 'product-w6',
+      })),
+   };
+   const history = [
+      { source: 'issue.delivery_recorded', ref: 'issue-fixture@3', actor: 'Controller',
+         url: 'https://fixture.invalid/commit/04e08151', at: '2026-01-01T10:01:00Z' },
+      { source: 'historical_vcs', ref: 'historical-receipt', provider: 'GitHub', base: 'main', commit: '04e08151',
+         at: '2026-01-01T10:00:00Z', state: 'merged' },
+   ];
+   let reports = history;
+   let denied = false;
+   let mismatched = false;
+   const calls = [];
+   const data = boardData.createHTTPData('https://local.fixture/workbench/api/v1/', async (url, init) => {
+      const { pathname, searchParams } = new URL(url);
+      calls.push([pathname, searchParams, init.method]);
+      const wrap = (data) => Response.json({ schema_version: 1, ok: true, data });
+      if (pathname.endsWith('/execution-board')) {
+         const card = { ...target, title: 'W6-3', kind: 'standalone', status: 'completed', run_id };
+         return wrap({ groups: [{ root: card, members: [], summary: {} }], filters: {}, snapshot_sequence: 1, assigned_count: 0 });
+      }
+      if (pathname.endsWith('/delivery-facts')) {
+         if (denied) return Response.json({ schema_version: 1, ok: false, error: { code: 'NOT_FOUND' } }, { status: 404 });
+         return wrap({ task_id, reports });
+      }
+      if (pathname.endsWith('/trace')) {
+         return wrap({ task_id, run_id: searchParams.get('run_id'), trace_version: 1, events: [] });
+      }
+      if (searchParams.get('section') === 'standalone_delivery') {
+         const chosen = searchParams.get('run_id');
+         return wrap({
+            task_id, source_instance, disposition: worktree,
+            run: mismatched || chosen === run_id ? host : { run_id: chosen, checks: [], product_id: null, commit: null },
+            cleanup: { ingress_id: 'cleanup-fixture', outcome: 'failed', reason: 'PRODUCT_CHANGED', finished_at: '2026-01-01T11:00:00Z' },
+         });
+      }
+      if (pathname.endsWith('/evidence')) return wrap({ task_id, runs: [] });
+      return wrap({ task_id, run_id, role: 'standalone', status: 'completed', run_history: [{ run_id: older }] });
+   });
+
+   function render(detail, language = 'en') {
+      const t = locale.translator(language);
+      const useLocale = () => ({ t, formatTime: (value) => locale.timeLabel(value, language, t), formatList: (items) => items.join(', ') });
+      const evidence = loadDetail('standalone-delivery', {
+         '@/locale-provider': { useLocale }, '@/standalone-delivery': standaloneDelivery,
+      });
+      const { default: IssueDetails } = loadDetail('issue-details', {
+         './assignment': { Assignment: stub },
+         './issue-properties-panel': { IssuePropertiesPanel: stub },
+         './run-evidence': { RunEvidence: stub },
+         './standalone-delivery': evidence,
+         './live-activity': { LiveActivity: stub },
+         '@/locale-provider': { useLocale },
+      });
+      return renderToStaticMarkup(createElement(IssueDetails, { detail, target, data, linkFor }));
+   }
+
+   const read = (run) => taskData.readTask(data, { ...target, run_id: run }, new AbortController().signal);
+   const detail = await read();
+   assert.equal(detail.card.raw_status, 'completed');
+   const english = render(detail);
+   for (const phrase of [
+      'Host checks 2/2 passed', 'Task commit unrecorded', 'Reported by Controller',
+      'GitHub · main@04e08151', 'Archived', 'PRODUCT_CHANGED', 'Product binding and live remote state are unverified',
+   ]) assert.ok(english.includes(phrase), phrase);
+   assert.match(english, /href="[^"]+trace\?trace_version=1&amp;event_id=11/);
+   const chinese = render(detail, 'zh-CN');
+   for (const phrase of ['宿主检查 2/2 通过', '任务提交未记录', 'Controller 报告', '已归档', 'PRODUCT_CHANGED']) {
+      assert.ok(chinese.includes(phrase), phrase);
+   }
+
+   reports = [];
+   const absent = render(await read());
+   assert.match(absent, /No external reports recorded/);
+   assert.match(absent, /Host checks 2\/2 passed/);
+   assert.doesNotMatch(absent, /04e08151/);
+
+   reports = history;
+   const old = await read(older);
+   assert.equal(old.selectedRun, older);
+   assert.match(render(old), /No host check results available for this run/);
+   assert.match(render(old), /main@04e08151/);
+   assert.doesNotMatch(render(old), /Host checks 2\/2 passed/);
+   mismatched = true;
+   assert.doesNotMatch(render(await read(older)), /receipt-lint/);
+   assert.ok(calls.some(([path, params]) => path.endsWith('/evidence') &&
+      params.get('section') === 'standalone_delivery' && params.get('run_id') === older));
+
+   denied = true;
+   const refreshed = render(await read());
+   assert.match(refreshed, /Host checks 2\/2 passed/);
+   assert.doesNotMatch(refreshed, /04e08151|fixture\.invalid\/commit/);
+   assert.ok(calls.every(([, , method]) => method === 'GET'));
+   assert.equal(standaloneDelivery.deliveryReportURL('javascript:alert(1)'), undefined);
 });

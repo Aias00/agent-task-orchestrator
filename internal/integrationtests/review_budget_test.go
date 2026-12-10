@@ -1,6 +1,7 @@
 package integrationtests
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -20,17 +21,30 @@ func pendingReviewBudget(t *testing.T, r *reviewRegression) ports.Question {
 }
 
 func TestReviewBudgetDecisions(t *testing.T) {
-	for _, action := range []string{"grant", "stop"} {
+	for _, action := range []string{"grant", "panel-grant", "stop"} {
 		t.Run(action, func(t *testing.T) {
 			cfg := map[string]any{"agent": map[string]any{"kind": "codex"}}
-			if action == "stop" {
+			if action != "grant" {
 				cfg = regressionGroup(false)
 			}
 			cfg["max_review_rounds"] = 1
 			r := newReviewRegression(t, cfg, nil)
 			usePanelsLauncher(r)
-			r.onReview = func(ports.ReviewRequest) ports.ReviewResult {
-				return regressionVerdict("request_changes", regressionFinding("F1"))
+			fixes := map[string]bool{}
+			r.onReview = func(req ports.ReviewRequest) ports.ReviewResult {
+				var findings []ports.Finding
+				for i := 1; i <= 5; i++ {
+					id := fmt.Sprintf("F%d", i)
+					if req.Binding.MemberID != nil {
+						id += "-" + *req.Binding.MemberID
+					}
+					f := regressionFinding(id)
+					f.Title += " " + id
+					f.RequiredFix = "Handle the missing input for " + id
+					fixes[f.RequiredFix] = true
+					findings = append(findings, f)
+				}
+				return regressionVerdict("request_changes", findings...)
 			}
 			r.run(t, "blocked", "REVIEW_CHANGES_REQUESTED")
 			q := pendingReviewBudget(t, r)
@@ -58,6 +72,17 @@ func TestReviewBudgetDecisions(t *testing.T) {
 			requireReply(t, panelsCLI(t, r, "answer", string(q.ID), "--answer", "+51"), ports.ErrUsage)
 			for range 2 {
 				requireReply(t, panelsCLI(t, r, "answer", string(q.ID), "--answer", "+2", "--request-id", "budget-answer"), "")
+			}
+			worker := r.onWorker
+			r.onWorker = func(req ports.WorkerRequest) ports.WorkerResult {
+				if r.workerCalls == 2 {
+					for fix := range fixes {
+						if !strings.Contains(req.Prompt, fix) {
+							t.Errorf("first resumed worker prompt missing %q", fix)
+						}
+					}
+				}
+				return worker(req)
 			}
 			r.onReview = func(ports.ReviewRequest) ports.ReviewResult {
 				if r.workerCalls == 3 {

@@ -600,6 +600,13 @@ func ValidationPreview(spec ports.FrozenSpec, request ports.SpecNormalization) (
 		"timeout_seconds":      spec.Contract.LegacyTimeoutSeconds,
 		"timeout_source":       workerSource,
 		"commit_on_completion": spec.Contract.CommitOnCompletion}
+	if from := request.Source.RetryFrom; from != nil {
+		retry := object{"task_id": from.Task, "run_id": from.Run}
+		if from.Commit != "" {
+			retry["commit"] = from.Commit
+		}
+		preview["retry_from"] = retry
+	}
 	if spec.Contract.ValidationScope != "" {
 		addValidationPreview(preview, spec.Contract)
 	}

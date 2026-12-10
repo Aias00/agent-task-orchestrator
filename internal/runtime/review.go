@@ -15,6 +15,17 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
+func reviewFeedback(findings []ports.Finding) (string, error) {
+	raw, err := document(wireFindings(findings))
+	if err != nil {
+		return "", err
+	}
+	if len(raw) > 24*1024 {
+		return "", invalid("REVIEW_FEEDBACK_TOO_LARGE")
+	}
+	return "Reviewer requested changes:\n" + string(raw), nil
+}
+
 func (r *execution) review(ctx context.Context, p ports.Product, checks ports.CheckSet, round int, previous []ports.Finding, sessions map[string]string) (*ports.ReviewVerdict, map[string]string, error) {
 	cfg := r.task.Reviewer
 	if r.engine.Packages == nil || r.engine.Verify == nil {

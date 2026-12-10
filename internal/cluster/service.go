@@ -183,6 +183,9 @@ func (s Service) normalize(ctx context.Context, caller ports.Caller, op ports.Op
 }
 
 func (s Service) Validate(ctx context.Context, caller ports.Caller, source ports.SpecSource) (ports.ValidationReceipt, error) {
+	if source.RetryFrom != nil {
+		return ports.ValidationReceipt{}, contract.Error(ports.ErrUnsupportedCapability, nil)
+	}
 	v, _, err := s.normalize(ctx, caller, ports.OpValidate, source)
 	if err != nil {
 		return v, err
@@ -194,6 +197,9 @@ func (s Service) Validate(ctx context.Context, caller ports.Caller, source ports
 
 func (s Service) Submit(ctx context.Context, caller ports.Caller, q ports.SubmitRequest) (ports.SubmissionReceipt, error) {
 	var out ports.SubmissionReceipt
+	if q.RetryFrom != nil {
+		return out, contract.Error(ports.ErrUnsupportedCapability, nil)
+	}
 	if _, err := s.authorize(ctx, caller, ports.OpSubmit, nil, nil, nil); err != nil {
 		return out, err
 	}

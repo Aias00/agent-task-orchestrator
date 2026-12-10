@@ -646,7 +646,7 @@ func validDecisionOccurrence(v any) bool {
 	return ok && task.ValidOccurrence(id)
 }
 
-var activityCursor = regexp.MustCompile(`^[0-9]{19}-run-[0-9a-f]{32}:[0-9]{6}:[0-9]{13}$`)
+var activityCursor = regexp.MustCompile(`^[0-9]{19}-run-[0-9a-f]{32}:[0-9]{6}:[0-9]{13}(:[0-9]{6})?$`)
 
 func knownField(op ports.Operation, field string, localCLI, cluster bool) bool {
 	if op == ports.OpDecisionReceipt {

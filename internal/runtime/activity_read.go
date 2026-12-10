@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -65,21 +66,24 @@ func activitySources(root *os.Root) []activitySource {
 	return out
 }
 
-func (s activitySource) decode(raw []byte) activityRow {
-	var row activityRow
+func (s activitySource) decode(raw []byte) []activityRow {
 	if s.name == activityLog {
-		if json.Unmarshal(raw, &row) != nil {
-			return activityRow{}
+		var row activityRow
+		if json.Unmarshal(raw, &row) != nil || row.Event.TS.IsZero() {
+			return nil
 		}
 		row.Event.Command = activityText(row.Event.Command)
 		row.Event.Path = activityText(row.Event.Path)
 		row.Event.Summary = activityText(row.Event.Summary)
 		row.Action = activityText(row.Action)
-		return row
+		return []activityRow{row}
 	}
-	parser := activityParser{base: s.base, emit: func(e ports.ActivityEvent) { row.Event = e; row.Action = e.Summary }}
+	var rows []activityRow
+	parser := activityParser{base: s.base, emit: func(e ports.ActivityEvent) {
+		rows = append(rows, activityRow{Event: e, Action: e.Summary})
+	}}
 	parser.line(raw, s.ts)
-	return row
+	return rows
 }
 
 // readActivityLine consumes even oversized lines without retaining their raw payload.
@@ -122,7 +126,11 @@ func (s activitySource) tail(root *os.Root) activityRow {
 	var latest activityRow
 	for len(raw) > 0 {
 		i := bytes.LastIndexByte(raw, '\n')
-		row := s.decode(raw[i+1:])
+		rows := s.decode(raw[i+1:])
+		var row activityRow
+		if len(rows) > 0 {
+			row = rows[len(rows)-1]
+		}
 		if latest.Event.TS.IsZero() {
 			latest = row
 		}
@@ -139,7 +147,8 @@ func (s activitySource) tail(root *os.Root) activityRow {
 }
 
 // ReadActivity reads only the selected run under the private runtime root.
-// A cursor identifies the run, completed source, and the end of a complete line.
+// A line-end cursor keeps its original meaning. Inside a multi-event line the
+// cursor identifies its starting offset and the number of events consumed.
 func ReadActivity(ctx context.Context, root string, run ports.RunRecord, after string, limit int, page *ports.ActivityPage) error {
 	id := run.Binding.Task.ID
 	dir, err := runDirectory(root, id, run.Binding.RunID)
@@ -183,10 +192,24 @@ func ReadActivity(ctx context.Context, root string, run ports.RunRecord, after s
 	}
 	prefix := fmt.Sprintf("%019d-%s:", started, run.Binding.RunID)
 	sourceIndex := 0
+	skip := 0
 	var offset int64
 	if rest, ok := strings.CutPrefix(after, prefix); ok {
-		if _, err := fmt.Sscanf(rest, "%d:%d", &sourceIndex, &offset); err != nil || sourceIndex < 0 || sourceIndex >= len(sources) || offset < 0 || offset > sources[sourceIndex].size {
+		source, position, _ := strings.Cut(rest, ":")
+		line, index, partial := strings.Cut(position, ":")
+		sourceIndex, err = strconv.Atoi(source)
+		if err != nil || sourceIndex < 0 || sourceIndex >= len(sources) {
 			return invalid(ports.ErrUsage)
+		}
+		offset, err = strconv.ParseInt(line, 10, 64)
+		if err != nil || offset < 0 || offset > sources[sourceIndex].size {
+			return invalid(ports.ErrUsage)
+		}
+		if partial {
+			skip, err = strconv.Atoi(index)
+			if err != nil || skip < 1 || offset == sources[sourceIndex].size {
+				return invalid(ports.ErrUsage)
+			}
 		}
 		page.NextCursor = after
 	}
@@ -208,21 +231,31 @@ func ReadActivity(ctx context.Context, root string, run ports.RunRecord, after s
 			if n == 0 || err != nil && (err != io.EOF || s.name == activityLog) {
 				break
 			}
+			start := offset
 			offset += int64(n)
-			row := s.decode(raw)
-			if row.Event.TS.IsZero() {
-				continue
-			}
-			row.Event.Cursor = fmt.Sprintf("%s%06d:%013d", prefix, i, offset)
-			encoded, _ := json.Marshal(row.Event)
-			if len(page.Events) >= limit || len(page.Events) > 0 && budget+len(encoded) > 6400 {
-				page.HasMore = true
+			rows := s.decode(raw)
+			if skip > 0 && skip >= len(rows) {
 				f.Close()
-				return nil
+				return invalid(ports.ErrUsage)
 			}
-			budget += len(encoded)
-			page.Events = append(page.Events, row.Event)
-			page.NextCursor = row.Event.Cursor
+			for j := skip; j < len(rows); j++ {
+				event := rows[j].Event
+				if j+1 == len(rows) {
+					event.Cursor = fmt.Sprintf("%s%06d:%013d", prefix, i, offset)
+				} else {
+					event.Cursor = fmt.Sprintf("%s%06d:%013d:%06d", prefix, i, start, j+1)
+				}
+				encoded, _ := json.Marshal(event)
+				if len(page.Events) >= limit || len(page.Events) > 0 && budget+len(encoded) > 6400 {
+					page.HasMore = true
+					f.Close()
+					return nil
+				}
+				budget += len(encoded)
+				page.Events = append(page.Events, event)
+				page.NextCursor = event.Cursor
+			}
+			skip = 0
 		}
 		f.Close()
 		offset = 0

@@ -94,6 +94,24 @@ func TestWorkerStreamTerminals(t *testing.T) {
 	}
 }
 
+func TestPiRequiresTerminalForCurrentAnswer(t *testing.T) {
+	first := string(bytes.TrimSpace(syntheticFixture(t, "pi.jsonl"))) + "\n"
+	second := `{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"second"}]}}`
+	req := ports.WorkerRequest{}
+	for _, suffix := range []string{`{"type":"agent_start"}`, `{"type":"turn_start"}`, second} {
+		if _, _, err := piResult(t.Context(), req, []byte(first+suffix)); err == nil {
+			t.Fatalf("accepted truncated stream ending in %s", suffix)
+		}
+	}
+	for _, end := range []string{"agent_end", "agent_settled"} {
+		stream := first + second + "\n" + `{"type":"` + end + `"}` + "\n" + `{"type":"session","id":"tail"}`
+		doc, _, err := piResult(t.Context(), req, []byte(stream))
+		if err != nil || string(doc) != "second" {
+			t.Fatalf("%s: answer=%q err=%v", end, doc, err)
+		}
+	}
+}
+
 func TestDSHTerminalBindsNativeSession(t *testing.T) {
 	var stream dshStream
 	rows := bytes.Split(bytes.TrimSpace(syntheticFixture(t, "dsh.jsonl")), []byte("\n"))
@@ -280,6 +298,8 @@ type appChild struct {
 	writes       []string
 	threadParams object
 	quota        *appQuotaFixture
+	model        string
+	turnError    map[string]any
 }
 
 func (c *appChild) Group() ports.ProcessGroup {
@@ -305,6 +325,9 @@ func (c *appChild) Write(_ context.Context, data []byte) error {
 		if c.quota != nil {
 			result["model"], result["modelProvider"] = c.quota.model, "openai"
 		}
+		if c.model != "" {
+			result["model"], result["modelProvider"] = c.model, "fixture-provider"
+		}
 		replies = []any{map[string]any{"id": row["id"], "result": result}}
 	case "account/read":
 		if c.quota != nil {
@@ -317,6 +340,11 @@ func (c *appChild) Write(_ context.Context, data []byte) error {
 				"rateLimits": c.quota.limits, "accountId": c.quota.account, "ordinaryUsageAllowed": c.quota.allowed}}}
 		}
 	case "turn/start":
+		if c.turnError != nil {
+			replies = []any{map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": "thread-native",
+				"turn": map[string]any{"id": "turn-native", "status": "failed", "error": c.turnError}}}}
+			break
+		}
 		replies = []any{
 			map[string]any{"method": "item/completed", "params": map[string]any{"threadId": "wrong-thread", "turnId": "turn-false",
 				"item": map[string]string{"type": "agentMessage", "text": "ignored"}}},
@@ -333,6 +361,61 @@ func (c *appChild) Write(_ context.Context, data []byte) error {
 		c.stdout.WriteByte('\n')
 	}
 	return nil
+}
+
+func TestRetryLineageAppServerTerminalCauses(t *testing.T) {
+	var modelBinding ports.SHA256
+	for _, tt := range []struct {
+		name, model, diagnostic string
+		info                    any
+		want                    ports.FailureCause
+	}{
+		{"404 first", "fixture/model", `unexpected status 404 Not Found: {"code":"model_not_found","request_id":"first-fixture-request"}`, "other", ports.FailureModelNotFound},
+		{"404 retried", "fixture/model", `unexpected status 404 Not Found: {"code":"model_not_found","request_id":"second-fixture-request"}`, "other", ports.FailureModelNotFound},
+		{"TLS", "fixture/model", "error sending request: TLS handshake: connection reset by peer", "responseStreamConnectionFailed", ports.FailureTLSReset},
+		{"502", "fixture/model", "generic upstream failure", map[string]any{"httpConnectionFailed": map[string]int{"httpStatusCode": 502}}, ports.FailureUpstream502},
+		{"unknown", "fixture/model", "unexpected status 404 Not Found: invalid route", "other", ""},
+		{"other model", "fixture/other", "", "modelNotFound", ports.FailureModelNotFound},
+		{"missing identity", "", "", "modelNotFound", ports.FailureModelNotFound},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			req := workerRequest(t, ports.ProviderCodex, ports.WorkerAppServer)
+			work, err := filepath.EvalSymlinks(req.Worktree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			child := &appChild{work: work, stdout: &bytes.Buffer{}, model: tt.model,
+				turnError: map[string]any{"message": tt.diagnostic, "codexErrorInfo": tt.info}}
+			req.Hooks.Event = func(context.Context, ports.ProviderEvent) error { return nil }
+			a := Adapter{Exec: recordedExec{start: func(context.Context, ports.ExecRequest, ports.ExecHooks) (ports.ChildProcess, error) {
+				return child, nil
+			}}, Inspector: noSignals{}, Config: Config{Env: []string{}, Executables: map[ports.ProviderKind]string{ports.ProviderCodex: fixtureExecutable(t)}}}
+			got, err := a.RunWorker(t.Context(), req)
+			if err != nil || got.FailureCause != tt.want || got.Status != ports.WorkerBlocked {
+				t.Fatalf("terminal failure = %+v, %v", got, err)
+			}
+			if strings.Contains(string(got.Metadata), "fixture-request") || strings.Contains(string(got.Metadata), "fixture/model") {
+				t.Fatalf("diagnostic leaked into metadata: %s", got.Metadata)
+			}
+			switch tt.model {
+			case "fixture/model":
+				if modelBinding == "" {
+					modelBinding = got.FailureBinding
+				}
+				if !contract.ValidSHA(got.FailureBinding) || got.FailureBinding != modelBinding {
+					t.Fatalf("unstable model witness: %s, want %s", got.FailureBinding, modelBinding)
+				}
+			case "fixture/other":
+				if !contract.ValidSHA(got.FailureBinding) || got.FailureBinding == modelBinding {
+					t.Fatalf("different model shares witness %s", got.FailureBinding)
+				}
+			default:
+				if got.FailureBinding != "" {
+					t.Fatalf("unwitnessed model got bound: %s", got.FailureBinding)
+				}
+			}
+		})
+	}
 }
 
 func (c *appChild) CloseInput() error { return nil }

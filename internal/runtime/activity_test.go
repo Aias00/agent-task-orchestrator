@@ -126,11 +126,28 @@ func TestHistoricalActivity(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(log), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(log, []byte(`{"type":"item.started","item":{"type":"command_execution","command":"cat app.py"}}`+"\nplain text"), 0600); err != nil {
+	lines := []string{
+		`{"type":"item.started","item":{"type":"command_execution","command":"cat app.py"}}`,
+		`{"type":"item.completed","item":{"type":"file_change","changes":[{"path":"first.go"},{"path":"second.go"}]}}`,
+		"plain text",
+	}
+	if err := os.WriteFile(log, []byte(strings.Join(lines, "\n")), 0600); err != nil {
 		t.Fatal(err)
 	}
 	var page ports.ActivityPage
-	if err := ReadActivity(t.Context(), root, run, "", 5, &page); err != nil || len(page.Events) != 2 || page.Events[0].Path != "app.py" || page.Events[0].Attempt != 2 || page.Events[1].Kind != "heartbeat" {
+	if err := ReadActivity(t.Context(), root, run, "", 5, &page); err != nil || len(page.Events) != 4 || page.Events[0].Path != "app.py" || page.Events[0].Attempt != 2 || page.Events[3].Kind != "heartbeat" {
 		t.Fatal(err, page)
+	}
+	if page.Events[1].Path != "first.go" || page.Events[2].Path != "second.go" {
+		t.Fatal(page.Events)
+	}
+	var after string
+	for i, want := range page.Events {
+		var one ports.ActivityPage
+		if err := ReadActivity(t.Context(), root, run, after, 1, &one); err != nil || len(one.Events) != 1 ||
+			one.Events[0].Path != want.Path || one.NextCursor != want.Cursor || one.NextCursor <= after || one.HasMore != (i+1 < len(page.Events)) {
+			t.Fatalf("event %d after %q: %+v, %v", i, after, one, err)
+		}
+		after = one.NextCursor
 	}
 }

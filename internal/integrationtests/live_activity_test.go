@@ -16,6 +16,33 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
+type cancelAfterFrames struct {
+	*httptest.ResponseRecorder
+	frames int
+	cancel context.CancelFunc
+}
+
+func (w *cancelAfterFrames) Flush() {
+	w.ResponseRecorder.Flush()
+	w.frames++
+	if w.frames == 3 {
+		w.cancel()
+	}
+}
+
+func TestIdleActivityStreamAuditsOneRequest(t *testing.T) {
+	r := newReviewRegression(t, nil, nil)
+	var starts int
+	r.gw.Backend.Ingress = ingressStartHook{r.journal, func() { starts++ }}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	w := &cancelAfterFrames{ResponseRecorder: httptest.NewRecorder(), cancel: cancel}
+	r.handler().ServeHTTP(w, request(ctx, "GET", "/v1/tasks/"+string(taskOne)+"/activity/stream", "", ""))
+	if w.Code != 200 || w.frames != 3 || starts != 1 {
+		t.Fatalf("status %d, frames %d, ingress starts %d: %s", w.Code, w.frames, starts, w.Body)
+	}
+}
+
 // Exercise the compiled CLI against the same run the MCP and HTTP clients see.
 func TestLiveActivitySurfaces(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "ato")

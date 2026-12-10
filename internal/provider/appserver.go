@@ -26,21 +26,22 @@ type rpcError struct {
 func (e rpcError) Error() string { return "app-server RPC rejected the operation" }
 
 type appServer struct {
-	wire          *stdio
-	req           ports.WorkerRequest
-	secrets       []string
-	ticker        *time.Ticker
-	seq           int
-	native        ports.NativeTurn
-	submitted     bool
-	nativeStarted bool
-	terminal      string
-	final         string
-	lastError     object
-	fileEffect    bool
-	usageTotal    *int64
-	quota         *ports.ProviderQuota
-	modelBinding  []string
+	wire           *stdio
+	req            ports.WorkerRequest
+	secrets        []string
+	ticker         *time.Ticker
+	seq            int
+	native         ports.NativeTurn
+	submitted      bool
+	nativeStarted  bool
+	terminal       string
+	final          string
+	lastError      object
+	fileEffect     bool
+	usageTotal     *int64
+	quota          *ports.ProviderQuota
+	modelBinding   []string
+	failureBinding ports.SHA256
 }
 
 func textInput(prompt string) []map[string]string {
@@ -276,6 +277,11 @@ func (s *appServer) initialize(ctx context.Context, tmp string) (object, error) 
 	if req.Sandbox.NetworkAccess != nil && !*req.Sandbox.NetworkAccess && field[bool](sandbox, "networkAccess") {
 		return nil, contract.Error(ports.ErrCodexAppUnsupported, nil)
 	}
+	model, provider := field[string](reply, "model"), field[string](reply, "modelProvider")
+	if appSelectionID.MatchString(model) && nativeID.MatchString(provider) &&
+		!containsSecret([]byte(model), s.secrets) && !containsSecret([]byte(provider), s.secrets) {
+		s.failureBinding, _ = contract.Digest([]string{"codex-app-server", provider, model})
+	}
 	policy := object{}
 	for _, name := range []string{"type", "networkAccess", "writableRoots", "excludeTmpdirEnvVar", "excludeSlashTmp"} {
 		if sandbox[name] != nil {
@@ -496,6 +502,10 @@ func (s *appServer) failure(err error) ports.WorkerResult {
 		code = string(api.Code)
 	}
 	failure := workerFailure(ports.WorkerBlocked, ports.ErrorCode(code), "Codex app-server turn could not be verified.", nil)
+	if s.terminal == "failed" {
+		failure.FailureCause = appFailureCause(s.lastError, recognized, details)
+		failure.FailureBinding = s.failureBinding
+	}
 	failure.Quota = s.quota
 	failure.Metadata = workerIncident(s.req, source, code, category, phase, execution, files, origin)
 	if category == "auth" {

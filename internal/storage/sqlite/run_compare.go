@@ -77,11 +77,11 @@ func (s *Local) RunCompare(ctx context.Context, task ports.TaskID, pair ports.Ru
 			}
 		}
 		view.TaskID = task
-		view.Left, err = s.readRunCompareSide(ctx, tx, task, pair.LeftRunID)
+		view.Left, err = s.readRunCompareSide(ctx, tx, task, pair.LeftRunID, true)
 		if err != nil {
 			return err
 		}
-		view.Right, err = s.readRunCompareSide(ctx, tx, task, pair.RightRunID)
+		view.Right, err = s.readRunCompareSide(ctx, tx, task, pair.RightRunID, true)
 		return err
 	})
 	if err != nil {
@@ -90,7 +90,7 @@ func (s *Local) RunCompare(ctx context.Context, task ports.TaskID, pair ports.Ru
 	return view, nil
 }
 
-func (s *Local) readRunCompareSide(ctx context.Context, tx *sql.Tx, taskID ports.TaskID, run ports.RunID) (side ports.RunCompareSide, err error) {
+func (s *Local) readRunCompareSide(ctx context.Context, tx *sql.Tx, taskID ports.TaskID, run ports.RunID, compare bool) (side ports.RunCompareSide, err error) {
 	side.RunID = run
 	facts := task.CriterionFacts{TaskID: taskID, RunID: &run}
 	var phase ports.RunState
@@ -167,8 +167,10 @@ func (s *Local) readRunCompareSide(ctx context.Context, tx *sql.Tx, taskID ports
 			side.DurationSeconds = ports.RunMeasurement[float64]{Value: &elapsed, Scope: "run_lifecycle", Basis: "actual"}
 		}
 	}
-	if err = readRunCompareUsage(ctx, tx, taskID, &side, phase == ports.RunSettled); err != nil {
-		return side, err
+	if compare {
+		if err = readRunCompareUsage(ctx, tx, taskID, &side, phase == ports.RunSettled); err != nil {
+			return side, err
+		}
 	}
 	if side.Checks, err = s.readRunCompareChecks(ctx, tx, taskID, run, facts.Attempt); err != nil {
 		return side, err
@@ -176,6 +178,9 @@ func (s *Local) readRunCompareSide(ctx context.Context, tx *sql.Tx, taskID ports
 	completed := phase == ports.RunSettled && (side.State == "completed" || side.State == "passed")
 	if err = readRunCompareProduct(ctx, tx, taskID, &side, facts.Attempt, settled, completed); err != nil {
 		return side, err
+	}
+	if !compare {
+		return side, nil
 	}
 	facts.ProductID = side.ProductID
 	if side.InputRevision != nil && side.InputSHA256 != nil && *side.InputSHA256 != "" {
@@ -187,13 +192,16 @@ func (s *Local) readRunCompareSide(ctx context.Context, tx *sql.Tx, taskID ports
 
 func (s *Local) readRunCompareChecks(ctx context.Context, tx *sql.Tx, task ports.TaskID, run ports.RunID, attempt *ports.Attempt) ([]ports.RunCompareCheck, error) {
 	// Keep legacy run-bound rows visible without assigning them an attempt.
+	var times []*float64
 	checks, err := readRows(ctx, tx, func(row scanner) (c ports.CheckReceipt, err error) {
 		c.Proof = ports.ProofRef{Source: ports.ProofHostCheck, Instance: s.instance,
 			Binding: ports.ProofBinding{TaskID: task, RunID: &run}}
+		var at *float64
 		err = row.Scan(&c.Proof.RowID, &c.Proof.Binding.Attempt, &c.Criterion, &c.State,
-			&c.Proof.ReceiptID, &c.Proof.Binding.ProductID, &c.Proof.Binding.Base)
+			&c.Proof.ReceiptID, &c.Proof.Binding.ProductID, &c.Proof.Binding.Base, &at)
+		times = append(times, at)
 		return
-	}, `SELECT id,attempt,criterion_id,state,receipt_id,product_id,base_commit FROM checks
+	}, `SELECT id,attempt,criterion_id,state,receipt_id,product_id,base_commit,created_at FROM checks
 		WHERE task_id=? AND run_id=? AND (attempt IS NULL OR attempt=?) ORDER BY id`, task, run, attempt)
 	if err != nil {
 		return nil, err
@@ -202,8 +210,8 @@ func (s *Local) readRunCompareChecks(ctx context.Context, tx *sql.Tx, task ports
 		return nil, err
 	}
 	out := make([]ports.RunCompareCheck, 0, len(checks))
-	for _, check := range checks {
-		out = append(out, ports.RunCompareCheck{CriterionID: check.Criterion, State: check.State, Receipt: check.Proof})
+	for i, check := range checks {
+		out = append(out, ports.RunCompareCheck{RecordedAt: times[i], CriterionID: check.Criterion, State: check.State, Receipt: check.Proof})
 	}
 	return out, nil
 }
@@ -563,6 +571,9 @@ func readRunCompareProduct(ctx context.Context, tx *sql.Tx, task ports.TaskID, s
 
 	var boundProduct, retained, finalizationProduct *ports.ProductID
 	var retainedCommit, publishedCommit *ports.GitOID
+	var publishedEvent *ports.EventID
+	var publishedAt *float64
+	var retentionOnly bool
 	var retainedRevision *ports.Revision
 	var retainedSHA *ports.SHA256
 	var productConflict bool
@@ -700,7 +711,7 @@ func readRunCompareProduct(ctx context.Context, tx *sql.Tx, task ports.TaskID, s
 	), owned AS (
 		-- Prefer evidence available at settlement. Keep an ineligible receipt
 		-- only to bind the product and prevent an unproven commit fallback.
-		SELECT p.product_id,CASE WHEN p.can_publish THEN p.commit_oid END AS commit_oid,coalesce(p.can_publish,0) AS eligible
+		SELECT p.id,p.created_at,p.product_id,CASE WHEN p.can_publish THEN p.commit_oid END AS commit_oid,coalesce(p.can_publish,0) AS eligible
 		FROM receipts_with_order p CROSS JOIN product_binding b WHERE p.run_id=:run
 			AND (b.product_id IS NULL OR p.product_id=b.product_id OR (:host_retry AND p.id IS NOT NULL))
 		ORDER BY coalesce(p.can_publish,0) DESC,p.nested_completion DESC,p.in_owner_window DESC,p.id IS NOT NULL,p.id DESC LIMIT 1
@@ -710,7 +721,7 @@ func readRunCompareProduct(ctx context.Context, tx *sql.Tx, task ports.TaskID, s
 		WHERE :is_recheck AND p.can_publish AND p.owner_seq IS NOT NULL AND p.run_id<>:run
 			AND (p.product_id=b.product_id OR p.owner_kind='host_finalize')
 	), inherited AS (
-		SELECT p.product_id,p.commit_oid FROM historical_receipts p
+		SELECT p.id,p.created_at,p.product_id,p.commit_oid FROM historical_receipts p
 		WHERE p.newest=1 AND p.product_id=(SELECT product_id FROM product_binding) AND p.commit_oid IS NOT NULL
 		ORDER BY p.id DESC,p.owner_settled_at DESC LIMIT 1
 	) SELECT b.product_id,(SELECT nullif(json_extract(d,'$.product_id'),'') FROM retained),
@@ -724,6 +735,9 @@ func readRunCompareProduct(ctx context.Context, tx *sql.Tx, task ports.TaskID, s
 		-- Late owned receipts can bind identity when no timely evidence exists.
 		CASE WHEN o.eligible OR i.product_id IS NULL THEN o.product_id ELSE i.product_id END,
 		CASE WHEN o.eligible OR i.product_id IS NULL THEN o.commit_oid ELSE i.commit_oid END,
+		CASE WHEN o.eligible OR i.product_id IS NULL THEN o.id ELSE i.id END,
+		CASE WHEN o.eligible OR i.product_id IS NULL THEN o.created_at ELSE i.created_at END,
+		EXISTS(SELECT 1 FROM retained WHERE nullif(json_extract(d,'$.commit'),'') IS NULL),
 		(SELECT json_extract(input,'$.revision') FROM retained WHERE json_extract(input,'$.run_id')=:run
 			AND json_type(input,'$.revision')='integer'),
 		(SELECT json_extract(input,'$.sha256') FROM retained WHERE json_extract(input,'$.run_id')=:run
@@ -733,12 +747,14 @@ func readRunCompareProduct(ctx context.Context, tx *sql.Tx, task ports.TaskID, s
 				OR nullif(json_extract(b.boundary_detail,'$.product_id'),'')<>b.product_id
 				OR nullif(json_extract(b.boundary_detail,'$.product_id'),'')<>b.legacy_product),0)
 	FROM product_binding b LEFT JOIN owned o ON true LEFT JOIN inherited i ON true`, args...).
-		Scan(&boundProduct, &retained, &retainedCommit, &finalizationProduct, &publishedCommit, &retainedRevision, &retainedSHA, &productConflict)
+		Scan(&boundProduct, &retained, &retainedCommit, &finalizationProduct, &publishedCommit, &publishedEvent, &publishedAt, &retentionOnly, &retainedRevision, &retainedSHA, &productConflict)
 	if err != nil {
 		return err
 	}
+	side.ProductSource = "run_product_binding"
 	side.ProductID = boundProduct
 	if retained != nil && (side.Kind != ports.RunHostGit || finalizationProduct == nil || *retained == *finalizationProduct) {
+		side.ProductSource, side.RetentionOnly = "task_product", retentionOnly
 		side.ProductID, side.Commit = retained, retainedCommit
 		if side.InputRevision == nil && side.InputSHA256 == nil &&
 			retainedRevision != nil && *retainedRevision >= 0 && retainedSHA != nil && contract.ValidSHA(*retainedSHA) {
@@ -746,6 +762,8 @@ func readRunCompareProduct(ctx context.Context, tx *sql.Tx, task ports.TaskID, s
 		}
 	}
 	if finalizationProduct != nil && (side.ProductID == nil || *side.ProductID == *finalizationProduct) {
+		side.ProductSource, side.RetentionOnly = "host_git_finalization", false
+		side.ProductEventID, side.ProductAt = publishedEvent, publishedAt
 		side.ProductID, side.Commit = finalizationProduct, publishedCommit
 	}
 	if side.ProductID == nil {

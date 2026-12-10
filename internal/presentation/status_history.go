@@ -16,16 +16,18 @@ var statusHistoryCode = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,79}$`)
 func mergeHistoryDocument(dst map[string]any, extra map[string]json.RawMessage) {
 	if raw, ok := extra["run_history"]; ok {
 		var rows []struct {
-			Run            ports.RunID `json:"run_id"`
-			Kind           string      `json:"kind"`
-			Phase          string      `json:"phase"`
-			Outcome        *string     `json:"outcome"`
-			Code           *string     `json:"error_code"`
-			Created        *float64    `json:"created_at"`
-			Settled        *float64    `json:"settled_at"`
-			Timeout        *int64      `json:"timeout_seconds"`
-			Source         *string     `json:"timeout_source"`
-			WorkerTimedOut bool        `json:"worker_timed_out"`
+			Run            ports.RunID                  `json:"run_id"`
+			Kind           string                       `json:"kind"`
+			Phase          string                       `json:"phase"`
+			Outcome        *string                      `json:"outcome"`
+			Code           *string                      `json:"error_code"`
+			Created        *float64                     `json:"created_at"`
+			Settled        *float64                     `json:"settled_at"`
+			Timeout        *int64                       `json:"timeout_seconds"`
+			Source         *string                      `json:"timeout_source"`
+			WorkerTimedOut bool                         `json:"worker_timed_out"`
+			FailureCause   ports.FailureCause           `json:"failure_cause"`
+			FailureNotices []ports.InterventionDelivery `json:"failure_notices"`
 			Input          *struct {
 				Revision *ports.Revision `json:"revision"`
 				Digest   ports.SHA256    `json:"sha256"`
@@ -42,10 +44,31 @@ func mergeHistoryDocument(dst map[string]any, extra map[string]json.RawMessage) 
 				if r.Input != nil && r.Input.Revision != nil && *r.Input.Revision >= 0 && contract.ValidSHA(r.Input.Digest) {
 					snapshot = map[string]any{"revision": r.Input.Revision, "sha256": r.Input.Digest, "at": r.Input.At}
 				}
-				history = append(history, map[string]any{"run_id": r.Run, "kind": historyToken(&r.Kind, "initial", "resume", "recheck", "host_finalize"),
+				row := map[string]any{"run_id": r.Run, "kind": historyToken(&r.Kind, "initial", "resume", "recheck", "host_finalize"),
 					"phase": historyToken(&r.Phase, "launching", "running", "settled"), "outcome": historyToken(r.Outcome, "completed", "blocked", "failed", "waiting_input", "stopped", "awaiting_acceptance"),
 					"error_code": historyCode(r.Code), "created_at": r.Created, "settled_at": r.Settled, "timeout_seconds": r.Timeout,
-					"timeout_source": historyTimeoutSource(r.Source), "worker_timed_out": r.WorkerTimedOut, "input_snapshot": snapshot})
+					"timeout_source": historyTimeoutSource(r.Source), "worker_timed_out": r.WorkerTimedOut, "input_snapshot": snapshot}
+				if r.FailureCause.Known() {
+					row["failure_cause"] = r.FailureCause
+				}
+				var notices []ports.InterventionDelivery
+				for _, n := range r.FailureNotices {
+					if n.Destination != "workbench" && n.Destination != "origin_codex" {
+						continue
+					}
+					switch n.State {
+					case ports.NoticePending, ports.NoticeClaimed, ports.NoticeSent, ports.NoticeUnknown, ports.NoticeMuted, ports.NoticeCancelled, ports.NoticeUnsupported:
+						n.RouteID = ""
+						if historyCode(new(string(n.Reason))) == nil {
+							n.Reason = ""
+						}
+						notices = append(notices, n)
+					}
+				}
+				if len(notices) != 0 {
+					row["failure_notices"] = notices
+				}
+				history = append(history, row)
 			}
 			dst["run_history"] = history
 		}
