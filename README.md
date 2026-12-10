@@ -17,6 +17,8 @@ When independent checks still fail after the allowed repair attempts, or fail du
 
 ![ATO System Architecture](docs/assets/ato-architecture.png)
 
+[Editable React Flow source](docs/diagrams/src/diagrams.jsx#L167) · [Render the diagrams](docs/diagrams/README.md)
+
 ## Installation
 
 ATO (`ato`) and its optional webhook listener (`ato-webhook`) are Go executables. Install Git, the Go toolchain declared in [go.mod](go.mod), and the provider CLI(s) for your workers.
@@ -91,6 +93,8 @@ ato system status
 
 ![ATO Task Lifecycle — Frozen Spec to Verified Delivery](docs/assets/ato-task-lifecycle.png)
 
+[Editable React Flow source](docs/diagrams/src/diagrams.jsx#L263) · [Render the diagrams](docs/diagrams/README.md)
+
 ## Execution Workbench
 
 ATO serves its packaged React Execution Workbench under `/workbench/board/*`, backed by read/action endpoints at `/workbench/api/v1/*`, acceptance deep links at `/workbench?task_id=...`, and the standalone task browser at `/tasks/{id}`:
@@ -143,6 +147,8 @@ Verified bidirectional DSH ↔ Codex runs on macOS (DSH `0.2.2-rc.2`):
 ## Parent and child tasks (DAG execution)
 
 ![Parent-Child DAG Orchestration and Optional Cluster Placement](docs/assets/ato-parent-dag-cluster.png)
+
+[Editable React Flow source](docs/diagrams/src/diagrams.jsx#L336) · [Render the diagrams](docs/diagrams/README.md)
 
 Submit a spec with `children` to run a bounded dependency graph in isolated worktrees. The parent owns the overall objective and final acceptance; the same CLI, REST, and MCP operations inspect standalone tasks, parents, and children.
 
