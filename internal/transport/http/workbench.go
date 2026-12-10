@@ -629,13 +629,39 @@ func pendingWorkbenchMemberAcceptance(view ports.StatusView) *presentation.Surfa
 
 func (b *taskBrowser) serveWorkbenchAPI(w http.ResponseWriter, r *http.Request, api string) {
 	cfg := b.service.requestConfig(r.Context())
+	if api == "board/capabilities" && cfg.ExecutionBoardEnabled && r.Method == http.MethodGet {
+		w.Header().Add("Vary", "Cookie")
+		principal, _ := b.principal(r, "")
+		if principal.Name == "" {
+			write(w, envelope.Fail(ports.ErrAuthRequired, "", nil))
+			return
+		}
+		if !principal.HasScope(ports.OpExecutionBoard) {
+			write(w, envelope.Fail(ports.ErrForbidden, "", nil))
+			return
+		}
+		write(w, envelope.OK(b.boardCapabilities(cfg, principal)))
+		return
+	}
+	create := api == "board/tasks" && r.Method == http.MethodPost
+	if create {
+		api = "tasks"
+	}
 	apiPath := "/api/v1/" + api
 	matched, ok := matchRoute(r.Method, apiPath, b.service.routes)
 	if r.Method == executionBoardRoute.Method && strings.TrimSuffix(apiPath, "/") == executionBoardRoute.Path {
 		matched, ok = matchedRoute{route: executionBoardRoute}, true
 	}
 	op := matched.route.Operation
-	board := cfg.ExecutionBoardEnabled && boardTaskOperation(op, cfg.ExecutionBoardActions)
+	if create && !cfg.ExecutionBoardEnabled {
+		http.NotFound(w, r)
+		return
+	}
+	board := cfg.ExecutionBoardEnabled && (create || boardTaskOperation(op, true))
+	if board && (create || !boardTaskOperation(op, false)) && !cfg.ExecutionBoardActions {
+		write(w, envelope.Fail(ports.ErrForbidden, "", nil))
+		return
+	}
 	legacyAvailable := b.service.projectWorkbenchAvailable()
 	if !board && (op == ports.OpExecutionBoard || !legacyAvailable) {
 		http.NotFound(w, r)
@@ -662,5 +688,8 @@ func (b *taskBrowser) serveWorkbenchAPI(w http.ResponseWriter, r *http.Request, 
 	}
 	r = r.Clone(auth.WithPrincipal(r.Context(), p))
 	r.URL.Path = apiPath
+	if board && op == ports.OpActivity && strings.HasSuffix(apiPath, "/stream") {
+		r = r.WithContext(context.WithValue(r.Context(), activitySessionKey{}, func() bool { current, _ := b.principal(r, ports.OpActivity); return current.Name == p.Name }))
+	}
 	b.service.serveOperation(w, r, matched, board)
 }

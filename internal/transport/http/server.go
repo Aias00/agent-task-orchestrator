@@ -322,7 +322,18 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 	}
 	caller := auth.NetworkCaller(principal, ports.OriginREST, principal.Authority)
 	traceCtx, attempt := ingress.Start(r.Context(), s.Gateway.Backend.Ingress, caller, ingress.REST, rt.Operation)
-	args, err := s.parseRequest(r, rt, matched.vars)
+	var args map[string]any
+	var err error
+	if board && catalog.Mutations[rt.Operation] && !principal.HasScope(rt.Operation) {
+		err = &ports.APIError{Code: ports.ErrForbidden}
+	} else {
+		args, err = s.parseRequest(r, rt, matched.vars)
+	}
+	if err == nil && board && rt.Operation == ports.OpSubmit {
+		if repo, _ := args["repo"].(string); repo == "" {
+			err = &ports.APIError{Code: ports.ErrUsage}
+		}
+	}
 	if err == nil && board && (catalog.Mutations[rt.Operation] && (len(r.Header.Values("Idempotency-Key")) != 1 || r.Header.Get("Idempotency-Key") == "") ||
 		rt.Operation == ports.OpAnswer && args["occurrence_id"] == nil) {
 		err = &ports.APIError{Code: ports.ErrUsage}
@@ -337,6 +348,10 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 		}
 		s.recordTelemetry(r, string(rt.Operation), status, time.Since(start), principal.Name, res.IngressID, errCode)
 		return
+	}
+	stream := rt.Operation == ports.OpActivity && strings.HasSuffix(rt.Path, "/stream")
+	if stream && r.Header.Get("Last-Event-ID") != "" {
+		args["after_cursor"] = r.Header.Get("Last-Event-ID")
 	}
 	ctx, cancel := context.WithTimeout(traceCtx, 15*time.Second)
 	defer cancel()
@@ -359,11 +374,15 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 	if res.OK && board && s.currentConfig().Generation() != s.requestConfig(r.Context()).Generation() {
 		switch rt.Operation {
 		case ports.OpInbox, ports.OpDecisionReceipt, ports.OpStatus, ports.OpEvidence, ports.OpInputList, catalog.ViewList, ports.OpValidate,
-			ports.OpTrace, ports.OpDiff, ports.OpReviews, ports.OpActionItems, catalog.TaskDeliveryFacts:
+			ports.OpActivity, ports.OpTrace, ports.OpDiff, ports.OpReviews, ports.OpActionItems, catalog.TaskDeliveryFacts:
 			res = envelope.Fail(ports.ErrStaleRequest, "", nil)
 		}
 	}
 	res = s.Gateway.FinishResponse(traceCtx, attempt, rt.Operation, res)
+	if stream && res.OK {
+		s.streamActivity(w, r.WithContext(traceCtx), caller, args, board, res)
+		return
+	}
 	if rt.Operation == ports.OpExecutionBoard && res.OK {
 		status := s.writeExecutionBoard(w, r, caller, args, res, sequence)
 		s.recordTelemetry(r, string(rt.Operation), status, time.Since(start), principal.Name, res.IngressID, "")
@@ -404,7 +423,7 @@ func (s *Service) parseRequest(r *http.Request, rt catalog.Route, vars map[strin
 			if _, bound := vars[key]; len(vals) != 1 || bound {
 				return nil, &ports.APIError{Code: ports.ErrUsage}
 			}
-			if rt.Operation == ports.OpExecutionBoard {
+			if rt.Operation == ports.OpExecutionBoard || rt.Operation == ports.OpActivity {
 				args[key] = vals[0]
 			} else if (rt.Operation == ports.OpTrace || rt.Operation == ports.OpEvidence) && (key == "cursor" || key == "limit") {
 				args[key] = json.Number(vals[0])
@@ -619,7 +638,18 @@ func openAPIDocument(ops map[ports.Operation]catalog.OperationMeta, cluster bool
 				entry["operationId"] = "create_board_notification_route"
 				entry["parameters"] = append(parameters, openAPIParameter("Idempotency-Key", "header"))
 			}
-		case ports.OpReviews, ports.OpReceipts:
+		case ports.OpActivity, ports.OpReviews, ports.OpReceipts:
+			if rt.Operation == ports.OpActivity {
+				name := "activity"
+				if strings.HasSuffix(rt.Path, "/stream") {
+					name += "_stream"
+					entry["responses"] = map[string]any{"200": map[string]any{"description": "Incremental activity pages", "content": map[string]any{"text/event-stream": map[string]any{"schema": map[string]string{"type": "string"}}}}}
+				}
+				if strings.HasPrefix(rt.Path, "/v1/") {
+					name += "_v1"
+				}
+				entry["operationId"] = name
+			}
 			var schema struct {
 				Properties map[string]json.RawMessage
 				Required   []string

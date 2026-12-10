@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const playwright = process.env.ATO_BOARD_PLAYWRIGHT;
 const release = new URL('../release/', import.meta.url);
@@ -51,7 +51,7 @@ test('packaged Insights uses all-page aggregates and applies read-only phase fil
                filters: { projects: [project], display_phases: ['running', 'queued', 'needs_input', 'unknown'], nodes: ['node-a'] },
             } } });
          }
-         if (pathname.startsWith(base + 'assets/')) return route.fulfill({ path: new URL(pathname.slice(base.length), release).pathname });
+         if (pathname.startsWith(base + 'assets/')) return route.fulfill({ path: fileURLToPath(new URL(pathname.slice(base.length), release)) });
          if (!pathname.startsWith(base)) return route.fulfill({ status: 404 });
          return route.fulfill({ contentType: 'text/html', body: html });
       });

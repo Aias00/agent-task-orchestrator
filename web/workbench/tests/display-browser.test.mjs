@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const playwright = process.env.ATO_BOARD_PLAYWRIGHT;
 const release = new URL('../release/', import.meta.url);
@@ -90,7 +90,7 @@ test('packaged Display controls work with passwordless reads and the existing na
                filters: { projects: [alpha, beta], display_phases: ['running', 'queued', 'needs_input'], responsible: ['human', 'controller', 'worker'] },
             });
          }
-         if (pathname.startsWith(base + 'assets/')) return route.fulfill({ path: new URL(pathname.slice(base.length), release).pathname });
+         if (pathname.startsWith(base + 'assets/')) return route.fulfill({ path: fileURLToPath(new URL(pathname.slice(base.length), release)) });
          if (!pathname.startsWith(base)) return route.fulfill({ status: 404 });
          const caps = withViews ? '<meta name="ato-board-read-views" content="true"><meta name="ato-board-save-views" content="true">' : '';
          return route.fulfill({ contentType: 'text/html', body: html.replace('</head>', caps + '</head>') });

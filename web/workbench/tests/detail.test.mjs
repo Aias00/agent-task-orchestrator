@@ -271,6 +271,7 @@ test('parent detail binds continuation requests and pagination state to the curr
    });
    const { default: IssueDetails } = loadDetail('issue-details', {
       './assignment': assignment,
+      './live-activity': { LiveActivity: stub },
       './issue-properties-panel': { IssuePropertiesPanel: stub },
       './run-evidence': { RunEvidence: stub },
       '@/execution-labels': {},
@@ -474,6 +475,7 @@ test('W6-3 delivery shows independent evidence and reloads the authorized report
          './issue-properties-panel': { IssuePropertiesPanel: stub },
          './run-evidence': { RunEvidence: stub },
          './standalone-delivery': evidence,
+         './live-activity': { LiveActivity: stub },
          '@/locale-provider': { useLocale },
       });
       return renderToStaticMarkup(createElement(IssueDetails, { detail, target, data, linkFor }));

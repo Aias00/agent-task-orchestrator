@@ -433,6 +433,8 @@ func TestResumeHandoffRetainsEvidenceAcrossReconciledDispatch(t *testing.T) {
 		return regressionVerdict("request_changes", regressionFinding("original-review"))
 	}
 	initial := r.run(t, "blocked", "REVIEW_CHANGES_REQUESTED")
+	grant := pendingReviewBudget(t, r)
+	requireReply(t, panelsCLI(t, r, "answer", string(grant.ID), "--answer", "+1"), "")
 	key := ports.RequestKey("material-after-review")
 	_, err := r.store.AppendInput(r.ctx, initial.Summary.Task, "fixture", ports.OriginREST,
 		ports.InputAddRequest{Mutation: ports.Mutation{Key: &key}, Text: "Use the supplemental fixture after the review."})

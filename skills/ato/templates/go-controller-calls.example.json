@@ -1,4 +1,8 @@
 {
+  "activity": {
+    "task_id": "task-00000000000000000000000000000001",
+    "limit": 30
+  },
   "task_surface": {
     "task_id": "task-00000000000000000000000000000001",
     "details": true

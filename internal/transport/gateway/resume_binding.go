@@ -15,7 +15,7 @@ func parseResumeBinding(value any) (ports.ResumeBinding, error) {
 		return out, contract.Error(ports.ErrUsage, nil)
 	}
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil || len(fields) != 3 {
+	if json.Unmarshal(raw, &fields) != nil {
 		return out, contract.Error(ports.ErrUsage, nil)
 	}
 	for _, key := range []string{"run_id", "generation", "control_epoch"} {

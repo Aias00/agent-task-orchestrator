@@ -151,7 +151,7 @@ function InputRevisions({ data, target, progress, selectedRevision, writable, re
       {conflict && <p role="alert" className="rounded border border-amber-500/50 p-2 text-sm">{t('reviewConflict')}</p>}
       {writable && (page || conflict) && <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
          {amend && <p className="break-all text-xs">{t(amend.kind === 'withdraw' ? 'withdrawInput' : 'replaceInput', { id: amend.id })}</p>}
-         {amend?.kind !== 'withdraw' && <textarea aria-label={t('supplementalInput')} placeholder={t('supplementalInput')} className="w-full rounded border bg-background p-2 text-sm"
+         {amend?.kind !== 'withdraw' && <textarea id={'input-' + target.task_id} aria-label={t('supplementalInput')} placeholder={t('supplementalInput')} className="w-full rounded border bg-background p-2 text-sm"
             rows={3} maxLength={8192} value={text} disabled={busy} onChange={(event) => setText(event.target.value)} />}
          <div className="flex gap-2">
             <Button size="xs" variant="outline" type="submit" disabled={busy || !canSubmit}>

@@ -23,7 +23,7 @@ func ProjectEvidence(ctx context.Context, caller Caller) (IssueTaskLink, bool) {
 // PermittedProjectEvidence limits delegated access to read-only task evidence.
 func PermittedProjectEvidence(op Operation) bool {
 	switch op {
-	case OpStatus, OpTaskSurface, OpDiff, OpTrace, OpReviews, OpEvidence, OpArtifact, OpArtifactRead, OpBinding:
+	case OpActivity, OpStatus, OpTaskSurface, OpDiff, OpTrace, OpReviews, OpEvidence, OpArtifact, OpArtifactRead, OpBinding:
 		return true
 	default:
 		return false

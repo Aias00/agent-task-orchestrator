@@ -13,6 +13,7 @@
 | `ato guest-test -- COMMAND [ARG ...]` | Run tests from the current Git worktree in a configured [macOS test VM](macos-guest-test.md) |
 | `ato list [--repo PATH] [--parent-task-id ID] [--cursor ID] [--limit N]` | Page through authorized tasks or one parent's children |
 | `ato status TASK_ID [--check-history]` | Inspect task state, execution, per-criterion evidence, latest checks, review, product, notifications, and watchdog. Add check history to inspect individual rounds. |
+| `ato watch TASK_ID [--interval 1s] [--json]` | Follow worker activity, checks and review rounds. Use `--json` for one event per output line. |
 | `ato stop TASK_ID` | Durably request STOP and verify owned execution cleanup |
 | `ato resume TASK_ID [--child-task-id ID]` | Continue a task under its recorded contract. Standalone tasks also accept `--foreground` |
 | `ato inbox [--task-id ID] [--child-task-id ID]` | List open human questions across tasks or in one task |
@@ -161,6 +162,8 @@ valid worker result JSON object, optionally enclosed in a single JSON code fence
 
 
 ## Rework, retries, and no progress
+
+Set `reviewer.max_review_rounds` to 1–50 for a single reviewer or a panel (default 10). The Workbench offers presets of 1, 2 and 5 rounds. If the last review requests changes, inspect the findings in `ato inbox`. Answer the review-budget question with `+N` and run `ato resume TASK_ID` to grant N additional rounds, or use `ato stop TASK_ID` to end rework. Both decisions are available in Workbench task details.
 
 Inspect `stage` and `criterion_evidence` in `ato status TASK_ID` to see which failure budget or review limit stopped a run. For `REPEATED_NO_PROGRESS`, inspect the repeated findings before resuming. For `CHECKS_FAILED`, correct the cause and run `ato project recheck TASK_ID`. The task settles as `blocked` with `reason="CHECKS_FAILED"` after the allowed repair attempts, or when a recheck fails, and keeps the product and check receipts.
 

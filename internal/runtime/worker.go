@@ -151,6 +151,7 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 	r.children.Unlock()
 	req := ports.WorkerRequest{Dispatch: intent, Worktree: r.wt.Path, RuntimeDir: path, Prompt: prompt,
 		Sandbox: r.task.Spec.Contract.Sandbox, Agent: r.agent, ControllerArgs: args, Hooks: r.hooks(ports.WithWorkerPickup(ctx, intent.Ref.ID))}
+	req.Hooks.Exec.Stdout = r.providerActivity("worker")
 	req.LoopbackProbeCommand = r.workerLoopbackCommand()
 	req.Hooks.WorkerLoopbackProbe = func(ctx context.Context, state ports.Observation) error {
 		if state != ports.ObservationWitnessed && state != ports.ObservationUnavailable {

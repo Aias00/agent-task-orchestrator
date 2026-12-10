@@ -247,8 +247,11 @@ func findLocalControl(state record.Object, i ports.RequestIntent) (*ports.RunID,
 	return prior.Run, ok, nil
 }
 
-func ResumeMatches(expected ports.ResumeBinding, epoch ports.Epoch, member *ports.ChildSnapshot) bool {
-	if expected.Epoch == nil || *expected.Epoch != epoch {
+func ResumeMatches(expected ports.ResumeBinding, parent ports.ParentSnapshot, member *ports.ChildSnapshot) bool {
+	if expected.OnlyIfBlocked && (parent.Stop || member == nil && parent.Status != "blocked" || member != nil && member.State != "blocked") {
+		return false
+	}
+	if expected.Epoch == nil || *expected.Epoch != parent.Epoch {
 		return false
 	}
 	if member == nil {
@@ -342,7 +345,7 @@ func (e *Engine) prepareControl(ctx context.Context, c *checkpoint, ctl Control)
 			if name != "" {
 				member = &ch
 			}
-			if !ResumeMatches(*expected, c.snapshot.Epoch, member) {
+			if !ResumeMatches(*expected, c.snapshot, member) {
 				return contract.Error(ports.ErrStaleRequest, &c.snapshot.Task.ID)
 			}
 		}

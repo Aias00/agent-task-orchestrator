@@ -61,6 +61,7 @@ Set `ATO_WORKBENCH_URL` when the workbench is hosted on another host or port ([W
 ato project validate --repo /path/to/repo --spec ./task.json
 ato run --repo /path/to/repo --spec ./task.json
 ato status TASK_ID
+ato watch TASK_ID
 ```
 
 Inbox, recheck, stop, resume, and cleanup are in the [CLI and spec reference](docs/cli-and-spec.md). Runs have no arbitrary execution timeout; start the Observer to sample live state and deliver verified Codex completion notifications ([Observer execution policy](docs/observer-execution-policy.md)):

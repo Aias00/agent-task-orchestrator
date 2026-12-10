@@ -15,6 +15,17 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
+func reviewFeedback(findings []ports.Finding) (string, error) {
+	raw, err := document(wireFindings(findings))
+	if err != nil {
+		return "", err
+	}
+	if len(raw) > 24*1024 {
+		return "", invalid("REVIEW_FEEDBACK_TOO_LARGE")
+	}
+	return "Reviewer requested changes:\n" + string(raw), nil
+}
+
 func (r *execution) review(ctx context.Context, p ports.Product, checks ports.CheckSet, round int, previous []ports.Finding, sessions map[string]string) (*ports.ReviewVerdict, map[string]string, error) {
 	cfg := r.task.Reviewer
 	if r.engine.Packages == nil || r.engine.Verify == nil {
@@ -40,6 +51,7 @@ func (r *execution) review(ctx context.Context, p ports.Product, checks ports.Ch
 		if receipt.Result.SessionID != nil {
 			sessions[""] = *receipt.Result.SessionID
 		}
+		r.reviewActivity(round, receipt.Result.Verdict)
 		return receipt.Result.Verdict, sessions, nil
 	}
 	call, cancel := short(ctx)
@@ -166,6 +178,7 @@ func (r *execution) review(ctx context.Context, p ports.Product, checks ports.Ch
 	if finished.Verdict == nil {
 		return nil, nil, invalid(ports.ErrInvalidEvidence)
 	}
+	r.reviewActivity(round, finished.Verdict)
 	return finished.Verdict, sessions, nil
 }
 
@@ -231,6 +244,7 @@ func (r *execution) reviewTurn(ctx context.Context, p ports.Product, checks port
 	}
 	original := req.Prompt
 	for retry := 0; ; retry++ {
+		req.Hooks.Exec.Stdout = r.providerActivity("reviewer")
 		req.RuntimeDir = filepath.Join(runtimeDir, fmt.Sprintf("format-%d", retry))
 		if err := privateDirectory(req.RuntimeDir); err != nil {
 			return receipt, err

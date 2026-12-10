@@ -28,6 +28,11 @@ func (a *Local) recordAnswer(ctx context.Context, binding ports.TaskBinding, req
 		if req.OccurrenceID != "" && (q.Occurrence == nil || q.Occurrence.ID != req.OccurrenceID) {
 			return q, api(ports.ErrStaleRequest)
 		}
+		if q.Kind == ports.ReviewBudgetQuestion && q.State == "open" {
+			if _, err := task.ReviewBudget(req.Answer); err != nil {
+				return q, err
+			}
+		}
 		if q.State == "answered" || q.Decision != nil {
 			if q.Answer == nil || *q.Answer != req.Answer {
 				return q, api(ports.ErrDecisionConflict)

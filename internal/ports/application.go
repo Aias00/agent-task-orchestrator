@@ -59,9 +59,10 @@ type ResumeRequest struct {
 
 // ResumeBinding pins a resumed task to the execution the user reviewed.
 type ResumeBinding struct {
-	Run        *RunID      `json:"run_id"`
-	Generation *Generation `json:"generation"`
-	Epoch      *Epoch      `json:"control_epoch"`
+	OnlyIfBlocked bool        `json:"only_if_blocked,omitempty"`
+	Run           *RunID      `json:"run_id"`
+	Generation    *Generation `json:"generation"`
+	Epoch         *Epoch      `json:"control_epoch"`
 }
 
 type RecoverRequest struct {
@@ -192,6 +193,7 @@ type TaskList struct {
 }
 
 type StatusRequest struct {
+	Activity     *ActivityQuery `json:",omitempty"`
 	Target       TaskTarget
 	CheckHistory bool
 	Surface      bool `json:"-"` // Includes the frozen parent and member bindings for task surfaces.
@@ -348,6 +350,7 @@ type FollowupStatus struct {
 }
 
 type StatusView struct {
+	Activity *ActivityPage `json:",omitempty"`
 	// Node-to-controller receipts are filtered by caller authority before projection.
 	NodeAcceptanceSuggestions map[string]AcceptanceSource `json:",omitempty"`
 	Quota                     *QuotaStatus                `json:",omitempty"`
@@ -450,6 +453,8 @@ type SubmissionOrigin struct {
 	OriginalEffort *string
 }
 
+const ReviewBudgetQuestion = "review_budget"
+
 type Question struct {
 	ID           RequestID
 	TaskID       TaskID
@@ -478,6 +483,7 @@ const (
 	OpValidate      Operation = "validate"
 	OpSubmit        Operation = "submit"
 	OpList          Operation = "list"
+	OpActivity      Operation = "activity"
 	OpStatus        Operation = "status"
 	OpTaskSurface   Operation = "task_surface"
 	OpDiff          Operation = "diff"

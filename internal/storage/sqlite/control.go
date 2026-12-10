@@ -136,15 +136,7 @@ func (s *Local) OpenQuestion(ctx context.Context, q ports.Question, notice *port
 			q.RunID = t.active
 		}
 		now := record.Now()
-		if _, e = tx.ExecContext(ctx, `INSERT INTO questions(id,task_id,kind,question,reason,continuation,purpose_ref,state,created_at)
-			VALUES(?,?,?,?,?,?,?,'open',?)`, q.ID, q.TaskID, q.Kind, q.Text, q.Reason, q.Continuation, q.PurposeRef, now); e != nil {
-			return e
-		}
-		occurrence, e := questionOccurrence(ctx, tx, t, q)
-		if e != nil {
-			return e
-		}
-		if _, e = s.event(ctx, tx, q.TaskID, q.RunID, "question_opened", map[string]any{"request_id": q.ID, "kind": q.Kind, "occurrence": occurrence}); e != nil {
+		if e = s.insertQuestion(ctx, tx, t, q, now); e != nil {
 			return e
 		}
 		answerCommand := "ato answer"
@@ -200,6 +192,11 @@ func (s *Local) RecordAnswer(ctx context.Context, id ports.TaskID, req ports.Ans
 		}
 		if e = checkQuestionOccurrence(q, req.OccurrenceID); e != nil {
 			return e
+		}
+		if q.Kind == ports.ReviewBudgetQuestion {
+			if _, err := task.ReviewBudget(req.Answer); err != nil {
+				return err
+			}
 		}
 		if q.State == "answered" || q.Decision != nil {
 			q.State = "answered"
@@ -662,4 +659,19 @@ func (s *Local) IsDraining(ctx context.Context) (draining bool, err error) {
 		return err
 	})
 	return
+}
+
+func (s *Local) insertQuestion(ctx context.Context, tx *sql.Tx, t taskRow, q ports.Question, now float64) error {
+	if _, e := tx.ExecContext(ctx, `INSERT INTO questions(id,task_id,kind,question,reason,continuation,purpose_ref,state,created_at)
+			VALUES(?,?,?,?,?,?,?,'open',?)`, q.ID, q.TaskID, q.Kind, q.Text, q.Reason, q.Continuation, q.PurposeRef, now); e != nil {
+		return e
+	}
+	occurrence, e := questionOccurrence(ctx, tx, t, q)
+	if e != nil {
+		return e
+	}
+	if _, e := s.event(ctx, tx, q.TaskID, q.RunID, "question_opened", map[string]any{"request_id": q.ID, "kind": q.Kind, "occurrence": occurrence}); e != nil {
+		return e
+	}
+	return nil
 }

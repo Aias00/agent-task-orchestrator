@@ -4,6 +4,7 @@ import { ArrowUpRight, Link2 } from 'lucide-react';
 import { gapText, type Target, type TemporalSort } from '@/board-model';
 import type { WorkbenchData } from '@/board-data';
 import type { TaskDetail } from '@/task-data';
+import { LiveActivity } from './live-activity';
 import { RunEvidence } from './run-evidence';
 import { StandaloneDeliveryEvidence } from './standalone-delivery';
 import { Button } from '@/components/ui/button';
@@ -140,6 +141,8 @@ export default function IssueDetails({ detail, data, target, linkFor, onDenied, 
                      <ParentAssignments key={sort ?? 'authority'} lane={detail.parentLane} data={data} linkFor={linkFor}
                         actions={actions} refresh={refresh} onDenied={onDenied} sort={sort} refreshVersion={refreshVersion} />
                   </div>}
+                  {card.kind !== 'parent' && (!selectedRun || selectedRun === card.run_id) &&
+                     <LiveActivity key={`${target.task_id}/${card.run_id ?? ''}`} data={data} target={target} />}
                   <div className="mt-8">
                      <Assignment card={card} data={data} progress={detail.inputProgress} selectedRevision={detail.executionHandoff?.selected_revision}
                         actions={actions && (!selectedRun || selectedRun === card.run_id)} refresh={refresh} onDenied={onDenied} />

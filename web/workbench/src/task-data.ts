@@ -180,12 +180,14 @@ interface InboxData {
    task_id: string;
    next_cursor?: number | null;
    requests?: {
-      request_id: string; task_id: string; question: string;
+      request_id: string; task_id: string; question: string; kind?: string;
       occurrence?: { occurrence_id: string; kind: string; task_id: string; question_id: string; run_id?: string; generation?: number };
    }[];
 }
 
 export interface CurrentQuestion {
+   kind?: string;
+   resumeBinding?: { run_id: string; generation: number | null; control_epoch: number | null };
    id: string;
    occurrenceId: string;
    text: string;
@@ -302,7 +304,10 @@ async function readQuestions(data: WorkbenchData, target: Target, card: Card, si
              o.question_id === row.request_id && (o.run_id ?? null) === (card.run_id ?? null) &&
              (o.generation ?? null) === (card.generation ?? null) && pending.get(row.request_id) === o.occurrence_id) {
             pending.delete(row.request_id);
-            questions.push({ id: row.request_id, text: row.question, occurrenceId: o.occurrence_id });
+            const resumeBinding = row.kind === 'review_budget' && o.run_id && card.can_resume_after_answer
+               ? { run_id: o.run_id, generation: o.generation ?? null, control_epoch: card.control_epoch ?? null } : undefined;
+            questions.push({ id: row.request_id, text: row.question, occurrenceId: o.occurrence_id,
+               ...(row.kind && { kind: row.kind }), ...(resumeBinding && { resumeBinding }) });
          }
       }
       if (page.next_cursor == null) break;

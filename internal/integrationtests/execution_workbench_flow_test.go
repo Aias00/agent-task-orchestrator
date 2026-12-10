@@ -238,7 +238,7 @@ func TestExecutionWorkbenchFlow(t *testing.T) {
 			t.Fatalf("wrong inbox summary or body disclosed: %s", raw)
 		}
 		web.expect(t, 304, "GET", path, "", map[string]string{"If-None-Match": h.Get("ETag")})
-		web.expect(t, 404, "POST", taskAPI+"/questions/"+string(q.ID)+"/answer", `{}`, map[string]string{"Origin": web.origin})
+		web.expect(t, 403, "POST", taskAPI+"/questions/"+string(q.ID)+"/answer", `{}`, map[string]string{"Origin": web.origin})
 	}) {
 		return
 	}
@@ -367,6 +367,33 @@ func TestExecutionWorkbenchFlow(t *testing.T) {
 
 	t.Run("concurrent_parents_and_registration_delay", func(t *testing.T) {
 		testFlowParentRegistration(t, web, services, repo, base)
+	})
+
+	t.Run("create_reviewed_task_and_stop", func(t *testing.T) {
+		headers := map[string]string{"Origin": web.origin, "Content-Type": "application/json", "Idempotency-Key": "create-with-review"}
+		body := fmt.Sprintf(`{"repo":"demo","spec":{"schema_version":1,"repo":"demo","base_ref":%q,"reviewer":{"agent":{"kind":"codex"},"max_review_rounds":5},"worker_contract":{"objective":"Review the fixture","scope":"fixture","authorization":"fixture only","acceptance":[{"id":"delivery","kind":"manual","description":"Inspect result"}]}}}`, base)
+		_, raw := web.expect(t, 200, "GET", flowAPI+"/repositories", "", nil)
+		if !strings.Contains(string(raw), `"alias":"demo"`) {
+			t.Fatalf("missing repository: %s", raw)
+		}
+		var created ports.TaskID
+		for range 2 {
+			_, raw = web.expect(t, 202, "POST", flowAPI+"/board/tasks", body, headers)
+			receipt := flowData[ports.SubmissionReceipt](t, raw)
+			if created != "" && receipt.Task.ID != created {
+				t.Fatal("submit replay created another task")
+			}
+			created = receipt.Task.ID
+		}
+		row, err := services.Local.Task(ctx, created)
+		must(t, err)
+		if row.Reviewer == nil || row.Reviewer.MaxRounds != 5 {
+			t.Fatal("incorrect frozen review budget")
+		}
+		headers["Idempotency-Key"] = "stop-created-task"
+		for range 2 {
+			web.expect(t, 200, "POST", flowAPI+"/tasks/"+string(created)+"/stop", "{}", headers)
+		}
 	})
 
 	t.Run("feature_rollback_and_reenable", func(t *testing.T) {

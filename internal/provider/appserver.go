@@ -102,6 +102,10 @@ func (s *appServer) receive(ctx context.Context, row object, waiting int) (objec
 	if s.req.Hooks.Exec.Activity != nil {
 		s.req.Hooks.Exec.Activity()
 	}
+	if sink := s.req.Hooks.Exec.Stdout; sink != nil && (method == "item/started" || method == "item/completed") {
+		// Only this invocation's bound thread and turn may enter the public activity stream.
+		sink(append(jsonData(row), '\n'))
+	}
 	switch method {
 	case "turn/completed":
 		phase := field[string](turn, "status")
@@ -519,7 +523,9 @@ func (a Adapter) runAppServer(ctx context.Context, req ports.WorkerRequest, exe 
 	flags, launch := a.codexLaunch(req, grant)
 	argv := append([]string{exe, "app-server"}, flags...)
 	argv = append(argv, "--listen", "stdio://")
-	child, err := a.Exec.Start(ctx, command(ports.ProcessWorker, req.Worktree, env, argv, ""), workerExecHooks(req, launch))
+	hooks := workerExecHooks(req, launch)
+	hooks.Stdout = nil // receive forwards turn-bound notifications after checking their identities.
+	child, err := a.Exec.Start(ctx, command(ports.ProcessWorker, req.Worktree, env, argv, ""), hooks)
 	if err != nil {
 		code := executionCode(ports.ProcessResult{}, err)
 		out := workerFailure(ports.WorkerBlocked, code, "Codex app-server could not start.", nil)

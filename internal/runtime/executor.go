@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,6 +58,8 @@ type Executor struct {
 var _ ports.RunExecutor = (*Executor)(nil)
 
 type execution struct {
+	reviewBudget         int
+	reviewQuestion       string
 	engine               *Executor
 	prep                 ports.RunPreparation
 	task                 ports.TaskRecord
@@ -77,6 +80,7 @@ type execution struct {
 	launched             bool
 	activity             sync.Mutex
 	lastActivity         time.Time
+	live                 activityRecorder
 	verificationDispatch *ports.EventRef
 	verificationUnissued bool
 	goTestKey            ed25519.PrivateKey
@@ -168,6 +172,9 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 	}
 	x := execution{engine: e, prep: p, task: t, binding: binding, wt: wt, agent: contract.EffectiveWorker(t.Spec.Contract), path: path,
 		started: time.Now(), stage: "implement", shutdown: shutdown}
+	if record.Preparation != nil {
+		x.reviewBudget = record.Preparation.ReviewBudget
+	}
 	if p.Kind == ports.RunHostGit {
 		if record.Executor == nil || *record.Executor != identity {
 			return invalid(ports.ErrBindingChanged)
@@ -292,7 +299,14 @@ func (r *execution) progress(ctx context.Context, stage string) error {
 	}
 	call, cancel := short(ctx)
 	defer cancel()
-	return r.engine.Runs.SaveProgress(call, ports.RunProgress{Run: r.binding, Stage: doc})
+	err = r.engine.Runs.SaveProgress(call, ports.RunProgress{Run: r.binding, Stage: doc})
+	if err == nil {
+		e := r.activityBase("orchestrator")
+		e.Step = stageStep(stage)
+		e.Kind, e.Summary = "output", "Stage "+stage
+		r.recordActivity(e)
+	}
+	return err
 }
 
 func (r *execution) hooks(ctx context.Context) ports.ProviderHooks {
@@ -453,7 +467,7 @@ func (r *execution) settle(ctx context.Context, state ports.TaskState, reason *p
 	if next != "" {
 		guidance = &next
 	}
-	outcome := ports.RunOutcome{Run: r.binding, ExpectedRevision: t.Revision, ExpectedInputs: r.inputs,
+	outcome := ports.RunOutcome{ReviewQuestion: r.reviewQuestion, Run: r.binding, ExpectedRevision: t.Revision, ExpectedInputs: r.inputs,
 		State: state, Reason: reason, NextStep: guidance, Stage: doc, Product: r.product, Notify: notice, Incident: r.incident(reason)}
 	if state == "completed" || (reason != nil && *reason == ports.ErrHostFinalizationPending) {
 		outcome.FinalSummary = r.finalSummary
@@ -517,9 +531,28 @@ func (r *execution) drive(ctx context.Context) error {
 	if r.task.Reviewer != nil {
 		track.MaxReviewRounds = max(1, r.task.Reviewer.MaxRounds)
 	}
+	if r.reviewBudget > 0 {
+		track.MaxReviewRounds = r.reviewBudget
+	}
 	track.progress()
 	var feedback string
 	var previous []ports.Finding
+	if r.reviewBudget > 0 {
+		p := r.task.Product
+		if p == nil || r.task.Reviewer == nil || r.engine.Proof == nil {
+			return invalid(ports.ErrInvalidEvidence)
+		}
+		call, cancel := short(ctx)
+		previous, err = r.engine.Proof.ReworkFindings(call, r.binding.Task.ID, p.Run.RunID, p.ID, r.task.Reviewer.Digest)
+		cancel()
+		if err != nil {
+			return err
+		}
+		feedback, err = reviewFeedback(previous)
+		if err != nil {
+			return err
+		}
+	}
 	var reviewSessions map[string]string
 	var reviewRound, failedTransport int
 	verificationOnly := r.verificationOnly()
@@ -634,19 +667,27 @@ func (r *execution) drive(ctx context.Context) error {
 			case "request_changes":
 				track.ReviewReworks++
 				previous = verdict.Findings
-				raw, err := document(verdict.Findings)
+				feedback, err = reviewFeedback(previous)
 				if err != nil {
 					return err
 				}
-				if len(raw) > 24*1024 {
-					return r.block(ctx, "REVIEW_FEEDBACK_TOO_LARGE", "Inspect the retained review findings.")
-				}
-				feedback = "Reviewer requested changes:\n" + string(raw)
 				track.reviewFailure(verdict.Findings)
+				if !verificationOnly && reviewRound >= track.MaxReviewRounds {
+					titles := make([]string, 0, min(len(verdict.Findings), 4))
+					for _, finding := range verdict.Findings[:min(len(verdict.Findings), 4)] {
+						titles = append(titles, r.text(finding.Title, 160))
+					}
+					checkSummary := "No automated checks configured"
+					if len(checks.Receipts) > 0 {
+						checkSummary = fmt.Sprintf("Automated checks passed (%d criteria)", len(checks.Receipts))
+					}
+					r.reviewQuestion = fmt.Sprintf("Review round %d reached the limit of %d. %s. Latest review: %d findings. %s. Answer +1 to +50 and resume, or stop the task.", reviewRound, track.MaxReviewRounds, checkSummary, len(verdict.Findings), strings.Join(titles, "; "))
+					return r.block(ctx, "REVIEW_CHANGES_REQUESTED", r.reviewQuestion)
+				}
 				if paused, err := r.repeatedPause(ctx, &feedback); paused {
 					return err
 				}
-				if verificationOnly || reviewRound >= track.MaxReviewRounds {
+				if verificationOnly {
 					return r.block(ctx, "REVIEW_CHANGES_REQUESTED", "Inspect the retained review findings.")
 				}
 				if err := r.progress(ctx, "review"); err != nil {

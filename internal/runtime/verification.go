@@ -59,6 +59,9 @@ func (r *execution) check(ctx context.Context, p ports.Product) (ports.Product, 
 	}
 	r.verificationDispatch, r.verificationUnissued = &ref, true
 	req.Dispatch = &ref
+	activity := r.activityBase("host_check")
+	activity.Kind, activity.Summary = "check_start", "Run acceptance checks"
+	r.recordActivity(activity)
 	set, err = r.engine.Checks.RunChecks(ctx, req)
 	if cleanupErr := r.cleanup(ctx); cleanupErr != nil {
 		return p, set, cleanupErr
@@ -83,6 +86,11 @@ func (r *execution) check(ctx context.Context, p ports.Product) (ports.Product, 
 	if err != nil {
 		return p, set, err
 	}
+	activity.Kind, activity.Summary = "check_done", "Acceptance checks failed"
+	if set.Passed {
+		activity.Summary = "Acceptance checks passed"
+	}
+	r.recordActivity(activity)
 	r.verificationDispatch = nil
 	if set.Failure != nil {
 		return p, set, nil
@@ -241,9 +249,9 @@ func (r *execution) readReviewInitials(ctx context.Context, group ports.ReviewGr
 	return doc, peer, err
 }
 
-func wireVerdict(v *ports.ReviewVerdict) map[string]any {
-	findings := make([]any, 0, len(v.Findings))
-	for _, f := range v.Findings {
+func wireFindings(rows []ports.Finding) []any {
+	findings := make([]any, 0, len(rows))
+	for _, f := range rows {
 		if len(f.Document) > 0 {
 			findings = append(findings, f.Document)
 			continue
@@ -251,7 +259,11 @@ func wireVerdict(v *ports.ReviewVerdict) map[string]any {
 		findings = append(findings, map[string]string{"id": f.ID, "severity": f.Severity, "category": f.Category, "file": f.File,
 			"lines": f.Lines, "title": f.Title, "evidence": f.Evidence, "required_fix": f.RequiredFix})
 	}
-	verdict := map[string]any{"verdict": v.Verdict, "summary": v.Summary, "findings": findings,
+	return findings
+}
+
+func wireVerdict(v *ports.ReviewVerdict) map[string]any {
+	verdict := map[string]any{"verdict": v.Verdict, "summary": v.Summary, "findings": wireFindings(v.Findings),
 		"checked_items": append([]string{}, v.CheckedItems...), "residual_risks": append([]string{}, v.Risks...)}
 	if v.Assessments != nil {
 		a := v.Assessments

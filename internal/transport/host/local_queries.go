@@ -256,6 +256,9 @@ func (q *LocalQueries) Status(ctx context.Context, c ports.Caller, req ports.Sta
 				return ports.StatusView{}, err
 			}
 			if ch == nil {
+				if req.Activity != nil && req.Activity.Limit > 0 {
+					return ports.StatusView{Task: ports.TaskSummary{Task: p.Task, State: p.Status, Updated: p.Updated}}, nil
+				}
 				samples := parentactivity.Collect(ctx, p, func(ctx context.Context, child ports.ChildSnapshot, binding ports.ActivityBinding) *ports.MemberActivity {
 					if !parent.MemberStatusAllowed(ctx, q.Auth, c, child) {
 						return nil
@@ -468,6 +471,26 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 	view.Execution.Current = true
 	view.Execution.Activity = ports.ObservationUnknown
 	run := active
+	if a := req.Activity; a != nil {
+		if a.Limit < 0 || a.Limit > 100 {
+			return view, contract.Error(ports.ErrUsage, nil)
+		}
+		page, err := q.activity(ctx, row, run, *a)
+		if err != nil && a.Limit > 0 {
+			return view, err
+		}
+		view.Activity = &page
+		if a.Limit > 0 {
+			view.Run = run
+			if run != nil {
+				view.Execution.At = runtime.ActivityAt(q.Runtime, row.Summary.Task.ID, run.Binding.RunID)
+			}
+			if row.LegacyAdvisoryCompletion {
+				view.Document = []byte(`{"legacy_advisory_completion":true}`)
+			}
+			return view, nil
+		}
+	}
 	if run != nil {
 		view.Run = run
 		at := runtime.ActivityAt(q.Runtime, row.Summary.Task.ID, run.Binding.RunID)

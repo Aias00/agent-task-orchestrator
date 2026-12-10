@@ -438,6 +438,7 @@ type VerificationRecheckTx interface {
 }
 
 type ProofReader interface {
+	ReworkFindings(context.Context, TaskID, RunID, ProductID, SHA256) ([]Finding, error)
 	CurrentChecks(context.Context, TaskID, *RunID) ([]CheckReceipt, error)
 	CheckHistory(context.Context, TaskID) ([]CheckReceipt, error)
 	ReadReviewGroup(context.Context, TaskID, *int64) (*ReviewGroup, error)
