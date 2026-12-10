@@ -5,6 +5,7 @@ import { gapText, type Target, type TemporalSort } from '@/board-model';
 import type { WorkbenchData } from '@/board-data';
 import type { TaskDetail } from '@/task-data';
 import { RunEvidence } from './run-evidence';
+import { StandaloneDeliveryEvidence } from './standalone-delivery';
 import { Button } from '@/components/ui/button';
 import { FourQuestions } from './four-questions';
 import { IssuePropertiesPanel } from './issue-properties-panel';
@@ -134,6 +135,7 @@ export default function IssueDetails({ detail, data, target, linkFor, onDenied, 
                {detail && <div className="mt-6"><DetailNotices detail={detail} /></div>}
                {children}
                {detail && card && data && <>
+                  {detail.delivery && <StandaloneDeliveryEvidence delivery={detail.delivery} selectedRun={selectedRun} target={target} data={data} />}
                   {detail.parentLane && <div className="mt-8">
                      <ParentAssignments key={sort ?? 'authority'} lane={detail.parentLane} data={data} linkFor={linkFor}
                         actions={actions} refresh={refresh} onDenied={onDenied} sort={sort} refreshVersion={refreshVersion} />

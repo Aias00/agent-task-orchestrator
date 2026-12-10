@@ -47,7 +47,7 @@ func (s *Local) validateRetrySource(ctx context.Context, tx *sql.Tx, repo ports.
 	if err != nil || witnessed {
 		return err
 	}
-	side, err := s.readRunCompareSide(ctx, tx, source.Task, source.Run)
+	side, err := s.readRunCompareSide(ctx, tx, source.Task, source.Run, false)
 	if err != nil {
 		return err
 	}

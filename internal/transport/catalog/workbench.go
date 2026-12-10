@@ -21,6 +21,7 @@ const (
 	IssueComment            ports.Operation = "issue_comment"
 	IssueAttachment         ports.Operation = "issue_attachment"
 	IssueRelate             ports.Operation = "issue_relate"
+	TaskDeliveryFacts       ports.Operation = "task_delivery_facts"
 	IssueTimeline           ports.Operation = "issue_timeline"
 	IssueSubscription       ports.Operation = "issue_subscription"
 	IssueSubscribe          ports.Operation = "issue_subscribe"
@@ -67,6 +68,7 @@ var workbench = []struct {
 	{Route{"POST", "/api/v1/issues/{issue_id}/comments", IssueComment}, "issue_id revision text mentions attachments", "Record a discussion comment and immutable text attachments.", true},
 	{Route{"GET", "/api/v1/issues/{issue_id}/attachments/{attachment_id}", IssueAttachment}, "issue_id attachment_id", "Read a permitted immutable attachment.", false},
 	{Route{"POST", "/api/v1/issues/{issue_id}/relationships", IssueRelate}, "issue_id revision related_issue_id", "Relate two visible issues.", true},
+	{Route{"GET", "/api/v1/tasks/{task_id}/delivery-facts", TaskDeliveryFacts}, "task_id", "Read authorized task-level delivery reports from retained issue records.", false},
 	{Route{"GET", "/api/v1/issues/{issue_id}/timeline", IssueTimeline}, "issue_id cursor limit", "Page through authorized issue events.", false},
 	{Route{"GET", "/api/v1/issues/{issue_id}/subscription", IssueSubscription}, "issue_id", "Read the caller's issue subscription.", false},
 	{Route{"POST", "/api/v1/issues/{issue_id}/subscription", IssueSubscribe}, "issue_id active", "Enable or cancel the caller's issue subscription.", true},
