@@ -25,6 +25,10 @@ workspace access. [Ordinary tasks and task artifacts](../task-workspaces.md)
 
 ## Cluster controller
 
+Local mode uses SQLite. Cluster mode adds a shared PostgreSQL authority, independent task-lease schedulers, and explicitly targeted HTTP(S) execution nodes. Each task's worker, host checks, and reviewers execute on one node. Controllers do not need Tailscale or a local repository mount.
+
+Launchers are `ato cluster init`, `ato cluster serve`, `ato cluster mcp`, `ato cluster scheduler`, and `ato node serve`. `ato cluster submit --node NODE --repo ALIAS --spec FILE --request-id KEY --config FILE` requires a full fixed base commit. PostgreSQL schema migrations from v5 through v8 require an explicit drain and quiescence before DDL. Default loopback ports are in [colocated HTTP](../../colocated-http.md). Deployment templates are in [examples/cluster](../../../examples/cluster/README.md).
+
 1. Configure the cluster ID, PostgreSQL DSN environment alias, principals, grants and nodes in the controller config. `ato cluster serve --config <file>` mounts the cluster gateway. `ato cluster scheduler --config <file>` drives the configured standalone and parent authorities.
 2. Submit Recheck, Cleanup, Ask, and SetReviewer through the controller for cluster tasks. The controller checks the caller's grant and queues the command for the pinned node. [Cluster maintenance](../delivery.md#集群维护入口)
 3. Before a protocol transition, see the [release and rollback guide](go-release.md).

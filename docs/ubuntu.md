@@ -37,7 +37,8 @@ ato agent doctor | jq '.data.worker.cursor | {available, modes}'
 ato agent doctor | jq '.data.reviewers.agy.modes["read-only"]'
 ```
 
-The adapter's top-level `available` field describes CLI discovery.
+The adapter's top-level `available` field describes CLI discovery. The kind matrix for macOS and Ubuntu is in [Workers and reviewers](workers.md).
+
 `modes` reports the sandbox backend, whether a synthetic command could
 enforce it, and whether the adapter is usable in that mode. Workers also
 report `network_disabled` under each mode. The legacy doctor

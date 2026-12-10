@@ -162,7 +162,7 @@ valid worker result JSON object, optionally enclosed in a single JSON code fence
 
 ## Rework, retries, and no progress
 
-Inspect `stage` and `criterion_evidence` in `ato status TASK_ID` to see which failure budget or review limit stopped a run. For `REPEATED_NO_PROGRESS`, inspect the repeated findings before resuming. For `CHECKS_FAILED`, correct the cause and run `ato project recheck TASK_ID`.
+Inspect `stage` and `criterion_evidence` in `ato status TASK_ID` to see which failure budget or review limit stopped a run. For `REPEATED_NO_PROGRESS`, inspect the repeated findings before resuming. For `CHECKS_FAILED`, correct the cause and run `ato project recheck TASK_ID`. The task settles as `blocked` with `reason="CHECKS_FAILED"` after the allowed repair attempts, or when a recheck fails, and keeps the product and check receipts.
 
 Set `worker_contract.verification_policy` to `fingerprint_v1` to limit automatic rework for the same verification failure across resumes. For `VERIFICATION_ENVIRONMENT`, restore the missing prerequisite on the execution host and recheck the retained candidate.
 

@@ -1,5 +1,16 @@
 # 执行工作台发布接口
 
+打包后的 React 执行工作台由 `ato serve` 和 `ato cluster serve` 提供：
+
+- 看板页面在 `/workbench/board/*`，读写接口在 `/workbench/api/v1/*`。
+- 验收深链是 `/workbench?task_id=...`，独立任务浏览在 `/tasks/{id}`。
+- 五列是 `Waiting`、`Running`、`Validating`、`Needs Action`、`Ended`。空列保留；`Ended` 超过 10 项时自动收起。
+- 任务和父任务详情顶部回答四个问题：谁在处理、在等什么、谁在等它、交付了什么。详情包含 run 证据时间线、尝试差异和用量。
+- 并发 `IssueConflict` / `409` 保留进行中的草稿，刷新最新授权修订和回执，提交前需要再次确认。
+- 整页洞察是只读的。界面支持英文和简体中文。
+
+自托管见 [工作台部署](../workbench-self-hosting.md)。
+
 单机和集群控制端的配置都支持 `"execution_board_enabled": true`。启用后，用现有个人凭据登录 `/workbench/board`。普通独立任务可以直接进入该入口。配置中的 `"execution_board_actions": true` 开启答复、恢复、停止、输入修订和规格预检的浏览器路由，各操作沿用原任务授权。关闭任一开关后发送现有配置重载信号 SIGHUP 即可应用。原协作工作台继续使用 `/workbench`。
 
 `ato serve` 和 `ato cluster serve` 默认从同一版本的 Go 二进制读取 Circle 静态包，两者都支持 `--base-path=/cluster`。预演自定义构建时，可通过 `--execution-board-dist=/path/to/release` 指定包含清单和全部资产的版本目录。覆盖目录的切换需要重新启动相应服务。 [灰度与回退](operator/go-release.md#执行工作台灰度与回退)

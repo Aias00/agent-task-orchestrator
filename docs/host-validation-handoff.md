@@ -1,5 +1,12 @@
 # Worker 交付与宿主验收
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/ato-lifecycle-dark.gif">
+  <img alt="ATO Task Lifecycle — Frozen Spec to Verified Delivery" src="assets/ato-lifecycle-light.gif">
+</picture>
+
+[Interactive HTML source](diagrams/ato-animated.html#lifecycle) · [Render the diagrams](diagrams/README.md)
+
 适用于本仓库的 Go 执行器及 v2.4.0 Python 兼容运行时的共同交付边界。Worker 在隔离工作树交付实现，并在其获准的环境里执行必要的验证。结构化结果的 `completed` 和空 `blocker` 表示实现交付。用 `summary` 记录实际运行的验证，用 `next_step` 记录尚待执行的宿主阶段。实现缺失时返回 `blocked`，需要人决定时返回 `needs_input`。
 
 执行宿主按冻结规范检查 guardrail、执行 command criteria，并在配置了 reviewer 时进行独立只读审阅。对每条命令核对 argv、工作树、运行环境和对当前产物的适用性。普通检查在原绑定节点执行。声明 loopback 需求的 worker 验收项可交给具备该能力的授权节点。父任务和最终验收沿用 DAG 的冻结 placement、依赖与产物授权。[CLI 与规范](cli-and-spec.md) · [父子任务合同](parent-child-tasks.md)

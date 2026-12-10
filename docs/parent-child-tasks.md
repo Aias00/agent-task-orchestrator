@@ -1,5 +1,16 @@
 # Parent and child tasks
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/ato-dag-cluster-dark.gif">
+  <img alt="Parent-child DAG: A and B can run in parallel. C depends only on A. Final acceptance verifies the integrated result of all three children." src="assets/ato-dag-cluster-light.gif">
+</picture>
+
+[Interactive HTML source](diagrams/ato-animated.html#dag-cluster) · [Render the diagrams](diagrams/README.md)
+
+Each child runs in its own worktree with checks and optional review. If a merge conflicts, integration pauses at `integration_conflict`. Once all children pass, `__final__` checks the integrated result. The same CLI, REST, and MCP operations inspect standalone tasks, parents, and children.
+
+Parent overviews include a permission-filtered bidirectional dependency index (`depends_on` and `depended_by`) plus `consumes` deliverable tracking. That index remains available after `failed`, `stopped`, and `completed`. In cluster mode, assign each child, the integration step, and final acceptance to configured execution nodes.
+
 Submit one task for the overall objective. When its spec includes `children`,
 ATO records a parent task and schedules the submitted child dependency graph.
 Each child gets its own worker, worktree, checks and configured review. The

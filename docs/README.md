@@ -25,6 +25,7 @@
 - [macOS guest 测试](macos-guest-test.md)
 - [DSH worker](dsh-worker.md)
 - [ACP reviewer](acpx-reviewer.md)
+- [Workers 与 reviewers](workers.md)
 
 ## 项目协作与工作台
 
@@ -51,3 +52,7 @@
 - [Run 环境](go/run-environment.md)
 - [父任务进度](go/parent-progress-and-validation.md)
 - [操作矩阵](go/operation-matrix.json)与[复验入口](go/operation-validation.md)
+
+## 开发
+
+- [开发与测试](development.md)

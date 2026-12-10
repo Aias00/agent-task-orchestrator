@@ -61,4 +61,4 @@ shell 可创建独立进程组。命令验收交给 ATO 的 acceptance checks。
 `reason.kind` 为 `completed`。ATO 校验完整 `final.text` 的 JSON。中间事件和原始
 stderr 不写入 ATO 日志，trace 保留校验通过的结果、固定错误码及有界诊断。重试和 resume 使用新
 会话，继承 ATO worktree、检查反馈和人工答复。任务完成仍取决于独立检查和配置的
-review。
+review。已在 macOS 上核对的 DSH 与 Codex 双向流程见 [Workers and reviewers](workers.md#verified-dsh-and-codex)。

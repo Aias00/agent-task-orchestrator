@@ -13,6 +13,19 @@ node dsh_intent.mjs --store "$intent_db" show "$request_id"
 
 Before putting a DSH controller into service, verify the worker cannot read a harmless sentinel beside its private intent store. Run the check with the deployed worker identity and sandbox. A controller on a separate device or OS account can provide this boundary.
 
+Controllers can use MCP for discovery, validate/submit, list/status/diff/trace/inbox, and STOP/resume. HTTP REST and CLI remain available for operators and scripts. New MCP/API tasks do not bind or wake native conversations. Verified Codex-origin completion notifications remain supported; AGY session notifications remain unsupported.
+
+## Task submission origins
+
+| Origin | How it works |
+| --- | --- |
+| Codex | Submit with `ato run` from a Codex session. The Observer can deliver completion notifications to a verified origin session. |
+| DeepSeek Harness (DSH) | Submit through ATO MCP using a dedicated controller profile (enable the `credentials` plugin for headless token resolution). Resume the DSH session to query evidence. |
+| AGY (Antigravity) | Prefix submission with `ATO_SUBMISSION_KIND=agy` and inspect progress via `ato status TASK_ID`. Session notifications are currently unsupported. |
+| Terminal or script | Use `ato run` and query by Task ID. Set `ATO_SUBMISSION_KIND=cursor` from a Cursor terminal to record the origin. |
+
+Worker and reviewer kinds are in [Workers and reviewers](workers.md).
+
 ## Qualification matrix
 
 | Layer | Evidence | What is not established |
