@@ -1,8 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
   <title>agent-task-orchestrator</title>
-  <rect width="32" height="32" rx="8" fill="#3A3494"/>
-  <path d="M16 11.6v5.2M16 16.8 9.2 21.4M16 16.8 22.8 21.4" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>
-  <circle cx="16" cy="9.5" r="3.7" fill="#fff"/>
-  <circle cx="9" cy="23.2" r="2.95" fill="#fff"/>
-  <circle cx="23" cy="23.2" r="2.95" fill="#fff"/>
+  <rect width="32" height="32" fill="#000"/>
+  <path fill="#fff" d="M16 8.27 20.96 11.13 16 14 11.04 11.13Z"/>
+  <path fill="#fff" d="M21.24 16.88 16.3 19.73 16.3 14.48 21.24 11.63Z"/>
+  <path fill="#fff" d="M10.76 16.88 15.7 19.73 15.7 14.48 10.76 11.63Z"/>
+  <path fill="#fff" d="M21.48 17.37 25.42 19.64 20.52 22.47 16.58 20.2Z"/>
+  <path fill="#fff" d="M25.6 21.29 20.86 24.03 20.86 22.69 25.6 19.95Z"/>
+  <path fill="#fff" d="M16.4 21.89 20.06 24.01 20.06 22.72 16.4 20.6Z"/>
+  <path fill="#fff" d="M10.52 17.37 15.42 20.2 11.48 22.47 6.58 19.64Z"/>
+  <path fill="#fff" d="M15.6 21.89 11.94 24.01 11.94 22.72 15.6 20.6Z"/>
+  <path fill="#fff" d="M6.4 21.29 11.14 24.03 11.14 22.69 6.4 19.95Z"/>
 </svg>

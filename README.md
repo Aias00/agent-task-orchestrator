@@ -1,4 +1,4 @@
-# <img src="docs/assets/logo.svg" width="40" height="40" alt=""> agent-task-orchestrator
+# <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg"><img src="docs/assets/logo.svg" width="40" height="40" alt=""></picture> agent-task-orchestrator
 
 agent-task-orchestrator is a lightweight, Go-native orchestrator for durable agent tasks in isolated workspaces. Software tasks run in isolated Git worktrees; ordinary local tasks can start with an objective and text materials ([ordinary workspaces guide](docs/go/task-workspaces.md)).
 
