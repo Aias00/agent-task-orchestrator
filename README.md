@@ -145,11 +145,11 @@ Verified bidirectional DSH ↔ Codex runs on macOS (DSH `0.2.2-rc.2`):
 
 ## Parent and child tasks (DAG execution)
 
-![Parent-Child DAG Orchestration and Optional Cluster Placement](docs/assets/ato-parent-dag-cluster.png)
+![Parent-child DAG: A and B can run in parallel. C depends only on A. Final acceptance verifies the integrated result of all three children.](docs/assets/ato-parent-dag-cluster.png)
 
-[Editable React Flow source](docs/diagrams/src/diagrams.jsx#L336) · [Render the diagrams](docs/diagrams/README.md)
+[Editable React Flow source](docs/diagrams/src/diagrams.jsx#L335) · [Render the diagrams](docs/diagrams/README.md)
 
-Submit a spec with `children` to run a bounded dependency graph in isolated worktrees. The parent owns the overall objective and final acceptance; the same CLI, REST, and MCP operations inspect standalone tasks, parents, and children.
+Each child runs in its own worktree with checks and optional review. If a merge conflicts, integration pauses at `integration_conflict`. Once all children pass, `__final__` checks the integrated result. The same CLI, REST, and MCP operations inspect standalone tasks, parents, and children.
 
 - Parent overviews include a permission-filtered **bidirectional dependency index** (`depends_on` and `depended_by`) plus `consumes` deliverable tracking, retained across `failed`, `stopped`, and `completed` outcomes for post-mortem inspection.
 - In cluster mode, assign each child, integration step, and final acceptance to configured execution nodes.
