@@ -23,20 +23,12 @@ When independent checks still fail after the allowed repair attempts, or fail du
 
 ## Installation
 
-**English · Send this to your agent:**
+**Send this to your agent**
 
 ```text
 Follow the instructions at https://github.com/Aias00/agent-task-orchestrator to install the latest stable release of ATO on this machine and set up the ato skill for your agent environment.
 Run `ato --version` to verify the installation and tell me the version.
 When I ask you to dispatch a task, submit it with `ato run`, give me the task ID, and use `ato status` to track and report the acceptance results.
-```
-
-**中文 · 直接把这段发给 agent：**
-
-```text
-请按 ATO 官方仓库 https://github.com/Aias00/agent-task-orchestrator 的说明，在本机安装最新稳定版 ATO，并为你使用的 agent 配好 ato skill。
-安装后运行 `ato --version` 验证，告诉我版本号。
-之后我让你派发任务时，用 `ato run` 提交，返回任务 ID，并用 `ato status` 跟进验收结果。
 ```
 
 ATO (`ato`) and its optional webhook listener (`ato-webhook`) are Go executables. Install Git, the Go toolchain declared in [go.mod](go.mod), and the provider CLI(s) for your workers.
