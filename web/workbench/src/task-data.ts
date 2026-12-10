@@ -3,6 +3,8 @@ import { BoardRequestError, type WorkbenchData } from './board-data.ts';
 import { currentIntervention, hasAnswerableQuestion, sameTask, type Card, type Dependency, type InterventionNotice, type Lane, type ProductBinding, type Target, type TemporalSort } from './board-model.ts';
 import { verificationForRun, type InputProgress, type PriceEstimate, type VerificationDisposition, type VerificationLedger } from './insights-data.ts';
 
+import { readStandaloneDelivery, type StandaloneDelivery } from './standalone-delivery.ts';
+
 interface RunRef {
    run_id: string;
    state?: string;
@@ -205,6 +207,7 @@ export interface TaskDetail {
    questions?: CurrentQuestion[];
    inputProgress?: InputProgress;
    verification?: VerificationDisposition;
+   delivery?: StandaloneDelivery;
    parentLane?: Lane;
    checkpoint?: { member: CheckpointMember; edges?: MemberDependencies; evidence: ObservationEvidence };
    statusEvidence?: ObservationEvidence;
@@ -360,13 +363,15 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
    const inspectRun = !preview && card.kind !== 'parent' && Boolean(selectedRun);
    const selectedCurrent = Boolean(selectedRun && selectedRun === run);
    const inspectQuestions = (!target.run_id || selectedCurrent) && hasAnswerableQuestion(card);
-   const [manifest, usage, check, timeline, questions, checkpoint] = await Promise.all([
+   const [manifest, usage, check, timeline, questions, checkpoint, delivery] = await Promise.all([
       inspectManifest ? optional(data.readTaskData<ManifestData>(target, '/evidence', { section: 'manifest' }, signal), 'handoffEvidence', unavailable) : undefined,
       inspectRun ? optional(readUsage(data, target, signal), 'tokenUsage', unavailable) : undefined,
       selectedCurrent ? optional(data.readTaskData<HostCheck>(target, '/evidence', { section: 'checks' }, signal), 'hostChecks', unavailable) : undefined,
       inspectRun && selectedRun ? optional(readTimeline(data, target, selectedRun, signal), 'trace', unavailable) : undefined,
       inspectQuestions ? optional(readQuestions(data, target, card, signal), 'questionDetails', unavailable) : undefined,
       member && !preview ? readCheckpoint(data, card, signal) : undefined,
+      !preview && card.kind === 'standalone' && card.root_task_id === card.task_id
+         ? readStandaloneDelivery(data, target, selectedRun, signal) : undefined,
    ]);
    const pins = (manifest && matchesCurrent(card, manifest.run_id, manifest.generation)) ? manifest : undefined;
    const receipt = pins?.registered_receipt;
@@ -387,7 +392,7 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
    return {
       card, selectedRun, runs: [...runs.values()], usage: selectedUsage?.runs?.find((row) => row.run_id === selectedRun),
       priceEstimate: selectedRun ? selectedUsage?.price_estimates?.[selectedRun] : undefined,
-      nextUsageCursor: usage?.next_cursor, timeline, checks, registeredReceipt, questions, checkpoint,
+      nextUsageCursor: usage?.next_cursor, timeline, checks, registeredReceipt, questions, checkpoint, delivery,
       statusEvidence: status.explanation?.evidence, unavailable,
       dependencies: handoffs(card.dependencies ?? [], [...card.waiting_for ?? [], ...card.reconciliation?.affected_dependencies ?? []],
          pins?.manifest?.dependencies ?? []),

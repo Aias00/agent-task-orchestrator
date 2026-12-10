@@ -208,7 +208,7 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
    }
 
    async function readTaskData<T extends { task_id?: string }>(
-      target: Target, path: '' | '/trace' | '/evidence' | '/inbox' | '/inputs',
+      target: Target, path: '' | '/trace' | '/evidence' | '/inbox' | '/inputs' | '/delivery-facts',
       query: Record<string, string>, signal: AbortSignal,
    ): Promise<T> {
       const params = new URLSearchParams({ ...query, ...childSelector(target) });

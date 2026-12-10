@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -148,6 +149,26 @@ func (r *Requests) TaskIngress(ctx context.Context, tasks []ports.TaskID, princi
 		return rows.Err()
 	})
 	return
+}
+
+// LatestCleanup returns only this principal's retained task-bound attempt. A
+// missing record is not evidence that cleanup succeeded (or even ran).
+func (r *Requests) LatestCleanup(ctx context.Context, task ports.TaskID, caller ports.Caller) (*ports.IngressAttempt, error) {
+	var attempt ports.IngressAttempt
+	err := r.read(ctx, func(tx *sql.Tx) error {
+		var err error
+		attempt, err = scanIngress(tx.QueryRowContext(ctx, "SELECT "+ingressFields+` FROM lifecycle_ingress
+			WHERE task=? AND operation=? AND principal=? AND principal<>'' AND authority=?
+			ORDER BY seq DESC LIMIT 1`, task, ports.OpCleanup, caller.Principal, caller.Authority))
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	if err != nil || attempt.ID == "" {
+		return nil, err
+	}
+	return &attempt, nil
 }
 
 var _ ports.IngressStore = (*Requests)(nil)

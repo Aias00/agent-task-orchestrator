@@ -157,7 +157,7 @@ func operationTable() []operation {
 			combine(mut, object{"commit": commitRule}), "task_id", "request_id", "commit"),
 		op(ports.OpEvidence, read, false, "Read authorized task evidence.",
 			combine(child, tracePage, timeline, reviewIDs, object{"section": choice("manifest", "history", "spec", "execution", "diff",
-				"reviews", "trace", "runtime", "usage", "incidents", "run_usage", "execution_timeline", "attempts", "verification_plan", "dependency_preview", "version_diff", "checks"),
+				"reviews", "trace", "runtime", "usage", "incidents", "run_usage", "execution_timeline", "standalone_delivery", "attempts", "verification_plan", "dependency_preview", "version_diff", "checks"),
 				"check_id": stringRule(1, 38, pattern(`check-[0-9a-f]{32}`)), "wait_seconds": intRule(0, ports.CheckWaitMaxSeconds),
 				"review_section": choice(reviewSections...), "stat": booleanRule, "check_history": booleanRule, "attempt": intRule(1, math.MaxInt32)}), "task_id"),
 	}

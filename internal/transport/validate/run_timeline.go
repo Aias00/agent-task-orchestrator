@@ -32,6 +32,18 @@ func normalizeTimeline(op ports.Operation, args map[string]any) error {
 			args["event_kinds"] = kinds
 		}
 	}
+	if op == ports.OpEvidence && args["section"] == string(ports.EvidenceDelivery) {
+		for k := range args {
+			if k != "section" && k != "task_id" && k != "run_id" {
+				return usage()
+			}
+		}
+		if run {
+			_, err := requireRun(args, "run_id")
+			return err
+		}
+		return nil
+	}
 	if op == ports.OpEvidence && args["section"] == "run_usage" && run {
 		if version || event || source || page || cursor {
 			return usage()

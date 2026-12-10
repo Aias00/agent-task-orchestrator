@@ -948,6 +948,17 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 	if req.Timeline != nil {
 		return q.timelineEvidence(ctx, c, binding, binding.ID, req)
 	}
+	if section == ports.EvidenceDelivery {
+		if binding.Kind != ports.StandaloneTask || binding.ID != req.Target.TaskID || req.Target.ChildTaskID != nil {
+			return ports.EvidenceView{}, contract.Error(ports.ErrNotFound, nil)
+		}
+		facts, err := q.Store.StandaloneDeliveryFacts(ctx, binding.ID, req.Run)
+		if err != nil {
+			return ports.EvidenceView{}, err
+		}
+		doc, err := contract.Encode(facts)
+		return ports.EvidenceView{Target: binding, Section: section, Document: doc}, err
+	}
 	if req.RunEnvironment != nil && parent != nil && child == nil {
 		return ports.EvidenceView{}, contract.Error(ports.ErrParentTaskControl, &binding.ID)
 	}

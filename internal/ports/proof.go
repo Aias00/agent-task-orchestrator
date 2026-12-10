@@ -148,6 +148,7 @@ type RunMeasurement[T int64 | float64] struct {
 }
 
 type RunCompareCheck struct {
+	RecordedAt  *float64
 	CriterionID string
 	State       string
 	Receipt     ProofRef
@@ -160,6 +161,10 @@ type RunCompareCriterion struct {
 }
 
 type RunCompareSide struct {
+	ProductSource    string
+	ProductEventID   *EventID
+	ProductAt        *float64
+	RetentionOnly    bool // Cleanup's retained HEAD is not a published task commit.
 	RunID           RunID
 	Kind            RunKind
 	State           string

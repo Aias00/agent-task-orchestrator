@@ -313,7 +313,7 @@ func checkSummaries(checks []ports.CheckReceipt) []map[string]any {
 			"criterion_id": c.Criterion,
 			"state":        c.State,
 			"receipt_id":   c.Proof.ReceiptID,
-		}
+			}
 		if c.Delegated != nil {
 			row["host_check_receipt_event_id"] = c.Delegated.ID
 		}
