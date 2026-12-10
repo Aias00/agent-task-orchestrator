@@ -14,9 +14,9 @@ When independent checks still fail after the allowed repair attempts, or fail du
 
 ## Architecture overview
 
-![Parent-child DAG: A and B can run in parallel. C depends only on A. Final acceptance verifies the integrated result of all three children.](docs/assets/ato-parent-child-dependencies.png)
+![ATO System Architecture](docs/assets/ato-architecture.png)
 
-[Editable React Flow source](docs/diagrams/src/diagrams.jsx#L335) · [Render the diagrams](docs/diagrams/README.md)
+[Editable React Flow source](docs/diagrams/src/diagrams.jsx#L167) · [Render the diagrams](docs/diagrams/README.md)
 
 ## Installation
 
@@ -144,6 +144,10 @@ Verified bidirectional DSH ↔ Codex runs on macOS (DSH `0.2.2-rc.2`):
 | Codex → DSH | Codex submitted a workspace-write task via CLI; DSH computed output from input data; ATO host checks independently recomputed and verified the result. |
 
 ## Parent and child tasks (DAG execution)
+
+![Parent-child DAG: A and B can run in parallel. C depends only on A. Final acceptance verifies the integrated result of all three children.](docs/assets/ato-parent-child-dependencies.png)
+
+[Editable React Flow source](docs/diagrams/src/diagrams.jsx#L335) · [Render the diagrams](docs/diagrams/README.md)
 
 Each child runs in its own worktree with checks and optional review. If a merge conflicts, integration pauses at `integration_conflict`. Once all children pass, `__final__` checks the integrated result. The same CLI, REST, and MCP operations inspect standalone tasks, parents, and children.
 
