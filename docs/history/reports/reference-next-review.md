@@ -2,7 +2,7 @@
 
 **REVIEW_ACCEPTED**
 
-复审对象为第 1 代集成提交 `86010ca6acf8d751de9916afcc794be37a3ab656`。当前工作树基线、集成提交与时间线整改产物 `63ad8dd8cd9cf2c9c89e27ac6a6358fbf44636c5` 的 Git tree 均为 `f3f33093af04b4da60a79903a51949dead27a384`。复用同树的本机公开入口、合成节点与独立负例结果，上一代发现的 SQLite 两种恢复顺序问题已复验关闭。本轮 worker 在 Linux 容器内实际通过同树的三项 PostgreSQL 检查，独立 Darwin 宿主也通过三项。本次验收覆盖四项能力的隔离复审范围。 [升级计划](https://github.com/Aias00/agent-task-orchestrator/blob/bf9bb704623c655814e430d8274da9eb89fec4bd/docs/reference-upgrade-plan.md) · [Go 交付说明](../delivery.md)
+复审对象为第 1 代集成提交 `86010ca6acf8d751de9916afcc794be37a3ab656`。当前工作树基线、集成提交与时间线整改产物 `63ad8dd8cd9cf2c9c89e27ac6a6358fbf44636c5` 的 Git tree 均为 `f3f33093af04b4da60a79903a51949dead27a384`。复用同树的本机公开入口、合成节点与独立负例结果，上一代发现的 SQLite 两种恢复顺序问题已复验关闭。本轮 worker 在 Linux 容器内实际通过同树的三项 PostgreSQL 检查，独立 Darwin 宿主也通过三项。本次验收覆盖四项能力的隔离复审范围。 [升级计划](https://github.com/Aias00/agent-task-orchestrator/blob/bf9bb704623c655814e430d8274da9eb89fec4bd/docs/reference-upgrade-plan.md) · [Go 交付说明](../../go/delivery.md)
 
 ## 公开入口与行为证据
 
@@ -25,7 +25,7 @@
 3. 以同一有权主体经 MCP `ato_evidence` 重放两个旧游标。两种顺序均返回空页、`resync_required=true`、`gap.reason=source_changed`，无生命周期、运行环境引用或可推进游标。先续读时来源可为空，新首屏出现后旧游标返回新来源，新游标仍可读到与备份一致的事件 ID 和类型。
 4. 独立探针分别翻转 nonce、密文和末尾认证标签中的一个字节位，并测试额外 Base64 补位。两种旧游标均得到 `USAGE`。同一游标在另一主体、任务或显式 run 下得到 `FORBIDDEN`。撤去仓库授权时得到 `NOT_FOUND`。在源文件缺失和重建后均检查拒绝行为。两个私有 sidecar 均核对为 32 字节的 `0600` 普通文件。
 
-恢复顺序可由 `TestRunTimeline/in_place_restore_with_key_rotation` 复现。独立探针以临时 Go overlay 在本代源码上跑三轮，另覆盖 checkpoint、REST 至 MCP 切换、分段篡改和仓库撤权。整改将来源标识密钥与游标认证密钥分开，在验证游标和调用范围后给有权旧游标返回恢复响应。升级沿用旧来源密钥认证已签发的游标，普通重启保持连续。存量单密钥安装需在首次恢复前先打开一个版本化页。 [恢复操作](../run-timeline.md) · [认证与来源读路径](../../../internal/storage/sqlite/run_timeline.go#L83) · [密钥安装](../../../internal/storage/sqlite/run_timeline_cursor.go#L108)
+恢复顺序可由 `TestRunTimeline/in_place_restore_with_key_rotation` 复现。独立探针以临时 Go overlay 在本代源码上跑三轮，另覆盖 checkpoint、REST 至 MCP 切换、分段篡改和仓库撤权。整改将来源标识密钥与游标认证密钥分开，在验证游标和调用范围后给有权旧游标返回恢复响应。升级沿用旧来源密钥认证已签发的游标，普通重启保持连续。存量单密钥安装需在首次恢复前先打开一个版本化页。 [恢复操作](../../go/run-timeline.md) · [认证与来源读路径](../../../internal/storage/sqlite/run_timeline.go#L83) · [密钥安装](../../../internal/storage/sqlite/run_timeline_cursor.go#L108)
 
 用临时 overlay 将两个时间线实现文件置为 `777957b` 版本，另构建旧 CLI。旧 CLI 实际签发游标且只生成来源密钥。本代 CLI 第一次读该游标时保持原来源和水位，补建认证密钥。此后移除来源密钥，由本代 CLI 先打开新首屏，旧 CLI 签发的游标仍得到 `source_changed`。
 
@@ -66,4 +66,4 @@ python3.12 scripts/run_tests.py
 
 本轮 worker 在 APFS 的私有临时目录重跑 `python3.12 scripts/run_tests.py`，412 项均通过，退出码为 0。Git 启动器仍报告 `xcrun` 缓存写入被沙箱拒绝。上一代在外置 HFS+ 上失败的时间戳敏感用例 `test_patch_chunks_reuse_verified_file_and_detect_replacement` 本代在 APFS 通过。 [Python 夹具](../../../tests/test_stage0_batch3_cluster_workflows.py#L293)
 
-合成 Codex app-server 和 DSH 包装器覆盖启动配置、协议采样和清理证据的绑定。Codex socket 和 Basic Memory 字段观测实际传入的启动参数及识别到的配置项。真实 provider、真实跨设备网络、生产执行器的 Linux 沙箱约束、既有 owner 退场及发行切换仍待实机和用户最终人工验收。 [执行环境契约](../run-environment.md) · [交付边界](../delivery.md)
+合成 Codex app-server 和 DSH 包装器覆盖启动配置、协议采样和清理证据的绑定。Codex socket 和 Basic Memory 字段观测实际传入的启动参数及识别到的配置项。真实 provider、真实跨设备网络、生产执行器的 Linux 沙箱约束、既有 owner 退场及发行切换仍待实机和用户最终人工验收。 [执行环境契约](../../go/run-environment.md) · [交付边界](../../go/delivery.md)

@@ -1,6 +1,6 @@
 # Parent task implementation
 
-Historical design or implementation record. The current execution contract is described in the [Observer execution policy](observer-execution-policy.md).
+Historical design or implementation record. The current execution contract is described in the [Observer execution policy](../../observer-execution-policy.md).
 
 Task `task-9ce976cbffd04dc99517a056b6c34da5` starts at checkpoint
 `126f85ac30dd19673e348d096524c86c95bd681b`, based on main

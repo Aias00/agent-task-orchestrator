@@ -1,6 +1,6 @@
 # 联合审阅实现报告
 
-Historical design or implementation record. The current execution contract is described in the [Observer execution policy](observer-execution-policy.md).
+Historical design or implementation record. The current execution contract is described in the [Observer execution policy](../../observer-execution-policy.md).
 
 2026-11-28，任务 `task-82fb630a7bd04986ae60065ff6931da0`。
 **实现及隔离离线验证已完成；真实 reviewer 资格、现场数据库升级及部署未验证。**

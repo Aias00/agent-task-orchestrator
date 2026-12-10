@@ -6,7 +6,7 @@
 | 工作树 HEAD | `e32696258d2f22f3b6786440809a0a6abe4d0bd4`（generation 2，input revision 12） |
 | 源码对照 | Python v2.4.0 `7e9e1f8`；计划 `d7b71a2` |
 | 方法 | 只读源码、契约文档、`operation-matrix.json`、lane 报告与固定辅助产物；**未**编译、测试、构建、vet、发行脚本或真实 provider/DB |
-| 完整报告 | [reports/audit.md](reports/audit.md) |
+| 完整报告 | [reports/audit.md](../reports/audit.md) |
 
 ## 审查结论（非批准）
 
@@ -25,7 +25,7 @@
 
 ## 预审（PRE）处置核对
 
-integration 对 PRE-001–015 的处置表已对照当前源码重核：PRE-001/002 **已修**（`cluster/queries.go::mergeNodeStatus` 在 run/generation 绑定时合并 inputs/handoff/checks）；PRE-005/013 **已收紧**（`postgres/capability.go::CheckNodeProtocol` 要求 `protocol==2`，`protocol:0` 拒绝）；PRE-007 父异常 **部分落地**（`parent_notice.go` + `observer/sample.go::SampleParentException`）；PRE-011 **观察确认**（历史 trace 保留，脱敏收敛）。PRE-006 集群 Recheck 等硬拒绝仍为**有意的范围差异**，closure 须在 matrix 中明示。详情见 [reports/audit.md](reports/audit.md) §预审处置。
+integration 对 PRE-001–015 的处置表已对照当前源码重核：PRE-001/002 **已修**（`cluster/queries.go::mergeNodeStatus` 在 run/generation 绑定时合并 inputs/handoff/checks）；PRE-005/013 **已收紧**（`postgres/capability.go::CheckNodeProtocol` 要求 `protocol==2`，`protocol:0` 拒绝）；PRE-007 父异常 **部分落地**（`parent_notice.go` + `observer/sample.go::SampleParentException`）；PRE-011 **观察确认**（历史 trace 保留，脱敏收敛）。PRE-006 集群 Recheck 等硬拒绝仍为**有意的范围差异**，closure 须在 matrix 中明示。详情见 [reports/audit.md](../reports/audit.md) §预审处置。
 
 ## 12 个工作包静态归类
 

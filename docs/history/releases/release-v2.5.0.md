@@ -13,4 +13,4 @@ curl -fsSL https://raw.githubusercontent.com/Aias00/agent-task-orchestrator/v2.5
 - 服务端和节点统一使用 Go Node v2；旧 Python 运行时和 Node v1 入口已经移除。已有集群升级需按运行手册协调 controller、scheduler 和各执行节点的版本。
 - 已安装实例通过旧 CLI 检查活动任务、排空并停服务后再切换版本。已有 worker 仍在工作时，安装器报告忙碌，待完成后可以重试。版本目录、数据库迁移和生产服务部署分别操作。
 
-[安装、服务范围与恢复步骤](../packaging/go/README.md) · [升级和集群维护](go/operator/go-release.md)
+[安装、服务范围与恢复步骤](../../../packaging/go/README.md) · [升级和集群维护](../../go/operator/go-release.md)

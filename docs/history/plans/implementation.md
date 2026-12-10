@@ -11,7 +11,7 @@
 | Observer | 按角色装配跨进程 `observer.json` 和 PID/birth 核验、原子任务/run/revision 读取、Watchdog 写入 CAS、投递 Begin 当前告警扫描、历史通知状态与 ACP 身份读取。通知目标检查连接本机 Codex thread 索引和 rollout header。已导入公开 Watchdog 指标及历史兼容夹具。Watchdog 失败去重区分不可投递、可投递与 unknown，当前有本机 run 的父成员阻塞、人工问题及当前手工验收由父 origin 投递。入队及发送前核对 parent/child/generation/run/revision/STOP，unknown 保留。父级预启动异常缺本机 run 时由父权威持久化投递意图，交所属 Observer 或指定集群控制器。 |
 | 迁移与发行 | `system initialize/migrate/rollback`、`system drain-legacy`、`system notification-schema` 与集群 init/migrate、PG schema 5 同版本回退预检源码。独立 `ato-go` 二进制继续使用自己的绝对路径启动子角色。发行脚本从固定 Git 树取源码，以 `host.Version` 注入版本，随包包含 Linux AppArmor assets。 |
 
-[操作矩阵](operation-matrix.json)登记 126 个基线操作及 Go 新增待办、决定回执和任务投影。查看[操作矩阵复验](operation-validation.md)和[集成报告](reports/integration.md)获取当前入口与夹具。[场景索引](../../testdata/compat/integration/scenarios.json)把 C01–C18 映射到 Go 测试函数和仍需核验的端到端条件。历史静态审查以各报告标明的基线为准。[交付边界](delivery.md)
+[操作矩阵](../../go/operation-matrix.json)登记 126 个基线操作及 Go 新增待办、决定回执和任务投影。查看[操作矩阵复验](../../go/operation-validation.md)和[集成报告](../reports/integration.md)获取当前入口与夹具。[场景索引](../../../testdata/compat/integration/scenarios.json)把 C01–C18 映射到 Go 测试函数和仍需核验的端到端条件。历史静态审查以各报告标明的基线为准。[交付边界](../../go/delivery.md)
 
 UP-01、UP-03、UP-07A、UP-08A 的 Go 路径分别在 presentation/task、runtime/storage、verification/check sources、cluster/capabilities。UP-02 的基本分页及 UP-04 的入口防线沿原合同迁入，历史数据与行为等价待授权验证。UP-07A 只展示适用性和证据来源，独立宿主检查继续执行。
 
@@ -32,4 +32,4 @@ UP-01、UP-03、UP-07A、UP-08A 的 Go 路径分别在 presentation/task、runti
 
 任务 SQLite 保存冻结规范、运行、输入、检查和审阅。本机请求库负责提交重放，本机父库持有成员代次、依赖、STOP 和产物授权。集群由 PostgreSQL 持有图、租约和节点绑定，节点 journal 负责原命令及效果对账。Git 确立对象与 ref，发布授权仍由当前运行及检查证据决定。跨节点状态汇合会检查授权、run、代次及来源，成员读取具有各自观测时间。
 
-本机父调度由 `system parent-scheduler` 驱动，和 API、Observer 分别托管。迁移验收须观察实际父队列是否推进。每个本机父 tick 顺序处理已取得 lease 的父任务，慢 Git 或磁盘操作会推迟同一轮其他任务。核对积压时，分别观察父调度器、成员 IO 与执行节点状态。[升级与回滚](operator/go-release.md) · [本机调度循环](../../internal/parent/local_driver.go)
+本机父调度由 `system parent-scheduler` 驱动，和 API、Observer 分别托管。迁移验收须观察实际父队列是否推进。每个本机父 tick 顺序处理已取得 lease 的父任务，慢 Git 或磁盘操作会推迟同一轮其他任务。核对积压时，分别观察父调度器、成员 IO 与执行节点状态。[升级与回滚](../../go/operator/go-release.md) · [本机调度循环](../../../internal/parent/local_driver.go)

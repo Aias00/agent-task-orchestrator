@@ -1,6 +1,6 @@
 # ATO 业务逻辑瘦身实施报告
 
-Historical design or implementation record. The current execution contract is described in the [Observer execution policy](observer-execution-policy.md).
+Historical design or implementation record. The current execution contract is described in the [Observer execution policy](../../observer-execution-policy.md).
 
 基线为 `9abd60cb58115c05e51e1400858ce8cd96c82d3f`。本轮完成源码重构和隔离回归测试源码，运行验证待用户通知。已核对近期的任务预检与结算、adapter 沙箱与审阅证据、集群 fencing 与父任务控制加固（`1a630e9`、`d8c047a`、`cb189f4`）。[历史瘦身报告](code-slimming.md)继续对应其原始基线。
 

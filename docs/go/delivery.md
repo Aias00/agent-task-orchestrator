@@ -10,7 +10,7 @@
 | M1 父、子和 final | `ParentCommands → parent.Engine → LocalBackend` 使用冻结 placement、统一成员端口、manifest 准入和独立宿主检查。旧 Python 子记录经独立父权威、代次、冻结 spec、仓库、分支、base、依赖产物与执行状态核对后可重新准入。新收据和新 run 同事务落盘，保留历史与原有 STOP、输入 revision 和 Git CAS。 |
 | M1 集群与执行节点 | 控制器、PG 权威、scheduler、Node v2 RPC、节点 SQLite journal 和本机 executor 已装配。标准入口只挂载 `/node/v2/rpc`。调度要求绑定实例明确上报 v2。旧父工作流仍保留冻结 capability 记录，当前节点 v2 心跳满足条件后可取得租约。存量节点 journal 继续识别此前 run、保留回执和未决 reservation。本机账本缺行或效果不确定时保留原围栏，禁止重发。旧 bundle 及 artifact cache 仍按受权目标、绑定、内容摘要和 Git 证据读取。 |
 | M1 Observer 与恢复 | 原子 Observer 状态发布，PID/birth、Watchdog 采样和写入 CAS、授权目标队列路由、历史告警状态以及持久 unknown。相同投递 ID 的未知效果需要对账。 |
-| R1/R2/R3 | ACP 从原生 launch 读取 ID，持久记录后用围栏发 ACK。审阅检查宿主 Product 和 revision。历史 returncode 与 RawDiagnostic 在 proof 读写路径保留。检查派发和父启动分别绑定冻结证据、owner/epoch 与 placement。固定 [R2](reports/interface-r2.md)、[R3](reports/interface-r3.md) 和 [R2 夹具](../../testdata/compat/interface-r2/cases.json) 已纳入。 |
+| R1/R2/R3 | ACP 从原生 launch 读取 ID，持久记录后用围栏发 ACK。审阅检查宿主 Product 和 revision。历史 returncode 与 RawDiagnostic 在 proof 读写路径保留。检查派发和父启动分别绑定冻结证据、owner/epoch 与 placement。固定 [R2](../history/reports/interface-r2.md)、[R3](../history/reports/interface-r3.md) 和 [R2 夹具](../../testdata/compat/interface-r2/cases.json) 已纳入。 |
 | UP-01 | `task/rules.go` 和 `presentation/progress.go` 统一解释原因、动作、依赖及见证。 |
 | UP-02 | 授权 run 时间线支持固定水位续读、精确事件查询、断连缺口与同一 run 的执行环境引用。[Run timeline](run-timeline.md) |
 | UP-03 | 输入在 SQLite/PG 持久化，运行材料、完整 argv、revision、handoff 和只读执行证据相连。节点执行证据复核 checkpoint 代次和 run。 |
@@ -55,6 +55,6 @@ CLI 使用 `ato cluster <command> --config FILE --task-id TASK --request-id KEY`
 | UP-10 | 外部知识与 skills 继续由外部系统持有。候选提取、审核和同步需独立契约与来源验收。 |
 | UP-11B | 按需接入外部资源管理，定义所有权、终止和恢复契约。 |
 | UP-12 | 如有需求通过外部触发入口接入，先约定幂等键及停止语义，再验证重复触发。 |
-| OGO-01–07 | 后续清单涵盖结构化阻塞、修复、图版本和失效、复用与可见性、精细依赖、在线并发调整和受控图修订。现有调度器已经按冻结 `depends_on` 就绪调度。规划波次全连接仍限制并行机会，本轮没有改变活跃任务图或 `max_parallel`。[固定清单](orchestration-repair-backlog.md) |
+| OGO-01–07 | 后续清单涵盖结构化阻塞、修复、图版本和失效、复用与可见性、精细依赖、在线并发调整和受控图修订。现有调度器已经按冻结 `depends_on` 就绪调度。规划波次全连接仍限制并行机会，本轮没有改变活跃任务图或 `max_parallel`。[固定清单](../history/plans/orchestration-repair-backlog.md) |
 
-[审查处置](audit-resolution.md) · [closure 记录](reports/closure.md)
+[审查处置](../history/audits/audit-resolution.md) · [closure 记录](../history/reports/closure.md)

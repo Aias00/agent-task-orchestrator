@@ -1,6 +1,6 @@
 # 分布式主控与多 worker 合并验证
 
-**Historical record.** The separate workflow commands, routes, tools and IDs shown here have been retired. Use the [current parent task contract](parent-child-tasks.md). Results below apply to the revisions recorded here.
+**Historical record.** The separate workflow commands, routes, tools and IDs shown here have been retired. Use the [current parent task contract](../../parent-child-tasks.md). Results below apply to the revisions recorded here.
 
 后续实现：跨设备 workflow 已另行补充代码与隔离测试源码，见 [实现交付报告](cross-device-workflow-implementation.md)。该后续改造尚未运行测试；本文既有验证结果不覆盖它。
 

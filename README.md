@@ -45,7 +45,7 @@ curl -fsSL https://raw.githubusercontent.com/Aias00/agent-task-orchestrator/v2.7
   | ATO_INSTALL_REF=refs/tags/v2.7.1 sh
 ```
 
-During upgrades, the installer checks for active work and loaded launchers (including macOS LaunchAgent aliases, login items, and shell wrappers), drains and unloads selected services, switches binaries, and restores the prior service state. See [v2.7.1 release notes](docs/release-v2.7.1.md) and the [Go release, upgrade & rollback guide](docs/go/operator/go-release.md).
+During upgrades, the installer checks for active work and loaded launchers (including macOS LaunchAgent aliases, login items, and shell wrappers), drains and unloads selected services, switches binaries, and restores the prior service state. See [v2.7.1 release notes](docs/history/releases/release-v2.7.1.md) and the [Go release, upgrade & rollback guide](docs/go/operator/go-release.md).
 
 ## Quick start (CLI & Execution Workbench)
 
@@ -154,7 +154,7 @@ Submit a spec with `children` to run a bounded dependency graph in isolated work
 - Parent overviews include a permission-filtered **bidirectional dependency index** (`depends_on` and `depended_by`) plus `consumes` deliverable tracking, retained across `failed`, `stopped`, and `completed` outcomes for post-mortem inspection.
 - In cluster mode, assign each child, integration step, and final acceptance to configured execution nodes.
 
-See the [parent-child task contract](docs/parent-child-tasks.md), [local parent example](examples/parent-task.json), [two-node cluster example](examples/cluster/parent-task-two-devices.json), and [implementation report](docs/parent-child-tasks-implementation.md).
+See the [parent-child task contract](docs/parent-child-tasks.md), [local parent example](examples/parent-task.json), [two-node cluster example](examples/cluster/parent-task-two-devices.json), and [implementation report](docs/history/records/parent-child-tasks-implementation.md).
 
 ## Task collaboration and external delivery boundary
 
@@ -178,7 +178,7 @@ ato mcp --stdio --config /path/to/server.json
 
 Default loopback addresses: `127.0.0.1:8787` (`ato serve`), `127.0.0.1:8788` (`ato cluster serve`), and `127.0.0.1:8799` (`ato node serve`). All three also support `--uds` behind [one colocated loopback Apache HTTP listener](docs/colocated-http.md).
 
-HTTP endpoints require bearer authentication (with human answers separated from bot control tokens). See [MCP/API deployment and usage](docs/mcp-api.md), the [safe host configuration example](docs/server-config.example.json), [isolated API/MCP validation](docs/mcp-api-validation.md), and [controller regression report](docs/mcp-controller-validation.md).
+HTTP endpoints require bearer authentication (with human answers separated from bot control tokens). See [MCP/API deployment and usage](docs/mcp-api.md), the [safe host configuration example](docs/server-config.example.json), [isolated API/MCP validation](docs/history/records/mcp-api-validation.md), and [controller regression report](docs/history/records/mcp-controller-validation.md).
 
 The separate `ato-webhook` binary integrates Feishu commands, status replies, and input acknowledgments ([Feishu webhook operator guide](docs/feishu-webhook.md)).
 
@@ -190,7 +190,7 @@ Local mode uses SQLite. Cluster mode adds a shared PostgreSQL authority, indepen
 - `ato cluster submit --node NODE --repo ALIAS --spec FILE --request-id KEY --config FILE` requires a full fixed base commit.
 - PostgreSQL v5–v8 schema migrations enforce explicit drain and quiescence before applying DDL.
 
-See [distributed control implementation and limitations](docs/distributed-control-implementation.md), [cluster deployment templates](examples/cluster/README.md), and the [combined validation report](docs/combined-validation.md).
+See [distributed control implementation and limitations](docs/history/records/distributed-control-implementation.md), [cluster deployment templates](examples/cluster/README.md), and the [combined validation report](docs/history/records/combined-validation.md).
 
 ## Runtime reliability
 
@@ -258,4 +258,4 @@ See the full [documentation index](docs/README.md) for Go operator runbooks, pro
 - [Per-Project Collaboration Locking](https://github.com/Aias00/agent-task-orchestrator/blob/bf9bb704623c655814e430d8274da9eb89fec4bd/docs/collaboration-locking.md) — project-scoped PostgreSQL advisory write locks and multi-project lock ordering
 - [HTTP Observability](docs/observability.md) — authenticated Prometheus `/metrics` exposition and structured access logging
 - [MCP Controller Migration](docs/mcp-controller.md) — distributable client examples and qualification boundaries
-- [Release Notes (`v2.7.1`)](docs/release-v2.7.1.md) · [(`v2.7.0`)](docs/release-v2.7.0.md) · [(`v2.6.3`)](docs/release-v2.6.3.md) · [(`v2.6.2`)](docs/release-v2.6.2.md)
+- [Release Notes (`v2.7.1`)](docs/history/releases/release-v2.7.1.md) · [(`v2.7.0`)](docs/history/releases/release-v2.7.0.md) · [(`v2.6.3`)](docs/history/releases/release-v2.6.3.md) · [(`v2.6.2`)](docs/history/releases/release-v2.6.2.md)

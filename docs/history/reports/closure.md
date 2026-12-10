@@ -1,6 +1,6 @@
 # closure 静态交付报告
 
-任务 `task-e37f651c58845856b09bd4af6b73e29c`，generation 2 / attempt 1。源码输入 `ea6c364`，Python 基线 `7e9e1f8`，计划基线 `d7b71a2`。输入 revision 4 先按固定 WIP `24c104a557c7320678ac0b428dd0231037789d90` 保全 23 个文件，再做增量修订。Cursor 审查原文保留。逐条证据见 [审查处置](../audit-resolution.md)，总体范围和后置包见 [交付说明](../delivery.md)。
+任务 `task-e37f651c58845856b09bd4af6b73e29c`，generation 2 / attempt 1。源码输入 `ea6c364`，Python 基线 `7e9e1f8`，计划基线 `d7b71a2`。输入 revision 4 先按固定 WIP `24c104a557c7320678ac0b428dd0231037789d90` 保全 23 个文件，再做增量修订。Cursor 审查原文保留。逐条证据见 [审查处置](../audits/audit-resolution.md)，总体范围和后置包见 [交付说明](../../go/delivery.md)。
 
 ## 根因、文件与接口
 

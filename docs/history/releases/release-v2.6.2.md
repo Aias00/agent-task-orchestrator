@@ -14,4 +14,4 @@ curl -fsSL https://raw.githubusercontent.com/Aias00/agent-task-orchestrator/v2.6
   | ATO_INSTALL_REF=refs/tags/v2.6.2 sh
 ```
 
-已有服务的排空、切换与回滚步骤见[运维手册](go/operator/go-release.md)。
+已有服务的排空、切换与回滚步骤见[运维手册](../../go/operator/go-release.md)。

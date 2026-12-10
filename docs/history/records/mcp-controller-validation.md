@@ -14,7 +14,7 @@ Controller behavior is implemented in the distributed skill/references/templates
 existing runtime transports, Worker/Reviewer adapters, retries, environment
 scrubbing, notification machinery and PID-safe cleanup were not changed. Installer
 and wheel manifests now ship the complete bundle. The qualification matrix and
-future client migration steps are in [mcp-controller.md](mcp-controller.md).
+future client migration steps are in [mcp-controller.md](../../mcp-controller.md).
 
 Four new core cases check call examples against real service validation, bot-only
 stdio and separate HTTP principals, client template parsing/secret references,

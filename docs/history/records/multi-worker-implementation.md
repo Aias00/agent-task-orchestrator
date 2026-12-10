@@ -1,8 +1,8 @@
 # 多 worker 编排首版实现报告
 
-Historical design or implementation record. The current execution contract is described in the [Observer execution policy](observer-execution-policy.md).
+Historical design or implementation record. The current execution contract is described in the [Observer execution policy](../../observer-execution-policy.md).
 
-**Historical record.** The separate workflow commands, routes, tools and IDs shown here have been retired. Use the [current parent task contract](parent-child-tasks.md). Results below apply to the revisions recorded here.
+**Historical record.** The separate workflow commands, routes, tools and IDs shown here have been retired. Use the [current parent task contract](../../parent-child-tasks.md). Results below apply to the revisions recorded here.
 
 后续实现：跨设备 workflow 已另行补充代码与隔离测试源码，见 [实现交付报告](cross-device-workflow-implementation.md)。该后续改造尚未运行测试；本文既有验证结果不覆盖它。
 
@@ -127,7 +127,7 @@ ato workflow accept WORKFLOW_ID --node-id __final__ --product-id PRODUCT_ID --ev
 
 每次读取/控制检查仓库 alias/root/key 和 workflow owner；不同控制主体不能通过猜 workflow/child task ID 读到内容。repo 范围内单独配置的 human 主体可验收/答复，control 不能替代 human。普通 task 的 status/diff/reviews/inbox/answer 同样检查 child membership。出参使用现有路径/凭据脱敏，worker/driver 环境去掉服务凭据和控制会话标识。
 
-[控制器调用示例](../skills/ato/templates/controller-calls.example.json) 包含全部 workflow 操作。不要把 reviewer members 数误作 worker 并发数。
+[控制器调用示例](../../../skills/ato/templates/controller-calls.example.json) 包含全部 workflow 操作。不要把 reviewer members 数误作 worker 并发数。
 
 ## 静态审查与待执行验证
 

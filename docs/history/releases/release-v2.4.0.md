@@ -29,7 +29,7 @@
 
 回滚需要同样的 drain 与停止写入窗口，再用新版执行 `ato system notification-schema --mode rollback`。保留发送证据和 unknown，回到旧代码后继续关闭通知发送直到完成对账。不要仅恢复旧备份后启用发送。
 
-详见 [实现、迁移与回滚说明](confirmed-fixes-implementation.md)。本次 GitHub 发布不执行本地或远端服务部署，也不操作真实任务数据库。
+详见 [实现、迁移与回滚说明](../records/confirmed-fixes-implementation.md)。本次 GitHub 发布不执行本地或远端服务部署，也不操作真实任务数据库。
 
 ## 验证状态
 

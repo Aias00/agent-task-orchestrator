@@ -11,4 +11,4 @@ curl -fsSL https://raw.githubusercontent.com/Aias00/agent-task-orchestrator/v2.6
   | ATO_INSTALL_REF=refs/tags/v2.6.3 sh
 ```
 
-发行包支持 Apple Silicon macOS、Linux amd64 和 Linux arm64。升级与回滚见[运维手册](go/operator/go-release.md)。
+发行包支持 Apple Silicon macOS、Linux amd64 和 Linux arm64。升级与回滚见[运维手册](../../go/operator/go-release.md)。
