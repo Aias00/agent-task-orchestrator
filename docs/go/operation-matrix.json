@@ -38,8 +38,8 @@
       },
       "binding": "runtime identity, drain, pending runs/commands",
       "go_source": [
-        "internal/transport/host/local_queries.go",
-        "internal/cluster/queries.go"
+        "internal/transport/host/local_query_runtime.go",
+        "internal/cluster/query_inventory.go"
       ]
     },
     {
@@ -119,7 +119,7 @@
       "binding": "principal repo aliases or per-node grants",
       "go_source": [
         "internal/transport/host/local_queries.go",
-        "internal/cluster/queries.go"
+        "internal/cluster/query_inventory.go"
       ]
     },
     {
@@ -246,8 +246,8 @@
       },
       "binding": "authorized standalone/parent/child inventory",
       "go_source": [
-        "internal/transport/host/local_queries.go",
-        "internal/cluster/queries.go"
+        "internal/transport/host/local_query_list.go",
+        "internal/cluster/query_list.go"
       ]
     },
     {
@@ -291,7 +291,7 @@
       },
       "binding": "parent or child/final and optional check history; cluster command page",
       "go_source": [
-        "internal/transport/host/local_queries.go",
+        "internal/transport/host/local_query_status.go",
         "internal/cluster/queries.go",
         "internal/presentation/status.go",
         "internal/storage/sqlite/status_history.go",
@@ -377,8 +377,8 @@
       },
       "binding": "standalone or selected/default final; bounded and redacted",
       "go_source": [
-        "internal/transport/host/local_queries.go",
-        "internal/cluster/queries.go"
+        "internal/transport/host/local_query_evidence.go",
+        "internal/cluster/query_node_evidence.go"
       ]
     },
     {
@@ -418,8 +418,8 @@
       },
       "binding": "legacy/panel/cross-review evidence, per-section paging",
       "go_source": [
-        "internal/transport/host/local_queries.go",
-        "internal/cluster/queries.go"
+        "internal/transport/host/local_query_evidence.go",
+        "internal/cluster/query_node_evidence.go"
       ]
     },
     {
@@ -463,8 +463,8 @@
       },
       "binding": "latest 200 by default or task-scoped ID lower bound and next_cursor",
       "go_source": [
-        "internal/transport/host/local_queries.go",
-        "internal/cluster/queries.go",
+        "internal/transport/host/local_query_evidence.go",
+        "internal/cluster/query_node_evidence.go",
         "internal/presentation/surfaces.go"
       ]
     },
@@ -674,8 +674,8 @@
       },
       "binding": "ordered per-task input revision offset",
       "go_source": [
-        "internal/transport/host/local_queries.go",
-        "internal/cluster/queries.go"
+        "internal/transport/host/local_query_inbox.go",
+        "internal/cluster/query_inbox.go"
       ]
     },
     {
@@ -718,8 +718,8 @@
       },
       "binding": "parent-only consumer cursor; pull",
       "go_source": [
-        "internal/transport/host/local_queries.go",
-        "internal/cluster/queries.go"
+        "internal/transport/host/local_query_inbox.go",
+        "internal/cluster/query_inbox.go"
       ]
     },
     {
@@ -804,8 +804,8 @@
       },
       "binding": "Default 100. Approved task/member on network requests. Trusted local CLI can omit task ID. Open local questions exclude mirrored and legacy workflow members before counting and paging.",
       "go_source": [
-        "internal/transport/host/local_queries.go",
-        "internal/cluster/queries.go",
+        "internal/transport/host/local_query_inbox.go",
+        "internal/cluster/query_inbox.go",
         "internal/presentation/surfaces.go",
         "internal/transport/gateway/call.go",
         "internal/transport/validate/validate.go",
@@ -1097,8 +1097,8 @@
       },
       "binding": "manifest/history/spec/execution/diff/reviews/trace/runtime/usage/incidents",
       "go_source": [
-        "internal/transport/host/local_queries.go",
-        "internal/cluster/queries.go",
+        "internal/transport/host/local_query_evidence.go",
+        "internal/cluster/query_evidence.go",
         "internal/presentation/member_evidence.go"
       ],
       "remaining": "Member execution evidence must match the already-authorized parent checkpoint run and generation. Historical patch, review and runtime projections still require parity checks."
@@ -1139,8 +1139,8 @@
       },
       "binding": "cluster grants, own heartbeat/capacity/adapter witness",
       "go_source": [
-        "internal/transport/host/local_queries.go",
-        "internal/cluster/queries.go"
+        "internal/transport/host/local_query_runtime.go",
+        "internal/cluster/query_inventory.go"
       ]
     },
     {
@@ -1178,8 +1178,8 @@
       },
       "binding": "idle cluster standalone export; materializes cache under read scope",
       "go_source": [
-        "internal/transport/host/local_queries.go",
-        "internal/cluster/queries.go"
+        "internal/transport/host/local_query_evidence.go",
+        "internal/cluster/query_node_evidence.go"
       ]
     },
     {
@@ -1217,8 +1217,8 @@
       },
       "binding": "task-bound digest, offset, patch and chunk integrity",
       "go_source": [
-        "internal/transport/host/local_queries.go",
-        "internal/cluster/queries.go"
+        "internal/transport/host/local_query_evidence.go",
+        "internal/cluster/query_node_evidence.go"
       ]
     },
     {
@@ -3372,6 +3372,7 @@
       },
       "binding": "task revision, run STOP and PID/birth ownership",
       "go_source": [
+        "internal/storage/sqlite/run_preparation.go",
         "internal/storage/sqlite/runs.go",
         "internal/runtime/launch.go",
         "internal/transport/host/executor.go"
@@ -3711,7 +3712,7 @@
       },
       "binding": "run/product/current input/STOP and outbox",
       "go_source": [
-        "internal/storage/sqlite/runs.go",
+        "internal/storage/sqlite/run_settlement.go",
         "internal/runtime/launch.go",
         "internal/transport/host/executor.go"
       ]
