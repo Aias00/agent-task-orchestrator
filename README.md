@@ -6,12 +6,11 @@ One Task ID tracks the frozen task spec, execution runs, independent host accept
 
 When independent checks still fail after the allowed repair attempts, or fail during a recheck, the task settles as `blocked` with `reason="CHECKS_FAILED"` while retaining the product and check receipts so operators can inspect the failure and recheck after fixing it.
 
-## Highlights (`v2.7.0`)
+## Highlights (`v2.7.1`)
 
-- **Single Packaged React Execution Workbench (`/workbench/board/*`)**: Retired the duplicate legacy hand-written JS workbench frontend. Ships the packaged React SPA with five fixed phase columns, automatic overflow folding for the `ended` column (`> 10` items), a top-of-detail 4-question summary card (explicitly distinguishing *"Waiting for parent checkpoint registration"*), `IssueConflict` (`409`) draft preservation without auto-resubmitting, acceptance deep links (`/workbench?task_id=...`), Insights, and English / Chinese localization.
-- **Bidirectional Parent-Child Dependency Index**: Parent overviews project both `depends_on` and `depended_by` edges (including declared `consumes` deliverables) from frozen definitions and current-generation checkpoints, permission-filtered before emission and preserved across `failed`, `stopped`, and `completed` states.
-- **Host-Check, Upgrade & Storage Hardening**: Fences host-check command dispatch against the recorded claim, STOP state, and input revision; enforces cluster drain and quiescence before PostgreSQL v5–v8 schema DDL; verifies LaunchAgent aliases and shell wrappers during macOS upgrades; and keeps the core streamlined by retiring dead built-in VCS/trigger write paths while preserving historical readback and delivery receipts.
-- **Multi-Controller & Multi-Provider Execution**: Supports CLI, HTTP REST (`/api/v1`), and official MCP Streamable HTTP / stdio (`/mcp`) controllers driving sandboxed workers and read-only reviewers across macOS and Ubuntu 24.04 LTS.
+- Link a replacement task to its predecessor run with `--retry-from-task` and `--retry-from-run`. Inspect the relationship from either task with `ato status`.
+- Mute failure notifications for a single task. Observer can also coalesce repeated failures with the same recognized cause, provider, model and destination across linked retries.
+- Open a standalone task in the workbench to see the selected run’s acceptance checks, receipts and product commit alongside the worktree state and recorded external delivery evidence.
 
 ## Architecture overview
 
@@ -41,12 +40,12 @@ ato --version
 # Latest main:
 curl -fsSL https://raw.githubusercontent.com/Aias00/agent-task-orchestrator/main/install.sh | sh
 
-# Pinned stable release (v2.7.0):
-curl -fsSL https://raw.githubusercontent.com/Aias00/agent-task-orchestrator/v2.7.0/install.sh \
-  | ATO_INSTALL_REF=refs/tags/v2.7.0 sh
+# Pinned stable release (v2.7.1):
+curl -fsSL https://raw.githubusercontent.com/Aias00/agent-task-orchestrator/v2.7.1/install.sh \
+  | ATO_INSTALL_REF=refs/tags/v2.7.1 sh
 ```
 
-During upgrades, the installer checks for active work and loaded launchers (including macOS LaunchAgent aliases, login items, and shell wrappers), drains and unloads selected services, switches binaries, and restores the prior service state. See [v2.7.0 release notes](docs/release-v2.7.0.md) and the [Go release, upgrade & rollback guide](docs/go/operator/go-release.md).
+During upgrades, the installer checks for active work and loaded launchers (including macOS LaunchAgent aliases, login items, and shell wrappers), drains and unloads selected services, switches binaries, and restores the prior service state. See [v2.7.1 release notes](docs/release-v2.7.1.md) and the [Go release, upgrade & rollback guide](docs/go/operator/go-release.md).
 
 ## Quick start (CLI & Execution Workbench)
 
@@ -259,4 +258,4 @@ See the full [documentation index](docs/README.md) for Go operator runbooks, pro
 - [Per-Project Collaboration Locking](https://github.com/Aias00/agent-task-orchestrator/blob/bf9bb704623c655814e430d8274da9eb89fec4bd/docs/collaboration-locking.md) — project-scoped PostgreSQL advisory write locks and multi-project lock ordering
 - [HTTP Observability](docs/observability.md) — authenticated Prometheus `/metrics` exposition and structured access logging
 - [MCP Controller Migration](docs/mcp-controller.md) — distributable client examples and qualification boundaries
-- [Release Notes (`v2.7.0`)](docs/release-v2.7.0.md) · [(`v2.6.3`)](docs/release-v2.6.3.md) · [(`v2.6.2`)](docs/release-v2.6.2.md)
+- [Release Notes (`v2.7.1`)](docs/release-v2.7.1.md) · [(`v2.7.0`)](docs/release-v2.7.0.md) · [(`v2.6.3`)](docs/release-v2.6.3.md) · [(`v2.6.2`)](docs/release-v2.6.2.md)
