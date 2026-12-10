@@ -17,7 +17,7 @@ jobs:
       matrix:
         os: [macos-latest, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 80 || 55 }}
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 110 || 55 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
@@ -66,7 +66,9 @@ jobs:
           GOTOOLCHAIN: local
           ATO_INTEGRATION_GIT: '1'
           GORACE: atexit_sleep_ms=0
-        run: sh scripts/run_go_tests.sh -race -json | tee "$RUNNER_TEMP/go-events.jsonl"
+          # Go applies this deadline to the entire integration test package.
+          GO_TEST_TIMEOUT: ${{ runner.os == 'macOS' && '70m' || '45m' }}
+        run: sh scripts/run_go_tests.sh -race -timeout="$GO_TEST_TIMEOUT" -json | tee "$RUNNER_TEMP/go-events.jsonl"
       - name: Build Go binaries
         if: runner.os == 'Linux'
         run: |
