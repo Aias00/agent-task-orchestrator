@@ -12,7 +12,7 @@ const outDir = process.argv[2]
 const JOBS = [
   { key: 'architecture', file: 'ato-architecture.png', width: 1320, height: 540 },
   { key: 'lifecycle', file: 'ato-task-lifecycle.png', width: 1360, height: 490 },
-  { key: 'dag-cluster', file: 'ato-parent-dag-cluster.png', width: 1340, height: 520 },
+  { key: 'dag-cluster', file: 'ato-parent-child-dependencies.png', width: 1340, height: 520 },
 ];
 
 mkdirSync(outDir, { recursive: true });

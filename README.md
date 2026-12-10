@@ -6,6 +6,19 @@ One Task ID tracks the frozen task spec, execution runs, independent host accept
 
 When independent checks still fail after the allowed repair attempts, or fail during a recheck, the task settles as `blocked` with `reason="CHECKS_FAILED"` while retaining the product and check receipts so operators can inspect the failure and recheck after fixing it.
 
+## Parent and child tasks (DAG execution)
+
+![Parent-child DAG: A and B can run in parallel. C depends only on A. Final acceptance verifies the integrated result of all three children.](docs/assets/ato-parent-child-dependencies.png)
+
+[Editable React Flow source](docs/diagrams/src/diagrams.jsx#L335) · [Render the diagrams](docs/diagrams/README.md)
+
+Each child runs in its own worktree with checks and optional review. If a merge conflicts, integration pauses at `integration_conflict`. Once all children pass, `__final__` checks the integrated result. The same CLI, REST, and MCP operations inspect standalone tasks, parents, and children.
+
+- Parent overviews include a permission-filtered **bidirectional dependency index** (`depends_on` and `depended_by`) plus `consumes` deliverable tracking, retained across `failed`, `stopped`, and `completed` outcomes for post-mortem inspection.
+- In cluster mode, assign each child, integration step, and final acceptance to configured execution nodes.
+
+See the [parent-child task contract](docs/parent-child-tasks.md), [local parent example](examples/parent-task.json), [two-node cluster example](examples/cluster/parent-task-two-devices.json), and [implementation report](docs/history/records/parent-child-tasks-implementation.md).
+
 ## Highlights (`v2.7.1`)
 
 - Link a replacement task to its predecessor run with `--retry-from-task` and `--retry-from-run`. Inspect the relationship from either task with `ato status`.
@@ -142,19 +155,6 @@ Verified bidirectional DSH ↔ Codex runs on macOS (DSH `0.2.2-rc.2`):
 | --- | --- |
 | DSH → Codex | DSH validated and submitted a task over stdio MCP; Codex produced the report; DSH resumed and retrieved the passing host check and diff. |
 | Codex → DSH | Codex submitted a workspace-write task via CLI; DSH computed output from input data; ATO host checks independently recomputed and verified the result. |
-
-## Parent and child tasks (DAG execution)
-
-![Parent-child DAG: A and B can run in parallel. C depends only on A. Final acceptance verifies the integrated result of all three children.](docs/assets/ato-parent-dag-cluster.png)
-
-[Editable React Flow source](docs/diagrams/src/diagrams.jsx#L335) · [Render the diagrams](docs/diagrams/README.md)
-
-Each child runs in its own worktree with checks and optional review. If a merge conflicts, integration pauses at `integration_conflict`. Once all children pass, `__final__` checks the integrated result. The same CLI, REST, and MCP operations inspect standalone tasks, parents, and children.
-
-- Parent overviews include a permission-filtered **bidirectional dependency index** (`depends_on` and `depended_by`) plus `consumes` deliverable tracking, retained across `failed`, `stopped`, and `completed` outcomes for post-mortem inspection.
-- In cluster mode, assign each child, integration step, and final acceptance to configured execution nodes.
-
-See the [parent-child task contract](docs/parent-child-tasks.md), [local parent example](examples/parent-task.json), [two-node cluster example](examples/cluster/parent-task-two-devices.json), and [implementation report](docs/history/records/parent-child-tasks-implementation.md).
 
 ## Task collaboration and external delivery boundary
 
