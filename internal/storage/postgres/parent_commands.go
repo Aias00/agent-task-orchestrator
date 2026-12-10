@@ -144,7 +144,7 @@ func (s *Store) EnqueueParentControl(ctx context.Context, a ports.ParentControlA
 		}
 		if binding := args["expected_binding"]; a.Kind == ports.CommandResume && len(binding) != 0 {
 			var expected ports.ResumeBinding
-			if json.Unmarshal(binding, &expected) != nil || !parent.ResumeMatches(expected, p.Epoch, member) {
+			if json.Unmarshal(binding, &expected) != nil || !parent.ResumeMatches(expected, p.ParentSnapshot, member) {
 				return record.Error(ports.ErrStaleRequest)
 			}
 			delete(args, "expected_binding")

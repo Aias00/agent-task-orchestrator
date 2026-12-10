@@ -4,6 +4,7 @@ import { ArrowUpRight, Link2 } from 'lucide-react';
 import { gapText, type Target, type TemporalSort } from '@/board-model';
 import type { WorkbenchData } from '@/board-data';
 import type { TaskDetail } from '@/task-data';
+import { LiveActivity } from './live-activity';
 import { RunEvidence } from './run-evidence';
 import { Button } from '@/components/ui/button';
 import { FourQuestions } from './four-questions';
@@ -143,6 +144,7 @@ export default function IssueDetails({ detail, data, target, linkFor, onDenied, 
                         actions={actions && (!selectedRun || selectedRun === card.run_id)} refresh={refresh} onDenied={onDenied} />
                   </div>
                   {card.kind !== 'parent' && <>
+                     {(!selectedRun || selectedRun === card.run_id) && <LiveActivity key={`${target.task_id}/${card.run_id ?? ''}`} data={data} target={target} />}
                      <div className="mt-8"><Handoffs detail={detail} linkFor={linkFor} /></div>
                      <section aria-label={t('runEvidence')} className="mt-8 border-t border-border/60 pt-4 text-sm">
                         {selectedRun ? <RunEvidence key={selectedRun} run={selectedRun} detail={detail} data={data}

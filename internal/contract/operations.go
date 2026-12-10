@@ -114,6 +114,7 @@ func operationTable() []operation {
 			object{"repo": stringRule(1, 8192, ""), "spec": object{"type": "object"}, "request_id": keyRule}, "spec", "request_id"),
 		op(ports.OpList, read, false, "List authorized standalone tasks, parents and children.",
 			object{"repo": stringRule(1, 8192, ""), "parent_task_id": taskIDRule, "cursor": taskIDRule, "limit": page["limit"]}),
+		op(ports.OpActivity, read, false, "Read bounded semantic activity for the current run.", combine(child, object{"after_cursor": stringRule(1, 100, ""), "limit": page["limit"]}), "task_id"),
 		op(ports.OpStatus, read, false, "Read task execution, checks, reviewer, STOP and Git finalization facts.",
 			combine(child, object{"check_history": booleanRule, "overview": booleanRule, "result_key": keyRule}), "task_id"),
 		op(ports.OpTaskSurface, read, false, "Read task coordination and input coverage.",

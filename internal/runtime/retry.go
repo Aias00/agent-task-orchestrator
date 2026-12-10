@@ -133,20 +133,25 @@ func (s *retryTrack) repeatedLimit() bool {
 	return s.Streak > 0 && s.RepeatedKind != nil && s.MaxNoProgress > 0 && s.Streak >= s.MaxNoProgress
 }
 
+func stageStep(stage string) string {
+	switch stage {
+	case "verify":
+		return "checks"
+	case "review":
+		return "reviewer"
+	case "host_finalization":
+		return "git_commit"
+	default:
+		return "worker"
+	}
+}
+
 func (r *execution) stageDocument(state string) (ports.JSONDocument, error) {
 	stage := r.retry.retryStage
 	if stage.Category == "" {
 		stage.Category = r.stage
 	}
-	step := "worker"
-	switch r.stage {
-	case "verify":
-		step = "checks"
-	case "review":
-		step = "reviewer"
-	case "host_finalization":
-		step = "git_commit"
-	}
+	step := stageStep(r.stage)
 	var activityKey []byte
 	if state == "running" && r.stage == "verify" && r.goTestKey != nil {
 		activityKey = r.goTestKey.Public().(ed25519.PublicKey)

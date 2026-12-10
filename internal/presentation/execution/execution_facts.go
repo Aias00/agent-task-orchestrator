@@ -38,6 +38,7 @@ func StandaloneExecutionPhaseFacts(t ports.TaskRecord, currentRun *ports.RunID) 
 // fence. Child completion and parent.Updated do not establish parent phase age.
 func ParentExecutionPhaseFacts(p ports.ParentSnapshot) ports.ExecutionPhaseFacts {
 	f := executionFacts(p.Task, nil, p.Status)
+	f.ControlEpoch = &p.Epoch
 	f.Kind = ports.ParentTask
 	f.CreatedAt = p.CreatedAt
 	f.UpdatedAt = p.LifecycleUpdatedAt()
@@ -52,6 +53,7 @@ func ParentExecutionPhaseFacts(p ports.ParentSnapshot) ports.ExecutionPhaseFacts
 // the projection consults neither environment nor execution nodes.
 func MemberExecutionPhaseFacts(p ports.ParentSnapshot, member ports.ChildSnapshot, repairAuthorized bool) ports.ExecutionPhaseFacts {
 	f := executionFacts(member.Task, member.RunID, ports.TaskState(member.State))
+	f.ControlEpoch = &p.Epoch
 	f.TaskLifecycleTimes = p.TaskTimes[member.Task.ID]
 	f.Generation = &member.Generation
 	f.RawReason = executionReason(member.Document, "error")
@@ -104,7 +106,7 @@ func executionFacts(task ports.TaskBinding, run *ports.RunID, state ports.TaskSt
 		ExecutionProductBinding: ports.ExecutionProductBinding{
 			ExecutionBinding: ports.ExecutionBinding{TaskID: task.ID, RunID: run, Generation: task.Generation},
 		},
-		Kind: task.Kind, ChildKey: task.ChildName, RawStatus: state,
+		ControlEpoch: task.ControlEpoch, Kind: task.Kind, ChildKey: task.ChildName, RawStatus: state,
 	}
 	if task.Node != nil {
 		f.Node = &task.Node.Node

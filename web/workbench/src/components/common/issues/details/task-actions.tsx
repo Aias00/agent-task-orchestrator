@@ -23,7 +23,8 @@ function Answer({ question, current, retain, target, data, refresh, onDenied }: 
    retain: (ref: QuestionRef) => void;
 }) {
    const { t, formatNotice } = useLocale();
-   const [text, setText] = useState('');
+   const resumeBinding = useRef(current?.resumeBinding);
+   const [text, setText] = useState(current?.kind === 'review_budget' ? '+1' : '');
    const [state, setState] = useState<'prepared' | 'recorded' | 'uncertain' | 'conflict'>();
    const [error, setError] = useState<Notice>();
    const [busy, setBusy] = useState(false);
@@ -32,13 +33,27 @@ function Answer({ question, current, retain, target, data, refresh, onDenied }: 
    const operation = useRef<AbortController>(null);
    useEffect(() => () => operation.current?.abort(), []);
 
-   const recorded = useCallback(() => {
+   const recorded = useCallback(async (key: string, signal: AbortSignal) => {
+      let message: Notice | undefined;
+      if (resumeBinding.current) {
+         try {
+            await data.resume(target, key + '-resume', signal, resumeBinding.current);
+            message = notice('resumeSubmitted');
+         } catch (caught) {
+            // A definite refusal to resume does not undo the recorded decision.
+            // Retry an uncertain delivery with the same request key.
+            if (!(caught instanceof BoardRequestError) || caught.status >= 500 ||
+               ['REQUEST_UNRESOLVED', 'EXECUTION_UNKNOWN'].includes(caught.code ?? '')) throw caught;
+            message = notice('reviewResumeDeclined');
+         }
+      }
+      if (signal.aborted) return;
       attempt.current = null;
       setState('recorded');
-      setError(undefined);
+      setError(message);
       setText('');
       refresh();
-   }, [refresh]);
+   }, [data, target, refresh]);
 
    const handleError = useCallback((caught: unknown) => {
       if (caught instanceof BoardRequestError && [401, 403].includes(caught.status)) onDenied(caught);
@@ -95,7 +110,7 @@ function Answer({ question, current, retain, target, data, refresh, onDenied }: 
             // answer from another entry point can race this one.
             const receipt = await data.answer(target, question, sent.text, sent.key, controller.signal);
             if (controller.signal.aborted || attempt.current !== sent) return;
-            if (receipt) recorded();
+            if (receipt) await recorded(sent.key, controller.signal);
             else timer = setTimeout(read, 3000);
          } catch (caught) {
             if (controller.signal.aborted || attempt.current !== sent) return;
@@ -109,7 +124,8 @@ function Answer({ question, current, retain, target, data, refresh, onDenied }: 
 
    const conflict = state === 'conflict';
    const canConfirm = Boolean(current && (!conflict || receipt === 'missing'));
-   const valid = Boolean(text.trim() && new TextEncoder().encode(text).length <= 8192);
+   const valid = current?.kind === 'review_budget' ? /^\+([1-9]|[1-4][0-9]|50)$/.test(text)
+      : Boolean(text.trim() && new TextEncoder().encode(text).length <= 8192);
    async function submit(event: FormEvent) {
       event.preventDefault();
       if (busy || operation.current || state === 'recorded' || (!attempt.current && (!canConfirm || !valid))) return;
@@ -123,7 +139,7 @@ function Answer({ question, current, retain, target, data, refresh, onDenied }: 
       try {
          const result = await data.answer(target, question, sent.text, sent.key, controller.signal);
          if (controller.signal.aborted) return;
-         if (result) recorded();
+         if (result) await recorded(sent.key, controller.signal);
          else {
             setState('prepared');
             refresh();
@@ -153,7 +169,7 @@ function Answer({ question, current, retain, target, data, refresh, onDenied }: 
             setText(event.target.value);
          }} required readOnly={!current || typeof receipt === 'object'}
             disabled={busy} maxLength={8192} className="w-full rounded border bg-background p-2 text-sm" />
-         {current && <Button size="xs" disabled={busy || !canConfirm || !valid}>{t(conflict ? 'confirmAgain' : 'submitAnswer')}</Button>}
+         {current && <Button size="xs" disabled={busy || !canConfirm || !valid}>{t(conflict ? 'confirmAgain' : resumeBinding.current ? 'continueReview' : 'submitAnswer')}</Button>}
       </>}
       {(state === 'prepared' || state === 'uncertain') && <Button size="xs" variant="outline" disabled={busy}>{t('retryRequest')}</Button>}
       {state && state !== 'conflict' && <p role="status" className="text-sm">
@@ -261,8 +277,40 @@ export function TaskActions({ detail, actions, ...props }: ActionProps & { detai
       if (reveal) focus.current?.focus();
    }, [reveal, selected]);
    const oldLink = detail && selected && !known.has(selected);
-   if (!known.size && !oldLink && !actions) return null;
+   const [stopState, setStopState] = useState<'busy' | 'done' | 'error'>();
+   const stopKey = useRef('');
+   const card = detail?.card;
+   const currentRun = card && (!props.target.run_id || props.target.run_id === card.run_id);
+   const canStop = actions && currentRun && card.task_id === card.root_task_id && card.allowed_actions?.includes('stop') &&
+      !['passed', 'stopping', 'stopped'].includes(card.display_phase);
+   const canAddInput = actions && currentRun && card.allowed_actions?.includes('input_add') &&
+      !['passed', 'stopping', 'stopped'].includes(card.display_phase);
+   async function stop() {
+      if (!canStop || stopState === 'busy') return;
+      stopKey.current ||= requestKey();
+      setStopState('busy');
+      try {
+         await props.data.stop(props.target, stopKey.current, new AbortController().signal);
+         setStopState('done');
+         props.refresh();
+      } catch (error) {
+         if (isAccessDenied(error)) props.onDenied(error);
+         setStopState('error');
+      }
+   }
    return <section className="space-y-4 has-[>*]:mt-6">
+      {!actions && <p className="text-xs text-muted-foreground">{t('boardReadOnly')}</p>}
+      <div className="flex flex-wrap items-start gap-2 empty:hidden">
+         {canStop && <Button size="xs" variant="outline" disabled={stopState === 'busy' || stopState === 'done'} onClick={stop}>
+            {t(questions.some((q) => q.kind === 'review_budget') ? 'stopRework' : 'stopTask')}
+         </Button>}
+         {actions && <Resume {...props} detail={detail} />}
+         {canAddInput && <Button size="xs" variant="outline" onClick={() => document.getElementById('input-' + props.target.task_id)?.focus()}>
+            {t('supplementalInput')}
+         </Button>}
+      </div>
+      {stopState === 'done' && <p role="status">{t('stopRequested')}</p>}
+      {stopState === 'error' && <p role="alert">{t('requestFailed')}</p>}
       {!!known.size && <h3 className="text-sm font-medium">{t('questionsAndAnswers')}</h3>}
       {oldLink && <QuestionLinkStatus data={props.data} target={props.target} occurrenceId={selected} />}
       {[...known.values()].map((question) => {
@@ -276,6 +324,5 @@ export function TaskActions({ detail, actions, ...props }: ActionProps & { detai
                : <p className="whitespace-pre-wrap break-words text-sm">{current?.text}</p>}
          </div>;
       })}
-      {actions && <Resume {...props} detail={detail} />}
    </section>;
 }

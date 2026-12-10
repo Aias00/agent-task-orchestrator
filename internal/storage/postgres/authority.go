@@ -445,7 +445,7 @@ func (s *Store) admitTask(ctx context.Context, tx pgx.Tx, a ports.ClusterAdmissi
 			return empty, nil, record.Error(ports.ErrNotResumable)
 		}
 		if expected != nil {
-			if !record.Equal(expected.Run, snapshot.Execution.Run) || expected.Generation != nil || !record.Equal(expected.Epoch, t.Task.ControlEpoch) {
+			if expected.OnlyIfBlocked && (t.Desired == "stop" || t.Status != "blocked") || !record.Equal(expected.Run, snapshot.Execution.Run) || expected.Generation != nil || !record.Equal(expected.Epoch, t.Task.ControlEpoch) {
 				return empty, nil, record.Error(ports.ErrStaleRequest)
 			}
 		}

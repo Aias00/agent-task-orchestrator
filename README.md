@@ -69,6 +69,8 @@ ato run --repo /path/to/repo --spec ./task.json
 ato list --repo /path/to/repo
 ato status TASK_ID
 ato status TASK_ID --check-history
+ato watch TASK_ID --interval 1s
+ato watch TASK_ID --json
 ato project diff TASK_ID --stat
 
 # 4. Handle human questions, recheck, stop, resume, or cleanup
@@ -79,6 +81,8 @@ ato stop TASK_ID
 ato resume TASK_ID
 ato project cleanup TASK_ID --confirm
 ```
+
+Configure `reviewer.max_review_rounds` in the task spec passed to `ato run --spec`, HTTP submission or `ato_submit`. A single reviewer and a panel both default to 10 rounds and accept 1–50. The Workbench create form offers 1, 2 and 5 round presets. When the last round requests changes, `ato inbox` shows the check result and latest findings. Answer the review-budget question with `+N` and run `ato resume TASK_ID` to grant N more rounds, or run `ato stop TASK_ID` to end rework. The Workbench provides both decisions in task details.
 
 Tasks run without an arbitrary execution timeout by default: workers, reviewers, and acceptance checks run until they finish, fail, or receive `STOP`. Start the Observer daemon to sample live execution state and deliver completion notifications to verified Codex sessions ([Observer execution policy](docs/observer-execution-policy.md)):
 

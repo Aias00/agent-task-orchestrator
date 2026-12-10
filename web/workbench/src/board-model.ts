@@ -151,6 +151,8 @@ export interface InterventionNotice {
 }
 
 export interface Card extends Target {
+   control_epoch?: number;
+   can_resume_after_answer?: boolean;
    kind: 'standalone' | 'parent' | 'child' | 'final';
    title: string;
    child_key?: string;

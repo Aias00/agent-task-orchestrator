@@ -288,6 +288,15 @@ func (b ExecutionBoard) boardGroup(ctx context.Context, c ports.Caller, q ports.
 		title := []rune(f.Title)
 		f.Title = string(title[:min(len(title), 160)])
 		f.AllowedActions = []string{"inspect"}
+		if binding.ParentID == nil && (f.RawStatus == "running" || f.RawStatus == "queued" || f.RawStatus == "blocked" || f.RawStatus == "waiting_input") {
+			canStop, err := b.boardAllowed(ctx, c, binding, ports.OpStop)
+			if err != nil {
+				return ports.ExecutionCard{}, err
+			}
+			if canStop {
+				f.AllowedActions = append(f.AllowedActions, "stop")
+			}
+		}
 		switch f.RawStatus {
 		case "queued", "pending", "waiting_input", "blocked", "running":
 			allowed, err := b.boardAllowed(ctx, c, binding, ports.OpInputAdd)

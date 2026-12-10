@@ -33,6 +33,7 @@ type child struct {
 	cmd             *exec.Cmd
 	group           ports.ProcessGroup
 	in, out, errout *os.File
+	stdout          func([]byte)
 	activity        func()
 	goTest          *goTestEvents
 	reaped          func(context.Context, ports.ProcessIdentity, bool)
@@ -132,6 +133,9 @@ func (e Executor) start(ctx context.Context, req ports.ExecRequest, hooks ports.
 		return fail(errors.Join(ErrProcessUnknown, err))
 	}
 	c := &child{inspector: e.Inspector, cmd: cmd, group: ports.ProcessGroup{Leader: id, PGID: id.PID}, in: pipes[0][1], out: pipes[1][0], errout: pipes[2][0], activity: hooks.Activity}
+	if req.Role == ports.ProcessWorker || req.Role == ports.ProcessReviewer {
+		c.stdout = hooks.Stdout
+	}
 	c.goTest = newGoTestEvents(req, program, hooks.GoTestActivity)
 	if hooks.Started != nil {
 		if err = hooks.Started(c.group); err != nil {
@@ -295,7 +299,16 @@ func (c *child) read(ctx context.Context, f *os.File, buf []byte) (int, error) {
 }
 
 func (c *child) ReadStdout(ctx context.Context, buf []byte) (int, error) {
-	return c.read(ctx, c.out, buf)
+	n, err := c.read(ctx, c.out, buf)
+	if c.stdout != nil {
+		if n > 0 {
+			c.stdout(buf[:n])
+		}
+		if errors.Is(err, io.EOF) {
+			c.stdout(nil)
+		}
+	}
+	return n, err
 }
 func (c *child) ReadStderr(ctx context.Context, buf []byte) (int, error) {
 	return c.read(ctx, c.errout, buf)

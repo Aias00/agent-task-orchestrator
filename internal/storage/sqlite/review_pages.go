@@ -628,3 +628,30 @@ func (s *Local) StatusReviews(ctx context.Context, row ports.TaskRecord, run *po
 	})
 	return
 }
+
+// ActivityReceipts projects settled outcomes without loading command output or finding text.
+func (s *Local) ActivityReceipts(ctx context.Context, task ports.TaskID, run ports.RunID, attempt ports.Attempt) (out []ports.ReviewRound, passed int, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		if err := tx.QueryRowContext(ctx, `SELECT count(DISTINCT criterion_id) FROM checks
+			WHERE task_id=? AND run_id=? AND state='passed' AND attempt=coalesce(nullif(?,0),
+			(SELECT max(attempt) FROM checks WHERE task_id=? AND run_id=?))`, task, run, attempt, task, run).Scan(&passed); err != nil {
+			return err
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT round,verdict,n FROM (
+   SELECT id,round,verdict,coalesce(json_array_length(verdict_json,'$.findings'),0) n
+   FROM reviews WHERE task_id=? AND run_id=? ORDER BY id DESC LIMIT 50) ORDER BY id`, task, run)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var r ports.ReviewRound
+			if err := rows.Scan(&r.Round, &r.Verdict, &r.FindingCount); err != nil {
+				return err
+			}
+			out = append(out, r)
+		}
+		return rows.Err()
+	})
+	return
+}

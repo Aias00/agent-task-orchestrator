@@ -1,0 +1,78 @@
+package integrationtests
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
+)
+
+func pendingReviewBudget(t *testing.T, r *reviewRegression) ports.Question {
+	t.Helper()
+	open := "open"
+	questions, err := r.store.Questions(r.ctx, &r.prep.Task.ID, &open)
+	must(t, err)
+	if len(questions) != 1 || questions[0].Kind != ports.ReviewBudgetQuestion || questions[0].Occurrence == nil {
+		t.Fatalf("missing review decision: %+v", questions)
+	}
+	return questions[0]
+}
+
+func TestReviewBudgetDecisions(t *testing.T) {
+	for _, action := range []string{"grant", "stop"} {
+		t.Run(action, func(t *testing.T) {
+			cfg := map[string]any{"agent": map[string]any{"kind": "codex"}}
+			if action == "stop" {
+				cfg = regressionGroup(false)
+			}
+			cfg["max_review_rounds"] = 1
+			r := newReviewRegression(t, cfg, nil)
+			usePanelsLauncher(r)
+			r.onReview = func(ports.ReviewRequest) ports.ReviewResult {
+				return regressionVerdict("request_changes", regressionFinding("F1"))
+			}
+			r.run(t, "blocked", "REVIEW_CHANGES_REQUESTED")
+			q := pendingReviewBudget(t, r)
+			for _, s := range []string{"round 1", "limit of 1", "checks passed", "findings", "Fix condition"} {
+				if !strings.Contains(q.Text, s) {
+					t.Fatalf("decision missing %q: %s", s, q.Text)
+				}
+			}
+			requireReply(t, panelsCLI(t, r, "resume", string(taskOne), "--foreground"), ports.ErrNotResumable)
+			if action == "stop" {
+				for range 2 {
+					requireReply(t, panelsCLI(t, r, "stop", string(taskOne), "--request-id", "budget-stop"), "")
+				}
+				row, err := r.store.Task(r.ctx, taskOne)
+				must(t, err)
+				question, err := r.store.Question(r.ctx, q.ID)
+				must(t, err)
+				if row.Summary.State != "stopped" || question.State != "superseded" {
+					t.Fatalf("stop left %s/%s", row.Summary.State, question.State)
+				}
+				_, err = r.app.Resume(r.ctx, auth.LocalCaller(), ports.ResumeRequest{Target: ports.TaskTarget{TaskID: taskOne}, Expected: &ports.ResumeBinding{Run: q.RunID, OnlyIfBlocked: true}})
+				requireCode(t, err, ports.ErrStaleRequest)
+				return
+			}
+			requireReply(t, panelsCLI(t, r, "answer", string(q.ID), "--answer", "+51"), ports.ErrUsage)
+			for range 2 {
+				requireReply(t, panelsCLI(t, r, "answer", string(q.ID), "--answer", "+2", "--request-id", "budget-answer"), "")
+			}
+			r.onReview = func(ports.ReviewRequest) ports.ReviewResult {
+				if r.workerCalls == 3 {
+					return regressionVerdict("approve")
+				}
+				return regressionVerdict("request_changes", regressionFinding("F2"))
+			}
+			for range 2 {
+				requireReply(t, panelsCLI(t, r, "resume", string(taskOne), "--foreground", "--request-id", "budget-resume"), "")
+			}
+			row, err := r.store.Task(r.ctx, taskOne)
+			must(t, err)
+			if row.Summary.State != "completed" || r.workerCalls != 3 {
+				t.Fatalf("granted rounds produced %s after %d workers", row.Summary.State, r.workerCalls)
+			}
+		})
+	}
+}

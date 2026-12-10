@@ -86,6 +86,7 @@ type LaunchObservation struct {
 }
 
 type RunPreparationMode struct {
+	ReviewBudget     int         `json:"review_budget,omitempty"`
 	ChecksOnly       bool        `json:"checks_only"`
 	VerificationOnly bool        `json:"verification_only"`
 	Generation       *Generation `json:"generation,omitempty"`
@@ -98,6 +99,7 @@ const (
 )
 
 type RunOutcome struct {
+	ReviewQuestion   string `json:",omitempty"`
 	Run              RunBinding
 	ExpectedRevision Revision // Current task row revision, distinct from input revision.
 	ExpectedInputs   InputSnapshot
@@ -202,6 +204,8 @@ type ExecRequest struct {
 }
 
 type ExecHooks struct {
+	// Stdout observes provider output before capture truncation. A nil chunk marks EOF.
+	Stdout     func([]byte)
 	Started    func(ProcessGroup) error                                       // Persist child identity before any gated dispatch.
 	Dispatched func(ProcessIdentity)                                          // The gate has received its launch payload.
 	Reaped     func(ctx context.Context, child ProcessIdentity, noForks bool) // Owned group swept and Wait completed.

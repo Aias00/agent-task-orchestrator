@@ -260,6 +260,8 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 			return nil, err
 		}
 		return g.presentList(list), nil
+	case ports.OpActivity:
+		return g.queryActivity(ctx, caller, args)
 	case ports.OpStatus:
 		return g.queryStatus(ctx, caller, args)
 	case ports.OpTaskSurface:
@@ -528,6 +530,9 @@ func (g *Gateway) queryStatus(ctx context.Context, caller ports.Caller, args map
 		return nil, missing("TaskQueries")
 	}
 	req := ports.StatusRequest{Target: targetFromArgs(args)}
+	if caller.Origin == ports.OriginMCP {
+		req.Activity = &ports.ActivityQuery{}
+	}
 	if v, ok := args["check_history"].(bool); ok {
 		req.CheckHistory = v
 	}
@@ -560,6 +565,9 @@ func (g *Gateway) queryStatus(ctx context.Context, caller ports.Caller, args map
 	}
 	view.Intervention = g.projectIntervention(ctx, caller, view)
 	result := g.presentStatus(view)
+	if doc, ok := result.(map[string]any); ok && caller.Origin == ports.OriginMCP {
+		doc["live_activity"] = presentation.ActivityPage(view, time.Now()).Summary
+	}
 	checkpoint := view.Parent
 	if checkpoint == nil {
 		checkpoint = view.SummaryParent

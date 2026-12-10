@@ -268,6 +268,7 @@ test('parent detail binds continuation requests and pagination state to the curr
    });
    const { default: IssueDetails } = loadDetail('issue-details', {
       './assignment': assignment,
+      './live-activity': { LiveActivity: stub },
       './issue-properties-panel': { IssuePropertiesPanel: stub },
       './run-evidence': { RunEvidence: stub },
       '@/execution-labels': {},

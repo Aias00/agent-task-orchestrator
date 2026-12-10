@@ -21,7 +21,7 @@ function Board() {
       const { base, api } = mountPaths(origin, import.meta.url, meta('ato-board-base'), meta('ato-api-base'));
       return <Workbench base={base} actions={meta('ato-board-actions') === 'true'}
          readViews={meta('ato-board-read-views') === 'true'} saveViews={meta('ato-board-save-views') === 'true'}
-         validate={meta('ato-board-validate') === 'true'}
+         submit={meta('ato-board-submit') === 'true'} cluster={meta('ato-board-cluster') === 'true'} validate={meta('ato-board-validate') === 'true'}
          data={api ? createHTTPData(api) : undefined} />;
    } catch (error) {
       return <MountError error={error} />;

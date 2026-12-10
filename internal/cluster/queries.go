@@ -100,6 +100,9 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 	if err != nil {
 		return out, err
 	}
+	if p != nil && ch == nil && q.Activity != nil && q.Activity.Limit > 0 {
+		return ports.StatusView{Task: parentSummary(*p)}, nil
+	}
 	requirementObservations := make(map[ports.TaskID]*ports.StatusView)
 	if p != nil && ch == nil {
 		out.RequirementCoverage = parent.ReadRequirementCoverage(ctx, *p, s.Authority, s.Auth, c, func(member ports.ChildSnapshot) *ports.StatusView {
@@ -181,7 +184,10 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 				return out, nil
 			}
 			request := bindEvidence(ports.NodeEvidenceRequest{TaskID: b.ID, Operation: ports.OpStatus, Status: &q})
-			r, err := s.NodesRPC.Evidence(call, t.Placement.Node, request)
+			read := func(request ports.NodeEvidenceRequest) (ports.NodeEvidence, error) {
+				return s.NodesRPC.Evidence(call, t.Placement.Node, request)
+			}
+			r, err := readStatusEvidence(request, read)
 			cancel()
 			if err == nil && r.Status != nil && r.Status.Task.Task.ID == t.Placement.LocalTaskID {
 				if q.CheckHistory && run == nil && r.Status.Run == nil {
@@ -358,7 +364,9 @@ func (s Service) memberObservation(ctx context.Context, p ports.ParentSnapshot, 
 	}
 	backend := RemoteBackend{Authority: s.Authority, Inventory: s.Authority, Nodes: s.NodesRPC, Timeout: s.RPCTimeout}
 	request := bindEvidence(ports.NodeEvidenceRequest{TaskID: ch.Task.ID, Operation: ports.OpStatus, Status: &q})
-	r, err := backend.Evidence(ctx, ex, request)
+	r, err := readStatusEvidence(request, func(request ports.NodeEvidenceRequest) (ports.NodeEvidence, error) {
+		return backend.Evidence(ctx, ex, request)
+	})
 	if err == nil {
 		s.mergeNodeStatus(out, r.Status, ch.Task.ID, *ch.RunID, &ch.Generation)
 		if q.VerifyRequirementProduct && out.Execution.Source == "node_read" &&
@@ -395,6 +403,19 @@ func (s Service) memberRuntime(ctx context.Context, c ports.Caller, p ports.Pare
 
 // The caller binds the RPC to the frozen node instance. PG owns task status
 // and the expected run; the node contributes only matched read evidence.
+// Older nodes reject unknown status options. Preserve the full status response
+// when only the optional live summary was requested.
+func readStatusEvidence(request ports.NodeEvidenceRequest, read func(ports.NodeEvidenceRequest) (ports.NodeEvidence, error)) (ports.NodeEvidence, error) {
+	result, err := read(request)
+	if err != nil && request.Status.Activity != nil && request.Status.Activity.Limit == 0 {
+		fallback := *request.Status
+		fallback.Activity = nil
+		request.Status = &fallback
+		return read(request)
+	}
+	return result, err
+}
+
 func (s Service) mergeNodeStatus(out, observed *ports.StatusView, local ports.TaskID, run ports.RunID, generation *ports.Generation) {
 	if observed == nil || observed.Run == nil || observed.Task.Task.ID != local {
 		return
@@ -409,6 +430,13 @@ func (s Service) mergeNodeStatus(out, observed *ports.StatusView, local ports.Ta
 		Binding: ports.RunBinding{Task: out.Task.Task, RunID: run, Attempt: binding.Attempt},
 		State:   observed.Run.State, Stop: observed.Run.Stop, StartedAt: observed.Run.StartedAt, FinishedAt: observed.Run.FinishedAt,
 		Stage: parentactivity.PublicStage(observed.Run.Stage, run),
+	}
+	if page := observed.Activity; page != nil {
+		protected := s.protectedValues()
+		page.ProtectText(func(s string) bool {
+			return slices.ContainsFunc(protected, func(v string) bool { return v != "" && strings.Contains(s, v) })
+		})
+		out.Activity = page
 	}
 	out.Execution.Source = "node_read"
 	var reason ports.ErrorCode

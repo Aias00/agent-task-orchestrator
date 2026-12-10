@@ -242,6 +242,30 @@ func arguments(op ports.Operation, args map[string]any, localCLI, cluster bool) 
 		if _, paging := out["cursor"]; paging && out["details"] != true {
 			return nil, usage()
 		}
+	case ports.OpActivity:
+		for key := range out {
+			switch key {
+			case "task_id", "child_task_id":
+				if _, err := requireTask(out, key); err != nil {
+					return nil, err
+				}
+			case "after_cursor":
+				s, ok := out[key].(string)
+				if !ok || !activityCursor.MatchString(s) {
+					return nil, usage()
+				}
+			case "limit":
+				if _, err := requireIntRange(out, key, 1, 100); err != nil {
+					return nil, err
+				}
+			default:
+				return nil, usage()
+			}
+		}
+		if _, err := requireTask(out, "task_id"); err != nil {
+			return nil, err
+		}
+		return out, nil
 	case ports.OpStatus:
 		if _, err := requireTask(out, "task_id"); err != nil {
 			return nil, err
@@ -621,6 +645,8 @@ func validDecisionOccurrence(v any) bool {
 	id, ok := v.(string)
 	return ok && task.ValidOccurrence(id)
 }
+
+var activityCursor = regexp.MustCompile(`^[0-9]{19}-run-[0-9a-f]{32}:[0-9]{6}:[0-9]{13}$`)
 
 func knownField(op ports.Operation, field string, localCLI, cluster bool) bool {
 	if op == ports.OpDecisionReceipt {

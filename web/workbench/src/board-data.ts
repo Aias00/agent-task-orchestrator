@@ -1,3 +1,4 @@
+import type { ActivityPage } from './live-activity.ts';
 import { localizedLabel, WorkbenchError, type MessageKey, type Translate } from './locale.ts';
 import { type BoardPage, type Card, type Filters, type Gap, type Target } from './board-model.ts';
 import { filterParams } from './board-routes.ts';
@@ -234,6 +235,15 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
          return { page: normalizeBoard(await unwrap<WirePage>(result)), etag: result.headers.get('ETag') ?? undefined };
       },
       readTaskData,
+      activityStream(target: Target) {
+         const query = new URLSearchParams(childSelector(target)).toString();
+         return apiBase + taskPath(target) + '/activity/stream' + (query ? '?' + query : '');
+      },
+      async readActivity(target: Target, after: string, signal: AbortSignal) {
+         const params = new URLSearchParams(childSelector(target));
+         if (after) params.set('after_cursor', after);
+         return unwrap<ActivityPage>(await get(taskPath(target) + '/activity', params, new Headers({ Accept: 'application/json' }), signal));
+      },
       async readViews(project: string, signal: AbortSignal, cursor?: string) {
          const params = new URLSearchParams(cursor ? { cursor } : {});
          const page = await unwrap<ViewPage>(await get(viewPath(project), params, new Headers({ Accept: 'application/json' }), signal));
@@ -284,8 +294,18 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
             new URLSearchParams(childSelector(target)), new Headers({ Accept: 'application/json' }), signal);
          return checkReceipt(await unwrap<DecisionReceipt>(response), target, question);
       },
-      resume(target: Target, key: string, signal: AbortSignal) {
-         return control(target, '/resume', {}, key, signal);
+      repositories(signal: AbortSignal) {
+         return get('repositories', new URLSearchParams(), new Headers({ Accept: 'application/json' }), signal)
+            .then(response => unwrap<{ repositories: { alias: string }[] }>(response));
+      },
+      createTask(spec: { repo: string }, node: string, key: string, signal: AbortSignal) {
+         return post<{ task_id: string }>('board/tasks', { repo: spec.repo, spec, ...(node && { node }) }, signal, key);
+      },
+      stop(target: Target, key: string, signal: AbortSignal) {
+         return control(target, '/stop', {}, key, signal);
+      },
+      resume(target: Target, key: string, signal: AbortSignal, binding?: { run_id: string; generation: number | null; control_epoch: number | null }) {
+         return control(target, '/resume', binding ? { expected_binding: { ...binding, only_if_blocked: true } } : {}, key, signal);
       },
    };
 }

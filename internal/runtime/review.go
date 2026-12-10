@@ -40,6 +40,7 @@ func (r *execution) review(ctx context.Context, p ports.Product, checks ports.Ch
 		if receipt.Result.SessionID != nil {
 			sessions[""] = *receipt.Result.SessionID
 		}
+		r.reviewActivity(round, receipt.Result.Verdict)
 		return receipt.Result.Verdict, sessions, nil
 	}
 	call, cancel := short(ctx)
@@ -166,6 +167,7 @@ func (r *execution) review(ctx context.Context, p ports.Product, checks ports.Ch
 	if finished.Verdict == nil {
 		return nil, nil, invalid(ports.ErrInvalidEvidence)
 	}
+	r.reviewActivity(round, finished.Verdict)
 	return finished.Verdict, sessions, nil
 }
 
@@ -231,6 +233,7 @@ func (r *execution) reviewTurn(ctx context.Context, p ports.Product, checks port
 	}
 	original := req.Prompt
 	for retry := 0; ; retry++ {
+		req.Hooks.Exec.Stdout = r.providerActivity("reviewer")
 		req.RuntimeDir = filepath.Join(runtimeDir, fmt.Sprintf("format-%d", retry))
 		if err := privateDirectory(req.RuntimeDir); err != nil {
 			return receipt, err

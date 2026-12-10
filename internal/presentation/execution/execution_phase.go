@@ -56,7 +56,7 @@ func ProjectExecutionPhase(root ports.TaskID, f ports.ExecutionPhaseFacts) ports
 	needsIntervention := phase == ports.PhaseBlocked &&
 		(slices.Contains(f.AllowedActions, "resume") || slices.Contains(f.AllowedActions, "answer"))
 	card := ports.ExecutionCard{
-		RootTaskID: root, ExecutionBinding: f.ExecutionBinding, ProductID: f.ProductID,
+		RootTaskID: root, ControlEpoch: f.ControlEpoch, ExecutionBinding: f.ExecutionBinding, ProductID: f.ProductID,
 		TaskLifecycleTimes: f.TaskLifecycleTimes,
 		Kind:               f.Kind, Title: f.Title, ChildKey: f.ChildKey, Node: f.Node,
 		RawStatus: f.RawStatus, RawReason: f.RawReason, DisplayPhase: phase, Responsible: responsible,
@@ -83,6 +83,9 @@ func ProjectExecutionPhase(root ports.TaskID, f ports.ExecutionPhaseFacts) ports
 				continue
 			}
 		case "resume":
+			if openQuestion && answerable {
+				card.CanResumeAfterAnswer = true
+			}
 			if openQuestion || hostCheck != nil && f.RawReason == ports.ErrHostCheckHandoffPending {
 				continue
 			}

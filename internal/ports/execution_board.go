@@ -151,12 +151,13 @@ type ExecutionReconciliation struct {
 // Observational gaps must not erase independent authority facts.
 type ExecutionPhaseFacts struct {
 	ExecutionProductBinding
-	Kind      TaskKind
-	RawStatus TaskState
-	RawReason ErrorCode // Authority reason, including the standalone blocker when present.
-	Title     string
-	ChildKey  string
-	Node      *NodeID
+	ControlEpoch *Epoch
+	Kind         TaskKind
+	RawStatus    TaskState
+	RawReason    ErrorCode // Authority reason, including the standalone blocker when present.
+	Title        string
+	ChildKey     string
+	Node         *NodeID
 
 	StopRequested       bool
 	StopSettled         bool // The requested terminal settlement and cleanup are both complete.
@@ -195,7 +196,9 @@ type ExecutionQuestionRef struct {
 }
 
 type ExecutionCard struct {
-	RootTaskID TaskID `json:"root_task_id"`
+	RootTaskID           TaskID `json:"root_task_id"`
+	ControlEpoch         *Epoch `json:"control_epoch,omitempty"`
+	CanResumeAfterAnswer bool   `json:"can_resume_after_answer,omitempty"`
 	ExecutionBinding
 	TaskLifecycleTimes
 	ProductID         ProductID            `json:"product_id"`

@@ -59,6 +59,9 @@ func (r *execution) check(ctx context.Context, p ports.Product) (ports.Product, 
 	}
 	r.verificationDispatch, r.verificationUnissued = &ref, true
 	req.Dispatch = &ref
+	activity := r.activityBase("host_check")
+	activity.Kind, activity.Summary = "check_start", "Run acceptance checks"
+	r.recordActivity(activity)
 	set, err = r.engine.Checks.RunChecks(ctx, req)
 	if cleanupErr := r.cleanup(ctx); cleanupErr != nil {
 		return p, set, cleanupErr
@@ -83,6 +86,11 @@ func (r *execution) check(ctx context.Context, p ports.Product) (ports.Product, 
 	if err != nil {
 		return p, set, err
 	}
+	activity.Kind, activity.Summary = "check_done", "Acceptance checks failed"
+	if set.Passed {
+		activity.Summary = "Acceptance checks passed"
+	}
+	r.recordActivity(activity)
 	r.verificationDispatch = nil
 	if set.Failure != nil {
 		return p, set, nil

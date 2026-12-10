@@ -423,7 +423,7 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 		if err != nil {
 			return err
 		}
-		if x := req.Expected; x != nil && (!record.Equal(x.Run, active) ||
+		if x := req.Expected; x != nil && (x.OnlyIfBlocked && (t.Stop || t.Summary.State != "blocked") || !record.Equal(x.Run, active) ||
 			!record.Equal(x.Generation, t.Summary.Task.Generation) || !record.Equal(x.Epoch, t.Summary.Task.ControlEpoch)) {
 			return api(ports.ErrStaleRequest)
 		}

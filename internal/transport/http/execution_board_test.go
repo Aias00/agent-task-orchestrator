@@ -315,16 +315,29 @@ func testExecutionBoardLocal(t *testing.T, questionActions bool) {
 	if receipt := get(decision, alice, nil); receipt.Code != 404 {
 		t.Fatalf("unrecorded decision %d %s", receipt.Code, receipt.Body)
 	}
-	if res := write(answer, `{"answer":"yes"}`, boardOrigin, "fixture-answer", alice); res.Code != 404 {
+	if res := write(answer, `{"answer":"yes"}`, boardOrigin, "fixture-answer", alice); res.Code != 403 {
 		t.Fatalf("write flag off %d %s", res.Code, res.Body)
 	}
 	cfg.ExecutionBoardActions = true
 	store.Swap(cfg)
+	for cookie, expected := range map[*http.Cookie]bool{alice: true, reader: false} {
+		response := get(boardAPI+"board/capabilities", cookie, nil)
+		var caps ports.Envelope[struct {
+			Control bool `json:"can_control"`
+			Submit  bool `json:"can_submit"`
+		}]
+		if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &caps) != nil || caps.Data == nil || caps.Data.Control != expected || caps.Data.Submit != expected {
+			t.Fatalf("incorrect session capabilities: %s", response.Body)
+		}
+	}
 	for _, test := range []struct {
 		path, body, origin, key string
 		cookie                  *http.Cookie
 		status                  int
 	}{
+		{boardAPI + "board/tasks", `{"repo":"fixture","spec":{}}`, boardOrigin, "blocked-create", reader, 403},
+		{boardAPI + "board/tasks", `{"spec":{}}`, boardOrigin, "missing-board-repo", alice, 400},
+		{taskPath + "/stop", `{}`, boardOrigin, "blocked-stop", reader, 403},
 		{answer, `{"answer":"yes"}`, boardOrigin, "fixture-answer", alice, 400},
 		{taskPath + "/inputs", `{"text":"fixture"}`, boardOrigin, "", alice, 400},
 		{taskPath + "/inputs", `{"text":"fixture"}`, "https://wrong.example", "fixture-input", alice, 403},

@@ -24,13 +24,29 @@ var executionBoardRoute = catalog.Route{Method: http.MethodGet, Path: "/api/v1/e
 
 func boardTaskOperation(op ports.Operation, actions bool) bool {
 	switch op {
-	case ports.OpExecutionBoard, ports.OpBoardNotificationRead, ports.OpStatus, ports.OpInbox, ports.OpTrace, ports.OpEvidence,
+	case ports.OpRepositories, ports.OpExecutionBoard, ports.OpBoardNotificationRead, ports.OpStatus, ports.OpActivity, ports.OpInbox, ports.OpTrace, ports.OpEvidence,
 		ports.OpDiff, ports.OpReviews, ports.OpActionItems, ports.OpInputList, ports.OpDecisionReceipt, catalog.ViewList, catalog.ViewSave:
 		return true
 	case ports.OpAnswer, ports.OpResume, ports.OpStop, ports.OpInputAdd, ports.OpValidate:
 		return actions
 	}
 	return false
+}
+
+type boardCapabilities struct {
+	Actions bool `json:"can_act"`
+	Submit  bool `json:"can_submit"`
+	Control bool `json:"can_control"`
+	Answer  bool `json:"can_answer"`
+}
+
+func (b *taskBrowser) boardCapabilities(cfg auth.Config, p auth.Principal) boardCapabilities {
+	available := func(op ports.Operation) bool {
+		return cfg.ExecutionBoardActions && p.HasScope(op) && b.service.Ops[op].Operation == op
+	}
+	control, answer := available(ports.OpResume), available(ports.OpAnswer)
+	return boardCapabilities{Actions: control || answer, Control: control, Answer: answer,
+		Submit: available(ports.OpSubmit) && p.HasScope(ports.OpRepositories)}
 }
 
 func (b *taskBrowser) serveBoard(w http.ResponseWriter, r *http.Request) {
@@ -116,11 +132,11 @@ func (b *taskBrowser) serveBoard(w http.ResponseWriter, r *http.Request) {
 	view := struct {
 		Mount, API, Entry, Message string
 		Preload, CSS               []string
-		Actions                    bool
-		ReadViews, SaveViews       bool
-		Validate                   bool
+		boardCapabilities
+		ReadViews, SaveViews bool
+		Validate, Cluster    bool
 	}{
-		Mount: mount, API: b.basePath + workbenchAPIPath, Message: message, Actions: cfg.ExecutionBoardActions,
+		Mount: mount, API: b.basePath + workbenchAPIPath, Message: message, boardCapabilities: b.boardCapabilities(cfg, p), Cluster: b.service.Cluster,
 		ReadViews: b.service.Gateway.Backend.Projects != nil && p.HasScope(catalog.ViewList),
 		SaveViews: b.service.Gateway.Backend.Projects != nil && p.HasScope(catalog.ViewSave),
 		Validate:  cfg.ExecutionBoardActions && p.HasScope(ports.OpValidate) && b.service.Ops[ports.OpValidate].Operation != "",

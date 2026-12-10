@@ -444,7 +444,34 @@ func (s *Local) prepareRunWithHandoff(ctx context.Context, tx *sql.Tx, p ports.R
 		revision=revision+1,updated_at=? WHERE id=? AND revision=?`, p.RunID, now, p.Task.ID, t.Revision); err != nil {
 		return out, err
 	}
-	if _, err = s.event(ctx, tx, p.Task.ID, &p.RunID, "run_prepared", runLifecycleFacts(ctx, p)); err != nil {
+	facts := runLifecycleFacts(ctx, p)
+	if t.active != nil && t.Summary.State == "blocked" && t.Summary.Blocker != nil && *t.Summary.Blocker == "REVIEW_CHANGES_REQUESTED" {
+		var state string
+		var answer sql.NullString
+		e := tx.QueryRowContext(ctx, `SELECT q.state, q.answer FROM events e
+			JOIN questions q ON q.id=json_extract(e.detail_json,'$.request_id') AND q.task_id=e.task_id
+			WHERE e.task_id=? AND e.run_id=? AND e.kind='question_opened' AND q.kind=?
+			ORDER BY e.id DESC LIMIT 1`, p.Task.ID, *t.active, ports.ReviewBudgetQuestion).Scan(&state, &answer)
+		if e != nil && !errors.Is(e, sql.ErrNoRows) {
+			return out, e
+		}
+		if e == nil {
+			if p.Kind == ports.RunResume && state == "open" {
+				return out, record.Error(ports.ErrNotResumable)
+			}
+			if p.Kind == ports.RunResume && state == "answered" && answer.Valid {
+				n, err := task.ReviewBudget(answer.String)
+				if err != nil {
+					return out, err
+				}
+				facts["review_budget"] = n
+			}
+			if _, err = tx.ExecContext(ctx, "UPDATE questions SET state='superseded' WHERE task_id=? AND kind=? AND state='open'", p.Task.ID, ports.ReviewBudgetQuestion); err != nil {
+				return out, err
+			}
+		}
+	}
+	if _, err = s.event(ctx, tx, p.Task.ID, &p.RunID, "run_prepared", facts); err != nil {
 		return out, err
 	}
 	if f := p.Quota; f != nil {
@@ -754,6 +781,9 @@ func (s *Local) RequestStop(ctx context.Context, req ports.StopRequest) (out por
 			return record.Error(ports.ErrBindingChanged)
 		}
 		if !t.Stop && t.Summary.State != "completed" {
+			if _, e = tx.ExecContext(ctx, "UPDATE questions SET state='superseded' WHERE task_id=? AND kind=? AND state='open'", req.TaskID, ports.ReviewBudgetQuestion); e != nil {
+				return e
+			}
 			if e = affectedRow(tx, ctx, ports.ErrBusy, "UPDATE tasks SET stop_requested=1,revision=revision+1,updated_at=? WHERE id=? AND revision=?", record.Now(), req.TaskID, t.Revision); e != nil {
 				return e
 			}
@@ -1076,6 +1106,16 @@ func (s *Local) settleRun(ctx context.Context, tx *sql.Tx, o ports.RunOutcome, r
 			if _, e = s.event(ctx, tx, o.Run.Task.ID, &o.Run.RunID, "host_git_finalization", h); e != nil {
 				return r, e
 			}
+		}
+	}
+	if o.State == "blocked" && o.Reason != nil && *o.Reason == "REVIEW_CHANGES_REQUESTED" && o.ReviewQuestion != "" {
+		id, err := record.ID("request")
+		if err != nil {
+			return r, err
+		}
+		q := ports.Question{ID: ports.RequestID(id), TaskID: o.Run.Task.ID, RunID: &o.Run.RunID, Kind: ports.ReviewBudgetQuestion, Text: o.ReviewQuestion, Reason: string(*o.Reason)}
+		if err := s.insertQuestion(ctx, tx, t, q, record.Now()); err != nil {
+			return r, err
 		}
 	}
 	var product any

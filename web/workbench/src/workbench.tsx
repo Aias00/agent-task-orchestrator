@@ -11,6 +11,7 @@ import { InsightsPanel, insightsPanelID } from './components/common/issues/insig
 import IssueDetails from './components/common/issues/details/issue-details';
 import { Peek } from './components/common/issues/details/peek';
 import { TaskActions } from './components/common/issues/details/task-actions';
+import { CreateTask } from './components/common/issues/details/create-task';
 import { Preflight } from './components/common/issues/details/preflight';
 import Header from './components/layout/headers/issues/header';
 import MainLayout from './components/layout/main-layout';
@@ -28,8 +29,8 @@ function Status({ children }: { children: React.ReactNode }) {
    return <p role="status" className="px-4 py-5 text-sm text-muted-foreground">{children}</p>;
 }
 
-export function Workbench({ base, data, actions, readViews, saveViews, validate }: {
-   base: string; data?: WorkbenchData; actions: boolean; readViews: boolean; saveViews: boolean; validate: boolean;
+export function Workbench({ base, data, actions, readViews, saveViews, validate, submit, cluster }: {
+   base: string; data?: WorkbenchData; actions: boolean; readViews: boolean; saveViews: boolean; validate: boolean; submit?: boolean; cluster?: boolean;
 }) {
    const { t, formatNotice } = useLocale();
    const [route, setRoute] = useState(() => readRoute(new URL(location.href), base));
@@ -252,7 +253,13 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
                   aria-controls={insightsVisible ? insightsPanelID : undefined} onClick={() => setInsightsOpen(!insightsOpen)}>
                   <BarChart3 aria-hidden="true" className="size-4" />
                </Button>}
-               utility={validate && data && view !== 'inbox' && <Preflight data={data} refresh={refresh} />}>
+               utility={data && (submit || validate && view !== 'inbox') && <>
+                  {submit && <CreateTask data={data} cluster={!!cluster} onCreated={(id) => {
+                     refresh();
+                     navigate({ view: 'board', filters: {}, target: { root_task_id: id, task_id: id } });
+                  }} />}
+                  {validate && view !== 'inbox' && <Preflight data={data} refresh={refresh} />}
+               </>}>
                {target && <div className="w-full border-b px-3 py-2 sm:px-6">
                   <Button size="xs" variant="ghost" asChild>
                      <a href={browseHref}><ArrowLeft className="size-3.5" />{t('backToView', { view: title })}</a>
@@ -313,7 +320,7 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
                      : !data ? <Status>{t('boardNotConfigured')}</Status>
                      : !detail && <Status>{t('taskNotVisible')}</Status>
                }>
-               {data && !denied && !accessDenied && <TaskActions detail={detail} actions={actions}
+               {data && !denied && !accessDenied && <TaskActions key={detail?.card.run_id ?? target.task_id} detail={detail} actions={actions}
                   target={target} data={data} refresh={refresh} onDenied={onDenied} />}
             </IssueDetails>}
             {selectedCard && <Peek card={selectedCard} detail={peek.detail} error={peek.error}

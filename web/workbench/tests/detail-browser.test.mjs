@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const playwright = process.env.ATO_BOARD_PLAYWRIGHT;
 const release = new URL('../release/', import.meta.url);
@@ -22,6 +22,7 @@ test('packaged details refresh run evidence and recover from a render error', {
       await page.clock.install();
       const html = (await readFile(new URL('index.html', release), 'utf8')).replaceAll('./assets/', base + 'assets/');
       const cursors = [];
+      const activityCursors = [];
       let sequence = 1;
       await page.route(origin + '/**', (route) => {
          const { pathname, searchParams } = new URL(route.request().url());
@@ -29,6 +30,17 @@ test('packaged details refresh run evidence and recover from a render error', {
          if (pathname.endsWith('/execution-board')) {
             return wrap({ groups: [{ root: card, members: [], summary: {} }], filters: {},
                assigned_count: 0, snapshot_sequence: sequence });
+         }
+         if (pathname.endsWith('/activity/stream')) {
+            const page = { summary: { run_id, status: 'running', current_action: 'Read app.py', idle_seconds: 0, review_trend: [] },
+               events: [{ cursor: '01', actor: 'worker', ts: '2026-01-01T10:00:00Z', summary: 'Read app.py' }], next_cursor: '01', has_more: false };
+            return route.fulfill({ contentType: 'text/event-stream', body: 'event: activity\ndata: ' + JSON.stringify(page) + '\n\n' });
+         }
+         if (pathname.endsWith('/activity')) {
+            activityCursors.push(searchParams.get('after_cursor'));
+            return wrap({ summary: { run_id, status: 'running', current_action: 'Run tests', idle_seconds: 61,
+               review_trend: [{ round: 1, verdict: 'request_changes', finding_count: 2 }] },
+               events: [{ cursor: '02', actor: 'reviewer', ts: '2026-01-01T10:00:01Z', summary: 'Run tests' }], next_cursor: '02', has_more: false });
          }
          if (pathname.endsWith('/trace')) {
             const cursor = searchParams.get('page_cursor');
@@ -52,13 +64,19 @@ test('packaged details refresh run evidence and recover from a render error', {
          }
          if (pathname.endsWith('/inputs')) return wrap({ task_id, inputs: [] });
          if (pathname.includes('/api/')) return wrap({ task_id, run_id, role: 'standalone' });
-         if (pathname.startsWith(base + 'assets/')) return route.fulfill({ path: new URL(pathname.slice(base.length), release).pathname });
+         if (pathname.startsWith(base + 'assets/')) return route.fulfill({ path: fileURLToPath(new URL(pathname.slice(base.length), release)) });
          return route.fulfill({ contentType: 'text/html', body: html });
       });
 
       await page.goto(origin + base + 'tasks/' + task_id);
       const evidence = page.getByRole('region', { name: 'Run evidence' });
       await evidence.getByText(/initial-event/).waitFor();
+      const events = page.getByRole('list', { name: 'Activity events' });
+      await events.getByText('Read app.py').waitFor();
+      await events.getByText('Run tests').waitFor();
+      await page.getByText('Quiet · last output 61s ago').waitFor();
+      await page.getByText('Review findings · R1 (2, Changes requested)').waitFor();
+      assert.equal(activityCursors[0], '01');
       await evidence.getByRole('button', { name: 'Load more events' }).click();
       await evidence.getByText(/paged-event/).waitFor();
       await evidence.getByRole('button', { name: 'More runs' }).click();
