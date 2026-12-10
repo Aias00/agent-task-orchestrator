@@ -14,9 +14,12 @@ When independent checks still fail after the allowed repair attempts, or fail du
 
 ## Architecture overview
 
-![ATO System Architecture](docs/assets/ato-architecture.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ato-architecture-dark.gif">
+  <img alt="ATO System Architecture" src="docs/assets/ato-architecture-light.gif">
+</picture>
 
-[Editable React Flow source](docs/diagrams/src/diagrams.jsx#L167) · [Render the diagrams](docs/diagrams/README.md)
+[Interactive HTML source](docs/diagrams/ato-animated.html#architecture) · [Render the diagrams](docs/diagrams/README.md)
 
 ## Installation
 
@@ -90,9 +93,12 @@ ato system status
 
 ### Task execution and verification flow
 
-![ATO Task Lifecycle — Frozen Spec to Verified Delivery](docs/assets/ato-task-lifecycle.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ato-lifecycle-dark.gif">
+  <img alt="ATO Task Lifecycle — Frozen Spec to Verified Delivery" src="docs/assets/ato-lifecycle-light.gif">
+</picture>
 
-[Editable React Flow source](docs/diagrams/src/diagrams.jsx#L263) · [Render the diagrams](docs/diagrams/README.md)
+[Interactive HTML source](docs/diagrams/ato-animated.html#lifecycle) · [Render the diagrams](docs/diagrams/README.md)
 
 ## Execution Workbench
 
@@ -145,9 +151,12 @@ Verified bidirectional DSH ↔ Codex runs on macOS (DSH `0.2.2-rc.2`):
 
 ## Parent and child tasks (DAG execution)
 
-![Parent-child DAG: A and B can run in parallel. C depends only on A. Final acceptance verifies the integrated result of all three children.](docs/assets/ato-parent-child-dependencies.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ato-dag-cluster-dark.gif">
+  <img alt="Parent-child DAG: A and B can run in parallel. C depends only on A. Final acceptance verifies the integrated result of all three children." src="docs/assets/ato-dag-cluster-light.gif">
+</picture>
 
-[Editable React Flow source](docs/diagrams/src/diagrams.jsx#L335) · [Render the diagrams](docs/diagrams/README.md)
+[Interactive HTML source](docs/diagrams/ato-animated.html#dag-cluster) · [Render the diagrams](docs/diagrams/README.md)
 
 Each child runs in its own worktree with checks and optional review. If a merge conflicts, integration pauses at `integration_conflict`. Once all children pass, `__final__` checks the integrated result. The same CLI, REST, and MCP operations inspect standalone tasks, parents, and children.
 
