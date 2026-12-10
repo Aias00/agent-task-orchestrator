@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" fill="none">
+  <title>agent-task-orchestrator</title>
+  <rect width="32" height="32" rx="8" fill="#3A3494"/>
+  <path d="M16 11.6v5.2M16 16.8 9.2 21.4M16 16.8 22.8 21.4" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>
+  <circle cx="16" cy="9.5" r="3.7" fill="#fff"/>
+  <circle cx="9" cy="23.2" r="2.95" fill="#fff"/>
+  <circle cx="23" cy="23.2" r="2.95" fill="#fff"/>
+</svg>
