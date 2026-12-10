@@ -139,12 +139,13 @@ export default function IssueDetails({ detail, data, target, linkFor, onDenied, 
                      <ParentAssignments key={sort ?? 'authority'} lane={detail.parentLane} data={data} linkFor={linkFor}
                         actions={actions} refresh={refresh} onDenied={onDenied} sort={sort} refreshVersion={refreshVersion} />
                   </div>}
+                  {card.kind !== 'parent' && (!selectedRun || selectedRun === card.run_id) &&
+                     <LiveActivity key={`${target.task_id}/${card.run_id ?? ''}`} data={data} target={target} />}
                   <div className="mt-8">
                      <Assignment card={card} data={data} progress={detail.inputProgress} selectedRevision={detail.executionHandoff?.selected_revision}
                         actions={actions && (!selectedRun || selectedRun === card.run_id)} refresh={refresh} onDenied={onDenied} />
                   </div>
                   {card.kind !== 'parent' && <>
-                     {(!selectedRun || selectedRun === card.run_id) && <LiveActivity key={`${target.task_id}/${card.run_id ?? ''}`} data={data} target={target} />}
                      <div className="mt-8"><Handoffs detail={detail} linkFor={linkFor} /></div>
                      <section aria-label={t('runEvidence')} className="mt-8 border-t border-border/60 pt-4 text-sm">
                         {selectedRun ? <RunEvidence key={selectedRun} run={selectedRun} detail={detail} data={data}

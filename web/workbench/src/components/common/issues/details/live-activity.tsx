@@ -24,7 +24,7 @@ export function LiveActivity({ data, target }: { data: WorkbenchData; target: Ta
       if (value === 'request_changes') return t('activityChanges');
       return value;
    }
-   return <details open className="mt-8 border-t border-border/60 pt-4 text-sm">
+   return <details open className="mt-6 rounded-lg border border-border/70 bg-container/40 px-4 py-3 text-sm">
       <summary className="cursor-pointer font-medium">{t('liveActivity')}</summary>
       {error && <p role="status">{t('activityUnavailable')}</p>}
       {summary?.current_action && <p className="mt-2 break-words">{summary.current_action}</p>}
@@ -38,7 +38,7 @@ export function LiveActivity({ data, target }: { data: WorkbenchData; target: Ta
          onScroll={e => { const n = e.currentTarget; follow.current = n.scrollHeight - n.scrollTop - n.clientHeight < 24; }}>
          {page?.events.map(e => <li key={e.cursor} className="flex flex-wrap gap-x-2 py-1">
             <time className="tabular-nums text-muted-foreground" dateTime={e.ts}>{formatTime(e.ts)}</time>
-            <span>{t(actors[e.actor])}</span><span className="break-all">{e.summary}</span>
+            <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-foreground/80">{t(actors[e.actor])}</span><span className="break-all">{e.summary}</span>
          </li>)}
       </ol>
       {!error && !page?.events.length && <p className="text-xs text-muted-foreground">{t('activityWaiting')}</p>}

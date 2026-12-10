@@ -79,11 +79,13 @@ export function CreateTask({ data, cluster, onCreated }: {
                   </select>
                </label>
                {repos?.length === 0 && <p role="status">{t('noAllowedRepos')}</p>}
-               <label>{t('baseRef')}<Input required name="base" defaultValue={cluster ? '' : 'HEAD'} /></label>
+               <label>{t('baseRef')}<Input required name="base" defaultValue={cluster ? '' : 'HEAD'} placeholder={t('baseRefPlaceholder')} /></label>
                {cluster && <label>{t('clusterExecutionNode')}<Input required name="node" /></label>}
-               <label>{t('taskObjective')}<textarea className="block w-full rounded-md border bg-background p-2" required name="objective" rows={3} /></label>
-               <label>{t('taskAuthorization')}<Input required name="authorization" /></label>
-               <label>{t('deliveryCriterion')}<Input required name="acceptance" /></label>
+               <label>{t('taskObjective')}<textarea className="block w-full rounded-md border bg-background p-2" required name="objective" placeholder={t('taskObjectivePlaceholder')} rows={3} /></label>
+               <label>{t('taskAuthorization')}<Input required name="authorization" placeholder={t('taskAuthorizationPlaceholder')} /></label>
+               <label>{t('deliveryCriterion')}<Input required name="acceptance" placeholder={t('deliveryCriterionPlaceholder')} />
+                  <p className="mt-1 text-xs text-muted-foreground">{t('deliveryCriterionHint')}</p>
+               </label>
                <label>{t('reviewMode')}
                   <select className="block h-9 w-full rounded-md border bg-background px-2" value={mode} onChange={(event) => setMode(event.target.value)}>
                      <option value="single">Codex</option><option value="panel">Codex + Claude</option><option value="none">{t('none')}</option>
