@@ -49,6 +49,19 @@ func (s *Local) createTask(ctx context.Context, creation ports.TaskCreation, man
 		if e := admission(ctx, tx); e != nil {
 			return e
 		}
+		if source := creation.RetryFrom; source != nil {
+			c := creation.Submitter
+			if c.Authority != ports.LocalAuthority || c.Origin != ports.OriginCLI || c.Principal != "@local" {
+				return record.Error(ports.ErrForbidden)
+			}
+			if b.Kind != ports.StandaloneTask || manifest != nil || creation.Followup != nil || creation.Run == nil ||
+				source.Task == b.ID || source.Commit != "" && source.Commit != t.Spec.Base {
+				return record.Error(ports.ErrBindingChanged)
+			}
+			if err := s.validateRetrySource(ctx, tx, b.Repository, *source); err != nil {
+				return err
+			}
+		}
 		branch := "ato/" + string(b.ID)
 		var path *string
 		if t.Worktree != nil {
@@ -126,6 +139,17 @@ func (s *Local) createTask(ctx context.Context, creation ports.TaskCreation, man
 				p.ExpectedRowRevision = 1
 			}
 			if _, e = s.prepareRun(ctx, tx, p); e != nil {
+				return e
+			}
+		}
+		if source := creation.RetryFrom; source != nil {
+			// Only a freshly inserted task can gain an incoming edge. Both
+			// directions are written together and are indexed by task ID.
+			link := ports.RetryRelation{Source: *source, Replacement: b.ID}
+			if _, e = s.event(ctx, tx, b.ID, nil, "retry_predecessor", link); e != nil {
+				return e
+			}
+			if _, e = s.event(ctx, tx, source.Task, nil, "retry_replacement", link); e != nil {
 				return e
 			}
 		}
@@ -615,6 +639,10 @@ func (s *Local) SaveProgress(ctx context.Context, p ports.RunProgress) error {
 			return e
 		}
 		if p.Event != nil {
+			switch p.Event.Kind {
+			case "retry_predecessor", "retry_replacement", "retry_failure_delivery":
+				return record.Error(ports.ErrInvalidEvidence)
+			}
 			if _, e = s.event(ctx, tx, p.Run.Task.ID, &p.Run.RunID, p.Event.Kind, p.Event.Detail); e != nil {
 				return e
 			}

@@ -128,6 +128,7 @@ const (
 	WatchdogStalled                    = "EXECUTION_STALLED"
 	WatchdogUnhandledFailure           = "UNHANDLED_FAILURE"
 	TaskFailureMuted         ErrorCode = "TASK_FAILURE_MUTED"
+	NoticeFailureCoalesced   ErrorCode = "FAILURE_COALESCED"
 )
 
 // InterventionNotice binds delivery evidence to one current task occurrence.

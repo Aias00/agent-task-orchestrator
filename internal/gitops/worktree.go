@@ -106,6 +106,20 @@ func (r *Repository) VerifyRepository(ctx context.Context, repo ports.Repository
 	return verifyRoot(ctx, repo.Root, repo.Key)
 }
 
+func (r *Repository) VerifyCommit(ctx context.Context, repo ports.Repository, commit ports.GitOID) error {
+	if err := r.VerifyRepository(ctx, repo); err != nil {
+		return err
+	}
+	if !oidPattern.MatchString(string(commit)) {
+		return failure(ports.ErrBindingChanged, "invalid handoff commit")
+	}
+	resolved, err := gitText(ctx, repo.Root, nil, "rev-parse", "--verify", string(commit)+"^{commit}")
+	if err != nil || resolved != string(commit) {
+		return failure(ports.ErrBaseCommitUnavailable, "handoff commit is unavailable")
+	}
+	return nil
+}
+
 func (r *Repository) Create(ctx context.Context, task ports.TaskBinding, spec ports.FrozenSpec) (ports.Worktree, error) {
 	id := taskID(task)
 	wt, _, err := r.expectedWorktree(task, spec.Base)

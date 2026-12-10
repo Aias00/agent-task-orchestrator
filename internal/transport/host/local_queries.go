@@ -397,6 +397,17 @@ func (q *LocalQueries) Status(ctx context.Context, c ports.Caller, req ports.Sta
 	view, err := q.status(ctx, req, row, active)
 	if err == nil {
 		q.acceptanceSources(ctx, c, &view, row.Spec)
+		var lineage ports.RetryLineage
+		lineage, err = q.Store.RetryLineage(ctx, req.Target.TaskID)
+		if lineage.Predecessor != nil && q.authorize(ctx, c, ports.OpStatus, &ports.TaskTarget{TaskID: lineage.Predecessor.Source.Task}, nil) != nil {
+			lineage.Predecessor = nil
+		}
+		lineage.Replacements = slices.DeleteFunc(lineage.Replacements, func(relation ports.RetryRelation) bool {
+			return q.authorize(ctx, c, ports.OpStatus, &ports.TaskTarget{TaskID: relation.Replacement}, nil) != nil
+		})
+		if lineage.Predecessor != nil || len(lineage.Replacements) != 0 {
+			view.RetryLineage = &lineage
+		}
 	}
 	return view, err
 }

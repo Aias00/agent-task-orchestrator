@@ -29,6 +29,17 @@ before using the frozen document. A replay with the original key returns the
 original receipt. Use fresh status for current facts. A separately authorized
 resume creates a run on the upgraded executor under this policy.
 
+For standalone Codex app-server runs, `run_history` shows recognized failure
+causes and records the delivery disposition for each run. When the same
+destination already has a witnessed send attempt for the same provider, model,
+and cause within the retry episode, the next notice records `FAILURE_COALESCED`.
+The lookup follows the task's own runs and the predecessor chain up to each
+explicitly linked source run. Observer fallback uses the same rule. A different cause or destination, or
+missing provider evidence, remains eligible for delivery. A successful worker
+run or confirmed STOP ends the episode. Manually reconciling uncertain
+execution records the operator's evidence and permits a resume.
+[Link an explicit replacement task](cli-and-spec.md#replace-a-standalone-task).
+
 ## Read observations
 
 The existing Observer drives Watchdog on the execution host. Start it with

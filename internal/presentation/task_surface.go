@@ -35,6 +35,7 @@ type TaskSurface struct {
 	Personal           *ParentPersonalActions  `json:"personal_actions,omitempty"`
 	AcceptanceDetail   *ParentAcceptanceDetail `json:"acceptance_detail,omitempty"`
 	Edges              []TaskEdge              `json:"edges,omitempty"`
+	RetryLineage       *ports.RetryLineage     `json:"retry_lineage,omitempty"`
 	AcceptanceProgress *TaskAcceptanceProgress `json:"acceptance_progress,omitempty"`
 }
 
@@ -225,7 +226,7 @@ func MemberSurfaceView(p ports.ParentSnapshot, member ports.ChildSnapshot) ports
 var surfaceLabel = regexp.MustCompile(`^[A-Za-z0-9_@.:-]{1,128}$`)
 
 func TaskSurfaceProjection(view ports.StatusView, inbox *ports.Page[ports.Question], includeText bool) TaskSurface {
-	out := TaskSurface{Version: 1, Task: surfaceRow(view, inbox, includeText)}
+	out := TaskSurface{Version: 1, Task: surfaceRow(view, inbox, includeText), RetryLineage: view.RetryLineage}
 	now := time.Now()
 	if member := view.SurfaceMember; member != nil {
 		applyMemberProgress(&out.Task, *member, ports.MemberActivitySummary{}, now)

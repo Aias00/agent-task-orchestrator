@@ -72,6 +72,28 @@ Pending work remains bound to the ATO release that queued it.
 Other standalone submissions continue to use their existing isolated worktree
 admission.
 
+### Replace a standalone task
+
+Use `ato resume TASK_ID` for another run under the same frozen task. For a new
+local task with its own spec, pass the predecessor task and its exact settled
+run to both validation and submission.
+
+```sh
+ato project validate --repo "$REPO" --spec replacement.json \
+  --retry-from-task "$TASK_ID" --retry-from-run "$RUN_ID" --retry-from-commit "$WIP_COMMIT"
+ato run --repo "$REPO" --spec replacement.json --request-id "$REQUEST_ID" \
+  --retry-from-task "$TASK_ID" --retry-from-run "$RUN_ID" --retry-from-commit "$WIP_COMMIT"
+```
+
+Both tasks must belong to the same local Git repository. The optional full
+`--retry-from-commit` must match the replacement's resolved `base_ref` and a
+commit witnessed for that exact run. A retained worker snapshot or product
+receipt can supply that evidence. Omit the commit flag when linking only the
+task and run. Reuse the same request ID and arguments to replay the submission.
+The replacement is admitted immediately. `ato status` shows the predecessor on
+the replacement and authorized replacements on the predecessor under
+`retry_lineage`. Each task retains its own `run_history`.
+
 ## Task Specification (`schema_version: 1`)
 
 The CLI reads a spec file with a repository path as shown below. The optional

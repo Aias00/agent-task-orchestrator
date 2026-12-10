@@ -155,7 +155,7 @@ func (s *Local) competingIntervention(ctx context.Context, tx *sql.Tx, row *noti
 func interventionError(state ports.NoticeState, code *ports.ErrorCode) ports.ErrorCode {
 	if code != nil {
 		switch *code {
-		case ports.TaskFailureMuted, "REPOSITORY_MUTED", "NOTIFICATIONS_DISABLED", "INVALID_NOTICE_TARGET", "NO_ORIGIN_DESTINATION", "WATCHDOG_ALERT_INACTIVE", "FAILURE_INACTIVE":
+		case ports.TaskFailureMuted, ports.NoticeFailureCoalesced, "REPOSITORY_MUTED", "NOTIFICATIONS_DISABLED", "INVALID_NOTICE_TARGET", "NO_ORIGIN_DESTINATION", "WATCHDOG_ALERT_INACTIVE", "FAILURE_INACTIVE":
 			return *code
 		}
 	}

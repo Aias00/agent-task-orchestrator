@@ -50,6 +50,8 @@ const (
 )
 
 type WorkerResult struct {
+	FailureCause          FailureCause // Normalized from the adapter's terminal evidence.
+	FailureBinding        SHA256       // Digest of the witnessed provider and model selection.
 	Quota                 *ProviderQuota
 	AcceptanceSuggestions []string
 	Status                WorkerStatus
@@ -64,6 +66,18 @@ type WorkerResult struct {
 	Metadata              JSONDocument
 	TempCleanupFailure    *TempCleanupFailure
 	BlockerDetails        *WorkerBlockerDetails
+}
+
+type FailureCause string
+
+const (
+	FailureModelNotFound FailureCause = "MODEL_NOT_FOUND"
+	FailureTLSReset      FailureCause = "TLS_CONNECTION_RESET"
+	FailureUpstream502   FailureCause = "UPSTREAM_HTTP_502"
+)
+
+func (c FailureCause) Known() bool {
+	return c == FailureModelNotFound || c == FailureTLSReset || c == FailureUpstream502
 }
 
 type WorkerBlockerDetails struct {
