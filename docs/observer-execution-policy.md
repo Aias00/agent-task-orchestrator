@@ -29,8 +29,11 @@ before using the frozen document. A replay with the original key returns the
 original receipt. Use fresh status for current facts. A separately authorized
 resume creates a run on the upgraded executor under this policy.
 
-For standalone Codex app-server runs, `run_history` shows recognized failure
-causes and records the delivery disposition for each run. When the same
+For standalone Codex app-server and Pi batch runs, `run_history` shows recognized
+failure causes and records the delivery disposition for each run. Pi uses the
+final assistant error in a settled event stream to recognize model-not-found,
+upstream HTTP 502 and TLS connection reset errors. Earlier runs without recorded
+cause and binding evidence remain unclassified for delivery. When the same
 destination already has a witnessed send attempt for the same provider, model,
 and cause within the retry episode, the next notice records `FAILURE_COALESCED`.
 The lookup follows the task's own runs and the predecessor chain up to each
