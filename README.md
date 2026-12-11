@@ -57,12 +57,37 @@ ato web --print-url
 
 Set `ATO_WORKBENCH_URL` when the workbench is hosted on another host or port ([Workbench URL configuration](docs/cli-and-spec.md#commands)).
 
+Save this example as `task.json` in the root of a Git repository with at least one commit.
+
+```json
+{
+  "schema_version": 1,
+  "repo": ".",
+  "base_ref": "HEAD",
+  "worker_contract": {
+    "objective": "Write Hello, world! on its own line in hello.txt.",
+    "scope": "Only hello.txt",
+    "authorization": "Create or edit hello.txt in the task worktree.",
+    "acceptance": [{
+      "id": "greeting",
+      "kind": "command",
+      "description": "hello.txt contains the requested greeting.",
+      "checks": [["grep", "-Fxq", "Hello, world!", "hello.txt"]]
+    }]
+  }
+}
+```
+
+Run these commands from that repository. Replace `TASK_ID` with the `data.task_id` returned by `ato run`.
+
 ```sh
-ato project validate --repo /path/to/repo --spec ./task.json
-ato run --repo /path/to/repo --spec ./task.json
+ato project validate --repo . --spec ./task.json
+ato run --repo . --spec ./task.json
 ato status TASK_ID
 ato watch TASK_ID
 ```
+
+After a successful run, `ato status` shows `"status": "completed"` under `data` and `"state": "passed"` for `greeting` in `data.criterion_evidence`.
 
 Inbox, recheck, stop, resume, and cleanup are in the [CLI and spec reference](docs/cli-and-spec.md). Runs have no arbitrary execution timeout; start the Observer to sample live state and deliver verified Codex completion notifications ([Observer execution policy](docs/observer-execution-policy.md)):
 

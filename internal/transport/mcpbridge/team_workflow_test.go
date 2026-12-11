@@ -39,7 +39,8 @@ func TestTeamWorkflowMCPUsesAuthenticatedProjectStore(t *testing.T) {
 	project, err := a.CreateProject(ctx, caller, "team-p", workspace.ID, "Fixture project", []ports.RepoAlias{"demo"})
 	must(err)
 	gw := &gateway.Gateway{Backend: gateway.Backend{Projects: a}}
-	server := newServer(gw, p)
+	server, err := newServer(gw, p)
+	must(err)
 	client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "fixture", Version: "1"}, nil)
 	x, y := mcpsdk.NewInMemoryTransports()
 	session, err := server.Connect(ctx, x, nil)

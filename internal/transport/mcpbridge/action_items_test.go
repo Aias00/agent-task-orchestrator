@@ -21,7 +21,10 @@ func TestActionItemsSchemaEnforcedOnMCPCall(t *testing.T) {
 		Scopes:    map[ports.Scope]bool{ports.ScopeRead: true},
 		Authority: ports.LocalAuthority,
 	}
-	srv := newServer(gw, principal)
+	srv, err := newServer(gw, principal)
+	if err != nil {
+		t.Fatal(err)
+	}
 	client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "test-client", Version: "1"}, nil)
 	t1, t2 := mcpsdk.NewInMemoryTransports()
 	if _, err := srv.Connect(ctx, t1, nil); err != nil {
@@ -55,7 +58,10 @@ func TestActionItemsSchemaEnforcedOnMCPCall(t *testing.T) {
 		}
 	}
 	// Verify schemaValue converts json.Number integers cleanly for jsonschema validation.
-	schema := actionItemsSchema(ports.LocalAuthority)
+	schema, err := actionItemsSchema(ports.LocalAuthority)
+	if err != nil {
+		t.Fatal(err)
+	}
 	resolved, err := schema.Resolve(nil)
 	if err != nil {
 		t.Fatalf("resolve actionItemsSchema: %v", err)

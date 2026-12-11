@@ -189,7 +189,7 @@ func (s *Service) NewHandler() http.Handler {
 		s.dispatch(w, r, basePath, metricsHandler)
 	})
 	if s.MCPPath != "" {
-		inner = wrapMCP(inner, s)
+		inner = s.wrapMCP(inner, mcpbridge.NewHTTP)
 	}
 	api := &auth.Boundary{ConfigSource: s.currentConfig, Handler: inner, Reject: s.reject}
 	browser := taskBrowser{service: s, basePath: basePath}
@@ -228,24 +228,34 @@ func (s *Service) NewHandler() http.Handler {
 	})
 }
 
-func wrapMCP(next http.Handler, s *Service) http.Handler {
-	cfg := s.currentConfig()
-	mcpHandler := mcpbridge.NewHTTP(s.Gateway, cfg, s.Cluster)
+func (s *Service) wrapMCP(next http.Handler, build func(*gateway.Gateway, auth.Config, bool) (http.Handler, error)) http.Handler {
 	var mu sync.Mutex
+	var cfg auth.Config
+	var active http.Handler
+	handlerFor := func(pinned auth.Config) (http.Handler, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if active != nil && reflect.DeepEqual(cfg, pinned) {
+			return active, nil
+		}
+		handler, err := build(s.Gateway, pinned, s.Cluster)
+		if err != nil {
+			return nil, err
+		}
+		cfg, active = pinned, handler
+		return handler, nil
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.isMCP(r) {
-			mu.Lock()
-			pinned := s.requestConfig(r.Context())
-			if !reflect.DeepEqual(cfg, pinned) {
-				cfg = pinned
-				mcpHandler = mcpbridge.NewHTTP(s.Gateway, cfg, s.Cluster)
-			}
-			handler := mcpHandler
-			mu.Unlock()
-			handler.ServeHTTP(w, r)
+		if !s.isMCP(r) {
+			next.ServeHTTP(w, r)
 			return
 		}
-		next.ServeHTTP(w, r)
+		handler, err := handlerFor(s.requestConfig(r.Context()))
+		if err != nil {
+			http.Error(w, "MCP service unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		handler.ServeHTTP(w, r)
 	})
 }
 

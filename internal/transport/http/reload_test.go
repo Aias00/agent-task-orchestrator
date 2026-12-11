@@ -18,6 +18,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/telemetry"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
 )
 
 const rotatedBrowserToken = "fixture-rotated-personal-token-now"
@@ -253,5 +254,44 @@ func TestMCPReloadUsesNewPrincipalAndScopes(t *testing.T) {
 	}
 	if w := list(rotatedBrowserToken); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"name":"ato_stop"`) {
 		t.Fatalf("reloaded tools list returned %d: %s", w.Code, w.Body)
+	}
+}
+
+func TestMCPBuildFailurePreservesActiveHandler(t *testing.T) {
+	svc := &Service{MCPPath: "/mcp"}
+	reject := true
+	var builds int
+	build := func(_ *gateway.Gateway, cfg auth.Config, _ bool) (http.Handler, error) {
+		builds++
+		if reject {
+			return nil, errors.New("fixture build failure")
+		}
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(cfg.StdioPrincipal))
+		}), nil
+	}
+	h := svc.wrapMCP(http.NotFoundHandler(), build)
+	request := func(path string, name ports.PrincipalID, status int, body string) {
+		t.Helper()
+		ctx := auth.WithConfig(t.Context(), auth.Config{StdioPrincipal: name})
+		r := httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != status || w.Body.String() != body {
+			t.Fatalf("%s for %s returned %d %q, want %d %q", path, name, w.Code, w.Body, status, body)
+		}
+	}
+	const unavailable = "MCP service unavailable\n"
+	request("/mcp", "first", http.StatusServiceUnavailable, unavailable)
+	request("/rest", "first", http.StatusNotFound, "404 page not found\n")
+	reject = false
+	request("/mcp", "first", http.StatusOK, "first")
+	reject = true
+	request("/mcp", "second", http.StatusServiceUnavailable, unavailable)
+	request("/mcp", "first", http.StatusOK, "first")
+	reject = false
+	request("/mcp", "second", http.StatusOK, "second")
+	if builds != 4 {
+		t.Fatalf("built MCP handler %d times, want 4", builds)
 	}
 }

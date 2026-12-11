@@ -22,7 +22,11 @@ type workflowSchema struct {
 func TestWorkflowLocalMCPDiscovery(t *testing.T) {
 	principal := auth.Principal{Name: "fixture", Authority: ports.LocalAuthority, Scopes: map[ports.Scope]bool{ports.ScopeControl: true}}
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
-	server, err := newServer(&gateway.Gateway{}, principal).Connect(t.Context(), serverTransport, nil)
+	srv, err := newServer(&gateway.Gateway{}, principal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := srv.Connect(t.Context(), serverTransport, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

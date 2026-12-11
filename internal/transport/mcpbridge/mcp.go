@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -22,11 +23,17 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
 )
 
+var describeOperations = contract.Operations
+
 // NewHTTP returns a Streamable HTTP handler with per-principal server instances.
-func NewHTTP(gw *gateway.Gateway, cfg auth.Config, cluster bool) http.Handler {
+func NewHTTP(gw *gateway.Gateway, cfg auth.Config, cluster bool) (http.Handler, error) {
 	servers := map[ports.PrincipalID]*mcpsdk.Server{}
 	for name, principal := range cfg.Principals {
-		servers[name] = newServerForTransport(gw, principal, ingress.MCPHTTP, cluster)
+		server, err := newServerForTransport(gw, principal, ingress.MCPHTTP, cluster)
+		if err != nil {
+			return nil, fmt.Errorf("build MCP HTTP server for %q: %w", name, err)
+		}
+		servers[name] = server
 	}
 	handler := mcpsdk.NewStreamableHTTPHandler(func(r *http.Request) *mcpsdk.Server {
 		p, ok := auth.PrincipalFromContext(r.Context())
@@ -35,20 +42,23 @@ func NewHTTP(gw *gateway.Gateway, cfg auth.Config, cluster bool) http.Handler {
 		}
 		return servers[p.Name]
 	}, &mcpsdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: cfg.MaxBodyBytes})
-	return handler
+	return handler, nil
 }
 
 // RunStdio serves MCP over stdio for one configured principal.
 func RunStdio(ctx context.Context, gw *gateway.Gateway, principal auth.Principal, cluster bool) error {
-	server := newServerForTransport(gw, principal, ingress.MCPStdio, cluster)
+	server, err := newServerForTransport(gw, principal, ingress.MCPStdio, cluster)
+	if err != nil {
+		return err
+	}
 	return server.Run(ctx, &mcpsdk.StdioTransport{})
 }
 
-func newServer(gw *gateway.Gateway, principal auth.Principal) *mcpsdk.Server {
+func newServer(gw *gateway.Gateway, principal auth.Principal) (*mcpsdk.Server, error) {
 	return newServerForTransport(gw, principal, ingress.MCPStdio, false)
 }
 
-func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transport string, cluster bool) *mcpsdk.Server {
+func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transport string, cluster bool) (*mcpsdk.Server, error) {
 	impl := &mcpsdk.Implementation{Name: "ato", Version: "go-transport"}
 	srv := mcpsdk.NewServer(impl, &mcpsdk.ServerOptions{
 		Instructions: "Validation previews effective settings and starts no worker. Poll status after submission. " +
@@ -56,9 +66,9 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 	})
 	caller := auth.NetworkCaller(principal, ports.OriginMCP, principal.Authority)
 	cluster = cluster || principal.Authority == ports.ClusterAuthority
-	descriptions, err := contract.Operations(cluster, true)
+	descriptions, err := describeOperations(cluster, true)
 	if err != nil {
-		panic(err)
+		return nil, fmt.Errorf("load MCP operation schemas: %w", err)
 	}
 	schemas := make(map[ports.Operation]json.RawMessage, len(descriptions))
 	for _, description := range descriptions {
@@ -95,12 +105,15 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 		} else {
 			schema := operationSchema(op)
 			if op == ports.OpActionItems {
-				schema = actionItemsSchema(principal.Authority)
+				schema, err = actionItemsSchema(principal.Authority)
+				if err != nil {
+					return nil, fmt.Errorf("load %s input schema: %w", meta.MCPTool, err)
+				}
 			}
 			tool.InputSchema = schema
 			input, err = schema.Resolve(nil)
 			if err != nil {
-				panic(err)
+				return nil, fmt.Errorf("resolve %s input schema: %w", meta.MCPTool, err)
 			}
 		}
 		operation := op
@@ -151,7 +164,7 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 			return out, err
 		}
 	})
-	return srv
+	return srv, nil
 }
 
 var collaborationToolFields = map[ports.Operation]string{
