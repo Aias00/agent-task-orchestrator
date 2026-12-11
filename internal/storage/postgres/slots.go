@@ -1,7 +1,9 @@
 package postgres
 
 import (
+	"cmp"
 	"context"
+	"maps"
 	"slices"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -75,7 +77,22 @@ func (s *Store) saveParentSlots(ctx context.Context, tx pgx.Tx, p clusterParent,
 			}
 		}
 	}
-	for slot := range desired {
+	// Capacity counts the slots visible in this transaction, including our own.
+	for _, slot := range saved {
+		if desired[slot] {
+			continue
+		}
+		if _, e = tx.Exec(ctx, "DELETE FROM ato_cluster.workflow_slots WHERE workflow_id=$1 AND name=$2 AND node_id=$3", p.Task.ID, slot.name, slot.node); e != nil {
+			return e
+		}
+	}
+	ordered := slices.SortedFunc(maps.Keys(desired), func(a, b childSlot) int {
+		if a.node != b.node {
+			return cmp.Compare(a.node, b.node)
+		}
+		return cmp.Compare(a.name, b.name)
+	})
+	for _, slot := range ordered {
 		if old[slot] {
 			continue
 		}
@@ -83,14 +100,6 @@ func (s *Store) saveParentSlots(ctx context.Context, tx pgx.Tx, p clusterParent,
 			return e
 		}
 		if _, e = tx.Exec(ctx, "INSERT INTO ato_cluster.workflow_slots(workflow_id,name,node_id) VALUES($1,$2,$3)", p.Task.ID, slot.name, slot.node); e != nil {
-			return e
-		}
-	}
-	for _, slot := range saved {
-		if desired[slot] {
-			continue
-		}
-		if _, e = tx.Exec(ctx, "DELETE FROM ato_cluster.workflow_slots WHERE workflow_id=$1 AND name=$2 AND node_id=$3", p.Task.ID, slot.name, slot.node); e != nil {
 			return e
 		}
 	}

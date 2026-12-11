@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	sharedMaintenance    = "SELECT pg_advisory_xact_lock_shared(817263021)"
-	exclusiveMaintenance = "SELECT pg_advisory_xact_lock(817263021)"
+	sharedMaintenance    = "SELECT pg_advisory_xact_lock_shared($1)"
+	exclusiveMaintenance = "SELECT pg_advisory_xact_lock($1)"
 	exclusiveProject     = "SELECT pg_advisory_xact_lock($1::bigint)"
 	lockCursor           = "UPDATE collab_meta SET position=position WHERE singleton=1"
 	allocateCursor       = "UPDATE collab_meta SET position=position+1 WHERE singleton=1 RETURNING position"
@@ -86,6 +86,11 @@ func (e *advisoryExecutor) lockCursor(query string) {
 }
 
 func (e *advisoryExecutor) Exec(_ context.Context, query string, args ...any) (int64, error) {
+	if query == sharedMaintenance || query == exclusiveMaintenance {
+		if len(args) != 1 || args[0] != postgresMaintenanceLock {
+			return 0, fmt.Errorf("unexpected maintenance lock key %v", args)
+		}
+	}
 	switch query {
 	case sharedMaintenance:
 		m := &e.fixture.maintenance
@@ -384,4 +389,21 @@ func TestScopedCursorBeforeSaveRequestOrder(t *testing.T) {
 		}
 		return tx.SaveRequest("alice", "req-2", "deadbeef", ports.JSONDocument(`{}`))
 	}))
+}
+
+func TestPostgresAdvisoryLockKeysAreUnique(t *testing.T) {
+	seen := map[int64]string{}
+	for name, key := range map[string]int64{
+		"cluster schema":           PostgresClusterSchemaLock,
+		"cluster policy":           PostgresClusterPolicyLock,
+		"project maintenance":      postgresMaintenanceLock,
+		"parent observer":          PostgresParentObserverLock,
+		"lifecycle schema":         PostgresLifecycleSchemaLock,
+		"ingress bucket namespace": PostgresIngressNamespace,
+	} {
+		if other, ok := seen[key]; ok {
+			t.Errorf("%s and %s share advisory lock key %d", name, other, key)
+		}
+		seen[key] = name
+	}
 }

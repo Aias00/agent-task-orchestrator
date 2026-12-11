@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/projectsql"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
@@ -30,7 +31,7 @@ func TestPostgresIngressQuotaAfterLockWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer holder.Rollback(ctx)
-	if _, err := holder.Exec(ctx, `SELECT pg_advisory_xact_lock(817263024, 1)`); err != nil {
+	if _, err := holder.Exec(ctx, `SELECT pg_advisory_xact_lock($1, 1)`, projectsql.PostgresIngressNamespace); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := holder.Exec(ctx, `INSERT INTO ato_cluster.lifecycle_ingress(id,transport,operation,principal,authority,repo,outcome)
@@ -54,7 +55,7 @@ func TestPostgresIngressQuotaAfterLockWait(t *testing.T) {
 	for {
 		var waiting bool
 		if err := s.Pool.QueryRow(waitCtx, `SELECT EXISTS (SELECT 1 FROM pg_locks
-			WHERE locktype='advisory' AND classid=817263024 AND objid=1 AND objsubid=2 AND NOT granted)`).Scan(&waiting); err != nil {
+			WHERE locktype='advisory' AND classid=$1 AND objid=1 AND objsubid=2 AND NOT granted)`, projectsql.PostgresIngressNamespace).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 		if waiting {

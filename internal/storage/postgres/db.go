@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/projectsql"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -94,7 +95,7 @@ func (s *Store) tx(ctx context.Context, readOnly, check bool, fn func(pgx.Tx) er
 			return mapError(e)
 		}
 		lctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		_, e = conn.Exec(lctx, "SELECT pg_advisory_lock_shared(817263020)")
+		_, e = conn.Exec(lctx, "SELECT pg_advisory_lock_shared($1)", projectsql.PostgresClusterPolicyLock)
 		cancel()
 		if e != nil {
 			closeCtx, closeCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -106,7 +107,7 @@ func (s *Store) tx(ctx context.Context, readOnly, check bool, fn func(pgx.Tx) er
 			cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			var unlocked bool
-			e := conn.QueryRow(cleanup, "SELECT pg_advisory_unlock_shared(817263020)").Scan(&unlocked)
+			e := conn.QueryRow(cleanup, "SELECT pg_advisory_unlock_shared($1)", projectsql.PostgresClusterPolicyLock).Scan(&unlocked)
 			if e != nil || !unlocked {
 				_ = conn.Hijack().Close(cleanup)
 				return
@@ -131,7 +132,7 @@ func (s *Store) tx(ctx context.Context, readOnly, check bool, fn func(pgx.Tx) er
 	}
 	if check {
 		if !readOnly {
-			if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared(817263020)"); err != nil {
+			if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared($1)", projectsql.PostgresClusterPolicyLock); err != nil {
 				return mapError(err)
 			}
 		}
@@ -218,7 +219,7 @@ func (s *Store) Initialize(ctx context.Context) (out ports.HealthView, err error
 		return out, e
 	}
 	err = s.tx(ctx, false, false, func(tx pgx.Tx) error {
-		for _, key := range []int64{817263019, 817263020} {
+		for _, key := range []int64{projectsql.PostgresClusterSchemaLock, projectsql.PostgresClusterPolicyLock} {
 			if _, e := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", key); e != nil {
 				return e
 			}
@@ -274,7 +275,7 @@ func (s *Store) Migrate(ctx context.Context, confirmed bool) (out ports.HealthVi
 		return out, record.Error(ports.ErrUsage)
 	}
 	err = s.tx(ctx, false, false, func(tx pgx.Tx) error {
-		for _, key := range []int64{817263019, 817263020} {
+		for _, key := range []int64{projectsql.PostgresClusterSchemaLock, projectsql.PostgresClusterPolicyLock} {
 			if _, e := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", key); e != nil {
 				return e
 			}
@@ -338,7 +339,7 @@ func (s *Store) Configure(ctx context.Context, expected ports.SHA256, confirmed 
 		return out, e
 	}
 	err = s.tx(ctx, false, false, func(tx pgx.Tx) error {
-		if _, e := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(817263020)"); e != nil {
+		if _, e := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", projectsql.PostgresClusterPolicyLock); e != nil {
 			return e
 		}
 		if _, e := s.checkMeta(ctx, tx, expected, false); e != nil {

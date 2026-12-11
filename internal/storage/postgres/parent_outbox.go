@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/projectsql"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/jackc/pgx/v5"
 )
@@ -180,7 +181,7 @@ func (s *Store) AcquireParentObserver(ctx context.Context) (func(), error) {
 		_ = conn.Close(stop)
 	}
 	var owned bool
-	err = conn.QueryRow(ctx, "SELECT pg_try_advisory_lock(817263021)").Scan(&owned)
+	err = conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", projectsql.PostgresParentObserverLock).Scan(&owned)
 	if err != nil || !owned {
 		closeConn()
 		if err != nil {
