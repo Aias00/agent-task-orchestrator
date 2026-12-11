@@ -66,13 +66,7 @@ const (
 )
 
 // GrantsScope evaluates an operation scope for an already identified principal.
-func (a Authority) GrantsScope(scopes map[Scope]bool, required Scope) bool {
-	if a == ClusterAuthority {
-		switch required {
-		case ScopeRead, ScopeControl, ScopeMaintain:
-			return true
-		}
-	}
+func (Authority) GrantsScope(scopes map[Scope]bool, required Scope) bool {
 	return scopes[required]
 }
 

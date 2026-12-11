@@ -75,7 +75,7 @@ func TestWorkflowControllerBoundaries(t *testing.T) {
 }
 
 func TestWorkflowControllerPairedGrants(t *testing.T) {
-	for _, key := range []string{"unknown node", "unknown repo", "unknown scope"} {
+	for _, key := range []string{"unknown node", "unknown repo", "unknown scope", "empty scopes"} {
 		t.Run(key, func(t *testing.T) {
 			raw := workflowControllerConfig(t)
 			bot := raw["principals"].(map[string]any)["bot"].(map[string]any)
@@ -86,10 +86,21 @@ func TestWorkflowControllerPairedGrants(t *testing.T) {
 				bot["grants"] = map[string]any{"edge": []string{"other"}}
 			case "unknown scope":
 				bot["scopes"] = []string{"unknown"}
+			case "empty scopes":
+				bot["scopes"] = []string{}
 			}
 			readWorkflowController(t, raw, false)
 		})
 	}
+}
+
+func TestClusterControllerHumanAndControlRequirePersonalPrincipal(t *testing.T) {
+	raw := workflowControllerConfig(t)
+	principal := raw["principals"].(map[string]any)["bot"].(map[string]any)
+	principal["scopes"] = []string{"read", "human", "control"}
+	readWorkflowController(t, raw, false)
+	principal["personal"] = true
+	readWorkflowController(t, raw, true)
 }
 
 func TestWorkflowControllerPolicyPinsEndpointAndToken(t *testing.T) {

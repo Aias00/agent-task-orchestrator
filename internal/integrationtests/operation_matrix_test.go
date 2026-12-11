@@ -108,12 +108,14 @@ func TestOperationMatrixPublic(t *testing.T) {
 				r.Header.Set("Authorization", "Bearer "+token)
 				return matrixHTTP(t, h, r)
 			}
-			token, wantDenied := denied.Token, matrixReply{403, 1, ports.ErrForbidden}
-			if tc.cluster {
-				token, wantDenied = "unregistered", matrixReply{401, 1, ports.ErrAuthRequired}
+			noScope, _ := call(handler, denied.Token)
+			if noScope != (matrixReply{403, 1, ports.ErrForbidden}) {
+				t.Fatalf("valid input denied at wrong boundary: %+v", noScope)
 			}
-			if got, _ := call(handler, token); got != wantDenied {
-				t.Fatalf("valid input denied at wrong boundary: got %+v, want %+v", got, wantDenied)
+			if tc.cluster {
+				if got, _ := call(handler, "unregistered"); got != (matrixReply{401, 1, ports.ErrAuthRequired}) {
+					t.Fatalf("unregistered cluster principal: %+v", got)
+				}
 			}
 			if tc.allowedCase {
 				code, reply := call(handler, principal.Token)
@@ -584,7 +586,7 @@ func TestOperationMatrixClusterAuthority(t *testing.T) {
 				t.Fatalf("missing cluster REST route for %s", tc.operation)
 			}
 			typed := cluster.Service{Auth: cluster.Grants{Authority: data.authority, Principals: map[ports.PrincipalID]cluster.PrincipalGrant{
-				"reader": {Scopes: map[ports.Scope]bool{ports.ScopeRead: true}},
+				"reader": {Scopes: map[ports.Scope]bool{ports.ScopeRead: true}, Repositories: map[ports.NodeID]map[ports.RepoAlias]bool{node.Node: {"demo": true}}},
 			}}}
 			caller := ports.Caller{Authority: ports.ClusterAuthority, Principal: "reader", Origin: ports.OriginREST}
 			var err error
@@ -598,7 +600,7 @@ func TestOperationMatrixClusterAuthority(t *testing.T) {
 			case ports.OpSetReviewer:
 				_, err = typed.SetReviewer(f.ctx, caller, ports.ReviewerRequest{TaskID: taskOne})
 			}
-			requireCode(t, err, ports.ErrNotFound)
+			requireCode(t, err, ports.ErrForbidden)
 			reader := auth.Principal{Name: "reader", Token: fixturePrincipalToken, Authority: ports.ClusterAuthority,
 				Scopes: map[ports.Scope]bool{ports.ScopeRead: true}}
 			gw := &gateway.Gateway{Backend: gateway.Backend{Commands: typed, Authorizer: typed.Auth}}
@@ -612,7 +614,7 @@ func TestOperationMatrixClusterAuthority(t *testing.T) {
 				req.Header.Set("Authorization", "Bearer "+reader.Token)
 				return replyFrom(t, h, req)
 			}
-			requireReply(t, post(ports.ClusterAuthority), ports.ErrNotFound)
+			requireReply(t, post(ports.ClusterAuthority), ports.ErrForbidden)
 			requireReply(t, post(ports.LocalAuthority), ports.ErrNotFound)
 
 		})

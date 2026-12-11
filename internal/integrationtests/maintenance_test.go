@@ -295,7 +295,7 @@ func TestPGClusterMaintenancePublicEntrypoints(t *testing.T) {
 	must(t, os.WriteFile(config, []byte(`{
 		"cluster_id":"fixture","dsn_env":"ATO_CLUSTER_FIXTURE_DSN","stdio_principal":"fixture","allowed_hosts":["fixture.invalid"],
 		"nodes":{"edge":{"url":"https://node.invalid","token_env":"ATO_CLUSTER_FIXTURE_NODE_TOKEN","repositories":["demo"],"capacity":2}},
-		"principals":{"fixture":{"token_env":"ATO_SERVER_TOKEN_FIXTURE","grants":{"edge":["demo"]}}}
+		"principals":{"fixture":{"token_env":"ATO_SERVER_TOKEN_FIXTURE","scopes":["read","control","maintain"],"grants":{"edge":["demo"]}}}
 	}`), 0600))
 	t.Setenv("ATO_CLUSTER_FIXTURE_DSN", pool.Config().ConnString())
 	t.Setenv("ATO_CLUSTER_FIXTURE_NODE_TOKEN", fixtureNodeToken)
@@ -366,11 +366,11 @@ func TestPGClusterMaintenancePublicEntrypoints(t *testing.T) {
 
 	list := maintenanceMCP(t, handler, ctx, principals["reader"].Token, "tools/list", nil)
 	for _, tool := range []string{"ato_ask", "ato_recheck", "ato_cleanup", "ato_set_reviewer"} {
-		if !bytes.Contains(list, []byte(`"`+tool+`"`)) {
-			t.Fatalf("cluster principal missing %s", tool)
+		if bytes.Contains(list, []byte(`"`+tool+`"`)) {
+			t.Fatalf("read-only MCP advertised %s", tool)
 		}
 	}
-	requireReply(t, post("reader", "cleanup", `{}`, "unconfirmed"), ports.ErrUsage)
+	requireReply(t, post("reader", "cleanup", `{"confirm":true}`, "forbidden"), ports.ErrForbidden)
 	requireReply(t, post("elsewhere", "recheck", `{}`, "hidden"), ports.ErrNotFound)
 	requireReply(t, post("fixture", "cleanup", `{}`, "unconfirmed"), ports.ErrUsage)
 	requireReply(t, post("fixture", "reviewer", `{"kind":"codex","sandbox":"workspace-write"}`, "sandbox"), ports.ErrUsage)
@@ -473,8 +473,8 @@ func TestClusterMaintenanceTransportScope(t *testing.T) {
 	}
 	for _, actor := range []ports.PrincipalID{"reader", "local"} {
 		result := maintenanceMCP(t, handler, t.Context(), cfg.Principals[actor].Token, "tools/list", nil)
-		if bytes.Contains(result, []byte(`"ato_ask"`)) != (actor == "reader") {
-			t.Fatalf("unexpected cluster tool visibility for %s: %s", actor, result)
+		if bytes.Contains(result, []byte(`"ato_ask"`)) {
+			t.Fatalf("%s advertised the writable cluster tool: %s", actor, result)
 		}
 	}
 	path := "/api/v1/tasks/" + string(taskOne) + "/ask"
@@ -483,11 +483,11 @@ func TestClusterMaintenanceTransportScope(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+token)
 		return replyFrom(t, handler, req)
 	}
-	requireReply(t, post("reader-token", "stable-key"), "")
+	requireReply(t, post("reader-token", "stable-key"), ports.ErrForbidden)
 	requireReply(t, post("fixture-token", "stable-key"), ports.ErrNotFound)
 	requireReply(t, post(fixturePrincipalToken, ""), ports.ErrUsage)
 	requireReply(t, post(fixturePrincipalToken, "stable-key"), "")
-	if recorder.calls != 3 || recorder.caller.Origin != ports.OriginREST {
+	if recorder.calls != 2 || recorder.caller.Origin != ports.OriginREST {
 		t.Fatalf("unexpected REST dispatch: calls=%d origin=%s", recorder.calls, recorder.caller.Origin)
 	}
 }

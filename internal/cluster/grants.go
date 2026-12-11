@@ -62,7 +62,7 @@ func (a Grants) Authorize(ctx context.Context, r ports.AuthorityRequest) (ports.
 	parent, err := a.Authority.Parent(ctx, parentID)
 	if err == nil {
 		owner := parent.Task.Owner == c.Principal
-		human := p.Scopes[ports.ScopeHuman] && op.Scope != ports.ScopeControl
+		human := p.Scopes[ports.ScopeHuman] && (op.Scope == ports.ScopeRead || op.Scope == ports.ScopeHuman)
 		share, shared := ports.ProjectEvidence(ctx, c)
 		shared = shared && ports.PermittedProjectEvidence(r.Operation) && share.Control.Authority == ports.ClusterAuthority &&
 			share.Root == parent.Task.ID && share.Owner != "" && share.Owner == parent.Task.Owner
