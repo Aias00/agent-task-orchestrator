@@ -80,7 +80,10 @@ func loadServerConfig(ctx context.Context, path string, defaultHosts []string) (
 			return auth.Config{}, bad
 		}
 		repo, err := codec.ResolveRepository(ctx, root)
-		if err != nil || roots[repo.Root] {
+		if err != nil {
+			return auth.Config{}, &ports.APIError{Code: ports.ErrInvalidServerConfig, Message: "Cannot resolve configured Git repository " + key + ". Verify its worktree and the service account’s access to the repository volume."}
+		}
+		if roots[repo.Root] {
 			return auth.Config{}, bad
 		}
 		roots[repo.Root] = true

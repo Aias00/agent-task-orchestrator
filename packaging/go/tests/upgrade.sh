@@ -18,13 +18,17 @@ if [[ $1 == --version ]]; then echo "ato $version"; exit; fi
 state=${ATO_HOME:-$HOME/.local/share/ato}
 echo "$version $*" >> "$state/log"
 case "$2" in
-runtime-status)
+runtime-status|upgrade-preflight)
     if [[ $version == new && -f $state/fail ]]; then exit 1; fi
     if [[ -f $state/query-fail ]]; then exit 1; fi
     drain=false; active='[]'; pending='[]'; unresolved='[]'; process=null; fields=
     [[ ! -f $state/drain ]] || drain=true
     [[ ! -f $state/busy ]] || active='[{}]'
     [[ ! -f $state/unresolved ]] || unresolved='[{}]'
+    if [[ $2 == upgrade-preflight && -f $state/reviewed ]]; then
+        [[ ${3:-} == --closeout && ${4:-} == "$CASE/review.json" && ${5:-} == --sha256 && ${6:-} == "$TEST_REVIEW_SHA" ]] || exit 1
+        [[ ! -f $state/changed-after-drain || ! -f $state/drain ]] || exit 1
+    fi
     [[ ! -f $state/pending ]] || pending='[{}]'
     [[ ! -f $state/live ]] || process='{"PID":1234}'
     if [[ $version == old && -f $state/legacy-null ]]; then pending=null; unresolved=null; fi
@@ -167,6 +171,11 @@ cat > "$root/shims/dscacheutil" <<'SH'
 #!/usr/bin/env bash
 printf 'dir: %s\n' "$HOME"
 SH
+cat > "$root/shims/lsof" <<'SH'
+#!/usr/bin/env bash
+[[ ! -f $CASE/no-listener || $("$CASE/bin/ato" --version) != 'ato new' ]] || exit 1
+echo "p415"
+SH
 cat > "$root/shims/sleep" <<'SH'
 #!/bin/sh
 # Service readiness here is a deterministic series of manager observations.
@@ -265,6 +274,22 @@ for state in busy unresolved pending query-fail missing; do
     expect_fail activate
     untouched
 done
+new_case candidate-schema-mismatch Linux
+touch "$FIXTURE_STATE/fail" "$FIXTURE_STATE/live"
+expect_fail activate
+untouched
+new_case reviewed-history Linux
+export TEST_REVIEW_SHA=$(printf '%064d' 1)
+touch "$FIXTURE_STATE/unresolved" "$FIXTURE_STATE/reviewed"
+source_install --closeout "$CASE/review.json" --closeout-sha256 "$TEST_REVIEW_SHA"
+pair new
+clean
+new_case changed-closeout Linux
+touch "$FIXTURE_STATE/unresolved" "$FIXTURE_STATE/reviewed" "$FIXTURE_STATE/changed-after-drain"
+expect_fail activate --closeout "$CASE/review.json" --closeout-sha256 "$TEST_REVIEW_SHA"
+pair old
+[[ ! -e $FIXTURE_STATE/drain && ! -e $CASE/service-log ]]
+clean
 new_case legacy-pending Linux
 touch "$FIXTURE_STATE/legacy-null" "$FIXTURE_STATE/unresolved"
 expect_fail activate
@@ -453,11 +478,11 @@ activate
 pair new
 [[ -e $CASE/agent && ! -e $CASE/agent-pid ]]
 clean
-for fault in crash flap bootout bootstrap; do
+for fault in crash flap no-listener bootout bootstrap; do
     new_case "launchd-$fault" Darwin
     agent true "$ATO_HOME"
     case $fault in
-        crash|flap) touch "$CASE/$fault"; expect_fail activate ;;
+        crash|flap|no-listener) touch "$CASE/$fault"; expect_fail activate ;;
         *) export FAULT=$fault; expect_term activate ;;
     esac
     pair old

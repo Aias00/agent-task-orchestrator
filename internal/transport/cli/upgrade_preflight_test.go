@@ -1,0 +1,90 @@
+package cli
+
+import (
+	"bytes"
+	"database/sql"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
+)
+
+func TestUpgradePreflightPinsReviewedRequest(t *testing.T) {
+	root := canonicalTempDir(t)
+	t.Setenv("ATO_HOME", filepath.Join(root, "state"))
+	t.Setenv("CODEX_HOME", filepath.Join(root, "codex"))
+	call := func(success bool, args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		code, ok := RunStandalone(t.Context(), Options{Out: &out, Err: &out}, args)
+		if !ok || (code == 0) != success {
+			t.Fatalf("%v: %v, %d: %s", args, ok, code, &out)
+		}
+		return out.String()
+	}
+	call(true, "system", "initialize", "--target", "local", "--confirm")
+	call(true, "system", "upgrade-preflight")
+	layout := host.LayoutFromEnv()
+	db, err := sql.Open("sqlite", layout.RequestsDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	const task = "task-00000000000000000000000000000001"
+	key, args := record.Digest([]byte("key")), record.Digest([]byte("args"))
+	_, err = db.Exec("INSERT INTO requests(principal,key_hash,args_hash,operation,task_id,state,created_at) VALUES('@local',?,?,'recover',?,'unresolved',1)", key, args, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call(false, "system", "upgrade-preflight")
+	proof := []byte("operator review")
+	if err := os.WriteFile(filepath.Join(root, "evidence"), proof, 0600); err != nil {
+		t.Fatal(err)
+	}
+	item := map[string]any{"operator_disposition": "closed_after_review", "task_id": task, "key_sha256": key, "arguments_sha256": args, "operation": "recover", "ato_journal_state": "unresolved"}
+	review := map[string]any{"recorded_at": time.Now().UTC(), "evidence_file": "evidence", "evidence_sha256": record.Digest(proof), "items": []any{item}}
+	raw, err := json.Marshal(review)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "closeout.json")
+	if err = os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	verify := []string{"system", "upgrade-preflight", "--closeout", path, "--sha256", string(record.Digest(raw))}
+	if got := call(true, verify...); !strings.Contains(got, string(ports.ErrRequestUnresolved)) {
+		t.Fatal("original incident missing from successful preflight")
+	}
+	_, err = db.Exec("UPDATE requests SET args_hash=?", record.Digest([]byte("other")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := call(false, verify...); !strings.Contains(got, "original request receipt differs") {
+		t.Fatal(got)
+	}
+	if err = os.WriteFile(filepath.Join(root, "evidence"), []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := call(false, verify...); !strings.Contains(got, string(ports.ErrUsage)) {
+		t.Fatal(got)
+	}
+}
+
+func TestServeIdentifiesUnresolvableRepository(t *testing.T) {
+	root := canonicalTempDir(t)
+	cfg := standaloneReloadConfig(t, root)
+	cfg.Repositories["demo"] = filepath.Join(root, "missing")
+	path := filepath.Join(root, "server.json")
+	writeReloadConfig(t, path, cfg)
+	var out bytes.Buffer
+	code, handled := RunStandalone(t.Context(), Options{Out: &out, Err: &out}, []string{"serve", "--config", path})
+	if !handled || code == 0 || !strings.Contains(out.String(), "Git repository demo") || strings.Contains(out.String(), root) {
+		t.Fatalf("unexpected diagnostic %s", &out)
+	}
+}

@@ -8,13 +8,13 @@ services=()
 while (($#)); do
     case $1 in
         --help|-h)
-            echo 'Usage: install.sh [--bin-dir DIR] [--skills-dir DIR] [--launch-agent PLIST | --user-unit UNIT | --no-services] ...'
+            echo 'Usage: install.sh [--bin-dir DIR] [--skills-dir DIR] [--launch-agent PLIST | --user-unit UNIT | --no-services] [--closeout FILE --closeout-sha256 SHA256] ...'
             exit 0 ;;
         --editable|--venv-dir|--server|--venv-dir=*)
             echo 'This Go installer has no Python install mode. See packaging/go/README.md for the v2.5.0 migration procedure.' >&2
             exit 2 ;;
         --no-services) services+=("$1"); shift ;;
-        --bin-dir|--skills-dir|--launch-agent|--user-unit)
+        --bin-dir|--skills-dir|--launch-agent|--user-unit|--closeout|--closeout-sha256)
             [[ $# -ge 2 && -n $2 ]] || { echo "Missing value for $1" >&2; exit 2; }
             case $1 in
                 --bin-dir) bin_dir=$2 ;;

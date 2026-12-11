@@ -1,13 +1,13 @@
 #!/bin/sh
 set -eu
 case "${1:-}" in
-    --help|-h) echo 'Usage: sh install.sh [--bin-dir PATH] [--skills-dir PATH] [--launch-agent PLIST | --user-unit UNIT | --no-services] ...'; exit 0 ;;
+    --help|-h) echo 'Usage: sh install.sh [--bin-dir PATH] [--skills-dir PATH] [--launch-agent PLIST | --user-unit UNIT | --no-services] [--closeout FILE --closeout-sha256 SHA256] ...'; exit 0 ;;
 esac
 skip_value=0
 for arg in "$@"; do
     if [ "$skip_value" = 1 ]; then skip_value=0; continue; fi
     case "$arg" in
-        --bin-dir|--skills-dir|--launch-agent|--user-unit) skip_value=1 ;;
+        --bin-dir|--skills-dir|--launch-agent|--user-unit|--closeout|--closeout-sha256) skip_value=1 ;;
         --editable|--venv-dir|--server|--venv-dir=*)
             echo 'This Go installer has no Python install mode. See packaging/go/README.md for the v2.5.0 migration procedure.' >&2
             exit 2 ;;

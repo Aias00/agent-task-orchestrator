@@ -2,7 +2,7 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
-[[ $# -ge 4 ]] || die 'usage: install.sh VERSION MANIFEST_SHA256 BUNDLE_DIR NEW_PREFIX [--activate BIN_DIR [--launch-agent PLIST | --user-unit UNIT | --no-services] ...]'
+[[ $# -ge 4 ]] || die 'usage: install.sh VERSION MANIFEST_SHA256 BUNDLE_DIR NEW_PREFIX [--activate BIN_DIR [--launch-agent PLIST | --user-unit UNIT | --no-services] [--closeout FILE --closeout-sha256 SHA256] ...]'
 prefix=$4
 activate_dir=
 if (( $# > 4 )); then

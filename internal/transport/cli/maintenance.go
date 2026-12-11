@@ -30,6 +30,9 @@ func RunStandalone(ctx context.Context, opts Options, argv []string) (int, bool)
 		return 0, false
 	}
 	group, action := argv[0], argv[1]
+	if group == "system" && action == "upgrade-preflight" {
+		return runUpgradePreflight(ctx, opts, argv[2:]), true
+	}
 	if group == "system" && action == "worktree-storage" {
 		return runWorktreeStorage(ctx, opts, argv[2:]), true
 	}

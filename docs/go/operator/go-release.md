@@ -52,6 +52,8 @@ Go 选中带 `codex-package.json` 的 standalone Codex Worker 时，`agent docto
 
 本地 schema 5、6 和 7 通过 `"$GO_ATO" system drain-legacy --target local --confirm` 建立持久 drain。该命令校验现有库版本，在维护锁和 SQLite 写事务中登记 drain，不迁移 schema。先确认旧 writer 支持 drain；不支持的旧 writer 须先停写。随后依照下节盘点未决执行并停止剩余 writer，再运行迁移。
 
+可用候选的 `system upgrade-preflight` 在关闭准入前以只读方式检查本机库。在有经核验的历史事项时，传入结案清单和独立记录的摘要。先在一致性副本上完成跨 schema 迁移并验证同一清单，再进入正式停写窗口。[预检与结案清单格式](../../../packaging/go/README.md#切换正在使用的本机安装)
+
 ## 停写与接管顺序
 
 1. 固定切换范围及旧、新版本、数据库位置、配置、节点身份和回退对象。暂停上游提交、定时触发及新分配，保留旧 owner 处理已开始的工作。兼容库上用所属版本的 `system drain --mode drain` 阻止新的执行 admission，记录 `system runtime-status` 等证据。集群先冻结新分配。可用所属版本的持久 cluster drain 阻止新准入，保留旧 owner 完成或对账在途工作，最终按步骤 3 停止旧 scheduler。

@@ -4,7 +4,7 @@ set -eo pipefail
 export LC_ALL=C
 umask 077
 die() { printf 'ATO upgrade: %s\n' "$*" >&2; exit 1; }
-[[ $# -ge 3 ]] || die 'usage: activate.sh NEW_ATO NEW_WEBHOOK BIN_DIR [--launch-agent PLIST | --user-unit UNIT | --no-services] ...'
+[[ $# -ge 3 ]] || die 'usage: activate.sh NEW_ATO NEW_WEBHOOK BIN_DIR [--launch-agent PLIST | --user-unit UNIT | --no-services] [--closeout FILE --closeout-sha256 SHA256] ...'
 candidate=$1
 webhook=$2
 bindir=$3
@@ -39,6 +39,8 @@ requested_units=()
 skill_source=
 skills_dir=
 no_services=0
+closeout=
+closeout_sha=
 os=$(uname -s)
 domain=gui/$(id -u)
 run_json() { "$@" | jq -es 'select(length == 1 and .[0].ok == true) | .[0].data'; }
@@ -55,31 +57,35 @@ observer_state() {
         elif (.pid | numbers) > 1 then "live" else error("unknown observer") end'
 }
 check_idle() {
-    local snapshot=$1 reader=$2 state proof
-    state=$(jq -er '
-        def cleared: type == "array" and length == 0;
-        if has("Draining") then
-            if (has("ActiveRuns") and has("Unresolved") and has("PendingCommands") | not) then "unknown"
-            elif ([.ActiveRuns, .Unresolved, .PendingCommands] | all(cleared)) then "idle"
-            elif ([.ActiveRuns, .Unresolved, .PendingCommands] | all(. == null or cleared)) then "legacy-null"
-            else "busy-or-invalid" end
-        elif .quiescent == true then "idle" else "busy-or-invalid" end' <<< "$snapshot") || return 1
-    case $state in
-        idle) return 0 ;;
-        legacy-null)
-            [[ $reader != "$candidate" ]] || return 1
-            proof=$(runtime "$candidate") || return 1
-            # v2.5.0 did not populate its pending lists. Read the same state
-            # with a compatible candidate before relying on that report.
-            [[ $(admission <<< "$proof") == "$(admission <<< "$snapshot")" ]] &&
-                jq -e '[.ActiveRuns, .Unresolved, .PendingCommands] | all(type == "array" and length == 0)' <<< "$proof" >/dev/null ;;
-        *) return 1 ;;
-    esac
+    local snapshot=$1 proof response
+    local -a review_args=()
+    if [[ -n $closeout ]]; then review_args=(--closeout "$closeout" --sha256 "$closeout_sha"); fi
+    # This entry point opens the candidate's stores read-only. Keep old and new
+    # evidence independent, even when the old CLI returned null inventories.
+    if ! response=$("$candidate" system upgrade-preflight "${review_args[@]}"); then
+        jq -r 'select(.ok == false) | "ATO upgrade preflight: " + .error.code + " " + .error.message' <<< "$response" >&2
+        return 1
+    fi
+    proof=$(jq -es 'select(length == 1 and .[0].ok == true) | .[0].data' <<< "$response") || return 1
+    [[ $(admission <<< "$proof") == "$(admission <<< "$snapshot")" ]] || return 1
+    # Pipe both reports to jq. Large inventories can exceed the OS limit on
+    # individual argv strings.
+    printf '%s\n' "$proof" "$snapshot" | jq -es --arg reviewed "$closeout_sha" '
+        def empty_list: type == "array" and length == 0;
+        .[0] as $new | .[1] as $old |
+        ($new.ActiveRuns | empty_list) and ($new.PendingCommands | empty_list) and
+        ($new.Unresolved | type == "array" and (length == 0 or $reviewed != "")) and
+        (if $old | has("Draining") then
+            ($old | has("ActiveRuns") and has("PendingCommands") and has("Unresolved")) and
+            ($old.ActiveRuns == null or ($old.ActiveRuns | empty_list)) and
+            ($old.PendingCommands == null or ($old.PendingCommands | empty_list)) and
+            ($old.Unresolved == null or ($old.Unresolved | sort) == ($new.Unresolved | sort))
+         else $old.quiescent == true and ($new.Unresolved | empty_list) end)' >/dev/null
 }
 verified_drained() {
     local snapshot
     snapshot=$(runtime "$1") &&
-        [[ $(admission <<< "$snapshot") == draining ]] && check_idle "$snapshot" "$1"
+        [[ $(admission <<< "$snapshot") == draining ]] && check_idle "$snapshot"
 }
 
 # Parse only service-manager evidence for the selected account and state home.
@@ -517,8 +523,29 @@ add_unit() {
     add_service "$unit" "" yes
 }
 
+# A serve process can spend its entire PID stability interval validating Git
+# repositories before it opens a listener. Inspect the owning process.
+agent_listening() {
+    local record=$1 pid=$2 arg launcher=0 server=0 next_uds=0 uds=
+    while IFS= read -r arg; do
+        if (( server )); then
+            if (( next_uds )); then uds=$arg; next_uds=0; continue; fi
+            case $arg in --uds|-uds) next_uds=1 ;; --uds=*|-uds=*) uds=${arg#*=} ;; esac
+        elif (( launcher )); then
+            [[ $arg == serve ]] || return 0
+            server=1
+        elif same_launcher "$arg"; then launcher=1; fi
+    done <<< "$(agent_arguments "$record")"
+    (( server )) || return 0
+    if [[ -n $uds ]]; then
+        lsof -nP -a -p "$pid" -U -Fn | grep -Fx "n$uds" >/dev/null
+    else
+        lsof -nP -a -p "$pid" -iTCP -sTCP:LISTEN -Fp >/dev/null
+    fi
+}
+
 unit_action() {
-    local action=$1 i=$2 target record rc pid birth now pass stable=0 previous=
+    local action=$1 i=$2 target record rc pid birth now pass stable=0 previous= stop_passes=350 exit_timeout
     if [[ $os == Darwin ]]; then
         target=$domain/${service_ids[i]}
         if [[ $action == stop ]]; then
@@ -530,12 +557,14 @@ unit_action() {
                 if [[ -n $pid ]]; then birth=$(process_birth "$pid") || return 1; fi
                 service_pids[i]=$pid
                 service_births[i]=$birth
+                exit_timeout=$(agent_field "$record" 'exit timeout')
+                if [[ $exit_timeout =~ ^[1-9][0-9]{0,3}$ ]]; then stop_passes=$(( (exit_timeout+5)*10 )); fi
                 launchctl bootout "$target" || return 1
             else
                 rc=$?
                 [[ $rc == 3 ]] || return 1
             fi
-            for ((pass=0;pass<100;pass++)); do
+            for ((pass=0;pass<stop_passes;pass++)); do
                 now=
                 if [[ -n $birth ]]; then
                     if now=$(process_birth "$pid"); then :; else
@@ -579,13 +608,14 @@ unit_action() {
                     service_births[i]=$birth
                     if [[ $pid/$birth != "$previous" ]]; then stable=0; fi
                     previous=$pid/$birth
-                    (( ++stable < 10 )) || return 0
+                    if (( ++stable >= 10 )) && agent_listening "$record" "$pid"; then return 0; fi
                 else
                     stable=0
                 fi
             fi
             sleep 0.2
         done
+        printf 'ATO upgrade: %s did not become ready. Check its launchd logs and repository volume access for the service executable.\n' "$target" >&2
         return 1
     fi
     if [[ $action == stop ]]; then
@@ -677,13 +707,17 @@ finish() {
 trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
-mkdir "$lock" || die "another upgrade is active or requires reconciliation: $lock"
+if ! mkdir "$lock"; then
+    die "existing upgrade lock $lock; inspect its actions file, launchers, service PIDs and 'ato system runtime-status' to determine whether handover is running or interrupted"
+fi
 locked=1
 
 while (($#)); do
     if [[ $1 == --no-services ]]; then no_services=1; shift; continue; fi
     (($# >= 2)) && [[ -n $2 ]] || die "missing argument to $1"
     case $1 in
+        --closeout) closeout=$2 ;;
+        --closeout-sha256) closeout_sha=$2 ;;
         --launch-agent) requested_agents+=("$2") ;;
         --user-unit) requested_units+=("$2") ;;
         --skills-source) skill_source=$2 ;;
@@ -699,6 +733,8 @@ done
     die '--no-services cannot be combined with explicit services'
 [[ ( -z $skill_source && -z $skills_dir ) || ( -n $skill_source && -n $skills_dir ) ]] ||
     die 'skill source and destination must be specified together'
+[[ ( -z $closeout && -z $closeout_sha ) || ( -n $closeout && $closeout_sha =~ ^[0-9a-f]{64}$ ) ]] ||
+    die 'supply both --closeout FILE and --closeout-sha256 SHA256'
 state_home=$(state_path "$HOME" "${ATO_HOME:-}") || die 'set ATO_HOME to the absolute instance directory'
 remember "state home: $state_home"
 pinned_cli=$(pinned_launcher "$cli")
@@ -815,7 +851,7 @@ if [[ -x $cli ]]; then
     before=$(runtime "$cli") || die 'cannot inspect old runtime'
     original=$(admission <<< "$before") || die 'cannot establish old admission state'
     observer_state <<< "$before" >/dev/null || die 'cannot establish old Observer state'
-    check_idle "$before" "$cli" || die 'active or unresolved work, or incomplete runtime evidence; reconcile it before retrying'
+    check_idle "$before" || die 'active or unresolved work, or incomplete runtime evidence; reconcile it before retrying'
     remember "original admission: $original"
     if [[ $original == open ]]; then
         restore_admission=1
@@ -870,6 +906,7 @@ if ((old_observer)); then
     [[ $(observer_state <<< "$after") == live ]] || die 'new Observer not ready'
 fi
 if ((restore_admission)); then
+    verified_drained "$cli" || die 'new runtime changed before reopening admission'
     opening=1
     remember 'opening admission'
     run_json "$cli" system drain --mode open >/dev/null

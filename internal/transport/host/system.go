@@ -124,3 +124,32 @@ func GuestTest(ctx context.Context, layout Layout, argv []string) (ports.Process
 	tester := platform.GuestTester{ATOHome: layout.Home, Settings: cfg.Guest, Exec: exec}
 	return tester.RunGuestTest(ctx, ports.GuestTestRequest{Worktree: filepath.Clean(cwd), Argv: argv}, ports.ExecHooks{})
 }
+
+// UpgradePreflight checks the candidate against the local ledgers before handover.
+func UpgradePreflight(ctx context.Context, review *sqlite.UpgradeCloseout) (ports.RuntimeReport, error) {
+	s, err := BootstrapReadOnly(ctx)
+	if err != nil {
+		return ports.RuntimeReport{}, err
+	}
+	defer s.Close()
+	s.Requests, err = sqlite.OpenRequests(ctx, s.Layout.RequestsDB, s.Gateway.Backend.Codec, true)
+	if err != nil {
+		return ports.RuntimeReport{}, err
+	}
+	s.App.Journal = s.Requests
+	report, err := s.Queries.RuntimeStatus(ctx, auth.LocalCaller())
+	if err != nil {
+		return ports.RuntimeReport{}, err
+	}
+	if review != nil {
+		if _, err := os.Stat(s.Layout.NodeJournalDB); !os.IsNotExist(err) {
+			return ports.RuntimeReport{}, &ports.APIError{Code: ports.ErrUsage, Message: "Reviewed closeouts apply to standalone instances only."}
+		}
+		if err := s.Local.VerifyUpgradeCloseout(ctx, s.Requests, s.Parents, report, *review); err != nil {
+			return ports.RuntimeReport{}, err
+		}
+	} else if len(report.ActiveRuns)+len(report.Unresolved)+len(report.PendingCommands) > 0 {
+		return ports.RuntimeReport{}, &ports.APIError{Code: ports.ErrBusy, Message: "Upgrade blocked by active runs, pending commands, or unresolved effects. Inspect ato system runtime-status."}
+	}
+	return report, nil
+}
