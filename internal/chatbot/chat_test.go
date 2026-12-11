@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +14,52 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/webhook"
 )
+
+func TestCodexProviderUsesWebhookModel(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".codex")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const config = `model = "cli-model"
+model_provider = "fixture"
+[model_providers.fixture]
+base_url = "https://inference.example.invalid/v1"
+wire_api = "responses"
+experimental_bearer_token = "fixture-token"
+`
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	chat := chatConfig{CodexProvider: "fixture", BaseURL: "https://inference.example.invalid", Model: "webhook-model"}
+	settings, err := compileChat(&chat, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := newChatModel(settings)
+	model.client.Transport = staticTransport(func(r *http.Request) (*http.Response, error) {
+		var body struct{ Model string }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if body.Model != chat.Model || r.URL.String() != chat.BaseURL+"/v1/responses" || r.Header.Get("Authorization") != "Bearer fixture-token" {
+			t.Fatal("unexpected Responses model, destination, or credential")
+		}
+		w := httptest.NewRecorder()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteString(`{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"reply\":\"ok\"}"}]}]}`)
+		return w.Result(), nil
+	})
+	result, err := model.decide(t.Context(), []chatLine{{Role: "system", Content: "test"}, {Role: "user", Content: "hello"}})
+	if err != nil || result.Reply != "ok" {
+		t.Fatalf("unexpected response: %+v, %v", result, err)
+	}
+	chat.BaseURL = "https://other.example.invalid"
+	if _, err := compileChat(&chat, true); err == nil {
+		t.Fatal("accepted a different provider origin")
+	}
+}
 
 func modelFixture(t *testing.T, cfg *chatSettings, fn func([]chatLine) string) chatModel {
 	t.Helper()

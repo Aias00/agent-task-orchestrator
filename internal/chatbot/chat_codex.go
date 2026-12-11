@@ -41,7 +41,6 @@ func (s *chatSettings) authorizeCodex(req *http.Request) error {
 		return bad
 	}
 	var cfg struct {
-		Model     string `toml:"model"`
 		Provider  string `toml:"model_provider"`
 		Providers map[string]struct {
 			Base    string            `toml:"base_url"`
@@ -50,7 +49,7 @@ func (s *chatSettings) authorizeCodex(req *http.Request) error {
 			Headers map[string]string `toml:"http_headers"`
 		} `toml:"model_providers"`
 	}
-	if toml.Unmarshal(raw, &cfg) != nil || cfg.Provider != s.codexProvider || cfg.Model != s.model {
+	if toml.Unmarshal(raw, &cfg) != nil || cfg.Provider != s.codexProvider {
 		return bad
 	}
 	p := cfg.Providers[cfg.Provider]

@@ -47,7 +47,7 @@
 ```
 
 - 推理使用配置 origin 下固定的 `/v1/chat/completions`、非流式 JSON 模式 `response_format.type=json_object`。服务需支持 `max_tokens` 和普通 `system`、`user`、`assistant` 消息。使用已配置 DeepSeek 直连的主机可通过现有 secret manager 把 DSH 的 API key 注入 webhook 进程。也可指向已安装的兼容推理网关。回环 IP 可用 HTTP，且可省略 `token_env`。远端需要 HTTPS 和 bearer。交互式 Codex 登录本身不提供这个 API bearer。工程任务仍由各自的 ATO 模板选择已安装的 worker。
-- 若操作者明确选择沿用当前 Codex 的自定义 Responses 模型账户，可以用 `codex_provider` 替代 `token_env`。其值为本机 `~/.codex/config.toml` 的 `model_provider` 名称。将 `base_url` 填为 HTTPS 源站（不含 `/v1`），`model` 填为同一配置中的确切模型。接收器在启动及推理时比对模型、提供方、地址与协议，只向匹配的 `POST /v1/responses` 发送文本。支持私有配置中的显式 bearer 以及可选的 `x-openai-actor-authorization`，不加载 Codex 会话、插件或工具。
+- 若操作者明确选择沿用当前 Codex 的自定义 Responses 模型账户，可以用 `codex_provider` 替代 `token_env`。其值为本机 `~/.codex/config.toml` 的 `model_provider` 名称。将 `base_url` 填为 HTTPS 源站（不含 `/v1`）。`conversation.model` 指定飞书对话使用的模型，可与 Codex 默认模型分别配置。接收器在启动及推理时核对提供方、地址与协议，只向匹配的 `POST /v1/responses` 发送文本。支持私有配置中的显式 bearer 以及可选的 `x-openai-actor-authorization`，不加载 Codex 会话、插件或工具。
 - 在 ATO Go 服务的现有 webhook 专用主体配置中加入 `"worktree_repositories": ["tetherd"]`。该字段必须是该主体 `repositories` 的子集，且主体须有 `read` scope。模型只能检查同时出现在主体的工作树许可、webhook 的 `worktree_repos` 和当前聊天工程模板中的别名。删除 `worktree_repos` 可只启用普通会话。派发使用现有专用主体的 `control` scope，只有模板和 `allow_actions` 都允许时才从会话派发。省略 `allow_actions` 时仍可使用原有显式命令。
 - 模型会收到已授权的聊天文本、有限的会话上下文和查询到的工作树事实。启用全群普通文本即转送授权群的普通消息。在群里配置可以向该群披露的工程和模板。工作树查询只读，返回名称、分支、提交、锁定、清洁度、当前本地参考的可达性，以及能绑定到本地任务时的 ATO 状态与清理账本检查。参考优先使用本地 `refs/remotes/origin/HEAD`，否则使用登记 checkout 的 HEAD，查询不会 fetch。一次最多观察 32 个 checkout，忽略文件和子模块内更改需要额外核对，部分结果和读不到的状态会明确标注。是否有其他进程在使用 checkout，以及 ATO 是否能保全验收产物，仍需清理时核实。
 
