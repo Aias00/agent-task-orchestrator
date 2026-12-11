@@ -127,3 +127,21 @@ test('detects a private key in the index under an ordinary filename', t => {
   assert.equal(result.status, 1);
   assert.equal(result.stderr, 'Forbidden tracked private key: "notes/example.txt"\n');
 });
+
+
+test('rejects personal deployment domains from staged source, allowing documentation', t => {
+  const { cwd, git, write, check } = fixture(t);
+  git('init', '--quiet', '--template=');
+  const domain = ['aias', 'eu', 'org'].join('.');
+  write('README.md', domain);
+  write('docs/deployment.md', domain);
+  write('src/example.js', 'https://app.' + domain);
+  git('add', '.');
+  write('src/example.js', 'clean working copy');
+  const result = check();
+  assert.equal(result.status, 1);
+  assert.equal(result.stderr.trim(), 'Forbidden tracked personal deployment domain: "src/example.js"');
+  assert.equal(result.stdout, '');
+  git('add', 'src/example.js');
+  assert.equal(check().status, 0);
+});

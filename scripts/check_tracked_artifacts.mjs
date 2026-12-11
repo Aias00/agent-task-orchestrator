@@ -57,6 +57,17 @@ function checkTrackedArtifacts() {
     console.error(`Forbidden tracked private key: ${JSON.stringify(path)}`);
     status = 1;
   }
+  const domains = spawnSync('git', ['grep', '--cached', '--full-name', '-IlziE', '-e',
+    'aias[.]eu[.]org', '--', ':/', ':(exclude,glob)**/*.md', ':(exclude,glob)**/*.rst'],
+    { encoding: 'utf8' });
+  if (domains.error || (domains.status !== 0 && domains.status !== 1)) {
+    console.error('Unable to inspect staged blobs for personal deployment domains.');
+    return 2;
+  }
+  for (const path of domains.stdout.split('\0').filter(Boolean)) {
+    console.error(`Forbidden tracked personal deployment domain: ${JSON.stringify(path)}`);
+    status = 1;
+  }
   return status;
 }
 
