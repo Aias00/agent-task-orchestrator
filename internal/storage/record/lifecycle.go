@@ -105,6 +105,29 @@ func lifecycleMemberNode(p ports.ParentSnapshot, c ports.ChildSnapshot) *ports.N
 // LifecycleFacts projects bounded owner metadata for both local and remote evidence.
 func LifecycleFacts(kind, raw string) (string, map[string]any) {
 	switch kind {
+	case ports.RemoteDeliveryIntentEvent, ports.RemoteDeliveryOpenedEvent, ports.RemoteDeliveryObservedEvent:
+		event, err := Decode[struct {
+			Scope       ports.RemoteDeliveryScope       `json:"scope"`
+			Observation ports.RemoteDeliveryObservation `json:"observation"`
+		}](raw)
+		if err != nil {
+			return kind, nil
+		}
+		facts := make(map[string]any)
+		if contract.ValidOID(event.Scope.Source) {
+			facts["source_commit"] = event.Scope.Source
+		}
+		if contract.ValidRemoteDeliveryRef(event.Scope.Ref) {
+			facts["target_ref"] = event.Scope.Ref
+		}
+		if contract.ValidOID(event.Observation.Head) {
+			facts["remote_head"] = event.Observation.Head
+		}
+		switch event.Observation.State {
+		case "verified", "not_contained", "proof_unavailable", "remote_unavailable", "target_absent":
+			facts["state"] = event.Observation.State
+		}
+		return kind, facts
 	case "node_command", "task_created", "run_prepared", "run_request_prepared", "run_launch_reserved", "run_launch_settled", "run_launch_reconciled",
 		"runtime_run_owner", "worker_dispatch_open", "worker_dispatch_resolved", "worker_started", "worker_finished", "worker_usage",
 		ports.AttemptBeforeEvent, ports.AttemptAfterEvent, "worker_process_observed", "native_turn_started", "native_turn_terminal", "native_input_rejected", "worker_handoff", "worker_context_rejected", "worker_failure_evidence", "worker_cleanup_blocked", "runtime_incident", "runtime_reconciliation",

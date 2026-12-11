@@ -20,7 +20,7 @@ type remoteDeliveryEvent struct {
 
 type remoteDeliveryHistory struct {
 	receipt  ports.RemoteDeliveryReceipt
-	requests map[ports.SHA256]*ports.RemoteDeliveryObservation
+	requests map[ports.SHA256]*ports.RemoteDeliveryReceipt
 	pending  int
 }
 
@@ -85,7 +85,7 @@ func (s *Local) deliverySource(ctx context.Context, tx *sql.Tx, id ports.TaskID)
 	if !contract.ValidOID(source) || len(source) != len(p.Base) {
 		return ports.RemoteDeliveryScope{}, invalid
 	}
-	return ports.RemoteDeliveryScope{Task: id, Run: *t.active, Product: p.ID, Source: source}, nil
+	return ports.RemoteDeliveryScope{Task: id, Run: p.Run.RunID, Product: p.ID, Source: source}, nil
 }
 
 func readRemoteDelivery(ctx context.Context, tx *sql.Tx, id ports.TaskID) ([]*remoteDeliveryHistory, error) {
@@ -113,7 +113,7 @@ func readRemoteDelivery(ctx context.Context, tx *sql.Tx, id ports.TaskID) ([]*re
 				return nil, record.Error(ports.ErrStateCorrupt)
 			}
 			h = &remoteDeliveryHistory{receipt: ports.RemoteDeliveryReceipt{RemoteDeliveryScope: e.Scope, State: "intent_recorded"},
-				requests: make(map[ports.SHA256]*ports.RemoteDeliveryObservation)}
+				requests: make(map[ports.SHA256]*ports.RemoteDeliveryReceipt)}
 			scopes[e.Scope] = h
 			histories = append(histories, h)
 		case ports.RemoteDeliveryOpenedEvent:
@@ -139,7 +139,6 @@ func readRemoteDelivery(ctx context.Context, tx *sql.Tx, id ports.TaskID) ([]*re
 }
 
 func (h *remoteDeliveryHistory) observe(key ports.SHA256, observation *ports.RemoteDeliveryObservation) {
-	h.requests[key] = observation
 	h.pending--
 	// The operator holds the per-task delivery lease across the read and
 	// settlement. Journal order survives wall-clock changes.
@@ -147,6 +146,8 @@ func (h *remoteDeliveryHistory) observe(key ports.SHA256, observation *ports.Rem
 	if observation.State == "verified" {
 		h.receipt.LastVerified = observation
 	}
+	snapshot := h.receipt
+	h.requests[key] = &snapshot
 }
 
 func (h *remoteDeliveryHistory) current() ports.RemoteDeliveryReceipt {
@@ -158,24 +159,26 @@ func (h *remoteDeliveryHistory) current() ports.RemoteDeliveryReceipt {
 }
 
 func (h *remoteDeliveryHistory) result(key ports.SHA256) ports.RemoteDeliveryReceipt {
-	out := h.current()
-	if observation := h.requests[key]; observation != nil {
-		out.Latest, out.State = observation, observation.State
+	if settled := h.requests[key]; settled != nil {
+		return *settled
 	}
-	return out
+	return h.current()
 }
 
-func remoteDeliveryFor(ctx context.Context, tx *sql.Tx, scope ports.RemoteDeliveryScope) (*remoteDeliveryHistory, error) {
+func remoteDeliveryFor(ctx context.Context, tx *sql.Tx, scope ports.RemoteDeliveryScope, key ports.SHA256) (*remoteDeliveryHistory, error) {
 	all, err := readRemoteDelivery(ctx, tx, scope.Task)
 	if err != nil {
 		return nil, err
 	}
+	var match *remoteDeliveryHistory
 	for _, h := range all {
 		if h.receipt.RemoteDeliveryScope == scope {
-			return h, nil
+			match = h
+		} else if _, exists := h.requests[key]; exists {
+			return nil, record.Error(ports.ErrRequestConflict)
 		}
 	}
-	return nil, nil
+	return match, nil
 }
 
 func (s *Local) OpenRemoteDelivery(ctx context.Context, id ports.TaskID, target ports.RemoteDeliveryTarget, key ports.SHA256) (out ports.RemoteDeliveryReceipt, err error) {
@@ -188,7 +191,7 @@ func (s *Local) OpenRemoteDelivery(ctx context.Context, id ports.TaskID, target 
 			return err
 		}
 		scope.RemoteDeliveryTarget = target
-		h, err := remoteDeliveryFor(ctx, tx, scope)
+		h, err := remoteDeliveryFor(ctx, tx, scope, key)
 		if err != nil {
 			return err
 		}
@@ -227,7 +230,7 @@ func (s *Local) FinishRemoteDelivery(ctx context.Context, scope ports.RemoteDeli
 		if current != scope {
 			return record.Error(ports.ErrBindingChanged)
 		}
-		h, err := remoteDeliveryFor(ctx, tx, scope)
+		h, err := remoteDeliveryFor(ctx, tx, scope, key)
 		if err != nil {
 			return err
 		}

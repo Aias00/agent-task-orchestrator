@@ -146,10 +146,14 @@ func TestRemoteDeliveryPublicCLI(t *testing.T) {
 	if first.State != "verified" || first.Latest == nil || first.Latest.Head != head || first.LastVerified == nil || first.Latest.At.IsZero() {
 		t.Fatalf("expected ancestor of a later target head: %+v", first)
 	}
+	second := get("reconcile", main, "second")
+	if second.Latest.At.Equal(first.Latest.At) {
+		t.Fatal("expected a fresh observation")
+	}
 	// A forced update by the fixture controller removes the source ancestor.
 	git(publisher, "push", "--force", remote, string(base)+":refs/heads/main")
 	duplicate := get("reconcile", main, "first")
-	if duplicate.State != "verified" || *duplicate.Latest != *first.Latest || eventCount(ports.RemoteDeliveryObservedEvent) != 1 {
+	if duplicate.State != "verified" || *duplicate.Latest != *first.Latest || *duplicate.LastVerified != *first.LastVerified || eventCount(ports.RemoteDeliveryObservedEvent) != 2 {
 		t.Fatalf("request was re-observed: %+v", duplicate)
 	}
 
@@ -172,20 +176,21 @@ func TestRemoteDeliveryPublicCLI(t *testing.T) {
 	state := decode[struct {
 		Remote []ports.RemoteDeliveryReceipt `json:"remote_delivery"`
 	}](t, status.Data)
-	if len(state.Remote) != 1 || state.Remote[0].State != "reconciling" || *state.Remote[0].LastVerified != *first.Latest {
+	if len(state.Remote) != 1 || state.Remote[0].State != "reconciling" || *state.Remote[0].LastVerified != *second.Latest {
 		t.Fatalf("interrupted request was not visible: %s", status.Data)
 	}
 	must(t, services.Close())
 	services, err = host.Bootstrap(t.Context())
 	must(t, err)
 	rewritten := get("reconcile", main, "rewrite")
-	if rewritten.State != "not_contained" || rewritten.Latest.Head != base || *rewritten.LastVerified != *first.Latest ||
+	if rewritten.State != "not_contained" || rewritten.Latest.Head != base || *rewritten.LastVerified != *second.Latest ||
 		!rewritten.Latest.At.After(first.Latest.At) ||
-		eventCount(ports.RemoteDeliveryOpenedEvent) != 2 || eventCount(ports.RemoteDeliveryObservedEvent) != 2 {
+		eventCount(ports.RemoteDeliveryOpenedEvent) != 3 || eventCount(ports.RemoteDeliveryObservedEvent) != 3 {
 		t.Fatalf("rewrite was not reconciled with the original witness retained: %+v", rewritten)
 	}
 	get("intent", other)
-	if receipt := get("reconcile", other, "first"); receipt.State != "not_contained" || receipt.LastVerified != nil {
+	requireReply(t, command("reconcile", other, "first"), ports.ErrRequestConflict)
+	if receipt := get("reconcile", other, "other-ref"); receipt.State != "not_contained" || receipt.LastVerified != nil {
 		t.Fatalf("verification leaked across refs: %+v", receipt)
 	}
 	const missing = "refs/heads/missing"
@@ -195,13 +200,13 @@ func TestRemoteDeliveryPublicCLI(t *testing.T) {
 	}
 	moved := remote + ".offline"
 	must(t, os.Rename(remote, moved))
-	if receipt := get("reconcile", main, "offline"); receipt.State != "remote_unavailable" || *receipt.LastVerified != *first.Latest {
+	if receipt := get("reconcile", main, "offline"); receipt.State != "remote_unavailable" || *receipt.LastVerified != *second.Latest {
 		t.Fatalf("unavailable remote: %+v", receipt)
 	}
 	git(repoPath, "remote", "set-url", "origin", moved)
-	requireReply(t, command("reconcile", main, "first"), ports.ErrNotFound)
+	requireReply(t, command("reconcile", main, "first"), ports.ErrRequestConflict)
 	get("intent", main)
-	if receipt := get("reconcile", main, "first"); receipt.State != "not_contained" || receipt.LastVerified != nil || receipt.Origin == first.Origin {
+	if receipt := get("reconcile", main, "new-origin"); receipt.State != "not_contained" || receipt.LastVerified != nil || receipt.Origin == first.Origin {
 		t.Fatalf("verification leaked across origins: %+v", receipt)
 	}
 
@@ -211,7 +216,7 @@ func TestRemoteDeliveryPublicCLI(t *testing.T) {
 	state = decode[struct {
 		Remote []ports.RemoteDeliveryReceipt `json:"remote_delivery"`
 	}](t, status.Data)
-	if len(state.Remote) != 4 || state.Remote[0].State != "remote_unavailable" || *state.Remote[0].LastVerified != *first.Latest {
+	if len(state.Remote) != 4 || state.Remote[0].State != "remote_unavailable" || *state.Remote[0].LastVerified != *second.Latest {
 		t.Fatalf("cleanup discarded delivery receipts: %s", status.Data)
 	}
 	trace := runCLI(t.Context(), services, "project", "trace", string(taskOne))
@@ -219,6 +224,18 @@ func TestRemoteDeliveryPublicCLI(t *testing.T) {
 	if !bytes.Contains(trace.Data, []byte(ports.RemoteDeliveryObservedEvent)) ||
 		bytes.Contains(trace.Data, []byte(remote)) || bytes.Contains(trace.Data, []byte("request_sha256")) {
 		t.Fatalf("unexpected trace projection: %s", trace.Data)
+	}
+	lifecycle := runCLI(t.Context(), services, "trace", string(taskOne), "--limit", "100")
+	requireReply(t, lifecycle, "")
+	var observed bool
+	for _, entry := range decode[ports.LifecycleView](t, lifecycle.Data).Sources["runtime"].Entries {
+		if entry.Kind == ports.RemoteDeliveryObservedEvent && entry.Facts["state"] == "verified" &&
+			entry.Facts["target_ref"] == main && entry.Facts["remote_head"] == string(head) {
+			observed = true
+		}
+	}
+	if !observed {
+		t.Fatal("ordinary trace omitted the verified remote observation")
 	}
 	row, err := services.Local.Task(t.Context(), taskOne)
 	must(t, err)
@@ -246,10 +263,16 @@ func TestRemoteDeliveryPublicCLI(t *testing.T) {
 		SELECT ?,task_id,'recheck',phase,outcome,created_at,settled_at FROM runs WHERE id=?`, runTwo, runOne)
 	fixtureSQL(t, f, `UPDATE tasks SET active_run_id=?,product_json=json_set(
 		json_remove(?, '$.host_finalization'), '$.run_id', ?, '$.commit', ?) WHERE id=?`, runTwo, string(raw), runTwo, source, taskOne)
-	requireReply(t, command("reconcile", main, "first"), ports.ErrNotFound)
+	requireReply(t, command("reconcile", main, "first"), ports.ErrRequestConflict)
 	newIntent := get("intent", main)
 	if newIntent.Run != runTwo || newIntent.Source != source || newIntent.LastVerified != nil {
 		t.Fatalf("verification leaked across runs: %+v", newIntent)
+	}
+	// A host-only finalization run publishes the earlier verified run's product.
+	fixtureSQL(t, f, "UPDATE runs SET kind=? WHERE id=?", ports.RunHostGit, runTwo)
+	fixtureSQL(t, f, "UPDATE tasks SET product_json=json_set(?, '$.host_finalization.run_id', ?) WHERE id=?", string(raw), runTwo, taskOne)
+	if recovered := get("intent", main); recovered.Run != runOne || recovered.Product != product {
+		t.Fatalf("host finalization lost the original verification binding: %+v", recovered)
 	}
 	fixtureSQL(t, f, "UPDATE tasks SET origin_kind='cluster_host_git' WHERE id=?", taskOne)
 	requireReply(t, command("intent", main), ports.ErrClusterTaskConfigRequired)

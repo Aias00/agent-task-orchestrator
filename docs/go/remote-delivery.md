@@ -14,21 +14,25 @@ ato project remote-delivery intent TASK_ID refs/heads/main
 # The authorized controller publishes independently and performs any required CI checks.
 ato project remote-delivery reconcile TASK_ID refs/heads/main main-1
 ato status TASK_ID
+ato trace TASK_ID
 ato project trace TASK_ID
 ```
 
 `intent` records the task, accepted run, product, source commit, configured
 origin fingerprint, and target branch. It can be repeated safely and makes no
-remote request. `reconcile` requires a matching intent. ATO reads the branch
-from origin and fetches it into a disposable bare repository. The fetched
-head must match the advertised head before ATO checks commit ancestry. This
+remote request. `reconcile` requires a matching intent. ATO reads the branch head from origin. A disposable bare repository first tries
+to prove ancestry from existing local Git objects. If that cannot prove inclusion,
+it fetches the branch and checks that its head still matches the observation
+before evaluating the fetched history. This
 leaves the primary and task repositories' refs, index, and worktree alone.
 
 Use a stable request ID per observation, such as `main-1`. An interrupted
 reconciliation appears as `reconciling` in status. Repeat the command with the
 same request ID to resume it or retrieve its settled observation. Use a new
 request ID for a fresh observation, including after a temporary remote failure.
-A changed source binding, origin URL, or target branch requires its own intent.
+A changed source binding, origin URL, or target branch requires its own intent
+and a fresh request ID. Reusing a request ID for a different binding on the
+same task returns `IDEMPOTENCY_CONFLICT`.
 These operations leave task completion and notification delivery independent.
 
 Local status includes an optional `remote_delivery` array. Each entry covers

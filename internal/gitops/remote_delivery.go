@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -42,7 +43,7 @@ func RemoteDeliveryOrigin(ctx context.Context, repo ports.Repository) (ports.SHA
 	}
 	fingerprint := contract.SHA256([]byte(dir + "\x00" + repo.Root + "\x00" + protocol + "\x00" + address))
 	return fingerprint, func(ctx context.Context, source ports.GitOID, ref string) ports.RemoteDeliveryObservation {
-		return observeRemoteDelivery(ctx, address, protocol, source, ref)
+		return observeRemoteDelivery(ctx, filepath.Join(dir, "objects"), address, protocol, source, ref)
 	}, nil
 }
 
@@ -86,7 +87,7 @@ func deliveryAddress(root, address string) (string, string) {
 	return "", ""
 }
 
-func observeRemoteDelivery(ctx context.Context, address, protocol string, source ports.GitOID, ref string) ports.RemoteDeliveryObservation {
+func observeRemoteDelivery(ctx context.Context, objects, address, protocol string, source ports.GitOID, ref string) ports.RemoteDeliveryObservation {
 	result := ports.RemoteDeliveryObservation{State: "remote_unavailable", At: time.Now().UTC()}
 	if !contract.ValidOID(source) || !contract.ValidRemoteDeliveryRef(ref) {
 		result.State = "proof_unavailable"
@@ -143,6 +144,16 @@ func observeRemoteDelivery(ctx context.Context, address, protocol string, source
 		return result
 	}
 	result.Head = ports.GitOID(head)
+	// The remote supplies the ref tip. If the primary already has its objects,
+	// prove positive ancestry without copying a potentially large repository.
+	// Read objects through the temporary repo to avoid local refs and grafts.
+	localObjects := append(slices.Clone(gitEnvironment), "GIT_ALTERNATE_OBJECT_DIRECTORIES="+strconv.Quote(objects))
+	if kind, err := gitText(ctx, root, localObjects, "cat-file", "-t", head); err == nil && kind == "commit" {
+		if _, err := git(ctx, root, localObjects, nil, "merge-base", "--is-ancestor", string(source), head); err == nil {
+			result.State = "verified"
+			return result
+		}
+	}
 	_, err = git(ctx, root, env, nil, append(settings, "fetch", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance",
 		"--", address, ref)...)
 	if err != nil {
@@ -164,12 +175,12 @@ func observeRemoteDelivery(ctx context.Context, address, protocol string, source
 	}
 	// A complete, connected fetch of the branch contains every ancestor.
 	// The source need not be present locally after a remote rewrite.
-	kind, err := gitText(ctx, root, nil, "cat-file", "-t", string(source))
-	if err != nil {
+	kind, err := git(ctx, root, nil, []byte(string(source)+"\n"), "cat-file", "--batch-check=%(objecttype)")
+	if err == nil && strings.TrimSpace(string(kind)) == string(source)+" missing" {
 		result.State = "not_contained"
 		return result
 	}
-	if kind != "commit" {
+	if err != nil || strings.TrimSpace(string(kind)) != "commit" {
 		result.State = "proof_unavailable"
 		return result
 	}
