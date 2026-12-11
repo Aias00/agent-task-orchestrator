@@ -43,7 +43,7 @@ ato --version
 curl -fsSL https://raw.githubusercontent.com/Aias00/agent-task-orchestrator/main/install.sh | sh
 ```
 
-Upgrades drain active work, switch binaries, and restore selected launchers. See the [upgrade and rollback guide](docs/go/operator/go-release.md).
+Run the same installer to upgrade. For standalone Go installations, it can repair database file permissions, back up and migrate a schema 7 task database, and restore services and task admission. See the [upgrade and rollback guide](docs/go/operator/go-release.md).
 
 ## Quick start
 

@@ -195,7 +195,7 @@ func localMaintenance(ctx context.Context, path string, create bool, mode ports.
 	})
 }
 
-func drainState(ctx context.Context, tx *sql.Tx) (bool, error) {
+func drainState(ctx context.Context, tx queryer) (bool, error) {
 	var exists bool
 	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='runtime_maintenance' AND type='table')").Scan(&exists); err != nil || !exists {
 		return false, err

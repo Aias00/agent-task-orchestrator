@@ -19,6 +19,13 @@ state=${ATO_HOME:-$HOME/.local/share/ato}
 echo "$version $*" >> "$state/log"
 case "$2" in
 runtime-status|upgrade-preflight)
+    if [[ $2 == upgrade-preflight && ${3:-} == --closeout && ! -f ${4:-} ]]; then
+        echo '{"ok":false,"error":{"code":"USAGE"}}'; exit 1
+    fi
+    if [[ $2 == upgrade-preflight && -e $state/schema7 ]]; then
+        echo '{"ok":false,"error":{"code":"LOCAL_SCHEMA_MISMATCH"}}'
+        exit 1
+    fi
     if [[ $version == new && -f $state/fail ]]; then exit 1; fi
     if [[ -f $state/query-fail ]]; then exit 1; fi
     drain=false; active='[]'; pending='[]'; unresolved='[]'; process=null; fields=
@@ -35,6 +42,29 @@ runtime-status|upgrade-preflight)
     if [[ -f $state/bad-new && $version == new ]]; then pending=null; fi
     if [[ ! -f $state/missing ]]; then fields="\"Unresolved\":$unresolved,"; fi
     printf '{"ok":true,"data":{"Draining":%s,"ActiveRuns":%s,%s"PendingCommands":%s,"Observer":{"Process":%s}}}\n' "$drain" "$active" "$fields" "$pending" "$process";;
+upgrade-permissions)
+    if [[ -f $state/restore-mode ]]; then
+        rm "$state/restore-mode"; echo '{"ok":true,"data":{"repaired_files":1}}'
+    else echo '{"ok":true,"data":{"repaired_files":0}}'; fi;;
+upgrade-snapshot)
+    schema=8; draining=false
+    [[ ! -e $state/schema7 ]] || schema=7
+    [[ ! -e $state/drain ]] || draining=true
+    if [[ $3 != --source-status ]]; then
+        mkdir "$3"
+        cp "$state/schema7" "$3/"
+        [[ $draining == false ]] || touch "$3/drain"
+    fi
+    printf '{"ok":true,"data":{"schema":%d,"draining":%s}}\n' "$schema" "$draining";;
+drain-legacy)
+    touch "$state/drain"; echo '{"ok":true,"data":{}}';;
+migrate)
+    [[ -e $state/drain && -e $state/schema7 ]]
+    if [[ $state == "$FIXTURE_STATE" && ${FAULT:-} == before-commit ]]; then exit 1; fi
+    rm "$state/schema7"
+    if [[ $state == "$FIXTURE_STATE" && ${FAULT:-} == after-commit ]]; then exit 1; fi
+    if [[ $state == "$FIXTURE_STATE" && ${FAULT:-} == changed-after-commit ]]; then touch "$state/busy"; exit 1; fi
+    echo '{"ok":true,"data":{"local":8}}';;
 drain)
     if [[ $4 == open ]]; then
         rm -f "$state/drain"
@@ -148,6 +178,7 @@ bootout)
         kill -TERM "$PPID"
     fi ;;
 bootstrap)
+    if [[ -f $CASE/transient && ! -f $CASE/retried && $("$CASE/bin/ato" --version) == 'ato new' ]]; then touch "$CASE/retried"; exit 1; fi
     touch "$CASE/agent"
     version=$("$CASE/bin/ato" --version)
     if [[ -f $CASE/continuous && ( ! -f $CASE/crash || $version != 'ato new' ) ]]; then echo 415 > "$CASE/agent-pid"; fi
@@ -159,7 +190,10 @@ SH
 cat > "$root/shims/plutil" <<'SH'
 #!/usr/bin/env bash
 set -eu
-cat "$5"
+if [[ $1 == -replace ]]; then
+    jq --arg k "$2" --arg v "$4" 'setpath(($k | split(".") | map(tonumber? // .));$v)' "$5" > "$5.tmp"
+    cat "$5.tmp" > "$5"; rm "$5.tmp"
+else cat "$5"; fi
 SH
 cat > "$root/shims/ps" <<'SH'
 #!/usr/bin/env bash
@@ -278,14 +312,48 @@ new_case candidate-schema-mismatch Linux
 touch "$FIXTURE_STATE/fail" "$FIXTURE_STATE/live"
 expect_fail activate
 untouched
+for fault in none before-commit after-commit; do
+    new_case "schema7-$fault" Linux
+    export FAULT=$fault
+    touch "$FIXTURE_STATE/schema7" "$FIXTURE_STATE/live"
+    if [[ $fault == none ]]; then
+        touch "$FIXTURE_STATE/tasks.db" "$FIXTURE_STATE/restore-mode"
+        jq -n --arg f "$CASE/missing-review" --arg s "$(printf '%064d' 1)" \
+            '{file:$f,sha256:$s}' > "$FIXTURE_STATE/upgrade-closeout.json"
+    fi
+    if [[ $fault == before-commit ]]; then
+        expect_fail activate
+        pair old
+        [[ -e $FIXTURE_STATE/schema7 ]]
+    else
+        activate
+        pair new
+        [[ ! -e $FIXTURE_STATE/schema7 ]]
+    fi
+    backups=("$FIXTURE_STATE"/upgrade-backups/schema7.*/source)
+    [[ ${#backups[@]} == 1 && -f ${backups[0]}/schema7 && -f ${backups[0]}/drain ]]
+    [[ -e $FIXTURE_STATE/live && ! -e $FIXTURE_STATE/drain ]]
+    [[ ! -e $FIXTURE_STATE/restore-mode ]]
+    clean
+done
+new_case changed-after-commit Linux
+export FAULT=changed-after-commit
+touch "$FIXTURE_STATE/schema7" "$FIXTURE_STATE/live"
+expect_fail activate
+pair new
+[[ -f $FIXTURE_STATE/drain && ! -e $FIXTURE_STATE/live && ! -e $FIXTURE_STATE/schema7 ]]
+[[ -d $CASE/bin/.ato-upgrade.lock ]]
 new_case reviewed-history Linux
 export TEST_REVIEW_SHA=$(printf '%064d' 1)
-touch "$FIXTURE_STATE/unresolved" "$FIXTURE_STATE/reviewed"
+touch "$CASE/review.json" "$FIXTURE_STATE/unresolved" "$FIXTURE_STATE/reviewed"
 source_install --closeout "$CASE/review.json" --closeout-sha256 "$TEST_REVIEW_SHA"
+pair new
+[[ $(jq -r .sha256 "$FIXTURE_STATE/upgrade-closeout.json") == "$TEST_REVIEW_SHA" ]]
+activate
 pair new
 clean
 new_case changed-closeout Linux
-touch "$FIXTURE_STATE/unresolved" "$FIXTURE_STATE/reviewed" "$FIXTURE_STATE/changed-after-drain"
+touch "$CASE/review.json" "$FIXTURE_STATE/unresolved" "$FIXTURE_STATE/reviewed" "$FIXTURE_STATE/changed-after-drain"
 expect_fail activate --closeout "$CASE/review.json" --closeout-sha256 "$TEST_REVIEW_SHA"
 pair old
 [[ ! -e $FIXTURE_STATE/drain && ! -e $CASE/service-log ]]
@@ -384,6 +452,13 @@ export FAULT=open
 expect_term activate
 pair new
 [[ -e $FIXTURE_STATE/drain && -e $CASE/bin/.ato-upgrade.lock/old-ato ]]
+new_case launchd-recover-unhealthy Darwin
+agent true "$ATO_HOME"
+rm "$CASE/agent-pid"
+activate
+pair new
+[[ -f $CASE/agent-pid ]]
+clean
 new_case launchd-default-mismatch Darwin
 agent true
 expect_fail activate
@@ -411,15 +486,12 @@ SH
         '{Label:$label,ProgramArguments:["/bin/sh",$script]}' > "$volume_plist"
     printf 'gui/org.aias.mac-dev-data = {\n\tpath = %s\n\tprogram = /bin/sh\n\targuments = {\n\t\t/bin/sh\n\t\t%s\n\t}\n\tstate = not running\n}\n' \
         "$volume_plist" "$volume_script" > "$CASE/volume-record"
-    expect_fail activate 2>"$CASE/error"
-    case $discovery in
-        label) grep -Fq 'cannot establish whether loaded org.aias.mac-dev-data uses this launcher' "$CASE/error" ;;
-        origin) grep -Fq 'belongs to a loaded ATO LaunchAgent' "$CASE/error" ;;
-    esac
-    untouched
-    review=$(sed -n 's/.*ATO_UPGRADE_REVIEWED_SHELL_SHA256=//p' "$CASE/error")
-    [[ $review =~ ^[0-9a-f]{64}$ ]]
-    export ATO_UPGRADE_REVIEWED_SHELL_SHA256=$review
+    activate
+    pair new
+    [[ ! -e $CASE/service-log && ! -e $CASE/volume-executed ]]
+    ln -sf "$root/old/ato" "$CASE/bin/ato"
+    ln -sf "$root/old/ato-webhook" "$CASE/bin/ato-webhook"
+    rm -f "$FIXTURE_STATE/log"
     cp "$volume_script" "$CASE/script-original"
     printf '\nexec "%s" serve\n' "$CASE/bin/ato" >> "$volume_script"
     expect_fail activate
@@ -427,8 +499,11 @@ SH
     cp "$CASE/script-original" "$volume_script"
     cp "$CASE/volume-record" "$CASE/record-original"
     sed 's/state = not running/state = running/' "$CASE/record-original" > "$CASE/volume-record"
-    expect_fail activate
-    untouched
+    activate
+    pair new
+    ln -sf "$root/old/ato" "$CASE/bin/ato"
+    ln -sf "$root/old/ato-webhook" "$CASE/bin/ato-webhook"
+    rm -f "$FIXTURE_STATE/log"
     cp "$CASE/record-original" "$CASE/volume-record"
     for launcher in "$CASE/bin/ato" "$root/old/ato" "$CASE/release-alias"; do
         ln -sf "$root/old/ato" "$CASE/release-alias"
@@ -452,7 +527,40 @@ SH
     pair new
     [[ ! -e $CASE/service-log && ! -e $CASE/volume-executed ]]
     clean
-    unset ATO_UPGRADE_REVIEWED_SHELL_SHA256
+done
+new_case launchd-transient Darwin
+agent true "$ATO_HOME"
+touch "$CASE/transient"
+activate
+pair new
+[[ -f $CASE/retried && -f $CASE/agent-pid ]]
+clean
+for style in direct script rollback; do
+    new_case "pinned-$style" Darwin
+    agent true "$ATO_HOME"
+    program=$root/old/ato
+    if [[ $style == script ]]; then
+        program="$CASE/old-service"
+        printf '#!/bin/sh\nset -eu\nexec "%s" serve\n' "$root/old/ato" > "$program"
+        chmod 0700 "$program"
+    fi
+    jq --arg p "$program" '.ProgramArguments[0]=$p' "$plist" > "$plist.tmp"
+    mv "$plist.tmp" "$plist"
+    if [[ $style == rollback ]]; then
+        cp "$plist" "$CASE/original.plist"
+        touch "$CASE/no-listener"; expect_fail activate
+        pair old; cmp "$CASE/original.plist" "$plist"
+    else
+        activate
+        pair new
+        target=$(jq -r '.ProgramArguments[0]' "$plist")
+        if [[ $style == direct ]]; then [[ $target == "$CASE/bin/ato" ]]
+        else
+            grep -Fq "exec \"$CASE/bin/ato\" serve" "$target"
+            grep -Fq "exec \"$root/old/ato\" serve" "$program"
+        fi
+    fi
+    clean
 done
 new_case launchd-wrapper-mismatch Darwin
 agent true "$ATO_HOME" "$CASE/other"

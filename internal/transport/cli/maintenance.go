@@ -5,6 +5,7 @@ import (
 	"flag"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 )
@@ -30,6 +31,25 @@ func RunStandalone(ctx context.Context, opts Options, argv []string) (int, bool)
 		return 0, false
 	}
 	group, action := argv[0], argv[1]
+	if group == "system" && action == "upgrade-permissions" {
+		if len(argv) != 3 || argv[2] != "--confirm" {
+			return emit(opts, envelope.Fail(ports.ErrUsage, "Expected --confirm to repair private database permissions.", nil)), true
+		}
+		n, err := sqlite.TightenLedgerModes(host.LayoutFromEnv().TasksDB)
+		return emitValue(opts, map[string]int{"repaired_files": n}, err), true
+	}
+	if group == "system" && action == "upgrade-snapshot" {
+		if len(argv) != 3 {
+			return emit(opts, envelope.Fail(ports.ErrUsage, "Expected a new absolute snapshot directory.", nil)), true
+		}
+		layout := host.LayoutFromEnv()
+		if argv[2] == "--source-status" {
+			schema, draining, err := sqlite.UpgradeSourceSchema(ctx, layout.TasksDB)
+			return emitValue(opts, map[string]any{"schema": schema, "draining": draining}, err), true
+		}
+		result, err := host.SnapshotUpgradeSource(ctx, layout, argv[2])
+		return emitValue(opts, result, err), true
+	}
 	if group == "system" && action == "upgrade-preflight" {
 		return runUpgradePreflight(ctx, opts, argv[2:]), true
 	}

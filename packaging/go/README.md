@@ -38,20 +38,18 @@ packaging/go/install.sh "$VERSION" "$TRUSTED_MANIFEST_SHA256" "$BUNDLE" "$NEW_PR
 
 ### 切换正在使用的本机安装
 
-从新版受维护源码运行 `sh ./install.sh` 会先编译两个 Go 程序。已有安装需要 Bash、jq、可执行的旧 CLI 和正确的 `HOME`、`ATO_HOME`。在二进制安装器的四个参数后追加 `--activate "$HOME/.local/bin"` 可同时切换稳定启动路径。单独调用已核验前缀内的切换器也可以重试：
+从最新 main 的源码目录运行 `sh ./install.sh` 即可升级本机 Go 版。安装器会编译并切换 CLI 和 Webhook，恢复升级前的任务准入状态。已有安装需要 Bash、jq、可执行的旧 CLI 和正确的 `HOME`、`ATO_HOME`。在二进制安装器的四个参数后追加 `--activate "$HOME/.local/bin"` 可同时切换稳定启动路径。单独调用已核验前缀内的切换器也可以重试：
 
 ```sh
 bash "$NEW_PREFIX/activate.sh" "$NEW_PREFIX/ato-go" "$NEW_PREFIX/ato-webhook" "$HOME/.local/bin"
 ```
 
-已有实例会在关闭准入前用候选二进制执行只读预检，核对本地库兼容性、运行、未决效果和待发命令。可以单独执行 `"$NEW_PREFIX/ato-go" system upgrade-preflight`。遇到 `LOCAL_SCHEMA_MISMATCH`，在隔离副本上演练显式迁移，再按[停写与接管顺序](../../docs/go/operator/go-release.md#停写与接管顺序)备份并迁移对应实例。切换器在 drain 后、替换后和重新开放准入前复查。旧版将未填充的清单报告为 `null` 时，以候选的完整清单补证。
+已有实例由安装器预检、排空并核对运行状态。安装器会在预检前检查当前用户的 SQLite 库及其 WAL、SHM 文件，自动收紧备份恢复时多出的组或其他用户权限。单机任务库 schema 7 会先在隔离副本上演练迁移，停写后在最终备份上再次演练，然后升级到 schema 8。停写时的原库备份位于 `$ATO_HOME/upgrade-backups/schema7.*/source`。节点与集群按各自的维护流程交接。
 
-已逐条人工核实的 standalone 历史事项可使用结案清单。先将清单 SHA-256 与独立保存的核验记录核对，再将同一摘要传给预检和切换器：
+已有人工逐项核实的历史未决事项时，首次使用以下参数交给安装器。安装器会保存清单路径和经独立核对的摘要。后续普通升级会对当前事实重新校验摘要并逐项比对；新出现的未决事项仍须核实。
 
 ```sh
-"$NEW_PREFIX/ato-go" system upgrade-preflight --closeout "$CLOSEOUT_FILE" --sha256 "$CLOSEOUT_SHA256"
-bash "$NEW_PREFIX/activate.sh" "$NEW_PREFIX/ato-go" "$NEW_PREFIX/ato-webhook" "$HOME/.local/bin" \
-  --closeout "$CLOSEOUT_FILE" --closeout-sha256 "$CLOSEOUT_SHA256"
+sh ./install.sh --closeout "$CLOSEOUT_FILE" --closeout-sha256 "$CLOSEOUT_SHA256"
 ```
 
 清单使用 `recorded_at`（RFC 3339）、同目录的 `evidence_file`、`evidence_sha256` 和 `items`。每项包含 `operator_disposition: "closed_after_review"` 和 `task_id`。
@@ -60,15 +58,15 @@ bash "$NEW_PREFIX/activate.sh" "$NEW_PREFIX/ato-go" "$NEW_PREFIX/ato-webhook" "$
 - 运行记录还需 `run_id` 和 `ato_disposition`。支持已完成任务的 `EXECUTION_UNKNOWN`、`CLEANUP_BLOCKED`，以及有同一证据摘要和原始对账事件的 `stopped_after_reconciliation`。新增运行或命令、未结束的 workflow、变化的运行或请求凭据会阻止交接。通过预检后，`runtime-status` 仍保留原始未决事实。
 
 
-默认检查当前用户的 `~/Library/LaunchAgents` 和当前 systemd 用户管理器中的活动 unit。可用 `--launch-agent /绝对路径/job.plist` 或 `--user-unit name.service` 追加核验对象。切换器核对默认 HOME、服务配置和加载状态中的 `ATO_HOME`。macOS 支持直接启动和带字面量环境赋值的 `/usr/bin/env`；停服务时按 launchd 的退出时限等待原进程消失；启动时要求 PID 与启动时间持续稳定。直接托管的 `ato serve` 和 `ato-webhook serve` 还须由该 PID 实际持有监听端口或指定的 Unix socket。仓库不可读时，`ato serve` 报出配置中的仓库别名；在该服务账号下核对卷访问授权。原来已加载的按需 job 可以恢复到等待。Linux 对直接运行的 unit 还核对现有主进程的可执行文件和环境。遇到持有同一启动路径的另一实例、固定发行路径或无法核实的包装脚本、`EnvironmentFile` 和执行环境覆盖时，先独立排空、卸载这些服务，再按已核实配置切换。系统级服务、其他账号、容器和集群按[运行手册](../../docs/go/operator/go-release.md)停写与切换。
+macOS 会检查当前账号的 LaunchAgent。已确认属于同一实例的 job 如果固定到当前旧发行文件，安装器会把它改为稳定的 `ato` 或 `ato-webhook` 入口。对于可识别的字面量 `exec` 包装脚本，只给该 job 写入专用副本。无关的 shell job 会跳过。原先应常驻的服务会重试启动，并核对进程及监听端口或 Unix socket；按需 job 可以回到等待状态。若 macOS 拒绝服务进程访问仓库卷，仍须由用户在系统中授权。
 
-对于仅以 `/bin/sh /绝对路径/脚本` 启动的空闲 LaunchAgent，安装器可能在报错时给出 `ATO_UPGRADE_REVIEWED_SHELL_SHA256`。先用 `launchctl print gui/$(id -u)/任务标签` 核对已加载配置，并检查脚本与其依赖，确认该任务不会使用待升级的启动器。随后仅为本次安装命令设置报错给出的变量和值。指纹绑定已加载记录与脚本内容，其中任一变化都需重新核对。无法确认时，先按上文排空、卸载任务。该方式仍执行实例运行状态和未解决工作检查。
+Linux 会检查当前 systemd 用户管理器的活动 unit，核对直接启动的可执行文件和环境。可用 `--launch-agent /绝对路径/job.plist` 或 `--user-unit name.service` 追加检查。多个实例共享启动路径、影响 ATO 的动态脚本以及 systemd 的 `EnvironmentFile` 或执行环境覆盖需要先明确实际归属。系统级服务、其他账号、容器和集群按运行手册切换。 [升级与回滚](../../docs/go/operator/go-release.md)
 
 Linux 有旧启动文件或状态时会主动查询 systemd 用户总线。总线不可用时，先恢复查询能力。独立核实当前账号没有运行或待自动重启的服务使用这些启动路径后，可以传 `--no-services` 记录这项确认。查询成功时切换器仍检查已发现的服务。没有旧启动文件、状态或显式服务的首次安装可在无总线环境进行。
 
 源码安装可加 `--skills-dir DIR`。切换器在关闭准入前暂存控制器的 templates 和 scripts，升级时清理旧包的 SKILL.md 和 references，保留其他用户文件。目标与源是同一目录时沿用该目录。
 
-升级锁和备份位于 `BIN_DIR/.ato-upgrade.lock`。普通失败会恢复两个旧启动文件、原服务和准入状态。涉及 skill 时，`actions` 记录其独立备份锁的位置。若强制终止、候选已接收工作或恢复过程中无法确认停稳，保留锁与备份。人工处理时先核实当前 admission、PID 和两份启动文件，再从备份恢复对应文件。旧启动文件是相对软链接时，从原安装位置核实链接目标。待两份文件的版本与服务实例都确认后，再恢复原准入并清理锁。
+升级锁和备份位于 `BIN_DIR/.ato-upgrade.lock`。同 schema 切换失败，或确认迁移事务尚未提交时，安装器会尝试恢复旧启动文件、服务和准入状态。迁移已提交时，安装器会用新版重试服务启动、Observer 和准入恢复，并保留当前数据。涉及 skill 时，`actions` 记录其独立备份锁的位置。若强制终止、候选已接收工作或恢复过程中无法确认停稳，保留锁与备份。恢复不完整时，先核对实时 schema、准入、PID 和两份启动文件。schema 已推进时继续修复新版服务。旧启动文件是相对软链接时，从原安装位置核实链接目标。待两份文件的版本与服务实例都确认后，再恢复原准入并清理锁。
 
 ### 从已发布的 v2.5.0 或旧 Python 发行迁移
 

@@ -17,6 +17,9 @@ bindir=$(cd -P "$bindir" && pwd)
 cli=$bindir/ato
 hook=$bindir/ato-webhook
 lock=$bindir/.ato-upgrade.lock
+schema_upgrade=0
+migration_attempted=0
+upgrade_backup=
 old_observer=0
 restore_admission=0
 observer_started=0
@@ -26,6 +29,9 @@ locked=0
 skill_locked=0
 skill_touched=0
 skill_had_old=0
+wrapper_dir=
+definition_paths=()
+applied_definitions=()
 changed=()
 stopped=()
 started=()
@@ -41,6 +47,7 @@ skills_dir=
 no_services=0
 closeout=
 closeout_sha=
+saved_review=0
 os=$(uname -s)
 domain=gui/$(id -u)
 run_json() { "$@" | jq -es 'select(length == 1 and .[0].ok == true) | .[0].data'; }
@@ -56,17 +63,49 @@ observer_state() {
         elif .state == "stopped" then "stopped"
         elif (.pid | numbers) > 1 then "live" else error("unknown observer") end'
 }
+# Run the normal migration and inventory on a private SQLite backup while the
+# old owner is still serving. Rehearse again on the final stopped-owner backup.
+rehearse_schema7() (
+    local directory=$1 info proof original
+    shift
+    info=$(run_json "$candidate" system upgrade-snapshot "$directory/source") || return 1
+    original=$(jq -er 'if .schema == 7 and (.draining | type) == "boolean" then (.draining | tostring) else error("unexpected backup") end' <<< "$info") || return 1
+    cp -R "$directory/source" "$directory/trial" || return 1
+    export ATO_HOME="$directory/trial"
+    run_json "$candidate" system drain-legacy --target local --confirm >/dev/null &&
+        run_json "$candidate" system migrate --target local --confirm >/dev/null || return 1
+    if (( saved_review )) && proof=$(run_json "$candidate" system upgrade-preflight); then :
+    else proof=$(run_json "$candidate" system upgrade-preflight "$@") || return 1; fi
+    # The trial is drained to migrate it; report admission from its source.
+    jq --argjson original "$original" '.Draining = $original' <<< "$proof"
+)
+
 check_idle() {
-    local snapshot=$1 proof response
+    local snapshot=$1 proof= response directory ready=0
     local -a review_args=()
     if [[ -n $closeout ]]; then review_args=(--closeout "$closeout" --sha256 "$closeout_sha"); fi
-    # This entry point opens the candidate's stores read-only. Keep old and new
-    # evidence independent, even when the old CLI returned null inventories.
-    if ! response=$("$candidate" system upgrade-preflight "${review_args[@]}"); then
-        jq -r 'select(.ok == false) | "ATO upgrade preflight: " + .error.code + " " + .error.message' <<< "$response" >&2
-        return 1
+    # Prefer the ordinary gate when a previous review is on file. Reuse its
+    # independently pinned digest only if current history actually needs it.
+    if (( saved_review )); then
+        if response=$("$candidate" system upgrade-preflight); then ready=1
+        elif ! jq -e '.error.code == "LOCAL_SCHEMA_MISMATCH"' <<< "$response" >/dev/null &&
+            response=$("$candidate" system upgrade-preflight "${review_args[@]}"); then ready=1; fi
+    elif response=$("$candidate" system upgrade-preflight "${review_args[@]}"); then ready=1; fi
+    if (( !ready )); then
+        if ! jq -e '.ok == false and .error.code == "LOCAL_SCHEMA_MISMATCH"' <<< "$response" >/dev/null; then
+            jq -r 'select(.ok == false) | "ATO upgrade preflight: " + .error.code + " " + .error.message' <<< "$response" >&2
+            return 1
+        fi
+        directory=${upgrade_backup:-}
+        if [[ -z $directory ]]; then directory=$(mktemp -d "$lock/rehearsal.XXXXXXXX") || return 1; fi
+        proof=$(rehearse_schema7 "$directory" "${review_args[@]}") || return 1
+        rm -rf -- "$directory/trial" || return 1
+        if [[ -z $upgrade_backup ]]; then rm -rf -- "$directory" || return 1; fi
+        schema_upgrade=1
     fi
-    proof=$(jq -es 'select(length == 1 and .[0].ok == true) | .[0].data' <<< "$response") || return 1
+    if [[ -z $proof ]]; then
+        proof=$(jq -es 'select(length == 1 and .[0].ok == true) | .[0].data' <<< "$response") || return 1
+    fi
     [[ $(admission <<< "$proof") == "$(admission <<< "$snapshot")" ]] || return 1
     # Pipe both reports to jq. Large inventories can exceed the OS limit on
     # individual argv strings.
@@ -192,28 +231,27 @@ uses_launcher() {
     done <<< "$1"
     return 1
 }
-# A single absolute script operand can be reviewed without parsing shell
-# semantics. Require the same idle job record and script bytes at discovery.
-reviewed_shell_job() {
-    local record=$1 target=$2 program=$3 args=$4 script origin script_hash fingerprint
-    [[ $program == /bin/sh && ${args%%$'\n'*} == "$program" && $args == *$'\n'* ]] || return 1
-    script=${args#*$'\n'}
-    origin=$(agent_field "$record" path)
-    [[ $origin == /* && $script == /* && ! $script =~ [[:cntrl:]] &&
-        -f $script && ! -L $script && $(agent_field "$record" state) == 'not running' &&
-        -z $(agent_field "$record" pid) ]] || return 1
-    script_hash=$(/usr/bin/shasum -a 256 < "$script") || return 1
-    fingerprint=$(printf '%s\n%s\n%s\n' "$target" "$script_hash" "$record" | /usr/bin/shasum -a 256) || return 1
-    fingerprint=${fingerprint%% *}
-    if [[ ${ATO_UPGRADE_REVIEWED_SHELL_SHA256:-} == "$fingerprint" ]]; then return 0; fi
-    printf 'ATO upgrade: review launchctl print %s and script %s before retrying with ATO_UPGRADE_REVIEWED_SHELL_SHA256=%s\n' \
-        "$target" "$script" "$fingerprint" >&2
+# Idle login jobs that do not mention ATO are outside this upgrade. Inspect
+# literal commands and readable wrappers as text; never source or run them.
+mentions_ato_command() {
+    awk '!/^[[:space:]]*#/ && /(^|[^[:alnum:]_.-])ato(-go|-webhook)?([[:space:]"\047;&|<>()]|$)/ {found=1} END {exit !found}'
+}
+shell_uses_ato() {
+    local args=$1 arg pid
+    if mentions_ato_command <<< "$args"; then return 0; fi
+    arg=$(sed -n '2p' <<< "$args")
+    if [[ $arg == /* && -f $arg && -r $arg ]] && mentions_ato_command < "$arg"; then return 0; fi
+    pid=$(agent_pid "$2")
+    if [[ -n $pid ]]; then
+        lsof -nP -a -p "$pid" -d txt -Fn 2>/dev/null | grep -Fx -e "n$pinned_cli" -e "n$pinned_hook" >/dev/null
+        return $?
+    fi
     return 1
 }
 # 0: a known launcher, 1: unrelated, 2: executable location unresolved.
 loaded_launcher() {
     local program args arg workdir
-    local agent_command_path agent_wrapper_home agent_wrapper_state
+    local agent_command_path agent_wrapper_home agent_wrapper_state agent_script
     local -a argv=()
     program=$(agent_field "$1" program)
     args=$(agent_arguments "$1")
@@ -235,8 +273,8 @@ loaded_launcher() {
             # Positive launcher evidence takes precedence over operator review.
             if same_launcher "$agent_command_path" || pinned_only "$agent_command_path"; then return 0; fi
             uses_launcher "$args" && return 0
-            if [[ $program == "$agent_command_path" ]] && reviewed_shell_job "$1" "$2" "$program" "$args"; then return 1; fi
-            return 2 ;;
+            if shell_uses_ato "$args" "$1"; then return 2; fi
+            return 1 ;;
     esac
     case $agent_command_path in
         /*) ;;
@@ -250,13 +288,15 @@ loaded_launcher() {
             return 2 ;;
     esac
     if same_launcher "$agent_command_path" || pinned_only "$agent_command_path"; then return 0; fi
+    if [[ -f $agent_command_path && -r $agent_command_path ]] &&
+        head -c 2 "$agent_command_path" | grep -Fx '#!' >/dev/null &&
+        mentions_ato_command < "$agent_command_path"; then return 2; fi
     return 1
 }
-inspect_agent_origin() {
-    local file=$1 declared_label=$2 checked_label=${3:-} labels label record rc origin args executable unknown=0
-    # Labels need not match filenames. Use the domain inventory and each
-    # loaded job's original plist path, even if the file was edited later.
-    # macOS also reports (pe) and (jt) in the service status column.
+# Index service origins once. launchctl records may include credentials; only
+# write label and original plist path to the private activation directory.
+index_agent_origins() {
+    local labels label record origin
     labels=$(awk '
         /^[[:space:]]*services = \{[[:space:]]*$/ {if (seen++) exit 1; scanning=1; next}
         scanning && /^[[:space:]]*}[[:space:]]*$/ {scanning=0; next}
@@ -267,40 +307,61 @@ inspect_agent_origin() {
         }
         END {if (seen != 1 || scanning) exit 1}' <<< "$domain_record") ||
         die "cannot inventory loaded LaunchAgents to establish relevance of $file"
+    : > "$lock/agent-origins"
     while IFS= read -r label; do
-        [[ -n $label && $label != "$checked_label" ]] || continue
-        if record=$(agent_record "$domain/$label"); then :
-        else
-            rc=$?
-            if (( rc != 3 )); then unknown=1; fi
-            continue
-        fi
+        [[ -n $label ]] || continue
+        if ! record=$(agent_record "$domain/$label"); then continue; fi
         origin=$(agent_field "$record" path)
-        if [[ $origin == /* && $origin != "$file" && ! $origin -ef $file ]]; then continue; fi
-        # Service Management login items can have no executable or a bundle-relative one.
-        if [[ $origin =~ ^\(submitted\ by\ smd\.[0-9]+\)$ && $(agent_field "$record" type) == Submitted &&
-            -n $(agent_field "$record" 'parent bundle identifier') &&
-            -z $(agent_field "$record" program) ]]; then
-            args=$(agent_arguments "$record")
-            executable=${args%%$'\n'*}
-            if [[ -z $args ]]; then continue; fi
-            if [[ $executable == Contents/* && /$executable/ != */../* ]] && ! uses_launcher "$args"; then
-                continue
-            fi
-        fi
-        if loaded_launcher "$record" "$domain/$label"; then
-            if [[ $origin == /* && ( $origin == "$file" || $origin -ef $file ) ]]; then
-                if [[ -z $declared_label ]]; then
-                    die "loaded $label uses this launcher but $file has no usable label; restore its plist before upgrading"
-                fi
-                die "loaded $label uses this launcher but $file now declares $declared_label; reconcile it before upgrading"
-            fi
-            unknown=1
-        elif [[ $? == 2 ]]; then
-            unknown=1
+        if [[ $origin == /* && ! $origin =~ [[:cntrl:]] ]]; then
+            printf '%s\t%s\n' "$label" "$origin" >> "$lock/agent-origins"
+        elif uses_launcher "$(agent_arguments "$record")"; then
+            die "loaded $label references an ATO launcher but has no restartable service definition"
         fi
     done <<< "$labels"
-    (( ! unknown )) || die "cannot establish whether $file belongs to a loaded ATO LaunchAgent; reconcile loaded jobs before upgrading"
+}
+inspect_agent_origin() {
+    local file=$1 declared_label=$2 checked_label=${3:-} label origin record rc
+    [[ -f $lock/agent-origins ]] || index_agent_origins
+    while IFS=$'\t' read -r label origin; do
+        [[ $label != "$checked_label" && ( $origin == "$file" || $origin -ef $file ) ]] || continue
+        if record=$(agent_record "$domain/$label"); then :
+        else rc=$?; [[ $rc == 3 ]] && continue; die "cannot query loaded job $label for $file"; fi
+        if loaded_launcher "$record" "$domain/$label"; then
+            if [[ -z $declared_label ]]; then die "loaded $label uses this launcher but $file has no usable label"; fi
+            die "loaded $label uses this launcher but $file now declares $declared_label"
+        elif [[ $? == 2 ]]; then die "cannot establish whether $file belongs to a loaded ATO LaunchAgent"; fi
+    done < "$lock/agent-origins"
+}
+# Recognize the literal exec wrappers installed for local ATO services. Keep
+# their environment and arguments intact; inspect assignments without sourcing them.
+wrapper_launcher() {
+    local script=$1 line source target= pattern
+    [[ -f $script && ! -L $script && -O $script && $(head -c 9 "$script") == '#!/bin/sh' ]] || return 1
+    while IFS= read -r line || [[ -n $line ]]; do
+        case $line in ''|'#'*) continue ;; esac
+        [[ -z $target ]] || return 1
+        case $line in
+            'set -eu'|'set -e'|'set -u'|'set -a'|'set +a'|'umask 077') ;;
+            '. '*)
+                source=${line#'. '}; source=${source#\"}; source=${source%\"}
+                [[ $source == /* && -f $source && ! -L $source && -r $source ]] || return 1
+                # Only data assignments; reject shell code and home overrides.
+                LC_ALL=C awk '/^[[:space:]]*(#|$)/ {next}
+                    /^(export )?(HOME|ATO_HOME)=/ {exit 1}
+                    !/^(export )?[A-Za-z_][A-Za-z_0-9]*=[A-Za-z0-9._:\/@%+=,-]*$/ &&
+                    !/^(export )?[A-Za-z_][A-Za-z_0-9]*="[^"$`\\]*"$/ &&
+                    !/^(export )?[A-Za-z_][A-Za-z_0-9]*=\047[^\047]*\047$/ {exit 1}' "$source" || return 1 ;;
+            'exec '*)
+                pattern='^exec ("(/[^"$`\\]+)"|(/[-a-zA-Z0-9_./]+))([[:space:]]|$)'
+                [[ $line =~ $pattern ]] || return 1
+                target=${BASH_REMATCH[2]:-${BASH_REMATCH[3]}}
+                local literal_exec='^exec [-A-Za-z0-9_./:=" ,]+$'
+                [[ $line =~ $literal_exec ]] || return 1 ;;
+            *) return 1 ;;
+        esac
+    done < "$script"
+    [[ -n $target ]] && { same_launcher "$target" || pinned_only "$target"; } || return 1
+    printf '%s\n' "$target"
 }
 agent_command() {
     local program=$1 arg
@@ -319,6 +380,13 @@ agent_command() {
                 *) agent_command_path=$arg; break ;;
             esac
         done
+    fi
+    agent_script=
+    local wrapped
+    if [[ $agent_command_path == /* ]] && ! same_launcher "$agent_command_path" && ! pinned_only "$agent_command_path" &&
+        wrapped=$(wrapper_launcher "$agent_command_path"); then
+        agent_script=$agent_command_path
+        agent_command_path=$wrapped
     fi
     [[ -n $agent_command_path ]]
 }
@@ -344,8 +412,51 @@ agent_plist_fields() {
     printf '%s\n' "$config"
 }
 
+stage_definition() {
+    local file=$1 config=$2 declared=$3 script=$4 stable=$cli path index slot old new entry
+    [[ $(realpath "$declared") != "$pinned_hook" ]] || stable=$hook
+    path=$file
+    for entry in "${definition_paths[@]}"; do [[ $entry != "$path" ]] || return 0; done
+    [[ -f $path && ! -L $path && -O $path && -w $path ]] || die "cannot update owned ATO service definition $path"
+    index=${#definition_paths[@]}; old=$lock/definition-$index.old; new=$lock/definition-$index.new
+    cp -p "$path" "$old" && cp -p "$old" "$new"
+    if [[ -n $script ]]; then
+        # A wrapper can be shared by another instance. Bind just this plist
+        # to a private copy with the same environment and fixed arguments.
+        local literal_path='^/[-a-zA-Z0-9_./ ]+$'
+        [[ $stable =~ $literal_path ]] || die "unsupported launcher path in shell wrapper"
+        if [[ -z $wrapper_dir ]]; then
+            mkdir -p "$state_home/service-launchers"
+            wrapper_dir=$(mktemp -d "$state_home/service-launchers/upgrade.XXXXXXXX")
+        fi
+        awk -v old="$declared" -v new="$stable" '
+            /^exec / {tail=substr($0,6); n=length(old)
+                if (substr(tail,1,n+2)=="\"" old "\"") n+=2
+                else if(substr(tail,1,n)!=old) exit 1
+                print "exec \"" new "\"" substr(tail,n+1); replaced++; next}
+            {print} END {if(replaced!=1) exit 1}' "$script" > "$wrapper_dir/start-$index" || die "cannot update $script"
+        chmod 0700 "$wrapper_dir/start-$index"
+        stable=$wrapper_dir/start-$index
+        declared=$script
+    fi
+    if [[ $(jq -r '.Program // empty' <<< "$config") == "$declared" ]]; then
+        plutil -replace Program -string "$stable" "$new"
+    fi
+    slot=$(jq -r --arg old "$declared" '(.ProgramArguments // []) | index($old) // empty' <<< "$config")
+    if [[ -n $slot ]]; then plutil -replace "ProgramArguments.$slot" -string "$stable" "$new"; fi
+    cmp -s "$new" "$old" && die "unchanged pinned launcher in $path"
+    definition_paths+=("$path")
+}
+swap_definition() {
+    local i=$1 from=$2 to=$3 path=${definition_paths[$1]} tmp
+    cmp -s "$path" "$lock/definition-$i.$to" && return 0
+    cmp -s "$path" "$lock/definition-$i.$from" || return 1
+    tmp=$(mktemp "${path%/*}/.ato-launch.XXXXXXXX") || return 1
+    cp -p "$lock/definition-$i.$to" "$tmp" && mv -f "$tmp" "$path" || { rm -f "$tmp"; return 1; }
+}
 add_agent() {
-    local file=$1 explicit=$2 config label record rc program declared loaded home path cfg_home cfg_path pid birth running args arg relevant=0
+    local file=$1 explicit=$2 config label record rc program declared loaded home path cfg_home cfg_path pid birth running args arg relevant=0 script= was_pinned=0
+    local agent_command_path agent_wrapper_home agent_wrapper_state agent_script
     local -a argv loaded_argv
     [[ $os == Darwin && $file == /* && -f $file ]] || die "expected an absolute LaunchAgent plist: $file"
     if ! config=$(plutil -convert json -o - "$file" 2>/dev/null); then
@@ -353,7 +464,8 @@ add_agent() {
         config=$(agent_plist_fields "$file") || config='{}'
     fi
     args=$(jq -r 'objects | ([.Program] + (.ProgramArguments | arrays // []))[] | strings' <<< "$config")
-    if uses_launcher "$args"; then relevant=1; fi
+    if uses_launcher "$args"; then relevant=1
+    elif wrapper_launcher "$(jq -r '.Program // .ProgramArguments[0] // empty' <<< "$config")" >/dev/null; then relevant=1; fi
     if ! label=$(jq -er 'objects | .Label | strings | select(length > 0 and (test("[/[:cntrl:]]") | not))' <<< "$config"); then
         (( ! explicit )) || die "cannot read a usable LaunchAgent label from $file"
         inspect_agent_origin "$file" ""
@@ -393,8 +505,9 @@ add_agent() {
     while IFS= read -r arg; do argv+=("$arg"); done <<< "$args"
     agent_command "$program" "${argv[@]}" || die "cannot resolve launcher for $label"
     declared=$agent_command_path
-    pinned_only "$declared" && die "$label uses a pinned release path; unload it and update its definition before upgrading"
-    same_launcher "$declared" ||
+    script=$agent_script
+    if pinned_only "$declared"; then was_pinned=1; fi
+    (( was_pinned )) || same_launcher "$declared" ||
         die "cannot verify the launcher and ATO_HOME for $label; unload it and reconcile its wrapper before upgrading"
     cfg_home=$agent_wrapper_home
     cfg_path=$agent_wrapper_state
@@ -419,6 +532,8 @@ add_agent() {
         die "loaded ATO_HOME for $label differs from $file"
     if [[ -n $cfg_home ]]; then home=${cfg_home#*=}; fi
     if [[ -n $cfg_path ]]; then path=${cfg_path#*=}; fi
+    # An immutable release used only by a separate instance is unaffected.
+    if (( was_pinned && !explicit )) && [[ $(state_path "$home" "$path") != "$state_home" ]]; then return 0; fi
     require_home "$label" "$home" "$path"
     # Reloading also uses the configuration on disk and the current domain defaults.
     path=$(jq -r '.EnvironmentVariables.ATO_HOME // empty' <<< "$config")
@@ -439,8 +554,11 @@ add_agent() {
             (has("StartInterval") or has("StartCalendarInterval") or has("WatchPaths") or
              has("QueueDirectories") or has("Sockets") or has("MachServices") | not)' <<< "$config" >/dev/null; then running=yes; fi
     elif jq -e '.KeepAlive == true' <<< "$config" >/dev/null; then
-        die "$label is configured to stay running but has no process; restore service health before upgrading"
+        # The candidate can repair a service that was already crash-looping.
+        # Require the same PID and listener readiness as a healthy KeepAlive job.
+        running=yes
     fi
+    if (( was_pinned )); then stage_definition "$file" "$config" "$declared" "$script"; fi
     add_service "$label" "$file" "$running" "$pid" "$birth"
 }
 account_home() {
@@ -527,6 +645,16 @@ add_unit() {
 # repositories before it opens a listener. Inspect the owning process.
 agent_listening() {
     local record=$1 pid=$2 arg launcher=0 server=0 next_uds=0 uds=
+    local script command_line pattern
+    script=$(agent_field "$record" program)
+    if [[ $script == /* ]] && wrapper_launcher "$script" >/dev/null; then
+        command_line=$(awk '/^exec / {print}' "$script")
+        pattern='^exec ("[^"]+"|[^ ]+) serve( |$)'
+        [[ $command_line =~ $pattern ]] || return 0
+        server=1
+        pattern='[[:space:]]--?uds(=|[[:space:]]+)("([^"]+)"|([^[:space:]]+))'
+        if [[ $command_line =~ $pattern ]]; then uds=${BASH_REMATCH[3]:-${BASH_REMATCH[4]}}; fi
+    fi
     while IFS= read -r arg; do
         if (( server )); then
             if (( next_uds )); then uds=$arg; next_uds=0; continue; fi
@@ -629,6 +757,15 @@ unit_action() {
     fi
 }
 
+start_service() {
+    local i=$1
+    if unit_action start "$i"; then return 0; fi
+    printf 'ATO upgrade: retrying service %s.\n' "${service_ids[i]}" >&2
+    if [[ $os == Darwin && ${service_running[i]} == yes ]]; then
+        launchctl kickstart "$domain/${service_ids[i]}" >/dev/null 2>&1 || :
+    fi
+    unit_action start "$i"
+}
 restore_launchers() {
     local n name saved
     for ((n=${#changed[@]}-1;n>=0;n--)); do
@@ -658,12 +795,55 @@ restore_skill() {
         mv "$skill_target" "$skill_lock/discard"
     fi
 }
+# Once a schema change commits, the new runtime owns the live ledgers.
+# Service setup and admission changes can be retried without replaying work.
+finish_migrated_runtime() {
+    local n id state snapshot unavailable=0
+    cmp -s "$candidate" "$cli" && cmp -s "$webhook" "$hook" || return 1
+    snapshot=$(runtime "$cli") && state=$(admission <<< "$snapshot") || return 1
+    if [[ $state == draining ]]; then check_idle "$snapshot" || return 1
+    elif (( !restore_admission || !opening )); then return 1; fi
+    for ((n=${#stopped[@]}-1;n>=0;n--)); do
+        id=${stopped[n]}
+        start_service "$id" || unavailable=1
+    done
+    if (( old_observer )); then
+        snapshot=$(runtime "$cli") || return 1
+        if [[ $(observer_state <<< "$snapshot") != live ]]; then
+            run_json "$cli" system observer-start >/dev/null || return 1
+            snapshot=$(runtime "$cli") && [[ $(observer_state <<< "$snapshot") == live ]] || return 1
+        fi
+    fi
+    snapshot=$(runtime "$cli") && state=$(admission <<< "$snapshot") || return 1
+    if [[ $state == draining ]]; then
+        check_idle "$snapshot" || return 1
+        if (( restore_admission )); then
+            run_json "$cli" system drain --mode open >/dev/null &&
+                snapshot=$(runtime "$cli") && [[ $(admission <<< "$snapshot") == open ]] || return 1
+        fi
+    elif (( !restore_admission )); then return 1; fi
+    if (( unavailable )); then
+        printf 'ATO upgrade: local CLI admission is %s; a service manager has not confirmed readiness.\n' "$(admission <<< "$snapshot")" >&2
+        return 1
+    fi
+}
+
 finish() {
-    local rc=$? n failed=0 snapshot
+    local rc=$? n failed=0 snapshot source_schema
     trap - EXIT
     trap '' INT TERM HUP
     set +e
-    if (( locked && !committed && rc != 0 )); then
+    if (( migration_attempted && !committed && rc != 0 )); then
+        source_schema=$(run_json "$candidate" system upgrade-snapshot --source-status | jq -er '.schema') || failed=1
+        case $source_schema in
+            7) ;;  # The migration transaction rolled back; restore the original owner.
+            8)
+                printf 'ATO upgrade: migration committed; completing service recovery with the new version.\n' >&2
+                if finish_migrated_runtime; then committed=1; rc=0; else failed=1; fi ;;
+            *) failed=1 ;;
+        esac
+    fi
+    if (( locked && !failed && !committed && rc != 0 )); then
         if (( opening )); then
             run_json "$cli" system drain --mode drain >/dev/null && verified_drained "$cli" || failed=1
         fi
@@ -674,6 +854,7 @@ finish() {
                 snapshot=$(runtime "$cli") && [[ $(observer_state <<< "$snapshot") == stopped ]] || failed=1
         fi
         if (( ! failed )); then
+            for ((n=${#applied_definitions[@]}-1;n>=0;n--)); do swap_definition "${applied_definitions[n]}" new old || failed=1; done
             restore_skill || failed=1
             restore_launchers || failed=1
         fi
@@ -693,12 +874,20 @@ finish() {
         printf 'ATO upgrade: recovery incomplete. Reconcile admission, services and backups in %s before retrying.\n' "$lock" >&2
         if (( skill_locked )); then printf 'Skill recovery files: %s\n' "$skill_lock" >&2; fi
     else
+        if [[ -n $wrapper_dir ]] && (( !committed )); then rm -rf -- "$wrapper_dir" || failed=1; fi
         if (( skill_locked )); then rm -rf -- "$skill_lock" || failed=1; fi
         if (( locked && !failed )); then rm -rf -- "$lock" || failed=1; fi
         if (( failed )); then
             printf 'ATO upgrade: could not clean up upgrade locks; inspect %s.\n' "$lock" >&2
             if (( rc == 0 )); then rc=1; fi
         elif (( committed )); then
+            if [[ -n $closeout && $saved_review == 0 && -d $state_home && -f $closeout ]]; then
+                local review_tmp absolute_review
+                if absolute_review=$(realpath "$closeout") && review_tmp=$(mktemp "$state_home/.upgrade-review.XXXXXXXX") &&
+                    jq -n --arg file "$absolute_review" --arg sha "$closeout_sha" '{file:$file,sha256:$sha}' > "$review_tmp" &&
+                    mv -f "$review_tmp" "$review_record"; then :
+                else printf 'ATO upgrade: could not retain the reviewed closeout for the next upgrade.\n' >&2; fi
+            fi
             printf 'Activated %s in %s\n' "$version" "$bindir"
         fi
     fi
@@ -736,6 +925,13 @@ done
 [[ ( -z $closeout && -z $closeout_sha ) || ( -n $closeout && $closeout_sha =~ ^[0-9a-f]{64}$ ) ]] ||
     die 'supply both --closeout FILE and --closeout-sha256 SHA256'
 state_home=$(state_path "$HOME" "${ATO_HOME:-}") || die 'set ATO_HOME to the absolute instance directory'
+review_record=$state_home/upgrade-closeout.json
+if [[ -z $closeout && -f $review_record && ! -L $review_record && -O $review_record ]]; then
+    if closeout=$(jq -er '.file | strings | select(startswith("/"))' "$review_record") &&
+        closeout_sha=$(jq -er '.sha256 | strings | select(test("^[0-9a-f]{64}$"))' "$review_record"); then
+        saved_review=1
+    else closeout=; closeout_sha=; fi
+fi
 remember "state home: $state_home"
 pinned_cli=$(pinned_launcher "$cli")
 pinned_hook=$(pinned_launcher "$hook")
@@ -848,7 +1044,17 @@ if [[ -n $skills_dir ]]; then
 fi
 
 if [[ -x $cli ]]; then
-    before=$(runtime "$cli") || die 'cannot inspect old runtime'
+    # A restored database may still open on the old CLI but be refused by
+    # the candidate. Repair eligible files before testing either runtime.
+    if [[ -f $state_home/v2/ato.db || -f $state_home/tasks.db ]] &&
+        run_json "$candidate" system upgrade-permissions --confirm | jq -e '.repaired_files > 0' >/dev/null; then
+        remember 'repaired private ledger modes'
+    fi
+    if response=$("$cli" system runtime-status); then
+        before=$(jq -es 'select(length == 1 and .[0].ok == true) | .[0].data' <<< "$response") || die 'invalid old runtime report'
+    elif jq -e '.error.code == "FORBIDDEN"' <<< "$response" >/dev/null; then
+        die 'old runtime still reports FORBIDDEN after checking private database file permissions; check ownership and OS access for this instance'
+    else die 'cannot inspect old runtime'; fi
     original=$(admission <<< "$before") || die 'cannot establish old admission state'
     observer_state <<< "$before" >/dev/null || die 'cannot establish old Observer state'
     check_idle "$before" || die 'active or unresolved work, or incomplete runtime evidence; reconcile it before retrying'
@@ -873,9 +1079,19 @@ if [[ -x $cli ]]; then
     fi
     after=$(runtime "$cli") || die 'cannot verify old Observer'
     [[ $(observer_state <<< "$after") == stopped ]] || die 'old Observer still live'
+    if (( schema_upgrade )); then
+        mkdir -p "$state_home/upgrade-backups"
+        upgrade_backup=$(mktemp -d "$state_home/upgrade-backups/schema7.XXXXXXXX")
+        remember "standalone schema 7 backup: $upgrade_backup/source"
+    fi
     verified_drained "$cli" || die 'old runtime no longer quiescent'
 fi
 
+for ((i=0;i<${#definition_paths[@]};i++)); do
+    applied_definitions+=("$i")
+    remember "binding stable launcher in ${definition_paths[i]}"
+    swap_definition "$i" old new || die "service definition changed: ${definition_paths[i]}"
+done
 for name in ato ato-webhook; do
     changed+=("$name")
     remember "replacing $name"
@@ -883,20 +1099,26 @@ for name in ato ato-webhook; do
 done
 [[ $("$cli" --version) == "$version" ]] && cmp -s "$candidate" "$cli" && cmp -s "$webhook" "$hook" ||
     die 'installed launchers differ from the candidates'
-if [[ -e $lock/old-ato || -L $lock/old-ato ]]; then
-    verified_drained "$cli" || die 'new runtime cannot verify drained state'
-fi
 if (( skill_locked )); then
     skill_touched=1
     remember 'replacing skill'
     if (( skill_had_old )); then mv "$skill_target" "$skill_lock/old"; fi
     mv "$skill_lock/new" "$skill_target"
 fi
+if (( schema_upgrade )); then
+    remember 'migrating drained standalone from schema 7'
+    migration_attempted=1
+    run_json "$cli" system migrate --target local --confirm | jq -e '.local == 8' >/dev/null ||
+        die 'standalone migration did not confirm schema 8'
+fi
+if [[ -e $lock/old-ato || -L $lock/old-ato ]]; then
+    verified_drained "$cli" || die 'new runtime cannot verify drained state'
+fi
 for ((n=${#stopped[@]}-1;n>=0;n--)); do
     i=${stopped[n]}
     started+=("$i")
     remember "starting ${service_ids[i]}"
-    unit_action start "$i" || die "failed to restart ${service_ids[i]}"
+    start_service "$i" || die "failed to restart ${service_ids[i]}"
 done
 if ((old_observer)); then
     observer_started=1
