@@ -278,7 +278,7 @@ func hostCheckOwner(ctx context.Context, a ports.ClusterAuthorityTx, t ports.Clu
 		return "", err
 	}
 	if len(history.Items) != 1 || history.Items[0].Kind != ports.CommandSubmit || history.Items[0].TaskID != t.Task.ID ||
-		history.Items[0].Sequence != 1 || history.Items[0].Principal == "" {
+		history.Items[0].Sequence < 1 || history.Items[0].Principal == "" {
 		return "", contract.Error(ports.ErrInvalidEvidence, &t.Task.ID)
 	}
 	return history.Items[0].Principal, nil

@@ -701,7 +701,7 @@ func (s *Store) WithHostCheckDispatch(ctx context.Context, taskLease *ports.Task
 			if err != nil {
 				return err
 			}
-			cmd, err := scanCommand(tx.QueryRow(ctx, "SELECT "+commandFields+" FROM ato_cluster.commands WHERE task_id=$1 AND seq=1", t.Task.ID))
+			cmd, err := scanCommand(tx.QueryRow(ctx, "SELECT "+commandFields+" FROM ato_cluster.commands WHERE task_id=$1 ORDER BY seq LIMIT 1", t.Task.ID))
 			if err != nil {
 				return err
 			}
