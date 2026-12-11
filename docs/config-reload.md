@@ -78,7 +78,7 @@ schedulers interact with a rotated `control.json`:
   `ato cluster configure --config control.json --expected-policy-sha256 <NEW> --confirm`,
   and (3) restart `ato cluster scheduler` and `ato cluster serve` processes so
   every process holds the updated durable policy digest.
-[Cluster policy update procedure](history/records/distributed-control-implementation.md)
+[Cluster policy update procedure](https://github.com/Aias00/agent-task-orchestrator/blob/8d703524bbf2cb4491aca7dfeca7b351af710732/docs/history/records/distributed-control-implementation.md)
 
 ## Requests and browser sessions
 

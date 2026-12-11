@@ -4,7 +4,7 @@ Install the Go CLI from the checkout with `sh ./install.sh`. Configure the servi
 
 - Start the authenticated REST and MCP listener with `ato serve --config /absolute/path/server.json`. Its default address is `127.0.0.1:8787`. REST uses `/api/v1` and MCP uses `/mcp`.
 - For a local stdio client, use `ato mcp --stdio --config /absolute/path/server-stdio.json`. The config selects the principal, and the client forwards the corresponding token. [Controller templates and setup](mcp-controller.md)
-- For cluster controllers and execution nodes, follow the [Go operator guide](go/operator/README.md). For ordinary task submission, see the [workspace and artifacts guide](go/task-workspaces.md).
+- For cluster controllers and execution nodes, follow the [Go operator guide](go/operator/README.md). For ordinary task submission, see the [workspace and artifacts guide](zh/go/task-workspaces.md).
 
 ## Idempotency and recovery
 

@@ -24,12 +24,45 @@ unset PGSSLROOTCERT PGSSLCERT PGSSLKEY PGTARGETSESSIONATTRS
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 # Race-instrumented packages run real subprocess fixtures with deadlines.
 # Avoid competing package binaries by default, with an explicit -p override.
+parallel=${ATO_TEST_PARALLEL:-}
 for arg do
     case "$arg" in
+        --) break ;;
         -race|-race=true)
-            set -- -p=1 "$@"
+            parallel=${parallel:-1}
             break
             ;;
     esac
 done
-go test -count=1 -timeout=45m "$@" ./...
+# Consume the package delimiter while preserving the caller's test arguments.
+run_tests() {
+    remaining=$#
+    while [ "$remaining" -gt 0 ]; do
+        case "$1" in
+            --)
+                shift
+                [ "$remaining" -gt 1 ] || { echo 'expected packages after --' >&2; return 2; }
+                packages=$((remaining - 1))
+                while [ "$packages" -gt 0 ]; do
+                    arg=$1
+                    shift
+                    set -- "$@" "$arg"
+                    packages=$((packages - 1))
+                done
+                go test "$@"
+                return
+                ;;
+        esac
+        arg=$1
+        shift
+        set -- "$@" "$arg"
+        remaining=$((remaining - 1))
+    done
+    set -f
+    # Package patterns are whitespace-delimited.
+    go test "$@" ${ATO_TEST_PACKAGES:-./...}
+}
+if [ -n "$parallel" ]; then
+    set -- -p="$parallel" "$@"
+fi
+run_tests -count=1 -timeout=45m "$@"

@@ -1,6 +1,8 @@
 # <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg"><img src="docs/assets/logo.svg" width="40" height="40" alt=""></picture> agent-task-orchestrator
 
-agent-task-orchestrator is a lightweight, Go-native orchestrator for durable agent tasks in isolated workspaces. Software tasks run in isolated Git worktrees; ordinary local tasks can start with an objective and text materials ([ordinary workspaces guide](docs/go/task-workspaces.md)).
+[简体中文](README.zh-CN.md)
+
+agent-task-orchestrator is a lightweight, Go-native orchestrator for durable agent tasks in isolated workspaces. Software tasks run in isolated Git worktrees; ordinary local tasks can start with an objective and text materials ([ordinary workspaces guide, Chinese](docs/zh/go/task-workspaces.md)).
 
 One Task ID tracks the frozen task spec, execution runs, independent host acceptance checks, optional read-only technical review, human Q&A, diffs, and observer notifications. When checks still fail after the allowed repair attempts, the task stays blocked with its receipts so an operator can inspect and recheck it ([CLI and spec](docs/cli-and-spec.md)).
 
@@ -23,33 +25,34 @@ Run `ato --version` to verify the installation and tell me the version.
 When I ask you to dispatch a task, submit it with `ato run`, give me the task ID, and use `ato status` to track and report the acceptance results.
 ```
 
-agent-task-orchestrator and its optional webhook listener are Go executables. Install Git, the Go toolchain declared in [go.mod](go.mod), and the provider CLI(s) for your workers.
+The installer verifies and activates the latest stable prebuilt release for Apple Silicon macOS, Linux amd64, or Linux arm64. Install the provider CLI(s) for your workers separately.
 
-### From a local checkout
+### From a local checkout or GitHub
 
 ```sh
-sh ./install.sh --skills-dir "$HOME/.codex/skills"
+sh ./install.sh
 export PATH="$HOME/.local/bin:$PATH"
 ato --version
 ```
 
-- `--skills-dir DIR` (optional) installs controller templates and journal helpers into the selected skills directory.
+- `--skills-dir DIR` (optional) installs controller templates and journal helpers from releases that include the skills archive. For an older release, select the matching source ref with `ATO_INSTALL_REF`.
 - `--bin-dir PATH` (optional) overrides the default `~/.local/bin` directory for the command and the webhook listener.
-- For prebuilt binary release bundles (Apple Silicon macOS, Linux amd64/arm64) and SHA-256 manifests, see the [Go release installation guide](packaging/go/README.md).
-
-### From GitHub
+- `--version X.Y.Z` selects a release. An explicit `X.Y.Z-rc.N` selects a release candidate.
+- `--from-source` builds with Git and the Go toolchain declared in [go.mod](go.mod). `ATO_INSTALL_REF` selects a source ref.
+- `ATO_RELEASE_BASE_URL` overrides the asset download root for an HTTPS mirror or a local `file://` test fixture. Set `--version` to select the mirror version explicitly.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Aias00/agent-task-orchestrator/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Aias00/agent-task-orchestrator/main/install.sh | sh -s -- --no-services
 ```
 
-Run the same installer to upgrade. For standalone Go installations, it can repair database file permissions, back up and migrate a schema 7 task database, and restore services and task admission. See the [upgrade and rollback guide](docs/go/operator/go-release.md).
+Omit `--no-services` to allow the installer to manage existing launchers. Run the same installer to upgrade. For standalone Go installations, it can repair database file permissions, back up and migrate a schema 7 task database, and restore services and task admission. See the [upgrade and rollback guide, Chinese](docs/zh/go/operator/go-release.md).
 
 ## Quick start
 
-Open the execution board:
+Initialize the local store on a fresh install, then open the execution board.
 
 ```sh
+ato system initialize --target local --confirm
 ato web
 # Or print the URL from an SSH session:
 ato web --print-url
@@ -98,10 +101,10 @@ ato system status
 
 ## Guides
 
-- [Execution workbench](docs/go/execution-workbench.md) and [self-hosting](docs/workbench-self-hosting.md)
+- [Execution workbench, Chinese](docs/zh/go/execution-workbench.md) and [self-hosting, Chinese](docs/zh/workbench-self-hosting.md)
 - [Controllers](docs/mcp-controller.md), [workers and reviewers](docs/workers.md)
 - [Parent and child tasks](docs/parent-child-tasks.md)
 - [Task collaboration](docs/task-collaboration.md), [HTTP and MCP](docs/mcp-api.md), [cluster mode](docs/go/operator/README.md#cluster-controller)
 - [Runtime reliability](docs/runtime-reliability.md)
 - [Development and testing](docs/development.md)
-- [Documentation index](docs/README.md)
+- [Documentation index](docs/README.md) · [中文文档](docs/zh/README.md)

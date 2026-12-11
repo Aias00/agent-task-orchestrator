@@ -258,7 +258,7 @@ new_case() {
     touch "$CASE/bus"
 }
 activate() { bash "$base/activate.sh" "$root/new/ato" "$root/new/ato-webhook" "$CASE/bin" "$@"; }
-source_install() { sh "$repo/install.sh" --bin-dir "$CASE/bin" "$@"; }
+source_install() { sh "$repo/install.sh" --from-source --bin-dir "$CASE/bin" "$@"; }
 expect_fail() {
     if "$@"; then printf 'Unexpected success in %s\n' "$CASE" >&2; exit 1; fi
 }

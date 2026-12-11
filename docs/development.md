@@ -44,3 +44,25 @@ go run ./cmd/check-regression-map --require-both-platforms \
   darwin=/tmp/ato-macos-events.jsonl linux=/tmp/ato-ubuntu-events.jsonl \
   --postgres-results linux=/tmp/ato-postgres-events.jsonl
 ```
+
+## CI test shards
+
+The test workflow runs `fast`, `cluster-pg`, and `integration` on both
+macOS and Ubuntu. Each runner verifies that the combined package lists match
+`go list ./...` exactly. The regression audit combines all three JSON event
+streams for each platform and retains its dedicated Linux PostgreSQL stream.
+
+To select packages locally, pass them after `--` or set the whitespace-delimited
+`ATO_TEST_PACKAGES`. With no selection the runner tests `./...`. Race tests
+default to package parallelism 1. Set `ATO_TEST_PARALLEL` to override it.
+
+```sh
+ATO_TEST_PARALLEL=4 sh scripts/run_go_tests.sh -race -- ./internal/observer/...
+node scripts/check_doc_links.mjs
+```
+
+Keep collaboration-specific data and narrow interfaces with the feature that
+owns them. Use `internal/storage/record` for encoding and validation shared by
+the SQLite and PostgreSQL backends. The core dependency check guards the
+task, parent, runtime, verification, and Git operation packages against
+transport and collaboration imports.

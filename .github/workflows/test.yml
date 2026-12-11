@@ -12,9 +12,11 @@ permissions:
   contents: read
 jobs:
   go:
+    name: go-${{ matrix.shard }} (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
+        shard: [fast, cluster-pg, integration]
         os: [macos-latest, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'macos-latest' && 110 || 55 }}
@@ -27,33 +29,13 @@ jobs:
         with:
           node-version: '22'
       - name: Check tracked files for private runtime artifacts
+        if: matrix.shard == 'fast'
         run: |
           node scripts/check_tracked_artifacts.mjs
+          node scripts/check_doc_links.mjs
           node --test scripts/check_tracked_artifacts.test.mjs
-      - name: Verify Workbench tests and committed release
-        shell: bash
-        run: |
-          out=$(mktemp -d "$RUNNER_TEMP/workbench-release.XXXXXXXX")
-          trap 'rm -rf -- "$out"' EXIT
-          npm --prefix web/workbench ci
-          (cd web/workbench && ./node_modules/.bin/tsc --noEmit)
-          npm --prefix web/workbench test
-          (cd web/workbench && ./node_modules/.bin/vite build --outDir "$out" --emptyOutDir)
-          diff -rq web/workbench/release "$out"
-      - name: Verify controller intent replay
-        run: node --test scripts/controller_intent.test.mjs
-      - name: Verify isolated installer handover and rollback
-        run: |
-          bash packaging/go/tests/upgrade.sh
-          bash web/workbench/tests/launch-agent-upgrade.sh
-      - name: Rehearse release packaging and publication with local fixtures
-        run: bash packaging/go/tests/release.sh
-      - name: Check task core dependencies
-        run: sh scripts/check_core_dependencies.sh
-      - name: Vet Go packages
-        run: go vet ./...
       - name: Locate PostgreSQL tools for the isolated storage fixture
-        if: runner.os == 'Linux'
+        if: matrix.shard != 'fast' && runner.os == 'Linux'
         run: |
           postgres_bin=$(pg_config --bindir)
           test -x "$postgres_bin/initdb"
@@ -64,38 +46,75 @@ jobs:
         shell: bash
         env:
           GOTOOLCHAIN: local
-          ATO_INTEGRATION_GIT: '1'
+          SHARD: ${{ matrix.shard }}
+          ATO_INTEGRATION_GIT: ${{ matrix.shard != 'fast' && '1' || '0' }}
           GORACE: atexit_sleep_ms=0
           # Go applies this deadline to the entire integration test package.
           GO_TEST_TIMEOUT: ${{ runner.os == 'macOS' && '70m' || '45m' }}
-        run: sh scripts/run_go_tests.sh -race -timeout="$GO_TEST_TIMEOUT" -json | tee "$RUNNER_TEMP/go-events.jsonl"
+        run: |
+          all=$(go list ./...)
+          module=$(go list -m)
+          cluster=("$module/cmd/ato" "$module/internal/cluster" "$module/internal/storage/postgres")
+          integration=("$module/internal/integrationtests")
+          fast=$(printf '%s\n' "$all" | grep -vFx -e "${cluster[0]}" -e "${cluster[1]}" -e "${cluster[2]}" -e "${integration[0]}")
+          diff -u <(printf '%s\n' "$all" | sort) <(printf '%s\n' "$fast" "${cluster[@]}" "${integration[@]}" | sort)
+          case "$SHARD" in
+            fast) export ATO_TEST_PACKAGES="$fast" ATO_TEST_PARALLEL=4 ;;
+            cluster-pg) export ATO_TEST_PACKAGES="${cluster[*]}" ;;
+            integration) export ATO_TEST_PACKAGES="${integration[*]}" ;;
+          esac
+          sh scripts/run_go_tests.sh -race -timeout="$GO_TEST_TIMEOUT" -json | tee "$RUNNER_TEMP/go-events.jsonl"
+      - name: Verify Workbench tests and committed release
+        if: matrix.shard == 'fast'
+        shell: bash
+        run: |
+          out=$(mktemp -d "$RUNNER_TEMP/workbench-release.XXXXXXXX")
+          trap 'rm -rf -- "$out"' EXIT
+          npm --prefix web/workbench ci
+          (cd web/workbench && ./node_modules/.bin/tsc --noEmit)
+          npm --prefix web/workbench test
+          (cd web/workbench && ./node_modules/.bin/vite build --outDir "$out" --emptyOutDir)
+          diff -rq web/workbench/release "$out"
+      - name: Verify controller intent replay
+        if: matrix.shard == 'fast'
+        run: node --test scripts/controller_intent.test.mjs
+      - name: Verify isolated installer handover and rollback
+        if: matrix.shard == 'fast'
+        run: |
+          bash packaging/go/tests/upgrade.sh
+          bash web/workbench/tests/launch-agent-upgrade.sh
+      - name: Rehearse release packaging and publication with local fixtures
+        if: matrix.shard == 'fast'
+        run: bash packaging/go/tests/release.sh
+      - name: Check task core dependencies
+        if: matrix.shard == 'fast'
+        run: sh scripts/check_core_dependencies.sh
+      - name: Vet Go packages
+        if: matrix.shard == 'fast'
+        run: go vet ./...
       - name: Build Go binaries
-        if: runner.os == 'Linux'
+        if: matrix.shard == 'fast' && runner.os == 'Linux'
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
           go build -o "$RUNNER_TEMP/bin/" ./cmd/ato ./cmd/ato-webhook
-      - name: Build the macOS release with no inherited SDKROOT
-        if: runner.os == 'macOS'
+      - name: Verify installation from real release bundles without Go or Git
+        if: matrix.shard == 'fast'
         shell: bash
-        run: |
-          runner_temp=$(cd -P "$RUNNER_TEMP" && pwd)
-          out=$(mktemp -d "$runner_temp/go-release-smoke.XXXXXXXX")
-          trap 'rm -rf -- "$out"' EXIT
-          env -u SDKROOT bash packaging/go/release.sh 0.0.0 "$(pwd -P)" "$(git rev-parse HEAD)" darwin/arm64 "$out/bundle"
+        run: TMPDIR="$(cd -P "$RUNNER_TEMP" && pwd)" env -u SDKROOT bash packaging/go/tests/download-install.sh
       - name: Record isolated PostgreSQL case for the regression audit
         id: postgres
-        if: runner.os == 'Linux' && (github.event_name != 'workflow_dispatch' || inputs.regression_audit)
+        if: matrix.shard == 'cluster-pg' && runner.os == 'Linux' && (github.event_name != 'workflow_dispatch' || inputs.regression_audit)
         shell: bash
         env:
           GOTOOLCHAIN: local
         run: |
           sh scripts/run_go_tests.sh -race -timeout=5m -json \
-            -run '^TestClusterClaimSkipsIdleAndLockedParentsAndReleasesRowLock$' \
+            -run '^TestClusterClaimSkipsIdleAndLockedParentsAndReleasesRowLock$' -- ./internal/storage/postgres \
             | tee "$RUNNER_TEMP/go-postgres-events.jsonl"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() && (steps.native.outcome == 'success' || steps.native.outcome == 'failure') }}
         with:
-          name: go-events-${{ matrix.os }}
+          name: go-events-${{ matrix.os }}-${{ matrix.shard }}
           path: ${{ runner.temp }}/go-events.jsonl
           if-no-files-found: error
           retention-days: 1
@@ -131,12 +150,17 @@ jobs:
         env:
           AUDIT_POSTGRES: ${{ (github.event_name != 'workflow_dispatch' || inputs.regression_audit) && 'true' || 'false' }}
         run: |
+          for platform in macos-latest ubuntu-24.04; do
+            for shard in fast cluster-pg integration; do
+              cat "$RUNNER_TEMP/go-results/go-events-$platform-$shard/go-events.jsonl"
+            done > "$RUNNER_TEMP/$platform.jsonl"
+          done
           postgres_results=()
           if [[ "$AUDIT_POSTGRES" == true ]]; then
             postgres_results=(--postgres-results "linux=$RUNNER_TEMP/go-results/postgres/go-postgres-events.jsonl")
           fi
           go run ./cmd/check-regression-map --require-both-platforms \
-            "darwin=$RUNNER_TEMP/go-results/go-events-macos-latest/go-events.jsonl" \
-            "linux=$RUNNER_TEMP/go-results/go-events-ubuntu-24.04/go-events.jsonl" \
+            "darwin=$RUNNER_TEMP/macos-latest.jsonl" \
+            "linux=$RUNNER_TEMP/ubuntu-24.04.jsonl" \
             "${postgres_results[@]}" \
             | tee -a "$GITHUB_STEP_SUMMARY"
