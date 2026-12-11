@@ -296,7 +296,7 @@ func readControllerSettings(path string, expectedCluster ports.ClusterID) (contr
 	for id, raw := range file.Principals {
 		token := configuredPrincipalSecret(raw.TokenEnv, raw.TokenFile)
 		digest := contract.SHA256([]byte(token))
-		if !contract.ValidAlias(string(id)) || token == "" || seenTokens[digest] || len(raw.Grants) == 0 {
+		if !contract.ValidAlias(string(id)) || token == "" || seenTokens[digest] || len(raw.Grants) == 0 || len(raw.Scopes) == 0 {
 			return out, bad
 		}
 		seenTokens[digest] = true
@@ -312,6 +312,9 @@ func readControllerSettings(path string, expectedCluster ports.ClusterID) (contr
 			default:
 				return out, bad
 			}
+		}
+		if !raw.Personal && scope[ports.ScopeHuman] && scope[ports.ScopeControl] {
+			return out, bad
 		}
 		nodeGrants := map[ports.NodeID]map[ports.RepoAlias]bool{}
 		policyGrants := map[ports.NodeID][]ports.RepoAlias{}
@@ -339,7 +342,6 @@ func readControllerSettings(path string, expectedCluster ports.ClusterID) (contr
 			return out, bad
 		}
 		cfg.Principals[id] = p
-		// Preserve the policy digest for deployed configurations with legacy scope lists.
 		policyPrincipal := map[string]any{"grants": policyGrants, "scopes": scopes, "token_sha256": digest}
 		if p.DSHSession != "" {
 			policyPrincipal["dsh_session_id"] = p.DSHSession

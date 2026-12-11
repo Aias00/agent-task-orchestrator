@@ -1,6 +1,7 @@
 package webhook
 
 import (
+	"context"
 	"database/sql"
 	"io"
 	"maps"
@@ -12,9 +13,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/cluster"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
+	rest "github.com/Aias00/agent-task-orchestrator/internal/transport/http"
 )
 
 func TestIngressRejectsOriginBeforeManagementAndCallbacks(t *testing.T) {
@@ -94,6 +99,54 @@ func TestFeishuAdminRevokesDepartedOperatorAssociation(t *testing.T) {
 	replay := postAssociation(t, h, adminToken, request, http.StatusOK)
 	if revoked.Revoked == 0 || revoked.Operator != grant.Operator || replay.Revoked != revoked.Revoked {
 		t.Fatalf("unexpected revocation or replay: %+v %+v", revoked, replay)
+	}
+}
+
+type feishuClusterInventory struct{ cluster.ServiceAuthority }
+
+func (feishuClusterInventory) RuntimeInventory(context.Context) (ports.RuntimeReport, error) {
+	return ports.RuntimeReport{}, nil
+}
+
+func TestFeishuClusterCrossOperatorRevokeRequiresMaintain(t *testing.T) {
+	cfg := conversationSettings(t)
+	cfg.feishu.acceptGroupText = true
+	cfg.endpoint = "http://127.0.0.1:8765" + submitPath
+	dir := filepath.Join(t.TempDir(), "state")
+	h := newIngress(openFixtureStore(t, dir, cfg.endpoint), cfg)
+	sendConversation(t, h, "om_followup", "oc_example", "", "", "跟进 "+fixtureTaskID)
+	row := statusFixture(t, dir)[0]
+	grant, err := h.store.saveAssociation(t.Context(), association{
+		ID: strings.Repeat("a", 64), Conversation: row.Conversation, SourceKey: row.Key, Task: fixtureTaskID,
+		Repo: "demo", Operator: "owner", Service: "receiver", Query: true, Created: time.Now().UnixMilli(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reader := auth.Principal{Name: "reader", Token: followupOtherToken, Personal: true, Authority: ports.ClusterAuthority,
+		Scopes: map[ports.Scope]bool{ports.ScopeRead: true}}
+	admin := auth.Principal{Name: "maintainer", Token: "fixture-maintainer", Personal: true, Authority: ports.ClusterAuthority,
+		Scopes: map[ports.Scope]bool{ports.ScopeRead: true, ports.ScopeMaintain: true}}
+	grants := cluster.Grants{Principals: map[ports.PrincipalID]cluster.PrincipalGrant{
+		reader.Name: {Scopes: reader.Scopes}, admin.Name: {Scopes: admin.Scopes},
+	}}
+	service := cluster.Service{Auth: grants, Authority: feishuClusterInventory{}}
+	controller := &rest.Service{Cluster: true, Ops: catalog.ServerOperations(ports.ClusterAuthority, false),
+		Config: auth.Config{Principals: map[ports.PrincipalID]auth.Principal{reader.Name: reader, admin.Name: admin},
+			AllowedHosts: map[string]bool{"127.0.0.1:8765": true}, MaxBodyBytes: 1 << 20},
+		Gateway: &gateway.Gateway{Backend: gateway.Backend{Authorizer: grants, Queries: service}}}
+	f := followupFixture{handler: controller.NewHandler()}
+	h.ato.client.Transport = staticTransport(f.transport)
+
+	req := associationRequest{Action: "revoke", ID: grant.ID}
+	postAssociation(t, h, reader.Token, req, http.StatusNotFound)
+	stored, err := readAssociation(t.Context(), h.store.db, "a.id=?", grant.ID)
+	if err != nil || stored.Revoked != 0 {
+		t.Fatalf("after read-only revoke: revoked at %d, error %v", stored.Revoked, err)
+	}
+	if receipt := postAssociation(t, h, admin.Token, req, http.StatusOK); receipt.Revoked == 0 {
+		t.Fatal("maintainer did not revoke the association")
 	}
 }
 

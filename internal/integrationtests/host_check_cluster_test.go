@@ -35,6 +35,7 @@ type checkClusterAuthority struct {
 	cluster.NodeAuthority
 	mu      sync.Mutex
 	fixture fixtureAuthority
+	submit  ports.CommandRecord
 	nodes   []ports.NodeObservation
 	repos   map[ports.NodeID]ports.Repository
 	inputs  []ports.InputRecord
@@ -99,9 +100,10 @@ func (a *checkClusterAuthority) stop() {
 	a.fixture.task.Desired = "stop"
 }
 func (a *checkClusterAuthority) CommandHistory(_ context.Context, id ports.TaskID, _ ports.InputPage) (ports.Page[ports.CommandRecord], error) {
-	return ports.Page[ports.CommandRecord]{Items: []ports.CommandRecord{
-		{TaskID: id, Kind: ports.CommandSubmit, Sequence: 1, Principal: "owner"},
-	}}, nil
+	if id != a.submit.TaskID {
+		return ports.Page[ports.CommandRecord]{}, nil
+	}
+	return ports.Page[ports.CommandRecord]{Items: []ports.CommandRecord{a.submit}}, nil
 }
 func (a *checkClusterAuthority) ClusterInputs(context.Context, ports.TaskID) ([]ports.InputRecord, error) {
 	a.mu.Lock()
@@ -156,7 +158,7 @@ func (a *checkClusterAuthority) WithHostCheckDispatch(ctx context.Context, _ *po
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	task := a.fixture.task
-	task.Task.Owner = "owner"
+	task.Task.Owner = a.submit.Principal
 	return fn(ctx, task, ports.ParentSnapshot{}, ports.Revision(len(a.inputs)), func(owner ports.PrincipalID, repo ports.RepoAlias) (ports.Repository, error) {
 		return a.VerifyHostCheckSite(ctx, source, site, owner, repo)
 	})
@@ -335,6 +337,7 @@ func testClusterHostCheckPlacementWithProbe(t *testing.T, mode string, probe fun
 		a.fixture.task.Task.ID = "task-11111111111111111111111111111111"
 	}
 	lostContinue := mode == "lost-continue" || mode == "distinct-local-replay"
+	a.submit = ports.CommandRecord{TaskID: a.fixture.task.Task.ID, Kind: ports.CommandSubmit, Sequence: 2, Principal: binding.Owner}
 	a.fixture.task.Task.Owner = "" // Reconstructed rows recover the owner from submit history.
 	for _, node := range []ports.NodeBinding{source, remote} {
 		a.nodes = append(a.nodes, ports.NodeObservation{Binding: node, Ready: true, Current: true, Repositories: []ports.RepoAlias{f.repo.Alias}})

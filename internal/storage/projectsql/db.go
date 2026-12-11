@@ -189,7 +189,7 @@ func LockGlobalWrites(ctx context.Context, db Executor) error {
 }
 
 func LockPostgresMaintenance(ctx context.Context, db Executor) error {
-	_, err := db.Exec(ctx, "SELECT pg_advisory_xact_lock(817263021)")
+	_, err := db.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", postgresMaintenanceLock)
 	return err
 }
 
@@ -201,7 +201,7 @@ func LockPostgresWrites(ctx context.Context, db Executor, projects []ports.Proje
 		}
 		return LockGlobalWrites(ctx, db)
 	}
-	if _, err := db.Exec(ctx, "SELECT pg_advisory_xact_lock_shared(817263021)"); err != nil {
+	if _, err := db.Exec(ctx, "SELECT pg_advisory_xact_lock_shared($1)", postgresMaintenanceLock); err != nil {
 		return err
 	}
 

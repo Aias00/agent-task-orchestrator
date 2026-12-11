@@ -39,6 +39,29 @@ type checkRemoteRPC struct {
 	hostCheckRPCFunc
 }
 
+type hostCheckSubmitHistory struct {
+	ports.ClusterAuthorityTx
+	submits map[ports.TaskID]ports.CommandRecord
+}
+
+func (a hostCheckSubmitHistory) CommandHistory(_ context.Context, id ports.TaskID, _ ports.InputPage) (ports.Page[ports.CommandRecord], error) {
+	return ports.Page[ports.CommandRecord]{Items: []ports.CommandRecord{a.submits[id]}}, nil
+}
+
+func TestHostCheckOwnerUsesSecondTasksSubmit(t *testing.T) {
+	a := hostCheckSubmitHistory{submits: make(map[ports.TaskID]ports.CommandRecord)}
+	submit := func(id ports.TaskID, principal ports.PrincipalID) ports.ClusterTask {
+		a.submits[id] = ports.CommandRecord{TaskID: id, Sequence: int64(len(a.submits) + 1), Kind: ports.CommandSubmit, Principal: principal}
+		return ports.ClusterTask{Task: ports.TaskBinding{ID: id, Kind: ports.StandaloneTask}}
+	}
+	submit("first-task", "first-owner")
+	second := submit("second-task", "second-owner")
+	owner, err := hostCheckOwner(t.Context(), a, second)
+	if err != nil || owner != "second-owner" {
+		t.Fatalf("second task owner = %q, %v; want second-owner", owner, err)
+	}
+}
+
 type checkSecurityAuthority struct {
 	NodeAuthority
 	ParentNodeAuthority

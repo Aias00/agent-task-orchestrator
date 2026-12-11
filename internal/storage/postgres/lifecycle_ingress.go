@@ -5,6 +5,7 @@ import (
 	_ "embed"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/projectsql"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/jackc/pgx/v5"
 )
@@ -14,7 +15,7 @@ var lifecycleDDL string
 
 func (s *Store) EnsureLifecycle(ctx context.Context) error {
 	err := s.tx(ctx, false, true, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(817263023)"); err != nil {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", projectsql.PostgresLifecycleSchemaLock); err != nil {
 			return err
 		}
 		var ready bool
@@ -42,7 +43,7 @@ func (s *Store) StartIngress(ctx context.Context, a ports.IngressAttempt) error 
 		if attributed {
 			bucket = 1
 		}
-		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(817263024, $1)", bucket); err != nil {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1, $2)", projectsql.PostgresIngressNamespace, bucket); err != nil {
 			return err
 		}
 		// Take the admission snapshot after the lock wait so it includes the

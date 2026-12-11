@@ -178,3 +178,37 @@ func TestCollaborationDeliveryPostgresPreviewIntentUpgrade(t *testing.T) {
 	}))
 	must(s.DowngradeProjects(ctx, false))
 }
+
+func TestParentObserverAllowsProjectWrites(t *testing.T) {
+	s, ctx := testAuthority(t)
+	if err := s.MigrateProjects(ctx); err != nil {
+		t.Fatal(err)
+	}
+	store, err := s.OpenProjects(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := s.AcquireParentObserver(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+
+	caller := ports.Caller{Authority: ports.ClusterAuthority, Origin: ports.OriginREST, Principal: "fixture-owner"}
+	admin := application.ProjectIdentityAdmin{Repository: store}
+	if err := admin.PutPrincipal(ctx, ports.ProjectPrincipal{ID: caller.Principal, Kind: ports.HumanPrincipal, Active: true}); err != nil {
+		t.Fatalf("global write while observer held: %v", err)
+	}
+	app := application.Projects{Repository: store}
+	workspace, err := app.CreateWorkspace(ctx, caller, "workspace", "Team")
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := app.CreateProject(ctx, caller, "project", workspace.ID, "Project", []ports.RepoAlias{"fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.CreateIssue(ctx, caller, ports.CreateIssue{Project: project.ID, Key: "issue", Title: "Review", Objective: "Review changes"}); err != nil {
+		t.Fatalf("project write while observer held: %v", err)
+	}
+}

@@ -16,6 +16,38 @@ import (
 
 var _ cluster.NodeAuthority = (*Store)(nil)
 
+func TestHostCheckDispatchUsesSecondTasksSubmit(t *testing.T) {
+	s, ctx := testAuthorityWithCapacity(t, 2)
+	first := fixtureAdmission("first", "task-00000000000000000000000000000001")
+	second := fixtureAdmission("second", "task-00000000000000000000000000000002")
+	second.Frozen.Placement.LocalTaskID = second.Task.ID
+	second.Request.Caller.Principal = "second-owner"
+	if _, err := s.AdmitCommand(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := s.AdmitCommand(ctx, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if receipt.Command.Sequence <= 1 {
+		t.Fatalf("second submit sequence = %d, want > 1", receipt.Command.Sequence)
+	}
+
+	node := second.Frozen.Placement.Node
+	var dispatched ports.TaskBinding
+	err = s.WithHostCheckDispatch(ctx, &ports.TaskLease{TaskID: second.Task.ID}, nil, node, node,
+		func(_ context.Context, task ports.ClusterTask, _ ports.ParentSnapshot, _ ports.Revision, _ func(ports.PrincipalID, ports.RepoAlias) (ports.Repository, error)) error {
+			dispatched = task.Task
+			return nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dispatched.ID != second.Task.ID || dispatched.Owner != second.Request.Caller.Principal {
+		t.Fatalf("dispatched task %q with owner %q, want %q with owner %q", dispatched.ID, dispatched.Owner, second.Task.ID, second.Request.Caller.Principal)
+	}
+}
+
 func fixtureInputFence(t *testing.T) (*Store, context.Context, ports.ClusterAdmission, ports.LeaseCommand) {
 	t.Helper()
 	s, ctx := testAuthority(t)
