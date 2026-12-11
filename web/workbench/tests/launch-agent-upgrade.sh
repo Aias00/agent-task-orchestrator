@@ -113,7 +113,7 @@ set -eu
 if [[ $1 == --version ]]; then echo 'ato VERSION'; exit; fi
 echo "$*" >> "$FIXTURE_ROOT/runtime"
 case $2 in
-    runtime-status)
+    runtime-status|upgrade-preflight)
         echo '{"ok":true,"data":{"Draining":true,"ActiveRuns":[],"Unresolved":[],"PendingCommands":[],"Observer":{"Process":null}}}' ;;
     *) exit 1 ;;
 esac
@@ -138,6 +138,7 @@ for scenario in loaded volume-gate-env unknown path-ato path-webhook recovered-a
     fi
     case $scenario in
         loaded|volume-gate-env) grep -F 'loaded actual.ato uses this launcher' "$root/result" ;;
+        unknown) grep -F 'loaded actual.ato references an ATO launcher but has no restartable service definition' "$root/result" ;;
         edited-label|edited-label-relative|edited-label-relative-alias|edited-label-shell) grep -F 'now declares edited.ato' "$root/result" ;;
         recovered-vendor-*)
             grep -F 'loaded actual.ato uses this launcher' "$root/result" | grep -F 'now declares vendor.collision'
@@ -160,7 +161,10 @@ for scenario in unrelated-direct unrelated-env unrelated-env-reset; do
     export FIXTURE_CASE=$scenario
     sed 's/VERSION/old/' "$root/template" > "$root/bin/ato"
     cp "$root/bin/ato" "$root/bin/ato-webhook"
-    activate
+    if ! activate; then
+        printf 'Unexpected refusal with %s launchd evidence\n' "$scenario" >&2
+        exit 1
+    fi
     grep -qx third-party "$root/queried"
     [[ $("$root/bin/ato" --version) == 'ato new' && ! -e $root/bin/.ato-upgrade.lock ]]
     [[ $("$root/bin/ato-webhook" --version) == 'ato new' ]]
