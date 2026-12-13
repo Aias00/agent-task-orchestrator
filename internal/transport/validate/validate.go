@@ -179,6 +179,7 @@ func arguments(op ports.Operation, args map[string]any, localCLI, cluster bool) 
 			return nil, err
 		}
 		out["remote"] = remote
+		return out, nil // The operation schema already checked every field.
 	case ports.OpRepositories:
 		if len(out) != 0 {
 			return nil, usage()
