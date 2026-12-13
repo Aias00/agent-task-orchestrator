@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -65,8 +66,10 @@ func TestTaskSurfaceResumedRunStartsWithoutStage(t *testing.T) {
 	must(t, err)
 	previous, err := f.store.Run(f.ctx, settled.Binding.RunID)
 	must(t, err)
-	if string(previous.Stage) != string(stage) {
-		t.Fatal("fixture did not persist the old stage")
+	want := decode[map[string]any](t, stage)
+	want["run_id"] = string(old.RunID)
+	if got := decode[map[string]any](t, previous.Stage); !reflect.DeepEqual(got, want) {
+		t.Fatalf("settled stage = %v, want %v", got, want)
 	}
 	row, err = f.store.Task(f.ctx, taskOne)
 	must(t, err)
