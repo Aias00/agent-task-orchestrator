@@ -50,7 +50,7 @@ func (a *Local) recordAnswer(ctx context.Context, binding ports.TaskBinding, req
 		if err != nil {
 			return ports.ControlReceipt{}, err
 		}
-		return answered(binding, q)
+		return answered(binding, q, req)
 	}
 	return perform(ctx, a, intent, func(ctx context.Context) error {
 		_, err := read(ctx)
@@ -62,7 +62,7 @@ func (a *Local) recordAnswer(ctx context.Context, binding ports.TaskBinding, req
 		}
 		var saved ports.ControlReceipt
 		if q.State == "answered" {
-			saved, err = answered(binding, q)
+			saved, err = answered(binding, q, req)
 		} else if checkOpen != nil {
 			// Parent answers can retry the compare-and-set while the same
 			// question is open. The writer rechecks epoch, generation and run.

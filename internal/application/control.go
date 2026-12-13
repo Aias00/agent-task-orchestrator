@@ -170,10 +170,11 @@ func (a *Local) Answer(ctx context.Context, c ports.Caller, req ports.AnswerRequ
 	})
 }
 
-func answered(t ports.TaskBinding, q ports.Question) (ports.ControlReceipt, error) {
+func answered(t ports.TaskBinding, q ports.Question, req ports.AnswerRequest) (ports.ControlReceipt, error) {
 	detail := map[string]any{"task_id": t.ID, "request_id": q.ID, "state": q.State}
 	if q.Decision != nil {
 		detail["decision"] = q.Decision
+		detail["answer_recorded_by_request"] = task.AnswerRecordedBy(q, req.Actor.Principal, req.Key)
 	}
 	doc, err := json.Marshal(detail)
 	if err != nil {
@@ -252,10 +253,7 @@ func (a *Local) InputAdd(ctx context.Context, c ports.Caller, req ports.InputAdd
 	// The storage append checks actor/key, canonical content and task binding
 	// before advancing the revision. Retrying this transaction cannot append
 	// another record for the same request.
-	preflight := func(context.Context) error {
-		if t.Summary.State == "completed" {
-			return api(ports.ErrInputTaskCompleted)
-		}
+	checkMaterial := func() error {
 		if a.RejectMaterial == nil {
 			return api(ports.ErrUnsupportedCapability)
 		}
@@ -268,8 +266,13 @@ func (a *Local) InputAdd(ctx context.Context, c ports.Caller, req ports.InputAdd
 		}
 		return nil
 	}
-	return perform(call, a, intent, preflight, effect, func(ctx context.Context, _ ports.RequestRecord) (ports.InputRecord, error) {
-		if err := preflight(ctx); err != nil {
+	return perform(call, a, intent, func(context.Context) error {
+		if t.Summary.State == "completed" {
+			return api(ports.ErrInputTaskCompleted)
+		}
+		return checkMaterial()
+	}, effect, func(ctx context.Context, _ ports.RequestRecord) (ports.InputRecord, error) {
+		if err := checkMaterial(); err != nil {
 			return out, err
 		}
 		retained, err := effect(ctx)

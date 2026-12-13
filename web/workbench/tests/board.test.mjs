@@ -233,7 +233,8 @@ test('targeted member reads keep planned inputs, authorized pins, usage and chec
    assert.equal(detail.checkpoint.edges.depended_by[0].task_id, 'authorized-consumer');
    assert.equal(calls.find(({ key }) => key === 'overview').url.searchParams.has('child_task_id'), false);
    assert.equal(detail.checks.result.diagnostics[0].code, 'CHECK_FAILED');
-   assert.deepEqual(detail.questions, [{ id: question.question_id, occurrenceId: question.occurrence_id, text: 'current question' }]);
+   assert.deepEqual(detail.questions, [{ id: question.question_id, occurrenceId: question.occurrence_id,
+      text: 'current question', runId: run, generation: 2 }]);
    assert.equal(detail.timeline.events[0].evidence_ref.event_id, detail.checks.result.event_id);
    assert.equal(calls.find(({ key }) => key === 'status').url.searchParams.get('child_task_id'), child);
    assert.equal(calls.find(({ key }) => key === 'board').url.searchParams.get('search'), child);
@@ -311,7 +312,7 @@ test('answer and resume use scoped idempotent writes and the exact question rece
    const prepared = { Task: { ID: child }, State: 'prepared' };
    const replies = [
       envelope(prepared), envelope(receipt),
-      envelope({ ...prepared, State: 'applied', Detail: { decision: receipt } }),
+      envelope({ ...prepared, State: 'applied', Detail: { decision: receipt, answer_recorded_by_request: true } }),
       envelope(prepared),
       envelope({ ...receipt, occurrence: { ...receipt.occurrence, task_id: 'other' } }),
       Response.json({ error: { code: 'DECISION_CONFLICT' } }, { status: 409 }),
@@ -322,7 +323,7 @@ test('answer and resume use scoped idempotent writes and the exact question rece
    });
    assert.equal(await data.answer(target, ref, 'yes', 'answer-key', signal), undefined);
    assert.deepEqual(await data.readDecision(target, ref, signal), receipt);
-   assert.deepEqual(await data.answer(target, ref, 'yes', 'answer-key', signal), receipt);
+   assert.deepEqual(await data.answer(target, ref, 'yes', 'answer-key', signal), { decision: receipt, recordedByRequest: true });
    assert.equal((await data.resume(target, 'resume-key', signal)).State, 'prepared');
    await assert.rejects(data.readDecision(target, ref, signal), { messageKey: 'wrongDecision' });
    await assert.rejects(data.answer(target, ref, 'no', 'conflict-key', signal), { status: 409, code: 'DECISION_CONFLICT' });

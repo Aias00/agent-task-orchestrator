@@ -1,7 +1,7 @@
 import { errorNotice, notice, type Notice } from '@/locale';
 import { useLocale } from '@/locale-provider';
 import { useEffect, useRef, useState } from 'react';
-import { BoardRequestError, isIssueConflict, responsibleLabel, type WorkbenchData } from '@/board-data';
+import { BoardRequestError, isAccessDenied, isIssueConflict, isUncertainWrite, responsibleLabel, type WorkbenchData } from '@/board-data';
 import { phaseInfo, type Card, type Lane, type Target, type TemporalSort } from '@/board-model';
 import { Button } from '@/components/ui/button';
 import type { FrozenInstructions, InputPage, InputProgress } from '@/insights-data';
@@ -43,9 +43,9 @@ function Instructions({ data, target, onDenied }: { data: WorkbenchData; target:
    </section>;
 }
 
-function InputRevisions({ data, target, progress, selectedRevision, writable, refresh, onDenied }: {
+function InputRevisions({ data, target, progress, selectedRevision, writable, retryCompleted, refresh, onDenied }: {
    data: WorkbenchData; target: Target; progress?: InputProgress; selectedRevision?: number;
-   writable: boolean; refresh: () => void; onDenied: Reject;
+   writable: boolean; retryCompleted: boolean; refresh: () => void; onDenied: Reject;
 }) {
    const { t, formatNotice, formatTime } = useLocale();
    const [page, setPage] = useState<InputPage>();
@@ -55,8 +55,9 @@ function InputRevisions({ data, target, progress, selectedRevision, writable, re
    const [busy, setBusy] = useState(false);
    const [message, setMessage] = useState<Notice>();
    const lifetime = useRef<AbortController>(null);
-   const request = useRef<{ body: string; key: string }>(null);
+   const requests = useRef(new Map<string, string>());
    const [conflict, setConflict] = useState(false);
+   const [rejectedBody, setRejectedBody] = useState<string>();
 
    useEffect(() => {
       const controller = new AbortController();
@@ -76,23 +77,26 @@ function InputRevisions({ data, target, progress, selectedRevision, writable, re
    }, [data, target.root_task_id, target.task_id, trail, onDenied]);
 
    const amended = new Set(page?.inputs.flatMap((row) => [row.withdraw_input_id, row.supersedes_input_id]));
-   const canSubmit = writable && page && (!amend || !amended.has(amend.id)) &&
-      (amend?.kind === 'withdraw' || text.trim());
+   const body = amend?.kind === 'withdraw' ? { withdraw_input_id: amend.id }
+      : { text, ...(amend && { supersedes_input_id: amend.id }) };
+   const encoded = JSON.stringify(body);
+   const retry = requests.current.get(encoded);
+   const canSubmit = retry ? writable || retryCompleted
+      : writable && encoded !== rejectedBody && page && (!amend || !amended.has(amend.id)) &&
+         (amend?.kind === 'withdraw' || text.trim());
    async function submit() {
       const signal = lifetime.current?.signal;
       if (!signal || busy || !canSubmit) return;
-      if (amend?.kind === 'withdraw' && !window.confirm(t('confirmWithdraw', { id: amend.id }))) return;
-      const body = amend?.kind === 'withdraw' ? { withdraw_input_id: amend.id }
-         : { text, ...(amend && { supersedes_input_id: amend.id }) };
-      const encoded = JSON.stringify(body);
-      if (request.current?.body !== encoded) request.current = { body: encoded, key: crypto.randomUUID() };
+      if (!retry && amend?.kind === 'withdraw' && !window.confirm(t('confirmWithdraw', { id: amend.id }))) return;
+      const key = retry ?? crypto.randomUUID();
+      requests.current.set(encoded, key);
       setBusy(true);
       setMessage(undefined);
       let revision: number | undefined;
       try {
-         const record = await data.addInput(target, body, request.current.key, signal);
+         const record = await data.addInput(target, body, key, signal);
          if (signal.aborted) return;
-         request.current = null;
+         requests.current.delete(encoded);
          setConflict(false);
          setText('');
          setAmend(undefined);
@@ -105,14 +109,21 @@ function InputRevisions({ data, target, progress, selectedRevision, writable, re
          if (signal.aborted) return;
          if (revision != null) {
             setMessage(notice('storedRevisionRefreshFailed', { revision: String(revision) }));
+         } else if (isUncertainWrite(error)) {
+            setConflict(false);
+            setMessage(notice('inputSubmissionUncertain'));
          } else if (isIssueConflict(error)) {
-            request.current = null;
+            requests.current.delete(encoded);
             setConflict(true);
             setTrail([]);
          } else {
-            setMessage(errorNotice(error, 'submitInputFailed'));
+            requests.current.delete(encoded);
+            setConflict(false);
+            setRejectedBody(encoded);
+            setMessage(error instanceof BoardRequestError && error.code
+               ? notice('inputSubmissionRejected', { code: error.code }) : errorNotice(error, 'submitInputFailed'));
          }
-         if (error instanceof BoardRequestError && error.status === 401) onDenied(error);
+         if (isAccessDenied(error)) onDenied(error);
       } finally {
          if (!signal.aborted) setBusy(false);
       }
@@ -149,15 +160,15 @@ function InputRevisions({ data, target, progress, selectedRevision, writable, re
             onClick={() => { if (page?.next_cursor != null) setTrail([...trail, page.next_cursor]); }}>{t('nextPage')}</Button>
       </nav>}
       {conflict && <p role="alert" className="rounded border border-amber-500/50 p-2 text-sm">{t('reviewConflict')}</p>}
-      {writable && (page || conflict) && <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+      {(writable && (page || retry || conflict) || retryCompleted && retry) && <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
          {amend && <p className="break-all text-xs">{t(amend.kind === 'withdraw' ? 'withdrawInput' : 'replaceInput', { id: amend.id })}</p>}
          {amend?.kind !== 'withdraw' && <textarea id={'input-' + target.task_id} aria-label={t('supplementalInput')} placeholder={t('supplementalInput')} className="w-full rounded border bg-background p-2 text-sm"
-            rows={3} maxLength={8192} value={text} disabled={busy} onChange={(event) => setText(event.target.value)} />}
+            rows={3} maxLength={8192} value={text} disabled={busy} readOnly={!writable} onChange={(event) => setText(event.target.value)} />}
          <div className="flex gap-2">
             <Button size="xs" variant="outline" type="submit" disabled={busy || !canSubmit}>
-               {t(conflict ? 'confirmAgain' : amend?.kind === 'withdraw' ? 'submitWithdrawal' : amend?.kind === 'replace' ? 'saveReplacement' : 'appendInput')}
+               {t(retry ? 'retryRequest' : conflict ? 'confirmAgain' : amend?.kind === 'withdraw' ? 'submitWithdrawal' : amend?.kind === 'replace' ? 'saveReplacement' : 'appendInput')}
             </Button>
-            {amend && <Button size="xs" variant="ghost" type="button" disabled={busy} onClick={() => { setAmend(undefined); setText(''); }}>{t('cancelRevision')}</Button>}
+            {writable && amend && <Button size="xs" variant="ghost" type="button" disabled={busy} onClick={() => { setAmend(undefined); setText(''); }}>{t('cancelRevision')}</Button>}
          </div>
       </form>}
       {message && <p role="status" className="text-xs">{formatNotice(message)}</p>}
@@ -172,7 +183,7 @@ export function Assignment({ card, data, progress, selectedRevision, actions, re
    return <div className="space-y-4">
       <Instructions data={data} target={card} onDenied={onDenied} />
       <InputRevisions data={data} target={card} progress={progress} selectedRevision={selectedRevision}
-         writable={writable} refresh={refresh} onDenied={onDenied} />
+         writable={writable} retryCompleted={actions && card.raw_status === 'completed'} refresh={refresh} onDenied={onDenied} />
    </div>;
 }
 

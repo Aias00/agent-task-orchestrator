@@ -90,6 +90,18 @@ func assertSameDecision(t *testing.T, expected ports.DecisionReceipt, actual por
 	}
 }
 
+func requireAnswerWriter(t *testing.T, reply envelope.Result, want bool) {
+	t.Helper()
+	requireReply(t, reply, "")
+	detail := decode[ports.ControlReceipt](t, reply.Data).Detail
+	proof := decode[struct {
+		RecordedByRequest *bool `json:"answer_recorded_by_request"`
+	}](t, detail).RecordedByRequest
+	if proof == nil || *proof != want || bytes.Contains(detail, []byte("answer_request_sha256")) {
+		t.Fatalf("expected answer writer proof %t without private binding: %s", want, detail)
+	}
+}
+
 func lookupDecision(t *testing.T, c decisionClient, ctx context.Context, id ports.TaskID, occurrence string) ports.DecisionReceipt {
 	t.Helper()
 	reply := c.mcp(ctx, "ato_decision_receipt", map[string]any{"task_id": id, "occurrence_id": occurrence})
@@ -210,6 +222,7 @@ func testLocalDecisionReceipt(t *testing.T) {
 		first, second = second, first
 	}
 	d := decisionFromMutation(t, first.reply)
+	requireAnswerWriter(t, first.reply, true)
 	requireReply(t, second.reply, ports.ErrDecisionConflict)
 	wantActor, wantOrigin := ports.PrincipalID("fixture"), ports.OriginREST
 	if first.idx == 1 {
@@ -218,9 +231,10 @@ func testLocalDecisionReceipt(t *testing.T) {
 	if d.Actor != wantActor || d.Origin != wantOrigin || d.Occurrence.ID != o.ID {
 		t.Fatalf("wrong winner attribution: %+v", d)
 	}
-	replayed := decisionFromMutation(t, dsh.mcp(f.ctx, "ato_answer", map[string]any{"task_id": child, "question_id": question.ID,
-		"answer": choices[first.idx], "occurrence_id": o.ID, "request_id": "different-request"}))
-	assertSameDecision(t, d, replayed)
+	replayed := dsh.mcp(f.ctx, "ato_answer", map[string]any{"task_id": child, "question_id": question.ID,
+		"answer": choices[first.idx], "occurrence_id": o.ID, "request_id": "different-request"})
+	assertSameDecision(t, d, decisionFromMutation(t, replayed))
+	requireAnswerWriter(t, replayed, false)
 	assertSameDecision(t, d, lookupDecision(t, dsh, f.ctx, child, o.ID))
 	res := codex.rest(f.ctx, http.MethodGet, decisionPath, "", nil)
 	requireReply(t, res, "")
@@ -229,7 +243,7 @@ func testLocalDecisionReceipt(t *testing.T) {
 	}
 	trace := reader.rest(f.ctx, http.MethodGet, qPath+"/trace", "", nil)
 	requireReply(t, trace, "")
-	if bytes.Contains(trace.Data, []byte("actor_ref")) || bytes.Contains(trace.Data, []byte("private-answer")) {
+	if bytes.Contains(trace.Data, []byte("actor_ref")) || bytes.Contains(trace.Data, []byte("private-answer")) || bytes.Contains(trace.Data, []byte("answer_request_sha256")) {
 		t.Fatalf("trace bypassed human receipt authorization: %s", trace.Data)
 	}
 
@@ -629,6 +643,7 @@ func testNodeDecisionReceipt(t *testing.T) {
 	recovered, err := f.rpc.Apply(f.ctx, b, first)
 	must(t, err)
 	d := decisionFromMutation(t, decode[envelope.Result](t, recovered.Result))
+	requireAnswerWriter(t, decode[envelope.Result](t, recovered.Result), true)
 	if d.Actor != "dsh" || d.Origin != ports.OriginMCP {
 		t.Fatalf("reconciliation lost the original business actor: %+v", d)
 	}
@@ -636,6 +651,7 @@ func testNodeDecisionReceipt(t *testing.T) {
 	replayed, err := f.rpc.Apply(f.ctx, b, apply(ports.CommandAnswer, "codex", answer))
 	must(t, err)
 	assertSameDecision(t, d, decisionFromMutation(t, decode[envelope.Result](t, replayed.Result)))
+	requireAnswerWriter(t, decode[envelope.Result](t, replayed.Result), false)
 	answer["answer"] = "no"
 	conflicting, err := f.rpc.Apply(f.ctx, b, apply(ports.CommandAnswer, "codex", answer))
 	must(t, err)

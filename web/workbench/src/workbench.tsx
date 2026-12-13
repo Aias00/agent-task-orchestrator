@@ -320,7 +320,9 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate,
                      : !data ? <Status>{t('boardNotConfigured')}</Status>
                      : !detail && <Status>{t('taskNotVisible')}</Status>
                }>
-               {data && !denied && !accessDenied && <TaskActions key={detail?.card.run_id ?? target.task_id} detail={detail} actions={actions}
+               {data && !denied && !accessDenied && <TaskActions
+                  key={JSON.stringify([detail?.card.run_id, detail?.card.generation])} detail={detail} actions={actions}
+                  ready={Boolean(detail) && !task.loading && !task.error}
                   target={target} data={data} refresh={refresh} onDenied={onDenied} />}
             </IssueDetails>}
             {selectedCard && <Peek card={selectedCard} detail={peek.detail} error={peek.error}

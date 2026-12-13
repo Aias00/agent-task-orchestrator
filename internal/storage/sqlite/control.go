@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
@@ -23,14 +24,14 @@ const questionFields = `id,task_id,kind,question,reason,continuation,purpose_ref
 	AND e.kind='question_opened' AND json_extract(e.detail_json,'$.request_id')=questions.id ORDER BY e.id DESC LIMIT 1),
 	(SELECT json_extract(e.detail_json,'$.occurrence') FROM events e WHERE e.task_id=questions.task_id
 	AND e.kind='question_opened' AND json_extract(e.detail_json,'$.request_id')=questions.id ORDER BY e.id DESC LIMIT 1),
-	(SELECT json_extract(e.detail_json,'$.decision') FROM events e WHERE e.task_id=questions.task_id
+	(SELECT e.detail_json FROM events e WHERE e.task_id=questions.task_id
 	AND e.kind='question_answered' AND json_extract(e.detail_json,'$.request_id')=questions.id ORDER BY e.id DESC LIMIT 1)`
 
 func scanQuestion(row scanner) (q ports.Question, err error) {
 	var at float64
 	var answered *float64
-	var occurrence, decision *string
-	err = row.Scan(&q.ID, &q.TaskID, &q.Kind, &q.Text, &q.Reason, &q.Continuation, &q.PurposeRef, &q.Answer, &q.State, &at, &answered, &q.RunID, &occurrence, &decision)
+	var occurrence, answerEvent *string
+	err = row.Scan(&q.ID, &q.TaskID, &q.Kind, &q.Text, &q.Reason, &q.Continuation, &q.PurposeRef, &q.Answer, &q.State, &at, &answered, &q.RunID, &occurrence, &answerEvent)
 	if err != nil {
 		return
 	}
@@ -40,8 +41,15 @@ func scanQuestion(row scanner) (q ports.Question, err error) {
 			return
 		}
 	}
-	if decision != nil {
-		q.Decision, err = record.Decode[*ports.DecisionReceipt](*decision)
+	if answerEvent != nil {
+		fields, decodeErr := record.Decode[struct {
+			Decision      *ports.DecisionReceipt `json:"decision"`
+			RequestSHA256 ports.SHA256           `json:"answer_request_sha256"`
+		}](*answerEvent)
+		if decodeErr != nil {
+			return q, decodeErr
+		}
+		q.Decision, q.AnswerRequestSHA256 = fields.Decision, fields.RequestSHA256
 	}
 	q.OpenedAt = record.Time(at)
 	if answered != nil {
@@ -241,6 +249,9 @@ func (s *Local) RecordAnswer(ctx context.Context, id ports.TaskID, req ports.Ans
 		if q.Occurrence != nil {
 			if decision := task.NewDecision(*q.Occurrence, req.Actor, now); decision != nil {
 				detail["decision"] = decision
+				if req.Key != nil {
+					detail["answer_request_sha256"] = contract.RequestKeyDigest(*req.Key)
+				}
 			}
 		}
 		if _, e = s.event(ctx, tx, id, t.active, "question_answered", detail); e != nil {

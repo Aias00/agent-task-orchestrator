@@ -25,10 +25,10 @@ var declarations = []ports.CapabilityDeclaration{
 }
 
 func (a Adapter) Diagnose(ctx context.Context, req ports.DoctorRequest) (ports.DoctorReport, error) {
-	return a.diagnose(ctx, req, declarations, true)
+	return a.diagnose(ctx, req, declarations, true, nil)
 }
 
-func (a Adapter) diagnose(ctx context.Context, req ports.DoctorRequest, selected []ports.CapabilityDeclaration, probeIdentity bool) (ports.DoctorReport, error) {
+func (a Adapter) diagnose(ctx context.Context, req ports.DoctorRequest, selected []ports.CapabilityDeclaration, probeIdentity bool, workerPolicy *ports.SandboxPolicy) (ports.DoctorReport, error) {
 	out := ports.DoctorReport{Declarations: append([]ports.CapabilityDeclaration(nil), selected...),
 		Diagnostics: []ports.CapabilityDiagnostic{}, Witnesses: []ports.CapabilityWitness{}}
 	versions := map[string]*string{}
@@ -141,18 +141,22 @@ func (a Adapter) diagnose(ctx context.Context, req ports.DoctorRequest, selected
 					available := false
 					report.Available = &available
 				} else {
-					modes := []ports.SandboxMode{ports.SandboxReadOnly}
+					policies := []ports.SandboxPolicy{{Mode: ports.SandboxReadOnly}}
 					if d.Role == ports.ProcessWorker {
-						modes = append(modes, ports.SandboxWorkspaceWrite)
+						if workerPolicy != nil {
+							policies = []ports.SandboxPolicy{*workerPolicy}
+						} else {
+							policies = append(policies, ports.SandboxPolicy{Mode: ports.SandboxWorkspaceWrite})
+						}
 					}
 					available := false
-					for _, mode := range modes {
+					for _, policy := range policies {
 						sandbox, err := a.Sandbox.Diagnose(ctx, ports.SandboxRequest{Provider: d.Provider, Role: d.Role,
-							Policy: ports.SandboxPolicy{Mode: mode}})
+							Policy: policy})
 						if err != nil {
 							return out, err
 						}
-						sandbox.Declaration.Name = ports.CapabilityName(string(sandbox.Declaration.Name) + "." + string(mode))
+						sandbox.Declaration.Name = ports.CapabilityName(string(sandbox.Declaration.Name) + "." + string(policy.Mode))
 						out.Diagnostics = append(out.Diagnostics, sandbox)
 						available = available || sandbox.Available != nil && *sandbox.Available
 					}
@@ -266,7 +270,7 @@ func (a Adapter) ValidatePlacement(ctx context.Context, spec ports.FrozenSpec, v
 			if verified[decl] {
 				return nil
 			}
-			report, err := a.diagnose(ctx, ports.DoctorRequest{}, []ports.CapabilityDeclaration{decl}, false)
+			report, err := a.diagnose(ctx, ports.DoctorRequest{}, []ports.CapabilityDeclaration{decl}, false, &spec.Contract.Sandbox)
 			if err != nil {
 				return err
 			}

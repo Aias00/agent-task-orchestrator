@@ -41,7 +41,7 @@ func Fail(code ports.ErrorCode, message string, taskID *ports.TaskID) Result {
 		message = DefaultMessage(code)
 	}
 	api := &ports.APIError{Code: code, Message: message, TaskID: taskID}
-	if exitClass(code) == 3 {
+	if ExitCode(code) == 3 {
 		api.TaskID = nil
 	}
 	return Result{SchemaVersion: ports.EnvelopeVersion, OK: false, Data: json.RawMessage("null"), Error: api}

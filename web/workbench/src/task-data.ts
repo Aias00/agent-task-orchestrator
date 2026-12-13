@@ -190,6 +190,8 @@ export interface CurrentQuestion {
    resumeBinding?: { run_id: string; generation: number | null; control_epoch: number | null };
    id: string;
    occurrenceId: string;
+   runId: string | null;
+   generation: number | null;
    text: string;
 }
 
@@ -307,6 +309,7 @@ async function readQuestions(data: WorkbenchData, target: Target, card: Card, si
             const resumeBinding = row.kind === 'review_budget' && o.run_id && card.can_resume_after_answer
                ? { run_id: o.run_id, generation: o.generation ?? null, control_epoch: card.control_epoch ?? null } : undefined;
             questions.push({ id: row.request_id, text: row.question, occurrenceId: o.occurrence_id,
+               runId: o.run_id ?? null, generation: o.generation ?? null,
                ...(row.kind && { kind: row.kind }), ...(resumeBinding && { resumeBinding }) });
          }
       }

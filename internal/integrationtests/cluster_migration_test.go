@@ -244,7 +244,8 @@ func TestClusterControllerBundleExamplesAndInlineValidation(t *testing.T) {
 			if string(preview["role"]) != `"parent"` {
 				t.Fatalf("parent reply: %s", reply.Data)
 			}
-		} else if len(preview) != 11 || string(preview["timeout_seconds"]) != "null" || string(preview["commit_on_completion"]) != "true" {
+		} else if len(preview) != 12 || string(preview["timeout_seconds"]) != "null" ||
+			string(preview["commit_on_completion"]) != "true" || string(preview["push_on_completion"]) != "false" {
 			t.Fatalf("standalone reply: %s", reply.Data)
 		}
 	}
