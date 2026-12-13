@@ -35,7 +35,7 @@ func TestConflictRecoveryClusterSchedulerAndHost(t *testing.T) {
 	git(f.repo.Root, "remote", "add", "origin", remote)
 
 	b := f.node.Binding
-	codec := contract.Codec{Exec: platform.Executor{}, ATOHome: f.root}
+	codec := contract.Codec{Exec: platform.Executor{}, ATOHome: filepath.Join(f.root, "ato-state")}
 	raw, err := contract.Encode(map[string]any{
 		"schema_version": 1, "repo": f.repo.Alias, "base_ref": string(git(f.repo.Root, "rev-parse", "HEAD")),
 		"guardrails": map[string]any{"protected_paths": []string{"upstream.py"}},
