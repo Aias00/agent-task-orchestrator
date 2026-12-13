@@ -5,7 +5,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -22,25 +24,60 @@ func fixtureCodexBatchHelp() ports.ProcessResult {
 }
 
 func TestC17ProviderPolicyAndPreExecFailure(t *testing.T) {
+	t.Run("offline", func(t *testing.T) { testOfflineProvider(t, false) })
+	t.Run("offline_with_local_sockets", func(t *testing.T) { testOfflineProvider(t, true) })
+}
+
+func testOfflineProvider(t *testing.T, localSockets bool) {
 	root := isolated(t)
 	work, run := filepath.Join(root, "work"), filepath.Join(root, "run")
 	must(t, os.Mkdir(work, 0700))
 	binary := filepath.Join(root, "synthetic-codex")
 	must(t, os.WriteFile(binary, []byte("fixture, never executed"), 0700))
+	var sockets []string
+	if localSockets {
+		sockets = []string{filepath.Join(root, "socket")}
+	}
+	managed := localSockets && goruntime.GOOS == "darwin"
 	calls := 0
 	executor := fixtureExec(func(_ context.Context, r ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
 		if r.Role == ports.ProcessProbe {
 			return fixtureCodexBatchHelp(), nil
 		}
 		calls++
-		for _, v := range []string{binary, "--sandbox", "workspace-write", "mcp_servers.configured.enabled=false", "sandbox_workspace_write.network_access=false"} {
+		for _, v := range []string{binary, "--sandbox", "workspace-write", "mcp_servers.configured.enabled=false"} {
 			if !slices.Contains(r.Argv, v) {
 				t.Fatalf("provider missed policy %q: %q", v, r.Argv)
 			}
 		}
+		var proxy string
 		for _, v := range r.Argv {
-			if strings.Contains(v, "local_binding") || strings.Contains(v, "mcp_servers.missing") || strings.Contains(v, "inject.name") {
+			if strings.Contains(v, "mcp_servers.missing") || strings.Contains(v, "inject.name") {
 				t.Fatalf("unexpected permission override: %q", v)
+			}
+			if strings.HasPrefix(v, "features.network_proxy=") {
+				if proxy != "" || !managed {
+					t.Fatalf("unexpected network proxy: %q", v)
+				}
+				proxy = v
+			} else if strings.Contains(v, "local_binding") {
+				t.Fatalf("unexpected local binding override: %q", v)
+			}
+		}
+		if slices.Contains(r.Argv, "sandbox_workspace_write.network_access=false") == managed ||
+			slices.Contains(r.Argv, "sandbox_workspace_write.network_access=true") != managed ||
+			slices.Contains(r.Argv, "--strict-config") != managed {
+			t.Fatalf("unexpected offline network configuration: %q", r.Argv)
+		}
+		if managed {
+			// The opted-in macOS proxy permits local sockets but denies external destinations.
+			for _, flag := range []string{
+				"enabled=true", "allow_local_binding=true", "allow_upstream_proxy=false",
+				`domains={"?*"="deny"}`, strconv.Quote(sockets[0]) + ` = "allow"`,
+			} {
+				if !strings.Contains(proxy, flag) {
+					t.Fatalf("offline proxy missed %q: %q", flag, proxy)
+				}
 			}
 		}
 		if slices.ContainsFunc(r.Env, func(v string) bool { return strings.Contains(v, "fixture-secret") }) {
@@ -55,7 +92,7 @@ func TestC17ProviderPolicyAndPreExecFailure(t *testing.T) {
 		Env:         []string{"TEST_RPC=fixture-secret", "ALIAS=fixture-secret", "CODEX_HOME=" + os.Getenv("CODEX_HOME")},
 		Executables: map[ports.ProviderKind]string{ports.ProviderCodex: binary}, TransportCredentialNames: []string{"TEST_RPC"},
 		CodexDisabledMCP: []string{"configured", "missing", "inject.name"}, CodexConfiguredMCP: map[string]bool{"configured": true, "inject.name": true},
-		CodexLocalSockets: []string{filepath.Join(root, "socket")},
+		CodexLocalSockets: sockets,
 	}}
 	agent := ports.AgentSelection{Kind: ports.ProviderCodex, Transport: ports.WorkerBatch}
 	b := ports.RunBinding{Task: ports.TaskBinding{ID: taskOne}, RunID: runOne, Attempt: 1}
