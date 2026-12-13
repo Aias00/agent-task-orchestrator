@@ -18,7 +18,8 @@ import (
 )
 
 func TestLocalWorktreeStorageCLI(t *testing.T) {
-	f := newRuntimeCLI(t, fixtureFindOutput+`printf 'new product\n' > delivered.txt
+	// Each verified delivery lands on HEAD, so the next task must add a fresh change.
+	f := newRuntimeCLI(t, fixtureFindOutput+`printf 'new product\n' >> delivered.txt
 `+fixtureWorkerOK)
 	layout := host.LayoutFromEnv()
 	settingsPath := filepath.Join(layout.StateRoot, "settings.json")
