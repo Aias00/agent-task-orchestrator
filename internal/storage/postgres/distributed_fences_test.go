@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -345,5 +346,54 @@ func TestLandCommandAdmission(t *testing.T) {
 	intent.Digest = "different"
 	if _, err := s.AdmitLand(ctx, b, intent); !record.Is(err, ports.ErrRequestConflict) {
 		t.Fatalf("changed request: %v", err)
+	}
+}
+
+func TestLandForceReviewAdmission(t *testing.T) {
+	s, ctx := testAuthority(t)
+	a := fixtureAdmission("seed", "task-00000000000000000000000000000001")
+	seed, err := s.AdmitCommand(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := seed.Task
+	if _, err = s.Pool.Exec(ctx, "UPDATE ato_cluster.commands SET state='acknowledged' WHERE command_id=$1", seed.Command.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{"blocked", "stopped"} {
+		t.Run(state, func(t *testing.T) {
+			snapshot := `{"status":"` + state + `","execution":{"state":"idle","verified":true,"stop_requested":true,"run_id":"run-00000000000000000000000000000001"}}`
+			if _, err := s.Pool.Exec(ctx, `UPDATE ato_cluster.tasks SET status=$2,desired='stop',reserved=false,snapshot=$3::jsonb WHERE task_id=$1`, b.ID, state, snapshot); err != nil {
+				t.Fatal(err)
+			}
+			intent := ports.RequestIntent{TaskID: &b.ID, Operation: ports.OpLand, Key: ports.RequestKey("land-" + state), Caller: a.Request.Caller, Digest: ports.SHA256("land-" + state), Arguments: []byte(`{"task_id":"` + string(b.ID) + `","push":true}`)}
+			if _, err := s.AdmitLand(ctx, b, intent); !record.Is(err, ports.ErrChecksRequired) {
+				t.Fatalf("ordinary land: %v", err)
+			}
+			intent.Arguments = []byte(`{"task_id":"` + string(b.ID) + `","push":true,"force_review":true}`)
+			if _, err := s.Pool.Exec(ctx, `UPDATE ato_cluster.tasks SET reserved=true WHERE task_id=$1`, b.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.AdmitLand(ctx, b, intent); !record.Is(err, ports.ErrChecksRequired) {
+				t.Fatalf("reserved land: %v", err)
+			}
+			if _, err := s.Pool.Exec(ctx, `UPDATE ato_cluster.tasks SET reserved=false WHERE task_id=$1`, b.ID); err != nil {
+				t.Fatal(err)
+			}
+			receipt, err := s.AdmitLand(ctx, b, intent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var payload map[string]any
+			if err := json.Unmarshal(receipt.Command.Payload, &payload); err != nil {
+				t.Fatal(err)
+			}
+			if payload["force_review"] != true || payload["push"] != true || payload["_run_id"] != "run-00000000000000000000000000000001" {
+				t.Fatalf("lost force review binding: %s", receipt.Command.Payload)
+			}
+			if _, err := s.Pool.Exec(ctx, "UPDATE ato_cluster.commands SET state='acknowledged' WHERE command_id=$1", receipt.Command.ID); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

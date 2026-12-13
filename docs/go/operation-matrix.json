@@ -4014,6 +4014,7 @@
           "go:./internal/runtime#TestR2LocalPublicationObservesPriorCandidateWithoutCAS": "Go does not repeat CAS after prior candidate ref witnessed.",
           "go:./internal/gitops#TestPushOnCompletion": "Check automatic landing and its recorded push to a bare origin, including rejection of a non-fast-forward update.",
           "go:./internal/integrationtests#TestLandCompletedStandaloneCLI": "With ATO_INTEGRATION_GIT=1, compare local main and bare origin after project land --push.",
+          "go:./internal/integrationtests#TestLandForceReviewCLI": "Land blocked and stopped products with --force-review after verifying the retained worktree and frozen command receipts.",
           "go:./internal/integrationtests#TestLandOnBoundExecutionNode": "With ATO_INTEGRATION_GIT=1, check the execution node lands and pushes a verified product and replays the command receipt.",
           "go:./internal/integrationtests#TestOperationMatrixClusterAuthority/land": "Check cluster route discovery and maintain-scope enforcement."
         },
@@ -4039,7 +4040,7 @@
         },
         "go_target": "internal/ports.TaskCommands.Land",
         "permission": "Trusted local OS operator or cluster principal with maintain scope and a grant for the target node and repository.",
-        "effect": "Land a completed standalone product on local main and optionally push that branch to origin.",
+        "effect": "Land on local main and optionally push to origin. The force_review boolean (--force-review) defaults to false. Operator confirmation also accepts stopped or blocked standalone products with passing command checks and a matching worktree. Cluster admission requires an idle verified run and forwards the override to the bound execution node.",
         "authority": "local, cluster"
       }
     },

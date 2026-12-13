@@ -71,9 +71,11 @@ func runProjectControl(ctx context.Context, opts Options, argv []string) int {
 	id := ports.TaskID(argv[1])
 	fs := flag.NewFlagSet(action, flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
+	var forceReview bool
 	option := "checks-only"
 	if action == "land" {
 		option = "push"
+		fs.BoolVar(&forceReview, "force-review", false, "Land a stopped or blocked product with passing command checks")
 	}
 	if action == "cleanup" {
 		option = "confirm"
@@ -96,7 +98,7 @@ func runProjectControl(ctx context.Context, opts Options, argv []string) int {
 		var value ports.ControlReceipt
 		var err error
 		if action == "land" {
-			value, err = opts.Host.App.Land(ctx, caller, ports.LandRequest{TaskID: id, Push: *yes})
+			value, err = opts.Host.App.Land(ctx, caller, ports.LandRequest{TaskID: id, Push: *yes, ForceReview: forceReview})
 		} else {
 			value, err = opts.Host.App.Recheck(ctx, caller, ports.RecheckRequest{TaskID: id, ChecksOnly: *yes})
 		}

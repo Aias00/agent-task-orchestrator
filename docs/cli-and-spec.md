@@ -26,7 +26,7 @@
 | `ato project remote-delivery reconcile TASK_ID refs/heads/BRANCH REQUEST_ID` | Observe configured origin and record whether the accepted source is in the target branch history |
 | `ato project trace TASK_ID` | Show bounded task lifecycle event timeline |
 | `ato project reviews TASK_ID [--group-id N] [--member-id ID] [--section NAME] [--cursor N] [--limit N]` | Paginated group/member evidence; see joint-review history below |
-| `ato project land TASK_ID [--push]` | Land a completed standalone product on local `main` and optionally push it to `origin` |
+| `ato project land TASK_ID [--push] [--force-review]` | Land a verified standalone product on local `main` and optionally push it to `origin` |
 | `ato project recheck TASK_ID [--checks-only]` | Re-run frozen host checks (and reviewer unless `--checks-only`) |
 | `ato project cleanup PARENT_ID [--confirm]` | Preview parent-owned worktrees, or archive and remove eligible worktrees after confirmation |
 | `ato project cleanup TASK_ID --confirm` | Retain the standalone task product and remove its worktree |
@@ -186,8 +186,20 @@ or `POST /api/v1/tasks/{task_id}/land` with an idempotency key and optional
 boolean `push`. It requires `maintain` and the task's repository and node grant.
 The controller queues the command for the execution node and binds it to the verified run.
 
-Status and trace report the verified product, source run and task branch receipt. See
-[host Git finalization](zh/host-git-finalization.md).
+For a blocked or stopped standalone task, `ato project land TASK_ID --force-review`
+confirms operator review of the retained product. The execution host requires the
+worktree to match that product and verifies the passing command receipts for its
+run and frozen base before landing. Foreground-closed tasks are ineligible.
+The cluster CLI accepts the same flag and the REST field is `force_review`
+(boolean, default `false`). The PostgreSQL controller binds this override to an
+idle, verified run with no reserved execution or pending command. The execution
+node still verifies the retained product and passing command receipts.
+
+Cluster status reports the published commit in `product.commit`. When available,
+`host_finalization` identifies the task branch and commit. A push receipt adds
+`target_ref`, `target_commit`, and `push_state`. For a worker-blocked run,
+`worker_blocker` and `next_step` carry the latest available worker guidance.
+See [host Git finalization](zh/host-git-finalization.md).
 
 Omit legacy timeout metadata on new runs. Inspect historical values in `ato status TASK_ID --check-history`. [Observer execution policy](observer-execution-policy.md)
 

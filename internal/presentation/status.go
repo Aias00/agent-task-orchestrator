@@ -2,10 +2,22 @@ package presentation
 
 import (
 	"encoding/json"
+	"regexp"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/credential"
+	"github.com/Aias00/agent-task-orchestrator/internal/parentactivity"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
+
+var privateStatusText = regexp.MustCompile(`://[^/\s]+@|-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----`)
+
+// PublicStatusText screens free text from retained status records. Callers
+// also check the credentials configured on their host or controller.
+func PublicStatusText(s string) bool {
+	return s != "" && !credential.Contains(s) && !privateStatusText.MatchString(s)
+}
 
 // Status projects an authorized StatusView into the shared CLI/REST/MCP document.
 func (p *Projector) Status(view ports.StatusView) map[string]any {
@@ -175,6 +187,17 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 		doc["watchdog"] = watchdogDelivery(watched.Watchdog, view.Intervention)
 	}
 	mergeLegacyDocument(doc, view.Document)
+	// Older nodes recorded the published commit only in host_finalization.
+	if raw, ok := doc["product"].(json.RawMessage); ok {
+		host, _ := doc["host_finalization"].(json.RawMessage)
+		id, commit := stringField(raw, "product_id"), stringField(host, "commit")
+		if stringField(raw, "commit") == "" && id != "" && id == stringField(host, "product_id") &&
+			stringField(host, "state") == "completed" && contract.ValidOID(ports.GitOID(commit)) {
+			product := publicObject(raw)
+			product["commit"], _ = json.Marshal(commit)
+			doc["product"] = product
+		}
+	}
 	if receipt := WorkerBlocker(view); receipt != nil {
 		doc["worker_blocker"] = receipt
 	}
@@ -358,7 +381,20 @@ func publicStage(view ports.StatusView) map[string]json.RawMessage {
 	}
 	fields := publicObject(view.Run.Stage)
 	if fields == nil {
-		return nil
+		// Older writers can leave the run stage unbound. A current watchdog
+		// sample can still identify the stage for a witnessed node run.
+		if view.Execution.Source != "node_read" || view.Run.State != ports.RunRunning || view.Execution.Activity != ports.ObservationWitnessed {
+			return nil
+		}
+		watchdog := publicObject(publicObject(view.Document)["watchdog"])
+		observation := publicObject(watchdog["observation"])
+		sample := publicObject(observation["last_sample"])
+		if stringValue(watchdog["state"]) != "observing" || string(observation["current"]) != "true" ||
+			string(sample["execution_verified"]) != "true" || stringValue(sample["run_id"]) != string(view.Run.Binding.RunID) ||
+			parentactivity.Stage(stringValue(sample["stage"])) == "" {
+			return nil
+		}
+		return map[string]json.RawMessage{"stage_id": sample["stage"]}
 	}
 	out := make(map[string]json.RawMessage)
 	for _, key := range []string{"stage_id", "category", "state", "turn", "attempts", "max_attempts",

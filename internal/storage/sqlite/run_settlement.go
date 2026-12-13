@@ -160,6 +160,16 @@ func (s *Local) settleRun(ctx context.Context, tx *sql.Tx, o ports.RunOutcome, r
 	if o.Product != nil {
 		product = string(o.Product.Document)
 	}
+	var stage record.Object
+	if json.Unmarshal(o.Stage, &stage) == nil && stage != nil {
+		if e = stage.Set("run_id", o.Run.RunID); e != nil {
+			return r, e
+		}
+		o.Stage, e = json.Marshal(stage)
+		if e != nil {
+			return r, e
+		}
+	}
 	now := record.Now()
 	if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE tasks SET status=?,reason=?,next_step=?,stage_json=?,product_json=?,revision=revision+1,updated_at=?
 		WHERE id=? AND active_run_id=? AND revision=? AND stop_requested=0`, o.State, o.Reason, o.NextStep, record.Value(o.Stage), product, now, o.Run.Task.ID, o.Run.RunID, t.Revision); e != nil {
@@ -235,5 +245,48 @@ func (s *Local) SettleRun(ctx context.Context, o ports.RunOutcome) (out ports.Ru
 	if err != nil {
 		return ports.RunRecord{}, err
 	}
+	return
+}
+
+// RequireLandingChecks uses the same bound check batch as verified completion.
+// The task can be stopped after its run settled with a review blocker.
+func (s *Local) RequireLandingChecks(ctx context.Context, expected ports.TaskRecord) error {
+	return s.read(ctx, func(tx *sql.Tx) error {
+		t, err := s.task(ctx, tx, expected.Summary.Task.ID)
+		if err != nil {
+			return err
+		}
+		if t.Revision != expected.Revision || t.Product == nil || expected.Product == nil ||
+			t.Product.ID != expected.Product.ID || t.Product.Run.RunID != expected.Product.Run.RunID {
+			return record.Error(ports.ErrBindingChanged)
+		}
+		if err := s.idle(ctx, tx, t); err != nil {
+			return err
+		}
+		// A later run can stop without checking a new product. Use the latest
+		// host check batch, even when the product survived that later run.
+		var verified bool
+		if err := tx.QueryRowContext(ctx, `SELECT coalesce((SELECT kind='checks_finished' AND run_id=?
+			FROM events WHERE task_id=? AND (kind='checks_finished' OR
+			(kind='verification_dispatch_open' AND json_extract(detail_json,'$.source')='checks'))
+			ORDER BY id DESC LIMIT 1),0)`, t.Product.Run.RunID, t.Summary.Task.ID).Scan(&verified); err != nil {
+			return err
+		}
+		if !verified {
+			return record.Error(ports.ErrChecksRequired)
+		}
+		return s.requireCompletionChecks(ctx, tx, t, t.Product.Run, t.Product, true)
+	})
+}
+
+// WorkerNextStep reads the worker guidance written by settlement for this run.
+func (s *Local) WorkerNextStep(ctx context.Context, task ports.TaskID, run ports.RunID) (next string, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `SELECT coalesce((SELECT t.next_step FROM tasks t
+			JOIN runs r ON r.task_id=t.id AND r.id=t.active_run_id
+			WHERE t.id=? AND r.id=? AND t.status='blocked' AND t.reason='WORKER_BLOCKED'
+			AND r.phase='settled' AND r.outcome=t.status AND r.error_code=t.reason
+			AND length(t.next_step)<=2000),'')`, task, run).Scan(&next)
+	})
 	return
 }

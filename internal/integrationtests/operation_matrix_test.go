@@ -565,7 +565,7 @@ func TestOperationMatrixClusterAuthority(t *testing.T) {
 		scope     ports.Scope
 		body      string
 	}{
-		{ports.OpLand, "land", ports.ScopeMaintain, `{"push":true}`},
+		{ports.OpLand, "land", ports.ScopeMaintain, `{"push":true,"force_review":true}`},
 		{ports.OpRecheck, "recheck", ports.ScopeMaintain, `{"checks_only":true}`},
 		{ports.OpCleanup, "cleanup", ports.ScopeMaintain, `{"confirm":true}`},
 		{ports.OpAsk, "ask", ports.ScopeControl, `{"kind":"confirm","question":"Proceed?"}`},

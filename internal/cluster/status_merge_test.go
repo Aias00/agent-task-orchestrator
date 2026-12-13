@@ -308,3 +308,106 @@ func TestStatusMergesOnlyBoundWorkerBlocker(t *testing.T) {
 		t.Fatal("the latest read reused an absent receipt")
 	}
 }
+
+func TestClusterStatusLandingAndWorkerProgress(t *testing.T) {
+	commit := strings.Repeat("a", 40)
+	target := strings.Repeat("b", 40)
+	for _, tc := range []struct {
+		state                         ports.TaskState
+		runState                      ports.RunState
+		stage, phase, execution, next string
+	}{
+		{"completed", ports.RunSettled, "host_finalization", "completed", "idle", ""},
+		{"running", ports.RunRunning, "verify", "host_checks", "active", ""},
+		{"blocked", ports.RunSettled, "implement", "blocked", "idle", "Supply the missing fixture."},
+	} {
+		t.Run(string(tc.state), func(t *testing.T) {
+			var observed ports.StatusView
+			s, task, run, caller := standaloneEvidenceService(t, tc.state, standaloneEvidenceRPC{
+				read: func(ports.NodeEvidenceRequest) ports.NodeEvidence { return ports.NodeEvidence{Status: &observed} },
+			})
+			const private = "syntheticControllerNodeKey43"
+			s.ProtectedValues = []string{private}
+			activity := ports.ObservationUnknown
+			if tc.runState == ports.RunRunning {
+				activity = ports.ObservationWitnessed
+			}
+			stage, err := json.Marshal(map[string]any{"run_id": run, "stage_id": tc.stage, "turn": 2})
+			if err != nil {
+				t.Fatal(err)
+			}
+			observed = ports.StatusView{Task: ports.TaskSummary{Task: task, State: tc.state},
+				Run:       &ports.RunRecord{Binding: ports.RunBinding{RunID: run, Task: task}, State: tc.runState, Stage: stage},
+				Execution: ports.ExecutionView{Current: true, Activity: activity, Explanation: ports.Explanation{State: tc.execution}}}
+			fields := map[string]any{"next_step": tc.next}
+			if tc.state == "completed" {
+				fields["product"] = map[string]any{"product_id": "checked", "commit": nil, "credentials": private}
+				fields["host_finalization"] = map[string]any{"product_id": "checked", "state": "completed", "commit": commit, "branch": "ato/task", "push": "pushed", "target_ref": "refs/heads/main", "target_commit": target, "external_token": private}
+			}
+			read := func() map[string]any {
+				t.Helper()
+				var err error
+				observed.Document, err = json.Marshal(fields)
+				if err != nil {
+					t.Fatal(err)
+				}
+				view, err := s.Status(t.Context(), caller, ports.StatusRequest{Target: ports.TaskTarget{TaskID: task.ID}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, err := json.Marshal(presentation.New().Status(view))
+				if err != nil || strings.Contains(string(data), private) || strings.Contains(string(data), "glpat-") {
+					t.Fatal("unsafe cluster status", err)
+				}
+				var result map[string]any
+				if err := json.Unmarshal(data, &result); err != nil {
+					t.Fatal(err)
+				}
+				return result
+			}
+			result := read()
+			for _, key := range []string{"progress", "explanation"} {
+				if result[key].(map[string]any)["phase"] != tc.phase {
+					t.Fatalf("wrong %s: %+v", key, result[key])
+				}
+			}
+			if result["stage"].(map[string]any)["turn"] != float64(2) {
+				t.Fatalf("lost stage: %+v", result["stage"])
+			}
+			switch tc.state {
+			case "running":
+				observed.Run.Stage = nil
+				sample := map[string]any{"stage": "verify", "run_id": run, "execution_verified": true}
+				fields["watchdog"] = map[string]any{"state": "observing", "observation": map[string]any{"current": true, "last_sample": sample}}
+				if read()["progress"].(map[string]any)["phase"] != "host_checks" {
+					t.Fatal("lost the verified watchdog stage")
+				}
+				sample["run_id"] = "stale"
+				if read()["stage"] != nil {
+					t.Fatal("used another run's watchdog stage")
+				}
+			case "blocked":
+				if result["next_step"] != tc.next {
+					t.Fatal("lost worker guidance")
+				}
+				for _, sensitive := range []string{private, "glpat-" + strings.Repeat("x", 20), "https://user:example@fixture.invalid"} {
+					fields["next_step"] = "Inspect " + sensitive
+					if read()["next_step"] != nil {
+						t.Fatal("exposed private guidance")
+					}
+				}
+			case "completed":
+				host := result["host_finalization"].(map[string]any)
+				if host["commit"] != commit || host["branch"] != "ato/task" || host["target_ref"] != "refs/heads/main" || host["target_commit"] != target || host["push_state"] != "pushed" ||
+					result["product"].(map[string]any)["commit"] != commit {
+					t.Fatal("lost published product or target", result)
+				}
+			}
+			observed.Run.Binding.RunID = "stale"
+			result = read()
+			if result["stage"] != nil || result["product"] != nil || result["next_step"] != nil || result["host_finalization"] != nil {
+				t.Fatal("mixed in another run's status")
+			}
+		})
+	}
+}

@@ -536,7 +536,45 @@ func TestStandaloneRESTCleanupWithRealWorktree(t *testing.T) {
 }
 
 func TestLandOnBoundExecutionNode(t *testing.T) {
+	t.Run("completed", func(t *testing.T) { testLandOnNode(t, false) })
+	t.Run("force review", func(t *testing.T) { testLandOnNode(t, true) })
+}
+
+func TestClusterStatusSettledWorkerEvidence(t *testing.T) {
+	f := newLocal(t)
+	row := f.seed(t, taskOne, runOne, f.repo)
+	run := f.claim(t, taskOne, runOne)
+	current, err := f.store.Task(f.ctx, taskOne)
+	must(t, err)
+	reason := ports.ErrorCode("WORKER_BLOCKED")
+	next := "Supply the missing fixture."
+	_, err = f.store.SettleRun(f.ctx, ports.RunOutcome{Run: run, ExpectedRevision: current.Revision,
+		State: "blocked", Reason: &reason, NextStep: &next, Stage: []byte(`{"stage_id":"implement","turn":3}`)})
+	must(t, err)
+	node := ports.NodeBinding{Cluster: "fixture", Node: "edge", Instance: "test-instance"}
+	binding := row.Summary.Task
+	binding.Node = &node
+	h := host.RuntimeHost{App: f.app, Queries: f.queries, Node: &node}
+	query := ports.NodeEvidenceRequest{TaskID: taskOne, Operation: ports.OpStatus,
+		Status: &ports.StatusRequest{Target: ports.TaskTarget{TaskID: taskOne}}}
+	read, err := h.ReadEvidence(f.ctx, binding, query)
+	must(t, err)
+	if read.Status == nil || read.Status.Run == nil || read.Status.Run.Binding.Attempt != 3 ||
+		read.Status.Execution.Explanation.State != "idle" {
+		t.Fatal("settled node evidence lost the worker attempt or execution state")
+	}
+	fields := decode[map[string]any](t, read.Status.Document)
+	if fields["next_step"] != next {
+		t.Fatalf("lost settled worker guidance: %v", fields["next_step"])
+	}
+}
+
+func testLandOnNode(t *testing.T, forceReview bool) {
 	f := newMaintenanceNode(t)
+	if forceReview {
+		f.spec.Document = json.RawMessage(`{"worker_contract":{"acceptance":[{"id":"node","kind":"command","checks":[["grep","-qx","node product","verified"]]}]}}`)
+		f.spec.Digest = contract.SHA256(f.spec.Document)
+	}
 	clusterTask := f.task()
 	binding := clusterTask.Task
 	git := fixtureGit(t, f.localFixture)
@@ -549,16 +587,20 @@ func TestLandOnBoundExecutionNode(t *testing.T) {
 	_, err = f.store.CreateTask(f.ctx, ports.TaskCreation{Task: ports.TaskRecord{Summary: ports.TaskSummary{Task: binding}, Worktree: &wt, Spec: f.spec, Origin: ports.SubmissionOrigin{Kind: "cluster"}}, Run: &ports.RunPreparation{Task: binding, RunID: runOne, Kind: ports.RunInitial, Frozen: f.spec}})
 	must(t, err)
 	must(t, os.WriteFile(filepath.Join(wt.Path, "verified"), []byte("node product"), 0600))
-	product, err := f.app.Products.Snapshot(f.ctx, wt)
-	must(t, err)
-	raw, err := json.Marshal(map[string]any{"product_id": product.ID, "base": f.spec.Base, "run_id": runOne})
-	must(t, err)
-	fixtureSQL(t, f.localFixture, "UPDATE tasks SET status='completed', product_json=? WHERE id=?", string(raw), binding.ID)
-	fixtureSQL(t, f.localFixture, "UPDATE runs SET phase='settled', outcome='completed',settled_at=created_at WHERE id=?", runOne)
+	if forceReview {
+		settleCheckedLanding(t, f.localFixture, f.app.Products, wt)
+	} else {
+		product, err := f.app.Products.Snapshot(f.ctx, wt)
+		must(t, err)
+		raw, err := json.Marshal(map[string]any{"product_id": product.ID, "base": f.spec.Base, "run_id": runOne})
+		must(t, err)
+		fixtureSQL(t, f.localFixture, "UPDATE tasks SET status='completed', product_json=? WHERE id=?", string(raw), binding.ID)
+		fixtureSQL(t, f.localFixture, "UPDATE runs SET phase='settled', outcome='completed',settled_at=created_at WHERE id=?", runOne)
+	}
 	f.app.Locks = platform.Locks{}
 	id, err := contract.NewID("command")
 	must(t, err)
-	payload, err := json.Marshal(map[string]any{"push": true, "_instance_id": clusterTask.Placement.Node.Instance, "_run_id": runOne})
+	payload, err := json.Marshal(map[string]any{"push": true, "force_review": forceReview, "_instance_id": clusterTask.Placement.Node.Instance, "_run_id": runOne})
 	must(t, err)
 	digest, err := contract.ClusterCommandDigest(binding.ID, string(ports.CommandLand), clusterTask.Version, payload)
 	must(t, err)

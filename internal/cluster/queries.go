@@ -98,8 +98,8 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		out.Execution.CheckProgress = nil
 		out.Execution.Verification = record.Get[*ports.VerificationLedger](document, "verification_ledger")
 		out.Execution.HostCheck = record.Get[*ports.HostCheckProgress](document, "host_check_handoff")
-		if out.Task.Blocker == nil && t.Status == "blocked" && record.Get[ports.ErrorCode](document, "reason") == ports.ErrHostCheckHandoffPending {
-			reason := ports.ErrHostCheckHandoffPending
+		if reason := record.Get[ports.ErrorCode](document, "reason"); out.Task.Blocker == nil && t.Status == "blocked" &&
+			(reason == ports.ErrHostCheckHandoffPending || reason == "WORKER_BLOCKED") {
 			out.Task.Blocker = &reason
 		}
 		out.Quota = nil
@@ -116,11 +116,11 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 			out.SurfaceRun = run
 		}
 		out.Criteria = unavailableCriteria(t.Spec, "source_unavailable")
-		if t.Placement.Node.Instance != "" && (run != nil || q.CheckHistory) {
+		if s.NodesRPC != nil && t.Placement.Node.Instance != "" && (run != nil || q.CheckHistory) {
 			backend := RemoteBackend{Timeout: s.RPCTimeout}
 			call, cancel, callErr := backend.callContext(ctx, ports.ChildExecution{})
 			if callErr != nil {
-				protectStatusWorkerBlocker(&out, s.protectedValues())
+				protectStatusDocument(&out, s.protectedValues())
 				return out, nil
 			}
 			request := bindEvidence(ports.NodeEvidenceRequest{TaskID: b.ID, Operation: ports.OpStatus, Status: &q})
@@ -136,7 +136,7 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 				if run != nil && r.Status.Task.State == t.Status {
 					filterRunEnvironment(&r, t.Placement.Node, t.Placement.LocalTaskID, nil, run)
 					s.mergeNodeStatus(&out, r.Status, t.Placement.LocalTaskID, *run, nil)
-					if q.Surface && out.Execution.Source == "node_read" {
+					if out.Execution.Source == "node_read" {
 						out.Execution.Explanation.State = r.Status.Execution.Explanation.State
 						out.Execution.Activity = r.Status.Execution.Activity
 						out.Execution.Current = r.Status.Execution.Current
@@ -148,7 +148,7 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 			}
 		}
 		s.acceptanceSources(ctx, c, &out, t.Spec, t.Placement.LocalTaskID)
-		protectStatusWorkerBlocker(&out, s.protectedValues())
+		protectStatusDocument(&out, s.protectedValues())
 		return out, nil
 	}
 	if ch != nil {
@@ -166,7 +166,7 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 			d.Spec.Digest = p.Definition.Digest
 			s.acceptanceSources(ctx, c, &out, d.Spec, ch.Task.ID)
 		}
-		protectStatusWorkerBlocker(&out, s.protectedValues())
+		protectStatusDocument(&out, s.protectedValues())
 		if q.Surface {
 			ch.Observation = &out
 			return presentation.MemberSurfaceView(*p, *ch), nil
@@ -284,7 +284,7 @@ func (s Service) observeParentMembers(ctx context.Context, c ports.Caller, p *po
 	protect := func(ch *ports.ChildSnapshot) {
 		if ch.Observation != nil {
 			status := *ch.Observation
-			protectStatusWorkerBlocker(&status, protected)
+			protectStatusDocument(&status, protected)
 			ch.Observation = &status
 		}
 	}
@@ -314,7 +314,7 @@ func (s Service) memberObservation(ctx context.Context, p ports.ParentSnapshot, 
 			r.Status.Task.Task.Kind == ch.Task.Kind && r.Status.Task.Task.ChildName == ch.Task.ChildName {
 			out.RequirementProduct = r.Status.RequirementProduct
 		}
-		if q.Surface && out.Execution.Source == "node_read" {
+		if out.Execution.Source == "node_read" && (q.Surface || out.Task.State == r.Status.Task.State || out.Task.State == "passed" && r.Status.Task.State == "completed") {
 			out.Execution.Explanation.State = r.Status.Execution.Explanation.State
 			out.Execution.Activity = r.Status.Execution.Activity
 			out.Execution.Current = r.Status.Execution.Current

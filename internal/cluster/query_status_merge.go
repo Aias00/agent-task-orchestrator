@@ -109,11 +109,12 @@ func (s Service) mergeNodeStatus(out, observed *ports.StatusView, local ports.Ta
 	if fields == nil {
 		fields = make(record.Object)
 	}
+	// A matched read replaces optional product and blocker evidence as a unit.
+	for _, key := range []string{"worker_blocker", "host_finalization", "next_step", "product"} {
+		delete(fields, key)
+	}
 	for _, key := range []string{"runtime_evidence", "run_history", "execution_uncertainty", "repeated_worker_timeout", "product", "watchdog",
-		"reviewer_configured", "review", "review_panel", "stop_requested", "legacy_advisory_completion", "worker_blocker"} {
-		if key == "worker_blocker" {
-			delete(fields, key)
-		}
+		"host_finalization", "next_step", "reviewer_configured", "review", "review_panel", "stop_requested", "legacy_advisory_completion", "worker_blocker"} {
 		if raw := observedDocument[key]; len(raw) != 0 {
 			fields[key] = publicDocument(raw)
 		}

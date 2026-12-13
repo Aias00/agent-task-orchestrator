@@ -102,9 +102,19 @@ type ResolveRequest struct {
 }
 
 type LandRequest struct {
-	TaskID TaskID
-	Push   bool
-	Key    *RequestKey
+	TaskID      TaskID
+	Push        bool
+	ForceReview bool
+	Key         *RequestKey
+}
+
+// Arguments keeps the original idempotency digest for ordinary land requests.
+func (r LandRequest) Arguments() map[string]any {
+	args := map[string]any{"push": r.Push}
+	if r.ForceReview {
+		args["force_review"] = true
+	}
+	return args
 }
 
 type RecheckRequest struct {

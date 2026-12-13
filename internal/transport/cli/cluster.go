@@ -111,6 +111,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		fs.BoolFunc(strings.ReplaceAll(name, "_", "-"), "", func(v string) error { args[name] = v == "true"; return nil })
 	}
 	if op == ports.OpLand {
+		fs.BoolFunc("force-review", "Land a stopped or blocked product with passing command checks", func(v string) error { force, err := strconv.ParseBool(v); args["force_review"] = force; return err })
 		fs.BoolFunc("push", "Push the landed branch to origin", func(v string) error { push, err := strconv.ParseBool(v); args["push"] = push; return err })
 	}
 	if fs.Parse(argv[1:]) != nil || fs.NArg() != 0 || *config == "" ||

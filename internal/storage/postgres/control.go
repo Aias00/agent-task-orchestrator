@@ -20,8 +20,9 @@ import (
 func (s *Store) AdmitLand(ctx context.Context, binding ports.TaskBinding, intent ports.RequestIntent) (ports.AdmissionReceipt, error) {
 	var out ports.AdmissionReceipt
 	var args struct {
-		Task ports.TaskID `json:"task_id"`
-		Push bool         `json:"push"`
+		Task        ports.TaskID `json:"task_id"`
+		Push        bool         `json:"push"`
+		ForceReview bool         `json:"force_review"`
 	}
 	if intent.Operation != ports.OpLand || intent.TaskID == nil || *intent.TaskID != binding.ID ||
 		json.Unmarshal(intent.Arguments, &args) != nil || args.Task != binding.ID {
@@ -47,8 +48,11 @@ func (s *Store) AdmitLand(ctx context.Context, binding ports.TaskBinding, intent
 			return record.Error(ports.ErrBindingChanged)
 		}
 		var snapshot observed
-		if t.Desired == "stop" || t.Status != "completed" || t.Placement.Reserved ||
-			json.Unmarshal(t.snapshot, &snapshot) != nil || snapshot.Status != "completed" || snapshot.Execution.Stop ||
+		if json.Unmarshal(t.snapshot, &snapshot) != nil {
+			return record.Error(ports.ErrChecksRequired)
+		}
+		override := args.ForceReview && (t.Status == "blocked" || t.Status == "stopped") && snapshot.Status == t.Status
+		if (!override && (t.Desired == "stop" || t.Status != "completed" || snapshot.Status != "completed" || snapshot.Execution.Stop)) || t.Placement.Reserved ||
 			snapshot.Execution.State != "idle" || !snapshot.Execution.Verified || snapshot.Execution.Run == nil {
 			return record.Error(ports.ErrChecksRequired)
 		}
@@ -59,7 +63,9 @@ func (s *Store) AdmitLand(ctx context.Context, binding ports.TaskBinding, intent
 		if p != nil {
 			return record.Error(ports.ErrBusy)
 		}
-		payload, err := s.canonical(map[string]any{"push": args.Push, "_instance_id": t.Placement.Node.Instance, "_run_id": *snapshot.Execution.Run})
+		payloadArgs := (ports.LandRequest{Push: args.Push, ForceReview: args.ForceReview}).Arguments()
+		payloadArgs["_instance_id"], payloadArgs["_run_id"] = t.Placement.Node.Instance, *snapshot.Execution.Run
+		payload, err := s.canonical(payloadArgs)
 		if err != nil {
 			return err
 		}

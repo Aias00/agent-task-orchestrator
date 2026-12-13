@@ -117,9 +117,15 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 				view.Execution.InputCoverage.At = run.FinishedAt
 			}
 		}
+		attempt := run.Binding.Attempt
 		if handoff != nil {
+			attempt = handoff.Binding.Attempt
+		} else if run.State == ports.RunSettled {
+			attempt = max(attempt, parentactivity.ReadStage(run.Stage, run.Binding.RunID).Attempt)
+		}
+		if attempt != run.Binding.Attempt {
 			bound := *run
-			bound.Binding.Attempt = handoff.Binding.Attempt
+			bound.Binding.Attempt = attempt
 			view.Run = &bound
 		}
 	} else {
@@ -215,6 +221,15 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 				return ports.StatusView{}, err
 			}
 			document["worker_blocker"] = json.RawMessage(raw)
+		}
+	}
+	if run != nil && run.State == ports.RunSettled && row.Summary.State == "blocked" && row.Summary.Blocker != nil && *row.Summary.Blocker == "WORKER_BLOCKED" {
+		next, err := q.Store.WorkerNextStep(ctx, id, run.Binding.RunID)
+		if err != nil {
+			return ports.StatusView{}, err
+		}
+		if presentation.PublicStatusText(next) && !q.RejectWorkerBlockerDetails([]byte(next)) {
+			document["next_step"] = next
 		}
 	}
 	if row.Summary.Task.Kind == ports.StandaloneTask && row.Summary.State == "completed" &&
@@ -340,7 +355,7 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 	document["reviewer_configured"] = row.Reviewer != nil
 	pushEnabled := row.Spec.PushEnabled()
 	document["push_on_completion"] = pushEnabled
-	if h := row.HostGit; pushEnabled && h != nil {
+	if h := row.HostGit; h != nil {
 		state, push := "pending", "pending"
 		switch h.State {
 		case ports.EffectApplied:
@@ -352,17 +367,20 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 			}
 		}
 		finalization := map[string]any{
-			"state": state, "push": push, "error_code": h.Reason, "run_id": h.Candidate.Run.RunID,
+			"state": state, "error_code": h.Reason, "run_id": h.Candidate.Run.RunID,
 			"product_id": h.Candidate.Product.ID, "commit": h.RefHead, "candidate_commit": h.Candidate.Commit,
 			"branch": strings.TrimPrefix(h.Candidate.Ref, "refs/heads/"),
 		}
-		if q.Git != nil && h.Candidate.Commit != "" {
+		if pushEnabled {
+			finalization["push"], finalization["push_state"] = push, push
+		}
+		if pushEnabled && q.Git != nil && h.Candidate.Commit != "" {
 			receipt, err := q.Git.PushReceipt(h.Candidate)
 			if err != nil {
 				return ports.StatusView{}, err
 			}
 			if receipt != nil {
-				finalization["push"] = receipt.Push
+				finalization["push"], finalization["push_state"] = receipt.Push, receipt.Push
 				finalization["target_ref"], finalization["target_commit"] = receipt.Target, receipt.Head
 			}
 		}
@@ -371,8 +389,14 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 	document["commit_on_completion"] = row.Spec.Contract.CommitOnCompletion
 	if row.Product != nil && row.Product.Run.Task.ID == id &&
 		record.Equal(row.Product.Run.Task.Generation, row.Summary.Task.Generation) {
+		commit := row.Product.Commit
+		if h := row.HostGit; h != nil && h.Candidate.Product.ID == row.Product.ID && h.State == ports.EffectApplied && h.RefHead != nil {
+			commit = h.RefHead
+		} else if commit == nil {
+			commit = row.Product.RetainedCommit
+		}
 		product := map[string]any{"product_id": row.Product.ID, "run_id": row.Product.Run.RunID,
-			"commit": row.Product.Commit, "tree": row.Product.Tree, "checks_sha256": row.Product.ChecksSHA256}
+			"commit": commit, "tree": row.Product.Tree, "checks_sha256": row.Product.ChecksSHA256}
 		if row.Product.InputRevision != nil && *row.Product.InputRevision >= 0 &&
 			row.Product.InputSHA256 != nil && contract.ValidSHA(*row.Product.InputSHA256) {
 			product["task_input"] = map[string]any{"revision": *row.Product.InputRevision, "sha256": *row.Product.InputSHA256}

@@ -109,14 +109,15 @@ func pushLanding(ctx context.Context, repo ports.Repository, receipt ports.Landi
 	return nil
 }
 
-// LandCompleted uses the durable cleanup or publication witness when the
+// LandProduct uses the durable cleanup or publication witness when the
 // worktree has been retired. A present worktree must still match its product.
-func (r *Repository) LandCompleted(ctx context.Context, row ports.TaskRecord, push bool, check func(context.Context) error) (ports.LandingReceipt, error) {
+func (r *Repository) LandProduct(ctx context.Context, row ports.TaskRecord, q ports.LandRequest, check func(context.Context) error) (ports.LandingReceipt, error) {
 	var empty ports.LandingReceipt
 	task := row.Summary.Task
 	p := row.Product
-	if task.Kind != ports.StandaloneTask || row.Summary.State != "completed" || row.Stop || row.LegacyAdvisoryCompletion || p == nil || p.Base != row.Spec.Base || p.Run.Task.ID != task.ID || p.Run.RunID == "" || check == nil {
-		return empty, failure(ports.ErrChecksRequired, "a completed verified standalone product is required")
+	override := q.ForceReview && (row.Summary.State == "stopped" || row.Summary.State == "blocked") && row.WorktreeState == "present"
+	if task.Kind != ports.StandaloneTask || (!override && (row.Summary.State != "completed" || row.Stop || row.Summary.Blocker != nil)) || row.Summary.ForegroundClosure != nil || row.LegacyAdvisoryCompletion || p == nil || p.Base != row.Spec.Base || p.Run.Task.ID != task.ID || p.Run.RunID == "" || check == nil {
+		return empty, failure(ports.ErrChecksRequired, "a verified standalone product is required")
 	}
 	if err := r.VerifyRepository(ctx, task.Repository); err != nil {
 		return empty, err
@@ -128,21 +129,43 @@ func (r *Repository) LandCompleted(ctx context.Context, row ports.TaskRecord, pu
 			return empty, failure(ports.ErrBindingChanged, "worktree is unavailable")
 		}
 		wt.Path = row.Worktree.Path
-		if _, err := r.Verify(ctx, wt); err != nil {
-			return empty, err
-		}
-		retained, err := r.RetainWorkflowProduct(ctx, wt, *p, nil, false)
+		verified, err := r.Verify(ctx, wt)
 		if err != nil {
 			return empty, err
 		}
-		c.Commit = *retained.Commit
-		c.Ref = workflowProductRef(taskID(task), p.ID)
+		if override && row.Spec.Contract.CommitOnCompletion && verified.Head != nil && *verified.Head == p.Base {
+			// Review stopped before automatic publication. Prepare the checked
+			// raw tree and pin it without moving the task's checkout.
+			c, err = r.PrepareCommit(ctx, verified, c)
+			if err != nil {
+				return empty, err
+			}
+			c.Ref = workflowProductRef(taskID(task), p.ID)
+			exists, err := workflowRefMatches(ctx, wt.Path, c.Ref, c.Commit)
+			if err != nil {
+				return empty, err
+			}
+			if !exists {
+				if _, err := git(ctx, wt.Path, nil, nil, "update-ref", "--no-deref", c.Ref, string(c.Commit), strings.Repeat("0", len(c.Commit))); err != nil {
+					return empty, err
+				}
+			}
+		} else {
+			retained, err := r.RetainWorkflowProduct(ctx, verified, *p, nil, false)
+			if err != nil {
+				return empty, err
+			}
+			c.Commit = *retained.Commit
+			c.Ref = workflowProductRef(taskID(task), p.ID)
+		}
 	} else if row.WorktreeState == "removed" && p.RetainedCommit != nil {
 		c.Commit = *p.RetainedCommit
 	} else {
 		return empty, failure(ports.ErrInvalidEvidence, "verified product is unavailable")
 	}
-	if row.Spec.Contract.CommitOnCompletion && (row.HostGit == nil || row.HostGit.State != ports.EffectApplied || row.HostGit.RefHead == nil || *row.HostGit.RefHead != c.Commit) {
+	published := row.HostGit != nil && row.HostGit.State == ports.EffectApplied
+	if row.Spec.Contract.CommitOnCompletion && (!override || published) &&
+		(!published || row.HostGit.RefHead == nil || *row.HostGit.RefHead != c.Commit) {
 		return empty, failure(ports.ErrHostGitConflict, "published task commit differs from the product")
 	}
 	if err := r.VerifyCommit(ctx, task.Repository, c.Commit); err != nil {
@@ -171,5 +194,5 @@ func (r *Repository) LandCompleted(ctx context.Context, row ports.TaskRecord, pu
 	if err := check(ctx); err != nil {
 		return empty, err
 	}
-	return r.landingReceipt(ctx, wt, c, true, push)
+	return r.landingReceipt(ctx, wt, c, true, q.Push)
 }

@@ -299,3 +299,100 @@ func TestLandCompletedStandaloneCLI(t *testing.T) {
 		t.Fatal("landed product differs from remote main")
 	}
 }
+
+// Exercise the host check writer and settlement before the operator lands the product.
+func settleCheckedLanding(t *testing.T, f *localFixture, products ports.Products, wt ports.Worktree) ports.Product {
+	t.Helper()
+	run := f.claim(t, wt.Task.ID, runOne)
+	run.Attempt = 1
+	inputs, err := f.store.FreezeInputs(f.ctx, run)
+	must(t, err)
+	product, err := products.Snapshot(f.ctx, wt)
+	must(t, err)
+	row, err := f.store.Task(f.ctx, wt.Task.ID)
+	must(t, err)
+	checks := verification.Checks{Tx: f.store, Tasks: f.store, Products: products, Exec: platform.Executor{}, Env: []string{"PATH=/usr/bin:/bin"}}
+	set, err := checks.RunChecks(f.ctx, ports.CheckRequest{Binding: run, Worktree: wt, Snapshot: &product.ID, Inputs: inputs, Criteria: row.Spec.Contract.Acceptance})
+	must(t, err)
+	if !set.Passed || len(set.Receipts) != 1 {
+		t.Fatalf("expected a passing host check: %+v", set)
+	}
+	product.ChecksSHA256, err = contract.ProductChecksDigest([]string{set.Receipts[0].Proof.ReceiptID})
+	must(t, err)
+	product.Run = run
+	product.Document, err = json.Marshal(map[string]any{"product_id": product.ID, "base": wt.Base, "run_id": run.RunID, "checks_sha256": product.ChecksSHA256})
+	must(t, err)
+	row, err = f.store.Task(f.ctx, wt.Task.ID)
+	must(t, err)
+	reason := ports.ErrorCode("REVIEW_CHANGES_REQUESTED")
+	_, err = f.store.SettleRun(f.ctx, ports.RunOutcome{Run: run, ExpectedRevision: row.Revision, State: "blocked", Reason: &reason, Product: &product})
+	must(t, err)
+	return product
+}
+
+func TestLandForceReviewCLI(t *testing.T) {
+	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
+		t.Skip("requires ATO_INTEGRATION_GIT=1")
+	}
+	for _, state := range []string{"blocked", "stopped"} {
+		t.Run(state, func(t *testing.T) {
+			f := newLocal(t)
+			git := fixtureGit(t, f)
+			git(f.root, "init", "-b", "main", "--template=", f.repo.Root)
+			git(f.repo.Root, "commit", "--allow-empty", "-m", "base")
+			base := ports.GitOID(git(f.repo.Root, "rev-parse", "main"))
+			commit := state == "stopped"
+			doc, err := json.Marshal(map[string]any{"schema_version": 1, "worker_contract": map[string]any{
+				"acceptance":           []ports.Criterion{{ID: "test", Kind: ports.CommandCriterion, Checks: [][]string{{"grep", "-qx", "checked content", "verified"}}}},
+				"commit_on_completion": commit,
+			}})
+			must(t, err)
+			spec := ports.FrozenSpec{Repo: f.repo, Base: base, Document: doc, Digest: contract.SHA256(doc)}
+			spec.Contract.CommitOnCompletion = commit
+			repo := &gitops.Repository{WorktreesDir: filepath.Join(f.root, "worktrees"), ArtifactsDir: filepath.Join(f.root, "artifacts"), FrozenSpec: func(context.Context, ports.TaskBinding) (ports.FrozenSpec, error) { return spec, nil }}
+			task := ports.TaskBinding{ID: taskOne, Kind: ports.StandaloneTask, Repository: f.repo}
+			wt, err := repo.Create(f.ctx, task, spec)
+			must(t, err)
+			_, err = f.store.CreateTask(f.ctx, ports.TaskCreation{Task: ports.TaskRecord{Summary: ports.TaskSummary{Task: task}, Spec: spec, Worktree: &wt}, Run: &ports.RunPreparation{Task: task, RunID: runOne, Kind: ports.RunInitial, Frozen: spec}})
+			must(t, err)
+			file := filepath.Join(wt.Path, "verified")
+			must(t, os.WriteFile(file, []byte("checked content"), 0600))
+			product := settleCheckedLanding(t, f, repo, wt)
+			if state == "stopped" {
+				stop := ports.StopRequest{TaskID: taskOne, ExpectedRun: &product.Run.RunID}
+				_, err = f.store.RequestStop(f.ctx, stop)
+				must(t, err)
+				must(t, f.store.SettleStop(f.ctx, stop, ports.ProcessExited))
+			}
+			f.app.Worktrees, f.app.Products, f.app.Locks = repo, repo, platform.Locks{}
+			land := func(want ports.ErrorCode, flags ...string) {
+				t.Helper()
+				var out bytes.Buffer
+				opts := cli.Options{Gateway: f.gw, Host: &host.Services{App: f.app}, Out: &out, Err: &out}
+				cli.Run(f.ctx, opts, append([]string{"project", "land", string(taskOne)}, flags...))
+				requireReply(t, decode[envelope.Result](t, out.Bytes()), want)
+				if want != "" && ports.GitOID(git(f.repo.Root, "rev-parse", "main")) != base {
+					t.Fatal("rejected landing advanced main")
+				}
+			}
+			land(ports.ErrChecksRequired)
+			fixtureSQL(t, f, "UPDATE tasks SET worktree_state='removed' WHERE id=?", taskOne)
+			land(ports.ErrChecksRequired, "--force-review")
+			fixtureSQL(t, f, "UPDATE tasks SET worktree_state='present' WHERE id=?", taskOne)
+			fixtureSQL(t, f, "UPDATE checks SET state='failed' WHERE run_id=?", runOne)
+			land(ports.ErrChecksRequired, "--force-review")
+			fixtureSQL(t, f, "UPDATE checks SET state='passed',attempt=2 WHERE run_id=?", runOne)
+			land(ports.ErrChecksRequired, "--force-review")
+			fixtureSQL(t, f, "UPDATE checks SET attempt=1,product_id=NULL WHERE run_id=?", runOne)
+			land(ports.ErrChecksRequired, "--force-review")
+			fixtureSQL(t, f, "UPDATE checks SET product_id=? WHERE run_id=?", product.ID, runOne)
+			must(t, os.WriteFile(file, []byte("unchecked drift"), 0600))
+			land(ports.ErrProductChanged, "--force-review")
+			must(t, os.WriteFile(file, []byte("checked content"), 0600))
+			land("", "--force-review")
+			if got := string(git(f.repo.Root, "show", "main:verified")); got != "checked content" {
+				t.Fatalf("unexpected landed content %q", got)
+			}
+		})
+	}
+}

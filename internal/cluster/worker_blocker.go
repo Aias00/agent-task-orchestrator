@@ -3,6 +3,7 @@ package cluster
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -36,10 +37,52 @@ func rejectWorkerBlockerDetails(raw ports.JSONDocument, protected []string) bool
 	})
 }
 
-func protectStatusWorkerBlocker(view *ports.StatusView, protected []string) {
+func protectStatusDocument(view *ports.StatusView, protected []string) {
 	var fields record.Object
-	if json.Unmarshal(view.Document, &fields) != nil || fields["worker_blocker"] == nil {
+	if json.Unmarshal(view.Document, &fields) != nil || fields == nil {
 		return
+	}
+	safe := func(s string) bool {
+		return presentation.PublicStatusText(s) && !slices.ContainsFunc(protected, func(v string) bool {
+			return v != "" && strings.Contains(s, v)
+		})
+	}
+	if next := record.Get[string](fields, "next_step"); view.Task.State != "blocked" || len(next) > 8192 || !safe(next) {
+		delete(fields, "next_step")
+	}
+	if host := record.Get[record.Object](fields, "host_finalization"); fields["host_finalization"] != nil {
+		public := record.Object{}
+		for _, key := range []string{"state", "run_id", "product_id", "commit", "candidate_commit", "error_code", "branch", "target_ref", "target_commit", "push", "push_state"} {
+			if value := record.Get[string](host, key); safe(value) {
+				public[key] = host[key]
+			}
+		}
+		delete(fields, "host_finalization")
+		if len(public) > 0 {
+			if public["push_state"] == nil && public["push"] != nil {
+				public["push_state"] = public["push"]
+			}
+			_ = fields.Set("host_finalization", public)
+		}
+	}
+	if fields["product"] != nil {
+		product := record.Get[record.Object](fields, "product")
+		public := record.Object{}
+		for _, key := range []string{"product_id", "run_id", "commit", "tree", "checks_sha256"} {
+			if raw := product[key]; string(raw) == "null" || safe(record.Get[string](product, key)) {
+				public[key] = raw
+			}
+		}
+		input := record.Get[record.Object](product, "task_input")
+		if revision := record.Get[*ports.Revision](input, "revision"); revision != nil && *revision >= 0 {
+			if digest := record.Get[ports.SHA256](input, "sha256"); contract.ValidSHA(digest) && safe(string(digest)) {
+				_ = public.Set("task_input", map[string]any{"revision": *revision, "sha256": digest})
+			}
+		}
+		delete(fields, "product")
+		if len(public) > 0 {
+			_ = fields.Set("product", public)
+		}
 	}
 	receipt := presentation.WorkerBlocker(*view)
 	delete(fields, "worker_blocker")

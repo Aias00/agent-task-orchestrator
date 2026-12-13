@@ -20,21 +20,29 @@ func (a *Local) Land(ctx context.Context, c ports.Caller, q ports.LandRequest) (
 	if other != nil {
 		return other.Land(ctx, c, q)
 	}
-	return maintenanceEffect(ctx, a, c, ports.OpLand, q.Key, t, map[string]any{"push": q.Push}, func(ctx context.Context) (ports.ControlReceipt, error) {
-		return a.LandStandalone(ctx, t, q.Push, nil)
+	return maintenanceEffect(ctx, a, c, ports.OpLand, q.Key, t, q.Arguments(), func(ctx context.Context) (ports.ControlReceipt, error) {
+		return a.LandStandalone(ctx, t, q, nil)
 	})
 }
 
-func (a *Local) LandStandalone(ctx context.Context, t ports.TaskRecord, push bool, expectedRun *ports.RunID) (ports.ControlReceipt, error) {
+func (a *Local) LandStandalone(ctx context.Context, t ports.TaskRecord, q ports.LandRequest, expectedRun *ports.RunID) (ports.ControlReceipt, error) {
 	var empty ports.ControlReceipt
 	products, ok := a.Products.(interface {
-		LandCompleted(context.Context, ports.TaskRecord, bool, func(context.Context) error) (ports.LandingReceipt, error)
+		LandProduct(context.Context, ports.TaskRecord, ports.LandRequest, func(context.Context) error) (ports.LandingReceipt, error)
 	})
 	if !ok || a.Locks == nil {
 		return empty, api(ports.ErrUnsupportedCapability)
 	}
 	id := t.Summary.Task.ID
-	if t.Summary.Task.Kind != ports.StandaloneTask || t.Summary.State != "completed" || t.Summary.Blocker != nil || t.Summary.ForegroundClosure != nil || t.LegacyAdvisoryCompletion || t.Product == nil {
+	override := q.ForceReview && (t.Summary.State == "stopped" || t.Summary.State == "blocked")
+	if t.Summary.Task.Kind != ports.StandaloneTask || t.Summary.ForegroundClosure != nil || t.LegacyAdvisoryCompletion || t.Product == nil {
+		return empty, api(ports.ErrChecksRequired)
+	}
+	if override {
+		if t.WorktreeState != "present" || t.Worktree == nil {
+			return empty, api(ports.ErrChecksRequired)
+		}
+	} else if t.Summary.State != "completed" || t.Summary.Blocker != nil {
 		return empty, api(ports.ErrChecksRequired)
 	}
 	path, err := atoruntime.WorktreeLockPath(a.StateRoot, id)
@@ -51,7 +59,7 @@ func (a *Local) LandStandalone(ctx context.Context, t ports.TaskRecord, push boo
 		if err != nil {
 			return err
 		}
-		if row.Stop {
+		if row.Stop && (!override || !t.Stop) {
 			return api(ports.ErrStopped)
 		}
 		if row.Revision != t.Revision || !sameTask(row.Summary.Task, t.Summary.Task) || row.Product == nil || row.Product.ID != t.Product.ID {
@@ -73,10 +81,23 @@ func (a *Local) LandStandalone(ctx context.Context, t ports.TaskRecord, push boo
 	if err != nil {
 		return empty, err
 	}
-	if run.Binding.Task.ID != id || run.State != ports.RunSettled || run.Child != nil || run.Outcome == nil || *run.Outcome != "completed" || run.Reason != nil || (*active != t.Product.Run.RunID && (t.HostGit == nil || t.HostGit.Candidate.Run.RunID != *active)) {
+	if run.Binding.Task.ID != id || run.State != ports.RunSettled || run.Child != nil || run.Outcome == nil {
 		return empty, api(ports.ErrChecksRequired)
 	}
-	result, err := products.LandCompleted(ctx, t, push, check)
+	if override {
+		reader, ok := a.Rows.(interface {
+			RequireLandingChecks(context.Context, ports.TaskRecord) error
+		})
+		if !ok {
+			return empty, api(ports.ErrUnsupportedCapability)
+		}
+		if err := reader.RequireLandingChecks(ctx, t); err != nil {
+			return empty, err
+		}
+	} else if *run.Outcome != "completed" || run.Reason != nil || (*active != t.Product.Run.RunID && (t.HostGit == nil || t.HostGit.Candidate.Run.RunID != *active)) {
+		return empty, api(ports.ErrChecksRequired)
+	}
+	result, err := products.LandProduct(ctx, t, q, check)
 	if err != nil {
 		return empty, err
 	}

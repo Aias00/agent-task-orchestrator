@@ -54,7 +54,7 @@ func maintenanceFailure(c ports.CommandRecord) error {
 }
 
 func (s Service) Land(ctx context.Context, c ports.Caller, q ports.LandRequest) (ports.ControlReceipt, error) {
-	return s.maintenance(ctx, c, ports.OpLand, maintenanceMutation(q.TaskID, q.Key), map[string]any{"push": q.Push})
+	return s.maintenance(ctx, c, ports.OpLand, maintenanceMutation(q.TaskID, q.Key), q.Arguments())
 }
 
 func (s Service) Recheck(ctx context.Context, c ports.Caller, q ports.RecheckRequest) (ports.ControlReceipt, error) {
