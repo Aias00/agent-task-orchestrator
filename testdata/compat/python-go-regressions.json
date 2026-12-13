@@ -3090,9 +3090,9 @@
       "internal/integrationtests::TestInvalidParentSpecHasNoAdmissionEffects/unexpected_backend",
       "internal/integrationtests::TestInvalidParentSpecHasNoAdmissionEffects/expanded_authorization",
       "internal/integrationtests::TestInvalidParentSpecHasNoAdmissionEffects/expanded_network",
-      "internal/integrationtests::TestInvalidParentSpecHasNoAdmissionEffects/parent_writable_root"
+      "internal/integrationtests::TestInvalidParentSpecHasNoAdmissionEffects/relative_parent_writable_root"
     ],
-    "reason": "The same nine malformed topology, retry metadata and privilege variants reach REST parent submit. Each is rejected during spec validation, before worker preflight, and leaves no parent row, child row or worktree creation."
+    "reason": "Nine invalid parent specifications reach REST submission, including a relative writable root. Each is rejected during spec validation, before worker preflight, and leaves no parent row, child row or worktree creation."
   },
   {
     "python_id": "test_workflows.WorkflowTests.test_local_cli_pages_child_and_final_trace_with_parent_selectors",
