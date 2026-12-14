@@ -2,6 +2,7 @@
 
 The original release notes are available in Chinese.
 
+- [v2.8.0](release-v2.8.0.md)
 - [v2.7.1](release-v2.7.1.md)
 - [v2.7.0](release-v2.7.0.md)
 - [v2.6.3](release-v2.6.3.md)
