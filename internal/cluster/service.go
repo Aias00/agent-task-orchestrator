@@ -176,7 +176,7 @@ func (s Service) normalize(ctx context.Context, caller ports.Caller, op ports.Op
 		sites[id] = checked
 		// A placement freezes runtime identity and baseline diagnostics.
 		// Other task runs' operation receipts are scoped to those runs.
-		capabilities := record.PublicCapabilities(v.Capabilities, node.Binding)
+		capabilities := record.PublicCapabilities(v.Capabilities.WithoutWorkerDiagnostics(), node.Binding)
 		capabilities.Witnesses = nil
 		caps[id], err = canonicalStruct(map[string]any{"runtime": map[string]any{"execution_policy": v.Runtime.Declaration.Policy,
 			"role": v.Runtime.Declaration.Role, "schema_version": v.Runtime.Declaration.Schema, "handover_protocol": v.Runtime.Declaration.Handover,

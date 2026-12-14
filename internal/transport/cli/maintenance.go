@@ -104,7 +104,7 @@ func RunStandalone(ctx context.Context, opts Options, argv []string) (int, bool)
 	}
 	layout := host.LayoutFromEnv()
 	if action == "doctor" {
-		report, err := host.Doctor(ctx, layout, versions)
+		report, err := host.WorkerDoctor(ctx, layout, versions)
 		return emitValue(opts, report, err), true
 	}
 	report, err := host.Maintenance(ctx, layout, action, target)

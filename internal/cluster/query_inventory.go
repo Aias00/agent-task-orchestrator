@@ -71,9 +71,30 @@ func (s Service) Nodes(ctx context.Context, c ports.Caller) ([]ports.NodeObserva
 			witnesses = append(witnesses, w)
 		}
 		n.Capabilities.Witnesses = witnesses
-		for i := range n.Capabilities.Diagnostics {
-			n.Capabilities.Diagnostics[i].Path = nil
-			n.Capabilities.Diagnostics[i].Detail = ""
+		n.Capabilities = record.PublicCapabilities(n.Capabilities, n.Binding)
+		receipts := n.Capabilities.WorkerReceipts
+		n.Capabilities.WorkerReceipts = nil
+		for _, receipt := range receipts {
+			if !slices.Contains(repos, receipt.Repository) {
+				continue
+			}
+			target := ports.TaskTarget{TaskID: receipt.Task}
+			scope, err := s.authorize(ctx, c, ports.OpNodes, &target, &receipt.Repository, &n.Binding.Node)
+			if err != nil {
+				if missing(err) || errorCode(err) == ports.ErrForbidden {
+					continue
+				}
+				return nil, err
+			}
+			if scope.Task == nil || scope.Task.ID != receipt.Task ||
+				!record.Equal(scope.Task.Generation, receipt.Generation) ||
+				scope.Node != nil && *scope.Node != n.Binding ||
+				scope.Task.Node != nil && *scope.Task.Node != n.Binding ||
+				scope.Repo != nil && scope.Repo.Alias != receipt.Repository ||
+				scope.Task.Repository.Alias != "" && scope.Task.Repository.Alias != receipt.Repository {
+				continue
+			}
+			n.Capabilities.WorkerReceipts = append(n.Capabilities.WorkerReceipts, receipt)
 		}
 		out = append(out, n)
 	}

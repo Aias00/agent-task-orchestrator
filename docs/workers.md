@@ -12,7 +12,9 @@ Select a worker with `worker_contract.agent.kind`. Reviewers always execute in r
 | `agy` | Reviewer | Seatbelt | Bubblewrap + AppArmor |
 | `codex_acpx` | Reviewer | ACP launcher | ACP launcher |
 
-Run `ato agent doctor` to verify CLI discovery and sandbox enforcement by mode. See [DSH worker setup](zh/dsh-worker.md), [ACP reviewer setup](acpx-reviewer.md), and [Ubuntu setup](ubuntu.md).
+Run `ato agent doctor` to inspect CLI discovery and sandbox enforcement by mode.
+See [Worker diagnostics](worker-diagnostics.md), [DSH worker setup](zh/dsh-worker.md),
+[ACP reviewer setup](acpx-reviewer.md), and [Ubuntu setup](ubuntu.md).
 
 ## Worker executable discovery
 
@@ -42,13 +44,15 @@ releases ahead of pre-releases with the same version. Cursor uses numeric
 year, month, and day, with the directory name as a deterministic same-date
 tie-breaker.
 
-Doctor and worker startup apply the same provider identity and transport checks.
+Worker startup and `ato agent doctor --probe-versions` apply the same provider
+identity and transport checks. Plain `ato agent doctor` reports the filesystem
+candidate and leaves protocol compatibility unverified.
 Discovery skips broken links, duplicate symlink targets, incomplete standalone
 Codex packages, and incompatible implicit candidates. It examines at most 128
 PATH entries, skips version directories larger than 512 entries, and checks up to
 16 distinct executables per selection. Help probes use a five-second deadline and
-a 32 KiB output limit, within a 15-second selection deadline. Doctor reports the
-selected path and source and can also probe the selected executable's version.
+a 32 KiB output limit, within a 15-second selection deadline. Doctor reports
+candidate sources and decisions. The version probe measures the selected CLI.
 
 Missing executables report `EXECUTABLE_UNAVAILABLE`. A mismatched provider can
 report `PROVIDER_EXECUTABLE_MISMATCH`. Failed capability probes report

@@ -20,7 +20,7 @@ import (
 const (
 	maxPathEntries    = 128
 	maxVersionEntries = 512
-	maxWorkerProbes   = 16
+	maxWorkerProbes   = ports.WorkerCandidateLimit
 )
 
 type executableCandidate struct {
@@ -142,7 +142,15 @@ func (a Adapter) ResolveExecutable(kind ports.ProviderKind) string {
 }
 
 func (a Adapter) selectWorker(ctx context.Context, kind ports.ProviderKind, transport ports.WorkerTransport, probe bool) workerSelection {
+	return a.selectWorkerDiagnostic(ctx, kind, transport, probe, nil)
+}
+
+func (a Adapter) selectWorkerDiagnostic(ctx context.Context, kind ports.ProviderKind, transport ports.WorkerTransport, probe bool, diagnostic *ports.WorkerDiagnostic) workerSelection {
 	_, override := a.executableOverride(kind)
+	if diagnostic != nil {
+		diagnostic.Pinned = override != ""
+		diagnostic.Selection, diagnostic.SelectionReason = "unavailable", "executable_unavailable"
+	}
 	setting := "ATO_" + strings.ToUpper(string(kind)) + "_BIN"
 	correction := " Correct PATH or set " + setting + "."
 	if override != "" {
@@ -157,24 +165,45 @@ func (a Adapter) selectWorker(ctx context.Context, kind ports.ProviderKind, tran
 	seen := map[string]bool{}
 	var rejections []string
 	for candidate := range a.executableCandidates(kind, true) {
-		if ctx.Err() != nil || len(seen) == maxWorkerProbes {
+		if ctx.Err() != nil {
 			break
 		}
-		path := regularPath(candidate.path, true)
-		if path == "" || seen[path] {
+		if len(seen) == maxWorkerProbes {
+			if diagnostic != nil {
+				diagnostic.SelectionReason, diagnostic.CandidatesTruncated = "probe_budget", true
+			}
+			break
+		}
+		path, pathErr := resolveRegularPath(candidate.path, true)
+		if path == "" {
+			if override != "" || errors.Is(pathErr, os.ErrPermission) {
+				reason := "executable_unavailable"
+				if errors.Is(pathErr, os.ErrPermission) {
+					reason = "access_denied"
+				}
+				a.recordWorkerCandidate(diagnostic, candidate.source, "", "unavailable", reason)
+			}
+			continue
+		}
+		if seen[path] {
 			continue
 		}
 		seen[path] = true
-		code, detail := ok, ""
+		code, detail, reason := ok, "", "preflight_not_checked"
 		if kind == ports.ProviderCodex {
 			if component := codexWorkerComponent(path); component != "" {
-				code, detail = noExecutable, "missing or invalid standalone Codex worker component "+filepath.Base(component)
+				code, detail, reason = noExecutable, "missing or invalid standalone Codex worker component "+filepath.Base(component), "standalone_component"
 			}
 		}
 		if code == ok && probe {
-			code, detail = a.workerPreflight(ctx, path, kind, transport)
+			code, detail, reason = a.workerPreflight(ctx, path, kind, transport)
 		}
 		if code == ok && ctx.Err() == nil {
+			state := "eligible"
+			if probe {
+				state = "selected"
+			}
+			a.recordWorkerCandidate(diagnostic, candidate.source, path, state, reason)
 			detail := "Selected from " + candidate.source + "."
 			if len(rejections) != 0 {
 				detail += " Skipped " + strings.Join(rejections, ", ") + "."
@@ -182,8 +211,9 @@ func (a Adapter) selectWorker(ctx context.Context, kind ports.ProviderKind, tran
 			return workerSelection{path: path, installed: true, code: ok, detail: detail}
 		}
 		if code == ok {
-			code, detail = ports.ErrProviderProbeTimeout, "discovery timed out"
+			code, detail, reason = ports.ErrProviderProbeTimeout, "discovery timed out", "probe_timeout"
 		}
+		a.recordWorkerCandidate(diagnostic, candidate.source, path, "rejected", reason)
 		if !result.installed {
 			result.code = code
 		}
@@ -198,6 +228,15 @@ func (a Adapter) selectWorker(ctx context.Context, kind ports.ProviderKind, tran
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) && !result.installed {
 		result.code, result.detail = ports.ErrProviderProbeTimeout, "Worker discovery timed out."+correction
+	}
+	if diagnostic != nil && ctx.Err() != nil {
+		diagnostic.SelectionReason = "probe_stopped"
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			diagnostic.SelectionReason = "probe_timeout"
+		}
+	}
+	if diagnostic != nil && diagnostic.Pinned && len(diagnostic.Candidates) == 0 {
+		a.recordWorkerCandidate(diagnostic, override, "", "unavailable", "executable_unavailable")
 	}
 	if len(rejections) != 0 {
 		result.detail = "Rejected worker candidates: " + strings.Join(rejections, ", ") + "." + correction
