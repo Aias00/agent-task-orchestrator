@@ -123,6 +123,15 @@ func perform[T any](ctx context.Context, a *Local, i *ports.RequestIntent, prefl
 	}
 	out, err := effect(ctx)
 	if err != nil {
+		if i.Operation == ports.OpLand {
+			var rejected *ports.APIError
+			if errors.As(err, &rejected) && rejected.Code == ports.ErrInputPending {
+				if e := finishRequest(ctx, a, *i, retained[T]{Schema: ports.EnvelopeVersion, Error: rejected}); e != nil {
+					return out, e
+				}
+				return out, err
+			}
+		}
 		if i.Operation == ports.OpInputAdd {
 			return out, inputRequestError(ctx, a, *i, err)
 		}
@@ -146,7 +155,7 @@ func inputRequestError(ctx context.Context, a *Local, i ports.RequestIntent, err
 	var rejected *ports.APIError
 	if errors.As(err, &rejected) {
 		switch rejected.Code {
-		case ports.ErrStaleRequest, ports.ErrInputRebuildRequired, ports.ErrInputTaskCompleted, ports.ErrInputLimit,
+		case ports.ErrBusy, ports.ErrStaleRequest, ports.ErrInputRebuildRequired, ports.ErrInputTaskCompleted, ports.ErrInputLimit,
 			ports.ErrBindingChanged, ports.ErrRequestConflict, ports.ErrStopped, ports.ErrNotResumable, ports.ErrProductChanged:
 			if e := finishRequest(ctx, a, i, retained[ports.InputRecord]{Schema: ports.EnvelopeVersion, Error: rejected}); e != nil {
 				return e

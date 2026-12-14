@@ -16,6 +16,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/cli"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
@@ -320,12 +321,17 @@ func settleCheckedLanding(t *testing.T, f *localFixture, products ports.Products
 	product.ChecksSHA256, err = contract.ProductChecksDigest([]string{set.Receipts[0].Proof.ReceiptID})
 	must(t, err)
 	product.Run = run
-	product.Document, err = json.Marshal(map[string]any{"product_id": product.ID, "base": wt.Base, "run_id": run.RunID, "checks_sha256": product.ChecksSHA256})
+	doc := map[string]any{"product_id": product.ID, "base": wt.Base, "run_id": run.RunID, "checks_sha256": product.ChecksSHA256}
+	if inputs.Revision > 0 {
+		product.InputRevision, product.InputSHA256 = &inputs.Revision, &inputs.Digest
+		doc["task_input"] = map[string]any{"revision": inputs.Revision, "sha256": inputs.Digest, "run_id": run.RunID}
+	}
+	product.Document, err = json.Marshal(doc)
 	must(t, err)
 	row, err = f.store.Task(f.ctx, wt.Task.ID)
 	must(t, err)
 	reason := ports.ErrorCode("REVIEW_CHANGES_REQUESTED")
-	_, err = f.store.SettleRun(f.ctx, ports.RunOutcome{Run: run, ExpectedRevision: row.Revision, State: "blocked", Reason: &reason, Product: &product})
+	_, err = f.store.SettleRun(f.ctx, ports.RunOutcome{Run: run, ExpectedRevision: row.Revision, ExpectedInputs: inputs, State: "blocked", Reason: &reason, Product: &product})
 	must(t, err)
 	return product
 }
@@ -334,31 +340,37 @@ func TestLandForceReviewCLI(t *testing.T) {
 	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
 		t.Skip("requires ATO_INTEGRATION_GIT=1")
 	}
-	for _, state := range []string{"blocked", "stopped"} {
+	for _, state := range []string{"blocked", "stopped", "new-input", "stopped-new-input", "covered-input"} {
 		t.Run(state, func(t *testing.T) {
 			f := newLocal(t)
 			git := fixtureGit(t, f)
 			git(f.root, "init", "-b", "main", "--template=", f.repo.Root)
 			git(f.repo.Root, "commit", "--allow-empty", "-m", "base")
 			base := ports.GitOID(git(f.repo.Root, "rev-parse", "main"))
-			commit := state == "stopped"
+			stopped := state == "stopped" || state == "stopped-new-input"
 			doc, err := json.Marshal(map[string]any{"schema_version": 1, "worker_contract": map[string]any{
 				"acceptance":           []ports.Criterion{{ID: "test", Kind: ports.CommandCriterion, Checks: [][]string{{"grep", "-qx", "checked content", "verified"}}}},
-				"commit_on_completion": commit,
+				"commit_on_completion": stopped,
 			}})
 			must(t, err)
 			spec := ports.FrozenSpec{Repo: f.repo, Base: base, Document: doc, Digest: contract.SHA256(doc)}
-			spec.Contract.CommitOnCompletion = commit
+			spec.Contract.CommitOnCompletion = stopped
 			repo := &gitops.Repository{WorktreesDir: filepath.Join(f.root, "worktrees"), ArtifactsDir: filepath.Join(f.root, "artifacts"), FrozenSpec: func(context.Context, ports.TaskBinding) (ports.FrozenSpec, error) { return spec, nil }}
 			task := ports.TaskBinding{ID: taskOne, Kind: ports.StandaloneTask, Repository: f.repo}
 			wt, err := repo.Create(f.ctx, task, spec)
 			must(t, err)
 			_, err = f.store.CreateTask(f.ctx, ports.TaskCreation{Task: ports.TaskRecord{Summary: ports.TaskSummary{Task: task}, Spec: spec, Worktree: &wt}, Run: &ports.RunPreparation{Task: task, RunID: runOne, Kind: ports.RunInitial, Frozen: spec}})
 			must(t, err)
+			if state == "covered-input" {
+				_, err := f.store.AppendInput(f.ctx, task, "fixture", ports.OriginCLI, ports.InputAddRequest{
+					Text: "Deliver the checked content.", Mutation: ports.Mutation{Key: new(ports.RequestKey("covered-input"))},
+				})
+				must(t, err)
+			}
 			file := filepath.Join(wt.Path, "verified")
 			must(t, os.WriteFile(file, []byte("checked content"), 0600))
 			product := settleCheckedLanding(t, f, repo, wt)
-			if state == "stopped" {
+			if stopped {
 				stop := ports.StopRequest{TaskID: taskOne, ExpectedRun: &product.Run.RunID}
 				_, err = f.store.RequestStop(f.ctx, stop)
 				must(t, err)
@@ -374,6 +386,44 @@ func TestLandForceReviewCLI(t *testing.T) {
 				if want != "" && ports.GitOID(git(f.repo.Root, "rev-parse", "main")) != base {
 					t.Fatal("rejected landing advanced main")
 				}
+			}
+			if state == "covered-input" {
+				row, err := f.store.Task(f.ctx, taskOne)
+				must(t, err)
+				bound := ports.InputSnapshot{Revision: *product.InputRevision, Digest: contract.SHA256([]byte("unrelated"))}
+				if lease, err := f.store.LockLandingInputs(f.ctx, row, &bound); err == nil {
+					lease.Release()
+					t.Fatal("accepted a different input digest at the same revision")
+				} else {
+					requireCode(t, err, ports.ErrInputPending)
+				}
+				bound.Digest = *product.InputSHA256
+				lease, err := f.store.LockLandingInputs(f.ctx, row, &bound)
+				must(t, err)
+				func() {
+					defer lease.Release()
+					_, err = f.store.AppendInput(f.ctx, task, "fixture", ports.OriginCLI, ports.InputAddRequest{
+						Text: "Concurrent input.", Mutation: ports.Mutation{Key: new(ports.RequestKey("during-land"))},
+					})
+					requireCode(t, err, ports.ErrBusy)
+					replay, err := f.store.AppendInput(f.ctx, task, "fixture", ports.OriginCLI, ports.InputAddRequest{
+						Text: "Deliver the checked content.", Mutation: ports.Mutation{Key: new(ports.RequestKey("covered-input"))},
+					})
+					must(t, err)
+					if replay.Revision != 1 {
+						t.Fatal("replay changed the input prefix")
+					}
+				}()
+			}
+			if state == "new-input" || state == "stopped-new-input" {
+				key := ports.RequestKey("later-input")
+				input, err := f.app.InputAdd(f.ctx, auth.LocalCaller(), ports.InputAddRequest{Mutation: ports.Mutation{Target: ports.TaskTarget{TaskID: taskOne}, Key: &key}, Text: "Do not ship the previous result. Update the fixture first."})
+				must(t, err)
+				if input.Revision != 1 {
+					t.Fatal("expected a pending input revision")
+				}
+				land(ports.ErrInputPending, "--force-review")
+				return
 			}
 			land(ports.ErrChecksRequired)
 			fixtureSQL(t, f, "UPDATE tasks SET worktree_state='removed' WHERE id=?", taskOne)

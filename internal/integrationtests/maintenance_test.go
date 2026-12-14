@@ -536,8 +536,10 @@ func TestStandaloneRESTCleanupWithRealWorktree(t *testing.T) {
 }
 
 func TestLandOnBoundExecutionNode(t *testing.T) {
-	t.Run("completed", func(t *testing.T) { testLandOnNode(t, false) })
-	t.Run("force review", func(t *testing.T) { testLandOnNode(t, true) })
+	t.Run("completed", func(t *testing.T) { testLandOnNode(t, false, "") })
+	t.Run("force review", func(t *testing.T) { testLandOnNode(t, true, "") })
+	t.Run("wrong input digest", func(t *testing.T) { testLandOnNode(t, true, ports.ErrInputPending) })
+	t.Run("wrong product", func(t *testing.T) { testLandOnNode(t, true, ports.ErrProductChanged) })
 }
 
 func TestClusterStatusSettledWorkerEvidence(t *testing.T) {
@@ -569,7 +571,7 @@ func TestClusterStatusSettledWorkerEvidence(t *testing.T) {
 	}
 }
 
-func testLandOnNode(t *testing.T, forceReview bool) {
+func testLandOnNode(t *testing.T, forceReview bool, want ports.ErrorCode) {
 	f := newMaintenanceNode(t)
 	if forceReview {
 		f.spec.Document = json.RawMessage(`{"worker_contract":{"acceptance":[{"id":"node","kind":"command","checks":[["grep","-qx","node product","verified"]]}]}}`)
@@ -600,7 +602,22 @@ func testLandOnNode(t *testing.T, forceReview bool) {
 	f.app.Locks = platform.Locks{}
 	id, err := contract.NewID("command")
 	must(t, err)
-	payload, err := json.Marshal(map[string]any{"push": true, "force_review": forceReview, "_instance_id": clusterTask.Placement.Node.Instance, "_run_id": runOne})
+	args := map[string]any{"push": true, "force_review": forceReview, "_instance_id": clusterTask.Placement.Node.Instance, "_run_id": runOne}
+	// The completed case exercises an older command with no input fields.
+	if forceReview {
+		row, err := f.store.Task(f.ctx, binding.ID)
+		must(t, err)
+		args["_input_revision"], args["_input_sha256"] = 0, contract.SHA256([]byte("[]"))
+		args["_product_id"] = row.Product.ID
+		switch want {
+		case ports.ErrInputPending:
+			args["_input_sha256"] = contract.SHA256([]byte("wrong input"))
+		case ports.ErrProductChanged:
+			args["_product_id"] = "product-" + string(contract.SHA256([]byte("wrong product")))
+		}
+	}
+	before := git(f.repo.Root, "rev-parse", "main")
+	payload, err := json.Marshal(args)
 	must(t, err)
 	digest, err := contract.ClusterCommandDigest(binding.ID, string(ports.CommandLand), clusterTask.Version, payload)
 	must(t, err)
@@ -610,7 +627,13 @@ func testLandOnNode(t *testing.T, forceReview bool) {
 	f.replay = true
 	result, err := f.rpc.Apply(f.ctx, f.node.Binding, req)
 	must(t, err)
-	requireReply(t, decode[envelope.Result](t, result.Result), "")
+	requireReply(t, decode[envelope.Result](t, result.Result), want)
+	if want != "" {
+		if f.replay || !bytes.Equal(before, git(f.repo.Root, "rev-parse", "main")) || len(git(remote, "for-each-ref", "refs/heads/")) != 0 {
+			t.Fatal("rejected node landing changed a branch or lost its replay")
+		}
+		return
+	}
 	if f.replay || !bytes.Equal(git(f.repo.Root, "rev-parse", "main"), git(remote, "rev-parse", "main")) || string(git(remote, "show", "main:verified")) != "node product" {
 		t.Fatal("execution node did not land, push and replay the same receipt")
 	}

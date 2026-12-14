@@ -97,6 +97,17 @@ func (a *Local) LandStandalone(ctx context.Context, t ports.TaskRecord, q ports.
 	} else if *run.Outcome != "completed" || run.Reason != nil || (*active != t.Product.Run.RunID && (t.HostGit == nil || t.HostGit.Candidate.Run.RunID != *active)) {
 		return empty, api(ports.ErrChecksRequired)
 	}
+	guard, ok := a.Rows.(interface {
+		LockLandingInputs(context.Context, ports.TaskRecord, *ports.InputSnapshot) (ports.FileLease, error)
+	})
+	if !ok {
+		return empty, api(ports.ErrUnsupportedCapability)
+	}
+	inputs, err := guard.LockLandingInputs(ctx, t, q.ExpectedInputs)
+	if err != nil {
+		return empty, err
+	}
+	defer inputs.Release()
 	result, err := products.LandProduct(ctx, t, q, check)
 	if err != nil {
 		return empty, err

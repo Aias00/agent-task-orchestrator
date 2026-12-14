@@ -53,7 +53,8 @@ func (s *Store) AdmitLand(ctx context.Context, binding ports.TaskBinding, intent
 		}
 		override := args.ForceReview && (t.Status == "blocked" || t.Status == "stopped") && snapshot.Status == t.Status
 		if (!override && (t.Desired == "stop" || t.Status != "completed" || snapshot.Status != "completed" || snapshot.Execution.Stop)) || t.Placement.Reserved ||
-			snapshot.Execution.State != "idle" || !snapshot.Execution.Verified || snapshot.Execution.Run == nil {
+			snapshot.Execution.State != "idle" || !snapshot.Execution.Verified || snapshot.Execution.Run == nil ||
+			override && snapshot.Product.ID == "" {
 			return record.Error(ports.ErrChecksRequired)
 		}
 		p, err := pending(ctx, tx, binding.ID)
@@ -63,8 +64,23 @@ func (s *Store) AdmitLand(ctx context.Context, binding ports.TaskBinding, intent
 		if p != nil {
 			return record.Error(ports.ErrBusy)
 		}
+		input, err := s.inputPrefixVersion(ctx, tx, binding.ID)
+		if err != nil {
+			return err
+		}
+		productInput := snapshot.Product.Input
+		if productInput == nil && input.Revision != 0 || productInput != nil && productInput.Revision != input.Revision {
+			return record.Error(ports.ErrInputPending)
+		}
+		if productInput != nil && productInput.Digest != input.Digest {
+			return record.Error(ports.ErrBindingChanged)
+		}
 		payloadArgs := (ports.LandRequest{Push: args.Push, ForceReview: args.ForceReview}).Arguments()
 		payloadArgs["_instance_id"], payloadArgs["_run_id"] = t.Placement.Node.Instance, *snapshot.Execution.Run
+		payloadArgs["_input_revision"], payloadArgs["_input_sha256"] = input.Revision, input.Digest
+		if snapshot.Product.ID != "" {
+			payloadArgs["_product_id"] = snapshot.Product.ID
+		}
 		payload, err := s.canonical(payloadArgs)
 		if err != nil {
 			return err
@@ -470,17 +486,14 @@ func (s *Store) AppendClusterInput(ctx context.Context, b ports.TaskBinding, i p
 			if t.Status == "completed" {
 				return record.Error(ports.ErrInputTaskCompleted)
 			}
-			// Dispatch can temporarily replace "completed" with "dispatch_unknown".
-			// Keep the verified input prefix pinned until landing settles.
-			if t.Status == "dispatch_unknown" || t.Status == "reconciling" {
-				var landing bool
-				if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ato_cluster.commands WHERE task_id=$1
-					AND kind='land' AND state IN ('pending','dispatch_unknown'))`, b.ID).Scan(&landing); err != nil {
-					return err
-				}
-				if landing {
-					return record.Error(ports.ErrBusy)
-				}
+			// Keep the verified prefix pinned from admission through settlement.
+			var landing bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ato_cluster.commands WHERE task_id=$1
+				AND kind='land' AND state IN ('pending','dispatch_unknown'))`, b.ID).Scan(&landing); err != nil {
+				return err
+			}
+			if landing {
+				return record.Error(ports.ErrBusy)
 			}
 			if req.Withdraws != "" {
 				var neverClaimed bool
@@ -522,6 +535,24 @@ func (s *Store) AppendClusterInput(ctx context.Context, b ports.TaskBinding, i p
 
 var _ ports.ClusterGitFence = (*Store)(nil)
 
+func (s *Store) inputPrefixVersion(ctx context.Context, tx pgx.Tx, id ports.TaskID) (ports.InputSnapshot, error) {
+	var input ports.InputSnapshot
+	var stored json.RawMessage
+	if err := tx.QueryRow(ctx, `SELECT count(*),COALESCE(jsonb_agg(record ORDER BY revision),'[]'::jsonb)
+		FROM ato_cluster.task_inputs WHERE task_id=$1`, id).Scan(&input.Revision, &stored); err != nil {
+		return input, err
+	}
+	if s.Codec == nil {
+		return input, record.Error(ports.ErrInvalidJSON)
+	}
+	data, err := s.Codec.CanonicalJSON(stored)
+	if err != nil {
+		return input, err
+	}
+	input.Digest = record.Digest(data)
+	return input, nil
+}
+
 func (s *Store) BeginInputPublication(ctx context.Context, l ports.TaskLease, r ports.RunBinding, i ports.InputSnapshot) error {
 	if r.RunID == "" || r.Task.Node == nil || i.Digest == "" || i.Revision < 0 || r.Task.ID != l.TaskID {
 		return record.Error(ports.ErrInvalidEvidence)
@@ -537,23 +568,14 @@ func (s *Store) BeginInputPublication(ctx context.Context, l ports.TaskLease, r 
 		if t.PublishRun != nil && *t.PublishRun != r.RunID {
 			return record.Error(ports.ErrLeaseLost)
 		}
-		var current ports.Revision
-		var stored json.RawMessage
-		if e = tx.QueryRow(ctx, `SELECT count(*),COALESCE(jsonb_agg(record ORDER BY revision),'[]'::jsonb)
-			FROM ato_cluster.task_inputs WHERE task_id=$1`, t.Task.ID).Scan(&current, &stored); e != nil {
-			return e
-		}
-		if i.Revision != current {
-			return record.Error(ports.ErrInputPending)
-		}
-		if s.Codec == nil {
-			return record.Error(ports.ErrInvalidJSON)
-		}
-		data, e := s.Codec.CanonicalJSON(stored)
+		current, e := s.inputPrefixVersion(ctx, tx, t.Task.ID)
 		if e != nil {
 			return e
 		}
-		if record.Digest(data) != i.Digest {
+		if i.Revision != current.Revision {
+			return record.Error(ports.ErrInputPending)
+		}
+		if current.Digest != i.Digest {
 			return record.Error(ports.ErrBindingChanged)
 		}
 		_, e = tx.Exec(ctx, "UPDATE ato_cluster.tasks SET input_publish_run=$1 WHERE task_id=$2", r.RunID, t.Task.ID)

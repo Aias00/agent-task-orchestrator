@@ -239,11 +239,19 @@ The cluster CLI accepts the same flag and the REST field is `force_review`
 (boolean, default `false`). The PostgreSQL controller binds this override to an
 idle, verified run with no reserved execution or pending command. The execution
 node still verifies the retained product and passing command receipts.
+The checked product must cover the current input revision and digest. After
+adding material, run verification against the updated inputs before landing.
+A queued cluster landing reserves that input version until settlement. A local
+landing also prevents concurrent edits to the same task's inputs.
 
 Cluster status reports the published commit in `product.commit`. When available,
 `host_finalization` identifies the task branch and commit. A push receipt adds
 `target_ref`, `target_commit`, and `push_state`. For a worker-blocked run,
 `worker_blocker` and `next_step` carry the latest available worker guidance.
+The host can act on a blocked worker's acceptance suggestions only when
+that dispatch changed the product. For host publication, the comparison uses
+the indexed submodule commits. Use an explicit recheck to verify a retained
+product from an earlier attempt.
 See [host Git finalization](zh/host-git-finalization.md).
 
 Omit legacy timeout metadata on new runs. Inspect historical values in `ato status TASK_ID --check-history`. [Observer execution policy](observer-execution-policy.md)

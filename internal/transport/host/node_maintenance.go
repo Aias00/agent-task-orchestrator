@@ -27,14 +27,30 @@ func (h *RuntimeHost) applyMaintenance(ctx context.Context, b ports.TaskBinding,
 	switch kind {
 	case ports.CommandLand:
 		var args struct {
-			Push        bool        `json:"push"`
-			ForceReview bool        `json:"force_review"`
-			Run         ports.RunID `json:"_run_id"`
+			Push          bool            `json:"push"`
+			ForceReview   bool            `json:"force_review"`
+			Run           ports.RunID     `json:"_run_id"`
+			Product       ports.ProductID `json:"_product_id"`
+			InputRevision *ports.Revision `json:"_input_revision"`
+			InputSHA      ports.SHA256    `json:"_input_sha256"`
 		}
 		if json.Unmarshal(raw, &args) != nil || !contract.ValidID(string(args.Run), "run") {
 			return out, contract.Error(ports.ErrUsage, &b.ID)
 		}
-		return h.App.LandStandalone(ctx, row, ports.LandRequest{TaskID: b.ID, Push: args.Push, ForceReview: args.ForceReview}, &args.Run)
+		req := ports.LandRequest{TaskID: b.ID, Push: args.Push, ForceReview: args.ForceReview}
+		if args.Product != "" && (row.Product == nil || row.Product.ID != args.Product) {
+			return out, contract.Error(ports.ErrProductChanged, &b.ID)
+		}
+		if args.InputRevision != nil {
+			if *args.InputRevision < 0 || !contract.ValidSHA(args.InputSHA) {
+				return out, contract.Error(ports.ErrInvalidEvidence, &b.ID)
+			}
+			req.ExpectedInputs = &ports.InputSnapshot{Revision: *args.InputRevision, Digest: args.InputSHA}
+		}
+		if args.InputRevision == nil && (args.InputSHA != "" || row.Product != nil && row.Product.InputRevision != nil && *row.Product.InputRevision > 0) {
+			return out, contract.Error(ports.ErrInputPending, &b.ID)
+		}
+		return h.App.LandStandalone(ctx, row, req, &args.Run)
 	case ports.CommandCleanup:
 		var args struct {
 			Confirm bool `json:"confirm"`

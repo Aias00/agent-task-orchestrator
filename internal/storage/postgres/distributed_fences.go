@@ -10,8 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// WithTaskCommandInputs authorizes a fresh local launch. A retained or
-// acknowledged command is reconciled through the node journal instead.
+// WithTaskCommandInputs authorizes a fresh local launch or landing.
+// Receipt-only recovery uses the command fence.
 func (s *Store) WithTaskCommandInputs(ctx context.Context, l ports.LeaseCommand, fn func(context.Context, ports.ClusterTask, ports.CommandRecord, []ports.InputRecord) error) error {
 	if fn == nil || l.Command == "" || l.Version < 1 {
 		return record.Error(ports.ErrUsage)
@@ -24,6 +24,18 @@ func (s *Store) WithTaskCommandInputs(ctx context.Context, l ports.LeaseCommand,
 		cmd, err := scanCommand(tx.QueryRow(ctx, "SELECT "+commandFields+" FROM ato_cluster.commands WHERE task_id=$1 AND command_id=$2 FOR UPDATE", t.Task.ID, l.Command))
 		if err != nil {
 			return err
+		}
+		if cmd.Kind == ports.CommandLand {
+			if cmd.State != ports.CommandUnknown || cmd.Version != l.Version || t.Version != l.Version {
+				return record.Error(ports.ErrStaleRequest)
+			}
+			if err := verifyMaintenanceNode(cmd, l.Node); err != nil {
+				return err
+			}
+			if err := s.checkLandingInputVersion(ctx, tx, cmd); err != nil {
+				return err
+			}
+			return fn(ctx, t, cmd, nil)
 		}
 		if t.Desired != "run" || !t.Placement.Reserved {
 			return record.Error(ports.ErrStopped)
@@ -44,6 +56,28 @@ func (s *Store) WithTaskCommandInputs(ctx context.Context, l ports.LeaseCommand,
 		}
 		return fn(ctx, t, cmd, inputs)
 	})
+}
+
+func (s *Store) checkLandingInputVersion(ctx context.Context, tx pgx.Tx, cmd ports.CommandRecord) error {
+	var bound struct {
+		Revision *ports.Revision `json:"_input_revision"`
+		Digest   ports.SHA256    `json:"_input_sha256"`
+	}
+	if json.Unmarshal(cmd.Payload, &bound) != nil {
+		return record.Error(ports.ErrInvalidEvidence)
+	}
+	input, err := s.inputPrefixVersion(ctx, tx, cmd.TaskID)
+	if err != nil {
+		return err
+	}
+	if bound.Revision == nil {
+		if input.Revision == 0 && bound.Digest == "" {
+			return nil // An older landing command with an empty prefix.
+		}
+	} else if *bound.Revision == input.Revision && bound.Digest == input.Digest {
+		return nil
+	}
+	return record.Error(ports.ErrInputPending)
 }
 
 // WithStandaloneInputs exposes the current prefix and desired state for

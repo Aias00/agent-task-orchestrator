@@ -285,6 +285,13 @@ type observed struct {
 	Input struct {
 		Covered ports.Revision `json:"covered_revision"`
 	} `json:"input"`
+	Product struct {
+		ID    ports.ProductID `json:"product_id"`
+		Input *struct {
+			Revision ports.Revision `json:"revision"`
+			Digest   ports.SHA256   `json:"sha256"`
+		} `json:"task_input"`
+	} `json:"product"`
 }
 
 func (s *Store) admitTask(ctx context.Context, tx pgx.Tx, a ports.ClusterAdmission) (clusterRow, json.RawMessage, error) {

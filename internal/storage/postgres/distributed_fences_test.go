@@ -343,6 +343,23 @@ func TestLandCommandAdmission(t *testing.T) {
 	if _, err := appendFixtureInput(ctx, s, b, "late-input"); !record.Is(err, ports.ErrBusy) {
 		t.Fatalf("input changed during landing: %v", err)
 	}
+	bound := ports.LeaseCommand{Lease: *lease, Command: r.Command.ID, Version: r.Command.Version, Node: *b.Node}
+	executed := false
+	execute := func(context.Context, ports.ClusterTask, ports.CommandRecord, []ports.InputRecord) error {
+		executed = true
+		return nil
+	}
+	if err := s.WithTaskCommandInputs(ctx, bound, execute); err != nil || !executed {
+		t.Fatalf("verified queued landing could not execute: %v", err)
+	}
+	if _, err := s.Pool.Exec(ctx, `UPDATE ato_cluster.commands SET payload=jsonb_set(payload,'{_input_sha256}','"wrong"')
+		WHERE command_id=$1`, r.Command.ID); err != nil {
+		t.Fatal(err)
+	}
+	executed = false
+	if err := s.WithTaskCommandInputs(ctx, bound, execute); !record.Is(err, ports.ErrInputPending) || executed {
+		t.Fatalf("landing execution accepted a mismatched input binding: %v", err)
+	}
 	intent.Digest = "different"
 	if _, err := s.AdmitLand(ctx, b, intent); !record.Is(err, ports.ErrRequestConflict) {
 		t.Fatalf("changed request: %v", err)
@@ -362,7 +379,8 @@ func TestLandForceReviewAdmission(t *testing.T) {
 	}
 	for _, state := range []string{"blocked", "stopped"} {
 		t.Run(state, func(t *testing.T) {
-			snapshot := `{"status":"` + state + `","execution":{"state":"idle","verified":true,"stop_requested":true,"run_id":"run-00000000000000000000000000000001"}}`
+			product := "product-" + strings.Repeat("a", 64)
+			snapshot := `{"status":"` + state + `","execution":{"state":"idle","verified":true,"stop_requested":true,"run_id":"run-00000000000000000000000000000001"},"product":{"product_id":"` + product + `"}}`
 			if _, err := s.Pool.Exec(ctx, `UPDATE ato_cluster.tasks SET status=$2,desired='stop',reserved=false,snapshot=$3::jsonb WHERE task_id=$1`, b.ID, state, snapshot); err != nil {
 				t.Fatal(err)
 			}
@@ -380,6 +398,36 @@ func TestLandForceReviewAdmission(t *testing.T) {
 			if _, err := s.Pool.Exec(ctx, `UPDATE ato_cluster.tasks SET reserved=false WHERE task_id=$1`, b.ID); err != nil {
 				t.Fatal(err)
 			}
+			earlier := ports.RequestKey("early-input-" + state)
+			current, err := appendFixtureInput(ctx, s, b, earlier)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = s.AdmitLand(ctx, b, intent); !record.Is(err, ports.ErrInputPending) {
+				t.Fatalf("force review accepted uncovered input: %v", err)
+			}
+			var stored json.RawMessage
+			if err = s.Pool.QueryRow(ctx, `SELECT jsonb_agg(record ORDER BY revision) FROM ato_cluster.task_inputs WHERE task_id=$1`, b.ID).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			canonical, err := s.Codec.CanonicalJSON(stored)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bindProduct := func(digest ports.SHA256) {
+				t.Helper()
+				if _, err := s.Pool.Exec(ctx, `UPDATE ato_cluster.tasks SET snapshot=jsonb_set(snapshot,'{product,task_input}',
+					jsonb_build_object('revision',$2::bigint,'sha256',$3::text)) WHERE task_id=$1`,
+					b.ID, current.Revision, digest); err != nil {
+					t.Fatal(err)
+				}
+			}
+			bindProduct(record.Digest([]byte("wrong input prefix")))
+			if _, err = s.AdmitLand(ctx, b, intent); !record.Is(err, ports.ErrBindingChanged) {
+				t.Fatalf("force review accepted a wrong input digest: %v", err)
+			}
+			digest := record.Digest(canonical)
+			bindProduct(digest)
 			receipt, err := s.AdmitLand(ctx, b, intent)
 			if err != nil {
 				t.Fatal(err)
@@ -390,6 +438,19 @@ func TestLandForceReviewAdmission(t *testing.T) {
 			}
 			if payload["force_review"] != true || payload["push"] != true || payload["_run_id"] != "run-00000000000000000000000000000001" {
 				t.Fatalf("lost force review binding: %s", receipt.Command.Payload)
+			}
+			if payload["_input_revision"] != float64(current.Revision) || payload["_input_sha256"] != string(digest) || payload["_product_id"] != product {
+				t.Fatalf("queued land did not preserve product and input identity: %s", receipt.Command.Payload)
+			}
+			input, err := appendFixtureInput(ctx, s, b, ports.RequestKey("late-input-"+state))
+			if !record.Is(err, ports.ErrBusy) {
+				t.Errorf("input changed while force-reviewed landing was pending: revision=%d error=%v", input.Revision, err)
+			}
+			if input, err := appendFixtureInput(ctx, s, b, earlier); err != nil || input.ID != current.ID {
+				t.Fatalf("an accepted input could not be replayed while landing was pending: %+v, %v", input, err)
+			}
+			if replay, err := s.AdmitLand(ctx, b, intent); err != nil || !replay.Replay || replay.Command.ID != receipt.Command.ID {
+				t.Fatalf("landing replay changed during admission: %+v, %v", replay, err)
 			}
 			if _, err := s.Pool.Exec(ctx, "UPDATE ato_cluster.commands SET state='acknowledged' WHERE command_id=$1", receipt.Command.ID); err != nil {
 				t.Fatal(err)

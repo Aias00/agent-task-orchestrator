@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"reflect"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -39,7 +40,64 @@ func inputRecords(rows []inputRow) []ports.InputRecord {
 	return out
 }
 
+// Landing holds the exclusive lease through the Git operation. Input writers
+// already own the SQLite write transaction and must never wait for the lease.
+func (s *Local) landingInputLock(ctx context.Context, id ports.TaskID, exclusive bool) (ports.FileLease, error) {
+	path := filepath.Join(s.path+".landing-inputs", string(record.Digest([]byte(id))))
+	return lock(ctx, path, exclusive, false)
+}
+
+// LockLandingInputs serializes the prefix check with any earlier saveInput
+// still committing. The immediate transaction ends before any Git work starts.
+func (s *Local) LockLandingInputs(ctx context.Context, expected ports.TaskRecord, bound *ports.InputSnapshot) (ports.FileLease, error) {
+	id := expected.Summary.Task.ID
+	lease, err := s.landingInputLock(ctx, id, true)
+	if err != nil {
+		return nil, err
+	}
+	err = s.write(ctx, func(tx *sql.Tx) error {
+		t, err := s.task(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		p := t.Product
+		if t.Revision != expected.Revision || p == nil || expected.Product == nil ||
+			p.ID != expected.Product.ID || p.Run.RunID != expected.Product.Run.RunID {
+			return record.Error(ports.ErrBindingChanged)
+		}
+		rows, err := inputs(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		rev := ports.Revision(len(rows))
+		if p.InputRevision == nil && rev != 0 || p.InputRevision != nil && *p.InputRevision != rev ||
+			bound != nil && bound.Revision != rev {
+			return record.Error(ports.ErrInputPending)
+		}
+		digest, err := s.inputSnapshotDigest(rows)
+		if err != nil {
+			return err
+		}
+		if p.InputRevision != nil && (p.InputSHA256 == nil || *p.InputSHA256 != digest) ||
+			p.InputRevision == nil && p.InputSHA256 != nil && *p.InputSHA256 != digest ||
+			bound != nil && bound.Digest != digest {
+			return record.Error(ports.ErrInputPending)
+		}
+		return nil
+	})
+	if err != nil {
+		lease.Release()
+		return nil, err
+	}
+	return lease, nil
+}
+
 func (s *Local) saveInput(ctx context.Context, tx *sql.Tx, localTask ports.TaskID, r ports.InputRecord) error {
+	lease, err := s.landingInputLock(ctx, localTask, false)
+	if err != nil {
+		return err
+	}
+	defer lease.Release()
 	doc, err := record.EncodeInput(r)
 	if err != nil {
 		return err
@@ -208,6 +266,25 @@ type snapshotDocument struct {
 	Generation *ports.Generation `json:"generation,omitempty"`
 }
 
+func (s *Local) inputSnapshotDigest(rows []inputRow) (ports.SHA256, error) {
+	if s.codec == nil {
+		return "", record.Error(ports.ErrInvalidJSON)
+	}
+	raw := make([]json.RawMessage, 0, len(rows))
+	for _, row := range rows {
+		raw = append(raw, row.doc)
+	}
+	encoded, err := record.JSON(raw)
+	if err != nil {
+		return "", err
+	}
+	canonical, err := s.codec.CanonicalJSON(record.Document(encoded))
+	if err != nil {
+		return "", err
+	}
+	return record.Digest(canonical), nil
+}
+
 func (s *Local) snapshot(ctx context.Context, tx *sql.Tx, b ports.RunBinding, rows []inputRow, create bool) (ports.InputSnapshot, error) {
 	var out ports.InputSnapshot
 	var doc string
@@ -235,24 +312,15 @@ func (s *Local) snapshot(ctx context.Context, tx *sql.Tx, b ports.RunBinding, ro
 	if !create {
 		return out, record.Error(ports.ErrInvalidEvidence)
 	}
-	if s.codec == nil {
-		return out, record.Error(ports.ErrInvalidJSON)
-	}
-	raw := make([]json.RawMessage, 0, len(rows))
 	d := snapshotDocument{Revision: ports.Revision(len(rows)), IDs: make([]string, 0, len(rows)), Generation: b.Task.Generation}
 	for _, row := range rows {
-		raw = append(raw, row.doc)
 		d.IDs = append(d.IDs, row.input.ID)
 	}
-	encoded, e := record.JSON(raw)
+	var e error
+	d.Digest, e = s.inputSnapshotDigest(rows)
 	if e != nil {
 		return out, e
 	}
-	canonical, e := s.codec.CanonicalJSON(record.Document(encoded))
-	if e != nil {
-		return out, e
-	}
-	d.Digest = record.Digest(canonical)
 	ref, e = s.event(ctx, tx, b.Task.ID, &b.RunID, "task_input_snapshot", d)
 	return ports.InputSnapshot{Revision: d.Revision, Digest: d.Digest, Records: inputRecords(rows), Ref: &ref}, e
 }

@@ -286,7 +286,7 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 	}
 	var receipt ports.JSONDocument
 	if command.Kind.StandaloneMaintenance() && !command.Kind.LaunchesStandalone() {
-		err = n.Authority.WithTaskCommandFence(ctx, request, func(c context.Context, current ports.ClusterTask, cmd ports.CommandRecord) error {
+		apply := func(c context.Context, current ports.ClusterTask, cmd ports.CommandRecord) error {
 			if cmd.State != ports.CommandUnknown || current.Version != cmd.Version || cmd.Digest != command.Digest ||
 				current.Placement != task.Placement || current.Spec.Digest != task.Spec.Digest || current.Spec.Base != task.Spec.Base {
 				return contract.Error(ports.ErrStaleRequest, &task.Task.ID)
@@ -297,7 +297,21 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 			var err error
 			receipt, err = n.Runtime.ApplyStandalone(c, current, cmd, nil)
 			return err
-		})
+		}
+		if command.Kind == ports.CommandLand {
+			err = n.Authority.WithTaskCommandInputs(ctx, request, func(c context.Context, t ports.ClusterTask, cmd ports.CommandRecord, _ []ports.InputRecord) error {
+				return apply(c, t, cmd)
+			})
+			if errorCode(err) == ports.ErrInputPending {
+				entry.Receipt, err = failureReceipt(ports.ErrInputPending)
+				if err != nil {
+					return command, err
+				}
+				return n.finish(ctx, request.Lease, task, *entry, ports.EffectNotIssued)
+			}
+		} else {
+			err = n.Authority.WithTaskCommandFence(ctx, request, apply)
+		}
 	} else {
 		receipt, err = n.Runtime.ApplyStandalone(ctx, task, command, beforeLaunch)
 	}

@@ -102,10 +102,12 @@ type ResolveRequest struct {
 }
 
 type LandRequest struct {
-	TaskID      TaskID
-	Push        bool
-	ForceReview bool
-	Key         *RequestKey
+	// ExpectedInputs is supplied only by the execution node after admission.
+	ExpectedInputs *InputSnapshot `json:"-"`
+	TaskID         TaskID
+	Push           bool
+	ForceReview    bool
+	Key            *RequestKey
 }
 
 // Arguments keeps the original idempotency digest for ordinary land requests.
