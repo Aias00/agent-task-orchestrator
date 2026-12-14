@@ -163,7 +163,7 @@ func TestConcurrentStandaloneAutoFetch(t *testing.T) {
 	defer func() { <-slot.(chan struct{}) }()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
 	defer cancel()
-	if node.fetchNodeBase(ctx, repo, string(oid)) != "" || ctx.Err() != context.DeadlineExceeded {
+	if got, missing := node.fetchNodeBase(ctx, repo, string(oid)); got != "" || missing || ctx.Err() != context.DeadlineExceeded {
 		t.Fatal("waiter ignored its deadline")
 	}
 }
@@ -193,7 +193,7 @@ func TestAutoFetchAdvertisedBranchesFallback(t *testing.T) {
 	repo, old, oid := repositoryFixture(t)
 	reject := &rejectOIDFetch{t: t, oid: oid}
 	before := repoGit(t, repo.Root, "show-ref")
-	if gitops.FetchNodeBase(t.Context(), repo, "upstream", string(oid), reject) != oid || reject.calls != 3 || commitAt(t.Context(), repo, string(oid)) != oid {
+	if got, missing := gitops.FetchNodeBase(t.Context(), repo, "upstream", string(oid), reject); got != oid || missing || reject.calls != 3 || commitAt(t.Context(), repo, string(oid)) != oid {
 		t.Fatal("fallback failed")
 	}
 	if repoGit(t, repo.Root, "show-ref") != before || commitAt(t.Context(), repo, "HEAD") != old {
@@ -263,4 +263,34 @@ func TestAutoFetchNodeBaseRef(t *testing.T) {
 	if _, err := n.Validate(t.Context(), b, missing); errorCode(err) != ports.ErrBaseCommitUnavailable {
 		t.Fatalf("missing offline branch: %v", err)
 	}
+}
+
+func TestReviewDeletedRemoteBranch(t *testing.T) {
+	repo, old, advertised := repositoryFixture(t)
+	writer := filepath.Join(filepath.Dir(repo.Root), "writer")
+	repoGit(t, repo.Root, "remote", "rename", "upstream", "origin")
+	repoGit(t, writer, "push", "origin", string(old)+":refs/heads/retired")
+	repoGit(t, repo.Root, "fetch", "origin", "refs/heads/retired:refs/remotes/origin/retired")
+	repoGit(t, writer, "push", "origin", string(advertised)+":refs/heads/retired")
+	b := ports.NodeBinding{Node: "worker", Instance: "fixture"}
+	n := Node{Binding: b, Codec: contract.Codec{Exec: platform.Executor{}, ATOHome: t.TempDir()}, Repositories: map[ports.RepoAlias]ports.Repository{repo.Alias: repo}}
+	refs := []ports.GitOID{"origin/retired", "remotes/origin/retired", "refs/remotes/origin/retired"}
+	check := func(phase string, want ports.GitOID, code ports.ErrorCode) {
+		t.Helper()
+		for _, ref := range refs {
+			source := repositoryValidationSource(t, repo.Alias, b.Node, ref, false)
+			v, err := n.Validate(t.Context(), b, source)
+			if (code == "" && err != nil) || (code != "" && errorCode(err) != code) || v.Spec.Base != want {
+				t.Fatalf("%s: %s resolved to %s, want %s, error=%v", phase, ref, v.Spec.Base, want, err)
+			}
+		}
+	}
+	check("advertised branch", advertised, "")
+	repoGit(t, writer, "push", "origin", "--delete", "retired")
+	if got := repoGit(t, repo.Root, "ls-remote", "origin", "refs/heads/retired"); got != "" {
+		t.Fatal("branch still exists")
+	}
+	check("deleted branch", "", ports.ErrBaseCommitUnavailable)
+	repoGit(t, repo.Root, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "offline.git"))
+	check("offline fallback", old, "")
 }

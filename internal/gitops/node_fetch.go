@@ -14,24 +14,26 @@ import (
 // FetchNodeBase downloads objects from a host-configured remote without writing
 // refs, FETCH_HEAD, or the worktree. The caller bounds the fetch and resolves
 // the returned object to a commit before freezing the task.
-func FetchNodeBase(ctx context.Context, repo ports.Repository, remote, ref string, executor ports.Exec) ports.GitOID {
+// missing is true only for a successful lookup that rules out an explicitly
+// selected remote branch. A failed probe still permits offline resolution.
+func FetchNodeBase(ctx context.Context, repo ports.Repository, remote, ref string, executor ports.Exec) (commit ports.GitOID, missing bool) {
 	return fetchNodeBase(remote, ref, func(stdin []byte, args ...string) ([]byte, bool) {
 		return runFetchGit(ctx, repo, remote, executor, stdin, args...)
 	})
 }
 
-func FetchManagedNodeBase(ctx context.Context, repo ports.Repository, ref string, executor ports.Exec) ports.GitOID {
+func FetchManagedNodeBase(ctx context.Context, repo ports.Repository, ref string, executor ports.Exec) (commit ports.GitOID, missing bool) {
 	address, protocol, err := managedRepositoryEndpoint(ctx, repo)
 	if err != nil {
-		return ""
+		return "", false
 	}
 	format, err := gitText(ctx, repo.Root, nil, "rev-parse", "--show-object-format")
 	if err != nil || format != "sha1" && format != "sha256" {
-		return ""
+		return "", false
 	}
 	dir, err := initDeliveryRepository(ctx, format)
 	if err != nil {
-		return ""
+		return "", false
 	}
 	defer os.RemoveAll(dir)
 	env := append(deliveryEnvironment(protocol), "GIT_OBJECT_DIRECTORY="+filepath.Join(string(repo.Key), "objects"))
@@ -44,16 +46,16 @@ func FetchManagedNodeBase(ctx context.Context, repo ports.Repository, ref string
 
 type fetchGit func(stdin []byte, args ...string) ([]byte, bool)
 
-func fetchNodeBase(remote, ref string, run fetchGit) ports.GitOID {
+func fetchNodeBase(remote, ref string, run fetchGit) (commit ports.GitOID, missing bool) {
 	oid := ports.GitOID(ref)
 	if !contract.ValidOID(oid) {
-		name := remoteBaseName(remote, ref)
+		name, tracking := remoteBaseName(remote, ref)
 		if name == "" {
-			return ""
+			return "", false
 		}
 		lines, ok := run(nil, "ls-remote", "--", remote, name)
 		if !ok {
-			return ""
+			return "", false
 		}
 		oid = ""
 		for line := range strings.Lines(string(lines)) {
@@ -64,30 +66,38 @@ func fetchNodeBase(remote, ref string, run fetchGit) ports.GitOID {
 			}
 		}
 		if oid == "" {
-			return ""
+			return "", tracking
 		}
 	}
 	if fetchBase(remote, oid, run) {
-		return oid
+		return oid, false
 	}
-	return ""
+	return "", false
 }
 
-func remoteBaseName(remote, ref string) string {
+func remoteBaseName(remote, ref string) (name string, tracking bool) {
+	if strings.HasPrefix(ref, "refs/heads/") || strings.HasPrefix(ref, "refs/tags/") {
+		return ref, false
+	}
+	for _, namespace := range []string{"refs/remotes/", "remotes/", ""} {
+		if namespace == "" && strings.HasPrefix(ref, "refs/") {
+			break
+		}
+		if branch, ok := strings.CutPrefix(ref, namespace+remote+"/"); ok {
+			if branch == "HEAD" {
+				return branch, true
+			}
+			return "refs/heads/" + branch, true
+		}
+	}
 	switch {
-	case strings.HasPrefix(ref, "refs/heads/"), strings.HasPrefix(ref, "refs/tags/"):
-		return ref
-	case strings.HasPrefix(ref, "refs/remotes/"+remote+"/"):
-		ref = strings.TrimPrefix(ref, "refs/remotes/"+remote+"/")
 	case strings.HasPrefix(ref, "refs/"):
-		return ""
+		return "", false
+	case ref == "HEAD":
+		return ref, false
 	default:
-		ref = strings.TrimPrefix(ref, remote+"/")
+		return "refs/heads/" + ref, false
 	}
-	if ref == "HEAD" {
-		return ref
-	}
-	return "refs/heads/" + ref
 }
 
 func runFetchGit(ctx context.Context, repo ports.Repository, remote string, executor ports.Exec, stdin []byte, args ...string) ([]byte, bool) {

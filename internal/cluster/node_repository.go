@@ -105,22 +105,29 @@ func (p AutoFetchPolicy) ObserveRepository(ctx context.Context, repo ports.Repos
 
 func normalizeWithFetch[T any](ctx context.Context, n *Node, request ports.SpecNormalization, normalize func(context.Context, ports.SpecNormalization) (T, error)) (T, error) {
 	if request.Source.Node != nil && n.autoFetchPolicy(request.Source.RepoAlias).enabled(request.Source.RepoAlias) {
+		var missingRemoteBranch bool
 		source, err := contract.ResolveNodeSource(request.Source, func(ref string) ports.GitOID {
 			if oid := ports.GitOID(ref); contract.ValidOID(oid) && commitAt(ctx, request.Repository, ref) == oid {
 				return oid
 			}
-			return n.fetchNodeBase(ctx, request.Repository, ref)
+			oid, missing := n.fetchNodeBase(ctx, request.Repository, ref)
+			missingRemoteBranch = missing
+			return oid
 		})
 		if err != nil {
 			var zero T
 			return zero, err
+		}
+		if missingRemoteBranch {
+			var zero T
+			return zero, contract.Error(ports.ErrBaseCommitUnavailable, nil)
 		}
 		request.Source = source
 	}
 	return normalize(ctx, request)
 }
 
-func (n *Node) fetchNodeBase(ctx context.Context, repo ports.Repository, ref string) ports.GitOID {
+func (n *Node) fetchNodeBase(ctx context.Context, repo ports.Repository, ref string) (ports.GitOID, bool) {
 	ctx, cancel := context.WithTimeout(ctx, n.autoFetchPolicy(repo.Alias).timeout())
 	defer cancel()
 	lock, _ := n.fetchLocks.LoadOrStore(repo.Key, make(chan struct{}, 1))
@@ -129,33 +136,34 @@ func (n *Node) fetchNodeBase(ctx context.Context, repo ports.Repository, ref str
 	case slot <- struct{}{}:
 		defer func() { <-slot }()
 	case <-ctx.Done():
-		return ""
+		return "", false
 	}
 	if verifyRepository(ctx, repo) != nil {
-		return ""
+		return "", false
 	}
 	// Another validator may already have fetched this commit.
 	oid := ports.GitOID(ref)
 	if contract.ValidOID(oid) && commitAt(ctx, repo, ref) == oid {
-		return oid
+		return oid, false
 	}
 	remote := n.autoFetchPolicy(repo.Alias).remote()
 	// An unknown remote argument to fetch can be interpreted as a local path.
 	if url, err := bundleGitText(ctx, repo.Root, "--git-dir="+string(repo.Key), "config", "--get", "remote."+remote+".url"); err != nil || url == "" {
-		return ""
+		return "", false
 	}
 	var fetched ports.GitOID
+	var missing bool
 	if _, configured := n.Repositories[repo.Alias]; configured {
-		fetched = gitops.FetchNodeBase(ctx, repo, remote, ref, platform.Executor{})
+		fetched, missing = gitops.FetchNodeBase(ctx, repo, remote, ref, platform.Executor{})
 	} else {
-		fetched = gitops.FetchManagedNodeBase(ctx, repo, ref, platform.Executor{})
+		fetched, missing = gitops.FetchManagedNodeBase(ctx, repo, ref, platform.Executor{})
 	}
 	if fetched == "" {
-		return ""
+		return "", missing
 	}
 	commit := commitAt(ctx, repo, string(fetched))
 	if contract.ValidOID(oid) && commit != oid {
-		return ""
+		return "", false
 	}
-	return commit
+	return commit, false
 }

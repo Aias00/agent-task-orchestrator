@@ -56,13 +56,16 @@ func TestRepositoryProvisionBindsCheckoutAndOrigin(t *testing.T) {
 		t.Fatal(err)
 	}
 	probe := managedFetchProbe{t: t, remote: remote, head: head}
-	if got := FetchManagedNodeBase(ctx, first, "main", probe); string(got) != head {
+	if got, missing := FetchManagedNodeBase(ctx, first, "main", probe); missing || string(got) != head {
 		t.Fatalf("managed fetch resolved %q, want %q", got, head)
+	}
+	if got, missing := FetchManagedNodeBase(ctx, first, "origin/retired", probe); !missing || got != "" {
+		t.Fatalf("managed fetch ignored absent tracking branch: %q, missing=%t", got, missing)
 	}
 	if _, err := git(ctx, first.Root, nil, nil, "remote", "set-url", "origin", "https://example.invalid/other/project.git"); err != nil {
 		t.Fatal(err)
 	}
-	if got := FetchManagedNodeBase(ctx, first, "main", probe); got != "" {
+	if got, missing := FetchManagedNodeBase(ctx, first, "main", probe); missing || got != "" {
 		t.Fatalf("managed fetch used an origin that changed: %q", got)
 	}
 	if _, err := provisionManagedRepository(ctx, root, q, clone); err == nil || calls != 1 {
