@@ -1,6 +1,6 @@
 import { errorNotice, notice, type Notice } from '@/locale';
 import { useLocale } from '@/locale-provider';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { BoardRequestError, isAccessDenied, isIssueConflict, isUncertainWrite, responsibleLabel, type WorkbenchData } from '@/board-data';
 import { phaseInfo, type Card, type Lane, type Target, type TemporalSort } from '@/board-model';
 import { Button } from '@/components/ui/button';
@@ -43,38 +43,65 @@ function Instructions({ data, target, onDenied }: { data: WorkbenchData; target:
    </section>;
 }
 
-function InputRevisions({ data, target, progress, selectedRevision, writable, retryCompleted, refresh, onDenied }: {
+function InputRevisions({ data, target, progress, selectedRevision, writable, retryCompleted, refresh, refreshVersion, snapshotSequence,
+   onDenied, active = true, render = (content) => content }: {
    data: WorkbenchData; target: Target; progress?: InputProgress; selectedRevision?: number;
-   writable: boolean; retryCompleted: boolean; refresh: () => void; onDenied: Reject;
+   writable: boolean; retryCompleted: boolean; refresh: () => void; refreshVersion: number; snapshotSequence?: number; onDenied: Reject;
+   active?: boolean; render?: (content: ReactNode) => ReactNode;
 }) {
    const { t, formatNotice, formatTime } = useLocale();
-   const [page, setPage] = useState<InputPage>();
+   const [loaded, setLoaded] = useState<{ cursor?: number; page: InputPage }>();
    const [trail, setTrail] = useState<number[]>([]);
    const [text, setText] = useState('');
    const [amend, setAmend] = useState<{ id: string; kind: 'replace' | 'withdraw' }>();
    const [busy, setBusy] = useState(false);
+   const [reading, setReading] = useState(false);
    const [message, setMessage] = useState<Notice>();
-   const lifetime = useRef<AbortController>(null);
+   const [readError, setReadError] = useState<Notice>();
+   const [confirmedRevision, setConfirmedRevision] = useState<number>();
+   const [reread, setReread] = useState(0);
+   const write = useRef<AbortController>(null);
    const requests = useRef(new Map<string, string>());
    const [conflict, setConflict] = useState(false);
    const [rejectedBody, setRejectedBody] = useState<string>();
+   const cursor = trail.at(-1);
+   const page = loaded?.cursor === cursor ? loaded?.page : undefined;
+   useEffect(() => () => write.current?.abort(), []);
+
+   function clearAccess() {
+      write.current?.abort();
+      write.current = null;
+      requests.current.clear();
+      setBusy(false);
+      setLoaded(undefined);
+      setTrail([]);
+      setText('');
+      setAmend(undefined);
+      setConflict(false);
+      setRejectedBody(undefined);
+      setConfirmedRevision(undefined);
+      setMessage(undefined);
+   }
 
    useEffect(() => {
+      if (!active) return;
       const controller = new AbortController();
-      lifetime.current = controller;
-      setPage(undefined);
-      setBusy(true);
-      void data.readInputs(target, controller.signal, trail.at(-1)).then((result) => {
-         if (!controller.signal.aborted) setPage(result);
+      setReading(true);
+      void data.readInputs(target, controller.signal, cursor).then((result) => {
+         if (controller.signal.aborted) return;
+         setLoaded((previous) => previous && previous.cursor === cursor && previous.page.stored_revision > result.stored_revision
+            ? previous : { cursor, page: result });
+         setReadError(undefined);
       }).catch((error: unknown) => {
          if (controller.signal.aborted) return;
+         if (isAccessDenied(error)) clearAccess();
          if (error instanceof BoardRequestError && error.status === 401) onDenied(error);
-         setMessage(errorNotice(error, 'inputRevisionsUnavailable'));
+         setReadError(errorNotice(error, 'inputRevisionsUnavailable'));
       }).finally(() => {
-         if (!controller.signal.aborted) setBusy(false);
+         if (!controller.signal.aborted) setReading(false);
       });
       return () => controller.abort();
-   }, [data, target.root_task_id, target.task_id, trail, onDenied]);
+   }, [active, data, target.root_task_id, target.task_id, cursor, refreshVersion, snapshotSequence, reread, progress?.stored_revision, onDenied]);
 
    const amended = new Set(page?.inputs.flatMap((row) => [row.withdraw_input_id, row.supersedes_input_id]));
    const body = amend?.kind === 'withdraw' ? { withdraw_input_id: amend.id }
@@ -85,14 +112,15 @@ function InputRevisions({ data, target, progress, selectedRevision, writable, re
       : writable && encoded !== rejectedBody && page && (!amend || !amended.has(amend.id)) &&
          (amend?.kind === 'withdraw' || text.trim());
    async function submit() {
-      const signal = lifetime.current?.signal;
-      if (!signal || busy || !canSubmit) return;
+      if (!active || write.current || !canSubmit || reading && !retry) return;
       if (!retry && amend?.kind === 'withdraw' && !window.confirm(t('confirmWithdraw', { id: amend.id }))) return;
+      const controller = new AbortController();
+      const { signal } = controller;
+      write.current = controller;
       const key = retry ?? crypto.randomUUID();
       requests.current.set(encoded, key);
       setBusy(true);
       setMessage(undefined);
-      let revision: number | undefined;
       try {
          const record = await data.addInput(target, body, key, signal);
          if (signal.aborted) return;
@@ -100,15 +128,14 @@ function InputRevisions({ data, target, progress, selectedRevision, writable, re
          setConflict(false);
          setText('');
          setAmend(undefined);
-         revision = record.Revision;
-         setMessage(notice('storedRevision', { revision: String(revision) }));
-         // Read the current target again even if the run has not adopted the revision.
-         const updated = await data.readInputs(target, signal, trail.at(-1));
-         if (!signal.aborted) setPage(updated);
+         setConfirmedRevision(record.Revision);
+         setMessage(notice('storedRevision', { revision: String(record.Revision) }));
+         setReread((value) => value + 1);
       } catch (error) {
          if (signal.aborted) return;
-         if (revision != null) {
-            setMessage(notice('storedRevisionRefreshFailed', { revision: String(revision) }));
+         if (isAccessDenied(error)) {
+            clearAccess();
+            onDenied(error);
          } else if (isUncertainWrite(error)) {
             setConflict(false);
             setMessage(notice('inputSubmissionUncertain'));
@@ -116,6 +143,7 @@ function InputRevisions({ data, target, progress, selectedRevision, writable, re
             requests.current.delete(encoded);
             setConflict(true);
             setTrail([]);
+            setReread((value) => value + 1);
          } else {
             requests.current.delete(encoded);
             setConflict(false);
@@ -123,21 +151,26 @@ function InputRevisions({ data, target, progress, selectedRevision, writable, re
             setMessage(error instanceof BoardRequestError && error.code
                ? notice('inputSubmissionRejected', { code: error.code }) : errorNotice(error, 'submitInputFailed'));
          }
-         if (isAccessDenied(error)) onDenied(error);
       } finally {
-         if (!signal.aborted) setBusy(false);
+         if (write.current === controller) {
+            write.current = null;
+            setBusy(false);
+         }
       }
    }
 
+   const stored = Math.max(loaded?.page.stored_revision ?? -1, progress?.stored_revision ?? -1, confirmedRevision ?? -1);
+   const storedButUnread = readError && message?.key === 'storedRevision' && confirmedRevision != null &&
+      (loaded?.page.stored_revision ?? -1) < confirmedRevision;
    const revisions = [
-      [t('inputStored'), page?.stored_revision ?? progress?.stored_revision], [t('inputSelected'), selectedRevision ?? progress?.selected_revision],
+      [t('inputStored'), stored < 0 ? undefined : stored], [t('inputSelected'), selectedRevision ?? progress?.selected_revision],
       [t('inputPrepared'), progress?.prepared_revision], [t('inputOffered'), progress?.native_offered_revision],
       [t('inputAcknowledged'), progress?.native_ack_revision], [t('inputConsumed'), progress?.consumed_revision], [t('inputCovered'), progress?.covered_revision],
    ] as const;
-   return <section className="space-y-2">
+   return render(<section className="space-y-2">
       <div className="flex items-center gap-2">
          <h3 className="font-medium">{t('inputRevisions')}</h3>
-         <Button size="xs" variant="ghost" disabled={busy} onClick={conflict ? () => setTrail([]) : refresh}>{t('refreshTask')}</Button>
+         <Button size="xs" variant="ghost" onClick={refresh}>{t('refreshTask')}</Button>
       </div>
       <dl className="flex flex-wrap gap-3 text-xs">
          {revisions.map(([label, revision]) => <div key={label}><dt className="inline text-muted-foreground">{label} </dt><dd className="inline">{revision ?? t('unknown')}</dd></div>)}
@@ -155,52 +188,88 @@ function InputRevisions({ data, target, progress, selectedRevision, writable, re
          </li>)}
       </ol> : <p className="text-xs text-muted-foreground">{t('noInputRevisions')}</p>)}
       {(trail.length > 0 || page?.next_cursor != null) && <nav className="flex gap-2" aria-label={t('inputPagination')}>
-         <Button size="xs" variant="outline" disabled={busy || !trail.length} onClick={() => setTrail(trail.slice(0, -1))}>{t('previousPage')}</Button>
-         <Button size="xs" variant="outline" disabled={busy || page?.next_cursor == null}
+         <Button size="xs" variant="outline" disabled={busy || reading || !trail.length} onClick={() => setTrail(trail.slice(0, -1))}>{t('previousPage')}</Button>
+         <Button size="xs" variant="outline" disabled={busy || reading || page?.next_cursor == null}
             onClick={() => { if (page?.next_cursor != null) setTrail([...trail, page.next_cursor]); }}>{t('nextPage')}</Button>
       </nav>}
       {conflict && <p role="alert" className="rounded border border-amber-500/50 p-2 text-sm">{t('reviewConflict')}</p>}
-      {(writable && (page || retry || conflict) || retryCompleted && retry) && <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+      {(writable && (page || text || amend || retry || conflict) || retryCompleted && retry) && <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
          {amend && <p className="break-all text-xs">{t(amend.kind === 'withdraw' ? 'withdrawInput' : 'replaceInput', { id: amend.id })}</p>}
          {amend?.kind !== 'withdraw' && <textarea id={'input-' + target.task_id} aria-label={t('supplementalInput')} placeholder={t('supplementalInput')} className="w-full rounded border bg-background p-2 text-sm"
             rows={3} maxLength={8192} value={text} disabled={busy} readOnly={!writable} onChange={(event) => setText(event.target.value)} />}
          <div className="flex gap-2">
-            <Button size="xs" variant="outline" type="submit" disabled={busy || !canSubmit}>
+            <Button size="xs" variant="outline" type="submit" disabled={busy || reading && !retry || !canSubmit}>
                {t(retry ? 'retryRequest' : conflict ? 'confirmAgain' : amend?.kind === 'withdraw' ? 'submitWithdrawal' : amend?.kind === 'replace' ? 'saveReplacement' : 'appendInput')}
             </Button>
             {writable && amend && <Button size="xs" variant="ghost" type="button" disabled={busy} onClick={() => { setAmend(undefined); setText(''); }}>{t('cancelRevision')}</Button>}
          </div>
       </form>}
-      {message && <p role="status" className="text-xs">{formatNotice(message)}</p>}
-   </section>;
+      {message && !storedButUnread && <p role="status" className="text-xs">{formatNotice(message)}</p>}
+      {readError && <p role="status" className="text-xs">{formatNotice(storedButUnread
+         ? notice('storedRevisionRefreshFailed', { revision: String(confirmedRevision) }) : readError)}</p>}
+   </section>);
 }
 
-export function Assignment({ card, data, progress, selectedRevision, actions, refresh, onDenied }: {
-   card: Card; data: WorkbenchData; progress?: InputProgress; selectedRevision?: number; actions: boolean; refresh: () => void; onDenied: Reject;
-}) {
-   const writable = actions && card.allowed_actions?.includes('input_add') === true &&
+function canAddInput(card: Card, actions: boolean) {
+   return actions && card.allowed_actions?.includes('input_add') === true &&
       !['stopped', 'stopping', 'passed'].includes(card.display_phase);
+}
+
+export function Assignment({ card, data, progress, selectedRevision, actions, refresh, refreshVersion, snapshotSequence, onDenied }: {
+   card: Card; data: WorkbenchData; progress?: InputProgress; selectedRevision?: number; actions: boolean; refresh: () => void; refreshVersion: number; onDenied: Reject;
+   snapshotSequence?: number;
+}) {
    return <div className="space-y-4">
       <Instructions data={data} target={card} onDenied={onDenied} />
       <InputRevisions data={data} target={card} progress={progress} selectedRevision={selectedRevision}
-         writable={writable} retryCompleted={actions && card.raw_status === 'completed'} refresh={refresh} onDenied={onDenied} />
+         writable={canAddInput(card, actions)} retryCompleted={actions && card.raw_status === 'completed'} refresh={refresh}
+         refreshVersion={refreshVersion} snapshotSequence={snapshotSequence} onDenied={onDenied} />
    </div>;
 }
 
-export function ParentAssignments({ lane, data, linkFor, actions, refresh, onDenied, sort, refreshVersion }: {
+export function ParentAssignments({ lane, data, linkFor, actions, refresh, onDenied, sort, refreshVersion, snapshotSequence }: {
    lane: Lane; data: WorkbenchData; linkFor: (target: Target) => string; actions: boolean; refresh: () => void; onDenied: Reject;
-   sort?: TemporalSort; refreshVersion: number;
+   sort?: TemporalSort; refreshVersion: number; snapshotSequence?: number;
 }) {
    const { t, formatNotice, formatNumber } = useLocale();
    const [trail, setTrail] = useState<string[]>([]);
-   const [expanded, setExpanded] = useState('');
-   const continuation = useBoard(trail.length ? data : undefined, sort ? { sort } : {},
+   const [expanded, setExpanded] = useState<Target>();
+   const [reloadMembers, setReloadMembers] = useState(false);
+   const fetchMembers = reloadMembers || trail.length > 0;
+   const continuation = useBoard(fetchMembers ? data : undefined, sort ? { sort } : {},
       { root: lane.root_task_id, memberCursor: trail.at(-1) }, refreshVersion);
    useEffect(() => {
       if (continuation.accessDenied) onDenied(new BoardRequestError(403));
    }, [continuation.accessDenied, continuation.error, onDenied]);
-   const page = trail.length ? continuation.page?.groups[0] : lane;
+   useEffect(() => {
+      if (!continuation.stale) return;
+      setReloadMembers(true);
+      setTrail([]);
+   }, [continuation.stale]);
+   const page = fetchMembers ? continuation.page?.groups.find(({ root_task_id }) => root_task_id === lane.root_task_id) : lane;
+   const memberSnapshotSequence = fetchMembers ? continuation.page?.snapshot_sequence : snapshotSequence;
    const { summary } = lane;
+   const members = new Map(page?.cards.map((card) => [card.task_id, card]));
+   const memberIDs = Array.from(members.keys());
+   // Keep the expanded editor mounted while its member page reloads. Only
+   // a card from the current authorized page can render it or enable writes.
+   if (expanded && !members.has(expanded.task_id)) memberIDs.push(expanded.task_id);
+   function memberRow(card: Card, assignment?: ReactNode) {
+      return <li key={card.task_id} className="min-w-0 space-y-2 border-b border-border/50 pb-2">
+         <a href={linkFor(card)} className="flex min-h-10 min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 px-1 py-1 text-sm hover:bg-sidebar/50">
+            <PhaseBadge phase={card.display_phase} />
+            <span className="shrink-0 text-xs font-medium text-muted-foreground">{card.kind === 'final' ? t('finalAcceptance') : card.child_key}</span>
+            <span className="min-w-0 break-words font-medium">{card.title}</span>
+            {card.node && <span className="ml-auto break-all text-xs text-muted-foreground">{card.node}</span>}
+         </a>
+         {card.reason && <p className="break-words text-xs">{card.reason}</p>}
+         <p className="text-xs">{t('workerStarts', { starts: card.worker_starts ?? t('unknown') })}</p>
+         <PlannedHandoffs rows={card.planned_handoffs ?? []} outputs={card.deliverables} />
+         <Button size="xs" variant="outline" aria-expanded={expanded?.task_id === card.task_id}
+            onClick={() => setExpanded(expanded?.task_id === card.task_id ? undefined : card)}>{t('instructionsAndInputs')}</Button>
+         {assignment}
+      </li>;
+   }
    return <section className="space-y-2">
       <h3 className="mb-1 text-sm font-medium">{t('parentAssignments')} <span className="text-muted-foreground">{formatNumber(summary.passed)}/{formatNumber(summary.child_count)}</span></h3>
       <p className="text-xs">{t('assignmentSummary', { children: summary.child_count, limit: summary.max_parallel, runs: summary.execution_count, starts: summary.worker_starts ?? t('unknown') })}</p>
@@ -210,29 +279,25 @@ export function ParentAssignments({ lane, data, linkFor, actions, refresh, onDen
             responsibleLabel(summary.waiting_on.responsible, t), summary.waiting_on.reason].filter(Boolean).join(' · ') })}
       </p>}
       <ul className="flex flex-col border-t border-border/50">
-         {page?.cards.map((card) => <li key={card.task_id} className="min-w-0 space-y-2 border-b border-border/50 pb-2">
-            <a href={linkFor(card)} className="flex min-h-10 min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 px-1 py-1 text-sm hover:bg-sidebar/50">
-               <PhaseBadge phase={card.display_phase} />
-               <span className="shrink-0 text-xs font-medium text-muted-foreground">{card.kind === 'final' ? t('finalAcceptance') : card.child_key}</span>
-               <span className="min-w-0 break-words font-medium">{card.title}</span>
-               {card.node && <span className="ml-auto break-all text-xs text-muted-foreground">{card.node}</span>}
-            </a>
-            {card.reason && <p className="break-words text-xs">{card.reason}</p>}
-            <p className="text-xs">{t('workerStarts', { starts: card.worker_starts ?? t('unknown') })}</p>
-            <PlannedHandoffs rows={card.planned_handoffs ?? []} outputs={card.deliverables} />
-            <Button size="xs" variant="outline" aria-expanded={expanded === card.task_id}
-               onClick={() => setExpanded(expanded === card.task_id ? '' : card.task_id)}>{t('instructionsAndInputs')}</Button>
-            {expanded === card.task_id && <Assignment key={card.task_id} card={card} data={data} actions={actions} refresh={refresh}
-               onDenied={onDenied} />}
-         </li>)}
+         {memberIDs.map((id) => {
+            const card = members.get(id);
+            if (expanded?.task_id !== id) return card && memberRow(card);
+            return <InputRevisions key={id} target={expanded} active={Boolean(card)} data={data}
+               writable={Boolean(card && canAddInput(card, actions))} retryCompleted={actions && card?.raw_status === 'completed'}
+               refresh={refresh} refreshVersion={refreshVersion} snapshotSequence={memberSnapshotSequence} onDenied={onDenied}
+               render={(content) => card && memberRow(card, <div className="space-y-4">
+                  <Instructions data={data} target={card} onDenied={onDenied} />
+                  {content}
+               </div>)} />;
+         })}
       </ul>
       {continuation.error && <p role="status" className="text-xs">{formatNotice(continuation.error)}</p>}
       {(trail.length > 0 || page?.next_member_cursor) && <nav className="flex gap-2" aria-label={t('assignmentPagination')}>
          <Button size="xs" variant="outline" disabled={!trail.length} onClick={() => {
-            setExpanded(''); setTrail(trail.slice(0, -1));
+            setTrail(trail.slice(0, -1));
          }}>{t('previousMembers')}</Button>
          <Button size="xs" variant="outline" disabled={continuation.loading || !page?.next_member_cursor} onClick={() => {
-            if (page?.next_member_cursor) { setExpanded(''); setTrail([...trail, page.next_member_cursor]); }
+            if (page?.next_member_cursor) setTrail([...trail, page.next_member_cursor]);
          }}>{t('nextMembers')}</Button>
       </nav>}
    </section>;

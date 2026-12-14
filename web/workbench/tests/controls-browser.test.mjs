@@ -10,9 +10,9 @@ const mount = '/workbench/board/';
 const task = 'task-fixture';
 const run = 'run-fixture';
 
-const preparedScenarios = ['prepared answer', 'run switch', 'permission revoked', 'other entry recorded'];
+const preparedScenarios = ['prepared rejection', 'prepared answer', 'run switch', 'permission revoked', 'other entry recorded'];
 const inputScenarios = ['unresolved input', 'input after completion', 'changed input', 'input conflict', 'input rejection'];
-for (const scenario of ['original', ...preparedScenarios, 'unresolved answer', 'unresolved resume', 'decision conflict', ...inputScenarios]) {
+for (const scenario of ['original', 'refresh inputs', ...preparedScenarios, 'unresolved answer', 'unresolved resume', 'decision conflict', ...inputScenarios]) {
    test('task controls in Chromium / ' + scenario, {
       skip: !playwright && 'Set ATO_BOARD_PLAYWRIGHT to use Chromium',
    }, () => checkTaskControls(scenario));
@@ -28,6 +28,10 @@ async function checkTaskControls(scenario) {
       const writes = [];
       const occurrence = { version: 1, kind: 'answer', task_id: task, run_id: run, question_id: 'question', occurrence_id: 'occurrence' };
       let decisionReads = 0;
+      let externalRevision = 0;
+      let inputReads = 0;
+      let inputsUnavailable = false;
+      let holdInputWrite;
       const decision = { version: 1, receipt_id: 'decision', state: 'recorded', occurrence };
       let enabled = true;
       let state = 'blocked';
@@ -46,7 +50,7 @@ async function checkTaskControls(scenario) {
          const control = { Task: { ID: task }, State: 'applied' };
          if (pathname.endsWith('/decisions/occurrence')) {
             decisionReads++;
-            if (scenario === 'decision conflict') return fail(404, 'NOT_FOUND');
+            if (scenario === 'decision conflict' || scenario === 'prepared rejection') return fail(404, 'NOT_FOUND');
             return ok(decision);
          }
          if (req.method() === 'POST') {
@@ -57,8 +61,14 @@ async function checkTaskControls(scenario) {
                if (scenario === 'decision conflict') {
                   return fail(409, 'DECISION_CONFLICT');
                }
-               question = false;
+               if (scenario === 'prepared rejection' && writes.length > 2) {
+                  state = 'blocked';
+                  question = true;
+                  return fail(409, 'STALE_REQUEST');
+               }
+               question = scenario === 'prepared rejection';
                if (preparedScenarios.includes(scenario) && writes.length === 2) {
+                  if (scenario === 'prepared rejection') { question = false; state = 'stopped'; }
                   if (scenario === 'prepared answer') delayedDetail = new Promise(resolve => { releaseDetail = resolve; });
                   if (scenario === 'run switch') { runID = 'run-replaced'; question = true; }
                   if (scenario === 'permission revoked') permissionRevoked = true;
@@ -82,6 +92,14 @@ async function checkTaskControls(scenario) {
                if (scenario === 'input after completion') state = 'completed';
                return fail(409, 'REQUEST_UNRESOLVED');
             }
+            if (scenario === 'refresh inputs' && pathname.endsWith('/inputs')) {
+               if (holdInputWrite) {
+                  await holdInputWrite;
+                  return fail(409, 'REQUEST_UNRESOLVED');
+               }
+               externalRevision = 3;
+               return ok({ TaskID: task, ID: 'draft', Revision: 3 });
+            }
             if (pathname.endsWith('/inputs')) return ok({ TaskID: task, ID: 'input', Revision: 1 });
             return ok(control);
          }
@@ -98,7 +116,15 @@ async function checkTaskControls(scenario) {
          if (pathname.endsWith('/inbox')) return ok({ task_id: task, requests: [
             { request_id: 'question', task_id: task, question: 'Round 1 of 1. Latest review has 2 findings.', kind: 'review_budget', occurrence: currentOccurrence() },
          ] });
-         if (pathname.endsWith('/inputs')) return ok({ task_id: task, stored_revision: 0, inputs: [] });
+         if (pathname.endsWith('/inputs')) {
+            inputReads++;
+            if (inputsUnavailable) return fail(503, 'TEMPORARY_UNAVAILABLE');
+            return ok({ task_id: task, stored_revision: externalRevision, inputs: externalRevision ? [
+               { id: 'new', revision: 1, actor: 'fixture', origin: 'cli', text: 'Added externally', timestamp: 1700000000 },
+               ...(externalRevision > 1 ? [{ id: 'later', revision: 2, actor: 'fixture', origin: 'cli', text: 'Added after outage', timestamp: 1700000001 }] : []),
+               ...(externalRevision > 2 ? [{ id: 'draft', revision: 3, actor: 'fixture', origin: 'cli', text: 'Keep this draft', timestamp: 1700000002 }] : []),
+            ] : [] });
+         }
          if (pathname.endsWith('/trace')) return ok({ task_id: task, run_id: runID, trace_version: 1, source_instance: 'fixture', events: [] });
          if (pathname.endsWith('/activity/stream')) return route.fulfill({ status: 503, body: '' });
          if (pathname.endsWith('/activity')) return ok({ summary: { status: state, current_action: 'Review fixture', review_trend: [] }, events: [], has_more: false });
@@ -106,6 +132,7 @@ async function checkTaskControls(scenario) {
             if (pathname.endsWith('/tasks/' + task)) {
                if (permissionRevoked) return fail(403, 'FORBIDDEN');
                if (delayedDetail) await delayedDetail;
+               if (externalRevision) return ok({ task_id: task, run_id: runID, status: state, role: 'standalone', input: { stored_revision: externalRevision } });
             }
             return ok({ task_id: task, run_id: runID, status: state, role: 'standalone' });
          }
@@ -134,6 +161,49 @@ async function checkTaskControls(scenario) {
       assert.equal(writes[0].body.repo, 'demo');
       await page.getByText('Round 1 of 1. Latest review has 2 findings.').waitFor();
       await button('Stop rework').waitFor();
+      if (scenario === 'refresh inputs') {
+         await page.getByText('No input revisions').waitFor();
+         const draft = page.getByRole('textbox', { name: 'Additional task input' });
+         await draft.fill('Keep this draft');
+         const previous = inputReads;
+         externalRevision = 1;
+         const updated = page.waitForResponse(res => res.url().includes('/tasks/' + task) && new URL(res.url()).pathname.endsWith('/tasks/' + task));
+         await button('Refresh task status').click();
+         assert.equal((await (await updated).json()).data.input.stored_revision, 1);
+         await page.getByText('Added externally').waitFor();
+         assert.ok(inputReads > previous, 'status returned revision 1, but the input page was never refreshed');
+         assert.equal(await page.getByText('Added externally').count(), 1);
+         assert.equal(await draft.inputValue(), 'Keep this draft');
+         externalRevision = 2;
+         inputsUnavailable = true;
+         await button('Refresh task status').click();
+         const readError = page.getByText('The workbench could not complete the request.');
+         await readError.waitFor();
+         assert.equal(await draft.inputValue(), 'Keep this draft');
+         inputsUnavailable = false;
+         await button('Refresh task status').click();
+         await page.getByText('Added after outage').waitFor();
+         await readError.waitFor({ state: 'hidden' });
+         assert.equal(await draft.inputValue(), 'Keep this draft');
+         let releaseWrite;
+         holdInputWrite = new Promise(resolve => { releaseWrite = resolve; });
+         const submission = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/inputs'));
+         await button('Append input').click();
+         await submission;
+         const refreshedInputs = page.waitForResponse(res => res.request().method() === 'GET' && new URL(res.url()).pathname.endsWith('/inputs'));
+         await button('Refresh task status').click();
+         await refreshedInputs;
+         releaseWrite();
+         holdInputWrite = undefined;
+         assert.equal(await draft.inputValue(), 'Keep this draft');
+         await button('Retry original request').click();
+         await page.getByText('Keep this draft', { exact: true }).waitFor();
+         const inputWrites = writes.filter(w => w.pathname.endsWith('/inputs'));
+         assert.equal(inputWrites.length, 2);
+         assert.equal(inputWrites[0].key, inputWrites[1].key);
+         assert.deepEqual(inputWrites[0].body, inputWrites[1].body);
+         return;
+      }
       await page.getByRole('textbox', { name: 'Answer', exact: true }).fill('+2');
       const resume = ['prepared answer', 'unresolved answer', 'unresolved resume'].includes(scenario)
          ? page.waitForResponse(res => res.url().endsWith('/resume') && res.ok(), { timeout: 7000 }).catch(() => null)
@@ -143,6 +213,24 @@ async function checkTaskControls(scenario) {
          : undefined;
       await button('Grant rounds and resume').click();
       await reload;
+      if (scenario === 'prepared rejection') {
+         const retry = button('Retry original request');
+         await retry.waitFor();
+         await page.waitForFunction(() => [...document.querySelectorAll('button')].some(el => el.textContent === 'Retry original request' && !el.disabled));
+         const lookup = page.waitForResponse(res => res.url().includes('/decisions/occurrence'));
+         await retry.click();
+         assert.equal((await lookup).status(), 404);
+         const answer = page.getByRole('textbox', { name: 'Answer', exact: true });
+         await answer.waitFor();
+         await page.getByText('The answer request expired. Your draft is still available.').waitFor();
+         assert.equal(await answer.inputValue(), '+2');
+         const answers = writes.filter(w => w.pathname.endsWith('/answer'));
+         assert.equal(answers.length, 2, 'explicit retry should replay the admitted request to surface its terminal rejection');
+         assert.equal(answers[0].key, answers[1].key);
+         assert.deepEqual(answers[0].body, answers[1].body);
+         assert.equal(writes.filter(w => w.pathname.endsWith('/resume')).length, 0);
+         return;
+      }
       if (scenario === 'decision conflict') {
          const answer = page.getByRole('textbox', { name: 'Answer', exact: true });
          await page.getByRole('button', { name: /^(Confirm again|Grant rounds and resume)$/ }).waitFor();

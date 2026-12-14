@@ -353,6 +353,7 @@ export const messages = {
    submitAnswer: ['Submit answer', '提交答复'],
    retryRequest: ['Retry original request', '使用原请求重试'],
    answerSubmitted: ['Submitted. Waiting for a decision receipt.', '已提交，等待决定回执。'],
+   answerRequestStale: ['The answer request expired. Your draft is still available.', '回答请求已失效。草稿仍可查看。'],
    answerRecorded: ['Answer recorded', '已落账'],
    answerUncertain: ['The answer still needs confirmation.', '答复结果待核对。'],
    notResumable: ['The task cannot be resumed in its current state.', '当前任务状态无法恢复。'],

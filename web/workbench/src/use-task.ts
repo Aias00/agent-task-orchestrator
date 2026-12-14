@@ -20,7 +20,16 @@ export function useTask(data: WorkbenchData | undefined, target: Target | undefi
       if (!data || !target) return;
       const abort = new AbortController();
       readTask(data, target, abort.signal, preview, sort).then((detail) => {
-         if (!abort.signal.aborted) setState({ key, request, data, detail });
+         if (!abort.signal.aborted) setState((previous) => {
+            const retained = detail.parentLaneUnavailable && previous.key === key && previous.data === data
+               ? previous.detail : undefined;
+            return {
+               key, request, data,
+               detail: retained?.parentLane ? {
+                  ...detail, parentLane: retained.parentLane, parentSnapshotSequence: retained.parentSnapshotSequence,
+               } : detail,
+            };
+         });
       }, (error) => {
          if (!abort.signal.aborted) setState((previous) => ({
             key, request, data, error: errorNotice(error, 'taskLoadFailed'),

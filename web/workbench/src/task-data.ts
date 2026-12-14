@@ -213,6 +213,8 @@ export interface TaskDetail {
    verification?: VerificationDisposition;
    delivery?: StandaloneDelivery;
    parentLane?: Lane;
+   parentSnapshotSequence?: number;
+   parentLaneUnavailable?: boolean;
    checkpoint?: { member: CheckpointMember; edges?: MemberDependencies; evidence: ObservationEvidence };
    statusEvidence?: ObservationEvidence;
    unavailable: MessageKey[];
@@ -322,15 +324,21 @@ async function readQuestions(data: WorkbenchData, target: Target, card: Card, si
 
 export async function readTask(data: WorkbenchData, target: Target, signal: AbortSignal, preview = false, sort?: TemporalSort): Promise<TaskDetail> {
    const unavailable: MessageKey[] = [];
+   let boardReadFailed = false;
    const result = await optional(data.readBoard(
       { ...(sort && { sort }), ...(target.task_id !== target.root_task_id && { search: target.task_id }) },
-      { root: target.root_task_id }, undefined, signal), 'currentBoardSummary', unavailable);
-   const lane = result && 'page' in result && result.page.groups.find((entry) => entry.root_task_id === target.root_task_id);
+      { root: target.root_task_id }, undefined, signal).catch((error: unknown) => {
+      boardReadFailed = error instanceof BoardRequestError && (error.status >= 500 || error.status === 429);
+      throw error;
+   }), 'currentBoardSummary', unavailable);
+   const board = result && 'page' in result ? result.page : undefined;
+   const lane = board?.groups.find((entry) => entry.root_task_id === target.root_task_id);
    const projected = lane ? [lane.root, ...lane.cards].find((card) => sameTask(card, target)) : undefined;
    if (projected?.kind === 'parent') {
       const status = projected.display_phase === 'blocked' && await data.readTaskData<StatusData>(target, '', {}, signal);
       const card = { ...projected, intervention_notice: status ? currentIntervention(projected, status.intervention_notice) : undefined };
-      return { card, runs: [], dependencies: [], unavailable, ...(!preview && lane && { parentLane: lane }) };
+      return { card, runs: [], dependencies: [], unavailable,
+         ...(!preview && lane && { parentLane: lane, parentSnapshotSequence: board?.snapshot_sequence }) };
    }
    const status = await data.readTaskData<StatusData>(target, '', target.run_id ? { check_history: 'true' } : {}, signal);
    if ((status.parent_task_id || status.task_id) !== target.root_task_id) {
@@ -348,6 +356,10 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
       next_step: projected?.next_step || status.next_step,
       node: projected?.node || status.execution_node_id, generation: status.generation, run_id: run,
    };
+   if (card.kind === 'parent' && !preview && boardReadFailed) {
+      card.intervention_notice = currentIntervention(card, status.intervention_notice);
+      return { card, runs: [], dependencies: [], unavailable, parentLaneUnavailable: true };
+   }
    // Peek uses the run shown on the board, which may differ from the authority
    // or from a newer task-scoped projection.
    const previewRunChanged = preview && (target.run_id ?? null) !== (run ?? null);

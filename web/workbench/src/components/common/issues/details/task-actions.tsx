@@ -69,6 +69,9 @@ function Answer({ question, current, retain, target, data, refresh, onDenied, re
    const handleError = useCallback((caught: unknown) => {
       if (caught instanceof BoardRequestError && [401, 403].includes(caught.status)) onDenied(caught);
       else if (isIssueConflict(caught) || caught instanceof BoardRequestError && caught.status === 404) {
+         if (attempt.current?.needsLookup && caught instanceof BoardRequestError && caught.code === 'STALE_REQUEST') {
+            setError(notice('answerRequestStale'));
+         }
          attempt.current = null;
          setState('conflict');
          setReceipt('checking');
@@ -117,6 +120,7 @@ function Answer({ question, current, retain, target, data, refresh, onDenied, re
          }
          const sent = attempt.current;
          if (!sent || controller.signal.aborted || operation.current || sent.resume && !canResumeReview) return;
+         operation.current = controller;
          try {
             // Prove that the recorded decision agrees with this delivery. An
             // answer from another entry point can race this one.
@@ -128,6 +132,8 @@ function Answer({ question, current, retain, target, data, refresh, onDenied, re
             if (controller.signal.aborted || attempt.current !== sent) return;
             handleError(caught);
             if (attempt.current) timer = setTimeout(read, 3000);
+         } finally {
+            if (operation.current === controller) operation.current = null;
          }
       }
       void read();
@@ -136,7 +142,7 @@ function Answer({ question, current, retain, target, data, refresh, onDenied, re
 
    const conflict = state === 'conflict';
    const canConfirm = ready && Boolean(current && (!conflict || receipt === 'missing'));
-   const canRetry = ready && (!attempt.current?.resume || canResumeReview);
+   const canRetry = ready;
    const valid = current?.kind === 'review_budget' ? /^\+([1-9]|[1-4][0-9]|50)$/.test(text)
       : Boolean(text.trim() && new TextEncoder().encode(text).length <= 8192);
    async function submit(event: FormEvent) {
@@ -158,8 +164,9 @@ function Answer({ question, current, retain, target, data, refresh, onDenied, re
             try {
                receiptID = (await data.readDecision(target, question, controller.signal)).receipt_id;
             } catch (caught) {
-               if (caught instanceof BoardRequestError && caught.status === 404) return;
-               throw caught;
+               // A prepared command can fail before any decision is written.
+               // Replay the exact submission to read that terminal result.
+               if (!(caught instanceof BoardRequestError && caught.status === 404)) throw caught;
             }
          }
          if (controller.signal.aborted) return;

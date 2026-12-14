@@ -139,13 +139,14 @@ export default function IssueDetails({ detail, data, target, linkFor, onDenied, 
                   {detail.delivery && <StandaloneDeliveryEvidence delivery={detail.delivery} selectedRun={selectedRun} target={target} data={data} />}
                   {detail.parentLane && <div className="mt-8">
                      <ParentAssignments key={sort ?? 'authority'} lane={detail.parentLane} data={data} linkFor={linkFor}
-                        actions={actions} refresh={refresh} onDenied={onDenied} sort={sort} refreshVersion={refreshVersion} />
+                        actions={actions} refresh={refresh} onDenied={onDenied} sort={sort} refreshVersion={refreshVersion}
+                        snapshotSequence={detail.parentSnapshotSequence} />
                   </div>}
                   {card.kind !== 'parent' && (!selectedRun || selectedRun === card.run_id) &&
                      <LiveActivity key={`${target.task_id}/${card.run_id ?? ''}`} data={data} target={target} />}
                   <div className="mt-8">
                      <Assignment card={card} data={data} progress={detail.inputProgress} selectedRevision={detail.executionHandoff?.selected_revision}
-                        actions={actions && (!selectedRun || selectedRun === card.run_id)} refresh={refresh} onDenied={onDenied} />
+                        actions={actions && (!selectedRun || selectedRun === card.run_id)} refresh={refresh} refreshVersion={refreshVersion} onDenied={onDenied} />
                   </div>
                   {card.kind !== 'parent' && <>
                      <div className="mt-8"><Handoffs detail={detail} linkFor={linkFor} /></div>

@@ -82,7 +82,7 @@ function mount(Component, runEffects = false) {
 function find(node, type, predicate = () => true) {
    if (Array.isArray(node)) return node.map((child) => find(child, type, predicate)).find(Boolean);
    if (!isValidElement(node)) return undefined;
-   return node.type === type && predicate(node.props) ? node : find(node.props.children, type, predicate);
+   return (!type || node.type === type) && predicate(node.props) ? node : find(node.props.children, type, predicate);
 }
 
 function button(tree, message) {
@@ -284,15 +284,27 @@ test('parent detail binds continuation requests and pagination state to the curr
    const data = {};
    const detail = { card: { ...target, kind: 'parent' }, unavailable: [] };
    const props = { target, data, linkFor };
+   const member = { ...target, task_id: 'task-member', kind: 'child', title: 'Member' };
    const detailAssignments = (sort, refreshVersion) => find(IssueDetails({
       ...props, sort, refreshVersion,
-      detail: { ...detail, parentLane: { ...target, summary: {}, cards: [], next_member_cursor: 'member-' + sort } },
+      detail: { ...detail, parentLane: { ...target, summary: {}, cards: [member], next_member_cursor: 'member-' + sort } },
    }), assignment.ParentAssignments);
 
    const first = detailAssignments('created_desc', 3);
    const render = mountAssignments();
+   const editor = (tree) => find(tree, undefined, (props) => props.target?.task_id === member.task_id && typeof props.render === 'function');
+   button(render(first.props), 'instructionsAndInputs').onClick();
+   const expanded = editor(render(first.props));
+   const expandedAfterRefresh = editor(render(detailAssignments('created_desc', 4).props));
+   assert.equal(expandedAfterRefresh.type, expanded.type);
+   assert.equal(expandedAfterRefresh.key, expanded.key);
+   assert.equal(expandedAfterRefresh.props.active, true);
+   assert.equal(expandedAfterRefresh.props.refreshVersion, 4);
    button(render(first.props), 'nextMembers').onClick();
-   render(first.props);
+   const awaitingPage = editor(render(first.props));
+   assert.equal(awaitingPage.type, expanded.type);
+   assert.equal(awaitingPage.key, expanded.key);
+   assert.equal(awaitingPage.props.active, false);
    assert.deepEqual(calls.at(-1), [data, { sort: 'created_desc' }, { root: target.task_id, memberCursor: 'member-created_desc' }, 3]);
 
    const refreshed = detailAssignments('created_desc', 4);
