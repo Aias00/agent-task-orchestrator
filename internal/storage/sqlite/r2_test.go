@@ -430,6 +430,65 @@ func (f *r2Fixture) prepareRecheck(t *testing.T, run ports.RunID, checksOnly boo
 	return set, p
 }
 
+func TestR2BlockedPublicationRequiresChangedProductInDispatch(t *testing.T) {
+	for _, scenario := range []string{"changed product", "same product", "missing starting product", "other dispatch", "different verified product"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newR2Fixture(t, true, nil)
+			f.claim(t, r2Run)
+			checks, product := f.openChecks(t)
+			previous := ports.ProductID("product-" + strings.Repeat("b", 64))
+			before := ports.AttemptSnapshot{Base: product.Base, Product: previous, Tree: ports.GitOID(strings.Repeat("2", 40))}
+			after := ports.AttemptSnapshot{Base: product.Base, Product: product.ID, Tree: ports.GitOID(strings.Repeat("3", 40))}
+			identity := ports.AttemptIdentity{Task: f.run.Binding.Task.ID, AttemptSelector: ports.AttemptSelector{Run: r2Run, Attempt: 1}}
+			start := ports.AttemptBoundary{AttemptIdentity: identity, Dispatch: 7, Snapshot: &before}
+			end := ports.AttemptBoundary{AttemptIdentity: identity, Dispatch: 7, Snapshot: &after}
+			switch scenario {
+			case "same product":
+				before.Product = after.Product
+			case "missing starting product":
+				before.Product = ""
+			case "other dispatch":
+				start.Dispatch = 6
+			case "different verified product":
+				after.Product = ports.ProductID("product-" + strings.Repeat("c", 64))
+			}
+			save := func(kind string, detail any) {
+				t.Helper()
+				data, err := record.JSON(detail)
+				if err != nil {
+					t.Fatal(err)
+				}
+				event := &ports.Event{Kind: kind, Detail: record.Document(data)}
+				if err := f.SaveProgress(f.ctx, ports.RunProgress{Run: f.run.Binding, Event: event}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			save("worker_started", map[string]any{"attempt": 1, "dispatch_id": 7})
+			save(ports.AttemptBeforeEvent, start)
+			save(ports.AttemptAfterEvent, end)
+			save("worker_finished", map[string]any{"attempt": 1, "dispatch_id": 7, "status": "blocked", "reported": true, "exit_code": 0, "acceptance_suggestions": []string{"check"}})
+			if err := f.SaveChecks(f.ctx, checks); err != nil {
+				t.Fatal(err)
+			}
+			f.approve(t, product, "")
+			code := ports.ErrHostFinalizationPending
+			_, err := f.SettleRun(f.ctx, ports.RunOutcome{Run: f.run.Binding, State: "blocked", Reason: &code, Product: &product,
+				ExpectedInputs: checks.ExpectedInputs, ExpectedRevision: f.current(t).Revision})
+			row := f.current(t)
+			if scenario == "changed product" {
+				if err != nil || row.HostGit == nil || row.HostGit.State != ports.EffectPrepared {
+					t.Fatalf("changed verified product did not enter publication: %+v, %v", row.HostGit, err)
+				}
+				return
+			}
+			var api *ports.APIError
+			if !errors.As(err, &api) || api.Code != ports.ErrInvalidEvidence || row.HostGit != nil {
+				t.Fatalf("publication was not rejected for invalid attempt evidence: %+v, %v", row.HostGit, err)
+			}
+		})
+	}
+}
+
 func TestR2PublicationAndRecheckPreserveOriginalGitReceipt(t *testing.T) {
 	for _, tc := range []struct {
 		name, missingEvent string

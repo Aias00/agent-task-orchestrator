@@ -17,9 +17,11 @@ type AttemptIdentity struct {
 }
 
 type AttemptSnapshot struct {
-	Base    GitOID    `json:"base"`
-	Tree    GitOID    `json:"tree"`
-	Head    GitOID    `json:"head"`
+	Base GitOID `json:"base"`
+	Tree GitOID `json:"tree"`
+	Head GitOID `json:"head"`
+	// Product uses the same identity as Products.Snapshot. Tree describes
+	// the visible attempt diff and can include an unstaged submodule HEAD.
 	Product ProductID `json:"product_id,omitempty"`
 }
 
@@ -129,7 +131,7 @@ type AttemptListItem struct {
 }
 
 type AttemptArtifacts interface {
-	AttemptSnapshot(context.Context, Worktree, bool) (AttemptSnapshot, error)
+	AttemptSnapshot(context.Context, Worktree) (AttemptSnapshot, error)
 	SaveAttemptDiff(context.Context, Worktree, AttemptDiff) (SHA256, error)
 	ReadAttemptDiff(context.Context, AttemptDiff) ([]AttemptDiffFile, error)
 }

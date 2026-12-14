@@ -21,7 +21,7 @@ const (
 
 var _ ports.AttemptArtifacts = (*Repository)(nil)
 
-func (r *Repository) AttemptSnapshot(ctx context.Context, wt ports.Worktree, end bool) (ports.AttemptSnapshot, error) {
+func (r *Repository) AttemptSnapshot(ctx context.Context, wt ports.Worktree) (ports.AttemptSnapshot, error) {
 	var out ports.AttemptSnapshot
 	verified, gitDir, err := r.verifyLinkedWorktree(ctx, wt)
 	if err != nil {
@@ -34,7 +34,7 @@ func (r *Repository) AttemptSnapshot(ctx context.Context, wt ports.Worktree, end
 	// A non-publishing product includes the live index and HEAD in its
 	// fingerprint. Bracket the visible-tree scan with that same observation.
 	var productFingerprint string
-	if end && !spec.Contract.CommitOnCompletion {
+	if !spec.Contract.CommitOnCompletion {
 		productFingerprint, err = fingerprintWithLimit(ctx, wt, spec.SharedEnvironmentLinks, attemptFileBytes, gitDir)
 		if err != nil {
 			return out, err
@@ -48,18 +48,16 @@ func (r *Repository) AttemptSnapshot(ctx context.Context, wt ports.Worktree, end
 	if err != nil {
 		return out, err
 	}
-	if end {
-		out.Product = captured.id
-		if !spec.Contract.CommitOnCompletion {
-			digest, err := fingerprintWithLimit(ctx, wt, spec.SharedEnvironmentLinks, attemptFileBytes, gitDir)
-			if err != nil {
-				return out, err
-			}
-			if digest != productFingerprint {
-				return out, failure(ports.ErrProductChanged, "product changed while capturing attempt")
-			}
-			out.Product = ports.ProductID("product-" + digest)
+	out.Product = captured.id
+	if !spec.Contract.CommitOnCompletion {
+		digest, err := fingerprintWithLimit(ctx, wt, spec.SharedEnvironmentLinks, attemptFileBytes, gitDir)
+		if err != nil {
+			return out, err
 		}
+		if digest != productFingerprint {
+			return out, failure(ports.ErrProductChanged, "product changed while capturing attempt")
+		}
+		out.Product = ports.ProductID("product-" + digest)
 	}
 	after, afterGitDir, err := r.verifyLinkedWorktree(ctx, wt)
 	if err != nil {

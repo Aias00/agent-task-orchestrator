@@ -85,11 +85,26 @@ func (s *Local) publicationEvidence(ctx context.Context, tx *sql.Tx, t taskRow, 
 		AND started.run_id=finished.run_id AND started.id<finished.id
 		WHERE started.task_id=? AND started.run_id=? AND started.kind='worker_started' AND finished.kind='worker_finished'
 		AND json_extract(started.detail_json,'$.attempt')=? AND json_extract(finished.detail_json,'$.attempt')=?
+		AND json_extract(started.detail_json,'$.dispatch_id') IS json_extract(finished.detail_json,'$.dispatch_id')
 		AND (json_extract(finished.detail_json,'$.status')='completed' OR
 			(json_extract(finished.detail_json,'$.status')='blocked' AND json_extract(finished.detail_json,'$.reported')=1
 			AND COALESCE(json_extract(finished.detail_json,'$.exit_code'),0)=0
-			AND (? OR json_array_length(finished.detail_json,'$.acceptance_suggestions')>0))))`,
-		task, workerRun, workerAttempt, workerAttempt, recovery != nil).Scan(&worker); e != nil {
+			AND (? OR (json_array_length(finished.detail_json,'$.acceptance_suggestions')>0 AND EXISTS(
+				SELECT 1 FROM events before JOIN events after ON before.task_id=after.task_id AND before.run_id=after.run_id
+				WHERE before.task_id=started.task_id AND before.run_id=started.run_id
+				AND before.kind='worker_attempt_snapshot_before' AND after.kind='worker_attempt_snapshot_after'
+				AND started.id<before.id AND before.id<after.id AND after.id<finished.id
+				AND json_extract(before.detail_json,'$.attempt')=? AND json_extract(after.detail_json,'$.attempt')=?
+				AND json_extract(before.detail_json,'$.dispatch_id')=json_extract(started.detail_json,'$.dispatch_id')
+				AND json_extract(after.detail_json,'$.dispatch_id')=json_extract(started.detail_json,'$.dispatch_id')
+				AND json_extract(before.detail_json,'$.snapshot.base')=?
+				AND json_extract(after.detail_json,'$.snapshot.base')=?
+				AND length(json_extract(before.detail_json,'$.snapshot.product_id'))=72
+				AND json_extract(before.detail_json,'$.snapshot.product_id') GLOB 'product-*'
+				AND substr(json_extract(before.detail_json,'$.snapshot.product_id'),9) NOT GLOB '*[^0-9a-f]*'
+				AND json_extract(before.detail_json,'$.snapshot.product_id')<>json_extract(after.detail_json,'$.snapshot.product_id')
+				AND json_extract(after.detail_json,'$.snapshot.product_id')=?))))))`,
+		task, workerRun, workerAttempt, workerAttempt, recovery != nil, workerAttempt, workerAttempt, p.Base, p.Base, p.ID).Scan(&worker); e != nil {
 		return "", e
 	}
 	if !worker {

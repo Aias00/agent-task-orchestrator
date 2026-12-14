@@ -575,6 +575,7 @@ func (r *execution) drive(ctx context.Context) error {
 	verificationOnly := r.verificationOnly()
 	for attempt := ports.Attempt(1); ; attempt++ {
 		r.binding.Attempt = attempt
+		var blockedProduct ports.ProductID
 		if err = r.requireRunning(ctx); err != nil {
 			return err
 		}
@@ -609,9 +610,10 @@ func (r *execution) drive(ctx context.Context) error {
 				if repairing {
 					return r.block(ctx, ports.ErrLandingRepairBlocked, r.text(w.NextStep, 2000))
 				}
-				if !w.Reported || len(w.AcceptanceSuggestions) == 0 || w.ExitCode != nil && *w.ExitCode != 0 {
+				if !w.Reported || len(w.AcceptanceSuggestions) == 0 || decision.changedProduct == "" || w.ExitCode != nil && *w.ExitCode != 0 {
 					return r.block(ctx, "WORKER_BLOCKED", r.text(w.NextStep, 2000))
 				}
+				blockedProduct = decision.changedProduct
 				call, cancel := short(ctx)
 				diff, err := productDiff(call, r.engine.Products, r.wt)
 				cancel()
@@ -653,6 +655,9 @@ func (r *execution) drive(ctx context.Context) error {
 			return err
 		}
 		p, violations, err := r.checkProduct(ctx)
+		if err == nil && blockedProduct != "" && p.ID != blockedProduct {
+			return r.block(ctx, ports.ErrProductChanged, "Inspect changes made after the worker attempt ended.")
+		}
 		if err != nil {
 			if len(violations) == 0 {
 				return err

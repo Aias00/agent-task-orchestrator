@@ -200,7 +200,7 @@ func TestAttemptSnapshotReadsAbsorbedGitlink(t *testing.T) {
 	observed := run(checkout, nil, "rev-parse", "HEAD")
 	run(checkout, nil, "gc", "--quiet")
 	run(wt.Path, nil, "update-index", "--add", "--cacheinfo", "160000,"+string(wt.Base)+","+module)
-	snapshot, err := repo.AttemptSnapshot(ctx, wt, false)
+	snapshot, err := repo.AttemptSnapshot(ctx, wt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +222,7 @@ func TestAttemptSnapshotReadsAbsorbedGitlink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tagged, err := repo.AttemptSnapshot(ctx, wt, true); err != nil || tagged.Tree != snapshot.Tree || tagged.Product != product.ID {
+	if tagged, err := repo.AttemptSnapshot(ctx, wt); err != nil || tagged.Tree != snapshot.Tree || tagged.Product != product.ID {
 		t.Fatalf("closing snapshot of a tagged commit = %+v, %v, want tree %s and product %s", tagged, err, snapshot.Tree, product.ID)
 	}
 
@@ -236,18 +236,16 @@ func TestAttemptSnapshotReadsAbsorbedGitlink(t *testing.T) {
 	}
 	for _, oid := range []string{strings.Repeat("a", 40), strings.TrimSpace(string(blob)), strings.TrimSpace(string(badTag))} {
 		writeGitlinkFixture(t, filepath.Join(gitdir, "HEAD"), oid+"\n")
-		for _, end := range []bool{false, true} {
-			_, err := repo.AttemptSnapshot(ctx, wt, end)
-			var api *ports.APIError
-			if !errors.As(err, &api) || api.Code != ports.ErrInvalidEvidence {
-				t.Fatalf("non-commit HEAD %q, end=%t: %v", oid, end, err)
-			}
+		_, err := repo.AttemptSnapshot(ctx, wt)
+		var api *ports.APIError
+		if !errors.As(err, &api) || api.Code != ports.ErrInvalidEvidence {
+			t.Fatalf("non-commit HEAD %q: %v", oid, err)
 		}
 	}
 	outsideObjects := filepath.Join(string(wt.Task.Repository.Key), "objects")
 	writeGitlinkFixture(t, filepath.Join(gitdir, "HEAD"), string(wt.Base)+"\n")
 	writeGitlinkFixture(t, filepath.Join(gitdir, "objects", "info", "alternates"), outsideObjects+"\n")
-	if _, err := repo.AttemptSnapshot(ctx, wt, true); err == nil {
+	if _, err := repo.AttemptSnapshot(ctx, wt); err == nil {
 		t.Fatal("snapshot accepted a commit from an external alternate")
 	}
 	oid := string(wt.Base)
@@ -256,7 +254,7 @@ func TestAttemptSnapshotReadsAbsorbedGitlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	linkGitlinkFixture(t, filepath.Join(outsideObjects, oid[:2], oid[2:]), path)
-	if _, err := repo.AttemptSnapshot(ctx, wt, true); err == nil {
+	if _, err := repo.AttemptSnapshot(ctx, wt); err == nil {
 		t.Fatal("snapshot accepted a symlink to an external object")
 	}
 }
@@ -284,7 +282,7 @@ func TestAttemptSnapshotReadsLinkedWorktreeSubmodule(t *testing.T) {
 	if !strings.HasPrefix(staged, "160000 "+second+" ") {
 		t.Fatalf("staged gitlink = %q, want commit %s", staged, second)
 	}
-	snapshot, err := repo.AttemptSnapshot(ctx, wt, false)
+	snapshot, err := repo.AttemptSnapshot(ctx, wt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +293,7 @@ func TestAttemptSnapshotReadsLinkedWorktreeSubmodule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	closing, err := repo.AttemptSnapshot(ctx, wt, true)
+	closing, err := repo.AttemptSnapshot(ctx, wt)
 	if err != nil || closing.Tree != snapshot.Tree || closing.Product != product.ID {
 		t.Fatalf("closing snapshot = %+v, %v, want tree %s and product %s", closing, err, snapshot.Tree, product.ID)
 	}
@@ -303,12 +301,10 @@ func TestAttemptSnapshotReadsLinkedWorktreeSubmodule(t *testing.T) {
 	otherModules := filepath.Join(filepath.Dir(gitDir), "other-worktree", "modules", module)
 	writeGitlinkFixture(t, filepath.Join(otherModules, "HEAD"), first+"\n")
 	writeGitlinkFixture(t, filepath.Join(checkout, ".git"), "gitdir: "+otherModules+"\n")
-	for _, end := range []bool{false, true} {
-		_, err := repo.AttemptSnapshot(ctx, wt, end)
-		var api *ports.APIError
-		if !errors.As(err, &api) || api.Code != ports.ErrInvalidEvidence {
-			t.Fatalf("snapshot end=%t: expected metadata boundary error, got %v", end, err)
-		}
+	_, err = repo.AttemptSnapshot(ctx, wt)
+	var api *ports.APIError
+	if !errors.As(err, &api) || api.Code != ports.ErrInvalidEvidence {
+		t.Fatalf("expected metadata boundary error, got %v", err)
 	}
 }
 
@@ -351,7 +347,7 @@ func testAttemptSnapshotReadsAttachedSubmoduleWorktree(t *testing.T, reftable bo
 		if packed {
 			run(primary, nil, "gc", "--quiet")
 		}
-		snapshot, err := repo.AttemptSnapshot(t.Context(), wt, true)
+		snapshot, err := repo.AttemptSnapshot(t.Context(), wt)
 		if err != nil {
 			t.Fatalf("attached submodule, packed=%t: %v", packed, err)
 		}
@@ -363,7 +359,7 @@ func testAttemptSnapshotReadsAttachedSubmoduleWorktree(t *testing.T, reftable bo
 	outside := filepath.Join(filepath.Dir(parentGitDir), "sibling", "modules", module)
 	writeGitlinkFixture(t, filepath.Join(outside, "refs", "heads", "attached"), observed+"\n")
 	writeGitlinkFixture(t, filepath.Join(admin, "commondir"), outside+"\n")
-	_, err := repo.AttemptSnapshot(t.Context(), wt, true)
+	_, err := repo.AttemptSnapshot(t.Context(), wt)
 	var api *ports.APIError
 	if !errors.As(err, &api) || api.Code != ports.ErrInvalidEvidence {
 		t.Fatalf("out-of-bound commondir: %v", err)

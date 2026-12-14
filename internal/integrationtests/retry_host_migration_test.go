@@ -615,3 +615,66 @@ func TestRetryHostGitUncertainCandidateDoesNotReissueCAS(t *testing.T) {
 		t.Fatalf("recovery issued a new effect: %+v / %+v", final.HostGit, products)
 	}
 }
+
+func TestReviewBlockedResumePublishesOldDiff(t *testing.T) {
+	t.Run("no edits", func(t *testing.T) { testBlockedResumeKeepsOldDiff(t, false) })
+	t.Run("submodule checkout only", func(t *testing.T) { testBlockedResumeKeepsOldDiff(t, true) })
+}
+
+func testBlockedResumeKeepsOldDiff(t *testing.T, moveSubmodule bool) {
+	t.Helper()
+	r := newReviewRegression(t, nil, nil, retryOptIn)
+	git := fixtureGit(t, r.localFixture)
+	base := string(git(r.repo.Root, "rev-parse", "HEAD"))
+	wt := *r.prep.Worktree
+	var second string
+	var before ports.ProductID
+	r.onWorker = func(req ports.WorkerRequest) ports.WorkerResult {
+		w := ports.WorkerResult{Reported: true, Status: ports.WorkerBlocked, ExitCode: new(0), NextStep: "Missing interface, do not ship."}
+		module := filepath.Join(req.Worktree, "module")
+		if r.workerCalls == 1 {
+			must(t, os.WriteFile(filepath.Join(req.Worktree, "app.py"), []byte("# partial work from run one"), 0600))
+			if moveSubmodule {
+				git(req.Worktree, "init", "--object-format=sha1", module)
+				git(module, "commit", "--allow-empty", "-m", "first submodule commit")
+				first := string(git(module, "rev-parse", "HEAD"))
+				git(module, "commit", "--allow-empty", "-m", "second submodule commit")
+				second = string(git(module, "rev-parse", "HEAD"))
+				git(module, "checkout", "--detach", first)
+				git(req.Worktree, "add", "--", "module")
+			}
+			product, err := r.engine.Products.Snapshot(r.ctx, wt)
+			must(t, err)
+			before = product.ID
+		} else {
+			if moveSubmodule {
+				git(module, "checkout", "--detach", second)
+				if got := string(git(module, "rev-parse", "HEAD")); got != second {
+					t.Fatalf("submodule checkout did not move: %s", got)
+				}
+			}
+			product, err := r.engine.Products.Snapshot(r.ctx, wt)
+			must(t, err)
+			if product.ID != before {
+				t.Fatalf("resume changed publication identity: %s to %s", before, product.ID)
+			}
+			w.AcceptanceSuggestions = []string{"fixture"}
+		}
+		return w
+	}
+	r.run(t, "blocked", "WORKER_BLOCKED")
+	key := ports.RequestKey("before-resume")
+	_, err := r.app.InputAdd(r.ctx, auth.LocalCaller(), ports.InputAddRequest{Mutation: ports.Mutation{Target: ports.TaskTarget{TaskID: taskOne}, Key: &key}, Text: "The earlier implementation is incomplete. Replace the partial work."})
+	must(t, err)
+	retryPrepareKind(t, r, ports.RunResume)
+	must(t, r.engine.Execute(r.ctx, r.prep))
+	row, err := r.store.Task(r.ctx, taskOne)
+	must(t, err)
+	head := string(git(r.repo.Root, "rev-parse", "HEAD"))
+	taskHead := string(git(r.repo.Root, "rev-parse", wt.Ref))
+	if head != base || taskHead != base || row.Summary.State != "blocked" || row.Summary.Blocker == nil ||
+		*row.Summary.Blocker != "WORKER_BLOCKED" || r.workerCalls != 2 || row.HostGit != nil {
+		t.Fatalf("resume published or adopted the old product: state=%s head=%s task_head=%s base=%s content=%q worker_calls=%d host_git=%+v",
+			row.Summary.State, head, taskHead, base, git(r.repo.Root, "show", "HEAD:app.py"), r.workerCalls, row.HostGit)
+	}
+}

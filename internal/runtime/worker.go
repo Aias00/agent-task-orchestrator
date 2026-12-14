@@ -17,11 +17,12 @@ import (
 )
 
 type workerDecision struct {
-	reason     ports.ErrorCode
-	effect     ports.EffectState
-	retry      bool
-	retryAfter time.Duration
-	evidence   *failureEvidence
+	reason         ports.ErrorCode
+	effect         ports.EffectState
+	retry          bool
+	retryAfter     time.Duration
+	evidence       *failureEvidence
+	changedProduct ports.ProductID
 }
 
 type failureEvidence struct {
@@ -195,8 +196,9 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 	var runErr error
 	result, runErr = adapter.RunWorker(ctx, req)
 	err = r.cleanup(ctx)
+	var after ports.AttemptBoundary
 	if capture {
-		r.attemptBoundary(ctx, artifacts, intent, &before, err == nil)
+		after = r.attemptBoundary(ctx, artifacts, intent, &before, err == nil)
 	}
 	if err != nil {
 		return result, decision, err
@@ -205,6 +207,13 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 	launched := r.launched
 	r.children.Unlock()
 	decision = classifyWorker(result, runErr, launched)
+	prior, current := before.Snapshot, after.Snapshot
+	if prior != nil && current != nil && prior.Base == r.wt.Base && current.Base == r.wt.Base &&
+		contract.ValidProduct(prior.Product) && contract.ValidProduct(current.Product) && prior.Product != current.Product &&
+		(r.task.Spec.Contract.CommitOnCompletion ||
+			contract.ValidOID(prior.Tree) && contract.ValidOID(current.Tree) && prior.Tree != current.Tree) {
+		decision.changedProduct = current.Product
+	}
 	var pendingInput bool
 	if req.LiveInput != nil {
 		call, cancel = short(ctx)

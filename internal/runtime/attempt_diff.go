@@ -14,7 +14,7 @@ func (r *execution) attemptBoundary(ctx context.Context, artifacts ports.Attempt
 	call, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 	defer cancel()
 	if clean {
-		snapshot, err := artifacts.AttemptSnapshot(call, r.wt, before != nil)
+		snapshot, err := artifacts.AttemptSnapshot(call, r.wt)
 		if err == nil {
 			boundary.Snapshot = &snapshot
 			if before != nil && before.Snapshot != nil {
@@ -40,6 +40,8 @@ func (r *execution) attemptBoundary(ctx context.Context, artifacts ports.Attempt
 		kind = ports.AttemptAfterEvent
 	}
 	// Failure to retain optional observation evidence leaves a gap at read time.
-	_ = r.event(ctx, kind, boundary)
+	if err := r.event(ctx, kind, boundary); err != nil {
+		boundary.Snapshot = nil
+	}
 	return boundary
 }

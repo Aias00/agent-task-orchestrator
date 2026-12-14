@@ -49,7 +49,7 @@ func TestAttemptSnapshotsRetainMiddleDiffAndPreserveIndex(t *testing.T) {
 	write("ignored-secret", "ignored content")
 	write("flip", "single file\n")
 	indexBefore, refBefore, headBefore := read(index), gitAt("symbolic-ref", "HEAD"), gitAt("rev-parse", "HEAD")
-	before, err := r.AttemptSnapshot(ctx, wt, false)
+	before, err := r.AttemptSnapshot(ctx, wt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestAttemptSnapshotsRetainMiddleDiffAndPreserveIndex(t *testing.T) {
 	write("legacy.txt", "text with a legacy byte: \xff\n")
 	write(".codex/tasks/evidence", "changed private runtime")
 	write("ignored-secret", "changed ignored content")
-	after, err := r.AttemptSnapshot(ctx, wt, true)
+	after, err := r.AttemptSnapshot(ctx, wt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestAttemptSnapshotsRetainMiddleDiffAndPreserveIndex(t *testing.T) {
 func TestAttemptSnapshotAndPatchLimits(t *testing.T) {
 	r, wt, _ := syntheticRepository(t, true)
 	ctx := t.Context()
-	before, err := r.AttemptSnapshot(ctx, wt, false)
+	before, err := r.AttemptSnapshot(ctx, wt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestAttemptSnapshotAndPatchLimits(t *testing.T) {
 	if err := os.WriteFile(name, bytes.Repeat([]byte("fixture patch line\n"), diffPatchLimit/10), 0600); err != nil {
 		t.Fatal(err)
 	}
-	after, err := r.AttemptSnapshot(ctx, wt, true)
+	after, err := r.AttemptSnapshot(ctx, wt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestAttemptSnapshotAndPatchLimits(t *testing.T) {
 	if err := os.Truncate(name, attemptFileBytes+1); err != nil {
 		t.Fatal(err)
 	}
-	_, err = r.AttemptSnapshot(ctx, wt, true)
+	_, err = r.AttemptSnapshot(ctx, wt)
 	requireLimit(err)
 }
 
@@ -171,7 +171,7 @@ func TestAttemptSnapshotTracksSubmoduleCheckout(t *testing.T) {
 	run(module, "checkout", "--detach", first)
 	run(wt.Path, "add", "--", "module")
 	staged := run(wt.Path, "ls-files", "--stage", "--", "module")
-	before, err := r.AttemptSnapshot(ctx, wt, false)
+	before, err := r.AttemptSnapshot(ctx, wt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,7 @@ func TestAttemptSnapshotTracksSubmoduleCheckout(t *testing.T) {
 		t.Fatal(err)
 	}
 	run(module, "checkout", "--detach", second)
-	after, err := r.AttemptSnapshot(ctx, wt, true)
+	after, err := r.AttemptSnapshot(ctx, wt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +222,7 @@ func TestAttemptSnapshotTracksSubmoduleCheckout(t *testing.T) {
 			if err := os.RemoveAll(tc.remove); err != nil {
 				t.Fatal(err)
 			}
-			removed, err := r.AttemptSnapshot(ctx, wt, true)
+			removed, err := r.AttemptSnapshot(ctx, wt)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -254,7 +254,7 @@ func TestAttemptSnapshotTracksSubmoduleCheckout(t *testing.T) {
 func TestAttemptDiffSkipsBinaryPatchBudget(t *testing.T) {
 	r, wt, _ := syntheticRepository(t, false)
 	ctx := t.Context()
-	before, err := r.AttemptSnapshot(ctx, wt, false)
+	before, err := r.AttemptSnapshot(ctx, wt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +267,7 @@ func TestAttemptDiffSkipsBinaryPatchBudget(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wt.Path, "hello.txt"), []byte("updated text\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	after, err := r.AttemptSnapshot(ctx, wt, true)
+	after, err := r.AttemptSnapshot(ctx, wt)
 	if err != nil {
 		t.Fatal(err)
 	}
