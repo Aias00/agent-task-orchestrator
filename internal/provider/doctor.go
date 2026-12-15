@@ -134,6 +134,9 @@ func (a Adapter) diagnose(ctx context.Context, req ports.DoctorRequest, selected
 		if worker != nil {
 			installed = worker.installed
 			if worker.code != ok {
+				if worker.code == noExecutable {
+					report.MissingCodexComponent = worker.missingCodexComponent
+				}
 				if diagnostic != nil && req.ProbeVersions && a.Config.measureRejectedWorkers && worker.rejected != "" {
 					diagnostic.MeasuredVersion = a.rejectedWorkerVersion(ctx, worker.rejected, d.Provider, ports.WorkerTransport(d.Protocol), diagnostic)
 					if diagnostic.MeasuredVersion != "" {

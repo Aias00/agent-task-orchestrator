@@ -272,6 +272,8 @@ type CapabilityDiagnostic struct {
 	Reason      *ErrorCode
 	Detail      string
 	At          *time.Time
+	// MissingCodexComponent is a fixed name from standalone package validation, for local doctor only.
+	MissingCodexComponent string `json:"-"`
 }
 
 type CapabilityWitness struct {

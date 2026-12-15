@@ -25,6 +25,7 @@ func PublicCapabilities(r ports.DoctorReport, node ports.NodeBinding) ports.Doct
 	for i := range out.Diagnostics {
 		out.Diagnostics[i].Path = nil
 		out.Diagnostics[i].Detail = ""
+		out.Diagnostics[i].MissingCodexComponent = ""
 		if version := out.Diagnostics[i].Version; version != nil {
 			out.Diagnostics[i].Version = nil
 			if token := contract.ReportedWorkerVersion(version); token != "" {

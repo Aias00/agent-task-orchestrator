@@ -46,7 +46,11 @@ func WorkerDoctor(ctx context.Context, layout Layout, versions bool) (ports.Doct
 			store.Close()
 		}
 	}
-	report = record.PublicCapabilities(report, ports.NodeBinding{})
+	public := record.PublicCapabilities(report, ports.NodeBinding{})
+	for i, diagnostic := range report.Diagnostics {
+		public.Diagnostics[i].Detail = diagnostic.MissingCodexComponent
+	}
+	report = public
 	now := time.Now()
 	for i := range report.WorkerReceipts {
 		report.WorkerReceipts[i].Fact = contract.WorkerFactAt(report.WorkerReceipts[i].Fact, now)
