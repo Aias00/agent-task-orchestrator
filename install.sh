@@ -9,7 +9,8 @@ die() {
 local_signing_needed() {
     [ "$(uname -s)" = Darwin ] || return 1
     record=$bin_dir/.ato-macos-local-sign
-    [ -n "$local_sign" ] || [ -e "$record" ] || [ -L "$record" ] || {
+    [ -n "$local_sign" ] || [ -e "$record" ] || [ -L "$record" ] ||
+        [ -e "$record.keychain-db" ] || [ -L "$record.keychain-db" ] || {
         for name in ato ato-webhook; do
             if [ -f "$bin_dir/$name" ] &&
                 codesign --display --verbose=2 "$bin_dir/$name" 2>&1 |

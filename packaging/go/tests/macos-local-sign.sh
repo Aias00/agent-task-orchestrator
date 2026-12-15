@@ -31,6 +31,7 @@ set -eu
 [[ $TEST_OS == Darwin ]] || exit 99
 lock=$CASE/bin/.ato-upgrade.lock
 case $1 in
+    rand) printf '%064d\n' 1 ;;
     req)
         [[ "${*: -4}" == "-keyout $lock/identity.pem -out $lock/cert.pem" ]] || exit 99
         grep -Fxq 'extendedKeyUsage = critical,codeSigning' "$lock/signing.cnf"
@@ -47,12 +48,40 @@ cat > "$root/shims/security" <<'SH'
 #!/usr/bin/env bash
 set -eu
 [[ $TEST_OS == Darwin ]] || exit 99
-keychain="$HOME/Library/Keychains/fixture.keychain-db"
+wallet="$HOME/Library/Keychains/fixture.keychain-db"
+keychain="$CASE/bin/.ato-macos-local-sign.keychain-db"
 lock=$CASE/bin/.ato-upgrade.lock
+printf -v secret '%064d' 1
+[[ $* != *"$secret"* ]] || exit 99
 case $1 in
     default-keychain)
         [[ $# == 3 && $2 == -d && $3 == user ]] || exit 99
-        printf '    "%s"\n' "$keychain" ;;
+        printf '    "%s"\n' "$wallet" ;;
+    -i)
+        IFS= read -r command
+        case $command in
+            "create-keychain -p $secret \"$keychain\"")
+                [[ ! -e $keychain ]] || exit 99
+                touch "$keychain" "$CASE/unlocked" ;;
+            "set-key-partition-list -S apple-tool:,apple: -t private -s -k $secret \"$keychain\"")
+                [[ -s $keychain && ${FAULT:-} != partition ]] || exit 1
+                touch "$CASE/prepared" ;;
+            "add-generic-password -s io.github.aias00.ato.signing -a "*" -T /usr/bin/security -w $secret \"$wallet\"")
+                [[ -f $CASE/prepared && ${FAULT:-} != save ]] || exit 1
+                shasum -a 256 < "$keychain" | cut -d ' ' -f 1 > "$wallet" ;;
+            "unlock-keychain -p $secret \"$keychain\"")
+                [[ ${FAULT:-} != unlock ]] || exit 1
+                touch "$CASE/unlocked" ;;
+            *) exit 99 ;;
+        esac ;;
+    find-generic-password)
+        [[ $# == 7 && $2 == -s && $3 == io.github.aias00.ato.signing && $4 == -a &&
+           $6 == -w && $7 == "$wallet" && $5 == "$(cat "$wallet")" && ${FAULT:-} != password ]] || exit 1
+        echo "$secret" ;;
+    lock-keychain|delete-keychain)
+        [[ $# == 2 && $2 == "$keychain" ]] || exit 99
+        rm -f "$CASE/unlocked"
+        if [[ $1 == delete-keychain ]]; then rm "$keychain"; fi ;;
     import)
         [[ $# == 11 && $2 == "$lock/identity.pem" && $3 == -k && $4 == "$keychain" &&
            $5 == -t && $6 == agg && $7 == -f && $8 == pemseq && $9 == -x &&
@@ -76,7 +105,7 @@ case $1 in
         shift
         [[ $# == 10 && $1 == --sign && $3 == --keychain && $5 == --identifier &&
             $7 == --requirements && $9 == --timestamp=none ]] || exit 99
-        [[ $4 == "$HOME/Library/Keychains/fixture.keychain-db" &&
+        [[ -f $CASE/unlocked && $4 == "$CASE/bin/.ato-macos-local-sign.keychain-db" &&
             $image == "$CASE/bin/.ato-upgrade.lock/new-"* && ! -L $image &&
             ! -e $CASE/bin/.ato-upgrade.lock/identity.pem ]] || exit 99
         [[ $2 == "$(shasum -a 1 < "$4" | cut -d ' ' -f 1)" ]] || exit 1
@@ -89,7 +118,7 @@ case $1 in
     --verify)
         [[ $# == 5 && $2 == --strict && $3 == --test-requirement ]] || exit 99
         read -r identifier sha1 <<< "$(signature)"
-        [[ $4 == "identifier \"$identifier\" and certificate leaf = H\"$sha1\"" &&
+        [[ $4 == "=identifier \"$identifier\" and certificate leaf = H\"$sha1\"" &&
             ${FAULT:-} != invalid-signature ]] ;;
     --display)
         read -r identifier sha1 <<< "$(signature)"
@@ -100,7 +129,7 @@ case $1 in
                 prefix=${2#*=}
                 [[ $# == 3 && $prefix == "$CASE/bin/.ato-upgrade.lock/"* ]] || exit 99
                 if [[ ${FAULT:-} == wrong-cert ]]; then echo 'different certificate' > "${prefix}0"
-                else cp "$HOME/Library/Keychains/fixture.keychain-db" "${prefix}0"; fi ;;
+                else cp "$CASE/bin/.ato-macos-local-sign.keychain-db" "${prefix}0"; fi ;;
             *) exit 99 ;;
         esac ;;
     *) exit 99 ;;
@@ -118,16 +147,18 @@ SH
 chmod +x "$root/shims/"{ls,stat,openssl,security,codesign,install}
 
 keychain_fixture() {
-    keychain=$HOME/Library/Keychains/fixture.keychain-db
-    mkdir -p "${keychain%/*}"
-    (umask 077; touch "$keychain")
+    wallet=$HOME/Library/Keychains/fixture.keychain-db
+    mkdir -p "${wallet%/*}"
+    touch "$wallet"
+    chmod 0644 "$wallet"
     record=$CASE/bin/.ato-macos-local-sign
+    keychain=$record.keychain-db
 }
 
 signed_pair() {
     local name fingerprint
     fingerprint=$(sed -n '2p' "$record")
-    [[ $(cat "$CASE/imports") == import ]] || return 1
+    [[ ! -e $CASE/unlocked && $(cat "$CASE/imports") == import ]] || return 1
     for name in ato ato-webhook; do
         [[ ! -L $CASE/bin/$name ]] || return 1
         grep -Fxq "# fixture-signature io.github.aias00.$name $fingerprint" "$CASE/bin/$name"
@@ -174,6 +205,15 @@ test_local_signing() {
         --activate "$CASE/bin" --macos-local-sign
     [[ ! -e $CASE/prefix ]] || return 1
 
+    for fault in partition save; do
+        new_case "local-sign-$fault" Darwin
+        keychain_fixture
+        export FAULT=$fault
+        expect_fail activate --macos-local-sign
+        [[ ! -e $keychain && ! -e $record && ! -e $CASE/unlocked ]] || return 1
+        untouched
+        unset FAULT
+    done
     new_case local-sign-first Darwin
     keychain_fixture
     rm "$CASE/bin/ato" "$CASE/bin/ato-webhook"
@@ -214,14 +254,14 @@ test_local_signing() {
     rm "$CASE/crash"
     rm "$CASE/service-log" "$FIXTURE_STATE/log"
 
-    for fault in sign-error wrong-id invalid-signature wrong-cert copy-tamper acl; do
+    for fault in unlock password sign-error wrong-id invalid-signature wrong-cert copy-tamper acl; do
         export FAULT=$fault
         expect_fail activate --macos-local-sign
         untouched
         cmp -s "$CASE/signed-old" "$CASE/bin/ato"
         cmp -s "$CASE/signed-old-hook" "$CASE/bin/ato-webhook"
         cmp -s "$CASE/pinned" "$record"
-        [[ $(cat "$CASE/imports") == import ]]
+        [[ ! -e $CASE/unlocked && $(cat "$CASE/imports") == import ]]
     done
     unset FAULT
     mv "$record" "$CASE/record-backup"
@@ -239,6 +279,10 @@ test_local_signing() {
         rm -f "$record"
     done
     mv "$CASE/record-backup" "$record"
+    chmod 0666 "$wallet"
+    expect_fail activate
+    untouched
+    chmod 0644 "$wallet"
     mv "$keychain" "$CASE/keychain-backup"
     for fault in missing linked permissions wrong-key; do
         case $fault in

@@ -6,6 +6,7 @@ umask 077
 die() { printf 'ATO upgrade: %s\n' "$*" >&2; exit 1; }
 signed_launcher_present() {
     local dir=$1 name report
+    if [[ -e $dir/.ato-macos-local-sign.keychain-db || -L $dir/.ato-macos-local-sign.keychain-db ]]; then return 0; fi
     for name in ato ato-webhook; do
         [[ -f $dir/$name ]] || continue
         report=$(codesign --display --verbose=2 "$dir/$name" 2>&1) || continue
@@ -59,6 +60,7 @@ skill_source=
 skills_dir=
 no_services=0
 local_sign=0
+sign_unlocked=0
 closeout=
 closeout_sha=
 saved_review=0
@@ -192,9 +194,10 @@ pinned_only() {
 }
 remember() { printf '%s\n' "$*" >> "$lock/actions"; }
 
-# Bind the certificate to this launcher directory and keep its key in the
-# user's existing keychain. Both hashes refer to the leaf certificate DER.
+# Pin both fingerprints of the same certificate DER to the launcher directory.
+# Keep the private key separate from the user's existing signing identities.
 sign_record=$bindir/.ato-macos-local-sign
+keychain=$sign_record.keychain-db
 sha256_bytes() {
     local digest
     digest=$(shasum -a 256 < "$1") || return 1
@@ -218,7 +221,9 @@ signing_path() {
         # A root-owned sticky temporary directory protects its owned children.
         (( (8#$mode & 022) == 0 || (owner == 0 && (8#$mode & 01000)) )) || return 1
     else
-        [[ $links == 1 ]] && (( (8#$mode & 077) == 0 )) || return 1
+        [[ $links == 1 ]] && (( (8#$mode & 022) == 0 )) || return 1
+        # macOS can store the encrypted login keychain as 0644.
+        [[ $kind == login ]] || (( (8#$mode & 077) == 0 )) || return 1
     fi
     acl=$(ls -lde "$path") || return 1
     ! grep -Eq '^[[:space:]]*[0-9]+: .* allow([[:space:]]|$)' <<< "$acl"
@@ -230,30 +235,40 @@ signing_directory() {
         path=${path%/*}
     done
 }
-check_keychain() {
-    [[ $keychain == "$sign_home/"* && $keychain != *$'\r'* && $keychain != *$'\n'* ]] &&
-        [[ $(cd -P "${keychain%/*}" && pwd) == "${keychain%/*}" ]] &&
-        signing_directory "${keychain%/*}" && signing_path "$keychain" file ||
-        die 'local signing keychain is missing or unsafe; restore the original private keychain'
+# security -i reads a command from stdin. Reject quotes, escapes and control
+# characters instead of interpolating arbitrary paths into its command syntax.
+check_wallet() {
+    local path
+    for path in "$wallet" "$keychain"; do
+        [[ ${#path} -le 768 && $path != *'"'* && $path != *"'"* && $path != *'\'* && ! $path =~ [[:cntrl:]] ]] ||
+            die 'unsupported character in local signing path'
+    done
+    [[ $wallet == "$sign_home/"* ]] &&
+        [[ $(cd -P "${wallet%/*}" && pwd) == "${wallet%/*}" ]] &&
+        signing_directory "${wallet%/*}" && signing_path "$wallet" login ||
+        die 'the original user keychain is missing or unsafe'
 }
 read_signing_identity() {
     local format extra
     signing_path "$sign_record" file || die 'unsafe local signing record; restore the original private record'
     {
         IFS= read -r format && IFS= read -r sign_sha1 && IFS= read -r sign_sha256 &&
-            IFS= read -r keychain && ! IFS= read -r extra && [[ -z $extra ]]
+            IFS= read -r wallet && ! IFS= read -r extra && [[ -z $extra ]]
     } < "$sign_record" || die 'damaged local signing record; restore it from backup'
     [[ $format == ato-macos-local-sign-1 && $sign_sha1 =~ ^[0-9a-f]{40}$ && $sign_sha256 =~ ^[0-9a-f]{64}$ ]] ||
         die 'invalid local signing record; restore it from backup'
     # Bash read skips NUL bytes. Require the exact record format on disk.
-    cmp -s "$sign_record" <(printf '%s\n' "$format" "$sign_sha1" "$sign_sha256" "$keychain") ||
+    cmp -s "$sign_record" <(printf '%s\n' "$format" "$sign_sha1" "$sign_sha256" "$wallet") ||
         die 'invalid local signing record; restore it from backup'
-    check_keychain
+    check_wallet
+    signing_path "$keychain" file || die 'missing or unsafe ATO keychain; restore the original file'
+    unlock_signing_keychain
+    sign_unlocked=1
 }
 create_signing_identity() {
-    keychain=$(security default-keychain -d user) || die 'cannot find the user default keychain'
-    keychain=$(sed -n 's/^[[:space:]]*"\([^"]*\)"[[:space:]]*$/\1/p' <<< "$keychain")
-    check_keychain
+    wallet=$(security default-keychain -d user) || die 'cannot find the user default keychain'
+    wallet=$(sed -n 's/^[[:space:]]*"\([^"]*\)"[[:space:]]*$/\1/p' <<< "$wallet")
+    check_wallet
     cat > "$lock/signing.cnf" <<'OPENSSL'
 [req]
 distinguished_name = dn
@@ -277,19 +292,51 @@ OPENSSL
     [[ $sign_sha1 =~ ^[0-9a-f]{40}$ && $sign_sha256 =~ ^[0-9a-f]{64}$ ]] ||
         die 'cannot fingerprint local signing certificate'
     cat "$lock/cert.pem" >> "$lock/identity.pem"
-    security import "$lock/identity.pem" -k "$keychain" -t agg -f pemseq -x -T /usr/bin/codesign ||
-        die 'cannot import the local signing identity; check the user keychain'
-    rm -f "$lock/identity.pem"
-    printf '%s\n' ato-macos-local-sign-1 "$sign_sha1" "$sign_sha256" "$keychain" > "$lock/sign-record"
+    initialize_signing_keychain
+    sign_unlocked=1
+    printf '%s\n' ato-macos-local-sign-1 "$sign_sha1" "$sign_sha256" "$wallet" > "$lock/sign-record"
     mv -f "$lock/sign-record" "$sign_record"
 }
+
+# Pass a random per-installation password only over stdin. Never ask for the
+# user's login password or apply a partition list to an existing keychain.
+initialize_signing_keychain() (
+    set +x
+    set +a
+    unset pass
+    pass=$(openssl rand -hex 32)
+    [[ $pass =~ ^[0-9a-f]{64}$ && ! -e $keychain && ! -L $keychain ]] ||
+        die 'cannot create a new ATO keychain; check for an incomplete enrollment'
+    printf 'create-keychain -p %s "%s"\n' "$pass" "$keychain" | security -i >/dev/null 2>&1 ||
+        die 'cannot create the dedicated ATO keychain'
+    trap 'security delete-keychain "$keychain" >/dev/null 2>&1 || :' EXIT
+    signing_path "$keychain" file || die 'unsafe ATO keychain'
+    security import "$lock/identity.pem" -k "$keychain" -t agg -f pemseq -x -T /usr/bin/codesign >/dev/null ||
+        die 'cannot import the local signing identity'
+    rm -f "$lock/identity.pem"
+    printf 'set-key-partition-list -S apple-tool:,apple: -t private -s -k %s "%s"\n' "$pass" "$keychain" |
+        security -i >/dev/null 2>&1 || die 'cannot enable codesign for the dedicated ATO key'
+    printf 'add-generic-password -s io.github.aias00.ato.signing -a %s -T /usr/bin/security -w %s "%s"\n' \
+        "$sign_sha256" "$pass" "$wallet" | security -i >/dev/null 2>&1 ||
+        die 'cannot save the ATO keychain password in the user keychain'
+    trap - EXIT
+)
+unlock_signing_keychain() (
+    set +x
+    set +a
+    unset pass
+    pass=$(security find-generic-password -s io.github.aias00.ato.signing -a "$sign_sha256" -w "$wallet") &&
+        [[ $pass =~ ^[0-9a-f]{64}$ ]] &&
+        printf 'unlock-keychain -p %s "%s"\n' "$pass" "$keychain" | security -i >/dev/null 2>&1 ||
+        die 'cannot unlock the original ATO keychain; check access to the user keychain'
+)
 sign_launcher() {
     local name=$1 path=$lock/new-$1 identifier="io.github.aias00.$1" requirement
     requirement="identifier \"$identifier\" and certificate leaf = H\"$sign_sha1\""
     codesign --force --sign "$sign_sha1" --keychain "$keychain" --identifier "$identifier" \
         --requirements "=designated => $requirement" --timestamp=none "$path" ||
         die "cannot sign $name with the pinned local identity; check the original keychain and codesign access"
-    codesign --verify --strict --test-requirement "$requirement" "$path" &&
+    codesign --verify --strict --test-requirement "=$requirement" "$path" &&
         codesign --display --extract-certificates="$lock/$name-cert-" "$path" &&
         [[ $(sha256_bytes "$lock/$name-cert-0") == "$sign_sha256" ]] ||
         die "strict local signature verification failed for $name"
@@ -314,6 +361,8 @@ prepare_local_signing() {
     else create_signing_identity; fi
     sign_launcher ato
     sign_launcher ato-webhook
+    security lock-keychain "$keychain" || die "cannot lock the ATO keychain"
+    sign_unlocked=0
     signed_cli=$(sha256_bytes "$lock/new-ato")
     signed_hook=$(sha256_bytes "$lock/new-ato-webhook")
     candidate=$lock/new-ato
@@ -982,6 +1031,9 @@ finish() {
     trap - EXIT
     trap '' INT TERM HUP
     set +e
+    if (( sign_unlocked )); then
+        security lock-keychain "$keychain" || printf 'ATO upgrade: lock the dedicated ATO keychain before retrying.\n' >&2
+    fi
     if (( migration_attempted && !committed && rc != 0 )); then
         source_schema=$(run_json "$candidate" system upgrade-snapshot --source-status | jq -er '.schema') || failed=1
         case $source_schema in
