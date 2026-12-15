@@ -6,6 +6,7 @@ if [[ $1 == -f && $2 == '%u %Lp' && ${OFFLINE_FIXTURE:-} == yes && ( $3 == /priv
     # The offline prefix guard requires a non-shared parent hierarchy. Its
     # fixture lives below the host's shared temp directory.
     echo '0 755'
+    exit 0
 elif [[ $1 == -f && $("$REAL_UNAME" -s) == Linux ]]; then
     case $2 in
         '%u %Mp%Lp %l') exec "$REAL_STAT" -c '%u %a %h' "$3" ;;
