@@ -688,14 +688,18 @@ func (s *Parents) AcknowledgeReceipt(ctx context.Context, actor ports.PrincipalI
 }
 
 // LocalParentIDs includes terminal history and excludes cluster bookkeeping.
-func (s *Parents) LocalParentIDs(ctx context.Context) (out []ports.TaskID, err error) {
+func (s *Parents) LocalParentIDs(ctx context.Context) ([]ports.TaskID, error) {
+	return s.LocalParentIDPage(ctx, "", -1)
+}
+
+func (s *Parents) LocalParentIDPage(ctx context.Context, after ports.TaskID, limit int) (out []ports.TaskID, err error) {
 	err = s.read(ctx, func(tx *sql.Tx) error {
 		out, err = readRows(ctx, tx, func(row scanner) (ports.TaskID, error) {
 			var id ports.TaskID
 			e := row.Scan(&id)
 			return id, e
 		}, `SELECT id FROM workflows WHERE id LIKE 'task-%'
-			AND COALESCE(json_extract(state_json,'$.cluster_mirror'),0)=0 ORDER BY id`)
+			AND COALESCE(json_extract(state_json,'$.cluster_mirror'),0)=0 AND id>? ORDER BY id LIMIT ?`, after, limit)
 		return err
 	})
 	return

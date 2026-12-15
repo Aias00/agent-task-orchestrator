@@ -65,6 +65,9 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 	if len(view.RemoteDelivery) != 0 {
 		doc["remote_delivery"] = view.RemoteDelivery
 	}
+	if view.Task.History != nil {
+		doc["history"] = view.Task.History
+	}
 	if view.RetryLineage != nil {
 		doc["retry_lineage"] = view.RetryLineage
 	}

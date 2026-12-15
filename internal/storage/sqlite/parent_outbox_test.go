@@ -129,7 +129,7 @@ func TestParentProgressDedupesAndCancelsAfterStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if err := p.SampleParentProgress(ctx, f.ParentID, 10*time.Minute, func(p ports.ParentSnapshot, _ time.Time) string {
+		if err := p.SampleParentProgress(ctx, f.ParentID, 10*time.Minute, ports.NotificationVerbose, func(p ports.ParentSnapshot, _ time.Time) string {
 			return "checkpoint " + p.Children[0].State
 		}); err != nil {
 			t.Fatal(err)

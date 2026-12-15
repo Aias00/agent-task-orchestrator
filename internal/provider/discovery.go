@@ -29,6 +29,7 @@ type executableCandidate struct {
 
 type workerSelection struct {
 	path, detail, rejected string
+	missingCodexComponent  string
 	installed              bool
 	code                   ports.ErrorCode
 }
@@ -196,9 +197,11 @@ func (a Adapter) selectWorkerDiagnostic(ctx context.Context, kind ports.Provider
 		}
 		seen[path] = true
 		code, detail, reason := ok, "", "preflight_not_checked"
+		var component string
 		if kind == ports.ProviderCodex {
-			if component := codexWorkerComponent(path); component != "" {
-				code, detail, reason = noExecutable, "missing or invalid standalone Codex worker component "+filepath.Base(component), "standalone_component"
+			component = codexWorkerComponent(path)
+			if component != "" {
+				code, detail, reason = noExecutable, "missing or invalid standalone Codex worker component "+component, "standalone_component"
 			}
 		}
 		if code == ok && probe {
@@ -222,6 +225,9 @@ func (a Adapter) selectWorkerDiagnostic(ctx context.Context, kind ports.Provider
 		a.recordWorkerCandidate(diagnostic, candidate.source, path, "rejected", reason)
 		if !result.installed {
 			result.code = code
+			if component != codexPackageManifest {
+				result.missingCodexComponent = component
+			}
 			if reason != "identity_mismatch" {
 				result.rejected = path
 			}

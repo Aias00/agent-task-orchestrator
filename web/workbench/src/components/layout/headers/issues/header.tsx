@@ -6,7 +6,7 @@ import type { DisplayCollection } from '@/display-preferences';
 import HeaderNav from './header-nav';
 import HeaderOptions from './header-options';
 
-export default function Header({ title, filters, options, onFilter, onSort, onResetSort, sort, onRefresh, collection, displayContent, insightsControl, utility, children }: {
+export default function Header({ title, filters, options, onFilter, onSort, onResetSort, sort, onRefresh, collection, displayContent, insightsControl, briefControl, utility, children }: {
    title: string;
    filters: Filters;
    options?: BoardPage['filters'];
@@ -18,6 +18,7 @@ export default function Header({ title, filters, options, onFilter, onSort, onRe
    collection?: DisplayCollection;
    displayContent?: React.ReactNode;
    insightsControl?: React.ReactNode;
+   briefControl?: React.ReactNode;
    utility?: React.ReactNode;
    children?: React.ReactNode;
 }) {
@@ -26,6 +27,7 @@ export default function Header({ title, filters, options, onFilter, onSort, onRe
       <header className="w-full flex flex-col items-center shrink-0">
          <HeaderNav title={title} search={filters.search ?? ''} onSearch={(search) => onFilter({ ...filters, search })}
             detail={Boolean(children)} showSearch={!children && Boolean(collection)}>
+            {briefControl}
             <Button size="xs" variant="ghost" className="shrink-0" aria-label={t('refresh')} title={t('refresh')} onClick={onRefresh}>
                <RefreshCw aria-hidden="true" className="size-3.5" /><span className="hidden sm:inline">{t('refresh')}</span>
             </Button>

@@ -33,6 +33,10 @@
 ## 项目协作与工作台
 
 - [执行工作台](go/execution-workbench.md)
+- [通知模式](../notification-modes.md)
+- [任务简报、变更与事件证据](../task-brief.md)
+- [原始目标与验收证据](../task-goals.md)
+- [任务历史、替代与归档](../task-history.md)
 - [工作台部署](workbench-self-hosting.md)
 - [普通任务与项目协作](go/task-workspaces.md)
 - [任务协作](../task-collaboration.md)

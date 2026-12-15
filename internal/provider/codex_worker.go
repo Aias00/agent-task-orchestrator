@@ -9,25 +9,28 @@ import (
 	"github.com/pelletier/go-toml/v2"
 )
 
-// A standalone Codex distribution declares its package layout beside bin/.
-// Other supported installations (including npm launchers) have no such file.
+const codexPackageManifest = "codex-package.json"
+
+// codexWorkerComponent returns the fixed name of the first missing or invalid
+// package item. An invalid manifest prevents validation of the other items.
+// Other supported installations (including npm launchers) have no manifest.
 func codexWorkerComponent(executable string) string {
 	bin := filepath.Dir(executable)
 	if filepath.Base(executable) != "codex" || filepath.Base(bin) != "bin" {
 		return ""
 	}
 	root := filepath.Dir(bin)
-	manifest := filepath.Join(root, "codex-package.json")
+	manifest := filepath.Join(root, codexPackageManifest)
 	info, err := os.Lstat(manifest)
 	if os.IsNotExist(err) {
 		return ""
 	}
 	if err != nil || !info.Mode().IsRegular() || info.Size() > 64<<10 {
-		return manifest
+		return codexPackageManifest
 	}
 	file, err := os.Open(manifest)
 	if err != nil {
-		return manifest
+		return codexPackageManifest
 	}
 	defer file.Close()
 	var metadata struct {
@@ -38,32 +41,37 @@ func codexWorkerComponent(executable string) string {
 		ResourcesDir  string
 		PathDir       string
 	}
+	const (
+		execServer = "codex-exec-server"
+		resources  = "codex-resources"
+		pathDir    = "codex-path"
+	)
 	decoder := json.NewDecoder(io.LimitReader(file, (64<<10)+1))
 	if decoder.Decode(&metadata) != nil || decoder.Decode(new(any)) != io.EOF ||
 		metadata.LayoutVersion != 1 || metadata.Variant != "codex" || metadata.Entrypoint != "bin/codex" ||
-		metadata.ExecServer != "bin/codex-exec-server" || metadata.ResourcesDir != "codex-resources" || metadata.PathDir != "codex-path" {
-		return manifest
+		metadata.ExecServer != "bin/"+execServer || metadata.ResourcesDir != resources || metadata.PathDir != pathDir {
+		return codexPackageManifest
 	}
-	for _, name := range []string{"bin/codex-code-mode-host", metadata.ExecServer} {
-		path := filepath.Join(root, name)
+	for _, name := range []string{"codex-code-mode-host", execServer} {
+		path := filepath.Join(bin, name)
 		if regularPath(path, true) != path {
-			return path
+			return name
 		}
 	}
-	for _, name := range []string{metadata.ResourcesDir, metadata.PathDir} {
+	for _, name := range []string{resources, pathDir} {
 		path := filepath.Join(root, name)
 		info, err := os.Lstat(path)
 		if err != nil || !info.IsDir() {
-			return path
+			return name
 		}
 		dir, err := os.Open(path)
 		if err != nil {
-			return path
+			return name
 		}
 		_, err = dir.Readdirnames(1)
 		dir.Close()
 		if err != nil {
-			return path
+			return name
 		}
 	}
 	return ""

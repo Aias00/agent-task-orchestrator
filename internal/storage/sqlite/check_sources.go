@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
@@ -14,6 +15,10 @@ import (
 // check rows. Old writers did not link a row to a dispatch and can leave the
 // optional evidence unknown.
 func (s *Local) bindCheckSources(ctx context.Context, tx *sql.Tx, checks []ports.CheckReceipt) error {
+	return s.bindCheckSourcesForSpec(ctx, tx, checks, nil)
+}
+
+func (s *Local) bindCheckSourcesForSpec(ctx context.Context, tx *sql.Tx, checks []ports.CheckReceipt, spec *ports.SHA256) error {
 	type batchKey struct {
 		run     ports.RunID
 		attempt ports.Attempt
@@ -53,6 +58,7 @@ func (s *Local) bindCheckSources(ctx context.Context, tx *sql.Tx, checks []ports
 					return err
 				}
 				if d.Source == "checks" && d.Attempt == key.attempt && d.Binding != nil && d.Binding.Version == 1 && d.Binding.Source != "" && d.Revision != nil &&
+					(spec == nil || d.Binding.Spec == *spec) &&
 					record.Get[ports.SHA256](doc, "input_sha256") == d.Input &&
 					record.Equal(record.Get[*ports.Revision](doc, "input_revision"), d.Revision) &&
 					record.Equal(record.Get[*ports.ProductID](doc, "product_id"), d.Product) {
@@ -80,13 +86,28 @@ func (s *Local) bindCheckSources(ctx context.Context, tx *sql.Tx, checks []ports
 
 // VerificationSnapshot evaluates a persisted product and its check rows in
 // one read transaction. It does not inspect the worktree or execute commands.
-func (s *Local) VerificationSnapshot(ctx context.Context, target ports.TaskBinding, history bool) (checks []ports.CheckReceipt, criteria []ports.CriterionEvidence, err error) {
+func (s *Local) VerificationSnapshot(ctx context.Context, target ports.TaskBinding, history bool) ([]ports.CheckReceipt, []ports.CriterionEvidence, error) {
+	return s.verificationSnapshot(ctx, target, history, nil)
+}
+
+type goalVerification struct {
+	revision      ports.Revision
+	failedProduct ports.ProductID
+}
+
+// GoalVerificationSnapshot uses the normal criterion evaluator with a bounded
+// receipt read. A failed run may have checked a current, unretained product.
+func (s *Local) GoalVerificationSnapshot(ctx context.Context, expected ports.TaskRecord, failedProduct ports.ProductID) ([]ports.CheckReceipt, []ports.CriterionEvidence, error) {
+	return s.verificationSnapshot(ctx, expected.Summary.Task, false, &goalVerification{expected.Revision, failedProduct})
+}
+
+func (s *Local) verificationSnapshot(ctx context.Context, target ports.TaskBinding, history bool, goal *goalVerification) (checks []ports.CheckReceipt, criteria []ports.CriterionEvidence, err error) {
 	err = s.read(ctx, func(tx *sql.Tx) error {
 		t, err := s.task(ctx, tx, target.ID)
 		if err != nil {
 			return err
 		}
-		if !taskBindingMatches(t.Summary.Task, target) {
+		if !taskBindingMatches(t.Summary.Task, target) || goal != nil && t.Revision != goal.revision {
 			return record.Error(ports.ErrBindingChanged)
 		}
 		f := task.CriterionFacts{TaskID: target.ID, RunID: t.active, Base: t.Spec.Base, Generation: target.Generation,
@@ -96,21 +117,46 @@ func (s *Local) VerificationSnapshot(ctx context.Context, target ports.TaskBindi
 			p := t.Product
 			f.ProductID = &p.ID
 			if p.InputRevision != nil && p.InputSHA256 != nil {
-				rows, err := inputs(ctx, tx, target.ID)
+				count, err := verificationInputCount(ctx, tx, target.ID, goal != nil)
 				if err != nil {
 					return err
 				}
-				if ports.Revision(len(rows)) == *p.InputRevision {
-					f.Inputs = &ports.InputSnapshot{Revision: *p.InputRevision, Digest: *p.InputSHA256}
+				if count == *p.InputRevision {
+					f.Inputs = &ports.InputSnapshot{Revision: count, Digest: *p.InputSHA256}
 				}
 			}
 		}
-		f.Checks, err = s.checkRows(ctx, tx, latestChecks+"SELECT "+checkFields+",0 FROM checks c JOIN latest l ON c.run_id=l.run_id AND c.attempt IS l.attempt WHERE c.task_id=? ORDER BY c.id",
+		if goal != nil && goal.failedProduct != "" && t.active != nil && !t.Stop &&
+			t.Summary.State == "blocked" && t.Summary.Blocker != nil && *t.Summary.Blocker == "CHECKS_FAILED" {
+			f.ProductID = &goal.failedProduct
+			f.Inputs, err = goalRunInputs(ctx, tx, target.ID, *t.active)
+			if err != nil {
+				return err
+			}
+		}
+		fields := checkFields
+		limit := ""
+		var spec *ports.SHA256
+		if goal != nil {
+			if len(t.Spec.Contract.Acceptance) > ports.TaskGoalCriterionLimit {
+				return record.Error(ports.ErrInputLimit)
+			}
+			fields = `c.id,c.task_id,c.run_id,c.attempt,c.criterion_id,c.state,c.receipt_id,'',NULL,c.product_id,c.base_commit`
+			limit = " LIMIT 257"
+			spec = &t.Spec.Digest
+			if f.Inputs == nil || !contract.ValidSHA(f.Inputs.Digest) {
+				f.ProductID = nil
+			}
+		}
+		f.Checks, err = s.checkRows(ctx, tx, latestChecks+"SELECT "+fields+",0 FROM checks c JOIN latest l ON c.run_id=l.run_id AND c.attempt IS l.attempt WHERE c.task_id=? ORDER BY c.id"+limit,
 			target.ID, f.RunID, f.RunID, target.ID)
 		if err != nil {
 			return err
 		}
-		if err = s.bindCheckSources(ctx, tx, f.Checks); err != nil {
+		if goal != nil && len(f.Checks) > 256 {
+			return record.Error(ports.ErrInputLimit)
+		}
+		if err = s.bindCheckSourcesForSpec(ctx, tx, f.Checks, spec); err != nil {
 			return err
 		}
 		if t.active != nil {
@@ -182,4 +228,34 @@ func (s *Local) bindAcceptanceSource(ctx context.Context, tx *sql.Tx, r *ports.C
 	f.Acceptance, f.Accepted = p, true
 	f.AcceptedIDs = record.Get[[]string](d, "criteria")
 	return nil
+}
+
+func verificationInputCount(ctx context.Context, tx *sql.Tx, id ports.TaskID, metadataOnly bool) (ports.Revision, error) {
+	if !metadataOnly {
+		rows, err := inputs(ctx, tx, id)
+		return ports.Revision(len(rows)), err
+	}
+	var count ports.Revision
+	err := tx.QueryRowContext(ctx, "SELECT count(*) FROM events WHERE task_id=? AND kind='task_input_stored'", id).Scan(&count)
+	return count, err
+}
+
+func goalRunInputs(ctx context.Context, tx *sql.Tx, id ports.TaskID, run ports.RunID) (*ports.InputSnapshot, error) {
+	var snapshot ports.InputSnapshot
+	var revision *ports.Revision
+	var digest *ports.SHA256
+	err := tx.QueryRowContext(ctx, `SELECT json_extract(detail_json,'$.revision'),json_extract(detail_json,'$.sha256')
+		FROM events WHERE task_id=? AND run_id=? AND kind='task_input_snapshot' ORDER BY id DESC LIMIT 1`, id, run).Scan(&revision, &digest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil || revision == nil || digest == nil {
+		return nil, err
+	}
+	count, err := verificationInputCount(ctx, tx, id, true)
+	if err != nil || count != *revision || !contract.ValidSHA(*digest) {
+		return nil, err
+	}
+	snapshot.Revision, snapshot.Digest = *revision, *digest
+	return &snapshot, nil
 }

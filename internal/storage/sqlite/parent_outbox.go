@@ -48,7 +48,7 @@ func (s *Parents) WithParentNotice(ctx context.Context, id ports.TaskID, notice 
 	})
 }
 
-func (s *Parents) SampleParentProgress(ctx context.Context, id ports.TaskID, interval time.Duration, render record.ParentProgressRenderer, readers ...ports.ParentActivityReader) error {
+func (s *Parents) SampleParentProgress(ctx context.Context, id ports.TaskID, interval time.Duration, mode ports.NotificationMode, render record.ParentProgressRenderer, readers ...ports.ParentActivityReader) error {
 	read := func(tx *sql.Tx) (p record.Parent, created time.Time, err error) {
 		p, err = s.parent(ctx, tx, id)
 		if err != nil || p.Mirror || p.Backend != "local" || p.Status != "running" {
@@ -68,7 +68,7 @@ func (s *Parents) SampleParentProgress(ctx context.Context, id ports.TaskID, int
 		}); err != nil {
 			return err
 		}
-		if created.IsZero() || !p.ProgressDue(created, time.Now().UTC(), interval) {
+		if created.IsZero() || !p.ProgressDue(created, time.Now().UTC(), interval, mode) {
 			return nil
 		}
 		samples = readers[0](ctx, p.ParentSnapshot)
@@ -78,7 +78,7 @@ func (s *Parents) SampleParentProgress(ctx context.Context, id ports.TaskID, int
 		if err != nil || created.IsZero() {
 			return err
 		}
-		if !p.CaptureProgress(created, time.Now().UTC(), interval, render, samples...) {
+		if !p.CaptureProgress(created, time.Now().UTC(), interval, mode, render, samples...) {
 			return nil
 		}
 		return saveParentOutbox(ctx, tx, &p)
