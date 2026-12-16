@@ -10,7 +10,7 @@ Circle 基线采用 [ln-dev7/circle b0ba7dd](https://github.com/ln-dev7/circle/t
 
 详情移植了 `components/common/issues/details/{issue-details,activity-feed,issue-properties-panel,content-blocks}.tsx` 的正文、活动流和属性栏。主栏展示运行交接、Trace、检查与回执，属性来自当前任务快照。窄屏将属性放到正文下方。Peek 的属性、证据和详情链接随当前卡片更新。无 run 参数的详情随任务更新运行证据。通过「查看原任务页」可访问由 ATO 按权限提供的原有操作。主题及 Circle MIT 声明随静态包交付。
 
-右上角可切换 English 和简体中文。工作台优先使用浏览器中保存的界面语言，其次使用浏览器语言，默认回退到英文。切换语言保留当前页面、筛选和任务内容。ATO 标识的独立源文件为 [ato-logo.svg](ato-logo.svg)。工作台在构建时内联同一份 SVG。
+右上角可切换 English 和简体中文。工作台优先使用浏览器中保存的界面语言，其次使用浏览器语言，默认回退到英文。切换语言保留当前页面、筛选和任务内容。侧栏和移动端顶栏在构建时内联与项目首页共用的 [ATO 标识](../../docs/assets/logo.svg)，深色模式下反色显示。更换标识时，将同一份 SVG 导出为 32×32 的 [浏览器标签页图标](ato-favicon.png)，再重新构建工作台。
 
 ## 构建与验收
 

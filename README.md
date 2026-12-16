@@ -6,7 +6,7 @@
 
 ![The ATO execution board showing example search and CSV export tasks across five phases](docs/assets/ato-board-en.png)
 
-*The v2.9.1 workbench with sample tasks. One export task needs an answer, while the new search layout awaits acceptance.*
+*Sample tasks in the workbench. One export task needs an answer, while the new search layout awaits acceptance.*
 
 ## Where ATO helps
 
