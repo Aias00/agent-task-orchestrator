@@ -663,6 +663,8 @@ for style in direct script rollback; do
         cp "$plist" "$CASE/original.plist"
         touch "$CASE/no-listener"; expect_fail activate
         pair old; cmp "$CASE/original.plist" "$plist"
+        [[ -f $CASE/agent-pid && ! -e $FIXTURE_STATE/drain &&
+           $(cat "$CASE/service-log") == $'bootout\nbootstrap ato new\nbootout\nbootstrap ato old' ]]
     else
         activate
         pair new
@@ -714,7 +716,7 @@ release_fixture "$CASE/legacy-activator"
 download_fixture --launch-agent "$plist" --env-wrapper "$wrapper" --confirm-wrapper-homes --macos-local-sign
 pair new
 signed_pair
-bash "$base/install.sh" 2.9.0 "$(cat "$CASE/manifest-sha")" "$CASE/bundle" "$CASE/prefix" \
+OFFLINE_FIXTURE=yes bash "$base/install.sh" 2.9.0 "$(cat "$CASE/manifest-sha")" "$CASE/bundle" "$CASE/prefix" \
     --activate "$CASE/bin" --launch-agent "$plist" --env-wrapper "$wrapper" --confirm-wrapper-homes
 pair new
 signed_pair

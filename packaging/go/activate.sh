@@ -1084,8 +1084,10 @@ unit_action() {
             if (( bootstrapped )) && wait_for_agent "$target" "$i" "$wrapped_target"; then return 0; fi
             launchctl kickstart "$target" >/dev/null 2>&1 || :
         fi
+        # During rollback a bare return can inherit the EXIT trap's original
+        # failure even when the restored service is ready (Bash 5).
         wait_for_agent "$target" "$i" "$wrapped_target"
-        return
+        return "$?"
     fi
     if [[ $action == stop ]]; then
         systemctl --user stop "${service_ids[i]}" &&
