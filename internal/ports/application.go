@@ -387,6 +387,7 @@ type StatusView struct {
 	ParentCommands  *Page[ParentCommand]
 	Execution       ExecutionView
 	Checks          []CheckReceipt
+	CheckFiles      *FrozenCheckFiles `json:"-"`
 	Criteria        []CriterionEvidence
 	Review          *ReviewReceipt
 	Parent          *ParentSnapshot

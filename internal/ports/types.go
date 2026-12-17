@@ -257,6 +257,7 @@ type FrozenSpec struct {
 	Contract               WorkerContract
 	Reviewer               *ReviewerConfig
 	Guardrails             Guardrails
+	CheckFiles             *FrozenCheckFiles
 	SharedEnvironmentLinks []string
 	Legacy                 bool
 }

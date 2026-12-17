@@ -114,7 +114,7 @@ func eligibilityForReason(reason *string) string {
 		return ""
 	case "missing_closed_inputs", "input_snapshot_mismatch", "unbound_receipt":
 		return "reference_only"
-	case "snapshot_mismatch", "superseded_check", "binding_mismatch", "attempt_mismatch", "generation_mismatch":
+	case "snapshot_mismatch", "superseded_check", "binding_mismatch", "attempt_mismatch", "generation_mismatch", "check_files_binding_mismatch":
 		return "not_applicable"
 	default:
 		return "reference_only"

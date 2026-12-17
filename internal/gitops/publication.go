@@ -146,6 +146,9 @@ func (r *Repository) PrepareCommit(ctx context.Context, wt ports.Worktree, c por
 	if err != nil {
 		return c, err
 	}
+	if err := VerifyCheckTree(ctx, wt.Task.Repository, tree, spec.CheckFiles); err != nil {
+		return c, err
+	}
 	commit := expected
 	if plan != nil && plan.Round > 0 || !maps.Equal(written.baseline, written.entries) {
 		msg := completionMessage(taskID(wt.Task), c.Run.RunID, c.Product.ID) + "\n" + landingTrailer
@@ -215,6 +218,9 @@ func (r *Repository) candidate(ctx context.Context, c ports.GitCandidate) (ports
 	if err != nil || tree != string(c.Tree) {
 		return wt, spec, failure(ports.ErrInvalidEvidence, "publication candidate has an unexpected tree")
 	}
+	if err := VerifyCheckTree(ctx, wt.Task.Repository, c.Tree, spec.CheckFiles); err != nil {
+		return wt, spec, err
+	}
 	return wt, spec, nil
 }
 
@@ -238,7 +244,7 @@ func completedTaskReceipt(c ports.GitCandidate) bool {
 		r.Run == c.Run.RunID && "refs/heads/"+r.Branch == c.Ref
 }
 
-func (r *Repository) reconcileLocalPublication(ctx context.Context, wt ports.Worktree, c ports.GitCandidate) (ports.GitPublication, error) {
+func (r *Repository) reconcileLocalPublication(ctx context.Context, wt ports.Worktree, c ports.GitCandidate, manifest *ports.FrozenCheckFiles) (ports.GitPublication, error) {
 	pub := ports.GitPublication{Candidate: c, State: ports.EffectUnknown}
 	head, err := r.branchHead(ctx, wt)
 	if err != nil {
@@ -248,7 +254,7 @@ func (r *Repository) reconcileLocalPublication(ctx context.Context, wt ports.Wor
 	switch head {
 	case c.Commit:
 		if c.Commit != c.Expected {
-			target, err := r.readLanding(ctx, wt, c, false)
+			target, err := r.readLanding(ctx, wt, c, manifest, false)
 			if err != nil {
 				return pub, err
 			}
@@ -281,7 +287,7 @@ func (r *Repository) ReconcileRef(ctx context.Context, c ports.GitCandidate) (po
 	if err != nil {
 		return ports.GitPublication{Candidate: c, State: ports.EffectUnknown}, err
 	}
-	pub, err := r.reconcileLocalPublication(ctx, wt, c)
+	pub, err := r.reconcileLocalPublication(ctx, wt, c, spec.CheckFiles)
 	if err != nil || pub.State != ports.EffectApplied || !spec.PushEnabled() || c.Commit == c.Expected {
 		return pub, err
 	}
@@ -293,7 +299,7 @@ func (r *Repository) ReconcileRef(ctx context.Context, c ports.GitCandidate) (po
 		pub.State = ports.EffectPrepared
 		return pub, nil
 	}
-	current, err := r.landingReceipt(ctx, wt, c, false)
+	current, err := r.landingReceipt(ctx, wt, c, spec.CheckFiles, false)
 	if err != nil || current.Target != pub.Landing.Target || current.Head != pub.Landing.Head {
 		pub.Landing = nil
 		return pub, failure(ports.ErrRequestUnresolved, "push receipt differs from the witnessed landing")
@@ -316,7 +322,7 @@ func (r *Repository) ObservePublicationLanding(ctx context.Context, c ports.GitC
 	if err != nil {
 		return ports.GitPublication{}, err
 	}
-	pub, err := r.reconcileLocalPublication(ctx, wt, c)
+	pub, err := r.reconcileLocalPublication(ctx, wt, c, spec.CheckFiles)
 	if err != nil {
 		return pub, err
 	}
@@ -326,7 +332,7 @@ func (r *Repository) ObservePublicationLanding(ctx context.Context, c ports.GitC
 	if !spec.PushEnabled() || receipt == nil {
 		return pub, failure(ports.ErrInvalidEvidence, "publication delivery evidence is missing")
 	}
-	current, err := r.landingReceipt(ctx, wt, c, false)
+	current, err := r.landingReceipt(ctx, wt, c, spec.CheckFiles, false)
 	if err != nil {
 		return pub, err
 	}
@@ -389,7 +395,7 @@ func (r *Repository) PreparePublicationPush(ctx context.Context, c ports.GitCand
 	if !spec.PushEnabled() {
 		return pub, nil, failure(ports.ErrInvalidEvidence, "push was not enabled by the frozen contract")
 	}
-	receipt, send, err := r.prepareLandingPush(ctx, wt, c, false)
+	receipt, send, err := r.prepareLandingPush(ctx, wt, c, spec.CheckFiles, false)
 	pub.Landing = &receipt
 	if err != nil {
 		var api *ports.APIError
@@ -482,7 +488,7 @@ func (r *Repository) publishLocal(ctx context.Context, c ports.GitCandidate, che
 				return pub, err
 			}
 		}
-		if err := r.landProduct(ctx, wt, c, spec.Guardrails, false, check); err != nil {
+		if err := r.landProduct(ctx, wt, c, spec, false, check); err != nil {
 			var api *ports.APIError
 			if errors.As(err, &api) && (api.Code == ports.ErrHostGitConflict || api.Code == ports.ErrGuardrailViolation || api.Code == ports.ErrLandingRepairRequired) {
 				pub.State, pub.Reason = ports.EffectRejected, &api.Code
@@ -494,7 +500,7 @@ func (r *Repository) publishLocal(ctx context.Context, c ports.GitCandidate, che
 		}
 	}
 	if directPush && spec.PushEnabled() {
-		receipt, push, err := r.prepareLandingPush(ctx, wt, c, false)
+		receipt, push, err := r.prepareLandingPush(ctx, wt, c, spec.CheckFiles, false)
 		if err == nil && push != nil {
 			receipt, err = sendLanding(ctx, wt.Task.Repository, *push, nil)
 		}
@@ -533,6 +539,16 @@ func (r *Repository) RetainProduct(ctx context.Context, wt ports.Worktree, expec
 	if err != nil {
 		return product, err
 	}
+	if spec.CheckFiles != nil {
+		violations, err := r.ObserveCheckFiles(ctx, wt, spec)
+		if err != nil {
+			return product, err
+		}
+		if len(violations) != 0 {
+			v := violations[0]
+			return product, failure(ports.ErrGuardrailViolation, "Frozen check file "+v.Path+" ("+v.Reason+").")
+		}
+	}
 	if spec.Contract.CommitOnCompletion {
 		head, err := r.branchHead(ctx, wt)
 		if err != nil {
@@ -561,6 +577,9 @@ func (r *Repository) RetainProduct(ctx context.Context, wt ports.Worktree, expec
 			return product, err
 		}
 		tree := ports.GitOID(id)
+		if err := VerifyCheckTree(ctx, wt.Task.Repository, tree, spec.CheckFiles); err != nil {
+			return product, err
+		}
 		product.Tree, product.Commit, product.RetainedCommit = &tree, &head, &head
 		return product, nil
 	}
@@ -578,22 +597,9 @@ func (r *Repository) RetainProduct(ctx context.Context, wt ports.Worktree, expec
 			return product, failure(ports.ErrBindingChanged, "task branch changed before retention")
 		}
 	}
-	staged, err := git(ctx, wt.Path, env, nil, "ls-files", "--stage", "-z")
+	files, err := retentionIndex(ctx, wt.Path, env)
 	if err != nil {
 		return product, err
-	}
-	files, err := readEntries(staged, true)
-	if err != nil {
-		return product, err
-	}
-	raw, err := git(ctx, wt.Path, env, nil, "ls-files", "--others", "--exclude-standard", "-z")
-	if err != nil {
-		return product, err
-	}
-	for _, name := range nul(raw) {
-		if _, ok := files[name]; !ok {
-			files[name] = entry{}
-		}
 	}
 	fd, err := worktreeFD(wt.Path)
 	if err != nil {
@@ -626,6 +632,9 @@ func (r *Repository) RetainProduct(ctx context.Context, wt ports.Worktree, expec
 	if err != nil {
 		return product, err
 	}
+	if err := VerifyCheckTree(ctx, wt.Task.Repository, tree, spec.CheckFiles); err != nil {
+		return product, err
+	}
 	savedTree, err := gitText(ctx, wt.Path, env, "rev-parse", "--verify", head+"^{tree}")
 	if err != nil {
 		return product, err
@@ -651,6 +660,27 @@ func (r *Repository) RetainProduct(ctx context.Context, wt ports.Worktree, expec
 	}
 	product.Tree, product.Commit, product.RetainedCommit = &tree, &commit, &commit
 	return product, nil
+}
+
+func retentionIndex(ctx context.Context, root string, env []string) (entries, error) {
+	staged, err := git(ctx, root, env, nil, "ls-files", "--stage", "-z")
+	if err != nil {
+		return nil, err
+	}
+	files, err := readEntries(staged, true)
+	if err != nil {
+		return nil, err
+	}
+	other, err := git(ctx, root, env, nil, "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range nul(other) {
+		if _, tracked := files[name]; !tracked {
+			files[name] = entry{}
+		}
+	}
+	return files, nil
 }
 
 func gitTextInput(ctx context.Context, root string, env []string, input []byte, args ...string) (string, error) {

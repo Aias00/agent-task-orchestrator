@@ -49,6 +49,21 @@ func CheckReceiptDigest(task ports.TaskID, criterion, state string, invocations 
 	return Digest(object{"task_id": task, "criterion_id": criterion, "state": state, "invocations": rows})
 }
 
+// CheckEvidenceDigest preserves historical receipt IDs for unprotected specs.
+// A protected receipt covers the specific execution and candidate it observed.
+func CheckEvidenceDigest(spec ports.FrozenSpec, batch ports.ProofBinding, receipt ports.CheckReceipt) (ports.SHA256, error) {
+	digest, err := CheckReceiptDigest(batch.TaskID, receipt.Criterion, receipt.State, receipt.Invocations)
+	if err != nil || spec.CheckFiles == nil {
+		return digest, err
+	}
+	if !ValidSHA(spec.Digest) || !ValidSHA(spec.CheckFiles.Digest) || batch.RunID == nil ||
+		batch.Attempt == nil || *batch.Attempt < 1 || batch.ProductID == nil || !ValidProduct(*batch.ProductID) {
+		return "", Error(ports.ErrInvalidEvidence, &batch.TaskID)
+	}
+	return Digest(object{"version": 1, "result_sha256": digest, "spec_sha256": spec.Digest,
+		"check_files_sha256": spec.CheckFiles.Digest, "run_id": batch.RunID, "attempt": batch.Attempt, "product_id": batch.ProductID})
+}
+
 func ProductChecksDigest(receiptIDs []string) (ports.SHA256, error) {
 	if receiptIDs == nil {
 		receiptIDs = []string{}
@@ -100,6 +115,7 @@ func WorkerContractView(spec ports.FrozenSpec, kind ports.TaskKind) (ports.JSOND
 	if guard, exists := raw["guardrails"]; exists {
 		doc["guardrails"] = guard
 	}
+	addCheckFilesPreview(doc, spec)
 	return Encode(doc)
 }
 

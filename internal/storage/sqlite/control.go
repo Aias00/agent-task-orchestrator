@@ -322,6 +322,11 @@ func (s *Local) RecordAcceptance(ctx context.Context, expected ports.TaskRecord,
 		if t.Revision != expected.Revision {
 			return record.Error(ports.ErrBusy)
 		}
+		if t.Spec.CheckFiles != nil {
+			if err := s.requireCompletionChecks(ctx, tx, t, t.Product.Run, t.Product, true); err != nil {
+				return err
+			}
+		}
 		var spec struct {
 			Contract struct {
 				Acceptance []struct {

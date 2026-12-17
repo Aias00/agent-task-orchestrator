@@ -19,6 +19,7 @@ func SubmissionSchema(cluster bool) (ports.JSONDocument, error) {
 func submissionSchema(cluster bool) object {
 	fields := specProperties()
 	if cluster {
+		delete(fields, "check_files")
 		fields["base_ref"] = stringRule(1, 255, `^(?![-./]|@$)(?!.*(?:\.\.|@\{|//|/\.|\.lock(?:/|$)|[./]$))[^\s\u0000-\u001f\u007f~^:?*\[\\$\u0060;&|<>()]+$`)
 	}
 	single := schema(fields, taskRequired...)
@@ -44,6 +45,8 @@ func submissionSchema(cluster bool) object {
 		childReq = append(childReq, "execution_node_id")
 		parentProps["integration_node_id"], parentProps["final_node_id"] = aliasRule, aliasRule
 		parentReq = append(append([]string{}, parentReq...), "integration_node_id", "final_node_id")
+	} else {
+		childProps["check_files"], parentProps["check_files"] = fields["check_files"], fields["check_files"]
 	}
 	parentProps["children"] = arrayRule(schema(childProps, childReq...), 1, 64)
 	parent := schema(parentProps, parentReq...)
@@ -104,6 +107,8 @@ func specProperties() object {
 	return object{"schema_version": object{"type": "integer", "const": 1}, "repo": aliasRule,
 		"base_ref":        stringRule(1, 255, "^(?!-)[^\\s\\u0000-\\u001f\\u007f$`\\\\;&|<>()]+$"),
 		"worker_contract": worker, "reviewer": reviewerSchema(model, pathRule), "guardrails": guard,
+		"check_files": combine(arrayRule(pathRule, 0, maxCheckFiles), object{"uniqueItems": true,
+			"description": "Freeze explicitly listed Git files and supported direct check entry points at the original base."}),
 		"worktree": nullable(schema(object{"shared_env_links": links}))}
 }
 

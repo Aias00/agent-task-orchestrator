@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/verification"
 )
 
 func publicationCandidate(run ports.RunBinding, wt ports.Worktree, saved ports.GitPublication) ports.GitCandidate {
@@ -64,6 +65,9 @@ func (r *execution) publishFenced(ctx context.Context, fence nodePublicationFenc
 	if t.Stop {
 		return invalid(ports.ErrStopped)
 	}
+	if err := verification.RequireCheckFiles(ctx, r.engine.Products, r.wt, t.Spec); err != nil {
+		return err
+	}
 	if t.HostGit == nil || t.Product == nil || t.HostGit.Candidate.Run.RunID != r.binding.RunID {
 		if t.Summary.Blocker != nil && *t.Summary.Blocker == ports.ErrInputPending {
 			return nil
@@ -114,6 +118,9 @@ func (r *execution) publishFenced(ctx context.Context, fence nodePublicationFenc
 		Stage:  []byte(`{"stage_id":"host_finalization","steps":[]}`),
 		Notify: terminalNotice(t, r.binding.RunID, r.binding.Attempt, ports.NoticeCompletion, "")}
 	effect := func(ctx context.Context) (ports.GitPublication, error) {
+		if err := verification.RequireCheckFiles(ctx, r.engine.Products, r.wt, t.Spec); err != nil {
+			return ports.GitPublication{}, err
+		}
 		var pub ports.GitPublication
 		var err error
 		if open.State == ports.EffectPrepared {
@@ -152,6 +159,9 @@ func (r *execution) publishFenced(ctx context.Context, fence nodePublicationFenc
 			return git.ObservePublicationLanding(ctx, c, receipt)
 		}
 		intent, start, revision, err := pushes.BeginPublicationPush(ctx, c, outcome, func(ctx context.Context, legacy ports.RunID) (ports.GitPublication, *ports.LandingPush, error) {
+			if err := verification.RequireCheckFiles(ctx, r.engine.Products, r.wt, t.Spec); err != nil {
+				return ports.GitPublication{}, nil, err
+			}
 			local, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
 			fresh := open.State == ports.EffectPrepared

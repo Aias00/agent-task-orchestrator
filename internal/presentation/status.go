@@ -43,7 +43,7 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 		"updated_at":  publicTime(&view.Task.Updated),
 		"progress":    p.Progress(explanation, meta),
 		"explanation": explanationLegacy(explanation, view.Task.Task),
-		"checks":      checkSummaries(view.Checks),
+		"checks":      checkSummaries(view.Checks, view.CheckFiles),
 		"review":      reviewSummary(view.Review),
 	}
 	if view.Execution.HostCheck != nil {
@@ -128,6 +128,13 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 	if view.Criteria != nil {
 		doc["criterion_evidence"] = p.VerificationRows(view.Criteria)
 		doc["verification_plan"] = p.VerificationPlan(view.Criteria)
+	}
+	checkFiles := view.CheckFiles
+	if view.Parent != nil {
+		checkFiles = view.Parent.Definition.Spec.CheckFiles
+	}
+	if checkFiles != nil {
+		doc["check_files"] = contract.CheckFilesView(checkFiles)
 	}
 	if view.Review != nil {
 		doc["review_receipt"] = reviewSummary(view.Review)
@@ -344,9 +351,13 @@ func explanationLegacy(e task.StatusExplanation, binding ports.TaskBinding) map[
 	}
 }
 
-func checkSummaries(checks []ports.CheckReceipt) []map[string]any {
+func checkSummaries(checks []ports.CheckReceipt, manifest *ports.FrozenCheckFiles) []map[string]any {
 	out := make([]map[string]any, 0, len(checks))
 	for _, c := range checks {
+		if manifest != nil && c.CheckFilesSHA256 != manifest.Digest {
+			out = append(out, map[string]any{"criterion_id": c.Criterion, "state": "pending"})
+			continue
+		}
 		row := map[string]any{
 			"criterion_id": c.Criterion,
 			"state":        c.State,
@@ -354,6 +365,9 @@ func checkSummaries(checks []ports.CheckReceipt) []map[string]any {
 		}
 		if c.Delegated != nil {
 			row["host_check_receipt_event_id"] = c.Delegated.ID
+		}
+		if c.CheckFilesSHA256 != "" {
+			row["check_files_sha256"] = c.CheckFilesSHA256
 		}
 		out = append(out, row)
 	}

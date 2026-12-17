@@ -12,6 +12,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/verification"
 )
 
 func (q *LocalQueries) goalCoverage(ctx context.Context, c ports.Caller, g goalGraph, ids []ports.TaskID) ([]ports.TaskGoalCriterion, error) {
@@ -265,6 +266,9 @@ func (q *LocalQueries) goalProduct(ctx context.Context, row ports.TaskRecord) po
 	wt := record.BoundWorktree(row.Summary.Task, *row.Worktree)
 	p, err := q.Git.Snapshot(call, wt)
 	if err != nil || !contract.ValidProduct(p.ID) {
+		return ""
+	}
+	if err := verification.RequireCheckFiles(call, q.Git, wt, row.Spec); err != nil {
 		return ""
 	}
 	return p.ID

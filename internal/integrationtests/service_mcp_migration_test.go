@@ -115,7 +115,9 @@ func TestServiceNestedRequestSchema(t *testing.T) {
 			}
 			spec[0].expects(t, "additionalProperties", "false")
 			p := spec[0].object(t, "properties")
-			p.keys(t, "schema_version", "repo", "base_ref", "worker_contract", "reviewer", "worktree", "guardrails")
+			p.keys(t, "schema_version", "repo", "base_ref", "worker_contract", "reviewer", "worktree", "guardrails", "check_files")
+			p.object(t, "check_files").expects(t, "maxItems", "64")
+			p.object(t, "check_files").expects(t, "uniqueItems", "true")
 			p.object(t, "schema_version").expects(t, "const", "1")
 			repoRule := p.object(t, "repo")
 			if pattern := decode[string](t, repoRule["pattern"]); !regexp.MustCompile(pattern).MatchString("demo") || regexp.MustCompile(pattern).MatchString("/tmp/repo") {
@@ -160,6 +162,9 @@ func TestServiceNestedRequestSchema(t *testing.T) {
 			child := parent.object(t, "children").object(t, "items").object(t, "properties")
 			for _, dag := range []serviceSchema{parent, child} {
 				dag.object(t, "worker_contract").object(t, "properties").object(t, "commit_on_completion").expects(t, "const", "false")
+				if !reflect.DeepEqual(dag["check_files"], p["check_files"]) {
+					t.Error("DAG check_files differs from the standalone schema")
+				}
 			}
 
 			reply := replyFrom(t, f.handler(), request(f.ctx, "GET", "/api/v1/openapi.json", "", ""))
@@ -172,6 +177,9 @@ func TestServiceNestedRequestSchema(t *testing.T) {
 				object(t, "requestBody").object(t, "content").object(t, "application/json").object(t, "schema").
 				object(t, "properties").object(t, "spec").values(t, "oneOf")[0].object(t, "properties")
 			restWorker := restSpec.object(t, "worker_contract")
+			if !reflect.DeepEqual(restSpec["check_files"], p["check_files"]) {
+				t.Error("REST check_files differs from MCP")
+			}
 			for _, contract := range []serviceSchema{worker, restWorker} {
 				contract.object(t, "properties").object(t, "quota_recovery").expects(t, "type", `"boolean"`)
 				contract.object(t, "properties").object(t, "verification_policy").expects(t, "enum", `["observe_v1","fingerprint_v1"]`)

@@ -72,6 +72,11 @@ func (s *Local) publicationEvidence(ctx context.Context, tx *sql.Tx, t taskRow, 
 	if !passed || attempt < 1 {
 		return "", record.Error(ports.ErrChecksRequired)
 	}
+	if t.Spec.CheckFiles != nil {
+		if e = s.requireCompletionChecks(ctx, tx, t, ports.RunBinding{Task: t.Summary.Task, RunID: verified, Attempt: attempt}, &p, true); e != nil {
+			return "", e
+		}
+	}
 	workerRun, workerAttempt := verified, attempt
 	recovery, e := readVerificationRecheck(ctx, tx, task, verified)
 	if e != nil {

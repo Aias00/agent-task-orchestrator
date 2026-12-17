@@ -54,15 +54,17 @@ func ParentValidationPreview(d ports.ParentDefinition) (ports.JSONDocument, erro
 	}
 	plan, mapped := parentEvidencePlan(d)
 	preview["evidence_plan"] = plan
+	addCheckFilesPreview(preview, d.Spec)
 	if mapped || d.Spec.Contract.ValidationScope != "" || hasFinalOnlyCriterion(d.Spec.Contract.Acceptance) ||
 		slices.ContainsFunc(d.Children, func(child ports.ChildDefinition) bool {
-			return child.Spec.Contract.ValidationScope != ""
+			return child.Spec.Contract.ValidationScope != "" || child.Spec.CheckFiles != nil
 		}) {
 		addValidationPreview(preview, d.Spec.Contract)
 		children := make([]object, 0, len(d.Children))
 		for _, child := range d.Children {
 			entry := object{"child_key": child.Name}
 			addValidationPreview(entry, child.Spec.Contract)
+			addCheckFilesPreview(entry, child.Spec)
 			children = append(children, entry)
 		}
 		preview["children"] = children
@@ -120,7 +122,7 @@ func (c Codec) NormalizeParent(ctx context.Context, request ports.SpecNormalizat
 		childRequired = append(childRequired, "execution_node_id")
 	}
 	bad := Error(invalidSpec, nil)
-	if !hasFields(raw, required, []string{"reviewer", "guardrails"}) {
+	if !hasFields(raw, required, []string{"reviewer", "guardrails", "check_files"}) {
 		return out, bad
 	}
 	if !versionOne(raw["schema_version"]) {
@@ -158,6 +160,9 @@ func (c Codec) NormalizeParent(ctx context.Context, request ports.SpecNormalizat
 	if guard, ok := raw["guardrails"]; ok {
 		parentRaw["guardrails"] = guard
 	}
+	if paths, ok := raw["check_files"]; ok {
+		parentRaw["check_files"] = paths
+	}
 	parent, err := c.normalizeTask(ctx, request, parentRaw)
 	if err != nil {
 		return ports.ParentDefinition{}, err
@@ -174,7 +179,7 @@ func (c Codec) NormalizeParent(ctx context.Context, request ports.SpecNormalizat
 	atSelectedNode := cluster && (*request.Source.Node == *out.Integration || *request.Source.Node == *out.FinalExecution)
 	for _, item := range children {
 		entry, _ := item.(object)
-		if !hasFields(entry, childRequired, []string{"reviewer", "deliverables", "consumes"}) {
+		if !hasFields(entry, childRequired, []string{"reviewer", "deliverables", "consumes", "check_files"}) {
 			return ports.ParentDefinition{}, bad
 		}
 		name, _ := entry["child_key"].(string)
@@ -185,6 +190,10 @@ func (c Codec) NormalizeParent(ctx context.Context, request ports.SpecNormalizat
 		seen[name] = true
 		slices.Sort(deps)
 		entryRaw := maps.Clone(parentRaw)
+		delete(entryRaw, "check_files")
+		if paths, ok := entry["check_files"]; ok {
+			entryRaw["check_files"] = paths
+		}
 		entryRaw["base_ref"] = string(parent.Base)
 		entryRaw["worker_contract"], entryRaw["reviewer"] = entry["worker_contract"], entry["reviewer"]
 		child, err := c.normalizeTask(ctx, request, entryRaw)

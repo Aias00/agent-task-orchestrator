@@ -26,6 +26,12 @@ func (s *Local) OpenCheckDispatch(ctx context.Context, r ports.CheckRequest) (ou
 			r.Worktree.Task.ID != r.Binding.Task.ID || branchName(t.Worktree.Ref) != branchName(r.Worktree.Ref) {
 			return record.Error(ports.ErrBindingChanged)
 		}
+		if r.CheckFilesSHA256 != t.Spec.CheckFilesDigest() {
+			return record.Error(ports.ErrBindingChanged)
+		}
+		if t.Spec.CheckFiles != nil && (r.Handoff != 0 || r.Binding.Task.Node != nil) {
+			return record.Error(ports.ErrUnsupportedCapability)
+		}
 		pending, e := dispatchPending(ctx, tx, r.Binding.Task.ID)
 		if e != nil {
 			return e
@@ -59,6 +65,7 @@ func (s *Local) OpenCheckDispatch(ctx context.Context, r ports.CheckRequest) (ou
 			return e
 		}
 		binding := checkBindingV1{Version: 1, Source: s.instance, Spec: t.Spec.Digest, Criteria: record.Digest([]byte(profile)),
+			CheckFiles: r.CheckFilesSHA256,
 			Generation: r.Binding.Task.Generation, ControlEpoch: r.Binding.Task.ControlEpoch, Node: r.Binding.Task.Node,
 			CWD: record.Digest([]byte(r.Worktree.Path)), Head: r.Worktree.Head}
 		if t.Reviewer != nil {
@@ -141,7 +148,7 @@ func (s *Local) CurrentChecks(ctx context.Context, task ports.TaskID, run *ports
 		if err != nil {
 			return err
 		}
-		return s.bindCheckSources(ctx, tx, out)
+		return s.bindTaskCheckSources(ctx, tx, task, out)
 	})
 	return
 }
@@ -154,7 +161,7 @@ func (s *Local) CheckHistory(ctx context.Context, task ports.TaskID) (out []port
 		if err != nil {
 			return err
 		}
-		return s.bindCheckSources(ctx, tx, out)
+		return s.bindTaskCheckSources(ctx, tx, task, out)
 	})
 	return
 }
@@ -190,6 +197,7 @@ type checkBindingV1 struct {
 	Source       ports.InstanceID   `json:"source_instance"`
 	Spec         ports.SHA256       `json:"spec_sha256"`
 	Criteria     ports.SHA256       `json:"criteria_sha256"`
+	CheckFiles   ports.SHA256       `json:"check_files_sha256,omitempty"`
 	CWD          ports.SHA256       `json:"cwd_sha256"`
 	Head         *ports.GitOID      `json:"head,omitempty"`
 	Generation   *ports.Generation  `json:"generation,omitempty"`
@@ -224,10 +232,10 @@ func matchesCheckInput(input *ports.InputSnapshot, expected ports.InputSnapshot)
 		sameCheckEvent(input.Ref, expected.Ref)
 }
 
-func (s *Local) validateCheckReceipts(t taskRow, set ports.CheckSet) ([]string, error) {
+func (s *Local) validateCheckReceipts(spec ports.FrozenSpec, set ports.CheckSet) ([]string, error) {
 	b := set.Binding
 	expected := make([]ports.Criterion, 0)
-	for _, c := range t.Spec.Contract.Acceptance {
+	for _, c := range spec.Contract.Acceptance {
 		if c.Kind == ports.CommandCriterion {
 			expected = append(expected, c)
 		}
@@ -247,28 +255,16 @@ func (s *Local) validateCheckReceipts(t taskRow, set ports.CheckSet) ([]string, 
 			return nil, record.Error(ports.ErrBindingChanged)
 		}
 		criterion := expected[i]
-		if c.Criterion != criterion.ID || len(c.Invocations) == 0 || len(c.Invocations) > len(criterion.Checks) {
+		if spec.CheckFiles != nil && c.Delegated != nil {
 			return nil, record.Error(ports.ErrInvalidEvidence)
 		}
-		for j, invocation := range c.Invocations {
-			if !slices.Equal(invocation.Argv, criterion.Checks[j]) || invocation.Passed && invocation.ExitCode != 0 ||
-				!invocation.Passed && j != len(c.Invocations)-1 {
-				return nil, record.Error(ports.ErrInvalidEvidence)
-			}
+		if !checkInvocationsMatch(c, criterion) {
+			return nil, record.Error(ports.ErrInvalidEvidence)
 		}
-		last := c.Invocations[len(c.Invocations)-1]
-		if last.Passed {
-			if c.State != "passed" || len(c.Invocations) != len(criterion.Checks) || c.Diagnostic != nil {
-				return nil, record.Error(ports.ErrInvalidEvidence)
-			}
-		} else {
-			if c.State != "failed" || c.Diagnostic == nil || c.Diagnostic.Code == "" ||
-				c.Diagnostic.CommandIndex != len(c.Invocations) || c.Diagnostic.ExitCode != last.ExitCode {
-				return nil, record.Error(ports.ErrInvalidEvidence)
-			}
+		if c.State == "failed" {
 			failed = append(failed, c.Criterion)
 		}
-		digest, err := contract.CheckReceiptDigest(b.TaskID, c.Criterion, c.State, c.Invocations)
+		digest, err := contract.CheckEvidenceDigest(spec, b, c)
 		if err != nil || string(digest) != c.Proof.ReceiptID {
 			return nil, record.Error(ports.ErrInvalidEvidence)
 		}
@@ -278,6 +274,25 @@ func (s *Local) validateCheckReceipts(t taskRow, set ports.CheckSet) ([]string, 
 		return nil, record.Error(ports.ErrInvalidEvidence)
 	}
 	return failed, nil
+}
+
+func checkInvocationsMatch(c ports.CheckReceipt, criterion ports.Criterion) bool {
+	if criterion.Kind != ports.CommandCriterion || c.Criterion != criterion.ID ||
+		len(c.Invocations) == 0 || len(c.Invocations) > len(criterion.Checks) {
+		return false
+	}
+	for j, invocation := range c.Invocations {
+		if !slices.Equal(invocation.Argv, criterion.Checks[j]) || invocation.Passed && invocation.ExitCode != 0 ||
+			!invocation.Passed && j != len(c.Invocations)-1 {
+			return false
+		}
+	}
+	last := c.Invocations[len(c.Invocations)-1]
+	if last.Passed {
+		return c.State == "passed" && len(c.Invocations) == len(criterion.Checks) && c.Diagnostic == nil
+	}
+	return c.State == "failed" && c.Diagnostic != nil && c.Diagnostic.Code != "" &&
+		c.Diagnostic.CommandIndex == len(c.Invocations) && c.Diagnostic.ExitCode == last.ExitCode
 }
 
 func (s *Local) SaveChecks(ctx context.Context, set ports.CheckSet) error {
@@ -315,14 +330,28 @@ func (s *Local) SaveChecks(ctx context.Context, set ports.CheckSet) error {
 			return record.Error(ports.ErrBindingChanged)
 		}
 		if d.Binding != nil && (d.Binding.Version != 1 || d.Binding.Source != s.instance || d.Binding.Spec != t.Spec.Digest ||
+			d.Binding.CheckFiles != t.Spec.CheckFilesDigest() ||
 			!record.Equal(d.Binding.Generation, run.Task.Generation) || !record.Equal(d.Binding.ControlEpoch, run.Task.ControlEpoch) ||
 			!record.Equal(d.Binding.Node, run.Task.Node)) {
 			return record.Error(ports.ErrBindingChanged)
 		}
+		if set.CheckFilesSHA256 != t.Spec.CheckFilesDigest() || t.Spec.CheckFiles != nil &&
+			(d.Binding == nil || set.DelegatedCandidate != nil || run.Task.Node != nil) {
+			return record.Error(ports.ErrInvalidEvidence)
+		}
+		if t.Spec.CheckFiles != nil {
+			claimed, err := checkExecutionRegistration(ctx, tx, b.TaskID, *b.RunID, set.Dispatch.ID, nil)
+			if err != nil {
+				return err
+			}
+			if claimed == 0 {
+				return record.Error(ports.ErrInvalidEvidence)
+			}
+		}
 		if e := s.validateAutomaticHostCheckReceipts(ctx, tx, t, set); e != nil {
 			return e
 		}
-		failed, e := s.validateCheckReceipts(t, set)
+		failed, e := s.validateCheckReceipts(t.Spec, set)
 		if e != nil {
 			return e
 		}
@@ -355,6 +384,24 @@ func (s *Local) SaveChecks(ctx context.Context, set ports.CheckSet) error {
 					r.Excerpt != row.Excerpt || query != prior || !record.Equal(r.Proof.Binding.ProductID, row.Proof.Binding.ProductID) ||
 					!record.Equal(r.Proof.Binding.Base, row.Proof.Binding.Base) {
 					return record.Error(ports.ErrRequestConflict)
+				}
+			}
+			if t.Spec.CheckFiles != nil {
+				var finished ports.EventID
+				e := tx.QueryRowContext(ctx, `SELECT id FROM events WHERE task_id=? AND run_id=? AND kind='checks_finished'
+					AND json_extract(detail_json,'$.dispatch_id')=? ORDER BY id DESC LIMIT 1`, b.TaskID, b.RunID, set.Dispatch.ID).Scan(&finished)
+				if errors.Is(e, sql.ErrNoRows) {
+					return record.Error(ports.ErrInvalidEvidence)
+				}
+				if e != nil {
+					return e
+				}
+				batch, err := s.readProtectedCheckBatch(ctx, tx, t.Spec, b.TaskID, *b.RunID, finished)
+				if err != nil {
+					return err
+				}
+				if batch == nil {
+					return record.Error(ports.ErrInvalidEvidence)
 				}
 			}
 			return nil
@@ -396,6 +443,7 @@ func (s *Local) SaveChecks(ctx context.Context, set ports.CheckSet) error {
 // requireCompletionChecks proves the independently executed command
 // criteria from the last attempt of this run.
 func (s *Local) requireCompletionChecks(ctx context.Context, tx *sql.Tx, t taskRow, b ports.RunBinding, p *ports.Product, bound bool) error {
+	bound = bound || t.Spec.CheckFiles != nil
 	command := map[string]bool{}
 	for _, c := range t.Spec.Contract.Acceptance {
 		if c.Kind == ports.CommandCriterion {
@@ -405,22 +453,38 @@ func (s *Local) requireCompletionChecks(ctx context.Context, tx *sql.Tx, t taskR
 	if len(command) == 0 && !bound {
 		return nil
 	}
-	var passed bool
-	var attempt ports.Attempt
-	e := tx.QueryRowContext(ctx, `SELECT json_extract(detail_json,'$.passed'),json_extract(detail_json,'$.attempt') FROM events
-		WHERE task_id=? AND run_id=? AND kind='checks_finished' ORDER BY id DESC LIMIT 1`, b.Task.ID, b.RunID).Scan(&passed, &attempt)
+	var passed *bool
+	var attempt *ports.Attempt
+	var event ports.EventID
+	e := tx.QueryRowContext(ctx, `SELECT json_extract(detail_json,'$.passed'),json_extract(detail_json,'$.attempt'),id FROM events
+		WHERE task_id=? AND run_id=? AND kind='checks_finished' ORDER BY id DESC LIMIT 1`, b.Task.ID, b.RunID).Scan(&passed, &attempt, &event)
 	if errors.Is(e, sql.ErrNoRows) {
 		return record.Error(ports.ErrChecksRequired)
 	}
 	if e != nil {
 		return e
 	}
-	if !passed || attempt < 1 || (b.Attempt > 0 && b.Attempt != attempt) {
-		return record.Error(ports.ErrChecksRequired)
-	}
-	checks, e := s.checkRows(ctx, tx, "SELECT "+checkFields+",0 FROM checks c WHERE c.task_id=? AND c.run_id=? AND c.attempt=? ORDER BY c.id", b.Task.ID, b.RunID, attempt)
-	if e != nil {
-		return e
+	var checks []ports.CheckReceipt
+	if t.Spec.CheckFiles != nil {
+		batch, err := s.readProtectedCheckBatch(ctx, tx, t.Spec, b.Task.ID, b.RunID, event)
+		if err != nil {
+			return err
+		}
+		if batch == nil || p == nil {
+			return record.Error(ports.ErrInvalidEvidence)
+		}
+		if !batch.result.Passed || b.Attempt > 0 && batch.attempt != b.Attempt {
+			return record.Error(ports.ErrChecksRequired)
+		}
+		checks = batch.receipts
+	} else {
+		if passed == nil || !*passed || attempt == nil || *attempt < 1 || b.Attempt > 0 && b.Attempt != *attempt {
+			return record.Error(ports.ErrChecksRequired)
+		}
+		checks, e = s.checkRows(ctx, tx, "SELECT "+checkFields+",0 FROM checks c WHERE c.task_id=? AND c.run_id=? AND c.attempt=? ORDER BY c.id", b.Task.ID, b.RunID, *attempt)
+		if e != nil {
+			return e
+		}
 	}
 	if len(checks) != len(command) {
 		return record.Error(ports.ErrChecksRequired)
@@ -434,6 +498,10 @@ func (s *Local) requireCompletionChecks(ctx context.Context, tx *sql.Tx, t taskR
 			return record.Error(ports.ErrChecksRequired)
 		}
 		delete(command, c.Criterion)
+		if t.Spec.CheckFiles != nil && (c.CheckFilesSHA256 != t.Spec.CheckFilesDigest() ||
+			!record.Equal(proof.Generation, b.Task.Generation)) {
+			return record.Error(ports.ErrInvalidEvidence)
+		}
 		ids = append(ids, c.Proof.ReceiptID)
 	}
 	if bound {

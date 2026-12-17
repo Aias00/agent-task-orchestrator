@@ -148,10 +148,11 @@ type RunMeasurement[T int64 | float64] struct {
 }
 
 type RunCompareCheck struct {
-	RecordedAt  *float64
-	CriterionID string
-	State       string
-	Receipt     ProofRef
+	RecordedAt       *float64
+	CriterionID      string
+	State            string
+	Receipt          ProofRef
+	CheckFilesSHA256 SHA256
 }
 
 type RunCompareCriterion struct {
@@ -334,10 +335,11 @@ type CheckReceipt struct {
 	Diagnostic  *CheckDiagnostic
 	// Preserve legacy diagnostic bytes, including missing fields. Typed
 	// projection must not manufacture successful invocations for old rows.
-	RawDiagnostic JSONDocument
-	Excerpt       string
-	Superseded    bool
-	Delegated     *EventRef `json:",omitempty"`
+	RawDiagnostic    JSONDocument
+	Excerpt          string
+	Superseded       bool
+	Delegated        *EventRef `json:",omitempty"`
+	CheckFilesSHA256 SHA256    `json:"check_files_sha256,omitempty"`
 }
 
 type CheckSet struct {
@@ -349,17 +351,19 @@ type CheckSet struct {
 	Failure            *ErrorCode // Batch failure independent of individual command results.
 	ExpectedInputs     InputSnapshot
 	DelegatedCandidate *HostCheckCandidate
+	CheckFilesSHA256   SHA256
 }
 
 type CheckRequest struct {
-	Binding  RunBinding
-	Worktree Worktree
-	Criteria []Criterion
-	Snapshot *ProductID
-	Inputs   InputSnapshot
-	Hooks    ExecHooks
-	Dispatch *EventRef // The caller owns persistence when it opened the dispatch.
-	Handoff  EventID   // Optional receipt from an applicable host-check continuation.
+	Binding          RunBinding
+	Worktree         Worktree
+	Criteria         []Criterion
+	Snapshot         *ProductID
+	Inputs           InputSnapshot
+	Hooks            ExecHooks
+	Dispatch         *EventRef // The caller owns persistence when it opened the dispatch.
+	Handoff          EventID   // Optional receipt from an applicable host-check continuation.
+	CheckFilesSHA256 SHA256
 }
 
 type HostChecks interface {

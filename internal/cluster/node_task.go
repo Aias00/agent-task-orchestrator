@@ -98,6 +98,9 @@ func (n *Node) Validate(ctx context.Context, binding ports.NodeBinding, source p
 	if err != nil {
 		return out, err
 	}
+	if p.CheckFiles != nil {
+		return out, contract.ErrorDetail(ports.ErrUnsupportedCapability, nil, "check_files requires local execution without delegated checks.")
+	}
 	if n.ValidatePlacement != nil {
 		if err = n.ValidatePlacement(ctx, p, false); err != nil {
 			return out, err

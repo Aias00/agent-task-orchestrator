@@ -13,18 +13,19 @@ import (
 // historical check can omit newer fields. Those omissions remain visible in
 // its ProofRef and never provide authorization to reuse a check.
 type CriterionFacts struct {
-	TaskID         ports.TaskID
-	RunID          *ports.RunID
-	Attempt        *ports.Attempt
-	ProductID      *ports.ProductID
-	Base           ports.GitOID
-	Inputs         *ports.InputSnapshot
-	Generation     *ports.Generation
-	Checks         []ports.CheckReceipt // Oldest to newest, selected for the requested task/run.
-	Acceptance     *ports.ProofRef
-	AcceptedIDs    []string
-	Accepted       bool
-	LegacyAdvisory bool
+	TaskID           ports.TaskID
+	RunID            *ports.RunID
+	Attempt          *ports.Attempt
+	ProductID        *ports.ProductID
+	Base             ports.GitOID
+	Inputs           *ports.InputSnapshot
+	Generation       *ports.Generation
+	Checks           []ports.CheckReceipt // Oldest to newest, selected for the requested task/run.
+	CheckFilesSHA256 ports.SHA256
+	Acceptance       *ports.ProofRef
+	AcceptedIDs      []string
+	Accepted         bool
+	LegacyAdvisory   bool
 }
 
 func CriterionEvidence(criteria []ports.Criterion, f CriterionFacts) []ports.CriterionEvidence {
@@ -67,6 +68,8 @@ func checkApplicability(check ports.CheckReceipt, f CriterionFacts) string {
 	switch {
 	case p.Source != ports.ProofHostCheck || b.TaskID != f.TaskID:
 		return "binding_mismatch"
+	case f.CheckFilesSHA256 != "" && (check.CheckFilesSHA256 != f.CheckFilesSHA256 || check.Delegated != nil || p.Event == nil):
+		return "check_files_binding_mismatch"
 	case check.Superseded || !equalPtr(b.RunID, f.RunID) ||
 		b.Attempt != nil && f.Attempt != nil && *b.Attempt < *f.Attempt:
 		return "superseded_check"

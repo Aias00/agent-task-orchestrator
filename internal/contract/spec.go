@@ -200,10 +200,14 @@ func (c Codec) normalizeTask(ctx context.Context, request ports.SpecNormalizatio
 	if !versionOne(raw["schema_version"]) {
 		return blank, Error(ports.ErrUnsupportedVersion, nil)
 	}
-	if !hasFields(raw, taskRequired, []string{"reviewer", "worktree", "guardrails"}) {
+	if !hasFields(raw, taskRequired, []string{"reviewer", "worktree", "guardrails", "check_files"}) {
 		return blank, Error(invalidSpec, nil)
 	}
 	source := request.Source
+	declared, protect := raw["check_files"]
+	if protect && source.Node != nil {
+		return blank, ErrorDetail(ports.ErrUnsupportedCapability, nil, "check_files requires local execution without delegated checks.")
+	}
 	repo := request.Repository
 	specRepo, ok := boundedText(raw["repo"], 4096)
 	if !ok {
@@ -259,7 +263,7 @@ func (c Codec) normalizeTask(ctx context.Context, request ports.SpecNormalizatio
 	if gitErr != nil || !ValidOID(tree) {
 		return blank, Error(invalidSpec, nil)
 	}
-	return freezeTask(raw, bound, base, tree, false, request.Historical, func(path string) (ports.SHA256, error) {
+	spec, err := freezeTask(raw, bound, base, tree, false, request.Historical, func(path string) (ports.SHA256, error) {
 		oid, err := c.git(ctx, bound.Root, 4096, "rev-parse", "--verify", "--end-of-options", string(base)+":"+path)
 		if err != nil || !ValidOID(ports.GitOID(strings.TrimSpace(string(oid)))) {
 			return "", Error(invalidSpec, nil)
@@ -270,6 +274,23 @@ func (c Codec) normalizeTask(ctx context.Context, request ports.SpecNormalizatio
 		}
 		return SHA256(data), nil
 	})
+	if err != nil || !protect {
+		return spec, err
+	}
+	manifest, err := c.freezeCheckFiles(ctx, spec, declared)
+	if err != nil {
+		return blank, err
+	}
+	doc, err := parseObject(spec.Document, ports.ErrStateCorrupt)
+	if err != nil {
+		return blank, err
+	}
+	doc["frozen_check_files"] = manifest
+	spec.Document, err = Encode(doc)
+	if err != nil || len(spec.Document) > MaxSpecBytes {
+		return blank, Error(invalidSpec, nil)
+	}
+	return ReadFrozenTask(spec.Document, SHA256(spec.Document), bound, tree)
 }
 
 // ResolveNodeSource pins a literal selector before normalization. The resolver
@@ -528,6 +549,14 @@ func freezeTask(raw object, repo ports.Repository, base, tree ports.GitOID, stor
 		}
 		guard, doc["guardrails"] = g, gd
 	}
+	var checkFiles *ports.FrozenCheckFiles
+	if manifest, present := raw["frozen_check_files"]; stored && present {
+		checkFiles, err = readCheckFiles(manifest)
+		if err != nil {
+			return blank, err
+		}
+		doc["frozen_check_files"] = manifest
+	}
 	canonical, err := Encode(doc)
 	limit := MaxSpecBytes
 	if stored {
@@ -543,7 +572,7 @@ func freezeTask(raw object, repo ports.Repository, base, tree ports.GitOID, stor
 		})
 	}
 	return ports.FrozenSpec{Document: canonical, Digest: SHA256(canonical), Repo: repo, Base: base,
-		BaseTree: tree, Contract: worker, Reviewer: reviewer, Guardrails: guard, SharedEnvironmentLinks: links, Legacy: legacy}, nil
+		BaseTree: tree, Contract: worker, Reviewer: reviewer, Guardrails: guard, CheckFiles: checkFiles, SharedEnvironmentLinks: links, Legacy: legacy}, nil
 }
 
 // ReadFrozenTask validates a stored spec against its authoritative digest.
@@ -558,7 +587,7 @@ func ReadFrozenTask(data ports.JSONDocument, expected ports.SHA256, repo ports.R
 	if !ok || version != 1 {
 		return ports.FrozenSpec{}, Error(ports.ErrUnsupportedVersion, nil)
 	}
-	if !hasFields(raw, []string{"schema_version", "repo", "repo_key", "base_ref", "worker_contract", "reviewer", "worktree"}, []string{"guardrails"}) {
+	if !hasFields(raw, []string{"schema_version", "repo", "repo_key", "base_ref", "worker_contract", "reviewer", "worktree"}, []string{"guardrails", "frozen_check_files"}) {
 		return ports.FrozenSpec{}, bad
 	}
 	root, rootOK := raw["repo"].(string)
@@ -625,6 +654,7 @@ func ValidationPreview(spec ports.FrozenSpec, request ports.SpecNormalization) (
 		"timeout_seconds":      spec.Contract.LegacyTimeoutSeconds,
 		"timeout_source":       workerSource,
 		"commit_on_completion": spec.Contract.CommitOnCompletion, "push_on_completion": spec.PushEnabled()}
+	addCheckFilesPreview(preview, spec)
 	if from := request.Source.RetryFrom; from != nil {
 		retry := object{"task_id": from.Task, "run_id": from.Run}
 		if from.Commit != "" {

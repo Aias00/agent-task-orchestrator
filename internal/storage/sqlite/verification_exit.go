@@ -93,7 +93,8 @@ func (s *Local) verificationChild(ctx context.Context, tx *sql.Tx, r ports.RunRe
 
 func (s *Local) SettleVerificationExit(ctx context.Context, exit ports.VerificationExit) error {
 	b := exit.Run
-	if exit.Reason != ports.ErrStopped && exit.Reason != "CHECKS_FAILED" && exit.Reason != "REVIEW_EXECUTION_ERROR" {
+	integrityExit := exit.Reason == ports.ErrGuardrailViolation || exit.Reason == ports.ErrProductChanged
+	if !integrityExit && exit.Reason != ports.ErrStopped && exit.Reason != "CHECKS_FAILED" && exit.Reason != "REVIEW_EXECUTION_ERROR" {
 		return record.Error(ports.ErrInvalidEvidence)
 	}
 	if exit.Dispatch.SourceInstance != s.instance || exit.Dispatch.TaskID != b.Task.ID || !record.Equal(exit.Dispatch.RunID, &b.RunID) {
@@ -147,7 +148,8 @@ func (s *Local) SettleVerificationExit(ctx context.Context, exit ports.Verificat
 		d, err := record.Decode[checkDispatch](raw)
 		if err != nil || !open || ref.ID != exit.Dispatch.ID || d.Attempt != b.Attempt || d.Owner == "" ||
 			d.Owner != b.Owner || !record.Equal(d.Epoch, b.OwnerEpoch) || (d.Source != "checks" && d.Source != "reviewer") ||
-			(exit.Reason == "CHECKS_FAILED" && d.Source != "checks") || (exit.Reason == "REVIEW_EXECUTION_ERROR" && d.Source != "reviewer") {
+			((exit.Reason == "CHECKS_FAILED" || integrityExit) && d.Source != "checks") || (exit.Reason == "REVIEW_EXECUTION_ERROR" && d.Source != "reviewer") ||
+			integrityExit && (t.Spec.CheckFiles == nil || d.Binding == nil || d.Binding.Spec != t.Spec.Digest || d.Binding.CheckFiles != t.Spec.CheckFilesDigest()) {
 			return record.Error(ports.ErrBindingChanged)
 		}
 		var acpPending bool

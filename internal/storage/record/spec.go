@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
@@ -20,10 +21,11 @@ func (a agentWire) agent() ports.AgentSelection {
 
 func Frozen(codec ports.ContractCodec, repo ports.Repository, base ports.GitOID, digest ports.SHA256, raw json.RawMessage) (ports.FrozenSpec, error) {
 	var w struct {
-		Base     ports.GitOID `json:"base_ref"`
-		BaseTree ports.GitOID `json:"base_tree"`
-		Version  int          `json:"schema_version"`
-		Worker   struct {
+		Base       ports.GitOID    `json:"base_ref"`
+		BaseTree   ports.GitOID    `json:"base_tree"`
+		Version    int             `json:"schema_version"`
+		CheckFiles json.RawMessage `json:"frozen_check_files"`
+		Worker     struct {
 			Objective          string
 			Scope              string
 			Authorization      string
@@ -55,6 +57,27 @@ func Frozen(codec ports.ContractCodec, repo ports.Repository, base ports.GitOID,
 	out := ports.FrozenSpec{Document: raw, Repo: repo, Base: base, Digest: digest}
 	if e := json.Unmarshal(raw, &w); e != nil {
 		return out, Error(ports.ErrStateCorrupt)
+	}
+	// Older rows may identify the serialized bytes or their canonical JSON.
+	// Check the stored document before choosing a decoder based on its fields.
+	canonical, err := contract.CanonicalJSON(raw)
+	if err != nil || digest != "" && (w.Version == 1 || contract.ValidSHA(digest)) &&
+		contract.SHA256(canonical) != digest && contract.SHA256(raw) != digest {
+		return out, Error(ports.ErrStateCorrupt)
+	}
+	if w.CheckFiles != nil {
+		// The containing parent document supplies the digest for embedded specs.
+		if digest == "" && codec == nil {
+			digest = contract.SHA256(canonical)
+		}
+		frozen, err := contract.ReadFrozenTask(raw, digest, repo, w.BaseTree)
+		if err != nil {
+			return out, err
+		}
+		if base != "" && frozen.Base != base {
+			return out, Error(ports.ErrBindingChanged)
+		}
+		return frozen, nil
 	}
 	if w.Base != "" {
 		if base != "" && base != w.Base {

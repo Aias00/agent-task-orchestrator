@@ -172,7 +172,16 @@ func (s *Local) readRunCompareSide(ctx context.Context, tx *sql.Tx, taskID ports
 			return side, err
 		}
 	}
-	if side.Checks, err = s.readRunCompareChecks(ctx, tx, taskID, run, facts.Attempt); err != nil {
+	t, err := s.task(ctx, tx, taskID)
+	if err != nil {
+		return side, err
+	}
+	facts.CheckFilesSHA256 = t.Spec.CheckFilesDigest()
+	if t.Spec.CheckFiles != nil {
+		if err := s.readProtectedRunCompareChecks(ctx, tx, taskID, &side, facts.Attempt, t.Spec); err != nil {
+			return side, err
+		}
+	} else if side.Checks, err = s.readRunCompareChecks(ctx, tx, taskID, run, facts.Attempt); err != nil {
 		return side, err
 	}
 	completed := phase == ports.RunSettled && (side.State == "completed" || side.State == "passed")
@@ -188,6 +197,37 @@ func (s *Local) readRunCompareSide(ctx context.Context, tx *sql.Tx, taskID ports
 	}
 	err = s.readRunCompareCriteria(ctx, tx, &side, facts)
 	return side, err
+}
+
+func (s *Local) readProtectedRunCompareChecks(ctx context.Context, tx *sql.Tx, task ports.TaskID, side *ports.RunCompareSide, attempt *ports.Attempt, spec ports.FrozenSpec) error {
+	side.Checks = []ports.RunCompareCheck{}
+	if side.ChecksEventID == nil {
+		return nil
+	}
+	batch, err := s.readProtectedCheckBatch(ctx, tx, spec, task, side.RunID, *side.ChecksEventID)
+	if err != nil {
+		return err
+	}
+	if batch == nil || !record.Equal(&batch.attempt, attempt) {
+		side.ChecksEventID, side.ChecksPassed, side.ChecksFailure = nil, nil, nil
+		return nil
+	}
+	side.ChecksPassed, side.ChecksFailure = &batch.result.Passed, batch.result.Failure
+	if batch.result.Failure != nil {
+		return nil
+	}
+	times, err := readRows(ctx, tx, func(row scanner) (at *float64, err error) {
+		err = row.Scan(&at)
+		return
+	}, `SELECT created_at FROM checks WHERE task_id=? AND run_id=? AND attempt=? ORDER BY id`, task, side.RunID, batch.attempt)
+	if err != nil {
+		return err
+	}
+	for i, check := range batch.receipts {
+		side.Checks = append(side.Checks, ports.RunCompareCheck{RecordedAt: times[i], CriterionID: check.Criterion,
+			State: check.State, Receipt: check.Proof, CheckFilesSHA256: check.CheckFilesSHA256})
+	}
+	return nil
 }
 
 func (s *Local) readRunCompareChecks(ctx context.Context, tx *sql.Tx, task ports.TaskID, run ports.RunID, attempt *ports.Attempt) ([]ports.RunCompareCheck, error) {
@@ -211,7 +251,8 @@ func (s *Local) readRunCompareChecks(ctx context.Context, tx *sql.Tx, task ports
 	}
 	out := make([]ports.RunCompareCheck, 0, len(checks))
 	for i, check := range checks {
-		out = append(out, ports.RunCompareCheck{RecordedAt: times[i], CriterionID: check.Criterion, State: check.State, Receipt: check.Proof})
+		out = append(out, ports.RunCompareCheck{RecordedAt: times[i], CriterionID: check.Criterion, State: check.State,
+			Receipt: check.Proof})
 	}
 	return out, nil
 }
@@ -242,7 +283,7 @@ func (s *Local) readRunCompareCriteria(ctx context.Context, tx *sql.Tx, side *po
 			}
 			continue
 		}
-		facts.Checks = []ports.CheckReceipt{{Criterion: id, State: check.State, Proof: proof}}
+		facts.Checks = []ports.CheckReceipt{{Criterion: id, State: check.State, Proof: proof, CheckFilesSHA256: check.CheckFilesSHA256}}
 		byID[id] = evaluateRunCompareCriterion(id, ports.CommandCriterion, facts)
 	}
 	accepted, err := s.readRunCompareAcceptances(ctx, tx, facts.TaskID, side)

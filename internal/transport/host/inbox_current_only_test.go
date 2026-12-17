@@ -48,9 +48,10 @@ func TestLocalQueriesInboxCurrentOnlySuppressesClosedMemberStates(t *testing.T) 
 	finalID := ports.TaskID("task-00000000000000000000000000000103")
 	runID := ports.RunID("run-00000000000000000000000000000101")
 	repo := ports.Repository{Alias: "demo", Key: "repo-demo", Root: t.TempDir()}
+	document := json.RawMessage(`{"goal":"demo"}`)
 	spec := ports.FrozenSpec{
-		Document: json.RawMessage(`{"goal":"demo"}`),
-		Digest:   ports.SHA256("1111111111111111111111111111111111111111111111111111111111111111"),
+		Document: document,
+		Digest:   contract.SHA256(document),
 		Base:     ports.GitOID("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
 	}
 	memberBinding := ports.TaskBinding{ID: memberID, Kind: ports.ChildTask, ChildName: "step", ParentID: &parentID, Repository: repo}

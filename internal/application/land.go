@@ -6,6 +6,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	atoruntime "github.com/Aias00/agent-task-orchestrator/internal/runtime"
+	"github.com/Aias00/agent-task-orchestrator/internal/verification"
 )
 
 func (a *ParentCommands) Land(context.Context, ports.Caller, ports.LandRequest) (ports.ControlReceipt, error) {
@@ -65,6 +66,12 @@ func (a *Local) LandStandalone(ctx context.Context, t ports.TaskRecord, q ports.
 		if row.Revision != t.Revision || !sameTask(row.Summary.Task, t.Summary.Task) || row.Product == nil || row.Product.ID != t.Product.ID {
 			return api(ports.ErrBindingChanged)
 		}
+		if row.Spec.CheckFiles != nil && row.WorktreeState == "present" {
+			if row.Worktree == nil {
+				return api(ports.ErrBindingChanged)
+			}
+			return verification.RequireCheckFiles(ctx, a.Products, atoruntime.Worktree(*row.Worktree), row.Spec)
+		}
 		return nil
 	}
 	if err := check(ctx); err != nil {
@@ -84,7 +91,10 @@ func (a *Local) LandStandalone(ctx context.Context, t ports.TaskRecord, q ports.
 	if run.Binding.Task.ID != id || run.State != ports.RunSettled || run.Child != nil || run.Outcome == nil {
 		return empty, api(ports.ErrChecksRequired)
 	}
-	if override {
+	if !override && (*run.Outcome != "completed" || run.Reason != nil || (*active != t.Product.Run.RunID && (t.HostGit == nil || t.HostGit.Candidate.Run.RunID != *active))) {
+		return empty, api(ports.ErrChecksRequired)
+	}
+	if override || t.Spec.CheckFiles != nil {
 		reader, ok := a.Rows.(interface {
 			RequireLandingChecks(context.Context, ports.TaskRecord) error
 		})
@@ -94,8 +104,6 @@ func (a *Local) LandStandalone(ctx context.Context, t ports.TaskRecord, q ports.
 		if err := reader.RequireLandingChecks(ctx, t); err != nil {
 			return empty, err
 		}
-	} else if *run.Outcome != "completed" || run.Reason != nil || (*active != t.Product.Run.RunID && (t.HostGit == nil || t.HostGit.Candidate.Run.RunID != *active)) {
-		return empty, api(ports.ErrChecksRequired)
 	}
 	guard, ok := a.Rows.(interface {
 		LockLandingInputs(context.Context, ports.TaskRecord, *ports.InputSnapshot) (ports.FileLease, error)

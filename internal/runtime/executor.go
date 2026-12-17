@@ -139,6 +139,10 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 		cancel()
 		return invalid(ports.ErrBindingChanged)
 	}
+	if t.Spec.CheckFiles != nil && (p.Task.Node != nil || t.Summary.Task.Node != nil) {
+		cancel()
+		return contract.ErrorDetail(ports.ErrUnsupportedCapability, &p.Task.ID, "check_files requires local execution without delegated checks.")
+	}
 	if record.Preparation != nil && (record.Preparation.ChecksOnly != p.ChecksOnly || record.Preparation.VerificationOnly != p.VerificationOnly) {
 		cancel()
 		return invalid(ports.ErrBindingChanged)
@@ -249,7 +253,7 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 		guidance = format.detail
 	}
 	var api *ports.APIError
-	if errors.As(err, &api) && api.Code == ports.ErrLandingRepairBlocked {
+	if errors.As(err, &api) && (api.Code == ports.ErrLandingRepairBlocked || t.Spec.CheckFiles != nil && api.Code == ports.ErrGuardrailViolation) {
 		guidance = api.Message
 	}
 	return x.block(ctx, codeOf(err, ports.ErrInternal), guidance)

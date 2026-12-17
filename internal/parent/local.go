@@ -13,6 +13,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/verification"
 )
 
 type ChildStore interface {
@@ -426,6 +427,9 @@ func (b LocalBackend) requirePass(ctx context.Context, ex ports.ChildExecution, 
 		}
 	}
 	wt := childWorktree(ex, t)
+	if err := verification.RequireCheckFiles(ctx, b.Git, wt, t.Spec); err != nil {
+		return err
+	}
 	current, err := b.Git.Snapshot(ctx, wt)
 	if err != nil {
 		return err
@@ -464,6 +468,12 @@ func (b LocalBackend) requirePass(ctx context.Context, ex ports.ChildExecution, 
 			run.Binding.Attempt > 0 && !record.Equal(bind.Attempt, &run.Binding.Attempt) ||
 			bind.ProductID != nil && *bind.ProductID != p.ID || bind.Base != nil && *bind.Base != p.Base ||
 			bind.Generation != nil && *bind.Generation != ex.Child.Generation {
+			return bad
+		}
+		if t.Spec.CheckFiles != nil && (check.CheckFilesSHA256 != t.Spec.CheckFilesDigest() || check.Delegated != nil ||
+			proof.Event == nil || bind.ProductID == nil || bind.Base == nil || !record.Equal(bind.Generation, &ex.Child.Generation) ||
+			bind.Input == nil || p.InputRevision == nil || p.InputSHA256 == nil ||
+			bind.Input.Revision != *p.InputRevision || bind.Input.Digest != *p.InputSHA256) {
 			return bad
 		}
 		delete(criteria, check.Criterion)
@@ -651,6 +661,12 @@ func (b LocalBackend) ExportChild(ctx context.Context, ex ports.ChildExecution) 
 	}
 	if p.Commit == nil || p.Tree == nil {
 		return a, contract.Error(ports.ErrInvalidEvidence, &ex.Child.Task.ID)
+	}
+	if err = verification.RequireCheckFiles(ctx, b.Git, wt, t.Spec); err != nil {
+		return a, err
+	}
+	if err = gitops.VerifyCheckTree(ctx, wt.Task.Repository, *p.Tree, t.Spec.CheckFiles); err != nil {
+		return a, err
 	}
 	return ports.DependencyProduct{ChildName: ex.Child.Task.ChildName, TaskID: ex.Child.Task.ID, Generation: ex.Child.Generation, RunID: p.Run.RunID,
 		ProductID: p.ID, Commit: *p.Commit, Tree: *p.Tree}, nil

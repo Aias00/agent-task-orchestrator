@@ -13,6 +13,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/verification"
 )
 
 func (q *LocalQueries) Diff(ctx context.Context, c ports.Caller, req ports.DiffRequest) (ports.DiffView, error) {
@@ -67,6 +68,9 @@ func (q *LocalQueries) requirementProduct(ctx context.Context, row ports.TaskRec
 	defer cancel()
 	wt, err := q.Git.Verify(call, record.BoundWorktree(member, *row.Worktree))
 	if err != nil || wt.Head == nil {
+		return nil
+	}
+	if err := verification.RequireCheckFiles(call, q.Git, wt, row.Spec); err != nil {
 		return nil
 	}
 	current, err := q.Git.Snapshot(call, wt)

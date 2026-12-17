@@ -16,6 +16,9 @@ func CheckHandoffActor(actor ports.HostCheckActor, step ports.HostCheckRequireme
 }
 
 func ValidateHostCheckPlan(p ports.HostCheckPlan, spec ports.FrozenSpec) error {
+	if spec.CheckFiles != nil {
+		return contract.ErrorDetail(ports.ErrUnsupportedCapability, nil, "check_files requires local execution without delegated checks.")
+	}
 	invalid := contract.Error(ports.ErrInvalidEvidence, nil)
 	if p.Version != ports.HostCheckHandoffVersion || !contract.ValidRequestKey(string(p.Key)) ||
 		p.Dispatch.ID <= 0 || p.Attempt < 1 || p.InputRevision < 0 || !contract.ValidSHA(p.InputSHA) ||

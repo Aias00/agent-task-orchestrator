@@ -142,7 +142,7 @@ func (r *Repository) RepairLanding(ctx context.Context, wt ports.Worktree, prior
 
 	// Select the live primary. The frozen base can be a different task's
 	// candidate with a landing witness for a former fallback branch.
-	target, err := r.readLanding(ctx, wt, ports.GitCandidate{}, false)
+	target, err := r.readLanding(ctx, wt, ports.GitCandidate{}, spec.CheckFiles, false)
 	if err != nil {
 		return false, err
 	}
@@ -188,7 +188,7 @@ func (r *Repository) RepairLanding(ctx context.Context, wt ports.Worktree, prior
 			// failed, apply its verified delta once, using its pre-landing
 			// parent as the local side of the new baseline.
 			if prior != nil && prior.Commit != "" && remote != "" {
-				old, err := r.readLanding(ctx, wt, *prior, false)
+				old, err := r.readLanding(ctx, wt, *prior, spec.CheckFiles, false)
 				if err != nil {
 					return false, err
 				}

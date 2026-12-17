@@ -43,7 +43,7 @@ func optionalOIDWithEnv(ctx context.Context, root string, env []string, ref stri
 	return ports.GitOID(strings.TrimSuffix(string(out), "\n")), err
 }
 
-func (r *Repository) readLanding(ctx context.Context, wt ports.Worktree, c ports.GitCandidate, mainOnly bool) (t landingTarget, err error) {
+func (r *Repository) readLanding(ctx context.Context, wt ports.Worktree, c ports.GitCandidate, manifest *ports.FrozenCheckFiles, mainOnly bool) (t landingTarget, err error) {
 	root := wt.Task.Repository.Root
 	if err := verifyRoot(ctx, root, wt.Task.Repository.Key); err != nil {
 		return t, err
@@ -114,6 +114,9 @@ func (r *Repository) readLanding(ctx context.Context, wt ports.Worktree, c ports
 			return t, failure(ports.ErrInvalidEvidence, "invalid primary landing receipt")
 		}
 		t.witness = ports.GitOID(oid)
+		if err := VerifyCheckTree(ctx, wt.Task.Repository, t.witness, manifest); err != nil {
+			return t, err
+		}
 		contains, err := landingAncestor(ctx, root, c.Product.Base, t.witness)
 		if err != nil {
 			return t, err
@@ -331,7 +334,7 @@ func landingCommit(ctx context.Context, root string, env []string, head ports.Gi
 	return commitTree(ctx, root, env, tree, head, strings.TrimSuffix(message, "\n"), true)
 }
 
-func (r *Repository) landProduct(ctx context.Context, wt ports.Worktree, c ports.GitCandidate, guardrails ports.Guardrails, mainOnly bool, check func(context.Context) error) error {
+func (r *Repository) landProduct(ctx context.Context, wt ports.Worktree, c ports.GitCandidate, spec ports.FrozenSpec, mainOnly bool, check func(context.Context) error) error {
 	root := wt.Task.Repository.Root
 	plan, err := r.candidateLandingRepair(wt, c)
 	if err != nil {
@@ -351,7 +354,7 @@ func (r *Repository) landProduct(ctx context.Context, wt ports.Worktree, c ports
 		return err
 	}
 	for attempt := 0; attempt < 3; attempt++ {
-		t, err := r.readLanding(ctx, wt, c, mainOnly)
+		t, err := r.readLanding(ctx, wt, c, spec.CheckFiles, mainOnly)
 		if err != nil {
 			return err
 		}
@@ -397,6 +400,9 @@ func (r *Repository) landProduct(ctx context.Context, wt ports.Worktree, c ports
 			}
 			witness = commit
 		}
+		if err := VerifyCheckTree(ctx, wt.Task.Repository, commit, spec.CheckFiles); err != nil {
+			return err
+		}
 		changes, err := landingDelta(ctx, root, env, t.head, commit)
 		if err != nil {
 			return err
@@ -408,7 +414,7 @@ func (r *Repository) landProduct(ctx context.Context, wt ports.Worktree, c ports
 				return err
 			}
 		}
-		if len(GuardrailViolations(guardrails, guarded)) != 0 {
+		if len(GuardrailViolations(spec.Guardrails, guarded)) != 0 {
 			return failure(ports.ErrGuardrailViolation, "primary branch changes violate frozen guardrails")
 		}
 		if err := check(ctx); err != nil {

@@ -52,7 +52,7 @@ func (q *LocalQueries) observeMember(ctx context.Context, c ports.Caller, req po
 }
 
 func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row ports.TaskRecord, active *ports.RunRecord) (ports.StatusView, error) {
-	view := ports.StatusView{Task: row.Summary}
+	view := ports.StatusView{Task: row.Summary, CheckFiles: row.Spec.CheckFiles}
 	view.Execution.Policy = ports.ObserverOnly
 	view.Execution.Source = "local_task"
 	view.Execution.Current = true

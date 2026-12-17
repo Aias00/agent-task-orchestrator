@@ -35,7 +35,7 @@ func (r *execution) handoffChecks(ctx context.Context, p ports.Product) (bool, e
 	if !slices.ContainsFunc(r.task.Spec.Contract.Acceptance, func(c ports.Criterion) bool { return c.RequiresLoopback }) {
 		return false, nil
 	}
-	if r.workerDispatch.ID == 0 {
+	if r.workerDispatch.ID == 0 || r.task.Spec.CheckFiles != nil {
 		return r.probeCheckOnlyHost(ctx)
 	}
 	tx := r.engine.HostCheckHandoffs

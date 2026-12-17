@@ -84,7 +84,7 @@ func (r *Repository) emptyLanding(ctx context.Context, wt ports.Worktree, c port
 
 // Resolve only the original witness after checkout synchronization. When
 // the product made no change, there is no commit to send.
-func (r *Repository) landingReceipt(ctx context.Context, wt ports.Worktree, c ports.GitCandidate, mainOnly bool) (ports.LandingReceipt, error) {
+func (r *Repository) landingReceipt(ctx context.Context, wt ports.Worktree, c ports.GitCandidate, manifest *ports.FrozenCheckFiles, mainOnly bool) (ports.LandingReceipt, error) {
 	empty, err := r.emptyLanding(ctx, wt, c)
 	if err != nil {
 		return ports.LandingReceipt{}, err
@@ -92,7 +92,7 @@ func (r *Repository) landingReceipt(ctx context.Context, wt ports.Worktree, c po
 	if empty {
 		return ports.LandingReceipt{Head: c.Commit, Push: "skipped"}, nil
 	}
-	t, err := r.readLanding(ctx, wt, c, mainOnly)
+	t, err := r.readLanding(ctx, wt, c, manifest, mainOnly)
 	if err != nil {
 		return ports.LandingReceipt{}, err
 	}
@@ -113,8 +113,8 @@ func (r *Repository) landingReceipt(ctx context.Context, wt ports.Worktree, c po
 	return receipt, nil
 }
 
-func (r *Repository) prepareLandingPush(ctx context.Context, wt ports.Worktree, c ports.GitCandidate, mainOnly bool) (ports.LandingReceipt, *ports.LandingPush, error) {
-	receipt, err := r.landingReceipt(ctx, wt, c, mainOnly)
+func (r *Repository) prepareLandingPush(ctx context.Context, wt ports.Worktree, c ports.GitCandidate, manifest *ports.FrozenCheckFiles, mainOnly bool) (ports.LandingReceipt, *ports.LandingPush, error) {
+	receipt, err := r.landingReceipt(ctx, wt, c, manifest, mainOnly)
 	if err != nil || receipt.Push == "skipped" {
 		return receipt, nil, err
 	}
@@ -354,6 +354,9 @@ func (r *Repository) LandProduct(ctx context.Context, row ports.TaskRecord, q po
 	if err := r.VerifyCommit(ctx, task.Repository, c.Commit); err != nil {
 		return empty, err
 	}
+	if err := VerifyCheckTree(ctx, task.Repository, c.Commit, row.Spec.CheckFiles); err != nil {
+		return empty, err
+	}
 	descends, err := ancestor(ctx, task.Repository.Root, p.Base, c.Commit)
 	if err != nil {
 		return empty, err
@@ -380,7 +383,7 @@ func (r *Repository) LandProduct(ctx context.Context, row ports.TaskRecord, q po
 	}
 	if emptyProduct {
 		// An empty product still needs an eligible manual target.
-		target, err := r.readLanding(ctx, wt, ports.GitCandidate{}, true)
+		target, err := r.readLanding(ctx, wt, ports.GitCandidate{}, row.Spec.CheckFiles, true)
 		if err != nil {
 			return empty, err
 		}
@@ -413,8 +416,11 @@ func (r *Repository) LandProduct(ctx context.Context, row ports.TaskRecord, q po
 			if err != nil {
 				return empty, err
 			}
+			if err := VerifyCheckTree(ctx, task.Repository, c.Commit, row.Spec.CheckFiles); err != nil {
+				return empty, err
+			}
 		}
-		target, err := r.readLanding(ctx, wt, c, true)
+		target, err := r.readLanding(ctx, wt, c, row.Spec.CheckFiles, true)
 		if err != nil {
 			return empty, err
 		}
@@ -436,7 +442,7 @@ func (r *Repository) LandProduct(ctx context.Context, row ports.TaskRecord, q po
 			modern = strings.HasSuffix(strings.TrimSpace(msg), "\n"+landingTrailer)
 		}
 		if modern {
-			automatic, err := r.readLanding(ctx, wt, c, false)
+			automatic, err := r.readLanding(ctx, wt, c, row.Spec.CheckFiles, false)
 			if err != nil {
 				return empty, err
 			}
@@ -448,13 +454,13 @@ func (r *Repository) LandProduct(ctx context.Context, row ports.TaskRecord, q po
 			}
 		}
 	}
-	if err := r.landProduct(ctx, wt, c, row.Spec.Guardrails, true, check); err != nil {
+	if err := r.landProduct(ctx, wt, c, row.Spec, true, check); err != nil {
 		return empty, err
 	}
 	if err := check(ctx); err != nil {
 		return empty, err
 	}
-	receipt, err := r.landingReceipt(ctx, wt, c, true)
+	receipt, err := r.landingReceipt(ctx, wt, c, row.Spec.CheckFiles, true)
 	if err != nil {
 		return empty, err
 	}
@@ -466,14 +472,14 @@ func (r *Repository) LandProduct(ctx context.Context, row ports.TaskRecord, q po
 	if !q.Push || receipt.Push == "skipped" {
 		return receipt, nil
 	}
-	_, push, err := r.prepareLandingPush(ctx, wt, c, true)
+	_, push, err := r.prepareLandingPush(ctx, wt, c, row.Spec.CheckFiles, true)
 	if err != nil {
 		return empty, err
 	}
 	if push == nil || push.Head != receipt.Head || push.Target != receipt.Target {
 		return empty, failure(ports.ErrHostGitConflict, "manual push differs from the original landing")
 	}
-	return r.deliverManualLanding(ctx, wt, c, *push, check)
+	return r.deliverManualLanding(ctx, wt, c, *push, row.Spec.CheckFiles, check)
 }
 
 // DeliverPublication either executes a newly committed claim or observes the

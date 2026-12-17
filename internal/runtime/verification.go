@@ -3,11 +3,13 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/verification"
 )
 
 func (r *execution) checkProduct(ctx context.Context) (ports.Product, []task.GuardrailViolation, error) {
@@ -50,6 +52,9 @@ func (r *execution) check(ctx context.Context, p ports.Product) (ports.Product, 
 	var set ports.CheckSet
 	req := ports.CheckRequest{Binding: r.binding, Worktree: r.wt, Criteria: r.task.Spec.Contract.Acceptance, Snapshot: &p.ID,
 		Inputs: r.inputs, Hooks: r.hooks(ctx).Exec, Handoff: r.hostCheckReceipt}
+	if m := r.task.Spec.CheckFiles; m != nil {
+		req.CheckFilesSHA256 = m.Digest
+	}
 	req.Hooks.GoTestActivity = GoTestActivitySink(r.engine.RuntimeRoot, r.binding, r.goTestKey)
 	call, cancel := short(ctx)
 	ref, err := r.engine.Verify.OpenCheckDispatch(call, req)
@@ -67,6 +72,10 @@ func (r *execution) check(ctx context.Context, p ports.Product) (ports.Product, 
 		return p, set, cleanupErr
 	}
 	if err != nil {
+		code := codeOf(err, "")
+		if req.CheckFilesSHA256 != "" && (code == ports.ErrGuardrailViolation || code == ports.ErrProductChanged) {
+			return p, set, errors.Join(err, r.settleCheckExit(ctx, ref, code))
+		}
 		return p, set, err
 	}
 	if err = r.requireRunning(ctx); err != nil {
@@ -121,6 +130,28 @@ func (r *execution) check(ctx context.Context, p ports.Product) (ports.Product, 
 	return p, set, err
 }
 
+func (r *execution) settleCheckExit(ctx context.Context, ref ports.EventRef, code ports.ErrorCode) error {
+	tx, ok := r.engine.Verify.(ports.VerificationExitTx)
+	if !ok {
+		return invalid(ports.ErrUnsupportedCapability)
+	}
+	call, cancel := short(ctx)
+	defer cancel()
+	run, err := r.engine.Rows.Run(call, r.binding.RunID)
+	if err != nil {
+		return err
+	}
+	if run.Executor == nil {
+		return invalid(ports.ErrBindingChanged)
+	}
+	err = tx.SettleVerificationExit(call, ports.VerificationExit{Run: r.binding, Dispatch: ref,
+		Executor: *run.Executor, Reason: code, Unissued: r.verificationUnissued})
+	if err == nil {
+		r.verificationDispatch = nil
+	}
+	return err
+}
+
 func productDocument(p ports.Product) (ports.JSONDocument, error) {
 	doc := map[string]any{"product_id": p.ID, "run_id": p.Run.RunID, "base": p.Base,
 		"branch": strings.TrimPrefix(p.Branch, "refs/heads/"), "checks_sha256": p.ChecksSHA256}
@@ -165,11 +196,15 @@ func (r *execution) observeProduct(ctx context.Context, p ports.Product) error {
 }
 
 func (r *execution) productObservation(ctx context.Context, p ports.Product) ([]task.GuardrailViolation, error) {
+	frozen, err := verification.ObserveCheckFiles(ctx, r.engine.Products, r.wt, r.task.Spec)
+	if err != nil {
+		return nil, err
+	}
 	diff, err := productDiff(ctx, r.engine.Products, r.wt)
 	if err != nil {
 		return nil, err
 	}
-	violations := task.GuardrailViolations(r.task.Spec.Guardrails, diff.Files)
+	violations := append(frozen, task.GuardrailViolations(r.task.Spec.Guardrails, diff.Files)...)
 	if len(violations) > 0 {
 		return violations, invalid(ports.ErrGuardrailViolation)
 	}

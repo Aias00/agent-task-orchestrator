@@ -6,6 +6,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	atoruntime "github.com/Aias00/agent-task-orchestrator/internal/runtime"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/verification"
 )
 
 func decisionArguments(id string, args map[string]any) map[string]any {
@@ -108,7 +109,11 @@ func (a *Local) checkAcceptance(ctx context.Context, t ports.TaskRecord, req por
 	if t.Worktree == nil {
 		return api(ports.ErrChecksRequired)
 	}
-	p, err := a.Products.Snapshot(ctx, atoruntime.Worktree(*t.Worktree))
+	wt := atoruntime.Worktree(*t.Worktree)
+	if err := verification.RequireCheckFiles(ctx, a.Products, wt, t.Spec); err != nil {
+		return err
+	}
+	p, err := a.Products.Snapshot(ctx, wt)
 	if err != nil {
 		return err
 	}

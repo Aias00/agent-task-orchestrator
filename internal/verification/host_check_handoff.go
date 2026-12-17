@@ -92,6 +92,9 @@ func (s LocalCheckSite) ExecuteHandoff(ctx context.Context, ref ports.HostCheckH
 	if err != nil {
 		return report, err
 	}
+	if row.Spec.CheckFiles != nil {
+		return report, contract.Error(ports.ErrUnsupportedCapability, &ref.Task)
+	}
 	if row.Worktree == nil || row.Spec.Digest != h.Plan.Spec ||
 		row.Summary.Task.Node != nil && *row.Summary.Task.Node != s.Identity.Node ||
 		h.Plan.Offer.Executor.Node != s.Identity.Node {

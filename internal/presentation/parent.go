@@ -54,6 +54,7 @@ func childSnapshot(p *Projector, parent *ports.ParentSnapshot, c ports.ChildSnap
 		sameGeneration(observed.Task.Task.Generation, binding.Generation) &&
 		observed.Run != nil && c.RunID != nil && observed.Run.Binding.RunID == *c.RunID {
 		view.Run, view.Checks, view.Criteria, view.Review = observed.Run, observed.Checks, observed.Criteria, observed.Review
+		view.CheckFiles = observed.CheckFiles
 		view.Execution = observed.Execution
 		view.Document = observed.Document
 		runtime.Document = publicObject(observed.Document)["runtime_evidence"]
