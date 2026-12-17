@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
 	"os"
 	"strings"
 
@@ -450,6 +451,43 @@ func (s *Local) finishPublication(ctx context.Context, tx *sql.Tx, p ports.GitPu
 	saved, e := productWithReceipt(*t.Product, h)
 	if e != nil {
 		return e
+	}
+	// Publication may preserve only the previously settled result, never an
+	// incoming stage's display evidence.
+	var incoming map[string]json.RawMessage
+	if json.Unmarshal(o.Stage, &incoming) == nil && incoming != nil {
+		delete(incoming, "execution_result")
+		if raw, err := json.Marshal(incoming); err == nil {
+			o.Stage = raw
+		}
+	}
+	// SQLite task rows omit Node. A cluster publication's PG fence binds
+	// candidate.run.task.node independently of the display result.
+	resultNode := t.Summary.Task.Node
+	if resultNode == nil && t.Origin.Kind == "cluster_host_git" && record.ClusterFenceMatches(ctx, c.Run) {
+		resultNode = c.Run.Task.Node
+	}
+	nodeMatches := record.Equal(t.Summary.Task.Node, c.Run.Task.Node) || t.Summary.Task.Node == nil
+	// Preserve only the original settlement's evidence for this exact publication.
+	if t.stage != nil && t.active != nil && *t.active == c.Run.RunID {
+		var old struct {
+			Run    ports.RunID            `json:"run_id"`
+			Turn   ports.Attempt          `json:"turn"`
+			Result *ports.ExecutionResult `json:"execution_result"`
+		}
+		if json.Unmarshal([]byte(*t.stage), &old) == nil && old.Run == c.Run.RunID && old.Result != nil {
+			r := old.Result
+			if r.TaskID == t.Summary.Task.ID && r.RunID == c.Run.RunID && r.ProductID == c.Product.ID && r.Attempt == old.Turn && r.Attempt > 0 && record.Equal(r.Generation, t.Summary.Task.Generation) && nodeMatches && (resultNode == nil && r.NodeInstance == "" || resultNode != nil && r.NodeInstance == resultNode.Instance) {
+				var stage map[string]any
+				if json.Unmarshal(o.Stage, &stage) != nil || stage == nil {
+					stage = map[string]any{}
+				}
+				stage["run_id"], stage["turn"] = old.Run, old.Turn
+				if base, err := json.Marshal(stage); err == nil {
+					o.Stage = task.WithExecutionResult(base, *r)
+				}
+			}
+		}
 	}
 	now := record.Now()
 	if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE tasks SET status=?,reason=?,stage_json=?,next_step=?,product_json=?,revision=revision+1,updated_at=?

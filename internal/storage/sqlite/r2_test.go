@@ -3,7 +3,9 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -399,6 +401,7 @@ func (f r2Fixture) openPublication(t *testing.T, inputs ports.InputSnapshot, pro
 	code := ports.ErrHostFinalizationPending
 	outcome := ports.RunOutcome{Run: f.run.Binding, State: "blocked", Reason: &code, Product: &product,
 		ExpectedInputs: inputs, ExpectedRevision: f.current(t).Revision}
+	outcome.Stage, _ = json.Marshal(map[string]any{"run_id": f.run.Binding.RunID, "turn": f.run.Binding.Attempt, "execution_result": ports.ExecutionResult{TaskID: f.run.Binding.Task.ID, RunID: f.run.Binding.RunID, Attempt: f.run.Binding.Attempt, ProductID: product.ID, Summary: "Published work"}})
 	if _, err := f.SettleRun(f.ctx, outcome); err != nil {
 		t.Fatal(err)
 	}
@@ -532,6 +535,10 @@ func testR2PublicationAndRecheckPreserveOriginalGitReceipt(t *testing.T, missing
 		t.Fatal(err)
 	}
 	original := f.current(t)
+	runResult, readErr := f.Run(f.ctx, r2Run)
+	if readErr != nil || !strings.Contains(string(runResult.Stage), "Published work") {
+		t.Fatalf("recovery lost same-run result: %s %v", runResult.Stage, readErr)
+	}
 	receipt, err := receiptFromProduct(original.Product)
 	if err != nil || original.Summary.State != "completed" {
 		t.Fatalf("reconciliation did not complete: %+v %v", original.Summary, err)
@@ -641,5 +648,58 @@ func testR2PublicationAndRecheckPreserveOriginalGitReceipt(t *testing.T, missing
 	if !record.Equal(view.Left.ProductID, &c.Product.ID) || !record.Equal(view.Right.ProductID, &c.Product.ID) ||
 		!record.Equal(view.Left.Commit, &c.Commit) || !record.Equal(view.Right.Commit, &c.Commit) {
 		t.Fatalf("late blocked receipt changed the inherited publication: %+v", view)
+	}
+}
+
+func TestNodePublicationResultWithSQLiteIdentity(t *testing.T) {
+	for _, tc := range []struct{ recover, mismatch bool }{{false, false}, {true, false}, {false, true}} {
+		t.Run(fmt.Sprint(tc), func(t *testing.T) {
+			f := newR2Fixture(t, true, nil)
+			c, o := f.preparePublication(t, r2Run)
+			node := ports.NodeBinding{Cluster: "synthetic", Node: "edge", Instance: "instance"}
+			c.Run.Task.Node = &node
+			o.Run = c.Run
+			local := c.Run.Task.ID
+			pg := c.Run
+			pg.Task.ID = "public"
+			pg.Task.LocalTaskID = &local
+			ctx := record.WithClusterFence(f.ctx, ports.TaskLease{TaskID: pg.Task.ID}, pg)
+			row, err := f.Run(f.ctx, r2Run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stage map[string]json.RawMessage
+			_ = json.Unmarshal(row.Stage, &stage)
+			var result ports.ExecutionResult
+			_ = json.Unmarshal(stage["execution_result"], &result)
+			result.NodeInstance = node.Instance
+			if tc.mismatch {
+				result.NodeInstance = "stale-instance"
+			}
+			stage["execution_result"], _ = json.Marshal(result)
+			raw, _ := json.Marshal(stage)
+			if err = f.write(f.ctx, func(tx *sql.Tx) error {
+				_, err := tx.ExecContext(f.ctx, "UPDATE tasks SET origin_kind='cluster_host_git',stage_json=? WHERE id=?", string(raw), local)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			effect := func(context.Context) (ports.GitPublication, error) {
+				return ports.GitPublication{Candidate: c, State: ports.EffectApplied, RefHead: &c.Commit}, nil
+			}
+			if tc.recover {
+				_, _ = f.PublishAndFinish(ctx, c, o, func(ctx context.Context) (ports.GitPublication, error) {
+					p, _ := effect(ctx)
+					return p, errors.New("synthetic lost settlement")
+				})
+			}
+			if _, err = f.PublishAndFinish(ctx, c, o, effect); err != nil {
+				t.Fatal(err)
+			}
+			row, err = f.Run(f.ctx, r2Run)
+			if err != nil || strings.Contains(string(row.Stage), "Published work") == tc.mismatch {
+				t.Fatalf("lost node result: %s %v", row.Stage, err)
+			}
+		})
 	}
 }

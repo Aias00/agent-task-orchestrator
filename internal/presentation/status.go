@@ -46,6 +46,9 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 		"checks":      checkSummaries(view.Checks),
 		"review":      reviewSummary(view.Review),
 	}
+	if result := publicExecutionResult(view); result != nil {
+		doc["execution_result"] = result
+	}
 	if view.Execution.HostCheck != nil {
 		doc["host_check_execution"] = view.Execution.HostCheck
 	}
