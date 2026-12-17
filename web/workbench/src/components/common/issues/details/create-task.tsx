@@ -7,6 +7,7 @@ import { useLocale } from '@/locale-provider';
 import { WorkerEnvironment } from './worker-environment';
 
 const presets = [['quickRound', 1], ['standardRounds', 2], ['deepRounds', 5]] as const;
+const workers = [['codex', 'Codex'], ['claude', 'Claude'], ['cursor', 'Cursor'], ['pi', 'Pi'], ['dsh', 'DSH']] as const;
 
 export function CreateTask({ data, cluster, onCreated, refreshVersion, snapshotSequence }: {
    data: WorkbenchData; cluster: boolean; onCreated: (id: string) => void; refreshVersion: number; snapshotSequence?: number;
@@ -54,6 +55,7 @@ export function CreateTask({ data, cluster, onCreated, refreshVersion, snapshotS
       const spec = {
          schema_version: 1, repo: field('repo'), base_ref: field('base'),
          worker_contract: {
+            agent: { kind: field('worker') },
             objective, scope: field('authorization'), authorization: field('authorization'),
             acceptance: [{ id: 'delivery', kind: 'manual', description: field('acceptance') }],
          },
@@ -94,6 +96,12 @@ export function CreateTask({ data, cluster, onCreated, refreshVersion, snapshotS
                   onChange={(event) => setNode(event.target.value)} /></label>}
                <WorkerEnvironment data={data} cluster={cluster} node={node} repo={repo}
                   refreshVersion={refreshVersion} snapshotSequence={snapshotSequence} />
+               <label>{t('workerProvider')}
+                  <select className="block h-9 w-full rounded-md border bg-background px-2" required name="worker" defaultValue="codex" aria-label={t('workerProvider')}>
+                     {workers.map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}
+                  </select>
+               </label>
+               <p className="mt-1 text-xs text-muted-foreground">{t('workerProviderHint')}</p>
                <label>{t('taskObjective')}<textarea className="block w-full rounded-md border bg-background p-2" required name="objective" placeholder={t('taskObjectivePlaceholder')} rows={3} /></label>
                <label>{t('taskAuthorization')}<Input required name="authorization" placeholder={t('taskAuthorizationPlaceholder')} /></label>
                <label>{t('deliveryCriterion')}<Input required name="acceptance" placeholder={t('deliveryCriterionPlaceholder')} />
