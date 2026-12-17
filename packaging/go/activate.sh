@@ -1085,7 +1085,9 @@ unit_action() {
             launchctl kickstart "$target" >/dev/null 2>&1 || :
         fi
         wait_for_agent "$target" "$i" "$wrapped_target"
-        return
+        # Rollback runs from the EXIT trap, where bash can make a bare return
+        # report the status from before the trap.
+        return $?
     fi
     if [[ $action == stop ]]; then
         systemctl --user stop "${service_ids[i]}" &&
