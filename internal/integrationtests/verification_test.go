@@ -179,6 +179,13 @@ func TestLocalRecheckSettlesAgainstOriginalPublication(t *testing.T) {
 	}
 }
 
+func requireGitIntegration(t *testing.T) {
+	t.Helper()
+	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
+		t.Skip("set ATO_INTEGRATION_GIT=1 to enable isolated Git fixtures")
+	}
+}
+
 func fixtureGit(t *testing.T, f *localFixture) func(string, ...string) []byte {
 	t.Helper()
 	return func(dir string, args ...string) []byte {
@@ -199,9 +206,7 @@ func fixtureGit(t *testing.T, f *localFixture) func(string, ...string) []byte {
 
 // Opt in to a host Git process. Every path, object and ref belongs to this fixture.
 func TestC13GitCASAndRESTDiff(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires explicit permission for temporary local Git processes")
-	}
+	requireGitIntegration(t)
 	f := newLocal(t)
 	must(t, os.MkdirAll(f.repo.Root, 0700))
 	git := fixtureGit(t, f)
@@ -261,9 +266,7 @@ func TestC13GitCASAndRESTDiff(t *testing.T) {
 }
 
 func TestLandCompletedStandaloneCLI(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires ATO_INTEGRATION_GIT=1")
-	}
+	requireGitIntegration(t)
 	f := newLocal(t)
 	git := fixtureGit(t, f)
 	bare := filepath.Join(f.root, "origin.git")
@@ -337,9 +340,7 @@ func settleCheckedLanding(t *testing.T, f *localFixture, products ports.Products
 }
 
 func TestLandForceReviewCLI(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires ATO_INTEGRATION_GIT=1")
-	}
+	requireGitIntegration(t)
 	for _, state := range []string{"blocked", "stopped", "new-input", "stopped-new-input", "covered-input"} {
 		t.Run(state, func(t *testing.T) {
 			f := newLocal(t)

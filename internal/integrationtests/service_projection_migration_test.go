@@ -264,9 +264,7 @@ func TestServiceScopedInboxProjection(t *testing.T) {
 }
 
 func TestServiceDiffKeepsBoundedGoProjection(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires isolated Git integration")
-	}
+	requireGitIntegration(t)
 	f := newLocal(t)
 	must(t, os.MkdirAll(f.repo.Root, 0700))
 	git := fixtureGit(t, f)

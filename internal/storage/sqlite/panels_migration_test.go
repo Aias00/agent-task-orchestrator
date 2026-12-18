@@ -17,9 +17,7 @@ func TestPanelsHistoricalReviewUpgrade(t *testing.T) {
 			ctx := t.Context()
 			path := filepath.Join(t.TempDir(), "historical.db")
 			db, err := sql.Open("sqlite", path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			defer db.Close()
 			exec := func(query string, args ...any) {
 				t.Helper()
@@ -59,9 +57,7 @@ func TestPanelsHistoricalReviewUpgrade(t *testing.T) {
 					t.Fatalf("upgrade: schema %d, %v", version, err)
 				}
 				s, err := OpenLocal(ctx, path, fixtureCodec{}, "fixture", false)
-				if err != nil {
-					t.Fatal(err)
-				}
+				must(t, err)
 				if mode == "cross-review" {
 					gid := int64(1)
 					group, err := s.ReadReviewGroup(ctx, fixtureTask, &gid)
@@ -96,16 +92,10 @@ func TestPanelsHistoricalReviewUpgrade(t *testing.T) {
 					}
 					return err
 				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := s.Close(); err != nil {
-					t.Fatal(err)
-				}
+				must(t, err)
+				must(t, s.Close())
 				rows, err := db.QueryContext(ctx, "PRAGMA foreign_key_check")
-				if err != nil {
-					t.Fatal(err)
-				}
+				must(t, err)
 				if rows.Next() || rows.Err() != nil {
 					t.Error("foreign key check failed after upgrade")
 				}

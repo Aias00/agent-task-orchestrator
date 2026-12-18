@@ -23,7 +23,7 @@ func TestRunListBatchesEvidenceAcrossHistoricalRuns(t *testing.T) {
 	prep := ports.RunPreparationMode{VerificationOnly: true}
 	intent := storedLaunch{Token: "fixture-token", Spec: "fixture-spec", Owner: "fixture-launcher"}
 	receipt := ports.LaunchReceipt{State: ports.EffectUnknown}
-	if err := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `WITH RECURSIVE history(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM history WHERE i<?)
 			INSERT INTO runs(id,task_id,kind,phase,created_at) SELECT printf('fixture-legacy-%03d',i),?,'resume','settled',-i FROM history`,
 			historical, fixtureTask)
@@ -63,9 +63,7 @@ func TestRunListBatchesEvidenceAcrossHistoricalRuns(t *testing.T) {
 			}
 		}
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	runs, err := s.Runs(ctx, fixtureTask)
 	if err != nil || len(runs) != historical+2 {
 		t.Fatalf("run count = %d, err = %v", len(runs), err)

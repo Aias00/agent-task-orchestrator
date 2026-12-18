@@ -18,9 +18,7 @@ func TestPythonV1JournalRecognizesReadOnlyReceiptsAndFences(t *testing.T) {
 	path := filepath.Join(home, "node-journal.db")
 	ctx := context.Background()
 	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	node := ports.NodeBinding{Cluster: "fixture", Node: "node", Instance: "node-00000000000000000000000000000001"}
 	cmd := ports.CommandRecord{ID: "command-00000000000000000000000000000001", TaskID: fixtureTask, Kind: ports.CommandSubmit, Version: 3, Digest: "fixture-digest"}
@@ -45,9 +43,7 @@ func TestPythonV1JournalRecognizesReadOnlyReceiptsAndFences(t *testing.T) {
 		}
 	}
 	ro, err := OpenNode(ctx, path, fixtureCodec{}, true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer ro.Close()
 	fence := ports.NodeFence{Binding: node, TaskID: cmd.TaskID, Version: 3, Epoch: 7}
 	got, err := ro.ReadCommand(ctx, fence, cmd)
@@ -65,9 +61,7 @@ func TestPythonV1JournalRecognizesReadOnlyReceiptsAndFences(t *testing.T) {
 		t.Fatalf("historical reservation %+v %v", got, err)
 	}
 	writable, err := OpenNode(ctx, path, fixtureCodec{}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer writable.Close()
 	if b, err := writable.BindNode(ctx, node.Cluster, node.Node); err != nil || b != node {
 		t.Fatalf("pinned identity %+v %v", b, err)

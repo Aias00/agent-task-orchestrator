@@ -32,9 +32,7 @@ func TestBoardProductEvidenceParity(t *testing.T) {
 	product := ports.ProductID("product-" + strings.Repeat("b", 64))
 	manifest := ports.SHA256(strings.Repeat("d", 64))
 	checkDigest, err := contract.ProductChecksDigest([]string{"receipt-1"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	worktree := filepath.Join(t.TempDir(), string(taskID))
 	binding := ports.ExecutionBinding{TaskID: taskID, RunID: &runID, Generation: &generation}
 	runBinding := ports.RunBinding{Task: task.Summary.Task, RunID: run, Owner: "fixture-owner", Attempt: 1}
@@ -42,9 +40,7 @@ func TestBoardProductEvidenceParity(t *testing.T) {
 
 	write := func(fn func(*sql.Tx) error) {
 		t.Helper()
-		if err := s.write(ctx, fn); err != nil {
-			t.Fatal(err)
-		}
+		must(t, s.write(ctx, fn))
 	}
 	exec := func(tx *sql.Tx, sql string, args ...any) {
 		t.Helper()
@@ -55,9 +51,7 @@ func TestBoardProductEvidenceParity(t *testing.T) {
 	event := func(tx *sql.Tx, kind string, v any) ports.EventID {
 		t.Helper()
 		e, err := s.event(ctx, tx, taskID, &runID, kind, v)
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		return e.ID
 	}
 	write(func(tx *sql.Tx) error {
@@ -79,9 +73,7 @@ func TestBoardProductEvidenceParity(t *testing.T) {
 	addInput("first")
 	addInput("second")
 	frozen, err := s.FreezeInputs(ctx, runBinding)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	input := frozen.Digest
 	snapshot := snapshotDocument{Revision: frozen.Revision, Digest: input, Generation: &generation}
 	write(func(tx *sql.Tx) error {
@@ -115,13 +107,9 @@ func TestBoardProductEvidenceParity(t *testing.T) {
 		"product_id": product, "run_id": run, "base": base, "checks_sha256": checkDigest, "attempt": 1,
 		"task_input": snapshot,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	current, err := s.Task(ctx, taskID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	settled, err := s.SettleRun(ctx, ports.RunOutcome{
 		Run: runBinding, ExpectedRevision: current.Revision, ExpectedInputs: frozen, State: "completed",
 		Product: &ports.Product{ID: product, Run: runBinding, Base: base, ChecksSHA256: checkDigest,
@@ -135,9 +123,7 @@ func TestBoardProductEvidenceParity(t *testing.T) {
 	assertProof := func(wantChecks, wantReview bool) ports.ExecutionCard {
 		t.Helper()
 		rows, err := s.boardRows(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		row := rows[taskID]
 		if row.manifest.Input != manifest {
 			t.Fatalf("local matched another dependency manifest: %+v", row.manifest)
@@ -280,7 +266,7 @@ func TestBoardWorkerWitnessParity(t *testing.T) {
 			s, ctx, _ := fixtureLocal(t)
 			run := ports.RunID("run-00000000000000000000000000000001")
 			at := record.Unix(time.Now().Add(-time.Second - tc.age))
-			if err := s.write(ctx, func(tx *sql.Tx) error {
+			must(t, s.write(ctx, func(tx *sql.Tx) error {
 				phase := ports.RunRunning
 				if tc.settled {
 					phase = ports.RunSettled
@@ -304,13 +290,9 @@ func TestBoardWorkerWitnessParity(t *testing.T) {
 					SELECT id,revision,active_run_id,status,?,1,? FROM tasks WHERE id=?`,
 					at, `{"source_instance":"fixture",`+tc.detail+"}", fixtureTask)
 				return err
-			}); err != nil {
-				t.Fatal(err)
-			}
+			}))
 			rows, err := s.boardRows(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			row := rows[fixtureTask]
 			f := ports.ExecutionPhaseFacts{
 				ExecutionProductBinding: ports.ExecutionProductBinding{ExecutionBinding: ports.ExecutionBinding{RunID: &run}},

@@ -13,6 +13,21 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (db *database) execFixture(t *testing.T, ctx context.Context, query string, args ...any) {
+	t.Helper()
+	must(t, db.write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, query, args...)
+		return err
+	}))
+}
+
 type fixtureCodec struct{ ports.ContractCodec }
 
 func (fixtureCodec) CanonicalJSON(doc ports.JSONDocument) ([]byte, error) {
@@ -36,33 +51,22 @@ func fixtureLocal(t *testing.T) (*Local, context.Context, ports.TaskRecord) {
 	t.Setenv("ATO_HOME", home)
 	t.Setenv("CODEX_HOME", filepath.Join(home, "codex"))
 	path := filepath.Join(home, "ato.db")
-	if err := InitializeLocal(ctx, path); err != nil {
-		t.Fatal(err)
-	}
+	must(t, InitializeLocal(ctx, path))
 	s, err := OpenLocal(ctx, path, fixtureCodec{}, "fixture", false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	t.Cleanup(func() { s.Close() })
 	session := fixtureSession
 	b := ports.TaskBinding{ID: fixtureTask, Kind: ports.StandaloneTask, Repository: ports.Repository{Root: "/fixture/repo", Key: "/fixture/repo/.git"}}
 	task, err := s.CreateTask(ctx, ports.TaskCreation{Task: ports.TaskRecord{Summary: ports.TaskSummary{Task: b},
 		Spec:   ports.FrozenSpec{Document: json.RawMessage(`{"worker_contract":{"acceptance":[]}}`), Base: "fixture-base", Digest: "fixture-spec"},
 		Origin: ports.SubmissionOrigin{Kind: "codex", SessionID: &session}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	return s, ctx, task
 }
 
 func TestQuestionAndOutboxRollbackOnInsertFault(t *testing.T) {
 	s, ctx, task := fixtureLocal(t)
-	if err := s.write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `CREATE TRIGGER fail_fixture_notice BEFORE INSERT ON notifications BEGIN SELECT RAISE(ABORT, 'fixture fault'); END`)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	s.execFixture(t, ctx, `CREATE TRIGGER fail_fixture_notice BEFORE INSERT ON notifications BEGIN SELECT RAISE(ABORT, 'fixture fault'); END`)
 	id := ports.RequestID("request-00000000000000000000000000000001")
 	if _, err := s.OpenQuestion(ctx, ports.Question{ID: id, TaskID: fixtureTask, Kind: "question", Text: "Approve synthetic input?", Reason: "fixture"}, nil); err == nil {
 		t.Fatal("injected outbox failure committed")
@@ -91,20 +95,14 @@ func TestDeliveryAfterBeginLossAndReceiptCAS(t *testing.T) {
 				key := string(kind)
 				if kind == ports.NoticeWatchdog {
 					current, err := s.Task(ctx, fixtureTask)
-					if err != nil {
-						t.Fatal(err)
-					}
+					must(t, err)
 					now := time.Now()
 					alert := ports.WatchdogAlert{ID: "fixture-alert", TaskID: fixtureTask, Kind: "fixture", State: "active", LastSeenAt: now, Detail: json.RawMessage(`{}`)}
 					sample := ports.WatchdogSample{Task: current.Summary.Task, Revision: current.Revision, At: now, State: ports.ObservationWitnessed, Detail: json.RawMessage(`{}`)}
-					if err := s.SaveWatchdog(ctx, sample, []ports.WatchdogAlert{alert}); err != nil {
-						t.Fatal(err)
-					}
+					must(t, s.SaveWatchdog(ctx, sample, []ports.WatchdogAlert{alert}))
 					key = "watchdog:" + alert.ID
 				}
-				if err := s.Enqueue(ctx, ports.Notification{DedupeKey: key, TaskID: fixtureTask, Kind: kind, Target: &session, Body: "fixture"}); err != nil {
-					t.Fatal(err)
-				}
+				must(t, s.Enqueue(ctx, ports.Notification{DedupeKey: key, TaskID: fixtureTask, Kind: kind, Target: &session, Body: "fixture"}))
 			}
 			pending, err := s.Pending(ctx)
 			if err != nil || len(pending) != 1 {
@@ -135,9 +133,7 @@ func TestDeliveryAfterBeginLossAndReceiptCAS(t *testing.T) {
 				t.Fatalf("begin: %v %v", attempt, err)
 			}
 			reopened, err := OpenLocal(ctx, s.path, fixtureCodec{}, "fixture", false)
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			defer reopened.Close()
 			if pending, err = reopened.Pending(ctx); err != nil || len(pending) != 0 {
 				t.Fatalf("unknown became pending: %v %v", pending, err)
@@ -170,9 +166,7 @@ func TestSchemaRollbackFencesOpenWriterAndQuarantines(t *testing.T) {
 	}
 	session := fixtureSession
 	n := ports.Notification{DedupeKey: "legacy", TaskID: fixtureTask, Kind: ports.NoticeWatchdog, Target: &session, Body: "fixture"}
-	if e := s.Enqueue(ctx, n); e != nil {
-		t.Fatal(e)
-	}
+	must(t, s.Enqueue(ctx, n))
 	if _, e := s.NotificationSchema(ctx, ports.NotificationRollback); e != nil {
 		t.Fatal(e)
 	}
@@ -200,13 +194,9 @@ func TestSchemaRollbackFencesOpenWriterAndQuarantines(t *testing.T) {
 func TestRequestJournalLossAndReplay(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "transport-requests.db")
-	if e := InitializeRequests(ctx, path); e != nil {
-		t.Fatal(e)
-	}
+	must(t, InitializeRequests(ctx, path))
 	r, e := OpenRequests(ctx, path, fixtureCodec{}, false)
-	if e != nil {
-		t.Fatal(e)
-	}
+	must(t, e)
 	i := ports.RequestIntent{Caller: ports.Caller{Principal: "fixture"}, Operation: "submit", Key: "fixture-key", Digest: "frozen-digest"}
 	if row, created, e := r.BeginRequest(ctx, i); e != nil || !created || row.State != ports.EffectUnknown {
 		t.Fatalf("reserve: %v %v %v", row, created, e)
@@ -215,9 +205,7 @@ func TestRequestJournalLossAndReplay(t *testing.T) {
 		t.Fatal(e)
 	}
 	r, e = OpenRequests(ctx, path, fixtureCodec{}, false)
-	if e != nil {
-		t.Fatal(e)
-	}
+	must(t, e)
 	defer r.Close()
 	if row, created, e := r.BeginRequest(ctx, i); e != nil || created || row.State != ports.EffectUnknown {
 		t.Fatalf("replay acquired lease: %v %v %v", row, created, e)
@@ -241,17 +229,11 @@ func TestNodeJournalReopenRetainsIntentAndNewFenceWins(t *testing.T) {
 	t.Setenv("ATO_HOME", filepath.Join(root, "ato"))
 	t.Setenv("CODEX_HOME", filepath.Join(root, "codex"))
 	path := filepath.Join(root, "node-journal.db")
-	if e := InitializeNode(ctx, path); e != nil {
-		t.Fatal(e)
-	}
+	must(t, InitializeNode(ctx, path))
 	n, e := OpenNode(ctx, path, fixtureCodec{}, false)
-	if e != nil {
-		t.Fatal(e)
-	}
+	must(t, e)
 	b, e := n.BindNode(ctx, "fixture-cluster", "fixture-node")
-	if e != nil {
-		t.Fatal(e)
-	}
+	must(t, e)
 	f := ports.NodeFence{Binding: b, TaskID: fixtureTask, Epoch: 4, Version: 1}
 	command := ports.CommandRecord{ID: "fixture-command", TaskID: fixtureTask, Version: 1, Digest: "a", Kind: ports.CommandSubmit}
 	j := ports.JournalEntry{Command: command, Fence: f, LocalTaskID: fixtureTask}
@@ -266,9 +248,7 @@ func TestNodeJournalReopenRetainsIntentAndNewFenceWins(t *testing.T) {
 		t.Fatal(e)
 	}
 	n, e = OpenNode(ctx, path, fixtureCodec{}, false)
-	if e != nil {
-		t.Fatal(e)
-	}
+	must(t, e)
 	defer n.Close()
 	prior, e := n.ReadCommand(ctx, f, command)
 	if e != nil || prior == nil || prior.State != ports.EffectUnknown || prior.RunID == nil || *prior.RunID != run {
@@ -308,9 +288,7 @@ func TestNodeJournalReopenRetainsIntentAndNewFenceWins(t *testing.T) {
 		t.Fatal(e)
 	}
 	readOnly, e := OpenNode(ctx, path, fixtureCodec{}, true)
-	if e != nil {
-		t.Fatal(e)
-	}
+	must(t, e)
 	defer readOnly.Close()
 	recovered, e := readOnly.ReadCommand(ctx, f, command)
 	if e != nil || recovered == nil || recovered.State != ports.EffectApplied || !bytes.Equal(recovered.Receipt, finished.Receipt) {
@@ -324,26 +302,18 @@ func TestNodeAuthorityKeepsIdentityAndRejectsRegressingFences(t *testing.T) {
 	t.Setenv("ATO_HOME", filepath.Join(root, "ato"))
 	t.Setenv("CODEX_HOME", filepath.Join(root, "codex"))
 	path := filepath.Join(root, "node.db")
-	if err := InitializeNode(ctx, path); err != nil {
-		t.Fatal(err)
-	}
+	must(t, InitializeNode(ctx, path))
 	original, err := OpenNode(ctx, path, fixtureCodec{}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	t.Cleanup(func() { original.Close() })
 	binding, err := original.BindNode(ctx, "first", "node-a")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	current := ports.NodeFence{Binding: binding, TaskID: fixtureTask, Epoch: 8, Version: 4}
 	if err = original.RecordFence(ctx, current); err != nil {
 		t.Fatal(err)
 	}
 	other, err := OpenNode(ctx, path, fixtureCodec{}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	t.Cleanup(func() { other.Close() })
 	for _, implied := range []ports.NodeBinding{{Cluster: "second", Node: "node-a"}, {Cluster: "first", Node: "node-b"}} {
 		if _, err := other.BindNode(ctx, implied.Cluster, implied.Node); !record.Is(err, ports.ErrBindingChanged) {
@@ -367,9 +337,7 @@ func TestNodeAuthorityKeepsIdentityAndRejectsRegressingFences(t *testing.T) {
 	}
 	t.Run("host_task_lock", func(t *testing.T) {
 		lease, err := original.LockTask(ctx, fixtureTask)
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		defer lease.Release()
 		if competing, err := other.LockTask(ctx, fixtureTask); !record.Is(err, ports.ErrBusy) {
 			if competing != nil {
@@ -382,13 +350,9 @@ func TestNodeAuthorityKeepsIdentityAndRejectsRegressingFences(t *testing.T) {
 
 func TestParentNoticeRequiresCurrentFinalProductAndEpoch(t *testing.T) {
 	s, ctx, _ := fixtureLocal(t)
-	if e := InitializeParents(ctx, s.path); e != nil {
-		t.Fatal(e)
-	}
+	must(t, InitializeParents(ctx, s.path))
 	parents, e := OpenParents(ctx, s.path, fixtureCodec{}, false)
-	if e != nil {
-		t.Fatal(e)
-	}
+	must(t, e)
 	defer parents.Close()
 	session := fixtureSession
 	spec := json.RawMessage(`{"base_commit":"fixture-base","max_parallel":1,"order":["child"],"parent":{"base_ref":"fixture-base","worker_contract":{"acceptance":[]}},"nodes":[{"id":"child","depends_on":[],"spec":{"base_ref":"fixture-base","worker_contract":{"acceptance":[]}}}]}`)
@@ -397,13 +361,9 @@ func TestParentNoticeRequiresCurrentFinalProductAndEpoch(t *testing.T) {
 		Request:    ports.RequestIntent{Caller: ports.Caller{Principal: "fixture"}, Operation: "submit", Key: "parent", Digest: "digest"},
 		Origin:     ports.SubmissionOrigin{Kind: "codex", SessionID: &session},
 	})
-	if e != nil {
-		t.Fatal(e)
-	}
+	must(t, e)
 	stage, e := record.Decode[record.Object](string(p.Document))
-	if e != nil {
-		t.Fatal(e)
-	}
+	must(t, e)
 	if e = stage.Set("status", "notifying"); e != nil {
 		t.Fatal(e)
 	}
@@ -422,9 +382,7 @@ func TestParentNoticeRequiresCurrentFinalProductAndEpoch(t *testing.T) {
 		t.Fatal(e)
 	}
 	doc, e := record.JSON(stage)
-	if e != nil {
-		t.Fatal(e)
-	}
+	must(t, e)
 	after := p
 	after.Document = record.Document(doc)
 	if e = parents.SaveTransition(ctx, ports.ParentTransition{Before: p, After: after}); e != nil {
@@ -464,16 +422,12 @@ func TestParentNoticeRequiresCurrentFinalProductAndEpoch(t *testing.T) {
 		t.Fatalf("notifying parent lost its notice: %v %v", pending, e)
 	}
 	before, e := parents.Parent(ctx, p.Task.ID)
-	if e != nil {
-		t.Fatal(e)
-	}
+	must(t, e)
 	if e = stage.Set("status", "completed"); e != nil {
 		t.Fatal(e)
 	}
 	doc, e = record.JSON(stage)
-	if e != nil {
-		t.Fatal(e)
-	}
+	must(t, e)
 	after = before
 	after.Document = record.Document(doc)
 	if e = parents.SaveTransition(ctx, ports.ParentTransition{Before: before, After: after}); e != nil {
@@ -501,26 +455,18 @@ func TestParentNoticeRequiresCurrentFinalProductAndEpoch(t *testing.T) {
 func TestLegacyDrainPersistsWithoutChangingSchema(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "ato.db")
-	if err := InitializeLocal(ctx, path); err != nil {
-		t.Fatal(err)
-	}
+	must(t, InitializeLocal(ctx, path))
 	if err := DrainLegacyLocal(ctx, path, "fixture"); !record.Is(err, ports.ErrLocalSchemaMismatch) {
 		t.Fatalf("schema 6 unexpectedly accepted by legacy drain: %v", err)
 	}
 	db, err := connect(path, "rw")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer db.Close()
 	if _, err := db.ExecContext(ctx, "PRAGMA user_version=5; DELETE FROM runtime_maintenance"); err != nil {
 		t.Fatal(err)
 	}
-	if err := DrainLegacyLocal(ctx, path, "fixture"); err != nil {
-		t.Fatal(err)
-	}
-	if err := DrainLegacyLocal(ctx, path, "retry"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, DrainLegacyLocal(ctx, path, "fixture"))
+	must(t, DrainLegacyLocal(ctx, path, "retry"))
 	var schema int
 	var actor string
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&schema); err != nil || schema != 5 {
@@ -537,9 +483,7 @@ func TestLegacyDrainPersistsWithoutChangingSchema(t *testing.T) {
 func TestGlobalInboxFiltersMirroredParentMembers(t *testing.T) {
 	parents, ctx, member, fence := fixtureParentLaunch(t)
 	store, err := OpenLocal(ctx, parents.taskDB, fixtureCodec{}, "fixture", false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer store.Close()
 	member.Repository = ports.Repository{Root: "/fixture/repo", Key: "/fixture/repo/.git"}
 	if _, err = store.CreateTask(ctx, ports.TaskCreation{Task: ports.TaskRecord{

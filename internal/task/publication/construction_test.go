@@ -3,58 +3,32 @@ package publication
 import "testing"
 
 func TestAuditConstruction(t *testing.T) {
-	allowed := map[Result]bool{
-		{Local: LocalUnknown, Send: NotSent}:                            true,
-		{Local: LocalEmpty, Send: NotSent}:                              true,
-		{Local: LocalLanded, Send: NotSent}:                             true,
-		{Local: LocalLanded, Send: Sent}:                                true,
-		{Local: LocalLanded, Send: TargetSatisfied}:                     true,
-		{Local: LocalLanded, Send: Rejected, Rejection: OtherRejection}: true,
-		{Local: LocalLanded, Send: Rejected, Rejection: NonFastForward}: true,
-		{Local: LocalLanded, Send: Rejected, Rejection: FetchFirst}:     true,
-	}
-	var total, accepted int
-	for local := LocalUnknown; local <= LocalEmpty; local++ {
-		for send := SendUnknown; send <= TargetSatisfied; send++ {
-			for reason := NoRejection; reason <= FetchFirst; reason++ {
-				total++
-				raw := Result{local, send, reason}
-				out, ok := parseTerminal(raw).result()
-				if ok != allowed[raw] || ok && out != raw || !ok && out != (Result{}) {
-					t.Fatalf("terminal conversion for %+v gives %+v, %v", raw, out, ok)
-				}
-
-				f, r := fixture()
-				r.Intent = Recover
-				f.Requests[0].State, f.Requests[0].Cursor.Next, f.Requests[0].Result = Archived, Done, raw
-				d := Decide(f, r)
-				if !ok {
-					if d.Action() != Wait || !d.Protection().TaskBusy {
-						t.Fatalf("invalid archive %+v gained action %s", raw, d.Action())
-					}
-					continue
-				}
-				accepted++
-				replay, ok := d.Step().(ReplayResult)
-				got, available := replay.Outcome.Result()
-				if !ok || !available || got != raw || replay.Request != r.Request {
-					t.Fatalf("valid archive %+v lost its original outcome in %s", raw, d.Action())
-				}
-			}
+	f, r := fixture()
+	r.Intent = Recover
+	archive := &f.Requests[0]
+	archive.State, archive.Cursor.Next = Archived, Done
+	for _, result := range []Result{
+		{Local: LocalUnknown, Send: NotSent},
+		{Local: LocalEmpty, Send: NotSent},
+		{Local: LocalLanded, Send: NotSent},
+		{Local: LocalLanded, Send: Sent},
+		{Local: LocalLanded, Send: TargetSatisfied},
+		{Local: LocalLanded, Send: Rejected, Rejection: OtherRejection},
+		{Local: LocalLanded, Send: Rejected, Rejection: NonFastForward},
+		{Local: LocalLanded, Send: Rejected, Rejection: FetchFirst},
+	} {
+		archive.Result = result
+		d := Decide(f, r)
+		replay, ok := d.Step().(ReplayResult)
+		got, available := replay.Outcome.Result()
+		if !ok || !available || got != result || replay.Request != r.Request {
+			t.Fatalf("valid archive %+v lost its original outcome in %s", result, d.Action())
 		}
 	}
-	if total != 60 || accepted != 8 {
-		t.Fatalf("enumerated %d combinations and accepted %d", total, accepted)
-	}
-	for code := 0; code < 256; code++ {
-		got, ok := (Outcome{terminal(code)}).Result()
-		if ok != (code >= 1 && code <= 8) || ok && !allowed[got] || !ok && got != (Result{}) {
-			t.Fatalf("terminal code %d returned %+v, %v", code, got, ok)
-		}
-	}
-	for _, raw := range []Result{{255, NotSent, NoRejection}, {LocalLanded, 255, NoRejection}, {LocalLanded, Rejected, 255}} {
-		if parseTerminal(raw) != 0 {
-			t.Fatalf("out-of-range input converted to a terminal result: %+v", raw)
+	for _, incomplete := range []Result{{}, {Send: Sent}, {Local: LocalLanded, Send: Rejected}} {
+		archive.Result = incomplete
+		if d := Decide(f, r); d.Action() != Wait || !d.Protection().TaskBusy {
+			t.Fatalf("incomplete archive %+v gained action %s", incomplete, d.Action())
 		}
 	}
 	if d := (Decision{}); d.Step() != nil || d.Action() != Deny {

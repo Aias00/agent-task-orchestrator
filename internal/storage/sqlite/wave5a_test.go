@@ -15,13 +15,9 @@ func TestOpenParentCleanupLocalSchemas(t *testing.T) {
 		t.Run(strconv.Itoa(version), func(t *testing.T) {
 			ctx := t.Context()
 			path := filepath.Join(t.TempDir(), "ato.db")
-			if err := InitializeLocal(ctx, path); err != nil {
-				t.Fatal(err)
-			}
+			must(t, InitializeLocal(ctx, path))
 			raw, err := connect(path, "rw")
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			defer raw.Close()
 			if _, err := raw.ExecContext(ctx, "PRAGMA user_version="+strconv.Itoa(version)); err != nil {
 				t.Fatal(err)
@@ -71,9 +67,7 @@ func TestSettleStopWithSettledHostCheckChild(t *testing.T) {
 			if tc.blocked {
 				process = ports.ProcessUnknown
 			}
-			if err := f.SettleStopWithChild(f.ctx, req, process, &observedChild, tc.observed); err != nil {
-				t.Fatal(err)
-			}
+			must(t, f.SettleStopWithChild(f.ctx, req, process, &observedChild, tc.observed))
 			run, err := f.Run(f.ctx, *req.ExpectedRun)
 			if err != nil || run.State != ports.RunSettled || run.Reason == nil || *run.Reason != ports.ErrHostCheckHandoffPending {
 				t.Fatalf("STOP changed the settled run outcome: %+v (%v)", run, err)
@@ -81,9 +75,7 @@ func TestSettleStopWithSettledHostCheckChild(t *testing.T) {
 			var pid *int
 			var birth *string
 			err = f.reader.QueryRowContext(f.ctx, "SELECT child_pid,child_pid_identity FROM runs WHERE id=?", *req.ExpectedRun).Scan(&pid, &birth)
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			if tc.cleared {
 				if pid != nil || birth != nil {
 					t.Fatal("STOP retained child process data after confirmed exit")
@@ -105,9 +97,7 @@ func TestNotificationRollbackRequiresSettledHostCheckChildCleanup(t *testing.T) 
 	} {
 		t.Run(string(tc.reason), func(t *testing.T) {
 			f, req, child := stoppedHostCheckFixture(t)
-			if err := f.SettleStop(f.ctx, req, tc.process); err != nil {
-				t.Fatal(err)
-			}
+			must(t, f.SettleStop(f.ctx, req, tc.process))
 			task, err := f.Task(f.ctx, req.TaskID)
 			if err != nil || task.Summary.Blocker == nil || *task.Summary.Blocker != tc.reason {
 				t.Fatalf("task = %+v (%v), want reason %s", task.Summary, err, tc.reason)
@@ -118,9 +108,7 @@ func TestNotificationRollbackRequiresSettledHostCheckChildCleanup(t *testing.T) 
 			if _, err := f.NotificationSchema(f.ctx, ports.NotificationRollback); !record.Is(err, ports.ErrHostCheckHandoffPending) {
 				t.Fatalf("rollback with retained child = %v, want %s", err, ports.ErrHostCheckHandoffPending)
 			}
-			if err := f.SettleStopWithChild(f.ctx, req, ports.ProcessExited, &child, ports.ProcessExited); err != nil {
-				t.Fatal(err)
-			}
+			must(t, f.SettleStopWithChild(f.ctx, req, ports.ProcessExited, &child, ports.ProcessExited))
 			if schema, err := f.NotificationSchema(f.ctx, ports.NotificationRollback); err != nil || schema != notificationRollbackSchema {
 				t.Fatalf("rollback after cleanup = (%d, %v), want (%d, nil)", schema, err, notificationRollbackSchema)
 			}

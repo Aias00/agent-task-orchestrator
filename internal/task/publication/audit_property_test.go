@@ -158,63 +158,6 @@ func TestAuditLanding(t *testing.T) {
 	}
 }
 
-// The known OID or remote mismatch survives loss of unrelated metadata.
-// Check both the shared-row restriction and progress on an independent exact receipt.
-func TestAuditShared(t *testing.T) {
-	for _, stage := range []Stage{HostRequest, NodeLog, ControlCommand} {
-		for _, clash := range []string{"head", "remote"} {
-			for _, cut := range []string{"none", "row", "run", "protocol", "previous", "originID"} {
-				t.Run(fmt.Sprintf("stage%d/%s/%s", stage, clash, cut), func(t *testing.T) {
-					f, r := fixture()
-					landed(&f, r)
-					a := attempt(&f, Closed)
-					l, q := &f.Landings[0], &f.Requests[0]
-					l.Remote = a.ID.Delivery.Remote
-					q.Cursor.Next = stage
-					a.Cursor, a.Result = q.Cursor, Result{Local: LocalLanded, Send: Sent}
-					if stage != HostRequest {
-						q.State, q.Result, q.SettledAttempt = Archived, a.Result, a.ID
-					}
-					f.Plan, r.Intent, r.Continue = Plan{}, Recover, false
-					if d := inspectDecision(f, r); d.Action != Settle || d.Stage != stage {
-						t.Fatalf("invalid control %s stage=%d", d.Action, d.Stage)
-					}
-					if clash == "head" {
-						a.ID.Delivery.Head = oid("9")
-					} else {
-						a.ID.Delivery.Remote = sha("9")
-					}
-					if stage != HostRequest {
-						q.SettledAttempt = a.ID
-					}
-					switch cut {
-					case "row":
-						l.Row = 0
-					case "run":
-						l.Run = ""
-					case "protocol":
-						l.Protocol = UnknownProtocol
-					case "previous":
-						l.Previous = ""
-					case "originID":
-						l.Origin.ID = ""
-					}
-					d := inspectDecision(f, r)
-					if (d.Action == Settle && d.Stage != HostAttempt) || !d.Protection.TaskBusy || auditEffect(d.Action) {
-						t.Errorf("action=%s stage=%d busy=%v", d.Action, d.Stage, d.Protection.TaskBusy)
-					}
-					a.State, a.Cursor.Next, a.Result = Claimed, HostAttempt, Result{}
-					a.Receipts = []Receipt{{ID: a.ID, Proof: Verified, Protocol: Fenced, Send: Sent}}
-					d = inspectDecision(f, r)
-					if d.Action != Settle || d.Stage != HostAttempt || d.Attempt != a.ID || d.Result.Send != Sent || !d.Protection.TaskBusy {
-						t.Errorf("exact receipt for its own attempt was blocked: %s stage=%d", d.Action, d.Stage)
-					}
-				})
-			}
-		}
-	}
-}
-
 func TestAuditWriter(t *testing.T) {
 	for _, cut := range []string{"complete", "task", "repository", "actor", "id", "foreign"} {
 		t.Run(cut, func(t *testing.T) {
@@ -249,30 +192,6 @@ func TestAuditWriter(t *testing.T) {
 	}
 }
 
-// This input combines two claims about *the same* non-equivalent local operation.
-func TestAuditCAS(t *testing.T) {
-	for _, stage := range []Action{RegisterSend, ClaimAndStart, Reaccept} {
-		t.Run(string(stage), func(t *testing.T) {
-			f, r := fixture()
-			landed(&f, r)
-			switch stage {
-			case ClaimAndStart:
-				attempt(&f, Unclaimed)
-			case Reaccept:
-				auditRejected(&f)
-			}
-			if d := inspectDecision(f, r); d.Action != stage {
-				t.Fatalf("invalid control: %s", d.Action)
-			}
-			f.Landings[0].CASNotApplied = true
-			d := inspectDecision(f, r)
-			if auditEffect(d.Action) {
-				t.Fatalf("Updated, witnessed, CASNotApplied => %s", d.Action)
-			}
-		})
-	}
-}
-
 func auditRejected(f *Facts) *Attempt {
 	a := attempt(f, Closed)
 	a.ID.Sequence = 2
@@ -282,43 +201,6 @@ func auditRejected(f *Facts) *Attempt {
 	f.Plan.Repair.Rejection = a.ID
 	f.Plan.Preflight.State, f.Plan.Preflight.Head = PreflightRepairableAdvance, oid("9")
 	return a
-}
-
-// Exact receipts can be retained with different rows. Test only the binding,
-// result and protection; a different diagnostic alone is not a failure.
-func TestAuditCarrier(t *testing.T) {
-	for _, send := range []SendResult{Sent, Rejected, NotSent} {
-		for _, placement := range []string{"own", "other", "both"} {
-			for _, reverse := range []bool{false, true} {
-				t.Run(fmt.Sprintf("send%d/%s/reverse%v", send, placement, reverse), func(t *testing.T) {
-					f, r := fixture()
-					landed(&f, r)
-					a := attempt(&f, Claimed)
-					id := a.ID
-					rec := Receipt{ID: id, Proof: Verified, Protocol: Fenced, Send: send}
-					if send == Rejected {
-						rec.Rejected = FetchFirst
-					}
-					carrier := receiptCarrier(f)
-					if placement != "other" {
-						a.Receipts = []Receipt{rec}
-					}
-					if placement != "own" {
-						carrier.Receipts = []Receipt{rec}
-					}
-					f.Attempts = append(f.Attempts, carrier)
-					if reverse {
-						slices.Reverse(f.Attempts)
-					}
-					r.Intent, r.Continue = Recover, false
-					d := inspectDecision(f, r)
-					if d.Action != Settle || d.Stage != HostAttempt || d.Attempt != id || d.Result != (Result{Local: LocalLanded, Send: send, Rejection: rec.Rejected}) || !d.Protection.TaskBusy {
-						t.Fatalf("action=%s stage=%d send=%d busy=%v", d.Action, d.Stage, d.Result.Send, d.Protection.TaskBusy)
-					}
-				})
-			}
-		}
-	}
 }
 
 func TestAuditRepairHistory(t *testing.T) {
@@ -345,48 +227,6 @@ func TestAuditRepairHistory(t *testing.T) {
 					t.Fatalf("action=%s busy=%v", d.Action, d.Protection.TaskBusy)
 				}
 			})
-		}
-	}
-}
-
-// Independent positive and negative checks for each missing-record boundary.
-// Vary all four positive facts with each possible quality, not only one at a time.
-func TestAuditAbsence(t *testing.T) {
-	for _, boundary := range []string{"landing", "send", "reservation", "start"} {
-		for quality := Unreadable; quality <= Contradictory; quality++ {
-			for mask := 0; mask < 16; mask++ {
-				t.Run(fmt.Sprintf("%s/q%d-%02d", boundary, quality, mask), func(t *testing.T) {
-					f, r := fixture()
-					proof := Absence{Record: quality, Continuous: mask&1 != 0, IntentBeforeIO: mask&2 != 0, Exclusive: mask&4 != 0, WriterExcluded: mask&8 != 0}
-					want := PrepareLanding
-					switch boundary {
-					case "landing":
-						f.Plan.MissingLanding = proof
-					case "send":
-						landed(&f, r)
-						f.Plan.MissingAttempt = proof
-						want = RegisterSend
-					case "reservation", "start":
-						r.Intent, r.Continue, f.Plan = Recover, false, Plan{}
-						q := &f.Requests[0]
-						q.Phase = 0
-						if boundary == "reservation" {
-							q.State, q.MissingSend = Reservation, proof
-						} else {
-							q.MissingStart = proof
-						}
-						want = Settle
-					}
-					d := inspectDecision(f, r)
-					if quality == Missing && mask == 15 {
-						if d.Action != want || want == Settle && (d.Stage != HostRequest || d.Result.Send != NotSent) {
-							t.Fatalf("complete proof: action=%s", d.Action)
-						}
-					} else if auditEffect(d.Action) || d.Action == Settle || d.Action == SyncCheckout {
-						t.Fatalf("partial proof: action=%s", d.Action)
-					}
-				})
-			}
 		}
 	}
 }

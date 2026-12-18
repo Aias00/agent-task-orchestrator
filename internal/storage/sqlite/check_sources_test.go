@@ -14,9 +14,7 @@ func TestCheckSourceTracksRowAndDispatch(t *testing.T) {
 	if err != nil || len(rows) != 0 {
 		t.Fatalf("open dispatch produced check rows: %v %v", rows, err)
 	}
-	if err := f.SaveChecks(f.ctx, set); err != nil {
-		t.Fatal(err)
-	}
+	must(t, f.SaveChecks(f.ctx, set))
 	rows, err = f.CheckHistory(f.ctx, fixtureTask)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("missing check row: %v %v", rows, err)
@@ -26,9 +24,7 @@ func TestCheckSourceTracksRowAndDispatch(t *testing.T) {
 		!sameCheckEvent(p.Event, set.Dispatch) || !matchesCheckInput(p.Binding.Input, set.ExpectedInputs) {
 		t.Fatalf("check source did not bind to the dispatch and input: %#v", p)
 	}
-	if err := f.SaveChecks(f.ctx, set); err != nil {
-		t.Fatal(err)
-	}
+	must(t, f.SaveChecks(f.ctx, set))
 	rows, err = f.CheckHistory(f.ctx, fixtureTask)
 	if err != nil || len(rows) != 1 || rows[0].Proof.RowID == nil || *rows[0].Proof.RowID != *p.RowID {
 		t.Fatalf("replay replaced the original check source: %v %v", rows, err)

@@ -16,20 +16,16 @@ import (
 
 func TestTimelineEventKindFilter(t *testing.T) {
 	f := newR2Fixture(t, false, nil)
-	if err := f.EnsureTimelineKeys(); err != nil {
-		t.Fatal(err)
-	}
+	must(t, f.EnsureTimelineKeys())
 	binding := f.task.Summary.Task
 	caller := ports.Caller{Principal: "fixture", Authority: ports.LocalAuthority}
 	add := func(kind string) ports.EventID {
 		t.Helper()
 		var id ports.EventID
-		if err := f.write(f.ctx, func(tx *sql.Tx) error {
+		must(t, f.write(f.ctx, func(tx *sql.Tx) error {
 			return tx.QueryRowContext(f.ctx, `INSERT INTO events(task_id,run_id,kind,detail_json,created_at)
 				VALUES(?,?,?,'{}',1) RETURNING id`, binding.ID, r2Run, kind).Scan(&id)
-		}); err != nil {
-			t.Fatal(err)
-		}
+		}))
 		return id
 	}
 	first := add("fixture_started")
@@ -39,9 +35,7 @@ func TestTimelineEventKindFilter(t *testing.T) {
 	read := func(q ports.TimelineQuery, size int) ports.TimelinePage {
 		t.Helper()
 		page, err := f.RunTimeline(f.ctx, caller, binding, binding.ID, &q, nil, &size)
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		return page
 	}
 	kinds := []string{"fixture_started", "fixture_finished", "fixture_started"}
@@ -72,26 +66,18 @@ func TestTimelineEventKindFilter(t *testing.T) {
 	}
 
 	key, err := f.timelineCursorKey(false, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	codec, err := timelineCipher(key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	cursor, err := decodeTimelineCursor(codec, *page.NextCursor)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	observed := time.Unix(int64(page.ObservedAt), 0)
 	if cursor.Expires != observed.Add(24*time.Hour).Unix() && cursor.Expires != observed.Add(24*time.Hour+time.Second).Unix() {
 		t.Fatalf("cursor did not get a 24-hour lifetime: %+v", cursor)
 	}
 	cursor.Expires = time.Now().Unix()
 	expired, err := cursor.seal(codec)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	stale := read(ports.TimelineQuery{PageCursor: &expired, EventKinds: canonical}, 1)
 	if !stale.ResyncRequired || stale.Gap == nil || stale.Gap.Reason != "cursor_expired" || stale.NextCursor != nil || stale.CheckpointCursor != nil {
 		t.Fatalf("expired page = %+v", stale)
@@ -102,14 +88,10 @@ func TestTimelineEventKindFilter(t *testing.T) {
 		t.Fatalf("legacy page = %+v", legacy)
 	}
 	legacyCursor, err := decodeTimelineCursor(codec, *legacy.NextCursor)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	rawScope, err := json.Marshal([]any{caller.Principal, caller.Authority, binding.ID, binding.Kind, binding.ParentID,
 		binding.ChildName, binding.Generation, binding.Repository, binding.ID, legacyCursor.Run})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	if legacyCursor.EventKinds != "" || legacyCursor.Scope != contract.SHA256(rawScope) {
 		t.Fatalf("legacy cursor scope changed: %+v", legacyCursor)
 	}
@@ -132,12 +114,7 @@ func TestTimelineEventKindFilter(t *testing.T) {
 		t.Fatalf("maximum whitelist exceeded cursor size: %+v", maxPage)
 	}
 	// Even an event outside the whitelist can anchor the complete ledger window.
-	if err := f.write(f.ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(f.ctx, `UPDATE events SET created_at=2 WHERE id=?`, high)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	f.execFixture(t, f.ctx, `UPDATE events SET created_at=2 WHERE id=?`, high)
 	changed := read(ports.TimelineQuery{PageCursor: page.NextCursor, EventKinds: canonical}, 1)
 	if !changed.ResyncRequired || changed.Gap == nil || changed.Gap.Reason != "history_changed" || len(changed.Events) != 0 {
 		t.Fatalf("changed watermark page = %+v", changed)

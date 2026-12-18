@@ -14,9 +14,7 @@ func TestRuntimeUsagePreservesLargeIntegerCounters(t *testing.T) {
 	sample := func(tokens int64) record.Object {
 		fields := record.Object{}
 		for key, value := range map[string]any{"mode": "cumulative", "attempt": 1, "input_tokens": tokens} {
-			if err := fields.Set(key, value); err != nil {
-				t.Fatal(err)
-			}
+			must(t, fields.Set(key, value))
 		}
 		return fields
 	}
@@ -24,23 +22,17 @@ func TestRuntimeUsagePreservesLargeIntegerCounters(t *testing.T) {
 	if !usageRegresses(before, after) || usageRegresses(after, before) {
 		t.Fatal("cumulative counters must compare as integers")
 	}
-	if err := store.write(ctx, func(tx *sql.Tx) error {
+	must(t, store.write(ctx, func(tx *sql.Tx) error {
 		if _, err := store.event(ctx, tx, fixtureTask, nil, "worker_dispatch_open", record.Object{}); err != nil {
 			return err
 		}
 		_, err := store.event(ctx, tx, fixtureTask, nil, "worker_usage", before)
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	raw, err := store.RuntimeEvidence(ctx, fixtureTask, ports.EvidenceRuntime, 0, 20)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	doc, err := record.Decode[record.Object](string(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	usage := record.Get[record.Object](doc, "usage")
 	if actual := record.Get[int64](usage, "input_tokens"); actual != high {
 		t.Fatalf("input tokens = %d, want %d", actual, high)
@@ -52,7 +44,7 @@ func TestRuntimeUsageKeepsCurrencyAndCoverageWithEffectiveSamples(t *testing.T) 
 	run := ports.RunID("run-00000000000000000000000000000001")
 	appendUsage := func(attempt int, currency string) {
 		t.Helper()
-		if err := store.write(ctx, func(tx *sql.Tx) error {
+		must(t, store.write(ctx, func(tx *sql.Tx) error {
 			if _, err := store.event(ctx, tx, fixtureTask, &run, "worker_dispatch_open", map[string]int{"attempt": attempt}); err != nil {
 				return err
 			}
@@ -61,20 +53,14 @@ func TestRuntimeUsageKeepsCurrencyAndCoverageWithEffectiveSamples(t *testing.T) 
 				"native_cost": 0, "currency": currency, "estimated_cost": 0.25, "estimated_currency": "GBP",
 			})
 			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
+		}))
 	}
 	read := func() (record.Object, record.Object) {
 		t.Helper()
 		raw, err := store.RuntimeEvidence(ctx, fixtureTask, ports.EvidenceUsage, 0, 1)
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		page, err := record.Decode[record.Object](string(raw))
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		return page, record.Get[record.Object](page, "usage")
 	}
 	appendUsage(1, "EUR")
@@ -98,12 +84,10 @@ func TestAuthenticationEvidenceRequiresLatestWitnessForRequestedRun(t *testing.T
 	other := ports.RunID("run-00000000000000000000000000000002")
 	appendEvent := func(run ports.RunID, kind string, fields map[string]string) {
 		t.Helper()
-		if err := store.write(ctx, func(tx *sql.Tx) error {
+		must(t, store.write(ctx, func(tx *sql.Tx) error {
 			_, err := store.event(ctx, tx, fixtureTask, &run, kind, fields)
 			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
+		}))
 	}
 	appendEvent(run, "review_failed", map[string]string{"code": "AUTH_BLOCKED", "auth_witness": "stderr", "detail": "private"})
 	appendEvent(other, "worker_finished", map[string]string{"code": "AUTH_BLOCKED", "auth_witness": "terminal_error"})

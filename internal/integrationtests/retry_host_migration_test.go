@@ -134,9 +134,7 @@ func (p legacyTaskPublisher) PublishRefCAS(_ context.Context, c ports.GitCandida
 }
 
 func TestRetryRecheckLegacyTaskPublication(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires ATO_INTEGRATION_GIT=1")
-	}
+	requireGitIntegration(t)
 	r := newReviewRegression(t, nil, nil, retryOptIn)
 	git := fixtureGit(t, r.localFixture)
 	git(r.repo.Root, "branch", "-M", "main")
@@ -161,9 +159,7 @@ func TestRetryRecheckLegacyTaskPublication(t *testing.T) {
 }
 
 func TestRetryUpgradeWitnessedLegacyCandidate(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires ATO_INTEGRATION_GIT=1")
-	}
+	requireGitIntegration(t)
 	r := newReviewRegression(t, nil, nil, retryOptIn)
 	git := fixtureGit(t, r.localFixture)
 	git(r.repo.Root, "branch", "-M", "main")
@@ -194,9 +190,7 @@ func TestRetryUpgradeWitnessedLegacyCandidate(t *testing.T) {
 }
 
 func TestRetryRecheckMissingPrimaryLanding(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires ATO_INTEGRATION_GIT=1")
-	}
+	requireGitIntegration(t)
 	r := newReviewRegression(t, nil, nil, retryOptIn)
 	git := fixtureGit(t, r.localFixture)
 	git(r.repo.Root, "branch", "-M", "main")
@@ -380,9 +374,7 @@ func TestRetryHostGitResumesOnlyVerifiedProduct(t *testing.T) {
 }
 
 func TestRetryHostGitLandsAfterCheckoutConflict(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires ATO_INTEGRATION_GIT=1")
-	}
+	requireGitIntegration(t)
 	r := newReviewRegression(t, nil, nil, retryOptIn)
 	git := fixtureGit(t, r.localFixture)
 	git(r.repo.Root, "branch", "-M", "main")

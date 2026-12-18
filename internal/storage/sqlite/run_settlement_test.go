@@ -11,24 +11,16 @@ func TestSettleRunBindsFinalStage(t *testing.T) {
 	f := newR2Fixture(t, false, nil)
 	f.claim(t, r2Run)
 	checks, _ := f.openChecks(t)
-	if err := f.SaveChecks(f.ctx, checks); err != nil {
-		t.Fatal(err)
-	}
+	must(t, f.SaveChecks(f.ctx, checks))
 	row, err := f.Task(f.ctx, fixtureTask)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	next := "Provide the missing interface."
 	reason := ports.ErrorCode("WORKER_BLOCKED")
 	settled, err := f.SettleRun(f.ctx, ports.RunOutcome{Run: f.run.Binding, State: "blocked", ExpectedRevision: row.Revision,
 		Reason: &reason, NextStep: &next, Stage: []byte(`{"stage_id":"implement","turn":3,"run_id":"old"}`)})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	saved, err := f.Run(f.ctx, r2Run)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	for _, r := range []ports.RunRecord{settled, saved} {
 		stage := parentactivity.ReadStage(parentactivity.PublicStage(r.Stage, r2Run), r2Run)
 		_, passed, err := f.ActivityReceipts(f.ctx, fixtureTask, r2Run, stage.Attempt)
@@ -51,18 +43,14 @@ func TestLandChecksForProductRetainedAcrossResume(t *testing.T) {
 	f := newR2Fixture(t, false, nil)
 	f.claim(t, r2Run)
 	set, product := f.openChecks(t)
-	if err := f.SaveChecks(f.ctx, set); err != nil {
-		t.Fatal(err)
-	}
+	must(t, f.SaveChecks(f.ctx, set))
 	block := func() {
 		t.Helper()
 		// The runtime retains the original product document across a later run.
 		product.Run = ports.RunBinding{}
 		_, err := f.SettleRun(f.ctx, ports.RunOutcome{Run: f.run.Binding, ExpectedRevision: f.current(t).Revision,
 			State: "blocked", Product: &product})
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 	}
 	block()
 	resume := func(id ports.RunID) {
@@ -70,9 +58,7 @@ func TestLandChecksForProductRetainedAcrossResume(t *testing.T) {
 		row := f.current(t)
 		_, err := f.PrepareRun(f.ctx, ports.RunPreparation{Task: row.Summary.Task, RunID: id, Kind: ports.RunResume,
 			Frozen: row.Spec, ExpectedRowRevision: row.Revision})
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		f.claim(t, id)
 	}
 	resume(r2Next)
@@ -84,9 +70,7 @@ func TestLandChecksForProductRetainedAcrossResume(t *testing.T) {
 	set, _ = f.openChecks(t)
 	reason := ports.ErrProductChanged
 	set.Passed, set.Failure, set.Receipts[0].Proof.Binding.ProductID = false, &reason, nil
-	if err := f.SaveChecks(f.ctx, set); err != nil {
-		t.Fatal(err)
-	}
+	must(t, f.SaveChecks(f.ctx, set))
 	block()
 	if err := f.RequireLandingChecks(f.ctx, f.current(t)); err == nil {
 		t.Fatal("a newer failed check batch was ignored")

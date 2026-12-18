@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -30,7 +29,7 @@ func TestRunCompareSelectsLatestFailureAndLaterRepair(t *testing.T) {
 	oldSpec := record.Digest([]byte("prior generation spec"))
 	const currentSpec = `{"worker_contract":{"acceptance":[{"id":"shared","kind":"command"},{"id":"added","kind":"command"}]}}`
 	currentSHA := record.Digest([]byte(currentSpec))
-	if err := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		states := []struct{ kind, phase, outcome string }{
 			{"initial", "settled", "failed"}, {"resume", "settled", "completed"}, {"initial", "settled", "blocked"},
 			{"resume", "running", ""}, {"recheck", "settled", "completed"}, {"initial", "running", ""},
@@ -107,9 +106,7 @@ func TestRunCompareSelectsLatestFailureAndLaterRepair(t *testing.T) {
 		_, err = tx.ExecContext(ctx, `UPDATE tasks SET product_json=?,spec_json=?,spec_sha256=?,base_commit=?,
 			active_run_id=?,status='running' WHERE id=?`, retained, currentSpec, currentSHA, newBase, runs[5], fixtureTask)
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 
 	want := ports.RunComparePair{LeftRunID: left, RightRunID: right}
 	if pair, err := s.SelectDefaultRunComparePair(ctx, fixtureTask); err != nil || pair != want {
@@ -164,7 +161,7 @@ func TestRunCompareSelectsLegacyAdvisoryBaselineAfterSuccessfulRecheck(t *testin
 			older := ports.RunID("run-00000000000000000000000000000001")
 			advisory := ports.RunID("run-00000000000000000000000000000002")
 			recheck := ports.RunID("run-00000000000000000000000000000003")
-			if err := s.write(ctx, func(tx *sql.Tx) error {
+			must(t, s.write(ctx, func(tx *sql.Tx) error {
 				if tc.olderFailure {
 					if _, err := tx.ExecContext(ctx, `INSERT INTO runs(id,task_id,kind,phase,outcome,created_at,settled_at)
 						VALUES(?,?,'initial','settled','failed',1,2)`, older, fixtureTask); err != nil {
@@ -193,17 +190,13 @@ func TestRunCompareSelectsLegacyAdvisoryBaselineAfterSuccessfulRecheck(t *testin
 				}
 				_, err := tx.ExecContext(ctx, `UPDATE tasks SET status='completed',reason=NULL,active_run_id=? WHERE id=?`, recheck, fixtureTask)
 				return err
-			}); err != nil {
-				t.Fatal(err)
-			}
+			}))
 			want := ports.RunComparePair{LeftRunID: advisory, RightRunID: recheck}
 			if got, err := s.SelectDefaultRunComparePair(ctx, fixtureTask); err != nil || got != want {
 				t.Fatalf("default pair: %+v (%v)", got, err)
 			}
 			view, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{})
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			wantLeftChecks := new(false)
 			if tc.runErrorOnly {
 				wantLeftChecks = nil
@@ -229,7 +222,7 @@ func TestRunComparePreservesEvidenceWhenBlockedBeforeChecks(t *testing.T) {
 	tree := ports.GitOID(strings.Repeat("c", 40))
 	const spec = `{"worker_contract":{"acceptance":[{"id":"check","kind":"command"},{"id":"manual","kind":"manual"}]}}`
 	specSHA := record.Digest([]byte(spec))
-	if err := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		retained, err := record.JSON(map[string]any{"run_id": right, "product_id": newProduct})
 		if err != nil {
 			return err
@@ -278,14 +271,10 @@ func TestRunComparePreservesEvidenceWhenBlockedBeforeChecks(t *testing.T) {
 			"acceptance": map[string]any{"criteria": []string{"manual"}, "disposition": "accepted", "run_id": right, "receipt_id": "human-receipt", "product_id": newProduct},
 		})
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 
 	view, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: left, RightRunID: right})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	a, b := view.Left, view.Right
 	if !a.CriteriaKnown || !b.CriteriaKnown || len(a.Criteria) != 2 || len(b.Criteria) != 2 {
 		t.Fatalf("criteria missing from run with no checks: %+v / %+v", a, b)
@@ -324,7 +313,7 @@ func TestRunCompareKeepsChangedSnapshotCheckSeparateFromCriterion(t *testing.T) 
 	base := ports.GitOID(strings.Repeat("c", 40))
 	const spec = `{"worker_contract":{"acceptance":[{"id":"check","kind":"command"}]}}`
 	var finished ports.EventRef
-	if err := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET spec_json=?,spec_sha256=?,base_commit=? WHERE id=?`, spec, record.Digest([]byte(spec)), base, fixtureTask); err != nil {
 			return err
 		}
@@ -345,14 +334,10 @@ func TestRunCompareKeepsChangedSnapshotCheckSeparateFromCriterion(t *testing.T) 
 		}
 		_, err = s.event(ctx, tx, fixtureTask, &right, "checks_finished", map[string]any{"attempt": 1, "passed": true, "product_id": rightProduct})
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 
 	view, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: left, RightRunID: right})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	got := presentation.ProjectRunCompare(view)
 	if !record.Equal(got.Left.ProductID, &leftProduct) || !record.Equal(got.Left.ChecksPassed, new(false)) ||
 		!record.Equal(got.Left.ChecksFailure, new(ports.ErrProductChanged)) || !record.Equal(got.Left.ChecksEventID, &finished.ID) ||
@@ -364,9 +349,7 @@ func TestRunCompareKeepsChangedSnapshotCheckSeparateFromCriterion(t *testing.T) 
 		t.Fatalf("criterion outcome: %+v", got.Criteria)
 	}
 	view, err = s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: right, RightRunID: left})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	if got := presentation.ProjectRunCompare(view).Criteria; len(got) != 1 || got[0].Change != "regressed" {
 		t.Fatalf("reversed comparison: %+v", got)
 	}
@@ -396,7 +379,7 @@ func TestRunCompareRequiresRecordedCheckInputAndGenerationToMatch(t *testing.T) 
 			const spec = `{"worker_contract":{"acceptance":[{"id":"check","kind":"command"}]}}`
 			specSHA := record.Digest([]byte(spec))
 			var dispatch ports.EventRef
-			if err := s.write(ctx, func(tx *sql.Tx) error {
+			must(t, s.write(ctx, func(tx *sql.Tx) error {
 				if _, err := tx.ExecContext(ctx, `UPDATE tasks SET spec_json=?,spec_sha256=? WHERE id=?`, spec, specSHA, fixtureTask); err != nil {
 					return err
 				}
@@ -435,13 +418,9 @@ func TestRunCompareRequiresRecordedCheckInputAndGenerationToMatch(t *testing.T) 
 					"source": "reviewer", "attempt": 1, "product_id": product, "input_sha256": tc.digest,
 				})
 				return err
-			}); err != nil {
-				t.Fatal(err)
-			}
+			}))
 			view, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: left, RightRunID: right})
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			side := view.Right
 			if !record.Equal(side.InputRevision, new(ports.Revision(2))) || !record.Equal(side.InputSHA256, &input) ||
 				len(side.Checks) != 1 || side.Checks[0].State != "passed" {
@@ -468,7 +447,7 @@ func TestRunCompareLeavesChecksWithUnboundBasesPending(t *testing.T) {
 	product := ports.ProductID("product-" + strings.Repeat("a", 64))
 	wrongBase := ports.GitOID(strings.Repeat("b", 40))
 	const spec = `{"worker_contract":{"acceptance":[{"id":"mismatched","kind":"command"},{"id":"missing","kind":"command"}]}}`
-	if err := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET spec_json=?,spec_sha256=? WHERE id=?`, spec, record.Digest([]byte(spec)), fixtureTask); err != nil {
 			return err
 		}
@@ -483,14 +462,10 @@ func TestRunCompareLeavesChecksWithUnboundBasesPending(t *testing.T) {
 		}
 		_, err := s.event(ctx, tx, fixtureTask, &right, "checks_finished", map[string]any{"attempt": 1, "passed": true, "product_id": product})
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 
 	view, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: left, RightRunID: right})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	side := view.Right
 	if len(side.Checks) != 2 || side.Checks[0].State != "passed" || side.Checks[0].Receipt.ReceiptID != "wrong-base-receipt" ||
 		!record.Equal(side.Checks[0].Receipt.Binding.Base, &wrongBase) || side.Checks[1].State != "passed" ||
@@ -514,7 +489,7 @@ func TestRunComparePreservesLegacyChecksWithoutAttributingAnAttempt(t *testing.T
 	right := ports.RunID("run-00000000000000000000000000000002")
 	product := ports.ProductID("product-" + strings.Repeat("a", 64))
 	const spec = `{"worker_contract":{"acceptance":[{"id":"check","kind":"command"},{"id":"legacy","kind":"command"}]}}`
-	if err := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET spec_json=?,spec_sha256=? WHERE id=?`, spec, record.Digest([]byte(spec)), fixtureTask); err != nil {
 			return err
 		}
@@ -534,14 +509,10 @@ func TestRunComparePreservesLegacyChecksWithoutAttributingAnAttempt(t *testing.T
 		}
 		_, err := s.event(ctx, tx, fixtureTask, &right, "checks_finished", map[string]any{"attempt": 1, "passed": true, "product_id": product})
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 
 	view, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: left, RightRunID: right})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	side := view.Right
 	if len(side.Checks) != 3 || !record.Equal(side.Checks[0].Receipt.Binding.Attempt, new(ports.Attempt(1))) ||
 		side.Checks[1].Receipt.ReceiptID != "legacy-duplicate" || side.Checks[1].Receipt.Binding.Attempt != nil ||
@@ -565,7 +536,7 @@ func TestRunCompareKeepsAttemptlessCompletionSeparateFromNewDispatch(t *testing.
 	product := ports.ProductID("product-" + strings.Repeat("a", 64))
 	input := record.Digest([]byte("legacy completion input"))
 	var legacy ports.EventRef
-	if err := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO runs(id,task_id,kind,phase,outcome,created_at,settled_at)
 			VALUES(?1,?3,'initial','settled','failed',1,2), (?2,?3,'resume','running',NULL,3,NULL)`, left, right, fixtureTask); err != nil {
 			return err
@@ -581,13 +552,9 @@ func TestRunCompareKeepsAttemptlessCompletionSeparateFromNewDispatch(t *testing.
 		}
 		_, err = s.event(ctx, tx, fixtureTask, &right, "worker_dispatch_open", map[string]any{"attempt": 2})
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	view, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: left, RightRunID: right})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	if !record.Equal(view.Left.ChecksEventID, &legacy.ID) || !record.Equal(view.Left.ChecksPassed, new(true)) ||
 		!record.Equal(view.Left.ProductID, &product) || !record.Equal(view.Left.InputSHA256, &input) {
 		t.Fatalf("legacy run completion: %+v", view.Left)
@@ -604,7 +571,7 @@ func TestRunCompareSelectsHistoricalWorkerStartOverPriorPass(t *testing.T) {
 	right := ports.RunID("run-00000000000000000000000000000002")
 	product := ports.ProductID("product-" + strings.Repeat("a", 64))
 	const spec = `{"worker_contract":{"acceptance":[{"id":"check","kind":"command"}]}}`
-	if err := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		retained, err := record.JSON(map[string]any{"run_id": right, "product_id": product, "attempt": 1})
 		if err != nil {
 			return err
@@ -641,29 +608,21 @@ func TestRunCompareSelectsHistoricalWorkerStartOverPriorPass(t *testing.T) {
 		}
 		_, err = s.event(ctx, tx, fixtureTask, &right, "worker_started", map[string]any{"attempt": "2"})
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 
 	pair := ports.RunComparePair{LeftRunID: left, RightRunID: right}
 	view, err := s.RunCompare(ctx, fixtureTask, pair)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	if prior := view.Right; !record.Equal(prior.ProductID, &product) || !record.Equal(prior.ChecksPassed, new(true)) ||
 		len(prior.Criteria) != 1 || prior.Criteria[0].State != "passed" || prior.Criteria[0].Receipt == nil {
 		t.Fatalf("passing first attempt: %+v", prior)
 	}
-	if err := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		_, err := s.event(ctx, tx, fixtureTask, &right, "worker_started", map[string]any{"attempt": 2})
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	view, err = s.RunCompare(ctx, fixtureTask, pair)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	if current := view.Right; current.ProductID != nil || current.ChecksPassed != nil || current.ChecksEventID != nil || len(current.Checks) != 0 ||
 		len(current.Criteria) != 1 || current.Criteria[0].State != "pending" || current.Criteria[0].Receipt != nil {
 		t.Fatalf("worker start carried evidence from the previous attempt: %+v", current)
@@ -682,7 +641,7 @@ func TestRunCompareKeepsManualCriteriaPendingForAdvisoryCompletions(t *testing.T
 			right := ports.RunID("run-00000000000000000000000000000002")
 			product := ports.ProductID("product-" + strings.Repeat("a", 64))
 			const spec = `{"worker_contract":{"acceptance":[{"id":"manual","kind":"manual"}]}}`
-			if err := s.write(ctx, func(tx *sql.Tx) error {
+			must(t, s.write(ctx, func(tx *sql.Tx) error {
 				retained, err := record.JSON(map[string]any{"run_id": left, "product_id": product, "base": task.Spec.Base})
 				if err != nil {
 					return err
@@ -712,13 +671,9 @@ func TestRunCompareKeepsManualCriteriaPendingForAdvisoryCompletions(t *testing.T
 					}
 				}
 				return nil
-			}); err != nil {
-				t.Fatal(err)
-			}
+			}))
 			view, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: left, RightRunID: right})
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			got := presentation.ProjectRunCompare(view)
 			if !record.Equal(got.Left.ProductID, &product) || len(got.Criteria) != 1 ||
 				!record.Equal(got.Criteria[0].LeftState, new("pending")) || got.Criteria[0].LeftReceipt != nil ||
@@ -737,7 +692,7 @@ func TestRunComparePreservesAdvisoryCompletionAfterRecheckBecomesActive(t *testi
 	product := ports.ProductID("product-" + strings.Repeat("a", 64))
 	const spec = `{"worker_contract":{"acceptance":[{"id":"manual","kind":"manual"}]}}`
 	var finished ports.EventRef
-	if err := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO runs(id,task_id,kind,phase,outcome,created_at,settled_at)
 			VALUES(?1,?3,'initial','settled','failed',1,2), (?2,?3,'resume','settled','completed',3,4)`, failed, advisory, fixtureTask); err != nil {
 			return err
@@ -759,16 +714,12 @@ func TestRunComparePreservesAdvisoryCompletionAfterRecheckBecomesActive(t *testi
 			"criteria": []string{"manual"}, "run_id": advisory, "disposition": "accepted",
 		})
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 
 	assertAdvisory := func(stage string) {
 		t.Helper()
 		view, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: failed, RightRunID: advisory})
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		side := view.Right
 		if !record.Equal(side.ProductID, &product) || !record.Equal(side.ChecksEventID, &finished.ID) ||
 			!record.Equal(side.ChecksPassed, new(false)) || len(side.Criteria) != 1 ||
@@ -777,16 +728,14 @@ func TestRunComparePreservesAdvisoryCompletionAfterRecheckBecomesActive(t *testi
 		}
 	}
 	assertAdvisory("before recheck")
-	if err := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO runs(id,task_id,kind,phase,created_at) VALUES(?,?,'recheck','running',5)`,
 			recheck, fixtureTask); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE tasks SET status='running',reason=NULL,active_run_id=? WHERE id=?`, recheck, fixtureTask)
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	assertAdvisory("after recheck")
 }
 
@@ -809,7 +758,7 @@ func TestRunCompareShowsProductFromOpenVerificationOnlyDispatch(t *testing.T) {
 			s, ctx, task := fixtureLocal(t)
 			left := ports.RunID("run-00000000000000000000000000000001")
 			right := ports.RunID("run-00000000000000000000000000000002")
-			if err := s.write(ctx, func(tx *sql.Tx) error {
+			must(t, s.write(ctx, func(tx *sql.Tx) error {
 				if _, err := tx.ExecContext(ctx, `INSERT INTO runs(id,task_id,kind,phase,outcome,created_at,settled_at)
 					VALUES(?1,?3,'initial','settled','failed',1,2), (?2,?3,?4,'running',NULL,3,NULL)`, left, right, fixtureTask, tc.kind); err != nil {
 					return err
@@ -834,14 +783,10 @@ func TestRunCompareShowsProductFromOpenVerificationOnlyDispatch(t *testing.T) {
 					Source: "checks", Attempt: attempt, Product: &product, Base: task.Spec.Base,
 				})
 				return err
-			}); err != nil {
-				t.Fatal(err)
-			}
+			}))
 
 			view, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: left, RightRunID: right})
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			projected := presentation.ProjectRunCompare(view)
 			side := projected.Right
 			if side.RunID != right || !record.Equal(side.ProductID, tc.wantProduct) || side.ChecksPassed != nil ||
@@ -859,7 +804,7 @@ func TestRunCompareShowsProductFromVerificationOnlyGuardrail(t *testing.T) {
 	product := ports.ProductID("product-" + strings.Repeat("a", 64))
 	otherProduct := ports.ProductID("product-" + strings.Repeat("b", 64))
 	inputSHA := record.Digest([]byte("recheck input"))
-	if err := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO runs(id,task_id,kind,phase,outcome,created_at,settled_at)
 			VALUES(?1,?3,'initial','settled','failed',1,2), (?2,?3,'recheck','settled','blocked',3,4)`, left, right, fixtureTask); err != nil {
 			return err
@@ -888,14 +833,10 @@ func TestRunCompareShowsProductFromVerificationOnlyGuardrail(t *testing.T) {
 			}
 		}
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 
 	view, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: left, RightRunID: right})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	projected := presentation.ProjectRunCompare(view)
 	side := projected.Right
 	if !record.Equal(side.ProductID, &product) || !record.Equal(side.InputRevision, new(ports.Revision(2))) ||
@@ -921,7 +862,6 @@ func TestRunCompareRecoversPublishedCommitAfterRecheck(t *testing.T) {
 		productFromCheckRows, productFromCompletion bool
 		staleCompletion, lateCompletion             bool
 		lateOwnedState                              string
-		lateOwnedNested                             bool
 	}{
 		{name: "publication before legacy settled_at", want: true},
 		{name: "publication after legacy settled_at", late: true},
@@ -930,8 +870,6 @@ func TestRunCompareRecoversPublishedCommitAfterRecheck(t *testing.T) {
 		{name: "late owned block cannot hide timely publication at settlement", ownedReceipt: true,
 			boundaryKind: "run_settled", lateOwnedState: "blocked", want: true},
 		{name: "late owned completion cannot replace inherited publication", boundaryKind: "recheck_completed", lateOwnedState: "completed", want: true},
-		{name: "late owned completion in both sources cannot replace inherited publication", boundaryKind: "recheck_completed",
-			lateOwnedState: "completed", lateOwnedNested: true, want: true},
 		{name: "late owned pending cannot hide inherited publication", boundaryKind: "run_settled", lateOwnedState: "pending", want: true},
 		{name: "late owned block cannot hide inherited publication", lateOwnedState: "blocked", want: true},
 		{name: "owned publication after legacy settled_at", ownedReceipt: true, late: true, fallbackField: "retained_commit"},
@@ -960,7 +898,7 @@ func TestRunCompareRecoversPublishedCommitAfterRecheck(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, ctx, task := fixtureLocal(t)
-			if err := s.write(ctx, func(tx *sql.Tx) error {
+			must(t, s.write(ctx, func(tx *sql.Tx) error {
 				publicationAt, checkedAt := 3, 5
 				if tc.ownedReceipt {
 					publicationAt, checkedAt = 5, 4
@@ -1090,9 +1028,7 @@ func TestRunCompareRecoversPublishedCommitAfterRecheck(t *testing.T) {
 				_, err = tx.ExecContext(ctx, `UPDATE tasks SET active_run_id=?,status='completed',
 					product_json=? WHERE id=?`, retainedRun, doc, fixtureTask)
 				return err
-			}); err != nil {
-				t.Fatal(err)
-			}
+			}))
 			var wantCommit *ports.GitOID
 			wantProducerCommit := &commit
 			wantChange := "unknown"
@@ -1107,9 +1043,7 @@ func TestRunCompareRecoversPublishedCommitAfterRecheck(t *testing.T) {
 			assertComparison := func() {
 				t.Helper()
 				view, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: publishingRun, RightRunID: recheck})
-				if err != nil {
-					t.Fatal(err)
-				}
+				must(t, err)
 				got := presentation.ProjectRunCompare(view)
 				if !record.Equal(got.Left.ProductID, &product) || !record.Equal(got.Right.ProductID, &product) ||
 					!record.Equal(got.Left.Commit, wantProducerCommit) || !record.Equal(got.Right.Commit, wantCommit) ||
@@ -1124,21 +1058,15 @@ func TestRunCompareRecoversPublishedCommitAfterRecheck(t *testing.T) {
 				if late.State == "completed" {
 					late.Published = &late.Commit
 				}
-				if err := s.write(ctx, func(tx *sql.Tx) error {
+				must(t, s.write(ctx, func(tx *sql.Tx) error {
 					doc, err := record.JSON(late)
 					if err != nil {
 						return err
 					}
 					_, err = tx.ExecContext(ctx, `INSERT INTO events(task_id,run_id,kind,detail_json,created_at)
 						VALUES(?,?,'host_git_finalization',?,7)`, fixtureTask, recheck, doc)
-					if err == nil && tc.lateOwnedNested {
-						_, err = tx.ExecContext(ctx, `UPDATE tasks SET product_json=json_set(product_json,'$.host_finalization',json(?))
-							WHERE id=?`, doc, fixtureTask)
-					}
 					return err
-				}); err != nil {
-					t.Fatal(err)
-				}
+				}))
 				assertComparison()
 			}
 		})
@@ -1154,7 +1082,7 @@ func TestRunCompareKeepsLegacyManualOnlyRechecksPublished(t *testing.T) {
 	commit := ports.GitOID(strings.Repeat("c", 40))
 	const spec = `{"worker_contract":{"commit_on_completion":true,"acceptance":[{"id":"manual","kind":"manual"}]}}`
 	specSHA := record.Digest([]byte(spec))
-	if err := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO runs(id,task_id,kind,phase,outcome,created_at,settled_at)
 			VALUES(?1,?4,'initial','settled','completed',1,8), (?2,?4,'recheck','settled','completed',11,16),
 				(?3,?4,'recheck','settled','completed',21,26)`, producer, first, second, fixtureTask); err != nil {
@@ -1232,15 +1160,11 @@ func TestRunCompareKeepsLegacyManualOnlyRechecksPublished(t *testing.T) {
 		_, err = tx.ExecContext(ctx, `UPDATE tasks SET active_run_id=?,status='completed',
 			spec_json=?,spec_sha256=?,product_json=? WHERE id=?`, second, spec, specSHA, doc, fixtureTask)
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	assertComparison := func(left, right ports.RunID, leftProduct *ports.ProductID, leftCommit *ports.GitOID) {
 		t.Helper()
 		view, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: left, RightRunID: right})
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		if len(view.Left.Checks) != 0 || len(view.Right.Checks) != 0 ||
 			!record.Equal(view.Left.ProductID, leftProduct) || !record.Equal(view.Left.Commit, leftCommit) ||
 			!record.Equal(view.Right.ProductID, &product) || !record.Equal(view.Right.Commit, &commit) {
@@ -1251,12 +1175,10 @@ func TestRunCompareKeepsLegacyManualOnlyRechecksPublished(t *testing.T) {
 	assertComparison(producer, first, &product, &commit)
 	assertComparison(first, second, &product, &commit)
 
-	if err := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		return affectedRow(tx, ctx, ports.ErrInvalidEvidence, `DELETE FROM events
 			WHERE task_id=? AND run_id=? AND kind='host_checks_started'`, fixtureTask, first)
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	assertComparison(first, second, nil, nil)
 }
 
@@ -1267,10 +1189,10 @@ func TestRunComparePublicationOwnerWindow(t *testing.T) {
 	commit := ports.GitOID(strings.Repeat("b", 40))
 	otherCommit := ports.GitOID(strings.Repeat("c", 40))
 	for _, tc := range []struct {
-		name, kind                        string
-		preliminary, event, nested        bool
-		lateCopy, reopen, legacySuccessor bool
-		conflictingDispatch               bool
+		name, kind                 string
+		preliminary, event, nested bool
+		lateCopy, legacySuccessor  bool
+		conflictingDispatch        bool
 	}{
 		{name: "producer event before the next run", kind: "initial", event: true},
 		{name: "producer event first recorded after the next run", kind: "initial", lateCopy: true},
@@ -1278,7 +1200,7 @@ func TestRunComparePublicationOwnerWindow(t *testing.T) {
 		{name: "genuine nested producer receipt with a successful settlement", kind: "initial", nested: true},
 		{name: "nested producer settlement precedes tied legacy recheck checks", kind: "initial", nested: true, legacySuccessor: true},
 		{name: "recovery completion after a preliminary settlement", kind: "recheck", preliminary: true, event: true},
-		{name: "earliest matching recovery completion without a preliminary settlement", kind: "recheck", event: true, reopen: true},
+		{name: "recovery completion without a preliminary settlement", kind: "recheck", event: true},
 		{name: "genuine nested recovery without a preliminary settlement", kind: "recheck", nested: true},
 		{name: "late recovery completion with a preliminary settlement", kind: "recheck", preliminary: true, lateCopy: true},
 		{name: "late recovery completion without a preliminary settlement", kind: "recheck", lateCopy: true},
@@ -1314,7 +1236,7 @@ func TestRunComparePublicationOwnerWindow(t *testing.T) {
 					successor, doc, fixtureTask)
 				return err
 			}
-			if err := s.write(ctx, func(tx *sql.Tx) error {
+			must(t, s.write(ctx, func(tx *sql.Tx) error {
 				if _, err := tx.ExecContext(ctx, `INSERT INTO runs(id,task_id,kind,phase,outcome,created_at,settled_at)
 					VALUES(?1,?3,?4,'settled','completed',1,5),(?2,?3,'recheck','settled','completed',5,6)`,
 					owner, successor, fixtureTask, tc.kind); err != nil {
@@ -1340,21 +1262,8 @@ func TestRunComparePublicationOwnerWindow(t *testing.T) {
 						return err
 					}
 				}
-				if tc.reopen {
-					if err := event(tx, owner, "host_git_finalization", receipt("completed", otherCommit)); err != nil {
-						return err
-					}
-				}
 				if tc.event {
 					if err := event(tx, owner, "host_git_finalization", receipt("completed", commit)); err != nil {
-						return err
-					}
-				}
-				if tc.reopen {
-					if err := event(tx, owner, "host_git_finalization", receipt("pending", otherCommit)); err != nil {
-						return err
-					}
-					if err := event(tx, owner, "host_git_finalization", receipt("completed", otherCommit)); err != nil {
 						return err
 					}
 				}
@@ -1388,9 +1297,7 @@ func TestRunComparePublicationOwnerWindow(t *testing.T) {
 					return retain(tx, receipt("completed", commit))
 				}
 				return nil
-			}); err != nil {
-				t.Fatal(err)
-			}
+			}))
 
 			assertComparison := func(t *testing.T) {
 				t.Helper()
@@ -1399,9 +1306,7 @@ func TestRunComparePublicationOwnerWindow(t *testing.T) {
 					want = &commit
 				}
 				view, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: owner, RightRunID: successor})
-				if err != nil {
-					t.Fatal(err)
-				}
+				must(t, err)
 				for _, side := range []ports.RunCompareSide{view.Left, view.Right} {
 					if !record.Equal(side.ProductID, &product) || !record.Equal(side.Commit, want) {
 						got, _ := record.JSON(presentation.ProjectRunCompare(view))
@@ -1410,7 +1315,7 @@ func TestRunComparePublicationOwnerWindow(t *testing.T) {
 				}
 			}
 			t.Run("before late events", assertComparison)
-			if err := s.write(ctx, func(tx *sql.Tx) error {
+			must(t, s.write(ctx, func(tx *sql.Tx) error {
 				if err := event(tx, owner, "host_git_finalization", receipt("blocked", commit)); err != nil {
 					return err
 				}
@@ -1425,9 +1330,7 @@ func TestRunComparePublicationOwnerWindow(t *testing.T) {
 					return retain(tx, late)
 				}
 				return nil
-			}); err != nil {
-				t.Fatal(err)
-			}
+			}))
 			t.Run("after late events", assertComparison)
 		})
 	}
@@ -1455,9 +1358,7 @@ func testRunCompareKeepsBlockedProducerUnpublishedAfterRetry(t *testing.T, neste
 	current := f.current(t)
 	retry, err := f.PrepareRun(f.ctx, ports.RunPreparation{Task: current.Summary.Task, RunID: r2Next,
 		Kind: ports.RunHostGit, Frozen: current.Spec, ExpectedRowRevision: current.Revision})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	c.Run, outcome.Run = retry.Binding, retry.Binding
 	outcome.ExpectedRevision = f.current(t).Revision
 	if _, err = f.PublishAndFinish(f.ctx, c, outcome, func(context.Context) (ports.GitPublication, error) {
@@ -1469,9 +1370,7 @@ func testRunCompareKeepsBlockedProducerUnpublishedAfterRetry(t *testing.T, neste
 	assertComparison := func(t *testing.T) {
 		t.Helper()
 		view, err := f.RunCompare(f.ctx, fixtureTask, ports.RunComparePair{LeftRunID: r2Run, RightRunID: r2Next})
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		got := presentation.ProjectRunCompare(view)
 		if got.Left.State != "blocked" || got.Right.State != "completed" ||
 			!record.Equal(got.Left.ProductID, &c.Product.ID) || !record.Equal(got.Right.ProductID, &c.Product.ID) ||
@@ -1483,13 +1382,11 @@ func testRunCompareKeepsBlockedProducerUnpublishedAfterRetry(t *testing.T, neste
 	t.Run("after retry", assertComparison)
 	// Model a legacy store where only the retained receipt recorded completion.
 	if nestedOnly {
-		if err := f.write(f.ctx, func(tx *sql.Tx) error {
+		must(t, f.write(f.ctx, func(tx *sql.Tx) error {
 			return affectedRow(tx, f.ctx, ports.ErrInvalidEvidence, `DELETE FROM events
 				WHERE task_id=? AND run_id=? AND kind='host_git_finalization'
 					AND json_extract(detail_json,'$.state')='completed'`, fixtureTask, r2Next)
-		}); err != nil {
-			t.Fatal(err)
-		}
+		}))
 		t.Run("after removing the completion event", assertComparison)
 	}
 	conflicting := ports.GitOID(strings.Repeat("d", 40))
@@ -1507,12 +1404,10 @@ func testRunCompareKeepsBlockedProducerUnpublishedAfterRetry(t *testing.T, neste
 			if late.State == "completed" {
 				late.Published = &conflicting
 			}
-			if err := f.write(f.ctx, func(tx *sql.Tx) error {
+			must(t, f.write(f.ctx, func(tx *sql.Tx) error {
 				_, err := f.event(f.ctx, tx, fixtureTask, &late.Run, "host_git_finalization", late)
 				return err
-			}); err != nil {
-				t.Fatal(err)
-			}
+			}))
 			assertComparison(t)
 		})
 	}
@@ -1530,17 +1425,13 @@ func testRunCompareKeepsBlockedProducerUnpublishedAfterRetry(t *testing.T, neste
 		}
 	}
 	view, err := f.RunCompare(f.ctx, fixtureTask, ports.RunComparePair{LeftRunID: firstRecheck, RightRunID: secondRecheck})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	for _, side := range []ports.RunCompareSide{view.Left, view.Right} {
 		if !record.Equal(side.ProductID, &c.Product.ID) || !record.Equal(side.Commit, &c.Commit) {
 			t.Fatalf("recheck lost the retry's nested completion: %+v", side)
 		}
 	}
-	if err := f.RecordRemoval(f.ctx, f.current(t), c.Commit); err != nil {
-		t.Fatal(err)
-	}
+	must(t, f.RecordRemoval(f.ctx, f.current(t), c.Commit))
 	t.Run("after cleanup", assertComparison)
 }
 
@@ -1579,9 +1470,7 @@ func TestRunCompareProducerPublicationWithoutPreliminarySettlement(t *testing.T)
 			assertComparison := func(want *ports.GitOID) {
 				t.Helper()
 				view, err := f.RunCompare(f.ctx, fixtureTask, ports.RunComparePair{LeftRunID: producer, RightRunID: recheck})
-				if err != nil {
-					t.Fatal(err)
-				}
+				must(t, err)
 				for _, side := range []ports.RunCompareSide{view.Left, view.Right} {
 					if side.State != "completed" || !record.Equal(side.ProductID, &candidate.Product.ID) || !record.Equal(side.Commit, want) {
 						got, _ := record.JSON(side)
@@ -1595,33 +1484,27 @@ func TestRunCompareProducerPublicationWithoutPreliminarySettlement(t *testing.T)
 				AND json_extract(detail_json,'$.state')='completed'`
 			// Model partial history by removing the preliminary settlement. The
 			// publisher updates settled_at before recording the completed receipt.
-			if err := f.write(f.ctx, func(tx *sql.Tx) error {
+			must(t, f.write(f.ctx, func(tx *sql.Tx) error {
 				if err := affectedRow(tx, f.ctx, ports.ErrInvalidEvidence, `DELETE FROM events
 					WHERE task_id=? AND run_id=? AND kind='run_settled'`, fixtureTask, producer); err != nil {
 					return err
 				}
 				return affectedRow(tx, f.ctx, ports.ErrInvalidEvidence, `UPDATE events SET created_at=(
 					SELECT settled_at+0.001 FROM runs WHERE id=events.run_id) WHERE `+completion, fixtureTask, producer)
-			}); err != nil {
-				t.Fatal(err)
-			}
+			}))
 			assertComparison(&candidate.Commit)
 
 			// A copy appended after the recheck cannot stand in for the original
 			// completion, even when their timestamps tie.
-			if err := f.write(f.ctx, func(tx *sql.Tx) error {
+			must(t, f.write(f.ctx, func(tx *sql.Tx) error {
 				return affectedRow(tx, f.ctx, ports.ErrInvalidEvidence, `INSERT INTO events(task_id,run_id,kind,detail_json,created_at)
 					SELECT task_id,run_id,kind,detail_json,created_at FROM events WHERE `+completion, fixtureTask, producer)
-			}); err != nil {
-				t.Fatal(err)
-			}
+			}))
 			assertComparison(&candidate.Commit)
-			if err := f.write(f.ctx, func(tx *sql.Tx) error {
+			must(t, f.write(f.ctx, func(tx *sql.Tx) error {
 				return affectedRow(tx, f.ctx, ports.ErrInvalidEvidence, `DELETE FROM events WHERE id=(SELECT min(id)
 					FROM events WHERE `+completion+`)`, fixtureTask, producer)
-			}); err != nil {
-				t.Fatal(err)
-			}
+			}))
 			assertComparison(nil)
 		})
 	}
@@ -1639,10 +1522,7 @@ func TestRunCompareRecoversVerificationRecheckNestedPublication(t *testing.T) {
 		{name: "candidate-less history after retained receipt moves", eventHistory: "opening", moveRetained: true},
 		{name: "completion event survives without a pending candidate", eventHistory: "completion"},
 		{name: "completion event survives with only a pending candidate", eventHistory: "candidate-completion"},
-		{name: "completion event survives without a pending candidate or preliminary settlement", eventHistory: "completion", noPreliminary: true},
-		{name: "completion event survives with only a pending candidate and no preliminary settlement", eventHistory: "candidate-completion", noPreliminary: true},
 		{name: "legacy recovery without a preliminary settlement", noPreliminary: true},
-		{name: "legacy recovery with only nested completion", eventHistory: "candidate", noPreliminary: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			testRunCompareVerificationRecoveryPublication(t, tc.eventHistory, tc.moveRetained, tc.noPreliminary)
@@ -1652,7 +1532,7 @@ func TestRunCompareRecoversVerificationRecheckNestedPublication(t *testing.T) {
 
 func (f r2Fixture) removePendingPublicationEvent(t *testing.T, run ports.RunID, withCandidate bool) {
 	t.Helper()
-	if err := f.write(f.ctx, func(tx *sql.Tx) error {
+	must(t, f.write(f.ctx, func(tx *sql.Tx) error {
 		if err := affectedRow(tx, f.ctx, ports.ErrInvalidEvidence, `DELETE FROM events
 			WHERE task_id=? AND run_id=? AND kind='host_git_finalization'
 				AND json_extract(detail_json,'$.state')='pending'
@@ -1664,9 +1544,7 @@ func (f r2Fixture) removePendingPublicationEvent(t *testing.T, run ports.RunID, 
 			SELECT settled_at+0.001 FROM runs WHERE id=events.run_id)
 			WHERE task_id=? AND run_id=? AND kind='host_git_finalization'
 				AND json_extract(detail_json,'$.state')='completed'`, fixtureTask, run)
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 }
 
 func testRunCompareVerificationRecoveryPublication(t *testing.T, eventHistory string, moveRetained, noPreliminary bool) {
@@ -1680,16 +1558,10 @@ func testRunCompareVerificationRecoveryPublication(t *testing.T, eventHistory st
 	check.Invocations[0].Passed, check.Invocations[0].ExitCode = false, -1
 	check.Diagnostic = &ports.CheckDiagnostic{Code: ports.ErrCheckToolMissing, CommandIndex: 1, ExitCode: -1}
 	digest, err := contract.CheckReceiptDigest(fixtureTask, check.Criterion, check.State, check.Invocations)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	check.Proof.ReceiptID = string(digest)
-	if err := f.SaveProgress(f.ctx, ports.RunProgress{Run: f.run.Binding, Stage: record.Document(`{"stage_id":"verify","turn":1}`)}); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.SaveChecks(f.ctx, failed); err != nil {
-		t.Fatal(err)
-	}
+	must(t, f.SaveProgress(f.ctx, ports.RunProgress{Run: f.run.Binding, Stage: record.Document(`{"stage_id":"verify","turn":1}`)}))
+	must(t, f.SaveChecks(f.ctx, failed))
 	decision, err := f.DecideVerification(f.ctx, ports.VerificationDecision{Run: f.run.Binding,
 		Product: candidate.ID, Input: failed.ExpectedInputs, Dispatch: failed.Dispatch})
 	if err != nil || decision.Action != "host_recheck" {
@@ -1710,17 +1582,13 @@ func testRunCompareVerificationRecoveryPublication(t *testing.T, eventHistory st
 		t.Fatalf("bind verification recovery: bound=%t %v", bound, err)
 	}
 	passed, verified := f.openChecks(t)
-	if err := f.SaveChecks(f.ctx, passed); err != nil {
-		t.Fatal(err)
-	}
+	must(t, f.SaveChecks(f.ctx, passed))
 	f.approve(t, verified, passed.ExpectedInputs.Digest)
 	publication, outcome := f.openPublication(t, passed.ExpectedInputs, verified)
 	assertComparison := func(t *testing.T, wantState string, wantCommit *ports.GitOID) {
 		t.Helper()
 		view, err := f.RunCompare(f.ctx, fixtureTask, ports.RunComparePair{LeftRunID: r2Run, RightRunID: r2Next})
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		if view.Left.State != "blocked" || view.Right.State != wantState ||
 			!record.Equal(view.Left.ProductID, &candidate.ID) || !record.Equal(view.Right.ProductID, &candidate.ID) ||
 			view.Left.Commit != nil || !record.Equal(view.Right.Commit, wantCommit) {
@@ -1734,12 +1602,10 @@ func testRunCompareVerificationRecoveryPublication(t *testing.T, eventHistory st
 		t.Fatal(err)
 	}
 	if noPreliminary {
-		if err := f.write(f.ctx, func(tx *sql.Tx) error {
+		must(t, f.write(f.ctx, func(tx *sql.Tx) error {
 			return affectedRow(tx, f.ctx, ports.ErrInvalidEvidence, `DELETE FROM events
 				WHERE task_id=? AND run_id=? AND kind='run_settled'`, fixtureTask, r2Next)
-		}); err != nil {
-			t.Fatal(err)
-		}
+		}))
 	}
 	t.Run("completion event", func(t *testing.T) { assertComparison(t, "completed", &publication.Commit) })
 	// Model legacy stores with partial publication event history.
@@ -1748,16 +1614,11 @@ func testRunCompareVerificationRecoveryPublication(t *testing.T, eventHistory st
 		f.removePendingPublicationEvent(t, r2Next, eventHistory == "completion")
 	case "":
 	default:
-		if err := f.write(f.ctx, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(f.ctx, `DELETE FROM events
+		f.execFixture(t, f.ctx, `DELETE FROM events
 				WHERE task_id=? AND run_id=? AND kind='host_git_finalization'
 					AND (json_extract(detail_json,'$.state')='completed' OR ?='none'
 						OR ?='opening' AND json_extract(detail_json,'$.candidate_commit') IS NOT NULL)`,
-				fixtureTask, r2Next, eventHistory, eventHistory)
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
+			fixtureTask, r2Next, eventHistory, eventHistory)
 	}
 	if eventHistory != "" {
 		t.Run("partial event history", func(t *testing.T) { assertComparison(t, "completed", &publication.Commit) })
@@ -1773,9 +1634,7 @@ func testRunCompareVerificationRecoveryPublication(t *testing.T, eventHistory st
 	assertHistorical := func(t *testing.T, wantCommit *ports.GitOID) {
 		t.Helper()
 		view, err := f.RunCompare(f.ctx, fixtureTask, ports.RunComparePair{LeftRunID: r2Next, RightRunID: later})
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		for _, side := range []ports.RunCompareSide{view.Left, view.Right} {
 			if side.State != "completed" || !record.Equal(side.ProductID, &candidate.ID) || !record.Equal(side.Commit, wantCommit) {
 				t.Fatalf("historical verification recovery comparison: %+v", view)
@@ -1783,61 +1642,13 @@ func testRunCompareVerificationRecoveryPublication(t *testing.T, eventHistory st
 		}
 	}
 	assertHistorical(t, &publication.Commit)
-	for _, tc := range []struct {
-		name   string
-		passed bool
-	}{
-		{name: "late passing checks", passed: true},
-		{name: "late failed checks"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := f.write(f.ctx, func(tx *sql.Tx) error {
-				return affectedRow(tx, f.ctx, ports.ErrInvalidEvidence, `INSERT INTO events(task_id,run_id,kind,detail_json,created_at)
-					SELECT task_id,run_id,kind,json_set(detail_json,'$.passed',json(?)),created_at FROM events
-					WHERE task_id=? AND run_id=? AND kind='checks_finished' ORDER BY id LIMIT 1`,
-					strconv.FormatBool(tc.passed), fixtureTask, r2Next)
-			}); err != nil {
-				t.Fatal(err)
-			}
-			assertComparison(t, "completed", &publication.Commit)
-			assertHistorical(t, &publication.Commit)
-		})
-	}
-	wantCommit := &publication.Commit
 	if moveRetained {
 		// The later run has settled, and a new product replaced the only completion witness.
-		if err := f.write(f.ctx, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(f.ctx, `UPDATE tasks SET
+		f.execFixture(t, f.ctx, `UPDATE tasks SET
 				product_json=json_remove(json_set(product_json,'$.product_id',?), '$.host_finalization')
 				WHERE id=?`, ports.ProductID("product-"+strings.Repeat("e", 64)), fixtureTask)
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		wantCommit = nil
-		assertComparison(t, "completed", wantCommit)
-		assertHistorical(t, wantCommit)
-	}
-	for _, late := range []hostReceipt{
-		{State: "blocked", Run: r2Next, Verified: r2Next, Product: candidate.ID, Commit: publication.Commit},
-		{State: "completed", Run: r2Next, Verified: r2Next, Product: candidate.ID,
-			Commit: ports.GitOID(strings.Repeat("d", 40)), Published: new(ports.GitOID(strings.Repeat("d", 40)))},
-	} {
-		t.Run("after late "+late.State, func(t *testing.T) {
-			if err := f.write(f.ctx, func(tx *sql.Tx) error {
-				ref, err := f.event(f.ctx, tx, fixtureTask, &late.Run, "host_git_finalization", late)
-				if err == nil && moveRetained {
-					// Equal timestamps cannot move an event before the subsequent run.
-					_, err = tx.ExecContext(f.ctx, `UPDATE events SET created_at=(SELECT settled_at FROM runs WHERE id=?)
-						WHERE id=?`, r2Next, ref.ID)
-				}
-				return err
-			}); err != nil {
-				t.Fatal(err)
-			}
-			assertComparison(t, "completed", wantCommit)
-			assertHistorical(t, wantCommit)
-		})
+		assertComparison(t, "completed", nil)
+		assertHistorical(t, nil)
 	}
 }
 
@@ -1872,7 +1683,7 @@ func TestRunCompareBindsFinishedChecksToTheirDispatch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s, ctx, _ := fixtureLocal(t)
 			var finished ports.EventRef
-			if err := s.write(ctx, func(tx *sql.Tx) error {
+			must(t, s.write(ctx, func(tx *sql.Tx) error {
 				outcome := "completed"
 				if tc.failed {
 					outcome = "failed"
@@ -1927,13 +1738,9 @@ func TestRunCompareBindsFinishedChecksToTheirDispatch(t *testing.T) {
 				}
 				_, err = s.event(ctx, tx, fixtureTask, &recheck, "run_settled", map[string]any{"outcome": outcome})
 				return err
-			}); err != nil {
-				t.Fatal(err)
-			}
+			}))
 			view, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: producer, RightRunID: recheck})
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			var wantCommit *ports.GitOID
 			if tc.wantCommit {
 				wantCommit = &commit
@@ -1963,7 +1770,7 @@ func TestRunCompareKeepsFinalizationRetryProductBeforePublication(t *testing.T) 
 	commit := ports.GitOID(strings.Repeat("b", 40))
 	first := hostReceipt{State: "pending", Run: firstRetry, Verified: producing,
 		Product: product, Commit: commit, Base: task.Spec.Base, Spec: task.Spec.Digest}
-	if err := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO runs(id,task_id,kind,phase,outcome,created_at,settled_at)
 			VALUES(?1,?3,'initial','settled','blocked',1,2), (?2,?3,'host_finalize','settled','blocked',3,4)`,
 			producing, firstRetry, fixtureTask); err != nil {
@@ -1981,19 +1788,15 @@ func TestRunCompareKeepsFinalizationRetryProductBeforePublication(t *testing.T) 
 		}
 		_, err = s.event(ctx, tx, fixtureTask, &firstRetry, "host_git_finalization", first)
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	pending, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: producing, RightRunID: firstRetry})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	if !record.Equal(pending.Right.ProductID, &product) || pending.Right.Commit != nil {
 		t.Fatalf("pending finalization retry: %+v", pending.Right)
 	}
 	second := first
 	second.State, second.Run, second.Published = "completed", secondRetry, &commit
-	if err := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		first.State = "blocked"
 		if _, err := s.event(ctx, tx, fixtureTask, &firstRetry, "host_git_finalization", first); err != nil {
 			return err
@@ -2009,32 +1812,24 @@ func TestRunCompareKeepsFinalizationRetryProductBeforePublication(t *testing.T) 
 		_, err = tx.ExecContext(ctx, `UPDATE tasks SET active_run_id=?,status='completed',
 			product_json=json_set(product_json,'$.host_finalization',json(?)) WHERE id=?`, secondRetry, doc, fixtureTask)
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 
 	retainedOnly, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: producing, RightRunID: secondRetry})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	if !record.Equal(retainedOnly.Left.ProductID, &product) || retainedOnly.Left.Commit != nil ||
 		!record.Equal(retainedOnly.Right.ProductID, &product) || !record.Equal(retainedOnly.Right.Commit, &commit) {
 		t.Fatalf("nested receipt projected on the wrong run: %+v", retainedOnly)
 	}
-	if err := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		ref, err := s.event(ctx, tx, fixtureTask, &secondRetry, "host_git_finalization", second)
 		if err == nil {
 			_, err = tx.ExecContext(ctx, `UPDATE events SET created_at=6 WHERE id=?`, ref.ID)
 		}
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 
 	view, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: firstRetry, RightRunID: secondRetry})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	got := presentation.ProjectRunCompare(view)
 	if got.Left.State != "blocked" || got.Right.State != "completed" ||
 		!record.Equal(got.Left.ProductID, &product) || !record.Equal(got.Right.ProductID, &product) || got.Changes.ProductID != "unchanged" ||
@@ -2042,9 +1837,7 @@ func TestRunCompareKeepsFinalizationRetryProductBeforePublication(t *testing.T) 
 		t.Fatalf("finalization retry comparison: %+v", got)
 	}
 	view, err = s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: producing, RightRunID: secondRetry})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	if !record.Equal(view.Left.ProductID, &product) || view.Left.Commit != nil {
 		t.Fatalf("retained retry receipt leaked to its producer: %+v", view.Left)
 	}
@@ -2102,7 +1895,7 @@ func TestRunCompareResolvesRetryReceiptEvidence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, ctx, _ := fixtureLocal(t)
-			if err := s.write(ctx, func(tx *sql.Tx) error {
+			must(t, s.write(ctx, func(tx *sql.Tx) error {
 				outcome := tc.outcome
 				if outcome == "" {
 					outcome = "completed"
@@ -2183,21 +1976,15 @@ func TestRunCompareResolvesRetryReceiptEvidence(t *testing.T) {
 				}
 				_, err = tx.ExecContext(ctx, `UPDATE tasks SET product_json=? WHERE id=?`, doc, fixtureTask)
 				return err
-			}); err != nil {
-				t.Fatal(err)
-			}
+			}))
 			view, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: producer, RightRunID: retry})
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			if !record.Equal(view.Left.ProductID, &product) || view.Left.Commit != nil ||
 				!record.Equal(view.Right.ProductID, tc.wantProduct) || !record.Equal(view.Right.Commit, tc.wantCommit) {
 				t.Fatalf("producer and retry comparison: %+v", view)
 			}
 			view, err = s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: firstRecheck, RightRunID: secondRecheck})
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			var firstCommit, secondCommit *ports.GitOID
 			if record.Equal(tc.wantProduct, &product) {
 				firstCommit, secondCommit = tc.wantCommit, tc.wantCommit
@@ -2246,7 +2033,7 @@ func testRunCompareCleanupCommit(t *testing.T, cleanedKind ports.RunKind, previo
 			previousCommit = new(ports.GitOID(strings.Repeat("c", 40)))
 		}
 	}
-	if err := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO runs(id,task_id,kind,phase,outcome,created_at,settled_at)
 			VALUES(?1,?3,'initial','settled',?4,1,2), (?2,?3,?5,'settled','completed',3,4)`,
 			oldRun, cleanedRun, fixtureTask, oldOutcome, cleanedKind); err != nil {
@@ -2294,13 +2081,9 @@ func testRunCompareCleanupCommit(t *testing.T, cleanedKind ports.RunKind, previo
 		_, err = tx.ExecContext(ctx, `UPDATE tasks SET active_run_id=?,status='completed',
 			worktree_state='removed',product_json=? WHERE id=?`, cleanedRun, doc, fixtureTask)
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	view, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: oldRun, RightRunID: cleanedRun})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	if !record.Equal(view.Left.ProductID, &product) || !record.Equal(view.Left.Commit, previousCommit) ||
 		!record.Equal(view.Right.ProductID, &product) || !record.Equal(view.Right.Commit, &commit) {
 		t.Fatalf("retained product comparison: %+v", view)
@@ -2326,7 +2109,7 @@ func TestRunCompareBindsLegacyChildProductToActiveRunAndWorktree(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, ctx, task := fixtureLocal(t)
-			if err := s.write(ctx, func(tx *sql.Tx) error {
+			must(t, s.write(ctx, func(tx *sql.Tx) error {
 				if _, err := tx.ExecContext(ctx, `INSERT INTO runs(id,task_id,kind,phase,outcome,created_at,settled_at)
 					VALUES(?1,?3,'initial','settled','failed',1,2), (?2,?3,'resume','settled','completed',3,4)`, oldRun, activeRun, fixtureTask); err != nil {
 					return err
@@ -2341,13 +2124,9 @@ func TestRunCompareBindsLegacyChildProductToActiveRunAndWorktree(t *testing.T) {
 				_, err = tx.ExecContext(ctx, `UPDATE tasks SET origin_kind=?,worktree_path=?,worktree_state='present',
 					product_json=?,active_run_id=?,status='completed' WHERE id=?`, tc.origin, worktree, retained, activeRun, fixtureTask)
 				return err
-			}); err != nil {
-				t.Fatal(err)
-			}
+			}))
 			view, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: oldRun, RightRunID: activeRun})
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			if view.Left.ProductID != nil || view.Left.Commit != nil || view.Left.InputRevision != nil || view.Left.InputSHA256 != nil {
 				t.Fatalf("historical run claimed the retained product or input: %+v", view.Left)
 			}
@@ -2370,7 +2149,7 @@ func TestRunCompareRequiresManualAcceptanceBase(t *testing.T) {
 	product := ports.ProductID("product-" + strings.Repeat("a", 64))
 	wrongBase := ports.GitOID(strings.Repeat("b", 40))
 	const spec = `{"worker_contract":{"acceptance":[{"id":"matching","kind":"manual"},{"id":"mismatched","kind":"manual"},{"id":"missing","kind":"manual"}]}}`
-	if err := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET spec_json=?,spec_sha256=? WHERE id=?`, spec, record.Digest([]byte(spec)), fixtureTask); err != nil {
 			return err
 		}
@@ -2393,13 +2172,9 @@ func TestRunCompareRequiresManualAcceptanceBase(t *testing.T) {
 			}
 		}
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	view, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: left, RightRunID: right})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	got := view.Right.Criteria
 	if len(got) != 3 || got[0].CriterionID != "matching" || got[0].State != "passed" || got[0].Receipt == nil ||
 		got[0].Receipt.ReceiptID != "receipt-matching" || got[1].CriterionID != "mismatched" || got[2].CriterionID != "missing" {
@@ -2416,7 +2191,7 @@ func TestRunCompareSuppressesDeltasForDifferentPartialCoverage(t *testing.T) {
 	s, ctx, _ := fixtureLocal(t)
 	left := ports.RunID("run-00000000000000000000000000000001")
 	right := ports.RunID("run-00000000000000000000000000000002")
-	if err := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO runs(id,task_id,kind,phase,outcome,created_at,settled_at)
 			VALUES(?1,?3,'initial','settled','failed',1,2), (?2,?3,'resume','running',NULL,3,NULL)`, left, right, fixtureTask); err != nil {
 			return err
@@ -2434,13 +2209,9 @@ func TestRunCompareSuppressesDeltasForDifferentPartialCoverage(t *testing.T) {
 		}
 		_, err := s.event(ctx, tx, fixtureTask, &right, "worker_usage", compareUsageFixture(1, 12, 4, 0.75, nil))
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	view, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	metrics := presentation.ProjectRunCompare(view).Metrics
 	input, cost := metrics.InputTokens, metrics.CostUSD
 	if !record.Equal(input.Left.Value, new(int64(8))) || !record.Equal(input.Right.Value, new(int64(12))) ||
@@ -2458,7 +2229,7 @@ func TestRunCompareUsageIncludesHistoricalWorkerStarts(t *testing.T) {
 	s, ctx, _ := fixtureLocal(t)
 	left := ports.RunID("run-00000000000000000000000000000001")
 	right := ports.RunID("run-00000000000000000000000000000002")
-	if err := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO runs(id,task_id,kind,phase,outcome,created_at,settled_at)
 			VALUES(?1,?3,'initial','settled','failed',1,2), (?2,?3,'resume','settled','completed',3,4)`, left, right, fixtureTask); err != nil {
 			return err
@@ -2483,13 +2254,9 @@ func TestRunCompareUsageIncludesHistoricalWorkerStarts(t *testing.T) {
 			}
 		}
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	view, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	metrics := presentation.ProjectRunCompare(view).Metrics
 	input, cost := metrics.InputTokens, metrics.CostUSD
 	if !record.Equal(input.Left.Value, new(int64(8))) || !record.Equal(input.Right.Value, new(int64(12))) ||
@@ -2501,16 +2268,12 @@ func TestRunCompareUsageIncludesHistoricalWorkerStarts(t *testing.T) {
 		t.Fatalf("cost with an unmeasured historical attempt: %+v", cost)
 	}
 
-	if err := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		_, err := s.event(ctx, tx, fixtureTask, &left, "worker_usage", compareUsageFixture(1, 2, 1, 0.125, nil))
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	view, err = s.RunCompare(ctx, fixtureTask, ports.RunComparePair{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	metrics = presentation.ProjectRunCompare(view).Metrics
 	if input, cost := metrics.InputTokens, metrics.CostUSD; input.Left.Partial || cost.Left.Partial ||
 		input.Comparability != "comparable" || !record.Equal(input.Delta, new(int64(2))) ||

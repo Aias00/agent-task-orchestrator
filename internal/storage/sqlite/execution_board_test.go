@@ -40,9 +40,7 @@ var boardCaller = ports.Caller{Principal: "fixture", Authority: ports.LocalAutho
 func boardTestPage(t *testing.T, ctx context.Context, b ExecutionBoard, q ports.ExecutionBoardQuery) ports.ExecutionBoardPage {
 	t.Helper()
 	snapshot, err := b.ReadExecutionBoard(ctx, boardCaller, q)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	return execution.ProjectExecutionBoard(snapshot)
 }
 
@@ -84,7 +82,7 @@ func TestBoardLocalProjectionRunProofAndObserverAcrossReopen(t *testing.T) {
 		t.Fatalf("queued %+v", queued)
 	}
 	f.claim(t, r2Run)
-	if err := f.write(ctx, func(tx *sql.Tx) error {
+	must(t, f.write(ctx, func(tx *sql.Tx) error {
 		for _, event := range []struct {
 			kind     string
 			dispatch int
@@ -95,14 +93,10 @@ func TestBoardLocalProjectionRunProofAndObserverAcrossReopen(t *testing.T) {
 			}
 		}
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	saveStage := func(stage string) {
 		t.Helper()
-		if err := f.SaveProgress(ctx, ports.RunProgress{Run: f.run.Binding, Stage: json.RawMessage(stage)}); err != nil {
-			t.Fatal(err)
-		}
+		must(t, f.SaveProgress(ctx, ports.RunProgress{Run: f.run.Binding, Stage: json.RawMessage(stage)}))
 	}
 	saveStage(`{"stage_id":"implement","step":1}`)
 	running := read()
@@ -118,9 +112,7 @@ func TestBoardLocalProjectionRunProofAndObserverAcrossReopen(t *testing.T) {
 	at := time.Now().Add(-time.Second)
 	sample := ports.WatchdogSample{Task: current.Summary.Task, Run: &run.Binding, Revision: current.Revision, At: at,
 		State: ports.ObservationWitnessed, Detail: json.RawMessage(`{"execution":"quiet","owner_disposition":"live","stage":"implement","source_instance":"forged"}`)}
-	if err := f.SaveWatchdog(ctx, sample, nil); err != nil {
-		t.Fatal(err)
-	}
+	must(t, f.SaveWatchdog(ctx, sample, nil))
 	if err := f.SaveWatchdog(ctx, sample, nil); !record.Is(err, ports.ErrBindingChanged) {
 		t.Fatalf("duplicate sample result %v", err)
 	}
@@ -136,9 +128,7 @@ func TestBoardLocalProjectionRunProofAndObserverAcrossReopen(t *testing.T) {
 	saveStage(`{"stage_id":"verify"}`)
 	set, expected := f.openChecks(t)
 	other, err := OpenLocal(ctx, f.path, fixtureCodec{}, "r2-fixture", false, f.inspector)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer other.Close()
 	var wg sync.WaitGroup
 	results := make(chan error, 2)
@@ -152,9 +142,7 @@ func TestBoardLocalProjectionRunProofAndObserverAcrossReopen(t *testing.T) {
 	wg.Wait()
 	close(results)
 	for err := range results {
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 	}
 	verified := read()
 	if verified.DisplayPhase != ports.PhaseVerifying || verified.PhaseSince == nil || verified.ChecksPassedAt == nil ||
@@ -177,20 +165,14 @@ func TestBoardLocalProjectionRunProofAndObserverAcrossReopen(t *testing.T) {
 	if got := read(); got.ChecksPassedAt != nil || got.ProductID != "" {
 		t.Fatalf("superseded pass reached the board %+v", got)
 	}
-	if err := f.SaveChecks(ctx, second); err != nil {
-		t.Fatal(err)
-	}
+	must(t, f.SaveChecks(ctx, second))
 	verified = read()
 	if verified.ChecksPassedAt == nil {
 		t.Fatal("latest checks were not projected")
 	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
+	must(t, f.Close())
 	reopened, err := OpenLocal(ctx, f.path, fixtureCodec{}, "r2-fixture", true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer reopened.Close()
 	b.Tasks = reopened
 	persisted := read()
@@ -245,13 +227,8 @@ func TestExecutionBoardInsightsLocalInbox(t *testing.T) {
 	if got := boardTestPage(t, ctx, b, query); got.AssignedCount != 0 || len(got.Groups) != 0 {
 		t.Fatalf("answered question still in board %+v", got)
 	}
-	if err := s.write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `DELETE FROM events WHERE kind IN ('execution_board_phase','question_opened');
+	s.execFixture(t, ctx, `DELETE FROM events WHERE kind IN ('execution_board_phase','question_opened');
 			UPDATE questions SET state='open',answer=NULL,answered_at=NULL`)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
 	historical := boardTestPage(t, ctx, b, ports.ExecutionBoardQuery{})
 	checkBoardInsights(t, historical, 1, 1, 0)
 	if len(historical.Groups) != 1 || historical.AssignedCount != 0 {
@@ -268,14 +245,10 @@ func TestExecutionBoardInsightsLocalPaginationAndAuthorization(t *testing.T) {
 	p, ctx, _, _ := fixtureParentLaunch(t)
 	t.Setenv("HOME", filepath.Dir(p.taskDB))
 	s, err := OpenLocal(ctx, p.taskDB, fixtureCodec{}, "fixture", true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer s.Close()
 	standalone, err := s.Task(ctx, fixtureTask)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	parent, err := p.CreateParent(ctx, ports.ParentAdmission{
 		Definition: ports.ParentDefinition{Document: record.Document(`{"base_commit":"fixture-base","max_parallel":2,"order":["one","two","secret"],
 			"parent":{"worker_contract":{"acceptance":[]}},"nodes":[
@@ -284,9 +257,7 @@ func TestExecutionBoardInsightsLocalPaginationAndAuthorization(t *testing.T) {
 			{"id":"secret","depends_on":[],"spec":{"worker_contract":{"acceptance":[]}}}]}`)},
 		Request: ports.RequestIntent{Caller: boardCaller, Operation: ports.OpSubmit, Key: "board-parent", Digest: "board-fixture"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	root := parent.Task.ID
 	one, two, secret := parent.Children[0], parent.Children[1], parent.Children[2]
 	authorized := map[ports.TaskID]ports.TaskBinding{
@@ -351,9 +322,7 @@ func TestExecutionBoardInsightsLocalPaginationAndAuthorization(t *testing.T) {
 		empty.Members == nil || len(empty.Members) != 0 || empty.FinalAcceptance != nil || empty.NextMemberCursor != nil {
 		t.Fatalf("zero-match group: %+v", empty)
 	}
-	if err := p.RequestParentStop(ctx, root, parent.Epoch); err != nil {
-		t.Fatal(err)
-	}
+	must(t, p.RequestParentStop(ctx, root, parent.Epoch))
 	stopped := boardTestPage(t, ctx, b, ports.ExecutionBoardQuery{RootTaskID: &root})
 	if got := stopped.Groups[0].Root; got.DisplayPhase != ports.PhaseStopping || got.PhaseSince == nil ||
 		!got.PhaseSince.After(*g.Root.PhaseSince) {
@@ -368,15 +337,9 @@ func TestExecutionBoardInsightsLocalPaginationAndAuthorization(t *testing.T) {
 
 func TestExecutionBoardLocalBatchHonorsGuestAndPrincipalGrants(t *testing.T) {
 	s, ctx, task := fixtureLocal(t)
-	must := func(err error) {
-		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	must(MigrateProjects(ctx, s.path, "board"))
+	must(t, MigrateProjects(ctx, s.path, "board"))
 	store, err := OpenProjects(ctx, s.path, "board", false)
-	must(err)
+	must(t, err)
 	defer store.Close()
 	private := task.Summary.Task.ID
 	const shared = ports.TaskID("shared-parent")
@@ -385,7 +348,7 @@ func TestExecutionBoardLocalBatchHonorsGuestAndPrincipalGrants(t *testing.T) {
 	const child = ports.TaskID("child-task")
 	const foreign = ports.TaskID("foreign-control")
 	const standalone = ports.TaskID("standalone")
-	must(store.db.write(ctx, func(tx *sql.Tx) error {
+	must(t, store.db.write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO collab_principals VALUES ('owner','human',1),('member','human',1),('guest','human',1),('inactive','human',0),('@local','human',1);
 			INSERT INTO collab_workspaces VALUES ('workspace','Workspace','owner'),('local-workspace','Local','@local');
@@ -518,25 +481,19 @@ func TestExecutionBoardLocalReadersShareFallbackKeyAcrossConcurrentCopies(t *tes
 func TestExecutionBoardInsightsLocalProjectOwnershipAndRevocation(t *testing.T) {
 	s, ctx, row := fixtureLocal(t)
 	t.Setenv("HOME", filepath.Dir(s.path))
-	must := func(err error) {
-		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	must(MigrateProjects(ctx, s.path, "board"))
+	must(t, MigrateProjects(ctx, s.path, "board"))
 	projects, err := OpenProjects(ctx, s.path, "board", false)
-	must(err)
+	must(t, err)
 	defer projects.Close()
 	app := application.Projects{Repository: projects}
 	local := ports.Caller{Principal: "@local", Origin: ports.OriginCLI, Authority: ports.LocalAuthority}
 	project, err := app.DefaultLocalProject(ctx, local, []ports.RepoAlias{"demo"})
-	must(err)
+	must(t, err)
 	issue, err := app.CreateIssue(ctx, local, ports.CreateIssue{Key: "board-issue", Project: project.ID, Title: "Synthetic project", Objective: "Join by a saved task link"})
-	must(err)
+	must(t, err)
 	root := row.Summary.Task.ID
 	member := ports.ProjectMembership{Project: project.ID, Principal: boardCaller.Principal, Role: ports.ProjectMember, Active: true}
-	must(projects.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	must(t, projects.Write(ctx, func(tx ports.ProjectWriteTx) error {
 		if err := tx.PutPrincipal(ports.ProjectPrincipal{ID: boardCaller.Principal, Kind: ports.HumanPrincipal, Active: true}); err != nil {
 			return err
 		}
@@ -558,14 +515,14 @@ func TestExecutionBoardInsightsLocalProjectOwnershipAndRevocation(t *testing.T) 
 		Project: project.ID, Name: "Oldest first", Layout: "list",
 		Execution: &ports.SavedExecutionView{View: "board", GroupBy: "parent", Sort: string(query.Sort)},
 	})
-	must(err)
+	must(t, err)
 	views, err := app.Views(ctx, boardCaller, project.ID, "", 20)
-	must(err)
+	must(t, err)
 	if len(views.Items) != 1 || views.Items[0].ID != view.ID || views.Items[0].Execution.Sort != string(query.Sort) {
 		t.Fatalf("saved sort did not round trip: %+v", views)
 	}
 	member.Active = false
-	must(projects.Write(ctx, func(tx ports.ProjectWriteTx) error { return tx.PutMember(member) }))
+	must(t, projects.Write(ctx, func(tx ports.ProjectWriteTx) error { return tx.PutMember(member) }))
 	page = boardTestPage(t, ctx, b, query)
 	checkBoardInsights(t, page, 0, 0, 0)
 	if len(page.Groups) != 0 || len(page.Filters.Projects) != 0 {
@@ -576,15 +533,9 @@ func TestExecutionBoardInsightsLocalProjectOwnershipAndRevocation(t *testing.T) 
 func TestBoardLocalProjectionProjectsOnlyCurrentMemberObservations(t *testing.T) {
 	s, ctx, standalone := fixtureLocal(t)
 	t.Setenv("HOME", filepath.Dir(s.path))
-	must := func(err error) {
-		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	must(InitializeParents(ctx, s.path))
+	must(t, InitializeParents(ctx, s.path))
 	p, err := OpenParents(ctx, s.path, fixtureCodec{}, false)
-	must(err)
+	must(t, err)
 	defer p.Close()
 	parent, err := p.CreateParent(ctx, ports.ParentAdmission{
 		Definition: ports.ParentDefinition{Document: record.Document(`{"base_commit":"fixture-base","max_parallel":1,"order":["child"],
@@ -592,7 +543,7 @@ func TestBoardLocalProjectionProjectsOnlyCurrentMemberObservations(t *testing.T)
 			"parent":{"worker_contract":{"acceptance":[]}},"nodes":[{"id":"child","depends_on":[],"spec":{"worker_contract":{"acceptance":[]}}}]}`)},
 		Request: ports.RequestIntent{Caller: boardCaller, Operation: ports.OpSubmit, Key: "member", Digest: "fixture"},
 	})
-	must(err)
+	must(t, err)
 	child, manifest := manifestFixture(t, standalone)
 	binding := parent.Children[0].Task
 	child.Summary.Task = binding
@@ -600,36 +551,36 @@ func TestBoardLocalProjectionProjectsOnlyCurrentMemberObservations(t *testing.T)
 	child.Worktree.Path = filepath.Join(filepath.Dir(child.Worktree.Path), string(binding.ID))
 	child.Worktree.Ref = "ato/" + string(binding.ID)
 	_, err = s.CreateChildTask(ctx, child, manifest)
-	must(err)
+	must(t, err)
 	advance := func(before ports.ParentSnapshot, generation ports.Generation, run *ports.RunID) ports.ParentSnapshot {
 		t.Helper()
 		cp, err := record.Decode[record.Object](string(before.Document))
-		must(err)
+		must(t, err)
 		nodes := record.Get[map[string]record.Object](cp, "nodes")
-		must(nodes["child"].Set("state", "waiting_input"))
-		must(nodes["child"].Set("manifest", manifest.Document))
-		must(nodes["child"].Set("generation", generation))
-		must(nodes["child"].Set("run_id", run))
-		must(cp.Set("nodes", nodes))
+		must(t, nodes["child"].Set("state", "waiting_input"))
+		must(t, nodes["child"].Set("manifest", manifest.Document))
+		must(t, nodes["child"].Set("generation", generation))
+		must(t, nodes["child"].Set("run_id", run))
+		must(t, cp.Set("nodes", nodes))
 		after := before
 		doc, err := record.JSON(cp)
-		must(err)
+		must(t, err)
 		after.Document = record.Document(doc)
-		must(p.SaveTransition(ctx, ports.ParentTransition{Before: before, After: after}))
+		must(t, p.SaveTransition(ctx, ports.ParentTransition{Before: before, After: after}))
 		updated, err := p.Parent(ctx, before.Task.ID)
-		must(err)
+		must(t, err)
 		return updated
 	}
 	parent = advance(parent, 0, nil)
 	question, err := s.OpenQuestion(ctx, ports.Question{TaskID: binding.ID, Kind: "question", Text: "Synthetic member question"}, nil)
-	must(err)
+	must(t, err)
 	row, active, err := s.WatchdogTarget(ctx, binding.ID)
-	must(err)
+	must(t, err)
 	if active != nil {
 		t.Fatal("unexpected run on the prelaunch fixture")
 	}
 	at := time.Now().Add(-time.Second)
-	must(s.SaveWatchdog(ctx, ports.WatchdogSample{Task: row.Summary.Task, Revision: row.Revision, At: at,
+	must(t, s.SaveWatchdog(ctx, ports.WatchdogSample{Task: row.Summary.Task, Revision: row.Revision, At: at,
 		State: ports.ObservationWitnessed, Detail: record.Document(`{"execution":"unknown"}`)}, nil))
 	visible := map[ports.TaskID]ports.TaskBinding{parent.Task.ID: parent.Task, binding.ID: binding}
 	b := ExecutionBoard{Tasks: s, Parents: p, Auth: boardTestAuth{rows: visible, human: true}}

@@ -24,7 +24,7 @@ func TestWorkerDiagnosticReceiptsUseBoundRuntimeEvidence(t *testing.T) {
 	scope := contract.RunEnvironmentScope(b, run)
 	var loginRef, witnessRef ports.EventRef
 	reset := time.Now().Add(9 * time.Minute).UTC()
-	if err := store.write(ctx, func(tx *sql.Tx) error {
+	must(t, store.write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO runs(id,task_id,kind,phase,created_at) VALUES(?,?,'initial','running',1)`, run, b.ID); err != nil {
 			return err
 		}
@@ -68,9 +68,7 @@ func TestWorkerDiagnosticReceiptsUseBoundRuntimeEvidence(t *testing.T) {
 			Scope: scope, Attempt: 1, Fingerprint: fingerprint,
 			Witness: &ports.WorkerEnvironmentWitness{Source: "codex_thread_start", Sandbox: ports.SandboxReadOnly, AgentVersion: "0.171.0"}})
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 
 	got, err := store.WorkerDiagnosticReceipts(ctx, &node, repos)
 	if err != nil || len(got) != 4 {

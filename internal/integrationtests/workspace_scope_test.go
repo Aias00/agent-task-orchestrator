@@ -25,9 +25,7 @@ import (
 const workspaceSpec = `{"schema_version":1,"worker_contract":{"objective":"Write report.md","scope":"Task workspace","authorization":"Write the requested report","acceptance":[{"id":"report","kind":"manual","description":"Review the report"}]},"materials":["Synthetic source data"]}`
 
 func TestStandaloneWorkspaceAcrossRESTAndMCP(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("set ATO_INTEGRATION_GIT=1 for isolated Git worktrees")
-	}
+	requireGitIntegration(t)
 	f := newLocal(t)
 	f.app.WorkspaceDir = filepath.Join(f.root, "task-workspaces")
 	f.app.CreateWorkspace = gitops.CreateWorkspace

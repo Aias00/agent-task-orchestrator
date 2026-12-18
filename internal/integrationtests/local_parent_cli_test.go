@@ -18,9 +18,7 @@ import (
 )
 
 func TestLocalParentCLIValidateAndReplay(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("set ATO_INTEGRATION_GIT=1 to enable isolated Git fixtures")
-	}
+	requireGitIntegration(t)
 	root := isolated(t)
 	repo := filepath.Join(root, "repo")
 	must(t, os.Mkdir(repo, 0o700))
@@ -139,9 +137,7 @@ func TestLocalParentCLIValidateAndReplay(t *testing.T) {
 }
 
 func TestParentValidateEvidencePlan(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("set ATO_INTEGRATION_GIT=1 to enable isolated Git fixtures")
-	}
+	requireGitIntegration(t)
 	f, raw := prepareGitGraph(t, 2, "true", false, graphChild{name: "beta"}, graphChild{name: "alpha"})
 	f.app.Codec = f.executor.Codec
 	services := &host.Services{App: f.app, Queries: f.queries}

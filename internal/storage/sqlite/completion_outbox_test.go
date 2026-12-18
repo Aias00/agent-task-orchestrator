@@ -15,19 +15,8 @@ func TestExpireCompletionsRollsBackOnSummaryFailure(t *testing.T) {
 	repo := task.Summary.Task.Repository
 	n := ports.Notification{TaskID: task.Summary.Task.ID, Kind: ports.NoticeCompletion,
 		DedupeKey: "fixture-completion", Target: &target}
-	if err := s.Enqueue(ctx, n); err != nil {
-		t.Fatal(err)
-	}
-	exec := func(query string) {
-		t.Helper()
-		if err := s.write(ctx, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, query)
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	exec(`CREATE TRIGGER fail_summary BEFORE INSERT ON notifications WHEN NEW.kind='completion_summary'
+	must(t, s.Enqueue(ctx, n))
+	s.execFixture(t, ctx, `CREATE TRIGGER fail_summary BEFORE INSERT ON notifications WHEN NEW.kind='completion_summary'
 		BEGIN SELECT RAISE(ABORT, 'fixture summary fault'); END`)
 	cutoff := time.Now().Add(time.Hour)
 	if batch, err := s.ExpireCompletions(ctx, repo, target, cutoff, "", nil, true); err == nil || len(batch.Expired) != 0 {
@@ -37,7 +26,7 @@ func TestExpireCompletionsRollsBackOnSummaryFailure(t *testing.T) {
 	if err != nil || len(pending) != 1 || pending[0].DedupeKey != n.DedupeKey {
 		t.Fatalf("failed transaction changed original: %+v, %v", pending, err)
 	}
-	exec("DROP TRIGGER fail_summary")
+	s.execFixture(t, ctx, "DROP TRIGGER fail_summary")
 	claim, err := s.Claim(ctx, pending[0])
 	if err != nil || claim == nil {
 		t.Fatalf("claim = %+v, %v", claim, err)
@@ -65,7 +54,7 @@ func TestExpireCompletionsResumesPastPreservedBatch(t *testing.T) {
 	if _, err := s.CreateTask(ctx, ports.TaskCreation{Task: ordinary}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, "UPDATE tasks SET status='awaiting_acceptance' WHERE id=?", manual.Summary.Task.ID); err != nil {
 			return err
 		}
@@ -81,9 +70,7 @@ func TestExpireCompletionsResumesPastPreservedBatch(t *testing.T) {
 		}
 		_, err := tx.ExecContext(ctx, "UPDATE notifications SET created_at=1")
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	repo, target := manual.Summary.Task.Repository, *manual.Origin.SessionID
 	cutoff := time.Now()
 	first, err := s.ExpireCompletions(ctx, repo, target, cutoff, "", nil, true)

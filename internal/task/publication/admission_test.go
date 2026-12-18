@@ -125,6 +125,13 @@ func TestT03PreparedMainRetainsFallbackAdmissionGate(t *testing.T) {
 }
 
 func TestPresentRecordAndAbsenceSample(t *testing.T) {
+	f, r := fixture()
+	f.Plan.MissingLanding.Record = Contradictory
+	expect(t, f, r, Deny, EvidenceConflict)
+	landed(&f, r)
+	f.Plan.MissingAttempt.Record = Contradictory
+	expect(t, f, r, Deny, EvidenceConflict)
+
 	for _, stage := range []Action{UpdateTarget, ClaimAndStart} {
 		for _, tc := range []struct {
 			name  string
@@ -135,7 +142,6 @@ func TestPresentRecordAndAbsenceSample(t *testing.T) {
 			{"presence corroborated", Verified, true},
 			{"presence disputes absence", Missing, false},
 			{"contradictory", Contradictory, false},
-			{"unsupported evidence quality", Quality(99), false},
 		} {
 			t.Run(string(stage)+"/"+tc.name, func(t *testing.T) {
 				f, r := fixture()

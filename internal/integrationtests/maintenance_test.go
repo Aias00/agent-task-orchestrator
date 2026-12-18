@@ -50,9 +50,7 @@ func newMaintenanceNode(t *testing.T) *maintenanceFixture {
 
 func newMaintenanceNodeAt(t *testing.T, node ports.NodeID) *maintenanceFixture {
 	t.Helper()
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires temporary local Git worktrees")
-	}
+	requireGitIntegration(t)
 	f := &maintenanceFixture{localFixture: newLocal(t)}
 	must(t, os.MkdirAll(f.repo.Root, 0700))
 	git := fixtureGit(t, f.localFixture)

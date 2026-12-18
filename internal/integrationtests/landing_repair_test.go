@@ -49,9 +49,7 @@ func landingRepairAdapter(t *testing.T, root string, worker func(ports.ExecReque
 }
 
 func TestConflictRecoveryChecksAndReviewsRemoteRace(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires isolated real Git repositories")
-	}
+	requireGitIntegration(t)
 	r := newReviewRegression(t, map[string]any{"agent": map[string]any{"kind": "codex"}}, nil, retryOptIn,
 		func(c map[string]any) { c["push_on_completion"] = true })
 	git := fixtureGit(t, r.localFixture)
@@ -141,9 +139,7 @@ func TestConflictRecoveryChecksAndReviewsRemoteRace(t *testing.T) {
 }
 
 func TestLandingRepairUnresolvedTextIsBlocked(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires isolated real Git repositories")
-	}
+	requireGitIntegration(t)
 	t.Run("ordinary", func(t *testing.T) { unresolvedLanding(t, false) })
 	t.Run("diff disabled by attributes", func(t *testing.T) { unresolvedLanding(t, true) })
 }
@@ -175,9 +171,7 @@ func unresolvedLanding(t *testing.T, disableDiff bool) {
 }
 
 func TestLandingRepairBudgetAcrossRestarts(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires isolated real Git repositories")
-	}
+	requireGitIntegration(t)
 	r := newReviewRegression(t, nil, nil, retryOptIn, func(c map[string]any) {
 		c["push_on_completion"], c["max_attempts"] = true, 1
 	})
@@ -228,9 +222,7 @@ func TestLandingRepairBudgetAcrossRestarts(t *testing.T) {
 }
 
 func TestLandingRepairSelectsCurrentPrimary(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires isolated real Git repositories")
-	}
+	requireGitIntegration(t)
 	r := newReviewRegression(t, nil, nil, retryOptIn)
 	git := fixtureGit(t, r.localFixture)
 	git(r.repo.Root, "branch", "-M", "main")

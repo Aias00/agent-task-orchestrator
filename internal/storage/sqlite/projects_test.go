@@ -12,56 +12,56 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
+func projectDBPath(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("ATO_HOME", filepath.Join(dir, "ato"))
+	t.Setenv("CODEX_HOME", filepath.Join(dir, "codex"))
+	return filepath.Join(dir, "tasks.db")
+}
+
 func TestProjectCoreFaultRollsBackIssueOutboxAndJournal(t *testing.T) {
-	ctx, folder := t.Context(), t.TempDir()
-	t.Setenv("ATO_HOME", filepath.Join(folder, "ato"))
-	t.Setenv("CODEX_HOME", filepath.Join(folder, "codex"))
-	path := filepath.Join(folder, "tasks.db")
-	must := func(err error) {
-		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	must(MigrateProjects(ctx, path, "fault"))
+	ctx := t.Context()
+	path := projectDBPath(t)
+	must(t, MigrateProjects(ctx, path, "fault"))
 	store, err := OpenProjects(ctx, path, "fault", false)
-	must(err)
-	t.Cleanup(func() { must(store.Close()) })
+	must(t, err)
+	t.Cleanup(func() { must(t, store.Close()) })
 	app := &application.Projects{Repository: store}
 	op := ports.Caller{Principal: "@local", Origin: ports.OriginCLI, Authority: ports.LocalAuthority}
 	p, err := app.DefaultLocalProject(ctx, op, []ports.RepoAlias{"demo"})
-	must(err)
+	must(t, err)
 	issue, err := app.CreateIssue(ctx, op, ports.CreateIssue{Key: "issue", Project: p.ID, Title: "Fault", Objective: "Check atomicity"})
-	must(err)
+	must(t, err)
 	_, err = store.db.writer.ExecContext(ctx, `CREATE TRIGGER collab_fixture_fault BEFORE INSERT ON collab_requests
 		WHEN NEW.request_key='queue' BEGIN SELECT RAISE(ABORT, 'synthetic fault'); END`)
-	must(err)
+	must(t, err)
 	q := ports.QueueIssueDispatch{IssueMutation: ports.IssueMutation{Issue: issue.ID, Key: "queue", Expected: 1},
 		Repository: "demo", Spec: ports.JSONDocument(`{"objective":"migrate"}`), Purpose: "delivery"}
 	if _, err := app.QueueIssueDispatch(ctx, op, q); err == nil {
 		t.Fatal("fixture failed to interrupt collaboration commit")
 	}
 	current, err := app.AuthorizeIssue(ctx, op, issue.ID, ports.IssueRead)
-	must(err)
+	must(t, err)
 	if current.Revision != 1 {
 		t.Fatalf("issue revision advanced without committed intent: %+v", current)
 	}
 	pending, err := app.ReadyProjectDispatches(ctx, 10)
-	must(err)
+	must(t, err)
 	if len(pending) != 0 {
 		t.Fatalf("fault leaked pending dispatch: %v", pending)
 	}
 	timeline, err := app.IssueTimeline(ctx, op, issue.ID, "", 10)
-	must(err)
+	must(t, err)
 	if len(timeline.Items) != 1 {
 		t.Fatalf("fault leaked event: %+v", timeline)
 	}
 	_, err = store.db.writer.ExecContext(ctx, "DROP TRIGGER collab_fixture_fault")
-	must(err)
+	must(t, err)
 	queued, err := app.QueueIssueDispatch(ctx, op, q)
-	must(err)
+	must(t, err)
 	pending, err = app.ReadyProjectDispatches(ctx, 10)
-	must(err)
+	must(t, err)
 	if len(pending) != 1 || pending[0] != queued.ID {
 		t.Fatalf("same key could not recover the rolled back action: %v", pending)
 	}
@@ -69,10 +69,7 @@ func TestProjectCoreFaultRollsBackIssueOutboxAndJournal(t *testing.T) {
 
 func TestIssueWorkbenchExplicitCollaborationUpgrade(t *testing.T) {
 	ctx := t.Context()
-	tmp := t.TempDir()
-	t.Setenv("ATO_HOME", filepath.Join(tmp, "ato"))
-	t.Setenv("CODEX_HOME", filepath.Join(tmp, "codex"))
-	taskDB := filepath.Join(tmp, "tasks.db")
+	taskDB := projectDBPath(t)
 	err := maintainProjects(ctx, ProjectPath(taskDB), true, func(tx *sql.Tx, _ int) error {
 		if _, err := tx.ExecContext(ctx, projectsql.Schema); err != nil {
 			return err
@@ -85,22 +82,16 @@ func TestIssueWorkbenchExplicitCollaborationUpgrade(t *testing.T) {
 		}
 		return setVersion(ctx, tx, 1)
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	if _, err := OpenProjects(ctx, taskDB, "local", false); !record.Is(err, ports.ErrUnsupportedVersion) {
 		t.Fatalf("implicitly opened v1 collaboration data: %v", err)
 	}
 	if err := MigrateProjects(ctx, taskDB, "invalid-control"); !record.Is(err, ports.ErrBindingChanged) {
 		t.Fatalf("changed collaboration authority: %v", err)
 	}
-	if err := MigrateProjects(ctx, taskDB, "local"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, MigrateProjects(ctx, taskDB, "local"))
 	s, err := OpenProjects(ctx, taskDB, "local", false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer s.Close()
 	a := application.Projects{Repository: s}
 	op := ports.Caller{Principal: "@local", Authority: ports.LocalAuthority, Origin: ports.OriginCLI}
@@ -131,18 +122,10 @@ func TestIssueWorkbenchExplicitCollaborationUpgrade(t *testing.T) {
 }
 
 func TestProjectResourcesMigratesExistingCollaboration(t *testing.T) {
-	ctx, folder := t.Context(), t.TempDir()
-	t.Setenv("ATO_HOME", filepath.Join(folder, "ato"))
-	t.Setenv("CODEX_HOME", filepath.Join(folder, "codex"))
-	path := filepath.Join(folder, "tasks.db")
+	ctx := t.Context()
+	path := projectDBPath(t)
 	control := ports.TaskControl{Authority: ports.LocalAuthority, ID: "fixture"}
-	must := func(err error) {
-		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	must(maintainProjects(ctx, ProjectPath(path), true, func(tx *sql.Tx, _ int) error {
+	must(t, maintainProjects(ctx, ProjectPath(path), true, func(tx *sql.Tx, _ int) error {
 		if _, err := tx.ExecContext(ctx, projectsql.Schema); err != nil {
 			return err
 		}
@@ -155,13 +138,13 @@ func TestProjectResourcesMigratesExistingCollaboration(t *testing.T) {
 		}
 		return setVersion(ctx, tx, 1)
 	}))
-	must(MigrateProjects(ctx, path, control.ID))
-	must(MigrateProjects(ctx, path, control.ID))
+	must(t, MigrateProjects(ctx, path, control.ID))
+	must(t, MigrateProjects(ctx, path, control.ID))
 	store, err := OpenProjects(ctx, path, control.ID, false)
-	must(err)
+	must(t, err)
 	defer store.Close()
 	project := ports.ProjectID("project-00000000000000000000000000000001")
-	must(store.Read(ctx, func(tx ports.ProjectReadTx) error {
+	must(t, store.Read(ctx, func(tx ports.ProjectReadTx) error {
 		retained, err := tx.Project(project)
 		if err != nil {
 			return err
@@ -178,16 +161,12 @@ func TestProjectResourcesMigratesExistingCollaboration(t *testing.T) {
 }
 
 func TestTriggerVCSExplicitMigrationPreservesV1IssueAndCursor(t *testing.T) {
-	ctx, dir := t.Context(), t.TempDir()
-	t.Setenv("ATO_HOME", filepath.Join(dir, "ato"))
-	t.Setenv("CODEX_HOME", filepath.Join(dir, "codex"))
-	path := filepath.Join(dir, "tasks.db")
+	ctx := t.Context()
+	path := projectDBPath(t)
 	control := ports.TaskControl{Authority: ports.LocalAuthority, ID: "v1-fixture"}
 	fail := func(err error) {
 		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 	}
 	fail(maintainProjects(ctx, ProjectPath(path), true, func(tx *sql.Tx, version int) error {
 		if version != 0 {
@@ -240,16 +219,12 @@ func TestTriggerVCSExplicitMigrationPreservesV1IssueAndCursor(t *testing.T) {
 }
 
 func TestProjectsDisabledResetsExpiredInFlightTriggersAndVCS(t *testing.T) {
-	ctx, dir := t.Context(), t.TempDir()
-	t.Setenv("ATO_HOME", filepath.Join(dir, "ato"))
-	t.Setenv("CODEX_HOME", filepath.Join(dir, "codex"))
-	path := filepath.Join(dir, "tasks.db")
+	ctx := t.Context()
+	path := projectDBPath(t)
 	const control = "drain-reset"
 	fail := func(err error) {
 		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 	}
 	fail(MigrateProjects(ctx, path, control))
 	store, err := OpenProjects(ctx, path, control, false)
@@ -327,31 +302,23 @@ func TestProjectsDisabledResetsExpiredInFlightTriggersAndVCS(t *testing.T) {
 }
 
 func TestCollaborationDeliveryPreviewIntentUpgrade(t *testing.T) {
-	ctx, folder := t.Context(), t.TempDir()
-	t.Setenv("ATO_HOME", filepath.Join(folder, "ato"))
-	t.Setenv("CODEX_HOME", filepath.Join(folder, "codex"))
-	path := filepath.Join(folder, "tasks.db")
-	must := func(err error) {
-		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	must(MigrateProjects(ctx, path, "local"))
+	ctx := t.Context()
+	path := projectDBPath(t)
+	must(t, MigrateProjects(ctx, path, "local"))
 	store, err := OpenProjects(ctx, path, "local", false)
-	must(err)
+	must(t, err)
 	app := &application.Projects{Repository: store}
 	owner := ports.Caller{Principal: "@local", Authority: ports.LocalAuthority, Origin: ports.OriginCLI}
 	_, err = app.DefaultLocalProject(ctx, owner, []ports.RepoAlias{"demo"})
-	must(err)
+	must(t, err)
 	const key = ports.RequestKey("old-preview")
 	const digest = ports.SHA256("frozen-intent")
 	doc := ports.JSONDocument(`{"resource_id":"","task_id":"","node":"","state":"","pending":{"Placement":null,"Repository":{},"Snapshot":"fixture"}}`)
-	must(store.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	must(t, store.Write(ctx, func(tx ports.ProjectWriteTx) error {
 		return tx.SaveRequest(owner.Principal, key, digest, doc)
 	}))
-	must(store.Close())
-	must(maintainProjects(ctx, ProjectPath(path), false, func(tx *sql.Tx, _ int) error {
+	must(t, store.Close())
+	must(t, maintainProjects(ctx, ProjectPath(path), false, func(tx *sql.Tx, _ int) error {
 		if _, err := tx.ExecContext(ctx, "DROP TABLE collab_resource_pending"); err != nil {
 			return err
 		}
@@ -363,15 +330,15 @@ func TestCollaborationDeliveryPreviewIntentUpgrade(t *testing.T) {
 	if _, err := OpenProjects(ctx, path, "local", false); !record.Is(err, ports.ErrUnsupportedVersion) {
 		t.Fatalf("v4 must migrate explicitly: %v", err)
 	}
-	must(MigrateProjects(ctx, path, "local"))
+	must(t, MigrateProjects(ctx, path, "local"))
 	store, err = OpenProjects(ctx, path, "local", false)
-	must(err)
+	must(t, err)
 	defer store.Close()
-	must(DrainProjects(ctx, path, "local"))
+	must(t, DrainProjects(ctx, path, "local"))
 	if err := DowngradeProjects(ctx, path, "local", false); !record.Is(err, ports.ErrBusy) {
 		t.Fatalf("historical preview was not fenced: %v", err)
 	}
-	must(store.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
+	must(t, store.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
 		got, err := tx.Request(owner.Principal, key, digest)
 		if err != nil {
 			return err
@@ -381,33 +348,25 @@ func TestCollaborationDeliveryPreviewIntentUpgrade(t *testing.T) {
 		}
 		return tx.SettleRequest(owner.Principal, key, digest, ports.JSONDocument(`{"resource_id":"","task_id":"","node":"","state":"stopped"}`))
 	}))
-	must(DowngradeProjects(ctx, path, "local", false))
+	must(t, DowngradeProjects(ctx, path, "local", false))
 }
 
 func TestCollaborationDeliveryStandaloneRepairIndexUpgrade(t *testing.T) {
-	ctx, folder := t.Context(), t.TempDir()
-	t.Setenv("ATO_HOME", filepath.Join(folder, "ato"))
-	t.Setenv("CODEX_HOME", filepath.Join(folder, "codex"))
-	path := filepath.Join(folder, "tasks.db")
-	must := func(err error) {
-		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	must(MigrateProjects(ctx, path, "local"))
+	ctx := t.Context()
+	path := projectDBPath(t)
+	must(t, MigrateProjects(ctx, path, "local"))
 	store, err := OpenProjects(ctx, path, "local", false)
-	must(err)
+	must(t, err)
 	app := &application.Projects{Repository: store}
 	owner := ports.Caller{Principal: "@local", Authority: ports.LocalAuthority, Origin: ports.OriginCLI}
 	project, err := app.DefaultLocalProject(ctx, owner, []ports.RepoAlias{"demo"})
-	must(err)
+	must(t, err)
 	completed, err := app.CreateIssue(ctx, owner, ports.CreateIssue{Project: project.ID, Key: "completed", Title: "Repaired", Objective: "Preserve the receipt"})
-	must(err)
+	must(t, err)
 	pending, err := app.CreateIssue(ctx, owner, ports.CreateIssue{Project: project.ID, Key: "pending", Title: "Pending", Objective: "Preserve the approval"})
-	must(err)
+	must(t, err)
 	run := ports.RunID("run-00000000000000000000000000000001")
-	must(store.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	must(t, store.Write(ctx, func(tx ports.ProjectWriteTx) error {
 		if err := tx.PutWorkflow(completed.ID, ports.IssueWorkflow{Repair: &ports.IssueRepair{
 			Standalone: true, ApplyKey: "approved-completed", Resume: &ports.TeamRepairResume{InputRevision: 1, Run: &run},
 		}}); err != nil {
@@ -415,8 +374,8 @@ func TestCollaborationDeliveryStandaloneRepairIndexUpgrade(t *testing.T) {
 		}
 		return tx.PutWorkflow(pending.ID, ports.IssueWorkflow{Repair: &ports.IssueRepair{Standalone: true, ApplyKey: "approved-pending"}})
 	}))
-	must(store.Close())
-	must(maintainProjects(ctx, ProjectPath(path), false, func(tx *sql.Tx, _ int) error {
+	must(t, store.Close())
+	must(t, maintainProjects(ctx, ProjectPath(path), false, func(tx *sql.Tx, _ int) error {
 		if _, err := tx.ExecContext(ctx, "UPDATE collab_issue_workflow SET repair_pending=1 WHERE issue=?", completed.ID); err != nil {
 			return err
 		}
@@ -428,11 +387,11 @@ func TestCollaborationDeliveryStandaloneRepairIndexUpgrade(t *testing.T) {
 	if _, err := OpenProjects(ctx, path, "local", false); !record.Is(err, ports.ErrUnsupportedVersion) {
 		t.Fatalf("implicit v3 upgrade: %v", err)
 	}
-	must(MigrateProjects(ctx, path, "local"))
+	must(t, MigrateProjects(ctx, path, "local"))
 	store, err = OpenProjects(ctx, path, "local", false)
-	must(err)
+	must(t, err)
 	defer store.Close()
-	must(store.Read(ctx, func(tx ports.ProjectReadTx) error {
+	must(t, store.Read(ctx, func(tx ports.ProjectReadTx) error {
 		flow, err := tx.Workflow(completed.ID)
 		if err != nil {
 			return err
@@ -442,11 +401,11 @@ func TestCollaborationDeliveryStandaloneRepairIndexUpgrade(t *testing.T) {
 		}
 		return nil
 	}))
-	must(DrainProjects(ctx, path, "local"))
+	must(t, DrainProjects(ctx, path, "local"))
 	if err := DowngradeProjects(ctx, path, "local", false); !record.Is(err, ports.ErrBusy) {
 		t.Fatalf("a genuine pending approval must keep drain fenced: %v", err)
 	}
-	must(store.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
+	must(t, store.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
 		flow, err := tx.Workflow(pending.ID)
 		if err != nil {
 			return err
@@ -454,5 +413,5 @@ func TestCollaborationDeliveryStandaloneRepairIndexUpgrade(t *testing.T) {
 		flow.Repair.Cancelled = true
 		return tx.PutWorkflow(pending.ID, *flow)
 	}))
-	must(DowngradeProjects(ctx, path, "local", false))
+	must(t, DowngradeProjects(ctx, path, "local", false))
 }

@@ -3,7 +3,6 @@ package integrationtests
 import (
 	"bytes"
 	"encoding/json"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -17,9 +16,7 @@ import (
 )
 
 func TestHostCheckOperatorSurface(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires a temporary Git worktree")
-	}
+	requireGitIntegration(t)
 	t.Run("failed assertion returns to the same task", func(t *testing.T) {
 		testHostCheckReceiptAndResume(t, "failed", true)
 	})

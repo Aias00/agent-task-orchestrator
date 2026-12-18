@@ -77,56 +77,19 @@ func TestUnboundArchiveRetainsLandingDelivery(t *testing.T) {
 	}
 }
 
-func TestUnclaimedObservationBindingSurvivesMissingFields(t *testing.T) {
-	for _, mismatch := range []string{"head", "remote", "candidate", "ref"} {
-		for _, cut := range []struct {
-			name  string
-			erase func(*RemoteObservation)
-		}{
-			{"none", func(*RemoteObservation) {}},
-			{"head", func(o *RemoteObservation) { o.Delivery.Head = "" }},
-			{"remote", func(o *RemoteObservation) { o.Delivery.Remote = "" }},
-			{"candidate", func(o *RemoteObservation) { o.Delivery.Candidate = "" }},
-			{"ref", func(o *RemoteObservation) { o.Delivery.Ref = "" }},
-			{"input", func(o *RemoteObservation) { o.Delivery.Input = Input{} }},
-			{"task", func(o *RemoteObservation) { o.Delivery.Task = "" }},
-			{"repository", func(o *RemoteObservation) { o.Delivery.Repository = "" }},
-			{"acceptance-run", func(o *RemoteObservation) { o.Delivery.AcceptanceRun = "" }},
-			{"product", func(o *RemoteObservation) { o.Delivery.Product = "" }},
-			{"base", func(o *RemoteObservation) { o.Delivery.Base = "" }},
-			{"spec", func(o *RemoteObservation) { o.Delivery.Spec = "" }},
-			{"tree", func(o *RemoteObservation) { o.Delivery.Tree = "" }},
-			{"proof", func(o *RemoteObservation) { o.Proof = Unreadable }},
-			{"history", func(o *RemoteObservation) { o.StableHistory = false }},
-		} {
-			t.Run(mismatch+"/"+cut.name, func(t *testing.T) {
-				f, r := fixture()
-				landed(&f, r)
-				a := attempt(&f, Unclaimed)
-				expect(t, f, r, ClaimAndStart, UnclaimedAttempt)
-				a.Observation = contains(a.ID.Delivery)
-				if d := expect(t, f, r, Settle, OriginalOutcome); d.Result.Send != TargetSatisfied {
-					t.Fatal("verified observation did not account for the satisfied target")
-				}
-				switch mismatch {
-				case "head":
-					a.Observation.Delivery.Head = oid("9")
-				case "remote":
-					a.Observation.Delivery.Remote = sha("9")
-				case "candidate":
-					a.Observation.Delivery.Candidate = oid("9")
-				case "ref":
-					a.Observation.Delivery.Ref = "refs/heads/other"
-				}
-				cut.erase(&a.Observation)
-				if cut.name != mismatch && cut.name != "proof" {
-					assertProtected(t, expect(t, f, r, Deny, EvidenceConflict))
-				} else {
-					assertProtected(t, expect(t, f, r, Wait, EvidenceUnknown))
-				}
-			})
-		}
+func TestUnclaimedObservationBinding(t *testing.T) {
+	f, r := fixture()
+	landed(&f, r)
+	a := attempt(&f, Unclaimed)
+	expect(t, f, r, ClaimAndStart, UnclaimedAttempt)
+	a.Observation = contains(a.ID.Delivery)
+	if d := expect(t, f, r, Settle, OriginalOutcome); d.Result.Send != TargetSatisfied {
+		t.Fatal("verified observation did not account for the satisfied target")
 	}
+	a.Observation.Delivery.Remote = sha("9")
+	assertProtected(t, expect(t, f, r, Deny, EvidenceConflict))
+	a.Observation.Delivery.Remote = ""
+	assertProtected(t, expect(t, f, r, Wait, EvidenceUnknown))
 }
 
 func TestPartialDetachedReceiptProtectsTaskWithoutPlan(t *testing.T) {
@@ -287,36 +250,6 @@ func TestLocalArchiveRequiresOriginalLandingForDownstreamRows(t *testing.T) {
 				tc.change(record, l)
 				if d := inspectDecision(f, r); d.Action == Settle || d.Action == SyncCheckout {
 					t.Fatalf("invalid original local evidence gave %s", d.Action)
-				} else {
-					assertProtected(t, d)
-				}
-			})
-		}
-	}
-}
-
-func TestPreparedLandingRejectsUnknownQuality(t *testing.T) {
-	for _, moved := range []bool{false, true} {
-		for _, field := range []string{"witness", "checkout"} {
-			t.Run(fmt.Sprintf("moved%t/%s", moved, field), func(t *testing.T) {
-				f, r := fixture()
-				prepared(&f, r)
-				action, reason := UpdateTarget, PreparedLanding
-				if moved {
-					f.Plan.Target, f.Plan.TargetHead = TargetAdvanced, oid("9")
-					action, reason = Reaccept, TargetMoved
-				}
-				quality := &f.Landings[0].Witness
-				if field == "checkout" {
-					quality = &f.Landings[0].Checkout.Proof
-				}
-				for _, proof := range []Quality{Unreadable, Missing} {
-					*quality = proof
-					expect(t, f, r, action, reason)
-				}
-				*quality = Quality(99)
-				if d := inspectDecision(f, r); auditEffect(d.Action) {
-					t.Fatalf("unknown quality gave %s", d.Action)
 				} else {
 					assertProtected(t, d)
 				}

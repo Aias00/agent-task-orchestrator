@@ -15,47 +15,28 @@ func TestParentOutboxNoRunPersistsAcrossReopenAndFencesSettlement(t *testing.T) 
 	p, ctx, member, f := fixtureParentLaunch(t)
 	// Put a verified-shape submission origin in the historical parent row;
 	// the intent must be created by the normal transition, without a child row.
-	if err := p.write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE workflows SET state_json=json_set(state_json,'$.origin',json_array('codex',?)) WHERE id=?`, fixtureSession, f.ParentID)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	p.execFixture(t, ctx, `UPDATE workflows SET state_json=json_set(state_json,'$.origin',json_array('codex',?)) WHERE id=?`, fixtureSession, f.ParentID)
 	change := func(state string, gen ports.Generation) ports.ParentSnapshot {
 		t.Helper()
 		before, err := p.Parent(ctx, f.ParentID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		doc, err := record.Decode[record.Object](string(before.Document))
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		nodes := record.Get[map[string]record.Object](doc, "nodes")
 		for k, v := range map[string]any{"state": state, "run_id": nil, "generation": gen, "error": "CHECKS_FAILED"} {
-			if err := nodes["child"].Set(k, v); err != nil {
-				t.Fatal(err)
-			}
+			must(t, nodes["child"].Set(k, v))
 		}
-		if err := doc.Set("nodes", nodes); err != nil {
-			t.Fatal(err)
-		}
+		must(t, doc.Set("nodes", nodes))
 		after := before
 		after.Document, err = json.Marshal(doc)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := p.SaveTransition(ctx, ports.ParentTransition{Before: before, After: after}); err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
+		must(t, p.SaveTransition(ctx, ports.ParentTransition{Before: before, After: after}))
 		return before
 	}
 	change("blocked", 2)
 	change("blocked", 2)
 	writer, err := OpenParents(ctx, p.taskDB, fixtureCodec{}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer writer.Close()
 	outbox := record.ParentOutbox{Store: writer}
 	pending, err := outbox.Pending(ctx)
@@ -125,9 +106,7 @@ func TestParentProgressDedupesAndCancelsAfterStop(t *testing.T) {
 			record.Now()-11*60, fixtureSession, f.ParentID)
 		return err
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	for range 2 {
 		if err := p.SampleParentProgress(ctx, f.ParentID, 10*time.Minute, ports.NotificationVerbose, func(p ports.ParentSnapshot, _ time.Time) string {
 			return "checkpoint " + p.Children[0].State
@@ -145,12 +124,7 @@ func TestParentProgressDedupesAndCancelsAfterStop(t *testing.T) {
 	if err != nil || claim == nil {
 		t.Fatalf("expected live claim, got %+v %v", claim, err)
 	}
-	if err := p.write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "UPDATE workflows SET stop_requested=1 WHERE id=?", f.ParentID)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	p.execFixture(t, ctx, "UPDATE workflows SET stop_requested=1 WHERE id=?", f.ParentID)
 	if a, err := box.Begin(ctx, *claim, nil); err != nil || a != nil {
 		t.Fatalf("stopped parent reached delivery %+v %v", a, err)
 	}

@@ -19,9 +19,7 @@ func TestUnissuedLaunchQueuesConfirmedStopOnce(t *testing.T) {
 			setStopFixtureOrigin(t, f)
 			intent := ports.LaunchIntent{Run: f.run.Binding, Spec: f.task.Spec.Digest,
 				Token: contract.SHA256([]byte("fixture-launch")), Launcher: ports.ProcessIdentity{PID: os.Getpid(), Birth: f.inspector.birth}}
-			if err := f.ReserveRunLaunch(f.ctx, intent); err != nil {
-				t.Fatal(err)
-			}
+			must(t, f.ReserveRunLaunch(f.ctx, intent))
 			stop := ports.StopRequest{TaskID: fixtureTask, ExpectedRun: &f.run.Binding.RunID}
 			if _, err := f.RequestStop(f.ctx, stop); err != nil {
 				t.Fatal(err)
@@ -47,7 +45,7 @@ func TestStopRecoveryKeepsIndependentBlockers(t *testing.T) {
 			setStopFixtureOrigin(t, f)
 			f.claim(t, r2Run)
 			remaining := name == "ACP bridge still open"
-			if err := f.write(f.ctx, func(tx *sql.Tx) error {
+			must(t, f.write(f.ctx, func(tx *sql.Tx) error {
 				if _, err := f.event(f.ctx, tx, fixtureTask, &f.run.Binding.RunID, "worker_dispatch_open", map[string]int{"attempt": 1}); err != nil {
 					return err
 				}
@@ -56,20 +54,14 @@ func TestStopRecoveryKeepsIndependentBlockers(t *testing.T) {
 					return err
 				}
 				return nil
-			}); err != nil {
-				t.Fatal(err)
-			}
+			}))
 			stop := ports.StopRequest{TaskID: fixtureTask, ExpectedRun: &f.run.Binding.RunID}
 			if _, err := f.RequestStop(f.ctx, stop); err != nil {
 				t.Fatal(err)
 			}
-			if err := f.SettleStop(f.ctx, stop, ports.ProcessExited); err != nil {
-				t.Fatal(err)
-			}
+			must(t, f.SettleStop(f.ctx, stop, ports.ProcessExited))
 			doc, err := f.RecoveryEvidence(f.ctx, fixtureTask, r2Run)
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			view, err := record.Decode[recoveryView](string(doc))
 			if err != nil || view.Token == "" {
 				t.Fatalf("recovery evidence = %+v, %v", view, err)
@@ -94,12 +86,10 @@ func TestStopRecoveryKeepsIndependentBlockers(t *testing.T) {
 
 func setStopFixtureOrigin(t *testing.T, f r2Fixture) {
 	t.Helper()
-	if err := f.write(f.ctx, func(tx *sql.Tx) error {
+	must(t, f.write(f.ctx, func(tx *sql.Tx) error {
 		_, err := tx.Exec(`UPDATE tasks SET origin_kind='codex',origin_session_id=? WHERE id=?`, stopFixtureSession, fixtureTask)
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 }
 
 func assertStopFixtureState(t *testing.T, f r2Fixture, state ports.TaskState, reason ports.ErrorCode, count int) {

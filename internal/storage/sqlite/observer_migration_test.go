@@ -2,7 +2,6 @@ package sqlite
 
 import (
 	"context"
-	"database/sql"
 	"reflect"
 	"strings"
 	"testing"
@@ -14,24 +13,12 @@ import (
 const observerReceipt = "12345678-1234-4234-9234-123456789abd"
 const otherObserverReceipt = "12345678-1234-4234-9234-123456789abe"
 
-func observerSQL(t *testing.T, s *Local, ctx context.Context, query string, args ...any) {
-	t.Helper()
-	if err := s.write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, query, args...)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func observerNotice(t *testing.T, s *Local, ctx context.Context, key string) ports.Notification {
 	t.Helper()
 	target := fixtureSession
 	notice, err := s.EnqueueNotice(ctx, ports.Notification{TaskID: fixtureTask, DedupeKey: key,
 		Kind: ports.NoticeFailure, Target: &target, Body: "synthetic notice"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	return notice
 }
 
@@ -56,9 +43,7 @@ func observerAttempt(t *testing.T, s *Local, ctx context.Context, c ports.Notice
 func observerHistory(t *testing.T, s *Local, ctx context.Context, id ports.NoticeID) ports.Notification {
 	t.Helper()
 	rows, err := s.NoticeHistory(ctx, fixtureTask)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	for _, n := range rows {
 		if n.ID == id {
 			return n
@@ -71,9 +56,7 @@ func observerHistory(t *testing.T, s *Local, ctx context.Context, id ports.Notic
 func observerReopen(t *testing.T, s *Local, ctx context.Context) *Local {
 	t.Helper()
 	reopened, err := OpenLocal(ctx, s.path, fixtureCodec{}, "observer-reopen", false, s.inspector)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	t.Cleanup(func() { _ = reopened.Close() })
 	return reopened
 }
@@ -92,13 +75,13 @@ func TestObserverNoticeBindingRejectsChanges(t *testing.T) {
 			if tc.field == "origin" {
 				id = string(n.TaskID)
 			}
-			observerSQL(t, s, ctx, tc.query, tc.changed, id)
+			s.execFixture(t, ctx, tc.query, tc.changed, id)
 			if a, err := s.Begin(ctx, c, nil); a != nil || err != nil {
 				t.Fatalf("stale bind issued an attempt: %+v %v", a, err)
 			}
-			observerSQL(t, s, ctx, tc.query, tc.original, id)
+			s.execFixture(t, ctx, tc.query, tc.original, id)
 			a := observerAttempt(t, s, ctx, c)
-			observerSQL(t, s, ctx, tc.query, tc.changed, id)
+			s.execFixture(t, ctx, tc.query, tc.changed, id)
 			reopened := observerReopen(t, s, ctx)
 			r := ports.QueueReceipt{AttemptID: a.AttemptID, Binding: a.Binding, Target: fixtureSession, MessageID: observerReceipt}
 			if ok, err := reopened.Finish(ctx, a, r); ok || err != nil {
@@ -142,7 +125,7 @@ func TestObserverCompetingClaimsAndReceipts(t *testing.T) {
 	if original == nil {
 		t.Fatal("no claim won")
 	}
-	observerSQL(t, s, ctx, "UPDATE notifications SET updated_at=0 WHERE id=?", n.ID)
+	s.execFixture(t, ctx, "UPDATE notifications SET updated_at=0 WHERE id=?", n.ID)
 	fresh := observerClaim(t, peer, ctx, n)
 	if fresh.Token == original.Token {
 		t.Fatal("expired claim token was reused")
@@ -220,13 +203,11 @@ func TestObserverUnfinishedVerificationFencesNextRun(t *testing.T) {
 	set, _ := f.openChecks(t)
 	// Simulate process loss before SaveChecks. The durable open event remains
 	// even after the dead executor has been independently discovered.
-	observerSQL(t, f.Local, f.ctx, "UPDATE runs SET phase='settled' WHERE id=?", r2Run)
-	observerSQL(t, f.Local, f.ctx, "UPDATE tasks SET status='blocked' WHERE id=?", fixtureTask)
+	f.execFixture(t, f.ctx, "UPDATE runs SET phase='settled' WHERE id=?", r2Run)
+	f.execFixture(t, f.ctx, "UPDATE tasks SET status='blocked' WHERE id=?", fixtureTask)
 	reopened := observerReopen(t, f.Local, f.ctx)
 	events, err := reopened.Events(f.ctx, fixtureTask, nil, 50)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	open := 0
 	for _, e := range events {
 		switch e.Kind {
@@ -247,9 +228,7 @@ func TestObserverUnfinishedVerificationFencesNextRun(t *testing.T) {
 		t.Fatalf("verification loss cleared idleness gate: idle=%t err=%v", idle, err)
 	}
 	row, err := reopened.Task(f.ctx, fixtureTask)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	_, err = reopened.PrepareRun(f.ctx, ports.RunPreparation{Task: row.Summary.Task, RunID: r2Next, Kind: ports.RunResume, Frozen: row.Spec, ExpectedRowRevision: row.Revision})
 	if !record.Is(err, ports.ErrExecutionUnknown) {
 		t.Fatalf("unresolved verification permitted a new run: %v", err)
@@ -267,13 +246,11 @@ func TestDelayedTerminalNoticeRevalidatesRun(t *testing.T) {
 	}{{ports.NoticeCompletion, "completed"}, {ports.NoticeStopped, "stopped"}} {
 		t.Run(tc.state, func(t *testing.T) {
 			f := newR2Fixture(t, false, nil)
-			observerSQL(t, f.Local, f.ctx, "UPDATE tasks SET status=?,origin_kind='codex',origin_session_id=? WHERE id=?", tc.state, fixtureSession, fixtureTask)
+			f.execFixture(t, f.ctx, "UPDATE tasks SET status=?,origin_kind='codex',origin_session_id=? WHERE id=?", tc.state, fixtureSession, fixtureTask)
 			for _, run := range []ports.RunID{r2Next, r2Run} {
 				target := fixtureSession
 				n, err := f.EnqueueNotice(f.ctx, ports.Notification{TaskID: fixtureTask, Kind: tc.kind, Target: &target, Body: "synthetic", DedupeKey: string(tc.kind) + ":" + string(fixtureTask) + ":" + string(run)})
-				if err != nil {
-					t.Fatal(err)
-				}
+				must(t, err)
 				a, err := f.Begin(f.ctx, observerClaim(t, f.Local, f.ctx, n), nil)
 				if err != nil || (a != nil) != (run == r2Run) {
 					t.Fatalf("unexpected attempt for %s: %v, %v", run, a, err)

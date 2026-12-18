@@ -59,9 +59,7 @@ func newGitWorkflowFixture(t *testing.T, nodes []workflowNode, manualFinal bool,
 
 func newGitWorkflowFixtureWithChecks(t *testing.T, nodes []workflowNode, manualFinal bool, checkFor func(string) []string, finalReviewer ...map[string]any) *gitWorkflowFixture {
 	t.Helper()
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires opt-in to isolated Git integration")
-	}
+	requireGitIntegration(t)
 	f := newLocal(t)
 	g := &gitWorkflowFixture{localFixture: f, git: fixtureGit(t, f)}
 	must(t, os.Mkdir(f.repo.Root, 0700))

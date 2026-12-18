@@ -20,9 +20,7 @@ import (
 )
 
 func TestObserverBoardWithSQLiteGitWorktree(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires temporary local Git processes")
-	}
+	requireGitIntegration(t)
 	f := newLocal(t)
 	must(t, os.Mkdir(f.repo.Root, 0700))
 	git := fixtureGit(t, f)

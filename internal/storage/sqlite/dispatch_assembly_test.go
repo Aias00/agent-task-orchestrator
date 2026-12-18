@@ -17,7 +17,7 @@ func TestDispatchAssemblyReadsPerAttemptAndLegacyRows(t *testing.T) {
 	promptSHA := record.Digest([]byte("fixture prompt"))
 	ref := ports.EventRef{TaskID: fixtureTask, RunID: &run, SourceInstance: s.instance, ID: 1}
 	var current ports.EventID
-	if err := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		newRow, err := s.event(ctx, tx, fixtureTask, &run, "worker_dispatch_open", map[string]any{
 			"attempt": 1, "revision": 0, "prompt_sha256": promptSHA, "input_sha256": inputSHA,
 			"assembly": ports.ContextAssembly{Version: 1, Items: []ports.ContextItem{{
@@ -45,9 +45,7 @@ func TestDispatchAssemblyReadsPerAttemptAndLegacyRows(t *testing.T) {
 			}
 		}
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	rows, err := s.DispatchAssembly(ctx, fixtureTask, run, nil)
 	if err != nil || len(rows) != 3 {
 		t.Fatalf("dispatch events: %+v (%v)", rows, err)

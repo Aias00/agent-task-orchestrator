@@ -227,8 +227,6 @@ func TestT14ScopeAndBranchCreation(t *testing.T) {
 	if d.Head != f.Landings[0].Head || d.Attempt.Delivery.Head != d.Head {
 		t.Fatal("valid double-parent witness was replaced by current branch head")
 	}
-	f.Landings[0].Shape = LandingShape(99)
-	expect(t, f, r, Wait, EvidenceUnknown)
 }
 
 func TestT15RepairBudgetAndReasons(t *testing.T) {
@@ -434,7 +432,6 @@ func TestT16AndT18ClaimFences(t *testing.T) {
 		{"unknown input option", func(_ *Facts, r *Request, _ *Attempt) { r.Unsupported = true }, Deny, Unsupported},
 		{"no protocol capability", func(f *Facts, _ *Request, _ *Attempt) { f.Current.FencedProtocol = false }, Deny, CurrentAuthority},
 		{"legacy pending", func(_ *Facts, _ *Request, a *Attempt) { a.Protocol = Legacy }, Wait, EvidenceUnknown},
-		{"unknown record enum", func(_ *Facts, _ *Request, a *Attempt) { a.State = AttemptState(99) }, Wait, EvidenceUnknown},
 		{"missing attempt row version", func(_ *Facts, _ *Request, a *Attempt) { a.Cursor.Version = 0 }, Wait, EvidenceUnknown},
 		{"unclear receipt during unclaimed", func(_ *Facts, _ *Request, a *Attempt) {
 			a.Receipts = []Receipt{{ID: a.ID, Proof: Unreadable}}

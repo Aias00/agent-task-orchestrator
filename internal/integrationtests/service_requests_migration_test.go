@@ -211,9 +211,7 @@ func TestServiceUnresolvedSubmitReplay(t *testing.T) {
 }
 
 func TestServiceKeylessForegroundUsesInjectedRunners(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires isolated Git integration")
-	}
+	requireGitIntegration(t)
 	reviewer := map[string]any{"agent": map[string]any{"kind": "claude"}}
 	r := newReviewRegression(t, reviewer, nil)
 	f := r.localFixture

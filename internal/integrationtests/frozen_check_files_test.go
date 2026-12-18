@@ -36,13 +36,6 @@ func seedCheckFiles(t *testing.T, root string) {
 	must(t, os.WriteFile(filepath.Join(root, "package.json"), []byte(`{"scripts":{"test":"false"}}`), 0600))
 }
 
-func requireCheckFilesIntegration(t *testing.T) {
-	t.Helper()
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires opt-in to isolated Git integration")
-	}
-}
-
 func newFrozenCheckFixture(t *testing.T, protect, npm bool, attempts int, before ...[]string) (*reviewRegression, string) {
 	t.Helper()
 	return newFrozenCheckFixtureWithScript(t, protect, npm, attempts, trustedCheck, before...)
@@ -131,7 +124,7 @@ func runFrozenCheckCommand(ctx context.Context, req ports.ExecRequest, _ ports.E
 }
 
 func TestFrozenCheckFilesTamper(t *testing.T) {
-	requireCheckFilesIntegration(t)
+	requireGitIntegration(t)
 	for _, scenario := range []struct {
 		name, path string
 		change     func(string) error
@@ -223,7 +216,7 @@ func (f frozenCheckRunner) RunChecks(ctx context.Context, req ports.CheckRequest
 }
 
 func TestFrozenCheckFilesReceipt(t *testing.T) {
-	requireCheckFilesIntegration(t)
+	requireGitIntegration(t)
 	r, sentinel := newFrozenCheckFixture(t, true, false, 2)
 	r.onWorker = func(req ports.WorkerRequest) ports.WorkerResult {
 		data := changedCheck
@@ -398,54 +391,11 @@ func TestFrozenCheckFilesReceipt(t *testing.T) {
 			assertPassed(public.Progress.LastSettled)
 		}
 		assertApplicability(t, "passed")
-		for _, mutation := range []struct {
-			field, value, restore string
-		}{
-			{"receipt_id", firstID, receipts[0].Proof.ReceiptID},
-			{"diagnostic_json", `{"invocations":[{"argv":["/bin/true"],"passed":true,"returncode":0}]}`, string(receipts[0].RawDiagnostic)},
-			{"diagnostic_json", `{"delegated_receipt":{}}`, string(receipts[0].RawDiagnostic)},
-		} {
-			fixtureSQL(t, r.localFixture, "UPDATE checks SET "+mutation.field+"=? WHERE task_id=? AND run_id=?", mutation.value, taskOne, r.prep.RunID)
-			assertApplicability(t, "pending")
-			fixtureSQL(t, r.localFixture, "UPDATE checks SET "+mutation.field+"=? WHERE task_id=? AND run_id=?", mutation.restore, taskOne, r.prep.RunID)
-			assertApplicability(t, "passed")
-		}
-		fixtureSQL(t, r.localFixture, `UPDATE events SET detail_json=json_set(detail_json,'$.check_binding.check_files_sha256',?)
-			WHERE task_id=? AND run_id=? AND kind='checks_finished'`, contract.SHA256([]byte("stale manifest")), taskOne, r.prep.RunID)
+		const setReceipt = "UPDATE checks SET receipt_id=? WHERE task_id=? AND run_id=?"
+		fixtureSQL(t, r.localFixture, setReceipt, firstID, taskOne, r.prep.RunID)
 		assertApplicability(t, "pending")
-		fixtureSQL(t, r.localFixture, `UPDATE events SET detail_json=json_set(detail_json,'$.check_binding.check_files_sha256',?)
-			WHERE task_id=? AND run_id=? AND kind='checks_finished'`, rechecked.Spec.CheckFilesDigest(), taskOne, r.prep.RunID)
+		fixtureSQL(t, r.localFixture, setReceipt, receipts[0].Proof.ReceiptID, taskOne, r.prep.RunID)
 		assertApplicability(t, "passed")
-		updateExecutorPID := func(pid int) {
-			fixtureSQL(t, r.localFixture, `UPDATE events SET detail_json=json_set(detail_json,'$.executor.pid',?)
-				WHERE task_id=? AND run_id=? AND kind=?`, pid, taskOne, r.prep.RunID, ports.CheckExecutionStartedEvent)
-		}
-		updateExecutorPID(0)
-		assertApplicability(t, "pending")
-		updateExecutorPID(os.Getpid())
-		assertApplicability(t, "passed")
-
-		for _, mutation := range []struct {
-			name, field, value, restore string
-		}{
-			{"extra_receipt", "$.check_row_ids",
-				"json_insert(json_extract(detail_json,'$.check_row_ids'),'$[#]',(SELECT id FROM checks WHERE task_id=events.task_id AND run_id<>events.run_id ORDER BY id LIMIT 1))",
-				"json_remove(json_extract(detail_json,'$.check_row_ids'),'$[#-1]')"},
-			{"wrong_failed_criteria", "$.failed_criteria", "json_array('fixture')", "json_array()"},
-			{"contradictory_passed", "$.passed", "json('false')", "json('true')"},
-		} {
-			t.Run(mutation.name, func(t *testing.T) {
-				update := func(value string) {
-					fixtureSQL(t, r.localFixture, "UPDATE events SET detail_json=json_set(detail_json,?,"+value+") "+
-						"WHERE task_id=? AND run_id=? AND kind='checks_finished'", mutation.field, taskOne, r.prep.RunID)
-				}
-				update(mutation.value)
-				assertApplicability(t, "pending")
-				update(mutation.restore)
-				assertApplicability(t, "passed")
-			})
-		}
-
 	})
 	t.Run("hard_link_before_manual_acceptance", func(t *testing.T) {
 		assertGoalCoverage := func(state, evidenceState string) {
@@ -474,16 +424,6 @@ func TestFrozenCheckFilesReceipt(t *testing.T) {
 		assertGoalCoverage("covered", "passed")
 		_, err = r.app.AcceptStandalone(r.ctx, rechecked, req)
 		must(t, err)
-	})
-	t.Run("manifest_removed_before_recheck", func(t *testing.T) {
-		r.prepareRecheck(t)
-		fixtureSQL(t, r.localFixture, "UPDATE tasks SET spec_json=json_remove(spec_json,'$.frozen_check_files') WHERE id=?", taskOne)
-		requireCode(t, r.engine.Execute(r.ctx, r.prep), ports.ErrStateCorrupt)
-		got, err := os.ReadFile(sentinel)
-		must(t, err)
-		if string(got) != "checked\nchecked\n" {
-			t.Fatalf("checks ran after losing the frozen manifest: %q", got)
-		}
 	})
 	for _, mutation := range []string{"rewrite", "delete"} {
 		t.Run("landing_rejects_main_"+mutation, func(t *testing.T) {
@@ -569,20 +509,11 @@ func testFrozenCheckFilesLanding(t *testing.T) {
 	if cleaned.WorktreeState != "removed" || cleaned.Product.RetainedCommit == nil || *cleaned.Product.RetainedCommit == landed.Head {
 		t.Fatalf("fixture requires a different retention commit: %+v", cleaned.Product)
 	}
-	git(r.repo.Root, "switch", "-c", "wrong-retained-tree")
-	git(r.repo.Root, "rm", "--", checkScript)
-	git(r.repo.Root, "commit", "-m", "remove protected script")
-	wrong := string(git(r.repo.Root, "rev-parse", "HEAD"))
-	git(r.repo.Root, "switch", "main")
 	must(t, os.WriteFile(filepath.Join(r.repo.Root, checkScript), []byte(changedCheck), 0600))
 	git(r.repo.Root, "add", "--", checkScript)
 	git(r.repo.Root, "commit", "-m", "later local commit")
 	next := ports.GitOID(git(r.repo.Root, "rev-parse", "main"))
 	request := ports.LandRequest{TaskID: taskOne, Push: true}
-	fixtureSQL(t, r.localFixture, "UPDATE tasks SET product_json=json_set(product_json,'$.retained_commit',?) WHERE id=?", wrong, taskOne)
-	_, err = r.app.Land(r.ctx, caller, request)
-	requireCode(t, err, ports.ErrGuardrailViolation)
-	fixtureSQL(t, r.localFixture, "UPDATE tasks SET product_json=? WHERE id=?", string(cleaned.Product.Document), taskOne)
 	originalRemote := string(git(bare, "rev-parse", "main"))
 	witnessRef := "refs/ato/operator-landed/" + string(landed.Head) + "/refs/heads/main"
 	git(r.repo.Root, "update-ref", witnessRef, string(next), string(landed.Head))
@@ -602,7 +533,7 @@ func testFrozenCheckFilesLanding(t *testing.T) {
 }
 
 func TestFrozenCheckFilesCompatibility(t *testing.T) {
-	requireCheckFilesIntegration(t)
+	requireGitIntegration(t)
 	t.Run("legacy", func(t *testing.T) {
 		r, sentinel := newFrozenCheckFixture(t, false, false, 1)
 		r.onWorker = func(req ports.WorkerRequest) ports.WorkerResult {

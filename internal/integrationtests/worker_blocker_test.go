@@ -18,9 +18,7 @@ import (
 )
 
 func TestWorkerBlockerOGO01(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires opt-in to isolated Git integration")
-	}
+	requireGitIntegration(t)
 	r := newReviewRegression(t, nil, nil)
 	r.onCheck = func(ports.ExecRequest) int {
 		t.Fatal("worker blocker reached acceptance")
@@ -106,9 +104,7 @@ func TestWorkerBlockerOGO01(t *testing.T) {
 }
 
 func TestWorkerBlockerSensitiveDetailsAtPublicBoundaries(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires opt-in to isolated Git integration")
-	}
+	requireGitIntegration(t)
 	r := newReviewRegression(t, nil, nil)
 	const requestSession = "fixture-request-session"
 	const responseSession = "fixture-response-session"

@@ -48,9 +48,7 @@ func publicationReviewer(t *testing.T) ports.ReviewerConfig {
 }
 
 func TestRetryHostGitReconcilesOriginalPush(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires Git fixtures")
-	}
+	requireGitIntegration(t)
 	for _, test := range []struct {
 		name, branch, hook string
 		send               bool
@@ -162,9 +160,7 @@ func TestRetryHostGitReconcilesOriginalPush(t *testing.T) {
 }
 
 func TestRetryHostGitRecheckSkippedPush(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires Git fixtures")
-	}
+	requireGitIntegration(t)
 	for _, shape := range []string{"empty", "already contained"} {
 		t.Run(shape, func(t *testing.T) {
 			r := newReviewRegression(t, nil, nil, retryOptIn, func(c map[string]any) { c["push_on_completion"] = true })
@@ -207,9 +203,7 @@ func TestRetryHostGitRecheckSkippedPush(t *testing.T) {
 }
 
 func TestRetryHostGitRefusesDriftAfterPush(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires Git fixtures")
-	}
+	requireGitIntegration(t)
 	for _, beforeRetry := range []bool{false, true} {
 		timing := "while receiver is waiting"
 		if beforeRetry {
@@ -299,9 +293,7 @@ func TestRetryHostGitRefusesDriftAfterPush(t *testing.T) {
 }
 
 func TestRetryHostGitRevalidatesLegacyPushProduct(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires Git fixtures")
-	}
+	requireGitIntegration(t)
 	for _, file := range []string{"app.py", "README.md"} {
 		t.Run(file, func(t *testing.T) {
 			r := newReviewRegression(t, nil, map[string]any{"protected_paths": []string{"README.md"}}, retryOptIn,
@@ -368,9 +360,7 @@ func TestRetryHostGitRevalidatesLegacyPushProduct(t *testing.T) {
 }
 
 func TestRetryHostGitPushLeavesUnwitnessedCASPending(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires Git fixtures")
-	}
+	requireGitIntegration(t)
 	r := newReviewRegression(t, nil, nil, retryOptIn, func(c map[string]any) { c["push_on_completion"] = true })
 	git := fixtureGit(t, r.localFixture)
 	git(r.repo.Root, "branch", "-M", "main")
@@ -417,9 +407,7 @@ func removePublicationPushFile(t *testing.T, repo *gitops.Repository) {
 }
 
 func TestManualLandingPushKeepsOriginalWitness(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires Git fixtures")
-	}
+	requireGitIntegration(t)
 	r := newReviewRegression(t, nil, nil)
 	git := fixtureGit(t, r.localFixture)
 	git(r.repo.Root, "branch", "-M", "main")
@@ -446,9 +434,7 @@ func TestManualLandingPushKeepsOriginalWitness(t *testing.T) {
 }
 
 func TestManualLandingPushAfterCleanupKeepsOriginalWitness(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires Git fixtures")
-	}
+	requireGitIntegration(t)
 	r := newReviewRegression(t, nil, nil)
 	git := fixtureGit(t, r.localFixture)
 	git(r.repo.Root, "branch", "-M", "main")

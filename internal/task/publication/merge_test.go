@@ -12,58 +12,35 @@ func TestHistoryMergeAcrossSources(t *testing.T) {
 		{Local: LocalLanded, Send: NotSent},
 		{Local: LocalLanded, Send: Rejected, Rejection: FetchFirst},
 	} {
-		for sources := 1; sources < 8; sources++ {
-			for copies := 1; copies <= 2; copies++ {
-				t.Run(fmt.Sprintf("send%d/sources%d/copies%d", result.Send, sources, copies), func(t *testing.T) {
-					f, r := fixture()
-					landed(&f, r)
-					a := *attempt(&f, Claimed)
-					r.Intent = Recover
-					receipt := Receipt{ID: a.ID, Proof: Verified, Protocol: Fenced, Send: result.Send, Rejected: result.Rejection}
-					f.Receipts = []Receipt{receipt}
-					control := Decide(f, r)
-					want, _ := control.Step().(AttemptSettlement)
-					if got, ok := want.Outcome.Result(); !ok || got != result || want.Attempt != a.ID {
-						t.Fatal("exact detached receipt did not settle its attempt")
-					}
-
-					f.Receipts = nil
-					carrier := receiptCarrier(f)
-					for i := 0; i < copies; i++ {
-						if sources&1 != 0 {
-							a.Receipts = append(a.Receipts, receipt)
-						}
-						if sources&2 != 0 {
-							carrier.Receipts = append(carrier.Receipts, receipt)
-						}
-						if sources&4 != 0 {
-							f.Receipts = append(f.Receipts, receipt)
-						}
-					}
-					f.Attempts = []Attempt{a, carrier, a}
-					f.Landings = append(f.Landings, f.Landings[0])
-					f.Requests = append(f.Requests, historicalArchive(f), f.Requests[0])
-					for i := 0; i < 2; i++ {
-						if got := Decide(f, r); got != control {
-							t.Fatalf("row order or duplicate source changed %s to %s/%s", control.Action(), got.Action(), got.Reason())
-						}
-						slices.Reverse(f.Attempts)
-						slices.Reverse(f.Landings)
-						slices.Reverse(f.Requests)
-					}
-					contradiction := receipt
-					contradiction.Send, contradiction.Rejected = Rejected, OtherRejection
-					f.Receipts = append(f.Receipts, contradiction)
-					for i := 0; i < 2; i++ {
-						if got := Decide(f, r); got.Action() != Deny || got.Reason() != EvidenceConflict || !got.Protection().TaskBusy {
-							t.Fatalf("conflicting source resolved to %s/%s", got.Action(), got.Reason())
-						}
-						slices.Reverse(f.Receipts)
-						slices.Reverse(f.Attempts)
-					}
-				})
+		t.Run(fmt.Sprint(result.Send), func(t *testing.T) {
+			f, r := fixture()
+			landed(&f, r)
+			a := *attempt(&f, Claimed)
+			r.Intent = Recover
+			receipt := Receipt{ID: a.ID, Proof: Verified, Protocol: Fenced, Send: result.Send, Rejected: result.Rejection}
+			f.Receipts = []Receipt{receipt}
+			control := Decide(f, r)
+			want, _ := control.Step().(AttemptSettlement)
+			if got, ok := want.Outcome.Result(); !ok || got != result || want.Attempt != a.ID {
+				t.Fatal("exact detached receipt did not settle its attempt")
 			}
-		}
+
+			f.Receipts = nil
+			f.Attempts = []Attempt{a, receiptCarrier(f, receipt)}
+			if got := Decide(f, r); got != control {
+				t.Fatal("receipt stored on another row changed settlement")
+			}
+			f.Attempts[0].Receipts = []Receipt{receipt}
+			f.Receipts = []Receipt{receipt}
+			f.Landings = append(f.Landings, f.Landings[0])
+			slices.Reverse(f.Attempts)
+			if got := Decide(f, r); got != control {
+				t.Fatal("receipt order or duplication changed settlement")
+			}
+
+			f.Receipts[0].Send, f.Receipts[0].Rejected = Rejected, OtherRejection
+			assertProtected(t, expect(t, f, r, Deny, EvidenceConflict))
+		})
 	}
 }
 

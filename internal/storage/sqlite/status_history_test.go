@@ -17,7 +17,7 @@ func TestHistoricalStatusFieldsAndDispatchRedaction(t *testing.T) {
 	frozen := int64(60)
 	row.Spec.Contract.LegacyTimeoutSeconds = &frozen
 	digest := strings.Repeat("a", 64)
-	if err := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO runs(id,task_id,kind,phase,outcome,error_code,created_at,settled_at,timeout_seconds,timeout_source,worker_timed_out)
 			VALUES(?,?,'initial','settled','blocked','TIMEOUT',1,2,NULL,NULL,NULL),
 				  (?,?,'resume','settled','blocked','TIMEOUT',3,4,90,'resume_override',1),
@@ -32,9 +32,7 @@ func TestHistoricalStatusFieldsAndDispatchRedaction(t *testing.T) {
 		_, err = s.event(ctx, tx, fixtureTask, &second, "verification_dispatch_open", map[string]any{
 			"source": "host_checks", "execution": "unknown", "side_effects": "unknown", "command": "/private/tool", "stdout": "secret-diagnostic", "run_id": "wrong-run"})
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	history, repeated, err := s.StatusHistory(ctx, row)
 	if err != nil || len(history) != 3 || repeated != nil {
 		t.Fatalf("history=%+v repeated=%+v err=%v", history, repeated, err)
@@ -58,12 +56,10 @@ func TestHistoricalStatusFieldsAndDispatchRedaction(t *testing.T) {
 			t.Fatalf("private historical field %q", forbidden)
 		}
 	}
-	if err := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		_, err := s.event(ctx, tx, fixtureTask, &second, "verification_dispatch_resolved", map[string]any{"source": "host_checks"})
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	if uncertainty, err := s.ExecutionUncertainty(ctx, fixtureTask, &second); err != nil || uncertainty != nil {
 		t.Fatalf("resolved uncertainty=%+v err=%v", uncertainty, err)
 	}

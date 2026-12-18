@@ -72,9 +72,7 @@ func (r historicalChildRuntime) Inspect(ctx context.Context, b ports.TaskBinding
 // Frozen Python LocalBackend.prepare writes the member row and checkout but
 // owns the immutable manifest in the parent database.
 func TestHistoricalLocalWorkflowReadmissionUsesAuthoritativeCheckpoint(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("set ATO_INTEGRATION_GIT=1 to enable isolated Git fixtures")
-	}
+	requireGitIntegration(t)
 	for _, scenario := range []struct {
 		name, parentBinding, branch string
 		generation                  ports.Generation
@@ -191,9 +189,7 @@ func TestHistoricalLocalWorkflowReadmissionUsesAuthoritativeCheckpoint(t *testin
 }
 
 func TestGenerationCheckoutChecksAndHistoricalProductExport(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires explicit permission for temporary local Git processes")
-	}
+	requireGitIntegration(t)
 	f := newLocal(t)
 	must(t, os.Mkdir(f.repo.Root, 0700))
 	runGit := fixtureGit(t, f)
