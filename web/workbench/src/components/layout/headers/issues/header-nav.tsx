@@ -23,6 +23,12 @@ export default function HeaderNav({ title, search, onSearch, showSearch, detail,
    useEffect(() => setDraft(search), [search]);
    useEffect(() => { if (searchOpen) searchInput.current?.focus(); }, [searchOpen]);
 
+   function clearSearch() {
+      setDraft('');
+      setSearchOpen(true);
+      if (search) onSearch('');
+   }
+
    return (
       <div className="flex h-10 w-full items-center justify-between gap-2 border-b px-2 py-1.5 sm:px-6">
          <div className="flex min-w-0 items-center gap-1.5 sm:gap-3">
@@ -47,13 +53,15 @@ export default function HeaderNav({ title, search, onSearch, showSearch, detail,
                   <SearchIcon aria-hidden="true" className="absolute top-1/2 left-2 size-4 -translate-y-1/2 text-muted-foreground" />
                   <Input ref={searchInput} type="search" aria-label={t('searchTasks')} value={draft}
                      title={t('searchSyntax')} placeholder={t('searchPlaceholder')}
-                     onChange={(event) => setDraft(event.target.value)}
+                     onChange={(event) => {
+                        const value = event.target.value;
+                        if (value) setDraft(value);
+                        else clearSearch();
+                     }}
                      onKeyDown={(event) => {
                         if (event.key !== 'Escape') return;
                         if (draft || search) {
-                           setDraft('');
-                           onSearch('');
-                           setSearchOpen(true);
+                           clearSearch();
                         } else {
                            setSearchOpen(false);
                            requestAnimationFrame(() => searchTrigger.current?.focus());

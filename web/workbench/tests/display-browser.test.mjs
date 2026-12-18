@@ -196,6 +196,19 @@ test('packaged Display controls work with passwordless reads and the existing na
       await page.reload();
       await page.getByText('Nothing needs your attention.').waitFor();
       assert.equal(await layout('List').getAttribute('aria-selected'), 'true');
+      // A restored search starts with the field visible only because of the URL.
+      await search.fill('another draft');
+      assert.equal(page.url(), filteredURL);
+      await search.selectText();
+      await search.press('Backspace');
+      await card(list, 'Awaiting input').waitFor();
+      const clearedURL = new URL(filteredURL);
+      clearedURL.searchParams.delete('search');
+      assert.equal(page.url(), clearedURL.href);
+      assert.ok(await search.evaluate(input => document.activeElement === input));
+      await page.goBack();
+      await page.getByText('Nothing needs your attention.').waitFor();
+      assert.equal(await search.inputValue(), 'missing');
       await page.getByRole('combobox', { name: 'Interface language' }).selectOption('zh-CN');
       await page.getByRole('button', { name: '显示', exact: true }).click();
       await page.getByRole('dialog', { name: '显示' }).getByRole('button', { name: '重置显示', exact: true }).waitFor();
@@ -276,6 +289,10 @@ test('packaged Display controls work with passwordless reads and the existing na
       await Promise.all([
          expectQuery({ sort: 'created_desc', search: 'fixture' }, ['cursor', 'member_cursor']),
          filterSearch.press('Enter'),
+      ]);
+      await Promise.all([
+         expectQuery({ sort: 'created_desc' }, ['cursor', 'member_cursor', 'search']),
+         filterSearch.fill(''),
       ]);
       await page.goto(origin + base + 'tasks/parent?sort=created_desc');
       const article = page.getByRole('article', { name: 'Task detail content' });
