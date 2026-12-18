@@ -197,6 +197,7 @@ test('packaged Display controls work with passwordless reads and the existing na
       await page.getByText('Nothing needs your attention.').waitFor();
       assert.equal(await layout('List').getAttribute('aria-selected'), 'true');
       await page.getByRole('combobox', { name: 'Interface language' }).selectOption('zh-CN');
+      await page.getByRole('button', { name: '清除筛选（1）' }).waitFor();
       await page.getByRole('button', { name: '显示', exact: true }).click();
       await page.getByRole('dialog', { name: '显示' }).getByRole('button', { name: '重置显示', exact: true }).waitFor();
       assert.deepEqual(writes, []);
@@ -301,6 +302,53 @@ test('packaged Display controls work with passwordless reads and the existing na
       ]);
       await article.getByRole('link', { name: /Awaiting input/ }).waitFor();
       assert.deepEqual(memberQueries, ['member-created_desc', 'member-created_desc', 'member-updated_asc']);
+
+      // Clear a combination that has no matches without leaving My inbox.
+      withPagination = false;
+      const combined = origin + base + 'inbox?project_id=' + alpha + '&display_phase=running&responsible=worker&node=node-a&search=missing&sort=updated_desc';
+      await page.goto(combined);
+      await page.getByText('Nothing needs your attention.').waitFor();
+      const clear = page.getByRole('button', { name: 'Clear filters (5)' });
+      const removed = ['project_id', 'display_phase', 'responsible', 'node', 'search', 'cursor', 'member_cursor'];
+      await clear.focus();
+      await Promise.all([
+         expectQuery({ assigned_to_me: 'true', sort: 'updated_desc' }, removed),
+         clear.press('Enter'),
+      ]);
+      await card(list, 'Awaiting input').waitFor();
+      assert.equal(page.url(), origin + base + 'inbox?assigned_to_me=true&sort=updated_desc');
+      assert.equal(await page.getByRole('button', { name: /Clear filters/ }).count(), 0);
+      assert.ok(await page.getByRole('combobox', { name: 'All projects' }).evaluate(el => document.activeElement === el));
+      await page.goBack();
+      await clear.waitFor();
+      assert.equal(page.url(), combined);
+      assert.equal(await search.inputValue(), 'missing');
+
+      // Clearing a single filter from page two must restart pagination.
+      withPagination = true;
+      await page.goto(origin + base + '?node=node-a&sort=created_desc');
+      await page.getByRole('button', { name: 'Next page', exact: true }).click();
+      await card(list, 'Standalone').waitFor();
+      await Promise.all([
+         expectQuery({ sort: 'created_desc' }, removed),
+         page.getByRole('button', { name: 'Clear filters (1)' }).click(),
+      ]);
+      await card(list, 'Compile').waitFor();
+      assert.equal(await page.getByRole('button', { name: 'Previous page', exact: true }).isDisabled(), true);
+
+      // A project can use server order while the main board has a saved sort.
+      await page.goto(origin + base + '?project_id=' + alpha);
+      await sorting.selectOption('authority');
+      await page.goto(origin + base + '?project_id=' + alpha);
+      assert.equal(await sorting.inputValue(), 'authority');
+      const preferences = () => page.evaluate(() => localStorage.getItem('ato.workbench.display.v1'));
+      const before = await preferences();
+      await page.getByRole('button', { name: 'Clear filters (1)' }).click();
+      assert.equal(await sorting.inputValue(), 'authority');
+      assert.equal(await preferences(), before);
+      await page.reload();
+      assert.equal(await sorting.inputValue(), 'authority');
+      assert.equal(await page.getByRole('button', { name: /Clear filters/ }).count(), 0);
       assert.equal(writes.length, 1);
       assert.deepEqual(errors, []);
    } finally {
