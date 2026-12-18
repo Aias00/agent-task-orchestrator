@@ -16,6 +16,9 @@ func RunStandalone(ctx context.Context, opts Options, argv []string) (int, bool)
 	if len(argv) > 0 && slices.Contains(historyCommands, argv[0]) {
 		return runTaskHistory(ctx, opts, argv[0], argv[1:]), true
 	}
+	if len(argv) > 0 && argv[0] == "repository" {
+		return runRepository(ctx, opts, argv[1:]), true
+	}
 	if len(argv) > 0 && argv[0] == "web" {
 		return openWorkbench(ctx, opts, argv[1:]), true
 	}
