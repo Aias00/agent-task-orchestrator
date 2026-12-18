@@ -42,6 +42,19 @@ type flowHTTP struct {
 	client *http.Client
 }
 
+func (h flowHTTP) detailPath(t *testing.T, target ...string) string {
+	t.Helper()
+	t.Setenv("ATO_WORKBENCH_URL", h.origin+flowBoard+"/")
+	var out strings.Builder
+	args := append([]string{"web", "--print-url"}, target...)
+	code, handled := cli.RunStandalone(t.Context(), cli.Options{Out: &out}, args)
+	path, ok := strings.CutPrefix(strings.TrimSpace(out.String()), h.origin)
+	if !handled || code != 0 || !ok || !strings.HasPrefix(path, flowBoard+"/tasks/") {
+		t.Fatalf("invalid Workbench link for %v: %q", args, out.String())
+	}
+	return path
+}
+
 func (h flowHTTP) request(t *testing.T, method, path, body string, headers map[string]string) (int, http.Header, []byte) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), method, h.origin+path, strings.NewReader(body))
@@ -215,7 +228,7 @@ func TestExecutionWorkbenchFlow(t *testing.T) {
 	taskAPI := flowAPI + "/tasks/" + string(taskOne)
 	path := flowAPI + "/execution-board?assigned_to_me=true"
 	if !t.Run("packaged_deep_link_and_read_only", func(t *testing.T) {
-		deep := flowBoard + "/tasks/" + string(taskOne) + "?run=" + string(runOne)
+		deep := web.detailPath(t, "--task-id", string(taskOne), "--run-id", string(runOne))
 		web.expect(t, 401, "GET", deep, "", map[string]string{"Accept": "text/html"})
 		form := url.Values{"action": {"login"}, "credential": {flowToken}}
 		h, _ := web.expect(t, 303, "POST", deep, form.Encode(), map[string]string{
@@ -535,7 +548,8 @@ func testFlowParentRegistration(t *testing.T, web flowHTTP, services *host.Servi
 			t.Fatalf("host-passed member lacks current binding: %+v", card)
 		}
 	}
-	deep := flowBoard + "/tasks/" + string(large) + "/" + string(unregistered[0].TaskID) + "?run=" + string(*unregistered[0].RunID)
+	deep := web.detailPath(t, "--task-id", string(large), "--child-task-id", string(unregistered[0].TaskID),
+		"--run-id", string(*unregistered[0].RunID))
 	web.expect(t, 200, "GET", deep, "", map[string]string{"Accept": "text/html"})
 	if playwright := os.Getenv("ATO_BOARD_PLAYWRIGHT"); playwright != "" {
 		browserCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
