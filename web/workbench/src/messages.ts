@@ -86,6 +86,8 @@ export const messages = {
    newTask: ["Create task","新建任务"],
    baseRef: ["Base ref or commit","基准分支或提交"],
    taskObjective: ["Task objective","任务目标"],
+   workerProvider: ['Worker provider', '任务执行器'],
+   workerProviderHint: ['The execution host checks worker availability. Review mode selects reviewers separately.', '执行主机会检查执行器是否可用；审核模式单独选择审查器。'],
    taskAuthorization: ["Authorized changes","授权修改范围"],
    deliveryCriterion: ["Manual acceptance criterion","人工验收条件"],
    baseRefPlaceholder: ['e.g. HEAD or main', '例如：HEAD 或 main'],
