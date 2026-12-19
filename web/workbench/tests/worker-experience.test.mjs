@@ -123,6 +123,7 @@ test('packaged dispatch forms show saved node evidence, using keyboard and a nar
    await page.getByRole('button', { name: 'Create task', exact: true }).click();
    denied = false;
    const create = page.getByRole('dialog', { name: 'Create task' });
+   assert.equal(await create.getByRole('button', { name: 'Add local repository' }).count(), 0);
    await create.getByLabel('Execution node (cluster)').fill('node-current');
    await create.locator('summary').filter({ hasText: 'Worker environment' }).click();
    await create.getByText(/Node ready at observation/).waitFor();
@@ -286,4 +287,65 @@ test('packaged task Worker activity and input receipts follow the authorized tas
    await page.locator('summary').filter({ hasText: '执行器活动证据 · 未知' }).click();
    await page.getByText('协议证据不可用。').waitFor();
    await page.getByText('输入回执记录不可用。').waitFor();
+});
+
+test('local repository setup keeps drafts and selects only an allowed alias', options, async t => {
+   let aliases = [];
+   let denied = false;
+   const calls = [];
+   const page = await fixture(t, {
+      viewport: { width: 390, height: 760 }, flags: ['submit'],
+      handler({ pathname, search }, request, wrap, fail) {
+         calls.push([pathname + search, request.method()]);
+         if (pathname.endsWith('/execution-board')) return wrap(board([]));
+         if (pathname.endsWith('/repositories')) return denied ? fail(403)
+            : wrap({ repositories: aliases.map(alias => ({ alias, root: secret })) });
+         return fail(404);
+      },
+   });
+   await page.goto(origin + base);
+   await page.getByRole('button', { name: 'Create task' }).click();
+   const draft = page.getByRole('dialog', { name: 'Create task' });
+   const picker = draft.locator('select[name=repo]');
+   const submit = draft.locator('button[type=submit]');
+   const setup = page.getByRole('dialog', { name: 'Add local repository' });
+   const open = draft.getByRole('button', { name: 'Add local repository' });
+   const alias = setup.getByRole('textbox');
+   const refresh = setup.getByRole('button', { name: 'Refresh and select' });
+   await draft.getByText(/No registered repositories/).waitFor();
+   assert.equal(await submit.isDisabled(), true);
+   const fields = { base: 'release', objective: 'Draft task', authorization: 'Only docs', acceptance: 'Readme updated' };
+   await draft.getByRole('spinbutton').fill('4');
+   for (const [name, value] of Object.entries(fields)) await draft.locator('[name=' + name + ']').fill(value);
+   await open.click();
+   await alias.fill('bad;echo unsafe');
+   assert.equal(await refresh.isDisabled(), true);
+   assert.equal(await setup.locator('code').count(), 0);
+   await alias.fill('repo_2');
+   assert.equal(await setup.locator('code').innerText(), 'ato repository add --config "$ATO_CONFIG" --alias repo_2 --repo . --confirm');
+   await alias.press('Enter');
+   await refresh.click();
+   await setup.getByText(/Alias unavailable/).waitFor();
+   denied = true;
+   await refresh.click();
+   await setup.getByText(/Sign in or check/).waitFor();
+   assert.ok(!(await setup.innerText()).includes(secret));
+   denied = false;
+   aliases = ['first', 'repo_2'];
+   await refresh.click();
+   await open.waitFor();
+   assert.equal(await picker.inputValue(), 'repo_2');
+   assert.equal(await submit.isDisabled(), false);
+   await open.click();
+   await alias.fill('first');
+   await setup.getByText(/already available/).waitFor();
+   assert.equal(await setup.locator('code').count(), 0);
+   await alias.fill('third');
+   await page.keyboard.press('Escape');
+   await open.waitFor();
+   assert.equal(await picker.inputValue(), 'repo_2');
+   for (const [name, value] of Object.entries(fields)) assert.equal(await draft.locator('[name=' + name + ']').inputValue(), value);
+   assert.equal(await draft.getByRole('spinbutton').inputValue(), '4');
+   assert.ok(calls.every(([path, method]) => method === 'GET' && !path.includes('repo_2')));
+   assert.ok(!(await draft.innerText()).includes(secret));
 });
