@@ -78,6 +78,10 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 			out = *t.Snapshot
 		}
 		out.Task = ports.TaskSummary{Task: publicTask(b), State: t.Status, Blocker: t.Fault, Updated: out.Task.Updated}
+		// The authorized PG placement owns the node identity and local mapping.
+		out.Task.Task.Node = &t.Placement.Node
+		localID := t.Placement.LocalTaskID
+		out.Task.Task.LocalTaskID = &localID
 		out.Commands, err = s.Authority.CommandHistory(ctx, b.ID, q.Commands)
 		if err != nil {
 			return out, err

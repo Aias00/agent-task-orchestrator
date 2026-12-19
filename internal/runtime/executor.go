@@ -14,6 +14,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
 type Executor struct {
@@ -72,6 +73,7 @@ type execution struct {
 	started              time.Time
 	product              *ports.Product
 	finalSummary         string
+	executionResult      *ports.ExecutionResult
 	stage                string
 	retry                retryTrack
 	group                *ports.ProcessGroup
@@ -461,6 +463,9 @@ func (r *execution) settle(ctx context.Context, state ports.TaskState, reason *p
 	if err != nil {
 		return err
 	}
+	if result := r.executionResult; result != nil && r.product != nil && result.ProductID == r.product.ID {
+		doc = task.WithExecutionResult(doc, *result)
+	}
 	call, cancel := short(context.WithoutCancel(ctx))
 	defer cancel()
 	t, err := r.engine.Rows.Task(call, r.binding.Task.ID)
@@ -585,6 +590,7 @@ func (r *execution) drive(ctx context.Context) error {
 		}
 		if !verificationOnly {
 			r.finalSummary = ""
+			r.executionResult = nil
 			if err = r.progress(ctx, "implement"); err != nil {
 				return err
 			}
@@ -647,6 +653,12 @@ func (r *execution) drive(ctx context.Context) error {
 				continue
 			case ports.WorkerCompleted:
 				track.passed("execution_failure")
+				if w.Reported {
+					r.executionResult = &ports.ExecutionResult{TaskID: r.binding.Task.ID, RunID: r.binding.RunID, Attempt: r.binding.Attempt, Generation: r.binding.Task.Generation, Summary: task.ResultText(r.text(w.Summary, 4096))}
+				}
+				if r.executionResult != nil && r.binding.Task.Node != nil {
+					r.executionResult.NodeInstance = r.binding.Task.Node.Instance
+				}
 				if w.Reported && r.task.Origin.Kind == contract.FeishuTaskOrigin {
 					r.finalSummary = strings.TrimSpace(r.text(w.Summary, 4096))
 				}
@@ -717,6 +729,15 @@ func (r *execution) drive(ctx context.Context) error {
 				return err
 			}
 			reviewSessions = sessions
+			if r.executionResult != nil {
+				r.executionResult.Risks = nil
+				r.executionResult.RisksOmitted = max(0, len(verdict.Risks)-20)
+				for _, risk := range verdict.Risks[:min(len(verdict.Risks), 20)] {
+					if text := task.ResultText(r.text(risk, 4096)); text != "" {
+						r.executionResult.Risks = append(r.executionResult.Risks, text)
+					}
+				}
+			}
 			switch verdict.Verdict {
 			case "approve":
 			case "request_changes":

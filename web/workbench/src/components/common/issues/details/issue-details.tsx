@@ -5,6 +5,7 @@ import { gapText, type Target, type TemporalSort } from '@/board-model';
 import type { WorkbenchData } from '@/board-data';
 import type { TaskDetail } from '@/task-data';
 import { LiveActivity } from './live-activity';
+import { ExecutionResultPanel } from './execution-result';
 import { RunEvidence } from './run-evidence';
 import { StandaloneDeliveryEvidence } from './standalone-delivery';
 import { Button } from '@/components/ui/button';
@@ -153,6 +154,7 @@ export default function IssueDetails({ detail, data, target, linkFor, onDenied, 
                         refreshVersion={refreshVersion} snapshotSequence={snapshotSequence} onDenied={onDenied} />
                   </div>
                   {card.kind !== 'parent' && <>
+                     <ExecutionResultPanel result={detail.executionResult} running={detail.runs.find((r) => r.run_id === selectedRun)?.state === 'running'} />
                      <div className="mt-8"><Handoffs detail={detail} linkFor={linkFor} /></div>
                      <section aria-label={t('runEvidence')} className="mt-8 border-t border-border/60 pt-4 text-sm">
                         {selectedRun ? <RunEvidence key={selectedRun} run={selectedRun} detail={detail} data={data}

@@ -34,7 +34,14 @@ interface ExecutionHandoff {
    dispatch_event_id?: number;
 }
 
+export interface ExecutionResult {
+ task_id: string; run_id: string; attempt: number; generation?: number; product_id: string;
+ base: string; summary?: string; files?: string[]; files_known: boolean; omitted: number;
+ checks?: string[]; risks?: string[]; checks_omitted?: number; risks_omitted?: number;
+}
+
 interface StatusData {
+ execution_result?: ExecutionResult;
    task_id: string;
    parent_task_id?: string | null;
    role: string;
@@ -199,6 +206,7 @@ export interface CurrentQuestion {
 }
 
 export interface TaskDetail {
+   executionResult?: ExecutionResult;
    card: Card;
    selectedRun?: string;
    runs: RunRef[];
@@ -418,6 +426,10 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
       priceEstimate: selectedRun ? selectedUsage?.price_estimates?.[selectedRun] : undefined,
       nextUsageCursor: usage?.next_cursor, timeline, checks, registeredReceipt, questions, checkpoint, delivery,
       statusEvidence: status.explanation?.evidence, unavailable,
+      executionResult: selectedCurrent && status.execution_result?.task_id === target.task_id &&
+         status.execution_result.run_id === selectedRun &&
+         (status.execution_result.generation ?? null) === (card.generation ?? null)
+         ? status.execution_result : undefined,
       dependencies: handoffs(card.dependencies ?? [], [...card.waiting_for ?? [], ...card.reconciliation?.affected_dependencies ?? []],
          pins?.manifest?.dependencies ?? []),
       inputDigest: pins?.input_sha256,

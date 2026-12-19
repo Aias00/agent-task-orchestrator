@@ -1,6 +1,9 @@
 package cluster
 
 import (
+	"bytes"
+	"encoding/json"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
 	"slices"
 	"strings"
 
@@ -35,10 +38,14 @@ func (s Service) mergeNodeStatus(out, observed *ports.StatusView, local ports.Ta
 		!record.Equal(observed.Task.Task.Generation, generation) {
 		return
 	}
+	result := s.boundNodeExecutionResult(out, observed, local, run, generation)
 	out.Run = &ports.RunRecord{
 		Binding: ports.RunBinding{Task: out.Task.Task, RunID: run, Attempt: binding.Attempt},
 		State:   observed.Run.State, Stop: observed.Run.Stop, StartedAt: observed.Run.StartedAt, FinishedAt: observed.Run.FinishedAt,
 		Stage: parentactivity.PublicStage(observed.Run.Stage, run),
+	}
+	if result != nil {
+		out.Run.Stage = task.WithExecutionResult(out.Run.Stage, *result)
 	}
 	if page := observed.Activity; page != nil {
 		protected := s.protectedValues()
@@ -165,4 +172,57 @@ func mergeNodeRecovery(out, observed *ports.StatusView, id ports.TaskID, run por
 	}
 	_ = status.Set("recovery", recovery)
 	out.Document, _ = contract.Encode(status)
+}
+
+// PG supplies the public/local mapping, instance, generation and product.
+// Remote raw stage is never merged: the presentation whitelist rebuilds it.
+func (s Service) boundNodeExecutionResult(out, observed *ports.StatusView, local ports.TaskID, run ports.RunID, generation *ports.Generation) *ports.ExecutionResult {
+	b := out.Task.Task
+	if b.Node == nil || b.Node.Instance == "" || (b.LocalTaskID == nil && b.ID != local || b.LocalTaskID != nil && *b.LocalTaskID != local) || !record.Equal(b.Generation, generation) {
+		return nil
+	}
+	if observed.Run == nil || observed.Run.Binding.RunID != run || observed.Run.Binding.Task.ID != local || observed.Task.Task.ID != local || !record.Equal(observed.Task.Task.Generation, generation) || !record.Equal(observed.Run.Binding.Task.Generation, generation) {
+		return nil
+	}
+	if !record.Equal(observed.Task.Task.Node, b.Node) || observed.Run.Binding.Task.Node != nil && !record.Equal(observed.Run.Binding.Task.Node, b.Node) {
+		return nil
+	}
+	// Older SQLite rows omit run.Node. The matched response task and PG
+	// placement supply identity; never derive it from execution_result.
+	bound := *observed
+	runCopy := *observed.Run
+	runCopy.Binding.Task.Node = b.Node
+	bound.Run = &runCopy
+	result := task.PublicExecutionResult(bound)
+	if result == nil || observed.Run.Binding.Attempt != 0 && observed.Run.Binding.Attempt != result.Attempt || result.NodeInstance != b.Node.Instance || !record.Equal(result.Generation, generation) {
+		return nil
+	}
+	observedFields := record.Get[record.Object](record.Object{"doc": observed.Document}, "doc")
+	observedProduct := record.Get[record.Object](observedFields, "product")
+	if record.Get[ports.ProductID](observedProduct, "product_id") != result.ProductID || record.Get[ports.RunID](observedProduct, "run_id") != run {
+		return nil
+	}
+	fields := record.Get[record.Object](record.Object{"doc": out.Document}, "doc")
+	product := record.Get[record.Object](fields, "product")
+	if raw := product["product_id"]; len(raw) > 0 && record.Get[ports.ProductID](product, "product_id") != result.ProductID {
+		return nil
+	}
+	if raw := product["run_id"]; len(raw) > 0 && record.Get[ports.RunID](product, "run_id") != run {
+		return nil
+	}
+	if out.Run != nil && (out.Run.Binding.RunID != run || out.Run.Binding.Attempt != 0 && out.Run.Binding.Attempt != result.Attempt) {
+		return nil
+	}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return nil
+	}
+	for _, value := range s.protectedValues() {
+		encoded, _ := json.Marshal(value)
+		if value != "" && (bytes.Contains(raw, []byte(value)) || len(encoded) > 2 && bytes.Contains(raw, encoded[1:len(encoded)-1])) {
+			return nil
+		}
+	}
+	result.TaskID = b.ID
+	return result
 }
