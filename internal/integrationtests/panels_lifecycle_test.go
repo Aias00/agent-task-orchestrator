@@ -21,18 +21,7 @@ import (
 
 func panelsCLI(t *testing.T, r *reviewRegression, argv ...string) envelope.Result {
 	t.Helper()
-	var out, stderr bytes.Buffer
-	opts := cli.Options{Gateway: r.gw, Host: &host.Services{App: r.app}, Out: &out, Err: &stderr}
-	code := cli.Run(r.ctx, opts, argv)
-	reply := decode[envelope.Result](t, out.Bytes())
-	want := 0
-	if reply.Error != nil {
-		want = envelope.ExitCode(reply.Error.Code)
-	}
-	if code != want {
-		t.Fatalf("command %v: exit %d, want %d, stderr %s", argv, code, want, stderr.String())
-	}
-	return reply
+	return cliReply(t, r.ctx, cli.Options{Gateway: r.gw, Host: &host.Services{App: r.app}}, argv...)
 }
 
 func usePanelsLauncher(r *reviewRegression) {

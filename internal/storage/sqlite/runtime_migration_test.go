@@ -1,9 +1,7 @@
 package sqlite
 
 import (
-	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -83,118 +81,6 @@ func TestRuntimeSQLiteReadonlyProbeAndFutureSchema(t *testing.T) {
 	}
 	if got, err := version(ctx, external); err != nil || got != future {
 		t.Fatalf("changed future version: %d %v", got, err)
-	}
-}
-
-func TestRuntimeLegacySchemaDecisions(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		version int
-		remove  []string
-		wal     bool
-	}{
-		{"schema2", 2, []string{"  spec_timeout_source TEXT,\n", "  timeout_seconds INTEGER,\n", "  timeout_source TEXT,\n"}, false},
-		{"schema2_wal", 2, []string{"  spec_timeout_source TEXT,\n", "  timeout_seconds INTEGER,\n", "  timeout_source TEXT,\n"}, true},
-		{"unversioned_child", 0, []string{"  child_pid INTEGER,\n", "  child_pid_identity TEXT,\n"}, false},
-		{"drained_schema5", 5, []string{"  child_pid INTEGER,\n", "  child_pid_identity TEXT,\n", "  spec_timeout_source TEXT,\n", "  timeout_seconds INTEGER,\n", "  timeout_source TEXT,\n"}, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
-			path := filepath.Join(t.TempDir(), "fixture.db")
-			raw, err := connect(path, "rwc")
-			must(t, err)
-			defer raw.Close()
-			if tc.wal {
-				_, err = raw.ExecContext(ctx, "PRAGMA journal_mode=WAL")
-				must(t, err)
-			}
-			ddl := localDDL
-			for _, field := range tc.remove {
-				ddl = strings.Replace(ddl, field, "", 1)
-			}
-			_, err = raw.ExecContext(ctx, ddl)
-			must(t, err)
-			tx, err := raw.BeginTx(ctx, nil)
-			must(t, err)
-			must(t, setVersion(ctx, tx, tc.version))
-			const run = "run-00000000000000000000000000000001"
-			_, err = tx.ExecContext(ctx, `INSERT INTO tasks(id,repo_root,repo_key,base_commit,branch,worktree_path,spec_json,spec_sha256,status,
-				active_run_id,acceptance_json,created_at,updated_at) VALUES(?,'/repo','/repo/.git','base','branch','/wt',
-				'{"worker_contract":{"timeout_seconds":42}}','digest','stopped',?,'{"disposition":"accepted","criteria":[]}',1,2)`, fixtureTask, run)
-			must(t, err)
-			_, err = tx.ExecContext(ctx, `INSERT INTO runs(id,task_id,kind,phase,created_at) VALUES(?,?,'initial','settled',1)`, run, fixtureTask)
-			must(t, err)
-			_, err = tx.ExecContext(ctx, `INSERT INTO events(task_id,run_id,kind,detail_json,created_at) VALUES(?,?,'task_submitted','{}',1)`, fixtureTask, run)
-			must(t, err)
-			must(t, tx.Commit())
-			history := func() [3]string {
-				t.Helper()
-				var rows [3]string
-				must(t, raw.QueryRowContext(ctx, `SELECT json_array(id,repo_root,repo_key,base_commit,branch,worktree_path,spec_json,spec_sha256,status,
-					active_run_id,acceptance_json,created_at,updated_at) FROM tasks`).Scan(&rows[0]))
-				must(t, raw.QueryRowContext(ctx, `SELECT json_array(id,task_id,kind,phase,created_at) FROM runs`).Scan(&rows[1]))
-				must(t, raw.QueryRowContext(ctx, `SELECT json_array(task_id,run_id,kind,detail_json,created_at) FROM events`).Scan(&rows[2]))
-				return rows
-			}
-			before := history()
-			if _, err = OpenLocal(ctx, path, fixtureCodec{}, "fixture", false); !record.Is(err, ports.ErrLocalSchemaMismatch) {
-				t.Fatalf("historical database opened automatically: %v", err)
-			}
-			if tc.version == 5 {
-				if _, err = MigrateLocal(ctx, path, ports.NotificationUpgrade); !record.Is(err, ports.ErrBusy) {
-					t.Fatalf("upgrade bypassed drain: %v", err)
-				}
-				must(t, DrainLegacyLocal(ctx, path, "fixture"))
-			}
-			for range 2 {
-				if tc.version == 5 {
-					_, err = MigrateLocal(ctx, path, ports.NotificationUpgrade)
-					must(t, err)
-					var count int
-					must(t, raw.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('runs') WHERE name IN ('child_pid','child_pid_identity','timeout_seconds','timeout_source')`).Scan(&count))
-					if count != 4 {
-						t.Fatalf("missing migrated columns: %d", count)
-					}
-					var pid, timeout *int64
-					var birth, source, specSource *string
-					must(t, raw.QueryRowContext(ctx, `SELECT child_pid,child_pid_identity,timeout_seconds,timeout_source,spec_timeout_source FROM runs JOIN tasks ON runs.task_id=tasks.id`).Scan(&pid, &birth, &timeout, &source, &specSource))
-					if pid != nil || birth != nil || timeout != nil || source != nil || specSource != nil {
-						t.Fatal("migration invented historical metadata")
-					}
-				} else {
-					want := ports.ErrStateCorrupt
-					if tc.wal {
-						want = ports.ErrLocalSchemaMismatch
-					}
-					if err := InitializeLocal(ctx, path); !record.Is(err, want) {
-						t.Fatalf("initialize changed historical journal: %v", err)
-					}
-					if _, err := MigrateLocal(ctx, path, ports.NotificationUpgrade); tc.wal && !record.Is(err, ports.ErrBusy) || !tc.wal && !record.Is(err, ports.ErrStateCorrupt) {
-						t.Fatalf("unexpected explicit upgrade result: %v", err)
-					}
-				}
-				if after := history(); after != before {
-					t.Fatalf("historical rows changed: %v", after)
-				}
-				var integrity string
-				must(t, raw.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&integrity))
-				if integrity != "ok" {
-					t.Fatal(integrity)
-				}
-				var foreignKeys int
-				must(t, raw.QueryRowContext(ctx, "SELECT count(*) FROM pragma_foreign_key_check").Scan(&foreignKeys))
-				if foreignKeys != 0 {
-					t.Fatal("foreign key violation")
-				}
-				want := tc.version
-				if want == 5 {
-					want = ports.LocalSchemaVersion
-				}
-				if got, err := version(ctx, raw); err != nil || got != want {
-					t.Fatalf("version %d, want %d: %v", got, want, err)
-				}
-			}
-		})
 	}
 }
 

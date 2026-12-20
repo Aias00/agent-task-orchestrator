@@ -165,9 +165,9 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 	node, err := cluster.BindNode(ctx, authority.ClusterID(), c.ID, cluster.NodeDependencies{
 		Authority: authority, Parents: authority, Mirror: parents, Journal: journal, Tasks: s.Local,
 		Launcher: s.App.Launcher, Host: s.Runtime, Git: s.Queries.Git, GitAuthority: authority,
-		LegacyArtifactsDir: filepath.Join(filepath.Dir(layout.NodeJournalDB), "artifacts"),
+
 		Bundles: cluster.Bundles{Directory: filepath.Join(filepath.Dir(layout.NodeJournalDB), "bundles"),
-			LegacyDirectory: filepath.Join(filepath.Dir(layout.NodeJournalDB), "workflow-bundles"), Locks: platform.Locks{}},
+			Locks: platform.Locks{}},
 		Codec: codec, Repositories: c.Boundary.Repositories, AutoFetch: c.AutoFetch, ManagedRoot: c.ManagedRoot,
 		Observe: func(ctx context.Context, b ports.NodeBinding) (ports.NodeObservation, error) {
 			return observation(b).Observe(ctx)

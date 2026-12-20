@@ -78,9 +78,7 @@ func newGitGraphWithManual(t *testing.T, maxParallel int, finalCommand string, f
 func prepareGitGraph(t *testing.T, maxParallel int, finalCommand string, finalManual bool, children ...graphChild) (*gitGraphFixture, ports.JSONDocument) {
 	t.Helper()
 	f := &gitGraphFixture{localFixture: newLocal(t)}
-	must(t, os.Mkdir(f.repo.Root, 0700))
-	git := fixtureGit(t, f.localFixture)
-	git(f.repo.Root, "init", "--object-format=sha1")
+	git := initGitFixture(t, f.localFixture)
 	git(f.repo.Root, "commit", "--allow-empty", "-m", "base")
 	f.base = ports.GitOID(git(f.repo.Root, "rev-parse", "HEAD"))
 	codec := contract.Codec{Exec: platform.Executor{}, ATOHome: os.Getenv("ATO_HOME")}

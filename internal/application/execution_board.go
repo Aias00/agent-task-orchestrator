@@ -5,7 +5,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation/execution"
 )
 
 // ExecutionBoard reads the authorized persisted view through the active authority.
@@ -21,7 +21,7 @@ func (b ExecutionBoard) Page(ctx context.Context, caller ports.Caller, query por
 	if err != nil {
 		return ports.ExecutionBoardPage{}, err
 	}
-	return presentation.ProjectExecutionBoard(snapshot), nil
+	return execution.ProjectExecutionBoard(snapshot), nil
 }
 
 // Group reads the execution phases for one root across its member pages.

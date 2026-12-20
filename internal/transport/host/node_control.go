@@ -28,6 +28,19 @@ func nodeControlOperation(kind ports.CommandKind) ports.Operation {
 	}
 }
 
+func nodeControlIntent(b ports.TaskBinding, op ports.Operation, id ports.CommandID, actor ports.PrincipalID, payload ports.JSONDocument) (ports.RequestIntent, error) {
+	canon, err := contract.CanonicalJSON(payload)
+	if err != nil {
+		return ports.RequestIntent{}, err
+	}
+	args, err := contract.Encode(map[string]any{"actor": actor, "task_id": b.ID, "operation": op, "payload": json.RawMessage(canon)})
+	if err != nil {
+		return ports.RequestIntent{}, err
+	}
+	return ports.RequestIntent{Caller: ports.Caller{Principal: "@node-control", Authority: ports.LocalAuthority, Origin: ports.OriginCLI},
+		Operation: op, Key: ports.RequestKey(id), TaskID: &b.ID, Binding: &b, Arguments: args, Digest: contract.SHA256(args)}, nil
+}
+
 func (h *RuntimeHost) ApplyControl(ctx context.Context, b ports.TaskBinding, kind ports.CommandKind, id ports.CommandID, actor ports.PrincipalID, payload ports.JSONDocument) (ports.ControlReceipt, error) {
 	var empty ports.ControlReceipt
 	op := nodeControlOperation(kind)
@@ -41,16 +54,10 @@ func (h *RuntimeHost) ApplyControl(ctx context.Context, b ports.TaskBinding, kin
 	if row.Origin.Kind != "cluster" && row.Origin.Kind != "cluster_host_git" && row.Origin.Kind != "child_task" && row.Origin.Kind != "api" {
 		return empty, contract.Error(ports.ErrBindingChanged, &b.ID)
 	}
-	canon, err := contract.CanonicalJSON(payload)
+	intent, err := nodeControlIntent(b, op, id, actor, payload)
 	if err != nil {
 		return empty, err
 	}
-	args, err := contract.Encode(map[string]any{"actor": actor, "task_id": b.ID, "operation": op, "payload": json.RawMessage(canon)})
-	if err != nil {
-		return empty, err
-	}
-	intent := ports.RequestIntent{Caller: ports.Caller{Principal: "@node-control", Authority: ports.LocalAuthority, Origin: ports.OriginCLI},
-		Operation: op, Key: ports.RequestKey(id), TaskID: &b.ID, Binding: &b, Arguments: args, Digest: contract.SHA256(args)}
 	record, fresh, err := h.App.Journal.BeginRequest(ctx, intent)
 	if err != nil {
 		return empty, err
@@ -70,15 +77,19 @@ func (h *RuntimeHost) ApplyControl(ctx context.Context, b ports.TaskBinding, kin
 	if err != nil {
 		return empty, err
 	}
+	return h.finishNodeControl(ctx, intent, result)
+}
+
+func (h *RuntimeHost) finishNodeControl(ctx context.Context, intent ports.RequestIntent, result ports.ControlReceipt) (ports.ControlReceipt, error) {
 	raw, err := json.Marshal(envelope.OK(result))
 	if err != nil {
-		return empty, err
+		return ports.ControlReceipt{}, err
 	}
 	retained, err := h.App.Journal.FinishRequest(ctx, intent, raw)
 	if err != nil {
-		return empty, err
+		return ports.ControlReceipt{}, err
 	}
-	return controlReceipt(retained.Result, b.ID)
+	return controlReceipt(retained.Result, result.Task.ID)
 }
 
 func controlReceipt(doc ports.JSONDocument, id ports.TaskID) (ports.ControlReceipt, error) {
@@ -91,30 +102,32 @@ func controlReceipt(doc ports.JSONDocument, id ports.TaskID) (ports.ControlRecei
 	return result, nil
 }
 
-func (h *RuntimeHost) ReconcileControl(ctx context.Context, b ports.TaskBinding, kind ports.CommandKind, id ports.CommandID) (*ports.ControlReceipt, error) {
+func (h *RuntimeHost) ReconcileControl(ctx context.Context, b ports.TaskBinding, kind ports.CommandKind, id ports.CommandID, actor ports.PrincipalID, payload ports.JSONDocument, priorRun *ports.RunID) (*ports.ControlReceipt, error) {
 	op := nodeControlOperation(kind)
-	if op == "" || !contract.ValidID(string(id), "command") || h.Node == nil || b.Node == nil || *h.Node != *b.Node {
+	if op == "" || !contract.ValidID(string(id), "command") || actor == "" || h.Node == nil || b.Node == nil || *h.Node != *b.Node {
 		return nil, contract.Error(ports.ErrBindingChanged, &b.ID)
 	}
-	row, _, err := h.bound(ctx, b)
+	row, active, err := h.bound(ctx, b)
 	if err != nil {
 		return nil, err
 	}
-	journal, ok := h.App.Journal.(interface {
-		ObserveNodeControl(context.Context, ports.Operation, ports.CommandID, ports.TaskID) (ports.JSONDocument, bool, error)
-	})
-	if !ok {
-		return nil, contract.Error(ports.ErrUnsupportedCapability, &b.ID)
-	}
-	doc, exists, err := journal.ObserveNodeControl(ctx, op, id, b.ID)
+	intent, err := nodeControlIntent(b, op, id, actor, payload)
 	if err != nil {
 		return nil, err
 	}
-	if len(doc) == 0 {
-		if kind.StandaloneMaintenance() && !exists {
+	saved, err := h.App.Journal.FindRequest(ctx, intent)
+	if err != nil {
+		return nil, err
+	}
+	if saved == nil || saved.State != ports.EffectApplied {
+		if kind.StandaloneMaintenance() && saved == nil {
 			return &ports.ControlReceipt{Task: b, State: ports.EffectNotIssued}, nil
 		}
 		switch kind {
+		case ports.CommandAnswer, ports.CommandAccept, ports.CommandRecover:
+			if saved != nil {
+				return h.reconcileNodeEffect(ctx, b, intent, actor, payload, row, runID(active), priorRun)
+			}
 		case ports.CommandCleanup:
 			if row.WorktreeState == "removed" {
 				return &ports.ControlReceipt{Task: b, State: ports.EffectApplied}, nil
@@ -136,33 +149,130 @@ func (h *RuntimeHost) ReconcileControl(ctx context.Context, b ports.TaskBinding,
 		}
 		return nil, nil
 	}
-	result, err := controlReceipt(doc, b.ID)
+	result, err := controlReceipt(saved.Result, b.ID)
 	return &result, err
 }
 
-func (h *RuntimeHost) ReconcileLegacyControl(ctx context.Context, b ports.TaskBinding, j ports.JournalEntry) (*ports.ControlReceipt, error) {
-	if h.Node == nil || b.Node == nil || *h.Node != *b.Node || j.Fence.Binding != *h.Node ||
-		j.Command.TaskID != j.Fence.TaskID || b.ID != j.LocalTaskID || nodeControlOperation(j.Command.Kind) == "" {
-		return nil, contract.Error(ports.ErrBindingChanged, &b.ID)
+type nodeEffectArgs struct {
+	Question         ports.RequestID   `json:"question_id"`
+	Answer           string            `json:"answer"`
+	Run              ports.RunID       `json:"run_id"`
+	Token            ports.SHA256      `json:"recovery_token"`
+	EvidenceSHA      ports.SHA256      `json:"evidence_sha256"`
+	Evidence         string            `json:"evidence"`
+	Product          *ports.ProductID  `json:"product_id"`
+	Occurrence       string            `json:"occurrence_id"`
+	Origin           ports.Origin      `json:"_decision_origin"`
+	ParentRun        *ports.RunID      `json:"_run_id"`
+	ParentGeneration *ports.Generation `json:"_generation"`
+}
+
+func (h *RuntimeHost) reconcileNodeEffect(ctx context.Context, b ports.TaskBinding, intent ports.RequestIntent, actor ports.PrincipalID, payload ports.JSONDocument, row ports.TaskRecord, active, priorRun *ports.RunID) (*ports.ControlReceipt, error) {
+	var args nodeEffectArgs
+	if err := json.Unmarshal(payload, &args); err != nil {
+		return nil, err
 	}
-	return h.Queries.Store.LegacyNodeControlReceipt(ctx, b, j)
+	var saved *ports.ControlReceipt
+	var err error
+	switch intent.Operation {
+	case ports.OpAnswer:
+		saved, err = h.reconcileNodeAnswer(ctx, b, actor, intent.Key, args)
+	case ports.OpAccept:
+		if args.Occurrence == "" {
+			saved, err = reconcileNodeAcceptance(b, row, active, priorRun, args)
+		} else if rows, ok := h.App.Rows.(ports.DecisionRows); ok {
+			saved, err = rows.ReplayAcceptance(ctx, b.ID, ports.AcceptRequest{
+				OccurrenceID: args.Occurrence, Note: []byte(args.Evidence), ExpectedProduct: args.Product,
+			})
+		}
+	case ports.OpRecover:
+		rows, ok := h.App.Runs.(interface {
+			ReadRecoveryReceipt(context.Context, ports.RecoveryResolution) (*ports.ControlReceipt, error)
+		})
+		if ok {
+			saved, err = rows.ReadRecoveryReceipt(ctx, ports.RecoveryResolution{
+				Run: ports.RunBinding{Task: b, RunID: args.Run}, Token: args.Token, Evidence: args.EvidenceSHA, Actor: actor,
+			})
+		}
+	}
+	if err != nil || saved == nil {
+		return nil, err
+	}
+	saved.Task = b
+	result, err := h.finishNodeControl(ctx, intent, *saved)
+	return &result, err
+}
+
+func reconcileNodeAcceptance(b ports.TaskBinding, row ports.TaskRecord, active, priorRun *ports.RunID, args nodeEffectArgs) (*ports.ControlReceipt, error) {
+	r, p := row.Acceptance, row.Product
+	if b.Kind != ports.StandaloneTask || args.Product != nil || priorRun == nil || !sameRunID(priorRun, active) ||
+		r == nil || r.Task.ID != b.ID || r.State != ports.EffectApplied || !sameRunID(r.RunID, priorRun) ||
+		p == nil || p.Run.Task.ID != b.ID || p.Run.RunID != *priorRun || p.Base != row.Spec.Base {
+		return nil, nil
+	}
+	var detail struct {
+		Disposition string          `json:"disposition"`
+		Run         ports.RunID     `json:"run_id"`
+		Product     ports.ProductID `json:"product_id"`
+		Base        ports.GitOID    `json:"base_commit"`
+		Attachment  *ports.SHA256   `json:"attachment_sha256"`
+	}
+	if err := json.Unmarshal(r.Detail, &detail); err != nil {
+		return nil, err
+	}
+	if detail.Disposition != "accepted" || detail.Run != *priorRun || detail.Product != p.ID || detail.Base != row.Spec.Base {
+		return nil, nil
+	}
+	if args.Evidence == "" {
+		if detail.Attachment != nil {
+			return nil, nil
+		}
+	} else if detail.Attachment == nil || *detail.Attachment != contract.SHA256([]byte(args.Evidence)) {
+		return nil, nil
+	}
+	return r, nil
+}
+
+func (h *RuntimeHost) reconcileNodeAnswer(ctx context.Context, b ports.TaskBinding, actor ports.PrincipalID, key ports.RequestKey, args nodeEffectArgs) (*ports.ControlReceipt, error) {
+	q, err := h.App.Rows.Question(ctx, args.Question)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	// The question and its decision event were committed together. Require
+	// the original writer's request key before settling the interrupted intent.
+	if q.TaskID != b.ID || q.State != "answered" || q.ResolvedAt == nil || q.Answer == nil || *q.Answer != args.Answer ||
+		q.Occurrence == nil || !task.AnswerRecordedBy(q, actor, &key) || q.Decision.Origin != args.Origin ||
+		q.Decision.Occurrence.ID != q.Occurrence.ID || (args.Occurrence != "" && q.Occurrence.ID != args.Occurrence) ||
+		q.Occurrence.TaskID != b.ID || q.Occurrence.QuestionID != q.ID || !sameRunID(q.Occurrence.RunID, q.RunID) ||
+		(b.ParentID != nil && args.ParentGeneration != nil && (!sameRunID(q.RunID, args.ParentRun) ||
+			q.Occurrence.Generation != nil && *q.Occurrence.Generation != *args.ParentGeneration)) {
+		return nil, nil
+	}
+	result, err := answerControlReceipt(b, q, actor, key)
+	return &result, err
+}
+
+func answerControlReceipt(b ports.TaskBinding, q ports.Question, actor ports.PrincipalID, key ports.RequestKey) (ports.ControlReceipt, error) {
+	var at *float64
+	if q.ResolvedAt != nil {
+		t := float64(q.ResolvedAt.UnixNano()) / 1e9
+		at = &t
+	}
+	receipt := map[string]any{"request_id": q.ID, "task_id": q.TaskID, "state": q.State, "answered_at": at}
+	if q.Decision != nil {
+		receipt["decision"] = q.Decision
+		receipt["answer_recorded_by_request"] = task.AnswerRecordedBy(q, actor, &key)
+	}
+	detail, err := json.Marshal(receipt)
+	return ports.ControlReceipt{Task: b, RunID: q.RunID, State: ports.EffectApplied, Detail: detail}, err
 }
 
 func (h *RuntimeHost) applyNodeEffect(ctx context.Context, b ports.TaskBinding, row ports.TaskRecord, op ports.Operation, actor ports.PrincipalID, key ports.RequestKey, raw ports.JSONDocument) (ports.ControlReceipt, error) {
 	var out ports.ControlReceipt
-	var args struct {
-		Question         ports.RequestID   `json:"question_id"`
-		Answer           string            `json:"answer"`
-		Run              ports.RunID       `json:"run_id"`
-		Token            ports.SHA256      `json:"recovery_token"`
-		EvidenceSHA      ports.SHA256      `json:"evidence_sha256"`
-		Evidence         string            `json:"evidence"`
-		Product          *ports.ProductID  `json:"product_id"`
-		Occurrence       string            `json:"occurrence_id"`
-		Origin           ports.Origin      `json:"_decision_origin"`
-		ParentRun        *ports.RunID      `json:"_run_id"`
-		ParentGeneration *ports.Generation `json:"_generation"`
-	}
+	var args nodeEffectArgs
 	if json.Unmarshal(raw, &args) != nil {
 		return out, contract.Error(ports.ErrUsage, &b.ID)
 	}
@@ -198,18 +308,7 @@ func (h *RuntimeHost) applyNodeEffect(ctx context.Context, b ports.TaskBinding, 
 		if err != nil {
 			return out, err
 		}
-		var at *float64
-		if q.ResolvedAt != nil {
-			t := float64(q.ResolvedAt.UnixNano()) / 1e9
-			at = &t
-		}
-		receipt := map[string]any{"request_id": q.ID, "task_id": q.TaskID, "state": q.State, "answered_at": at}
-		if q.Decision != nil {
-			receipt["decision"] = q.Decision
-			receipt["answer_recorded_by_request"] = task.AnswerRecordedBy(q, actor, &key)
-		}
-		detail, err := json.Marshal(receipt)
-		return ports.ControlReceipt{Task: b, RunID: q.RunID, State: ports.EffectApplied, Detail: detail}, err
+		return answerControlReceipt(b, q, actor, key)
 	case ports.OpRecover:
 		if !contract.ValidID(string(args.Run), "run") || !contract.ValidSHA(args.Token) || !contract.ValidSHA(args.EvidenceSHA) {
 			return out, contract.Error(ports.ErrUsage, &b.ID)

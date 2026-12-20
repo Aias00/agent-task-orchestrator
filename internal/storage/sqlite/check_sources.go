@@ -128,9 +128,9 @@ func (s *Local) verificationSnapshot(ctx context.Context, target ports.TaskBindi
 			return record.Error(ports.ErrBindingChanged)
 		}
 		f := task.CriterionFacts{TaskID: target.ID, RunID: t.active, Base: t.Spec.Base, Generation: target.Generation,
-			LegacyAdvisory: t.LegacyAdvisoryCompletion, CheckFilesSHA256: t.Spec.CheckFilesDigest()}
+			CheckFilesSHA256: t.Spec.CheckFilesDigest()}
 		if t.Product != nil && t.active != nil && t.Product.Run.RunID == *t.active &&
-			t.Product.Base == t.Spec.Base && !t.LegacyAdvisoryCompletion {
+			t.Product.Base == t.Spec.Base {
 			p := t.Product
 			f.ProductID = &p.ID
 			if p.InputRevision != nil && p.InputSHA256 != nil {

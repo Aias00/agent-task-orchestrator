@@ -26,15 +26,12 @@ func (q *LocalQueries) Status(ctx context.Context, c ports.Caller, req ports.Sta
 }
 
 func (q *LocalQueries) statusTarget(ctx context.Context, c ports.Caller, req ports.StatusRequest) (ports.StatusView, error) {
-	if err := q.authorize(ctx, c, ports.OpStatus, &req.Target, nil); err != nil {
+	scope, err := q.authorizeScope(ctx, c, ports.OpStatus, &req.Target, nil)
+	if err != nil {
 		return ports.StatusView{}, err
 	}
 	req.IncludeRecovery = q.authorize(ctx, c, ports.OpRecover, &req.Target, nil) == nil
 	if q.Parent != nil {
-		scope, err := q.Auth.Authorize(ctx, ports.AuthorityRequest{Caller: c, Operation: ports.OpStatus, Task: &req.Target})
-		if err != nil {
-			return ports.StatusView{}, err
-		}
 		if scope.Task != nil && scope.Task.Kind != ports.StandaloneTask {
 			p, ch, err := q.Parent.Service.Target(ctx, c, ports.OpStatus, req.Target, "")
 			if err != nil {
@@ -223,4 +220,23 @@ func (q *LocalQueries) publicRepository(ctx context.Context, c ports.Caller, rep
 		repository.Alias = ports.RepoAlias(repository.Root)
 	}
 	return repository
+}
+
+func (q *LocalQueries) acceptanceSources(ctx context.Context, caller ports.Caller, view *ports.StatusView, spec ports.FrozenSpec) {
+	if len(view.Criteria) == 0 {
+		return
+	}
+	id := view.Task.Task.ID
+	target := ports.TaskTarget{TaskID: id}
+	if q.authorize(ctx, caller, ports.OpEvidence, &target, nil) != nil {
+		presentation.HideAcceptanceSources(view.Criteria)
+		return
+	}
+	limit := task.MaxInputRecords
+	list, err := q.InputList(ctx, caller, ports.InputListRequest{Target: target, Page: ports.InputPage{Limit: &limit}})
+	var suggestions map[string]ports.AcceptanceSource
+	if view.Run != nil && view.Run.Binding.Task.ID == id && q.authorize(ctx, caller, ports.OpTrace, &target, nil) == nil {
+		suggestions, _ = q.Store.AcceptanceSuggestions(ctx, id, view.Run.Binding.RunID)
+	}
+	presentation.BindAcceptanceSources(view.Criteria, id, id, spec, list, err, suggestions)
 }

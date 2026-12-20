@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
@@ -19,7 +20,6 @@ const (
 	maxFenceTimeout      = 15 * time.Second
 	defaultFenceLimit    = 64
 
-	opProxyCapabilities = "node_authority_capabilities"
 	opVerifyHostCheck   = "verify_host_check_site"
 	opHostCheckDispatch = "begin_host_check_dispatch_fence"
 	opBindHeartbeat     = "bind_node_heartbeat"
@@ -34,6 +34,7 @@ const (
 	opParentSnapshot    = "parent_snapshot"
 	opFenceParent       = "fence_parent"
 	opParentHistory     = "parent_command_history"
+	opParentCommand     = "parent_command"
 	opTaskCommandFence  = "begin_task_command_fence"
 	opTaskCommandInputs = "begin_task_command_inputs_fence"
 	opStandaloneInputs  = "begin_standalone_inputs_fence"
@@ -157,10 +158,7 @@ type proxyFenceFinish struct {
 
 func decodeNodeAuthorityObject[T any](raw []byte) (T, error) {
 	var out T
-	if _, err := (contract.Codec{}).StrictObject(raw, ports.ErrInvalidJSON); err != nil {
-		return out, err
-	}
-	if err := jsonv2.Unmarshal(raw, &out, jsonv2.RejectUnknownMembers(true)); err != nil {
+	if err := decodeWireObject(raw, &out, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return out, contract.Error(ports.ErrInvalidJSON, nil)
 	}
 	return out, nil
@@ -180,25 +178,15 @@ func proxyTaskErrorID(api *ports.APIError) *ports.TaskID {
 	return nil
 }
 
-func baselineNodeAuthorityData(out any) any {
-	switch v := out.(type) {
-	case ports.ClusterTask:
-		return baselineClusterTask(v)
-	case proxyParentSnapshot:
-		v.ParentSnapshot = baselineCheckParent(v.ParentSnapshot)
-		return v
-	case proxyTaskCommandSnapshot:
-		v.Task = baselineClusterTask(v.Task)
-		return v
-	case proxyStandaloneSnapshot:
-		v.Task = baselineClusterTask(v.Task)
-		return v
+func decodeWireObject(raw []byte, dst any, options ...jsonv2.Options) error {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' {
+		return contract.Error(ports.ErrInvalidJSON, nil)
 	}
-	return out
+	return jsonv2.Unmarshal(raw, dst, append(options, json.FormatDurationAsNano(true))...)
 }
 
-func baselineClusterTask(v ports.ClusterTask) ports.ClusterTask {
-	v.Spec = baselineCheckSpec(v.Spec)
-	v.Snapshot = baselineCheckStatusPtr(v.Snapshot)
-	return v
+type proxyParentCommand struct {
+	Parent ports.TaskID    `json:"parent_id"`
+	ID     ports.CommandID `json:"command_id"`
 }

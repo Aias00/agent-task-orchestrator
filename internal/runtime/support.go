@@ -14,6 +14,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
@@ -25,6 +26,12 @@ const (
 
 func short(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(ctx, shortCall)
+}
+
+func withShort(ctx context.Context, run func(context.Context) error) error {
+	call, cancel := short(ctx)
+	defer cancel()
+	return run(call)
 }
 
 func codeOf(err error, fallback ports.ErrorCode) ports.ErrorCode {
@@ -55,8 +62,8 @@ func wait(ctx context.Context, delay time.Duration) error {
 }
 
 func sameRun(a, b ports.RunBinding) bool {
-	return a.Attempt == b.Attempt && sameLedgerOwner(a, b) && equal(a.OwnerEpoch, b.OwnerEpoch) &&
-		equal(a.Task.Generation, b.Task.Generation) && equal(a.Task.ControlEpoch, b.Task.ControlEpoch) && equal(a.Task.Node, b.Task.Node)
+	return a.Attempt == b.Attempt && sameLedgerOwner(a, b) && record.Equal(a.OwnerEpoch, b.OwnerEpoch) &&
+		record.Equal(a.Task.Generation, b.Task.Generation) && record.Equal(a.Task.ControlEpoch, b.Task.ControlEpoch) && record.Equal(a.Task.Node, b.Task.Node)
 }
 
 // The local ledger identifies the executor by its recorded process birth.
@@ -64,10 +71,6 @@ func sameRun(a, b ports.RunBinding) bool {
 func sameLedgerOwner(a, b ports.RunBinding) bool {
 	return a.Task.ID == b.Task.ID && a.Task.Repository.Key == b.Task.Repository.Key &&
 		a.RunID == b.RunID && a.Owner != "" && a.Owner == b.Owner
-}
-
-func equal[T comparable](a, b *T) bool {
-	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }
 
 func terminalNotice(t ports.TaskRecord, run ports.RunID, attempt ports.Attempt, kind ports.NoticeKind, reason ports.ErrorCode) *ports.Notification {

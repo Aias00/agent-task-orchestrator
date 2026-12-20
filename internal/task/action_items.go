@@ -31,7 +31,7 @@ func HasManualCriteria(spec ports.FrozenSpec) bool {
 
 func ManualActionPending(t ports.TaskRecord) bool {
 	p := t.Product
-	if t.Stop || p == nil || p.Base != t.Spec.Base || t.LegacyAdvisoryCompletion {
+	if t.Stop || p == nil || p.Base != t.Spec.Base {
 		return false
 	}
 	if !NeedsManualAcceptance(string(t.Summary.State), t.Summary.Blocker) && !(t.Summary.State == "completed" && HasManualCriteria(t.Spec)) {

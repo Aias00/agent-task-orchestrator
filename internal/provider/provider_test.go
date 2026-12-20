@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
@@ -213,7 +214,7 @@ func TestCodexCompletionSurvivesTempCleanupFailure(t *testing.T) {
 	a := Adapter{Config: Config{Executables: map[ports.ProviderKind]string{ports.ProviderCodex: fixtureExecutable(t)}, CodexLocalSockets: []string{}}}
 	var tmp string
 	a.Exec = recordedExec{workerHelp: ports.ProviderCodex, run: func(_ context.Context, cmd ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
-		tmp = envValue(cmd.Env, "TMPDIR")
+		tmp = platform.EnvValue(cmd.Env, "TMPDIR")
 		if !strings.HasPrefix(filepath.Base(tmp), "ato-w-") {
 			t.Fatalf("expected private worker directory, got %q", tmp)
 		}
@@ -483,7 +484,7 @@ func testSocketAppServer(t *testing.T, network *bool) {
 			t.Fatalf("unexpected transport argv: %v", cmd.Argv)
 		}
 		if runtime.GOOS == "darwin" {
-			shortTmp = envValue(cmd.Env, "TMPDIR")
+			shortTmp = platform.EnvValue(cmd.Env, "TMPDIR")
 			if !strings.HasPrefix(shortTmp, "/private/tmp/ato-w-") || !slices.Contains(cmd.Argv, "--strict-config") ||
 				!slices.Contains(cmd.Argv, "sandbox_workspace_write.network_access=true") || strings.Contains(strings.Join(cmd.Argv, " "), `domains={"?*"="deny"}`) != (network != nil) ||
 				!slices.Contains(cmd.Argv, `shell_environment_policy.set.GOCACHE="`+filepath.Join(shortTmp, "go-build")+`"`) {
@@ -644,54 +645,5 @@ func TestSteerWrongTurnKeepsUnknownWithoutAck(t *testing.T) {
 	if !errors.As(err, &api) || api.Code != ports.ErrInputDeliveryUnknown || !paused || len(delivery.settled) != 1 ||
 		delivery.settled[0].State != ports.EffectUnknown || !slices.Equal(child.writes, []string{"turn/steer"}) {
 		t.Fatalf("mismatched turn received ACK: paused=%v, err=%v, journal=%+v", paused, err, delivery.settled)
-	}
-}
-
-type ownershipRows struct {
-	ports.TaskRows
-	ports.LocalRunTx
-	row    ports.RunRecord
-	clears int
-}
-
-func (o *ownershipRows) Run(context.Context, ports.RunID) (ports.RunRecord, error) { return o.row, nil }
-
-func (o *ownershipRows) RecordChild(_ context.Context, _ ports.RunBinding, child *ports.ProcessIdentity) error {
-	o.row.Child = child
-	if child == nil {
-		o.clears++
-	}
-	return nil
-}
-
-type ownershipInspector struct {
-	ports.ProcessInspector
-	state   ports.ProcessDisposition
-	members []ports.ProcessIdentity
-}
-
-func (i *ownershipInspector) Inspect(_ context.Context, prior ports.ProcessIdentity) (ports.ProcessObservation, error) {
-	return ports.ProcessObservation{Identity: prior, Disposition: i.state}, nil
-}
-
-func (i *ownershipInspector) Members(context.Context, int) ([]ports.ProcessIdentity, error) {
-	return i.members, nil
-}
-
-func TestChildOwnershipRetiresOnlyEmptyProcessGroup(t *testing.T) {
-	ctx := context.Background()
-	req := workerRequest(t, ports.ProviderCodex, ports.WorkerBatch)
-	old := ports.ProcessIdentity{PID: 40, Birth: "old"}
-	rows := &ownershipRows{row: ports.RunRecord{Binding: req.Dispatch.Run, State: ports.RunRunning, Child: &old}}
-	inspector := &ownershipInspector{state: ports.ProcessOther, members: []ports.ProcessIdentity{{PID: 40, Birth: "reused"}}}
-	owner := ChildOwnership{Run: req.Dispatch.Run, Tasks: rows, Runtime: rows, Inspector: inspector}
-	next := ports.ProcessGroup{Leader: ports.ProcessIdentity{PID: 41, Birth: "new"}, PGID: 41}
-	start := owner.Hooks(ctx, ports.ExecHooks{}).Started
-	if err := start(next); err == nil || rows.clears != 0 || rows.row.Child == nil || *rows.row.Child != old {
-		t.Fatal("ownership moved while the prior group was unresolved")
-	}
-	inspector.state, inspector.members = ports.ProcessAbsent, nil
-	if err := start(next); err != nil || rows.clears != 1 || rows.row.Child == nil || *rows.row.Child != next.Leader {
-		t.Fatalf("ownership did not move after verified absence: %v", err)
 	}
 }

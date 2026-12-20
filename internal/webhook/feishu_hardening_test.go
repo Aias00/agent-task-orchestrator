@@ -20,18 +20,19 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
 	rest "github.com/Aias00/agent-task-orchestrator/internal/transport/http"
+	"github.com/Aias00/agent-task-orchestrator/internal/webhook/webhooktest"
 )
 
 func TestIngressRejectsOriginBeforeManagementAndCallbacks(t *testing.T) {
 	cfg := conversationSettings(t)
-	raw := encryptFixture(t, fixtureEvent(t, "origin_test", "@_user_1 fixture instruction"))
-	headers := signFixture(raw, time.Now())
+	raw := webhooktest.Encrypt(t, webhooktest.Event(t, "origin_test", "@_user_1 fixture instruction"))
+	headers := webhooktest.Sign(raw, time.Now())
 	h := newIngress(nil, cfg)
 	for _, path := range []string{associationPath, feishuPath, telegramPath} {
 		for _, origins := range [][]string{{"https://fixture.example.invalid"}, {"null"}, {""}, {"https://fixture.example.invalid", "null"}} {
 			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(string(raw)))
 			req.Header = headers.Clone()
-			req.Header.Set("Authorization", "Bearer "+fixtureBearer)
+			req.Header.Set("Authorization", "Bearer "+webhooktest.BearerToken)
 			req.Header["Origin"] = origins
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
@@ -40,23 +41,23 @@ func TestIngressRejectsOriginBeforeManagementAndCallbacks(t *testing.T) {
 			}
 		}
 	}
-	if rec := sendFixture(h, []byte(challengeBody), false); rec.Code != http.StatusOK {
+	if rec := webhooktest.Send(h, []byte(challengeBody), false); rec.Code != http.StatusOK {
 		t.Fatalf("provider challenge without Origin returned %d", rec.Code)
 	}
 }
 
 func TestFeishuAdminRevokesDepartedOperatorAssociation(t *testing.T) {
-	f := newFollowupFixture(t)
-	cfg := f.settings(t)
+	f := webhooktest.NewFollowup(t)
+	cfg := followupSettings(t)
 	dir := filepath.Join(t.TempDir(), "state")
 	h := newIngress(openFixtureStore(t, dir, cfg.endpoint), cfg)
-	h.ato.client.Transport = staticTransport(f.transport)
-	sendConversation(t, h, "om_departed", "oc_example", "", "", "跟进 "+fixtureTaskID)
+	h.ato.client.Transport = staticTransport(f.RoundTrip)
+	webhooktest.SendConversation(t, h, "om_departed", "oc_example", "", "", "跟进 "+webhooktest.TaskID)
 	row := statusFixture(t, dir)[0]
-	grant := postAssociation(t, h, followupOwnerToken, associationRequest{Action: "grant", RequestID: "departure-grant",
-		Conversation: row.Conversation, SourceKey: row.Key, Task: fixtureTaskID, Repo: "demo", Query: true}, http.StatusOK)
+	grant := postAssociation(t, h, webhooktest.OwnerToken, associationRequest{Action: "grant", RequestID: "departure-grant",
+		Conversation: row.Conversation, SourceKey: row.Key, Task: webhooktest.TaskID, Repo: "demo", Query: true}, http.StatusOK)
 
-	current := f.config.Current()
+	current := f.Config.Current()
 	current.Principals = maps.Clone(current.Principals)
 	delete(current.Principals, "owner")
 	const adminToken = "fixture-personal-maintainer"
@@ -66,9 +67,9 @@ func TestFeishuAdminRevokesDepartedOperatorAssociation(t *testing.T) {
 	service := current.Principals["receiver"]
 	service.Scopes = map[ports.Scope]bool{ports.ScopeRead: true, ports.ScopeMaintain: true}
 	current.Principals[service.Name] = service
-	f.config.Swap(current)
+	f.Config.Swap(current)
 	h.ato.client.Transport = staticTransport(func(r *http.Request) (*http.Response, error) {
-		res, err := f.transport(r)
+		res, err := f.RoundTrip(r)
 		if err == nil && r.URL.Path == "/api/v1/runtime" && res.StatusCode == http.StatusOK {
 			res.Body = struct {
 				io.Reader
@@ -86,11 +87,11 @@ func TestFeishuAdminRevokesDepartedOperatorAssociation(t *testing.T) {
 		h.ServeHTTP(rec, req)
 		return rec
 	}
-	for _, token := range []string{followupOtherToken, followupOwnerToken, fixtureBearer} {
+	for _, token := range []string{webhooktest.OtherToken, webhooktest.OwnerToken, webhooktest.BearerToken} {
 		existing := revoke(token, grant.ID)
 		missing := revoke(token, strings.Repeat("0", 64))
 		if existing.Code != http.StatusNotFound || missing.Code != existing.Code ||
-			existing.Body.String() != followupDenied+"\n" || missing.Body.String() != existing.Body.String() {
+			existing.Body.String() != FollowupDenied+"\n" || missing.Body.String() != existing.Body.String() {
 			t.Fatal("denied revocation disclosed association existence")
 		}
 	}
@@ -114,17 +115,17 @@ func TestFeishuClusterCrossOperatorRevokeRequiresMaintain(t *testing.T) {
 	cfg.endpoint = "http://127.0.0.1:8765" + submitPath
 	dir := filepath.Join(t.TempDir(), "state")
 	h := newIngress(openFixtureStore(t, dir, cfg.endpoint), cfg)
-	sendConversation(t, h, "om_followup", "oc_example", "", "", "跟进 "+fixtureTaskID)
+	webhooktest.SendConversation(t, h, "om_followup", "oc_example", "", "", "跟进 "+webhooktest.TaskID)
 	row := statusFixture(t, dir)[0]
 	grant, err := h.store.saveAssociation(t.Context(), association{
-		ID: strings.Repeat("a", 64), Conversation: row.Conversation, SourceKey: row.Key, Task: fixtureTaskID,
+		ID: strings.Repeat("a", 64), Conversation: row.Conversation, SourceKey: row.Key, Task: webhooktest.TaskID,
 		Repo: "demo", Operator: "owner", Service: "receiver", Query: true, Created: time.Now().UnixMilli(),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	reader := auth.Principal{Name: "reader", Token: followupOtherToken, Personal: true, Authority: ports.ClusterAuthority,
+	reader := auth.Principal{Name: "reader", Token: webhooktest.OtherToken, Personal: true, Authority: ports.ClusterAuthority,
 		Scopes: map[ports.Scope]bool{ports.ScopeRead: true}}
 	admin := auth.Principal{Name: "maintainer", Token: "fixture-maintainer", Personal: true, Authority: ports.ClusterAuthority,
 		Scopes: map[ports.Scope]bool{ports.ScopeRead: true, ports.ScopeMaintain: true}}
@@ -136,8 +137,8 @@ func TestFeishuClusterCrossOperatorRevokeRequiresMaintain(t *testing.T) {
 		Config: auth.Config{Principals: map[ports.PrincipalID]auth.Principal{reader.Name: reader, admin.Name: admin},
 			AllowedHosts: map[string]bool{"127.0.0.1:8765": true}, MaxBodyBytes: 1 << 20},
 		Gateway: &gateway.Gateway{Backend: gateway.Backend{Authorizer: grants, Queries: service}}}
-	f := followupFixture{handler: controller.NewHandler()}
-	h.ato.client.Transport = staticTransport(f.transport)
+	f := webhooktest.Followup{Handler: controller.NewHandler()}
+	h.ato.client.Transport = staticTransport(f.RoundTrip)
 
 	req := associationRequest{Action: "revoke", ID: grant.ID}
 	postAssociation(t, h, reader.Token, req, http.StatusNotFound)
@@ -177,10 +178,10 @@ func TestFeishuPrincipalMigratesOnVersionFiveStoreOpen(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = legacy.Close() })
 	oldSchema := strings.Replace(addFeishuSessions, addFeishuPrincipal, "", 1)
-	if _, err := legacy.ExecContext(ctx, schemaV1+upgradeV2+addChatColumns+addProjectColumns+oldSchema); err != nil {
+	if _, err := legacy.ExecContext(ctx, webhookSchema+oldSchema); err != nil {
 		t.Fatal(err)
 	}
-	digest, err := contract.Digest([]string{"ato-webhook-destination-v1", endpoint, fixtureBearer})
+	digest, err := contract.Digest([]string{"ato-webhook-destination-v1", endpoint, webhooktest.BearerToken})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,10 +226,10 @@ func TestFeishuAcceptanceNoticeDeepLinks(t *testing.T) {
 		kind                   ports.BoardNoticeKind
 		path                   string
 	}{
-		{fixtureTaskID, fixtureTaskID, "", ports.BoardNoticeAcceptance, "/cluster/workbench"},
-		{fixtureTaskID, otherTaskID, occurrence, ports.BoardNoticeAcceptance, "/cluster/workbench"},
-		{fixtureTaskID, otherTaskID, occurrence, ports.BoardNoticeQuestion, "/cluster/workbench/board"},
-		{fixtureTaskID, otherTaskID, "invalid-occurrence", ports.BoardNoticeAcceptance, ""},
+		{webhooktest.TaskID, webhooktest.TaskID, "", ports.BoardNoticeAcceptance, "/cluster/workbench"},
+		{webhooktest.TaskID, otherTaskID, occurrence, ports.BoardNoticeAcceptance, "/cluster/workbench"},
+		{webhooktest.TaskID, otherTaskID, occurrence, ports.BoardNoticeQuestion, "/cluster/workbench/board"},
+		{webhooktest.TaskID, otherTaskID, "invalid-occurrence", ports.BoardNoticeAcceptance, ""},
 	} {
 		n := ports.BoardNotice{Kind: tc.kind, ExecutionBinding: ports.ExecutionBinding{TaskID: ports.TaskID(tc.task)}, OccurrenceID: tc.occurrence}
 		value := noticeText(ports.NotificationRoute{Root: ports.TaskID(tc.root)}, n, origin)
@@ -252,16 +253,16 @@ func TestFeishuAcceptanceNoticePinsProductWithoutOccurrence(t *testing.T) {
 	const run = ports.RunID("run-10000000000000000000000000000001")
 	runID, generation := run, ports.Generation(3)
 	product := ports.ProductID("product-" + strings.Repeat("a", 64))
-	for _, id := range []ports.TaskID{fixtureTaskID, otherTaskID} {
+	for _, id := range []ports.TaskID{webhooktest.TaskID, otherTaskID} {
 		n := ports.BoardNotice{Kind: ports.BoardNoticeAcceptance, ProductID: product,
 			ExecutionBinding: ports.ExecutionBinding{TaskID: id, RunID: &runID}}
-		want := url.Values{"root_task_id": {fixtureTaskID}, "task_id": {string(id)},
+		want := url.Values{"root_task_id": {webhooktest.TaskID}, "task_id": {string(id)},
 			"product_id": {string(product)}, "run_id": {string(run)}}
-		if id != fixtureTaskID {
+		if id != webhooktest.TaskID {
 			n.Generation = &generation
 			want.Set("generation", "3")
 		}
-		value := noticeText(ports.NotificationRoute{Root: fixtureTaskID}, n, origin)
+		value := noticeText(ports.NotificationRoute{Root: webhooktest.TaskID}, n, origin)
 		if link := value[strings.LastIndex(value, "\n")+1:]; link != origin+"/workbench?"+want.Encode() {
 			t.Errorf("unexpected pinned notification link %q", link)
 		}

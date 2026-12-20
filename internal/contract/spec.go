@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"maps"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -60,15 +59,29 @@ func boundedText(v any, max int) (string, bool) {
 
 func relativePath(v any) (string, bool) {
 	s, ok := boundedText(v, 1024)
-	if !ok || strings.HasPrefix(s, "/") || strings.HasPrefix(s, "-") || strings.Contains(s, `\`) {
-		return "", false
+	return s, ok && ValidRelativePath(s, true, nil)
+}
+
+// ValidRelativePath checks slash-separated path components using caller-specific
+// rules for leading dashes and reserved names.
+func ValidRelativePath(path string, rejectLeadingDash bool, validComponent func(string) bool) bool {
+	if strings.ContainsRune(path, '\\') || rejectLeadingDash && strings.HasPrefix(path, "-") {
+		return false
 	}
-	for _, p := range strings.Split(s, "/") {
-		if p == "" || p == "." || p == ".." {
-			return "", false
+	for part := range strings.SplitSeq(path, "/") {
+		if part == "" || part == "." || part == ".." || validComponent != nil && !validComponent(part) {
+			return false
 		}
 	}
-	return s, true
+	return true
+}
+
+func validNonGitComponent(part string) bool { return !strings.EqualFold(part, ".git") }
+
+// ValidRepositoryFile checks a repository-relative file outside Git metadata.
+func ValidRepositoryFile(path string, rejectLeadingDash bool) bool {
+	return utf8.ValidString(path) && len(path) <= 1024 && strings.TrimSpace(path) != "" &&
+		!strings.ContainsFunc(path, unicode.IsControl) && ValidRelativePath(path, rejectLeadingDash, validNonGitComponent)
 }
 
 func integer(v any) (int64, bool) {
@@ -179,9 +192,6 @@ func (c Codec) NormalizeTask(ctx context.Context, request ports.SpecNormalizatio
 	if err != nil {
 		return ports.FrozenSpec{}, err
 	}
-	if request.Historical {
-		raw = legacyDefaults(raw)
-	}
 	spec, err := c.normalizeTask(ctx, request, raw)
 	if err == nil && hasParentCoverage(spec.Contract.Acceptance) {
 		return ports.FrozenSpec{}, ErrorDetail(invalidSpec, nil, "covers_parent is only valid in a child worker contract.")
@@ -204,8 +214,7 @@ func (c Codec) normalizeTask(ctx context.Context, request ports.SpecNormalizatio
 		return blank, Error(invalidSpec, nil)
 	}
 	source := request.Source
-	declared, protect := raw["check_files"]
-	if protect && source.Node != nil {
+	if _, protect := raw["check_files"]; protect && source.Node != nil {
 		return blank, ErrorDetail(ports.ErrUnsupportedCapability, nil, "check_files requires local execution without delegated checks.")
 	}
 	repo := request.Repository
@@ -263,7 +272,18 @@ func (c Codec) normalizeTask(ctx context.Context, request ports.SpecNormalizatio
 	if gitErr != nil || !ValidOID(tree) {
 		return blank, Error(invalidSpec, nil)
 	}
-	spec, err := freezeTask(raw, bound, base, tree, false, request.Historical, func(path string) (ports.SHA256, error) {
+	return c.freezeResolvedTask(ctx, raw, bound, base, tree)
+}
+
+func (c Codec) freezeResolvedTask(ctx context.Context, raw object, bound ports.Repository, base, tree ports.GitOID) (ports.FrozenSpec, error) {
+	declared, protect := raw["check_files"]
+	var freezeFiles func(ports.FrozenSpec) (object, error)
+	if protect {
+		freezeFiles = func(spec ports.FrozenSpec) (object, error) {
+			return c.freezeCheckFiles(ctx, spec, declared)
+		}
+	}
+	return freezeTask(raw, bound, base, tree, false, freezeFiles, func(path string) (ports.SHA256, error) {
 		oid, err := c.git(ctx, bound.Root, 4096, "rev-parse", "--verify", "--end-of-options", string(base)+":"+path)
 		if err != nil || !ValidOID(ports.GitOID(strings.TrimSpace(string(oid)))) {
 			return "", Error(invalidSpec, nil)
@@ -274,23 +294,6 @@ func (c Codec) normalizeTask(ctx context.Context, request ports.SpecNormalizatio
 		}
 		return SHA256(data), nil
 	})
-	if err != nil || !protect {
-		return spec, err
-	}
-	manifest, err := c.freezeCheckFiles(ctx, spec, declared)
-	if err != nil {
-		return blank, err
-	}
-	doc, err := parseObject(spec.Document, ports.ErrStateCorrupt)
-	if err != nil {
-		return blank, err
-	}
-	doc["frozen_check_files"] = manifest
-	spec.Document, err = Encode(doc)
-	if err != nil || len(spec.Document) > MaxSpecBytes {
-		return blank, Error(invalidSpec, nil)
-	}
-	return ReadFrozenTask(spec.Document, SHA256(spec.Document), bound, tree)
 }
 
 // ResolveNodeSource pins a literal selector before normalization. The resolver
@@ -484,35 +487,8 @@ func (c Codec) ResolveRepository(ctx context.Context, selected string) (ports.Re
 	return ports.Repository{Root: root, Key: ports.RepoKey(common)}, nil
 }
 
-func legacyDefaults(raw object) object {
-	out := maps.Clone(raw)
-	if worker, ok := raw["worker_contract"].(object); ok {
-		copy := maps.Clone(worker)
-		copy["timeout_seconds"] = fallback(worker, "timeout_seconds", 600)
-		out["worker_contract"] = copy
-	}
-	if reviewer, ok := raw["reviewer"].(object); ok {
-		copy := maps.Clone(reviewer)
-		if members, list := reviewer["members"].([]any); list {
-			newMembers := slices.Clone(members)
-			for i, member := range members {
-				if m, ok := member.(object); ok {
-					copyMember := maps.Clone(m)
-					copyMember["timeout_seconds"] = fallback(m, "timeout_seconds", 300)
-					newMembers[i] = copyMember
-				}
-			}
-			copy["members"] = newMembers
-		} else if _, panel := reviewer["members"]; !panel {
-			copy["timeout_seconds"] = fallback(reviewer, "timeout_seconds", 300)
-		}
-		out["reviewer"] = copy
-	}
-	return out
-}
-
-func freezeTask(raw object, repo ports.Repository, base, tree ports.GitOID, stored, historical bool,
-	blob func(string) (ports.SHA256, error)) (ports.FrozenSpec, error) {
+func freezeTask(raw object, repo ports.Repository, base, tree ports.GitOID, stored bool,
+	freezeFiles func(ports.FrozenSpec) (object, error), blob func(string) (ports.SHA256, error)) (ports.FrozenSpec, error) {
 	blank := ports.FrozenSpec{}
 	worker, workerDoc, err := normalizeWorker(raw["worker_contract"], stored)
 	if err != nil {
@@ -550,7 +526,15 @@ func freezeTask(raw object, repo ports.Repository, base, tree ports.GitOID, stor
 		guard, doc["guardrails"] = g, gd
 	}
 	var checkFiles *ports.FrozenCheckFiles
-	if manifest, present := raw["frozen_check_files"]; stored && present {
+	manifest, present := raw["frozen_check_files"]
+	if freezeFiles != nil {
+		manifest, err = freezeFiles(ports.FrozenSpec{Repo: repo, Base: base, Contract: worker})
+		if err != nil {
+			return blank, err
+		}
+		present = true
+	}
+	if present && (stored || freezeFiles != nil) {
 		checkFiles, err = readCheckFiles(manifest)
 		if err != nil {
 			return blank, err
@@ -565,24 +549,25 @@ func freezeTask(raw object, repo ports.Repository, base, tree ports.GitOID, stor
 	if err != nil || len(canonical) > limit {
 		return blank, Error(invalidSpec, nil)
 	}
-	legacy := historical || worker.LegacyTimeoutSeconds != nil
-	if reviewer != nil {
-		legacy = legacy || reviewer.LegacyTimeoutSeconds != nil || slices.ContainsFunc(reviewer.Members, func(m ports.ReviewMemberConfig) bool {
-			return m.LegacyTimeoutSeconds != nil
-		})
-	}
 	return ports.FrozenSpec{Document: canonical, Digest: SHA256(canonical), Repo: repo, Base: base,
-		BaseTree: tree, Contract: worker, Reviewer: reviewer, Guardrails: guard, CheckFiles: checkFiles, SharedEnvironmentLinks: links, Legacy: legacy}, nil
+		BaseTree: tree, Contract: worker, Reviewer: reviewer, Guardrails: guard, CheckFiles: checkFiles, SharedEnvironmentLinks: links}, nil
 }
 
 // ReadFrozenTask validates a stored spec against its authoritative digest.
 // Exact stored bytes are retained after the typed view and digest are checked.
 func ReadFrozenTask(data ports.JSONDocument, expected ports.SHA256, repo ports.Repository, tree ports.GitOID) (ports.FrozenSpec, error) {
-	bad := Error(ports.ErrStateCorrupt, nil)
+	if !ValidSHA(expected) {
+		return ports.FrozenSpec{}, Error(ports.ErrStateCorrupt, nil)
+	}
 	raw, err := parseObject(data, ports.ErrStateCorrupt)
 	if err != nil {
 		return ports.FrozenSpec{}, err
 	}
+	return readFrozenTaskObject(raw, data, expected, repo, tree)
+}
+
+func readFrozenTaskObject(raw object, data ports.JSONDocument, expected ports.SHA256, repo ports.Repository, tree ports.GitOID) (ports.FrozenSpec, error) {
+	bad := Error(ports.ErrStateCorrupt, nil)
 	version, ok := integer(raw["schema_version"])
 	if !ok || version != 1 {
 		return ports.FrozenSpec{}, Error(ports.ErrUnsupportedVersion, nil)
@@ -600,15 +585,17 @@ func ReadFrozenTask(data ports.JSONDocument, expected ports.SHA256, repo ports.R
 	}
 	repo.Root, repo.Key = root, ports.RepoKey(key)
 	base, _ := raw["base_ref"].(string)
-	if !ValidOID(ports.GitOID(base)) || tree != "" && !ValidOID(tree) || !ValidSHA(expected) {
+	if !ValidOID(ports.GitOID(base)) || tree != "" && !ValidOID(tree) || expected != "" && !ValidSHA(expected) {
 		return ports.FrozenSpec{}, bad
 	}
-	frozen, err := freezeTask(raw, repo, ports.GitOID(base), tree, true, false, nil)
+	frozen, err := freezeTask(raw, repo, ports.GitOID(base), tree, true, nil, nil)
 	canonical, encodingErr := Encode(raw)
-	if err != nil || encodingErr != nil || frozen.Digest != expected || !bytes.Equal(frozen.Document, canonical) {
+	if err != nil || encodingErr != nil || expected != "" && frozen.Digest != expected || !bytes.Equal(frozen.Document, canonical) {
 		return ports.FrozenSpec{}, bad
 	}
-	frozen.Document = bytes.Clone(data)
+	if data != nil {
+		frozen.Document = bytes.Clone(data)
+	}
 	return frozen, nil
 }
 
@@ -636,14 +623,8 @@ func (c Codec) ReplayTask(ctx context.Context, request ports.SpecNormalization, 
 	return spec, nil
 }
 
-// ValidationPreview mirrors the standalone source shape. Legacy timeout
-// values and their source are display metadata under observer-only execution.
+// ValidationPreview mirrors the standalone source shape.
 func ValidationPreview(spec ports.FrozenSpec, request ports.SpecNormalization) (ports.JSONDocument, error) {
-	raw, err := parseObject(request.Source.RawSpec, ports.ErrInvalidJSON)
-	if err != nil {
-		return nil, err
-	}
-	workerSource, reviewerSource, memberSources := normalizedTimeoutSources(spec, raw, request.Historical)
 	repo := spec.Repo.Root
 	if request.Source.RepoAlias != "" {
 		repo = string(request.Source.RepoAlias)
@@ -651,8 +632,7 @@ func ValidationPreview(spec ports.FrozenSpec, request ports.SpecNormalization) (
 	preview := object{"repo": repo, "base_commit": spec.Base, "spec_sha256": spec.Digest, "valid": true,
 		"worker_kind": spec.Contract.Agent.Kind, "sandbox": spec.Contract.Sandbox.Mode,
 		"execution_policy": ports.ObserverOnly, "execution_deadline": nil,
-		"timeout_seconds":      spec.Contract.LegacyTimeoutSeconds,
-		"timeout_source":       workerSource,
+
 		"commit_on_completion": spec.Contract.CommitOnCompletion, "push_on_completion": spec.PushEnabled()}
 	addCheckFilesPreview(preview, spec)
 	if from := request.Source.RetryFrom; from != nil {
@@ -674,10 +654,6 @@ func ValidationPreview(spec ports.FrozenSpec, request ports.SpecNormalization) (
 	if spec.Reviewer == nil {
 		return Encode(preview)
 	}
-	if spec.Reviewer.LegacyTimeoutSeconds != nil {
-		preview["reviewer_timeout_seconds"] = spec.Reviewer.LegacyTimeoutSeconds
-		preview["reviewer_timeout_source"] = reviewerSource
-	}
 	if len(spec.Reviewer.Members) > 0 {
 		doc, err := parseObject(spec.Reviewer.Document, ports.ErrStateCorrupt)
 		if err != nil {
@@ -687,77 +663,14 @@ func ValidationPreview(spec ports.FrozenSpec, request ports.SpecNormalization) (
 		if len(members) != len(spec.Reviewer.Members) {
 			return nil, Error(ports.ErrStateCorrupt, nil)
 		}
-		for i, item := range members {
+		for _, item := range members {
 			member, ok := item.(object)
 			if !ok {
 				return nil, Error(ports.ErrStateCorrupt, nil)
 			}
 			member["execution_policy"], member["execution_deadline"] = ports.ObserverOnly, nil
-			if source, ok := memberSources[spec.Reviewer.Members[i].ID]; ok {
-				member["timeout_source"] = source
-			} else {
-				member["timeout_source"] = nil
-			}
 		}
 		doc["execution"], preview["reviewer"] = "sequential", doc
 	}
 	return Encode(preview)
-}
-
-// PopulateTaskTimeoutSources supplies provenance when creating a task record
-// from a normalized or replayed spec. Historical replay requires the original
-// normalization request. For an already frozen DAG spec use current mode.
-// When reading an existing record, use the provenance from storage.
-func PopulateTaskTimeoutSources(record *ports.TaskRecord, request ports.SpecNormalization) error {
-	var raw object
-	if request.Historical {
-		var err error
-		raw, err = parseObject(request.Source.RawSpec, ports.ErrInvalidJSON)
-		if err != nil {
-			return err
-		}
-	}
-	worker, _, members := normalizedTimeoutSources(record.Spec, raw, request.Historical)
-	record.LegacySpecTimeoutSource = worker
-	record.LegacyReviewerSources = members
-	return nil
-}
-
-func normalizedTimeoutSources(spec ports.FrozenSpec, raw object, historical bool) (worker, reviewer *string, members map[string]string) {
-	rawWorker, _ := raw["worker_contract"].(object)
-	worker = timeoutSource(spec.Contract.LegacyTimeoutSeconds, rawWorker, historical)
-	if spec.Reviewer == nil {
-		return worker, nil, nil
-	}
-	rawReviewer, _ := raw["reviewer"].(object)
-	reviewer = timeoutSource(spec.Reviewer.LegacyTimeoutSeconds, rawReviewer, historical)
-	byID := make(map[string]object)
-	if historical {
-		original, _ := rawReviewer["members"].([]any)
-		for _, item := range original {
-			member, _ := item.(object)
-			id, _ := member["id"].(string)
-			byID[id] = member
-		}
-	}
-	for _, member := range spec.Reviewer.Members {
-		if source := timeoutSource(member.LegacyTimeoutSeconds, byID[member.ID], historical); source != nil {
-			if members == nil {
-				members = make(map[string]string)
-			}
-			members[member.ID] = *source
-		}
-	}
-	return worker, reviewer, members
-}
-
-func timeoutSource(timeout *int64, raw object, historical bool) *string {
-	if timeout == nil {
-		return nil
-	}
-	source := "default"
-	if _, explicit := raw["timeout_seconds"]; explicit || !historical {
-		source = "spec"
-	}
-	return &source
 }

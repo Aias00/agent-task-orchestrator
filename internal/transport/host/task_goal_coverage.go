@@ -195,7 +195,7 @@ func (q *LocalQueries) goalStandaloneEvidence(ctx context.Context, n goalNode, m
 		case run == nil || run.State != ports.RunSettled || run.Outcome == nil || row.Stop || run.Stop:
 			staleReason = "run_not_current"
 		case !failedChecks && (row.Summary.State != "completed" || *run.Outcome != "completed" ||
-			row.Product == nil || row.Product.Run.RunID != run.Binding.RunID || row.LegacyAdvisoryCompletion):
+			row.Product == nil || row.Product.Run.RunID != run.Binding.RunID):
 			staleReason = "product_not_current"
 		default:
 			observed := q.goalProduct(ctx, row)

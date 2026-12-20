@@ -47,27 +47,6 @@ func ParentTarget(parent ports.ParentSnapshot, operation ports.Operation, addres
 	return nil, contract.Error(ports.ErrNotFound, nil)
 }
 
-func ParentInputBlocker(parent ports.ParentSnapshot, member *ports.ChildSnapshot) ports.ErrorCode {
-	if parent.Status == "completed" || parent.Status == "notifying" {
-		return ports.ErrInputTaskCompleted
-	}
-	if member == nil {
-		return ""
-	}
-	if member.Artifact != nil || oneOf(member.State, "passed", "awaiting_acceptance", "invalidating", "invalidated") {
-		return ports.ErrInputRebuildRequired
-	}
-	if member.Task.Kind == ports.FinalTask && parent.Definition.Spec.Reviewer == nil {
-		for _, c := range parent.Definition.Spec.Contract.Acceptance {
-			if c.Kind == ports.ManualCriterion {
-				return ""
-			}
-		}
-		return ports.ErrTaskControlUnsupported
-	}
-	return ""
-}
-
 func FinalDefinition(parent ports.ParentDefinition) ports.ChildDefinition {
 	deps := make([]string, 0, len(parent.Children))
 	for _, child := range parent.Children {

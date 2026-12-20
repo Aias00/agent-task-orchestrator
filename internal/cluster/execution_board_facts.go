@@ -8,7 +8,6 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation/execution"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
@@ -63,7 +62,7 @@ func (v boardView) standalone(row ports.ClusterTask) ports.ExecutionBoardGroupSn
 		Kind:                    ports.StandaloneTask, RawStatus: row.Status, Node: &row.Placement.Node.Node,
 		Title: v.title(row.Spec, ""), LastObservedAt: row.ObservedAt, StopRequested: row.Desired == "stop",
 		StopSettled: row.Status == "stopped" || row.Status == "cancelled", DependenciesReady: true,
-		Responsible: ports.ResponsibleNode, Technical: presentation.ExecutionTechnicalContract(row.Spec),
+		Responsible: ports.ResponsibleNode, Technical: execution.ExecutionTechnicalContract(row.Spec),
 	}
 	if row.Fault != nil {
 		f.RawReason, f.Responsible = *row.Fault, ports.ResponsibleController
@@ -124,7 +123,7 @@ func boundIntervention(n *ports.InterventionNotice, b ports.ExecutionBinding, lo
 }
 
 func (v boardView) parent(p ports.ParentSnapshot) ports.ExecutionBoardGroupSnapshot {
-	root := presentation.ParentExecutionPhaseFacts(p)
+	root := execution.ParentExecutionPhaseFacts(p)
 	root.Title, root.AllowedActions = v.title(p.Definition.Spec, ""), v.actions(p.Task.Owner == v.principal)
 	v.authorityPhase(&root, p.Stop)
 	group := ports.ExecutionBoardGroupSnapshot{Root: root, Summary: ports.ExecutionGroupSummary{MaxParallel: p.Definition.MaxParallel}}
@@ -151,9 +150,9 @@ func (v boardView) parent(p ports.ParentSnapshot) ports.ExecutionBoardGroupSnaps
 		if !ok || !v.grant.Repositories[nodeID][repo.Alias] {
 			continue
 		}
-		f := presentation.MemberExecutionPhaseFacts(p, ch, boardRepairAuthorized(p, ch, def))
+		f := execution.MemberExecutionPhaseFacts(p, ch, boardRepairAuthorized(p, ch, def))
 		f.Node, f.Title = &nodeID, v.title(def.Spec, def.Name)
-		f.Technical = presentation.ExecutionTechnicalContract(def.Spec)
+		f.Technical = execution.ExecutionTechnicalContract(def.Spec)
 		f.LastObservedAt = task.ParentActionObservation(ch).ObservedAt
 		f.AllowedActions = v.actions(p.Task.Owner == v.principal)
 		node := v.authority.Nodes[nodeID].Binding
@@ -202,7 +201,7 @@ func (v boardView) parent(p ports.ParentSnapshot) ports.ExecutionBoardGroupSnaps
 	if group.Summary.ObservedMembers > 0 {
 		group.Summary.ActiveWorkers = &active
 	}
-	group.Summary.Passed, group.Summary.ChildCount = presentation.ExecutionChildProgress(p.Definition, group.Members)
+	group.Summary.Passed, group.Summary.ChildCount = execution.ExecutionChildProgress(p.Definition, group.Members)
 	observed := group.Members
 	group.Summary.TotalCount = 1 + len(group.Members)
 	if group.FinalAcceptance != nil {
@@ -266,7 +265,7 @@ func (v boardView) authorityPhase(f *ports.ExecutionPhaseFacts, authorityStop bo
 	if f.PhaseSince != nil {
 		return
 	}
-	phase := presentation.ProjectExecutionPhase("", *f).DisplayPhase
+	phase := execution.ProjectExecutionPhase("", *f).DisplayPhase
 	switch phase {
 	case ports.PhaseUnknown, ports.PhaseWaitingDependency, ports.PhaseAwaitingParentReceipt, ports.PhaseNeedsInput:
 		return
@@ -392,7 +391,7 @@ func (v boardView) observe(f *ports.ExecutionPhaseFacts, node ports.NodeBinding,
 					CanAnswer: v.grant.Scopes[ports.ScopeHuman],
 				})
 			}
-			if opened != nil && presentation.ProjectExecutionPhase("", *f).DisplayPhase == ports.PhaseNeedsInput {
+			if opened != nil && execution.ProjectExecutionPhase("", *f).DisplayPhase == ports.PhaseNeedsInput {
 				f.PhaseSince = opened
 			}
 			if sample.QuestionsPartial {
@@ -402,7 +401,7 @@ func (v boardView) observe(f *ports.ExecutionPhaseFacts, node ports.NodeBinding,
 			}
 		}
 		if f.Run != nil && f.Run.Active && sample.StageSince != nil && !sample.StageSince.After(eventCutoff) && f.RawStatus != "integrating" {
-			phase := presentation.ProjectExecutionPhase("", *f).DisplayPhase
+			phase := execution.ProjectExecutionPhase("", *f).DisplayPhase
 			if phase == ports.PhaseRunning && f.ConflictRepair == nil || phase == ports.PhaseVerifying {
 				f.PhaseSince = sample.StageSince
 			}

@@ -20,10 +20,7 @@ func TestLifecycleClusterResumesRemotePageAfterCollectorLoss(t *testing.T) {
 		"url": "https://fixture.invalid", "capacity": cfg.Capacity, "repositories": cfg.Repositories, "token_sha256": token,
 	}}})
 	must(t, err)
-	s := &postgres.Store{Pool: pool, Cluster: node.Cluster, Codec: contract.Codec{}, Policy: policy,
-		PolicySHA: contract.SHA256(policy), Nodes: map[ports.NodeID]postgres.NodeConfig{node.Node: cfg}}
-	_, err = s.Initialize(ctx)
-	must(t, err)
+	s := initPostgresController(t, ctx, pool, node.Cluster, map[ports.NodeID]postgres.NodeConfig{node.Node: cfg}, policy)
 	must(t, s.EnsureLifecycle(ctx))
 	now := time.Now().UTC()
 	must(t, s.BindNodeHeartbeat(ctx, ports.NodeObservation{Binding: node, Capacity: 2, Repositories: []ports.RepoAlias{repo.Alias}, ObservedAt: &now}, []ports.Repository{repo}, token))

@@ -55,7 +55,12 @@ func open(ctx context.Context, path string, version int, mismatch ports.ErrorCod
 		return nil, mapError(err)
 	}
 	db := &database{path: path, reader: r, version: version, mismatch: mismatch}
-	if err := db.read(ctx, func(tx *sql.Tx) error { return db.requireVersion(ctx, tx) }); err != nil {
+	if err := db.read(ctx, func(tx *sql.Tx) error {
+		if err := db.requireVersion(ctx, tx); err != nil || readonly {
+			return err
+		}
+		return requireWAL(ctx, tx)
+	}); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -145,18 +150,26 @@ func (db *database) write(ctx context.Context, action func(*sql.Tx) error) error
 		return record.Error(ports.ErrForbidden)
 	}
 	return transaction(ctx, db.writer, func(tx *sql.Tx) error {
+		// The immediate transaction serializes this check with schema changes.
 		if err := db.requireVersion(ctx, tx); err != nil {
 			return err
 		}
-		var mode string
-		if err := tx.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode); err != nil {
+		if err := requireWAL(ctx, tx); err != nil {
 			return err
-		}
-		if !strings.EqualFold(mode, "wal") {
-			return record.Error(ports.ErrStateCorrupt)
 		}
 		return action(tx)
 	})
+}
+
+func requireWAL(ctx context.Context, tx *sql.Tx) error {
+	var mode string
+	if err := tx.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode); err != nil {
+		return err
+	}
+	if !strings.EqualFold(mode, "wal") {
+		return record.Error(ports.ErrStateCorrupt)
+	}
+	return nil
 }
 
 func version(ctx context.Context, db queryer) (int, error) {

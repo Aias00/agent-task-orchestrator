@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"golang.org/x/sys/unix"
 )
@@ -40,7 +41,7 @@ func (a Adapter) executableOverride(kind ports.ProviderKind) (string, string) {
 	}
 	for _, prefix := range []string{"ATO_", "CTASK_"} {
 		key := prefix + strings.ToUpper(string(kind)) + "_BIN"
-		if binary := envValue(a.environment(), key); binary != "" {
+		if binary := platform.EnvValue(a.environment(), key); binary != "" {
 			return binary, key
 		}
 	}
@@ -65,7 +66,7 @@ func pathCandidates(path, name string) iter.Seq[string] {
 func (a Adapter) executableCandidates(kind ports.ProviderKind, layouts bool) iter.Seq[executableCandidate] {
 	return func(yield func(executableCandidate) bool) {
 		env := a.environment()
-		path := envValue(env, "PATH")
+		path := platform.EnvValue(env, "PATH")
 		binary, source := a.executableOverride(kind)
 		if layouts && a.Config.WorkerReleaseRoot != "" && (source == "" || slices.Contains(a.Config.WorkerAdoptPins, kind)) {
 			if managed := activeWorkerExecutable(a.Config.WorkerReleaseRoot, kind, a.Config.verifyPendingWorker); managed != "" {
@@ -96,7 +97,7 @@ func (a Adapter) executableCandidates(kind ports.ProviderKind, layouts bool) ite
 				return
 			}
 		}
-		home := envValue(env, "HOME")
+		home := platform.EnvValue(env, "HOME")
 		managed := a.Config.ManagedBin
 		if managed == "" && filepath.IsAbs(home) {
 			managed = filepath.Join(home, ".local/share/ctask-agent-clis/node_modules/.bin")
@@ -124,9 +125,9 @@ func (a Adapter) executableCandidates(kind ports.ProviderKind, layouts bool) ite
 			}
 		}
 		if kind != ports.ProviderCursor && kind != ports.ProviderClaude {
-			prefix := envValue(env, "NPM_CONFIG_PREFIX")
+			prefix := platform.EnvValue(env, "NPM_CONFIG_PREFIX")
 			if prefix == "" {
-				prefix = envValue(env, "npm_config_prefix")
+				prefix = platform.EnvValue(env, "npm_config_prefix")
 			}
 			if filepath.IsAbs(prefix) && !yield(executableCandidate{filepath.Join(prefix, "bin", name), "npm prefix"}) {
 				return

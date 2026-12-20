@@ -3,7 +3,6 @@ package integrationtests
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -295,8 +294,7 @@ func TestRetryHostGitCASPreservesCompetingRef(t *testing.T) {
 
 func retrySQL(t *testing.T, r *reviewRegression, query string, args ...any) {
 	t.Helper()
-	db, err := sql.Open("sqlite", r.path)
-	must(t, err)
+	db := openSQLite(t, r.path)
 	defer db.Close()
 	result, err := db.ExecContext(r.ctx, query, args...)
 	must(t, err)

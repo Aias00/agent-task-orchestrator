@@ -6,7 +6,6 @@ import (
 	"path"
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
@@ -17,15 +16,7 @@ const (
 )
 
 func validCheckFile(s string) bool {
-	if _, ok := relativePath(s); !ok || strings.IndexFunc(s, unicode.IsControl) >= 0 {
-		return false
-	}
-	for part := range strings.SplitSeq(s, "/") {
-		if strings.EqualFold(part, ".git") {
-			return false
-		}
-	}
-	return true
+	return ValidRepositoryFile(s, true)
 }
 
 func (c Codec) freezeCheckFiles(ctx context.Context, spec ports.FrozenSpec, declared any) (object, error) {
@@ -52,7 +43,7 @@ func (c Codec) freezeCheckFiles(ctx context.Context, spec ports.FrozenSpec, decl
 	if !hasCommand || len(selected) == 0 || len(selected) > maxCheckFiles {
 		return nil, ErrorDetail(invalidSpec, nil, "check_files requires command acceptance and 1 to 64 declared or inferred files.")
 	}
-	files := make([]object, 0, len(selected))
+	files := make([]any, 0, len(selected))
 	for _, name := range slices.Sorted(maps.Keys(selected)) {
 		file, err := c.checkFileBlob(ctx, spec, name)
 		if err != nil {
@@ -60,7 +51,7 @@ func (c Codec) freezeCheckFiles(ctx context.Context, spec ports.FrozenSpec, decl
 		}
 		files = append(files, file)
 	}
-	return object{"base_commit": spec.Base, "files": files}, nil
+	return object{"base_commit": string(spec.Base), "files": files}, nil
 }
 
 func directCheckFile(argv []string) string {
@@ -98,7 +89,15 @@ func (c Codec) checkFileBlob(ctx context.Context, spec ports.FrozenSpec, name st
 	if err != nil || len(data) > MaxCheckFileBytes {
 		return nil, bad
 	}
-	return object{"path": name, "sha256": SHA256(data), "mode": fields[0]}, nil
+	return object{"path": name, "sha256": string(SHA256(data)), "mode": fields[0]}, nil
+}
+
+func ReadCheckFileManifest(data ports.JSONDocument) (*ports.FrozenCheckFiles, error) {
+	raw, err := parseObject(data, ports.ErrStateCorrupt)
+	if err != nil {
+		return nil, err
+	}
+	return readCheckFiles(raw)
 }
 
 func readCheckFiles(v any) (*ports.FrozenCheckFiles, error) {

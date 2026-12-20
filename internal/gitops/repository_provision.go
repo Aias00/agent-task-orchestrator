@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -121,7 +120,7 @@ func provisionManagedRepository(ctx context.Context, root string, q ports.Manage
 		return empty, failure(ports.ErrInvalidRepo, "managed checkout staging directory is unavailable")
 	}
 	defer os.RemoveAll(dir)
-	protocol, _, _ := strings.Cut(remote, "://")
+	_, protocol := deliveryAddress(dir, remote)
 	if err := clone(ctx, dir, protocol, remote); err != nil {
 		return empty, failure(ports.ErrInvalidRepo, "managed repository clone failed")
 	}

@@ -14,10 +14,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
 
-func NotificationSchema(ctx context.Context, layout Layout, mode ports.NotificationSchemaMode) (int, error) {
-	return sqlite.MigrateLocal(ctx, layout.TasksDB, mode)
-}
-
 func (s *Services) NotificationPolicy(ctx context.Context, repo string) (map[string]any, error) {
 	cfg, err := readSettings(s.Layout)
 	if err != nil {

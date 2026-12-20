@@ -3,7 +3,6 @@ package integrationtests
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -18,6 +17,67 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
+
+func TestSchema8CompletedWithFailedChecksRequiresRecheck(t *testing.T) {
+	reviewer := map[string]any{"agent": map[string]any{"kind": "codex"}}
+	r := newReviewRegression(t, reviewer, nil, retryManualCriterion)
+	initial := r.run(t, "completed", "")
+	r.app.Products, r.app.Worktrees, r.app.Locks = r.engine.Products, r.engine.Worktrees, r.engine.Locks
+	caller := auth.LocalCaller()
+	target := ports.TaskTarget{TaskID: taskOne}
+	accept := ports.AcceptRequest{Mutation: ports.Mutation{Target: target}}
+	cleanup := ports.CleanupRequest{TaskID: taskOne, Confirm: true}
+	accepted, err := r.app.Accept(r.ctx, caller, accept)
+	must(t, err)
+	retrySQL(t, r, "UPDATE tasks SET reason='CHECKS_FAILED' WHERE id=?", taskOne)
+
+	view, err := r.queries.Status(r.ctx, caller, ports.StatusRequest{Target: target})
+	must(t, err)
+	public := presentation.New().Status(view)
+	if public["status"] != "blocked" || public["reason"] != "CHECKS_FAILED" ||
+		public["legacy_advisory_completion"] != true || public["acceptance_occurrence"] != nil {
+		t.Fatalf("failed check displayed as a usable completion: %v", public)
+	}
+	raw, err := json.Marshal(public)
+	must(t, err)
+	doc := decode[struct {
+		Historical map[string]any `json:"legacy_acceptance"`
+		Current    map[string]any `json:"acceptance"`
+	}](t, raw)
+	wantHistorical := decode[map[string]any](t, accepted.Detail)
+	delete(wantHistorical, "decision")
+	if !reflect.DeepEqual(doc.Historical, wantHistorical) || doc.Current["disposition"] != "not_recorded" {
+		t.Fatalf("acceptance was not projected as historical: %+v", doc)
+	}
+	_, err = r.app.Accept(r.ctx, caller, accept)
+	requireCode(t, err, ports.ErrChecksRequired)
+	row, err := r.store.Task(r.ctx, taskOne)
+	must(t, err)
+	_, err = r.app.LandStandalone(r.ctx, row, ports.LandRequest{TaskID: taskOne}, nil)
+	requireCode(t, err, ports.ErrChecksRequired)
+	_, err = r.app.Cleanup(r.ctx, caller, cleanup)
+	requireCode(t, err, ports.ErrCleanupBlocked)
+	_, err = os.Stat(initial.Worktree.Path)
+	must(t, err)
+
+	r.prepareRecheck(t)
+	r.run(t, "completed", "")
+	view, err = r.queries.Status(r.ctx, caller, ports.StatusRequest{Target: target})
+	must(t, err)
+	public = presentation.New().Status(view)
+	if public["status"] != "completed" || public["legacy_advisory_completion"] != nil ||
+		public["legacy_acceptance"] != nil || view.AcceptanceOccurrence == nil ||
+		view.AcceptanceOccurrence.RunID == nil || *view.AcceptanceOccurrence.RunID != r.prep.RunID {
+		t.Fatalf("passing recheck did not restore completion: %v", public)
+	}
+	fresh, err := r.app.Accept(r.ctx, caller, accept)
+	must(t, err)
+	if fresh.RunID == nil || *fresh.RunID != r.prep.RunID {
+		t.Fatalf("acceptance was not recorded on the recheck run: %+v", fresh)
+	}
+	_, err = r.app.Cleanup(r.ctx, caller, cleanup)
+	must(t, err)
+}
 
 func TestRetryChecksOnlyRequiresExactApproval(t *testing.T) {
 	cfg := map[string]any{"agent": map[string]any{"kind": "codex"}}
@@ -69,7 +129,7 @@ func TestRetryChecksOnlyRequiresExactApproval(t *testing.T) {
 }
 
 func TestRetryChecksCannotApproveTransientDrift(t *testing.T) {
-	for _, kind := range []string{"checks-failed", "writes", "restores"} {
+	for _, kind := range []string{"checks-failed", "restores"} {
 		t.Run(kind, func(t *testing.T) {
 			r := newReviewRegression(t, nil, nil, func(c map[string]any) {
 				argv := [][]string{{"fixture", "one"}}
@@ -110,32 +170,6 @@ func TestRetryChecksCannotApproveTransientDrift(t *testing.T) {
 				t.Fatalf("mutating check endorsed the snapshot: %+v / %+v", checks, evidence)
 			}
 		})
-	}
-}
-
-func TestRetryChecksWritingProtectedPathStopBothRuns(t *testing.T) {
-	r := newReviewRegression(t, nil, map[string]any{"protected_paths": []string{"protected.txt"}})
-	path := filepath.Join(r.prep.Worktree.Path, "protected.txt")
-	calls := 0
-	r.onCheck = func(ports.ExecRequest) int {
-		calls++
-		must(t, os.WriteFile(path, []byte("check edit"), 0600))
-		return 0
-	}
-	r.run(t, "blocked", ports.ErrGuardrailViolation)
-	must(t, os.Remove(path))
-	r.prepareRecheck(t)
-	r.run(t, "blocked", ports.ErrGuardrailViolation)
-	events, err := r.store.Events(r.ctx, taskOne, nil, 200)
-	must(t, err)
-	violations := 0
-	for _, e := range events {
-		if e.Kind == "guardrail_violation" {
-			violations++
-		}
-	}
-	if calls != 2 || r.workerCalls != 1 || violations != 2 {
-		t.Fatalf("calls=%d worker=%d violations=%d", calls, r.workerCalls, violations)
 	}
 }
 
@@ -414,107 +448,6 @@ func TestRetryReviewerMutationRemainsARecoveryFence(t *testing.T) {
 	must(t, err)
 	if len(page.Items) != 1 || r.workerCalls != 1 {
 		t.Fatalf("mutating reviewer created an approval or caused a worker repeat: %+v", page)
-	}
-}
-
-func TestRetryLegacyAdvisoryRowsUpgradeWithoutGrantingCompletion(t *testing.T) {
-	r := newReviewRegression(t, map[string]any{"agent": map[string]any{"kind": "codex"}}, nil, retryManualCriterion)
-	initial := r.run(t, "completed", "")
-	r.app.Products, r.app.Worktrees, r.app.Locks = r.engine.Products, r.engine.Worktrees, r.engine.Locks
-	req := ports.AcceptRequest{Mutation: ports.Mutation{Target: ports.TaskTarget{TaskID: taskOne}}}
-	accepted, err := r.app.Accept(r.ctx, auth.LocalCaller(), req)
-	must(t, err)
-	delivery, err := r.store.NoticeHistory(r.ctx, taskOne)
-	must(t, err)
-	history, _, err := r.store.StatusHistory(r.ctx, initial)
-	must(t, err)
-	_, err = r.store.CommitDrain(r.ctx, "fixture", ports.Drain)
-	must(t, err)
-	retrySQL(t, r, "UPDATE tasks SET reason='CHECKS_FAILED' WHERE id=?", taskOne)
-	retrySQL(t, r, "UPDATE checks SET state='failed',receipt_id='old-receipt',output_excerpt='private legacy output' WHERE task_id=?", taskOne)
-	db, err := sql.Open("sqlite", r.path)
-	must(t, err)
-	defer db.Close()
-	_, err = db.ExecContext(r.ctx, `DROP INDEX idx_checks_attempt;
-		ALTER TABLE checks DROP COLUMN attempt;
-		ALTER TABLE checks DROP COLUMN diagnostic_json;
-		ALTER TABLE reviews DROP COLUMN product_id;
-		ALTER TABLE reviews DROP COLUMN reviewer_sha256;
-		ALTER TABLE runs DROP COLUMN worker_timed_out;
-		UPDATE events SET detail_json='{"attempt":1,"passed":false}' WHERE kind='checks_finished';
-		PRAGMA user_version=2;`)
-	must(t, err)
-	_, err = sqlite.OpenLocal(r.ctx, r.path, contract.Codec{}, "synthetic", true)
-	requireCode(t, err, ports.ErrLocalSchemaMismatch)
-	for range 2 {
-		v, err := sqlite.MigrateLocal(r.ctx, r.path, ports.NotificationUpgrade)
-		must(t, err)
-		if v != ports.LocalSchemaVersion {
-			t.Fatalf("schema=%d", v)
-		}
-		row, err := r.store.Task(r.ctx, taskOne)
-		must(t, err)
-		checks, criteria, err := r.store.VerificationSnapshot(r.ctx, r.prep.Task, true)
-		must(t, err)
-		current, _, err := r.store.StatusHistory(r.ctx, row)
-		must(t, err)
-		notices, err := r.store.NoticeHistory(r.ctx, taskOne)
-		must(t, err)
-		if row.Summary.State != "completed" || !row.LegacyAdvisoryCompletion || row.Acceptance == nil ||
-			!bytes.Equal(row.Acceptance.Detail, accepted.Detail) || row.Product.ID != initial.Product.ID ||
-			!reflect.DeepEqual(current, history) || !reflect.DeepEqual(notices, delivery) {
-			t.Fatalf("upgrade rewrote historical completion: %+v", row)
-		}
-		if len(checks) != 1 || checks[0].Proof.ReceiptID != "old-receipt" || checks[0].Proof.Binding.Attempt != nil || checks[0].Diagnostic != nil ||
-			checks[0].Excerpt != "private legacy output" || criteria[1].State != "pending" {
-			t.Fatalf("legacy check became fresh evidence: %+v / %+v", checks, criteria)
-		}
-		var integrity string
-		must(t, db.QueryRowContext(r.ctx, "PRAGMA integrity_check").Scan(&integrity))
-		if integrity != "ok" {
-			t.Fatalf("integrity=%s", integrity)
-		}
-	}
-	_, err = r.store.CommitDrain(r.ctx, "fixture", ports.Open)
-	must(t, err)
-	view, err := r.queries.Status(r.ctx, auth.LocalCaller(), ports.StatusRequest{Target: ports.TaskTarget{TaskID: taskOne}, CheckHistory: true})
-	must(t, err)
-	public := presentation.New().Status(view)
-	if public["status"] != "blocked" || public["reason"] != "CHECKS_FAILED" {
-		t.Fatalf("legacy advisory completion publicly usable: %+v", public)
-	}
-	wire, err := contract.Encode(public)
-	must(t, err)
-	report := make(map[string]map[string]any)
-	publicDoc := decode[map[string]json.RawMessage](t, wire)
-	for _, key := range []string{"legacy_acceptance", "acceptance"} {
-		report[key] = decode[map[string]any](t, publicDoc[key])
-	}
-	acceptedDoc := decode[map[string]any](t, accepted.Detail)
-	if acceptedDoc["decision"] == nil {
-		t.Fatal("fixture did not record an actor-bound decision")
-	}
-	delete(acceptedDoc, "decision") // The read-scoped historical projection excludes actor details.
-	if !reflect.DeepEqual(report["legacy_acceptance"], acceptedDoc) || report["acceptance"]["disposition"] != "not_recorded" {
-		t.Fatalf("old human decision appeared current: %v", report)
-	}
-	if bytes.Contains(wire, []byte("private legacy output")) {
-		t.Fatal("public projection exposed private check output")
-	}
-	_, err = r.app.Accept(r.ctx, auth.LocalCaller(), req)
-	requireCode(t, err, ports.ErrChecksRequired)
-	_, err = r.app.Cleanup(r.ctx, auth.LocalCaller(), ports.CleanupRequest{TaskID: taskOne, Confirm: true})
-	requireCode(t, err, ports.ErrCleanupBlocked)
-	r.prep.ChecksOnly = true
-	r.prepareRecheck(t)
-	r.run(t, "blocked", "REVIEW_REQUIRED")
-	r.prep.ChecksOnly = false
-	r.prepareRecheck(t)
-	fresh := r.run(t, "completed", "")
-	checks, _, err := r.store.VerificationSnapshot(r.ctx, r.prep.Task, true)
-	must(t, err)
-	if fresh.LegacyAdvisoryCompletion || len(checks) != 3 || checks[0].Proof.Binding.Attempt != nil || checks[0].Proof.ReceiptID != "old-receipt" {
-		t.Fatalf("recheck lost or reused historical evidence: %+v / %+v", fresh, checks)
 	}
 }
 

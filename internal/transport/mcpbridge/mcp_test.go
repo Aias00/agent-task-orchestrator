@@ -2,6 +2,7 @@ package mcpbridge
 
 import (
 	"errors"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/ingress"
 	"strings"
 	"testing"
 
@@ -20,8 +21,8 @@ func TestServerConstructionErrors(t *testing.T) {
 	t.Run("discovery", func(t *testing.T) {
 		want := errors.New("operation catalog unavailable")
 		describeOperations = func(bool, bool) ([]contract.OperationDescription, error) { return nil, want }
-		if srv, err := newServer(gw, p); srv != nil || !errors.Is(err, want) {
-			t.Fatalf("newServer returned %v, %v", srv, err)
+		if srv, err := newServerForTransport(gw, p, ingress.MCPStdio, false); srv != nil || !errors.Is(err, want) {
+			t.Fatalf("newServerForTransport returned %v, %v", srv, err)
 		}
 		if err := RunStdio(t.Context(), gw, p, false); !errors.Is(err, want) {
 			t.Fatalf("RunStdio returned %v", err)
@@ -37,8 +38,8 @@ func TestServerConstructionErrors(t *testing.T) {
 			return []contract.OperationDescription{{Operation: ports.OpActionItems,
 				Schema: []byte(`{"type":"object","properties":{"limit":{"$ref":"#/$defs/missing"}}}`)}}, nil
 		}
-		if srv, err := newServer(gw, p); srv != nil || err == nil || !strings.Contains(err.Error(), "resolve ato_action_items") {
-			t.Fatalf("newServer returned %v, %v", srv, err)
+		if srv, err := newServerForTransport(gw, p, ingress.MCPStdio, false); srv != nil || err == nil || !strings.Contains(err.Error(), "resolve ato_action_items") {
+			t.Fatalf("newServerForTransport returned %v, %v", srv, err)
 		}
 	})
 }

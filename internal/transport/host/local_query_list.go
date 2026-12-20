@@ -67,13 +67,8 @@ func (q *LocalQueries) List(ctx context.Context, c ports.Caller, req ports.ListR
 		} else if c == auth.LocalCaller() && req.HistoryView == ports.HistoryDefault {
 			row.Task.Repository.Alias = ports.RepoAlias(row.Task.Repository.Root)
 		} else {
-			principal, _ := auth.PrincipalFromContext(ctx)
-			for alias, repo := range q.Repos {
-				if principal.Repos[alias] && repoMatches(repo, row.Task.Repository) {
-					row.Task.Repository.Alias = alias
-					break
-				}
-			}
+			row.Task.Repository.Alias = ""
+			row.Task.Repository = q.publicRepository(ctx, c, row.Task.Repository)
 		}
 		row.History, err = q.historySummary(ctx, c, row.Task)
 		if err != nil {

@@ -61,9 +61,7 @@ func newGitWorkflowFixtureWithChecks(t *testing.T, nodes []workflowNode, manualF
 	t.Helper()
 	requireGitIntegration(t)
 	f := newLocal(t)
-	g := &gitWorkflowFixture{localFixture: f, git: fixtureGit(t, f)}
-	must(t, os.Mkdir(f.repo.Root, 0700))
-	g.git(f.repo.Root, "init", "--object-format=sha1")
+	g := &gitWorkflowFixture{localFixture: f, git: initGitFixture(t, f)}
 	g.git(f.repo.Root, "commit", "--allow-empty", "-m", "base")
 	base := string(g.git(f.repo.Root, "rev-parse", "HEAD"))
 	codec := contract.Codec{Exec: platform.Executor{}, ATOHome: os.Getenv("ATO_HOME")}

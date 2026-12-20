@@ -71,7 +71,7 @@ func (s submitter) callOperation(ctx context.Context, rt catalog.Route, args map
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20+1))
-	if err != nil || len(raw) > 1<<20 || !decodeObject(raw, &result) || result.SchemaVersion != ports.EnvelopeVersion || result.OK != (result.Error == nil) {
+	if err != nil || len(raw) > 1<<20 || !DecodeObject(raw, &result) || result.SchemaVersion != ports.EnvelopeVersion || result.OK != (result.Error == nil) {
 		return result, false
 	}
 	return result, resp.StatusCode == envelope.HTTPStatus(result) || resp.StatusCode == http.StatusAccepted && rt.Method == http.MethodPost && result.OK
@@ -419,7 +419,7 @@ func (h chatHost) issueProject(ctx context.Context, id string) string {
 	}
 	result, ok := h.ato.callOperation(ctx, chatOperationRoutes[catalog.IssueGet], map[string]any{"issue_id": id}, "")
 	var issue ports.Issue
-	if !ok || !result.OK || !decodeObject(result.Data, &issue) || string(issue.ID) != id {
+	if !ok || !result.OK || !DecodeObject(result.Data, &issue) || string(issue.ID) != id {
 		return ""
 	}
 	return string(issue.Project)
@@ -437,7 +437,7 @@ func (g projectGroup) allowsProject(project, repo string) bool {
 func freezeOperationTask(turn ChatTurnRecord, routes projectGroup, op ports.Operation, args map[string]any, repo string) (string, error) {
 	r, allowed := routes[repo]
 	material, _ := args["request"].(string)
-	if !allowed || !validMaterial(material, maxTaskBytes) {
+	if !allowed || !ValidMaterial(material, maxTaskBytes) {
 		return "operation_task_arguments", nil
 	}
 	delete(args, "request")
@@ -454,7 +454,7 @@ func freezeOperationTask(turn ChatTurnRecord, routes projectGroup, op ports.Oper
 		return "", err
 	}
 	var body map[string]json.RawMessage
-	if !decodeObject(frozen.request, &body) {
+	if !DecodeObject(frozen.request, &body) {
 		return "operation_arguments", nil
 	}
 	if op == catalog.TemplateSave {
@@ -522,7 +522,7 @@ func (h chatHost) coversServiceRepos(ctx context.Context, routes projectGroup) b
 		} `json:"repositories"`
 		TaskWorkspaces bool `json:"task_workspaces"`
 	}
-	if !ok || !res.OK || !decodeObject(res.Data, &data) || data.TaskWorkspaces || len(data.Repositories) == 0 {
+	if !ok || !res.OK || !DecodeObject(res.Data, &data) || data.TaskWorkspaces || len(data.Repositories) == 0 {
 		return false
 	}
 	for _, r := range data.Repositories {
@@ -554,8 +554,8 @@ func (h chatHost) worktreeFacts(ctx context.Context, alias string) (WorktreeFact
 	var result envelope.Result
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxReceiptBytes+1))
 	ok := err == nil && len(raw) <= maxReceiptBytes && resp.StatusCode == http.StatusOK &&
-		decodeObject(raw, &result) && result.OK && result.Error == nil && result.SchemaVersion == ports.EnvelopeVersion &&
-		decodeObject(result.Data, &facts) && string(facts.Repo) == alias && len(facts.Worktrees) <= 32
+		DecodeObject(raw, &result) && result.OK && result.Error == nil && result.SchemaVersion == ports.EnvelopeVersion &&
+		DecodeObject(result.Data, &facts) && string(facts.Repo) == alias && len(facts.Worktrees) <= 32
 	return facts, ok
 }
 
@@ -607,7 +607,7 @@ func (h chatHost) CleanupWorktree(ctx context.Context, key, repo, id, head strin
 		Repo       string
 		Candidates []struct{ ID, Head string }
 	}
-	if err != nil || !decodeObject(raw, &list) || list.Repo != repo || count < 1 || count > len(list.Candidates) ||
+	if err != nil || !DecodeObject(raw, &list) || list.Repo != repo || count < 1 || count > len(list.Candidates) ||
 		!slices.ContainsFunc(list.Candidates[:count], func(item struct{ ID, Head string }) bool {
 			return id == item.ID && head == item.Head
 		}) {

@@ -14,6 +14,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
+	"github.com/Aias00/agent-task-orchestrator/internal/webhook/webhooktest"
 )
 
 const otherTaskID = "task-ffeeddccbbaa99887766554433221100"
@@ -24,24 +25,6 @@ func conversationSettings(t *testing.T) settings {
 	return settings{feishu: fixtureFeishu(), feishuSecret: "fake", routes: map[string]route{"oc_example": r, "oc_other": r}}
 }
 
-func sendConversation(t *testing.T, h http.Handler, id, chat, parent, root, text string) {
-	t.Helper()
-	plain := strings.NewReplacer("om_example", id, "oc_example", chat, `"message_type":`,
-		fmt.Sprintf(`"parent_id":%q,"root_id":%q,"message_type":`, parent, root)).Replace(fixtureEvent(t, "event-"+id, text))
-	if got := sendFixture(h, encryptFixture(t, plain), true); got.Code != 200 {
-		t.Fatalf("callback %s returned %d", id, got.Code)
-	}
-}
-
-func stepFixture(t *testing.T, step func(context.Context) (bool, error)) bool {
-	t.Helper()
-	worked, err := step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return worked
-}
-
 func TestConversationReceiptRacesAndScopedOperations(t *testing.T) {
 	ctx := context.Background()
 	dir := filepath.Join(t.TempDir(), "state")
@@ -50,7 +33,7 @@ func TestConversationReceiptRacesAndScopedOperations(t *testing.T) {
 	var inputKeys []string
 	ato := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests = append(requests, r.Method+" "+r.URL.Path)
-		if r.Header.Get("Authorization") != "Bearer "+fixtureBearer {
+		if r.Header.Get("Authorization") != "Bearer "+webhooktest.BearerToken {
 			t.Error("missing ATO bearer")
 		}
 		id := strings.Split(strings.TrimPrefix(r.URL.Path, submitPath+"/"), "/")[0]
@@ -62,7 +45,7 @@ func TestConversationReceiptRacesAndScopedOperations(t *testing.T) {
 			writeJSON(w, envelope.OK(map[string]any{"task_id": id, "repo": "demo", "status": state, "private": "never echo"}))
 			return
 		}
-		if r.Method != http.MethodPost || r.URL.Path != submitPath+"/"+fixtureTaskID+"/inputs" {
+		if r.Method != http.MethodPost || r.URL.Path != submitPath+"/"+webhooktest.TaskID+"/inputs" {
 			t.Errorf("unexpected mutation to %s", r.URL.Path)
 			return
 		}
@@ -71,7 +54,7 @@ func TestConversationReceiptRacesAndScopedOperations(t *testing.T) {
 			t.Error("input did not preserve plain bounded text")
 		}
 		inputKeys = append(inputKeys, r.Header.Get("Idempotency-Key"))
-		writeJSON(w, envelope.OK(ports.InputRecord{TaskID: fixtureTaskID, Revision: 7}))
+		writeJSON(w, envelope.OK(ports.InputRecord{TaskID: webhooktest.TaskID, Revision: 7}))
 	})
 	endpoint := "http://127.0.0.1:8765" + submitPath
 	db := openFixtureStore(t, dir, endpoint)
@@ -79,29 +62,29 @@ func TestConversationReceiptRacesAndScopedOperations(t *testing.T) {
 	now := time.Now().Add(time.Minute)
 	send := func(id, chat, parent, root, text string) {
 		t.Helper()
-		sendConversation(t, h, id, chat, parent, root, text)
+		webhooktest.SendConversation(t, h, id, chat, parent, root, text)
 	}
 	send("om_original", "oc_example", "", "", "/ato run one")
 	send("om_early", "oc_example", "om_original", "om_original", "状态")
 	send("om_chatter", "oc_example", "om_unrelated", "om_unrelated", "ordinary group reply")
-	controls := &controlWorker{store: db, cfg: cfg, ato: newSubmitter(endpoint, fixtureBearer), now: func() time.Time { return now }}
+	controls := &controlWorker{store: db, cfg: cfg, ato: newSubmitter(endpoint, webhooktest.BearerToken), now: func() time.Time { return now }}
 	controls.ato.client.Transport = staticTransport(func(r *http.Request) (*http.Response, error) {
 		w := httptest.NewRecorder()
 		ato.ServeHTTP(w, r)
 		return w.Result(), nil
 	})
-	if !stepFixture(t, controls.step) || len(requests) != 0 || len(statusFixture(t, dir)) != 2 {
+	if !webhooktest.Step(t, controls.step) || len(requests) != 0 || len(statusFixture(t, dir)) != 2 {
 		t.Fatal("early status should wait for the source, and unrelated chat should stay outside the queue")
 	}
 	send("om_other_task", "oc_example", "", "", "/ato run two")
 	submit := worker{db, func(_ context.Context, j job) outcome {
-		id := fixtureTaskID
+		id := webhooktest.TaskID
 		if strings.Contains(string(j.request), `two`) {
 			id = otherTaskID
 		}
 		return outcome{state: submitted, taskID: id}
 	}, func() time.Time { return now }}
-	if !stepFixture(t, submit.step) || !stepFixture(t, submit.step) {
+	if !webhooktest.Step(t, submit.step) || !webhooktest.Step(t, submit.step) {
 		t.Fatal("both tasks must settle")
 	}
 	var replies = map[string]string{}
@@ -127,22 +110,22 @@ func TestConversationReceiptRacesAndScopedOperations(t *testing.T) {
 	controls.store = db
 	now = now.Add(2 * time.Second)
 	for range 6 {
-		stepFixture(t, controls.step)
+		webhooktest.Step(t, controls.step)
 	}
 	send("om_during_send", "oc_example", "om_original_receipt", "om_original", "补充内容\n第二行")
-	send("om_cross_chat", "oc_other", "", "", "状态 "+fixtureTaskID)
+	send("om_cross_chat", "oc_other", "", "", "状态 "+webhooktest.TaskID)
 	send("om_conflicting", "oc_example", "om_original", "om_original", "补充 "+otherTaskID+" 范围错误")
 	send("om_terminal", "oc_example", "", "", "补充 "+otherTaskID+" 已完成")
 	send("om_other_status", "oc_example", "om_other_task_receipt", "om_other_task", "状态")
 	send("om_unresolved", "oc_example", "om_unrelated", "om_unrelated", "/ato run must not submit")
 	for range 10 {
-		stepFixture(t, controls.step)
+		webhooktest.Step(t, controls.step)
 	}
 	if len(requests) != 5 || len(inputKeys) != 1 || !contract.ValidRequestKey(inputKeys[0]) || !strings.HasPrefix(inputKeys[0], webhookKeyPrefix) {
 		t.Fatalf("unexpected downstream calls: %v, input keys %v", requests, inputKeys)
 	}
 	for id, want := range map[string]string{
-		"om_original": fixtureTaskID, "om_other_task": otherTaskID, "om_early": "running",
+		"om_original": webhooktest.TaskID, "om_other_task": otherTaskID, "om_early": "running",
 		"om_during_send": "修订 7。执行端是否收到尚未确认", "om_cross_chat": conversationHelp,
 		"om_conflicting": conversationHelp, "om_terminal": "completed，未保存", "om_other_status": "completed",
 	} {
@@ -160,20 +143,20 @@ func TestConversationReceiptRacesAndScopedOperations(t *testing.T) {
 	start := len(requests)
 	send("om_nested_input", "oc_example", "om_early_receipt", "om_original", "补充内容\n第二行")
 	for range 2 {
-		stepFixture(t, controls.step)
+		webhooktest.Step(t, controls.step)
 	}
 	send("om_after_input", "oc_example", "om_nested_input", "om_original", "状态")
 	send("om_wrong_root", "oc_example", "om_early_receipt", "om_other_task", "额外材料")
 	send("om_rejected_parent", "oc_example", "om_conflicting_receipt", "", "状态")
 	send("om_foreign_parent", "oc_other", "om_early_receipt", "", "状态")
-	send("om_explicit_again", "oc_example", "", "", "状态 "+fixtureTaskID)
+	send("om_explicit_again", "oc_example", "", "", "状态 "+webhooktest.TaskID)
 	for range 10 {
-		stepFixture(t, controls.step)
+		webhooktest.Step(t, controls.step)
 	}
 	if len(requests)-start != 4 || len(inputKeys) != 2 ||
 		!strings.Contains(replies["om_nested_input"], "修订 7") ||
-		!strings.Contains(replies["om_after_input"], fixtureTaskID) ||
-		!strings.Contains(replies["om_explicit_again"], fixtureTaskID) {
+		!strings.Contains(replies["om_after_input"], webhooktest.TaskID) ||
+		!strings.Contains(replies["om_explicit_again"], webhooktest.TaskID) {
 		t.Fatalf("lost multi-turn binding: requests=%v replies=%v", requests[start:], replies)
 	}
 	for _, id := range []string{"om_wrong_root", "om_rejected_parent", "om_foreign_parent"} {
@@ -182,7 +165,7 @@ func TestConversationReceiptRacesAndScopedOperations(t *testing.T) {
 		}
 	}
 	for _, row := range statusFixture(t, dir) {
-		if row.MessageID == "om_during_send" && (row.Key != inputKeys[0] || row.TaskID != fixtureTaskID || row.ReplyState != "sent" || row.Attempts != 1) {
+		if row.MessageID == "om_during_send" && (row.Key != inputKeys[0] || row.TaskID != webhooktest.TaskID || row.ReplyState != "sent" || row.Attempts != 1) {
 			t.Fatalf("control settlement: %+v", row)
 		}
 		if row.MessageID == "om_unresolved" || row.MessageID == "om_chatter" {
@@ -192,13 +175,13 @@ func TestConversationReceiptRacesAndScopedOperations(t *testing.T) {
 
 	// Lose the process after ATO returned the input revision. The next worker
 	// must post the exact same input to the frozen task using the same key.
-	send("om_reserve_input", "oc_example", "", "", "补充 "+fixtureTaskID+" 补充内容\n第二行")
+	send("om_reserve_input", "oc_example", "", "", "补充 "+webhooktest.TaskID+" 补充内容\n第二行")
 	c, err := db.dueControl(ctx, now)
 	if err != nil || c.id != "om_reserve_input" {
 		t.Fatalf("find append to interrupt: %+v, %v", c, err)
 	}
 	beforeCrash := len(inputKeys)
-	c.taskID = fixtureTaskID
+	c.taskID = webhooktest.TaskID
 	if err := db.reserveInput(ctx, c, now); err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +194,7 @@ func TestConversationReceiptRacesAndScopedOperations(t *testing.T) {
 	db = openFixtureStore(t, dir, endpoint)
 	controls.store = db
 	for range 3 {
-		stepFixture(t, controls.step)
+		webhooktest.Step(t, controls.step)
 	}
 	if len(inputKeys) != beforeCrash+2 || inputKeys[beforeCrash] != c.key || inputKeys[beforeCrash+1] != c.key || inputKeys[0] == c.key ||
 		!strings.Contains(replies[c.id], "修订 7") {
@@ -221,91 +204,14 @@ func TestConversationReceiptRacesAndScopedOperations(t *testing.T) {
 	// A command accepted under a previous config must be checked again before
 	// the worker calls ATO or sends a reply.
 	h = newIngress(db, cfg)
-	send("om_before_route_change", "oc_example", "", "", "状态 "+fixtureTaskID)
+	send("om_before_route_change", "oc_example", "", "", "状态 "+webhooktest.TaskID)
 	controls.cfg.routes = map[string]route{"oc_example": {repo: "other", senders: map[string]bool{"ou_sender": true}}}
 	requestCount := len(requests)
 	for range 2 {
-		stepFixture(t, controls.step)
+		webhooktest.Step(t, controls.step)
 	}
 	if len(requests) != requestCount || replies["om_before_route_change"] != "" {
 		t.Fatal("queued command escaped its current repository scope")
-	}
-}
-
-func TestV1MigrationAndInterruptedReply(t *testing.T) {
-	ctx := context.Background()
-	endpoint := "http://127.0.0.1:8765" + submitPath
-	dir := filepath.Join(t.TempDir(), "state")
-	if err := privateDir(dir, true); err != nil {
-		t.Fatal(err)
-	}
-	legacy, err := openDB(dir, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = legacy.Close() })
-	if _, err := legacy.ExecContext(ctx, schemaV1); err != nil {
-		t.Fatal(err)
-	}
-	destination, err := contract.Digest([]string{"ato-webhook-destination-v1", endpoint, fixtureBearer})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := legacy.ExecContext(ctx, "INSERT INTO destination VALUES (1, ?)", destination); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := legacy.ExecContext(ctx, `
-INSERT INTO jobs (key,fingerprint,provider,tenant,app,message_id,chat_id,sender_id,request,state,next_at,admitted_at,updated_at,task_id)
-VALUES ('legacy-key','legacy-fingerprint','feishu','tenant_example','cli_example','om_legacy','oc_example','ou_sender',
-        CAST('{"repo":"demo"}' AS BLOB),'submitted',0,0,0,?)`, fixtureTaskID); err != nil {
-		t.Fatal(err)
-	}
-	if err := legacy.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if rows := statusFixture(t, dir); len(rows) != 1 || rows[0].TaskID != fixtureTaskID {
-		t.Fatalf("v1 status: %+v", rows)
-	}
-	db := openFixtureStore(t, dir, endpoint)
-	scope := control{message: message{provider: "feishu", tenant: "tenant_example", app: "cli_example", chat: "oc_example"}, repo: "demo"}
-	matches, err := db.bindings(ctx, scope, "om_legacy", false)
-	if err != nil || len(matches) != 1 || !matches[0].accepted() || matches[0].replyState != "" {
-		t.Fatalf("legacy binding: %+v, %v", matches, err)
-	}
-	cfg := conversationSettings(t)
-	sendConversation(t, newIngress(db, cfg), "om_new", "oc_example", "", "", "/ato run new")
-	w := worker{db, func(context.Context, job) outcome { return outcome{state: submitted, taskID: otherTaskID} }, time.Now}
-	if !stepFixture(t, w.step) {
-		t.Fatal("new task unsettled")
-	}
-	reply, err := db.dueReply(ctx)
-	if err != nil || reply.id != "om_new" {
-		t.Fatalf("only the new task should get a reply: %+v, %v", reply, err)
-	}
-	if err := db.reserveReply(ctx, reply); err != nil {
-		t.Fatal(err)
-	}
-	// The process died without observing the outcome of the reserved Feishu send.
-	if err := db.close(); err != nil {
-		t.Fatal(err)
-	}
-	db = openFixtureStore(t, dir, endpoint)
-	if next, err := db.dueReply(ctx); err != nil || next.key != "" {
-		t.Fatalf("interrupted or historical reply could resend: %+v, %v", next, err)
-	}
-	matches, err = db.bindings(ctx, scope, otherTaskID, true)
-	if err != nil || len(matches) != 1 || matches[0].replyState != uncertain || !matches[0].accepted() {
-		t.Fatalf("explicit fallback lost after unknown delivery: %+v, %v", matches, err)
-	}
-	for _, changed := range []control{
-		{message: message{provider: "other", tenant: scope.tenant, app: scope.app, chat: scope.chat}, repo: scope.repo},
-		{message: message{provider: scope.provider, tenant: "foreign", app: scope.app, chat: scope.chat}, repo: scope.repo},
-		{message: message{provider: scope.provider, tenant: scope.tenant, app: "cli_other", chat: scope.chat}, repo: scope.repo},
-		{message: scope.message, repo: "other"},
-	} {
-		if matches, err := db.bindings(ctx, changed, otherTaskID, true); err != nil || len(matches) != 0 {
-			t.Fatalf("scope leaked: %+v, %v", matches, err)
-		}
 	}
 }
 
@@ -320,8 +226,8 @@ func TestDirectSenderCanUseUnlistedPrivateChat(t *testing.T) {
 	send := func(id, chat, sender, chatType string) {
 		t.Helper()
 		event := strings.NewReplacer("om_example", id, "oc_example", chat, "ou_sender", sender,
-			`"chat_type": "group"`, `"chat_type": "`+chatType+`"`).Replace(fixtureEvent(t, id, "/ato run summarize"))
-		if got := sendFixture(h, encryptFixture(t, event), true); got.Code != 200 {
+			`"chat_type": "group"`, `"chat_type": "`+chatType+`"`).Replace(webhooktest.Event(t, id, "/ato run summarize"))
+		if got := webhooktest.Send(h, webhooktest.Encrypt(t, event), true); got.Code != 200 {
 			t.Fatalf("callback %s returned %d", id, got.Code)
 		}
 	}
@@ -333,9 +239,9 @@ func TestDirectSenderCanUseUnlistedPrivateChat(t *testing.T) {
 		t.Fatalf("wanted one allowed direct submission, got %d", len(rows))
 	}
 	w := worker{db, func(context.Context, job) outcome {
-		return outcome{state: submitted, taskID: fixtureTaskID}
+		return outcome{state: submitted, taskID: webhooktest.TaskID}
 	}, time.Now}
-	if !stepFixture(t, w.step) {
+	if !webhooktest.Step(t, w.step) {
 		t.Fatal("missing direct submission")
 	}
 	reply, err := db.dueReply(t.Context())
@@ -364,8 +270,8 @@ func TestPrivateProjectChoiceKeepsOriginalRequest(t *testing.T) {
 	h := newIngress(db, cfg)
 	send := func(id, parent, text string) {
 		t.Helper()
-		event := strings.NewReplacer("om_example", id, "oc_example", "oc_private", `"chat_type": "group"`, `"chat_type": "p2p"`, `"message_type":`, fmt.Sprintf(`"parent_id":%q,"message_type":`, parent)).Replace(fixtureEvent(t, id, text))
-		if got := sendFixture(h, encryptFixture(t, event), true); got.Code != 200 {
+		event := strings.NewReplacer("om_example", id, "oc_example", "oc_private", `"chat_type": "group"`, `"chat_type": "p2p"`, `"message_type":`, fmt.Sprintf(`"parent_id":%q,"message_type":`, parent)).Replace(webhooktest.Event(t, id, text))
+		if got := webhooktest.Send(h, webhooktest.Encrypt(t, event), true); got.Code != 200 {
 			t.Fatalf("callback: %d", got.Code)
 		}
 	}
@@ -425,8 +331,8 @@ func TestUnlistedGroupChatPlainTextOptIn(t *testing.T) {
 	send := func(id, parent, sender, text string) {
 		t.Helper()
 		event := strings.NewReplacer("om_example", id, "oc_example", "oc_unlisted", "ou_sender", sender,
-			`"message_type":`, fmt.Sprintf(`"parent_id":%q,"message_type":`, parent)).Replace(fixtureEvent(t, id, text))
-		if got := sendFixture(h, encryptFixture(t, event), true); got.Code != 200 {
+			`"message_type":`, fmt.Sprintf(`"parent_id":%q,"message_type":`, parent)).Replace(webhooktest.Event(t, id, text))
+		if got := webhooktest.Send(h, webhooktest.Encrypt(t, event), true); got.Code != 200 {
 			t.Fatalf("callback %s: %d", id, got.Code)
 		}
 	}
@@ -466,24 +372,24 @@ func TestStandaloneStatusFreezesSendersLatestReceipt(t *testing.T) {
 	h := newIngress(db, cfg)
 	send := func(id, sender, text string) {
 		t.Helper()
-		e := strings.NewReplacer("om_example", id, "ou_sender", sender).Replace(fixtureEvent(t, id, text))
-		if got := sendFixture(h, encryptFixture(t, e), true); got.Code != 200 {
+		e := strings.NewReplacer("om_example", id, "ou_sender", sender).Replace(webhooktest.Event(t, id, text))
+		if got := webhooktest.Send(h, webhooktest.Encrypt(t, e), true); got.Code != 200 {
 			t.Fatalf("%s: %d", id, got.Code)
 		}
 	}
 	send("om_one", "ou_one", "/ato run demo first")
-	w := worker{db, func(context.Context, job) outcome { return outcome{state: submitted, taskID: fixtureTaskID} }, time.Now}
-	if !stepFixture(t, w.step) {
+	w := worker{db, func(context.Context, job) outcome { return outcome{state: submitted, taskID: webhooktest.TaskID} }, time.Now}
+	if !webhooktest.Step(t, w.step) {
 		t.Fatal("missing submission")
 	}
 	send("om_two", "ou_two", "/ato run demo second")
 	w.submit = func(context.Context, job) outcome { return outcome{state: submitted, taskID: otherTaskID} }
-	if !stepFixture(t, w.step) {
+	if !webhooktest.Step(t, w.step) {
 		t.Fatal("missing second submission")
 	}
 	send("om_query", "ou_one", "状态")
 	c, err := db.dueControl(t.Context(), time.Now())
-	if err != nil || c.id != "om_query" || c.target != fixtureTaskID || c.repo != "demo" || c.kind != statusCommand {
+	if err != nil || c.id != "om_query" || c.target != webhooktest.TaskID || c.repo != "demo" || c.kind != statusCommand {
 		t.Fatalf("incorrect status binding: %+v, %v", c, err)
 	}
 }

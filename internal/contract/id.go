@@ -2,7 +2,6 @@ package contract
 
 import (
 	"crypto/rand"
-	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"regexp"
@@ -64,6 +63,11 @@ func ValidProduct(id ports.ProductID) bool {
 	return ok && shaRE.MatchString(s)
 }
 
+func ValidReceipt(id string) bool {
+	s, ok := strings.CutPrefix(id, "receipt-")
+	return ok && shaRE.MatchString(s)
+}
+
 func NewID(kind string) (string, error) {
 	if !slices.Contains(idKinds, kind) {
 		return "", Error(ports.ErrInvalidID, nil)
@@ -77,19 +81,6 @@ func NewID(kind string) (string, error) {
 	return kind + "-" + hex.EncodeToString(b[:]), nil
 }
 
-func NewParentID() (ports.TaskID, error) {
-	// The parent namespace uses UUIDv5 of a random UUIDv4 namespace.
-	id, err := NewID("task")
-	if err != nil {
-		return "", err
-	}
-	namespace, err := hex.DecodeString(id[len("task-"):])
-	if err != nil {
-		return "", Error(ports.ErrInternal, nil)
-	}
-	return ports.TaskID(parentID(namespace)), nil
-}
-
 func SHA256(data []byte) ports.SHA256 {
 	hash := sha256.Sum256(data)
 	return ports.SHA256(hex.EncodeToString(hash[:]))
@@ -101,11 +92,4 @@ func Digest(value any) (ports.SHA256, error) {
 		return "", err
 	}
 	return SHA256(doc), nil
-}
-
-func parentID(namespace []byte) string {
-	sum := sha1.Sum(append(namespace, "ato/parent"...))
-	sum[6] = (sum[6] & 0x0f) | 0x50
-	sum[8] = (sum[8] & 0x3f) | 0x80
-	return "task-" + hex.EncodeToString(sum[:16])
 }

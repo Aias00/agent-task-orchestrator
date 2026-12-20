@@ -50,6 +50,10 @@ func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operat
 	validateArgs := validate.Arguments
 	if caller == auth.LocalCaller() {
 		validateArgs = validate.LocalCLIArguments
+	} else if caller.Origin == ports.OriginMCP {
+		validateArgs = func(op ports.Operation, args map[string]any) (map[string]any, error) {
+			return validate.MCPArguments(op, args, caller.Authority == ports.ClusterAuthority)
+		}
 	} else if caller.Authority == ports.ClusterAuthority {
 		validateArgs = validate.ClusterArguments
 	}
@@ -61,10 +65,8 @@ func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operat
 	if boardRequest(ctx) && op == ports.OpInbox {
 		authorityOp = ports.OpAnswer
 	}
-	if caller.Origin != ports.OriginCLI {
-		if p, ok := auth.PrincipalFromContext(ctx); ok && (!p.HasScope(op) || !p.HasScope(authorityOp)) {
-			return envelope.Fail(ports.ErrForbidden, "", nil)
-		}
+	if !allowsPrincipal(ctx, caller, false, op, authorityOp) {
+		return envelope.Fail(ports.ErrForbidden, "", nil)
 	}
 	if g.Backend.Authorizer != nil {
 		req := ports.AuthorityRequest{Caller: caller, Operation: authorityOp}
@@ -127,6 +129,25 @@ func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operat
 	return marshalData(data)
 }
 
+func allowsPrincipal(ctx context.Context, caller ports.Caller, required bool, ops ...ports.Operation) bool {
+	if caller == auth.LocalCaller() || !required && caller.Origin == ports.OriginCLI {
+		return true
+	}
+	p, ok := auth.PrincipalFromContext(ctx)
+	if !ok {
+		return !required
+	}
+	if required && (p.Name != caller.Principal || p.Authority != caller.Authority) {
+		return false
+	}
+	for _, op := range ops {
+		if !p.HasScope(op) {
+			return false
+		}
+	}
+	return true
+}
+
 // FinishResponse closes the ingress attempt and applies the final public policy.
 func (g *Gateway) FinishResponse(ctx context.Context, attempt *ports.IngressAttempt, op ports.Operation, result envelope.Result) envelope.Result {
 	result = ingress.Finish(ctx, g.Backend.Ingress, attempt, result)
@@ -146,9 +167,22 @@ func marshalData(data any) envelope.Result {
 	}
 }
 
+func requiresTaskQueries(op ports.Operation) bool {
+	switch op {
+	case ports.OpRuntimeStatus, ports.OpRepositories, ports.OpList, ports.OpStatus, ports.OpDiff, ports.OpTrace,
+		ports.OpReviews, ports.OpEvidence, ports.OpInputList, ports.OpReceipts, ports.OpInbox, ports.OpNodes,
+		ports.OpBinding, ports.OpArtifact, ports.OpArtifactRead, ports.OpDecisionReceipt:
+		return true
+	}
+	return false
+}
+
 func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Operation, meta catalog.OperationMeta, args map[string]any) (any, error) {
 	if catalog.IsResourceOperation(op) {
 		return g.projectResources(ctx, caller, op, args)
+	}
+	if g.Backend.Queries == nil && requiresTaskQueries(op) {
+		return nil, missing("TaskQueries")
 	}
 	switch op {
 	case ports.OpExecutionBoard:
@@ -158,9 +192,6 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		}
 		return g.Backend.ExecutionBoard.Page(ctx, caller, q)
 	case ports.OpRuntimeStatus:
-		if g.Backend.Queries == nil {
-			return nil, missing("TaskQueries")
-		}
 		return g.Backend.Queries.RuntimeStatus(ctx, caller)
 	case ports.OpRuntimeDrain:
 		if g.Backend.Commands == nil {
@@ -199,9 +230,6 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		q := ports.RepositoryProvision{Node: ports.NodeID(args["node"].(string)), Remote: args["remote"].(string), Key: ports.RequestKey(args["request_id"].(string))}
 		return provisioner.ProvisionRepository(ctx, caller, q)
 	case ports.OpRepositories:
-		if g.Backend.Queries == nil {
-			return nil, missing("TaskQueries")
-		}
 		repos, err := g.Backend.Queries.Repositories(ctx, caller)
 		if err != nil {
 			return nil, err
@@ -254,10 +282,11 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		}
 		return g.PresentSubmission(ctx, receipt), err
 	case ports.OpList:
-		if g.Backend.Queries == nil {
-			return nil, missing("TaskQueries")
-		}
 		req := ports.ListRequest{}
+		if v, ok := args["node"].(string); ok {
+			node := ports.NodeID(v)
+			req.Node = &node
+		}
 		if v, ok := args["history_view"].(string); ok {
 			req.HistoryView = ports.TaskHistoryView(v)
 		}
@@ -338,9 +367,6 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 	case ports.OpActionItems:
 		return g.queryActionItems(ctx, caller, args)
 	case ports.OpNodes:
-		if g.Backend.Queries == nil {
-			return nil, missing("TaskQueries")
-		}
 		nodes, err := g.Backend.Queries.Nodes(ctx, caller)
 		if err != nil {
 			return nil, err
@@ -350,23 +376,14 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		}
 		return g.presentNodes(nodes), nil
 	case ports.OpBinding:
-		if g.Backend.Queries == nil {
-			return nil, missing("TaskQueries")
-		}
 		b, err := g.Backend.Queries.Binding(ctx, caller, ports.TaskID(args["task_id"].(string)))
 		if err != nil {
 			return nil, err
 		}
 		return g.presentBinding(b), nil
 	case ports.OpArtifact:
-		if g.Backend.Queries == nil {
-			return nil, missing("TaskQueries")
-		}
 		return g.Backend.Queries.Artifact(ctx, caller, ports.TaskID(args["task_id"].(string)))
 	case ports.OpArtifactRead:
-		if g.Backend.Queries == nil {
-			return nil, missing("TaskQueries")
-		}
 		aid, _ := args["artifact_id"].(string)
 		return g.Backend.Queries.ArtifactRead(ctx, caller, ports.ArtifactReadRequest{
 			TaskID:     ports.TaskID(args["task_id"].(string)),
@@ -390,9 +407,6 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 			}
 			if v, ok := args["foreground"].(bool); ok {
 				req.Foreground = v
-			}
-			if v, ok := args["timeout_seconds"].(int64); ok {
-				req.LegacyTimeoutSeconds = &v
 			}
 			return c.Resume(ctx, caller, req)
 		})
@@ -421,14 +435,12 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 				req.Materials = refs
 			}
 			if raw, ok := args["source_ref"]; ok {
-				doc, err := contract.Encode(raw)
+				fields, _ := raw.(map[string]any)
+				ref, err := contract.ParseSourceReference(fields)
 				if err != nil {
 					return nil, err
 				}
-				req.SourceRef, err = contract.ValidateSourceReference(doc)
-				if err != nil {
-					return nil, err
-				}
+				req.SourceRef = ref
 			}
 			return c.InputAdd(ctx, caller, req)
 		})
@@ -444,9 +456,6 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 			})
 		})
 	case ports.OpDecisionReceipt:
-		if g.Backend.Queries == nil {
-			return nil, missing("TaskQueries")
-		}
 		receipt, err := g.Backend.Queries.DecisionReceipt(ctx, caller, ports.DecisionRequest{Target: targetFromArgs(args), OccurrenceID: args["occurrence_id"].(string)})
 		if err == nil && boardRequest(ctx) && receipt.Occurrence.Kind != ports.CommandAnswer {
 			return nil, contract.Error(ports.ErrNotFound, nil)
@@ -586,9 +595,6 @@ func targetFromArgs(args map[string]any) ports.TaskTarget {
 }
 
 func (g *Gateway) queryStatus(ctx context.Context, caller ports.Caller, args map[string]any) (any, error) {
-	if g.Backend.Queries == nil {
-		return nil, missing("TaskQueries")
-	}
 	req := ports.StatusRequest{Target: targetFromArgs(args)}
 	if caller.Origin == ports.OriginMCP {
 		req.Activity = &ports.ActivityQuery{}
@@ -644,9 +650,6 @@ func (g *Gateway) queryStatus(ctx context.Context, caller ports.Caller, args map
 }
 
 func (g *Gateway) queryDiff(ctx context.Context, caller ports.Caller, args map[string]any) (any, error) {
-	if g.Backend.Queries == nil {
-		return nil, missing("TaskQueries")
-	}
 	req := ports.DiffRequest{Target: targetFromArgs(args), Attempt: attemptSelector(args)}
 	if v, ok := args["stat"].(bool); ok {
 		req.Stat = v
@@ -658,10 +661,19 @@ func (g *Gateway) queryDiff(ctx context.Context, caller ports.Caller, args map[s
 	return g.presentDiff(view, req.Target.TaskID), nil
 }
 
-func (g *Gateway) queryTrace(ctx context.Context, caller ports.Caller, args map[string]any) (any, error) {
-	if g.Backend.Queries == nil {
-		return nil, missing("TaskQueries")
+func pageFromArgs(args map[string]any) ports.InputPage {
+	var page ports.InputPage
+	if v, ok := args["cursor"].(int64); ok {
+		page.Cursor = &v
 	}
+	if v, ok := args["limit"].(int64); ok {
+		n := int(v)
+		page.Limit = &n
+	}
+	return page
+}
+
+func (g *Gateway) queryTrace(ctx context.Context, caller ports.Caller, args map[string]any) (any, error) {
 	req := ports.TraceRequest{Target: targetFromArgs(args), Timeline: validate.TimelineQuery(args)}
 	if v, ok := args["cursor"].(int64); ok {
 		c := ports.EventID(v)
@@ -679,9 +691,6 @@ func (g *Gateway) queryTrace(ctx context.Context, caller ports.Caller, args map[
 }
 
 func (g *Gateway) queryReviews(ctx context.Context, caller ports.Caller, args map[string]any) (any, error) {
-	if g.Backend.Queries == nil {
-		return nil, missing("TaskQueries")
-	}
 	req := ports.ReviewsRequest{Target: targetFromArgs(args)}
 	if v, ok := args["group_id"].(int64); ok {
 		req.GroupID = &v
@@ -696,13 +705,7 @@ func (g *Gateway) queryReviews(ctx context.Context, caller ports.Caller, args ma
 		s := ports.ReviewSection(v)
 		req.Section = &s
 	}
-	if v, ok := args["cursor"].(int64); ok {
-		req.Page.Cursor = &v
-	}
-	if v, ok := args["limit"].(int64); ok {
-		n := int(v)
-		req.Page.Limit = &n
-	}
+	req.Page = pageFromArgs(args)
 	page, err := g.Backend.Queries.Reviews(ctx, caller, req)
 	if err != nil {
 		return nil, err
@@ -718,9 +721,6 @@ func attemptSelector(args map[string]any) *ports.AttemptSelector {
 }
 
 func (g *Gateway) queryEvidence(ctx context.Context, caller ports.Caller, args map[string]any) (any, error) {
-	if g.Backend.Queries == nil {
-		return nil, missing("TaskQueries")
-	}
 	req := ports.EvidenceRequest{Target: targetFromArgs(args), Attempt: attemptSelector(args)}
 	if req.Attempt == nil {
 		req.Timeline = validate.TimelineQuery(args)
@@ -741,13 +741,8 @@ func (g *Gateway) queryEvidence(ctx context.Context, caller ports.Caller, args m
 			req.Timeline = nil
 		}
 	}
-	if v, ok := args["cursor"].(int64); ok {
-		req.Cursor = &v
-	}
-	if v, ok := args["limit"].(int64); ok {
-		n := int(v)
-		req.Limit = &n
-	}
+	page := pageFromArgs(args)
+	req.Cursor, req.Limit = page.Cursor, page.Limit
 	if v, ok := args["stat"].(bool); ok {
 		req.Stat = v
 	}
@@ -771,8 +766,8 @@ func (g *Gateway) queryEvidence(ctx context.Context, caller ports.Caller, args m
 	if err != nil {
 		return nil, err
 	}
-	if boardRequest(ctx) && view.Section == ports.EvidenceDelivery && g.projector() != nil {
-		doc := g.projector().Evidence(view)
+	if boardRequest(ctx) && view.Section == ports.EvidenceDelivery && g.Backend.Projector != nil {
+		doc := g.Backend.Projector.Evidence(view)
 		if reader, ok := g.Backend.Ingress.(interface {
 			LatestCleanup(context.Context, ports.TaskID, ports.Caller) (*ports.IngressAttempt, error)
 		}); ok && view.Target.ID == req.Target.TaskID && view.Target.Kind == ports.StandaloneTask {
@@ -786,7 +781,7 @@ func (g *Gateway) queryEvidence(ctx context.Context, caller ports.Caller, args m
 		}
 		return doc, nil
 	}
-	if boardRequest(ctx) && view.Section == ports.EvidenceRunUsage && g.projector() != nil {
+	if boardRequest(ctx) && view.Section == ports.EvidenceRunUsage && g.Backend.Projector != nil {
 		var page ports.RunUsagePage
 		if err := json.Unmarshal(view.Document, &page); err != nil {
 			return nil, contract.Error(ports.ErrInvalidEvidence, nil)
@@ -797,7 +792,7 @@ func (g *Gateway) queryEvidence(ctx context.Context, caller ports.Caller, args m
 				estimates[run.Run] = estimate
 			}
 		}
-		doc := g.projector().Evidence(view)
+		doc := g.Backend.Projector.Evidence(view)
 		doc["price_estimates"] = estimates
 		return doc, nil
 	}
@@ -805,17 +800,8 @@ func (g *Gateway) queryEvidence(ctx context.Context, caller ports.Caller, args m
 }
 
 func (g *Gateway) queryInputList(ctx context.Context, caller ports.Caller, args map[string]any) (any, error) {
-	if g.Backend.Queries == nil {
-		return nil, missing("TaskQueries")
-	}
 	req := ports.InputListRequest{Target: targetFromArgs(args)}
-	if v, ok := args["cursor"].(int64); ok {
-		req.Page.Cursor = &v
-	}
-	if v, ok := args["limit"].(int64); ok {
-		n := int(v)
-		req.Page.Limit = &n
-	}
+	req.Page = pageFromArgs(args)
 	view, err := g.Backend.Queries.InputList(ctx, caller, req)
 	if err != nil {
 		return nil, err
@@ -824,21 +810,12 @@ func (g *Gateway) queryInputList(ctx context.Context, caller ports.Caller, args 
 }
 
 func (g *Gateway) queryReceipts(ctx context.Context, caller ports.Caller, args map[string]any) (any, error) {
-	if g.Backend.Queries == nil {
-		return nil, missing("TaskQueries")
-	}
 	req := ports.ReceiptsRequest{
 		ParentID: ports.TaskID(args["task_id"].(string)),
 		Consumer: args["consumer"].(string),
 	}
 	req.ReceiptID, _ = args["receipt_id"].(string)
-	if v, ok := args["cursor"].(int64); ok {
-		req.Page.Cursor = &v
-	}
-	if v, ok := args["limit"].(int64); ok {
-		n := int(v)
-		req.Page.Limit = &n
-	}
+	req.Page = pageFromArgs(args)
 	view, err := g.Backend.Queries.Receipts(ctx, caller, req)
 	if err != nil {
 		return nil, err
@@ -847,9 +824,6 @@ func (g *Gateway) queryReceipts(ctx context.Context, caller ports.Caller, args m
 }
 
 func (g *Gateway) queryInbox(ctx context.Context, caller ports.Caller, args map[string]any) (any, error) {
-	if g.Backend.Queries == nil {
-		return nil, missing("TaskQueries")
-	}
 	req := ports.InboxRequest{CurrentOnly: boardRequest(ctx)}
 	if id, ok := args["task_id"].(string); ok {
 		req.Target = &ports.TaskTarget{TaskID: ports.TaskID(id)}
@@ -858,13 +832,7 @@ func (g *Gateway) queryInbox(ctx context.Context, caller ports.Caller, args map[
 			req.Target.ChildTaskID = &c
 		}
 	}
-	if v, ok := args["cursor"].(int64); ok {
-		req.Page.Cursor = &v
-	}
-	if v, ok := args["limit"].(int64); ok {
-		n := int(v)
-		req.Page.Limit = &n
-	}
+	req.Page = pageFromArgs(args)
 	page, err := g.Backend.Queries.Inbox(ctx, caller, req)
 	if err != nil {
 		return nil, err

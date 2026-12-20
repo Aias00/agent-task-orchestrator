@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation/execution"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
@@ -116,7 +116,7 @@ func TestExecutionBoardInsightsClusterPaginationAndAuthorization(t *testing.T) {
 		boardInsightsTotal(page.Insights.Matching) != 4 || boardInsightsTotal(page.Insights.Standalone) != 3 {
 		t.Fatalf("wrong authorized insights: %+v", page.Insights)
 	}
-	card := presentation.ProjectExecutionBoard(page).Groups[0].Root
+	card := execution.ProjectExecutionBoard(page).Groups[0].Root
 	if card.DisplayPhase != ports.PhaseNeedsInput || !card.AssignedToMe || len(card.Questions) != 1 || card.Questions[0].OccurrenceID == "" {
 		t.Fatalf("wrong live question projection: %+v", card)
 	}
@@ -148,7 +148,7 @@ func TestExecutionBoardInsightsClusterPaginationAndAuthorization(t *testing.T) {
 	delete(grants.Principals[c.Principal].Scopes, ports.ScopeHuman)
 	revoked, err := reader.ReadExecutionBoard(ctx, c, ports.ExecutionBoardQuery{})
 	if err != nil || revoked.AssignedCount != 0 || len(revoked.Groups) != 4 ||
-		presentation.ProjectExecutionBoard(revoked).Groups[0].Root.AssignedToMe {
+		execution.ProjectExecutionBoard(revoked).Groups[0].Root.AssignedToMe {
 		t.Fatalf("human permission leaked after revocation: %+v, %v", revoked, err)
 	}
 	if len(revoked.Insights.Inbox) != 0 {
@@ -210,41 +210,32 @@ func TestExecutionBoardOrderingClusterRootAndMemberPages(t *testing.T) {
 		}
 		return out
 	}
-	for _, tc := range []struct {
-		sort    ports.ExecutionBoardSort
-		roots   []ports.TaskID
-		members []ports.TaskID
-	}{
-		{ports.BoardCreatedNewest, []ports.TaskID{p.Task.ID, ones.Task.ID, two.Task.ID, legacy.Task.ID}, []ports.TaskID{first, second, unknown}},
-		{ports.BoardCreatedOldest, []ports.TaskID{ones.Task.ID, two.Task.ID, p.Task.ID, legacy.Task.ID}, []ports.TaskID{second, first, unknown}},
-		{ports.BoardUpdatedNewest, []ports.TaskID{ones.Task.ID, p.Task.ID, two.Task.ID, legacy.Task.ID}, []ports.TaskID{second, first, unknown}},
-		{ports.BoardUpdatedOldest, []ports.TaskID{two.Task.ID, p.Task.ID, ones.Task.ID, legacy.Task.ID}, []ports.TaskID{first, second, unknown}},
-	} {
-		t.Run(string(tc.sort), func(t *testing.T) {
-			query := ports.ExecutionBoardQuery{Sort: tc.sort, Limit: 1}
-			for i, id := range tc.roots {
-				page := read(query)
-				if len(page.Groups) != 1 || page.Groups[0].Root.TaskID != id || (page.NextCursor != nil) != (i < len(tc.roots)-1) {
-					t.Fatalf("root page %d wanted %s: %+v", i, id, page)
-				}
-				if page.NextCursor != nil {
-					query.Cursor = *page.NextCursor
-				}
-			}
-			query = ports.ExecutionBoardQuery{Sort: tc.sort, Limit: 1, MemberLimit: 1, ProjectID: &project}
-			for i, id := range tc.members {
-				group := read(query).Groups[0]
-				if group.Root.TaskID != p.Task.ID || len(group.Members) != 1 || group.Members[0].TaskID != id ||
-					(group.NextMemberCursor != nil) != (i < len(tc.members)-1) || group.FinalAcceptance == nil ||
-					!record.Equal(group.FinalAcceptance.UpdatedAt, p.TaskTimes[p.Final.Task.ID].UpdatedAt) {
-					t.Fatalf("member page %d wanted %s: %+v", i, id, group)
-				}
-				if group.NextMemberCursor != nil {
-					query.MemberCursor, query.RootTaskID = *group.NextMemberCursor, &p.Task.ID
-				}
-			}
-		})
+	const sort = ports.BoardUpdatedNewest
+	wantRoots := []ports.TaskID{ones.Task.ID, p.Task.ID, two.Task.ID, legacy.Task.ID}
+	wantMembers := []ports.TaskID{second, first, unknown}
+	query := ports.ExecutionBoardQuery{Sort: sort, Limit: 1}
+	for i, id := range wantRoots {
+		page := read(query)
+		if len(page.Groups) != 1 || page.Groups[0].Root.TaskID != id || (page.NextCursor != nil) != (i < len(wantRoots)-1) {
+			t.Fatalf("root page %d wanted %s: %+v", i, id, page)
+		}
+		if page.NextCursor != nil {
+			query.Cursor = *page.NextCursor
+		}
 	}
+	query = ports.ExecutionBoardQuery{Sort: sort, Limit: 1, MemberLimit: 1, ProjectID: &project}
+	for i, id := range wantMembers {
+		group := read(query).Groups[0]
+		if group.Root.TaskID != p.Task.ID || len(group.Members) != 1 || group.Members[0].TaskID != id ||
+			(group.NextMemberCursor != nil) != (i < len(wantMembers)-1) || group.FinalAcceptance == nil ||
+			!record.Equal(group.FinalAcceptance.UpdatedAt, p.TaskTimes[p.Final.Task.ID].UpdatedAt) {
+			t.Fatalf("member page %d wanted %s: %+v", i, id, group)
+		}
+		if group.NextMemberCursor != nil {
+			query.MemberCursor, query.RootTaskID = *group.NextMemberCursor, &p.Task.ID
+		}
+	}
+
 	q := ports.ExecutionBoardQuery{Sort: ports.BoardUpdatedNewest, MemberLimit: 1, ProjectID: &project}
 	q.MemberCursor, q.RootTaskID = *read(q).Groups[0].NextMemberCursor, &p.Task.ID
 	changed := q
@@ -393,9 +384,9 @@ func TestBoardHostCheckRequiresReadyBoundNode(t *testing.T) {
 			}}
 			f := ports.ExecutionPhaseFacts{Kind: ports.StandaloneTask, RawStatus: "blocked",
 				ExecutionProductBinding: ports.ExecutionProductBinding{ExecutionBinding: binding}}
-			want := presentation.ProjectExecutionPhase("", f)
+			want := execution.ProjectExecutionPhase("", f)
 			v.observe(&f, node, f.TaskID, true, nil, "")
-			got := presentation.ProjectExecutionPhase("", f)
+			got := execution.ProjectExecutionPhase("", f)
 			if tc.gap == "" {
 				if got.HostCheck == nil || got.DisplayPhase != ports.PhaseVerifying ||
 					got.Responsible != ports.ResponsibleExecutionHost || got.NextStep != sample.HostCheck.Next {
@@ -484,7 +475,7 @@ func boardLocalCard(t *testing.T, board sqlite.ExecutionBoard) ports.ExecutionCa
 	if len(local.Groups) != 1 {
 		t.Fatalf("expected one local task, got %d", len(local.Groups))
 	}
-	return presentation.ProjectExecutionBoard(local).Groups[0].Root
+	return execution.ProjectExecutionBoard(local).Groups[0].Root
 }
 
 func boardLedgerSample(t *testing.T, ledger *sqlite.Local, node ports.NodeBinding, observed time.Time) ports.ClusterBoardObservation {
@@ -528,7 +519,7 @@ func TestBoardPersistedHostFinalizationMatchesLocalCard(t *testing.T) {
 	boardMust(t, err)
 	sample := boardLedgerSample(t, ledger, node, now)
 	v := boardSampleView(row, sample)
-	cluster := presentation.ProjectExecutionPhase("", v.standalone(row).Root)
+	cluster := execution.ProjectExecutionPhase("", v.standalone(row).Root)
 	for _, card := range []ports.ExecutionCard{local, cluster} {
 		if card.RawStatus != "blocked" || card.RawReason != ports.ErrHostFinalizationPending ||
 			card.DisplayPhase != ports.PhaseVerifying || card.Responsible != ports.ResponsibleExecutionHost || card.ActiveWorker != nil {
@@ -536,7 +527,7 @@ func TestBoardPersistedHostFinalizationMatchesLocalCard(t *testing.T) {
 		}
 	}
 	v.authority.Now = now.Add(task.ActionObservationTTL + time.Second)
-	if card := presentation.ProjectExecutionPhase("", v.standalone(row).Root); card.DisplayPhase != ports.PhaseBlocked {
+	if card := execution.ProjectExecutionPhase("", v.standalone(row).Root); card.DisplayPhase != ports.PhaseBlocked {
 		t.Errorf("stale handoff: %+v", card)
 	}
 }
@@ -597,7 +588,7 @@ func TestBoardWorkerExitExpiryMatchesLocalCard(t *testing.T) {
 			compare := func(local ports.ExecutionCard, at, clusterAt *time.Time) {
 				t.Helper()
 				f := v.standalone(row).Root
-				cluster := presentation.ProjectExecutionPhase("", f)
+				cluster := execution.ProjectExecutionPhase("", f)
 				if at == nil && f.Run != nil || at != nil && (f.Run == nil || f.Run.Active || f.Run.Stage != "implement") ||
 					!record.Equal(cluster.ActiveWorkerAt, clusterAt) || !record.Equal(local.ActiveWorkerAt, at) ||
 					cluster.Activity != local.Activity || !record.Equal(cluster.ActiveWorker, local.ActiveWorker) ||

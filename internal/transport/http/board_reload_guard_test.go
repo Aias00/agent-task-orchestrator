@@ -23,56 +23,12 @@ func (q boardReloadQueries) Trace(ctx context.Context, _ ports.Caller, _ ports.T
 	return ports.TraceView{}, nil
 }
 
-func (q boardReloadQueries) Diff(ctx context.Context, _ ports.Caller, _ ports.DiffRequest) (ports.DiffView, error) {
-	q.read(ctx, ports.OpDiff)
-	return ports.DiffView{}, nil
-}
-
-func (q boardReloadQueries) Reviews(ctx context.Context, _ ports.Caller, _ ports.ReviewsRequest) (ports.ReviewPage, error) {
-	q.read(ctx, ports.OpReviews)
-	return ports.ReviewPage{}, nil
-}
-
-func (q boardReloadQueries) ActionItems(ctx context.Context, _ ports.Caller, _ ports.ActionItemsRequest) (ports.ActionItemsPage, error) {
-	q.read(ctx, ports.OpActionItems)
-	return ports.ActionItemsPage{}, nil
-}
-
-func (q boardReloadQueries) TaskGoal(ctx context.Context, _ ports.Caller, id ports.TaskID) (ports.TaskGoalView, error) {
-	q.read(ctx, ports.OpTaskGoal)
-	return ports.TaskGoalView{Task: id}, nil
-}
-
 func (q boardReloadQueries) List(ctx context.Context, _ ports.Caller, req ports.ListRequest) (ports.TaskList, error) {
 	if req.HistoryView != ports.HistoryArchived {
 		return ports.TaskList{}, &ports.APIError{Code: ports.ErrUsage}
 	}
 	q.read(ctx, ports.OpList)
 	return ports.TaskList{}, nil
-}
-
-func (q boardReloadQueries) TaskBrief(ctx context.Context, _ ports.Caller, req ports.TaskBriefRequest) (ports.TaskBrief, error) {
-	if !req.Expand {
-		return ports.TaskBrief{}, &ports.APIError{Code: ports.ErrUsage}
-	}
-	q.read(ctx, ports.OpTaskBrief)
-	return ports.TaskBrief{}, nil
-}
-
-func (q boardReloadQueries) TaskChanges(ctx context.Context, _ ports.Caller, req ports.TaskChangesRequest) (ports.TaskChanges, error) {
-	if req.Since != "0" || req.Limit != 20 {
-		return ports.TaskChanges{}, &ports.APIError{Code: ports.ErrUsage}
-	}
-	q.read(ctx, ports.OpTaskChanges)
-	return ports.TaskChanges{}, nil
-}
-
-func (q boardReloadQueries) TaskEvent(ctx context.Context, _ ports.Caller, req ports.TaskEventRequest) (ports.LifecycleEntry, error) {
-	if req.Event != "dag:"+string(req.Task)+":1" {
-		return ports.LifecycleEntry{}, &ports.APIError{Code: ports.ErrUsage}
-	}
-	q.read(ctx, ports.OpTaskEvent)
-	return ports.LifecycleEntry{}, nil
 }
 
 func TestBoardReadRejectsConfigReloadDuringQuery(t *testing.T) {
@@ -83,14 +39,7 @@ func TestBoardReadRejectsConfigReloadDuringQuery(t *testing.T) {
 		path      string
 	}{
 		{ports.OpTrace, taskPath + "trace"},
-		{ports.OpTaskGoal, taskPath + "goal"},
-		{ports.OpTaskBrief, "brief?expand=true"},
-		{ports.OpTaskChanges, taskPath + "changes?since=0&limit=20"},
-		{ports.OpTaskEvent, taskPath + "events/dag:" + taskID + ":1"},
 		{ports.OpList, "tasks?history_view=archived&limit=20"},
-		{ports.OpDiff, taskPath + "diff"},
-		{ports.OpReviews, taskPath + "reviews"},
-		{ports.OpActionItems, "action-items"},
 	} {
 		t.Run(string(tc.operation), func(t *testing.T) {
 			cfg := boardConfig(ports.LocalAuthority)

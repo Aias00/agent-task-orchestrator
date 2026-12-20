@@ -144,10 +144,3 @@ func HTTPStatus(err error) int {
 	}
 	return [...]int{0, 0, 400, 403, 409, 500}[errorDescriptions[code].exit]
 }
-
-func Result[T any](data T, err error) ports.Envelope[T] {
-	if err != nil {
-		return ports.Envelope[T]{SchemaVersion: ports.EnvelopeVersion, Error: PublicError(err)}
-	}
-	return ports.Envelope[T]{SchemaVersion: ports.EnvelopeVersion, OK: true, Data: &data}
-}

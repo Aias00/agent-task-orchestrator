@@ -22,9 +22,7 @@ import (
 func TestObserverBoardWithSQLiteGitWorktree(t *testing.T) {
 	requireGitIntegration(t)
 	f := newLocal(t)
-	must(t, os.Mkdir(f.repo.Root, 0700))
-	git := fixtureGit(t, f)
-	git(f.repo.Root, "init", "--object-format=sha1")
+	git := initGitFixture(t, f)
 	git(f.repo.Root, "commit", "--allow-empty", "-m", "fixture")
 	base := ports.GitOID(git(f.repo.Root, "rev-parse", "HEAD"))
 	doc := ports.JSONDocument(`{"worker_contract":{"acceptance":[]}}`)

@@ -12,10 +12,6 @@ func nullable(rule object) object {
 	return combine(rule, object{"type": []string{rule["type"].(string), "null"}})
 }
 
-func SubmissionSchema(cluster bool) (ports.JSONDocument, error) {
-	return Encode(submissionSchema(cluster))
-}
-
 func submissionSchema(cluster bool) object {
 	fields := specProperties()
 	if cluster {
@@ -167,9 +163,9 @@ func workerResultSchema(strict bool) (ports.JSONDocument, error) {
 	evidence := schema(object{"path": stringRule(1, blockerPathMax, pattern(blockerPathPattern)),
 		"lines": stringRule(0, 32, pattern("(?:"+linePattern+")?")), "observation": stringRule(1, blockerTextMax, "")}, evidenceFields...)
 	details := schema(object{"version": intRule(1, 1), "category": choice(blockerCategories...),
-		"missing":         arrayRule(stringRule(1, blockerTextMax, ""), 0, blockerListMax),
-		"evidence":        arrayRule(evidence, 0, blockerListMax),
-		"affected":        arrayRule(stringRule(1, blockerLabelMax, pattern(blockerLabelPattern)), 0, blockerListMax),
+		"missing":         arrayRule(stringRule(1, blockerTextMax, ""), 0, WorkerBlockerMaxItems),
+		"evidence":        arrayRule(evidence, 0, WorkerBlockerMaxItems),
+		"affected":        arrayRule(stringRule(1, blockerLabelMax, pattern(blockerLabelPattern)), 0, WorkerBlockerMaxItems),
 		"suggested_owner": stringRule(0, blockerLabelMax, pattern("(?:"+blockerLabelPattern+")?")),
 		"next_step":       stringRule(0, blockerTextMax, "")}, detailFields...)
 	return Encode(schema(object{"status": choice("completed", "blocked", "needs_input"), "summary": stringRule(1, 8192, ""),

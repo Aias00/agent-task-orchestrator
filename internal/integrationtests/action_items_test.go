@@ -3,7 +3,6 @@ package integrationtests
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -33,11 +32,6 @@ import (
 
 func TestActionItems(t *testing.T) {
 	t.Run("local_cli_rest_mcp_and_legacy_inbox", testLocalActionItems)
-	t.Run("cluster_permissions_paging_and_partition", func(t *testing.T) { testClusterActionItems(t, false) })
-}
-
-func TestPostgresActionItems(t *testing.T) {
-	testClusterActionItems(t, true)
 }
 
 func actionItemsPage(t *testing.T, r envelope.Result) ports.ActionItemsPage {
@@ -62,13 +56,7 @@ func actionItemsPage(t *testing.T, r envelope.Result) ports.ActionItemsPage {
 
 func actionItemsCLI(t *testing.T, ctx context.Context, gw *gateway.Gateway, args ...string) envelope.Result {
 	t.Helper()
-	var out, stderr bytes.Buffer
-	code := cli.Run(ctx, cli.Options{Gateway: gw, Out: &out, Err: &stderr}, args)
-	r := decode[envelope.Result](t, out.Bytes())
-	if (code == 0) != r.OK {
-		t.Fatalf("CLI exit %d: %s (%s)", code, &out, &stderr)
-	}
-	return r
+	return cliReply(t, ctx, cli.Options{Gateway: gw}, args...)
 }
 
 func actionItemsREST(t *testing.T, ctx context.Context, h http.Handler, token, query string) envelope.Result {
@@ -80,32 +68,7 @@ func actionItemsREST(t *testing.T, ctx context.Context, h http.Handler, token, q
 
 func actionItemsMCP(t *testing.T, ctx context.Context, h http.Handler, token string, args map[string]any) (envelope.Result, bool) {
 	t.Helper()
-	call := jsonText(t, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-		"params": map[string]any{"name": "ato_action_items", "arguments": args}})
-	r := request(ctx, "POST", "/mcp", call, "")
-	r.Header.Set("Authorization", "Bearer "+token)
-	r.Header.Set("Accept", "application/json, text/event-stream")
-	r.Header.Set("MCP-Protocol-Version", "2025-06-18")
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, r)
-	if w.Code != 200 {
-		t.Fatalf("MCP returned %d: %s", w.Code, w.Body)
-	}
-	response := decode[struct {
-		Error  json.RawMessage
-		Result struct {
-			StructuredContent envelope.Result
-			IsError           bool
-			Content           []struct{ Text string }
-		}
-	}](t, w.Body.Bytes())
-	if len(response.Error) != 0 {
-		t.Fatalf("MCP call failed: %s", response.Error)
-	}
-	if response.Result.IsError && len(response.Result.Content) == 1 {
-		return decode[envelope.Result](t, []byte(response.Result.Content[0].Text)), true
-	}
-	return response.Result.StructuredContent, response.Result.IsError
+	return callMCP(t, ctx, h, token, "2025-06-18", "ato_action_items", args)
 }
 
 func testLocalActionItems(t *testing.T) {
@@ -176,8 +139,7 @@ func testLocalActionItems(t *testing.T) {
 	// been accepted. Seed that historical storage shape and a different run's receipt.
 	id := ports.TaskID("task-00000000000000000000000000000003")
 	row := f.seed(t, id, runTwo, f.repo)
-	db, err := sql.Open("sqlite", f.path)
-	must(t, err)
+	db := openSQLite(t, f.path)
 	t.Cleanup(func() { must(t, db.Close()) })
 	product := "product-" + strings.Repeat("a", 64)
 	sha := strings.Repeat("b", 64)
@@ -210,7 +172,7 @@ func testLocalActionItems(t *testing.T) {
 	}
 }
 
-func testClusterActionItems(t *testing.T, postgresFixture bool) {
+func TestPostgresActionItems(t *testing.T) {
 	nodeLocal := newLocal(t)
 	nodeLocal.queries.Layout = host.LayoutFromEnv()
 	const clusterID ports.ClusterID = "fixture"
@@ -228,7 +190,7 @@ func testClusterActionItems(t *testing.T, postgresFixture bool) {
 	address := map[ports.NodeID]string{east: "https://east.invalid", west: "https://west.invalid"}
 	tokens := map[ports.NodeID]string{east: fixtureNodeToken, west: westToken}
 	repos := map[ports.NodeBinding][]ports.Repository{eastBinding: {demo(east), hidden}, westBinding: {demo(west)}}
-	fixture := newActionItemsAuthority(t, postgresFixture, clusterID, address, tokens, repos)
+	fixture := newActionItemsAuthority(t, clusterID, address, tokens, repos)
 	ctx := fixture.ctx
 
 	var eastCalls, westCalls atomic.Int32
@@ -287,7 +249,7 @@ func testClusterActionItems(t *testing.T, postgresFixture bool) {
 	}
 	cfg := auth.Config{Principals: principals, AllowedHosts: map[string]bool{"fixture.invalid": true}, MaxBodyBytes: 1 << 20}
 	gw := &gateway.Gateway{Backend: gateway.Backend{Queries: service, Health: service, Authorizer: service.Auth, Projector: presentation.New()}}
-	h := (&rest.Service{Config: cfg, Gateway: gw, Ops: catalog.NetworkOperations(ports.ClusterAuthority), MCPPath: "/mcp"}).NewHandler()
+	h := (&rest.Service{Config: cfg, Gateway: gw, Ops: catalog.ServerOperations(ports.ClusterAuthority, false), MCPPath: "/mcp"}).NewHandler()
 	requireReply(t, actionItemsCLI(t, ctx, nil, "cluster", "inbox", "--aggregate",
 		"--config", filepath.Join(t.TempDir(), "missing.json"), "--node", "west"), ports.ErrInvalidServerConfig)
 	list := func(actor ports.PrincipalID, query string) envelope.Result {
@@ -427,11 +389,9 @@ func testClusterActionItems(t *testing.T, postgresFixture bool) {
 	}
 	fixture.offline()
 	offline := dbSnapshot()
-	if fixture.config != "" {
-		cliPage := actionItemsPage(t, actionItemsCLI(t, ctx, nil, "cluster", "inbox", "--aggregate", "--config", fixture.config, "--node", "west"))
-		if cliPage.Count != 2 || cliPage.Items[0].Freshness != "last_known" || len(cliPage.MissingSources) != 3 || offline != dbSnapshot() {
-			t.Fatalf("cluster CLI offline read: %+v", cliPage)
-		}
+	cliPage := actionItemsPage(t, actionItemsCLI(t, ctx, nil, "cluster", "inbox", "--aggregate", "--config", fixture.config, "--node", "west"))
+	if cliPage.Count != 2 || cliPage.Items[0].Freshness != "last_known" || len(cliPage.MissingSources) != 3 || offline != dbSnapshot() {
+		t.Fatalf("cluster CLI offline read: %+v", cliPage)
 	}
 
 	grants["operator"] = cluster.PrincipalGrant{Scopes: read, Repositories: map[ports.NodeID]map[ports.RepoAlias]bool{east: {"demo": true}}}

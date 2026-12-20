@@ -45,7 +45,10 @@ func TestSeatbeltGeneratedExpressionProtectsSensitiveComponents(t *testing.T) {
 func TestAdditionalWritableRootRules(t *testing.T) {
 	roots := []string{"/fixture/one", "/fixture/two"}
 	rules := seatbeltRules("/fixture/work", "/fixture/runtime", ports.SandboxWorkspaceWrite, nil, false, roots...)
-	args, err := linuxPrefix("/fixture/work", "/fixture/runtime", "/fixture/home", "/fixture/gate", ports.SandboxWorkspaceWrite, "", nil, nil, "", false, false, false, roots...)
+	args, err := linuxPrefix(linuxSandboxMounts{
+		work: "/fixture/work", run: "/fixture/runtime", home: "/fixture/home", gate: "/fixture/gate",
+		mode: ports.SandboxWorkspaceWrite, writableRoots: roots,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

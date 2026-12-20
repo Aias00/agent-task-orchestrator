@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"sync"
@@ -50,6 +51,26 @@ func fixtureParentLaunch(t *testing.T) (*Parents, context.Context, ports.TaskBin
 	digest := record.Digest(manifest)
 	return p, ctx, before.Children[0].Task, ports.ParentFence{ParentID: before.Task.ID, ChildName: "child", ControlEpoch: before.Epoch,
 		Generation: 2, RunID: &oldRun, ManifestSHA: &digest}
+}
+
+func TestOpenParentWriterRejectsWritesAfterSchemaRollback(t *testing.T) {
+	p, ctx, _, fence := fixtureParentLaunch(t)
+	before, err := p.Parent(ctx, fence.ParentID)
+	must(t, err)
+	must(t, MigrateParents(ctx, p.taskDB, true))
+
+	if err := p.RequestParentStop(ctx, fence.ParentID, before.Epoch); !record.Is(err, ports.ErrUnsupportedVersion) {
+		t.Errorf("stale writer returned %v, want unsupported schema", err)
+	}
+	reader, err := OpenParents(ctx, p.taskDB, fixtureCodec{}, true)
+	must(t, err)
+	defer reader.Close()
+	after, err := reader.Parent(ctx, fence.ParentID)
+	must(t, err)
+	if reader.version != 2 || after.Stop != before.Stop || after.Epoch != before.Epoch ||
+		!after.Updated.Equal(before.Updated) || !bytes.Equal(after.Document, before.Document) {
+		t.Fatalf("parent changed after rollback: schema=%d stop=%v epoch=%d", reader.version, after.Stop, after.Epoch)
+	}
 }
 
 func TestLocalLaunchFenceRejectsStaleBindingAndMirror(t *testing.T) {

@@ -5,8 +5,10 @@ import (
 	"os"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/parentactivity"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
@@ -105,4 +107,31 @@ func (q *LocalQueries) Health(ctx context.Context, c ports.Caller) (ports.Health
 		return ports.HealthView{}, err
 	}
 	return ports.HealthView{Authority: ports.LocalAuthority, Schema: ptr(ports.LocalSchemaVersion), Database: "sqlite", Status: "ready"}, nil
+}
+
+func (q *LocalQueries) activity(ctx context.Context, row ports.TaskRecord, run *ports.RunRecord, query ports.ActivityQuery) (ports.ActivityPage, error) {
+	page := ports.ActivityPage{Events: []ports.ActivityEvent{}}
+	for _, criterion := range row.Spec.Contract.Acceptance {
+		if criterion.Kind == ports.CommandCriterion {
+			page.Summary.ChecksTotal++
+		}
+	}
+	if run == nil {
+		return page, nil
+	}
+	stage := parentactivity.ReadStage(run.Stage, run.Binding.RunID)
+	trend, passed, err := q.Store.ActivityReceipts(ctx, row.Summary.Task.ID, run.Binding.RunID, max(stage.Attempt, run.Binding.Attempt))
+	if err != nil {
+		return page, err
+	}
+	page.Summary.ReviewTrend, page.Summary.ChecksPassed = trend, passed
+	if q.Runtime != "" {
+		if err := runtime.ReadActivity(ctx, q.Runtime, *run, query.After, query.Limit, &page); err != nil {
+			return page, err
+		}
+	}
+	if q.App != nil && q.App.RejectMaterial != nil {
+		page.ProtectText(func(s string) bool { return q.App.RejectMaterial([]byte(s)) })
+	}
+	return page, nil
 }

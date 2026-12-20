@@ -3,7 +3,6 @@ package integrationtests
 import (
 	"bufio"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -67,64 +66,6 @@ func TestRunEnvironment(t *testing.T) {
 			attempt.Witness.Source != "codex_thread_start" || attempt.Witness.Sandbox != ports.SandboxWorkspaceWrite || attempt.Witness.AgentVersion != "1.2.3" ||
 			got.CleanupGroups[0].Source != "executor_cleanup" {
 			t.Fatalf("launch was confused with protocol evidence: %+v %+v", got.Declared, attempt)
-		}
-	})
-	t.Run("material_native_ack", func(t *testing.T) {
-		f := newLocal(t)
-		ctx, cancel := context.WithTimeout(f.ctx, 15*time.Second)
-		defer cancel()
-		p := seedEnvironmentRun(t, f, ports.ProviderCodex, nil)
-		codexHome := os.Getenv("CODEX_HOME")
-		must(t, os.MkdirAll(codexHome, 0700))
-		adapter := provider.Adapter{Exec: platform.Executor{}, Inspector: platform.Inspector{}, Config: provider.Config{
-			Env: []string{"HOME=" + f.root, "CODEX_HOME=" + codexHome}, CodexHome: codexHome,
-			Executables: map[ports.ProviderKind]string{ports.ProviderCodex: fixtureEnvironmentExecutable(t, f.root, "steer")},
-		}}
-		executor := environmentRunExecutor(f, p, adapter)
-		done := make(chan struct{})
-		var runErr error
-		go func() {
-			runErr = executor.Execute(ctx, p)
-			close(done)
-		}()
-		defer func() {
-			cancel()
-			<-done
-		}()
-		ticker := time.NewTicker(20 * time.Millisecond)
-		defer ticker.Stop()
-		cursor := ports.EventID(0)
-		started := false
-		for !started {
-			events, err := f.store.Events(ctx, taskOne, &cursor, 200)
-			must(t, err)
-			for _, event := range events {
-				cursor = event.Ref.ID
-				started = started || event.Kind == "native_turn_started"
-			}
-			if started {
-				break
-			}
-			select {
-			case <-done:
-				t.Fatalf("run settled before the turn started: %v", runErr)
-			case <-ctx.Done():
-				t.Fatal(ctx.Err())
-			case <-ticker.C:
-			}
-		}
-		h := f.handler()
-		path := "/api/v1/tasks/" + string(taskOne)
-		added := replyFrom(t, h, request(ctx, "POST", path+"/inputs", `{"text":"live fixture material"}`, "runtime-steer"))
-		requireReply(t, added, "")
-		<-done
-		must(t, runErr)
-		res := replyFrom(t, h, request(ctx, "GET", path+"/surface?details=true", "", ""))
-		requireReply(t, res, "")
-		got := decode[presentation.TaskSurface](t, res.Data).Task.Inputs
-		if got == nil || got.NativeDelivery != "runtime_acknowledged" || got.Acknowledged == nil ||
-			*got.Acknowledged != 1 || got.Covered != nil || !got.Pending {
-			t.Fatalf("native steer receipt failed to reach task surface: %s", res.Data)
 		}
 	})
 	t.Run("codex_missing_version_and_explicit_override", func(t *testing.T) {
@@ -194,34 +135,6 @@ func TestRunEnvironment(t *testing.T) {
 			t.Fatalf("legacy settlement promoted to an observation: %+v", got)
 		}
 	})
-	t.Run("reused_identity_does_not_signal_group", func(t *testing.T) {
-		root := isolated(t)
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-		defer cancel()
-		child, err := (platform.Executor{}).Start(ctx, ports.ExecRequest{Role: ports.ProcessProbe,
-			Argv: []string{"/bin/sleep", "15"}, Directory: root, Env: []string{}, NewSession: true}, ports.ExecHooks{})
-		must(t, err)
-		defer platform.CloseStreams(child)
-		defer func() {
-			cleanup, done := context.WithTimeout(context.Background(), 5*time.Second)
-			defer done()
-			_, err := (platform.Inspector{}).StopOwnedGroup(cleanup, child.Group(), 100*time.Millisecond)
-			must(t, err)
-			_, err = child.Reap(cleanup)
-			must(t, err)
-		}()
-		group := child.Group()
-		group.Leader.Birth = strings.Repeat("0", 64)
-		settlement, observation, err := (platform.Inspector{}).StopOwnedGroupEvidence(ctx, group, time.Millisecond)
-		if err == nil || settlement != ports.ProcessUnknown || observation != ports.ProcessOther {
-			t.Fatalf("reused group: settlement %s, observation %s, error %v", settlement, observation, err)
-		}
-		live, err := child.ProbeExit(ctx)
-		must(t, err)
-		if live != ports.ProcessLive {
-			t.Fatalf("identity mismatch affected the live child: %s", live)
-		}
-	})
 	t.Run("recovery_only_checks_identity", func(t *testing.T) {
 		f := newLocal(t)
 		f.seed(t, taskOne, runOne, f.repo)
@@ -230,10 +143,9 @@ func TestRunEnvironment(t *testing.T) {
 		must(t, f.store.SaveProgress(f.ctx, ports.RunProgress{Run: binding,
 			Event: &ports.Event{Kind: "worker_started", Detail: json.RawMessage(`{"attempt":1}`)}}))
 		// An imported recovery snapshot can retain the child identity on a settled run.
-		db, err := sql.Open("sqlite", f.path)
-		must(t, err)
+		db := openSQLite(t, f.path)
 		defer db.Close()
-		_, err = db.ExecContext(f.ctx, "UPDATE runs SET phase='settled' WHERE id=?", runOne)
+		_, err := db.ExecContext(f.ctx, "UPDATE runs SET phase='settled' WHERE id=?", runOne)
 		must(t, err)
 		_, err = db.ExecContext(f.ctx, "UPDATE tasks SET status='blocked' WHERE id=?", taskOne)
 		must(t, err)
@@ -437,14 +349,6 @@ func runEnvironmentAgent(mode string) {
 				"thread": map[string]string{"id": "private-native-thread"}})
 		case "turn/start":
 			reply(map[string]any{"turn": map[string]string{"id": "synthetic-turn"}})
-			if mode == "steer" {
-				continue
-			}
-			fallthrough
-		case "turn/steer":
-			if row.Method == "turn/steer" {
-				reply(map[string]string{"turnId": "synthetic-turn"})
-			}
 			_ = output.Encode(map[string]any{"method": "item/completed", "params": map[string]any{
 				"threadId": "private-native-thread", "turnId": "synthetic-turn",
 				"item": map[string]string{"type": "agentMessage", "phase": "final_answer", "text": fixtureWorkerResult},

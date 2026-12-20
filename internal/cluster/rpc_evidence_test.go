@@ -12,45 +12,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
-// Mirror the nested types of the baseline v2 strict decoder at each field
-// whose wire shape changed.
-type baselineMemberActivity struct {
-	Binding   ports.ActivityBinding
-	At        time.Time
-	Stage     string
-	ChildLive bool
-	Scan      string
-	Worktree  ports.SHA256
-	Checks    []ports.GoTestActivity
-}
-
-type baselineTimelineEvent struct {
-	ID        ports.EventID     `json:"id"`
-	RunID     *ports.RunID      `json:"run_id"`
-	Kind      string            `json:"kind"`
-	CreatedAt float64           `json:"created_at"`
-	Ref       ports.TimelineRef `json:"evidence_ref"`
-}
-
-type baselineTimelinePage struct {
-	ports.TimelinePage
-	Events []baselineTimelineEvent `json:"events"`
-	Event  *baselineTimelineEvent  `json:"event,omitempty"`
-}
-
-type baselineEvidenceResponse struct {
-	ports.NodeEvidence
-	Activity *baselineMemberActivity
-	Trace    *struct {
-		ports.TraceView
-		Timeline *baselineTimelinePage
-	}
-	Evidence *struct {
-		ports.EvidenceView
-		Timeline *baselineTimelinePage
-	}
-}
-
 type rpcEvidenceFixture struct {
 	ParentNodeRuntime
 	activity ports.MemberActivity
@@ -81,7 +42,7 @@ func (f rpcEvidenceFixture) ReadMemberEvidence(_ context.Context, _ ports.ChildE
 	}
 }
 
-func TestNodeV2EvidenceResponseCompatibility(t *testing.T) {
+func TestNodeEvidenceRPC(t *testing.T) {
 	b := ports.NodeBinding{Cluster: "fixture", Node: "edge", Instance: "current"}
 	parentID := ports.TaskID("task-00000000000000000000000000000001")
 	childID := ports.TaskID("task-00000000000000000000000000000002")
@@ -140,48 +101,27 @@ func TestNodeV2EvidenceResponseCompatibility(t *testing.T) {
 			name += "_unversioned"
 		}
 		t.Run(name, func(t *testing.T) {
-			args, err := json.Marshal(childEvidenceRequest{Fence: fence, Evidence: q})
-			if err != nil {
-				t.Fatal(err)
-			}
-			raw, err := json.Marshal(rpcRequest{2, b.Cluster, b.Node, b.Instance, "workflow_evidence", args})
-			if err != nil {
-				t.Fatal(err)
-			}
-			req := httptest.NewRequest(http.MethodPost, "https://node.invalid"+NodeRPCPath, bytes.NewReader(raw))
-			req.Header.Set("Authorization", "Bearer "+h.ControllerToken)
-			req.Header.Set("Content-Type", "application/json")
-			var reply rpcResponse
-			if err := decodeStrict(send(req).Body.Bytes(), &reply); err != nil || !reply.OK || reply.Version != 2 {
-				t.Fatalf("baseline RPC failed: %+v, %v", reply, err)
-			}
-			var old baselineEvidenceResponse
-			if err := decodeStrict(reply.Data, &old); err != nil {
-				t.Fatalf("baseline controller rejected node response: %v, %s", err, reply.Data)
-			}
 			out, err := client.ChildEvidence(t.Context(), b, fence, q)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if q.Operation == ports.OpStatus {
-				if old.Activity == nil || old.Activity.Binding != witness || old.Activity.Stage != "verify" || !old.Activity.ChildLive {
-					t.Fatalf("baseline lost its activity sample: %+v", old.Activity)
-				}
 				if out.Activity == nil || out.Activity.StageRun != run || out.Activity.Step != "checks" || out.Activity.Attempt != 2 {
-					t.Fatalf("opt-in lost step evidence: %+v", out.Activity)
+					t.Fatalf("RPC lost step evidence: %+v", out.Activity)
 				}
 				return
 			}
 			if q.Trace != nil && q.Trace.Timeline == nil {
-				if old.Trace == nil || out.Trace == nil {
+				if out.Trace == nil {
 					t.Fatal("missing ordinary trace response")
 				}
-				for _, trace := range []ports.TraceView{old.Trace.TraceView, *out.Trace} {
+				{
+					trace := out.Trace
 					if trace.Timeline != nil || len(trace.Events) != 1 {
 						t.Fatalf("ordinary trace lost shape or event: %+v", trace)
 					}
 					finish := trace.Events[0]
-					// Baseline publicTraceDetail passes worker_finished.Detail through.
+					// Raw traces omit the structured blocker details.
 					var detail map[string]json.RawMessage
 					if err := json.Unmarshal(finish.Detail, &detail); err != nil || len(detail) != 3 ||
 						string(detail["attempt"]) != "2" || string(detail["status"]) != `"blocked"` || string(detail["reported"]) != "true" ||
@@ -195,36 +135,15 @@ func TestNodeV2EvidenceResponseCompatibility(t *testing.T) {
 				}
 				return
 			}
-			var oldPage *baselineTimelinePage
 			var page *ports.TimelinePage
-			if q.Operation == ports.OpTrace {
-				if old.Trace == nil || out.Trace == nil {
-					t.Fatal("missing trace response")
-				}
-				oldPage, page = old.Trace.Timeline, out.Trace.Timeline
-			} else {
-				if old.Evidence == nil || out.Evidence == nil {
-					t.Fatal("missing trace evidence response")
-				}
-				oldPage, page = old.Evidence.Timeline, out.Evidence.Timeline
-			}
-			if oldPage == nil || len(oldPage.Events) != 2 || oldPage.Events[1].Kind != "worker_finished" ||
-				oldPage.Events[1].ID != event.ID || oldPage.Event == nil || oldPage.Event.ID != event.ID ||
-				oldPage.Event.Ref.TaskID != childID || oldPage.Event.RunID == nil || *oldPage.Event.RunID != run {
-				t.Fatalf("baseline lost its finish event: %+v", oldPage)
+			if q.Operation == ports.OpTrace && out.Trace != nil {
+				page = out.Trace.Timeline
+			} else if out.Evidence != nil {
+				page = out.Evidence.Timeline
 			}
 			if page == nil || len(page.Events) != 2 || page.Events[0].WorkerActivity == nil || page.Events[1].WorkerBlocker == nil ||
 				page.Event == nil || page.Event.WorkerBlocker == nil || page.Event.WorkerBlocker.Event != event.ID {
-				t.Fatalf("opt-in lost activity or the finish receipt: %+v", page)
-			}
-			req = httptest.NewRequest(http.MethodPost, "https://node.invalid"+NodeRPCPath, bytes.NewReader(raw))
-			req.Header.Set("Authorization", "Bearer "+h.ControllerToken)
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set(nodeEvidenceHeader, workerDetailsV1)
-			if err := decodeStrict(send(req).Body.Bytes(), &reply); err != nil || !reply.OK ||
-				bytes.Contains(reply.Data, []byte(`"worker_activity"`)) ||
-				!bytes.Contains(reply.Data, []byte(`"worker_blocker"`)) {
-				t.Fatalf("previous worker-details response changed: %s, %v", reply.Data, err)
+				t.Fatalf("RPC lost activity or the finish receipt: %+v", page)
 			}
 		})
 	}
@@ -240,19 +159,14 @@ func TestHealthRPCRepositoryStates(t *testing.T) {
 		return ports.NodeObservation{Binding: b, RepositoryStates: []ports.RepositoryState{{Alias: "fixture", AutoFetchEnabled: true}}}, nil
 	}}
 	h := RPCHandler{Node: node, ControllerToken: "fixture", AllowedHosts: map[string]bool{"node.invalid": true}}
-	for _, legacy := range []bool{false, true} {
-		c := RPCClient{Cluster: b.Cluster, Endpoints: map[ports.NodeID]NodeEndpoint{b.Node: {URL: "https://node.invalid", Token: h.ControllerToken}},
-			HTTP: &http.Client{Transport: proxyTestRoundTripper(func(r *http.Request) (*http.Response, error) {
-				if legacy {
-					r.Header.Del(repositoryStatesHeader)
-				}
-				w := httptest.NewRecorder()
-				h.ServeHTTP(w, r)
-				return w.Result(), nil
-			})}}
-		obs, err := c.Health(t.Context(), b)
-		if err != nil || legacy && obs.RepositoryStates != nil || !legacy && (len(obs.RepositoryStates) != 1 || obs.RepositoryStates[0].Alias != "fixture") {
-			t.Fatalf("legacy=%v health %+v %v", legacy, obs, err)
-		}
+	c := RPCClient{Cluster: b.Cluster, Endpoints: map[ports.NodeID]NodeEndpoint{b.Node: {URL: "https://node.invalid", Token: h.ControllerToken}},
+		HTTP: &http.Client{Transport: proxyTestRoundTripper(func(r *http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			return w.Result(), nil
+		})}}
+	obs, err := c.Health(t.Context(), b)
+	if err != nil || len(obs.RepositoryStates) != 1 || obs.RepositoryStates[0].Alias != "fixture" {
+		t.Fatalf("health %+v %v", obs, err)
 	}
 }

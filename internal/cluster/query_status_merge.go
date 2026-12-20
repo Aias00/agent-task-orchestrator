@@ -114,7 +114,7 @@ func (s Service) mergeNodeStatus(out, observed *ports.StatusView, local ports.Ta
 		delete(fields, key)
 	}
 	for _, key := range []string{"runtime_evidence", "run_history", "execution_uncertainty", "repeated_worker_timeout", "product", "watchdog",
-		"host_finalization", "next_step", "reviewer_configured", "review", "review_panel", "stop_requested", "legacy_advisory_completion", "worker_blocker"} {
+		"host_finalization", "next_step", "reviewer_configured", "review", "review_panel", "stop_requested", "worker_blocker"} {
 		if raw := observedDocument[key]; len(raw) != 0 {
 			fields[key] = publicDocument(raw)
 		}

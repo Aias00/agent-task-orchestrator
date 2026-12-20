@@ -151,19 +151,17 @@ type replyIntent struct {
 
 func (s *store) dueReply(ctx context.Context) (replyIntent, error) {
 	var r replyIntent
-	// Base-version completion replies omitted the route placement. Resolve it
-	// from the source watch recorded in explicit_id for every completion.
 	err := s.db.QueryRowContext(ctx, `
 SELECT r.key,r.provider,r.tenant,r.app,r.message_id,r.chat_id,r.sender_id,r.direct,r.repo,r.reply_text,r.task_id,r.outcome,
-       COALESCE(source.project_id,r.project_id),COALESCE(source.route_node,r.route_node),
-       CASE WHEN r.kind='chat_completion' THEN COALESCE(source.chat_scope,'')
-            WHEN r.chat_prompt<>'' THEN r.chat_scope ELSE '' END, r.kind,
+       r.project_id,r.route_node,
+       CASE WHEN r.kind='chat_completion' OR r.chat_prompt<>'' THEN r.chat_scope ELSE '' END, r.kind,
        r.conversation_id,r.association_id,r.input_receipt_id,r.input_receipt_revision
 FROM jobs r LEFT JOIN jobs source ON r.kind='chat_completion' AND source.key=r.explicit_id
     AND source.completion_state='queued' AND source.kind='' AND source.task_id=r.task_id AND source.repo=r.repo
+    AND source.project_id=r.project_id AND source.route_node=r.route_node
     AND source.chat_scope=r.chat_scope AND source.provider=r.provider AND source.tenant=r.tenant AND source.app=r.app
     AND source.chat_id=r.chat_id AND source.sender_id=r.sender_id AND source.direct=r.direct
-WHERE r.reply_state='pending' ORDER BY r.updated_at,r.key LIMIT 1`).Scan(&r.key, &r.provider, &r.tenant,
+WHERE r.reply_state='pending' AND (r.kind<>'chat_completion' OR source.key IS NOT NULL) ORDER BY r.updated_at,r.key LIMIT 1`).Scan(&r.key, &r.provider, &r.tenant,
 		&r.app, &r.id, &r.chat, &r.sender, &r.direct, &r.repo, &r.text, &r.taskID, &r.outcome, &r.project, &r.node, &r.chatScope, &r.kind, &r.conversation, &r.association, &r.inputID, &r.inputRevision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return replyIntent{}, nil

@@ -94,3 +94,13 @@ func NextProgressKey(window string, milestone SHA256, history iter.Seq[Notificat
 	}
 	return window + ":" + string(milestone)
 }
+
+const OpFeishuAccess Operation = "feishu_access"
+
+type FeishuAccess struct {
+	Operator PrincipalID `json:"operator"`
+	Service  PrincipalID `json:"service,omitempty"`
+	Task     TaskID      `json:"task_id"`
+	Node     NodeID      `json:"node,omitempty"`
+	Repo     RepoAlias   `json:"repo"`
+}

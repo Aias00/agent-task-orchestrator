@@ -1,45 +1,11 @@
 package sqlite
 
 import (
-	"path/filepath"
-	"strconv"
 	"testing"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
-
-func TestOpenParentCleanupLocalSchemas(t *testing.T) {
-	for _, version := range []int{5, 6, 7, 8, 9} {
-		t.Run(strconv.Itoa(version), func(t *testing.T) {
-			ctx := t.Context()
-			path := filepath.Join(t.TempDir(), "ato.db")
-			must(t, InitializeLocal(ctx, path))
-			raw, err := connect(path, "rw")
-			must(t, err)
-			defer raw.Close()
-			if _, err := raw.ExecContext(ctx, "PRAGMA user_version="+strconv.Itoa(version)); err != nil {
-				t.Fatal(err)
-			}
-			local, err := OpenParentCleanupLocal(ctx, path, fixtureCodec{}, nil)
-			if local != nil {
-				defer local.Close()
-			}
-			if version == 5 || version == 9 {
-				if local != nil || !record.Is(err, ports.ErrLocalSchemaMismatch) {
-					t.Fatalf("schema %d: opened=%t, err=%v, want %s", version, local != nil, err, ports.ErrLocalSchemaMismatch)
-				}
-			} else if err != nil || local == nil {
-				t.Fatalf("schema %d: opened=%t, err=%v", version, local != nil, err)
-			}
-			var schema int
-			if err := raw.QueryRowContext(ctx, "PRAGMA user_version").Scan(&schema); err != nil || schema != version {
-				t.Fatalf("schema after opening = %d (%v), want %d", schema, err, version)
-			}
-		})
-	}
-}
 
 func TestSettleStopWithSettledHostCheckChild(t *testing.T) {
 	for _, tc := range []struct {
@@ -82,35 +48,6 @@ func TestSettleStopWithSettledHostCheckChild(t *testing.T) {
 				}
 			} else if pid == nil || *pid != child.PID || birth == nil || *birth != child.Birth {
 				t.Fatal("STOP changed the child identity without matching cleanup evidence")
-			}
-		})
-	}
-}
-
-func TestNotificationRollbackRequiresSettledHostCheckChildCleanup(t *testing.T) {
-	for _, tc := range []struct {
-		process ports.ProcessDisposition
-		reason  ports.ErrorCode
-	}{
-		{process: ports.ProcessUnknown, reason: ports.ErrCleanupBlocked},
-		{process: ports.ProcessExited, reason: ports.ErrStopped},
-	} {
-		t.Run(string(tc.reason), func(t *testing.T) {
-			f, req, child := stoppedHostCheckFixture(t)
-			must(t, f.SettleStop(f.ctx, req, tc.process))
-			task, err := f.Task(f.ctx, req.TaskID)
-			if err != nil || task.Summary.Blocker == nil || *task.Summary.Blocker != tc.reason {
-				t.Fatalf("task = %+v (%v), want reason %s", task.Summary, err, tc.reason)
-			}
-			if _, err := f.CommitDrain(f.ctx, "test-operator", ports.Drain); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := f.NotificationSchema(f.ctx, ports.NotificationRollback); !record.Is(err, ports.ErrHostCheckHandoffPending) {
-				t.Fatalf("rollback with retained child = %v, want %s", err, ports.ErrHostCheckHandoffPending)
-			}
-			must(t, f.SettleStopWithChild(f.ctx, req, ports.ProcessExited, &child, ports.ProcessExited))
-			if schema, err := f.NotificationSchema(f.ctx, ports.NotificationRollback); err != nil || schema != notificationRollbackSchema {
-				t.Fatalf("rollback after cleanup = (%d, %v), want (%d, nil)", schema, err, notificationRollbackSchema)
 			}
 		})
 	}

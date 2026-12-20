@@ -2,7 +2,6 @@ package platform
 
 import (
 	"context"
-	"embed"
 	"errors"
 	"fmt"
 	"os"
@@ -16,12 +15,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"golang.org/x/sys/unix"
 )
-
-// AppArmorProfiles contains the v1 profiles for the operator's Linux setup.
-// Loading profiles requires host administration and is outside Prepare.
-//
-//go:embed apparmor/ato-agent-v1 apparmor/ato-bwrap-v1
-var AppArmorProfiles embed.FS
 
 const (
 	seatbelt      = "/usr/bin/sandbox-exec"
@@ -429,14 +422,9 @@ func (s Sandboxes) nativePaths(req ports.SandboxRequest, home string, protected 
 	return mounts, nil
 }
 
-func within(path, root string) bool {
-	if root == "" {
-		return false
-	}
-	rel, err := filepath.Rel(root, path)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+func overlap(first, second string) bool {
+	return PathWithin(first, second) || PathWithin(second, first)
 }
-func overlap(first, second string) bool { return within(first, second) || within(second, first) }
 
 func resolvedFuture(path string) (string, error) {
 	real, err := filepath.EvalSymlinks(path)
@@ -472,7 +460,7 @@ func validateNative(path, home, exempt string, protected []string) error {
 		return sandboxFailure("provider state path must be absolute and canonical")
 	}
 	real, err := resolvedFuture(path)
-	if err != nil || real != path || within(home, path) {
+	if err != nil || real != path || PathWithin(home, path) {
 		return sandboxFailure("provider state path aliases a protected host location")
 	}
 	for _, part := range strings.Split(path, "/") {
@@ -481,7 +469,7 @@ func validateNative(path, home, exempt string, protected []string) error {
 		}
 	}
 	for _, prefix := range []string{"/run", "/proc", "/sys", "/dev"} {
-		if within(path, prefix) {
+		if PathWithin(path, prefix) {
 			return sandboxFailure("provider state path is on a protected host mount")
 		}
 	}
@@ -528,7 +516,7 @@ func gitMetadata(work string) ([]string, bool, error) {
 	if !fi.Mode().IsRegular() {
 		return nil, false, sandboxFailure("Git metadata is not a regular worktree marker")
 	}
-	data, err := smallFile(marker, 64<<10)
+	data, err := ReadRegularFile(marker, 64<<10)
 	if err != nil {
 		return nil, false, err
 	}
@@ -545,7 +533,7 @@ func gitMetadata(work string) ([]string, bool, error) {
 		return nil, false, err
 	}
 	paths := []string{target}
-	common, err := smallFile(filepath.Join(target, "commondir"), 64<<10)
+	common, err := ReadRegularFile(filepath.Join(target, "commondir"), 64<<10)
 	if err == nil {
 		path := strings.TrimSpace(string(common))
 		if path == "" || strings.ContainsAny(path, "\n\x00") {
@@ -563,16 +551,6 @@ func gitMetadata(work string) ([]string, bool, error) {
 		return nil, false, err
 	}
 	return paths, relative, nil
-}
-
-func smallFile(path string, limit int64) ([]byte, error) {
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, err
-	}
-	file := os.NewFile(uintptr(fd), path)
-	defer file.Close()
-	return readSmall(file, limit)
 }
 
 func seatbeltRules(work, run string, mode ports.SandboxMode, native []string, network bool, writableRoots ...string) string {
@@ -673,7 +651,7 @@ func dshReadRules(cmd ports.ExecRequest, work, run, home string, roots ...string
 	for _, path := range append([]string{work, run, pkg}, roots...) {
 		allow = append(allow, "(subpath "+quote(path)+")")
 	}
-	for _, path := range []string{cmd.Argv[0], cmd.Argv[patch], envValue(cmd.Env, "NODE_EXTRA_CA_CERTS")} {
+	for _, path := range []string{cmd.Argv[0], cmd.Argv[patch], EnvValue(cmd.Env, "NODE_EXTRA_CA_CERTS")} {
 		if path == "" {
 			continue
 		}

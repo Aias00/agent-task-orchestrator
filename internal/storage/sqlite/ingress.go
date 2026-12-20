@@ -105,8 +105,7 @@ func linkIngress(ctx context.Context, tx *sql.Tx, task *ports.TaskID, duplicate 
 func scanIngress(row scanner) (a ports.IngressAttempt, err error) {
 	var start float64
 	var finish *float64
-	err = row.Scan(&a.Cursor, &a.ID, &a.Transport, &a.Operation, &a.Principal, &a.Authority, &a.Repository, &a.TaskID,
-		&a.RunID, &a.CommandID, &a.LogicalID, &a.Outcome, &a.Reason, &a.Duplicate, &start, &finish)
+	err = record.ScanIngress(row, &a, &start, &finish)
 	a.Started = record.Time(start)
 	if finish != nil {
 		at := record.Time(*finish)

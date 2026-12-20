@@ -44,7 +44,16 @@ func CanonicalJSON(data ports.JSONDocument) ([]byte, error) {
 }
 
 func parseObject(data []byte, code ports.ErrorCode) (object, error) {
-	value, err := parse(data, code)
+	return decodeObject(data, code, false)
+}
+
+// ParseObject parses a strict JSON object and retains the original number tokens.
+func ParseObject(data []byte, code ports.ErrorCode) (map[string]any, error) {
+	return decodeObject(data, code, true)
+}
+
+func decodeObject(data []byte, code ports.ErrorCode, useNumber bool) (object, error) {
+	value, err := parseJSON(data, code, useNumber)
 	if err != nil {
 		return nil, err
 	}
@@ -56,13 +65,17 @@ func parseObject(data []byte, code ports.ErrorCode) (object, error) {
 }
 
 func parse(data []byte, code ports.ErrorCode) (any, error) {
+	return parseJSON(data, code, false)
+}
+
+func parseJSON(data []byte, code ports.ErrorCode, useNumber bool) (any, error) {
 	bad := Error(code, nil)
 	if len(data) > MaxJSONBytes || !utf8.Valid(data) || !validSurrogateEscapes(data) {
 		return nil, bad
 	}
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.UseNumber()
-	v, err := readValue(d, 0, bad)
+	v, err := readValue(d, 0, bad, useNumber)
 	if err != nil {
 		return nil, bad
 	}
@@ -109,7 +122,7 @@ func validSurrogateEscapes(data []byte) bool {
 	return true
 }
 
-func readValue(d *json.Decoder, depth int, bad error) (any, error) {
+func readValue(d *json.Decoder, depth int, bad error, useNumber bool) (any, error) {
 	token, err := d.Token()
 	if err != nil || depth > maxJSONDepth {
 		return nil, bad
@@ -126,7 +139,7 @@ func readValue(d *json.Decoder, depth int, bad error) (any, error) {
 			if _, duplicate := obj[name]; duplicate {
 				return nil, bad
 			}
-			obj[name], err = readValue(d, depth+1, bad)
+			obj[name], err = readValue(d, depth+1, bad, useNumber)
 			if err != nil {
 				return nil, err
 			}
@@ -138,7 +151,7 @@ func readValue(d *json.Decoder, depth int, bad error) (any, error) {
 	case json.Delim('['):
 		items := []any{}
 		for d.More() {
-			value, err := readValue(d, depth+1, bad)
+			value, err := readValue(d, depth+1, bad, useNumber)
 			if err != nil {
 				return nil, err
 			}
@@ -159,12 +172,14 @@ func readValue(d *json.Decoder, depth int, bad error) (any, error) {
 			if err != nil || math.IsInf(f, 0) || math.IsNaN(f) {
 				return nil, bad
 			}
-			return f, nil
+			if !useNumber {
+				return f, nil
+			}
 		}
 		if len(strings.TrimPrefix(s, "-")) > maxIntegerDigits {
 			return nil, bad
 		}
-		if s == "-0" {
+		if s == "-0" && !useNumber {
 			return json.Number("0"), nil
 		}
 	}

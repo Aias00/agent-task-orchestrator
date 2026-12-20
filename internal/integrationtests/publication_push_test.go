@@ -406,33 +406,6 @@ func removePublicationPushFile(t *testing.T, repo *gitops.Repository) {
 	must(t, os.Remove(files[0]))
 }
 
-func TestManualLandingPushKeepsOriginalWitness(t *testing.T) {
-	requireGitIntegration(t)
-	r := newReviewRegression(t, nil, nil)
-	git := fixtureGit(t, r.localFixture)
-	git(r.repo.Root, "branch", "-M", "main")
-	bare := filepath.Join(r.root, "origin.git")
-	git(r.root, "clone", "--bare", "--", r.repo.Root, bare)
-	git(r.repo.Root, "remote", "add", "origin", bare)
-	row := r.run(t, "completed", "")
-	repo := r.engine.Products.(*gitops.Repository)
-	check := func(ctx context.Context) error { return ctx.Err() }
-	land, err := repo.LandProduct(r.ctx, row, ports.LandRequest{TaskID: taskOne}, check)
-	must(t, err)
-	must(t, os.WriteFile(filepath.Join(r.repo.Root, "unrelated"), []byte("local only"), 0600))
-	git(r.repo.Root, "add", "unrelated")
-	git(r.repo.Root, "commit", "-m", "unrelated local change")
-	out, err := repo.LandProduct(r.ctx, row, ports.LandRequest{TaskID: taskOne, Push: true}, check)
-	must(t, err)
-	if out.Head != land.Head || out.Push != "pushed" || string(git(bare, "rev-parse", "main")) != string(land.Head) {
-		t.Fatalf("manual delivery did not send the original commit: got %+v, landing %+v", out, land)
-	}
-	ref := string(git(r.repo.Root, "for-each-ref", "--format=%(refname)", "refs/ato/operator-landed/"))
-	git(r.repo.Root, "update-ref", "-d", ref)
-	_, err = repo.LandProduct(r.ctx, row, ports.LandRequest{TaskID: taskOne, Push: true}, check)
-	requireCode(t, err, ports.ErrHostGitConflict)
-}
-
 func TestManualLandingPushAfterCleanupKeepsOriginalWitness(t *testing.T) {
 	requireGitIntegration(t)
 	r := newReviewRegression(t, nil, nil)
@@ -464,4 +437,8 @@ func TestManualLandingPushAfterCleanupKeepsOriginalWitness(t *testing.T) {
 		ports.GitOID(git(r.repo.Root, "rev-parse", "main")) != next {
 		t.Fatalf("send did not preserve the original landing: first=%+v send=%+v", landed, sent)
 	}
+	ref := string(git(r.repo.Root, "for-each-ref", "--format=%(refname)", "refs/ato/operator-landed/"))
+	git(r.repo.Root, "update-ref", "-d", ref)
+	_, err = r.app.Land(r.ctx, caller, ports.LandRequest{TaskID: taskOne, Push: true})
+	requireCode(t, err, ports.ErrHostGitConflict)
 }

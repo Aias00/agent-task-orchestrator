@@ -1,8 +1,6 @@
 package projectsql
 
 import (
-	"time"
-
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
@@ -80,33 +78,6 @@ func (t *transaction) RecentTriggers(project ports.ProjectID, rule string, limit
 		project, rule, limit)
 }
 
-func (t *transaction) MergeableTrigger(project ports.ProjectID, rule string, version int64, target ports.TriggerMergeTarget,
-	since, through time.Time) (ports.RequestKey, error) {
-	states := "state='accepted'"
-	if target.Root != "" {
-		states = "state IN ('pending','in_flight','unknown')"
-	}
-	prior, err := readDocument[ports.TriggerRecord](t.row(`SELECT document FROM collab_trigger_deliveries
-		WHERE project=$1 AND rule=$2 AND version=$3 AND at_ms BETWEEN $4 AND $5 AND recipient=$6 AND `+states+`
-		ORDER BY position DESC LIMIT 1`, project, rule, version, since.UnixMilli(), through.UnixMilli(), target.Recipient))
-	if record.Is(err, ports.ErrNotFound) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	r := prior.Receipt
-	if r.ID == "" || r.Project != project || r.Rule != rule || r.Version != version || r.Issue != target.Issue || r.Recipient != target.Recipient {
-		return "", record.Error(ports.ErrStateCorrupt)
-	}
-	// Older deliveries omit MergeRoot. Their stored rule version already
-	// identifies the frozen target.
-	if prior.MergeRoot != "" && prior.MergeRoot != target.Root {
-		return "", nil
-	}
-	return r.ID, nil
-}
-
 func (t *transaction) ReadyTriggers(limit int) ([]ports.RequestKey, error) {
 	now, err := t.Now()
 	if err != nil {
@@ -157,12 +128,4 @@ func (t *transaction) WakeupReceipts(actor ports.PrincipalID, limit int) ([]port
 		d, err := readDocument[ports.TriggerRecord](row)
 		return d.Receipt, err
 	}, `SELECT document FROM collab_trigger_deliveries WHERE recipient=$1 ORDER BY position DESC LIMIT $2`, actor, limit)
-}
-
-func (t *transaction) VCSEffect(key ports.SHA256) (id ports.RequestKey, err error) {
-	err = t.row("SELECT id FROM collab_vcs_intents WHERE effect_key=$1", key).Scan(&id)
-	if missing(err) {
-		err = nil
-	}
-	return
 }

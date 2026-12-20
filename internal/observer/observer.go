@@ -4,6 +4,7 @@ package observer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -72,10 +73,11 @@ type Schedule struct {
 }
 
 type Observer struct {
-	d               Dependencies
-	s               Schedule
-	completionClock func() time.Time
-	completionAfter map[completionDestination]ports.NoticeID // Used by the dispatch loop.
+	d                   Dependencies
+	s                   Schedule
+	completionClock     func() time.Time
+	completionBatchSize int
+	completionAfter     map[completionDestination]ports.NoticeID // Used by the dispatch loop.
 
 	mu     sync.Mutex
 	active *loop
@@ -96,15 +98,33 @@ var (
 )
 
 func New(d Dependencies, s Schedule) (*Observer, error) {
-	if (d.Role != LocalAuthority && d.Role != NodeAuthority) ||
-		(d.Role == LocalAuthority && d.Parents == nil) ||
-		(d.ParentOutbox != nil && (d.Role != LocalAuthority || d.ParentPolicy == nil)) ||
-		d.Lifetime == nil || d.Locks == nil || !filepath.IsAbs(d.LockPath) ||
-		d.Process.PID <= 0 || d.Process.Birth == "" || d.Rows == nil ||
-		d.Outbox == nil || d.History == nil || d.Watchdog == nil ||
-		d.Inspect == nil || d.Diff == nil || d.Activity == nil || d.Policy == nil ||
-		s.Poll <= 0 || s.Sample <= 0 || s.ReadTimeout <= 0 || s.SendTimeout <= 0 {
-		return nil, errConfig
+	for _, check := range []struct {
+		invalid bool
+		field   string
+	}{
+		{d.Role != LocalAuthority && d.Role != NodeAuthority, "role"},
+		{d.Role == LocalAuthority && d.Parents == nil, "parent reader"},
+		{d.ParentOutbox != nil && (d.Role != LocalAuthority || d.ParentPolicy == nil), "parent outbox policy"},
+		{d.Lifetime == nil, "lifetime"},
+		{d.Locks == nil, "locks"},
+		{!filepath.IsAbs(d.LockPath), "lock path"},
+		{d.Process.PID <= 0 || d.Process.Birth == "", "process identity"},
+		{d.Rows == nil, "task reader"},
+		{d.Outbox == nil, "outbox"},
+		{d.History == nil, "history"},
+		{d.Watchdog == nil, "watchdog"},
+		{d.Inspect == nil, "process inspector"},
+		{d.Diff == nil, "diff reader"},
+		{d.Activity == nil, "activity sampler"},
+		{d.Policy == nil, "policy"},
+		{s.Poll <= 0, "poll interval"},
+		{s.Sample <= 0, "sample interval"},
+		{s.ReadTimeout <= 0, "read timeout"},
+		{s.SendTimeout <= 0, "send timeout"},
+	} {
+		if check.invalid {
+			return nil, fmt.Errorf("%w: %s", errConfig, check.field)
+		}
 	}
 	return &Observer{d: d, s: s}, nil
 }

@@ -44,7 +44,7 @@ func TestReviewEmptyProductPush(t *testing.T) {
 		t.Fatal("expected no product changes")
 	}
 	bare := addBareOrigin(t, f.root)
-	if _, err := pushLanding(t.Context(), wt.Task.Repository, ports.LandingReceipt{Target: "refs/heads/main", Head: wt.Base}, ""); err != nil {
+	if _, err := sendLanding(t.Context(), wt.Task.Repository, ports.LandingPush{Target: "refs/heads/main", Head: wt.Base}, nil); err != nil {
 		t.Fatal(err)
 	}
 	other := f.advance("unrelated")
@@ -70,7 +70,7 @@ func TestReviewPushAfterLanding(t *testing.T) {
 	spec.Contract.PushOnCompletion = true
 	f.repo.FrozenSpec = func(context.Context, ports.TaskBinding) (ports.FrozenSpec, error) { return spec, nil }
 	bare := addBareOrigin(t, f.root)
-	if _, err := pushLanding(t.Context(), f.wt.Task.Repository, ports.LandingReceipt{Target: "refs/heads/main", Head: f.wt.Base}, ""); err != nil {
+	if _, err := sendLanding(t.Context(), f.wt.Task.Repository, ports.LandingPush{Target: "refs/heads/main", Head: f.wt.Base}, nil); err != nil {
 		t.Fatal(err)
 	}
 	var other string

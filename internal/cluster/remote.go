@@ -47,7 +47,7 @@ func (r RemoteBackend) placement(ctx context.Context, ex ports.ChildExecution, i
 		return p, ports.NodeBinding{}, err
 	}
 	if p.Epoch != ex.Control.ControlEpoch || ch.Generation != ex.Child.Generation || ch.Task.ID != ex.Child.Task.ID ||
-		!equal(ch.RunID, ex.Child.RunID) || (ch.Manifest == nil) != (ex.Child.Manifest == nil) ||
+		!record.Equal(ch.RunID, ex.Child.RunID) || (ch.Manifest == nil) != (ex.Child.Manifest == nil) ||
 		ch.Manifest != nil && ch.Manifest.Digest != ex.Manifest.Digest {
 		return p, ports.NodeBinding{}, contract.Error(ports.ErrStaleRequest, &p.Task.ID)
 	}
@@ -180,24 +180,6 @@ func (r RemoteBackend) SyncChildInputs(ctx context.Context, ex ports.ChildExecut
 	}
 	defer cancel()
 	return r.Nodes.SyncChildInput(c, node, ex.Control)
-}
-
-func (r RemoteBackend) SyncChildAcceptance(_ context.Context, ex ports.ChildExecution, a ports.AcceptanceBinding) error {
-	if ex.Child.Approval == nil || *ex.Child.Approval != a {
-		return contract.Error(ports.ErrBindingChanged, &ex.Child.Task.ID)
-	}
-	return nil
-}
-
-func (r RemoteBackend) ReadChildEvidence(ctx context.Context, ex ports.ChildExecution, request ports.EvidenceRequest) (ports.EvidenceView, error) {
-	out, err := r.Evidence(ctx, ex, ports.NodeEvidenceRequest{TaskID: ex.Child.Task.ID, Operation: ports.OpEvidence, Evidence: &request})
-	if err != nil {
-		return ports.EvidenceView{}, err
-	}
-	if out.Evidence == nil {
-		return ports.EvidenceView{}, contract.Error(ports.ErrNodeProtocolError, &ex.Child.Task.ID)
-	}
-	return *out.Evidence, nil
 }
 
 func (r RemoteBackend) Evidence(ctx context.Context, ex ports.ChildExecution, request ports.NodeEvidenceRequest) (ports.NodeEvidence, error) {

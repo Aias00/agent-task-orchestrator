@@ -3,7 +3,6 @@ package parent
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -110,9 +109,9 @@ func TestVerifyChildRejectsUncoveredOrDifferentPrefix(t *testing.T) {
 	id := ports.TaskID("task-" + strings.Repeat("a", 32))
 	run := ports.RunID("run-" + strings.Repeat("b", 32))
 	key := ports.RequestKey("fixture-input")
-	input, created, err := task.AppendInput(nil, ports.InputAddRequest{
+	input, created, err := record.AppendInput(contract.Codec{}, nil, id, "operator", ports.OriginCLI, ports.InputAddRequest{
 		Mutation: ports.Mutation{Target: ports.TaskTarget{TaskID: id}, Key: &key}, Text: "synthetic required context",
-	}, "operator", ports.OriginCLI, "input-"+strings.Repeat("a", 32), time.Unix(10, 0), nil, nil)
+	}, func() error { return nil })
 	if err != nil || !created {
 		t.Fatalf("fixture input: %v", err)
 	}

@@ -43,9 +43,7 @@ func TestProjectCoreNativeSubmissionReconcilesAfterRevocation(t *testing.T) {
 		f.claim(t, p.Task.ID, p.RunID)
 		return ports.LaunchReceipt{State: ports.EffectApplied}, nil
 	}}
-	must(t, sqlite.MigrateProjects(f.ctx, f.path, "local-projects"))
-	store, err := sqlite.OpenProjects(f.ctx, f.path, "local-projects", false)
-	must(t, err)
+	store := initProjects(t, f, "local-projects")
 	t.Cleanup(func() { must(t, store.Close()) })
 	var taskGrant atomic.Bool
 	taskGrant.Store(true)
@@ -179,9 +177,7 @@ func TestProjectCoreParentAdmissionAndExactMemberBinding(t *testing.T) {
 	must(t, err)
 	spec, err := json.Marshal(input)
 	must(t, err)
-	must(t, sqlite.MigrateProjects(f.ctx, f.path, "parent-project"))
-	store, err := sqlite.OpenProjects(f.ctx, f.path, "parent-project", false)
-	must(t, err)
+	store := initProjects(t, f, "parent-project")
 	t.Cleanup(func() { must(t, store.Close()) })
 	tasks := application.NativeProjectTasks{Authorizer: trust, Backend: f.app}
 	app := &application.Projects{Repository: store, Tasks: tasks}

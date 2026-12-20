@@ -89,7 +89,7 @@ FROM lineage WHERE jobs.key=lineage.child;
 const (
 	newTopicCommand = "new_topic"
 	followupCommand = "followup"
-	followupDenied  = "当前会话无法操作该任务。"
+	FollowupDenied  = "当前会话无法操作该任务。"
 )
 
 func (cfg settings) followupRoutes(m message) projectGroup {

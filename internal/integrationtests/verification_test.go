@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -183,24 +182,6 @@ func requireGitIntegration(t *testing.T) {
 	t.Helper()
 	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
 		t.Skip("set ATO_INTEGRATION_GIT=1 to enable isolated Git fixtures")
-	}
-}
-
-func fixtureGit(t *testing.T, f *localFixture) func(string, ...string) []byte {
-	t.Helper()
-	return func(dir string, args ...string) []byte {
-		t.Helper()
-		cmd := exec.CommandContext(f.ctx, "git", args...)
-		cmd.Dir = dir
-		cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "HOME=" + f.root, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull,
-			"GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@invalid", "GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@invalid", "GIT_TEMPLATE_DIR="}
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		out, err := cmd.Output()
-		if err != nil {
-			t.Fatalf("git %q: %v %s%s", args, err, out, stderr.String())
-		}
-		return bytes.TrimSpace(out)
 	}
 }
 

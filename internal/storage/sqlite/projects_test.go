@@ -1,15 +1,12 @@
 package sqlite
 
 import (
-	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/projectsql"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 func projectDBPath(t *testing.T) string {
@@ -67,45 +64,24 @@ func TestProjectCoreFaultRollsBackIssueOutboxAndJournal(t *testing.T) {
 	}
 }
 
-func TestIssueWorkbenchExplicitCollaborationUpgrade(t *testing.T) {
+func TestIssueWorkbenchSavesExecutionView(t *testing.T) {
 	ctx := t.Context()
 	taskDB := projectDBPath(t)
-	err := maintainProjects(ctx, ProjectPath(taskDB), true, func(tx *sql.Tx, _ int) error {
-		if _, err := tx.ExecContext(ctx, projectsql.Schema); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO collab_meta(singleton,version,mode,authority,control_id) VALUES(1,1,'active','local','local');
-			INSERT INTO collab_principals VALUES('@local','human',1);
-			INSERT INTO collab_workspaces VALUES('workspace-history','Archived workspace','@local');
-			INSERT INTO collab_projects VALUES('project-history','workspace-history','Historical project','[]')`); err != nil {
-			return err
-		}
-		return setVersion(ctx, tx, 1)
-	})
-	must(t, err)
-	if _, err := OpenProjects(ctx, taskDB, "local", false); !record.Is(err, ports.ErrUnsupportedVersion) {
-		t.Fatalf("implicitly opened v1 collaboration data: %v", err)
-	}
-	if err := MigrateProjects(ctx, taskDB, "invalid-control"); !record.Is(err, ports.ErrBindingChanged) {
-		t.Fatalf("changed collaboration authority: %v", err)
-	}
 	must(t, MigrateProjects(ctx, taskDB, "local"))
 	s, err := OpenProjects(ctx, taskDB, "local", false)
 	must(t, err)
 	defer s.Close()
 	a := application.Projects{Repository: s}
 	op := ports.Caller{Principal: "@local", Authority: ports.LocalAuthority, Origin: ports.OriginCLI}
-	projects, err := a.Projects(ctx, op, "")
-	if err != nil || len(projects) != 1 || projects[0].ID != "project-history" {
-		t.Fatalf("historical project lost: %+v %v", projects, err)
-	}
-	v, err := a.SaveView(ctx, op, "view-after-upgrade", ports.SavedIssueView{Project: projects[0].ID, Name: "Board", Layout: "board"})
+	project, err := a.DefaultLocalProject(ctx, op, []ports.RepoAlias{"demo"})
+	must(t, err)
+	v, err := a.SaveView(ctx, op, "view-create", ports.SavedIssueView{Project: project.ID, Name: "Board", Layout: "board"})
 	if err != nil || v.Revision != 1 {
-		t.Fatalf("new storage unavailable: %+v %v", v, err)
+		t.Fatalf("save board view: %+v %v", v, err)
 	}
-	legacy, err := a.Views(ctx, op, v.Project, "", 10)
-	if err != nil || len(legacy.Items) != 1 || legacy.Items[0].Execution != nil {
-		t.Fatalf("legacy view decode: %+v %v", legacy, err)
+	saved, err := a.Views(ctx, op, v.Project, "", 10)
+	if err != nil || len(saved.Items) != 1 || saved.Items[0].Execution != nil {
+		t.Fatalf("read board view: %+v %v", saved, err)
 	}
 	v.Execution = &ports.SavedExecutionView{
 		View: "board", Search: "run:fixture", GroupBy: "none", Sort: "recent", Properties: []string{}, HidePassed: false,
@@ -119,103 +95,6 @@ func TestIssueWorkbenchExplicitCollaborationUpgrade(t *testing.T) {
 		views.Items[0].Execution.Search != "run:fixture" || views.Items[0].Execution.Properties == nil || views.Items[0].Execution.HidePassed {
 		t.Fatalf("read execution view: %+v %v", views, err)
 	}
-}
-
-func TestProjectResourcesMigratesExistingCollaboration(t *testing.T) {
-	ctx := t.Context()
-	path := projectDBPath(t)
-	control := ports.TaskControl{Authority: ports.LocalAuthority, ID: "fixture"}
-	must(t, maintainProjects(ctx, ProjectPath(path), true, func(tx *sql.Tx, _ int) error {
-		if _, err := tx.ExecContext(ctx, projectsql.Schema); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO collab_meta(singleton,version,mode,authority,control_id) VALUES(1,1,'active','local','fixture');
-			INSERT INTO collab_principals(id,kind,active) VALUES('@local','human',1);
-			INSERT INTO collab_workspaces(id,name,owner) VALUES('workspace-00000000000000000000000000000001','Fixture','@local');
-			INSERT INTO collab_projects(id,workspace,name,repositories) VALUES
-			('project-00000000000000000000000000000001','workspace-00000000000000000000000000000001','Existing','["demo"]')`); err != nil {
-			return err
-		}
-		return setVersion(ctx, tx, 1)
-	}))
-	must(t, MigrateProjects(ctx, path, control.ID))
-	must(t, MigrateProjects(ctx, path, control.ID))
-	store, err := OpenProjects(ctx, path, control.ID, false)
-	must(t, err)
-	defer store.Close()
-	project := ports.ProjectID("project-00000000000000000000000000000001")
-	must(t, store.Read(ctx, func(tx ports.ProjectReadTx) error {
-		retained, err := tx.Project(project)
-		if err != nil {
-			return err
-		}
-		if retained.Name != "Existing" || len(retained.Repositories) != 1 || retained.Repositories[0] != "demo" {
-			t.Fatalf("existing project changed during upgrade: %+v", retained)
-		}
-		items, err := tx.Resources(project, "", 2)
-		if len(items) != 0 {
-			t.Fatalf("upgrade fabricated resource evidence: %+v", items)
-		}
-		return err
-	}))
-}
-
-func TestTriggerVCSExplicitMigrationPreservesV1IssueAndCursor(t *testing.T) {
-	ctx := t.Context()
-	path := projectDBPath(t)
-	control := ports.TaskControl{Authority: ports.LocalAuthority, ID: "v1-fixture"}
-	fail := func(err error) {
-		t.Helper()
-		must(t, err)
-	}
-	fail(maintainProjects(ctx, ProjectPath(path), true, func(tx *sql.Tx, version int) error {
-		if version != 0 {
-			t.Fatalf("fixture started in version %d", version)
-		}
-		if _, err := tx.ExecContext(ctx, projectsql.Schema); err != nil {
-			return err
-		}
-		for _, q := range []string{
-			"INSERT INTO collab_meta(singleton,version,mode,authority,control_id,position) VALUES(1,1,'active','local','v1-fixture',7)",
-			"INSERT INTO collab_principals(id,kind,active) VALUES('@local','human',1)",
-			"INSERT INTO collab_workspaces(id,name,owner) VALUES('legacy-w','Legacy','@local')",
-			`INSERT INTO collab_projects(id,workspace,name,repositories) VALUES('legacy-p','legacy-w','Legacy','["demo"]')`,
-			`INSERT INTO collab_issues(id,project,position,revision,title,objective,stage,assignee,document)
-			 VALUES('legacy-i','legacy-p',5,1,'Existing','Preserve it','triage','','{"id":"legacy-i","project_id":"legacy-p","title":"Existing","revision":1}')`,
-			`INSERT INTO collab_events(issue,position,revision,document)
-			 VALUES('legacy-i',7,1,'{"issue_id":"legacy-i","revision":1,"kind":"issue.created","actor":"@local","at":"2026-11-01T12:00:00Z"}')`,
-		} {
-			if _, err := tx.ExecContext(ctx, q); err != nil {
-				return err
-			}
-		}
-		return setVersion(ctx, tx, 1)
-	}))
-	if store, err := OpenProjects(ctx, path, control.ID, false); err == nil {
-		_ = store.Close()
-		t.Fatal("v1 unexpectedly opened before explicit migration")
-	}
-	fail(MigrateProjects(ctx, path, control.ID))
-	store, err := OpenProjects(ctx, path, control.ID, false)
-	fail(err)
-	defer store.Close()
-	fail(store.Read(ctx, func(tx ports.ProjectReadTx) error {
-		view, err := tx.Issue("legacy-i", "@local")
-		if err != nil {
-			return err
-		}
-		if view.Position != 5 || view.Issue.ID != "legacy-i" || view.Issue.Revision != 1 {
-			t.Fatalf("legacy issue changed: %+v", view)
-		}
-		events, err := tx.Events("legacy-i", 0, 10)
-		if err != nil {
-			return err
-		}
-		if len(events) != 1 || events[0].Position != 7 || events[0].Event.Kind != "issue.created" {
-			t.Fatalf("legacy cursor changed: %+v", events)
-		}
-		return nil
-	}))
 }
 
 func TestProjectsDisabledResetsExpiredInFlightTriggersAndVCS(t *testing.T) {
@@ -299,119 +178,4 @@ func TestProjectsDisabledResetsExpiredInFlightTriggersAndVCS(t *testing.T) {
 		}
 		return nil
 	}))
-}
-
-func TestCollaborationDeliveryPreviewIntentUpgrade(t *testing.T) {
-	ctx := t.Context()
-	path := projectDBPath(t)
-	must(t, MigrateProjects(ctx, path, "local"))
-	store, err := OpenProjects(ctx, path, "local", false)
-	must(t, err)
-	app := &application.Projects{Repository: store}
-	owner := ports.Caller{Principal: "@local", Authority: ports.LocalAuthority, Origin: ports.OriginCLI}
-	_, err = app.DefaultLocalProject(ctx, owner, []ports.RepoAlias{"demo"})
-	must(t, err)
-	const key = ports.RequestKey("old-preview")
-	const digest = ports.SHA256("frozen-intent")
-	doc := ports.JSONDocument(`{"resource_id":"","task_id":"","node":"","state":"","pending":{"Placement":null,"Repository":{},"Snapshot":"fixture"}}`)
-	must(t, store.Write(ctx, func(tx ports.ProjectWriteTx) error {
-		return tx.SaveRequest(owner.Principal, key, digest, doc)
-	}))
-	must(t, store.Close())
-	must(t, maintainProjects(ctx, ProjectPath(path), false, func(tx *sql.Tx, _ int) error {
-		if _, err := tx.ExecContext(ctx, "DROP TABLE collab_resource_pending"); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, "UPDATE collab_meta SET version=4"); err != nil {
-			return err
-		}
-		return setVersion(ctx, tx, 4)
-	}))
-	if _, err := OpenProjects(ctx, path, "local", false); !record.Is(err, ports.ErrUnsupportedVersion) {
-		t.Fatalf("v4 must migrate explicitly: %v", err)
-	}
-	must(t, MigrateProjects(ctx, path, "local"))
-	store, err = OpenProjects(ctx, path, "local", false)
-	must(t, err)
-	defer store.Close()
-	must(t, DrainProjects(ctx, path, "local"))
-	if err := DowngradeProjects(ctx, path, "local", false); !record.Is(err, ports.ErrBusy) {
-		t.Fatalf("historical preview was not fenced: %v", err)
-	}
-	must(t, store.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
-		got, err := tx.Request(owner.Principal, key, digest)
-		if err != nil {
-			return err
-		}
-		if string(got) != string(doc) {
-			t.Fatalf("migration modified the original intent: %s", got)
-		}
-		return tx.SettleRequest(owner.Principal, key, digest, ports.JSONDocument(`{"resource_id":"","task_id":"","node":"","state":"stopped"}`))
-	}))
-	must(t, DowngradeProjects(ctx, path, "local", false))
-}
-
-func TestCollaborationDeliveryStandaloneRepairIndexUpgrade(t *testing.T) {
-	ctx := t.Context()
-	path := projectDBPath(t)
-	must(t, MigrateProjects(ctx, path, "local"))
-	store, err := OpenProjects(ctx, path, "local", false)
-	must(t, err)
-	app := &application.Projects{Repository: store}
-	owner := ports.Caller{Principal: "@local", Authority: ports.LocalAuthority, Origin: ports.OriginCLI}
-	project, err := app.DefaultLocalProject(ctx, owner, []ports.RepoAlias{"demo"})
-	must(t, err)
-	completed, err := app.CreateIssue(ctx, owner, ports.CreateIssue{Project: project.ID, Key: "completed", Title: "Repaired", Objective: "Preserve the receipt"})
-	must(t, err)
-	pending, err := app.CreateIssue(ctx, owner, ports.CreateIssue{Project: project.ID, Key: "pending", Title: "Pending", Objective: "Preserve the approval"})
-	must(t, err)
-	run := ports.RunID("run-00000000000000000000000000000001")
-	must(t, store.Write(ctx, func(tx ports.ProjectWriteTx) error {
-		if err := tx.PutWorkflow(completed.ID, ports.IssueWorkflow{Repair: &ports.IssueRepair{
-			Standalone: true, ApplyKey: "approved-completed", Resume: &ports.TeamRepairResume{InputRevision: 1, Run: &run},
-		}}); err != nil {
-			return err
-		}
-		return tx.PutWorkflow(pending.ID, ports.IssueWorkflow{Repair: &ports.IssueRepair{Standalone: true, ApplyKey: "approved-pending"}})
-	}))
-	must(t, store.Close())
-	must(t, maintainProjects(ctx, ProjectPath(path), false, func(tx *sql.Tx, _ int) error {
-		if _, err := tx.ExecContext(ctx, "UPDATE collab_issue_workflow SET repair_pending=1 WHERE issue=?", completed.ID); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, "UPDATE collab_meta SET version=3"); err != nil {
-			return err
-		}
-		return setVersion(ctx, tx, 3)
-	}))
-	if _, err := OpenProjects(ctx, path, "local", false); !record.Is(err, ports.ErrUnsupportedVersion) {
-		t.Fatalf("implicit v3 upgrade: %v", err)
-	}
-	must(t, MigrateProjects(ctx, path, "local"))
-	store, err = OpenProjects(ctx, path, "local", false)
-	must(t, err)
-	defer store.Close()
-	must(t, store.Read(ctx, func(tx ports.ProjectReadTx) error {
-		flow, err := tx.Workflow(completed.ID)
-		if err != nil {
-			return err
-		}
-		if flow == nil || flow.Repair.Resume == nil || *flow.Repair.Resume.Run != run || flow.Repair.AwaitingReceipt() {
-			t.Fatalf("lost completed receipt: %+v", flow)
-		}
-		return nil
-	}))
-	must(t, DrainProjects(ctx, path, "local"))
-	if err := DowngradeProjects(ctx, path, "local", false); !record.Is(err, ports.ErrBusy) {
-		t.Fatalf("a genuine pending approval must keep drain fenced: %v", err)
-	}
-	must(t, store.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
-		flow, err := tx.Workflow(pending.ID)
-		if err != nil {
-			return err
-		}
-		flow.Repair.Cancelled = true
-		return tx.PutWorkflow(pending.ID, *flow)
-	}))
-	must(t, DowngradeProjects(ctx, path, "local", false))
 }

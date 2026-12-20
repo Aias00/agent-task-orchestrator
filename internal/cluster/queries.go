@@ -369,3 +369,10 @@ func boundHostCheckGuidance(g *ports.HostCheckGuidance, run *ports.RunID) *ports
 	}
 	return nil
 }
+
+func (s Service) PendingAcceptance(ctx context.Context, c ports.Caller, target ports.TaskTarget, view ports.StatusView) (*ports.PendingAcceptance, error) {
+	if _, err := s.authorize(ctx, c, ports.OpAccept, &target, nil, nil); err != nil {
+		return nil, err
+	}
+	return parent.PendingMemberAcceptance(view), nil
+}

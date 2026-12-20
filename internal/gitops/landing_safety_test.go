@@ -24,7 +24,7 @@ func TestManualEmptyProductStillRequiresEligibleMain(t *testing.T) {
 			f.git("branch", "-M", "main")
 			parent := wt.Base
 			bare := addBareOrigin(t, root)
-			if _, err := pushLanding(t.Context(), wt.Task.Repository, ports.LandingReceipt{Target: "refs/heads/main", Head: parent}, ""); err != nil {
+			if _, err := sendLanding(t.Context(), wt.Task.Repository, ports.LandingPush{Target: "refs/heads/main", Head: parent}, nil); err != nil {
 				t.Fatal(err)
 			}
 			tree := ports.GitOID(f.git("rev-parse", "main^{tree}"))
@@ -263,7 +263,7 @@ func TestOfflineStorageLandingStillFencesTaskHead(t *testing.T) {
 		t.Fatal(err)
 	}
 	linked := filepath.Join(disk, "worktrees", name)
-	f.git("worktree", "add", "-b", branchName(other.ID), linked)
+	f.git("worktree", "add", "-b", ports.TaskBranch(other.ID), linked)
 	f.git("worktree", "lock", "--reason", storageLockReason(target), linked)
 	admin := filepath.Join(string(other.Repository.Key), "worktrees", name)
 	if err := os.Rename(disk, disk+"-away"); err != nil {
@@ -276,7 +276,7 @@ func TestOfflineStorageLandingStillFencesTaskHead(t *testing.T) {
 	// The matching lock alone must not let a missing checkout own main.
 	f.write(admin, "HEAD", "ref: refs/heads/main\n")
 	f.assertConflict()
-	f.write(admin, "HEAD", "ref: refs/heads/"+branchName(other.ID)+"\n")
+	f.write(admin, "HEAD", "ref: refs/heads/"+ports.TaskBranch(other.ID)+"\n")
 	checked := false
 	pub, err := f.repo.PublishWithFence(t.Context(), f.c, func(ctx context.Context) error {
 		if _, err := os.Stat(filepath.Join(string(other.Repository.Key), "refs", "heads", "main.lock")); err != nil || checked {

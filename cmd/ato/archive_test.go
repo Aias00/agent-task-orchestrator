@@ -240,7 +240,7 @@ func TestWorktreeArchiveStandaloneCLI(t *testing.T) {
 	}
 }
 
-func TestWorktreeArchiveParentLegacyCLI(t *testing.T) {
+func TestWorktreeArchiveParentMemberCLI(t *testing.T) {
 	f := newRuntimeCLI(t, fixtureWorkerOK)
 	ctx := t.Context()
 	legacyHome := filepath.Join(f.root, "legacy")
@@ -285,10 +285,6 @@ func TestWorktreeArchiveParentLegacyCLI(t *testing.T) {
 	requireNoError(t, err)
 	archiveCLI(t, f, ports.ErrBusy, args...)
 	requireNoError(t, lease.Release())
-	archiveSQL(t, db, "PRAGMA user_version=5")
-	archiveSQL(t, db, "DROP TRIGGER notifications_legacy_insert")
-	archiveSQL(t, db, "ALTER TABLE notifications DROP COLUMN delivery_json")
-	requireNoError(t, sqlite.MigrateParents(ctx, layout.TasksDB, true))
 	archiveCLI(t, f, ports.ErrParentTaskControl, string(member), "--confirm")
 	got := archiveCLI(t, f, "", args...)
 	if got.ParentID == nil || *got.ParentID != parent.Task.ID || got.Generation == nil || *got.Generation != 2 ||
@@ -302,11 +298,11 @@ func TestWorktreeArchiveParentLegacyCLI(t *testing.T) {
 	if restored.Path != wt.Path || restored.ArchivePath != got.ArchivePath {
 		t.Fatalf("legacy restore changed placement: %+v", restored)
 	}
-	for ledger, want := range map[*sql.DB]int{db: 5, parentDB: 2} {
+	for ledger, want := range map[*sql.DB]int{db: ports.LocalSchemaVersion, parentDB: ports.ParentSchemaVersion} {
 		var version int
 		requireNoError(t, ledger.QueryRow("PRAGMA user_version").Scan(&version))
 		if version != want {
-			t.Fatalf("archiving migrated legacy schema %d to %d", want, version)
+			t.Fatalf("archiving changed schema %d to %d", want, version)
 		}
 	}
 }

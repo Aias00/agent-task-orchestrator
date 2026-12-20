@@ -10,7 +10,7 @@ func taskReadArguments(op ports.Operation, args map[string]any, cluster bool) er
 		return contract.Error(ports.ErrNotFound, nil)
 	}
 	if op == ports.OpTaskEvent {
-		_, taskErr := requireTask(args, "task_id")
+		taskErr := requireID(args, "task_id", "task")
 		event, eventErr := requireText(args, "event_id")
 		if taskErr != nil || eventErr != nil || len(args) != 2 || len(event) > 64 {
 			return usage()
@@ -18,7 +18,7 @@ func taskReadArguments(op ports.Operation, args map[string]any, cluster bool) er
 		return nil
 	}
 	if op == ports.OpTaskChanges {
-		_, taskErr := requireTask(args, "task_id")
+		taskErr := requireID(args, "task_id", "task")
 		since, sinceErr := requireText(args, "since")
 		if taskErr != nil || sinceErr != nil || len(since) > 64 {
 			return usage()

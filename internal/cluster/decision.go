@@ -7,6 +7,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 func (s Service) DecisionReceipt(ctx context.Context, c ports.Caller, req ports.DecisionRequest) (ports.DecisionReceipt, error) {
@@ -132,7 +133,7 @@ func boundDecision(receipt *ports.DecisionReceipt, b ports.TaskBinding, occurren
 // An explicit replay may return an earlier run's already-recorded answer
 // even while the command itself is fenced to the current member generation.
 func matchesMemberControlRun(r ports.ControlReceipt, f ports.ParentFence, op ports.CommandKind, arguments ports.JSONDocument) bool {
-	if equal(r.RunID, f.RunID) {
+	if record.Equal(r.RunID, f.RunID) {
 		return true
 	}
 	if op != ports.CommandAnswer || r.State != ports.EffectApplied {
@@ -147,5 +148,5 @@ func matchesMemberControlRun(r ports.ControlReceipt, f ports.ParentFence, op por
 	}
 	return json.Unmarshal(arguments, &args) == nil && args.Occurrence != "" && json.Unmarshal(r.Detail, &detail) == nil &&
 		boundDecision(detail.Decision, r.Task, args.Occurrence) && detail.Decision.Occurrence.Kind == ports.CommandAnswer &&
-		detail.Decision.Occurrence.QuestionID == args.Question && equal(r.RunID, detail.Decision.Occurrence.RunID)
+		detail.Decision.Occurrence.QuestionID == args.Question && record.Equal(r.RunID, detail.Decision.Occurrence.RunID)
 }

@@ -9,6 +9,8 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/webhook"
 )
 
 // The Responses adapter sends conversation text only. No native shell, MCP,
@@ -115,7 +117,7 @@ func responseDecision(raw []byte) (chatDecision, error) {
 			Content    []struct{ Type, Text string }
 		} `json:"output"`
 	}
-	if !decodeObject(raw, &result) || result.Status != "completed" {
+	if !webhook.DecodeObject(raw, &result) || result.Status != "completed" {
 		return chatDecision{}, errChatModel
 	}
 	var answer string

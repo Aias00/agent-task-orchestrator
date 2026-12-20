@@ -42,13 +42,6 @@ type Logger struct {
 	protectedValues   map[string]bool
 }
 
-// NewLogger creates an access logger writing to w with default strict field
-// validation (only "@local" is emitted as Principal unless AllowedPrincipals
-// is configured via NewLoggerWithConfig).
-func NewLogger(w io.Writer) *Logger {
-	return NewLoggerWithConfig(w, LoggerConfig{})
-}
-
 // NewLoggerWithConfig creates an access logger constrained to configured
 // principals and protected secret values.
 func NewLoggerWithConfig(w io.Writer, cfg LoggerConfig) *Logger {

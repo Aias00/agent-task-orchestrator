@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -229,7 +228,7 @@ func configuredSecretFile(path string) string {
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || info.Size() > maxSize {
 		return ""
 	}
-	raw, err := io.ReadAll(io.LimitReader(f, maxSize+1))
+	raw, err := platform.ReadRegular(f, maxSize)
 	if err != nil || len(raw) > maxSize {
 		return ""
 	}

@@ -1,14 +1,13 @@
 package contract
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"unicode/utf8"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/credential"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"golang.org/x/text/cases"
 )
 
 var verdictChoices = []string{"approve", "request_changes", "blocked"}
@@ -60,9 +59,9 @@ func ValidateWorkerResult(doc ports.JSONDocument) (ports.WorkerResult, error) {
 	}
 	status, _ := raw["status"].(string)
 	// Completed outcomes never consume blocker details. Continue screening
-	// their credentials, but ignore compiler paths in the discarded field.
+	// the discarded field for credentials.
 	if status == string(ports.WorkerCompleted) {
-		if workerTextMatches(raw["blocker_details"], credential.Contains) {
+		if containsSensitiveWorkerText(raw["blocker_details"]) {
 			return out, Error(ports.ErrInvalidEvidence, nil)
 		}
 		delete(raw, "blocker_details")
@@ -86,9 +85,13 @@ func ValidateWorkerResult(doc ports.JSONDocument) (ports.WorkerResult, error) {
 			return out, Error(ports.ErrInvalidEvidence, nil)
 		}
 	}
-	result := ports.WorkerResult{AcceptanceSuggestions: suggestions, Status: ports.WorkerStatus(status), Summary: summary, Blocker: blocker, NextStep: next, Reported: true}
+	result := ports.WorkerResult{AcceptanceSuggestions: suggestions, Status: ports.WorkerStatus(status), Summary: redactWorkerHomePath(summary), Blocker: redactWorkerHomePath(blocker), NextStep: redactWorkerHomePath(next), Reported: true}
 	if details := raw["blocker_details"]; details != nil {
-		result.BlockerDetails, _ = workerBlockerDetails(details)
+		parsed, detailErr := workerBlockerDetails(details)
+		if errors.Is(detailErr, errWorkerBlockerDetailTooLarge) {
+			return out, Error(ports.ErrInvalidEvidence, nil)
+		}
+		result.BlockerDetails = parsed
 	}
 	return result, nil
 }
@@ -185,7 +188,7 @@ func reviewVerdict(raw object, assessmentsRequired bool) (ports.ReviewVerdict, e
 		if !slices.Contains(categoryChoices, finding.Category) {
 			return out, reviewErr(prefix+".category", "must be one of: "+strings.Join(categoryChoices, ", "))
 		}
-		if !cleanReviewPath(finding.File) {
+		if !ValidRelativePath(finding.File, true, nil) {
 			return out, reviewErr(prefix+".file", "must be a repository-relative path")
 		}
 		if !lineRE.MatchString(finding.Lines) {
@@ -218,13 +221,6 @@ func reviewVerdict(raw object, assessmentsRequired bool) (ports.ReviewVerdict, e
 		out.Assessments, err = parseAssessments(raw["assessments"])
 	}
 	return out, err
-}
-
-func cleanReviewPath(path string) bool {
-	if strings.HasPrefix(path, "/") || strings.HasPrefix(path, "-") || strings.ContainsRune(path, '\\') {
-		return false
-	}
-	return !slices.ContainsFunc(strings.Split(path, "/"), func(part string) bool { return part == "" || part == "." || part == ".." })
 }
 
 func parseAssessments(value any) (*ports.ReviewAssessments, error) {
@@ -296,21 +292,4 @@ func ValidateReviewResponse(doc ports.JSONDocument, peerIDs []string, assessment
 	v, _ := raw["verdict"].(object)
 	out, err = reviewVerdict(v, assessmentsRequired)
 	return out, replies, err
-}
-
-func BlockerFingerprint(tree string, doc ports.JSONDocument) (ports.SHA256, error) {
-	verdict, err := ValidateReviewVerdict(doc, false)
-	if err != nil {
-		return "", err
-	}
-	rows := make([][]string, 0)
-	fold := cases.Fold()
-	for _, finding := range verdict.Findings {
-		if finding.Severity == "blocker" {
-			title := strings.Join(strings.FieldsFunc(fold.String(finding.Title), whitespace), " ")
-			rows = append(rows, []string{finding.File, finding.Category, title})
-		}
-	}
-	slices.SortFunc(rows, slices.Compare[[]string])
-	return Digest([]any{tree, rows})
 }

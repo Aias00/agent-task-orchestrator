@@ -406,59 +406,13 @@ type proxyTestRoundTripper func(*http.Request) (*http.Response, error)
 
 func (f proxyTestRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func TestNodeProxyHeartbeatPreservesLegacyControllerCompatibility(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		attempts int
-	}{{"current controller", 1}, {"without Worker diagnostics", 2}, {"without repository states", 3},
-		{"without diff gap", 4}, {"without worker starts", 5}} {
-		t.Run(tc.name, func(t *testing.T) {
-			calls := 0
-			client := &NodeProxyClient{
-				binding: proxyNodeA, url: "https://fixture.invalid" + NodeAuthorityPath, token: proxyTokenA,
-				http: &http.Client{Transport: proxyTestRoundTripper(func(r *http.Request) (*http.Response, error) {
-					calls++
-					raw, err := io.ReadAll(r.Body)
-					if err != nil {
-						return nil, err
-					}
-					if bytes.Contains(raw, []byte(`"worker_diagnostics":`)) != (calls == 1) ||
-						bytes.Contains(raw, []byte(`"repository_states":`)) != (calls <= 2) ||
-						bytes.Contains(raw, []byte(`"diff_unavailable_at":`)) != (calls <= 3) ||
-						bytes.Contains(raw, []byte(`"worker_starts":2`)) != (calls <= 4) ||
-						!bytes.Contains(raw, []byte(`"activity":"quiet"`)) || !bytes.Contains(raw, []byte(`"execution_count":1`)) {
-						t.Fatalf("heartbeat %d has unexpected fields: %s", calls, raw)
-					}
-					reply := nodeAuthorityResponse{Protocol: nodeAuthorityVersion, OK: new(true), Data: json.RawMessage(`{}`)}
-					status := http.StatusOK
-					if calls < tc.attempts {
-						reply.OK, reply.Data, reply.Error = new(false), json.RawMessage(`null`), contract.Error(ports.ErrInvalidJSON, nil)
-						status = contract.HTTPStatus(reply.Error)
-					}
-					body, err := json.Marshal(reply)
-					return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}},
-						Body: io.NopCloser(bytes.NewReader(body))}, err
-				})},
-			}
-			now := time.Now().UTC()
-			observation := ports.NodeObservation{Binding: proxyNodeA, RepositoryStates: []ports.RepositoryState{{Alias: "fixture"}}, Board: []ports.BoardObservation{
-				{ExecutionCount: 1, WorkerStarts: new(2), Activity: "quiet", DiffUnavailableAt: &now},
-			}}
-			observation.Capabilities.WorkerDiagnostics = []ports.WorkerDiagnostic{{Provider: ports.ProviderPi, Protocol: "batch"}}
-			if err := client.RecordNodeHeartbeat(t.Context(), observation); err != nil || calls != tc.attempts ||
-				observation.Board[0].DiffUnavailableAt != &now || !record.Equal(observation.Board[0].WorkerStarts, new(2)) {
-				t.Fatalf("heartbeat retry calls = %d, err = %v", calls, err)
-			}
-		})
-	}
-}
-
-func TestNodeProxyAcceptsAdditiveResponseFields(t *testing.T) {
+func TestNodeProxyResponseEnvelopeAndAdditiveData(t *testing.T) {
 	a := newProxyTestAuthority()
 	_, s := proxyServer(t, a, NodeProxyHandlerConfig{}, false)
 	c := testProxyClient(t, s, proxyNodeA, proxyTokenA)
 	transport := c.http.Transport.(*http.Transport)
 	t.Cleanup(transport.CloseIdleConnections)
+	var addEnvelopeField bool
 	c.http.Transport = proxyTestRoundTripper(func(r *http.Request) (*http.Response, error) {
 		response, err := transport.RoundTrip(r)
 		if err != nil {
@@ -471,6 +425,9 @@ func TestNodeProxyAcceptsAdditiveResponseFields(t *testing.T) {
 		}
 		body = bytes.Replace(body, []byte(`"data":{`), []byte(`"data":{"controller_field":true,`), 1)
 		body = bytes.Replace(body, []byte(`"snapshot":{`), []byte(`"snapshot":{"controller_field":true,`), 1)
+		if addEnvelopeField {
+			body = bytes.Replace(body, []byte(`{`), []byte(`{"controller_field":true,`), 1)
+		}
 		response.Body = io.NopCloser(bytes.NewReader(body))
 		response.ContentLength = int64(len(body))
 		return response, nil
@@ -489,6 +446,10 @@ func TestNodeProxyAcceptsAdditiveResponseFields(t *testing.T) {
 	})
 	if err != nil || !called || proxyOutcome(t, a) != nil {
 		t.Fatalf("fence with additive response fields: callback ran=%t, err=%v", called, err)
+	}
+	addEnvelopeField = true
+	if _, err := c.ClusterTask(t.Context(), a.task.Task.ID); errorCode(err) != ports.ErrNodeProtocolError {
+		t.Fatalf("unknown response envelope field: %v", err)
 	}
 }
 
@@ -621,13 +582,7 @@ func TestNodeProxySecurityBoundary(t *testing.T) {
 		{"foreign heartbeat", proxyTokenB, fromB(opRecordHeartbeat, proxyHeartbeat{Observation: ports.NodeObservation{Binding: proxyNodeA}}), 403, ports.ErrForbidden, nil},
 		{"foreign runtime heartbeat", proxyTokenA, proxyRequestBody(t, proxyNodeA, opRecordHeartbeat, foreignRuntime), 403, ports.ErrForbidden, nil},
 		{"foreign task", proxyTokenB, fromB(opClusterTask, proxyTaskID{lease.TaskID}), 403, ports.ErrForbidden, nil},
-		{"foreign task inputs", proxyTokenB, fromB(opClusterInputs, proxyTaskID{lease.TaskID}), 403, ports.ErrForbidden, nil},
-		{"foreign task pending", proxyTokenB, fromB(opPendingCommand, proxyTaskID{lease.TaskID}), 403, ports.ErrForbidden, nil},
-		{"foreign cmd history", proxyTokenB, fromB(opCommandHistory, proxyHistory{TaskID: lease.TaskID}), 403, ports.ErrForbidden, nil},
-		{"foreign unary task fence", proxyTokenB, fromB(opFenceTask, lease), 403, ports.ErrForbidden, nil},
 		{"foreign task fence", proxyTokenB, fromB(opTaskCommandFence, ports.LeaseCommand{Node: proxyNodeB, Lease: lease}), 403, ports.ErrForbidden, nil},
-		{"foreign task inputs fence", proxyTokenB, fromB(opTaskCommandInputs, ports.LeaseCommand{Node: proxyNodeB, Lease: lease}), 403, ports.ErrForbidden, nil},
-		{"foreign standalone inputs fence", proxyTokenB, fromB(opStandaloneInputs, lease), 403, ports.ErrForbidden, nil},
 		{"foreign settlement", proxyTokenB, fromB(opSettleCommand, ports.ClusterSettlement{Lease: lease, Command: &a.command}), 403, ports.ErrForbidden, nil},
 		{"settlement fault rejected", proxyTokenA, proxyRequestBody(t, proxyNodeA, opSettleCommand,
 			ports.ClusterSettlement{Lease: lease, Fault: &faultCode}), 403, ports.ErrForbidden, nil},
@@ -638,9 +593,7 @@ func TestNodeProxySecurityBoundary(t *testing.T) {
 		{"foreign local publication", proxyTokenA, proxyRequestBody(t, proxyNodeA, opBeginPublication, proxyPublication{Lease: lease, Run: foreignLocalRun}), 403, ports.ErrForbidden, nil},
 		{"foreign local publication fence", proxyTokenA, proxyRequestBody(t, proxyNodeA, opPublicationFence, proxyPublicationFence{lease, foreignLocalRun}), 403, ports.ErrForbidden, nil},
 		{"foreign parent", proxyTokenB, fromB(opParentSnapshot, proxyTaskID{"parent-private"}), 403, ports.ErrForbidden, nil},
-		{"foreign parent commands", proxyTokenB, fromB(opParentHistory, proxyHistory{TaskID: "parent-private"}), 403, ports.ErrForbidden, nil},
 		{"foreign child fence", proxyTokenB, fromB(opFenceParent, ports.ParentFence{ParentID: a.parent.Task.ID, ChildName: "alpha"}), 403, ports.ErrForbidden, nil},
-		{"foreign child callback fence", proxyTokenB, fromB(opParentFence, proxyParentFence{Fence: ports.ParentFence{ParentID: a.parent.Task.ID, ChildName: "alpha"}}), 403, ports.ErrForbidden, nil},
 		{"foreign finish", proxyTokenB, fromB(opFinishFence, proxyFenceFinish{Session: start.Session, Commit: &commit}), 403, ports.ErrForbidden, nil},
 		{"unknown operation", proxyTokenA, proxyRequestBody(t, proxyNodeA, "claim_task", struct{}{}), 403, ports.ErrForbidden, nil},
 	} {

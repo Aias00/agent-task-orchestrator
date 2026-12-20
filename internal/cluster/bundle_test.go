@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
@@ -29,95 +30,157 @@ func TestBundleGitOutputLimit(t *testing.T) {
 	}
 }
 
-func TestBundleTransferPreservesBinding(t *testing.T) {
+func TestBaselineGoBundleTransferPreservesBinding(t *testing.T) {
 	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
 		t.Skip("set ATO_INTEGRATION_GIT=1 to enable isolated Git fixtures")
 	}
-	for _, pythonBinding := range []bool{false, true} {
-		name := "go"
-		if pythonBinding {
-			name = "python"
+	ctx := t.Context()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ATO_HOME", filepath.Join(root, "ato"))
+	t.Setenv("CODEX_HOME", filepath.Join(root, "codex"))
+	source := ports.Repository{Alias: "demo", Root: filepath.Join(root, "source"), Key: ports.RepoKey(filepath.Join(root, "source", ".git"))}
+	dest := ports.Repository{Alias: "demo", Root: filepath.Join(root, "dest"), Key: ports.RepoKey(filepath.Join(root, "dest", ".git"))}
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := bundleGitText(ctx, dir, append([]string{"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"}, args...)...)
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
 		}
-		t.Run(name, func(t *testing.T) {
-			ctx := t.Context()
-			root, err := filepath.EvalSymlinks(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("ATO_HOME", filepath.Join(root, "ato"))
-			t.Setenv("CODEX_HOME", filepath.Join(root, "codex"))
-			source := ports.Repository{Alias: "demo", Root: filepath.Join(root, "source"), Key: ports.RepoKey(filepath.Join(root, "source", ".git"))}
-			dest := ports.Repository{Alias: "demo", Root: filepath.Join(root, "dest"), Key: ports.RepoKey(filepath.Join(root, "dest", ".git"))}
-			git := func(dir string, args ...string) string {
-				t.Helper()
-				out, err := bundleGitText(ctx, dir, append([]string{"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"}, args...)...)
+		return out
+	}
+	git(root, "init", source.Root)
+	git(source.Root, "commit", "--allow-empty", "-m", "base")
+	base := ports.GitOID(git(source.Root, "rev-parse", "HEAD"))
+	if err := os.CopyFS(dest.Root, os.DirFS(source.Root)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source.Root, "edge-a.txt"), []byte("edge-a\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(source.Root, "add", "edge-a.txt")
+	git(source.Root, "commit", "-m", "synthetic product")
+	commit := ports.GitOID(git(source.Root, "rev-parse", "HEAD"))
+	tree := ports.GitOID(git(source.Root, "rev-parse", "HEAD^{tree}"))
+	parentID := ports.TaskID("task-00000000000000000000000000000001")
+	run := ports.RunID("run-00000000000000000000000000000001")
+	sha := contract.SHA256([]byte("input"))
+	product := ports.ProductID("product-" + sha)
+	sourceNode := ports.NodeID("source")
+	parentTask := ports.ParentSnapshot{Task: ports.TaskBinding{ID: parentID, Repository: source},
+		Definition: ports.ParentDefinition{Digest: contract.SHA256([]byte("parent")), Spec: ports.FrozenSpec{Base: base},
+			Integration: &sourceNode, Children: []ports.ChildDefinition{{Name: "edge-a", Execution: &sourceNode}}}}
+	for _, sourceName := range []string{"edge-a", IntegrationSource} {
+		t.Run(sourceName, func(t *testing.T) {
+			snapshot := parentTask
+			taskID := ports.TaskID("task-00000000000000000000000000000002")
+			binding := ports.BundleBinding{ParentID: parentID, ChildName: "edge-a", TaskID: taskID,
+				RunID: &run, InputSHA: sha, ProductID: &product}
+			ex := ports.ChildExecution{Child: ports.ChildSnapshot{Task: ports.TaskBinding{ID: taskID, Kind: ports.FinalTask}}}
+			if sourceName == IntegrationSource {
+				ex.Manifest, err = parent.ReadManifest(bundleTestDocument(t, map[string]any{
+					"base_commit": commit, "input_tree": tree, "dependencies": []any{},
+				}))
 				if err != nil {
-					t.Fatalf("git %v: %v", args, err)
+					t.Fatal(err)
 				}
-				return out
-			}
-			git(root, "init", source.Root)
-			git(source.Root, "commit", "--allow-empty", "-m", "base")
-			base := ports.GitOID(git(source.Root, "rev-parse", "HEAD"))
-			if err := os.CopyFS(dest.Root, os.DirFS(source.Root)); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(source.Root, "edge-a.txt"), []byte("edge-a\n"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			git(source.Root, "add", "edge-a.txt")
-			git(source.Root, "commit", "-m", "synthetic product")
-			commit := ports.GitOID(git(source.Root, "rev-parse", "HEAD"))
-			tree := ports.GitOID(git(source.Root, "rev-parse", "HEAD^{tree}"))
-			parentID := ports.TaskID("task-00000000000000000000000000000001")
-			run := ports.RunID("run-00000000000000000000000000000001")
-			sha := contract.SHA256([]byte("input"))
-			product := ports.ProductID("product-" + sha)
-			binding := ports.BundleBinding{ParentID: parentID, ChildName: "edge-a", TaskID: "task-00000000000000000000000000000002",
-				Generation: 0, RunID: &run, InputSHA: sha, ProductID: &product}
-			if pythonBinding {
-				ctx = withBundleScope(ctx, ports.ParentSnapshot{Task: ports.TaskBinding{ID: parentID, Repository: source},
-					Definition: ports.ParentDefinition{Digest: contract.SHA256([]byte("parent"))}})
+				binding.ChildName, binding.RunID, binding.ProductID, binding.InputSHA = parent.Final, nil, nil, ex.Manifest.Digest
 			}
 			exporter := Bundles{Directory: filepath.Join(root, "exports"), Locks: platform.Locks{}}
 			importer := Bundles{Directory: filepath.Join(root, "imports"), Locks: platform.Locks{}}
-			bundle, err := exporter.ExportBundle(ctx, source, ports.BundleManifest{Binding: binding, Base: base, Commit: commit, Tree: tree})
+			scope := withBundleScope(ctx, snapshot)
+			request := ports.BundleManifest{Binding: binding, Base: base, Commit: commit, Tree: tree}
+			bundle, err := exporter.ExportBundle(scope, source, request)
 			if err != nil {
-				t.Fatalf("export gen=%d run=%s: %v", binding.Generation, run, err)
+				t.Fatal(err)
+			}
+			// Pin the v2.10.1 Go format independently of the current parser.
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(bundle.Document, &fields); err != nil {
+				t.Fatal(err)
+			}
+			want := bundleTestDocument(t, map[string]any{"parent_task_id": parentID, "parent_spec_sha256": snapshot.Definition.Digest,
+				"repo": source.Alias, "name": binding.ChildName, "task_id": taskID, "generation": binding.Generation,
+				"run_id": binding.RunID, "input_sha256": binding.InputSHA, "product_id": binding.ProductID})
+			if !bytes.Equal(fields["binding"], want) {
+				t.Fatalf("baseline Go binding: got %s, want %s", fields["binding"], want)
+			}
+			if retained, err := exporter.ExportBundle(scope, source, request); err != nil || retained.ID != bundle.ID {
+				t.Fatalf("reopen retained export: %+v, %v", retained, err)
+			}
+			if sourceName == IntegrationSource {
+				ex.Manifest, err = parent.EncodeManifest(ex.Manifest, &bundle)
+			} else {
+				wrapped := parent.BundleDocument(bundle)
+				artifact := ports.DependencyProduct{ChildName: sourceName, TaskID: taskID, RunID: run, ProductID: product, Commit: commit, Tree: tree, Bundle: &bundle}
+				snapshot.Children = []ports.ChildSnapshot{{State: "passed", Task: ports.TaskBinding{ID: taskID, ChildName: sourceName},
+					RunID: &run, Artifact: &artifact, Manifest: &ports.IntegrationManifest{Digest: sha},
+					Document: bundleTestDocument(t, map[string]any{"artifact": map[string]any{"bundle": wrapped}})}}
+				ex.Manifest, err = parent.ReadManifest(bundleTestDocument(t, map[string]any{"dependencies": []map[string]any{{
+					"node": sourceName, "task_id": taskID, "run_id": run, "generation": binding.Generation,
+					"product_id": product, "commit": commit, "tree": tree, "bundle": wrapped,
+				}}}))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			admitted, site, err := expectedBundle(snapshot, ex, sourceName)
+			if err != nil || site != sourceNode || admitted.ID != bundle.ID {
+				t.Fatalf("baseline Go bundle admission: %+v, %s, %v", admitted, site, err)
 			}
 			var reformatted bytes.Buffer
-			if err := json.Indent(&reformatted, bundle.Document, "", "  "); err != nil {
+			if err := json.Indent(&reformatted, admitted.Document, "", "  "); err != nil {
 				t.Fatal(err)
 			}
-			// The controller stores the manifest as JSONB and returns the same
-			// object with different bytes.
-			bundle.Document = reformatted.Bytes()
-			sourceStatus, err := exporter.CheckBundle(ctx, source, bundle, true)
-			if err != nil || !sourceStatus.Published {
-				t.Fatalf("source status: %+v, %v", sourceStatus, err)
-			}
-			chunk, err := exporter.ReadBundle(ctx, bundle, 0)
+			// PostgreSQL JSONB may change the document's formatting.
+			admitted.Document = reformatted.Bytes()
+			chunk, err := exporter.ReadBundle(ctx, *admitted, 0)
 			if err != nil || chunk.NextOffset != nil {
-				t.Fatalf("fixture bundle did not fit in one chunk: %v", err)
+				t.Fatalf("read retained Go bundle: %+v, %v", chunk.NextOffset, err)
 			}
-			if _, err := importer.ReceiveBundle(ctx, bundle, chunk); err != nil {
+			if _, err := importer.ReceiveBundle(ctx, *admitted, chunk); err != nil {
 				t.Fatal(err)
 			}
-			published, err := importer.PublishBundle(ctx, dest, bundle)
+			published, err := importer.PublishBundle(ctx, dest, *admitted)
 			if err != nil || !published.Published {
 				t.Fatalf("publish: %+v, %v", published, err)
 			}
-			replay, err := importer.CheckBundle(ctx, dest, bundle, false)
+			admitted, _, err = expectedBundle(snapshot, ex, sourceName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			replay, err := importer.CheckBundle(ctx, dest, *admitted, false)
 			if err != nil || !replay.Published {
-				t.Fatalf("destination status: %+v, %v", replay, err)
+				t.Fatalf("readmit transferred bundle: %+v, %v", replay, err)
 			}
-			if got := git(dest.Root, "show", string(commit)+":edge-a.txt"); got != "edge-a" {
-				t.Fatalf("imported content = %q", got)
+			for _, change := range []func(*ports.ParentSnapshot){
+				func(p *ports.ParentSnapshot) { p.Definition.Digest = contract.SHA256([]byte("different parent")) },
+				func(p *ports.ParentSnapshot) { p.Task.Repository.Alias = "different-repo" },
+			} {
+				wrong := snapshot
+				change(&wrong)
+				if _, _, err := expectedBundle(wrong, ex, sourceName); errorCode(err) != ports.ErrInvalidEvidence {
+					t.Fatalf("wrong parent binding accepted: %v", err)
+				}
 			}
-			bundle.Binding.Generation++
-			if _, err := importer.CheckBundle(ctx, dest, bundle, false); errorCode(err) != ports.ErrInvalidEvidence {
+			admitted.Binding.Generation++
+			if _, err := importer.CheckBundle(ctx, dest, *admitted, false); errorCode(err) != ports.ErrInvalidEvidence {
 				t.Fatalf("wrong generation accepted: %v", err)
 			}
 		})
 	}
+	if got := git(dest.Root, "show", string(commit)+":edge-a.txt"); got != "edge-a" {
+		t.Fatalf("imported content = %q", got)
+	}
+}
+
+func bundleTestDocument(t *testing.T, fields map[string]any) ports.JSONDocument {
+	t.Helper()
+	doc, err := contract.Encode(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return doc
 }

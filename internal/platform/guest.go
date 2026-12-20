@@ -90,7 +90,7 @@ func (g GuestTester) sshArgs(root string) ([]string, error) {
 			path = filepath.Join(home, path)
 		}
 		path, err := filepath.EvalSymlinks(path)
-		if err != nil || !within(path, home) || within(path, root) || strings.ContainsFunc(path, func(c rune) bool { return c < 32 || c == 127 || strings.ContainsRune(`%$"\`, c) }) {
+		if err != nil || !PathWithin(path, home) || PathWithin(path, root) || strings.ContainsFunc(path, func(c rune) bool { return c < 32 || c == 127 || strings.ContainsRune(`%$"\`, c) }) {
 			return "", guestError("guest authorization files must be inside ATO_HOME and outside the source tree")
 		}
 		var st unix.Stat_t
@@ -107,7 +107,7 @@ func (g GuestTester) sshArgs(root string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	raw, err := smallFile(known, 4096)
+	raw, err := ReadRegularFile(known, 4096)
 	if err != nil {
 		return nil, guestError("guest host-key pin is unavailable")
 	}

@@ -39,7 +39,7 @@ func normalizeTimeline(op ports.Operation, args map[string]any) error {
 			}
 		}
 		if run {
-			_, err := requireRun(args, "run_id")
+			err := requireID(args, "run_id", "run")
 			return err
 		}
 		return nil
@@ -48,18 +48,18 @@ func normalizeTimeline(op ports.Operation, args map[string]any) error {
 		if version || event || source || page || cursor {
 			return usage()
 		}
-		_, err := requireRun(args, "run_id")
+		err := requireID(args, "run_id", "run")
 		return err
 	}
 	if op == ports.OpEvidence && args["section"] == "execution" && (run || source) {
 		if !run || version || event || page || cursor || limit {
 			return usage()
 		}
-		if _, err := requireRun(args, "run_id"); err != nil {
+		if err := requireID(args, "run_id", "run"); err != nil {
 			return err
 		}
 		if source {
-			_, err := requireSHA(args, "source_instance")
+			err := requireString(args, "source_instance", validSHA)
 			return err
 		}
 		return nil
@@ -95,12 +95,12 @@ func normalizeTimeline(op ports.Operation, args map[string]any) error {
 		}
 	}
 	if run {
-		if _, err := requireRun(args, "run_id"); err != nil {
+		if err := requireID(args, "run_id", "run"); err != nil {
 			return usage()
 		}
 	}
 	if source {
-		if _, err := requireSHA(args, "source_instance"); err != nil {
+		if err := requireString(args, "source_instance", validSHA); err != nil {
 			return usage()
 		}
 	}

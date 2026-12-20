@@ -126,7 +126,7 @@ func (a telegramAdapter) decode(headers http.Header, raw []byte, _ time.Time) (d
 			} `json:"reply_to_message"`
 		} `json:"message"`
 	}
-	if !decodeObject(raw, &update) || update.ID == nil || *update.ID < 0 {
+	if !DecodeObject(raw, &update) || update.ID == nil || *update.ID < 0 {
 		return delivery{}, errEvent
 	}
 	m := update.Message
@@ -157,7 +157,7 @@ func (a telegramAdapter) decode(headers http.Header, raw []byte, _ time.Time) (d
 		text = "/ato " + rest
 	}
 	if material, ok := strings.CutPrefix(text, "/ato run "); ok {
-		if material = strings.TrimSpace(material); validMaterial(material, maxTaskBytes) {
+		if material = strings.TrimSpace(material); ValidMaterial(material, maxTaskBytes) {
 			in.material = material
 			return delivery{message: &in}, nil
 		}
@@ -216,7 +216,7 @@ func (t telegramReplies) send(ctx context.Context, r replyIntent) (string, strin
 	}
 	raw, err = io.ReadAll(io.LimitReader(resp.Body, maxReceiptBytes+1))
 	if resp.StatusCode != http.StatusOK || err != nil || len(raw) > maxReceiptBytes ||
-		!decodeObject(raw, &result) || !result.OK || !validTelegramID(result.Result.ID, false) ||
+		!DecodeObject(raw, &result) || !result.OK || !validTelegramID(result.Result.ID, false) ||
 		result.Result.ID <= messageID || result.Result.Chat.ID != chat {
 		return "", uncertain
 	}

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
@@ -80,7 +81,7 @@ func (a Adapter) recordWorkerCandidate(d *ports.WorkerDiagnostic, source, path, 
 }
 
 func (a Adapter) workerLayoutVersion(kind ports.ProviderKind, path string) string {
-	home := envValue(a.environment(), "HOME")
+	home := platform.EnvValue(a.environment(), "HOME")
 	if !filepath.IsAbs(home) || path == "" {
 		return ""
 	}

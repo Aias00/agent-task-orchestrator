@@ -2,7 +2,6 @@ package integrationtests
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -454,8 +453,7 @@ func closeBridgeFixture(t *testing.T, f *acpMigrationInspector) {
 
 func inspectACPJournal(t *testing.T, r *reviewRegression, mode string) {
 	t.Helper()
-	db, err := sql.Open("sqlite", r.path)
-	must(t, err)
+	db := openSQLite(t, r.path)
 	defer db.Close()
 	rows, err := db.QueryContext(r.ctx, "SELECT round, member_id, request_id, launch_json, dispatch_json, receipt_json FROM acpx_reviews ORDER BY rowid")
 	must(t, err)

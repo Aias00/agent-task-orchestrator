@@ -69,7 +69,7 @@ func TestStandaloneWorkspaceAcrossRESTAndMCP(t *testing.T) {
 		must(t, err)
 		return ports.LaunchReceipt{State: ports.EffectApplied}, nil
 	}}
-	handler := (&atohttp.Service{Config: f.cfg, Gateway: f.gw, Ops: catalog.NetworkOperations(ports.LocalAuthority), MCPPath: "/mcp"}).NewHandler()
+	handler := (&atohttp.Service{Config: f.cfg, Gateway: f.gw, Ops: catalog.ServerOperations(ports.LocalAuthority, false), MCPPath: "/mcp"}).NewHandler()
 	body := `{"spec":` + workspaceSpec + `}`
 	valid := replyFrom(t, handler, request(f.ctx, "POST", "/api/v1/validate", body, ""))
 	requireReply(t, valid, "")

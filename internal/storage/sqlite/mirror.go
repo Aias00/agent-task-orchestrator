@@ -155,7 +155,7 @@ func (s *Local) ReplaceChildGeneration(ctx context.Context, current ports.TaskRe
 		return out, record.Error(ports.ErrBindingChanged)
 	}
 	generation := record.StableTaskID(*b.ParentID, "execution/"+b.ChildName+"/"+strconv.FormatInt(int64(*b.Generation), 10))
-	if filepath.Base(next.Worktree.Path) != string(generation) || branchName(next.Worktree.Ref) != "ato/"+string(generation) {
+	if filepath.Base(next.Worktree.Path) != string(generation) || ports.BranchName(next.Worktree.Ref) != "ato/"+string(generation) {
 		return out, record.Error(ports.ErrBindingChanged)
 	}
 	l, e := s.worktreeLock(ctx, b.ID)
@@ -196,7 +196,7 @@ func (s *Local) ReplaceChildGeneration(ctx context.Context, current ports.TaskRe
 		if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE tasks SET base_commit=?,branch=?,worktree_path=?,worktree_state='present',
 			spec_json=?,spec_sha256=?,reviewer_json=?,product_json=NULL,acceptance_json=NULL,stage_json=NULL,active_run_id=NULL,
 			stop_requested=0,status='queued',reason=NULL,next_step=NULL,revision=revision+1,updated_at=? WHERE id=? AND revision=?`,
-			next.Spec.Base, branchName(next.Worktree.Ref), next.Worktree.Path, string(next.Spec.Document), next.Spec.Digest, reviewer, record.Now(), b.ID, t.Revision); e != nil {
+			next.Spec.Base, ports.BranchName(next.Worktree.Ref), next.Worktree.Path, string(next.Spec.Document), next.Spec.Digest, reviewer, record.Now(), b.ID, t.Revision); e != nil {
 			return e
 		}
 		if _, e = tx.ExecContext(ctx, "UPDATE questions SET state='superseded' WHERE task_id=? AND state IN ('open','answered')", b.ID); e != nil {

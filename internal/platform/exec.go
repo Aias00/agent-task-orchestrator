@@ -182,7 +182,7 @@ func closePipes(pipes [4][2]*os.File) {
 
 func executable(name, dir string, env []string) (string, error) {
 	if !strings.ContainsRune(name, '/') {
-		path := envValue(env, "PATH")
+		path := EnvValue(env, "PATH")
 		if env == nil {
 			path = os.Getenv("PATH")
 		}
@@ -215,7 +215,8 @@ func executableFile(path string) bool {
 	return err == nil && info.Mode().IsRegular() && unix.Access(path, unix.X_OK) == nil
 }
 
-func envValue(env []string, name string) string {
+// EnvValue returns the last value set for name in env, as os/exec does.
+func EnvValue(env []string, name string) string {
 	for i := len(env) - 1; i >= 0; i-- {
 		if value, ok := strings.CutPrefix(env[i], name+"="); ok {
 			return value

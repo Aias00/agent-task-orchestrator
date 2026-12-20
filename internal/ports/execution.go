@@ -15,21 +15,19 @@ const (
 )
 
 type RunRecord struct {
-	Binding              RunBinding
-	Kind                 RunKind
-	State                RunState
-	Outcome              *string
-	Reason               *ErrorCode
-	Executor             *ProcessIdentity
-	Child                *ProcessIdentity
-	StartedAt            *time.Time
-	FinishedAt           *time.Time
-	Stop                 bool
-	Stage                JSONDocument
-	LegacyTimeoutSeconds *int64
-	LegacyTimeoutSource  *string
-	Launch               *LaunchObservation  // Optional detail from the owning run ledger.
-	Preparation          *RunPreparationMode // Absent on runs without a recorded preparation mode.
+	Binding     RunBinding
+	Kind        RunKind
+	State       RunState
+	Outcome     *string
+	Reason      *ErrorCode
+	Executor    *ProcessIdentity
+	Child       *ProcessIdentity
+	StartedAt   *time.Time
+	FinishedAt  *time.Time
+	Stop        bool
+	Stage       JSONDocument
+	Launch      *LaunchObservation  // Optional detail from the owning run ledger.
+	Preparation *RunPreparationMode // Absent on runs without a recorded preparation mode.
 }
 
 type DispatchIntent struct {
@@ -46,20 +44,19 @@ type DispatchIntent struct {
 }
 
 type RunPreparation struct {
-	Quota                 *QuotaResumeFence
-	Task                  TaskBinding
-	RunID                 RunID
-	Kind                  RunKind
-	ExpectedRowRevision   Revision
-	Frozen                FrozenSpec
-	Worktree              *Worktree
-	ChecksOnly            bool
-	VerificationOnly      bool // Final runs skip worker dispatch.
-	ForceHostCheckResume  bool `json:",omitempty"`
-	Request               *RequestIntent
-	FollowupVersion       string
-	LaunchToken           SHA256
-	LegacyTimeoutOverride *int64
+	Quota                *QuotaResumeFence
+	Task                 TaskBinding
+	RunID                RunID
+	Kind                 RunKind
+	ExpectedRowRevision  Revision
+	Frozen               FrozenSpec
+	Worktree             *Worktree
+	ChecksOnly           bool
+	VerificationOnly     bool // Final runs skip worker dispatch.
+	ForceHostCheckResume bool `json:",omitempty"`
+	Request              *RequestIntent
+	FollowupVersion      string
+	LaunchToken          SHA256
 }
 
 // LaunchIntent identifies the single permitted spawn of a prepared run.

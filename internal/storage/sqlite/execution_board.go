@@ -67,7 +67,7 @@ func (b ExecutionBoard) ReadExecutionBoard(ctx context.Context, caller ports.Cal
 		query.Cursor != "" && query.RootTaskID != nil || query.Sort != "" && !query.Sort.Temporal() {
 		return out, record.Error(ports.ErrUsage)
 	}
-	query.Limit, query.MemberLimit = boardLimit(query.Limit), boardLimit(query.MemberLimit)
+	query.Limit, query.MemberLimit = ports.BoardLimit(query.Limit), ports.BoardLimit(query.MemberLimit)
 	query.Search = strings.ToLower(strings.TrimSpace(query.Search))
 	rows, err := b.Tasks.boardRows(ctx)
 	if err != nil {
@@ -142,13 +142,6 @@ func (b ExecutionBoard) ReadExecutionBoard(ctx context.Context, caller ports.Cal
 	}
 	out.Insights = insights.Result()
 	return b.boardPage(ctx, caller, query, out, groups)
-}
-
-func boardLimit(limit int) int {
-	if limit == 0 {
-		return ports.ExecutionBoardDefaultLimit
-	}
-	return min(limit, ports.ExecutionBoardMaxLimit)
 }
 
 func (b ExecutionBoard) boardParents(ctx context.Context) (out []record.Parent, err error) {

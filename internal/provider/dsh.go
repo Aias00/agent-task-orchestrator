@@ -17,6 +17,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/credential"
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"golang.org/x/sys/unix"
 )
@@ -78,9 +79,9 @@ func (a Adapter) dshInstallationPath(path, worktree, run string, executable bool
 		return ""
 	}
 	protected := []string{worktree, run}
-	atoHome := envValue(a.environment(), "ATO_HOME")
+	atoHome := platform.EnvValue(a.environment(), "ATO_HOME")
 	if atoHome == "" {
-		if home := envValue(a.environment(), "HOME"); home != "" {
+		if home := platform.EnvValue(a.environment(), "HOME"); home != "" {
 			atoHome = filepath.Join(home, ".local/share/ato")
 		}
 	}
@@ -94,7 +95,7 @@ func (a Adapter) dshInstallationPath(path, worktree, run string, executable bool
 		protected = append(protected, "/run", "/tmp")
 	}
 	for _, root := range protected {
-		if root != "" && within(path, root) {
+		if root != "" && platform.PathWithin(path, root) {
 			return ""
 		}
 	}
@@ -297,7 +298,7 @@ func (a Adapter) dshFingerprintWithFacts(ctx context.Context, cfg DSHConfig, req
 		return "", err
 	}
 	return contract.Digest(map[string]any{"format": "ato-go-dsh-v1", "os": runtime.GOOS, "arch": runtime.GOARCH,
-		"host": host, "uid": os.Getuid(), "ato_home": envValue(a.environment(), "ATO_HOME"),
+		"host": host, "uid": os.Getuid(), "ato_home": platform.EnvValue(a.environment(), "ATO_HOME"),
 		"implementation": []any{self, implementation.Size(), implementation.ModTime().UnixNano()},
 		"node_version":   node, "files": files, "default_model": cfg.DefaultModel,
 		"overlay": map[string]any{
@@ -308,12 +309,12 @@ func (a Adapter) dshFingerprintWithFacts(ctx context.Context, cfg DSHConfig, req
 
 func (a Adapter) dshCredential(cfg DSHConfig) string {
 	env := a.environment()
-	key := envValue(env, cfg.APIKeyEnv)
+	key := platform.EnvValue(env, cfg.APIKeyEnv)
 	if slices.Contains(a.Config.TransportCredentialValues, key) {
 		return ""
 	}
 	for _, name := range a.Config.TransportCredentialNames {
-		if name == cfg.APIKeyEnv || envValue(env, name) == key {
+		if name == cfg.APIKeyEnv || platform.EnvValue(env, name) == key {
 			return ""
 		}
 	}

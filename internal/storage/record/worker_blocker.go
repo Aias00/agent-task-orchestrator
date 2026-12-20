@@ -51,7 +51,7 @@ func StripWorkerBlockersFromTrace(raw ports.JSONDocument) ports.JSONDocument {
 // WorkerBlocker reads the bounded diagnostic from a host-written finish
 // event. Older finish events, including ones with no detail, are valid.
 func WorkerBlocker(raw string, run ports.RunID, event ports.EventID) *ports.WorkerBlockerReceipt {
-	if len(raw) > 32<<10 {
+	if len(raw) > contract.WorkerBlockerEventMaxBytes {
 		return nil
 	}
 	doc, _ := Decode[Object](raw)

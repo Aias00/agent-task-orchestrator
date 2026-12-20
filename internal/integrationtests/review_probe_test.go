@@ -2,7 +2,6 @@ package integrationtests
 
 import (
 	"context"
-	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,8 +48,7 @@ func TestReviewWorkerProbeDiagnostic(t *testing.T) {
 				}
 			}
 			r.run(t, "blocked", code)
-			db, err := sql.Open("sqlite", r.path)
-			must(t, err)
+			db := openSQLite(t, r.path)
 			defer db.Close()
 			var next, rawEvidence string
 			must(t, db.QueryRowContext(r.ctx, "SELECT next_step FROM tasks WHERE id=?", taskOne).Scan(&next))

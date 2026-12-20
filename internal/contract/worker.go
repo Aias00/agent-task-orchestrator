@@ -60,17 +60,20 @@ func normalizeAgent(value any, reviewer bool) (ports.AgentSelection, object, err
 	return out, doc, nil
 }
 
-func legacyTimeout(raw, doc object) (*int64, error) {
-	value, exists := raw["timeout_seconds"]
-	if !exists {
-		return nil, nil
+// retainFrozenTimeout keeps the digest of previously frozen specs.
+func retainFrozenTimeout(raw, doc object, stored bool) error {
+	value, present := raw["timeout_seconds"]
+	if !present {
+		return nil
 	}
-	n, ok := inRange(value, 0, math.MaxInt64)
+	timeout, ok := inRange(value, 0, math.MaxInt64)
 	if !ok {
-		return nil, ErrorDetail(invalidSpec, nil, "Deprecated timeout_seconds must be a nonnegative 64-bit integer.")
+		return ErrorDetail(invalidSpec, nil, "Deprecated timeout_seconds must be a nonnegative 64-bit integer.")
 	}
-	doc["timeout_seconds"] = n
-	return &n, nil
+	if stored {
+		doc["timeout_seconds"] = timeout
+	}
+	return nil
 }
 
 // EffectiveWorker applies the legacy model fallback without modifying the
@@ -197,8 +200,7 @@ func normalizeWorker(value any, stored bool) (ports.WorkerContract, object, erro
 		n := int(limit)
 		out.MaxNoProgress, doc["max_no_progress_rounds"] = &n, n
 	}
-	out.LegacyTimeoutSeconds, err = legacyTimeout(raw, doc)
-	if err != nil {
+	if err := retainFrozenTimeout(raw, doc, stored); err != nil {
 		return out, nil, err
 	}
 	if value, exists := raw["validation_scope"]; exists {

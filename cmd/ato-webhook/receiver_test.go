@@ -1,31 +1,17 @@
 package main
 
 import (
-	"bytes"
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
-	"path/filepath"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/chatbot"
 	"github.com/Aias00/agent-task-orchestrator/internal/webhook"
+	"github.com/Aias00/agent-task-orchestrator/internal/webhook/webhooktest"
 )
 
-const (
-	fixtureKey    = "fixture-encrypt-key"
-	fixtureToken  = "fixture-verification"
-	fixtureTaskID = "task-00000000000000000000000000000001"
-)
+const ()
 
 const fixtureSpec = `{
   "schema_version": 1, "repo": "demo", "base_ref": "0000000000000000000000000000000000000001",
@@ -36,77 +22,8 @@ const fixtureSpec = `{
   }
 }`
 
-const fixtureBearer = "local-webhook-fixture-token"
-
-func sendFixture(handler http.Handler, raw []byte) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(http.MethodPost, "/webhooks/feishu", bytes.NewReader(raw))
-	req.Header = signFixture(raw, time.Now())
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	return rec
-}
-
 // Events API 2.0 uses a JSON string in message.content and mention key references
 // in the text. These are synthetic IDs using the published receive-event shape.
-const messageShape = `{
-  "schema": "2.0",
-  "header": {
-    "event_id": "%s", "event_type": "im.message.receive_v1",
-    "create_time": "1760000000000", "token": "", "app_id": "cli_example", "tenant_key": "tenant_example"
-  },
-  "event": {
-    "sender": {"sender_id": {"union_id": "on_example", "open_id": "ou_sender"},
-               "sender_type": "user", "tenant_key": "tenant_example"},
-    "message": {"message_id": "om_example", "chat_id": "oc_example", "chat_type": "group",
-                "message_type": "text", "content": %s}
-  }
-}`
-
-func fixtureEvent(t *testing.T, eventID, text string) string {
-	t.Helper()
-	content, err := json.Marshal(map[string]string{"text": text})
-	if err != nil {
-		t.Fatal(err)
-	}
-	encoded, err := json.Marshal(string(content))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return fmt.Sprintf(messageShape, eventID, encoded)
-}
-
-func encryptFixture(t *testing.T, plain string) []byte {
-	t.Helper()
-	key := sha256.Sum256([]byte(fixtureKey))
-	block, err := aes.NewCipher(key[:])
-	if err != nil {
-		t.Fatal(err)
-	}
-	iv := bytes.Repeat([]byte{7}, aes.BlockSize)
-	pad := aes.BlockSize - len(plain)%aes.BlockSize
-	padded := append([]byte(plain), bytes.Repeat([]byte{byte(pad)}, pad)...)
-	cipher.NewCBCEncrypter(block, iv).CryptBlocks(padded, padded)
-	return []byte(`{"encrypt":"` + base64.StdEncoding.EncodeToString(append(iv, padded...)) + `"}`)
-}
-
-func signFixture(raw []byte, at time.Time) http.Header {
-	timestamp := fmt.Sprint(at.Unix())
-	sum := sha256.Sum256([]byte(timestamp + "fixture-nonce" + fixtureKey + string(raw)))
-	h := http.Header{}
-	h.Set("X-Lark-Request-Timestamp", timestamp)
-	h.Set("X-Lark-Request-Nonce", "fixture-nonce")
-	h.Set("X-Lark-Signature", hex.EncodeToString(sum[:]))
-	return h
-}
-
-func sendConversation(t *testing.T, h http.Handler, id, chat, parent, root, text string) {
-	t.Helper()
-	plain := strings.NewReplacer("om_example", id, "oc_example", chat, `"message_type":`,
-		fmt.Sprintf(`"parent_id":%q,"root_id":%q,"message_type":`, parent, root)).Replace(fixtureEvent(t, "event-"+id, text))
-	if got := sendFixture(h, encryptFixture(t, plain)); got.Code != 200 {
-		t.Fatalf("callback %s returned %d", id, got.Code)
-	}
-}
 
 type receiverFixture struct {
 	dir, file string
@@ -116,12 +33,8 @@ type receiverFixture struct {
 
 func newReceiverFixture(t *testing.T, transport staticTransport) *receiverFixture {
 	t.Helper()
-	t.Setenv("ATO_WEBHOOK_TEST_TOKEN", fixtureBearer)
-	t.Setenv("ATO_WEBHOOK_TEST_KEY", fixtureKey)
-	t.Setenv("ATO_WEBHOOK_TEST_VERIFY", fixtureToken)
-	t.Setenv("ATO_WEBHOOK_TEST_SECRET", "fixture-app-secret")
-	dir := t.TempDir()
-	return &receiverFixture{dir: filepath.Join(dir, "state"), file: filepath.Join(dir, "webhook.json"), transport: transport}
+	dir, file := webhooktest.ReceiverPaths(t)
+	return &receiverFixture{dir: dir, file: file, transport: transport}
 }
 
 func (f *receiverFixture) open(t *testing.T) *webhook.Receiver {
@@ -148,24 +61,14 @@ func (f *receiverFixture) openWithChat(t *testing.T, chat webhook.ChatFactory) *
 	if err := os.WriteFile(f.file, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	h, err := webhook.OpenReceiver(t.Context(), f.file, webhook.ServeOptions{Chat: chat, Transport: staticTransport(func(req *http.Request) (*http.Response, error) {
-		if req.URL.Host != "open.feishu.cn" {
-			return f.transport(req)
+	h, err := webhook.OpenReceiver(t.Context(), f.file, webhook.ServeOptions{Chat: chat, Transport: webhooktest.ReplyTransport(t, func(req *http.Request) (*http.Response, error) {
+		if f.transport == nil {
+			t.Fatalf("unexpected request: %s %s", req.Method, req.URL)
 		}
-		rec := httptest.NewRecorder()
-		if req.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" {
-			_ = json.NewEncoder(rec).Encode(map[string]any{"code": 0, "tenant_access_token": "fixture-tenant-token", "expire": 7200})
-			return rec.Result(), nil
-		}
-		id := strings.TrimSuffix(strings.TrimPrefix(req.URL.Path, "/open-apis/im/v1/messages/"), "/reply")
-		var body, content map[string]string
-		if req.Method != http.MethodPost || !strings.HasPrefix(id, "om_") ||
-			json.NewDecoder(req.Body).Decode(&body) != nil || json.Unmarshal([]byte(body["content"]), &content) != nil {
-			t.Fatalf("unexpected reply request: %s", req.URL)
-		}
-		f.replies = append(f.replies, content["text"])
-		_ = json.NewEncoder(rec).Encode(map[string]any{"code": 0, "data": map[string]string{"message_id": id + "_reply"}})
-		return rec.Result(), nil
+		return f.transport(req)
+	}, func(reply webhooktest.Reply) string {
+		f.replies = append(f.replies, reply.Text)
+		return reply.ID + "_reply"
 	})})
 	if err != nil {
 		t.Fatal(err)
@@ -174,9 +77,7 @@ func (f *receiverFixture) openWithChat(t *testing.T, chat webhook.ChatFactory) *
 	return h
 }
 
-type staticTransport func(*http.Request) (*http.Response, error)
-
-func (f staticTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+type staticTransport = webhooktest.Transport
 
 func statusFixture(t *testing.T, dir string) []webhook.Status {
 	t.Helper()

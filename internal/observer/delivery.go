@@ -125,17 +125,8 @@ func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.No
 	default:
 		return o.dispose(read, box, *c, ports.NoticeUnsupported, "UNSUPPORTED_NOTICE_KIND")
 	}
-	if expiredProgress(n, p) {
-		return o.dispose(read, box, *c, ports.NoticeCancelled, "PROGRESS_WINDOW_EXPIRED")
-	}
-	if n.Kind == ports.NoticeWatchdog && p.Mode == ports.NotificationQuiet {
-		state, err := o.watchdogNoticeState(read, n, p.Mode)
-		if state != ports.NoticeClaimed || err != nil {
-			return o.disposeWatchdog(read, box, *c, state, err)
-		}
-	}
-	if o.d.Sender == nil || p.Sender.Available != nil && !*p.Sender.Available {
-		return o.release(read, box, *c, nil)
+	if deliverable, err := o.checkDeliverable(read, box, *c, p, p.Mode == ports.NotificationQuiet); !deliverable {
+		return err
 	}
 	if verifier, ok := o.d.Sender.(interface {
 		VerifyTarget(context.Context, string) (bool, error)
@@ -169,7 +160,7 @@ func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.No
 	if completions != nil && n.Kind == ports.NoticeCompletion {
 		cutoff := completionCutoff(o.completionTime(), p)
 		if completionExpired(n, cutoff) {
-			batch, err := completions.ExpireCompletions(read, n.Repository, *n.Target, cutoff, "", c, noticeMuteReason(p, n) == "")
+			batch, err := completions.ExpireCompletions(read, n.Repository, *n.Target, cutoff, "", c, noticeMuteReason(p, n) == "", o.completionBatchSize)
 			if err != nil {
 				return o.release(read, box, *c, err)
 			}
@@ -182,17 +173,8 @@ func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.No
 	if reason := noticeMuteReason(p, n); reason != "" {
 		return o.dispose(read, box, *c, ports.NoticeMuted, reason)
 	}
-	if expiredProgress(n, p) {
-		return o.dispose(read, box, *c, ports.NoticeCancelled, "PROGRESS_WINDOW_EXPIRED")
-	}
-	if n.Kind == ports.NoticeWatchdog {
-		state, err := o.watchdogNoticeState(read, n, p.Mode)
-		if state != ports.NoticeClaimed || err != nil {
-			return o.disposeWatchdog(read, box, *c, state, err)
-		}
-	}
-	if p.Sender.Available != nil && !*p.Sender.Available {
-		return o.release(read, box, *c, nil)
+	if deliverable, err := o.checkDeliverable(read, box, *c, p, true); !deliverable {
+		return err
 	}
 	a, err := box.Begin(read, *c, witness)
 	if err != nil || a == nil {
@@ -217,6 +199,23 @@ func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.No
 	}
 	o.count(ports.NoticeSent)
 	return nil
+}
+
+func (o *Observer) checkDeliverable(ctx context.Context, box ports.Outbox, claim ports.NoticeClaim, policy ports.NotificationPolicy, checkWatchdog bool) (bool, error) {
+	n := claim.Notice
+	if expiredProgress(n, policy) {
+		return false, o.dispose(ctx, box, claim, ports.NoticeCancelled, "PROGRESS_WINDOW_EXPIRED")
+	}
+	if n.Kind == ports.NoticeWatchdog && checkWatchdog {
+		state, err := o.watchdogNoticeState(ctx, n, policy.Mode)
+		if state != ports.NoticeClaimed || err != nil {
+			return false, o.disposeWatchdog(ctx, box, claim, state, err)
+		}
+	}
+	if o.d.Sender == nil || policy.Sender.Available != nil && !*policy.Sender.Available {
+		return false, o.release(ctx, box, claim, nil)
+	}
+	return true, nil
 }
 
 func (o *Observer) currentNoticePolicy(ctx context.Context, n ports.Notification, parentAuthority bool) (ports.NotificationPolicy, error) {

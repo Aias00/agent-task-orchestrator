@@ -8,6 +8,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/verification"
 )
@@ -269,7 +270,7 @@ func (r *execution) readReviewInitials(ctx context.Context, group ports.ReviewGr
 		if !m.Result.OK || m.Binding.MemberID == nil || m.Result.Verdict == nil {
 			return nil, nil, invalid(ports.ErrInvalidEvidence)
 		}
-		item := map[string]any{"member_id": *m.Binding.MemberID, "verdict": wireVerdict(m.Result.Verdict)}
+		item := map[string]any{"member_id": *m.Binding.MemberID, "verdict": contract.ReviewVerdictFields(m.Result.Verdict)}
 		if *m.Binding.MemberID == member {
 			initials["own"] = item
 		} else {
@@ -282,30 +283,6 @@ func (r *execution) readReviewInitials(ctx context.Context, group ports.ReviewGr
 	}
 	doc, err := document(initials)
 	return doc, peer, err
-}
-
-func wireFindings(rows []ports.Finding) []any {
-	findings := make([]any, 0, len(rows))
-	for _, f := range rows {
-		if len(f.Document) > 0 {
-			findings = append(findings, f.Document)
-			continue
-		}
-		findings = append(findings, map[string]string{"id": f.ID, "severity": f.Severity, "category": f.Category, "file": f.File,
-			"lines": f.Lines, "title": f.Title, "evidence": f.Evidence, "required_fix": f.RequiredFix})
-	}
-	return findings
-}
-
-func wireVerdict(v *ports.ReviewVerdict) map[string]any {
-	verdict := map[string]any{"verdict": v.Verdict, "summary": v.Summary, "findings": wireFindings(v.Findings),
-		"checked_items": append([]string{}, v.CheckedItems...), "residual_risks": append([]string{}, v.Risks...)}
-	if v.Assessments != nil {
-		a := v.Assessments
-		verdict["assessments"] = map[string]any{"requirements": map[string]string{"conclusion": a.Requirements.Conclusion, "summary": a.Requirements.Summary},
-			"code_quality": map[string]string{"conclusion": a.CodeQuality.Conclusion, "summary": a.CodeQuality.Summary}, "missing_evidence": append([]string{}, a.MissingEvidence...)}
-	}
-	return verdict
 }
 
 func (r *execution) finishChecksOnly(ctx context.Context, p ports.Product) error {
@@ -366,7 +343,7 @@ func (r *execution) observeRecheck(ctx context.Context, p ports.Product) error {
 	if err != nil {
 		return err
 	}
-	if receipt.State != ports.EffectApplied || receipt.RefHead == nil || !equal(receipt.RefHead, saved.RefHead) {
+	if receipt.State != ports.EffectApplied || receipt.RefHead == nil || !record.Equal(receipt.RefHead, saved.RefHead) {
 		return invalid(ports.ErrHostGitConflict)
 	}
 	return nil

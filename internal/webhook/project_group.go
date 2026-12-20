@@ -81,7 +81,7 @@ func (g projectGroup) selectProject(text string) (route, string, bool) {
 	if word == "--repo" {
 		name, material := splitWord(rest)
 		r, ok := g[name]
-		return r, material, ok && validMaterial(material, maxTaskBytes)
+		return r, material, ok && ValidMaterial(material, maxTaskBytes)
 	}
 	var selected route
 	for _, word := range strings.FieldsFunc(text, func(c rune) bool {

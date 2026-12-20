@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,6 +18,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/cluster"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/credential"
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/postgres"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
@@ -51,24 +51,12 @@ func readRegularFileLimited(path string, maxBytes int64) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxBytes {
-		return nil, os.ErrInvalid
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
-	if err != nil || int64(len(raw)) > maxBytes {
-		return nil, os.ErrInvalid
-	}
-	return raw, nil
+	return platform.ReadRegular(f, maxBytes)
 }
 
 func readConfig(path string, dst any) error {
 	bad := contract.Error(ports.ErrInvalidServerConfig, nil)
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 65536 {
-		return bad
-	}
-	raw, err := os.ReadFile(path)
+	raw, err := platform.ReadRegularFile(path, 65536)
 	if err != nil {
 		return bad
 	}
@@ -185,15 +173,6 @@ func loadController(ctx context.Context, path string) (controllerConfig, error) 
 	store := &postgres.Store{Pool: pool, Cluster: settings.Cluster, PolicySHA: contract.SHA256(settings.Policy),
 		Policy: settings.Policy, Nodes: settings.Nodes, Codec: contract.Codec{}}
 	return controllerConfig{controllerSettings: settings, Store: store}, nil
-}
-
-// ReloadControllerAuth validates controller credentials and grants without opening a database pool.
-func ReloadControllerAuth(ctx context.Context, path string, expectedCluster ports.ClusterID) (auth.Config, map[ports.PrincipalID]cluster.PrincipalGrant, []string, error) {
-	settings, err := reloadControllerSettings(ctx, path, expectedCluster)
-	if err != nil {
-		return auth.Config{}, nil, nil, err
-	}
-	return settings.Auth, settings.Grants, settings.Secrets, nil
 }
 
 func reloadControllerSettings(ctx context.Context, path string, expectedCluster ports.ClusterID) (controllerSettings, error) {

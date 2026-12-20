@@ -60,10 +60,6 @@ func RunStdio(ctx context.Context, gw *gateway.Gateway, principal auth.Principal
 	return server.Run(ctx, &mcpsdk.StdioTransport{})
 }
 
-func newServer(gw *gateway.Gateway, principal auth.Principal) (*mcpsdk.Server, error) {
-	return newServerForTransport(gw, principal, ingress.MCPStdio, false)
-}
-
 func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transport string, cluster bool) (*mcpsdk.Server, error) {
 	impl := &mcpsdk.Implementation{Name: "ato", Version: "go-transport"}
 	srv := mcpsdk.NewServer(impl, &mcpsdk.ServerOptions{
@@ -109,12 +105,14 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 			// stored requests belongs after replay checks in the backend.
 			tool.InputSchema = schema
 		} else {
-			schema := operationSchema(op)
+			var schema *jsonschema.Schema
 			if op == ports.OpActionItems {
-				schema, err = actionItemsSchema(principal.Authority)
-				if err != nil {
+				schema = new(jsonschema.Schema)
+				if err := json.Unmarshal(schemas[op], schema); err != nil {
 					return nil, fmt.Errorf("load %s input schema: %w", meta.MCPTool, err)
 				}
+			} else {
+				schema = operationSchema(op)
 			}
 			tool.InputSchema = schema
 			input, err = schema.Resolve(nil)
@@ -131,12 +129,6 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 			// The optional action-items filter can be omitted or sent as JSON null.
 			if len(raw) != 0 && !(operation == ports.OpActionItems && string(raw) == "null") {
 				args, err = validate.StrictObject(raw)
-			}
-			if err == nil && operation == ports.OpReviews {
-				if len(raw) == 0 {
-					raw = json.RawMessage(`{}`)
-				}
-				_, err = contract.ValidateArguments(operation, raw, cluster)
 			}
 			if err == nil && input != nil && input.Validate(schemaValue(args)) != nil {
 				err = &ports.APIError{Code: ports.ErrUsage}

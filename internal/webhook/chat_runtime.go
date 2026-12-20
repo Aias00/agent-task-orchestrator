@@ -247,20 +247,9 @@ func (cfg settings) chatPlacementAllowed(m message, scope, repo string, project 
 	if len(routes) == 0 {
 		return false
 	}
-	grants := routes.forChat()
-	if current, err := cfg.chat.Scope(m.forChat(), grants); err == nil && current == scope {
-		return true
-	}
-	// Base-version handoffs predate node and task-ID digests. Accept that
-	// scope only for a matching frozen task placement.
-	legacy, ok := cfg.chat.(interface {
-		LegacyPlacementScope(ChatMessage, ChatRoutes) (string, error)
-	})
-	if !ok {
-		return false
-	}
-	previous, err := legacy.LegacyPlacementScope(m.forChat(), grants)
-	return err == nil && previous == scope
+	current, err := cfg.chat.Scope(m.forChat(), routes.forChat())
+	return err == nil && current == scope
+
 }
 
 func (cfg settings) freezeCommand(m message, r route, routes projectGroup) (admission, error) {

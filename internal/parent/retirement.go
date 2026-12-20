@@ -91,10 +91,10 @@ func cleanupRetirementToken(c *checkpoint, w cleanupWorktree, s gitops.CleanupSn
 
 func (e *Engine) retireReviewed(ctx context.Context, c *checkpoint, store cleanupStore, git *gitops.Repository,
 	out ports.ParentCleanupReport, candidates []cleanupReview, r *cleanupRetirement) (ports.ParentCleanupReport, error) {
-	var selected []cleanupReview
+	var selected []cleanupExecution
 	matched := make(map[ports.SHA256]bool, len(r.confirmations))
 	for _, candidate := range candidates {
-		entry, show := e.cleanupOne(ctx, c, store, git, candidate.worktree, candidate.saved, candidate.block, false, r)
+		entry, show, execute := e.previewCleanup(ctx, c, store, git, candidate.worktree, candidate.saved, candidate.block, r)
 		if err := ctx.Err(); err != nil {
 			return out, err
 		}
@@ -106,7 +106,7 @@ func (e *Engine) retireReviewed(ctx context.Context, c *checkpoint, store cleanu
 				return out, contract.Error(ports.ErrBindingChanged, &out.Parent)
 			}
 			matched[entry.RetirementToken] = true
-			selected = append(selected, candidate)
+			selected = append(selected, execute)
 		} else if !show {
 			continue
 		}
@@ -119,11 +119,9 @@ func (e *Engine) retireReviewed(ctx context.Context, c *checkpoint, store cleanu
 	if len(selected) != len(r.confirmations) {
 		return out, contract.Error(ports.ErrBindingChanged, &out.Parent)
 	}
-	for i, candidate := range selected {
-		switch out.Worktrees[i].Action {
-		case "archive_and_remove", "finish_removal_receipt":
-			entry, _ := e.cleanupOne(ctx, c, store, git, candidate.worktree, candidate.saved, candidate.block, true, r)
-			out.Worktrees[i] = entry
+	for i, execute := range selected {
+		if execute != nil {
+			out.Worktrees[i] = execute()
 		}
 		if err := ctx.Err(); err != nil {
 			return out, err

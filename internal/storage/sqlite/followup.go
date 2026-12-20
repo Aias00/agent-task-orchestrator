@@ -77,7 +77,7 @@ func (s *Local) followupWait(ctx context.Context, tx *sql.Tx, t taskRow, i ports
 		return "PREDECESSOR_" + strings.ToUpper(string(prev.Summary.State)), nil
 	}
 	if prev.active == nil || prev.Product == nil || prev.Product.Run.RunID != *prev.active ||
-		prev.LegacyAdvisoryCompletion || prev.Summary.Blocker != nil {
+		prev.Summary.Blocker != nil {
 		return "PREDECESSOR_UNVERIFIED", nil
 	}
 	if err := s.idle(ctx, tx, prev); err != nil {

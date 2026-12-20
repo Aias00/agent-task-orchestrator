@@ -267,23 +267,7 @@ func TestNodeV2MaintenanceEffectsAndReplay(t *testing.T) {
 
 func maintenanceMCP(t *testing.T, h http.Handler, ctx context.Context, token, method string, params map[string]any) json.RawMessage {
 	t.Helper()
-	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
-	must(t, err)
-	req := request(ctx, http.MethodPost, "/mcp", string(body), "")
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	req.Header.Set("MCP-Protocol-Version", "2025-11-25")
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, req)
-	var msg struct {
-		Result json.RawMessage `json:"result"`
-		Error  json.RawMessage `json:"error"`
-	}
-	must(t, json.Unmarshal(w.Body.Bytes(), &msg))
-	if w.Code != http.StatusOK || len(msg.Result) == 0 || len(msg.Error) != 0 {
-		t.Fatalf("MCP %s HTTP %d: %s", method, w.Code, w.Body)
-	}
-	return msg.Result
+	return mcpResult(t, ctx, h, token, "2025-11-25", method, params)
 }
 
 func TestPGClusterMaintenancePublicEntrypoints(t *testing.T) {
@@ -301,14 +285,8 @@ func TestPGClusterMaintenancePublicEntrypoints(t *testing.T) {
 	t.Setenv("ATO_SERVER_TOKEN_FIXTURE", fixturePrincipalToken)
 	runCLI := func(action string, args ...string) envelope.Result {
 		t.Helper()
-		var stdout, stderr bytes.Buffer
 		argv := append([]string{"cluster", action, "--config", config}, args...)
-		code := cli.Run(ctx, cli.Options{Out: &stdout, Err: &stderr}, argv)
-		got := decode[envelope.Result](t, stdout.Bytes())
-		if code == 0 != got.OK {
-			t.Fatalf("%s exited %d: %s %s", action, code, stdout.String(), stderr.String())
-		}
-		return got
+		return cliReply(t, ctx, cli.Options{}, argv...)
 	}
 	requireReply(t, runCLI("init"), "")
 	var policy ports.JSONDocument
@@ -349,7 +327,7 @@ func TestPGClusterMaintenancePublicEntrypoints(t *testing.T) {
 	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: service, Authorizer: service.Auth}}
 	handler := (&rest.Service{Gateway: gw, Config: auth.Config{Principals: principals,
 		AllowedHosts: map[string]bool{"fixture.invalid": true}, MaxBodyBytes: 1 << 20},
-		Ops: catalog.NetworkOperations(ports.ClusterAuthority), MCPPath: "/mcp"}).NewHandler()
+		Ops: catalog.ServerOperations(ports.ClusterAuthority, false), MCPPath: "/mcp"}).NewHandler()
 	post := func(actor ports.PrincipalID, route, body, key string) envelope.Result {
 		t.Helper()
 		req := request(ctx, http.MethodPost, "/api/v1/tasks/"+string(taskOne)+"/"+route, body, key)
@@ -437,60 +415,6 @@ func TestPGClusterMaintenancePublicEntrypoints(t *testing.T) {
 	}
 }
 
-type askTransportRecorder struct {
-	ports.TaskCommands
-	caller ports.Caller
-	ask    ports.AskRequest
-	calls  int
-}
-
-func (r *askTransportRecorder) Ask(_ context.Context, c ports.Caller, q ports.AskRequest) (ports.Question, error) {
-	r.caller, r.ask = c, q
-	r.calls++
-	return ports.Question{TaskID: q.TaskID, State: "pending"}, nil
-}
-
-func TestClusterMaintenanceTransportScope(t *testing.T) {
-	isolated(t)
-	recorder := &askTransportRecorder{}
-	cfg := auth.Config{Principals: map[ports.PrincipalID]auth.Principal{
-		"controller": {Name: "controller", Token: fixturePrincipalToken, Authority: ports.ClusterAuthority, Scopes: map[ports.Scope]bool{ports.ScopeControl: true}},
-		"reader":     {Name: "reader", Token: "reader-token", Authority: ports.ClusterAuthority, Scopes: map[ports.Scope]bool{ports.ScopeRead: true}},
-		"local":      {Name: "local", Token: "fixture-token", Authority: ports.LocalAuthority, Scopes: map[ports.Scope]bool{ports.ScopeControl: true}},
-	}, AllowedHosts: map[string]bool{"fixture.invalid": true}, MaxBodyBytes: 1 << 20}
-	handler := (&rest.Service{Gateway: &gateway.Gateway{Backend: gateway.Backend{Commands: recorder}}, Config: cfg,
-		Ops: catalog.NetworkOperations(ports.ClusterAuthority), MCPPath: "/mcp"}).NewHandler()
-	args := map[string]any{"request_id": "stable-key", "task_id": taskOne, "kind": "confirm", "question": "Proceed?"}
-	result := maintenanceMCP(t, handler, t.Context(), fixturePrincipalToken, "tools/call", map[string]any{"name": "ato_ask", "arguments": args})
-	called := decode[struct {
-		StructuredContent envelope.Result `json:"structuredContent"`
-	}](t, result)
-	requireReply(t, called.StructuredContent, "")
-	if recorder.calls != 1 || recorder.caller.Origin != ports.OriginMCP || recorder.ask.Key == nil || *recorder.ask.Key != "stable-key" ||
-		recorder.ask.TaskID != taskOne || recorder.ask.Question != "Proceed?" {
-		t.Fatalf("wrong typed MCP request: %+v %+v", recorder.caller, recorder.ask)
-	}
-	for _, actor := range []ports.PrincipalID{"reader", "local"} {
-		result := maintenanceMCP(t, handler, t.Context(), cfg.Principals[actor].Token, "tools/list", nil)
-		if bytes.Contains(result, []byte(`"ato_ask"`)) {
-			t.Fatalf("%s advertised the writable cluster tool: %s", actor, result)
-		}
-	}
-	path := "/api/v1/tasks/" + string(taskOne) + "/ask"
-	post := func(token, key string) envelope.Result {
-		req := request(t.Context(), http.MethodPost, path, `{"kind":"confirm","question":"Proceed?"}`, key)
-		req.Header.Set("Authorization", "Bearer "+token)
-		return replyFrom(t, handler, req)
-	}
-	requireReply(t, post("reader-token", "stable-key"), ports.ErrForbidden)
-	requireReply(t, post("fixture-token", "stable-key"), ports.ErrNotFound)
-	requireReply(t, post(fixturePrincipalToken, ""), ports.ErrUsage)
-	requireReply(t, post(fixturePrincipalToken, "stable-key"), "")
-	if recorder.calls != 2 || recorder.caller.Origin != ports.OriginREST {
-		t.Fatalf("unexpected REST dispatch: calls=%d origin=%s", recorder.calls, recorder.caller.Origin)
-	}
-}
-
 func TestStandaloneRESTCleanupWithRealWorktree(t *testing.T) {
 	f := newMaintenanceNode(t)
 	b := localDecisionProductTask(t, f)
@@ -505,7 +429,7 @@ func TestStandaloneRESTCleanupWithRealWorktree(t *testing.T) {
 	reader.Token = "reader-fixture"
 	reader.Scopes = map[ports.Scope]bool{ports.ScopeRead: true}
 	f.cfg.Principals["reader"] = reader
-	h := (&rest.Service{Config: f.cfg, Gateway: f.gw, Ops: catalog.NetworkOperations(ports.LocalAuthority)}).NewHandler()
+	h := (&rest.Service{Config: f.cfg, Gateway: f.gw, Ops: catalog.ServerOperations(ports.LocalAuthority, false)}).NewHandler()
 	post := func(token, body string) (int, envelope.Result) {
 		r := request(f.ctx, http.MethodPost, "/api/v1/tasks/"+string(b.ID)+"/cleanup", body, "feishu-clean-test")
 		r.Header.Set("Authorization", "Bearer "+token)

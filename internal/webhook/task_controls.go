@@ -111,17 +111,17 @@ func (w *controlWorker) stepReply(ctx context.Context) (bool, error) {
 
 func (w *controlWorker) followupReply(ctx context.Context, r replyIntent) (string, error) {
 	if r.outcome == "followup_denied" {
-		return followupDenied, nil
+		return FollowupDenied, nil
 	}
 	host := chatHost{store: w.store, cfg: w.cfg, ato: w.ato, reply: &r}
 	if _, allowed, err := host.Association(ctx); err != nil || !allowed {
-		return followupDenied, err
+		return FollowupDenied, err
 	}
 	if w.cfg.chat == nil {
 		if r.outcome == "followup_input_unconfirmed" {
 			return inputUncertain, nil
 		}
-		return followupDenied, nil
+		return FollowupDenied, nil
 	}
 	text, err := w.cfg.chat.FollowupReply(ctx, host, ChatReply{
 		ChatMessage: r.message.forChat(), Outcome: r.outcome, Association: r.association,
@@ -132,7 +132,7 @@ func (w *controlWorker) followupReply(ctx context.Context, r replyIntent) (strin
 	}
 	// The association can be revoked while the extension formats the reply.
 	if _, allowed, err := host.Association(ctx); err != nil || !allowed {
-		return followupDenied, err
+		return FollowupDenied, err
 	}
 	return text, nil
 }
@@ -145,7 +145,7 @@ func (w *controlWorker) handle(ctx context.Context, c control) error {
 				// The previous process may have committed the append at ATO.
 				return finish(controlResult{uncertain, "followup_input_unconfirmed", inputUncertain})
 			}
-			return finish(controlResult{rejected, "followup_denied", followupDenied})
+			return finish(controlResult{rejected, "followup_denied", FollowupDenied})
 		}
 		bound := c
 		updated, result, err := w.cfg.chat.Followup(ctx, chatHost{store: w.store, cfg: w.cfg, ato: w.ato, control: &bound}, ChatControl{
@@ -190,7 +190,7 @@ func (w *controlWorker) handle(ctx context.Context, c control) error {
 		if len(matches) > 1 || (!grantedStatus && (len(matches) != 1 || !matches[0].accepted())) || len(parent) > 1 ||
 			(len(parent) == 1 && (!parent[0].accepted() || parent[0].taskID != id)) {
 			if c.association == "none" && len(parent) == 0 && len(matches) == 0 {
-				return finish(controlResult{rejected, "followup_denied", followupDenied})
+				return finish(controlResult{rejected, "followup_denied", FollowupDenied})
 			}
 			return finish(unresolved(c))
 		}

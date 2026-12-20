@@ -12,7 +12,7 @@ func TestUpgradeBackupIncludesCommittedWAL(t *testing.T) {
 	db, err := connect(src, "rwc")
 	must(t, err)
 	defer db.Close()
-	if _, err := db.Exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA user_version=7; CREATE TABLE runtime_maintenance(id,draining); INSERT INTO runtime_maintenance VALUES(1,1)"); err != nil {
+	if _, err := db.Exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA user_version=8; CREATE TABLE runtime_maintenance(id,draining); INSERT INTO runtime_maintenance VALUES(1,1)"); err != nil {
 		t.Fatal(err)
 	}
 	if info, err := os.Stat(src + "-wal"); err != nil || info.Size() == 0 {
@@ -20,7 +20,7 @@ func TestUpgradeBackupIncludesCommittedWAL(t *testing.T) {
 	}
 	must(t, BackupLedger(t.Context(), src, dst))
 	v, draining, err := UpgradeSourceSchema(t.Context(), dst)
-	if err != nil || v != 7 || !draining {
+	if err != nil || v != 8 || !draining {
 		t.Fatalf("backup schema=%d draining=%v err=%v", v, draining, err)
 	}
 	if err := BackupLedger(t.Context(), src, dst); err == nil {

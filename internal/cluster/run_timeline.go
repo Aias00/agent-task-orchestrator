@@ -6,7 +6,6 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
@@ -122,36 +121,4 @@ func timelineEventMatches(page *ports.TimelinePage, requested *ports.EventID, ev
 	return page.SourceInstance != "" && ref.SourceInstance == page.SourceInstance && ref.TaskID == page.TaskID &&
 		event.ID > 0 && ref.EventID == event.ID && record.Equal(ref.RunID, event.RunID) &&
 		(page.RunID == nil || record.Equal(page.RunID, event.RunID)) && (requested == nil || *requested == event.ID)
-}
-
-func (n *Node) legacyMemberTimeline(ctx context.Context, ex ports.ChildExecution, q *ports.TimelineQuery, args map[string]any) (any, error) {
-	id := ex.Child.Task.ID
-	req := ports.NodeEvidenceRequest{TaskID: id, Operation: ports.OpTrace, TimelinePrincipal: ports.NodeControllerPrincipal,
-		Trace: &ports.TraceRequest{Timeline: q}}
-	if n, ok := args["cursor"].(int64); ok {
-		value := ports.EventID(n)
-		req.Trace.Cursor = &value
-	}
-	if n, ok := args["limit"].(int64); ok {
-		value := int(n)
-		req.Trace.Limit = &value
-	}
-	if err := n.bindRunTimeline(&req, ex.Child.Task); err != nil {
-		return nil, err
-	}
-	out, err := n.Parent.Runtime.ReadMemberEvidence(ctx, ex, req)
-	if err != nil {
-		return nil, err
-	}
-	if out.Trace == nil || out.Trace.Timeline == nil {
-		return nil, contract.Error(ports.ErrUnsupportedCapability, nil)
-	}
-	if len(q.EventKinds) != 0 {
-		if err := verifyRunTimeline(out.Trace.Timeline, *req.TimelineTask, q); err != nil {
-			return nil, err
-		}
-	}
-	doc := presentation.New().TraceForTask(*out.Trace, id)
-	doc["parent_task_id"], doc["child_key"] = ex.Parent, ex.Child.Task.ChildName
-	return doc, nil
 }

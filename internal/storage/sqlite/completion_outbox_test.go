@@ -19,7 +19,7 @@ func TestExpireCompletionsRollsBackOnSummaryFailure(t *testing.T) {
 	s.execFixture(t, ctx, `CREATE TRIGGER fail_summary BEFORE INSERT ON notifications WHEN NEW.kind='completion_summary'
 		BEGIN SELECT RAISE(ABORT, 'fixture summary fault'); END`)
 	cutoff := time.Now().Add(time.Hour)
-	if batch, err := s.ExpireCompletions(ctx, repo, target, cutoff, "", nil, true); err == nil || len(batch.Expired) != 0 {
+	if batch, err := s.ExpireCompletions(ctx, repo, target, cutoff, "", nil, true, 0); err == nil || len(batch.Expired) != 0 {
 		t.Fatalf("expiry with injected failure = %+v, %v", batch, err)
 	}
 	pending, err := s.Pending(ctx)
@@ -31,14 +31,14 @@ func TestExpireCompletionsRollsBackOnSummaryFailure(t *testing.T) {
 	if err != nil || claim == nil {
 		t.Fatalf("claim = %+v, %v", claim, err)
 	}
-	if batch, err := s.ExpireCompletions(ctx, repo, target, cutoff, "", nil, true); err != nil ||
+	if batch, err := s.ExpireCompletions(ctx, repo, target, cutoff, "", nil, true, 0); err != nil ||
 		len(batch.Expired) != 1 || batch.Expired[0] != pending[0].ID {
 		t.Fatalf("retry expiry of a pre-intent claim = %+v, %v", batch, err)
 	}
 	if attempt, err := s.Begin(ctx, *claim, nil); err != nil || attempt != nil {
 		t.Fatalf("expired claim began sending: %+v, %v", attempt, err)
 	}
-	if batch, err := s.ExpireCompletions(ctx, repo, target, cutoff, "", nil, true); err != nil || len(batch.Expired) != 0 {
+	if batch, err := s.ExpireCompletions(ctx, repo, target, cutoff, "", nil, true, 0); err != nil || len(batch.Expired) != 0 {
 		t.Fatalf("repeated expiry = %+v, %v", batch, err)
 	}
 	pending, err = s.Pending(ctx)
@@ -73,11 +73,11 @@ func TestExpireCompletionsResumesPastPreservedBatch(t *testing.T) {
 	}))
 	repo, target := manual.Summary.Task.Repository, *manual.Origin.SessionID
 	cutoff := time.Now()
-	first, err := s.ExpireCompletions(ctx, repo, target, cutoff, "", nil, true)
+	first, err := s.ExpireCompletions(ctx, repo, target, cutoff, "", nil, true, 0)
 	if err != nil || len(first.Preserved) != completionBatchSize || len(first.Expired) != 0 || first.Next == "" {
 		t.Fatalf("first batch = %+v, %v", first, err)
 	}
-	second, err := s.ExpireCompletions(ctx, repo, target, cutoff, first.Next, nil, true)
+	second, err := s.ExpireCompletions(ctx, repo, target, cutoff, first.Next, nil, true, 0)
 	if err != nil || len(second.Preserved) != 0 || len(second.Expired) != 1 || second.Next != "" {
 		t.Fatalf("resumed batch = %+v, %v", second, err)
 	}

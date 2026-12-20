@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"golang.org/x/sys/unix"
 )
@@ -36,7 +37,7 @@ func (a Adapter) acpHost(worktree string) (ACPXConfig, bool) {
 	cfg := *a.Config.ACPX
 	cfg.Node, cfg.Runtime, cfg.Launcher = regularPath(cfg.Node, true), regularPath(cfg.Runtime, false), regularPath(cfg.Launcher, true)
 	for _, path := range []string{cfg.Node, cfg.Runtime, cfg.Launcher} {
-		if path == "" || worktree != "" && within(path, worktree) {
+		if path == "" || worktree != "" && platform.PathWithin(path, worktree) {
 			return ACPXConfig{}, false
 		}
 	}
@@ -60,7 +61,7 @@ func (a Adapter) acpEnvironment(home, node, worktree string) ([]string, error) {
 	if err := writePrivate(filepath.Join(home, "codex", "config.toml"), []byte(toml)); err != nil {
 		return nil, err
 	}
-	if key := envValue(a.env(home), "OPENAI_API_KEY"); key != "" {
+	if key := platform.EnvValue(a.env(home), "OPENAI_API_KEY"); key != "" {
 		env = append(env, "OPENAI_API_KEY="+key, `DEFAULT_AUTH_REQUEST={"methodId":"api-key"}`)
 	}
 	return env, nil
@@ -482,58 +483,4 @@ func (a Adapter) runACP(ctx context.Context, req ports.ReviewRequest) (ports.Rev
 		return reviewFailure(ports.ErrInvalidEvidence), nil
 	}
 	return out, nil
-}
-
-// ReconcileACP uses only durable process identities. Reconciliation may clean
-// groups during STOP but cannot replay or settle an ambiguous prompt delivery.
-func (a Adapter) ReconcileACP(ctx context.Context, journal ports.ACPJournal, task ports.TaskID, stop bool) (bool, error) {
-	if a.Inspector == nil || journal == nil {
-		return false, contract.Error(ports.ErrUnsupportedCapability, nil)
-	}
-	pending, err := journal.UnsettledACP(ctx, task)
-	if err != nil || pending == nil {
-		return pending == nil && err == nil, err
-	}
-	d := pending.Dispatch
-	doc, err := decode(d.Intent.Bridge)
-	if err != nil {
-		return false, err
-	}
-	pid := field[int](doc, "pid")
-	pgid := field[int](doc, "group_id")
-	if pgid == 0 {
-		pgid = pid
-	}
-	bridge := ports.ProcessGroup{Leader: ports.ProcessIdentity{PID: pid, Birth: field[string](doc, "birth")}, PGID: pgid}
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	gone := func(g ports.ProcessGroup) bool {
-		if g.Leader.PID <= 1 || g.Leader.PID != g.PGID || g.Leader.Birth == "" {
-			return false
-		}
-		if stop {
-			state, err := a.Inspector.StopOwnedGroup(cleanup, g, 300*time.Millisecond)
-			return err == nil && (state == ports.ProcessAbsent || state == ports.ProcessExited)
-		}
-		obs, err := a.Inspector.Inspect(cleanup, g.Leader)
-		if err != nil || obs.Disposition != ports.ProcessExited && obs.Disposition != ports.ProcessAbsent {
-			return false
-		}
-		members, err := a.Inspector.Members(cleanup, g.PGID)
-		return err == nil && len(members) == 0
-	}
-	if !gone(bridge) || !gone(d.Process) {
-		return false, contract.Error(ports.ErrCleanupBlocked, nil)
-	}
-	if err := journal.RecordACPCleanup(cleanup, d.Intent.RequestID, ports.ProcessExited, true); err != nil {
-		return false, err
-	}
-	if len(d.Native) > 0 {
-		receipt, err := decode(pending.Receipt)
-		delivery := field[string](receipt, "delivery")
-		if err != nil || delivery != "finished" && delivery != "failed" && delivery != "unsent" {
-			return false, contract.Error(ports.ErrACPXDeliveryUnknown, nil)
-		}
-	}
-	return true, nil
 }

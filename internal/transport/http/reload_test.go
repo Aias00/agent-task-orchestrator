@@ -195,10 +195,6 @@ func TestReloadAccessLogProtectsUnobservedRotations(t *testing.T) {
 		}}
 	}
 	store := auth.NewConfigStore(config(initial))
-	svc := &Service{Config: store.Current()}
-	var out bytes.Buffer
-	logger := svc.NewAccessLogger(&out)
-	svc.ConfigSource = store.Current
 	store.Swap(config(intermediate))
 	next := config(active)
 	for _, name := range []string{initial, intermediate, active, "new-principal"} {
@@ -206,6 +202,16 @@ func TestReloadAccessLogProtectsUnobservedRotations(t *testing.T) {
 		next.Principals[id] = auth.Principal{Name: id}
 	}
 	store.Swap(next)
+	current := store.Current()
+	allowed := make(map[string]bool, len(current.Principals))
+	for name := range current.Principals {
+		allowed[string(name)] = true
+	}
+	var out bytes.Buffer
+	logger := telemetry.NewLoggerWithConfig(&out, telemetry.LoggerConfig{
+		AllowedPrincipals: allowed,
+		ProtectedValues:   current.ProtectedTokens(),
+	})
 	for _, name := range []string{initial, intermediate, active, "new-principal", "unknown-principal"} {
 		if err := logger.Log(telemetry.AccessEvent{Principal: name}); err != nil {
 			t.Fatal(err)

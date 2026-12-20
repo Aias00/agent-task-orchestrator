@@ -298,7 +298,7 @@ func (a Adapter) batchResult(ctx context.Context, req ports.WorkerRequest, stdou
 		}
 	endCodex:
 		if code == ok {
-			doc, err := readPrivate(output, outputLimit)
+			doc, err := platform.ReadRegularFile(output, outputLimit)
 			return doc, nil, false, err
 		}
 	case ports.ProviderClaude:

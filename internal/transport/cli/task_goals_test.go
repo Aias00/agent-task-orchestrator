@@ -166,9 +166,8 @@ func TestGoalAccessAndStaleEvidence(t *testing.T) {
 	criterion := ports.Criterion{ID: "check", Kind: ports.CommandCriterion, Description: "/private/path", Checks: [][]string{{"private command"}}}
 	f.goalSpec(public, "Check the new task", criterion)
 	f.goalSpec(private, "Operator token=synthetic-secret", criterion)
-	f.exec("PRAGMA user_version=7")
 	if view := f.goalShow(public); view.Anchor != public || len(view.Edges) > 0 || len(view.Criteria) != 1 {
-		t.Fatalf("legacy goal: %+v", view)
+		t.Fatalf("unlinked goal: %+v", view)
 	}
 	var tables int
 	historyMust(t, f.db.QueryRow("SELECT count(*) FROM sqlite_schema WHERE name='task_goal_links'").Scan(&tables))
@@ -178,8 +177,8 @@ func TestGoalAccessAndStaleEvidence(t *testing.T) {
 	f.run("", "goal", "link", string(public), "--after", string(private), "--covers", "check=check")
 	var version int
 	historyMust(t, f.db.QueryRow("PRAGMA user_version").Scan(&version))
-	if version != 7 {
-		t.Fatalf("goal link migrated the old ledger to %d", version)
+	if version != ports.LocalSchemaVersion {
+		t.Fatalf("goal link changed the ledger schema to %d", version)
 	}
 	firstRun := f.goalCheck(public, "check", "passed")
 	f.run("", "goal", "link", string(support), "--with", string(public))

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -32,6 +31,12 @@ type Checks struct {
 
 var _ ports.HostChecks = Checks{}
 
+func equalCriterion(a, b ports.Criterion) bool {
+	return a.ID == b.ID && a.Kind == b.Kind && a.Description == b.Description &&
+		a.ContractSource == b.ContractSource && a.FinalOnly == b.FinalOnly && a.RequiresLoopback == b.RequiresLoopback &&
+		slices.Equal(a.CoversParent, b.CoversParent) && slices.EqualFunc(a.Checks, b.Checks, slices.Equal[[]string])
+}
+
 func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (out ports.CheckSet, err error) {
 	if c.Exec == nil || c.Tasks == nil || c.Products == nil || req.Dispatch == nil && c.Tx == nil {
 		return out, contract.Error(ports.ErrUnsupportedCapability, nil)
@@ -48,10 +53,11 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (out port
 	if row.Worktree == nil || row.Worktree.Task.ID != req.Worktree.Task.ID || req.Worktree.Task.ID != id ||
 		row.Worktree.Base != req.Worktree.Base || row.Worktree.Path != req.Worktree.Path ||
 		strings.TrimPrefix(row.Worktree.Ref, "refs/heads/") != strings.TrimPrefix(req.Worktree.Ref, "refs/heads/") || b.Attempt < 1 ||
-		!reflect.DeepEqual(row.Spec.Contract.Acceptance, req.Criteria) ||
+		!slices.EqualFunc(row.Spec.Contract.Acceptance, req.Criteria, equalCriterion) ||
 		!contract.ValidSHA(req.Inputs.Digest) || req.Snapshot == nil || !contract.ValidProduct(*req.Snapshot) {
 		return out, contract.Error(ports.ErrBindingChanged, &id)
 	}
+	req.Criteria = row.Spec.Contract.Acceptance
 	wt := *row.Worktree
 	wt.Ref = strings.TrimPrefix(wt.Ref, "refs/heads/")
 	// The stored path and ref above identify the admitted checkout. Replacement

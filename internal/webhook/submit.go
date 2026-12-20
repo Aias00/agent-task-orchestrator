@@ -106,7 +106,7 @@ func (cfg settings) submitOnRoute(ctx context.Context, s submitter, j job) outco
 		Node    string          `json:"node"`
 		Project ports.ProjectID `json:"project_id"`
 	}
-	if !ok || !decodeObject(j.request, &frozen) || frozen.Repo != j.repo ||
+	if !ok || !DecodeObject(j.request, &frozen) || frozen.Repo != j.repo ||
 		current.node != frozen.Node || current.project != frozen.Project ||
 		j.node != frozen.Node || j.project != frozen.Project {
 		return outcome{state: rejected, code: "route_changed"}
@@ -148,7 +148,7 @@ func (s submitter) projectCall(ctx context.Context, method, path, key string, bo
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxReceiptBytes+1))
 	var result envelope.Result
-	if err != nil || len(data) > maxReceiptBytes || !decodeObject(data, &result) ||
+	if err != nil || len(data) > maxReceiptBytes || !DecodeObject(data, &result) ||
 		result.SchemaVersion != ports.EnvelopeVersion || result.OK != (result.Error == nil) || len(result.Data) == 0 {
 		return retryOutcome("invalid_receipt", ""), false
 	}
@@ -175,7 +175,7 @@ func (s submitter) submitProject(ctx context.Context, j job, project ports.Proje
 			Objective string          `json:"objective"`
 			Node      string          `json:"node"`
 		}
-		if !decodeObject(j.request, &frozen) || frozen.Objective == "" || len(frozen.Spec) == 0 {
+		if !DecodeObject(j.request, &frozen) || frozen.Objective == "" || len(frozen.Spec) == 0 {
 			return outcome{state: rejected, code: "invalid_project_request"}
 		}
 		// Replaying creation supplies the original revision even when the
@@ -267,7 +267,7 @@ func (s submitter) projectDispatch(ctx context.Context, issue ports.IssueID, id 
 
 func receipt(status int, raw []byte) outcome {
 	var res envelope.Result
-	if !decodeObject(raw, &res) || res.SchemaVersion != ports.EnvelopeVersion {
+	if !DecodeObject(raw, &res) || res.SchemaVersion != ports.EnvelopeVersion {
 		return retryOutcome("invalid_receipt", "")
 	}
 	if status == http.StatusAccepted && res.OK && res.Error == nil {

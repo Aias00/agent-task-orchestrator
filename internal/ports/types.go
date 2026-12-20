@@ -5,6 +5,7 @@ package ports
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -12,7 +13,6 @@ const (
 	LocalSchemaVersion     = 8
 	ParentSchemaVersion    = 3
 	PGSchemaVersion        = 8
-	NodeWireVersion        = 1
 	RuntimeHandoverVersion = 1
 	EnvelopeVersion        = 1
 	ObserverOnly           = "observer_only"
@@ -119,6 +119,17 @@ type TaskBinding struct {
 	ControlEpoch *Epoch
 }
 
+// RootID identifies the parent workflow or the task itself for a root binding.
+func (b TaskBinding) RootID() TaskID {
+	if b.ParentID != nil {
+		return *b.ParentID
+	}
+	return b.ID
+}
+
+func BranchName(ref string) string { return strings.TrimPrefix(ref, "refs/heads/") }
+func TaskBranch(id TaskID) string  { return "ato/" + string(id) }
+
 type RunBinding struct {
 	Task       TaskBinding
 	RunID      RunID
@@ -131,13 +142,6 @@ type RunBinding struct {
 // producer. Preserve stored bytes where available. It is never unmarshaled
 // through map[string]any for hashing or replay.
 type JSONDocument = json.RawMessage
-
-// OptionalJSON distinguishes an omitted member, JSON null, and a concrete
-// document. The codec enforces the permitted combinations for each field.
-type OptionalJSON struct {
-	Present bool
-	Value   JSONDocument // literal null is []byte("null"); nil is absent.
-}
 
 type Observation string
 
@@ -259,7 +263,6 @@ type FrozenSpec struct {
 	Guardrails             Guardrails
 	CheckFiles             *FrozenCheckFiles
 	SharedEnvironmentLinks []string
-	Legacy                 bool
 }
 
 // PushEnabled also reads the normalized document when a stored task was
@@ -280,21 +283,20 @@ func (s FrozenSpec) PushEnabled() bool {
 }
 
 type WorkerContract struct {
-	Objective            string
-	Scope                string
-	Authorization        string
-	Agent                AgentSelection
-	LegacyModel          *string
-	QuotaRecovery        bool
-	Sandbox              SandboxPolicy
-	ValidationScope      ValidationScope // Empty when omitted from the frozen spec.
-	VerificationPolicy   VerificationPolicy
-	Acceptance           []Criterion
-	CommitOnCompletion   bool
-	PushOnCompletion     bool
-	MaxAttempts          int
-	MaxNoProgress        *int
-	LegacyTimeoutSeconds *int64
+	Objective          string
+	Scope              string
+	Authorization      string
+	Agent              AgentSelection
+	LegacyModel        *string
+	QuotaRecovery      bool
+	Sandbox            SandboxPolicy
+	ValidationScope    ValidationScope // Empty when omitted from the frozen spec.
+	VerificationPolicy VerificationPolicy
+	Acceptance         []Criterion
+	CommitOnCompletion bool
+	PushOnCompletion   bool
+	MaxAttempts        int
+	MaxNoProgress      *int
 }
 
 type ValidationScope string
@@ -335,28 +337,26 @@ type Guardrails struct {
 }
 
 type ReviewerConfig struct {
-	Agent                AgentSelection
-	AllowedKinds         []ProviderKind
-	SessionMode          string
-	MaxRounds            int
-	Checklist            []string
-	DesignDocs           []FrozenDesignDoc
-	Members              []ReviewMemberConfig
-	CrossReview          bool
-	AssessmentRequired   bool
-	LegacyTimeoutSeconds *int64
-	Document             JSONDocument // Normalized config for historical matching.
-	Digest               SHA256
+	Agent              AgentSelection
+	AllowedKinds       []ProviderKind
+	SessionMode        string
+	MaxRounds          int
+	Checklist          []string
+	DesignDocs         []FrozenDesignDoc
+	Members            []ReviewMemberConfig
+	CrossReview        bool
+	AssessmentRequired bool
+	Document           JSONDocument // Normalized config for historical matching.
+	Digest             SHA256
 }
 
 type ReviewMemberConfig struct {
-	ID                   string
-	Agent                AgentSelection
-	AllowedKinds         []ProviderKind
-	SessionMode          string
-	Checklist            []string
-	LegacyTimeoutSeconds *int64
-	ConfigSHA            SHA256
+	ID           string
+	Agent        AgentSelection
+	AllowedKinds []ProviderKind
+	SessionMode  string
+	Checklist    []string
+	ConfigSHA    SHA256
 }
 
 type FrozenDesignDoc struct {
@@ -396,4 +396,12 @@ type Event struct {
 	Kind       string
 	OccurredAt time.Time
 	Detail     JSONDocument
+}
+
+// BoardLimit applies the shared execution board page limit.
+func BoardLimit(limit int) int {
+	if limit == 0 {
+		return ExecutionBoardDefaultLimit
+	}
+	return min(limit, ExecutionBoardMaxLimit)
 }

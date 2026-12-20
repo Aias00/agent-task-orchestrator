@@ -2,7 +2,6 @@ package gitops
 
 import (
 	"bufio"
-	"compress/zlib"
 	"context"
 	"crypto/rand"
 	"crypto/sha1"
@@ -12,8 +11,8 @@ import (
 	"hash"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -264,10 +263,7 @@ func archiveStaged(ctx context.Context, wt ports.Worktree, loc ports.ArchiveLoca
 func archiveBlobGit(ctx context.Context, root string, stdin *os.File, stdout io.Writer, args ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	// Match the Git safety flags in gitLimit while streaming blob data.
-	prefix := []string{"-C", root, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false", "-c", "protocol.allow=never", "-c", "core.pager=cat"}
-	cmd := exec.CommandContext(ctx, "/usr/bin/git", append(prefix, args...)...)
-	cmd.Env = gitEnvironment
+	cmd := gitCommand(ctx, root, nil, args...)
 	if stdin != nil {
 		cmd.Stdin = stdin
 	}
@@ -492,83 +488,60 @@ func blobInLocalPack(ctx context.Context, root, common, oid string) (bool, error
 	return false, nil
 }
 
-func writeLocalLooseBlob(common, oid string, src *os.File) error {
-	digest, err := archiveBlobHasher(oid)
-	if err != nil {
-		return err
+func writeLocalLooseBlob(ctx context.Context, root, common, oid string, src *os.File) error {
+	if !oidPattern.MatchString(oid) {
+		return archiveBindingError()
 	}
 	if _, err := src.Seek(0, io.SeekStart); err != nil {
 		return err
-	}
-	st, err := src.Stat()
-	if err != nil || !st.Mode().IsRegular() || st.Size() < 0 {
-		return archiveBindingError()
 	}
 	objects, err := openArchiveDir(filepath.Join(common, "objects"))
 	if err != nil {
 		return err
 	}
 	defer objects.Close()
+	staging, err := os.MkdirTemp(objects.Name(), ".ato-object-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(staging)
+	call, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	env := append(slices.Clone(gitEnvironment), "GIT_OBJECT_DIRECTORY="+staging)
+	out := boundedBuffer{limit: 128}
+	cmd := gitCommand(call, root, env, "-c", "core.fsync=loose-object", "-c", "core.fsyncMethod=fsync",
+		"hash-object", "--stdin", "-w")
+	cmd.Stdin, cmd.Stdout = src, &out
+	if err := cmd.Run(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(out.buf.String()) != oid {
+		return archiveBindingError()
+	}
+	stage, err := openArchiveDir(filepath.Join(staging, oid[:2]))
+	if err != nil {
+		return err
+	}
+	defer stage.Close()
 	if err := unix.Mkdirat(int(objects.Fd()), oid[:2], 0755); err != nil && !errors.Is(err, unix.EEXIST) {
 		return err
 	}
-	shardFD, err := unix.Openat(int(objects.Fd()), oid[:2], unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	shardFD, err := unix.Openat(int(objects.Fd()), oid[:2], directoryOpenFlags, 0)
 	if err != nil {
 		return err
 	}
 	shard := os.NewFile(uintptr(shardFD), oid[:2])
 	defer shard.Close()
-	tmpName := ".tmp-ato-obj-" + rand.Text()
-	tmpFD, err := unix.Openat(shardFD, tmpName, unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0444)
-	if err != nil {
+	if err := renameArchive(int(stage.Fd()), oid[2:], shardFD, oid[2:]); err != nil && !errors.Is(err, unix.EEXIST) {
 		return err
 	}
-	defer func() {
-		if tmpName != "" {
-			unix.Unlinkat(shardFD, tmpName, 0)
-		}
-	}()
-	tmp := os.NewFile(uintptr(tmpFD), tmpName)
-	zw := zlib.NewWriter(tmp)
-	header := fmt.Sprintf("blob %d\x00", st.Size())
-	_, err = io.WriteString(io.MultiWriter(zw, digest), header)
-	var copied int64
-	if err == nil {
-		copied, err = io.Copy(io.MultiWriter(zw, digest), io.LimitReader(src, st.Size()+1))
-	}
-	if closeErr := zw.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil && (copied != st.Size() || fmt.Sprintf("%x", digest.Sum(nil)) != oid) {
-		err = archiveBindingError()
-	}
-	if err == nil {
-		err = tmp.Sync()
-	}
-	if closeErr := tmp.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	if err := renameArchive(shardFD, tmpName, shardFD, oid[2:]); err != nil {
-		if !errors.Is(err, unix.EEXIST) {
+	if found, err := syncLooseArchiveBlob(common, oid); err != nil || !found {
+		if err != nil {
 			return err
 		}
-		// Another writer materialized the same content-addressed loose object.
-		if found, syncErr := syncLooseArchiveBlob(common, oid); syncErr != nil || !found {
-			if syncErr != nil {
-				return syncErr
-			}
-			return archiveBindingError()
-		}
-		return nil
+		return archiveBindingError()
 	}
-	tmpName = ""
-	if err := shard.Sync(); err != nil {
-		return err
-	}
-	return objects.Sync()
+	return nil
 }
 
 // hash-object -w skips writing when an alternate object store already has the
@@ -587,7 +560,7 @@ func ensureLocalArchiveBlob(ctx context.Context, root, common string, src *os.Fi
 	if err != nil || inPack {
 		return err
 	}
-	return writeLocalLooseBlob(common, oid, src)
+	return writeLocalLooseBlob(ctx, root, common, oid, src)
 }
 
 type archiveBlobDigest struct {

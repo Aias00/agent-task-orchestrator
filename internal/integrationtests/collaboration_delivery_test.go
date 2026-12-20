@@ -1,12 +1,10 @@
 package integrationtests
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/application"
@@ -86,28 +84,13 @@ func deliveryCLI(t *testing.T, f *localFixture, op string, args map[string]any) 
 	t.Helper()
 	body, err := json.Marshal(args)
 	must(t, err)
-	var out, stderr bytes.Buffer
-	status := cli.Run(f.ctx, cli.Options{Gateway: f.gw, Out: &out, Err: &stderr}, []string{"project", "call", op, string(body)})
-	if status != 0 {
-		t.Fatalf("CLI %s: code %d %s %s", op, status, &out, &stderr)
-	}
-	return decode[envelope.Result](t, out.Bytes())
+	reply := cliReply(t, f.ctx, cli.Options{Gateway: f.gw}, "project", "call", op, string(body))
+	requireReply(t, reply, "")
+	return reply
 }
 
 func deliveryMCP(t *testing.T, f *localFixture, h http.Handler, name string, args map[string]any) envelope.Result {
 	t.Helper()
-	raw, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-		"params": map[string]any{"name": "ato_" + name, "arguments": args}})
-	must(t, err)
-	r := request(f.ctx, "POST", "/mcp", string(raw), "")
-	r.Header.Set("Accept", "application/json, text/event-stream")
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, r)
-	got := decode[struct {
-		Result struct{ Content []struct{ Text string } }
-	}](t, w.Body.Bytes())
-	if w.Code != 200 || len(got.Result.Content) != 1 {
-		t.Fatalf("MCP %s: %d %s", name, w.Code, w.Body)
-	}
-	return decode[envelope.Result](t, []byte(got.Result.Content[0].Text))
+	reply, _ := callMCP(t, f.ctx, h, "", "", "ato_"+name, args)
+	return reply
 }

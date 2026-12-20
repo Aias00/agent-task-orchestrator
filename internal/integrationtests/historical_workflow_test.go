@@ -3,7 +3,6 @@ package integrationtests
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -236,8 +235,7 @@ func TestGenerationCheckoutChecksAndHistoricalProductExport(t *testing.T) {
 	saved, err := contract.Encode(map[string]any{"product_id": product.ID, "base": base, "worktree": wt.Path, "branch": wt.Ref,
 		"checks_sha256": digest, "task_input": map[string]any{"run_id": runOne, "revision": input.Revision, "sha256": input.Digest}})
 	must(t, err)
-	db, err := sql.Open("sqlite", f.path)
-	must(t, err)
+	db := openSQLite(t, f.path)
 	defer db.Close()
 	_, err = db.Exec("UPDATE runs SET phase='settled',outcome='completed',settled_at=created_at+1 WHERE id=?", runOne)
 	must(t, err)

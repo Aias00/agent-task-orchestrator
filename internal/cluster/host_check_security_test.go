@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,7 +23,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
-	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/verification"
 )
 
@@ -967,66 +965,8 @@ func TestHostCheckLatePollDoesNotRenewAndRestartRequiresRecovery(t *testing.T) {
 	}
 }
 
-func TestHostCheckRPCNegotiatesBaselineHealthAndStatus(t *testing.T) {
-	_, target, _, x := newCheckSecurityFixture(t, false)
-	board := []ports.BoardObservation{{ExecutionCount: 1, HostCheck: &ports.HostCheckGuidance{State: ports.HostHandoffClaimed}}}
-	node := &Node{Binding: x.Key.Site, Observation: func(context.Context) (ports.NodeObservation, error) {
-		return ports.NodeObservation{Binding: x.Key.Site, Ready: true, Board: board}, nil
-	}}
-	h := RPCHandler{Node: node, ControllerToken: "fixture", AllowedHosts: map[string]bool{"fixture.invalid": true}}
-	for _, extended := range []bool{false, true} {
-		body, err := json.Marshal(rpcRequest{RPCVersion, x.Key.Site.Cluster, x.Key.Site.Node, x.Key.Site.Instance, "health", json.RawMessage(`{}`)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		r := httptest.NewRequest(http.MethodPost, "https://fixture.invalid"+NodeRPCPath, bytes.NewReader(body))
-		r.Header.Set("Authorization", "Bearer fixture")
-		r.Header.Set("Content-Type", "application/json")
-		if extended {
-			r.Header.Set(nodeCapabilitiesHeader, hostCheckV1)
-		}
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
-		if w.Code != http.StatusOK || hostCheckOptIn(w.Header()) != extended {
-			t.Fatalf("capability negotiation %v: %d %s", extended, w.Code, w.Body)
-		}
-		var out rpcResponse
-		if err := decodeStrict(w.Body.Bytes(), &out); err != nil {
-			t.Fatal(err)
-		}
-		if bytes.Contains(out.Data, []byte(`"host_check_handoff":`)) != extended || !bytes.Contains(out.Data, []byte(`"execution_count":1`)) {
-			t.Fatalf("health data for extended=%v: %s", extended, out.Data)
-		}
-	}
-	guidance := board[0].HostCheck
-	criterion := target.Spec.Contract.Acceptance[0]
-	status := ports.StatusView{Task: ports.TaskSummary{State: "blocked"}, HostCheckHandoff: guidance,
-		Execution: ports.ExecutionView{HostCheck: &ports.HostCheckProgress{}}, Document: json.RawMessage(`{"status":"blocked"}`),
-		Checks:   []ports.CheckReceipt{{Criterion: criterion.ID, Delegated: &x.Open}},
-		Criteria: []ports.CriterionEvidence{{Criterion: criterion}}}
-	trace := &ports.TraceView{TaskID: x.Key.Task, Execution: &status.Execution}
-	evidence := baselineHostCheckData(ports.NodeEvidence{Status: &status, Trace: trace}).(ports.NodeEvidence)
-	doc, err := json.Marshal(evidence)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, field := range []string{"HostCheckHandoff", "HostCheck", "Delegated", "requires_loopback"} {
-		if bytes.Contains(doc, []byte(`"`+field+`":`)) {
-			t.Fatalf("status still has field %q: %s", field, doc)
-		}
-	}
-	if evidence.Status.Task.State != "blocked" || evidence.Status.Checks[0].Criterion != criterion.ID ||
-		evidence.Trace.TaskID != trace.TaskID || trace.Execution.HostCheck == nil ||
-		status.Checks[0].Delegated == nil || !status.Criteria[0].Criterion.RequiresLoopback || board[0].HostCheck == nil {
-		t.Fatal("legacy projection lost baseline facts or modified current evidence")
-	}
-	child := baselineHostCheckData(ports.ChildReport{HostCheck: guidance, State: "blocked"}).(ports.ChildReport)
-	if child.HostCheck != nil || child.State != "blocked" {
-		t.Fatal("baseline child report lost status or retained host check guidance")
-	}
-}
-
-func TestHostCheckRPCSeparatesUnsupportedPeerFromMissingReservation(t *testing.T) {
+func TestHostCheckRPCFencedPollUsesOneRequest(t *testing.T) {
+	requests := 0
 	a, _, fence, x := newCheckSecurityFixture(t, false)
 	site := x.Key.Site
 	current := RPCHandler{Node: &Node{Binding: site, Authority: a, HostChecks: &NodeHostChecks{Root: t.TempDir()}},
@@ -1034,226 +974,14 @@ func TestHostCheckRPCSeparatesUnsupportedPeerFromMissingReservation(t *testing.T
 	client := RPCClient{Cluster: site.Cluster, Endpoints: map[ports.NodeID]NodeEndpoint{
 		site.Node: {URL: "https://fixture.invalid", Token: "fixture"},
 	}, HTTP: &http.Client{Transport: proxyTestRoundTripper(func(r *http.Request) (*http.Response, error) {
+		requests++
 		w := httptest.NewRecorder()
 		current.ServeHTTP(w, r)
 		return w.Result(), nil
 	})}}
 	_, err := client.HostCheck(t.Context(), site, hostCheckRequest{Operation: "poll", Fence: &fence, Key: x.Key})
-	if errorCode(err) != ports.ErrNotFound {
-		t.Fatalf("current listener's missing reservation returned %v", err)
-	}
-}
-
-func TestHostCheckRPCRejectsCandidateListenerWithoutRetryingTransfer(t *testing.T) {
-	for _, rollback := range []bool{false, true} {
-		name := "candidate listener"
-		if rollback {
-			name = "rollback after the fenced probe"
-		}
-		t.Run(name, func(t *testing.T) {
-			a, target, fence, x := newCheckSecurityFixture(t, false)
-			site := x.Key.Site
-			current := RPCHandler{Node: &Node{Binding: site, HostChecks: &NodeHostChecks{}},
-				ControllerToken: "fixture", AllowedHosts: map[string]bool{"fixture.invalid": true}}
-			var operations []string
-			client := RPCClient{Cluster: site.Cluster, Endpoints: map[ports.NodeID]NodeEndpoint{
-				site.Node: {URL: "https://fixture.invalid", Token: "fixture"},
-			}, HTTP: &http.Client{Transport: proxyTestRoundTripper(func(r *http.Request) (*http.Response, error) {
-				raw, err := io.ReadAll(r.Body)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var q rpcRequest
-				if err := json.Unmarshal(raw, &q); err != nil {
-					t.Fatal(err)
-				}
-				operations = append(operations, q.Operation)
-				if q.Instance != site.Instance {
-					t.Fatalf("unexpected instance %q", q.Instance)
-				}
-				if rollback && len(operations) == 1 {
-					r.Body = io.NopCloser(bytes.NewReader(raw))
-					w := httptest.NewRecorder()
-					current.ServeHTTP(w, r)
-					return w.Result(), nil
-				}
-				// The candidate echoes host-check-v1 even for unknown operations.
-				out := envelope.Fail(ports.ErrNotFound, "", nil)
-				if q.Operation == "host_check_capabilities" {
-					out = envelope.OK(struct{}{})
-				}
-				body, err := json.Marshal(rpcResponse{out, RPCVersion, site.Cluster, site.Node, site.Instance})
-				headers := http.Header{nodeCapabilitiesHeader: {hostCheckV1}}
-				return &http.Response{StatusCode: envelope.HTTPStatus(out), Header: headers, Body: io.NopCloser(bytes.NewReader(body))}, err
-			})}}
-			var pollErr error
-			rpc := hostCheckRPCFunc(func(ctx context.Context, b ports.NodeBinding, req hostCheckRequest) (hostCheckResponse, error) {
-				out := hostCheckResponse{State: ports.HostHandoffClaimed, Key: x.Key, Base: target.Spec.Base, Expires: &x.Lease.ExpiresAt}
-				switch req.Operation {
-				case "inspect":
-					return out, nil
-				case "poll":
-					reply, err := client.HostCheck(ctx, b, req)
-					pollErr = err
-					return reply, err
-				case "fail":
-					out.Recovery = req.Recovery
-					return out, nil
-				default:
-					t.Fatalf("unsupported peer triggered %s", req.Operation)
-					return hostCheckResponse{}, nil
-				}
-			})
-			grant := func(ports.PrincipalID, ports.NodeID, ports.RepoAlias) bool { return true }
-			out, err := driveHostCheck(t.Context(), rpc, a.nodes, grant, x.Key.Source, "owner", target, fence, a)
-			if errorCode(pollErr) != ports.ErrUnsupportedCapability || out.Recovery != ports.ErrUnsupportedCapability ||
-				errorCode(err) != ports.ErrExecutionUnknown {
-				t.Fatalf("poll = %v, recovery = %s, scheduler = %v", pollErr, out.Recovery, err)
-			}
-			want := []string{rpcFencedHostCheckCapabilities}
-			if rollback {
-				want = append(want, rpcFencedHostCheck)
-			}
-			if !slices.Equal(operations, want) {
-				t.Fatalf("sent %v, want %v", operations, want)
-			}
-		})
-	}
-}
-
-func TestHostCheckRPCRejectsFencedDispatchAfterListenerRollback(t *testing.T) {
-	_, _, fence, transfer := newCheckSecurityFixture(t, false)
-	for _, operation := range []string{"upload", "start", "start-upload", "poll", "prepare", "receive", "continue", "fail"} {
-		t.Run(operation, func(t *testing.T) {
-			site := transfer.Key.Source
-			if isDestinationCheck(operation) {
-				site = transfer.Key.Site
-			}
-			current := RPCHandler{Node: &Node{Binding: site, HostChecks: &NodeHostChecks{}},
-				ControllerToken: "fixture", AllowedHosts: map[string]bool{"fixture.invalid": true}}
-			calls, legacyDispatches := 0, 0
-			client := RPCClient{Cluster: site.Cluster, Endpoints: map[ports.NodeID]NodeEndpoint{
-				site.Node: {URL: "https://fixture.invalid", Token: "fixture"},
-			}, HTTP: &http.Client{Transport: proxyTestRoundTripper(func(r *http.Request) (*http.Response, error) {
-				calls++
-				if calls == 1 {
-					w := httptest.NewRecorder()
-					current.ServeHTTP(w, r)
-					return w.Result(), nil
-				}
-				var q rpcRequest
-				if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
-					t.Fatal(err)
-				}
-				if q.Instance != site.Instance {
-					t.Fatalf("the fixture must keep the instance ID across rollback: %q", q.Instance)
-				}
-				// Count delivery to a state-changing handler as a failure, even
-				// if the caller later rejects the response header.
-				out := envelope.Fail(ports.ErrNotFound, "", nil)
-				if q.Operation == "host_check" {
-					legacyDispatches++
-					out = envelope.OK(hostCheckResponse{})
-				}
-				body, err := json.Marshal(rpcResponse{out, RPCVersion, site.Cluster, site.Node, site.Instance})
-				return &http.Response{StatusCode: envelope.HTTPStatus(out), Body: io.NopCloser(bytes.NewReader(body))}, err
-			})}}
-			q := hostCheckRequest{Operation: operation, Fence: &fence, Key: transfer.Key}
-			if operation == "start" {
-				q.Transfer = &transfer
-			}
-			_, err := client.HostCheck(t.Context(), site, q)
-			if errorCode(err) != ports.ErrUnsupportedCapability || calls != 2 || legacyDispatches != 0 {
-				t.Fatalf("rollback returned %v after %d calls and %d legacy dispatches", err, calls, legacyDispatches)
-			}
-			_, err = callRPC[hostCheckResponse](RPCClient{
-				Cluster: site.Cluster, Endpoints: client.Endpoints,
-				HTTP: &http.Client{Transport: proxyTestRoundTripper(func(r *http.Request) (*http.Response, error) {
-					w := httptest.NewRecorder()
-					current.ServeHTTP(w, r)
-					return w.Result(), nil
-				})},
-			}, t.Context(), site, "host_check", q)
-			if errorCode(err) != ports.ErrUnsupportedCapability {
-				t.Fatalf("current listener accepted %s on the old operation: %v", operation, err)
-			}
-		})
-	}
-}
-
-func TestHostCheckProxyHeartbeatNegotiatesBeforeSendingAdditiveFields(t *testing.T) {
-	type baselineBoard struct {
-		ports.ExecutionBinding
-		Cursor         ports.EventID  `json:"cursor"`
-		Revision       ports.Revision `json:"revision"`
-		ExecutionCount int            `json:"execution_count"`
-	}
-	type baselineNodeObservation struct {
-		Binding                ports.NodeBinding
-		Ready                  bool
-		Heartbeat, ObservedAt  *time.Time
-		Current                bool
-		State                  ports.Observation
-		Error                  *ports.ErrorCode
-		Capacity, Reservations int
-		Repositories           []ports.RepoAlias
-		Runtime                *ports.RuntimeInstance
-		Capabilities           ports.DoctorReport
-		Board                  []baselineBoard
-	}
-	type baselineHeartbeat struct {
-		Observation  baselineNodeObservation `json:"observation"`
-		Repositories []ports.Repository      `json:"repositories"`
-	}
-	for _, extended := range []bool{false, true} {
-		heartbeats := 0
-		client := &NodeProxyClient{
-			binding: proxyNodeA, url: "https://fixture.invalid" + NodeAuthorityPath, token: proxyTokenA,
-			http: &http.Client{Transport: proxyTestRoundTripper(func(r *http.Request) (*http.Response, error) {
-				var req nodeAuthorityRequest
-				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-					t.Fatal(err)
-				}
-				headers := http.Header{"Content-Type": {"application/json"}}
-				if extended {
-					headers.Set(nodeCapabilitiesHeader, hostCheckV1)
-				}
-				reply := nodeAuthorityResponse{Protocol: nodeAuthorityVersion, OK: new(true), Data: json.RawMessage(`{}`)}
-				status := http.StatusOK
-				switch req.Operation {
-				case opProxyCapabilities:
-					if !extended {
-						reply.OK, reply.Data, reply.Error = new(false), json.RawMessage(`null`), contract.Error(ports.ErrForbidden, nil)
-						status = contract.HTTPStatus(reply.Error)
-					}
-				case opBindHeartbeat, opRecordHeartbeat:
-					heartbeats++
-					if extended {
-						sample, err := decodeNodeAuthorityObject[proxyHeartbeat](req.Arguments)
-						if err != nil || sample.Observation.Board[0].HostCheck == nil {
-							t.Fatalf("current heartbeat lost host check guidance: %v", err)
-						}
-					} else {
-						sample, err := decodeNodeAuthorityObject[baselineHeartbeat](req.Arguments)
-						if err != nil || sample.Observation.Board[0].ExecutionCount != 1 {
-							t.Fatalf("legacy strict heartbeat: %v", err)
-						}
-					}
-				default:
-					t.Fatalf("unexpected operation %q", req.Operation)
-				}
-				body, err := json.Marshal(reply)
-				return &http.Response{StatusCode: status, Header: headers, Body: io.NopCloser(bytes.NewReader(body))}, err
-			})},
-		}
-		obs := ports.NodeObservation{Binding: proxyNodeA, Ready: true,
-			Board: []ports.BoardObservation{{ExecutionCount: 1, HostCheck: &ports.HostCheckGuidance{State: ports.HostHandoffClaimed}}}}
-		if err := client.BindNodeHeartbeat(t.Context(), obs, nil, contract.SHA256([]byte(proxyTokenA))); err != nil {
-			t.Fatal(err)
-		}
-		if err := client.RecordNodeHeartbeat(t.Context(), obs); err != nil || heartbeats != 2 || obs.Board[0].HostCheck == nil {
-			t.Fatalf("extended=%v heartbeats=%d error=%v", extended, heartbeats, err)
-		}
+	if errorCode(err) != ports.ErrNotFound || requests != 1 {
+		t.Fatalf("missing reservation returned %v after %d RPC requests", err, requests)
 	}
 }
 
@@ -1370,72 +1098,6 @@ func TestHostCheckProxyVerifiesWithoutExposingSourceTask(t *testing.T) {
 		if err := c.verifyHostCheck(t.Context(), x.Key.Site, q); errorCode(err) != ports.ErrInputPending {
 			t.Fatalf("stale input through proxy: %v", err)
 		}
-	}
-}
-
-func TestHostCheckDestinationRejectsStaleInputThroughCandidateProxy(t *testing.T) {
-	for _, name := range []string{"standalone", "DAG member"} {
-		t.Run(name, func(t *testing.T) {
-			member := name == "DAG member"
-			a, _, fence, x := newCheckSecurityFixture(t, member)
-			repo := a.parent.Definition.NodeRepositories[x.Key.Site.Node]
-			appendCheckSecurityInput(t, a, member, x.Key.Task)
-
-			var keyChecks, manifestChecks int
-			proxy := &NodeProxyClient{
-				binding: x.Key.Site, url: "https://fixture.invalid" + NodeAuthorityPath, token: proxyTokenA,
-				http: &http.Client{Transport: proxyTestRoundTripper(func(r *http.Request) (*http.Response, error) {
-					var req nodeAuthorityRequest
-					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-						t.Fatal(err)
-					}
-					if req.Operation != "verify_host_check_site" || req.Binding != x.Key.Site || !hostCheckOptIn(r.Header) {
-						t.Fatalf("unexpected proxy request: %s, %v", req.Operation, req.Binding)
-					}
-					args, err := decodeNodeAuthorityObject[proxyCheckSite](req.Arguments)
-					if err != nil || args.Key != x.Key {
-						t.Fatalf("invalid site arguments: %v", err)
-					}
-					if string(args.Manifest) == "null" {
-						keyChecks++
-					} else {
-						manifest, err := rpcArgs[checkTransferManifest](args.Manifest)
-						if err != nil || manifest.Plan.InputRevision != x.Plan.InputRevision {
-							t.Fatalf("expected the stale manifest: %v", err)
-						}
-						manifestChecks++
-					}
-					// The candidate verifies site authority without comparing
-					// inputs, and returns a null decision with host-check-v1.
-					w := httptest.NewRecorder()
-					w.Header().Set("Content-Type", "application/json")
-					w.Header().Set(nodeCapabilitiesHeader, hostCheckV1)
-					_, err = io.WriteString(w, `{"protocol":1,"ok":true,"data":null,"error":null}`)
-					return w.Result(), err
-				})},
-			}
-			h := &NodeHostChecks{Root: t.TempDir(), Probe: func(context.Context, string) error { return nil }}
-			n := Node{Binding: x.Key.Site, Authority: proxy, HostChecks: h,
-				Repositories: map[ports.RepoAlias]ports.Repository{repo.Alias: repo}}
-			start := hostCheckRequest{Operation: "start", Fence: &fence, Transfer: &x}
-			_, startErr := n.HostCheck(t.Context(), n.Binding, start)
-			if entries, err := os.ReadDir(h.Root); err != nil || len(entries) != 0 || len(h.jobs) != 0 || errorCode(startErr) != ports.ErrUnsupportedCapability {
-				t.Fatalf("stale start: error = %v, entries = %v (%v), jobs = %d", startErr, entries, err, len(h.jobs))
-			}
-
-			if err := h.reserve(x); err != nil {
-				t.Fatal(err)
-			}
-			pulse := time.Now().Add(-time.Second)
-			h.jobs = map[hostCheckKey]*hostCheckJob{x.Key: {pulse: pulse, expiry: x.Lease.ExpiresAt}}
-			poll := hostCheckRequest{Operation: "poll", Fence: &fence, Key: x.Key}
-			if _, err := n.HostCheck(t.Context(), n.Binding, poll); errorCode(err) != ports.ErrUnsupportedCapability || h.jobs[x.Key].pulse != pulse {
-				t.Fatalf("stale poll: error = %v, heartbeat = %v, want %v", err, h.jobs[x.Key].pulse, pulse)
-			}
-			if keyChecks != 1 || manifestChecks != 2 {
-				t.Fatalf("proxy verification calls: key = %d, manifest = %d", keyChecks, manifestChecks)
-			}
-		})
 	}
 }
 

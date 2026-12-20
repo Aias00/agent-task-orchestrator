@@ -49,7 +49,7 @@ func (c *chatSettings) grants(routes webhook.ChatRoutes) []chatGrant {
 	return grants
 }
 
-func (c *chatSettings) scope(m webhook.ChatMessage, routes webhook.ChatRoutes, legacyPlacement bool) (string, error) {
+func (c *chatSettings) scope(m webhook.ChatMessage, routes webhook.ChatRoutes) (string, error) {
 	// Scope history to both the sender's Feishu conversation and the current
 	// model destination and grants. Old turns are not sent under new grants.
 	specs := make(map[string]any, len(routes))
@@ -77,10 +77,10 @@ func (c *chatSettings) scope(m webhook.ChatMessage, routes webhook.ChatRoutes, l
 	if len(projects) != 0 {
 		identity = append(identity, projects)
 	}
-	if !legacyPlacement && len(nodes) != 0 {
+	if len(nodes) != 0 {
 		identity = append(identity, "route_nodes", nodes)
 	}
-	if !legacyPlacement && len(tasks) != 0 {
+	if len(tasks) != 0 {
 		identity = append(identity, "route_tasks", tasks)
 	}
 	if c.operations {
@@ -207,7 +207,7 @@ func (w chatWorker) step(ctx context.Context) (bool, error) {
 		}
 		switch {
 		case d.Reply != "":
-			if reply := w.runtime.Redact(d.Reply); validMaterial(reply, maxChatReplyBytes) {
+			if reply := w.runtime.Redact(d.Reply); webhook.ValidMaterial(reply, maxChatReplyBytes) {
 				return finish(reply, "done", "chat_replied")
 			}
 		case d.CleanupFirst > 0:
@@ -226,7 +226,7 @@ func (w chatWorker) step(ctx context.Context) (bool, error) {
 				return finish("当前聊天未授权这项 ATO 派发。", "done", "action_unavailable")
 			}
 			material := strings.TrimSpace(w.runtime.Redact(d.Action.Request))
-			if !validMaterial(material, maxTaskBytes) {
+			if !webhook.ValidMaterial(material, maxTaskBytes) {
 				return finish(chatUnavailable, "done", "action_invalid")
 			}
 			return true, w.dispatchChat(ctx, c, r, material, contextMessageID)

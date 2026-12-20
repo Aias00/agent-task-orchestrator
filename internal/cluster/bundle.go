@@ -13,7 +13,9 @@ import (
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 const (
@@ -45,9 +47,11 @@ type bundleWire struct {
 	Length  int64         `json:"bytes"`
 	SHA     ports.SHA256  `json:"sha256"`
 	Ref     string        `json:"ref"`
+	scope   *parentBundleBinding
 }
 
-type legacyBundleBinding struct {
+// parentBundleBinding is the on-disk binding written by Go parent exports.
+type parentBundleBinding struct {
 	Parent     ports.TaskID     `json:"parent_task_id"`
 	ParentSpec ports.SHA256     `json:"parent_spec_sha256"`
 	Alias      ports.RepoAlias  `json:"repo"`
@@ -59,8 +63,14 @@ type legacyBundleBinding struct {
 	Product    *ports.ProductID `json:"product_id"`
 }
 
-func (b legacyBundleBinding) scope() bundleBinding {
+func (b parentBundleBinding) binding() bundleBinding {
 	return bundleBinding{b.Parent, b.Name, b.Task, b.Generation, b.Run, b.Input, b.Product}
+}
+
+type bundleScopeKey struct{}
+
+func withBundleScope(ctx context.Context, p ports.ParentSnapshot) context.Context {
+	return context.WithValue(ctx, bundleScopeKey{}, p)
 }
 
 func bindingWire(b ports.BundleBinding) bundleBinding {
@@ -69,11 +79,7 @@ func bindingWire(b ports.BundleBinding) bundleBinding {
 
 func sameBinding(a, b bundleBinding) bool {
 	return a.Parent == b.Parent && a.Child == b.Child && a.Task == b.Task && a.Generation == b.Generation &&
-		a.Input == b.Input && equal(a.Run, b.Run) && equal(a.Product, b.Product)
-}
-
-func equal[T comparable](a, b *T) bool {
-	return a == nil && b == nil || a != nil && b != nil && *a == *b
+		a.Input == b.Input && record.Equal(a.Run, b.Run) && record.Equal(a.Product, b.Product)
 }
 
 func invalidBundle() error { return contract.Error(ports.ErrInvalidEvidence, nil) }
@@ -106,12 +112,12 @@ func parseBundle(m ports.BundleManifest) (bundleWire, error) {
 	}
 	var witness any = w.Binding
 	if w.Binding.Parent == "" {
-		var old legacyBundleBinding
-		if json.Unmarshal(bindingDoc, &old) != nil || !contract.ValidSHA(old.ParentSpec) || !contract.ValidAlias(string(old.Alias)) {
+		var scoped parentBundleBinding
+		if json.Unmarshal(bindingDoc, &scoped) != nil || !contract.ValidSHA(scoped.ParentSpec) || !contract.ValidAlias(string(scoped.Alias)) {
 			return w, invalidBundle()
 		}
-		w.Binding = old.scope()
-		witness = old
+		w.Binding, w.scope = scoped.binding(), &scoped
+		witness = scoped
 	}
 	binding, err := canonicalStruct(witness)
 	if err != nil || !bytes.Equal(binding, bindingDoc) {
@@ -143,9 +149,8 @@ func parseBundle(m ports.BundleManifest) (bundleWire, error) {
 }
 
 type Bundles struct {
-	Directory       string
-	LegacyDirectory string
-	Locks           ports.HostLocks
+	Directory string
+	Locks     ports.HostLocks
 }
 
 var _ ports.BundleStorage = Bundles{}
@@ -172,40 +177,6 @@ func (s Bundles) path(id ports.SHA256, suffix string) string {
 	return filepath.Join(s.Directory, string(id)+suffix)
 }
 
-// storedBundle reuses the historical archive when it already owns the
-// requested identity. Newly introduced identities stay in the Go archive.
-func (s Bundles) storedBundle(id ports.SHA256) (Bundles, string, error) {
-	if !contract.ValidSHA(id) || s.LegacyDirectory == "" {
-		return s, ".incoming", nil
-	}
-	find := func(dir string, suffixes ...string) (bool, error) {
-		found := false
-		for _, suffix := range suffixes {
-			path := filepath.Join(dir, string(id)+suffix)
-			info, err := os.Lstat(path)
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				return false, err
-			}
-			if !info.Mode().IsRegular() {
-				return false, invalidBundle()
-			}
-			found = true
-		}
-		return found, nil
-	}
-	if modern, err := find(s.Directory, ".json", ".bundle", ".published.json", ".incoming"); modern || err != nil {
-		return s, ".incoming", err
-	}
-	if historical, err := find(s.LegacyDirectory, ".json", ".bundle", ".published.json", ".partial"); historical || err != nil {
-		s.Directory = s.LegacyDirectory
-		return s, ".partial", err
-	}
-	return s, ".incoming", nil
-}
-
 func (s Bundles) ExportBundle(ctx context.Context, repo ports.Repository, m ports.BundleManifest) (ports.BundleManifest, error) {
 	b := bindingWire(m.Binding)
 	if !validBinding(b) || !contract.ValidOID(m.Commit) || !contract.ValidOID(m.Base) || !contract.ValidOID(m.Tree) {
@@ -213,7 +184,7 @@ func (s Bundles) ExportBundle(ctx context.Context, repo ports.Repository, m port
 	}
 	var witness any = b
 	if p, ok := ctx.Value(bundleScopeKey{}).(ports.ParentSnapshot); ok {
-		witness = legacyBundleBinding{b.Parent, p.Definition.Digest, p.Task.Repository.Alias, b.Child, b.Task, b.Generation, b.Run, b.Input, b.Product}
+		witness = parentBundleBinding{b.Parent, p.Definition.Digest, p.Task.Repository.Alias, b.Child, b.Task, b.Generation, b.Run, b.Input, b.Product}
 	}
 	binding, err := canonicalStruct(witness)
 	if err != nil {
@@ -263,7 +234,8 @@ func (s Bundles) ExportBundle(ctx context.Context, repo ports.Repository, m port
 			return m, err
 		}
 	}
-	w := bundleWire{bundleFormat, b, m.Commit, m.Tree, m.Base, parents, commits, int64(len(data)), contract.SHA256(data), ref}
+	w := bundleWire{Format: bundleFormat, Binding: b, Commit: m.Commit, Tree: m.Tree, Base: m.Base,
+		Parents: parents, Commits: commits, Length: int64(len(data)), SHA: contract.SHA256(data), Ref: ref}
 	doc, err := contract.Encode(map[string]any{"format": w.Format, "binding": binding, "commit": w.Commit, "tree": w.Tree,
 		"initial_base": w.Base, "parents": w.Parents, "commits": w.Commits, "bytes": w.Length, "sha256": w.SHA, "ref": w.Ref})
 	if err != nil {
@@ -273,17 +245,17 @@ func (s Bundles) ExportBundle(ctx context.Context, repo ports.Repository, m port
 	if _, err = parseBundle(m); err != nil {
 		return m, err
 	}
-	if err = atomicFile(s.path(m.ID, ".bundle"), data); err != nil {
+	if err = platform.WriteAtomicFile(s.path(m.ID, ".bundle"), data, true); err != nil {
 		return m, err
 	}
-	if err = atomicFile(s.path(m.ID, ".json"), doc); err != nil {
+	if err = platform.WriteAtomicFile(s.path(m.ID, ".json"), doc, true); err != nil {
 		return m, err
 	}
 	retained, err := canonicalStruct(m)
 	if err != nil {
 		return m, err
 	}
-	return m, atomicFile(index, retained)
+	return m, platform.WriteAtomicFile(index, retained, true)
 }
 
 func (s Bundles) ReadBundle(ctx context.Context, m ports.BundleManifest, offset int64) (ports.BundleChunk, error) {
@@ -291,11 +263,6 @@ func (s Bundles) ReadBundle(ctx context.Context, m ports.BundleManifest, offset 
 	if _, err := parseBundle(m); err != nil || offset < 0 || offset > m.Bytes {
 		return out, invalidBundle()
 	}
-	stored, _, err := s.storedBundle(m.ID)
-	if err != nil {
-		return out, err
-	}
-	s = stored
 	l, err := s.lock(ctx, m.ID)
 	if err != nil {
 		return out, err
@@ -337,11 +304,6 @@ func (s Bundles) ReceiveBundle(ctx context.Context, m ports.BundleManifest, ch p
 	if err := validateBundleChunk(m.Bytes, ch); err != nil {
 		return out, err
 	}
-	stored, incoming, err := s.storedBundle(m.ID)
-	if err != nil {
-		return out, err
-	}
-	s = stored
 	l, err := s.lock(ctx, m.ID)
 	if err != nil {
 		return out, err
@@ -350,7 +312,7 @@ func (s Bundles) ReceiveBundle(ctx context.Context, m ports.BundleManifest, ch p
 	if known, err := s.publishedMarker(m); err != nil || known {
 		return ports.BundleStatus{Published: known}, err
 	}
-	return receiveBundleChunk(s.path(m.ID, incoming), m.Bytes, ch)
+	return receiveBundleChunk(s.path(m.ID, ".incoming"), m.Bytes, ch)
 }
 
 func validateBundleChunk(size int64, ch ports.BundleChunk) error {
@@ -430,11 +392,6 @@ func (s Bundles) CheckBundle(ctx context.Context, repo ports.Repository, m ports
 	if err != nil {
 		return out, err
 	}
-	stored, incoming, err := s.storedBundle(m.ID)
-	if err != nil {
-		return out, err
-	}
-	s = stored
 	l, err := s.lock(ctx, m.ID)
 	if err != nil {
 		return out, err
@@ -477,7 +434,7 @@ func (s Bundles) CheckBundle(ctx context.Context, repo ports.Repository, m ports
 		return ports.BundleStatus{Published: true}, nil
 	}
 	var offset int64
-	info, err := os.Lstat(s.path(m.ID, incoming))
+	info, err := os.Lstat(s.path(m.ID, ".incoming"))
 	if err == nil {
 		if !info.Mode().IsRegular() || info.Size() > m.Bytes {
 			return out, invalidBundle()
@@ -508,11 +465,6 @@ func (s Bundles) PublishBundle(ctx context.Context, repo ports.Repository, m por
 	if err != nil {
 		return out, err
 	}
-	stored, incoming, err := s.storedBundle(m.ID)
-	if err != nil {
-		return out, err
-	}
-	s = stored
 	l, err := s.lock(ctx, m.ID)
 	if err != nil {
 		return out, err
@@ -532,7 +484,7 @@ func (s Bundles) PublishBundle(ctx context.Context, repo ports.Repository, m por
 		}
 		return ports.BundleStatus{Published: true}, nil
 	}
-	path := s.path(m.ID, incoming)
+	path := s.path(m.ID, ".incoming")
 	f, err := os.Open(path)
 	if err != nil {
 		return out, err
@@ -570,45 +522,13 @@ func (s Bundles) PublishBundle(ctx context.Context, repo ports.Repository, m por
 	if err != nil {
 		return out, err
 	}
-	if err = atomicFile(s.path(m.ID, ".published.json"), document); err != nil {
+	if err = platform.WriteAtomicFile(s.path(m.ID, ".published.json"), document, true); err != nil {
 		return out, err
 	}
 	if err = os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return out, err
 	}
 	return ports.BundleStatus{Published: true}, nil
-}
-
-type bundleScopeKey struct{}
-
-func withBundleScope(ctx context.Context, p ports.ParentSnapshot) context.Context {
-	return context.WithValue(ctx, bundleScopeKey{}, p)
-}
-
-func atomicFile(path string, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".atomic-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if _, err = f.Write(data); err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	if err = os.Rename(f.Name(), path); err != nil {
-		return err
-	}
-	d, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
 }
 
 func graph(ctx context.Context, root string, base, commit, tree ports.GitOID) ([]string, []string, error) {
@@ -637,4 +557,8 @@ func graph(ctx context.Context, root string, base, commit, tree ports.GitOID) ([
 		return nil, nil, err
 	}
 	return append([]string{}, fields[1:]...), append([]string{}, commits...), nil
+}
+
+func atomicFile(path string, data []byte) error {
+	return platform.WriteAtomicFile(path, data, true)
 }

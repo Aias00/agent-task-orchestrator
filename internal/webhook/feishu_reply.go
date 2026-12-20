@@ -39,7 +39,7 @@ func (f *feishuReplies) tenantToken(ctx context.Context) string {
 	credentials := map[string]string{"app_id": f.app, "app_secret": f.secret}
 	if !f.post(ctx, "/auth/v3/tenant_access_token/internal", "", credentials, &result) ||
 		result.Code == nil || *result.Code != 0 || result.Expire <= 0 ||
-		!visible(result.Token, 4096) || strings.ContainsRune(result.Token, ' ') {
+		!Visible(result.Token, 4096) || strings.ContainsRune(result.Token, ' ') {
 		return ""
 	}
 	f.token = result.Token
@@ -99,7 +99,7 @@ func (f *feishuReplies) post(ctx context.Context, path, token string, body map[s
 		return false
 	}
 	raw, err = io.ReadAll(io.LimitReader(resp.Body, maxReceiptBytes+1))
-	return err == nil && len(raw) <= maxReceiptBytes && decodeObject(raw, dst)
+	return err == nil && len(raw) <= maxReceiptBytes && DecodeObject(raw, dst)
 }
 
 func (f *feishuReplies) sendNotice(ctx context.Context, token, kind, id, delivery, text string) string {

@@ -571,7 +571,7 @@ func (r *Repository) landingWorktrees(ctx context.Context, root string, target l
 			fact, _ := parseWorktreeFact(record)
 			id := ports.TaskID(filepath.Base(checkout))
 			wt := ports.Worktree{Task: ports.TaskBinding{ID: id, Repository: ports.Repository{Root: root, Key: ports.RepoKey(target.common)}}, Path: checkout}
-			if !errors.Is(err, os.ErrNotExist) || branch != "refs/heads/"+branchName(id) || !fact.Locked || !r.matchesStorageLock(wt, fact.lockReason) {
+			if !errors.Is(err, os.ErrNotExist) || branch != "refs/heads/"+ports.TaskBranch(id) || !fact.Locked || !r.matchesStorageLock(wt, fact.lockReason) {
 				return nil, failure(ports.ErrHostGitConflict, "a registered worktree could not be verified for landing")
 			}
 			path.offline = true

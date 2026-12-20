@@ -11,6 +11,7 @@ import (
 )
 
 const TracePageLimit = 20
+const MaxAcceptanceNoteBytes = 8192
 
 type OperationDescription struct {
 	Operation   ports.Operation
@@ -150,7 +151,7 @@ func operationTable() []operation {
 				"occurrence_id": decisionOccurrenceRule()}),
 			"task_id", "question_id", "answer", "request_id"),
 		op(ports.OpAccept, human, true, "Record human acceptance for the bound product.",
-			combine(mut, object{"evidence": boundedRule(8192), "product_id": stringRule(1, 72, pattern(`product-[0-9a-f]{64}`)),
+			combine(mut, object{"evidence": boundedRule(MaxAcceptanceNoteBytes), "product_id": stringRule(1, 72, pattern(`product-[0-9a-f]{64}`)),
 				"run_id": runIDRule, "generation": intRule(0, 16), "input_sha256": shaRule, "occurrence_id": decisionOccurrenceRule()}), "task_id", "request_id"),
 		op(ports.OpDecisionReceipt, human, false, "Read a recorded answer or acceptance decision.",
 			combine(child, object{"occurrence_id": decisionOccurrenceRule()}), "task_id", "occurrence_id"),
@@ -171,7 +172,7 @@ func sourceReferenceSchema() object {
 		"version", "system", "project", "scope", "locator", "checksum", "applicability", "witness", "excerpt_sha256")
 }
 
-func operationSet(cluster bool) []operation {
+func buildOperations(cluster bool) []operation {
 	entries := slices.Clone(networkOperations)
 	if cluster {
 		provider := stringRule(1, 10, "^(codex|claude|cursor|pi)$")
@@ -211,10 +212,58 @@ func operationProperties(entry operation, cluster bool) object {
 	return props
 }
 
+var operationSets = map[bool][]operation{
+	false: buildOperations(false),
+	true:  buildOperations(true),
+}
+
+var operationByID = func() map[bool]map[ports.Operation]operation {
+	out := make(map[bool]map[ports.Operation]operation, len(operationSets))
+	for cluster, entries := range operationSets {
+		index := make(map[ports.Operation]operation, len(entries))
+		for _, entry := range entries {
+			entry.properties = operationProperties(entry, cluster)
+			index[entry.op] = entry
+		}
+		out[cluster] = index
+	}
+	return out
+}()
+
+var argumentPatterns = func() map[string]*regexp.Regexp {
+	out := make(map[string]*regexp.Regexp)
+	for _, entries := range operationByID {
+		for _, entry := range entries {
+			for _, property := range entry.properties {
+				rule, _ := property.(object)
+				if pattern, _ := rule["pattern"].(string); pattern != "" && pattern != nonblankPattern {
+					out[pattern] = regexp.MustCompile(pattern)
+				}
+			}
+		}
+	}
+	return out
+}()
+
+// OperationField reports whether the shared schema declares an argument.
+func OperationField(op ports.Operation, field string, cluster bool) bool {
+	_, ok := operationByID[cluster][op].properties[field]
+	return ok
+}
+
+// BooleanOperationField reports whether an operation takes a boolean argument.
+func BooleanOperationField(op ports.Operation, field string) bool {
+	rule, _ := operationByID[true][op].properties[field].(object)
+	if rule == nil {
+		rule, _ = operationByID[false][op].properties[field].(object)
+	}
+	return rule["type"] == "boolean"
+}
+
 // Operations returns shared discovery facts. The transport owns routing,
 // topology-specific CLI-only operations and the REST/MCP protocol envelopes.
 func Operations(cluster, mcp bool) ([]OperationDescription, error) {
-	entries := operationSet(cluster)
+	entries := operationSets[cluster]
 	out := make([]OperationDescription, 0, len(entries))
 	for _, entry := range entries {
 		if mcp && entry.op == ports.OpWorktreeFacts {
@@ -270,34 +319,12 @@ func Operations(cluster, mcp bool) ([]OperationDescription, error) {
 // ValidateArguments is intentionally shallow. In particular an admitted
 // request can replay before newer nested spec constraints are evaluated.
 func ValidateArguments(operationID ports.Operation, args ports.JSONDocument, cluster bool) (ports.JSONDocument, error) {
-	var entry operation
-	for _, candidate := range operationSet(cluster) {
-		if candidate.op == operationID {
-			entry = candidate
-			break
-		}
-	}
-	if entry.properties == nil {
-		return nil, Error(ports.ErrNotFound, nil)
-	}
-	properties := operationProperties(entry, cluster)
 	raw, err := parseObject(args, ports.ErrUsage)
 	if err != nil {
 		return nil, err
 	}
-	if cluster && (operationID == ports.OpSubmit || operationID == ports.OpValidate) && raw["repo"] == nil {
-		return nil, Error(ports.ErrUsage, nil)
-	}
-	for _, key := range entry.required {
-		if _, exists := raw[key]; !exists {
-			return nil, Error(ports.ErrUsage, nil)
-		}
-	}
-	for key, value := range raw {
-		rule, _ := properties[key].(object)
-		if !validArgument(value, rule) {
-			return nil, Error(ports.ErrUsage, nil)
-		}
+	if err := CheckArguments(operationID, raw, cluster); err != nil {
+		return nil, err
 	}
 	switch operationID {
 	case ports.OpReceipts:
@@ -319,6 +346,29 @@ func ValidateArguments(operationID ports.Operation, args ports.JSONDocument, clu
 	return Encode(raw)
 }
 
+// CheckArguments validates decoded arguments without encoding them.
+func CheckArguments(op ports.Operation, args map[string]any, cluster bool) error {
+	entry, ok := operationByID[cluster][op]
+	if !ok {
+		return Error(ports.ErrNotFound, nil)
+	}
+	if cluster && (op == ports.OpSubmit || op == ports.OpValidate) && args["repo"] == nil {
+		return Error(ports.ErrUsage, nil)
+	}
+	for _, key := range entry.required {
+		if _, exists := args[key]; !exists {
+			return Error(ports.ErrUsage, nil)
+		}
+	}
+	for key, value := range args {
+		rule, _ := entry.properties[key].(object)
+		if !validArgument(value, rule) {
+			return Error(ports.ErrUsage, nil)
+		}
+	}
+	return nil
+}
+
 func validArgument(value any, rule object) bool {
 	switch rule["type"] {
 	case "string":
@@ -335,8 +385,7 @@ func validArgument(value any, rule object) bool {
 			return slices.Contains(items, s)
 		}
 		if p, _ := rule["pattern"].(string); p != "" && p != nonblankPattern {
-			match, err := regexp.MatchString(p, s)
-			return err == nil && match
+			return argumentPatterns[p].MatchString(s)
 		}
 		return true
 	case "integer":
@@ -358,14 +407,19 @@ func validArgument(value any, rule object) bool {
 	}
 }
 
+var sourceReference = sourceReferenceSchema()
+
 func ValidateSourceReference(doc ports.JSONDocument) (*ports.SourceRef, error) {
 	raw, err := parseObject(doc, ports.ErrUsage)
 	if err != nil {
 		return nil, err
 	}
-	shape := sourceReferenceSchema()
-	required := shape["required"].([]string)
-	properties := shape["properties"].(object)
+	return ParseSourceReference(raw)
+}
+
+func ParseSourceReference(raw map[string]any) (*ports.SourceRef, error) {
+	required := sourceReference["required"].([]string)
+	properties := sourceReference["properties"].(object)
 	bad := Error(ports.ErrUsage, nil)
 	if !hasFields(raw, required, nil) {
 		return nil, bad
@@ -382,6 +436,12 @@ func ValidateSourceReference(doc ports.JSONDocument) (*ports.SourceRef, error) {
 		Scope: raw["scope"].(string), Locator: raw["locator"].(string), Checksum: raw["checksum"].(string),
 		Applicability: raw["applicability"].(string), Witness: raw["witness"].(string),
 		ExcerptSHA256: ports.SHA256(raw["excerpt_sha256"].(string))}, nil
+}
+
+func SourceReferenceFields(ref *ports.SourceRef) map[string]any {
+	return map[string]any{"version": ref.Version, "system": ref.System, "project": ref.Project, "scope": ref.Scope,
+		"locator": ref.Locator, "checksum": ref.Checksum, "applicability": ref.Applicability,
+		"witness": ref.Witness, "excerpt_sha256": string(ref.ExcerptSHA256)}
 }
 
 func decisionOccurrenceRule() object {

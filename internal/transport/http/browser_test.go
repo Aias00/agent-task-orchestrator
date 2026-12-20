@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/application"
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
@@ -198,7 +199,8 @@ func TestWorkbenchFormContentTypeWithCharset(t *testing.T) {
 	if len(rec.Result().Cookies()) != 1 {
 		t.Fatalf("expected session cookie after login")
 	}
-	// Verify REST parseRequest accepts application/json; charset=utf-8 and rejects text/plain.
+	// A zero body limit admits JSON with a charset parameter.
+	svc.Config.MaxBodyBytes = 0
 	rt := catalog.Route{Method: http.MethodPost, Path: "/api/v1/validate", Operation: ports.OpValidate}
 	jsonReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8787/api/v1/validate", bytes.NewBufferString(`{"spec":"ok"}`))
 	jsonReq.Header.Set("Content-Type", "application/json; charset=utf-8")
@@ -406,8 +408,8 @@ func TestBrowserSessionValidation(t *testing.T) {
 }
 
 func TestNormalizeBasePath(t *testing.T) {
-	maxSeg := "/" + strings.Repeat("a", maxBasePathSegmentLen)
-	overSeg := "/" + strings.Repeat("a", maxBasePathSegmentLen+1)
+	maxSeg := "/" + strings.Repeat("a", contract.MaxBasePathSegmentLen)
+	overSeg := "/" + strings.Repeat("a", contract.MaxBasePathSegmentLen+1)
 	for input, want := range map[string]string{
 		"": "", "/": "", "/cluster": "/cluster", "/cluster/": "/cluster", "/ato.v2_~edge-1": "/ato.v2_~edge-1", maxSeg: maxSeg,
 	} {
@@ -421,7 +423,7 @@ func TestNormalizeBasePath(t *testing.T) {
 		}
 	}
 
-	// Verify browser login + subsequent GET succeeds at maxBasePathSegmentLen.
+	// Verify browser login + subsequent GET succeeds at contract.MaxBasePathSegmentLen.
 	svc, _ := testBrowserService()
 	svc.Gateway.Backend.Projects = &application.Projects{Repository: &browserProjectRepository{active: true}}
 	svc.BasePath = maxSeg

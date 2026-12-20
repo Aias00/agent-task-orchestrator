@@ -3,7 +3,6 @@ package integrationtests
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,10 +37,7 @@ const timelineBlockerDetail = `{"reported":true,"status":"blocked","blocker_deta
 func TestRunTimeline(t *testing.T) {
 	t.Run("fixed_run_window", testTimelineWindow)
 	t.Run("restore_and_replacement", testTimelineRestore)
-	t.Run("in_place_restore_with_key_rotation", func(t *testing.T) {
-		t.Run("continuation_first", func(t *testing.T) { testTimelineRotation(t, false) })
-		t.Run("first_page_first", func(t *testing.T) { testTimelineRotation(t, true) })
-	})
+	t.Run("in_place_restore_with_key_rotation", testTimelineRotation)
 	t.Run("node_route_and_reconnect", testTimelineNode)
 }
 
@@ -91,22 +87,8 @@ func timelineREST(t *testing.T, ctx context.Context, handler http.Handler, task 
 
 func timelineMCP(t *testing.T, f *localFixture, h http.Handler, token string, params map[string]any) envelope.Result {
 	t.Helper()
-	wire := jsonText(t, map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": map[string]any{
-		"name": "ato_evidence", "arguments": params,
-	}})
-	r := request(f.ctx, "POST", "/mcp", wire, "")
-	r.Header.Set("Authorization", "Bearer "+token)
-	r.Header.Set("Accept", "application/json, text/event-stream")
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, r)
-	data := decode[struct {
-		Result struct{ Content []struct{ Text string } }
-		Error  *json.RawMessage
-	}](t, w.Body.Bytes())
-	if w.Code != 200 || data.Error != nil || len(data.Result.Content) != 1 {
-		t.Fatalf("MCP call failed: %d %s", w.Code, w.Body.String())
-	}
-	return decode[envelope.Result](t, []byte(data.Result.Content[0].Text))
+	reply, _ := callMCP(t, f.ctx, h, token, "", "ato_evidence", params)
+	return reply
 }
 
 func testTimelineWindow(t *testing.T) {
@@ -272,8 +254,7 @@ func testTimelineWindow(t *testing.T) {
 	}
 
 	const largeID ports.EventID = 1<<53 + 1
-	db, err := sql.Open("sqlite", f.path)
-	must(t, err)
+	db := openSQLite(t, f.path)
 	_, err = db.ExecContext(f.ctx, "UPDATE sqlite_sequence SET seq=? WHERE name='events'", largeID-1)
 	must(t, err)
 	must(t, db.Close())
@@ -315,6 +296,26 @@ func useTimelineStore(t *testing.T, f *localFixture) *sqlite.Local {
 	return reopened
 }
 
+func backupTimelineStore(t *testing.T, f *localFixture) string {
+	t.Helper()
+	db := openSQLite(t, f.path)
+	defer db.Close()
+	backup := filepath.Join(f.root, "retained.db")
+	_, err := db.ExecContext(f.ctx, "VACUUM INTO ?", backup)
+	must(t, err)
+
+	// VACUUM INTO creates a database in delete journal mode. The writable
+	// ledger requires WAL, including when the fixture restores an older image.
+	snapshot := openSQLite(t, backup)
+	defer snapshot.Close()
+	var mode string
+	must(t, snapshot.QueryRowContext(f.ctx, "PRAGMA journal_mode=WAL").Scan(&mode))
+	if mode != "wal" {
+		t.Fatalf("backup journal mode = %q, want wal", mode)
+	}
+	return backup
+}
+
 func testTimelineRestore(t *testing.T) {
 	f := newLocal(t)
 	f.seed(t, taskOne, runOne, f.repo)
@@ -331,12 +332,7 @@ func testTimelineRestore(t *testing.T) {
 	if old.NextCursor == nil {
 		t.Fatal("fixture needs a continuation")
 	}
-	db, err := sql.Open("sqlite", f.path)
-	must(t, err)
-	backup := filepath.Join(f.root, "retained.db")
-	_, err = db.ExecContext(f.ctx, "VACUUM INTO ?", backup)
-	must(t, err)
-	must(t, db.Close())
+	backup := backupTimelineStore(t, f)
 	appendTimelineEvent(t, f, run, "fixture_after_backup")
 	latest := get(query)
 	if latest.NextCursor == nil || latest.HighWatermark <= old.HighWatermark {
@@ -375,7 +371,7 @@ func testTimelineRestore(t *testing.T) {
 	}
 }
 
-func testTimelineRotation(t *testing.T, firstPageFirst bool) {
+func testTimelineRotation(t *testing.T) {
 	f := newLocal(t)
 	f.seed(t, taskOne, runOne, f.repo)
 	f.seed(t, taskTwo, timelineOtherRun, f.repo)
@@ -395,12 +391,7 @@ func testTimelineRotation(t *testing.T, firstPageFirst bool) {
 		t.Fatal("fixture needs a continuation")
 	}
 
-	db, err := sql.Open("sqlite", f.path)
-	must(t, err)
-	backup := filepath.Join(f.root, "retained.db")
-	_, err = db.ExecContext(f.ctx, "VACUUM INTO ?", backup)
-	must(t, err)
-	must(t, db.Close())
+	backup := backupTimelineStore(t, f)
 	appendTimelineEvent(t, f, run, "fixture_after_backup")
 	must(t, f.store.Close())
 	image, err := os.ReadFile(backup)
@@ -449,10 +440,6 @@ func testTimelineRotation(t *testing.T, firstPageFirst bool) {
 			t.Fatalf("new continuation could not read the restored source: %+v", next)
 		}
 		return page
-	}
-	if !firstPageFirst {
-		checkResync()
-		checkRejected()
 	}
 	rebased := checkNewPage()
 	if page := checkResync(); page.SourceInstance != rebased.SourceInstance {
@@ -562,7 +549,7 @@ func testTimelineNode(t *testing.T) {
 	p.Authority, p.Personal = ports.ClusterAuthority, true
 	f.cfg.Principals["fixture"] = p
 	f.cfg.AllowedOrigins = map[string]bool{taskBrowserFixtureOrigin: true}
-	handler := (&rest.Service{Config: f.cfg, Gateway: gw, Ops: catalog.NetworkOperations(ports.ClusterAuthority)}).NewHandler()
+	handler := (&rest.Service{Config: f.cfg, Gateway: gw, Ops: catalog.ServerOperations(ports.ClusterAuthority, false)}).NewHandler()
 	get := func(v url.Values) envelope.Result {
 		return timelineREST(t, f.ctx, handler, public.ID, false, "fixture-token", v)
 	}

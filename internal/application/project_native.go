@@ -306,7 +306,7 @@ func (a *Local) ProjectRepairInputs(ctx context.Context, id ports.TaskID) ([]por
 
 func (a *Local) lookupProjectResume(ctx context.Context, c ports.Caller, q ports.ResumeRequest, repair bool) (*ports.ControlReceipt, error) {
 	id := q.Target.TaskID
-	if !q.Automatic || q.Key == nil || q.Target.ChildTaskID != nil || q.Foreground || q.LegacyTimeoutSeconds != nil ||
+	if !q.Automatic || q.Key == nil || q.Target.ChildTaskID != nil || q.Foreground ||
 		c.Authority != ports.LocalAuthority || !contract.ValidID(string(id), "task") {
 		return nil, api(ports.ErrUsage)
 	}

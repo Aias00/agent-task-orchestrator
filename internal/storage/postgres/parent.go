@@ -21,20 +21,6 @@ const parentActive = `(w.state->>'status' NOT IN ('completed','stopped','blocked
 	OR (w.stop_requested AND w.state->>'status'<>'stopped') OR EXISTS(SELECT 1 FROM ato_cluster.workflow_commands c
 	WHERE c.workflow_id=w.id AND c.state IN ('pending','executing','unknown')))`
 
-// The frozen capability view is historical. After the same-window cutover,
-// a retained parent can take a new lease once its old execution sites have
-// advertised v2 on their pinned instances. Individual RPCs still fence the
-// current placement, owner and member before any effect.
-const parentTypedScheduler = `NOT EXISTS (SELECT 1 FROM jsonb_each(
-	CASE WHEN jsonb_typeof(w.spec->'capabilities')='object' THEN w.spec->'capabilities' ELSE '{}'::jsonb END
-	) AS c LEFT JOIN ato_cluster.nodes n ON n.node_id=c.key
-	WHERE c.value->>'protocol'='1' AND (
-		n.instance_id IS NULL OR n.instance_id='' OR
-		n.capabilities->>'protocol' IS DISTINCT FROM ($4::integer)::text OR
-		n.heartbeat IS NULL OR n.heartbeat<=clock_timestamp()-interval '90 seconds' OR
-		(nullif(c.value->>'instance_id','') IS NOT NULL AND n.instance_id<>c.value->>'instance_id')
-	))`
-
 type clusterParent struct {
 	record.Parent
 	lease *ports.TaskLease
@@ -75,7 +61,7 @@ func (s *Store) scanParent(row pgx.Row) (clusterParent, error) {
 	if leaseOwner != nil && until != nil {
 		p.lease = &ports.TaskLease{TaskID: id, Owner: *leaseOwner, Epoch: fence, Until: *until}
 	}
-	return p, p.Verify(s.Codec)
+	return p, p.Prepare(s.Codec)
 }
 
 func (s *Store) Parent(ctx context.Context, id ports.TaskID) (out ports.ParentSnapshot, err error) {
@@ -262,10 +248,10 @@ func (s *Store) ClaimParent(ctx context.Context, owner ports.OwnerID, cursor *po
 	err = s.tx(ctx, false, true, func(tx pgx.Tx) error {
 		l := ports.TaskLease{Owner: owner}
 		e := tx.QueryRow(ctx, `WITH candidate AS(SELECT w.id FROM ato_cluster.workflows w WHERE w.id LIKE 'task-%'
-			AND ($1::text IS NULL OR w.id>$1) AND (w.lease_until IS NULL OR w.lease_until<=clock_timestamp()) AND `+parentActive+" AND "+parentTypedScheduler+`
+			AND ($1::text IS NULL OR w.id>$1) AND (w.lease_until IS NULL OR w.lease_until<=clock_timestamp()) AND `+parentActive+`
 			ORDER BY w.id FOR UPDATE SKIP LOCKED LIMIT 1) UPDATE ato_cluster.workflows w SET
 			lease_owner=$2,fence=w.fence+1,lease_until=clock_timestamp()+$3::double precision*interval '1 second'
-			FROM candidate c WHERE c.id=w.id RETURNING w.id,w.fence,w.lease_until`, cursor, owner, duration.Seconds(), nodeProtocol).Scan(&l.TaskID, &l.Epoch, &l.Until)
+			FROM candidate c WHERE c.id=w.id RETURNING w.id,w.fence,w.lease_until`, cursor, owner, duration.Seconds()).Scan(&l.TaskID, &l.Epoch, &l.Until)
 		if errors.Is(e, pgx.ErrNoRows) {
 			return nil
 		}
@@ -349,20 +335,8 @@ func (s *Store) parentFence(ctx context.Context, tx pgx.Tx, f ports.ParentFence,
 }
 
 func parentPlacement(p clusterParent, name string, integration bool) (ports.NodeID, error) {
-	if name == record.Final {
-		n := p.Definition.FinalExecution
-		if integration {
-			n = p.Definition.Integration
-		}
-		if n != nil && *n != "" {
-			return *n, nil
-		}
-	} else {
-		for _, c := range p.Definition.Children {
-			if c.Name == name && c.Execution != nil && *c.Execution != "" {
-				return *c.Execution, nil
-			}
-		}
+	if node := p.Definition.Placement(name, integration); node != "" {
+		return node, nil
 	}
 	return "", record.Error(ports.ErrBindingChanged)
 }
@@ -469,19 +443,9 @@ func (s *Store) SaveTransition(ctx context.Context, m ports.ParentTransition) er
 		if p.Stop && !m.After.Stop && m.After.Epoch != p.Epoch+1 {
 			return record.Error(ports.ErrStaleRequest)
 		}
-		state, e := record.DecodeParent(p.Task.ID, p.Task.Owner, string(p.SpecDoc), p.SpecDigest, string(m.After.Document), p.Stop, p.Epoch, record.Now())
+		state, additions, e := p.DecodeTransition(m)
 		if e != nil {
 			return e
-		}
-		if state.Backend != p.Backend || state.Cluster != p.Cluster || state.Mirror || !record.SameParentOrigin(p.Parent, state) {
-			return record.Error(ports.ErrBindingChanged)
-		}
-		additions, e := record.GraphAdditions(p.Parent, state)
-		if e != nil {
-			return e
-		}
-		if (len(p.Graph) != len(state.Graph)) != m.GraphChange {
-			return record.Error(ports.ErrBindingChanged)
 		}
 		for _, child := range additions {
 			id := child.Task.ID
@@ -553,90 +517,6 @@ func fenceParentStop(ctx context.Context, tx pgx.Tx, id ports.TaskID, epoch port
 		WHERE id=$1 AND control_epoch=$2`, id, epoch)
 }
 
-func (s *Store) ReserveChildSlot(ctx context.Context, slot ports.ParentSlot) error {
-	return s.tx(ctx, false, true, func(tx pgx.Tx) error {
-		var ready bool
-		var instance *ports.InstanceID
-		if e := tx.QueryRow(ctx, `SELECT instance_id,coalesce(heartbeat>clock_timestamp()-interval '90 seconds',false)
-			FROM ato_cluster.nodes WHERE node_id=$1 FOR UPDATE`, slot.Node.Node).Scan(&instance, &ready); e != nil {
-			return e
-		}
-		p, e := s.parentFence(ctx, tx, slot.Fence, false)
-		if e != nil {
-			return e
-		}
-		if e = s.verifyParentNode(ctx, tx, p, slot.Fence.ChildName, slot.Node); e != nil {
-			return e
-		}
-		var exists bool
-		if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ato_cluster.workflow_slots WHERE workflow_id=$1 AND name=$2 AND node_id=$3)`,
-			p.Task.ID, slot.Fence.ChildName, slot.Node.Node).Scan(&exists); e != nil {
-			return e
-		}
-		if exists {
-			return nil
-		}
-		if !ready || instance == nil {
-			return record.Error(ports.ErrNodeUnavailable)
-		}
-		if e = requireAdmission(ctx, tx); e != nil {
-			return e
-		}
-		if _, e = capacity(ctx, tx, slot.Node.Node); e != nil {
-			return e
-		}
-		_, e = tx.Exec(ctx, "INSERT INTO ato_cluster.workflow_slots(workflow_id,name,node_id) VALUES($1,$2,$3)", p.Task.ID, slot.Fence.ChildName, slot.Node.Node)
-		return e
-	})
-}
-
-func (s *Store) ReleaseChildSlot(ctx context.Context, slot ports.ParentSlot, r ports.ChildReport) error {
-	var observation struct {
-		State   string       `json:"state"`
-		Run     *ports.RunID `json:"run_id"`
-		Settled *float64     `json:"settled_at"`
-	}
-	if json.Unmarshal(r.Document, &observation) != nil || observation.State != r.State {
-		return record.Error(ports.ErrInvalidEvidence)
-	}
-	return s.tx(ctx, false, true, func(tx pgx.Tx) error {
-		p, e := s.parentFence(ctx, tx, slot.Fence, true)
-		if e != nil {
-			return e
-		}
-		if e = s.verifyParentNode(ctx, tx, p, slot.Fence.ChildName, slot.Node); e != nil {
-			return e
-		}
-		c, e := p.Child(slot.Fence.ChildName)
-		if e != nil {
-			return e
-		}
-		switch observation.State {
-		case "absent", "prepared":
-			if c.RunID != nil || observation.Run != nil || r.Run != nil || c.State == "running" || c.State == "launching" {
-				return record.Error(ports.ErrBindingChanged)
-			}
-		case "settled", "verified", "blocked", "waiting_input", "stopped":
-			if r.Run == nil || r.Run.State != ports.RunSettled || observation.Settled == nil ||
-				r.Run.Binding.Task.ID != c.Task.ID || r.Run.Binding.Task.Generation == nil || *r.Run.Binding.Task.Generation != c.Generation ||
-				!record.Equal(c.RunID, &r.Run.Binding.RunID) || !record.Equal(c.RunID, observation.Run) {
-				return record.Error(ports.ErrBindingChanged)
-			}
-		default:
-			return record.Error(ports.ErrExecutionUnknown)
-		}
-		_, e = tx.Exec(ctx, "DELETE FROM ato_cluster.workflow_slots WHERE workflow_id=$1 AND name=$2 AND node_id=$3", p.Task.ID, slot.Fence.ChildName, slot.Node.Node)
-		return e
-	})
-}
-
-func parentID(b ports.TaskBinding) ports.TaskID {
-	if b.ParentID != nil {
-		return *b.ParentID
-	}
-	return b.ID
-}
-
 func (s *Store) AppendParentInput(ctx context.Context, b ports.TaskBinding, i ports.RequestIntent, r ports.InputAddRequest) (out ports.InputRecord, err error) {
 	if i.Operation != "input_add" || r.Key == nil || *r.Key != i.Key {
 		return out, record.Error(ports.ErrBindingChanged)
@@ -656,7 +536,7 @@ func (s *Store) AppendParentInput(ctx context.Context, b ports.TaskBinding, i po
 			}
 			return e
 		}
-		p, e := s.parent(ctx, tx, parentID(b), true)
+		p, e := s.parent(ctx, tx, b.RootID(), true)
 		if e != nil {
 			return e
 		}
@@ -684,7 +564,7 @@ func (s *Store) AppendParentInput(ctx context.Context, b ports.TaskBinding, i po
 
 func (s *Store) ReadParentInputs(ctx context.Context, b ports.TaskBinding) (out []ports.InputRecord, err error) {
 	err = s.tx(ctx, true, true, func(tx pgx.Tx) error {
-		p, e := s.parent(ctx, tx, parentID(b), false)
+		p, e := s.parent(ctx, tx, b.RootID(), false)
 		if e != nil {
 			return e
 		}
@@ -773,8 +653,8 @@ func (s *Store) ClaimGraphRepair(ctx context.Context, id ports.TaskID, owner por
 	err = s.tx(ctx, false, true, func(tx pgx.Tx) error {
 		e := tx.QueryRow(ctx, `UPDATE ato_cluster.workflows w SET lease_owner=$2,fence=w.fence+1,
      lease_until=clock_timestamp()+$3::double precision*interval '1 second'
-     WHERE w.id=$1 AND (w.lease_until IS NULL OR w.lease_until<=clock_timestamp()) AND `+parentTypedScheduler+`
-     RETURNING w.fence,w.lease_until`, id, owner, duration.Seconds(), nodeProtocol).Scan(&out.Epoch, &out.Until)
+     WHERE w.id=$1 AND (w.lease_until IS NULL OR w.lease_until<=clock_timestamp())
+     RETURNING w.fence,w.lease_until`, id, owner, duration.Seconds()).Scan(&out.Epoch, &out.Until)
 		if errors.Is(e, pgx.ErrNoRows) {
 			return record.Error(ports.ErrBusy)
 		}

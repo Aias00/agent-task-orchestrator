@@ -37,7 +37,7 @@ func (s *Local) childAdmissionDocument(task ports.TaskRecord, manifest ports.Int
 	if *b.Generation > 0 {
 		checkout = record.StableTaskID(*b.ParentID, "execution/"+b.ChildName+"/"+strconv.FormatInt(int64(*b.Generation), 10))
 	}
-	if filepath.Base(task.Worktree.Path) != string(checkout) || branchName(task.Worktree.Ref) != "ato/"+string(checkout) ||
+	if filepath.Base(task.Worktree.Path) != string(checkout) || ports.BranchName(task.Worktree.Ref) != "ato/"+string(checkout) ||
 		task.Worktree.Base != task.Spec.Base || b.Kind != ports.FinalTask && task.Spec.Base != manifest.Base {
 		return nil, record.Error(ports.ErrBindingChanged)
 	}
@@ -169,7 +169,7 @@ func (s *Local) PrepareReadmittedChildRun(ctx context.Context, p ports.RunPrepar
 		}
 		if !t.present || !taskBindingMatches(t.Summary.Task, p.Task) || t.Revision != p.ExpectedRowRevision ||
 			t.Spec.Digest != p.Frozen.Digest || p.Worktree == nil || t.Worktree.Path != p.Worktree.Path ||
-			branchName(t.Worktree.Ref) != branchName(p.Worktree.Ref) || !record.Equal(t.active, prior) ||
+			ports.BranchName(t.Worktree.Ref) != ports.BranchName(p.Worktree.Ref) || !record.Equal(t.active, prior) ||
 			(p.Kind == ports.RunInitial) != (prior == nil) ||
 			p.Kind != ports.RunInitial && p.Kind != ports.RunResume && p.Kind != ports.RunRecheck {
 			return record.Error(ports.ErrBindingChanged)

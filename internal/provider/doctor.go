@@ -242,33 +242,6 @@ func (a Adapter) version(ctx context.Context, exe string, kind ports.ProviderKin
 	return &version
 }
 
-// NativeWitness uses the run owner's persisted event reference. An installation
-// diagnostic alone never establishes native turn or input delivery capability.
-func NativeWitness(event ports.ProviderEvent, ref ports.EventRef, at time.Time) (ports.CapabilityWitness, error) {
-	d := declarations[1]
-	b := event.Run
-	if ref.ID <= 0 || ref.SourceInstance == "" || at.IsZero() || ref.TaskID != b.Task.ID ||
-		ref.RunID == nil || *ref.RunID != b.RunID || b.Attempt < 1 || b.Owner == "" || event.Native == nil ||
-		!nativeID.MatchString(event.Native.ThreadID) || !nativeID.MatchString(event.Native.TurnID) ||
-		b.Task.Node != nil && b.Task.Node.Instance != ref.SourceInstance {
-		return ports.CapabilityWitness{}, contract.Error(ports.ErrInvalidEvidence, nil)
-	}
-	switch event.Kind {
-	case "native_turn_started", "native_turn_terminal":
-	case "native_input_ack":
-		if event.Input == nil || event.Input.State != ports.EffectApplied || event.Input.Offer.Native != *event.Native ||
-			event.Input.Offer.Run.RunID != b.RunID || event.Input.Offer.Run.Attempt != b.Attempt ||
-			event.Input.Offer.Run.Task.ID != b.Task.ID {
-			return ports.CapabilityWitness{}, contract.Error(ports.ErrInvalidEvidence, nil)
-		}
-		d = declarations[2]
-	default:
-		return ports.CapabilityWitness{}, contract.Error(ports.ErrUnsupportedCapability, nil)
-	}
-	return ports.CapabilityWitness{Declaration: d, Binding: b, Node: b.Task.Node,
-		Native: event.Native, Ref: ref, State: ports.ObservationWitnessed, At: at}, nil
-}
-
 // ACPWitness describes a previously journaled ACP dispatch and its correlated
 // finished response. The reference is the host's ACK or receipt event.
 func ACPWitness(receipt ports.ACPReceipt, ref ports.EventRef, at time.Time) (ports.CapabilityWitness, error) {

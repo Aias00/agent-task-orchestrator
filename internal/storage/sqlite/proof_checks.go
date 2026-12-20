@@ -23,7 +23,7 @@ func (s *Local) OpenCheckDispatch(ctx context.Context, r ports.CheckRequest) (ou
 			return e
 		}
 		if r.Binding.Attempt < 1 || r.Snapshot == nil || !contract.ValidProduct(*r.Snapshot) || t.Worktree == nil || t.Worktree.Path != r.Worktree.Path || t.Worktree.Base != r.Worktree.Base ||
-			r.Worktree.Task.ID != r.Binding.Task.ID || branchName(t.Worktree.Ref) != branchName(r.Worktree.Ref) {
+			r.Worktree.Task.ID != r.Binding.Task.ID || ports.BranchName(t.Worktree.Ref) != ports.BranchName(r.Worktree.Ref) {
 			return record.Error(ports.ErrBindingChanged)
 		}
 		if r.CheckFilesSHA256 != t.Spec.CheckFilesDigest() {

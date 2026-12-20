@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"golang.org/x/sys/unix"
 )
@@ -138,7 +139,7 @@ func (a WorktreeArchive) openDirectories(wt ports.Worktree, create bool) (src, v
 	}
 	checkoutDir, directory := filepath.Dir(wt.Path), a.directory(wt)
 	if filepath.Dir(directory) != filepath.Dir(checkoutDir) ||
-		inside(directory, wt.Task.Repository.Root) || inside(directory, string(wt.Task.Repository.Key)) {
+		platform.PathWithin(directory, wt.Task.Repository.Root) || platform.PathWithin(directory, string(wt.Task.Repository.Key)) {
 		return nil, nil, archiveBindingError()
 	}
 	src, err = openArchiveDir(checkoutDir)

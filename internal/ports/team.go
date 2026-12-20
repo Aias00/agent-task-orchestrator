@@ -56,24 +56,12 @@ type SquadConfig struct {
 
 type TeamGate string
 
-const (
-	GateHandoff  TeamGate = "handoff"
-	GateVerified TeamGate = "verified"
-	GatePassed   TeamGate = "passed"
-)
-
 type TeamStage struct {
 	Stage    IssueStage  `json:"stage"`
 	Member   string      `json:"member,omitempty"`
 	Assignee PrincipalID `json:"assignee,omitempty"`
 	Gate     TeamGate    `json:"gate"`
 	ReturnTo IssueStage  `json:"return_to,omitempty"`
-}
-
-type TeamTemplate struct {
-	Squad      TeamRef     `json:"squad"`
-	Escalation PrincipalID `json:"escalation,omitempty"`
-	Stages     []TeamStage `json:"stages"`
 }
 
 type IssueWorkflow struct {

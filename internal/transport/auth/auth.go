@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -133,10 +132,7 @@ func (b *Boundary) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if b.Reject != nil {
 			res = b.Reject(r, p, res)
 		}
-		if res.Error != nil && res.Error.Code == ports.ErrAuthRequired {
-			w.Header().Set("WWW-Authenticate", "Bearer")
-		}
-		writeEnvelope(w, res, 0)
+		envelope.WriteHTTP(w, res, 0)
 	}
 	headers := map[string]string{}
 	for k, vals := range r.Header {
@@ -171,44 +167,6 @@ func (b *Boundary) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		deny(principal, envelope.Fail(ports.ErrBodyTooLarge, "", nil))
 		return
 	}
-	if cl := headers["content-length"]; cl != "" {
-		if n, err := parseContentLength(cl); err != nil || n > cfg.MaxBodyBytes {
-			deny(principal, envelope.Fail(ports.ErrBodyTooLarge, "", nil))
-			return
-		}
-	}
 	r = r.WithContext(withPrincipal(r.Context(), principal))
 	b.Handler.ServeHTTP(w, r)
-}
-
-func parseContentLength(s string) (int64, error) {
-	if len(s) > 12 {
-		return 0, errInvalidCL
-	}
-	for _, c := range s {
-		if c < '0' || c > '9' {
-			return 0, errInvalidCL
-		}
-	}
-	var n int64
-	for _, c := range s {
-		n = n*10 + int64(c-'0')
-	}
-	return n, nil
-}
-
-var errInvalidCL = &ports.APIError{Code: ports.ErrUsage}
-
-func writeEnvelope(w http.ResponseWriter, res envelope.Result, status int) {
-	if status == 0 {
-		status = envelope.HTTPStatus(res)
-	}
-	if res.IngressID != "" {
-		w.Header().Set("X-ATO-Ingress-ID", res.IngressID)
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(res)
 }

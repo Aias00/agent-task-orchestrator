@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,7 +13,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
-	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/ingress"
@@ -91,8 +89,7 @@ func (g *Gateway) workbench(ctx context.Context, c ports.Caller, op ports.Operat
 	if g.Backend.Projects == nil {
 		return envelope.Fail(ports.ErrUnsupportedCapability, "", nil)
 	}
-	p, ok := auth.PrincipalFromContext(ctx)
-	if c != auth.LocalCaller() && (!ok || p.Name != c.Principal || p.Authority != c.Authority || !p.HasScope(op)) {
+	if !allowsPrincipal(ctx, c, true, op) {
 		return envelope.Fail(ports.ErrForbidden, "", nil)
 	}
 	if g.Backend.Authorizer != nil {
@@ -124,14 +121,8 @@ func (g *Gateway) workbench(ctx context.Context, c ports.Caller, op ports.Operat
 		}
 		normalized[name] = value
 	}
-	raw, err := json.Marshal(normalized)
-	if err != nil || len(raw) > 2<<20 {
-		return envelope.Fail(ports.ErrUsage, "", nil)
-	}
 	var q workbenchArgs
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&q); err != nil || len(q.Cursor) > 128 || q.Limit < 0 || q.Limit > 200 ||
+	if !decodeArguments(normalized, &q) || len(q.Cursor) > 128 || q.Limit < 0 || q.Limit > 200 ||
 		catalog.Mutations[op] && !contract.ValidRequestKey(string(q.Key)) {
 		return envelope.Fail(ports.ErrUsage, "", nil)
 	}

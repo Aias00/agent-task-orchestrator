@@ -2,7 +2,6 @@ package sqlite
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -438,21 +437,6 @@ func TestR2BlockedPublicationRequiresChangedProductInDispatch(t *testing.T) {
 }
 
 func TestR2PublicationAndRecheckPreserveOriginalGitReceipt(t *testing.T) {
-	for _, tc := range []struct {
-		name, missingEvent string
-	}{
-		{name: "complete publication history"},
-		{name: "pending-only event history", missingEvent: "completion"},
-		{name: "completion with only the opening pending event", missingEvent: "candidate"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			testR2PublicationAndRecheckPreserveOriginalGitReceipt(t, tc.missingEvent)
-		})
-	}
-}
-
-func testR2PublicationAndRecheckPreserveOriginalGitReceipt(t *testing.T, missingEvent string) {
-	t.Helper()
 	f := newR2Fixture(t, true, nil)
 	c, outcome := f.preparePublication(t, r2Run)
 	calls := 0
@@ -483,17 +467,6 @@ func testR2PublicationAndRecheckPreserveOriginalGitReceipt(t *testing.T, missing
 	receipt, err := receiptFromProduct(original.Product)
 	if err != nil || original.Summary.State != "completed" {
 		t.Fatalf("reconciliation did not complete: %+v %v", original.Summary, err)
-	}
-	switch missingEvent {
-	case "candidate":
-		f.removePendingPublicationEvent(t, r2Run, true)
-	case "completion":
-		// Model legacy event history where completion survived only in the product.
-		must(t, f.write(f.ctx, func(tx *sql.Tx) error {
-			return affectedRow(tx, f.ctx, ports.ErrInvalidEvidence, `DELETE FROM events
-				WHERE task_id=? AND run_id=? AND kind='host_git_finalization'
-					AND json_extract(detail_json,'$.state')='completed'`, fixtureTask, r2Run)
-		}))
 	}
 	set, checked := f.prepareRecheck(t, r2Next, true)
 	outcome = ports.RunOutcome{Run: f.run.Binding, State: "completed", Product: &checked, ExpectedInputs: set.ExpectedInputs,
@@ -529,51 +502,12 @@ func testR2PublicationAndRecheckPreserveOriginalGitReceipt(t *testing.T, missing
 		saved.Commit != receipt.Commit || !record.Equal(saved.Published, receipt.Published) || calls != 1 {
 		t.Fatalf("recheck overwrote publication provenance: %+v %+v %v", ok.Summary, saved, err)
 	}
-	view, err := f.RunCompare(f.ctx, fixtureTask, ports.RunComparePair{LeftRunID: third, RightRunID: fourth})
-	must(t, err)
-	for _, side := range []ports.RunCompareSide{view.Left, view.Right} {
-		if side.State != "completed" || !record.Equal(side.ProductID, &c.Product.ID) || !record.Equal(side.Commit, &c.Commit) {
-			t.Fatalf("successful recheck lost its published commit: %+v", side)
+	for _, run := range []ports.RunID{r2Run, third, fourth} {
+		facts, err := f.StandaloneDeliveryFacts(f.ctx, ok.Summary.Task, &run)
+		must(t, err)
+		if facts.Run == nil || !record.Equal(facts.Run.Product, &c.Product.ID) ||
+			!record.Equal(facts.Run.Commit, &c.Commit) || facts.Run.ProductSource != "host_git_finalization" {
+			t.Fatalf("run %s lost its published product: %+v", run, facts.Run)
 		}
-	}
-	view, err = f.RunCompare(f.ctx, fixtureTask, ports.RunComparePair{LeftRunID: r2Run, RightRunID: fourth})
-	must(t, err)
-	if !record.Equal(view.Left.ProductID, &c.Product.ID) || !record.Equal(view.Left.Commit, &c.Commit) {
-		t.Fatalf("producer lost its published commit: %+v", view.Left)
-	}
-	if missingEvent != "completion" {
-		return
-	}
-	// An event appended after the producer's settlement cannot change its publication.
-	blocked := receipt
-	blocked.State, blocked.Published = "blocked", nil
-	must(t, f.write(f.ctx, func(tx *sql.Tx) error {
-		_, err := f.event(f.ctx, tx, fixtureTask, &blocked.Run, "host_git_finalization", blocked)
-		return err
-	}))
-	view, err = f.RunCompare(f.ctx, fixtureTask, ports.RunComparePair{LeftRunID: third, RightRunID: fourth})
-	must(t, err)
-	for _, side := range []ports.RunCompareSide{view.Left, view.Right} {
-		if !record.Equal(side.ProductID, &c.Product.ID) || !record.Equal(side.Commit, &c.Commit) {
-			t.Fatalf("late blocked receipt hid a historical publication: %+v", view)
-		}
-	}
-	view, err = f.RunCompare(f.ctx, fixtureTask, ports.RunComparePair{LeftRunID: r2Run, RightRunID: fourth})
-	must(t, err)
-	if !record.Equal(view.Left.ProductID, &c.Product.ID) || !record.Equal(view.Left.Commit, &c.Commit) {
-		t.Fatalf("late blocked receipt hid the producer's publication: %+v", view.Left)
-	}
-	const fifth ports.RunID = "run-00000000000000000000000000000005"
-	set, checked = f.prepareRecheck(t, fifth, true)
-	outcome = ports.RunOutcome{Run: f.run.Binding, State: "completed", Product: &checked, ExpectedInputs: set.ExpectedInputs,
-		ExpectedRevision: f.current(t).Revision}
-	if _, err = f.SettleRecheck(f.ctx, outcome, observe); err != nil {
-		t.Fatal(err)
-	}
-	view, err = f.RunCompare(f.ctx, fixtureTask, ports.RunComparePair{LeftRunID: fourth, RightRunID: fifth})
-	must(t, err)
-	if !record.Equal(view.Left.ProductID, &c.Product.ID) || !record.Equal(view.Right.ProductID, &c.Product.ID) ||
-		!record.Equal(view.Left.Commit, &c.Commit) || !record.Equal(view.Right.Commit, &c.Commit) {
-		t.Fatalf("late blocked receipt changed the inherited publication: %+v", view)
 	}
 }

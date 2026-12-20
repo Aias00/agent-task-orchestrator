@@ -184,7 +184,6 @@ func TestWorkerBlockerRejectsSensitiveDetails(t *testing.T) {
 		"basic_authorization":      "Authorization: Basic Zml4dHVyZTpwYXNz",
 		"cookie_header":            "Cookie: sessionid=fixture-request-session",
 		"set_cookie_header":        "Set-Cookie: sessionid=fixture-response-session; HttpOnly",
-		"compiler_include":         "Compiler used -I/Users/fixture/private-include",
 	} {
 		t.Run(name, func(t *testing.T) {
 			body := `{"status":"blocked","summary":"fixture","blocker":"","next_step":"","blocker_details":{"version":1,"category":"missing_evidence","evidence":[{"path":"config.toml","observation":"` + observation + `"}]}}`
@@ -196,13 +195,22 @@ func TestWorkerBlockerRejectsSensitiveDetails(t *testing.T) {
 		})
 	}
 
-	const observation = "Check whether ATO_DSH_PROVIDER_TEST_KEY, ATO_DSH_PROVIDER_KEY and ATO_FEISHU_ENCRYPT_KEY are set"
-	body := `{"status":"blocked","summary":"fixture","blocker":"","next_step":"","blocker_details":{"version":1,"category":"missing_evidence","evidence":[{"path":"config.toml","observation":"` + observation + `"}]}}`
-	a, _ := batchAdapter(t, ports.ProviderCursor, body, "", 0)
-	out, err := a.RunWorker(t.Context(), workerRequest(t, ports.ProviderCursor, ports.WorkerBatch))
-	if err != nil || !out.Reported || out.Status != ports.WorkerBlocked || out.BlockerDetails == nil ||
-		len(out.BlockerDetails.Evidence) != 1 || out.BlockerDetails.Evidence[0].Observation != observation {
-		t.Fatalf("variable name diagnostic was not preserved: %+v, err=%v", out, err)
+	const variableNames = "Check whether ATO_DSH_PROVIDER_TEST_KEY, ATO_DSH_PROVIDER_KEY and ATO_FEISHU_ENCRYPT_KEY are set"
+	for _, tc := range []struct {
+		name, observation, want string
+	}{
+		{"variable names", variableNames, variableNames},
+		{"compiler include", "Compiler used -I/Users/fixture/private-include", "Compiler used -I[redacted]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"status":"blocked","summary":"fixture","blocker":"","next_step":"","blocker_details":{"version":1,"category":"missing_evidence","evidence":[{"path":"config.toml","observation":"` + tc.observation + `"}]}}`
+			a, _ := batchAdapter(t, ports.ProviderCursor, body, "", 0)
+			out, err := a.RunWorker(t.Context(), workerRequest(t, ports.ProviderCursor, ports.WorkerBatch))
+			if err != nil || !out.Reported || out.Status != ports.WorkerBlocked || out.BlockerDetails == nil ||
+				len(out.BlockerDetails.Evidence) != 1 || out.BlockerDetails.Evidence[0].Observation != tc.want {
+				t.Fatalf("unexpected public diagnostic: %+v, err=%v", out, err)
+			}
+		})
 	}
 }
 

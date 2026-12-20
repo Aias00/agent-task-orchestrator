@@ -3,7 +3,6 @@ package application
 import (
 	"context"
 	"encoding/json"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -119,7 +118,7 @@ func (a *Local) Ask(ctx context.Context, c ports.Caller, req ports.AskRequest) (
 		return out, err
 	}
 	return maintenanceEffect(call, a, c, ports.OpAsk, req.Key, t, map[string]any{"kind": req.Kind, "question": req.Question, "reason": req.Reason, "continuation": req.Continuation, "purpose_ref": req.PurposeRef}, func(ctx context.Context) (ports.Question, error) {
-		return a.OpenTaskQuestion(ctx, t.Summary.Task.ID, "", req)
+		return a.openTaskQuestion(ctx, t.Summary.Task.ID, "", req)
 	})
 }
 
@@ -127,6 +126,10 @@ func (a *Local) OpenTaskQuestion(ctx context.Context, id ports.TaskID, questionI
 	if err := task.ValidateQuestion(req); err != nil {
 		return ports.Question{}, err
 	}
+	return a.openTaskQuestion(ctx, id, questionID, req)
+}
+
+func (a *Local) openTaskQuestion(ctx context.Context, id ports.TaskID, questionID ports.RequestID, req ports.AskRequest) (ports.Question, error) {
 	run, err := a.Rows.ActiveRunID(ctx, id)
 	if err != nil {
 		return ports.Question{}, err
@@ -195,52 +198,18 @@ func (a *Local) InputAdd(ctx context.Context, c ports.Caller, req ports.InputAdd
 	if other != nil {
 		return other.InputAdd(ctx, c, req)
 	}
-	if req.Key == nil || !contract.ValidInputAmendment(req) || req.Withdraws == "" && strings.TrimSpace(req.Text) == "" || len(req.Text) > 8192 || strings.ContainsRune(req.Text, 0) || len(req.Materials) > 8 {
+	if req.Key == nil {
 		return out, api(ports.ErrUsage)
 	}
-	items := make([]map[string]any, 0, len(req.Materials))
-	for _, m := range req.Materials {
-		item := make(map[string]any)
-		if m.Path != nil {
-			if !validMaterialPath(*m.Path) {
-				return out, api(ports.ErrUsage)
-			}
-			item["path"] = *m.Path
-		}
-		if m.Commit != nil {
-			if !contract.ValidOID(*m.Commit) {
-				return out, api(ports.ErrUsage)
-			}
-			item["commit"] = *m.Commit
-		}
-		if len(item) == 0 {
-			return out, api(ports.ErrUsage)
-		}
-		items = append(items, item)
-	}
-	args := map[string]any{"text": req.Text, "materials": items}
-	if req.Withdraws != "" {
-		args["withdraw_input_id"] = req.Withdraws
-	}
-	if req.Supersedes != "" {
-		args["supersedes_input_id"] = req.Supersedes
+	args, err := task.InputArguments(req)
+	if err != nil {
+		return out, err
 	}
 	if binding := req.ExpectedProduct; binding != nil {
 		if !task.ValidStandaloneDecisionBinding(*binding) {
 			return out, api(ports.ErrUsage)
 		}
 		args["expected_product"] = map[string]any{"product_id": binding.ProductID, "run_id": binding.RunID}
-	}
-	if s := req.SourceRef; s != nil {
-		doc, err := contract.Encode(map[string]any{"version": s.Version, "system": s.System, "project": s.Project, "scope": s.Scope,
-			"locator": s.Locator, "checksum": s.Checksum, "applicability": s.Applicability, "witness": s.Witness, "excerpt_sha256": s.ExcerptSHA256})
-		if err != nil {
-			return out, err
-		}
-		if req.SourceRef, err = contract.ValidateSourceReference(doc); err != nil {
-			return out, err
-		}
-		args["source_ref"] = doc
 	}
 	b := t.Summary.Task
 	intent, err := mutationIntent(c, ports.OpInputAdd, req.Mutation, t, args)
@@ -309,7 +278,7 @@ func (a *Local) Accept(ctx context.Context, c ports.Caller, req ports.AcceptRequ
 	if other != nil {
 		return other.Accept(ctx, c, req)
 	}
-	if len(req.Note) > 64*1024 || req.Binding != nil && !task.ValidStandaloneDecisionBinding(*req.Binding) {
+	if len(req.Note) > contract.MaxAcceptanceNoteBytes || req.Binding != nil && !task.ValidStandaloneDecisionBinding(*req.Binding) {
 		return out, api(ports.ErrUsage)
 	}
 	req.Actor, req.ExpectedProduct = c, nil
@@ -550,20 +519,4 @@ func (a *Local) ReceiptAck(ctx context.Context, c ports.Caller, req ports.Receip
 		return ports.ConsumerPosition{}, api(ports.ErrTaskControlUnsupported)
 	}
 	return other.ReceiptAck(ctx, c, req)
-}
-
-var materialPath = regexp.MustCompile(`^[A-Za-z0-9_.-][A-Za-z0-9_./ -]{0,511}$`)
-
-func validMaterialPath(path string) bool {
-	if !materialPath.MatchString(path) || strings.HasPrefix(path, "-") {
-		return false
-	}
-	for _, part := range strings.Split(path, "/") {
-		part = strings.ToLower(part)
-		if strings.HasPrefix(part, ".env.") || slices.Contains([]string{"", ".", "..", ".git", ".codex", ".cursor", ".ato",
-			".pi", ".aws", ".ssh", ".claude", ".gemini", ".mcp.json", ".env", ".envrc"}, part) {
-			return false
-		}
-	}
-	return true
 }

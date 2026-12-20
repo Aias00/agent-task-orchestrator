@@ -9,8 +9,8 @@ import (
 )
 
 func ReviewBudget(answer string) (int, error) {
-	n, err := strconv.Atoi(strings.TrimPrefix(answer, "+"))
-	if err != nil || n < 1 || n > 50 || answer != "+"+strconv.Itoa(n) {
+	n, err := strconv.Atoi(strings.TrimSpace(answer))
+	if err != nil || n < 1 || n > 50 {
 		return 0, contract.Error(ports.ErrUsage, nil)
 	}
 	return n, nil

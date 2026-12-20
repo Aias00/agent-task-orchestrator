@@ -8,6 +8,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
+	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
@@ -31,11 +32,15 @@ var _ ports.TaskQueries = (*LocalQueries)(nil)
 var _ ports.ServiceHealth = (*LocalQueries)(nil)
 
 func (q *LocalQueries) authorize(ctx context.Context, c ports.Caller, op ports.Operation, target *ports.TaskTarget, repo *ports.RepoAlias) error {
-	if q.Auth == nil {
-		return contract.Error(ports.ErrUnsupportedCapability, nil)
-	}
-	_, err := q.Auth.Authorize(ctx, ports.AuthorityRequest{Caller: c, Operation: op, Task: target, Repo: repo})
+	_, err := q.authorizeScope(ctx, c, op, target, repo)
 	return err
+}
+
+func (q *LocalQueries) authorizeScope(ctx context.Context, c ports.Caller, op ports.Operation, target *ports.TaskTarget, repo *ports.RepoAlias) (ports.AuthorizedScope, error) {
+	if q.Auth == nil {
+		return ports.AuthorizedScope{}, contract.Error(ports.ErrUnsupportedCapability, nil)
+	}
+	return q.Auth.Authorize(ctx, ports.AuthorityRequest{Caller: c, Operation: op, Task: target, Repo: repo})
 }
 
 func (q *LocalQueries) Repositories(ctx context.Context, c ports.Caller) ([]ports.RepoAlias, error) {
@@ -94,3 +99,38 @@ func runID(r *ports.RunRecord) *ports.RunID {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// readTarget resolves parent selectors through the durable parent authority.
+func (q *LocalQueries) readTarget(ctx context.Context, c ports.Caller, op ports.Operation, target ports.TaskTarget, section string) (ports.TaskBinding, *ports.ParentSnapshot, *ports.ChildSnapshot, error) {
+	scope, err := q.authorizeScope(ctx, c, op, &target, nil)
+	if err != nil {
+		return ports.TaskBinding{}, nil, nil, err
+	}
+	if scope.Task == nil {
+		return ports.TaskBinding{}, nil, nil, contract.Error(ports.ErrNotFound, &target.TaskID)
+	}
+	if scope.Task.Kind == ports.StandaloneTask {
+		return *scope.Task, nil, nil, nil
+	}
+	if q.Parent == nil {
+		return ports.TaskBinding{}, nil, nil, contract.Error(ports.ErrParentTaskControl, &target.TaskID)
+	}
+	p, child, err := q.Parent.Service.Target(ctx, c, op, target, section)
+	if err != nil {
+		return ports.TaskBinding{}, nil, nil, err
+	}
+	if child != nil {
+		return child.Task, &p, child, nil
+	}
+	return p.Task, &p, nil, nil
+}
+
+func (q *LocalQueries) PendingAcceptance(ctx context.Context, c ports.Caller, target ports.TaskTarget, view ports.StatusView) (*ports.PendingAcceptance, error) {
+	if view.Task.Task.Kind == ports.StandaloneTask {
+		return q.App.PendingAcceptance(ctx, c, target, view)
+	}
+	if err := q.authorize(ctx, c, ports.OpAccept, &target, nil); err != nil {
+		return nil, err
+	}
+	return parent.PendingMemberAcceptance(view), nil
+}

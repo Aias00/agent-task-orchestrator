@@ -108,6 +108,35 @@ func (s *Local) RecoveryEvidence(ctx context.Context, task ports.TaskID, run por
 	return
 }
 
+func recoveryEvent(ctx context.Context, tx *sql.Tx, r ports.RecoveryResolution) (raw string, err error) {
+	err = tx.QueryRowContext(ctx, `SELECT detail_json FROM events WHERE task_id=? AND run_id=? AND kind='runtime_reconciliation'
+		AND json_extract(detail_json,'$.recovery_token')=? ORDER BY id LIMIT 1`, r.Run.Task.ID, r.Run.RunID, r.Token).Scan(&raw)
+	return
+}
+
+func (s *Local) ReadRecoveryReceipt(ctx context.Context, r ports.RecoveryResolution) (out *ports.ControlReceipt, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		raw, err := recoveryEvent(ctx, tx, r)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		d, err := record.Decode[record.Object](raw)
+		if err != nil {
+			return err
+		}
+		if record.Get[ports.TaskID](d, "task_id") == r.Run.Task.ID && record.Get[ports.RunID](d, "run_id") == r.Run.RunID &&
+			record.Get[ports.PrincipalID](d, "actor") == r.Actor && record.Get[ports.SHA256](d, "evidence_sha256") == r.Evidence &&
+			record.Get[string](d, "state") == "operator_reconciled" {
+			out = &ports.ControlReceipt{Task: r.Run.Task, RunID: &r.Run.RunID, State: ports.EffectApplied, Detail: record.Document(raw)}
+		}
+		return nil
+	})
+	return
+}
+
 func (s *Local) RecordRecovery(ctx context.Context, r ports.RecoveryResolution) (out ports.ControlReceipt, err error) {
 	if r.Token == "" || r.Evidence == "" || r.Actor == "" {
 		return out, record.Error(ports.ErrUsage)
@@ -135,9 +164,7 @@ func (s *Local) RecordRecovery(ctx context.Context, r ports.RecoveryResolution) 
 			}
 		}
 		out = ports.ControlReceipt{Task: t.Summary.Task, RunID: &r.Run.RunID, State: ports.EffectApplied}
-		var old string
-		e = tx.QueryRowContext(ctx, `SELECT detail_json FROM events WHERE task_id=? AND run_id=? AND kind='runtime_reconciliation'
-			AND json_extract(detail_json,'$.recovery_token')=? ORDER BY id LIMIT 1`, r.Run.Task.ID, r.Run.RunID, r.Token).Scan(&old)
+		old, e := recoveryEvent(ctx, tx, r)
 		if e == nil {
 			d, e := record.Decode[record.Object](old)
 			if e != nil {

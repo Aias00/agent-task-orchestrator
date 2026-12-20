@@ -26,7 +26,7 @@ func TestServiceTaskTraceCompatibility(t *testing.T) {
 	hidden := ports.Repository{Root: filepath.Join(f.root, "other"), Key: "hidden"}
 	f.seed(t, taskOne, "", f.repo)
 	f.seed(t, taskTwo, "", hidden)
-	db := serviceSQL(t, f.path)
+	db := openSQLite(t, f.path)
 	tx, err := db.BeginTx(f.ctx, nil)
 	must(t, err)
 	defer tx.Rollback()
@@ -111,51 +111,6 @@ func TestServiceTaskTraceCompatibility(t *testing.T) {
 	requireReply(t, serviceCLI(t, f, "project", "trace", string(taskOne), "--cursor", "-1"), ports.ErrUsage)
 	requireReply(t, replyFrom(t, f.handler(), request(f.ctx, "GET", "/api/v1/tasks/"+string(taskTwo)+"/evidence?section=trace&cursor=0&limit=1", "", "")), ports.ErrNotFound)
 	unchanged(t)
-}
-
-func TestServiceListLegacyProjection(t *testing.T) {
-	f := newLocal(t)
-	configureAdmission(t, f)
-	f.seed(t, taskOne, "", f.repo)
-	f.seed(t, taskTwo, "", ports.Repository{Root: filepath.Join(f.root, "other"), Key: "hidden"})
-	db := serviceSQL(t, f.path)
-	for _, legacy := range []bool{false, true} {
-		var blocker any
-		if legacy {
-			blocker = "CHECKS_FAILED"
-		}
-		_, err := db.ExecContext(f.ctx, "UPDATE tasks SET status='completed',reason=? WHERE id=?", blocker, taskOne)
-		must(t, err)
-		state, err := f.store.Task(f.ctx, taskOne)
-		must(t, err)
-		if state.LegacyAdvisoryCompletion != legacy {
-			t.Fatal("legacy task row was not recognized")
-		}
-		local := serviceCLI(t, f, "list", "--repo", f.repo.Root)
-		api := replyFrom(t, f.handler(), request(f.ctx, "GET", "/api/v1/tasks", "", ""))
-		for _, c := range []struct {
-			reply envelope.Result
-			repo  string
-		}{{local, f.repo.Root}, {api, "demo"}} {
-			requireReply(t, c.reply, "")
-			shape := decode[serviceSchema](t, c.reply.Data)
-			shape.keys(t, "tasks", "next_cursor")
-			shape.expects(t, "next_cursor", "null")
-			rows := shape.values(t, "tasks")
-			if len(rows) != 1 {
-				t.Fatalf("filtered list contains %d tasks", len(rows))
-			}
-			rows[0].keys(t, "task_id", "repo", "status", "updated_at", "reason")
-			rows[0].expects(t, "task_id", fmt.Sprintf("%q", taskOne))
-			rows[0].expects(t, "repo", fmt.Sprintf("%q", c.repo))
-			rows[0].expects(t, "status", `"completed"`)
-			if legacy {
-				rows[0].expects(t, "reason", `"CHECKS_FAILED"`)
-			} else {
-				rows[0].expects(t, "reason", "null")
-			}
-		}
-	}
 }
 
 func TestServiceListUsesRepositoryGrantForParentMembers(t *testing.T) {
@@ -280,13 +235,6 @@ func TestServiceDiffKeepsBoundedGoProjection(t *testing.T) {
 	must(t, err)
 	_, err = f.store.CreateTask(f.ctx, ports.TaskCreation{Task: ports.TaskRecord{Summary: ports.TaskSummary{Task: b}, Spec: spec, Worktree: &wt}})
 	must(t, err)
-	_, err = serviceSQL(t, f.path).ExecContext(f.ctx, "UPDATE tasks SET status='completed',reason='CHECKS_FAILED' WHERE id=?", taskOne)
-	must(t, err)
-	row, err := f.store.Task(f.ctx, taskOne)
-	must(t, err)
-	if !row.LegacyAdvisoryCompletion {
-		t.Fatal("fixture failed to create a legacy advisory completion")
-	}
 	f.queries.Git = r
 	must(t, os.WriteFile(filepath.Join(wt.Path, "synthetic.txt"), []byte("synthetic patch\n"), 0600))
 	for _, stat := range []bool{false, true} {

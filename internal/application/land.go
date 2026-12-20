@@ -36,7 +36,7 @@ func (a *Local) LandStandalone(ctx context.Context, t ports.TaskRecord, q ports.
 	}
 	id := t.Summary.Task.ID
 	override := q.ForceReview && (t.Summary.State == "stopped" || t.Summary.State == "blocked")
-	if t.Summary.Task.Kind != ports.StandaloneTask || t.Summary.ForegroundClosure != nil || t.LegacyAdvisoryCompletion || t.Product == nil {
+	if t.Summary.Task.Kind != ports.StandaloneTask || t.Summary.ForegroundClosure != nil || t.Product == nil {
 		return empty, api(ports.ErrChecksRequired)
 	}
 	if override {

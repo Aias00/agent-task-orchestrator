@@ -2,7 +2,6 @@ package integrationtests
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -10,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/provider"
@@ -48,8 +48,7 @@ func TestWorkerBlockerOGO01(t *testing.T) {
 	r.engine.Workers[ports.ProviderCodex] = adapter
 	r.run(t, "blocked", "WORKER_BLOCKED")
 	first := r.prep.RunID
-	db, err := sql.Open("sqlite", r.path)
-	must(t, err)
+	db := openSQLite(t, r.path)
 	defer db.Close()
 	var legacyNext string
 	must(t, db.QueryRowContext(r.ctx, "SELECT next_step FROM tasks WHERE id=?", taskOne).Scan(&legacyNext))
@@ -131,11 +130,10 @@ func TestWorkerBlockerSensitiveDetailsAtPublicBoundaries(t *testing.T) {
 	r.onWorker = func(ports.WorkerRequest) ports.WorkerResult {
 		return ports.WorkerResult{Reported: true, Status: ports.WorkerBlocked, BlockerDetails: &details}
 	}
-	db, err := sql.Open("sqlite", r.path)
-	must(t, err)
+	db := openSQLite(t, r.path)
 	defer db.Close()
 	var event ports.EventID
-	checkPublic := func(private string) {
+	checkPublic := func(private string, redacted bool) {
 		t.Helper()
 		for _, read := range []struct {
 			op         ports.Operation
@@ -155,8 +153,11 @@ func TestWorkerBlockerSensitiveDetailsAtPublicBoundaries(t *testing.T) {
 				t.Fatalf("%s %v failed: %v", read.op, read.parameters, reply.Error)
 			}
 			output := string(reply.Data)
-			if strings.Contains(output, private) || strings.Contains(output, "worker_blocker") || strings.Contains(output, "blocker_details") {
+			if strings.Contains(output, private) || !redacted && (strings.Contains(output, "worker_blocker") || strings.Contains(output, "blocker_details")) {
 				t.Fatalf("%s exposed the private diagnostic", read.op)
+			}
+			if redacted && read.op == ports.OpStatus && !strings.Contains(output, "[redacted]") {
+				t.Fatal("status lost the redacted diagnostic")
 			}
 			if read.versioned {
 				page := decode[ports.TimelinePage](t, reply.Data)
@@ -173,10 +174,20 @@ func TestWorkerBlockerSensitiveDetailsAtPublicBoundaries(t *testing.T) {
 			}
 		}
 	}
-	for i, fixture := range []struct{ observation, private string }{
-		{clusterAssignment, clusterToken},
-		{dshKey, dshKey},
-		{feishuKey, feishuKey},
+	for i, fixture := range []struct {
+		observation string
+		private     string
+		redacted    bool
+	}{
+		{observation: clusterAssignment, private: clusterToken},
+		{observation: dshKey, private: dshKey},
+		{observation: feishuKey, private: feishuKey},
+		{observation: `Compiler used -f/Users/fixture/include`, private: `/Users/fixture/include`, redacted: true},
+		{observation: `Compiler used -l/Users/fixture/include`, private: `/Users/fixture/include`, redacted: true},
+		{observation: `Compiler used -b/Users/fixture/include`, private: `/Users/fixture/include`, redacted: true},
+		{observation: `Compiler used -iquote/Users/fixture/include`, private: `/Users/fixture/include`, redacted: true},
+		{observation: `Compiler used -include "/Users/fixture/include"`, private: `/Users/fixture/include`, redacted: true},
+		{observation: `Compiler used -idirafter /Users/fixture/include`, private: `/Users/fixture/include`, redacted: true},
 	} {
 		if i > 0 {
 			retryPrepareKind(t, r, ports.RunResume)
@@ -186,10 +197,10 @@ func TestWorkerBlockerSensitiveDetailsAtPublicBoundaries(t *testing.T) {
 		var raw string
 		must(t, db.QueryRowContext(r.ctx, "SELECT id, detail_json FROM events WHERE task_id=? AND run_id=? AND kind='worker_finished'",
 			taskOne, r.prep.RunID).Scan(&event, &raw))
-		if strings.Contains(raw, fixture.private) || strings.Contains(raw, "blocker_details") {
+		if strings.Contains(raw, fixture.private) || !fixture.redacted && strings.Contains(raw, "blocker_details") {
 			t.Fatalf("host persisted credential-bearing diagnostic in run %d", i+1)
 		}
-		checkPublic(fixture.private)
+		checkPublic(fixture.private, fixture.redacted)
 	}
 
 	gitLabToken := "glpat-" + strings.Repeat("x", 20)
@@ -215,12 +226,75 @@ func TestWorkerBlockerSensitiveDetailsAtPublicBoundaries(t *testing.T) {
 		must(t, err)
 		_, err = db.ExecContext(r.ctx, "UPDATE events SET detail_json=json_set(detail_json,'$.blocker_details',json(?)) WHERE id=?", string(data), event)
 		must(t, err)
-		checkPublic(fixture.private)
+		checkPublic(fixture.private, strings.HasPrefix(fixture.private, "/Users/"))
 		var stored string
 		must(t, db.QueryRowContext(r.ctx, "SELECT json_extract(detail_json,'$.blocker_details.evidence[0].observation') FROM events WHERE id=?", event).Scan(&stored))
 		if stored != fixture.observation {
 			t.Fatal("public reads altered the historical event")
 		}
+	}
+}
+
+func TestWorkerBlockerEventBoundaryRoundTrip(t *testing.T) {
+	requireGitIntegration(t)
+	r := newReviewRegression(t, nil, nil)
+	details := ports.WorkerBlockerDetails{Version: 1, Category: "other"}
+	r.onWorker = func(ports.WorkerRequest) ports.WorkerResult {
+		return ports.WorkerResult{Reported: true, Status: ports.WorkerBlocked, BlockerDetails: &details}
+	}
+	r.run(t, "blocked", "WORKER_BLOCKED")
+	db := openSQLite(t, r.path)
+	makeReceipt := func(size int) string {
+		const prefix = `{"status":"blocked","reported":true,"blocker_details":{"version":1,"category":"other"},"padding":"`
+		const suffix = `"}`
+		raw := prefix + strings.Repeat("x", size-len(prefix)-len(suffix)) + suffix
+		if len(raw) != size || !json.Valid([]byte(raw)) {
+			t.Fatalf("invalid worker_finished fixture at %d bytes", size)
+		}
+		return raw
+	}
+	for _, tc := range []struct {
+		name string
+		size int
+		want bool
+	}{
+		{name: "below", size: contract.WorkerBlockerEventMaxBytes - 1, want: true},
+		{name: "at", size: contract.WorkerBlockerEventMaxBytes, want: true},
+		{name: "above", size: contract.WorkerBlockerEventMaxBytes + 1, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := makeReceipt(tc.size)
+			result, err := db.ExecContext(r.ctx, `INSERT INTO events(task_id,run_id,kind,detail_json,created_at) VALUES(?,?, 'worker_finished', ?, 2)`,
+				taskOne, r.prep.RunID, raw)
+			must(t, err)
+			event, err := result.LastInsertId()
+			must(t, err)
+			got, err := r.store.WorkerBlocker(r.ctx, taskOne, r.prep.RunID)
+			must(t, err)
+			if (got != nil) != tc.want {
+				t.Fatalf("storage read at %d bytes = %+v, want receipt=%t", tc.size, got, tc.want)
+			}
+			status := r.gw.Call(r.ctx, auth.LocalCaller(), ports.OpStatus, map[string]any{"task_id": string(taskOne)})
+			requireReply(t, status, "")
+			if strings.Contains(string(status.Data), `"worker_blocker"`) != tc.want {
+				t.Fatalf("status at %d bytes did not match receipt=%t: %s", tc.size, tc.want, status.Data)
+			}
+			trace := r.gw.Call(r.ctx, auth.LocalCaller(), ports.OpTrace, map[string]any{"task_id": string(taskOne), "run_id": string(r.prep.RunID)})
+			requireReply(t, trace, "")
+			page := decode[ports.TimelinePage](t, trace.Data)
+			found := false
+			for _, item := range page.Events {
+				if item.ID == ports.EventID(event) {
+					found = true
+					if (item.WorkerBlocker != nil) != tc.want {
+						t.Fatalf("timeline at %d bytes = %+v, want receipt=%t", tc.size, item.WorkerBlocker, tc.want)
+					}
+				}
+			}
+			if !found {
+				t.Fatalf("timeline omitted worker_finished event %d", event)
+			}
+		})
 	}
 }
 

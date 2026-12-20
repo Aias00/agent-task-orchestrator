@@ -358,7 +358,7 @@ func serviceBaseURL(raw string, allowBasePath bool) (*url.URL, error) {
 		(u.Scheme != "https" && (u.Scheme != "http" || !net.ParseIP(u.Hostname()).IsLoopback())) {
 		return nil, bad
 	}
-	u.Path, err = normalizeBasePath(u.Path)
+	u.Path, err = contract.NormalizeBasePath(u.Path)
 	if err != nil || !allowBasePath && u.Path != "" {
 		return nil, bad
 	}
@@ -372,7 +372,7 @@ func secret(name, field string) (string, error) {
 	if envName.MatchString(name) {
 		value = os.Getenv(name)
 	}
-	if !visible(value, 4096) || strings.TrimSpace(value) != value {
+	if !Visible(value, 4096) || strings.TrimSpace(value) != value {
 		return "", fmt.Errorf("%s must name a nonempty secret environment variable", field)
 	}
 	return value, nil
@@ -383,27 +383,11 @@ func feishuID(id, prefix string) bool {
 	return ok && contract.ValidToken(suffix)
 }
 
-func visible(value string, max int) bool {
+func Visible(value string, max int) bool {
 	return len(value) > 0 && len(value) <= max &&
 		strings.IndexFunc(value, func(r rune) bool { return r < ' ' || r > '~' }) == -1
 }
 
 func validStateDir(path string) bool {
 	return len(path) <= 4096 && filepath.IsAbs(path) && filepath.Clean(path) != "/" && !strings.ContainsRune(path, 0)
-}
-
-const maxBasePathSegmentLen = 64
-
-var basePathSegment = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
-
-// normalizeBasePath validates a mount path and removes its optional trailing slash.
-func normalizeBasePath(path string) (string, error) {
-	if path == "" || path == "/" {
-		return "", nil
-	}
-	segment, ok := strings.CutPrefix(strings.TrimSuffix(path, "/"), "/")
-	if !ok || len(segment) > maxBasePathSegmentLen || segment == "." || segment == ".." || !basePathSegment.MatchString(segment) {
-		return "", errors.New("base path must be / or a single URL path segment (<=64 chars) using letters, digits, '.', '_', '~', or '-'")
-	}
-	return "/" + segment, nil
 }

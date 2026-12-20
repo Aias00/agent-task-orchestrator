@@ -308,7 +308,7 @@ func TestConcurrentAccessLogging(t *testing.T) {
 	const writers = 12
 	const writes = 50
 	var out bytes.Buffer
-	log := NewLogger(&out)
+	log := NewLoggerWithConfig(&out, LoggerConfig{})
 	var wg sync.WaitGroup
 	for worker := range writers {
 		wg.Go(func() {
@@ -344,17 +344,17 @@ type shortWriter struct{}
 func (shortWriter) Write([]byte) (int, error) { return 0, nil }
 
 func TestAccessLogWriteErrors(t *testing.T) {
-	if err := NewLogger(shortWriter{}).Log(AccessEvent{}); !errors.Is(err, io.ErrShortWrite) {
+	if err := NewLoggerWithConfig(shortWriter{}, LoggerConfig{}).Log(AccessEvent{}); !errors.Is(err, io.ErrShortWrite) {
 		t.Errorf("short write returned %v, want %v", err, io.ErrShortWrite)
 	}
 	reader, writer := io.Pipe()
 	_ = reader.Close()
 	defer writer.Close()
-	if err := NewLogger(writer).Log(AccessEvent{}); !errors.Is(err, io.ErrClosedPipe) {
+	if err := NewLoggerWithConfig(writer, LoggerConfig{}).Log(AccessEvent{}); !errors.Is(err, io.ErrClosedPipe) {
 		t.Errorf("closed writer returned %v, want %v", err, io.ErrClosedPipe)
 	}
 	var out bytes.Buffer
-	if err := NewLogger(&out).Log(AccessEvent{LatencyMS: math.NaN()}); err == nil || out.Len() != 0 {
+	if err := NewLoggerWithConfig(&out, LoggerConfig{}).Log(AccessEvent{LatencyMS: math.NaN()}); err == nil || out.Len() != 0 {
 		t.Errorf("invalid JSON value produced error %v and wrote %d bytes", err, out.Len())
 	}
 }

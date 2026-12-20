@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"golang.org/x/sys/unix"
 )
@@ -108,13 +109,12 @@ func validReleasePath(name string) bool {
 }
 
 func openReleaseFile(name string, limit int64) (*os.File, error) {
-	fd, err := unix.Open(name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	f, err := platform.OpenNoFollow(name)
 	if err != nil {
 		return nil, err
 	}
-	f := os.NewFile(uintptr(fd), name)
 	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFREG ||
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFREG ||
 		st.Mode&0022 != 0 || st.Nlink != 1 || st.Size > limit || st.Uid != 0 && int(st.Uid) != os.Geteuid() {
 		f.Close()
 		return nil, os.ErrInvalid
@@ -128,7 +128,7 @@ func readReleaseJSON(name string, limit int64, dst any) error {
 		return err
 	}
 	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	raw, err := platform.ReadRegular(f, limit)
 	if err != nil || int64(len(raw)) > limit {
 		return os.ErrInvalid
 	}

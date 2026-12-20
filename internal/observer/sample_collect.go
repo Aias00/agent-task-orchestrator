@@ -134,7 +134,7 @@ func (o *Observer) collect(ctx context.Context, row ports.TaskRecord, run *ports
 	findings["EXECUTION_FAILURE_RETRY"] = !terminal(d.Status) && !healthyRework && (legacyRetry || stage.Failures != nil && *stage.Failures >= 2)
 	findings["REPEATED_NO_PROGRESS"] = code == "REPEATED_NO_PROGRESS" || !terminal(d.Status) && stage.NoProgress > 0
 	findings["STAGES_INCOMPLETE"] = code == "STAGES_INCOMPLETE" || d.Status == "completed" && len(stage.Remaining) > 0
-	findings[unhandledFailure] = d.Status == "blocked" && !active && code != "RECOVERY_RECORDED" && !row.LegacyAdvisoryCompletion
+	findings[unhandledFailure] = d.Status == "blocked" && !active && code != "RECOVERY_RECORDED"
 	if findings[unhandledFailure] {
 		d.FailureReason, d.FailureCategory = code, stage.Category
 		switch code {

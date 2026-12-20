@@ -2,12 +2,53 @@ package contract
 
 import (
 	"bytes"
+	"context"
 	"maps"
 	"slices"
 	"testing"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
+
+type countingParentExec struct {
+	ports.Exec
+	calls int
+}
+
+func (c *countingParentExec) Run(ctx context.Context, request ports.ExecRequest, hooks ports.ExecHooks) (ports.ProcessResult, error) {
+	c.calls++
+	return c.Exec.Run(ctx, request, hooks)
+}
+
+func TestNormalizeParentResolvesGitOnce(t *testing.T) {
+	codec, repo := fixtureCodec(t)
+	exec := &countingParentExec{Exec: codec.Exec}
+	codec.Exec = exec
+	worker := object{"objective": "fixture", "scope": "fixture", "authorization": "fixture",
+		"acceptance": []object{{"id": "inspect", "kind": "manual", "description": "Inspect fixture"}}}
+	children := []object{
+		{"child_key": "first", "depends_on": []string{}, "worker_contract": worker},
+		{"child_key": "second", "depends_on": []string{"first"}, "worker_contract": worker},
+	}
+	doc, err := Encode(object{"schema_version": 1, "repo": repo.Alias, "base_ref": fixtureBase,
+		"worker_contract": worker, "children": children, "max_parallel": 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := codec.NormalizeParent(t.Context(), ports.SpecNormalization{Repository: repo,
+		Source: ports.SpecSource{RepoAlias: repo.Alias, RawSpec: doc}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exec.calls != 4 {
+		t.Fatalf("Git probes = %d, want 4", exec.calls)
+	}
+	for _, child := range parent.Children {
+		if child.Spec.Base != parent.Spec.Base || child.Spec.BaseTree != parent.Spec.BaseTree || child.Spec.Repo != parent.Spec.Repo {
+			t.Fatalf("child %s binding differs from parent: %+v", child.Name, child.Spec)
+		}
+	}
+}
 
 func TestParentRequirementCoverage(t *testing.T) {
 	codec, repo := fixtureCodec(t)

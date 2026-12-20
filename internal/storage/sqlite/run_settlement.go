@@ -27,7 +27,7 @@ func (s *Local) settleRun(ctx context.Context, tx *sql.Tx, o ports.RunOutcome, r
 	}
 	verifiedCoverage := o.State == "completed"
 	if o.State == "completed" {
-		if o.Product == nil || (recheck == nil && (hostGitEnabled(t.Spec.Document) || r.Kind == ports.RunRecheck && r.Preparation != nil)) {
+		if o.Product == nil || (recheck == nil && (t.Spec.Contract.CommitOnCompletion || r.Kind == ports.RunRecheck && r.Preparation != nil)) {
 			return r, record.Error(ports.ErrInvalidEvidence)
 		}
 		if e = s.requireCompletionChecks(ctx, tx, t, o.Run, o.Product, r.Preparation != nil); e != nil {
@@ -135,7 +135,7 @@ func (s *Local) settleRun(ctx context.Context, tx *sql.Tx, o ports.RunOutcome, r
 				o.Product.InputSHA256 == nil || *o.Product.InputSHA256 != snapshot.Digest) {
 				return r, record.Error(ports.ErrInvalidEvidence)
 			}
-			h := hostReceipt{State: "pending", Run: o.Run.RunID, Verified: o.Run.RunID, Spec: t.Spec.Digest, Branch: branchName(o.Product.Branch), Base: t.Spec.Base, Product: o.Product.ID, Reviewer: cfg}
+			h := hostReceipt{State: "pending", Run: o.Run.RunID, Verified: o.Run.RunID, Spec: t.Spec.Digest, Branch: ports.BranchName(o.Product.Branch), Base: t.Spec.Base, Product: o.Product.ID, Reviewer: cfg}
 			p, e := productWithReceipt(*o.Product, h)
 			if e != nil {
 				return r, e

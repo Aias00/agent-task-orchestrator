@@ -1,10 +1,7 @@
 package cluster
 
 import (
-	"context"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -93,36 +90,5 @@ func TestWorkerDiagnosticsNodeProjection(t *testing.T) {
 	}
 	if _, ok := p.NodeObservation(ports.NodeObservation{})["worker_diagnostics"]; ok {
 		t.Fatal("old node acquired invented diagnostics")
-	}
-}
-
-func TestWorkerDiagnosticsHealthCompatibility(t *testing.T) {
-	b := ports.NodeBinding{Cluster: "fixture", Node: "node", Instance: "live"}
-	node := &Node{Binding: b, Observation: func(context.Context) (ports.NodeObservation, error) {
-		return ports.NodeObservation{Binding: b, Capabilities: ports.DoctorReport{
-			WorkerDiagnostics: []ports.WorkerDiagnostic{{Provider: ports.ProviderPi, Protocol: "batch", Management: "available", AvailableVersions: []string{"1.2.3"}}},
-		}}, nil
-	}}
-	h := RPCHandler{Node: node, ControllerToken: "fixture", AllowedHosts: map[string]bool{"node.invalid": true}}
-	for _, optIn := range []int{0, 1, 2} {
-		c := RPCClient{Cluster: b.Cluster, Endpoints: map[ports.NodeID]NodeEndpoint{b.Node: {URL: "https://node.invalid", Token: h.ControllerToken}},
-			HTTP: &http.Client{Transport: proxyTestRoundTripper(func(r *http.Request) (*http.Response, error) {
-				if optIn < 1 {
-					r.Header.Del(workerDiagnosticsHeader)
-				}
-				if optIn < 2 {
-					r.Header.Del(workerVersionsHeader)
-				}
-				w := httptest.NewRecorder()
-				h.ServeHTTP(w, r)
-				return w.Result(), nil
-			})}}
-		obs, err := c.Health(t.Context(), b)
-		if err != nil || obs.Capabilities.HasWorkerDiagnostics() != (optIn > 0) {
-			t.Fatalf("optIn=%d health=%+v err=%v", optIn, obs, err)
-		}
-		if optIn > 0 && (len(obs.Capabilities.WorkerDiagnostics[0].AvailableVersions) == 1) != (optIn == 2) {
-			t.Fatalf("optIn=%d health=%+v leaked or lost release catalog", optIn, obs)
-		}
 	}
 }

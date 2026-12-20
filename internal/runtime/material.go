@@ -10,11 +10,12 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
-const promptLimit = ports.WorkerPromptLimitBytes
+const promptLimit = 128 * 1024
 
-const workerOutputInstruction = "Complete the objective inside this repository worktree. Return a JSON object with fields status (completed|blocked|needs_input), summary, blocker, next_step, and acceptance_suggestions (criterion IDs to flag for operator review, or an empty array). For blocked or needs_input, optionally include blocker_details version 1. Use category (missing_interface|missing_evidence|dependency|permission|other), missing (interfaces or evidence), evidence (path, lines such as L12-L16, observation), affected (task keys or capabilities), suggested_owner (role label), and next_step. Use repository-relative paths and omit credentials, private material, and host paths. Keep each list to four items and each prose field to 256 characters. Use null for blocker_details when the schema requires a value and no details apply. A blocked result with acceptance suggestions can enter automatic host verification only when the host can verify that this attempt changed the product. Host publication uses the submodule commits recorded in the parent index."
+const workerOutputInstruction = "Complete the objective inside this repository worktree. Return a JSON object with fields status (completed|blocked|needs_input), summary, blocker, next_step, and acceptance_suggestions (criterion IDs to flag for operator review, or an empty array). For blocked or needs_input, optionally include blocker_details version 1. Use category (missing_interface|missing_evidence|dependency|permission|other), missing (interfaces or evidence), evidence (path, lines such as L12-L16, observation), affected (task keys or capabilities), suggested_owner (role label), and next_step. Use repository-relative paths and omit credentials, private material, and host paths. Keep each detail prose field to 256 characters. Use null for blocker_details when the schema requires a value and no details apply. A blocked result with acceptance suggestions can enter automatic host verification only when the host can verify that this attempt changed the product. Host publication uses the submodule commits recorded in the parent index."
 
 func bounded(s string, n int) string {
 	if len(s) <= n {
@@ -46,7 +47,7 @@ func (r *execution) material(ctx context.Context, feedback string) (string, port
 	intent := ports.DispatchIntent{Run: r.binding, Worker: r.agent, SpecSHA: r.task.Spec.Digest, Inputs: r.inputs,
 		Assembly: ports.ContextAssembly{Version: 1}}
 	if r.inputs.Revision != ports.Revision(len(r.inputs.Records)) || !contract.ValidSHA(r.inputs.Digest) || r.inputs.Ref == nil ||
-		r.inputs.Ref.ID < 1 || r.inputs.Ref.TaskID != r.binding.Task.ID || !equal(r.inputs.Ref.RunID, &r.binding.RunID) {
+		r.inputs.Ref.ID < 1 || r.inputs.Ref.TaskID != r.binding.Task.ID || !record.Equal(r.inputs.Ref.RunID, &r.binding.RunID) {
 		return "", intent, invalid(ports.ErrInvalidEvidence)
 	}
 	view, err := contract.WorkerContractView(r.task.Spec, r.binding.Task.Kind)
@@ -338,14 +339,14 @@ func (r *execution) handoff(ctx context.Context, answers []ports.Question, feedb
 				Generation *ports.Generation `json:"generation"`
 			}
 			if r.binding.Task.Generation != nil && json.Unmarshal(e.Detail, &detail) == nil &&
-				equal(detail.Generation, r.binding.Task.Generation) {
+				record.Equal(detail.Generation, r.binding.Task.Generation) {
 				facts.Evidence[e.Kind] = e.Ref
 			}
 		case "worker_failure_evidence", "runtime_incident", "runtime_reconciliation", "checks_finished", "review_turn_recorded",
 			"worker_dispatch_open", "worker_dispatch_resolved", "worker_finished", "checks_snapshot_changed", "native_turn_started", "native_turn_terminal",
 			"guardrail_violation", "host_git_finalization",
 			"native_input_offered", "native_input_ack", "native_input_rejected", "native_input_reconciled":
-			if e.Ref.RunID != nil && (equal(e.Ref.RunID, facts.Previous) || *e.Ref.RunID == r.binding.RunID) {
+			if e.Ref.RunID != nil && (record.Equal(e.Ref.RunID, facts.Previous) || *e.Ref.RunID == r.binding.RunID) {
 				facts.Evidence[e.Kind] = e.Ref
 				if e.Kind == "runtime_reconciliation" {
 					var recovery struct {

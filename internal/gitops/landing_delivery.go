@@ -134,12 +134,6 @@ func (r *Repository) prepareLandingPush(ctx context.Context, wt ports.Worktree, 
 	return receipt, &ports.LandingPush{Target: receipt.Target, Head: receipt.Head, Remote: origin}, nil
 }
 
-// pushLanding is also used by the local Git fixtures.
-func pushLanding(ctx context.Context, repo ports.Repository, receipt ports.LandingReceipt, origin ports.SHA256) (bool, error) {
-	out, err := sendLanding(ctx, repo, ports.LandingPush{Target: receipt.Target, Head: receipt.Head, Remote: origin}, nil)
-	return out.NonFastForward, err
-}
-
 func sendLanding(ctx context.Context, repo ports.Repository, p ports.LandingPush, held *os.File) (ports.LandingReceipt, error) {
 	receipt := ports.LandingReceipt{Target: p.Target, Head: p.Head}
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
@@ -299,13 +293,13 @@ func (r *Repository) LandProduct(ctx context.Context, row ports.TaskRecord, q po
 		return empty, failure(ports.ErrBusy, "the original automatic push requires reconciliation")
 	}
 	override := q.ForceReview && (row.Summary.State == "stopped" || row.Summary.State == "blocked") && row.WorktreeState == "present"
-	if task.Kind != ports.StandaloneTask || (!override && (row.Summary.State != "completed" || row.Stop || row.Summary.Blocker != nil)) || row.Summary.ForegroundClosure != nil || row.LegacyAdvisoryCompletion || p == nil || p.Base != row.Spec.Base || p.Run.Task.ID != task.ID || p.Run.RunID == "" || check == nil {
+	if task.Kind != ports.StandaloneTask || (!override && (row.Summary.State != "completed" || row.Stop || row.Summary.Blocker != nil)) || row.Summary.ForegroundClosure != nil || p == nil || p.Base != row.Spec.Base || p.Run.Task.ID != task.ID || p.Run.RunID == "" || check == nil {
 		return empty, failure(ports.ErrChecksRequired, "a verified standalone product is required")
 	}
 	if err := r.VerifyRepository(ctx, task.Repository); err != nil {
 		return empty, err
 	}
-	wt := ports.Worktree{Task: task, Base: p.Base, Ref: branchName(taskID(task))}
+	wt := ports.Worktree{Task: task, Base: p.Base, Ref: ports.TaskBranch(taskID(task))}
 	c := ports.GitCandidate{Run: p.Run, Product: *p, Expected: p.Base, Ref: branchRef(taskID(task))}
 	if row.WorktreeState == "present" {
 		if row.Worktree == nil {

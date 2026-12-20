@@ -115,17 +115,21 @@ func (r *Repository) PrepareCommit(ctx context.Context, wt ports.Worktree, c por
 	if err != nil {
 		return c, err
 	}
-	expected := wt.Base
+	expected, baseline := wt.Base, wt.Base
 	if plan != nil {
+		if !plan.Applied {
+			return c, failure(ports.ErrLandingRepairBlocked, "landing checkout update needs reconciliation")
+		}
+		baseline = plan.Target
 		expected = plan.TaskHead
-		if err = r.RequireLandingResolution(ctx, wt); err != nil {
+		if err = checkLandingResolution(ctx, wt, plan); err != nil {
 			return c, err
 		}
 	}
 	if observed != expected || c.Expected != "" && c.Expected != expected {
 		return c, failure(ports.ErrHostGitConflict, "task branch differs from the frozen base")
 	}
-	evidence, err := r.publicationRaw(ctx, wt, spec.SharedEnvironmentLinks, false, nil)
+	evidence, err := collectRawSnapshot(ctx, wt, spec.SharedEnvironmentLinks, false, nil, "", baseline)
 	if err != nil {
 		return c, err
 	}
@@ -135,7 +139,7 @@ func (r *Repository) PrepareCommit(ctx context.Context, wt ports.Worktree, c por
 	if len(GuardrailViolations(spec.Guardrails, delta(evidence.baseline, evidence.entries))) != 0 {
 		return c, failure(ports.ErrGuardrailViolation, "raw product violates frozen guardrails")
 	}
-	written, err := r.publicationRaw(ctx, wt, spec.SharedEnvironmentLinks, true, evidence.entries)
+	written, err := collectRawSnapshot(ctx, wt, spec.SharedEnvironmentLinks, true, evidence.entries, "", baseline)
 	if err != nil {
 		return c, err
 	}
@@ -176,9 +180,11 @@ func (r *Repository) candidate(ctx context.Context, c ports.GitCandidate) (ports
 		c.Run.RunID == "" || !oidPattern.MatchString(string(c.Commit)) || !oidPattern.MatchString(string(c.Tree)) {
 		return wt, ports.FrozenSpec{}, failure(ports.ErrInvalidEvidence, "invalid publication candidate binding")
 	}
-	if _, err := r.Verify(ctx, wt); err != nil {
+	head, err := r.branchHead(ctx, wt)
+	if err != nil {
 		return wt, ports.FrozenSpec{}, err
 	}
+	wt.Head = &head
 	spec, err := r.policy(ctx, wt)
 	if err != nil {
 		return wt, spec, err
@@ -416,10 +422,7 @@ func (r *Repository) publishLocal(ctx context.Context, c ports.GitCandidate, che
 	if err != nil {
 		return pub, err
 	}
-	head, err := r.branchHead(ctx, wt)
-	if err != nil {
-		return pub, err
-	}
+	head := *wt.Head
 	pub.RefHead = &head
 	if head != c.Expected && head != c.Commit {
 		code := ports.ErrHostGitConflict

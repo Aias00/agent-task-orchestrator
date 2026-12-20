@@ -184,13 +184,7 @@ func (b *taskBrowser) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Forbidden", http.StatusForbidden)
 			return
 		}
-		if r.URL.RawQuery != "" || !isFormURLEncoded(r) {
-			http.Error(w, "Bad request", http.StatusBadRequest)
-			return
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, min(cfg.MaxBodyBytes, 32<<10))
-		if err := r.ParseForm(); err != nil {
-			http.Error(w, "Bad request", http.StatusBadRequest)
+		if !prepareBrowserRequest(w, r, cfg.MaxBodyBytes, true) {
 			return
 		}
 		if r.PostForm.Get("action") == "login" {
@@ -202,17 +196,14 @@ func (b *taskBrowser) serve(w http.ResponseWriter, r *http.Request) {
 			if id := r.PostForm.Get("question_id"); contract.ValidID(id, "request") {
 				page.Question = ports.RequestID(id)
 			}
-			p, err := b.authenticate(r.Context(), r.PostForm.Get("credential"))
-			if err != nil || !p.Personal || !p.HasScope(ports.OpTaskSurface) {
+			status := b.handleBrowserLogin(w, r, session, strings.HasPrefix(origin[0], "https://"), ports.OpTaskSurface)
+			if status == http.StatusUnauthorized {
 				page.Message = "个人凭据无效。"
-				renderTaskPage(w, http.StatusUnauthorized, page)
+				renderTaskPage(w, status, page)
+			}
+			if status != http.StatusOK {
 				return
 			}
-			if !b.login(w, p, strings.HasPrefix(origin[0], "https://")) {
-				http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
-				return
-			}
-			b.revoke(session)
 			target := presentation.TaskQuestionWebPath(page.ID, page.Question)
 			if page.Run != "" {
 				query := url.Values{"run_id": {string(page.Run)}}
@@ -526,6 +517,32 @@ func (b *taskBrowser) logout(w http.ResponseWriter, session browserSession, secu
 	cookie := b.sessionCookie(secure)
 	cookie.MaxAge = -1
 	http.SetCookie(w, cookie)
+}
+
+func prepareBrowserRequest(w http.ResponseWriter, r *http.Request, limit int64, noQuery bool) bool {
+	if !isFormURLEncoded(r) || noQuery && r.URL.RawQuery != "" {
+		http.Error(w, "Bad request", http.StatusBadRequest)
+		return false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, min(limit, 32<<10))
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Bad request", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+func (b *taskBrowser) handleBrowserLogin(w http.ResponseWriter, r *http.Request, session browserSession, secure bool, operation ports.Operation) int {
+	p, err := b.authenticate(r.Context(), r.PostForm.Get("credential"))
+	if err != nil || !p.HasScope(operation) {
+		return http.StatusUnauthorized
+	}
+	if !b.login(w, p, secure) {
+		http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
+		return http.StatusServiceUnavailable
+	}
+	b.revoke(session)
+	return http.StatusOK
 }
 
 func (b *taskBrowser) login(w http.ResponseWriter, p auth.Principal, secure bool) bool {

@@ -17,7 +17,6 @@ import (
 
 var _ ports.LocalControlTx = (*Local)(nil)
 var _ ports.WorktreeRemovalTx = (*Local)(nil)
-var _ ports.LocalMaintenance = (*Local)(nil)
 
 const questionFields = `id,task_id,kind,question,reason,continuation,purpose_ref,answer,state,created_at,answered_at,
 	(SELECT e.run_id FROM events e WHERE e.task_id=questions.task_id
@@ -267,7 +266,7 @@ func (s *Local) RecordAnswer(ctx context.Context, id ports.TaskID, req ports.Ans
 }
 
 func (s *Local) RecordAcceptance(ctx context.Context, expected ports.TaskRecord, req ports.AcceptRequest) (out ports.ControlReceipt, err error) {
-	if len(req.Note) > 64*1024 || s.codec == nil || req.Binding != nil && !task.ValidStandaloneDecisionBinding(*req.Binding) {
+	if len(req.Note) > contract.MaxAcceptanceNoteBytes || s.codec == nil || req.Binding != nil && !task.ValidStandaloneDecisionBinding(*req.Binding) {
 		return out, record.Error(ports.ErrUsage)
 	}
 	err = s.write(ctx, func(tx *sql.Tx) error {
@@ -298,7 +297,7 @@ func (s *Local) RecordAcceptance(ctx context.Context, expected ports.TaskRecord,
 		if req.Binding != nil && req.Binding.RunID != *t.active {
 			return record.Error(ports.ErrProductChanged)
 		}
-		if t.Stop || t.Summary.State != "completed" || t.LegacyAdvisoryCompletion {
+		if t.Stop || t.Summary.State != "completed" || t.Summary.Blocker != nil {
 			return record.Error(ports.ErrInvalidEvidence)
 		}
 		note := acceptanceNote(req.Note)
@@ -327,20 +326,9 @@ func (s *Local) RecordAcceptance(ctx context.Context, expected ports.TaskRecord,
 				return err
 			}
 		}
-		var spec struct {
-			Contract struct {
-				Acceptance []struct {
-					ID   string
-					Kind string
-				} `json:"acceptance"`
-			} `json:"worker_contract"`
-		}
-		if e = json.Unmarshal(t.Spec.Document, &spec); e != nil {
-			return record.Error(ports.ErrStateCorrupt)
-		}
 		criteria := []string{}
-		for _, c := range spec.Contract.Acceptance {
-			if c.Kind == "manual" {
+		for _, c := range t.Spec.Contract.Acceptance {
+			if c.Kind == ports.ManualCriterion {
 				criteria = append(criteria, c.ID)
 			}
 		}
@@ -619,7 +607,7 @@ func (s *Local) removable(ctx context.Context, tx *sql.Tx, t taskRow, expected p
 	if !taskBindingMatches(t.Summary.Task, expected.Summary.Task) || t.Revision != expected.Revision {
 		return record.Error(ports.ErrBindingChanged)
 	}
-	if !t.present || t.LegacyAdvisoryCompletion || (t.Summary.State != "completed" && t.Summary.State != "stopped") ||
+	if !t.present || (t.Summary.State != "completed" && t.Summary.State != "stopped") || task.CompletedWithFailedChecks(t.Summary) ||
 		(t.HostGit != nil && t.HostGit.State != ports.EffectApplied) {
 		return record.Error(ports.ErrCleanupBlocked)
 	}

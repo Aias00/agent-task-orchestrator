@@ -78,16 +78,6 @@ func RunStandalone(ctx context.Context, opts Options, argv []string) (int, bool)
 	if group == "system" && action == "collaboration-schema" {
 		return migrateLocalCollaboration(ctx, opts, argv[2:]), true
 	}
-	if group == "system" && action == "notification-schema" {
-		fs := flag.NewFlagSet(action, flag.ContinueOnError)
-		fs.SetOutput(opts.Err)
-		mode := fs.String("mode", "", "")
-		if err := fs.Parse(argv[2:]); err != nil || fs.NArg() != 0 || (*mode != "upgrade" && *mode != "rollback") {
-			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil)), true
-		}
-		v, err := host.NotificationSchema(ctx, host.LayoutFromEnv(), ports.NotificationSchemaMode(*mode))
-		return emitValue(opts, map[string]int{"schema_version": v}, err), true
-	}
 	if group == "cluster" || group == "node" {
 		opts.MCPMode = action == "mcp"
 		return Run(ctx, opts, argv), true

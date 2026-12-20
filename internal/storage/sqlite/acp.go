@@ -274,31 +274,6 @@ func (s *Local) AuthorizeACPDispatch(ctx context.Context, d ports.ACPDispatch) e
 	})
 }
 
-func (s *Local) RecordACPAck(ctx context.Context, d ports.ACPDispatch, stage string, applied bool) error {
-	if stage != "launch" && stage != "dispatch" {
-		return record.Error(ports.ErrUsage)
-	}
-	return s.write(ctx, func(tx *sql.Tx) error {
-		row, e := acpByID(ctx, tx, d.Intent.RequestID)
-		if e != nil {
-			return e
-		}
-		if e = row.bindAck(d, stage); e != nil {
-			return e
-		}
-		exists, e := acpAckExists(ctx, tx, row, d.Intent.RequestID, stage, false)
-		if e != nil {
-			return e
-		}
-		if exists {
-			return record.Error(ports.ErrRequestConflict)
-		}
-		_, e = s.event(ctx, tx, row.task, &row.run, "acpx_ack", map[string]any{
-			"request_id": d.Intent.RequestID, "launch_id": d.LaunchID, "record_id": d.RecordID, "stage": stage, "applied": applied})
-		return e
-	})
-}
-
 func (s *Local) RecordACPReceipt(ctx context.Context, r ports.ACPReceipt) error {
 	if s.codec == nil || !json.Valid(r.Receipt) {
 		return record.Error(ports.ErrInvalidEvidence)

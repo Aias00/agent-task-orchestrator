@@ -85,10 +85,10 @@ esac
 			a := Adapter{Exec: executor, Inspector: inspector, Sandbox: migrationSandbox{prepare: func(q ports.SandboxRequest, cmd ports.ExecRequest) (ports.SandboxedExec, error) {
 				patch := argValue(cmd.Argv, "--patch")
 				want := []string{cfg.Node, cfg.Executable, "--profile", "headless", "--patch", patch, "--json", "--permission-mode", "workspace-write", "--approval-policy", "never", "-"}
-				if q.Role != ports.ProcessWorker || q.Provider != ports.ProviderDSH || !slices.Equal(cmd.Argv, want) || envValue(cmd.Env, cfg.APIKeyEnv) != migrationDSHSecret || envValue(cmd.Env, "ATO_HOME") != "" {
+				if q.Role != ports.ProcessWorker || q.Provider != ports.ProviderDSH || !slices.Equal(cmd.Argv, want) || platform.EnvValue(cmd.Env, cfg.APIKeyEnv) != migrationDSHSecret || platform.EnvValue(cmd.Env, "ATO_HOME") != "" {
 					t.Fatalf("DSH command: %+v, %+v", q, cmd)
 				}
-				if entries, err := os.ReadDir(envValue(cmd.Env, "DSH_HOME")); err != nil || len(entries) != 0 {
+				if entries, err := os.ReadDir(platform.EnvValue(cmd.Env, "DSH_HOME")); err != nil || len(entries) != 0 {
 					t.Fatalf("DSH home not fresh: %v (%v)", entries, err)
 				}
 				data, err := os.ReadFile(patch)
@@ -201,7 +201,7 @@ func TestProviderMigrationDSHDoctorAndDispatch(t *testing.T) {
 	a := Adapter{Config: Config{DSH: cfg, Env: []string{cfg.APIKeyEnv + "=" + migrationDSHSecret}}, Inspector: platform.Inspector{},
 		Exec: recordedExec{run: func(_ context.Context, cmd ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
 			probeCalls++
-			if cmd.Role != ports.ProcessProbe || envValue(cmd.Env, cfg.APIKeyEnv) != "" || cmd.Argv[0] != cfg.Node {
+			if cmd.Role != ports.ProcessProbe || platform.EnvValue(cmd.Env, cfg.APIKeyEnv) != "" || cmd.Argv[0] != cfg.Node {
 				t.Fatalf("nonlocal probe: %+v", cmd)
 			}
 			body := dshVersion

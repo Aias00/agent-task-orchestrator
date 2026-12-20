@@ -4,10 +4,8 @@ import (
 	"context"
 	"flag"
 	"strings"
-	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/application"
-	"github.com/Aias00/agent-task-orchestrator/internal/cluster"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
@@ -88,21 +86,10 @@ func runAutomation(ctx context.Context, opts Options, argv []string) int {
 		case "disable":
 			return emitValue(opts, nil, cc.Store.DowngradeProjects(ctx, *retain))
 		}
-		if _, err := cc.Store.Health(ctx, ports.Caller{}); err != nil {
-			return emit(opts, envelope.FromError(err))
-		}
-		if err := cc.Store.EnsureLifecycle(ctx); err != nil {
-			return emit(opts, envelope.FromError(err))
-		}
-		owner, err := contract.NewID("controller")
+		service, scheduler, err := bootstrapController(ctx, cc)
 		if err != nil {
 			return emit(opts, envelope.FromError(err))
 		}
-		service, scheduler, err := cluster.NewController(cc.Store, cc.Store, cc.Store, cc.RPC, cc.Grants, ports.OwnerID(owner), cc.Lease, min(15*time.Second, cc.Lease/2))
-		if err != nil {
-			return emit(opts, envelope.FromError(err))
-		}
-		service.ProtectedValues = cc.Secrets
 		gw = &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Authorizer: service.Auth, Ingress: cc.Store}}
 		cfg = cc.Auth
 		p, ok := cfg.Principals[cfg.StdioPrincipal]
@@ -146,7 +133,7 @@ func runAutomation(ctx context.Context, opts Options, argv []string) int {
 	}
 	app := gw.Backend.Projects
 	var args map[string]any
-	if *input != "" {
+	if *input != "" && (operation || action == "bootstrap" || action == "issue-timeline") {
 		if err := readConfig(*input, &args); err != nil {
 			return emit(opts, envelope.FromError(err))
 		}

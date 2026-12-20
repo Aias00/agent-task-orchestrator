@@ -383,7 +383,7 @@ the attribution, responsible party, basis, and available receipt references.
 recheck references. The execution host owns the ledger. Cluster status can
 display the last reported ledger from the controller's status snapshot.
 
-Use a manual item for a result that must come from another platform. Inspect that item’s evidence before recording acceptance. The [snapshot-mismatch fixture](../testdata/compat/presentation/criterion_snapshot_mismatch.json) exercises an older receipt against a changed product.
+Use a manual item for a result that must come from another platform. Inspect that item’s evidence before recording acceptance.
 
 `checks` continues to show the latest recorded verification round.
 `ato status TASK_ID --check-history` adds `check_history` with criterion states

@@ -25,7 +25,6 @@ type CriterionFacts struct {
 	Acceptance       *ports.ProofRef
 	AcceptedIDs      []string
 	Accepted         bool
-	LegacyAdvisory   bool
 }
 
 func CriterionEvidence(criteria []ports.Criterion, f CriterionFacts) []ports.CriterionEvidence {
@@ -90,7 +89,7 @@ func manualApplicability(proof ports.ProofRef, f CriterionFacts) string {
 	switch {
 	case proof.Source != ports.ProofHuman || b.TaskID != f.TaskID:
 		return "binding_mismatch"
-	case f.LegacyAdvisory || b.ProductID == nil || *b.ProductID == "" || b.Base == nil || *b.Base == "":
+	case b.ProductID == nil || *b.ProductID == "" || b.Base == nil || *b.Base == "":
 		return "unbound_receipt"
 	case !equalPtr(b.ProductID, f.ProductID) || *b.Base != f.Base:
 		return "snapshot_mismatch"
@@ -110,50 +109,10 @@ func additionalApplicability(b ports.ProofBinding, f CriterionFacts) string {
 	return ""
 }
 
-// ReviewEvidenceReason evaluates the baseline product/config/run gate and
-// reports binding gaps for the read-only verification plan.
-func ReviewEvidenceReason(receipt *ports.ReviewReceipt, f CriterionFacts, config ports.SHA256, completedRun, verifiedPublication bool) string {
-	if receipt == nil {
-		return "no_evidence"
-	}
-	b := receipt.Proof.Binding
-	if receipt.Proof.Source != ports.ProofReviewer || b.TaskID != f.TaskID ||
-		receipt.Binding.Run.Task.ID != f.TaskID || b.RunID == nil || *b.RunID != receipt.Binding.Run.RunID {
-		return "binding_mismatch"
-	}
-	if f.ProductID == nil || receipt.Binding.Product != *f.ProductID || b.ProductID != nil && *b.ProductID != *f.ProductID ||
-		b.Base != nil && *b.Base != f.Base {
-		return "snapshot_mismatch"
-	}
-	if receipt.Binding.ConfigSHA != config || b.ConfigSHA != nil && *b.ConfigSHA != config {
-		return "configuration_mismatch"
-	}
-	if reason := additionalApplicability(b, f); reason != "" {
-		return reason
-	}
-	if !completedRun && !verifiedPublication {
-		return "unsettled_run"
-	}
-	if receipt.Tripwire != nil && receipt.Tripwire.State != ports.ObservationWitnessed {
-		return "read_only_unverified"
-	}
-	if !receipt.Result.OK || receipt.Result.Verdict == nil {
-		return "review_unavailable"
-	}
-	switch receipt.Result.Verdict.Verdict {
-	case "approve":
-		return ""
-	case "request_changes":
-		return "review_changes_requested"
-	default:
-		return "review_blocked"
-	}
-}
-
 func ValidateAcceptance(record ports.TaskRecord, current *ports.ProductID, existing *ports.ProofRef, previousAttachment, attachment *ports.SHA256) error {
 	id := record.Summary.Task.ID
 	product := record.Product
-	if record.Summary.State != "completed" || product == nil || record.LegacyAdvisoryCompletion {
+	if record.Summary.State != "completed" || product == nil || record.Summary.Blocker != nil {
 		return contract.Error(ports.ErrChecksRequired, nil)
 	}
 	if product.Base != record.Spec.Base || current == nil || product.ID != *current {
@@ -197,40 +156,6 @@ func GuardrailViolations(guard ports.Guardrails, changes []ports.DiffFile) []Gua
 	return out
 }
 
-// ValidateHostCheckSet applies the host publication check gate to the exact
-// frozen criteria, ordered persisted check rows, and selected attempt.
-func ValidateHostCheckSet(criteria []ports.Criterion, set ports.CheckSet, facts CriterionFacts, product ports.Product) error {
-	bad := contract.Error(ports.ErrInvalidEvidence, &facts.TaskID)
-	if !set.Passed || set.Failure != nil || facts.Attempt == nil || facts.RunID == nil || facts.ProductID == nil ||
-		product.ID != *facts.ProductID || product.Base != facts.Base ||
-		product.Run.Task.ID != facts.TaskID || product.Run.RunID != *facts.RunID || product.Run.Attempt != *facts.Attempt {
-		return bad
-	}
-	required := make(map[string]bool)
-	for _, c := range criteria {
-		if c.Kind == ports.CommandCriterion {
-			required[c.ID] = true
-		}
-	}
-	if len(set.Receipts) != len(required) {
-		return bad
-	}
-	ids := make([]string, 0, len(set.Receipts))
-	for _, c := range set.Receipts {
-		if !required[c.Criterion] || c.State != "passed" || c.Proof.Binding.Attempt == nil ||
-			*c.Proof.Binding.Attempt != *facts.Attempt || c.Proof.ReceiptID == "" || checkApplicability(c, facts) != "" {
-			return bad
-		}
-		delete(required, c.Criterion)
-		ids = append(ids, c.Proof.ReceiptID)
-	}
-	digest, err := contract.ProductChecksDigest(ids)
-	if err != nil || digest != product.ChecksSHA256 {
-		return bad
-	}
-	return nil
-}
-
 // StandaloneProductGate evaluates one settled product against the task
 // authority's current checks, review and human decision projection.
 func StandaloneProductGate(view ports.StatusView, run ports.RunID, product ports.ProductID) string {
@@ -251,13 +176,12 @@ func StandaloneProductGate(view ports.StatusView, run ports.RunID, product ports
 			Run ports.RunID     `json:"run_id"`
 			ID  ports.ProductID `json:"product_id"`
 		} `json:"product"`
-		Legacy           bool   `json:"legacy_advisory_completion"`
 		Stopped          bool   `json:"stop_requested"`
 		ReviewerRequired bool   `json:"reviewer_configured"`
 		Review           review `json:"review"`
 		Panel            review `json:"review_panel"`
 	}
-	if json.Unmarshal(view.Document, &evidence) != nil || !contract.ValidProduct(product) || evidence.Legacy ||
+	if json.Unmarshal(view.Document, &evidence) != nil || !contract.ValidProduct(product) ||
 		evidence.Stopped || evidence.Product.Run != run || evidence.Product.ID != product {
 		return state
 	}

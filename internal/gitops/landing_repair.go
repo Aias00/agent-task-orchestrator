@@ -436,8 +436,15 @@ func (r *Repository) applyLandingRepair(ctx context.Context, wt ports.Worktree, 
 // before the checked product is sealed, including after a resumed worker.
 func (r *Repository) RequireLandingResolution(ctx context.Context, wt ports.Worktree) error {
 	plan, err := r.readLandingRepair(wt, activeLandingRepair)
-	if err != nil || plan == nil || len(plan.Conflicts) == 0 {
+	if err != nil || plan == nil {
 		return err
+	}
+	return checkLandingResolution(ctx, wt, plan)
+}
+
+func checkLandingResolution(ctx context.Context, wt ports.Worktree, plan *landingRepair) error {
+	if len(plan.Conflicts) == 0 {
+		return nil
 	}
 	blocked := failure(ports.ErrLandingRepairBlocked, "worker left unresolved landing conflict markers")
 	// Diff attributes can suppress Git's marker diagnostics. Check the raw

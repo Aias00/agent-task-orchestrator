@@ -597,13 +597,6 @@ func (a *Projects) settleDispatchLink(tx ports.ProjectWriteTx, d *ports.ProjectD
 	return prior.Root == "", nil
 }
 
-// IssueDispatchAgents returns the placement frozen at queue time under the
-// same issue and dispatch privacy rules as the receipt.
-func (a *Projects) IssueDispatchAgents(ctx context.Context, caller ports.Caller, issue ports.IssueID, id ports.DispatchID) ([]ports.BoundTeamAgent, error) {
-	intent, err := a.readIssueDispatch(ctx, caller, issue, id)
-	return intent.Agents, err
-}
-
 // IssueDispatchDetail exposes the frozen plan and selection alongside the native receipt.
 func (a *Projects) IssueDispatchDetail(ctx context.Context, c ports.Caller, issue ports.IssueID, id ports.DispatchID) (out ports.IssueDispatchDetail, err error) {
 	out.DispatchReceipt, err = a.IssueDispatch(ctx, c, issue, id)

@@ -5,7 +5,6 @@ import "context"
 type SpecNormalization struct {
 	Source     SpecSource
 	Repository Repository
-	Historical bool
 }
 
 type ContractCodec interface {

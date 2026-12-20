@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
-	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
@@ -27,15 +25,7 @@ type clusterTestJSON = map[string]json.RawMessage
 
 func clusterMCP(t *testing.T, f *localFixture, body string) clusterTestJSON {
 	t.Helper()
-	r := request(f.ctx, "POST", "/mcp", body, "")
-	r.Header.Set("Accept", "application/json, text/event-stream")
-	w := httptest.NewRecorder()
-	f.handler().ServeHTTP(w, r)
-	reply := decode[clusterTestJSON](t, w.Body.Bytes())
-	if w.Code != 200 || reply["error"] != nil || reply["result"] == nil {
-		t.Fatalf("MCP response: %d %s", w.Code, w.Body.String())
-	}
-	return decode[clusterTestJSON](t, reply["result"])
+	return decode[clusterTestJSON](t, rawMCPResult(t, f.ctx, f.handler(), "", "", body))
 }
 
 func TestClusterRESTAndMCPDiscoverFixedPlacement(t *testing.T) {
@@ -140,43 +130,6 @@ func TestClusterRESTAndMCPDiscoverFixedPlacement(t *testing.T) {
 	}
 }
 
-type clusterPagingQueries struct {
-	ports.TaskQueries
-	request  ports.StatusRequest
-	evidence ports.EvidenceRequest
-}
-
-func (q *clusterPagingQueries) Status(_ context.Context, _ ports.Caller, req ports.StatusRequest) (ports.StatusView, error) {
-	q.request = req
-	return ports.StatusView{Task: ports.TaskSummary{Task: ports.TaskBinding{ID: req.Target.TaskID}}}, nil
-}
-
-func (q *clusterPagingQueries) Evidence(_ context.Context, _ ports.Caller, req ports.EvidenceRequest) (ports.EvidenceView, error) {
-	q.evidence = req
-	return ports.EvidenceView{Target: ports.TaskBinding{ID: req.Target.TaskID}}, nil
-}
-
-func TestClusterQueryPaginatesCommandsAndForwardsReviewSelectors(t *testing.T) {
-	q := &clusterPagingQueries{}
-	g := gateway.Gateway{Backend: gateway.Backend{Queries: q}}
-	c := ports.Caller{Authority: ports.ClusterAuthority, Origin: ports.OriginCLI}
-	status := map[string]any{"task_id": string(taskOne), "command_cursor": "12", "command_limit": "3"}
-	requireReply(t, g.Call(t.Context(), c, ports.OpStatus, status), "")
-	if q.request.Commands.Cursor == nil || *q.request.Commands.Cursor != 12 || q.request.Commands.Limit == nil || *q.request.Commands.Limit != 3 {
-		t.Fatalf("paging flags lost: %+v", q.request.Commands)
-	}
-	status["command_limit"] = "0"
-	requireReply(t, g.Call(t.Context(), c, ports.OpStatus, status), ports.ErrUsage)
-	status["command_limit"] = "3"
-	requireReply(t, g.Call(t.Context(), auth.LocalCaller(), ports.OpStatus, status), ports.ErrUsage)
-	args := map[string]any{"task_id": string(taskOne), "child_task_id": string(taskTwo), "section": "reviews", "review_section": "findings", "group_id": "3", "stat": "true"}
-	requireReply(t, g.Call(t.Context(), c, ports.OpEvidence, args), "")
-	if q.evidence.Target.ChildTaskID == nil || *q.evidence.Target.ChildTaskID != taskTwo ||
-		q.evidence.GroupID == nil || *q.evidence.GroupID != 3 || q.evidence.ReviewSection == nil || *q.evidence.ReviewSection != "findings" || !q.evidence.Stat {
-		t.Fatalf("review selectors lost: %+v", q.evidence)
-	}
-}
-
 func TestClusterControllerBundleExamplesAndInlineValidation(t *testing.T) {
 	f := newLocal(t)
 	file, err := os.ReadFile(filepath.Join("..", "..", "skills", "ato", "templates", "controller-calls.example.json"))
@@ -216,9 +169,7 @@ func TestClusterControllerBundleExamplesAndInlineValidation(t *testing.T) {
 	if !bytes.Equal(want, got) {
 		t.Fatal("validation and submission use different example specs")
 	}
-	must(t, os.Mkdir(f.repo.Root, 0700))
-	git := fixtureGit(t, f)
-	git(f.repo.Root, "init", "--object-format=sha1")
+	git := initGitFixture(t, f)
 	git(f.repo.Root, "commit", "--allow-empty", "-m", "base")
 	codec := contract.Codec{Exec: platform.Executor{}, ATOHome: os.Getenv("ATO_HOME")}
 	f.app.Codec, f.gw.Backend.Codec, f.app.ResolveRepository = codec, codec, codec.ResolveRepository
@@ -244,7 +195,7 @@ func TestClusterControllerBundleExamplesAndInlineValidation(t *testing.T) {
 			if string(preview["role"]) != `"parent"` {
 				t.Fatalf("parent reply: %s", reply.Data)
 			}
-		} else if len(preview) != 12 || string(preview["timeout_seconds"]) != "null" ||
+		} else if len(preview["timeout_seconds"]) != 0 ||
 			string(preview["commit_on_completion"]) != "true" || string(preview["push_on_completion"]) != "false" {
 			t.Fatalf("standalone reply: %s", reply.Data)
 		}
@@ -256,60 +207,9 @@ func TestClusterControllerBundleExamplesAndInlineValidation(t *testing.T) {
 	}
 }
 
-type clusterRetryBackend struct {
-	ports.ChildBackend
-	stopError    ports.ErrorCode
-	stops, reads int
-}
-
-func (b *clusterRetryBackend) StopChild(context.Context, ports.ChildExecution) error {
-	b.stops++
-	if b.stopError != "" {
-		return contract.Error(b.stopError, nil)
-	}
-	return nil
-}
-
-func (b *clusterRetryBackend) QueryChild(context.Context, ports.ChildExecution) (ports.ChildReport, error) {
-	b.reads++
-	return ports.ChildReport{State: "absent"}, nil
-}
-
-func TestClusterParentStopNodeErrorsRemainRetryable(t *testing.T) {
-	for _, code := range []ports.ErrorCode{ports.ErrNodeUnavailable, ports.ErrForbidden} {
-		t.Run(string(code), func(t *testing.T) {
-			f := newLocal(t)
-			p, before := seedParent(t, f)
-			before = updateWorkflowFixture(t, p, before, func(doc map[string]any) {
-				doc["status"] = "running"
-				doc["nodes"].(map[string]any)["child"].(map[string]any)["state"] = "reserved"
-			})
-			b := &clusterRetryBackend{stopError: code}
-			e := parent.Engine{Authority: p, Backend: b, LocalLeases: p}
-			must(t, e.RequestStop(f.ctx, before.Task.ID))
-			must(t, e.TickLocal(f.ctx, before.Task.ID))
-			after, err := p.Parent(f.ctx, before.Task.ID)
-			must(t, err)
-			doc := parentCheckpoint(t, after.Children[0].Document)
-			if !after.Stop || after.Status != "stopping" || after.Children[0].State != "unknown" || doc["error"] != string(code) || b.stops != 1 || b.reads != 0 {
-				t.Fatalf("STOP lost retry witness: %+v / %s, calls=%d/%d", after, after.Children[0].Document, b.stops, b.reads)
-			}
-			b.stopError = ""
-			must(t, e.TickLocal(f.ctx, before.Task.ID))
-			after, err = p.Parent(f.ctx, before.Task.ID)
-			must(t, err)
-			if !after.Stop || after.Status != "stopped" || b.stops != 2 || b.reads != 1 {
-				t.Fatalf("STOP was not retried: %+v, calls=%d/%d", after, b.stops, b.reads)
-			}
-		})
-	}
-}
-
 func TestClusterReviewPackageFitsByteBudgetAndScrubsPriorEvidence(t *testing.T) {
 	f := newLocal(t)
-	must(t, os.Mkdir(f.repo.Root, 0700))
-	git := fixtureGit(t, f)
-	git(f.repo.Root, "init", "--object-format=sha1")
+	git := initGitFixture(t, f)
 	git(f.repo.Root, "commit", "--allow-empty", "-m", "base")
 	base := ports.GitOID(git(f.repo.Root, "rev-parse", "HEAD"))
 	cfg := &ports.ReviewerConfig{Digest: contract.SHA256([]byte("fixture-review")), Agent: ports.AgentSelection{Kind: ports.ProviderCodex}, SessionMode: "fresh_only"}

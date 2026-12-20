@@ -9,13 +9,12 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/ingress"
 )
 
-func automationArgs(raw map[string]any, dst any) bool {
+func decodeArguments(raw map[string]any, dst any) bool {
 	doc, err := json.Marshal(raw)
 	if err != nil || len(doc) > 2<<20 {
 		return false
@@ -37,11 +36,8 @@ func (g *Gateway) callAutomation(ctx context.Context, c ports.Caller, op ports.O
 	if a == nil {
 		return envelope.Fail(ports.ErrNotFound, "", nil)
 	}
-	if c != auth.LocalCaller() {
-		p, ok := auth.PrincipalFromContext(ctx)
-		if !ok || p.Name != c.Principal || p.Authority != c.Authority || !p.HasScope(op) {
-			return envelope.Fail(ports.ErrForbidden, "", nil)
-		}
+	if !allowsPrincipal(ctx, c, true, op) {
+		return envelope.Fail(ports.ErrForbidden, "", nil)
 	}
 	meta, _ := catalog.Metadata(op)
 	if meta.Mutation && ingress.Unavailable(ctx) {
@@ -54,7 +50,7 @@ func (g *Gateway) callAutomation(ctx context.Context, c ports.Caller, op ports.O
 			Project ports.ProjectID `json:"project_id"`
 			Cursor  string          `json:"cursor"`
 		}
-		if !automationArgs(args, &q) || !contract.ValidID(string(q.Project), "project") {
+		if !decodeArguments(args, &q) || !contract.ValidID(string(q.Project), "project") {
 			return bad
 		}
 		return result(a.TriggerRules(ctx, c, q.Project, q.Cursor))
@@ -63,7 +59,7 @@ func (g *Gateway) callAutomation(ctx context.Context, c ports.Caller, op ports.O
 			application.TriggerAdminRequest
 			Project ports.ProjectID `json:"project_id"`
 		}
-		if !automationArgs(args, &q) || q.Project == "" || q.Rule.Project != "" && q.Rule.Project != q.Project {
+		if !decodeArguments(args, &q) || q.Project == "" || q.Rule.Project != "" && q.Rule.Project != q.Project {
 			return bad
 		}
 		q.Rule.Project = q.Project
@@ -78,7 +74,7 @@ func (g *Gateway) callAutomation(ctx context.Context, c ports.Caller, op ports.O
 			Rule    string          `json:"rule_id"`
 			Version any             `json:"version"`
 		}
-		if !automationArgs(args, &q) {
+		if !decodeArguments(args, &q) {
 			return bad
 		}
 		if op == catalog.OpTriggerReceipts {
@@ -112,7 +108,7 @@ func (g *Gateway) callAutomation(ctx context.Context, c ports.Caller, op ports.O
 			Request  ports.RequestKey      `json:"request_id"`
 			Delivery ports.TriggerDelivery `json:"delivery"`
 		}
-		if !automationArgs(args, &q) || q.Request != "" && q.Delivery.Source != "manual" ||
+		if !decodeArguments(args, &q) || q.Request != "" && q.Delivery.Source != "manual" ||
 			q.Request != "" && q.Delivery.ID != "" && string(q.Request) != q.Delivery.ID {
 			return bad
 		}
@@ -127,7 +123,7 @@ func (g *Gateway) callAutomation(ctx context.Context, c ports.Caller, op ports.O
 			ID      ports.RequestKey `json:"receipt_id"`
 			Key     ports.RequestKey `json:"request_id"`
 		}
-		if !automationArgs(args, &q) || !contract.ValidRequestKey(string(q.ID)) ||
+		if !decodeArguments(args, &q) || !contract.ValidRequestKey(string(q.ID)) ||
 			!contract.ValidID(string(q.Project), "project") || !contract.ValidAlias(q.Rule) ||
 			!contract.ValidRequestKey(string(q.Key)) {
 			return bad
@@ -139,13 +135,13 @@ func (g *Gateway) callAutomation(ctx context.Context, c ports.Caller, op ports.O
 			Key ports.RequestKey `json:"request_id"`
 			ports.ExternalDelivery
 		}
-		if !automationArgs(args, &q) {
+		if !decodeArguments(args, &q) {
 			return bad
 		}
 		return result(a.SettleHistoricalVCS(ctx, c, q.ID, q.Key, q.ExternalDelivery))
 	case catalog.OpVCSCreate:
 		var q application.VCSWriteRequest
-		if !automationArgs(args, &q) {
+		if !decodeArguments(args, &q) {
 			return bad
 		}
 		return result(a.CreateVCS(ctx, c, q))
@@ -155,7 +151,7 @@ func (g *Gateway) callAutomation(ctx context.Context, c ports.Caller, op ports.O
 			Subject ports.VCSSubject `json:"subject"`
 			Number  int64            `json:"number"`
 		}
-		if !automationArgs(args, &q) {
+		if !decodeArguments(args, &q) {
 			return bad
 		}
 		return result(a.BindVCS(ctx, c, q.Key, q.Subject, q.Number))
@@ -163,7 +159,7 @@ func (g *Gateway) callAutomation(ctx context.Context, c ports.Caller, op ports.O
 		var q struct {
 			ID ports.RequestKey `json:"receipt_id"`
 		}
-		if !automationArgs(args, &q) || q.ID == "" {
+		if !decodeArguments(args, &q) || q.ID == "" {
 			return bad
 		}
 		if op == catalog.OpVCSRefresh {
@@ -179,7 +175,7 @@ func (g *Gateway) callAutomation(ctx context.Context, c ports.Caller, op ports.O
 		var q struct {
 			Root ports.TaskID `json:"task_id"`
 		}
-		if !automationArgs(args, &q) {
+		if !decodeArguments(args, &q) {
 			return bad
 		}
 		return result(a.TaskVCS(ctx, c, q.Root))
@@ -187,7 +183,7 @@ func (g *Gateway) callAutomation(ctx context.Context, c ports.Caller, op ports.O
 		var q struct {
 			Issue ports.IssueID `json:"issue_id"`
 		}
-		if !automationArgs(args, &q) {
+		if !decodeArguments(args, &q) {
 			return bad
 		}
 		return result(a.IssueVCS(ctx, c, q.Issue))

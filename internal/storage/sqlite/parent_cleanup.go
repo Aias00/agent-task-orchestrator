@@ -87,23 +87,9 @@ func (s *Local) ParentCleanupArchive(ctx context.Context, expected ports.TaskRec
 	return out, err
 }
 
-// OpenParentCleanupLocal accepts local schemas 6, 7, and 8 for retirement
-// without migrating them. Cleanup uses the columns shared by these schemas.
+// OpenParentCleanupLocal opens the current local task schema for retirement.
 func OpenParentCleanupLocal(ctx context.Context, path string, codec ports.ContractCodec, inspector ports.ProcessInspector) (*Local, error) {
-	s, err := OpenLocal(ctx, path, codec, "local", false, inspector)
-	if !record.Is(err, ports.ErrLocalSchemaMismatch) {
-		return s, err
-	}
-	for _, legacy := range []int{7, notificationRollbackSchema} {
-		db, err := open(ctx, path, legacy, ports.ErrLocalSchemaMismatch, false)
-		if err == nil {
-			return &Local{database: db, codec: codec, instance: "local", inspector: inspector}, nil
-		}
-		if !record.Is(err, ports.ErrLocalSchemaMismatch) {
-			return nil, err
-		}
-	}
-	return nil, record.Error(ports.ErrLocalSchemaMismatch)
+	return OpenLocal(ctx, path, codec, "local", false, inspector)
 }
 
 // WithParentCleanupSchemas fences schema changes while retirement is updating

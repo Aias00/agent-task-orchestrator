@@ -159,38 +159,6 @@ func TestDeliveryAfterBeginLossAndReceiptCAS(t *testing.T) {
 	}
 }
 
-func TestSchemaRollbackFencesOpenWriterAndQuarantines(t *testing.T) {
-	s, ctx, _ := fixtureLocal(t)
-	if _, e := s.CommitDrain(ctx, "fixture", ports.Drain); e != nil {
-		t.Fatal(e)
-	}
-	session := fixtureSession
-	n := ports.Notification{DedupeKey: "legacy", TaskID: fixtureTask, Kind: ports.NoticeWatchdog, Target: &session, Body: "fixture"}
-	must(t, s.Enqueue(ctx, n))
-	if _, e := s.NotificationSchema(ctx, ports.NotificationRollback); e != nil {
-		t.Fatal(e)
-	}
-	if e := s.Enqueue(ctx, n); !record.Is(e, ports.ErrLocalSchemaMismatch) {
-		t.Fatalf("open writer bypassed rollback: %v", e)
-	}
-	if _, e := OpenLocal(ctx, s.path, fixtureCodec{}, "fixture", false); !record.Is(e, ports.ErrLocalSchemaMismatch) {
-		t.Fatalf("open migrated file: %v", e)
-	}
-	if _, e := MigrateLocal(ctx, s.path, ports.NotificationUpgrade); e != nil {
-		t.Fatal(e)
-	}
-	if p, e := s.Pending(ctx); e != nil || len(p) != 0 {
-		t.Fatalf("quarantined delivery pending: %v %v", p, e)
-	}
-	var data string
-	e := s.read(ctx, func(tx *sql.Tx) error {
-		return tx.QueryRowContext(ctx, "SELECT delivery_json FROM notifications WHERE dedupe_key='legacy'").Scan(&data)
-	})
-	if e != nil || !bytes.Contains([]byte(data), []byte(`"previous_state":"pending"`)) {
-		t.Fatalf("quarantine evidence lost: %s %v", data, e)
-	}
-}
-
 func TestRequestJournalLossAndReplay(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "transport-requests.db")
@@ -449,34 +417,6 @@ func TestParentNoticeRequiresCurrentFinalProductAndEpoch(t *testing.T) {
 	}
 	if pending, e := s.Pending(ctx); len(pending) != 0 || e != nil {
 		t.Fatalf("parent begin is not durable: %v %v", pending, e)
-	}
-}
-
-func TestLegacyDrainPersistsWithoutChangingSchema(t *testing.T) {
-	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "ato.db")
-	must(t, InitializeLocal(ctx, path))
-	if err := DrainLegacyLocal(ctx, path, "fixture"); !record.Is(err, ports.ErrLocalSchemaMismatch) {
-		t.Fatalf("schema 6 unexpectedly accepted by legacy drain: %v", err)
-	}
-	db, err := connect(path, "rw")
-	must(t, err)
-	defer db.Close()
-	if _, err := db.ExecContext(ctx, "PRAGMA user_version=5; DELETE FROM runtime_maintenance"); err != nil {
-		t.Fatal(err)
-	}
-	must(t, DrainLegacyLocal(ctx, path, "fixture"))
-	must(t, DrainLegacyLocal(ctx, path, "retry"))
-	var schema int
-	var actor string
-	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&schema); err != nil || schema != 5 {
-		t.Fatalf("schema=%d err=%v", schema, err)
-	}
-	if err := db.QueryRowContext(ctx, "SELECT actor FROM runtime_maintenance WHERE draining=1").Scan(&actor); err != nil || actor != "fixture" {
-		t.Fatalf("actor=%q err=%v", actor, err)
-	}
-	if schema, err := MigrateLocal(ctx, path, ports.NotificationUpgrade); err != nil || schema != ports.LocalSchemaVersion {
-		t.Fatalf("schema=%d err=%v", schema, err)
 	}
 }
 

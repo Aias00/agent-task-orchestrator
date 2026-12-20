@@ -267,17 +267,11 @@ func (s *Store) traceDAG(ctx context.Context, tx pgx.Tx, id ports.TaskID, entrie
 		return nil
 	}
 	return s.lifecycleWrite(ctx, tx, func(t pgx.Tx) error {
-		for _, e := range entries {
-			facts, err := json.Marshal(e.Facts)
-			if err != nil {
-				return err
-			}
-			if _, err := t.Exec(ctx, `INSERT INTO ato_cluster.lifecycle_dag(parent,task,run,command,kind,state,facts) VALUES($1,$2,$3,$4,$5,$6,$7)`,
-				id, e.TaskID, e.RunID, e.CommandID, e.Kind, e.State, facts); err != nil {
-				return err
-			}
-		}
-		return nil
+		return record.WriteParentTrace(entries, func(e ports.LifecycleEntry, facts string) error {
+			_, err := t.Exec(ctx, `INSERT INTO ato_cluster.lifecycle_dag(parent,task,run,command,kind,state,facts) VALUES($1,$2,$3,$4,$5,$6,$7)`,
+				id, e.TaskID, e.RunID, e.CommandID, e.Kind, e.State, facts)
+			return err
+		})
 	})
 }
 

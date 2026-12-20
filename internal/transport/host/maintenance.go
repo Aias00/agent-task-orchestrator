@@ -53,12 +53,10 @@ func Maintenance(ctx context.Context, layout Layout, action, target string) (any
 		rollback := action == "rollback"
 		switch target {
 		case "local":
-			mode := ports.NotificationUpgrade
-			if rollback {
-				mode = ports.NotificationRollback
+			if !rollback {
+				version, err := sqlite.MigrateLocal(ctx, layout.TasksDB)
+				return map[string]int{"local": version}, err
 			}
-			version, err := sqlite.MigrateLocal(ctx, layout.TasksDB, mode)
-			return map[string]int{"local": version}, err
 		case "parent":
 			if err := sqlite.MigrateParents(ctx, layout.TasksDB, rollback); err != nil {
 				return nil, err

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
@@ -185,10 +186,10 @@ func (r *Repository) ExportArtifactWithEvidence(ctx context.Context, wt ports.Wo
 		return manifest, err
 	}
 	stem := filepath.Join(dir, string(manifest.ID))
-	if err = writeAtomic(stem+".patch", patch); err != nil {
+	if err = platform.WriteAtomicFile(stem+".patch", patch, false); err != nil {
 		return manifest, err
 	}
-	if err = writeAtomic(stem+".json", raw); err != nil {
+	if err = platform.WriteAtomicFile(stem+".json", raw, false); err != nil {
 		return manifest, err
 	}
 	fd, err := os.Open(dir)
@@ -220,22 +221,6 @@ func (r *Repository) artifactDirectory(id ports.TaskID, create bool) (string, er
 		}
 	}
 	return path, nil
-}
-
-func writeAtomic(path string, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".ato-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	_, err = f.Write(data)
-	if err == nil {
-		err = f.Sync()
-	}
-	if err = errors.Join(err, f.Close()); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), path)
 }
 
 func (r *Repository) ReadArtifact(ctx context.Context, q ports.ArtifactReadRequest) (ports.ArtifactChunk, error) {
@@ -293,4 +278,8 @@ func (r *Repository) ReadArtifact(ctx context.Context, q ports.ArtifactReadReque
 		out.NextOffset = &end
 	}
 	return out, nil
+}
+
+func writeAtomic(path string, data []byte) error {
+	return platform.WriteAtomicFile(path, data, false)
 }

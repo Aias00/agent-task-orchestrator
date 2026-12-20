@@ -2,7 +2,6 @@ package integrationtests
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -51,11 +50,10 @@ func TestParentLeasePreventsCompetingSchedulerAdmission(t *testing.T) {
 func TestParentRejectsTamperedFrozenSpecDigest(t *testing.T) {
 	f := newLocal(t)
 	authority, initial := seedParent(t, f)
-	db, err := sql.Open("sqlite", sqlite.ParentPath(f.path))
-	must(t, err)
+	db := openSQLite(t, sqlite.ParentPath(f.path))
 	t.Cleanup(func() { must(t, db.Close()) })
 	tampered := strings.Repeat("0", 64)
-	_, err = db.ExecContext(f.ctx, "UPDATE workflows SET spec_digest=? WHERE id=?", tampered, initial.Task.ID)
+	_, err := db.ExecContext(f.ctx, "UPDATE workflows SET spec_digest=? WHERE id=?", tampered, initial.Task.ID)
 	must(t, err)
 	_, err = authority.Parent(f.ctx, initial.Task.ID)
 	requireCode(t, err, ports.ErrStateCorrupt)

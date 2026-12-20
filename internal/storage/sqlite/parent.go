@@ -130,7 +130,7 @@ func (s *Parents) scanParent(row scanner) (record.Parent, error) {
 	if e != nil {
 		return p, e
 	}
-	if e = p.Verify(s.codec); e != nil {
+	if e = p.Prepare(s.codec); e != nil {
 		return p, e
 	}
 	p.CreatedAt = record.StoredTime(created)
@@ -484,44 +484,38 @@ func (s *Parents) saveTransition(ctx context.Context, tx *sql.Tx, change ports.P
 	if !same {
 		return record.Error(ports.ErrBusy)
 	}
-	oldMirror, oldBackend := p.Mirror, p.Backend
-	state, e := record.DecodeParent(p.Task.ID, p.Task.Owner, string(p.SpecDoc), p.SpecDigest, string(change.After.Document), p.Stop, p.Epoch, record.Now())
+	state, additions, e := p.DecodeTransition(change)
 	if e != nil {
 		return e
 	}
-	if state.Mirror != oldMirror || state.Backend != oldBackend || !record.SameParentOrigin(p, state) {
-		return record.Error(ports.ErrBindingChanged)
-	}
-	additions, e := record.GraphAdditions(p, state)
-	if e != nil {
-		return e
-	}
-	if (len(p.Graph) != len(state.Graph)) != change.GraphChange {
-		return record.Error(ports.ErrBindingChanged)
-	}
-	for _, child := range additions {
-		id := child.Task.ID
-		local, e := open(ctx, s.taskDB, ports.LocalSchemaVersion, ports.ErrLocalSchemaMismatch, true)
-		if e != nil {
-			return e
+	if len(additions) != 0 {
+		local, err := open(ctx, s.taskDB, ports.LocalSchemaVersion, ports.ErrLocalSchemaMismatch, true)
+		if err != nil {
+			return err
 		}
-		e = local.read(ctx, func(taskTx *sql.Tx) error {
-			var exists bool
-			if e := taskTx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?)", id).Scan(&exists); e != nil {
-				return e
-			}
-			if exists {
-				return record.Error(ports.ErrTaskIDCollision)
+		err = local.read(ctx, func(taskTx *sql.Tx) error {
+			for _, child := range additions {
+				id := child.Task.ID
+				var exists bool
+				if err := taskTx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?)", id).Scan(&exists); err != nil {
+					return err
+				}
+				if exists {
+					return record.Error(ports.ErrTaskIDCollision)
+				}
 			}
 			return nil
 		})
 		closeErr := local.Close()
-		if e != nil {
-			return e
+		if err != nil {
+			return err
 		}
 		if closeErr != nil {
 			return closeErr
 		}
+	}
+	for _, child := range additions {
+		id := child.Task.ID
 		var exists bool
 		if e = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM workflows WHERE id=? UNION ALL SELECT 1 FROM workflow_tasks WHERE task_id=?)", id, id).Scan(&exists); e != nil {
 			return e
@@ -533,7 +527,7 @@ func (s *Parents) saveTransition(ctx context.Context, tx *sql.Tx, change ports.P
 			return e
 		}
 	}
-	if e = state.Verify(s.codec); e != nil {
+	if e = state.Prepare(s.codec); e != nil {
 		return e
 	}
 	state.Notifications = p.Notifications
@@ -596,18 +590,11 @@ func (s *Parents) RequestParentStop(ctx context.Context, id ports.TaskID, epoch 
 	})
 }
 
-func parentID(b ports.TaskBinding) ports.TaskID {
-	if b.ParentID != nil {
-		return *b.ParentID
-	}
-	return b.ID
-}
-
 func (s *Parents) AppendParentInput(ctx context.Context, b ports.TaskBinding, i ports.RequestIntent, r ports.InputAddRequest) (out ports.InputRecord, err error) {
 	if i.Operation != "input_add" || r.Key == nil || *r.Key != i.Key {
 		return out, record.Error(ports.ErrBindingChanged)
 	}
-	id := parentID(b)
+	id := b.RootID()
 	lease, e := s.AcquireParentLease(ctx, id, true)
 	if e != nil {
 		return out, e
@@ -635,7 +622,7 @@ func (s *Parents) AppendParentInput(ctx context.Context, b ports.TaskBinding, i 
 
 func (s *Parents) ReadParentInputs(ctx context.Context, b ports.TaskBinding) (out []ports.InputRecord, err error) {
 	err = s.read(ctx, func(tx *sql.Tx) error {
-		p, e := s.parent(ctx, tx, parentID(b))
+		p, e := s.parent(ctx, tx, b.RootID())
 		if e != nil {
 			return e
 		}

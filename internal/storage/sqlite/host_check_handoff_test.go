@@ -273,33 +273,6 @@ func TestHostCheckHandoffLedger(t *testing.T) {
 		}
 	})
 
-	t.Run("explicit upgrade preserves legacy checks", func(t *testing.T) {
-		f := newR2Fixture(t, false, nil)
-		f.claim(t, r2Run)
-		checks, _ := f.openChecks(t)
-		must(t, f.SaveChecks(f.ctx, checks))
-		if _, err := f.CommitDrain(f.ctx, "fixture-operator", ports.Drain); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := f.writer.ExecContext(f.ctx, `DROP INDEX idx_host_check_open_key;
-			DROP INDEX idx_host_check_claim_key; DROP INDEX idx_host_check_settlement; PRAGMA user_version=7`); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := OpenLocal(f.ctx, f.path, fixtureCodec{}, f.instance, true); !record.Is(err, ports.ErrLocalSchemaMismatch) {
-			t.Fatalf("schema opened without explicit migration: %v", err)
-		}
-		if v, err := MigrateLocal(f.ctx, f.path, ports.NotificationUpgrade); err != nil || v != ports.LocalSchemaVersion {
-			t.Fatalf("migrate schema 7: %d, %v", v, err)
-		}
-		db := reopenHostCheckFixture(t, f, true)
-		history, err := db.CheckHistory(f.ctx, fixtureTask)
-		if err != nil || len(history) != 1 || history[0].Proof.ReceiptID != checks.Receipts[0].Proof.ReceiptID {
-			t.Fatalf("legacy checks changed: %+v, %v", history, err)
-		}
-		if got, err := db.ReadHostCheckHandoff(f.ctx, ports.HostCheckHandoffRef{Task: fixtureTask}); err != nil || got.State != ports.HostHandoffUnknown || got.Receipt != nil {
-			t.Fatalf("legacy task gained a handoff: %+v, %v", got, err)
-		}
-	})
 }
 
 func hostCheckFixture(t *testing.T) (r2Fixture, ports.HostCheckActor, ports.HostCheckActor, ports.HostCheckActor, ports.HostCheckHandoffOpen) {

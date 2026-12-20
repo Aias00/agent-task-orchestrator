@@ -159,7 +159,7 @@ func TestProviderMigrationGuestPrompt(t *testing.T) {
 		mode          string
 		offline, want bool
 	}{
-		{"unconfigured", false, "workspace-write", false, false}, {"workspace", true, "workspace-write", false, true},
+		{"workspace", true, "workspace-write", false, true},
 		{"offline", true, "workspace-write", true, false}, {"read_only", true, "read-only", false, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -218,10 +218,14 @@ func TestProviderMigrationWorkerAndReviewerSpec(t *testing.T) {
 			t.Fatalf("lost worker kind: %s", kind)
 		}
 	}
-	doc, err := contract.SubmissionSchema(false)
+	ops, err := contract.Operations(false, false)
 	must(t, err)
-	schema := decode[map[string]any](t, doc)
-	props := schema["properties"].(map[string]any)["worker_contract"].(map[string]any)["properties"].(map[string]any)
+	i := slices.IndexFunc(ops, func(op contract.OperationDescription) bool { return op.Operation == ports.OpSubmit })
+	if i < 0 {
+		t.Fatal("submission schema missing")
+	}
+	schema := decode[map[string]any](t, ops[i].Schema)
+	props := schema["properties"].(map[string]any)["spec"].(map[string]any)["properties"].(map[string]any)["worker_contract"].(map[string]any)["properties"].(map[string]any)
 	agent := props["agent"].(map[string]any)["properties"].(map[string]any)["kind"].(map[string]any)
 	if kinds := agent["enum"].([]any); !slices.Contains(kinds, any("cursor")) || !slices.Contains(kinds, any("dsh")) {
 		t.Fatalf("worker schema: %+v", agent)

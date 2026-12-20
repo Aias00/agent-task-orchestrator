@@ -121,50 +121,41 @@ func TestExecutionBoardOrderingSQLiteRootAndMemberPages(t *testing.T) {
 		return err
 	}))
 	board := ExecutionBoard{Tasks: s, Parents: p, Auth: boardTestAuth{rows: visible}}
-	for _, tc := range []struct {
-		sort    ports.ExecutionBoardSort
-		roots   []ports.TaskID
-		members []ports.TaskID
-	}{
-		{ports.BoardCreatedNewest, []ports.TaskID{root, fixtureTask, tie, legacy}, []ports.TaskID{b, a, c}},
-		{ports.BoardCreatedOldest, []ports.TaskID{fixtureTask, tie, root, legacy}, []ports.TaskID{a, b, c}},
-		{ports.BoardUpdatedNewest, []ports.TaskID{fixtureTask, root, tie, legacy}, []ports.TaskID{a, b, c}},
-		{ports.BoardUpdatedOldest, []ports.TaskID{tie, root, fixtureTask, legacy}, []ports.TaskID{b, a, c}},
-	} {
-		t.Run(string(tc.sort), func(t *testing.T) {
-			query := ports.ExecutionBoardQuery{Sort: tc.sort, Limit: 1, MemberLimit: 1}
-			var roots, members []ports.TaskID
-			for range tc.roots {
-				page := boardTestPage(t, ctx, board, query)
-				group := page.Groups[0]
-				roots = append(roots, group.Root.TaskID)
-				if group.Root.TaskID == legacy && (group.Root.CreatedAt != nil || group.Root.UpdatedAt != nil) {
-					t.Fatal("filled missing legacy values")
+	const sort = ports.BoardUpdatedNewest
+	wantRoots := []ports.TaskID{fixtureTask, root, tie, legacy}
+	wantMembers := []ports.TaskID{a, b, c}
+	query := ports.ExecutionBoardQuery{Sort: sort, Limit: 1, MemberLimit: 1}
+	var roots, members []ports.TaskID
+	for range wantRoots {
+		page := boardTestPage(t, ctx, board, query)
+		group := page.Groups[0]
+		roots = append(roots, group.Root.TaskID)
+		if group.Root.TaskID == legacy && (group.Root.CreatedAt != nil || group.Root.UpdatedAt != nil) {
+			t.Fatal("filled missing legacy values")
+		}
+		if group.Root.TaskID == root {
+			memberQuery := ports.ExecutionBoardQuery{Sort: sort, Limit: 1, MemberLimit: 1, RootTaskID: &root}
+			for range wantMembers {
+				members = append(members, group.Members[0].TaskID)
+				if group.FinalAcceptance == nil || group.Summary.TotalCount != 5 {
+					t.Fatalf("group contract changed: %+v", group)
 				}
-				if group.Root.TaskID == root {
-					memberQuery := ports.ExecutionBoardQuery{Sort: tc.sort, Limit: 1, MemberLimit: 1, RootTaskID: &root}
-					for range tc.members {
-						members = append(members, group.Members[0].TaskID)
-						if group.FinalAcceptance == nil || group.Summary.TotalCount != 5 {
-							t.Fatalf("group contract changed: %+v", group)
-						}
-						if group.NextMemberCursor == nil {
-							break
-						}
-						memberQuery.MemberCursor = *group.NextMemberCursor
-						group = boardTestPage(t, ctx, board, memberQuery).Groups[0]
-					}
-				}
-				if page.NextCursor == nil {
+				if group.NextMemberCursor == nil {
 					break
 				}
-				query.Cursor = *page.NextCursor
+				memberQuery.MemberCursor = *group.NextMemberCursor
+				group = boardTestPage(t, ctx, board, memberQuery).Groups[0]
 			}
-			if !slices.Equal(roots, tc.roots) || !slices.Equal(members, tc.members) {
-				t.Fatalf("roots %v members %v, want %v and %v", roots, members, tc.roots, tc.members)
-			}
-		})
+		}
+		if page.NextCursor == nil {
+			break
+		}
+		query.Cursor = *page.NextCursor
 	}
+	if !slices.Equal(roots, wantRoots) || !slices.Equal(members, wantMembers) {
+		t.Fatalf("roots %v members %v, want %v and %v", roots, members, wantRoots, wantMembers)
+	}
+
 	q := ports.ExecutionBoardQuery{Sort: ports.BoardUpdatedNewest, Limit: 1, MemberLimit: 1}
 	q.Cursor = *boardTestPage(t, ctx, board, q).NextCursor
 	for _, changed := range []ports.ExecutionBoardQuery{

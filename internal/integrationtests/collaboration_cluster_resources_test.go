@@ -128,9 +128,7 @@ func TestCollaborationDeliveryClusterResourceTeardownAndGitAttachment(t *testing
 	remote := cluster.ProjectResources{Service: service, RPC: rpc}
 	// SQLite supplies the independent collaboration ledger. The controller
 	// fixture runs the actual cluster grants, node client and RPC boundary.
-	must(t, sqlite.MigrateProjects(f.ctx, f.path, controller))
-	repo, err := sqlite.OpenProjects(f.ctx, f.path, controller, false)
-	must(t, err)
+	repo := initProjects(t, f, controller)
 	t.Cleanup(func() { must(t, repo.Close()) })
 	caller := auth.NetworkCaller(p, ports.OriginREST, ports.ClusterAuthority)
 	collab := resourceCollaborationStore{repo}
@@ -179,10 +177,12 @@ func TestCollaborationDeliveryClusterResourceTeardownAndGitAttachment(t *testing
 	requireReply(t, action("start", "start", string(binding.Node)), ports.ErrUnsupportedCapability)
 	target := ports.ResourceTarget{Project: project.ID, Resource: resource.ID, Node: binding.Node,
 		Task: ports.TaskTarget{TaskID: b.ID}, Placement: &binding}
-	stored, entries := historicalResource(t, f.ctx, collab, target)
+	stored := historicalResource(t, f.ctx, collab, target)
+	snapshot, err := preview.Capture(f.ctx, f.repo, nil)
+	must(t, err)
 	prepareKey := ports.RequestKey("recorded-before-node-restart")
 	prepareEffect := ports.RequestKey(resourceRequestHash(t, []any{caller.Principal, prepareKey}))
-	prepared, err := remote.Environment(f.ctx, target, stored, entries, ports.ResourcePrepare, prepareEffect)
+	prepared, err := remote.Environment(f.ctx, target, stored, snapshot.Entries, ports.ResourcePrepare, prepareEffect)
 	must(t, err)
 	if prepared.State != "ready" {
 		t.Fatalf("historical node checkout: %+v", prepared)

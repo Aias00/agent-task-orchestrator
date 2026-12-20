@@ -44,43 +44,15 @@ type archiveRecord struct {
 	Evidence ports.SHA256          `json:"external_execution_evidence_sha256,omitempty"`
 }
 
-// OpenArchiveLocal accepts the prior local schemas (7, 6 and 5) without migrating
-// them. Archive uses columns and events shared across these formats.
 func OpenArchiveLocal(ctx context.Context, path string, codec ports.ContractCodec, inspector ports.ProcessInspector) (*Local, error) {
-	return openCompatibleLocal(ctx, path, codec, false, inspector)
-}
-
-func openCompatibleLocal(ctx context.Context, path string, codec ports.ContractCodec, readonly bool, inspector ports.ProcessInspector) (*Local, error) {
-	s, err := OpenLocal(ctx, path, codec, "local", readonly, inspector)
-	if !record.Is(err, ports.ErrLocalSchemaMismatch) {
-		return s, err
-	}
-	for _, legacy := range []int{7, notificationRollbackSchema, 5} {
-		db, err := open(ctx, path, legacy, ports.ErrLocalSchemaMismatch, readonly)
-		if err == nil {
-			return &Local{database: db, codec: codec, instance: "local", inspector: inspector}, nil
-		}
-		if !record.Is(err, ports.ErrLocalSchemaMismatch) {
-			return nil, err
-		}
-	}
-	return nil, record.Error(ports.ErrLocalSchemaMismatch)
+	return OpenLocal(ctx, path, codec, "local", false, inspector)
 }
 
 func OpenArchiveParents(ctx context.Context, taskDB string, codec ports.ContractCodec) (*Parents, error) {
-	s, err := OpenParents(ctx, taskDB, codec, false)
-	if !record.Is(err, ports.ErrUnsupportedVersion) {
-		return s, err
-	}
-	db, err := open(ctx, ParentPath(taskDB), 2, ports.ErrUnsupportedVersion, false)
-	if err != nil {
-		return nil, err
-	}
-	return &Parents{database: db, taskDB: taskDB, codec: codec}, nil
+	return OpenParents(ctx, taskDB, codec, false)
 }
 
-// ArchiveWorktree is a maintenance path shared by legacy and current local
-// task ledgers. Filesystem effects are protected by the task worktree lock
+// ArchiveWorktree protects filesystem effects with the task worktree lock
 // and, for members of completed workflows, the parent lease.
 func (s *Local) ArchiveWorktree(ctx context.Context, parents *Parents, req ports.WorktreeArchiveRequest, fs ports.ArchiveWorktrees) (out ports.ArchiveReceipt, err error) {
 	if !req.Confirm || !taskIDPattern.MatchString(string(req.TaskID)) || fs == nil ||
@@ -192,7 +164,7 @@ func (s *Local) archiveTaskBinding(ctx context.Context, tx *sql.Tx, t taskRow, m
 		return ports.Worktree{}, archiveBinding{}, err
 	}
 	wt := *t.Worktree
-	wt.Ref = branchName(wt.Ref)
+	wt.Ref = ports.BranchName(wt.Ref)
 	binding := archiveBinding{Task: b.ID, Run: t.active, Path: wt.Path, Ref: t.Worktree.Ref,
 		Repo: b.Repository.Key, Root: b.Repository.Root, Base: t.Spec.Base, Spec: t.Spec.Digest}
 	checkout := b.ID

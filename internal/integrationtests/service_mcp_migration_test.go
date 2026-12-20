@@ -3,11 +3,9 @@ package integrationtests
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"math"
-	"net/http/httptest"
 	"reflect"
 	"regexp"
 	"slices"
@@ -20,41 +18,12 @@ import (
 
 func serviceTool(t *testing.T, f *localFixture, method string, params any) []byte {
 	t.Helper()
-	body, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0", "id": 1, "method": method, "params": params,
-	})
-	must(t, err)
-	r := request(f.ctx, "POST", "/mcp", string(body), "")
-	r.Header.Set("Accept", "application/json, text/event-stream")
-	r.Header.Set("MCP-Protocol-Version", "2025-06-18")
-	rec := httptest.NewRecorder()
-	f.handler().ServeHTTP(rec, r)
-	if rec.Code != 200 {
-		t.Fatalf("MCP %s: HTTP %d %s", method, rec.Code, rec.Body.String())
-	}
-	result := decode[struct {
-		Result json.RawMessage
-		Error  json.RawMessage
-	}](t, rec.Body.Bytes())
-	if len(result.Result) == 0 {
-		t.Fatalf("MCP %s failed: %s", method, result.Error)
-	}
-	return result.Result
+	return mcpResult(t, f.ctx, f.handler(), "", "2025-06-18", method, params)
 }
 
 func serviceMCPCall(t *testing.T, f *localFixture, tool string, args map[string]any) envelope.Result {
 	t.Helper()
-	result := decode[struct {
-		Content []struct{ Text string }
-		IsError bool `json:"isError"`
-	}](t, serviceTool(t, f, "tools/call", map[string]any{"name": "ato_" + tool, "arguments": args}))
-	if len(result.Content) != 1 {
-		t.Fatalf("missing MCP result for %s: %+v", tool, result)
-	}
-	reply := decode[envelope.Result](t, []byte(result.Content[0].Text))
-	if reply.OK == result.IsError {
-		t.Fatalf("inconsistent MCP result for %s: %+v", tool, result)
-	}
+	reply, _ := callMCP(t, f.ctx, f.handler(), "", "2025-06-18", "ato_"+tool, args)
 	return reply
 }
 
@@ -259,8 +228,7 @@ func TestServiceMCPValidationBeforeEffects(t *testing.T) {
 
 func assertServiceAdmissionCounts(t *testing.T, f *localFixture, wantTasks, wantRequests int) {
 	t.Helper()
-	db, err := sql.Open("sqlite", sqlite.RequestPath(f.path))
-	must(t, err)
+	db := openSQLite(t, sqlite.RequestPath(f.path))
 	defer db.Close()
 	var requests int
 	must(t, db.QueryRowContext(f.ctx, "SELECT count(*) FROM requests").Scan(&requests))
@@ -298,32 +266,6 @@ func TestServiceMCPValidationEffectiveSettings(t *testing.T) {
 		result.expects(t, "execution_policy", `"observer_only"`)
 		return result
 	}
-	t.Run("explicit_timeouts", func(t *testing.T) {
-		for _, seconds := range []int{0, 7201, 86400} {
-			for _, reviewer := range []map[string]any{
-				nil,
-				{"agent": map[string]any{"kind": "codex"}, "timeout_seconds": 0},
-				{"agent": map[string]any{"kind": "codex_acpx"}, "timeout_seconds": 86400},
-			} {
-				s := spec()
-				worker := s["worker_contract"].(map[string]any)
-				worker["agent"], worker["sandbox"], worker["timeout_seconds"] = map[string]any{"kind": "pi"}, "read-only", seconds
-				s["reviewer"] = reviewer
-				data := check(t, s)
-				data.expects(t, "worker_kind", `"pi"`)
-				data.expects(t, "sandbox", `"read-only"`)
-				data.expects(t, "timeout_seconds", fmt.Sprint(seconds))
-				data.expects(t, "timeout_source", `"spec"`)
-				if reviewer == nil {
-					data.expects(t, "reviewer_timeout_seconds", "")
-					data.expects(t, "reviewer_timeout_source", "")
-				} else {
-					data.expects(t, "reviewer_timeout_seconds", fmt.Sprint(reviewer["timeout_seconds"]))
-					data.expects(t, "reviewer_timeout_source", `"spec"`)
-				}
-			}
-		}
-	})
 	t.Run("manual_defaults_and_full_inline", func(t *testing.T) {
 		s := spec()
 		delete(s, "reviewer")
@@ -345,7 +287,7 @@ func TestServiceMCPValidationEffectiveSettings(t *testing.T) {
 			data = check(t, s)
 			data.expects(t, "worker_kind", fmt.Sprintf("%q", kind))
 			data.expects(t, "sandbox", `"read-only"`)
-			data.expects(t, "reviewer_timeout_source", `"spec"`)
+			data.expects(t, "reviewer_timeout_source", "")
 		}
 	})
 	assertServiceAdmissionCounts(t, f, 0, 0)

@@ -2,13 +2,11 @@ package integrationtests
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"slices"
 	"testing"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
 )
@@ -30,10 +28,9 @@ func updateWorkflowFixture(t *testing.T, p *sqlite.Parents, before ports.ParentS
 func TestWorkflowLegacyLayoutRemainsUntouched(t *testing.T) {
 	f := newLocal(t)
 	_, initial := seedParent(t, f)
-	db, err := sql.Open("sqlite", sqlite.ParentPath(f.path))
-	must(t, err)
+	db := openSQLite(t, sqlite.ParentPath(f.path))
 	defer db.Close()
-	_, err = db.ExecContext(f.ctx, `DROP TABLE workflow_tasks; DROP INDEX workflows_active; DROP INDEX workflows_status; ALTER TABLE workflows DROP COLUMN status; PRAGMA user_version=1`)
+	_, err := db.ExecContext(f.ctx, `DROP TABLE workflow_tasks; DROP INDEX workflows_active; DROP INDEX workflows_status; ALTER TABLE workflows DROP COLUMN status; PRAGMA user_version=1`)
 	must(t, err)
 	for _, readonly := range []bool{true, false} {
 		_, err := sqlite.OpenParents(f.ctx, f.path, contract.Codec{}, readonly)
@@ -104,25 +101,4 @@ type workflowCountWrites struct {
 func (c *workflowCountWrites) SaveTransition(ctx context.Context, ch ports.ParentTransition) error {
 	c.writes++
 	return c.ParentAuthority.SaveTransition(ctx, ch)
-}
-
-func TestWorkflowCompletedTickHasNoEffects(t *testing.T) {
-	f := newLocal(t)
-	p, initial := seedParent(t, f)
-	// This is a persisted terminal checkpoint after the previous generation settled.
-	before := updateWorkflowFixture(t, p, initial, func(doc map[string]any) {
-		doc["status"] = "completed"
-		for _, entry := range doc["nodes"].(map[string]any) {
-			entry.(map[string]any)["state"] = "passed"
-		}
-	})
-	counting := &workflowCountWrites{ParentAuthority: p}
-	e := parent.Engine{Authority: counting, LocalLeases: p}
-	// An attempt to reconcile or dispatch would require the intentionally absent child backend.
-	must(t, e.TickLocal(f.ctx, initial.Task.ID))
-	after, err := p.Parent(f.ctx, initial.Task.ID)
-	must(t, err)
-	if !slices.Equal(before.Document, after.Document) || counting.writes != 0 {
-		t.Fatalf("terminal tick saved %d transitions", counting.writes)
-	}
 }

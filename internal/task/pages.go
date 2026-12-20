@@ -38,16 +38,6 @@ func ReadTrace(ctx context.Context, rows ports.TaskRows, id ports.TaskID, cursor
 	if err != nil {
 		return ports.TraceView{}, err
 	}
-	last := ports.EventID(0)
-	if after != nil {
-		last = *after
-	}
-	for _, event := range items {
-		if event.Ref.TaskID != id || event.Ref.ID <= last {
-			return ports.TraceView{}, contract.Error(ports.ErrStateCorrupt, &id)
-		}
-		last = event.Ref.ID
-	}
 	if len(items) > fetch {
 		return ports.TraceView{}, contract.Error(ports.ErrStateCorrupt, &id)
 	}

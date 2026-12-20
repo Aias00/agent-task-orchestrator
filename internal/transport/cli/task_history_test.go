@@ -249,19 +249,6 @@ func TestTaskHistoryLifecycle(t *testing.T) {
 	f.testParentHistory()
 	f.testAuthorizedHistory(a, d)
 
-	// A pre-history schema can record and replay visibility without a
-	// migration of the task ledger.
-	f.exec("PRAGMA user_version=7")
-	f.run("", "archive", string(b), "--reason", "Legacy visibility receipt")
-	legacy := historyDecode[ports.TaskHistoryPage](t, f.run("", "history", string(b)))
-	if len(legacy.Receipts) == 0 || legacy.Receipts[0].Action != ports.HistoryArchive {
-		t.Fatalf("history missing after legacy write: %+v", legacy)
-	}
-	var version int
-	historyMust(t, f.db.QueryRow("PRAGMA user_version").Scan(&version))
-	if version != 7 {
-		t.Fatalf("history migrated the legacy ledger to %d", version)
-	}
 }
 
 func (f *taskHistoryFixture) addParent() ports.ParentSnapshot {

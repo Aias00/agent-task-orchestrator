@@ -80,8 +80,7 @@ func (s *Store) FinishIngress(ctx context.Context, a ports.IngressAttempt) error
 }
 
 func scanIngress(row pgx.Row) (a ports.IngressAttempt, err error) {
-	err = row.Scan(&a.Cursor, &a.ID, &a.Transport, &a.Operation, &a.Principal, &a.Authority, &a.Repository, &a.TaskID,
-		&a.RunID, &a.CommandID, &a.LogicalID, &a.Outcome, &a.Reason, &a.Duplicate, &a.Started, &a.Finished)
+	err = record.ScanIngress(row, &a, &a.Started, &a.Finished)
 	return
 }
 

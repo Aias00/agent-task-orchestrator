@@ -693,18 +693,6 @@ func (s *Store) CommitClusterDrain(ctx context.Context, i ports.RequestIntent, m
 	return
 }
 
-// RecordRuntime persists scheduler observations in the existing authority.
-func (s *Store) RecordRuntime(ctx context.Context, id ports.InstanceID, doc ports.JSONDocument) error {
-	if id == "" || !json.Valid(doc) {
-		return record.Error(ports.ErrInvalidEvidence)
-	}
-	return s.tx(ctx, false, true, func(tx pgx.Tx) error {
-		_, e := tx.Exec(ctx, `INSERT INTO ato_cluster.runtime_instances(instance_id,report,observed_at) VALUES($1,$2::jsonb,clock_timestamp())
-			ON CONFLICT(instance_id) DO UPDATE SET report=excluded.report,observed_at=excluded.observed_at`, id, string(doc))
-		return e
-	})
-}
-
 func (s *Store) RuntimeInventory(ctx context.Context) (out ports.RuntimeReport, err error) {
 	err = s.tx(ctx, true, true, func(tx pgx.Tx) error {
 		var raw string

@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
 )
 
 type historyListFixture struct {
@@ -96,6 +98,39 @@ func TestListUsesMemberIDsAndCurrentGrantsAcrossHistoricalPages(t *testing.T) {
 		"reviewer": {Scopes: human, Repositories: full}, "partial": {Scopes: human, Repositories: partial},
 	}}}
 	parent := id(901)
+	gw := gateway.Gateway{Backend: gateway.Backend{Queries: s, Authorizer: s.Auth}}
+	for _, tc := range []struct {
+		node ports.NodeID
+		want []ports.TaskID
+	}{
+		{node1, []ports.TaskID{id(10), id(40), id(501), id(900), id(950)}},
+		{node2, []ports.TaskID{id(901), id(960)}},
+	} {
+		caller := ports.Caller{Principal: "reviewer", Authority: ports.ClusterAuthority, Origin: ports.OriginCLI}
+		args := map[string]any{"node": string(tc.node), "limit": "1"}
+		for i, want := range tc.want {
+			reply := gw.Call(ctx, caller, ports.OpList, args)
+			var page ports.TaskList
+			more := i < len(tc.want)-1
+			if !reply.OK || json.Unmarshal(reply.Data, &page) != nil || len(page.Tasks) != 1 || page.Tasks[0].Task.ID != want ||
+				page.HasMore != more || (page.NextCursor != nil) != more {
+				t.Fatalf("node %s page %d, want %s: %+v", tc.node, i, want, reply)
+			}
+			if more {
+				if *page.NextCursor != want {
+					t.Fatalf("node %s cursor = %s, want %s", tc.node, *page.NextCursor, want)
+				}
+				args["cursor"] = string(*page.NextCursor)
+			}
+		}
+	}
+	partialCaller := ports.Caller{Principal: "partial", Authority: ports.ClusterAuthority, Origin: ports.OriginCLI}
+	if reply := gw.Call(ctx, partialCaller, ports.OpList, map[string]any{"node": string(node2)}); reply.OK || reply.Error.Code != ports.ErrNotFound {
+		t.Fatalf("unauthorized node query: %+v", reply)
+	}
+	if reply := gw.Call(ctx, partialCaller, ports.OpList, map[string]any{"node": "bad/node"}); reply.OK || reply.Error.Code != ports.ErrUsage {
+		t.Fatalf("invalid node query: %+v", reply)
+	}
 	for _, tc := range []struct {
 		name  string
 		actor ports.PrincipalID

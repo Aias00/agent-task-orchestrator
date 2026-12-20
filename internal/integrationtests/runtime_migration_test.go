@@ -3,7 +3,6 @@ package integrationtests
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -110,8 +109,7 @@ func TestRuntimeReviewRetryTripwiresAndExhaustedDetail(t *testing.T) {
 			must(t, err)
 			reviewerDoc := ports.JSONDocument(`{"agent":{"kind":"codex"},"checklist":["Override checklist"]}`)
 			binding := row.Summary.Task
-			db, err := sql.Open("sqlite", r.path)
-			must(t, err)
+			db := openSQLite(t, r.path)
 			defer db.Close()
 			_, err = db.ExecContext(r.ctx, "UPDATE tasks SET reviewer_json=? WHERE id=?", string(reviewerDoc), binding.ID)
 			must(t, err)
@@ -215,10 +213,6 @@ func TestRuntimeAtomicStartupFences(t *testing.T) {
 
 func TestRuntimeInvalidResumeLeavesLedgerUntouched(t *testing.T) {
 	f := newLocal(t)
-	caller := auth.LocalCaller()
-	_, err := f.app.Resume(f.ctx, caller, ports.ResumeRequest{Mutation: ports.Mutation{Target: ports.TaskTarget{TaskID: taskOne}},
-		LegacyTimeoutSeconds: pointer(int64(-5))})
-	requireCode(t, err, ports.ErrUsage)
 	for _, value := range []string{`true`, `false`, `5.0`, `"3600"`, `9223372036854775808`, `-5`} {
 		h := f.handler()
 		body := `{"timeout_seconds":` + value + `}`
@@ -244,7 +238,7 @@ func TestRuntimeTransientRetryAndStopDuringBackoff(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := newReviewRegression(t, nil, nil)
 			ctx := r.ctx
-			const delay = 3.0
+			const delay = 0.15
 			meta, err := contract.Encode(map[string]any{"failure": map[string]any{"source": "fixture", "code": "TEMPORARY",
 				"category": "rate_limit", "phase": "pre_execution", "execution": "none", "side_effects": "none", "retry_after_seconds": delay}})
 			must(t, err)
@@ -510,14 +504,8 @@ func TestRuntimeLiveGrantReplacementFencesOldOffer(t *testing.T) {
 	must(t, n.SettleDelivery(f.ctx, receipt))
 	unresolved, err = f.store.UnresolvedLiveInput(f.ctx, taskOne)
 	must(t, err)
-	row, err := f.store.Task(f.ctx, taskOne)
-	must(t, err)
-	run, err := f.store.Run(f.ctx, runOne)
-	must(t, err)
-	p, _, err := runtime.ReadExecutionEvidence(f.ctx, f.store, f.store, row, run)
-	must(t, err)
-	if len(unresolved) != 0 || p.NativeAck == nil || *p.NativeAck != 1 || p.Covered != nil {
-		t.Fatalf("ACK changed coverage: %+v", p)
+	if len(unresolved) != 0 {
+		t.Fatalf("settled offer remained unresolved: %+v", unresolved)
 	}
 }
 

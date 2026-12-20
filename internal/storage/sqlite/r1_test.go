@@ -233,59 +233,6 @@ func TestCrossReviewSettlementWitnessAndAbort(t *testing.T) {
 	}
 }
 
-func TestLegacyTaskAndRunProvenanceRoundTrip(t *testing.T) {
-	s, ctx, old := fixtureLocal(t)
-	if old.LegacySpecTimeoutSource != nil || old.LegacyReviewerSources != nil || old.LegacyReviewerSourcesRaw != nil {
-		t.Fatalf("missing provenance was synthesized: %+v", old)
-	}
-	created := old
-	created.Summary.Task.ID = "task-00000000000000000000000000000002"
-	created.Spec.Document = record.Document(`{"worker_contract":{"acceptance":[],"timeout_seconds":600}}`)
-	timeoutSource := "legacy_default"
-	created.LegacySpecTimeoutSource = &timeoutSource
-	created.LegacyReviewerSourcesRaw = record.Document(`{ "agy": "spec", "codex": null, "legacy_detail": {"version":2} }`)
-	const id ports.RunID = "fixture-history"
-	saved, e := s.CreateTask(ctx, ports.TaskCreation{Task: created, Run: &ports.RunPreparation{
-		Task: created.Summary.Task, RunID: id, Kind: ports.RunInitial}})
-	if e != nil || !record.Equal(saved.LegacySpecTimeoutSource, &timeoutSource) ||
-		string(saved.LegacyReviewerSourcesRaw) != string(created.LegacyReviewerSourcesRaw) ||
-		len(saved.LegacyReviewerSources) != 1 || saved.LegacyReviewerSources["agy"] != "spec" {
-		t.Fatalf("task provenance: %+v %v", saved, e)
-	}
-	run, e := s.Run(ctx, id)
-	if e != nil || run.LegacyTimeoutSeconds == nil || *run.LegacyTimeoutSeconds != 600 {
-		t.Fatalf("historical frozen default for nullable run: %+v %v", run, e)
-	}
-	if e = s.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.ExecContext(ctx, "UPDATE runs SET timeout_seconds=19,timeout_source='resume_override',worker_timed_out=1 WHERE id=?", id)
-		return e
-	}); e != nil {
-		t.Fatal(e)
-	}
-	list, e := s.Runs(ctx, saved.Summary.Task.ID)
-	if e != nil || len(list) != 1 || list[0].LegacyTimeoutSeconds == nil || *list[0].LegacyTimeoutSeconds != 19 {
-		t.Fatalf("run history: %+v %v", list, e)
-	}
-	if e = s.read(ctx, func(tx *sql.Tx) error {
-		var source string
-		var timedOut bool
-		e := tx.QueryRowContext(ctx, "SELECT timeout_source,worker_timed_out FROM runs WHERE id=?", id).Scan(&source, &timedOut)
-		if e == nil && (source != "resume_override" || !timedOut) {
-			t.Errorf("stored run provenance changed: %q %v", source, timedOut)
-		}
-		return e
-	}); e != nil {
-		t.Fatal(e)
-	}
-	created.Summary.Task.ID = "task-00000000000000000000000000000003"
-	created.LegacyReviewerSourcesRaw = nil
-	created.LegacyReviewerSources = map[string]string{"codex": "default"}
-	typed, e := s.CreateTask(ctx, ports.TaskCreation{Task: created})
-	if e != nil || string(typed.LegacyReviewerSourcesRaw) != `{"codex":"default"}` || typed.LegacyReviewerSources["codex"] != "default" {
-		t.Fatalf("typed reviewer sources: %+v %v", typed, e)
-	}
-}
-
 func TestLegacyCheckDiagnosticPreservesMissingNullAndReceipt(t *testing.T) {
 	s, ctx, _ := fixtureLocal(t)
 	failed := -1

@@ -115,7 +115,7 @@ type Outbox interface {
 // destination's unsent completions and updates the summary atomically.
 // With a claim, only that notice is checked, just before send intent.
 type CompletionOutbox interface {
-	ExpireCompletions(ctx context.Context, repo Repository, target string, cutoff time.Time, after NoticeID, claim *NoticeClaim, summarize bool) (CompletionSweep, error)
+	ExpireCompletions(ctx context.Context, repo Repository, target string, cutoff time.Time, after NoticeID, claim *NoticeClaim, summarize bool, limit int) (CompletionSweep, error)
 }
 
 type CompletionSweep struct {
@@ -211,4 +211,18 @@ type ObserverControl interface {
 	StartObserver(context.Context) (ObserverReport, error)
 	StopObserver(context.Context) (ObserverReport, error)
 	NotificationPolicy(context.Context, *RepoKey) (NotificationPolicy, error)
+}
+
+type NotificationMode string
+
+const (
+	NotificationQuiet   NotificationMode = "quiet"
+	NotificationNormal  NotificationMode = "normal"
+	NotificationVerbose NotificationMode = "verbose"
+
+	NotificationModeSuppressed ErrorCode = "NOTIFICATION_MODE_SUPPRESSED"
+)
+
+func (p NotificationPolicy) ProgressEnabled() bool {
+	return p.Enabled && p.Mode != NotificationQuiet && p.ProgressInterval > 0
 }

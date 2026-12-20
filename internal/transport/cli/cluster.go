@@ -18,12 +18,29 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/http"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/ingress"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/mcpbridge"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
 )
+
+func bootstrapController(ctx context.Context, cfg controllerConfig) (cluster.Service, cluster.Scheduler, error) {
+	if _, err := cfg.Store.Health(ctx, ports.Caller{}); err != nil {
+		return cluster.Service{}, cluster.Scheduler{}, err
+	}
+	if err := cfg.Store.EnsureLifecycle(ctx); err != nil {
+		return cluster.Service{}, cluster.Scheduler{}, err
+	}
+	owner, err := contract.NewID("controller")
+	if err != nil {
+		return cluster.Service{}, cluster.Scheduler{}, err
+	}
+	service, scheduler, err := cluster.NewController(cfg.Store, cfg.Store, cfg.Store, cfg.RPC, cfg.Grants, ports.OwnerID(owner), cfg.Lease, min(15*time.Second, cfg.Lease/2))
+	service.ProtectedValues = cfg.Secrets
+	return service, scheduler, err
+}
 
 func runCluster(ctx context.Context, opts Options, argv []string) int {
 	if len(argv) == 0 {
@@ -162,27 +179,16 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		report, err := cfg.Store.Configure(ctx, ports.SHA256(*expected), *confirm)
 		return emitValue(opts, report, err)
 	}
-	if _, err = cfg.Store.Health(ctx, ports.Caller{}); err != nil {
-		return emit(opts, envelope.FromError(err))
-	}
-	owner, err := contract.NewID("controller")
+	service, scheduler, err := bootstrapController(ctx, cfg)
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
-	service, scheduler, err := cluster.NewController(cfg.Store, cfg.Store, cfg.Store, cfg.RPC, cfg.Grants, ports.OwnerID(owner), cfg.Lease, min(15*time.Second, cfg.Lease/2))
-	if err != nil {
-		return emit(opts, envelope.FromError(err))
-	}
-	service.ProtectedValues = cfg.Secrets
 	var store *auth.ConfigStore
 	if action == "serve" {
 		store = auth.NewConfigStore(cfg.Auth)
 		service.CurrentProtectedValues = func() []string { return store.Current().ProtectedTokens() }
 	}
 	service.ParentNoticePolicy = host.LayoutFromEnv().ParentNotificationPolicy
-	if err := cfg.Store.EnsureLifecycle(ctx); err != nil {
-		return emit(opts, envelope.FromError(err))
-	}
 	gw := host.NewClusterGateway(service, cfg.Auth.InsightPricing, cfg.Store)
 	projects, err := openClusterProjects(ctx, cfg, service, scheduler, false)
 	if err != nil {
@@ -198,42 +204,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	principal := cfg.Auth.Principals[cfg.Auth.StdioPrincipal]
 	switch action {
 	case "serve":
-		assets, closeAssets, err := loadExecutionBoardRelease(*dist)
-		if err != nil {
-			return emit(opts, envelope.FromError(err))
-		}
-		defer closeAssets()
-		defer startProjectDispatch(ctx, opts, gw.Backend.Projects)()
-		defer startBoardNotificationOutbox(ctx, opts, gw, store)()
-		api := (&http.Service{
-			Gateway: gw, ConfigSource: store.Current, Ops: catalog.ServerOperations(ports.ClusterAuthority, false),
-			MCPPath: "/mcp", Cluster: true, BasePath: *basePath, Role: "cluster", ExecutionBoardAssets: assets,
-		}).NewHandler()
-		h, proxy, err := clusterServeHandler(host.WrapPostgresNodeAuthority(cfg.Store), cfg.RPC.Endpoints, store, api, *basePath)
-		if err != nil {
-			return emit(opts, envelope.FromError(err))
-		}
-		stopProxy := make(chan struct{})
-		proxyDone := make(chan struct{})
-		go func() {
-			defer close(proxyDone)
-			select {
-			case <-ctx.Done():
-				shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				_ = proxy.Shutdown(shutdown)
-				cancel()
-			case <-stopProxy:
-			}
-		}()
-		defer func() {
-			close(stopProxy)
-			<-proxyDone
-			_ = proxy.Close()
-		}()
-		defer watchConfigReload(ctx, opts.Err, store, func(ctx context.Context) (auth.Config, error) {
-			return reloadCluster(ctx, *config, cfg)
-		})()
-		return serveRole(ctx, opts, netJoin(*address, *port), *uds, *cert, *key, h)
+		return runClusterHTTP(ctx, opts, cfg, gw, store, *config, *basePath, *dist, netJoin(*address, *port), *uds, *cert, *key)
 	case "mcp":
 		if !*stdio || principal.Name == "" {
 			return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
@@ -244,44 +215,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		}
 		return 0
 	case "scheduler":
-		stopProjects := startProjectDispatch(ctx, opts, projects)
-		defer stopProjects()
-		if *parentNotices {
-			layout := host.LayoutFromEnv()
-			fault := func(code ports.ErrorCode) { _, _ = fmt.Fprintln(opts.Err, code) }
-			run := layout.ClusterParentObserver(cfg.Store, fault, service.ParentActivity)
-			notificationConfig := auth.NewConfigStore(cfg.Auth)
-			defer watchConfigReload(ctx, opts.Err, notificationConfig, func(ctx context.Context) (auth.Config, error) {
-				return reloadCluster(ctx, *config, cfg)
-			})()
-			pollBoard := layout.BoardCodexPoll(gw, notificationConfig.Current, fault)
-			release, err := cfg.Store.AcquireParentObserver(ctx)
-			if err != nil {
-				return emit(opts, envelope.FromError(err))
-			}
-			defer release()
-			observe, stop := context.WithCancel(ctx)
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				boardDone := make(chan struct{})
-				go func() {
-					defer close(boardDone)
-					observer.RunBoardCodex(observe, pollBoard)
-				}()
-				run(observe)
-				<-boardDone
-			}()
-			defer func() {
-				stop()
-				<-done
-			}()
-		}
-		err = scheduler.Run(ctx, time.Second, func(err error) { _, _ = fmt.Fprintln(opts.Err, envelope.FromError(err).Error.Code) })
-		if ctx.Err() != nil {
-			return 0
-		}
-		return emitValue(opts, nil, err)
+		return runClusterScheduler(ctx, opts, cfg, gw, service, scheduler, *config, *parentNotices)
 	}
 	if principal.Name == "" {
 		return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
@@ -394,4 +328,86 @@ func clusterServeHandler(backend cluster.NodeAuthorityBackend, endpoints map[por
 		}
 		api.ServeHTTP(w, r)
 	}), proxy, nil
+}
+
+func runClusterHTTP(ctx context.Context, opts Options, cfg controllerConfig, gw *gateway.Gateway, store *auth.ConfigStore,
+	config, basePath, dist, address, uds, cert, key string) int {
+	assets, closeAssets, err := loadExecutionBoardRelease(dist)
+	if err != nil {
+		return emit(opts, envelope.FromError(err))
+	}
+	defer closeAssets()
+	defer startProjectDispatch(ctx, opts, gw.Backend.Projects)()
+	defer startBoardNotificationOutbox(ctx, opts, gw, store)()
+	api := (&http.Service{
+		Gateway: gw, ConfigSource: store.Current, Ops: catalog.ServerOperations(ports.ClusterAuthority, false),
+		MCPPath: "/mcp", Cluster: true, BasePath: basePath, Role: "cluster", ExecutionBoardAssets: assets,
+	}).NewHandler()
+	h, proxy, err := clusterServeHandler(host.WrapPostgresNodeAuthority(cfg.Store), cfg.RPC.Endpoints, store, api, basePath)
+	if err != nil {
+		return emit(opts, envelope.FromError(err))
+	}
+	stopProxy := make(chan struct{})
+	proxyDone := make(chan struct{})
+	go func() {
+		defer close(proxyDone)
+		select {
+		case <-ctx.Done():
+			shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = proxy.Shutdown(shutdown)
+			cancel()
+		case <-stopProxy:
+		}
+	}()
+	defer func() {
+		close(stopProxy)
+		<-proxyDone
+		_ = proxy.Close()
+	}()
+	defer watchConfigReload(ctx, opts.Err, store, func(ctx context.Context) (auth.Config, error) {
+		return reloadCluster(ctx, config, cfg)
+	})()
+	return serveRole(ctx, opts, address, uds, cert, key, h)
+}
+
+func runClusterScheduler(ctx context.Context, opts Options, cfg controllerConfig, gw *gateway.Gateway,
+	service cluster.Service, scheduler cluster.Scheduler, config string, parentNotices bool) int {
+	stopProjects := startProjectDispatch(ctx, opts, gw.Backend.Projects)
+	defer stopProjects()
+	if parentNotices {
+		layout := host.LayoutFromEnv()
+		fault := func(code ports.ErrorCode) { _, _ = fmt.Fprintln(opts.Err, code) }
+		run := layout.ClusterParentObserver(cfg.Store, fault, service.ParentActivity)
+		notificationConfig := auth.NewConfigStore(cfg.Auth)
+		defer watchConfigReload(ctx, opts.Err, notificationConfig, func(ctx context.Context) (auth.Config, error) {
+			return reloadCluster(ctx, config, cfg)
+		})()
+		pollBoard := layout.BoardCodexPoll(gw, notificationConfig.Current, fault)
+		release, err := cfg.Store.AcquireParentObserver(ctx)
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		defer release()
+		observe, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			boardDone := make(chan struct{})
+			go func() {
+				defer close(boardDone)
+				observer.RunBoardCodex(observe, pollBoard)
+			}()
+			run(observe)
+			<-boardDone
+		}()
+		defer func() {
+			stop()
+			<-done
+		}()
+	}
+	err := scheduler.Run(ctx, time.Second, func(err error) { _, _ = fmt.Fprintln(opts.Err, envelope.FromError(err).Error.Code) })
+	if ctx.Err() != nil {
+		return 0
+	}
+	return emitValue(opts, nil, err)
 }

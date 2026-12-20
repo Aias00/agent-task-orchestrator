@@ -8,18 +8,16 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
-	"slices"
+
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/parent"
+
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
-	atoruntime "github.com/Aias00/agent-task-orchestrator/internal/runtime"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
@@ -145,13 +143,7 @@ func (b *taskBrowser) serveWorkbench(w http.ResponseWriter, r *http.Request) {
 	status := http.StatusOK
 	switch r.Method {
 	case http.MethodPost:
-		if !isFormURLEncoded(r) || r.URL.RawQuery != "" {
-			http.Error(w, "Bad request", http.StatusBadRequest)
-			return
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, min(cfg.MaxBodyBytes, 32<<10))
-		if err := r.ParseForm(); err != nil {
-			http.Error(w, "Bad request", http.StatusBadRequest)
+		if !prepareBrowserRequest(w, r, cfg.MaxBodyBytes, true) {
 			return
 		}
 		switch r.PostForm.Get("action") {
@@ -169,17 +161,13 @@ func (b *taskBrowser) serveWorkbench(w http.ResponseWriter, r *http.Request) {
 				}
 				page.TaskID = id
 			}
-			loggedIn, err := b.authenticate(r.Context(), r.PostForm.Get("credential"))
-			if err != nil || !loggedIn.HasScope(catalog.ProjectList) {
-				page.Principal = ""
-				page.Message, status = "个人凭据无效。", http.StatusUnauthorized
-				break
-			}
-			if !b.login(w, loggedIn, secure) {
-				http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
+			status = b.handleBrowserLogin(w, r, session, secure, catalog.ProjectList)
+			switch status {
+			case http.StatusUnauthorized:
+				page.Principal, page.Message = "", "个人凭据无效。"
+			case http.StatusServiceUnavailable:
 				return
 			}
-			b.revoke(session)
 		case "logout":
 			b.logout(w, session, secure)
 		default:
@@ -378,28 +366,19 @@ func (b *taskBrowser) serveWorkbenchAcceptance(w http.ResponseWriter, r *http.Re
 	switch r.Method {
 	case http.MethodGet:
 	case http.MethodPost:
-		if !isFormURLEncoded(r) {
-			http.Error(w, "Bad request", http.StatusBadRequest)
-			return
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, min(cfg.MaxBodyBytes, 32<<10))
-		if r.ParseForm() != nil {
-			http.Error(w, "Bad request", http.StatusBadRequest)
+		if !prepareBrowserRequest(w, r, cfg.MaxBodyBytes, false) {
 			return
 		}
 		switch r.PostForm.Get("action") {
 		case "login":
-			loggedIn, err := b.authenticate(r.Context(), r.PostForm.Get("credential"))
-			if err != nil || !loggedIn.HasScope(ports.OpTaskSurface) {
+			status := b.handleBrowserLogin(w, r, session, secure, ports.OpTaskSurface)
+			if status == http.StatusUnauthorized {
 				page.Login = true
-				render(http.StatusUnauthorized, "个人凭据无效。")
+				render(status, "个人凭据无效。")
+			}
+			if status != http.StatusOK {
 				return
 			}
-			if !b.login(w, loggedIn, secure) {
-				http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
-				return
-			}
-			b.revoke(session)
 			http.Redirect(w, r, b.basePath+workbenchPath+"?"+query.Encode(), http.StatusSeeOther)
 			return
 		case "accept":
@@ -456,12 +435,10 @@ func (b *taskBrowser) serveWorkbenchAcceptance(w http.ResponseWriter, r *http.Re
 		render(http.StatusForbidden, "当前凭据无权验收此任务。")
 		return
 	}
-	binding := pendingWorkbenchAcceptance(view, p.Authority)
-	if !member && binding != nil {
-		local, ok := gateway.Backend.Commands.(*application.Local)
-		if !ok || !workbenchLocalProductMatches(ctx, local, target.TaskID, *binding) {
-			binding = nil
-		}
+	binding, err := gateway.Backend.Queries.PendingAcceptance(ctx, caller, target, view)
+	if err != nil {
+		render(envelope.HTTPStatus(envelope.FromError(err)), "无法读取当前验收状态。")
+		return
 	}
 	if binding == nil {
 		status := http.StatusOK
@@ -500,13 +477,9 @@ func (b *taskBrowser) serveWorkbenchAcceptance(w http.ResponseWriter, r *http.Re
 		args["child_task_id"] = id
 	}
 	note := r.PostForm.Get("evidence")
-	if member {
-		pin := task.MemberAcceptance(*view.SurfaceMember)
-		checkpoint := ports.ParentSnapshot{Task: ports.TaskBinding{ID: target.TaskID}, Stop: view.SurfaceStopped}
-		if err := parent.CheckAcceptanceBinding(checkpoint, view.SurfaceMember, pin, []byte(note), binding.Occurrence); err != nil {
-			render(http.StatusBadRequest, "请填写有效的验收依据。")
-			return
-		}
+	if member && !contract.ValidAcceptanceNote([]byte(note)) {
+		render(http.StatusBadRequest, "请填写有效的验收依据。")
+		return
 	}
 	if strings.TrimSpace(note) != "" {
 		args["evidence"] = note
@@ -527,104 +500,6 @@ func (b *taskBrowser) serveWorkbenchAcceptance(w http.ResponseWriter, r *http.Re
 		return
 	}
 	render(http.StatusOK, "请求已受理。请刷新任务查看执行结果。")
-}
-
-func workbenchLocalProductMatches(ctx context.Context, local *application.Local, id ports.TaskID, binding presentation.SurfaceAcceptance) bool {
-	if local == nil || local.NodeStore || local.Rows == nil || local.Products == nil {
-		return false
-	}
-	row, err := local.Rows.Task(ctx, id)
-	if err != nil || row.Summary.Task.ID != id || row.Summary.Task.Kind != ports.StandaloneTask ||
-		row.Summary.Task.Node != nil || row.Origin.Kind == "cluster_host_git" || row.Origin.Kind == "cluster" ||
-		row.Worktree == nil || !task.ManualActionPending(row) ||
-		row.Product.ID != binding.Product || row.Product.Run.RunID != binding.Run {
-		return false
-	}
-	// Use the same checkout witness as local acceptance. The command repeats
-	// this check under its worktree lease before recording the decision.
-	current, err := local.Products.Snapshot(ctx, atoruntime.Worktree(*row.Worktree))
-	return err == nil && task.ValidateAcceptance(row, &current.ID, nil, nil, nil) == nil
-}
-
-func pendingWorkbenchAcceptance(view ports.StatusView, authority ports.Authority) *presentation.SurfaceAcceptance {
-	if view.Task.Task.Kind != ports.StandaloneTask {
-		return pendingWorkbenchMemberAcceptance(view)
-	}
-	// Cluster status binds occurrences and criteria to the stored product.
-	// It has no standalone checkout witness for the product and frozen base
-	// checked by AcceptStandalone on the execution node.
-	if authority == ports.ClusterAuthority {
-		return nil
-	}
-	// Standalone Accept requires a completed product. The board can advertise
-	// a pending manual gate earlier, while the task is still blocked.
-	if view.Task.State != "completed" {
-		return nil
-	}
-	status := record.Get[record.Object](record.Object{"status": view.Document}, "status")
-	execution := record.Get[record.Object](status, "execution")
-	if record.Get[bool](status, "legacy_advisory_completion") || record.Get[bool](status, "stop_requested") ||
-		record.Get[bool](execution, "stop_requested") {
-		return nil
-	}
-	product := record.Get[record.Object](status, "product")
-	id, run := record.Get[ports.ProductID](product, "product_id"), record.Get[ports.RunID](product, "run_id")
-	currentRun := view.SurfaceRun
-	if view.Run != nil {
-		if view.Run.Stop || view.Run.State != ports.RunSettled || view.Run.Binding.RunID != run {
-			return nil
-		}
-		if currentRun == nil {
-			currentRun = &view.Run.Binding.RunID
-		}
-	}
-	if !contract.ValidProduct(id) || !contract.ValidID(string(run), "run") || !record.Equal(currentRun, &run) {
-		return nil
-	}
-	binding := &presentation.SurfaceAcceptance{Product: id, Run: run}
-	if o := view.AcceptanceOccurrence; o != nil && task.ValidOccurrence(o.ID) && o.Kind == ports.CommandAccept &&
-		o.TaskID == view.Task.Task.ID && o.ProductID == id && record.Equal(o.RunID, &run) {
-		binding.Occurrence = o.ID
-	}
-	receipt := record.Get[record.Object](status, "acceptance")
-	if record.Get[ports.EffectState](receipt, "state") == ports.EffectApplied &&
-		record.Get[ports.ProductID](receipt, "product_id") == id && record.Get[ports.RunID](receipt, "run_id") == run {
-		return nil
-	}
-	// The status receipt may contain only a run ID. The criterion evidence
-	// checks the current product and base, including when a run has multiple products.
-	pending := slices.ContainsFunc(view.Criteria, func(c ports.CriterionEvidence) bool {
-		return c.Criterion.Kind == ports.ManualCriterion && c.State != "passed"
-	})
-	if !pending {
-		return nil
-	}
-	return binding
-}
-
-func pendingWorkbenchMemberAcceptance(view ports.StatusView) *presentation.SurfaceAcceptance {
-	m := view.SurfaceMember
-	if view.SurfaceStopped || m == nil || m.Task.ID != view.Task.Task.ID || m.Approval != nil ||
-		(m.State != "awaiting_acceptance" && m.State != "passed") {
-		return nil
-	}
-	binding := task.MemberAcceptance(*m)
-	if binding == nil || !contract.ValidProduct(binding.ProductID) || !contract.ValidID(string(binding.RunID), "run") ||
-		!contract.ValidSHA(binding.InputSHA256) {
-		return nil
-	}
-	if m.State == "passed" {
-		checkpoint := record.Get[record.Object](record.Object{"member": m.Document}, "member")
-		if len(record.Get[[]string](checkpoint, "manual_criteria")) == 0 {
-			return nil
-		}
-	}
-	occurrence := task.MemberDecision(m.Task.ID, *binding)
-	if _, recorded := parent.ReadMemberDecision(*m, occurrence.ID); recorded {
-		return nil
-	}
-	return &presentation.SurfaceAcceptance{Product: binding.ProductID, Run: binding.RunID,
-		Generation: binding.Generation, Input: binding.InputSHA256, Occurrence: occurrence.ID}
 }
 
 func (b *taskBrowser) serveWorkbenchAPI(w http.ResponseWriter, r *http.Request, api string) {

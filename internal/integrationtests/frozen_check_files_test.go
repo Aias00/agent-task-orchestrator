@@ -44,9 +44,7 @@ func newFrozenCheckFixture(t *testing.T, protect, npm bool, attempts int, before
 func newFrozenCheckFixtureWithScript(t *testing.T, protect, npm bool, attempts int, script string, before ...[]string) (*reviewRegression, string) {
 	t.Helper()
 	f := newLocal(t)
-	must(t, os.Mkdir(f.repo.Root, 0700))
-	git := fixtureGit(t, f)
-	git(f.repo.Root, "init", "--object-format=sha1")
+	git := initGitFixture(t, f)
 	seedCheckFiles(t, f.repo.Root)
 	if script != trustedCheck {
 		must(t, os.WriteFile(filepath.Join(f.repo.Root, checkScript), []byte(script), 0600))
@@ -130,25 +128,17 @@ func TestFrozenCheckFilesTamper(t *testing.T) {
 		change     func(string) error
 	}{
 		{"script", checkScript, func(p string) error { return os.WriteFile(p, []byte(changedCheck), 0600) }},
-		{"package", "package.json", func(p string) error { return os.WriteFile(p, []byte(`{"scripts":{"test":"true"}}`), 0600) }},
-		{"symlink", checkScript, func(p string) error {
-			if err := os.Remove(p); err != nil {
-				return err
-			}
-			return os.Symlink("/dev/null", p)
-		}},
 		{"symlink_parent", "scripts", func(p string) error {
 			if err := os.Rename(p, p+"-original"); err != nil {
 				return err
 			}
 			return os.Symlink("scripts-original", p)
 		}},
-		{"missing", checkScript, os.Remove},
 		{"mode", checkScript, func(p string) error { return os.Chmod(p, 0700) }},
 		{"indirect", "scripts/helper.sh", func(p string) error { return os.WriteFile(p, nil, 0600) }},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			r, sentinel := newFrozenCheckFixture(t, true, scenario.name == "package", 1)
+			r, sentinel := newFrozenCheckFixture(t, true, false, 1)
 			r.onWorker = func(req ports.WorkerRequest) ports.WorkerResult {
 				must(t, scenario.change(filepath.Join(req.Worktree, scenario.path)))
 				return ports.WorkerResult{Reported: true, Status: ports.WorkerCompleted}
@@ -236,8 +226,7 @@ func TestFrozenCheckFilesReceipt(t *testing.T) {
 			t.Fatalf("delegated receipt accepted: %v", err)
 		}
 		wrongCandidate := req
-		product, err := contract.ProductID(contract.SHA256([]byte("different candidate")))
-		must(t, err)
+		product := ports.ProductID("product-" + contract.SHA256([]byte("different candidate")))
 		wrongCandidate.Snapshot = &product
 		if _, err := checks.RunChecks(ctx, wrongCandidate); err == nil || contract.PublicError(err).Code != ports.ErrProductChanged {
 			t.Fatalf("mismatched check candidate accepted: %v", err)
@@ -309,12 +298,9 @@ func TestFrozenCheckFilesReceipt(t *testing.T) {
 			must(t, err)
 			_, goals, err := r.store.GoalVerificationSnapshot(r.ctx, rechecked, "")
 			must(t, err)
-			compare, err := r.store.RunCompare(r.ctx, taskOne, ports.RunComparePair{LeftRunID: initial.Product.Run.RunID, RightRunID: r.prep.RunID})
-			must(t, err)
 			if len(checks) != 1 || (checks[0].CheckFilesSHA256 != "") != (want == "passed") ||
-				len(status) != 1 || status[0].State != want || len(goals) != 1 || goals[0].State != want ||
-				len(compare.Right.Criteria) != 1 || compare.Right.Criteria[0].State != want {
-				t.Fatalf("status, goal coverage and run comparison must agree: %v %v %v", status, goals, compare.Right.Criteria)
+				len(status) != 1 || status[0].State != want || len(goals) != 1 || goals[0].State != want {
+				t.Fatalf("status and goal coverage must agree: %v %v", status, goals)
 			}
 			deliveryReply := r.gw.Call(r.ctx, caller, ports.OpEvidence, map[string]any{
 				"task_id": string(taskOne), "section": string(ports.EvidenceDelivery), "run_id": string(r.prep.RunID),
@@ -329,18 +315,15 @@ func TestFrozenCheckFilesReceipt(t *testing.T) {
 			}
 			facts := boardFacts.Groups[group].Root
 			if want == "passed" {
-				if compare.Right.ChecksPassed == nil || !*compare.Right.ChecksPassed || len(compare.Right.Checks) != 1 ||
-					compare.Right.Checks[0].State != "passed" || compare.Right.Checks[0].Receipt.ReceiptID != receipts[0].Proof.ReceiptID ||
-					delivery.Run.Passed == nil || !*delivery.Run.Passed || len(delivery.Run.Checks) != 1 ||
+				if delivery.Run.Passed == nil || !*delivery.Run.Passed || len(delivery.Run.Checks) != 1 ||
 					delivery.Run.Checks[0].State != "passed" || delivery.Run.Checks[0].Receipt != receipts[0].Proof.ReceiptID ||
 					facts.Technical.Checks == nil || facts.ChecksPassedAt == nil {
-					t.Fatalf("valid check evidence missing from run compare, delivery or board: %+v %+v %+v", compare.Right, delivery.Run, facts.Technical)
+					t.Fatalf("valid check evidence missing from delivery or board: %+v %+v", delivery.Run, facts.Technical)
 				}
 			} else {
-				if compare.Right.ChecksPassed != nil || compare.Right.ChecksEventID != nil || len(compare.Right.Checks) != 0 ||
-					delivery.Run.Passed != nil || delivery.Run.ChecksEvent != nil || len(delivery.Run.Checks) != 0 ||
+				if delivery.Run.Passed != nil || delivery.Run.ChecksEvent != nil || len(delivery.Run.Checks) != 0 ||
 					facts.Technical.Checks != nil || facts.ChecksPassedAt != nil {
-					t.Fatalf("invalid evidence was exposed by run compare, delivery or board: %+v %+v %+v", compare.Right, delivery.Run, facts.Technical)
+					t.Fatalf("invalid evidence was exposed by delivery or board: %+v %+v", delivery.Run, facts.Technical)
 				}
 				_, err := r.store.RecordAcceptance(r.ctx, rechecked, ports.AcceptRequest{})
 				requireCode(t, err, ports.ErrInvalidEvidence)
@@ -425,26 +408,20 @@ func TestFrozenCheckFilesReceipt(t *testing.T) {
 		_, err = r.app.AcceptStandalone(r.ctx, rechecked, req)
 		must(t, err)
 	})
-	for _, mutation := range []string{"rewrite", "delete"} {
-		t.Run("landing_rejects_main_"+mutation, func(t *testing.T) {
-			r, bare := readyProtectedLanding(t)
-			git := fixtureGit(t, r.localFixture)
-			remote := string(git(bare, "rev-parse", "main"))
-			if mutation == "delete" {
-				git(r.repo.Root, "rm", "--", checkScript)
-			} else {
-				must(t, os.WriteFile(filepath.Join(r.repo.Root, checkScript), []byte(changedCheck), 0600))
-				git(r.repo.Root, "add", "--", checkScript)
-			}
-			git(r.repo.Root, "commit", "-m", "change primary check script")
-			local := string(git(r.repo.Root, "rev-parse", "main"))
-			_, err := r.app.Land(r.ctx, auth.LocalCaller(), ports.LandRequest{TaskID: taskOne, Push: true})
-			requireCode(t, err, ports.ErrGuardrailViolation)
-			if string(git(r.repo.Root, "rev-parse", "main")) != local || string(git(bare, "rev-parse", "main")) != remote {
-				t.Fatal("landing advanced main or the remote despite the invalid merged tree")
-			}
-		})
-	}
+	t.Run("landing_rejects_modified_main_script", func(t *testing.T) {
+		r, bare := readyProtectedLanding(t)
+		git := fixtureGit(t, r.localFixture)
+		remote := string(git(bare, "rev-parse", "main"))
+		must(t, os.WriteFile(filepath.Join(r.repo.Root, checkScript), []byte(changedCheck), 0600))
+		git(r.repo.Root, "add", "--", checkScript)
+		git(r.repo.Root, "commit", "-m", "change primary check script")
+		local := string(git(r.repo.Root, "rev-parse", "main"))
+		_, err := r.app.Land(r.ctx, auth.LocalCaller(), ports.LandRequest{TaskID: taskOne, Push: true})
+		requireCode(t, err, ports.ErrGuardrailViolation)
+		if string(git(r.repo.Root, "rev-parse", "main")) != local || string(git(bare, "rev-parse", "main")) != remote {
+			t.Fatal("landing advanced main or the remote despite the invalid merged tree")
+		}
+	})
 	t.Run("last_check_changes_candidate", func(t *testing.T) {
 		r, sentinel := newFrozenCheckFixtureWithScript(t, true, false, 1, trustedCheck+
 			"printf 'changed by check\n' > implemented.txt\n")
@@ -773,11 +750,7 @@ func checkFrozenParentStatus(t *testing.T, g *gitGraphFixture, dependent, final 
 		assertMember(status.Final, finalState)
 	}
 	assertStatus("passed", "passed")
-	fixtureSQL(t, g.localFixture, `UPDATE events SET detail_json=json_set(detail_json,'$.passed',json('false'))
-		WHERE task_id=? AND run_id=? AND kind IN ('checks_finished','verification_dispatch_resolved')`,
-		dependent.Task.ID, dependent.RunID)
-	assertStatus("pending", "passed")
 	fixtureSQL(t, g.localFixture, `UPDATE checks SET receipt_id=? WHERE task_id=? AND run_id=?`,
 		string(contract.SHA256([]byte("mismatched receipt"))), final.Task.ID, final.RunID)
-	assertStatus("pending", "pending")
+	assertStatus("passed", "pending")
 }

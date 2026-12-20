@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -112,15 +113,16 @@ func DecodeParent(id ports.TaskID, owner ports.PrincipalID, spec string, digest 
 	if p.Status == "" || p.Nodes == nil || p.Nodes[Final] == nil {
 		return p, Error(ports.ErrStateCorrupt)
 	}
-	frozen := Get[Object](Get[Object](Object{"spec": p.SpecDoc}, "spec"), "parent")
-	outer := Get[Object](Object{"spec": p.SpecDoc}, "spec")
-	p.Task.Repository = ports.Repository{Alias: Get[ports.RepoAlias](outer, "repo_alias"), Root: Get[string](outer, "repo_root"), Key: Get[ports.RepoKey](outer, "repo_key")}
-	if p.Task.Repository.Root == "" {
-		p.Task.Repository.Root = Get[string](frozen, "repo")
-		p.Task.Repository.Key = Get[ports.RepoKey](frozen, "repo_key")
-	}
 	p.Definition = ports.ParentDefinition{Document: p.SpecDoc, Digest: p.SpecDigest}
 	var specWire struct {
+		Alias    ports.RepoAlias `json:"repo_alias"`
+		Root     string          `json:"repo_root"`
+		Key      ports.RepoKey   `json:"repo_key"`
+		Base     ports.GitOID    `json:"base_commit"`
+		Bindings map[ports.NodeID]struct {
+			Root string        `json:"root"`
+			Key  ports.RepoKey `json:"key"`
+		} `json:"bindings"`
 		Parent json.RawMessage `json:"parent"`
 		Nodes  []struct {
 			ID           string                         `json:"id"`
@@ -138,16 +140,26 @@ func DecodeParent(id ports.TaskID, owner ports.PrincipalID, spec string, digest 
 	if err := json.Unmarshal(p.SpecDoc, &specWire); err != nil {
 		return p, Error(ports.ErrStateCorrupt)
 	}
+	p.Task.Repository = ports.Repository{Alias: specWire.Alias, Root: specWire.Root, Key: specWire.Key}
+	if p.Task.Repository.Root == "" {
+		var embedded struct {
+			Root string        `json:"repo"`
+			Key  ports.RepoKey `json:"repo_key"`
+		}
+		if err := json.Unmarshal(specWire.Parent, &embedded); err != nil {
+			return p, Error(ports.ErrStateCorrupt)
+		}
+		p.Task.Repository.Root, p.Task.Repository.Key = embedded.Root, embedded.Key
+	}
 	var e error
-	p.Definition.Spec, e = Frozen(nil, p.Task.Repository, Get[ports.GitOID](outer, "base_commit"), "", specWire.Parent)
+	p.Definition.Spec, e = Frozen(nil, p.Task.Repository, specWire.Base, "", specWire.Parent)
 	if e != nil {
 		return p, e
 	}
-	bindings := Get[map[ports.NodeID]Object](outer, "bindings")
-	if len(bindings) > 0 {
-		p.Definition.NodeRepositories = make(map[ports.NodeID]ports.Repository, len(bindings))
-		for id, b := range bindings {
-			p.Definition.NodeRepositories[id] = ports.Repository{Alias: p.Task.Repository.Alias, Root: Get[string](b, "root"), Key: Get[ports.RepoKey](b, "key")}
+	if len(specWire.Bindings) > 0 {
+		p.Definition.NodeRepositories = make(map[ports.NodeID]ports.Repository, len(specWire.Bindings))
+		for id, b := range specWire.Bindings {
+			p.Definition.NodeRepositories[id] = ports.Repository{Alias: specWire.Alias, Root: b.Root, Key: b.Key}
 		}
 	}
 	p.Definition.MaxParallel = specWire.Max
@@ -332,35 +344,51 @@ func ParentForCreate(codec ports.ContractCodec, a ports.ParentAdmission, id port
 	return p, e
 }
 
+// Verify verifies a parent specification before storing it.
 func (p *Parent) Verify(codec ports.ContractCodec) error {
+	if err := p.Prepare(codec); err != nil {
+		return err
+	}
+	// Historical definitions may omit fields required for new plans.
+	if bytes.Contains(p.SpecDoc, []byte(`"covers_parent"`)) || bytes.Contains(p.SpecDoc, []byte(`"final_only"`)) ||
+		bytes.Contains(p.SpecDoc, []byte(`"deliverables"`)) || bytes.Contains(p.SpecDoc, []byte(`"consumes"`)) || bytes.Contains(p.SpecDoc, []byte(`"frozen_check_files"`)) {
+		_, err := contract.ReadFrozenParent(p.SpecDoc, p.SpecDigest, p.Task.Repository)
+		return err
+	}
+	return nil
+}
+
+// Prepare checks the stored digest and populates derived reader fields.
+func (p *Parent) Prepare(codec ports.ContractCodec) error {
 	if codec == nil {
 		return Error(ports.ErrInvalidJSON)
 	}
-	c, e := codec.CanonicalJSON(p.SpecDoc)
-	if e != nil {
-		return e
-	}
-	if Digest(c) != p.SpecDigest {
-		return Error(ports.ErrStateCorrupt)
-	}
-	// Validate optional plan declarations on durable reads.
-	if bytes.Contains(c, []byte(`"covers_parent":`)) || bytes.Contains(c, []byte(`"final_only":`)) ||
-		bytes.Contains(c, []byte(`"deliverables":`)) || bytes.Contains(c, []byte(`"consumes":`)) {
-		if _, err := contract.ReadFrozenParent(p.SpecDoc, p.SpecDigest, p.Task.Repository); err != nil {
+	canonicalBytes := Digest(p.SpecDoc) == p.SpecDigest
+	if !canonicalBytes {
+		canonical, err := codec.CanonicalJSON(p.SpecDoc)
+		if err != nil {
 			return err
+		}
+		if Digest(canonical) != p.SpecDigest {
+			return Error(ports.ErrStateCorrupt)
 		}
 	}
 	prepare := func(f *ports.FrozenSpec) error {
-		b, e := codec.CanonicalJSON(f.Document)
-		if e != nil {
-			return e
+		document := f.Document
+		var err error
+		if !canonicalBytes {
+			document, err = codec.CanonicalJSON(document)
+			if err != nil {
+				return err
+			}
 		}
-		f.Digest = Digest(b)
+		f.Digest = Digest(document)
 		if f.Reviewer != nil {
-			f.Reviewer, e = Reviewer(codec, f.Reviewer.Document)
+			err = bindReviewer(codec, f.Reviewer)
 		}
-		return e
+		return err
 	}
+	var e error
 	if e = prepare(&p.Definition.Spec); e != nil {
 		return e
 	}
@@ -385,6 +413,49 @@ func (p *Parent) Verify(codec ports.ContractCodec) error {
 		}
 	}
 	return digestManifest(&p.Final)
+}
+
+// DecodeTransition validates the backend-independent checkpoint and returns
+// the newly introduced graph members for the owning transaction to register.
+func (p Parent) DecodeTransition(change ports.ParentTransition) (Parent, []ports.ChildSnapshot, error) {
+	state, err := DecodeParent(p.Task.ID, p.Task.Owner, string(p.SpecDoc), p.SpecDigest, string(change.After.Document), p.Stop, p.Epoch, Now())
+	if err != nil {
+		return state, nil, err
+	}
+	if state.Mirror != p.Mirror || state.Backend != p.Backend || state.Cluster != p.Cluster || !SameParentOrigin(p, state) {
+		return state, nil, Error(ports.ErrBindingChanged)
+	}
+	additions, err := GraphAdditions(p, state)
+	if err != nil {
+		return state, nil, err
+	}
+	if (len(p.Graph) != len(state.Graph)) != change.GraphChange {
+		return state, nil, Error(ports.ErrBindingChanged)
+	}
+	return state, additions, nil
+}
+
+type ParentNoticeUpdate func(*Parent, bool, time.Time) (bool, error)
+
+func (p *Parent) UpdateNotice(allowed bool, now time.Time, update ParentNoticeUpdate, save func() error) error {
+	dirty, err := update(p, allowed, now.UTC())
+	if err != nil || !dirty {
+		return err
+	}
+	return save()
+}
+
+func WriteParentTrace(entries []ports.LifecycleEntry, save func(ports.LifecycleEntry, string) error) error {
+	for _, entry := range entries {
+		facts, err := JSON(entry.Facts)
+		if err != nil {
+			return err
+		}
+		if err := save(entry, facts); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (p Parent) SameState(codec ports.ContractCodec, previous json.RawMessage) (bool, error) {
@@ -458,25 +529,13 @@ func (p *Parent) Append(codec ports.ContractCodec, b ports.TaskBinding, i ports.
 		if a := n["artifact"]; len(a) > 0 && string(a) != "null" {
 			return Error(ports.ErrInputRebuildRequired)
 		}
-		if b.ChildName == Final {
-			var spec struct {
-				Parent struct {
-					Reviewer json.RawMessage
-					Contract struct{ Acceptance []struct{ Kind string } } `json:"worker_contract"`
+		if b.ChildName == Final && p.Definition.Spec.Reviewer == nil {
+			for _, c := range p.Definition.Spec.Contract.Acceptance {
+				if c.Kind == ports.ManualCriterion {
+					return nil
 				}
 			}
-			if json.Unmarshal(p.SpecDoc, &spec) != nil {
-				return Error(ports.ErrStateCorrupt)
-			}
-			reviewer := spec.Parent.Reviewer
-			if len(reviewer) == 0 || string(reviewer) == "null" {
-				for _, c := range spec.Parent.Contract.Acceptance {
-					if c.Kind == "manual" {
-						return nil
-					}
-				}
-				return Error(ports.ErrTaskControlUnsupported)
-			}
+			return Error(ports.ErrTaskControlUnsupported)
 		}
 		return nil
 	})

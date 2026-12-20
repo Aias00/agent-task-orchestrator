@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation/execution"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
@@ -114,7 +115,7 @@ func TestPhaseProjectionPriority(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := phaseFixture()
 			tc.set(&f)
-			card := ProjectExecutionPhase("task-root", f)
+			card := execution.ProjectExecutionPhase("task-root", f)
 			if card.DisplayPhase != tc.want || card.Responsible != tc.who || card.RawStatus != f.RawStatus || card.RawReason != f.RawReason || card.Activity != f.Activity {
 				t.Fatalf("card = %+v, want phase %s and responsible %s", card, tc.want, tc.who)
 			}
@@ -123,7 +124,7 @@ func TestPhaseProjectionPriority(t *testing.T) {
 	for _, state := range []ports.TaskState{"queued", "pending", "reserved", "retry_pending", "preparing", "launching", "resuming"} {
 		f := phaseFixture()
 		f.RawStatus, f.Run, f.DependenciesReady = state, nil, true
-		if got := ProjectExecutionPhase("", f).DisplayPhase; got != ports.PhaseQueued {
+		if got := execution.ProjectExecutionPhase("", f).DisplayPhase; got != ports.PhaseQueued {
 			t.Errorf("%s: got phase %s, want queued", state, got)
 		}
 	}
@@ -153,7 +154,9 @@ func TestPhaseProjectionEvidenceBinding(t *testing.T) {
 		{"review matches current product", func(f *ports.ExecutionPhaseFacts) {
 			f.Technical.ReviewerConfigured, f.Technical.ReviewPassed = true, &f.ExecutionProductBinding
 		}, ports.PhaseAwaitingParentReceipt},
-		{"empty frozen technical contract", func(f *ports.ExecutionPhaseFacts) { f.Technical = ExecutionTechnicalContract(ports.FrozenSpec{}) }, ports.PhaseAwaitingParentReceipt},
+		{"empty frozen technical contract", func(f *ports.ExecutionPhaseFacts) {
+			f.Technical = execution.ExecutionTechnicalContract(ports.FrozenSpec{})
+		}, ports.PhaseAwaitingParentReceipt},
 		{"pass receipt from previous generation", func(f *ports.ExecutionPhaseFacts) {
 			f.RawStatus, f.Technical = "passed", nil
 			old := f.ExecutionProductBinding
@@ -177,7 +180,7 @@ func TestPhaseProjectionEvidenceBinding(t *testing.T) {
 			f := phaseFixture()
 			f.Run, f.Technical = nil, phasePassedChecks(f)
 			tc.set(&f)
-			card := ProjectExecutionPhase("task-root", f)
+			card := execution.ProjectExecutionPhase("task-root", f)
 			if card.DisplayPhase != tc.want {
 				t.Fatalf("phase = %s, want %s", card.DisplayPhase, tc.want)
 			}
@@ -197,34 +200,34 @@ func TestPhaseProjectionQuestions(t *testing.T) {
 	reconcile := q
 	reconcile.Item.Type = ports.ActionReconciliation
 	f.Questions = []ports.ExecutionQuestion{acceptance, reconcile}
-	card := ProjectExecutionPhase("task-root", f)
+	card := execution.ProjectExecutionPhase("task-root", f)
 	if card.DisplayPhase != ports.PhaseUnknown || card.AssignedToMe || len(card.AllowedActions) != 1 {
 		t.Fatalf("non-question action was treated as a question: %+v", card)
 	}
 
 	q.Item.Occurrence = nil
 	f.Questions = append(f.Questions, q)
-	card = ProjectExecutionPhase("task-root", f)
+	card = execution.ProjectExecutionPhase("task-root", f)
 	if card.DisplayPhase != ports.PhaseNeedsInput || card.AssignedToMe || len(card.AllowedActions) != 1 ||
 		len(card.MissingSources) != 1 || card.MissingSources[0].Code != "question_occurrence_unavailable" {
 		t.Fatalf("answerability was inferred for a legacy question: %+v", card)
 	}
 
 	f.Questions[2] = phaseQuestion(f)
-	card = ProjectExecutionPhase("task-root", f)
-	if card.DisplayPhase != ports.PhaseNeedsInput || !MatchesExecutionBoardCard(ports.ExecutionBoardQuery{AssignedToMe: true}, card) ||
+	card = execution.ProjectExecutionPhase("task-root", f)
+	if card.DisplayPhase != ports.PhaseNeedsInput || !execution.MatchesExecutionBoardCard(ports.ExecutionBoardQuery{AssignedToMe: true}, card) ||
 		len(card.Questions) != 1 || card.Questions[0].OccurrenceID != f.Questions[2].Item.Occurrence.ID || len(card.AllowedActions) != 2 {
 		t.Fatalf("current authorized question is missing: %+v", card)
 	}
 	f.Questions[2].Item.Freshness = "last_known"
-	card = ProjectExecutionPhase("task-root", f)
-	if card.DisplayPhase != ports.PhaseUnknown || MatchesExecutionBoardCard(ports.ExecutionBoardQuery{AssignedToMe: true}, card) ||
+	card = execution.ProjectExecutionPhase("task-root", f)
+	if card.DisplayPhase != ports.PhaseUnknown || execution.MatchesExecutionBoardCard(ports.ExecutionBoardQuery{AssignedToMe: true}, card) ||
 		card.MissingSources[0].Code != "question_stale" {
 		t.Fatalf("stale question still appeared current: %+v", card)
 	}
 	f.Questions[2] = phaseQuestion(f)
 	f.Questions[2].Item.Occurrence.Generation = nil
-	card = ProjectExecutionPhase("task-root", f)
+	card = execution.ProjectExecutionPhase("task-root", f)
 	if card.DisplayPhase != ports.PhaseNeedsInput || card.AssignedToMe || card.MissingSources[0].Code != "question_occurrence_unavailable" {
 		t.Fatalf("stale occurrence was treated as answerable: %+v", card)
 	}
@@ -238,24 +241,24 @@ func TestPhaseProjectionAuthorityAndBoard(t *testing.T) {
 		Artifact: &ports.DependencyProduct{TaskID: f.TaskID, RunID: *f.RunID, Generation: *f.Generation, ProductID: f.ProductID},
 		Manifest: &ports.IntegrationManifest{Digest: f.InputSHA}}
 	member.Approval = &ports.AcceptanceBinding{RunID: *f.RunID, Generation: *f.Generation, ProductID: f.ProductID, InputSHA256: "old-input"}
-	manual := ProjectExecutionPhase(parent.Task.ID, MemberExecutionPhaseFacts(parent, member, false))
+	manual := execution.ProjectExecutionPhase(parent.Task.ID, execution.MemberExecutionPhaseFacts(parent, member, false))
 	if manual.DisplayPhase != ports.PhaseAwaitingAcceptance {
 		t.Fatalf("stale approval hid pending manual acceptance: %+v", manual)
 	}
 	member.Approval.InputSHA256 = f.InputSHA
-	approved := ProjectExecutionPhase(parent.Task.ID, MemberExecutionPhaseFacts(parent, member, false))
+	approved := execution.ProjectExecutionPhase(parent.Task.ID, execution.MemberExecutionPhaseFacts(parent, member, false))
 	if approved.DisplayPhase == ports.PhaseAwaitingAcceptance {
 		t.Fatalf("current approval was ignored: %+v", approved)
 	}
 	member.State = "passed"
-	passed := MemberExecutionPhaseFacts(parent, member, false)
+	passed := execution.MemberExecutionPhaseFacts(parent, member, false)
 	member.Artifact.Generation--
-	stale := MemberExecutionPhaseFacts(parent, member, false)
+	stale := execution.MemberExecutionPhaseFacts(parent, member, false)
 	stale.ChildKey, stale.TaskID = "publish", "task-publish"
 	final := passed
 	final.Kind, final.ChildKey, final.TaskID = ports.FinalTask, "__final__", "task-final"
 	defs := ports.ParentDefinition{Children: []ports.ChildDefinition{{Name: "build"}, {Name: "publish"}, {Name: "hidden"}}}
-	done, total := ExecutionChildProgress(defs, []ports.ExecutionPhaseFacts{passed, stale, passed, final, ParentExecutionPhaseFacts(parent)})
+	done, total := execution.ExecutionChildProgress(defs, []ports.ExecutionPhaseFacts{passed, stale, passed, final, execution.ParentExecutionPhaseFacts(parent)})
 	if done != 1 || total != 2 {
 		t.Fatalf("child progress = %d/%d, want 1/2", done, total)
 	}
@@ -267,10 +270,10 @@ func TestPhaseProjectionAuthorityAndBoard(t *testing.T) {
 	passed.MissingSources = []ports.ActionItemGap{gap}
 	rootCursor, memberCursor := "next-root", "next-member"
 	snapshot := ports.ExecutionBoardSnapshot{Sequence: 9, NextCursor: &rootCursor, Groups: []ports.ExecutionBoardGroupSnapshot{{
-		Root: ParentExecutionPhaseFacts(parent), NextMemberCursor: &memberCursor, Members: []ports.ExecutionPhaseFacts{passed},
+		Root: execution.ParentExecutionPhaseFacts(parent), NextMemberCursor: &memberCursor, Members: []ports.ExecutionPhaseFacts{passed},
 		FinalAcceptance: &final, Summary: ports.ExecutionGroupSummary{Passed: done, ChildCount: total, MaxParallel: 3, TotalCount: 2, MatchedCount: 1},
 	}}}
-	page := ProjectExecutionBoard(snapshot)
+	page := execution.ProjectExecutionBoard(snapshot)
 	group := page.Groups[0]
 	if page.Sequence != 9 || *page.NextCursor != rootCursor || *group.NextMemberCursor != memberCursor ||
 		group.Root.DisplayPhase != ports.PhaseNotifying || group.Root.RawStatus != "notifying" || group.Root.PhaseSince != nil ||
@@ -286,14 +289,14 @@ func TestPhaseProjectionAuthorityAndBoard(t *testing.T) {
 		t.Fatalf("unknown times and observations must be explicit nulls: %s (%v)", data, err)
 	}
 	parent.Status = "reconciling"
-	if got := ProjectExecutionPhase("", ParentExecutionPhaseFacts(parent)).DisplayPhase; got != ports.PhaseReconciling {
+	if got := execution.ProjectExecutionPhase("", execution.ParentExecutionPhaseFacts(parent)).DisplayPhase; got != ports.PhaseReconciling {
 		t.Errorf("parent reconciling phase: %s", got)
 	}
-	if got := ProjectExecutionPhase(parent.Task.ID, passed).DisplayPhase; got != ports.PhasePassed {
+	if got := execution.ProjectExecutionPhase(parent.Task.ID, passed).DisplayPhase; got != ports.PhasePassed {
 		t.Errorf("parent reconciliation obscured the member phase: %s", got)
 	}
 	parent.Status = "completed"
-	if got := ProjectExecutionPhase("", ParentExecutionPhaseFacts(parent)).DisplayPhase; got != ports.PhasePassed {
+	if got := execution.ProjectExecutionPhase("", execution.ParentExecutionPhaseFacts(parent)).DisplayPhase; got != ports.PhasePassed {
 		t.Errorf("authoritative parent completion phase: %s", got)
 	}
 }
@@ -306,7 +309,7 @@ func TestPhaseProjectionStandaloneAndConflictRepair(t *testing.T) {
 		Spec:    ports.FrozenSpec{Base: "base", Contract: ports.WorkerContract{Acceptance: []ports.Criterion{{Kind: ports.ManualCriterion}}}},
 		Product: &ports.Product{ID: "product-current", Run: ports.RunBinding{Task: taskBinding, RunID: run}, Base: "base"}}
 	standalone := func() ports.DisplayPhase {
-		return ProjectExecutionPhase("", StandaloneExecutionPhaseFacts(taskRecord, &run)).DisplayPhase
+		return execution.ProjectExecutionPhase("", execution.StandaloneExecutionPhaseFacts(taskRecord, &run)).DisplayPhase
 	}
 	if got := standalone(); got != ports.PhaseAwaitingAcceptance {
 		t.Errorf("blocked manual task = %s, want awaiting_acceptance", got)
@@ -342,7 +345,7 @@ func TestPhaseProjectionStandaloneAndConflictRepair(t *testing.T) {
 			t.Fatal(err)
 		}
 		member.Document = doc
-		return ProjectExecutionPhase(parent.Task.ID, MemberExecutionPhaseFacts(parent, member, authorized))
+		return execution.ProjectExecutionPhase(parent.Task.ID, execution.MemberExecutionPhaseFacts(parent, member, authorized))
 	}
 	if card := projectRepair(true); card.DisplayPhase != ports.PhaseQueued {
 		t.Errorf("current ready conflict repair: %+v", card)
@@ -360,23 +363,23 @@ func TestPhaseProjectionRunAndReconciliation(t *testing.T) {
 	f := phaseFixture()
 	run := ports.RunRecord{Binding: ports.RunBinding{Task: ports.TaskBinding{ID: f.TaskID, Generation: f.Generation}, RunID: *f.RunID},
 		State: ports.RunRunning, Kind: ports.RunRecheck, Stage: json.RawMessage(`{"stage_id":"verify"}`)}
-	f.Run = ObserveExecutionRun(run, true)
-	if card := ProjectExecutionPhase("task-root", f); card.DisplayPhase != ports.PhaseVerifying {
+	f.Run = execution.ObserveExecutionRun(run, true)
+	if card := execution.ProjectExecutionPhase("task-root", f); card.DisplayPhase != ports.PhaseVerifying {
 		t.Fatalf("current check-only run: %+v", card)
 	}
 	run.Stage = json.RawMessage(`{"stage_id":"host_finalization"}`)
-	f.Run = ObserveExecutionRun(run, true)
-	if card := ProjectExecutionPhase("task-root", f); card.DisplayPhase != ports.PhaseVerifying || card.Responsible != ports.ResponsibleExecutionHost {
+	f.Run = execution.ObserveExecutionRun(run, true)
+	if card := execution.ProjectExecutionPhase("task-root", f); card.DisplayPhase != ports.PhaseVerifying || card.Responsible != ports.ResponsibleExecutionHost {
 		t.Fatalf("host finalization phase: %+v", card)
 	}
-	f.Run = ObserveExecutionRun(run, false)
-	if card := ProjectExecutionPhase("task-root", f); card.DisplayPhase != ports.PhaseUnknown {
+	f.Run = execution.ObserveExecutionRun(run, false)
+	if card := execution.ProjectExecutionPhase("task-root", f); card.DisplayPhase != ports.PhaseUnknown {
 		t.Fatalf("stale run observation: %+v", card)
 	}
 	f.RawStatus, f.RawReason = "invalidated", "BINDING_CHANGED"
 	f.Reconciliation = &ports.ExecutionReconciliation{Reason: "UPSTREAM_PRODUCT_CHANGED", Product: &f.ExecutionProductBinding,
 		Affected: []ports.ExecutionDependency{{UpstreamTaskID: "task-upstream", Expected: "build-output"}}}
-	card := ProjectExecutionPhase("task-root", f)
+	card := execution.ProjectExecutionPhase("task-root", f)
 	if card.DisplayPhase != ports.PhaseReconciling || card.Responsible != ports.ResponsibleParentScheduler || card.RawReason != f.RawReason ||
 		card.Reason != f.Reconciliation.Reason || len(card.Reconciliation.Affected) != 1 || card.Reconciliation.Product.ProductID != f.ProductID {
 		t.Fatalf("reconciliation lost authority details: %+v", card)
@@ -403,7 +406,7 @@ func TestPhaseProjectionSettledHostFinalization(t *testing.T) {
 			if tc.edit != nil {
 				tc.edit(&f)
 			}
-			if card := ProjectExecutionPhase("", f); card.DisplayPhase != tc.want ||
+			if card := execution.ProjectExecutionPhase("", f); card.DisplayPhase != tc.want ||
 				tc.want == ports.PhaseVerifying && card.Responsible != ports.ResponsibleExecutionHost {
 				t.Fatalf("settled host finalization: %+v", card)
 			}
@@ -449,12 +452,12 @@ func TestMemberPhaseDuringAndAfterParentStopDrain(t *testing.T) {
 				}
 				member.Document = doc
 			}
-			f := MemberExecutionPhaseFacts(parent, member, false)
+			f := execution.MemberExecutionPhaseFacts(parent, member, false)
 			if tc.active {
 				f.Run = &ports.ExecutionRunObservation{ExecutionBinding: f.ExecutionBinding, Current: true, Active: true}
 				f.HostCheck = &ports.HostCheckGuidance{Phase: "host_check_running", Owner: ports.ProcessCheck}
 			}
-			if card := ProjectExecutionPhase("", f); card.DisplayPhase != tc.want {
+			if card := execution.ProjectExecutionPhase("", f); card.DisplayPhase != tc.want {
 				t.Fatalf("phase = %s, want %s: %+v", card.DisplayPhase, tc.want, f)
 			}
 		})

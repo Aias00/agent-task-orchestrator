@@ -134,70 +134,6 @@ type ContextAssembly struct {
 	Items   []ContextItem
 }
 
-type RunComparePair struct {
-	LeftRunID  RunID `json:"left_run_id"`
-	RightRunID RunID `json:"right_run_id"`
-}
-
-// RunMeasurement records the value, provenance, and coverage for comparison.
-type RunMeasurement[T int64 | float64] struct {
-	Value   *T     `json:"value"`
-	Scope   string `json:"scope,omitempty"`
-	Basis   string `json:"basis,omitempty"`
-	Partial bool   `json:"partial,omitempty"`
-}
-
-type RunCompareCheck struct {
-	RecordedAt       *float64
-	CriterionID      string
-	State            string
-	Receipt          ProofRef
-	CheckFilesSHA256 SHA256
-}
-
-type RunCompareCriterion struct {
-	CriterionID string
-	State       string
-	Receipt     *ProofRef
-}
-
-type RunCompareSide struct {
-	ProductSource   string
-	ProductEventID  *EventID
-	ProductAt       *float64
-	RetentionOnly   bool // Cleanup's retained HEAD is not a published task commit.
-	RunID           RunID
-	Kind            RunKind
-	State           string
-	InputRevision   *Revision
-	InputSHA256     *SHA256
-	ProductID       *ProductID
-	Commit          *GitOID
-	ChecksPassed    *bool
-	ChecksFailure   *ErrorCode
-	ChecksEventID   *EventID
-	Checks          []RunCompareCheck
-	Criteria        []RunCompareCriterion
-	CriteriaKnown   bool // True when the complete frozen criterion set is known.
-	DurationSeconds RunMeasurement[float64]
-	InputTokens     RunMeasurement[int64]
-	OutputTokens    RunMeasurement[int64]
-	TotalTokens     RunMeasurement[int64]
-	CostUSD         RunMeasurement[float64]
-}
-
-type RunCompareView struct {
-	TaskID TaskID
-	Left   RunCompareSide
-	Right  RunCompareSide
-}
-
-type RunCompareReader interface {
-	SelectDefaultRunComparePair(context.Context, TaskID) (RunComparePair, error)
-	// A zero pair selects the default. Otherwise both run IDs are required.
-	RunCompare(context.Context, TaskID, RunComparePair) (RunCompareView, error)
-}
-
 type Handoff struct {
 	Version  int
 	Producer string
@@ -534,7 +470,6 @@ type Worktrees interface {
 	Create(context.Context, TaskBinding, FrozenSpec) (Worktree, error)
 	Verify(context.Context, Worktree) (Worktree, error)
 	Remove(context.Context, Worktree) error
-	ResetForRebuild(context.Context, Worktree, GitOID) (Worktree, error)
 }
 
 type Products interface {

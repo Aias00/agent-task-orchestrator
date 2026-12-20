@@ -140,7 +140,7 @@ func testReferenceCluster(t *testing.T) {
 	tokens := map[ports.NodeID]string{b.Node: fixtureNodeToken, other.Node: fixtureNodeToken + "-west"}
 	addresses := map[ports.NodeID]string{b.Node: "https://east.invalid", other.Node: "https://west.invalid"}
 	repos := map[ports.NodeBinding][]ports.Repository{b: {edge.repo}, other: {peer.repo}}
-	fixture := newActionItemsAuthority(t, true, b.Cluster, addresses, tokens, repos)
+	fixture := newActionItemsAuthority(t, b.Cluster, addresses, tokens, repos)
 	ctx := fixture.ctx
 	authority := fixture.authority.(*postgres.Store)
 	nodes := map[ports.NodeID]http.Handler{}
@@ -176,7 +176,7 @@ func testReferenceCluster(t *testing.T) {
 	service, scheduler, err := cluster.NewController(authority, authority, authority, rpc, grants, "reference-controller", time.Minute, 5*time.Second)
 	must(t, err)
 	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Authorizer: service.Auth, Projector: presentation.New()}}
-	handler := (&rest.Service{Gateway: gw, MCPPath: "/mcp", Ops: catalog.NetworkOperations(ports.ClusterAuthority),
+	handler := (&rest.Service{Gateway: gw, MCPPath: "/mcp", Ops: catalog.ServerOperations(ports.ClusterAuthority, false),
 		Config: auth.Config{Principals: principals, AllowedHosts: map[string]bool{"fixture.invalid": true}, MaxBodyBytes: 1 << 20}}).NewHandler()
 	client := func(name ports.PrincipalID) decisionClient { return decisionClient{t, handler, principals[name].Token} }
 	codex, dsh, reader, outside := client("codex"), client("dsh"), client("reader"), client("outside")

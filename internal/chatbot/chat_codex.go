@@ -2,12 +2,13 @@ package chatbot
 
 import (
 	"errors"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
+	"github.com/Aias00/agent-task-orchestrator/internal/webhook"
 	"github.com/pelletier/go-toml/v2"
 	"golang.org/x/sys/unix"
 )
@@ -25,18 +26,17 @@ func (s *chatSettings) authorizeCodex(req *http.Request) error {
 		return bad
 	}
 	path := filepath.Join(home, ".codex", "config.toml")
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	f, err := platform.OpenNoFollow(path)
 	if err != nil {
 		return bad
 	}
-	f := os.NewFile(uintptr(fd), path)
 	defer f.Close()
 	var st unix.Stat_t
-	if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&0077 != 0 || int(st.Uid) != os.Geteuid() {
+	if unix.Fstat(int(f.Fd()), &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&0077 != 0 || int(st.Uid) != os.Geteuid() {
 		return bad
 	}
 	const limit = 1 << 20
-	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	raw, err := platform.ReadRegular(f, limit)
 	if err != nil || len(raw) > limit {
 		return bad
 	}
@@ -54,11 +54,11 @@ func (s *chatSettings) authorizeCodex(req *http.Request) error {
 	}
 	p := cfg.Providers[cfg.Provider]
 	if p.Wire != "responses" || strings.TrimSuffix(p.Base, "/")+"/responses" != s.endpoint ||
-		!visible(p.Token, 8192) || strings.ContainsRune(p.Token, ' ') {
+		!webhook.Visible(p.Token, 8192) || strings.ContainsRune(p.Token, ' ') {
 		return bad
 	}
 	for name, value := range p.Headers {
-		if !strings.EqualFold(name, "x-openai-actor-authorization") || !visible(value, 8192) {
+		if !strings.EqualFold(name, "x-openai-actor-authorization") || !webhook.Visible(value, 8192) {
 			return bad
 		}
 		req.Header.Set(name, value)

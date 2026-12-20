@@ -27,7 +27,13 @@ if (all.size !== 133 || all.size !== document.operations.length)
 const selected = [...new Set(opts.only ?? all.keys())];
 const groups = new Map(),
   suites = new Set();
-for (const [name, { validation: v }] of all) {
+for (const [name, row] of all) {
+  const { validation: v } = row;
+  if (row.implementation === 'retired' || v.status === 'retired') {
+    if (Object.keys(v.cases ?? {}).length || Object.keys(v.results ?? {}).length || Object.keys(v.differences ?? {}).length)
+      throw Error('Retired operation has active validation cases: ' + name);
+    continue;
+  }
   const cases = Object.keys(v.cases);
   if (!cases.length && !v.pending) throw Error('No assertions or pending evidence for ' + name);
   for (const key of [...Object.keys(v.results ?? {}), ...Object.keys(v.differences ?? {})]) {
@@ -180,6 +186,10 @@ try {
     const report = {};
     for (const name of selected) {
       const v = all.get(name).validation;
+      if (all.get(name).implementation === 'retired' || v.status === 'retired') {
+        report[name] = { status: 'retired', command: v.command, results: {}, pending: v.pending };
+        continue;
+      }
       const measured = Object.fromEntries(Object.keys(v.cases).map((k) => [k, results.get(k)]));
       const states = Object.values(measured).map((r) => r.status);
       let status = 'checked';

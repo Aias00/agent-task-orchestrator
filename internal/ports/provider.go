@@ -369,9 +369,37 @@ type ACPJournal interface {
 	// Commit the launch/dispatch record first; guard the bounded ACK write
 	// against STOP and stale ownership. Ambiguous writes remain unresolved.
 	WithACPAck(context.Context, ACPDispatch, string, func(context.Context) error) error
-	// Records evidence only; never substitutes for the fenced ACK write.
-	RecordACPAck(context.Context, ACPDispatch, string, bool) error
 	RecordACPReceipt(context.Context, ACPReceipt) error
 	RecordACPCleanup(context.Context, RequestID, ProcessDisposition, bool) error
 	UnsettledACP(context.Context, TaskID) (*ACPReceipt, error)
+}
+
+const ErrProviderQuota ErrorCode = "PROVIDER_QUOTA_EXHAUSTED"
+const ErrProviderBindingChanged ErrorCode = "PROVIDER_BINDING_CHANGED"
+
+// ProviderQuota is produced by the adapter from structured provider data. The
+// binding is private and pins the witnessed account, provider and model.
+type ProviderQuota struct {
+	ResetAt time.Time
+	Binding SHA256
+}
+
+type QuotaStatus struct {
+	Provider       ProviderKind `json:"provider"`
+	Run            RunID        `json:"run_id"`
+	Evidence       EventID      `json:"event_id"`
+	SourceInstance InstanceID   `json:"source_instance"`
+	Code           ErrorCode    `json:"code"`
+	Execution      string       `json:"execution"`
+	SideEffects    string       `json:"side_effects"`
+	EarliestResume *time.Time   `json:"earliest_resume_at,omitempty"`
+	Authorization  string       `json:"authorization"`
+	Recovery       string       `json:"recovery"`
+	ResumedRun     *RunID       `json:"resumed_run_id,omitempty"`
+}
+
+type QuotaResumeFence struct {
+	Run      RunID
+	Evidence EventID
+	Now      time.Time
 }

@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
@@ -67,8 +68,8 @@ func Run(ctx context.Context, opts Options, argv []string) int {
 		_, _ = fmt.Fprintf(opts.Out, "ato %s\n", host.Version)
 		return 0
 	}
-	if argv[0] == "brief" || argv[0] == "evidence" || argv[0] == "status" && isStatusSince(argv[1:]) {
-		return runTaskRead(ctx, opts, argv[0], argv[1:])
+	if code, handled := RunReadOnly(ctx, opts, argv); handled {
+		return code
 	}
 	if argv[0] == "goal" {
 		return runTaskGoal(ctx, opts, argv[1:])
@@ -96,10 +97,6 @@ func Run(ctx context.Context, opts Options, argv []string) int {
 		return runNode(ctx, opts, argv[1:])
 	case "watch":
 		return watch(ctx, opts, argv[1:])
-	case "trace":
-		return traceFlags(ctx, opts, argv[1:])
-	case "wait":
-		return waitFlags(ctx, opts, argv[1:])
 	case "run":
 		return localSpec(ctx, opts, argv[1:], true)
 	case "list", "status", "task-surface", "artifact", "artifact-read", "stop", "resume", "inbox", "answer", "accept", "decision-receipt", "resolve", "recover", "input-add", "input-list", "receipts", "receipt-ack":
@@ -139,7 +136,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	var timeout *int64
 	var generation int64
 	var foreground, checkHistory, details, overview, force bool
-	var aggregate, inboxCursorSet, receiptSet bool
+	var aggregate bool
 	var historyView ports.TaskHistoryView
 	var statusConfig string
 	var cursor, limit int64
@@ -177,10 +174,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 		})
 	}
 	fs.StringVar(&consumer, "consumer", "", "")
-	fs.Func("receipt-id", "receipt ID for detail or acknowledgment", func(s string) error {
-		receipt, receiptSet = s, true
-		return nil
-	})
+	fs.StringVar(&receipt, "receipt-id", "", "receipt ID for detail or acknowledgment")
 	fs.StringVar(&parentID, "parent-task-id", "", "")
 	if argv[0] == "resume" {
 		fs.BoolVar(&force, "force", false, "reopen the worker while a handoff awaits refreshed checks")
@@ -222,10 +216,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 		}
 	} else if argv[0] == "inbox" {
 		fs.BoolVar(&aggregate, "aggregate", false, "read authorized action items across tasks")
-		fs.Func("cursor", "", func(s string) error {
-			listCursor, inboxCursorSet = s, true
-			return nil
-		})
+		fs.StringVar(&listCursor, "cursor", "", "")
 	} else {
 		fs.Int64Var(&cursor, "cursor", 0, "")
 	}
@@ -233,10 +224,12 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	if err := fs.Parse(argv[1:]); err != nil || fs.NArg() != 0 {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
+	flags := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { flags[f.Name] = true })
 	op := mapCommand(argv[0])
 	if aggregate {
 		op = ports.OpActionItems
-	} else if op == ports.OpInbox && inboxCursorSet {
+	} else if op == ports.OpInbox && flags["cursor"] {
 		var err error
 		cursor, err = strconv.ParseInt(listCursor, 0, 64)
 		if err != nil {
@@ -284,17 +277,13 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 		args["commit"] = commit
 	}
 	if evidence != "" {
-		const maxEvidence = 8192
+		const maxEvidence = contract.MaxAcceptanceNoteBytes
 		file, err := os.OpenFile(evidence, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 		if err != nil {
 			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 		}
 		defer file.Close()
-		info, err := file.Stat()
-		if err != nil || !info.Mode().IsRegular() || info.Size() > maxEvidence {
-			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
-		}
-		note, err := io.ReadAll(io.LimitReader(file, maxEvidence+1))
+		note, err := platform.ReadRegular(file, maxEvidence)
 		if err != nil || len(note) > maxEvidence {
 			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 		}
@@ -305,7 +294,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 			args[key] = value
 		}
 	}
-	detail := op == ports.OpReceipts && receiptSet
+	detail := op == ports.OpReceipts && flags["receipt-id"]
 	if detail {
 		args["receipt_id"] = receipt
 	}
@@ -330,7 +319,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	if generation >= 0 {
 		args["generation"] = generation
 	}
-	if listCursor != "" || aggregate && inboxCursorSet {
+	if listCursor != "" || aggregate && flags["cursor"] {
 		args["cursor"] = listCursor
 	}
 	if details {
@@ -345,16 +334,10 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	if cursor != 0 {
 		args["cursor"] = cursor
 	}
-	if op == ports.OpInbox || op == ports.OpActionItems || detail {
-		fs.Visit(func(f *flag.Flag) {
-			switch {
-			case f.Name == "limit":
-				args["limit"] = limit
-			case detail && f.Name == "cursor":
-				args["cursor"] = cursor
-			}
-		})
-	} else if limit != 0 {
+	if detail && flags["cursor"] {
+		args["cursor"] = cursor
+	}
+	if limit != 0 || (op == ports.OpInbox || op == ports.OpActionItems || detail) && flags["limit"] {
 		args["limit"] = limit
 	}
 	if foreground {
@@ -388,32 +371,10 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 }
 
 func mapCommand(name string) ports.Operation {
-	switch name {
-	case "artifact-read", "input-add", "input-list", "receipt-ack", "decision-receipt", "task-surface":
-		return ports.Operation(strings.ReplaceAll(name, "-", "_"))
-	case "run":
+	if name == "run" {
 		return ports.OpSubmit
-	case "list":
-		return ports.OpList
-	case "status":
-		return ports.OpStatus
-	case "stop":
-		return ports.OpStop
-	case "resume":
-		return ports.OpResume
-	case "inbox":
-		return ports.OpInbox
-	case "answer":
-		return ports.OpAnswer
-	case "accept":
-		return ports.OpAccept
-	case "resolve":
-		return ports.OpResolve
-	case "recover":
-		return ports.OpRecover
-	default:
-		return ports.Operation(name)
 	}
+	return ports.Operation(strings.ReplaceAll(name, "-", "_"))
 }
 
 func runProject(ctx context.Context, opts Options, argv []string) int {
@@ -600,6 +561,27 @@ func httpBasePathFlag(fs *flag.FlagSet) *string {
 	return &basePath
 }
 
+func bootstrapLocalService(ctx context.Context, opts *Options, cfg auth.Config) (func(), error) {
+	closeHost := func() {}
+	if opts.Host == nil {
+		services, err := host.Bootstrap(ctx)
+		if err != nil {
+			return nil, err
+		}
+		closeHost = func() { _ = services.Close() }
+		opts.Host, opts.Gateway = services, services.Gateway
+	}
+	if err := opts.Host.ConfigureLocal(cfg); err != nil {
+		closeHost()
+		return nil, err
+	}
+	if err := openProjectResourceListener(ctx, *opts); err != nil {
+		closeHost()
+		return nil, err
+	}
+	return closeHost, nil
+}
+
 func runServe(ctx context.Context, opts Options, argv []string) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
@@ -625,20 +607,11 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.FromError(err))
 	}
 	defer closeAssets()
-	if opts.Host == nil {
-		services, err := host.Bootstrap(ctx)
-		if err != nil {
-			return emit(opts, envelope.FromError(err))
-		}
-		defer services.Close()
-		opts.Host, opts.Gateway = services, services.Gateway
-	}
-	if err := opts.Host.ConfigureLocal(cfg); err != nil {
+	closeHost, err := bootstrapLocalService(ctx, &opts, cfg)
+	if err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
-	if err := openProjectResourceListener(ctx, opts); err != nil {
-		return emit(opts, envelope.FromError(err))
-	}
+	defer closeHost()
 	store := auth.NewConfigStore(cfg)
 	wireLocalCredentialReload(opts.Host, store)
 	wireProjectConfigReload(opts.Gateway.Backend.Projects, store)
@@ -681,20 +654,11 @@ func runMCP(ctx context.Context, opts Options, argv []string) int {
 	if !ok {
 		return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 	}
-	if opts.Host == nil {
-		services, err := host.Bootstrap(ctx)
-		if err != nil {
-			return emit(opts, envelope.FromError(err))
-		}
-		defer services.Close()
-		opts.Host, opts.Gateway = services, services.Gateway
-	}
-	if err := opts.Host.ConfigureLocal(cfg); err != nil {
+	closeHost, err := bootstrapLocalService(ctx, &opts, cfg)
+	if err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
-	if err := openProjectResourceListener(ctx, opts); err != nil {
-		return emit(opts, envelope.FromError(err))
-	}
+	defer closeHost()
 	defer startProjectDispatch(ctx, opts, opts.Gateway.Backend.Projects)()
 	if err := mcpbridge.RunStdio(ctx, opts.Gateway, principal, false); err != nil && err != context.Canceled {
 		return envelope.ExitCode(ports.ErrInternal)

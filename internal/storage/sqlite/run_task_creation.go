@@ -29,6 +29,9 @@ func (s *Local) createTask(ctx context.Context, creation ports.TaskCreation, man
 		!json.Valid(t.Spec.Document) || b.Repository.Root == "" || b.Repository.Key == "" {
 		return out, record.Error(ports.ErrUsage)
 	}
+	if err := record.VerifySpec(t.Spec); err != nil {
+		return out, err
+	}
 	l, e := lock(ctx, s.path+".maintenance.lock", false, true)
 	if e != nil {
 		return out, e
@@ -51,10 +54,10 @@ func (s *Local) createTask(ctx context.Context, creation ports.TaskCreation, man
 				return err
 			}
 		}
-		branch := "ato/" + string(b.ID)
+		branch := ports.TaskBranch(b.ID)
 		var path *string
 		if t.Worktree != nil {
-			branch = branchName(t.Worktree.Ref)
+			branch = ports.BranchName(t.Worktree.Ref)
 			path = &t.Worktree.Path
 		}
 		kind := t.Origin.Kind
@@ -72,24 +75,12 @@ func (s *Local) createTask(ctx context.Context, creation ports.TaskCreation, man
 			}
 			reviewer = record.Value(cfg.Document)
 		}
-		sources := t.LegacyReviewerSourcesRaw
-		if len(sources) > 0 {
-			if _, e := record.Decode[record.Object](string(sources)); e != nil {
-				return record.Error(ports.ErrInvalidJSON)
-			}
-		} else if t.LegacyReviewerSources != nil {
-			doc, e := record.JSON(t.LegacyReviewerSources)
-			if e != nil {
-				return e
-			}
-			sources = record.Document(doc)
-		}
 		now := record.Now()
 		e := affectedRow(tx, ctx, ports.ErrTaskIDCollision, `INSERT INTO tasks(id,repo_root,repo_key,base_commit,branch,worktree_path,spec_json,spec_sha256,
-			origin_kind,origin_session_id,status,reviewer_json,created_at,updated_at,spec_timeout_source,reviewer_sources_json)
-			VALUES(?,?,?,?,?,?,?,?,?,?,'queued',?,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
+			origin_kind,origin_session_id,status,reviewer_json,created_at,updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,'queued',?,?,?) ON CONFLICT(id) DO NOTHING`,
 			b.ID, b.Repository.Root, b.Repository.Key, t.Spec.Base, branch, path, string(t.Spec.Document), t.Spec.Digest, kind, t.Origin.SessionID,
-			reviewer, now, now, t.LegacySpecTimeoutSource, record.Value(sources))
+			reviewer, now, now)
 		if e != nil {
 			return e
 		}

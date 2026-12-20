@@ -67,23 +67,9 @@ func (s *Local) StatusHistory(ctx context.Context, row ports.TaskRecord) (histor
 			return err
 		}
 		for _, r := range runs {
-			timeout, source := r.timeout, timeoutSource(r.source)
-			if r.kind == ports.RunHostGit {
-				timeout, source = nil, "not_applicable"
-			} else {
-				if timeout == nil {
-					timeout = row.Spec.Contract.LegacyTimeoutSeconds
-				}
-				if timeout != nil && source == nil {
-					source = timeoutSource(row.LegacySpecTimeoutSource)
-					if source == nil {
-						source = "legacy"
-					}
-				}
-			}
 			entry := map[string]any{"run_id": r.id, "kind": r.kind, "phase": r.phase,
 				"outcome": r.outcome, "error_code": publicCode(r.code), "created_at": r.created, "settled_at": r.settled,
-				"timeout_seconds": timeout, "timeout_source": source, "worker_timed_out": r.timedOut, "input_snapshot": input[r.id]}
+				"timeout_seconds": r.timeout, "timeout_source": timeoutSource(r.source), "worker_timed_out": r.timedOut, "input_snapshot": input[r.id]}
 			if r.code != nil && *r.code == ports.ErrExecutionUnknown {
 				cause, _, err := retryFailure(ctx, tx, id, r.id)
 				if err != nil {

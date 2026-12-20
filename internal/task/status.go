@@ -59,6 +59,10 @@ type StatusExplanation struct {
 	ActionNames      []string // Baseline names corresponding to NextActions.
 }
 
+func CompletedWithFailedChecks(t ports.TaskSummary) bool {
+	return t.State == "completed" && t.Blocker != nil && *t.Blocker == "CHECKS_FAILED"
+}
+
 func Explain(f StatusFacts) StatusExplanation {
 	status := string(f.Task.State)
 	if status == "" {
@@ -253,21 +257,6 @@ func acceptanceStatus(f StatusFacts, productAllowed bool) (checks, review, manua
 		manual = "not_configured"
 	}
 	return
-}
-
-// FilterActions applies principal/target visibility at the projection boundary.
-// The action endpoint rechecks all authorization and fences before effects.
-func (e StatusExplanation) FilterActions(allowed func(ports.ActionHint) bool) StatusExplanation {
-	names := make([]string, 0, len(e.ActionNames))
-	hints := make([]ports.ActionHint, 0, len(e.NextActions))
-	for i, action := range e.NextActions {
-		if allowed(action) {
-			names = append(names, e.ActionNames[i])
-			hints = append(hints, action)
-		}
-	}
-	e.ActionNames, e.NextActions = names, hints
-	return e
 }
 
 func actionOperation(name string) ports.Operation {

@@ -241,7 +241,7 @@ func (h *ingress) admit(ctx context.Context, m message, now time.Time) error {
 	return nil
 }
 
-func decodeObject(raw []byte, dst any) bool {
+func DecodeObject(raw []byte, dst any) bool {
 	_, err := (contract.Codec{}).StrictObject(raw, ports.ErrInvalidJSON)
 	return err == nil && json.Unmarshal(raw, dst) == nil
 }

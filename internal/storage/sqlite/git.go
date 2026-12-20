@@ -5,16 +5,13 @@ import (
 	"database/sql"
 	"encoding/json"
 	"os"
-	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
-	"github.com/Aias00/agent-task-orchestrator/internal/task/publication"
 )
 
 var _ ports.GitFinalizationTx = (*Local)(nil)
-var _ ports.GitPublicationFence = (*Local)(nil)
 var _ ports.LocalPublicationTx = (*Local)(nil)
 
 type hostReceipt struct {
@@ -37,10 +34,8 @@ type hostReceipt struct {
 	Send          *publicationSend      `json:"send,omitempty"`
 }
 
-func branchName(ref string) string { return strings.TrimPrefix(ref, "refs/heads/") }
-
 func (s *Local) publicationEvidence(ctx context.Context, tx *sql.Tx, t taskRow, p ports.Product, verified ports.RunID) (ports.SHA256, error) {
-	if s.codec == nil || t.Worktree == nil || !hostGitEnabled(t.Spec.Document) || p.ID == "" || p.Base != t.Spec.Base || branchName(p.Branch) != branchName(t.Worktree.Ref) ||
+	if s.codec == nil || t.Worktree == nil || !t.Spec.Contract.CommitOnCompletion || p.ID == "" || p.Base != t.Spec.Base || ports.BranchName(p.Branch) != ports.BranchName(t.Worktree.Ref) ||
 		verified == "" || !json.Valid(p.Document) {
 		return "", record.Error(ports.ErrInvalidEvidence)
 	}
@@ -50,17 +45,6 @@ func (s *Local) publicationEvidence(ctx context.Context, tx *sql.Tx, t taskRow, 
 	}
 	if block != "" {
 		return "", record.Error(block)
-	}
-	var spec struct {
-		Worker struct {
-			Criteria []struct {
-				ID   string
-				Kind string
-			} `json:"acceptance"`
-		} `json:"worker_contract"`
-	}
-	if e = json.Unmarshal(t.Spec.Document, &spec); e != nil {
-		return "", record.Error(ports.ErrStateCorrupt)
 	}
 	var attempt ports.Attempt
 	var passed bool
@@ -125,8 +109,8 @@ func (s *Local) publicationEvidence(ctx context.Context, tx *sql.Tx, t taskRow, 
 		return "", e
 	}
 	expected := map[string]bool{}
-	for _, c := range spec.Worker.Criteria {
-		if c.Kind == "command" {
+	for _, c := range t.Spec.Contract.Acceptance {
+		if c.Kind == ports.CommandCriterion {
 			expected[c.ID] = true
 		}
 	}
@@ -235,7 +219,7 @@ func (s *Local) publicationRun(ctx context.Context, tx *sql.Tx, b ports.RunBindi
 		h.Expected = h.Base
 	}
 	if e == nil && (h.State != "pending" || h.Run != b.RunID || h.Spec != t.Spec.Digest || h.Product != t.Product.ID ||
-		h.Base != t.Spec.Base || t.Worktree == nil || h.Branch != branchName(t.Worktree.Ref)) {
+		h.Base != t.Spec.Base || t.Worktree == nil || h.Branch != ports.BranchName(t.Worktree.Ref)) {
 		e = record.Error(ports.ErrInvalidEvidence)
 	}
 	return t, r, h, e
@@ -246,7 +230,7 @@ func (s *Local) checkCandidate(ctx context.Context, tx *sql.Tx, c ports.GitCandi
 	if e != nil {
 		return t, h, e
 	}
-	if c.Product.ID != h.Product || c.Product.Base != h.Base || branchName(c.Ref) != h.Branch ||
+	if c.Product.ID != h.Product || c.Product.Base != h.Base || ports.BranchName(c.Ref) != h.Branch ||
 		c.Ref != "refs/heads/"+h.Branch || !contract.ValidOID(c.Expected) || c.Commit == "" || c.Tree == "" {
 		return t, h, record.Error(ports.ErrBindingChanged)
 	}
@@ -324,27 +308,6 @@ func (s *Local) OpenPublication(ctx context.Context, c ports.GitCandidate, i por
 	return
 }
 
-func (s *Local) WithPublicationFence(ctx context.Context, c ports.GitCandidate, i ports.InputSnapshot, update func(context.Context) (ports.GitPublication, error)) (out ports.GitPublication, err error) {
-	if update == nil {
-		return out, record.Error(ports.ErrUsage)
-	}
-	err = s.write(ctx, func(tx *sql.Tx) error {
-		t, h, e := s.checkCandidate(ctx, tx, c, i)
-		if e != nil {
-			return e
-		}
-		if h.Commit != c.Commit || h.Expected != c.Expected || h.Tree != c.Tree {
-			return record.Error(ports.ErrBindingChanged)
-		}
-		if t.Origin.Kind == "cluster_host_git" && !record.ClusterFenceMatches(ctx, c.Run) {
-			return record.Error(ports.ErrLeaseLost)
-		}
-		out, e = update(ctx)
-		return e
-	})
-	return
-}
-
 func (s *Local) FinishPublication(ctx context.Context, p ports.GitPublication, o ports.RunOutcome) error {
 	c := p.Candidate
 	if c.Run.RunID != o.Run.RunID || c.Run.Task.ID != o.Run.Task.ID {
@@ -415,16 +378,12 @@ func (s *Local) finishPublication(ctx context.Context, tx *sql.Tx, p ports.GitPu
 				return record.Error(ports.ErrLeaseLost)
 			}
 		}
-		result, e := decidePushResult(t, h, c, o.ExpectedInputs, p.Landing)
+		failure, e := publicationPushFailure(t.Summary.Task, h, o.ExpectedInputs, p.Landing)
 		if e != nil {
 			return e
 		}
-		if result.Send == publication.Rejected || result.Send == publication.NotSent {
-			code := ports.ErrHostPushFailed
-			if result.Rejection == publication.NonFastForward || result.Rejection == publication.FetchFirst {
-				code = ports.ErrLandingRepairRequired
-			}
-			p.State, p.Reason = ports.EffectRejected, &code
+		if failure != "" {
+			p.State, p.Reason = ports.EffectRejected, &failure
 		} else if p.State != ports.EffectApplied {
 			return record.Error(ports.ErrInvalidEvidence)
 		}

@@ -225,38 +225,3 @@ func sameGrant(a, b []byte) bool {
 	right, err := contract.CanonicalJSON(b)
 	return err == nil && string(left) == string(right)
 }
-
-// JournalHooks binds activity, native lifecycle and usage to the same durable
-// run. Native input offers and outcomes are written through NativeDelivery.
-func JournalHooks(ctx context.Context, owner *ChildOwnership, exec ports.ExecHooks, live ports.LiveInputTx) ports.ProviderHooks {
-	if owner == nil {
-		blocked := func() error { return contract.Error(ports.ErrUnsupportedCapability, nil) }
-		return ports.ProviderHooks{
-			Exec:  ports.ExecHooks{Started: func(ports.ProcessGroup) error { return blocked() }},
-			Event: func(context.Context, ports.ProviderEvent) error { return blocked() },
-			Usage: func(context.Context, ports.UsageSample) error { return blocked() },
-		}
-	}
-	run, runtime := owner.Run, owner.Runtime
-	return ports.ProviderHooks{
-		Exec: owner.Hooks(ctx, exec),
-		Event: func(ctx context.Context, event ports.ProviderEvent) error {
-			if runtime == nil || !reflect.DeepEqual(run, event.Run) || event.Native == nil ||
-				event.Kind != "native_turn_started" && event.Kind != "native_turn_terminal" {
-				return contract.Error(ports.ErrBindingChanged, nil)
-			}
-			detail, err := decode(event.Detail)
-			if err != nil {
-				return err
-			}
-			detail["attempt"] = jsonData(run.Attempt)
-			return runtime.SaveProgress(ctx, ports.RunProgress{Run: run, Event: &ports.Event{Kind: event.Kind, Detail: jsonData(detail)}})
-		},
-		Usage: func(ctx context.Context, sample ports.UsageSample) error {
-			if live == nil || !reflect.DeepEqual(run, sample.Run) {
-				return contract.Error(ports.ErrBindingChanged, nil)
-			}
-			return live.SaveUsage(ctx, run, []ports.UsageSample{sample})
-		},
-	}
-}

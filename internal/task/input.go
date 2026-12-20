@@ -22,31 +22,30 @@ import (
 const MaxInputRecords = 64
 const MaxInputBytes = 24 * 1024
 
-var materialPath = regexp.MustCompile(`^[A-Za-z0-9_.-][A-Za-z0-9_./ -]{0,511}$`)
 var credentialPattern = regexp.MustCompile(`(?i)\b(?:sk-[a-z0-9_-]{16,}|gh[pousr]_[a-z0-9]{16,}|github_pat_[a-z0-9_]{16,}|bearer\s+[a-z0-9._~+/=-]{16,}|eyJ[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]{8,})`)
 
 var sensitivePaths = []string{".git", ".codex", ".cursor", ".ato", ".pi", ".aws", ".ssh",
-	".claude", ".gemini", ".mcp.json", ".env", ".env.*", ".envrc"}
+	".claude", ".gemini", ".mcp.json", ".env", ".envrc"}
 
 func inputWhitespace(r rune) bool { return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f }
 
 func validMaterialPath(path string) bool {
-	if !materialPath.MatchString(path) || strings.HasPrefix(path, "-") {
+	if len(path) > 512 || !contract.ValidRepositoryFile(path, true) ||
+		len(path) >= 3 && path[1:3] == ":/" && (path[0] >= 'A' && path[0] <= 'Z' || path[0] >= 'a' && path[0] <= 'z') {
 		return false
 	}
-	for _, part := range strings.Split(path, "/") {
+	return contract.ValidRelativePath(path, true, func(part string) bool {
 		lower := strings.ToLower(part)
-		if part == "" || part == "." || part == ".." || slices.Contains(sensitivePaths, lower) || strings.HasPrefix(lower, ".env.") {
-			return false
-		}
-	}
-	return true
+		return !slices.Contains(sensitivePaths, lower) && !strings.HasPrefix(lower, ".env.") && lower != "credentials" &&
+			!strings.HasSuffix(lower, ".pem") && !strings.HasSuffix(lower, ".key")
+	})
 }
 
-func sourceRefObject(ref *ports.SourceRef) map[string]any {
-	return map[string]any{"version": ref.Version, "system": ref.System, "project": ref.Project, "scope": ref.Scope,
-		"locator": ref.Locator, "checksum": ref.Checksum, "applicability": ref.Applicability,
-		"witness": ref.Witness, "excerpt_sha256": ref.ExcerptSHA256}
+func InputArguments(request ports.InputAddRequest) (map[string]any, error) {
+	if err := validateInput(request); err != nil {
+		return nil, err
+	}
+	return inputObject(request.Text, request.Materials, request.SourceRef, request.Withdraws, request.Supersedes, nil), nil
 }
 
 func inputObject(text string, refs []ports.MaterialRef, source *ports.SourceRef, withdraws, supersedes string, repair *ports.RepairInputSource) map[string]any {
@@ -63,7 +62,7 @@ func inputObject(text string, refs []ports.MaterialRef, source *ports.SourceRef,
 	}
 	doc := map[string]any{"text": text, "materials": materials}
 	if source != nil {
-		doc["source_ref"] = sourceRefObject(source)
+		doc["source_ref"] = contract.SourceReferenceFields(source)
 	}
 	if repair != nil {
 		fields := map[string]any{"task_id": repair.Task}
@@ -117,20 +116,37 @@ func secretForms(values []string) []string {
 	return forms
 }
 
-// InputPayload freezes the exact input digest domain. The authorized caller
-// passes the configured protected values. The function does no environment I/O.
-func InputPayload(request ports.InputAddRequest, protectedValues []string) (ports.JSONDocument, error) {
+func validateInput(request ports.InputAddRequest) error {
 	bad := contract.Error(ports.ErrUsage, nil)
 	if !contract.ValidRepairInputSource(request.RepairSource) || !contract.ValidInputAmendment(request) || !utf8.ValidString(request.Text) || len(request.Text) > 8192 || strings.ContainsRune(request.Text, 0) ||
 		request.Withdraws == "" && strings.TrimFunc(request.Text, inputWhitespace) == "" || len(request.Materials) > 8 {
-		return nil, bad
+		return bad
+	}
+	for _, ref := range request.Materials {
+		if !validMaterial(ref) {
+			return bad
+		}
+	}
+	if request.SourceRef != nil {
+		_, err := contract.ParseSourceReference(contract.SourceReferenceFields(request.SourceRef))
+		return err
+	}
+	return nil
+}
+
+func validMaterial(ref ports.MaterialRef) bool {
+	return (ref.Path != nil || ref.Commit != nil) && (ref.Path == nil || validMaterialPath(*ref.Path)) &&
+		(ref.Commit == nil || contract.ValidOID(*ref.Commit))
+}
+
+// InputPayload freezes the exact input digest domain. The authorized caller
+// passes the configured protected values. The function does no environment I/O.
+func InputPayload(request ports.InputAddRequest, protectedValues []string) (ports.JSONDocument, error) {
+	if err := validateInput(request); err != nil {
+		return nil, err
 	}
 	values := []string{request.Text}
 	for _, ref := range request.Materials {
-		if ref.Path == nil && ref.Commit == nil || ref.Path != nil && !validMaterialPath(*ref.Path) ||
-			ref.Commit != nil && !contract.ValidOID(*ref.Commit) {
-			return nil, bad
-		}
 		if ref.Path != nil {
 			values = append(values, *ref.Path)
 		}
@@ -138,15 +154,7 @@ func InputPayload(request ports.InputAddRequest, protectedValues []string) (port
 			values = append(values, string(*ref.Commit))
 		}
 	}
-	if request.SourceRef != nil {
-		doc, err := contract.Encode(sourceRefObject(request.SourceRef))
-		if err != nil {
-			return nil, bad
-		}
-		if _, err := contract.ValidateSourceReference(doc); err != nil {
-			return nil, err
-		}
-		ref := request.SourceRef
+	if ref := request.SourceRef; ref != nil {
 		values = append(values, ref.System, ref.Project, ref.Scope, ref.Locator,
 			ref.Checksum, ref.Applicability, ref.Witness, string(ref.ExcerptSHA256))
 	}
@@ -161,75 +169,15 @@ func InputPayload(request ports.InputAddRequest, protectedValues []string) (port
 	return contract.Encode(inputObject(request.Text, request.Materials, request.SourceRef, request.Withdraws, request.Supersedes, request.RepairSource))
 }
 
-// AppendInput is evaluated inside the owner's admission transaction.
-// Duplicate natural keys return the original receipt before the state gate.
-func AppendInput(records []ports.InputRecord, request ports.InputAddRequest, actor ports.PrincipalID,
-	origin ports.Origin, id string, at time.Time, admissionError error, protectedValues []string) (ports.InputRecord, bool, error) {
-	var empty ports.InputRecord
-	taskID := request.Target.TaskID
-	if request.Target.ChildTaskID != nil {
-		taskID = *request.Target.ChildTaskID
-	}
-	payload, err := InputPayload(request, protectedValues)
-	if err != nil {
-		return empty, false, err
-	}
-	if request.Key == nil || !contract.ValidRequestKey(string(*request.Key)) || !contract.ValidID(string(taskID), "task") {
-		return empty, false, contract.Error(ports.ErrUsage, nil)
-	}
-	digest := contract.SHA256(payload)
-	total := len(payload)
-	for i, row := range records {
-		if row.TaskID != taskID || row.Revision != ports.Revision(i+1) || row.Bytes < 0 || row.Bytes > MaxInputBytes {
-			return empty, false, contract.Error(ports.ErrStateCorrupt, &taskID)
-		}
-		if row.Actor == actor && row.Key == *request.Key {
-			if row.Digest != digest {
-				return empty, false, contract.Error(ports.ErrRequestConflict, &taskID)
-			}
-			return row, false, nil
-		}
-		total += row.Bytes
-	}
-	if _, err := contract.ValidateInputTarget(records, request.Withdraws, request.Supersedes); err != nil {
-		return empty, false, err
-	}
-	if admissionError != nil {
-		return empty, false, admissionError
-	}
-	if len(records) >= MaxInputRecords || total > MaxInputBytes {
-		return empty, false, contract.Error(ports.ErrInputLimit, &taskID)
-	}
-	if !contract.ValidID(id, "input") || at.IsZero() || actor == "" || origin == "" {
-		return empty, false, contract.Error(ports.ErrStateCorrupt, &taskID)
-	}
-	materials := make([]ports.MaterialRef, len(request.Materials))
-	for i, ref := range request.Materials {
-		if ref.Path != nil {
-			path := *ref.Path
-			materials[i].Path = &path
-		}
-		if ref.Commit != nil {
-			commit := *ref.Commit
-			materials[i].Commit = &commit
-		}
-	}
-	var source *ports.SourceRef
-	if request.SourceRef != nil {
-		copy := *request.SourceRef
-		source = &copy
-	}
-	return ports.InputRecord{ID: id, TaskID: taskID, Revision: ports.Revision(len(records) + 1),
-		Actor: actor, Origin: origin, Key: *request.Key, Text: request.Text, Materials: materials,
-		SourceRef: source, Repair: request.RepairSource, Withdraws: request.Withdraws, Supersedes: request.Supersedes, At: at, Digest: digest, Bytes: len(payload)}, true, nil
+func InputRecordDocument(record ports.InputRecord) (ports.JSONDocument, error) {
+	return contract.Encode(inputRecordFields(record, inputObject(record.Text, record.Materials, record.SourceRef, record.Withdraws, record.Supersedes, record.Repair)))
 }
 
-func InputRecordDocument(record ports.InputRecord) (ports.JSONDocument, error) {
-	doc := inputObject(record.Text, record.Materials, record.SourceRef, record.Withdraws, record.Supersedes, record.Repair)
+func inputRecordFields(record ports.InputRecord, doc map[string]any) map[string]any {
 	doc["task_id"], doc["input_id"], doc["actor"], doc["source"] = record.TaskID, record.ID, record.Actor, record.Origin
 	doc["request_id"], doc["revision"], doc["sha256"], doc["bytes"] = record.Key, record.Revision, record.Digest, record.Bytes
 	doc["created_at"], doc["state"] = float64(record.At.Unix())+float64(record.At.Nanosecond())/1e9, "stored"
-	return contract.Encode(doc)
+	return doc
 }
 
 func InputRecordFromDocument(doc ports.JSONDocument) (ports.InputRecord, error) {
@@ -277,11 +225,11 @@ func InputRecordFromDocument(doc ports.JSONDocument) (ports.InputRecord, error) 
 		Origin: fields.Origin, Key: fields.Key, At: time.Unix(int64(seconds), int64(math.Round(frac*1e9))).UTC(),
 		Text: fields.Text, Repair: fields.Repair, Withdraws: fields.Withdraws, Supersedes: fields.Supersedes, Digest: fields.Digest, Bytes: fields.Bytes, Materials: make([]ports.MaterialRef, 0, len(fields.Materials))}
 	for _, ref := range fields.Materials {
-		if ref.Path == nil && ref.Commit == nil || ref.Path != nil && !validMaterialPath(*ref.Path) ||
-			ref.Commit != nil && !contract.ValidOID(*ref.Commit) {
+		material := ports.MaterialRef{Path: ref.Path, Commit: ref.Commit}
+		if !validMaterial(material) {
 			return ports.InputRecord{}, bad
 		}
-		out.Materials = append(out.Materials, ports.MaterialRef{Path: ref.Path, Commit: ref.Commit})
+		out.Materials = append(out.Materials, material)
 	}
 	if fields.Source != nil {
 		out.SourceRef, err = contract.ValidateSourceReference(fields.Source)
@@ -330,29 +278,34 @@ func FreezeInputDocuments(id ports.TaskID, docs []ports.JSONDocument, selected *
 	return ports.InputSnapshot{Revision: count, Digest: digest, Records: rows}, nil
 }
 
-func InputPrefixMatches(previous, incoming []ports.JSONDocument) bool {
-	if len(previous) > len(incoming) {
-		return false
+// FreezeInputRecords checks a typed input prefix and hashes its canonical record form.
+func FreezeInputRecords(id ports.TaskID, rows []ports.InputRecord) (ports.InputSnapshot, error) {
+	bad := contract.Error(ports.ErrStateCorrupt, &id)
+	if len(rows) > MaxInputRecords {
+		return ports.InputSnapshot{}, bad
 	}
-	for i, doc := range previous {
-		left, err := contract.CanonicalJSON(doc)
-		right, incomingErr := contract.CanonicalJSON(incoming[i])
-		if err != nil || incomingErr != nil || string(left) != string(right) {
-			return false
+	values := make([]map[string]any, 0, len(rows))
+	total := 0
+	for i, r := range rows {
+		req := ports.InputAddRequest{Text: r.Text, Materials: r.Materials, SourceRef: r.SourceRef,
+			Withdraws: r.Withdraws, Supersedes: r.Supersedes, RepairSource: r.Repair}
+		total += r.Bytes
+		if r.TaskID != id || r.Revision != ports.Revision(i+1) || !contract.ValidID(r.ID, "input") ||
+			r.Actor == "" || r.Origin == "" || r.Key == "" || r.Bytes < 1 || total > MaxInputBytes || validateInput(req) != nil {
+			return ports.InputSnapshot{}, bad
 		}
+		fields := inputObject(r.Text, r.Materials, r.SourceRef, r.Withdraws, r.Supersedes, r.Repair)
+		payload, err := contract.Encode(fields)
+		if err != nil || len(payload) != r.Bytes || contract.SHA256(payload) != r.Digest {
+			return ports.InputSnapshot{}, bad
+		}
+		values = append(values, inputRecordFields(r, fields))
 	}
-	return true
-}
-
-func InputProgress(stored ports.Revision, selected, prepared, ack, consumed, covered *ports.Revision) ports.InputProgress {
-	prefix := ports.Revision(0)
-	if selected != nil {
-		prefix = *selected
-	} else if covered != nil {
-		prefix = *covered
+	digest, err := contract.Digest(values)
+	if err != nil {
+		return ports.InputSnapshot{}, err
 	}
-	return ports.InputProgress{Stored: stored, Selected: selected, Prepared: prepared, NativeAck: ack,
-		Consumed: consumed, Covered: covered, Pending: stored > prefix}
+	return ports.InputSnapshot{Revision: ports.Revision(len(rows)), Digest: digest, Records: rows}, nil
 }
 
 func CoveredInput(product *ports.Product) ports.Revision {
@@ -360,14 +313,4 @@ func CoveredInput(product *ports.Product) ports.Revision {
 		return 0
 	}
 	return *product.InputRevision
-}
-
-func FreshCompletion(stored ports.Revision, product *ports.Product, stop bool) (ports.TaskState, ports.ErrorCode, bool) {
-	if stored <= CoveredInput(product) {
-		return "", "", true
-	}
-	if stop {
-		return "stopped", ports.ErrStopped, false
-	}
-	return "blocked", ports.ErrInputPending, false
 }

@@ -23,7 +23,7 @@ func BindDecision(o ports.DecisionOccurrence) ports.DecisionOccurrence {
 }
 
 func ProductDecision(t ports.TaskRecord, active *ports.RunID) *ports.DecisionOccurrence {
-	if active == nil || t.Product == nil || t.Product.ID == "" || t.Summary.State != "completed" || t.LegacyAdvisoryCompletion || t.Stop {
+	if active == nil || t.Product == nil || t.Product.ID == "" || t.Summary.State != "completed" || t.Summary.Blocker != nil || t.Stop {
 		return nil
 	}
 	var input ports.SHA256

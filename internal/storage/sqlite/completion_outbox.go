@@ -31,7 +31,10 @@ const unsentCompletion = ` AND n.state IN ('pending','claimed') AND COALESCE(jso
 
 const completionBatchSize = 32
 
-func (s *Local) ExpireCompletions(ctx context.Context, repo ports.Repository, target string, cutoff time.Time, after ports.NoticeID, claim *ports.NoticeClaim, summarize bool) (batch ports.CompletionSweep, err error) {
+func (s *Local) ExpireCompletions(ctx context.Context, repo ports.Repository, target string, cutoff time.Time, after ports.NoticeID, claim *ports.NoticeClaim, summarize bool, limit int) (batch ports.CompletionSweep, err error) {
+	if limit <= 0 || limit > completionBatchSize {
+		limit = completionBatchSize
+	}
 	if !queueUUID.MatchString(target) {
 		return batch, record.Error(ports.ErrUsage)
 	}
@@ -49,12 +52,12 @@ func (s *Local) ExpireCompletions(ctx context.Context, repo ports.Repository, ta
 				 COALESCE((SELECT rowid FROM notifications WHERE id=?),0))`
 			args = append(args, after, after)
 		}
-		rows, err := readRows(ctx, tx, scanNotice, query+` ORDER BY n.created_at,n.rowid LIMIT ?`, append(args, completionBatchSize+1)...)
+		rows, err := readRows(ctx, tx, scanNotice, query+` ORDER BY n.created_at,n.rowid LIMIT ?`, append(args, limit+1)...)
 		if err != nil {
 			return err
 		}
-		if len(rows) > completionBatchSize {
-			rows = rows[:completionBatchSize]
+		if len(rows) > limit {
+			rows = rows[:limit]
 			batch.Next = rows[len(rows)-1].ID
 		}
 		var anchor *noticeRow

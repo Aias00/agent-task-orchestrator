@@ -3,7 +3,6 @@ package sqlite
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"os"
 
@@ -243,7 +242,7 @@ func (s *Local) prepareRunWithHandoff(ctx context.Context, tx *sql.Tx, p ports.R
 		if !t.present {
 			return out, record.Error(ports.ErrNotResumable)
 		}
-		if hostGitEnabled(t.Spec.Document) && (t.HostGit == nil || t.HostGit.State != ports.EffectApplied) {
+		if t.Spec.Contract.CommitOnCompletion && (t.HostGit == nil || t.HostGit.State != ports.EffectApplied) {
 			workerRecovery, err = blockedWorkerRecovery(ctx, tx, t)
 			if err != nil {
 				return out, err
@@ -312,16 +311,8 @@ func (s *Local) prepareRunWithHandoff(ctx context.Context, tx *sql.Tx, p ports.R
 		return out, record.Error(ports.ErrUsage)
 	}
 	now := record.Now()
-	timeout, source := t.Spec.Contract.LegacyTimeoutSeconds, knownTimeoutSource(t.LegacySpecTimeoutSource)
-	if p.LegacyTimeoutOverride != nil {
-		if p.Kind != ports.RunResume || *p.LegacyTimeoutOverride < 0 {
-			return out, record.Error(ports.ErrUsage)
-		}
-		override := "resume_override"
-		timeout, source = p.LegacyTimeoutOverride, &override
-	}
-	if err = affectedRow(tx, ctx, ports.ErrRequestConflict, `INSERT INTO runs(id,task_id,kind,phase,created_at,timeout_seconds,timeout_source)
-		VALUES(?,?,?,'launching',?,?,?) ON CONFLICT(id) DO NOTHING`, p.RunID, p.Task.ID, p.Kind, now, timeout, source); err != nil {
+	if err = affectedRow(tx, ctx, ports.ErrRequestConflict, `INSERT INTO runs(id,task_id,kind,phase,created_at)
+		VALUES(?,?,?,'launching',?) ON CONFLICT(id) DO NOTHING`, p.RunID, p.Task.ID, p.Kind, now); err != nil {
 		return out, err
 	}
 	if err = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE tasks SET active_run_id=?,stage_json=NULL,stop_requested=0,status='queued',reason=NULL,
@@ -379,13 +370,4 @@ func (s *Local) prepareRunWithHandoff(ctx context.Context, tx *sql.Tx, p ports.R
 		return out, e
 	}
 	return s.run(ctx, tx, t, p.RunID)
-}
-
-func hostGitEnabled(doc ports.JSONDocument) bool {
-	var d struct {
-		Worker struct {
-			Commit bool `json:"commit_on_completion"`
-		} `json:"worker_contract"`
-	}
-	return json.Unmarshal(doc, &d) == nil && d.Worker.Commit
 }
