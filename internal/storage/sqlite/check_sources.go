@@ -200,19 +200,7 @@ func (s *Local) verificationSnapshot(ctx context.Context, target ports.TaskBindi
 			}
 		}
 		criteria = task.CriterionEvidence(t.Spec.Contract.Acceptance, f)
-		for i := range criteria {
-			row := &criteria[i]
-			if row.State != "passed" || row.Reason != nil {
-				continue
-			}
-			reason := "missing_closed_inputs"
-			if row.Criterion.Kind == ports.ManualCriterion {
-				reason = "human_decision"
-			} else if row.Source == nil || row.Source.Event == nil {
-				reason = "missing_dispatch_binding"
-			}
-			row.Reason = &reason
-		}
+		annotateCriterionEvidenceReasons(criteria, f.Inputs)
 		if !history {
 			checks = f.Checks
 			return nil
@@ -229,6 +217,30 @@ func (s *Local) verificationSnapshot(ctx context.Context, target ports.TaskBindi
 		return s.bindCheckSources(ctx, tx, checks)
 	})
 	return
+}
+
+// annotateCriterionEvidenceReasons keeps legacy evidence visibly limited when
+// it lacks a closed input snapshot. A current check with a valid dispatch and
+// input binding is already fully applicable and must remain eligible evidence.
+func annotateCriterionEvidenceReasons(criteria []ports.CriterionEvidence, inputs *ports.InputSnapshot) {
+	for i := range criteria {
+		row := &criteria[i]
+		if row.State != "passed" || row.Reason != nil {
+			continue
+		}
+		reason := ""
+		switch {
+		case row.Criterion.Kind == ports.ManualCriterion:
+			reason = "human_decision"
+		case row.Source == nil || row.Source.Event == nil:
+			reason = "missing_dispatch_binding"
+		case row.Source.Binding.Input == nil || inputs == nil:
+			reason = "missing_closed_inputs"
+		}
+		if reason != "" {
+			row.Reason = &reason
+		}
+	}
 }
 
 func (s *Local) bindAcceptanceSource(ctx context.Context, tx *sql.Tx, r *ports.ControlReceipt, f *task.CriterionFacts) error {
