@@ -10,6 +10,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
 
@@ -40,7 +41,7 @@ func (q *LocalQueries) RuntimeStatus(ctx context.Context, c ports.Caller) (ports
 	terminalTasks := make(map[ports.TaskID]bool, len(rows))
 	for _, row := range rows {
 		id := row.Summary.Task.ID
-		terminalTasks[id] = terminalRuntimeState(row.Summary.State)
+		terminalTasks[id] = task.TerminalState(string(row.Summary.State))
 		if c.Origin != ports.OriginCLI {
 			principal, ok := auth.PrincipalFromContext(ctx)
 			if !ok || !principal.HasScope(ports.OpRuntimeStatus) || !(LocalTrust{Repos: q.Repos, WorkspaceDir: q.App.WorkspaceDir}).visibleTask(row.Summary.Task, principal) {
@@ -107,15 +108,6 @@ func (q *LocalQueries) RuntimeStatus(ctx context.Context, c ports.Caller) (ports
 		}
 	}
 	return report, nil
-}
-
-func terminalRuntimeState(state ports.TaskState) bool {
-	switch state {
-	case "completed", "stopped":
-		return true
-	default:
-		return false
-	}
 }
 
 func (q *LocalQueries) Nodes(ctx context.Context, c ports.Caller) ([]ports.NodeObservation, error) {

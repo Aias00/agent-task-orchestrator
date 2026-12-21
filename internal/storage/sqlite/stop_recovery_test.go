@@ -84,6 +84,23 @@ func TestStopRecoveryKeepsIndependentBlockers(t *testing.T) {
 	}
 }
 
+func TestStoppedTaskWithHistoricalUnknownHasNoActionItem(t *testing.T) {
+	f := newR2Fixture(t, false, nil)
+	must(t, f.write(f.ctx, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE tasks SET status='stopped', reason='EXECUTION_UNKNOWN', stop_requested=1 WHERE id=?`, fixtureTask)
+		return err
+	}))
+	items, err := f.ActionItemTasks(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range items {
+		if item.Task.ID == fixtureTask {
+			t.Fatalf("stopped task retained an actionable item: %+v", item)
+		}
+	}
+}
+
 func setStopFixtureOrigin(t *testing.T, f r2Fixture) {
 	t.Helper()
 	must(t, f.write(f.ctx, func(tx *sql.Tx) error {

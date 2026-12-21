@@ -72,6 +72,9 @@ Historical transport reservations attached to completed or stopped tasks are
 not handover blockers. They stay in the request journal until retention
 cleanup removes them. Runtime status reports unresolved request reservations
 for nonterminal tasks, together with current execution and cleanup incidents.
+Status and action-item views also treat completed or stopped tasks as terminal.
+Their retained execution uncertainty and failed-check receipts remain available
+in history and trace, but cannot reopen recovery or create a live action item.
 
 The report separates the software responding to the request from running
 Observer, executor, node and scheduler witnesses. Local identities include PID

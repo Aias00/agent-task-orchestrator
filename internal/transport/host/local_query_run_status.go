@@ -93,6 +93,9 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 	if err != nil {
 		return ports.StatusView{}, err
 	}
+	if task.TerminalState(string(row.Summary.State)) {
+		runtimeReport = terminalRuntimeEvidence(runtimeReport)
+	}
 	document["runtime_evidence"] = runtimeReport
 	current, currentRun, err := q.Store.WatchdogTarget(ctx, id)
 	if err != nil {
@@ -111,6 +114,20 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 		Criteria: view.Criteria}
 	view.Execution.Explanation = task.Explain(facts).Explanation
 	return view, nil
+}
+
+func terminalRuntimeEvidence(raw ports.JSONDocument) ports.JSONDocument {
+	var doc map[string]any
+	if json.Unmarshal(raw, &doc) != nil || doc == nil {
+		return raw
+	}
+	doc["incidents"] = []any{}
+	doc["incidents_truncated"] = false
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return raw
+	}
+	return ports.JSONDocument(out)
 }
 
 func (q *LocalQueries) addStatusExecution(ctx context.Context, req ports.StatusRequest, row ports.TaskRecord, run *ports.RunRecord, view *ports.StatusView, document map[string]any) error {
@@ -178,8 +195,11 @@ func (q *LocalQueries) addStatusExecution(ctx context.Context, req ports.StatusR
 			obs, inspectErr := (platform.Inspector{}).Inspect(ctx, *run.Child)
 			uncertainChild = inspectErr != nil || obs.Disposition != ports.ProcessAbsent && obs.Disposition != ports.ProcessOther
 		}
-		if uncertainty != nil || uncertainChild {
+		if !task.TerminalState(string(row.Summary.State)) && (uncertainty != nil || uncertainChild) {
 			view.Execution.Explanation.State = "unknown"
+		}
+		if task.TerminalState(string(row.Summary.State)) {
+			uncertainty = nil
 		}
 	} else if view.Execution.Activity != ports.ObservationWitnessed {
 		view.Execution.Explanation.State = "unknown"

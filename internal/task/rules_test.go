@@ -139,6 +139,20 @@ func TestExplanationAndDependencyShareBoundFacts(t *testing.T) {
 	}
 }
 
+func TestStoppedTaskDoesNotReenterUnknownRecovery(t *testing.T) {
+	facts := StatusFacts{
+		Task:          ports.TaskSummary{Task: ports.TaskBinding{ID: taskID}, State: "stopped"},
+		RunID:         pointer(runID),
+		ReportedState: "unknown",
+		Current:       false,
+		Recoverable:   true,
+	}
+	got := Explain(facts)
+	if got.Phase != "stopped" || got.Reason != "STOPPED" || got.Responsible != "operator" || len(got.NextActions) != 0 {
+		t.Fatalf("stopped explanation reopened recovery: %+v", got)
+	}
+}
+
 type traceRows struct {
 	ports.TaskRows
 	events []ports.Event
