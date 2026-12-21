@@ -68,6 +68,11 @@ eligible completion work remain available. Inventory reports queued, active,
 unknown and human-waiting work. Parent tasks can remain pending while drained.
 The quiescent indicator includes these items and is deliberately conservative.
 
+Historical transport reservations attached to completed or stopped tasks are
+not handover blockers. They stay in the request journal until retention
+cleanup removes them. Runtime status reports unresolved request reservations
+for nonterminal tasks, together with current execution and cleanup incidents.
+
 The report separates the software responding to the request from running
 Observer, executor, node and scheduler witnesses. Local identities include PID
 and process birth. Cluster heartbeat and scheduler records are observations

@@ -37,8 +37,10 @@ func (q *LocalQueries) RuntimeStatus(ctx context.Context, c ports.Caller) (ports
 	if err != nil {
 		return ports.RuntimeReport{}, err
 	}
+	terminalTasks := make(map[ports.TaskID]bool, len(rows))
 	for _, row := range rows {
 		id := row.Summary.Task.ID
+		terminalTasks[id] = terminalRuntimeState(row.Summary.State)
 		if c.Origin != ports.OriginCLI {
 			principal, ok := auth.PrincipalFromContext(ctx)
 			if !ok || !principal.HasScope(ports.OpRuntimeStatus) || !(LocalTrust{Repos: q.Repos, WorkspaceDir: q.App.WorkspaceDir}).visibleTask(row.Summary.Task, principal) {
@@ -49,7 +51,11 @@ func (q *LocalQueries) RuntimeStatus(ctx context.Context, c ports.Caller) (ports
 		if err != nil {
 			return ports.RuntimeReport{}, err
 		}
-		if incident != nil {
+		// A terminal task can retain an old failed attempt or cleanup marker in
+		// its run history. It no longer represents a live handover blocker. The
+		// active task state and current run remain the source of truth for
+		// maintenance decisions.
+		if incident != nil && !terminalTasks[id] {
 			report.Unresolved = append(report.Unresolved, *incident)
 		}
 		if run == nil {
@@ -76,7 +82,15 @@ func (q *LocalQueries) RuntimeStatus(ctx context.Context, c ports.Caller) (ports
 		if err != nil {
 			return ports.RuntimeReport{}, err
 		}
-		report.Unresolved = append(report.Unresolved, requests...)
+		for _, request := range requests {
+			// Requests attached to completed or stopped tasks are historical
+			// transport reservations. They remain available in the request
+			// journal for audit, but must not keep a new controller in a
+			// permanent upgrade-blocked state.
+			if !terminalTasks[request.Ref.TaskID] {
+				report.Unresolved = append(report.Unresolved, request)
+			}
+		}
 		if _, err := os.Stat(q.Layout.NodeJournalDB); err == nil {
 			node, err := sqlite.OpenNode(ctx, q.Layout.NodeJournalDB, nil, true)
 			if err != nil {
@@ -93,6 +107,15 @@ func (q *LocalQueries) RuntimeStatus(ctx context.Context, c ports.Caller) (ports
 		}
 	}
 	return report, nil
+}
+
+func terminalRuntimeState(state ports.TaskState) bool {
+	switch state {
+	case "completed", "stopped":
+		return true
+	default:
+		return false
+	}
 }
 
 func (q *LocalQueries) Nodes(ctx context.Context, c ports.Caller) ([]ports.NodeObservation, error) {
