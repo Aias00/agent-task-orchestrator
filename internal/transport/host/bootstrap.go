@@ -192,14 +192,6 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 		RejectMaterial:  materialGuard(nil),
 		FollowupVersion: Version, WorkspaceDir: workspaces, CreateWorkspace: gitops.CreateWorkspace,
 	}
-	if cfg.actionPolicy.Decide(ports.PolicyTaskAdmission) != ports.PolicyAllow {
-		app.Origin = func(ctx context.Context, caller ports.Caller) (ports.SubmissionOrigin, error) {
-			if err := cfg.actionPolicy.Require(ports.PolicyTaskAdmission, nil); err != nil {
-				return ports.SubmissionOrigin{}, err
-			}
-			return SubmissionOrigin(ctx, caller)
-		}
-	}
 	if cfg.actionPolicy.Decide(ports.PolicyGitPublication) != ports.PolicyAllow {
 		app.Products = landingProducts{Repository: git, policy: cfg.actionPolicy}
 		app.Journal = landingJournal{Requests: journal, policy: cfg.actionPolicy}

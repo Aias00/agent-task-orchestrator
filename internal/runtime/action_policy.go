@@ -13,6 +13,7 @@ import (
 // retry, product, publication target, or task boundary.
 func policyPurpose(action ports.PolicyAction, task ports.TaskRecord, binding ports.RunBinding, values ...any) (string, error) {
 	hash, err := contract.Digest([]any{string(action), task.Summary.Task.ID, task.Summary.Task.Owner, task.Spec.Digest,
+		binding.RunID, binding.Attempt,
 		binding.Task.Generation, binding.Task.ControlEpoch, values})
 	if err != nil {
 		return "", err
@@ -24,7 +25,16 @@ func (e *Executor) requirePolicy(ctx context.Context, action ports.PolicyAction,
 	if e.ActionPolicy.Decide(action) != ports.PolicyAsk {
 		return e.ActionPolicy.Require(action, &task.Summary.Task.ID)
 	}
-	purpose, err := policyPurpose(action, task, binding, values...)
+	purposeBinding := binding
+	if action == ports.PolicyGitPublication && task.Product != nil && task.Product.ProducingRun != "" {
+		// Host finalization retries use fresh short-lived runs. The approval
+		// must remain bound to the immutable product-producing run so an
+		// operator does not have to approve the same sealed publication again
+		// merely because finalization was retried.
+		purposeBinding.RunID = task.Product.ProducingRun
+		purposeBinding.Attempt = task.Product.ProducingAttempt
+	}
+	purpose, err := policyPurpose(action, task, purposeBinding, values...)
 	if err != nil {
 		return err
 	}
@@ -33,7 +43,8 @@ func (e *Executor) requirePolicy(ctx context.Context, action ports.PolicyAction,
 		return err
 	}
 	for _, q := range qs {
-		if q.Kind != "action_policy" || q.Reason != "ACTION_POLICY_APPROVAL:"+string(action) || q.PurposeRef == nil || *q.PurposeRef != purpose {
+		if q.Kind != "action_policy" || q.Reason != "ACTION_POLICY_APPROVAL:"+string(action) || q.PurposeRef == nil || *q.PurposeRef != purpose ||
+			q.RunID == nil || action != ports.PolicyGitPublication && *q.RunID != binding.RunID {
 			continue
 		}
 		if q.State == "answered" && q.Answer != nil {

@@ -230,7 +230,9 @@ func (s *Local) prepareRunWithHandoff(ctx context.Context, tx *sql.Tx, p ports.R
 	var workerRecovery *ports.VerificationRecheckEvidence
 	switch p.Kind {
 	case ports.RunInitial:
-		if t.active != nil || t.Summary.State != "queued" || t.Stop {
+		admissionHold := t.active == nil && t.Summary.State == "blocked" && t.Summary.Blocker != nil &&
+			*t.Summary.Blocker == ports.ErrForbidden
+		if t.active != nil || t.Stop || t.Summary.State != "queued" && !admissionHold {
 			return out, record.Error(ports.ErrNotResumable)
 		}
 	case ports.RunResume:

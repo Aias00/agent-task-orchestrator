@@ -137,6 +137,7 @@ func (s *Local) OpenQuestion(ctx context.Context, q ports.Question, notice *port
 			return e
 		}
 		policyQuestion := q.Kind == "action_policy"
+		admissionQuestion := policyQuestion && q.Reason == "ACTION_POLICY_APPROVAL:"+string(ports.PolicyTaskAdmission) && t.active == nil
 		if t.Stop || !policyQuestion && (t.Summary.State == "completed" || t.Summary.State == "stopped") || (q.RunID != nil && t.active != nil && !record.Equal(t.active, q.RunID)) {
 			return record.Error(ports.ErrStopped)
 		}
@@ -151,7 +152,13 @@ func (s *Local) OpenQuestion(ctx context.Context, q ports.Question, notice *port
 		if t.Origin.Kind == "cluster" || t.Origin.Kind == "cluster_host_git" {
 			answerCommand = "ato cluster answer"
 		}
-		if !policyQuestion {
+		if admissionQuestion {
+			if e = affectedRow(tx, ctx, ports.ErrStopped, `UPDATE tasks SET status='blocked',reason='FORBIDDEN',next_step=?,
+				revision=revision+1,updated_at=? WHERE id=? AND revision=? AND stop_requested=0`,
+				"Approve the task_admission action, then resume the task.", now, q.TaskID, t.Revision); e != nil {
+				return e
+			}
+		} else if !policyQuestion {
 			if e = affectedRow(tx, ctx, ports.ErrStopped, `UPDATE tasks SET status='waiting_input',reason='NEEDS_INPUT',next_step=?,
 				revision=revision+1,updated_at=? WHERE id=? AND revision=? AND stop_requested=0`, "Answer "+string(q.ID)+" via "+answerCommand+".", now, q.TaskID, t.Revision); e != nil {
 				return e
@@ -227,7 +234,8 @@ func (s *Local) RecordAnswer(ctx context.Context, id ports.TaskID, req ports.Ans
 			t.Summary.State == "cancelled" || t.Summary.State == "awaiting_acceptance") {
 			return record.Error(ports.ErrStaleRequest)
 		}
-		if (q.Occurrence != nil || q.RunID != nil) && !record.Equal(q.RunID, t.active) {
+		admissionQuestion := q.Kind == "action_policy" && q.Reason == "ACTION_POLICY_APPROVAL:"+string(ports.PolicyTaskAdmission) && t.active == nil
+		if (q.Occurrence != nil || q.RunID != nil) && !admissionQuestion && !record.Equal(q.RunID, t.active) {
 			return record.Error(ports.ErrStaleRequest)
 		}
 		if q.Occurrence != nil && q.Occurrence.Generation != nil {

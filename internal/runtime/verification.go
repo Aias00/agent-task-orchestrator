@@ -65,8 +65,12 @@ func (r *execution) check(ctx context.Context, p ports.Product) (ports.Product, 
 				}
 				r.product = &candidate
 			}
-			if err := r.engine.requirePolicy(ctx, ports.PolicyHostCheck, r.task, r.binding, purposeValues...); err != nil {
-				return p, set, err
+			// A host-check approval is consumed by this exact verification-only
+			// resume. Fresh rechecks have a new run binding and must ask again.
+			if !(r.prep.VerificationOnly && r.prep.Kind == ports.RunResume) {
+				if err := r.engine.requirePolicy(ctx, ports.PolicyHostCheck, r.task, r.binding, purposeValues...); err != nil {
+					return p, set, err
+				}
 			}
 			break
 		}
@@ -132,7 +136,8 @@ func (r *execution) check(ctx context.Context, p ports.Product) (ports.Product, 
 	p.Run = r.binding
 	if !r.verificationOnly() {
 		p.ProducingAttempt = r.binding.Attempt
-	} else if old := r.task.Product; r.prep.Kind == ports.RunRecheck && old != nil && old.ID == p.ID && old.ProducingAttempt > 0 {
+		p.ProducingRun = r.binding.RunID
+	} else if old := r.task.Product; old != nil && old.ID == p.ID && old.ProducingAttempt > 0 {
 		p.ProducingAttempt, p.ProducingRun = old.ProducingAttempt, old.ProducingRun
 		if p.ProducingRun == "" {
 			p.ProducingRun = old.Run.RunID

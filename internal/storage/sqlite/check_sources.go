@@ -129,8 +129,9 @@ func (s *Local) verificationSnapshot(ctx context.Context, target ports.TaskBindi
 		}
 		f := task.CriterionFacts{TaskID: target.ID, RunID: t.active, Base: t.Spec.Base, Generation: target.Generation,
 			CheckFilesSHA256: t.Spec.CheckFilesDigest()}
-		if t.Product != nil && t.active != nil && t.Product.Run.RunID == *t.active &&
-			t.Product.Base == t.Spec.Base {
+		productRunActive := t.Product != nil && t.active != nil && t.Product.Run.RunID == *t.active
+		hostRunActive := t.Product != nil && t.HostGit != nil && t.active != nil && t.HostGit.Candidate.Run.RunID == *t.active
+		if t.Product != nil && (productRunActive || hostRunActive) && t.Product.Base == t.Spec.Base {
 			p := t.Product
 			f.ProductID = &p.ID
 			if p.InputRevision != nil && p.InputSHA256 != nil {
@@ -154,6 +155,33 @@ func (s *Local) verificationSnapshot(ctx context.Context, target ports.TaskBindi
 		fields := checkFields
 		limit := ""
 		var spec *ports.FrozenSpec
+		checkRunID := f.RunID
+		// Host publication uses a short-lived finalization run as the active
+		// run, while the checks belong to the worker run that produced the
+		// candidate. Preserve that evidence in status instead of presenting an
+		// empty check set for the publication run.
+		publicationRunActive := t.Product != nil && t.HostGit != nil && checkRunID != nil && t.HostGit.Candidate.Run.RunID == *checkRunID
+		if t.Product != nil && checkRunID != nil && t.Product.ProducingRun != "" &&
+			(publicationRunActive || t.Product.Run.RunID == *checkRunID) && t.Product.ProducingRun != *checkRunID {
+			var currentHasChecks bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM checks WHERE task_id=? AND run_id=?)`, target.ID, *checkRunID).Scan(&currentHasChecks); err != nil {
+				return err
+			}
+			if !currentHasChecks {
+				var producingHasChecks bool
+				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM checks WHERE task_id=? AND run_id=?)`, target.ID, t.Product.ProducingRun).Scan(&producingHasChecks); err != nil {
+					return err
+				}
+				if producingHasChecks {
+					checkRunID = &t.Product.ProducingRun
+					f.RunID = checkRunID
+					if t.Product.ProducingAttempt > 0 {
+						attempt := t.Product.ProducingAttempt
+						f.Attempt = &attempt
+					}
+				}
+			}
+		}
 		if t.Spec.CheckFiles != nil {
 			spec = &t.Spec
 		}
@@ -173,7 +201,7 @@ func (s *Local) verificationSnapshot(ctx context.Context, target ports.TaskBindi
 			}
 		}
 		f.Checks, err = s.checkRows(ctx, tx, latestChecks+"SELECT "+fields+",0 FROM checks c JOIN latest l ON c.run_id=l.run_id AND c.attempt IS l.attempt WHERE c.task_id=? ORDER BY c.id"+limit,
-			target.ID, f.RunID, f.RunID, target.ID)
+			target.ID, checkRunID, checkRunID, target.ID)
 		if err != nil {
 			return err
 		}
@@ -183,11 +211,11 @@ func (s *Local) verificationSnapshot(ctx context.Context, target ports.TaskBindi
 		if err = s.bindCheckSourcesForSpec(ctx, tx, f.Checks, spec); err != nil {
 			return err
 		}
-		if t.active != nil {
+		if checkRunID != nil {
 			var attempt ports.Attempt
 			if err = tx.QueryRowContext(ctx, `SELECT coalesce(max(json_extract(detail_json,'$.attempt')),0)
 				FROM events WHERE task_id=? AND run_id=?
-				AND kind IN ('worker_started','verification_dispatch_open','checks_finished')`, target.ID, *t.active).Scan(&attempt); err != nil {
+				AND kind IN ('worker_started','verification_dispatch_open','checks_finished')`, target.ID, *checkRunID).Scan(&attempt); err != nil {
 				return err
 			}
 			if attempt > 0 {
@@ -207,7 +235,7 @@ func (s *Local) verificationSnapshot(ctx context.Context, target ports.TaskBindi
 		}
 		checks, err = s.checkRows(ctx, tx, latestChecks+"SELECT "+checkFields+`,
 			NOT EXISTS(SELECT 1 FROM latest l WHERE c.run_id=l.run_id AND c.attempt IS l.attempt) FROM checks c WHERE c.task_id=? ORDER BY c.id`,
-			target.ID, f.RunID, f.RunID, target.ID)
+			target.ID, checkRunID, checkRunID, target.ID)
 		if err != nil {
 			return err
 		}

@@ -63,6 +63,9 @@ func (s *Local) publicationEvidence(ctx context.Context, tx *sql.Tx, t taskRow, 
 		}
 	}
 	workerRun, workerAttempt := verified, attempt
+	if p.ProducingRun != "" && p.ProducingAttempt > 0 {
+		workerRun, workerAttempt = p.ProducingRun, p.ProducingAttempt
+	}
 	recovery, e := readVerificationRecheck(ctx, tx, task, verified)
 	if e != nil {
 		return "", e

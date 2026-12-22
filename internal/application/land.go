@@ -22,24 +22,6 @@ func (a *Local) Land(ctx context.Context, c ports.Caller, q ports.LandRequest) (
 		return other.Land(ctx, c, q)
 	}
 	return maintenanceEffect(ctx, a, c, ports.OpLand, q.Key, t, q.Arguments(), func(ctx context.Context) (ports.ControlReceipt, error) {
-		if t.Product == nil {
-			return a.LandStandalone(ctx, t, q, nil)
-		}
-		purpose := string(t.Product.ID) + ":" + string(t.Spec.Digest)
-		if q.Push {
-			purpose += ":push"
-		} else {
-			purpose += ":local"
-		}
-		if q.ForceReview {
-			purpose += ":force-review"
-		}
-		if t.HostGit != nil {
-			purpose += ":" + string(t.HostGit.Candidate.Commit) + ":" + t.HostGit.Candidate.Ref
-		}
-		if err := a.requireActionPolicy(ctx, ports.PolicyGitPublication, t.Summary.Task.ID, purpose, &t.Product.Run.RunID); err != nil {
-			return ports.ControlReceipt{}, err
-		}
 		return a.LandStandalone(ctx, t, q, nil)
 	})
 }
@@ -56,6 +38,9 @@ func (a *Local) LandStandalone(ctx context.Context, t ports.TaskRecord, q ports.
 	override := q.ForceReview && (t.Summary.State == "stopped" || t.Summary.State == "blocked")
 	if t.Summary.Task.Kind != ports.StandaloneTask || t.Summary.ForegroundClosure != nil || t.Product == nil {
 		return empty, api(ports.ErrChecksRequired)
+	}
+	if err := a.requirePublicationPolicy(ctx, t, q); err != nil {
+		return empty, err
 	}
 	if override {
 		if t.WorktreeState != "present" || t.Worktree == nil {

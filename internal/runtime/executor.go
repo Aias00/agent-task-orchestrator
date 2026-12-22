@@ -836,6 +836,9 @@ func (r *execution) completeExecution(ctx context.Context, s *executionStages, p
 		return stageFinished, err
 	}
 	if r.task.Spec.Contract.CommitOnCompletion && (r.prep.Kind != ports.RunRecheck || r.unpublishedVerificationRecovery()) {
+		if r.engine.ActionPolicy.Decide(ports.PolicyGitPublication) == ports.PolicyDeny {
+			return stageFinished, r.block(ctx, ports.ErrForbidden, "Action policy denies git_publication.")
+		}
 		if repair, err := r.landingRepair(ctx, true); err != nil {
 			return stageFinished, err
 		} else if repair {
