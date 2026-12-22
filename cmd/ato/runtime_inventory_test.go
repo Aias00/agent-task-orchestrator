@@ -47,9 +47,9 @@ func TestRuntimeStatusIncludesUnsettledLedgers(t *testing.T) {
 
 	blocked := status()
 	if !blocked.Draining || len(blocked.ActiveRuns) != 0 ||
-		len(blocked.Unresolved) != 2 || blocked.Unresolved[0].Ref.TaskID != task ||
-		blocked.Unresolved[0].Reason != ports.ErrExecutionUnknown ||
-		blocked.Unresolved[1].Reason != ports.ErrRequestUnresolved ||
+		len(blocked.Unresolved) != 1 || blocked.Unresolved[0].Reason != ports.ErrRequestUnresolved ||
+		len(blocked.HistoricalUnresolved) != 1 || blocked.HistoricalUnresolved[0].Ref.TaskID != task ||
+		blocked.HistoricalUnresolved[0].Reason != ports.ErrExecutionUnknown ||
 		len(blocked.PendingCommands) != 1 || blocked.PendingCommands[0].State != ports.CommandPending {
 		t.Fatalf("incomplete runtime inventory: %+v", blocked)
 	}
