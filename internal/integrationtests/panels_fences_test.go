@@ -1,7 +1,6 @@
 package integrationtests
 
 import (
-	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -331,8 +330,7 @@ func TestPanelsACPRequestsShareRoundAndUnknownDeliveryFences(t *testing.T) {
 				return
 			}
 			r.run(t, "completed", "")
-			db, err := sql.Open("sqlite", r.path)
-			must(t, err)
+			db := openSQLite(t, r.path)
 			defer db.Close()
 			rows, err := db.QueryContext(r.ctx, "SELECT member_id,request_id,round FROM acpx_reviews WHERE task_id=? AND run_id=? ORDER BY rowid", taskOne, r.prep.RunID)
 			must(t, err)

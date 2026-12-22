@@ -1,6 +1,7 @@
 package mcpbridge
 
 import (
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/ingress"
 	"path/filepath"
 	"testing"
 
@@ -39,7 +40,7 @@ func TestTeamWorkflowMCPUsesAuthenticatedProjectStore(t *testing.T) {
 	project, err := a.CreateProject(ctx, caller, "team-p", workspace.ID, "Fixture project", []ports.RepoAlias{"demo"})
 	must(err)
 	gw := &gateway.Gateway{Backend: gateway.Backend{Projects: a}}
-	server, err := newServer(gw, p)
+	server, err := newServerForTransport(gw, p, ingress.MCPStdio, false)
 	must(err)
 	client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "fixture", Version: "1"}, nil)
 	x, y := mcpsdk.NewInMemoryTransports()

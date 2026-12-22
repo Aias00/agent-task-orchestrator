@@ -27,9 +27,7 @@ func readStopLedger(t *testing.T, f r2Fixture) stopLedger {
 		(SELECT COUNT(*) FROM events WHERE task_id=tasks.id AND kind='stop_observed'),
 		(SELECT COUNT(*) FROM events WHERE task_id=tasks.id AND kind=?) FROM tasks WHERE id=?`,
 		ports.RunChildCleanupEvent, fixtureTask).Scan(&saved.state, &saved.reason, &saved.revision, &saved.updatedAt, &saved.stopEvents, &saved.childEvents)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	return saved
 }
 
@@ -62,9 +60,7 @@ func TestSettleStopIdempotent(t *testing.T) {
 			before := readStopLedger(t, f)
 			settle := func(process ports.ProcessDisposition) {
 				t.Helper()
-				if err := f.SettleStop(f.ctx, req, process); err != nil {
-					t.Fatal(err)
-				}
+				must(t, f.SettleStop(f.ctx, req, process))
 			}
 			settle(tc.process)
 			first := readStopLedger(t, f)
@@ -111,17 +107,13 @@ func TestSettleStopIdempotentForUnclaimedLaunch(t *testing.T) {
 	}
 	req := requestFixtureStop(t, f)
 	before := readStopLedger(t, f)
-	if err := f.SettleStop(f.ctx, req, ports.ProcessExited); err != nil {
-		t.Fatal(err)
-	}
+	must(t, f.SettleStop(f.ctx, req, ports.ProcessExited))
 	first := readStopLedger(t, f)
 	if first.state != "blocked" || first.reason != ports.ErrExecutionUnknown || first.revision != before.revision+1 || first.stopEvents != before.stopEvents+1 {
 		t.Fatalf("first unclaimed settlement = %+v, before = %+v", first, before)
 	}
 	for _, process := range []ports.ProcessDisposition{ports.ProcessExited, ports.ProcessUnknown, ports.ProcessExited} {
-		if err := f.SettleStop(f.ctx, req, process); err != nil {
-			t.Fatal(err)
-		}
+		must(t, f.SettleStop(f.ctx, req, process))
 	}
 	if got := readStopLedger(t, f); got != first {
 		t.Fatalf("unclaimed launch replay changed the ledger from %+v to %+v", first, got)
@@ -133,9 +125,7 @@ func TestReadStopRecoveryTargetTracksReconciliation(t *testing.T) {
 	f.claim(t, r2Run)
 	f.openChecks(t)
 	req := requestFixtureStop(t, f)
-	if err := f.SettleStop(f.ctx, req, ports.ProcessExited); err != nil {
-		t.Fatal(err)
-	}
+	must(t, f.SettleStop(f.ctx, req, ports.ProcessExited))
 	checkTarget := func(state ports.TaskState, reason ports.ErrorCode, wantPending bool) {
 		t.Helper()
 		task, run, pending, err := f.ReadStopRecoveryTarget(f.ctx, req.TaskID)
@@ -146,13 +136,9 @@ func TestReadStopRecoveryTargetTracksReconciliation(t *testing.T) {
 	}
 	checkTarget("blocked", ports.ErrExecutionUnknown, true)
 	evidence, err := f.RecoveryEvidence(f.ctx, req.TaskID, *req.ExpectedRun)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	var recovery recoveryView
-	if err := json.Unmarshal(evidence, &recovery); err != nil {
-		t.Fatal(err)
-	}
+	must(t, json.Unmarshal(evidence, &recovery))
 	if _, err := f.RecordRecovery(f.ctx, ports.RecoveryResolution{Run: f.run.Binding, Actor: "fixture", Token: recovery.Token,
 		Evidence: contract.SHA256([]byte("verified stopped run"))}); err != nil {
 		t.Fatal(err)
@@ -165,12 +151,8 @@ func TestReadStopRecoveryTargetTracksVerificationExit(t *testing.T) {
 	f.claim(t, r2Run)
 	checks, _ := f.openChecks(t)
 	child := ports.ProcessIdentity{PID: 9217, Birth: "verification-child"}
-	if err := f.RecordChild(f.ctx, f.run.Binding, &child); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.RecordChild(f.ctx, f.run.Binding, nil); err != nil {
-		t.Fatal(err)
-	}
+	must(t, f.RecordChild(f.ctx, f.run.Binding, &child))
+	must(t, f.RecordChild(f.ctx, f.run.Binding, nil))
 	// Simulate another executor whose exit can be witnessed after settlement.
 	executor := *f.run.Executor
 	executor.PID++
@@ -178,9 +160,7 @@ func TestReadStopRecoveryTargetTracksVerificationExit(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := requestFixtureStop(t, f)
-	if err := f.SettleStop(f.ctx, req, ports.ProcessExited); err != nil {
-		t.Fatal(err)
-	}
+	must(t, f.SettleStop(f.ctx, req, ports.ProcessExited))
 	if _, err := f.writer.ExecContext(f.ctx, `WITH RECURSIVE retained(n) AS (
 		VALUES(1) UNION ALL SELECT n+1 FROM retained WHERE n<20000
 	) INSERT INTO events(task_id,run_id,kind,detail_json,created_at)
@@ -193,9 +173,7 @@ func TestReadStopRecoveryTargetTracksVerificationExit(t *testing.T) {
 	pagesRead := func() int {
 		t.Helper()
 		conn, err := f.reader.Conn(f.ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		defer conn.Close()
 		var pages int
 		if err := conn.Raw(func(raw any) error {
@@ -240,9 +218,7 @@ func TestReadStopRecoveryTargetTracksVerificationExit(t *testing.T) {
 	if idle, err := f.RuntimeIdle(f.ctx, req.TaskID, req.ExpectedRun); err != nil || !idle {
 		t.Fatalf("runtime after verification exit: idle = %t, err = %v", idle, err)
 	}
-	if err := f.SettleStop(f.ctx, req, ports.ProcessExited); err != nil {
-		t.Fatal(err)
-	}
+	must(t, f.SettleStop(f.ctx, req, ports.ProcessExited))
 	if got := readStopLedger(t, f); got.state != "stopped" || got.reason != ports.ErrStopped || got.revision != before.revision+1 || got.stopEvents != before.stopEvents+1 {
 		t.Fatalf("STOP after verification exit: %+v, before = %+v", got, before)
 	}
@@ -252,15 +228,11 @@ func TestSettleStopWithChildRecordsChangedObservations(t *testing.T) {
 	f := newR2Fixture(t, false, nil)
 	f.claim(t, r2Run)
 	child := ports.ProcessIdentity{PID: 9217, Birth: "stop-child"}
-	if err := f.RecordRunChild(f.ctx, f.run.Binding, child, nil); err != nil {
-		t.Fatal(err)
-	}
+	must(t, f.RecordRunChild(f.ctx, f.run.Binding, child, nil))
 	req := requestFixtureStop(t, f)
 	observe := func(process, disposition ports.ProcessDisposition) stopLedger {
 		t.Helper()
-		if err := f.SettleStopWithChild(f.ctx, req, process, &child, disposition); err != nil {
-			t.Fatal(err)
-		}
+		must(t, f.SettleStopWithChild(f.ctx, req, process, &child, disposition))
 		return readStopLedger(t, f)
 	}
 	live := observe(ports.ProcessUnknown, ports.ProcessLive)
@@ -286,14 +258,10 @@ func TestSettleStopWithChildRecordsChangedObservations(t *testing.T) {
 
 func TestSettleStopWithChildClearsSettledHostCheckOnce(t *testing.T) {
 	f, req, child := stoppedHostCheckFixture(t)
-	if err := f.SettleStop(f.ctx, req, ports.ProcessExited); err != nil {
-		t.Fatal(err)
-	}
+	must(t, f.SettleStop(f.ctx, req, ports.ProcessExited))
 	before := readStopLedger(t, f)
 	for range 3 {
-		if err := f.SettleStopWithChild(f.ctx, req, ports.ProcessExited, &child, ports.ProcessExited); err != nil {
-			t.Fatal(err)
-		}
+		must(t, f.SettleStopWithChild(f.ctx, req, ports.ProcessExited, &child, ports.ProcessExited))
 	}
 	after := readStopLedger(t, f)
 	run, err := f.Run(f.ctx, *req.ExpectedRun)
@@ -311,21 +279,15 @@ func TestStopRecoveryWaitReadsOnlyEventTipAfterFirstProbe(t *testing.T) {
 	f.claim(t, r2Run)
 	f.openChecks(t)
 	req := requestFixtureStop(t, f)
-	if err := f.SettleStop(f.ctx, req, ports.ProcessExited); err != nil {
-		t.Fatal(err)
-	}
+	must(t, f.SettleStop(f.ctx, req, ports.ProcessExited))
 	_, err := f.writer.ExecContext(f.ctx, `WITH RECURSIVE n(i) AS
         (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<8000)
         INSERT INTO events(task_id,run_id,kind,detail_json,created_at)
         SELECT ?,?,'stop_observed','{"state":"blocked"}',0 FROM n`, req.TaskID, r2Run)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	f.reader.SetMaxOpenConns(1)
 	var tip ports.EventID
-	if err := f.reader.QueryRowContext(f.ctx, "SELECT max(id) FROM events").Scan(&tip); err != nil {
-		t.Fatal(err)
-	}
+	must(t, f.reader.QueryRowContext(f.ctx, "SELECT max(id) FROM events").Scan(&tip))
 	probe := func() {
 		t.Helper()
 		_, _, pending, err := f.ReadStopRecoveryTarget(f.ctx, req.TaskID)

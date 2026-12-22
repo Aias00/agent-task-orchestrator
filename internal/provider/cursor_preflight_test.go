@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
@@ -59,7 +60,7 @@ func TestCursorPreflightDoctorAndWorkerAgree(t *testing.T) {
 				probes++
 				if _, bounded := ctx.Deadline(); !bounded || cmd.Role != ports.ProcessProbe || len(cmd.Stdin) != 0 ||
 					cmd.MaxOutputBytes <= 0 || !slices.Equal(cmd.Argv, []string{exe, "--help"}) ||
-					envValue(cmd.Env, "CURSOR_API_KEY") != "" {
+					platform.EnvValue(cmd.Env, "CURSOR_API_KEY") != "" {
 					t.Fatalf("unsafe probe invocation: %+v", cmd)
 				}
 				return successfulCursorHelp(tc.help), tc.err

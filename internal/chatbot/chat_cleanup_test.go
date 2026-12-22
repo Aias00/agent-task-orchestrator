@@ -11,6 +11,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/webhook"
+	"github.com/Aias00/agent-task-orchestrator/internal/webhook/webhooktest"
 )
 
 func TestCleanupUsesDeliveredListAndSkipsChangedHead(t *testing.T) {
@@ -43,9 +44,9 @@ func TestCleanupUsesDeliveredListAndSkipsChangedHead(t *testing.T) {
 	worker := chatWorker{runtime: cfg, host: h.ChatHost(), now: time.Now, inspect: h.ChatHost().WorktreeFacts, decide: func(context.Context, []chatLine) (chatDecision, error) {
 		return chatDecision{CleanupList: "tetherd"}, nil
 	}}
-	sendConversation(t, h, "om_list", "oc_example", "", "", "查看可清理的工作树")
-	stepFixture(t, worker.step)
-	stepFixture(t, h.Step)
+	webhooktest.SendConversation(t, h, "om_list", "oc_example", "", "", "查看可清理的工作树")
+	webhooktest.Step(t, worker.step)
+	webhooktest.Step(t, h.Step)
 	if len(fixture.replies) != 1 || !strings.Contains(fixture.replies[0].text, "9. "+facts.Worktrees[8].Name) || strings.Contains(fixture.replies[0].text, facts.Worktrees[9].Name) {
 		t.Fatal(fixture.replies)
 	}
@@ -53,9 +54,9 @@ func TestCleanupUsesDeliveredListAndSkipsChangedHead(t *testing.T) {
 	facts.Worktrees[1].Head = strings.Repeat("2", 40)
 	facts.Worktrees[0], facts.Worktrees[8] = facts.Worktrees[8], facts.Worktrees[0]
 	for range 2 {
-		sendConversation(t, h, "om_clear", "oc_example", "om_list_reply", "", "将前8个可以安全清理的清理掉")
-		stepFixture(t, worker.step)
-		stepFixture(t, h.Step)
+		webhooktest.SendConversation(t, h, "om_clear", "oc_example", "om_list_reply", "", "将前8个可以安全清理的清理掉")
+		webhooktest.Step(t, worker.step)
+		webhooktest.Step(t, h.Step)
 	}
 	if len(removed) != 7 || removed[0] != first || removed[6] != facts.Worktrees[7].Name || len(fixture.replies) != 2 || strings.Count(fixture.replies[1].text, "已清理") != 7 {
 		t.Fatalf("removed %v, replies %v", removed, fixture.replies)
@@ -74,7 +75,7 @@ func TestSignedChatOperationsDoNotDependOnModel(t *testing.T) {
 	const id = "task-00000000000000000000000000000001"
 	writes := 0
 	fixture.transport = func(r *http.Request) (*http.Response, error) {
-		if r.URL.Host != "127.0.0.1:8765" || r.Header.Get("Authorization") != "Bearer "+fixtureBearer {
+		if r.URL.Host != "127.0.0.1:8765" || r.Header.Get("Authorization") != "Bearer "+webhooktest.BearerToken {
 			t.Fatal("unexpected destination")
 		}
 		reply := httptest.NewRecorder()
@@ -95,10 +96,10 @@ func TestSignedChatOperationsDoNotDependOnModel(t *testing.T) {
 	worker := chatWorker{runtime: cfg, host: h.ChatHost(), now: time.Now}
 	for i, prompt := range []string{"ATO 操作", "/ato op stop {\"task_id\":\"" + id + "\"}", "ATO 操作 runtime_drain {\"mode\":\"drain\"}", "ATO 操作 list {\"repo\":\"other\"}", "ATO 操作 submit {\"repo\":\"tetherd\",\"spec\":{}}"} {
 		msg := fmt.Sprintf("om_call_%d", i)
-		sendConversation(t, h, msg, "oc_example", "", "", prompt)
-		stepFixture(t, worker.step)
-		sendConversation(t, h, msg, "oc_example", "", "", prompt)
-		stepFixture(t, worker.step)
+		webhooktest.SendConversation(t, h, msg, "oc_example", "", "", prompt)
+		webhooktest.Step(t, worker.step)
+		webhooktest.SendConversation(t, h, msg, "oc_example", "", "", prompt)
+		webhooktest.Step(t, worker.step)
 		var code string
 		for _, row := range statusFixture(t, fixture.dir) {
 			if row.MessageID == msg {

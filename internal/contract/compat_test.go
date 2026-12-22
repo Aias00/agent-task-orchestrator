@@ -95,51 +95,35 @@ const fixtureTree = ports.GitOID("0000000000000000000000000000000000000002")
 
 func TestNormalizeSpecGolden(t *testing.T) {
 	input := fixture(t, "core", "spec-input.json")
-	tests := []struct {
-		name       string
-		historical bool
-		worker     *int64
-	}{
-		{"current", false, nil},
-		{"legacy", true, ptr(int64(600))},
+	raw, err := parseObject(input, ports.ErrInvalidJSON)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			raw, err := parseObject(input, ports.ErrInvalidJSON)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if tc.historical {
-				raw = legacyDefaults(raw)
-			}
-			repo := ports.Repository{Alias: "demo", Root: "/fixture/repo", Key: "/fixture/repository.git"}
-			spec, err := freezeTask(raw, repo, fixtureBase, fixtureTree, false, tc.historical, func(path string) (ports.SHA256, error) {
-				if path != "docs/规则.md" {
-					t.Fatalf("unexpected blob lookup of %q", path)
-				}
-				return "000000000000000000000000000000000000000000000000000000000000000b", nil
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			expected := bytes.TrimSuffix(fixture(t, "core", "spec-"+tc.name+".golden.json"), []byte("\n"))
-			if !bytes.Equal(spec.Document, expected) || spec.Digest != expectedSHA(expected) {
-				t.Fatalf("normalized = %s, %s", spec.Document, spec.Digest)
-			}
-			if !same(spec.Contract.LegacyTimeoutSeconds, tc.worker) || spec.Legacy != tc.historical ||
-				spec.Contract.Agent.Transport != ports.WorkerAppServer || spec.BaseTree != fixtureTree {
-				t.Fatalf("bad typed contract: %#v", spec)
-			}
-			stored := append([]byte(" \n"), expected...)
-			old, err := ReadFrozenTask(stored, spec.Digest, repo, fixtureTree)
-			if err != nil || !bytes.Equal(old.Document, stored) {
-				t.Fatalf("frozen reload = %s, %v", old.Document, err)
-			}
-			view, err := WorkerContractView(spec, ports.StandaloneTask)
-			if err != nil || !bytes.Contains(view, []byte(`["fixture-check","name with spaces","--literal=$X"]`)) {
-				t.Fatalf("worker view = %s, %v", view, err)
-			}
-		})
+	repo := ports.Repository{Alias: "demo", Root: "/fixture/repo", Key: "/fixture/repository.git"}
+	spec, err := freezeTask(raw, repo, fixtureBase, fixtureTree, false, nil, func(path string) (ports.SHA256, error) {
+		if path != "docs/规则.md" {
+			t.Fatalf("unexpected blob lookup of %q", path)
+		}
+		return "000000000000000000000000000000000000000000000000000000000000000b", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := bytes.TrimSuffix(fixture(t, "core", "spec-current.golden.json"), []byte("\n"))
+	if !bytes.Equal(spec.Document, expected) || spec.Digest != expectedSHA(expected) {
+		t.Fatalf("normalized = %s, %s", spec.Document, spec.Digest)
+	}
+	if spec.Contract.Agent.Transport != ports.WorkerAppServer || spec.BaseTree != fixtureTree {
+		t.Fatalf("bad typed contract: %#v", spec)
+	}
+	stored := append([]byte(" \n"), expected...)
+	old, err := ReadFrozenTask(stored, spec.Digest, repo, fixtureTree)
+	if err != nil || !bytes.Equal(old.Document, stored) {
+		t.Fatalf("frozen reload = %s, %v", old.Document, err)
+	}
+	view, err := WorkerContractView(spec, ports.StandaloneTask)
+	if err != nil || !bytes.Contains(view, []byte(`["fixture-check","name with spaces","--literal=$X"]`)) {
+		t.Fatalf("worker view = %s, %v", view, err)
 	}
 }
 
@@ -197,70 +181,25 @@ func TestReplayFrozenTask(t *testing.T) {
 	c, repo := fixtureCodec(t)
 	node := ports.NodeID("fixture")
 	req := ports.SpecNormalization{Source: ports.SpecSource{RepoAlias: "demo", Node: &node,
-		RawSpec: fixture(t, "core", "spec-input.json")}, Repository: repo, Historical: true}
+		RawSpec: fixture(t, "core", "spec-input.json")}, Repository: repo}
 	frozen, err := c.NormalizeTask(context.Background(), req)
-	if err != nil || !same(frozen.Contract.LegacyTimeoutSeconds, ptr(int64(600))) {
+	if err != nil {
 		t.Fatalf("normalization = %#v, %v", frozen, err)
 	}
 	preview, err := ValidationPreview(frozen, req)
 	if err != nil || !bytes.Contains(preview, []byte(`"execution_deadline":null`)) ||
-		!bytes.Contains(preview, []byte(`"reviewer_timeout_source":"default"`)) {
+		bytes.Contains(preview, []byte(`"timeout_source"`)) {
 		t.Fatalf("preview = %s, %v", preview, err)
 	}
 	replayed, err := c.ReplayTask(context.Background(), req, frozen.Document, frozen.Digest)
 	if err != nil || replayed.Digest != frozen.Digest {
 		t.Fatalf("replay = %#v, %v", replayed, err)
 	}
-	req.Historical = false
+	req.Source.Node = nil
+	frozen.Digest = SHA256([]byte("wrong"))
 	_, err = c.ReplayTask(context.Background(), req, frozen.Document, frozen.Digest)
 	if err == nil || PublicError(err).Code != ports.ErrBindingChanged {
-		t.Fatalf("wrong replay mode accepted: %v", err)
-	}
-}
-
-func TestNormalizedTaskTimeoutSources(t *testing.T) {
-	c, repo := fixtureCodec(t)
-	raw, err := parseObject(fixture(t, "core", "spec-input.json"), ports.ErrInvalidJSON)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw["reviewer"] = object{"members": []object{
-		{"id": "specified", "agent": object{"kind": "codex"}, "timeout_seconds": 275},
-		{"id": "defaulted", "agent": object{"kind": "agy"}},
-	}}
-	doc, err := Encode(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request := ports.SpecNormalization{Source: ports.SpecSource{RepoAlias: "demo", RawSpec: doc}, Repository: repo}
-	for _, historical := range []bool{false, true} {
-		request.Historical = historical
-		frozen, err := c.NormalizeTask(context.Background(), request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		record := ports.TaskRecord{Spec: frozen}
-		if err := PopulateTaskTimeoutSources(&record, request); err != nil {
-			t.Fatal(err)
-		}
-		if record.LegacyReviewerSources["specified"] != "spec" || record.LegacyReviewerSourcesRaw != nil {
-			t.Fatalf("reviewer sources = %#v, raw = %s", record.LegacyReviewerSources, record.LegacyReviewerSourcesRaw)
-		}
-		if historical {
-			if !same(record.LegacySpecTimeoutSource, ptr("default")) || record.LegacyReviewerSources["defaulted"] != "default" {
-				t.Fatalf("historical source projection = %#v", record)
-			}
-			preview, err := ValidationPreview(frozen, request)
-			if err != nil || !bytes.Contains(preview, []byte(`"timeout_seconds":300,"timeout_source":"default"`)) ||
-				!bytes.Contains(preview, []byte(`"execution_deadline":null`)) {
-				t.Fatalf("historical preview = %s, %v", preview, err)
-			}
-		} else if record.LegacySpecTimeoutSource != nil || len(record.LegacyReviewerSources) != 1 {
-			t.Fatalf("current source projection = %#v", record)
-		}
-		if record.Spec.Digest != frozen.Digest || !bytes.Equal(record.Spec.Document, frozen.Document) {
-			t.Fatal("source projection changed the frozen spec")
-		}
+		t.Fatalf("wrong replay digest accepted: %v", err)
 	}
 }
 
@@ -592,26 +531,6 @@ func TestDistributedTaskSpecExamples(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
-	}
-}
-
-func TestWritableRootsSubmissionSchema(t *testing.T) {
-	field := func(rule object, name string) object { return rule["properties"].(object)[name].(object) }
-	check := func(task object, limit int) {
-		t.Helper()
-		roots := field(field(field(task, "worker_contract"), "permissions"), "writable_roots")
-		if roots["minItems"] != 0 || roots["maxItems"] != limit {
-			t.Fatalf("writable_roots bounds = %v..%v, want 0..%d", roots["minItems"], roots["maxItems"], limit)
-		}
-	}
-	for _, cluster := range []bool{false, true} {
-		variants := submissionSchema(cluster)["oneOf"].([]object)
-		check(variants[0], 16)
-		check(variants[1], 16)
-		check(field(variants[1], "children")["items"].(object), 16)
-		if !cluster {
-			check(variants[2], 0) // The repo-less workspace contract remains isolated.
-		}
 	}
 }
 

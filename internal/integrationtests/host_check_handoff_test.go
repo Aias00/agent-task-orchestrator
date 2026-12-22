@@ -24,9 +24,7 @@ import (
 )
 
 func TestHostCheckReceiptAndResume(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires temporary local Git worktrees")
-	}
+	requireGitIntegration(t)
 	for _, scenario := range []string{"passed", "failed", "changed", "equivalent", "input changed"} {
 		t.Run(scenario, func(t *testing.T) { testHostCheckReceiptAndResume(t, scenario, false) })
 	}

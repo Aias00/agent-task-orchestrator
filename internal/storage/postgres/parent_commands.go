@@ -203,6 +203,16 @@ func (s *Store) EnqueueParentControl(ctx context.Context, a ports.ParentControlA
 	return
 }
 
+func (s *Store) ParentCommand(ctx context.Context, parent ports.TaskID, id ports.CommandID) (out ports.ParentCommand, err error) {
+	err = s.tx(ctx, true, true, func(tx pgx.Tx) error {
+		var err error
+		out, err = scanParentCommand(tx.QueryRow(ctx, "SELECT "+parentCommandFields+
+			" FROM ato_cluster.workflow_commands WHERE workflow_id=$1 AND id=$2", parent, id))
+		return err
+	})
+	return
+}
+
 func (s *Store) ParentCommandHistory(ctx context.Context, id ports.TaskID, p ports.InputPage) (out ports.Page[ports.ParentCommand], err error) {
 	cursor, limit, e := pageArgs(p)
 	if e != nil {

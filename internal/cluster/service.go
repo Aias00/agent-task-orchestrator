@@ -524,9 +524,6 @@ func (s Service) Resume(ctx context.Context, c ports.Caller, q ports.ResumeReque
 	if q.Automatic {
 		args["automatic"] = true
 	}
-	if q.LegacyTimeoutSeconds != nil {
-		args["timeout_seconds"] = *q.LegacyTimeoutSeconds
-	}
 	if q.Expected != nil {
 		args["expected_binding"] = q.Expected
 	}

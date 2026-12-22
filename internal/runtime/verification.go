@@ -3,11 +3,14 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/verification"
 )
 
 func (r *execution) checkProduct(ctx context.Context) (ports.Product, []task.GuardrailViolation, error) {
@@ -54,6 +57,9 @@ func (r *execution) check(ctx context.Context, p ports.Product) (ports.Product, 
 	}
 	req := ports.CheckRequest{Binding: r.binding, Worktree: r.wt, Criteria: r.task.Spec.Contract.Acceptance, Snapshot: &p.ID,
 		Inputs: r.inputs, Hooks: r.hooks(ctx).Exec, Handoff: r.hostCheckReceipt}
+	if m := r.task.Spec.CheckFiles; m != nil {
+		req.CheckFilesSHA256 = m.Digest
+	}
 	req.Hooks.GoTestActivity = GoTestActivitySink(r.engine.RuntimeRoot, r.binding, r.goTestKey)
 	call, cancel := short(ctx)
 	ref, err := r.engine.Verify.OpenCheckDispatch(call, req)
@@ -71,6 +77,10 @@ func (r *execution) check(ctx context.Context, p ports.Product) (ports.Product, 
 		return p, set, cleanupErr
 	}
 	if err != nil {
+		code := codeOf(err, "")
+		if req.CheckFilesSHA256 != "" && (code == ports.ErrGuardrailViolation || code == ports.ErrProductChanged) {
+			return p, set, errors.Join(err, r.settleCheckExit(ctx, ref, code))
+		}
 		return p, set, err
 	}
 	if err = r.requireRunning(ctx); err != nil {
@@ -126,6 +136,28 @@ func (r *execution) check(ctx context.Context, p ports.Product) (ports.Product, 
 	return p, set, err
 }
 
+func (r *execution) settleCheckExit(ctx context.Context, ref ports.EventRef, code ports.ErrorCode) error {
+	tx, ok := r.engine.Verify.(ports.VerificationExitTx)
+	if !ok {
+		return invalid(ports.ErrUnsupportedCapability)
+	}
+	call, cancel := short(ctx)
+	defer cancel()
+	run, err := r.engine.Rows.Run(call, r.binding.RunID)
+	if err != nil {
+		return err
+	}
+	if run.Executor == nil {
+		return invalid(ports.ErrBindingChanged)
+	}
+	err = tx.SettleVerificationExit(call, ports.VerificationExit{Run: r.binding, Dispatch: ref,
+		Executor: *run.Executor, Reason: code, Unissued: r.verificationUnissued})
+	if err == nil {
+		r.verificationDispatch = nil
+	}
+	return err
+}
+
 func productDocument(p ports.Product) (ports.JSONDocument, error) {
 	doc := map[string]any{"product_id": p.ID, "run_id": p.Run.RunID, "base": p.Base,
 		"branch": strings.TrimPrefix(p.Branch, "refs/heads/"), "checks_sha256": p.ChecksSHA256}
@@ -170,11 +202,15 @@ func (r *execution) observeProduct(ctx context.Context, p ports.Product) error {
 }
 
 func (r *execution) productObservation(ctx context.Context, p ports.Product) ([]task.GuardrailViolation, error) {
+	frozen, err := verification.ObserveCheckFiles(ctx, r.engine.Products, r.wt, r.task.Spec)
+	if err != nil {
+		return nil, err
+	}
 	diff, err := productDiff(ctx, r.engine.Products, r.wt)
 	if err != nil {
 		return nil, err
 	}
-	violations := task.GuardrailViolations(r.task.Spec.Guardrails, diff.Files)
+	violations := append(frozen, task.GuardrailViolations(r.task.Spec.Guardrails, diff.Files)...)
 	if len(violations) > 0 {
 		return violations, invalid(ports.ErrGuardrailViolation)
 	}
@@ -188,7 +224,9 @@ func (r *execution) productObservation(ctx context.Context, p ports.Product) ([]
 	if result := r.executionResult; result != nil {
 		if result.ProductID != p.ID {
 			result.Checks = nil
+			result.ChecksOmitted = 0
 			result.Risks = nil
+			result.RisksOmitted = 0
 		}
 		result.ProductID, result.Base = p.ID, diff.Base
 		result.FilesKnown = true
@@ -260,7 +298,7 @@ func (r *execution) readReviewInitials(ctx context.Context, group ports.ReviewGr
 		if !m.Result.OK || m.Binding.MemberID == nil || m.Result.Verdict == nil {
 			return nil, nil, invalid(ports.ErrInvalidEvidence)
 		}
-		item := map[string]any{"member_id": *m.Binding.MemberID, "verdict": wireVerdict(m.Result.Verdict)}
+		item := map[string]any{"member_id": *m.Binding.MemberID, "verdict": contract.ReviewVerdictFields(m.Result.Verdict)}
 		if *m.Binding.MemberID == member {
 			initials["own"] = item
 		} else {
@@ -273,30 +311,6 @@ func (r *execution) readReviewInitials(ctx context.Context, group ports.ReviewGr
 	}
 	doc, err := document(initials)
 	return doc, peer, err
-}
-
-func wireFindings(rows []ports.Finding) []any {
-	findings := make([]any, 0, len(rows))
-	for _, f := range rows {
-		if len(f.Document) > 0 {
-			findings = append(findings, f.Document)
-			continue
-		}
-		findings = append(findings, map[string]string{"id": f.ID, "severity": f.Severity, "category": f.Category, "file": f.File,
-			"lines": f.Lines, "title": f.Title, "evidence": f.Evidence, "required_fix": f.RequiredFix})
-	}
-	return findings
-}
-
-func wireVerdict(v *ports.ReviewVerdict) map[string]any {
-	verdict := map[string]any{"verdict": v.Verdict, "summary": v.Summary, "findings": wireFindings(v.Findings),
-		"checked_items": append([]string{}, v.CheckedItems...), "residual_risks": append([]string{}, v.Risks...)}
-	if v.Assessments != nil {
-		a := v.Assessments
-		verdict["assessments"] = map[string]any{"requirements": map[string]string{"conclusion": a.Requirements.Conclusion, "summary": a.Requirements.Summary},
-			"code_quality": map[string]string{"conclusion": a.CodeQuality.Conclusion, "summary": a.CodeQuality.Summary}, "missing_evidence": append([]string{}, a.MissingEvidence...)}
-	}
-	return verdict
 }
 
 func (r *execution) finishChecksOnly(ctx context.Context, p ports.Product) error {
@@ -357,7 +371,7 @@ func (r *execution) observeRecheck(ctx context.Context, p ports.Product) error {
 	if err != nil {
 		return err
 	}
-	if receipt.State != ports.EffectApplied || receipt.RefHead == nil || !equal(receipt.RefHead, saved.RefHead) {
+	if receipt.State != ports.EffectApplied || receipt.RefHead == nil || !record.Equal(receipt.RefHead, saved.RefHead) {
 		return invalid(ports.ErrHostGitConflict)
 	}
 	return nil
@@ -379,9 +393,16 @@ func (r *execution) captureResultChecks(p ports.Product, set ports.CheckSet) {
 		return
 	}
 	for _, receipt := range set.Receipts[:min(len(set.Receipts), 100)] {
+		// A saved receipt for different check files cannot attest this run.
+		if manifest := r.task.Spec.CheckFiles; manifest != nil && receipt.CheckFilesSHA256 != manifest.Digest {
+			result.Checks = append(result.Checks, "invalidated")
+			continue
+		}
 		switch receipt.State {
 		case "passed", "failed", "skipped", "error":
 			result.Checks = append(result.Checks, receipt.State)
+		default:
+			result.ChecksOmitted++
 		}
 	}
 }

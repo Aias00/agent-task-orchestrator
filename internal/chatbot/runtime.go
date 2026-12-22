@@ -6,12 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 	"time"
-	"unicode"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/webhook"
 )
 
@@ -44,11 +40,7 @@ func (r *runtime) IsOperation(text string) bool {
 }
 
 func (r *runtime) Scope(m webhook.ChatMessage, routes webhook.ChatRoutes) (string, error) {
-	return r.chat.scope(m, routes, false)
-}
-
-func (r *runtime) LegacyPlacementScope(m webhook.ChatMessage, routes webhook.ChatRoutes) (string, error) {
-	return r.chat.scope(m, routes, true)
+	return r.chat.scope(m, routes)
 }
 
 func (r *runtime) Run(ctx context.Context, host webhook.ChatHost) error {
@@ -86,20 +78,6 @@ const (
 	inFlight        = "in_flight"
 	uncertain       = "uncertain"
 	inputCommand    = "input"
-	followupDenied  = "当前会话无法操作该任务。"
-	inputUncertain  = "无法确认补充材料是否已保存。请在 ATO 核对补充记录。"
+
+	inputUncertain = "无法确认补充材料是否已保存。请在 ATO 核对补充记录。"
 )
-
-func validMaterial(text string, limit int) bool {
-	return text != "" && len(text) <= limit &&
-		strings.IndexFunc(text, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }) == -1
-}
-
-func visible(s string, max int) bool {
-	return s != "" && len(s) <= max && strings.IndexFunc(s, func(r rune) bool { return r < 32 || r > 126 }) == -1
-}
-
-func decodeObject(raw []byte, dst any) bool {
-	_, err := (contract.Codec{}).StrictObject(raw, ports.ErrInvalidJSON)
-	return err == nil && json.Unmarshal(raw, dst) == nil
-}

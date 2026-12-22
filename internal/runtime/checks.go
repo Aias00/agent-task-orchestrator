@@ -19,6 +19,9 @@ type HostChecks struct {
 var _ ports.HostChecks = HostChecks{}
 
 func (h HostChecks) RunChecks(ctx context.Context, r ports.CheckRequest) (ports.CheckSet, error) {
+	if r.CheckFilesSHA256 != "" {
+		return ports.CheckSet{}, invalid(ports.ErrUnsupportedCapability)
+	}
 	run := r.Binding
 	set := ports.CheckSet{
 		Run: run, Dispatch: r.Dispatch,

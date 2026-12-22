@@ -2,6 +2,7 @@ package mcpbridge
 
 import (
 	"encoding/json"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/ingress"
 	"slices"
 	"testing"
 
@@ -22,7 +23,7 @@ type workflowSchema struct {
 func TestWorkflowLocalMCPDiscovery(t *testing.T) {
 	principal := auth.Principal{Name: "fixture", Authority: ports.LocalAuthority, Scopes: map[ports.Scope]bool{ports.ScopeControl: true}}
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
-	srv, err := newServer(&gateway.Gateway{}, principal)
+	srv, err := newServerForTransport(&gateway.Gateway{}, principal, ingress.MCPStdio, false)
 	if err != nil {
 		t.Fatal(err)
 	}

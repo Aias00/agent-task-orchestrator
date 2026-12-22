@@ -24,7 +24,6 @@ func TestMCPStdioUsageBeforeBootstrap(t *testing.T) {
 		want ports.ErrorCode
 	}{
 		{"local", []string{"mcp", "--stdio"}, ports.ErrUsage},
-		{"cluster", []string{"cluster", "mcp", "--stdio"}, ports.ErrUsage},
 		{"missing-config-file", []string{"mcp", "--stdio", "--config", "missing.json"}, ports.ErrInvalidServerConfig},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -22,9 +22,7 @@ func TestWatchdogHistoricalErrorsAndMetricWriteCAS(t *testing.T) {
 			fixtureTask, task.Revision, task.Summary.State, `{"observed_active_seconds":9,"observation":{"state":"quiet"}}`)
 		return err
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	sample, _, err := store.ReadWatchdog(ctx, fixtureTask)
 	if err != nil || sample == nil || sample.State != ports.ObservationUnavailable {
 		t.Fatalf("legacy sample: %#v %v", sample, err)
@@ -40,9 +38,7 @@ func TestWatchdogHistoricalErrorsAndMetricWriteCAS(t *testing.T) {
 		Task: task.Summary.Task, Revision: task.Revision, At: time.Unix(103, 250_000_000),
 		Detail: json.RawMessage(`{"observer_progress":"synthetic","prior_sampled_at":100,"observed_active_seconds":9}`),
 	}
-	if err := store.SaveWatchdog(ctx, next, nil); err != nil {
-		t.Fatal(err)
-	}
+	must(t, store.SaveWatchdog(ctx, next, nil))
 	late := next
 	late.At = time.Unix(102, 0)
 	late.Detail = json.RawMessage(`{"observer_progress":"late","prior_sampled_at":103.25}`)

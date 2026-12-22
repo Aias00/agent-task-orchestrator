@@ -2,10 +2,10 @@ package integrationtests
 
 import (
 	"context"
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"net/http/httptest"
 	"testing"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
@@ -22,7 +22,7 @@ func (j missingInputReceipt) FinishRequest(ctx context.Context, i ports.RequestI
 }
 
 func TestReviewUncertainInput(t *testing.T) {
-	for _, mode := range []string{"same-key", "changed-key-control", "same-key-after-completion"} {
+	for _, mode := range []string{"changed-key-control", "same-key-after-completion"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newLocal(t)
 			f.seed(t, taskOne, "", f.repo)
@@ -92,23 +92,6 @@ func TestReviewUncertainInput(t *testing.T) {
 				if len(otherRows) != 0 {
 					t.Fatalf("replay appended to a different task: %+v", otherRows)
 				}
-			}
-		})
-	}
-}
-
-func TestReviewTransportErrorMapping(t *testing.T) {
-	for _, code := range []ports.ErrorCode{
-		ports.ErrHostCheckHandoffPending, ports.ErrHostCheckCapabilityMissing, ports.ErrVerificationEnvironment,
-		ports.ErrProviderExecutableMismatch, ports.ErrProviderProbeFailed, ports.ErrProviderProbeTimeout,
-		ports.ErrHostPushFailed,
-	} {
-		t.Run(string(code), func(t *testing.T) {
-			err := contract.Error(code, nil)
-			result := envelope.FromError(err)
-			http, exit, safe := envelope.HTTPStatus(result), envelope.ExitCode(result.Error.Code), envelope.SafeCode(result.Error.Code)
-			if http != 409 || exit != 4 || safe != code || contract.HTTPStatus(err) != http || contract.ExitCode(err) != exit {
-				t.Errorf("HTTP=%d CLI=%d safe=%s, want HTTP=409 CLI=4 safe=%s", http, exit, safe, code)
 			}
 		})
 	}

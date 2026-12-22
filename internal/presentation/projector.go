@@ -27,7 +27,6 @@ type ProgressMeta struct {
 	ActivitySource        string
 	ObservedAt            *time.Time
 	BlockedBy             []string
-	LegacyAdvisory        bool
 	AcceptanceMilestones  []map[string]any
 	AuthenticationWitness string
 }

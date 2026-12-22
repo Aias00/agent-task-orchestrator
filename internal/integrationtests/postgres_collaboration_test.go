@@ -20,10 +20,7 @@ func TestPostgresCollaborationComposition(t *testing.T) {
 		"capacity": node.Capacity, "repositories": node.Repositories, "token_sha256": node.TokenSHA,
 	}}})
 	must(t, err)
-	store := &postgres.Store{Pool: pool, Cluster: "fixture", Policy: policy, PolicySHA: contract.SHA256(policy),
-		Nodes: nodes, Codec: contract.Codec{}}
-	_, err = store.Initialize(ctx)
-	must(t, err)
+	store := initPostgresController(t, ctx, pool, "fixture", nodes, policy)
 	for _, tc := range []struct {
 		version int
 		schema  string

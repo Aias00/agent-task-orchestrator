@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"golang.org/x/sys/unix"
 )
@@ -80,7 +81,10 @@ func runDirectory(root string, task ports.TaskID, run ports.RunID) (string, erro
 }
 
 func privateDirectory(path string) error {
-	if err := os.MkdirAll(path, 0700); err != nil {
+	if err := platform.EnsurePrivateDir(path, true); err != nil {
+		if errors.Is(err, platform.ErrPrivateDir) {
+			return invalid(ports.ErrInvalidEvidence)
+		}
 		return err
 	}
 	actual, err := filepath.EvalSymlinks(path)
@@ -96,13 +100,7 @@ func privateDirectory(path string) error {
 	if actual != expected {
 		return invalid(ports.ErrInvalidEvidence)
 	}
-	info, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
-		return invalid(ports.ErrInvalidEvidence)
-	}
+
 	return nil
 }
 

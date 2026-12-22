@@ -63,25 +63,25 @@ func (r *runtime) Followup(ctx context.Context, host webhook.ChatHost, c webhook
 
 func associationDenied(state string) webhook.ChatControlResult {
 	if state == inFlight {
-		return webhook.ChatControlResult{State: uncertain, Code: "followup_denied", Text: followupDenied}
+		return webhook.ChatControlResult{State: uncertain, Code: "followup_denied", Text: webhook.FollowupDenied}
 	}
-	return webhook.ChatControlResult{State: rejected, Code: "followup_denied", Text: followupDenied}
+	return webhook.ChatControlResult{State: rejected, Code: "followup_denied", Text: webhook.FollowupDenied}
 }
 
 func (rt *runtime) FollowupReply(ctx context.Context, host webhook.ChatHost, r webhook.ChatReply) (string, error) {
 	if r.Outcome == "followup_denied" {
-		return followupDenied, nil
+		return webhook.FollowupDenied, nil
 	}
 	a, allowed, err := host.Association(ctx)
 	if !allowed || err != nil || a.Task != r.TaskID {
-		return followupDenied, err
+		return webhook.FollowupDenied, err
 	}
 	text := r.Text
 	switch r.Outcome {
 	case "followup_status":
 		status, ok := host.AssociatedStatus(ctx)
 		if !ok {
-			return followupDenied, ctx.Err()
+			return webhook.FollowupDenied, ctx.Err()
 		}
 		text = fmt.Sprintf("任务 %s 当前状态为 %s。", a.Task, status.State)
 		if host.TaskWebURL() != "" {
@@ -117,7 +117,7 @@ func appendInputReceipt(ctx context.Context, host webhook.ChatHost, task string)
 	}
 	switch rejection {
 	case ports.ErrNotFound, ports.ErrForbidden, ports.ErrAuthRequired, ports.ErrBindingChanged, ports.ErrInvalidRepo:
-		return webhook.ChatControlResult{State: rejected, Code: "denied", Text: followupDenied}
+		return webhook.ChatControlResult{State: rejected, Code: "denied", Text: webhook.FollowupDenied}
 	case ports.ErrInputTaskCompleted, ports.ErrStopped:
 		return webhook.ChatControlResult{State: rejected, Code: "input_closed", Text: "任务已结束或停止，未保存补充材料。"}
 	case ports.ErrInputLimit, ports.ErrUsage, ports.ErrBodyTooLarge, ports.ErrInvalidEvidence:

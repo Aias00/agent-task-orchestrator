@@ -17,7 +17,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -134,7 +133,6 @@ func callNodeAuthority[T any](ctx context.Context, c *NodeProxyClient, binding p
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.token)
-	req.Header.Set(nodeCapabilitiesHeader, hostCheckV1)
 	response, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -167,19 +165,10 @@ func callNodeAuthority[T any](ctx context.Context, c *NodeProxyClient, binding p
 		if r.Error.Code != api.Code || response.StatusCode != contract.HTTPStatus(api) || !bytes.Equal(r.Data, []byte("null")) {
 			return out, bad
 		}
-		// The baseline proxy rejects the unknown capability probe as
-		// forbidden. Verify calls preserve the authority's actual decision.
-		if (op == opProxyCapabilities || op == opHostCheckDispatch) && !hostCheckOptIn(response.Header) && api.Code == ports.ErrForbidden &&
-			r.Error.TaskID == nil {
-			return out, contract.Error(ports.ErrUnsupportedCapability, nil)
-		}
 		return out, api
 	}
-	if response.StatusCode != http.StatusOK || jsonv2.Unmarshal(r.Data, &out) != nil {
+	if response.StatusCode != http.StatusOK || jsonv2.Unmarshal(r.Data, &out, json.FormatDurationAsNano(true)) != nil {
 		return out, bad
-	}
-	if (op == opProxyCapabilities || op == opVerifyHostCheck || op == opHostCheckDispatch) && !hostCheckOptIn(response.Header) {
-		return out, contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
 	return out, nil
 }
@@ -196,62 +185,7 @@ func (c *NodeProxyClient) RecordNodeHeartbeat(ctx context.Context, o ports.NodeO
 }
 
 func (c *NodeProxyClient) sendHeartbeat(ctx context.Context, op string, heartbeat proxyHeartbeat) error {
-	observation := &heartbeat.Observation
-	hasHostCheck := slices.ContainsFunc(observation.Board, func(sample ports.BoardObservation) bool { return sample.HostCheck != nil })
-	if hasHostCheck {
-		extended, err := c.supportsHostCheck(ctx, observation.Binding)
-		if err != nil {
-			return err
-		}
-		if !extended {
-			observation.Board = baselineCheckBoard(observation.Board)
-			hasHostCheck = false
-		}
-	}
-	_, err := callNodeAuthority[struct{}](ctx, c, observation.Binding, op, heartbeat)
-	if record.Is(err, ports.ErrInvalidJSON) && observation.Capabilities.HasWorkerDiagnostics() {
-		observation.Capabilities = observation.Capabilities.WithoutWorkerDiagnostics()
-		_, err = callNodeAuthority[struct{}](ctx, c, observation.Binding, op, heartbeat)
-	}
-	if record.Is(err, ports.ErrInvalidJSON) && len(observation.RepositoryStates) > 0 {
-		observation.RepositoryStates = nil
-		_, err = callNodeAuthority[struct{}](ctx, c, observation.Binding, op, heartbeat)
-	}
-	if record.Is(err, ports.ErrInvalidJSON) && slices.ContainsFunc(observation.Board, func(sample ports.BoardObservation) bool {
-		return sample.Stall != nil
-	}) {
-		observation.Board = slices.Clone(observation.Board)
-		for i := range observation.Board {
-			observation.Board[i].Stall = nil
-		}
-		_, err = callNodeAuthority[struct{}](ctx, c, observation.Binding, op, heartbeat)
-	}
-	// The controller can roll back between negotiation and the heartbeat.
-	if hasHostCheck && record.Is(err, ports.ErrInvalidJSON) {
-		observation.Board = baselineCheckBoard(observation.Board)
-		_, err = callNodeAuthority[struct{}](ctx, c, observation.Binding, op, heartbeat)
-	}
-	// Older controllers reject unknown fields while decoding the heartbeat,
-	// before recording any observation. Drop fields in reverse release order
-	// so a controller that supports worker starts can still receive them.
-	if record.Is(err, ports.ErrInvalidJSON) && slices.ContainsFunc(observation.Board, func(sample ports.BoardObservation) bool {
-		return sample.DiffUnavailableAt != nil
-	}) {
-		observation.Board = slices.Clone(observation.Board)
-		for i := range observation.Board {
-			observation.Board[i].DiffUnavailableAt = nil
-		}
-		_, err = callNodeAuthority[struct{}](ctx, c, observation.Binding, op, heartbeat)
-	}
-	if record.Is(err, ports.ErrInvalidJSON) && slices.ContainsFunc(observation.Board, func(sample ports.BoardObservation) bool {
-		return sample.WorkerStarts != nil
-	}) {
-		observation.Board = slices.Clone(observation.Board)
-		for i := range observation.Board {
-			observation.Board[i].WorkerStarts = nil
-		}
-		_, err = callNodeAuthority[struct{}](ctx, c, observation.Binding, op, heartbeat)
-	}
+	_, err := callNodeAuthority[struct{}](ctx, c, heartbeat.Observation.Binding, op, heartbeat)
 	return err
 }
 
@@ -279,15 +213,6 @@ func (c *NodeProxyClient) FenceTask(ctx context.Context, l ports.TaskLease, node
 }
 
 func (c *NodeProxyClient) SettleCommand(ctx context.Context, s ports.ClusterSettlement) error {
-	if s.Snapshot != nil {
-		extended, err := c.supportsHostCheck(ctx, c.binding)
-		if err != nil {
-			return err
-		}
-		if !extended {
-			s.Snapshot = baselineCheckStatusPtr(s.Snapshot)
-		}
-	}
 	_, err := callNodeAuthority[struct{}](ctx, c, c.binding, opSettleCommand, s)
 	return err
 }
@@ -310,6 +235,10 @@ func (c *NodeProxyClient) FenceParent(ctx context.Context, f ports.ParentFence, 
 	p, err := callNodeAuthority[proxyParentSnapshot](ctx, c, node, opFenceParent, f)
 	p.ParentSnapshot.Graph = p.Graph
 	return p.ParentSnapshot, err
+}
+
+func (c *NodeProxyClient) ParentCommand(ctx context.Context, parent ports.TaskID, id ports.CommandID) (ports.ParentCommand, error) {
+	return callNodeAuthority[ports.ParentCommand](ctx, c, c.binding, opParentCommand, proxyParentCommand{parent, id})
 }
 
 func (c *NodeProxyClient) ParentCommandHistory(ctx context.Context, id ports.TaskID, p ports.InputPage) (ports.Page[ports.ParentCommand], error) {
@@ -355,7 +284,7 @@ func runProxyFence[T any](ctx context.Context, c *NodeProxyClient, binding ports
 	timeout := time.Duration(session.Timeout)
 	var snapshot T
 	if timeout <= 0 || timeout > maxFenceTimeout || len(session.Data) == 0 || bytes.Equal(session.Data, []byte("null")) ||
-		jsonv2.Unmarshal(session.Data, &snapshot) != nil {
+		jsonv2.Unmarshal(session.Data, &snapshot, json.FormatDurationAsNano(true)) != nil {
 		return pub, contract.Error(ports.ErrNodeProtocolError, nil)
 	}
 	// The server starts its timer after the request was sent. Using the local
@@ -489,14 +418,6 @@ func (*NodeProxyClient) ReadReceipts(context.Context, ports.PrincipalID, ports.R
 }
 func (*NodeProxyClient) AcknowledgeReceipt(context.Context, ports.PrincipalID, ports.ReceiptAckRequest) (ports.ConsumerPosition, error) {
 	return ports.ConsumerPosition{}, proxyForbidden()
-}
-
-func (c *NodeProxyClient) supportsHostCheck(ctx context.Context, b ports.NodeBinding) (bool, error) {
-	_, err := callNodeAuthority[struct{}](ctx, c, b, opProxyCapabilities, struct{}{})
-	if record.Is(err, ports.ErrUnsupportedCapability) {
-		return false, nil
-	}
-	return err == nil, err
 }
 
 func (c *NodeProxyClient) verifyHostCheck(ctx context.Context, b ports.NodeBinding, q checkSiteRequest) error {

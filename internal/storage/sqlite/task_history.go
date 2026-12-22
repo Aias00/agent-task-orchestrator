@@ -177,7 +177,7 @@ func writeTaskHistory(ctx context.Context, tx *sql.Tx, actor ports.PrincipalID, 
 
 // History readers open old ledgers without installing write-time metadata.
 func OpenTaskHistoryLocal(ctx context.Context, path string, codec ports.ContractCodec, readonly bool, inspect ports.ProcessInspector) (*Local, error) {
-	return openCompatibleLocal(ctx, path, codec, readonly, inspect)
+	return OpenLocal(ctx, path, codec, "local", readonly, inspect)
 }
 
 func OpenTaskHistoryParents(ctx context.Context, taskDB string, codec ports.ContractCodec, readonly bool) (*Parents, error) {

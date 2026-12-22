@@ -93,7 +93,7 @@ type manualPushRecord struct {
 	Receipt *ports.LandingReceipt
 }
 
-func (r *Repository) deliverManualLanding(ctx context.Context, wt ports.Worktree, c ports.GitCandidate, push ports.LandingPush, check func(context.Context) error) (ports.LandingReceipt, error) {
+func (r *Repository) deliverManualLanding(ctx context.Context, wt ports.Worktree, c ports.GitCandidate, push ports.LandingPush, manifest *ports.FrozenCheckFiles, check func(context.Context) error) (ports.LandingReceipt, error) {
 	var receipt ports.LandingReceipt
 	dir, err := r.artifactDirectory(taskID(wt.Task), true)
 	if err != nil {
@@ -142,8 +142,11 @@ func (r *Repository) deliverManualLanding(ctx context.Context, wt ports.Worktree
 	if err := check(ctx); err != nil {
 		return receipt, err
 	}
-	current, err := r.landingReceipt(ctx, wt, c, true)
-	if err != nil || current.Head != push.Head || current.Target != push.Target || current.Push != "" {
+	current, err := r.landingReceipt(ctx, wt, c, manifest, true)
+	if err != nil {
+		return receipt, err
+	}
+	if current.Head != push.Head || current.Target != push.Target || current.Push != "" {
 		return receipt, failure(ports.ErrHostGitConflict, "manual push no longer matches the witnessed landing")
 	}
 	if err := save(); err != nil {

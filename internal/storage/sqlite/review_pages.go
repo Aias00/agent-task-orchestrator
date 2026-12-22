@@ -544,10 +544,11 @@ func (s *Local) StatusReviews(ctx context.Context, row ports.TaskRecord, run *po
 		var reviewedProduct *ports.ProductID
 		var config *ports.SHA256
 		var kind, verdict, rawVerdict string
+		var reviewID int64
 		var round int
-		err := tx.QueryRowContext(ctx, `SELECT run_id,product_id,reviewer_sha256,reviewer_kind,verdict,round,verdict_json
+		err := tx.QueryRowContext(ctx, `SELECT id,run_id,product_id,reviewer_sha256,reviewer_kind,verdict,round,verdict_json
 			FROM reviews WHERE task_id=? AND reviewer_kind<>'panel' ORDER BY id DESC LIMIT 1`, id).
-			Scan(&reviewedRun, &reviewedProduct, &config, &kind, &verdict, &round, &rawVerdict)
+			Scan(&reviewID, &reviewedRun, &reviewedProduct, &config, &kind, &verdict, &round, &rawVerdict)
 		if err != nil && err != sql.ErrNoRows {
 			return err
 		}
@@ -564,7 +565,7 @@ func (s *Local) StatusReviews(ctx context.Context, row ports.TaskRecord, run *po
 				}
 				approved = finished
 			}
-			summary := map[string]any{"run_id": reviewedRun, "product_id": reviewedProduct,
+			summary := map[string]any{"review_id": reviewID, "run_id": reviewedRun, "product_id": reviewedProduct,
 				"reviewer_kind": kind, "verdict": verdict, "round": round, "current": current, "approval_usable": approved}
 			if current {
 				fields, err := record.Decode[record.Object](rawVerdict)

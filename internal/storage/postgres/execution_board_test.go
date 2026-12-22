@@ -145,13 +145,30 @@ func TestBoardPostgresTaskLifecycleMigrationAndObservation(t *testing.T) {
 	}
 	_, err := s.AdmitCommand(ctx, fixtureAdmission("legacy-board-time", legacy))
 	must(err)
-	completeMigrationFixtureTask(t, ctx, s, legacy)
 	_, err = s.Pool.Exec(ctx, `DROP TRIGGER board_task_update_time ON ato_cluster.tasks;
 		ALTER TABLE ato_cluster.tasks DROP COLUMN task_updated_at;
-		UPDATE ato_cluster.meta SET version=7,draining=true WHERE singleton`)
+		DROP INDEX ato_cluster.workflow_commands_workflow_seq;
+		UPDATE ato_cluster.meta SET version=7,draining=false WHERE singleton`)
 	must(err)
-	_, err = s.Migrate(ctx, true)
+	if _, err := s.Migrate(ctx, true); !record.Is(err, ports.ErrBusy) {
+		t.Fatalf("migration without drain: %v", err)
+	}
+	_, err = s.Pool.Exec(ctx, `UPDATE ato_cluster.meta SET draining=true WHERE singleton`)
 	must(err)
+	if _, err := s.Migrate(ctx, true); !record.Is(err, ports.ErrBusy) {
+		t.Fatalf("migration with pending work: %v", err)
+	}
+	completeMigrationFixtureTask(t, ctx, s, legacy)
+	_, err = s.Pool.Exec(ctx, `TRUNCATE ato_cluster.board_authority_phase`)
+	must(err)
+	health, err := s.Migrate(ctx, true)
+	must(err)
+	var indexed, hasPhase bool
+	must(s.Pool.QueryRow(ctx, `SELECT to_regclass('ato_cluster.workflow_commands_workflow_seq') IS NOT NULL,
+		EXISTS(SELECT 1 FROM ato_cluster.board_authority_phase WHERE task_id=$1)`, legacy).Scan(&indexed, &hasPhase))
+	if health.Schema == nil || *health.Schema != ports.PGSchemaVersion || !indexed || hasPhase {
+		t.Fatalf("legacy migration: schema=%v, indexed=%v, phase=%v", health.Schema, indexed, hasPhase)
+	}
 	_, err = s.Pool.Exec(ctx, `UPDATE ato_cluster.meta SET draining=false WHERE singleton`)
 	must(err)
 	read := func(id ports.TaskID) ports.ClusterTask {

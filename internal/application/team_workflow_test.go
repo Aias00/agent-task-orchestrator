@@ -140,9 +140,12 @@ func TestTeamWorkflowHistoricalReadAndHandoff(t *testing.T) {
 		Leader: assignee.Principal, Members: []ports.PrincipalID{assignee.Principal, recipient.Principal},
 	})
 	projectMust(t, err)
-	template := ports.TeamTemplate{Squad: squad.TeamRef, Stages: []ports.TeamStage{
-		{Stage: ports.IssueTriage, Assignee: assignee.Principal, Gate: ports.GateHandoff},
-		{Stage: ports.IssueArchived, Gate: ports.GateHandoff},
+	template := struct {
+		Squad  ports.TeamRef     `json:"squad"`
+		Stages []ports.TeamStage `json:"stages"`
+	}{Squad: squad.TeamRef, Stages: []ports.TeamStage{
+		{Stage: ports.IssueTriage, Assignee: assignee.Principal, Gate: "handoff"},
+		{Stage: ports.IssueArchived, Gate: "handoff"},
 	}}
 	_, err = teamResourceSave(t, f.app, operator, f.main.ID, ports.TeamWorkflow, "migration", 0, template)
 	projectCode(t, err, ports.ErrUnsupportedCapability)

@@ -2,7 +2,6 @@ package integrationtests
 
 import (
 	"bytes"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -476,8 +475,7 @@ func TestOperationMatrixParentReceipts(t *testing.T) {
 	after.Document = encoded
 	transition := ports.ParentTransition{Before: before, After: after}
 	// An injected checkpoint write rollback must also suppress its receipt.
-	db, err := sql.Open("sqlite", sqlite.ParentPath(f.path))
-	must(t, err)
+	db := openSQLite(t, sqlite.ParentPath(f.path))
 	t.Cleanup(func() { must(t, db.Close()) })
 	_, err = db.ExecContext(f.ctx, `CREATE TRIGGER matrix_rollback BEFORE UPDATE OF state_json ON workflows
 		BEGIN SELECT RAISE(ABORT, 'synthetic checkpoint fault'); END`)
@@ -554,11 +552,14 @@ func TestOperationMatrixParentReceipts(t *testing.T) {
 }
 
 func TestOperationMatrixClusterAuthority(t *testing.T) {
-	clusterOps := catalog.NetworkOperations(ports.ClusterAuthority)
+	clusterOps := catalog.ServerOperations(ports.ClusterAuthority, false)
 	routes := catalog.RoutesFor(clusterOps)
 	node := ports.NodeBinding{Cluster: "fixture", Node: "east", Instance: "instance-east"}
-	data := newActionItemsMemory(t, node.Cluster, map[ports.NodeBinding][]ports.Repository{node: {{Alias: "demo"}}})
-	data.insert(taskOne, node.Node, "demo", "completed", nil)
+	authority := &timelineAuthority{task: ports.ClusterTask{
+		Task:      ports.TaskBinding{ID: taskOne, Kind: ports.StandaloneTask, Repository: ports.Repository{Alias: "demo"}},
+		Placement: ports.Placement{Node: node, Repo: "demo", LocalTaskID: taskOne},
+		Status:    "completed",
+	}}
 	for _, tc := range []struct {
 		operation ports.Operation
 		path      string
@@ -586,7 +587,7 @@ func TestOperationMatrixClusterAuthority(t *testing.T) {
 			if !slices.Contains(routes, catalog.Route{Method: http.MethodPost, Path: "/api/v1/tasks/{task_id}/" + tc.path, Operation: tc.operation}) {
 				t.Fatalf("missing cluster REST route for %s", tc.operation)
 			}
-			typed := cluster.Service{Auth: cluster.Grants{Authority: data.authority, Principals: map[ports.PrincipalID]cluster.PrincipalGrant{
+			typed := cluster.Service{Auth: cluster.Grants{Authority: authority, Principals: map[ports.PrincipalID]cluster.PrincipalGrant{
 				"reader": {Scopes: map[ports.Scope]bool{ports.ScopeRead: true}, Repositories: map[ports.NodeID]map[ports.RepoAlias]bool{node.Node: {"demo": true}}},
 			}}}
 			caller := ports.Caller{Authority: ports.ClusterAuthority, Principal: "reader", Origin: ports.OriginREST}
@@ -611,7 +612,7 @@ func TestOperationMatrixClusterAuthority(t *testing.T) {
 				AllowedHosts: map[string]bool{"fixture.invalid": true}, MaxBodyBytes: 1 << 20}
 			post := func(authority ports.Authority) envelope.Result {
 				t.Helper()
-				h := (&rest.Service{Gateway: gw, Config: cfg, Ops: catalog.NetworkOperations(authority)}).NewHandler()
+				h := (&rest.Service{Gateway: gw, Config: cfg, Ops: catalog.ServerOperations(authority, false)}).NewHandler()
 				path := "/api/v1/tasks/" + string(taskOne) + "/" + tc.path
 				req := request(f.ctx, http.MethodPost, path, tc.body, "matrix")
 				req.Header.Set("Authorization", "Bearer "+reader.Token)

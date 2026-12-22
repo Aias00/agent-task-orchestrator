@@ -3,7 +3,6 @@ package integrationtests
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -134,9 +133,7 @@ func (p legacyTaskPublisher) PublishRefCAS(_ context.Context, c ports.GitCandida
 }
 
 func TestRetryRecheckLegacyTaskPublication(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires ATO_INTEGRATION_GIT=1")
-	}
+	requireGitIntegration(t)
 	r := newReviewRegression(t, nil, nil, retryOptIn)
 	git := fixtureGit(t, r.localFixture)
 	git(r.repo.Root, "branch", "-M", "main")
@@ -161,9 +158,7 @@ func TestRetryRecheckLegacyTaskPublication(t *testing.T) {
 }
 
 func TestRetryUpgradeWitnessedLegacyCandidate(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires ATO_INTEGRATION_GIT=1")
-	}
+	requireGitIntegration(t)
 	r := newReviewRegression(t, nil, nil, retryOptIn)
 	git := fixtureGit(t, r.localFixture)
 	git(r.repo.Root, "branch", "-M", "main")
@@ -194,9 +189,7 @@ func TestRetryUpgradeWitnessedLegacyCandidate(t *testing.T) {
 }
 
 func TestRetryRecheckMissingPrimaryLanding(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires ATO_INTEGRATION_GIT=1")
-	}
+	requireGitIntegration(t)
 	r := newReviewRegression(t, nil, nil, retryOptIn)
 	git := fixtureGit(t, r.localFixture)
 	git(r.repo.Root, "branch", "-M", "main")
@@ -301,8 +294,7 @@ func TestRetryHostGitCASPreservesCompetingRef(t *testing.T) {
 
 func retrySQL(t *testing.T, r *reviewRegression, query string, args ...any) {
 	t.Helper()
-	db, err := sql.Open("sqlite", r.path)
-	must(t, err)
+	db := openSQLite(t, r.path)
 	defer db.Close()
 	result, err := db.ExecContext(r.ctx, query, args...)
 	must(t, err)
@@ -380,9 +372,7 @@ func TestRetryHostGitResumesOnlyVerifiedProduct(t *testing.T) {
 }
 
 func TestRetryHostGitLandsAfterCheckoutConflict(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires ATO_INTEGRATION_GIT=1")
-	}
+	requireGitIntegration(t)
 	r := newReviewRegression(t, nil, nil, retryOptIn)
 	git := fixtureGit(t, r.localFixture)
 	git(r.repo.Root, "branch", "-M", "main")

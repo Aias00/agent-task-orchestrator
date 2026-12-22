@@ -36,9 +36,9 @@ copies and releasing the protections created by ATO.
 
 Archive operates independently of product cleanup and acceptance. It uses
 the existing task database and leaves frozen specs, product records, checks,
-acceptance, and run outcomes intact, including legacy and mismatched
-products. It works with the current local SQLite schemas and task schema 5
-and parent schema 2 without upgrading either ledger.
+acceptance, and run outcomes intact, including historical and mismatched
+products. It requires local task schema 8 and, for parent members, workflow
+schema 3.
 
 ## Configure storage for new local worktrees
 
@@ -116,8 +116,7 @@ directory, and Git worktree metadata together for recovery.
 Run the release binary from outside the target worktrees on the checkout
 host with `ATO_HOME` set to the local instance. The parent must be completed
 and its members must have run locally in the same repository. This command
-supports task schemas 6, 7, and 8 with workflow schema 3 without store migration
-or service restart.
+requires local task schema 8 and workflow schema 3.
 
 ```sh
 ato project retire-worktrees PARENT_ID

@@ -131,241 +131,6 @@ func teamChild(t *testing.T, p ports.ParentSnapshot, name string) ports.ChildSna
 	return ports.ChildSnapshot{}
 }
 
-func TestTeamWorkflowRepairRebuildsOnlyAffectedProducts(t *testing.T) {
-	f := newLocal(t)
-	codec, raw := configureAdmission(t, f)
-	must(t, sqlite.InitializeParents(f.ctx, f.path))
-	parents, err := sqlite.OpenParents(f.ctx, f.path, codec, false)
-	must(t, err)
-	t.Cleanup(func() { must(t, parents.Close()) })
-	trust := host.LocalTrust{Rows: f.store, Parents: parents, Repos: map[ports.RepoAlias]ports.Repository{"demo": f.repo}}
-	f.app.Authorization, f.gw.Backend.Authorizer = trust, trust
-	node := &teamExecutor{launches: map[string]int{}, runs: map[ports.TaskID]ports.RunID{}}
-	engine := &parent.Engine{Authority: parents, LocalLeases: parents, Backend: node, Integration: fixtureIntegration{integrate: func(_ context.Context, e ports.ChildExecution) (ports.IntegrationManifest, error) {
-		doc := decode[record.Object](t, e.Manifest.Document)
-		must(t, doc.Set("base_commit", e.Frozen.Base))
-		must(t, doc.Set("input_tree", strings.Repeat("b", 40)))
-		encoded, err := contract.Encode(doc)
-		if err != nil {
-			return ports.IntegrationManifest{}, err
-		}
-		return parent.ReadManifest(encoded)
-	}}}
-	f.app.Parent = &application.ParentCommands{Local: f.app, Service: parent.Service{Authority: parents, Auth: trust}, Engine: engine}
-	spec := decode[map[string]json.RawMessage](t, raw)
-	delete(spec, "worktree")
-	delete(spec, "reviewer")
-	worker := json.RawMessage(`{"objective":"migrate interface","scope":"fixture","authorization":"fixture only","acceptance":[{"id":"proof","kind":"manual","description":"Review the exact produced version"}]}`)
-	spec["worker_contract"] = worker
-	spec["max_parallel"] = json.RawMessage("3")
-	spec["children"], err = json.Marshal([]any{
-		map[string]any{"child_key": "upstream", "depends_on": []string{}, "worker_contract": worker},
-		map[string]any{"child_key": "consumer", "depends_on": []string{"upstream"}, "worker_contract": worker},
-		map[string]any{"child_key": "independent", "depends_on": []string{}, "worker_contract": worker},
-	})
-	must(t, err)
-	must(t, sqlite.MigrateProjects(f.ctx, f.path, "team-fixture"))
-	store, err := sqlite.OpenProjects(f.ctx, f.path, "team-fixture", false)
-	must(t, err)
-	t.Cleanup(func() { must(t, store.Close()) })
-	native := application.NativeProjectTasks{Authorizer: trust, Backend: f.app, Reload: host.ReloadProjectCaller(f.cfg)}
-	lost := false
-	repairAuthority := func(ctx context.Context, c ports.Caller, key ports.RequestKey, req ports.GraphRepair, apply bool) (ports.GraphReceipt, error) {
-		receipt, err := engine.GraphRepairLocal(ctx, c, key, req, apply)
-		if apply && err == nil && !lost {
-			lost = true
-			return ports.GraphReceipt{}, context.DeadlineExceeded
-		}
-		return receipt, err
-	}
-	app := &application.Projects{Repository: store, Tasks: native, TeamTasks: application.NativeTeamTasks{NativeProjectTasks: native, Parents: parents, Queries: f.queries, Repair: repairAuthority}}
-	f.gw.Backend.Projects = app
-	id := application.ProjectIdentityAdmin{Repository: store}
-	must(t, id.PutPrincipal(f.ctx, ports.ProjectPrincipal{ID: "fixture", Kind: ports.HumanPrincipal, Active: true}))
-	h := f.handler()
-	rest := func(method, path, key string, body any) json.RawMessage {
-		t.Helper()
-		raw, err := json.Marshal(body)
-		must(t, err)
-		r := replyFrom(t, h, request(f.ctx, method, path, string(raw), key))
-		requireReply(t, r, "")
-		return r.Data
-	}
-	w := decode[ports.Workspace](t, rest("POST", "/api/v1/workspaces", "team-workspace", map[string]any{"name": "Fixture"}))
-	p := decode[ports.Project](t, rest("POST", "/api/v1/workspaces/"+string(w.ID)+"/projects", "team-project", map[string]any{"name": "Interface", "repositories": []string{"demo"}}))
-	base := "/api/v1/projects/" + string(p.ID)
-	i := decode[ports.Issue](t, rest("POST", base+"/issues", "issue", map[string]any{"title": "Migrate interface", "objective": "Update consumer"}))
-	issuePath := "/api/v1/issues/" + string(i.ID)
-	save := func(kind string, body any) {
-		rest("POST", base+"/team/"+kind, "write-"+kind, map[string]any{"name": "development", "expected_revision": 0, "body": body})
-	}
-	save("squad", ports.SquadConfig{Leader: "fixture", Members: []ports.PrincipalID{"fixture"}})
-	act := func(action, key string, body map[string]any) ports.IssueWorkflow {
-		current := decode[ports.Issue](t, rest("GET", issuePath, "", nil))
-		body["action"], body["expected_revision"] = action, current.Revision
-		return decode[ports.IssueWorkflow](t, rest("POST", issuePath+"/workflow", key, body))
-	}
-	queued := decode[ports.DispatchReceipt](t, rest("POST", issuePath+"/dispatches", "dispatch", map[string]any{
-		"expected_revision": i.Revision, "repo": "demo", "spec": spec, "purpose": "DAG delivery",
-	}))
-	receipt, err := app.DispatchProjectIntent(f.ctx, queued.ID)
-	must(t, err)
-	if receipt.State != ports.DispatchAccepted {
-		t.Fatalf("native submission failed: %+v", receipt)
-	}
-	root := receipt.Root
-	snapshot := func() ports.ParentSnapshot { p, err := parents.Parent(f.ctx, root); must(t, err); return p }
-	accept := func(c ports.ChildSnapshot) error {
-		return engine.ControlLocal(f.ctx, root, parent.Control{Kind: ports.CommandAccept, Actor: "fixture", Note: []byte("Examined this product"),
-			Fence: ports.ParentFence{ChildName: c.Task.ChildName}, Acceptance: &ports.AcceptanceBinding{ProductID: c.Artifact.ProductID, RunID: c.Artifact.RunID, Generation: c.Generation, InputSHA256: c.Manifest.Digest}})
-	}
-	ticks := 0
-	tick := func() {
-		t.Helper()
-		ticks++
-		if err := engine.TickLocal(f.ctx, root); err != nil {
-			t.Fatalf("tick %d: %v, state %s", ticks, err, snapshot().Document)
-		}
-	}
-	// Observe the development product before manual acceptance.
-	tick()
-	node.unknown = "upstream"
-	tick()
-	if p := snapshot(); p.Status != "reconciling" || record.Get[ports.ErrorCode](decode[record.Object](t, p.Document), "reason") != ports.ErrExecutionUnknown ||
-		teamChild(t, p, "upstream").State != "unknown" || node.launches["upstream"] != 1 || node.launches["consumer"] != 0 {
-		t.Fatalf("uncertain execution must reconcile before dispatching its consumer: %s", p.Document)
-	}
-	node.unknown = ""
-	tick()
-	old := teamChild(t, snapshot(), "upstream")
-	target := ports.TeamTaskTarget{TaskID: root, ChildTaskID: &old.Task.ID}
-	if old.State != "awaiting_acceptance" || old.Artifact == nil {
-		t.Fatalf("expected reviewable product: %+v", old)
-	}
-	review := decode[ports.Issue](t, rest("GET", issuePath, "", nil))
-	rest("PATCH", issuePath, "mark-review", map[string]any{"revision": review.Revision, "patch": map[string]any{"stage": ports.IssueReview}})
-	acceptance := map[string]any{"operation": "accept", "child_task_id": old.Task.ID, "arguments": map[string]any{
-		"product_id": old.Artifact.ProductID, "run_id": old.Artifact.RunID, "generation": old.Generation,
-		"input_sha256": old.Manifest.Digest, "evidence": "Examined this product",
-	}}
-	acceptancePath := issuePath + "/tasks/" + string(root) + "/actions"
-	f.app.Journal = &lostNativeDecisionReceipt{RequestJournal: f.journal}
-	acceptBody, err := json.Marshal(acceptance)
-	must(t, err)
-	acceptCall := func() envelope.Result {
-		return replyFrom(t, h, request(f.ctx, "POST", acceptancePath, string(acceptBody), "parent-native-acceptance"))
-	}
-	requireReply(t, acceptCall(), ports.ErrRequestUnresolved)
-	f.app.Journal = f.journal
-	requireReply(t, acceptCall(), "")
-	independent := teamChild(t, snapshot(), "independent")
-	must(t, accept(independent))
-	tick()
-	tick()
-	consumer := teamChild(t, snapshot(), "consumer")
-	must(t, accept(consumer))
-	tick()
-	tick()
-	prev := snapshot()
-	if prev.Final.State != "awaiting_acceptance" {
-		t.Fatalf("expected pending final decision: %+v", prev.Final)
-	}
-	must(t, accept(prev.Final))
-	// Before completion settles, return a bound product from review.
-	facts := decode[ports.TeamTaskFacts](t, rest("POST", issuePath+"/workflow/evidence", "", map[string]any{"target": target}))
-	repair := ports.GraphRepair{Target: target, Expected: facts.GraphRevision, Epoch: facts.Epoch, Generation: facts.Generation, Run: facts.Run, Product: facts.Product, Criterion: "proof", RepairChild: "repair-interface"}
-	proposal := act("propose_repair", "propose", map[string]any{"reason": "Cover missing compatibility case", "repair": repair})
-	if proposal.Repair == nil || !slices.Equal(proposal.Repair.Preview.Invalidated, []string{"upstream", "consumer", parent.Final}) ||
-		len(proposal.Repair.Preview.Retained) != 1 || proposal.Repair.Preview.Retained[0].Task != independent.Task.ID {
-		t.Fatalf("wrong proposal impact: %+v", proposal.Repair)
-	}
-	current := decode[ports.Issue](t, rest("GET", issuePath, "", nil))
-	approval := map[string]any{"action": "apply_repair", "expected_revision": current.Revision, "reason": "Authorize the repair plan"}
-	rawApproval, err := json.Marshal(approval)
-	must(t, err)
-	lostReply := replyFrom(t, h, request(f.ctx, "POST", issuePath+"/workflow", string(rawApproval), "apply"))
-	if lostReply.OK || len(snapshot().Graph) != 1 {
-		t.Fatalf("fixture lost the successful native write: %+v", lostReply)
-	}
-	pending := decode[ports.IssueWorkflow](t, rest("GET", issuePath+"/workflow", "", nil))
-	if pending.Repair.ApplyKey != "apply" || pending.Repair.Receipt != nil || pending.Stage != ports.IssueReview {
-		t.Fatalf("torn approval lost its durable intent: %+v", pending)
-	}
-	applied := decode[ports.IssueWorkflow](t, rest("POST", issuePath+"/workflow", "apply", approval))
-	replay := decode[ports.IssueWorkflow](t, rest("POST", issuePath+"/workflow", "apply", approval))
-	if applied.Stage != ports.IssueReview || applied.Repair.Receipt == nil || replay.Repair.Receipt.Revision != 1 || replay.Repair.Receipt.Digest != applied.Repair.Receipt.Digest {
-		t.Fatalf("repair must preserve the issue stage and record a replayable graph receipt: %+v %+v", applied, replay)
-	}
-	after := snapshot()
-	changed := teamChild(t, after, "upstream")
-	retained := teamChild(t, after, "independent")
-	if after.Definition.Digest != prev.Definition.Digest || len(after.Graph) != 1 || len(after.Children) != 4 ||
-		changed.Task.ID != old.Task.ID || changed.Generation != old.Generation+1 || changed.Artifact != nil || changed.Approval != nil ||
-		retained.Generation != independent.Generation || retained.Artifact.ProductID != independent.Artifact.ProductID || retained.Approval == nil ||
-		after.Final.Approval != nil || after.Final.Artifact != nil {
-		t.Fatalf("revision replaced contract, discarded history, or kept stale product: %+v", after.Graph)
-	}
-	repairTask, err := parents.ResolveMember(f.ctx, *applied.Repair.Receipt.RepairTask)
-	must(t, err)
-	if repairTask == nil || repairTask.ParentID == nil || *repairTask.ParentID != root {
-		t.Fatal("repair node did not acquire a normal task identity")
-	}
-	history := record.Get[[]record.Object](decode[record.Object](t, changed.Document), "history")
-	if len(history) != 1 || record.Get[record.Object](history[0], "acceptance") == nil {
-		t.Fatal("old decision missing from historical generation")
-	}
-	// A restarted engine loads the overlay and requires the new repair product.
-	reopened, err := sqlite.OpenParents(f.ctx, f.path, codec, false)
-	must(t, err)
-	t.Cleanup(func() { must(t, reopened.Close()) })
-	engine.Authority, engine.LocalLeases = reopened, reopened
-	tick()
-	tick()
-	fix := teamChild(t, snapshot(), "repair-interface")
-	if fix.State != "awaiting_acceptance" || node.launches["upstream"] != 1 {
-		t.Fatalf("affected child ran before repair approval: %+v", fix)
-	}
-	must(t, accept(fix))
-	tick()
-	tick()
-	fresh := teamChild(t, snapshot(), "upstream")
-	if fresh.State != "awaiting_acceptance" || fresh.Approval != nil || fresh.Artifact.ProductID == old.Artifact.ProductID {
-		t.Fatal("old approval covered new product")
-	}
-	requireCode(t, accept(old), ports.ErrProductChanged)
-	oldBinding := task.MemberAcceptance(old)
-	oldOccurrence := task.MemberDecision(old.Task.ID, *oldBinding)
-	replayBody, err := json.Marshal(map[string]any{
-		"child_task_id": old.Task.ID, "occurrence_id": oldOccurrence.ID, "evidence": "Examined this product",
-	})
-	must(t, err)
-	replayed := replyFrom(t, h, request(f.ctx, "POST", taskPath(root)+"/accept", string(replayBody), "replay-old-occurrence"))
-	decision := decisionFromMutation(t, replayed)
-	if decision.Occurrence.ID != oldOccurrence.ID || decision.Actor != "fixture" {
-		t.Fatalf("historical decision was not replayed: %+v", decision)
-	}
-	if current := teamChild(t, snapshot(), "upstream"); current.State != "awaiting_acceptance" || current.Approval != nil {
-		t.Fatalf("replaying historical acceptance affected the new generation: %+v", current)
-	}
-	must(t, accept(fresh))
-	tick()
-	tick()
-	must(t, accept(teamChild(t, snapshot(), "consumer")))
-	tick()
-	tick()
-	must(t, accept(snapshot().Final))
-	tick()
-	if snapshot().Status != "completed" || node.launches["independent"] != 1 || node.launches["consumer"] != 2 || node.launches[parent.Final] != 2 {
-		t.Fatalf("unexpected execution after repair: %+v", node.launches)
-	}
-	latest := decode[ports.Issue](t, rest("GET", issuePath, "", nil))
-	rest("PATCH", issuePath, "archive-completed-issue", map[string]any{"revision": latest.Revision, "patch": map[string]any{"stage": ports.IssueArchived}})
-	c := auth.NetworkCaller(f.cfg.Principals["fixture"], ports.OriginREST, ports.LocalAuthority)
-	repair.Reason = "Try a competing old plan"
-	_, err = engine.GraphRepairLocal(f.ctx, c, "old-graph", repair, true)
-	requireCode(t, err, ports.ErrStaleRequest)
-}
-
 func TestTeamWorkflowGraphCASAndStop(t *testing.T) {
 	f := newLocal(t)
 	p, initial := seedParentGraph(t, f, []string{"up", "down"}, json.RawMessage(`[
@@ -530,9 +295,7 @@ func TestCollaborationDeliveryWorkbench(t *testing.T) {
 		map[string]any{"child_key": "independent", "depends_on": []string{}, "worker_contract": worker},
 	})
 	must(t, err)
-	must(t, sqlite.MigrateProjects(f.ctx, f.path, "team-fixture"))
-	store, err := sqlite.OpenProjects(f.ctx, f.path, "team-fixture", false)
-	must(t, err)
+	store := initProjects(t, f, "team-fixture")
 	t.Cleanup(func() { must(t, store.Close()) })
 	operator := f.cfg.Principals["fixture"]
 	operator.Personal = true
@@ -643,8 +406,16 @@ func TestCollaborationDeliveryWorkbench(t *testing.T) {
 			t.Fatalf("tick %d: %v, state %s", ticks, err, snapshot().Document)
 		}
 	}
-	// Feishu reads the bot-scoped task surface and targets the real open child question.
 	tick()
+	node.unknown = "upstream"
+	tick()
+	if p := snapshot(); p.Status != "reconciling" || record.Get[ports.ErrorCode](decode[record.Object](t, p.Document), "reason") != ports.ErrExecutionUnknown ||
+		teamChild(t, p, "upstream").State != "unknown" || node.launches["upstream"] != 1 || node.launches["consumer"] != 0 {
+		t.Fatalf("uncertain execution must reconcile before dispatching its consumer: %s", p.Document)
+	}
+	node.unknown = ""
+
+	// Feishu reads the bot-scoped task surface and targets the real open child question.
 	tick()
 	botRequest := request(f.ctx, "GET", "/api/v1/tasks/"+string(root)+"/surface", "", "")
 	botRequest.Header.Set("Authorization", "Bearer "+bot.Token)
@@ -776,6 +547,20 @@ func TestCollaborationDeliveryWorkbench(t *testing.T) {
 		t.Fatal("old approval covered new product")
 	}
 	requireCode(t, accept(old), ports.ErrProductChanged)
+	oldBinding := task.MemberAcceptance(old)
+	oldOccurrence := task.MemberDecision(old.Task.ID, *oldBinding)
+	replayBody, err := json.Marshal(map[string]any{
+		"child_task_id": old.Task.ID, "occurrence_id": oldOccurrence.ID, "evidence": "Examined this product",
+	})
+	must(t, err)
+	replayed := replyFrom(t, h, request(f.ctx, "POST", taskPath(root)+"/accept", string(replayBody), "replay-old-occurrence"))
+	decision := decisionFromMutation(t, replayed)
+	if decision.Occurrence.ID != oldOccurrence.ID || decision.Actor != "fixture" {
+		t.Fatalf("historical decision was not replayed: %+v", decision)
+	}
+	if current := teamChild(t, snapshot(), "upstream"); current.State != "awaiting_acceptance" || current.Approval != nil {
+		t.Fatalf("replaying historical acceptance affected the new generation: %+v", current)
+	}
 	must(t, accept(fresh))
 	tick()
 	tick()

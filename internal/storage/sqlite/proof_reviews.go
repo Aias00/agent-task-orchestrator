@@ -6,26 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 func wireVerdict(v *ports.ReviewVerdict) (string, error) {
-	if v == nil {
-		return "null", nil
-	}
-	findings := make([]map[string]string, 0, len(v.Findings))
-	for _, f := range v.Findings {
-		findings = append(findings, map[string]string{"id": f.ID, "severity": f.Severity, "category": f.Category, "file": f.File, "lines": f.Lines,
-			"title": f.Title, "evidence": f.Evidence, "required_fix": f.RequiredFix})
-	}
-	d := map[string]any{"verdict": v.Verdict, "summary": v.Summary, "findings": findings, "checked_items": append([]string{}, v.CheckedItems...), "residual_risks": append([]string{}, v.Risks...)}
-	if a := v.Assessments; a != nil {
-		d["assessments"] = map[string]any{"requirements": map[string]string{"conclusion": a.Requirements.Conclusion, "summary": a.Requirements.Summary},
-			"code_quality":     map[string]string{"conclusion": a.CodeQuality.Conclusion, "summary": a.CodeQuality.Summary},
-			"missing_evidence": append([]string{}, a.MissingEvidence...)}
-	}
-	return record.JSON(d)
+	return record.JSON(contract.ReviewVerdictFields(v))
 }
 
 func decodeVerdict(doc *string) (*ports.ReviewVerdict, error) {

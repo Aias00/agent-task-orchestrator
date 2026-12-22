@@ -13,10 +13,11 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 func reviewFeedback(findings []ports.Finding) (string, error) {
-	raw, err := document(wireFindings(findings))
+	raw, err := document(contract.ReviewFindingsFields(findings))
 	if err != nil {
 		return "", err
 	}
@@ -261,7 +262,7 @@ func (r *execution) reviewTurn(ctx context.Context, p ports.Product, checks port
 		}
 		if receipt.Result.OK && b.Phase == ports.ReviewResponse {
 			doc, err := document(map[string]any{"responses": wireResponses(receipt.Result.Responses),
-				"verdict": wireVerdict(receipt.Result.Verdict)})
+				"verdict": contract.ReviewVerdictFields(receipt.Result.Verdict)})
 			if err != nil {
 				return receipt, err
 			}
@@ -422,7 +423,7 @@ func (r *execution) reviewDispatchRef(ctx context.Context, detail map[string]any
 		return ref, err
 	}
 	for _, e := range events {
-		if e.Kind != "verification_dispatch_open" || !equal(e.Ref.RunID, &r.binding.RunID) {
+		if e.Kind != "verification_dispatch_open" || !record.Equal(e.Ref.RunID, &r.binding.RunID) {
 			continue
 		}
 		doc, err := contract.CanonicalJSON(e.Detail)

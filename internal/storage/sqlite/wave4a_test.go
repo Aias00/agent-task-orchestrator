@@ -1,11 +1,9 @@
 package sqlite
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -23,13 +21,11 @@ func TestBoardProductHandlesNilWorktreeMissingAndNullManifest(t *testing.T) {
 		Base: taskRec.Spec.Base,
 		Run:  ports.RunBinding{RunID: run},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	gen := ports.Generation(0)
 
 	// (a) Child task with product_json and nil worktree must not panic or error.
-	if err := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO runs(id,task_id,kind,phase,outcome,settled_at,created_at) VALUES(?,?,'initial','settled','completed',?,?)",
 			run, fixtureTask, record.Now(), record.Now()); err != nil {
 			return err
@@ -37,9 +33,7 @@ func TestBoardProductHandlesNilWorktreeMissingAndNullManifest(t *testing.T) {
 		_, err := tx.ExecContext(ctx, "UPDATE tasks SET origin_kind='child_task',active_run_id=?,product_json=?,worktree_path=NULL,worktree_state='removed' WHERE id=?",
 			run, string(productJSON), fixtureTask)
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	sample := ports.BoardObservation{ExecutionBinding: ports.ExecutionBinding{TaskID: fixtureTask, RunID: &run, Generation: &gen}}
 	if err := s.read(ctx, func(tx *sql.Tx) error {
 		return s.boardProduct(ctx, tx, &sample)
@@ -49,12 +43,7 @@ func TestBoardProductHandlesNilWorktreeMissingAndNullManifest(t *testing.T) {
 
 	// (b) Worktree present without dependency_manifest row (sql.ErrNoRows) leaves Product nil without failing batch.
 	wtPath := filepath.Join(t.TempDir(), "wt")
-	if err := s.write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "UPDATE tasks SET worktree_path=?,worktree_state='present' WHERE id=?", wtPath, fixtureTask)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	s.execFixture(t, ctx, "UPDATE tasks SET worktree_path=?,worktree_state='present' WHERE id=?", wtPath, fixtureTask)
 	if err := s.read(ctx, func(tx *sql.Tx) error {
 		return s.boardProduct(ctx, tx, &sample)
 	}); err != nil || sample.Product != nil {
@@ -72,16 +61,12 @@ func TestBoardProductHandlesNilWorktreeMissingAndNullManifest(t *testing.T) {
 		"repo_root":    taskRec.Summary.Task.Repository.Root,
 		"input_digest": nil,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, err)
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, "INSERT INTO events(task_id,run_id,kind,detail_json,created_at) VALUES(?,?,'dependency_manifest',?,?)",
 			fixtureTask, run, string(detail), record.Now())
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	samples, err := s.BoardObservations(ctx, "")
 	if err != nil || len(samples) != 1 || samples[0].Product != nil {
 		t.Fatalf("NULL input_digest broke BoardObservations batch: samples=%+v err=%v", samples, err)
@@ -167,128 +152,5 @@ func TestApplyChecksKeepsManualPendingInputSHAInSync(t *testing.T) {
 				t.Fatalf("state %s projected as %s, want %s", tc.state, card.DisplayPhase, ports.PhaseAwaitingAcceptance)
 			}
 		})
-	}
-}
-
-func TestOpenArchiveLocalSupportsCurrentAndLegacySchemas(t *testing.T) {
-	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "ato.db")
-	if err := InitializeLocal(ctx, path); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := connect(path, "rw")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer raw.Close()
-
-	for ver := 5; ver <= ports.LocalSchemaVersion; ver++ {
-		if _, err := raw.ExecContext(ctx, "PRAGMA user_version="+strconv.Itoa(ver)); err != nil {
-			t.Fatal(err)
-		}
-		s, err := OpenArchiveLocal(ctx, path, fixtureCodec{}, nil)
-		if err != nil {
-			t.Fatalf("schema %d rejected by OpenArchiveLocal: %v", ver, err)
-		}
-		_ = s.Close()
-	}
-	for _, ver := range []int{4, ports.LocalSchemaVersion + 1} {
-		if _, err := raw.ExecContext(ctx, "PRAGMA user_version="+strconv.Itoa(ver)); err != nil {
-			t.Fatal(err)
-		}
-		if s, err := OpenArchiveLocal(ctx, path, fixtureCodec{}, nil); !record.Is(err, ports.ErrLocalSchemaMismatch) {
-			if s != nil {
-				_ = s.Close()
-			}
-			t.Fatalf("schema %d unexpectedly accepted: %v", ver, err)
-		}
-	}
-}
-
-func TestDrainLegacyLocalUpgradesV6AndRollsBackToV6(t *testing.T) {
-	for _, source := range []int{7, ports.LocalSchemaVersion} {
-		t.Run(strconv.Itoa(source), func(t *testing.T) {
-			checkNotificationRollback(t, source)
-		})
-	}
-}
-
-func checkNotificationRollback(t *testing.T, source int) {
-	t.Helper()
-	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "ato.db")
-	if err := InitializeLocal(ctx, path); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := connect(path, "rw")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer raw.Close()
-
-	// Drain v6 without changing schema version, then migrate to the current schema.
-	if _, err := raw.ExecContext(ctx, "PRAGMA user_version=6; DELETE FROM runtime_maintenance"); err != nil {
-		t.Fatal(err)
-	}
-	if err := DrainLegacyLocal(ctx, path, "v6-operator"); err != nil {
-		t.Fatalf("DrainLegacyLocal rejected schema 6: %v", err)
-	}
-	var schema int
-	if err := raw.QueryRowContext(ctx, "PRAGMA user_version").Scan(&schema); err != nil || schema != 6 {
-		t.Fatalf("schema=%d err=%v, want 6", schema, err)
-	}
-	if ver, err := MigrateLocal(ctx, path, ports.NotificationUpgrade); err != nil || ver != ports.LocalSchemaVersion {
-		t.Fatalf("migrate from v6: got %d, want %d: %v", ver, ports.LocalSchemaVersion, err)
-	}
-
-	// Seed notification_outbox pending, uncertain, and sent rows.
-	if _, err := raw.ExecContext(ctx, `
-		INSERT INTO notification_routes(id,owner,root_id,task_id,channel,target,events,revoked)
-		VALUES('route-1','alice','task-1','task-1','feishu','t/a/oc_1','["completed"]',false);
-		INSERT INTO notification_outbox(id,route_id,event,state,attempt,receipt) VALUES
-		('del-pending','route-1','{}','pending','',''),
-		('del-uncertain','route-1','{}','uncertain','claim-1',''),
-		('del-sent','route-1','{}','sent','claim-2','om_123');
-	`); err != nil {
-		t.Fatal(err)
-	}
-
-	// Exercise the historical and current schema markers on the same outbox layout.
-	if _, err := raw.ExecContext(ctx, "PRAGMA user_version="+strconv.Itoa(source)); err != nil {
-		t.Fatal(err)
-	}
-	ver, err := MigrateLocal(ctx, path, ports.NotificationRollback)
-	if err != nil || ver != 6 {
-		t.Fatalf("rollback from v%d: got %d, want 6: %v", source, ver, err)
-	}
-	if ver2, err := MigrateLocal(ctx, path, ports.NotificationRollback); err != nil || ver2 != 6 {
-		t.Fatalf("idempotent rollback at v6 failed: ver=%d err=%v", ver2, err)
-	}
-	if err := raw.QueryRowContext(ctx, "PRAGMA user_version").Scan(&schema); err != nil || schema != 6 {
-		t.Fatalf("post-rollback schema=%d err=%v, want 6", schema, err)
-	}
-
-	// Legacy insert trigger preserved for v6.
-	var trigCount int
-	if err := raw.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema WHERE type='trigger' AND name='notifications_legacy_insert'").Scan(&trigCount); err != nil || trigCount != 1 {
-		t.Fatalf("notifications_legacy_insert trigger count after rollback: %d (%v)", trigCount, err)
-	}
-
-	// Outbox pending cancelled; uncertain and sent preserved.
-	states := map[string]string{}
-	rows, err := raw.QueryContext(ctx, "SELECT id,state FROM notification_outbox")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id, st string
-		if err := rows.Scan(&id, &st); err != nil {
-			t.Fatal(err)
-		}
-		states[id] = st
-	}
-	if states["del-pending"] != "cancelled" || states["del-uncertain"] != "uncertain" || states["del-sent"] != "sent" {
-		t.Fatalf("unexpected outbox states after rollback: %+v", states)
 	}
 }

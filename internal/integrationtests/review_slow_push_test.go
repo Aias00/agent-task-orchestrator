@@ -13,9 +13,7 @@ import (
 )
 
 func TestReviewSlowPushOtherTask(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires Git fixtures")
-	}
+	requireGitIntegration(t)
 	r := newReviewRegression(t, nil, nil, retryOptIn, func(c map[string]any) { c["push_on_completion"] = true })
 	git := fixtureGit(t, r.localFixture)
 	bare := filepath.Join(r.root, "origin.git")

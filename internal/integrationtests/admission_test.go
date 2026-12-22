@@ -194,52 +194,6 @@ func TestInvalidParentSpecHasNoAdmissionEffects(t *testing.T) {
 	}
 }
 
-func TestC01HistoricalReplayAcrossSQLiteAndREST(t *testing.T) {
-	f := newLocal(t)
-	codec, raw := configureAdmission(t, f)
-	norm := ports.SpecNormalization{Source: ports.SpecSource{RepoAlias: "demo", RawSpec: raw}, Repository: f.repo, Historical: true}
-	historical, err := codec.NormalizeTask(f.ctx, norm)
-	must(t, err)
-	golden, err := os.ReadFile(filepath.Join("..", "..", "testdata", "compat", "core", "spec-legacy.golden.json"))
-	must(t, err)
-	golden = bytes.ReplaceAll(golden, []byte(`"/fixture/repo"`), []byte(mustJSONString(t, f.repo.Root)))
-	golden = bytes.ReplaceAll(golden, []byte(`"/fixture/repository.git"`), []byte(mustJSONString(t, string(f.repo.Key))))
-	golden = bytes.ReplaceAll(golden, []byte("000000000000000000000000000000000000000000000000000000000000000b"),
-		[]byte(contract.SHA256([]byte("synthetic design doc\n"))))
-	golden, err = contract.CanonicalJSON(golden)
-	must(t, err)
-	if !bytes.Equal(historical.Document, golden) || historical.Digest != contract.SHA256(golden) {
-		t.Fatalf("historical canonical mismatch: %s", historical.Document)
-	}
-	binding := ports.TaskBinding{ID: taskOne, Kind: ports.StandaloneTask, Repository: f.repo}
-	row := ports.TaskRecord{Summary: ports.TaskSummary{Task: binding}, Spec: historical}
-	must(t, contract.PopulateTaskTimeoutSources(&row, norm))
-	_, err = f.store.CreateTask(f.ctx, ports.TaskCreation{Task: row})
-	must(t, err)
-	saved, err := f.store.Task(f.ctx, taskOne)
-	must(t, err)
-	replay, err := codec.ReplayTask(f.ctx, norm, saved.Spec.Document, saved.Spec.Digest)
-	must(t, err)
-	if replay.Digest != historical.Digest || replay.Contract.LegacyTimeoutSeconds == nil || *replay.Contract.LegacyTimeoutSeconds != 600 {
-		t.Fatalf("replay changed legacy settings: %+v", replay.Contract)
-	}
-	_, err = codec.ReplayTask(f.ctx, norm, saved.Spec.Document, contract.SHA256([]byte("wrong")))
-	requireCode(t, err, ports.ErrBindingChanged)
-	h := f.handler()
-	v := replyFrom(t, h, request(f.ctx, "POST", "/api/v1/validate", submitBody(t, raw), ""))
-	requireReply(t, v, "")
-	current := decode[struct {
-		Digest ports.SHA256 `json:"spec_sha256"`
-	}](t, v.Data)
-	norm.Historical = false
-	expected, err := codec.NormalizeTask(f.ctx, norm)
-	must(t, err)
-	if current.Digest != expected.Digest || current.Digest == replay.Digest {
-		t.Fatalf("incorrect current digest %q", current.Digest)
-	}
-	requireReply(t, replyFrom(t, h, request(f.ctx, "POST", "/api/v1/validate", `{"repo":"demo","repo":"hidden","spec":{}}`, "")), ports.ErrInvalidJSON)
-}
-
 func mustJSONString(t *testing.T, value string) string {
 	t.Helper()
 	raw, err := json.Marshal(value)

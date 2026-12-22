@@ -444,7 +444,7 @@ func testClusterDecisionReceipt(t *testing.T) {
 	}
 	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Authorizer: service.Auth, Projector: presentation.New()}}
 	h := (&rest.Service{Gateway: gw, Config: auth.Config{Principals: principals, AllowedHosts: map[string]bool{"fixture.invalid": true}, MaxBodyBytes: 1 << 20},
-		Ops: catalog.NetworkOperations(ports.ClusterAuthority), MCPPath: "/mcp"}).NewHandler()
+		Ops: catalog.ServerOperations(ports.ClusterAuthority, false), MCPPath: "/mcp"}).NewHandler()
 	codex := decisionClient{t, h, principals["codex"].Token}
 	dsh := decisionClient{t, h, principals["dsh"].Token}
 	reader := decisionClient{t, h, principals["reader"].Token}
@@ -532,7 +532,7 @@ func testClusterDecisionReceipt(t *testing.T) {
 	offlineGateway := *gw
 	offlineGateway.Backend.Queries = disconnected
 	offline := (&rest.Service{Gateway: &offlineGateway, Config: auth.Config{Principals: principals, AllowedHosts: map[string]bool{"fixture.invalid": true}, MaxBodyBytes: 1 << 20},
-		Ops: catalog.NetworkOperations(ports.ClusterAuthority), MCPPath: "/mcp"}).NewHandler()
+		Ops: catalog.ServerOperations(ports.ClusterAuthority, false), MCPPath: "/mcp"}).NewHandler()
 	assertSameDecision(t, first, lookupDecision(t, decisionClient{t, offline, codex.token}, ctx, cl.Task.ID, o.ID))
 	assertSameDecision(t, accepted, lookupDecision(t, decisionClient{t, offline, dsh.token}, ctx, cl.Task.ID, product.ID))
 }
@@ -636,7 +636,7 @@ func testNodeDecisionReceipt(t *testing.T) {
 	must(t, err)
 	answer := map[string]any{"question_id": q.ID, "answer": "yes", "occurrence_id": q.Occurrence.ID, "_decision_origin": ports.OriginMCP}
 	first := apply(ports.CommandAnswer, "dsh", answer)
-	f.app.Journal = interruptedDecisionJournal{f.journal}
+	f.app.Journal = interruptedDecisionJournal{Requests: f.journal, operation: ports.OpAnswer}
 	_, err = f.rpc.Apply(f.ctx, b, first)
 	requireCode(t, err, ports.ErrRequestUnresolved)
 	f.app.Journal = f.journal
@@ -674,8 +674,37 @@ func testNodeDecisionReceipt(t *testing.T) {
 	stale, err := f.rpc.Apply(f.ctx, b, apply(ports.CommandAccept, "codex", ac))
 	must(t, err)
 	requireReply(t, decode[envelope.Result](t, stale.Result), ports.ErrProductChanged)
+	// An ordinary standalone accept has no occurrence ID on the wire. The
+	// node must reconcile the committed effect without reapplying the command.
+	plain := apply(ports.CommandAccept, "codex", map[string]any{"evidence": "approved", "_decision_origin": ports.OriginREST})
+	f.app.Journal = interruptedDecisionJournal{Requests: f.journal, operation: ports.OpAccept}
+	_, err = f.rpc.Apply(f.ctx, b, plain)
+	requireCode(t, err, ports.ErrRequestUnresolved)
+	row, err := f.store.Task(f.ctx, taskOne)
+	must(t, err)
+	if row.Acceptance == nil {
+		t.Fatal("acceptance did not commit before request journal interruption")
+	}
+	f.app.Journal = f.journal
+	fixtureSQL(t, f.localFixture, `UPDATE tasks SET acceptance_json=json_set(acceptance_json,'$.attachment_sha256',?) WHERE id=?`,
+		contract.SHA256([]byte("different evidence")), taskOne)
+	_, err = f.rpc.Apply(f.ctx, b, plain)
+	requireCode(t, err, ports.ErrRequestUnresolved)
+	fixtureSQL(t, f.localFixture, `UPDATE tasks SET acceptance_json=? WHERE id=?`, string(row.Acceptance.Detail), taskOne)
+	recoveredPlain, err := f.rpc.Apply(f.ctx, b, plain)
+	must(t, err)
+	plainApproval := decisionFromMutation(t, decode[envelope.Result](t, recoveredPlain.Result))
+	if plainApproval.Occurrence.ProductID != product.ProductID || plainApproval.Actor != "codex" {
+		t.Fatalf("recovered a different standalone acceptance: %+v", plainApproval)
+	}
+
 	ac["occurrence_id"] = product.ID
-	saved, err := f.rpc.Apply(f.ctx, b, apply(ports.CommandAccept, "codex", ac))
+	accept := apply(ports.CommandAccept, "codex", ac)
+	f.app.Journal = interruptedDecisionJournal{Requests: f.journal, operation: ports.OpAccept}
+	_, err = f.rpc.Apply(f.ctx, b, accept)
+	requireCode(t, err, ports.ErrRequestUnresolved)
+	f.app.Journal = f.journal
+	saved, err := f.rpc.Apply(f.ctx, b, accept)
 	must(t, err)
 	approval := decisionFromMutation(t, decode[envelope.Result](t, saved.Result))
 	if approval.Occurrence.ProductID != product.ProductID || approval.Actor != "codex" {
@@ -683,10 +712,13 @@ func testNodeDecisionReceipt(t *testing.T) {
 	}
 }
 
-type interruptedDecisionJournal struct{ *sqlite.Requests }
+type interruptedDecisionJournal struct {
+	*sqlite.Requests
+	operation ports.Operation
+}
 
 func (j interruptedDecisionJournal) FinishRequest(ctx context.Context, intent ports.RequestIntent, result ports.JSONDocument) (ports.RequestRecord, error) {
-	if intent.Operation == ports.OpAnswer {
+	if intent.Operation == j.operation {
 		return ports.RequestRecord{}, contract.Error(ports.ErrRequestUnresolved, intent.TaskID)
 	}
 	return j.Requests.FinishRequest(ctx, intent, result)

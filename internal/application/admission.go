@@ -3,7 +3,6 @@ package application
 import (
 	"context"
 	"encoding/json"
-	"strconv"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -261,9 +260,6 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 			}
 		}
 		task = ports.TaskRecord{Summary: ports.TaskSummary{Task: b, State: "queued"}, Spec: spec, Origin: origin, Reviewer: spec.Reviewer}
-		if err = contract.PopulateTaskTimeoutSources(&task, norm); err != nil {
-			return err
-		}
 		if intent != nil {
 			intent.TaskID, intent.Binding = &b.ID, &b
 		}
@@ -357,9 +353,6 @@ func canWait(doc ports.JSONDocument) bool {
 
 func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequest) (ports.ControlReceipt, error) {
 	var out ports.ControlReceipt
-	if req.LegacyTimeoutSeconds != nil && *req.LegacyTimeoutSeconds < 0 {
-		return out, api(ports.ErrUsage)
-	}
 	if req.Force && (!trustedLocal(c) || req.Automatic) {
 		return out, api(ports.ErrForbidden)
 	}
@@ -382,13 +375,6 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 	if req.Force {
 		args["force"] = true
 	}
-	if req.LegacyTimeoutSeconds != nil {
-		if trustedLocal(c) {
-			args["timeout_seconds"] = strconv.FormatInt(*req.LegacyTimeoutSeconds, 10)
-		} else {
-			args["timeout_seconds"] = *req.LegacyTimeoutSeconds
-		}
-	}
 	if req.Foreground {
 		args["foreground"] = true
 	}
@@ -399,7 +385,7 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 	if err != nil {
 		return out, err
 	}
-	if t.Summary.ForegroundClosure == nil && trustedLocal(c) && !req.Automatic && req.Expected == nil && req.LegacyTimeoutSeconds == nil &&
+	if t.Summary.ForegroundClosure == nil && trustedLocal(c) && !req.Automatic && req.Expected == nil &&
 		(t.Summary.State == "queued" || t.Summary.State == "stopped") {
 		if queue, ok := a.Rows.(ports.LocalFollowups); ok {
 			pending, err := queue.Followup(call, t.Summary.Task.ID, a.FollowupVersion)
@@ -486,7 +472,7 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 			return err
 		}
 		kind := ports.RunResume
-		if t.HostGit != nil && (t.HostGit.Reason == nil || *t.HostGit.Reason != ports.ErrLandingRepairRequired) {
+		if t.HostGit != nil && !landingRepairContinuation(t.HostGit) {
 			if t.HostGit.State == ports.EffectApplied || a.Executor == nil {
 				return api(ports.ErrNotResumable)
 			}
@@ -515,9 +501,6 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 			Frozen: t.Spec, Worktree: &wt, Request: intent, ForceHostCheckResume: req.Force}
 		if trustedLocal(c) && !req.Automatic {
 			prep.FollowupVersion = a.FollowupVersion
-		}
-		if kind == ports.RunResume {
-			prep.LegacyTimeoutOverride = req.LegacyTimeoutSeconds
 		}
 		return nil
 	}
@@ -563,6 +546,12 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 		out.Detail, err = a.await(ctx, *out.RunID)
 	}
 	return out, err
+}
+
+func landingRepairContinuation(h *ports.GitPublication) bool {
+	return h != nil && h.Reason != nil &&
+		(*h.Reason == ports.ErrLandingRepairRequired ||
+			*h.Reason == ports.ErrHostGitConflict && h.Conflict != nil && h.Conflict.Category == "text_merge_conflict")
 }
 
 func (a *Local) Recheck(ctx context.Context, c ports.Caller, req ports.RecheckRequest) (ports.ControlReceipt, error) {

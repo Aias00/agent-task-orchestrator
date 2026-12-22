@@ -1,8 +1,6 @@
 package parent
 
 import (
-	"context"
-
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
@@ -58,28 +56,6 @@ func ResolveMemberAcceptance(ch ports.ChildSnapshot, req ports.AcceptRequest) (*
 		return nil, contract.Error(ports.ErrProductChanged, &ch.Task.ID)
 	}
 	return b, nil
-}
-
-func (e *Engine) WithLocalAnswer(ctx context.Context, parentID ports.TaskID, name string, q ports.Question, write func(context.Context) (ports.Question, error)) (ports.Question, error) {
-	lease, err := e.LocalLeases.AcquireParentLease(ctx, parentID, true)
-	if err != nil {
-		return ports.Question{}, err
-	}
-	defer lease.Release()
-	c, err := e.checkpoint(ctx, parentID, nil)
-	if err != nil {
-		return ports.Question{}, err
-	}
-	ch := c.child(name)
-	if ch.Task.ID != q.TaskID {
-		return ports.Question{}, contract.Error(ports.ErrNotFound, nil)
-	}
-	if q.State == "open" && (!record.Equal(ch.RunID, q.RunID) ||
-		q.Occurrence != nil && q.Occurrence.Generation != nil && *q.Occurrence.Generation != ch.Generation ||
-		ch.State == "invalidating" || ch.State == "invalidated" || ch.State == "resetting") {
-		return ports.Question{}, contract.Error(ports.ErrStaleRequest, &ch.Task.ID)
-	}
-	return write(ctx)
 }
 
 func ReplayMemberDecision(ch ports.ChildSnapshot, occurrence string, note []byte) (ports.DecisionReceipt, bool, error) {

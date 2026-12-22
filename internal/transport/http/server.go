@@ -4,14 +4,13 @@ package http
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"maps"
+	"math"
 	"mime"
 	"net/http"
 	"net/url"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -67,45 +66,6 @@ type AccessLogger interface {
 	Log(telemetry.AccessEvent) error
 }
 
-// NewAccessLogger filters events using configured principal names and protects
-// tokens from the active configuration and earlier store generations.
-func (s *Service) NewAccessLogger(w io.Writer) AccessLogger {
-	protected := make(map[string]struct{})
-	for _, token := range s.currentConfig().ProtectedTokens() {
-		protected[token] = struct{}{}
-	}
-	return &reloadAccessLogger{w: w, source: s.currentConfig, protected: protected}
-}
-
-type reloadAccessLogger struct {
-	mu        sync.Mutex
-	w         io.Writer
-	source    func() auth.Config
-	protected map[string]struct{}
-}
-
-func (l *reloadAccessLogger) Log(event telemetry.AccessEvent) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	cfg := l.source()
-	for _, token := range cfg.ProtectedTokens() {
-		l.protected[token] = struct{}{}
-	}
-	for token := range l.protected {
-		for _, field := range []*string{&event.Principal, &event.Operation, &event.IngressID, &event.ErrorCode} {
-			if strings.Contains(*field, token) {
-				*field = ""
-			}
-		}
-	}
-	var allowed map[string]bool
-	if _, ok := cfg.Principals[ports.PrincipalID(event.Principal)]; ok {
-		allowed = map[string]bool{event.Principal: true}
-	}
-	return telemetry.NewLoggerWithConfig(l.w, telemetry.LoggerConfig{AllowedPrincipals: allowed}).Log(event)
-}
-
 func (s *Service) telemetryRole() string {
 	if s.Role != "" {
 		return s.Role
@@ -135,21 +95,8 @@ func (s *Service) recordTelemetry(r *http.Request, op string, status int, dur ti
 	}
 }
 
-const maxBasePathSegmentLen = 64
-
-var basePathSegment = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
-
-// NormalizeBasePath validates a mount path and removes its optional trailing slash.
-func NormalizeBasePath(path string) (string, error) {
-	if path == "" || path == "/" {
-		return "", nil
-	}
-	segment, ok := strings.CutPrefix(strings.TrimSuffix(path, "/"), "/")
-	if !ok || len(segment) > maxBasePathSegmentLen || segment == "." || segment == ".." || !basePathSegment.MatchString(segment) {
-		return "", errors.New("base path must be / or a single URL path segment (<=64 chars) using letters, digits, '.', '_', '~', or '-'")
-	}
-	return "/" + segment, nil
-}
+// NormalizeBasePath validates the service mount path.
+func NormalizeBasePath(path string) (string, error) { return contract.NormalizeBasePath(path) }
 
 // NewHandler returns the authenticated HTTP handler including MCP when configured.
 func (s *Service) NewHandler() http.Handler {
@@ -312,9 +259,8 @@ func (s *Service) dispatch(w http.ResponseWriter, r *http.Request, basePath stri
 	matched, ok := matchRoute(r.Method, r.URL.Path, s.routes)
 	if !ok {
 		res := envelope.Fail(ports.ErrNotFound, "", nil)
-		write(w, res)
 		p, _ := auth.PrincipalFromContext(r.Context())
-		s.recordTelemetry(r, "other", envelope.HTTPStatus(res), 0, p.Name, res.IngressID, ports.ErrNotFound)
+		s.writeAndRecord(w, r, res, 0, "other", 0, p.Name)
 		return
 	}
 	s.serveOperation(w, r, matched, false)
@@ -326,8 +272,7 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 	principal, ok := auth.PrincipalFromContext(r.Context())
 	if !ok {
 		res := envelope.Fail(ports.ErrAuthRequired, "", nil)
-		write(w, res)
-		s.recordTelemetry(r, string(rt.Operation), envelope.HTTPStatus(res), time.Since(start), "", res.IngressID, ports.ErrAuthRequired)
+		s.writeAndRecord(w, r, res, 0, string(rt.Operation), time.Since(start), "")
 		return
 	}
 	caller := auth.NetworkCaller(principal, ports.OriginREST, principal.Authority)
@@ -350,13 +295,7 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 	}
 	if err != nil {
 		res := ingress.Finish(traceCtx, s.Gateway.Backend.Ingress, attempt, envelope.FromError(err))
-		status := envelope.HTTPStatus(res)
-		writeStatus(w, res, status)
-		var errCode ports.ErrorCode
-		if res.Error != nil {
-			errCode = res.Error.Code
-		}
-		s.recordTelemetry(r, string(rt.Operation), status, time.Since(start), principal.Name, res.IngressID, errCode)
+		s.writeAndRecord(w, r, res, 0, string(rt.Operation), time.Since(start), principal.Name)
 		return
 	}
 	stream := rt.Operation == ports.OpActivity && strings.HasSuffix(rt.Path, "/stream")
@@ -386,12 +325,9 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 		call = s.Gateway.CallBoard
 	}
 	res := call(ctx, caller, rt.Operation, args)
-	if res.OK && board && s.currentConfig().Generation() != s.requestConfig(r.Context()).Generation() {
-		switch rt.Operation {
-		case ports.OpInbox, ports.OpDecisionReceipt, ports.OpStatus, ports.OpEvidence, ports.OpInputList, catalog.ViewList, ports.OpValidate,
-			ports.OpActivity, ports.OpTrace, ports.OpDiff, ports.OpReviews, ports.OpActionItems, ports.OpNodes, ports.OpTaskSurface, ports.OpTaskGoal, ports.OpTaskBrief, ports.OpTaskChanges, ports.OpTaskEvent, ports.OpList, catalog.TaskDeliveryFacts:
-			res = envelope.Fail(ports.ErrStaleRequest, "", nil)
-		}
+	if res.OK && board && !catalog.Mutations[rt.Operation] &&
+		s.currentConfig().Generation() != s.requestConfig(r.Context()).Generation() {
+		res = envelope.Fail(ports.ErrStaleRequest, "", nil)
 	}
 	res = s.Gateway.FinishResponse(traceCtx, attempt, rt.Operation, res)
 	if stream && res.OK {
@@ -404,20 +340,12 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 		return
 	}
 	status := envelope.HTTPStatus(res)
-	if !res.OK && res.Error != nil && res.Error.Code == ports.ErrAuthRequired {
-		w.Header().Set("WWW-Authenticate", "Bearer")
-	}
 	if rt.Operation == ports.OpSubmit || rt.Operation == ports.OpResume || rt.Operation == catalog.OpTriggerFire || ports.CommandKind(rt.Operation).StandaloneMaintenance() {
 		if res.OK {
 			status = 202
 		}
 	}
-	writeStatus(w, res, status)
-	var errCode ports.ErrorCode
-	if !res.OK && res.Error != nil {
-		errCode = res.Error.Code
-	}
-	s.recordTelemetry(r, string(rt.Operation), status, time.Since(start), principal.Name, res.IngressID, errCode)
+	s.writeAndRecord(w, r, res, status, string(rt.Operation), time.Since(start), principal.Name)
 }
 
 func (s *Service) parseRequest(r *http.Request, rt catalog.Route, vars map[string]string) (map[string]any, error) {
@@ -430,7 +358,6 @@ func (s *Service) parseRequest(r *http.Request, rt catalog.Route, vars map[strin
 		if err != nil {
 			return nil, &ports.APIError{Code: ports.ErrUsage}
 		}
-		collaboration := catalog.WorkbenchOperation(rt.Operation)
 		if rt.Operation == ports.OpTaskSurface && query.Has("task_id") {
 			return nil, &ports.APIError{Code: ports.ErrUsage}
 		}
@@ -438,15 +365,15 @@ func (s *Service) parseRequest(r *http.Request, rt catalog.Route, vars map[strin
 			if _, bound := vars[key]; len(vals) != 1 || bound {
 				return nil, &ports.APIError{Code: ports.ErrUsage}
 			}
-			if rt.Operation == ports.OpExecutionBoard || rt.Operation == ports.OpActivity {
-				args[key] = vals[0]
-			} else if (rt.Operation == ports.OpTrace || rt.Operation == ports.OpEvidence) && (key == "cursor" || key == "limit") {
-				args[key] = json.Number(vals[0])
-			} else if !collaboration && rt.Operation != ports.OpActionItems && rt.Operation != ports.OpReviews &&
-				key != "path" && (catalog.WorkerVersionOperations[rt.Operation].Operation == "" || key == "refresh") && (vals[0] == "true" || vals[0] == "false") {
-				args[key] = vals[0] == "true"
-			} else {
-				args[key] = vals[0]
+			value := vals[0]
+			args[key] = value
+			switch {
+			case (rt.Operation == ports.OpTrace || rt.Operation == ports.OpEvidence) && (key == "cursor" || key == "limit"):
+				args[key] = json.Number(value)
+			case value == "true" || value == "false":
+				if contract.BooleanOperationField(rt.Operation, key) || rt.Operation == ports.OpTaskBrief && key == "expand" {
+					args[key] = value == "true"
+				}
 			}
 		}
 		return args, nil
@@ -464,11 +391,15 @@ func (s *Service) parseRequest(r *http.Request, rt catalog.Route, vars map[strin
 		}
 	}
 	limit := s.requestConfig(r.Context()).MaxBodyBytes
-	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	var reader io.Reader = r.Body
+	if limit > 0 && limit < math.MaxInt64 {
+		reader = io.LimitReader(reader, limit+1)
+	}
+	body, err := io.ReadAll(reader)
 	if err != nil {
 		return nil, &ports.APIError{Code: ports.ErrInvalidJSON}
 	}
-	if int64(len(body)) > limit {
+	if limit > 0 && int64(len(body)) > limit {
 		return nil, &ports.APIError{Code: ports.ErrBodyTooLarge}
 	}
 	if len(body) == 0 {
@@ -567,18 +498,19 @@ func write(w http.ResponseWriter, res envelope.Result) {
 }
 
 func writeStatus(w http.ResponseWriter, res envelope.Result, status int) {
-	w.Header().Set("Cache-Control", "no-store")
-	writeEnvelopeBody(w, res, status)
+	envelope.WriteHTTP(w, res, status)
 }
 
-func writeEnvelopeBody(w http.ResponseWriter, res envelope.Result, status int) {
-	if res.IngressID != "" {
-		w.Header().Set(ingress.Header, res.IngressID)
+func (s *Service) writeAndRecord(w http.ResponseWriter, r *http.Request, res envelope.Result, status int, op string, elapsed time.Duration, principal ports.PrincipalID) {
+	if status == 0 {
+		status = envelope.HTTPStatus(res)
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(res)
+	envelope.WriteHTTP(w, res, status)
+	var code ports.ErrorCode
+	if res.Error != nil {
+		code = res.Error.Code
+	}
+	s.recordTelemetry(r, op, status, elapsed, principal, res.IngressID, code)
 }
 
 func openAPIDocument(ops map[ports.Operation]catalog.OperationMeta, cluster bool) (map[string]any, error) {

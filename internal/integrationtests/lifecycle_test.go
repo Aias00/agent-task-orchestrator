@@ -3,7 +3,6 @@ package integrationtests
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"fmt"
 	"net/http/httptest"
 	"testing"
@@ -166,8 +165,7 @@ func TestLifecycleIssueCreationWaitsForIngressWriter(t *testing.T) {
 	local := newLocal(t)
 	f := newIssueWorkbench(t, local)
 	must(t, f.journal.EnsureIngress(f.ctx))
-	db, err := sql.Open("sqlite", sqlite.RequestPath(f.path))
-	must(t, err)
+	db := openSQLite(t, sqlite.RequestPath(f.path))
 	defer db.Close()
 	conn, err := db.Conn(f.ctx)
 	must(t, err)

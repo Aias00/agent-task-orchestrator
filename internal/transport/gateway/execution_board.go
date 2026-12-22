@@ -7,6 +7,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 )
 
@@ -37,7 +38,14 @@ func (g *Gateway) statusOverview(ctx context.Context, caller ports.Caller, view 
 	allowed := g.parentAllowed(ctx, caller)
 	parent := presentation.VisibleParent(*view.Parent, allowed)
 	overview := g.parentOverview(ctx, caller, parent, allowed)
-	overview.RequirementCoverage = view.RequirementCoverage
+	overview.RequirementCoverage = presentation.OverviewRequirementCoverage(view.RequirementCoverage, allowed)
+	overview.FinalRepair = presentation.FinalRepair(parent, overview.RequirementCoverage, view.FinalReviewRejection, func(action ports.ActionHint) bool {
+		// Local parent recheck is restricted to the trusted local CLI.
+		if action.Operation == ports.OpRecheck && caller.Authority == ports.LocalAuthority && caller != auth.LocalCaller() {
+			return false
+		}
+		return allowed(action)
+	})
 	if err == nil {
 		overview.ApplyExecutionPhases(group, parent)
 	}

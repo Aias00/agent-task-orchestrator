@@ -3,7 +3,6 @@ package integrationtests
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -196,8 +195,7 @@ func TestOperationMatrixParentReceiptDetail(t *testing.T) {
 		t.Fatalf("receipt detail confused generation and run currentness: %+v", sameGeneration)
 	}
 
-	db, err := sql.Open("sqlite", sqlite.ParentPath(f.path))
-	must(t, err)
+	db := openSQLite(t, sqlite.ParentPath(f.path))
 	defer db.Close()
 	_, err = db.ExecContext(f.ctx, `UPDATE workflows SET state_json=json_set(json_remove(state_json,
 		'$.receipt_outbox.events[0].generation', '$.receipt_outbox.events[0].product_id', '$.receipt_outbox.events[0].input_revision',
@@ -253,7 +251,7 @@ func TestOperationMatrixClusterParentReceiptDetail(t *testing.T) {
 	base := t.TempDir()
 	east := ports.Repository{Alias: "demo", Root: filepath.Join(base, "east"), Key: ports.RepoKey(filepath.Join(base, "east", ".git"))}
 	west := ports.Repository{Alias: "demo", Root: filepath.Join(base, "west"), Key: ports.RepoKey(filepath.Join(base, "west", ".git"))}
-	fixture := newActionItemsAuthority(t, true, clusterID, map[ports.NodeID]string{"east": "https://east.invalid", "west": "https://west.invalid"},
+	fixture := newActionItemsAuthority(t, clusterID, map[ports.NodeID]string{"east": "https://east.invalid", "west": "https://west.invalid"},
 		map[ports.NodeID]string{"east": strings.Repeat("e", 32), "west": strings.Repeat("w", 32)}, map[ports.NodeBinding][]ports.Repository{
 			{Cluster: clusterID, Node: "east", Instance: "receipt-east"}: {east},
 			{Cluster: clusterID, Node: "west", Instance: "receipt-west"}: {west},
@@ -292,7 +290,7 @@ func TestOperationMatrixClusterParentReceiptDetail(t *testing.T) {
 	service := cluster.Service{Auth: grants, Authority: store}
 	gw := &gateway.Gateway{Backend: gateway.Backend{Queries: service, Authorizer: grants, Projector: presentation.New()}}
 	cfg := auth.Config{Principals: map[ports.PrincipalID]auth.Principal{principal.Name: principal}, AllowedHosts: map[string]bool{"fixture.invalid": true}, MaxBodyBytes: 1 << 20}
-	h := (&rest.Service{Config: cfg, Gateway: gw, Ops: catalog.NetworkOperations(ports.ClusterAuthority), MCPPath: "/mcp"}).NewHandler()
+	h := (&rest.Service{Config: cfg, Gateway: gw, Ops: catalog.ServerOperations(ports.ClusterAuthority, false), MCPPath: "/mcp"}).NewHandler()
 	client := decisionClient{t, h, principal.Token}
 	query := url.Values{"consumer": {receiptConsumer}, "receipt_id": {rows[0].ID}}
 	path := taskPath(id) + "/receipts?" + query.Encode()

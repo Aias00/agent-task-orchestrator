@@ -101,8 +101,7 @@ func normalizeSingleReviewer(raw object, stored bool, blob func(string) (ports.S
 	}
 	doc := object{"agent": agentDoc, "allowed_kinds": allowed, "session_mode": mode,
 		"max_review_rounds": rounds, "checklist": checklist, "design_docs": docs}
-	out.LegacyTimeoutSeconds, err = legacyTimeout(raw, doc)
-	if err != nil {
+	if err := retainFrozenTimeout(raw, doc, stored); err != nil {
 		return nil, nil, err
 	}
 	return out, doc, nil
@@ -168,7 +167,7 @@ func normalizePanel(raw object, stored bool, blob func(string) (ports.SHA256, er
 		delete(doc, "max_review_rounds")
 		docs = append(docs, doc)
 		out.Members = append(out.Members, ports.ReviewMemberConfig{ID: id, Agent: cfg.Agent, AllowedKinds: cfg.AllowedKinds,
-			SessionMode: cfg.SessionMode, Checklist: cfg.Checklist, LegacyTimeoutSeconds: cfg.LegacyTimeoutSeconds, ConfigSHA: digest})
+			SessionMode: cfg.SessionMode, Checklist: cfg.Checklist, ConfigSHA: digest})
 	}
 	if cross && (len(members) != 2 || !kinds[ports.ProviderAGY] || !kinds[ports.ProviderCodex]) {
 		return nil, nil, ErrorDetail(invalidSpec, nil, "cross_review requires exactly one AGY and one Codex CLI member.")

@@ -12,7 +12,6 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation/execution"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
@@ -83,7 +82,7 @@ func (s Service) ReadExecutionBoard(ctx context.Context, caller ports.Caller, q 
 		questions: map[string]bool{},
 	}
 	out.Sequence = v.Sequence
-	groups := make([]ports.ExecutionBoardGroupSnapshot, 0, boardLimit(q.Limit)+1)
+	groups := make([]ports.ExecutionBoardGroupSnapshot, 0, ports.BoardLimit(q.Limit)+1)
 	// The source may prefilter for efficiency. These checks also keep the
 	// task policy next to the projection of its per-occurrence permissions.
 	for _, row := range v.Tasks {
@@ -127,7 +126,7 @@ func (s Service) ReadExecutionBoard(ctx context.Context, caller ports.Caller, q 
 		}
 		groups = groups[start:]
 	}
-	limit := boardLimit(q.Limit)
+	limit := ports.BoardLimit(q.Limit)
 	if len(groups) > limit {
 		next := rootCursors.encode(groups[limit-1].Root.TaskID, "")
 		out.NextCursor, groups = &next, groups[:limit]
@@ -153,7 +152,7 @@ func (s Service) ReadExecutionBoard(ctx context.Context, caller ports.Caller, q 
 				start++
 			}
 		}
-		end := min(start+boardLimit(q.MemberLimit), len(group.Members))
+		end := min(start+ports.BoardLimit(q.MemberLimit), len(group.Members))
 		if end < len(group.Members) {
 			next := memberCursors.encode(group.Members[end-1].TaskID, group.Root.TaskID)
 			group.NextMemberCursor = &next
@@ -176,13 +175,6 @@ func (s Service) ReadExecutionBoard(ctx context.Context, caller ports.Caller, q 
 	return out, nil
 }
 
-func boardLimit(limit int) int {
-	if limit == 0 {
-		return ports.ExecutionBoardDefaultLimit
-	}
-	return min(limit, ports.ExecutionBoardMaxLimit)
-}
-
 type boardFilter struct {
 	query       ports.ExecutionBoardQuery
 	insights    execution.BoardInsights
@@ -195,7 +187,7 @@ type boardFilter struct {
 }
 
 func (f *boardFilter) match(root ports.TaskID, facts ports.ExecutionPhaseFacts) (ports.ExecutionCard, bool) {
-	card := presentation.ProjectExecutionPhase(root, facts)
+	card := execution.ProjectExecutionPhase(root, facts)
 	f.phases[card.DisplayPhase], f.responsible[card.Responsible] = true, true
 	if card.Node != nil {
 		f.nodes[*card.Node] = true
@@ -209,7 +201,7 @@ func (f *boardFilter) match(root ports.TaskID, facts ports.ExecutionPhaseFacts) 
 		f.questions[string(card.TaskID)+"\x00intervention"] = true
 	}
 	f.gaps = append(f.gaps, card.MissingSources...)
-	return card, presentation.MatchesExecutionBoardCard(f.query, card)
+	return card, execution.MatchesExecutionBoardCard(f.query, card)
 }
 
 func (f *boardFilter) addGroup(groups []ports.ExecutionBoardGroupSnapshot, group ports.ExecutionBoardGroupSnapshot, after ports.TaskID) []ports.ExecutionBoardGroupSnapshot {

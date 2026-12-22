@@ -88,6 +88,35 @@ func withPreparedRefs(ctx context.Context, root string, env []string, updates st
 type checkoutIndex struct {
 	dir                            *os.File
 	index, input, ready, lockOwner string
+	target                         landingTarget
+}
+
+func landingCheckoutConflict(t landingTarget, category, message string, targetHead ports.GitOID) error {
+	if targetHead == "" {
+		targetHead = t.head
+	}
+	recovery := "preserve_host_worktree"
+	if category == landingConflictTargetMoved {
+		recovery = "reconcile_landing_receipt"
+	}
+	evidence := ports.LandingConflict{
+		Category: category, Candidate: t.candidate, TargetRef: t.ref,
+		TargetHead: targetHead, Recovery: recovery,
+	}
+	if t.witness != "" {
+		evidence.Receipt = &ports.LandingReceipt{Target: t.ref, Head: t.witness}
+	}
+	return landingConflictFailure(message, evidence)
+}
+
+func landingIndexRecoveryConflict(owner string) error {
+	candidate := strings.TrimPrefix(owner, candidateIndexLockPrefix)
+	if candidate == owner || !oidPattern.MatchString(candidate) {
+		candidate = ""
+	}
+	return landingConflictFailure("landing index recovery is busy", ports.LandingConflict{
+		Category: landingConflictDirty, Candidate: ports.GitOID(candidate), Recovery: "preserve_host_worktree",
+	})
 }
 
 // Serialize the pending-marker check and ref CAS with checkout recovery.
@@ -107,11 +136,11 @@ func withCheckoutLock(ctx context.Context, root string, env []string, t landingT
 
 func withCheckoutIndex(dir *os.File, index string, t landingTarget, run func(checkoutIndex) error) error {
 	if err := unix.Flock(int(dir.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		return failure(ports.ErrHostGitConflict, "primary checkout synchronization is busy")
+		return landingCheckoutConflict(t, landingConflictDirty, "primary checkout synchronization is busy", "")
 	}
 	digest := sha([]byte(t.syncRef))
 	input := index + ".ato-" + digest
-	return run(checkoutIndex{dir: dir, index: index, input: input, ready: input + ".ready", lockOwner: t.indexLockOwner()})
+	return run(checkoutIndex{dir: dir, index: index, input: input, ready: input + ".ready", lockOwner: t.indexLockOwner(), target: t})
 }
 
 const landingIndexLockPrefix = "index.ato-landing-"
@@ -147,7 +176,7 @@ func (f checkoutIndex) withIndexLock(run func() error) (err error) {
 			}
 		}
 		if err := unix.Symlinkat(f.lockOwner, dir, lock); err != nil {
-			return failure(ports.ErrHostGitConflict, "primary checkout index is locked")
+			return landingCheckoutConflict(f.target, landingConflictDirty, "primary checkout index is locked", "")
 		}
 	}
 	defer func() { err = errors.Join(err, unix.Unlinkat(dir, lock, 0)) }()
@@ -220,7 +249,7 @@ func recoverLandingIndex(path string, owners []string) error {
 	defer dir.Close()
 	fd := int(dir.Fd())
 	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		return failure(ports.ErrHostGitConflict, "landing index recovery is busy")
+		return landingIndexRecoveryConflict(target)
 	}
 	name := make([]byte, len(target)+1)
 	n, err := unix.Readlinkat(fd, "index.lock", name)
@@ -369,7 +398,7 @@ func (r *Repository) syncLanding(ctx context.Context, root string, env []string,
 						return err
 					}
 					if head == "" {
-						return failure(ports.ErrHostGitConflict, "checkout changed during landing synchronization")
+						return landingCheckoutConflict(t, landingConflictTargetMoved, "checkout changed during landing synchronization", head)
 					}
 					return changedPathsClean(ctx, root, env, head, changes)
 				}
@@ -429,7 +458,7 @@ func (f checkoutIndex) sync(ctx context.Context, root string, env []string, t *l
 			return err
 		}
 		if !landed {
-			return failure(ports.ErrHostGitConflict, "primary branch moved outside the landing before checkout sync")
+			return landingCheckoutConflict(*t, landingConflictTargetMoved, "primary branch moved outside the landing before checkout sync", head)
 		}
 		return changedPathsClean(ctx, root, env, head, changes)
 	}
@@ -522,7 +551,7 @@ func (f checkoutIndex) sync(ctx context.Context, root string, env []string, t *l
 	cmd := gitCommand(ctx, root, append(env, "GIT_INDEX_FILE="+input), "read-tree", "--index-output="+f.ready, "-m", "-u", string(start), string(head))
 	cmd.ExtraFiles = []*os.File{f.dir}
 	if err := cmd.Run(); err != nil {
-		return failure(ports.ErrHostGitConflict, "primary checkout could not be synchronized safely")
+		return landingCheckoutConflict(*t, landingConflictDirty, "primary checkout could not be synchronized safely", head)
 	}
 	if err := check(ctx); err != nil {
 		return err

@@ -1,10 +1,7 @@
 package parent
 
 import (
-	"bytes"
 	"context"
-	"strings"
-	"unicode/utf8"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -434,9 +431,6 @@ func (e *Engine) resume(ctx context.Context, c *checkpoint, name string) error {
 		if name != "" && name != n {
 			continue
 		}
-		if record.Get[string](c.nodes[n], "state") == "resetting" {
-			continue
-		}
 		ch := c.child(n)
 		switch ch.State {
 		case "blocked", "waiting_input", "stopped":
@@ -572,8 +566,7 @@ func CheckAcceptanceBinding(p ports.ParentSnapshot, ch *ports.ChildSnapshot, bin
 		}
 		return contract.Error(ports.ErrInvalidEvidence, &p.Task.ID)
 	}
-	if binding == nil || len(note) > 8192 || !utf8.Valid(note) || bytes.IndexByte(note, 0) >= 0 ||
-		strings.TrimSpace(string(note)) == "" {
+	if binding == nil || !contract.ValidAcceptanceNote(note) {
 		return contract.Error(ports.ErrInvalidEvidence, &p.Task.ID)
 	}
 	if *want != *binding {

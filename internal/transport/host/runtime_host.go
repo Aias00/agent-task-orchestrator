@@ -48,6 +48,7 @@ func (h *RuntimeHost) Inspect(ctx context.Context, b ports.TaskBinding) (ports.S
 	if err != nil {
 		return view, false, err
 	}
+	view.TaskRevision = &row.Revision
 	if run == nil || run.State == ports.RunSettled {
 		idle, err := h.Queries.Store.RuntimeIdle(ctx, b.ID, runID(run))
 		return view, idle, err
@@ -309,7 +310,7 @@ func (h *RuntimeHost) exportArtifact(ctx context.Context, b ports.TaskBinding, l
 	}
 	if row.Product != nil {
 		evidence.RecordedProduct = row.Product.ID
-		if row.Product.ID == product.ID && !row.LegacyAdvisoryCompletion && row.Acceptance != nil &&
+		if row.Product.ID == product.ID && row.Acceptance != nil &&
 			sameRunID(row.Acceptance.RunID, runID(run)) {
 			var saved struct {
 				Disposition string          `json:"disposition"`
@@ -404,6 +405,3 @@ func NewLauncher(store *sqlite.Local, layout Layout, exe string) *runtime.Launch
 func NewStopper(store *sqlite.Local, layout Layout) runtime.Stopper {
 	return runtime.Stopper{Rows: store, Runs: store, Inspector: platform.Inspector{}, ACP: store, Live: store}
 }
-
-// ExecutorTimeout bounds short status reads from the composition root.
-const ExecutorTimeout = 5 * time.Second

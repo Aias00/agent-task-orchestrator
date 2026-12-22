@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"golang.org/x/sys/unix"
 )
@@ -245,32 +245,16 @@ func validPath(path string) bool {
 	return true
 }
 
-func inside(path, root string) bool {
-	rel, err := filepath.Rel(root, path)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
 func privateDir(path string) error {
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return failure(ports.ErrBindingChanged, "host directory must be absolute and normalized")
-	}
-	if err := os.MkdirAll(path, 0700); err != nil {
-		return err
-	}
-	fi, err := os.Lstat(path)
-	if err != nil {
+	if err := platform.EnsurePrivateDir(path, true); err != nil {
+		if errors.Is(err, platform.ErrPrivateDir) {
+			return failure(ports.ErrBindingChanged, "host directory is not private")
+		}
 		return err
 	}
 	real, err := filepath.EvalSymlinks(path)
-	if err != nil || real != path || !fi.IsDir() || fi.Mode().Perm()&0077 != 0 {
+	if err != nil || real != path {
 		return failure(ports.ErrBindingChanged, "host directory is not private")
-	}
-	var st unix.Stat_t
-	if err = unix.Lstat(path, &st); err != nil {
-		return err
-	}
-	if int(st.Uid) != os.Getuid() {
-		return failure(ports.ErrBindingChanged, "host directory is not owned by ATO")
 	}
 	return nil
 }
@@ -280,22 +264,14 @@ func readRegular(path string, max int64) ([]byte, error) {
 }
 
 func readRegularAt(dir int, path string, max int64) ([]byte, error) {
-	fd, err := unix.Openat(dir, path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	f, err := platform.OpenNoFollowAt(dir, path)
 	if err != nil {
 		return nil, err
 	}
-	f := os.NewFile(uintptr(fd), path)
 	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !st.Mode().IsRegular() || st.Size() > max {
+	data, err := platform.ReadRegular(f, max)
+	if errors.Is(err, os.ErrInvalid) {
 		return nil, failure(ports.ErrInvalidEvidence, "unexpected local file type or size")
-	}
-	data, err := io.ReadAll(io.LimitReader(f, max+1))
-	if err == nil && int64(len(data)) > max {
-		return nil, failure(ports.ErrInvalidEvidence, "local file exceeds size limit")
 	}
 	return data, err
 }

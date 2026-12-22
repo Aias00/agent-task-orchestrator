@@ -8,6 +8,7 @@ import (
 	"io"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
@@ -68,7 +69,7 @@ func readArchiveEvidence(path string) (*ports.ArchiveExecutionEnd, error) {
 		return nil, bad
 	}
 	const max = 16 << 10
-	raw, err := io.ReadAll(io.LimitReader(file, max+1))
+	raw, err := platform.ReadRegular(file, max)
 	if err != nil || len(raw) > max {
 		return nil, bad
 	}

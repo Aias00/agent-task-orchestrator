@@ -38,7 +38,7 @@ func compileChat(cfg *chatConfig, replies bool) (*chatSettings, error) {
 	if !replies {
 		return nil, errors.New("conversation requires Feishu replies")
 	}
-	if !visible(cfg.Model, 128) || strings.ContainsRune(cfg.Model, ' ') {
+	if !webhook.Visible(cfg.Model, 128) || strings.ContainsRune(cfg.Model, ' ') {
 		return nil, errors.New("conversation.model must name one model")
 	}
 	// Apply the same fixed-origin restrictions as ATO. The inference route
@@ -142,7 +142,7 @@ func (m chatModel) decide(ctx context.Context, lines []chatLine) (chatDecision, 
 		} `json:"choices"`
 	}
 	if resp.StatusCode != http.StatusOK || err != nil || len(raw) > maxReceiptBytes ||
-		!decodeObject(raw, &response) || len(response.Choices) != 1 {
+		!webhook.DecodeObject(raw, &response) || len(response.Choices) != 1 {
 		return chatDecision{}, errChatModel
 	}
 	choice := response.Choices[0]
@@ -165,7 +165,7 @@ func emptyJSON(raw json.RawMessage) bool {
 func parseChatDecision(content string) (chatDecision, error) {
 	var d chatDecision
 	raw := []byte(content)
-	if len(raw) > 12<<10 || !decodeObject(raw, &d) {
+	if len(raw) > 12<<10 || !webhook.DecodeObject(raw, &d) {
 		return d, errChatModel
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -180,12 +180,12 @@ func parseChatDecision(content string) (chatDecision, error) {
 	}
 	d.Reply = strings.TrimSpace(d.Reply)
 	switch {
-	case validMaterial(d.Reply, maxChatReplyBytes):
+	case webhook.ValidMaterial(d.Reply, maxChatReplyBytes):
 		return d, nil
 	case contract.ValidAlias(d.Inspect), contract.ValidAlias(d.CleanupList), d.CleanupFirst > 0:
 		return d, nil
 	case d.Action != nil &&
-		contract.ValidAlias(d.Action.Repo) && validMaterial(strings.TrimSpace(d.Action.Request), maxTaskBytes):
+		contract.ValidAlias(d.Action.Repo) && webhook.ValidMaterial(strings.TrimSpace(d.Action.Request), maxTaskBytes):
 		return d, nil
 	default:
 		return chatDecision{}, errChatModel

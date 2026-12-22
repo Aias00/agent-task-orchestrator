@@ -12,12 +12,13 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
+	"github.com/Aias00/agent-task-orchestrator/internal/webhook/webhooktest"
 )
 
 func TestTaskSurfaceSanitizesHostCheckGuidance(t *testing.T) {
 	const origin = "https://tasks.example.invalid"
 	view := presentation.TaskSurface{
-		Task: presentation.TaskSurfaceRow{ID: fixtureTaskID, Status: "blocked"},
+		Task: presentation.TaskSurfaceRow{ID: webhooktest.TaskID, Status: "blocked"},
 	}
 	row := &view.Task
 	check := &ports.HostCheckProgress{
@@ -72,7 +73,7 @@ func TestTaskSurfaceFeishuExistingParentAndRevocation(t *testing.T) {
 	const webOrigin = "https://tasks.example.invalid"
 	cfg.taskWebURL = webOrigin
 	route := cfg.routes["oc_example"]
-	route.taskIDs = map[string]bool{fixtureTaskID: true}
+	route.taskIDs = map[string]bool{webhooktest.TaskID: true}
 	cfg.routes["oc_example"] = route
 	endpoint := "http://127.0.0.1:8765" + submitPath
 	db := openFixtureStore(t, filepath.Join(t.TempDir(), "state"), endpoint)
@@ -81,18 +82,18 @@ func TestTaskSurfaceFeishuExistingParentAndRevocation(t *testing.T) {
 	var reads int
 	controllerRevoked := false
 	var sent []string
-	w := controlWorker{store: db, cfg: cfg, ato: newSubmitter(endpoint, fixtureBearer), now: func() time.Time { return now },
+	w := controlWorker{store: db, cfg: cfg, ato: newSubmitter(endpoint, webhooktest.BearerToken), now: func() time.Time { return now },
 		send: func(_ context.Context, r replyIntent) (string, string) {
 			sent = append(sent, r.text)
 			return r.id + "_reply", "sent"
 		}}
-	parent := ports.TaskID(fixtureTaskID)
+	parent := ports.TaskID(webhooktest.TaskID)
 	child := ports.TaskID(otherTaskID)
 	generation := ports.Generation(2)
 	question := ports.RequestID("request-11223344556677889900aabbccddeeff")
 	w.ato.client.Transport = staticTransport(func(r *http.Request) (*http.Response, error) {
-		if r.Method != http.MethodGet || r.URL.Path != submitPath+"/"+fixtureTaskID+"/surface" ||
-			r.Header.Get("Authorization") != "Bearer "+fixtureBearer || r.URL.RawQuery != "" {
+		if r.Method != http.MethodGet || r.URL.Path != submitPath+"/"+webhooktest.TaskID+"/surface" ||
+			r.Header.Get("Authorization") != "Bearer "+webhooktest.BearerToken || r.URL.RawQuery != "" {
 			t.Fatalf("unexpected task request: %s %s", r.Method, r.URL.Path)
 		}
 		reads++
@@ -109,26 +110,26 @@ func TestTaskSurfaceFeishuExistingParentAndRevocation(t *testing.T) {
 				Questions: []presentation.TaskQuestion{{ID: question, Text: "private question"}}}}}))
 		return recorder.Result(), nil
 	})
-	sendConversation(t, ingress, "om_surface", "oc_example", "", "", "状态 "+fixtureTaskID)
-	stepFixture(t, w.step)
-	stepFixture(t, w.step)
+	webhooktest.SendConversation(t, ingress, "om_surface", "oc_example", "", "", "状态 "+webhooktest.TaskID)
+	webhooktest.Step(t, w.step)
+	webhooktest.Step(t, w.step)
 	if reads != 1 || len(sent) != 1 ||
 		!strings.Contains(sent[0], webOrigin+presentation.TaskQuestionWebPath(child, question)) ||
 		!strings.Contains(sent[0], "代次 2") || !strings.Contains(sent[0], "授权人员回答") ||
-		strings.Contains(sent[0], "private question") || strings.Contains(sent[0], fixtureBearer) {
+		strings.Contains(sent[0], "private question") || strings.Contains(sent[0], webhooktest.BearerToken) {
 		t.Fatalf("wrong Feishu projection: reads=%d replies=%v", reads, sent)
 	}
-	sendConversation(t, ingress, "om_revoked_controller", "oc_example", "", "", "状态 "+fixtureTaskID)
-	stepFixture(t, w.step)
+	webhooktest.SendConversation(t, ingress, "om_revoked_controller", "oc_example", "", "", "状态 "+webhooktest.TaskID)
+	webhooktest.Step(t, w.step)
 	controllerRevoked = true
-	stepFixture(t, w.step)
+	webhooktest.Step(t, w.step)
 	if reads != 2 || len(sent) != 2 || sent[1] != taskUnavailable {
-		t.Fatalf("projection visible after ATO grant removal: reads=%d replies=%v", reads, sent)
+		t.Fatalf("projection Visible after ATO grant removal: reads=%d replies=%v", reads, sent)
 	}
-	sendConversation(t, ingress, "om_revoked_route", "oc_example", "", "", "状态 "+fixtureTaskID)
-	stepFixture(t, w.step)
-	delete(route.taskIDs, fixtureTaskID)
-	stepFixture(t, w.step)
+	webhooktest.SendConversation(t, ingress, "om_revoked_route", "oc_example", "", "", "状态 "+webhooktest.TaskID)
+	webhooktest.Step(t, w.step)
+	delete(route.taskIDs, webhooktest.TaskID)
+	webhooktest.Step(t, w.step)
 	if reads != 2 || len(sent) != 2 {
 		t.Fatalf("reply was delivered after route grant removal: reads=%d replies=%v", reads, sent)
 	}
@@ -139,7 +140,7 @@ func TestCollaborationDeliveryFeishuExistingParentAndRevocation(t *testing.T) {
 	const webOrigin = "https://tasks.example.invalid"
 	cfg.taskWebURL = webOrigin
 	route := cfg.routes["oc_example"]
-	route.taskIDs = map[string]bool{fixtureTaskID: true}
+	route.taskIDs = map[string]bool{webhooktest.TaskID: true}
 	cfg.routes["oc_example"] = route
 	endpoint := "http://127.0.0.1:8765" + submitPath
 	db := openFixtureStore(t, filepath.Join(t.TempDir(), "state"), endpoint)
@@ -148,18 +149,18 @@ func TestCollaborationDeliveryFeishuExistingParentAndRevocation(t *testing.T) {
 	var reads int
 	controllerRevoked := false
 	var sent []string
-	w := controlWorker{store: db, cfg: cfg, ato: newSubmitter(endpoint, fixtureBearer), now: func() time.Time { return now },
+	w := controlWorker{store: db, cfg: cfg, ato: newSubmitter(endpoint, webhooktest.BearerToken), now: func() time.Time { return now },
 		send: func(_ context.Context, r replyIntent) (string, string) {
 			sent = append(sent, r.text)
 			return r.id + "_reply", "sent"
 		}}
-	parent := ports.TaskID(fixtureTaskID)
+	parent := ports.TaskID(webhooktest.TaskID)
 	child := ports.TaskID(otherTaskID)
 	generation := ports.Generation(2)
 	question := ports.RequestID("request-11223344556677889900aabbccddeeff")
 	w.ato.client.Transport = staticTransport(func(r *http.Request) (*http.Response, error) {
-		if r.Method != http.MethodGet || r.URL.Path != submitPath+"/"+fixtureTaskID+"/surface" ||
-			r.Header.Get("Authorization") != "Bearer "+fixtureBearer || r.URL.RawQuery != "" {
+		if r.Method != http.MethodGet || r.URL.Path != submitPath+"/"+webhooktest.TaskID+"/surface" ||
+			r.Header.Get("Authorization") != "Bearer "+webhooktest.BearerToken || r.URL.RawQuery != "" {
 			t.Fatalf("unexpected task request: %s %s", r.Method, r.URL.Path)
 		}
 		reads++
@@ -176,26 +177,26 @@ func TestCollaborationDeliveryFeishuExistingParentAndRevocation(t *testing.T) {
 				Questions: []presentation.TaskQuestion{{ID: question, Text: "private question"}}}}}))
 		return recorder.Result(), nil
 	})
-	sendConversation(t, ingress, "om_surface", "oc_example", "", "", "状态 "+fixtureTaskID)
-	stepFixture(t, w.step)
-	stepFixture(t, w.step)
+	webhooktest.SendConversation(t, ingress, "om_surface", "oc_example", "", "", "状态 "+webhooktest.TaskID)
+	webhooktest.Step(t, w.step)
+	webhooktest.Step(t, w.step)
 	if reads != 1 || len(sent) != 1 ||
 		!strings.Contains(sent[0], webOrigin+presentation.TaskQuestionWebPath(child, question)) ||
 		!strings.Contains(sent[0], "代次 2") || !strings.Contains(sent[0], "授权人员回答") ||
-		strings.Contains(sent[0], "private question") || strings.Contains(sent[0], fixtureBearer) {
+		strings.Contains(sent[0], "private question") || strings.Contains(sent[0], webhooktest.BearerToken) {
 		t.Fatalf("wrong Feishu projection: reads=%d replies=%v", reads, sent)
 	}
-	sendConversation(t, ingress, "om_revoked_controller", "oc_example", "", "", "状态 "+fixtureTaskID)
-	stepFixture(t, w.step)
+	webhooktest.SendConversation(t, ingress, "om_revoked_controller", "oc_example", "", "", "状态 "+webhooktest.TaskID)
+	webhooktest.Step(t, w.step)
 	controllerRevoked = true
-	stepFixture(t, w.step)
+	webhooktest.Step(t, w.step)
 	if reads != 2 || len(sent) != 2 || sent[1] != taskUnavailable {
-		t.Fatalf("projection visible after ATO grant removal: reads=%d replies=%v", reads, sent)
+		t.Fatalf("projection Visible after ATO grant removal: reads=%d replies=%v", reads, sent)
 	}
-	sendConversation(t, ingress, "om_revoked_route", "oc_example", "", "", "状态 "+fixtureTaskID)
-	stepFixture(t, w.step)
-	delete(route.taskIDs, fixtureTaskID)
-	stepFixture(t, w.step)
+	webhooktest.SendConversation(t, ingress, "om_revoked_route", "oc_example", "", "", "状态 "+webhooktest.TaskID)
+	webhooktest.Step(t, w.step)
+	delete(route.taskIDs, webhooktest.TaskID)
+	webhooktest.Step(t, w.step)
 	if reads != 2 || len(sent) != 2 {
 		t.Fatalf("reply was delivered after route grant removal: reads=%d replies=%v", reads, sent)
 	}

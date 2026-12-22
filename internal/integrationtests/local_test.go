@@ -28,13 +28,6 @@ import (
 	rest "github.com/Aias00/agent-task-orchestrator/internal/transport/http"
 )
 
-func must(t *testing.T, err error) {
-	t.Helper()
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
 func requireCode(t *testing.T, err error, code ports.ErrorCode) {
 	t.Helper()
 	var api *ports.APIError

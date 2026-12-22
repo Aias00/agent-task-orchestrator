@@ -28,7 +28,7 @@ func (s *Local) SettleRecheck(ctx context.Context, o ports.RunOutcome, observe f
 func (s *Local) recheckEvidence(ctx context.Context, tx *sql.Tx, t taskRow, r ports.RunRecord, o *ports.RunOutcome) error {
 	p := o.Product
 	if r.Kind != ports.RunRecheck || r.Preparation == nil || !r.Preparation.VerificationOnly || o.State != "completed" ||
-		o.Reason != nil || p == nil || p.Run.RunID != r.Binding.RunID || p.ID == "" || t.Worktree == nil || branchName(p.Branch) != branchName(t.Worktree.Ref) {
+		o.Reason != nil || p == nil || p.Run.RunID != r.Binding.RunID || p.ID == "" || t.Worktree == nil || ports.BranchName(p.Branch) != ports.BranchName(t.Worktree.Ref) {
 		return record.Error(ports.ErrInvalidEvidence)
 	}
 	task, run := o.Run.Task.ID, o.Run.RunID
@@ -67,7 +67,7 @@ func (s *Local) recheckEvidence(ctx context.Context, tx *sql.Tx, t taskRow, r po
 		return record.Error(ports.ErrChecksRequired)
 	}
 	var original hostReceipt
-	if hostGitEnabled(t.Spec.Document) {
+	if t.Spec.Contract.CommitOnCompletion {
 		if t.Product == nil || t.Product.ID != p.ID || t.Product.Base != p.Base {
 			return record.Error(ports.ErrProductChanged)
 		}
@@ -77,7 +77,7 @@ func (s *Local) recheckEvidence(ctx context.Context, tx *sql.Tx, t taskRow, r po
 		}
 		if original.State != "completed" || original.Spec != t.Spec.Digest || original.Published == nil || original.Commit != *original.Published ||
 			original.Commit == "" || original.Tree == "" || original.Run == "" || original.Verified == "" || original.Product != p.ID ||
-			original.Base != p.Base || original.Branch != branchName(p.Branch) {
+			original.Base != p.Base || original.Branch != ports.BranchName(p.Branch) {
 			return record.Error(ports.ErrInvalidEvidence)
 		}
 		// The old coverage remains the source of truth, including revision 0.

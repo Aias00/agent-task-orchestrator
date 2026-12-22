@@ -13,12 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
+	"github.com/Aias00/agent-task-orchestrator/internal/webhook/webhooktest"
 )
-
-const fixtureTaskID = "task-00000000000000000000000000000001"
 
 func queueFixture(t *testing.T, s *store, now time.Time) admission {
 	t.Helper()
@@ -46,7 +44,7 @@ func TestSubmitReplaysFrozenBodyAfterResponseLossAndWorkerCrash(t *testing.T) {
 	var recorded []request
 	frozen := make(map[string][]byte)
 	endpoint := "http://127.0.0.1:8765/api/v1/tasks"
-	client := newSubmitter(endpoint, fixtureBearer)
+	client := newSubmitter(endpoint, webhooktest.BearerToken)
 	client.client.Transport = staticTransport(func(r *http.Request) (*http.Response, error) {
 		data, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -70,7 +68,7 @@ func TestSubmitReplaysFrozenBodyAfterResponseLossAndWorkerCrash(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusAccepted)
 		writeJSON(w, envelope.OK(map[string]any{
-			"task_id": fixtureTaskID, "Detail": map[string]any{"launch_state": "applied", "dispatch": "started"},
+			"task_id": webhooktest.TaskID, "Detail": map[string]any{"launch_state": "applied", "dispatch": "started"},
 		}))
 		return w.Result(), nil
 	})
@@ -97,7 +95,7 @@ func TestSubmitReplaysFrozenBodyAfterResponseLossAndWorkerCrash(t *testing.T) {
 	if err := s.reserve(ctx, j, now); err != nil {
 		t.Fatal(err)
 	}
-	if got := client.submit(ctx, j); got.state != submitted || got.taskID != fixtureTaskID {
+	if got := client.submit(ctx, j); got.state != submitted || got.taskID != webhooktest.TaskID {
 		t.Fatalf("successful receipt before simulated crash: %+v", got)
 	}
 	// Lose the local process after ATO replies and before it saves the receipt.
@@ -110,7 +108,7 @@ func TestSubmitReplaysFrozenBodyAfterResponseLossAndWorkerCrash(t *testing.T) {
 		t.Fatalf("recover submission: %v", err)
 	}
 	rows = statusFixture(t, dir)
-	if len(rows) != 1 || rows[0].State != submitted || rows[0].TaskID != fixtureTaskID ||
+	if len(rows) != 1 || rows[0].State != submitted || rows[0].TaskID != webhooktest.TaskID ||
 		rows[0].Ambiguous || rows[0].Attempts != 3 || rows[0].Outcome != "dispatch_started" {
 		t.Fatalf("replayed receipt not retained: %+v", rows)
 	}
@@ -118,7 +116,7 @@ func TestSubmitReplaysFrozenBodyAfterResponseLossAndWorkerCrash(t *testing.T) {
 		t.Fatalf("POST count=%d ATO task effects=%d", len(recorded), len(frozen))
 	}
 	for _, req := range recorded {
-		if req.path != "/api/v1/tasks" || req.key != admitted.key || req.auth != "Bearer "+fixtureBearer ||
+		if req.path != "/api/v1/tasks" || req.key != admitted.key || req.auth != "Bearer "+webhooktest.BearerToken ||
 			!bytes.Equal(req.body, admitted.request) {
 			t.Fatal("POST did not preserve the endpoint, key, bearer and frozen bytes")
 		}
@@ -185,8 +183,8 @@ func TestReceiptAndRedirectOutcomes(t *testing.T) {
 		"no task ID": {202, envelope.OK(map[string]any{}), retry, ""},
 		"rejected":   {400, envelope.Fail(ports.ErrInvalidSpec, "", nil), rejected, ""},
 		"failed launch": {202, envelope.OK(map[string]any{
-			"task_id": fixtureTaskID, "Detail": map[string]any{"launch_state": "rejected"},
-		}), dispatchFailed, fixtureTaskID},
+			"task_id": webhooktest.TaskID, "Detail": map[string]any{"launch_state": "rejected"},
+		}), dispatchFailed, webhooktest.TaskID},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := receipt(tc.status, marshal(tc.result))
@@ -198,7 +196,7 @@ func TestReceiptAndRedirectOutcomes(t *testing.T) {
 	const endpoint = "http://127.0.0.1:8765/api/v1/tasks"
 	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusSeeOther} {
 		var received int
-		c := newSubmitter(endpoint, fixtureBearer)
+		c := newSubmitter(endpoint, webhooktest.BearerToken)
 		c.client.Transport = staticTransport(func(r *http.Request) (*http.Response, error) {
 			w := httptest.NewRecorder()
 			if r.URL.String() != endpoint {
@@ -227,7 +225,7 @@ func TestCollaborationDeliveryFeishuProjectSubmissionReplay(t *testing.T) {
 	ingress := newIngress(db, cfg)
 	const issue = "issue-11111111111111111111111111111111"
 	const dispatch = "dispatch-11111111111111111111111111111111"
-	submitter := newSubmitter(cfg.endpoint, fixtureBearer)
+	submitter := newSubmitter(cfg.endpoint, webhooktest.BearerToken)
 	keys := make(map[string]string)
 	bodies := make(map[string]string)
 	writes, reads, surfaceReads := 0, 0, 0
@@ -270,12 +268,12 @@ func TestCollaborationDeliveryFeishuProjectSubmissionReplay(t *testing.T) {
 			} else if reads <= maxAttempts+1 {
 				writeJSON(w, envelope.OK(ports.DispatchReceipt{ID: dispatch, Issue: issue, State: ports.DispatchPending}))
 			} else {
-				writeJSON(w, envelope.OK(ports.DispatchReceipt{ID: dispatch, Issue: issue, State: ports.DispatchAccepted, Root: fixtureTaskID}))
+				writeJSON(w, envelope.OK(ports.DispatchReceipt{ID: dispatch, Issue: issue, State: ports.DispatchAccepted, Root: webhooktest.TaskID}))
 			}
-		case "GET " + submitPath + "/" + fixtureTaskID + "/surface":
+		case "GET " + submitPath + "/" + webhooktest.TaskID + "/surface":
 			surfaceReads++
 			writeJSON(w, envelope.OK(map[string]any{"version": 1, "task": map[string]any{
-				"task_id": fixtureTaskID, "repo": "demo", "status": "running",
+				"task_id": webhooktest.TaskID, "repo": "demo", "status": "running",
 			}}))
 		default:
 			t.Fatalf("unexpected project request: %s %s", r.Method, r.URL.Path)
@@ -285,13 +283,13 @@ func TestCollaborationDeliveryFeishuProjectSubmissionReplay(t *testing.T) {
 	now := time.Now().Add(time.Minute)
 	taskWorker := worker{db, func(ctx context.Context, j job) outcome { return cfg.submitOnRoute(ctx, submitter, j) }, func() time.Time { return now }}
 	for range 2 {
-		sendConversation(t, ingress, "om_project_request", "oc_example", "", "", "/ato run fixture project request")
+		webhooktest.SendConversation(t, ingress, "om_project_request", "oc_example", "", "", "/ato run fixture project request")
 	}
-	if !stepFixture(t, taskWorker.step) {
+	if !webhooktest.Step(t, taskWorker.step) {
 		t.Fatal("project intake was not queued")
 	}
 	now = now.Add(time.Minute)
-	if !stepFixture(t, taskWorker.step) {
+	if !webhooktest.Step(t, taskWorker.step) {
 		t.Fatal("durable dispatch lookup did not begin")
 	}
 	state := statusFixture(t, dir)
@@ -307,15 +305,15 @@ func TestCollaborationDeliveryFeishuProjectSubmissionReplay(t *testing.T) {
 	taskWorker.store = db
 	for range maxAttempts + 1 {
 		now = now.Add(2 * time.Minute)
-		if !stepFixture(t, taskWorker.step) {
+		if !webhooktest.Step(t, taskWorker.step) {
 			t.Fatal("registered dispatch stopped polling before a terminal receipt")
 		}
 	}
-	if stepFixture(t, taskWorker.step) || writes != 2 {
+	if webhooktest.Step(t, taskWorker.step) || writes != 2 {
 		t.Fatalf("replay made duplicate native admission: %d writes", writes)
 	}
 	state = statusFixture(t, dir)
-	if len(state) != 1 || state[0].TaskID != fixtureTaskID || state[0].State != submitted {
+	if len(state) != 1 || state[0].TaskID != webhooktest.TaskID || state[0].State != submitted {
 		t.Fatalf("late project receipt did not retain native task: %+v", state)
 	}
 	replies := map[string]string{}
@@ -324,25 +322,25 @@ func TestCollaborationDeliveryFeishuProjectSubmissionReplay(t *testing.T) {
 			replies[r.id] = r.text
 			return r.id + "_reply", "sent"
 		}}
-	stepFixture(t, conversation.step)
-	sendConversation(t, ingress, "om_project_status", "oc_example", "om_project_request", "om_project_request", "状态")
-	stepFixture(t, conversation.step)
-	stepFixture(t, conversation.step)
-	if surfaceReads != 1 || !strings.Contains(replies["om_project_status"], "https://fixture.invalid/tasks/"+fixtureTaskID) {
+	webhooktest.Step(t, conversation.step)
+	webhooktest.SendConversation(t, ingress, "om_project_status", "oc_example", "om_project_request", "om_project_request", "状态")
+	webhooktest.Step(t, conversation.step)
+	webhooktest.Step(t, conversation.step)
+	if surfaceReads != 1 || !strings.Contains(replies["om_project_status"], "https://fixture.invalid/tasks/"+webhooktest.TaskID) {
 		t.Fatalf("authorized channel status did not link the task: %+v", replies)
 	}
-	sendConversation(t, ingress, "om_status_revoked", "oc_example", "om_project_request", "om_project_request", "状态")
-	stepFixture(t, conversation.step)
+	webhooktest.SendConversation(t, ingress, "om_status_revoked", "oc_example", "om_project_request", "om_project_request", "状态")
+	webhooktest.Step(t, conversation.step)
 	revoked = true
-	stepFixture(t, conversation.step)
+	webhooktest.Step(t, conversation.step)
 	if surfaceReads != 1 || replies["om_status_revoked"] != "" {
 		t.Fatalf("revoked status exposed task details: %+v", replies)
 	}
 	revoked = false
-	sendConversation(t, ingress, "om_project_revoked", "oc_example", "", "", "/ato run second fixture")
+	webhooktest.SendConversation(t, ingress, "om_project_revoked", "oc_example", "", "", "/ato run second fixture")
 	route.project = "project-22222222222222222222222222222222"
 	cfg.routes["oc_example"] = route
-	if !stepFixture(t, taskWorker.step) || writes != 2 {
+	if !webhooktest.Step(t, taskWorker.step) || writes != 2 {
 		t.Fatal("changed project route dispatched frozen intake")
 	}
 	state = statusFixture(t, dir)
@@ -352,62 +350,4 @@ func TestCollaborationDeliveryFeishuProjectSubmissionReplay(t *testing.T) {
 		}
 	}
 	t.Fatalf("route revocation missing from durable receipt: %+v", state)
-}
-
-func TestMergedWebhookSchemaPreservesBothVersionThreeJournals(t *testing.T) {
-	ctx := t.Context()
-	const endpoint = "http://127.0.0.1:8765/api/v1/tasks"
-	const project = "project-11111111111111111111111111111111"
-	for _, setup := range []struct {
-		name, ddl string
-	}{
-		{"conversation", addChatColumns},
-		{"project", addProjectColumns},
-	} {
-		t.Run(setup.name, func(t *testing.T) {
-			dir := t.TempDir()
-			db, err := openDB(dir, false)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
-			exec := func(query string, args ...any) {
-				t.Helper()
-				if _, err := db.ExecContext(ctx, query, args...); err != nil {
-					t.Fatal(err)
-				}
-			}
-			exec(schemaV1)
-			exec(upgradeV2)
-			exec(setup.ddl)
-			exec("PRAGMA user_version=3")
-			digest, err := contract.Digest([]string{"ato-webhook-destination-v1", endpoint, fixtureBearer})
-			if err != nil {
-				t.Fatal(err)
-			}
-			exec("INSERT INTO destination VALUES (1,?)", digest)
-			exec(`INSERT INTO jobs(key,fingerprint,provider,tenant,app,message_id,chat_id,sender_id,request,
-				state,next_at,admitted_at,updated_at) VALUES('saved','digest','feishu','tenant','app','msg','chat','sender',
-				X'', 'submitted',0,1,1)`)
-			if setup.name == "conversation" {
-				exec("UPDATE jobs SET chat_scope='scope',chat_prompt='question',chat_answer='answer' WHERE key='saved'")
-			} else {
-				exec("UPDATE jobs SET project_id=?,issue_id='retained-issue',dispatch_id='retained-dispatch' WHERE key='saved'", project)
-			}
-
-			if err := (&store{db: db}).initialize(ctx, endpoint, fixtureBearer); err != nil {
-				t.Fatal(err)
-			}
-			var scope, prompt, answer, projectID, issue, dispatch, state string
-			if err := db.QueryRowContext(ctx, `SELECT chat_scope,chat_prompt,chat_answer,project_id,issue_id,dispatch_id,state
-				FROM jobs WHERE key='saved'`).Scan(&scope, &prompt, &answer, &projectID, &issue, &dispatch, &state); err != nil {
-				t.Fatal(err)
-			}
-			if state != submitted ||
-				setup.name == "conversation" && (scope != "scope" || prompt != "question" || answer != "answer" || projectID != "") ||
-				setup.name == "project" && (projectID != project || issue != "retained-issue" || dispatch != "retained-dispatch" || scope != "") {
-				t.Fatal("migration changed existing webhook journal")
-			}
-		})
-	}
 }

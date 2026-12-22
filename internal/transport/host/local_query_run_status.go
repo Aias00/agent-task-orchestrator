@@ -52,7 +52,7 @@ func (q *LocalQueries) observeMember(ctx context.Context, c ports.Caller, req po
 }
 
 func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row ports.TaskRecord, active *ports.RunRecord) (ports.StatusView, error) {
-	view := ports.StatusView{Task: row.Summary}
+	view := ports.StatusView{Task: row.Summary, CheckFiles: row.Spec.CheckFiles}
 	view.Execution.Policy = ports.ObserverOnly
 	view.Execution.Source = "local_task"
 	view.Execution.Current = true
@@ -72,12 +72,65 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 			if run != nil {
 				view.Execution.At = runtime.ActivityAt(q.Runtime, row.Summary.Task.ID, run.Binding.RunID)
 			}
-			if row.LegacyAdvisoryCompletion {
-				view.Document = []byte(`{"legacy_advisory_completion":true}`)
-			}
 			return view, nil
 		}
 	}
+	document := make(map[string]any)
+	if err := q.addStatusExecution(ctx, req, row, run, &view, document); err != nil {
+		return ports.StatusView{}, err
+	}
+	if err := q.addStatusDiagnostics(ctx, req, row, run, &view, document); err != nil {
+		return ports.StatusView{}, err
+	}
+	if err := q.addStatusHistory(ctx, req, row, run, document); err != nil {
+		return ports.StatusView{}, err
+	}
+	if err := q.addStatusPublication(ctx, row, run, &view, document); err != nil {
+		return ports.StatusView{}, err
+	}
+	id := row.Summary.Task.ID
+	runtimeReport, err := q.Store.RuntimeEvidence(ctx, id, ports.EvidenceRuntime, 0, 20)
+	if err != nil {
+		return ports.StatusView{}, err
+	}
+	if task.TerminalState(string(row.Summary.State)) {
+		runtimeReport = terminalRuntimeEvidence(runtimeReport)
+	}
+	document["runtime_evidence"] = runtimeReport
+	current, currentRun, err := q.Store.WatchdogTarget(ctx, id)
+	if err != nil {
+		return ports.StatusView{}, err
+	}
+	if current.Revision != row.Revision || !record.Equal(runID(currentRun), runID(run)) ||
+		!record.Equal(current.Summary.Task.Generation, row.Summary.Task.Generation) {
+		return ports.StatusView{}, contract.Error(ports.ErrBindingChanged, &id)
+	}
+	view.Document, err = json.Marshal(document)
+	if err != nil {
+		return ports.StatusView{}, err
+	}
+	facts := task.StatusFacts{Task: view.Task, RunID: runID(view.Run), ReportedState: view.Execution.Explanation.State,
+		HasExecution: view.Run != nil, Current: true, Source: view.Execution.Source, ObservedAt: view.Execution.At, Inputs: view.Execution.Inputs,
+		Criteria: view.Criteria}
+	view.Execution.Explanation = task.Explain(facts).Explanation
+	return view, nil
+}
+
+func terminalRuntimeEvidence(raw ports.JSONDocument) ports.JSONDocument {
+	var doc map[string]any
+	if json.Unmarshal(raw, &doc) != nil || doc == nil {
+		return raw
+	}
+	doc["incidents"] = []any{}
+	doc["incidents_truncated"] = false
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return raw
+	}
+	return ports.JSONDocument(out)
+}
+
+func (q *LocalQueries) addStatusExecution(ctx context.Context, req ports.StatusRequest, row ports.TaskRecord, run *ports.RunRecord, view *ports.StatusView, document map[string]any) error {
 	if run != nil {
 		view.Run = run
 		at := runtime.ActivityAt(q.Runtime, row.Summary.Task.ID, run.Binding.RunID)
@@ -87,7 +140,7 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 			if run.Executor != nil {
 				ledger, owner, err := q.Store.RuntimeRun(ctx, row.Summary.Task.ID)
 				if err != nil {
-					return ports.StatusView{}, err
+					return err
 				}
 				obs, inspectErr := (platform.Inspector{}).Inspect(ctx, *run.Executor)
 				if ledger != nil && ledger.Binding.RunID == run.Binding.RunID && owner != nil &&
@@ -103,7 +156,7 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 		}
 		inputs, handoff, environment, err := runtime.ReadExecutionView(ctx, q.Store, q.Store, row, *run)
 		if err != nil {
-			return ports.StatusView{}, err
+			return err
 		}
 		view.Execution.Inputs = inputs
 		view.Execution.Handoff = handoff
@@ -133,7 +186,7 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 	}
 	uncertainty, err := q.Store.ExecutionUncertainty(ctx, row.Summary.Task.ID, runID(run))
 	if err != nil {
-		return ports.StatusView{}, err
+		return err
 	}
 	if run == nil || run.State == ports.RunSettled {
 		view.Execution.Explanation.State = "idle"
@@ -142,8 +195,11 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 			obs, inspectErr := (platform.Inspector{}).Inspect(ctx, *run.Child)
 			uncertainChild = inspectErr != nil || obs.Disposition != ports.ProcessAbsent && obs.Disposition != ports.ProcessOther
 		}
-		if uncertainty != nil || uncertainChild {
+		if !task.TerminalState(string(row.Summary.State)) && (uncertainty != nil || uncertainChild) {
 			view.Execution.Explanation.State = "unknown"
+		}
+		if task.TerminalState(string(row.Summary.State)) {
+			uncertainty = nil
 		}
 	} else if view.Execution.Activity != ports.ObservationWitnessed {
 		view.Execution.Explanation.State = "unknown"
@@ -151,9 +207,10 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 	if view.Execution.Explanation.State != "unknown" {
 		uncertainty = nil
 	}
+	document["execution_uncertainty"] = uncertainty
 	checks, criteria, err := q.Store.VerificationSnapshot(ctx, row.Summary.Task, req.CheckHistory)
 	if err != nil {
-		return ports.StatusView{}, err
+		return err
 	}
 	if run != nil {
 		if progress, err := q.Store.ReadCheckProgress(ctx, row.Summary.Task.ID, run.Binding.RunID); err == nil &&
@@ -162,13 +219,13 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 		}
 		view.Quota, err = q.Store.QuotaStatus(ctx, row.Summary.Task.ID, runID(run), time.Now())
 		if err != nil {
-			return ports.StatusView{}, err
+			return err
 		}
 	}
 	view.Checks, view.Criteria = checks, criteria
 	handoff, err := q.Store.ReadHostCheckHandoff(ctx, ports.HostCheckHandoffRef{Task: row.Summary.Task.ID})
 	if err != nil {
-		return ports.StatusView{}, err
+		return err
 	}
 	if handoff.Open != nil {
 		view.HostCheckHandoff = task.HostCheckTaskGuidance(handoff, row, runID(run))
@@ -181,11 +238,15 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 	}
 	view.Execution.Verification, err = q.Store.ReadVerificationLedger(ctx, row.Summary.Task, req.CheckHistory)
 	if err != nil {
-		return ports.StatusView{}, err
+		return err
 	}
 	if req.VerifyRequirementProduct && view.Execution.Explanation.State != "unknown" {
 		view.RequirementProduct = q.requirementProduct(ctx, row, run)
 	}
+	return nil
+}
+
+func (q *LocalQueries) addStatusDiagnostics(ctx context.Context, req ports.StatusRequest, row ports.TaskRecord, run *ports.RunRecord, view *ports.StatusView, document map[string]any) error {
 	sample, alerts, sampleErr := q.Store.ReadWatchdog(ctx, row.Summary.Task.ID)
 	service, watchErr := q.Layout.ObserverStatus(ctx)
 	observerView := presentation.Watchdog(row, run, sample, alerts, service, time.Now())
@@ -194,39 +255,33 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 			"observation": map[string]any{"state": "observer_unavailable", "current": false}}
 	}
 	id := row.Summary.Task.ID
-	view.Intervention, err = q.Store.Intervention(ctx, row, runID(run))
+	intervention, err := q.Store.Intervention(ctx, row, runID(run))
+	view.Intervention = intervention
 	if err != nil {
-		return ports.StatusView{}, err
+		return err
 	}
 	if n := view.Intervention; n != nil && n.Event == ports.BoardNoticeStalled && !currentObserverSample(service, n.ObservedAt) {
 		view.Intervention = nil
 	}
-	document := map[string]any{"legacy_advisory_completion": row.LegacyAdvisoryCompletion, "watchdog": observerView, "stop_requested": row.Stop}
+	document["watchdog"] = observerView
+	document["stop_requested"] = row.Stop
 	if view.Intervention != nil {
-		raw, err := json.Marshal(view.Intervention)
-		if err != nil {
-			return ports.StatusView{}, err
-		}
-		document["intervention_notice"] = json.RawMessage(raw)
+		document["intervention_notice"] = view.Intervention
 	}
 	if run != nil && row.Summary.Blocker != nil &&
 		(*row.Summary.Blocker == "WORKER_BLOCKED" || *row.Summary.Blocker == "NEEDS_INPUT") {
 		receipt, err := q.Store.WorkerBlocker(ctx, id, run.Binding.RunID)
 		if err != nil {
-			return ports.StatusView{}, err
+			return err
 		}
 		if q.allowsWorkerBlocker(receipt) {
-			raw, err := json.Marshal(receipt)
-			if err != nil {
-				return ports.StatusView{}, err
-			}
-			document["worker_blocker"] = json.RawMessage(raw)
+			document["worker_blocker"] = receipt
 		}
 	}
 	if run != nil && run.State == ports.RunSettled && row.Summary.State == "blocked" && row.Summary.Blocker != nil && *row.Summary.Blocker == "WORKER_BLOCKED" {
 		next, err := q.Store.WorkerNextStep(ctx, id, run.Binding.RunID)
 		if err != nil {
-			return ports.StatusView{}, err
+			return err
 		}
 		if presentation.PublicStatusText(next) && !q.RejectWorkerBlockerDetails([]byte(next)) {
 			document["next_step"] = next
@@ -237,7 +292,7 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 		req.ResultBinding != "" && *row.Origin.SessionID == req.ResultBinding && row.Product != nil {
 		summary, err := q.Store.FeishuFinalSummary(ctx, id, *row.Product)
 		if err != nil {
-			return ports.StatusView{}, err
+			return err
 		}
 		if summary != "" {
 			document["final_summary"] = summary
@@ -249,7 +304,7 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 	}
 	acp, err := q.Store.ACPReviewStatus(ctx, id, liveReviewRun)
 	if err != nil {
-		return ports.StatusView{}, err
+		return err
 	}
 	if acp != nil {
 		document["acpx_reviewer"] = acp
@@ -261,7 +316,7 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 		}
 		detail, err := readDetail(ctx, id, run.Binding.RunID)
 		if err != nil {
-			return ports.StatusView{}, err
+			return err
 		}
 		if len(detail) > 0 && len(detail) <= 2000 {
 			env := os.Environ()
@@ -275,17 +330,22 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 	if run != nil && row.Summary.Blocker != nil && *row.Summary.Blocker == "AUTH_BLOCKED" {
 		evidence, err := q.Store.AuthenticationEvidence(ctx, id, run.Binding.RunID)
 		if err != nil {
-			return ports.StatusView{}, err
+			return err
 		}
 		if evidence != nil {
 			document["authentication_evidence"] = evidence
 			document["authentication_witness"] = evidence["witness"]
 		}
 	}
+	return nil
+}
+
+func (q *LocalQueries) addStatusHistory(ctx context.Context, req ports.StatusRequest, row ports.TaskRecord, run *ports.RunRecord, document map[string]any) error {
+	id := row.Summary.Task.ID
 	open := "open"
 	questions, err := q.Store.Questions(ctx, &id, &open)
 	if err != nil {
-		return ports.StatusView{}, err
+		return err
 	}
 	pending := make([]map[string]any, 0, len(questions))
 	for _, question := range questions {
@@ -296,7 +356,7 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 	document["pending"] = pending
 	notices, err := q.Store.NoticeHistory(ctx, id)
 	if err != nil {
-		return ports.StatusView{}, err
+		return err
 	}
 	delivery := make([]map[string]any, 0, len(notices))
 	var completion any
@@ -332,7 +392,7 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 	if req.IncludeRecovery && run != nil {
 		recovery, err := q.Store.RecoveryEvidence(ctx, id, run.Binding.RunID)
 		if err != nil {
-			return ports.StatusView{}, err
+			return err
 		}
 		if len(recovery) != 0 {
 			document["recovery"] = recovery
@@ -340,7 +400,7 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 	}
 	review, panel, err := q.Store.StatusReviews(ctx, row, runID(run))
 	if err != nil {
-		return ports.StatusView{}, err
+		return err
 	}
 	if len(review) != 0 {
 		document["review"] = review
@@ -350,13 +410,17 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 	}
 	history, repeated, err := q.Store.StatusHistory(ctx, row)
 	if err != nil {
-		return ports.StatusView{}, err
+		return err
 	}
 	document["run_history"] = history
 	document["repeated_worker_timeout"] = repeated
-	document["execution_uncertainty"] = uncertainty
 	document["spec_sha256"] = row.Spec.Digest
 	document["reviewer_configured"] = row.Reviewer != nil
+	return nil
+}
+
+func (q *LocalQueries) addStatusPublication(ctx context.Context, row ports.TaskRecord, run *ports.RunRecord, view *ports.StatusView, document map[string]any) error {
+	id := row.Summary.Task.ID
 	pushEnabled := row.Spec.PushEnabled()
 	document["push_on_completion"] = pushEnabled
 	if h := row.HostGit; h != nil {
@@ -375,16 +439,17 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 			"product_id": h.Candidate.Product.ID, "commit": h.RefHead, "candidate_commit": h.Candidate.Commit,
 			"branch": strings.TrimPrefix(h.Candidate.Ref, "refs/heads/"),
 		}
-		if pushEnabled {
-			finalization["push"], finalization["push_state"] = push, push
+		if h.Conflict != nil {
+			finalization["conflict"] = landingConflictStatus(h.Conflict)
 		}
 		if pushEnabled {
+			finalization["push"], finalization["push_state"] = push, push
 			receipt := h.Landing
 			if receipt == nil && !h.PushPending && q.Git != nil && h.Candidate.Commit != "" {
 				var err error
 				receipt, err = q.Git.PushReceipt(h.Candidate)
 				if err != nil {
-					return ports.StatusView{}, err
+					return err
 				}
 			}
 			if receipt == nil && h.State == ports.EffectApplied && h.Candidate.Commit != "" &&
@@ -422,53 +487,47 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 	}
 	if row.Summary.Task.Kind == ports.StandaloneTask {
 		if o := task.ProductDecision(row, runID(run)); o != nil {
-			raw, err := json.Marshal(o)
-			if err != nil {
-				return ports.StatusView{}, err
-			}
 			view.AcceptanceOccurrence = o
-			document["acceptance_occurrence"] = json.RawMessage(raw)
+			document["acceptance_occurrence"] = o
 		}
 	}
 	if row.Acceptance != nil && row.Acceptance.Task.ID == id &&
 		record.Equal(row.Acceptance.Task.Generation, row.Summary.Task.Generation) {
-		if row.LegacyAdvisoryCompletion {
+		if task.CompletedWithFailedChecks(row.Summary) {
 			saved, err := record.Decode[record.Object](string(row.Acceptance.Detail))
 			if err != nil {
-				return ports.StatusView{}, err
+				return err
 			}
-			legacy := make(record.Object)
+			history := make(record.Object)
 			for _, key := range []string{"disposition", "criteria", "product_id", "base_commit", "run_id", "attachment_sha256", "receipt_id", "recorded_at"} {
 				if value, ok := saved[key]; ok {
-					legacy[key] = value
+					history[key] = value
 				}
 			}
-			document["legacy_acceptance"] = legacy
+			document["legacy_acceptance"] = history
 			document["acceptance"] = map[string]string{"disposition": "not_recorded"}
 		} else {
 			document["acceptance"] = map[string]any{"state": row.Acceptance.State, "run_id": row.Acceptance.RunID}
 		}
 	}
-	runtimeReport, err := q.Store.RuntimeEvidence(ctx, id, ports.EvidenceRuntime, 0, 20)
-	if err != nil {
-		return ports.StatusView{}, err
+	return nil
+}
+
+func landingConflictStatus(conflict *ports.LandingConflict) map[string]any {
+	if conflict == nil {
+		return nil
 	}
-	document["runtime_evidence"] = runtimeReport
-	current, currentRun, err := q.Store.WatchdogTarget(ctx, id)
-	if err != nil {
-		return ports.StatusView{}, err
+	out := map[string]any{
+		"category":    conflict.Category,
+		"frozen_base": conflict.FrozenBase,
+		"candidate":   conflict.Candidate,
+		"target_ref":  conflict.TargetRef,
+		"target_head": conflict.TargetHead,
+		"paths":       conflict.Paths,
+		"recovery":    conflict.Recovery,
 	}
-	if current.Revision != row.Revision || !record.Equal(runID(currentRun), runID(run)) ||
-		!record.Equal(current.Summary.Task.Generation, row.Summary.Task.Generation) {
-		return ports.StatusView{}, contract.Error(ports.ErrBindingChanged, &id)
+	if conflict.Receipt != nil {
+		out["landing_receipt"] = conflict.Receipt
 	}
-	view.Document, err = contract.Encode(document)
-	if err != nil {
-		return ports.StatusView{}, err
-	}
-	facts := task.StatusFacts{Task: view.Task, RunID: runID(view.Run), ReportedState: view.Execution.Explanation.State,
-		HasExecution: view.Run != nil, Current: true, Source: view.Execution.Source, ObservedAt: view.Execution.At, Inputs: view.Execution.Inputs,
-		Criteria: view.Criteria}
-	view.Execution.Explanation = task.Explain(facts).Explanation
-	return view, nil
+	return out
 }

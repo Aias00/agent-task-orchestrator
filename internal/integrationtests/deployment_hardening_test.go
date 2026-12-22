@@ -9,15 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/application"
-	"github.com/Aias00/agent-task-orchestrator/internal/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/telemetry"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
-	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 	rest "github.com/Aias00/agent-task-orchestrator/internal/transport/http"
 )
 
@@ -147,7 +142,10 @@ func TestDeploymentHardeningMetricsAndAccessLog(t *testing.T) {
 		Role:      "cluster",
 		Telemetry: reg,
 	}
-	svc.AccessLog = svc.NewAccessLogger(&logBuf)
+	svc.AccessLog = telemetry.NewLoggerWithConfig(&logBuf, telemetry.LoggerConfig{
+		AllowedPrincipals: map[string]bool{"reader": true, "maintainer": true},
+		ProtectedValues:   cfg.ProtectedTokens(),
+	})
 	h := svc.NewHandler()
 
 	doGet := func(path, token string) *httptest.ResponseRecorder {
@@ -215,69 +213,5 @@ func TestDeploymentHardeningMetricsAndAccessLog(t *testing.T) {
 		if ev.Role != "cluster" {
 			t.Errorf("expected role=cluster, got %q in %q", ev.Role, line)
 		}
-	}
-}
-
-func TestDeploymentHardeningLocalCLIParentValidateAndSubmit(t *testing.T) {
-	f := newLocal(t)
-	codec, raw := configureAdmission(t, f)
-	must(t, sqlite.InitializeParents(f.ctx, f.path))
-	parents, err := sqlite.OpenParents(f.ctx, f.path, codec, false)
-	must(t, err)
-	t.Cleanup(func() { must(t, parents.Close()) })
-
-	trust := host.LocalTrust{Rows: f.store, Parents: parents, Repos: map[ports.RepoAlias]ports.Repository{"demo": f.repo}}
-	parentSvc := parent.Service{Authority: parents, Auth: trust}
-	f.app.Authorization = trust
-	f.app.Parent = &application.ParentCommands{Local: f.app, Service: parentSvc}
-
-	input := decode[map[string]json.RawMessage](t, raw)
-	delete(input, "worktree")
-	input["repo"], err = json.Marshal(f.repo.Root)
-	must(t, err)
-	input["max_parallel"] = json.RawMessage("1")
-	worker := input["worker_contract"]
-	input["children"], err = json.Marshal([]any{
-		map[string]any{"child_key": "child-a", "depends_on": []string{}, "worker_contract": worker},
-	})
-	must(t, err)
-	rawParentSpec, err := json.Marshal(input)
-	must(t, err)
-
-	// Local CLI validation with LocalRepoPath (no RepoAlias) must validate parent specs.
-	src := ports.SpecSource{RawSpec: rawParentSpec, LocalRepoPath: f.repo.Root}
-	receipt, err := f.app.Validate(f.ctx, auth.LocalCaller(), src)
-	must(t, err)
-	if receipt.Parent == nil || receipt.Parent.Digest == "" {
-		t.Fatalf("expected validated ParentDefinition, got %+v", receipt)
-	}
-	if receipt.Parent.Spec.Repo.Alias != "" {
-		t.Fatalf("expected empty Repo.Alias for local CLI spec, got %q", receipt.Parent.Spec.Repo.Alias)
-	}
-
-	// Local CLI parent submission with empty Repo.Alias must succeed.
-	adm := ports.ParentAdmission{
-		Request: ports.RequestIntent{
-			Caller:    auth.LocalCaller(),
-			Operation: ports.OpSubmit,
-			Key:       "submit-local-parent-fixture-01",
-			Arguments: rawParentSpec,
-			Digest:    contract.SHA256(rawParentSpec),
-		},
-		Definition: *receipt.Parent,
-		Origin:     ports.SubmissionOrigin{Kind: "cli"},
-	}
-	sub, err := parentSvc.Submit(f.ctx, adm)
-	must(t, err)
-	if sub.Task.ID == "" {
-		t.Fatalf("expected parent task ID, got %+v", sub)
-	}
-
-	// Remote caller with empty Repo.Alias must still be rejected by authorization.
-	remoteAdm := adm
-	remoteAdm.Request.Caller = ports.Caller{Principal: "fixture", Origin: ports.OriginREST, Authority: ports.LocalAuthority}
-	remoteAdm.Request.Key = "submit-remote-parent-fixture-02"
-	if _, err := parentSvc.Submit(f.ctx, remoteAdm); err == nil {
-		t.Fatal("expected remote parent submit without repo alias to be rejected")
 	}
 }

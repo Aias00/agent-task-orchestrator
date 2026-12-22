@@ -10,54 +10,34 @@ import (
 
 func TestWorkflowUnknownTransitionAndReceiptCommitTogether(t *testing.T) {
 	local, ctx, _ := fixtureLocal(t)
-	if err := InitializeParents(ctx, local.path); err != nil {
-		t.Fatal(err)
-	}
+	must(t, InitializeParents(ctx, local.path))
 	p, err := OpenParents(ctx, local.path, fixtureCodec{}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	t.Cleanup(func() { p.Close() })
 	before, err := p.CreateParent(ctx, ports.ParentAdmission{
 		Definition: ports.ParentDefinition{Document: record.Document(`{"base_commit":"fixture","max_parallel":1,"order":["a"],"parent":{"worker_contract":{"acceptance":[]}},"nodes":[{"id":"a","depends_on":[],"spec":{"worker_contract":{"acceptance":[]}}}]}`)},
 		Request:    ports.RequestIntent{Caller: ports.Caller{Principal: "fixture"}, Operation: ports.OpSubmit, Key: "transition-receipt", Digest: "fixture"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	read := func() (ports.ParentSnapshot, []ports.ParentReceipt) {
 		t.Helper()
 		snap, err := p.Parent(ctx, before.Task.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		receipts, err := p.ReadReceipts(ctx, "fixture", ports.ReceiptsRequest{ParentID: before.Task.ID, Consumer: "controller"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		return snap, receipts.Receipts
 	}
 	changeState := func(s ports.ParentSnapshot) error {
 		t.Helper()
 		doc, err := record.Decode[record.Object](string(s.Document))
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		nodes := record.Get[map[string]record.Object](doc, "nodes")
-		if err := nodes["a"].Set("state", "unknown"); err != nil {
-			t.Fatal(err)
-		}
-		if err := nodes["a"].Set("error", "NODE_UNAVAILABLE"); err != nil {
-			t.Fatal(err)
-		}
-		if err := doc.Set("nodes", nodes); err != nil {
-			t.Fatal(err)
-		}
+		must(t, nodes["a"].Set("state", "unknown"))
+		must(t, nodes["a"].Set("error", "NODE_UNAVAILABLE"))
+		must(t, doc.Set("nodes", nodes))
 		after := s
 		encoded, err := record.JSON(doc)
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		after.Document = record.Document(encoded)
 		return p.SaveTransition(ctx, ports.ParentTransition{Before: s, After: after})
 	}
@@ -93,40 +73,28 @@ func TestWorkflowUnknownTransitionAndReceiptCommitTogether(t *testing.T) {
 
 func TestWorkflowParentStopPollingUsesOnlyIndexedBit(t *testing.T) {
 	local, ctx, _ := fixtureLocal(t)
-	if err := InitializeParents(ctx, local.path); err != nil {
-		t.Fatal(err)
-	}
+	must(t, InitializeParents(ctx, local.path))
 	p, err := OpenParents(ctx, local.path, fixtureCodec{}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer p.Close()
 	row, err := p.CreateParent(ctx, ports.ParentAdmission{
 		Definition: ports.ParentDefinition{Document: record.Document(`{"base_commit":"fixture","max_parallel":1,"order":["a"],"parent":{"worker_contract":{"acceptance":[]}},"nodes":[{"id":"a","depends_on":[],"spec":{"worker_contract":{"acceptance":[]}}}]}`)},
 		Request:    ports.RequestIntent{Caller: ports.Caller{Principal: "fixture"}, Operation: ports.OpSubmit, Key: "poll", Digest: "fixture"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	member, err := p.ResolveMember(ctx, row.Children[0].Task.ID)
 	if err != nil || member == nil || member.ParentID == nil || *member.ParentID != row.Task.ID {
 		t.Fatalf("member index: %+v %v", member, err)
 	}
-	if err := p.RequestParentStop(ctx, row.Task.ID, row.Epoch); err != nil {
-		t.Fatal(err)
-	}
+	must(t, p.RequestParentStop(ctx, row.Task.ID, row.Epoch))
 	txn, err := p.writer.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer txn.Rollback()
 	if _, err = txn.ExecContext(ctx, "UPDATE workflows SET status='blocked' WHERE id=?", row.Task.ID); err != nil {
 		t.Fatal(err)
 	}
 	readonly, err := OpenParents(ctx, local.path, fixtureCodec{}, true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer readonly.Close()
 	member, err = readonly.ResolveMember(ctx, row.Children[0].Task.ID)
 	if err != nil || member == nil || member.ParentID == nil || *member.ParentID != row.Task.ID {
@@ -144,9 +112,7 @@ func TestWorkflowParentStopPollingUsesOnlyIndexedBit(t *testing.T) {
 		t.Fatal(err)
 	}
 	tx, err := p.writer.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, "UPDATE workflows SET stop_requested=0 WHERE id=?", row.Task.ID); err != nil {
 		t.Fatal(err)
@@ -161,9 +127,7 @@ func TestWorkflowParentStopPollingUsesOnlyIndexedBit(t *testing.T) {
 		t.Fatalf("missing STOP row: %v %v", stopped, err)
 	}
 	plan, err := p.reader.QueryContext(ctx, "EXPLAIN QUERY PLAN SELECT stop_requested FROM workflows WHERE id=?", row.Task.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer plan.Close()
 	var id, parent, unused int
 	var detail string
@@ -174,22 +138,16 @@ func TestWorkflowParentStopPollingUsesOnlyIndexedBit(t *testing.T) {
 
 func TestWorkflowAdmissionRejectsReservedStandaloneID(t *testing.T) {
 	f, ctx, original := fixtureLocal(t)
-	if err := InitializeParents(ctx, f.path); err != nil {
-		t.Fatal(err)
-	}
+	must(t, InitializeParents(ctx, f.path))
 	p, err := OpenParents(ctx, f.path, fixtureCodec{}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer p.Close()
 	var id ports.TaskID
 	const seed = 4182
 	t.Run("predict_fixture_id", func(t *testing.T) {
 		cryptotest.SetGlobalRandom(t, seed)
 		value, err := record.ID("task")
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		id = ports.TaskID(value)
 	})
 	child := record.StableTaskID(id, "a")

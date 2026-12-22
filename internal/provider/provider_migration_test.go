@@ -104,7 +104,7 @@ func TestProviderMigrationBatchStreamsAndVendorTerminal(t *testing.T) {
 						calls++
 						tmp := filepath.Join(req.RuntimeDir, "tmp")
 						info, err := os.Stat(tmp)
-						if err != nil || !info.IsDir() || envValue(cmd.Env, "TMPDIR") != tmp {
+						if err != nil || !info.IsDir() || platform.EnvValue(cmd.Env, "TMPDIR") != tmp {
 							t.Fatalf("private temp directory: %v, %v", cmd.Env, err)
 						}
 						if kind == ports.ProviderCodex {
@@ -163,7 +163,7 @@ func TestProviderMigrationReviewStreamsAndReadOnly(t *testing.T) {
 			calls := 0
 			run := func(cmd ports.ExecRequest) (ports.ProcessResult, error) {
 				calls++
-				if cmd.Role != ports.ProcessReviewer || envValue(cmd.Env, "TMPDIR") != filepath.Join(req.RuntimeDir, "tmp") ||
+				if cmd.Role != ports.ProcessReviewer || platform.EnvValue(cmd.Env, "TMPDIR") != filepath.Join(req.RuntimeDir, "tmp") ||
 					kind == ports.ProviderCodex && argValue(cmd.Argv, "--sandbox") != "read-only" ||
 					kind == ports.ProviderClaude && argValue(cmd.Argv, "--tools") != "Read,Glob,Grep" {
 					t.Fatalf("review command: %+v", cmd)
@@ -237,13 +237,13 @@ func TestProviderMigrationCursorWorkspaceAndPiModes(t *testing.T) {
 					if mode == ports.SandboxWorkspaceWrite {
 						tools += ",edit,write"
 					}
-					if argValue(cmd.Argv, "--tools") != tools || envValue(cmd.Env, "CTASK_AGENT_SANDBOX") != string(mode) {
+					if argValue(cmd.Argv, "--tools") != tools || platform.EnvValue(cmd.Env, "CTASK_AGENT_SANDBOX") != string(mode) {
 						t.Fatalf("Pi mode and tools: %+v", cmd)
 					}
 					return
 				}
 				for _, name := range origin {
-					if envValue(cmd.Env, name) != "" {
+					if platform.EnvValue(cmd.Env, name) != "" {
 						t.Fatalf("ambient origin reached Cursor: %s", name)
 					}
 				}
@@ -253,7 +253,7 @@ func TestProviderMigrationCursorWorkspaceAndPiModes(t *testing.T) {
 					}
 				}
 				if !slices.Equal(cmd.Argv[1:4], []string{"-p", "--output-format", "stream-json"}) || argValue(cmd.Argv, "--workspace") != cmd.Directory ||
-					argValue(cmd.Argv, "--sandbox") != "disabled" || envValue(cmd.Env, "CURSOR_API_KEY") != secret ||
+					argValue(cmd.Argv, "--sandbox") != "disabled" || platform.EnvValue(cmd.Env, "CURSOR_API_KEY") != secret ||
 					slices.Contains(cmd.Argv, "--trust") != (mode == ports.SandboxWorkspaceWrite) ||
 					slices.Contains(cmd.Argv, "--force") != (mode == ports.SandboxWorkspaceWrite) ||
 					(argValue(cmd.Argv, "--mode") == "plan") != (mode == ports.SandboxReadOnly) {

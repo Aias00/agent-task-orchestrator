@@ -49,7 +49,7 @@ func BackupLedger(ctx context.Context, source, destination string) error {
 	return mapError(err)
 }
 
-// UpgradeSourceSchema identifies either side of the supported standalone handover.
+// UpgradeSourceSchema checks the local ledger before taking a handover snapshot.
 func UpgradeSourceSchema(ctx context.Context, path string) (int, bool, error) {
 	db, err := connect(path, "ro")
 	if err != nil {
@@ -60,7 +60,7 @@ func UpgradeSourceSchema(ctx context.Context, path string) (int, bool, error) {
 	if err != nil {
 		return 0, false, mapError(err)
 	}
-	if v != 7 && v != ports.LocalSchemaVersion {
+	if v != standaloneUpgradeSchema && v != ports.LocalSchemaVersion {
 		return 0, false, record.Error(ports.ErrLocalSchemaMismatch)
 	}
 	draining, err := drainState(ctx, db)

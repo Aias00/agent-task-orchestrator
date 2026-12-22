@@ -8,14 +8,19 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
-	"github.com/Aias00/agent-task-orchestrator/internal/task/publication"
 )
 
 var _ ports.PublicationPushTx = (*Local)(nil)
 
+// Keep the persisted input fields stable because publicationSendID hashes them.
+type publicationInput struct {
+	Revision ports.Revision
+	Digest   ports.SHA256
+}
+
 type publicationSend struct {
 	Push     ports.PublicationPush
-	Inputs   publication.Input
+	Inputs   publicationInput
 	Owner    ports.OwnerID
 	Revision ports.Revision
 	Node     *ports.NodeBinding `json:",omitempty"`
@@ -53,7 +58,7 @@ func (s *Local) BeginPublicationPush(ctx context.Context, c ports.GitCandidate, 
 		if h.Commit != c.Commit || h.Expected != c.Expected || h.Tree != c.Tree || t.Revision != revision || !t.Spec.PushEnabled() {
 			return record.Error(ports.ErrBindingChanged)
 		}
-		input := publication.Input{Revision: o.ExpectedInputs.Revision, Digest: o.ExpectedInputs.Digest}
+		input := publicationInput{Revision: o.ExpectedInputs.Revision, Digest: o.ExpectedInputs.Digest}
 		if h.Send != nil && !h.Send.Settled {
 			if h.Send.Inputs != input || !h.Send.acceptsLease(lease) || !validPublicationSend(t.Summary.Task, h) {
 				return record.Error(ports.ErrBindingChanged)
@@ -186,70 +191,24 @@ func completedLandingMatches(t taskRow, h hostReceipt) bool {
 	return contract.ValidLandingBranchRef(receipt.Target) && (receipt.Push == "skipped" || receipt.Push == "pushed")
 }
 
-// Project the SQLite host attempt only. The cluster command and lease are
-// checked by their own authority before this local result can be settled.
-// The claim revision is this host attempt's authority epoch and cursor.
-func decidePushResult(t taskRow, h hostReceipt, c ports.GitCandidate, inputs ports.InputSnapshot, receipt *ports.LandingReceipt) (publication.Result, error) {
-	send := h.Send
-	p := send.Push
-	if send.Inputs != (publication.Input{Revision: inputs.Revision, Digest: inputs.Digest}) ||
-		!matchesPublicationSend(t.Summary.Task, h, receipt) || receipt.NonFastForward && receipt.Push != "failed" {
-		return publication.Result{}, record.Error(ports.ErrInvalidEvidence)
+// publicationPushFailure classifies a receipt bound to the persisted send intent.
+// The cluster command and lease are checked separately before settlement.
+func publicationPushFailure(task ports.TaskBinding, h hostReceipt, inputs ports.InputSnapshot, receipt *ports.LandingReceipt) (ports.ErrorCode, error) {
+	if h.Send.Inputs != (publicationInput{Revision: inputs.Revision, Digest: inputs.Digest}) ||
+		!matchesPublicationSend(task, h, receipt) || receipt.NonFastForward && receipt.Push != "failed" {
+		return "", record.Error(ports.ErrInvalidEvidence)
 	}
-	scope := publication.Scope{Task: t.Summary.Task.ID, Repository: c.Run.Task.Repository.Key}
-	request := publication.RequestID{Scope: scope, Actor: ports.PrincipalID(send.Owner), ID: string(p.Run), Digest: p.ID}
-	artifact := publication.Artifact{
-		Scope: scope, Spec: h.Spec, Base: h.Base, AcceptanceRun: h.Verified, Product: h.Product,
-		Tree: h.Tree, Input: send.Inputs,
-	}
-	delivery := publication.Delivery{
-		LandingID: publication.LandingID{Artifact: artifact, Candidate: h.Commit, Ref: p.Target},
-		Head:      p.Head, Remote: p.Remote,
-	}
-	holder := publication.Holder{Owner: send.Owner, Epoch: ports.Epoch(send.Revision)}
-	id := publication.AttemptID{Request: request, Delivery: delivery, Run: p.Run, Sequence: 1, Holder: holder}
-	attempt := publication.Attempt{
-		ID: id, State: publication.Claimed, Protocol: publication.Fenced, Proof: publication.Verified,
-		Writer: publication.WriterExcluded, Cursor: publication.Cursor{Next: publication.HostAttempt, Version: uint64(send.Revision), Owner: holder},
-	}
-	result := publication.Result{Local: publication.LocalLanded}
-	facts := publication.Facts{Access: publication.Access{
-		Scope: scope, Actor: request.Actor, ReadRepository: true, ReadRequest: true, ObserveBinding: true,
-	}}
 	switch receipt.Push {
-	case "observed":
-		result.Send = publication.TargetSatisfied
-	case "pushed":
-		result.Send = publication.Sent
+	case "observed", "pushed":
+		return "", nil
 	case "not_sent":
-		result.Send = publication.NotSent
+		return ports.ErrHostPushFailed, nil
 	case "failed":
-		result.Send, result.Rejection = publication.Rejected, publication.OtherRejection
 		if receipt.NonFastForward {
-			result.Rejection = publication.NonFastForward
+			return ports.ErrLandingRepairRequired, nil
 		}
+		return ports.ErrHostPushFailed, nil
 	default:
-		return publication.Result{}, record.Error(ports.ErrRequestUnresolved)
+		return "", record.Error(ports.ErrRequestUnresolved)
 	}
-	if !contract.ValidRemoteDeliveryRef(p.Target) {
-		// The decision package has a narrower ref language. The bound receipt
-		// still identifies the exact Git ref and this claim's terminal result.
-		return result, nil
-	}
-	if result.Send == publication.TargetSatisfied {
-		attempt.Observation = publication.RemoteObservation{
-			Delivery: delivery, Proof: publication.Verified, State: publication.RemoteContains, StableHistory: true,
-		}
-	} else {
-		facts.Receipts = []publication.Receipt{{ID: id, Protocol: publication.Fenced, Proof: publication.Verified,
-			Send: result.Send, Rejected: result.Rejection}}
-	}
-	facts.Attempts = []publication.Attempt{attempt}
-	d := publication.Decide(facts, publication.Request{Intent: publication.Observe, Request: request})
-	if observed, ok := d.Step().(publication.Observing); ok && observed.Evidence.Attempt == id {
-		if result, known := observed.Outcome.Result(); known {
-			return result, nil
-		}
-	}
-	return publication.Result{}, record.Error(ports.ErrRequestUnresolved)
 }

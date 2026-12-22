@@ -3,7 +3,6 @@ package gitops
 import (
 	"context"
 	"errors"
-	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,8 +30,7 @@ func (r *Repository) policy(ctx context.Context, wt ports.Worktree) (ports.Froze
 	return spec, nil
 }
 
-func branchName(id ports.TaskID) string { return "ato/" + string(id) }
-func branchRef(id ports.TaskID) string  { return "refs/heads/" + branchName(id) }
+func branchRef(id ports.TaskID) string { return "refs/heads/" + ports.TaskBranch(id) }
 
 // ExpectedWorktree locates a reserved checkout or its historical default path.
 // It does not select the storage root for a new checkout.
@@ -43,7 +41,7 @@ func (r *Repository) ExpectedWorktree(task ports.TaskBinding, base ports.GitOID)
 
 func (r *Repository) expectedWorktree(task ports.TaskBinding, base ports.GitOID) (ports.Worktree, WorktreeStorage, error) {
 	id := taskID(task)
-	wt := ports.Worktree{Task: task, Ref: branchName(id), Base: base}
+	wt := ports.Worktree{Task: task, Ref: ports.TaskBranch(id), Base: base}
 	var storage WorktreeStorage
 	if !taskPattern.MatchString(string(id)) || !filepath.IsAbs(r.WorktreesDir) ||
 		!filepath.IsAbs(task.Repository.Root) || !filepath.IsAbs(string(task.Repository.Key)) {
@@ -321,70 +319,6 @@ func (r *Repository) remove(ctx context.Context, wt ports.Worktree, strict bool)
 		return failure(ports.ErrCleanupBlocked, "Git worktree removal failed")
 	}
 	return nil
-}
-
-// ResetForRebuild applies only to a bound, clean task worktree. Durable owner
-// and rebuild authorization are enforced by the caller.
-func (r *Repository) ResetForRebuild(ctx context.Context, wt ports.Worktree, base ports.GitOID) (ports.Worktree, error) {
-	if _, err := r.Verify(ctx, wt); err != nil {
-		return wt, err
-	}
-	if !oidPattern.MatchString(string(base)) {
-		return wt, failure(ports.ErrInvalidEvidence, "invalid rebuild commit")
-	}
-	old, err := r.branchHead(ctx, wt)
-	if err != nil {
-		return wt, err
-	}
-	if old == base {
-		wt.Base = base
-		return r.Verify(ctx, wt)
-	}
-	spec, err := r.policy(ctx, wt)
-	if err != nil {
-		return wt, err
-	}
-	env, err := checkoutEnv(ctx, wt.Path)
-	if err != nil {
-		return wt, err
-	}
-	status, err := git(ctx, wt.Path, env, nil, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--", ".")
-	if err != nil {
-		return wt, err
-	}
-	for _, token := range nul(status) {
-		if len(token) < 4 || !excluded(token[3:], spec.SharedEnvironmentLinks, false) {
-			return wt, failure(ports.ErrProductChanged, "rebuild worktree has pending changes")
-		}
-	}
-	selection := wt
-	selection.Base = old
-	current, err := rawSnapshot(ctx, selection, spec.SharedEnvironmentLinks, false, nil)
-	if err != nil {
-		return wt, err
-	}
-	if !maps.Equal(current.baseline, current.entries) {
-		return wt, failure(ports.ErrProductChanged, "rebuild worktree differs from its current head")
-	}
-	resolved, err := gitText(ctx, wt.Path, env, "rev-parse", "--verify", string(base)+"^{commit}")
-	if err != nil || resolved != string(base) {
-		return wt, failure(ports.ErrBaseCommitUnavailable, "rebuild target is unavailable")
-	}
-	if _, err = git(ctx, wt.Path, env, nil, "read-tree", "-m", "-u", string(old), string(base)); err != nil {
-		return wt, failure(ports.ErrCleanupBlocked, "Git could not apply the rebuild tree safely")
-	}
-	if _, err = git(ctx, wt.Path, env, nil, "update-ref", "--no-deref", branchRef(taskID(wt.Task)), string(base), string(old)); err != nil {
-		return wt, failure(ports.ErrHostGitConflict, "rebuild branch changed during the checkout update")
-	}
-	wt.Base = base
-	verified, err := r.Verify(ctx, wt)
-	if err != nil {
-		return verified, err
-	}
-	if *verified.Head != base {
-		return verified, failure(ports.ErrHostGitConflict, "rebuild head changed after the checkout update")
-	}
-	return verified, nil
 }
 
 func directRef(ctx context.Context, root, ref string) error {

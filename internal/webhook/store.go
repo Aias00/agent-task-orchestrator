@@ -33,7 +33,7 @@ const (
 	uncertain      = "uncertain"
 )
 
-const schemaV1 = `
+const webhookSchema = `
 CREATE TABLE destination (
     singleton INTEGER PRIMARY KEY CHECK (singleton=1),
     binding TEXT NOT NULL
@@ -58,60 +58,38 @@ CREATE TABLE jobs (
     outcome TEXT NOT NULL DEFAULT '',
     conflict_count INTEGER NOT NULL DEFAULT 0,
     conflict_at INTEGER NOT NULL DEFAULT 0,
-    conflict_fingerprint TEXT NOT NULL DEFAULT ''
+    conflict_fingerprint TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT '',
+    repo TEXT NOT NULL DEFAULT '',
+    parent_id TEXT NOT NULL DEFAULT '',
+    root_id TEXT NOT NULL DEFAULT '',
+    explicit_id TEXT NOT NULL DEFAULT '',
+    direct INTEGER NOT NULL DEFAULT 0,
+    notify INTEGER NOT NULL DEFAULT 0,
+    reply_state TEXT NOT NULL DEFAULT '',
+    reply_text TEXT NOT NULL DEFAULT '',
+    reply_id TEXT NOT NULL DEFAULT '',
+    chat_scope TEXT NOT NULL DEFAULT '',
+    chat_previous TEXT NOT NULL DEFAULT '',
+    chat_prompt TEXT NOT NULL DEFAULT '',
+    chat_answer TEXT NOT NULL DEFAULT '',
+    completion_state TEXT NOT NULL DEFAULT '',
+    project_id TEXT NOT NULL DEFAULT '',
+    route_node TEXT NOT NULL DEFAULT '',
+    issue_id TEXT NOT NULL DEFAULT '',
+    dispatch_id TEXT NOT NULL DEFAULT ''
 );
-CREATE INDEX work_due ON jobs(next_at, admitted_at, key)
-    WHERE state IN ('pending', 'retry', 'in_flight');
 CREATE INDEX recent_jobs ON jobs(admitted_at DESC, key);
-PRAGMA user_version = 1;
-`
-
-const upgradeV2 = `
-ALTER TABLE jobs ADD COLUMN kind TEXT NOT NULL DEFAULT '';
-ALTER TABLE jobs ADD COLUMN repo TEXT NOT NULL DEFAULT '';
-ALTER TABLE jobs ADD COLUMN parent_id TEXT NOT NULL DEFAULT '';
-ALTER TABLE jobs ADD COLUMN root_id TEXT NOT NULL DEFAULT '';
-ALTER TABLE jobs ADD COLUMN explicit_id TEXT NOT NULL DEFAULT '';
-ALTER TABLE jobs ADD COLUMN direct INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE jobs ADD COLUMN notify INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE jobs ADD COLUMN reply_state TEXT NOT NULL DEFAULT '';
-ALTER TABLE jobs ADD COLUMN reply_text TEXT NOT NULL DEFAULT '';
-ALTER TABLE jobs ADD COLUMN reply_id TEXT NOT NULL DEFAULT '';
-UPDATE jobs SET repo=COALESCE(json_extract(CAST(request AS TEXT),'$.repo'),'');
 CREATE INDEX source_binding ON jobs(provider,tenant,app,chat_id,repo,message_id);
 CREATE INDEX receipt_binding ON jobs(provider,tenant,app,chat_id,repo,reply_id) WHERE reply_state='sent';
 CREATE INDEX task_binding ON jobs(provider,tenant,app,chat_id,repo,task_id) WHERE kind='' AND state IN ('submitted','dispatch_failed');
 CREATE INDEX reply_due ON jobs(updated_at,key) WHERE reply_state='pending';
 CREATE INDEX sending_binding ON jobs(provider,tenant,app,chat_id,repo) WHERE reply_state='in_flight';
 CREATE INDEX control_due ON jobs(next_at,admitted_at,key) WHERE kind<>'' AND state IN ('pending','in_flight');
-DROP INDEX work_due;
 CREATE INDEX work_due ON jobs(kind,next_at,admitted_at,key) WHERE state IN ('pending','retry','in_flight');
-PRAGMA user_version = 2;
-`
-
-const addChatColumns = `
-ALTER TABLE jobs ADD COLUMN chat_scope TEXT NOT NULL DEFAULT '';
-ALTER TABLE jobs ADD COLUMN chat_previous TEXT NOT NULL DEFAULT '';
-ALTER TABLE jobs ADD COLUMN chat_prompt TEXT NOT NULL DEFAULT '';
-ALTER TABLE jobs ADD COLUMN chat_answer TEXT NOT NULL DEFAULT '';
-ALTER TABLE jobs ADD COLUMN completion_state TEXT NOT NULL DEFAULT '';
 CREATE INDEX chat_history ON jobs(chat_scope,admitted_at) WHERE chat_prompt<>'';
 CREATE INDEX chat_completions ON jobs(next_at,key) WHERE completion_state='pending';
 CREATE INDEX chosen_project_submission ON jobs(explicit_id) WHERE kind='project_choice' AND state='chosen';
-`
-
-const addProjectColumns = `
-ALTER TABLE jobs ADD COLUMN project_id TEXT NOT NULL DEFAULT '';
-ALTER TABLE jobs ADD COLUMN route_node TEXT NOT NULL DEFAULT '';
-ALTER TABLE jobs ADD COLUMN issue_id TEXT NOT NULL DEFAULT '';
-ALTER TABLE jobs ADD COLUMN dispatch_id TEXT NOT NULL DEFAULT '';
-UPDATE jobs SET project_id=COALESCE(json_extract(CAST(request AS TEXT),'$.project_id'),''),
-                route_node=COALESCE(json_extract(CAST(request AS TEXT),'$.node'),'')
-WHERE kind='' AND json_valid(CAST(request AS TEXT));
--- Accepted project jobs in v2 have a root but lack the issue and dispatch
--- references. Recover them under the current route using the original keys.
-UPDATE jobs SET state='retry', next_at=0
-WHERE kind='' AND project_id<>'' AND state IN ('submitted','dispatch_failed');
 `
 
 type store struct {
@@ -146,14 +124,14 @@ func (s *store) close() error {
 	return errors.Join(s.db.Close(), s.lease.Release())
 }
 
-func privatePath(path string, dir bool) error {
+func privateDatabase(path string) error {
 	st, err := os.Lstat(path)
 	if err != nil || st.Mode().Perm()&0077 != 0 ||
-		(dir && !st.IsDir()) || (!dir && !st.Mode().IsRegular()) {
+		!st.Mode().IsRegular() {
 		return errors.New("webhook state requires an owner-only directory and regular owner-only database")
 	}
 	stat, ok := st.Sys().(*syscall.Stat_t)
-	if !ok || int(stat.Uid) != os.Geteuid() || (!dir && stat.Nlink != 1) {
+	if !ok || int(stat.Uid) != os.Geteuid() || stat.Nlink != 1 {
 		return errors.New("webhook state must belong to the receiver user and database must have one link")
 	}
 	return nil
@@ -169,7 +147,7 @@ func privateDir(dir string, create bool) error {
 			return errors.New("cannot create webhook state directory")
 		}
 	}
-	if err := privatePath(dir, true); err != nil {
+	if err := platform.EnsurePrivateDir(dir, false); err != nil {
 		return err
 	}
 	if create {
@@ -209,7 +187,7 @@ func openDB(dir string, readOnly bool) (*sql.DB, error) {
 		}
 		pragmas = append(pragmas, "journal_mode(DELETE)", "synchronous(EXTRA)", "fullfsync(ON)")
 	}
-	if err := privatePath(path, false); err != nil {
+	if err := privateDatabase(path); err != nil {
 		return nil, err
 	}
 	query := url.Values{"mode": {mode}, "_pragma": pragmas}
@@ -241,13 +219,13 @@ func (s *store) initialize(ctx context.Context, endpoint, token string) error {
 	}
 	switch version {
 	case 0:
-		if _, err := tx.ExecContext(ctx, schemaV1); err != nil {
+		if _, err := tx.ExecContext(ctx, webhookSchema+addFeishuSessions); err != nil {
 			return errors.New("cannot initialize webhook state")
 		}
 		if _, err := tx.ExecContext(ctx, "INSERT INTO destination VALUES (1, ?)", binding); err != nil {
 			return errors.New("cannot bind webhook state to ATO destination")
 		}
-	case 1, 2, 3, 4, databaseVersion:
+	case 4, databaseVersion:
 		var old string
 		if err := tx.QueryRowContext(ctx, "SELECT binding FROM destination WHERE singleton=1").Scan(&old); err != nil {
 			return errors.New("cannot read webhook destination binding")
@@ -258,36 +236,11 @@ func (s *store) initialize(ctx context.Context, endpoint, token string) error {
 	default:
 		return errors.New("unsupported webhook state version")
 	}
-	if version < 2 {
-		if _, err := tx.ExecContext(ctx, upgradeV2); err != nil {
-			return errors.New("cannot migrate webhook state to version 2")
-		}
-	}
-	if version < 4 {
-		// Two v3 releases added independent column sets. Detect the installed
-		// sets so both can upgrade in place without dropping their journals.
-		for _, extension := range []struct{ column, ddl string }{
-			{"chat_scope", addChatColumns}, {"project_id", addProjectColumns},
-		} {
-			var installed bool
-			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name=?)", extension.column).Scan(&installed); err != nil {
-				return err
-			}
-			if !installed {
-				if _, err := tx.ExecContext(ctx, extension.ddl); err != nil {
-					return err
-				}
-			}
-		}
-		if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 4"); err != nil {
-			return err
-		}
-	}
-	if version < 5 {
+	if version == 4 {
 		if _, err := tx.ExecContext(ctx, addFeishuSessions+backfillFeishuSessions); err != nil {
 			return errors.New("cannot migrate webhook Feishu session state to version 5")
 		}
-	} else {
+	} else if version == databaseVersion {
 		// Earlier version 5 stores may lack the reserved Feishu principal column.
 		var installed bool
 		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name='ato_principal')").Scan(&installed); err != nil {
@@ -500,33 +453,17 @@ func ReadStatus(ctx context.Context, dir, key string) ([]Status, error) {
 	}
 	defer db.Close()
 	var version int
-	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil || (version < 1 || version > databaseVersion) {
+	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil || (version != 4 && version != databaseVersion) {
 		return nil, errors.New("cannot read supported webhook state")
+	}
+	conversation := "conversation_id"
+	if version == 4 {
+		conversation = "''"
 	}
 	selectStatus := `
 SELECT key,provider,tenant,app,message_id,chat_id,sender_id,state,attempts,ambiguous,task_id,outcome,
-       admitted_at,updated_at,CASE WHEN state IN ('pending','retry') THEN next_at ELSE 0 END,conflict_count,conflict_at`
-	if version == 1 {
-		selectStatus += ", '', '', ''"
-	} else {
-		selectStatus += ", kind, reply_state, reply_id"
-	}
-	var projectColumns bool
-	if version >= 3 {
-		if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name='project_id')").Scan(&projectColumns); err != nil {
-			return nil, err
-		}
-	}
-	if !projectColumns {
-		selectStatus += ", '', '', ''"
-	} else {
-		selectStatus += ", project_id, issue_id, dispatch_id"
-	}
-	if version >= 5 {
-		selectStatus += ", conversation_id FROM jobs"
-	} else {
-		selectStatus += ", '' FROM jobs"
-	}
+       admitted_at,updated_at,CASE WHEN state IN ('pending','retry') THEN next_at ELSE 0 END,conflict_count,conflict_at,
+       kind,reply_state,reply_id,project_id,issue_id,dispatch_id,` + conversation + " FROM jobs"
 	var rows *sql.Rows
 	if key == "" {
 		rows, err = db.QueryContext(ctx, selectStatus+" ORDER BY admitted_at DESC,key LIMIT 50")

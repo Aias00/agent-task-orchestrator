@@ -143,7 +143,9 @@ check_idle() {
             ($old | has("ActiveRuns") and has("PendingCommands") and has("Unresolved")) and
             ($old.ActiveRuns == null or ($old.ActiveRuns | empty_list)) and
             ($old.PendingCommands == null or ($old.PendingCommands | empty_list)) and
-            ($old.Unresolved == null or ($old.Unresolved | sort) == ($new.Unresolved | sort))
+            ($old.Unresolved == null or
+                (($old.Unresolved + ($old.HistoricalUnresolved // [])) | sort) ==
+                (($new.Unresolved + ($new.HistoricalUnresolved // [])) | sort))
          else $old.quiescent == true and ($new.Unresolved | empty_list) end)' >/dev/null
 }
 verified_idle() {
@@ -1084,8 +1086,10 @@ unit_action() {
             if (( bootstrapped )) && wait_for_agent "$target" "$i" "$wrapped_target"; then return 0; fi
             launchctl kickstart "$target" >/dev/null 2>&1 || :
         fi
+        # During rollback a bare return can inherit the EXIT trap's original
+        # failure even when the restored service is ready (Bash 5).
         wait_for_agent "$target" "$i" "$wrapped_target"
-        return
+        return "$?"
     fi
     if [[ $action == stop ]]; then
         systemctl --user stop "${service_ids[i]}" &&

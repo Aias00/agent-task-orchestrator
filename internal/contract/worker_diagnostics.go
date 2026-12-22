@@ -9,13 +9,12 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
-var workerVersion = regexp.MustCompile(`^(?:[0-9]+\.[0-9]+\.[0-9]+(?:-(?:alpha|beta|rc|dev|preview|nightly)(?:[.-][0-9]+)*)?|[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}-[0-9a-fA-F]{6,16})$`)
+var workerVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
 
-// WorkerVersion admits version tokens without retaining vendor prose or build
-// metadata. Keep receipt and executable version parsing on the same boundary.
+// WorkerVersion accepts a version token from a receipt or executable.
 func WorkerVersion(value string) string {
 	value = strings.TrimPrefix(value, "v")
-	if len(value) <= 48 && workerVersion.MatchString(value) {
+	if len(value) <= 48 && workerVersion.MatchString(value) && !sensitiveWorkerCredential(value) {
 		return value
 	}
 	return ""
@@ -111,9 +110,6 @@ func PublicWorkerFact(f ports.WorkerDiagnosticFact) ports.WorkerDiagnosticFact {
 
 func WorkerFactAt(f ports.WorkerDiagnosticFact, now time.Time) ports.WorkerDiagnosticFact {
 	f = PublicWorkerFact(f)
-	if f.ObservedAt != nil && f.ObservedAt.After(now.Add(90*time.Second)) {
-		return ports.WorkerDiagnosticFact{State: ports.WorkerUnknown, NextStep: "inspect_evidence"}
-	}
 	if f.ExpiresAt != nil && !now.Before(*f.ExpiresAt) {
 		f.State, f.NextStep = ports.WorkerExpired, "inspect_evidence"
 	}
@@ -140,7 +136,7 @@ func PublicWorkerDiagnostics(rows []ports.WorkerDiagnostic) []ports.WorkerDiagno
 		default:
 			d.Selection = "unknown"
 		}
-		d.SelectionReason = workerSelectionReason(d.SelectionReason)
+		d.SelectionReason = diagnosticCode(d.SelectionReason)
 		switch d.VersionProbe {
 		case "measured", "unknown", "login_required", "keychain_locked", "quota_limited":
 		default:
@@ -168,10 +164,7 @@ func PublicWorkerDiagnostics(rows []ports.WorkerDiagnostic) []ports.WorkerDiagno
 		d.CandidatesTruncated = d.CandidatesTruncated || len(candidates) > ports.WorkerCandidateLimit
 		d.Candidates = nil
 		for _, c := range candidates[:min(len(candidates), ports.WorkerCandidateLimit)] {
-			switch c.Source {
-			case "path", "configured", "environment_override", "legacy_override", "managed", "user_bin",
-				"codex_current", "codex_releases", "cursor_versions", "claude_versions", "npm_prefix", "user_npm_bin":
-			default:
+			if diagnosticCode(c.Source) == "" {
 				continue
 			}
 			switch c.State {
@@ -179,7 +172,7 @@ func PublicWorkerDiagnostics(rows []ports.WorkerDiagnostic) []ports.WorkerDiagno
 			default:
 				continue
 			}
-			c.Reason, c.LayoutVersion = workerSelectionReason(c.Reason), WorkerVersion(c.LayoutVersion)
+			c.Reason, c.LayoutVersion = diagnosticCode(c.Reason), WorkerVersion(c.LayoutVersion)
 			d.Candidates = append(d.Candidates, c)
 		}
 		d.Installation, d.Preflight = PublicWorkerFact(d.Installation), PublicWorkerFact(d.Preflight)
@@ -211,15 +204,11 @@ func unsampledWorkerFact(f ports.WorkerDiagnosticFact, next string) ports.Worker
 	}
 }
 
-func workerSelectionReason(reason string) string {
-	switch reason {
-	case "identity_and_protocol_match", "preflight_not_checked", "executable_unavailable", "access_denied",
-		"standalone_component", "identity_mismatch", "protocol_mismatch", "probe_failed", "probe_timeout",
-		"probe_stopped", "cleanup_blocked", "probe_budget", "configuration_missing", "configuration_invalid":
-		return reason
-	default:
-		return "unknown"
+func diagnosticCode(value string) string {
+	if len(value) <= 64 && ValidToken(value) && !sensitiveWorkerCredential(value) {
+		return value
 	}
+	return ""
 }
 
 func PublicWorkerReceipt(r ports.WorkerDiagnosticReceipt) (ports.WorkerDiagnosticReceipt, bool) {

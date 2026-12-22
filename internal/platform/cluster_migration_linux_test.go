@@ -57,7 +57,7 @@ func TestClusterLinuxSandboxTranslatesAliasesAndRemovesLaunchFiles(t *testing.T)
 		t.Fatalf("session was not translated: %v", prepared.Argv)
 	}
 	for key, expected := range map[string]string{"TMPDIR": mountRuntime + "/tmp", "JITI_CACHE": mountRuntime + "/jiti", "CTASK_AGENT_REPO": mountWorktree} {
-		if value := envValue(prepared.Env, key); value != expected {
+		if value := EnvValue(prepared.Env, key); value != expected {
 			t.Errorf("%s = %s, expected %s", key, value, expected)
 		}
 	}

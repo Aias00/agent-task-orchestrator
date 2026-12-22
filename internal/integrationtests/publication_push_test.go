@@ -48,9 +48,7 @@ func publicationReviewer(t *testing.T) ports.ReviewerConfig {
 }
 
 func TestRetryHostGitReconcilesOriginalPush(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires Git fixtures")
-	}
+	requireGitIntegration(t)
 	for _, test := range []struct {
 		name, branch, hook string
 		send               bool
@@ -162,9 +160,7 @@ func TestRetryHostGitReconcilesOriginalPush(t *testing.T) {
 }
 
 func TestRetryHostGitRecheckSkippedPush(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires Git fixtures")
-	}
+	requireGitIntegration(t)
 	for _, shape := range []string{"empty", "already contained"} {
 		t.Run(shape, func(t *testing.T) {
 			r := newReviewRegression(t, nil, nil, retryOptIn, func(c map[string]any) { c["push_on_completion"] = true })
@@ -207,9 +203,7 @@ func TestRetryHostGitRecheckSkippedPush(t *testing.T) {
 }
 
 func TestRetryHostGitRefusesDriftAfterPush(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires Git fixtures")
-	}
+	requireGitIntegration(t)
 	for _, beforeRetry := range []bool{false, true} {
 		timing := "while receiver is waiting"
 		if beforeRetry {
@@ -299,9 +293,7 @@ func TestRetryHostGitRefusesDriftAfterPush(t *testing.T) {
 }
 
 func TestRetryHostGitRevalidatesLegacyPushProduct(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires Git fixtures")
-	}
+	requireGitIntegration(t)
 	for _, file := range []string{"app.py", "README.md"} {
 		t.Run(file, func(t *testing.T) {
 			r := newReviewRegression(t, nil, map[string]any{"protected_paths": []string{"README.md"}}, retryOptIn,
@@ -368,9 +360,7 @@ func TestRetryHostGitRevalidatesLegacyPushProduct(t *testing.T) {
 }
 
 func TestRetryHostGitPushLeavesUnwitnessedCASPending(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires Git fixtures")
-	}
+	requireGitIntegration(t)
 	r := newReviewRegression(t, nil, nil, retryOptIn, func(c map[string]any) { c["push_on_completion"] = true })
 	git := fixtureGit(t, r.localFixture)
 	git(r.repo.Root, "branch", "-M", "main")
@@ -416,39 +406,8 @@ func removePublicationPushFile(t *testing.T, repo *gitops.Repository) {
 	must(t, os.Remove(files[0]))
 }
 
-func TestManualLandingPushKeepsOriginalWitness(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires Git fixtures")
-	}
-	r := newReviewRegression(t, nil, nil)
-	git := fixtureGit(t, r.localFixture)
-	git(r.repo.Root, "branch", "-M", "main")
-	bare := filepath.Join(r.root, "origin.git")
-	git(r.root, "clone", "--bare", "--", r.repo.Root, bare)
-	git(r.repo.Root, "remote", "add", "origin", bare)
-	row := r.run(t, "completed", "")
-	repo := r.engine.Products.(*gitops.Repository)
-	check := func(ctx context.Context) error { return ctx.Err() }
-	land, err := repo.LandProduct(r.ctx, row, ports.LandRequest{TaskID: taskOne}, check)
-	must(t, err)
-	must(t, os.WriteFile(filepath.Join(r.repo.Root, "unrelated"), []byte("local only"), 0600))
-	git(r.repo.Root, "add", "unrelated")
-	git(r.repo.Root, "commit", "-m", "unrelated local change")
-	out, err := repo.LandProduct(r.ctx, row, ports.LandRequest{TaskID: taskOne, Push: true}, check)
-	must(t, err)
-	if out.Head != land.Head || out.Push != "pushed" || string(git(bare, "rev-parse", "main")) != string(land.Head) {
-		t.Fatalf("manual delivery did not send the original commit: got %+v, landing %+v", out, land)
-	}
-	ref := string(git(r.repo.Root, "for-each-ref", "--format=%(refname)", "refs/ato/operator-landed/"))
-	git(r.repo.Root, "update-ref", "-d", ref)
-	_, err = repo.LandProduct(r.ctx, row, ports.LandRequest{TaskID: taskOne, Push: true}, check)
-	requireCode(t, err, ports.ErrHostGitConflict)
-}
-
 func TestManualLandingPushAfterCleanupKeepsOriginalWitness(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires Git fixtures")
-	}
+	requireGitIntegration(t)
 	r := newReviewRegression(t, nil, nil)
 	git := fixtureGit(t, r.localFixture)
 	git(r.repo.Root, "branch", "-M", "main")
@@ -478,4 +437,8 @@ func TestManualLandingPushAfterCleanupKeepsOriginalWitness(t *testing.T) {
 		ports.GitOID(git(r.repo.Root, "rev-parse", "main")) != next {
 		t.Fatalf("send did not preserve the original landing: first=%+v send=%+v", landed, sent)
 	}
+	ref := string(git(r.repo.Root, "for-each-ref", "--format=%(refname)", "refs/ato/operator-landed/"))
+	git(r.repo.Root, "update-ref", "-d", ref)
+	_, err = r.app.Land(r.ctx, caller, ports.LandRequest{TaskID: taskOne, Push: true})
+	requireCode(t, err, ports.ErrHostGitConflict)
 }

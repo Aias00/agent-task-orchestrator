@@ -61,7 +61,7 @@ func (s submitter) feishuAccess(ctx context.Context, m message, task, repo, oper
 	rt := catalog.Route{Method: http.MethodGet, Path: "/api/v1/tasks/{task_id}/feishu-access", Operation: ports.OpFeishuAccess}
 	res, ok := s.callOperation(ctx, rt, map[string]any{"task_id": task, "target": feishuTarget(m), "operation": operation, "repo": repo}, "")
 	var access ports.FeishuAccess
-	return access, ok && res.OK && decodeObject(res.Data, &access) && string(access.Task) == task && access.Operator != ""
+	return access, ok && res.OK && DecodeObject(res.Data, &access) && string(access.Task) == task && access.Operator != ""
 }
 
 func (h *ingress) manageFeishu(w http.ResponseWriter, r *http.Request) {
@@ -79,13 +79,13 @@ func (h *ingress) manageFeishu(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !bearer || !visible(token, 4096) || strings.ContainsAny(token, " \t") || len(r.Header.Values("Authorization")) != 1 {
+	if !bearer || !Visible(token, 4096) || strings.ContainsAny(token, " \t") || len(r.Header.Values("Authorization")) != 1 {
 		http.Error(w, "personal bearer required", http.StatusUnauthorized)
 		return
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<10))
 	var req associationRequest
-	if err != nil || !decodeObject(raw, &req) {
+	if err != nil || !DecodeObject(raw, &req) {
 		http.Error(w, "invalid association request", http.StatusBadRequest)
 		return
 	}
@@ -113,7 +113,7 @@ func (h *ingress) manageFeishu(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case errors.Is(err, errAssociationDenied):
-		http.Error(w, followupDenied, http.StatusNotFound)
+		http.Error(w, FollowupDenied, http.StatusNotFound)
 	case errors.Is(err, errAssociationUsage):
 		http.Error(w, "invalid association request", http.StatusBadRequest)
 	case errors.Is(err, errAssociationConflict):
@@ -424,7 +424,7 @@ func (h chatHost) AssociatedInputDelivery(ctx context.Context) (ChatInputDeliver
 	}
 	res, ok := h.ato.taskRequest(ctx, http.MethodGet, a.Task, "/surface?details=true", "", nil, 256<<10)
 	var view presentation.TaskSurface
-	if !ok || !res.OK || !decodeObject(res.Data, &view) || view.Version != 1 ||
+	if !ok || !res.OK || !DecodeObject(res.Data, &view) || view.Version != 1 ||
 		view.Task.ID != ports.TaskID(a.Task) || view.Task.Repo != ports.RepoAlias(a.Repo) || view.Details == nil {
 		return delivery, ctx.Err()
 	}
@@ -489,7 +489,7 @@ func (h chatHost) AppendAssociatedInput(ctx context.Context) (ports.Revision, po
 		return 0, res.Error.Code
 	}
 	var receipt ports.InputRecord
-	if !decodeObject(res.Data, &receipt) || string(receipt.TaskID) != a.Task || string(receipt.Key) != c.key ||
+	if !DecodeObject(res.Data, &receipt) || string(receipt.TaskID) != a.Task || string(receipt.Key) != c.key ||
 		!contract.ValidID(receipt.ID, "input") || receipt.Revision <= 0 {
 		return 0, ""
 	}

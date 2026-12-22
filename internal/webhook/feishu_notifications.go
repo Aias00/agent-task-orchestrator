@@ -122,18 +122,16 @@ func (w feishuNoticeWorker) deliver(ctx context.Context, route ports.Notificatio
 	if text == "" {
 		return nil
 	}
-	var legacy bool
 	if n.Kind == ports.BoardNoticeCompleted || n.Kind == ports.BoardNoticeStopped || n.Kind == ports.BoardNoticeFailed {
+		// Polling-mode sends can retain a receipt across the switch to the outbox.
+		var sentOrReserved bool
 		err := w.store.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs
-			WHERE kind='chat_completion' AND task_id=? AND tenant=? AND app=?
+			WHERE kind='chat_completion' AND provider='feishu' AND task_id=? AND tenant=? AND app=?
 			AND CASE WHEN direct=1 THEN sender_id ELSE chat_id END=?
-			AND reply_state IN ('sent','in_flight','uncertain'))`, n.TaskID, w.cfg.feishu.tenant, w.cfg.feishu.app, id).Scan(&legacy)
-		if err != nil {
+			AND reply_state IN ('sent','in_flight','uncertain'))`, n.TaskID, w.cfg.feishu.tenant, w.cfg.feishu.app, id).Scan(&sentOrReserved)
+		if err != nil || sentOrReserved {
 			return err
 		}
-	}
-	if legacy {
-		return nil
 	}
 	if kind == "open_id" && n.Kind == ports.BoardNoticeCompleted && contract.ValidProduct(n.ProductID) {
 		summary, err := w.privateResult(ctx, n, id)
@@ -207,7 +205,7 @@ func (w feishuNoticeWorker) privateResult(ctx context.Context, n ports.BoardNoti
 	}
 	status, ok := w.ato.taskStatusWithResult(ctx, string(n.TaskID), repo, chatResultKey(key))
 	summary := w.cfg.redactChat(status.Summary)
-	if !ok || status.State != "completed" || status.Product.ID != n.ProductID || !validMaterial(summary, 4096) {
+	if !ok || status.State != "completed" || status.Product.ID != n.ProductID || !ValidMaterial(summary, 4096) {
 		return "", ctx.Err()
 	}
 	return summary, nil

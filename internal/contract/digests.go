@@ -23,18 +23,6 @@ func LocalRequestDigest(operation ports.Operation, args ports.JSONDocument, repo
 	return doc, digest, err
 }
 
-func ParentSubmissionDigest(repo ports.Repository, raw ports.JSONDocument, directory string) (ports.SHA256, error) {
-	var specDirectory *string
-	if directory != "" {
-		specDirectory = &directory
-	}
-	return Digest(object{"repo": repo.Root, "repo_key": repo.Key, "spec": raw, "spec_directory": specDirectory})
-}
-
-func ClusterParentSubmissionDigest(alias ports.RepoAlias, raw ports.JSONDocument) (ports.SHA256, error) {
-	return Digest(object{"repo": alias, "spec": raw})
-}
-
 func ClusterCommandDigest(task ports.TaskID, kind string, version int64, payload ports.JSONDocument) (ports.SHA256, error) {
 	return Digest(object{"task_id": task, "kind": kind, "version": version, "payload": payload})
 }
@@ -49,33 +37,26 @@ func CheckReceiptDigest(task ports.TaskID, criterion, state string, invocations 
 	return Digest(object{"task_id": task, "criterion_id": criterion, "state": state, "invocations": rows})
 }
 
+// CheckEvidenceDigest preserves historical receipt IDs for unprotected specs.
+// A protected receipt covers the specific execution and candidate it observed.
+func CheckEvidenceDigest(spec ports.FrozenSpec, batch ports.ProofBinding, receipt ports.CheckReceipt) (ports.SHA256, error) {
+	digest, err := CheckReceiptDigest(batch.TaskID, receipt.Criterion, receipt.State, receipt.Invocations)
+	if err != nil || spec.CheckFiles == nil {
+		return digest, err
+	}
+	if !ValidSHA(spec.Digest) || !ValidSHA(spec.CheckFiles.Digest) || batch.RunID == nil ||
+		batch.Attempt == nil || *batch.Attempt < 1 || batch.ProductID == nil || !ValidProduct(*batch.ProductID) {
+		return "", Error(ports.ErrInvalidEvidence, &batch.TaskID)
+	}
+	return Digest(object{"version": 1, "result_sha256": digest, "spec_sha256": spec.Digest,
+		"check_files_sha256": spec.CheckFiles.Digest, "run_id": batch.RunID, "attempt": batch.Attempt, "product_id": batch.ProductID})
+}
+
 func ProductChecksDigest(receiptIDs []string) (ports.SHA256, error) {
 	if receiptIDs == nil {
 		receiptIDs = []string{}
 	}
 	return Digest(receiptIDs)
-}
-
-func ProductID(digest ports.SHA256) (ports.ProductID, error) {
-	if !ValidSHA(digest) {
-		return "", Error(ports.ErrInvalidEvidence, nil)
-	}
-	return ports.ProductID("product-" + digest), nil
-}
-
-func HostGitProductID(base ports.GitOID, rows [][]string) (ports.ProductID, error) {
-	if rows == nil {
-		rows = [][]string{}
-	}
-	digest, err := Digest([]any{"host-git-v1", base, rows})
-	if err != nil {
-		return "", err
-	}
-	return ProductID(digest)
-}
-
-func WorktreeFingerprint(head ports.GitOID, index []byte, entries ports.JSONDocument) (ports.SHA256, error) {
-	return Digest(object{"head": head, "index": SHA256(index), "entries": entries})
 }
 
 // WorkerContractView returns the structured worker portion of the frozen
@@ -86,9 +67,14 @@ func WorkerContractView(spec ports.FrozenSpec, kind ports.TaskKind) (ports.JSOND
 	if err != nil {
 		return nil, err
 	}
-	canonical, err := Encode(raw)
+	if SHA256(spec.Document) != spec.Digest {
+		canonical, err := Encode(raw)
+		if err != nil || SHA256(canonical) != spec.Digest {
+			return nil, Error(ports.ErrStateCorrupt, nil)
+		}
+	}
 	worker, ok := raw["worker_contract"].(object)
-	if err != nil || SHA256(canonical) != spec.Digest || !ok || raw["base_ref"] != string(spec.Base) {
+	if !ok || raw["base_ref"] != string(spec.Base) {
 		return nil, Error(ports.ErrStateCorrupt, nil)
 	}
 	if kind != ports.StandaloneTask && kind != ports.ChildTask {
@@ -100,6 +86,7 @@ func WorkerContractView(spec ports.FrozenSpec, kind ports.TaskKind) (ports.JSOND
 	if guard, exists := raw["guardrails"]; exists {
 		doc["guardrails"] = guard
 	}
+	addCheckFilesPreview(doc, spec)
 	return Encode(doc)
 }
 

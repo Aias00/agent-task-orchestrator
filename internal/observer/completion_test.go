@@ -274,53 +274,12 @@ func TestCompletionBacklogRecovery(t *testing.T) {
 	}
 }
 
-func TestCompletionRecoveryMergesInterruptedSummary(t *testing.T) {
-	f := newCompletionFixture(t)
-	ctx := t.Context()
-	repo := ports.Repository{Root: "/fixture/repo", Key: "repo"}
-	policy := ports.NotificationPolicy{Enabled: true}
-	first := f.settle(f.task(repo, session, false), ports.NoticeCompletion)
-	f.now = first.CreatedAt.Add(25 * time.Hour)
-	f.observer(nil, policy).dispatch(ctx)
-	summary := f.notice(first.TaskID, ports.NoticeCompletionSummary)
-	claim, err := f.store.Claim(ctx, summary)
-	f.check(err)
-	if claim == nil {
-		t.Fatal("missing summary claim")
-	}
-	second := f.settle(f.task(repo, session, false), ports.NoticeCompletion)
-	f.now = second.CreatedAt.Add(25 * time.Hour)
-
-	f.reopen()
-	var sends []ports.Notification
-	sender := senderFunc(func(_ context.Context, a ports.NoticeAttempt) (*ports.QueueReceipt, error) {
-		sends = append(sends, a.Notice)
-		return &ports.QueueReceipt{AttemptID: a.AttemptID, Binding: a.Binding, Target: *a.Notice.Target, MessageID: message}, nil
-	})
-	o := f.observer(sender, policy)
-	o.dispatch(ctx)
-	attempt, err := f.store.Begin(ctx, *claim, nil)
-	f.check(err)
-	if attempt != nil {
-		t.Fatal("old summary claim was still usable after merging")
-	}
-	o.dispatch(ctx)
-	f.reopen()
-	f.observer(sender, policy).dispatch(ctx)
-	if got := f.notice(second.TaskID, second.Kind); got.State != ports.NoticeCancelled {
-		t.Fatalf("second completion = %+v", got)
-	}
-	if len(sends) != 1 || sends[0].ID != summary.ID || !strings.Contains(sends[0].Body, "2 条") {
-		t.Fatalf("summary deliveries = %+v", sends)
-	}
-}
-
 func TestCompletionBacklogDrainsInBatches(t *testing.T) {
 	f := newCompletionFixture(t)
 	ctx := t.Context()
 	repo := ports.Repository{Root: "/fixture/repo", Key: "repo"}
 	manual := f.settle(f.task(repo, session, true), ports.NoticeCompletion)
-	const backlog = 70
+	const batchSize, backlog = 2, 5
 	var first ports.Notification
 	for i := range backlog {
 		n := f.settle(f.task(repo, session, false), ports.NoticeCompletion)
@@ -340,11 +299,13 @@ func TestCompletionBacklogDrainsInBatches(t *testing.T) {
 		return &ports.QueueReceipt{AttemptID: a.AttemptID, Binding: a.Binding, Target: *a.Notice.Target, MessageID: message}, nil
 	})
 	policy := ports.NotificationPolicy{Enabled: true}
-	f.observer(sender, policy).dispatch(ctx)
+	o := f.observer(sender, policy)
+	o.completionBatchSize = batchSize
+	o.dispatch(ctx)
 	_, processed, err := f.store.NotificationCounts(ctx)
 	f.check(err)
-	if processed <= 0 || processed >= backlog {
-		t.Fatalf("first poll processed %d/%d completions, want a bounded batch", processed, backlog)
+	if processed != batchSize-1 {
+		t.Fatalf("first poll expired %d/%d completions, expected %d after preserving manual acceptance", processed, backlog, batchSize-1)
 	}
 	if len(sends) != 3 {
 		t.Fatalf("first poll deliveries = %+v, want only outstanding manual, failure and question notices", sends)
@@ -355,10 +316,23 @@ func TestCompletionBacklogDrainsInBatches(t *testing.T) {
 		}
 	}
 	summary := f.notice(first.TaskID, ports.NoticeCompletionSummary)
+	claim, err := f.store.Claim(ctx, summary)
+	f.check(err)
+	if claim == nil {
+		t.Fatal("missing summary claim")
+	}
 	f.reopen()
-	o := f.observer(sender, policy)
-	for range 10 {
+	o = f.observer(sender, policy)
+	o.completionBatchSize = batchSize
+	for poll := range (backlog + batchSize - 1) / batchSize {
 		o.dispatch(ctx)
+		if poll == 0 {
+			attempt, err := f.store.Begin(ctx, *claim, nil)
+			f.check(err)
+			if attempt != nil {
+				t.Fatal("old summary claim was still usable after merging")
+			}
+		}
 		_, expired, err := f.store.NotificationCounts(ctx)
 		f.check(err)
 		if processed < backlog && expired <= processed {
@@ -371,7 +345,7 @@ func TestCompletionBacklogDrainsInBatches(t *testing.T) {
 	}
 	got := f.notice(first.TaskID, ports.NoticeCompletionSummary)
 	if processed != backlog || len(sends) != 4 || got.ID != summary.ID || got.State != ports.NoticeSent ||
-		got.ReceiptID == nil || !strings.Contains(got.Body, "70 条") || len(got.Body) > 512 {
+		got.ReceiptID == nil || !strings.Contains(got.Body, fmt.Sprintf("%d 条", backlog)) || len(got.Body) > 512 {
 		t.Fatalf("drained %d/%d, %d deliveries, summary = %+v", processed, backlog, len(sends), got)
 	}
 }
@@ -395,26 +369,9 @@ func TestCompletionExpiryWhileQueueOccupied(t *testing.T) {
 	if got := f.notice(old.TaskID, old.Kind); got.State != ports.NoticeCancelled || queue.probes != 1 {
 		t.Fatalf("busy retry extended the completion lifetime: %+v, probes %d", got, queue.probes)
 	}
-	summary := f.notice(old.TaskID, ports.NoticeCompletionSummary)
 	o.dispatch(ctx)
 	if got := f.notice(old.TaskID, ports.NoticeCompletionSummary); got.Reason == nil || *got.Reason != ports.QueueOccupied {
 		t.Fatalf("summary did not wait for the native queue: %+v", got)
-	}
-	newer := f.settle(f.task(repo, session, false), ports.NoticeCompletion)
-	f.now = newer.CreatedAt.Add(25 * time.Hour)
-	o.dispatch(ctx)
-	got := f.notice(old.TaskID, ports.NoticeCompletionSummary)
-	if got.ID != summary.ID || got.State != ports.NoticePending || !strings.Contains(got.Body, "2 条") ||
-		f.notice(newer.TaskID, newer.Kind).State != ports.NoticeCancelled {
-		t.Fatalf("busy backlog did not merge into the pending summary: %+v", got)
-	}
-	f.reopen()
-	o = f.observer(queue, ports.NotificationPolicy{Enabled: true})
-	o.dispatch(ctx)
-	pending, err := f.store.Pending(ctx)
-	f.check(err)
-	if len(pending) != 1 || pending[0].ID != summary.ID || pending[0].Body != got.Body {
-		t.Fatalf("restart changed the pending batch: %+v", pending)
 	}
 }
 

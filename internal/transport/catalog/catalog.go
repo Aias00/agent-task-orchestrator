@@ -121,16 +121,13 @@ var LocalOperations = map[ports.Operation]OperationMeta{
 	ports.OpArtifactRead:  {ports.OpArtifactRead, ports.ScopeRead, "Read artifact bytes for a local workspace or cluster task.", false, "ato_artifact_read"},
 	ports.OpBinding:       {ports.OpBinding, ports.ScopeRead, "Read agent binding witnessed for a task.", false, "ato_binding"},
 
-	ports.OpDecisionReceipt: {ports.OpDecisionReceipt, ports.ScopeHuman, "Read a recorded answer or acceptance decision.", false, "ato_decision_receipt"},
-}
-
-func init() {
-	LocalOperations[ports.OpRepositoryProvision] = OperationMeta{ports.OpRepositoryProvision, ports.ScopeMaintain, "Provision a managed Git repository for the calling operator.", true, "ato_repository_provision"}
-	LocalOperations[ports.OpBoardNotificationRead] = OperationMeta{ports.OpBoardNotificationRead, ports.ScopeRead, "Read authorized notification routes and deliveries.", false, ""}
-	LocalOperations[ports.OpFeishuAccess] = OperationMeta{ports.OpFeishuAccess, ports.ScopeRead, "Check the current authority for a Feishu task association.", false, ""}
-	LocalOperations[ports.OpBoardNotificationRoute] = OperationMeta{ports.OpBoardNotificationRoute, ports.ScopeRead, "Create and revoke explicitly authorized notification subscriptions.", true, ""}
-	LocalOperations[ports.OpBoardNotificationSend] = OperationMeta{ports.OpBoardNotificationSend, ports.ScopeRead, "Reserve or confirm a delivery on an enrolled Feishu route.", true, ""}
-	LocalOperations[ports.OpExecutionBoard] = OperationMeta{ports.OpExecutionBoard, ports.ScopeRead, "Read the authorized execution workbench.", false, ""}
+	ports.OpDecisionReceipt:        {ports.OpDecisionReceipt, ports.ScopeHuman, "Read a recorded answer or acceptance decision.", false, "ato_decision_receipt"},
+	ports.OpRepositoryProvision:    {ports.OpRepositoryProvision, ports.ScopeMaintain, "Provision a managed Git repository for the calling operator.", true, "ato_repository_provision"},
+	ports.OpBoardNotificationRead:  {ports.OpBoardNotificationRead, ports.ScopeRead, "Read authorized notification routes and deliveries.", false, ""},
+	ports.OpFeishuAccess:           {ports.OpFeishuAccess, ports.ScopeRead, "Check the current authority for a Feishu task association.", false, ""},
+	ports.OpBoardNotificationRoute: {ports.OpBoardNotificationRoute, ports.ScopeRead, "Create and revoke explicitly authorized notification subscriptions.", true, ""},
+	ports.OpBoardNotificationSend:  {ports.OpBoardNotificationSend, ports.ScopeRead, "Reserve or confirm a delivery on an enrolled Feishu route.", true, ""},
+	ports.OpExecutionBoard:         {ports.OpExecutionBoard, ports.ScopeRead, "Read the authorized execution workbench.", false, ""},
 }
 
 // Mutations lists operations with durable idempotency keys on the network.
@@ -151,10 +148,6 @@ var Mutations = map[ports.Operation]bool{
 	ports.OpResolve:             true,
 	ports.OpInputAdd:            true,
 	ports.OpReceiptAck:          true,
-}
-
-func NetworkOperations(authority ports.Authority) map[ports.Operation]OperationMeta {
-	return ServerOperations(authority, false)
 }
 
 // ServerOperations combines authority-specific task operations with enabled automation.

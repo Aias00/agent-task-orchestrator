@@ -33,18 +33,6 @@ func (t *transaction) Resources(project ports.ProjectID, after ports.ProjectReso
 		(SELECT position FROM collab_resources WHERE project=$1 AND id=$2), 0) ORDER BY position LIMIT $3`, project, after, limit)
 }
 
-func (t *transaction) ResourceEntries(id ports.ProjectResourceID) ([]ports.SnapshotEntry, error) {
-	var raw string
-	if err := t.row("SELECT entries FROM collab_resources WHERE id=$1", id).Scan(&raw); err != nil {
-		return nil, notFound(err)
-	}
-	var out []ports.SnapshotEntry
-	if err := json.Unmarshal([]byte(raw), &out); err != nil {
-		return nil, record.Error(ports.ErrStateCorrupt)
-	}
-	return out, nil
-}
-
 func (t *transaction) InsertResource(resource ports.StoredProjectResource, entries []ports.SnapshotEntry) error {
 	summary, err := json.Marshal(resource)
 	if err != nil {

@@ -13,6 +13,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/verification"
 )
 
 type ChildStore interface {
@@ -249,16 +250,8 @@ func (b LocalBackend) LaunchChild(ctx context.Context, ex ports.ChildExecution, 
 }
 
 func (b LocalBackend) QueryChild(ctx context.Context, ex ports.ChildExecution) (ports.ChildReport, error) {
-	return b.queryChild(ctx, ex, false)
-}
-
-func (b LocalBackend) QueryLegacyChild(ctx context.Context, ex ports.ChildExecution) (ports.ChildReport, error) {
-	return b.queryChild(ctx, ex, true)
-}
-
-func (b LocalBackend) queryChild(ctx context.Context, ex ports.ChildExecution, legacy bool) (ports.ChildReport, error) {
 	// The remote parent can wait using the same bound read as the local scheduler.
-	if !legacy && ex.Authority != nil && ex.Authority.Stop && ex.Child.State == "unknown" {
+	if ex.Authority != nil && ex.Authority.Stop && ex.Child.State == "unknown" {
 		if run := b.boundStopRecoveryRun(ctx, ex); run != nil {
 			reason := ports.ErrExecutionUnknown
 			report, err := childReport("unknown", run, nil, ports.InputProgress{}, false, false, &reason)
@@ -280,26 +273,6 @@ func (b LocalBackend) queryChild(ctx context.Context, ex ports.ChildExecution, l
 	if err != nil {
 		return ports.ChildReport{}, err
 	}
-	if legacy {
-		if t.Origin.Kind != "child_task" {
-			return ports.ChildReport{}, contract.Error(ports.ErrTaskIDCollision, &ex.Child.Task.ID)
-		}
-		replaced, err := b.legacyQueryBinding(ex, t)
-		if err != nil {
-			return ports.ChildReport{}, err
-		}
-		if replaced {
-			status, idle, err := b.Runtime.Inspect(ctx, ex.Child.Task)
-			if err != nil {
-				return ports.ChildReport{}, err
-			}
-			if !idle || status.Run != nil && status.Run.State != ports.RunSettled {
-				reason := ports.ErrCleanupBlocked
-				return childReport("unknown", nil, nil, ports.InputProgress{}, false, false, &reason)
-			}
-			return childReport("prepared", nil, nil, ports.InputProgress{}, true, false, nil)
-		}
-	}
 	if t.Origin.Kind != "child_task" || t.Worktree == nil || t.Summary.Task.Repository.Key != ex.Frozen.Repo.Key {
 		return ports.ChildReport{}, contract.Error(ports.ErrBindingChanged, &ex.Child.Task.ID)
 	}
@@ -317,6 +290,10 @@ func (b LocalBackend) queryChild(ctx context.Context, ex ports.ChildExecution, l
 	if err != nil {
 		return ports.ChildReport{}, err
 	}
+	// The run may settle between the binding read and the runtime inspection.
+	if status.TaskRevision != nil && *status.TaskRevision != t.Revision {
+		return ports.ChildReport{}, contract.Error(ports.ErrBusy, &ex.Child.Task.ID)
+	}
 	r := status.Run
 	inputs := status.Execution.Inputs
 	if r == nil {
@@ -331,7 +308,7 @@ func (b LocalBackend) queryChild(ctx context.Context, ex ports.ChildExecution, l
 	r = &copy
 	reportForRun := func(state string, p *ports.Product, notIssued, open bool, reason *ports.ErrorCode) (ports.ChildReport, error) {
 		report, err := childReport(state, r, p, inputs, notIssued, open, reason)
-		if err != nil || legacy {
+		if err != nil {
 			return report, err
 		}
 		if g := status.HostCheckHandoff; g.BindsRun(&r.Binding.RunID) && g.Phase != "" {
@@ -356,10 +333,7 @@ func (b LocalBackend) queryChild(ctx context.Context, ex ports.ChildExecution, l
 	}
 	verifiedState := status.Task.State == "completed" || status.Task.State == "awaiting_acceptance" ||
 		status.Task.Blocker != nil && *status.Task.Blocker == "MANUAL_REQUIRED"
-	if legacy {
-		verifiedState = status.Task.State == "completed" && status.Task.Blocker == nil && r.Outcome != nil && *r.Outcome == "completed"
-	}
-	if (!t.Stop || legacy) && verifiedState {
+	if !t.Stop && verifiedState {
 		if t.Product == nil || t.Product.Run.RunID != r.Binding.RunID {
 			reason := ports.ErrInvalidEvidence
 			return reportForRun("blocked", nil, false, false, &reason)
@@ -369,7 +343,7 @@ func (b LocalBackend) queryChild(ctx context.Context, ex ports.ChildExecution, l
 			reason := ports.ErrInvalidEvidence
 			return reportForRun("blocked", nil, false, false, &reason)
 		}
-		if err = b.requirePass(ctx, ex, t, r, &product, legacy); err != nil {
+		if err = b.requirePass(ctx, ex, t, r, &product); err != nil {
 			reason := code(err)
 			return childReport("blocked", r, nil, inputs, false, false, &reason)
 		}
@@ -410,10 +384,10 @@ func (b LocalBackend) queryChild(ctx context.Context, ex ports.ChildExecution, l
 	return reportForRun(state, nil, notIssued, open, status.Task.Blocker)
 }
 
-func (b LocalBackend) requirePass(ctx context.Context, ex ports.ChildExecution, t ports.TaskRecord, run *ports.RunRecord, p *ports.Product, legacy bool) error {
+func (b LocalBackend) requirePass(ctx context.Context, ex ports.ChildExecution, t ports.TaskRecord, run *ports.RunRecord, p *ports.Product) error {
 	id := ex.Child.Task.ID
 	bad := contract.Error(ports.ErrChecksRequired, &id)
-	if run.FinishedAt == nil || run.Outcome == nil || *run.Outcome != "completed" || run.Stop && !legacy {
+	if run.FinishedAt == nil || run.Outcome == nil || *run.Outcome != "completed" || run.Stop {
 		return bad
 	}
 	qs, err := b.Store.Questions(ctx, &id, nil)
@@ -426,6 +400,9 @@ func (b LocalBackend) requirePass(ctx context.Context, ex ports.ChildExecution, 
 		}
 	}
 	wt := childWorktree(ex, t)
+	if err := verification.RequireCheckFiles(ctx, b.Git, wt, t.Spec); err != nil {
+		return err
+	}
 	current, err := b.Git.Snapshot(ctx, wt)
 	if err != nil {
 		return err
@@ -466,6 +443,12 @@ func (b LocalBackend) requirePass(ctx context.Context, ex ports.ChildExecution, 
 			bind.Generation != nil && *bind.Generation != ex.Child.Generation {
 			return bad
 		}
+		if t.Spec.CheckFiles != nil && (check.CheckFilesSHA256 != t.Spec.CheckFilesDigest() || check.Delegated != nil ||
+			proof.Event == nil || bind.ProductID == nil || bind.Base == nil || !record.Equal(bind.Generation, &ex.Child.Generation) ||
+			bind.Input == nil || p.InputRevision == nil || p.InputSHA256 == nil ||
+			bind.Input.Revision != *p.InputRevision || bind.Input.Digest != *p.InputSHA256) {
+			return bad
+		}
 		delete(criteria, check.Criterion)
 		receipts = append(receipts, proof.ReceiptID)
 	}
@@ -480,8 +463,7 @@ func (b LocalBackend) requirePass(ctx context.Context, ex ports.ChildExecution, 
 				return err
 			}
 			fields := record.Get[record.Object](record.Object{"review": review}, "review")
-			if !record.Get[bool](fields, "approval_usable") ||
-				legacy && !record.Get[bool](fields, "current") {
+			if !record.Get[bool](fields, "approval_usable") {
 				return bad
 			}
 			return nil
@@ -493,9 +475,6 @@ func (b LocalBackend) requirePass(ctx context.Context, ex ports.ChildExecution, 
 		if group == nil || group.Binding.Run.Task.ID != id || group.Binding.Product != p.ID ||
 			group.Binding.ConfigSHA != t.Reviewer.Digest || group.State != "completed" ||
 			group.Verdict == nil || group.Verdict.Verdict != "approve" {
-			return bad
-		}
-		if legacy && group.Binding.Run.RunID != run.Binding.RunID {
 			return bad
 		}
 		_, panel, err := b.Store.StatusReviews(ctx, t, &run.Binding.RunID)
@@ -652,22 +631,14 @@ func (b LocalBackend) ExportChild(ctx context.Context, ex ports.ChildExecution) 
 	if p.Commit == nil || p.Tree == nil {
 		return a, contract.Error(ports.ErrInvalidEvidence, &ex.Child.Task.ID)
 	}
+	if err = verification.RequireCheckFiles(ctx, b.Git, wt, t.Spec); err != nil {
+		return a, err
+	}
+	if err = gitops.VerifyCheckTree(ctx, wt.Task.Repository, *p.Tree, t.Spec.CheckFiles); err != nil {
+		return a, err
+	}
 	return ports.DependencyProduct{ChildName: ex.Child.Task.ChildName, TaskID: ex.Child.Task.ID, Generation: ex.Child.Generation, RunID: p.Run.RunID,
 		ProductID: p.ID, Commit: *p.Commit, Tree: *p.Tree}, nil
-}
-
-func (b LocalBackend) SyncChildAcceptance(ctx context.Context, ex ports.ChildExecution, a ports.AcceptanceBinding) error {
-	if ex.Child.Artifact == nil || !accepts(ex.Child, *ex.Child.Artifact, ex.Manifest) || *ex.Child.Approval != a {
-		return contract.Error(ports.ErrBindingChanged, &ex.Child.Task.ID)
-	}
-	// The DAG's current acceptance receipt remains authoritative. The local task
-	// proof producer reads it through parent membership rather than recording a
-	// second human acceptance.
-	return nil
-}
-
-func (b LocalBackend) ReadChildEvidence(ctx context.Context, ex ports.ChildExecution, r ports.EvidenceRequest) (ports.EvidenceView, error) {
-	return b.Runtime.Evidence(ctx, ex.Child.Task, r)
 }
 
 func isAbsent(err error) bool {

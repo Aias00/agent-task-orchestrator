@@ -45,20 +45,14 @@ func (p archiveTxProbe) Path(_ ports.Worktree, loc ports.ArchiveLocation) string
 
 func TestArchiveCallbacksReleaseWritersAndPreserveIntent(t *testing.T) {
 	s, ctx, fixture := fixtureLocal(t)
-	if err := InitializeParents(ctx, s.path); err != nil {
-		t.Fatal(err)
-	}
+	must(t, InitializeParents(ctx, s.path))
 	p, err := OpenParents(ctx, s.path, s.codec, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	t.Cleanup(func() { p.Close() })
 	spec, err := contract.CanonicalJSON(fixture.Spec.Document)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	run := ports.RunID("run-00000000000000000000000000000012")
-	if err := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO runs(id,task_id,kind,phase,outcome,created_at,settled_at)
 			VALUES(?,?,'initial','settled','completed',1,2)`, run, fixtureTask); err != nil {
 			return err
@@ -67,9 +61,7 @@ func TestArchiveCallbacksReleaseWritersAndPreserveIntent(t *testing.T) {
 			worktree_path=?,branch=? WHERE id=?`, run, contract.SHA256(spec),
 			filepath.Join(t.TempDir(), string(fixtureTask)), "ato/"+string(fixtureTask), fixtureTask)
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 
 	checkState := func(ctx context.Context, want string) error {
 		short, cancel := context.WithTimeout(ctx, time.Second)
@@ -122,9 +114,7 @@ func TestArchiveCallbacksReleaseWritersAndPreserveIntent(t *testing.T) {
 	}}
 	req := ports.WorktreeArchiveRequest{TaskID: fixtureTask, Confirm: true}
 	readonly, err := OpenLocal(ctx, s.path, s.codec, "fixture", true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	t.Cleanup(func() { readonly.Close() })
 	if _, err := readonly.ArchiveWorktree(ctx, p, req, fs); !record.Is(err, ports.ErrForbidden) || len(calls) != 0 {
 		t.Fatalf("invalid writer reached a filesystem callback: calls=%v err=%v", calls, err)

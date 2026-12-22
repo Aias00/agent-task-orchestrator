@@ -34,9 +34,7 @@ type workbenchFixture struct {
 
 func newIssueWorkbench(t *testing.T, f *localFixture) workbenchFixture {
 	t.Helper()
-	must(t, sqlite.MigrateProjects(f.ctx, f.path, "local"))
-	store, err := sqlite.OpenProjects(f.ctx, f.path, "local", false)
-	must(t, err)
+	store := initProjects(t, f, "local")
 	t.Cleanup(func() { must(t, store.Close()) })
 	a := &application.Projects{Repository: store, Tasks: application.NativeProjectTasks{
 		Authorizer: f.gw.Backend.Authorizer, Backend: f.app,

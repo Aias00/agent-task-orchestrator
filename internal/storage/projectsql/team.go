@@ -49,11 +49,6 @@ func (t *transaction) Workflow(id ports.IssueID) (*ports.IssueWorkflow, error) {
 	return &workflow, err
 }
 
-func (t *transaction) AssignedWorkflows(project ports.ProjectID, principal ports.PrincipalID) ([]ports.IssueID, error) {
-	return collect(t, func(row Row) (id ports.IssueID, err error) { err = row.Scan(&id); return }, `SELECT i.id FROM collab_issues i
-   JOIN collab_issue_workflow w ON w.issue=i.id WHERE i.project=$1 AND i.assignee=$2 ORDER BY i.id`, project, principal)
-}
-
 func (t *transaction) PutWorkflow(id ports.IssueID, flow ports.IssueWorkflow) error {
 	body, err := record.JSON(flow)
 	if err != nil {

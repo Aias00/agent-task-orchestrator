@@ -253,7 +253,7 @@ func (h chatHost) HandoffTask(ctx context.Context, key, repo, material, contextM
 	if err != nil {
 		return err
 	}
-	if !allowed || !h.cfg.chatAccess.Actions || !validMaterial(material, maxTaskBytes) {
+	if !allowed || !h.cfg.chatAccess.Actions || !ValidMaterial(material, maxTaskBytes) {
 		return errChatScope
 	}
 	if op, raw, explicit := ChatOperationCommand(c.Material); explicit && h.cfg.chatAccess.Operations {
@@ -431,7 +431,7 @@ func completionReplyKey(key string) (string, error) {
 	return webhookKeyPrefix + string(digest), err
 }
 
-// RecordCleanupList stores the exact selection together with the visible reply.
+// RecordCleanupList stores the exact selection together with the Visible reply.
 func (h chatHost) RecordCleanupList(ctx context.Context, key string, list []byte, reply string, now time.Time) error {
 	return expectOne(h.store.db.ExecContext(ctx, `UPDATE jobs SET request=?,state='done',outcome='cleanup_list',
 		chat_answer=?,reply_text=?,reply_state='pending',updated_at=? WHERE key=? AND kind='chat' AND state='pending'`,

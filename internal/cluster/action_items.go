@@ -173,7 +173,6 @@ type standaloneActionCheckpoint struct {
 		Product     ports.ProductID   `json:"product_id"`
 		Run         ports.RunID       `json:"run_id"`
 	} `json:"acceptance"`
-	LegacyAdvisory       bool                      `json:"legacy_advisory_completion"`
 	ActionDetails        standaloneActionDetails   `json:"action_item_details"`
 	AcceptanceOccurrence *ports.DecisionOccurrence `json:"acceptance_occurrence"`
 }
@@ -192,7 +191,7 @@ func (cp standaloneActionCheckpoint) manualPending(spec ports.FrozenSpec) bool {
 		(cp.Acceptance.Disposition == "accepted" && cp.Acceptance.Product == cp.Product.ID || cp.Acceptance.State == ports.EffectApplied) {
 		return false
 	}
-	return task.NeedsManualAcceptance(cp.Status, cp.Reason) || cp.Status == "completed" && !cp.LegacyAdvisory &&
+	return task.NeedsManualAcceptance(cp.Status, cp.Reason) || cp.Status == "completed" && cp.Reason == nil &&
 		task.HasManualCriteria(spec)
 }
 

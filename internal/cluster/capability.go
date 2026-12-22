@@ -97,14 +97,6 @@ func (o NodeObserver) Bind(ctx context.Context, a HeartbeatAuthority, repos map[
 	return a.BindNodeHeartbeat(ctx, v, bindings, contract.SHA256([]byte(token)))
 }
 
-func (o NodeObserver) Heartbeat(ctx context.Context, a HeartbeatAuthority) error {
-	v, err := o.Observe(ctx)
-	if err != nil {
-		return err
-	}
-	return a.RecordNodeHeartbeat(ctx, v)
-}
-
 // RecordHeartbeat publishes the same sanitized, durable observation that
 // serves node health. Registration still uses the configured token binding.
 func (n *Node) RecordHeartbeat(ctx context.Context, authority HeartbeatAuthority) error {

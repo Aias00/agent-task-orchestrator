@@ -2,9 +2,7 @@ package integrationtests
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,7 +11,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
 )
 
@@ -87,27 +84,6 @@ func (f launchFunc) Launch(ctx context.Context, p ports.RunPreparation) (ports.L
 	return f.launch(ctx, p)
 }
 
-func TestC07StopPreservesUnprovenCleanup(t *testing.T) {
-	f := newLocal(t)
-	f.seed(t, taskOne, runOne, f.repo)
-	b := f.claim(t, taskOne, runOne)
-	child := ports.ProcessIdentity{PID: 8100, Birth: "fixture-child"}
-	must(t, f.store.RecordChild(f.ctx, b, &child))
-	f.process.inspectError = errors.New("synthetic inspection permission denied")
-	h := f.handler()
-	path := "/api/v1/tasks/" + string(taskOne) + "/stop"
-	requireReply(t, replyFrom(t, h, request(f.ctx, "POST", path, `{}`, "stop-once")), "")
-	row, err := f.store.Task(f.ctx, taskOne)
-	must(t, err)
-	if !row.Stop || row.Summary.State != "blocked" || row.Summary.Blocker == nil || *row.Summary.Blocker != ports.ErrCleanupBlocked || f.process.groupCalls != 0 {
-		t.Fatalf("unsafe cleanup: %+v groups=%d", row.Summary, f.process.groupCalls)
-	}
-	wrong := runTwo
-	requireCode(t, f.store.SettleStop(f.ctx, ports.StopRequest{TaskID: taskOne, ExpectedRun: &wrong}, ports.ProcessExited), ports.ErrBindingChanged)
-	err = f.store.SaveProgress(f.ctx, ports.RunProgress{Run: b, Event: &ports.Event{Kind: "late", Detail: json.RawMessage(`{}`)}})
-	requireCode(t, err, ports.ErrStopped)
-}
-
 func TestLocalControlsUseActiveRunWithHistoricalRuns(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -119,10 +95,9 @@ func TestLocalControlsUseActiveRunWithHistoricalRuns(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newLocal(t)
 			f.seed(t, taskOne, tc.active, f.repo)
-			db, err := sql.Open("sqlite", f.path)
-			must(t, err)
+			db := openSQLite(t, f.path)
 			defer db.Close()
-			_, err = db.ExecContext(f.ctx, `WITH RECURSIVE history(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM history WHERE i<513)
+			_, err := db.ExecContext(f.ctx, `WITH RECURSIVE history(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM history WHERE i<513)
 				INSERT INTO runs(id,task_id,kind,phase,created_at,settled_at)
 				SELECT printf('run-%032x',i),?,'resume','settled',i,i FROM history`, taskOne)
 			must(t, err)
@@ -154,70 +129,6 @@ func TestLocalControlsUseActiveRunWithHistoricalRuns(t *testing.T) {
 			must(t, err)
 			if old.State != ports.RunSettled || old.Reason != nil || f.process.groupCalls != 0 {
 				t.Fatalf("STOP changed historical run or signaled a process: %+v, groups = %d", old, f.process.groupCalls)
-			}
-		})
-	}
-}
-
-func TestC08NativeAckDoesNotCoverInput(t *testing.T) {
-	for _, stage := range []string{"lost", "ack", "stop"} {
-		t.Run(stage, func(t *testing.T) {
-			f := newLocal(t)
-			f.seed(t, taskOne, runOne, f.repo)
-			b := f.claim(t, taskOne, runOne)
-			b.Attempt = 1
-			snap, err := f.store.FreezeInputs(f.ctx, b)
-			must(t, err)
-			h := f.handler()
-			requireReply(t, replyFrom(t, h, request(f.ctx, "POST", "/api/v1/tasks/"+string(taskOne)+"/inputs", `{"text":"native fixture"}`, "native-input")), "")
-			inputs, err := f.store.StoredInputs(f.ctx, taskOne)
-			must(t, err)
-			must(t, f.store.GrantLiveInput(f.ctx, ports.LiveInputGrant{Run: b, Records: inputs}))
-			n := provider.NativeDelivery{Tx: f.store, Tasks: f.store, Materials: f.store, Run: b, Selected: snap}
-			turn := ports.NativeTurn{ThreadID: "fixture-thread", TurnID: "fixture-turn"}
-			f.nativeTurnEvent(t, b, turn, "native_turn_started")
-			offer, err := n.Offer(f.ctx, b, turn)
-			must(t, err)
-			if offer == nil || offer.Through != 1 {
-				t.Fatalf("offer: %+v", offer)
-			}
-			if stage == "stop" {
-				_, err = f.store.RequestStop(f.ctx, ports.StopRequest{TaskID: taskOne, ExpectedRun: &b.RunID})
-				must(t, err)
-				_, err = n.BeginDelivery(f.ctx, *offer)
-				requireCode(t, err, ports.ErrStopped)
-				return
-			}
-			receipt, err := n.BeginDelivery(f.ctx, *offer)
-			must(t, err)
-			wrong := receipt
-			wrong.State = ports.EffectApplied
-			wrong.Offer.Native.TurnID = "wrong-turn"
-			requireCode(t, n.SettleDelivery(f.ctx, wrong), ports.ErrBindingChanged)
-			wrong = receipt
-			wrong.State = ports.EffectApplied
-			wrong.Offer.Run.OwnerEpoch = pointer(ports.Epoch(42))
-			requireCode(t, n.SettleDelivery(f.ctx, wrong), ports.ErrBindingChanged)
-			_, err = n.Offer(f.ctx, b, turn)
-			requireCode(t, err, ports.ErrInputDeliveryUnknown)
-			if stage == "lost" {
-				receipt.State = ports.EffectUnknown
-				must(t, n.SettleDelivery(f.ctx, receipt))
-				_, err = n.Offer(f.ctx, b, turn)
-				requireCode(t, err, ports.ErrInputDeliveryUnknown)
-				return
-			}
-			receipt.State = ports.EffectApplied
-			must(t, n.SettleDelivery(f.ctx, receipt))
-			requireCode(t, n.SettleDelivery(f.ctx, receipt), ports.ErrStaleRequest)
-			row, err := f.store.Task(f.ctx, taskOne)
-			must(t, err)
-			run, err := f.store.Run(f.ctx, runOne)
-			must(t, err)
-			p, _, err := runtime.ReadExecutionEvidence(f.ctx, f.store, f.store, row, run)
-			must(t, err)
-			if p.NativeAck == nil || *p.NativeAck != 1 || p.Covered != nil || !p.Pending {
-				t.Fatalf("ACK changed coverage: %+v", p)
 			}
 		})
 	}

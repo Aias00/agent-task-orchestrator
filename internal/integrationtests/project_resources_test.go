@@ -18,7 +18,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/projectenv"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/cli"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
@@ -101,9 +100,7 @@ func TestProjectResourcesSnapshotAndEnvironment(t *testing.T) {
 	must(t, err)
 	beforeStatus := git("status", "--porcelain=v1", "-z", "--untracked-files=all")
 
-	must(t, sqlite.MigrateProjects(f.ctx, f.path, "resources"))
-	store, err := sqlite.OpenProjects(f.ctx, f.path, "resources", false)
-	must(t, err)
+	store := initProjects(t, f, "resources")
 	t.Cleanup(func() { must(t, store.Close()) })
 	node := projectenv.Node{ID: "local", Root: filepath.Join(f.root, "project-environments")}
 	projects := &application.Projects{Repository: store, ResourceAuth: f.gw.Backend.Authorizer,
@@ -164,10 +161,13 @@ func TestProjectResourcesSnapshotAndEnvironment(t *testing.T) {
 	target := ports.ResourceTarget{Project: project.ID, Resource: resource.ID, Task: ports.TaskTarget{TaskID: taskOne}, Node: "local"}
 	envRoute := fmt.Sprintf("%s/%s/environments/%s", route, resource.ID, taskOne)
 	requireReply(t, replyFrom(t, h, request(f.ctx, http.MethodPost, envRoute, `{"node":"local","action":"prepare"}`, "prepare")), ports.ErrUnsupportedCapability)
-	stored, entries := historicalResource(t, f.ctx, store, target)
+	stored := historicalResource(t, f.ctx, store, target)
+	paths := decode[struct{ Paths []string }](t, []byte(body)).Paths
+	snapshot, err := node.Capture(f.ctx, stored.Repo, paths)
+	must(t, err)
 	seedCheckout := func(effect ports.RequestKey) {
 		t.Helper()
-		view, err := node.Environment(f.ctx, target, stored, entries, ports.ResourcePrepare, effect)
+		view, err := node.Environment(f.ctx, target, stored, snapshot.Entries, ports.ResourcePrepare, effect)
 		must(t, err)
 		if view.State != "ready" {
 			t.Fatalf("historical checkout was not prepared: %+v", view)
@@ -314,20 +314,15 @@ func TestProjectResourcesSnapshotAndEnvironment(t *testing.T) {
 	}
 }
 
-// historicalResource reads the storage fixture used to prepare a retained node checkout.
-func historicalResource(t *testing.T, ctx context.Context, store ports.ProjectRepository, target ports.ResourceTarget) (ports.StoredProjectResource, []ports.SnapshotEntry) {
+func historicalResource(t *testing.T, ctx context.Context, store ports.ProjectRepository, target ports.ResourceTarget) ports.StoredProjectResource {
 	t.Helper()
 	var stored ports.StoredProjectResource
-	var entries []ports.SnapshotEntry
 	must(t, store.Read(ctx, func(tx ports.ProjectReadTx) error {
 		var err error
 		stored, err = tx.Resource(target.Project, target.Resource)
-		if err == nil {
-			entries, err = tx.ResourceEntries(target.Resource)
-		}
 		return err
 	}))
-	return stored, entries
+	return stored
 }
 
 func resourceRequestHash(t *testing.T, value any) ports.SHA256 {

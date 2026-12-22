@@ -187,11 +187,6 @@ type ParentFence struct {
 	ManifestSHA  *SHA256
 }
 
-type ParentSlot struct {
-	Fence ParentFence
-	Node  NodeBinding
-}
-
 type ParentCommand struct {
 	ID        CommandID
 	ParentID  TaskID
@@ -209,8 +204,6 @@ type ClusterParentTx interface {
 	ParentCommandHistory(context.Context, TaskID, InputPage) (Page[ParentCommand], error)
 	ClaimParent(context.Context, OwnerID, *TaskID, time.Duration) (*TaskLease, error)
 	FenceParent(context.Context, ParentFence, NodeBinding) (ParentSnapshot, error)
-	ReserveChildSlot(context.Context, ParentSlot) error
-	ReleaseChildSlot(context.Context, ParentSlot, ChildReport) error
 	BeginParentCommand(context.Context, ParentFence) (*ParentCommand, error)
 	SettleParentCommand(context.Context, ParentFence, ParentCommand) error
 }

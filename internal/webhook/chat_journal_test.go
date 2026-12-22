@@ -16,6 +16,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
+	"github.com/Aias00/agent-task-orchestrator/internal/webhook/webhooktest"
 )
 
 type fixtureChatRuntime struct{ ChatRuntime }
@@ -41,14 +42,14 @@ func TestChatHostRejectsUnscopedOperationsBeforeTransport(t *testing.T) {
 	cfg.chat = fixtureChatRuntime{}
 	cfg.feishu.acceptGroupText = true
 	cfg.chatAccess = chatAccess{Actions: true, Operations: true, Worktrees: []string{"demo", "other"}}
-	cfg.endpoint, cfg.token = endpoint, fixtureBearer
+	cfg.endpoint, cfg.token = endpoint, webhooktest.BearerToken
 	db := openFixtureStore(t, filepath.Join(t.TempDir(), "state"), endpoint)
 	h := newIngress(db, cfg)
 	h.ato.client.Transport = staticTransport(func(r *http.Request) (*http.Response, error) {
 		t.Fatalf("denied operation reached transport: %s %s", r.Method, r.URL.Path)
 		return nil, nil
 	})
-	sendConversation(t, h, "om_scope", "oc_example", "", "", `/ato op list {"repo":"other"}`)
+	webhooktest.SendConversation(t, h, "om_scope", "oc_example", "", "", `/ato op list {"repo":"other"}`)
 	host := chatHost{store: db, cfg: cfg, ato: h.ato}
 	turn, err := host.NextTurn(t.Context())
 	if err != nil || turn.Key == "" {
@@ -81,7 +82,7 @@ func TestChatHostRequiresPersonalSessionForRuntimeAdmission(t *testing.T) {
 	cfg.chat = fixtureChatRuntime{}
 	cfg.feishu.acceptGroupText = true
 	cfg.chatAccess = chatAccess{Actions: true, Operations: true}
-	cfg.endpoint, cfg.token = endpoint, fixtureBearer
+	cfg.endpoint, cfg.token = endpoint, webhooktest.BearerToken
 	r := cfg.routes["oc_example"]
 	r.node = "node-a"
 	cfg.routes["oc_example"] = r
@@ -99,7 +100,7 @@ func TestChatHostRequiresPersonalSessionForRuntimeAdmission(t *testing.T) {
 	})
 	for _, mode := range []ports.DrainMode{ports.Drain, ports.Open} {
 		messageID := "om_runtime_" + string(mode)
-		sendConversation(t, ingress, messageID, "oc_example", "", "", fmt.Sprintf(`/ato op runtime_drain {"mode":%q}`, mode))
+		webhooktest.SendConversation(t, ingress, messageID, "oc_example", "", "", fmt.Sprintf(`/ato op runtime_drain {"mode":%q}`, mode))
 		turn, err := host.NextTurn(ctx)
 		if err != nil || turn.ID != messageID {
 			t.Fatalf("missing authenticated turn: %+v %v", turn, err)
@@ -132,7 +133,7 @@ func TestChatHostChecksBothIssueProjectsBeforeRelating(t *testing.T) {
 	cfg.chat = fixtureChatRuntime{}
 	cfg.feishu.acceptGroupText = true
 	cfg.chatAccess = chatAccess{Actions: true, Operations: true}
-	cfg.endpoint, cfg.token = endpoint, fixtureBearer
+	cfg.endpoint, cfg.token = endpoint, webhooktest.BearerToken
 	r := cfg.routes["oc_example"]
 	r.project = projectA
 	cfg.routes["oc_example"] = r
@@ -169,7 +170,7 @@ func TestChatHostChecksBothIssueProjectsBeforeRelating(t *testing.T) {
 		{"om_relate_outside", issueB, "operation_repo"}, {"om_relate_inside", issueC, ""},
 	} {
 		requests = nil
-		sendConversation(t, h, tc.messageID, "oc_example", "", "",
+		webhooktest.SendConversation(t, h, tc.messageID, "oc_example", "", "",
 			fmt.Sprintf(`/ato op issue_relate {"issue_id":%q,"related_issue_id":%q,"revision":1}`, issueA, tc.related))
 		turn, err := host.NextTurn(ctx)
 		if err != nil || turn.Key == "" {
@@ -209,7 +210,7 @@ func TestChatHostAuthorizesIssueOperationTasks(t *testing.T) {
 	cfg.chat = fixtureChatRuntime{}
 	cfg.feishu.acceptGroupText = true
 	cfg.chatAccess = chatAccess{Actions: true, Operations: true}
-	cfg.endpoint, cfg.token = endpoint, fixtureBearer
+	cfg.endpoint, cfg.token = endpoint, webhooktest.BearerToken
 	for _, chat := range []string{"oc_example", "oc_other"} {
 		r := cfg.routes[chat]
 		r.project = projectA
@@ -217,12 +218,12 @@ func TestChatHostAuthorizesIssueOperationTasks(t *testing.T) {
 	}
 	db := openFixtureStore(t, filepath.Join(t.TempDir(), "state"), endpoint)
 	ingress := newIngress(db, cfg)
-	sendConversation(t, ingress, "om_own_task", "oc_example", "", "", "/ato run in-route task")
-	sendConversation(t, ingress, "om_other_task", "oc_other", "", "", "/ato run out-of-route task")
+	webhooktest.SendConversation(t, ingress, "om_own_task", "oc_example", "", "", "/ato run in-route task")
+	webhooktest.SendConversation(t, ingress, "om_other_task", "oc_other", "", "", "/ato run out-of-route task")
 	// ATO already links both tasks to the issue. The second binding is held
 	// by another conversation and is outside the requesting route.
 	for _, binding := range []struct{ task, message, issue, dispatch string }{
-		{fixtureTaskID, "om_own_task", issue, dispatch},
+		{webhooktest.TaskID, "om_own_task", issue, dispatch},
 		{otherTaskID, "om_other_task", otherIssue, otherDispatch},
 	} {
 		if err := expectOne(db.db.ExecContext(ctx, `UPDATE jobs SET state='submitted',task_id=?,issue_id=?,dispatch_id=? WHERE message_id=?`,
@@ -231,8 +232,8 @@ func TestChatHostAuthorizesIssueOperationTasks(t *testing.T) {
 		}
 	}
 	links := map[string]ports.IssueTaskLink{
-		fixtureTaskID: {Issue: issue, Root: fixtureTaskID},
-		otherTaskID:   {Issue: issue, Root: otherTaskID},
+		webhooktest.TaskID: {Issue: issue, Root: webhooktest.TaskID},
+		otherTaskID:        {Issue: issue, Root: otherTaskID},
 	}
 	workflow := ports.IssueWorkflow{Repair: &ports.IssueRepair{
 		Request: ports.GraphRepair{Target: ports.TeamTaskTarget{TaskID: otherTaskID}},
@@ -246,7 +247,7 @@ func TestChatHostAuthorizesIssueOperationTasks(t *testing.T) {
 		case "GET " + path:
 			writeJSON(w, envelope.OK(ports.Issue{ID: issue, Project: projectA}))
 		case "GET " + path + "/dispatches/" + dispatch:
-			writeJSON(w, envelope.OK(ports.DispatchReceipt{ID: dispatch, Issue: issue, State: ports.DispatchAccepted, Root: fixtureTaskID}))
+			writeJSON(w, envelope.OK(ports.DispatchReceipt{ID: dispatch, Issue: issue, State: ports.DispatchAccepted, Root: webhooktest.TaskID}))
 		case "GET " + path + "/dispatches/" + otherDispatch:
 			writeJSON(w, envelope.OK(ports.IssueDispatchDetail{
 				DispatchReceipt: ports.DispatchReceipt{ID: otherDispatch, Issue: issue, State: ports.DispatchAccepted, Root: otherTaskID},
@@ -255,28 +256,28 @@ func TestChatHostAuthorizesIssueOperationTasks(t *testing.T) {
 		case "GET /api/v1/issues/" + otherIssue + "/dispatches/" + otherDispatch:
 			writeJSON(w, envelope.OK(ports.DispatchReceipt{ID: otherDispatch, Issue: otherIssue, State: ports.DispatchAccepted, Root: otherTaskID}))
 		case "GET " + path + "/task-links":
-			writeJSON(w, envelope.OK([]ports.IssueTaskLink{links[fixtureTaskID], links[otherTaskID]}))
+			writeJSON(w, envelope.OK([]ports.IssueTaskLink{links[webhooktest.TaskID], links[otherTaskID]}))
 		case "GET " + submitPath:
 			writeJSON(w, envelope.OK(map[string]any{"tasks": []map[string]string{
-				{"task_id": fixtureTaskID, "repo": "demo", "status": "running"},
+				{"task_id": webhooktest.TaskID, "repo": "demo", "status": "running"},
 				{"task_id": otherTaskID, "repo": "demo", "status": "running"},
 			}, "next_cursor": otherTaskID, "has_more": true}))
 		case "GET /api/v1/action-items":
 			writeJSON(w, envelope.OK(ports.ActionItemsPage{Items: []ports.ActionItem{
-				{TaskID: fixtureTaskID, Repo: "demo", Type: ports.ActionQuestion},
+				{TaskID: webhooktest.TaskID, Repo: "demo", Type: ports.ActionQuestion},
 				{TaskID: otherTaskID, Repo: "demo", Type: ports.ActionQuestion},
 			}, Count: 2, HasMore: true, NextCursor: new("receiver-wide-cursor")}))
-		case "GET " + submitPath + "/" + fixtureTaskID:
-			writeJSON(w, envelope.OK(map[string]string{"task_id": fixtureTaskID, "repo": "demo", "status": "running"}))
+		case "GET " + submitPath + "/" + webhooktest.TaskID:
+			writeJSON(w, envelope.OK(map[string]string{"task_id": webhooktest.TaskID, "repo": "demo", "status": "running"}))
 		case "GET " + submitPath + "/" + otherTaskID:
 			writeJSON(w, envelope.OK(map[string]string{"task_id": otherTaskID, "repo": "demo", "status": "running"}))
-		case "GET " + submitPath + "/" + fixtureTaskID + "/surface", "POST " + submitPath + "/" + fixtureTaskID + "/stop":
+		case "GET " + submitPath + "/" + webhooktest.TaskID + "/surface", "POST " + submitPath + "/" + webhooktest.TaskID + "/stop":
 			writeJSON(w, envelope.OK(map[string]string{"task_id": outsideChild, "status": "running"}))
 		case "GET " + path + "/workflow", "POST " + path + "/workflow":
 			writeJSON(w, envelope.OK(workflow))
 		case "POST " + path + "/task-links":
 			var args map[string]any
-			if json.NewDecoder(req.Body).Decode(&args) != nil || (args["task_id"] != fixtureTaskID && args["root_task_id"] != fixtureTaskID) ||
+			if json.NewDecoder(req.Body).Decode(&args) != nil || (args["task_id"] != webhooktest.TaskID && args["root_task_id"] != webhooktest.TaskID) ||
 				req.Header.Get("Idempotency-Key") == "" {
 				t.Fatalf("unexpected link mutation: %v", args)
 			}
@@ -289,15 +290,15 @@ func TestChatHostAuthorizesIssueOperationTasks(t *testing.T) {
 				t.Fatalf("unexpected delivery mutation: %+v", args)
 			}
 			writeJSON(w, envelope.OK(links[args.TaskID]))
-		case "GET " + path + "/tasks/" + fixtureTaskID, "GET " + path + "/tasks/" + otherTaskID:
+		case "GET " + path + "/tasks/" + webhooktest.TaskID, "GET " + path + "/tasks/" + otherTaskID:
 			taskID := string(links[strings.TrimPrefix(req.URL.Path, path+"/tasks/")].Root)
-			if child := req.URL.Query().Get("child_task_id"); child == outsideChild && taskID == fixtureTaskID {
+			if child := req.URL.Query().Get("child_task_id"); child == outsideChild && taskID == webhooktest.TaskID {
 				taskID = child
 			}
 			writeJSON(w, envelope.OK(map[string]string{"task_id": taskID, "status": "running"}))
 		case "POST " + path + "/workflow/evidence":
 			var body struct{ Target ports.TeamTaskTarget }
-			if json.NewDecoder(req.Body).Decode(&body) != nil || body.Target.TaskID != fixtureTaskID || body.Target.ChildTaskID != nil {
+			if json.NewDecoder(req.Body).Decode(&body) != nil || body.Target.TaskID != webhooktest.TaskID || body.Target.ChildTaskID != nil {
 				t.Fatalf("out-of-route evidence request: %+v", body)
 			}
 			writeJSON(w, envelope.OK(ports.TeamTaskFacts{Target: body.Target, State: "running"}))
@@ -305,7 +306,7 @@ func TestChatHostAuthorizesIssueOperationTasks(t *testing.T) {
 			var body struct {
 				Continuation ports.Continuation `json:"continuation"`
 			}
-			if json.NewDecoder(req.Body).Decode(&body) != nil || body.Continuation.Target.TaskID != fixtureTaskID ||
+			if json.NewDecoder(req.Body).Decode(&body) != nil || body.Continuation.Target.TaskID != webhooktest.TaskID ||
 				body.Continuation.Target.ChildTaskID != nil || req.Header.Get("Idempotency-Key") == "" {
 				t.Fatalf("unexpected dispatch: %+v", body)
 			}
@@ -316,7 +317,7 @@ func TestChatHostAuthorizesIssueOperationTasks(t *testing.T) {
 		return w.Result(), nil
 	})
 	host := chatHost{store: db, cfg: cfg, ato: ingress.ato}
-	taskChecks := []string{"GET " + path + "/dispatches/" + dispatch, "GET " + submitPath + "/" + fixtureTaskID}
+	taskChecks := []string{"GET " + path + "/dispatches/" + dispatch, "GET " + submitPath + "/" + webhooktest.TaskID}
 	const continuation = `"repo":"demo","request":"continue the task","revision":1,"continuation":{"run_id":"run-00000000000000000000000000000001","product_id":"product-0000000000000000000000000000000000000000000000000000000000000001","generation":1,"material":"continue the task","target":%s}`
 	for _, tc := range []struct {
 		name         string
@@ -327,25 +328,25 @@ func TestChatHostAuthorizesIssueOperationTasks(t *testing.T) {
 		wantReserved bool
 	}{
 		{"link by task ID outside route", catalog.IssueLink, fmt.Sprintf(`"task_id":%q,"revision":1`, otherTaskID), nil, "", false},
-		{"link by task ID in route", catalog.IssueLink, fmt.Sprintf(`"task_id":%q,"revision":1`, fixtureTaskID), taskChecks, "POST " + path + "/task-links", true},
+		{"link by task ID in route", catalog.IssueLink, fmt.Sprintf(`"task_id":%q,"revision":1`, webhooktest.TaskID), taskChecks, "POST " + path + "/task-links", true},
 		{"link by root ID outside route", catalog.IssueLink, fmt.Sprintf(`"root_task_id":%q,"revision":1`, otherTaskID), nil, "", false},
-		{"link by root ID in route", catalog.IssueLink, fmt.Sprintf(`"root_task_id":%q,"revision":1`, fixtureTaskID), taskChecks, "POST " + path + "/task-links", true},
+		{"link by root ID in route", catalog.IssueLink, fmt.Sprintf(`"root_task_id":%q,"revision":1`, webhooktest.TaskID), taskChecks, "POST " + path + "/task-links", true},
 		{"deliver outside route", catalog.IssueDelivery, fmt.Sprintf(`"task_id":%q,"revision":1,"url":"https://example.test/result"`, otherTaskID), nil, "", false},
-		{"deliver in route", catalog.IssueDelivery, fmt.Sprintf(`"task_id":%q,"revision":1,"url":"https://example.test/result"`, fixtureTaskID), taskChecks, "POST " + path + "/deliveries", true},
+		{"deliver in route", catalog.IssueDelivery, fmt.Sprintf(`"task_id":%q,"revision":1,"url":"https://example.test/result"`, webhooktest.TaskID), taskChecks, "POST " + path + "/deliveries", true},
 		{"read root outside route", catalog.IssueTaskRead, fmt.Sprintf(`"root_task_id":%q`, otherTaskID), nil, "", false},
-		{"read root in route", catalog.IssueTaskRead, fmt.Sprintf(`"root_task_id":%q`, fixtureTaskID), taskChecks, "GET " + path + "/tasks/" + fixtureTaskID, false},
-		{"read child outside route", catalog.IssueTaskRead, fmt.Sprintf(`"root_task_id":%q,"child_task_id":%q`, fixtureTaskID, outsideChild), taskChecks, "", false},
+		{"read root in route", catalog.IssueTaskRead, fmt.Sprintf(`"root_task_id":%q`, webhooktest.TaskID), taskChecks, "GET " + path + "/tasks/" + webhooktest.TaskID, false},
+		{"read child outside route", catalog.IssueTaskRead, fmt.Sprintf(`"root_task_id":%q,"child_task_id":%q`, webhooktest.TaskID, outsideChild), taskChecks, "", false},
 		{"evidence root outside route", catalog.TeamTaskFacts, fmt.Sprintf(`"target":{"task_id":%q}`, otherTaskID), nil, "", false},
-		{"evidence child outside route", catalog.TeamTaskFacts, fmt.Sprintf(`"target":{"task_id":%q,"child_task_id":%q}`, fixtureTaskID, outsideChild), taskChecks, "", false},
-		{"evidence root in route", catalog.TeamTaskFacts, fmt.Sprintf(`"target":{"task_id":%q}`, fixtureTaskID), taskChecks, "POST " + path + "/workflow/evidence", false},
+		{"evidence child outside route", catalog.TeamTaskFacts, fmt.Sprintf(`"target":{"task_id":%q,"child_task_id":%q}`, webhooktest.TaskID, outsideChild), taskChecks, "", false},
+		{"evidence root in route", catalog.TeamTaskFacts, fmt.Sprintf(`"target":{"task_id":%q}`, webhooktest.TaskID), taskChecks, "POST " + path + "/workflow/evidence", false},
 		{"dispatch continuation root outside route", catalog.IssueDispatch, fmt.Sprintf(continuation, fmt.Sprintf(`{"task_id":%q}`, otherTaskID)), nil, "", false},
-		{"dispatch continuation child outside route", catalog.IssueDispatch, fmt.Sprintf(continuation, fmt.Sprintf(`{"task_id":%q,"child_task_id":%q}`, fixtureTaskID, outsideChild)), taskChecks, "", false},
-		{"dispatch continuation in route", catalog.IssueDispatch, fmt.Sprintf(continuation, fmt.Sprintf(`{"task_id":%q}`, fixtureTaskID)), taskChecks, "POST " + path + "/dispatches", true},
+		{"dispatch continuation child outside route", catalog.IssueDispatch, fmt.Sprintf(continuation, fmt.Sprintf(`{"task_id":%q,"child_task_id":%q}`, webhooktest.TaskID, outsideChild)), taskChecks, "", false},
+		{"dispatch continuation in route", catalog.IssueDispatch, fmt.Sprintf(continuation, fmt.Sprintf(`{"task_id":%q}`, webhooktest.TaskID)), taskChecks, "POST " + path + "/dispatches", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requests = nil
 			messageID := "om_" + strings.ReplaceAll(tc.name, " ", "_")
-			sendConversation(t, ingress, messageID, "oc_example", "", "",
+			webhooktest.SendConversation(t, ingress, messageID, "oc_example", "", "",
 				fmt.Sprintf(`/ato op %s {"issue_id":%q,%s}`, tc.op, issue, tc.fields))
 			turn, err := host.NextTurn(ctx)
 			if err != nil || turn.ID != messageID {
@@ -375,8 +376,8 @@ func TestChatHostAuthorizesIssueOperationTasks(t *testing.T) {
 		op               ports.Operation
 		checks           []string
 	}{
-		{"native child read", fmt.Sprintf(`{"task_id":%q,"child_task_id":%q}`, fixtureTaskID, outsideChild), "operation_task", ports.OpTaskSurface, taskChecks},
-		{"native child stop", fmt.Sprintf(`{"task_id":%q,"child_task_id":%q}`, fixtureTaskID, outsideChild), "operation_task", ports.OpStop, taskChecks},
+		{"native child read", fmt.Sprintf(`{"task_id":%q,"child_task_id":%q}`, webhooktest.TaskID, outsideChild), "operation_task", ports.OpTaskSurface, taskChecks},
+		{"native child stop", fmt.Sprintf(`{"task_id":%q,"child_task_id":%q}`, webhooktest.TaskID, outsideChild), "operation_task", ports.OpStop, taskChecks},
 		{"workflow read", fmt.Sprintf(`{"issue_id":%q}`, issue), "operation_personal", catalog.TeamWorkflowGet, nil},
 		{"workflow repair reconcile", fmt.Sprintf(`{"issue_id":%q,"action":"reconcile_repair","revision":1,"reason":"reconcile the repair"}`, issue), "operation_personal", catalog.TeamWorkflowAction, nil},
 		{"issue timeline", fmt.Sprintf(`{"issue_id":%q}`, issue), "operation_personal", catalog.IssueTimeline, nil},
@@ -389,12 +390,12 @@ func TestChatHostAuthorizesIssueOperationTasks(t *testing.T) {
 		{"action items in shared repo", `{"repo":"demo","limit":2}`, "operation_personal", ports.OpActionItems, nil},
 		{"task list without repo", `{}`, "operation_personal", ports.OpList, nil},
 		{"action items without repo", `{}`, "operation_personal", ports.OpActionItems, nil},
-		{"dispatch with shadow target", fmt.Sprintf(`{"issue_id":%q,"repo":"demo","request":"continue the task","continuation":{"Target":{"child_task_id":%q},"target":{"task_id":%q}}}`, issue, outsideChild, fixtureTaskID), "operation_arguments", catalog.IssueDispatch, []string{"GET " + path}},
+		{"dispatch with shadow target", fmt.Sprintf(`{"issue_id":%q,"repo":"demo","request":"continue the task","continuation":{"Target":{"child_task_id":%q},"target":{"task_id":%q}}}`, issue, outsideChild, webhooktest.TaskID), "operation_arguments", catalog.IssueDispatch, []string{"GET " + path}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requests = nil
 			messageID := "om_" + strings.ReplaceAll(tc.name, " ", "_")
-			sendConversation(t, ingress, messageID, "oc_example", "", "", fmt.Sprintf(`/ato op %s %s`, tc.op, tc.args))
+			webhooktest.SendConversation(t, ingress, messageID, "oc_example", "", "", fmt.Sprintf(`/ato op %s %s`, tc.op, tc.args))
 			turn, err := host.NextTurn(ctx)
 			if err != nil || turn.ID != messageID {
 				t.Fatalf("missing authenticated turn: %+v %v", turn, err)
@@ -428,7 +429,7 @@ func TestChatHostScopesIssueAttachmentsAndTemplates(t *testing.T) {
 	cfg.chat = fixtureChatRuntime{}
 	cfg.feishu.acceptGroupText = true
 	cfg.chatAccess = chatAccess{Actions: true, Operations: true}
-	cfg.endpoint, cfg.token = endpoint, fixtureBearer
+	cfg.endpoint, cfg.token = endpoint, webhooktest.BearerToken
 	r := cfg.routes["oc_example"]
 	r.project, r.repo = project, "demo"
 	cfg.routes["oc_example"] = r
@@ -484,7 +485,7 @@ func TestChatHostScopesIssueAttachmentsAndTemplates(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			requests = nil
 			messageID := "om_" + tc.name
-			sendConversation(t, ingress, messageID, "oc_example", "", "", fmt.Sprintf("/ato op %s %s", tc.op, tc.args))
+			webhooktest.SendConversation(t, ingress, messageID, "oc_example", "", "", fmt.Sprintf("/ato op %s %s", tc.op, tc.args))
 			turn, err := host.NextTurn(ctx)
 			if err != nil || turn.ID != messageID {
 				t.Fatalf("missing authenticated turn: %+v %v", turn, err)
@@ -514,7 +515,7 @@ func TestChatHostRequiresPersonalSessionToRevokeProjectResource(t *testing.T) {
 	cfg.chat = fixtureChatRuntime{}
 	cfg.feishu.acceptGroupText = true
 	cfg.chatAccess = chatAccess{Actions: true, Operations: true}
-	cfg.endpoint, cfg.token = endpoint, fixtureBearer
+	cfg.endpoint, cfg.token = endpoint, webhooktest.BearerToken
 	for chat, repo := range map[string]string{"oc_example": "demo", "oc_other": "other"} {
 		r := cfg.routes[chat]
 		r.project, r.repo = project, repo
@@ -538,7 +539,7 @@ func TestChatHostRequiresPersonalSessionToRevokeProjectResource(t *testing.T) {
 				return w.Result(), nil
 			})
 			messageID := "om_revoke_" + string(resource.Repository)
-			sendConversation(t, ingress, messageID, "oc_example", "", "",
+			webhooktest.SendConversation(t, ingress, messageID, "oc_example", "", "",
 				fmt.Sprintf(`/ato op project_resource_revoke {"project_id":%q,"resource_id":%q}`, resource.Project, resource.ID))
 			turn, err := host.NextTurn(ctx)
 			if err != nil || turn.ID != messageID {
@@ -570,7 +571,7 @@ func TestChatHostScopesProjectResourceOperations(t *testing.T) {
 	cfg.chat = fixtureChatRuntime{}
 	cfg.feishu.acceptGroupText = true
 	cfg.chatAccess = chatAccess{Actions: true, Operations: true}
-	cfg.endpoint, cfg.token = endpoint, fixtureBearer
+	cfg.endpoint, cfg.token = endpoint, webhooktest.BearerToken
 	for chat, node := range map[string]string{"oc_example": "node-a", "oc_other": ""} {
 		r := cfg.routes[chat]
 		r.project, r.repo, r.node = project, "demo", node
@@ -586,7 +587,7 @@ func TestChatHostScopesProjectResourceOperations(t *testing.T) {
 	var requests []string
 	ingress.ato.client.Transport = staticTransport(func(req *http.Request) (*http.Response, error) {
 		requests = append(requests, req.Method+" "+req.URL.Path)
-		if req.Header.Get("Authorization") != "Bearer "+fixtureBearer {
+		if req.Header.Get("Authorization") != "Bearer "+webhooktest.BearerToken {
 			t.Fatalf("unexpected resource request: %s %s", req.Method, req.URL.Path)
 		}
 		w := httptest.NewRecorder()
@@ -623,7 +624,7 @@ func TestChatHostScopesProjectResourceOperations(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			requests = nil
 			messageID := "om_" + tc.name
-			sendConversation(t, ingress, messageID, tc.chat, "", "", fmt.Sprintf(`/ato op %s {"project_id":%q%s}`, tc.op, project, tc.args))
+			webhooktest.SendConversation(t, ingress, messageID, tc.chat, "", "", fmt.Sprintf(`/ato op %s {"project_id":%q%s}`, tc.op, project, tc.args))
 			turn, err := host.NextTurn(ctx)
 			if err != nil || turn.ID != messageID {
 				t.Fatalf("missing authenticated turn: %+v %v", turn, err)
@@ -634,7 +635,7 @@ func TestChatHostScopesProjectResourceOperations(t *testing.T) {
 			if allowed {
 				wantRequests = []string{"POST " + path}
 				var resource ports.ProjectResource
-				if !decodeObject(result.Data, &resource) || !slices.Equal(resource.Nodes, []ports.NodeID{"node-a"}) {
+				if !DecodeObject(result.Data, &resource) || !slices.Equal(resource.Nodes, []ports.NodeID{"node-a"}) {
 					t.Errorf("wrong resource placement: %s", result.Data)
 				}
 			} else if len(result.Data) != 0 {
@@ -780,7 +781,7 @@ func TestChatRouteSnapshotsPreserveCoreStatusAndTaskTemplate(t *testing.T) {
 	cfg := conversationSettings(t)
 	cfg.chat = fixtureChatRuntime{}
 	r := cfg.routes["oc_example"]
-	r.taskIDs = map[string]bool{fixtureTaskID: true}
+	r.taskIDs = map[string]bool{webhooktest.TaskID: true}
 	cfg.routes["oc_example"] = r
 	m := message{provider: "feishu", tenant: "tenant_example", app: "cli_example", id: "om_route",
 		chat: "oc_example", sender: "ou_sender", material: "fixture request"}
@@ -793,11 +794,11 @@ func TestChatRouteSnapshotsPreserveCoreStatusAndTaskTemplate(t *testing.T) {
 	exposed := snapshot[r.repo]
 	exposed.Spec["base_ref"][1] = 'f'
 	exposed.Spec["schema_version"] = json.RawMessage(`2`)
-	delete(exposed.TaskIDs, fixtureTaskID)
+	delete(exposed.TaskIDs, webhooktest.TaskID)
 	exposed.TaskIDs[otherTaskID] = true
 	delete(snapshot, r.repo)
 	core, allowed := cfg.admissionRoute(m, r.repo)
-	if !allowed || !core.taskIDs[fixtureTaskID] || core.taskIDs[otherTaskID] {
+	if !allowed || !core.taskIDs[webhooktest.TaskID] || core.taskIDs[otherTaskID] {
 		t.Fatal("extension edits changed core task status grants")
 	}
 	after, err := core.freeze(m)
@@ -812,15 +813,15 @@ func TestCoreOnlyRestartReleasesSameTopicSubmission(t *testing.T) {
 	const endpoint = "http://127.0.0.1:8765" + submitPath
 	cfg := conversationSettings(t)
 	cfg.chat = fixtureChatRuntime{}
-	cfg.endpoint, cfg.token = endpoint, fixtureBearer
+	cfg.endpoint, cfg.token = endpoint, webhooktest.BearerToken
 	cfg.directRoutes = map[string]route{"ou_sender": cfg.routes["oc_example"]}
 	db := openFixtureStore(t, dir, endpoint)
 	h := newIngress(db, cfg)
 	send := func(id, body string) {
 		t.Helper()
 		plain := strings.NewReplacer("om_example", id, "oc_example", "oc_private", `"chat_type": "group"`, `"chat_type": "p2p"`).
-			Replace(fixtureEvent(t, id, body))
-		if rec := sendFixture(h, encryptFixture(t, plain), true); rec.Code != http.StatusOK {
+			Replace(webhooktest.Event(t, id, body))
+		if rec := webhooktest.Send(h, webhooktest.Encrypt(t, plain), true); rec.Code != http.StatusOK {
 			t.Fatalf("callback %s returned %d", id, rec.Code)
 		}
 	}
@@ -850,12 +851,12 @@ func TestCoreOnlyRestartReleasesSameTopicSubmission(t *testing.T) {
 		if j.message.id != "om_core" {
 			t.Fatalf("unexpected submission %s", j.message.id)
 		}
-		return outcome{state: submitted, taskID: fixtureTaskID}
+		return outcome{state: submitted, taskID: webhooktest.TaskID}
 	}}}
-	if !stepFixture(t, receiver.Step) || submissions != 0 {
+	if !webhooktest.Step(t, receiver.Step) || submissions != 0 {
 		t.Fatal("first recovered turn must settle before the core task")
 	}
-	if !stepFixture(t, receiver.Step) || submissions != 1 {
+	if !webhooktest.Step(t, receiver.Step) || submissions != 1 {
 		t.Fatal("same-topic submission remained blocked after recovery")
 	}
 	rows := make(map[string]Status)
@@ -867,67 +868,6 @@ func TestCoreOnlyRestartReleasesSameTopicSubmission(t *testing.T) {
 		later.State != rejected || later.Outcome != "chat_disabled" || core.State != submitted ||
 		reserved.Conversation != later.Conversation || reserved.Conversation != core.Conversation {
 		t.Fatalf("unexpected restart outcomes: %+v", rows)
-	}
-}
-
-func TestLegacyChatCompletionSuppressedAfterOutboxAttempt(t *testing.T) {
-	ctx := t.Context()
-	dir := filepath.Join(t.TempDir(), "state")
-	cfg := conversationSettings(t)
-	cfg.chat = fixtureChatRuntime{}
-	db := openFixtureStore(t, dir, "http://127.0.0.1:8765"+submitPath)
-	m := message{provider: "feishu", tenant: "tenant_example", app: "cli_example",
-		id: "om_pending_legacy", chat: "oc_example", sender: "ou_sender", material: "synthetic work"}
-	a, err := cfg.freezeCommand(m, cfg.routes[m.chat], cfg.chatRoutes(m))
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	if err := db.admit(ctx, a, now); err != nil {
-		t.Fatal(err)
-	}
-	j, err := db.due(ctx, now)
-	if err != nil || j.key == "" {
-		t.Fatalf("missing legacy submission: %+v %v", j, err)
-	}
-	if err := db.reserve(ctx, j, now); err != nil {
-		t.Fatal(err)
-	}
-	j.attempts++
-	if err := db.settle(ctx, j, outcome{state: submitted, taskID: fixtureTaskID}, now, now); err != nil {
-		t.Fatal(err)
-	}
-	host := chatHost{store: db, cfg: cfg}
-	watch, err := host.DueCompletion(ctx, now)
-	if err != nil || watch.Key != a.key {
-		t.Fatalf("missing legacy completion watch: %+v %v", watch, err)
-	}
-	if _, err := db.db.ExecContext(ctx, `INSERT INTO feishu_notice_receipts(route_id,delivery_id,attempt_id,task_id,target,kind,state)
-		VALUES ('synthetic-route','synthetic-delivery','synthetic-attempt',?,?,'completed','uncertain')`, fixtureTaskID, feishuTarget(m)); err != nil {
-		t.Fatal(err)
-	}
-	if next, err := host.DueCompletion(ctx, now); err != nil || next.Key != "" {
-		t.Fatalf("legacy rollback picked up a possibly delivered outbox notice: %+v %v", next, err)
-	}
-	// The pending completion may already have been read before the outbox attempt.
-	if err := host.RecordCompletion(ctx, watch.Key, "旧终态回信", now); err != nil {
-		t.Fatal(err)
-	}
-	worker := controlWorker{store: db, cfg: cfg, now: time.Now, send: func(context.Context, replyIntent) (string, string) {
-		t.Fatal("queued legacy reply duplicated a possibly delivered outbox notice")
-		return "", ""
-	}}
-	if handled, err := worker.stepReply(ctx); err != nil || !handled {
-		t.Fatalf("legacy reply was not settled: %t %v", handled, err)
-	}
-	var completion, delivery string
-	key, err := completionReplyKey(a.key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.db.QueryRowContext(ctx, `SELECT j.completion_state, r.reply_state FROM jobs j JOIN jobs r ON r.key=? WHERE j.key=?`, key, a.key).
-		Scan(&completion, &delivery); err != nil || completion != "queued" || delivery != "skipped" {
-		t.Fatalf("legacy completion=%q delivery=%q: %v", completion, delivery, err)
 	}
 }
 
@@ -958,7 +898,7 @@ func TestChatCompletionRepliesToPersistedSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	j.attempts++
-	if err := db.settle(ctx, j, outcome{state: submitted, taskID: fixtureTaskID}, now, now); err != nil {
+	if err := db.settle(ctx, j, outcome{state: submitted, taskID: webhooktest.TaskID}, now, now); err != nil {
 		t.Fatal(err)
 	}
 	host := chatHost{store: db, cfg: cfg}
@@ -976,7 +916,7 @@ func TestChatCompletionRepliesToPersistedSource(t *testing.T) {
 	}
 	queued, err := db.dueReply(ctx)
 	if err != nil || queued.id != m.id || queued.chat != m.chat || queued.chatScope != a.chatScope ||
-		queued.repo != a.repo || queued.project != a.project || queued.node != a.node || queued.taskID != fixtureTaskID {
+		queued.repo != a.repo || queued.project != a.project || queued.node != a.node || queued.taskID != webhooktest.TaskID {
 		t.Fatalf("completion lost the persisted destination or route: %+v %v", queued, err)
 	}
 	var parent string
@@ -999,90 +939,8 @@ func TestChatCompletionRepliesToPersistedSource(t *testing.T) {
 	})}
 	provider := feishuReplies{app: m.app, client: client, token: "fixture-token", refreshAt: now.Add(time.Hour)}
 	worker := controlWorker{store: db, cfg: cfg, send: provider.send}
-	if !stepFixture(t, worker.stepReply) || posts != 1 || stepFixture(t, worker.stepReply) {
+	if !webhooktest.Step(t, worker.stepReply) || posts != 1 || webhooktest.Step(t, worker.stepReply) {
 		t.Fatalf("completion delivery sent %d replies", posts)
-	}
-}
-
-type legacyCompletionFixtureRuntime struct{ fixtureChatRuntime }
-
-const legacyCompletionFixtureScope = "base-version-scope"
-
-func (legacyCompletionFixtureRuntime) LegacyPlacementScope(ChatMessage, ChatRoutes) (string, error) {
-	return legacyCompletionFixtureScope, nil
-}
-
-func TestBaseVersionQueuedCompletionUsesSourcePlacement(t *testing.T) {
-	const reply = "ATO task completed before upgrade"
-	for _, tc := range []struct {
-		node, wantState string
-	}{
-		{"node-a", "sent"},
-		{"node-b", "skipped"},
-	} {
-		t.Run(tc.node, func(t *testing.T) {
-			ctx := t.Context()
-			now := time.Now()
-			cfg := conversationSettings(t)
-			cfg.chat = legacyCompletionFixtureRuntime{}
-			db := openFixtureStore(t, filepath.Join(t.TempDir(), "state"), "http://127.0.0.1:8765"+submitPath)
-			m := message{provider: "feishu", tenant: "tenant_example", app: "cli_example", id: "om_legacy_source",
-				chat: "oc_example", sender: "ou_sender", material: "fixture task"}
-			r := cfg.routes[m.chat]
-			r.node = "node-a"
-			source, err := r.freezeWithChatResult(m)
-			if err != nil {
-				t.Fatal(err)
-			}
-			source.chatScope = legacyCompletionFixtureScope
-			key, err := completionReplyKey(source.key)
-			if err != nil {
-				t.Fatal(err)
-			}
-			tx, err := db.db.BeginTx(ctx, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer tx.Rollback()
-			if err := insertAdmission(ctx, tx, source, now); err != nil {
-				t.Fatal(err)
-			}
-			if err := expectOne(tx.ExecContext(ctx, `UPDATE jobs SET state='submitted',task_id=?,completion_state='queued' WHERE key=?`, fixtureTaskID, source.key)); err != nil {
-				t.Fatal(err)
-			}
-			// Reproduce the base version's finishCompletion row, which stored
-			// the source key in explicit_id and left the reply's placement empty.
-			m.kind, m.target = ChatCompletion, source.key
-			if err := insertAdmission(ctx, tx, admission{key: key, fingerprint: key, message: m, repo: source.repo}, now); err != nil {
-				t.Fatal(err)
-			}
-			if err := expectOne(tx.ExecContext(ctx, `UPDATE jobs SET state='done',chat_scope=?,task_id=?,reply_state='pending',reply_text=? WHERE key=?`,
-				source.chatScope, fixtureTaskID, reply, key)); err != nil {
-				t.Fatal(err)
-			}
-			if err := tx.Commit(); err != nil {
-				t.Fatal(err)
-			}
-
-			r.node = tc.node
-			cfg.routes[m.chat] = r
-			sends := 0
-			worker := controlWorker{store: db, cfg: cfg, send: func(_ context.Context, intent replyIntent) (string, string) {
-				sends++
-				if intent.id != m.id || intent.chat != m.chat || intent.node != source.node || intent.text != reply {
-					t.Errorf("wrong queued reply: %+v", intent)
-				}
-				return "om_delivered", "sent"
-			}}
-			if !stepFixture(t, worker.stepReply) || stepFixture(t, worker.stepReply) {
-				t.Fatal("queued completion did not settle exactly once")
-			}
-			var state string
-			if err := db.db.QueryRowContext(ctx, `SELECT reply_state FROM jobs WHERE key=?`, key).Scan(&state); err != nil ||
-				state != tc.wantState || sends > 1 || (sends == 1) != (tc.wantState == "sent") {
-				t.Fatalf("completion state %q, %d sends, err %v", state, sends, err)
-			}
-		})
 	}
 }
 

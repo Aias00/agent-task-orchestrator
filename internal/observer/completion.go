@@ -73,7 +73,7 @@ func (o *Observer) sweepCompletions(ctx context.Context, box ports.CompletionOut
 			continue
 		}
 		write, cancel := context.WithTimeout(ctx, o.s.ReadTimeout)
-		batch, err := box.ExpireCompletions(write, dest.repo, dest.target, cutoff, after, nil, noticeMuteReason(p, group[0]) == "")
+		batch, err := box.ExpireCompletions(write, dest.repo, dest.target, cutoff, after, nil, noticeMuteReason(p, group[0]) == "", o.completionBatchSize)
 		cancel()
 		if err != nil {
 			o.fault(ctx, "COMPLETION_EXPIRATION_FAILED")

@@ -2,8 +2,9 @@ package runtime
 
 import (
 	"context"
-	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"testing"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
 type resultProducts struct {
@@ -71,5 +72,16 @@ func TestResultChecksInvalidation(t *testing.T) {
 	r.captureResultChecks(p, set)
 	if r.executionResult.ChecksOmitted != 1 {
 		t.Fatal("truncation hidden")
+	}
+	r.task.Spec.CheckFiles = &ports.FrozenCheckFiles{Digest: "current"}
+	set.Receipts = []ports.CheckReceipt{
+		{State: "passed", CheckFilesSHA256: "previous"},
+		{State: "failed", CheckFilesSHA256: "current"},
+		{State: "passed", CheckFilesSHA256: "current"},
+	}
+	r.captureResultChecks(p, set)
+	got := r.executionResult.Checks
+	if len(got) != 3 || got[0] != "invalidated" || got[1] != "failed" || got[2] != "passed" || r.executionResult.ChecksOmitted != 0 {
+		t.Fatalf("check file binding: %+v", r.executionResult)
 	}
 }

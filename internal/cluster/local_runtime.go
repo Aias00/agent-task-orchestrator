@@ -22,7 +22,7 @@ type ExecutionHost interface {
 	parent.ChildRuntime
 	ValidatePlacement(context.Context, ports.FrozenSpec, bool) error
 	ApplyControl(context.Context, ports.TaskBinding, ports.CommandKind, ports.CommandID, ports.PrincipalID, ports.JSONDocument) (ports.ControlReceipt, error)
-	ReconcileControl(context.Context, ports.TaskBinding, ports.CommandKind, ports.CommandID) (*ports.ControlReceipt, error)
+	ReconcileControl(context.Context, ports.TaskBinding, ports.CommandKind, ports.CommandID, ports.PrincipalID, ports.JSONDocument, *ports.RunID) (*ports.ControlReceipt, error)
 	PrepareRecheck(context.Context, ports.TaskRecord, bool) (ports.RunPreparation, error)
 	ReadEvidence(context.Context, ports.TaskBinding, ports.NodeEvidenceRequest) (ports.NodeEvidence, error)
 	ExportNodeArtifact(context.Context, ports.TaskBinding, ports.TaskID) (ports.ArtifactManifest, error)
@@ -63,13 +63,12 @@ func (r LocalNodeRuntime) verification(ctx context.Context, target ports.TaskBin
 }
 
 type LocalNodeRuntime struct {
-	Store              NodeTaskStore
-	Journal            ports.NodeJournal
-	LegacyArtifactsDir string
-	Git                *gitops.Repository
-	Host               ExecutionHost
-	Launcher           ports.RunLauncher
-	GitAuthority       ports.ClusterGitFence
+	Store        NodeTaskStore
+	Journal      ports.NodeJournal
+	Git          *gitops.Repository
+	Host         ExecutionHost
+	Launcher     ports.RunLauncher
+	GitAuthority ports.ClusterGitFence
 }
 
 var _ StandaloneRuntime = LocalNodeRuntime{}
@@ -423,7 +422,7 @@ func (r LocalNodeRuntime) ReconcileStandalone(ctx context.Context, t ports.Clust
 		if err != nil {
 			return ports.EffectUnknown, nil, nil, err
 		}
-		if view.Run == nil || equal(&view.Run.Binding.RunID, j.PreviousRunID) {
+		if view.Run == nil || record.Equal(&view.Run.Binding.RunID, j.PreviousRunID) {
 			// A retained reservation may precede task/run or Git ledger
 			// writes. Only a fresh missing command row proves no dispatch.
 			return ports.EffectUnknown, nil, nil, nil
@@ -453,23 +452,20 @@ func (r LocalNodeRuntime) ReconcileStandalone(ctx context.Context, t ports.Clust
 		data, err := appliedReceipt(map[string]any{"stop_acknowledged": true, "local_task_id": t.Placement.LocalTaskID})
 		return ports.EffectApplied, nil, data, err
 	case ports.CommandAccept, ports.CommandAnswer, ports.CommandRecover:
-		b := localBinding(t)
-		receipt, err := r.Host.ReconcileControl(ctx, b, j.Command.Kind, j.Command.ID)
-		if err == nil && receipt == nil {
-			if historical, ok := r.Host.(interface {
-				ReconcileLegacyControl(context.Context, ports.TaskBinding, ports.JournalEntry) (*ports.ControlReceipt, error)
-			}); ok {
-				j.LocalTaskID = t.Placement.LocalTaskID
-				receipt, err = historical.ReconcileLegacyControl(ctx, b, j)
+		if j.Command.Kind == ports.CommandAccept {
+			if _, err := r.localTask(ctx, t); err != nil {
+				return ports.EffectUnknown, nil, nil, err
 			}
 		}
+		b := localBinding(t)
+		receipt, err := r.Host.ReconcileControl(ctx, b, j.Command.Kind, j.Command.ID, j.Command.Principal, j.Command.Payload, j.PreviousRunID)
 		if err != nil || receipt == nil {
 			return ports.EffectUnknown, nil, nil, err
 		}
 		data, err := controlEnvelope(t, *receipt)
 		return receipt.State, nil, data, err
 	case ports.CommandLand, ports.CommandCleanup, ports.CommandAsk, ports.CommandSetReviewer:
-		receipt, err := r.Host.ReconcileControl(ctx, localBinding(t), j.Command.Kind, j.Command.ID)
+		receipt, err := r.Host.ReconcileControl(ctx, localBinding(t), j.Command.Kind, j.Command.ID, j.Command.Principal, j.Command.Payload, j.PreviousRunID)
 		if err != nil || receipt == nil {
 			return ports.EffectUnknown, nil, nil, err
 		}
@@ -550,11 +546,6 @@ func (r LocalNodeRuntime) EvidenceStandalone(ctx context.Context, t ports.Cluste
 			return ports.NodeEvidence{}, contract.Error(ports.ErrBindingChanged, &t.Task.ID)
 		}
 		chunk, err := r.Git.ReadArtifact(ctx, *q.Artifact)
-		if missing(err) && r.LegacyArtifactsDir != "" {
-			history := *r.Git
-			history.ArtifactsDir = r.LegacyArtifactsDir
-			chunk, err = history.ReadArtifact(ctx, *q.Artifact)
-		}
 		if err != nil {
 			return ports.NodeEvidence{}, err
 		}
@@ -646,20 +637,7 @@ func (r LocalNodeRuntime) ApplyMemberControl(ctx context.Context, ex ports.Child
 	return r.Host.ApplyControl(ctx, ex.Child.Task, c.Kind, c.ID, c.Principal, c.Arguments)
 }
 func (r LocalNodeRuntime) ReconcileMemberControl(ctx context.Context, ex ports.ChildExecution, c ports.ParentCommand) (*ports.ControlReceipt, error) {
-	result, err := r.Host.ReconcileControl(ctx, ex.Child.Task, c.Kind, c.ID)
-	if result != nil || err != nil || c.Kind != ports.CommandAnswer {
-		return result, err
-	}
-	historical, ok := r.Host.(interface {
-		ReconcileLegacyControl(context.Context, ports.TaskBinding, ports.JournalEntry) (*ports.ControlReceipt, error)
-	})
-	if !ok || ex.Child.Task.Node == nil {
-		return nil, nil
-	}
-	b := ex.Child.Task
-	return historical.ReconcileLegacyControl(ctx, b, ports.JournalEntry{LocalTaskID: b.ID, PreviousRunID: c.Target.RunID,
-		Fence:   ports.NodeFence{Binding: *b.Node, TaskID: b.ID},
-		Command: ports.CommandRecord{ID: c.ID, TaskID: b.ID, Kind: c.Kind, Principal: c.Principal, Payload: c.Arguments}})
+	return r.Host.ReconcileControl(ctx, ex.Child.Task, c.Kind, c.ID, c.Principal, c.Arguments, ex.Child.RunID)
 }
 func (r LocalNodeRuntime) ReadMemberEvidence(ctx context.Context, ex ports.ChildExecution, q ports.NodeEvidenceRequest) (ports.NodeEvidence, error) {
 	if q.Evidence != nil && q.Evidence.Section != nil && *q.Evidence.Section == ports.EvidenceVersionDiff && q.TimelineOptions() == nil {

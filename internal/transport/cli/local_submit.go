@@ -4,12 +4,13 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
@@ -65,17 +66,14 @@ func localSpec(ctx context.Context, opts Options, argv []string, submit bool) in
 	if err != nil {
 		return finish(envelope.Fail(ports.ErrInvalidSpec, "", nil))
 	}
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return finish(envelope.Fail(ports.ErrInvalidSpec, "", nil))
-	}
-	f, err := os.Open(path)
+	// A user-supplied spec may be a symlink to a regular file.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return finish(envelope.Fail(ports.ErrInvalidSpec, "", nil))
 	}
 	defer f.Close()
-	const maxSpec = 1 << 20
-	raw, err := io.ReadAll(io.LimitReader(f, maxSpec+1))
+	const maxSpec = contract.MaxSpecBytes
+	raw, err := platform.ReadRegular(f, maxSpec)
 	if err != nil || len(raw) > maxSpec {
 		return finish(envelope.Fail(ports.ErrInvalidSpec, "", nil))
 	}

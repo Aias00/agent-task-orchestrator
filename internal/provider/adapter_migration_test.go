@@ -79,6 +79,37 @@ func TestPiBatchLifecycle(t *testing.T) {
 	}
 }
 
+func TestCodexBatchLoopGuardWorkerResult(t *testing.T) {
+	payload := syntheticFixture(t, "codex-loop-guard.txt")
+	a := Adapter{Config: Config{Env: []string{"HOME=" + t.TempDir()},
+		Executables: map[ports.ProviderKind]string{ports.ProviderCodex: fixtureExecutable(t)}}}
+	a.Exec = recordedExec{workerHelp: ports.ProviderCodex, run: func(_ context.Context, cmd ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
+		output := slices.Index(cmd.Argv, "-o")
+		if output < 0 || output+1 >= len(cmd.Argv) {
+			t.Fatal("Codex batch command did not provide an output path")
+		}
+		if err := os.WriteFile(cmd.Argv[output+1], payload, 0600); err != nil {
+			t.Fatal(err)
+		}
+		exit := 0
+		return ports.ProcessResult{
+			Stdout:   []byte(`{"type":"thread.started","thread_id":"fixture-thread"}` + "\n" + `{"type":"turn.completed"}`),
+			Stderr:   []byte("fixture stderr"),
+			ExitCode: &exit,
+			Code:     ok,
+			Cleanup:  ports.ProcessExited,
+		}, nil
+	}}
+
+	result, err := a.RunWorker(t.Context(), workerRequest(t, ports.ProviderCodex, ports.WorkerBatch))
+	if err != nil || result.Status != ports.WorkerFailed || result.Blocker != string(ports.ErrWorkerLoopDetected) ||
+		result.Termination == nil || result.Termination.Code != ports.ErrWorkerLoopDetected ||
+		result.Termination.Reason != strings.TrimSpace(string(payload)) || result.Termination.Execution != "unknown" ||
+		result.Termination.SideEffects != "unknown" {
+		t.Fatalf("result = %+v, err = %v", result, err)
+	}
+}
+
 func TestCursorAcceptedFinalEnvelopes(t *testing.T) {
 	assistant := func(value string) string {
 		return string(jsonData(map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": value}}}}))
@@ -184,7 +215,6 @@ func TestWorkerBlockerRejectsSensitiveDetails(t *testing.T) {
 		"basic_authorization":      "Authorization: Basic Zml4dHVyZTpwYXNz",
 		"cookie_header":            "Cookie: sessionid=fixture-request-session",
 		"set_cookie_header":        "Set-Cookie: sessionid=fixture-response-session; HttpOnly",
-		"compiler_include":         "Compiler used -I/Users/fixture/private-include",
 	} {
 		t.Run(name, func(t *testing.T) {
 			body := `{"status":"blocked","summary":"fixture","blocker":"","next_step":"","blocker_details":{"version":1,"category":"missing_evidence","evidence":[{"path":"config.toml","observation":"` + observation + `"}]}}`
@@ -196,13 +226,22 @@ func TestWorkerBlockerRejectsSensitiveDetails(t *testing.T) {
 		})
 	}
 
-	const observation = "Check whether ATO_DSH_PROVIDER_TEST_KEY, ATO_DSH_PROVIDER_KEY and ATO_FEISHU_ENCRYPT_KEY are set"
-	body := `{"status":"blocked","summary":"fixture","blocker":"","next_step":"","blocker_details":{"version":1,"category":"missing_evidence","evidence":[{"path":"config.toml","observation":"` + observation + `"}]}}`
-	a, _ := batchAdapter(t, ports.ProviderCursor, body, "", 0)
-	out, err := a.RunWorker(t.Context(), workerRequest(t, ports.ProviderCursor, ports.WorkerBatch))
-	if err != nil || !out.Reported || out.Status != ports.WorkerBlocked || out.BlockerDetails == nil ||
-		len(out.BlockerDetails.Evidence) != 1 || out.BlockerDetails.Evidence[0].Observation != observation {
-		t.Fatalf("variable name diagnostic was not preserved: %+v, err=%v", out, err)
+	const variableNames = "Check whether ATO_DSH_PROVIDER_TEST_KEY, ATO_DSH_PROVIDER_KEY and ATO_FEISHU_ENCRYPT_KEY are set"
+	for _, tc := range []struct {
+		name, observation, want string
+	}{
+		{"variable names", variableNames, variableNames},
+		{"compiler include", "Compiler used -I/Users/fixture/private-include", "Compiler used -I[redacted]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"status":"blocked","summary":"fixture","blocker":"","next_step":"","blocker_details":{"version":1,"category":"missing_evidence","evidence":[{"path":"config.toml","observation":"` + tc.observation + `"}]}}`
+			a, _ := batchAdapter(t, ports.ProviderCursor, body, "", 0)
+			out, err := a.RunWorker(t.Context(), workerRequest(t, ports.ProviderCursor, ports.WorkerBatch))
+			if err != nil || !out.Reported || out.Status != ports.WorkerBlocked || out.BlockerDetails == nil ||
+				len(out.BlockerDetails.Evidence) != 1 || out.BlockerDetails.Evidence[0].Observation != tc.want {
+				t.Fatalf("unexpected public diagnostic: %+v, err=%v", out, err)
+			}
+		})
 	}
 }
 

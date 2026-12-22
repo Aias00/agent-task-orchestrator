@@ -12,6 +12,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/credential"
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"golang.org/x/sys/unix"
 )
@@ -171,7 +172,7 @@ func (a Adapter) runCLIReview(ctx context.Context, req ports.ReviewRequest) (por
 		if starts != 1 {
 			session = ""
 		}
-		doc, err = readPrivate(outputFile, outputLimit)
+		doc, err = platform.ReadRegularFile(outputFile, outputLimit)
 		if err != nil {
 			doc = nil
 		}

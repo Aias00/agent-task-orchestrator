@@ -133,17 +133,17 @@ func TestTokenFilePrincipalValidation(t *testing.T) {
 			local, localErr := LoadServerConfig(t.Context(), serverPath)
 			principal["token_env"], principal["token_file"] = tc.env, tc.path
 			writeReloadConfig(t, controllerPath, controller)
-			cluster, grants, secrets, clusterErr := ReloadControllerAuth(t.Context(), controllerPath, "fixture")
+			cluster, clusterErr := reloadControllerSettings(t.Context(), controllerPath, "fixture")
 			if !tc.ok {
 				requireReloadError(t, localErr, ports.ErrInvalidServerConfig)
 				requireReloadError(t, clusterErr, ports.ErrInvalidServerConfig)
-				if cluster.Principals != nil || grants != nil || secrets != nil {
+				if cluster.Auth.Principals != nil || cluster.Grants != nil || cluster.Secrets != nil {
 					t.Fatal("failed controller validation returned partial settings")
 				}
 				return
 			}
 			if localErr != nil || clusterErr != nil || local.Principals["alice"].Token != token ||
-				cluster.Principals["bot"].Token != token || !grants["bot"].Repositories["edge"]["demo"] {
+				cluster.Auth.Principals["bot"].Token != token || !cluster.Grants["bot"].Repositories["edge"]["demo"] {
 				t.Fatalf("valid credential rejected, standalone error %v, controller error %v", localErr, clusterErr)
 			}
 			if tc.path != "" && len(local.CredentialNames) != 0 {
@@ -270,7 +270,7 @@ func TestControllerReloadKeepsStartupBindings(t *testing.T) {
 
 	t.Run("invalid connection settings", func(t *testing.T) {
 		t.Setenv("ATO_CLUSTER_FIXTURE_DSN", "not-a-connection-string")
-		_, _, _, err := ReloadControllerAuth(t.Context(), path, "fixture")
+		_, err := reloadControllerSettings(t.Context(), path, "fixture")
 		requireReloadError(t, err, ports.ErrInvalidServerConfig)
 	})
 
@@ -290,7 +290,7 @@ func TestControllerReloadKeepsStartupBindings(t *testing.T) {
 			delete(edge, "ca_file")
 			writeReloadConfig(t, path, raw)
 		}()
-		_, _, _, err := ReloadControllerAuth(t.Context(), path, "fixture")
+		_, err := reloadControllerSettings(t.Context(), path, "fixture")
 		requireReloadError(t, err, ports.ErrInvalidServerConfig)
 	})
 
@@ -300,7 +300,7 @@ func TestControllerReloadKeepsStartupBindings(t *testing.T) {
 	requireReloadError(t, err, ports.ErrBindingChanged)
 	raw["cluster_id"] = "another-cluster"
 	writeReloadConfig(t, path, raw)
-	_, _, _, err = ReloadControllerAuth(t.Context(), path, "fixture")
+	_, err = reloadControllerSettings(t.Context(), path, "fixture")
 	requireReloadError(t, err, ports.ErrInvalidServerConfig)
 }
 

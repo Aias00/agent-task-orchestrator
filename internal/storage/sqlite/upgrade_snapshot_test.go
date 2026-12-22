@@ -10,21 +10,17 @@ func TestUpgradeBackupIncludesCommittedWAL(t *testing.T) {
 	dir := t.TempDir()
 	src, dst := filepath.Join(dir, "ato.db"), filepath.Join(dir, "backup.db")
 	db, err := connect(src, "rwc")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer db.Close()
-	if _, err := db.Exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA user_version=7; CREATE TABLE runtime_maintenance(id,draining); INSERT INTO runtime_maintenance VALUES(1,1)"); err != nil {
+	if _, err := db.Exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA user_version=8; CREATE TABLE runtime_maintenance(id,draining); INSERT INTO runtime_maintenance VALUES(1,1)"); err != nil {
 		t.Fatal(err)
 	}
 	if info, err := os.Stat(src + "-wal"); err != nil || info.Size() == 0 {
 		t.Fatalf("expected committed WAL pages: %v", err)
 	}
-	if err := BackupLedger(t.Context(), src, dst); err != nil {
-		t.Fatal(err)
-	}
+	must(t, BackupLedger(t.Context(), src, dst))
 	v, draining, err := UpgradeSourceSchema(t.Context(), dst)
-	if err != nil || v != 7 || !draining {
+	if err != nil || v != 8 || !draining {
 		t.Fatalf("backup schema=%d draining=%v err=%v", v, draining, err)
 	}
 	if err := BackupLedger(t.Context(), src, dst); err == nil {
@@ -51,21 +47,13 @@ func TestUpgradeLedgerPermissions(t *testing.T) {
 			if kind == "invalid-header" {
 				data = []byte("ordinary file")
 			}
-			if err := os.WriteFile(target, data, 0600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chmod(target, 0644); err != nil {
-				t.Fatal(err)
-			}
+			must(t, os.WriteFile(target, data, 0600))
+			must(t, os.Chmod(target, 0644))
 			switch kind {
 			case "symlink":
-				if err := os.Symlink(target, path); err != nil {
-					t.Fatal(err)
-				}
+				must(t, os.Symlink(target, path))
 			case "hardlink":
-				if err := os.Link(target, path); err != nil {
-					t.Fatal(err)
-				}
+				must(t, os.Link(target, path))
 			}
 			count, err := TightenLedgerModes(path)
 			want := os.FileMode(0644)

@@ -27,22 +27,11 @@ npm test
 npm run build
 ```
 
-## Tracked-artifact and compatibility regression audit
+## Tracked-artifact checks
 
 ```sh
 node scripts/check_tracked_artifacts.mjs
 node --test scripts/check_tracked_artifacts.test.mjs scripts/controller_intent.test.mjs
-TMPDIR=/private/tmp go test -count=1 ./tests/audit
-```
-
-The [regression map](../testdata/compat/python-go-regressions.json) and [behavior decisions](../testdata/compat/python-go-decisions.json) account for the 415 frozen legacy Python test IDs and are verified in CI via `cmd/check-regression-map`. To run a cross-platform map check locally:
-
-```sh
-ATO_INTEGRATION_GIT=1 sh scripts/run_go_tests.sh -race -json > /tmp/ato-macos-events.jsonl
-# Combine with Linux + PostgreSQL JSONL logs:
-go run ./cmd/check-regression-map --require-both-platforms \
-  darwin=/tmp/ato-macos-events.jsonl linux=/tmp/ato-ubuntu-events.jsonl \
-  --postgres-results linux=/tmp/ato-postgres-events.jsonl
 ```
 
 ## CI test shards
@@ -50,11 +39,7 @@ go run ./cmd/check-regression-map --require-both-platforms \
 The test workflow runs `fast`, `cluster-pg`, `sqlite`, and `integration` on both
 macOS and Ubuntu. Each runner verifies that the combined package lists match
 `go list ./...` exactly. The SQLite package runs in its own job so its longer
-race suite can start alongside the other jobs. The regression audit combines
-all four JSON event streams for each platform and retains its dedicated Linux
-PostgreSQL stream.
-Each Go job reports the race-test command's wall time and uploads its raw
-events immediately after the test step. The per-platform `checks` jobs run in
+race suite can start alongside the other jobs. The per-platform `checks` jobs run in
 parallel and cover Workbench, vet, builds, and installer and release fixtures.
 
 To select packages locally, pass them after `--` or set the whitespace-delimited

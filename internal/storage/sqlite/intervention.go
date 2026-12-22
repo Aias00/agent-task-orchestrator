@@ -29,7 +29,7 @@ func readIntervention(ctx context.Context, tx *sql.Tx, row taskRow, generation *
 }
 
 func readInterventionReceipt(ctx context.Context, tx *sql.Tx, row taskRow, generation *ports.Generation, now time.Time) (*ports.InterventionNotice, ports.NoticeID, error) {
-	if row.Stop || row.LegacyAdvisoryCompletion || (row.Summary.State != "blocked" && row.Summary.State != "running" && row.Summary.State != "failed") {
+	if row.Stop || (row.Summary.State != "blocked" && row.Summary.State != "running" && row.Summary.State != "failed") {
 		return nil, "", nil
 	}
 	id := row.Summary.Task.ID

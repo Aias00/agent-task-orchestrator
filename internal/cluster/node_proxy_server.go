@@ -8,8 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
-	"mime"
 	"net/http"
 	"strings"
 	"sync"
@@ -152,9 +150,6 @@ func (h *NodeProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		data := json.RawMessage("null")
 		var api *ports.APIError
 		if ok {
-			if !hostCheckOptIn(r.Header) {
-				out = baselineNodeAuthorityData(out)
-			}
 			var marshalErr error
 			data, marshalErr = json.Marshal(out)
 			if marshalErr != nil || len(data) > maxRPCBytes-256 {
@@ -170,9 +165,7 @@ func (h *NodeProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			api = contract.Error(proxyErrorCode(err), proxyTaskErrorID(source))
 			err = api
 		}
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
+		setNodeHTTPHeaders(w)
 		w.WriteHeader(contract.HTTPStatus(err))
 		_ = json.NewEncoder(w).Encode(nodeAuthorityResponse{nodeAuthorityVersion, &ok, data, api})
 	}
@@ -188,28 +181,16 @@ func (h *NodeProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(ports.ErrForbidden)
 		return
 	}
-	if r.URL.Path != NodeAuthorityPath || r.URL.RawQuery != "" || r.URL.ForceQuery {
-		fail(ports.ErrNotFound)
-		return
-	}
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		fail(ports.ErrMethodNotAllowed)
-		return
-	}
-	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if len(r.Header.Values("Content-Type")) != 1 || err != nil || media != "application/json" {
-		fail(ports.ErrUsage)
-		return
-	}
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, bodyLimit))
-	if err != nil {
-		var size *http.MaxBytesError
-		if errors.As(err, &size) {
-			fail(ports.ErrBodyTooLarge)
-		} else {
-			fail(ports.ErrInvalidJSON)
+	if code := nodeHTTPRoute(r, NodeAuthorityPath); code != "" {
+		if code == ports.ErrMethodNotAllowed {
+			w.Header().Set("Allow", http.MethodPost)
 		}
+		fail(code)
+		return
+	}
+	raw, err := readNodeHTTPBody(w, r, bodyLimit)
+	if err != nil {
+		reply(nil, err)
 		return
 	}
 	request, err := decodeNodeAuthorityObject[nodeAuthorityRequest](raw)
@@ -229,15 +210,7 @@ func (h *NodeProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(ports.ErrClusterUnavailable)
 		return
 	}
-	extended := hostCheckOptIn(r.Header)
-	if extended {
-		w.Header().Set(nodeCapabilitiesHeader, hostCheckV1)
-	}
-	if (request.Operation == opProxyCapabilities || request.Operation == opVerifyHostCheck || request.Operation == opHostCheckDispatch) && !extended {
-		fail(ports.ErrUnsupportedCapability)
-		return
-	}
-	out, err := h.dispatchWire(r.Context(), request, extended)
+	out, err := h.dispatchWire(r.Context(), request)
 	reply(out, err)
 }
 
@@ -301,13 +274,10 @@ func parentWire(p ports.ParentSnapshot) proxyParentSnapshot {
 	return proxyParentSnapshot{p, p.Graph}
 }
 
-func (h *NodeProxyHandler) dispatchWire(ctx context.Context, r nodeAuthorityRequest, extended bool) (any, error) {
+func (h *NodeProxyHandler) dispatchWire(ctx context.Context, r nodeAuthorityRequest) (any, error) {
 	binding := r.Binding
 	forbidden := contract.Error(ports.ErrForbidden, nil)
 	switch r.Operation {
-	case opProxyCapabilities:
-		_, err := decodeNodeAuthorityObject[struct{}](r.Arguments)
-		return struct{}{}, err
 	case opVerifyHostCheck:
 		q, err := decodeProxyCheckSite(r.Arguments)
 		if err != nil {
@@ -356,6 +326,24 @@ func (h *NodeProxyHandler) dispatchWire(ctx context.Context, r nodeAuthorityRequ
 			return h.backend.ClusterInputs(ctx, q.TaskID)
 		}
 		return h.backend.PendingCommand(ctx, q.TaskID)
+	case opParentCommand:
+		q, err := decodeNodeAuthorityObject[proxyParentCommand](r.Arguments)
+		if err != nil {
+			return nil, err
+		}
+		p, err := h.scopedParent(ctx, binding, q.Parent, "")
+		if err != nil {
+			return nil, err
+		}
+		cmd, err := h.backend.ParentCommand(ctx, q.Parent, q.ID)
+		if err != nil {
+			return nil, err
+		}
+		if cmd.ParentID != q.Parent || cmd.ID != q.ID ||
+			cmd.Target.ChildName != "" && !placedOnNode(p, cmd.Target.ChildName, binding.Node) {
+			return nil, contract.Error(ports.ErrNotFound, &q.Parent)
+		}
+		return cmd, nil
 	case opCommandHistory, opParentHistory:
 		q, err := decodeNodeAuthorityObject[proxyHistory](r.Arguments)
 		if err != nil {
@@ -453,7 +441,7 @@ func (h *NodeProxyHandler) dispatchWire(ctx context.Context, r nodeAuthorityRequ
 		if binding.Instance == "" {
 			return nil, forbidden
 		}
-		return h.beginFence(ctx, binding, r, extended)
+		return h.beginFence(ctx, binding, r)
 	case opFinishFence:
 		q, err := decodeNodeAuthorityObject[proxyFenceFinish](r.Arguments)
 		if err != nil {
@@ -476,7 +464,7 @@ type nodeFenceSession struct {
 	finishing   bool // guarded by NodeProxyHandler.mu
 }
 
-func (h *NodeProxyHandler) beginFence(ctx context.Context, binding ports.NodeBinding, r nodeAuthorityRequest, extended bool) (proxyFenceStart, error) {
+func (h *NodeProxyHandler) beginFence(ctx context.Context, binding ports.NodeBinding, r nodeAuthorityRequest) (proxyFenceStart, error) {
 	h.mu.Lock()
 	if h.ctx.Err() != nil || ctx.Err() != nil {
 		h.mu.Unlock()
@@ -512,9 +500,6 @@ func (h *NodeProxyHandler) beginFence(ctx context.Context, binding ports.NodeBin
 		}()
 		wait := func(snapshot any) (ports.GitPublication, error) {
 			var pub ports.GitPublication
-			if !extended {
-				snapshot = baselineNodeAuthorityData(snapshot)
-			}
 			data, err := json.Marshal(snapshot)
 			if err != nil || len(data) > maxRPCBytes-512 {
 				return pub, contract.Error(ports.ErrBodyTooLarge, nil)

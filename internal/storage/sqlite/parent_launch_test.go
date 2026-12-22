@@ -1,8 +1,8 @@
 package sqlite
 
 import (
+	"bytes"
 	"context"
-	"database/sql"
 	"errors"
 	"sync"
 	"testing"
@@ -18,26 +18,18 @@ var _ parent.LocalAuthority = (*Parents)(nil)
 func fixtureParentLaunch(t *testing.T) (*Parents, context.Context, ports.TaskBinding, ports.ParentFence) {
 	t.Helper()
 	s, ctx, _ := fixtureLocal(t)
-	if err := InitializeParents(ctx, s.path); err != nil {
-		t.Fatal(err)
-	}
+	must(t, InitializeParents(ctx, s.path))
 	p, err := OpenParents(ctx, s.path, fixtureCodec{}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	t.Cleanup(func() { p.Close() })
 	before, err := p.CreateParent(ctx, ports.ParentAdmission{
 		Definition: ports.ParentDefinition{Document: record.Document(`{"base_commit":"fixture-base","max_parallel":1,"order":["child"],"parent":{"worker_contract":{"acceptance":[]}},"nodes":[{"id":"child","depends_on":[],"spec":{"worker_contract":{"acceptance":[]}}}]}`)},
 		Request:    ports.RequestIntent{Caller: ports.Caller{Principal: "fixture"}, Operation: ports.OpSubmit, Key: "parent-launch", Digest: "digest"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	manifest := record.Document(`{"base_commit":"fixture-base"}`)
 	stage, err := record.Decode[record.Object](string(before.Document))
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	nodes := record.Get[map[string]record.Object](stage, "nodes")
 	oldRun := ports.RunID("run-00000000000000000000000000000001")
 	node := nodes["child"]
@@ -50,9 +42,7 @@ func fixtureParentLaunch(t *testing.T) (*Parents, context.Context, ports.TaskBin
 		t.Fatal(err)
 	}
 	doc, err := record.JSON(stage)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	after := before
 	after.Document = record.Document(doc)
 	if err = p.SaveTransition(ctx, ports.ParentTransition{Before: before, After: after}); err != nil {
@@ -61,6 +51,26 @@ func fixtureParentLaunch(t *testing.T) (*Parents, context.Context, ports.TaskBin
 	digest := record.Digest(manifest)
 	return p, ctx, before.Children[0].Task, ports.ParentFence{ParentID: before.Task.ID, ChildName: "child", ControlEpoch: before.Epoch,
 		Generation: 2, RunID: &oldRun, ManifestSHA: &digest}
+}
+
+func TestOpenParentWriterRejectsWritesAfterSchemaRollback(t *testing.T) {
+	p, ctx, _, fence := fixtureParentLaunch(t)
+	before, err := p.Parent(ctx, fence.ParentID)
+	must(t, err)
+	must(t, MigrateParents(ctx, p.taskDB, true))
+
+	if err := p.RequestParentStop(ctx, fence.ParentID, before.Epoch); !record.Is(err, ports.ErrUnsupportedVersion) {
+		t.Errorf("stale writer returned %v, want unsupported schema", err)
+	}
+	reader, err := OpenParents(ctx, p.taskDB, fixtureCodec{}, true)
+	must(t, err)
+	defer reader.Close()
+	after, err := reader.Parent(ctx, fence.ParentID)
+	must(t, err)
+	if reader.version != 2 || after.Stop != before.Stop || after.Epoch != before.Epoch ||
+		!after.Updated.Equal(before.Updated) || !bytes.Equal(after.Document, before.Document) {
+		t.Fatalf("parent changed after rollback: schema=%d stop=%v epoch=%d", reader.version, after.Stop, after.Epoch)
+	}
 }
 
 func TestLocalLaunchFenceRejectsStaleBindingAndMirror(t *testing.T) {
@@ -94,12 +104,7 @@ func TestLocalLaunchFenceRejectsStaleBindingAndMirror(t *testing.T) {
 	if err := p.WithLocalLaunchFence(ctx, f, f.ParentID, start); !record.Is(err, ports.ErrBindingChanged) {
 		t.Fatalf("wrong task ID returned %v", err)
 	}
-	if err := p.write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "UPDATE workflows SET state_json=json_set(state_json,'$.cluster_mirror',json('true')) WHERE id=?", f.ParentID)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	p.execFixture(t, ctx, "UPDATE workflows SET state_json=json_set(state_json,'$.cluster_mirror',json('true')) WHERE id=?", f.ParentID)
 	if err := p.WithLocalLaunchFence(ctx, f, member.ID, start); !record.Is(err, ports.ErrForbidden) {
 		t.Fatalf("mirror admitted local launch: %v", err)
 	}
@@ -108,9 +113,7 @@ func TestLocalLaunchFenceRejectsStaleBindingAndMirror(t *testing.T) {
 func TestLocalLaunchFenceKeepsStopSerializedThroughCallbackError(t *testing.T) {
 	p, ctx, member, f := fixtureParentLaunch(t)
 	other, err := OpenParents(ctx, p.taskDB, fixtureCodec{}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	t.Cleanup(func() { other.Close() })
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	t.Cleanup(cancel)
@@ -166,13 +169,8 @@ func TestLocalLaunchFenceKeepsStopSerializedThroughCallbackError(t *testing.T) {
 
 func TestInvalidatingChildOnlyAllowsStoppingRecovery(t *testing.T) {
 	p, ctx, member, fence := fixtureParentLaunch(t)
-	if err := p.write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE workflows SET status='stopping',
+	p.execFixture(t, ctx, `UPDATE workflows SET status='stopping',
 			state_json=json_set(state_json,'$.status','stopping','$.nodes.child.state','invalidating') WHERE id=?`, fence.ParentID)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
 	calls := 0
 	decide := func(_ context.Context, ch ports.ChildSnapshot) error {
 		calls++
@@ -184,9 +182,7 @@ func TestInvalidatingChildOnlyAllowsStoppingRecovery(t *testing.T) {
 	if err := p.WithLocalDecisionFence(ctx, fence, member.ID, ports.OpRecover, decide); !record.Is(err, ports.ErrStaleRequest) {
 		t.Fatalf("recovery before STOP: %v", err)
 	}
-	if err := p.RequestParentStop(ctx, fence.ParentID, fence.ControlEpoch); err != nil {
-		t.Fatal(err)
-	}
+	must(t, p.RequestParentStop(ctx, fence.ParentID, fence.ControlEpoch))
 	if err := p.WithLocalDecisionFence(ctx, fence, member.ID, ports.OpRecover, decide); !record.Is(err, ports.ErrStaleRequest) {
 		t.Fatalf("recovery at old epoch: %v", err)
 	}

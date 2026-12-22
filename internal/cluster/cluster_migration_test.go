@@ -17,6 +17,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 )
 
@@ -98,12 +99,10 @@ func clusterBundleFixture(t *testing.T) (ports.Repository, Bundles, Bundles, por
 func TestClusterBundleRestartsCorruptPartialAndPublishes(t *testing.T) {
 	repo, source, target, m := clusterBundleFixture(t)
 	ctx := t.Context()
-	// Exercise retained Python .partial handling as well as the shared Go bundle protocol.
-	target.LegacyDirectory, target.Directory = target.Directory, target.Directory+"-go"
-	if err := os.Mkdir(target.LegacyDirectory, 0700); err != nil {
+	if err := os.MkdirAll(target.Directory, 0700); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(target.LegacyDirectory, string(m.ID)+".partial")
+	path := target.path(m.ID, ".incoming")
 	if err := os.WriteFile(path, []byte("bad prefix"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -455,7 +454,7 @@ func TestClusterParentEvidencePreservesAuthorizationAndPartialInbox(t *testing.T
 		t.Fatalf("review evidence = %s ,%v", out.Document, err)
 	}
 	rpc := n.calls[2].Evidence
-	if rpc == nil || rpc.Target.TaskID != a.Task.ID || rpc.Target.ChildTaskID != nil || !equal(rpc.GroupID, &g) || !equal(rpc.ReviewSection, &review) {
+	if rpc == nil || rpc.Target.TaskID != a.Task.ID || rpc.Target.ChildTaskID != nil || !record.Equal(rpc.GroupID, &g) || !record.Equal(rpc.ReviewSection, &review) {
 		t.Fatalf("review evidence selectors = %+v", rpc)
 	}
 	for _, sec := range []ports.EvidenceSection{ports.EvidenceManifest, ports.EvidenceSpec} {

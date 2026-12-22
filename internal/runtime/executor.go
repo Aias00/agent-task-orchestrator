@@ -29,7 +29,6 @@ type Executor struct {
 	Worktrees           ports.Worktrees
 	Products            ports.Products
 	Publication         ports.GitFinalizationTx
-	Fence               ports.GitPublicationFence
 	Inspector           ports.ProcessInspector
 	Locks               ports.HostLocks
 	Codec               ports.ContractCodec
@@ -113,54 +112,57 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 	if err != nil {
 		return err
 	}
-	call, cancel := short(ctx)
-	lease, err := e.Locks.Acquire(call, lockPath, true)
-	cancel()
-	if err != nil {
+	var lease ports.FileLease
+	if err := withShort(ctx, func(call context.Context) error {
+		lease, err = e.Locks.Acquire(call, lockPath, true)
+		return err
+	}); err != nil {
 		return err
 	}
 	defer lease.Release()
-	call, cancel = short(ctx)
-	t, err := e.Rows.Task(call, p.Task.ID)
-	if err != nil {
-		cancel()
-		return err
-	}
-	record, err := e.Rows.Run(call, p.RunID)
-	if err != nil {
-		cancel()
-		return err
-	}
-	identity, err := e.Inspector.Identify(call, os.Getpid())
-	if err != nil {
-		cancel()
-		return err
-	}
-	if t.Spec.Digest != p.Frozen.Digest || record.Binding.Task.ID != p.Task.ID || record.Kind != p.Kind || t.Worktree == nil ||
-		t.Summary.Task.Repository.Key != p.Task.Repository.Key {
-		cancel()
-		return invalid(ports.ErrBindingChanged)
-	}
-	if record.Preparation != nil && (record.Preparation.ChecksOnly != p.ChecksOnly || record.Preparation.VerificationOnly != p.VerificationOnly) {
-		cancel()
-		return invalid(ports.ErrBindingChanged)
-	}
-	wt := Worktree(*t.Worktree)
-	if p.Task.Kind == ports.ChildTask || p.Task.Kind == ports.FinalTask {
-		if p.Worktree != nil {
-			preparedTree := Worktree(*p.Worktree)
-			if preparedTree.Path != wt.Path || preparedTree.Ref != wt.Ref || preparedTree.Base != wt.Base {
-				cancel()
-				return invalid(ports.ErrBindingChanged)
-			}
-			wt.Task, wt.Task.LocalTaskID = p.Task, preparedTree.Task.LocalTaskID
+	var t ports.TaskRecord
+	var record ports.RunRecord
+	var identity ports.ProcessIdentity
+	var wt ports.Worktree
+	err = withShort(ctx, func(call context.Context) error {
+		t, err = e.Rows.Task(call, p.Task.ID)
+		if err != nil {
+			return err
 		}
-	}
-	if p.Kind != ports.RunHostGit {
-		record, err = e.Runs.ClaimRun(call, ports.RunClaim{TaskID: p.Task.ID, RunID: p.RunID, Identity: identity, LaunchToken: p.LaunchToken, RuntimeVersion: e.Version,
-			EnvironmentScope: contract.RunEnvironmentScope(p.Task, p.RunID)})
-	}
-	cancel()
+		record, err = e.Rows.Run(call, p.RunID)
+		if err != nil {
+			return err
+		}
+		identity, err = e.Inspector.Identify(call, os.Getpid())
+		if err != nil {
+			return err
+		}
+		if t.Spec.Digest != p.Frozen.Digest || record.Binding.Task.ID != p.Task.ID || record.Kind != p.Kind || t.Worktree == nil ||
+			t.Summary.Task.Repository.Key != p.Task.Repository.Key {
+			return invalid(ports.ErrBindingChanged)
+		}
+		if t.Spec.CheckFiles != nil && (p.Task.Node != nil || t.Summary.Task.Node != nil) {
+			return contract.ErrorDetail(ports.ErrUnsupportedCapability, &p.Task.ID, "check_files requires local execution without delegated checks.")
+		}
+		if record.Preparation != nil && (record.Preparation.ChecksOnly != p.ChecksOnly || record.Preparation.VerificationOnly != p.VerificationOnly) {
+			return invalid(ports.ErrBindingChanged)
+		}
+		wt = Worktree(*t.Worktree)
+		if p.Task.Kind == ports.ChildTask || p.Task.Kind == ports.FinalTask {
+			if p.Worktree != nil {
+				preparedTree := Worktree(*p.Worktree)
+				if preparedTree.Path != wt.Path || preparedTree.Ref != wt.Ref || preparedTree.Base != wt.Base {
+					return invalid(ports.ErrBindingChanged)
+				}
+				wt.Task, wt.Task.LocalTaskID = p.Task, preparedTree.Task.LocalTaskID
+			}
+		}
+		if p.Kind != ports.RunHostGit {
+			record, err = e.Runs.ClaimRun(call, ports.RunClaim{TaskID: p.Task.ID, RunID: p.RunID, Identity: identity, LaunchToken: p.LaunchToken, RuntimeVersion: e.Version,
+				EnvironmentScope: contract.RunEnvironmentScope(p.Task, p.RunID)})
+		}
+		return err
+	})
 	if err != nil {
 		return err
 	}
@@ -193,8 +195,7 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 	if p.Kind == ports.RunRecheck {
 		kind = "recheck_started"
 	}
-	err = x.event(ctx, kind, map[string]any{"run_id": p.RunID, "execution_policy": ports.ObserverOnly, "execution_deadline": nil,
-		"legacy_timeout_seconds": record.LegacyTimeoutSeconds, "legacy_timeout_source": record.LegacyTimeoutSource})
+	err = x.event(ctx, kind, map[string]any{"run_id": p.RunID, "execution_policy": ports.ObserverOnly, "execution_deadline": nil})
 	if err == nil {
 		err = x.drive(ctx)
 	}
@@ -222,12 +223,15 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 			return x.finishStop(ctx)
 		}
 		if codeOf(err, "") == ports.ErrStopped && p.Task.ParentID != nil && e.ParentStopped != nil {
-			call, cancel := short(ctx)
-			stopped, stopErr := e.ParentStopped(call, *p.Task.ParentID)
-			if stopErr == nil && stopped {
-				_, stopErr = e.Runs.RequestStop(call, ports.StopRequest{TaskID: p.Task.ID, ExpectedRun: &p.RunID, RequireExpectedRun: true})
-			}
-			cancel()
+			var stopped bool
+			stopErr := withShort(ctx, func(call context.Context) error {
+				var err error
+				stopped, err = e.ParentStopped(call, *p.Task.ParentID)
+				if err == nil && stopped {
+					_, err = e.Runs.RequestStop(call, ports.StopRequest{TaskID: p.Task.ID, ExpectedRun: &p.RunID, RequireExpectedRun: true})
+				}
+				return err
+			})
 			if stopErr != nil {
 				return stopErr
 			}
@@ -251,7 +255,7 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 		guidance = format.detail
 	}
 	var api *ports.APIError
-	if errors.As(err, &api) && api.Code == ports.ErrLandingRepairBlocked {
+	if errors.As(err, &api) && (api.Code == ports.ErrLandingRepairBlocked || t.Spec.CheckFiles != nil && api.Code == ports.ErrGuardrailViolation) {
 		guidance = api.Message
 	}
 	return x.block(ctx, codeOf(err, ports.ErrInternal), guidance)
@@ -459,7 +463,8 @@ func (r *execution) settle(ctx context.Context, state ports.TaskState, reason *p
 	if err != nil {
 		return err
 	}
-	if result := r.executionResult; result != nil && r.product != nil && result.ProductID == r.product.ID {
+	if result := r.executionResult; result != nil && result.Attempt == r.binding.Attempt &&
+		r.product != nil && result.ProductID != "" && result.ProductID == r.product.ID {
 		doc = task.WithExecutionResult(doc, *result)
 	}
 	call, cancel := short(context.WithoutCancel(ctx))
@@ -507,16 +512,16 @@ func (r *execution) block(ctx context.Context, code ports.ErrorCode, next string
 	return r.settle(ctx, "blocked", &code, next, terminalNotice(r.task, r.binding.RunID, r.binding.Attempt, ports.NoticeFailure, code))
 }
 
-func (r *execution) drive(ctx context.Context) error {
-	call, cancel := short(ctx)
-	wt, err := r.engine.Worktrees.Verify(call, r.wt)
-	if err != nil {
-		cancel()
+func (r *execution) prepareExecution(ctx context.Context) error {
+	err := withShort(ctx, func(call context.Context) error {
+		wt, err := r.engine.Worktrees.Verify(call, r.wt)
+		if err != nil {
+			return err
+		}
+		r.wt = wt
+		r.inputs, err = r.engine.Material.FreezeInputs(call, r.binding)
 		return err
-	}
-	r.wt = wt
-	r.inputs, err = r.engine.Material.FreezeInputs(call, r.binding)
-	cancel()
+	})
 	if err != nil {
 		return err
 	}
@@ -550,260 +555,336 @@ func (r *execution) drive(ctx context.Context) error {
 		track.MaxReviewRounds = r.reviewBudget
 	}
 	track.progress()
-	var feedback string
+	return nil
+}
+
+type executionStages struct {
+	feedback                     string
+	previous                     []ports.Finding
+	reviewSessions               map[string]string
+	reviewRound, failedTransport int
+	repairing, verificationOnly  bool
+	blockedProduct               ports.ProductID
+}
+
+func (r *execution) drive(ctx context.Context) error {
+	if err := r.prepareExecution(ctx); err != nil {
+		return err
+	}
+	s := executionStages{verificationOnly: r.verificationOnly()}
 	repairing, err := r.landingRepair(ctx, false)
 	if err != nil {
 		return err
 	}
+	s.repairing = repairing
 	if repairing {
-		feedback = landingRepairFeedback
+		s.feedback = landingRepairFeedback
 	}
-	var previous []ports.Finding
 	if r.reviewBudget > 0 {
 		p := r.task.Product
 		if p == nil || r.task.Reviewer == nil || r.engine.Proof == nil {
 			return invalid(ports.ErrInvalidEvidence)
 		}
-		call, cancel := short(ctx)
-		previous, err = r.engine.Proof.ReworkFindings(call, r.binding.Task.ID, p.Run.RunID, p.ID, r.task.Reviewer.Digest)
-		cancel()
+		err = withShort(ctx, func(call context.Context) error {
+			s.previous, err = r.engine.Proof.ReworkFindings(call, r.binding.Task.ID, p.Run.RunID, p.ID, r.task.Reviewer.Digest)
+			return err
+		})
 		if err != nil {
 			return err
 		}
-		feedback, err = reviewFeedback(previous)
+		s.feedback, err = reviewFeedback(s.previous)
 		if err != nil {
 			return err
 		}
 	}
-	var reviewSessions map[string]string
-	var reviewRound, failedTransport int
-	verificationOnly := r.verificationOnly()
 	for attempt := ports.Attempt(1); ; attempt++ {
 		r.binding.Attempt = attempt
-		var blockedProduct ports.ProductID
-		if err = r.requireRunning(ctx); err != nil {
+		s.blockedProduct = ""
+		if err := r.requireRunning(ctx); err != nil {
 			return err
 		}
-		if !verificationOnly {
-			r.finalSummary = ""
-			r.executionResult = nil
-			if err = r.progress(ctx, "implement"); err != nil {
+		if !s.verificationOnly {
+			next, err := r.runWorkerStage(ctx, &s)
+			if err != nil || next == stageFinished {
 				return err
 			}
-			w, decision, err := r.worker(ctx, feedback)
-			if err != nil {
-				return err
-			}
-			if decision.retry && failedTransport+1 < track.MaxAttempts {
-				failedTransport++
-				if err := r.backoff(ctx, failedTransport, decision.retryAfter); err != nil {
-					return err
-				}
+			if next == stageRetry {
 				continue
-			}
-			if decision.reason != "" {
-				next := "Inspect the worker dispatch and failure evidence."
-				if diagnostic := r.preExecutionDiagnostic(decision, w); diagnostic != "" {
-					next = diagnostic
-				}
-				return r.block(ctx, decision.reason, next)
-			}
-			failedTransport = 0
-			switch w.Status {
-			case ports.WorkerNeedsInput:
-				return r.question(ctx, w)
-			case ports.WorkerBlocked:
-				if repairing {
-					return r.block(ctx, ports.ErrLandingRepairBlocked, r.text(w.NextStep, 2000))
-				}
-				if !w.Reported || len(w.AcceptanceSuggestions) == 0 || decision.changedProduct == "" || w.ExitCode != nil && *w.ExitCode != 0 {
-					return r.block(ctx, "WORKER_BLOCKED", r.text(w.NextStep, 2000))
-				}
-				blockedProduct = decision.changedProduct
-				call, cancel := short(ctx)
-				diff, err := productDiff(call, r.engine.Products, r.wt)
-				cancel()
-				if err != nil {
-					return err
-				}
-				if len(diff.Files) == 0 {
-					return r.block(ctx, "WORKER_BLOCKED", r.text(w.NextStep, 2000))
-				}
-				track.passed("execution_failure")
-			case ports.WorkerFailed:
-				track.ExecutionFailures++
-				track.Category = "execution_failure"
-				summary, blocker := r.text(w.Summary, 4000), r.text(w.Blocker, 1000)
-				feedback = "Worker failed: " + summary + "\n" + blocker
-				track.failure("execution_failure", r.failureKey(ctx, blocker, strings.Join(strings.Fields(summary), " ")),
-					[]map[string]string{{"blocker": blocker, "summary": summary}})
-				if paused, err := r.repeatedPause(ctx, &feedback); paused {
-					return err
-				}
-				if track.ExecutionFailures >= track.MaxExecutionFailures {
-					return r.block(ctx, "WORKER_FAILED", feedback)
-				}
-				if err := r.progress(ctx, "implement"); err != nil {
-					return err
-				}
-				continue
-			case ports.WorkerCompleted:
-				track.passed("execution_failure")
-				if w.Reported {
-					r.executionResult = &ports.ExecutionResult{TaskID: r.binding.Task.ID, RunID: r.binding.RunID, Attempt: r.binding.Attempt, Generation: r.binding.Task.Generation, Summary: task.ResultText(r.text(w.Summary, 4096))}
-				}
-				if r.executionResult != nil && r.binding.Task.Node != nil {
-					r.executionResult.NodeInstance = r.binding.Task.Node.Instance
-				}
-				if w.Reported && r.task.Origin.Kind == contract.FeishuTaskOrigin {
-					r.finalSummary = strings.TrimSpace(r.text(w.Summary, 4096))
-				}
-			default:
-				return invalid(ports.ErrExecutionUnknown)
 			}
 		}
-		track.Category = "verify"
-		if err = r.progress(ctx, "verify"); err != nil {
+		p, checks, next, err := r.runVerifyStage(ctx, &s)
+		if err != nil || next == stageFinished {
 			return err
 		}
-		p, violations, err := r.checkProduct(ctx)
-		if err == nil && blockedProduct != "" && p.ID != blockedProduct {
-			return r.block(ctx, ports.ErrProductChanged, "Inspect changes made after the worker attempt ended.")
+		if next == stageRetry {
+			continue
 		}
+		next, err = r.runReviewStage(ctx, &s, p, checks)
+		if err != nil || next == stageFinished {
+			return err
+		}
+		if next == stageRetry {
+			continue
+		}
+		next, err = r.completeExecution(ctx, &s, p)
+		if next != stageRetry || err != nil {
+			return err
+		}
+	}
+}
+
+type stageOutcome int
+
+const (
+	stageFinished stageOutcome = iota
+	stageContinue
+	stageRetry
+)
+
+func (r *execution) runWorkerStage(ctx context.Context, s *executionStages) (stageOutcome, error) {
+	track := &r.retry
+	r.finalSummary = ""
+	r.executionResult = nil
+	if err := r.progress(ctx, "implement"); err != nil {
+		return stageFinished, err
+	}
+	w, decision, err := r.worker(ctx, s.feedback)
+	if err != nil {
+		return stageFinished, err
+	}
+	if decision.retry && s.failedTransport+1 < track.MaxAttempts {
+		s.failedTransport++
+		if err := r.backoff(ctx, s.failedTransport, decision.retryAfter); err != nil {
+			return stageFinished, err
+		}
+		return stageRetry, nil
+	}
+	if decision.reason != "" {
+		next := "Inspect the worker dispatch and failure evidence."
+		if diagnostic := r.preExecutionDiagnostic(decision, w); diagnostic != "" {
+			next = diagnostic
+		}
+		return stageFinished, r.block(ctx, decision.reason, next)
+	}
+	s.failedTransport = 0
+	switch w.Status {
+	case ports.WorkerNeedsInput:
+		return stageFinished, r.question(ctx, w)
+	case ports.WorkerBlocked:
+		if s.repairing {
+			return stageFinished, r.block(ctx, ports.ErrLandingRepairBlocked, r.text(w.NextStep, 2000))
+		}
+		if !w.Reported || len(w.AcceptanceSuggestions) == 0 || decision.changedProduct == "" || w.ExitCode != nil && *w.ExitCode != 0 {
+			return stageFinished, r.block(ctx, "WORKER_BLOCKED", r.text(w.NextStep, 2000))
+		}
+		s.blockedProduct = decision.changedProduct
+		var changed bool
+		if err := withShort(ctx, func(call context.Context) error {
+			diff, err := productDiff(call, r.engine.Products, r.wt)
+			changed = len(diff.Files) != 0
+			return err
+		}); err != nil {
+			return stageFinished, err
+		}
+		if !changed {
+			return stageFinished, r.block(ctx, "WORKER_BLOCKED", r.text(w.NextStep, 2000))
+		}
+		track.passed("execution_failure")
+	case ports.WorkerFailed:
+		track.ExecutionFailures++
+		track.Category = "execution_failure"
+		summary, blocker := r.text(w.Summary, 4000), r.text(w.Blocker, 1000)
+		s.feedback = "Worker failed: " + summary + "\n" + blocker
+		track.failure("execution_failure", r.failureKey(ctx, blocker, strings.Join(strings.Fields(summary), " ")),
+			[]map[string]string{{"blocker": blocker, "summary": summary}})
+		if paused, err := r.repeatedPause(ctx, &s.feedback); paused {
+			return stageFinished, err
+		}
+		if track.ExecutionFailures >= track.MaxExecutionFailures {
+			return stageFinished, r.block(ctx, "WORKER_FAILED", s.feedback)
+		}
+		if err := r.progress(ctx, "implement"); err != nil {
+			return stageFinished, err
+		}
+		return stageRetry, nil
+	case ports.WorkerCompleted:
+		track.passed("execution_failure")
+		if w.Reported {
+			summary := r.text(w.Summary, 4096)
+			r.executionResult = &ports.ExecutionResult{
+				TaskID: r.binding.Task.ID, RunID: r.binding.RunID, Attempt: r.binding.Attempt,
+				Generation: r.binding.Task.Generation, Summary: task.ResultText(summary),
+			}
+			if node := r.binding.Task.Node; node != nil {
+				r.executionResult.NodeInstance = node.Instance
+			}
+			if r.task.Origin.Kind == contract.FeishuTaskOrigin {
+				r.finalSummary = strings.TrimSpace(summary)
+			}
+		}
+	default:
+		return stageFinished, invalid(ports.ErrExecutionUnknown)
+	}
+	return stageContinue, nil
+}
+
+func (r *execution) runVerifyStage(ctx context.Context, s *executionStages) (ports.Product, ports.CheckSet, stageOutcome, error) {
+	track := &r.retry
+	var emptyProduct ports.Product
+	var emptyChecks ports.CheckSet
+	track.Category = "verify"
+	if err := r.progress(ctx, "verify"); err != nil {
+		return emptyProduct, emptyChecks, stageFinished, err
+	}
+	p, violations, err := r.checkProduct(ctx)
+	if err == nil && s.blockedProduct != "" && p.ID != s.blockedProduct {
+		return emptyProduct, emptyChecks, stageFinished, r.block(ctx, ports.ErrProductChanged, "Inspect changes made after the worker attempt ended.")
+	}
+	if err != nil {
+		if len(violations) == 0 {
+			return emptyProduct, emptyChecks, stageFinished, err
+		}
+		retry, repairErr := r.guardrailFailure(ctx, p, violations, &s.feedback)
+		if !retry {
+			return emptyProduct, emptyChecks, stageFinished, repairErr
+		}
+		return emptyProduct, emptyChecks, stageRetry, nil
+	}
+	track.passed("guardrail")
+	if repair, err := r.landingRepair(ctx, true); err != nil {
+		return emptyProduct, emptyChecks, stageFinished, err
+	} else if repair {
+		s.repairing, s.feedback = true, landingRepairFeedback
+		r.product = nil
+		return emptyProduct, emptyChecks, stageRetry, nil
+	}
+	if err := r.requireLandingResolution(ctx); err != nil {
+		return emptyProduct, emptyChecks, stageFinished, err
+	}
+	r.hostCheckReceipt = 0
+	if handled, err := r.handoffChecks(ctx, p); handled || err != nil {
+		return emptyProduct, emptyChecks, stageFinished, err
+	}
+	p, checks, err := r.check(ctx, p)
+	if err != nil {
+		return emptyProduct, emptyChecks, stageFinished, err
+	}
+	if checks.Failure == nil && (r.prep.Kind != ports.RunRecheck || checks.Passed) {
+		r.product = &p
+	}
+	if !checks.Passed {
+		retry, failureErr := r.checkFailure(ctx, p, checks, &s.feedback)
+		if !retry {
+			return emptyProduct, emptyChecks, stageFinished, failureErr
+		}
+		return emptyProduct, emptyChecks, stageRetry, nil
+	}
+	track.VerificationFailures = 0
+	track.passed("checks")
+	return p, checks, stageContinue, nil
+}
+
+func (r *execution) runReviewStage(ctx context.Context, s *executionStages, p ports.Product, checks ports.CheckSet) (stageOutcome, error) {
+	if r.task.Reviewer == nil {
+		return stageContinue, nil
+	}
+	track := &r.retry
+	if r.prep.ChecksOnly {
+		return stageFinished, r.finishChecksOnly(ctx, p)
+	}
+	s.reviewRound++
+	track.Category = "review_rework"
+	if err := r.progress(ctx, "review"); err != nil {
+		return stageFinished, err
+	}
+	verdict, sessions, err := r.review(ctx, p, checks, s.reviewRound, s.previous, s.reviewSessions)
+	if err != nil {
+		return stageFinished, err
+	}
+	s.reviewSessions = sessions
+	if result := r.executionResult; result != nil {
+		result.Risks = nil
+		result.RisksOmitted = max(0, len(verdict.Risks)-20)
+		for _, risk := range verdict.Risks[:min(len(verdict.Risks), 20)] {
+			if text := task.ResultText(r.text(risk, 4096)); text != "" {
+				result.Risks = append(result.Risks, text)
+			} else {
+				result.RisksOmitted++
+			}
+		}
+	}
+	switch verdict.Verdict {
+	case "approve":
+	case "request_changes":
+		track.ReviewReworks++
+		s.previous = verdict.Findings
+		s.feedback, err = reviewFeedback(s.previous)
 		if err != nil {
-			if len(violations) == 0 {
-				return err
-			}
-			retry, repairErr := r.guardrailFailure(ctx, p, violations, &feedback)
-			if !retry {
-				return repairErr
-			}
-			continue
+			return stageFinished, err
 		}
-		track.passed("guardrail")
+		track.reviewFailure(verdict.Findings)
+		if !s.verificationOnly && s.reviewRound >= track.MaxReviewRounds {
+			titles := make([]string, 0, min(len(verdict.Findings), 4))
+			for _, finding := range verdict.Findings[:min(len(verdict.Findings), 4)] {
+				titles = append(titles, r.text(finding.Title, 160))
+			}
+			checkSummary := "No automated checks configured"
+			if len(checks.Receipts) > 0 {
+				checkSummary = fmt.Sprintf("Automated checks passed (%d criteria)", len(checks.Receipts))
+			}
+			r.reviewQuestion = fmt.Sprintf("Review round %d reached the limit of %d. %s. Latest review: %d findings. %s. Answer +1 to +50 and resume, or stop the task.", s.reviewRound, track.MaxReviewRounds, checkSummary, len(verdict.Findings), strings.Join(titles, "; "))
+			return stageFinished, r.block(ctx, "REVIEW_CHANGES_REQUESTED", r.reviewQuestion)
+		}
+		if paused, err := r.repeatedPause(ctx, &s.feedback); paused {
+			return stageFinished, err
+		}
+		if s.verificationOnly {
+			return stageFinished, r.block(ctx, "REVIEW_CHANGES_REQUESTED", "Inspect the retained review findings.")
+		}
+		if err := r.progress(ctx, "review"); err != nil {
+			return stageFinished, err
+		}
+		return stageRetry, nil
+	case "blocked":
+		return stageFinished, r.block(ctx, "REVIEW_BLOCKED", r.text(verdict.Summary, 2000))
+	default:
+		return stageFinished, invalid(ports.ErrInvalidEvidence)
+	}
+	return stageContinue, nil
+}
+
+func (r *execution) completeExecution(ctx context.Context, s *executionStages, p ports.Product) (stageOutcome, error) {
+	r.retry.progress()
+	if err := r.verifyProduct(ctx, p); err != nil {
+		return stageFinished, err
+	}
+	if err := r.requireVerificationCoverage(ctx, p); err != nil {
+		return stageFinished, err
+	}
+	if r.task.Spec.Contract.CommitOnCompletion && (r.prep.Kind != ports.RunRecheck || r.unpublishedVerificationRecovery()) {
 		if repair, err := r.landingRepair(ctx, true); err != nil {
-			return err
+			return stageFinished, err
 		} else if repair {
-			repairing, feedback = true, landingRepairFeedback
+			s.repairing, s.feedback = true, landingRepairFeedback
 			r.product = nil
-			continue
+			return stageRetry, nil
 		}
 		if err := r.requireLandingResolution(ctx); err != nil {
-			return err
+			return stageFinished, err
 		}
-		r.hostCheckReceipt = 0
-		if handled, err := r.handoffChecks(ctx, p); handled || err != nil {
-			return err
+		reason := ports.ErrHostFinalizationPending
+		r.stage = "host_finalization"
+		if err := r.settle(ctx, "blocked", &reason, "Resume to reconcile host Git finalization.", nil); err != nil {
+			return stageFinished, err
 		}
-		p, checks, err := r.check(ctx, p)
-		if err != nil {
-			return err
+		if r.binding.Task.Kind != ports.StandaloneTask || r.binding.Task.Node != nil {
+			return stageFinished, nil
 		}
-		if checks.Failure == nil && (r.prep.Kind != ports.RunRecheck || checks.Passed) {
-			r.product = &p
-		}
-		if !checks.Passed {
-			retry, failureErr := r.checkFailure(ctx, p, checks, &feedback)
-			if !retry {
-				return failureErr
-			}
-			continue
-		}
-		track.VerificationFailures = 0
-		track.passed("checks")
-		if cfg := r.task.Reviewer; cfg != nil {
-			if r.prep.ChecksOnly {
-				return r.finishChecksOnly(ctx, p)
-			}
-			reviewRound++
-			track.Category = "review_rework"
-			if err = r.progress(ctx, "review"); err != nil {
-				return err
-			}
-			verdict, sessions, err := r.review(ctx, p, checks, reviewRound, previous, reviewSessions)
-			if err != nil {
-				return err
-			}
-			reviewSessions = sessions
-			if r.executionResult != nil {
-				r.executionResult.Risks = nil
-				r.executionResult.RisksOmitted = max(0, len(verdict.Risks)-20)
-				for _, risk := range verdict.Risks[:min(len(verdict.Risks), 20)] {
-					if text := task.ResultText(r.text(risk, 4096)); text != "" {
-						r.executionResult.Risks = append(r.executionResult.Risks, text)
-					}
-				}
-			}
-			switch verdict.Verdict {
-			case "approve":
-			case "request_changes":
-				track.ReviewReworks++
-				previous = verdict.Findings
-				feedback, err = reviewFeedback(previous)
-				if err != nil {
-					return err
-				}
-				track.reviewFailure(verdict.Findings)
-				if !verificationOnly && reviewRound >= track.MaxReviewRounds {
-					titles := make([]string, 0, min(len(verdict.Findings), 4))
-					for _, finding := range verdict.Findings[:min(len(verdict.Findings), 4)] {
-						titles = append(titles, r.text(finding.Title, 160))
-					}
-					checkSummary := "No automated checks configured"
-					if len(checks.Receipts) > 0 {
-						checkSummary = fmt.Sprintf("Automated checks passed (%d criteria)", len(checks.Receipts))
-					}
-					r.reviewQuestion = fmt.Sprintf("Review round %d reached the limit of %d. %s. Latest review: %d findings. %s. Answer +1 to +50 and resume, or stop the task.", reviewRound, track.MaxReviewRounds, checkSummary, len(verdict.Findings), strings.Join(titles, "; "))
-					return r.block(ctx, "REVIEW_CHANGES_REQUESTED", r.reviewQuestion)
-				}
-				if paused, err := r.repeatedPause(ctx, &feedback); paused {
-					return err
-				}
-				if verificationOnly {
-					return r.block(ctx, "REVIEW_CHANGES_REQUESTED", "Inspect the retained review findings.")
-				}
-				if err := r.progress(ctx, "review"); err != nil {
-					return err
-				}
-				continue
-			case "blocked":
-				return r.block(ctx, "REVIEW_BLOCKED", r.text(verdict.Summary, 2000))
-			default:
-				return invalid(ports.ErrInvalidEvidence)
-			}
-		}
-		track.progress()
-		if err = r.verifyProduct(ctx, p); err != nil {
-			return err
-		}
-		if err = r.requireVerificationCoverage(ctx, p); err != nil {
-			return err
-		}
-		if r.task.Spec.Contract.CommitOnCompletion && (r.prep.Kind != ports.RunRecheck || r.unpublishedVerificationRecovery()) {
-			if repair, err := r.landingRepair(ctx, true); err != nil {
-				return err
-			} else if repair {
-				repairing, feedback = true, landingRepairFeedback
-				r.product = nil
-				continue
-			}
-			if err := r.requireLandingResolution(ctx); err != nil {
-				return err
-			}
-			reason := ports.ErrHostFinalizationPending
-			r.stage = "host_finalization"
-			if err = r.settle(ctx, "blocked", &reason, "Resume to reconcile host Git finalization.", nil); err != nil {
-				return err
-			}
-			if r.binding.Task.Kind != ports.StandaloneTask || r.binding.Task.Node != nil {
-				return nil
-			}
-			// The original owner can finalize only the existing sealed
-			// product. Product/input drift is checked again inside the fence.
-			return r.publish(ctx)
-		}
-		return r.settle(ctx, "completed", nil, "", terminalNotice(r.task, r.binding.RunID, r.binding.Attempt, ports.NoticeCompletion, ""))
+		// The original owner can finalize only the existing sealed
+		// product. Product/input drift is checked again inside the fence.
+		return stageFinished, r.publish(ctx)
 	}
+	return stageFinished, r.settle(ctx, "completed", nil, "", terminalNotice(r.task, r.binding.RunID, r.binding.Attempt, ports.NoticeCompletion, ""))
 }
 
 func (r *execution) text(s string, limit int) string {

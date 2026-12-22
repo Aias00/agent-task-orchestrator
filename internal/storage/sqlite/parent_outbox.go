@@ -40,11 +40,9 @@ func (s *Parents) WithParentNotice(ctx context.Context, id ports.TaskID, notice 
 		if _, ok := p.Notifications[notice]; !ok {
 			return nil
 		}
-		dirty, err := fn(&p, true, time.Now().UTC())
-		if err != nil || !dirty {
-			return err
-		}
-		return saveParentOutbox(ctx, tx, &p)
+		return p.UpdateNotice(true, time.Now(), fn, func() error {
+			return saveParentOutbox(ctx, tx, &p)
+		})
 	})
 }
 

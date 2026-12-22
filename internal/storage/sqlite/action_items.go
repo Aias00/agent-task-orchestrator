@@ -23,8 +23,8 @@ func (s *Local) ActionItemTasks(ctx context.Context) (rows []ActionItemTask, err
 		tasks, err := readRows(ctx, tx, s.scanTask, "SELECT "+taskColumns+`
 			FROM tasks WHERE status IN ('blocked','waiting_input','awaiting_acceptance','unknown','dispatch_unknown')
 			OR status='completed' AND product_json IS NOT NULL
-			OR reason IN ('EXECUTION_UNKNOWN','INPUT_DELIVERY_UNKNOWN','DISPATCH_UNKNOWN')
-			OR EXISTS(SELECT 1 FROM questions WHERE task_id=tasks.id AND state='open')`)
+			OR status NOT IN ('completed','stopped') AND reason IN ('EXECUTION_UNKNOWN','INPUT_DELIVERY_UNKNOWN','DISPATCH_UNKNOWN')
+			OR status NOT IN ('completed','stopped') AND EXISTS(SELECT 1 FROM questions WHERE task_id=tasks.id AND state='open')`)
 		if err != nil {
 			return err
 		}

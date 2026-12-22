@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"golang.org/x/sys/unix"
 )
@@ -332,7 +333,7 @@ func (r *Repository) ArchiveCleanup(ctx context.Context, wt ports.Worktree, pare
 		return "", err
 	}
 	if !taskPattern.MatchString(string(parent)) || !filepath.IsAbs(r.ArtifactsDir) ||
-		inside(r.ArtifactsDir, wt.Task.Repository.Root) || inside(r.ArtifactsDir, filepath.Dir(wt.Path)) || !digestPattern.MatchString(string(s.Digest)) {
+		platform.PathWithin(r.ArtifactsDir, wt.Task.Repository.Root) || platform.PathWithin(r.ArtifactsDir, filepath.Dir(wt.Path)) || !digestPattern.MatchString(string(s.Digest)) {
 		return "", failure(ports.ErrBindingChanged, "cleanup archive placement is invalid")
 	}
 	dir := filepath.Join(r.ArtifactsDir, "cleanup", string(parent))

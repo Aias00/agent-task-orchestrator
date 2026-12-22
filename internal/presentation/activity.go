@@ -14,7 +14,7 @@ func ActivityPage(view ports.StatusView, now time.Time) ports.ActivityPage {
 		page = *view.Activity
 	}
 	s := &page.Summary
-	s.Status = legacyStatus(view, boolField(view.Document, "legacy_advisory_completion"))
+	s.Status = displayStatus(view)
 	if s.ReviewTrend == nil {
 		s.ReviewTrend = []ports.ReviewRound{}
 	}

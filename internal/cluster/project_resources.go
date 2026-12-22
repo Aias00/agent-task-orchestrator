@@ -189,20 +189,6 @@ func (a ProjectResources) CleanupResource(ctx context.Context, r ports.StoredPro
 	return err
 }
 
-func (a ProjectResources) AuthorizeAttachment(ctx context.Context, c ports.Caller, repo ports.RepoAlias) error {
-	if _, err := a.authorize(ctx, c, ports.OpRepositories, nil, nil, nil); err != nil {
-		return err
-	}
-	for id := range a.RPC.Endpoints {
-		if err := a.CheckPlacement(ctx, c, ports.OpRepositories, repo, id); err == nil {
-			return nil
-		} else if !missing(err) {
-			return err
-		}
-	}
-	return contract.Error(ports.ErrNotFound, nil)
-}
-
 func (a ProjectResources) ReadAttachment(ctx context.Context, c ports.Caller, ref ports.GitAttachment, source *ports.GitAttachmentSource) (out ports.GitAttachmentData, err error) {
 	if _, err := a.authorize(ctx, c, ports.OpRepositories, nil, nil, nil); err != nil {
 		return out, err

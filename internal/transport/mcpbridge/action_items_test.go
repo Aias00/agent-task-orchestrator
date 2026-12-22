@@ -3,8 +3,10 @@ package mcpbridge
 import (
 	"context"
 	"encoding/json"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/ingress"
 	"testing"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -21,7 +23,7 @@ func TestActionItemsSchemaEnforcedOnMCPCall(t *testing.T) {
 		Scopes:    map[ports.Scope]bool{ports.ScopeRead: true},
 		Authority: ports.LocalAuthority,
 	}
-	srv, err := newServer(gw, principal)
+	srv, err := newServerForTransport(gw, principal, ingress.MCPStdio, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,9 +60,25 @@ func TestActionItemsSchemaEnforcedOnMCPCall(t *testing.T) {
 		}
 	}
 	// Verify schemaValue converts json.Number integers cleanly for jsonschema validation.
-	schema, err := actionItemsSchema(ports.LocalAuthority)
+	tools, err := session.ListTools(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	var schema jsonschema.Schema
+	for _, tool := range tools.Tools {
+		if tool.Name == "ato_action_items" {
+			raw, err := json.Marshal(tool.InputSchema)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(raw, &schema); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+	}
+	if schema.Type != "object" {
+		t.Fatal("action-items schema missing from tool discovery")
 	}
 	resolved, err := schema.Resolve(nil)
 	if err != nil {

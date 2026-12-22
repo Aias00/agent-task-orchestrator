@@ -26,9 +26,7 @@ import (
 )
 
 func TestAttemptReviewWorkbenchAndRecovery(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires isolated Git integration")
-	}
+	requireGitIntegration(t)
 	r := newReviewRegression(t, map[string]any{"agent": map[string]any{"kind": "claude"}, "max_review_rounds": 3}, nil)
 	r.queries.Git = r.engine.Products.(*gitops.Repository)
 	git := fixtureGit(t, r.localFixture)

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
@@ -34,7 +35,7 @@ func readCloseout(path, digest string) (*sqlite.UpgradeCloseout, error) {
 		return nil, bad
 	}
 	const limit = 8 << 20
-	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	raw, err := platform.ReadRegular(f, limit)
 	sum := sha256.Sum256(raw)
 	if err != nil || len(raw) > limit || hex.EncodeToString(sum[:]) != digest {
 		return nil, bad

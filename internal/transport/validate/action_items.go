@@ -1,8 +1,6 @@
 package validate
 
 import (
-	"unicode/utf8"
-
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
@@ -12,7 +10,7 @@ func actionItemsArguments(args map[string]any) error {
 		switch field {
 		case "repo", "node":
 			s, ok := value.(string)
-			if !ok || !utf8.ValidString(s) || !contract.ValidAlias(s) {
+			if !ok || !contract.ValidAlias(s) {
 				return usage()
 			}
 		case "cursor":
@@ -21,7 +19,7 @@ func actionItemsArguments(args map[string]any) error {
 				return usage()
 			}
 		case "parent_task_id":
-			if _, err := requireTask(args, field); err != nil {
+			if err := requireID(args, field, "task"); err != nil {
 				return err
 			}
 		case "questions_only":

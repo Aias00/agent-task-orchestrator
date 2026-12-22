@@ -20,21 +20,8 @@ import (
 
 func reviewMCP(t *testing.T, f *localFixture, h http.Handler, token, tool string, args map[string]any) envelope.Result {
 	t.Helper()
-	payload, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": tool, "arguments": args}})
-	must(t, err)
-	req := request(f.ctx, "POST", "/mcp", string(payload), "")
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	req.Header.Set("Authorization", "Bearer "+token)
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, req)
-	result := decode[struct {
-		Result struct{ Content []struct{ Text string } }
-		Error  json.RawMessage
-	}](t, w.Body.Bytes())
-	if w.Code != 200 || len(result.Result.Content) != 1 {
-		t.Fatalf("MCP %s response: %d %s", tool, w.Code, w.Body.String())
-	}
-	return decode[envelope.Result](t, []byte(result.Result.Content[0].Text))
+	reply, _ := callMCP(t, f.ctx, h, token, "", tool, args)
+	return reply
 }
 
 func TestReviewServicePanelSubmissionReplayAndTimeoutMetadata(t *testing.T) {
@@ -69,7 +56,7 @@ func TestReviewServicePanelSubmissionReplayAndTimeoutMetadata(t *testing.T) {
 	preview := decode[struct {
 		Reviewer struct{ Members []map[string]any }
 	}](t, view.Data)
-	if len(preview.Reviewer.Members) != 2 || preview.Reviewer.Members[0]["timeout_source"] != nil || preview.Reviewer.Members[1]["timeout_source"] != "spec" {
+	if len(preview.Reviewer.Members) != 2 || preview.Reviewer.Members[0]["timeout_source"] != nil || preview.Reviewer.Members[1]["timeout_source"] != nil {
 		t.Fatalf("provenance lost: %s", view.Data)
 	}
 	args["request_id"] = "new-panel-intent"

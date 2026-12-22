@@ -176,6 +176,33 @@ func headEnv(ctx context.Context, wt ports.Worktree) (string, []string, error) {
 	return head, env, err
 }
 
+type visibleFileVisitor func(rootFD int, name string, file *visibleEntry) error
+
+func walkVisibleFiles(ctx context.Context, root string, names []string, limit int64, secureRoot bool, visit visibleFileVisitor) error {
+	open := worktreeFD
+	if secureRoot {
+		open = openAbsoluteDirectory
+	}
+	fd, err := open(root)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		file, err := readVisible(fd, name, limit)
+		if err != nil {
+			return err
+		}
+		if err := visit(fd, name, file); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func fingerprintWithLimit(ctx context.Context, wt ports.Worktree, links []string, limit int64, attemptGitDir string) (string, error) {
 	root := wt.Path
 	fileLimit := limit
@@ -216,35 +243,28 @@ func fingerprintWithLimit(ctx context.Context, wt ports.Worktree, links []string
 			gitlinks[name] = ""
 		}
 	}
-	fd, err := openAbsoluteDirectory(root)
-	if err != nil {
-		return "", err
-	}
-	defer unix.Close(fd)
-	rows := make([][]any, 0, len(gitlinks))
-	for _, name := range sortedKeys(gitlinks) {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
+	names := sortedKeys(gitlinks)
+	selected := names[:0]
+	for _, name := range names {
 		if excluded(name, links, false) {
 			continue
 		}
 		if err := checkUTF8(name); err != nil {
 			return "", err
 		}
-		file, err := readVisible(fd, name, fileLimit)
-		if err != nil {
-			return "", err
-		}
+		selected = append(selected, name)
+	}
+	rows := make([][]any, 0, len(selected))
+	err = walkVisibleFiles(ctx, root, selected, fileLimit, true, func(fd int, name string, file *visibleEntry) error {
 		if file != nil && limit >= 0 && int64(len(file.data)) > limit {
-			return "", failure(ports.ErrArtifactTooLarge, "attempt product file exceeds the collection limit")
+			return failure(ports.ErrArtifactTooLarge, "attempt product file exceeds the collection limit")
 		}
 		switch {
 		case file == nil:
 			rows = append(rows, []any{name, "missing"})
 		case file.kind == unix.S_IFLNK:
 			if err := checkUTF8(string(file.data)); err != nil {
-				return "", err
+				return err
 			}
 			rows = append(rows, []any{name, "link", string(file.data)})
 		case file.kind == unix.S_IFREG:
@@ -253,7 +273,7 @@ func fingerprintWithLimit(ctx context.Context, wt ports.Worktree, links []string
 			var submodule any
 			gitlink, err := observedGitlink(ctx, fd, wt, attemptGitDir, name, file.stat, gitlinks[name])
 			if err != nil {
-				return "", err
+				return err
 			}
 			if gitlink.head != "" {
 				submodule = gitlink.head
@@ -262,6 +282,10 @@ func fingerprintWithLimit(ctx context.Context, wt ports.Worktree, links []string
 		default:
 			rows = append(rows, []any{name, "other", file.kind})
 		}
+		return nil
+	})
+	if err != nil {
+		return "", err
 	}
 	payload, err := canonical(map[string]any{"head": head, "index": sha(staged), "entries": rows})
 	if err != nil {
@@ -356,37 +380,25 @@ func collectRawSnapshot(ctx context.Context, wt ports.Worktree, links []string, 
 	if err != nil {
 		return p, err
 	}
-	var fd int
-	if bounded {
-		fd, err = openAbsoluteDirectory(wt.Path)
-	} else {
-		fd, err = worktreeFD(wt.Path)
-	}
-	if err != nil {
-		return p, err
-	}
-	defer unix.Close(fd)
 	rows := make([][3]string, 0, len(names))
 	p.entries = make(entries, len(names))
-	for _, name := range sortedKeys(names) {
-		if err := ctx.Err(); err != nil {
-			return p, err
-		}
-		original, had := p.baseline[name]
+	paths := sortedKeys(names)
+	visible := paths[:0]
+	for _, name := range paths {
 		if excluded(name, links, true) {
-			if had {
+			if original, had := p.baseline[name]; had {
 				p.entries[name] = original
 			}
 			continue
 		}
-		file, err := readVisible(fd, name, fileLimit)
-		if err != nil {
-			return p, err
-		}
+		visible = append(visible, name)
+	}
+	err = walkVisibleFiles(ctx, wt.Path, visible, fileLimit, bounded, func(fd int, name string, file *visibleEntry) error {
+		original := p.baseline[name]
 		stagedEntry := staged[name]
 		if file == nil || file.kind == unix.S_IFDIR {
 			if stagedEntry.mode != "160000" {
-				continue
+				return nil
 			}
 			rows = append(rows, [3]string{hex.EncodeToString([]byte(name)), stagedEntry.mode, stagedEntry.oid})
 			gitlink := stagedEntry
@@ -394,48 +406,52 @@ func collectRawSnapshot(ctx context.Context, wt ports.Worktree, links []string, 
 				// The publication fingerprint uses the index entry above.
 				// Attempt trees omit gitlinks whose checkout is absent.
 				if file == nil {
-					continue
+					return nil
 				}
 				observed, err := observedGitlink(ctx, fd, wt, attemptGitDir, name, file.stat, stagedEntry.oid)
 				if err != nil {
-					return p, err
+					return err
 				}
 				if observed.commit == "" {
-					continue
+					return nil
 				}
 				gitlink.oid = observed.commit
 			}
 			p.entries[name] = gitlink
-			continue
+			return nil
 		}
 		if file.kind != unix.S_IFREG && file.kind != unix.S_IFLNK {
-			return p, failure(ports.ErrHostGitFailed, "unsupported file type in product")
+			return failure(ports.ErrHostGitFailed, "unsupported file type in product")
 		}
 		if bounded && len(file.data) > attemptFileBytes {
-			return p, failure(ports.ErrArtifactTooLarge, "attempt snapshot file exceeds the collection limit")
+			return failure(ports.ErrArtifactTooLarge, "attempt snapshot file exceeds the collection limit")
 		}
 		oid, err := rawOID(format, file.data)
 		if err != nil {
-			return p, err
+			return err
 		}
 		current := entry{file.mode(), oid}
 		if bounded && original.oid != current.oid {
 			changedBytes += len(file.data)
 			if changedBytes > attemptSnapshotBytes {
-				return p, failure(ports.ErrArtifactTooLarge, "attempt snapshot exceeds the changed content limit")
+				return failure(ports.ErrArtifactTooLarge, "attempt snapshot exceeds the changed content limit")
 			}
 		}
 		p.entries[name] = current
 		rows = append(rows, [3]string{hex.EncodeToString([]byte(name)), current.mode, sha(file.data)})
 		if write && original.oid != current.oid {
 			if expected != nil && expected[name] != current {
-				return p, failure(ports.ErrProductChanged, "raw worktree changed")
+				return failure(ports.ErrProductChanged, "raw worktree changed")
 			}
 			written, err := git(ctx, wt.Path, env, file.data, "hash-object", "-w", "--stdin")
 			if err != nil || strings.TrimSpace(string(written)) != oid {
-				return p, failure(ports.ErrHostGitFailed, "raw Git blob could not be written")
+				return failure(ports.ErrHostGitFailed, "raw Git blob could not be written")
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		return p, err
 	}
 	payload, err := canonical([]any{"host-git-v1", wt.Base, rows})
 	if err != nil {

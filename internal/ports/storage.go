@@ -6,22 +6,17 @@ import (
 )
 
 type TaskRecord struct {
-	Summary                  TaskSummary
-	Spec                     FrozenSpec
-	Revision                 Revision
-	Worktree                 *Worktree
-	WorktreeState            string
-	Stop                     bool
-	Origin                   SubmissionOrigin
-	Product                  *Product
-	Acceptance               *ControlReceipt
-	Reviewer                 *ReviewerConfig
-	HostGit                  *GitPublication
-	LegacyAdvisoryCompletion bool
-	// Historical provenance only; these fields never impose run deadlines.
-	LegacySpecTimeoutSource  *string
-	LegacyReviewerSources    map[string]string
-	LegacyReviewerSourcesRaw JSONDocument
+	Summary       TaskSummary
+	Spec          FrozenSpec
+	Revision      Revision
+	Worktree      *Worktree
+	WorktreeState string
+	Stop          bool
+	Origin        SubmissionOrigin
+	Product       *Product
+	Acceptance    *ControlReceipt
+	Reviewer      *ReviewerConfig
+	HostGit       *GitPublication
 }
 
 type TaskRows interface {
@@ -140,13 +135,6 @@ type GitFinalizationTx interface {
 	FinishPublication(context.Context, GitPublication, RunOutcome) error
 }
 
-// WithPublicationFence holds the same owner/STOP/input authority across the
-// short local ref CAS. It may only invoke the already authorized ref update
-// once. The intent is committed before entry and reconciled after loss.
-type GitPublicationFence interface {
-	WithPublicationFence(context.Context, GitCandidate, InputSnapshot, func(context.Context) (GitPublication, error)) (GitPublication, error)
-}
-
 // LocalPublicationTx combines the short local effect and database settlement.
 // The precommitted candidate remains the reconciliation anchor on commit loss.
 type LocalPublicationTx interface {
@@ -166,17 +154,6 @@ type RunRequestLookup interface {
 type RunLaunchTx interface {
 	ReserveRunLaunch(context.Context, LaunchIntent) error
 	SettleRunLaunch(context.Context, LaunchSettlement) (LaunchReceipt, error)
-}
-
-type NotificationSchemaMode string
-
-const (
-	NotificationUpgrade  NotificationSchemaMode = "upgrade"
-	NotificationRollback NotificationSchemaMode = "rollback"
-)
-
-type LocalMaintenance interface {
-	NotificationSchema(context.Context, NotificationSchemaMode) (int, error)
 }
 
 type RequestIntent struct {

@@ -12,13 +12,10 @@ func nullable(rule object) object {
 	return combine(rule, object{"type": []string{rule["type"].(string), "null"}})
 }
 
-func SubmissionSchema(cluster bool) (ports.JSONDocument, error) {
-	return Encode(submissionSchema(cluster))
-}
-
 func submissionSchema(cluster bool) object {
 	fields := specProperties()
 	if cluster {
+		delete(fields, "check_files")
 		fields["base_ref"] = stringRule(1, 255, `^(?![-./]|@$)(?!.*(?:\.\.|@\{|//|/\.|\.lock(?:/|$)|[./]$))[^\s\u0000-\u001f\u007f~^:?*\[\\$\u0060;&|<>()]+$`)
 	}
 	single := schema(fields, taskRequired...)
@@ -44,6 +41,8 @@ func submissionSchema(cluster bool) object {
 		childReq = append(childReq, "execution_node_id")
 		parentProps["integration_node_id"], parentProps["final_node_id"] = aliasRule, aliasRule
 		parentReq = append(append([]string{}, parentReq...), "integration_node_id", "final_node_id")
+	} else {
+		childProps["check_files"], parentProps["check_files"] = fields["check_files"], fields["check_files"]
 	}
 	parentProps["children"] = arrayRule(schema(childProps, childReq...), 1, 64)
 	parent := schema(parentProps, parentReq...)
@@ -104,6 +103,8 @@ func specProperties() object {
 	return object{"schema_version": object{"type": "integer", "const": 1}, "repo": aliasRule,
 		"base_ref":        stringRule(1, 255, "^(?!-)[^\\s\\u0000-\\u001f\\u007f$`\\\\;&|<>()]+$"),
 		"worker_contract": worker, "reviewer": reviewerSchema(model, pathRule), "guardrails": guard,
+		"check_files": combine(arrayRule(pathRule, 0, maxCheckFiles), object{"uniqueItems": true,
+			"description": "Freeze explicitly listed Git files and supported direct check entry points at the original base."}),
 		"worktree": nullable(schema(object{"shared_env_links": links}))}
 }
 
@@ -162,9 +163,9 @@ func workerResultSchema(strict bool) (ports.JSONDocument, error) {
 	evidence := schema(object{"path": stringRule(1, blockerPathMax, pattern(blockerPathPattern)),
 		"lines": stringRule(0, 32, pattern("(?:"+linePattern+")?")), "observation": stringRule(1, blockerTextMax, "")}, evidenceFields...)
 	details := schema(object{"version": intRule(1, 1), "category": choice(blockerCategories...),
-		"missing":         arrayRule(stringRule(1, blockerTextMax, ""), 0, blockerListMax),
-		"evidence":        arrayRule(evidence, 0, blockerListMax),
-		"affected":        arrayRule(stringRule(1, blockerLabelMax, pattern(blockerLabelPattern)), 0, blockerListMax),
+		"missing":         arrayRule(stringRule(1, blockerTextMax, ""), 0, WorkerBlockerMaxItems),
+		"evidence":        arrayRule(evidence, 0, WorkerBlockerMaxItems),
+		"affected":        arrayRule(stringRule(1, blockerLabelMax, pattern(blockerLabelPattern)), 0, WorkerBlockerMaxItems),
 		"suggested_owner": stringRule(0, blockerLabelMax, pattern("(?:"+blockerLabelPattern+")?")),
 		"next_step":       stringRule(0, blockerTextMax, "")}, detailFields...)
 	return Encode(schema(object{"status": choice("completed", "blocked", "needs_input"), "summary": stringRule(1, 8192, ""),

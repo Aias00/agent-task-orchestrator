@@ -18,7 +18,24 @@ func (s *Local) bindCheckSources(ctx context.Context, tx *sql.Tx, checks []ports
 	return s.bindCheckSourcesForSpec(ctx, tx, checks, nil)
 }
 
-func (s *Local) bindCheckSourcesForSpec(ctx context.Context, tx *sql.Tx, checks []ports.CheckReceipt, spec *ports.SHA256) error {
+func (s *Local) bindTaskCheckSources(ctx context.Context, tx *sql.Tx, id ports.TaskID, checks []ports.CheckReceipt) error {
+	if len(checks) == 0 {
+		return nil
+	}
+	t, err := s.task(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if t.Spec.CheckFiles == nil {
+		return s.bindCheckSources(ctx, tx, checks)
+	}
+	return s.bindCheckSourcesForSpec(ctx, tx, checks, &t.Spec)
+}
+
+func (s *Local) bindCheckSourcesForSpec(ctx context.Context, tx *sql.Tx, checks []ports.CheckReceipt, spec *ports.FrozenSpec) error {
+	if spec != nil && spec.CheckFiles != nil {
+		return s.bindProtectedCheckSources(ctx, tx, *spec, checks)
+	}
 	type batchKey struct {
 		run     ports.RunID
 		attempt ports.Attempt
@@ -58,7 +75,7 @@ func (s *Local) bindCheckSourcesForSpec(ctx context.Context, tx *sql.Tx, checks 
 					return err
 				}
 				if d.Source == "checks" && d.Attempt == key.attempt && d.Binding != nil && d.Binding.Version == 1 && d.Binding.Source != "" && d.Revision != nil &&
-					(spec == nil || d.Binding.Spec == *spec) &&
+					d.Binding.CheckFiles == "" && (spec == nil || d.Binding.Spec == spec.Digest) &&
 					record.Get[ports.SHA256](doc, "input_sha256") == d.Input &&
 					record.Equal(record.Get[*ports.Revision](doc, "input_revision"), d.Revision) &&
 					record.Equal(record.Get[*ports.ProductID](doc, "product_id"), d.Product) {
@@ -111,9 +128,9 @@ func (s *Local) verificationSnapshot(ctx context.Context, target ports.TaskBindi
 			return record.Error(ports.ErrBindingChanged)
 		}
 		f := task.CriterionFacts{TaskID: target.ID, RunID: t.active, Base: t.Spec.Base, Generation: target.Generation,
-			LegacyAdvisory: t.LegacyAdvisoryCompletion}
+			CheckFilesSHA256: t.Spec.CheckFilesDigest()}
 		if t.Product != nil && t.active != nil && t.Product.Run.RunID == *t.active &&
-			t.Product.Base == t.Spec.Base && !t.LegacyAdvisoryCompletion {
+			t.Product.Base == t.Spec.Base {
 			p := t.Product
 			f.ProductID = &p.ID
 			if p.InputRevision != nil && p.InputSHA256 != nil {
@@ -136,14 +153,21 @@ func (s *Local) verificationSnapshot(ctx context.Context, target ports.TaskBindi
 		}
 		fields := checkFields
 		limit := ""
-		var spec *ports.SHA256
+		var spec *ports.FrozenSpec
+		if t.Spec.CheckFiles != nil {
+			spec = &t.Spec
+		}
 		if goal != nil {
 			if len(t.Spec.Contract.Acceptance) > ports.TaskGoalCriterionLimit {
 				return record.Error(ports.ErrInputLimit)
 			}
-			fields = `c.id,c.task_id,c.run_id,c.attempt,c.criterion_id,c.state,c.receipt_id,'',NULL,c.product_id,c.base_commit`
+			diagnostic := "NULL"
+			if t.Spec.CheckFiles != nil {
+				diagnostic = "c.diagnostic_json"
+			}
+			fields = `c.id,c.task_id,c.run_id,c.attempt,c.criterion_id,c.state,c.receipt_id,'',` + diagnostic + `,c.product_id,c.base_commit`
 			limit = " LIMIT 257"
-			spec = &t.Spec.Digest
+			spec = &t.Spec
 			if f.Inputs == nil || !contract.ValidSHA(f.Inputs.Digest) {
 				f.ProductID = nil
 			}
@@ -176,19 +200,7 @@ func (s *Local) verificationSnapshot(ctx context.Context, target ports.TaskBindi
 			}
 		}
 		criteria = task.CriterionEvidence(t.Spec.Contract.Acceptance, f)
-		for i := range criteria {
-			row := &criteria[i]
-			if row.State != "passed" || row.Reason != nil {
-				continue
-			}
-			reason := "missing_closed_inputs"
-			if row.Criterion.Kind == ports.ManualCriterion {
-				reason = "human_decision"
-			} else if row.Source == nil || row.Source.Event == nil {
-				reason = "missing_dispatch_binding"
-			}
-			row.Reason = &reason
-		}
+		annotateCriterionEvidenceReasons(criteria, f.Inputs)
 		if !history {
 			checks = f.Checks
 			return nil
@@ -199,9 +211,36 @@ func (s *Local) verificationSnapshot(ctx context.Context, target ports.TaskBindi
 		if err != nil {
 			return err
 		}
+		if t.Spec.CheckFiles != nil {
+			return s.bindCheckSourcesForSpec(ctx, tx, checks, &t.Spec)
+		}
 		return s.bindCheckSources(ctx, tx, checks)
 	})
 	return
+}
+
+// annotateCriterionEvidenceReasons keeps legacy evidence visibly limited when
+// it lacks a closed input snapshot. A current check with a valid dispatch and
+// input binding is already fully applicable and must remain eligible evidence.
+func annotateCriterionEvidenceReasons(criteria []ports.CriterionEvidence, inputs *ports.InputSnapshot) {
+	for i := range criteria {
+		row := &criteria[i]
+		if row.State != "passed" || row.Reason != nil {
+			continue
+		}
+		reason := ""
+		switch {
+		case row.Criterion.Kind == ports.ManualCriterion:
+			reason = "human_decision"
+		case row.Source == nil || row.Source.Event == nil:
+			reason = "missing_dispatch_binding"
+		case row.Source.Binding.Input == nil || inputs == nil:
+			reason = "missing_closed_inputs"
+		}
+		if reason != "" {
+			row.Reason = &reason
+		}
+	}
 }
 
 func (s *Local) bindAcceptanceSource(ctx context.Context, tx *sql.Tx, r *ports.ControlReceipt, f *task.CriterionFacts) error {

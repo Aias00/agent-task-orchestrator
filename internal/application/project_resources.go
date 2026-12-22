@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
-	"strings"
 	"time"
-	"unicode"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -38,13 +36,8 @@ func (a *Projects) CaptureResource(ctx context.Context, caller ports.Caller, key
 	slices.Sort(q.Nodes)
 	q.Paths, q.Nodes = slices.Compact(q.Paths), slices.Compact(q.Nodes)
 	for _, path := range q.Paths {
-		if !validText(path, 1024, true) || strings.ContainsRune(path, '\\') || strings.ContainsFunc(path, unicode.IsControl) {
+		if !contract.ValidRepositoryFile(path, false) {
 			return out, api(ports.ErrUsage)
-		}
-		for _, component := range strings.Split(path, "/") {
-			if component == "" || component == "." || component == ".." || strings.EqualFold(component, ".git") {
-				return out, api(ports.ErrUsage)
-			}
 		}
 	}
 	for _, node := range q.Nodes {

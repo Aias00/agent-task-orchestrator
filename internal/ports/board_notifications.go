@@ -48,7 +48,6 @@ const (
 	BoardNoticePending   BoardNoticeState = "pending"
 	BoardNoticeUncertain BoardNoticeState = "uncertain"
 	BoardNoticeSent      BoardNoticeState = "sent"
-	BoardNoticeCancelled BoardNoticeState = "cancelled"
 )
 
 // BoardNotice is a bounded disclosure. External consumers use ID as the

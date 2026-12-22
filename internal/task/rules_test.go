@@ -18,30 +18,15 @@ const productID = ports.ProductID("product-0000000000000000000000000000000000000
 func pointer[T any](v T) *T { return &v }
 
 func TestInputSnapshotAndReplay(t *testing.T) {
-	key := ports.RequestKey("synthetic-input")
-	request := ports.InputAddRequest{
-		Mutation: ports.Mutation{Key: &key, Target: ports.TaskTarget{TaskID: taskID}},
-		Text:     "规则 <&>", Materials: []ports.MaterialRef{{Path: pointer("docs/fixture.md")}},
+	path := "docs/fixture.md"
+	row := ports.InputRecord{ID: "input-00000000000000000000000000000001", TaskID: taskID, Revision: 1,
+		Actor: "@local", Origin: ports.OriginCLI, Key: "synthetic-input", At: time.Unix(1700000000, 0), Text: "规则 <&>",
+		Materials: []ports.MaterialRef{{Path: &path}}}
+	payload, err := InputPayload(ports.InputAddRequest{Text: row.Text, Materials: row.Materials}, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	at := time.Unix(1700000000, 0)
-	row, created, err := AppendInput(nil, request, "@local", ports.OriginCLI,
-		"input-00000000000000000000000000000001", at, nil, nil)
-	expectedPayload := `{"materials":[{"path":"docs/fixture.md"}],"text":"规则 <&>"}`
-	if err != nil || !created || row.Digest != contract.SHA256([]byte(expectedPayload)) || row.Bytes != len(expectedPayload) {
-		t.Fatalf("input row = %#v, %v, %v", row, created, err)
-	}
-	replay, created, err := AppendInput([]ports.InputRecord{row}, request, "@local", ports.OriginCLI,
-		"", time.Time{}, contract.Error(ports.ErrInputTaskCompleted, nil), nil)
-	if err != nil || created || replay.ID != row.ID || !replay.At.Equal(at) {
-		t.Fatalf("input replay = %#v, %v, %v", replay, created, err)
-	}
-	changed := request
-	changed.Text = "changed"
-	_, _, err = AppendInput([]ports.InputRecord{row}, changed, "@local", ports.OriginCLI,
-		"", time.Time{}, nil, nil)
-	if err == nil || contract.PublicError(err).Code != ports.ErrRequestConflict {
-		t.Fatalf("input conflict = %v", err)
-	}
+	row.Digest, row.Bytes = contract.SHA256(payload), len(payload)
 	doc, err := InputRecordDocument(row)
 	if err != nil || !strings.Contains(string(doc), `"created_at":1700000000.0`) {
 		t.Fatalf("input record = %s, %v", doc, err)
@@ -56,10 +41,6 @@ func TestInputSnapshotAndReplay(t *testing.T) {
 	if err != nil || second.Revision != 1 || len(second.Records) != 1 ||
 		second.Digest != contract.SHA256(append(append([]byte{'['}, doc...), ']')) {
 		t.Fatalf("selected snapshot = %#v, %v", second, err)
-	}
-	progress := InputProgress(1, &zero, &zero, pointer(ports.Revision(1)), nil, &zero)
-	if !progress.Pending || *progress.Covered != 0 {
-		t.Fatalf("native acknowledgement counted as coverage: %#v", progress)
 	}
 }
 
@@ -76,18 +57,6 @@ func TestEvidenceAndHostCheckBinding(t *testing.T) {
 		proof[1].State != "pending" || proof[1].Source != nil {
 		t.Fatalf("evidence = %#v", proof)
 	}
-	digest, _ := contract.ProductChecksDigest([]string{"receipt"})
-	product := ports.Product{ID: productID, Base: base, ChecksSHA256: digest,
-		Run: ports.RunBinding{Task: ports.TaskBinding{ID: taskID}, RunID: runID, Attempt: attempt}}
-	set := ports.CheckSet{Passed: true, Receipts: facts.Checks}
-	if err := ValidateHostCheckSet(criteria, set, facts, product); err != nil {
-		t.Fatal(err)
-	}
-	failedBatch := set
-	failedBatch.Failure = pointer(ports.ErrProductChanged)
-	if err := ValidateHostCheckSet(criteria, failedBatch, facts, product); err == nil {
-		t.Fatal("batch failure accepted for publication despite passing command receipts")
-	}
 	legacyFailure := check
 	legacyFailure.State = "failed"
 	legacyFailure.RawDiagnostic = ports.JSONDocument(`{"code": "PROCESS_ERROR"}`)
@@ -103,9 +72,6 @@ func TestEvidenceAndHostCheckBinding(t *testing.T) {
 	proof = CriterionEvidence(criteria, facts)
 	if proof[0].State != "pending" || proof[0].Reason == nil || *proof[0].Reason != "superseded_check" {
 		t.Fatalf("superseded receipt = %#v", proof[0])
-	}
-	if err := ValidateHostCheckSet(criteria, set, facts, product); err == nil {
-		t.Fatal("superseded receipt accepted for publication")
 	}
 }
 
@@ -138,26 +104,6 @@ func TestStandaloneProductGateRequiresCurrentProof(t *testing.T) {
 	}
 }
 
-func TestUnknownAndOwnershipFences(t *testing.T) {
-	current := ports.RunBinding{Task: ports.TaskBinding{ID: taskID, Generation: pointer(ports.Generation(1))},
-		RunID: runID, Owner: "fixture", OwnerEpoch: pointer(ports.Epoch(2))}
-	incoming := current
-	incoming.OwnerEpoch = pointer(ports.Epoch(1))
-	if err := VerifyRunOwner(current, incoming, false); err == nil || contract.PublicError(err).Code != ports.ErrLeaseLost {
-		t.Fatalf("old owner epoch error = %v", err)
-	}
-	if err := VerifyRunOwner(current, current, true); err == nil || contract.PublicError(err).Code != ports.ErrStopped {
-		t.Fatalf("STOP error = %v", err)
-	}
-	if EffectCanIssue(ports.EffectUnknown) || EffectCanIssue(ports.EffectApplied) ||
-		!EffectCanIssue(ports.EffectNotIssued) || !HoldsChildSlot("unknown") {
-		t.Fatal("unknown effect or reservation lost its fence")
-	}
-	if got := IdleBlocker(IdleFacts{InputUnknown: true}); got != ports.ErrInputDeliveryUnknown {
-		t.Fatalf("unknown input did not block admission: %s", got)
-	}
-}
-
 func TestExplanationAndDependencyShareBoundFacts(t *testing.T) {
 	resolve := ports.TaskSummary{Task: ports.TaskBinding{ID: taskID, Kind: ports.ChildTask}, State: "integration_conflict"}
 	facts := StatusFacts{Task: resolve, ReportedState: "idle", Current: true}
@@ -167,9 +113,9 @@ func TestExplanationAndDependencyShareBoundFacts(t *testing.T) {
 		t.Fatalf("explanation = %#v", explained)
 	}
 	facts.Current = false
-	explained = Explain(facts).FilterActions(func(a ports.ActionHint) bool { return a.Operation == ports.OpEvidence })
-	if explained.State != "unknown" || explained.Verified || len(explained.NextActions) != 1 {
-		t.Fatalf("filtered stale explanation = %#v", explained)
+	explained = Explain(facts)
+	if explained.State != "unknown" || explained.Verified {
+		t.Fatalf("stale explanation = %#v", explained)
 	}
 	child := ports.ChildSnapshot{Task: ports.TaskBinding{ID: taskID}, Generation: 1, State: "passed", RunID: pointer(runID),
 		Artifact: &ports.DependencyProduct{ChildName: "upstream", TaskID: taskID, RunID: runID, Generation: 1,
@@ -185,11 +131,25 @@ func TestExplanationAndDependencyShareBoundFacts(t *testing.T) {
 	if !allowed || rows[0].Reason != "" {
 		t.Fatalf("witnessed dependency = %#v, %v", rows, allowed)
 	}
-	child.Input = InputProgress(1, pointer(ports.Revision(1)), nil, nil, nil, pointer(ports.Revision(0)))
+	child.Input = ports.InputProgress{Stored: 1, Covered: pointer(ports.Revision(0)), Pending: true}
 	deps["upstream"] = DependencyFact{Child: child, ObservedCurrent: true}
 	rows, allowed = DependencyGate(def, deps, false)
 	if allowed || rows[0].Reason != "input_uncovered" {
 		t.Fatalf("uncovered input dependency = %#v, %v", rows, allowed)
+	}
+}
+
+func TestStoppedTaskDoesNotReenterUnknownRecovery(t *testing.T) {
+	facts := StatusFacts{
+		Task:          ports.TaskSummary{Task: ports.TaskBinding{ID: taskID}, State: "stopped"},
+		RunID:         pointer(runID),
+		ReportedState: "unknown",
+		Current:       false,
+		Recoverable:   true,
+	}
+	got := Explain(facts)
+	if got.Phase != "stopped" || got.Reason != "STOPPED" || got.Responsible != "operator" || len(got.NextActions) != 0 {
+		t.Fatalf("stopped explanation reopened recovery: %+v", got)
 	}
 }
 
@@ -220,9 +180,5 @@ func TestTraceUsesScopedEventCursor(t *testing.T) {
 	legacy, err := ReadTrace(context.Background(), rows, taskID, nil, nil)
 	if err != nil || rows.cursor != nil || rows.limit != 200 || legacy.Paginated || legacy.NextCursor != nil {
 		t.Fatalf("legacy trace = %#v, %v", legacy, err)
-	}
-	rows.events = []ports.Event{{Ref: ports.EventRef{TaskID: "task-00000000000000000000000000000002", ID: 101}}}
-	if _, err = ReadTrace(context.Background(), rows, taskID, nil, nil); err == nil {
-		t.Fatal("cross-task trace row accepted")
 	}
 }

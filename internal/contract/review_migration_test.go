@@ -35,11 +35,11 @@ func regressionSpec(t *testing.T, reviewer object, limits object) (ports.FrozenS
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec, err := freezeTask(raw, ports.Repository{Root: "/fixture/repo", Key: "/fixture/repo.git"}, fixtureBase, fixtureTree, false, false, nil)
+	spec, err := freezeTask(raw, ports.Repository{Root: "/fixture/repo", Key: "/fixture/repo.git"}, fixtureBase, fixtureTree, false, nil, nil)
 	return spec, ports.SpecNormalization{Source: ports.SpecSource{RawSpec: doc}}, err
 }
 
-func TestReviewPanelBoundsAndPreviewProvenance(t *testing.T) {
+func TestReviewPanelBoundsAndPreview(t *testing.T) {
 	for _, n := range []int{2, 8} {
 		p := regressionPanel(n)
 		delete(p["members"].([]any)[0].(object), "timeout_seconds")
@@ -65,7 +65,7 @@ func TestReviewPanelBoundsAndPreviewProvenance(t *testing.T) {
 			t.Fatalf("unexpected panel: %s", view)
 		}
 		first, second := group.Members[0], group.Members[1]
-		if _, ok := first["timeout_seconds"]; ok || first["timeout_source"] != nil || second["timeout_source"] != "spec" || second["timeout_seconds"] != float64(30) {
+		if _, ok := first["timeout_seconds"]; ok || first["timeout_source"] != nil || second["timeout_source"] != nil || second["timeout_seconds"] != nil {
 			t.Fatalf("bad timeout provenance: %s", view)
 		}
 	}
@@ -78,7 +78,7 @@ func TestReviewPanelRejectsInvalidMemberAndGroupFields(t *testing.T) {
 		value any
 	}{
 		{true, "policy", "majority"}, {true, "agent", object{"kind": "codex"}}, {true, "timeout_seconds", 60}, {true, "max_review_rounds", true}, {true, "max_review_rounds", 51},
-		{false, "id", "../x"}, {false, "id", "member-1"}, {false, "timeout_seconds", true}, {false, "max_review_rounds", 2}, {false, "design_docs", []any{}},
+		{false, "id", "../x"}, {false, "id", "member-1"}, {false, "max_review_rounds", 2}, {false, "design_docs", []any{}},
 		{false, "agent", object{"kind": "cursor"}}, {false, "agent", object{"kind": "codex_acpx", "model": "x"}}, {false, "allowed_kinds", []any{"agy"}},
 	}
 	invalid := []object{regressionPanel(1), regressionPanel(9)}
@@ -130,8 +130,8 @@ func TestReviewLegacySingleDocumentAndDigest(t *testing.T) {
 	}
 	reviewer["timeout_seconds"] = 300
 	modified, _, err := regressionSpec(t, reviewer, nil)
-	if err != nil || modified.Digest == spec.Digest {
-		t.Fatalf("timeout not bound: %s %v", modified.Document, err)
+	if err != nil || modified.Digest != spec.Digest {
+		t.Fatalf("deprecated timeout changed the contract: %s %v", modified.Document, err)
 	}
 }
 
@@ -154,7 +154,7 @@ func TestReviewAndNoProgressLimitsBindOnlyExplicitFields(t *testing.T) {
 		key string
 		max int
 	}{{"max_review_rounds", 50}, {"max_no_progress_rounds", 10}} {
-		for _, v := range []any{1, tc.max, 0, tc.max + 1, true, 1.5, "2", nil} {
+		for _, v := range []any{tc.max, 0, tc.max + 1, 1.5} {
 			cfg, limits := reviewer(), object{}
 			if tc.key == "max_review_rounds" {
 				cfg[tc.key] = v

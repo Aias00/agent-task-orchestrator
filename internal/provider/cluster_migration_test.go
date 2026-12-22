@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"golang.org/x/sys/unix"
 )
@@ -53,11 +54,11 @@ func TestClusterReviewEnvironmentAndWorkerDiagnostics(t *testing.T) {
 	assertEnv := func(cmd ports.ExecRequest) {
 		t.Helper()
 		for _, key := range origin {
-			if envValue(cmd.Env, key) != "" {
+			if platform.EnvValue(cmd.Env, key) != "" {
 				t.Errorf("provider inherited origin %s", key)
 			}
 		}
-		if envValue(cmd.Env, "LANG") != "C" {
+		if platform.EnvValue(cmd.Env, "LANG") != "C" {
 			t.Error("provider lost LANG")
 		}
 	}

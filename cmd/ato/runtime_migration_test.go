@@ -7,10 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -240,6 +240,84 @@ func TestRuntimeCLILifecycle(t *testing.T) {
 	if _, err := os.Stat(path); row.WorktreeState != "removed" || !os.IsNotExist(err) {
 		t.Fatalf("cleanup state=%s, stat=%v", row.WorktreeState, err)
 	}
+}
+
+func TestStandaloneSchema7UpgradeRehearsal(t *testing.T) {
+	f := newRuntimeCLI(t, fixtureFindOutput+fixtureWorkerOK)
+	args := f.spec(t, `{"objective":"Retain task history","scope":"fixture","authorization":"local fixture",`+
+		`"acceptance":[{"id":"done","kind":"command","description":"fixture check","checks":[["/usr/bin/true"]]}]}`, "")
+	id := runtimeTaskID(t, f.call(t, append([]string{"run", "--foreground"}, args...)...))
+	row := requireRuntimeState(t, f, id, "completed", "")
+	before := f.call(t, "project", "trace", string(id))
+	requireNoError(t, f.store.Close())
+	f.store = nil
+	path := host.LayoutFromEnv().TasksDB
+	dsn := url.URL{Scheme: "file", Path: path, RawQuery: "mode=rw"}
+	db, err := sql.Open("sqlite", dsn.String())
+	requireNoError(t, err)
+	// Schema 7 has the same data tables, without the three handoff indexes.
+	_, err = db.Exec(`DROP INDEX idx_host_check_open_key; DROP INDEX idx_host_check_claim_key;
+		DROP INDEX idx_host_check_settlement; PRAGMA user_version=7`)
+	requireNoError(t, err)
+	requireNoError(t, db.Close())
+	status := func(schema int, draining bool) {
+		t.Helper()
+		type sourceStatus struct {
+			Schema   int  `json:"schema"`
+			Draining bool `json:"draining"`
+		}
+		if got := value[sourceStatus](t, f.call(t, "system", "upgrade-snapshot", "--source-status")); got.Schema != schema || got.Draining != draining {
+			t.Fatalf("source status = %+v, want schema %d, draining %t", got, schema, draining)
+		}
+	}
+	status(7, false)
+	cmd := exec.CommandContext(t.Context(), f.bin, "--ato-cli-fixture", "system", "migrate", "--target", "local", "--confirm")
+	cmd.Dir = f.root
+	raw, err := cmd.Output()
+	if err == nil || value[envelope.Result](t, raw).Error.Code != ports.ErrBusy {
+		t.Fatalf("migration without drain: %s, %v", raw, err)
+	}
+	status(7, false)
+	source := filepath.Join(f.root, "source")
+	f.call(t, "system", "upgrade-snapshot", source)
+	trial := filepath.Join(f.root, "trial")
+	if out, err := exec.CommandContext(t.Context(), "cp", "-R", source, trial).CombinedOutput(); err != nil {
+		t.Fatalf("copy installer rehearsal ledger: %s, %v", out, err)
+	}
+	migrate := func() {
+		t.Helper()
+		f.call(t, "system", "drain-legacy", "--target", "local", "--confirm")
+		status(7, true)
+		for range 2 {
+			if got := value[map[string]int](t, f.call(t, "system", "migrate", "--target", "local", "--confirm"))["local"]; got != 8 {
+				t.Fatalf("migration returned schema %d", got)
+			}
+		}
+		status(8, true)
+		if got := value[ports.RuntimeReport](t, f.call(t, "system", "upgrade-preflight")); !got.Draining || len(got.ActiveRuns) != 0 {
+			t.Fatalf("migrated ledger not ready for handover: %+v", got)
+		}
+		after := f.call(t, "project", "trace", string(id))
+		if string(after) != string(before) {
+			t.Fatalf("task history changed after migration:\nbefore: %s\nafter: %s", before, after)
+		}
+		store, err := sqlite.OpenLocal(t.Context(), host.LayoutFromEnv().TasksDB, contract.Codec{}, "fixture", true)
+		requireNoError(t, err)
+		defer store.Close()
+		task, err := store.Task(t.Context(), id)
+		requireNoError(t, err)
+		if task.Spec.Digest != row.Spec.Digest || task.Product == nil || task.Product.ID != row.Product.ID {
+			t.Fatal("migration changed the historical task spec or settled product")
+		}
+	}
+	originalHome := os.Getenv("ATO_HOME")
+	t.Setenv("ATO_HOME", trial)
+	migrate()
+	t.Setenv("ATO_HOME", originalHome)
+	status(7, false)
+	migrate()
+	t.Setenv("ATO_HOME", source)
+	status(7, false)
 }
 
 func TestRuntimeCLIWorkspace(t *testing.T) {
@@ -552,156 +630,61 @@ func TestRuntimeCLISpecGuardrailAndReviewerNormalization(t *testing.T) {
 	}
 }
 
-type timeoutReceipt struct {
-	Run             ports.RunID `json:"run_id"`
-	Seconds         *int64      `json:"timeout_seconds"`
-	Source          *string     `json:"timeout_source"`
-	ExecutionPolicy string      `json:"execution_policy"`
-	Deadline        *float64    `json:"execution_deadline"`
-}
-
-func TestRuntimeCLILegacyTimeoutReceiptsAndBackground(t *testing.T) {
-	for _, mode := range []string{"omitted", "explicit600", "explicit42", "legacy_background"} {
-		t.Run(mode, func(t *testing.T) {
-			f := newRuntimeCLI(t, fixtureFindOutput+`/bin/cat > "$ATO_FIXTURE_ROOT/prompt"
+func TestRuntimeCLIDeprecatedTimeoutIsIgnored(t *testing.T) {
+	f := newRuntimeCLI(t, fixtureFindOutput+`/bin/cat > "$ATO_FIXTURE_ROOT/prompt"
 printf '%s\n' '{"status":"blocked","summary":"fixture blocked","blocker":"FIXTURE","next_step":""}' > "$destination"
 `)
-			worker := `{"objective":"Fixture","scope":"local","authorization":"fixture","max_attempts":1,
-				"acceptance":[{"id":"check","kind":"command","description":"check sequence","checks":[["fixture"," two words ","世界"],["fixture","--order","β"]]}]%s}`
-			var duration *int64
-			var source *string
-			field := ""
-			switch mode {
-			case "explicit600", "explicit42", "legacy_background":
-				seconds := int64(600)
-				if mode == "explicit42" {
-					seconds = 42
-				}
-				duration = &seconds
-				label := "spec"
-				source = &label
-				field = fmt.Sprintf(`,"timeout_seconds":%d`, seconds)
-			}
-			args := f.spec(t, fmt.Sprintf(worker, field), `,"guardrails":{"protected_paths":["README.md"]}`)
-			preview := f.call(t, append([]string{"project", "validate"}, args...)...)
-			var options []string
-			options = append([]string{"run", "--foreground"}, args...)
-			id := runtimeTaskID(t, f.call(t, options...))
-			frozen := requireRuntimeState(t, f, id, "blocked", "WORKER_BLOCKED")
-			if !strings.Contains(string(preview), string(frozen.Spec.Digest)) {
-				t.Fatalf("preview digest mismatch: %s", preview)
-			}
-			db, err := sql.Open("sqlite", host.LayoutFromEnv().TasksDB)
-			requireNoError(t, err)
-			defer db.Close()
-			if mode == "legacy_background" {
-				_, err = db.Exec("UPDATE tasks SET spec_timeout_source=NULL WHERE id=?", id)
-				requireNoError(t, err)
-				_, err = db.Exec("UPDATE runs SET timeout_seconds=NULL,timeout_source=NULL WHERE task_id=?", id)
-				requireNoError(t, err)
-				legacy := "legacy"
-				source = &legacy
-			}
-			requireNoError(t, os.WriteFile(args[3], []byte("{}"), 0600))
-			pairs := []struct {
-				seconds *int64
-				source  *string
-			}{{duration, source}}
-			assertReceipt := func(pair struct {
-				seconds *int64
-				source  *string
-			}, isResume bool) {
-				t.Helper()
-				raw := f.call(t, "status", string(id))
-				status := value[struct {
-					Execution timeoutReceipt
-					History   []timeoutReceipt `json:"run_history"`
-				}](t, raw)
-				if status.Execution.ExecutionPolicy != ports.ObserverOnly || status.Execution.Deadline != nil ||
-					!reflect.DeepEqual(status.Execution.Seconds, pair.seconds) || !reflect.DeepEqual(status.Execution.Source, pair.source) {
-					t.Fatalf("wrong execution receipt: %s", raw)
-				}
-				if len(status.History) != len(pairs) {
-					t.Fatalf("missing history: %s", raw)
-				}
-				for i, r := range status.History {
-					if !reflect.DeepEqual(r.Seconds, pairs[i].seconds) || !reflect.DeepEqual(r.Source, pairs[i].source) {
-						t.Fatalf("wrong history row %d: %+v", i, r)
-					}
-				}
-				prompt, err := os.ReadFile(filepath.Join(f.root, "prompt"))
-				requireNoError(t, err)
-				for _, s := range []string{`["fixture"," two words ","世界"],["fixture","--order","β"]`, `"protected_paths":["README.md"]`,
-					"The ATO host runs independent acceptance checks."} {
-					if !strings.Contains(string(prompt), s) {
-						t.Fatalf("frozen material lost %q: %s", s, prompt)
-					}
-				}
-				if strings.Contains(string(prompt), "ATO handoff") != isResume {
-					t.Fatal("wrong run handoff")
-				}
-			}
-			assertReceipt(pairs[0], false)
-			overridden := "resume_override"
-			for i, flag := range []string{"3600", "", "0", "86400"} {
-				argv := []string{"resume", string(id)}
-				if mode != "legacy_background" || i > 1 {
-					argv = append(argv, "--foreground")
-				}
-				pair := pairs[0]
-				if flag != "" {
-					argv = append(argv, "--timeout-seconds="+flag)
-					sec, err := strconv.ParseInt(flag, 10, 64)
-					requireNoError(t, err)
-					pair.seconds, pair.source = &sec, &overridden
-				}
-				f.call(t, argv...)
-				deadline := time.Now().Add(10 * time.Second)
-				for {
-					current, err := f.store.Task(t.Context(), id)
-					requireNoError(t, err)
-					if current.Summary.State == "blocked" {
-						break
-					}
-					if time.Now().After(deadline) {
-						t.Fatalf("background resume did not settle: %+v", current.Summary)
-					}
-					time.Sleep(20 * time.Millisecond)
-				}
-				pairs = append(pairs, pair)
-				assertReceipt(pair, true)
-			}
-			current := requireRuntimeState(t, f, id, "blocked", "WORKER_BLOCKED")
-			if !reflect.DeepEqual(current.Spec.Document, frozen.Spec.Document) || current.Spec.Digest != frozen.Spec.Digest ||
-				current.Worktree.Path != frozen.Worktree.Path || current.Worktree.Ref != frozen.Worktree.Ref || current.Spec.Base != frozen.Spec.Base {
-				t.Fatal("legacy timeout changed frozen task")
-			}
-			runs, err := f.store.Runs(t.Context(), id)
-			requireNoError(t, err)
-			events, err := f.store.Events(t.Context(), id, nil, 200)
-			requireNoError(t, err)
-			count := 0
-			for _, event := range events {
-				if event.Kind != "task_submitted" && event.Kind != "task_resumed" {
-					continue
-				}
-				ref := event.Ref.RunID
-				if ref == nil || *ref != runs[len(runs)-count-1].Binding.RunID {
-					t.Fatalf("unbound timeout event: %+v", event)
-				}
-				var detail struct {
-					Seconds *int64  `json:"legacy_timeout_seconds"`
-					Source  *string `json:"legacy_timeout_source"`
-				}
-				requireNoError(t, json.Unmarshal(event.Detail, &detail))
-				if !(count == 0 && mode == "legacy_background") && (!reflect.DeepEqual(detail.Seconds, pairs[count].seconds) || !reflect.DeepEqual(detail.Source, pairs[count].source)) {
-					t.Fatalf("wrong timeout provenance event: %s", event.Detail)
-				}
-				count++
-			}
-			if count != len(pairs) {
-				t.Fatalf("events %d, receipts %d", count, len(pairs))
-			}
-		})
+	const checks = `["fixture"," two words ","世界"],["fixture","--order","β"]`
+	args := f.spec(t, `{"objective":"Fixture","scope":"local","authorization":"fixture","max_attempts":1,
+		"timeout_seconds":600,"acceptance":[{"id":"check","kind":"command","description":"check sequence","checks":[`+checks+`]}]}`,
+		`,"guardrails":{"protected_paths":["README.md"]}`)
+	preview := f.call(t, append([]string{"project", "validate"}, args...)...)
+	id := runtimeTaskID(t, f.call(t, append([]string{"run", "--foreground"}, args...)...))
+	frozen := requireRuntimeState(t, f, id, "blocked", "WORKER_BLOCKED")
+	if !strings.Contains(string(preview), string(frozen.Spec.Digest)) {
+		t.Fatalf("preview digest mismatch: %s", preview)
+	}
+	requireNoError(t, os.WriteFile(args[3], []byte("{}"), 0600))
+	f.call(t, "resume", string(id), "--timeout-seconds=0")
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		current, err := f.store.Task(t.Context(), id)
+		requireNoError(t, err)
+		if current.Summary.State == "blocked" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("background resume did not settle: %+v", current.Summary)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	raw := f.call(t, "status", string(id))
+	status := value[struct {
+		Execution struct {
+			Policy   string   `json:"execution_policy"`
+			Deadline *float64 `json:"execution_deadline"`
+			Seconds  *int64   `json:"timeout_seconds"`
+			Source   *string  `json:"timeout_source"`
+		}
+		History []struct {
+			RunID ports.RunID `json:"run_id"`
+		} `json:"run_history"`
+	}](t, raw)
+	if status.Execution.Policy != ports.ObserverOnly || status.Execution.Deadline != nil ||
+		status.Execution.Seconds != nil || status.Execution.Source != nil || len(status.History) != 2 {
+		t.Fatalf("wrong execution receipt: %s", raw)
+	}
+	prompt, err := os.ReadFile(filepath.Join(f.root, "prompt"))
+	requireNoError(t, err)
+	for _, part := range []string{checks, `"protected_paths":["README.md"]`, "ATO handoff",
+		"The ATO host runs independent acceptance checks."} {
+		if !strings.Contains(string(prompt), part) {
+			t.Fatalf("frozen material lost %q: %s", part, prompt)
+		}
+	}
+	current := requireRuntimeState(t, f, id, "blocked", "WORKER_BLOCKED")
+	if !slices.Equal(current.Spec.Document, frozen.Spec.Document) || current.Spec.Digest != frozen.Spec.Digest ||
+		current.Worktree.Path != frozen.Worktree.Path || current.Worktree.Ref != frozen.Worktree.Ref || current.Spec.Base != frozen.Spec.Base {
+		t.Fatal("deprecated timeout changed frozen task")
 	}
 }

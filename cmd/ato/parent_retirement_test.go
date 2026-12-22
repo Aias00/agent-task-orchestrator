@@ -111,7 +111,6 @@ func TestLegacyParentRetirementCLI(t *testing.T) {
 		}
 	}
 
-	archiveSQL(t, db, "PRAGMA user_version=7")
 	// The maintenance CLI does not require the request ledger or its bootstrap.
 	requireNoError(t, os.Remove(layout.RequestsDB))
 	requireNoError(t, os.WriteFile(filepath.Join(integration.Path, "ignored.bin"), []byte{0, 0xff}, 0700))
@@ -210,8 +209,7 @@ func TestLegacyParentRetirementCLI(t *testing.T) {
 	if runtime.GOOS == "linux" {
 		for _, user := range []struct{ arg, path string }{
 			{"-test.run=^TestRetirementMappingFixture$", filepath.Join(integration.Path, "ignored.bin")},
-			{"-test.run=^TestRetirementMappingFixture$", indexPath},
-			{"-test.run=^TestRetirementThreadWriterFixture$", filepath.Join(integration.Path, "ignored.bin")},
+			{"-test.run=^TestRetirementThreadWriterFixture$", indexPath},
 			{"--ato-retirement-surviving-thread-fixture", filepath.Join(integration.Path, "ignored.bin")},
 		} {
 			// A second name exercises device and inode matching in procfs.
@@ -380,13 +378,6 @@ func TestLegacyParentRetirementCLI(t *testing.T) {
 		archived.Action != "removed" || archived.Receipt == nil || archived.Receipt.State != "removed" {
 		t.Fatalf("wrong partial settlement: %+v", first)
 	}
-	var schema int
-	requireNoError(t, db.QueryRow("PRAGMA user_version").Scan(&schema))
-	if schema != 7 {
-		t.Fatalf("retirement changed task schema 7 to %d", schema)
-	}
-	// Retry the prepared receipt against schema 6 without notification tables.
-	archiveSQL(t, db, "DROP TABLE notification_outbox; DROP TABLE notification_routes; PRAGMA user_version=6")
 	archiveSQL(t, db, "UPDATE runs SET phase='running' WHERE id=?", finalSample.Run)
 	child := find(call(""), childPath)
 	call(ports.ErrBindingChanged, ex.RetirementToken, child.RetirementToken)
@@ -522,7 +513,7 @@ func TestLegacyParentRetirementCLI(t *testing.T) {
 		t.Fatal("retry lost registration data or changed the settled receipt")
 	}
 
-	for ledger, want := range map[*sql.DB]int{db: 6, workflowDB: 3} {
+	for ledger, want := range map[*sql.DB]int{db: ports.LocalSchemaVersion, workflowDB: ports.ParentSchemaVersion} {
 		var version int
 		requireNoError(t, ledger.QueryRow("PRAGMA user_version").Scan(&version))
 		if version != want {

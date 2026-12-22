@@ -15,11 +15,15 @@ import (
 // MemberStatusAllowed uses the direct member ID so authorization must resolve
 // the actual receipt owner, including for callers who can read the parent.
 func MemberStatusAllowed(ctx context.Context, auth ports.Authorizer, caller ports.Caller, member ports.ChildSnapshot) bool {
+	return memberReadAllowed(ctx, auth, caller, member, ports.OpStatus)
+}
+
+func memberReadAllowed(ctx context.Context, auth ports.Authorizer, caller ports.Caller, member ports.ChildSnapshot, op ports.Operation) bool {
 	if auth == nil || member.Task.ID == "" {
 		return false
 	}
 	scope, err := auth.Authorize(ctx, ports.AuthorityRequest{
-		Caller: caller, Operation: ports.OpStatus, Task: &ports.TaskTarget{TaskID: member.Task.ID},
+		Caller: caller, Operation: op, Task: &ports.TaskTarget{TaskID: member.Task.ID},
 	})
 	return err == nil && scope.Task != nil && requirementMemberBinding(*scope.Task, member.Task)
 }

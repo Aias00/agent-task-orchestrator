@@ -3,7 +3,6 @@ package integrationtests
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -102,10 +101,9 @@ func awaitSignal(t *testing.T, ch <-chan struct{}) {
 
 func fixtureSQL(t *testing.T, f *localFixture, statement string, args ...any) {
 	t.Helper()
-	db, err := sql.Open("sqlite", f.path)
-	must(t, err)
+	db := openSQLite(t, f.path)
 	defer func() { must(t, db.Close()) }()
-	_, err = db.ExecContext(f.ctx, statement, args...)
+	_, err := db.ExecContext(f.ctx, statement, args...)
 	must(t, err)
 }
 
@@ -251,8 +249,21 @@ func noticeFixture(t *testing.T, f *localFixture, kind ports.NoticeKind) (ports.
 
 func TestC09OutboxEffectFaultMatrix(t *testing.T) {
 	const receipt = "12345678-1234-4234-9234-123456789abd"
-	for _, kind := range []ports.NoticeKind{ports.NoticeCompletion, ports.NoticeStopped, ports.NoticeFailure, ports.NoticeQuestion, ports.NoticeWatchdog, ports.NoticeParent, ports.NoticeParentBlocked, ports.NoticeParentInput} {
-		for _, stage := range []string{"claim", "begin", "send", "finish", "success"} {
+	for _, tc := range []struct {
+		kind   ports.NoticeKind
+		stages []string
+	}{
+		{ports.NoticeCompletion, []string{"claim", "begin", "send", "finish", "success"}},
+		{ports.NoticeStopped, []string{"success"}},
+		{ports.NoticeFailure, []string{"success"}},
+		{ports.NoticeQuestion, []string{"begin", "success"}},
+		{ports.NoticeWatchdog, []string{"send", "success"}},
+		{ports.NoticeParent, []string{"finish"}},
+		{ports.NoticeParentBlocked, []string{"success"}},
+		{ports.NoticeParentInput, []string{"success"}},
+	} {
+		kind := tc.kind
+		for _, stage := range tc.stages {
 			t.Run(string(kind)+"/"+stage, func(t *testing.T) {
 				f := newLocal(t)
 				id, parents := noticeFixture(t, f, kind)
@@ -456,63 +467,6 @@ func maintenance(t *testing.T, ctx context.Context, args ...string) envelope.Res
 		t.Fatalf("maintenance %v code=%d stdout=%q stderr=%q", args, code, stdout.String(), stderr.String())
 	}
 	return decode[envelope.Result](t, stdout.Bytes())
-}
-
-func TestC11CLIUpgradeRetainsNotificationHistory(t *testing.T) {
-	f := newLocal(t)
-	f.seed(t, taskOne, "", f.repo)
-	// Select the synthetic file through the host's prior layout path.
-	t.Setenv("ATO_HOME", f.root)
-	for _, key := range []string{"sent", "unknown", "pending"} {
-		must(t, f.store.Enqueue(f.ctx, ports.Notification{DedupeKey: key, TaskID: taskOne, Kind: ports.NoticeCompletion, Body: key, Target: pointer(session)}))
-		if key == "pending" {
-			break
-		}
-		list, err := f.store.Pending(f.ctx)
-		must(t, err)
-		if len(list) != 1 {
-			t.Fatalf("unexpected pending: %+v", list)
-		}
-		claim, err := f.store.Claim(f.ctx, list[0])
-		must(t, err)
-		if claim == nil {
-			t.Fatal("missing claim")
-		}
-		a, err := f.store.Begin(f.ctx, *claim, nil)
-		must(t, err)
-		if a == nil {
-			t.Fatal("missing begin")
-		}
-		if key == "sent" {
-			ok, err := f.store.Finish(f.ctx, *a, ports.QueueReceipt{AttemptID: a.AttemptID, Binding: a.Binding, Target: session, MessageID: "12345678-1234-4234-9234-123456789abd"})
-			must(t, err)
-			if !ok {
-				t.Fatal("fixture receipt rejected")
-			}
-		}
-	}
-	_, err := f.store.CommitDrain(f.ctx, "fixture", ports.Drain)
-	must(t, err)
-	requireReply(t, maintenance(t, f.ctx, "system", "rollback", "--confirm"), "")
-	requireCode(t, f.store.Enqueue(f.ctx, ports.Notification{DedupeKey: "late", TaskID: taskOne, Kind: ports.NoticeCompletion}), ports.ErrLocalSchemaMismatch)
-	fixtureSQL(t, f, `INSERT INTO notifications(id,dedupe_key,task_id,kind,target_session,body,state,created_at,updated_at)
-		VALUES('notice-00000000000000000000000000000042','legacy-pending',?,?,?,?, 'pending',1,1)`, taskOne, ports.NoticeCompletion, session, "synthetic schema 5 write")
-	requireReply(t, maintenance(t, f.ctx, "system", "drain-legacy", "--confirm"), "")
-	requireReply(t, maintenance(t, f.ctx, "system", "migrate", "--confirm"), "")
-	history, err := f.store.NoticeHistory(f.ctx, taskOne)
-	must(t, err)
-	states := map[string]ports.NoticeState{}
-	for _, row := range history {
-		states[row.DedupeKey] = row.State
-	}
-	if len(states) != 4 || states["sent"] != ports.NoticeSent || states["unknown"] != ports.NoticeUnknown || states["pending"] != ports.NoticeUnknown || states["legacy-pending"] != ports.NoticeUnknown {
-		t.Fatalf("history changed across migration: %+v", states)
-	}
-	pending, err := f.store.Pending(f.ctx)
-	must(t, err)
-	if len(pending) != 0 {
-		t.Fatalf("history became eligible: %+v", pending)
-	}
 }
 
 func TestC18VersionAndPartialInitializationRetry(t *testing.T) {

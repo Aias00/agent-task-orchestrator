@@ -49,31 +49,6 @@ func readWorkflowController(t *testing.T, raw map[string]any, valid bool) contro
 	return cfg
 }
 
-func TestWorkflowControllerBoundaries(t *testing.T) {
-	for _, tc := range []struct {
-		name, key string
-		value     any
-	}{
-		{"empty hosts", "allowed_hosts", []string{}}, {"uppercase host", "allowed_hosts", []string{"UPPER"}},
-		{"origin slash", "allowed_origins", []string{"https://localhost:8765/"}}, {"origin user", "allowed_origins", []string{"https://user:pass@localhost:8765"}},
-		{"number origin", "allowed_origins", []int{12}}, {"object origin", "allowed_origins", []any{map[string]any{}}},
-		{"boolean limit", "max_body_bytes", true}, {"low limit", "max_body_bytes", 1023}, {"high limit", "max_body_bytes", 4194305},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			raw := workflowControllerConfig(t)
-			raw[tc.key] = tc.value
-			readWorkflowController(t, raw, false)
-		})
-	}
-	raw := workflowControllerConfig(t)
-	raw["allowed_origins"] = []string{"https://localhost:8765"}
-	raw["max_body_bytes"] = 1024
-	cfg := readWorkflowController(t, raw, true)
-	if cfg.Auth.MaxBodyBytes != 1024 || !cfg.Auth.AllowedOrigins["https://localhost:8765"] {
-		t.Fatal("origin or limit lost after load")
-	}
-}
-
 func TestWorkflowControllerPairedGrants(t *testing.T) {
 	for _, key := range []string{"unknown node", "unknown repo", "unknown scope", "empty scopes"} {
 		t.Run(key, func(t *testing.T) {

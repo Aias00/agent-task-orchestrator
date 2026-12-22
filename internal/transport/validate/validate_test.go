@@ -142,3 +142,34 @@ func TestRuntimeDrainArguments(t *testing.T) {
 		})
 	}
 }
+
+func TestStrictObjectRejectsNestedDuplicates(t *testing.T) {
+	for _, raw := range []string{
+		`{"spec":{"base_ref":"first","base_ref":"second"}}`,
+		`{"materials":[{"path":"first","path":"second"}]}`,
+	} {
+		var api *ports.APIError
+		if _, err := StrictObject([]byte(raw)); !errors.As(err, &api) || api.Code != ports.ErrInvalidJSON {
+			t.Fatalf("expected invalid JSON, got %v", err)
+		}
+	}
+	args, err := StrictObject([]byte(`{"items":[{"id":9223372036854775807},{"id":1e2}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := args["items"].([]any)
+	if items[0].(map[string]any)["id"] != json.Number("9223372036854775807") ||
+		items[1].(map[string]any)["id"] != json.Number("1e2") {
+		t.Fatalf("number tokens changed: %v", items)
+	}
+}
+
+func TestOperationRejectsFieldFromUnrelatedOperation(t *testing.T) {
+	_, err := Arguments(ports.OpStop, map[string]any{
+		"task_id": "task-0123456789abcdef0123456789abcdef", "request_id": "once", "text": "input material",
+	})
+	var api *ports.APIError
+	if !errors.As(err, &api) || api.Code != ports.ErrUsage {
+		t.Fatalf("expected usage error, got %v", err)
+	}
+}

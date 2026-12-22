@@ -26,6 +26,7 @@ type boardLocalRow struct {
 	phase        record.BoardPhase
 	questions    []ports.Question
 	check        boardCheck
+	checkValid   bool
 	review       boardReview
 	updated      time.Time
 	hostCheck    *ports.HostCheckGuidance
@@ -259,6 +260,14 @@ func (s *Local) boardRows(ctx context.Context) (out map[ports.TaskID]boardLocalR
 		}
 		now := time.Now()
 		for id, row := range out {
+			if row.Spec.CheckFiles != nil && row.active != nil && row.check.Event != 0 && row.check.Receipt.Passed {
+				batch, err := s.readProtectedCheckBatch(ctx, tx, row.Spec, id, *row.active, row.check.Event)
+				if err != nil {
+					return err
+				}
+				row.checkValid = batch != nil && batch.result.Passed
+				out[id] = row
+			}
 			var generation *ports.Generation
 			if row.manifest.Parent != "" {
 				generation = &row.manifest.Generation
@@ -446,7 +455,7 @@ func (r boardLocalRow) applyChecks(f *ports.ExecutionPhaseFacts) {
 	c := r.check
 	receipt := c.Receipt
 	at := boardTime(&c.At)
-	if f.RunID == nil || c.Event == 0 || at == nil || !receipt.Passed || receipt.Attempt < 1 || receipt.Dispatch == 0 ||
+	if r.Spec.CheckFiles != nil && !r.checkValid || f.RunID == nil || c.Event == 0 || at == nil || !receipt.Passed || receipt.Attempt < 1 || receipt.Dispatch == 0 ||
 		receipt.Dispatch != c.LastDispatch || !contract.ValidProduct(receipt.Product) ||
 		!contract.ValidSHA(receipt.Input) || receipt.Input != c.Input.Digest ||
 		receipt.Revision == nil || *receipt.Revision != c.Input.Revision ||

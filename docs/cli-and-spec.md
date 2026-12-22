@@ -181,6 +181,18 @@ Host verification commands inherit the executor service's `PATH`. Add absolute
 tool directories to that service's `PATH` for checks that invoke programs such
 as PostgreSQL's `initdb` and `pg_ctl`.
 
+On a local Git task, set `"check_files": ["tests/acceptance.test.js", "tests/check-config.json"]`
+at the spec's top level to freeze those files at `base_ref`. With command entries
+like `["sh", "scripts/check.sh"]` and `["npm", "test"]`, ATO also selects the
+script and root `package.json`. The npm `pretest`, `test`, and `posttest`
+scripts are statically followed for supported runners and local test, fixture,
+and configuration paths. Dynamic imports, shell expansion, environment-based
+loader options, unknown runners, and unresolved paths fail normalization. Set
+`"check_files": []` to use inference alone.
+Omit the field when the task needs to develop its acceptance files. For a local
+DAG, set it on the parent for final checks and on each child that needs its own
+protected checks. [Full example and execution support](verification-integrity.md)
+
 Cluster nodes resolve branch names such as `main` or `origin/main` against the
 configured remote and freeze the resulting commit. With no explicit `auto_fetch`
 policy, nodes use `origin` for registered repositories. Explicit policies retain
@@ -359,6 +371,14 @@ Use `criterion_evidence` to confirm which receipts apply to the current product
 and frozen criteria. Review the execution-host diagnostic when a check could
 not start. [Worker handoff and host validation](zh/host-validation-handoff.md)
 
+Protected tasks show the original base, selected files, and manifest digest in
+`check_files`. Each applicable protected command receipt has
+`check_files_sha256`. The selected files must also be present in the retained
+Git tree. If a selected file changes or is omitted from the product, inspect
+the `guardrail_violation` event in the trace, restore it from the original base
+and include it in the product before resuming or rechecking. Landing also
+checks the resulting commit when the target branch has moved since acceptance.
+
 `verification_ledger` reports the policy, the most recent recorded disposition,
 and per-fingerprint evidence and counters. Each disposition records the
 candidate, input revision, run and verification attempt. Its issues include
@@ -367,7 +387,7 @@ the attribution, responsible party, basis, and available receipt references.
 recheck references. The execution host owns the ledger. Cluster status can
 display the last reported ledger from the controller's status snapshot.
 
-Use a manual item for a result that must come from another platform. Inspect that item’s evidence before recording acceptance. The [snapshot-mismatch fixture](../testdata/compat/presentation/criterion_snapshot_mismatch.json) exercises an older receipt against a changed product.
+Use a manual item for a result that must come from another platform. Inspect that item’s evidence before recording acceptance.
 
 `checks` continues to show the latest recorded verification round.
 `ato status TASK_ID --check-history` adds `check_history` with criterion states

@@ -70,8 +70,12 @@ func TestReviewBudgetDecisions(t *testing.T) {
 				return
 			}
 			requireReply(t, panelsCLI(t, r, "answer", string(q.ID), "--answer", "+51"), ports.ErrUsage)
+			answer := " 2 "
+			if action == "panel-grant" {
+				answer = "+2"
+			}
 			for range 2 {
-				requireReply(t, panelsCLI(t, r, "answer", string(q.ID), "--answer", "+2", "--request-id", "budget-answer"), "")
+				requireReply(t, panelsCLI(t, r, "answer", string(q.ID), "--answer", answer, "--request-id", "budget-answer"), "")
 			}
 			worker := r.onWorker
 			r.onWorker = func(req ports.WorkerRequest) ports.WorkerResult {

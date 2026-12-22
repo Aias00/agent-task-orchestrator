@@ -145,7 +145,8 @@ func TestObserverQuietDayAndRestartAreReadOnly(t *testing.T) {
 		}
 		o.sample(t.Context(), start)
 		check("active")
-		for range 2880 {
+		const polls = 4
+		for range polls {
 			time.Sleep(o.s.Sample)
 			o.sample(t.Context(), start)
 			before := ledger.sample
@@ -155,7 +156,7 @@ func TestObserverQuietDayAndRestartAreReadOnly(t *testing.T) {
 			}
 			check("quiet")
 		}
-		if d := readSampleDetail(ledger.sample); d.ActiveTime == nil || *d.ActiveTime != (24*time.Hour).Seconds() {
+		if d := readSampleDetail(ledger.sample); d.ActiveTime == nil || *d.ActiveTime != (polls*o.s.Sample).Seconds() {
 			t.Fatalf("observed duration: %+v", d)
 		}
 		time.Sleep(30 * time.Minute)

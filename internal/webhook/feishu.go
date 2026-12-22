@@ -98,7 +98,7 @@ func (a feishuAdapter) decode(headers http.Header, raw []byte, now time.Time) (d
 	var wrapper struct {
 		Encrypt string `json:"encrypt"`
 	}
-	if !decodeObject(raw, &wrapper) || wrapper.Encrypt == "" {
+	if !DecodeObject(raw, &wrapper) || wrapper.Encrypt == "" {
 		return delivery{}, errUnverified
 	}
 	plain, err := decryptFeishu(a.encryptKey, wrapper.Encrypt)
@@ -106,7 +106,7 @@ func (a feishuAdapter) decode(headers http.Header, raw []byte, now time.Time) (d
 		return delivery{}, errUnverified
 	}
 	var envelope feishuEnvelope
-	if !decodeObject(plain, &envelope) {
+	if !DecodeObject(plain, &envelope) {
 		return delivery{}, errUnverified
 	}
 	if envelope.Type == "url_verification" {
@@ -128,7 +128,7 @@ func (a feishuAdapter) validSignature(headers http.Header, raw []byte, now time.
 	nonces := headers.Values(nonceHeader)
 	signatures := headers.Values(signatureHeader)
 	if len(timestamps) != 1 || len(nonces) != 1 || len(signatures) != 1 ||
-		len(timestamps[0]) > 16 || !visible(nonces[0], 128) || strings.Contains(nonces[0], ",") ||
+		len(timestamps[0]) > 16 || !Visible(nonces[0], 128) || strings.Contains(nonces[0], ",") ||
 		len(signatures[0]) != sha256.Size*2 {
 		return false
 	}
@@ -198,7 +198,7 @@ func (a feishuAdapter) normalize(e feishuEnvelope) (delivery, error) {
 	var content struct {
 		Text string `json:"text"`
 	}
-	if !decodeObject([]byte(m.Content), &content) {
+	if !DecodeObject([]byte(m.Content), &content) {
 		return delivery{}, errEvent
 	}
 	text := strings.TrimSpace(content.Text)
@@ -230,13 +230,13 @@ func (a feishuAdapter) normalize(e feishuEnvelope) (delivery, error) {
 			}
 			return delivery{message: &in}, nil
 		}
-		if a.isOperation != nil && a.isOperation(text) && validMaterial(text, maxInputBytes) && (in.direct || mentioned || a.acceptGroupText || in.parent != "" || in.root != "") {
+		if a.isOperation != nil && a.isOperation(text) && ValidMaterial(text, maxInputBytes) && (in.direct || mentioned || a.acceptGroupText || in.parent != "" || in.root != "") {
 			in.kind, in.material, in.chatFallback = ChatTurn, text, true
 			return delivery{message: &in}, nil
 		}
 		if a.conversation && word != "状态" && word != "补充" && !strings.HasPrefix(text, "/") {
 			topLevel := in.direct || mentioned || a.acceptGroupText
-			if (topLevel || in.parent != "" || in.root != "") && validMaterial(text, maxInputBytes) {
+			if (topLevel || in.parent != "" || in.root != "") && ValidMaterial(text, maxInputBytes) {
 				in.kind, in.material, in.chatFallback = ChatTurn, text, topLevel
 				return delivery{message: &in}, nil
 			}
@@ -256,7 +256,7 @@ func (a feishuAdapter) normalize(e feishuEnvelope) (delivery, error) {
 		}
 	}
 	material = strings.TrimSpace(material)
-	if !command || !validMaterial(material, maxTaskBytes) {
+	if !command || !ValidMaterial(material, maxTaskBytes) {
 		return delivery{}, nil
 	}
 	in.material = material
@@ -313,7 +313,7 @@ func (m *message) parseControl(text string) bool {
 
 func (m *message) setInput(text string) {
 	m.kind = invalidCommand
-	if validMaterial(text, maxInputBytes) {
+	if ValidMaterial(text, maxInputBytes) {
 		m.kind, m.material = inputCommand, text
 	}
 }
@@ -325,7 +325,7 @@ func splitWord(text string) (string, string) {
 	return text, ""
 }
 
-func validMaterial(text string, limit int) bool {
+func ValidMaterial(text string, limit int) bool {
 	return text != "" && len(text) <= limit &&
 		strings.IndexFunc(text, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }) == -1
 }

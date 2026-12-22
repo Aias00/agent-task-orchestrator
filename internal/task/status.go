@@ -59,6 +59,10 @@ type StatusExplanation struct {
 	ActionNames      []string // Baseline names corresponding to NextActions.
 }
 
+func CompletedWithFailedChecks(t ports.TaskSummary) bool {
+	return t.State == "completed" && t.Blocker != nil && *t.Blocker == "CHECKS_FAILED"
+}
+
 func Explain(f StatusFacts) StatusExplanation {
 	status := string(f.Task.State)
 	if status == "" {
@@ -68,7 +72,7 @@ func Explain(f StatusFacts) StatusExplanation {
 	if state == "" {
 		state = "unknown"
 	}
-	stopped := f.Stop || status == "stop_requested"
+	stopped := f.Stop || status == "stopped" || status == "stop_requested"
 	idle := oneOf(state, "idle", "stopped", "verified", "blocked") && (f.Current || f.AuthorityIdle)
 	raw := ""
 	if f.Task.Blocker != nil {
@@ -97,8 +101,8 @@ func Explain(f StatusFacts) StatusExplanation {
 		}) {
 			phase, code = "dependency_wait", "DEPENDENCIES_PENDING"
 		}
-	case oneOf(status, "unknown", "dispatch_unknown", "reconciling", "stopping", "stop_requested") ||
-		state == "unknown" && (f.RunID != nil || f.HasExecution && !oneOf(status, "passed", "completed", "stopped", "awaiting_acceptance")):
+	case !stopped && (oneOf(status, "unknown", "dispatch_unknown", "reconciling", "stopping", "stop_requested") ||
+		state == "unknown" && (f.RunID != nil || f.HasExecution && !oneOf(status, "passed", "completed", "stopped", "awaiting_acceptance"))):
 		fallback := "EXECUTION_UNKNOWN"
 		if stopped {
 			fallback = "STOP_REQUESTED"
@@ -108,6 +112,7 @@ func Explain(f StatusFacts) StatusExplanation {
 		code = valueOr(raw, fallback)
 	case status == "stopped" || stopped && !oneOf(status, "passed", "completed"):
 		phase, code = "stopped", "STOPPED"
+		actions = []string{}
 		if f.OpenQuestions > 0 {
 			responsible, actions = "human", []string{"inspect_inbox", "answer"}
 		} else if idle {
@@ -163,7 +168,7 @@ func Explain(f StatusFacts) StatusExplanation {
 		phase, responsible, actions = "orchestrating", "scheduler", append(actions, "stop")
 	}
 
-	if f.Recoverable && state == "unknown" {
+	if !stopped && f.Recoverable && state == "unknown" {
 		phase, responsible, actions = "unknown", "human", []string{"inspect_evidence", "recover"}
 	}
 	var refs []ports.EventRef
@@ -253,21 +258,6 @@ func acceptanceStatus(f StatusFacts, productAllowed bool) (checks, review, manua
 		manual = "not_configured"
 	}
 	return
-}
-
-// FilterActions applies principal/target visibility at the projection boundary.
-// The action endpoint rechecks all authorization and fences before effects.
-func (e StatusExplanation) FilterActions(allowed func(ports.ActionHint) bool) StatusExplanation {
-	names := make([]string, 0, len(e.ActionNames))
-	hints := make([]ports.ActionHint, 0, len(e.NextActions))
-	for i, action := range e.NextActions {
-		if allowed(action) {
-			names = append(names, e.ActionNames[i])
-			hints = append(hints, action)
-		}
-	}
-	e.ActionNames, e.NextActions = names, hints
-	return e
 }
 
 func actionOperation(name string) ports.Operation {

@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,14 +51,10 @@ func newR2FixtureWithVerificationPolicy(t *testing.T, publish bool, request *por
 	t.Setenv("ATO_HOME", home)
 	t.Setenv("CODEX_HOME", filepath.Join(home, "codex"))
 	path := filepath.Join(home, "ato.db")
-	if err := InitializeLocal(ctx, path); err != nil {
-		t.Fatal(err)
-	}
+	must(t, InitializeLocal(ctx, path))
 	inspector := &r2Inspector{fixtureOwner: fixtureOwner{birth: "r2-owner"}}
 	s, err := OpenLocal(ctx, path, fixtureCodec{}, "r2-fixture", false, inspector)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	t.Cleanup(func() { s.Close() })
 	b := ports.TaskBinding{ID: fixtureTask, Kind: ports.StandaloneTask, Repository: ports.Repository{Root: home, Key: ports.RepoKey(filepath.Join(home, ".git"))}}
 	specDoc := `{"schema_version":1,"worker_contract":{"acceptance":[{"id":"check","kind":"command","checks":[["fixture","--literal"]]}]}}`
@@ -76,13 +71,9 @@ func newR2FixtureWithVerificationPolicy(t *testing.T, publish bool, request *por
 			Reviewer: &ports.ReviewerConfig{Document: record.Document(`{"agent":{"kind":"codex"}}`)}},
 		Run: &ports.RunPreparation{Task: b, RunID: r2Run, Kind: ports.RunInitial, Frozen: spec, Request: request},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	run, err := s.Run(ctx, r2Run)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	return r2Fixture{s, ctx, inspector, row, run}
 }
 
@@ -90,9 +81,7 @@ func (f *r2Fixture) claim(t *testing.T, id ports.RunID) {
 	t.Helper()
 	r, err := f.ClaimRun(f.ctx, ports.RunClaim{TaskID: f.task.Summary.Task.ID, RunID: id,
 		Identity: ports.ProcessIdentity{PID: os.Getpid(), Birth: f.inspector.birth}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	r.Binding.Attempt = 1
 	f.run = r
 }
@@ -101,33 +90,23 @@ func (f r2Fixture) openChecks(t *testing.T) (ports.CheckSet, ports.Product) {
 	t.Helper()
 	b := f.run.Binding
 	snap, err := f.FreezeInputs(f.ctx, b)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	id := ports.ProductID("product-" + strings.Repeat("a", 64))
 	req := ports.CheckRequest{Binding: b, Worktree: *f.task.Worktree, Snapshot: &id, Inputs: snap, Criteria: f.task.Spec.Contract.Acceptance}
 	ref, err := f.OpenCheckDispatch(f.ctx, req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	binding := ports.ProofBinding{TaskID: b.Task.ID, RunID: &b.RunID, Attempt: &b.Attempt, ProductID: &id, Base: &f.task.Spec.Base, Input: &snap}
 	invocations := []ports.CheckInvocation{{Argv: []string{"fixture", "--literal"}, ExitCode: 0, Passed: true}}
 	hash, err := contract.CheckReceiptDigest(fixtureTask, "check", "passed", invocations)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	checks, err := contract.ProductChecksDigest([]string{string(hash)})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	proof := ports.ProofRef{Source: ports.ProofHostCheck, Instance: ref.SourceInstance, Event: &ref, Binding: binding, ReceiptID: string(hash)}
 	p := ports.Product{ID: id, Run: b, Base: f.task.Spec.Base, Branch: f.task.Worktree.Ref, ChecksSHA256: checks,
 		InputRevision: &snap.Revision, InputSHA256: &snap.Digest}
 	doc, err := record.JSON(map[string]any{"product_id": p.ID, "run_id": b.RunID, "base": p.Base, "checks_sha256": p.ChecksSHA256,
 		"task_input": map[string]any{"revision": snap.Revision, "sha256": snap.Digest, "run_id": b.RunID}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	p.Document = record.Document(doc)
 	return ports.CheckSet{Run: b, Binding: binding, Passed: true, Dispatch: &ref, ExpectedInputs: snap,
 		Receipts: []ports.CheckReceipt{{Proof: proof, Criterion: "check", State: "passed", Invocations: invocations}}}, p
@@ -173,9 +152,7 @@ func TestR2StopExitRejectsReusedPIDWithGroupMembers(t *testing.T) {
 	f.claim(t, r2Run)
 	set, _ := f.openChecks(t)
 	child := ports.ProcessIdentity{PID: 9217, Birth: "original-child"}
-	if err := f.RecordChild(f.ctx, f.run.Binding, &child); err != nil {
-		t.Fatal(err)
-	}
+	must(t, f.RecordChild(f.ctx, f.run.Binding, &child))
 	stop := ports.StopRequest{TaskID: fixtureTask, ExpectedRun: &f.run.Binding.RunID}
 	if _, err := f.RequestStop(f.ctx, stop); err != nil {
 		t.Fatal(err)
@@ -194,9 +171,7 @@ func TestR2StopExitRejectsReusedPIDWithGroupMembers(t *testing.T) {
 			t.Fatalf("verified exit or exact replay failed: %v", err)
 		}
 	}
-	if err := f.SettleStop(f.ctx, stop, ports.ProcessExited); err != nil {
-		t.Fatal(err)
-	}
+	must(t, f.SettleStop(f.ctx, stop, ports.ProcessExited))
 	row, err := f.Task(f.ctx, fixtureTask)
 	if err != nil || row.Summary.State != "stopped" {
 		t.Fatalf("STOP did not settle: %v %v", row.Summary, err)
@@ -216,9 +191,7 @@ func TestR2PreparedRequestAndUnclaimedLaunchOutcomes(t *testing.T) {
 			f := newR2Fixture(t, false, &req)
 			anchor := ports.LaunchIntent{Run: f.run.Binding, Spec: f.task.Spec.Digest, Request: &req,
 				Token: contract.SHA256([]byte("fixture-launch")), Launcher: ports.ProcessIdentity{PID: os.Getpid(), Birth: f.inspector.birth}}
-			if err := f.ReserveRunLaunch(f.ctx, anchor); err != nil {
-				t.Fatal(err)
-			}
+			must(t, f.ReserveRunLaunch(f.ctx, anchor))
 			if err := f.ReserveRunLaunch(f.ctx, anchor); !record.Is(err, ports.ErrRequestConflict) {
 				t.Fatalf("duplicate reservation: %v", err)
 			}
@@ -235,9 +208,7 @@ func TestR2PreparedRequestAndUnclaimedLaunchOutcomes(t *testing.T) {
 				t.Fatalf("request lost its original launch: %+v %v", run, err)
 			}
 			row, err := f.Task(f.ctx, fixtureTask)
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			r := ports.RunPreparation{Task: row.Summary.Task, RunID: r2Next, Kind: ports.RunResume, ExpectedRowRevision: row.Revision, Frozen: row.Spec}
 			resume := req
 			resume.Key, resume.Operation = "synthetic-resume", ports.OpResume
@@ -265,9 +236,7 @@ func TestR2ReservedLaunchRequiresTokenAndProcessRegistration(t *testing.T) {
 	identity := ports.ProcessIdentity{PID: os.Getpid(), Birth: f.inspector.birth}
 	intent := ports.LaunchIntent{Run: f.run.Binding, Spec: f.task.Spec.Digest,
 		Token: contract.SHA256([]byte("fixture-launch")), Launcher: identity}
-	if err := f.ReserveRunLaunch(f.ctx, intent); err != nil {
-		t.Fatal(err)
-	}
+	must(t, f.ReserveRunLaunch(f.ctx, intent))
 	claim := ports.RunClaim{TaskID: f.task.Summary.Task.ID, RunID: r2Run, Identity: identity}
 	if err := f.MarkRunStarted(f.ctx, claim); !record.Is(err, ports.ErrBindingChanged) {
 		t.Fatalf("mark without reserved token: %v", err)
@@ -276,9 +245,7 @@ func TestR2ReservedLaunchRequiresTokenAndProcessRegistration(t *testing.T) {
 	if _, err := f.ClaimRun(f.ctx, claim); !record.Is(err, ports.ErrBindingChanged) {
 		t.Fatalf("claim before process registration: %v", err)
 	}
-	if err := f.MarkRunStarted(f.ctx, claim); err != nil {
-		t.Fatal(err)
-	}
+	must(t, f.MarkRunStarted(f.ctx, claim))
 	wrong := claim
 	wrong.LaunchToken = contract.SHA256([]byte("other-launch"))
 	if _, err := f.ClaimRun(f.ctx, wrong); !record.Is(err, ports.ErrBindingChanged) {
@@ -299,13 +266,9 @@ func TestR2CleanupReplaysPreparedWitnessAfterRemovedCheckout(t *testing.T) {
 	if _, err := f.RequestStop(f.ctx, stop); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.SettleStop(f.ctx, stop, ports.ProcessExited); err != nil {
-		t.Fatal(err)
-	}
+	must(t, f.SettleStop(f.ctx, stop, ports.ProcessExited))
 	row, err := f.Task(f.ctx, fixtureTask)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	retained, removerCalls := 0, 0
 	removed := false
 	head := f.task.Spec.Base
@@ -359,17 +322,13 @@ func (f r2Fixture) approve(t *testing.T, p ports.Product, input ports.SHA256) {
 		Result:   ports.ReviewResult{OK: true, Verdict: &ports.ReviewVerdict{Verdict: "approve"}},
 		Tripwire: &ports.MutationWitness{Before: digest, After: &digest, State: ports.ObservationWitnessed},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 }
 
 func (f r2Fixture) current(t *testing.T) ports.TaskRecord {
 	t.Helper()
 	row, err := f.Task(f.ctx, fixtureTask)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	return row
 }
 
@@ -378,9 +337,7 @@ func (f *r2Fixture) finishWorker(t *testing.T, run ports.RunID) {
 	f.claim(t, run)
 	for _, kind := range []string{"worker_started", "worker_finished"} {
 		e := &ports.Event{Kind: kind, Detail: record.Document(`{"attempt":1,"status":"completed"}`)}
-		if err := f.SaveProgress(f.ctx, ports.RunProgress{Run: f.run.Binding, Event: e}); err != nil {
-			t.Fatal(err)
-		}
+		must(t, f.SaveProgress(f.ctx, ports.RunProgress{Run: f.run.Binding, Event: e}))
 	}
 }
 
@@ -388,9 +345,7 @@ func (f *r2Fixture) preparePublication(t *testing.T, run ports.RunID) (ports.Git
 	t.Helper()
 	f.finishWorker(t, run)
 	checks, product := f.openChecks(t)
-	if err := f.SaveChecks(f.ctx, checks); err != nil {
-		t.Fatal(err)
-	}
+	must(t, f.SaveChecks(f.ctx, checks))
 	// An unbound historical approval can satisfy its original run.
 	f.approve(t, product, "")
 	return f.openPublication(t, checks.ExpectedInputs, product)
@@ -401,7 +356,16 @@ func (f r2Fixture) openPublication(t *testing.T, inputs ports.InputSnapshot, pro
 	code := ports.ErrHostFinalizationPending
 	outcome := ports.RunOutcome{Run: f.run.Binding, State: "blocked", Reason: &code, Product: &product,
 		ExpectedInputs: inputs, ExpectedRevision: f.current(t).Revision}
-	outcome.Stage, _ = json.Marshal(map[string]any{"run_id": f.run.Binding.RunID, "turn": f.run.Binding.Attempt, "execution_result": ports.ExecutionResult{TaskID: f.run.Binding.Task.ID, RunID: f.run.Binding.RunID, Attempt: f.run.Binding.Attempt, ProductID: product.ID, Summary: "Published work"}})
+	b := f.run.Binding
+	stage, err := json.Marshal(map[string]any{
+		"run_id": b.RunID, "turn": b.Attempt,
+		"execution_result": ports.ExecutionResult{
+			TaskID: b.Task.ID, RunID: b.RunID, Attempt: b.Attempt,
+			ProductID: product.ID, Base: product.Base, Summary: "Published work",
+		},
+	})
+	must(t, err)
+	outcome.Stage = stage
 	if _, err := f.SettleRun(f.ctx, outcome); err != nil {
 		t.Fatal(err)
 	}
@@ -422,9 +386,7 @@ func (f *r2Fixture) prepareRecheck(t *testing.T, run ports.RunID, checksOnly boo
 	current := f.current(t)
 	_, err := f.PrepareRun(f.ctx, ports.RunPreparation{Task: current.Summary.Task, RunID: run, Kind: ports.RunRecheck,
 		Frozen: current.Spec, ExpectedRowRevision: current.Revision, VerificationOnly: true, ChecksOnly: checksOnly})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	f.claim(t, run)
 	set, p := f.openChecks(t)
 	if err = f.SaveChecks(f.ctx, set); err != nil {
@@ -458,21 +420,15 @@ func TestR2BlockedPublicationRequiresChangedProductInDispatch(t *testing.T) {
 			save := func(kind string, detail any) {
 				t.Helper()
 				data, err := record.JSON(detail)
-				if err != nil {
-					t.Fatal(err)
-				}
+				must(t, err)
 				event := &ports.Event{Kind: kind, Detail: record.Document(data)}
-				if err := f.SaveProgress(f.ctx, ports.RunProgress{Run: f.run.Binding, Event: event}); err != nil {
-					t.Fatal(err)
-				}
+				must(t, f.SaveProgress(f.ctx, ports.RunProgress{Run: f.run.Binding, Event: event}))
 			}
 			save("worker_started", map[string]any{"attempt": 1, "dispatch_id": 7})
 			save(ports.AttemptBeforeEvent, start)
 			save(ports.AttemptAfterEvent, end)
 			save("worker_finished", map[string]any{"attempt": 1, "dispatch_id": 7, "status": "blocked", "reported": true, "exit_code": 0, "acceptance_suggestions": []string{"check"}})
-			if err := f.SaveChecks(f.ctx, checks); err != nil {
-				t.Fatal(err)
-			}
+			must(t, f.SaveChecks(f.ctx, checks))
 			f.approve(t, product, "")
 			code := ports.ErrHostFinalizationPending
 			_, err := f.SettleRun(f.ctx, ports.RunOutcome{Run: f.run.Binding, State: "blocked", Reason: &code, Product: &product,
@@ -493,21 +449,6 @@ func TestR2BlockedPublicationRequiresChangedProductInDispatch(t *testing.T) {
 }
 
 func TestR2PublicationAndRecheckPreserveOriginalGitReceipt(t *testing.T) {
-	for _, tc := range []struct {
-		name, missingEvent string
-	}{
-		{name: "complete publication history"},
-		{name: "pending-only event history", missingEvent: "completion"},
-		{name: "completion with only the opening pending event", missingEvent: "candidate"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			testR2PublicationAndRecheckPreserveOriginalGitReceipt(t, tc.missingEvent)
-		})
-	}
-}
-
-func testR2PublicationAndRecheckPreserveOriginalGitReceipt(t *testing.T, missingEvent string) {
-	t.Helper()
 	f := newR2Fixture(t, true, nil)
 	c, outcome := f.preparePublication(t, r2Run)
 	calls := 0
@@ -535,26 +476,14 @@ func testR2PublicationAndRecheckPreserveOriginalGitReceipt(t *testing.T, missing
 		t.Fatal(err)
 	}
 	original := f.current(t)
-	runResult, readErr := f.Run(f.ctx, r2Run)
-	if readErr != nil || !strings.Contains(string(runResult.Stage), "Published work") {
-		t.Fatalf("recovery lost same-run result: %s %v", runResult.Stage, readErr)
+	runResult, err := f.Run(f.ctx, r2Run)
+	must(t, err)
+	if !strings.Contains(string(runResult.Stage), "Published work") {
+		t.Fatalf("recovery lost same-run result: %s", runResult.Stage)
 	}
 	receipt, err := receiptFromProduct(original.Product)
 	if err != nil || original.Summary.State != "completed" {
 		t.Fatalf("reconciliation did not complete: %+v %v", original.Summary, err)
-	}
-	switch missingEvent {
-	case "candidate":
-		f.removePendingPublicationEvent(t, r2Run, true)
-	case "completion":
-		// Model legacy event history where completion survived only in the product.
-		if err := f.write(f.ctx, func(tx *sql.Tx) error {
-			return affectedRow(tx, f.ctx, ports.ErrInvalidEvidence, `DELETE FROM events
-				WHERE task_id=? AND run_id=? AND kind='host_git_finalization'
-					AND json_extract(detail_json,'$.state')='completed'`, fixtureTask, r2Run)
-		}); err != nil {
-			t.Fatal(err)
-		}
 	}
 	set, checked := f.prepareRecheck(t, r2Next, true)
 	outcome = ports.RunOutcome{Run: f.run.Binding, State: "completed", Product: &checked, ExpectedInputs: set.ExpectedInputs,
@@ -590,70 +519,27 @@ func testR2PublicationAndRecheckPreserveOriginalGitReceipt(t *testing.T, missing
 		saved.Commit != receipt.Commit || !record.Equal(saved.Published, receipt.Published) || calls != 1 {
 		t.Fatalf("recheck overwrote publication provenance: %+v %+v %v", ok.Summary, saved, err)
 	}
-	view, err := f.RunCompare(f.ctx, fixtureTask, ports.RunComparePair{LeftRunID: third, RightRunID: fourth})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, side := range []ports.RunCompareSide{view.Left, view.Right} {
-		if side.State != "completed" || !record.Equal(side.ProductID, &c.Product.ID) || !record.Equal(side.Commit, &c.Commit) {
-			t.Fatalf("successful recheck lost its published commit: %+v", side)
+	for _, run := range []ports.RunID{r2Run, third, fourth} {
+		facts, err := f.StandaloneDeliveryFacts(f.ctx, ok.Summary.Task, &run)
+		must(t, err)
+		if facts.Run == nil || !record.Equal(facts.Run.Product, &c.Product.ID) ||
+			!record.Equal(facts.Run.Commit, &c.Commit) || facts.Run.ProductSource != "host_git_finalization" {
+			t.Fatalf("run %s lost its published product: %+v", run, facts.Run)
 		}
-	}
-	view, err = f.RunCompare(f.ctx, fixtureTask, ports.RunComparePair{LeftRunID: r2Run, RightRunID: fourth})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !record.Equal(view.Left.ProductID, &c.Product.ID) || !record.Equal(view.Left.Commit, &c.Commit) {
-		t.Fatalf("producer lost its published commit: %+v", view.Left)
-	}
-	if missingEvent != "completion" {
-		return
-	}
-	// An event appended after the producer's settlement cannot change its publication.
-	blocked := receipt
-	blocked.State, blocked.Published = "blocked", nil
-	if err := f.write(f.ctx, func(tx *sql.Tx) error {
-		_, err := f.event(f.ctx, tx, fixtureTask, &blocked.Run, "host_git_finalization", blocked)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	view, err = f.RunCompare(f.ctx, fixtureTask, ports.RunComparePair{LeftRunID: third, RightRunID: fourth})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, side := range []ports.RunCompareSide{view.Left, view.Right} {
-		if !record.Equal(side.ProductID, &c.Product.ID) || !record.Equal(side.Commit, &c.Commit) {
-			t.Fatalf("late blocked receipt hid a historical publication: %+v", view)
-		}
-	}
-	view, err = f.RunCompare(f.ctx, fixtureTask, ports.RunComparePair{LeftRunID: r2Run, RightRunID: fourth})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !record.Equal(view.Left.ProductID, &c.Product.ID) || !record.Equal(view.Left.Commit, &c.Commit) {
-		t.Fatalf("late blocked receipt hid the producer's publication: %+v", view.Left)
-	}
-	const fifth ports.RunID = "run-00000000000000000000000000000005"
-	set, checked = f.prepareRecheck(t, fifth, true)
-	outcome = ports.RunOutcome{Run: f.run.Binding, State: "completed", Product: &checked, ExpectedInputs: set.ExpectedInputs,
-		ExpectedRevision: f.current(t).Revision}
-	if _, err = f.SettleRecheck(f.ctx, outcome, observe); err != nil {
-		t.Fatal(err)
-	}
-	view, err = f.RunCompare(f.ctx, fixtureTask, ports.RunComparePair{LeftRunID: fourth, RightRunID: fifth})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !record.Equal(view.Left.ProductID, &c.Product.ID) || !record.Equal(view.Right.ProductID, &c.Product.ID) ||
-		!record.Equal(view.Left.Commit, &c.Commit) || !record.Equal(view.Right.Commit, &c.Commit) {
-		t.Fatalf("late blocked receipt changed the inherited publication: %+v", view)
 	}
 }
 
 func TestNodePublicationResultWithSQLiteIdentity(t *testing.T) {
-	for _, tc := range []struct{ recover, mismatch bool }{{false, false}, {true, false}, {false, true}} {
-		t.Run(fmt.Sprint(tc), func(t *testing.T) {
+	for _, tc := range []struct {
+		name                             string
+		recover, staleNode, staleAttempt bool
+	}{
+		{name: "publication"},
+		{name: "recovery", recover: true},
+		{name: "other node", staleNode: true},
+		{name: "other attempt", staleAttempt: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f := newR2Fixture(t, true, nil)
 			c, o := f.preparePublication(t, r2Run)
 			node := ports.NodeBinding{Cluster: "synthetic", Node: "edge", Instance: "instance"}
@@ -665,40 +551,48 @@ func TestNodePublicationResultWithSQLiteIdentity(t *testing.T) {
 			pg.Task.LocalTaskID = &local
 			ctx := record.WithClusterFence(f.ctx, ports.TaskLease{TaskID: pg.Task.ID}, pg)
 			row, err := f.Run(f.ctx, r2Run)
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			var stage map[string]json.RawMessage
-			_ = json.Unmarshal(row.Stage, &stage)
+			must(t, json.Unmarshal(row.Stage, &stage))
 			var result ports.ExecutionResult
-			_ = json.Unmarshal(stage["execution_result"], &result)
+			must(t, json.Unmarshal(stage["execution_result"], &result))
 			result.NodeInstance = node.Instance
-			if tc.mismatch {
+			if tc.staleNode {
 				result.NodeInstance = "stale-instance"
 			}
-			stage["execution_result"], _ = json.Marshal(result)
-			raw, _ := json.Marshal(stage)
-			if err = f.write(f.ctx, func(tx *sql.Tx) error {
+			if tc.staleAttempt {
+				result.Attempt++
+				stage["turn"], err = json.Marshal(result.Attempt)
+				must(t, err)
+			}
+			stage["execution_result"], err = json.Marshal(result)
+			must(t, err)
+			raw, err := json.Marshal(stage)
+			must(t, err)
+			must(t, f.write(f.ctx, func(tx *sql.Tx) error {
 				_, err := tx.ExecContext(f.ctx, "UPDATE tasks SET origin_kind='cluster_host_git',stage_json=? WHERE id=?", string(raw), local)
 				return err
-			}); err != nil {
-				t.Fatal(err)
-			}
+			}))
 			effect := func(context.Context) (ports.GitPublication, error) {
 				return ports.GitPublication{Candidate: c, State: ports.EffectApplied, RefHead: &c.Commit}, nil
 			}
 			if tc.recover {
-				_, _ = f.PublishAndFinish(ctx, c, o, func(ctx context.Context) (ports.GitPublication, error) {
+				applied := false
+				_, err = f.PublishAndFinish(ctx, c, o, func(ctx context.Context) (ports.GitPublication, error) {
+					applied = true
 					p, _ := effect(ctx)
 					return p, errors.New("synthetic lost settlement")
 				})
+				if err == nil || !applied {
+					t.Fatalf("expected loss after publication, got %v", err)
+				}
 			}
-			if _, err = f.PublishAndFinish(ctx, c, o, effect); err != nil {
-				t.Fatal(err)
-			}
+			_, err = f.PublishAndFinish(ctx, c, o, effect)
+			must(t, err)
 			row, err = f.Run(f.ctx, r2Run)
-			if err != nil || strings.Contains(string(row.Stage), "Published work") == tc.mismatch {
-				t.Fatalf("lost node result: %s %v", row.Stage, err)
+			must(t, err)
+			if strings.Contains(string(row.Stage), "Published work") == (tc.staleNode || tc.staleAttempt) {
+				t.Fatalf("unexpected node result: %s", row.Stage)
 			}
 		})
 	}

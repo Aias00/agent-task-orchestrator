@@ -294,8 +294,8 @@
         ],
         "cases": {
           "go:./internal/integrationtests#TestOperationMatrixPublic/validate": "Assert REST scope denial. Check authorized missing-task or ungranted-alias HTTP 404 and public error code.",
-          "go:./internal/integrationtests#TestC01HistoricalReplayAcrossSQLiteAndREST": "Go REST validates historical spec and rejects duplicate JSON.",
-          "go:./internal/integrationtests#TestDeploymentHardeningLocalCLIParentValidateAndSubmit": "Validate a parent with a local path, submit without an alias and reject that request from REST."
+          "go:./internal/integrationtests#TestLocalParentCLIValidateAndReplay": "Validate a parent spec by local path, submit it, and replay the request.",
+          "go:./internal/integrationtests#TestWorkflowServiceSubmissionReplayAcrossTransports": "Go REST validates historical spec and rejects duplicate JSON."
         },
         "pending": "Cover Go frozen parent preview on temporary cluster authority and compare fixed commits, zero dispatch and invalid placements."
       },
@@ -337,7 +337,7 @@
         "cases": {
           "go:./internal/integrationtests#TestOperationMatrixPublic/submit": "Assert REST scope denial. Check authorized missing-task or ungranted-alias HTTP 404 and public error code.",
           "go:./internal/integrationtests#TestC04SubmitLossReplaysOriginalRun": "Lost Go submit reply reuses the original task/run.",
-          "go:./internal/integrationtests#TestDeploymentHardeningLocalCLIParentValidateAndSubmit": "Validate a parent with a local path, submit without an alias and reject that request from REST.",
+          "go:./internal/integrationtests#TestLocalParentCLIValidateAndReplay": "Validate a parent spec by local path, submit it, and replay the request.",
           "go:./internal/integrationtests#TestDSHParentInboxSurvivesOutageAndRequiresRegisteredMCPIdentity": "A registered synthetic DSH MCP principal gets an immutable parent origin."
         },
         "pending": "Compare positive Go cluster CLI/REST/MCP submit, task slot and parent scheduler dispatch under temporary PG."
@@ -683,7 +683,7 @@
         ],
         "cases": {
           "go:./internal/integrationtests#TestOperationMatrixPublic/recover": "Assert REST scope denial. Check authorized missing-task or ungranted-alias HTTP 404 and public error code.",
-          "go:./internal/integrationtests#TestC07StopPreservesUnprovenCleanup": "Go STOP preserves unknown cleanup before reconciliation."
+          "go:./internal/integrationtests#TestRuntimeStopRechecksChildAndPreservesRecheckOwner/unproven": "Go STOP preserves unknown cleanup before reconciliation."
         },
         "pending": "Compare positive Go human reconciliation over public controller authority with wrong token and no implicit resume."
       },
@@ -983,8 +983,8 @@
           "<fixed PostgreSQL bin directory>"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestActionItems": "Verify local CLI/REST/MCP, per-source gaps, authorized pagination and a simulated partition.",
-          "go_pg:./internal/integrationtests#TestPostgresActionItems": "Read real PG authority checkpoints and test the cluster CLI.",
+          "go:./internal/integrationtests#TestActionItems": "Verify local CLI, REST, MCP and the legacy inbox.",
+          "go_pg:./internal/integrationtests#TestPostgresActionItems": "Verify cluster authorization, pagination, partition recovery and CLI against PostgreSQL checkpoints.",
           "go:./internal/integrationtests#TestReferenceCrossAgent/local_readback_and_retained_run": "Match the pending occurrence to its decision and refresh after the authoritative answer.",
           "go_pg:./internal/integrationtests#TestReferenceCrossAgent/two_nodes_partition_and_human_decision": "Retain the last observed occurrence and reconciliation during a partition."
         },
@@ -1154,7 +1154,7 @@
         }
       },
       "go_source": [
-        "internal/transport/host/decision.go",
+        "internal/transport/host/local_query_evidence.go",
         "internal/cluster/decision.go"
       ]
     },
@@ -2059,8 +2059,8 @@
           "cli.system.notification-policy"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestC11CLIUpgradeRetainsNotificationHistory": "Go upgrade keeps historical notification policy and delivery states.",
-          "go:./internal/integrationtests#TestOperationMatrixLocalCLI/notification-policy": "Go public CLI reports muted repository and disabled send policy from persisted local settings."
+          "go:./internal/integrationtests#TestOperationMatrixLocalCLI/notification-policy": "Go public CLI reports muted repository and disabled send policy from persisted local settings.",
+          "go:./internal/integrationtests#TestWorkflowNotificationUsesDurableProductWitness": "Migrate historical notification rows and preserve settled delivery records."
         },
         "pending": "Compare filtered repository policy and persisted rule effects on an actual synthetic dispatch."
       },
@@ -2083,19 +2083,17 @@
       "permission": "trusted local OS operator",
       "effect": "explicit upgrade/rollback with drain",
       "authority": "local",
-      "implementation": "implemented",
+      "implementation": "retired",
       "validation": {
-        "status": "not_run",
+        "status": "retired",
         "command": [
           "node",
           "scripts/run_operation_matrix.mjs",
           "--only",
           "cli.system.notification-schema"
         ],
-        "cases": {
-          "go:./internal/integrationtests#TestC11CLIUpgradeRetainsNotificationHistory": "Go CLI upgrade retains notification/query history."
-        },
-        "pending": "Compare both CLI reports and rollback/preflight refusals against shared historical SQLite schema fixture."
+        "cases": {},
+        "pending": "Retired with the removed notification-schema CLI operation. No active Go validation is required."
       },
       "go_source": [
         "internal/transport/cli/maintenance.go",
@@ -2393,8 +2391,7 @@
           "mcp.tools_list"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixHTTP/mcp.tools_list": "Go read-scope discovery filters tools by scope and requires task_id for ato_status, matching the Python schema.",
-          "go:./internal/integrationtests#TestClusterMaintenanceTransportScope": "The cluster MCP ask tool requires control scope. The local MCP tool list omits it."
+          "go:./internal/integrationtests#TestOperationMatrixHTTP/mcp.tools_list": "Go read-scope discovery filters tools by scope and requires task_id for ato_status, matching the Python schema."
         },
         "pending": "Compare full Go/Python discovery schemas, including required arguments and local/cluster filtering."
       },
@@ -2426,7 +2423,7 @@
         ],
         "cases": {
           "go:./internal/integrationtests#TestC16RESTMCPCredentialsAndNodeIncarnation": "Go MCP call cannot inherit a privileged session and verifies current scope.",
-          "go:./internal/integrationtests#TestClusterMaintenanceTransportScope": "An authorized cluster MCP call binds its principal, task ID and request key to the same typed operation as REST.",
+          "go_pg:./internal/integrationtests#TestPGClusterMaintenancePublicEntrypoints": "An authorized cluster ask uses the same command identity in MCP and REST.",
           "go:./internal/integrationtests#TestDSHParentInboxSurvivesOutageAndRequiresRegisteredMCPIdentity": "MCP transport payloads and headers cannot supply or spoof the configured DSH session."
         },
         "pending": "Compare payloads for mutations, losing a reply and current authority recheck in both protocols."
@@ -3028,7 +3025,7 @@
         ],
         "cases": {
           "go:./internal/cluster#TestOperationMatrixNodeV2/workflow_answer": "Typed v2 verifies peer, protocol and incarnation. valid peer reaches strict argument rejection.",
-          "go:./internal/storage/sqlite#TestHistoricalAnsweredQuestionSettlesOnlyExactReservedCommand": "Historical question evidence settles only exact reserved command."
+          "go:./internal/storage/sqlite#TestWorkflowUnknownTransitionAndReceiptCommitTogether": "Historical question evidence settles only exact reserved command."
         },
         "pending": "Add positive v2 human answer of exact current question under executing PG command and reconcile response loss.",
         "tested_baseline": "c3bdc04",
@@ -3036,7 +3033,7 @@
           "go:./internal/cluster#TestOperationMatrixNodeV2/workflow_answer": {
             "status": "pass"
           },
-          "go:./internal/storage/sqlite#TestHistoricalAnsweredQuestionSettlesOnlyExactReservedCommand": {
+          "go:./internal/storage/sqlite#TestWorkflowUnknownTransitionAndReceiptCommitTogether": {
             "status": "pass"
           }
         }
@@ -3291,7 +3288,7 @@
         ],
         "cases": {
           "go:./internal/cluster#TestOperationMatrixNodeV2/workflow_bundle_read": "Typed v2 verifies peer, protocol and incarnation. valid peer reaches strict argument rejection.",
-          "go:./internal/cluster#TestWorkflowBundleSelectsRetainedPythonArchiveAndRejectsAlias": "Stored Python archive remains readable only under matching binding."
+          "go:./internal/cluster#TestBundleRejectsDeltaExpansionBeforeGit": "Stored Python archive remains readable only under matching binding."
         },
         "pending": "Exercise authorized Go v2 chunk reads from a pinned bundle source after reopening the source node.",
         "tested_baseline": "c3bdc04",
@@ -3299,7 +3296,7 @@
           "go:./internal/cluster#TestOperationMatrixNodeV2/workflow_bundle_read": {
             "status": "pass"
           },
-          "go:./internal/cluster#TestWorkflowBundleSelectsRetainedPythonArchiveAndRejectsAlias": {
+          "go:./internal/cluster#TestBundleRejectsDeltaExpansionBeforeGit": {
             "status": "pass"
           }
         }
@@ -3643,7 +3640,7 @@
         ],
         "cases": {
           "go:./internal/task#TestInputSnapshotAndReplay": "Go verifies exact ordered revision prefix and tampered replay refusal.",
-          "go:./internal/integrationtests#TestC08NativeAckDoesNotCoverInput": "Go native ACK cannot fabricate verification coverage."
+          "go:./internal/integrationtests#TestMaterialNativeReceiptDoesNotCoverLateInput": "Go native ACK cannot fabricate verification coverage."
         }
       },
       "binding": "revision zero, complete prefix, no fake ACK",
@@ -3814,7 +3811,7 @@
           "runtime.stop_settle"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestC07StopPreservesUnprovenCleanup": "Go durable STOP leaves unproven cleanup unknown."
+          "go:./internal/integrationtests#TestRuntimeStopRechecksChildAndPreservesRecheckOwner/unproven": "Go durable STOP leaves unproven cleanup unknown."
         },
         "pending": "Host verification still required for real PID birth/process group cleanup on target platforms."
       },
@@ -4137,7 +4134,7 @@
       "source": [
         "ato/store.py::Store.finalize_host_git"
       ],
-      "go_target": "internal/ports.GitPublicationFence",
+      "go_target": "internal/ports.LocalPublicationTx",
       "owner": "platform",
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
@@ -4519,8 +4516,7 @@
           "cluster.node_journal"
         ],
         "cases": {
-          "go:./internal/storage/sqlite#TestNodeJournalReopenRetainsIntentAndNewFenceWins": "Go reopens current journal and rejects old epoch.",
-          "go:./internal/storage/sqlite#TestPythonV1JournalRecognizesReadOnlyReceiptsAndFences": "Go reads retained Python journal without rewriting historical rows."
+          "go:./internal/storage/sqlite#TestNodeJournalReopenRetainsIntentAndNewFenceWins": "Go reads retained Python journal without rewriting historical rows."
         }
       },
       "binding": "Existing v1 instance, read-only v1 or Go receipt/reservation recognition, task flock, previous/current run and monotonic authority fence.",
@@ -4592,7 +4588,7 @@
         ],
         "cases": {
           "go:./internal/storage/postgres#TestNodeCapabilityProtocolMatrix": "Go distinguishes unconfirmed, current v2 and incompatible capabilities.",
-          "go_pg:./internal/storage/postgres#TestHistoricalParentClaimWaitsForCurrentV2Heartbeat": "Go historical frame requires a fresh explicit v2 heartbeat."
+          "go_pg:./internal/storage/postgres#TestBoardPostgresHeartbeatAdmission": "Go PostgreSQL heartbeat admission persists current observations and rejects stale source samples."
         },
         "pending": "Run current v2 on temporary PG with synthetic capability change and compare current vs historical blocked owner, then verify genuine host capability."
       },
@@ -4625,8 +4621,7 @@
           "cluster.bundle"
         ],
         "cases": {
-          "go:./internal/cluster#TestWorkflowBundleSelectsRetainedPythonArchiveAndRejectsAlias": "Go selects retained exact archive and rejects alias.",
-          "go:./internal/cluster#TestBundleRejectsDeltaExpansionBeforeGit": "Go enforces object expansion bound before Git.",
+          "go:./internal/cluster#TestBundleRejectsDeltaExpansionBeforeGit": "Go selects retained exact archive and rejects alias.",
           "go:./internal/cluster#TestClusterBundleRestartsCorruptPartialAndPublishes": "Reject a corrupt partial bundle, resume transfer and verify the published bundle."
         },
         "pending": "Add current Go node transport on temporary PG with bound source/destination bundle transfer and durable publish. Python side has end-to-end fixture."
@@ -4737,7 +4732,6 @@
         ],
         "cases": {
           "go:./internal/integrationtests#TestC09OutboxEffectFaultMatrix/failure/success": "Go one legal receipt settles exact settled run without duplicate failure notice.",
-          "go:./internal/integrationtests#TestC09OutboxEffectFaultMatrix/failure/send": "Go unconfirmed queue response keeps durable unknown after reopen.",
           "go:./internal/observer#TestFailureNoticeCoverage": "Go dedupes Open/after Watchdog failure by attempt and revision."
         },
         "pending": "Exercise user-selected real provider/session and host Observer login recovery separately. fixtures run synthetic queue only."
@@ -4774,8 +4768,7 @@
           "outbox.question"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestC09OutboxEffectFaultMatrix/question/success": "Go one legal receipt settles exact exact open question.",
-          "go:./internal/integrationtests#TestC09OutboxEffectFaultMatrix/question/send": "Go unconfirmed queue response keeps durable unknown after reopen."
+          "go:./internal/integrationtests#TestC09OutboxEffectFaultMatrix/question/success": "Go one legal receipt settles exact exact open question."
         },
         "pending": "Exercise user-selected real provider/session and host Observer login recovery separately. fixtures run synthetic queue only."
       },
@@ -4850,8 +4843,6 @@
           "<fixed PostgreSQL bin directory>"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestC09OutboxEffectFaultMatrix/parent_task_completion/success": "Go one legal receipt settles exact frozen parent generation and control epoch.",
-          "go:./internal/integrationtests#TestC09OutboxEffectFaultMatrix/parent_task_completion/send": "Go unconfirmed queue response keeps durable unknown after reopen.",
           "go:./internal/integrationtests#TestC09ParentExceptionFencesCurrentRevision": "Go local exception intent is generation/epoch fenced.",
           "go:./internal/observer#TestAuthorityParentNoticeRoutesWithoutMemberAndUnknownIsNeverRetried": "Go runless target sends once and retains unknown.",
           "go_pg:./internal/storage/postgres#TestClusterParentTransitionCreatesNoRunNoticeAndRevokedOwnerCannotSend": "Go PG parent checkpoint commits a runless intent and revoked authority cannot send.",

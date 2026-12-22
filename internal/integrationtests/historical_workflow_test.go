@@ -3,7 +3,6 @@ package integrationtests
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -72,9 +71,7 @@ func (r historicalChildRuntime) Inspect(ctx context.Context, b ports.TaskBinding
 // Frozen Python LocalBackend.prepare writes the member row and checkout but
 // owns the immutable manifest in the parent database.
 func TestHistoricalLocalWorkflowReadmissionUsesAuthoritativeCheckpoint(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("set ATO_INTEGRATION_GIT=1 to enable isolated Git fixtures")
-	}
+	requireGitIntegration(t)
 	for _, scenario := range []struct {
 		name, parentBinding, branch string
 		generation                  ports.Generation
@@ -191,9 +188,7 @@ func TestHistoricalLocalWorkflowReadmissionUsesAuthoritativeCheckpoint(t *testin
 }
 
 func TestGenerationCheckoutChecksAndHistoricalProductExport(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires explicit permission for temporary local Git processes")
-	}
+	requireGitIntegration(t)
 	f := newLocal(t)
 	must(t, os.Mkdir(f.repo.Root, 0700))
 	runGit := fixtureGit(t, f)
@@ -240,8 +235,7 @@ func TestGenerationCheckoutChecksAndHistoricalProductExport(t *testing.T) {
 	saved, err := contract.Encode(map[string]any{"product_id": product.ID, "base": base, "worktree": wt.Path, "branch": wt.Ref,
 		"checks_sha256": digest, "task_input": map[string]any{"run_id": runOne, "revision": input.Revision, "sha256": input.Digest}})
 	must(t, err)
-	db, err := sql.Open("sqlite", f.path)
-	must(t, err)
+	db := openSQLite(t, f.path)
 	defer db.Close()
 	_, err = db.Exec("UPDATE runs SET phase='settled',outcome='completed',settled_at=created_at+1 WHERE id=?", runOne)
 	must(t, err)

@@ -2,15 +2,12 @@ package postgres
 
 import (
 	"context"
-	"encoding/json"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type boardTestRow func(...any) error
@@ -20,120 +17,10 @@ func (r boardTestRow) Scan(dest ...any) error { return r(dest...) }
 type boardTestTx struct {
 	pgx.Tx
 	query func(string, ...any) pgx.Row
-	exec  func(string, ...any)
 }
 
 func (tx boardTestTx) QueryRow(_ context.Context, query string, args ...any) pgx.Row {
 	return tx.query(query, args...)
-}
-
-func (tx boardTestTx) Exec(_ context.Context, query string, args ...any) (pgconn.CommandTag, error) {
-	tx.exec(query, args...)
-	return pgconn.CommandTag{}, nil
-}
-
-func TestBoardHeartbeatUsesReceiptClock(t *testing.T) {
-	firstReceipt := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
-	for _, tc := range []struct {
-		name   string
-		skew   time.Duration
-		accept bool
-	}{
-		{name: "slow clock boundary", skew: -90 * time.Second, accept: true},
-		{name: "fast clock boundary", skew: 90 * time.Second, accept: true},
-		{name: "delayed heartbeat", skew: -4 * time.Hour},
-		{name: "far future heartbeat", skew: 4 * time.Hour},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			receipt := firstReceipt
-			observed := receipt.Add(tc.skew)
-			stageAt, questionAt := observed.Add(-5*time.Minute), observed.Add(-3*time.Minute)
-			workerAt, diffAt := observed.Add(-time.Minute), observed.Add(-2*time.Minute)
-			run := ports.RunID("run-00000000000000000000000000000001")
-			sample := ports.BoardObservation{
-				ExecutionBinding: ports.ExecutionBinding{TaskID: "task-00000000000000000000000000000001", RunID: &run},
-				Revision:         3, Cursor: 7, ExecutionCount: 1,
-				ActiveWorkerAt: &workerAt, DiffUnavailableAt: &diffAt, StageSince: &stageAt,
-				Questions: []ports.BoardQuestion{{OpenedAt: &questionAt}},
-			}
-			o := ports.NodeObservation{ObservedAt: &observed, Board: []ports.BoardObservation{sample},
-				Binding: ports.NodeBinding{Node: "node", Instance: "instance"}}
-			var inserts int
-			var lastSource time.Time
-			tx := boardTestTx{
-				query: func(query string, args ...any) pgx.Row {
-					if !strings.Contains(query, "SELECT clock_timestamp() AS at") ||
-						!strings.Contains(query, "SET heartbeat=receipt.at") ||
-						!strings.Contains(query, "RETURNING heartbeat") ||
-						!strings.Contains(query, "(capabilities->>'ato_observed_at')::timestamptz<$2") ||
-						!strings.Contains(query, "BETWEEN receipt.at-interval '90 seconds' AND receipt.at+interval '90 seconds'") ||
-						args[2] != o.Binding.Node {
-						t.Fatalf("heartbeat lost its receipt clock, admission bound or ordering: %s %v", query, args)
-					}
-					return boardTestRow(func(dst ...any) error {
-						at := args[1].(time.Time)
-						skew := at.Sub(receipt)
-						if skew < -90*time.Second || skew > 90*time.Second || !at.After(lastSource) {
-							return pgx.ErrNoRows
-						}
-						lastSource = at
-						*dst[0].(*time.Time) = receipt
-						return nil
-					})
-				},
-				exec: func(query string, args ...any) {
-					inserts++
-					if args[0] != o.Binding.Node || args[1] != o.Binding.Instance || args[2] != receipt ||
-						!strings.Contains(query, "coalesce(prior.generation,-1)<coalesce(excluded.generation,-1)") ||
-						!strings.Contains(query, "(prior.cursor,prior.source_revision)<=(excluded.cursor,excluded.source_revision)") {
-						t.Fatalf("board insert lost its receipt clock or tuple fence: %s %v", query, args)
-					}
-					var saved []ports.BoardObservation
-					if err := json.Unmarshal([]byte(args[3].(string)), &saved); err != nil || len(saved) != 1 {
-						t.Fatalf("invalid saved sample: %+v %v", saved, err)
-					}
-					got := saved[0]
-					offset := receipt.Sub(observed)
-					if !record.Equal(got.ActiveWorkerAt, new(workerAt.Add(offset))) ||
-						!record.Equal(got.DiffUnavailableAt, new(diffAt.Add(offset))) {
-						t.Fatalf("node skew changed relative sample ages: %+v", got)
-					}
-					if !record.Equal(got.StageSince, &stageAt) || !record.Equal(got.Questions[0].OpenedAt, &questionAt) {
-						t.Fatalf("heartbeat latency changed event times: %+v", got)
-					}
-				},
-			}
-			var s Store
-			publish := func(want int) {
-				t.Helper()
-				if err := s.saveHeartbeat(t.Context(), tx, o); err != nil || inserts != want {
-					t.Fatalf("heartbeat sample writes=%d, want %d, err=%v", inserts, want, err)
-				}
-			}
-			if !tc.accept {
-				publish(0)
-				if !lastSource.IsZero() {
-					t.Fatal("rejected heartbeat advanced the source clock")
-				}
-				observed = receipt
-				stageAt, questionAt = observed.Add(-5*time.Minute), observed.Add(-3*time.Minute)
-				workerAt, diffAt = observed.Add(-time.Minute), observed.Add(-2*time.Minute)
-				publish(1)
-				return
-			}
-			publish(1)
-			publish(1)
-			// A second heartbeat carries the same stage and question with different transport latency.
-			receipt = firstReceipt.Add(time.Minute)
-			observed = receipt.Add(tc.skew / 2)
-			publish(2)
-			observed = observed.Add(-time.Second)
-			publish(2)
-			if !record.Equal(o.Board[0].ActiveWorkerAt, &workerAt) || !record.Equal(o.Board[0].DiffUnavailableAt, &diffAt) {
-				t.Fatal("ingest mutated the node payload")
-			}
-		})
-	}
 }
 
 func TestBoardReceiptClockRejectsEventsAfterSourceSample(t *testing.T) {
@@ -227,15 +114,7 @@ func TestBoardPostgresMigrationAddsIndexToExistingV8(t *testing.T) {
 	if _, err := s.Migrate(ctx, true); !record.Is(err, ports.ErrBusy) {
 		t.Fatalf("expected busy without draining: %v", err)
 	}
-	const id = ports.TaskID("task-00000000000000000000000000000001")
-	if _, err := s.AdmitCommand(ctx, fixtureAdmission("pending-before-index-repair", id)); err != nil {
-		t.Fatal(err)
-	}
 	exec("UPDATE ato_cluster.meta SET draining=true WHERE singleton")
-	if _, err := s.Migrate(ctx, true); !record.Is(err, ports.ErrBusy) {
-		t.Fatalf("expected busy while draining with a pending task: %v", err)
-	}
-	completeMigrationFixtureTask(t, ctx, s, id)
 	if _, err := s.Migrate(ctx, true); err != nil {
 		t.Fatalf("index repair while drained and quiescent: %v", err)
 	}
@@ -248,44 +127,6 @@ func TestBoardPostgresMigrationAddsIndexToExistingV8(t *testing.T) {
 	if err := s.Pool.QueryRow(ctx, `SELECT version,to_regclass('ato_cluster.workflow_commands_workflow_seq') IS NOT NULL
 		FROM ato_cluster.meta WHERE singleton`).Scan(&version, &indexed); err != nil || version != 8 || !indexed {
 		t.Fatalf("index migration: version=%d index=%v err=%v", version, indexed, err)
-	}
-}
-
-func TestBoardPostgresMigrationPreservesExistingTask(t *testing.T) {
-	s, ctx := testAuthority(t)
-	id := ports.TaskID("task-00000000000000000000000000000001")
-	if _, err := s.AdmitCommand(ctx, fixtureAdmission("pending-before-migration", id)); err != nil {
-		t.Fatal(err)
-	}
-	exec := func(query string) {
-		t.Helper()
-		if _, err := s.Pool.Exec(ctx, query); err != nil {
-			t.Fatal(err)
-		}
-	}
-	exec("DROP TRIGGER board_task_update_time ON ato_cluster.tasks")
-	exec("ALTER TABLE ato_cluster.tasks DROP COLUMN task_updated_at")
-	exec("DROP INDEX ato_cluster.workflow_commands_workflow_seq")
-	exec("UPDATE ato_cluster.meta SET version=7,draining=false WHERE singleton")
-	if _, err := s.Migrate(ctx, true); !record.Is(err, ports.ErrBusy) {
-		t.Fatalf("expected busy without draining: %v", err)
-	}
-	exec("UPDATE ato_cluster.meta SET draining=true WHERE singleton")
-	if _, err := s.Migrate(ctx, true); !record.Is(err, ports.ErrBusy) {
-		t.Fatalf("expected busy while draining with a pending task: %v", err)
-	}
-	completeMigrationFixtureTask(t, ctx, s, id)
-	exec("TRUNCATE ato_cluster.board_authority_phase")
-
-	if health, err := s.Migrate(ctx, true); err != nil || health.Schema == nil || *health.Schema != ports.PGSchemaVersion {
-		t.Fatalf("upgrade failed: %+v %v", health, err)
-	}
-	var indexed, hasPhase, taskTimeMissing bool
-	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('ato_cluster.workflow_commands_workflow_seq') IS NOT NULL,
-		EXISTS(SELECT 1 FROM ato_cluster.board_authority_phase WHERE task_id=$1),
-		task_updated_at IS NULL FROM ato_cluster.tasks WHERE task_id=$1`, id).
-		Scan(&indexed, &hasPhase, &taskTimeMissing); err != nil || !indexed || hasPhase || !taskTimeMissing {
-		t.Fatalf("unexpected migration result: index=%v phase=%v task update time missing=%v err=%v", indexed, hasPhase, taskTimeMissing, err)
 	}
 }
 

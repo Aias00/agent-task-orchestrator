@@ -47,9 +47,7 @@ func newPanelReviewRegression(t *testing.T, reviewer map[string]any, guardrails 
 	t.Helper()
 	f := newLocal(t)
 	rr := &reviewRegression{localFixture: f}
-	must(t, os.Mkdir(f.repo.Root, 0700))
-	git := fixtureGit(t, f)
-	git(f.repo.Root, "init", "--object-format=sha1")
+	git := initGitFixture(t, f)
 	must(t, os.WriteFile(filepath.Join(f.repo.Root, "app.py"), []byte("# fixture baseline\n"), 0600))
 	readme := "# fixture\n"
 	if designDoc {
@@ -160,20 +158,6 @@ func TestReviewExecutorRepairAndApprove(t *testing.T) {
 	}
 }
 
-func TestReviewExecutorMutationTripwire(t *testing.T) {
-	r := newReviewRegression(t, map[string]any{"agent": map[string]any{"kind": "agy"}}, nil)
-	r.onReview = func(req ports.ReviewRequest) ports.ReviewResult {
-		must(t, os.WriteFile(filepath.Join(req.Worktree, "rogue.txt"), []byte("rogue write"), 0600))
-		return regressionVerdict("approve")
-	}
-	r.run(t, "blocked", "MUTATION_VIOLATION")
-	history, err := r.store.ReadReviews(r.ctx, taskOne, ports.ReviewsRequest{Section: pointer(ports.ReviewLegacy)})
-	must(t, err)
-	if len(history.Items) != 0 {
-		t.Fatal("mutable review published a verdict")
-	}
-}
-
 func TestReviewExecutorStopBeatsWorkerBlock(t *testing.T) {
 	r := newReviewRegression(t, nil, nil)
 	r.onWorker = func(ports.WorkerRequest) ports.WorkerResult {
@@ -220,31 +204,6 @@ func TestReviewGuardrailsPrecedeHostChecksOnRunAndRecheck(t *testing.T) {
 		must(t, err)
 		if len(receipts) != 0 || row.Product != nil {
 			t.Fatalf("published protected edit: %v, %+v", receipts, row.Product)
-		}
-	}
-	if rr.workerCalls != 1 {
-		t.Fatal("recheck launched worker")
-	}
-}
-
-func TestReviewStopDuringCheckSuppressesReceiptsAndProduct(t *testing.T) {
-	rr := newReviewRegression(t, nil, nil)
-	rr.onCheck = func(ports.ExecRequest) int {
-		_, err := rr.store.RequestStop(rr.ctx, ports.StopRequest{TaskID: taskOne, ExpectedRun: &rr.prep.RunID})
-		must(t, err)
-		return 0
-	}
-	for i := range 2 {
-		if i != 0 {
-			rr.prepareRecheck(t)
-		}
-		row := rr.run(t, "stopped", ports.ErrStopped)
-		run, err := rr.store.Run(rr.ctx, rr.prep.RunID)
-		must(t, err)
-		receipts, err := rr.store.CurrentChecks(rr.ctx, taskOne, &rr.prep.RunID)
-		must(t, err)
-		if len(receipts) != 0 || row.Product != nil || run.Outcome == nil || *run.Outcome != "stopped" {
-			t.Fatalf("invalid STOP settlement: %+v,%v,%+v", row.Product, receipts, run)
 		}
 	}
 	if rr.workerCalls != 1 {

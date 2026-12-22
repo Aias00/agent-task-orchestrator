@@ -134,69 +134,6 @@ type ContextAssembly struct {
 	Items   []ContextItem
 }
 
-type RunComparePair struct {
-	LeftRunID  RunID `json:"left_run_id"`
-	RightRunID RunID `json:"right_run_id"`
-}
-
-// RunMeasurement records the value, provenance, and coverage for comparison.
-type RunMeasurement[T int64 | float64] struct {
-	Value   *T     `json:"value"`
-	Scope   string `json:"scope,omitempty"`
-	Basis   string `json:"basis,omitempty"`
-	Partial bool   `json:"partial,omitempty"`
-}
-
-type RunCompareCheck struct {
-	RecordedAt  *float64
-	CriterionID string
-	State       string
-	Receipt     ProofRef
-}
-
-type RunCompareCriterion struct {
-	CriterionID string
-	State       string
-	Receipt     *ProofRef
-}
-
-type RunCompareSide struct {
-	ProductSource   string
-	ProductEventID  *EventID
-	ProductAt       *float64
-	RetentionOnly   bool // Cleanup's retained HEAD is not a published task commit.
-	RunID           RunID
-	Kind            RunKind
-	State           string
-	InputRevision   *Revision
-	InputSHA256     *SHA256
-	ProductID       *ProductID
-	Commit          *GitOID
-	ChecksPassed    *bool
-	ChecksFailure   *ErrorCode
-	ChecksEventID   *EventID
-	Checks          []RunCompareCheck
-	Criteria        []RunCompareCriterion
-	CriteriaKnown   bool // True when the complete frozen criterion set is known.
-	DurationSeconds RunMeasurement[float64]
-	InputTokens     RunMeasurement[int64]
-	OutputTokens    RunMeasurement[int64]
-	TotalTokens     RunMeasurement[int64]
-	CostUSD         RunMeasurement[float64]
-}
-
-type RunCompareView struct {
-	TaskID TaskID
-	Left   RunCompareSide
-	Right  RunCompareSide
-}
-
-type RunCompareReader interface {
-	SelectDefaultRunComparePair(context.Context, TaskID) (RunComparePair, error)
-	// A zero pair selects the default. Otherwise both run IDs are required.
-	RunCompare(context.Context, TaskID, RunComparePair) (RunCompareView, error)
-}
-
 type Handoff struct {
 	Version  int
 	Producer string
@@ -334,10 +271,11 @@ type CheckReceipt struct {
 	Diagnostic  *CheckDiagnostic
 	// Preserve legacy diagnostic bytes, including missing fields. Typed
 	// projection must not manufacture successful invocations for old rows.
-	RawDiagnostic JSONDocument
-	Excerpt       string
-	Superseded    bool
-	Delegated     *EventRef `json:",omitempty"`
+	RawDiagnostic    JSONDocument
+	Excerpt          string
+	Superseded       bool
+	Delegated        *EventRef `json:",omitempty"`
+	CheckFilesSHA256 SHA256    `json:"check_files_sha256,omitempty"`
 }
 
 type CheckSet struct {
@@ -349,17 +287,19 @@ type CheckSet struct {
 	Failure            *ErrorCode // Batch failure independent of individual command results.
 	ExpectedInputs     InputSnapshot
 	DelegatedCandidate *HostCheckCandidate
+	CheckFilesSHA256   SHA256
 }
 
 type CheckRequest struct {
-	Binding  RunBinding
-	Worktree Worktree
-	Criteria []Criterion
-	Snapshot *ProductID
-	Inputs   InputSnapshot
-	Hooks    ExecHooks
-	Dispatch *EventRef // The caller owns persistence when it opened the dispatch.
-	Handoff  EventID   // Optional receipt from an applicable host-check continuation.
+	Binding          RunBinding
+	Worktree         Worktree
+	Criteria         []Criterion
+	Snapshot         *ProductID
+	Inputs           InputSnapshot
+	Hooks            ExecHooks
+	Dispatch         *EventRef // The caller owns persistence when it opened the dispatch.
+	Handoff          EventID   // Optional receipt from an applicable host-check continuation.
+	CheckFilesSHA256 SHA256
 }
 
 type HostChecks interface {
@@ -516,6 +456,20 @@ type LandingReceipt struct {
 	Intent         SHA256 `json:"intent,omitempty"`
 }
 
+// LandingConflict retains bounded, machine-readable evidence for a rejected
+// host landing. Category values let callers choose recovery while preserving
+// the legacy HOST_GIT_CONFLICT error code.
+type LandingConflict struct {
+	Category   string          `json:"category"`
+	Paths      []string        `json:"paths,omitempty"`
+	FrozenBase GitOID          `json:"frozen_base,omitempty"`
+	Candidate  GitOID          `json:"candidate,omitempty"`
+	TargetRef  string          `json:"target_ref,omitempty"`
+	TargetHead GitOID          `json:"target_head,omitempty"`
+	Receipt    *LandingReceipt `json:"landing_receipt,omitempty"`
+	Recovery   string          `json:"recovery,omitempty"`
+}
+
 type GitPublication struct {
 	Landing       *LandingReceipt `json:",omitempty"`
 	PushPending   bool            `json:",omitempty"`
@@ -524,13 +478,13 @@ type GitPublication struct {
 	State         EffectState
 	RefHead       *GitOID
 	Reason        *ErrorCode
+	Conflict      *LandingConflict `json:"conflict,omitempty"`
 }
 
 type Worktrees interface {
 	Create(context.Context, TaskBinding, FrozenSpec) (Worktree, error)
 	Verify(context.Context, Worktree) (Worktree, error)
 	Remove(context.Context, Worktree) error
-	ResetForRebuild(context.Context, Worktree, GitOID) (Worktree, error)
 }
 
 type Products interface {

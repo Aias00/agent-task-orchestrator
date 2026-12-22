@@ -50,11 +50,10 @@ type Mutation struct {
 
 type ResumeRequest struct {
 	Mutation
-	Automatic            bool // Internal trigger path. A durable STOP is never cleared.
-	Force                bool // Local operator explicitly reopens a parked host-check worker.
-	Foreground           bool
-	LegacyTimeoutSeconds *int64
-	Expected             *ResumeBinding
+	Automatic  bool // Internal trigger path. A durable STOP is never cleared.
+	Force      bool // Local operator explicitly reopens a parked host-check worker.
+	Foreground bool
+	Expected   *ResumeBinding
 }
 
 // ResumeBinding pins a resumed task to the execution the user reviewed.
@@ -268,16 +267,13 @@ type ReviewsRequest struct {
 type ReviewSection string
 
 const (
-	ReviewGroups               ReviewSection = "groups"
-	ReviewMembers              ReviewSection = "members"
-	ReviewFindings             ReviewSection = "findings"
-	ReviewCheckedItems         ReviewSection = "checked_items"
-	ReviewResidualRisks        ReviewSection = "residual_risks"
-	ReviewLegacy               ReviewSection = "legacy"
-	ReviewResponses            ReviewSection = "responses"
-	ReviewRevisedFindings      ReviewSection = "revised_findings"
-	ReviewRevisedCheckedItems  ReviewSection = "revised_checked_items"
-	ReviewRevisedResidualRisks ReviewSection = "revised_residual_risks"
+	ReviewGroups        ReviewSection = "groups"
+	ReviewMembers       ReviewSection = "members"
+	ReviewFindings      ReviewSection = "findings"
+	ReviewCheckedItems  ReviewSection = "checked_items"
+	ReviewResidualRisks ReviewSection = "residual_risks"
+	ReviewLegacy        ReviewSection = "legacy"
+	ReviewResponses     ReviewSection = "responses"
 )
 
 type ReviewPage struct {
@@ -346,7 +342,7 @@ type InboxRequest struct {
 	// CurrentOnly restricts a personal workbench read to the selected task's
 	// active non-closed authority state and current run, including questions
 	// opened before its first run. Enforced on the authority side without
-	// altering the NodeWireVersion=1 RPC JSON schema.
+	// altering the version 1 node RPC JSON schema.
 	CurrentOnly bool `json:"-"`
 }
 
@@ -382,11 +378,13 @@ type StatusView struct {
 	RemoteDelivery            []RemoteDeliveryReceipt     `json:"remote_delivery,omitempty"`
 
 	Task            TaskSummary
+	TaskRevision    *Revision `json:"-"`
 	Run             *RunRecord
 	Commands        Page[CommandRecord]
 	ParentCommands  *Page[ParentCommand]
 	Execution       ExecutionView
 	Checks          []CheckReceipt
+	CheckFiles      *FrozenCheckFiles `json:"-"`
 	Criteria        []CriterionEvidence
 	Review          *ReviewReceipt
 	Parent          *ParentSnapshot
@@ -403,6 +401,7 @@ type StatusView struct {
 	AcceptanceOccurrence *DecisionOccurrence     `json:",omitempty"`
 	RequirementProduct   *RequirementProduct     `json:",omitempty"`
 	RequirementCoverage  []RequirementCoverage   `json:"requirement_coverage,omitempty"`
+	FinalReviewRejection *FinalReviewRejection   `json:"-"`
 }
 
 type ExecutionView struct {
@@ -442,7 +441,16 @@ type DependencyExplanation struct {
 	Reason string
 }
 
+type PendingAcceptance struct {
+	Occurrence string
+	Product    ProductID
+	Run        RunID
+	Generation Generation
+	Input      SHA256
+}
+
 type TaskQueries interface {
+	PendingAcceptance(context.Context, Caller, TaskTarget, StatusView) (*PendingAcceptance, error)
 	Repositories(context.Context, Caller) ([]RepoAlias, error)
 	Validate(context.Context, Caller, SpecSource) (ValidationReceipt, error)
 	List(context.Context, Caller, ListRequest) (TaskList, error)
@@ -553,4 +561,42 @@ type ValidationReceipt struct {
 	Spec    *FrozenSpec
 	Parent  *ParentDefinition
 	Preview JSONDocument // Existing authorized preview per surface and topology.
+}
+
+const OpDecisionReceipt Operation = "decision_receipt"
+
+// DecisionOccurrence identifies the immutable question or product displayed to
+// an operator. ID is an opaque versioned binding, scoped to its task authority.
+type DecisionOccurrence struct {
+	Version     int         `json:"version"`
+	ID          string      `json:"occurrence_id"`
+	Kind        CommandKind `json:"kind"`
+	TaskID      TaskID      `json:"task_id"`
+	QuestionID  RequestID   `json:"question_id,omitempty"`
+	ProductID   ProductID   `json:"product_id,omitempty"`
+	RunID       *RunID      `json:"run_id"`
+	Generation  *Generation `json:"generation"`
+	InputSHA256 SHA256      `json:"input_sha256,omitempty"`
+}
+
+type DecisionReceipt struct {
+	Version    int                `json:"version"`
+	ID         string             `json:"receipt_id"`
+	State      string             `json:"state"`
+	Occurrence DecisionOccurrence `json:"occurrence"`
+	Actor      PrincipalID        `json:"actor_ref"`
+	Origin     Origin             `json:"origin,omitempty"`
+	RecordedAt float64            `json:"recorded_at"`
+}
+
+type DecisionRequest struct {
+	Target       TaskTarget
+	OccurrenceID string
+}
+
+// DecisionRows reads committed SQLite business facts independently of the
+// transport request journal.
+type DecisionRows interface {
+	ReadDecision(context.Context, TaskID, string) (DecisionReceipt, error)
+	ReplayAcceptance(context.Context, TaskID, AcceptRequest) (*ControlReceipt, error)
 }

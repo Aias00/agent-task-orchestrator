@@ -337,15 +337,7 @@ func verifyProduct(ex ports.ChildExecution, r ports.ChildReport) error {
 	if len(ex.Inputs) == 0 && task.CoveredInput(p) == 0 {
 		return nil
 	}
-	docs := make([]ports.JSONDocument, 0, len(ex.Inputs))
-	for _, input := range ex.Inputs {
-		d, err := task.InputRecordDocument(input)
-		if err != nil {
-			return err
-		}
-		docs = append(docs, d)
-	}
-	frozen, err := task.FreezeInputDocuments(ex.Child.Task.ID, docs, nil)
+	frozen, err := task.FreezeInputRecords(ex.Child.Task.ID, ex.Inputs)
 	if err != nil {
 		return err
 	}

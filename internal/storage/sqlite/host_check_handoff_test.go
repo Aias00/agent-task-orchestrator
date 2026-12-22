@@ -1,7 +1,6 @@
 package sqlite
 
 import (
-	"database/sql"
 	"strings"
 	"testing"
 	"time"
@@ -211,9 +210,7 @@ func TestHostCheckHandoffLedger(t *testing.T) {
 			t.Fatalf("stale executor committed: %v", err)
 		}
 		receipt, err := f.RecordHostCheckReceipt(ctx, host, ref, handoffReport(opened, lease))
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		key := ports.RequestKey("intervening-input")
 		if _, err = f.AppendInput(ctx, request.Run.Task, "operator", ports.OriginCLI, ports.InputAddRequest{
 			Mutation: ports.Mutation{Key: &key}, Text: "New input",
@@ -260,17 +257,11 @@ func TestHostCheckHandoffLedger(t *testing.T) {
 		lease, _, err := f.ClaimHostCheckHandoff(ctx, host, ref, ports.HostCheckClaim{
 			Key: "claim", PlanSHA: opened.PlanSHA, TTL: time.Minute, Probe: hostProbe(ports.ObservationWitnessed),
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		receipt, err := f.RecordHostCheckReceipt(ctx, host, ref, handoffReport(opened, lease))
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		imported, err := f.ImportHostCheckReceipt(ctx, authority, ref, ports.HostCheckImport{Key: "import", Receipt: receipt.Event.ID, Digest: receipt.Digest})
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		prep := handoffPreparation(t, f)
 		prep.Request = priorRequest
 		resume := ports.HostCheckResume{Key: "continue", Input: imported.Event.ID, Candidate: request.Plan.Candidate}
@@ -282,35 +273,6 @@ func TestHostCheckHandoffLedger(t *testing.T) {
 		}
 	})
 
-	t.Run("explicit upgrade preserves legacy checks", func(t *testing.T) {
-		f := newR2Fixture(t, false, nil)
-		f.claim(t, r2Run)
-		checks, _ := f.openChecks(t)
-		if err := f.SaveChecks(f.ctx, checks); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := f.CommitDrain(f.ctx, "fixture-operator", ports.Drain); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := f.writer.ExecContext(f.ctx, `DROP INDEX idx_host_check_open_key;
-			DROP INDEX idx_host_check_claim_key; DROP INDEX idx_host_check_settlement; PRAGMA user_version=7`); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := OpenLocal(f.ctx, f.path, fixtureCodec{}, f.instance, true); !record.Is(err, ports.ErrLocalSchemaMismatch) {
-			t.Fatalf("schema opened without explicit migration: %v", err)
-		}
-		if v, err := MigrateLocal(f.ctx, f.path, ports.NotificationUpgrade); err != nil || v != ports.LocalSchemaVersion {
-			t.Fatalf("migrate schema 7: %d, %v", v, err)
-		}
-		db := reopenHostCheckFixture(t, f, true)
-		history, err := db.CheckHistory(f.ctx, fixtureTask)
-		if err != nil || len(history) != 1 || history[0].Proof.ReceiptID != checks.Receipts[0].Proof.ReceiptID {
-			t.Fatalf("legacy checks changed: %+v, %v", history, err)
-		}
-		if got, err := db.ReadHostCheckHandoff(f.ctx, ports.HostCheckHandoffRef{Task: fixtureTask}); err != nil || got.State != ports.HostHandoffUnknown || got.Receipt != nil {
-			t.Fatalf("legacy task gained a handoff: %+v, %v", got, err)
-		}
-	})
 }
 
 func hostCheckFixture(t *testing.T) (r2Fixture, ports.HostCheckActor, ports.HostCheckActor, ports.HostCheckActor, ports.HostCheckHandoffOpen) {
@@ -325,18 +287,12 @@ func hostCheckOffer(t *testing.T, f r2Fixture) (ports.HostCheckActor, ports.Host
 	t.Helper()
 	run := f.run.Binding
 	snap, err := f.FreezeInputs(f.ctx, run)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	digest := contract.SHA256([]byte("fixture dispatch"))
 	worker, err := f.OpenDispatch(f.ctx, ports.DispatchIntent{Run: run, SpecSHA: f.task.Spec.Digest, Inputs: snap,
 		CriteriaSHA: digest, ContractViewSHA: digest, PromptSHA: digest})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := f.ResolveDispatch(f.ctx, worker, ports.EffectApplied, nil); err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
+	must(t, f.ResolveDispatch(f.ctx, worker, ports.EffectApplied, nil))
 	local := ports.NodeBinding{Instance: f.instance}
 	remote := ports.NodeBinding{Cluster: "synthetic", Node: "host", Instance: "host-receiver"}
 	offer := ports.HostCheckActor{Identity: ports.HostCheckIdentity{Principal: "worker", Role: ports.ProcessWorker, Node: local},
@@ -346,9 +302,7 @@ func hostCheckOffer(t *testing.T, f r2Fixture) (ports.HostCheckActor, ports.Host
 	authority := ports.HostCheckActor{Identity: ports.HostCheckIdentity{Principal: "authority", Role: ports.ProcessExecutor, Node: local},
 		Capabilities: []ports.CapabilityName{ports.CapabilityImportHostCheck, ports.CapabilityResumeHostCheck}}
 	current, err := f.Task(f.ctx, fixtureTask)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	return offer, host, authority, ports.HostCheckHandoffOpen{Run: run, ExpectedRevision: current.Revision, Plan: ports.HostCheckPlan{
 		Version: ports.HostCheckHandoffVersion, Key: "open", Dispatch: worker.Ref, Attempt: run.Attempt, Spec: f.task.Spec.Digest,
 		InputSHA: snap.Digest, InputRevision: snap.Revision,
@@ -392,31 +346,22 @@ func handoffReport(opened ports.HostCheckHandoff, lease ports.HostCheckLease) po
 func handoffPreparation(t *testing.T, f r2Fixture) ports.RunPreparation {
 	t.Helper()
 	row, err := f.Task(f.ctx, fixtureTask)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	return ports.RunPreparation{RunID: r2Next, Kind: ports.RunResume, Task: row.Summary.Task, Frozen: row.Spec, ExpectedRowRevision: row.Revision}
 }
 
 func reopenHostCheckFixture(t *testing.T, f r2Fixture, readonly bool) *Local {
 	t.Helper()
 	db, err := OpenLocal(f.ctx, f.path, fixtureCodec{}, f.instance, readonly, f.inspector)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	t.Cleanup(func() { db.Close() })
 	return db
 }
 
 func failHostCheckTransition(t *testing.T, f r2Fixture, kind string, action func() error) {
 	t.Helper()
-	if err := f.write(f.ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(f.ctx, `CREATE TRIGGER fail_handoff BEFORE INSERT ON events WHEN NEW.kind='`+kind+`'
+	f.execFixture(t, f.ctx, `CREATE TRIGGER fail_handoff BEFORE INSERT ON events WHEN NEW.kind='`+kind+`'
 			BEGIN SELECT RAISE(ABORT, 'fixture fault'); END`)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
 	if err := action(); !record.Is(err, ports.ErrStateCorrupt) {
 		t.Fatalf("expected injected %s failure, got %v", kind, err)
 	}

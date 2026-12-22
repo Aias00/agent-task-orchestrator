@@ -10,4 +10,4 @@
 
 集群读取现有 PostgreSQL 调度检查点，并通过已授权目标对应节点的健康接口判断是否在线。断连时保留可用的最后检查点和观测时间，来源恢复后由现有同步路径更新记录。超过 90 秒的检查点标为 `last_known` 并附带缺口。旧检查点缺少问题引用或观测时间时，页面显示已知范围与缺口。分页和健康读取均为只读。
 
-`TestActionItems` 使用临时 SQLite 和两个合成节点执行公开入口的行为测试。`ATO_INTEGRATION_POSTGRES=1 go test -run '^TestPostgresActionItems$' ./internal/integrationtests` 使用临时 Unix socket 上的 PostgreSQL 运行同一集群场景，并验证由配置文件启动的集群 CLI。
+`TestActionItems` 使用临时 SQLite 验证本机 CLI、REST 和 MCP 待办入口。`ATO_INTEGRATION_POSTGRES=1 go test -run '^TestPostgresActionItems$' ./internal/integrationtests` 使用临时 Unix socket 上的 PostgreSQL 验证集群权限、分页、节点断连恢复和由配置文件启动的集群 CLI。

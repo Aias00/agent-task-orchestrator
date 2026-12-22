@@ -15,6 +15,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
+	"github.com/Aias00/agent-task-orchestrator/internal/webhook/webhooktest"
 )
 
 func TestChatHostRequiresPersonalSessionForTeamResources(t *testing.T) {
@@ -50,7 +51,7 @@ func TestChatHostRequiresPersonalSessionForTeamResources(t *testing.T) {
 			cfg.chat = fixtureChatRuntime{}
 			cfg.feishu.acceptGroupText = true
 			cfg.chatAccess = chatAccess{Actions: true, Operations: true}
-			cfg.endpoint, cfg.token = endpoint, fixtureBearer
+			cfg.endpoint, cfg.token = endpoint, webhooktest.BearerToken
 			r := cfg.routes["oc_example"]
 			r.project = project
 			cfg.routes["oc_example"] = r
@@ -75,7 +76,7 @@ func TestChatHostRequiresPersonalSessionForTeamResources(t *testing.T) {
 				}
 				return w.Result(), nil
 			})
-			sendConversation(t, ingress, "om_team_resource", "oc_example", "", "", fmt.Sprintf(
+			webhooktest.SendConversation(t, ingress, "om_team_resource", "oc_example", "", "", fmt.Sprintf(
 				`/ato op %s {"project_id":%q,"kind":"agent"%s}`, tc.op, project, tc.args))
 			turn, err := host.NextTurn(ctx)
 			if err != nil || turn.ID != "om_team_resource" {
@@ -116,7 +117,7 @@ func TestChatHostRequiresPersonalSessionForProjectAndRuntimeOperations(t *testin
 			cfg.chat = fixtureChatRuntime{}
 			cfg.feishu.acceptGroupText = true
 			cfg.chatAccess = chatAccess{Actions: true, Operations: true}
-			cfg.endpoint, cfg.token = endpoint, fixtureBearer
+			cfg.endpoint, cfg.token = endpoint, webhooktest.BearerToken
 			r := cfg.routes["oc_example"]
 			r.project, r.node = project, "node-a"
 			cfg.routes["oc_example"] = r
@@ -142,7 +143,7 @@ func TestChatHostRequiresPersonalSessionForProjectAndRuntimeOperations(t *testin
 					writeJSON(w, envelope.OK(map[string]any{"repositories": []map[string]string{{"alias": "demo"}}}))
 				case "GET /api/v1/runtime":
 					writeJSON(w, envelope.OK(ports.RuntimeReport{RunOwners: []ports.RuntimeRunOwner{
-						{TaskID: fixtureTaskID}, {TaskID: otherTaskID},
+						{TaskID: webhooktest.TaskID}, {TaskID: otherTaskID},
 					}}))
 				default:
 					t.Fatalf("unexpected request: %s", call)
@@ -151,14 +152,14 @@ func TestChatHostRequiresPersonalSessionForProjectAndRuntimeOperations(t *testin
 			})
 			if tc.op == ports.OpRuntimeStatus {
 				// Both tasks are in demo. Only the first belongs to this conversation's placement.
-				sendConversation(t, ingress, "om_runtime_in_route", "oc_example", "", "", "/ato run in-route task")
-				sendConversation(t, ingress, "om_runtime_other", "oc_other", "", "", "/ato run out-of-route task")
+				webhooktest.SendConversation(t, ingress, "om_runtime_in_route", "oc_example", "", "", "/ato run in-route task")
+				webhooktest.SendConversation(t, ingress, "om_runtime_other", "oc_other", "", "", "/ato run out-of-route task")
 				if _, err := db.db.ExecContext(ctx, `UPDATE jobs SET state='submitted',
-					task_id=CASE message_id WHEN 'om_runtime_in_route' THEN ? ELSE ? END`, fixtureTaskID, otherTaskID); err != nil {
+					task_id=CASE message_id WHEN 'om_runtime_in_route' THEN ? ELSE ? END`, webhooktest.TaskID, otherTaskID); err != nil {
 					t.Fatal(err)
 				}
 			}
-			sendConversation(t, ingress, "om_wide_operation", "oc_example", "", "", "/ato op "+string(tc.op)+" "+tc.args)
+			webhooktest.SendConversation(t, ingress, "om_wide_operation", "oc_example", "", "", "/ato op "+string(tc.op)+" "+tc.args)
 			turn, err := host.NextTurn(ctx)
 			if err != nil || turn.ID != "om_wide_operation" {
 				t.Fatalf("missing authenticated turn: %+v %v", turn, err)
@@ -190,7 +191,7 @@ func TestChatHostBatchCleanupChecksEachTaskPlacement(t *testing.T) {
 	cfg.chat = fixtureChatRuntime{}
 	cfg.feishu.acceptGroupText = true
 	cfg.chatAccess = chatAccess{Actions: true, Worktrees: []string{"demo"}}
-	cfg.endpoint, cfg.token = endpoint, fixtureBearer
+	cfg.endpoint, cfg.token = endpoint, webhooktest.BearerToken
 	for chat, project := range map[string]ports.ProjectID{"oc_example": projectA, "oc_other": projectB} {
 		r := cfg.routes[chat]
 		r.project = project
@@ -200,10 +201,10 @@ func TestChatHostBatchCleanupChecksEachTaskPlacement(t *testing.T) {
 	ingress := newIngress(db, cfg)
 	host := chatHost{store: db, cfg: cfg, ato: ingress.ato}
 	for _, binding := range []struct{ id, chat, task, issue, dispatch string }{
-		{"om_cleanup_in_route", "oc_example", fixtureTaskID, issue, dispatch},
+		{"om_cleanup_in_route", "oc_example", webhooktest.TaskID, issue, dispatch},
 		{"om_cleanup_outside", "oc_other", otherTaskID, otherIssue, otherDispatch},
 	} {
-		sendConversation(t, ingress, binding.id, binding.chat, "", "", "/ato run cleanup fixture task")
+		webhooktest.SendConversation(t, ingress, binding.id, binding.chat, "", "", "/ato run cleanup fixture task")
 		if err := expectOne(db.db.ExecContext(ctx, `UPDATE jobs SET state='submitted',task_id=?,issue_id=?,dispatch_id=? WHERE message_id=?`,
 			binding.task, binding.issue, binding.dispatch, binding.id)); err != nil {
 			t.Fatal(err)
@@ -211,7 +212,7 @@ func TestChatHostBatchCleanupChecksEachTaskPlacement(t *testing.T) {
 	}
 	head := strings.Repeat("1", 40)
 	facts := WorktreeFacts{Repo: "demo"}
-	for _, id := range []string{fixtureTaskID, otherTaskID} {
+	for _, id := range []string{webhooktest.TaskID, otherTaskID} {
 		f := WorktreeFact{Name: id, Branch: "ato/" + id, Head: head, Managed: true,
 			GitStatus: "clean", Ancestry: "reachable", ATOLedger: "eligible"}
 		if !EligibleCleanupWorktree(f) {
@@ -227,10 +228,10 @@ func TestChatHostBatchCleanupChecksEachTaskPlacement(t *testing.T) {
 		case "GET /api/v1/repositories/demo/worktrees":
 			writeJSON(w, envelope.OK(facts))
 		case "GET /api/v1/issues/" + issue + "/dispatches/" + dispatch:
-			writeJSON(w, envelope.OK(ports.DispatchReceipt{ID: dispatch, Issue: issue, State: ports.DispatchAccepted, Root: fixtureTaskID}))
-		case "GET " + submitPath + "/" + fixtureTaskID:
-			writeJSON(w, envelope.OK(map[string]string{"task_id": fixtureTaskID, "repo": "demo", "status": "completed"}))
-		case "POST " + submitPath + "/" + fixtureTaskID + "/cleanup", "POST " + submitPath + "/" + otherTaskID + "/cleanup":
+			writeJSON(w, envelope.OK(ports.DispatchReceipt{ID: dispatch, Issue: issue, State: ports.DispatchAccepted, Root: webhooktest.TaskID}))
+		case "GET " + submitPath + "/" + webhooktest.TaskID:
+			writeJSON(w, envelope.OK(map[string]string{"task_id": webhooktest.TaskID, "repo": "demo", "status": "completed"}))
+		case "POST " + submitPath + "/" + webhooktest.TaskID + "/cleanup", "POST " + submitPath + "/" + otherTaskID + "/cleanup":
 			cleanupPosts = append(cleanupPosts, req.URL.Path)
 			w.WriteHeader(http.StatusAccepted)
 			writeJSON(w, envelope.OK(map[string]any{}))
@@ -239,12 +240,12 @@ func TestChatHostBatchCleanupChecksEachTaskPlacement(t *testing.T) {
 		}
 		return w.Result(), nil
 	})
-	sendConversation(t, ingress, "om_cleanup_list", "oc_example", "", "", "查看可清理的工作树")
+	webhooktest.SendConversation(t, ingress, "om_cleanup_list", "oc_example", "", "", "查看可清理的工作树")
 	listTurn, err := host.NextTurn(ctx)
 	if err != nil || listTurn.ID != "om_cleanup_list" {
 		t.Fatalf("missing cleanup list turn: %+v %v", listTurn, err)
 	}
-	list := fmt.Sprintf(`{"repo":"demo","candidates":[{"id":%q,"head":%q},{"id":%q,"head":%q}]}`, fixtureTaskID, head, otherTaskID, head)
+	list := fmt.Sprintf(`{"repo":"demo","candidates":[{"id":%q,"head":%q},{"id":%q,"head":%q}]}`, webhooktest.TaskID, head, otherTaskID, head)
 	if err := host.RecordCleanupList(ctx, listTurn.Key, []byte(list), "cleanup list", now); err != nil {
 		t.Fatal(err)
 	}
@@ -255,10 +256,10 @@ func TestChatHostBatchCleanupChecksEachTaskPlacement(t *testing.T) {
 		}
 		return listReply, "sent"
 	}}
-	if !stepFixture(t, worker.stepReply) {
+	if !webhooktest.Step(t, worker.stepReply) {
 		t.Fatal("cleanup list was not delivered")
 	}
-	sendConversation(t, ingress, "om_cleanup_selection", "oc_example", listReply, "", "清理前2个")
+	webhooktest.SendConversation(t, ingress, "om_cleanup_selection", "oc_example", listReply, "", "清理前2个")
 	selection, err := host.NextTurn(ctx)
 	if err != nil || selection.ID != "om_cleanup_selection" {
 		t.Fatalf("missing cleanup selection: %+v %v", selection, err)
@@ -266,13 +267,13 @@ func TestChatHostBatchCleanupChecksEachTaskPlacement(t *testing.T) {
 	if err := host.SaveCleanupProgress(ctx, selection.Key, []byte(list)); err != nil {
 		t.Fatal(err)
 	}
-	if result, code := host.CleanupWorktree(ctx, selection.Key, "demo", fixtureTaskID, head); code != "" || !result.OK {
+	if result, code := host.CleanupWorktree(ctx, selection.Key, "demo", webhooktest.TaskID, head); code != "" || !result.OK {
 		t.Errorf("in-route cleanup: code %q, result %+v", code, result)
 	}
 	if result, code := host.CleanupWorktree(ctx, selection.Key, "demo", otherTaskID, head); code != "unavailable" || result.OK {
 		t.Errorf("out-of-route cleanup: code %q, result %+v", code, result)
 	}
-	if want := []string{submitPath + "/" + fixtureTaskID + "/cleanup"}; !slices.Equal(cleanupPosts, want) {
+	if want := []string{submitPath + "/" + webhooktest.TaskID + "/cleanup"}; !slices.Equal(cleanupPosts, want) {
 		t.Errorf("cleanup POSTs %v, want %v", cleanupPosts, want)
 	}
 }

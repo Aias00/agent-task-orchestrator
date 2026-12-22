@@ -392,10 +392,9 @@ func TestRegisteredCheckSharedWaitAndRecovery(t *testing.T) {
 
 func (f *localFixture) nativeTurnEvent(t *testing.T, run ports.RunBinding, turn ports.NativeTurn, kind string) {
 	t.Helper()
-	hooks := provider.JournalHooks(f.ctx, &provider.ChildOwnership{Run: run, Runtime: f.store}, ports.ExecHooks{}, f.store)
-	detail, err := contract.Encode(map[string]string{"thread_id": turn.ThreadID, "turn_id": turn.TurnID})
+	detail, err := contract.Encode(map[string]any{"thread_id": turn.ThreadID, "turn_id": turn.TurnID, "attempt": run.Attempt})
 	must(t, err)
-	must(t, hooks.Event(f.ctx, ports.ProviderEvent{Kind: kind, Run: run, Native: &turn, Detail: detail}))
+	must(t, f.store.SaveProgress(f.ctx, ports.RunProgress{Run: run, Event: &ports.Event{Kind: kind, Detail: detail}}))
 }
 
 func TestMaterialNativeReceiptDoesNotCoverLateInput(t *testing.T) {

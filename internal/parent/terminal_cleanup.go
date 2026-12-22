@@ -4,7 +4,6 @@ import (
 	"context"
 	"maps"
 	"slices"
-	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
@@ -99,7 +98,7 @@ func (r *terminalCleanupReview) verifyRun(ch ports.TaskBinding, gen ports.Genera
 		run.StartedAt == nil || run.FinishedAt == nil || run.FinishedAt.Before(*run.StartedAt) ||
 		h.Outcome != *run.Outcome || run.Reason != nil && (*run.Reason == ports.ErrExecutionUnknown || *run.Reason == "DISPATCH_UNKNOWN" || *run.Reason == "UNKNOWN") ||
 		run.Preparation == nil || run.Preparation.Generation == nil || *run.Preparation.Generation != gen ||
-		len(h.Starts) == 0 || len(h.Closeouts) != len(h.Starts) || len(h.Observations) != len(h.ObservationIDs) {
+		len(h.Starts) == 0 || len(h.Closeouts) != len(h.Starts) {
 		return "terminal_run_evidence_unverified"
 	}
 	launch := run.Launch
@@ -109,42 +108,92 @@ func (r *terminalCleanupReview) verifyRun(ch ports.TaskBinding, gen ports.Genera
 		launch.Receipt.State != "" && launch.Receipt.State != ports.EffectApplied ||
 		launch.Receipt.State == ports.EffectApplied && !record.Equal(launch.Receipt.Process, run.Executor) ||
 		launch.Receipt.Process != nil && !record.Equal(launch.Receipt.Process, run.Executor) ||
-		h.Prepared == 0 || h.Reserved <= h.Prepared || h.Claimed <= h.Reserved || h.Settled <= h.Claimed {
+		h.Prepared == 0 || h.Reserved == 0 || h.Claimed == 0 || h.Settled == 0 ||
+		h.Prepared >= h.Reserved || h.Reserved >= h.Claimed || h.Claimed >= h.Settled {
 		return "terminal_launch_evidence_unverified"
 	}
 	// The reservation records the dispatch caller. Claim and closeout evidence
 	// bind the execution to the executor, including any applied launch receipt.
 	r.processes[*run.Executor] = struct{}{}
-	sampleIndex := 0
-	previous := h.Claimed
-	// SQLite stores run times as fractional seconds, while sample times are
-	// recorded by the executor with nanosecond precision.
-	firstSample, lastSample := run.StartedAt.Add(-time.Millisecond), run.FinishedAt.Add(time.Millisecond)
+	type observedSample struct {
+		event  ports.EventID
+		sample ports.DescendantObservation
+	}
+	if len(h.ObservationIDs) != len(h.Observations) {
+		return "terminal_sample_binding_unverified"
+	}
+	// Event IDs are the causal witness for the whole run. Keep one namespace
+	// for all child evidence so a forged record cannot reuse an ID across
+	// starts, samples, and closeouts.
+	seenEvidenceIDs := make(map[ports.EventID]struct{}, len(h.Starts)+len(h.ObservationIDs)+len(h.Closeouts))
+	claim := func(id ports.EventID) bool {
+		if id == 0 {
+			return false
+		}
+		if _, exists := seenEvidenceIDs[id]; exists {
+			return false
+		}
+		seenEvidenceIDs[id] = struct{}{}
+		return true
+	}
+	type observedCloseout struct {
+		event   ports.EventID
+		process ports.RunProcessEvent
+	}
+	closeouts := make(map[ports.EventID]observedCloseout, len(h.Closeouts))
+	previousCloseout := h.Claimed
+	for _, closeout := range h.Closeouts {
+		if closeout.ID <= previousCloseout || closeout.ID >= h.Settled || !claim(closeout.ID) {
+			return "terminal_child_closeout_unverified"
+		}
+		previousCloseout = closeout.ID
+		if _, exists := closeouts[closeout.Process.Start]; exists {
+			return "terminal_child_closeout_unverified"
+		}
+		closeouts[closeout.Process.Start] = observedCloseout{event: closeout.ID, process: closeout.Process}
+	}
+	samples := make(map[ports.EventID][]observedSample, len(h.Starts))
+	previousObservation := h.Claimed
+	for index, sample := range h.Observations {
+		event := h.ObservationIDs[index]
+		if event <= previousObservation || event >= h.Settled || !claim(event) {
+			return "terminal_sample_binding_unverified"
+		}
+		previousObservation = event
+		samples[sample.Start] = append(samples[sample.Start], observedSample{event: event, sample: sample})
+	}
 	var priorGap bool
-	for i, start := range h.Starts {
-		closeout := h.Closeouts[i]
-		switch closeout.Process.Disposition {
+	previousStart := h.Claimed
+	for _, start := range h.Starts {
+		if start.ID <= previousStart || start.ID >= h.Settled || !claim(start.ID) {
+			return "terminal_child_closeout_unverified"
+		}
+		previousStart = start.ID
+		closeout, found := closeouts[start.ID]
+		switch closeout.process.Disposition {
 		case ports.ProcessAbsent, ports.ProcessExited, ports.ProcessOther:
 		default:
 			return "terminal_child_closeout_unverified"
 		}
-		if start.ID <= previous || start.Scope != scope || closeout.ID <= start.ID || closeout.ID >= h.Settled ||
-			closeout.Process.Version != 1 || closeout.Process.Scope != scope || closeout.Process.Start != start.ID ||
-			closeout.Process.Source != "executor_cleanup" {
+		if !found || closeout.process.Start != start.ID || closeout.event <= start.ID || closeout.event >= h.Settled ||
+			start.Scope != scope || closeout.process.Version != 1 || closeout.process.Scope != scope ||
+			closeout.process.Source != "executor_cleanup" {
 			return "terminal_child_closeout_unverified"
 		}
+		delete(closeouts, start.ID)
 		var reaped, hasGap bool
-		for sampleIndex < len(h.Observations) && h.ObservationIDs[sampleIndex] < closeout.ID {
-			sample, event := h.Observations[sampleIndex], h.ObservationIDs[sampleIndex]
-			sampleIndex++
-			if event <= start.ID || reaped || sample.Version != 2 || sample.Start != start.ID ||
-				sample.Parent != *ch.ParentID || sample.Task != ch.ID || sample.Run != id || sample.Generation != gen ||
-				sample.Leader == nil || !record.Equal(sample.Executor, run.Executor) ||
-				sample.At.Before(firstSample) || sample.At.After(lastSample) ||
+		for _, observed := range samples[start.ID] {
+			sample := observed.sample
+			if sample.Version != 2 || sample.Parent != *ch.ParentID || sample.Task != ch.ID ||
+				sample.Run != id || sample.Generation != gen || sample.Leader == nil ||
+				!record.Equal(sample.Executor, run.Executor) ||
 				start.Fingerprint != contract.RunProcessFingerprint(id, *sample.Leader) {
 				return "terminal_sample_binding_unverified"
 			}
-			firstSample = sample.At
+			if observed.event < start.ID || observed.event >= closeout.event ||
+				sample.At.Before(*run.StartedAt) || sample.At.After(*run.FinishedAt) {
+				return "terminal_sample_binding_unverified"
+			}
 			r.processes[*sample.Leader] = struct{}{}
 			for _, id := range sample.Processes {
 				r.processes[id] = struct{}{}
@@ -158,15 +207,15 @@ func (r *terminalCleanupReview) verifyRun(ch ports.TaskBinding, gen ports.Genera
 			if sample.Partial && !priorGap && !hasGap {
 				return "descendant_coverage_incomplete"
 			}
-			reaped = sample.Reaped
+			reaped = reaped || sample.Reaped
 		}
 		if !reaped {
 			return "terminal_child_closeout_unverified"
 		}
+		delete(samples, start.ID)
 		priorGap = priorGap || hasGap
-		previous = closeout.ID
 	}
-	if sampleIndex != len(h.Observations) {
+	if len(samples) != 0 {
 		return "terminal_sample_binding_unverified"
 	}
 	return ""

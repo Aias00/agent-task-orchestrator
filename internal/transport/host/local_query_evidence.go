@@ -7,11 +7,13 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/verification"
 )
 
 func (q *LocalQueries) Diff(ctx context.Context, c ports.Caller, req ports.DiffRequest) (ports.DiffView, error) {
@@ -51,11 +53,14 @@ func (q *LocalQueries) requirementProduct(ctx context.Context, row ports.TaskRec
 	member := row.Summary.Task
 	p := row.Product
 	checkFailed := row.Summary.State == "blocked" && row.Summary.Blocker != nil && *row.Summary.Blocker == "CHECKS_FAILED"
+	reviewRejected := member.Kind == ports.FinalTask && row.Summary.State == "blocked" &&
+		row.Summary.Blocker != nil && *row.Summary.Blocker == "REVIEW_CHANGES_REQUESTED"
 	failedRecheck := checkFailed && run != nil && run.Kind == ports.RunRecheck
-	if q.Git == nil || row.Worktree == nil || row.Stop || row.LegacyAdvisoryCompletion ||
+	if q.Git == nil || row.Worktree == nil || row.Stop ||
 		(member.Kind != ports.ChildTask && member.Kind != ports.FinalTask) || member.ParentID == nil ||
 		run == nil || run.State != ports.RunSettled || run.Stop || run.Outcome == nil ||
-		(!checkFailed && (row.Summary.State != "completed" || *run.Outcome != "completed")) ||
+		(!checkFailed && !reviewRejected && (row.Summary.State != "completed" || *run.Outcome != "completed")) ||
+		(reviewRejected && *run.Outcome != "blocked") ||
 		p == nil || p.Base != row.Spec.Base || (p.Run.RunID != run.Binding.RunID && !failedRecheck) {
 		return nil
 	}
@@ -63,6 +68,9 @@ func (q *LocalQueries) requirementProduct(ctx context.Context, row ports.TaskRec
 	defer cancel()
 	wt, err := q.Git.Verify(call, record.BoundWorktree(member, *row.Worktree))
 	if err != nil || wt.Head == nil {
+		return nil
+	}
+	if err := verification.RequireCheckFiles(call, q.Git, wt, row.Spec); err != nil {
 		return nil
 	}
 	current, err := q.Git.Snapshot(call, wt)
@@ -73,7 +81,7 @@ func (q *LocalQueries) requirementProduct(ctx context.Context, row ports.TaskRec
 	if p.InputRevision != nil {
 		witness.InputRevision = *p.InputRevision
 	}
-	if checkFailed && member.Kind == ports.FinalTask {
+	if member.Kind == ports.FinalTask && (checkFailed || reviewRejected) {
 		witness.HeadTree, _ = q.Git.MatchingHeadTree(call, wt)
 	}
 	return witness
@@ -150,7 +158,7 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 	if req.Section != nil {
 		section = *req.Section
 	}
-	binding, parent, child, err := q.readTarget(ctx, c, ports.OpEvidence, req.Target, string(section))
+	binding, workflow, child, err := q.readTarget(ctx, c, ports.OpEvidence, req.Target, string(section))
 	if err != nil {
 		return ports.EvidenceView{}, err
 	}
@@ -160,23 +168,23 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 	if section == ports.EvidenceDelivery && (binding.Kind != ports.StandaloneTask || req.Target.ChildTaskID != nil) {
 		return ports.EvidenceView{}, contract.Error(ports.ErrNotFound, nil)
 	}
-	if req.RunEnvironment != nil && parent != nil && child == nil {
+	if req.RunEnvironment != nil && workflow != nil && child == nil {
 		return ports.EvidenceView{}, contract.Error(ports.ErrParentTaskControl, &binding.ID)
 	}
-	if parent != nil && child == nil {
+	if workflow != nil && child == nil {
 		if section == ports.EvidenceSpec && req.ParentSpecOnly {
-			return presentation.New().SpecEvidence(binding, parent.Definition.Spec, parent.Definition.Digest)
+			return presentation.New().SpecEvidence(binding, workflow.Definition.Spec, workflow.Definition.Digest)
 		}
 		if section == ports.EvidenceChecks || section == ports.EvidenceUsage || section == ports.EvidenceIncidents || section == ports.EvidenceRunUsage || section == ports.EvidenceTimeline {
 			return ports.EvidenceView{}, contract.Error(ports.ErrParentTaskControl, &binding.ID)
 		}
 		if section == "" || section == ports.EvidenceManifest {
-			doc, err := contract.Encode(presentation.New().ParentSnapshot(parent))
+			doc, err := contract.Encode(presentation.New().ParentSnapshot(workflow))
 			return ports.EvidenceView{Target: binding, Section: ports.EvidenceManifest, Document: doc}, err
 		}
 		if section == ports.EvidenceRuntime {
-			members := make([]presentation.MemberRuntimeEvidence, 0, len(parent.Children)+1)
-			for _, member := range append(slices.Clone(parent.Children), parent.Final) {
+			members := make([]presentation.MemberRuntimeEvidence, 0, len(workflow.Children)+1)
+			for _, member := range append(slices.Clone(workflow.Children), workflow.Final) {
 				evidence := presentation.MemberRuntimeEvidence{Task: member.Task.ID, Final: member.Task.Kind == ports.FinalTask}
 				if member.RunID != nil {
 					raw, err := q.Store.RuntimeEvidence(ctx, member.Task.ID, section, 0, 20)
@@ -201,9 +209,12 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 		switch section {
 		case "", ports.EvidenceManifest, ports.EvidenceSpec:
 			member := *child
+			if section != ports.EvidenceSpec {
+				member = parent.VisibleMemberManifest(ctx, q.Auth, c, *workflow, member)
+			}
 			member.Task = binding
 			member.Task.Repository = q.publicRepository(ctx, c, binding.Repository)
-			return presentation.New().MemberEvidence(parent, member, section)
+			return presentation.New().MemberEvidence(workflow, member, section)
 		case ports.EvidenceHistory:
 			return presentation.MemberHistory(binding, *child, req)
 		}
@@ -398,4 +409,87 @@ func (q *LocalQueries) ArtifactRead(ctx context.Context, c ports.Caller, req por
 		return ports.ArtifactChunk{}, contract.Error(ports.ErrUnsupportedCapability, &req.TaskID)
 	}
 	return q.Git.ReadArtifact(ctx, req)
+}
+
+func (q *LocalQueries) acceptanceDelta(ctx context.Context, binding ports.TaskBinding, final ports.ChildSnapshot) (ports.EvidenceView, error) {
+	view := ports.EvidenceView{Target: binding, Section: ports.EvidenceVersionDiff}
+	before, after, ok := presentation.AcceptanceDiffTrees(final)
+	if !ok || q.Git == nil {
+		return view, contract.Error(ports.ErrUnsupportedCapability, &binding.ID)
+	}
+	diff, err := q.Git.CompareTrees(ctx, binding.Repository, before, after)
+	if err != nil {
+		return view, contract.Error(ports.ErrInvalidEvidence, &binding.ID)
+	}
+	view.Document, err = contract.Encode(map[string]any{
+		"before_tree": before, "after_tree": after, "run_id": final.RunID, "generation": final.Generation,
+		"changes": presentation.New().Diff(diff, binding.ID),
+	})
+	return view, err
+}
+
+func (h *RuntimeHost) ReadAcceptanceDelta(ctx context.Context, final ports.ChildSnapshot) (ports.EvidenceView, error) {
+	return h.Queries.acceptanceDelta(ctx, final.Task, final)
+}
+
+func (q *LocalQueries) DecisionReceipt(ctx context.Context, c ports.Caller, req ports.DecisionRequest) (ports.DecisionReceipt, error) {
+	b, _, ch, err := q.readTarget(ctx, c, ports.OpDecisionReceipt, req.Target, "")
+	if err != nil {
+		return ports.DecisionReceipt{}, err
+	}
+	if ch != nil {
+		if saved, ok := parent.ReadMemberDecision(*ch, req.OccurrenceID); ok {
+			return saved, nil
+		}
+	} else {
+		row, err := q.Store.Task(ctx, b.ID)
+		if err != nil {
+			return ports.DecisionReceipt{}, err
+		}
+		if q.App.NodeStore || row.Summary.Task.Node != nil || row.Origin.Kind == "cluster" || row.Origin.Kind == "cluster_host_git" {
+			return ports.DecisionReceipt{}, contract.Error(ports.ErrClusterTaskConfigRequired, &b.ID)
+		}
+	}
+	return q.Store.ReadDecision(ctx, b.ID, req.OccurrenceID)
+}
+
+func (q *LocalQueries) runEnvironment(ctx context.Context, req ports.EvidenceRequest, binding ports.TaskBinding,
+	row ports.TaskRecord, active *ports.RunRecord, expected *ports.RunID) (ports.EvidenceView, error) {
+	view := ports.EvidenceView{Target: binding, Section: ports.EvidenceExecution}
+	selector := req.RunEnvironment
+	if req.Section == nil || *req.Section != ports.EvidenceExecution || req.Timeline != nil ||
+		req.Cursor != nil || req.Limit != nil || !contract.ValidID(string(selector.RunID), "run") ||
+		selector.SourceInstance != nil && !contract.ValidSHA(ports.SHA256(*selector.SourceInstance)) {
+		return view, contract.Error(ports.ErrUsage, nil)
+	}
+	sameSource := func() bool {
+		return selector.SourceInstance == nil || q.Store.MatchesTimelineSource(binding.Node, *selector.SourceInstance)
+	}
+	if !sameSource() {
+		return view, contract.Error(ports.ErrBindingChanged, nil)
+	}
+	run := active
+	if run == nil || run.Binding.RunID != selector.RunID {
+		selected, err := q.Store.RunForTask(ctx, binding.ID, selector.RunID)
+		if err != nil {
+			return view, err
+		}
+		run = &selected
+	}
+	if run.Binding.Task.ID != binding.ID || !repoMatches(run.Binding.Task.Repository, binding.Repository) {
+		return view, contract.Error(ports.ErrNotFound, nil)
+	}
+	historical := run != active || binding.ParentID != nil &&
+		(!record.Equal(expected, &selector.RunID) || !record.Equal(row.Summary.Task.Generation, binding.Generation))
+	row.Summary.Task = binding
+	env, err := runtime.ReadRunEnvironment(ctx, q.Store, row, *run, historical)
+	if err != nil {
+		return view, err
+	}
+	if !sameSource() {
+		return view, contract.Error(ports.ErrBindingChanged, nil)
+	}
+	view.Environment = env
+	view.Document, err = contract.Encode(map[string]any{"run_id": selector.RunID})
+	return view, err
 }

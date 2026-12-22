@@ -35,24 +35,18 @@ func TestReadCheckExecutionOnExecutorExit(t *testing.T) {
 			set, _ := f.openChecks(t)
 			req := ports.CheckRequest{Binding: set.Run, Worktree: *f.task.Worktree, Snapshot: set.Binding.ProductID,
 				Inputs: set.ExpectedInputs, Dispatch: set.Dispatch}
-			if err := f.StartCheckExecution(f.ctx, req, contract.SHA256([]byte("fixture manifest"))); err != nil {
-				t.Fatal(err)
-			}
+			must(t, f.StartCheckExecution(f.ctx, req, contract.SHA256([]byte("fixture manifest"))))
 
 			inspections := 0
 			f.Local.inspector = checkExitInspector{f.inspector, func(ctx context.Context) error {
 				inspections++
 				if tc.finish {
-					if err := f.SaveChecks(ctx, set); err != nil {
-						t.Fatal(err)
-					}
+					must(t, f.SaveChecks(ctx, set))
 				}
 				return tc.inspectErr
 			}}
 			got, err := f.ReadCheckExecution(f.ctx, fixtureTask, &f.run.Binding.RunID, "")
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			if inspections != 1 || got.ID == "" || got.Dispatch != set.Dispatch.ID {
 				t.Fatalf("inspections=%d, receipt=%+v", inspections, got)
 			}

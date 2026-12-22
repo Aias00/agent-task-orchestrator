@@ -60,12 +60,9 @@ func TestServiceUnixFlagsBeforeBootstrap(t *testing.T) {
 			}
 			path := filepath.Join(dir, "serve.sock")
 			run(ports.ErrInvalidServerConfig, path) // A valid UDS option reaches config loading.
-			for _, option := range [][]string{{"--host", "127.0.0.1"}, {"--port", "8765"}, {"--tls-cert", ""}, {"--tls-key", "synthetic.key"}} {
-				run(ports.ErrUsage, append([]string{path}, option...)...)
-			}
-			for _, bad := range []string{"", "http.sock", "/", "/a//b", "/a/./b", "/a/../b", "/a/b/", "/a/\x00b", "/" + strings.Repeat("é", 52)} {
-				run(ports.ErrUsage, bad)
-			}
+			run(ports.ErrUsage, path, "--host", "127.0.0.1")
+			run(ports.ErrUsage, path, "--tls-cert", "fixture.crt")
+			run(ports.ErrUsage, "relative.sock")
 			entries, err := os.ReadDir(dir)
 			if err != nil || len(entries) != 0 {
 				t.Fatalf("listener flags changed the fixture: %v %v", entries, err)

@@ -50,7 +50,6 @@ type ProjectReadTx interface {
 	TeamResource(ProjectID, TeamKind, TeamRef) (TeamResource, error)
 	TeamResources(ProjectID, TeamKind) ([]TeamResource, error)
 	Workflow(IssueID) (*IssueWorkflow, error)
-	AssignedWorkflows(ProjectID, PrincipalID) ([]IssueID, error)
 	Principal(PrincipalID) (ProjectPrincipal, error)
 	Identity(VerifiedIdentity) (PrincipalID, error)
 	Workspace(WorkspaceID) (Workspace, error)
@@ -70,16 +69,13 @@ type ProjectReadTx interface {
 	ReadyDispatches(int) ([]DispatchID, error)
 	Resource(ProjectID, ProjectResourceID) (StoredProjectResource, error)
 	Resources(ProjectID, ProjectResourceID, int) ([]StoredProjectResource, error)
-	ResourceEntries(ProjectResourceID) ([]SnapshotEntry, error)
 	TriggerVersion(ProjectID, string, int64) (TriggerVersion, error)
 	TriggerRules(ProjectID, string, int) ([]TriggerRule, error)
 	TriggerRecord(RequestKey) (TriggerRecord, error)
 	RecentTriggers(ProjectID, string, int) ([]TriggerReceipt, error)
-	MergeableTrigger(ProjectID, string, int64, TriggerMergeTarget, time.Time, time.Time) (RequestKey, error)
 	ReadyTriggers(int) ([]RequestKey, error)
 	WakeupReceipts(PrincipalID, int) ([]TriggerReceipt, error)
 	VCSIntent(RequestKey) (VCSIntent, error)
-	VCSEffect(SHA256) (RequestKey, error)
 	VCSReceipts(IssueID, int) ([]VCSReceipt, error)
 	Now() (time.Time, error)
 	WorkbenchRecord(kind, scope, id string, revision Revision) (WorkbenchRecord, error)
@@ -122,4 +118,32 @@ type ProjectWriteTx interface {
 	UpdateTriggerRecord(TriggerRecord) error
 	InsertVCSIntent(VCSIntent) error
 	UpdateVCSIntent(VCSIntent) error
+}
+
+type projectEvidenceKey struct{}
+
+type projectEvidenceContext struct {
+	caller Caller
+	link   IssueTaskLink
+}
+
+// WithProjectEvidence carries a verified, current issue link to the task
+// authority. The authority must still check ownership and repository grants.
+func WithProjectEvidence(ctx context.Context, caller Caller, link IssueTaskLink) context.Context {
+	return context.WithValue(ctx, projectEvidenceKey{}, projectEvidenceContext{caller, link})
+}
+
+func ProjectEvidence(ctx context.Context, caller Caller) (IssueTaskLink, bool) {
+	g, ok := ctx.Value(projectEvidenceKey{}).(projectEvidenceContext)
+	return g.link, ok && caller == g.caller && g.link.Shared && g.link.Primary
+}
+
+// PermittedProjectEvidence limits delegated access to read-only task evidence.
+func PermittedProjectEvidence(op Operation) bool {
+	switch op {
+	case OpActivity, OpStatus, OpTaskSurface, OpDiff, OpTrace, OpReviews, OpEvidence, OpArtifact, OpArtifactRead, OpBinding:
+		return true
+	default:
+		return false
+	}
 }

@@ -55,7 +55,7 @@ func (s *Local) deliverySource(ctx context.Context, tx *sql.Tx, id ports.TaskID)
 		h, err := receiptFromProduct(p)
 		if err != nil || h.State != "completed" || h.Reason != nil || h.Published == nil || *h.Published != h.Commit ||
 			h.Product != p.ID || h.Spec != t.Spec.Digest || h.Base != p.Base || (h.Expected != "" && h.Expected != p.Base) ||
-			h.Branch == "" || h.Branch != branchName(p.Branch) || !contract.ValidID(string(h.Verified), "run") ||
+			h.Branch == "" || h.Branch != ports.BranchName(p.Branch) || !contract.ValidID(string(h.Verified), "run") ||
 			!contract.ValidOID(h.Tree) || (p.Tree != nil && *p.Tree != h.Tree) || (p.Commit != nil && *p.Commit != *h.Published) {
 			return ports.RemoteDeliveryScope{}, invalid
 		}

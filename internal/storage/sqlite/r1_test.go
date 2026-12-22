@@ -27,14 +27,10 @@ func fixtureReviewRun(t *testing.T, reviewer string) (*Local, context.Context, p
 	t.Setenv("ATO_HOME", home)
 	t.Setenv("CODEX_HOME", filepath.Join(home, "codex"))
 	path := filepath.Join(home, "ato.db")
-	if e := InitializeLocal(ctx, path); e != nil {
-		t.Fatal(e)
-	}
+	must(t, InitializeLocal(ctx, path))
 	owner := &fixtureOwner{birth: "fixture-owner"}
 	s, e := OpenLocal(ctx, path, fixtureCodec{}, "fixture", false, owner)
-	if e != nil {
-		t.Fatal(e)
-	}
+	must(t, e)
 	t.Cleanup(func() { s.Close() })
 	task := ports.TaskBinding{ID: fixtureTask, Kind: ports.StandaloneTask, Repository: ports.Repository{Root: home, Key: "/fixture/repo/.git"}}
 	spec := ports.FrozenSpec{Base: "fixture-base", Digest: "fixture-digest", Document: record.Document(`{"worker_contract":{"acceptance":[]}}`)}
@@ -45,13 +41,9 @@ func fixtureReviewRun(t *testing.T, reviewer string) (*Local, context.Context, p
 			Reviewer: &ports.ReviewerConfig{Document: record.Document(reviewer)}},
 		Run: &ports.RunPreparation{Task: task, RunID: id, Kind: ports.RunInitial, Frozen: spec},
 	})
-	if e != nil {
-		t.Fatal(e)
-	}
+	must(t, e)
 	run, e := s.ClaimRun(ctx, ports.RunClaim{TaskID: task.ID, RunID: id, Identity: ports.ProcessIdentity{PID: os.Getpid(), Birth: owner.birth}})
-	if e != nil {
-		t.Fatal(e)
-	}
+	must(t, e)
 	return s, ctx, run, current.Reviewer, owner
 }
 
@@ -66,16 +58,12 @@ func fixtureACP(t *testing.T) (*Local, context.Context, ports.ACPDispatch, *fixt
 	i := ports.ACPIntent{RequestID: "fixture-acp", Binding: ports.ReviewerRequestBinding{Run: run.Binding, ConfigSHA: cfg.Digest, Round: 1},
 		Bridge: record.Document(`{"pid":812,"birth":"fixture-bridge","launch_id":"` + otherLaunchID + `"}`)}
 	var j ports.ACPJournal = s
-	if e := j.BeginACP(ctx, i); e != nil {
-		t.Fatal(e)
-	}
+	must(t, j.BeginACP(ctx, i))
 	p := ports.ProcessGroup{Leader: ports.ProcessIdentity{PID: 813, Birth: "fixture-launch"}, PGID: 813}
 	if e := j.RecordACPLaunch(ctx, i, ports.ACPLaunchWitness{Process: p}); !record.Is(e, ports.ErrInvalidEvidence) {
 		t.Fatalf("accepted launch without native ID: %v", e)
 	}
-	if e := j.RecordACPLaunch(ctx, i, ports.ACPLaunchWitness{Process: p, LaunchID: fixtureLaunchID}); e != nil {
-		t.Fatal(e)
-	}
+	must(t, j.RecordACPLaunch(ctx, i, ports.ACPLaunchWitness{Process: p, LaunchID: fixtureLaunchID}))
 	d := ports.ACPDispatch{Intent: i, Process: p, LaunchID: fixtureLaunchID, RecordID: "fixture-acp",
 		Native: record.Document(`{"launch_id":"` + fixtureLaunchID + `","record_id":"fixture-acp","rpc_id":0}`)}
 	return s, ctx, d, owner
@@ -110,9 +98,7 @@ func TestACPNativeLaunchDispatchAndReopen(t *testing.T) {
 	if e := j.AuthorizeACPDispatch(ctx, foreign); !record.Is(e, ports.ErrBindingChanged) {
 		t.Fatalf("stored launch ID mismatch: %v", e)
 	}
-	if e := j.AuthorizeACPDispatch(ctx, d); e != nil {
-		t.Fatal(e)
-	}
+	must(t, j.AuthorizeACPDispatch(ctx, d))
 	if e := j.WithACPAck(ctx, foreign, "dispatch", func(context.Context) error {
 		t.Error("ACK crossed native launch fence")
 		return nil
@@ -124,17 +110,13 @@ func TestACPNativeLaunchDispatchAndReopen(t *testing.T) {
 		t.Fatalf("foreign launch receipt: %v", e)
 	}
 	reopened, e := OpenLocal(ctx, s.path, fixtureCodec{}, "fixture", true)
-	if e != nil {
-		t.Fatal(e)
-	}
+	must(t, e)
 	defer reopened.Close()
 	checkRecovery(reopened, true)
 	if e := j.RecordACPCleanup(ctx, d.Intent.RequestID, ports.ProcessLive, true); !record.Is(e, ports.ErrBindingChanged) {
 		t.Fatalf("closed live launch: %v", e)
 	}
-	if e := j.RecordACPCleanup(ctx, d.Intent.RequestID, ports.ProcessExited, true); e != nil {
-		t.Fatal(e)
-	}
+	must(t, j.RecordACPCleanup(ctx, d.Intent.RequestID, ports.ProcessExited, true))
 	checkRecovery(reopened, true)
 }
 
@@ -150,15 +132,13 @@ func TestACPAckUsesCurrentOwnerAndStopAfterIntent(t *testing.T) {
 		t.Fatalf("stale owner ACK: %v", e)
 	}
 	owner.birth = string(d.Intent.Binding.Run.Owner)
-	if e := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		_, e := tx.ExecContext(ctx, `CREATE TRIGGER fixture_stop_at_ack_intent AFTER INSERT ON events
 			WHEN NEW.kind='acpx_ack_intent' BEGIN
 				UPDATE tasks SET stop_requested=1,revision=revision+1 WHERE id=NEW.task_id;
 			END`)
 		return e
-	}); e != nil {
-		t.Fatal(e)
-	}
+	}))
 	if e := j.WithACPAck(ctx, d, "launch", write); !record.Is(e, ports.ErrStopped) {
 		t.Fatalf("STOP between intent and ACK: %v", e)
 	}
@@ -167,16 +147,12 @@ func TestACPAckUsesCurrentOwnerAndStopAfterIntent(t *testing.T) {
 func TestACPAckEvidenceInsertFaultCannotRepeatWrite(t *testing.T) {
 	s, ctx, d, _ := fixtureACP(t)
 	var j ports.ACPJournal = s
-	if e := j.AuthorizeACPDispatch(ctx, d); e != nil {
-		t.Fatal(e)
-	}
-	if e := s.write(ctx, func(tx *sql.Tx) error {
+	must(t, j.AuthorizeACPDispatch(ctx, d))
+	must(t, s.write(ctx, func(tx *sql.Tx) error {
 		_, e := tx.ExecContext(ctx, `CREATE TRIGGER fixture_fail_ack BEFORE INSERT ON events
 			WHEN NEW.kind='acpx_ack' BEGIN SELECT RAISE(ABORT,'fixture failed ACK evidence insert'); END`)
 		return e
-	}); e != nil {
-		t.Fatal(e)
-	}
+	}))
 	calls := 0
 	write := func(context.Context) error {
 		calls++
@@ -201,9 +177,7 @@ func TestCrossReviewSettlementWitnessAndAbort(t *testing.T) {
 	var v ports.VerificationTx = s
 	b := ports.ReviewerRequestBinding{Run: run.Binding, Round: 1, Product: "product-fixture-fingerprint", ConfigSHA: cfg.Digest}
 	g, e := v.BeginReviewGroup(ctx, ports.ReviewGroup{Binding: b, Config: *cfg})
-	if e != nil {
-		t.Fatal(e)
-	}
+	must(t, e)
 	unchanged := ports.SHA256("fixture-tree")
 	for _, phase := range []ports.ReviewPhase{ports.ReviewInitial, ports.ReviewResponse} {
 		for _, m := range cfg.Members {
@@ -220,9 +194,7 @@ func TestCrossReviewSettlementWitnessAndAbort(t *testing.T) {
 		}
 	}
 	task, e := s.Task(ctx, fixtureTask)
-	if e != nil {
-		t.Fatal(e)
-	}
+	must(t, e)
 	proof := ports.ReviewSettlementWitness{Product: ports.Product{ID: b.Product, Base: task.Spec.Base}, ExpectedTaskRevision: task.Revision}
 	stale, changedProduct := proof, proof
 	stale.ExpectedTaskRevision--
@@ -234,12 +206,10 @@ func TestCrossReviewSettlementWitnessAndAbort(t *testing.T) {
 	}
 	setFingerprint := func(fingerprint string) {
 		t.Helper()
-		if e := s.write(ctx, func(tx *sql.Tx) error {
+		must(t, s.write(ctx, func(tx *sql.Tx) error {
 			_, e := tx.ExecContext(ctx, "UPDATE review_groups SET product_fingerprint=? WHERE id=?", fingerprint, g.ID)
 			return e
-		}); e != nil {
-			t.Fatal(e)
-		}
+		}))
 	}
 	setFingerprint("changed-fingerprint")
 	if _, e = v.FinishReviewGroup(ctx, ports.GroupFinish{Group: g, Witness: &proof}); !record.Is(e, ports.ErrProductChanged) {
@@ -252,9 +222,7 @@ func TestCrossReviewSettlementWitnessAndAbort(t *testing.T) {
 	}
 	b.Round++
 	g, e = v.BeginReviewGroup(ctx, ports.ReviewGroup{Binding: b, Config: *cfg})
-	if e != nil {
-		t.Fatal(e)
-	}
+	must(t, e)
 	if _, e = s.RequestStop(ctx, ports.StopRequest{TaskID: fixtureTask, ExpectedRun: &run.Binding.RunID}); e != nil {
 		t.Fatal(e)
 	}
@@ -262,59 +230,6 @@ func TestCrossReviewSettlementWitnessAndAbort(t *testing.T) {
 	aborted, e := v.FinishReviewGroup(ctx, ports.GroupFinish{Group: g, AbortCode: &reason})
 	if e != nil || aborted.State != "incomplete" || aborted.Verdict != nil {
 		t.Fatalf("abort after STOP: %+v %v", aborted, e)
-	}
-}
-
-func TestLegacyTaskAndRunProvenanceRoundTrip(t *testing.T) {
-	s, ctx, old := fixtureLocal(t)
-	if old.LegacySpecTimeoutSource != nil || old.LegacyReviewerSources != nil || old.LegacyReviewerSourcesRaw != nil {
-		t.Fatalf("missing provenance was synthesized: %+v", old)
-	}
-	created := old
-	created.Summary.Task.ID = "task-00000000000000000000000000000002"
-	created.Spec.Document = record.Document(`{"worker_contract":{"acceptance":[],"timeout_seconds":600}}`)
-	timeoutSource := "legacy_default"
-	created.LegacySpecTimeoutSource = &timeoutSource
-	created.LegacyReviewerSourcesRaw = record.Document(`{ "agy": "spec", "codex": null, "legacy_detail": {"version":2} }`)
-	const id ports.RunID = "fixture-history"
-	saved, e := s.CreateTask(ctx, ports.TaskCreation{Task: created, Run: &ports.RunPreparation{
-		Task: created.Summary.Task, RunID: id, Kind: ports.RunInitial}})
-	if e != nil || !record.Equal(saved.LegacySpecTimeoutSource, &timeoutSource) ||
-		string(saved.LegacyReviewerSourcesRaw) != string(created.LegacyReviewerSourcesRaw) ||
-		len(saved.LegacyReviewerSources) != 1 || saved.LegacyReviewerSources["agy"] != "spec" {
-		t.Fatalf("task provenance: %+v %v", saved, e)
-	}
-	run, e := s.Run(ctx, id)
-	if e != nil || run.LegacyTimeoutSeconds == nil || *run.LegacyTimeoutSeconds != 600 {
-		t.Fatalf("historical frozen default for nullable run: %+v %v", run, e)
-	}
-	if e = s.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.ExecContext(ctx, "UPDATE runs SET timeout_seconds=19,timeout_source='resume_override',worker_timed_out=1 WHERE id=?", id)
-		return e
-	}); e != nil {
-		t.Fatal(e)
-	}
-	list, e := s.Runs(ctx, saved.Summary.Task.ID)
-	if e != nil || len(list) != 1 || list[0].LegacyTimeoutSeconds == nil || *list[0].LegacyTimeoutSeconds != 19 {
-		t.Fatalf("run history: %+v %v", list, e)
-	}
-	if e = s.read(ctx, func(tx *sql.Tx) error {
-		var source string
-		var timedOut bool
-		e := tx.QueryRowContext(ctx, "SELECT timeout_source,worker_timed_out FROM runs WHERE id=?", id).Scan(&source, &timedOut)
-		if e == nil && (source != "resume_override" || !timedOut) {
-			t.Errorf("stored run provenance changed: %q %v", source, timedOut)
-		}
-		return e
-	}); e != nil {
-		t.Fatal(e)
-	}
-	created.Summary.Task.ID = "task-00000000000000000000000000000003"
-	created.LegacyReviewerSourcesRaw = nil
-	created.LegacyReviewerSources = map[string]string{"codex": "default"}
-	typed, e := s.CreateTask(ctx, ports.TaskCreation{Task: created})
-	if e != nil || string(typed.LegacyReviewerSourcesRaw) != `{"codex":"default"}` || typed.LegacyReviewerSources["codex"] != "default" {
-		t.Fatalf("typed reviewer sources: %+v %v", typed, e)
 	}
 }
 
@@ -334,13 +249,11 @@ func TestLegacyCheckDiagnosticPreservesMissingNullAndReceipt(t *testing.T) {
 		{name: "null-argument", raw: record.Document(`{"invocations":[{"argv":[null],"returncode":0,"passed":true}]}`)},
 		{name: "failed", raw: record.Document(`{"command_index":1,"code":"PROCESS_ERROR","returncode":-1}`), code: &failed},
 	} {
-		if e := s.write(ctx, func(tx *sql.Tx) error {
+		must(t, s.write(ctx, func(tx *sql.Tx) error {
 			_, e := tx.ExecContext(ctx, `INSERT INTO checks(task_id,run_id,criterion_id,state,receipt_id,diagnostic_json,created_at)
 				VALUES(?, 'legacy-run', ?, 'failed', ?, ?, 1)`, fixtureTask, tc.name, tc.name+"-receipt", record.Value(tc.raw))
 			return e
-		}); e != nil {
-			t.Fatal(e)
-		}
+		}))
 		rows, e := s.CurrentChecks(ctx, fixtureTask, nil)
 		if e != nil || len(rows) == 0 {
 			t.Fatalf("read check: %+v %v", rows, e)

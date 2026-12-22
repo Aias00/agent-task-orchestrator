@@ -216,6 +216,6 @@ func (s *Service) writeExecutionBoard(w http.ResponseWriter, r *http.Request, ca
 	}
 	page.Sequence = sequence
 	res.Data, _ = json.Marshal(page)
-	writeEnvelopeBody(w, res, http.StatusOK)
+	envelope.WriteHTTP(w, res, http.StatusOK)
 	return http.StatusOK
 }

@@ -176,7 +176,7 @@ func (s Service) ManageWorkerVersion(ctx context.Context, caller ports.Caller, o
 				return out, err
 			}
 			if prior != nil {
-				return contract.PublicWorkerVersionReceipt(*prior, s.protectedValues())
+				return contract.PublicWorkerVersionReceipt(*prior)
 			}
 		}
 	}
@@ -215,7 +215,7 @@ func (s Service) ManageWorkerVersion(ctx context.Context, caller ports.Caller, o
 			return out, err
 		}
 		if prior != nil {
-			return contract.PublicWorkerVersionReceipt(*prior, s.protectedValues())
+			return contract.PublicWorkerVersionReceipt(*prior)
 		}
 	}
 	if !node.Current {
@@ -238,7 +238,7 @@ func (s Service) ManageWorkerVersion(ctx context.Context, caller ports.Caller, o
 		op != ports.OpWorkerVersionStatus && (out.Node != node.Binding || out.Provider != q.Provider || out.Target != q.Version) {
 		return ports.WorkerVersionReceipt{}, contract.Error(ports.ErrInvalidEvidence, nil)
 	}
-	out, err = contract.PublicWorkerVersionReceipt(out, s.protectedValues())
+	out, err = contract.PublicWorkerVersionReceipt(out)
 	if err != nil {
 		return out, err
 	}

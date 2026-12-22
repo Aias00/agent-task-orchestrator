@@ -45,9 +45,7 @@ func publicationTestAuthority(t *testing.T, ctx context.Context, pool *pgxpool.P
 }
 
 func TestConflictRecoveryClusterSchedulerAndHost(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires isolated real Git repositories")
-	}
+	requireGitIntegration(t)
 	pool, ctx := privatePostgres(t)
 	f := newMaintenanceNode(t)
 	git := fixtureGit(t, f.localFixture)
@@ -173,9 +171,7 @@ func TestConflictRecoveryClusterSchedulerAndHost(t *testing.T) {
 }
 
 func TestRetryHostGitClusterStopDuringPushRecovery(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires isolated real Git repositories")
-	}
+	requireGitIntegration(t)
 	pool, ctx := privatePostgres(t)
 	f := newMaintenanceNode(t)
 	git := fixtureGit(t, f.localFixture)

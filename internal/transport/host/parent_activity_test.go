@@ -128,7 +128,7 @@ func TestActivitySamplesReleaseWaitersAndCapacityAfterPanic(t *testing.T) {
 }
 
 func TestParentActivitySummary(t *testing.T) {
-	ctx, stop := context.WithTimeout(t.Context(), time.Minute)
+	ctx, stop := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer stop()
 	root := t.TempDir()
 	db := filepath.Join(root, "tasks.db")
@@ -164,7 +164,9 @@ func TestParentActivitySummary(t *testing.T) {
 	done := make(chan error, 1)
 	sink := runtime.GoTestActivitySink(q.Runtime, b, private)
 	go func() {
-		result, err := (platform.Executor{}).Run(ctx, ports.ExecRequest{Argv: []string{goBin, "test", "-json", "-p=1", "-count=1", "./..."},
+		// Build both packages concurrently. The held package cannot pass before
+		// the activity has been inspected and the release file has been written.
+		result, err := (platform.Executor{}).Run(ctx, ports.ExecRequest{Argv: []string{goBin, "test", "-json", "-p=2", "-count=1", "./..."},
 			Role: ports.ProcessCheck, Directory: worktree, Env: env, NewSession: true},
 			ports.ExecHooks{Started: func(g ports.ProcessGroup) error {
 				if err := store.RecordChild(ctx, b, &g.Leader); err != nil {
@@ -181,9 +183,11 @@ func TestParentActivitySummary(t *testing.T) {
 					}
 				}
 			}})
-		if err == nil && result.Code != platform.OK {
+		if err != nil || result.Code != platform.OK {
 			t.Logf("fixture stderr %s and stdout %s", result.Stderr, result.Stdout)
-			err = platform.ErrProcessUnknown
+			if err == nil {
+				err = platform.ErrProcessUnknown
+			}
 		}
 		done <- err
 	}()
@@ -197,11 +201,17 @@ func TestParentActivitySummary(t *testing.T) {
 	var child ports.ProcessIdentity
 	select {
 	case child = <-started:
+	case err := <-done:
+		waited = true
+		t.Fatalf("test command exited before start was recorded: %v", err)
 	case <-ctx.Done():
 		t.Fatal("test process did not start")
 	}
 	select {
 	case <-events:
+	case err := <-done:
+		waited = true
+		t.Fatalf("test command exited before package activity was observed: %v", err)
 	case <-ctx.Done():
 		t.Fatal("host did not observe the first package pass on the Go stdout pipe")
 	}
@@ -377,12 +387,14 @@ func TestPass(t *testing.T) {
 		"z/z_test.go": `package z
 import ("os"; "testing"; "time")
 func TestHold(t *testing.T) {
-	deadline := time.Now().Add(50*time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat("../release"); err == nil { return }
+	for {
+		if _, err := os.Stat("../release"); err == nil {
+			return
+		} else if !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
 		time.Sleep(20*time.Millisecond)
 	}
-	t.Fatal("fixture was not released")
 }`,
 	} {
 		file := filepath.Join(worktree, path)

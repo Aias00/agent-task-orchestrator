@@ -12,6 +12,37 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
+func TestLandingCheckoutConflictEvidence(t *testing.T) {
+	target := landingTarget{
+		candidate: "0123456789012345678901234567890123456789",
+		ref:       "refs/heads/main",
+		head:      "1111111111111111111111111111111111111111",
+		witness:   "2222222222222222222222222222222222222222",
+	}
+	for _, test := range []struct {
+		name, category, recovery string
+	}{
+		{name: "target moved", category: landingConflictTargetMoved, recovery: "reconcile_landing_receipt"},
+		{name: "dirty worktree", category: landingConflictDirty, recovery: "preserve_host_worktree"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := landingCheckoutConflict(target, test.category, "checkout conflict", "3333333333333333333333333333333333333333")
+			var api *ports.APIError
+			if !errors.As(err, &api) || api.Conflict == nil || api.Conflict.Category != test.category ||
+				api.Conflict.Candidate != target.candidate || api.Conflict.TargetRef != target.ref ||
+				api.Conflict.TargetHead != "3333333333333333333333333333333333333333" ||
+				api.Conflict.Receipt == nil || api.Conflict.Recovery != test.recovery {
+				t.Fatalf("checkout conflict evidence: %+v", err)
+			}
+		})
+	}
+	err := landingIndexRecoveryConflict(candidateIndexLockPrefix + string(target.candidate))
+	var api *ports.APIError
+	if !errors.As(err, &api) || api.Conflict == nil || api.Conflict.Category != landingConflictDirty || api.Conflict.Candidate != target.candidate {
+		t.Fatalf("index recovery evidence: %+v", err)
+	}
+}
+
 func TestManualEmptyProductStillRequiresEligibleMain(t *testing.T) {
 	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
 		t.Skip("requires Git fixtures")
@@ -24,7 +55,7 @@ func TestManualEmptyProductStillRequiresEligibleMain(t *testing.T) {
 			f.git("branch", "-M", "main")
 			parent := wt.Base
 			bare := addBareOrigin(t, root)
-			if _, err := pushLanding(t.Context(), wt.Task.Repository, ports.LandingReceipt{Target: "refs/heads/main", Head: parent}, ""); err != nil {
+			if _, err := sendLanding(t.Context(), wt.Task.Repository, ports.LandingPush{Target: "refs/heads/main", Head: parent}, nil); err != nil {
 				t.Fatal(err)
 			}
 			tree := ports.GitOID(f.git("rev-parse", "main^{tree}"))
@@ -263,7 +294,7 @@ func TestOfflineStorageLandingStillFencesTaskHead(t *testing.T) {
 		t.Fatal(err)
 	}
 	linked := filepath.Join(disk, "worktrees", name)
-	f.git("worktree", "add", "-b", branchName(other.ID), linked)
+	f.git("worktree", "add", "-b", ports.TaskBranch(other.ID), linked)
 	f.git("worktree", "lock", "--reason", storageLockReason(target), linked)
 	admin := filepath.Join(string(other.Repository.Key), "worktrees", name)
 	if err := os.Rename(disk, disk+"-away"); err != nil {
@@ -276,7 +307,7 @@ func TestOfflineStorageLandingStillFencesTaskHead(t *testing.T) {
 	// The matching lock alone must not let a missing checkout own main.
 	f.write(admin, "HEAD", "ref: refs/heads/main\n")
 	f.assertConflict()
-	f.write(admin, "HEAD", "ref: refs/heads/"+branchName(other.ID)+"\n")
+	f.write(admin, "HEAD", "ref: refs/heads/"+ports.TaskBranch(other.ID)+"\n")
 	checked := false
 	pub, err := f.repo.PublishWithFence(t.Context(), f.c, func(ctx context.Context) error {
 		if _, err := os.Stat(filepath.Join(string(other.Repository.Key), "refs", "heads", "main.lock")); err != nil || checked {

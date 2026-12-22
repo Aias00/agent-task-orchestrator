@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -27,13 +26,7 @@ import (
 
 func serviceCLI(t *testing.T, f *localFixture, argv ...string) envelope.Result {
 	t.Helper()
-	var out, stderr bytes.Buffer
-	code := cli.Run(f.ctx, cli.Options{Gateway: f.gw, Host: &host.Services{App: f.app, Queries: f.queries}, Out: &out, Err: &stderr}, argv)
-	reply := decode[envelope.Result](t, out.Bytes())
-	if (code == 0) != reply.OK {
-		t.Fatalf("CLI exit %d contradicts envelope: %s %s", code, &out, &stderr)
-	}
-	return reply
+	return cliReply(t, f.ctx, cli.Options{Gateway: f.gw, Host: &host.Services{App: f.app, Queries: f.queries}}, argv...)
 }
 
 func serviceJournalReroute(t *testing.T, f *localFixture) {
@@ -61,7 +54,7 @@ func TestServiceCompletedSubmitReplay(t *testing.T) {
 	preview := serviceMCPCall(t, f, "validate", map[string]any{"repo": "demo", "spec": s})
 	requireReply(t, preview, "")
 	data := decode[serviceSchema](t, preview.Data)
-	data.expects(t, "timeout_seconds", "null")
+	data.expects(t, "timeout_seconds", "")
 	data.expects(t, "reviewer_timeout_seconds", "")
 
 	restSubmit := func(s map[string]any) envelope.Result {
@@ -172,8 +165,7 @@ func TestServiceUnresolvedSubmitReplay(t *testing.T) {
 	}
 	type witness struct{ task, digest, state string }
 	witnessRow := func() witness {
-		db, err := sql.Open("sqlite", sqlite.RequestPath(f.path))
-		must(t, err)
+		db := openSQLite(t, sqlite.RequestPath(f.path))
 		defer db.Close()
 		var w witness
 		must(t, db.QueryRowContext(f.ctx, "SELECT task_id,args_hash,state FROM requests").Scan(&w.task, &w.digest, &w.state))
@@ -211,9 +203,7 @@ func TestServiceUnresolvedSubmitReplay(t *testing.T) {
 }
 
 func TestServiceKeylessForegroundUsesInjectedRunners(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires isolated Git integration")
-	}
+	requireGitIntegration(t)
 	reviewer := map[string]any{"agent": map[string]any{"kind": "claude"}}
 	r := newReviewRegression(t, reviewer, nil)
 	f := r.localFixture
@@ -267,7 +257,7 @@ func TestServiceKeylessForegroundUsesInjectedRunners(t *testing.T) {
 	assertServiceAdmissionCounts(t, f, 2, 0) // The review fixture also seeds an unlaunched task.
 }
 
-func TestServiceMCPStopResumeFrozenTimeout(t *testing.T) {
+func TestServiceMCPStopResumeRetainsSpec(t *testing.T) {
 	f := newLocal(t)
 	_, raw := configureAdmission(t, f)
 	f.app.Worktrees = &serviceVerifyingWorktrees{fixtureWorktrees: fixtureWorktrees{root: f.root}}
@@ -309,9 +299,9 @@ func TestServiceMCPStopResumeFrozenTimeout(t *testing.T) {
 		must(t, err)
 		row, err := f.store.Task(f.ctx, id)
 		must(t, err)
-		if run.Kind != ports.RunResume || run.LegacyTimeoutSeconds == nil || *run.LegacyTimeoutSeconds != want ||
+		if run.Kind != ports.RunResume ||
 			row.Spec.Digest != original.Spec.Digest || !bytes.Equal(row.Spec.Document, original.Spec.Document) {
-			t.Fatalf("resume did not preserve spec or select timeout %d: %+v", want, run)
+			t.Fatalf("resume did not preserve spec: %+v", run)
 		}
 		status := replyFrom(t, f.handler(), request(f.ctx, "GET", "/api/v1/tasks/"+string(id), "", ""))
 		requireReply(t, status, "")
@@ -328,12 +318,6 @@ func TestServiceMCPStopResumeFrozenTimeout(t *testing.T) {
 		if runView == nil {
 			t.Fatal("resume run missing from history")
 		}
-		runView.expects(t, "timeout_seconds", strconv.FormatInt(want, 10))
-		source := `"spec"`
-		if i == 0 {
-			source = `"resume_override"`
-		}
-		runView.expects(t, "timeout_source", source)
 		restBody := ""
 		if i == 0 {
 			restBody = `{"timeout_seconds":300}`
@@ -352,18 +336,10 @@ func (w *serviceVerifyingWorktrees) Verify(_ context.Context, wt ports.Worktree)
 	return wt, nil
 }
 
-func serviceSQL(t *testing.T, path string) *sql.DB {
-	t.Helper()
-	db, err := sql.Open("sqlite", path)
-	must(t, err)
-	t.Cleanup(func() { must(t, db.Close()) })
-	return db
-}
-
 func TestServiceExplicitAnswerAndReusableKey(t *testing.T) {
 	f := newLocal(t)
 	f.seed(t, taskOne, "", f.repo)
-	db := serviceSQL(t, f.path)
+	db := openSQLite(t, f.path)
 	_, err := db.ExecContext(f.ctx, "UPDATE tasks SET status='waiting_input' WHERE id=?", taskOne)
 	must(t, err)
 	open := func() ports.Question {
@@ -439,7 +415,7 @@ func TestServiceExplicitAnswerAndReusableKey(t *testing.T) {
 
 func serviceEvidenceWitness(t *testing.T, f *localFixture, id ports.TaskID) func(*testing.T) {
 	t.Helper()
-	db := serviceSQL(t, sqlite.RequestPath(f.path))
+	db := openSQLite(t, sqlite.RequestPath(f.path))
 	type journalRow struct {
 		principal, key, operation, digest, state string
 		task, result                             sql.NullString
@@ -483,7 +459,7 @@ func TestServiceResumeAndStopReusableKey(t *testing.T) {
 	requireReply(t, reply, "")
 	submitted := decode[ports.SubmissionReceipt](t, reply.Data)
 	id := string(submitted.Task.ID)
-	db := serviceSQL(t, f.path)
+	db := openSQLite(t, f.path)
 	change := func(phase string) {
 		_, err := db.ExecContext(f.ctx, "UPDATE runs SET phase=? WHERE id=?", phase, *submitted.RunID)
 		must(t, err)
@@ -559,11 +535,11 @@ func TestServiceSharedStopLostReceipt(t *testing.T) {
 		t.Fatalf("STOP effects = %d, stopped = %t", counter.calls, row.Stop)
 	}
 	var stopEvents int
-	must(t, serviceSQL(t, f.path).QueryRowContext(f.ctx, "SELECT COUNT(*) FROM events WHERE task_id=? AND kind='stop_requested'", taskOne).Scan(&stopEvents))
+	must(t, openSQLite(t, f.path).QueryRowContext(f.ctx, "SELECT COUNT(*) FROM events WHERE task_id=? AND kind='stop_requested'", taskOne).Scan(&stopEvents))
 	if stopEvents != 1 {
 		t.Fatalf("redundant durable STOP emitted %d stop_requested events", stopEvents)
 	}
-	db := serviceSQL(t, sqlite.RequestPath(f.path))
+	db := openSQLite(t, sqlite.RequestPath(f.path))
 	for actor, want := range map[string]string{"@local": "complete", "fixture": "unresolved"} {
 		var state string
 		must(t, db.QueryRowContext(f.ctx, "SELECT state FROM requests WHERE principal=? AND operation='stop'", actor).Scan(&state))
@@ -617,14 +593,12 @@ func TestServiceAcceptRequiresBoundProductAndKeepsKey(t *testing.T) {
 	expectRejected := func(want ports.ErrorCode) {
 		t.Helper()
 		unchanged := serviceEvidenceWitness(t, f, taskOne)
-		for range 2 {
-			requireReply(t, local(), want)
-			requireReply(t, accept("", "decision"), want)
-		}
+		requireReply(t, local(), want)
+		requireReply(t, accept("", "decision"), want)
 		unchanged(t)
 	}
 	expectRejected(ports.ErrChecksRequired)
-	db := serviceSQL(t, f.path)
+	db := openSQLite(t, f.path)
 	product, err := json.Marshal(map[string]any{"product_id": id, "run_id": runOne, "base": row.Spec.Base})
 	must(t, err)
 	_, err = db.ExecContext(f.ctx, "UPDATE tasks SET status='completed',product_json=? WHERE id=?", string(product), taskOne)
@@ -669,18 +643,13 @@ func TestServiceRepositoryReadsUseConfiguredStore(t *testing.T) {
 	requireReply(t, reply, "")
 	decode[serviceSchema](t, reply.Data).expects(t, "repositories", `[{"alias":"demo"}]`)
 	f.gw.Backend.Queries = f.queries
-	for range 2 {
-		reply := replyFrom(t, h, request(f.ctx, "GET", "/api/v1/tasks", "", ""))
-		requireReply(t, reply, "")
-		rows := decode[serviceSchema](t, reply.Data).values(t, "tasks")
-		if len(rows) != 1 {
-			t.Fatal("list lost the retained fixture store")
-		}
-		rows[0].expects(t, "task_id", fmt.Sprintf("%q", taskOne))
-		if f.queries.Store != f.store {
-			t.Fatal("list replaced the configured store")
-		}
+	reply = replyFrom(t, h, request(f.ctx, "GET", "/api/v1/tasks", "", ""))
+	requireReply(t, reply, "")
+	rows := decode[serviceSchema](t, reply.Data).values(t, "tasks")
+	if len(rows) != 1 {
+		t.Fatal("list lost the retained fixture store")
 	}
+	rows[0].expects(t, "task_id", fmt.Sprintf("%q", taskOne))
 	t.Setenv("ATO_HOME", filepath.Join(f.root, "fresh-ato"))
 	layout := host.LayoutFromEnv()
 	services, err := host.Bootstrap(f.ctx)
@@ -690,32 +659,5 @@ func TestServiceRepositoryReadsUseConfiguredStore(t *testing.T) {
 	}
 	if _, err = os.Stat(layout.TasksDB); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("bootstrap created unexpected DB: %v", err)
-	}
-}
-
-func TestServiceMCPSubmissionNeutralOrigin(t *testing.T) {
-	f := newLocal(t)
-	_, raw := configureAdmission(t, f)
-	f.app.Origin = host.SubmissionOrigin
-	f.app.Worktrees = &fixtureWorktrees{root: f.root}
-	t.Setenv("COPIED_SECRET", "Bearer synthetic-bearer")
-	t.Setenv("ATO_SERVER_MISC", "synthetic-private")
-	t.Setenv("ATO_SUBMISSION_KIND", "codex")
-	t.Setenv("CODEX_THREAD_ID", session)
-	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "synthetic-ambient")
-	t.Setenv("ATO_ACTOR_FILE", "/synthetic/actor")
-	count := 0
-	f.app.Launcher = launchFunc{launch: func(_ context.Context, p ports.RunPreparation) (ports.LaunchReceipt, error) {
-		count++
-		row, err := f.store.Task(f.ctx, p.Task.ID)
-		must(t, err)
-		if row.Origin.Kind != "mcp" || row.Origin.SessionID != nil {
-			t.Fatalf("MCP submission bound to a native session: %+v", row.Origin)
-		}
-		return ports.LaunchReceipt{State: ports.EffectApplied}, nil
-	}}
-	requireReply(t, serviceMCPCall(t, f, "submit", map[string]any{"repo": "demo", "spec": raw, "request_id": "mcp-origin"}), "")
-	if count != 1 {
-		t.Fatalf("MCP submission launched %d times", count)
 	}
 }

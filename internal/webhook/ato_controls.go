@@ -59,7 +59,7 @@ func (s submitter) taskStatusWithResult(ctx context.Context, id, repo, key strin
 		query = "?result_key=" + key
 	}
 	res, ok := s.taskRequest(ctx, http.MethodGet, id, query, "", nil, 512<<10)
-	if !ok || !res.OK || !decodeObject(res.Data, &t) || t.TaskID != id || t.Repo != repo {
+	if !ok || !res.OK || !DecodeObject(res.Data, &t) || t.TaskID != id || t.Repo != repo {
 		return TaskStatus{}, false
 	}
 	// Echo only known ATO status labels. The API can carry extensive evidence
@@ -82,7 +82,7 @@ func (s submitter) appendInput(ctx context.Context, c control) controlResult {
 			TaskID   string
 			Revision ports.Revision
 		}
-		if decodeObject(res.Data, &stored) && stored.TaskID == c.taskID && stored.Revision > 0 {
+		if DecodeObject(res.Data, &stored) && stored.TaskID == c.taskID && stored.Revision > 0 {
 			text := fmt.Sprintf("任务 %s 已保存补充材料，修订 %d。执行端是否收到尚未确认。", c.taskID, stored.Revision)
 			return controlResult{"done", "input_stored", text}
 		}
@@ -120,7 +120,7 @@ func (s submitter) taskRequest(ctx context.Context, method, id, resource, key st
 		return result, false
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil || int64(len(raw)) > limit || !decodeObject(raw, &result) || result.SchemaVersion != ports.EnvelopeVersion {
+	if err != nil || int64(len(raw)) > limit || !DecodeObject(raw, &result) || result.SchemaVersion != ports.EnvelopeVersion {
 		return result, false
 	}
 	status := envelope.HTTPStatus(result)

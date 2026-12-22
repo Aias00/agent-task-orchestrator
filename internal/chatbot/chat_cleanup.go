@@ -74,7 +74,7 @@ func (w chatWorker) cleanupSelection(ctx context.Context, c webhook.ChatTurnReco
 		return finish("请先查询或直接引用机器人发出的编号清理清单，以确定要处理的工作树。", "cleanup_list_missing")
 	}
 	var list cleanupList
-	if !decodeObject(raw, &list) {
+	if !webhook.DecodeObject(raw, &list) {
 		return errors.New("invalid stored cleanup list")
 	}
 	if _, ok := routes[list.Repo]; !ok || !w.runtime.chat.actions || !w.runtime.chat.worktrees[list.Repo] {
@@ -103,7 +103,7 @@ type cleanupBatch struct {
 
 func (w chatWorker) continueCleanup(ctx context.Context, c webhook.ChatTurnRecord, routes webhook.ChatRoutes) error {
 	var batch cleanupBatch
-	if !decodeObject(c.CleanupProgress, &batch) || len(batch.Items) == 0 || len(batch.Results) > len(batch.Items) {
+	if !webhook.DecodeObject(c.CleanupProgress, &batch) || len(batch.Items) == 0 || len(batch.Results) > len(batch.Items) {
 		return errors.New("invalid cleanup progress")
 	}
 	if _, ok := routes[batch.Repo]; !ok || !w.runtime.chat.actions || !w.runtime.chat.worktrees[batch.Repo] {
@@ -154,7 +154,7 @@ func (w chatWorker) removeCandidate(ctx context.Context, key, repo string, item 
 		return "ATO 返回 " + string(res.Error.Code)
 	}
 	var receipt ports.ControlReceipt
-	if ok && res.OK && decodeObject(res.Data, &receipt) && string(receipt.Task.ID) == id && receipt.State == ports.EffectApplied {
+	if ok && res.OK && webhook.DecodeObject(res.Data, &receipt) && string(receipt.Task.ID) == id && receipt.State == ports.EffectApplied {
 		if receipt.Command != nil {
 			return "ATO 已受理，请查询命令状态"
 		}

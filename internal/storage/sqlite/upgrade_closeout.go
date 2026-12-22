@@ -46,7 +46,7 @@ func (s *Local) VerifyUpgradeCloseout(ctx context.Context, requests *Requests, p
 		return closeoutMismatch("invalid review time, missing evidence, or active work")
 	}
 	observed := map[upgradeIncident]int{}
-	for _, item := range report.Unresolved {
+	recordIncident := func(item ports.Incident) error {
 		key := upgradeIncident{task: item.Ref.TaskID, reason: item.Reason}
 		if item.Ref.RunID != nil {
 			key.run = *item.Ref.RunID
@@ -59,6 +59,17 @@ func (s *Local) VerifyUpgradeCloseout(ctx context.Context, requests *Requests, p
 			key.operation = d.Operation
 		}
 		observed[key]++
+		return nil
+	}
+	for _, item := range report.Unresolved {
+		if err := recordIncident(item); err != nil {
+			return err
+		}
+	}
+	for _, item := range report.HistoricalUnresolved {
+		if err := recordIncident(item); err != nil {
+			return err
+		}
 	}
 	cutoff := record.Unix(review.RecordedAt)
 	if err := requests.verifyReviewedRequests(ctx, review, cutoff, observed); err != nil {

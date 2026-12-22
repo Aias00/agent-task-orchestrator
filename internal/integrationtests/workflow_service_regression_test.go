@@ -3,11 +3,9 @@ package integrationtests
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -25,21 +23,8 @@ import (
 
 func workflowMCP(t *testing.T, f *localFixture, h http.Handler, tool string, arguments map[string]any) envelope.Result {
 	t.Helper()
-	wire, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-		"params": map[string]any{"name": tool, "arguments": arguments}})
-	must(t, err)
-	req := request(f.ctx, "POST", "/mcp", string(wire), "")
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, req)
-	result := decode[struct {
-		Result struct{ Content []struct{ Text string } }
-		Error  *json.RawMessage
-	}](t, w.Body.Bytes())
-	if w.Code != 200 || result.Error != nil || len(result.Result.Content) != 1 {
-		t.Fatalf("MCP tool %s: %d %s", tool, w.Code, w.Body.String())
-	}
-	return decode[envelope.Result](t, []byte(result.Result.Content[0].Text))
+	reply, _ := callMCP(t, f.ctx, h, "", "", tool, arguments)
+	return reply
 }
 
 const workflowServiceSpec = `{
@@ -412,12 +397,11 @@ func TestWorkflowServiceLegacyParentHistoryDoesNotDispatch(t *testing.T) {
 	f := newLocal(t)
 	p := workflowService(t, f)
 	path := sqlite.ParentPath(f.path)
-	db, err := sql.Open("sqlite", path)
-	must(t, err)
+	db := openSQLite(t, path)
 	defer db.Close()
 	legacy := "workflow-" + strings.Repeat("0", 32)
 	doc := `{"state":"stopped"}`
-	_, err = db.ExecContext(f.ctx, `INSERT INTO workflows VALUES(?,?,?,?,?,?,?,0,0,0,0,'stopped')`,
+	_, err := db.ExecContext(f.ctx, `INSERT INTO workflows VALUES(?,?,?,?,?,?,?,0,0,0,0,'stopped')`,
 		legacy, "fixture", "legacy", "fixture", "{}", contract.SHA256([]byte("{}")), doc)
 	must(t, err)
 	_, err = db.ExecContext(f.ctx, "INSERT INTO workflow_tasks VALUES(?,?)", taskOne, legacy)
@@ -522,8 +506,7 @@ func TestWorkflowServiceResumeChecksQuestionsAndState(t *testing.T) {
 	}
 	fixtureSQL(t, g.localFixture, "UPDATE questions SET created_at=0 WHERE id=?", q.ID)
 	path := sqlite.ParentPath(g.path)
-	db, err := sql.Open("sqlite", path)
-	must(t, err)
+	db := openSQLite(t, path)
 	defer db.Close()
 	write, err := db.Conn(g.ctx)
 	must(t, err)

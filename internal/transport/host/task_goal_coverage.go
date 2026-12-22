@@ -12,6 +12,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/verification"
 )
 
 func (q *LocalQueries) goalCoverage(ctx context.Context, c ports.Caller, g goalGraph, ids []ports.TaskID) ([]ports.TaskGoalCriterion, error) {
@@ -194,7 +195,7 @@ func (q *LocalQueries) goalStandaloneEvidence(ctx context.Context, n goalNode, m
 		case run == nil || run.State != ports.RunSettled || run.Outcome == nil || row.Stop || run.Stop:
 			staleReason = "run_not_current"
 		case !failedChecks && (row.Summary.State != "completed" || *run.Outcome != "completed" ||
-			row.Product == nil || row.Product.Run.RunID != run.Binding.RunID || row.LegacyAdvisoryCompletion):
+			row.Product == nil || row.Product.Run.RunID != run.Binding.RunID):
 			staleReason = "product_not_current"
 		default:
 			observed := q.goalProduct(ctx, row)
@@ -265,6 +266,9 @@ func (q *LocalQueries) goalProduct(ctx context.Context, row ports.TaskRecord) po
 	wt := record.BoundWorktree(row.Summary.Task, *row.Worktree)
 	p, err := q.Git.Snapshot(call, wt)
 	if err != nil || !contract.ValidProduct(p.ID) {
+		return ""
+	}
+	if err := verification.RequireCheckFiles(call, q.Git, wt, row.Spec); err != nil {
 		return ""
 	}
 	return p.ID

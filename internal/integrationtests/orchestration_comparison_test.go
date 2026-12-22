@@ -34,9 +34,7 @@ type orchestrationMetrics struct {
 // TestOrchestrationComparison drives real runtime, Git worktrees, local DAG
 // ticks and host verification with deterministic worker/reviewer fixtures.
 func TestOrchestrationComparison(t *testing.T) {
-	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
-		t.Skip("requires opt-in to isolated Git integration")
-	}
+	requireGitIntegration(t)
 	for _, scenario := range []string{"delivery", "repair", "aggregate"} {
 		for _, configuration := range []string{"worker", "dag", "reviewer"} {
 			t.Run(scenario+"/"+configuration, func(t *testing.T) {

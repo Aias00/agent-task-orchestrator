@@ -14,7 +14,7 @@ import (
 )
 
 func exposeTemp(mounts map[string]string, path string) string {
-	if within(path, "/tmp") || within(path, "/run") {
+	if PathWithin(path, "/tmp") || PathWithin(path, "/run") {
 		target := mountRoot + "/host" + path
 		mounts[path] = target
 		return target
@@ -39,7 +39,7 @@ func linuxProbeArgs(work, run, home, self, outside, hostNetwork string, req port
 	preview := req.Role == ports.ProcessPreview
 	probeFile := outside
 	if preview {
-		if gate == self && !within(self, "/usr") {
+		if gate == self && !PathWithin(self, "/usr") {
 			mounts[self] = self
 		}
 		probeFile = mountRoot + "/probe-readonly"
@@ -49,7 +49,10 @@ func linuxProbeArgs(work, run, home, self, outside, hostNetwork string, req port
 		}
 		mounts[readonly] = probeFile
 	}
-	args, err := linuxPrefix(work, run, home, gate, req.Policy.Mode, hostNetwork, nil, mounts, "", false, req.Provider == ports.ProviderDSH, preview)
+	args, err := linuxPrefix(linuxSandboxMounts{
+		work: work, run: run, home: home, gate: gate, mode: req.Policy.Mode,
+		hostNetwork: hostNetwork, readonly: mounts, protectEnvironment: req.Provider == ports.ProviderDSH, preview: preview,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -60,12 +63,25 @@ func linuxProbeArgs(work, run, home, self, outside, hostNetwork string, req port
 	return args, nil
 }
 
-func linuxPrefix(work, run, home, gate string, mode ports.SandboxMode, hostNetwork string, native []nativeMount, readonly map[string]string, gitPointer string, claude, protectEnvironment, preview bool, writableRoots ...string) ([]string, error) {
+type linuxSandboxMounts struct {
+	work, run, home, gate string
+	mode                  ports.SandboxMode
+	hostNetwork           string
+	native                []nativeMount
+	readonly              map[string]string
+	gitPointer            string
+	claude                bool
+	protectEnvironment    bool
+	preview               bool
+	writableRoots         []string
+}
+
+func linuxPrefix(m linuxSandboxMounts) ([]string, error) {
 	args := []string{bubblewrap, "--unshare-user", "--disable-userns", "--unshare-pid", "--unshare-ipc", "--die-with-parent", "--cap-drop", "ALL"}
-	if hostNetwork != "" {
+	if m.hostNetwork != "" {
 		args = append(args, "--unshare-net")
 	}
-	if preview {
+	if m.preview {
 		for _, system := range []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc/ld.so.cache", "/etc/localtime"} {
 			if _, err := os.Stat(system); err == nil {
 				args = append(args, "--ro-bind", system, system)
@@ -75,24 +91,24 @@ func linuxPrefix(work, run, home, gate string, mode ports.SandboxMode, hostNetwo
 		args = append(args, "--ro-bind", "/", "/")
 	}
 	args = append(args, "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/run", "--tmpfs", "/tmp")
-	for _, path := range sortedPaths(readonly) {
+	for _, path := range sortedPaths(m.readonly) {
 		covered := false
 		for parent := filepath.Dir(path); parent != "/"; parent = filepath.Dir(parent) {
-			if target, ok := readonly[parent]; ok && within(readonly[path], target) {
+			if target, ok := m.readonly[parent]; ok && PathWithin(m.readonly[path], target) {
 				covered = true
 				break
 			}
 		}
 		if !covered {
-			args = append(args, "--ro-bind", path, readonly[path])
+			args = append(args, "--ro-bind", path, m.readonly[path])
 		}
 	}
-	if resolver, err := filepath.EvalSymlinks("/etc/resolv.conf"); !preview && err == nil && within(resolver, "/run") {
+	if resolver, err := filepath.EvalSymlinks("/etc/resolv.conf"); !m.preview && err == nil && PathWithin(resolver, "/run") {
 		args = append(args, "--ro-bind", resolver, resolver)
 	}
-	if claude {
+	if m.claude {
 		args = append(args, "--perms", "0777", "--tmpfs", mountHome)
-		paths, err := os.ReadDir(home)
+		paths, err := os.ReadDir(m.home)
 		if err != nil {
 			return nil, err
 		}
@@ -101,35 +117,35 @@ func linuxPrefix(work, run, home, gate string, mode ports.SandboxMode, hostNetwo
 			if name == ".claude" || name == ".claude.json" {
 				continue
 			}
-			args = append(args, "--symlink", filepath.Join(home, name), filepath.Join(mountHome, name))
+			args = append(args, "--symlink", filepath.Join(m.home, name), filepath.Join(mountHome, name))
 		}
-		old := filepath.Join(home, ".claude.json")
+		old := filepath.Join(m.home, ".claude.json")
 		if st, err := os.Lstat(old); err == nil && st.Mode().IsRegular() {
 			args = append(args, "--ro-bind", old, mountRoot+"/claude-config")
 		}
 	} else {
-		args = append(args, "--ro-bind", home, mountHome)
+		args = append(args, "--ro-bind", m.home, mountHome)
 	}
 	binding := "--ro-bind"
-	if mode == ports.SandboxWorkspaceWrite {
+	if m.mode == ports.SandboxWorkspaceWrite {
 		binding = "--bind"
 	}
-	args = append(args, binding, work, mountWorktree, "--bind", run, mountRuntime)
-	for _, mount := range native {
+	args = append(args, binding, m.work, mountWorktree, "--bind", m.run, mountRuntime)
+	for _, mount := range m.native {
 		args = append(args, "--bind", mount.source, mount.target)
 	}
-	for i, root := range writableRoots {
+	for i, root := range m.writableRoots {
 		args = append(args, "--bind", root, linuxWritableRoot(i))
 	}
-	if gitPointer != "" {
-		args = append(args, "--ro-bind", gitPointer, mountWorktree+"/.git")
+	if m.gitPointer != "" {
+		args = append(args, "--ro-bind", m.gitPointer, mountWorktree+"/.git")
 	}
-	if preview {
+	if m.preview {
 		args = append(args, "--remount-ro", "/")
 	}
-	args = append(args, "--remount-ro", "/run", "--chdir", mountWorktree, "--", apparmor, "-p", profileName, "--", gate,
-		sandboxGate, profileName, mountWorktree, mountRuntime, string(mode))
-	return append(args, hostNetwork, strconv.FormatBool(protectEnvironment)), nil
+	args = append(args, "--remount-ro", "/run", "--chdir", mountWorktree, "--", apparmor, "-p", profileName, "--", m.gate,
+		sandboxGate, profileName, mountWorktree, mountRuntime, string(m.mode))
+	return append(args, m.hostNetwork, strconv.FormatBool(m.protectEnvironment)), nil
 }
 
 func linuxWritableRoot(index int) string { return mountRoot + "/writable/" + strconv.Itoa(index) }
@@ -201,7 +217,7 @@ func prepareLinux(req ports.SandboxRequest, cmd ports.ExecRequest, work, run, ho
 		return cmd, err
 	}
 	gate := exposeTemp(mounts, self)
-	if req.Role == ports.ProcessPreview && gate == self && !within(self, "/usr") {
+	if req.Role == ports.ProcessPreview && gate == self && !PathWithin(self, "/usr") {
 		mounts[self] = self
 	}
 	command := append([]string(nil), cmd.Argv...)
@@ -209,7 +225,7 @@ func prepareLinux(req ports.SandboxRequest, cmd ports.ExecRequest, work, run, ho
 	if err != nil {
 		return cmd, err
 	}
-	if req.Role == ports.ProcessPreview && within(command[0], work) {
+	if req.Role == ports.ProcessPreview && PathWithin(command[0], work) {
 		rel, err := filepath.Rel(work, command[0])
 		if err != nil {
 			return cmd, err
@@ -226,8 +242,8 @@ func prepareLinux(req ports.SandboxRequest, cmd ports.ExecRequest, work, run, ho
 		} else {
 			command[0] = exposeTemp(mounts, command[0])
 		}
-		if req.Role == ports.ProcessPreview && !within(command[0], "/usr") && !within(command[0], "/bin") &&
-			!within(command[0], mountRoot) {
+		if req.Role == ports.ProcessPreview && !PathWithin(command[0], "/usr") && !PathWithin(command[0], "/bin") &&
+			!PathWithin(command[0], mountRoot) {
 			mounts[command[0]] = command[0]
 		}
 	}
@@ -289,7 +305,7 @@ func prepareLinux(req ports.SandboxRequest, cmd ports.ExecRequest, work, run, ho
 			return value
 		}
 		for _, pair := range [][2]string{{req.Worktree, mountWorktree}, {work, mountWorktree}, {req.RuntimeDir, mountRuntime}, {run, mountRuntime}} {
-			if pair[0] != "" && within(value, pair[0]) {
+			if pair[0] != "" && PathWithin(value, pair[0]) {
 				rel, _ := filepath.Rel(pair[0], value)
 				return filepath.Join(pair[1], rel)
 			}
@@ -314,9 +330,9 @@ func prepareLinux(req ports.SandboxRequest, cmd ports.ExecRequest, work, run, ho
 		if key == "ATO_PREVIEW_OUTPUT" && req.Role != ports.ProcessPreview {
 			continue
 		}
-		if value := envValue(cmd.Env, key); value != "" {
+		if value := EnvValue(cmd.Env, key); value != "" {
 			mapped := translate(value)
-			if within(mapped, mountRuntime) && mapped != mountRuntime {
+			if PathWithin(mapped, mountRuntime) && mapped != mountRuntime {
 				rel, _ := filepath.Rel(mountRuntime, mapped)
 				if err = os.MkdirAll(filepath.Join(scratch, rel), 0700); err != nil {
 					return cmd, err
@@ -336,7 +352,11 @@ func prepareLinux(req ports.SandboxRequest, cmd ports.ExecRequest, work, run, ho
 	if err != nil {
 		return cmd, err
 	}
-	prefix, err := linuxPrefix(work, scratch, home, gate, req.Policy.Mode, hostNetwork, binds, mounts, pointer, req.Provider == ports.ProviderClaude, dsh, req.Role == ports.ProcessPreview, req.Policy.WritableRoots...)
+	prefix, err := linuxPrefix(linuxSandboxMounts{
+		work: work, run: scratch, home: home, gate: gate, mode: req.Policy.Mode, hostNetwork: hostNetwork,
+		native: binds, readonly: mounts, gitPointer: pointer, claude: req.Provider == ports.ProviderClaude,
+		protectEnvironment: dsh, preview: req.Role == ports.ProcessPreview, writableRoots: req.Policy.WritableRoots,
+	})
 	if err != nil {
 		return cmd, err
 	}
@@ -383,7 +403,7 @@ func checkWritableMounts(mountinfo string, roots []string) error {
 		}
 		mount := unescapeMount(fields[4])
 		for _, root := range roots {
-			if mount != root && within(mount, root) {
+			if mount != root && PathWithin(mount, root) {
 				return sandboxFailure("sandbox writable source contains a nested mount")
 			}
 		}
@@ -455,7 +475,7 @@ func verifyLinuxGate(args []string) error {
 			return err
 		}
 	}
-	config, err := smallFile(mountRoot+"/claude-config", 16<<20)
+	config, err := ReadRegularFile(mountRoot+"/claude-config", 16<<20)
 	if err == nil {
 		return os.WriteFile(mountHome+"/.claude.json", config, 0600)
 	}

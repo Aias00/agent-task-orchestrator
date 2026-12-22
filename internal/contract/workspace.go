@@ -52,7 +52,7 @@ func NormalizeWorkspace(source ports.SpecSource, repo ports.Repository) (ports.F
 	if isTrue(perms["writable_roots"]) || isTrue(worker["commit_on_completion"]) {
 		return blank, nil, Error(ports.ErrForbidden, nil)
 	}
-	frozen, err := freezeTask(raw, repo, WorkspaceBase, WorkspaceTree, false, false, func(string) (ports.SHA256, error) {
+	frozen, err := freezeTask(raw, repo, WorkspaceBase, WorkspaceTree, false, nil, func(string) (ports.SHA256, error) {
 		return "", Error(ports.ErrInvalidSpec, nil)
 	})
 	if err == nil && hasFinalOnlyCriterion(frozen.Contract.Acceptance) {

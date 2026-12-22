@@ -14,7 +14,7 @@ var _ ports.TaskRows = (*Local)(nil)
 
 const taskColumns = `id,repo_root,repo_key,base_commit,branch,worktree_path,worktree_state,spec_json,spec_sha256,
 	origin_kind,origin_session_id,status,reason,stop_requested,revision,active_run_id,product_json,acceptance_json,reviewer_json,stage_json,updated_at,
-	spec_timeout_source,reviewer_sources_json,` + foregroundClosureColumn + `,created_at`
+	` + foregroundClosureColumn + `,created_at`
 
 type taskRow struct {
 	ports.TaskRecord
@@ -28,11 +28,11 @@ type taskRow struct {
 func (s *Local) scanTask(row scanner) (taskRow, error) {
 	var t taskRow
 	var worktreeState, branch, spec string
-	var path, product, acceptance, reviewer, reviewerSources, foregroundClosure *string
+	var path, product, acceptance, reviewer, foregroundClosure *string
 	var created, updated *float64
 	err := row.Scan(&t.Summary.Task.ID, &t.Summary.Task.Repository.Root, &t.Summary.Task.Repository.Key, &t.Spec.Base, &branch, &path, &worktreeState,
 		&spec, &t.Spec.Digest, &t.Origin.Kind, &t.Origin.SessionID, &t.Summary.State, &t.Summary.Blocker, &t.Stop, &t.Revision, &t.active,
-		&product, &acceptance, &reviewer, &t.stage, &updated, &t.LegacySpecTimeoutSource, &reviewerSources, &foregroundClosure, &created)
+		&product, &acceptance, &reviewer, &t.stage, &updated, &foregroundClosure, &created)
 	if err != nil {
 		return t, err
 	}
@@ -43,22 +43,6 @@ func (s *Local) scanTask(row scanner) (taskRow, error) {
 			return t, record.Error(ports.ErrStateCorrupt)
 		}
 		t.Summary.ForegroundClosure = &closure
-	}
-	if reviewerSources != nil {
-		sources, e := record.Decode[record.Object](*reviewerSources)
-		if e != nil {
-			return t, e
-		}
-		t.LegacyReviewerSourcesRaw = record.Document(*reviewerSources)
-		if sources != nil {
-			t.LegacyReviewerSources = make(map[string]string, len(sources))
-			for member, raw := range sources {
-				var source *string
-				if json.Unmarshal(raw, &source) == nil && source != nil {
-					t.LegacyReviewerSources[member] = *source
-				}
-			}
-		}
 	}
 	t.Summary.Task.Kind = ports.StandaloneTask
 	if t.Origin.Kind == "child_task" || t.Origin.Kind == "cluster_workflow" {
@@ -72,12 +56,11 @@ func (s *Local) scanTask(row scanner) (taskRow, error) {
 	if updated != nil {
 		t.Summary.Updated = record.Time(*updated)
 	}
-	t.LegacyAdvisoryCompletion = t.Summary.State == "completed" && t.Summary.Blocker != nil && *t.Summary.Blocker == "CHECKS_FAILED"
 	t.WorktreeState = worktreeState
 	t.present = worktreeState == "present" && path != nil
 	t.removed = worktreeState == "removed"
 	if path != nil {
-		t.Worktree = &ports.Worktree{Task: t.Summary.Task, Path: *path, Ref: "refs/heads/" + branchName(branch), Base: t.Spec.Base}
+		t.Worktree = &ports.Worktree{Task: t.Summary.Task, Path: *path, Ref: "refs/heads/" + ports.BranchName(branch), Base: t.Spec.Base}
 	}
 	if reviewer != nil && *reviewer != "null" {
 		t.Reviewer, err = record.Reviewer(s.codec, record.Document(*reviewer))
@@ -136,7 +119,7 @@ func (s *Local) scanTask(row scanner) (taskRow, error) {
 			}
 			t.HostGit = &ports.GitPublication{Candidate: ports.GitCandidate{Run: ports.RunBinding{Task: t.Summary.Task, RunID: h.Run}, Product: *t.Product, Ref: "refs/heads/" + h.Branch,
 				Expected: h.Expected, Tree: h.Tree, Commit: h.Commit}, State: state, RefHead: h.Published, Reason: h.Reason,
-				Landing: h.Landing, LegacyPushRun: h.LegacyPushRun, PushPending: h.Send != nil && !h.Send.Settled}
+				Conflict: h.Conflict, Landing: h.Landing, LegacyPushRun: h.LegacyPushRun, PushPending: h.Send != nil && !h.Send.Settled}
 		}
 	}
 	if acceptance != nil && *acceptance != "null" {
@@ -189,7 +172,7 @@ func (s *Local) ActiveRunID(ctx context.Context, id ports.TaskID) (run *ports.Ru
 	return
 }
 
-const runColumns = `id,kind,phase,pid,pid_identity,child_pid,child_pid_identity,outcome,error_code,created_at,settled_at,timeout_seconds,timeout_source`
+const runColumns = `id,kind,phase,pid,pid_identity,child_pid,child_pid_identity,outcome,error_code,created_at,settled_at`
 
 func scanRun(row scanner, t taskRow) (ports.RunRecord, error) {
 	run := ports.RunRecord{Binding: ports.RunBinding{Task: t.Summary.Task}, Stop: t.Stop}
@@ -197,26 +180,9 @@ func scanRun(row scanner, t taskRow) (ports.RunRecord, error) {
 	var birth, childBirth *string
 	var started float64
 	var finished *float64
-	err := row.Scan(&run.Binding.RunID, &run.Kind, &run.State, &pid, &birth, &child, &childBirth, &run.Outcome, &run.Reason, &started, &finished, &run.LegacyTimeoutSeconds, &run.LegacyTimeoutSource)
+	err := row.Scan(&run.Binding.RunID, &run.Kind, &run.State, &pid, &birth, &child, &childBirth, &run.Outcome, &run.Reason, &started, &finished)
 	if err != nil {
 		return run, err
-	}
-	run.LegacyTimeoutSource = knownTimeoutSource(run.LegacyTimeoutSource)
-	if run.Kind == ports.RunHostGit {
-		run.LegacyTimeoutSeconds = nil
-		source := "not_applicable"
-		run.LegacyTimeoutSource = &source
-	} else {
-		if run.LegacyTimeoutSeconds == nil {
-			run.LegacyTimeoutSeconds = t.Spec.Contract.LegacyTimeoutSeconds
-		}
-		if run.LegacyTimeoutSeconds != nil && run.LegacyTimeoutSource == nil {
-			run.LegacyTimeoutSource = knownTimeoutSource(t.LegacySpecTimeoutSource)
-			if run.LegacyTimeoutSource == nil {
-				legacy := "legacy"
-				run.LegacyTimeoutSource = &legacy
-			}
-		}
 	}
 	if pid != nil {
 		run.Executor = &ports.ProcessIdentity{PID: *pid}

@@ -34,14 +34,10 @@ func openRegressionPanel(t *testing.T, n int, cross bool) panelRegression {
 		cfg["cross_review"] = true
 	}
 	doc, err := json.Marshal(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	store, ctx, run, config, _ := fixtureReviewRun(t, string(doc))
 	group, err := store.BeginReviewGroup(ctx, ports.ReviewGroup{Binding: ports.ReviewerRequestBinding{Run: run.Binding, Round: 1, Product: "product-fixture", ConfigSHA: config.Digest}, Config: *config})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	return panelRegression{store, ctx, run, group, config}
 }
 
@@ -49,14 +45,10 @@ func (p panelRegression) save(t *testing.T, index int, phase ports.ReviewPhase, 
 	t.Helper()
 	b := p.group.Binding
 	b.Run, b.Phase, b.MemberID = p.run.Binding, phase, &p.config.Members[index].ID
-	if err := p.store.StartReviewMember(p.ctx, b); err != nil {
-		t.Fatal(err)
-	}
+	must(t, p.store.StartReviewMember(p.ctx, b))
 	tree := ports.SHA256("unchanged-fixture-tree")
 	err := p.store.SaveReviewMember(p.ctx, ports.ReviewReceipt{Binding: b, Result: result, Tripwire: &ports.MutationWitness{Before: tree, After: &tree, State: ports.ObservationWitnessed}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 }
 
 func memberVerdict(decision string, findings ...ports.Finding) ports.ReviewResult {
@@ -79,22 +71,16 @@ type storedAggregate struct {
 func (p panelRegression) finish(t *testing.T) storedAggregate {
 	t.Helper()
 	row, err := p.store.Task(p.ctx, p.run.Binding.Task.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	finish := ports.GroupFinish{Group: p.group, Witness: &ports.ReviewSettlementWitness{ExpectedTaskRevision: row.Revision, Product: ports.Product{ID: p.group.Binding.Product, Base: row.Spec.Base}}}
 	group, err := p.store.FinishReviewGroup(p.ctx, finish)
 	if err != nil || group.State != "completed" {
 		t.Fatalf("settlement: %+v, %v", group, err)
 	}
 	var raw []byte
-	if err := p.store.reader.QueryRowContext(p.ctx, "SELECT verdict_json FROM review_groups WHERE id=? AND task_id=?", group.ID, p.run.Binding.Task.ID).Scan(&raw); err != nil {
-		t.Fatal(err)
-	}
+	must(t, p.store.reader.QueryRowContext(p.ctx, "SELECT verdict_json FROM review_groups WHERE id=? AND task_id=?", group.ID, p.run.Binding.Task.ID).Scan(&raw))
 	var got storedAggregate
-	if err := json.Unmarshal(raw, &got); err != nil {
-		t.Fatal(err)
-	}
+	must(t, json.Unmarshal(raw, &got))
 	return got
 }
 

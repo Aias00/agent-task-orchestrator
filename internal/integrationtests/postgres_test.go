@@ -78,7 +78,6 @@ func privatePostgres(t *testing.T) (*pgxpool.Pool, context.Context) {
 
 func TestC15PostgresCapacityAfterSchedulerDisconnect(t *testing.T) {
 	pool, ctx := privatePostgres(t)
-	codec := contract.Codec{}
 	node := ports.NodeBinding{Cluster: "fixture", Node: "edge", Instance: "fixture-node"}
 	repo := ports.Repository{Alias: "demo", Root: os.Getenv("ATO_HOME") + "/repo", Key: ports.RepoKey(os.Getenv("ATO_HOME") + "/repo/.git")}
 	token := contract.SHA256([]byte("node-token"))
@@ -88,9 +87,7 @@ func TestC15PostgresCapacityAfterSchedulerDisconnect(t *testing.T) {
 		"url": "https://fixture.invalid", "capacity": config.Capacity, "repositories": config.Repositories, "token_sha256": config.TokenSHA,
 	}}})
 	must(t, err)
-	s := &postgres.Store{Pool: pool, Cluster: node.Cluster, Policy: policy, PolicySHA: contract.SHA256(policy), Nodes: nodes, Codec: codec}
-	_, err = s.Initialize(ctx)
-	must(t, err)
+	s := initPostgresController(t, ctx, pool, node.Cluster, nodes, policy)
 	now := time.Now().UTC()
 	must(t, s.BindNodeHeartbeat(ctx, ports.NodeObservation{Binding: node, Capacity: 1, Repositories: []ports.RepoAlias{repo.Alias}, ObservedAt: &now}, []ports.Repository{repo}, token))
 	admission := func(id ports.TaskID, key ports.RequestKey) ports.ClusterAdmission {

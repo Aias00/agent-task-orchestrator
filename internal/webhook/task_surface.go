@@ -17,7 +17,7 @@ import (
 func (s submitter) taskSurface(ctx context.Context, id, repo, origin string) (string, bool) {
 	res, ok := s.taskRequest(ctx, http.MethodGet, id, "/surface", "", nil, 256<<10)
 	var view presentation.TaskSurface
-	if !ok || !res.OK || !decodeObject(res.Data, &view) || view.Version != 1 ||
+	if !ok || !res.OK || !DecodeObject(res.Data, &view) || view.Version != 1 ||
 		view.Task.ID != ports.TaskID(id) || view.Task.Repo != ports.RepoAlias(repo) {
 		return "", false
 	}

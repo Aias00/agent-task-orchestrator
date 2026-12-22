@@ -50,6 +50,7 @@ const (
 )
 
 type WorkerResult struct {
+	Termination           *WorkerTerminationDiagnostic
 	FailureCause          FailureCause // Normalized from the adapter's terminal evidence.
 	FailureBinding        SHA256       // Digest of the witnessed provider and model selection.
 	Quota                 *ProviderQuota
@@ -68,6 +69,23 @@ type WorkerResult struct {
 	BlockerDetails        *WorkerBlockerDetails
 
 	PreExecutionDiagnostic string // Adapter-authored public text, independent of worker output.
+}
+
+// WorkerTerminationDiagnostic records an adapter-witnessed provider/runtime
+// termination. It is deliberately separate from ordinary worker prose so the
+// runtime can keep execution safety unknown unless an adapter proves that no
+// side effect was issued.
+type WorkerTerminationDiagnostic struct {
+	Code         ErrorCode       `json:"code"`
+	Reason       string          `json:"reason"`
+	Source       string          `json:"source"`
+	Runtime      WorkerTransport `json:"runtime"`
+	Execution    string          `json:"execution"`
+	SideEffects  string          `json:"side_effects"`
+	ExitCode     *int            `json:"exit_code,omitempty"`
+	Stdout       string          `json:"stdout,omitempty"`
+	Stderr       string          `json:"stderr,omitempty"`
+	NoSideEffect bool            `json:"no_side_effect,omitempty"`
 }
 
 type FailureCause string
@@ -369,9 +387,37 @@ type ACPJournal interface {
 	// Commit the launch/dispatch record first; guard the bounded ACK write
 	// against STOP and stale ownership. Ambiguous writes remain unresolved.
 	WithACPAck(context.Context, ACPDispatch, string, func(context.Context) error) error
-	// Records evidence only; never substitutes for the fenced ACK write.
-	RecordACPAck(context.Context, ACPDispatch, string, bool) error
 	RecordACPReceipt(context.Context, ACPReceipt) error
 	RecordACPCleanup(context.Context, RequestID, ProcessDisposition, bool) error
 	UnsettledACP(context.Context, TaskID) (*ACPReceipt, error)
+}
+
+const ErrProviderQuota ErrorCode = "PROVIDER_QUOTA_EXHAUSTED"
+const ErrProviderBindingChanged ErrorCode = "PROVIDER_BINDING_CHANGED"
+
+// ProviderQuota is produced by the adapter from structured provider data. The
+// binding is private and pins the witnessed account, provider and model.
+type ProviderQuota struct {
+	ResetAt time.Time
+	Binding SHA256
+}
+
+type QuotaStatus struct {
+	Provider       ProviderKind `json:"provider"`
+	Run            RunID        `json:"run_id"`
+	Evidence       EventID      `json:"event_id"`
+	SourceInstance InstanceID   `json:"source_instance"`
+	Code           ErrorCode    `json:"code"`
+	Execution      string       `json:"execution"`
+	SideEffects    string       `json:"side_effects"`
+	EarliestResume *time.Time   `json:"earliest_resume_at,omitempty"`
+	Authorization  string       `json:"authorization"`
+	Recovery       string       `json:"recovery"`
+	ResumedRun     *RunID       `json:"resumed_run_id,omitempty"`
+}
+
+type QuotaResumeFence struct {
+	Run      RunID
+	Evidence EventID
+	Now      time.Time
 }

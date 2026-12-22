@@ -31,6 +31,28 @@ type ParentDefinition struct {
 	Digest           SHA256
 }
 
+// Placement returns the node assigned to the requested child or final stage.
+func (d ParentDefinition) Placement(name string, integration bool) NodeID {
+	var node *NodeID
+	if name == "__final__" {
+		node = d.FinalExecution
+		if integration {
+			node = d.Integration
+		}
+	} else {
+		for _, child := range d.Children {
+			if child.Name == name {
+				node = child.Execution
+				break
+			}
+		}
+	}
+	if node != nil {
+		return *node
+	}
+	return ""
+}
+
 type DependencyProduct struct {
 	ChildName  string
 	TaskID     TaskID
@@ -113,6 +135,12 @@ type RequirementProduct struct {
 	InputRevision Revision
 	HeadTree      GitOID // Present when the visible product matched the HEAD tree.
 	FailedRecheck bool
+}
+
+// FinalReviewRejection locates the review for the witnessed final product.
+type FinalReviewRejection struct {
+	ReviewID int64
+	GroupID  int64
 }
 
 type RequirementEvidence struct {
@@ -274,9 +302,7 @@ type ChildBackend interface {
 	QueryChild(context.Context, ChildExecution) (ChildReport, error)
 	StopChild(context.Context, ChildExecution) error
 	SyncChildInputs(context.Context, ChildExecution) error
-	SyncChildAcceptance(context.Context, ChildExecution, AcceptanceBinding) error
 	ExportChild(context.Context, ChildExecution) (DependencyProduct, error)
-	ReadChildEvidence(context.Context, ChildExecution, EvidenceRequest) (EvidenceView, error)
 }
 
 type ParentIntegration interface {

@@ -11,22 +11,33 @@ import (
 
 var managedHost = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9.-]*$`)
 var managedPath = regexp.MustCompile(`^/[a-zA-Z0-9_.-]+(/[a-zA-Z0-9_.-]+)*$`)
+var managedSSHUser = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
+var managedSCP = regexp.MustCompile(`^(?:([A-Za-z0-9_][A-Za-z0-9_.-]*)@)?([A-Za-z0-9][A-Za-z0-9.-]*):(/?[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)$`)
 var managedAlias = regexp.MustCompile(`^managed-[0-9a-f]{48}$`)
 
-// ManagedRemote accepts literal Git URLs. SSH uses Git's standard service
-// account with host-managed authentication. No URL rewriting is involved.
+// ManagedRemote accepts literal HTTPS and SSH Git URLs and SCP-style SSH
+// remotes. Authentication is supplied by the host.
 func ManagedRemote(raw string) (string, error) {
 	bad := Error(ports.ErrInvalidRepo, nil)
-	u, err := url.Parse(raw)
-	if err != nil || len(raw) > 2048 || u.Opaque != "" || u.RawPath != "" || u.RawQuery != "" ||
-		u.ForceQuery || strings.Contains(raw, "#") || !managedHost.MatchString(u.Hostname()) ||
-		!managedPath.MatchString(u.Path) || strings.Contains(raw, "%") {
+	if len(raw) > 2048 {
 		return "", bad
 	}
-	for _, part := range strings.Split(u.Path, "/") {
-		if part == "." || part == ".." {
+	if !strings.Contains(raw, "://") {
+		parts := managedSCP.FindStringSubmatch(raw)
+		if parts == nil || !managedRemotePath(parts[3]) || strings.HasPrefix(parts[3], "-") {
 			return "", bad
 		}
+		host := strings.ToLower(parts[2])
+		if parts[1] != "" {
+			host = parts[1] + "@" + host
+		}
+		return host + ":" + parts[3], nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Opaque != "" || u.RawPath != "" || u.RawQuery != "" ||
+		u.ForceQuery || strings.Contains(raw, "#") || !managedHost.MatchString(u.Hostname()) ||
+		!managedPath.MatchString(u.Path) || !managedRemotePath(u.Path) || strings.Contains(raw, "%") {
+		return "", bad
 	}
 	switch u.Scheme {
 	case "https":
@@ -34,7 +45,7 @@ func ManagedRemote(raw string) (string, error) {
 			return "", bad
 		}
 	case "ssh":
-		if u.User != nil && u.User.String() != "git" {
+		if u.User != nil && !managedSSHUser.MatchString(u.User.String()) {
 			return "", bad
 		}
 	default:
@@ -52,6 +63,15 @@ func ManagedRemote(raw string) (string, error) {
 	}
 	u.Host = host
 	return u.String(), nil
+}
+
+func managedRemotePath(path string) bool {
+	for part := range strings.SplitSeq(path, "/") {
+		if part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 func ManagedRepoAlias(owner ports.PrincipalID, remote string) ports.RepoAlias {

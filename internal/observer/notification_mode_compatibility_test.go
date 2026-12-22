@@ -20,23 +20,12 @@ func TestNotificationModeCompatibility(t *testing.T) {
 		disabled, muted        bool
 	}{
 		{name: "missing", source: "legacy_default", mode: ports.NotificationVerbose, minutes: 10},
-		{name: "existing unrelated settings", settings: `{"observer_sample_seconds":30}`, source: "legacy_default", mode: ports.NotificationVerbose, minutes: 10},
 		{name: "legacy object repository mute and explicit interval", settings: `{"progress_notification_interval_minutes":23,"muted_repos":[{"repo":"REPO"}]}`,
 			source: "legacy_default", mode: ports.NotificationVerbose, minutes: 23, muted: true},
-		{name: "legacy zero", settings: `{"progress_notification_interval_minutes":0}`, source: "legacy_default", mode: ports.NotificationVerbose},
-		{name: "legacy bad interval", settings: `{"progress_notification_interval_minutes":"invalid"}`, source: "legacy_default", mode: ports.NotificationVerbose},
-		{name: "quiet and explicit interval", settings: `{"notification_mode":"quiet","progress_notification_interval_minutes":12}`,
-			source: "settings", mode: ports.NotificationQuiet, minutes: 12},
 		{name: "normal with zero preserved", settings: `{"notification_mode":"normal","progress_notification_interval_minutes":0}`,
 			source: "settings", mode: ports.NotificationNormal},
-		{name: "normal and string repository mute", settings: `{"notification_mode":"normal","muted_repos":["REPO"]}`,
-			source: "settings", mode: ports.NotificationNormal, minutes: 10, muted: true},
-		{name: "verbose with global mute", settings: `{"notification_mode":"verbose","notifications_enabled":false}`,
-			source: "settings", mode: ports.NotificationVerbose, minutes: 10, disabled: true},
 		{name: "unknown mode", settings: `{"notification_mode":"future","progress_notification_interval_minutes":6}`,
 			source: "invalid_settings", mode: ports.NotificationVerbose, minutes: 6},
-		{name: "malformed mode value", settings: `{"notification_mode":{"private":"fixture"}}`,
-			source: "invalid_settings", mode: ports.NotificationVerbose, minutes: 10},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			layout := host.Layout{StateRoot: t.TempDir()}

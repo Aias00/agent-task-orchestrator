@@ -323,11 +323,12 @@ func surfaceRow(view ports.StatusView, inbox *ports.Page[ports.Question], includ
 	if view.Parent != nil {
 		out.Epoch = &view.Parent.Epoch
 	}
-	f := factsFromView(view)
+	fields := publicObject(view.Document)
+	f := factsFromView(view, fields, publicStage(view, fields))
 	if f.RunID == nil {
 		f.RunID = view.SurfaceRun
 	}
-	f.Task.State = ports.TaskState(legacyStatus(view, boolField(view.Document, "legacy_advisory_completion")))
+	f.Task.State = ports.TaskState(displayStatus(view))
 	if !surfaceLabel.MatchString(string(f.Task.State)) {
 		f.Task.State = "unknown"
 	}

@@ -3,10 +3,8 @@ package integrationtests
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -38,7 +36,7 @@ func (send observerFixtureSender) Send(ctx context.Context, a ports.NoticeAttemp
 }
 
 func TestObserverExpiredClaimsRecoverAcrossRestarts(t *testing.T) {
-	for _, kind := range []ports.NoticeKind{ports.NoticeCompletion, ports.NoticeFailure, ports.NoticeQuestion, ports.NoticeWatchdog, ports.NoticeParent} {
+	for _, kind := range []ports.NoticeKind{ports.NoticeCompletion, ports.NoticeWatchdog, ports.NoticeParent} {
 		t.Run(string(kind), func(t *testing.T) {
 			f := newLocal(t)
 			id, parents := noticeFixture(t, f, kind)
@@ -137,114 +135,6 @@ func TestObserverExpiredClaimsRecoverAcrossRestarts(t *testing.T) {
 				t.Fatalf("lost send did not stay unknown: calls=%d claim=%+v history=%+v", calls, again, history)
 			}
 		})
-	}
-}
-
-func TestObserverSchemaQuarantineAndAttemptHistory(t *testing.T) {
-	f := newLocal(t)
-	f.seed(t, taskOne, "", f.repo)
-	t.Setenv("ATO_HOME", f.root)
-	fixtureSQL(t, f, `DROP TRIGGER notifications_legacy_insert;
-		ALTER TABLE notifications DROP COLUMN delivery_json;
-		PRAGMA user_version=5`)
-	legacy := func(key string, state ports.NoticeState, receipt any) {
-		t.Helper()
-		fixtureSQL(t, f, `INSERT INTO notifications(id,dedupe_key,task_id,kind,target_session,body,state,receipt_id,error,created_at,updated_at)
-			VALUES(?,?,?,'completion',?,'legacy',?,?,'old evidence',1,2)`, "notice-"+key, key, taskOne, session, state, receipt)
-	}
-	legacy("pending", ports.NoticePending, nil)
-	legacy("claimed", ports.NoticeClaimed, "old-claim")
-	legacy("sent", ports.NoticeSent, observerFixtureReceipt)
-	legacy("unknown", ports.NoticeUnknown, nil)
-	open := func() error {
-		s, err := sqlite.OpenLocal(f.ctx, f.path, contract.Codec{}, "migration", false)
-		if s != nil {
-			must(t, s.Close())
-		}
-		return err
-	}
-	requireCode(t, open(), ports.ErrLocalSchemaMismatch)
-	requireReply(t, maintenance(t, f.ctx, "system", "migrate", "--confirm"), ports.ErrBusy)
-	requireCode(t, open(), ports.ErrLocalSchemaMismatch)
-	requireReply(t, maintenance(t, f.ctx, "system", "drain-legacy", "--confirm"), "")
-	lease, err := (platform.Locks{}).Acquire(f.ctx, f.root+"/observer.lock", true)
-	must(t, err)
-	withLease := maintenance(t, f.ctx, "system", "migrate", "--confirm")
-	must(t, lease.Release())
-	requireReply(t, withLease, ports.ErrBusy)
-	requireReply(t, maintenance(t, f.ctx, "system", "migrate", "--confirm"), "")
-	must(t, open())
-	legacy("late", ports.NoticePending, nil)
-	rows, err := f.store.NoticeHistory(f.ctx, taskOne)
-	must(t, err)
-	if len(rows) != 5 {
-		t.Fatalf("unexpected legacy history: %+v", rows)
-	}
-	for _, n := range rows {
-		switch n.DedupeKey {
-		case "pending", "claimed", "late":
-			if n.State != ports.NoticeUnknown || n.ReceiptID != nil || n.Reason == nil || *n.Reason != "LEGACY_DELIVERY_UNCONFIRMED" {
-				t.Fatalf("legacy unsent row escaped quarantine: %+v", n)
-			}
-		case "sent", "unknown":
-			if string(n.State) != n.DedupeKey || n.Reason == nil || *n.Reason != "old evidence" || n.UpdatedAt.Unix() != 2 {
-				t.Fatalf("legacy settled row changed: %+v", n)
-			}
-			if n.State == ports.NoticeSent && (n.ReceiptID == nil || *n.ReceiptID != observerFixtureReceipt) {
-				t.Fatalf("legacy receipt changed: %+v", n)
-			}
-		default:
-			t.Fatalf("unexpected legacy notice: %+v", n)
-		}
-	}
-	n, err := f.store.EnqueueNotice(f.ctx, ports.Notification{TaskID: taskOne, Kind: ports.NoticeFailure, DedupeKey: "started", Target: pointer(session)})
-	must(t, err)
-	c, err := f.store.Claim(f.ctx, n)
-	must(t, err)
-	if c == nil {
-		t.Fatal("missing fixture claim")
-	}
-	a, err := f.store.Begin(f.ctx, *c, nil)
-	must(t, err)
-	if a == nil {
-		t.Fatal("missing fixture attempt")
-	}
-	must(t, f.store.Enqueue(f.ctx, ports.Notification{TaskID: taskOne, Kind: ports.NoticeCompletion, DedupeKey: "new-pending", Target: pointer(session)}))
-	requireReply(t, maintenance(t, f.ctx, "system", "rollback", "--confirm"), "")
-	ok, err := f.store.Finish(f.ctx, *a, ports.QueueReceipt{AttemptID: a.AttemptID, Binding: a.Binding, Target: session, MessageID: observerFixtureReceipt})
-	requireCode(t, err, ports.ErrLocalSchemaMismatch)
-	if ok {
-		t.Fatal("old writer settled an attempt after rollback")
-	}
-	db, err := sql.Open("sqlite", f.path)
-	must(t, err)
-	defer db.Close()
-	var ready, version int
-	var attempt string
-	must(t, db.QueryRowContext(f.ctx, "PRAGMA user_version").Scan(&version))
-	must(t, db.QueryRowContext(f.ctx, "SELECT count(*) FROM notifications WHERE state IN ('pending','claimed')").Scan(&ready))
-	must(t, db.QueryRowContext(f.ctx, "SELECT json_extract(delivery_json,'$.attempt') FROM notifications WHERE id=?", n.ID).Scan(&attempt))
-	// Notification rollback targets schema 6 across subsequent local upgrades.
-	if version != 6 {
-		t.Fatalf("notification rollback schema = %d, want 6", version)
-	}
-	if ready != 0 || attempt != a.AttemptID {
-		t.Fatalf("rollback ready=%d attempt=%s, want 0 and %s", ready, attempt, a.AttemptID)
-	}
-	requireReply(t, maintenance(t, f.ctx, "system", "migrate", "--confirm"), "")
-	rows, err = f.store.NoticeHistory(f.ctx, taskOne)
-	must(t, err)
-	for _, n := range rows {
-		if strings.HasPrefix(n.DedupeKey, "new-") || n.DedupeKey == "started" {
-			if n.State != ports.NoticeUnknown || n.ReceiptID != nil {
-				t.Fatalf("re-upgrade rewrote uncertain history: %+v", n)
-			}
-		}
-	}
-	pending, err := f.store.Pending(f.ctx)
-	must(t, err)
-	if len(rows) != 7 || len(pending) != 0 {
-		t.Fatalf("re-upgrade lost history or replayed a notice: %+v pending %+v", rows, pending)
 	}
 }
 

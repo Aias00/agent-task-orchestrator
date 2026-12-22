@@ -8,11 +8,6 @@ import (
 	"time"
 )
 
-// Serve runs the separate webhook listener and durable worker.
-func Serve(ctx context.Context, configPath string) error {
-	return ServeWithOptions(ctx, configPath, ServeOptions{})
-}
-
 // ServeOptions supplies optional conversation behavior and outbound transport.
 type ServeOptions struct {
 	Chat      ChatFactory

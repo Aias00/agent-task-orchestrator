@@ -180,13 +180,14 @@ func (n Node) checkout(target ports.ResourceTarget, resource ports.StoredProject
 }
 
 func privateDir(path string) error {
-	if err := os.MkdirAll(path, 0700); err != nil {
+	if err := platform.EnsurePrivateDir(path, true); err != nil {
+		if errors.Is(err, platform.ErrPrivateDir) {
+			return problem(ports.ErrBindingChanged)
+		}
 		return err
 	}
 	real, err := filepath.EvalSymlinks(path)
-	var st unix.Stat_t
-	if err != nil || real != path || unix.Lstat(path, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR ||
-		st.Mode&0077 != 0 || int(st.Uid) != os.Geteuid() {
+	if err != nil || real != path {
 		return problem(ports.ErrBindingChanged)
 	}
 	return nil

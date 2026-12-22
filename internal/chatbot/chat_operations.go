@@ -58,7 +58,7 @@ func (w chatWorker) runChatOperation(ctx context.Context, c webhook.ChatTurnReco
 				return finish("当前会话已关闭写操作。", "operation_disabled")
 			}
 			material, _ := args["request"].(string)
-			if !allowed || !validMaterial(material, maxTaskBytes) {
+			if !allowed || !webhook.ValidMaterial(material, maxTaskBytes) {
 				return finish("请提供任务材料；有仓库的模板还需要 repo。", "operation_arguments")
 			}
 			if len(args) > 2 || len(args) == 2 && args["repo"] == nil {

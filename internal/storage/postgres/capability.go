@@ -25,11 +25,6 @@ type nodeCapabilityDocument struct {
 		Handover int    `json:"handover_protocol"`
 		Policy   string `json:"execution_policy"`
 	} `json:"runtime"`
-	CLI       map[string]map[ports.ProviderKind]bool `json:"cli_available"`
-	AppServer *struct {
-		Declared  bool  `json:"declared"`
-		Installed *bool `json:"installed"`
-	} `json:"codex_app_server"`
 }
 
 func applyNodeCapabilities(o *ports.NodeObservation, raw json.RawMessage) error {
@@ -40,7 +35,7 @@ func applyNodeCapabilities(o *ports.NodeObservation, raw json.RawMessage) error 
 	if d.Protocol == nodeProtocol {
 		o.RepositoryStates = d.RepositoryStates
 	}
-	if d.At != nil && d.Protocol != 1 {
+	if d.At != nil {
 		o.ObservedAt = d.At
 	}
 	if d.Protocol == nodeProtocol && len(d.Report) != 0 {
@@ -49,30 +44,7 @@ func applyNodeCapabilities(o *ports.NodeObservation, raw json.RawMessage) error 
 		if json.Unmarshal(d.Report, &report) == nil {
 			o.Capabilities = record.PublicCapabilities(report, o.Binding)
 		}
-	} else if d.Protocol == 1 {
-		if d.AppServer != nil && d.AppServer.Declared {
-			decl := ports.CapabilityDeclaration{Name: "worker", Provider: ports.ProviderCodex,
-				Role: ports.ProcessWorker, Protocol: "app_server", Supported: true}
-			o.Capabilities.Declarations = append(o.Capabilities.Declarations, decl)
-			o.Capabilities.Diagnostics = append(o.Capabilities.Diagnostics,
-				ports.CapabilityDiagnostic{Declaration: decl, Installed: d.AppServer.Installed, At: o.ObservedAt})
-		}
-		for _, role := range []string{"workers", "reviewers"} {
-			for _, provider := range legacyProviders {
-				installed, ok := d.CLI[role][provider]
-				if !ok {
-					continue
-				}
-				processRole := ports.ProcessWorker
-				if role == "reviewers" {
-					processRole = ports.ProcessReviewer
-				}
-				o.Capabilities.Diagnostics = append(o.Capabilities.Diagnostics, ports.CapabilityDiagnostic{
-					Declaration: ports.CapabilityDeclaration{Name: ports.CapabilityName(processRole), Provider: provider, Role: processRole},
-					Installed:   &installed, At: o.ObservedAt,
-				})
-			}
-		}
+
 	}
 	if !o.Current {
 		o.Capabilities.Witnesses = nil
@@ -99,9 +71,6 @@ func applyNodeCapabilities(o *ports.NodeObservation, raw json.RawMessage) error 
 	}
 	return nil
 }
-
-var legacyProviders = []ports.ProviderKind{ports.ProviderACPX, ports.ProviderAGY, ports.ProviderClaude,
-	ports.ProviderCodex, ports.ProviderCursor, ports.ProviderDSH, ports.ProviderPi}
 
 // CheckNodeProtocol requires an explicit typed-protocol advertisement before dispatch.
 func (s *Store) CheckNodeProtocol(ctx context.Context, b ports.NodeBinding) error {

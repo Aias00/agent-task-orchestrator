@@ -1,7 +1,6 @@
 package contract
 
 import (
-	"strings"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -59,7 +58,7 @@ func WorkerInventory(node ports.NodeBinding, current bool, rows []ports.WorkerDi
 	return out
 }
 
-func PublicWorkerVersionReceipt(r ports.WorkerVersionReceipt, secrets []string) (ports.WorkerVersionReceipt, error) {
+func PublicWorkerVersionReceipt(r ports.WorkerVersionReceipt) (ports.WorkerVersionReceipt, error) {
 	bad := Error(ports.ErrInvalidEvidence, nil)
 	if !ManagedWorker(r.Provider) || !ExactWorkerVersion(r.Target) || r.At.IsZero() {
 		return ports.WorkerVersionReceipt{}, bad
@@ -69,33 +68,10 @@ func PublicWorkerVersionReceipt(r ports.WorkerVersionReceipt, secrets []string) 
 	default:
 		return ports.WorkerVersionReceipt{}, bad
 	}
-	switch r.Stage {
-	case "", "explicit_pin", "source_unconfigured", "source_invalid", "version_unavailable", "remote_disabled",
-		"fetch", "digest", "unpack", "staging", "probe", "interrupted", "commit", "rollback_record",
-		"candidate_protocol", "candidate_version", "candidate_sandbox", "candidate_probe", "candidate_login_required",
-		"candidate_keychain_locked", "candidate_quota_limited",
-		"post_switch_protocol", "post_switch_version", "post_switch_sandbox", "post_switch_probe", "post_switch_cancelled",
-		"post_switch_login_required", "post_switch_keychain_locked", "post_switch_quota_limited":
-	default:
-		return ports.WorkerVersionReceipt{}, bad
-	}
+	r.Stage = diagnosticCode(r.Stage)
 	if r.Rollback != "" && r.Rollback != "verified" && r.Rollback != "failed" {
 		return ports.WorkerVersionReceipt{}, bad
 	}
 	r.Before, r.After = WorkerVersion(r.Before), WorkerVersion(r.After)
-	for _, secret := range secrets {
-		if secret == "" {
-			continue
-		}
-		if strings.Contains(r.Target, secret) {
-			return ports.WorkerVersionReceipt{}, bad
-		}
-		if strings.Contains(r.Before, secret) {
-			r.Before = ""
-		}
-		if strings.Contains(r.After, secret) {
-			r.After = ""
-		}
-	}
 	return r, nil
 }

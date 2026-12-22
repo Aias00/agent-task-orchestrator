@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"golang.org/x/sys/unix"
 )
@@ -68,13 +69,13 @@ func storageUnavailable() error {
 
 func storagePath(path, state string) bool {
 	return filepath.IsAbs(path) && filepath.Clean(path) == path && !strings.ContainsRune(path, 0) &&
-		!inside(state, path) && !inside(path, state)
+		!platform.PathWithin(state, path) && !platform.PathWithin(path, state)
 }
 
 // Compare directory identities as well as names. Case-insensitive filesystems
 // can expose an existing state or repository directory under a second spelling.
 func storageInside(path, root string) bool {
-	if inside(path, root) {
+	if platform.PathWithin(path, root) {
 		return true
 	}
 	rootInfo, err := os.Stat(root)

@@ -114,7 +114,7 @@ func (s Service) TriggerStatus(ctx context.Context, c ports.Caller, target ports
 
 func (s Service) LookupProjectResume(ctx context.Context, c ports.Caller, q ports.ResumeRequest) (*ports.ControlReceipt, error) {
 	id := q.Target.TaskID
-	if !q.Automatic || q.Key == nil || q.Target.ChildTaskID != nil || q.Foreground || q.LegacyTimeoutSeconds != nil ||
+	if !q.Automatic || q.Key == nil || q.Target.ChildTaskID != nil || q.Foreground ||
 		c.Authority != ports.ClusterAuthority || !contract.ValidID(string(id), "task") {
 		return nil, contract.Error(ports.ErrUsage, nil)
 	}

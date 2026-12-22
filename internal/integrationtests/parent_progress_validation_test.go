@@ -3,7 +3,6 @@ package integrationtests
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -181,8 +180,7 @@ func TestParentProgressValidationFlow(t *testing.T) {
 
 	// Age the isolated parent into a stable notification interval.
 	const interval = 10 * time.Minute
-	db, err := sql.Open("sqlite", sqlite.ParentPath(f.path))
-	must(t, err)
+	db := openSQLite(t, sqlite.ParentPath(f.path))
 	_, err = db.ExecContext(f.ctx, "UPDATE workflows SET created_at=? WHERE id=?",
 		float64(time.Now().Add(-11*time.Minute).Unix()), f.parentID)
 	closeErr := db.Close()

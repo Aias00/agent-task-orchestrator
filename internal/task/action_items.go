@@ -16,6 +16,13 @@ import (
 
 const ActionObservationTTL = 90 * time.Second
 
+// TerminalState reports states that no longer admit automatic recovery or
+// action-item generation. Their failure and execution records remain audit
+// history, but they must not be treated as live work.
+func TerminalState(state string) bool {
+	return state == "completed" || state == "stopped"
+}
+
 func UnknownActionState(state string, reason *ports.ErrorCode) bool {
 	return state == "unknown" || state == "dispatch_unknown" || reason != nil &&
 		(*reason == ports.ErrExecutionUnknown || *reason == ports.ErrInputDeliveryUnknown || *reason == "DISPATCH_UNKNOWN")
@@ -31,7 +38,7 @@ func HasManualCriteria(spec ports.FrozenSpec) bool {
 
 func ManualActionPending(t ports.TaskRecord) bool {
 	p := t.Product
-	if t.Stop || p == nil || p.Base != t.Spec.Base || t.LegacyAdvisoryCompletion {
+	if t.Stop || p == nil || p.Base != t.Spec.Base {
 		return false
 	}
 	if !NeedsManualAcceptance(string(t.Summary.State), t.Summary.Blocker) && !(t.Summary.State == "completed" && HasManualCriteria(t.Spec)) {

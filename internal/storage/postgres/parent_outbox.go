@@ -58,11 +58,9 @@ func (s *Store) WithParentNotice(ctx context.Context, id ports.TaskID, notice po
 		if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
 			return err
 		}
-		dirty, err := fn(&p.Parent, allowed, now.UTC())
-		if err != nil || !dirty {
-			return err
-		}
-		return saveParentOutbox(ctx, tx, &p.Parent)
+		return p.UpdateNotice(allowed, now, fn, func() error {
+			return saveParentOutbox(ctx, tx, &p.Parent)
+		})
 	})
 }
 

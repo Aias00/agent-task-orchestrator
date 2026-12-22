@@ -33,17 +33,11 @@ func (s *Parents) traceParent(ctx context.Context, tx *sql.Tx, id ports.TaskID, 
 	if !s.lifecycle {
 		return nil
 	}
-	for _, e := range entries {
-		facts, err := record.JSON(e.Facts)
-		if err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO lifecycle_parent(parent,task,run,kind,state,facts,at) VALUES(?,?,?,?,?,?,?)`,
-			id, e.TaskID, e.RunID, e.Kind, e.State, facts, record.Now()); err != nil {
-			return err
-		}
-	}
-	return nil
+	return record.WriteParentTrace(entries, func(e ports.LifecycleEntry, facts string) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO lifecycle_parent(parent,task,run,kind,state,facts,at) VALUES(?,?,?,?,?,?,?)`,
+			id, e.TaskID, e.RunID, e.Kind, e.State, facts, record.Now())
+		return err
+	})
 }
 
 func (s *Parents) LifecycleParent(ctx context.Context, parent, member ports.TaskID, run *ports.RunID, cursor int64, limit int) (out ports.LifecyclePage, err error) {

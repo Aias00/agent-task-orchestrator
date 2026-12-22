@@ -81,17 +81,14 @@ func expectedBundle(p ports.ParentSnapshot, dest ports.ChildExecution, source st
 }
 
 func verifyBundleParent(p ports.ParentSnapshot, b ports.BundleManifest) error {
-	m, err := record.Decode[record.Object](string(b.Document))
+	w, err := parseBundle(b)
 	if err != nil {
 		return err
 	}
-	binding := record.Get[record.Object](m, "binding")
-	if len(binding["parent_task_id"]) > 0 && (record.Get[ports.SHA256](binding, "parent_spec_sha256") != p.Definition.Digest ||
-		record.Get[ports.RepoAlias](binding, "repo") != p.Task.Repository.Alias) {
+	if w.scope != nil && (w.scope.ParentSpec != p.Definition.Digest || w.scope.Alias != p.Task.Repository.Alias) {
 		return contract.Error(ports.ErrInvalidEvidence, &p.Task.ID)
 	}
-	_, err = parseBundle(b)
-	return err
+	return nil
 }
 
 // withBundle reconstructs the authorization from the current DAG and the
@@ -174,7 +171,7 @@ func (n *Node) withBundle(ctx context.Context, identity ports.NodeBinding, r por
 
 func sameParentFence(a, b ports.ParentFence) bool {
 	return a.ParentID == b.ParentID && a.ChildName == b.ChildName && a.Owner == b.Owner && a.Fence == b.Fence &&
-		a.ControlEpoch == b.ControlEpoch && a.Generation == b.Generation && equal(a.RunID, b.RunID) && equal(a.ManifestSHA, b.ManifestSHA)
+		a.ControlEpoch == b.ControlEpoch && a.Generation == b.Generation && record.Equal(a.RunID, b.RunID) && record.Equal(a.ManifestSHA, b.ManifestSHA)
 }
 
 func (n *Node) ReadBundle(ctx context.Context, b ports.NodeBinding, r ports.BundleReadRequest) (ports.BundleChunk, error) {

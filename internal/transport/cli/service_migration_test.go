@@ -3,7 +3,6 @@ package cli
 import (
 	"encoding/json"
 	"errors"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -119,54 +118,33 @@ func TestServiceConfigAllowsOrdinaryTasksWithoutRepositories(t *testing.T) {
 	}
 }
 
-func TestServiceConfigRejectsListenerBoundaries(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("ATO_HOME", filepath.Join(root, "ato"))
-	t.Setenv("CODEX_HOME", filepath.Join(root, "codex"))
-	repo := filepath.Join(root, "repo")
-	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
-		t.Fatalf("git init: %s %v", out, err)
+func TestListenerPolicyBoundaries(t *testing.T) {
+	const host = "fixture.invalid"
+	const origin = "https://" + host
+	valid := listenerPolicy{AllowedHosts: []string{host}, AllowedOrigins: []string{origin}, MaxBodyBytes: 1024}
+	cfg, err := valid.boundary()
+	if err != nil || !cfg.AllowedHosts[host] || !cfg.AllowedOrigins[origin] || cfg.MaxBodyBytes != 1024 {
+		t.Fatalf("valid listener policy: %+v, %v", cfg, err)
 	}
-	t.Setenv("ATO_SERVER_TOKEN_FIXTURE_A", strings.Repeat("A", 32))
-	t.Setenv("ATO_SERVER_TOKEN_FIXTURE_B", strings.Repeat("B", 32))
-	config := map[string]any{
-		"allowed_hosts": []string{"fixture.invalid"},
-		"repositories":  map[string]string{"demo": repo},
-		"principals": map[string]configPrincipal{
-			"bot":   {TokenEnv: "ATO_SERVER_TOKEN_FIXTURE_A", Scopes: []string{"read", "control"}, Repositories: []string{"demo"}},
-			"human": {TokenEnv: "ATO_SERVER_TOKEN_FIXTURE_B", Scopes: []string{"read", "human"}, Repositories: []string{"demo"}},
-		},
-	}
-	path := filepath.Join(root, "config.json")
-	check := func(want ports.ErrorCode, change map[string]any) {
-		t.Helper()
-		raw := maps.Clone(config)
-		maps.Copy(raw, change)
-		doc, err := json.Marshal(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, doc, 0600); err != nil {
-			t.Fatal(err)
-		}
-		_, err = LoadServerConfig(t.Context(), path)
-		if want == "" && err == nil {
-			return
-		}
-		var api *ports.APIError
-		if !errors.As(err, &api) || api.Code != want {
-			t.Fatalf("config outcome %v, want %s", err, want)
-		}
-	}
-	check("", nil)
-	for _, invalid := range []map[string]any{
-		{"allowed_hosts": []string{}}, {"allowed_hosts": []string{"UPPER"}},
-		{"allowed_origins": []string{"https://fixture.invalid/"}}, {"allowed_origins": []int{12}},
-		{"allowed_origins": []string{"https://user:pass@fixture.invalid"}},
-		{"max_body_bytes": true}, {"max_body_bytes": 1023}, {"max_body_bytes": 4194305},
+	for _, tc := range []struct {
+		name   string
+		change func(*listenerPolicy)
+	}{
+		{"missing hosts", func(p *listenerPolicy) { p.AllowedHosts = nil }},
+		{"uppercase host", func(p *listenerPolicy) { p.AllowedHosts = []string{"UPPER"} }},
+		{"origin with path", func(p *listenerPolicy) { p.AllowedOrigins = []string{origin + "/"} }},
+		{"origin with user info", func(p *listenerPolicy) { p.AllowedOrigins = []string{"https://user@" + host} }},
+		{"size below minimum", func(p *listenerPolicy) { p.MaxBodyBytes = 1023 }},
+		{"size above maximum", func(p *listenerPolicy) { p.MaxBodyBytes = 4<<20 + 1 }},
 	} {
-		check(ports.ErrInvalidServerConfig, invalid)
+		t.Run(tc.name, func(t *testing.T) {
+			policy := valid
+			tc.change(&policy)
+			_, err := policy.boundary()
+			var api *ports.APIError
+			if !errors.As(err, &api) || api.Code != ports.ErrInvalidServerConfig {
+				t.Fatalf("invalid listener policy accepted: %v", err)
+			}
+		})
 	}
-	t.Setenv("ATO_SERVER_TOKEN_FIXTURE_B", strings.Repeat("A", 32))
-	check(ports.ErrInvalidServerConfig, nil)
 }

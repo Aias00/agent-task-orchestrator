@@ -4,7 +4,7 @@
 
 ## 安装与隔离验证入口
 
-普通单机安装运行 `sh ./install.sh` 安装最新稳定发行包。需要从源码构建时加 `--from-source`。安装器自动修复可识别的私有库权限、演练并执行本地任务库 7 → 8 迁移、重新绑定所支持的 macOS 用户服务并验证启动。迁移提交前出错时尝试恢复旧版，提交后使用新版完成恢复。集群和其他 schema 版本使用下文的维护步骤。
+普通单机安装运行 `sh ./install.sh` 安装最新稳定发行包。需要从源码构建时加 `--from-source`。安装器自动修复可识别的私有库权限、演练并执行本地任务库 7 → 8 迁移、重新绑定所支持的 macOS 用户服务并验证启动。迁移提交前出错时尝试恢复旧版，提交后使用新版完成恢复。集群使用下文的维护步骤。本地任务库低于 schema 7 时，先用支持该库的版本迁至 schema 7。
 
 按 [发行与安装](../../../../packaging/go/README.md) 提供的可信清单 SHA256 和不可覆盖的版本目录安装。下文的 `$GO_ATO` 是该版本的绝对可执行路径。保留原二进制、服务配置和实际使用的状态路径。先在独立绝对路径的 `ATO_HOME` 与 `CODEX_HOME` 使用 Go，确认这些环境变量与服务管理器传入的值一致，再评估现有部署。
 
@@ -44,15 +44,14 @@ Go 选中带 `codex-package.json` 的 standalone Codex Worker 时，`agent docto
 | --- | --- |
 | 新的本地状态 | `"$GO_ATO" system initialize --target local --confirm` 分别初始化任务、请求日志及父任务库。仅用于新根目录或经盘点的部分初始化恢复。 |
 | 新的节点状态 | `"$GO_ATO" system initialize --target node --confirm` 增加节点 journal。两个 HOME 均须显式为绝对路径。 |
-| 本地任务库 | `"$GO_ATO" system migrate --target local --confirm` 显式升级至 schema 8。跨版本要求持久 drain 和维护/Observer 锁。已到 8 时返回当前版本，不能据此证明数据兼容。 |
-| 本地通知 schema 退回 | `"$GO_ATO" system rollback --target local --confirm` 从 7 或 8 退回 6。维护事务隔离 `notifications` 中 pending/claimed，将 `notification_outbox` 中未发送 pending 置为 cancelled，保留旧插入处理 trigger、额外列与送达证据（含 `uncertain`/`sent` 回执）。该入口处理本地 schema，挂起的主机检查交接会阻止退回。旧版本能否安全接管须单独验证。 |
+| 本地任务库 | `"$GO_ATO" system migrate --target local --confirm` 将 schema 7 升至 8，要求持久 drain 和维护/Observer 锁。已到 8 时返回当前版本。回退使用下文的一致性备份恢复流程。 |
 | 父任务库 | `"$GO_ATO" system migrate --target parent --confirm` 执行 2 → 3，`system rollback --target parent --confirm` 执行 3 → 2，变更 active 索引。该事务以父库 schema 锁为界，操作员另行停止父调度器及其他 writer。 |
 | PG 集群 | `"$GO_ATO" cluster migrate --config "$CONTROLLER_CONFIG" --confirm` 显式迁至 PG schema 8。使用配置绑定的集群及策略，迁移事务使用 advisory lock。低于 5 的库还会检查 quiescence。新库使用 `cluster init --config "$CONTROLLER_CONFIG"`。 |
 | 传输请求日志及节点 journal | 请求库 `transport-requests.db` 当前要求 user_version 0 且存在 requests 表；节点 `cluster-node/node-journal.db` 为 schema 1。没有独立 migrate/rollback 目标，必须验证既有请求回执和节点命令的兼容性。 |
 
 通常任务库为 `$ATO_HOME/v2/ato.db`。若该文件不存在且检测到 `$ATO_HOME/tasks.db`，Go 改用旧布局。父库同目录，以任务库去扩展名加 `-workflows.db` 命名。核对实际解析路径，尤其是两套布局并存、曾有不同工作目录或配置文件的部署。Go 通用入口要求任务库 schema 8 和可打开的传输请求库，可能还会打开现有父库。各库的初始化和独立维护均可能部分完成。遇到错误时保留现场，核对每个库的实际版本与事务结果，再决定能否重试。
 
-本地 schema 5、6 和 7 通过 `"$GO_ATO" system drain-legacy --target local --confirm` 建立持久 drain。该命令校验现有库版本，在维护锁和 SQLite 写事务中登记 drain，不迁移 schema。先确认旧 writer 支持 drain；不支持的旧 writer 须先停写。随后依照下节盘点未决执行并停止剩余 writer，再运行迁移。
+本地 schema 7 通过 `"$GO_ATO" system drain-legacy --target local --confirm` 建立持久 drain。该命令在维护锁和 SQLite 写事务中登记 drain，库仍为 schema 7。旧 writer 须理解持久 drain 才能继续运行，否则先停写。随后依照下节盘点未决执行并停止剩余 writer，再运行迁移。
 
 可用候选的 `system upgrade-preflight` 在关闭准入前以只读方式检查本机库。在有经核验的历史事项时，传入结案清单和独立记录的摘要。普通单机 7 → 8 升级会自动执行副本演练，并在停写后留下包含已提交 WAL 数据的备份。曾显式提交且通过验证的结案清单，后续升级会按保存的摘要重新核对。[预检与结案清单格式](../../../../packaging/go/README.md#切换正在使用的本机安装)
 
@@ -70,17 +69,17 @@ Go 选中带 `codex-package.json` 的 standalone Codex Worker 时，`agent docto
 
 ## 回退
 
-二进制安装失败与数据库切换失败分别处置。旧版本只有在能解释且安全写入**当前**数据、配置、协议、归属和回执后才可重新接管；先重复 drain、停止自动重启、确认新 writer 及新 Observer 退出，再按真实路径决定是否需要显式 schema 回退。Go 的 local 7 → 5 仅供支持 5 的目标版本使用。父库退回 2 前也须核对目标 writer 对索引和父任务状态的要求。PG 或节点/请求日志无已验证降级路径时，保持停写并使用已证明可读的诊断入口，待兼容修复和对账方案明确。
+先排空接单并停止自动重启，确认新版 writer 与 Observer 已退出。目标旧版本须能安全写入当前数据，并兼容配置、协议、归属和回执。父库退回 schema 2 前须核对目标 writer 对索引和父任务状态的要求。PG 或节点/请求日志缺少已验证的降级路径时，保持停写，使用已证明可读的诊断入口开展对账。
 
-备份用于隔离核验和事故取证。禁止用切换前备份覆盖已经推进的新库后恢复发送或重放任务、副作用、发布与原生输入。保留当前库，按原 operation ID、外部回执和见证对账；无法确认的效果继续保留 unknown。只有所有写入与已发生效果在目标 owner 下仍一致、且原 owner 确认退出，才能重开发送和执行。
+本地任务库迁至 schema 8 后，如确需恢复 schema 7，将停写窗口取得的一致性备份恢复到独立状态目录，用目标二进制核验任务、关联账本和回执。保留升级后的库，按原 operation ID、外部回执和见证核对切换后新增的写入、发布、投递和原生输入。无法确认的效果继续保留 unknown。确认恢复状态与已发生的效果一致，且原 owner 已退出后，才可将服务指向经核验的状态目录并恢复发送和执行。
 
 ### PG schema 路径
 
 | 源 → 目标 | 维护接口与限制 |
 | --- | --- |
-| 1–4 → 7 | `cluster migrate --config … --confirm`。检查策略、租约、容量与未决命令，且保留旧记录。 |
-| 5–6 → 7 | 同一迁移入口安装执行看板观测及通知表，版本随事务更新。 |
-| 7 → 旧版本 | 保留现有 PG 数据和版本。 |
+| 1–4 → 8 | `cluster migrate --config … --confirm`。检查策略、租约、容量与未决命令，且保留旧记录。 |
+| 5–7 → 8 | 先完成持久 drain 与静默核验，再用同一命令迁移，版本随事务更新。 |
+| 8 → 旧版本 | 保留现有 PG 数据和版本，使用隔离副本核验目标二进制。 |
 
 升级后按故障发生点决定恢复动作。
 
@@ -116,4 +115,4 @@ Go 选中带 `codex-package.json` 的 standalone Codex Worker 时，`agent docto
 
 父异常投递另做测试。Codex 队列投递使用能在本机验证原生线程的 CLI 提交，`SubmissionOrigin` 在 `CODEX_HOME` 下核对线程索引和 rollout。普通 MCP 提交不会绑定本机 Codex 线程。DSH 使用已经注册的 MCP principal，以同一身份回读父异常。核对 STOP、换代和撤权，并确认不确定发送留在原意图中。 [来源验证](../../../../internal/transport/host/codex_session.go) · [DSH 回读用例](../../../../internal/integrationtests/dsh_notice_test.go)
 
-> 历史 Go Node v2 一次性切换演练脚本已随切换完成退役；升级与跨节点回归现由 Go 集成测试套件（`./internal/integrationtests/...` 与 `./tests/audit`）覆盖。若成员完成却缺少可消费产物，仍先核对同一已结算 run 的 `observed_product_id`，再检查 bundle 的绑定和内容摘要。
+> 历史 Go Node v2 一次性切换演练脚本已随切换完成退役；升级与跨节点回归现由 Go 集成测试套件（`./internal/integrationtests/...`）覆盖。若成员完成却缺少可消费产物，仍先核对同一已结算 run 的 `observed_product_id`，再检查 bundle 的绑定和内容摘要。

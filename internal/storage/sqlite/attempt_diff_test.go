@@ -11,22 +11,15 @@ func TestAttemptDiffClosesMissingSnapshotInActiveRun(t *testing.T) {
 	s, ctx, _ := fixtureLocal(t)
 	run := ports.RunID("run-00000000000000000000000000000001")
 	selector := ports.AttemptSelector{Run: run, Attempt: 1}
-	if err := s.write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO runs(id,task_id,kind,phase,created_at) VALUES(?,?,'initial','running',1)`, run, fixtureTask)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	s.execFixture(t, ctx, `INSERT INTO runs(id,task_id,kind,phase,created_at) VALUES(?,?,'initial','running',1)`, run, fixtureTask)
 	appendEvent := func(kind string, detail any) ports.EventID {
 		t.Helper()
 		var ref ports.EventRef
-		if err := s.write(ctx, func(tx *sql.Tx) error {
+		must(t, s.write(ctx, func(tx *sql.Tx) error {
 			var err error
 			ref, err = s.event(ctx, tx, fixtureTask, &run, kind, detail)
 			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
+		}))
 		return ref.ID
 	}
 	requireGap := func(sel ports.AttemptSelector, want string) {

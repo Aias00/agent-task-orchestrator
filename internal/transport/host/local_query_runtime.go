@@ -5,9 +5,12 @@ import (
 	"os"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/parentactivity"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
 
@@ -29,14 +32,16 @@ func (q *LocalQueries) RuntimeStatus(ctx context.Context, c ports.Caller) (ports
 			Handover: ports.RuntimeHandoverVersion, Policy: ports.ObserverOnly,
 		}},
 		Draining: draining, Observer: &observer, ActiveRuns: []ports.RunRecord{},
-		Unresolved: []ports.Incident{}, PendingCommands: []ports.CommandRecord{},
+		Unresolved: []ports.Incident{}, HistoricalUnresolved: []ports.Incident{}, PendingCommands: []ports.CommandRecord{},
 	}
 	rows, err := q.Store.Tasks(ctx, nil)
 	if err != nil {
 		return ports.RuntimeReport{}, err
 	}
+	terminalTasks := make(map[ports.TaskID]bool, len(rows))
 	for _, row := range rows {
 		id := row.Summary.Task.ID
+		terminalTasks[id] = task.TerminalState(string(row.Summary.State))
 		if c.Origin != ports.OriginCLI {
 			principal, ok := auth.PrincipalFromContext(ctx)
 			if !ok || !principal.HasScope(ports.OpRuntimeStatus) || !(LocalTrust{Repos: q.Repos, WorkspaceDir: q.App.WorkspaceDir}).visibleTask(row.Summary.Task, principal) {
@@ -47,8 +52,16 @@ func (q *LocalQueries) RuntimeStatus(ctx context.Context, c ports.Caller) (ports
 		if err != nil {
 			return ports.RuntimeReport{}, err
 		}
+		// A terminal task can retain an old failed attempt or cleanup marker in
+		// its run history. It no longer represents a live handover blocker. The
+		// active task state and current run remain the source of truth for
+		// maintenance decisions.
 		if incident != nil {
-			report.Unresolved = append(report.Unresolved, *incident)
+			if terminalTasks[id] {
+				report.HistoricalUnresolved = append(report.HistoricalUnresolved, *incident)
+			} else {
+				report.Unresolved = append(report.Unresolved, *incident)
+			}
 		}
 		if run == nil {
 			continue
@@ -74,7 +87,17 @@ func (q *LocalQueries) RuntimeStatus(ctx context.Context, c ports.Caller) (ports
 		if err != nil {
 			return ports.RuntimeReport{}, err
 		}
-		report.Unresolved = append(report.Unresolved, requests...)
+		for _, request := range requests {
+			// Requests attached to completed or stopped tasks are historical
+			// transport reservations. They remain available in the request
+			// journal for audit, but must not keep a new controller in a
+			// permanent upgrade-blocked state.
+			if terminalTasks[request.Ref.TaskID] {
+				report.HistoricalUnresolved = append(report.HistoricalUnresolved, request)
+			} else {
+				report.Unresolved = append(report.Unresolved, request)
+			}
+		}
 		if _, err := os.Stat(q.Layout.NodeJournalDB); err == nil {
 			node, err := sqlite.OpenNode(ctx, q.Layout.NodeJournalDB, nil, true)
 			if err != nil {
@@ -105,4 +128,31 @@ func (q *LocalQueries) Health(ctx context.Context, c ports.Caller) (ports.Health
 		return ports.HealthView{}, err
 	}
 	return ports.HealthView{Authority: ports.LocalAuthority, Schema: ptr(ports.LocalSchemaVersion), Database: "sqlite", Status: "ready"}, nil
+}
+
+func (q *LocalQueries) activity(ctx context.Context, row ports.TaskRecord, run *ports.RunRecord, query ports.ActivityQuery) (ports.ActivityPage, error) {
+	page := ports.ActivityPage{Events: []ports.ActivityEvent{}}
+	for _, criterion := range row.Spec.Contract.Acceptance {
+		if criterion.Kind == ports.CommandCriterion {
+			page.Summary.ChecksTotal++
+		}
+	}
+	if run == nil {
+		return page, nil
+	}
+	stage := parentactivity.ReadStage(run.Stage, run.Binding.RunID)
+	trend, passed, err := q.Store.ActivityReceipts(ctx, row.Summary.Task.ID, run.Binding.RunID, max(stage.Attempt, run.Binding.Attempt))
+	if err != nil {
+		return page, err
+	}
+	page.Summary.ReviewTrend, page.Summary.ChecksPassed = trend, passed
+	if q.Runtime != "" {
+		if err := runtime.ReadActivity(ctx, q.Runtime, *run, query.After, query.Limit, &page); err != nil {
+			return page, err
+		}
+	}
+	if q.App != nil && q.App.RejectMaterial != nil {
+		page.ProtectText(func(s string) bool { return q.App.RejectMaterial([]byte(s)) })
+	}
+	return page, nil
 }

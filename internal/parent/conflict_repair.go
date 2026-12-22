@@ -429,8 +429,18 @@ func (e *Engine) driveConflict(ctx context.Context, c *checkpoint, name string, 
 	if receipt.Terminal() && !receipt.CanReopen(ex.Parent) {
 		return nil
 	}
+	// Automated repair has a separate receipt format. It cannot run or
+	// reuse a batch covering a dependency's frozen check files.
+	protected := slices.ContainsFunc(ex.Manifest.Dependencies, func(dep ports.DependencyProduct) bool {
+		return c.definitions[dep.ChildName].Spec.CheckFiles != nil
+	})
 	auth := task.ConflictRepairAuthorization(c.snapshot.Definition.Spec.Contract, ex.Frozen.Contract)
 	if receipt.State == "ready" || receipt.State == "resolved" {
+		if protected {
+			receipt.State, receipt.Reason = "needs_input", "REPAIR_PROTECTED_CHECKS_UNSUPPORTED"
+			c.setRepair(name, receipt)
+			return c.save(ctx, e.Authority, false)
+		}
 		if receipt.State != "ready" || !allowed || auth == "" || receipt.Authorization != auth ||
 			receipt.Epoch != c.snapshot.Epoch || receipt.Manifest != ex.Manifest.Digest ||
 			receipt.Owner != c.snapshot.Task.Owner || receipt.Spec != c.snapshot.Definition.Digest {
@@ -456,6 +466,8 @@ func (e *Engine) driveConflict(ctx context.Context, c *checkpoint, name string, 
 			receipt.Reason = "REPAIR_NOT_AUTHORIZED"
 		case auth == "":
 			receipt.Reason = "REPAIR_AUTHORITY_MISSING"
+		case protected:
+			receipt.State, receipt.Reason = "needs_input", "REPAIR_PROTECTED_CHECKS_UNSUPPORTED"
 		default:
 			program = e.repair.worker(ex.Frozen.Repo.Root)
 			receipt.Reason = "REPAIR_WORKER_UNAVAILABLE"

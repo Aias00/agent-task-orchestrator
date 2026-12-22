@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -150,16 +149,6 @@ func filterEnvironment(env, credentialNames, credentialValues []string, provider
 	return out
 }
 
-func envValue(env []string, key string) string {
-	for _, entry := range env {
-		name, value, _ := strings.Cut(entry, "=")
-		if name == key {
-			return value
-		}
-	}
-	return ""
-}
-
 func setEnvironment(env []string, values map[string]string) []string {
 	out := make([]string, 0, len(env)+len(values))
 	for _, entry := range env {
@@ -212,17 +201,11 @@ func privateDir(path string) error {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return contract.Error(ports.ErrInvalidSpec, nil)
 	}
-	if err := os.MkdirAll(path, 0700); err != nil {
-		return err
-	}
-	info, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() || info.Mode().Perm()&0077 != 0 || !ownedByUser(path) {
+	err := platform.EnsurePrivateDir(path, true)
+	if errors.Is(err, platform.ErrPrivateDir) {
 		return contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
-	return nil
+	return err
 }
 
 func ownedByUser(path string) bool {
@@ -235,7 +218,7 @@ func prepareRuntime(worktree, run string) error {
 	if err != nil {
 		return err
 	}
-	if within(run, work) || within(work, run) {
+	if platform.PathWithin(run, work) || platform.PathWithin(work, run) {
 		return contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
 	if err = privateDir(run); err != nil {
@@ -245,15 +228,10 @@ func prepareRuntime(worktree, run string) error {
 	if err != nil {
 		return err
 	}
-	if within(resolved, work) || within(work, resolved) {
+	if platform.PathWithin(resolved, work) || platform.PathWithin(work, resolved) {
 		return contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
 	return privateDir(filepath.Join(run, "tmp"))
-}
-
-func within(path, root string) bool {
-	rel, err := filepath.Rel(root, path)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func writePrivate(path string, data []byte) error {
@@ -263,24 +241,6 @@ func writePrivate(path string, data []byte) error {
 	}
 	_, err = f.Write(data)
 	return errors.Join(err, f.Close())
-}
-
-func readPrivate(path string, max int64) ([]byte, error) {
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, err
-	}
-	f := os.NewFile(uintptr(fd), path)
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > max {
-		return nil, errors.New("invalid provider output file")
-	}
-	data, err := io.ReadAll(io.LimitReader(f, max+1))
-	if int64(len(data)) > max {
-		return nil, errors.New("provider output exceeded limit")
-	}
-	return data, err
 }
 
 func asset(run, name string) (string, error) {
@@ -473,7 +433,7 @@ func (a Adapter) secrets() []string {
 	env := a.environment()
 	explicit := slices.Clone(a.Config.TransportCredentialValues)
 	for _, name := range a.Config.TransportCredentialNames {
-		explicit = append(explicit, envValue(env, name))
+		explicit = append(explicit, platform.EnvValue(env, name))
 	}
 	return Secrets(env, explicit)
 }
