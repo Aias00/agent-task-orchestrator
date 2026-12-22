@@ -32,7 +32,7 @@ func (q *LocalQueries) RuntimeStatus(ctx context.Context, c ports.Caller) (ports
 			Handover: ports.RuntimeHandoverVersion, Policy: ports.ObserverOnly,
 		}},
 		Draining: draining, Observer: &observer, ActiveRuns: []ports.RunRecord{},
-		Unresolved: []ports.Incident{}, PendingCommands: []ports.CommandRecord{},
+		Unresolved: []ports.Incident{}, HistoricalUnresolved: []ports.Incident{}, PendingCommands: []ports.CommandRecord{},
 	}
 	rows, err := q.Store.Tasks(ctx, nil)
 	if err != nil {
@@ -56,8 +56,12 @@ func (q *LocalQueries) RuntimeStatus(ctx context.Context, c ports.Caller) (ports
 		// its run history. It no longer represents a live handover blocker. The
 		// active task state and current run remain the source of truth for
 		// maintenance decisions.
-		if incident != nil && !terminalTasks[id] {
-			report.Unresolved = append(report.Unresolved, *incident)
+		if incident != nil {
+			if terminalTasks[id] {
+				report.HistoricalUnresolved = append(report.HistoricalUnresolved, *incident)
+			} else {
+				report.Unresolved = append(report.Unresolved, *incident)
+			}
 		}
 		if run == nil {
 			continue
@@ -88,7 +92,9 @@ func (q *LocalQueries) RuntimeStatus(ctx context.Context, c ports.Caller) (ports
 			// transport reservations. They remain available in the request
 			// journal for audit, but must not keep a new controller in a
 			// permanent upgrade-blocked state.
-			if !terminalTasks[request.Ref.TaskID] {
+			if terminalTasks[request.Ref.TaskID] {
+				report.HistoricalUnresolved = append(report.HistoricalUnresolved, request)
+			} else {
 				report.Unresolved = append(report.Unresolved, request)
 			}
 		}

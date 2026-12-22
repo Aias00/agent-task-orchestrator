@@ -28,10 +28,11 @@ runtime-status|upgrade-preflight)
     fi
     if [[ $version == new && -f $state/fail ]]; then exit 1; fi
     if [[ -f $state/query-fail ]]; then exit 1; fi
-    drain=false; active='[]'; pending='[]'; unresolved='[]'; process=null; fields=
+    drain=false; active='[]'; pending='[]'; unresolved='[]'; historical='[]'; process=null; fields=
     [[ ! -f $state/drain ]] || drain=true
     [[ ! -f $state/busy ]] || active='[{}]'
     [[ ! -f $state/unresolved ]] || unresolved='[{}]'
+    if [[ $version == new && -f $state/terminal-history ]]; then unresolved='[]'; historical='[{}]'; fi
     if [[ $2 == upgrade-preflight && -f $state/reviewed ]]; then
         [[ ${3:-} == --closeout && ${4:-} == "$CASE/review.json" && ${5:-} == --sha256 && ${6:-} == "$TEST_REVIEW_SHA" ]] || exit 1
         [[ ! -f $state/changed-after-drain || ! -f $state/drain ]] || exit 1
@@ -41,7 +42,7 @@ runtime-status|upgrade-preflight)
     if [[ $version == old && -f $state/legacy-null ]]; then pending=null; unresolved=null; fi
     if [[ -f $state/bad-new && $version == new ]]; then pending=null; fi
     if [[ ! -f $state/missing ]]; then fields="\"Unresolved\":$unresolved,"; fi
-    printf '{"ok":true,"data":{"Draining":%s,"ActiveRuns":%s,%s"PendingCommands":%s,"Observer":{"Process":%s}}}\n' "$drain" "$active" "$fields" "$pending" "$process";;
+    printf '{"ok":true,"data":{"Draining":%s,"ActiveRuns":%s,%s"HistoricalUnresolved":%s,"PendingCommands":%s,"Observer":{"Process":%s}}}\n' "$drain" "$active" "$fields" "$historical" "$pending" "$process";;
 upgrade-permissions)
     if [[ -f $state/restore-mode ]]; then
         rm "$state/restore-mode"; echo '{"ok":true,"data":{"repaired_files":1}}'
@@ -421,6 +422,11 @@ for state in busy unresolved pending query-fail missing; do
     expect_fail activate
     untouched
 done
+new_case terminal-history Linux
+touch "$FIXTURE_STATE/unresolved" "$FIXTURE_STATE/terminal-history"
+activate
+pair new
+clean
 new_case candidate-schema-mismatch Linux
 touch "$FIXTURE_STATE/fail" "$FIXTURE_STATE/live"
 expect_fail activate

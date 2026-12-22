@@ -305,14 +305,17 @@ type RuntimeRunOwner struct {
 }
 
 type RuntimeReport struct {
-	Runtime         RuntimeInstance
-	Draining        bool
-	ActiveRuns      []RunRecord
-	RunOwners       []RuntimeRunOwner `json:"run_owners,omitempty"`
-	Unresolved      []Incident
-	PendingCommands []CommandRecord
-	Observer        *ObserverReport
-	Document        JSONDocument
+	Runtime    RuntimeInstance
+	Draining   bool
+	ActiveRuns []RunRecord
+	RunOwners  []RuntimeRunOwner `json:"run_owners,omitempty"`
+	Unresolved []Incident
+	// HistoricalUnresolved contains retained incidents attached to terminal
+	// tasks. They remain part of the audit inventory but do not block handover.
+	HistoricalUnresolved []Incident `json:"historical_unresolved,omitempty"`
+	PendingCommands      []CommandRecord
+	Observer             *ObserverReport
+	Document             JSONDocument
 }
 
 type ObserverReport struct {

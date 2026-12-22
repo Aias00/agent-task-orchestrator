@@ -7,6 +7,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
@@ -41,7 +42,7 @@ func (c Codec) freezeCheckFiles(ctx context.Context, spec ports.FrozenSpec, decl
 			}
 		}
 	}
-	if err := c.inferNPMCheckFiles(ctx, spec, selected, len(paths) != 0); err != nil {
+	if err := c.inferNPMCheckFiles(ctx, spec, selected); err != nil {
 		return nil, err
 	}
 	if !hasCommand || len(selected) == 0 || len(selected) > maxCheckFiles {
@@ -61,7 +62,7 @@ func (c Codec) freezeCheckFiles(ctx context.Context, spec ports.FrozenSpec, decl
 // inferNPMCheckFiles follows the root npm test script using only files that
 // exist in the frozen Git tree. It deliberately accepts a small, explicit set
 // of runners and rejects shell indirection that could point at another file.
-func (c Codec) inferNPMCheckFiles(ctx context.Context, spec ports.FrozenSpec, selected map[string]bool, explicit bool) error {
+func (c Codec) inferNPMCheckFiles(ctx context.Context, spec ports.FrozenSpec, selected map[string]bool) error {
 	var packageJSON bool
 	for _, criterion := range spec.Contract.Acceptance {
 		for _, argv := range criterion.Checks {
@@ -71,9 +72,7 @@ func (c Codec) inferNPMCheckFiles(ctx context.Context, spec ports.FrozenSpec, se
 			packageJSON = true
 			selected["package.json"] = true
 			if err := c.inferNPMTestScript(ctx, spec, selected); err != nil {
-				if !explicit {
-					return err
-				}
+				return err
 			}
 		}
 	}
@@ -101,15 +100,23 @@ func (c Codec) inferNPMTestScript(ctx context.Context, spec ports.FrozenSpec, se
 	if json.Unmarshal(data, &pkg) != nil || pkg.Scripts == nil {
 		return ErrorDetail(invalidSpec, nil, "npm test inference requires a static root package.json scripts.test entry.")
 	}
-	script, ok := pkg.Scripts["test"]
-	if !ok || strings.TrimSpace(script) == "" {
+	if script, ok := pkg.Scripts["test"]; !ok || strings.TrimSpace(script) == "" {
 		return ErrorDetail(invalidSpec, nil, "npm test inference requires a static scripts.test entry.")
 	}
 	files, err := c.baseCheckFiles(ctx, spec)
 	if err != nil {
 		return err
 	}
-	return c.inferTestCommand(ctx, spec, files, pkg.Scripts, "test", script, selected, 0, map[string]bool{})
+	for _, name := range []string{"pretest", "test", "posttest"} {
+		script, ok := pkg.Scripts[name]
+		if !ok || strings.TrimSpace(script) == "" {
+			continue
+		}
+		if err := c.inferTestCommand(ctx, spec, files, pkg.Scripts, name, script, selected, 0, map[string]bool{}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type baseCheckFile struct {
@@ -149,7 +156,7 @@ func (c Codec) inferTestCommand(ctx context.Context, spec ports.FrozenSpec, file
 	visiting[name] = true
 	defer delete(visiting, name)
 	command = strings.TrimSpace(command)
-	if command == "" || strings.ContainsAny(command, ";|&`$<>()") {
+	if command == "" || strings.ContainsAny(command, "\r\n;|&`$<>()") || strings.Contains(command, "NODE_OPTIONS") {
 		return ErrorDetail(invalidSpec, nil, "npm test inference cannot safely parse dynamic shell syntax.")
 	}
 	words := strings.Fields(command)
@@ -233,7 +240,13 @@ func (c Codec) inferShellFile(ctx context.Context, spec ports.FrozenSpec, files 
 	}
 	for _, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "set ") || strings.HasPrefix(line, "export ") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.HasPrefix(line, "set ") || strings.HasPrefix(line, "export ") {
+			if strings.Contains(line, "NODE_OPTIONS") {
+				return ErrorDetail(invalidSpec, nil, "npm test inference cannot safely parse dynamic shell syntax.")
+			}
 			continue
 		}
 		if strings.HasPrefix(line, ". ") || strings.HasPrefix(line, "source ") {
@@ -254,7 +267,7 @@ func (c Codec) inferShellFile(ctx context.Context, spec ports.FrozenSpec, files 
 }
 
 func (c Codec) inferRunnerArguments(ctx context.Context, spec ports.FrozenSpec, files map[string]baseCheckFile, runner string, args []string, selected map[string]bool) error {
-	hasSelector := false
+	hasTestSelector := false
 	for i := 0; i < len(args); i++ {
 		arg := strings.Trim(args[i], "'\"")
 		if runner == "node" && (arg == "-e" || arg == "--eval") {
@@ -274,7 +287,6 @@ func (c Codec) inferRunnerArguments(ctx context.Context, spec ports.FrozenSpec, 
 			if err := c.inspectJavaScriptInputs(ctx, spec, files, args[i], selected); err != nil {
 				return err
 			}
-			hasSelector = true
 			continue
 		}
 		if strings.HasPrefix(arg, "--config=") {
@@ -288,7 +300,6 @@ func (c Codec) inferRunnerArguments(ctx context.Context, spec ports.FrozenSpec, 
 			if err := c.inspectJavaScriptInputs(ctx, spec, files, config, selected); err != nil {
 				return err
 			}
-			hasSelector = true
 			continue
 		}
 		if strings.HasPrefix(arg, "-") {
@@ -303,9 +314,9 @@ func (c Codec) inferRunnerArguments(ctx context.Context, spec ports.FrozenSpec, 
 		if err := c.inspectJavaScriptInputs(ctx, spec, files, arg, selected); err != nil {
 			return err
 		}
-		hasSelector = true
+		hasTestSelector = true
 	}
-	if !hasSelector {
+	if !hasTestSelector {
 		return c.inferDefaultTestFiles(ctx, spec, files, selected)
 	}
 	return nil
@@ -313,7 +324,7 @@ func (c Codec) inferRunnerArguments(ctx context.Context, spec ports.FrozenSpec, 
 
 func (c Codec) inspectConfigInputs(ctx context.Context, spec ports.FrozenSpec, files map[string]baseCheckFile, pattern string, selected map[string]bool) error {
 	pattern = strings.TrimPrefix(strings.Trim(strings.TrimSpace(pattern), "'\""), "./")
-	for name := range files {
+	for _, name := range slices.Sorted(maps.Keys(files)) {
 		if name != pattern && !gitGlobMatch(pattern, name) {
 			continue
 		}
@@ -363,7 +374,7 @@ func isConfigPath(name string) bool {
 func (c Codec) inspectJavaScriptInputs(ctx context.Context, spec ports.FrozenSpec, files map[string]baseCheckFile, pattern string, selected map[string]bool) error {
 	pattern = strings.TrimPrefix(strings.Trim(strings.TrimSpace(pattern), "'\""), "./")
 	visiting := map[string]bool{}
-	for name := range files {
+	for _, name := range slices.Sorted(maps.Keys(files)) {
 		if name != pattern && !gitGlobMatch(pattern, name) && !strings.HasPrefix(name, pattern+"/") {
 			continue
 		}
@@ -389,59 +400,76 @@ func (c Codec) inspectJavaScriptFile(ctx context.Context, spec ports.FrozenSpec,
 		return ErrorDetail(invalidSpec, nil, "npm test inference could not read a JavaScript test input.")
 	}
 	source := string(data)
-	if strings.Contains(source, "import(") || strings.Contains(source, "import (") {
+	if _, ok := findJavaScriptCall(source, 0, "import"); ok {
 		return ErrorDetail(invalidSpec, nil, "npm test inference cannot safely resolve dynamic JavaScript imports.")
 	}
 	for offset := 0; ; {
-		at := strings.Index(source[offset:], "require(")
-		if at < 0 {
+		open, ok := findJavaScriptCall(source, offset, "require")
+		if !ok {
 			break
 		}
-		at += offset + len("require(")
-		rest := strings.TrimLeft(source[at:], " \t\r\n")
+		rest := source[open:]
 		value, size, ok := staticJavaScriptString(rest)
-		if !ok {
+		if !ok || !staticJavaScriptCallTail(rest, size) {
 			return ErrorDetail(invalidSpec, nil, "npm test inference cannot safely resolve dynamic JavaScript requires.")
 		}
 		if err := c.inferJavaScriptDependency(ctx, spec, files, name, value, selected, visiting, depth); err != nil {
 			return err
 		}
-		offset = at + size
+		offset = open + size
 	}
 	for offset := 0; ; {
-		at := strings.Index(source[offset:], "from ")
+		at := strings.Index(source[offset:], "from")
 		if at < 0 {
 			break
 		}
-		at += offset + len("from ")
-		lineStart := strings.LastIndex(source[:at-len("from ")], "\n") + 1
-		prefix := source[lineStart : at-len("from ")]
-		value, size, ok := staticJavaScriptString(strings.TrimLeft(source[at:], " \t\r\n"))
+		at += offset
+		if !javaScriptIdentifierBoundary(source, at, len("from")) {
+			offset = at + len("from")
+			continue
+		}
+		valueStart, ok := skipJavaScriptTrivia(source, at+len("from"))
+		if !ok {
+			return ErrorDetail(invalidSpec, nil, "npm test inference cannot safely resolve dynamic JavaScript imports.")
+		}
+		lineStart := strings.LastIndex(source[:at], "\n") + 1
+		prefix := source[lineStart:at]
+		value, size, ok := staticJavaScriptString(source[valueStart:])
 		if !ok {
 			if strings.Contains(prefix, "import") || strings.Contains(prefix, "export") {
 				return ErrorDetail(invalidSpec, nil, "npm test inference cannot safely resolve dynamic JavaScript imports.")
 			}
-			offset = at
+			offset = at + len("from")
 			continue
 		}
 		if err := c.inferJavaScriptDependency(ctx, spec, files, name, value, selected, visiting, depth); err != nil {
 			return err
 		}
-		offset = at + size
+		offset = valueStart + size
 	}
 	for offset := 0; ; {
-		at := strings.Index(source[offset:], "import ")
+		at := strings.Index(source[offset:], "import")
 		if at < 0 {
 			break
 		}
-		at += offset + len("import ")
-		value, size, ok := staticJavaScriptString(strings.TrimLeft(source[at:], " \t\r\n"))
+		at += offset
+		if !javaScriptIdentifierBoundary(source, at, len("import")) {
+			offset = at + len("import")
+			continue
+		}
+		valueStart, ok := skipJavaScriptTrivia(source, at+len("import"))
+		if !ok {
+			return ErrorDetail(invalidSpec, nil, "npm test inference cannot safely resolve dynamic JavaScript imports.")
+		}
+		value, size, ok := staticJavaScriptString(source[valueStart:])
 		if ok {
 			if err := c.inferJavaScriptDependency(ctx, spec, files, name, value, selected, visiting, depth); err != nil {
 				return err
 			}
+			offset = valueStart + size
+			continue
 		}
-		offset = at + size
+		offset = at + len("import")
 	}
 	return nil
 }
@@ -457,10 +485,71 @@ func staticJavaScriptString(value string) (string, int, bool) {
 			continue
 		}
 		if value[i] == quote {
+			if i == 1 {
+				return "", 0, false
+			}
 			return value[1:i], i + 1, true
 		}
 	}
 	return "", 0, false
+}
+
+func staticJavaScriptCallTail(value string, size int) bool {
+	if size <= 0 || size > len(value) {
+		return false
+	}
+	tail, ok := skipJavaScriptTrivia(value, size)
+	return ok && tail < len(value) && value[tail] == ')'
+}
+
+func javaScriptIdentifierByte(b byte) bool {
+	return b == '_' || b == '$' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
+}
+
+func javaScriptIdentifierBoundary(source string, at, size int) bool {
+	return at >= 0 && at+size <= len(source) && (at == 0 || !javaScriptIdentifierByte(source[at-1])) &&
+		(at+size == len(source) || !javaScriptIdentifierByte(source[at+size]))
+}
+
+func skipJavaScriptTrivia(source string, at int) (int, bool) {
+	for at < len(source) {
+		trimmed := strings.TrimLeftFunc(source[at:], unicode.IsSpace)
+		at += len(source[at:]) - len(trimmed)
+		if !strings.HasPrefix(source[at:], "/*") {
+			if strings.HasPrefix(source[at:], "//") {
+				if end := strings.IndexByte(source[at:], '\n'); end >= 0 {
+					at += end + 1
+					continue
+				}
+				return len(source), true
+			}
+			return at, true
+		}
+		end := strings.Index(source[at+2:], "*/")
+		if end < 0 {
+			return 0, false
+		}
+		at += end + 4
+	}
+	return at, true
+}
+
+func findJavaScriptCall(source string, offset int, keyword string) (int, bool) {
+	for offset < len(source) {
+		at := strings.Index(source[offset:], keyword)
+		if at < 0 {
+			return 0, false
+		}
+		at += offset
+		if javaScriptIdentifierBoundary(source, at, len(keyword)) {
+			next, ok := skipJavaScriptTrivia(source, at+len(keyword))
+			if ok && next < len(source) && source[next] == '(' {
+				return next + 1, true
+			}
+		}
+		offset = at + len(keyword)
+	}
+	return 0, false
 }
 
 func (c Codec) inferJavaScriptDependency(ctx context.Context, spec ports.FrozenSpec, files map[string]baseCheckFile, parent, raw string, selected map[string]bool, visiting map[string]bool, depth int) error {
@@ -499,7 +588,7 @@ func (c Codec) inferJavaScriptDependency(ctx context.Context, spec ports.FrozenS
 
 func (c Codec) inferDefaultTestFiles(ctx context.Context, spec ports.FrozenSpec, files map[string]baseCheckFile, selected map[string]bool) error {
 	found := false
-	for name := range files {
+	for _, name := range slices.Sorted(maps.Keys(files)) {
 		if isProtectedInputPath(name) && !strings.HasPrefix(name, "scripts/") {
 			selected[name], found = true, true
 			ext := strings.ToLower(path.Ext(name))
@@ -523,7 +612,7 @@ func (c Codec) inferPath(ctx context.Context, spec ports.FrozenSpec, files map[s
 		return ErrorDetail(invalidSpec, nil, "npm test inference found an unsafe repository path.")
 	}
 	found := false
-	for name := range files {
+	for _, name := range slices.Sorted(maps.Keys(files)) {
 		match := name == raw || strings.HasPrefix(name, raw+"/") || strings.ContainsAny(raw, "*?[") && gitGlobMatch(raw, name)
 		if !match || !force && !isProtectedInputPath(name) {
 			continue
@@ -537,22 +626,32 @@ func (c Codec) inferPath(ctx context.Context, spec ports.FrozenSpec, files map[s
 }
 
 func gitGlobMatch(pattern, name string) bool {
-	parts, names := strings.Split(pattern, "/"), strings.Split(name, "/")
-	var match func(int, int) bool
-	match = func(i, j int) bool {
-		if i == len(parts) {
-			return j == len(names)
-		}
-		if parts[i] == "**" {
-			return match(i+1, j) || j < len(names) && match(i, j+1)
-		}
-		if j == len(names) {
-			return false
-		}
-		ok, err := path.Match(parts[i], names[j])
-		return err == nil && ok && match(i+1, j+1)
+	if len(pattern) > 4096 || len(name) > 4096 {
+		return false
 	}
-	return match(0, 0)
+	parts, names := strings.Split(pattern, "/"), strings.Split(name, "/")
+	if len(parts) > 256 || len(names) > 256 {
+		return false
+	}
+	match := make([][]bool, len(parts)+1)
+	for i := range match {
+		match[i] = make([]bool, len(names)+1)
+	}
+	match[len(parts)][len(names)] = true
+	for i := len(parts) - 1; i >= 0; i-- {
+		for j := len(names); j >= 0; j-- {
+			if parts[i] == "**" {
+				match[i][j] = match[i+1][j] || j < len(names) && match[i][j+1]
+				continue
+			}
+			if j == len(names) {
+				continue
+			}
+			ok, err := path.Match(parts[i], names[j])
+			match[i][j] = err == nil && ok && match[i+1][j+1]
+		}
+	}
+	return match[0][0]
 }
 
 func isProtectedInputPath(name string) bool {
