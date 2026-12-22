@@ -173,6 +173,18 @@ func receiptFromProduct(p *ports.Product) (hostReceipt, error) {
 	return record.Decode[hostReceipt](string(receipt))
 }
 
+func hasHostFinalization(p *ports.Product) bool {
+	if p == nil {
+		return false
+	}
+	fields, err := record.Decode[record.Object](string(p.Document))
+	if err != nil {
+		return true
+	}
+	receipt, ok := fields["host_finalization"]
+	return ok && len(receipt) > 0 && string(receipt) != "null"
+}
+
 func productWithReceipt(p ports.Product, h hostReceipt) (ports.Product, error) {
 	var data record.Object
 	if e := json.Unmarshal(p.Document, &data); e != nil || data == nil {

@@ -245,8 +245,12 @@ func listArguments(_ ports.Operation, out map[string]any, _, cluster bool) error
 			return usage()
 		}
 	}
-	optionalTask(out, "parent_task_id")
-	optionalTask(out, "cursor")
+	if err := optionalTask(out, "parent_task_id"); err != nil {
+		return err
+	}
+	if err := optionalTask(out, "cursor"); err != nil {
+		return err
+	}
 	optionalIntRange(out, "limit", 1, 100)
 	return nil
 }
@@ -320,7 +324,9 @@ func statusArguments(_ ports.Operation, out map[string]any, _, cluster bool) err
 	if err := requireID(out, "task_id", "task"); err != nil {
 		return err
 	}
-	optionalTask(out, "child_task_id")
+	if err := optionalTask(out, "child_task_id"); err != nil {
+		return err
+	}
 	optionalBool(out, "check_history")
 	if _, ok := out["result_key"]; ok {
 		if err := requireString(out, "result_key", contract.ValidRequestKey); err != nil {
@@ -450,7 +456,9 @@ func stopArguments(op ports.Operation, out map[string]any, localCLI, _ bool) err
 	if err := requireString(out, "request_id", contract.ValidRequestKey); err != nil {
 		return err
 	}
-	optionalTask(out, "child_task_id")
+	if err := optionalTask(out, "child_task_id"); err != nil {
+		return err
+	}
 	if value, exists := out["timeout_seconds"]; op == ports.OpResume && exists {
 		if _, text := value.(string); text && !localCLI {
 			return usage()
@@ -480,7 +488,9 @@ func recoverArguments(_ ports.Operation, out map[string]any, _, _ bool) error {
 	if err := requireString(out, "evidence_sha256", validSHA); err != nil {
 		return err
 	}
-	optionalTask(out, "child_task_id")
+	if err := optionalTask(out, "child_task_id"); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -505,7 +515,9 @@ func inputAddArguments(_ ports.Operation, out map[string]any, _, _ bool) error {
 			return usage()
 		}
 	}
-	optionalTask(out, "child_task_id")
+	if err := optionalTask(out, "child_task_id"); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -559,7 +571,9 @@ func decisionReceiptArguments(_ ports.Operation, out map[string]any, _, _ bool) 
 	if !validDecisionOccurrence(out["occurrence_id"]) {
 		return usage()
 	}
-	optionalTask(out, "child_task_id")
+	if err := optionalTask(out, "child_task_id"); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -580,7 +594,9 @@ func answerArguments(_ ports.Operation, out map[string]any, localCLI, _ bool) er
 	if err := requireString(out, "request_id", contract.ValidRequestKey); err != nil {
 		return err
 	}
-	optionalTask(out, "child_task_id")
+	if err := optionalTask(out, "child_task_id"); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -591,7 +607,9 @@ func acceptArguments(_ ports.Operation, out map[string]any, _, _ bool) error {
 	if err := requireString(out, "request_id", contract.ValidRequestKey); err != nil {
 		return err
 	}
-	optionalTask(out, "child_task_id")
+	if err := optionalTask(out, "child_task_id"); err != nil {
+		return err
+	}
 	_, productPresent := out["product_id"]
 	_, runPresent := out["run_id"]
 	_, genPresent := out["generation"]
@@ -643,7 +661,9 @@ func resolveArguments(_ ports.Operation, out map[string]any, _, _ bool) error {
 	if err := requireString(out, "commit", validOID); err != nil {
 		return err
 	}
-	optionalTask(out, "child_task_id")
+	if err := optionalTask(out, "child_task_id"); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -814,14 +834,15 @@ func requireID(m map[string]any, key, kind string) error {
 	return contract.RequireID(text, kind)
 }
 
-func optionalTask(m map[string]any, k string) {
+func optionalTask(m map[string]any, k string) error {
 	if v, ok := m[k]; ok {
 		if s, ok := v.(string); ok && contract.ValidID(s, "task") {
 			m[k] = s
-			return
+			return nil
 		}
-		delete(m, k)
+		return usage()
 	}
+	return nil
 }
 
 func validSHA(s string) bool { return contract.ValidSHA(ports.SHA256(s)) }

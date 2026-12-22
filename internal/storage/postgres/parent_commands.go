@@ -89,6 +89,9 @@ func (s *Store) EnqueueParentControl(ctx context.Context, a ports.ParentControlA
 		if e != nil {
 			return e
 		}
+		if a.Kind == ports.CommandStop && !p.Stop && (p.Status == "completed" || p.Status == "notifying") {
+			return record.Error(ports.ErrNotResumable)
+		}
 		args := record.Object{}
 		if len(a.Arguments) > 0 && (json.Unmarshal(a.Arguments, &args) != nil || args == nil) {
 			return record.Error(ports.ErrInvalidJSON)

@@ -425,6 +425,23 @@ func (s *Store) SaveTransition(ctx context.Context, m ports.ParentTransition) er
 		if e != nil {
 			return e
 		}
+		// Acquire identity advisory locks before node and parent row locks. Task
+		// admission follows identity -> node -> task, so keeping the same order
+		// here avoids an identity/node AB-BA deadlock during DAG expansion.
+		state, additions, e := placement.DecodeTransition(m)
+		if e != nil {
+			return e
+		}
+		ids := make([]ports.TaskID, 0, len(additions))
+		for _, child := range additions {
+			ids = append(ids, child.Task.ID)
+		}
+		slices.Sort(ids)
+		for _, id := range ids {
+			if e = s.requestLock(ctx, tx, ports.RequestIntent{Operation: "task_identity", Key: ports.RequestKey(id)}); e != nil {
+				return e
+			}
+		}
 		if e = lockParentNodes(ctx, tx, placement.Definition.NodeRepositories); e != nil {
 			return e
 		}
@@ -443,15 +460,12 @@ func (s *Store) SaveTransition(ctx context.Context, m ports.ParentTransition) er
 		if p.Stop && !m.After.Stop && m.After.Epoch != p.Epoch+1 {
 			return record.Error(ports.ErrStaleRequest)
 		}
-		state, additions, e := p.DecodeTransition(m)
+		state, additions, e = p.DecodeTransition(m)
 		if e != nil {
 			return e
 		}
 		for _, child := range additions {
 			id := child.Task.ID
-			if e = s.requestLock(ctx, tx, ports.RequestIntent{Operation: "task_identity", Key: ports.RequestKey(id)}); e != nil {
-				return e
-			}
 			var exists bool
 			if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ato_cluster.tasks WHERE task_id=$1 UNION ALL
                 SELECT 1 FROM ato_cluster.workflows WHERE id=$1 UNION ALL SELECT 1 FROM ato_cluster.workflow_tasks WHERE task_id=$1)`, id).Scan(&exists); e != nil {
@@ -503,6 +517,9 @@ func (s *Store) RequestParentStop(ctx context.Context, id ports.TaskID, epoch po
 		}
 		if p.Stop {
 			return nil
+		}
+		if p.Status == "completed" || p.Status == "notifying" {
+			return record.Error(ports.ErrNotResumable)
 		}
 		return fenceParentStop(ctx, tx, id, epoch)
 	})

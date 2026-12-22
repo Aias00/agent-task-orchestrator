@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/testfixture/postgres"
@@ -167,11 +168,12 @@ func TestHeartbeatPreservesConfiguredCapacity(t *testing.T) {
 
 func fixtureAdmission(key string, id ports.TaskID) ports.ClusterAdmission {
 	b := ports.TaskBinding{ID: id, Repository: ports.Repository{Alias: "fixture", Root: "/fixture", Key: "/fixture/.git"}}
+	doc := json.RawMessage(`{"worker_contract":{"acceptance":[]}}`)
 	return ports.ClusterAdmission{
 		Request: ports.RequestIntent{Caller: ports.Caller{Principal: "fixture"}, Key: ports.RequestKey(key), Digest: "fixture-digest", Operation: "submit"},
 		Kind:    ports.CommandSubmit, Task: b, Frozen: &ports.ClusterTask{Task: b,
 			Placement: ports.Placement{Node: ports.NodeBinding{Cluster: "fixture", Node: "node", Instance: "fixture-node"}, Repo: "fixture", LocalTaskID: "local-fixture"},
-			Spec:      ports.FrozenSpec{Repo: b.Repository, Document: json.RawMessage(`{"worker_contract":{"acceptance":[]}}`), Base: "fixture-base", Digest: "fixture-spec"},
+			Spec:      ports.FrozenSpec{Repo: b.Repository, Document: doc, Base: "fixture-base", Digest: contract.SHA256(doc)},
 			RawSpec:   json.RawMessage(`{}`),
 		},
 	}

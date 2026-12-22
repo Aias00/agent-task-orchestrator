@@ -37,6 +37,7 @@ jobs:
           GOTOOLCHAIN: local
           SHARD: ${{ matrix.shard }}
           ATO_INTEGRATION_GIT: ${{ (matrix.shard == 'cluster-pg' || matrix.shard == 'integration') && '1' || '0' }}
+          ATO_INTEGRATION_POSTGRES: ${{ matrix.shard == 'integration' && '1' || '0' }}
           GORACE: atexit_sleep_ms=0
           # Go applies this deadline to the entire integration test package.
           GO_TEST_TIMEOUT: ${{ runner.os == 'macOS' && '70m' || '45m' }}
@@ -45,7 +46,7 @@ jobs:
           module=$(go list -m)
           cluster=("$module/cmd/ato" "$module/internal/cluster" "$module/internal/storage/postgres")
           sqlite=("$module/internal/storage/sqlite")
-          integration=("$module/internal/integrationtests")
+          integration=("$module/internal/integrationtests" "$module/internal/gitops")
           dedicated=("${cluster[@]}" "${sqlite[@]}" "${integration[@]}")
           fast=$(printf '%s\n' "$all" | grep -vFx -f <(printf '%s\n' "${dedicated[@]}"))
           diff -u <(printf '%s\n' "$all" | sort) <(printf '%s\n' "$fast" "${dedicated[@]}" | sort)

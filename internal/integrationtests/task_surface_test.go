@@ -131,7 +131,7 @@ func TestTaskSurfaceParentQuestionAndPersonalResume(t *testing.T) {
 	manifest := json.RawMessage(`{"base_commit":"fixture-base"}`)
 	_, err := f.store.CreateChildTask(f.ctx, ports.TaskRecord{
 		Summary: ports.TaskSummary{Task: child.Task}, Origin: ports.SubmissionOrigin{Kind: "child_task"},
-		Spec:     ports.FrozenSpec{Document: json.RawMessage(`{"worker_contract":{"acceptance":[]}}`), Base: "fixture-base", Digest: "fixture-child"},
+		Spec:     fixtureWorkerSpec("fixture-base"),
 		Worktree: &ports.Worktree{Task: child.Task, Path: filepath.Join(f.root, string(id)), Ref: "ato/" + string(id), Base: "fixture-base"},
 	}, ports.IntegrationManifest{Document: manifest, Base: "fixture-base", Digest: contract.SHA256(manifest)})
 	must(t, err)

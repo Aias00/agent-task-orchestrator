@@ -33,7 +33,7 @@ func fixtureReviewRun(t *testing.T, reviewer string) (*Local, context.Context, p
 	must(t, e)
 	t.Cleanup(func() { s.Close() })
 	task := ports.TaskBinding{ID: fixtureTask, Kind: ports.StandaloneTask, Repository: ports.Repository{Root: home, Key: "/fixture/repo/.git"}}
-	spec := ports.FrozenSpec{Base: "fixture-base", Digest: "fixture-digest", Document: record.Document(`{"worker_contract":{"acceptance":[]}}`)}
+	spec := fixtureFrozenSpec("fixture-base")
 	const id ports.RunID = "fixture-run"
 	current, e := s.CreateTask(ctx, ports.TaskCreation{
 		Task: ports.TaskRecord{Summary: ports.TaskSummary{Task: task}, Spec: spec,

@@ -505,7 +505,7 @@ func (r *Repository) publishLocal(ctx context.Context, c ports.GitCandidate, che
 		}
 		if err := r.landProduct(ctx, wt, c, spec, false, check); err != nil {
 			var api *ports.APIError
-			if errors.As(err, &api) && (api.Code == ports.ErrHostGitConflict || api.Code == ports.ErrGuardrailViolation || api.Code == ports.ErrLandingRepairRequired) {
+			if errors.As(err, &api) && (api.Code == ports.ErrHostGitConflict || api.Code == ports.ErrGuardrailViolation || api.Code == ports.ErrLandingRepairRequired || api.Code == ports.ErrLandingRepairBlocked) {
 				pub.State, pub.Reason = ports.EffectRejected, &api.Code
 				pub.Conflict = api.Conflict
 				if pub.Conflict == nil && api.Code == ports.ErrHostGitConflict {

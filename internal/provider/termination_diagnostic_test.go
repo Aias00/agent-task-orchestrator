@@ -38,3 +38,10 @@ func TestCodexTerminationDiagnosticRejectsOrdinaryProse(t *testing.T) {
 		t.Fatalf("ordinary prose was trusted: %+v", d)
 	}
 }
+
+func TestCodexTerminationDiagnosticDoesNotOverrideValidExitResult(t *testing.T) {
+	payload := []byte(`{"status":"completed","summary":"Provider turn interrupted: the provider stopped the turn, but the task completed.","blocker":"","next_step":""}`)
+	if d := codexTerminationDiagnosticIfUnvalidated(payload, "OK", payload, nil, []byte("Provider turn interrupted: stale prose"), ports.WorkerBatch); d != nil {
+		t.Fatalf("valid exit result was treated as termination: %+v", d)
+	}
+}

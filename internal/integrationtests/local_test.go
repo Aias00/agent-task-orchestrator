@@ -112,6 +112,11 @@ type localFixture struct {
 	repo       ports.Repository
 }
 
+func fixtureWorkerSpec(base ports.GitOID) ports.FrozenSpec {
+	doc := ports.JSONDocument(`{"worker_contract":{"acceptance":[]}}`)
+	return ports.FrozenSpec{Document: doc, Base: base, Digest: contract.SHA256(doc)}
+}
+
 func newLocal(t *testing.T) *localFixture {
 	t.Helper()
 	root := isolated(t)

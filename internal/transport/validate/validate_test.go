@@ -30,6 +30,26 @@ func TestStatusArgumentsByAuthority(t *testing.T) {
 	}
 }
 
+func TestOptionalTaskRejectsInvalidIdentifiers(t *testing.T) {
+	validTask := "task-0123456789abcdef0123456789abcdef"
+	for _, tc := range []struct {
+		name string
+		op   ports.Operation
+		args map[string]any
+	}{
+		{"status child", ports.OpStatus, map[string]any{"task_id": validTask, "child_task_id": "not-a-task"}},
+		{"stop child", ports.OpStop, map[string]any{"task_id": validTask, "request_id": "request-key", "child_task_id": "not-a-task"}},
+		{"list cursor", ports.OpList, map[string]any{"cursor": "not-a-task"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var api *ports.APIError
+			if _, err := Arguments(tc.op, tc.args); !errors.As(err, &api) || api.Code != ports.ErrUsage {
+				t.Fatalf("accepted invalid optional task %v: %v", tc.args, err)
+			}
+		})
+	}
+}
+
 func TestEvidenceTracePaginationWithTimeline(t *testing.T) {
 	args := map[string]any{
 		"task_id": "task-0123456789abcdef0123456789abcdef", "section": "trace",

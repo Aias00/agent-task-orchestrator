@@ -80,8 +80,9 @@ func protectStatusDocument(view *ports.StatusView, protected []string) {
 				publicReceipt := record.Object{}
 				for _, key := range []string{"target_ref", "target_commit", "push", "non_fast_forward", "intent"} {
 					if key == "non_fast_forward" {
-						if _, ok := receipt[key]; ok {
-							publicReceipt[key] = receipt[key]
+						var flag bool
+						if raw, ok := receipt[key]; ok && json.Unmarshal(raw, &flag) == nil {
+							publicReceipt[key], _ = json.Marshal(flag)
 						}
 					} else if value := record.Get[string](receipt, key); safe(value) {
 						publicReceipt[key] = receipt[key]

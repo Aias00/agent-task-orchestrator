@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -53,11 +54,10 @@ func (q *LocalQueries) RuntimeStatus(ctx context.Context, c ports.Caller) (ports
 			return ports.RuntimeReport{}, err
 		}
 		// A terminal task can retain an old failed attempt or cleanup marker in
-		// its run history. It no longer represents a live handover blocker. The
-		// active task state and current run remain the source of truth for
-		// maintenance decisions.
+		// its run history. It is historical only after the current run is also
+		// quiescent. A retained child or unsettled run remains a live blocker.
 		if incident != nil {
-			if terminalTasks[id] {
+			if terminalTasks[id] && run == nil {
 				report.HistoricalUnresolved = append(report.HistoricalUnresolved, *incident)
 			} else {
 				report.Unresolved = append(report.Unresolved, *incident)
@@ -92,7 +92,7 @@ func (q *LocalQueries) RuntimeStatus(ctx context.Context, c ports.Caller) (ports
 			// transport reservations. They remain available in the request
 			// journal for audit, but must not keep a new controller in a
 			// permanent upgrade-blocked state.
-			if terminalTasks[request.Ref.TaskID] {
+			if terminalTasks[request.Ref.TaskID] && !terminalReservationBlocks(request) {
 				report.HistoricalUnresolved = append(report.HistoricalUnresolved, request)
 			} else {
 				report.Unresolved = append(report.Unresolved, request)
@@ -114,6 +114,19 @@ func (q *LocalQueries) RuntimeStatus(ctx context.Context, c ports.Caller) (ports
 		}
 	}
 	return report, nil
+}
+
+// terminalReservationBlocks keeps effects whose external result can still be
+// changed after the task reaches a terminal state in the local task table.
+// Unknown or malformed operation details remain unresolved by default.
+func terminalReservationBlocks(incident ports.Incident) bool {
+	var detail struct {
+		Operation ports.Operation `json:"operation"`
+	}
+	if err := json.Unmarshal(incident.Detail, &detail); err != nil {
+		return true
+	}
+	return detail.Operation == ports.OpLand || detail.Operation == ports.OpAccept
 }
 
 func (q *LocalQueries) Nodes(ctx context.Context, c ports.Caller) ([]ports.NodeObservation, error) {

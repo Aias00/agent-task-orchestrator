@@ -15,6 +15,7 @@ func TestLandingRepairSettlementQueuesOnceForPublishingRun(t *testing.T) {
 	a := fixtureAdmission("submit", id)
 	spec := &a.Frozen.Spec
 	spec.Document = record.Document(`{"worker_contract":{"acceptance":[],"commit_on_completion":true}}`)
+	spec.Digest = contract.SHA256(spec.Document)
 	spec.Contract.CommitOnCompletion = true
 	admitted, err := s.AdmitCommand(ctx, a)
 	if err != nil {

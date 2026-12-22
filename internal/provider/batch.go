@@ -184,7 +184,7 @@ func (a Adapter) runBatch(ctx context.Context, req ports.WorkerRequest, exe stri
 		return workerFailure(status, "SECRET_IN_WORKER_OUTPUT", "Worker result contained a credential.", result.ExitCode), nil
 	}
 	if kind == ports.ProviderCodex {
-		if termination := codexTerminationDiagnostic(Redact(payload, secrets), stdout, stderr, req.Agent.Transport); termination != nil {
+		if termination := codexTerminationDiagnosticIfUnvalidated(payload, code, Redact(payload, secrets), stdout, stderr, req.Agent.Transport); termination != nil {
 			termination.ExitCode = result.ExitCode
 			out := workerFailure(status, termination.Code, termination.Reason, result.ExitCode)
 			out.Termination = termination
@@ -260,6 +260,15 @@ func (a Adapter) runBatch(ctx context.Context, req ports.WorkerRequest, exe stri
 	}
 	out.ExitCode, out.Metadata = result.ExitCode, metadata
 	return out, nil
+}
+
+func codexTerminationDiagnosticIfUnvalidated(payload []byte, code ports.ErrorCode, redactedPayload, stdout, stderr []byte, runtime ports.WorkerTransport) *ports.WorkerTerminationDiagnostic {
+	if code == ok {
+		if _, err := contract.ValidateWorkerResult(payload); err == nil {
+			return nil
+		}
+	}
+	return codexTerminationDiagnostic(redactedPayload, stdout, stderr, runtime)
 }
 
 // codexTerminationDiagnostic accepts only the provider/runtime's stable

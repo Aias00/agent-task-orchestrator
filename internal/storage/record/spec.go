@@ -24,7 +24,11 @@ func (a agentWire) agent() ports.AgentSelection {
 func VerifySpec(spec ports.FrozenSpec) error {
 	if spec.CheckFiles == nil {
 		canonical, err := contract.CanonicalJSON(spec.Document)
-		if err != nil || contract.ValidSHA(spec.Digest) && contract.SHA256(canonical) != spec.Digest && contract.SHA256(spec.Document) != spec.Digest {
+		// A persisted spec digest is part of the admission binding. Treat an
+		// absent or malformed digest as corruption instead of allowing the
+		// short-circuit below to accept an unverifiable document.
+		if err != nil || !contract.ValidSHA(spec.Digest) ||
+			(contract.SHA256(canonical) != spec.Digest && contract.SHA256(spec.Document) != spec.Digest) {
 			return Error(ports.ErrStateCorrupt)
 		}
 		if !bytes.Contains(canonical, []byte(`"frozen_check_files":`)) {

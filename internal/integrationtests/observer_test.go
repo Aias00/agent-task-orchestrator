@@ -183,7 +183,7 @@ func noticeFixture(t *testing.T, f *localFixture, kind ports.NoticeKind) (ports.
 		}
 		_, err := f.store.CreateTask(f.ctx, ports.TaskCreation{Task: ports.TaskRecord{
 			Summary: ports.TaskSummary{Task: child.Task}, Origin: ports.SubmissionOrigin{Kind: "child_task"},
-			Spec: ports.FrozenSpec{Document: json.RawMessage(`{"worker_contract":{"acceptance":[]}}`), Base: "fixture-base", Digest: "fixture-child"},
+			Spec: fixtureWorkerSpec("fixture-base"),
 		}})
 		must(t, err)
 		fixtureSQL(t, f, "INSERT INTO runs(id,task_id,kind,phase,created_at) VALUES(?,?,'initial','settled',1)", run, child.Task.ID)
@@ -222,7 +222,7 @@ func noticeFixture(t *testing.T, f *localFixture, kind ports.NoticeKind) (ports.
 		must(t, p.SaveTransition(f.ctx, ports.ParentTransition{Before: before, After: after}))
 		b := ports.TaskBinding{ID: id, Kind: ports.FinalTask, Repository: f.repo}
 		_, err = f.store.CreateTask(f.ctx, ports.TaskCreation{Task: ports.TaskRecord{Summary: ports.TaskSummary{Task: b}, Origin: ports.SubmissionOrigin{Kind: "child_task"},
-			Spec: ports.FrozenSpec{Document: json.RawMessage(`{"worker_contract":{"acceptance":[]}}`), Base: "fixture-base", Digest: "fixture-final"}}})
+			Spec: fixtureWorkerSpec("fixture-base")}})
 		must(t, err)
 		fixtureSQL(t, f, "UPDATE tasks SET status='completed' WHERE id=?", id)
 		key = "task-completed:" + string(before.Task.ID) + ":" + commit
