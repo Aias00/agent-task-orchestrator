@@ -414,11 +414,18 @@ func (c Codec) inspectJavaScriptFile(ctx context.Context, spec ports.FrozenSpec,
 			break
 		}
 		at += offset + len("from ")
+		lineStart := strings.LastIndex(source[:at-len("from ")], "\n") + 1
+		prefix := source[lineStart : at-len("from ")]
 		value, size, ok := staticJavaScriptString(strings.TrimLeft(source[at:], " \t\r\n"))
-		if ok {
-			if err := c.inferJavaScriptDependency(ctx, spec, files, name, value, selected, visiting, depth); err != nil {
-				return err
+		if !ok {
+			if strings.Contains(prefix, "import") || strings.Contains(prefix, "export") {
+				return ErrorDetail(invalidSpec, nil, "npm test inference cannot safely resolve dynamic JavaScript imports.")
 			}
+			offset = at
+			continue
+		}
+		if err := c.inferJavaScriptDependency(ctx, spec, files, name, value, selected, visiting, depth); err != nil {
+			return err
 		}
 		offset = at + size
 	}

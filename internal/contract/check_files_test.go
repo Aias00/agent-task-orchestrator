@@ -88,8 +88,9 @@ func TestNPMCheckFilesInferenceRejectsDynamicAndUnknown(t *testing.T) {
 		script string
 		extra  map[string]string
 	}{
-		"unknown": {script: "custom-runner test/*.js", extra: map[string]string{"test/a.test.js": ""}},
-		"dynamic": {script: "node test/runner.js", extra: map[string]string{"test/runner.js": "await import(name)\n"}},
+		"unknown":      {script: "custom-runner test/*.js", extra: map[string]string{"test/a.test.js": ""}},
+		"dynamic":      {script: "node test/runner.js", extra: map[string]string{"test/runner.js": "await import(name)\n"}},
+		"dynamic_from": {script: "node test/runner.js", extra: map[string]string{"test/runner.js": "import value from moduleName\n"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
