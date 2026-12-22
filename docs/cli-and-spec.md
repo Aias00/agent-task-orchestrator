@@ -184,7 +184,10 @@ as PostgreSQL's `initdb` and `pg_ctl`.
 On a local Git task, set `"check_files": ["tests/acceptance.test.js", "tests/check-config.json"]`
 at the spec's top level to freeze those files at `base_ref`. With command entries
 like `["sh", "scripts/check.sh"]` and `["npm", "test"]`, ATO also selects the
-script and root `package.json`. Set `"check_files": []` to use inference alone.
+script and root `package.json`. An npm test script is statically followed for
+supported runners and local test, fixture, and configuration paths. Dynamic
+imports, shell expansion, unknown runners, and unresolved paths fail
+normalization. Set `"check_files": []` to use inference alone.
 Omit the field when the task needs to develop its acceptance files. For a local
 DAG, set it on the parent for final checks and on each child that needs its own
 protected checks. [Full example and execution support](verification-integrity.md)

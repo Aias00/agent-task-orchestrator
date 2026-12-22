@@ -38,9 +38,15 @@ ato run --repo . --spec task.json
 
 This spec freezes `scripts/check.sh` and the root `package.json` from the literal
 command entries, alongside the two listed files. An empty `check_files` array
-uses inference alone and requires at least one inferred file. Omitting the field
-keeps the existing command-only behavior, which allows tasks to develop new
-tests as part of their deliverable.
+uses inference alone and requires at least one inferred file. For `npm test` and
+`npm run test`, ATO reads the base `scripts.test` value and follows static
+references to supported local runners, test paths, fixtures, configuration, and
+shell wrapper files. Product source imported by a test is outside this inferred
+set. Dynamic imports, shell expansion or concatenation, unknown runners, and
+unresolved paths fail normalization with a request to provide an explicit
+manifest. Explicit paths and safely inferred paths are merged. Omitting the
+field keeps the existing command-only behavior, which allows tasks to develop
+new tests as part of their deliverable.
 
 ## Selecting files
 
@@ -50,7 +56,10 @@ tests as part of their deliverable.
 - ATO infers literal `./path` executables and the script operand of
   `sh`, `bash`, `dash`, `zsh`, `python`, `python3`, `node`, `ruby`, and `perl`
   when a relative script path is the first argument. Literal `npm test`
-  and `npm run test` select the root `package.json`.
+  and `npm run test` select the root `package.json` and statically inspect its
+  `scripts.test` command. Supported local runners include Node's test mode,
+  Jest, Mocha, Vitest, AVA, Tap, Karma, Playwright, Cypress, and coverage
+  wrappers. Test and fixture globs expand against regular files in `base_ref`.
 - Declare tests, fixtures, configuration, lockfiles, and helper scripts
   explicitly when they influence acceptance. This includes files loaded by
   wrapper commands, shell expressions, imports, package-manager lifecycle

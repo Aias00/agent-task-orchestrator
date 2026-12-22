@@ -2,6 +2,7 @@ package contract
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"path"
 	"slices"
@@ -40,6 +41,9 @@ func (c Codec) freezeCheckFiles(ctx context.Context, spec ports.FrozenSpec, decl
 			}
 		}
 	}
+	if err := c.inferNPMCheckFiles(ctx, spec, selected, len(paths) != 0); err != nil {
+		return nil, err
+	}
 	if !hasCommand || len(selected) == 0 || len(selected) > maxCheckFiles {
 		return nil, ErrorDetail(invalidSpec, nil, "check_files requires command acceptance and 1 to 64 declared or inferred files.")
 	}
@@ -52,6 +56,506 @@ func (c Codec) freezeCheckFiles(ctx context.Context, spec ports.FrozenSpec, decl
 		files = append(files, file)
 	}
 	return object{"base_commit": string(spec.Base), "files": files}, nil
+}
+
+// inferNPMCheckFiles follows the root npm test script using only files that
+// exist in the frozen Git tree. It deliberately accepts a small, explicit set
+// of runners and rejects shell indirection that could point at another file.
+func (c Codec) inferNPMCheckFiles(ctx context.Context, spec ports.FrozenSpec, selected map[string]bool, explicit bool) error {
+	var packageJSON bool
+	for _, criterion := range spec.Contract.Acceptance {
+		for _, argv := range criterion.Checks {
+			if !npmTestInvocation(argv) {
+				continue
+			}
+			packageJSON = true
+			selected["package.json"] = true
+			if err := c.inferNPMTestScript(ctx, spec, selected); err != nil {
+				if !explicit {
+					return err
+				}
+			}
+		}
+	}
+	if packageJSON {
+		selected["package.json"] = true
+	}
+	return nil
+}
+
+func npmTestInvocation(argv []string) bool {
+	if len(argv) >= 2 && path.Base(argv[0]) == "npm" && argv[1] == "test" {
+		return true
+	}
+	return len(argv) >= 3 && path.Base(argv[0]) == "npm" && argv[1] == "run" && argv[2] == "test"
+}
+
+func (c Codec) inferNPMTestScript(ctx context.Context, spec ports.FrozenSpec, selected map[string]bool) error {
+	data, err := c.readBaseFile(ctx, spec, "package.json")
+	if err != nil {
+		return ErrorDetail(invalidSpec, nil, "npm test inference requires a valid root package.json at base_ref.")
+	}
+	var pkg struct {
+		Scripts map[string]string `json:"scripts"`
+	}
+	if json.Unmarshal(data, &pkg) != nil || pkg.Scripts == nil {
+		return ErrorDetail(invalidSpec, nil, "npm test inference requires a static root package.json scripts.test entry.")
+	}
+	script, ok := pkg.Scripts["test"]
+	if !ok || strings.TrimSpace(script) == "" {
+		return ErrorDetail(invalidSpec, nil, "npm test inference requires a static scripts.test entry.")
+	}
+	files, err := c.baseCheckFiles(ctx, spec)
+	if err != nil {
+		return err
+	}
+	return c.inferTestCommand(ctx, spec, files, pkg.Scripts, "test", script, selected, 0, map[string]bool{})
+}
+
+type baseCheckFile struct {
+	OID  string
+	Mode string
+}
+
+func (c Codec) baseCheckFiles(ctx context.Context, spec ports.FrozenSpec) (map[string]baseCheckFile, error) {
+	out, err := c.git(ctx, spec.Repo.Root, 1<<20, "ls-tree", "-r", "-z", "--full-tree", string(spec.Base))
+	if err != nil {
+		return nil, ErrorDetail(invalidSpec, nil, "Unable to inspect the frozen Git tree for check_files inference.")
+	}
+	files := make(map[string]baseCheckFile)
+	for _, row := range strings.Split(string(out), "\x00") {
+		meta, name, ok := strings.Cut(row, "\t")
+		fields := strings.Fields(meta)
+		if !ok || len(fields) != 3 || (fields[0] != "100644" && fields[0] != "100755") || fields[1] != "blob" || !validCheckFile(name) {
+			continue
+		}
+		files[name] = baseCheckFile{OID: fields[2], Mode: fields[0]}
+	}
+	return files, nil
+}
+
+func (c Codec) readBaseFile(ctx context.Context, spec ports.FrozenSpec, name string) ([]byte, error) {
+	oid, err := c.git(ctx, spec.Repo.Root, 4096, "rev-parse", "--verify", "--end-of-options", string(spec.Base)+":"+name)
+	if err != nil || !ValidOID(ports.GitOID(strings.TrimSpace(string(oid)))) {
+		return nil, Error(invalidSpec, nil)
+	}
+	return c.git(ctx, spec.Repo.Root, MaxCheckFileBytes+1, "cat-file", "blob", strings.TrimSpace(string(oid)))
+}
+
+func (c Codec) inferTestCommand(ctx context.Context, spec ports.FrozenSpec, files map[string]baseCheckFile, scripts map[string]string, name, command string, selected map[string]bool, depth int, visiting map[string]bool) error {
+	if depth > 8 || visiting[name] {
+		return ErrorDetail(invalidSpec, nil, "npm test inference found recursive or overly deep scripts.")
+	}
+	visiting[name] = true
+	defer delete(visiting, name)
+	command = strings.TrimSpace(command)
+	if command == "" || strings.ContainsAny(command, ";|&`$<>()") {
+		return ErrorDetail(invalidSpec, nil, "npm test inference cannot safely parse dynamic shell syntax.")
+	}
+	words := strings.Fields(command)
+	if len(words) == 0 {
+		return ErrorDetail(invalidSpec, nil, "npm test inference found an empty command.")
+	}
+	for i := range words {
+		words[i] = strings.Trim(words[i], "'\"")
+	}
+	for len(words) > 0 && (strings.Contains(words[0], "=") && !strings.HasPrefix(words[0], "./") || words[0] == "cross-env") {
+		words = words[1:]
+	}
+	if len(words) == 0 {
+		return ErrorDetail(invalidSpec, nil, "npm test inference found no executable command.")
+	}
+	commandName := path.Base(words[0])
+	if commandName == "npm" || commandName == "yarn" || commandName == "pnpm" {
+		if len(words) != 3 || (words[1] != "run" && words[1] != "--silent") {
+			return ErrorDetail(invalidSpec, nil, "npm test inference cannot safely resolve this package-manager command.")
+		}
+		next := words[2]
+		if words[1] == "--silent" {
+			return ErrorDetail(invalidSpec, nil, "npm test inference cannot safely resolve this package-manager command.")
+		}
+		script, ok := scripts[next]
+		if !ok {
+			return ErrorDetail(invalidSpec, nil, "npm test inference references a missing package script.")
+		}
+		return c.inferTestCommand(ctx, spec, files, scripts, next, script, selected, depth+1, visiting)
+	}
+	if commandName == "sh" || commandName == "bash" || commandName == "zsh" || commandName == "dash" {
+		if len(words) != 2 || strings.HasPrefix(words[1], "-") {
+			return ErrorDetail(invalidSpec, nil, "npm test inference cannot safely parse shell options.")
+		}
+		return c.inferShellFile(ctx, spec, files, scripts, words[1], selected, depth+1, visiting)
+	}
+	if strings.HasPrefix(words[0], "./") {
+		name := strings.TrimPrefix(words[0], "./")
+		if err := c.inferPath(ctx, spec, files, name, selected, true); err != nil {
+			return err
+		}
+		if ext := strings.ToLower(path.Ext(name)); ext == ".js" || ext == ".mjs" || ext == ".cjs" {
+			return c.inspectJavaScriptInputs(ctx, spec, files, name, selected)
+		}
+		return c.inferShellFile(ctx, spec, files, scripts, strings.TrimPrefix(words[0], "./"), selected, depth+1, visiting)
+	}
+	if commandName == "npx" {
+		if len(words) < 2 {
+			return ErrorDetail(invalidSpec, nil, "npm test inference cannot identify the npx runner.")
+		}
+		words = words[1:]
+		commandName = path.Base(words[0])
+	}
+	if commandName == "true" || commandName == "false" || commandName == ":" {
+		return nil
+	}
+	known := map[string]bool{"node": true, "nodejs": true, "jest": true, "mocha": true, "vitest": true, "ava": true, "tap": true, "karma": true, "c8": true, "nyc": true, "playwright": true, "cypress": true}
+	if !known[commandName] {
+		return ErrorDetail(invalidSpec, nil, "npm test inference encountered an unknown test runner. Declare check_files explicitly.")
+	}
+	if err := c.inferRunnerArguments(ctx, spec, files, commandName, words[1:], selected); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (c Codec) inferShellFile(ctx context.Context, spec ports.FrozenSpec, files map[string]baseCheckFile, scripts map[string]string, name string, selected map[string]bool, depth int, visiting map[string]bool) error {
+	name = strings.TrimPrefix(name, "./")
+	key := "shell:" + name
+	if depth > 8 || visiting[key] {
+		return ErrorDetail(invalidSpec, nil, "npm test inference found recursive or overly deep shell wrappers.")
+	}
+	visiting[key] = true
+	defer delete(visiting, key)
+	if err := c.inferPath(ctx, spec, files, name, selected, true); err != nil {
+		return err
+	}
+	data, err := c.readBaseFile(ctx, spec, name)
+	if err != nil || len(data) > MaxCheckFileBytes || strings.ContainsAny(string(data), "$`|&<>();") {
+		return ErrorDetail(invalidSpec, nil, "npm test inference cannot safely parse the referenced shell script.")
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "set ") || strings.HasPrefix(line, "export ") {
+			continue
+		}
+		if strings.HasPrefix(line, ". ") || strings.HasPrefix(line, "source ") {
+			words := strings.Fields(line)
+			if len(words) != 2 {
+				return ErrorDetail(invalidSpec, nil, "npm test inference cannot safely resolve a shell source path.")
+			}
+			if err := c.inferShellFile(ctx, spec, files, scripts, words[1], selected, depth+1, visiting); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := c.inferTestCommand(ctx, spec, files, scripts, name+":"+line, line, selected, depth+1, visiting); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c Codec) inferRunnerArguments(ctx context.Context, spec ports.FrozenSpec, files map[string]baseCheckFile, runner string, args []string, selected map[string]bool) error {
+	hasSelector := false
+	for i := 0; i < len(args); i++ {
+		arg := strings.Trim(args[i], "'\"")
+		if runner == "node" && (arg == "-e" || arg == "--eval") {
+			return ErrorDetail(invalidSpec, nil, "npm test inference cannot safely resolve an evaluated Node.js command.")
+		}
+		if arg == "--config" || arg == "--require" || arg == "--setupFiles" || arg == "--setupFilesAfterEnv" || arg == "--setup-file" || arg == "--file" {
+			if i+1 >= len(args) {
+				return ErrorDetail(invalidSpec, nil, "npm test inference found a flag without a static path.")
+			}
+			i++
+			if err := c.inferPath(ctx, spec, files, args[i], selected, true); err != nil {
+				return err
+			}
+			if err := c.inspectConfigInputs(ctx, spec, files, args[i], selected); err != nil {
+				return err
+			}
+			if err := c.inspectJavaScriptInputs(ctx, spec, files, args[i], selected); err != nil {
+				return err
+			}
+			hasSelector = true
+			continue
+		}
+		if strings.HasPrefix(arg, "--config=") {
+			config := strings.TrimPrefix(arg, "--config=")
+			if err := c.inferPath(ctx, spec, files, config, selected, true); err != nil {
+				return err
+			}
+			if err := c.inspectConfigInputs(ctx, spec, files, config, selected); err != nil {
+				return err
+			}
+			if err := c.inspectJavaScriptInputs(ctx, spec, files, config, selected); err != nil {
+				return err
+			}
+			hasSelector = true
+			continue
+		}
+		if strings.HasPrefix(arg, "-") {
+			continue
+		}
+		if !isProtectedInputPath(arg) {
+			continue
+		}
+		if err := c.inferPath(ctx, spec, files, arg, selected, false); err != nil {
+			return err
+		}
+		if err := c.inspectJavaScriptInputs(ctx, spec, files, arg, selected); err != nil {
+			return err
+		}
+		hasSelector = true
+	}
+	if !hasSelector {
+		return c.inferDefaultTestFiles(ctx, spec, files, selected)
+	}
+	return nil
+}
+
+func (c Codec) inspectConfigInputs(ctx context.Context, spec ports.FrozenSpec, files map[string]baseCheckFile, pattern string, selected map[string]bool) error {
+	pattern = strings.TrimPrefix(strings.Trim(strings.TrimSpace(pattern), "'\""), "./")
+	for name := range files {
+		if name != pattern && !gitGlobMatch(pattern, name) {
+			continue
+		}
+		if !isConfigPath(name) {
+			continue
+		}
+		data, err := c.readBaseFile(ctx, spec, name)
+		if err != nil {
+			return ErrorDetail(invalidSpec, nil, "npm test inference could not read a test configuration file.")
+		}
+		source := string(data)
+		if strings.Contains(source, "${") || strings.Contains(source, "process.env") {
+			return ErrorDetail(invalidSpec, nil, "npm test inference cannot safely resolve dynamic test configuration.")
+		}
+		for _, quote := range []byte{'\'', '"', '`'} {
+			for offset := 0; offset < len(source); {
+				start := strings.IndexByte(source[offset:], quote)
+				if start < 0 {
+					break
+				}
+				start += offset + 1
+				end := strings.IndexByte(source[start:], quote)
+				if end < 0 {
+					return ErrorDetail(invalidSpec, nil, "npm test inference found an unterminated test configuration string.")
+				}
+				value := source[start : start+end]
+				value = strings.TrimPrefix(value, "<rootDir>/")
+				if isProtectedInputPath(value) {
+					if err := c.inferPath(ctx, spec, files, value, selected, false); err != nil {
+						return err
+					}
+				}
+				offset = start + end + 1
+			}
+		}
+	}
+	return nil
+}
+
+func isConfigPath(name string) bool {
+	base := strings.ToLower(path.Base(name))
+	return strings.HasPrefix(base, ".mocha") || strings.HasPrefix(base, "jest.config") ||
+		strings.HasPrefix(base, "vitest.config") || strings.HasPrefix(base, "karma.conf") ||
+		strings.HasPrefix(base, "playwright.config") || strings.HasPrefix(base, "cypress.config")
+}
+
+func (c Codec) inspectJavaScriptInputs(ctx context.Context, spec ports.FrozenSpec, files map[string]baseCheckFile, pattern string, selected map[string]bool) error {
+	pattern = strings.TrimPrefix(strings.Trim(strings.TrimSpace(pattern), "'\""), "./")
+	visiting := map[string]bool{}
+	for name := range files {
+		if name != pattern && !gitGlobMatch(pattern, name) && !strings.HasPrefix(name, pattern+"/") {
+			continue
+		}
+		ext := strings.ToLower(path.Ext(name))
+		if ext != ".js" && ext != ".mjs" && ext != ".cjs" {
+			continue
+		}
+		if err := c.inspectJavaScriptFile(ctx, spec, files, name, selected, visiting, 0); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c Codec) inspectJavaScriptFile(ctx context.Context, spec ports.FrozenSpec, files map[string]baseCheckFile, name string, selected map[string]bool, visiting map[string]bool, depth int) error {
+	if depth > 16 || visiting[name] {
+		return nil
+	}
+	visiting[name] = true
+	defer delete(visiting, name)
+	data, err := c.readBaseFile(ctx, spec, name)
+	if err != nil {
+		return ErrorDetail(invalidSpec, nil, "npm test inference could not read a JavaScript test input.")
+	}
+	source := string(data)
+	if strings.Contains(source, "import(") || strings.Contains(source, "import (") {
+		return ErrorDetail(invalidSpec, nil, "npm test inference cannot safely resolve dynamic JavaScript imports.")
+	}
+	for offset := 0; ; {
+		at := strings.Index(source[offset:], "require(")
+		if at < 0 {
+			break
+		}
+		at += offset + len("require(")
+		rest := strings.TrimLeft(source[at:], " \t\r\n")
+		value, size, ok := staticJavaScriptString(rest)
+		if !ok {
+			return ErrorDetail(invalidSpec, nil, "npm test inference cannot safely resolve dynamic JavaScript requires.")
+		}
+		if err := c.inferJavaScriptDependency(ctx, spec, files, name, value, selected, visiting, depth); err != nil {
+			return err
+		}
+		offset = at + size
+	}
+	for offset := 0; ; {
+		at := strings.Index(source[offset:], "from ")
+		if at < 0 {
+			break
+		}
+		at += offset + len("from ")
+		value, size, ok := staticJavaScriptString(strings.TrimLeft(source[at:], " \t\r\n"))
+		if ok {
+			if err := c.inferJavaScriptDependency(ctx, spec, files, name, value, selected, visiting, depth); err != nil {
+				return err
+			}
+		}
+		offset = at + size
+	}
+	for offset := 0; ; {
+		at := strings.Index(source[offset:], "import ")
+		if at < 0 {
+			break
+		}
+		at += offset + len("import ")
+		value, size, ok := staticJavaScriptString(strings.TrimLeft(source[at:], " \t\r\n"))
+		if ok {
+			if err := c.inferJavaScriptDependency(ctx, spec, files, name, value, selected, visiting, depth); err != nil {
+				return err
+			}
+		}
+		offset = at + size
+	}
+	return nil
+}
+
+func staticJavaScriptString(value string) (string, int, bool) {
+	if len(value) < 2 || (value[0] != '\'' && value[0] != '"') {
+		return "", 0, false
+	}
+	quote := value[0]
+	for i := 1; i < len(value); i++ {
+		if value[i] == '\\' {
+			i++
+			continue
+		}
+		if value[i] == quote {
+			return value[1:i], i + 1, true
+		}
+	}
+	return "", 0, false
+}
+
+func (c Codec) inferJavaScriptDependency(ctx context.Context, spec ports.FrozenSpec, files map[string]baseCheckFile, parent, raw string, selected map[string]bool, visiting map[string]bool, depth int) error {
+	if !strings.HasPrefix(raw, ".") {
+		return nil
+	}
+	base := path.Join(path.Dir(parent), raw)
+	base = strings.TrimPrefix(base, "./")
+	if !validCheckFile(base) {
+		return ErrorDetail(invalidSpec, nil, "npm test inference found an unsafe JavaScript dependency path.")
+	}
+	candidates := []string{base}
+	if path.Ext(base) == "" {
+		candidates = append(candidates, base+".js", base+".mjs", base+".cjs", base+".json", path.Join(base, "index.js"), path.Join(base, "index.mjs"), path.Join(base, "index.cjs"))
+	}
+	resolved := ""
+	for _, candidate := range candidates {
+		if _, ok := files[candidate]; ok {
+			resolved = candidate
+			break
+		}
+	}
+	if resolved == "" {
+		return ErrorDetail(invalidSpec, nil, "npm test inference referenced a JavaScript dependency absent from base_ref.")
+	}
+	if !isProtectedInputPath(resolved) {
+		return nil
+	}
+	selected[resolved] = true
+	ext := strings.ToLower(path.Ext(resolved))
+	if ext == ".js" || ext == ".mjs" || ext == ".cjs" {
+		return c.inspectJavaScriptFile(ctx, spec, files, resolved, selected, visiting, depth+1)
+	}
+	return nil
+}
+
+func (c Codec) inferDefaultTestFiles(ctx context.Context, spec ports.FrozenSpec, files map[string]baseCheckFile, selected map[string]bool) error {
+	found := false
+	for name := range files {
+		if isProtectedInputPath(name) && !strings.HasPrefix(name, "scripts/") {
+			selected[name], found = true, true
+			ext := strings.ToLower(path.Ext(name))
+			if ext == ".js" || ext == ".mjs" || ext == ".cjs" {
+				if err := c.inspectJavaScriptFile(ctx, spec, files, name, selected, map[string]bool{}, 0); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if !found {
+		return ErrorDetail(invalidSpec, nil, "npm test inference could not identify any static test inputs.")
+	}
+	return nil
+}
+
+func (c Codec) inferPath(ctx context.Context, spec ports.FrozenSpec, files map[string]baseCheckFile, raw string, selected map[string]bool, force bool) error {
+	raw = strings.Trim(strings.TrimSpace(raw), "'\"")
+	raw = strings.TrimPrefix(raw, "./")
+	if !validCheckFile(raw) {
+		return ErrorDetail(invalidSpec, nil, "npm test inference found an unsafe repository path.")
+	}
+	found := false
+	for name := range files {
+		match := name == raw || strings.HasPrefix(name, raw+"/") || strings.ContainsAny(raw, "*?[") && gitGlobMatch(raw, name)
+		if !match || !force && !isProtectedInputPath(name) {
+			continue
+		}
+		selected[name], found = true, true
+	}
+	if !found {
+		return ErrorDetail(invalidSpec, nil, "npm test inference referenced a file that is absent from base_ref.")
+	}
+	return nil
+}
+
+func gitGlobMatch(pattern, name string) bool {
+	parts, names := strings.Split(pattern, "/"), strings.Split(name, "/")
+	var match func(int, int) bool
+	match = func(i, j int) bool {
+		if i == len(parts) {
+			return j == len(names)
+		}
+		if parts[i] == "**" {
+			return match(i+1, j) || j < len(names) && match(i, j+1)
+		}
+		if j == len(names) {
+			return false
+		}
+		ok, err := path.Match(parts[i], names[j])
+		return err == nil && ok && match(i+1, j+1)
+	}
+	return match(0, 0)
+}
+
+func isProtectedInputPath(name string) bool {
+	clean := strings.TrimPrefix(name, "./")
+	lower := strings.ToLower(clean)
+	base := path.Base(lower)
+	return strings.HasPrefix(lower, "test/") || strings.HasPrefix(lower, "tests/") || strings.Contains(lower, "/test/") ||
+		strings.Contains(lower, "/tests/") || strings.Contains(lower, "/__tests__/") || strings.Contains(lower, "/fixture/") ||
+		strings.Contains(lower, "/fixtures/") || strings.HasPrefix(lower, "fixture/") || strings.HasPrefix(lower, "fixtures/") ||
+		strings.Contains(base, ".test.") || strings.Contains(base, ".spec.") || isConfigPath(clean) || strings.HasPrefix(lower, "scripts/")
 }
 
 func directCheckFile(argv []string) string {
@@ -67,7 +571,7 @@ func directCheckFile(argv []string) string {
 			return strings.TrimPrefix(argv[1], "./")
 		}
 	case "npm":
-		if len(argv) == 2 && argv[1] == "test" || len(argv) == 3 && argv[1] == "run" && argv[2] == "test" {
+		if len(argv) >= 2 && argv[1] == "test" || len(argv) >= 3 && argv[1] == "run" && argv[2] == "test" {
 			return "package.json"
 		}
 	}
