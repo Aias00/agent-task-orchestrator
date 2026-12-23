@@ -19,7 +19,7 @@ func (b LocalBackend) withWorkerActivity(ctx context.Context, t ports.TaskRecord
 	w, _, err := reader.ReadWatchdog(ctx, report.Run.Binding.Task.ID)
 	if err != nil || w == nil || w.Run == nil || w.Revision != t.Revision ||
 		w.At.Before(time.Now().Add(-ports.WorkerActivityTTL)) || w.At.After(time.Now()) ||
-		w.Run.RunID != report.Run.Binding.RunID || !record.Equal(w.Task.Generation, report.Run.Binding.Task.Generation) {
+		w.Run.RunID != report.Run.Binding.RunID || !ports.Equal(w.Task.Generation, report.Run.Binding.Task.Generation) {
 		return report, nil
 	}
 	fields := record.Get[record.Object](record.Object{"detail": w.Detail}, "detail")

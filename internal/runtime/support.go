@@ -14,7 +14,6 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
@@ -62,8 +61,8 @@ func wait(ctx context.Context, delay time.Duration) error {
 }
 
 func sameRun(a, b ports.RunBinding) bool {
-	return a.Attempt == b.Attempt && sameLedgerOwner(a, b) && record.Equal(a.OwnerEpoch, b.OwnerEpoch) &&
-		record.Equal(a.Task.Generation, b.Task.Generation) && record.Equal(a.Task.ControlEpoch, b.Task.ControlEpoch) && record.Equal(a.Task.Node, b.Task.Node)
+	return a.Attempt == b.Attempt && sameLedgerOwner(a, b) && ports.Equal(a.OwnerEpoch, b.OwnerEpoch) &&
+		ports.Equal(a.Task.Generation, b.Task.Generation) && ports.Equal(a.Task.ControlEpoch, b.Task.ControlEpoch) && ports.Equal(a.Task.Node, b.Task.Node)
 }
 
 // The local ledger identifies the executor by its recorded process birth.

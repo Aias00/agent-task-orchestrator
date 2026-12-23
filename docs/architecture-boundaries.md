@@ -75,3 +75,16 @@ they are split across the corresponding command, query, workbench, resource,
 automation, dispatch, provisioning, identity, board, and notification fields.
 No database schema, public operation name, task state value, or wire JSON shape
 changes in this phase.
+
+The storage-independent optional-value and API-error helpers now live in
+`ports.Equal` and `ports.Is`. Runtime, parent, verification, task, and
+application code uses these Core/Ports helpers without importing the storage
+codec for comparisons or error matching. Tests for nil-safe comparison and
+wrapped `APIError` matching are in `internal/ports/helpers_test.go`.
+
+`storage/record` still owns persistence concerns such as ID and digest
+generation, timestamp and JSON encoding, decoding stored documents, and the
+cluster publication fence. Its `Equal` and `Is` functions remain thin
+compatibility wrappers for callers outside this migration slice. New Core
+business code should use `ports.Equal` and `ports.Is` so database codecs do not
+spread into domain logic.

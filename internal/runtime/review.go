@@ -13,7 +13,6 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 func reviewFeedback(findings []ports.Finding) (string, error) {
@@ -423,7 +422,7 @@ func (r *execution) reviewDispatchRef(ctx context.Context, detail map[string]any
 		return ref, err
 	}
 	for _, e := range events {
-		if e.Kind != "verification_dispatch_open" || !record.Equal(e.Ref.RunID, &r.binding.RunID) {
+		if e.Kind != "verification_dispatch_open" || !ports.Equal(e.Ref.RunID, &r.binding.RunID) {
 			continue
 		}
 		doc, err := contract.CanonicalJSON(e.Detail)

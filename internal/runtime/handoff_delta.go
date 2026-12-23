@@ -9,7 +9,6 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 const handoffDeltaLimit = 8192
@@ -110,8 +109,8 @@ func (d *handoffDelta) observe(e ports.Event) {
 		d.open = &pendingDispatch{priorDispatch: dispatch, last: map[string]deltaItem{}}
 		return
 	}
-	ownsDispatch := d.Dispatch != nil && record.Equal(e.Ref.RunID, d.PriorRun)
-	ownsOpen := d.open != nil && record.Equal(e.Ref.RunID, d.open.Ref.RunID)
+	ownsDispatch := d.Dispatch != nil && ports.Equal(e.Ref.RunID, d.PriorRun)
+	ownsOpen := d.open != nil && ports.Equal(e.Ref.RunID, d.open.Ref.RunID)
 	if e.Kind == "worker_dispatch_resolved" {
 		if ownsOpen {
 			d.resolveDispatch(e)
@@ -286,7 +285,7 @@ func (d *handoffDelta) relatedProduct(product ports.ProductID) bool {
 func (d *handoffDelta) observeIntervening(item deltaItem) {
 	if n := len(d.intervening); n != 0 {
 		previous := d.intervening[n-1]
-		if previous.Kind == item.Kind && previous.Dispatch == item.Dispatch && record.Equal(previous.Ref.RunID, item.Ref.RunID) {
+		if previous.Kind == item.Kind && previous.Dispatch == item.Dispatch && ports.Equal(previous.Ref.RunID, item.Ref.RunID) {
 			d.intervening[n-1] = item
 			return
 		}

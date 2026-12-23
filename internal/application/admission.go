@@ -7,7 +7,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	atoruntime "github.com/Aias00/agent-task-orchestrator/internal/runtime"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 type repositoryVerifier interface {
@@ -451,8 +450,8 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 		if err != nil {
 			return err
 		}
-		if x := req.Expected; x != nil && (x.OnlyIfBlocked && (t.Stop || t.Summary.State != "blocked") || !record.Equal(x.Run, active) ||
-			!record.Equal(x.Generation, t.Summary.Task.Generation) || !record.Equal(x.Epoch, t.Summary.Task.ControlEpoch)) {
+		if x := req.Expected; x != nil && (x.OnlyIfBlocked && (t.Stop || t.Summary.State != "blocked") || !ports.Equal(x.Run, active) ||
+			!ports.Equal(x.Generation, t.Summary.Task.Generation) || !ports.Equal(x.Epoch, t.Summary.Task.ControlEpoch)) {
 			return api(ports.ErrStaleRequest)
 		}
 		if t.Summary.Blocker != nil && *t.Summary.Blocker == ports.ErrHostCheckHandoffPending && !req.Force {

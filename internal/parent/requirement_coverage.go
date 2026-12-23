@@ -138,15 +138,15 @@ func currentRequirementPins(manifest *ports.IntegrationManifest, deps []string, 
 
 func requirementMemberBinding(a, b ports.TaskBinding) bool {
 	return a.ID == b.ID && a.Kind == b.Kind && a.ChildName == b.ChildName &&
-		a.ParentID != nil && record.Equal(a.ParentID, b.ParentID) &&
-		a.Generation != nil && record.Equal(a.Generation, b.Generation)
+		a.ParentID != nil && ports.Equal(a.ParentID, b.ParentID) &&
+		a.Generation != nil && ports.Equal(a.Generation, b.Generation)
 }
 
 func requirementProductMatches(member ports.ChildSnapshot, spec ports.FrozenSpec, view *ports.StatusView) bool {
 	if view == nil || view.RequirementProduct == nil || view.Run == nil || view.Run.State != ports.RunSettled || view.Run.Stop ||
 		!requirementMemberBinding(view.Task.Task, member.Task) || !requirementMemberBinding(view.Run.Binding.Task, member.Task) ||
 		member.RunID == nil || view.Run.Binding.RunID != *member.RunID ||
-		!record.Equal(member.Task.Generation, &member.Generation) {
+		!ports.Equal(member.Task.Generation, &member.Generation) {
 		return false
 	}
 	witness := view.RequirementProduct
@@ -227,11 +227,11 @@ func currentRequirementCheck(member ports.ChildSnapshot, criterion ports.Criteri
 	witness := view.RequirementProduct
 	if proof.Source != ports.ProofHostCheck || proof.Instance == "" || proof.Event == nil ||
 		proof.Event.ID <= 0 || proof.Event.SourceInstance != proof.Instance || proof.Event.TaskID != member.Task.ID ||
-		!record.Equal(proof.Event.RunID, member.RunID) ||
-		b.TaskID != member.Task.ID || !record.Equal(b.RunID, member.RunID) || b.Attempt == nil || *b.Attempt < 1 ||
+		!ports.Equal(proof.Event.RunID, member.RunID) ||
+		b.TaskID != member.Task.ID || !ports.Equal(b.RunID, member.RunID) || b.Attempt == nil || *b.Attempt < 1 ||
 		(run.Attempt > 0 && *b.Attempt != run.Attempt) ||
-		!record.Equal(b.Generation, &member.Generation) || !record.Equal(b.Base, &witness.Base) ||
-		!record.Equal(b.ProductID, &witness.ID) || b.Input == nil || b.Input.Revision != member.Input.Stored || !contract.ValidSHA(b.Input.Digest) {
+		!ports.Equal(b.Generation, &member.Generation) || !ports.Equal(b.Base, &witness.Base) ||
+		!ports.Equal(b.ProductID, &witness.ID) || b.Input == nil || b.Input.Revision != member.Input.Stored || !contract.ValidSHA(b.Input.Digest) {
 		return nil
 	}
 	// The ledger projection checks the latest attempt even when a

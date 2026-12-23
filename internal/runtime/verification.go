@@ -8,7 +8,6 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/verification"
 )
@@ -368,7 +367,7 @@ func (r *execution) observeRecheck(ctx context.Context, p ports.Product) error {
 	if err != nil {
 		return err
 	}
-	if receipt.State != ports.EffectApplied || receipt.RefHead == nil || !record.Equal(receipt.RefHead, saved.RefHead) {
+	if receipt.State != ports.EffectApplied || receipt.RefHead == nil || !ports.Equal(receipt.RefHead, saved.RefHead) {
 		return invalid(ports.ErrHostGitConflict)
 	}
 	return nil

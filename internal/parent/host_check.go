@@ -63,8 +63,8 @@ func (b LocalBackend) HostCheckInput(ctx context.Context, ex ports.ChildExecutio
 	if err != nil || h.Open == nil || h.Plan == nil {
 		return nil, err
 	}
-	if !record.Equal(h.Open.RunID, ex.Child.RunID) || !record.Equal(h.Plan.Generation, &ex.Child.Generation) ||
-		!record.Equal(h.Plan.ControlEpoch, ex.Child.Task.ControlEpoch) || h.Plan.Spec != ex.Frozen.Digest {
+	if !ports.Equal(h.Open.RunID, ex.Child.RunID) || !ports.Equal(h.Plan.Generation, &ex.Child.Generation) ||
+		!ports.Equal(h.Plan.ControlEpoch, ex.Child.Task.ControlEpoch) || h.Plan.Spec != ex.Frozen.Digest {
 		return nil, contract.Error(ports.ErrBindingChanged, &ex.Child.Task.ID)
 	}
 	if h.State == ports.HostHandoffPending && b.AdvanceHostCheck != nil {
@@ -100,8 +100,8 @@ func (b LocalBackend) prepareHostCheckResume(ctx context.Context, ex ports.Child
 	if err != nil {
 		return err
 	}
-	if h.Open == nil || h.Receipt == nil || !record.Equal(h.Open.RunID, ex.Child.RunID) || h.Plan.Spec != row.Spec.Digest ||
-		!record.Equal(h.Plan.Generation, &ex.Child.Generation) || !record.Equal(h.Plan.ControlEpoch, ex.Child.Task.ControlEpoch) ||
+	if h.Open == nil || h.Receipt == nil || !ports.Equal(h.Open.RunID, ex.Child.RunID) || h.Plan.Spec != row.Spec.Digest ||
+		!ports.Equal(h.Plan.Generation, &ex.Child.Generation) || !ports.Equal(h.Plan.ControlEpoch, ex.Child.Task.ControlEpoch) ||
 		len(ex.Inputs) != int(h.Plan.InputRevision)+1 {
 		return contract.Error(ports.ErrHostCheckHandoffPending, &id)
 	}

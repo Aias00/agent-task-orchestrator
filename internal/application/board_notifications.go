@@ -9,7 +9,6 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 var (
@@ -146,7 +145,7 @@ func (s BoardNotifications) Routes(ctx context.Context, c ports.Caller, channel 
 		}
 		for _, route := range routes {
 			if _, _, err := s.current(ctx, c, route); err != nil {
-				if record.Is(err, ports.ErrNotFound) || record.Is(err, ports.ErrForbidden) {
+				if ports.Is(err, ports.ErrNotFound) || ports.Is(err, ports.ErrForbidden) {
 					continue
 				}
 				return out, err
@@ -171,7 +170,7 @@ func (s BoardNotifications) Routes(ctx context.Context, c ports.Caller, channel 
 			}
 			_, _, err = s.current(ctx, c, saved)
 		}
-		if record.Is(err, ports.ErrNotFound) || record.Is(err, ports.ErrForbidden) {
+		if ports.Is(err, ports.ErrNotFound) || ports.Is(err, ports.ErrForbidden) {
 			return out, contract.Error(ports.ErrStaleRequest, nil)
 		}
 		if err != nil {

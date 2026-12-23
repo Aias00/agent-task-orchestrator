@@ -135,7 +135,7 @@ func ObserveActionQuestion(obs *ports.ActionObservation, id ports.RequestID, occ
 
 func actionOccurrence(o *ports.DecisionOccurrence, item ports.ActionItem, kind ports.CommandKind) *ports.DecisionOccurrence {
 	if o == nil || o.Version != 1 || !ValidOccurrence(o.ID) || o.Kind != kind || o.TaskID != item.TaskID ||
-		!record.Equal(o.RunID, item.RunID) || !record.Equal(o.Generation, item.Generation) {
+		!ports.Equal(o.RunID, item.RunID) || !ports.Equal(o.Generation, item.Generation) {
 		return nil
 	}
 	if kind == ports.CommandAnswer && string(o.QuestionID) != item.ID ||
@@ -149,7 +149,7 @@ func actionOccurrence(o *ports.DecisionOccurrence, item ports.ActionItem, kind p
 // generation. A manual approval always follows the DAG's exact artifact pin.
 func ParentActionObservation(ch ports.ChildSnapshot) ports.ActionObservation {
 	o := record.Get[ports.ActionObservation](record.Get[record.Object](record.Object{"child": ch.Document}, "child"), "action_items")
-	if !record.Equal(o.RunID, ch.RunID) || o.Generation == nil || *o.Generation != ch.Generation {
+	if !ports.Equal(o.RunID, ch.RunID) || o.Generation == nil || *o.Generation != ch.Generation {
 		o = ports.ActionObservation{RunID: ch.RunID}
 	}
 	o.ProductID, o.InputSHA = "", nil

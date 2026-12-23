@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 type taskNotificationRoutes interface {
@@ -56,7 +55,7 @@ func (s BoardNotifications) Intervention(ctx context.Context, c ports.Caller, ca
 					return nil, err
 				}
 				latest, err := s.owned(ctx, c, route.ID)
-				if record.Is(err, ports.ErrNotFound) || err == nil && latest.Revoked {
+				if ports.Is(err, ports.ErrNotFound) || err == nil && latest.Revoked {
 					break
 				}
 				if err != nil {
@@ -81,7 +80,7 @@ func (s BoardNotifications) interventionDelivery(ctx context.Context, c ports.Ca
 	card ports.ExecutionCard, event ports.BoardNotice) (ports.InterventionDelivery, error) {
 	out := ports.InterventionDelivery{Destination: string(route.Channel), RouteID: route.ID}
 	receipt, err := s.Store.BoardNotice(ctx, route.ID, event.ID)
-	if err != nil && !record.Is(err, ports.ErrNotFound) {
+	if err != nil && !ports.Is(err, ports.ErrNotFound) {
 		return out, err
 	}
 	out.At = receipt.UpdatedAt

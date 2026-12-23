@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -19,8 +18,7 @@ func Error(code ports.ErrorCode) error {
 }
 
 func Is(err error, code ports.ErrorCode) bool {
-	var api *ports.APIError
-	return errors.As(err, &api) && api.Code == code
+	return ports.Is(err, code)
 }
 
 func ID(kind string) (string, error) {
@@ -78,10 +76,7 @@ func Document(value string) ports.JSONDocument {
 }
 
 func Equal[T comparable](a, b *T) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return *a == *b
+	return ports.Equal(a, b)
 }
 
 func Value(v ports.JSONDocument) any {

@@ -10,7 +10,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/provider"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 func agentInstructions(tx ports.ProjectReadTx, p ports.ProjectID, agent ports.TeamAgentConfig) ([]string, error) {
@@ -180,7 +179,7 @@ func (a *Projects) checkFrozenTeamRequirements(ctx context.Context, d ports.Proj
 		}
 		matched := false
 		for _, candidate := range candidates {
-			if !record.Equal(candidate.Node, pick.Node) {
+			if !ports.Equal(candidate.Node, pick.Node) {
 				continue
 			}
 			if candidate.Instance != pick.Instance {

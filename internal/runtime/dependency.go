@@ -6,7 +6,6 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 type dependencyReceipt struct {
@@ -96,7 +95,7 @@ func (d dependencyAdmission) verifiedManifest() (ports.JSONDocument, bool) {
 	if err != nil || contract.SHA256(canonical) != d.Digest ||
 		json.Unmarshal(canonical, &fields) != nil || fields.Dependencies == nil ||
 		!contract.ValidOID(d.IntegratedBase) || fields.Base != d.IntegratedBase ||
-		(d.InputTree != nil && !contract.ValidOID(*d.InputTree)) || !record.Equal(fields.InputTree, d.InputTree) {
+		(d.InputTree != nil && !contract.ValidOID(*d.InputTree)) || !ports.Equal(fields.InputTree, d.InputTree) {
 		return nil, false
 	}
 	return canonical, true

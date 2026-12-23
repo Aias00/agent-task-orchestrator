@@ -6,7 +6,6 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 // Stopper settles a durable STOP after the owner and its recorded children have
@@ -151,7 +150,7 @@ func (s Stopper) Stop(ctx context.Context, req ports.StopRequest) (ports.Control
 		if err == nil && r.Child != nil {
 			observedChild = r.Child
 			_, observed, err = observeStopGroup(settle, s.Inspector, ports.ProcessGroup{Leader: *r.Child, PGID: r.Child.PID})
-			if record.Equal(earlyChild, observedChild) && earlyObservation == ports.ProcessOther {
+			if ports.Equal(earlyChild, observedChild) && earlyObservation == ports.ProcessOther {
 				observed = ports.ProcessOther
 			}
 		}

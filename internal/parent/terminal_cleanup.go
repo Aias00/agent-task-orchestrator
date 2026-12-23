@@ -102,12 +102,12 @@ func (r *terminalCleanupReview) verifyRun(ch ports.TaskBinding, gen ports.Genera
 		return "terminal_run_evidence_unverified"
 	}
 	launch := run.Launch
-	if launch == nil || !launch.Claimed || run.Executor == nil || !record.Equal(run.Executor, h.Owner) ||
+	if launch == nil || !launch.Claimed || run.Executor == nil || !ports.Equal(run.Executor, h.Owner) ||
 		!contract.ValidSHA(launch.Intent.Token) || launch.Intent.Spec != spec || launch.Intent.Run.RunID != id ||
 		launch.Intent.Launcher.PID <= 0 || !contract.ValidSHA(ports.SHA256(launch.Intent.Launcher.Birth)) ||
 		launch.Receipt.State != "" && launch.Receipt.State != ports.EffectApplied ||
-		launch.Receipt.State == ports.EffectApplied && !record.Equal(launch.Receipt.Process, run.Executor) ||
-		launch.Receipt.Process != nil && !record.Equal(launch.Receipt.Process, run.Executor) ||
+		launch.Receipt.State == ports.EffectApplied && !ports.Equal(launch.Receipt.Process, run.Executor) ||
+		launch.Receipt.Process != nil && !ports.Equal(launch.Receipt.Process, run.Executor) ||
 		h.Prepared == 0 || h.Reserved == 0 || h.Claimed == 0 || h.Settled == 0 ||
 		h.Prepared >= h.Reserved || h.Reserved >= h.Claimed || h.Claimed >= h.Settled {
 		return "terminal_launch_evidence_unverified"
@@ -186,7 +186,7 @@ func (r *terminalCleanupReview) verifyRun(ch ports.TaskBinding, gen ports.Genera
 			sample := observed.sample
 			if sample.Version != 2 || sample.Parent != *ch.ParentID || sample.Task != ch.ID ||
 				sample.Run != id || sample.Generation != gen || sample.Leader == nil ||
-				!record.Equal(sample.Executor, run.Executor) ||
+				!ports.Equal(sample.Executor, run.Executor) ||
 				start.Fingerprint != contract.RunProcessFingerprint(id, *sample.Leader) {
 				return "terminal_sample_binding_unverified"
 			}

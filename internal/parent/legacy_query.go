@@ -32,7 +32,7 @@ func (b LocalBackend) legacyQueryBinding(ex ports.ChildExecution, t ports.TaskRe
 		return false, bad
 	}
 	if t.Spec.Base != ex.Frozen.Base || t.Spec.Digest != ex.Frozen.Digest ||
-		!record.Equal(reviewerDigest(t.Reviewer), reviewerDigest(ex.Frozen.Reviewer)) {
+		!ports.Equal(reviewerDigest(t.Reviewer), reviewerDigest(ex.Frozen.Reviewer)) {
 		return false, bad
 	}
 	if _, err := contract.VerifyDocument(t.Spec.Document, t.Spec.Digest); err != nil {
