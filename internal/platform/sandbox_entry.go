@@ -97,21 +97,6 @@ func sandboxExecutable() (string, error) {
 	return filepath.EvalSymlinks(self)
 }
 
-func readSmall(file *os.File, limit int64) ([]byte, error) {
-	st, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !st.Mode().IsRegular() || st.Size() > limit {
-		return nil, errors.New("expected a bounded regular file")
-	}
-	data, err := io.ReadAll(io.LimitReader(file, limit+1))
-	if err == nil && int64(len(data)) > limit {
-		return nil, errors.New("file exceeds limit")
-	}
-	return data, err
-}
-
 func runSandboxProbe(args []string) error {
 	if len(args) != 5 && len(args) != 6 {
 		return errors.New("invalid sandbox probe arguments")

@@ -84,16 +84,6 @@ func (r passThroughFollowupRuntime) FollowupReply(_ context.Context, _ webhook.C
 	return reply.Text, nil
 }
 
-type unprefixedFollowupRuntime struct{ passThroughFollowupRuntime }
-
-func (r unprefixedFollowupRuntime) Followup(ctx context.Context, host webhook.ChatHost, c webhook.ChatControl, now time.Time) (webhook.ChatControl, webhook.ChatControlResult, error) {
-	c, result, err := r.ChatRuntime.Followup(ctx, host, c, now)
-	if result.Code == "followup_input_stored" {
-		result.Code = "input_stored"
-	}
-	return c, result, err
-}
-
 type inputDeliveryProbe struct {
 	webhook.ChatRuntime
 	observeControl func(context.Context, webhook.ChatHost, webhook.ChatControl)

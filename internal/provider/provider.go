@@ -208,11 +208,6 @@ func privateDir(path string) error {
 	return err
 }
 
-func ownedByUser(path string) bool {
-	var info unix.Stat_t
-	return unix.Lstat(path, &info) == nil && info.Uid == uint32(os.Getuid())
-}
-
 func prepareRuntime(worktree, run string) error {
 	work, err := filepath.EvalSymlinks(worktree)
 	if err != nil {

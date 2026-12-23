@@ -129,10 +129,6 @@ func TestNormalizeSpecGolden(t *testing.T) {
 
 func ptr[T any](v T) *T { return &v }
 
-func same[T comparable](a, b *T) bool {
-	return a == nil && b == nil || a != nil && b != nil && *a == *b
-}
-
 type fixtureExec struct{ root, common string }
 
 func (f fixtureExec) Start(context.Context, ports.ExecRequest, ports.ExecHooks) (ports.ChildProcess, error) {
