@@ -124,4 +124,23 @@ func TestServiceJournalIndependentConnections(t *testing.T) {
 			t.Fatalf("principal collision: %q %v", value, err)
 		}
 	})
+	for _, op := range []ports.Operation{ports.OpAnswer, ports.OpAccept} {
+		t.Run(string(op)+"_retains_decision_rejection", func(t *testing.T) {
+			intent := makeIntent(t, "decision-"+ports.RequestKey(op), actor)
+			intent.Operation = op
+			_, err := run(first, intent, nil, func(context.Context) (string, error) {
+				return "", contract.Error(ports.ErrDecisionConflict, nil)
+			})
+			if contract.PublicError(err).Code != ports.ErrDecisionConflict {
+				t.Fatalf("initial rejection: %v", err)
+			}
+			_, err = run(open(), intent, nil, func(context.Context) (string, error) {
+				t.Fatal("retry reached the decision effect")
+				return "", nil
+			})
+			if contract.PublicError(err).Code != ports.ErrDecisionConflict {
+				t.Fatalf("replayed rejection: %v", err)
+			}
+		})
+	}
 }

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -293,17 +294,17 @@ func repairProcessPassed(r ports.ProcessResult) bool {
 }
 
 func repairSandbox(program, cwd, scratch string, check bool) []string {
-	literal, _ := json.Marshal(program)
-	runtimeDir, _ := json.Marshal(scratch)
+	literal := strconv.Quote(program)
+	runtimeDir := strconv.Quote(scratch)
 	profile := "(version 1)(deny default)(allow process-fork)(allow sysctl-read)" +
-		"(allow process-exec (literal " + string(literal) + "))" +
-		"(allow file-read* (literal " + string(literal) + ") (literal " + string(runtimeDir) +
+		"(allow process-exec (literal " + literal + "))" +
+		"(allow file-read* (literal " + literal + ") (literal " + runtimeDir +
 		`) (subpath "/System/Library") (subpath "/usr/lib") (literal "/dev/null"))`
 	if check {
-		work, _ := json.Marshal(cwd)
-		profile += "(allow file-read* (subpath " + string(work) + ") (subpath " + string(runtimeDir) +
+		work := strconv.Quote(cwd)
+		profile += "(allow file-read* (subpath " + work + ") (subpath " + runtimeDir +
 			`) (subpath "/usr/bin") (subpath "/bin"))` +
-			"(allow file-write* (subpath " + string(runtimeDir) + `) (literal "/dev/null"))` +
+			"(allow file-write* (subpath " + runtimeDir + `) (literal "/dev/null"))` +
 			`(allow process-exec (subpath "/usr/bin") (subpath "/bin"))`
 	}
 	return []string{repairSeatbelt, "-p", profile, program}

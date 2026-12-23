@@ -104,7 +104,7 @@ func (s *Local) readRunDeliveryEvidence(ctx context.Context, tx *sql.Tx, taskID 
 		if err := s.readProtectedDeliveryChecks(ctx, tx, taskID, &side, attempt, t.Spec); err != nil {
 			return side, err
 		}
-	} else if side.Checks, err = s.readDeliveryChecks(ctx, tx, taskID, run, attempt); err != nil {
+	} else if side.Checks, err = s.readDeliveryChecks(ctx, tx, taskID, run, attempt, t.Spec); err != nil {
 		return side, err
 	}
 	completed := phase == ports.RunSettled && (side.State == "completed" || side.State == "passed")
@@ -145,7 +145,7 @@ func (s *Local) readProtectedDeliveryChecks(ctx context.Context, tx *sql.Tx, tas
 	return nil
 }
 
-func (s *Local) readDeliveryChecks(ctx context.Context, tx *sql.Tx, task ports.TaskID, run ports.RunID, attempt *ports.Attempt) ([]deliveryCheckReceipt, error) {
+func (s *Local) readDeliveryChecks(ctx context.Context, tx *sql.Tx, task ports.TaskID, run ports.RunID, attempt *ports.Attempt, spec ports.FrozenSpec) ([]deliveryCheckReceipt, error) {
 	// Keep legacy run-bound rows visible without assigning them an attempt.
 	var times []*float64
 	checks, err := readRows(ctx, tx, func(row scanner) (c ports.CheckReceipt, err error) {
@@ -161,7 +161,7 @@ func (s *Local) readDeliveryChecks(ctx context.Context, tx *sql.Tx, task ports.T
 	if err != nil {
 		return nil, err
 	}
-	if err = s.bindCheckSources(ctx, tx, checks); err != nil {
+	if err = s.bindCheckSourcesForSpec(ctx, tx, checks, spec); err != nil {
 		return nil, err
 	}
 	out := make([]deliveryCheckReceipt, 0, len(checks))

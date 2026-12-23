@@ -61,12 +61,6 @@ type TriggerReceipt struct {
 	At         time.Time       `json:"at"`
 }
 
-type TriggerMergeTarget struct {
-	Issue     IssueID
-	Recipient PrincipalID
-	Root      TaskID
-}
-
 type TriggerRecord struct {
 	Receipt    TriggerReceipt
 	MergeRoot  TaskID `json:",omitempty"`

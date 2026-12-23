@@ -473,15 +473,6 @@ func (s *Local) SetReviewer(ctx context.Context, expected ports.TaskRecord, cfg 
 	})
 }
 
-func (s *Local) RecordRemoval(ctx context.Context, expected ports.TaskRecord, head ports.GitOID) error {
-	l, e := s.worktreeLock(ctx, expected.Summary.Task.ID)
-	if e != nil {
-		return e
-	}
-	defer l.Release()
-	return s.recordRemoval(ctx, expected, head)
-}
-
 type removalRecord struct {
 	Retirement *ports.TaskRetirementConfirmation `json:"retirement,omitempty"`
 	Revision   ports.Revision                    `json:"revision"`
@@ -623,23 +614,6 @@ func (s *Local) removable(ctx context.Context, tx *sql.Tx, t taskRow, expected p
 		return record.Error(ports.ErrCleanupBlocked)
 	}
 	return s.idleWithRemoval(ctx, tx, t, true)
-}
-
-func (s *Local) recordRemoval(ctx context.Context, expected ports.TaskRecord, head ports.GitOID) error {
-	id := expected.Summary.Task.ID
-	return s.write(ctx, func(tx *sql.Tx) error {
-		t, e := s.task(ctx, tx, id)
-		if e != nil {
-			return e
-		}
-		if e = s.removable(ctx, tx, t, expected); e != nil {
-			return e
-		}
-		if e = s.idle(ctx, tx, t); e != nil {
-			return e
-		}
-		return s.finishRemoval(ctx, tx, t, head)
-	})
 }
 
 func (s *Local) finishRemoval(ctx context.Context, tx *sql.Tx, t taskRow, head ports.GitOID) error {

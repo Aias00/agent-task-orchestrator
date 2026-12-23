@@ -188,7 +188,7 @@ func (a feishuAdapter) normalize(e feishuEnvelope) (delivery, error) {
 		return delivery{}, nil
 	}
 	m, s := e.Event.Message, e.Event.Sender
-	if s.Type != "user" || s.ID.OpenID == a.bot || (a.tenant != "" && s.Tenant != "" && s.Tenant != a.tenant) ||
+	if s.Type != "user" || s.ID.OpenID == a.bot || (s.Tenant != "" && s.Tenant != e.Header.Tenant) ||
 		m.Type != "text" || (m.ChatType != "p2p" && m.ChatType != "group") {
 		return delivery{}, nil
 	}

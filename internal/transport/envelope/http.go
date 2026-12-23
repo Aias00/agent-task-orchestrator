@@ -7,6 +7,8 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
+const IngressHeader = "X-ATO-Ingress-ID"
+
 // WriteHTTP writes a JSON envelope with the status and cache policy for the response.
 func WriteHTTP(w http.ResponseWriter, res Result, status int) {
 	if status == 0 {
@@ -14,7 +16,7 @@ func WriteHTTP(w http.ResponseWriter, res Result, status int) {
 	}
 	headers := w.Header()
 	if res.IngressID != "" {
-		headers.Set("X-ATO-Ingress-ID", res.IngressID)
+		headers.Set(IngressHeader, res.IngressID)
 	}
 	if res.Error != nil && res.Error.Code == ports.ErrAuthRequired {
 		headers.Set("WWW-Authenticate", "Bearer")

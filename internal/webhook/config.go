@@ -280,10 +280,6 @@ func compileChannelRoute(cfg routeConfig, validSender func(string) bool, anySend
 		(!anySender && len(cfg.SenderOpenIDs) == 0) || len(cfg.SenderOpenIDs) > 128 {
 		return r, errors.New("invalid repo alias, node alias or sender list size")
 	}
-	if cfg.Project != "" && !contract.ValidID(string(cfg.Project), "project") {
-		return r, errors.New("invalid project_id")
-	}
-	r.project = cfg.Project
 	r.repo = cfg.Repo
 	r.node = cfg.Node
 	if cfg.Project != "" && !contract.ValidID(string(cfg.Project), "project") {

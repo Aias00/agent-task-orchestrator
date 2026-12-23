@@ -32,6 +32,7 @@ npm run build
 ```sh
 node scripts/check_tracked_artifacts.mjs
 node --test scripts/check_tracked_artifacts.test.mjs scripts/controller_intent.test.mjs
+node --test scripts/check_doc_links.test.mjs
 ```
 
 ## CI test shards

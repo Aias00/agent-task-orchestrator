@@ -292,7 +292,7 @@ func (s *Local) prepareRunWithHandoff(ctx context.Context, tx *sql.Tx, p ports.R
 			h.LegacyPushRun = ""
 			h.PushProtocol = t.Spec.PushEnabled()
 		}
-		h.Run, h.State, h.Reason, h.Landing = p.RunID, "pending", nil, nil
+		h.Run, h.State, h.Reason, h.Landing, h.Conflict = p.RunID, "pending", nil, nil, nil
 		product, e := productWithReceipt(*t.Product, h)
 		if e != nil {
 			return out, e

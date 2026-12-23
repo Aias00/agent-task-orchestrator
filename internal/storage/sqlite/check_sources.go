@@ -11,13 +11,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
-// bindCheckSources enriches the read projection from the same snapshot as the
-// check rows. Old writers did not link a row to a dispatch and can leave the
-// optional evidence unknown.
-func (s *Local) bindCheckSources(ctx context.Context, tx *sql.Tx, checks []ports.CheckReceipt) error {
-	return s.bindCheckSourcesForSpec(ctx, tx, checks, nil)
-}
-
 func (s *Local) bindTaskCheckSources(ctx context.Context, tx *sql.Tx, id ports.TaskID, checks []ports.CheckReceipt) error {
 	if len(checks) == 0 {
 		return nil
@@ -26,15 +19,14 @@ func (s *Local) bindTaskCheckSources(ctx context.Context, tx *sql.Tx, id ports.T
 	if err != nil {
 		return err
 	}
-	if t.Spec.CheckFiles == nil {
-		return s.bindCheckSources(ctx, tx, checks)
-	}
-	return s.bindCheckSourcesForSpec(ctx, tx, checks, &t.Spec)
+	return s.bindCheckSourcesForSpec(ctx, tx, checks, t.Spec)
 }
 
-func (s *Local) bindCheckSourcesForSpec(ctx context.Context, tx *sql.Tx, checks []ports.CheckReceipt, spec *ports.FrozenSpec) error {
-	if spec != nil && spec.CheckFiles != nil {
-		return s.bindProtectedCheckSources(ctx, tx, *spec, checks)
+// bindCheckSourcesForSpec enriches check rows from the same snapshot. Older
+// rows can lack the dispatch linkage needed to attest to their source.
+func (s *Local) bindCheckSourcesForSpec(ctx context.Context, tx *sql.Tx, checks []ports.CheckReceipt, spec ports.FrozenSpec) error {
+	if spec.CheckFiles != nil {
+		return s.bindProtectedCheckSources(ctx, tx, spec, checks)
 	}
 	type batchKey struct {
 		run     ports.RunID
@@ -74,8 +66,8 @@ func (s *Local) bindCheckSourcesForSpec(ctx context.Context, tx *sql.Tx, checks 
 				if err != nil {
 					return err
 				}
-				if d.Source == "checks" && d.Attempt == key.attempt && d.Binding != nil && d.Binding.Version == 1 && d.Binding.Source != "" && d.Revision != nil &&
-					d.Binding.CheckFiles == "" && (spec == nil || d.Binding.Spec == spec.Digest) &&
+				if d.Source == "checks" && contract.ValidSHA(d.Input) && d.Attempt == key.attempt && d.Binding != nil && d.Binding.Version == 1 && d.Binding.Source != "" && d.Revision != nil &&
+					d.Binding.CheckFiles == "" && d.Binding.Spec == spec.Digest &&
 					record.Get[ports.SHA256](doc, "input_sha256") == d.Input &&
 					record.Equal(record.Get[*ports.Revision](doc, "input_revision"), d.Revision) &&
 					record.Equal(record.Get[*ports.ProductID](doc, "product_id"), d.Product) {
@@ -134,7 +126,7 @@ func (s *Local) verificationSnapshot(ctx context.Context, target ports.TaskBindi
 		if t.Product != nil && (productRunActive || hostRunActive) && t.Product.Base == t.Spec.Base {
 			p := t.Product
 			f.ProductID = &p.ID
-			if p.InputRevision != nil && p.InputSHA256 != nil {
+			if p.InputRevision != nil && p.InputSHA256 != nil && contract.ValidSHA(*p.InputSHA256) {
 				count, err := verificationInputCount(ctx, tx, target.ID, goal != nil)
 				if err != nil {
 					return err
@@ -154,7 +146,6 @@ func (s *Local) verificationSnapshot(ctx context.Context, target ports.TaskBindi
 		}
 		fields := checkFields
 		limit := ""
-		var spec *ports.FrozenSpec
 		checkRunID := f.RunID
 		// Host publication uses a short-lived finalization run as the active
 		// run, while the checks belong to the worker run that produced the
@@ -182,9 +173,6 @@ func (s *Local) verificationSnapshot(ctx context.Context, target ports.TaskBindi
 				}
 			}
 		}
-		if t.Spec.CheckFiles != nil {
-			spec = &t.Spec
-		}
 		if goal != nil {
 			if len(t.Spec.Contract.Acceptance) > ports.TaskGoalCriterionLimit {
 				return record.Error(ports.ErrInputLimit)
@@ -195,7 +183,6 @@ func (s *Local) verificationSnapshot(ctx context.Context, target ports.TaskBindi
 			}
 			fields = `c.id,c.task_id,c.run_id,c.attempt,c.criterion_id,c.state,c.receipt_id,'',` + diagnostic + `,c.product_id,c.base_commit`
 			limit = " LIMIT 257"
-			spec = &t.Spec
 			if f.Inputs == nil || !contract.ValidSHA(f.Inputs.Digest) {
 				f.ProductID = nil
 			}
@@ -208,7 +195,7 @@ func (s *Local) verificationSnapshot(ctx context.Context, target ports.TaskBindi
 		if goal != nil && len(f.Checks) > 256 {
 			return record.Error(ports.ErrInputLimit)
 		}
-		if err = s.bindCheckSourcesForSpec(ctx, tx, f.Checks, spec); err != nil {
+		if err = s.bindCheckSourcesForSpec(ctx, tx, f.Checks, t.Spec); err != nil {
 			return err
 		}
 		if checkRunID != nil {
@@ -239,10 +226,7 @@ func (s *Local) verificationSnapshot(ctx context.Context, target ports.TaskBindi
 		if err != nil {
 			return err
 		}
-		if t.Spec.CheckFiles != nil {
-			return s.bindCheckSourcesForSpec(ctx, tx, checks, &t.Spec)
-		}
-		return s.bindCheckSources(ctx, tx, checks)
+		return s.bindCheckSourcesForSpec(ctx, tx, checks, t.Spec)
 	})
 	return
 }
@@ -262,7 +246,7 @@ func annotateCriterionEvidenceReasons(criteria []ports.CriterionEvidence, inputs
 			reason = "human_decision"
 		case row.Source == nil || row.Source.Event == nil:
 			reason = "missing_dispatch_binding"
-		case row.Source.Binding.Input == nil || inputs == nil:
+		case row.Source.Binding.Input == nil || inputs == nil || !contract.ValidSHA(row.Source.Binding.Input.Digest) || !contract.ValidSHA(inputs.Digest):
 			reason = "missing_closed_inputs"
 		}
 		if reason != "" {

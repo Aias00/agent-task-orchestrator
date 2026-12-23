@@ -432,6 +432,9 @@ func (s *Store) SaveTransition(ctx context.Context, m ports.ParentTransition) er
 		if e != nil {
 			return e
 		}
+		if e = state.Prepare(s.Codec); e != nil {
+			return e
+		}
 		ids := make([]ports.TaskID, 0, len(additions))
 		for _, child := range additions {
 			ids = append(ids, child.Task.ID)
@@ -462,6 +465,9 @@ func (s *Store) SaveTransition(ctx context.Context, m ports.ParentTransition) er
 		}
 		state, additions, e = p.DecodeTransition(m)
 		if e != nil {
+			return e
+		}
+		if e = state.Prepare(s.Codec); e != nil {
 			return e
 		}
 		for _, child := range additions {
@@ -521,17 +527,29 @@ func (s *Store) RequestParentStop(ctx context.Context, id ports.TaskID, epoch po
 		if p.Status == "completed" || p.Status == "notifying" {
 			return record.Error(ports.ErrNotResumable)
 		}
-		return fenceParentStop(ctx, tx, id, epoch)
+		if err := s.traceDAG(ctx, tx, id, []ports.LifecycleEntry{{TaskID: id, Kind: "parent_stop_requested", Facts: record.LifecycleAdmission(ctx)}}); err != nil {
+			return err
+		}
+		return fenceParentStop(ctx, tx, p)
 	})
 }
 
-func fenceParentStop(ctx context.Context, tx pgx.Tx, id ports.TaskID, epoch ports.Epoch) error {
+func fenceParentStop(ctx context.Context, tx pgx.Tx, p clusterParent) error {
+	now := time.Now().UTC()
+	unix := record.Unix(now)
+	if !p.Stop || len(p.State["stop_requested_at"]) == 0 {
+		if err := p.State.Set("stop_requested_at", unix); err != nil {
+			return err
+		}
+	}
+	p.MarkTaskUpdated(p.Task.ID, now)
+	doc, err := p.EncodeState()
+	if err != nil {
+		return err
+	}
 	return changed(ctx, tx, ports.ErrStaleRequest, `UPDATE ato_cluster.workflows
-		SET stop_requested=true,control_epoch=control_epoch+1,
-			updated_at=extract(epoch FROM statement_timestamp()),
-			state=CASE WHEN stop_requested AND state ? 'stop_requested_at' THEN state
-				ELSE jsonb_set(state, '{stop_requested_at}', to_jsonb(extract(epoch FROM statement_timestamp()))) END
-		WHERE id=$1 AND control_epoch=$2`, id, epoch)
+		SET stop_requested=true,control_epoch=control_epoch+1,updated_at=$3,state=$4::jsonb
+		WHERE id=$1 AND control_epoch=$2`, p.Task.ID, p.Epoch, unix, doc)
 }
 
 func (s *Store) AppendParentInput(ctx context.Context, b ports.TaskBinding, i ports.RequestIntent, r ports.InputAddRequest) (out ports.InputRecord, err error) {

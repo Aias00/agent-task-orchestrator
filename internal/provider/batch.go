@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
@@ -328,7 +329,11 @@ func codexTerminationLine(value string, runtime ports.WorkerTransport) *ports.Wo
 func boundedTermination(value string) string {
 	value = strings.TrimSpace(value)
 	if len(value) > 2048 {
-		return value[:2048]
+		n := 2048
+		for n > 0 && !utf8.RuneStart(value[n]) {
+			n--
+		}
+		return value[:n]
 	}
 	return value
 }

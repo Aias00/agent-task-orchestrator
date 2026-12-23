@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -116,6 +117,15 @@ func TestDirectPolicyFix(t *testing.T) {
 			} else {
 				f.call(t, "resume", string(id), "--foreground")
 			}
+			// Host publication can settle after the resume reply. Wait for the
+			// durable completion before asking status for a consistent snapshot.
+			completion, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			waitFixtureCondition(t, completion, "approved task to complete", func() bool {
+				current, err := f.store.Task(completion, id)
+				requireNoError(t, err)
+				return current.Summary.State == "completed"
+			})
+			cancel()
 			row, qs, doc = wait()
 			if row.Summary.State != "completed" {
 				t.Fatalf("approved state=%s blocker=%v doc=%s", row.Summary.State, row.Summary.Blocker, doc)

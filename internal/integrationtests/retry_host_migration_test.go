@@ -380,11 +380,19 @@ func TestRetryHostGitLandsAfterCheckoutConflict(t *testing.T) {
 	must(t, os.WriteFile(path, []byte("local edit"), 0600))
 	row := r.run(t, "blocked", ports.ErrHostGitConflict)
 	c := row.HostGit.Candidate
+	if row.HostGit.Conflict == nil {
+		t.Fatal("original conflict evidence missing")
+	}
 	if string(git(r.repo.Root, "rev-parse", c.Ref)) != string(c.Commit) || string(git(r.repo.Root, "rev-parse", "main")) != string(c.Expected) {
 		t.Fatal("missing task witness or premature primary branch update")
 	}
 	git(r.repo.Root, "restore", "--", "app.py")
 	retryPrepareKind(t, r, ports.RunHostGit)
+	pending, err := r.store.Task(r.ctx, taskOne)
+	must(t, err)
+	if pending.HostGit == nil || pending.HostGit.Conflict != nil {
+		t.Fatalf("retry retained stale conflict evidence: %+v", pending.HostGit)
+	}
 	row = r.run(t, "completed", "")
 	if row.HostGit.Candidate.Commit != c.Commit || string(git(r.repo.Root, "rev-parse", "main")) != string(c.Commit) ||
 		len(git(r.repo.Root, "status", "--porcelain=v1")) != 0 || r.workerCalls != 1 {

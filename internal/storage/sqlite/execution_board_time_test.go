@@ -9,6 +9,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	parentfixture "github.com/Aias00/agent-task-orchestrator/internal/testfixture/parent"
 )
 
 func TestExecutionBoardTimeUsesPersistedTaskAndMemberLifecycle(t *testing.T) {
@@ -74,8 +75,8 @@ func TestExecutionBoardOrderingSQLiteRootAndMemberPages(t *testing.T) {
 	must(t, err)
 	defer p.Close()
 	parent, err := p.CreateParent(ctx, ports.ParentAdmission{
-		Definition: ports.ParentDefinition{Document: record.Document(`{"base_commit":"fixture-base","max_parallel":2,"order":["a","b","c","secret"],
-			"parent":{"worker_contract":{"acceptance":[]}},"nodes":[{"id":"a","spec":{}},{"id":"b","spec":{}},{"id":"c","spec":{}},{"id":"secret","spec":{}}]}`)},
+		Definition: ports.ParentDefinition{Document: parentfixture.Frozen(t, record.Document(`{"base_commit":"fixture-base","max_parallel":2,"order":["a","b","c","secret"],
+			"parent":{"worker_contract":{"acceptance":[]}},"nodes":[{"id":"a","spec":{}},{"id":"b","spec":{}},{"id":"c","spec":{}},{"id":"secret","spec":{}}]}`))},
 		Request: ports.RequestIntent{Caller: boardCaller, Operation: ports.OpSubmit, Key: "board-time-pages", Digest: "fixture"},
 	})
 	must(t, err)

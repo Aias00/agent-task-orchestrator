@@ -56,8 +56,8 @@ sh ./install.sh --closeout "$CLOSEOUT_FILE" --closeout-sha256 "$CLOSEOUT_SHA256"
 
 清单使用 `recorded_at`（RFC 3339）、同目录的 `evidence_file`、`evidence_sha256` 和 `items`。每项包含 `operator_disposition: "closed_after_review"` 和 `task_id`。
 
-- 本机未决请求还需 `operation`、`key_sha256`、`arguments_sha256` 和 `ato_journal_state: "unresolved"`。核验要求原请求在结案时间前已存在，与本机请求主体和完整未决集合匹配。
-- 运行记录还需 `run_id` 和 `ato_disposition`。支持已完成任务的 `EXECUTION_UNKNOWN`、`CLEANUP_BLOCKED`，以及有同一证据摘要和原始对账事件的 `stopped_after_reconciliation`。新增运行或命令、未结束的 workflow、变化的运行或请求凭据会阻止交接。通过预检后，`runtime-status` 仍保留原始未决事实。
+- 本机未决请求填写 `operation`、`key_sha256`、`arguments_sha256` 和 `ato_journal_state: "unresolved"`。原请求必须属于 `@local`，在 `recorded_at` 当时或之前创建，且仍无结果。清单须覆盖请求日志中的全部未完成记录。
+- 运行记录填写当前 `run_id` 和 `ato_disposition`。已完成任务可使用 `EXECUTION_UNKNOWN` 或 `CLEANUP_BLOCKED`，已停止任务可使用 `stopped_after_reconciliation`，后者须有时间匹配且引用同一证据摘要的对账事件。核验同时检查未结算运行、待处理命令、未结束的 workflow 和复核后的状态变化。通过预检后，`runtime-status` 仍显示留存的原始记录。
 
 
 macOS 会检查当前账号的 LaunchAgent。已确认属于同一实例的 job 如果固定到当前旧发行文件，安装器会把它改为稳定的 `ato` 或 `ato-webhook` 入口。对于可识别的字面量 `exec` 包装脚本，只给该 job 写入专用副本。无关的 shell job 会跳过。原先应常驻的服务会重试启动，并核对进程及监听端口或 Unix socket；按需 job 可以回到等待状态。若 macOS 拒绝服务进程访问仓库卷，仍须由用户在系统中授权。
@@ -90,7 +90,7 @@ Linux 会检查当前 systemd 用户管理器的活动 unit，核对直接启动
 
 Linux 有旧启动文件或状态时会主动查询 systemd 用户总线。总线不可用时，先恢复查询能力。独立核实当前账号没有运行或待自动重启的服务使用这些启动路径后，可以传 `--no-services` 记录这项确认。查询成功时切换器仍检查已发现的服务。没有旧启动文件、状态或显式服务的首次安装可在无总线环境进行。
 
-源码安装可加 `--skills-dir DIR`。切换器在关闭准入前暂存控制器的 templates 和 scripts，升级时清理旧包的 SKILL.md 和 references，保留其他用户文件。目标与源是同一目录时沿用该目录。
+源码安装和带 `skills.tar` 的离线安装可加 `--skills-dir DIR`。离线安装在 `--activate BIN_DIR` 后指定该选项。切换器在关闭准入前暂存控制器的 templates 和 scripts，升级时清理旧包的 SKILL.md 和 references，保留其他用户文件。目标与源是同一目录时沿用该目录。
 
 升级锁和备份位于 `BIN_DIR/.ato-upgrade.lock`。同 schema 切换失败，或确认迁移事务尚未提交时，安装器会尝试恢复旧启动文件、服务和准入状态。迁移已提交时，安装器会用新版重试服务启动、Observer 和准入恢复，并保留当前数据。涉及 skill 时，`actions` 记录其独立备份锁的位置。若强制终止、候选已接收工作或恢复过程中无法确认停稳，保留锁与备份。恢复不完整时，先核对实时 schema、准入、PID 和两份启动文件。schema 已推进时继续修复新版服务。旧启动文件是相对软链接时，从原安装位置核实链接目标。待两份文件的版本与服务实例都确认后，再恢复原准入并清理锁。
 

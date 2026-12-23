@@ -2,6 +2,7 @@ package task
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,42 @@ const base = ports.GitOID("0000000000000000000000000000000000000001")
 const productID = ports.ProductID("product-0000000000000000000000000000000000000000000000000000000000000001")
 
 func pointer[T any](v T) *T { return &v }
+
+func TestExplainRecoveryAfterStop(t *testing.T) {
+	for _, tc := range []struct {
+		state ports.TaskState
+		stop  bool
+		want  bool
+	}{
+		{"stop_requested", false, true},
+		{"unknown", true, true},
+		{"completed", false, false},
+		{"stopped", true, false},
+	} {
+		t.Run(string(tc.state), func(t *testing.T) {
+			got := Explain(StatusFacts{Task: ports.TaskSummary{State: tc.state}, Stop: tc.stop,
+				ReportedState: "unknown", Recoverable: true, RunID: pointer(runID)})
+			if slices.Contains(got.ActionNames, "recover") != tc.want {
+				t.Fatalf("actions = %v, want recovery %t", got.ActionNames, tc.want)
+			}
+			if tc.want && got.Reason != "STOP_REQUESTED" {
+				t.Fatalf("reason = %s", got.Reason)
+			}
+		})
+	}
+}
+
+func TestUnknownActionStateIgnoresHistoricalTerminalReason(t *testing.T) {
+	reason := pointer(ports.ErrExecutionUnknown)
+	for _, state := range []string{"completed", "stopped"} {
+		if UnknownActionState(state, reason) {
+			t.Fatalf("historical reason made %s actionable", state)
+		}
+	}
+	if !UnknownActionState("blocked", reason) {
+		t.Fatal("live reconciliation disappeared")
+	}
+}
 
 func TestInputSnapshotAndReplay(t *testing.T) {
 	path := "docs/fixture.md"

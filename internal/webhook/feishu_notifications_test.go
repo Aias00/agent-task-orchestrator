@@ -87,6 +87,18 @@ func TestFeishuOutboxDeduplicatesPollingReceipts(t *testing.T) {
 			if begin != want || sent != want {
 				t.Fatalf("outbox begin=%d, provider sends=%d, want %d each", begin, sent, want)
 			}
+			if tc.wantSend {
+				// A different delivery for the same terminal task is also already covered.
+				for _, id := range []string{notice.ID, strings.Repeat("d", 64)} {
+					notice.ID = id
+					if err := worker.deliver(ctx, route, notice, "chat_id", tc.target); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if begin != 1 || sent != 1 {
+					t.Fatalf("prior Feishu receipt allowed another begin or send: %d, %d", begin, sent)
+				}
+			}
 		})
 	}
 }

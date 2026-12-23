@@ -20,7 +20,10 @@ const files = [
   ...markdownFiles('docs'),
   'examples/cluster/README.md',
   'packaging/go/README.md',
-];
+  'packaging/go/macos-local-sign.md',
+  'web/workbench/README.md',
+  'AGENTS.md',
+].filter((file) => existsSync(resolve(root, file)));
 
 for (const file of files) {
   const markdown = readFileSync(resolve(root, file), 'utf8')

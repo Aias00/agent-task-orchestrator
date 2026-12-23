@@ -17,6 +17,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
+	parentfixture "github.com/Aias00/agent-task-orchestrator/internal/testfixture/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/verification"
 )
 
@@ -109,7 +110,7 @@ func TestHistoricalLocalWorkflowReadmissionUsesAuthoritativeCheckpoint(t *testin
 				"repo_root": repo.Root, "repo_key": repo.Key, "order": []string{"build"}, "parent": workers,
 				"nodes": []any{map[string]any{"id": "build", "depends_on": []string{}, "spec": workers}}})
 			must(t, err)
-			before, err := authority.CreateParent(ctx, ports.ParentAdmission{Definition: ports.ParentDefinition{Document: spec},
+			before, err := authority.CreateParent(ctx, ports.ParentAdmission{Definition: ports.ParentDefinition{Document: parentfixture.Frozen(t, spec)},
 				Request: ports.RequestIntent{Caller: ports.Caller{Principal: "fixture"}, Operation: ports.OpSubmit, Key: "historical", Digest: contract.SHA256(spec)}})
 			must(t, err)
 			checkpoint, err := record.Decode[record.Object](string(before.Document))

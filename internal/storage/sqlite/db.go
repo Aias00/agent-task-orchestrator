@@ -56,8 +56,8 @@ func open(ctx context.Context, path string, version int, mismatch ports.ErrorCod
 	}
 	db := &database{path: path, reader: r, version: version, mismatch: mismatch}
 	if err := db.read(ctx, func(tx *sql.Tx) error {
-		if err := db.requireVersion(ctx, tx); err != nil || readonly {
-			return err
+		if readonly {
+			return nil
 		}
 		return requireWAL(ctx, tx)
 	}); err != nil {
@@ -101,8 +101,14 @@ func mapError(err error) error {
 		return record.Error(ports.ErrBusy)
 	}
 	var sqliteErr *driver.Error
-	if errors.As(err, &sqliteErr) && sqliteErr.Code()&0xff == 14 {
-		return record.Error(ports.ErrNotFound)
+	if errors.As(err, &sqliteErr) {
+		switch sqliteErr.Code() {
+		case 2067, 1555:
+			return record.Error(ports.ErrRequestConflict)
+		}
+		if sqliteErr.Code()&0xff == 14 {
+			return record.Error(ports.ErrNotFound)
+		}
 	}
 	return record.Error(ports.ErrStateCorrupt)
 }
@@ -142,7 +148,12 @@ func transaction(ctx context.Context, pool *sql.DB, action func(*sql.Tx) error) 
 }
 
 func (db *database) read(ctx context.Context, action func(*sql.Tx) error) error {
-	return transaction(ctx, db.reader, action)
+	return transaction(ctx, db.reader, func(tx *sql.Tx) error {
+		if err := db.requireVersion(ctx, tx); err != nil {
+			return err
+		}
+		return action(tx)
+	})
 }
 
 func (db *database) write(ctx context.Context, action func(*sql.Tx) error) error {

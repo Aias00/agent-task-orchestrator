@@ -315,7 +315,7 @@ func landingAncestor(ctx context.Context, root string, before, after ports.GitOI
 	return ancestor(ctx, root, before, after)
 }
 
-func landingCommit(ctx context.Context, root string, env []string, head ports.GitOID, c ports.GitCandidate) (ports.GitOID, error) {
+func landingCommit(ctx context.Context, root string, env []string, head ports.GitOID, targetRef string, c ports.GitCandidate) (ports.GitOID, error) {
 	if head == c.Expected {
 		return c.Commit, nil
 	}
@@ -325,7 +325,7 @@ func landingCommit(ctx context.Context, root string, env []string, head ports.Gi
 	}
 	if len(conflicts) != 0 {
 		return "", landingConflictFailure("verified product conflicts with the primary branch", ports.LandingConflict{
-			Category: landingConflictTextMerge, Paths: conflicts, FrozenBase: c.Product.Base,
+			Category: landingConflictTextMerge, Paths: conflicts, FrozenBase: c.Product.Base, TargetRef: targetRef,
 			Candidate: c.Commit, TargetHead: head, Recovery: "landing_repair",
 		})
 	}
@@ -410,7 +410,7 @@ func (r *Repository) landProduct(ctx context.Context, wt ports.Worktree, c ports
 		baseline := t.head
 		if !t.landed || plan != nil && !t.witnessed {
 			if plan == nil {
-				commit, err = landingCommit(ctx, root, env, t.head, c)
+				commit, err = landingCommit(ctx, root, env, t.head, t.ref, c)
 			} else {
 				commit, err = r.repairedLandingCommit(ctx, wt, env, t, c, plan)
 				baseline = plan.Target
@@ -456,7 +456,7 @@ func (r *Repository) landProduct(ctx context.Context, wt ports.Worktree, c ports
 			if readErr != nil || branchErr != nil || head == t.head && branch == t.checkout {
 				var api *ports.APIError
 				if errors.As(err, &api) && api.Conflict != nil {
-					api.Conflict.FrozenBase, api.Conflict.Candidate = c.Expected, c.Commit
+					api.Conflict.FrozenBase, api.Conflict.Candidate = c.Product.Base, c.Commit
 					api.Conflict.TargetRef, api.Conflict.TargetHead = t.ref, t.head
 					if api.Conflict.Receipt == nil && t.witness != "" {
 						api.Conflict.Receipt = &ports.LandingReceipt{Target: t.ref, Head: t.witness}

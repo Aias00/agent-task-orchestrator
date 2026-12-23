@@ -16,6 +16,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	parentfixture "github.com/Aias00/agent-task-orchestrator/internal/testfixture/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 	rest "github.com/Aias00/agent-task-orchestrator/internal/transport/http"
@@ -64,6 +65,7 @@ func TestExecutionBoardBrowser(t *testing.T) {
 		"nodes":[{"id":"prepare","depends_on":[],"spec":{"worker_contract":{"objective":"Prepare inputs","acceptance":[]}}},
 		{"id":"package","depends_on":["prepare"],"spec":{"worker_contract":{"objective":"Package release","acceptance":[]}}}]}`,
 		base, repo.Alias, repo.Root, repo.Key)
+	parentDoc = parentfixture.Frozen(t, parentDoc)
 	parent, err := local.Parents.CreateParent(ctx, ports.ParentAdmission{
 		Definition: ports.ParentDefinition{Document: parentDoc},
 		Request: ports.RequestIntent{Caller: ports.Caller{Principal: "alice", Authority: ports.LocalAuthority},

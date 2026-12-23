@@ -255,7 +255,7 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 	receipt := map[string]any{"attempt": r.binding.Attempt, "status": result.Status, "dispatch_id": intent.Ref.ID,
 		"reported": result.Reported, "failure_code": result.FailureCode, "exit_code": result.ExitCode}
 	if result.Termination != nil {
-		receipt["diagnostic"] = result.Termination
+		receipt["diagnostic"] = r.redactedTermination(result.Termination)
 	}
 	if decision.effect == ports.EffectApplied && result.Reported {
 		r.workerDispatch = intent.Ref
@@ -347,6 +347,9 @@ func (r *execution) workerFailure(ctx context.Context, d workerDecision, result 
 		}
 	}
 	detail := r.preExecutionDiagnostic(d, result)
+	if d.diagnostic != nil {
+		d.diagnostic = r.redactedTermination(d.diagnostic)
+	}
 	return r.event(ctx, "worker_failure_evidence", struct {
 		failureEvidence
 		Provider    ports.ProviderKind                 `json:"provider"`
@@ -360,6 +363,17 @@ func (r *execution) workerFailure(ctx context.Context, d workerDecision, result 
 		Binding     ports.SHA256                       `json:"failure_binding_sha256,omitempty"`
 		Diagnostic  *ports.WorkerTerminationDiagnostic `json:"diagnostic,omitempty"`
 	}{f, r.agent.Kind, r.agent.Transport, fingerprint, r.binding.Attempt, intent.Ref.ID, d.retry, detail, cause, binding, d.diagnostic})
+}
+
+func (r *execution) redactedTermination(d *ports.WorkerTerminationDiagnostic) *ports.WorkerTerminationDiagnostic {
+	if d == nil {
+		return nil
+	}
+	c := *d
+	c.Reason = r.text(c.Reason, 2048)
+	c.Stdout = r.text(c.Stdout, 2048)
+	c.Stderr = r.text(c.Stderr, 2048)
+	return &c
 }
 
 func (r *execution) preExecutionDiagnostic(d workerDecision, result ports.WorkerResult) string {

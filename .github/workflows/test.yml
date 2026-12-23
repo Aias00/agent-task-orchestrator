@@ -78,6 +78,7 @@ jobs:
           node scripts/check_tracked_artifacts.mjs
           node scripts/check_doc_links.mjs
           node --test scripts/check_tracked_artifacts.test.mjs
+          node --test scripts/check_doc_links.test.mjs
       - name: Verify Workbench tests and committed release
         shell: bash
         run: |

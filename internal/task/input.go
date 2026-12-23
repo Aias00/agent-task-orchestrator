@@ -24,9 +24,6 @@ const MaxInputBytes = 24 * 1024
 
 var credentialPattern = regexp.MustCompile(`(?i)\b(?:sk-[a-z0-9_-]{16,}|gh[pousr]_[a-z0-9]{16,}|github_pat_[a-z0-9_]{16,}|bearer\s+[a-z0-9._~+/=-]{16,}|eyJ[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]{8,})`)
 
-var sensitivePaths = []string{".git", ".codex", ".cursor", ".ato", ".pi", ".aws", ".ssh",
-	".claude", ".gemini", ".mcp.json", ".env", ".envrc"}
-
 func inputWhitespace(r rune) bool { return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f }
 
 func validMaterialPath(path string) bool {
@@ -34,11 +31,7 @@ func validMaterialPath(path string) bool {
 		len(path) >= 3 && path[1:3] == ":/" && (path[0] >= 'A' && path[0] <= 'Z' || path[0] >= 'a' && path[0] <= 'z') {
 		return false
 	}
-	return contract.ValidRelativePath(path, true, func(part string) bool {
-		lower := strings.ToLower(part)
-		return !slices.Contains(sensitivePaths, lower) && !strings.HasPrefix(lower, ".env.") && lower != "credentials" &&
-			!strings.HasSuffix(lower, ".pem") && !strings.HasSuffix(lower, ".key")
-	})
+	return contract.ValidRelativePath(path, true, contract.PublicEvidencePathComponent)
 }
 
 func InputArguments(request ports.InputAddRequest) (map[string]any, error) {
@@ -180,7 +173,7 @@ func inputRecordFields(record ports.InputRecord, doc map[string]any) map[string]
 	return doc
 }
 
-func InputRecordFromDocument(doc ports.JSONDocument) (ports.InputRecord, error) {
+func inputRecordFromDocument(doc ports.JSONDocument) (ports.InputRecord, error) {
 	var out ports.InputRecord
 	bad := contract.Error(ports.ErrStateCorrupt, nil)
 	checked, err := (contract.Codec{}).StrictObject(doc, ports.ErrStateCorrupt)
@@ -232,7 +225,11 @@ func InputRecordFromDocument(doc ports.JSONDocument) (ports.InputRecord, error) 
 		out.Materials = append(out.Materials, material)
 	}
 	if fields.Source != nil {
-		out.SourceRef, err = contract.ValidateSourceReference(fields.Source)
+		source, err := contract.ParseObject(fields.Source, ports.ErrStateCorrupt)
+		if err != nil {
+			return ports.InputRecord{}, bad
+		}
+		out.SourceRef, err = contract.ParseSourceReference(source)
 		if err != nil {
 			return ports.InputRecord{}, bad
 		}
@@ -260,7 +257,7 @@ func FreezeInputDocuments(id ports.TaskID, docs []ports.JSONDocument, selected *
 	values := make([]ports.JSONDocument, 0, count)
 	total := 0
 	for i, doc := range docs[:count] {
-		record, err := InputRecordFromDocument(doc)
+		record, err := inputRecordFromDocument(doc)
 		if err != nil || record.TaskID != id || record.Revision != ports.Revision(i+1) {
 			return ports.InputSnapshot{}, bad
 		}

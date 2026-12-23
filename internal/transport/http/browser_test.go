@@ -33,6 +33,15 @@ func configureProjectCapabilities(g *gateway.Gateway, p *application.Projects) {
 	g.Backend.Identity = p
 }
 
+func TestPrepareBrowserRequestDefaultFormLimit(t *testing.T) {
+	post := httptest.NewRequest(http.MethodPost, "/board", strings.NewReader("action=resume"))
+	post.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	if !prepareBrowserRequest(response, post, 0, true) || post.PostForm.Get("action") != "resume" {
+		t.Fatalf("default browser form limit rejected valid POST: %d, %v", response.Code, post.PostForm)
+	}
+}
+
 func testBrowserService() (*Service, *taskBrowser) {
 	cfg := auth.Config{
 		AllowedHosts:   map[string]bool{"127.0.0.1:8787": true},

@@ -10,7 +10,6 @@ import (
 func TestCheckImportsAllowsLegacyAndTestImports(t *testing.T) {
 	const module = "example.org/ato"
 	root := fixture(t, map[string]string{
-		"internal/contract/results.go":         `import "example.org/ato/internal/credential"`,
 		"internal/cluster/queries.go":          "import p `example.org/ato/internal/presentation`",
 		"internal/cluster/query_evidence.go":   "import . \"example.org/ato/internal/presentation\"",
 		"internal/storage/sqlite/runs_test.go": "import _ \"example.org/ato/internal/transport/auth\"",
@@ -21,8 +20,27 @@ func TestCheckImportsAllowsLegacyAndTestImports(t *testing.T) {
 		)
 		// import "example.org/ato/internal/presentation"`,
 	})
-	if err := checkImports(root, module); err != nil {
+	if err := checkImportsWithLegacy(root, module, map[string][]string{
+		"internal/cluster/queries.go":        {"internal/presentation"},
+		"internal/cluster/query_evidence.go": {"internal/presentation"},
+	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCheckImportsRejectsUnusedExemptions(t *testing.T) {
+	const module = "example.org/ato"
+	root := fixture(t, map[string]string{
+		"internal/cluster/queries.go": `// import "example.org/ato/internal/presentation"`,
+	})
+	err := checkImportsWithLegacy(root, module, map[string][]string{
+		"internal/cluster/queries.go": {"internal/presentation"},
+		"internal/cluster/missing.go": {"internal/presentation"},
+	})
+	for _, path := range []string{"internal/cluster/queries.go", "internal/cluster/missing.go"} {
+		if err == nil || !strings.Contains(err.Error(), path+": unused legacy import exemption") {
+			t.Fatalf("missing diagnostic for %s: %v", path, err)
+		}
 	}
 }
 
@@ -44,7 +62,7 @@ func TestCheckImportsRejectsNewProductionEdges(t *testing.T) {
 		{"internal/contract/another.go", `import "example.org/ato/internal/credential"`, "internal/credential"},
 	} {
 		t.Run(test.path, func(t *testing.T) {
-			err := checkImports(fixture(t, map[string]string{test.path: test.source}), module)
+			err := checkImportsWithLegacy(fixture(t, map[string]string{test.path: test.source}), module, nil)
 			if err == nil || !strings.Contains(err.Error(), test.path+":") ||
 				!strings.Contains(err.Error(), "forbidden direct dependency on "+module+"/"+test.importPath) {
 				t.Fatalf("expected diagnostic for %s, got %v", test.importPath, err)
@@ -93,7 +111,12 @@ func TestCheckImportsAllowsCompositionRootAndRecordedExceptions(t *testing.T) {
 		"internal/parent/state.go":               `import "example.org/ato/internal/storage/record"`,
 		"internal/cluster/record.go":             `import "example.org/ato/internal/storage/record"`,
 	})
-	if err := checkImports(root, module); err != nil {
+	exemptions := map[string][]string{
+		"internal/application/team_resources.go": legacyImports["internal/application/team_resources.go"],
+		"internal/runtime/worker.go":             legacyImports["internal/runtime/worker.go"],
+		"internal/parent/state.go":               legacyImports["internal/parent/state.go"],
+	}
+	if err := checkImportsWithLegacy(root, module, exemptions); err != nil {
 		t.Fatal(err)
 	}
 }

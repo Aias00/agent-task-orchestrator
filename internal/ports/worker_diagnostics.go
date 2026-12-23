@@ -96,10 +96,6 @@ type WorkerDiagnosticReceipt struct {
 	Generation      *Generation          `json:"generation,omitempty"`
 }
 
-func (r DoctorReport) HasWorkerDiagnostics() bool {
-	return len(r.WorkerDiagnostics) != 0 || len(r.WorkerReceipts) != 0 || r.WorktreeStorage != nil || r.RepositoryAccess != nil
-}
-
 func (r DoctorReport) WithoutWorkerDiagnostics() DoctorReport {
 	r.WorkerDiagnostics, r.WorkerReceipts, r.WorktreeStorage, r.RepositoryAccess = nil, nil, nil, nil
 	return r

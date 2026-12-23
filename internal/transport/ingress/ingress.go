@@ -10,7 +10,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 )
 
-const Header = "X-ATO-Ingress-ID"
+const Header = envelope.IngressHeader
 
 const (
 	CLI      = "cli"

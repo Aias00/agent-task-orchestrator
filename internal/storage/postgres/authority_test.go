@@ -14,6 +14,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	parentfixture "github.com/Aias00/agent-task-orchestrator/internal/testfixture/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/testfixture/postgres"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -251,7 +252,7 @@ func TestExpiredLeaseAndUnknownKeepCapacityReserved(t *testing.T) {
 func TestParentSlotAndStateRollbackTogether(t *testing.T) {
 	s, ctx := testAuthority(t)
 	spec := json.RawMessage(`{"base_commit":"fixture-base","repo_alias":"fixture","repo_root":"fixture","repo_key":"fixture","max_parallel":1,"order":["child"],"integration_node_id":"node","final_node_id":"node","bindings":{"node":{"root":"/fixture","key":"/fixture/.git"}},"parent":{"base_ref":"fixture-base","worker_contract":{"acceptance":[]}},"nodes":[{"id":"child","node_id":"node","depends_on":[],"spec":{"base_ref":"fixture-base","worker_contract":{"acceptance":[]}}}]}`)
-	p, e := s.CreateParent(ctx, ports.ParentAdmission{Definition: ports.ParentDefinition{Document: spec},
+	p, e := s.CreateParent(ctx, ports.ParentAdmission{Definition: ports.ParentDefinition{Document: parentfixture.Frozen(t, spec)},
 		Request: ports.RequestIntent{Caller: ports.Caller{Principal: "fixture"}, Key: "parent", Digest: "fixture-digest", Operation: "submit"}})
 	if e != nil {
 		t.Fatal(e)

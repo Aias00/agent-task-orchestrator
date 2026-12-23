@@ -102,7 +102,8 @@ func (s *Store) TaskIngress(ctx context.Context, tasks []ports.TaskID, principal
 	}
 	err = s.tx(ctx, true, true, func(tx pgx.Tx) error {
 		rows, e := tx.Query(ctx, "SELECT "+ingressFields+` FROM ato_cluster.lifecycle_ingress WHERE task=ANY($1)
-			AND seq>$2 AND principal=$3 AND authority=$4 AND outcome<>'rejected' ORDER BY seq LIMIT $5`, ids, cursor, principal, authority, limit)
+			AND seq>$2 AND principal<>'' AND ($3='' OR principal=$3)
+			AND authority=$4 AND outcome<>'rejected' ORDER BY seq LIMIT $5`, ids, cursor, principal, authority, limit)
 		if e != nil {
 			return e
 		}

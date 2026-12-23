@@ -17,6 +17,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation/execution"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	parentfixture "github.com/Aias00/agent-task-orchestrator/internal/testfixture/parent"
 )
 
 type boardTestAuth struct {
@@ -250,16 +251,16 @@ func TestExecutionBoardInsightsLocalPaginationAndAuthorization(t *testing.T) {
 	standalone, err := s.Task(ctx, fixtureTask)
 	must(t, err)
 	parent, err := p.CreateParent(ctx, ports.ParentAdmission{
-		Definition: ports.ParentDefinition{Document: record.Document(`{"base_commit":"fixture-base","max_parallel":2,"order":["one","two","secret"],
+		Definition: ports.ParentDefinition{Document: parentfixture.Frozen(t, record.Document(`{"base_commit":"fixture-base","max_parallel":2,"order":["one","two","secret"],
 			"parent":{"worker_contract":{"acceptance":[]}},"nodes":[
 			{"id":"one","depends_on":["two","secret"],"spec":{"worker_contract":{"acceptance":[]}}},
 			{"id":"two","depends_on":[],"spec":{"worker_contract":{"acceptance":[]}}},
-			{"id":"secret","depends_on":[],"spec":{"worker_contract":{"acceptance":[]}}}]}`)},
+			{"id":"secret","depends_on":[],"spec":{"worker_contract":{"acceptance":[]}}}]}`))},
 		Request: ports.RequestIntent{Caller: boardCaller, Operation: ports.OpSubmit, Key: "board-parent", Digest: "board-fixture"},
 	})
 	must(t, err)
 	root := parent.Task.ID
-	one, two, secret := parent.Children[0], parent.Children[1], parent.Children[2]
+	secret, two, one := parent.Children[0], parent.Children[1], parent.Children[2]
 	authorized := map[ports.TaskID]ports.TaskBinding{
 		fixtureTask: standalone.Summary.Task, root: parent.Task, one.Task.ID: one.Task, two.Task.ID: two.Task, parent.Final.Task.ID: parent.Final.Task,
 	}
@@ -538,9 +539,9 @@ func TestBoardLocalProjectionProjectsOnlyCurrentMemberObservations(t *testing.T)
 	must(t, err)
 	defer p.Close()
 	parent, err := p.CreateParent(ctx, ports.ParentAdmission{
-		Definition: ports.ParentDefinition{Document: record.Document(`{"base_commit":"fixture-base","max_parallel":1,"order":["child"],
+		Definition: ports.ParentDefinition{Document: parentfixture.Frozen(t, record.Document(`{"base_commit":"fixture-base","max_parallel":1,"order":["child"],
 			"repo_root":"/fixture/repo","repo_key":"/fixture/repo/.git",
-			"parent":{"worker_contract":{"acceptance":[]}},"nodes":[{"id":"child","depends_on":[],"spec":{"worker_contract":{"acceptance":[]}}}]}`)},
+			"parent":{"worker_contract":{"acceptance":[]}},"nodes":[{"id":"child","depends_on":[],"spec":{"worker_contract":{"acceptance":[]}}}]}`))},
 		Request: ports.RequestIntent{Caller: boardCaller, Operation: ports.OpSubmit, Key: "member", Digest: "fixture"},
 	})
 	must(t, err)

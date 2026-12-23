@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/projectsql"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/jackc/pgx/v5"
 )
@@ -148,7 +149,7 @@ func lockWorkerCapacity(ctx context.Context, tx pgx.Tx, node ports.NodeID, exclu
 		function = "pg_try_advisory_xact_lock"
 	}
 	var locked bool
-	if err := tx.QueryRow(ctx, "SELECT "+function+"(hashtextextended('ato-worker-maintenance:'||$1::text, 0))", node).Scan(&locked); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT "+function+"($1, hashtext($2::text))", projectsql.PostgresWorkerCapacityNamespace, node).Scan(&locked); err != nil {
 		return err
 	}
 	if !locked {

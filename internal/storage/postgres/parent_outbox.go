@@ -169,6 +169,9 @@ func (s *Store) dshSessionRegistered(ctx context.Context, tx pgx.Tx, c ports.Cal
 // Closing the dedicated connection releases the session lock on normal exit
 // or process failure. Individual deliveries still use the durable row CAS.
 func (s *Store) AcquireParentObserver(ctx context.Context) (func(), error) {
+	if s.Pool == nil {
+		return nil, record.Error(ports.ErrUnsupportedCapability)
+	}
 	conn, err := pgx.ConnectConfig(ctx, s.Pool.Config().ConnConfig.Copy())
 	if err != nil {
 		return nil, mapError(err)

@@ -7,6 +7,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	parentfixture "github.com/Aias00/agent-task-orchestrator/internal/testfixture/parent"
 )
 
 const noticeParentSpec = `{"base_commit":"fixture-base","repo_alias":"fixture","repo_root":"fixture","repo_key":"fixture","max_parallel":1,"order":["child"],"integration_node_id":"node","final_node_id":"node","bindings":{"node":{"root":"/fixture","key":"/fixture/.git"}},"parent":{"base_ref":"fixture-base","worker_contract":{"acceptance":[]}},"nodes":[{"id":"child","node_id":"node","depends_on":[],"spec":{"base_ref":"fixture-base","worker_contract":{"acceptance":[]}}}]}`
@@ -14,7 +15,7 @@ const noticeParentSpec = `{"base_commit":"fixture-base","repo_alias":"fixture","
 func TestClusterParentTransitionCreatesNoRunNoticeAndRevokedOwnerCannotSend(t *testing.T) {
 	s, ctx := testAuthority(t)
 	target := "12345678-1234-4234-9234-123456789abc"
-	before, err := s.CreateParent(ctx, ports.ParentAdmission{Definition: ports.ParentDefinition{Document: json.RawMessage(noticeParentSpec)},
+	before, err := s.CreateParent(ctx, ports.ParentAdmission{Definition: ports.ParentDefinition{Document: parentfixture.Frozen(t, json.RawMessage(noticeParentSpec))},
 		Request: ports.RequestIntent{Caller: ports.Caller{Principal: "fixture"}, Key: "parent-notify", Digest: "fixture-digest", Operation: ports.OpSubmit},
 		Origin:  ports.SubmissionOrigin{Kind: "codex", SessionID: &target}})
 	if err != nil {
@@ -68,7 +69,7 @@ func TestClusterDSHParentInboxUsesRegisteredPolicyAndImmutableOrigin(t *testing.
 	target := "session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 	other := "session-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 	c := ports.Caller{Principal: "fixture", Authority: ports.ClusterAuthority, Origin: ports.OriginMCP, DSHSession: ports.DSHSessionID(target)}
-	a := ports.ParentAdmission{Definition: ports.ParentDefinition{Document: json.RawMessage(noticeParentSpec)},
+	a := ports.ParentAdmission{Definition: ports.ParentDefinition{Document: parentfixture.Frozen(t, json.RawMessage(noticeParentSpec))},
 		Request: ports.RequestIntent{Caller: c, Key: "parent-dsh", Digest: "fixture-digest", Operation: ports.OpSubmit},
 		Origin:  ports.SubmissionOrigin{Kind: "dsh", SessionID: &target}}
 	if _, err := s.CreateParent(ctx, a); !record.Is(err, ports.ErrForbidden) {

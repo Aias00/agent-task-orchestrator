@@ -409,14 +409,6 @@ func validArgument(value any, rule object) bool {
 
 var sourceReference = sourceReferenceSchema()
 
-func ValidateSourceReference(doc ports.JSONDocument) (*ports.SourceRef, error) {
-	raw, err := parseObject(doc, ports.ErrUsage)
-	if err != nil {
-		return nil, err
-	}
-	return ParseSourceReference(raw)
-}
-
 func ParseSourceReference(raw map[string]any) (*ports.SourceRef, error) {
 	required := sourceReference["required"].([]string)
 	properties := sourceReference["properties"].(object)

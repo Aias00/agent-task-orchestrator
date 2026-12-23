@@ -1,7 +1,6 @@
 package record
 
 import (
-	"bytes"
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
@@ -340,22 +339,11 @@ func ParentForCreate(codec ports.ContractCodec, a ports.ParentAdmission, id port
 	if e = p.TrackTaskTimes(codec, nil, p.Updated); e != nil {
 		return p, e
 	}
-	e = p.Verify(codec)
+	if _, e = contract.ReadFrozenParent(p.SpecDoc, p.SpecDigest, p.Task.Repository); e != nil {
+		return p, e
+	}
+	e = p.Prepare(codec)
 	return p, e
-}
-
-// Verify verifies a parent specification before storing it.
-func (p *Parent) Verify(codec ports.ContractCodec) error {
-	if err := p.Prepare(codec); err != nil {
-		return err
-	}
-	// Historical definitions may omit fields required for new plans.
-	if bytes.Contains(p.SpecDoc, []byte(`"covers_parent"`)) || bytes.Contains(p.SpecDoc, []byte(`"final_only"`)) ||
-		bytes.Contains(p.SpecDoc, []byte(`"deliverables"`)) || bytes.Contains(p.SpecDoc, []byte(`"consumes"`)) || bytes.Contains(p.SpecDoc, []byte(`"frozen_check_files"`)) {
-		_, err := contract.ReadFrozenParent(p.SpecDoc, p.SpecDigest, p.Task.Repository)
-		return err
-	}
-	return nil
 }
 
 // Prepare checks the stored digest and populates derived reader fields.
@@ -363,8 +351,7 @@ func (p *Parent) Prepare(codec ports.ContractCodec) error {
 	if codec == nil {
 		return Error(ports.ErrInvalidJSON)
 	}
-	canonicalBytes := Digest(p.SpecDoc) == p.SpecDigest
-	if !canonicalBytes {
+	if Digest(p.SpecDoc) != p.SpecDigest {
 		canonical, err := codec.CanonicalJSON(p.SpecDoc)
 		if err != nil {
 			return err
@@ -374,13 +361,9 @@ func (p *Parent) Prepare(codec ports.ContractCodec) error {
 		}
 	}
 	prepare := func(f *ports.FrozenSpec) error {
-		document := f.Document
-		var err error
-		if !canonicalBytes {
-			document, err = codec.CanonicalJSON(document)
-			if err != nil {
-				return err
-			}
+		document, err := codec.CanonicalJSON(f.Document)
+		if err != nil {
+			return err
 		}
 		f.Digest = Digest(document)
 		if f.Reviewer != nil {

@@ -185,7 +185,7 @@ func parseChatDecision(content string) (chatDecision, error) {
 	case contract.ValidAlias(d.Inspect), contract.ValidAlias(d.CleanupList), d.CleanupFirst > 0:
 		return d, nil
 	case d.Action != nil &&
-		contract.ValidAlias(d.Action.Repo) && webhook.ValidMaterial(strings.TrimSpace(d.Action.Request), maxTaskBytes):
+		(d.Action.Repo == "" || contract.ValidAlias(d.Action.Repo)) && webhook.ValidMaterial(strings.TrimSpace(d.Action.Request), maxTaskBytes):
 		return d, nil
 	default:
 		return chatDecision{}, errChatModel

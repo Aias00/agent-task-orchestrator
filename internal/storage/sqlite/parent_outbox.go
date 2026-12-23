@@ -20,9 +20,11 @@ func (s *Parents) PendingParentNotices(ctx context.Context) (out []ports.Notific
 			return record.Decode[ports.Notification](raw)
 		}, `SELECT json_extract(n.value,'$.Notice') FROM workflows w
 			JOIN json_each(w.state_json,'$.receipt_outbox.`+record.ParentNoticeField+`') n
-			WHERE w.id LIKE 'task-%' AND (json_extract(n.value,'$.Notice.State')='pending'
+			WHERE w.id LIKE 'task-%' AND json_extract(w.state_json,'$.backend')='local'
+				AND COALESCE(json_extract(w.state_json,'$.cluster_mirror'),0)=0
+				AND (json_extract(n.value,'$.Notice.State')='pending'
 				OR (json_extract(n.value,'$.Notice.State')='claimed' AND julianday(json_extract(n.value,'$.Expires'))<=julianday('now')))
-			ORDER BY json_extract(n.value,'$.Notice.UpdatedAt'), n.key LIMIT 100`)
+			ORDER BY julianday(json_extract(n.value,'$.Notice.UpdatedAt')), n.key LIMIT 100`)
 		return err
 	})
 	return

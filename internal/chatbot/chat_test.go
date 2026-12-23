@@ -16,6 +16,16 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/webhook/webhooktest"
 )
 
+func TestParseChatDecisionAllowsWorkspaceWithoutAlias(t *testing.T) {
+	d, err := parseChatDecision(`{"action":{"repo":"","request":"Review this workspace"}}`)
+	if err != nil || d.Action == nil || d.Action.Repo != "" {
+		t.Fatalf("decision = %+v, %v", d, err)
+	}
+	if _, err := parseChatDecision(`{"action":{"repo":"bad alias","request":"Review this workspace"}}`); err == nil {
+		t.Fatal("invalid alias was accepted")
+	}
+}
+
 func TestCodexProviderUsesWebhookModel(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

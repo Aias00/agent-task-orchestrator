@@ -18,6 +18,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
+	parentfixture "github.com/Aias00/agent-task-orchestrator/internal/testfixture/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/cli"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
@@ -130,7 +131,7 @@ func seedParentFrom(t *testing.T, f *localFixture, order []string, nodes json.Ra
 		"nodes":  nodes,
 	})
 	must(t, err)
-	row, err := p.CreateParent(f.ctx, ports.ParentAdmission{Definition: ports.ParentDefinition{Document: spec},
+	row, err := p.CreateParent(f.ctx, ports.ParentAdmission{Definition: ports.ParentDefinition{Document: parentfixture.Frozen(t, spec)},
 		Request: ports.RequestIntent{Caller: caller, Operation: ports.OpSubmit, Key: "parent", Digest: "fixture-digest"},
 		Origin:  origin})
 	must(t, err)

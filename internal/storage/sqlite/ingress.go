@@ -132,8 +132,9 @@ func (r *Requests) TaskIngress(ctx context.Context, tasks []ports.TaskID, princi
 	}
 	err = r.read(ctx, func(tx *sql.Tx) error {
 		rows, e := tx.QueryContext(ctx, "SELECT "+ingressFields+` FROM lifecycle_ingress
-			WHERE task IN (SELECT value FROM json_each(?)) AND seq>? AND principal<>'' AND authority=?
-			AND (?='' OR principal=?) ORDER BY seq LIMIT ?`, string(doc), cursor, authority, principal, principal, limit)
+			WHERE task IN (SELECT value FROM json_each(?)) AND seq>? AND principal<>'' AND (?='' OR principal=?)
+			AND authority=? AND outcome<>'rejected'
+			ORDER BY seq LIMIT ?`, string(doc), cursor, principal, principal, authority, limit)
 		if e != nil {
 			return e
 		}

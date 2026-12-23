@@ -24,6 +24,9 @@ func TerminalState(state string) bool {
 }
 
 func UnknownActionState(state string, reason *ports.ErrorCode) bool {
+	if TerminalState(state) {
+		return false
+	}
 	return state == "unknown" || state == "dispatch_unknown" || reason != nil &&
 		(*reason == ports.ErrExecutionUnknown || *reason == ports.ErrInputDeliveryUnknown || *reason == "DISPATCH_UNKNOWN")
 }

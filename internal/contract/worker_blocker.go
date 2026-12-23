@@ -34,6 +34,9 @@ var credentialURL = regexp.MustCompile(`(?i)(?:-----BEGIN (?:[A-Z ]+ )?PRIVATE K
 // DecodeWorkerBlocker also guards reads of older, absent or malformed event
 // receipts. It accepts the same detail shape as the provider result parser.
 func DecodeWorkerBlocker(data ports.JSONDocument) (*ports.WorkerBlockerDetails, error) {
+	if len(data) > WorkerBlockerEventMaxBytes {
+		return nil, errWorkerBlockerDetailTooLarge
+	}
 	raw, err := parseObject(data, ports.ErrInvalidEvidence)
 	if err != nil {
 		return nil, err
@@ -110,8 +113,8 @@ func workerBlockerDetails(value any) (*ports.WorkerBlockerDetails, error) {
 			path, _ := ref["path"].(string)
 			observation, _ := ref["observation"].(string)
 			if !hasFields(ref, []string{"path", "observation"}, []string{"lines"}) ||
-				len(path) > blockerPathMax || !blockerPath.MatchString(path) || !ValidRelativePath(path, true, nil) ||
-				privateBlockerPath(path) || !blockerTextOK(observation) {
+				len(path) > blockerPathMax || !blockerPath.MatchString(path) ||
+				!ValidRelativePath(path, true, PublicEvidencePathComponent) || !blockerTextOK(observation) {
 				return nil, bad
 			}
 			lines := ""
@@ -173,10 +176,13 @@ func workerTextMatches(value any, matches func(string) bool) bool {
 	return false
 }
 
-func privateBlockerPath(path string) bool {
-	return slices.ContainsFunc(strings.Split(strings.ToLower(path), "/"), func(part string) bool {
-		return part == ".git" || part == ".ssh" || part == ".aws" || part == ".codex" ||
-			part == ".env" || strings.HasPrefix(part, ".env.") || part == "credentials" ||
-			strings.HasSuffix(part, ".pem") || strings.HasSuffix(part, ".key")
-	})
+// PublicEvidencePathComponent excludes directories and files that can carry credentials.
+func PublicEvidencePathComponent(part string) bool {
+	part = strings.ToLower(part)
+	switch part {
+	case ".git", ".codex", ".cursor", ".ato", ".pi", ".aws", ".ssh", ".claude", ".gemini",
+		".mcp.json", ".env", ".envrc", "credentials":
+		return false
+	}
+	return !strings.HasPrefix(part, ".env.") && !strings.HasSuffix(part, ".pem") && !strings.HasSuffix(part, ".key")
 }
