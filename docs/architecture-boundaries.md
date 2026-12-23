@@ -114,3 +114,30 @@ cluster publication fence. Its `Equal` and `Is` functions remain thin
 compatibility wrappers for callers outside this migration slice. New Core
 business code should use `ports.Equal` and `ports.Is` so database codecs do not
 spread into domain logic.
+
+## Runtime composition guardrail
+
+`runtime.Executor` exposes compatibility fields during the migration. New
+cross-package composition goes through `runtime.NewExecutor` with
+`TaskRuntimeDependencies`, `VerificationDeliveryDependencies`, and
+`HostExecutionDependencies`. Same-package runtime code and tests can compose
+the executor directly.
+
+Run `go run ./scripts/runtimecomposition` to check the Go packages under
+`internal/` for the current build configuration. CI runs the check on macOS
+and Linux. The checker uses the Go AST and type information to report executor
+literals and field writes by file and line. It resolves aliases, dot imports,
+and fields reached through fixture structs or inferred values. It also checks
+external tests, including `runtime_test`.
+
+The `fixtureExecutorFields` function in
+`internal/integrationtests/runtime_composition_test.go` is the only
+cross-package test helper allowed to take addresses of executor fields.
+Some scenarios replace a single adapter between runs to inject faults or reopen
+a store. The helper preserves the executor shared by the fixture, its launcher,
+and the application. Fixture construction still uses the dependency groups.
+
+The checker allows four existing assignments in
+`internal/transport/host/bootstrap.go` while that production file is outside
+the migration scope. Each assignment is allowed once in `Bootstrap`. New field
+writes are checked in that file as well.

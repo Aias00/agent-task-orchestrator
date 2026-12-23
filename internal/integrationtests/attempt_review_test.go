@@ -444,7 +444,7 @@ func TestResumeHandoffRetainsEvidenceAcrossReconciledDispatch(t *testing.T) {
 	_, err = r.store.PrepareRun(r.ctx, interrupted)
 	must(t, err)
 	halt := new(int)
-	r.engine.Runs = interruptedWorkerDispatch{LocalRunTx: r.store, interrupt: halt}
+	*fixtureExecutorFields(r.engine).Runs = interruptedWorkerDispatch{LocalRunTx: r.store, interrupt: halt}
 	func() {
 		defer func() {
 			if recovered := recover(); recovered != halt {
@@ -453,7 +453,7 @@ func TestResumeHandoffRetainsEvidenceAcrossReconciledDispatch(t *testing.T) {
 		}()
 		must(t, r.engine.Execute(r.ctx, interrupted))
 	}()
-	r.engine.Runs = r.store
+	*fixtureExecutorFields(r.engine).Runs = r.store
 	if r.workerCalls != 1 {
 		t.Fatalf("interrupted dispatch invoked the worker: %d total calls", r.workerCalls)
 	}
@@ -643,7 +643,7 @@ func TestAttemptReviewMemberGenerationFence(t *testing.T) {
 		t.Fatalf("repair failed to dispatch the rebuilt generation: %+v", newRun)
 	}
 	worker := g.executor.Workers[ports.ProviderCodex]
-	g.executor.Workers[ports.ProviderCodex] = workflowFixtureWorker(func(ctx context.Context, req ports.WorkerRequest) (ports.WorkerResult, error) {
+	fixtureExecutorFields(g.executor).Workers[ports.ProviderCodex] = workflowFixtureWorker(func(ctx context.Context, req ports.WorkerRequest) (ports.WorkerResult, error) {
 		delta := strings.SplitN(req.Prompt, "Changes since the previous worker dispatch.", 2)
 		if len(delta) != 2 || !strings.Contains(delta[1], string(*member.RunID)) ||
 			!strings.Contains(delta[1], string(member.Artifact.ProductID)) || !strings.Contains(delta[1], `"kind":"repair_material"`) {

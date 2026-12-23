@@ -87,7 +87,7 @@ func TestConflictRecoveryClusterSchedulerAndHost(t *testing.T) {
 		upstream = ports.GitOID(git(peer, "rev-parse", "HEAD"))
 		git(peer, "push", "origin", "main")
 	}}
-	var workers, checks int
+	var workers, checkCalls int
 	worker := landingRepairAdapter(t, f.root, func(q ports.ExecRequest) {
 		workers++
 		content := "# task edits\n"
@@ -105,22 +105,26 @@ func TestConflictRecoveryClusterSchedulerAndHost(t *testing.T) {
 		}
 		must(t, os.WriteFile(filepath.Join(q.Directory, "app.py"), []byte(content), 0600))
 	})
-	engine := &runtime.Executor{Rows: f.store, Runs: f.store, Publication: f.store, Material: f.store,
-		Control: f.store, Verify: f.store, Proof: f.store, Inspector: f.process, Worktrees: local.Git, Products: products,
-		Locks: platform.Locks{}, Codec: codec, StateRoot: f.root, RuntimeRoot: filepath.Join(f.root, "runtime"),
-		Workers: map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: worker},
-		Checks: verification.Checks{Tasks: f.store, Tx: f.store, Products: products,
-			Exec: fixtureExec(func(_ context.Context, q ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
-				checks++
-				if checks == 2 {
-					data, err := os.ReadFile(filepath.Join(q.Directory, "upstream.py"))
-					must(t, err)
-					if string(data) != "# protected upstream addition\n" {
-						t.Fatalf("checks missed the upstream branch: %q", data)
-					}
+	checks := verification.Checks{Tasks: f.store, Tx: f.store, Products: products,
+		Exec: fixtureExec(func(_ context.Context, q ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
+			checkCalls++
+			if checkCalls == 2 {
+				data, err := os.ReadFile(filepath.Join(q.Directory, "upstream.py"))
+				must(t, err)
+				if string(data) != "# protected upstream addition\n" {
+					t.Fatalf("checks missed the upstream branch: %q", data)
 				}
-				return ports.ProcessResult{Code: platform.OK, ExitCode: pointer(0), Cleanup: ports.ProcessExited}, nil
-			})}}
+			}
+			return ports.ProcessResult{Code: platform.OK, ExitCode: pointer(0), Cleanup: ports.ProcessExited}, nil
+		})}
+	engine := runtime.NewExecutor(
+		runtime.TaskRuntimeDependencies{Rows: f.store, Runs: f.store, Material: f.store, Control: f.store},
+		runtime.NewVerificationDeliveryDependencies(f.store, f.store, local.Git, products, f.store, checks, nil),
+		runtime.HostExecutionDependencies{
+			Inspector: f.process, Locks: platform.Locks{}, Codec: codec, StateRoot: f.root, RuntimeRoot: filepath.Join(f.root, "runtime"),
+			Workers: map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: worker},
+		},
+	)
 	f.app.Executor = engine
 	local.Host = &host.RuntimeHost{App: f.app, Queries: f.queries, Node: &b}
 	local.GitAuthority = a
@@ -154,9 +158,9 @@ func TestConflictRecoveryClusterSchedulerAndHost(t *testing.T) {
 	control, err := a.ClusterTask(ctx, taskOne)
 	must(t, err)
 	if row.Summary.State != "completed" || control.Status != "completed" || control.Placement.Reserved ||
-		len(f.launches) != 2 || f.launches[1].Kind != ports.RunResume || workers != 2 || checks != 2 {
+		len(f.launches) != 2 || f.launches[1].Kind != ports.RunResume || workers != 2 || checkCalls != 2 {
 		t.Fatalf("repair did not settle on both authorities: host=%s controller=%s fault=%v workers=%d checks=%d launches=%d",
-			row.Summary.State, control.Status, control.Fault, workers, checks, len(f.launches))
+			row.Summary.State, control.Status, control.Fault, workers, checkCalls, len(f.launches))
 	}
 	if prior.HostGit == nil || prior.HostGit.Reason == nil || *prior.HostGit.Reason != ports.ErrLandingRepairRequired ||
 		row.Product == nil || prior.Product == nil || row.Product.ID == prior.Product.ID ||
@@ -209,16 +213,20 @@ func TestRetryHostGitClusterStopDuringPushRecovery(t *testing.T) {
 		removePublicationPushFile(t, local.Git)
 		return contract.Error(ports.ErrRequestUnresolved, nil)
 	}}
-	engine := &runtime.Executor{Rows: f.store, Runs: f.store, Publication: f.store, Material: f.store, Control: f.store,
-		Verify: f.store, Proof: f.store, Inspector: f.process, Worktrees: local.Git, Products: products,
-		Locks: platform.Locks{}, Codec: codec, StateRoot: f.root, RuntimeRoot: filepath.Join(f.root, "runtime"),
-		Workers: map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: landingRepairAdapter(t, f.root, func(q ports.ExecRequest) {
-			must(t, os.WriteFile(filepath.Join(q.Directory, "app.py"), []byte("# published\n"), 0600))
-		})},
-		Checks: verification.Checks{Tasks: f.store, Tx: f.store, Products: local.Git,
-			Exec: fixtureExec(func(context.Context, ports.ExecRequest, ports.ExecHooks) (ports.ProcessResult, error) {
-				return ports.ProcessResult{Code: platform.OK, ExitCode: pointer(0), Cleanup: ports.ProcessExited}, nil
-			})}}
+	checks := verification.Checks{Tasks: f.store, Tx: f.store, Products: local.Git,
+		Exec: fixtureExec(func(context.Context, ports.ExecRequest, ports.ExecHooks) (ports.ProcessResult, error) {
+			return ports.ProcessResult{Code: platform.OK, ExitCode: pointer(0), Cleanup: ports.ProcessExited}, nil
+		})}
+	engine := runtime.NewExecutor(
+		runtime.TaskRuntimeDependencies{Rows: f.store, Runs: f.store, Material: f.store, Control: f.store},
+		runtime.NewVerificationDeliveryDependencies(f.store, f.store, local.Git, products, f.store, checks, nil),
+		runtime.HostExecutionDependencies{
+			Inspector: f.process, Locks: platform.Locks{}, Codec: codec, StateRoot: f.root, RuntimeRoot: filepath.Join(f.root, "runtime"),
+			Workers: map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: landingRepairAdapter(t, f.root, func(q ports.ExecRequest) {
+				must(t, os.WriteFile(filepath.Join(q.Directory, "app.py"), []byte("# published\n"), 0600))
+			})},
+		},
+	)
 	f.app.Executor = engine
 	local.GitAuthority = a
 	local.Launcher = launchFunc{launch: func(c context.Context, prep ports.RunPreparation) (ports.LaunchReceipt, error) {

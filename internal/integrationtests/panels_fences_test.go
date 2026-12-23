@@ -290,8 +290,8 @@ func TestPanelsACPRequestsShareRoundAndUnknownDeliveryFences(t *testing.T) {
 				members[1]["agent"] = map[string]string{"kind": "codex_acpx"}
 			}
 			r := newReviewRegression(t, cfg, nil)
-			r.engine.ACP = r.store
-			r.engine.Reviewers[ports.ProviderACPX] = r.engine.Reviewers[ports.ProviderCodex]
+			*fixtureExecutorFields(r.engine).ACP = r.store
+			(*fixtureExecutorFields(r.engine).Reviewers)[ports.ProviderACPX] = r.engine.Reviewers[ports.ProviderCodex]
 			usePanelsLauncher(r)
 			var called []string
 			r.onReview = func(req ports.ReviewRequest) ports.ReviewResult {

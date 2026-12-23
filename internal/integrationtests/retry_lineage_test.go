@@ -61,11 +61,17 @@ func newRetryTest(t *testing.T) *retryTestFixture {
 			return row.Spec, err
 		}}
 	r.runs = &retryTestRuns{LocalRunTx: f.store}
-	r.engine = &runtime.Executor{Products: r.trees, Worktrees: r.trees, Locks: platform.Locks{}, Codec: codec, Inspector: f.process,
-		RuntimeRoot: filepath.Join(f.root, "runtime"), StateRoot: f.root, Redact: func(text string) string { return text },
-		Workers: map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: fixtureWorkerFunc(func(req ports.WorkerRequest) ports.WorkerResult {
-			return r.worker(req)
-		})}}
+	r.engine = runtime.NewExecutor(
+		runtime.TaskRuntimeDependencies{Rows: f.store, Runs: r.runs, Control: f.store, Material: f.store, Live: f.store},
+		runtime.NewVerificationDeliveryDependencies(nil, nil, r.trees, r.trees, nil, nil, nil),
+		runtime.HostExecutionDependencies{
+			Inspector: f.process, Locks: platform.Locks{}, Codec: codec,
+			RuntimeRoot: filepath.Join(f.root, "runtime"), StateRoot: f.root, Redact: func(text string) string { return text },
+			Workers: map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: fixtureWorkerFunc(func(req ports.WorkerRequest) ports.WorkerResult {
+				return r.worker(req)
+			})},
+		},
+	)
 	f.app.Codec, f.app.ResolveRepository, f.app.Worktrees = codec, codec.ResolveRepository, r.trees
 	f.app.Origin = func(context.Context, ports.Caller) (ports.SubmissionOrigin, error) {
 		return ports.SubmissionOrigin{Kind: "codex", SessionID: new(r.target)}, nil
@@ -82,7 +88,8 @@ func newRetryTest(t *testing.T) *retryTestFixture {
 func (f *retryTestFixture) bindStore(store *sqlite.Local, journal *sqlite.Requests) {
 	f.store, f.journal = store, journal
 	f.runs.LocalRunTx = store
-	f.engine.Rows, f.engine.Runs, f.engine.Control, f.engine.Material, f.engine.Live = store, f.runs, store, store, store
+	fields := fixtureExecutorFields(f.engine)
+	*fields.Rows, *fields.Runs, *fields.Control, *fields.Material, *fields.Live = store, f.runs, store, store, store
 	f.app.Rows, f.app.Runs, f.app.Control, f.app.Material, f.app.Journal = store, store, store, store, journal
 	f.app.Stopper = runtime.Stopper{Rows: store, Runs: store, Inspector: f.process}
 	trust := host.LocalTrust{Rows: store, Repos: f.queries.Repos}

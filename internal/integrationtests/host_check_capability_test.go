@@ -126,27 +126,31 @@ func TestHostCheckCapabilityPlacement(t *testing.T) {
 				return ports.WorkerResult{Status: ports.WorkerCompleted, Reported: true}, nil
 			})
 			hosts := 0
-			executor := runtime.Executor{Rows: f.store, Runs: f.store, Control: f.store, Material: f.store, Verify: f.store, Proof: f.store,
-				Inspector: f.process, Worktrees: repo, Products: repo, Locks: platform.Locks{}, Codec: codec, Checks: checks,
-				HostCheckHandoffs: f.store, HostCheckLauncher: launcher, HostCheckProbeCommand: "ato system check-worker-test-env loopback",
-				StateRoot: f.root, RuntimeRoot: filepath.Join(f.root, "runtime"),
-				Workers: map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: worker},
-				HostCheckSites: func(_ context.Context, task ports.TaskBinding, node ports.NodeBinding) ([]ports.HostCheckSite, error) {
-					if task.ID != start.Task.ID || node.Instance != "synthetic" {
-						t.Fatalf("unexpected placement: %+v %+v", task, node)
-					}
-					return []ports.HostCheckSite{verification.LocalCheckSite{Checks: checks,
-						Identity: ports.HostCheckIdentity{Principal: "checker", Role: ports.ProcessCheck, Node: node},
-						Probe: func(ctx context.Context, kind string) error {
-							hosts++
-							if tc.hostDenied && hosts <= 2 {
-								return errors.New("fixture host prohibits bind")
-							}
-							return platformprobe.CheckSocket(ctx, kind)
-						}}}, nil
+			executor := runtime.NewExecutor(
+				runtime.TaskRuntimeDependencies{Rows: f.store, Runs: f.store, Material: f.store, Control: f.store, HostCheckHandoffs: f.store},
+				runtime.NewVerificationDeliveryDependencies(f.store, f.store, repo, repo, nil, checks, nil),
+				runtime.HostExecutionDependencies{
+					Inspector: f.process, Locks: platform.Locks{}, Codec: codec,
+					HostCheckLauncher: launcher, HostCheckProbeCommand: "ato system check-worker-test-env loopback",
+					StateRoot: f.root, RuntimeRoot: filepath.Join(f.root, "runtime"),
+					Workers: map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: worker},
+					HostCheckSites: func(_ context.Context, task ports.TaskBinding, node ports.NodeBinding) ([]ports.HostCheckSite, error) {
+						if task.ID != start.Task.ID || node.Instance != "synthetic" {
+							t.Fatalf("unexpected placement: %+v %+v", task, node)
+						}
+						return []ports.HostCheckSite{verification.LocalCheckSite{Checks: checks,
+							Identity: ports.HostCheckIdentity{Principal: "checker", Role: ports.ProcessCheck, Node: node},
+							Probe: func(ctx context.Context, kind string) error {
+								hosts++
+								if tc.hostDenied && hosts <= 2 {
+									return errors.New("fixture host prohibits bind")
+								}
+								return platformprobe.CheckSocket(ctx, kind)
+							}}}, nil
+					},
 				},
-			}
-			f.app.Executor = &executor
+			)
+			f.app.Executor = executor
 			if tc.stop {
 				done := make(chan error, 1)
 				go func() { done <- executor.Execute(f.ctx, launches[0]) }()
@@ -262,8 +266,8 @@ func testDAGHostCheckPlacement(t *testing.T) {
 	g.process.children = platform.Inspector{}
 	checks := g.executor.Checks.(verification.Checks)
 	checks.Handoffs, checks.Exec = g.store, platform.Executor{}
-	g.executor.Checks, g.executor.HostCheckHandoffs = checks, g.store
-	g.executor.HostCheckSites = func(_ context.Context, _ ports.TaskBinding, node ports.NodeBinding) ([]ports.HostCheckSite, error) {
+	*fixtureExecutorFields(g.executor).Checks, *fixtureExecutorFields(g.executor).HostCheckHandoffs = checks, g.store
+	*fixtureExecutorFields(g.executor).HostCheckSites = func(_ context.Context, _ ports.TaskBinding, node ports.NodeBinding) ([]ports.HostCheckSite, error) {
 		return []ports.HostCheckSite{verification.LocalCheckSite{Checks: checks,
 			Identity: ports.HostCheckIdentity{Principal: "ato-check", Role: ports.ProcessCheck, Node: node}}}, nil
 	}

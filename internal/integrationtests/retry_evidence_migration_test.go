@@ -167,7 +167,7 @@ func TestRetryCumulativePackageThroughCodexAdapter(t *testing.T) {
 	const secret = "synthetic-private-review-token"
 	pkgs := r.engine.Packages.(verification.Packages)
 	pkgs.ProtectedValues = []string{secret}
-	r.engine.Packages = pkgs
+	*fixtureExecutorFields(r.engine).Packages = pkgs
 	git := fixtureGit(t, r.localFixture)
 	write := func(root, name, text string) {
 		t.Helper()
@@ -196,7 +196,7 @@ func TestRetryCumulativePackageThroughCodexAdapter(t *testing.T) {
 	reviewCalls := 0
 	executable := filepath.Join(r.root, "synthetic-codex")
 	must(t, os.WriteFile(executable, nil, 0700))
-	r.engine.Reviewers[ports.ProviderCodex] = provider.Adapter{Config: provider.Config{
+	(*fixtureExecutorFields(r.engine).Reviewers)[ports.ProviderCodex] = provider.Adapter{Config: provider.Config{
 		Executables: map[ports.ProviderKind]string{ports.ProviderCodex: executable}, Env: []string{},
 	}, Exec: fixtureExec(func(ctx context.Context, req ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
 		reviewCalls++

@@ -96,11 +96,14 @@ jobs:
         run: bash web/workbench/tests/launch-agent-upgrade.sh
       - name: Rehearse release packaging and publication with local fixtures
         run: bash packaging/go/tests/release.sh
-      - name: Check task core dependencies
+      - name: Check core dependencies and runtime composition
         run: |
           go test ./scripts/coredeps
           go vet ./scripts/coredeps
           sh scripts/check_core_dependencies.sh
+          go test ./scripts/runtimecomposition
+          go vet ./scripts/runtimecomposition
+          go run ./scripts/runtimecomposition
       - name: Vet Go packages
         run: go vet ./...
       - name: Build Go binaries

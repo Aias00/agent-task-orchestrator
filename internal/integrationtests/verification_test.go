@@ -132,9 +132,13 @@ func TestLocalRecheckSettlesAgainstOriginalPublication(t *testing.T) {
 	must(t, err)
 	caller := ports.Caller{Authority: ports.LocalAuthority, Origin: ports.OriginCLI, Principal: "@local"}
 	f.app.Worktrees = checkout
-	executor := &runtime.Executor{Rows: f.store, Runs: f.store, Material: f.store, Verify: f.store,
-		Worktrees: checkout, Products: checkout, Inspector: f.process, Locks: platform.Locks{},
-		Checks: runtime.HostChecks{Products: checkout}, StateRoot: f.root, RuntimeRoot: filepath.Join(f.root, "runtime")}
+	executor := runtime.NewExecutor(
+		runtime.TaskRuntimeDependencies{Rows: f.store, Runs: f.store, Material: f.store},
+		runtime.NewVerificationDeliveryDependencies(f.store, nil, checkout, checkout, nil, runtime.HostChecks{Products: checkout}, nil),
+		runtime.HostExecutionDependencies{
+			Inspector: f.process, Locks: platform.Locks{}, StateRoot: f.root, RuntimeRoot: filepath.Join(f.root, "runtime"),
+		},
+	)
 	f.app.Launcher = launchFunc{launch: func(ctx context.Context, p ports.RunPreparation) (ports.LaunchReceipt, error) {
 		return ports.LaunchReceipt{State: ports.EffectApplied}, executor.Execute(ctx, p)
 	}}
