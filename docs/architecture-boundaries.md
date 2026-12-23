@@ -76,6 +76,32 @@ automation, dispatch, provisioning, identity, board, and notification fields.
 No database schema, public operation name, task state value, or wire JSON shape
 changes in this phase.
 
+## Automated dependency guardrail
+
+`scripts/check_core_dependencies.sh` runs the `scripts/coredeps` AST checker on
+production Go files. The checker evaluates direct imports without loading build
+tags, so a platform-specific file cannot bypass the boundary.
+
+The guarded Core set is `ports`, `contract`, `task`, `parent`, `runtime`, and
+`application`. The existing execution support packages `verification` and
+`gitops` remain guarded as well. Core files cannot add direct imports of
+transport, concrete storage, provider, webhook, chatbot, presentation, or
+control-plane packages. Contract keeps its stricter rule against importing
+runtime and other Core implementations.
+
+Control-plane packages (`cluster`, `projectenv`, `observer`, and
+`presentation`) cannot import concrete storage implementations. Every storage
+package is checked for reverse imports from transport. `internal/transport/host`
+is the production composition root and may assemble concrete implementations.
+
+The checker keeps compatibility edges as a file-and-import allowlist. Existing
+record helpers, provider wiring, presentation projections, and the documented
+cluster query edges stay explicit in `scripts/coredeps/main.go`, while a new
+file or a new import still fails with a source path, line number, and imported
+module path. `main_test.go` has both accepted compatibility/composition-root
+fixtures and rejected fixtures for every boundary family, including nested
+storage packages and imports written with raw string literals.
+
 The storage-independent optional-value and API-error helpers now live in
 `ports.Equal` and `ports.Is`. Runtime, parent, verification, task, and
 application code uses these Core/Ports helpers without importing the storage

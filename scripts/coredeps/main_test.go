@@ -53,10 +53,55 @@ func TestCheckImportsRejectsNewProductionEdges(t *testing.T) {
 	}
 }
 
+func TestCheckImportsRejectsNewLayerEdges(t *testing.T) {
+	const module = "example.org/ato"
+	for _, test := range []struct {
+		path       string
+		importPath string
+	}{
+		{"internal/application/storage.go", "internal/storage/sqlite"},
+		{"internal/application/record.go", "internal/storage/record"},
+		{"internal/runtime/provider_new.go", "internal/provider"},
+		{"internal/task/transport.go", "internal/transport/http"},
+		{"internal/parent/presentation.go", "internal/presentation"},
+		{"internal/cluster/storage.go", "internal/storage/sqlite"},
+		{"internal/projectenv/storage.go", "internal/storage/postgres"},
+		{"internal/observer/storage.go", "internal/storage/projectsql"},
+		{"internal/storage/record/transport.go", "internal/transport/http"},
+		{"internal/storage/projectsql/transport.go", "internal/transport/auth"},
+	} {
+		t.Run(test.path, func(t *testing.T) {
+			source := `import _ "example.org/ato/` + test.importPath + `"`
+			err := checkImports(fixture(t, map[string]string{test.path: source}), module)
+			if err == nil || !strings.Contains(err.Error(), test.path+":") ||
+				!strings.Contains(err.Error(), "forbidden direct dependency on "+module+"/"+test.importPath) {
+				t.Fatalf("expected diagnostic for %s, got %v", test.importPath, err)
+			}
+		})
+	}
+}
+
+func TestCheckImportsAllowsCompositionRootAndRecordedExceptions(t *testing.T) {
+	const module = "example.org/ato"
+	root := fixture(t, map[string]string{
+		"internal/transport/host/wiring.go": `import (
+			"example.org/ato/internal/storage/sqlite"
+			"example.org/ato/internal/provider"
+		)`,
+		"internal/application/team_resources.go": `import "example.org/ato/internal/provider"`,
+		"internal/runtime/worker.go":             `import "example.org/ato/internal/provider"`,
+		"internal/parent/state.go":               `import "example.org/ato/internal/storage/record"`,
+		"internal/cluster/record.go":             `import "example.org/ato/internal/storage/record"`,
+	})
+	if err := checkImports(root, module); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func fixture(t *testing.T, sources map[string]string) string {
 	t.Helper()
 	root := t.TempDir()
-	for _, dir := range guardedPackages {
+	for _, dir := range sourceRoots {
 		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
 			t.Fatal(err)
 		}

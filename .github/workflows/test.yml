@@ -97,7 +97,10 @@ jobs:
       - name: Rehearse release packaging and publication with local fixtures
         run: bash packaging/go/tests/release.sh
       - name: Check task core dependencies
-        run: sh scripts/check_core_dependencies.sh
+        run: |
+          go test ./scripts/coredeps
+          go vet ./scripts/coredeps
+          sh scripts/check_core_dependencies.sh
       - name: Vet Go packages
         run: go vet ./...
       - name: Build Go binaries
