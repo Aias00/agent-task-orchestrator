@@ -78,9 +78,9 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 	}
 	denied := make(map[string]ports.Operation)
 	hasResources := gw.ProjectResourceBackend() != nil
-	for op, meta := range catalog.ServerOperations(principal.Authority, gw.Backend.Automation) {
+	for op, meta := range catalog.ServerOperations(principal.Authority, gw.Backend.Automation != nil) {
 		_, workbench := catalog.WorkbenchFields[op]
-		if meta.MCPTool == "" || (workbench || catalog.Collaboration(op)) && gw.Backend.Projects == nil ||
+		if meta.MCPTool == "" || (workbench || catalog.Collaboration(op)) && !gw.Backend.WorkbenchConfigured() ||
 			catalog.IsResourceOperation(op) && !hasResources {
 			continue
 		}

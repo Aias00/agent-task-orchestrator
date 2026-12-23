@@ -29,10 +29,14 @@ type Projects struct {
 }
 
 var (
-	_ ports.ProjectCommands     = (*Projects)(nil)
-	_ ports.ProjectQueries      = (*Projects)(nil)
-	_ ports.ProjectResources    = (*Projects)(nil)
-	_ ports.ProjectControlPlane = (*Projects)(nil)
+	_ ports.ProjectCommands            = (*Projects)(nil)
+	_ ports.ProjectQueries             = (*Projects)(nil)
+	_ ports.ProjectResources           = (*Projects)(nil)
+	_ ports.ProjectWorkbenchService    = (*Projects)(nil)
+	_ ports.ProjectAutomationService   = (*Projects)(nil)
+	_ ports.ProjectDispatchService     = (*Projects)(nil)
+	_ ports.ProjectProvisioningService = (*Projects)(nil)
+	_ ports.ProjectIdentityService     = (*Projects)(nil)
 )
 
 // CurrentTriggerSource exposes the control-plane binding as a method so

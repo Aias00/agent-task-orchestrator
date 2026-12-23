@@ -20,6 +20,6 @@ func NewClusterGateway(service cluster.Service, pricing ports.InsightPricing, in
 	return &gateway.Gateway{Backend: gateway.Backend{
 		Commands: service, Queries: service, Health: service, Authorizer: service.Auth,
 		Codec: contract.Codec{}, Projector: presentation.New(), Pricing: pricing, Ingress: ingress,
-		ExecutionBoard: application.ExecutionBoard{Reader: service}, Notifications: notifications,
+		Board: application.ExecutionBoard{Reader: service}, Notification: notifications,
 	}}
 }

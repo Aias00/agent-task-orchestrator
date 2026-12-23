@@ -30,14 +30,14 @@ func runCollaboration(ctx context.Context, opts Options, c ports.Caller, argv []
 	fs.SetOutput(opts.Err)
 	switch argv[0] {
 	case "principal":
-		a := opts.Gateway.Backend.Projects
-		if a == nil || c != auth.LocalCaller() {
+		if opts.Host == nil || opts.Host.Projects == nil || c != auth.LocalCaller() {
 			return emit(opts, envelope.Fail(ports.ErrForbidden, "", nil))
 		}
+		a := opts.Host.Projects
 		return projectPrincipal(ctx, opts, fs, argv[1:], a.Repository, nil)
 	case "dispatch-pending":
 		config := fs.String("config", "", "local server configuration")
-		if fs.Parse(argv[1:]) != nil || fs.NArg() != 0 || opts.Gateway.Backend.Projects == nil || c != auth.LocalCaller() {
+		if fs.Parse(argv[1:]) != nil || fs.NArg() != 0 || opts.Gateway.Backend.Dispatch == nil || c != auth.LocalCaller() {
 			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 		}
 		if *config != "" {
@@ -53,7 +53,7 @@ func runCollaboration(ctx context.Context, opts Options, c ports.Caller, argv []
 			}
 		}
 		var result error
-		host.DispatchProjectBatch(ctx, opts.Gateway.Backend.Projects, func(err error) { result = errors.Join(result, err) })
+		host.DispatchProjectBatch(ctx, opts.Gateway.Backend.Dispatch, func(err error) { result = errors.Join(result, err) })
 		return emitValue(opts, nil, result)
 	}
 	op := ports.Operation(argv[0])
@@ -148,6 +148,17 @@ func openClusterProjects(ctx context.Context, cfg controllerConfig, service clus
 		TriggerGrantCurrent: host.ProjectTriggerGrant(cfg.Auth)}, nil
 }
 
+func bindProjectBackend(gw *gateway.Gateway, app *application.Projects) {
+	gw.Backend.ProjectCommands = app
+	gw.Backend.ProjectQueries = app
+	gw.Backend.Workbench = app
+	gw.Backend.Resources = app
+	gw.Backend.Automation = app
+	gw.Backend.Dispatch = app
+	gw.Backend.Provisioning = app
+	gw.Backend.Identity = app
+}
+
 func runClusterCollaboration(ctx context.Context, opts Options, argv []string) int {
 	if len(argv) < 3 || argv[0] != "--config" {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
@@ -197,12 +208,13 @@ func runClusterCollaboration(ctx context.Context, opts Options, argv []string) i
 	if err := cfg.Store.EnsureLifecycle(ctx); err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
-	opts.Gateway = &gateway.Gateway{Backend: gateway.Backend{Projects: projects, Resources: projects, Authorizer: service.Auth, Ingress: cfg.Store}}
+	opts.Gateway = &gateway.Gateway{Backend: gateway.Backend{Authorizer: service.Auth, Ingress: cfg.Store}}
+	bindProjectBackend(opts.Gateway, projects)
 	c := auth.NetworkCaller(principal, ports.OriginCLI, ports.ClusterAuthority)
 	return runCollaboration(auth.WithPrincipal(ctx, principal), opts, c, argv[2:])
 }
 
-func startProjectDispatch(ctx context.Context, opts Options, a *application.Projects) func() {
+func startProjectDispatch(ctx context.Context, opts Options, a ports.ProjectDispatchService) func() {
 	if a == nil {
 		return func() {}
 	}

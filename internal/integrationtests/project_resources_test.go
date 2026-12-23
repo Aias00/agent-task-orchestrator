@@ -211,7 +211,7 @@ func TestProjectResourcesSnapshotAndEnvironment(t *testing.T) {
 		t.Fatal("capture and prepare changed the source checkout, index or HEAD")
 	}
 
-	f.gw.Backend.Projects = projects
+	bindProjectCapabilities(f.gw, projects)
 	services := &host.Services{Gateway: f.gw}
 	var stdout, stderr bytes.Buffer
 	args := fmt.Sprintf(`{"project_id":%q,"resource_id":%q,"task_id":%q,"node":"local"}`, project.ID, resource.ID, taskOne)

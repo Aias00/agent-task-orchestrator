@@ -3,25 +3,25 @@ package gateway
 
 import (
 	"context"
-	"github.com/Aias00/agent-task-orchestrator/internal/application"
+
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 )
 
 // Backend is the injected application surface. Nil fields remain unimplemented until DI wires them.
 type Backend struct {
-	Core           ports.CoreService
-	Projects       *application.Projects
-	ProjectService ports.ProjectControlPlane
-	Automation     bool
-	Commands       ports.TaskCommands
-	Resources      ports.ProjectResources
-	Queries        ports.TaskQueries
-	// ExecutionBoard and Notifications remain compatibility fields for host
-	// composition. Gateway handlers consume the interface fields below.
-	ExecutionBoard   application.ExecutionBoard
+	Core             ports.CoreService
+	ProjectCommands  ports.ProjectCommands
+	ProjectQueries   ports.ProjectQueries
+	Workbench        ports.ProjectWorkbenchService
+	Resources        ports.ProjectResources
+	Automation       ports.ProjectAutomationService
+	Dispatch         ports.ProjectDispatchService
+	Provisioning     ports.ProjectProvisioningService
+	Identity         ports.ProjectIdentityService
+	Commands         ports.TaskCommands
+	Queries          ports.TaskQueries
 	Board            ports.ExecutionBoardService
-	Notifications    application.BoardNotifications
 	Notification     ports.BoardNotificationService
 	SubmissionOrigin func(context.Context, ports.TaskID) (ports.SubmissionOrigin, error)
 	Health           ports.ServiceHealth
@@ -48,24 +48,17 @@ func (b Backend) coreQueries() ports.TaskQueries {
 }
 
 func (b Backend) executionBoardService() ports.ExecutionBoardService {
-	if b.Board != nil {
-		return b.Board
-	}
-	return b.ExecutionBoard
+	return b.Board
 }
 
 func (b Backend) notificationService() ports.BoardNotificationService {
-	if b.Notification != nil {
-		return b.Notification
-	}
-	return b.Notifications
+	return b.Notification
 }
 
-func (b Backend) projectService() ports.ProjectControlPlane {
-	if b.ProjectService != nil {
-		return b.ProjectService
-	}
-	return b.Projects
+// WorkbenchConfigured reports whether request-facing collaboration capabilities
+// are wired. Resource-only hosts remain resource-only in transport discovery.
+func (b Backend) WorkbenchConfigured() bool {
+	return b.ProjectCommands != nil || b.ProjectQueries != nil || b.Workbench != nil || b.Automation != nil
 }
 
 // Gateway serves every CLI/REST/MCP/node entry through one authorization and envelope path.

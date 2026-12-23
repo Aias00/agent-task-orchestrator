@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/cluster"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/observer"
@@ -120,8 +121,8 @@ func TestInterventionNoticeAGYRouteAndWorkbench(t *testing.T) {
 	if d := out.Deliveries[1]; d.State != ports.NoticePending || d.RouteID != route.ID {
 		t.Fatalf("eligible route not queued: %+v", d)
 	}
-	s := f.local.Gateway.Backend.Notifications
-	s.Board = f.local.Gateway.Backend.ExecutionBoard
+	s := f.local.Gateway.Backend.Notification.(application.BoardNotifications)
+	s.Board = f.local.Gateway.Backend.Board
 	reauth := func(ctx context.Context) context.Context {
 		cfg := f.config.Current()
 		return auth.WithPrincipal(auth.WithConfig(ctx, cfg), cfg.Principals["alice"])
@@ -134,8 +135,8 @@ func TestInterventionNoticeAGYRouteAndWorkbench(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.open(t)
-	s = f.local.Gateway.Backend.Notifications
-	s.Board = f.local.Gateway.Backend.ExecutionBoard
+	s = f.local.Gateway.Backend.Notification.(application.BoardNotifications)
+	s.Board = f.local.Gateway.Backend.Board
 	if err := observer.DeliverBoardCodex(ctx, s, c, reauth, queue); err != nil || queue.calls != 1 {
 		t.Fatalf("restart duplicated delivery: calls=%d error=%v", queue.calls, err)
 	}

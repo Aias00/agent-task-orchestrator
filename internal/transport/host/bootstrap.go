@@ -37,6 +37,7 @@ type Services struct {
 	Requests     *sqlite.Requests
 	Parents      *sqlite.Parents
 	ProjectStore *sqlite.ProjectStore
+	Projects     *application.Projects
 	ParentEngine *parent.Engine
 	Executor     *runtime.Executor
 	App          *application.Local
@@ -261,13 +262,15 @@ func (s *Services) configureExecutionBoard(trust LocalTrust) {
 			return cfg.Generation()
 		},
 	}
-	s.Gateway.Backend.ExecutionBoard = application.ExecutionBoard{Reader: reader}
+	board := application.ExecutionBoard{Reader: reader}
+	s.Gateway.Backend.Board = board
 	if !s.App.NodeStore {
-		s.Gateway.Backend.Notifications = application.BoardNotifications{Store: s.Local.BoardNotifications(), AuthorizeTarget: auth.AuthorizeNotificationTarget, CanDecide: auth.NotificationDecisionGrant(trust), QuestionActor: auth.NotificationQuestionActor, CanReadRoute: auth.NotificationOperatorGrant(trust), DeliveryMute: s.Layout.boardDeliveryMute(trust)}
-		s.Gateway.Backend.Notifications.StallCurrent = func(ctx context.Context, at *time.Time) bool {
+		notifications := application.BoardNotifications{Store: s.Local.BoardNotifications(), Board: board, AuthorizeTarget: auth.AuthorizeNotificationTarget, CanDecide: auth.NotificationDecisionGrant(trust), QuestionActor: auth.NotificationQuestionActor, CanReadRoute: auth.NotificationOperatorGrant(trust), DeliveryMute: s.Layout.boardDeliveryMute(trust)}
+		notifications.StallCurrent = func(ctx context.Context, at *time.Time) bool {
 			report, _ := s.Layout.ObserverStatus(ctx)
 			return currentObserverSample(report, at)
 		}
+		s.Gateway.Backend.Notification = notifications
 		s.Gateway.Backend.SubmissionOrigin = func(ctx context.Context, id ports.TaskID) (ports.SubmissionOrigin, error) {
 			row, err := s.Local.Task(ctx, id)
 			return row.Origin, err

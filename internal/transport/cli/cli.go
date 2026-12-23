@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -614,7 +615,11 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 	defer closeHost()
 	store := auth.NewConfigStore(cfg)
 	wireLocalCredentialReload(opts.Host, store)
-	wireProjectConfigReload(opts.Gateway.Backend.Projects, store)
+	var localProjects *application.Projects
+	if opts.Host != nil {
+		localProjects = opts.Host.Projects
+	}
+	wireProjectConfigReload(localProjects, store)
 	svc := &http.Service{
 		ConfigSource:         store.Current,
 		Gateway:              opts.Gateway,
@@ -630,7 +635,7 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 	defer watchConfigReload(ctx, opts.Err, store, func(ctx context.Context) (auth.Config, error) {
 		return reloadStandalone(ctx, configPath, cfg, launcherEnv)
 	})()
-	stopProjects := startProjectDispatch(ctx, opts, opts.Gateway.Backend.Projects)
+	stopProjects := startProjectDispatch(ctx, opts, opts.Gateway.Backend.Dispatch)
 	defer stopProjects()
 	return serveRole(ctx, opts, netJoin(address, port), uds, "", "", handler)
 }
@@ -659,7 +664,7 @@ func runMCP(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.FromError(err))
 	}
 	defer closeHost()
-	defer startProjectDispatch(ctx, opts, opts.Gateway.Backend.Projects)()
+	defer startProjectDispatch(ctx, opts, opts.Gateway.Backend.Dispatch)()
 	if err := mcpbridge.RunStdio(ctx, opts.Gateway, principal, false); err != nil && err != context.Canceled {
 		return envelope.ExitCode(ports.ErrInternal)
 	}

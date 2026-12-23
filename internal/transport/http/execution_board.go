@@ -137,8 +137,8 @@ func (b *taskBrowser) serveBoard(w http.ResponseWriter, r *http.Request) {
 		Validate, Cluster    bool
 	}{
 		Mount: mount, API: b.basePath + workbenchAPIPath, Message: message, boardCapabilities: b.boardCapabilities(cfg, p), Cluster: b.service.Cluster,
-		ReadViews: b.service.Gateway.Backend.Projects != nil && p.HasScope(catalog.ViewList),
-		SaveViews: b.service.Gateway.Backend.Projects != nil && p.HasScope(catalog.ViewSave),
+		ReadViews: b.service.Gateway.Backend.Workbench != nil && p.HasScope(catalog.ViewList),
+		SaveViews: b.service.Gateway.Backend.Workbench != nil && p.HasScope(catalog.ViewSave),
 		Validate:  cfg.ExecutionBoardActions && p.HasScope(ports.OpValidate) && b.service.Ops[ports.OpValidate].Operation != "",
 	}
 	if status == http.StatusOK {

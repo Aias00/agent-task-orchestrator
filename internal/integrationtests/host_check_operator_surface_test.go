@@ -37,7 +37,7 @@ func TestHostCheckOperatorSurface(t *testing.T) {
 
 func hostOperatorCard(t *testing.T, f *localFixture) ports.ExecutionCard {
 	t.Helper()
-	f.gw.Backend.ExecutionBoard = application.ExecutionBoard{Reader: sqlite.ExecutionBoard{Tasks: f.queries.Store, Auth: f.gw.Backend.Authorizer}}
+	f.gw.Backend.Board = application.ExecutionBoard{Reader: sqlite.ExecutionBoard{Tasks: f.queries.Store, Auth: f.gw.Backend.Authorizer}}
 	reply := f.gw.CallBoard(f.ctx, auth.LocalCaller(), ports.OpExecutionBoard, map[string]any{})
 	requireReply(t, reply, "")
 	raw, err := json.Marshal(reply.Data)

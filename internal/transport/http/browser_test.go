@@ -24,6 +24,15 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/web/workbench"
 )
 
+func configureProjectCapabilities(g *gateway.Gateway, p *application.Projects) {
+	g.Backend.ProjectCommands = p
+	g.Backend.ProjectQueries = p
+	g.Backend.Workbench = p
+	g.Backend.Resources = p
+	g.Backend.Automation = p
+	g.Backend.Identity = p
+}
+
 func testBrowserService() (*Service, *taskBrowser) {
 	cfg := auth.Config{
 		AllowedHosts:   map[string]bool{"127.0.0.1:8787": true},
@@ -105,7 +114,7 @@ func TestBrowserLoginsDoNotConsumeSessionState(t *testing.T) {
 
 func TestBrowserRevocationsStayBounded(t *testing.T) {
 	svc, _ := testBrowserService()
-	svc.Gateway.Backend.Projects = &application.Projects{Repository: &browserProjectRepository{active: true}}
+	configureProjectCapabilities(svc.Gateway, &application.Projects{Repository: &browserProjectRepository{active: true}})
 	h := svc.NewHandler()
 	alice := svc.Config.Principals["alice"]
 	bob := svc.Config.Principals["bob"]
@@ -285,8 +294,8 @@ func TestBrowserSessionAcrossServices(t *testing.T) {
 	first, _ := testBrowserService()
 	second, _ := testBrowserService()
 	firstRepo := &browserProjectRepository{active: true}
-	first.Gateway.Backend.Projects = &application.Projects{Repository: firstRepo}
-	second.Gateway.Backend.Projects = &application.Projects{Repository: &browserProjectRepository{active: true}}
+	configureProjectCapabilities(first.Gateway, &application.Projects{Repository: firstRepo})
+	configureProjectCapabilities(second.Gateway, &application.Projects{Repository: &browserProjectRepository{active: true}})
 	a, b := first.NewHandler(), second.NewHandler()
 	alice := first.Config.Principals["alice"]
 
@@ -425,7 +434,7 @@ func TestNormalizeBasePath(t *testing.T) {
 
 	// Verify browser login + subsequent GET succeeds at contract.MaxBasePathSegmentLen.
 	svc, _ := testBrowserService()
-	svc.Gateway.Backend.Projects = &application.Projects{Repository: &browserProjectRepository{active: true}}
+	configureProjectCapabilities(svc.Gateway, &application.Projects{Repository: &browserProjectRepository{active: true}})
 	svc.BasePath = maxSeg
 	h := svc.NewHandler()
 	wbPath := maxSeg + "/workbench"
@@ -452,8 +461,8 @@ func browserTestBoardAssets(t *testing.T) *ExecutionBoardAssets {
 func TestBrowserBasePathIsolation(t *testing.T) {
 	rootService, _ := testBrowserService()
 	clusterService, _ := testBrowserService()
-	rootService.Gateway.Backend.Projects = &application.Projects{Repository: &browserProjectRepository{active: true}}
-	clusterService.Gateway.Backend.Projects = &application.Projects{Repository: &browserProjectRepository{active: true}}
+	configureProjectCapabilities(rootService.Gateway, &application.Projects{Repository: &browserProjectRepository{active: true}})
+	configureProjectCapabilities(clusterService.Gateway, &application.Projects{Repository: &browserProjectRepository{active: true}})
 	clusterService.BasePath = "/cluster/"
 	clusterService.Config.ExecutionBoardEnabled = true
 	clusterService.ExecutionBoardAssets = browserTestBoardAssets(t)

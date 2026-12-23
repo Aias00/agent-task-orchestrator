@@ -53,11 +53,11 @@ func TestConflictIntegrationCollaborationHost(t *testing.T) {
 	must(err)
 	must(services.OpenProjectResources(ctx))
 	gw := services.Gateway
-	before := gw.Backend.Projects
+	before := services.Projects
 	var out bytes.Buffer
 	opts := Options{Host: services, Gateway: gw, Out: &out, Err: &out}
-	if gw.Backend.Projects != before || gw.Backend.Resources != before || before.TeamTasks == nil ||
-		before.ResolveAttachment == nil || gw.Backend.Automation || before.Repository != services.ProjectStore {
+	if gw.Backend.Workbench != before || gw.Backend.Resources != before || before.TeamTasks == nil ||
+		before.ResolveAttachment == nil || gw.Backend.Automation == nil || before.Repository != services.ProjectStore {
 		t.Fatal("listener capabilities are not attached to the same collaboration application")
 	}
 	_, err = before.SetProjectMember(ctx, auth.LocalCaller(), "grant", ports.ProjectMembership{
@@ -73,7 +73,7 @@ func TestConflictIntegrationCollaborationHost(t *testing.T) {
 		}, Repo: cfg.Repositories["demo"]}, nil)
 	}))
 	projectPath := "/api/v1/projects/" + string(project.ID)
-	handler := (&rest.Service{Gateway: gw, Config: cfg, Ops: catalog.ServerOperations(ports.LocalAuthority, gw.Backend.Automation), MCPPath: "/mcp"}).NewHandler()
+	handler := (&rest.Service{Gateway: gw, Config: cfg, Ops: catalog.ServerOperations(ports.LocalAuthority, gw.Backend.Automation != nil), MCPPath: "/mcp"}).NewHandler()
 	request := func(token, method, route, body, key string) *httptest.ResponseRecorder {
 		t.Helper()
 		r := httptest.NewRequest(method, "https://fixture.invalid"+route, strings.NewReader(body)).WithContext(ctx)
@@ -210,7 +210,7 @@ func TestConflictIntegrationCollaborationHost(t *testing.T) {
 	clusterConfig := cfg
 	clusterConfig.Principals = map[ports.PrincipalID]auth.Principal{clusterPrincipal.Name: clusterPrincipal}
 	clusterHandler := (&rest.Service{Gateway: gw, Config: clusterConfig, MCPPath: "/mcp",
-		Ops: catalog.ServerOperations(ports.ClusterAuthority, gw.Backend.Automation)}).NewHandler()
+		Ops: catalog.ServerOperations(ports.ClusterAuthority, gw.Backend.Automation != nil)}).NewHandler()
 	clusterRequest := httptest.NewRequest("POST", "https://fixture.invalid/mcp",
 		strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)).WithContext(ctx)
 	clusterRequest.Header.Set("Authorization", "Bearer "+clusterPrincipal.Token)

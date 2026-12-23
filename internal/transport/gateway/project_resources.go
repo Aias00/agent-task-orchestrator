@@ -8,13 +8,7 @@ import (
 
 // ProjectResourceBackend returns the configured resource service, including cluster placement.
 func (g *Gateway) ProjectResourceBackend() ports.ProjectResources {
-	if g.Backend.Resources != nil {
-		return g.Backend.Resources
-	}
-	if app := g.Backend.projectService(); app != nil {
-		return app
-	}
-	return nil
+	return g.Backend.Resources
 }
 
 func (g *Gateway) projectResources(ctx context.Context, caller ports.Caller, op ports.Operation, args map[string]any) (any, error) {

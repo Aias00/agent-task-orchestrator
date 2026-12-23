@@ -198,12 +198,11 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
-	gw.Backend.Projects = projects
+	if projects != nil {
+		bindProjectBackend(gw, projects)
+	}
 	if store != nil {
 		wireProjectConfigReload(projects, store)
-	}
-	if projects != nil {
-		gw.Backend.Resources = projects
 	}
 	principal := cfg.Auth.Principals[cfg.Auth.StdioPrincipal]
 	switch action {
@@ -213,7 +212,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		if !*stdio || principal.Name == "" {
 			return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 		}
-		defer startProjectDispatch(ctx, opts, gw.Backend.Projects)()
+		defer startProjectDispatch(ctx, opts, gw.Backend.Dispatch)()
 		if err = mcpbridge.RunStdio(ctx, gw, principal, true); err != nil && ctx.Err() == nil {
 			return envelope.ExitCode(ports.ErrInternal)
 		}
@@ -341,7 +340,7 @@ func runClusterHTTP(ctx context.Context, opts Options, cfg controllerConfig, gw 
 		return emit(opts, envelope.FromError(err))
 	}
 	defer closeAssets()
-	defer startProjectDispatch(ctx, opts, gw.Backend.Projects)()
+	defer startProjectDispatch(ctx, opts, gw.Backend.Dispatch)()
 	defer startBoardNotificationOutbox(ctx, opts, gw, store)()
 	api := (&http.Service{
 		Gateway: gw, ConfigSource: store.Current, Ops: catalog.ServerOperations(ports.ClusterAuthority, false),
@@ -376,7 +375,7 @@ func runClusterHTTP(ctx context.Context, opts Options, cfg controllerConfig, gw 
 
 func runClusterScheduler(ctx context.Context, opts Options, cfg controllerConfig, gw *gateway.Gateway,
 	service cluster.Service, scheduler cluster.Scheduler, config string, parentNotices bool) int {
-	stopProjects := startProjectDispatch(ctx, opts, gw.Backend.Projects)
+	stopProjects := startProjectDispatch(ctx, opts, gw.Backend.Dispatch)
 	defer stopProjects()
 	if parentNotices {
 		layout := host.LayoutFromEnv()

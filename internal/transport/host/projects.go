@@ -101,11 +101,18 @@ func (s *Services) configureProjects(cfg auth.Config) {
 	if s.ParentEngine != nil {
 		tasks.Parents, tasks.Repair = s.Parents, s.ParentEngine.GraphRepairLocal
 	}
-	a := s.Gateway.Backend.Projects
+	a := s.Projects
 	if a == nil {
 		a = &application.Projects{Repository: s.ProjectStore}
-		s.Gateway.Backend.Projects = a
+		s.Projects = a
 	}
+	s.Gateway.Backend.ProjectCommands = a
+	s.Gateway.Backend.ProjectQueries = a
+	s.Gateway.Backend.Workbench = a
+	s.Gateway.Backend.Automation = a
+	s.Gateway.Backend.Dispatch = a
+	s.Gateway.Backend.Provisioning = a
+	s.Gateway.Backend.Identity = a
 	a.Tasks, a.TeamTasks, a.TeamAuthorization = native, tasks, s.App.Authorization
 	a.ResolveAttachment = s.resolveGitAttachment
 	if s.Gateway.Backend.Resources != nil {
@@ -128,7 +135,7 @@ func (s *Services) configureProjects(cfg auth.Config) {
 	}
 }
 
-func DispatchProjectBatch(ctx context.Context, a *application.Projects, report func(error)) {
+func DispatchProjectBatch(ctx context.Context, a ports.ProjectDispatchService, report func(error)) {
 	if a == nil {
 		return
 	}
@@ -154,7 +161,7 @@ func DispatchProjectBatch(ctx context.Context, a *application.Projects, report f
 
 // RunProjectDispatch works alongside the native scheduler, which is still
 // responsible for all task placement, process execution and product admission.
-func RunProjectDispatch(ctx context.Context, a *application.Projects, report func(error)) {
+func RunProjectDispatch(ctx context.Context, a ports.ProjectDispatchService, report func(error)) {
 	if a == nil {
 		return
 	}

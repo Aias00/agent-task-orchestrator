@@ -107,7 +107,7 @@ func (s *Service) NewHandler() http.Handler {
 	if s.Telemetry == nil {
 		s.Telemetry = telemetry.NewRegistry()
 	}
-	if s.Gateway.Backend.Projects == nil {
+	if !s.Gateway.Backend.WorkbenchConfigured() {
 		without := catalog.WithoutWorkbench(s.Ops)
 		if s.Gateway.Backend.Resources != nil {
 			for op, meta := range s.Ops {

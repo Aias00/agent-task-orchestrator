@@ -44,6 +44,9 @@ func (g *Gateway) projectIntervention(ctx context.Context, caller ports.Caller, 
 		return nil
 	}
 	s := g.Backend.notificationService()
+	if s == nil {
+		return nil
+	}
 	if configurable, ok := s.(ports.BoardNotificationConfigurator); ok {
 		s = configurable.ConfigureBoard(g.Backend.executionBoardService(), auth.NotificationPolicyCurrent)
 	}
@@ -104,6 +107,5 @@ func (g *Gateway) projectIntervention(ctx context.Context, caller ports.Caller, 
 		notice, _ := s.Intervention(ctx, caller, card)
 		return notice
 	}
-	notice, _ := (application.BoardNotifications{}).Intervention(ctx, caller, card)
-	return notice
+	return nil
 }

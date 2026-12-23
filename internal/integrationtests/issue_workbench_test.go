@@ -43,7 +43,7 @@ func newIssueWorkbench(t *testing.T, f *localFixture) workbenchFixture {
 			return auth.WithPrincipal(ctx, p), nil
 		},
 	}}
-	f.gw.Backend.Projects = a
+	bindProjectCapabilities(f.gw, a)
 	operator := f.cfg.Principals["fixture"]
 	operator.Personal = true
 	f.cfg.Principals[operator.Name] = operator

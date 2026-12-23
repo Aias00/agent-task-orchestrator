@@ -31,7 +31,7 @@ func result[T any](value T, err error) envelope.Result {
 }
 
 func (g *Gateway) callAutomation(ctx context.Context, c ports.Caller, op ports.Operation, args map[string]any) envelope.Result {
-	a := g.Backend.projectService()
+	a := g.Backend.Automation
 	if a == nil {
 		return envelope.Fail(ports.ErrNotFound, "", nil)
 	}

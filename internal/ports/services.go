@@ -12,16 +12,6 @@ type CoreService interface {
 	TaskQueries
 }
 
-// ProjectControlPlane is the optional collaboration facade. Its capabilities
-// are split into smaller contracts so hosts can provide only what they need.
-type ProjectControlPlane interface {
-	ProjectCommands
-	ProjectQueries
-	ProjectResources
-	ProjectWorkbenchService
-	ProjectAutomationService
-}
-
 // ProjectWorkbenchService owns issue, team, draft, and task-surface
 // coordination. It does not own Core task lifecycle state.
 type ProjectWorkbenchService interface {
@@ -80,6 +70,25 @@ type ProjectAutomationService interface {
 	TaskVCS(context.Context, Caller, TaskID) ([]VCSReceipt, error)
 	SettleHistoricalVCS(context.Context, Caller, RequestKey, RequestKey, ExternalDelivery) (VCSReceipt, error)
 	RecordIssueDelivery(context.Context, Caller, IssueMutation, TaskID, ExternalDelivery) (IssueEvent, error)
+}
+
+// ProjectDispatchService owns the background settlement loop for queued
+// project dispatches. It is separate from request-facing project commands.
+type ProjectDispatchService interface {
+	ReadyProjectDispatches(context.Context, int) ([]DispatchID, error)
+	DispatchProjectIntent(context.Context, DispatchID) (DispatchReceipt, error)
+}
+
+// ProjectProvisioningService contains trusted local project bootstrap hooks.
+// Request transports do not need this capability.
+type ProjectProvisioningService interface {
+	DefaultLocalProject(context.Context, Caller, []RepoAlias) (Project, error)
+}
+
+// ProjectIdentityService resolves an authenticated external identity to a
+// project caller at the transport boundary.
+type ProjectIdentityService interface {
+	ResolvePrincipal(context.Context, VerifiedIdentity, Origin) (Caller, error)
 }
 
 // ExecutionBoardService is an optional read model over Core task state.

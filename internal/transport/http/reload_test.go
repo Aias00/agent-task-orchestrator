@@ -52,7 +52,7 @@ func rotatedConfig(store *auth.ConfigStore) auth.Config {
 func TestReloadRotatesBearerAndBrowserCredentials(t *testing.T) {
 	svc, _ := testBrowserService()
 	svc.Gateway.Backend.Health = reloadHealth{}
-	svc.Gateway.Backend.Projects = &application.Projects{Repository: &browserProjectRepository{active: true}}
+	configureProjectCapabilities(svc.Gateway, &application.Projects{Repository: &browserProjectRepository{active: true}})
 	store := auth.NewConfigStore(svc.Config)
 	svc.ConfigSource = store.Current
 	h := svc.NewHandler()

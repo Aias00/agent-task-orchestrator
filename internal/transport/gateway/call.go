@@ -28,7 +28,7 @@ func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operat
 	if _, historical := catalog.HistoricalOperations[op]; historical {
 		return g.callAutomation(ctx, caller, op, args)
 	}
-	if _, automation := catalog.AutomationOperations[op]; automation && g.Backend.Automation {
+	if _, automation := catalog.AutomationOperations[op]; automation && g.Backend.Automation != nil {
 		return g.callAutomation(ctx, caller, op, args)
 	}
 	if fields, ok := catalog.WorkbenchFields[op]; ok {

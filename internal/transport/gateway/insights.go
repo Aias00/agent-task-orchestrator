@@ -77,7 +77,11 @@ type insightReport struct {
 func (g *Gateway) insights(ctx context.Context, c ports.Caller, q workbenchArgs) (insightReport, error) {
 	out := insightReport{Runs: []insightRun{}, Tasks: []insightTask{}, Queue: map[ports.TaskState]int{},
 		Summary: &insightSummary{}, Agents: map[string]*insightSummary{}, PriceVersion: g.Backend.Pricing.Version}
-	a := g.Backend.projectService()
+	workbench := g.Backend.Workbench
+	queriesProject := g.Backend.ProjectQueries
+	if workbench == nil || queriesProject == nil {
+		return out, missing("ProjectQueries or ProjectWorkbenchService")
+	}
 	if q.Run != "" && !contract.ValidID(string(q.Run), "run") || q.Agent != "" && !contract.ValidModel(q.Agent) {
 		return out, contract.Error(ports.ErrUsage, nil)
 	}
@@ -85,13 +89,13 @@ func (g *Gateway) insights(ctx context.Context, c ports.Caller, q workbenchArgs)
 	var project ports.Project
 	var err error
 	if q.ID != "" {
-		visible, err := a.AuthorizeIssue(ctx, c, q.ID, ports.IssueRead)
+		visible, err := queriesProject.AuthorizeIssue(ctx, c, q.ID, ports.IssueRead)
 		if err != nil {
 			return out, err
 		}
 		issues = []ports.Issue{visible}
 	} else {
-		project, err = a.ProjectForInsights(ctx, c, q.Project)
+		project, err = workbench.ProjectForInsights(ctx, c, q.Project)
 		if err != nil {
 			return out, err
 		}
@@ -99,7 +103,7 @@ func (g *Gateway) insights(ctx context.Context, c ports.Caller, q workbenchArgs)
 		if limit == 0 {
 			limit = 10
 		}
-		page, err := a.FindIssues(ctx, c, ports.FindIssues{Project: q.Project, Cursor: q.Cursor, Limit: min(limit, 50)})
+		page, err := queriesProject.FindIssues(ctx, c, ports.FindIssues{Project: q.Project, Cursor: q.Cursor, Limit: min(limit, 50)})
 		if err != nil {
 			return out, err
 		}
@@ -111,7 +115,7 @@ func (g *Gateway) insights(ctx context.Context, c ports.Caller, q workbenchArgs)
 	}
 	seen := map[ports.RunID]bool{}
 	for _, issue := range issues {
-		links, err := a.IssueTaskLinks(ctx, c, issue.ID)
+		links, err := queriesProject.IssueTaskLinks(ctx, c, issue.ID)
 		if err != nil {
 			if q.ID == "" && insightDenied(err) {
 				continue
@@ -123,7 +127,7 @@ func (g *Gateway) insights(ctx context.Context, c ports.Caller, q workbenchArgs)
 				continue
 			}
 			target := ports.TaskTarget{TaskID: link.Root}
-			granted, err := a.IssueTaskContext(ctx, c, issue.ID, target, ports.OpStatus)
+			granted, err := workbench.IssueTaskContext(ctx, c, issue.ID, target, ports.OpStatus)
 			if insightDenied(err) {
 				continue
 			}
@@ -165,9 +169,9 @@ func (g *Gateway) insights(ctx context.Context, c ports.Caller, q workbenchArgs)
 		if err != nil {
 			return out, err
 		}
-		_, err = a.ProjectForInsights(ctx, c, q.Project)
+		_, err = workbench.ProjectForInsights(ctx, c, q.Project)
 	} else {
-		_, err = a.AuthorizeIssue(ctx, c, q.ID, ports.IssueRead)
+		_, err = queriesProject.AuthorizeIssue(ctx, c, q.ID, ports.IssueRead)
 	}
 	return out, err
 }
@@ -179,8 +183,12 @@ func insightDenied(err error) bool {
 
 func (g *Gateway) addInsightTask(ctx context.Context, c ports.Caller, q workbenchArgs, out *insightReport,
 	seen map[ports.RunID]bool, issue ports.IssueID, target ports.TaskTarget, child string, state ports.TaskState) error {
-	a := g.Backend.projectService()
-	granted, err := a.IssueTaskContext(ctx, c, issue, target, ports.OpEvidence)
+	workbench := g.Backend.Workbench
+	queriesProject := g.Backend.ProjectQueries
+	if workbench == nil || queriesProject == nil {
+		return missing("ProjectQueries or ProjectWorkbenchService")
+	}
+	granted, err := workbench.IssueTaskContext(ctx, c, issue, target, ports.OpEvidence)
 	if insightDenied(err) {
 		return nil
 	}
@@ -212,13 +220,13 @@ func (g *Gateway) addInsightTask(ctx context.Context, c ports.Caller, q workbenc
 		}
 		row.Problem = code
 	}
-	if err := a.AuthorizeIssueTask(ctx, c, issue, target, ports.OpEvidence); err != nil {
+	if err := queriesProject.AuthorizeIssueTask(ctx, c, issue, target, ports.OpEvidence); err != nil {
 		if insightDenied(err) {
 			return nil
 		}
 		return err
 	}
-	ref, err := a.IssueWorkerAgent(ctx, c, issue, target.TaskID, child)
+	ref, err := workbench.IssueWorkerAgent(ctx, c, issue, target.TaskID, child)
 	if insightDenied(err) {
 		return nil
 	}

@@ -39,7 +39,7 @@ func TestTeamWorkflowCLIPersistsAndReplaysResource(t *testing.T) {
 	path := filepath.Join(root, "args.json")
 	must(os.WriteFile(path, args, 0600))
 	var out, stderr bytes.Buffer
-	opts := Options{Gateway: &gateway.Gateway{Backend: gateway.Backend{Projects: a}}, Out: &out, Err: &stderr}
+	opts := Options{Gateway: &gateway.Gateway{Backend: gateway.Backend{ProjectCommands: a, ProjectQueries: a, Workbench: a, Resources: a, Automation: a, Identity: a}}, Out: &out, Err: &stderr}
 	for attempt := 0; attempt < 2; attempt++ {
 		out.Reset()
 		if exit := Run(ctx, opts, []string{"project", "collaborate", "team_resource_save", "--json", path}); exit != 0 {
