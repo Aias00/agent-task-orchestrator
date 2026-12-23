@@ -26,7 +26,7 @@ func (g *Gateway) protectPublicWorkerBlockers(op ports.Operation, result *envelo
 	if !result.OK || !bytes.Contains(result.Data, []byte(`"worker_blocker"`)) && !bytes.Contains(result.Data, []byte(`\u`)) {
 		return
 	}
-	policy, _ := g.Backend.Queries.(workerBlockerPolicy)
+	policy, _ := g.Backend.coreQueries().(workerBlockerPolicy)
 	decoder := json.NewDecoder(bytes.NewReader(result.Data))
 	decoder.UseNumber()
 	var doc any

@@ -29,10 +29,20 @@ type Projects struct {
 }
 
 var (
-	_ ports.ProjectCommands  = (*Projects)(nil)
-	_ ports.ProjectQueries   = (*Projects)(nil)
-	_ ports.ProjectResources = (*Projects)(nil)
+	_ ports.ProjectCommands     = (*Projects)(nil)
+	_ ports.ProjectQueries      = (*Projects)(nil)
+	_ ports.ProjectResources    = (*Projects)(nil)
+	_ ports.ProjectControlPlane = (*Projects)(nil)
 )
+
+// CurrentTriggerSource exposes the control-plane binding as a method so
+// transports do not reach through the application aggregate's fields.
+func (a *Projects) CurrentTriggerSource(project ports.ProjectID, rule, source string) ports.SHA256 {
+	if a.TriggerSourceCurrent == nil {
+		return ""
+	}
+	return a.TriggerSourceCurrent(project, rule, source)
+}
 
 func writeProject(ctx context.Context, repo ports.ProjectRepository, project ports.ProjectID, fn func(ports.ProjectWriteTx) error) error {
 	return writeProjects(ctx, repo, []ports.ProjectID{project}, false, fn)

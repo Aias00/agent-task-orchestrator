@@ -33,7 +33,7 @@ func ValidNotificationTarget(channel ports.NotificationChannel, target string) b
 
 type BoardNotifications struct {
 	Store ports.BoardNotificationStore
-	Board ExecutionBoard
+	Board ports.ExecutionBoardService
 	// AuthorizeTarget checks the authenticated caller's current enrollment for
 	// this exact destination. Task visibility is independently checked via Board.
 	AuthorizeTarget func(context.Context, ports.Caller, ports.NotificationRoute) bool
@@ -46,15 +46,19 @@ type BoardNotifications struct {
 	StallCurrent  func(context.Context, *time.Time) bool
 }
 
-type BoardNoticeReceiptPage struct {
-	Deliveries []ports.BoardNotice `json:"deliveries"`
-	Next       string              `json:"next_cursor,omitempty"`
+var _ ports.BoardNotificationService = BoardNotifications{}
+var _ ports.BoardNotificationConfigurator = BoardNotifications{}
+
+// ConfigureBoard returns a request-scoped notification service with the
+// current board projection and policy hooks installed by the composition root.
+func (s BoardNotifications) ConfigureBoard(board ports.ExecutionBoardService, policy func(context.Context) bool) ports.BoardNotificationService {
+	s.Board = board
+	s.PolicyCurrent = policy
+	return s
 }
 
-type NotificationRoutePage struct {
-	Routes []ports.NotificationRoute `json:"routes"`
-	Next   string                    `json:"next_cursor,omitempty"`
-}
+type BoardNoticeReceiptPage = ports.BoardNoticeReceiptPage
+type NotificationRoutePage = ports.NotificationRoutePage
 
 const notificationPageSize = 50
 

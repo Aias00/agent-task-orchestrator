@@ -27,7 +27,7 @@ func (g *Gateway) parentAllowed(ctx context.Context, caller ports.Caller) func(p
 
 func (g *Gateway) parentActions(ctx context.Context, caller ports.Caller, id ports.TaskID) *ports.ActionItemsPage {
 	_, shared := ports.ProjectEvidence(ctx, caller)
-	if reader, ok := g.Backend.Queries.(ports.ActionItemsReader); ok && !shared {
+	if reader, ok := g.Backend.coreQueries().(ports.ActionItemsReader); ok && !shared {
 		if result, err := reader.ActionItems(ctx, caller, ports.ActionItemsRequest{ParentID: &id, Limit: 100}); err == nil {
 			return &result
 		}

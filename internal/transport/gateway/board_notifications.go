@@ -19,9 +19,13 @@ func (g *Gateway) boardNotifications(ctx context.Context, c ports.Caller, op por
 	if op != ports.OpBoardNotificationRead && ingress.Unavailable(ctx) {
 		return envelope.Fail(ports.ErrBusy, "", nil)
 	}
-	s := g.Backend.Notifications
-	s.Board = g.Backend.ExecutionBoard
-	s.PolicyCurrent = auth.NotificationPolicyCurrent
+	s := g.Backend.notificationService()
+	if configurable, ok := s.(ports.BoardNotificationConfigurator); ok {
+		s = configurable.ConfigureBoard(g.Backend.executionBoardService(), auth.NotificationPolicyCurrent)
+	}
+	if s == nil {
+		return envelope.Fail(ports.ErrUnsupportedCapability, "", nil)
+	}
 	var result any
 	var err error
 	switch op {

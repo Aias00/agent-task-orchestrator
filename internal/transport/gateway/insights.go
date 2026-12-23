@@ -77,7 +77,7 @@ type insightReport struct {
 func (g *Gateway) insights(ctx context.Context, c ports.Caller, q workbenchArgs) (insightReport, error) {
 	out := insightReport{Runs: []insightRun{}, Tasks: []insightTask{}, Queue: map[ports.TaskState]int{},
 		Summary: &insightSummary{}, Agents: map[string]*insightSummary{}, PriceVersion: g.Backend.Pricing.Version}
-	a := g.Backend.Projects
+	a := g.Backend.projectService()
 	if q.Run != "" && !contract.ValidID(string(q.Run), "run") || q.Agent != "" && !contract.ValidModel(q.Agent) {
 		return out, contract.Error(ports.ErrUsage, nil)
 	}
@@ -105,7 +105,7 @@ func (g *Gateway) insights(ctx context.Context, c ports.Caller, q workbenchArgs)
 		}
 		issues, out.HasMore, out.NextCursor = page.Items, page.HasMore, page.NextCursor
 	}
-	queries := g.Backend.Queries
+	queries := g.Backend.coreQueries()
 	if queries == nil {
 		return out, missing("TaskQueries")
 	}
@@ -179,7 +179,7 @@ func insightDenied(err error) bool {
 
 func (g *Gateway) addInsightTask(ctx context.Context, c ports.Caller, q workbenchArgs, out *insightReport,
 	seen map[ports.RunID]bool, issue ports.IssueID, target ports.TaskTarget, child string, state ports.TaskState) error {
-	a := g.Backend.Projects
+	a := g.Backend.projectService()
 	granted, err := a.IssueTaskContext(ctx, c, issue, target, ports.OpEvidence)
 	if insightDenied(err) {
 		return nil
@@ -196,7 +196,7 @@ func (g *Gateway) addInsightTask(ctx context.Context, c ports.Caller, q workbenc
 	if q.Run != "" {
 		read.Run = &q.Run
 	}
-	evidence, err := g.Backend.Queries.Evidence(granted, c, read)
+	evidence, err := g.Backend.coreQueries().Evidence(granted, c, read)
 	if err != nil {
 		code, recoverable := surfaceReadIssue(err)
 		var api *ports.APIError
@@ -327,7 +327,7 @@ func (g *Gateway) insightCapacity(ctx context.Context, c ports.Caller, repos []p
 	if p, ok := auth.PrincipalFromContext(ctx); ok && !p.HasScope(ports.OpNodes) {
 		return nil, nil
 	}
-	nodes, err := g.Backend.Queries.Nodes(ctx, c)
+	nodes, err := g.Backend.coreQueries().Nodes(ctx, c)
 	if err != nil {
 		if insightDenied(err) {
 			return nil, nil

@@ -86,7 +86,7 @@ type workbenchArgs struct {
 }
 
 func (g *Gateway) workbench(ctx context.Context, c ports.Caller, op ports.Operation, fields string, args map[string]any) envelope.Result {
-	if g.Backend.Projects == nil {
+	if g.Backend.projectService() == nil {
 		return envelope.Fail(ports.ErrUnsupportedCapability, "", nil)
 	}
 	if !allowsPrincipal(ctx, c, true, op) {
@@ -167,7 +167,7 @@ func workbenchError(err error) envelope.Result {
 }
 
 func (g *Gateway) dispatchWorkbench(ctx context.Context, c ports.Caller, op ports.Operation, q workbenchArgs) (any, error) {
-	a := g.Backend.Projects
+	a := g.Backend.projectService()
 	switch op {
 	case catalog.WorkspaceList:
 		return a.Workspaces(ctx, c)
@@ -291,7 +291,7 @@ func (g *Gateway) dispatchWorkbench(ctx context.Context, c ports.Caller, op port
 }
 
 func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operation, q workbenchArgs) (any, error) {
-	a := g.Backend.Projects
+	a := g.Backend.projectService()
 	target := ports.TaskTarget{TaskID: q.Root, ChildTaskID: q.Child}
 	if op == catalog.IssueTaskAct {
 		switch q.Operation {
@@ -311,7 +311,7 @@ func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operat
 		if q.Operation == ports.OpAccept && args["occurrence_id"] == nil && (args["product_id"] == nil || args["run_id"] == nil) {
 			return nil, contract.Error(ports.ErrUsage, nil)
 		}
-		intent := application.IssueEffectRequest{Issue: q.ID, Target: target, Operation: q.Operation, Arguments: args}
+		intent := ports.IssueEffectRequest{Issue: q.ID, Target: target, Operation: q.Operation, Arguments: args}
 		nativeKey, prior, err := a.BeginIssueEffect(ctx, c, q.Key, intent)
 		if err != nil {
 			return nil, err
@@ -444,7 +444,7 @@ func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operat
 }
 
 func (g *Gateway) personalInbox(ctx context.Context, c ports.Caller, q workbenchArgs) (any, error) {
-	a := g.Backend.Projects
+	a := g.Backend.projectService()
 	switch q.Kind {
 	case "", "assigned", "unassigned", "answer", "accept", "repair", "mention":
 	default:

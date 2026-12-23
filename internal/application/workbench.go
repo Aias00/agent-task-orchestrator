@@ -480,12 +480,7 @@ func (a *Projects) issueEffectVisible(ctx context.Context, tx ports.ProjectReadT
 	return false, nil
 }
 
-type IssueEffectRequest struct {
-	Issue     ports.IssueID
-	Target    ports.TaskTarget
-	Operation ports.Operation
-	Arguments map[string]any
-}
+type IssueEffectRequest = ports.IssueEffectRequest
 
 type issueEffectIntent struct {
 	Issue     ports.IssueID

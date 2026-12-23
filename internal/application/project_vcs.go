@@ -9,12 +9,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
-type VCSWriteRequest struct {
-	Key     ports.RequestKey `json:"request_id"`
-	Subject ports.VCSSubject `json:"subject"`
-	Title   string           `json:"title"`
-	Body    string           `json:"body,omitempty"`
-}
+type VCSWriteRequest = ports.VCSWriteRequest
 
 func (a *Projects) BindVCS(ctx context.Context, c ports.Caller, key ports.RequestKey, s ports.VCSSubject, number int64) (out ports.VCSReceipt, err error) {
 	return ports.VCSReceipt{}, api(ports.ErrUnsupportedCapability)

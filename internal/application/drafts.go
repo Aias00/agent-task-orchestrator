@@ -218,10 +218,7 @@ func (a *Projects) Drafts(ctx context.Context, c ports.Caller, after string, lim
 	return out, err
 }
 
-type PublishDraftResult struct {
-	Issue    ports.Issue            `json:"issue"`
-	Dispatch *ports.DispatchReceipt `json:"dispatch,omitempty"`
-}
+type PublishDraftResult = ports.PublishDraftResult
 
 func (a *Projects) PublishDraft(ctx context.Context, c ports.Caller, key ports.RequestKey, id string, expected ports.Revision, selected []string, dispatch bool) (out PublishDraftResult, err error) {
 	if len(selected) > 64 {

@@ -43,8 +43,10 @@ func (g *Gateway) projectIntervention(ctx context.Context, caller ports.Caller, 
 	if view.Intervention == nil && view.Task.State != "blocked" && view.Task.State != "failed" {
 		return nil
 	}
-	s := g.Backend.Notifications
-	s.PolicyCurrent = auth.NotificationPolicyCurrent
+	s := g.Backend.notificationService()
+	if configurable, ok := s.(ports.BoardNotificationConfigurator); ok {
+		s = configurable.ConfigureBoard(g.Backend.executionBoardService(), auth.NotificationPolicyCurrent)
+	}
 	root := view.Task.Task.ID
 	if view.Task.Task.ParentID != nil {
 		root = *view.Task.Task.ParentID
@@ -66,7 +68,7 @@ func (g *Gateway) projectIntervention(ctx context.Context, caller ports.Caller, 
 
 	p, authenticated := auth.PrincipalFromContext(ctx)
 	if authenticated && p.Name == caller.Principal && p.Authority == caller.Authority && p.HasScope(ports.OpBoardNotificationRead) {
-		group, err := g.Backend.ExecutionBoard.Group(ctx, caller, root)
+		group, err := g.Backend.executionBoardService().Group(ctx, caller, root)
 		if err == nil {
 			cards := append([]ports.ExecutionCard{group.Root}, group.Members...)
 			if group.FinalAcceptance != nil {
@@ -97,6 +99,10 @@ func (g *Gateway) projectIntervention(ctx context.Context, caller ports.Caller, 
 				break
 			}
 		}
+	}
+	if s != nil {
+		notice, _ := s.Intervention(ctx, caller, card)
+		return notice
 	}
 	notice, _ := (application.BoardNotifications{}).Intervention(ctx, caller, card)
 	return notice

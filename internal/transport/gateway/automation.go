@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"strconv"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
@@ -32,7 +31,7 @@ func result[T any](value T, err error) envelope.Result {
 }
 
 func (g *Gateway) callAutomation(ctx context.Context, c ports.Caller, op ports.Operation, args map[string]any) envelope.Result {
-	a := g.Backend.Projects
+	a := g.Backend.projectService()
 	if a == nil {
 		return envelope.Fail(ports.ErrNotFound, "", nil)
 	}
@@ -56,7 +55,7 @@ func (g *Gateway) callAutomation(ctx context.Context, c ports.Caller, op ports.O
 		return result(a.TriggerRules(ctx, c, q.Project, q.Cursor))
 	case catalog.OpTriggerPut:
 		var q struct {
-			application.TriggerAdminRequest
+			ports.TriggerAdminRequest
 			Project ports.ProjectID `json:"project_id"`
 		}
 		if !decodeArguments(args, &q) || q.Project == "" || q.Rule.Project != "" && q.Rule.Project != q.Project {
@@ -64,9 +63,7 @@ func (g *Gateway) callAutomation(ctx context.Context, c ports.Caller, op ports.O
 		}
 		q.Rule.Project = q.Project
 		var binding ports.SHA256
-		if a.TriggerSourceCurrent != nil {
-			binding = a.TriggerSourceCurrent(q.Project, q.Rule.ID, q.Rule.Source)
-		}
+		binding = a.CurrentTriggerSource(q.Project, q.Rule.ID, q.Rule.Source)
 		return result(a.PutTriggerRule(ctx, c, q.TriggerAdminRequest, binding))
 	case catalog.OpTriggerGet, catalog.OpTriggerReceipts:
 		var q struct {
@@ -140,7 +137,7 @@ func (g *Gateway) callAutomation(ctx context.Context, c ports.Caller, op ports.O
 		}
 		return result(a.SettleHistoricalVCS(ctx, c, q.ID, q.Key, q.ExternalDelivery))
 	case catalog.OpVCSCreate:
-		var q application.VCSWriteRequest
+		var q ports.VCSWriteRequest
 		if !decodeArguments(args, &q) {
 			return bad
 		}

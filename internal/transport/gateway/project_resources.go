@@ -11,7 +11,7 @@ func (g *Gateway) ProjectResourceBackend() ports.ProjectResources {
 	if g.Backend.Resources != nil {
 		return g.Backend.Resources
 	}
-	if app := g.Backend.Projects; app != nil && app.ResourceNode != nil {
+	if app := g.Backend.projectService(); app != nil {
 		return app
 	}
 	return nil

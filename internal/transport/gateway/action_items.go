@@ -7,7 +7,7 @@ import (
 )
 
 func (g *Gateway) queryActionItems(ctx context.Context, c ports.Caller, args map[string]any) (any, error) {
-	reader, ok := g.Backend.Queries.(ports.ActionItemsReader)
+	reader, ok := g.Backend.coreQueries().(ports.ActionItemsReader)
 	if !ok {
 		return nil, missing("ActionItemsReader")
 	}

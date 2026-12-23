@@ -13,7 +13,7 @@ import (
 )
 
 func (g *Gateway) taskSurface(ctx context.Context, caller ports.Caller, args map[string]any) (presentation.TaskSurface, error) {
-	queries := g.Backend.Queries
+	queries := g.Backend.coreQueries()
 	if queries == nil {
 		return presentation.TaskSurface{}, missing("TaskQueries")
 	}

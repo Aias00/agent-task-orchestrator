@@ -9,12 +9,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
-type TriggerAdminRequest struct {
-	Key      ports.RequestKey  `json:"request_id"`
-	Expected int64             `json:"expected_version"`
-	Rule     ports.TriggerRule `json:"rule"`
-	RunAs    ports.PrincipalID `json:"run_as,omitempty"`
-}
+type TriggerAdminRequest = ports.TriggerAdminRequest
 
 func (a *Projects) PutTriggerRule(ctx context.Context, caller ports.Caller, q TriggerAdminRequest, binding ports.SHA256) (out ports.TriggerRule, err error) {
 	return out, api(ports.ErrUnsupportedCapability)
