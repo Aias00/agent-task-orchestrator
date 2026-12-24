@@ -59,9 +59,12 @@ of their deliverable.
   `sh`, `bash`, `dash`, `zsh`, `python`, `python3`, `node`, `ruby`, and `perl`
   when a relative script path is the first argument. Literal `npm test`
   and `npm run test` select the root `package.json` and statically inspect its
-  lifecycle test commands. Supported local runners include Node's test mode,
-  Jest, Mocha, Vitest, AVA, Tap, Karma, Playwright, Cypress, and coverage
-  wrappers. Test and fixture globs expand against regular files in `base_ref`.
+  lifecycle test commands. Literal `go test` selects the root `go.mod`;
+  invocations that change directory with `-C` or replace the module file with
+  `-modfile` are not inferred, and `go.sum` is never inferred. Supported local
+  runners include Node's test mode, Jest, Mocha, Vitest, AVA, Tap, Karma,
+  Playwright, Cypress, and coverage wrappers. Test and fixture globs expand
+  against regular files in `base_ref`.
 - Declare tests, fixtures, configuration, lockfiles, and helper scripts
   explicitly when they influence acceptance. This includes files loaded by
   wrapper commands, shell expressions, imports, package-manager lifecycle

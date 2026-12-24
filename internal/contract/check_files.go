@@ -680,8 +680,23 @@ func directCheckFile(argv []string) string {
 		if len(argv) >= 2 && argv[1] == "test" || len(argv) >= 3 && argv[1] == "run" && argv[2] == "test" {
 			return "package.json"
 		}
+	case "go":
+		if len(argv) >= 2 && argv[1] == "test" && !goTestChangesInputs(argv[2:]) {
+			return "go.mod"
+		}
 	}
 	return ""
+}
+
+// goTestChangesInputs reports flags that move the module root or replace the
+// module file, so inferring the repository-root go.mod would freeze the wrong file.
+func goTestChangesInputs(args []string) bool {
+	for _, arg := range args {
+		if arg == "-C" || strings.HasPrefix(arg, "-C=") || arg == "-modfile" || strings.HasPrefix(arg, "-modfile=") {
+			return true
+		}
+	}
+	return false
 }
 
 func (c Codec) checkFileBlob(ctx context.Context, spec ports.FrozenSpec, name string) (object, error) {

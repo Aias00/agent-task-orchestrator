@@ -175,7 +175,38 @@ func TestNPMCheckFilesExplicitManifestCannotBypassInference(t *testing.T) {
 	}
 }
 
+func TestGoCheckFilesInference(t *testing.T) {
+	files := map[string]string{
+		"go.mod":      "module example.com/demo\n\ngo 1.27.4\n",
+		"add.go":      "package demo\n\nfunc Add(a, b int) int { return a + b }\n",
+		"add_test.go": "package demo\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {}\n",
+	}
+	got, err := normalizeCheckFixture(t, files, []string{"add_test.go"}, []any{[]any{"go", "test", "-race", "./..."}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"add_test.go", "go.mod"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("inferred files = %v, want %v", got, want)
+	}
+}
+
+func TestGoCheckFilesInferenceSkipsDirectoryChange(t *testing.T) {
+	_, err := normalizeCheckFixture(t, map[string]string{
+		"go.mod": "module example.com/demo\n\ngo 1.27.4\n",
+	}, []string{}, []any{[]any{"go", "test", "-C", "subdir", "./..."}})
+	if err == nil || contract.PublicError(err).Code != ports.ErrInvalidSpec {
+		t.Fatalf("go test -C accepted without declared check_files: %v", err)
+	}
+}
+
 func normalizeNPMFixture(t *testing.T, script string, files map[string]string, declared []string) ([]string, error) {
+	t.Helper()
+	files["package.json"] = `{"scripts":{"test":"` + script + `"}}`
+	return normalizeCheckFixture(t, files, declared, []any{[]any{"npm", "test"}})
+}
+
+func normalizeCheckFixture(t *testing.T, files map[string]string, declared []string, checks []any) ([]string, error) {
 	t.Helper()
 	root := t.TempDir()
 	git := func(args ...string) string {
@@ -189,7 +220,6 @@ func normalizeNPMFixture(t *testing.T, script string, files map[string]string, d
 		}
 		return strings.TrimSpace(string(out))
 	}
-	files["package.json"] = `{"scripts":{"test":"` + script + `"}}`
 	for name, data := range files {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0700); err != nil {
 			t.Fatal(err)
@@ -212,7 +242,7 @@ func normalizeNPMFixture(t *testing.T, script string, files map[string]string, d
 		"schema_version": 1, "repo": repo.Alias, "base_ref": base, "check_files": declared,
 		"worker_contract": map[string]any{
 			"objective": "fixture", "scope": "fixture", "authorization": "fixture",
-			"acceptance": []any{map[string]any{"id": "test", "kind": "command", "description": "npm", "checks": []any{[]any{"npm", "test"}}}},
+			"acceptance": []any{map[string]any{"id": "test", "kind": "command", "description": "check", "checks": checks}},
 		},
 	}
 	doc, err := contract.Encode(raw)

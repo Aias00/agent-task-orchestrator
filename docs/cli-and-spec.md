@@ -183,8 +183,8 @@ as PostgreSQL's `initdb` and `pg_ctl`.
 
 On a local Git task, set `"check_files": ["tests/acceptance.test.js", "tests/check-config.json"]`
 at the spec's top level to freeze those files at `base_ref`. With command entries
-like `["sh", "scripts/check.sh"]` and `["npm", "test"]`, ATO also selects the
-script and root `package.json`. The npm `pretest`, `test`, and `posttest`
+like `["sh", "scripts/check.sh"]`, `["npm", "test"]`, or `["go", "test", "./..."]`,
+ATO also selects the script, root `package.json`, or root `go.mod`. The npm `pretest`, `test`, and `posttest`
 scripts are statically followed for supported runners and local test, fixture,
 and configuration paths. Dynamic imports, shell expansion, environment-based
 loader options, unknown runners, and unresolved paths fail normalization. Set
