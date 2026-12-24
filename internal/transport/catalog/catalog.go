@@ -150,9 +150,11 @@ var Mutations = map[ports.Operation]bool{
 	ports.OpReceiptAck:          true,
 }
 
-// ServerOperations combines authority-specific task operations with enabled automation.
+// ServerOperations combines authority-specific task operations with the retained
+// historical collaboration operations.
 func ServerOperations(authority ports.Authority, automation bool) map[ports.Operation]OperationMeta {
 	ops := Operations(automation)
+	delete(ops, ports.OpProjectResourceContent)
 	if authority != ports.LocalAuthority {
 		delete(ops, ports.OpTaskGoal)
 		delete(ops, ports.OpTaskBrief)
@@ -164,9 +166,6 @@ func ServerOperations(authority ports.Authority, automation bool) map[ports.Oper
 		for op := range WorkerVersionOperations {
 			delete(ops, op)
 		}
-	}
-	if !automation {
-		delete(ops, ports.OpProjectResourceContent)
 	}
 	for op, meta := range LocalOperations {
 		if !ports.CommandKind(op).StandaloneMaintenance() {
@@ -186,9 +185,7 @@ func ServerOperations(authority ports.Authority, automation bool) map[ports.Oper
 func RoutesFor(ops map[ports.Operation]OperationMeta) []Route {
 	var out []Route
 	for _, r := range append(append(append([]Route{}, LocalRoutes...), ClusterRoutes...), automationRoutes...) {
-		meta, ok := ops[r.Operation]
-		// The legacy provider operation used POST. Historical reads use GET.
-		if ok && (r.Operation != OpVCSReconcile || meta.Mutation == (r.Method == "POST")) {
+		if _, ok := ops[r.Operation]; ok {
 			out = append(out, r)
 		}
 	}

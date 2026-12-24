@@ -127,7 +127,6 @@ func WithoutWorkbench(ops map[ports.Operation]OperationMeta) map[ports.Operation
 // WorkbenchOperation identifies the collaboration API exposed through a personal session.
 func WorkbenchOperation(op ports.Operation) bool {
 	_, core := WorkbenchFields[op]
-	_, automation := AutomationOperations[op]
 	_, history := HistoricalOperations[op]
-	return history || core || Collaboration(op) || automation || IsResourceOperation(op)
+	return history || core || Collaboration(op) || IsResourceOperation(op)
 }
