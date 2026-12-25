@@ -1021,6 +1021,9 @@ func (w *githubWorker) process(ctx context.Context, row githubTaskRow, now time.
 	}
 	commentID, labels, err := w.applyWriteback(callCtx, row, route.writeback, taskID, state)
 	if err != nil {
+		if commentID != "" && commentID != row.commentID {
+			_, _ = w.recv.store.db.ExecContext(ctx, `UPDATE github_tasks SET comment_id=?, updated_at=? WHERE key=?`, commentID, now.UnixMilli(), row.key)
+		}
 		var failure *githubWriteError
 		if errors.As(err, &failure) && failure.Permanent {
 			return w.finish(ctx, row.key, failure.Error(), now)
@@ -1063,11 +1066,11 @@ func (w *githubWorker) applyWriteback(ctx context.Context, row githubTaskRow, wb
 		} else if err := w.recv.writer.editComment(ctx, row.fullName, commentID, body); err != nil {
 			var failure *githubWriteError
 			if !errors.As(err, &failure) || failure.Status != http.StatusNotFound {
-				return "", nil, err
+				return commentID, nil, err
 			}
 			id, createErr := w.recv.writer.createComment(ctx, row.fullName, row.number, body)
 			if createErr != nil {
-				return "", nil, createErr
+				return commentID, nil, createErr
 			}
 			commentID = id
 		}
@@ -1082,12 +1085,12 @@ func (w *githubWorker) applyWriteback(ctx context.Context, row githubTaskRow, wb
 			continue
 		}
 		if err := w.recv.writer.removeLabel(ctx, row.fullName, row.number, label); err != nil {
-			return "", nil, err
+			return commentID, nil, err
 		}
 	}
 	if target != "" {
 		if err := w.recv.writer.addLabel(ctx, row.fullName, row.number, target); err != nil {
-			return "", nil, err
+			return commentID, nil, err
 		}
 		applied = append(applied, target)
 	}

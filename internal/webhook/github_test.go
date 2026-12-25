@@ -401,6 +401,81 @@ func TestGitHubTemplateUnavailablePlaceholderRejected(t *testing.T) {
 	}
 }
 
+func TestGitHubWritebackPartialFailureReusesComment(t *testing.T) {
+	ctx := context.Background()
+	dir := filepath.Join(t.TempDir(), "state")
+	endpoint := "http://127.0.0.1:8765/api/v1/tasks"
+	db := openFixtureStore(t, dir, endpoint)
+	gh := githubTestSettings(t)
+	now := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	ato := newSubmitter(endpoint, webhooktest.BearerToken)
+	ato.client.Transport = staticTransport(func(req *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		if req.Method == http.MethodPost {
+			w.WriteHeader(http.StatusAccepted)
+			writeJSON(w, envelope.OK(map[string]any{"task_id": webhooktest.TaskID,
+				"Detail": map[string]any{"launch_state": "applied", "dispatch": "started"}}))
+			return w.Result(), nil
+		}
+		writeJSON(w, envelope.OK(map[string]any{"status": "running"}))
+		return w.Result(), nil
+	})
+	recv, err := openGitHubReceiver(db, gh, ato, webhooktest.BearerToken, "", func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	commentPosts, labelPosts := 0, 0
+	failLabel := true
+	recv.writer = &githubWriter{token: "writeback-token", apiBase: "https://api.github.test", client: &http.Client{Transport: staticTransport(func(req *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/comments") {
+			commentPosts++
+			writeJSON(w, map[string]any{"id": 777})
+			return w.Result(), nil
+		}
+		if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/labels") {
+			labelPosts++
+			if failLabel {
+				failLabel = false
+				w.WriteHeader(http.StatusInternalServerError)
+				writeJSON(w, map[string]any{"message": "boom"})
+				return w.Result(), nil
+			}
+			writeJSON(w, []map[string]any{})
+			return w.Result(), nil
+		}
+		writeJSON(w, map[string]any{})
+		return w.Result(), nil
+	})}}
+	if got := githubPost(t, recv, "issues", "delivery-partial", githubIssueLabelBody, true); got.Code != http.StatusOK {
+		t.Fatalf("delivery: %d", got.Code)
+	}
+	cfg := settings{github: gh}
+	w := worker{store: db, submit: func(ctx context.Context, j job) outcome { return cfg.submitOnRoute(ctx, ato, j) },
+		now: func() time.Time { return now.Add(2 * time.Second) }}
+	if worked, err := w.step(ctx); err != nil || !worked {
+		t.Fatalf("submit: worked=%v err=%v", worked, err)
+	}
+	poll := &githubWorker{recv: recv, now: func() time.Time { return now.Add(30 * time.Second) }}
+	if err := poll.poll(ctx); err != nil {
+		t.Fatalf("first poll: %v", err)
+	}
+	poll.now = func() time.Time { return now.Add(2 * time.Minute) }
+	if err := poll.poll(ctx); err != nil {
+		t.Fatalf("second poll: %v", err)
+	}
+	if commentPosts != 1 || labelPosts != 2 {
+		t.Fatalf("comment posts=%d label posts=%d, want 1 and 2", commentPosts, labelPosts)
+	}
+	var commentID, lastState string
+	if err := db.db.QueryRowContext(ctx, `SELECT comment_id, last_state FROM github_tasks WHERE delivery_id=delivery-partial`).Scan(&commentID, &lastState); err != nil {
+		t.Fatal(err)
+	}
+	if commentID != "777" || lastState != "running" {
+		t.Fatalf("association comment=%q state=%q", commentID, lastState)
+	}
+}
+
 func TestCompileGitHubValidation(t *testing.T) {
 	t.Setenv("ATO_GITHUB_TEST_SECRET", githubTestSecret)
 	t.Setenv("ATO_GITHUB_TEST_TOKEN", githubTestToken)
