@@ -4,7 +4,7 @@ import { BoardRequestError, canKeepPreviousPage, createHTTPData, normalizeBoard,
 import { insightsBreakdown } from '../src/board-insights.ts';
 import { listLabel, timeLabel, translator } from '../src/locale.ts';
 import { boardColumn, boardColumns, canAppearInInbox, currentIntervention, gapText, hostCheckProgress, sameTask, visibleGroups } from '../src/board-model.ts';
-import { readRoute, routeHref } from '../src/board-routes.ts';
+import { activeFilterCount, readRoute, routeHref } from '../src/board-routes.ts';
 import { readTask, readTimeline, readUsage } from '../src/task-data.ts';
 
 const zh = translator('zh-CN');
@@ -56,6 +56,13 @@ const wirePage = {
    }],
 };
 const envelope = (data, headers) => Response.json({ ok: true, schema_version: 1, data, error: null }, { headers });
+
+test('filter count excludes assignment scope, sort and empty selections', () => {
+   const inbox = readRoute(new URL(base + 'inbox?sort=updated_asc', origin), base);
+   assert.equal(activeFilterCount(inbox.filters), 0);
+   assert.equal(activeFilterCount({ ...inbox.filters, project_id: undefined, search: '  ' }), 0);
+   assert.equal(activeFilterCount({ ...inbox.filters, search: 'task:demo', node: 'node-a' }), 2);
+});
 
 test('temporal routes carry both sort and direction through mounts, details and continuation requests', async () => {
    const queries = [];

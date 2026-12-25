@@ -465,6 +465,7 @@ export const messages = {
    allPhases: ['All phases', '全部阶段'],
    allResponsible: ['All responsible parties', '全部责任方'],
    allNodes: ['All nodes', '全部节点'],
+   clearFilters: ['Clear filters ({count})', '清除筛选（{count}）'],
    layout: ['Layout', '布局'],
    list: ['List', '列表'],
    board: ['Board', '看板'],

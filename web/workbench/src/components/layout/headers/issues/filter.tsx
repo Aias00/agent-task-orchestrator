@@ -1,9 +1,11 @@
+import type { Ref } from 'react';
 import type { Option } from '@/board-model';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 
 const all = 'all:';
 
-export function Filter({ label, options, value, onChange, formatLabel }: {
+export function Filter({ label, options, value, onChange, formatLabel, ref }: {
+   ref?: Ref<HTMLButtonElement>;
    label: string;
    options: readonly Option[];
    value?: string;
@@ -16,7 +18,7 @@ export function Filter({ label, options, value, onChange, formatLabel }: {
    return (
       <Select value={value ? 'option:' + value : all}
          onValueChange={(token) => onChange(token === all ? undefined : token.slice('option:'.length))}>
-         <SelectTrigger className="w-auto max-w-48 min-w-20 h-7 bg-background text-xs" aria-label={label}>
+         <SelectTrigger ref={ref} className="w-auto max-w-48 min-w-20 h-7 bg-background text-xs" aria-label={label}>
             <SelectValue />
          </SelectTrigger>
          <SelectContent>
