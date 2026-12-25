@@ -35,6 +35,7 @@ var _ ports.BoardNotificationStore = NotificationLedger{}
 func PostgresNotificationSQL(query string) string {
 	query = strings.ReplaceAll(query, "notification_routes", "ato_cluster.notification_routes")
 	query = strings.ReplaceAll(query, "notification_outbox", "ato_cluster.notification_outbox")
+	query = strings.ReplaceAll(query, "lifecycle_ingress", "ato_cluster.lifecycle_ingress")
 	var out strings.Builder
 	for i, part := range strings.Split(query, "?") {
 		if i > 0 {

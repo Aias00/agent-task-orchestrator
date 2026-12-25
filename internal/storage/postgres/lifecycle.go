@@ -237,7 +237,6 @@ func (s *Store) LifecycleStreams(ctx context.Context, id ports.TaskID, cursor in
 }
 
 func (s *Store) LifecycleNodeEvents(ctx context.Context, stream int64, run *ports.RunID, cursor int64, limit int) (out ports.LifecyclePage, err error) {
-	out.Entries = []ports.LifecycleEntry{}
 	err = s.tx(ctx, true, true, func(tx pgx.Tx) error {
 		rows, e := tx.Query(ctx, `SELECT event FROM ato_cluster.lifecycle_node_event
 			WHERE stream=$1 AND cursor>$2 AND ($3::text IS NULL OR run=$3) ORDER BY cursor LIMIT $4`, stream, cursor, run, limit+1)
@@ -245,19 +244,10 @@ func (s *Store) LifecycleNodeEvents(ctx context.Context, stream int64, run *port
 			return e
 		}
 		defer rows.Close()
-		for rows.Next() {
-			if len(out.Entries) == limit {
-				next := out.Entries[limit-1].Cursor
-				out.Next = &next
-				break
-			}
-			var entry ports.LifecycleEntry
-			if e := rows.Scan(&entry); e != nil {
-				return e
-			}
-			out.Entries = append(out.Entries, entry)
-		}
-		return rows.Err()
+		out, e = record.CollectLifecyclePage(rows.Next, rows.Err, limit, "", "", func() (entry ports.LifecycleEntry, err error) {
+			return entry, rows.Scan(&entry)
+		})
+		return e
 	})
 	return
 }
@@ -276,7 +266,9 @@ func (s *Store) traceDAG(ctx context.Context, tx pgx.Tx, id ports.TaskID, entrie
 }
 
 func (s *Store) LifecycleParent(ctx context.Context, parent, member ports.TaskID, run *ports.RunID, cursor int64, limit int) (out ports.LifecyclePage, err error) {
-	out.Entries = []ports.LifecycleEntry{}
+	if err = record.ValidateLifecyclePage(cursor, limit); err != nil {
+		return out, err
+	}
 	err = s.tx(ctx, true, true, func(tx pgx.Tx) error {
 		rows, e := tx.Query(ctx, `SELECT seq,task,run,command,kind,state,facts,at FROM ato_cluster.lifecycle_dag
 			WHERE parent=$1 AND seq>$2 AND ($3='' OR task=$3) AND ($4::text IS NULL OR run=$4) ORDER BY seq LIMIT $5`,
@@ -285,20 +277,11 @@ func (s *Store) LifecycleParent(ctx context.Context, parent, member ports.TaskID
 			return e
 		}
 		defer rows.Close()
-		for rows.Next() {
-			if len(out.Entries) == limit {
-				next := out.Entries[limit-1].Cursor
-				out.Next = &next
-				break
-			}
-			var entry ports.LifecycleEntry
-			if e := rows.Scan(&entry.Cursor, &entry.TaskID, &entry.RunID, &entry.CommandID, &entry.Kind, &entry.State, &entry.Facts, &entry.At); e != nil {
-				return e
-			}
-			entry.EventID = fmt.Sprintf("authority:%s:%d", parent, entry.Cursor)
-			out.Entries = append(out.Entries, entry)
-		}
-		return rows.Err()
+		out, e = record.CollectLifecyclePage(rows.Next, rows.Err, limit, "authority", parent, func() (entry ports.LifecycleEntry, err error) {
+			err = rows.Scan(&entry.Cursor, &entry.TaskID, &entry.RunID, &entry.CommandID, &entry.Kind, &entry.State, &entry.Facts, &entry.At)
+			return entry, err
+		})
+		return e
 	})
 	return
 }

@@ -22,7 +22,7 @@ CREATE INDEX IF NOT EXISTS lifecycle_ingress_task ON lifecycle_ingress(task,seq)
 CREATE INDEX IF NOT EXISTS lifecycle_ingress_principal ON lifecycle_ingress(principal,authority,started);
 CREATE INDEX IF NOT EXISTS lifecycle_ingress_partition ON lifecycle_ingress((principal <> ''),seq);`
 
-const ingressFields = `seq,id,transport,operation,principal,authority,repo,task,run,command,logical,outcome,reason,duplicate,started,finished`
+const ingressFields = record.IngressFields
 
 func (r *Requests) EnsureIngress(ctx context.Context) error {
 	info, err := os.Stat(r.path)
@@ -44,12 +44,16 @@ func (r *Requests) EnsureIngress(ctx context.Context) error {
 	})
 }
 
+func (r *Requests) ingressLedger() record.IngressLedger {
+	return record.IngressLedger{
+		Run:  r.ledgerRun,
+		Scan: func(row interface{ Scan(...any) error }) (ports.IngressAttempt, error) { return scanIngress(row) },
+	}
+}
+
 func (r *Requests) StartIngress(ctx context.Context, a ports.IngressAttempt) error {
 	return r.write(ctx, func(tx *sql.Tx) error {
-		limit, retained := 300, 20000
-		if a.Principal == "" {
-			limit, retained = 60, 1000
-		}
+		limit, retained, attributed := record.IngressQuota(a.Principal)
 		now := record.Now()
 		var count int
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM lifecycle_ingress WHERE principal=? AND authority=? AND started>=?`,
@@ -59,7 +63,6 @@ func (r *Requests) StartIngress(ctx context.Context, a ports.IngressAttempt) err
 		if count >= limit {
 			return record.Error(ports.ErrBusy)
 		}
-		attributed := a.Principal != ""
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM lifecycle_ingress WHERE (principal <> '')=?`, attributed).Scan(&count); err != nil {
 			return err
 		}
@@ -77,12 +80,7 @@ func (r *Requests) StartIngress(ctx context.Context, a ports.IngressAttempt) err
 }
 
 func (r *Requests) FinishIngress(ctx context.Context, a ports.IngressAttempt) error {
-	return r.write(ctx, func(tx *sql.Tx) error {
-		return affectedRow(tx, ctx, ports.ErrNotFound, `UPDATE lifecycle_ingress SET repo=?,task=?,run=?,command=?,
-			logical=?,outcome=?,reason=?,duplicate=?,finished=? WHERE id=? AND principal=? AND authority=? AND outcome='pending'`,
-			a.Repository, a.TaskID, a.RunID, a.CommandID, a.LogicalID, a.Outcome, a.Reason, a.Duplicate,
-			record.Now(), a.ID, a.Principal, a.Authority)
-	})
+	return r.ingressLedger().FinishIngress(ctx, a)
 }
 
 // linkIngress shares the idempotency reservation transaction and survives an
@@ -114,41 +112,12 @@ func scanIngress(row scanner) (a ports.IngressAttempt, err error) {
 	return
 }
 
-func (r *Requests) ReadIngress(ctx context.Context, id string) (a ports.IngressAttempt, err error) {
-	err = r.read(ctx, func(tx *sql.Tx) error {
-		a, err = scanIngress(tx.QueryRowContext(ctx, "SELECT "+ingressFields+" FROM lifecycle_ingress WHERE id=?", id))
-		return err
-	})
-	return
+func (r *Requests) ReadIngress(ctx context.Context, id string) (ports.IngressAttempt, error) {
+	return r.ingressLedger().ReadIngress(ctx, id)
 }
 
-func (r *Requests) TaskIngress(ctx context.Context, tasks []ports.TaskID, principal ports.PrincipalID, authority ports.Authority, cursor int64, limit int) (out []ports.IngressAttempt, err error) {
-	if len(tasks) == 0 || len(tasks) > 256 || cursor < 0 || limit < 1 || limit > 101 {
-		return nil, record.Error(ports.ErrUsage)
-	}
-	doc, err := record.JSON(tasks)
-	if err != nil {
-		return nil, err
-	}
-	err = r.read(ctx, func(tx *sql.Tx) error {
-		rows, e := tx.QueryContext(ctx, "SELECT "+ingressFields+` FROM lifecycle_ingress
-			WHERE task IN (SELECT value FROM json_each(?)) AND seq>? AND principal<>'' AND (?='' OR principal=?)
-			AND authority=? AND outcome<>'rejected'
-			ORDER BY seq LIMIT ?`, string(doc), cursor, principal, principal, authority, limit)
-		if e != nil {
-			return e
-		}
-		defer rows.Close()
-		for rows.Next() {
-			a, e := scanIngress(rows)
-			if e != nil {
-				return e
-			}
-			out = append(out, a)
-		}
-		return rows.Err()
-	})
-	return
+func (r *Requests) TaskIngress(ctx context.Context, tasks []ports.TaskID, principal ports.PrincipalID, authority ports.Authority, cursor int64, limit int) ([]ports.IngressAttempt, error) {
+	return r.ingressLedger().TaskIngress(ctx, tasks, principal, authority, cursor, limit)
 }
 
 // LatestCleanup returns only this principal's retained task-bound attempt. A

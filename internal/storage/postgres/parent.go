@@ -69,24 +69,22 @@ func (s *Store) Parent(ctx context.Context, id ports.TaskID) (out ports.ParentSn
 	return
 }
 
-func (s *Store) parentRequest(ctx context.Context, tx pgx.Tx, i ports.RequestIntent) (*clusterParent, error) {
+func (s *Store) parentRequest(ctx context.Context, tx pgx.Tx, i ports.RequestIntent) (*record.Parent, error) {
 	if i.Caller.Principal == "" || i.Key == "" || i.Digest == "" {
 		return nil, record.Error(ports.ErrUsage)
 	}
 	var id ports.TaskID
 	var digest ports.SHA256
-	e := tx.QueryRow(ctx, "SELECT id,request_digest FROM ato_cluster.workflows WHERE owner=$1 AND request_key=$2", i.Caller.Principal, i.Key).Scan(&id, &digest)
-	if errors.Is(e, pgx.ErrNoRows) {
+	if e := tx.QueryRow(ctx, "SELECT id,request_digest FROM ato_cluster.workflows WHERE owner=$1 AND request_key=$2", i.Caller.Principal, i.Key).Scan(&id, &digest); errors.Is(e, pgx.ErrNoRows) {
 		return nil, nil
-	}
-	if e != nil {
+	} else if e != nil {
 		return nil, e
 	}
 	if digest != i.Digest {
 		return nil, record.Error(ports.ErrRequestConflict)
 	}
 	p, e := s.parent(ctx, tx, id, false)
-	return &p, e
+	return &p.Parent, e
 }
 
 func (s *Store) FindParentRequest(ctx context.Context, i ports.RequestIntent) (out *ports.ParentSnapshot, err error) {
@@ -138,33 +136,17 @@ func (s *Store) CreateParent(ctx context.Context, a ports.ParentAdmission) (out 
 				return record.Error(ports.ErrForbidden)
 			}
 		}
-		id, e := record.ID("task")
+		p, ids, e := record.NewParentForStore(s.Codec, a, "cluster", s.Cluster)
 		if e != nil {
 			return e
-		}
-		p, e := record.ParentForCreate(s.Codec, a, ports.TaskID(id), "cluster", s.Cluster)
-		if e != nil {
-			return e
-		}
-		ids := []ports.TaskID{p.Task.ID, p.Final.Task.ID}
-		for _, c := range p.Children {
-			ids = append(ids, c.Task.ID)
 		}
 		slices.Sort(ids)
-		if len(slices.Compact(slices.Clone(ids))) != len(ids) {
-			return record.Error(ports.ErrTaskIDCollision)
-		}
 		for _, id := range ids {
 			if e = s.requestLock(ctx, tx, ports.RequestIntent{Operation: "task_identity", Key: ports.RequestKey(id)}); e != nil {
 				return e
 			}
-			var exists bool
-			if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ato_cluster.tasks WHERE task_id=$1 UNION ALL
-				SELECT 1 FROM ato_cluster.workflows WHERE id=$1 UNION ALL SELECT 1 FROM ato_cluster.workflow_tasks WHERE task_id=$1)`, id).Scan(&exists); e != nil {
+			if e = checkClusterTaskCollision(ctx, tx, id); e != nil {
 				return e
-			}
-			if exists {
-				return record.Error(ports.ErrTaskIDCollision)
 			}
 		}
 		now := record.Unix(p.Updated)
@@ -181,12 +163,11 @@ func (s *Store) CreateParent(ctx context.Context, a ports.ParentAdmission) (out 
 				return e
 			}
 		}
-		if err := s.bindIngress(ctx, tx, p.Task, nil); err != nil {
-			return err
+		if e = s.bindIngress(ctx, tx, p.Task, nil); e != nil {
+			return e
 		}
-		if err := s.traceDAG(ctx, tx, p.Task.ID, append([]ports.LifecycleEntry{{TaskID: p.Task.ID, Kind: "parent_admitted",
-			State: string(p.Status)}}, record.ParentTrace(ports.ParentSnapshot{}, p.ParentSnapshot)...)); err != nil {
-			return err
+		if e = s.traceDAG(ctx, tx, p.Task.ID, record.AdmitTrace(p, nil)); e != nil {
+			return e
 		}
 		out = p.ParentSnapshot
 		return nil
@@ -403,12 +384,20 @@ func (s *Store) FenceParent(ctx context.Context, f ports.ParentFence, node ports
 	return
 }
 
-func (s *Store) saveParent(ctx context.Context, tx pgx.Tx, p clusterParent) error {
-	if e := p.Capture(s.Codec); e != nil {
-		return e
+func checkClusterTaskCollision(ctx context.Context, tx pgx.Tx, id ports.TaskID) error {
+	var exists bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ato_cluster.tasks WHERE task_id=$1 UNION ALL
+		SELECT 1 FROM ato_cluster.workflows WHERE id=$1 UNION ALL SELECT 1 FROM ato_cluster.workflow_tasks WHERE task_id=$1)`, id).Scan(&exists); err != nil {
+		return err
 	}
-	p.CaptureParentNotifications(s.Codec, time.Now().UTC())
-	doc, e := p.EncodeState()
+	if exists {
+		return record.Error(ports.ErrTaskIDCollision)
+	}
+	return nil
+}
+
+func (s *Store) saveParent(ctx context.Context, tx pgx.Tx, p record.Parent) error {
+	doc, e := p.PrepareSave(s.Codec)
 	if e != nil {
 		return e
 	}
@@ -435,9 +424,9 @@ func (s *Store) SaveTransition(ctx context.Context, m ports.ParentTransition) er
 		if e = state.Prepare(s.Codec); e != nil {
 			return e
 		}
-		ids := make([]ports.TaskID, 0, len(additions))
-		for _, child := range additions {
-			ids = append(ids, child.Task.ID)
+		ids := make([]ports.TaskID, len(additions))
+		for i, child := range additions {
+			ids[i] = child.Task.ID
 		}
 		slices.Sort(ids)
 		for _, id := range ids {
@@ -453,56 +442,30 @@ func (s *Store) SaveTransition(ctx context.Context, m ports.ParentTransition) er
 		if e != nil {
 			return e
 		}
-		same, e := p.SameState(s.Codec, m.Before.Document)
+		state, additions, e = p.Transition(s.Codec, m, ports.ErrBusy, ports.ErrStaleRequest)
 		if e != nil {
-			return e
-		}
-		if !same || p.Stop != m.Before.Stop || (!p.Stop && m.After.Stop) {
-			return record.Error(ports.ErrBusy)
-		}
-		if p.Stop && !m.After.Stop && m.After.Epoch != p.Epoch+1 {
-			return record.Error(ports.ErrStaleRequest)
-		}
-		state, additions, e = p.DecodeTransition(m)
-		if e != nil {
-			return e
-		}
-		if e = state.Prepare(s.Codec); e != nil {
 			return e
 		}
 		for _, child := range additions {
-			id := child.Task.ID
-			var exists bool
-			if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ato_cluster.tasks WHERE task_id=$1 UNION ALL
-                SELECT 1 FROM ato_cluster.workflows WHERE id=$1 UNION ALL SELECT 1 FROM ato_cluster.workflow_tasks WHERE task_id=$1)`, id).Scan(&exists); e != nil {
+			if e = checkClusterTaskCollision(ctx, tx, child.Task.ID); e != nil {
 				return e
 			}
-			if exists {
-				return record.Error(ports.ErrTaskIDCollision)
-			}
-			if _, e = tx.Exec(ctx, "INSERT INTO ato_cluster.workflow_tasks(task_id,workflow_id,name) VALUES($1,$2,$3)", id, p.Task.ID, child.Task.ChildName); e != nil {
+			if _, e = tx.Exec(ctx, "INSERT INTO ato_cluster.workflow_tasks(task_id,workflow_id,name) VALUES($1,$2,$3)", child.Task.ID, p.Task.ID, child.Task.ChildName); e != nil {
 				return e
 			}
 		}
 		if e = s.saveParentSlots(ctx, tx, p, state); e != nil {
 			return e
 		}
-		state.Notifications = p.Notifications
-		if e = state.TrackTaskTimes(s.Codec, &p.Parent, state.Updated); e != nil {
-			return e
-		}
-		if p.Stop != m.After.Stop {
-			state.MarkTaskUpdated(state.Task.ID, state.Updated)
-		}
 		p.Parent = state
-		if e = s.saveParent(ctx, tx, p); e != nil {
+		if e = s.saveParent(ctx, tx, state); e != nil {
 			return e
 		}
-		if err := s.traceDAG(ctx, tx, p.Task.ID, record.ParentTrace(m.Before, m.After)); err != nil {
-			return err
+		if e = s.traceDAG(ctx, tx, p.Task.ID, record.ParentTrace(m.Before, m.After)); e != nil {
+			return e
 		}
-		if err := s.registerLifecycleDAGLaunches(ctx, tx, p, m.Before, m.After); err != nil {
-			return err
+		if e = s.registerLifecycleDAGLaunches(ctx, tx, p, m.Before, m.After); e != nil {
+			return e
 		}
 		if p.Stop && !m.After.Stop {
 			return changed(ctx, tx, ports.ErrLeaseLost, `UPDATE ato_cluster.workflows SET stop_requested=false,control_epoch=control_epoch+1
@@ -518,16 +481,10 @@ func (s *Store) RequestParentStop(ctx context.Context, id ports.TaskID, epoch po
 		if e != nil {
 			return e
 		}
-		if p.Epoch != epoch {
-			return record.Error(ports.ErrStaleRequest)
+		if already, err := p.ValidateStop(epoch, ports.ErrStaleRequest); err != nil || already {
+			return err
 		}
-		if p.Stop {
-			return nil
-		}
-		if p.Status == "completed" || p.Status == "notifying" {
-			return record.Error(ports.ErrNotResumable)
-		}
-		if err := s.traceDAG(ctx, tx, id, []ports.LifecycleEntry{{TaskID: id, Kind: "parent_stop_requested", Facts: record.LifecycleAdmission(ctx)}}); err != nil {
+		if err := s.traceDAG(ctx, tx, id, record.StopTrace(ctx, id)); err != nil {
 			return err
 		}
 		return fenceParentStop(ctx, tx, p)
@@ -576,13 +533,11 @@ func (s *Store) AppendParentInput(ctx context.Context, b ports.TaskBinding, i po
 			return e
 		}
 		value, updated, e := p.Append(s.Codec, b, i, r)
+		if e == nil && updated {
+			e = s.saveParent(ctx, tx, p.Parent)
+		}
 		if e != nil {
 			return e
-		}
-		if updated {
-			if e = s.saveParent(ctx, tx, p); e != nil {
-				return e
-			}
 		}
 		doc, e := record.EncodeInput(value)
 		if e != nil {
@@ -603,11 +558,7 @@ func (s *Store) ReadParentInputs(ctx context.Context, b ports.TaskBinding) (out 
 		if e != nil {
 			return e
 		}
-		n, e := p.Target(b)
-		if e != nil {
-			return e
-		}
-		out, e = record.ParentInputs(n)
+		out, e = p.ReadInputs(b)
 		return e
 	})
 	return
@@ -632,16 +583,11 @@ func (s *Store) AcknowledgeReceipt(ctx context.Context, actor ports.PrincipalID,
 			return e
 		}
 		pos, updated, e := p.Acknowledge(s.Codec, actor, r)
-		if e != nil {
-			return e
-		}
-		if updated {
-			if e = s.saveParent(ctx, tx, p); e != nil {
-				return e
-			}
+		if e == nil && updated {
+			e = s.saveParent(ctx, tx, p.Parent)
 		}
 		out = pos
-		return nil
+		return e
 	})
 	return
 }
