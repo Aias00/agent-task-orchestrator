@@ -43,6 +43,16 @@ macOS and Ubuntu. Each runner verifies that the combined package lists match
 race suite can start alongside the other jobs. The per-platform `checks` jobs run in
 parallel and cover Workbench, vet, builds, and installer and release fixtures.
 
+The `cluster-pg` and `integration` jobs put PostgreSQL server tools on `PATH`
+before testing. Ubuntu uses `pg_config --bindir`. macOS uses Homebrew's
+`postgresql@17`. The tests start temporary databases on private Unix sockets.
+With that Homebrew formula installed, you can run them locally with
+
+```sh
+PATH="$(brew --prefix postgresql@17)/bin:$PATH" ATO_INTEGRATION_POSTGRES=1 \
+  sh scripts/run_go_tests.sh -race -- ./internal/storage/postgres ./internal/integrationtests
+```
+
 To select packages locally, pass them after `--` or set the whitespace-delimited
 `ATO_TEST_PACKAGES`. With no selection the runner tests `./...`. Race tests
 default to package parallelism 1. Set `ATO_TEST_PARALLEL` to override it.
