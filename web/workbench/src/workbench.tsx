@@ -18,6 +18,7 @@ import Header from './components/layout/headers/issues/header';
 import MainLayout from './components/layout/main-layout';
 import { SavedViews } from './components/layout/headers/issues/saved-views';
 import { AppSidebar } from './components/layout/sidebar/app-sidebar';
+import { GitHubView } from './components/github/github-view';
 import { Button } from './components/ui/button';
 import { useBoard } from './use-board';
 import { useTask } from './use-task';
@@ -234,6 +235,18 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate,
       setDenied(undefined);
       setRefreshVersion((version) => version + 1);
    }, []);
+
+   if (view === 'github') {
+      return (
+         <div className="contents" onClick={clickLink}>
+            <MainLayout sidebar={<AppSidebar view={view} onView={onView} dark={dark} toggleTheme={() => setDark(!dark)} inboxCount={page?.assigned_count} />}
+               header={<Header title={t('githubTitle')} filters={{}} onFilter={() => {}} sort={display.sort} onSort={() => {}}
+                  onResetSort={() => {}} onRefresh={refresh} />}>
+               <GitHubView data={data} refreshVersion={refreshVersion} />
+            </MainLayout>
+         </div>
+      );
+   }
 
    const detailError = denied || task.error || error;
    const detail = !denied && !accessDenied ? task.detail : undefined;

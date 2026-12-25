@@ -72,13 +72,13 @@ func (s *Syncer) Sync(ctx context.Context, repos []Repo) (SyncResult, error) {
 }
 
 type restPull struct {
-	Number   int    `json:"number"`
-	Title    string `json:"title"`
-	State    string `json:"state"`
-	Draft    bool   `json:"draft"`
-	HTMLURL  string `json:"html_url"`
-	Created  string `json:"created_at"`
-	Updated  string `json:"updated_at"`
+	Number   int     `json:"number"`
+	Title    string  `json:"title"`
+	State    string  `json:"state"`
+	Draft    bool    `json:"draft"`
+	HTMLURL  string  `json:"html_url"`
+	Created  string  `json:"created_at"`
+	Updated  string  `json:"updated_at"`
 	MergedAt *string `json:"merged_at"`
 	User     *struct {
 		Login string `json:"login"`
@@ -89,12 +89,12 @@ type restPull struct {
 }
 
 type restIssue struct {
-	Number      int    `json:"number"`
-	Title       string `json:"title"`
-	State       string `json:"state"`
-	HTMLURL     string `json:"html_url"`
-	Created     string `json:"created_at"`
-	Updated     string `json:"updated_at"`
+	Number      int          `json:"number"`
+	Title       string       `json:"title"`
+	State       string       `json:"state"`
+	HTMLURL     string       `json:"html_url"`
+	Created     string       `json:"created_at"`
+	Updated     string       `json:"updated_at"`
 	PullRequest *jsonPresent `json:"pull_request"`
 	User        *struct {
 		Login string `json:"login"`

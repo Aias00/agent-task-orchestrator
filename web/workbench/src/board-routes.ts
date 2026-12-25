@@ -1,10 +1,10 @@
 import { WorkbenchError, type MessageKey } from './locale.ts';
 import { isBoardSort, isTemporalSort, type Filters, type Target } from './board-model.ts';
 
-export type View = 'board' | 'projects' | 'standalone' | 'inbox';
+export type View = 'board' | 'projects' | 'standalone' | 'inbox' | 'github';
 
 export const viewTitles = {
-   board: 'executionTasks', projects: 'projects', standalone: 'standaloneTasks', inbox: 'inbox',
+   board: 'executionTasks', projects: 'projects', standalone: 'standaloneTasks', inbox: 'inbox', github: 'githubTitle',
 } as const satisfies Record<View, MessageKey>;
 export interface Route {
    view: View;
@@ -59,7 +59,7 @@ export function readRoute(url: URL, base: string): Route {
          },
       };
    }
-   const view = current === 'projects' || current === 'standalone' || current === 'inbox' ? current : 'board';
+   const view = current === 'projects' || current === 'standalone' || current === 'inbox' || current === 'github' ? current : 'board';
    if (view === 'inbox' || url.searchParams.get('assigned_to_me') === 'true') filters.assigned_to_me = true;
    if (section === 'tasks' && root && !extra) {
       try {

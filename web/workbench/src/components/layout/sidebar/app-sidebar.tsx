@@ -1,5 +1,5 @@
 import { useLocale } from '@/locale-provider';
-import { Boxes, FolderKanban, Inbox, Moon, Sun, Workflow, X } from 'lucide-react';
+import { Boxes, FolderKanban, Github, Inbox, Moon, Sun, Workflow, X } from 'lucide-react';
 import { viewTitles, type View } from '@/board-routes';
 import { AtoLogo } from '@/components/layout/ato-logo';
 import { Button } from '@/components/ui/button';
@@ -13,6 +13,7 @@ const workspace = [
    { view: 'board', icon: Workflow },
    { view: 'projects', icon: FolderKanban },
    { view: 'standalone', icon: Boxes },
+   { view: 'github', icon: Github },
 ] as const;
 
 export function AppSidebar({ view, onView, dark, toggleTheme, inboxCount }: {
