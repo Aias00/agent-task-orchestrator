@@ -35,7 +35,7 @@ func panelGroup(t *testing.T, r *reviewRegression) *ports.ReviewGroup {
 
 func TestPanelsPublishedCrossApprovalRecheck(t *testing.T) {
 	r := newPanelReviewRegression(t, regressionGroup(true), nil, true, false)
-	*fixtureExecutorFields(r.engine).Publication = r.store
+	r.engine.Publication = r.store
 	reviews := 0
 	r.onReview = func(ports.ReviewRequest) ports.ReviewResult {
 		reviews++
@@ -203,7 +203,7 @@ func TestPanelsReviewFailureStopAndMutation(t *testing.T) {
 				}
 			}
 			if mode == "stop-between" {
-				*fixtureExecutorFields(r.engine).Verify = savedPanelMember{r.store, func() {
+				r.engine.Verify = savedPanelMember{r.store, func() {
 					_, err := r.store.RequestStop(r.ctx, ports.StopRequest{TaskID: taskOne, ExpectedRun: &r.prep.RunID})
 					must(t, err)
 				}}

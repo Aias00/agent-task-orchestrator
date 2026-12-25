@@ -76,7 +76,7 @@ func TestValidationScopeDispatch(t *testing.T) {
 			must(t, err)
 			return result
 		})
-		fixtureExecutorFields(f.executor).Workers[ports.ProviderCodex] = adapter
+		f.executor.Workers[ports.ProviderCodex] = adapter
 		start := f.tick(t)
 		if len(f.launched) != 1 || start.Definition.Children[0].Spec.Contract.ValidationScope != ports.ValidationFull {
 			t.Fatalf("frozen child was not launched: %+v", f.launched)

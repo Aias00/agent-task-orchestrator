@@ -63,7 +63,7 @@ func TestConflictRecoveryChecksAndReviewsRemoteRace(t *testing.T) {
 	must(t, os.WriteFile(dirtyPath, []byte("# unrelated primary work\n"), 0600))
 
 	var upstream string
-	*fixtureExecutorFields(r.engine).Products = &repairRaceRepository{Repository: r.engine.Products.(*gitops.Repository), beforeFirstPush: func() {
+	r.engine.Products = &repairRaceRepository{Repository: r.engine.Products.(*gitops.Repository), beforeFirstPush: func() {
 		must(t, os.WriteFile(filepath.Join(peer, "app.py"), []byte("# upstream\n"), 0600))
 		must(t, os.WriteFile(filepath.Join(peer, "upstream.py"), []byte("# preserve\n"), 0600))
 		git(peer, "add", "app.py", "upstream.py")
@@ -71,7 +71,7 @@ func TestConflictRecoveryChecksAndReviewsRemoteRace(t *testing.T) {
 		upstream = string(git(peer, "rev-parse", "HEAD"))
 		git(peer, "push", "origin", "main")
 	}}
-	fixtureExecutorFields(r.engine).Workers[ports.ProviderCodex] = landingRepairAdapter(t, r.root, func(req ports.ExecRequest) {
+	r.engine.Workers[ports.ProviderCodex] = landingRepairAdapter(t, r.root, func(req ports.ExecRequest) {
 		r.workerCalls++
 		content := "# task\n"
 		if r.workerCalls == 2 {
@@ -104,7 +104,7 @@ func TestConflictRecoveryChecksAndReviewsRemoteRace(t *testing.T) {
 	}
 	var rejected ports.TaskRecord
 	launches := 0
-	*fixtureExecutorFields(r.engine).HostCheckLauncher = launchFunc{launch: func(ctx context.Context, prep ports.RunPreparation) (ports.LaunchReceipt, error) {
+	r.engine.HostCheckLauncher = launchFunc{launch: func(ctx context.Context, prep ports.RunPreparation) (ports.LaunchReceipt, error) {
 		launches++
 		var err error
 		rejected, err = r.store.Task(ctx, taskOne)
@@ -189,7 +189,7 @@ func TestLandingRepairBudgetAcrossRestarts(t *testing.T) {
 		git(peer, "push", "origin", "main")
 	}
 	repo := r.engine.Products.(*gitops.Repository)
-	*fixtureExecutorFields(r.engine).Products = &repairRaceRepository{Repository: repo, beforeFirstPush: func() { advance("# upstream first\n") }}
+	r.engine.Products = &repairRaceRepository{Repository: repo, beforeFirstPush: func() { advance("# upstream first\n") }}
 	r.onWorker = func(req ports.WorkerRequest) ports.WorkerResult {
 		content := "# task\n"
 		if r.workerCalls == 2 {
@@ -203,10 +203,10 @@ func TestLandingRepairBudgetAcrossRestarts(t *testing.T) {
 	}
 	var launches, checks int
 	r.onCheck = func(ports.ExecRequest) int { checks++; return 0 }
-	*fixtureExecutorFields(r.engine).HostCheckLauncher = launchFunc{launch: func(ctx context.Context, prep ports.RunPreparation) (ports.LaunchReceipt, error) {
+	r.engine.HostCheckLauncher = launchFunc{launch: func(ctx context.Context, prep ports.RunPreparation) (ports.LaunchReceipt, error) {
 		launches++
 		restarted, reopened := *r.engine, *repo
-		products := fixtureExecutorFields(&restarted).Products
+		products := &restarted.Products
 		*products = &reopened
 		if launches == 1 {
 			*products = &repairRaceRepository{Repository: &reopened, beforeFirstPush: func() { advance("# upstream second\n") }}

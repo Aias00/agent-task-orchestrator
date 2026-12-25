@@ -192,7 +192,7 @@ func TestExecutionWorkbenchFlow(t *testing.T) {
 	// The only provider for this fixture is implemented by the test.
 	services.App.Preflight = nil
 	services.Queries.Parent.Local.Preflight = nil
-	fixtureExecutorFields(services.Executor).Workers[ports.ProviderCodex] = workflowFixtureWorker(func(ctx context.Context, req ports.WorkerRequest) (ports.WorkerResult, error) {
+	services.Executor.Workers[ports.ProviderCodex] = workflowFixtureWorker(func(ctx context.Context, req ports.WorkerRequest) (ports.WorkerResult, error) {
 		err := req.Hooks.Usage(ctx, ports.UsageSample{Run: req.Dispatch.Run, Provider: ports.ProviderCodex,
 			Source: "fixture", Input: pointer(int64(0)), Detail: json.RawMessage(`{"mode":"delta","scope":"invocation","event":"fixture"}`)})
 		return ports.WorkerResult{Status: ports.WorkerBlocked, Reported: true, Blocker: "Synthetic worker needs an answer."}, err
@@ -658,7 +658,7 @@ func TestWorkbenchFixtureExecutor(t *testing.T) {
 	services, err := host.Bootstrap(t.Context())
 	must(t, err)
 	t.Cleanup(func() { must(t, services.Close()) })
-	fixtureExecutorFields(services.Executor).Workers[ports.ProviderCodex] = workflowFixtureWorker(func(ctx context.Context, req ports.WorkerRequest) (ports.WorkerResult, error) {
+	services.Executor.Workers[ports.ProviderCodex] = workflowFixtureWorker(func(ctx context.Context, req ports.WorkerRequest) (ports.WorkerResult, error) {
 		name := req.Dispatch.Run.Task.ChildName
 		if name == "hold" {
 			gate := filepath.Join(services.Layout.Home, "operator-releases-worker")

@@ -268,7 +268,9 @@ func (m checkTransferManifest) matches(t hostCheckTarget) error {
 	return nil
 }
 
-func hostCheckOwner(ctx context.Context, a ports.ClusterAuthorityTx, t ports.ClusterTask) (ports.PrincipalID, error) {
+func hostCheckOwner(ctx context.Context, a interface {
+	CommandHistory(context.Context, ports.TaskID, ports.InputPage) (ports.Page[ports.CommandRecord], error)
+}, t ports.ClusterTask) (ports.PrincipalID, error) {
 	if t.Task.Owner != "" {
 		return t.Task.Owner, nil
 	}

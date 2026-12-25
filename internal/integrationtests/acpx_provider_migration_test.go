@@ -242,10 +242,10 @@ func TestProviderMigrationACPReview(t *testing.T) {
 			host := &provider.ACPXConfig{Node: install("synthetic-node"), Runtime: install("synthetic-runtime.js"), Launcher: install("synthetic launcher")}
 			inspector := &acpMigrationInspector{ProcessInspector: &fakeProcess{disposition: ports.ProcessLive}, groups: map[int]ports.ProcessGroup{}, exited: map[int]bool{}}
 			r.process.children = inspector
-			*fixtureExecutorFields(r.engine).Inspector = inspector
-			*fixtureExecutorFields(r.engine).ACP = r.store
+			r.engine.Inspector = inspector
+			r.engine.ACP = r.store
 			if mode == "reject" || mode == "revoke" {
-				*fixtureExecutorFields(r.engine).ACP = acpMigrationJournal{ACPJournal: r.store, beforeDispatch: func(ctx context.Context, d ports.ACPDispatch) error {
+				r.engine.ACP = acpMigrationJournal{ACPJournal: r.store, beforeDispatch: func(ctx context.Context, d ports.ACPDispatch) error {
 					if mode == "reject" {
 						return contract.Error(ports.ErrBindingChanged, nil)
 					}
@@ -290,7 +290,7 @@ func TestProviderMigrationACPReview(t *testing.T) {
 				}
 				return b, nil
 			}}
-			(*fixtureExecutorFields(r.engine).Reviewers)[ports.ProviderACPX] = adapter
+			r.engine.Reviewers[ports.ProviderACPX] = adapter
 			r.app.Stopper = atoruntime.Stopper{Rows: r.store, Runs: r.store, ACP: r.store, Inspector: inspector}
 			r.app.Worktrees = r.engine.Worktrees
 			r.app.Products = r.engine.Products

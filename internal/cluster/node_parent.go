@@ -14,7 +14,7 @@ import (
 const IntegrationSource = "__integration__"
 
 type ParentNodeAuthority interface {
-	ports.ParentAuthority
+	Parent(context.Context, ports.TaskID) (ports.ParentSnapshot, error)
 	FenceParent(context.Context, ports.ParentFence, ports.NodeBinding) (ports.ParentSnapshot, error)
 	WithParentFence(context.Context, ports.ParentFence, ports.NodeBinding, bool, func(context.Context, ports.ParentSnapshot) error) error
 	ParentCommand(context.Context, ports.TaskID, ports.CommandID) (ports.ParentCommand, error)

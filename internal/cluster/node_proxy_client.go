@@ -15,13 +15,12 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
@@ -66,7 +65,7 @@ func NewNodeProxyClient(config NodeProxyClientConfig) (*NodeProxyClient, error) 
 		if u.Scheme != "https" || !filepath.IsAbs(config.CAFile) {
 			return nil, bad
 		}
-		pem, err := readProxyCAFile(config.CAFile, 1<<20)
+		pem, err := platform.ReadRegularFile(config.CAFile, 1<<20)
 		if err != nil {
 			return nil, bad
 		}
@@ -85,23 +84,6 @@ func NewNodeProxyClient(config NodeProxyClientConfig) (*NodeProxyClient, error) 
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}, nil
-}
-
-func readProxyCAFile(path string, maxBytes int64) ([]byte, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxBytes {
-		return nil, os.ErrInvalid
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
-	if err != nil || int64(len(raw)) > maxBytes {
-		return nil, os.ErrInvalid
-	}
-	return raw, nil
 }
 
 func (c *NodeProxyClient) ClusterID() ports.ClusterID { return c.binding.Cluster }
@@ -360,65 +342,6 @@ func (c *NodeProxyClient) WithInputPublication(ctx context.Context, l ports.Task
 }
 
 func proxyForbidden() error { return contract.Error(ports.ErrForbidden, nil) }
-
-func (*NodeProxyClient) FindClusterRequest(context.Context, ports.RequestIntent) (*ports.AdmissionReceipt, error) {
-	return nil, proxyForbidden()
-}
-func (*NodeProxyClient) AdmitCommand(context.Context, ports.ClusterAdmission) (ports.AdmissionReceipt, error) {
-	return ports.AdmissionReceipt{}, proxyForbidden()
-}
-func (*NodeProxyClient) ClusterTasks(context.Context, ports.ListRequest) ([]ports.ClusterTask, error) {
-	return nil, proxyForbidden()
-}
-func (*NodeProxyClient) ClaimTask(context.Context, ports.OwnerID, time.Duration) (*ports.TaskLease, error) {
-	return nil, proxyForbidden()
-}
-func (*NodeProxyClient) RenewTask(context.Context, ports.TaskLease, time.Duration) (ports.TaskLease, error) {
-	return ports.TaskLease{}, proxyForbidden()
-}
-func (*NodeProxyClient) ReleaseLease(context.Context, ports.TaskLease) error { return proxyForbidden() }
-func (*NodeProxyClient) AppendClusterInput(context.Context, ports.TaskBinding, ports.RequestIntent, ports.InputAddRequest) (ports.InputRecord, error) {
-	return ports.InputRecord{}, proxyForbidden()
-}
-func (*NodeProxyClient) NodeInventory(context.Context) ([]ports.NodeObservation, error) {
-	return nil, proxyForbidden()
-}
-func (*NodeProxyClient) CommitClusterDrain(context.Context, ports.RequestIntent, ports.DrainMode) (ports.RuntimeReport, error) {
-	return ports.RuntimeReport{}, proxyForbidden()
-}
-func (*NodeProxyClient) RuntimeInventory(context.Context) (ports.RuntimeReport, error) {
-	return ports.RuntimeReport{}, proxyForbidden()
-}
-func (*NodeProxyClient) FindParentRequest(context.Context, ports.RequestIntent) (*ports.ParentSnapshot, error) {
-	return nil, proxyForbidden()
-}
-func (*NodeProxyClient) CreateParent(context.Context, ports.ParentAdmission) (ports.ParentSnapshot, error) {
-	return ports.ParentSnapshot{}, proxyForbidden()
-}
-func (*NodeProxyClient) ResolveMember(context.Context, ports.TaskID) (*ports.TaskBinding, error) {
-	return nil, proxyForbidden()
-}
-func (*NodeProxyClient) ActiveParents(context.Context, *ports.TaskID, int) ([]ports.TaskID, error) {
-	return nil, proxyForbidden()
-}
-func (*NodeProxyClient) SaveTransition(context.Context, ports.ParentTransition) error {
-	return proxyForbidden()
-}
-func (*NodeProxyClient) RequestParentStop(context.Context, ports.TaskID, ports.Epoch) error {
-	return proxyForbidden()
-}
-func (*NodeProxyClient) AppendParentInput(context.Context, ports.TaskBinding, ports.RequestIntent, ports.InputAddRequest) (ports.InputRecord, error) {
-	return ports.InputRecord{}, proxyForbidden()
-}
-func (*NodeProxyClient) ReadParentInputs(context.Context, ports.TaskBinding) ([]ports.InputRecord, error) {
-	return nil, proxyForbidden()
-}
-func (*NodeProxyClient) ReadReceipts(context.Context, ports.PrincipalID, ports.ReceiptsRequest) (ports.ReceiptsView, error) {
-	return ports.ReceiptsView{}, proxyForbidden()
-}
-func (*NodeProxyClient) AcknowledgeReceipt(context.Context, ports.PrincipalID, ports.ReceiptAckRequest) (ports.ConsumerPosition, error) {
-	return ports.ConsumerPosition{}, proxyForbidden()
-}
 
 func (c *NodeProxyClient) verifyHostCheck(ctx context.Context, b ports.NodeBinding, q checkSiteRequest) error {
 	raw, err := json.Marshal(q.Manifest)

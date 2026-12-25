@@ -227,7 +227,7 @@ func TestWorkflowLateChildInputFencesDescendants(t *testing.T) {
 	must(t, g.engine.ControlLocal(g.ctx, g.parentID, parent.Control{Kind: ports.CommandResume, Fence: ports.ParentFence{ChildName: "a"}}))
 	original := g.executor.Workers[ports.ProviderCodex]
 	sawPrompt := false
-	fixtureExecutorFields(g.executor).Workers[ports.ProviderCodex] = workflowFixtureWorker(func(ctx context.Context, req ports.WorkerRequest) (ports.WorkerResult, error) {
+	g.executor.Workers[ports.ProviderCodex] = workflowFixtureWorker(func(ctx context.Context, req ports.WorkerRequest) (ports.WorkerResult, error) {
 		sawPrompt = strings.Contains(req.Prompt, material)
 		return original.RunWorker(ctx, req)
 	})
@@ -392,7 +392,7 @@ func TestWorkflowStandaloneResumeFreezesPendingInput(t *testing.T) {
 	const replacement = "Use the amended synthetic requirement."
 	var firstMaterial ports.InputRecord
 	var prompts []string
-	fixtureExecutorFields(g.executor).Workers[ports.ProviderCodex] = workflowFixtureWorker(func(ctx context.Context, req ports.WorkerRequest) (ports.WorkerResult, error) {
+	g.executor.Workers[ports.ProviderCodex] = workflowFixtureWorker(func(ctx context.Context, req ports.WorkerRequest) (ports.WorkerResult, error) {
 		prompts = append(prompts, req.Prompt)
 		if len(prompts) == 1 {
 			key := ports.RequestKey("late")

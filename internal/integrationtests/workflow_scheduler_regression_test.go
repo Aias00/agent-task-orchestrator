@@ -88,7 +88,7 @@ func TestWorkflowRebuildCompletedUpstream(t *testing.T) {
 	}
 	must(t, g.engine.ControlLocal(g.ctx, g.parentID, parent.Control{Kind: ports.CommandResume, Fence: ports.ParentFence{ChildName: "a"}}))
 	original := g.executor.Workers[ports.ProviderCodex]
-	fixtureExecutorFields(g.executor).Workers[ports.ProviderCodex] = workflowFixtureWorker(func(ctx context.Context, r ports.WorkerRequest) (ports.WorkerResult, error) {
+	g.executor.Workers[ports.ProviderCodex] = workflowFixtureWorker(func(ctx context.Context, r ports.WorkerRequest) (ports.WorkerResult, error) {
 		if r.Dispatch.Run.Task.ChildName == "a" {
 			err := os.WriteFile(filepath.Join(r.Worktree, "a.txt"), []byte("new input"), 0600)
 			return ports.WorkerResult{Status: ports.WorkerCompleted, Reported: true}, err
@@ -261,7 +261,7 @@ func TestWorkflowExecutorHonorsParentStop(t *testing.T) {
 			launch := g.launch(t, "a")
 			calls := 0
 			stop := func() { must(t, g.authority.RequestParentStop(g.ctx, g.parentID, first.Epoch)) }
-			fixtureExecutorFields(g.executor).Workers[ports.ProviderCodex] = workflowFixtureWorker(func(ctx context.Context, req ports.WorkerRequest) (ports.WorkerResult, error) {
+			g.executor.Workers[ports.ProviderCodex] = workflowFixtureWorker(func(ctx context.Context, req ports.WorkerRequest) (ports.WorkerResult, error) {
 				calls++
 				if when == "before_worker" {
 					t.Fatal("parent STOP permitted worker dispatch")
@@ -503,10 +503,10 @@ func TestWorkflowFinalPanelBindsIntegratedProduct(t *testing.T) {
 	for _, scenario := range []string{"approved", "mutates"} {
 		t.Run(scenario, func(t *testing.T) {
 			g := newGitWorkflowFixture(t, []workflowNode{{name: "a"}, {name: "b"}}, false, regressionGroup(false))
-			*fixtureExecutorFields(g.executor).Proof = g.store
-			*fixtureExecutorFields(g.executor).Packages = verification.Packages{Git: g.repository, Exec: platform.Executor{}, Env: []string{}}
+			g.executor.Proof = g.store
+			g.executor.Packages = verification.Packages{Git: g.repository, Exec: platform.Executor{}, Env: []string{}}
 			var requests []ports.ReviewRequest
-			*fixtureExecutorFields(g.executor).Reviewers = map[ports.ProviderKind]ports.ReviewAdapter{ports.ProviderCodex: fixtureReviewFunc(func(req ports.ReviewRequest) ports.ReviewResult {
+			g.executor.Reviewers = map[ports.ProviderKind]ports.ReviewAdapter{ports.ProviderCodex: fixtureReviewFunc(func(req ports.ReviewRequest) ports.ReviewResult {
 				requests = append(requests, req)
 				if req.Binding.Run.Task.ChildName != parent.Final || !strings.Contains(req.Prompt, "a.txt") || !strings.Contains(req.Prompt, "b.txt") {
 					t.Fatalf("reviewer did not get integrated final diff: %.1000s", req.Prompt)
@@ -664,7 +664,7 @@ func (a *workflowConflictSaveFault) SaveTransition(ctx context.Context, change p
 
 func TestWorkflowRestartsFromGitConflictBeforeDAGSave(t *testing.T) {
 	g := newGitWorkflowFixture(t, []workflowNode{{name: "a"}, {name: "b"}, {name: "join", deps: []string{"a", "b"}}}, false)
-	fixtureExecutorFields(g.executor).Workers[ports.ProviderCodex] = workflowFixtureWorker(func(_ context.Context, req ports.WorkerRequest) (ports.WorkerResult, error) {
+	g.executor.Workers[ports.ProviderCodex] = workflowFixtureWorker(func(_ context.Context, req ports.WorkerRequest) (ports.WorkerResult, error) {
 		err := os.WriteFile(filepath.Join(req.Worktree, "collision.txt"), []byte(req.Dispatch.Run.Task.ChildName+"\n"), 0600)
 		return ports.WorkerResult{Status: ports.WorkerCompleted, Reported: true}, err
 	})
@@ -923,7 +923,7 @@ func TestWorkflowRunnerCannotClaimStoppedMember(t *testing.T) {
 	p := g.launch(t, "a")
 	_, err := g.store.RequestStop(g.ctx, ports.StopRequest{TaskID: p.Task.ID, ExpectedRun: &p.RunID, RequireExpectedRun: true})
 	must(t, err)
-	fixtureExecutorFields(g.executor).Workers[ports.ProviderCodex] = workflowFixtureWorker(func(context.Context, ports.WorkerRequest) (ports.WorkerResult, error) {
+	g.executor.Workers[ports.ProviderCodex] = workflowFixtureWorker(func(context.Context, ports.WorkerRequest) (ports.WorkerResult, error) {
 		t.Fatal("stopped member reached worker")
 		return ports.WorkerResult{}, nil
 	})

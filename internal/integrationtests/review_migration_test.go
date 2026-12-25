@@ -101,17 +101,15 @@ func newPanelReviewRegression(t *testing.T, reviewer map[string]any, guardrails 
 		}
 		return result, nil
 	})}
-	rr.engine = runtime.NewExecutor(
-		runtime.TaskRuntimeDependencies{Rows: f.store, Runs: f.store, Material: f.store, Control: f.store},
-		runtime.NewVerificationDeliveryDependencies(f.store, f.store, repository, repository, f.store, checks,
-			verification.Packages{Git: repository, Exec: platform.Executor{}, Env: []string{}}),
-		runtime.HostExecutionDependencies{
-			Inspector: f.process, Locks: platform.Locks{}, Codec: codec,
-			Workers:   map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: fixtureWorkerFunc(func(req ports.WorkerRequest) ports.WorkerResult { rr.workerCalls++; return rr.onWorker(req) })},
-			Reviewers: map[ports.ProviderKind]ports.ReviewAdapter{ports.ProviderCodex: adapter, ports.ProviderClaude: adapter, ports.ProviderAGY: adapter},
-			StateRoot: f.root, RuntimeRoot: filepath.Join(f.root, "runtime"), Redact: func(s string) string { return s },
-		},
-	)
+	rr.engine = &runtime.Executor{
+		Rows: f.store, Runs: f.store, Material: f.store, Control: f.store,
+		Verify: f.store, Proof: f.store, Worktrees: repository, Products: repository, Publication: f.store, Checks: checks,
+		Packages:  verification.Packages{Git: repository, Exec: platform.Executor{}, Env: []string{}},
+		Inspector: f.process, Locks: platform.Locks{}, Codec: codec,
+		Workers:   map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: fixtureWorkerFunc(func(req ports.WorkerRequest) ports.WorkerResult { rr.workerCalls++; return rr.onWorker(req) })},
+		Reviewers: map[ports.ProviderKind]ports.ReviewAdapter{ports.ProviderCodex: adapter, ports.ProviderClaude: adapter, ports.ProviderAGY: adapter},
+		StateRoot: f.root, RuntimeRoot: filepath.Join(f.root, "runtime"), Redact: func(s string) string { return s },
+	}
 	return rr
 }
 
@@ -169,7 +167,7 @@ func TestReviewExecutorStopBeatsWorkerBlock(t *testing.T) {
 	r.onWorker = func(ports.WorkerRequest) ports.WorkerResult {
 		return ports.WorkerResult{Reported: true, Status: ports.WorkerBlocked, Summary: "Synthetic worker block"}
 	}
-	*fixtureExecutorFields(r.engine).Runs = stopAtSettlement{r.store, func(out ports.RunOutcome) {
+	r.engine.Runs = stopAtSettlement{r.store, func(out ports.RunOutcome) {
 		if out.Reason == nil || *out.Reason != "WORKER_BLOCKED" {
 			t.Fatalf("unexpected attempted settlement: %+v", out)
 		}
@@ -234,7 +232,7 @@ func TestReviewStopBeatsFailedRecheckSettlement(t *testing.T) {
 	before, err := rr.store.NoticeHistory(rr.ctx, taskOne)
 	must(t, err)
 	rr.prepareRecheck(t)
-	*fixtureExecutorFields(rr.engine).Runs = stopAtSettlement{rr.store, func(out ports.RunOutcome) {
+	rr.engine.Runs = stopAtSettlement{rr.store, func(out ports.RunOutcome) {
 		if out.Reason == nil || *out.Reason != "CHECKS_FAILED" {
 			t.Fatalf("unexpected attempted settlement: %+v", out)
 		}

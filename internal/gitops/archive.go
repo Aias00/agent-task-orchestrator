@@ -49,21 +49,9 @@ func openArchiveDir(path string) (*os.File, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return nil, archiveBindingError()
 	}
-	const flags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
-	fd, err := unix.Open("/", flags, 0)
+	fd, err := openAbsoluteDirectory(path)
 	if err != nil {
 		return nil, err
-	}
-	for name := range strings.SplitSeq(strings.TrimPrefix(path, "/"), "/") {
-		if name == "" {
-			continue
-		}
-		next, err := unix.Openat(fd, name, flags, 0)
-		unix.Close(fd)
-		if err != nil {
-			return nil, err
-		}
-		fd = next
 	}
 	return os.NewFile(uintptr(fd), path), nil
 }

@@ -117,14 +117,12 @@ func TestConflictRecoveryClusterSchedulerAndHost(t *testing.T) {
 			}
 			return ports.ProcessResult{Code: platform.OK, ExitCode: pointer(0), Cleanup: ports.ProcessExited}, nil
 		})}
-	engine := runtime.NewExecutor(
-		runtime.TaskRuntimeDependencies{Rows: f.store, Runs: f.store, Material: f.store, Control: f.store},
-		runtime.NewVerificationDeliveryDependencies(f.store, f.store, local.Git, products, f.store, checks, nil),
-		runtime.HostExecutionDependencies{
-			Inspector: f.process, Locks: platform.Locks{}, Codec: codec, StateRoot: f.root, RuntimeRoot: filepath.Join(f.root, "runtime"),
-			Workers: map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: worker},
-		},
-	)
+	engine := &runtime.Executor{
+		Rows: f.store, Runs: f.store, Material: f.store, Control: f.store,
+		Verify: f.store, Proof: f.store, Worktrees: local.Git, Products: products, Publication: f.store, Checks: checks,
+		Inspector: f.process, Locks: platform.Locks{}, Codec: codec, StateRoot: f.root, RuntimeRoot: filepath.Join(f.root, "runtime"),
+		Workers: map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: worker},
+	}
 	f.app.Executor = engine
 	local.Host = &host.RuntimeHost{App: f.app, Queries: f.queries, Node: &b}
 	local.GitAuthority = a
@@ -217,16 +215,14 @@ func TestRetryHostGitClusterStopDuringPushRecovery(t *testing.T) {
 		Exec: fixtureExec(func(context.Context, ports.ExecRequest, ports.ExecHooks) (ports.ProcessResult, error) {
 			return ports.ProcessResult{Code: platform.OK, ExitCode: pointer(0), Cleanup: ports.ProcessExited}, nil
 		})}
-	engine := runtime.NewExecutor(
-		runtime.TaskRuntimeDependencies{Rows: f.store, Runs: f.store, Material: f.store, Control: f.store},
-		runtime.NewVerificationDeliveryDependencies(f.store, f.store, local.Git, products, f.store, checks, nil),
-		runtime.HostExecutionDependencies{
-			Inspector: f.process, Locks: platform.Locks{}, Codec: codec, StateRoot: f.root, RuntimeRoot: filepath.Join(f.root, "runtime"),
-			Workers: map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: landingRepairAdapter(t, f.root, func(q ports.ExecRequest) {
-				must(t, os.WriteFile(filepath.Join(q.Directory, "app.py"), []byte("# published\n"), 0600))
-			})},
-		},
-	)
+	engine := &runtime.Executor{
+		Rows: f.store, Runs: f.store, Material: f.store, Control: f.store,
+		Verify: f.store, Proof: f.store, Worktrees: local.Git, Products: products, Publication: f.store, Checks: checks,
+		Inspector: f.process, Locks: platform.Locks{}, Codec: codec, StateRoot: f.root, RuntimeRoot: filepath.Join(f.root, "runtime"),
+		Workers: map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: landingRepairAdapter(t, f.root, func(q ports.ExecRequest) {
+			must(t, os.WriteFile(filepath.Join(q.Directory, "app.py"), []byte("# published\n"), 0600))
+		})},
+	}
 	f.app.Executor = engine
 	local.GitAuthority = a
 	local.Launcher = launchFunc{launch: func(c context.Context, prep ports.RunPreparation) (ports.LaunchReceipt, error) {

@@ -107,12 +107,12 @@ func runOrchestrationComparison(t *testing.T, scenario, configuration string) {
 			}
 			return check([]string{name})
 		})
-		fixtureExecutorFields(g.executor).Workers[ports.ProviderCodex] = workflowFixtureWorker(func(_ context.Context, req ports.WorkerRequest) (ports.WorkerResult, error) {
+		g.executor.Workers[ports.ProviderCodex] = workflowFixtureWorker(func(_ context.Context, req ports.WorkerRequest) (ports.WorkerResult, error) {
 			return write(req, []string{req.Dispatch.Run.Task.ChildName})
 		})
 		checks := g.executor.Checks.(verification.Checks)
 		checks.Exec = execCheck
-		*fixtureExecutorFields(g.executor).Checks = checks
+		g.executor.Checks = checks
 		started = time.Now()
 		g.tick(t)
 		var runs []ports.RunPreparation
@@ -145,7 +145,7 @@ func runOrchestrationComparison(t *testing.T, scenario, configuration string) {
 		r := newReviewRegression(t, reviewer, nil, func(w map[string]any) {
 			w["acceptance"].([]map[string]any)[0]["checks"] = [][]string{check(names)}
 		})
-		fixtureExecutorFields(r.engine).Workers[ports.ProviderCodex] = workflowFixtureWorker(func(_ context.Context, req ports.WorkerRequest) (ports.WorkerResult, error) {
+		r.engine.Workers[ports.ProviderCodex] = workflowFixtureWorker(func(_ context.Context, req ports.WorkerRequest) (ports.WorkerResult, error) {
 			return write(req, names)
 		})
 		r.onReview = func(ports.ReviewRequest) ports.ReviewResult {
@@ -154,7 +154,7 @@ func runOrchestrationComparison(t *testing.T, scenario, configuration string) {
 		}
 		checks := r.engine.Checks.(verification.Checks)
 		checks.Exec = execCheck
-		*fixtureExecutorFields(r.engine).Checks = checks
+		r.engine.Checks = checks
 		started = time.Now()
 		must(t, r.engine.Execute(r.ctx, r.prep))
 		row, err := r.store.Task(r.ctx, taskOne)
