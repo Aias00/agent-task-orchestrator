@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -27,6 +28,7 @@ type Service struct {
 	store    *Store
 	client   *Client
 	now      func() time.Time
+	syncMu   sync.Mutex
 }
 
 // Open validates bindings and opens the cache.
@@ -222,6 +224,8 @@ func aggregateHeatmap(activities []Activity) []HeatmapDay {
 
 // Sync refreshes cached data for one tracked repository or all allowed enabled ones.
 func (s *Service) Sync(ctx context.Context, allowed []string, repoAlias string) (SyncResult, error) {
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
 	allow := aliasSet(allowed)
 	tracked, err := s.store.ListRepos(ctx)
 	if err != nil {

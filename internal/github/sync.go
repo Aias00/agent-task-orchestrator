@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -171,7 +172,7 @@ func (s *Syncer) syncRepo(ctx context.Context, repo Repo, yearStart string) (ite
 		}
 		if date := activityDate(p.Created); date != "" {
 			acts = append(acts, Activity{
-				ID: "pr-open-" + strconv.Itoa(p.Number), RepoFullName: repo.FullName, Type: "pr",
+				ID: repo.FullName + ":pr-open-" + strconv.Itoa(p.Number), RepoFullName: repo.FullName, Type: "pr",
 				OccurredAt: p.Created, Date: date, Title: truncateString(p.Title, 300),
 				Summary: "opened by " + author, RefID: strconv.Itoa(p.Number), URL: p.HTMLURL,
 			})
@@ -179,7 +180,7 @@ func (s *Syncer) syncRepo(ctx context.Context, repo Repo, yearStart string) (ite
 		if p.MergedAt != nil && *p.MergedAt != "" {
 			if date := activityDate(*p.MergedAt); date != "" {
 				acts = append(acts, Activity{
-					ID: "pr-merge-" + strconv.Itoa(p.Number), RepoFullName: repo.FullName, Type: "pr",
+					ID: repo.FullName + ":pr-merge-" + strconv.Itoa(p.Number), RepoFullName: repo.FullName, Type: "pr",
 					OccurredAt: *p.MergedAt, Date: date, Title: truncateString(p.Title, 300),
 					Summary: "merged", RefID: strconv.Itoa(p.Number), URL: p.HTMLURL,
 				})
@@ -215,7 +216,7 @@ func (s *Syncer) syncRepo(ctx context.Context, repo Repo, yearStart string) (ite
 		}
 		if date := activityDate(iss.Created); date != "" {
 			acts = append(acts, Activity{
-				ID: "issue-open-" + strconv.Itoa(iss.Number), RepoFullName: repo.FullName, Type: "issue",
+				ID: repo.FullName + ":issue-open-" + strconv.Itoa(iss.Number), RepoFullName: repo.FullName, Type: "issue",
 				OccurredAt: iss.Created, Date: date, Title: truncateString(iss.Title, 300),
 				Summary: "opened by " + author, RefID: strconv.Itoa(iss.Number), URL: iss.HTMLURL,
 			})
@@ -228,7 +229,11 @@ func (s *Syncer) syncRepo(ctx context.Context, repo Repo, yearStart string) (ite
 		commitQuery.Set("sha", branch)
 	}
 	if err = s.Client.get(ctx, base+"/commits", commitQuery, &commits); err != nil {
-		return nil, nil, "", 0, 0, err
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.Status != 409 {
+			return nil, nil, "", 0, 0, err
+		}
+		commits = nil
 	}
 	for _, c := range commits {
 		occurred := c.Commit.Author.Date
@@ -241,7 +246,7 @@ func (s *Syncer) syncRepo(ctx context.Context, repo Repo, yearStart string) (ite
 			continue
 		}
 		acts = append(acts, Activity{
-			ID: "commit-" + c.SHA, RepoFullName: repo.FullName, Type: "commit",
+			ID: repo.FullName + ":commit-" + c.SHA, RepoFullName: repo.FullName, Type: "commit",
 			OccurredAt: occurred, Date: date, Title: title, Summary: summary, RefID: c.SHA, URL: c.HTMLURL,
 		})
 	}

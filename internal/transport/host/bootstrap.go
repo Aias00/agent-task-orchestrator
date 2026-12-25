@@ -391,6 +391,11 @@ func (s *Services) ConfigureLocal(cfg auth.Config) error {
 
 func (s *Services) configureGitHub(cfg auth.Config) error {
 	if cfg.GitHub.Token == "" || len(cfg.GitHub.Bindings) == 0 {
+		if s.GitHub != nil {
+			_ = s.GitHub.Close()
+			s.GitHub = nil
+		}
+		s.Gateway.Backend.GitHub = nil
 		return nil
 	}
 	bindings := make([]github.Binding, 0, len(cfg.GitHub.Bindings))

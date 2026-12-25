@@ -331,3 +331,68 @@ func TestOpenRejectsInvalidBindings(t *testing.T) {
 		}
 	}
 }
+
+func TestSyncMultiRepoActivityIsolationAndEmptyCommits(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/alpha", "/repos/acme/beta":
+			_, _ = w.Write([]byte(`{"default_branch":"main"}`))
+		case "/repos/acme/alpha/pulls", "/repos/acme/beta/pulls":
+			_, _ = w.Write([]byte(`[{"number":1,"title":"First PR","state":"open","html_url":"https://github.com/acme/x/pull/1","created_at":"2026-12-19T10:00:00Z","updated_at":"2026-12-19T10:00:00Z","user":{"login":"alice"}}]`))
+		case "/repos/acme/alpha/issues", "/repos/acme/beta/issues":
+			_, _ = w.Write([]byte(`[]`))
+		case "/repos/acme/alpha/commits":
+			_, _ = w.Write([]byte(`[{"sha":"abc123","html_url":"https://github.com/acme/alpha/commit/abc123","commit":{"author":{"name":"alice","date":"2026-12-19T11:00:00Z"},"message":"init"}}]`))
+		case "/repos/acme/beta/commits":
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"message":"Git Repository is empty."}`))
+		case "/graphql":
+			_, _ = w.Write([]byte(`{"data":{"viewer":{"projectsV2":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	svc, err := Open(Config{
+		Token: "test-token",
+		Bindings: []Binding{
+			{Alias: "alpha", FullName: "acme/alpha"},
+			{Alias: "beta", FullName: "acme/beta"},
+		},
+		DBPath:     filepath.Join(t.TempDir(), "github-cache.db"),
+		APIBase:    ts.URL,
+		HTTPClient: ts.Client(),
+		Now:        func() time.Time { return time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	ctx := context.Background()
+	allowed := []string{"alpha", "beta"}
+	if _, err := svc.Add(ctx, allowed, "alpha", "blue"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Add(ctx, allowed, "beta", "green"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := svc.Sync(ctx, allowed, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range res.Repos {
+		if r.Status != "success" {
+			t.Fatalf("expected repo %s sync success, got %+v", r.Repo, r)
+		}
+	}
+	board, err := svc.Board(ctx, allowed, 2026, "2026-12-19", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// alpha has 1 PR + 1 commit, beta has 1 PR (and 0 commits from 409) => 3 activities total without #1 collision.
+	if len(board.Daily.Activities) != 3 {
+		t.Fatalf("expected 3 non-colliding activities across both repos, got %d: %+v", len(board.Daily.Activities), board.Daily.Activities)
+	}
+}

@@ -104,7 +104,7 @@ func OpenStore(path string) (*Store, error) {
 		slash = "/" + slash
 	}
 	loc := url.URL{Scheme: "file", Path: slash}
-	query := url.Values{"_pragma": {"busy_timeout(500)", "foreign_keys(ON)"}}
+	query := url.Values{"_pragma": {"busy_timeout(5000)", "journal_mode(WAL)", "foreign_keys(ON)"}}
 	loc.RawQuery = query.Encode()
 	db, err := sql.Open("sqlite", loc.String())
 	if err != nil {
