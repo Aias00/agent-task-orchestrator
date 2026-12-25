@@ -191,6 +191,21 @@ func TestGoCheckFilesInference(t *testing.T) {
 	}
 }
 
+func TestGoCheckFilesInferenceEmptyDeclared(t *testing.T) {
+	files := map[string]string{
+		"go.mod":      "module example.com/demo\n\ngo 1.27.4\n",
+		"add.go":      "package demo\n\nfunc Add(a, b int) int { return a + b }\n",
+		"add_test.go": "package demo\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {}\n",
+	}
+	got, err := normalizeCheckFixture(t, files, []string{}, []any{[]any{"go", "test", "-race", "./..."}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"go.mod"}; !slices.Equal(got, want) {
+		t.Fatalf("inferred files = %v, want %v", got, want)
+	}
+}
+
 func TestGoCheckFilesInferenceSkipsDirectoryChange(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -200,15 +215,62 @@ func TestGoCheckFilesInferenceSkipsDirectoryChange(t *testing.T) {
 		{"--C=", []string{"go", "test", "--C=subdir", "./..."}},
 		{"-modfile", []string{"go", "test", "-modfile", "other.mod", "./..."}},
 		{"--modfile=", []string{"go", "test", "--modfile=other.mod", "./..."}},
+		{"-overlay", []string{"go", "test", "-overlay", "overlay.json", "./..."}},
+		{"--overlay=", []string{"go", "test", "--overlay=overlay.json", "./..."}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := normalizeCheckFixture(t, map[string]string{
 				"go.mod": "module example.com/demo\n\ngo 1.27.4\n",
-			}, []string{}, []any{[]any{tc.argv}})
-			if err == nil || contract.PublicError(err).Code != ports.ErrInvalidSpec {
-				t.Fatalf("go test %v accepted without declared check_files: %v", tc.argv, err)
+			}, []string{}, []any{tc.argv})
+			if err == nil {
+				t.Fatalf("go test %v accepted without declared check_files", tc.argv)
+			}
+			api := contract.PublicError(err)
+			if api.Code != ports.ErrInvalidSpec ||
+				api.Message != "check_files requires command acceptance and 1 to 64 declared or inferred files." {
+				t.Fatalf("go test %v rejected for %s (%s), want missing inferred files", tc.argv, api.Code, api.Message)
 			}
 		})
+	}
+}
+
+func TestGoCheckFilesInferenceKeepsOnlyDeclaredFileForFlaggedRuns(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		argv []string
+	}{
+		{"-C", []string{"go", "test", "-C", "subdir", "./..."}},
+		{"--C=", []string{"go", "test", "--C=subdir", "./..."}},
+		{"-modfile", []string{"go", "test", "-modfile", "other.mod", "./..."}},
+		{"--modfile=", []string{"go", "test", "--modfile=other.mod", "./..."}},
+		{"-overlay", []string{"go", "test", "-overlay", "overlay.json", "./..."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := normalizeCheckFixture(t, map[string]string{
+				"go.mod":             "module example.com/demo\n\ngo 1.27.4\n",
+				"subdir/sub_test.go": "package subdir\n\nimport \"testing\"\n\nfunc TestSub(t *testing.T) {}\n",
+			}, []string{"subdir/sub_test.go"}, []any{tc.argv})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{"subdir/sub_test.go"}; !slices.Equal(got, want) {
+				t.Fatalf("files = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestGoCheckFilesSymlinkRootGoModRejected(t *testing.T) {
+	_, err := normalizeCheckFixture(t, map[string]string{
+		"target.mod":  "module example.com/demo\n\ngo 1.27.4\n",
+		"sub_test.go": "package demo\n\nimport \"testing\"\n\nfunc TestSub(t *testing.T) {}\n",
+	}, []string{"sub_test.go"}, []any{[]any{"go", "test", "./..."}}, func(root string) {
+		if err := os.Symlink("target.mod", filepath.Join(root, "go.mod")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err == nil || contract.PublicError(err).Code != ports.ErrInvalidSpec {
+		t.Fatalf("symlink go.mod accepted: %v", err)
 	}
 }
 
@@ -275,7 +337,7 @@ func normalizeNPMFixture(t *testing.T, script string, files map[string]string, d
 	return normalizeCheckFixture(t, files, declared, []any{[]any{"npm", "test"}})
 }
 
-func normalizeCheckFixture(t *testing.T, files map[string]string, declared []string, checks []any) ([]string, error) {
+func normalizeCheckFixture(t *testing.T, files map[string]string, declared []string, checks []any, setup ...func(string)) ([]string, error) {
 	t.Helper()
 	root := t.TempDir()
 	git := func(args ...string) string {
@@ -296,6 +358,9 @@ func normalizeCheckFixture(t *testing.T, files map[string]string, declared []str
 		if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
+	}
+	for _, fn := range setup {
+		fn(root)
 	}
 	git("init", "-q")
 	git("add", ".")

@@ -38,12 +38,12 @@ func (c Codec) freezeCheckFiles(ctx context.Context, spec ports.FrozenSpec, decl
 				if !validCheckFile(name) {
 					return nil, ErrorDetail(invalidSpec, nil, "A direct check entry must use a repository-relative file path.")
 				}
-				if goTestInvocation(argv) {
-					_, found, err := c.baseCheckFileEntry(ctx, spec, name)
+				if !selected[name] && goTestInvocation(argv) {
+					absent, err := c.baseCheckFileAbsent(ctx, spec, name)
 					if err != nil {
 						return nil, ErrorDetail(invalidSpec, nil, "Unable to inspect the frozen Git tree for check_files inference.")
 					}
-					if !found {
+					if absent {
 						continue
 					}
 				}
@@ -701,25 +701,84 @@ func goTestInvocation(argv []string) bool {
 	return len(argv) >= 2 && path.Base(argv[0]) == "go" && argv[1] == "test"
 }
 
-// goTestChangesInputs reports flags that move the module root or replace the
-// module file, so inferring the repository-root go.mod would freeze the wrong file.
-// Parsing stops at the test-argument boundary because remaining arguments go to
-// the test binary.
+// goTestBoolFlags are known go test and go build flags that take no value.
+var goTestBoolFlags = map[string]bool{
+	"a": true, "artifacts": true, "asan": true, "benchmem": true, "buildvcs": true,
+	"c": true, "cover": true, "failfast": true, "fullpath": true, "json": true,
+	"linkshared": true, "modcacherw": true, "msan": true, "n": true, "race": true,
+	"short": true, "trimpath": true, "v": true, "work": true, "x": true,
+}
+
+// goTestValueFlags are known go test and go build flags that consume the next
+// argument when no "=" value is attached.
+var goTestValueFlags = map[string]bool{
+	"C": true, "asmflags": true, "bench": true, "benchtime": true,
+	"blockprofile": true, "blockprofilerate": true, "buildmode": true,
+	"compiler": true, "count": true, "covermode": true, "coverpkg": true,
+	"coverprofile": true, "cpu": true, "cpuprofile": true,
+	"debug-actiongraph": true, "debug-runtime-trace": true, "debug-trace": true,
+	"exec": true, "fuzz": true, "fuzzminimizetime": true, "fuzztime": true,
+	"gcflags": true, "gccgoflags": true, "installsuffix": true, "ldflags": true,
+	"list": true, "memprofile": true, "memprofilerate": true, "mod": true,
+	"modfile": true, "mutexprofile": true, "mutexprofilefraction": true, "o": true,
+	"outputdir": true, "overlay": true, "p": true, "parallel": true, "pgo": true,
+	"pkgdir": true, "run": true, "shuffle": true, "skip": true, "tags": true,
+	"timeout": true, "toolexec": true, "trace": true, "vet": true,
+}
+
+func goTestFlagNamed(flags map[string]bool, name string) bool {
+	if base, ok := strings.CutPrefix(name, "test."); ok {
+		name = base
+	}
+	return flags[name]
+}
+
+// goTestFlagName accepts only one or two leading dashes, matching cmd/go's flag parser.
+func goTestFlagName(arg string) (name string, hasValue, ok bool) {
+	if strings.HasPrefix(arg, "--") {
+		arg = arg[1:]
+	}
+	if len(arg) < 2 || arg[0] != '-' || arg[1] == '-' || arg[1] == '=' {
+		return "", false, false
+	}
+	name, _, hasValue = strings.Cut(arg[1:], "=")
+	return name, hasValue, true
+}
+
+// goTestChangesInputs reports flags that move the module root or replace module
+// inputs, so inferring the repository-root go.mod would freeze the wrong file.
+// Parsing stops at "--" and at the -args/--args test-argument boundary.
 func goTestChangesInputs(args []string) bool {
-	for _, arg := range args {
-		if arg == "-args" || arg == "--args" {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" || arg == "-args" || arg == "--args" {
 			return false
 		}
-		if !strings.HasPrefix(arg, "-") {
+		name, hasValue, ok := goTestFlagName(arg)
+		if !ok {
 			continue
 		}
-		name := strings.TrimLeft(arg, "-")
-		name, _, _ = strings.Cut(name, "=")
-		if name == "C" || name == "modfile" {
+		if name == "C" || name == "modfile" || name == "overlay" {
 			return true
+		}
+		if hasValue || goTestFlagNamed(goTestBoolFlags, name) {
+			continue
+		}
+		if goTestFlagNamed(goTestValueFlags, name) && i+1 < len(args) {
+			i++
 		}
 	}
 	return false
+}
+
+// baseCheckFileAbsent reports whether name is genuinely absent from the frozen
+// base tree. Present non-regular entries still go through checkFileBlob.
+func (c Codec) baseCheckFileAbsent(ctx context.Context, spec ports.FrozenSpec, name string) (bool, error) {
+	entry, err := c.git(ctx, spec.Repo.Root, 4096, "ls-tree", "-z", "--full-tree", string(spec.Base), "--", ":(literal)"+name)
+	if err != nil {
+		return false, err
+	}
+	return len(entry) == 0, nil
 }
 
 // baseCheckFileEntry resolves one regular blob in the frozen base tree.

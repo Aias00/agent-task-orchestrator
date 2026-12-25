@@ -60,9 +60,10 @@ of their deliverable.
   when a relative script path is the first argument. Literal `npm test`
   and `npm run test` select the root `package.json` and statically inspect its
   lifecycle test commands. Literal `go test` selects the root `go.mod` when it
-  exists at `base_ref`. Runs using `-C`/`--C` or `-modfile`/`--modfile` before the
-  `-args`/`--args` test-argument boundary are not inferred; the root file is
-  skipped in workspaces without it and `go.sum` is never inferred. Supported local
+  exists at `base_ref`. Runs using `-C`/`--C`, `-modfile`/`--modfile`, or
+  `-overlay`/`--overlay` before the `-args`/`--args` test-argument boundary are
+  not inferred; the root file is skipped in workspaces without it and `go.sum`
+  is never inferred. Supported local
   runners include Node's test mode, Jest, Mocha, Vitest, AVA, Tap, Karma,
   Playwright, Cypress, and coverage wrappers. Test and fixture globs expand
   against regular files in `base_ref`.
