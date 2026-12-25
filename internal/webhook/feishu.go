@@ -29,9 +29,10 @@ const (
 )
 
 var (
-	errUnverified = errors.New("request could not be verified")
-	errEvent      = errors.New("invalid event")
-	mentionKey    = regexp.MustCompile(`^@_user_[1-9][0-9]*`)
+	errUnverified   = errors.New("request could not be verified")
+	errReceiverBusy = errors.New("receiver busy")
+	errEvent        = errors.New("invalid event")
+	mentionKey      = regexp.MustCompile(`^@_user_[1-9][0-9]*`)
 )
 
 type feishuAdapter struct {
@@ -56,9 +57,10 @@ func newFeishu(tenant, app, bot, key, token string) feishuAdapter {
 }
 
 type feishuNonceCache struct {
-	mu   sync.Mutex
-	seen map[string]int64
-	max  int
+	mu        sync.Mutex
+	seen      map[string]int64
+	max       int
+	nextPrune int64
 }
 
 func newFeishuNonceCache(max int) *feishuNonceCache {
@@ -66,25 +68,34 @@ func newFeishuNonceCache(max int) *feishuNonceCache {
 }
 
 // accept records timestamp+nonce until the signature window has passed. A
-// duplicate or a full cache rejects the request.
-func (c *feishuNonceCache) accept(timestamp, nonce string, now time.Time, expiresUnix int64) bool {
+// duplicate returns errUnverified; a full cache returns errReceiverBusy.
+func (c *feishuNonceCache) accept(timestamp, nonce string, now time.Time, expiresUnix int64) error {
 	nowUnix := now.Unix()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for key, expiry := range c.seen {
-		if expiry <= nowUnix {
-			delete(c.seen, key)
+	prune := func() {
+		for key, expiry := range c.seen {
+			if expiry <= nowUnix {
+				delete(c.seen, key)
+			}
 		}
+		c.nextPrune = nowUnix + 1
+	}
+	if nowUnix >= c.nextPrune {
+		prune()
 	}
 	key := timestamp + "\x00" + nonce
 	if expiry, ok := c.seen[key]; ok && expiry > nowUnix {
-		return false
+		return errUnverified
 	}
 	if c.max > 0 && len(c.seen) >= c.max {
-		return false
+		prune()
+		if len(c.seen) >= c.max {
+			return errReceiverBusy
+		}
 	}
 	c.seen[key] = expiresUnix
-	return true
+	return nil
 }
 
 type feishuEnvelope struct {
@@ -128,8 +139,10 @@ type feishuMention struct {
 
 func (a feishuAdapter) decode(headers http.Header, raw []byte, now time.Time) (delivery, error) {
 	signed := len(headers.Values(signatureHeader)) != 0
-	if signed && !a.validSignature(headers, raw, now) {
-		return delivery{}, errUnverified
+	if signed {
+		if err := a.validSignature(headers, raw, now); err != nil {
+			return delivery{}, err
+		}
 	}
 	var wrapper struct {
 		Encrypt string `json:"encrypt"`
@@ -159,24 +172,24 @@ func (a feishuAdapter) decode(headers http.Header, raw []byte, now time.Time) (d
 	return a.normalize(envelope)
 }
 
-func (a feishuAdapter) validSignature(headers http.Header, raw []byte, now time.Time) bool {
+func (a feishuAdapter) validSignature(headers http.Header, raw []byte, now time.Time) error {
 	timestamps := headers.Values(timestampHeader)
 	nonces := headers.Values(nonceHeader)
 	signatures := headers.Values(signatureHeader)
 	if len(timestamps) != 1 || len(nonces) != 1 || len(signatures) != 1 ||
 		len(timestamps[0]) > 16 || !Visible(nonces[0], 128) || strings.Contains(nonces[0], ",") ||
 		len(signatures[0]) != sha256.Size*2 {
-		return false
+		return errUnverified
 	}
 	stamp, err := strconv.ParseInt(timestamps[0], 10, 64)
 	window := int64(signatureSkew / time.Second)
 	if err != nil || strconv.FormatInt(stamp, 10) != timestamps[0] ||
 		stamp < now.Unix()-window || stamp > now.Unix()+window {
-		return false
+		return errUnverified
 	}
 	got, err := hex.DecodeString(signatures[0])
 	if err != nil {
-		return false
+		return errUnverified
 	}
 	hash := sha256.New()
 	hash.Write([]byte(timestamps[0]))
@@ -184,7 +197,7 @@ func (a feishuAdapter) validSignature(headers http.Header, raw []byte, now time.
 	hash.Write([]byte(a.encryptKey))
 	hash.Write(raw)
 	if subtle.ConstantTimeCompare(got, hash.Sum(nil)) != 1 || a.nonces == nil {
-		return false
+		return errUnverified
 	}
 	return a.nonces.accept(timestamps[0], nonces[0], now, stamp+window+1)
 }

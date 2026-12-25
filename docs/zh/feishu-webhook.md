@@ -26,7 +26,7 @@
    go build -o "$HOME/.local/bin/ato-webhook" ./cmd/ato-webhook
    "$HOME/.local/bin/ato-webhook" serve --config "$HOME/.config/ato-webhook/feishu.json"
    ```
-6. 将公网 HTTPS 路径 `https://hooks.example.com/webhooks/feishu` 转发到回环监听器同一路径。代理保留请求原始正文和 `X-Lark-Request-Timestamp`、`X-Lark-Request-Nonce`、`X-Lark-Signature` 请求头，关闭请求正文及凭据日志。到飞书控制台保存该请求地址。URL 校验只使用飞书 Verification Token 并回送 JSON `challenge`，不会创建任务。加密模式下校验请求也使用 `encrypt` 包裹，允许该请求没有签名。业务事件必须加密并签名，时间戳允许前后五分钟偏差；同一时间戳与 nonce 的签名请求在该窗口内只受理一次，重放会返回 401。
+6. 将公网 HTTPS 路径 `https://hooks.example.com/webhooks/feishu` 转发到回环监听器同一路径。代理保留请求原始正文和 `X-Lark-Request-Timestamp`、`X-Lark-Request-Nonce`、`X-Lark-Signature` 请求头，关闭请求正文及凭据日志。到飞书控制台保存该请求地址。URL 校验只使用飞书 Verification Token 并回送 JSON `challenge`，不会创建任务。加密模式下校验请求也使用 `encrypt` 包裹，允许该请求没有签名。业务事件必须加密并签名，时间戳允许前后五分钟偏差；同一时间戳与 nonce 的签名请求在该窗口内只受理一次，重放会返回 401，防重放缓存满时会返回 503。
 
 ## 启用自然语言会话
 

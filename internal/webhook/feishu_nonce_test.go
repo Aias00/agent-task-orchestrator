@@ -1,6 +1,9 @@
 package webhook
 
 import (
+	"bytes"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -32,26 +35,52 @@ func TestFeishuNonceCacheBoundsAndExpiry(t *testing.T) {
 	now := time.Unix(1760000000, 0)
 	expires := now.Unix() + int64(signatureSkew/time.Second) + 1
 	cache := newFeishuNonceCache(2)
-	if !cache.accept("100", "one", now, expires) {
-		t.Fatal("first nonce was rejected")
+	if err := cache.accept("100", "one", now, expires); err != nil {
+		t.Fatalf("first nonce was rejected: %v", err)
 	}
-	if cache.accept("100", "one", now, expires) {
-		t.Fatal("duplicate nonce was accepted")
+	if err := cache.accept("100", "one", now, expires); err != errUnverified {
+		t.Fatalf("duplicate nonce got %v, want %v", err, errUnverified)
 	}
-	if !cache.accept("100", "two", now, expires) {
-		t.Fatal("second nonce was rejected")
+	if err := cache.accept("100", "two", now, expires); err != nil {
+		t.Fatalf("second nonce was rejected: %v", err)
 	}
-	if cache.accept("100", "three", now, expires) {
-		t.Fatal("nonce was accepted after cache became full")
+	if err := cache.accept("100", "three", now, expires); err != errReceiverBusy {
+		t.Fatalf("full cache got %v, want %v", err, errReceiverBusy)
 	}
 	later := time.Unix(expires, 0)
-	if !cache.accept("101", "three", later, later.Unix()+int64(signatureSkew/time.Second)+1) {
-		t.Fatal("expired entries were not pruned")
+	if err := cache.accept("101", "three", later, later.Unix()+int64(signatureSkew/time.Second)+1); err != nil {
+		t.Fatalf("expired entries were not pruned: %v", err)
 	}
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	if len(cache.seen) != 1 {
 		t.Fatalf("expected only the live entry after pruning, got %d", len(cache.seen))
+	}
+}
+
+func TestFeishuIngressNonceReplayAndCapacity(t *testing.T) {
+	adapter := fixtureFeishu()
+	adapter.nonces = newFeishuNonceCache(1)
+	h := newIngress(nil, settings{feishu: adapter})
+	raw := []byte(challengeBody)
+	now := time.Now()
+	send := func(headers http.Header) int {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, feishuPath, bytes.NewReader(raw))
+		req.Header = headers.Clone()
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	first := webhooktest.SignNonce(raw, now, "ingress-replay")
+	if code := send(first); code != http.StatusOK {
+		t.Fatalf("first signed request returned %d, want 200", code)
+	}
+	if code := send(first); code != http.StatusUnauthorized {
+		t.Fatalf("replayed signed request returned %d, want 401", code)
+	}
+	if code := send(webhooktest.SignNonce(raw, now, "ingress-overflow")); code != http.StatusServiceUnavailable {
+		t.Fatalf("full nonce cache returned %d, want 503", code)
 	}
 }
 

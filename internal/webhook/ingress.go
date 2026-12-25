@@ -187,6 +187,9 @@ func (h *ingress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, errUnverified):
 		http.Error(w, "request could not be verified", http.StatusUnauthorized)
 		return
+	case errors.Is(err, errReceiverBusy):
+		http.Error(w, "receiver busy", http.StatusServiceUnavailable)
+		return
 	case err != nil:
 		http.Error(w, "invalid event", http.StatusBadRequest)
 		return
