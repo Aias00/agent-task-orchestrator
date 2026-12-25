@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { BoardRequestError, type WorkbenchData } from '@/board-data';
+import { BoardRequestError, isAccessDenied, type WorkbenchData } from '@/board-data';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
 import { useLocale } from '@/locale-provider';
+import { AddLocalRepository } from './add-local-repository';
 import { WorkerEnvironment } from './worker-environment';
 
 const presets = [['quickRound', 1], ['standardRounds', 2], ['deepRounds', 5]] as const;
@@ -36,8 +37,9 @@ export function CreateTask({ data, cluster, onCreated, refreshVersion, snapshotS
             setRepos(aliases);
             setRepo(aliases[0] ?? '');
          }
-      }, () => {
-         if (!controller.signal.aborted) setError(t('requestFailed'));
+      }, (error) => {
+         if (controller.signal.aborted) return;
+         setError(t(isAccessDenied(error) ? 'signInRequired' : 'requestFailed'));
       });
       return () => controller.abort();
    }, [open, data]);
@@ -91,6 +93,11 @@ export function CreateTask({ data, cluster, onCreated, refreshVersion, snapshotS
                   </select>
                </label>
                {repos?.length === 0 && <p role="status">{t('noAllowedRepos')}</p>}
+               {!cluster && (repos || error) && <AddLocalRepository data={data} aliases={repos ?? []} onSelect={(aliases, selected) => {
+                  setRepos(aliases);
+                  setRepo(selected);
+                  setError('');
+               }} />}
                <label>{t('baseRef')}<Input required name="base" defaultValue={cluster ? '' : 'HEAD'} placeholder={t('baseRefPlaceholder')} /></label>
                {cluster && <label>{t('clusterExecutionNode')}<Input required name="node" value={node}
                   onChange={(event) => setNode(event.target.value)} /></label>}

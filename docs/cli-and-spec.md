@@ -5,6 +5,7 @@
 | Command | Description |
 | --- | --- |
 | `ato web [--task-id ID [--child-task-id ID] [--run-id ID]] [--print-url]` | [Open the Workbench or a specific task](#open-a-workbench-task) in the default browser on macOS or Linux. Use `--print-url` in a terminal without a desktop. |
+| `ato repository add --config ABSOLUTE_PATH --alias NAME --repo ROOT [--confirm]` | Validate a standalone checkout and optionally register it without granting access |
 | `ato serve --config FILE [--host ADDRESS] [--port PORT]` | Optional authenticated REST and MCP Streamable HTTP listener, default `127.0.0.1:8765`; requires server extra |
 | `ato serve`, `ato cluster serve`, `ato node serve` with `--config FILE --uds ABSOLUTE_PATH` | HTTP over a private Unix socket, exclusive with TCP/TLS options. [Colocated Apache example](colocated-http.md) |
 | `ato mcp --stdio --config FILE` | Official SDK MCP over local stdio using the host-configured principal |
@@ -70,6 +71,33 @@ use the child's task ID and its own run ID. Omit `--run-id` to follow the
 current run. Task links omit any query string and fragment from the board
 address. The CLI validates ID formats locally. The Workbench checks access
 and resolves the selected task and run when you open the link.
+
+### Register an existing local checkout
+
+In **Create task** on a standalone Workbench, choose **Add local repository**.
+Leave the draft open. If you do not manage the ATO host, ask its operator to
+register the alias and grant your account access.
+
+On the host, use the service account and its credential environment. From the
+primary Git checkout root, set `ATO_CONFIG` to the absolute, symlink-free path
+of the JSON file passed to `ato serve`. Preview the mapping, then save it.
+
+```sh
+ato repository add --config "$ATO_CONFIG" --alias my-project --repo .
+ato repository add --config "$ATO_CONFIG" --alias my-project --repo . --confirm
+```
+
+The command checks the server configuration, alias uniqueness and Git access.
+It rejects subdirectories, linked worktrees and already registered checkouts.
+Saving replaces the service-owned file atomically after validation and requires
+write access to its directory. For managed or read-only configurations, make the
+equivalent change to the top-level `repositories` map in the configuration source.
+
+Grant access separately by adding the alias to the intended principal’s
+`repositories` list. See the [local example](../examples/workbench/local.json).
+Restart `ato serve` because SIGHUP cannot change repository bindings. Choose
+**Refresh and select** in the open draft. Only aliases visible to your account
+can be selected. **Back to draft** leaves your selection unchanged.
 
 ### Managed cluster repositories
 
