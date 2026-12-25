@@ -47,6 +47,9 @@ type Local struct {
 	// Preflight checks declared/configured worker support before worktree
 	// creation or resume, including the baseline DSH policy gate.
 	Preflight func(context.Context, ports.FrozenSpec) error
+	// PreflightPreview collects read-only pre-dispatch environment evidence
+	// for Validate previews without touching credentials or invoking probes.
+	PreflightPreview func(context.Context, ports.PreflightPreviewRequest) (*ports.PreflightSummary, error)
 	// NodeStore is selected by the host composition root. Local API calls
 	// cannot treat a node mirror as an independent standalone authority.
 	NodeStore bool
@@ -249,6 +252,9 @@ func (a *Local) Validate(ctx context.Context, c ports.Caller, src ports.SpecSour
 			return ports.ValidationReceipt{}, err
 		}
 		preview, err := contract.ValidationPreview(spec, ports.SpecNormalization{Source: src})
+		if err == nil {
+			preview, err = a.attachPreflightPreview(call, preview, ports.PreflightPreviewRequest{Spec: &spec, Workspace: true})
+		}
 		return ports.ValidationReceipt{Spec: &spec, Preview: preview}, err
 	}
 	repo, err := a.repository(call, c, ports.OpValidate, src)
@@ -277,6 +283,9 @@ func (a *Local) Validate(ctx context.Context, c ports.Caller, src ports.SpecSour
 			return ports.ValidationReceipt{}, err
 		}
 		preview, err := contract.ParentValidationPreview(definition)
+		if err == nil {
+			preview, err = a.attachPreflightPreview(call, preview, ports.PreflightPreviewRequest{Parent: &definition, Repo: repo})
+		}
 		return ports.ValidationReceipt{Parent: &definition, Preview: preview}, err
 	}
 	spec, err := a.Codec.NormalizeTask(call, request)
@@ -290,7 +299,21 @@ func (a *Local) Validate(ctx context.Context, c ports.Caller, src ports.SpecSour
 		return ports.ValidationReceipt{}, err
 	}
 	preview, err := contract.ValidationPreview(spec, request)
+	if err == nil {
+		preview, err = a.attachPreflightPreview(call, preview, ports.PreflightPreviewRequest{Spec: &spec, Repo: repo})
+	}
 	return ports.ValidationReceipt{Spec: &spec, Preview: preview}, err
+}
+
+func (a *Local) attachPreflightPreview(ctx context.Context, preview ports.JSONDocument, req ports.PreflightPreviewRequest) (ports.JSONDocument, error) {
+	if a.PreflightPreview == nil {
+		return preview, nil
+	}
+	summary, err := a.PreflightPreview(ctx, req)
+	if err != nil || summary == nil {
+		return preview, err
+	}
+	return contract.AttachPreflightPreview(preview, *summary)
 }
 
 // Validation is static and remains available without installed providers.

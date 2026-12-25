@@ -72,31 +72,39 @@ func (s Service) Nodes(ctx context.Context, c ports.Caller) ([]ports.NodeObserva
 		}
 		n.Capabilities.Witnesses = witnesses
 		n.Capabilities = record.PublicCapabilities(n.Capabilities, n.Binding)
-		receipts := n.Capabilities.WorkerReceipts
-		n.Capabilities.WorkerReceipts = nil
-		for _, receipt := range receipts {
-			if !slices.Contains(repos, receipt.Repository) {
-				continue
-			}
-			target := ports.TaskTarget{TaskID: receipt.Task}
-			scope, err := s.authorize(ctx, c, ports.OpNodes, &target, &receipt.Repository, &n.Binding.Node)
-			if err != nil {
-				if missing(err) || errorCode(err) == ports.ErrForbidden {
-					continue
-				}
-				return nil, err
-			}
-			if scope.Task == nil || scope.Task.ID != receipt.Task ||
-				!record.Equal(scope.Task.Generation, receipt.Generation) ||
-				scope.Node != nil && *scope.Node != n.Binding ||
-				scope.Task.Node != nil && *scope.Task.Node != n.Binding ||
-				scope.Repo != nil && scope.Repo.Alias != receipt.Repository ||
-				scope.Task.Repository.Alias != "" && scope.Task.Repository.Alias != receipt.Repository {
-				continue
-			}
-			n.Capabilities.WorkerReceipts = append(n.Capabilities.WorkerReceipts, receipt)
+		authorized, err := s.authorizedNodeReceipts(ctx, c, ports.OpNodes, n, repos)
+		if err != nil {
+			return nil, err
 		}
+		n.Capabilities.WorkerReceipts = authorized
 		out = append(out, n)
+	}
+	return out, nil
+}
+
+func (s Service) authorizedNodeReceipts(ctx context.Context, c ports.Caller, op ports.Operation, n ports.NodeObservation, repos []ports.RepoAlias) ([]ports.WorkerDiagnosticReceipt, error) {
+	var out []ports.WorkerDiagnosticReceipt
+	for _, receipt := range n.Capabilities.WorkerReceipts {
+		if !slices.Contains(repos, receipt.Repository) {
+			continue
+		}
+		target := ports.TaskTarget{TaskID: receipt.Task}
+		scope, err := s.authorize(ctx, c, op, &target, &receipt.Repository, &n.Binding.Node)
+		if err != nil {
+			if missing(err) || errorCode(err) == ports.ErrForbidden {
+				continue
+			}
+			return nil, err
+		}
+		if scope.Task == nil || scope.Task.ID != receipt.Task ||
+			!record.Equal(scope.Task.Generation, receipt.Generation) ||
+			scope.Node != nil && *scope.Node != n.Binding ||
+			scope.Task.Node != nil && *scope.Task.Node != n.Binding ||
+			scope.Repo != nil && scope.Repo.Alias != receipt.Repository ||
+			scope.Task.Repository.Alias != "" && scope.Task.Repository.Alias != receipt.Repository {
+			continue
+		}
+		out = append(out, receipt)
 	}
 	return out, nil
 }

@@ -1,0 +1,431 @@
+{
+  "schema_version": 1,
+  "description": "Shared Go/TypeScript operation parity fixtures covering card action eligibility and unified preflight diagnostic fact evaluation.",
+  "card_action_cases": [
+    {
+      "id": "readonly_user_blocked_task",
+      "description": "Read-only user sees read-only notice and has all mutating controls disabled on a blocked task.",
+      "auth": {
+        "board_actions_enabled": false,
+        "backend_allowed_actions": ["inspect"]
+      },
+      "facts": {
+        "task_id": "task-11111111111111111111111111111111",
+        "root_task_id": "task-11111111111111111111111111111111",
+        "kind": "standalone",
+        "title": "Blocked standalone task",
+        "run_id": "run-11111111111111111111111111111111",
+        "raw_status": "blocked",
+        "raw_reason": "CHECKS_FAILED"
+      },
+      "target": {
+        "root_task_id": "task-11111111111111111111111111111111",
+        "task_id": "task-11111111111111111111111111111111",
+        "run_id": "run-11111111111111111111111111111111"
+      },
+      "expected": {
+        "display_phase": "blocked",
+        "reason": "CHECKS_FAILED",
+        "allowed_actions": ["inspect"],
+        "needs_intervention": false,
+        "can_resume_after_answer": false,
+        "missing_source_codes": [],
+        "ui_actions": {
+          "can_stop": false,
+          "can_resume": false,
+          "can_add_input": false,
+          "can_answer": false,
+          "read_only_notice": true
+        }
+      }
+    },
+    {
+      "id": "blocked_task_resumable_operator",
+      "description": "Authorized operator on a blocked standalone task without open questions can stop, resume, and add input.",
+      "auth": {
+        "board_actions_enabled": true,
+        "backend_allowed_actions": ["inspect", "stop", "input_add", "resume"]
+      },
+      "facts": {
+        "task_id": "task-22222222222222222222222222222222",
+        "root_task_id": "task-22222222222222222222222222222222",
+        "kind": "standalone",
+        "title": "Resumable blocked task",
+        "run_id": "run-22222222222222222222222222222222",
+        "raw_status": "blocked",
+        "raw_reason": "CHECKS_FAILED"
+      },
+      "target": {
+        "root_task_id": "task-22222222222222222222222222222222",
+        "task_id": "task-22222222222222222222222222222222",
+        "run_id": "run-22222222222222222222222222222222"
+      },
+      "expected": {
+        "display_phase": "blocked",
+        "reason": "CHECKS_FAILED",
+        "allowed_actions": ["inspect", "stop", "input_add", "resume"],
+        "needs_intervention": true,
+        "can_resume_after_answer": false,
+        "missing_source_codes": [],
+        "ui_actions": {
+          "can_stop": true,
+          "can_resume": true,
+          "can_add_input": true,
+          "can_answer": false,
+          "read_only_notice": false
+        }
+      }
+    },
+    {
+      "id": "open_question_strips_resume_enables_answer",
+      "description": "An open answerable question strips resume until answered and enables answer.",
+      "auth": {
+        "board_actions_enabled": true,
+        "backend_allowed_actions": ["inspect", "stop", "input_add", "resume", "answer"]
+      },
+      "facts": {
+        "task_id": "task-33333333333333333333333333333333",
+        "root_task_id": "task-33333333333333333333333333333333",
+        "kind": "standalone",
+        "title": "Waiting for clarification",
+        "run_id": "run-33333333333333333333333333333333",
+        "raw_status": "waiting_input",
+        "raw_reason": "",
+        "questions": [
+          {
+            "id": "request-33333333333333333333333333333333",
+            "occurrence_id": "occurrence-3333333333333333333333333333333333333333333333333333333333333333",
+            "freshness": "current",
+            "can_answer": true
+          }
+        ]
+      },
+      "target": {
+        "root_task_id": "task-33333333333333333333333333333333",
+        "task_id": "task-33333333333333333333333333333333",
+        "run_id": "run-33333333333333333333333333333333"
+      },
+      "expected": {
+        "display_phase": "needs_input",
+        "reason": "",
+        "allowed_actions": ["inspect", "stop", "input_add", "answer"],
+        "needs_intervention": false,
+        "can_resume_after_answer": true,
+        "missing_source_codes": [],
+        "ui_actions": {
+          "can_stop": true,
+          "can_resume": false,
+          "can_add_input": true,
+          "can_answer": true,
+          "read_only_notice": false
+        }
+      }
+    },
+    {
+      "id": "stale_question_blocks_answer",
+      "description": "A stale question emits question_stale gap and disables answering until refreshed.",
+      "auth": {
+        "board_actions_enabled": true,
+        "backend_allowed_actions": ["inspect", "answer"]
+      },
+      "facts": {
+        "task_id": "task-44444444444444444444444444444444",
+        "root_task_id": "task-44444444444444444444444444444444",
+        "kind": "standalone",
+        "title": "Stale question snapshot",
+        "run_id": "run-44444444444444444444444444444444",
+        "raw_status": "waiting_input",
+        "raw_reason": "",
+        "questions": [
+          {
+            "id": "request-44444444444444444444444444444444",
+            "occurrence_id": "occurrence-4444444444444444444444444444444444444444444444444444444444444444",
+            "freshness": "stale",
+            "can_answer": true
+          }
+        ]
+      },
+      "target": {
+        "root_task_id": "task-44444444444444444444444444444444",
+        "task_id": "task-44444444444444444444444444444444",
+        "run_id": "run-44444444444444444444444444444444"
+      },
+      "expected": {
+        "display_phase": "unknown",
+        "reason": "",
+        "allowed_actions": ["inspect"],
+        "needs_intervention": false,
+        "can_resume_after_answer": false,
+        "missing_source_codes": ["question_stale", "phase_unavailable"],
+        "ui_actions": {
+          "can_stop": false,
+          "can_resume": false,
+          "can_add_input": false,
+          "can_answer": false,
+          "read_only_notice": false
+        }
+      }
+    },
+    {
+      "id": "awaiting_acceptance_strips_accept_and_blocks_resume",
+      "description": "Manual acceptance stays at the original entry point; board strips accept and disables resume.",
+      "auth": {
+        "board_actions_enabled": true,
+        "backend_allowed_actions": ["inspect", "accept", "resume"]
+      },
+      "facts": {
+        "task_id": "task-55555555555555555555555555555555",
+        "root_task_id": "task-55555555555555555555555555555555",
+        "kind": "standalone",
+        "title": "Awaiting manual acceptance",
+        "run_id": "run-55555555555555555555555555555555",
+        "product_id": "product-55555555555555555555555555555555",
+        "manual_pending_same_product": true,
+        "raw_status": "awaiting_acceptance",
+        "raw_reason": ""
+      },
+      "target": {
+        "root_task_id": "task-55555555555555555555555555555555",
+        "task_id": "task-55555555555555555555555555555555",
+        "run_id": "run-55555555555555555555555555555555"
+      },
+      "expected": {
+        "display_phase": "awaiting_acceptance",
+        "reason": "",
+        "allowed_actions": ["inspect", "resume"],
+        "needs_intervention": false,
+        "can_resume_after_answer": false,
+        "missing_source_codes": [],
+        "ui_actions": {
+          "can_stop": false,
+          "can_resume": false,
+          "can_add_input": false,
+          "can_answer": false,
+          "read_only_notice": false
+        }
+      }
+    },
+    {
+      "id": "execution_unknown_blocks_resume",
+      "description": "When execution outcome is EXECUTION_UNKNOWN, resume is withheld until reconciliation completes.",
+      "auth": {
+        "board_actions_enabled": true,
+        "backend_allowed_actions": ["inspect"]
+      },
+      "facts": {
+        "task_id": "task-66666666666666666666666666666666",
+        "root_task_id": "task-66666666666666666666666666666666",
+        "kind": "standalone",
+        "title": "Execution outcome unknown",
+        "run_id": "run-66666666666666666666666666666666",
+        "raw_status": "blocked",
+        "raw_reason": "EXECUTION_UNKNOWN"
+      },
+      "target": {
+        "root_task_id": "task-66666666666666666666666666666666",
+        "task_id": "task-66666666666666666666666666666666",
+        "run_id": "run-66666666666666666666666666666666"
+      },
+      "expected": {
+        "display_phase": "blocked",
+        "reason": "EXECUTION_UNKNOWN",
+        "allowed_actions": ["inspect"],
+        "needs_intervention": false,
+        "can_resume_after_answer": false,
+        "missing_source_codes": [],
+        "ui_actions": {
+          "can_stop": false,
+          "can_resume": false,
+          "can_add_input": false,
+          "can_answer": false,
+          "read_only_notice": false
+        }
+      }
+    },
+    {
+      "id": "reconciling_invalidated_child_blocks_resume",
+      "description": "An invalidated child task in reconciling phase cannot be resumed or stopped directly.",
+      "auth": {
+        "board_actions_enabled": true,
+        "backend_allowed_actions": ["inspect", "stop", "resume"]
+      },
+      "facts": {
+        "task_id": "task-77777777777777777777777777777777",
+        "root_task_id": "task-70000000000000000000000000000000",
+        "kind": "child",
+        "title": "Invalidated export child",
+        "run_id": "run-77777777777777777777777777777777",
+        "generation": 2,
+        "raw_status": "invalidated",
+        "raw_reason": "UPSTREAM_REBUILT"
+      },
+      "target": {
+        "root_task_id": "task-70000000000000000000000000000000",
+        "task_id": "task-77777777777777777777777777777777",
+        "run_id": "run-77777777777777777777777777777777"
+      },
+      "expected": {
+        "display_phase": "reconciling",
+        "reason": "UPSTREAM_REBUILT",
+        "allowed_actions": ["inspect", "stop", "resume"],
+        "needs_intervention": false,
+        "can_resume_after_answer": false,
+        "missing_source_codes": [],
+        "ui_actions": {
+          "can_stop": false,
+          "can_resume": false,
+          "can_add_input": false,
+          "can_answer": false,
+          "read_only_notice": false
+        }
+      }
+    },
+    {
+      "id": "stale_run_target_disables_controls",
+      "description": "Selecting an older run_id than the card's current run disables stop, resume, and input controls in UI.",
+      "auth": {
+        "board_actions_enabled": true,
+        "backend_allowed_actions": ["inspect", "stop", "input_add", "resume"]
+      },
+      "facts": {
+        "task_id": "task-88888888888888888888888888888888",
+        "root_task_id": "task-88888888888888888888888888888888",
+        "kind": "standalone",
+        "title": "Task on newer run",
+        "run_id": "run-88888888888888888888888888888888",
+        "raw_status": "blocked",
+        "raw_reason": "CHECKS_FAILED"
+      },
+      "target": {
+        "root_task_id": "task-88888888888888888888888888888888",
+        "task_id": "task-88888888888888888888888888888888",
+        "run_id": "run-00000000000000000000000000000001"
+      },
+      "expected": {
+        "display_phase": "blocked",
+        "reason": "CHECKS_FAILED",
+        "allowed_actions": ["inspect", "stop", "input_add", "resume"],
+        "needs_intervention": true,
+        "can_resume_after_answer": false,
+        "missing_source_codes": [],
+        "ui_actions": {
+          "can_stop": false,
+          "can_resume": false,
+          "can_add_input": false,
+          "can_answer": false,
+          "read_only_notice": false
+        }
+      }
+    }
+  ],
+  "preflight_fact_cases": [
+    {
+      "id": "cursor_desktop_logged_in_cli_unknown",
+      "description": "CLI login remains unknown even when desktop is logged in and protocol passed.",
+      "now": "2026-12-25T10:00:00Z",
+      "snapshot_current": true,
+      "fact": {
+        "state": "unknown",
+        "next_step": "verify_cli_login"
+      },
+      "expected": {
+        "state": "unknown",
+        "next_step": "verify_cli_login",
+        "ui_state_key": "unknown",
+        "ui_next_step_key": "verifyWorkerLogin"
+      }
+    },
+    {
+      "id": "backend_auth_failed_receipt",
+      "description": "Fresh run-bound worker failure receipt marks cli_login failed with verify_cli_login guidance.",
+      "now": "2026-12-25T10:00:00Z",
+      "snapshot_current": true,
+      "fact": {
+        "state": "failed",
+        "source": "worker_failure_receipt",
+        "observed_at": "2026-12-25T09:55:00Z",
+        "expires_at": "2026-12-25T10:10:00Z",
+        "next_step": "verify_cli_login"
+      },
+      "expected": {
+        "state": "failed",
+        "next_step": "verify_cli_login",
+        "ui_state_key": "workerFailed",
+        "ui_next_step_key": "verifyWorkerLogin"
+      }
+    },
+    {
+      "id": "expired_fact_ttl",
+      "description": "A fact whose expires_at is at or before now flips to expired and inspect_evidence.",
+      "now": "2026-12-25T10:00:00Z",
+      "snapshot_current": true,
+      "fact": {
+        "state": "passed",
+        "source": "worker_preflight",
+        "observed_at": "2026-12-25T09:40:00Z",
+        "expires_at": "2026-12-25T09:55:00Z",
+        "next_step": "none"
+      },
+      "expected": {
+        "state": "expired",
+        "next_step": "inspect_evidence",
+        "ui_state_key": "workerExpired",
+        "ui_next_step_key": "inspectWorkerEvidence"
+      }
+    },
+    {
+      "id": "stale_node_snapshot",
+      "description": "An otherwise unexpired fact becomes expired when the node heartbeat snapshot is stale.",
+      "now": "2026-12-25T10:00:00Z",
+      "snapshot_current": false,
+      "fact": {
+        "state": "passed",
+        "source": "local_repository",
+        "observed_at": "2026-12-25T09:58:00Z",
+        "expires_at": "2026-12-25T10:13:00Z",
+        "next_step": "none"
+      },
+      "expected": {
+        "state": "expired",
+        "next_step": "inspect_evidence",
+        "ui_state_key": "workerExpired",
+        "ui_next_step_key": "inspectWorkerEvidence"
+      }
+    },
+    {
+      "id": "external_storage_unavailable",
+      "description": "Unavailable external worktree storage reports failed with check_storage guidance.",
+      "now": "2026-12-25T10:00:00Z",
+      "snapshot_current": true,
+      "fact": {
+        "state": "failed",
+        "source": "worktree_storage",
+        "observed_at": "2026-12-25T09:59:00Z",
+        "expires_at": "2026-12-25T10:14:00Z",
+        "next_step": "check_storage"
+      },
+      "expected": {
+        "state": "failed",
+        "next_step": "check_storage",
+        "ui_state_key": "workerFailed",
+        "ui_next_step_key": "checkWorkerStorage"
+      }
+    },
+    {
+      "id": "passed_without_source_downgraded_unknown",
+      "description": "A passed fact missing provenance source and timestamps is downgraded to unknown.",
+      "now": "2026-12-25T10:00:00Z",
+      "snapshot_current": true,
+      "fact": {
+        "state": "passed",
+        "next_step": "none"
+      },
+      "expected": {
+        "state": "unknown",
+        "next_step": "inspect_evidence",
+        "ui_state_key": "unknown",
+        "ui_next_step_key": "inspectWorkerEvidence"
+      }
+    }
+  ]
+}

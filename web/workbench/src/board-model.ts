@@ -250,6 +250,34 @@ export function hasAnswerableQuestion(card: Card) {
       card.questions?.some((ref) => Boolean(ref.occurrence_id)) === true;
 }
 
+export interface CardActionEligibility {
+   can_stop: boolean;
+   can_resume: boolean;
+   can_add_input: boolean;
+   can_answer: boolean;
+   read_only_notice: boolean;
+}
+
+export function evaluateCardActions(card: Card | undefined, target: Target, boardActionsEnabled: boolean): CardActionEligibility {
+   const currentRun = Boolean(card && (!target.run_id || target.run_id === card.run_id));
+   const allowed = card?.allowed_actions ?? [];
+   const terminal = !card || ['passed', 'stopping', 'stopped'].includes(card.display_phase);
+   return {
+      can_stop: Boolean(
+         boardActionsEnabled && currentRun && card && card.task_id === card.root_task_id &&
+         allowed.includes('stop') && !terminal,
+      ),
+      can_resume: Boolean(
+         boardActionsEnabled && currentRun && card && allowed.includes('resume') &&
+         ['blocked', 'stopped', 'waiting_input'].includes(card.raw_status ?? '') &&
+         !['awaiting_acceptance', 'reconciling', 'stopping'].includes(card.display_phase),
+      ),
+      can_add_input: Boolean(boardActionsEnabled && currentRun && card && allowed.includes('input_add') && !terminal),
+      can_answer: Boolean(boardActionsEnabled && currentRun && card && hasAnswerableQuestion(card)),
+      read_only_notice: !boardActionsEnabled,
+   };
+}
+
 export function currentIntervention(card: Card, notice: InterventionNotice | undefined, selectedRun?: string | null) {
    if (notice?.task_id === card.task_id && (notice.run_id ?? null) === (card.run_id ?? null) &&
        (notice.generation ?? null) === (card.generation ?? null) &&

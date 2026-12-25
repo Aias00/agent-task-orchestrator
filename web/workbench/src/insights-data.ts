@@ -1,6 +1,7 @@
 import type { Translate } from './locale.ts';
 import { isTemporalSort, type BoardSort, type Card, type Filters, type TemporalSort } from './board-model.ts';
 import type { View } from './board-routes.ts';
+import type { PreflightSummary } from './worker-evidence.ts';
 
 export const cardProperties = [
    ['id', 'taskID'], ['project', 'project'], ['node', 'node'], ['responsible', 'responsible'],
@@ -103,6 +104,7 @@ export interface ValidationPreview {
       nodes: { child_key: string; depends_on: string[]; deliverables: string[]; execution_node_id?: string }[];
       handoffs: PlannedHandoff[];
    };
+   preflight?: PreflightSummary;
 }
 
 export interface FrozenInstructions {

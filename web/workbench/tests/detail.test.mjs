@@ -11,6 +11,7 @@ import * as boardModel from '../src/board-model.ts';
 import * as locale from '../src/locale.ts';
 import * as taskData from '../src/task-data.ts';
 import * as standaloneDelivery from '../src/standalone-delivery.ts';
+import * as workerEvidence from '../src/worker-evidence.ts';
 import { fourQuestions } from '../src/four-questions-model.ts';
 
 const require = createRequire(import.meta.url);
@@ -31,6 +32,7 @@ function loadDetail(name, imports) {
    const dependencies = {
       '@/board-data': boardData,
       '@/board-model': boardModel,
+      '@/worker-evidence': workerEvidence,
       '@/locale': locale,
       '@/locale-provider': { useLocale: () => localeContext },
       '@/components/ui/button': { Button },

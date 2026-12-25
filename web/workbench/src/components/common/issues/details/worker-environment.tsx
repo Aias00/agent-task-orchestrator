@@ -2,25 +2,23 @@ import { useEffect, useState } from 'react';
 import { isAccessDenied, type WorkbenchData } from '@/board-data';
 import type { MessageKey } from '@/locale';
 import { useLocale } from '@/locale-provider';
-import { evidenceInt, evidenceLabel, evidenceTime, workerVersion, type DiagnosticFact, type NodeInventory, type WorkerDiagnostic } from '@/worker-evidence';
+import {
+   diagnosticSources as sources,
+   diagnosticStates as states,
+   diagnosticSteps as steps,
+   evaluateDiagnosticFact,
+   evidenceInt,
+   evidenceLabel,
+   evidenceTime,
+   workerVersion,
+   type DiagnosticFact,
+   type NodeInventory,
+   type WorkerDiagnostic,
+} from '@/worker-evidence';
 
 const protocols: Record<string, MessageKey> = {
    'codex/batch': 'codexBatch', 'codex/app_server': 'codexAppServer', 'claude/batch': 'claudeBatch',
    'cursor/batch': 'cursorBatch', 'pi/batch': 'piBatch', 'dsh/headless_ndjson': 'dshHeadless',
-};
-const states: Record<string, MessageKey> = {
-   passed: 'workerPassed', failed: 'workerFailed', unsupported: 'workerUnsupported', not_checked: 'workerNotChecked',
-   expired: 'workerExpired', selected: 'workerSelected', unverified: 'workerUnverified', rejected: 'workerRejected',
-   unavailable: 'workerUnavailable', eligible: 'workerEligible',
-};
-const sources: Record<string, MessageKey> = {
-   discovery: 'sourceDiscovery', worker_preflight: 'sourcePreflight', sandbox_probe: 'sourceSandbox',
-   configuration: 'sourceConfig', local_repository: 'workerRepoAccess', worktree_storage: 'workerStorageAccess',
-   worker_failure_receipt: 'sourceFailure', worker_runtime_receipt: 'sourceRuntime',
-   path: 'sourcePath', configured: 'sourceConfig', environment_override: 'sourceOverride', legacy_override: 'sourceLegacyOverride',
-   managed: 'sourceManaged', user_bin: 'sourceUserBin', codex_current: 'sourceCodexCurrent', codex_releases: 'sourceCodexReleases',
-   cursor_versions: 'sourceCursorVersions', claude_versions: 'sourceClaudeVersions', npm_prefix: 'sourceNpmPrefix',
-   user_npm_bin: 'sourceUserNpm', layout: 'sourceLayout', cli_version: 'sourceCliVersion',
 };
 const reasons: Record<string, MessageKey> = {
    identity_and_protocol_match: 'selectionMatch', preflight_not_checked: 'workerNotChecked', executable_unavailable: 'selectionMissing',
@@ -29,30 +27,19 @@ const reasons: Record<string, MessageKey> = {
    probe_stopped: 'selectionProbeStopped', cleanup_blocked: 'selectionCleanup', probe_budget: 'selectionBudget',
    configuration_missing: 'selectionConfigMissing', configuration_invalid: 'selectionConfigInvalid',
 };
-const steps: Record<string, MessageKey> = {
-   inspect_evidence: 'inspectWorkerEvidence', check_installation: 'checkWorkerInstall', check_override: 'checkWorkerOverride',
-   inspect_probe: 'inspectWorkerProbe', verify_cli_login: 'verifyWorkerLogin', verify_model: 'verifyWorkerModel',
-   check_quota: 'checkWorkerQuota', check_sandbox: 'checkWorkerSandbox', check_repository: 'checkWorkerRepo', check_storage: 'checkWorkerStorage',
-};
 const receiptKinds: Record<string, MessageKey> = {
    worker: 'workerProtocolEvidence', cli_login: 'workerLogin', model: 'workerModel', quota: 'workerQuota',
 };
 const modes: Record<string, MessageKey> = { 'read-only': 'readOnly', 'workspace-write': 'workerWorkspaceWrite' };
 
 function factState(fact?: DiagnosticFact, stale = false): MessageKey {
-   const expires = evidenceTime(fact?.expires_at);
-   if (typeof expires === 'string' && Date.parse(expires) <= Date.now() ||
-       stale && evidenceTime(fact?.observed_at)) return 'workerExpired';
-   if ((fact?.state === 'passed' || fact?.state === 'failed') &&
-       (!evidenceTime(fact.observed_at) || !expires || !evidenceLabel(sources, fact.source))) return 'unknown';
-   return evidenceLabel(states, fact?.state) ?? 'unknown';
+   return evaluateDiagnosticFact(fact, { stale }).stateKey;
 }
 
 function Fact({ name, fact, stale }: { name: MessageKey; fact?: DiagnosticFact; stale: boolean }) {
    const { t, formatTime } = useLocale();
-   const state = factState(fact, stale);
+   const { stateKey: state, nextStepKey: step } = evaluateDiagnosticFact(fact, { stale });
    const source = evidenceLabel(sources, fact?.source);
-   const step = state === 'workerExpired' ? 'inspectWorkerEvidence' : evidenceLabel(steps, fact?.next_step);
    const at = evidenceTime(fact?.observed_at);
    const expiry = evidenceTime(fact?.expires_at);
    return <div className="space-y-0.5">

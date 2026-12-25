@@ -3,6 +3,7 @@ package host
 import (
 	"context"
 	"os"
+	"os/exec"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -92,4 +93,97 @@ func nodeWorktreeStorageFact(layout Layout) *ports.WorkerDiagnosticFact {
 	}
 	fact := contract.WorkerFact(state, ports.WorkerStorageSource, time.Now(), next)
 	return &fact
+}
+
+// PreviewPreflight gathers strictly read-only pre-dispatch environment facts
+// for local task validation previews. It never reads credentials, triggers
+// logins, invokes model APIs, or executes candidate worker CLIs.
+func PreviewPreflight(ctx context.Context, layout Layout, store *sqlite.Local, req ports.PreflightPreviewRequest) (*ports.PreflightSummary, error) {
+	cfg, err := readSettings(layout)
+	if err != nil {
+		return nil, err
+	}
+	adapter := providerAdapter(layout, cfg)
+	report, err := adapter.Diagnose(ctx, ports.DoctorRequest{InspectOnly: true, ProbeVersions: false})
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	storage := worktreeStorageFact(layout, cfg.WorktreeStorage)
+	if storage == nil {
+		storage = nodeWorktreeStorageFact(layout)
+	}
+	report.WorktreeStorage = storage
+	if store != nil {
+		var repos map[ports.RepoAlias]ports.Repository
+		if req.Repo.Alias != "" {
+			repos = map[ports.RepoAlias]ports.Repository{req.Repo.Alias: req.Repo}
+		}
+		readCtx, cancel := context.WithTimeout(ctx, time.Second)
+		report.WorkerReceipts, _ = store.WorkerDiagnosticReceipts(readCtx, nil, repos)
+		cancel()
+	}
+	public := record.PublicCapabilities(report, ports.NodeBinding{})
+
+	var specs []ports.FrozenSpec
+	var baseCommit ports.GitOID
+	switch {
+	case req.Parent != nil:
+		baseCommit = req.Parent.Spec.Base
+		specs = append(specs, req.Parent.Spec)
+		for _, child := range req.Parent.Children {
+			specs = append(specs, child.Spec)
+		}
+	case req.Spec != nil:
+		baseCommit = req.Spec.Base
+		specs = append(specs, *req.Spec)
+	}
+
+	var criteria []ports.Criterion
+	for _, spec := range specs {
+		criteria = append(criteria, spec.Contract.Acceptance...)
+	}
+	toolFacts := map[string]ports.WorkerDiagnosticFact{}
+	for _, tool := range contract.RecognizableCheckTools(criteria) {
+		state, next := ports.WorkerPassed, "none"
+		if _, err := exec.LookPath(tool); err != nil {
+			state, next = ports.WorkerFailedState, "check_installation"
+		}
+		toolFacts[tool] = contract.WorkerFact(state, ports.WorkerDiscoverySource, now, next)
+	}
+
+	repoLabel := string(req.Repo.Alias)
+	if repoLabel == "" && req.Workspace {
+		repoLabel = "workspace"
+	}
+	repoAccess := contract.WorkerFact(ports.WorkerPassed, ports.WorkerRepositorySource, now, "none")
+	baseline := contract.WorkerFact(ports.WorkerPassed, ports.WorkerRepositorySource, now, "none")
+	if req.Workspace {
+		repoAccess = contract.WorkerFact(ports.WorkerNotChecked, "", time.Time{}, "check_repository")
+		baseline = contract.WorkerFact(ports.WorkerNotChecked, "", time.Time{}, "check_repository")
+	} else if !contract.ValidOID(baseCommit) {
+		baseline = contract.WorkerFact(ports.WorkerUnknown, ports.WorkerRepositorySource, now, "check_repository")
+	}
+	current, ready := true, true
+	summary := contract.BuildPreflightSummary(contract.PreflightInput{
+		Target: ports.PreflightTarget{
+			Topology:        "local",
+			NodeID:          "local",
+			ServiceIdentity: "local_host:" + Version,
+			SnapshotCurrent: &current,
+			SnapshotReady:   &ready,
+			Repository:      repoLabel,
+			BaseCommit:      baseCommit,
+			Workspace:       req.Workspace,
+		},
+		Specs:           specs,
+		Capabilities:    public,
+		RepoAccess:      &repoAccess,
+		Baseline:        &baseline,
+		WorktreeStorage: storage,
+		ToolFacts:       toolFacts,
+		SnapshotCurrent: current,
+		SnapshotReady:   ready,
+	}, now)
+	return &summary, nil
 }

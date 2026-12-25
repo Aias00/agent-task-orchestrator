@@ -2,7 +2,7 @@ import { errorNotice, notice, type Notice } from '@/locale';
 import { useLocale } from '@/locale-provider';
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { BoardRequestError, isAccessDenied, isIssueConflict, isUncertainWrite, type QuestionRef, type WorkbenchData } from '@/board-data';
-import type { Target } from '@/board-model';
+import { evaluateCardActions, type Target } from '@/board-model';
 import type { CurrentQuestion, TaskDetail } from '@/task-data';
 import { Button } from '@/components/ui/button';
 
@@ -224,10 +224,7 @@ function Resume({ target, data, detail, refresh, onDenied, ready }: ActionProps 
    useEffect(() => () => operation.current?.abort(), []);
 
    const card = detail?.card;
-   const eligible = card?.allowed_actions?.includes('resume') &&
-      ['blocked', 'stopped', 'waiting_input'].includes(card.raw_status ?? '') &&
-      !['awaiting_acceptance', 'reconciling', 'stopping'].includes(card.display_phase) &&
-      (!target.run_id || target.run_id === card.run_id);
+   const eligible = evaluateCardActions(card, target, true).can_resume;
    const changed = Boolean(attempt && card && (card.run_id !== attempt.run || card.raw_status !== attempt.status));
    useEffect(() => {
       if (!state || changed) return;
@@ -314,10 +311,9 @@ export function TaskActions({ detail, actions, ready, ...props }: ActionProps & 
    const stopKey = useRef('');
    const card = detail?.card;
    const currentRun = card && (!props.target.run_id || props.target.run_id === card.run_id);
-   const canStop = actions && currentRun && card.task_id === card.root_task_id && card.allowed_actions?.includes('stop') &&
-      !['passed', 'stopping', 'stopped'].includes(card.display_phase);
-   const canAddInput = actions && currentRun && card.allowed_actions?.includes('input_add') &&
-      !['passed', 'stopping', 'stopped'].includes(card.display_phase);
+   const eligibility = evaluateCardActions(card, props.target, actions);
+   const canStop = eligibility.can_stop;
+   const canAddInput = eligibility.can_add_input;
    async function stop() {
       if (!ready || !canStop || stopState === 'busy') return;
       stopKey.current ||= requestKey();

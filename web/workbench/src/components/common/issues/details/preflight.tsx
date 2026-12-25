@@ -1,4 +1,4 @@
-import { errorNotice, notice, type Notice } from '@/locale';
+import { errorNotice, notice, type MessageKey, type Notice } from '@/locale';
 import { useLocale } from '@/locale-provider';
 import { useEffect, useRef, useState } from 'react';
 import { BoardRequestError, isIssueConflict, type WorkbenchData } from '@/board-data';
@@ -6,6 +6,15 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import type { PlannedHandoff, ValidationPreview } from '@/insights-data';
+import {
+   diagnosticSources,
+   evaluateDiagnosticFact,
+   evidenceInt,
+   evidenceLabel,
+   type DiagnosticFact,
+   type PreflightAgentCheck,
+   type PreflightSummary,
+} from '@/worker-evidence';
 import { WorkerEnvironment } from './worker-environment';
 
 export function PlannedHandoffs({ rows, outputs = [] }: { rows: PlannedHandoff[]; outputs?: string[] }) {
@@ -100,6 +109,7 @@ function PreviewForm({ data, refresh, cluster, refreshVersion, snapshotSequence 
       </p>}
       {result && <section className="space-y-2 text-xs">
          <h3 className="font-medium">{result.valid ? t('specValid') : t('specInvalid')}</h3>
+         {result.preflight && <PreflightSummaryPanel summary={result.preflight} />}
          {result.dependency_graph && <>
             <ul>{result.dependency_graph.nodes.map((row) => <li className="break-words" key={row.child_key}>
                {row.child_key}{row.execution_node_id && ' · ' + row.execution_node_id}
@@ -109,6 +119,55 @@ function PreviewForm({ data, refresh, cluster, refreshVersion, snapshotSequence 
          </>}
       </section>}
    </form>;
+}
+
+function PreflightFactLine({ label, fact, stale }: { label: string; fact?: DiagnosticFact; stale: boolean }) {
+   const { t } = useLocale();
+   const { stateKey, nextStepKey } = evaluateDiagnosticFact(fact, { stale });
+   const sourceKey = evidenceLabel(diagnosticSources, fact?.source);
+   return <div>
+      <dt className="font-medium">{label}</dt>
+      <dd>{[t(stateKey), sourceKey && t(sourceKey), nextStepKey && t(nextStepKey)].filter(Boolean).join(' · ')}</dd>
+   </div>;
+}
+
+function PreflightAgentGroup({ title, agents, stale }: { title: MessageKey; agents: PreflightAgentCheck[]; stale: boolean }) {
+   const { t } = useLocale();
+   if (agents.length === 0) return null;
+   return <div className="space-y-1.5 border-t pt-2">
+      <h4 className="font-medium">{t(title)}</h4>
+      {agents.map((agent, index) => <div key={index} className="space-y-1 rounded border p-2">
+         <p className="font-medium">{[agent.provider, agent.protocol, agent.member, agent.sandbox_mode].filter(Boolean).join(' · ')}</p>
+         <dl className="grid gap-1 sm:grid-cols-2">
+            <PreflightFactLine label={t('workerInstallation')} fact={agent.installation} stale={stale} />
+            <PreflightFactLine label={t('sourcePreflight')} fact={agent.preflight} stale={stale} />
+            <PreflightFactLine label={t('workerLogin')} fact={agent.cli_login} stale={stale} />
+            <PreflightFactLine label={t('workerModel')} fact={agent.model} stale={stale} />
+            <PreflightFactLine label={t('workerQuota')} fact={agent.quota} stale={stale} />
+            <PreflightFactLine label={t(agent.sandbox_mode === 'workspace-write' ? 'workerWorkspaceWrite' : 'readOnly')} fact={agent.sandbox} stale={stale} />
+         </dl>
+         {!!agent.failure_receipts?.length && <p className="text-amber-700 dark:text-amber-300">
+            {t('preflightFailureReceipts')}: {agent.failure_receipts.map((r) => [r.kind, r.run_id, evidenceInt(r.event_id) && '#' + r.event_id].filter(Boolean).join(' ')).join(', ')}
+         </p>}
+      </div>)}
+   </div>;
+}
+
+function PreflightSummaryPanel({ summary }: { summary: PreflightSummary }) {
+   const { t } = useLocale();
+   const stale = summary.target?.snapshot_current === false;
+   const targetLine = [summary.target?.topology, summary.target?.node_id, summary.target?.service_identity, summary.target?.repository].filter(Boolean).join(' · ');
+   return <div className="space-y-2 rounded border p-2">
+      {targetLine && <p><span className="font-medium">{t('preflightTarget')}:</span> {targetLine}</p>}
+      {summary.repository && <dl className="grid gap-1 sm:grid-cols-2">
+         <PreflightFactLine label={t('workerRepoAccess')} fact={summary.repository.access} stale={stale} />
+         <PreflightFactLine label={t('preflightBaseline')} fact={summary.repository.baseline} stale={stale} />
+         <PreflightFactLine label={t('workerStorageAccess')} fact={summary.repository.worktree_storage} stale={stale} />
+         {summary.repository.check_tools?.map((dep) => <PreflightFactLine key={dep.tool} label={t('preflightCheckTools') + ' · ' + dep.tool} fact={dep.fact} stale={stale} />)}
+      </dl>}
+      {summary.workers && <PreflightAgentGroup title="preflightWorkers" agents={summary.workers} stale={stale} />}
+      {summary.reviewers && <PreflightAgentGroup title="preflightReviewers" agents={summary.reviewers} stale={stale} />}
+   </div>;
 }
 
 export function Preflight(props: PreflightProps) {

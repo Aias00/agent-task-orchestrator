@@ -97,41 +97,47 @@ func (s Service) healthNode(ctx context.Context, caller ports.Caller, op ports.O
 }
 
 func (s Service) normalize(ctx context.Context, caller ports.Caller, op ports.Operation, source ports.SpecSource) (ports.ValidationReceipt, *ports.NodeBinding, error) {
+	v, binding, _, err := s.normalizeWithNodes(ctx, caller, op, source)
+	return v, binding, err
+}
+
+func (s Service) normalizeWithNodes(ctx context.Context, caller ports.Caller, op ports.Operation, source ports.SpecSource) (ports.ValidationReceipt, *ports.NodeBinding, map[ports.NodeID]ports.NodeObservation, error) {
 	var out ports.ValidationReceipt
 	if source.RepoAlias == "" || source.LocalRepoPath != "" || source.SpecDirectory != "" ||
 		len(source.RawSpec) == 0 || s.RPCTimeout <= 0 {
-		return out, nil, contract.Error(ports.ErrInvalidSpec, nil)
+		return out, nil, nil, contract.Error(ports.ErrInvalidSpec, nil)
 	}
 	isParent, err := contract.IsParentSpec(source.RawSpec)
 	if err != nil {
-		return out, nil, err
+		return out, nil, nil, err
 	}
 	if !isParent {
 		if source.Node == nil {
-			return out, nil, contract.Error(ports.ErrUsage, nil)
+			return out, nil, nil, contract.Error(ports.ErrUsage, nil)
 		}
 		node, err := s.healthNode(ctx, caller, op, source, *source.Node)
 		if err != nil {
-			return out, nil, err
+			return out, nil, nil, err
 		}
 		c, cancel := context.WithTimeout(ctx, s.RPCTimeout)
 		defer cancel()
 		v, err := s.NodesRPC.Validate(c, node.Binding, source)
 		if err != nil {
-			return out, nil, err
+			return out, nil, nil, err
 		}
 		if v.Spec.Repo.Alias != source.RepoAlias || v.Spec.Repo.Root == "" || v.Spec.Repo.Key == "" {
-			return out, nil, contract.Error(ports.ErrBindingChanged, nil)
+			return out, nil, nil, contract.Error(ports.ErrBindingChanged, nil)
 		}
 		out.Spec, out.Preview = &v.Spec, v.Preview
-		return out, &node.Binding, nil
+		return out, &node.Binding, map[ports.NodeID]ports.NodeObservation{node.Binding.Node: node}, nil
 	}
 	placement, err := contract.ClusterParentPlacement(source)
 	if err != nil {
-		return out, nil, err
+		return out, nil, nil, err
 	}
 	sites := map[ports.NodeID]ports.ParentDefinition{}
 	caps := map[ports.NodeID]ports.JSONDocument{}
+	observed := map[ports.NodeID]ports.NodeObservation{}
 	var ids []ports.NodeID
 	for _, ch := range placement.Children {
 		ids = append(ids, *ch.Execution)
@@ -142,37 +148,38 @@ func (s Service) normalize(ctx context.Context, caller ports.Caller, op ports.Op
 	// Resolve grants on every selected site before issuing any node request.
 	for _, id := range ids {
 		if _, err = s.authorize(ctx, caller, op, nil, &source.RepoAlias, &id); err != nil {
-			return out, nil, err
+			return out, nil, nil, err
 		}
 	}
 	for _, id := range ids {
 		node, err := s.healthNode(ctx, caller, op, source, id)
 		if err != nil {
-			return out, nil, err
+			return out, nil, nil, err
 		}
+		observed[id] = node
 		c, cancel := context.WithTimeout(ctx, s.RPCTimeout)
 		v, err := s.NodesRPC.ValidateParent(c, node.Binding, source)
 		cancel()
 		if err != nil {
-			return out, nil, err
+			return out, nil, nil, err
 		}
 		if v.Runtime.Binding == nil || *v.Runtime.Binding != node.Binding || v.Runtime.Declaration != node.Runtime.Declaration || v.Repository != v.Definition.Spec.Repo {
-			return out, nil, contract.Error(ports.ErrBindingChanged, nil)
+			return out, nil, nil, contract.Error(ports.ErrBindingChanged, nil)
 		}
 		// Pin a moving branch once for every subsequent placement.
 		if !contract.ValidOID(placement.Spec.Base) {
 			if !contract.ValidOID(v.Definition.Spec.Base) {
-				return out, nil, contract.Error(ports.ErrBindingChanged, nil)
+				return out, nil, nil, contract.Error(ports.ErrBindingChanged, nil)
 			}
 			placement.Spec.Base = v.Definition.Spec.Base
 			source, err = contract.ResolveNodeSource(source, func(string) ports.GitOID { return placement.Spec.Base })
 			if err != nil {
-				return out, nil, err
+				return out, nil, nil, err
 			}
 		}
 		checked, err := contract.ReadNodeParent(v.Definition.Document, v.Repository, placement)
 		if err != nil || checked.Digest != v.Definition.Digest {
-			return out, nil, contract.Error(ports.ErrBindingChanged, nil)
+			return out, nil, nil, contract.Error(ports.ErrBindingChanged, nil)
 		}
 		sites[id] = checked
 		// A placement freezes runtime identity and baseline diagnostics.
@@ -184,29 +191,166 @@ func (s Service) normalize(ctx context.Context, caller ports.Caller, op ports.Op
 			"role": v.Runtime.Declaration.Role, "schema_version": v.Runtime.Declaration.Schema, "handover_protocol": v.Runtime.Declaration.Handover,
 			"version": v.Runtime.Declaration.Version}, "instance_id": node.Binding.Instance, "ato_capability_witness_v1": capabilities})
 		if err != nil {
-			return out, nil, err
+			return out, nil, nil, err
 		}
 	}
 	d, err := contract.AssembleClusterParent(source.RepoAlias, placement, sites, caps)
 	if err != nil {
-		return out, nil, err
+		return out, nil, nil, err
 	}
 	out.Parent = &d
 	out.Preview, err = contract.ParentValidationPreview(d)
-	return out, nil, err
+	return out, nil, observed, err
 }
 
 func (s Service) Validate(ctx context.Context, caller ports.Caller, source ports.SpecSource) (ports.ValidationReceipt, error) {
 	if source.RetryFrom != nil {
 		return ports.ValidationReceipt{}, contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
-	v, _, err := s.normalize(ctx, caller, ports.OpValidate, source)
+	v, _, observed, err := s.normalizeWithNodes(ctx, caller, ports.OpValidate, source)
 	if err != nil {
 		return v, err
 	}
+	preview := v.Preview
+	if summary, err := s.buildClusterPreflight(ctx, caller, source.RepoAlias, v, observed); err == nil && summary != nil {
+		if attached, attachErr := contract.AttachPreflightPreview(preview, *summary); attachErr == nil {
+			preview = attached
+		}
+	} else if err != nil {
+		return ports.ValidationReceipt{}, err
+	}
 	// Preview is the public contract. Normalized documents are private to PG
 	// and may contain checkout and repository paths.
-	return ports.ValidationReceipt{Preview: publicDocument(v.Preview)}, nil
+	return ports.ValidationReceipt{Preview: publicDocument(preview)}, nil
+}
+
+func (s Service) buildClusterPreflight(ctx context.Context, caller ports.Caller, repo ports.RepoAlias, receipt ports.ValidationReceipt, observed map[ports.NodeID]ports.NodeObservation) (*ports.PreflightSummary, error) {
+	if len(observed) == 0 {
+		return nil, nil
+	}
+	now := time.Now()
+	siteFor := func(node ports.NodeObservation, specs []ports.FrozenSpec, base ports.GitOID) (ports.PreflightSummary, error) {
+		caps := record.PublicCapabilities(node.Capabilities, node.Binding)
+		authorized, err := s.authorizedNodeReceipts(ctx, caller, ports.OpValidate, ports.NodeObservation{
+			Binding:      node.Binding,
+			Capabilities: caps,
+		}, []ports.RepoAlias{repo})
+		if err != nil {
+			return ports.PreflightSummary{}, err
+		}
+		caps.WorkerReceipts = authorized
+		repoAccess := clusterNodeRepoAccess(node, repo, now)
+		baseline := contract.WorkerFact(ports.WorkerPassed, ports.WorkerRepositorySource, now, "none")
+		if !contract.ValidOID(base) {
+			baseline = contract.WorkerFact(ports.WorkerUnknown, ports.WorkerRepositorySource, now, "check_repository")
+		}
+		current, ready := node.Current, node.Ready
+		serviceID := "cluster_node"
+		if node.Runtime != nil {
+			serviceID = node.Runtime.Declaration.Role
+			if node.Runtime.Declaration.Version != "" {
+				serviceID += ":" + node.Runtime.Declaration.Version
+			}
+		}
+		return contract.BuildPreflightSummary(contract.PreflightInput{
+			Target: ports.PreflightTarget{
+				Topology:        "cluster",
+				NodeID:          node.Binding.Node,
+				ServiceIdentity: serviceID,
+				SnapshotCurrent: &current,
+				SnapshotReady:   &ready,
+				Repository:      string(repo),
+				BaseCommit:      base,
+			},
+			Specs:           specs,
+			Capabilities:    caps,
+			RepoAccess:      &repoAccess,
+			Baseline:        &baseline,
+			WorktreeStorage: caps.WorktreeStorage,
+			SnapshotCurrent: node.Current,
+			SnapshotReady:   node.Ready,
+		}, now), nil
+	}
+	if receipt.Spec != nil {
+		for _, node := range observed {
+			summary, err := siteFor(node, []ports.FrozenSpec{*receipt.Spec}, receipt.Spec.Base)
+			if err != nil {
+				return nil, err
+			}
+			return &summary, nil
+		}
+		return nil, nil
+	}
+	if receipt.Parent == nil {
+		return nil, nil
+	}
+	ids := make([]ports.NodeID, 0, len(observed))
+	for id := range observed {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	out := ports.PreflightSummary{
+		Target: ports.PreflightTarget{
+			Topology:   "cluster",
+			Repository: string(repo),
+			BaseCommit: receipt.Parent.Spec.Base,
+		},
+	}
+	for _, id := range ids {
+		var siteSpecs []ports.FrozenSpec
+		for _, child := range receipt.Parent.Children {
+			if child.Execution != nil && *child.Execution == id {
+				siteSpecs = append(siteSpecs, child.Spec)
+			}
+		}
+		if receipt.Parent.FinalExecution != nil && *receipt.Parent.FinalExecution == id {
+			siteSpecs = append(siteSpecs, receipt.Parent.Spec)
+		}
+		site, err := siteFor(observed[id], siteSpecs, receipt.Parent.Spec.Base)
+		if err != nil {
+			return nil, err
+		}
+		out.Sites = append(out.Sites, ports.PreflightSiteSummary{
+			Target:     site.Target,
+			Workers:    site.Workers,
+			Reviewers:  site.Reviewers,
+			Repository: site.Repository,
+		})
+	}
+	if len(out.Sites) == 1 {
+		out.Target = out.Sites[0].Target
+		out.Workers = out.Sites[0].Workers
+		out.Reviewers = out.Sites[0].Reviewers
+		out.Repository = out.Sites[0].Repository
+	} else {
+		access := contract.WorkerFact(ports.WorkerPassed, ports.WorkerRepositorySource, now, "none")
+		baseline := contract.WorkerFact(ports.WorkerPassed, ports.WorkerRepositorySource, now, "none")
+		storage := contract.WorkerFact(ports.WorkerNotChecked, "", time.Time{}, "check_storage")
+		out.Repository = ports.PreflightRepositoryCheck{Access: access, Baseline: baseline, WorktreeStorage: storage}
+	}
+	return &out, nil
+}
+
+func clusterNodeRepoAccess(node ports.NodeObservation, repo ports.RepoAlias, now time.Time) ports.WorkerDiagnosticFact {
+	for _, state := range node.RepositoryStates {
+		if state.Alias != repo {
+			continue
+		}
+		fact, next := ports.WorkerPassed, "none"
+		switch state.Error {
+		case "", ports.ErrBaseCommitUnavailable:
+		case ports.ErrInvalidRepo:
+			fact, next = ports.WorkerFailedState, "check_repository"
+		default:
+			fact, next = ports.WorkerUnknown, "inspect_evidence"
+		}
+		observed := state.ObservedAt
+		if observed.IsZero() {
+			observed = now
+		}
+		return contract.PreflightFactAt(contract.WorkerFact(fact, ports.WorkerRepositorySource, observed, next), now, node.Current)
+	}
+	return contract.PreflightFactAt(contract.WorkerFact(ports.WorkerPassed, ports.WorkerRepositorySource, now, "none"), now, node.Current)
 }
 
 func (s Service) Submit(ctx context.Context, caller ports.Caller, q ports.SubmitRequest) (ports.SubmissionReceipt, error) {

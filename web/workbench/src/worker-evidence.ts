@@ -153,3 +153,109 @@ export function evidenceInt(value: unknown): number | undefined {
 export function evidenceLabel(values: Record<string, MessageKey>, code: unknown): MessageKey | undefined {
    return typeof code === 'string' && Object.hasOwn(values, code) ? values[code] : undefined;
 }
+
+export const diagnosticStates: Record<string, MessageKey> = {
+   passed: 'workerPassed', failed: 'workerFailed', unsupported: 'workerUnsupported', not_checked: 'workerNotChecked',
+   expired: 'workerExpired', selected: 'workerSelected', unverified: 'workerUnverified', rejected: 'workerRejected',
+   unavailable: 'workerUnavailable', eligible: 'workerEligible',
+};
+
+export const diagnosticSources: Record<string, MessageKey> = {
+   discovery: 'sourceDiscovery', worker_preflight: 'sourcePreflight', sandbox_probe: 'sourceSandbox',
+   configuration: 'sourceConfig', local_repository: 'workerRepoAccess', worktree_storage: 'workerStorageAccess',
+   worker_failure_receipt: 'sourceFailure', worker_runtime_receipt: 'sourceRuntime',
+   path: 'sourcePath', configured: 'sourceConfig', environment_override: 'sourceOverride', legacy_override: 'sourceLegacyOverride',
+   managed: 'sourceManaged', user_bin: 'sourceUserBin', codex_current: 'sourceCodexCurrent', codex_releases: 'sourceCodexReleases',
+   cursor_versions: 'sourceCursorVersions', claude_versions: 'sourceClaudeVersions', npm_prefix: 'sourceNpmPrefix',
+   user_npm_bin: 'sourceUserNpm', layout: 'sourceLayout', cli_version: 'sourceCliVersion',
+};
+
+export const diagnosticSteps: Record<string, MessageKey> = {
+   inspect_evidence: 'inspectWorkerEvidence', check_installation: 'checkWorkerInstall', check_override: 'checkWorkerOverride',
+   inspect_probe: 'inspectWorkerProbe', verify_cli_login: 'verifyWorkerLogin', verify_model: 'verifyWorkerModel',
+   check_quota: 'checkWorkerQuota', check_sandbox: 'checkWorkerSandbox', check_repository: 'checkWorkerRepo', check_storage: 'checkWorkerStorage',
+};
+
+export function evaluateDiagnosticFact(
+   fact?: DiagnosticFact,
+   options: { stale?: boolean; nowMs?: number } = {},
+): { stateKey: MessageKey; nextStepKey?: MessageKey } {
+   const nowMs = options.nowMs ?? Date.now();
+   const stale = options.stale ?? false;
+   const observed = evidenceTime(fact?.observed_at);
+   const expires = evidenceTime(fact?.expires_at);
+   const validSource = evidenceLabel(diagnosticSources, fact?.source);
+   if ((fact?.state === 'passed' || fact?.state === 'failed') && (!observed || !expires || !validSource)) {
+      return { stateKey: 'unknown', nextStepKey: 'inspectWorkerEvidence' };
+   }
+   if (typeof expires === 'string' && Date.parse(expires) <= nowMs || stale && observed) {
+      return { stateKey: 'workerExpired', nextStepKey: 'inspectWorkerEvidence' };
+   }
+   const stateKey = evidenceLabel(diagnosticStates, fact?.state) ?? 'unknown';
+   const nextStepKey = fact?.next_step === 'none' ? undefined : evidenceLabel(diagnosticSteps, fact?.next_step);
+   return { stateKey, nextStepKey };
+}
+
+export interface PreflightTarget {
+   topology?: string;
+   node_id?: string;
+   service_identity?: string;
+   snapshot_current?: boolean;
+   snapshot_ready?: boolean;
+   repository?: string;
+   base_commit?: string;
+   workspace?: boolean;
+}
+
+export interface PreflightReceiptRef {
+   kind?: string;
+   fact?: DiagnosticFact;
+   task_id?: string;
+   run_id?: string;
+   event_id?: number;
+}
+
+export interface PreflightAgentCheck {
+   role?: string;
+   member?: string;
+   provider?: string;
+   protocol?: string;
+   sandbox_mode?: string;
+   selection?: string;
+   selection_reason?: string;
+   selected_version?: string;
+   installation?: DiagnosticFact;
+   preflight?: DiagnosticFact;
+   sandbox?: DiagnosticFact;
+   cli_login?: DiagnosticFact;
+   model?: DiagnosticFact;
+   quota?: DiagnosticFact;
+   failure_receipts?: PreflightReceiptRef[];
+}
+
+export interface PreflightToolDependency {
+   tool: string;
+   fact?: DiagnosticFact;
+}
+
+export interface PreflightRepositoryCheck {
+   access?: DiagnosticFact;
+   baseline?: DiagnosticFact;
+   worktree_storage?: DiagnosticFact;
+   check_tools?: PreflightToolDependency[];
+}
+
+export interface PreflightSiteSummary {
+   target?: PreflightTarget;
+   workers?: PreflightAgentCheck[];
+   reviewers?: PreflightAgentCheck[];
+   repository?: PreflightRepositoryCheck;
+}
+
+export interface PreflightSummary {
+   target?: PreflightTarget;
+   workers?: PreflightAgentCheck[];
+   reviewers?: PreflightAgentCheck[];
+   repository?: PreflightRepositoryCheck;
+   sites?: PreflightSiteSummary[];
+}

@@ -208,6 +208,9 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 	app.Preflight = func(ctx context.Context, spec ports.FrozenSpec) error {
 		return runtimeHost.ValidatePlacement(ctx, spec, false)
 	}
+	app.PreflightPreview = func(ctx context.Context, req ports.PreflightPreviewRequest) (*ports.PreflightSummary, error) {
+		return PreviewPreflight(ctx, layout, store, req)
+	}
 	if !app.NodeStore {
 		if _, err := os.Stat(sqlite.ParentPath(layout.TasksDB)); err == nil {
 			parents, err := sqlite.OpenParents(ctx, layout.TasksDB, codec, false)
