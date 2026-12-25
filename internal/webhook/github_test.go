@@ -478,7 +478,7 @@ func TestGitHubWritebackPartialFailureReusesComment(t *testing.T) {
 		t.Fatalf("comment posts=%d label posts=%d, want 1 and 2", commentPosts, labelPosts)
 	}
 	var commentID, lastState string
-	if err := db.db.QueryRowContext(ctx, `SELECT comment_id, last_state FROM github_tasks WHERE delivery_id=delivery-partial`).Scan(&commentID, &lastState); err != nil {
+	if err := db.db.QueryRowContext(ctx, `SELECT comment_id, last_state FROM github_tasks WHERE delivery_id='delivery-partial'`).Scan(&commentID, &lastState); err != nil {
 		t.Fatal(err)
 	}
 	if commentID != "777" || lastState != "running" {
