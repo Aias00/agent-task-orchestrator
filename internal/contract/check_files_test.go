@@ -192,11 +192,80 @@ func TestGoCheckFilesInference(t *testing.T) {
 }
 
 func TestGoCheckFilesInferenceSkipsDirectoryChange(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		argv []string
+	}{
+		{"-C", []string{"go", "test", "-C", "subdir", "./..."}},
+		{"--C=", []string{"go", "test", "--C=subdir", "./..."}},
+		{"-modfile", []string{"go", "test", "-modfile", "other.mod", "./..."}},
+		{"--modfile=", []string{"go", "test", "--modfile=other.mod", "./..."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := normalizeCheckFixture(t, map[string]string{
+				"go.mod": "module example.com/demo\n\ngo 1.27.4\n",
+			}, []string{}, []any{[]any{tc.argv}})
+			if err == nil || contract.PublicError(err).Code != ports.ErrInvalidSpec {
+				t.Fatalf("go test %v accepted without declared check_files: %v", tc.argv, err)
+			}
+		})
+	}
+}
+
+func TestGoCheckFilesInferenceStopsAtArgsBoundary(t *testing.T) {
+	files := map[string]string{
+		"go.mod":      "module example.com/demo\n\ngo 1.27.4\n",
+		"add.go":      "package demo\n\nfunc Add(a, b int) int { return a + b }\n",
+		"add_test.go": "package demo\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {}\n",
+	}
+	for _, argv := range [][]any{
+		{"go", "test", "./...", "-args", "-modfile", "fixture"},
+		{"go", "test", "./...", "--args", "--modfile", "fixture"},
+	} {
+		got, err := normalizeCheckFixture(t, files, []string{"add_test.go"}, []any{argv})
+		if err != nil {
+			t.Fatalf("go test %v: %v", argv, err)
+		}
+		if want := []string{"add_test.go", "go.mod"}; !slices.Equal(got, want) {
+			t.Fatalf("go test %v files = %v, want %v", argv, got, want)
+		}
+	}
+}
+
+func TestGoCheckFilesWorkspaceDeclaredFiles(t *testing.T) {
+	files := map[string]string{
+		"go.work":          "go 1.27.4\n\nuse ./sub\n",
+		"sub/go.mod":       "module example.com/sub\n\ngo 1.27.4\n",
+		"sub/main.go":      "package main\n\nfunc main() {}\n",
+		"sub/main_test.go": "package main\n\nimport \"testing\"\n\nfunc TestMain(t *testing.T) {}\n",
+	}
+	declared := []string{"go.work", "sub/go.mod", "sub/main_test.go"}
+	got, err := normalizeCheckFixture(t, files, declared, []any{[]any{"go", "test", "./sub/..."}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"go.work", "sub/go.mod", "sub/main_test.go"}; !slices.Equal(got, want) {
+		t.Fatalf("workspace files = %v, want %v", got, want)
+	}
+}
+
+func TestGoCheckFilesWorkspaceWithoutRootGoModRejected(t *testing.T) {
+	_, err := normalizeCheckFixture(t, map[string]string{
+		"go.work":          "go 1.27.4\n\nuse ./sub\n",
+		"sub/go.mod":       "module example.com/sub\n\ngo 1.27.4\n",
+		"sub/main_test.go": "package main\n\nimport \"testing\"\n\nfunc TestMain(t *testing.T) {}\n",
+	}, []string{}, []any{[]any{"go", "test", "./sub/..."}})
+	if err == nil || contract.PublicError(err).Code != ports.ErrInvalidSpec {
+		t.Fatalf("workspace without declared check_files accepted: %v", err)
+	}
+}
+
+func TestGoCheckFilesExplicitMissingFileStillRejected(t *testing.T) {
 	_, err := normalizeCheckFixture(t, map[string]string{
 		"go.mod": "module example.com/demo\n\ngo 1.27.4\n",
-	}, []string{}, []any{[]any{"go", "test", "-C", "subdir", "./..."}})
+	}, []string{"missing.txt"}, []any{[]any{"go", "test", "./..."}})
 	if err == nil || contract.PublicError(err).Code != ports.ErrInvalidSpec {
-		t.Fatalf("go test -C accepted without declared check_files: %v", err)
+		t.Fatalf("explicit missing check file accepted: %v", err)
 	}
 }
 

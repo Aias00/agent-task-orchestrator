@@ -38,6 +38,15 @@ func (c Codec) freezeCheckFiles(ctx context.Context, spec ports.FrozenSpec, decl
 				if !validCheckFile(name) {
 					return nil, ErrorDetail(invalidSpec, nil, "A direct check entry must use a repository-relative file path.")
 				}
+				if goTestInvocation(argv) {
+					_, found, err := c.baseCheckFileEntry(ctx, spec, name)
+					if err != nil {
+						return nil, ErrorDetail(invalidSpec, nil, "Unable to inspect the frozen Git tree for check_files inference.")
+					}
+					if !found {
+						continue
+					}
+				}
 				selected[name] = true
 			}
 		}
@@ -681,40 +690,66 @@ func directCheckFile(argv []string) string {
 			return "package.json"
 		}
 	case "go":
-		if len(argv) >= 2 && argv[1] == "test" && !goTestChangesInputs(argv[2:]) {
+		if goTestInvocation(argv) && !goTestChangesInputs(argv[2:]) {
 			return "go.mod"
 		}
 	}
 	return ""
 }
 
+func goTestInvocation(argv []string) bool {
+	return len(argv) >= 2 && path.Base(argv[0]) == "go" && argv[1] == "test"
+}
+
 // goTestChangesInputs reports flags that move the module root or replace the
 // module file, so inferring the repository-root go.mod would freeze the wrong file.
+// Parsing stops at the test-argument boundary because remaining arguments go to
+// the test binary.
 func goTestChangesInputs(args []string) bool {
 	for _, arg := range args {
-		if arg == "-C" || strings.HasPrefix(arg, "-C=") || arg == "-modfile" || strings.HasPrefix(arg, "-modfile=") {
+		if arg == "-args" || arg == "--args" {
+			return false
+		}
+		if !strings.HasPrefix(arg, "-") {
+			continue
+		}
+		name := strings.TrimLeft(arg, "-")
+		name, _, _ = strings.Cut(name, "=")
+		if name == "C" || name == "modfile" {
 			return true
 		}
 	}
 	return false
 }
 
+// baseCheckFileEntry resolves one regular blob in the frozen base tree.
+func (c Codec) baseCheckFileEntry(ctx context.Context, spec ports.FrozenSpec, name string) (baseCheckFile, bool, error) {
+	entry, err := c.git(ctx, spec.Repo.Root, 4096, "ls-tree", "-z", "--full-tree", string(spec.Base), "--", ":(literal)"+name)
+	if err != nil {
+		return baseCheckFile{}, false, err
+	}
+	meta, found, ok := strings.Cut(string(entry), "\t")
+	fields := strings.Fields(meta)
+	if !ok || found != name+"\x00" || len(fields) != 3 ||
+		(fields[0] != "100644" && fields[0] != "100755") || fields[1] != "blob" || !ValidOID(ports.GitOID(fields[2])) {
+		return baseCheckFile{}, false, nil
+	}
+	return baseCheckFile{OID: fields[2], Mode: fields[0]}, true, nil
+}
+
 func (c Codec) checkFileBlob(ctx context.Context, spec ports.FrozenSpec, name string) (object, error) {
 	bad := ErrorDetail(invalidSpec, nil, "Check file must be a regular Git file at the frozen base, at most 1 MiB: "+name)
 	// Literal pathspec and exact pathname comparison exclude trees, symlinks
 	// and submodule traversal. The full commit disables ref movement.
-	entry, err := c.git(ctx, spec.Repo.Root, 4096, "ls-tree", "-z", "--full-tree", string(spec.Base), "--", ":(literal)"+name)
-	meta, found, ok := strings.Cut(string(entry), "\t")
-	fields := strings.Fields(meta)
-	if err != nil || !ok || found != name+"\x00" || len(fields) != 3 ||
-		(fields[0] != "100644" && fields[0] != "100755") || fields[1] != "blob" || !ValidOID(ports.GitOID(fields[2])) {
+	file, found, err := c.baseCheckFileEntry(ctx, spec, name)
+	if err != nil || !found {
 		return nil, bad
 	}
-	data, err := c.git(ctx, spec.Repo.Root, MaxCheckFileBytes+1, "cat-file", "blob", fields[2])
+	data, err := c.git(ctx, spec.Repo.Root, MaxCheckFileBytes+1, "cat-file", "blob", file.OID)
 	if err != nil || len(data) > MaxCheckFileBytes {
 		return nil, bad
 	}
-	return object{"path": name, "sha256": string(SHA256(data)), "mode": fields[0]}, nil
+	return object{"path": name, "sha256": string(SHA256(data)), "mode": file.Mode}, nil
 }
 
 func ReadCheckFileManifest(data ports.JSONDocument) (*ports.FrozenCheckFiles, error) {
