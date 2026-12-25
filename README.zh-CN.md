@@ -1,8 +1,8 @@
 # <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg"><img src="docs/assets/logo.svg" width="40" height="40" alt=""></picture> agent-task-orchestrator
 
-[English](README.md) · [安装](#安装) · [快速开始](#快速开始) · [发行说明](docs/releases/README.md) · [CLI 与任务规范](docs/cli-and-spec.md) · [中文文档](docs/zh/README.md)
+[English](README.md) · [安装](#安装) · [快速开始](#快速开始) · [执行工作台](#执行工作台) · [发行说明](docs/releases/README.md) · [CLI 与任务规范](docs/cli-and-spec.md) · [中文文档](docs/zh/README.md)
 
-**ATO 把任务派给本地或远程 Agent，并记录每项验收条件是否通过。** 你指定目标、修改范围和检查方法，Agent 在独立的 Git 工作树中修改代码。通过同一个任务 ID，你可以查看每轮执行、代码差异、审阅意见和宿主检查结果。
+**ATO 把任务派给本地或远程 Agent，并记录每项验收条件是否通过。** 你指定目标、修改范围和检查方法。处理代码任务时，Worker 在独立的 Git 工作树中修改代码，宿主独立执行检查。通过同一个任务 ID，你可以查看每轮执行、代码差异、审阅意见和检查结果。
 
 ![ATO 执行看板，展示搜索与 CSV 导出示例任务在五个阶段的进度](docs/assets/ato-board-zh.png)
 
@@ -11,6 +11,7 @@
 ## 适用场景
 
 - **修复缺陷**。让 Worker 修改代码，由执行宿主独立运行回归测试。还可以安排另一个 Agent 进行[只读审阅](docs/workers.md)。
+- **保护已有测试**。在本地 Git 任务规范的顶层加入 `"check_files": ["tests/acceptance.test.js"]`。即使测试命令通过，只要选中的文件与基线提交不一致，宿主就会拒绝验收。[文件选择与 npm、Go 自动推导规则](docs/verification-integrity.md)
 - **拆分大型任务**。让互不依赖的[子任务](docs/parent-child-tasks.md)并行执行，把产物交给下游任务，最后按父任务的目标验收集成结果。
 - **返修未通过验收的集成结果**。用 `ato status PARENT_ID --overview` 查看最终验收证据和候选子任务。选定后执行 `ato resume PARENT_ID --child-task-id CHILD_ID`，重建该子任务及其下游，再复验集成结果。[返修步骤](docs/parent-child-tasks.md#repair-after-final-acceptance-fails)
 - **接手长任务**。用 `ato brief --repo .` 找出待答复、受阻和待验收的任务。在本地工作台打开「目标与简报」，可以从后续任务追溯原始验收条件。
@@ -113,11 +114,20 @@ ato project diff TASK_ID --stat
 
 ## 执行工作台
 
-[部署工作台服务](docs/zh/workbench-self-hosting.md)并将 `execution_board_enabled` 设为 `true` 后，运行 `ato web` 打开看板，使用个人凭据登录。该命令只打开已配置的地址。服务需另行提供配置并通过 `ato serve` 或 `ato cluster serve` 启动。
+在[服务配置](docs/zh/workbench-self-hosting.md)中将 `execution_board_enabled` 设为 `true`，再用 `ato serve` 或 `ato cluster serve` 启动服务。`ato web` 只负责打开浏览器。
 
-用 `ato web --task-id TASK_ID` 直接打开任务。查看子任务时，给 `--task-id` 传入父任务 ID，再加上 `--child-task-id CHILD_ID`。用 `--run-id RUN_ID` 可定位到某次运行。
+**连接本机看板**。单机服务默认监听 `127.0.0.1:8787`。未配置看板地址时，`ato web` 会让浏览器访问 `8765` 端口。使用单机默认端口时，在另一个终端运行以下命令，再用个人凭据登录。
 
-通过 SSH 操作时，加上 `--print-url` 即可打印链接。默认看板地址为 `http://127.0.0.1:8765/workbench/board/`。使用远程工作台时，将 `ATO_WORKBENCH_URL` 设为看板首页的完整网址。[看板配置与权限](docs/zh/go/execution-workbench.md)
+```sh
+export ATO_WORKBENCH_URL=http://127.0.0.1:8787/workbench/board/
+ato web
+```
+
+连接远程服务时，填写包含部署路径前缀的完整看板网址。要直接启用 HTTPS，启动 `ato serve` 时同时指定 `--tls-cert` 和 `--tls-key`，并将看板地址改为 `https://` 开头。[连接与部署](docs/zh/workbench-self-hosting.md#连接执行看板)
+
+- **新建任务**。开启 `execution_board_actions` 且账号有提交权限时，可选择 Codex（默认）、Claude、Cursor、Pi 或 DSH，审核模式单独设置。单机用户可从「添加本地仓库」查看 [`ato repository add` 和授权步骤](docs/zh/workbench-self-hosting.md#添加本地仓库)。
+- **查看执行结果**。在任务详情的「执行结果」中，对照智能体自述、宿主记录的文件变更和检查结果，查看审阅发现的遗留风险。用 `ato status TASK_ID` 核对各项验收条件是否通过。
+- **直达任务**。用 `ato web --task-id TASK_ID` 打开任务。查看子任务时，传入父任务 ID 并加上 `--child-task-id CHILD_ID`。用 `--run-id RUN_ID` 指定运行，或在 SSH 终端加 `--print-url` 打印链接。[看板权限](docs/zh/go/execution-workbench.md)
 
 ## 常用命令
 

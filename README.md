@@ -1,8 +1,8 @@
 # <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg"><img src="docs/assets/logo.svg" width="40" height="40" alt=""></picture> agent-task-orchestrator
 
-[简体中文](README.zh-CN.md) · [Installation](#installation) · [Quick start](#quick-start) · [Release notes](docs/releases/README.md) · [CLI reference](docs/cli-and-spec.md) · [Documentation](docs/README.md)
+[简体中文](README.zh-CN.md) · [Installation](#installation) · [Quick start](#quick-start) · [Workbench](#execution-workbench) · [Release notes](docs/releases/README.md) · [CLI reference](docs/cli-and-spec.md) · [Documentation](docs/README.md)
 
-**ATO dispatches tasks to local or remote agents and tracks each acceptance criterion.** Give a worker a goal, a scope, and a way to check the result. For code changes, ATO creates an isolated Git worktree and records each attempt, diff, review, and host check under one task ID.
+**ATO dispatches tasks to local or remote agents and tracks each acceptance criterion.** You define the goal, scope, and checks. For code changes, the worker edits an isolated Git worktree and the host runs the checks independently. One task ID ties together each attempt, diff, review, and check result.
 
 ![The ATO execution board showing example search and CSV export tasks across five phases](docs/assets/ato-board-en.png)
 
@@ -11,6 +11,7 @@
 ## Where ATO helps
 
 - **Delegate a change.** Ask a worker to fix a bug, have the execution host run your regression test, and optionally request an independent [read-only review](docs/workers.md).
+- **Protect existing tests.** In a local Git task, add `"check_files": ["tests/acceptance.test.js"]` at the top level of the spec. The host checks the selected files against the base commit and rejects changes even if the test command passes. [How ATO selects files for npm and Go](docs/verification-integrity.md)
 - **Split a larger project.** Run independent [child tasks](docs/parent-child-tasks.md) in parallel, pass their outputs to dependent tasks, and check the integrated result against the parent goal.
 - **Repair a rejected integration.** Use `ato status PARENT_ID --overview` to inspect final evidence and candidate children. After choosing a child, run `ato resume PARENT_ID --child-task-id CHILD_ID` to rebuild it and its downstream tasks before final verification. [Repair instructions](docs/parent-child-tasks.md#repair-after-final-acceptance-fails)
 - **Pick up work later.** Run `ato brief --repo .` to find questions, blockers, and results awaiting acceptance. Open **Goals & brief** on the local board to trace a follow-up task back to the original criteria.
@@ -113,11 +114,20 @@ Look for `data.status` equal to `completed` and the `greeting` entry in `data.cr
 
 ## Execution workbench
 
-With a [workbench service](docs/zh/workbench-self-hosting.md) running and `execution_board_enabled` set to `true`, run `ato web` to open the board and sign in with your personal credentials. The command opens the configured URL. Start the server separately with `ato serve` or `ato cluster serve` and a server configuration.
+Set `execution_board_enabled` to `true` in the [service configuration](docs/zh/workbench-self-hosting.md) and start `ato serve` or `ato cluster serve`. The `ato web` command opens a browser and expects the service to be running.
 
-Open a task directly with `ato web --task-id TASK_ID`. For a child, pass its parent as `--task-id` and add `--child-task-id CHILD_ID`. Add `--run-id RUN_ID` to inspect a specific run.
+**Connect to the local board.** The standalone server listens on `127.0.0.1:8787` by default. Without a configured URL, `ato web` points the browser to port `8765`. To use the server's default port, run these commands in a second terminal and sign in with your personal credentials.
 
-Over SSH, add `--print-url` to print the link. The default board address is `http://127.0.0.1:8765/workbench/board/`. Set `ATO_WORKBENCH_URL` to the full board root URL for a remote deployment. [Board setup and permissions](docs/zh/go/execution-workbench.md)
+```sh
+export ATO_WORKBENCH_URL=http://127.0.0.1:8787/workbench/board/
+ato web
+```
+
+For a remote service, use the full board URL, including any deployment prefix. For direct HTTPS, pass both `--tls-cert` and `--tls-key` to `ato serve` and use an `https://` URL. [Connection settings](docs/cli-and-spec.md#open-a-workbench-task)
+
+- **Create a task.** With `execution_board_actions` enabled and permission to submit, choose Codex (default), Claude, Cursor, Pi, or DSH. Select the review mode separately. On a standalone host, **Add local repository** guides you through [`ato repository add` and access grants](docs/cli-and-spec.md#register-an-existing-local-checkout).
+- **Review a run.** In task details, **Execution result** shows the agent's report, the host's record of changed files and check results, and risks flagged by reviewers. Use `ato status TASK_ID` to confirm which acceptance criteria passed.
+- **Open a specific task.** Use `ato web --task-id TASK_ID`. For a child, pass its parent's ID and add `--child-task-id CHILD_ID`. Use `--run-id RUN_ID` to select a run or `--print-url` to print the link over SSH. [Board permissions](docs/zh/go/execution-workbench.md)
 
 ## Everyday commands
 
