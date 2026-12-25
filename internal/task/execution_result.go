@@ -19,10 +19,11 @@ var resultLocation = regexp.MustCompile(`(?i)(?:[a-z]+://[^\s]+|[a-z]:[\\/][^\s]
 // suppressing the rest of a line, including inline and quoted commands.
 // Cover single-word Git commands explicitly and dashed commands by shape.
 const resultGitCommand = `git[ \t]+(?:-|[a-z0-9_-]+[ \t]+-|(?:` +
-	`add|am|annotate|apply|archive|backfill|bisect|blame|branch|bugreport|bundle|checkout|cherry|clean|clone|` +
-	`column|commit|config|credential|daemon|describe|diagnose|diff|difftool|fetch|fsck|gc|grep|help|hook|init|` +
+	`add|am|annotate|apply|archimport|archive|backfill|bisect|blame|branch|bugreport|bundle|checkout|cherry|clean|clone|` +
+	`column|commit|config|credential|cvsexportcommit|cvsimport|cvsserver|daemon|describe|diagnose|diff|difftool|` +
+	`fetch|fsck|gc|grep|help|history[ \t]+(?:drop|fixup|reword|split)|hook|init|instaweb|` +
 	`lfs|log|mailinfo|mailsplit|maintenance|merge|mergetool|mktag|mktree|mv|notes|p4|pickaxe|prune|pull|push|` +
-	`quiltimport|rebase|reflog|refs|remote|repack|replace|repo|rerere|reset|restore|revert|rm|shell|shortlog|` +
+	`quiltimport|rebase|reflog|refs|remote|repack|replace|replay|repo|rerere|reset|restore|revert|rm|shell|shortlog|` +
 	`show|stage|stash|status|stripspace|submodule|subtree|survey|svn|switch|tag|var|version|whatchanged|` +
 	`worktree|[a-z0-9]+-[a-z0-9-]+)\b)`
 

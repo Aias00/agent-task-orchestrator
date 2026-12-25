@@ -38,6 +38,8 @@ func TestResultCommandAndPrivateFragments(t *testing.T) {
 	for _, input := range []string{
 		"git status --short", "Ran git diff --stat", "git -C repo log -1", "git fsck",
 		"git rerere status", "git hook run pre-commit", "git p4 sync", "git stage file.go",
+		"git history reword HEAD", "git history split HEAD", "git replay --onto=main HEAD",
+		"git instaweb", "git cvsimport example", "git archimport example",
 		"Run `git rev-parse HEAD`", "GIT CHECKOUT main", "git\tshow HEAD",
 		"go test ./...", "npm run build", "curl -fsS example.test",
 		"token=synthetic", "Authorization: Bearer synthetic-test",
