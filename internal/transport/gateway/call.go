@@ -310,7 +310,7 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		if err != nil {
 			return nil, err
 		}
-		return g.presentList(list), nil
+		return project(g.Backend.Projector, list, (*presentation.Projector).TaskList), nil
 	case ports.OpActivity:
 		return g.queryActivity(ctx, caller, args)
 	case ports.OpTaskBrief, ports.OpTaskChanges, ports.OpTaskEvent:
@@ -371,13 +371,16 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		if boardRequest(ctx) {
 			return presentation.BoardWorkerNodes(nodes), nil
 		}
-		return g.presentNodes(nodes), nil
+		if p := g.Backend.Projector; p != nil {
+			return p.Nodes(nodes), nil
+		}
+		return map[string]any{"nodes": nodes}, nil
 	case ports.OpBinding:
 		b, err := g.Backend.coreQueries().Binding(ctx, caller, ports.TaskID(args["task_id"].(string)))
 		if err != nil {
 			return nil, err
 		}
-		return g.presentBinding(b), nil
+		return project(g.Backend.Projector, b, (*presentation.Projector).Binding), nil
 	case ports.OpArtifact:
 		return g.Backend.coreQueries().Artifact(ctx, caller, ports.TaskID(args["task_id"].(string)))
 	case ports.OpArtifactRead:
@@ -627,7 +630,7 @@ func (g *Gateway) queryStatus(ctx context.Context, caller ports.Caller, args map
 		return g.statusOverview(ctx, caller, view, req.Target.TaskID)
 	}
 	view.Intervention = g.projectIntervention(ctx, caller, view)
-	result := g.presentStatus(view)
+	result := project(g.Backend.Projector, view, (*presentation.Projector).Status)
 	if doc, ok := result.(map[string]any); ok && caller.Origin == ports.OriginMCP {
 		doc["live_activity"] = presentation.ActivityPage(view, time.Now()).Summary
 	}
@@ -655,7 +658,9 @@ func (g *Gateway) queryDiff(ctx context.Context, caller ports.Caller, args map[s
 	if err != nil {
 		return nil, err
 	}
-	return g.presentDiff(view, req.Target.TaskID), nil
+	return project(g.Backend.Projector, view, func(p *presentation.Projector, v ports.DiffView) map[string]any {
+		return p.Diff(v, req.Target.TaskID)
+	}), nil
 }
 
 func pageFromArgs(args map[string]any) ports.InputPage {
@@ -684,7 +689,7 @@ func (g *Gateway) queryTrace(ctx context.Context, caller ports.Caller, args map[
 	if err != nil {
 		return nil, err
 	}
-	return g.presentTrace(view), nil
+	return project(g.Backend.Projector, view, (*presentation.Projector).Trace), nil
 }
 
 func (g *Gateway) queryReviews(ctx context.Context, caller ports.Caller, args map[string]any) (any, error) {
@@ -707,7 +712,13 @@ func (g *Gateway) queryReviews(ctx context.Context, caller ports.Caller, args ma
 	if err != nil {
 		return nil, err
 	}
-	return g.presentReviews(page, req), nil
+	id := req.Target.TaskID
+	if req.Target.ChildTaskID != nil {
+		id = *req.Target.ChildTaskID
+	}
+	view := presentation.ReviewDetails(page, req, id)
+	view["has_more"] = page.HasMore
+	return view, nil
 }
 
 func attemptSelector(args map[string]any) *ports.AttemptSelector {
@@ -793,7 +804,7 @@ func (g *Gateway) queryEvidence(ctx context.Context, caller ports.Caller, args m
 		doc["price_estimates"] = estimates
 		return doc, nil
 	}
-	return g.presentEvidence(view), nil
+	return project(g.Backend.Projector, view, (*presentation.Projector).Evidence), nil
 }
 
 func (g *Gateway) queryInputList(ctx context.Context, caller ports.Caller, args map[string]any) (any, error) {
@@ -803,7 +814,7 @@ func (g *Gateway) queryInputList(ctx context.Context, caller ports.Caller, args 
 	if err != nil {
 		return nil, err
 	}
-	return g.presentInputList(view), nil
+	return project(g.Backend.Projector, view, (*presentation.Projector).InputList), nil
 }
 
 func (g *Gateway) queryReceipts(ctx context.Context, caller ports.Caller, args map[string]any) (any, error) {
@@ -817,7 +828,10 @@ func (g *Gateway) queryReceipts(ctx context.Context, caller ports.Caller, args m
 	if err != nil {
 		return nil, err
 	}
-	return g.presentReceipts(view), nil
+	if view.Detail != nil {
+		return presentation.ReceiptDetail(view), nil
+	}
+	return project(g.Backend.Projector, view, (*presentation.Projector).ReceiptsPage), nil
 }
 
 func (g *Gateway) queryInbox(ctx context.Context, caller ports.Caller, args map[string]any) (any, error) {
@@ -834,7 +848,14 @@ func (g *Gateway) queryInbox(ctx context.Context, caller ports.Caller, args map[
 	if err != nil {
 		return nil, err
 	}
-	return g.presentInbox(page), nil
+	return project(g.Backend.Projector, page, (*presentation.Projector).InboxPage), nil
+}
+
+func project[T any](p *presentation.Projector, view T, render func(*presentation.Projector, T) map[string]any) any {
+	if p == nil {
+		return view
+	}
+	return render(p, view)
 }
 
 func offsetFromArgs(args map[string]any) int64 {

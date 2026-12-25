@@ -192,7 +192,7 @@ func (c Codec) NormalizeTask(ctx context.Context, request ports.SpecNormalizatio
 	if err != nil {
 		return ports.FrozenSpec{}, err
 	}
-	spec, err := c.normalizeTask(ctx, request, raw)
+	spec, err := c.normalizeTask(ctx, request, raw, nil)
 	if err == nil && hasParentCoverage(spec.Contract.Acceptance) {
 		return ports.FrozenSpec{}, ErrorDetail(invalidSpec, nil, "covers_parent is only valid in a child worker contract.")
 	}
@@ -202,7 +202,8 @@ func (c Codec) NormalizeTask(ctx context.Context, request ports.SpecNormalizatio
 	return spec, err
 }
 
-func (c Codec) normalizeTask(ctx context.Context, request ports.SpecNormalization, raw object) (ports.FrozenSpec, error) {
+func (c Codec) normalizeTask(ctx context.Context, request ports.SpecNormalization, raw object,
+	adjust func(*ports.WorkerContract, object) error) (ports.FrozenSpec, error) {
 	blank := ports.FrozenSpec{}
 	if !isInteger(raw["schema_version"]) {
 		return blank, Error(invalidSpec, nil)
@@ -272,10 +273,11 @@ func (c Codec) normalizeTask(ctx context.Context, request ports.SpecNormalizatio
 	if gitErr != nil || !ValidOID(tree) {
 		return blank, Error(invalidSpec, nil)
 	}
-	return c.freezeResolvedTask(ctx, raw, bound, base, tree)
+	return c.freezeResolvedTask(ctx, raw, bound, base, tree, adjust)
 }
 
-func (c Codec) freezeResolvedTask(ctx context.Context, raw object, bound ports.Repository, base, tree ports.GitOID) (ports.FrozenSpec, error) {
+func (c Codec) freezeResolvedTask(ctx context.Context, raw object, bound ports.Repository, base, tree ports.GitOID,
+	adjust func(*ports.WorkerContract, object) error) (ports.FrozenSpec, error) {
 	declared, protect := raw["check_files"]
 	var freezeFiles func(ports.FrozenSpec) (object, error)
 	if protect {
@@ -283,7 +285,7 @@ func (c Codec) freezeResolvedTask(ctx context.Context, raw object, bound ports.R
 			return c.freezeCheckFiles(ctx, spec, declared)
 		}
 	}
-	return freezeTask(raw, bound, base, tree, false, freezeFiles, func(path string) (ports.SHA256, error) {
+	return freezeTask(raw, bound, base, tree, false, adjust, freezeFiles, func(path string) (ports.SHA256, error) {
 		oid, err := c.git(ctx, bound.Root, 4096, "rev-parse", "--verify", "--end-of-options", string(base)+":"+path)
 		if err != nil || !ValidOID(ports.GitOID(strings.TrimSpace(string(oid)))) {
 			return "", Error(invalidSpec, nil)
@@ -488,11 +490,17 @@ func (c Codec) ResolveRepository(ctx context.Context, selected string) (ports.Re
 }
 
 func freezeTask(raw object, repo ports.Repository, base, tree ports.GitOID, stored bool,
+	adjust func(*ports.WorkerContract, object) error,
 	freezeFiles func(ports.FrozenSpec) (object, error), blob func(string) (ports.SHA256, error)) (ports.FrozenSpec, error) {
 	blank := ports.FrozenSpec{}
 	worker, workerDoc, err := normalizeWorker(raw["worker_contract"], stored)
 	if err != nil {
 		return blank, err
+	}
+	if adjust != nil {
+		if err := adjust(&worker, workerDoc); err != nil {
+			return blank, err
+		}
 	}
 	reviewer, reviewerDoc, err := normalizeReviewer(raw["reviewer"], stored, blob)
 	if err != nil {
@@ -588,7 +596,7 @@ func readFrozenTaskObject(raw object, data ports.JSONDocument, expected ports.SH
 	if !ValidOID(ports.GitOID(base)) || tree != "" && !ValidOID(tree) || expected != "" && !ValidSHA(expected) {
 		return ports.FrozenSpec{}, bad
 	}
-	frozen, err := freezeTask(raw, repo, ports.GitOID(base), tree, true, nil, nil)
+	frozen, err := freezeTask(raw, repo, ports.GitOID(base), tree, true, nil, nil, nil)
 	canonical, encodingErr := Encode(raw)
 	if err != nil || encodingErr != nil || expected != "" && frozen.Digest != expected || !bytes.Equal(frozen.Document, canonical) {
 		return ports.FrozenSpec{}, bad

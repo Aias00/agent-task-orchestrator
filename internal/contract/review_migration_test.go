@@ -35,7 +35,7 @@ func regressionSpec(t *testing.T, reviewer object, limits object) (ports.FrozenS
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec, err := freezeTask(raw, ports.Repository{Root: "/fixture/repo", Key: "/fixture/repo.git"}, fixtureBase, fixtureTree, false, nil, nil)
+	spec, err := freezeTask(raw, ports.Repository{Root: "/fixture/repo", Key: "/fixture/repo.git"}, fixtureBase, fixtureTree, false, nil, nil, nil)
 	return spec, ports.SpecNormalization{Source: ports.SpecSource{RawSpec: doc}}, err
 }
 

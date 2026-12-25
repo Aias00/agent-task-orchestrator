@@ -263,13 +263,13 @@ func TestWorkerActivityDisclosure(t *testing.T) {
 		"sampled_at": unixTime(now), "worker_activity": json.RawMessage(body),
 	}})
 	current := &ports.RunRecord{Binding: ports.RunBinding{RunID: run}}
-	projected := publicWatchdogWorkerActivity(watched, current)
+	projected := publicWatchdog(watched, current, nil)
 	assertClean(projected)
 	if !strings.Contains(string(projected), `"waiting_for":"provider_tool"`) {
 		t.Fatalf("status lost safe activity: %s", projected)
 	}
 	current.Binding.RunID = "run-different"
-	if projected := publicWatchdogWorkerActivity(watched, current); strings.Contains(string(projected), `"worker_activity"`) {
+	if projected := publicWatchdog(watched, current, nil); strings.Contains(string(projected), `"worker_activity"`) {
 		t.Fatalf("status retained a foreign run: %s", projected)
 	}
 	s.Next = private[0]

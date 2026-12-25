@@ -6,30 +6,8 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
-
-// Recheck the optional activity fields in status documents returned by nodes.
-func publicWatchdogWorkerActivity(raw json.RawMessage, run *ports.RunRecord) json.RawMessage {
-	watchdog := publicObject(raw)
-	observation := publicObject(watchdog["observation"])
-	activity := observation["worker_activity"]
-	if activity == nil {
-		return raw
-	}
-	delete(observation, "worker_activity")
-	var sampled float64
-	if run != nil && json.Unmarshal(observation["sampled_at"], &sampled) == nil && sampled > 0 {
-		at := record.Time(sampled).Add(time.Microsecond) // The wire timestamp is fractional Unix time.
-		if safe := publicWorkerActivity(activity, run.Binding.RunID, at); safe != nil {
-			observation["worker_activity"], _ = json.Marshal(safe)
-		}
-	}
-	watchdog["observation"], _ = json.Marshal(observation)
-	out, _ := json.Marshal(watchdog)
-	return out
-}
 
 func publicWorkerActivity(raw json.RawMessage, run ports.RunID, at time.Time) *ports.WorkerActivitySummary {
 	var a ports.WorkerActivitySummary

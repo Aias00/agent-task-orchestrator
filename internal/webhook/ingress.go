@@ -1,6 +1,7 @@
 package webhook
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -242,8 +243,23 @@ func (h *ingress) admit(ctx context.Context, m message, now time.Time) error {
 }
 
 func DecodeObject(raw []byte, dst any) bool {
-	_, err := (contract.Codec{}).StrictObject(raw, ports.ErrInvalidJSON)
-	return err == nil && json.Unmarshal(raw, dst) == nil
+	return decodeObject(raw, dst, false)
+}
+
+func decodeStrictObject(raw []byte, dst any) bool {
+	return decodeObject(raw, dst, true)
+}
+
+func decodeObject(raw []byte, dst any, strict bool) bool {
+	if _, err := (contract.Codec{}).StrictObject(raw, ports.ErrInvalidJSON); err != nil {
+		return false
+	}
+	if !strict {
+		return json.Unmarshal(raw, dst) == nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(dst) == nil
 }
 
 func writeJSON(w http.ResponseWriter, value any) {

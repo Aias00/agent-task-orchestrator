@@ -1,7 +1,6 @@
 package webhook
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -85,13 +84,7 @@ func (h *ingress) manageFeishu(w http.ResponseWriter, r *http.Request) {
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<10))
 	var req associationRequest
-	if err != nil || !DecodeObject(raw, &req) {
-		http.Error(w, "invalid association request", http.StatusBadRequest)
-		return
-	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&req) != nil {
+	if err != nil || !decodeStrictObject(raw, &req) {
 		http.Error(w, "invalid association request", http.StatusBadRequest)
 		return
 	}

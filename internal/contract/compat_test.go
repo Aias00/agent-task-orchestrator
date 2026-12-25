@@ -100,7 +100,7 @@ func TestNormalizeSpecGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := ports.Repository{Alias: "demo", Root: "/fixture/repo", Key: "/fixture/repository.git"}
-	spec, err := freezeTask(raw, repo, fixtureBase, fixtureTree, false, nil, func(path string) (ports.SHA256, error) {
+	spec, err := freezeTask(raw, repo, fixtureBase, fixtureTree, false, nil, nil, func(path string) (ports.SHA256, error) {
 		if path != "docs/规则.md" {
 			t.Fatalf("unexpected blob lookup of %q", path)
 		}

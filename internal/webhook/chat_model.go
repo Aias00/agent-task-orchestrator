@@ -164,12 +164,7 @@ func emptyJSON(raw json.RawMessage) bool {
 func parseChatDecision(content string) (chatDecision, error) {
 	var d chatDecision
 	raw := []byte(content)
-	if len(raw) > 12<<10 || !DecodeObject(raw, &d) {
-		return d, errChatModel
-	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&d) != nil {
+	if len(raw) > 12<<10 || !decodeStrictObject(raw, &d) {
 		return d, errChatModel
 	}
 	var fields map[string]json.RawMessage
