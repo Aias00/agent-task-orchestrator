@@ -242,7 +242,7 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate,
             <MainLayout sidebar={<AppSidebar view={view} onView={onView} dark={dark} toggleTheme={() => setDark(!dark)} inboxCount={page?.assigned_count} />}
                header={<Header title={t('githubTitle')} filters={{}} onFilter={() => {}} sort={display.sort} onSort={() => {}}
                   onResetSort={() => {}} onRefresh={refresh} />}>
-               <GitHubView data={data} refreshVersion={refreshVersion} />
+               <GitHubView data={data} refreshVersion={refreshVersion} actions={actions} />
             </MainLayout>
          </div>
       );

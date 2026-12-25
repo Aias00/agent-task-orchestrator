@@ -42,14 +42,16 @@ function GitHubLink({ url }: { url: string }) {
    return <a className="text-xs underline" href={href} target="_blank" rel="noreferrer noopener">GitHub</a>;
 }
 
-export function GitHubView({ data, refreshVersion }: { data?: WorkbenchData; refreshVersion: number }) {
+export function GitHubView({ data, refreshVersion, actions }: { data?: WorkbenchData; refreshVersion: number; actions: boolean }) {
    const { t, formatNotice, formatTime, formatNumber } = useLocale();
+   const canWrite = actions;
    const today = useMemo(() => new Date(), []);
    const [year, setYear] = useState(today.getFullYear());
    const [date, setDate] = useState(() => isoDate(today));
    const [repo, setRepo] = useState('');
    const [tab, setTab] = useState<Tab>('overview');
    const [board, setBoard] = useState<GitHubBoard>();
+   const [colorDrafts, setColorDrafts] = useState<Record<string, string>>({});
    const [loading, setLoading] = useState(false);
    const [error, setError] = useState<Notice>();
    const [notice, setNotice] = useState<string>();
@@ -105,10 +107,17 @@ export function GitHubView({ data, refreshVersion }: { data?: WorkbenchData; ref
       });
    }, [data, formatNumber, run, t]);
 
-   const track = useCallback((alias: string) => {
+   const track = useCallback((alias: string, colorTag: string) => {
       if (!data) return;
       void run(`add:${alias}`, async () => {
-         await data.githubAddRepo(alias, '', newKey(), new AbortController().signal);
+         await data.githubAddRepo(alias, colorTag, newKey(), new AbortController().signal);
+      });
+   }, [data, run]);
+
+   const saveColor = useCallback((entry: GitHubRepo, colorTag: string) => {
+      if (!data) return;
+      void run(`update:${entry.repo}`, async () => {
+         await data.githubUpdateRepo(entry.repo, { color_tag: colorTag }, newKey(), new AbortController().signal);
       });
    }, [data, run]);
 
@@ -256,7 +265,7 @@ export function GitHubView({ data, refreshVersion }: { data?: WorkbenchData; ref
             {board && tab === 'repositories' && (
                <div className="space-y-6">
                   <div className="flex items-center gap-2">
-                     <Button size="xs" variant="outline" disabled={Boolean(busy)} onClick={() => sync(repo)}>
+                     <Button size="xs" variant="outline" disabled={!canWrite || Boolean(busy)} onClick={() => sync(repo)}>
                         <RefreshCw aria-hidden="true" className="size-3.5" />
                         {t(busy === `sync:${repo}` ? 'githubSyncing' : 'githubSyncNow')}
                      </Button>
@@ -283,13 +292,22 @@ export function GitHubView({ data, refreshVersion }: { data?: WorkbenchData; ref
                                     {entry.color_tag ? ` · ${entry.color_tag}` : ''}
                                  </p>
                               </div>
-                              <Button size="xs" variant="outline" disabled={Boolean(busy)} onClick={() => sync(entry.repo)}>
+                              <input value={colorDrafts[entry.repo] ?? entry.color_tag} maxLength={32} disabled={!canWrite}
+                                 placeholder={t('githubColorTag')} aria-label={t('githubColorTag')}
+                                 onChange={(event) => setColorDrafts({ ...colorDrafts, [entry.repo]: event.target.value })}
+                                 className="h-7 w-24 rounded border border-input bg-transparent px-2 text-xs" />
+                              <Button size="xs" variant="outline"
+                                 disabled={!canWrite || Boolean(busy) || (colorDrafts[entry.repo] ?? entry.color_tag) === entry.color_tag}
+                                 onClick={() => saveColor(entry, (colorDrafts[entry.repo] ?? entry.color_tag).trim())}>
+                                 {t('githubSave')}
+                              </Button>
+                              <Button size="xs" variant="outline" disabled={!canWrite || Boolean(busy)} onClick={() => sync(entry.repo)}>
                                  {t('githubSync')}
                               </Button>
-                              <Button size="xs" variant="ghost" disabled={Boolean(busy)} onClick={() => toggle(entry)}>
+                              <Button size="xs" variant="ghost" disabled={!canWrite || Boolean(busy)} onClick={() => toggle(entry)}>
                                  {t(entry.enabled ? 'githubDisable' : 'githubEnable')}
                               </Button>
-                              <Button size="xs" variant="ghost" disabled={Boolean(busy)} onClick={() => remove(entry)}>
+                              <Button size="xs" variant="ghost" disabled={!canWrite || Boolean(busy)} onClick={() => remove(entry)}>
                                  {t('githubRemove')}
                               </Button>
                            </li>
@@ -305,7 +323,12 @@ export function GitHubView({ data, refreshVersion }: { data?: WorkbenchData; ref
                                     <p className="truncate font-medium">{binding.full_name}</p>
                                     <p className="text-xs text-muted-foreground">{binding.repo}</p>
                                  </div>
-                                 <Button size="xs" variant="outline" disabled={Boolean(busy)} onClick={() => track(binding.repo)}>
+                                 <input value={colorDrafts[binding.repo] ?? ''} maxLength={32} disabled={!canWrite}
+                                    placeholder={t('githubColorTag')} aria-label={t('githubColorTag')}
+                                    onChange={(event) => setColorDrafts({ ...colorDrafts, [binding.repo]: event.target.value })}
+                                    className="h-7 w-24 rounded border border-input bg-transparent px-2 text-xs" />
+                                 <Button size="xs" variant="outline" disabled={!canWrite || Boolean(busy)}
+                                    onClick={() => track(binding.repo, (colorDrafts[binding.repo] ?? '').trim())}>
                                     {t('githubTrack')}
                                  </Button>
                               </li>

@@ -863,4 +863,6 @@ export const messages = {
    githubDate: ['Date', '日期'],
    githubDisabled: ['Disabled', '已停用'],
    githubEnabled: ['Enabled', '已启用'],
+   githubColorTag: ['Color tag', '颜色标签'],
+   githubSave: ['Save', '保存'],
 } as const;
