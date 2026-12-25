@@ -97,6 +97,20 @@ jobs:
           npm --prefix web/workbench test
           (cd web/workbench && ./node_modules/.bin/vite build --outDir "$out" --emptyOutDir)
           diff -rq web/workbench/release "$out"
+      - name: Export Linux Workbench release artifact (temporary)
+        if: always() && runner.os == 'Linux'
+        shell: bash
+        run: |
+          out="$RUNNER_TEMP/release-out"
+          rm -rf "$out"
+          (cd web/workbench && ./node_modules/.bin/vite build --outDir "$out" --emptyOutDir)
+      - name: Upload Linux Workbench release artifact (temporary)
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: workbench-release-linux
+          path: ${{ runner.temp }}/release-out
+          if-no-files-found: error
       - name: Verify controller intent replay
         run: node --test scripts/controller_intent.test.mjs
       - name: Verify isolated installer handover and rollback
