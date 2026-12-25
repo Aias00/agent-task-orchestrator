@@ -6,7 +6,7 @@
 | --- | --- |
 | `ato web [--task-id ID [--child-task-id ID] [--run-id ID]] [--print-url]` | [Open the Workbench or a specific task](#open-a-workbench-task) in the default browser on macOS or Linux. Use `--print-url` in a terminal without a desktop. |
 | `ato repository add --config ABSOLUTE_PATH --alias NAME --repo ROOT [--confirm]` | Validate a standalone checkout and optionally register it without granting access |
-| `ato serve --config FILE [--host ADDRESS] [--port PORT]` | Optional authenticated REST and MCP Streamable HTTP listener, default `127.0.0.1:8765`; requires server extra |
+| `ato serve --config FILE [--host ADDRESS] [--port PORT] [--tls-cert FILE --tls-key FILE]` | Optional authenticated REST and MCP Streamable HTTP listener, default `127.0.0.1:8765`; optional paired TLS files serve HTTPS; requires server extra |
 | `ato serve`, `ato cluster serve`, `ato node serve` with `--config FILE --uds ABSOLUTE_PATH` | HTTP over a private Unix socket, exclusive with TCP/TLS options. [Colocated Apache example](colocated-http.md) |
 | `ato mcp --stdio --config FILE` | Official SDK MCP over local stdio using the host-configured principal |
 | `ato run --repo PATH --spec FILE [--request-id KEY] [--foreground]` | Submit a standalone task or a parent with children. Foreground is for standalone tasks |

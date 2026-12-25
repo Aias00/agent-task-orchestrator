@@ -581,10 +581,12 @@ func bootstrapLocalService(ctx context.Context, opts *Options, cfg auth.Config) 
 func runServe(ctx context.Context, opts Options, argv []string) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
-	var address, port, uds, configPath string
+	var address, port, uds, cert, key, configPath string
 	fs.StringVar(&address, "host", "127.0.0.1", "")
 	fs.StringVar(&port, "port", "8787", "")
 	fs.StringVar(&uds, "uds", "", "")
+	fs.StringVar(&cert, "tls-cert", "", "")
+	fs.StringVar(&key, "tls-key", "", "")
 	fs.StringVar(&configPath, "config", "", "")
 	basePath := httpBasePathFlag(fs)
 	dist := fs.String("execution-board-dist", "", "override the bundled execution board with a Vite release directory")
@@ -632,7 +634,7 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 	})()
 	stopProjects := startProjectDispatch(ctx, opts, opts.Gateway.Backend.Dispatch)
 	defer stopProjects()
-	return serveRole(ctx, opts, netJoin(address, port), uds, "", "", handler)
+	return serveRole(ctx, opts, netJoin(address, port), uds, cert, key, handler)
 }
 
 func runMCP(ctx context.Context, opts Options, argv []string) int {
