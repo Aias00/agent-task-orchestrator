@@ -213,6 +213,48 @@ func TestAdmissionFaultRollsBackPlacementAndCommand(t *testing.T) {
 	}
 }
 
+func TestResumeAdmissionReturnsTaskUpdateFault(t *testing.T) {
+	s, ctx := testAuthority(t)
+	const id = ports.TaskID("task-00000000000000000000000000000001")
+	if _, e := s.AdmitCommand(ctx, fixtureAdmission("submit", id)); e != nil {
+		t.Fatal(e)
+	}
+	setup := []string{
+		`UPDATE ato_cluster.nodes SET capabilities=coalesce(capabilities,'{}'::jsonb) ||
+			jsonb_build_object('runtime',jsonb_build_object('execution_policy','` + ports.ObserverOnly + `')) WHERE node_id='node'`,
+		`UPDATE ato_cluster.commands SET state='` + string(ports.CommandAcknowledged) + `' WHERE task_id='` + string(id) + `'`,
+		`UPDATE ato_cluster.tasks SET reserved=false,status='stopped',desired='stop',
+			snapshot='{"execution":{"state":"idle"}}'::jsonb WHERE task_id='` + string(id) + `'`,
+		`CREATE FUNCTION ato_cluster.fail_resume() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+			RAISE EXCEPTION 'fixture lock timeout' USING ERRCODE = 'lock_not_available'; END; $$`,
+		`CREATE TRIGGER fail_resume BEFORE UPDATE ON ato_cluster.tasks FOR EACH ROW
+			WHEN (OLD.status <> 'queued' AND NEW.status = 'queued') EXECUTE FUNCTION ato_cluster.fail_resume()`,
+	}
+	for _, sql := range setup {
+		if _, e := s.Pool.Exec(ctx, sql); e != nil {
+			t.Fatal(e)
+		}
+	}
+	b := ports.TaskBinding{ID: id, Repository: ports.Repository{Alias: "fixture", Root: "/fixture", Key: "/fixture/.git"}}
+	resume := ports.ClusterAdmission{
+		Request: ports.RequestIntent{Caller: ports.Caller{Principal: "fixture"}, Key: "resume", Digest: "fixture-digest", Operation: "resume"},
+		Kind:    ports.CommandResume, Task: b,
+	}
+	if _, e := s.AdmitCommand(ctx, resume); !record.Is(e, ports.ErrBusy) {
+		t.Fatalf("resume admission hid the task update lock timeout: got %v, want BUSY", e)
+	}
+	var count int
+	if e := s.Pool.QueryRow(ctx, `SELECT count(*) FROM ato_cluster.commands WHERE task_id=$1 AND kind='resume'`, id).Scan(&count); e != nil || count != 0 {
+		t.Fatalf("failed resume left %d commands: %v", count, e)
+	}
+	if _, e := s.Pool.Exec(ctx, "DROP TRIGGER fail_resume ON ato_cluster.tasks"); e != nil {
+		t.Fatal(e)
+	}
+	if r, e := s.AdmitCommand(ctx, resume); e != nil || r.Command.Kind != ports.CommandResume {
+		t.Fatalf("resume admission after fault: %v %v", r, e)
+	}
+}
+
 func TestExpiredLeaseAndUnknownKeepCapacityReserved(t *testing.T) {
 	s, ctx := testAuthority(t)
 	a := fixtureAdmission("first", "task-00000000000000000000000000000001")
