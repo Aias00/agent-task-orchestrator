@@ -106,7 +106,10 @@ type githubCallLog struct {
 func newGitHubWritebackRecorder() (*http.Client, *[]githubCallLog) {
 	calls := &[]githubCallLog{}
 	client := &http.Client{Transport: staticTransport(func(req *http.Request) (*http.Response, error) {
-		raw, _ := io.ReadAll(req.Body)
+		var raw []byte
+		if req.Body != nil {
+			raw, _ = io.ReadAll(req.Body)
+		}
 		*calls = append(*calls, githubCallLog{req.Method, req.URL.Path, string(raw)})
 		w := httptest.NewRecorder()
 		switch req.Method {
