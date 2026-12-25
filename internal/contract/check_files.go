@@ -38,6 +38,15 @@ func (c Codec) freezeCheckFiles(ctx context.Context, spec ports.FrozenSpec, decl
 				if !validCheckFile(name) {
 					return nil, ErrorDetail(invalidSpec, nil, "A direct check entry must use a repository-relative file path.")
 				}
+				if !selected[name] && goTestInvocation(argv) {
+					absent, err := c.baseCheckFileAbsent(ctx, spec, name)
+					if err != nil {
+						return nil, ErrorDetail(invalidSpec, nil, "Unable to inspect the frozen Git tree for check_files inference.")
+					}
+					if absent {
+						continue
+					}
+				}
 				selected[name] = true
 			}
 		}
@@ -680,26 +689,126 @@ func directCheckFile(argv []string) string {
 		if len(argv) >= 2 && argv[1] == "test" || len(argv) >= 3 && argv[1] == "run" && argv[2] == "test" {
 			return "package.json"
 		}
+	case "go":
+		if goTestInvocation(argv) && !goTestChangesInputs(argv[2:]) {
+			return "go.mod"
+		}
 	}
 	return ""
+}
+
+func goTestInvocation(argv []string) bool {
+	return len(argv) >= 2 && path.Base(argv[0]) == "go" && argv[1] == "test"
+}
+
+// goTestBoolFlags are known go test and go build flags that take no value.
+var goTestBoolFlags = map[string]bool{
+	"a": true, "artifacts": true, "asan": true, "benchmem": true, "buildvcs": true,
+	"c": true, "cover": true, "failfast": true, "fullpath": true, "json": true,
+	"linkshared": true, "modcacherw": true, "msan": true, "n": true, "race": true,
+	"short": true, "trimpath": true, "v": true, "work": true, "x": true,
+}
+
+// goTestValueFlags are known go test and go build flags that consume the next
+// argument when no "=" value is attached.
+var goTestValueFlags = map[string]bool{
+	"C": true, "asmflags": true, "bench": true, "benchtime": true,
+	"blockprofile": true, "blockprofilerate": true, "buildmode": true,
+	"compiler": true, "count": true, "covermode": true, "coverpkg": true,
+	"coverprofile": true, "cpu": true, "cpuprofile": true,
+	"debug-actiongraph": true, "debug-runtime-trace": true, "debug-trace": true,
+	"exec": true, "fuzz": true, "fuzzminimizetime": true, "fuzztime": true,
+	"gcflags": true, "gccgoflags": true, "installsuffix": true, "ldflags": true,
+	"list": true, "memprofile": true, "memprofilerate": true, "mod": true,
+	"modfile": true, "mutexprofile": true, "mutexprofilefraction": true, "o": true,
+	"outputdir": true, "overlay": true, "p": true, "parallel": true, "pgo": true,
+	"pkgdir": true, "run": true, "shuffle": true, "skip": true, "tags": true,
+	"timeout": true, "toolexec": true, "trace": true, "vet": true,
+}
+
+func goTestFlagNamed(flags map[string]bool, name string) bool {
+	if base, ok := strings.CutPrefix(name, "test."); ok {
+		name = base
+	}
+	return flags[name]
+}
+
+// goTestFlagName accepts only one or two leading dashes, matching cmd/go's flag parser.
+func goTestFlagName(arg string) (name string, hasValue, ok bool) {
+	if strings.HasPrefix(arg, "--") {
+		arg = arg[1:]
+	}
+	if len(arg) < 2 || arg[0] != '-' || arg[1] == '-' || arg[1] == '=' {
+		return "", false, false
+	}
+	name, _, hasValue = strings.Cut(arg[1:], "=")
+	return name, hasValue, true
+}
+
+// goTestChangesInputs reports flags that move the module root or replace module
+// inputs, so inferring the repository-root go.mod would freeze the wrong file.
+// Parsing stops at "--" and at the -args/--args test-argument boundary.
+func goTestChangesInputs(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" || arg == "-args" || arg == "--args" {
+			return false
+		}
+		name, hasValue, ok := goTestFlagName(arg)
+		if !ok {
+			continue
+		}
+		if name == "C" || name == "modfile" || name == "overlay" {
+			return true
+		}
+		if hasValue || goTestFlagNamed(goTestBoolFlags, name) {
+			continue
+		}
+		if goTestFlagNamed(goTestValueFlags, name) && i+1 < len(args) {
+			i++
+		}
+	}
+	return false
+}
+
+// baseCheckFileAbsent reports whether name is genuinely absent from the frozen
+// base tree. Present non-regular entries still go through checkFileBlob.
+func (c Codec) baseCheckFileAbsent(ctx context.Context, spec ports.FrozenSpec, name string) (bool, error) {
+	entry, err := c.git(ctx, spec.Repo.Root, 4096, "ls-tree", "-z", "--full-tree", string(spec.Base), "--", ":(literal)"+name)
+	if err != nil {
+		return false, err
+	}
+	return len(entry) == 0, nil
+}
+
+// baseCheckFileEntry resolves one regular blob in the frozen base tree.
+func (c Codec) baseCheckFileEntry(ctx context.Context, spec ports.FrozenSpec, name string) (baseCheckFile, bool, error) {
+	entry, err := c.git(ctx, spec.Repo.Root, 4096, "ls-tree", "-z", "--full-tree", string(spec.Base), "--", ":(literal)"+name)
+	if err != nil {
+		return baseCheckFile{}, false, err
+	}
+	meta, found, ok := strings.Cut(string(entry), "\t")
+	fields := strings.Fields(meta)
+	if !ok || found != name+"\x00" || len(fields) != 3 ||
+		(fields[0] != "100644" && fields[0] != "100755") || fields[1] != "blob" || !ValidOID(ports.GitOID(fields[2])) {
+		return baseCheckFile{}, false, nil
+	}
+	return baseCheckFile{OID: fields[2], Mode: fields[0]}, true, nil
 }
 
 func (c Codec) checkFileBlob(ctx context.Context, spec ports.FrozenSpec, name string) (object, error) {
 	bad := ErrorDetail(invalidSpec, nil, "Check file must be a regular Git file at the frozen base, at most 1 MiB: "+name)
 	// Literal pathspec and exact pathname comparison exclude trees, symlinks
 	// and submodule traversal. The full commit disables ref movement.
-	entry, err := c.git(ctx, spec.Repo.Root, 4096, "ls-tree", "-z", "--full-tree", string(spec.Base), "--", ":(literal)"+name)
-	meta, found, ok := strings.Cut(string(entry), "\t")
-	fields := strings.Fields(meta)
-	if err != nil || !ok || found != name+"\x00" || len(fields) != 3 ||
-		(fields[0] != "100644" && fields[0] != "100755") || fields[1] != "blob" || !ValidOID(ports.GitOID(fields[2])) {
+	file, found, err := c.baseCheckFileEntry(ctx, spec, name)
+	if err != nil || !found {
 		return nil, bad
 	}
-	data, err := c.git(ctx, spec.Repo.Root, MaxCheckFileBytes+1, "cat-file", "blob", fields[2])
+	data, err := c.git(ctx, spec.Repo.Root, MaxCheckFileBytes+1, "cat-file", "blob", file.OID)
 	if err != nil || len(data) > MaxCheckFileBytes {
 		return nil, bad
 	}
-	return object{"path": name, "sha256": string(SHA256(data)), "mode": fields[0]}, nil
+	return object{"path": name, "sha256": string(SHA256(data)), "mode": file.Mode}, nil
 }
 
 func ReadCheckFileManifest(data ports.JSONDocument) (*ports.FrozenCheckFiles, error) {

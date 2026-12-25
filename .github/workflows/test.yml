@@ -24,10 +24,18 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
-      - name: Locate PostgreSQL tools for the isolated storage fixture
-        if: (matrix.shard == 'cluster-pg' || matrix.shard == 'integration') && runner.os == 'Linux'
+      - name: Prepare PostgreSQL tools for isolated test databases
+        if: matrix.shard == 'cluster-pg' || matrix.shard == 'integration'
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
         run: |
-          postgres_bin=$(pg_config --bindir)
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            brew install postgresql@17
+            postgres_bin="$(brew --prefix postgresql@17)/bin"
+          else
+            postgres_bin=$(pg_config --bindir)
+          fi
           test -x "$postgres_bin/initdb"
           test -x "$postgres_bin/pg_ctl"
           echo "$postgres_bin" >> "$GITHUB_PATH"

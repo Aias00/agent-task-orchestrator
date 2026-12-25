@@ -15,12 +15,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 )
-
-const testFixture = "internal/integrationtests/runtime_composition_test.go"
 
 func main() {
 	root := "."
@@ -119,8 +118,7 @@ func check(root string) error {
 	var problems []error
 	for _, path := range paths {
 		p := packages[path]
-		// Same-package runtime tests may use internal composition. The external
-		// runtime_test package goes through the same checks as other consumers.
+		// The runtime owns Executor. Check its consumers, including tests.
 		if path != runtimePath && (usesRuntime(p.Imports) || usesRuntime(p.TestImports)) {
 			names := slices.Concat(p.GoFiles, p.CgoFiles, p.TestGoFiles)
 			problems = append(problems, checkPackage(root, p.Dir, path, names, fset, imports, runtimePath))
@@ -174,30 +172,38 @@ func checkPackage(root, dir, importPath string, names []string, fset *token.File
 	return errors.Join(problems...)
 }
 
-func checkFile(fset *token.FileSet, file *ast.File, path string, info *types.Info, runtimePath string) error {
+func checkFile(fset *token.FileSet, file *ast.File, rel string, info *types.Info, runtimePath string) error {
+	// These fixtures swap adapters between runs. Keep checking production
+	// files in the same directories and tests in other consumer packages.
+	if strings.HasSuffix(rel, "_test.go") {
+		switch path.Dir(rel) {
+		case "internal/runtime", "internal/integrationtests":
+			return nil
+		}
+	}
 	var problems []error
 	report := func(node ast.Node, message string) {
 		line := fset.PositionFor(node.Pos(), false).Line
-		problems = append(problems, fmt.Errorf("%s:%d: %s", path, line, message))
+		problems = append(problems, fmt.Errorf("%s:%d: %s", rel, line, message))
 	}
 	write := func(expr ast.Expr) {
 		if field := writtenField(expr, info, runtimePath); field != nil {
-			report(field, "wire runtime.Executor."+field.Sel.Name+" through runtime.NewExecutor dependency groups")
+			report(field, "wire runtime.Executor."+field.Sel.Name+" in host.newExecutor")
 		}
 	}
-	legacy := bootstrapAssignments(path)
+	remaining := bootstrapAssignments(rel)
 	for _, decl := range file.Decls {
 		fn, _ := decl.(*ast.FuncDecl)
-		isFixtureHelper := path == testFixture && fn != nil && fn.Recv == nil && fn.Name.Name == "fixtureExecutorFields"
+		hostFactory := rel == "internal/transport/host/executor.go" && fn != nil && fn.Recv == nil && fn.Name.Name == "newExecutor"
 		ast.Inspect(decl, func(node ast.Node) bool {
 			switch n := node.(type) {
 			case *ast.CompositeLit:
-				if isExecutor(info.TypeOf(n), runtimePath) {
-					report(n, "construct runtime.Executor with runtime.NewExecutor dependency groups")
+				if !hostFactory && isExecutor(info.TypeOf(n), runtimePath) {
+					report(n, "construct runtime.Executor in host.newExecutor")
 				}
 			case *ast.AssignStmt:
 				if fn != nil && fn.Recv == nil && fn.Name.Name == "Bootstrap" &&
-					consumeBootstrapAssignment(fset, n, legacy) {
+					consumeBootstrapAssignment(fset, n, remaining) {
 					break
 				}
 				for _, lhs := range n.Lhs {
@@ -209,7 +215,7 @@ func checkFile(fset *token.FileSet, file *ast.File, path string, info *types.Inf
 			case *ast.IncDecStmt:
 				write(n.X)
 			case *ast.UnaryExpr:
-				if n.Op == token.AND && !isFixtureHelper {
+				if n.Op == token.AND {
 					write(n.X)
 				}
 			case *ast.CallExpr:
@@ -263,8 +269,8 @@ func writtenField(expr ast.Expr, info *types.Info, runtimePath string) *ast.Sele
 	return nil
 }
 
-// Bootstrap already augments the executor after creating the application and
-// loading parent storage. The migration's frozen scope excludes host changes.
+// Bootstrap completes the wiring after creating the application and opening
+// parent storage. Each of these assignments is allowed once.
 func bootstrapAssignments(path string) map[string]bool {
 	if path != "internal/transport/host/bootstrap.go" {
 		return nil
