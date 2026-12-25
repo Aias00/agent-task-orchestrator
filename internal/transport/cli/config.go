@@ -4,22 +4,32 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/credential"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"golang.org/x/sys/unix"
 )
 
+var githubSecretName = regexp.MustCompile(`^` + credential.GitHubTokenEnvName + `$`)
+
 type configFile struct {
 	listenerPolicy
 	StdioPrincipal ports.PrincipalID          `json:"stdio_principal"`
 	Principals     map[string]configPrincipal `json:"principals"`
 	Repositories   map[string]string          `json:"repositories"`
+	GitHub         *githubConfig              `json:"github,omitempty"`
+}
+
+type githubConfig struct {
+	TokenEnv     string            `json:"token_env"`
+	Repositories map[string]string `json:"repositories"`
 }
 
 type configPrincipal struct {
@@ -88,6 +98,23 @@ func loadServerConfig(ctx context.Context, path string, defaultHosts []string) (
 		roots[repo.Root] = true
 		repo.Alias = ports.RepoAlias(key)
 		cfg.Repositories[repo.Alias] = repo
+	}
+	if file.GitHub != nil {
+		token := configuredSecret(file.GitHub.TokenEnv, githubSecretName)
+		if token == "" || len(file.GitHub.Repositories) == 0 {
+			return auth.Config{}, bad
+		}
+		cfg.GitHub = auth.GitHubConfig{Token: token, Bindings: map[ports.RepoAlias]string{}}
+		seen := map[string]bool{}
+		for name, fullName := range file.GitHub.Repositories {
+			alias := ports.RepoAlias(name)
+			if _, ok := cfg.Repositories[alias]; !ok || !validGitHubFullName(fullName) || seen[fullName] {
+				return auth.Config{}, bad
+			}
+			seen[fullName] = true
+			cfg.GitHub.Bindings[alias] = fullName
+		}
+		cfg.CredentialNames = append(cfg.CredentialNames, file.GitHub.TokenEnv)
 	}
 	tokens := map[string]bool{}
 	dshSessions := map[ports.DSHSessionID]bool{}
@@ -170,6 +197,26 @@ func loadServerConfig(ctx context.Context, path string, defaultHosts []string) (
 		}
 	}
 	return cfg, nil
+}
+
+func validGitHubFullName(full string) bool {
+	owner, name, ok := strings.Cut(full, "/")
+	if !ok || strings.Contains(name, "/") {
+		return false
+	}
+	return validGitHubSegment(owner) && validGitHubSegment(name)
+}
+
+func validGitHubSegment(s string) bool {
+	if s == "" || len(s) > 100 || s == "." || s == ".." {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.') {
+			return false
+		}
+	}
+	return true
 }
 
 // configuredPrincipalSecret returns an empty value for any invalid selection.

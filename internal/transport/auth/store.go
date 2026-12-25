@@ -67,6 +67,9 @@ func (s *ConfigStore) publish(next Config) uint64 {
 			next.protectedTokens[p.Token] = struct{}{}
 		}
 	}
+	if next.GitHub.Token != "" {
+		next.protectedTokens[next.GitHub.Token] = struct{}{}
+	}
 	next.generation = s.Version() + 1
 	s.active.Store(&next)
 	return next.generation
@@ -78,11 +81,14 @@ func (c Config) ProtectedTokens() []string {
 	if c.protectedTokens != nil {
 		return slices.Collect(maps.Keys(c.protectedTokens))
 	}
-	tokens := make([]string, 0, len(c.Principals))
+	tokens := make([]string, 0, len(c.Principals)+1)
 	for _, p := range c.Principals {
 		if p.Token != "" {
 			tokens = append(tokens, p.Token)
 		}
+	}
+	if c.GitHub.Token != "" {
+		tokens = append(tokens, c.GitHub.Token)
 	}
 	return tokens
 }
@@ -104,6 +110,7 @@ func cloneConfig(cfg Config) Config {
 		cfg.Principals[name] = p
 	}
 	cfg.Repositories = maps.Clone(cfg.Repositories)
+	cfg.GitHub.Bindings = maps.Clone(cfg.GitHub.Bindings)
 	cfg.CredentialNames = slices.Clone(cfg.CredentialNames)
 	cfg.InsightPricing.Rates = slices.Clone(cfg.InsightPricing.Rates)
 	for i, rate := range cfg.InsightPricing.Rates {

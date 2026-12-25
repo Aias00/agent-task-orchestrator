@@ -182,6 +182,10 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		return nil, missing("TaskQueries")
 	}
 	switch op {
+	case ports.OpGithubBoard, ports.OpGithubSync, ports.OpGithubRepoAdd, ports.OpGithubRepoUpdate, ports.OpGithubRepoRemove:
+		return g.github(ctx, caller, op, args)
+	}
+	switch op {
 	case ports.OpExecutionBoard:
 		q, err := validate.ExecutionBoardQuery(args)
 		if err != nil {

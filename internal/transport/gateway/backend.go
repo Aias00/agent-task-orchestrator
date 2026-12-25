@@ -31,6 +31,7 @@ type Backend struct {
 	Codec            ports.ContractCodec
 	Projector        *presentation.Projector
 	Pricing          ports.InsightPricing
+	GitHub           ports.GitHubService
 }
 
 func (b Backend) coreCommands() ports.TaskCommands {

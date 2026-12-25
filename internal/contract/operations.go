@@ -234,6 +234,16 @@ func buildOperations(cluster bool) []operation {
 			object{"node": aliasRule, "remote": stringRule(1, 2048, ""), "request_id": keyRule}, "node", "remote", "request_id"))
 	}
 	return append(entries,
+		op(ports.OpGithubBoard, ports.ScopeRead, false, "Read the authorized GitHub dashboard snapshot.",
+			object{"year": intRule(2008, 2100), "date": stringRule(10, 10, pattern(`\d{4}-\d{2}-\d{2}`)), "repo": aliasRule}),
+		op(ports.OpGithubSync, ports.ScopeControl, true, "Synchronize cached GitHub dashboard data for tracked repositories.",
+			object{"repo": aliasRule, "request_id": keyRule}, "request_id"),
+		op(ports.OpGithubRepoAdd, ports.ScopeControl, true, "Start tracking a GitHub repository bound to an ATO repository alias.",
+			object{"repo": aliasRule, "color_tag": stringRule(0, 32, pattern(`[A-Za-z0-9#_.\- ,()]*`)), "request_id": keyRule}, "repo", "request_id"),
+		op(ports.OpGithubRepoUpdate, ports.ScopeControl, true, "Change the enabled flag or color tag of a tracked GitHub repository.",
+			object{"repo": aliasRule, "enabled": booleanRule, "color_tag": stringRule(0, 32, pattern(`[A-Za-z0-9#_.\- ,()]*`)), "request_id": keyRule}, "repo", "request_id"),
+		op(ports.OpGithubRepoRemove, ports.ScopeControl, true, "Stop tracking a GitHub repository and drop its cached dashboard rows.",
+			object{"repo": aliasRule, "request_id": keyRule}, "repo", "request_id"),
 		op(ports.OpArtifact, ports.ScopeRead, false, "Export an idle task's complete binary patch and manifest.",
 			object{"task_id": taskIDRule}, "task_id"),
 		op(ports.OpArtifactRead, ports.ScopeRead, false, "Read a bounded artifact chunk.",

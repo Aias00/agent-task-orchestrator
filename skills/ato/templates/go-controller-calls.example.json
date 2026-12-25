@@ -16,6 +16,29 @@
     "occurrence_id": "occurrence-0000000000000000000000000000000000000000000000000000000000000000"
   },
   "nodes": {},
+  "github_board": {
+    "year": 2026,
+    "date": "2026-12-20",
+    "repo": "demo"
+  },
+  "github_sync": {
+    "request_id": "example-github-sync"
+  },
+  "github_repo_add": {
+    "repo": "demo",
+    "color_tag": "blue",
+    "request_id": "example-github-add"
+  },
+  "github_repo_update": {
+    "repo": "demo",
+    "enabled": true,
+    "color_tag": "blue",
+    "request_id": "example-github-update"
+  },
+  "github_repo_remove": {
+    "repo": "demo",
+    "request_id": "example-github-remove"
+  },
   "binding": {
     "task_id": "task-00000000000000000000000000000001"
   },

@@ -10,6 +10,8 @@ const (
 	ServerTokenEnvNamePattern = `ATO_SERVER_TOKEN_[A-Z0-9_]+`
 	// ClusterSecretEnvNamePattern matches cluster token and DSN variable names.
 	ClusterSecretEnvNamePattern = `ATO_CLUSTER_[A-Z0-9_]+`
+	// GitHubTokenEnvName names the server-side GitHub token variable.
+	GitHubTokenEnvName = "ATO_GITHUB_TOKEN"
 	dshKeyEnvNamePattern        = `(?:DEEPSEEK_API_KEY|ATO_DSH_PROVIDER_[A-Z0-9_]*KEY)`
 	FeishuEncryptKeyEnvName     = "ATO_FEISHU_ENCRYPT_KEY"
 	bearerValuePattern          = `[a-z0-9._~+/=-]{16,}`
@@ -24,7 +26,7 @@ var bareBearer = regexp.MustCompile(`(?i)\bbearer\s+[a-z0-9._~+/=-]+`)
 var opaqueBearer = regexp.MustCompile(`(?i)(\bbearer[ \t]+)(?:` + bearerValuePattern +
 	`|[a-z0-9+/]+={1,2}|[a-z0-9]+[._~+/=-][a-z0-9][a-z0-9._~+/=-]*|[a-z0-9]*[0-9][a-z0-9._~+/=-]*)`)
 var assignment = regexp.MustCompile(`(?i)(\b(?:proxy-)?authorization["'\x60]?\s*[:=]\s*["'\x60]?bearer\s+|(?:\b(?:` +
-	ServerTokenEnvNamePattern + `|` + ClusterSecretEnvNamePattern + `|` + dshKeyEnvNamePattern + `|` + FeishuEncryptKeyEnvName + `)` +
+	ServerTokenEnvNamePattern + `|` + ClusterSecretEnvNamePattern + `|` + dshKeyEnvNamePattern + `|` + FeishuEncryptKeyEnvName + `|` + GitHubTokenEnvName + `)` +
 	`|api[_-]?key|token|password|secret)["'\x60]?\s*[:=]\s*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\x60[^\x60]*\x60|[^\s,;"']+)`)
 var credentialHeader = regexp.MustCompile(`(?i)\b(?:(?:proxy-)?authorization|(?:set-)?cookie)["'\x60]?\s*[:=]\s*["'\x60]?[^\s"'\x60,;]+`)
 
