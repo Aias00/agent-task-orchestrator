@@ -37,6 +37,7 @@ func TestResultProse(t *testing.T) {
 func TestResultCommandAndPrivateFragments(t *testing.T) {
 	for _, input := range []string{
 		"git status --short", "Ran git diff --stat", "git -C repo log -1", "git fsck",
+		"git rerere status", "git hook run pre-commit", "git p4 sync", "git stage file.go",
 		"Run `git rev-parse HEAD`", "GIT CHECKOUT main", "git\tshow HEAD",
 		"go test ./...", "npm run build", "curl -fsS example.test",
 		"token=synthetic", "Authorization: Bearer synthetic-test",
