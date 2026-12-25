@@ -245,10 +245,17 @@ func TestGitHubWebhookAdmissionSubmitAndWriteback(t *testing.T) {
 	if len(*calls) != 2 {
 		t.Fatalf("running writeback calls: %+v", *calls)
 	}
+	var runningComment struct {
+		Body string `json:"body"`
+	}
 	if (*calls)[0].method != http.MethodPost || (*calls)[0].path != "/repos/acme/demo/issues/7/comments" ||
-		!strings.Contains((*calls)[0].body, "<!-- ato-association:"+webhooktest.TaskID+" -->") ||
-		!strings.Contains((*calls)[0].body, "**running**") {
-		t.Fatalf("running comment: %+v", (*calls)[0])
+		json.Unmarshal([]byte((*calls)[0].body), &runningComment) != nil {
+		t.Fatalf("running comment request: %+v", (*calls)[0])
+	}
+	if !strings.Contains(runningComment.Body, "<!-- ato-association:"+webhooktest.TaskID+" -->") ||
+		!strings.Contains(runningComment.Body, "**running**") ||
+		!strings.Contains(runningComment.Body, "https://ato.example/tasks/"+webhooktest.TaskID) {
+		t.Fatalf("running comment body: %q", runningComment.Body)
 	}
 	if (*calls)[1].method != http.MethodPost || (*calls)[1].path != "/repos/acme/demo/issues/7/labels" ||
 		!strings.Contains((*calls)[1].body, "ato:running") {

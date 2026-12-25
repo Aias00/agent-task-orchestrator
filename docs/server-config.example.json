@@ -2,12 +2,6 @@
   "repositories": {
     "demo": "/srv/ato/repos/demo"
   },
-  "github": {
-    "token_env": "ATO_GITHUB_TOKEN",
-    "repositories": {
-      "demo": "example-org/example-repo"
-    }
-  },
   "principals": {
     "coordinator": {
       "token_env": "ATO_SERVER_TOKEN_BOT",
