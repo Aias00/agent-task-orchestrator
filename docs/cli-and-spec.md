@@ -6,7 +6,7 @@
 | --- | --- |
 | `ato web [--task-id ID [--child-task-id ID] [--run-id ID]] [--print-url]` | [Open the Workbench or a specific task](#open-a-workbench-task) in the default browser on macOS or Linux. Use `--print-url` in a terminal without a desktop. |
 | `ato repository add --config ABSOLUTE_PATH --alias NAME --repo ROOT [--confirm]` | Validate a standalone checkout and optionally register it without granting access |
-| `ato serve --config FILE [--host ADDRESS] [--port PORT]` | Optional authenticated REST and MCP Streamable HTTP listener, default `127.0.0.1:8765`; requires server extra |
+| `ato serve --config FILE [--host ADDRESS] [--port PORT] [--tls-cert FILE --tls-key FILE]` | Serve authenticated REST and MCP Streamable HTTP on `127.0.0.1:8787` by default. Supply both TLS files for HTTPS. |
 | `ato serve`, `ato cluster serve`, `ato node serve` with `--config FILE --uds ABSOLUTE_PATH` | HTTP over a private Unix socket, exclusive with TCP/TLS options. [Colocated Apache example](colocated-http.md) |
 | `ato mcp --stdio --config FILE` | Official SDK MCP over local stdio using the host-configured principal |
 | `ato run --repo PATH --spec FILE [--request-id KEY] [--foreground]` | Submit a standalone task or a parent with children. Foreground is for standalone tasks |
@@ -55,10 +55,29 @@ Use `ato cluster validate` and `ato cluster submit` for the shared cluster, plus
 
 ### Open a Workbench task
 
-`ato web` opens the board at `http://127.0.0.1:8765/workbench/board/` by default.
-For a remote service, set `ATO_WORKBENCH_URL` to the board root, including any
-deployment prefix, or save the URL in `~/.config/ato/workbench-url` (under
-`$XDG_CONFIG_HOME/ato/` when set). The environment variable takes precedence.
+Enable `execution_board_enabled` in the server configuration. The default TCP
+port is `8787` for `ato serve` and `8788` for `ato cluster serve`. The browser
+launcher `ato web` uses `http://127.0.0.1:8765/workbench/board/` when no URL
+is configured. To connect to a standalone server on its default port, run
+the following in the terminal where you use `ato web`.
+
+```sh
+export ATO_WORKBENCH_URL=http://127.0.0.1:8787/workbench/board/
+ato web --print-url
+```
+
+To save the address across sessions, put the full board URL in
+`~/.config/ato/workbench-url` (or `$XDG_CONFIG_HOME/ato/workbench-url`).
+`ATO_WORKBENCH_URL` takes precedence. Include any deployment prefix, such as
+`/cluster/workbench/board/` for `--base-path=/cluster`.
+
+For direct HTTPS, start `ato serve` with both `--tls-cert FILE` and
+`--tls-key FILE`. Use the certificate's hostname in the HTTPS board URL
+and match `allowed_hosts` and `allowed_origins` to the browser's address.
+The [Unix socket option](colocated-http.md) excludes TCP and TLS flags.
+
+Once the address is set, use task and run IDs from `ato status` to open a
+specific view.
 
 ```sh
 ato web --task-id "$TASK_ID"

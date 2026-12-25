@@ -2,6 +2,8 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -354,6 +356,16 @@ func (f r2Fixture) openPublication(t *testing.T, inputs ports.InputSnapshot, pro
 	code := ports.ErrHostFinalizationPending
 	outcome := ports.RunOutcome{Run: f.run.Binding, State: "blocked", Reason: &code, Product: &product,
 		ExpectedInputs: inputs, ExpectedRevision: f.current(t).Revision}
+	b := f.run.Binding
+	stage, err := json.Marshal(map[string]any{
+		"run_id": b.RunID, "turn": b.Attempt,
+		"execution_result": ports.ExecutionResult{
+			TaskID: b.Task.ID, RunID: b.RunID, Attempt: b.Attempt,
+			ProductID: product.ID, Base: product.Base, Summary: "Published work",
+		},
+	})
+	must(t, err)
+	outcome.Stage = stage
 	if _, err := f.SettleRun(f.ctx, outcome); err != nil {
 		t.Fatal(err)
 	}
@@ -464,6 +476,11 @@ func TestR2PublicationAndRecheckPreserveOriginalGitReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	original := f.current(t)
+	runResult, err := f.Run(f.ctx, r2Run)
+	must(t, err)
+	if !strings.Contains(string(runResult.Stage), "Published work") {
+		t.Fatalf("recovery lost same-run result: %s", runResult.Stage)
+	}
 	receipt, err := receiptFromProduct(original.Product)
 	if err != nil || original.Summary.State != "completed" {
 		t.Fatalf("reconciliation did not complete: %+v %v", original.Summary, err)
@@ -509,5 +526,74 @@ func TestR2PublicationAndRecheckPreserveOriginalGitReceipt(t *testing.T) {
 			!record.Equal(facts.Run.Commit, &c.Commit) || facts.Run.ProductSource != "host_git_finalization" {
 			t.Fatalf("run %s lost its published product: %+v", run, facts.Run)
 		}
+	}
+}
+
+func TestNodePublicationResultWithSQLiteIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name                             string
+		recover, staleNode, staleAttempt bool
+	}{
+		{name: "publication"},
+		{name: "recovery", recover: true},
+		{name: "other node", staleNode: true},
+		{name: "other attempt", staleAttempt: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newR2Fixture(t, true, nil)
+			c, o := f.preparePublication(t, r2Run)
+			node := ports.NodeBinding{Cluster: "synthetic", Node: "edge", Instance: "instance"}
+			c.Run.Task.Node = &node
+			o.Run = c.Run
+			local := c.Run.Task.ID
+			pg := c.Run
+			pg.Task.ID = "public"
+			pg.Task.LocalTaskID = &local
+			ctx := record.WithClusterFence(f.ctx, ports.TaskLease{TaskID: pg.Task.ID}, pg)
+			row, err := f.Run(f.ctx, r2Run)
+			must(t, err)
+			var stage map[string]json.RawMessage
+			must(t, json.Unmarshal(row.Stage, &stage))
+			var result ports.ExecutionResult
+			must(t, json.Unmarshal(stage["execution_result"], &result))
+			result.NodeInstance = node.Instance
+			if tc.staleNode {
+				result.NodeInstance = "stale-instance"
+			}
+			if tc.staleAttempt {
+				result.Attempt++
+				stage["turn"], err = json.Marshal(result.Attempt)
+				must(t, err)
+			}
+			stage["execution_result"], err = json.Marshal(result)
+			must(t, err)
+			raw, err := json.Marshal(stage)
+			must(t, err)
+			must(t, f.write(f.ctx, func(tx *sql.Tx) error {
+				_, err := tx.ExecContext(f.ctx, "UPDATE tasks SET origin_kind='cluster_host_git',stage_json=? WHERE id=?", string(raw), local)
+				return err
+			}))
+			effect := func(context.Context) (ports.GitPublication, error) {
+				return ports.GitPublication{Candidate: c, State: ports.EffectApplied, RefHead: &c.Commit}, nil
+			}
+			if tc.recover {
+				applied := false
+				_, err = f.PublishAndFinish(ctx, c, o, func(ctx context.Context) (ports.GitPublication, error) {
+					applied = true
+					p, _ := effect(ctx)
+					return p, errors.New("synthetic lost settlement")
+				})
+				if err == nil || !applied {
+					t.Fatalf("expected loss after publication, got %v", err)
+				}
+			}
+			_, err = f.PublishAndFinish(ctx, c, o, effect)
+			must(t, err)
+			row, err = f.Run(f.ctx, r2Run)
+			must(t, err)
+			if strings.Contains(string(row.Stage), "Published work") == (tc.staleNode || tc.staleAttempt) {
+				t.Fatalf("unexpected node result: %s", row.Stage)
+			}
+		})
 	}
 }

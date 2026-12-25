@@ -22,7 +22,34 @@ ato serve --config local.json --port 8787
 ato project call project-member '{"project_id":"<id>","request_id":"enroll-owner","principal":"owner","role":"admin","active":true}'
 ```
 
-浏览器使用环回 HTTP 时只在本机访问。手机访问同一部署时，用 HTTPS 反向代理提供入口，将实际 Host 和 Origin 加入配置，代理保留该 Host。
+### 连接执行看板
+
+在服务配置中设置 `"execution_board_enabled": true` 后启动服务。协作工作台使用 `/workbench`，执行看板使用 `/workbench/board/`。如需在看板新建任务，还要开启 `execution_board_actions` 并为个人账号授予相应权限。
+
+单机服务 `ato serve` 默认监听 `127.0.0.1:8787`。未配置地址时，`ato web` 会打开 `http://127.0.0.1:8765/workbench/board/`。使用上面的单机示例时，在另一个终端设置看板地址并核对链接。
+
+```sh
+export ATO_WORKBENCH_URL=http://127.0.0.1:8787/workbench/board/
+ato web --print-url
+ato web
+```
+
+要跨终端保留地址，可将完整网址写入 `~/.config/ato/workbench-url`。设置了 `XDG_CONFIG_HOME` 时，文件路径为 `$XDG_CONFIG_HOME/ato/workbench-url`。`ATO_WORKBENCH_URL` 优先于文件配置。服务使用 `--base-path=/cluster` 时，看板路径为 `/cluster/workbench/board/`。
+
+环回 HTTP 仅供本机访问。远程访问可使用保留原始 Host 的 HTTPS 反向代理，也可让 `ato serve` 直接提供 HTTPS。直接启用时同时传入 `--tls-cert FILE` 和 `--tls-key FILE`，不能与 `--uds` 同用。看板网址应使用证书覆盖的主机名和 `https://`，并将浏览器实际使用的 Host 和 Origin 分别加入 `allowed_hosts` 和 `allowed_origins`。
+
+### 添加本地仓库
+
+在单机看板的「新建任务」中选择「添加本地仓库」，保留当前草稿。管理员使用运行 `ato serve` 的账号和凭据环境，进入 Git 仓库的主工作树根目录。将 `ATO_CONFIG` 设为服务所用配置文件的绝对路径，路径中不能包含符号链接。
+
+先预览仓库映射，确认路径和别名后再执行带 `--confirm` 的命令保存。
+
+```sh
+ato repository add --config "$ATO_CONFIG" --alias my-project --repo .
+ato repository add --config "$ATO_CONFIG" --alias my-project --repo . --confirm
+```
+
+保存映射不会自动授权。把 `my-project` 加入目标账号在 `principals` 下的 `repositories` 列表。由于 SIGHUP 无法重载仓库映射，请重启 `ato serve`，再回到草稿点击「刷新并选择」。
 
 ## 团队运行
 

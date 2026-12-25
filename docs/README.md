@@ -4,6 +4,7 @@
 
 - [Installation and quick start](../README.md)
 - [CLI and task specifications](cli-and-spec.md)
+- [Protecting host acceptance files with `check_files`](verification-integrity.md)
 - [Parent and child tasks](parent-child-tasks.md)
 - [Runtime reliability](runtime-reliability.md)
 - [Observer execution policy](observer-execution-policy.md)

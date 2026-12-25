@@ -14,6 +14,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
 type Executor struct {
@@ -72,6 +73,7 @@ type execution struct {
 	started              time.Time
 	product              *ports.Product
 	finalSummary         string
+	executionResult      *ports.ExecutionResult
 	stage                string
 	retry                retryTrack
 	group                *ports.ProcessGroup
@@ -463,6 +465,10 @@ func (r *execution) settle(ctx context.Context, state ports.TaskState, reason *p
 	if err != nil {
 		return err
 	}
+	if result := r.executionResult; result != nil && result.Attempt == r.binding.Attempt &&
+		r.product != nil && result.ProductID != "" && result.ProductID == r.product.ID {
+		doc = task.WithExecutionResult(doc, *result)
+	}
 	call, cancel := short(context.WithoutCancel(ctx))
 	defer cancel()
 	t, err := r.engine.Rows.Task(call, r.binding.Task.ID)
@@ -640,6 +646,7 @@ const (
 func (r *execution) runWorkerStage(ctx context.Context, s *executionStages) (stageOutcome, error) {
 	track := &r.retry
 	r.finalSummary = ""
+	r.executionResult = nil
 	if err := r.progress(ctx, "implement"); err != nil {
 		return stageFinished, err
 	}
@@ -704,8 +711,18 @@ func (r *execution) runWorkerStage(ctx context.Context, s *executionStages) (sta
 		return stageRetry, nil
 	case ports.WorkerCompleted:
 		track.passed("execution_failure")
-		if w.Reported && r.task.Origin.Kind == contract.FeishuTaskOrigin {
-			r.finalSummary = strings.TrimSpace(r.text(w.Summary, 4096))
+		if w.Reported {
+			summary := r.text(w.Summary, 4096)
+			r.executionResult = &ports.ExecutionResult{
+				TaskID: r.binding.Task.ID, RunID: r.binding.RunID, Attempt: r.binding.Attempt,
+				Generation: r.binding.Task.Generation, Summary: task.ResultText(summary),
+			}
+			if node := r.binding.Task.Node; node != nil {
+				r.executionResult.NodeInstance = node.Instance
+			}
+			if r.task.Origin.Kind == contract.FeishuTaskOrigin {
+				r.finalSummary = strings.TrimSpace(summary)
+			}
 		}
 	default:
 		return stageFinished, invalid(ports.ErrExecutionUnknown)
@@ -787,6 +804,17 @@ func (r *execution) runReviewStage(ctx context.Context, s *executionStages, p po
 		return stageFinished, err
 	}
 	s.reviewSessions = sessions
+	if result := r.executionResult; result != nil {
+		result.Risks = nil
+		result.RisksOmitted = max(0, len(verdict.Risks)-20)
+		for _, risk := range verdict.Risks[:min(len(verdict.Risks), 20)] {
+			if text := task.ResultText(r.text(risk, 4096)); text != "" {
+				result.Risks = append(result.Risks, text)
+			} else {
+				result.RisksOmitted++
+			}
+		}
+	}
 	switch verdict.Verdict {
 	case "approve":
 	case "request_changes":

@@ -522,7 +522,7 @@ func TestRetryHostGitWorkspaceWritesAndRetainsEvidence(t *testing.T) {
 		runtime := filepath.Join(req.Worktree, ".codex", "tasks")
 		must(t, os.MkdirAll(runtime, 0700))
 		must(t, os.WriteFile(filepath.Join(runtime, "fixture"), []byte("private runtime"), 0600))
-		return ports.WorkerResult{Reported: true, Status: ports.WorkerCompleted}
+		return ports.WorkerResult{Reported: true, Status: ports.WorkerCompleted, Summary: "Updated src/example.go and added startup instructions."}
 	}
 	r.onReview = func(req ports.ReviewRequest) ports.ReviewResult {
 		if string(git(req.Worktree, "rev-parse", "HEAD")) != string(wt.Base) {
@@ -540,6 +540,15 @@ func TestRetryHostGitWorkspaceWritesAndRetainsEvidence(t *testing.T) {
 		return os.Chmod(gitdir, mode)
 	}}
 	published := r.run(t, "completed", "")
+	run, err := r.store.Run(r.ctx, published.Product.Run.RunID)
+	must(t, err)
+	var stage struct {
+		Result *ports.ExecutionResult `json:"execution_result"`
+	}
+	must(t, json.Unmarshal(run.Stage, &stage))
+	if stage.Result == nil || stage.Result.Summary != "Updated src/example.go and added startup instructions." || stage.Result.ProductID != published.Product.ID {
+		t.Fatalf("publication lost result: %s", run.Stage)
+	}
 	commit := string(published.HostGit.Candidate.Commit)
 	if string(git(r.repo.Root, "rev-parse", wt.Ref)) != commit || string(git(r.repo.Root, "rev-parse", commit+"^")) != string(wt.Base) ||
 		string(git(r.repo.Root, "rev-parse", "HEAD")) != commit || !bytes.Equal(git(r.repo.Root, "show", commit+":new.bin"), blob) ||

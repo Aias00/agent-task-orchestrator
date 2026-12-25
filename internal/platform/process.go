@@ -208,10 +208,10 @@ func (p Inspector) stopGroup(ctx context.Context, group ports.ProcessGroup, grac
 			}
 			again, err := p.Inspect(ctx, anchor)
 			if err != nil || !matches(again) {
-				// The last known member can finish after enumeration. Require
-				// a fresh listing and the same identity checks before settling.
-				if err == nil && !waitOwned && again.Disposition == ports.ProcessAbsent &&
-					len(members) == 1 && members[0] == anchor && attempt == 0 {
+				// Another waiter can reap the last member before or after
+				// enumeration. Recheck identity and membership once in either case.
+				if err == nil && !waitOwned && again.Disposition == ports.ProcessAbsent && attempt == 0 &&
+					(len(members) == 0 || len(members) == 1 && members[0] == anchor) {
 					continue
 				}
 				return nil, false, errors.Join(ErrProcessUnknown, err)
