@@ -177,16 +177,11 @@ var collaborationToolFields = map[ports.Operation]string{
 	catalog.TeamWorkflowGet:        "issue_id",
 	catalog.TeamWorkflowAction:     "issue_id action expected_revision template to reason target product_id repair request_id",
 	catalog.TeamTaskFacts:          "issue_id target",
-	catalog.OpTriggerPut:           "project_id expected_version rule run_as request_id",
 	catalog.OpTriggerGet:           "project_id rule_id version",
 	catalog.OpTriggerList:          "project_id cursor",
-	catalog.OpTriggerFire:          "project_id rule_id delivery request_id",
 	catalog.OpTriggerReceipts:      "project_id rule_id",
 	catalog.OpTriggerReconcile:     "project_id rule_id receipt_id request_id",
 	catalog.OpVCSSettle:            "receipt_id url error request_id",
-	catalog.OpVCSCreate:            "subject title body request_id",
-	catalog.OpVCSBind:              "subject number request_id",
-	catalog.OpVCSRefresh:           "receipt_id",
 	catalog.OpVCSReconcile:         "receipt_id",
 	catalog.OpVCSTimeline:          "issue_id",
 	catalog.OpWakeupInbox:          "",
@@ -217,9 +212,9 @@ func operationSchema(op ports.Operation) *jsonschema.Schema {
 			kind = "array"
 		case "active", "primary", "share", "dispatch", "include_snoozed":
 			kind = "boolean"
-		case "revision", "expected_revision", "limit", "expected_version", "version", "number":
+		case "revision", "expected_revision", "limit", "version", "number":
 			kind = "integer"
-		case "arguments", "patch", "draft", "template", "view", "spec", "plan", "continuation", "target", "repair", "rule", "delivery", "subject":
+		case "arguments", "patch", "draft", "template", "view", "spec", "plan", "continuation", "target", "repair":
 			kind = "object"
 		case "agent":
 			if op == catalog.TeamAgentPreview {

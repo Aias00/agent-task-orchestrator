@@ -9,26 +9,8 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
-type TriggerAdminRequest = ports.TriggerAdminRequest
-
-func (a *Projects) PutTriggerRule(ctx context.Context, caller ports.Caller, q TriggerAdminRequest, binding ports.SHA256) (out ports.TriggerRule, err error) {
-	return out, api(ports.ErrUnsupportedCapability)
-}
-
-func (a *Projects) triggerDelegated(publisher, actor ports.Caller, r ports.TriggerRule) bool {
-	return publisher.Principal == actor.Principal ||
-		a.TriggerDelegationCurrent != nil && a.TriggerDelegationCurrent(publisher, actor, r.Repository, r.Action)
-}
-
-func (a *Projects) triggerGrant(ctx context.Context, caller ports.Caller, repo ports.RepoAlias, scope ports.Scope) bool {
-	if a.TriggerGrantCurrentCtx != nil {
-		return a.TriggerGrantCurrentCtx(ctx, caller, repo, scope)
-	}
-	return a.TriggerGrantCurrent != nil && a.TriggerGrantCurrent(caller, repo, scope)
-}
-
 func (a *Projects) triggerRepo(ctx context.Context, tx ports.ProjectReadTx, caller ports.Caller, r ports.TriggerRule, scope ports.Scope) error {
-	if !a.triggerGrant(ctx, caller, r.Repository, scope) {
+	if a.RepositoryGrant == nil || !a.RepositoryGrant(ctx, caller, r.Repository, scope) {
 		return api(ports.ErrForbidden)
 	}
 	if err := a.projectRole(tx, caller, r.Project, ports.IssueWrite); err != nil {
@@ -39,21 +21,6 @@ func (a *Projects) triggerRepo(ctx context.Context, tx ports.ProjectReadTx, call
 		return api(ports.ErrForbidden)
 	}
 	return err
-}
-
-func (a *Projects) triggerIssue(tx ports.ProjectReadTx, actor ports.Caller, r ports.TriggerRule) (ports.Issue, error) {
-	v, err := a.AuthorizeIssueIn(tx, actor, r.Issue, ports.IssueWrite)
-	if err == nil && v.Issue.Project != r.Project {
-		err = api(ports.ErrNotFound)
-	}
-	if err == nil && r.Root != "" {
-		var link ports.IssueTaskLink
-		link, err = tx.PrimaryLink(a.Repository.Control(), r.Root)
-		if err == nil && link.Issue != r.Issue {
-			err = api(ports.ErrNotFound)
-		}
-	}
-	return v.Issue, err
 }
 
 func (a *Projects) GetTriggerRule(ctx context.Context, caller ports.Caller, project ports.ProjectID, id string, version int64) (out ports.TriggerRule, err error) {
@@ -135,90 +102,6 @@ func (a *Projects) TriggerReceipts(ctx context.Context, caller ports.Caller, pro
 		return nil
 	})
 	return
-}
-
-func (a *Projects) FireTrigger(ctx context.Context, caller ports.Caller, project ports.ProjectID, rule string, d ports.TriggerDelivery) (ports.TriggerReceipt, error) {
-	if (d.Source != "manual" && d.Source != "schedule") || d.Event != "" || d.Self || d.ObservedBody != "" || d.SourceBinding != "" {
-		return ports.TriggerReceipt{}, api(ports.ErrUsage)
-	}
-	return ports.TriggerReceipt{}, api(ports.ErrUnsupportedCapability)
-}
-
-// ReceiveTrigger accepts only events verified and bound by the host ingress.
-func (a *Projects) ReceiveTrigger(ctx context.Context, project ports.ProjectID, rule string, d ports.TriggerDelivery) (ports.TriggerReceipt, error) {
-	if d.Source == "manual" || d.Source == "schedule" || !contract.ValidSHA(d.ObservedBody) ||
-		!contract.ValidSHA(d.SourceBinding) || d.Version != 0 || d.Event == "" {
-		return ports.TriggerReceipt{}, api(ports.ErrUsage)
-	}
-	return ports.TriggerReceipt{}, api(ports.ErrUnsupportedCapability)
-}
-
-func (a *Projects) triggerGate(ctx context.Context, tx ports.ProjectReadTx, v ports.TriggerVersion, r ports.TriggerReceipt) (string, error) {
-	current, err := tx.TriggerVersion(r.Project, r.Rule, 0)
-	if err != nil {
-		return "", err
-	}
-	if current.Rule.State != "active" {
-		return current.Rule.State, nil
-	}
-	if current.Rule.Version != v.Rule.Version {
-		return "superseded", nil
-	}
-	if v.SourceBinding != "" && (a.TriggerSourceCurrent == nil ||
-		a.TriggerSourceCurrent(r.Project, r.Rule, v.Rule.Source) != v.SourceBinding) {
-		return "source_revoked", nil
-	}
-	now, err := tx.Now()
-	if err != nil {
-		return "", err
-	}
-	if !v.Rule.ExpiresAt.IsZero() && !now.Before(v.Rule.ExpiresAt) {
-		return "expired", nil
-	}
-	if r.Delivery.Source == "schedule" && (r.Delivery.Occurrence.After(now) ||
-		!now.Before(r.Delivery.Occurrence.Add(time.Duration(v.Rule.WindowSeconds)*time.Second))) {
-		return "outside_window", nil
-	}
-	publisher := v.Publisher
-	if publisher.Principal == "" {
-		publisher = v.Caller
-	}
-	err = a.projectRole(tx, publisher, r.Project, ports.IssueAdmin)
-	if err == nil {
-		err = a.triggerRepo(ctx, tx, publisher, v.Rule, ports.ScopeControl)
-	}
-	if err == nil && !a.triggerDelegated(publisher, v.Caller, v.Rule) {
-		err = api(ports.ErrForbidden)
-	}
-	if err == nil {
-		err = a.triggerRepo(ctx, tx, v.Caller, v.Rule, ports.ScopeControl)
-	}
-	if accessDenied(err) {
-		return "authorization_revoked", nil
-	}
-	if err == nil && v.Rule.Issue != "" {
-		var issue ports.Issue
-		issue, err = a.triggerIssue(tx, v.Caller, v.Rule)
-		if accessDenied(err) {
-			return "authorization_revoked", nil
-		}
-		if err == nil && issue.Stage == ports.IssueArchived {
-			return "issue_archived", nil
-		}
-	}
-	return "", err
-}
-
-func (a *Projects) currentTrigger(ctx context.Context, tx ports.ProjectReadTx, r ports.TriggerReceipt) (string, error) {
-	v, err := tx.TriggerVersion(r.Project, r.Rule, r.Version)
-	if err != nil {
-		return "", err
-	}
-	return a.triggerGate(ctx, tx, v, r)
-}
-
-func (a *Projects) AdvanceTriggers(ctx context.Context) error {
-	return api(ports.ErrUnsupportedCapability)
 }
 
 func (a *Projects) lookupTriggerResume(ctx context.Context, d ports.TriggerRecord, v ports.TriggerVersion) (string, string) {

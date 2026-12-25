@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha1"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"hash"
@@ -336,7 +337,7 @@ func restoreArchiveBlob(ctx context.Context, root, common string, blobs *os.File
 	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
 		return ports.FileIdentity{}, err
 	}
-	if err := hashArchiveBlob(ctx, root, f, oid, "hash-object", "--stdin"); err != nil {
+	if err := verifyArchiveBlobDigest(f, st.Size, oid); err != nil {
 		return ports.FileIdentity{}, err
 	}
 	if _, err = f.Seek(0, io.SeekStart); err != nil {
@@ -351,6 +352,22 @@ func restoreArchiveBlob(ctx context.Context, root, common string, blobs *os.File
 		return ports.FileIdentity{}, err
 	}
 	return ports.FileIdentity{Device: uint64(st.Dev), Inode: st.Ino}, nil
+}
+
+func verifyArchiveBlobDigest(f *os.File, size int64, oid string) error {
+	h, err := archiveBlobHasher(oid)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(h, "blob %d\x00", size)
+	n, err := io.Copy(h, f)
+	if err != nil {
+		return err
+	}
+	if n != size || hex.EncodeToString(h.Sum(nil)) != oid {
+		return archiveBindingError()
+	}
+	return nil
 }
 
 func archiveBlobHasher(oid string) (hash.Hash, error) {

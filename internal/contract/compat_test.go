@@ -100,7 +100,7 @@ func TestNormalizeSpecGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := ports.Repository{Alias: "demo", Root: "/fixture/repo", Key: "/fixture/repository.git"}
-	spec, err := freezeTask(raw, repo, fixtureBase, fixtureTree, false, nil, func(path string) (ports.SHA256, error) {
+	spec, err := freezeTask(raw, repo, fixtureBase, fixtureTree, false, nil, nil, func(path string) (ports.SHA256, error) {
 		if path != "docs/规则.md" {
 			t.Fatalf("unexpected blob lookup of %q", path)
 		}
@@ -335,7 +335,14 @@ func TestLegacyJournalAndJSONBCompatibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := vectors.Request
-	args, err := ValidateArguments(r.Operation, ports.JSONDocument(r.Arguments), false)
+	fields, err := ParseObject([]byte(r.Arguments), ports.ErrInvalidJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckArguments(r.Operation, fields, ArgumentSurface{}); err != nil {
+		t.Fatal(err)
+	}
+	args, err := Encode(fields)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,11 +366,14 @@ func TestLegacyJournalAndJSONBCompatibility(t *testing.T) {
 func TestOperationAndReceiptBoundaries(t *testing.T) {
 	id := ports.TaskID("task-00000000000000000000000000000001")
 	args := ports.JSONDocument(`{"task_id":"task-00000000000000000000000000000001","command_cursor":0,"command_limit":100}`)
-	doc, err := ValidateArguments(ports.OpStatus, args, true)
-	if err != nil || string(doc) != `{"check_history":false,"command_cursor":0,"command_limit":100,"task_id":"task-00000000000000000000000000000001"}` {
-		t.Fatalf("status arguments = %q, %v", doc, err)
+	fields, err := ParseObject(args, ports.ErrInvalidJSON)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := ValidateArguments(ports.OpStatus, args, false); err == nil {
+	if err := CheckArguments(ports.OpStatus, fields, ArgumentSurface{Cluster: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckArguments(ports.OpStatus, fields, ArgumentSurface{}); err == nil {
 		t.Fatal("accepted cluster-only paging fields in local operation")
 	}
 	if err := Error(ports.ErrNotFound, &id); err.TaskID != nil || ExitCode(err) != 3 || HTTPStatus(err) != 404 {

@@ -136,58 +136,47 @@ func (c Codec) NormalizeParent(ctx context.Context, request ports.SpecNormalizat
 	if paths, ok := raw["check_files"]; ok {
 		parentRaw["check_files"] = paths
 	}
-	parent, err := c.normalizeTask(ctx, request, parentRaw)
+	parent, err := c.normalizeTask(ctx, request, parentRaw, func(w *ports.WorkerContract, doc object) error {
+		if w.CommitOnCompletion {
+			return Error(ports.ErrHostGitScopeUnsupported, nil)
+		}
+		w.MaxAttempts, doc["max_attempts"] = 1, 1
+		setFrozenPermissions(doc, w.Sandbox)
+		return nil
+	})
 	if err != nil {
 		return ports.ParentDefinition{}, err
 	}
-	if parent.Contract.CommitOnCompletion {
-		return ports.ParentDefinition{}, Error(ports.ErrHostGitScopeUnsupported, nil)
-	}
-	parent.Contract.MaxAttempts = 1
-	if err := rewriteWorker(&parent, true); err != nil {
-		return ports.ParentDefinition{}, err
-	}
 	out.Spec = parent
-	atSelectedNode := cluster && (*request.Source.Node == *out.Integration || *request.Source.Node == *out.FinalExecution)
-	for _, item := range children {
-		entry, _ := item.(object)
-		n, err := submittedChild(entry, cluster, true)
-		if err != nil {
-			return ports.ParentDefinition{}, err
-		}
+	var selected *ports.NodeID
+	if cluster {
+		selected = request.Source.Node
+	}
+	err = finalizeParentChildren(&out, children, cluster, true, selected, func(entry object, n *ports.ChildDefinition) error {
 		entryRaw := maps.Clone(parentRaw)
 		delete(entryRaw, "check_files")
 		if paths, ok := entry["check_files"]; ok {
 			entryRaw["check_files"] = paths
 		}
 		if _, declared := entryRaw["check_files"]; declared && cluster {
-			return ports.ParentDefinition{}, ErrorDetail(ports.ErrUnsupportedCapability, nil, "check_files requires local execution without delegated checks.")
+			return ErrorDetail(ports.ErrUnsupportedCapability, nil, "check_files requires local execution without delegated checks.")
 		}
 		entryRaw["worker_contract"], entryRaw["reviewer"] = entry["worker_contract"], entry["reviewer"]
-		child, err := c.freezeResolvedTask(ctx, entryRaw, parent.Repo, parent.Base, parent.BaseTree)
+		child, err := c.freezeResolvedTask(ctx, entryRaw, parent.Repo, parent.Base, parent.BaseTree, func(w *ports.WorkerContract, doc object) error {
+			if err := inheritWorker(parent.Contract, w); err != nil {
+				return err
+			}
+			doc["scope"] = w.Scope
+			setFrozenPermissions(doc, w.Sandbox)
+			return nil
+		})
 		if err != nil {
-			return ports.ParentDefinition{}, err
-		}
-		if err := inheritWorker(parent.Contract, &child.Contract); err != nil {
-			return ports.ParentDefinition{}, err
-		}
-		if err := rewriteWorker(&child, false); err != nil {
-			return ports.ParentDefinition{}, err
+			return err
 		}
 		n.Spec = child
-		if cluster {
-			atSelectedNode = atSelectedNode || *request.Source.Node == *n.Execution
-		}
-		out.Children = append(out.Children, n)
-	}
-	if cluster && !atSelectedNode {
-		return ports.ParentDefinition{}, Error(ports.ErrNotFound, nil)
-	}
-	out.Children, err = orderChildren(out.Children)
+		return nil
+	})
 	if err != nil {
-		return ports.ParentDefinition{}, err
-	}
-	if err := validateParentCoverage(out, invalidSpec); err != nil {
 		return ports.ParentDefinition{}, err
 	}
 	doc := parentObject(out)
@@ -197,6 +186,34 @@ func (c Codec) NormalizeParent(ctx context.Context, request ports.SpecNormalizat
 	}
 	out.Document, out.Digest = data, SHA256(data)
 	return out, nil
+}
+
+func finalizeParentChildren(out *ports.ParentDefinition, items []any, cluster, allowCheckFiles bool, selected *ports.NodeID,
+	build func(entry object, child *ports.ChildDefinition) error) error {
+	atSelected := selected == nil || *selected == *out.Integration || *selected == *out.FinalExecution
+	for _, item := range items {
+		entry, _ := item.(object)
+		n, err := submittedChild(entry, cluster, allowCheckFiles)
+		if err != nil {
+			return err
+		}
+		if err := build(entry, &n); err != nil {
+			return err
+		}
+		if selected != nil && n.Execution != nil && *selected == *n.Execution {
+			atSelected = true
+		}
+		out.Children = append(out.Children, n)
+	}
+	if !atSelected {
+		return Error(ports.ErrNotFound, nil)
+	}
+	ordered, err := orderChildren(out.Children)
+	if err != nil {
+		return err
+	}
+	out.Children = ordered
+	return validateParentCoverage(*out, invalidSpec)
 }
 
 func parentLimits(raw object, childrenKey string) (int, []any, bool) {
@@ -301,28 +318,12 @@ func inheritWorker(parent ports.WorkerContract, child *ports.WorkerContract) err
 
 func isEnabled(value *bool) bool { return value != nil && *value }
 
-func rewriteWorker(spec *ports.FrozenSpec, parent bool) error {
-	doc, err := parseObject(spec.Document, ports.ErrStateCorrupt)
-	if err != nil {
-		return err
+func setFrozenPermissions(doc object, sandbox ports.SandboxPolicy) {
+	perms := object{"writable_roots": sandbox.WritableRoots}
+	if sandbox.NetworkAccess != nil {
+		perms["network_access"] = *sandbox.NetworkAccess
 	}
-	worker := doc["worker_contract"].(object)
-	if parent {
-		worker["max_attempts"] = 1
-	} else {
-		worker["scope"] = spec.Contract.Scope
-	}
-	perms := object{"writable_roots": spec.Contract.Sandbox.WritableRoots}
-	if spec.Contract.Sandbox.NetworkAccess != nil {
-		perms["network_access"] = *spec.Contract.Sandbox.NetworkAccess
-	}
-	worker["permissions"] = perms
-	spec.Document, err = Encode(doc)
-	if err != nil {
-		return err
-	}
-	spec.Digest = SHA256(spec.Document)
-	return nil
+	doc["permissions"] = perms
 }
 
 // Python chooses all currently ready nodes per wave, in lexical order.
@@ -756,25 +757,16 @@ func ClusterParentPlacement(source ports.SpecSource) (ports.ParentDefinition, er
 	if err != nil {
 		return ports.ParentDefinition{}, err
 	}
-	for _, item := range items {
-		child, _ := item.(object)
-		def, err := submittedChild(child, true, false)
-		if err != nil {
-			return ports.ParentDefinition{}, err
-		}
+	err = finalizeParentChildren(&out, items, true, false, nil, func(child object, def *ports.ChildDefinition) error {
 		worker, _ := child["worker_contract"].(object)
 		criteria, _, err := normalizeCriteria(worker["acceptance"])
 		if err != nil {
-			return ports.ParentDefinition{}, err
+			return err
 		}
 		def.Spec.Contract.Acceptance = criteria
-		out.Children = append(out.Children, def)
-	}
-	out.Children, err = orderChildren(out.Children)
+		return nil
+	})
 	if err != nil {
-		return ports.ParentDefinition{}, err
-	}
-	if err := validateParentCoverage(out, invalidSpec); err != nil {
 		return ports.ParentDefinition{}, err
 	}
 	return out, nil

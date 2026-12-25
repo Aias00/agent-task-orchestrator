@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -101,6 +102,10 @@ func ReadOnlyGit(ctx context.Context, root string, suppressFilters bool, limit i
 }
 
 func gitLimit(ctx context.Context, root string, env []string, input []byte, limit int64, args ...string) ([]byte, int, error) {
+	return gitLimitStderr(ctx, root, env, input, limit, nil, args...)
+}
+
+func gitLimitStderr(ctx context.Context, root string, env []string, input []byte, limit int64, stderr io.Writer, args ...string) ([]byte, int, error) {
 	var cancel context.CancelFunc
 	if _, ok := ctx.Deadline(); ok {
 		ctx, cancel = context.WithCancel(ctx)
@@ -123,6 +128,7 @@ func gitLimit(ctx context.Context, root string, env []string, input []byte, limi
 	}
 	out := boundedBuffer{limit: limit, cancel: cancel}
 	cmd.Stdout = &out
+	cmd.Stderr = stderr
 	err := cmd.Run()
 	if out.exceeded {
 		return out.buf.Bytes(), -1, errGitLimit

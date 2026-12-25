@@ -1,11 +1,14 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -18,6 +21,55 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
 )
 
+type localSpecFlags struct {
+	repo, spec, request, after       string
+	retryTask, retryRun, retryCommit string
+	foreground                       bool
+}
+
+func (f *localSpecFlags) flagSet(out io.Writer, submit bool) *flag.FlagSet {
+	fs := flag.NewFlagSet("spec", flag.ContinueOnError)
+	fs.SetOutput(out)
+	fs.StringVar(&f.repo, "repo", "", "repository path or @alias")
+	fs.StringVar(&f.spec, "spec", "", "task specification file")
+	fs.StringVar(&f.request, "request-id", "", "idempotency key for this submission")
+	fs.BoolVar(&f.foreground, "foreground", false, "run a standalone task in the foreground")
+	fs.StringVar(&f.retryTask, "retry-from-task", "", "predecessor standalone task ID")
+	fs.StringVar(&f.retryRun, "retry-from-run", "", "settled predecessor run ID")
+	fs.StringVar(&f.retryCommit, "retry-from-commit", "", "optional run-witnessed handoff commit")
+	if submit {
+		fs.Usage = func() {
+			_, _ = fmt.Fprintln(out, "Usage: ato run --repo PATH --spec FILE [options]")
+			fs.PrintDefaults()
+		}
+		fs.Func("after", "queue after an existing standalone task in this repository", func(value string) error {
+			if f.after != "" || !contract.ValidID(value, "task") {
+				return fmt.Errorf("expected one predecessor task ID")
+			}
+			f.after = value
+			return nil
+		})
+	}
+	return fs
+}
+
+// Only the parser can distinguish help from a value such as --spec --help.
+// Leave diagnostics for real submissions to the normal, journaled path.
+func runHelp(out io.Writer, argv []string) bool {
+	if !slices.ContainsFunc(argv, func(arg string) bool {
+		return strings.HasPrefix(arg, "-h") || strings.HasPrefix(arg, "--h")
+	}) {
+		return false
+	}
+	var flags localSpecFlags
+	var buf bytes.Buffer
+	if flags.flagSet(&buf, true).Parse(argv) != flag.ErrHelp {
+		return false
+	}
+	_, _ = buf.WriteTo(out)
+	return true
+}
+
 func localSpec(ctx context.Context, opts Options, argv []string, submit bool) int {
 	caller := auth.LocalCaller()
 	var attempt *ports.IngressAttempt
@@ -29,40 +81,23 @@ func localSpec(ctx context.Context, opts Options, argv []string, submit bool) in
 	finish := func(res envelope.Result) int {
 		return emit(opts, ingress.Finish(ctx, store, attempt, res))
 	}
-	fs := flag.NewFlagSet("spec", flag.ContinueOnError)
-	fs.SetOutput(opts.Err)
-	repo := fs.String("repo", "", "")
-	spec := fs.String("spec", "", "")
-	request := fs.String("request-id", "", "")
-	foreground := fs.Bool("foreground", false, "")
-	retryTask := fs.String("retry-from-task", "", "predecessor standalone task ID")
-	retryRun := fs.String("retry-from-run", "", "settled predecessor run ID")
-	retryCommit := fs.String("retry-from-commit", "", "optional run-witnessed handoff commit")
-	var after string
-	if submit {
-		fs.Func("after", "queue after an existing standalone task in this repository", func(value string) error {
-			if after != "" || !contract.ValidID(value, "task") {
-				return fmt.Errorf("expected one predecessor task ID")
-			}
-			after = value
-			return nil
-		})
-	}
-	if fs.Parse(argv) != nil || fs.NArg() != 0 || *repo == "@" || *spec == "" || !submit && (*foreground || *request != "") {
+	var flags localSpecFlags
+	fs := flags.flagSet(opts.Err, submit)
+	if fs.Parse(argv) != nil || fs.NArg() != 0 || flags.repo == "@" || flags.spec == "" || !submit && (flags.foreground || flags.request != "") {
 		return finish(envelope.Fail(ports.ErrUsage, "", nil))
 	}
 	if opts.Host == nil || opts.Host.App == nil {
 		return finish(envelope.Fail(ports.ErrLocalSchemaMismatch, "", nil))
 	}
 	var src ports.SpecSource
-	if strings.HasPrefix(*repo, "@") {
-		src.RepoAlias = ports.RepoAlias(strings.TrimPrefix(*repo, "@"))
+	if strings.HasPrefix(flags.repo, "@") {
+		src.RepoAlias = ports.RepoAlias(strings.TrimPrefix(flags.repo, "@"))
 	} else {
-		src.LocalRepoPath = *repo
+		src.LocalRepoPath = flags.repo
 	}
 	// Read a bounded document and preserve the spec's source directory for
 	// canonical resolution of repository-relative references.
-	path, err := filepath.Abs(*spec)
+	path, err := filepath.Abs(flags.spec)
 	if err != nil {
 		return finish(envelope.Fail(ports.ErrInvalidSpec, "", nil))
 	}
@@ -81,8 +116,8 @@ func localSpec(ctx context.Context, opts Options, argv []string, submit bool) in
 		return finish(envelope.FromError(err))
 	}
 	src.SpecDirectory, src.RawSpec = filepath.Dir(path), raw
-	if *retryTask != "" || *retryRun != "" || *retryCommit != "" {
-		src.RetryFrom = &ports.RetrySource{Task: ports.TaskID(*retryTask), Run: ports.RunID(*retryRun), Commit: ports.GitOID(*retryCommit)}
+	if flags.retryTask != "" || flags.retryRun != "" || flags.retryCommit != "" {
+		src.RetryFrom = &ports.RetrySource{Task: ports.TaskID(flags.retryTask), Run: ports.RunID(flags.retryRun), Commit: ports.GitOID(flags.retryCommit)}
 	}
 	if !submit {
 		result, err := opts.Host.Queries.Validate(ctx, caller, src)
@@ -91,9 +126,9 @@ func localSpec(ctx context.Context, opts Options, argv []string, submit bool) in
 		}
 		return emitValue(opts, result, err)
 	}
-	req := ports.SubmitRequest{SpecSource: src, Foreground: *foreground, After: ports.TaskID(after)}
-	if *request != "" {
-		key := ports.RequestKey(*request)
+	req := ports.SubmitRequest{SpecSource: src, Foreground: flags.foreground, After: ports.TaskID(flags.after)}
+	if flags.request != "" {
+		key := ports.RequestKey(flags.request)
 		req.Key = &key
 	}
 	if ingress.Unavailable(ctx) {

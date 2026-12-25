@@ -4,13 +4,13 @@ package contract
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"io"
 	"math"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
@@ -70,72 +70,37 @@ func parse(data []byte, code ports.ErrorCode) (any, error) {
 
 func parseJSON(data []byte, code ports.ErrorCode, useNumber bool) (any, error) {
 	bad := Error(code, nil)
-	if len(data) > MaxJSONBytes || !utf8.Valid(data) || !validSurrogateEscapes(data) {
+	if len(data) > MaxJSONBytes {
 		return nil, bad
 	}
-	d := json.NewDecoder(bytes.NewReader(data))
-	d.UseNumber()
+	d := jsontext.NewDecoder(bytes.NewReader(data))
 	v, err := readValue(d, 0, bad, useNumber)
 	if err != nil {
 		return nil, bad
 	}
-	if _, err = d.Token(); err != io.EOF {
+	if _, err = d.ReadToken(); err != io.EOF {
 		return nil, bad
 	}
 	return v, nil
 }
 
-// encoding/json substitutes U+FFFD for unpaired escaped surrogates. Check the
-// escape pairs before any string or key reaches the decoder.
-func validSurrogateEscapes(data []byte) bool {
-	inString := false
-	for i := 0; i < len(data); i++ {
-		switch data[i] {
-		case '"':
-			inString = !inString
-		case '\\':
-			if !inString || i+1 >= len(data) {
-				continue
-			}
-			i++
-			if data[i] != 'u' || i+4 >= len(data) {
-				continue
-			}
-			n, err := strconv.ParseUint(string(data[i+1:i+5]), 16, 16)
-			if err != nil {
-				return false
-			}
-			i += 4
-			if n < 0xd800 || n > 0xdfff {
-				continue
-			}
-			if n > 0xdbff || i+6 >= len(data) || data[i+1] != '\\' || data[i+2] != 'u' {
-				return false
-			}
-			low, err := strconv.ParseUint(string(data[i+3:i+7]), 16, 16)
-			if err != nil || low < 0xdc00 || low > 0xdfff {
-				return false
-			}
-			i += 6
-		}
-	}
-	return true
-}
-
-func readValue(d *json.Decoder, depth int, bad error, useNumber bool) (any, error) {
-	token, err := d.Token()
-	if err != nil || depth > maxJSONDepth {
+func readValue(d *jsontext.Decoder, depth int, bad error, useNumber bool) (any, error) {
+	if depth > maxJSONDepth {
 		return nil, bad
 	}
-	switch token {
-	case json.Delim('{'):
+	tok, err := d.ReadToken()
+	if err != nil {
+		return nil, bad
+	}
+	switch tok.Kind() {
+	case '{':
 		obj := make(object)
-		for d.More() {
-			key, err := d.Token()
-			name, ok := key.(string)
-			if err != nil || !ok {
+		for d.PeekKind() != '}' {
+			key, err := d.ReadToken()
+			if err != nil || key.Kind() != '"' {
 				return nil, bad
 			}
+			name := key.String()
 			if _, duplicate := obj[name]; duplicate {
 				return nil, bad
 			}
@@ -144,29 +109,31 @@ func readValue(d *json.Decoder, depth int, bad error, useNumber bool) (any, erro
 				return nil, err
 			}
 		}
-		if last, err := d.Token(); err != nil || last != json.Delim('}') {
+		if _, err := d.ReadToken(); err != nil {
 			return nil, bad
 		}
 		return obj, nil
-	case json.Delim('['):
+	case '[':
 		items := []any{}
-		for d.More() {
+		for d.PeekKind() != ']' {
 			value, err := readValue(d, depth+1, bad, useNumber)
 			if err != nil {
 				return nil, err
 			}
 			items = append(items, value)
 		}
-		if last, err := d.Token(); err != nil || last != json.Delim(']') {
+		if _, err := d.ReadToken(); err != nil {
 			return nil, bad
 		}
 		return items, nil
-	}
-	switch n := token.(type) {
-	case json.Delim:
-		return nil, bad
-	case json.Number:
-		s := string(n)
+	case '"':
+		return tok.String(), nil
+	case 't', 'f':
+		return tok.Bool(), nil
+	case 'n':
+		return nil, nil
+	case '0':
+		s := tok.String()
 		if strings.ContainsAny(s, ".eE") {
 			f, err := strconv.ParseFloat(s, 64)
 			if err != nil || math.IsInf(f, 0) || math.IsNaN(f) {
@@ -182,8 +149,10 @@ func readValue(d *json.Decoder, depth int, bad error, useNumber bool) (any, erro
 		if s == "-0" && !useNumber {
 			return json.Number("0"), nil
 		}
+		return json.Number(s), nil
+	default:
+		return nil, bad
 	}
-	return token, nil
 }
 
 // Encode writes explicitly assembled JSON objects and arrays, typed scalars,
@@ -327,33 +296,9 @@ func appendFloat(dst []byte, f float64) ([]byte, error) {
 }
 
 func appendString(dst []byte, s string) ([]byte, error) {
-	if !utf8.ValidString(s) {
+	out, err := jsontext.AppendQuote(dst, s)
+	if err != nil {
 		return nil, Error(ports.ErrInvalidJSON, nil)
 	}
-	const hex = "0123456789abcdef"
-	dst = append(dst, '"')
-	for i := range len(s) {
-		b := s[i]
-		switch b {
-		case '"', '\\':
-			dst = append(dst, '\\', b)
-		case '\b':
-			dst = append(dst, `\b`...)
-		case '\f':
-			dst = append(dst, `\f`...)
-		case '\n':
-			dst = append(dst, `\n`...)
-		case '\r':
-			dst = append(dst, `\r`...)
-		case '\t':
-			dst = append(dst, `\t`...)
-		default:
-			if b < 32 {
-				dst = append(dst, '\\', 'u', '0', '0', hex[b>>4], hex[b&15])
-			} else {
-				dst = append(dst, b)
-			}
-		}
-	}
-	return append(dst, '"'), nil
+	return out, nil
 }

@@ -158,8 +158,8 @@ func sendLanding(ctx context.Context, repo ports.Repository, p ports.LandingPush
 		receipt.Push = "not_sent"
 		return receipt, err
 	}
-	cmd := gitCommand(ctx, root, env, "-c", "remote.origin.url="+address, "-c", "http.followRedirects=false",
-		"push", "--porcelain", "origin", p.Target+":"+p.Target)
+	args := append([]string{"-c", "remote.origin.url=" + address, "-c", "http.followRedirects=false"}, hostDeliverySettings(address, protocol)...)
+	cmd := gitCommand(ctx, root, env, append(args, "push", "--porcelain", "origin", p.Target+":"+p.Target)...)
 	if held != nil {
 		cmd.ExtraFiles = []*os.File{held}
 	}
@@ -172,7 +172,8 @@ func sendLanding(ctx context.Context, repo ports.Repository, p ports.LandingPush
 	}
 	cmd.WaitDelay = 2 * time.Second
 	out := boundedBuffer{limit: 16 << 10, cancel: cancel}
-	cmd.Stdout = &out
+	var stderr diagnosticBuffer
+	cmd.Stdout, cmd.Stderr = &out, &stderr
 	if err := cmd.Start(); err != nil {
 		receipt.Push = "not_sent"
 		return receipt, err
@@ -183,7 +184,13 @@ func sendLanding(ctx context.Context, repo ports.Repository, p ports.LandingPush
 			receipt.NonFastForward = nonFastForwardPush(out.buf.Bytes(), p.Target)
 			return receipt, failure(ports.ErrHostPushFailed, "origin rejected the landed branch")
 		}
-		return receipt, failure(ports.ErrRequestUnresolved, "the push outcome is unknown")
+		// The reason describes the transport. The remote effect stays unknown
+		// until the original target is observed.
+		diagnosis := ""
+		if ctx.Err() == nil {
+			diagnosis = diagnoseDelivery(stderr.buf.Bytes())
+		}
+		return receipt, failure(ports.ErrRequestUnresolved, withDiagnosis("the push outcome is unknown", diagnosis))
 	}
 	receipt.Push = "pushed"
 	return receipt, nil
@@ -251,13 +258,15 @@ func fetchLandingHead(ctx context.Context, repo ports.Repository, ref string, fo
 	}
 	defer os.RemoveAll(root)
 	env := append(deliveryEnvironment(protocol), "GIT_OBJECT_DIRECTORY="+filepath.Join(string(repo.Key), "objects"))
-	opts := []string{"-c", "http.followRedirects=false", "-c", "fetch.writeCommitGraph=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"}
-	out, code, err := gitLimit(ctx, root, env, nil, 4096, append(opts, "ls-remote", "--exit-code", "--refs", "--", address, ref)...)
+	opts := append([]string{"-c", "http.followRedirects=false", "-c", "fetch.writeCommitGraph=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"},
+		hostDeliverySettings(address, protocol)...)
+	var stderr diagnosticBuffer
+	out, code, err := gitLimitStderr(ctx, root, env, nil, 4096, &stderr, append(opts, "ls-remote", "--exit-code", "--refs", "--", address, ref)...)
 	if code == 2 {
 		return "", origin, nil
 	}
 	if err != nil {
-		return "", "", bad
+		return "", "", failure(ports.ErrHostPushFailed, withDiagnosis("unable to fetch the landing target from origin", diagnoseDelivery(stderr.buf.Bytes())))
 	}
 	var head ports.GitOID
 	for line := range strings.Lines(string(out)) {
@@ -272,9 +281,10 @@ func fetchLandingHead(ctx context.Context, repo ports.Repository, ref string, fo
 	if kind, err := gitText(ctx, root, env, "cat-file", "-t", string(head)); err == nil && kind == "commit" {
 		return head, origin, nil
 	}
-	_, err = git(ctx, root, env, nil, append(opts, "fetch", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance", "--", address, ref)...)
+	stderr = diagnosticBuffer{}
+	_, _, err = gitLimitStderr(ctx, root, env, nil, 64*1024*1024, &stderr, append(opts, "fetch", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance", "--", address, ref)...)
 	if err != nil {
-		return "", "", bad
+		return "", "", failure(ports.ErrHostPushFailed, withDiagnosis("unable to fetch the landing target from origin", diagnoseDelivery(stderr.buf.Bytes())))
 	}
 	value, err := gitText(ctx, root, env, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
 	if err != nil || !contract.ValidOID(ports.GitOID(value)) {
@@ -539,8 +549,18 @@ func observeLandingPush(ctx context.Context, repo ports.Repository, p ports.Land
 	if err != nil || landingOrigin(repo, address, protocol) != p.Remote {
 		return ports.LandingReceipt{}, failure(ports.ErrRequestUnresolved, "original publication endpoint is unavailable")
 	}
-	if observeRemoteDelivery(ctx, filepath.Join(string(repo.Key), "objects"), address, protocol, p.Head, p.Target).State != "verified" {
-		return ports.LandingReceipt{}, failure(ports.ErrRequestUnresolved, "unable to confirm the original push")
+	observed, diagnosis := diagnoseRemoteDelivery(ctx, filepath.Join(string(repo.Key), "objects"), address, protocol, p.Head, p.Target)
+	if observed.State != "verified" {
+		// Every unverified state keeps the original send pending.
+		reason := map[string]string{
+			"not_contained":     "the original target does not contain the landed commit",
+			"target_absent":     "the original target is absent from origin",
+			"proof_unavailable": "the original target could not be verified consistently",
+		}[observed.State]
+		if reason == "" {
+			reason = diagnosis
+		}
+		return ports.LandingReceipt{}, failure(ports.ErrRequestUnresolved, withDiagnosis("unable to confirm the original push", reason))
 	}
 	return ports.LandingReceipt{Target: p.Target, Head: p.Head, Push: "observed"}, nil
 }

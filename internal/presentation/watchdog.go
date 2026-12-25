@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 // Watchdog projects both the historical nested observation and the Go flat record.
@@ -206,42 +207,60 @@ func watchdogNotificationState(alert ports.WatchdogAlert) string {
 	return alert.NotificationState
 }
 
-// watchdogDelivery projects the receipt for the selected alert occurrence,
-// including a failure sent through the primary run outbox.
-func watchdogDelivery(raw json.RawMessage, notice *ports.InterventionNotice) json.RawMessage {
-	if notice == nil || notice.Occurrence == "" || len(notice.Deliveries) == 0 {
-		return raw
-	}
+// publicWatchdog rechecks optional worker_activity fields and projects the
+// selected intervention delivery receipt in a single JSON round-trip.
+func publicWatchdog(raw json.RawMessage, run *ports.RunRecord, notice *ports.InterventionNotice) json.RawMessage {
 	view := publicObject(raw)
-	var alerts []map[string]any
-	if json.Unmarshal(view["alerts"], &alerts) != nil {
+	if view == nil {
 		return raw
 	}
-	d := notice.Deliveries[0]
-	// An explicitly routed delivery has its own destination. Prefer it in
-	// the single-alert summary only when native delivery was unavailable.
-	if d.State == ports.NoticeUnsupported || d.State == ports.NoticeCancelled || d.State == ports.NoticeUnqueued {
-		for _, delivery := range notice.Deliveries[1:] {
-			switch delivery.State {
-			case ports.NoticeSent, ports.NoticeUnknown, ports.NoticePending, ports.NoticeMuted, ports.NoticeAvailable:
-				d = delivery
+	changed := false
+	if observation := publicObject(view["observation"]); observation["worker_activity"] != nil {
+		activity := observation["worker_activity"]
+		delete(observation, "worker_activity")
+		var sampled float64
+		if run != nil && json.Unmarshal(observation["sampled_at"], &sampled) == nil && sampled > 0 {
+			at := record.Time(sampled).Add(time.Microsecond) // The wire timestamp is fractional Unix time.
+			if safe := publicWorkerActivity(activity, run.Binding.RunID, at); safe != nil {
+				observation["worker_activity"], _ = json.Marshal(safe)
 			}
-			if d.State == ports.NoticeSent {
-				break
+		}
+		view["observation"], _ = json.Marshal(observation)
+		changed = true
+	}
+	if notice != nil && notice.Occurrence != "" && len(notice.Deliveries) > 0 {
+		var alerts []map[string]any
+		if json.Unmarshal(view["alerts"], &alerts) == nil {
+			d := notice.Deliveries[0]
+			// An explicitly routed delivery has its own destination. Prefer it in
+			// the single-alert summary only when native delivery was unavailable.
+			if d.State == ports.NoticeUnsupported || d.State == ports.NoticeCancelled || d.State == ports.NoticeUnqueued {
+				for _, delivery := range notice.Deliveries[1:] {
+					switch delivery.State {
+					case ports.NoticeSent, ports.NoticeUnknown, ports.NoticePending, ports.NoticeMuted, ports.NoticeAvailable:
+						d = delivery
+					}
+					if d.State == ports.NoticeSent {
+						break
+					}
+				}
+			}
+			for _, alert := range alerts {
+				if alert["id"] == notice.Occurrence {
+					alert["notification"] = map[string]any{"state": d.State, "error": d.Reason, "destination": d.Destination,
+						"updated_at": d.At, "route_id": d.RouteID}
+					view["alerts"], _ = json.Marshal(alerts)
+					changed = true
+					break
+				}
 			}
 		}
 	}
-	for _, alert := range alerts {
-		if alert["id"] == notice.Occurrence {
-			alert["notification"] = map[string]any{"state": d.State, "error": d.Reason, "destination": d.Destination,
-				"updated_at": d.At, "route_id": d.RouteID}
-			view["alerts"], _ = json.Marshal(alerts)
-			projected, err := json.Marshal(view)
-			if err == nil {
-				return projected
-			}
-			return raw
-		}
+	if !changed {
+		return raw
+	}
+	if projected, err := json.Marshal(view); err == nil {
+		return projected
 	}
 	return raw
 }

@@ -115,7 +115,9 @@ ato project diff TASK_ID --stat
 
 [部署工作台服务](docs/zh/workbench-self-hosting.md)并将 `execution_board_enabled` 设为 `true` 后，运行 `ato web` 打开看板，使用个人凭据登录。该命令只打开已配置的地址。服务需另行提供配置并通过 `ato serve` 或 `ato cluster serve` 启动。
 
-通过 SSH 操作时，用 `ato web --print-url` 查看地址。默认地址为 `http://127.0.0.1:8765/workbench/board/`。使用远程工作台时，将 `ATO_WORKBENCH_URL` 设为完整网址。[看板配置与权限](docs/zh/go/execution-workbench.md)
+用 `ato web --task-id TASK_ID` 直接打开任务。查看子任务时，给 `--task-id` 传入父任务 ID，再加上 `--child-task-id CHILD_ID`。用 `--run-id RUN_ID` 可定位到某次运行。
+
+通过 SSH 操作时，加上 `--print-url` 即可打印链接。默认看板地址为 `http://127.0.0.1:8765/workbench/board/`。使用远程工作台时，将 `ATO_WORKBENCH_URL` 设为看板首页的完整网址。[看板配置与权限](docs/zh/go/execution-workbench.md)
 
 ## 常用命令
 

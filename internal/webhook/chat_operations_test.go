@@ -1,4 +1,4 @@
-package chatbot
+package webhook
 
 import (
 	"encoding/json"
@@ -11,14 +11,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/webhook"
 	"github.com/Aias00/agent-task-orchestrator/internal/webhook/webhooktest"
 )
 
 func TestOperationReplyTruncatesLongLineAtRuneBoundary(t *testing.T) {
 	prefix := strings.Repeat("a", maxChatReplyBytes-2)
 	op := ports.Operation(prefix + "汉字")
-	reply := operationReply(op, webhook.ATOResult{OK: true, Data: []byte(`{}`)})
+	reply := operationReply(op, ATOResult{OK: true, Data: []byte(`{}`)})
 	if !utf8.ValidString(reply) || reply != prefix+"\n…" {
 		t.Fatalf("expected truncation before the split rune, got %d bytes (valid UTF-8: %t)", len(reply), utf8.ValidString(reply))
 	}
@@ -36,8 +35,8 @@ func TestResourceCaptureRejectsRouteNodeChangeAfterAdmission(t *testing.T) {
 	h, _ := fixture.open(t)
 	webhooktest.SendConversation(t, h, "om_capture", "oc_example", "", "", fmt.Sprintf(
 		`/ato op project_resource_capture {"project_id":%q,"repo":"demo","nodes":["node-b"]}`, fixture.project))
-	turn, err := h.ChatHost().NextTurn(t.Context())
-	if err != nil || turn.ID != "om_capture" || turn.Scope == "" {
+	turn, err := h.chatHost().NextTurn(t.Context())
+	if err != nil || turn.id != "om_capture" || turn.Scope == "" {
 		t.Fatalf("missing pending capture: %+v %v", turn, err)
 	}
 	if err := h.Close(); err != nil {
@@ -45,8 +44,8 @@ func TestResourceCaptureRejectsRouteNodeChangeAfterAdmission(t *testing.T) {
 	}
 
 	fixture.node = "node-b"
-	h, cfg := fixture.open(t)
-	host := h.ChatHost()
+	h, _ = fixture.open(t)
+	host := h.chatHost()
 	res, code, err := host.CallOperation(t.Context(), turn.Key, ports.OpProjectResourceCapture)
 	if err != nil || code != "operation_unknown" || res.OK {
 		t.Fatalf("host accepted capture under the new route: %+v, %q, %v", res, code, err)
@@ -55,7 +54,7 @@ func TestResourceCaptureRejectsRouteNodeChangeAfterAdmission(t *testing.T) {
 	if err != nil || stored.Key != turn.Key || stored.Scope != turn.Scope || stored.OperationStarted {
 		t.Fatalf("stale capture changed the persisted turn: %+v %v", stored, err)
 	}
-	worker := chatWorker{runtime: cfg, host: host, now: time.Now}
+	worker := chatWorker{host: host, now: time.Now}
 	if !webhooktest.Step(t, worker.step) {
 		t.Fatal("worker did not process the original pending capture")
 	}
@@ -81,11 +80,11 @@ func TestQueuedStatusCannotAcquireTaskGrantAfterRestart(t *testing.T) {
 	ctx := t.Context()
 	h, _ := fixture.open(t)
 	webhooktest.SendConversation(t, h, "om_before_grant", "oc_example", "", "", command)
-	turn, err := h.ChatHost().NextTurn(ctx)
-	if err != nil || turn.ID != "om_before_grant" || turn.Scope == "" {
+	turn, err := h.chatHost().NextTurn(ctx)
+	if err != nil || turn.id != "om_before_grant" || turn.Scope == "" {
 		t.Fatalf("missing pending status request: %+v %v", turn, err)
 	}
-	if result, code, err := h.ChatHost().CallOperation(ctx, turn.Key, ports.OpStatus); err != nil || code != "operation_task" || result.OK || reads != 0 {
+	if result, code, err := h.chatHost().CallOperation(ctx, turn.Key, ports.OpStatus); err != nil || code != "operation_task" || result.OK || reads != 0 {
 		t.Fatalf("ungranted status: %+v %q, reads %d, err %v", result, code, reads, err)
 	}
 	if err := h.Close(); err != nil {
@@ -93,12 +92,12 @@ func TestQueuedStatusCannotAcquireTaskGrantAfterRestart(t *testing.T) {
 	}
 
 	fixture.taskIDs = []string{webhooktest.TaskID}
-	h, bot := fixture.open(t)
-	host := h.ChatHost()
+	h, _ = fixture.open(t)
+	host := h.chatHost()
 	if result, code, err := host.CallOperation(ctx, turn.Key, ports.OpStatus); err != nil || code != "operation_unknown" || result.OK || reads != 0 {
 		t.Fatalf("stale request obtained the new grant: %+v %q, reads %d, err %v", result, code, reads, err)
 	}
-	worker := chatWorker{runtime: bot, host: host, now: time.Now}
+	worker := chatWorker{host: host, now: time.Now}
 	if !webhooktest.Step(t, worker.step) {
 		t.Fatal("worker did not settle the stale status request")
 	}
@@ -107,7 +106,7 @@ func TestQueuedStatusCannotAcquireTaskGrantAfterRestart(t *testing.T) {
 	}
 	webhooktest.SendConversation(t, h, "om_after_grant", "oc_example", "", "", command)
 	fresh, err := host.NextTurn(ctx)
-	if err != nil || fresh.ID != "om_after_grant" || fresh.Scope == turn.Scope {
+	if err != nil || fresh.id != "om_after_grant" || fresh.Scope == turn.Scope {
 		t.Fatalf("new grant did not change the admitted scope: %+v %v", fresh, err)
 	}
 	if result, code, err := host.CallOperation(ctx, fresh.Key, ports.OpStatus); err != nil || code != "" || !result.OK || reads == 0 {
@@ -143,13 +142,13 @@ func TestFreshTaskMutationRequiresBindingOnCurrentNode(t *testing.T) {
 		return w.Result(), nil
 	}
 	ctx := t.Context()
-	h, bot := fixture.open(t)
+	h, _ := fixture.open(t)
 	webhooktest.SendConversation(t, h, "om_node_a_task", "oc_example", "", "", "/ato run synthetic work")
 	if !webhooktest.Step(t, h.Step) {
 		t.Fatal("fixture task did not submit")
 	}
 	webhooktest.SendConversation(t, h, "om_node_a_stop", "oc_example", "", "", command)
-	worker := chatWorker{runtime: bot, host: h.ChatHost(), now: time.Now}
+	worker := chatWorker{host: h.chatHost(), now: time.Now}
 	if !webhooktest.Step(t, worker.step) || reads != 1 || writes != 1 {
 		t.Fatalf("same-node binding did not authorize the task: reads %d, writes %d", reads, writes)
 	}
@@ -159,10 +158,10 @@ func TestFreshTaskMutationRequiresBindingOnCurrentNode(t *testing.T) {
 
 	fixture.node = "node-b"
 	h, _ = fixture.open(t)
-	host := h.ChatHost()
+	host := h.chatHost()
 	webhooktest.SendConversation(t, h, "om_node_b_stop", "oc_example", "", "", command)
 	turn, err := host.NextTurn(ctx)
-	if err != nil || turn.ID != "om_node_b_stop" {
+	if err != nil || turn.id != "om_node_b_stop" {
 		t.Fatalf("missing fresh task command: %+v %v", turn, err)
 	}
 	res, code, err := host.CallOperation(ctx, turn.Key, ports.OpStop)

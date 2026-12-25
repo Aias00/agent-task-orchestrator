@@ -2,7 +2,7 @@ package application_test
 
 import (
 	"context"
-	"fmt"
+	"database/sql"
 	"testing"
 	"time"
 
@@ -14,8 +14,6 @@ import (
 type triggerTaskFixture struct {
 	application.NativeProjectTasks
 	binding ports.TaskBinding
-	status  ports.StatusView
-	resumes int
 }
 
 func (n *triggerTaskFixture) AuthorizeTask(_ context.Context, _ ports.Caller, _ ports.TaskTarget, _ ports.Operation) (ports.TaskBinding, error) {
@@ -29,25 +27,11 @@ func (n *triggerTaskFixture) CheckProjectTaskRepo(_ context.Context, _ ports.Cal
 	return nil
 }
 
-func (n *triggerTaskFixture) TriggerStatus(context.Context, ports.Caller, ports.TaskTarget) (ports.StatusView, error) {
-	return n.status, nil
-}
-
-func (n *triggerTaskFixture) TriggerResume(_ context.Context, _ ports.Caller, q ports.ResumeRequest) (ports.ControlReceipt, error) {
-	if !q.Automatic || q.Key == nil || q.Target.TaskID != n.binding.ID {
-		return ports.ControlReceipt{}, fmt.Errorf("automatic resume was not fenced")
-	}
-	n.resumes++
-	return ports.ControlReceipt{Task: n.binding, State: ports.EffectApplied}, nil
-}
-
 func triggerLinkedIssue(t *testing.T, f projectFixture) (ports.Issue, *triggerTaskFixture) {
 	t.Helper()
 	i := f.issue(t, "fixture-issue", "Existing issue")
 	native := &triggerTaskFixture{binding: ports.TaskBinding{ID: "task-11111111111111111111111111111111", Kind: ports.StandaloneTask,
 		Owner: operator.Principal, Repository: ports.Repository{Alias: "demo"}}}
-	native.status = ports.StatusView{Task: ports.TaskSummary{Task: native.binding, State: "blocked"},
-		Execution: ports.ExecutionView{Current: true, Explanation: ports.Explanation{State: "idle"}}}
 	f.app.Tasks, f.other.Tasks = native, native
 	_, err := f.app.LinkIssueTask(t.Context(), operator, ports.LinkIssueTask{IssueMutation: ports.IssueMutation{Issue: i.ID, Expected: i.Revision, Key: "link-root"},
 		Root: native.binding.ID, Purpose: "fixture", Primary: true})
@@ -56,22 +40,15 @@ func triggerLinkedIssue(t *testing.T, f projectFixture) (ports.Issue, *triggerTa
 	return i, native
 }
 
-func TestHistoricalTaskVCSReadbackAndRetiredWrites(t *testing.T) {
+func TestHistoricalTaskVCSReadback(t *testing.T) {
 	f := projectSetup(t)
 	issue, native := triggerLinkedIssue(t, f)
 	receipt := ports.VCSReceipt{ID: "retained-vcs", State: "unknown", Subject: ports.VCSSubject{
 		Issue: issue.ID, Project: issue.Project, Root: native.binding.ID, Remote: "retired-provider",
 	}}
-	projectMust(t, f.app.Repository.Write(t.Context(), func(tx ports.ProjectWriteTx) error {
-		return tx.InsertVCSIntent(ports.VCSIntent{Receipt: receipt, Caller: operator, Issued: true, Marker: "retained-correlation"})
-	}))
-	_, err := f.app.BindVCS(t.Context(), operator, "retired-bind", receipt.Subject, 1)
-	projectCode(t, err, ports.ErrUnsupportedCapability)
-	_, err = f.app.ReceiveTrigger(t.Context(), issue.Project, "provider-event", ports.TriggerDelivery{
-		Source: "github", Event: "pull_request.opened", ObservedBody: contract.SHA256([]byte("body")),
-		SourceBinding: contract.SHA256([]byte("source")),
+	seedHistoricalRows(t, f.path, func(tx *sql.Tx) {
+		seedVCSIntent(t, tx, ports.VCSIntent{Receipt: receipt, Caller: operator, Issued: true, Marker: "retained-correlation"})
 	})
-	projectCode(t, err, ports.ErrUnsupportedCapability)
 	rows, err := f.app.TaskVCS(t.Context(), operator, native.binding.ID)
 	projectMust(t, err)
 	if len(rows) != 1 || rows[0] != receipt {
@@ -104,15 +81,10 @@ func TestHistoricalWakeupInboxFollowsCurrentAssignmentAndMembership(t *testing.T
 		ID: "retained-reminder", Project: rule.Project, Rule: rule.ID, Version: rule.Version,
 		Issue: issue.ID, Recipient: assignee.Principal, State: "accepted", At: time.Now(),
 	}}
-	projectMust(t, f.app.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
-		if err := tx.InsertTriggerVersion(ports.TriggerVersion{Rule: rule, Caller: operator}); err != nil {
-			return err
-		}
-		if err := tx.InsertTriggerRecord(reminder); err != nil {
-			return err
-		}
-		return tx.UpdateTriggerRecord(reminder)
-	}))
+	seedHistoricalRows(t, f.path, func(tx *sql.Tx) {
+		seedTriggerVersion(t, tx, ports.TriggerVersion{Rule: rule, Caller: operator})
+		seedTriggerRecord(t, tx, reminder)
+	})
 	checkInbox := func(c ports.Caller, want ports.RequestKey) {
 		t.Helper()
 		inbox, err := f.app.WakeupInbox(ctx, c)

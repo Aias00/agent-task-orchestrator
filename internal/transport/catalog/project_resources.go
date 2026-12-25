@@ -25,9 +25,6 @@ func init() {
 	} {
 		m.MCPTool = "ato_" + string(m.Operation)
 		LocalOperations[m.Operation] = m
-		if m.Mutation {
-			Mutations[m.Operation] = true
-		}
 	}
 }
 

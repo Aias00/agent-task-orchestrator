@@ -65,47 +65,29 @@ func (s *Store) WithParentNotice(ctx context.Context, id ports.TaskID, notice po
 }
 
 func (s *Store) SampleParentProgress(ctx context.Context, id ports.TaskID, interval time.Duration, mode ports.NotificationMode, render record.ParentProgressRenderer, readers ...ports.ParentActivityReader) error {
-	read := func(tx pgx.Tx, lock bool) (p clusterParent, created, now time.Time, err error) {
-		p, err = s.parent(ctx, tx, id, lock)
-		if err != nil || p.Status != "running" || len(p.Definition.NodeRepositories) == 0 {
-			return
-		}
-		for node, repo := range p.Definition.NodeRepositories {
-			if grantErr := requireParentGrant(ctx, tx, p.Task.Owner, node, repo.Alias); grantErr != nil {
-				if !record.Is(grantErr, ports.ErrForbidden) {
-					err = grantErr
-				}
-				return
+	return record.SampleParentProgress(ctx, interval, mode, render, readers, func(ctx context.Context, write bool, fn func(*record.Parent, time.Time, time.Time, func(*record.Parent) error) error) error {
+		return s.tx(ctx, !write, true, func(tx pgx.Tx) error {
+			p, err := s.parent(ctx, tx, id, write)
+			if err != nil || p.Status != "running" || len(p.Definition.NodeRepositories) == 0 {
+				return err
 			}
-		}
-		var seconds float64
-		err = tx.QueryRow(ctx, "SELECT created_at,clock_timestamp() FROM ato_cluster.workflows WHERE id=$1", id).Scan(&seconds, &now)
-		return p, record.Time(seconds), now.UTC(), err
-	}
-	var samples []ports.MemberActivity
-	if len(readers) > 0 && readers[0] != nil {
-		var p clusterParent
-		var created, now time.Time
-		if err := s.tx(ctx, true, true, func(tx pgx.Tx) (err error) {
-			p, created, now, err = read(tx, false)
-			return err
-		}); err != nil {
-			return err
-		}
-		if created.IsZero() || !p.ProgressDue(created, now, interval, mode) {
-			return nil
-		}
-		samples = readers[0](ctx, p.ParentSnapshot)
-	}
-	return s.tx(ctx, false, true, func(tx pgx.Tx) error {
-		p, created, now, err := read(tx, true)
-		if err != nil || created.IsZero() {
-			return err
-		}
-		if !p.CaptureProgress(created, now, interval, mode, render, samples...) {
-			return nil
-		}
-		return saveParentOutbox(ctx, tx, &p.Parent)
+			for node, repo := range p.Definition.NodeRepositories {
+				if grantErr := requireParentGrant(ctx, tx, p.Task.Owner, node, repo.Alias); grantErr != nil {
+					if record.Is(grantErr, ports.ErrForbidden) {
+						return nil
+					}
+					return grantErr
+				}
+			}
+			var seconds float64
+			var now time.Time
+			if err := tx.QueryRow(ctx, "SELECT created_at,clock_timestamp() FROM ato_cluster.workflows WHERE id=$1", id).Scan(&seconds, &now); err != nil {
+				return err
+			}
+			return fn(&p.Parent, record.Time(seconds), now.UTC(), func(updated *record.Parent) error {
+				return saveParentOutbox(ctx, tx, updated)
+			})
+		})
 	})
 }
 

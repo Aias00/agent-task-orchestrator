@@ -623,14 +623,11 @@ func TestNodeProxySecurityBoundary(t *testing.T) {
 	if _, err := callNodeAuthority[struct{}](t.Context(), c, proxyNodeA, opFinishFence, proxyFenceFinish{Session: start.Session, Commit: &commit}); err != nil || proxyOutcome(t, a) != nil {
 		t.Fatalf("owner finish: %v", err)
 	}
-	if _, err := c.AdmitCommand(t.Context(), ports.ClusterAdmission{}); errorCode(err) != ports.ErrForbidden {
-		t.Fatalf("controller-only admission: %v", err)
+	if _, ok := any(c).(ports.ClusterAuthorityTx); ok {
+		t.Fatal("NodeProxyClient must not implement controller-only ClusterAuthorityTx")
 	}
-	if _, err := c.ClaimTask(t.Context(), "owner", time.Second); errorCode(err) != ports.ErrForbidden {
-		t.Fatalf("controller-only claim: %v", err)
-	}
-	if _, err := c.CreateParent(t.Context(), ports.ParentAdmission{}); errorCode(err) != ports.ErrForbidden {
-		t.Fatalf("controller-only parent creation: %v", err)
+	if _, ok := any(c).(ports.ParentAuthority); ok {
+		t.Fatal("NodeProxyClient must not implement controller-only ParentAuthority")
 	}
 }
 

@@ -1,6 +1,7 @@
 package webhook
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -121,9 +122,9 @@ type ingress struct {
 func newIngress(db *store, cfg settings) *ingress {
 	cfg.feishu.groupUsers = cfg.groups
 	cfg.feishu.messaging = cfg.feishuSecret != ""
-	cfg.feishu.conversation = cfg.chat != nil && cfg.chat.ModelEnabled()
+	cfg.feishu.conversation = cfg.chat != nil
 	if cfg.feishu.conversation {
-		cfg.feishu.isOperation = cfg.chat.IsOperation
+		cfg.feishu.isOperation = cfg.chat.isOperation
 	}
 	adapters := map[string]adapter{}
 	if cfg.feishu.app != "" {
@@ -215,13 +216,13 @@ func (h *ingress) admit(ctx context.Context, m message, now time.Time) error {
 		}
 		return h.store.admitSpecial(ctx, job, now)
 	}
-	if m.kind == ChatTurn {
+	if m.kind == chatTurnKind {
 		routes := h.cfg.chatRoutes(m)
 		if len(routes) == 0 {
 			return nil
 		}
-		host := chatHost{store: h.store, cfg: h.cfg, ato: h.ato, inbound: &chatAdmission{message: m, routes: routes, now: now}}
-		legacy, err := h.cfg.chat.Admit(ctx, host, m.forChat(), routes.forChat(), now)
+		host := chatHost{store: h.store, cfg: h.cfg, ato: h.ato}
+		legacy, err := host.admitChat(ctx, m, routes, now)
 		if err != nil || !legacy {
 			return err
 		}
@@ -242,8 +243,23 @@ func (h *ingress) admit(ctx context.Context, m message, now time.Time) error {
 }
 
 func DecodeObject(raw []byte, dst any) bool {
-	_, err := (contract.Codec{}).StrictObject(raw, ports.ErrInvalidJSON)
-	return err == nil && json.Unmarshal(raw, dst) == nil
+	return decodeObject(raw, dst, false)
+}
+
+func decodeStrictObject(raw []byte, dst any) bool {
+	return decodeObject(raw, dst, true)
+}
+
+func decodeObject(raw []byte, dst any, strict bool) bool {
+	if _, err := (contract.Codec{}).StrictObject(raw, ports.ErrInvalidJSON); err != nil {
+		return false
+	}
+	if !strict {
+		return json.Unmarshal(raw, dst) == nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(dst) == nil
 }
 
 func writeJSON(w http.ResponseWriter, value any) {

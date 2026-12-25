@@ -2,6 +2,7 @@ package integrationtests
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 	"time"
 
@@ -16,7 +17,7 @@ import (
 
 func TestCollaborationDeliveryTriggerRepositoryGrantsOnRESTAndMCP(t *testing.T) {
 	f := newIssueWorkbench(t, newLocal(t))
-	f.handler = (&rest.Service{Config: f.cfg, Gateway: f.gw, Ops: catalog.Operations(false), MCPPath: "/mcp"}).NewHandler()
+	f.handler = (&rest.Service{Config: f.cfg, Gateway: f.gw, Ops: catalog.Operations(), MCPPath: "/mcp"}).NewHandler()
 	i, _ := deliveryStandalone(t, f, "blocked")
 	path := "/api/v1/projects/" + string(f.project.ID) + "/trigger-rules"
 	actor := f.cfg.Principals["fixture"]
@@ -25,15 +26,13 @@ func TestCollaborationDeliveryTriggerRepositoryGrantsOnRESTAndMCP(t *testing.T) 
 		Action: "remind", State: "active", Source: "schedule", Issue: i.ID, TimeZone: "America/Los_Angeles", WindowSeconds: 900}
 	receipt := ports.TriggerReceipt{ID: "historical-scheduled-reminder", Project: rule.Project, Rule: rule.ID, Version: 1,
 		Issue: i.ID, State: "pending", At: time.Now()}
-	must(t, f.projects.Repository.Write(f.ctx, func(tx ports.ProjectWriteTx) error {
-		if err := tx.InsertTriggerVersion(ports.TriggerVersion{Rule: rule, Caller: caller}); err != nil {
-			return err
-		}
-		return tx.InsertTriggerRecord(ports.TriggerRecord{Receipt: receipt})
-	}))
+	seedHistoricalRows(t, f.path, func(tx *sql.Tx) {
+		seedTriggerVersion(t, tx, ports.TriggerVersion{Rule: rule, Caller: caller})
+		seedTriggerRecord(t, tx, ports.TriggerRecord{Receipt: receipt})
+	})
 	rulePath := path + "/" + rule.ID
 	requireReply(t, f.call(t, "GET", rulePath, "", nil), ports.ErrForbidden)
-	f.projects.TriggerGrantCurrent = host.ProjectTriggerGrant(f.cfg)
+	f.projects.RepositoryGrant = host.ProjectRepositoryGrant(f.cfg)
 	seen := deliveryMCP(t, f.localFixture, f.handler, "trigger_rule_get", map[string]any{"project_id": f.project.ID, "rule_id": rule.ID})
 	requireReply(t, seen, "")
 	if got := decode[ports.TriggerRule](t, seen.Data); got.Version != rule.Version || got.TimeZone != rule.TimeZone {
@@ -89,13 +88,13 @@ func TestCollaborationDeliveryAutomaticResumeReconcilesNativeReceiptAfterRestart
 	id := ports.RequestKey("retained-resume")
 	expected := ports.ResumeBinding{Run: pointer(runOne), Epoch: row.Summary.Task.ControlEpoch, Generation: row.Summary.Task.Generation}
 	receipt := ports.TriggerReceipt{ID: id, Project: rule.Project, Rule: rule.ID, Version: 1, Issue: issue.ID, State: "unknown", At: time.Now()}
-	must(t, f.projects.Repository.Write(f.ctx, func(tx ports.ProjectWriteTx) error {
-		if err := tx.InsertTriggerVersion(ports.TriggerVersion{Rule: rule, Caller: actor}); err != nil {
-			return err
-		}
-		return tx.InsertTriggerRecord(ports.TriggerRecord{Receipt: receipt, Issued: true, Resume: &expected})
-	}))
-	_, err := native.TriggerResume(f.ctx, actor, ports.ResumeRequest{Automatic: true, Expected: &expected,
+	seedHistoricalRows(t, f.path, func(tx *sql.Tx) {
+		seedTriggerVersion(t, tx, ports.TriggerVersion{Rule: rule, Caller: actor})
+		seedTriggerRecord(t, tx, ports.TriggerRecord{Receipt: receipt, Issued: true, Resume: &expected})
+	})
+	call, err := native.Reload(f.ctx, actor)
+	must(t, err)
+	_, err = f.app.Resume(call, actor, ports.ResumeRequest{Automatic: true, Expected: &expected,
 		Mutation: ports.Mutation{Target: ports.TaskTarget{TaskID: rule.Root}, Key: &id}})
 	must(t, err)
 	repo, err := sqlite.OpenProjects(f.ctx, f.path, "local", false)
@@ -103,7 +102,7 @@ func TestCollaborationDeliveryAutomaticResumeReconcilesNativeReceiptAfterRestart
 	defer repo.Close()
 	must(t, sqlite.DrainProjects(f.ctx, f.path, "local"))
 	f.projects.Repository, f.projects.Tasks = repo, native
-	f.projects.TriggerGrantCurrent = func(c ports.Caller, alias ports.RepoAlias, scope ports.Scope) bool {
+	f.projects.RepositoryGrant = func(_ context.Context, c ports.Caller, alias ports.RepoAlias, scope ports.Scope) bool {
 		return c == auth.LocalCaller() && alias == "demo" && scope == ports.ScopeControl
 	}
 	for range 2 {

@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -209,4 +210,31 @@ func DAGLifecycleFacts(kind, raw string) (string, map[string]any) {
 		}
 	}
 	return kind, facts
+}
+
+func ValidateLifecyclePage(cursor int64, limit int) error {
+	if cursor < 0 || limit < 1 || limit > 100 {
+		return Error(ports.ErrUsage)
+	}
+	return nil
+}
+
+func CollectLifecyclePage(next func() bool, rowErr func() error, limit int, prefix string, parent ports.TaskID, scan func() (ports.LifecycleEntry, error)) (ports.LifecyclePage, error) {
+	out := ports.LifecyclePage{Entries: []ports.LifecycleEntry{}}
+	for next() {
+		if len(out.Entries) == limit {
+			cursor := out.Entries[limit-1].Cursor
+			out.Next = &cursor
+			break
+		}
+		entry, err := scan()
+		if err != nil {
+			return out, err
+		}
+		if prefix != "" {
+			entry.EventID = fmt.Sprintf("%s:%s:%d", prefix, parent, entry.Cursor)
+		}
+		out.Entries = append(out.Entries, entry)
+	}
+	return out, rowErr()
 }

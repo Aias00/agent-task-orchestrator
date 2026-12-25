@@ -74,7 +74,7 @@ func TestRetryHostGitReconcilesOriginalPush(t *testing.T) {
 			defer other.Close()
 			repo := r.engine.Products.(*gitops.Repository)
 			started := 0
-			*fixtureExecutorFields(r.engine).Products = lostPushReply{Repository: repo, fault: func(ctx context.Context, c ports.GitCandidate, p ports.PublicationPush) error {
+			r.engine.Products = lostPushReply{Repository: repo, fault: func(ctx context.Context, c ports.GitCandidate, p ports.PublicationPush) error {
 				started++
 				_, err := other.RequestStop(ctx, ports.StopRequest{TaskID: taskOne, ExpectedRun: &c.Run.RunID})
 				requireCode(t, err, ports.ErrBusy)
@@ -105,7 +105,7 @@ func TestRetryHostGitReconcilesOriginalPush(t *testing.T) {
 			cfg := publicationReviewer(t)
 			requireCode(t, other.SetReviewer(r.ctx, pending, cfg), ports.ErrBusy)
 			retryPrepareKind(t, r, ports.RunHostGit)
-			*fixtureExecutorFields(r.engine).Products = repo
+			r.engine.Products = repo
 			switch test.name {
 			case "known rejection without settlement":
 				// Receipts settle even when the original endpoint is offline.
@@ -225,7 +225,7 @@ func TestRetryHostGitRefusesDriftAfterPush(t *testing.T) {
 				must(t, os.WriteFile(filepath.Join(bare, "hooks", "pre-receive"), []byte(gate), 0700))
 				repo := r.engine.Products.(*gitops.Repository)
 				if beforeRetry {
-					*fixtureExecutorFields(r.engine).Products = lostPushReply{Repository: repo, fault: func(ctx context.Context, c ports.GitCandidate, p ports.PublicationPush) error {
+					r.engine.Products = lostPushReply{Repository: repo, fault: func(ctx context.Context, c ports.GitCandidate, p ports.PublicationPush) error {
 						_, err := repo.DeliverPublication(ctx, c, p, true)
 						must(t, err)
 						removePublicationPushFile(t, repo)
@@ -266,7 +266,7 @@ func TestRetryHostGitRefusesDriftAfterPush(t *testing.T) {
 				}
 				if beforeRetry {
 					retryPrepareKind(t, r, ports.RunHostGit)
-					*fixtureExecutorFields(r.engine).Products = repo
+					r.engine.Products = repo
 					requireCode(t, r.engine.Execute(r.ctx, r.prep), want)
 				} else {
 					must(t, os.WriteFile(filepath.Join(bare, "release"), nil, 0600))
@@ -304,7 +304,7 @@ func TestRetryHostGitRevalidatesLegacyPushProduct(t *testing.T) {
 			git(r.root, "clone", "--bare", "--", r.repo.Root, bare)
 			git(r.repo.Root, "remote", "add", "origin", bare)
 			repo := r.engine.Products.(*gitops.Repository)
-			*fixtureExecutorFields(r.engine).Products = publicationPreparationFault{Repository: repo, effect: func(ctx context.Context, c ports.GitCandidate) (ports.GitPublication, error) {
+			r.engine.Products = publicationPreparationFault{Repository: repo, effect: func(ctx context.Context, c ports.GitCandidate) (ports.GitPublication, error) {
 				pub, err := repo.PublishRefCAS(ctx, c)
 				must(t, err)
 				if pub.Landing == nil || pub.Landing.Push != "pushed" || pub.Landing.Intent != "" {
@@ -335,7 +335,7 @@ func TestRetryHostGitRevalidatesLegacyPushProduct(t *testing.T) {
 			if file == "README.md" {
 				want = ports.ErrGuardrailViolation
 			}
-			*fixtureExecutorFields(r.engine).Products = repo
+			r.engine.Products = repo
 			retryPrepareKind(t, r, ports.RunHostGit)
 			requireCode(t, r.engine.Execute(r.ctx, r.prep), want)
 			blocked, err := r.store.Task(r.ctx, taskOne)
@@ -370,7 +370,7 @@ func TestRetryHostGitPushLeavesUnwitnessedCASPending(t *testing.T) {
 	wt := r.prep.Worktree
 	file := filepath.Join(wt.Path, "app.py")
 	repo := r.engine.Products.(*gitops.Repository)
-	*fixtureExecutorFields(r.engine).Products = publicationPreparationFault{Repository: repo, effect: func(ctx context.Context, c ports.GitCandidate) (ports.GitPublication, error) {
+	r.engine.Products = publicationPreparationFault{Repository: repo, effect: func(ctx context.Context, c ports.GitCandidate) (ports.GitPublication, error) {
 		must(t, os.WriteFile(file, []byte("drift after candidate saved"), 0600))
 		pub, _, err := repo.PreparePublicationPush(ctx, c, "", true)
 		return pub, err
@@ -383,7 +383,7 @@ func TestRetryHostGitPushLeavesUnwitnessedCASPending(t *testing.T) {
 		t.Fatalf("expected a candidate without a send: %+v", pending.HostGit)
 	}
 	must(t, os.WriteFile(file, []byte("# turn 1"), 0600))
-	*fixtureExecutorFields(r.engine).Products = repo
+	r.engine.Products = repo
 	retryPrepareKind(t, r, ports.RunHostGit)
 	requireCode(t, r.engine.Execute(r.ctx, r.prep), ports.ErrRequestUnresolved)
 	final, err := r.store.Task(r.ctx, taskOne)

@@ -1,6 +1,7 @@
 package application_test
 
 import (
+	"database/sql"
 	"reflect"
 	"testing"
 	"time"
@@ -34,9 +35,9 @@ func TestStandaloneDeliveryFactsRequiresIssueAndTaskAccess(t *testing.T) {
 		Issue: issue.ID, Project: issue.Project, Root: root,
 	}, Fact: &ports.VCSFact{Provider: "GitHub", Repository: "fixture/repo", State: "merged", Base: "main",
 		ObservedAt: now, MergeCommit: "04e0815100000000000000000000000000000000"}}
-	projectMust(t, f.app.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
-		return tx.InsertVCSIntent(ports.VCSIntent{Receipt: historical, Caller: operator, Issued: true})
-	}))
+	seedHistoricalRows(t, f.path, func(tx *sql.Tx) {
+		seedVCSIntent(t, tx, ports.VCSIntent{Receipt: historical, Caller: operator, Issued: true})
+	})
 	for _, c := range []ports.Caller{member, outsider} {
 		got, err := f.app.TaskDeliveryFacts(ctx, c, root)
 		projectCode(t, err, ports.ErrNotFound)

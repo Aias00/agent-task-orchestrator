@@ -1,4 +1,4 @@
-package chatbot
+package webhook
 
 import (
 	"bytes"
@@ -12,10 +12,9 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/webhook"
 )
 
-type chatConfig struct {
+type conversationConfig struct {
 	CodexProvider string   `json:"codex_provider,omitempty"`
 	BaseURL       string   `json:"base_url"`
 	TokenEnv      string   `json:"token_env,omitempty"`
@@ -31,19 +30,19 @@ type chatSettings struct {
 	actions, operations                   bool
 }
 
-func compileChat(cfg *chatConfig, replies bool) (*chatSettings, error) {
+func compileChat(cfg *conversationConfig, replies bool) (*chatSettings, error) {
 	if cfg == nil {
 		return nil, nil
 	}
 	if !replies {
 		return nil, errors.New("conversation requires Feishu replies")
 	}
-	if !webhook.Visible(cfg.Model, 128) || strings.ContainsRune(cfg.Model, ' ') {
+	if !Visible(cfg.Model, 128) || strings.ContainsRune(cfg.Model, ' ') {
 		return nil, errors.New("conversation.model must name one model")
 	}
 	// Apply the same fixed-origin restrictions as ATO. The inference route
 	// never follows redirects, uses a proxy, or accepts a model-supplied URL.
-	u, err := webhook.InferenceOrigin(cfg.BaseURL)
+	u, err := serviceBaseURL(cfg.BaseURL, false)
 	if err != nil {
 		return nil, errors.New("conversation.base_url must be an HTTPS origin or a loopback HTTP origin")
 	}
@@ -60,7 +59,7 @@ func compileChat(cfg *chatConfig, replies bool) (*chatSettings, error) {
 			return nil, errors.New("configured Codex inference provider could not be matched")
 		}
 	} else if cfg.TokenEnv != "" {
-		s.token, err = webhook.EnvironmentSecret(cfg.TokenEnv, "conversation.token_env")
+		s.token, err = secret(cfg.TokenEnv, "conversation.token_env")
 		if err != nil || strings.ContainsRune(s.token, ' ') {
 			return nil, errors.New("conversation.token_env must name a bearer credential without whitespace")
 		}
@@ -142,7 +141,7 @@ func (m chatModel) decide(ctx context.Context, lines []chatLine) (chatDecision, 
 		} `json:"choices"`
 	}
 	if resp.StatusCode != http.StatusOK || err != nil || len(raw) > maxReceiptBytes ||
-		!webhook.DecodeObject(raw, &response) || len(response.Choices) != 1 {
+		!DecodeObject(raw, &response) || len(response.Choices) != 1 {
 		return chatDecision{}, errChatModel
 	}
 	choice := response.Choices[0]
@@ -165,12 +164,7 @@ func emptyJSON(raw json.RawMessage) bool {
 func parseChatDecision(content string) (chatDecision, error) {
 	var d chatDecision
 	raw := []byte(content)
-	if len(raw) > 12<<10 || !webhook.DecodeObject(raw, &d) {
-		return d, errChatModel
-	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&d) != nil {
+	if len(raw) > 12<<10 || !decodeStrictObject(raw, &d) {
 		return d, errChatModel
 	}
 	var fields map[string]json.RawMessage
@@ -180,12 +174,12 @@ func parseChatDecision(content string) (chatDecision, error) {
 	}
 	d.Reply = strings.TrimSpace(d.Reply)
 	switch {
-	case webhook.ValidMaterial(d.Reply, maxChatReplyBytes):
+	case ValidMaterial(d.Reply, maxChatReplyBytes):
 		return d, nil
 	case contract.ValidAlias(d.Inspect), contract.ValidAlias(d.CleanupList), d.CleanupFirst > 0:
 		return d, nil
 	case d.Action != nil &&
-		(d.Action.Repo == "" || contract.ValidAlias(d.Action.Repo)) && webhook.ValidMaterial(strings.TrimSpace(d.Action.Request), maxTaskBytes):
+		(d.Action.Repo == "" || contract.ValidAlias(d.Action.Repo)) && ValidMaterial(strings.TrimSpace(d.Action.Request), maxTaskBytes):
 		return d, nil
 	default:
 		return chatDecision{}, errChatModel
@@ -193,5 +187,5 @@ func parseChatDecision(content string) (chatDecision, error) {
 }
 
 func newChatModel(cfg *chatSettings) chatModel {
-	return chatModel{cfg: cfg, client: webhook.NewDirectClient(90*time.Second, 60*time.Second)}
+	return chatModel{cfg: cfg, client: directClient(90*time.Second, 60*time.Second)}
 }

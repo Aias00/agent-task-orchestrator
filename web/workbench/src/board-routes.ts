@@ -14,6 +14,10 @@ export interface Route {
 
 const filterKeys = ['project_id', 'display_phase', 'responsible', 'node', 'search'] as const;
 
+export function activeFilterCount(filters: Filters) {
+   return filterKeys.filter(key => filters[key]?.trim()).length;
+}
+
 function directory(path: string) {
    return path.endsWith('/') ? path : path + '/';
 }

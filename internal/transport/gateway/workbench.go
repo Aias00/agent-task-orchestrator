@@ -123,7 +123,7 @@ func (g *Gateway) workbench(ctx context.Context, c ports.Caller, op ports.Operat
 	}
 	var q workbenchArgs
 	if !decodeArguments(normalized, &q) || len(q.Cursor) > 128 || q.Limit < 0 || q.Limit > 200 ||
-		catalog.Mutations[op] && !contract.ValidRequestKey(string(q.Key)) {
+		catalog.RequiresRequestKey(op) && !contract.ValidRequestKey(string(q.Key)) {
 		return envelope.Fail(ports.ErrUsage, "", nil)
 	}
 	if q.Expected != nil {
@@ -490,13 +490,7 @@ func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operat
 	case "", ports.OpTaskSurface:
 		q.Operation = ports.OpTaskSurface
 		args["details"] = true
-		if q.Cursor != "" {
-			args["cursor"] = q.Cursor
-		}
 	case ports.OpEvidence, ports.OpReviews, ports.OpDiff:
-		if q.Cursor != "" {
-			args["cursor"] = q.Cursor
-		}
 	default:
 		return nil, contract.Error(ports.ErrUsage, nil)
 	}
@@ -529,7 +523,12 @@ func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operat
 	}
 	if _, shared := ports.ProjectEvidence(authorized, c); shared && q.Operation == ports.OpTaskSurface {
 		delete(args, "details")
-		delete(args, "cursor")
+	} else if q.Cursor != "" {
+		cursor, err := strconv.ParseInt(q.Cursor, 10, 64)
+		if err != nil {
+			return nil, contract.Error(ports.ErrUsage, nil)
+		}
+		args["cursor"] = cursor
 	}
 	result := g.Call(authorized, c, q.Operation, args)
 	if result.OK {

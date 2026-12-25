@@ -6,7 +6,6 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
@@ -180,11 +179,9 @@ func (s *Parents) find(ctx context.Context, tx *sql.Tx, i ports.RequestIntent) (
 	}
 	var id ports.TaskID
 	var d ports.SHA256
-	e := tx.QueryRowContext(ctx, "SELECT id,request_digest FROM workflows WHERE owner=? AND request_key=?", i.Caller.Principal, i.Key).Scan(&id, &d)
-	if errors.Is(e, sql.ErrNoRows) {
+	if e := tx.QueryRowContext(ctx, "SELECT id,request_digest FROM workflows WHERE owner=? AND request_key=?", i.Caller.Principal, i.Key).Scan(&id, &d); errors.Is(e, sql.ErrNoRows) {
 		return nil, nil
-	}
-	if e != nil {
+	} else if e != nil {
 		return nil, e
 	}
 	if d != i.Digest {
@@ -253,44 +250,20 @@ func (s *Parents) CreateParent(ctx context.Context, a ports.ParentAdmission) (ou
 		if retired {
 			return record.Error(ports.ErrLegacyTaskState)
 		}
-		id, e := record.ID("task")
+		p, ids, e := record.NewParentForStore(s.codec, a, "local", "")
 		if e != nil {
 			return e
 		}
-		p, e := record.ParentForCreate(s.codec, a, ports.TaskID(id), "local", "")
-		if e != nil {
+		if e = local.read(ctx, func(taskTx *sql.Tx) error {
+			if err := admission(ctx, taskTx); err != nil {
+				return err
+			}
+			return checkLocalTaskCollision(ctx, taskTx, ids)
+		}); e != nil {
 			return e
 		}
-		ids := []ports.TaskID{p.Task.ID, p.Final.Task.ID}
-		for _, c := range p.Children {
-			ids = append(ids, c.Task.ID)
-		}
-		e = local.read(ctx, func(taskTx *sql.Tx) error {
-			if e := admission(ctx, taskTx); e != nil {
-				return e
-			}
-			for _, id := range ids {
-				var exists bool
-				if e := taskTx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?)", id).Scan(&exists); e != nil {
-					return e
-				}
-				if exists {
-					return record.Error(ports.ErrTaskIDCollision)
-				}
-			}
-			return nil
-		})
-		if e != nil {
+		if e = s.checkWorkflowCollision(ctx, tx, ids); e != nil {
 			return e
-		}
-		for _, id := range ids {
-			var exists bool
-			if e = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM workflows WHERE id=? UNION ALL SELECT 1 FROM workflow_tasks WHERE task_id=?)", id, id).Scan(&exists); e != nil {
-				return e
-			}
-			if exists {
-				return record.Error(ports.ErrTaskIDCollision)
-			}
 		}
 		now := record.Unix(p.Updated)
 		trackParentBoardPhases(&p, nil, now)
@@ -307,9 +280,8 @@ func (s *Parents) CreateParent(ctx context.Context, a ports.ParentAdmission) (ou
 				return e
 			}
 		}
-		if err := s.traceParent(ctx, tx, p.Task.ID, append([]ports.LifecycleEntry{{TaskID: p.Task.ID, Kind: "parent_admitted",
-			State: string(p.Status), Facts: record.LifecycleAdmission(ctx)}}, record.ParentTrace(ports.ParentSnapshot{}, p.ParentSnapshot)...)); err != nil {
-			return err
+		if e = s.traceParent(ctx, tx, p.Task.ID, record.AdmitTrace(p, record.LifecycleAdmission(ctx))); e != nil {
+			return e
 		}
 		out = p.ParentSnapshot
 		return nil
@@ -402,15 +374,37 @@ func (s *Parents) AcquireParentLease(ctx context.Context, id ports.TaskID, wait 
 	return lock(ctx, filepath.Join(parentLocks(s.path), string(id)+".lock"), true, wait)
 }
 
+func checkLocalTaskCollision(ctx context.Context, taskTx *sql.Tx, ids []ports.TaskID) error {
+	for _, id := range ids {
+		var exists bool
+		if err := taskTx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?)", id).Scan(&exists); err != nil {
+			return err
+		}
+		if exists {
+			return record.Error(ports.ErrTaskIDCollision)
+		}
+	}
+	return nil
+}
+
+func (s *Parents) checkWorkflowCollision(ctx context.Context, tx *sql.Tx, ids []ports.TaskID) error {
+	for _, id := range ids {
+		var exists bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM workflows WHERE id=? UNION ALL SELECT 1 FROM workflow_tasks WHERE task_id=?)", id, id).Scan(&exists); err != nil {
+			return err
+		}
+		if exists {
+			return record.Error(ports.ErrTaskIDCollision)
+		}
+	}
+	return nil
+}
+
 func (s *Parents) saveParent(ctx context.Context, tx *sql.Tx, p record.Parent) error {
 	if p.Mirror || p.Backend != "local" {
 		return record.Error(ports.ErrForbidden)
 	}
-	if e := p.Capture(s.codec); e != nil {
-		return e
-	}
-	p.CaptureParentNotifications(s.codec, time.Now().UTC())
-	doc, e := p.EncodeState()
+	doc, e := p.PrepareSave(s.codec)
 	if e != nil {
 		return e
 	}
@@ -471,71 +465,33 @@ func (s *Parents) saveTransition(ctx context.Context, tx *sql.Tx, change ports.P
 	if e != nil {
 		return e
 	}
-	if p.Epoch != change.Before.Epoch || p.Stop != change.Before.Stop || (p.Stop && !change.After.Stop && change.After.Epoch != p.Epoch+1) {
-		return record.Error(ports.ErrBusy)
-	}
-	if !p.Stop && change.After.Stop {
-		return record.Error(ports.ErrBindingChanged)
-	}
-	same, e := p.SameState(s.codec, change.Before.Document)
-	if e != nil {
-		return e
-	}
-	if !same {
-		return record.Error(ports.ErrBusy)
-	}
-	state, additions, e := p.DecodeTransition(change)
+	state, additions, e := p.Transition(s.codec, change, ports.ErrBindingChanged, ports.ErrBusy)
 	if e != nil {
 		return e
 	}
 	if len(additions) != 0 {
+		ids := make([]ports.TaskID, len(additions))
+		for i, child := range additions {
+			ids[i] = child.Task.ID
+		}
 		local, err := open(ctx, s.taskDB, ports.LocalSchemaVersion, ports.ErrLocalSchemaMismatch, true)
 		if err != nil {
 			return err
 		}
-		err = local.read(ctx, func(taskTx *sql.Tx) error {
-			for _, child := range additions {
-				id := child.Task.ID
-				var exists bool
-				if err := taskTx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?)", id).Scan(&exists); err != nil {
-					return err
-				}
-				if exists {
-					return record.Error(ports.ErrTaskIDCollision)
-				}
-			}
-			return nil
-		})
-		closeErr := local.Close()
-		if err != nil {
+		err = local.read(ctx, func(taskTx *sql.Tx) error { return checkLocalTaskCollision(ctx, taskTx, ids) })
+		if closeErr := local.Close(); err != nil {
 			return err
-		}
-		if closeErr != nil {
+		} else if closeErr != nil {
 			return closeErr
 		}
-	}
-	for _, child := range additions {
-		id := child.Task.ID
-		var exists bool
-		if e = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM workflows WHERE id=? UNION ALL SELECT 1 FROM workflow_tasks WHERE task_id=?)", id, id).Scan(&exists); e != nil {
+		if e = s.checkWorkflowCollision(ctx, tx, ids); e != nil {
 			return e
 		}
-		if exists {
-			return record.Error(ports.ErrTaskIDCollision)
+		for _, id := range ids {
+			if _, e = tx.ExecContext(ctx, "INSERT INTO workflow_tasks(task_id,workflow_id) VALUES(?,?)", id, p.Task.ID); e != nil {
+				return e
+			}
 		}
-		if _, e = tx.ExecContext(ctx, "INSERT INTO workflow_tasks(task_id,workflow_id) VALUES(?,?)", id, p.Task.ID); e != nil {
-			return e
-		}
-	}
-	if e = state.Prepare(s.codec); e != nil {
-		return e
-	}
-	state.Notifications = p.Notifications
-	if e = state.TrackTaskTimes(s.codec, &p, state.Updated); e != nil {
-		return e
-	}
-	if p.Stop != change.After.Stop {
-		state.MarkTaskUpdated(state.Task.ID, state.Updated)
 	}
 	phaseState := state
 	phaseState.Stop, phaseState.Epoch = change.After.Stop, change.After.Epoch
@@ -544,8 +500,8 @@ func (s *Parents) saveTransition(ctx context.Context, tx *sql.Tx, change ports.P
 	if e = s.saveParent(ctx, tx, state); e != nil {
 		return e
 	}
-	if err := s.traceParent(ctx, tx, p.Task.ID, record.ParentTrace(change.Before, change.After)); err != nil {
-		return err
+	if e = s.traceParent(ctx, tx, p.Task.ID, record.ParentTrace(change.Before, change.After)); e != nil {
+		return e
 	}
 	if p.Stop && !change.After.Stop {
 		return affectedRow(tx, ctx, ports.ErrBusy, "UPDATE workflows SET stop_requested=0,control_epoch=control_epoch+1 WHERE id=? AND control_epoch=? AND stop_requested=1", p.Task.ID, p.Epoch)
@@ -562,14 +518,8 @@ func (s *Parents) RequestParentStop(ctx context.Context, id ports.TaskID, epoch 
 		if p.Mirror || p.Backend != "local" {
 			return record.Error(ports.ErrForbidden)
 		}
-		if epoch != p.Epoch {
-			return record.Error(ports.ErrBusy)
-		}
-		if p.Stop {
-			return nil
-		}
-		if p.Status == "completed" || p.Status == "notifying" {
-			return record.Error(ports.ErrNotResumable)
+		if already, err := p.ValidateStop(epoch, ports.ErrBusy); err != nil || already {
+			return err
 		}
 		stopped := p
 		stopped.Stop, stopped.Epoch = true, p.Epoch+1
@@ -583,10 +533,7 @@ func (s *Parents) RequestParentStop(ctx context.Context, id ports.TaskID, epoch 
 		if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE workflows SET state_json=?,stop_requested=1,control_epoch=control_epoch+1,updated_at=? WHERE id=? AND control_epoch=?`, doc, now, id, epoch); e != nil {
 			return e
 		}
-		if err := s.traceParent(ctx, tx, id, []ports.LifecycleEntry{{TaskID: id, Kind: "parent_stop_requested", Facts: record.LifecycleAdmission(ctx)}}); err != nil {
-			return err
-		}
-		return nil
+		return s.traceParent(ctx, tx, id, record.StopTrace(ctx, id))
 	})
 }
 
@@ -606,16 +553,11 @@ func (s *Parents) AppendParentInput(ctx context.Context, b ports.TaskBinding, i 
 			return e
 		}
 		value, updated, e := p.Append(s.codec, b, i, r)
-		if e != nil {
-			return e
-		}
-		if updated {
-			if e = s.saveParent(ctx, tx, p); e != nil {
-				return e
-			}
+		if e == nil && updated {
+			e = s.saveParent(ctx, tx, p)
 		}
 		out = value
-		return nil
+		return e
 	})
 	return out, err
 }
@@ -626,11 +568,7 @@ func (s *Parents) ReadParentInputs(ctx context.Context, b ports.TaskBinding) (ou
 		if e != nil {
 			return e
 		}
-		n, e := p.Target(b)
-		if e != nil {
-			return e
-		}
-		out, e = record.ParentInputs(n)
+		out, e = p.ReadInputs(b)
 		return e
 	})
 	return
@@ -659,17 +597,12 @@ func (s *Parents) AcknowledgeReceipt(ctx context.Context, actor ports.PrincipalI
 		if e != nil {
 			return e
 		}
-		position, updated, e := p.Acknowledge(s.codec, actor, r)
-		if e != nil {
-			return e
+		pos, updated, e := p.Acknowledge(s.codec, actor, r)
+		if e == nil && updated {
+			e = s.saveParent(ctx, tx, p)
 		}
-		if updated {
-			if e = s.saveParent(ctx, tx, p); e != nil {
-				return e
-			}
-		}
-		out = position
-		return nil
+		out = pos
+		return e
 	})
 	return
 }

@@ -54,16 +54,6 @@ type SquadConfig struct {
 	Members []PrincipalID `json:"members"`
 }
 
-type TeamGate string
-
-type TeamStage struct {
-	Stage    IssueStage  `json:"stage"`
-	Member   string      `json:"member,omitempty"`
-	Assignee PrincipalID `json:"assignee,omitempty"`
-	Gate     TeamGate    `json:"gate"`
-	ReturnTo IssueStage  `json:"return_to,omitempty"`
-}
-
 type IssueWorkflow struct {
 	Template TeamRef        `json:"template"`
 	Stage    IssueStage     `json:"stage"`

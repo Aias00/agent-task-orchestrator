@@ -194,20 +194,25 @@ func (a *Projects) readIssueDispatch(ctx context.Context, caller ports.Caller, i
 	return out, err
 }
 
-func (a *Projects) IssueDispatch(ctx context.Context, caller ports.Caller, issue ports.IssueID, id ports.DispatchID) (ports.DispatchReceipt, error) {
+func (a *Projects) authorizedIssueDispatch(ctx context.Context, caller ports.Caller, issue ports.IssueID, id ports.DispatchID) (ports.ProjectDispatchIntent, error) {
 	intent, err := a.readIssueDispatch(ctx, caller, issue, id)
 	if err != nil || intent.Receipt.Root == "" {
-		return intent.Receipt, err
+		return intent, err
 	}
 	grantErr := a.AuthorizeIssueTask(ctx, caller, issue, ports.TaskTarget{TaskID: intent.Receipt.Root}, ports.OpStatus)
 	if grantErr != nil && !accessDenied(grantErr) {
-		return ports.DispatchReceipt{}, grantErr
+		return ports.ProjectDispatchIntent{}, grantErr
 	}
 	// Recheck the issue and dispatch ACL after crossing the authority boundary.
 	intent, err = a.readIssueDispatch(ctx, caller, issue, id)
 	if grantErr != nil {
 		intent.Receipt.Root = ""
 	}
+	return intent, err
+}
+
+func (a *Projects) IssueDispatch(ctx context.Context, caller ports.Caller, issue ports.IssueID, id ports.DispatchID) (ports.DispatchReceipt, error) {
+	intent, err := a.authorizedIssueDispatch(ctx, caller, issue, id)
 	return intent.Receipt, err
 }
 
@@ -316,15 +321,6 @@ func dispatchTriggerProject(d ports.ProjectDispatchIntent) ports.ProjectID {
 }
 
 func (a *Projects) dispatchAllowed(tx ports.ProjectReadTx, d ports.ProjectDispatchIntent) error {
-	if d.Trigger != nil {
-		reason, err := a.currentTrigger(context.Background(), tx, *d.Trigger)
-		if err != nil {
-			return err
-		}
-		if reason != "" {
-			return api(ports.ErrForbidden)
-		}
-	}
 	i, err := a.AuthorizeIssueIn(tx, d.Caller, d.Receipt.Issue, ports.IssueWrite)
 	if err != nil {
 		return err
@@ -598,14 +594,11 @@ func (a *Projects) settleDispatchLink(tx ports.ProjectWriteTx, d *ports.ProjectD
 
 // IssueDispatchDetail exposes the frozen plan and selection alongside the native receipt.
 func (a *Projects) IssueDispatchDetail(ctx context.Context, c ports.Caller, issue ports.IssueID, id ports.DispatchID) (out ports.IssueDispatchDetail, err error) {
-	out.DispatchReceipt, err = a.IssueDispatch(ctx, c, issue, id)
+	intent, err := a.authorizedIssueDispatch(ctx, c, issue, id)
 	if err != nil {
 		return out, err
 	}
-	intent, err := a.readIssueDispatch(ctx, c, issue, id)
-	if err != nil {
-		return out, err
-	}
+	out.DispatchReceipt = intent.Receipt
 	if source := intent.Continuation; source != nil {
 		if err := a.AuthorizeIssueTask(ctx, c, issue, ports.TaskTarget(source.Target), ports.OpEvidence); err != nil {
 			if !accessDenied(err) {

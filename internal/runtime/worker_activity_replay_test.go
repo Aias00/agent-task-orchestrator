@@ -18,7 +18,7 @@ import (
 
 func TestWorkerActivityDurableReplay(t *testing.T) {
 	f := newFingerprintFixture(t, 1, "", nil)
-	f.state.Live = f.store
+	f.executor.Live = f.store
 	executable := filepath.Join(f.bin, "synthetic-codex")
 	fingerprintMust(t, os.WriteFile(executable, []byte("#!/bin/sh\nexit 1\n"), 0700))
 	adapter := provider.Adapter{
@@ -47,7 +47,7 @@ func TestWorkerActivityDurableReplay(t *testing.T) {
 			return out, nil
 		}),
 	}
-	f.host.Workers[ports.ProviderCodex] = fingerprintWorker(func(req ports.WorkerRequest) ports.WorkerResult {
+	f.executor.Workers[ports.ProviderCodex] = fingerprintWorker(func(req ports.WorkerRequest) ports.WorkerResult {
 		save := req.Hooks.Event
 		req.Hooks.Event = func(ctx context.Context, e ports.ProviderEvent) error {
 			if e.Activity == nil || e.Activity.Phase != "started" {

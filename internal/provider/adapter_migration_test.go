@@ -132,6 +132,42 @@ func TestCursorAcceptedFinalEnvelopes(t *testing.T) {
 	}
 }
 
+func TestCursorGitCredentialFieldNames(t *testing.T) {
+	const prose = "Only username= and password= lines go back to Git."
+	for _, tc := range []struct {
+		summary string
+		want    string
+	}{
+		{prose, "Only username and password lines go back to Git."},
+		{"Read password= and username= fields.", "Read password and username fields."},
+		{"password=fixture-value", ""},
+		{"password= fixture-value", ""},
+		{"username= and password= lines-secret", ""},
+		{prose + " token=fixture-value", ""},
+		{prose + " Authorization: Basic fixture", ""},
+	} {
+		t.Run(tc.summary, func(t *testing.T) {
+			doc := strings.Replace(completed, "structured terminal", tc.summary, 1)
+			// Cursor repeats the final assistant document after earlier progress text.
+			fenced := "```json\n" + doc + "\n```"
+			assistant := jsonData(map[string]any{"type": "assistant", "message": map[string]any{"content": fenced}})
+			result := jsonData(map[string]any{"type": "result", "subtype": "success", "result": "Working.\n" + fenced})
+			a, _ := batchAdapter(t, ports.ProviderCursor, string(assistant)+"\n"+string(result), "", 0)
+			got, err := a.RunWorker(t.Context(), workerRequest(t, ports.ProviderCursor, ports.WorkerBatch))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == "" {
+				if got.Reported || got.Blocker != string(badProtocol) {
+					t.Fatal("accepted sensitive text")
+				}
+			} else if !got.Reported || got.Status != ports.WorkerCompleted || got.Summary != tc.want {
+				t.Fatalf("unexpected result: %+v", got)
+			}
+		})
+	}
+}
+
 func TestCursorCredentialSuppression(t *testing.T) {
 	const secret = "synthetic-cursor-secret-12345"
 	escaped := ""

@@ -138,7 +138,7 @@ func TestCollaborationDeliveryClusterResourceTeardownAndGitAttachment(t *testing
 	app := &application.Projects{Repository: collab, Tasks: native, ResourceAuth: grants, ResourceNode: remote,
 		ResolveAttachment: remote.ReadAttachment}
 	gw := &gateway.Gateway{Backend: gateway.Backend{ProjectCommands: app, ProjectQueries: app, Workbench: app, Resources: app, Automation: app, Identity: app, Authorizer: grants}}
-	h := (&atohttp.Service{Config: f.cfg, Gateway: gw, Ops: catalog.Operations(true), MCPPath: "/mcp"}).NewHandler()
+	h := (&atohttp.Service{Config: f.cfg, Gateway: gw, Ops: catalog.Operations(), MCPPath: "/mcp"}).NewHandler()
 	localWorkspace, err := app.CreateWorkspace(f.ctx, caller, "bootstrap-workspace", "Fixture")
 	must(t, err)
 	project, err := app.CreateProject(f.ctx, caller, "bootstrap-project", localWorkspace.ID, "Node project", []ports.RepoAlias{"demo"})

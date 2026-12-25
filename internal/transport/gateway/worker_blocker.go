@@ -23,7 +23,7 @@ func (g *Gateway) protectPublicWorkerBlockers(op ports.Operation, result *envelo
 	default:
 		return
 	}
-	if !result.OK || !bytes.Contains(result.Data, []byte(`"worker_blocker"`)) && !bytes.Contains(result.Data, []byte(`\u`)) {
+	if !result.OK || !mayContainWorkerBlockerKey(result.Data) {
 		return
 	}
 	policy, _ := g.Backend.coreQueries().(workerBlockerPolicy)
@@ -38,6 +38,28 @@ func (g *Gateway) protectPublicWorkerBlockers(op ports.Operation, result *envelo
 	// Serialize the inspected tree so pre-encoded documents cannot retain a
 	// shadowed copy of a receipt under a duplicate JSON key.
 	result.Data, _ = json.Marshal(doc)
+}
+
+func mayContainWorkerBlockerKey(data []byte) bool {
+	if bytes.Contains(data, []byte(`"worker_blocker"`)) {
+		return true
+	}
+	for i := 0; ; {
+		n := bytes.Index(data[i:], []byte(`\u`))
+		if n < 0 {
+			return false
+		}
+		pos := i + n + 2
+		if pos+4 > len(data) {
+			return true
+		}
+		switch string(data[pos : pos+4]) {
+		case "003c", "003e", "0026", "2028", "2029", "003C", "003E":
+			i = pos + 4
+		default:
+			return true
+		}
+	}
 }
 
 func stripRejectedWorkerBlockers(doc any, policy workerBlockerPolicy) {

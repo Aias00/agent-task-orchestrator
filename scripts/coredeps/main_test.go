@@ -55,7 +55,7 @@ func TestCheckImportsRejectsNewProductionEdges(t *testing.T) {
 		{"internal/cluster/queries.go", `import _ "example.org/ato/internal/presentation/execution"`, "internal/presentation/execution"},
 		{"internal/storage/sqlite/query_linux.go", "import (\n_ `example.org/ato/internal/transport/auth`\n)", "internal/transport/auth"},
 		{"internal/storage/postgres/sub/query.go", `import _ "example.org/ato/internal/\x74ransport"`, "internal/transport"},
-		{"internal/runtime/chat.go", `import "example.org/ato/internal/chatbot/adapter"`, "internal/chatbot/adapter"},
+		{"internal/runtime/chat.go", `import "example.org/ato/internal/webhook/adapter"`, "internal/webhook/adapter"},
 		{"internal/gitops/hook.go", `import "example.org/ato/internal/webhook"`, "internal/webhook"},
 		{"internal/task/http.go", `import "example.org/ato/internal/transport/http"`, "internal/transport/http"},
 		{"internal/contract/runtime.go", `import "example.org/ato/internal/runtime"`, "internal/runtime"},

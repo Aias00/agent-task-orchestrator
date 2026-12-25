@@ -119,7 +119,7 @@ func TestFeishuOutboxPrivateSummaryUsesFrozenSubmissionPlacement(t *testing.T) {
 		t.Run(tc.node, func(t *testing.T) {
 			ctx, now := t.Context(), time.Now()
 			cfg := conversationSettings(t)
-			cfg.chat = fixtureChatRuntime{}
+			cfg.chat = &chatSettings{}
 			cfg.taskWebURL = "https://fixture.example.invalid"
 			cfg.notificationOutbox = true
 			db := openFixtureStore(t, filepath.Join(t.TempDir(), "state"), endpoint)
@@ -131,7 +131,7 @@ func TestFeishuOutboxPrivateSummaryUsesFrozenSubmissionPlacement(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			source.chatScope, err = cfg.chat.Scope(m.forChat(), nil)
+			source.chatScope, err = cfg.chat.scope(m, projectGroup{r.repo: r})
 			if err != nil {
 				t.Fatal(err)
 			}

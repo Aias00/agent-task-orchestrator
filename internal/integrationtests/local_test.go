@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -159,6 +160,82 @@ func request(ctx context.Context, method, path, body, key string) *http.Request 
 		r.Header.Set("Idempotency-Key", key)
 	}
 	return r
+}
+
+type resumeBindingRecorder struct {
+	ports.TaskCommands
+	bindings []*ports.ResumeBinding
+}
+
+func (r *resumeBindingRecorder) Resume(_ context.Context, _ ports.Caller, req ports.ResumeRequest) (ports.ControlReceipt, error) {
+	r.bindings = append(r.bindings, req.Expected)
+	return ports.ControlReceipt{}, nil
+}
+
+func TestResumeBindingAcrossRESTAndMCP(t *testing.T) {
+	f := newLocal(t)
+	f.seed(t, taskOne, runOne, f.repo)
+	recorder := &resumeBindingRecorder{TaskCommands: f.app}
+	f.gw.Backend.Commands = recorder
+	h := f.handler()
+	run, generation, epoch := runOne, ports.Generation(2), ports.Epoch(3)
+	for _, surface := range []string{"REST", "MCP"} {
+		t.Run(surface, func(t *testing.T) {
+			resume := func(t *testing.T, key string, binding map[string]any) envelope.Result {
+				t.Helper()
+				if surface == "REST" {
+					return replyFrom(t, h, request(f.ctx, http.MethodPost, taskPath(taskOne)+"/resume",
+						jsonText(t, map[string]any{"expected_binding": binding}), key))
+				}
+				return workflowMCP(t, f, h, "ato_resume", map[string]any{
+					"task_id": taskOne, "request_id": key, "expected_binding": binding,
+				})
+			}
+			binding := map[string]any{"run_id": run, "generation": generation, "control_epoch": epoch}
+			for _, tc := range []struct {
+				name   string
+				fields map[string]any
+			}{
+				{"null-flag", map[string]any{"only_if_blocked": nil}},
+				{"string-flag", map[string]any{"only_if_blocked": "true"}},
+				{"number-flag", map[string]any{"only_if_blocked": 1}},
+				{"case-alias", map[string]any{"only_if_blockeD": false}},
+				{"unicode-alias", map[string]any{"only_if_blocKed": false}},
+				{"case-alias-with-flag", map[string]any{"only_if_blocked": true, "only_if_blockeD": false}},
+				{"unicode-alias-with-flag", map[string]any{"only_if_blocked": true, "only_if_blocKed": false}},
+				{"case-alias-with-run", map[string]any{"run_iD": run}},
+				{"case-alias-with-generation", map[string]any{"generatioN": generation}},
+				{"case-alias-with-epoch", map[string]any{"control_epocH": epoch}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					invalid := map[string]any{"run_id": run, "generation": generation, "control_epoch": epoch}
+					for key, value := range tc.fields {
+						invalid[key] = value
+					}
+					start := len(recorder.bindings)
+					reply := resume(t, tc.name, invalid)
+					if len(recorder.bindings) != start {
+						t.Error("invalid resume binding reached the backend")
+					}
+					requireReply(t, reply, ports.ErrUsage)
+				})
+			}
+			start := len(recorder.bindings)
+			binding["only_if_blocked"] = true
+			requireReply(t, resume(t, "blocked-only", binding), "")
+			binding["only_if_blocked"] = false
+			requireReply(t, resume(t, "explicit-false", binding), "")
+			requireReply(t, resume(t, "nullable-binding", map[string]any{"run_id": nil, "generation": nil, "control_epoch": nil}), "")
+			want := []*ports.ResumeBinding{
+				{Run: &run, Generation: &generation, Epoch: &epoch, OnlyIfBlocked: true},
+				{Run: &run, Generation: &generation, Epoch: &epoch},
+				{},
+			}
+			if got := recorder.bindings[start:]; !reflect.DeepEqual(got, want) {
+				t.Fatalf("unexpected resume bindings: %+v", got)
+			}
+		})
+	}
 }
 
 func replyFrom(t *testing.T, h http.Handler, r *http.Request) envelope.Result {

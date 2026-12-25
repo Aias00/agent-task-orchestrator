@@ -2,7 +2,6 @@ package cluster
 
 import (
 	"context"
-	"encoding/json"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -54,65 +53,6 @@ func (s Service) LookupProjectSubmission(ctx context.Context, caller ports.Calle
 		return nil, err
 	}
 	return &receipt.Task, nil
-}
-
-// TriggerStatus checks the durable controller row in addition to observations.
-// The command admission separately checks desired STOP and eligibility under lock.
-func (s Service) TriggerStatus(ctx context.Context, c ports.Caller, target ports.TaskTarget) (ports.StatusView, error) {
-	b, p, _, err := s.target(ctx, c, ports.OpStatus, target, "")
-	if err != nil {
-		return ports.StatusView{}, err
-	}
-	if p != nil {
-		return ports.StatusView{Task: ports.TaskSummary{Task: b, State: p.Status}, Parent: p}, nil
-	}
-	t, err := s.Authority.ClusterTask(ctx, b.ID)
-	if err != nil {
-		return ports.StatusView{}, err
-	}
-	view := ports.StatusView{Task: ports.TaskSummary{Task: publicTask(b), State: t.Status}}
-	if t.Desired == "stop" {
-		view.Task.State = "stop_requested"
-		return view, nil
-	}
-	if t.Status != "blocked" {
-		view.Execution.Current = t.Status == "waiting_input" || t.Status == "awaiting_acceptance"
-		return view, nil
-	}
-	if s.NodesRPC == nil || t.Snapshot == nil || t.Placement.Node.Instance == "" {
-		return view, nil
-	}
-	var snapshot struct {
-		Execution struct {
-			Run  *ports.RunID `json:"run_id"`
-			Stop bool         `json:"stop_requested"`
-		} `json:"execution"`
-	}
-	if err := json.Unmarshal(t.Snapshot.Document, &snapshot); err != nil {
-		return view, nil
-	}
-	if snapshot.Execution.Stop {
-		view.Task.State = "stop_requested"
-		return view, nil
-	}
-	backend := RemoteBackend{Timeout: s.RPCTimeout}
-	call, cancel, err := backend.callContext(ctx, ports.ChildExecution{})
-	if err != nil {
-		return view, err
-	}
-	defer cancel()
-	q := ports.StatusRequest{Target: target}
-	observed, err := s.NodesRPC.Evidence(call, t.Placement.Node, bindEvidence(ports.NodeEvidenceRequest{TaskID: b.ID, Operation: ports.OpStatus, Status: &q}))
-	if err != nil || observed.Status == nil || observed.Status.Task.Task.ID != t.Placement.LocalTaskID ||
-		observed.Status.Task.State != t.Status {
-		return view, nil
-	}
-	if observed.Status.Run == nil && snapshot.Execution.Run != nil || observed.Status.Run != nil &&
-		(snapshot.Execution.Run == nil || observed.Status.Run.Binding.RunID != *snapshot.Execution.Run) {
-		return view, nil
-	}
-	view.Run, view.Execution = observed.Status.Run, observed.Status.Execution
-	return view, nil
 }
 
 func (s Service) LookupProjectResume(ctx context.Context, c ports.Caller, q ports.ResumeRequest) (*ports.ControlReceipt, error) {

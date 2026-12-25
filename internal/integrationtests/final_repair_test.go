@@ -136,7 +136,7 @@ func TestFinalRejectionSelectiveRebuild(t *testing.T) {
 	if old, _ := repairOverview(t, f); old != nil {
 		t.Fatalf("old failure offered repair during the replacement: %+v", old)
 	}
-	fixtureExecutorFields(f.executor).Workers[ports.ProviderCodex] = workflowFixtureWorker(func(ctx context.Context, req ports.WorkerRequest) (ports.WorkerResult, error) {
+	f.executor.Workers[ports.ProviderCodex] = workflowFixtureWorker(func(ctx context.Context, req ports.WorkerRequest) (ports.WorkerResult, error) {
 		result, err := f.worker.RunWorker(ctx, req)
 		if err != nil {
 			return result, err
@@ -279,8 +279,8 @@ func testFinalRepairReviewVisibility(t *testing.T) {
 	admitRepairFixture(t, f, spec)
 	setupFinalRepair(f)
 	reviews := 0
-	*fixtureExecutorFields(f.executor).Packages = verification.Packages{Git: f.repoGit, Exec: platform.Executor{}, Env: []string{}}
-	*fixtureExecutorFields(f.executor).Reviewers = map[ports.ProviderKind]ports.ReviewAdapter{ports.ProviderClaude: fixtureReviewFunc(func(ports.ReviewRequest) ports.ReviewResult {
+	f.executor.Packages = verification.Packages{Git: f.repoGit, Exec: platform.Executor{}, Env: []string{}}
+	f.executor.Reviewers = map[ports.ProviderKind]ports.ReviewAdapter{ports.ProviderClaude: fixtureReviewFunc(func(ports.ReviewRequest) ports.ReviewResult {
 		reviews++
 		finding := regressionFinding("final-finding-" + strconv.Itoa(reviews))
 		finding.File = "alpha.txt"
@@ -347,7 +347,7 @@ func testFinalRepairReviewVisibility(t *testing.T) {
 func testFinalRepairConflictVisibility(t *testing.T) {
 	f := newGitGraph(t, 1, "true", graphChild{name: "alpha"}, graphChild{name: "beta"})
 	access := setupFinalRepair(f)
-	fixtureExecutorFields(f.executor).Workers[ports.ProviderCodex] = workflowFixtureWorker(func(ctx context.Context, req ports.WorkerRequest) (ports.WorkerResult, error) {
+	f.executor.Workers[ports.ProviderCodex] = workflowFixtureWorker(func(ctx context.Context, req ports.WorkerRequest) (ports.WorkerResult, error) {
 		result, err := f.worker.RunWorker(ctx, req)
 		if err == nil {
 			err = os.WriteFile(filepath.Join(req.Worktree, "shared.txt"), []byte(req.Dispatch.Run.Task.ChildName), 0600)

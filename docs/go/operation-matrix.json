@@ -647,7 +647,7 @@
         },
         "pending": "Run positive Go cluster public STOP on reachable and unreachable members with temporary PG and verify the node proof."
       },
-      "binding": "standalone STOP or parent propagation; no child STOP",
+      "binding": "standalone STOP or parent propagation; a child selector does not stop a child independently",
       "go_source": [
         "internal/application/control.go",
         "internal/application/parent.go",

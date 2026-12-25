@@ -50,7 +50,7 @@ func runProjectResources(ctx context.Context, opts Options, argv []string) int {
 	if op == "" && !admin {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
-	if (catalog.Mutations[op] || admin) && args["request_id"] == nil {
+	if (catalog.RequiresRequestKey(op) || admin) && args["request_id"] == nil {
 		key, err := contract.NewID("request")
 		if err != nil {
 			return emitValue(opts, nil, err)

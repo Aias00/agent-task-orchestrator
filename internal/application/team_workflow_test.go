@@ -3,6 +3,7 @@ package application_test
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -140,10 +141,15 @@ func TestTeamWorkflowHistoricalReadAndHandoff(t *testing.T) {
 		Leader: assignee.Principal, Members: []ports.PrincipalID{assignee.Principal, recipient.Principal},
 	})
 	projectMust(t, err)
+	type legacyStage struct {
+		Stage    ports.IssueStage  `json:"stage"`
+		Assignee ports.PrincipalID `json:"assignee,omitempty"`
+		Gate     string            `json:"gate"`
+	}
 	template := struct {
-		Squad  ports.TeamRef     `json:"squad"`
-		Stages []ports.TeamStage `json:"stages"`
-	}{Squad: squad.TeamRef, Stages: []ports.TeamStage{
+		Squad  ports.TeamRef `json:"squad"`
+		Stages []legacyStage `json:"stages"`
+	}{Squad: squad.TeamRef, Stages: []legacyStage{
 		{Stage: ports.IssueTriage, Assignee: assignee.Principal, Gate: "handoff"},
 		{Stage: ports.IssueArchived, Gate: "handoff"},
 	}}
@@ -187,6 +193,101 @@ func TestTeamWorkflowHistoricalReadAndHandoff(t *testing.T) {
 	projectMust(t, err)
 	if after.Assignee != recipient.Principal || after.Stage != i.Stage || after.Template != ref {
 		t.Fatalf("readback changed the historical workflow: %+v", after)
+	}
+}
+
+type historicalTeamFacts struct {
+	ports.TeamTaskAuthority
+	read func(ports.Caller, ports.TeamTaskTarget) (ports.TeamTaskFacts, error)
+}
+
+func (f historicalTeamFacts) TeamFacts(_ context.Context, caller ports.Caller, target ports.TeamTaskTarget) (ports.TeamTaskFacts, error) {
+	return f.read(caller, target)
+}
+
+func TestTeamWorkflowHistoricalEvidence(t *testing.T) {
+	f := projectSetup(t)
+	issue, native := triggerLinkedIssue(t, f)
+	target := ports.TeamTaskTarget{TaskID: native.binding.ID}
+	run := ports.RunID("run-11111111111111111111111111111111")
+	nextRun := ports.RunID("run-22222222222222222222222222222222")
+	evidence := ports.TeamTaskFacts{Target: target, Product: "product-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Generation: 1, Run: &run, State: "passed"}
+	for _, tc := range []struct {
+		name          string
+		change        func(*ports.TeamTaskFacts)
+		withoutSource bool
+		factsCode     ports.ErrorCode
+		withoutRecord bool
+		storedBlocked string
+		wantBlocked   string
+		wantHidden    bool
+		wantCode      ports.ErrorCode
+		wantCalls     int
+	}{
+		{name: "matching product", wantCalls: 1},
+		{name: "changed product", change: func(f *ports.TeamTaskFacts) {
+			f.Product = "product-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		}, wantBlocked: "product_changed", wantCalls: 1},
+		{name: "changed generation", change: func(f *ports.TeamTaskFacts) { f.Generation++ }, wantBlocked: "product_changed", wantCalls: 1},
+		{name: "changed run", change: func(f *ports.TeamTaskFacts) { f.Run = &nextRun }, wantBlocked: "product_changed", wantCalls: 1},
+		{name: "stopped", change: func(f *ports.TeamTaskFacts) { f.Stopped = true }, wantBlocked: "product_changed", wantCalls: 1},
+		{name: "existing blocker", change: func(f *ports.TeamTaskFacts) { f.Stopped = true }, storedBlocked: "repair_pending", wantBlocked: "repair_pending", wantCalls: 1},
+		{name: "evidence source unavailable", withoutSource: true, wantBlocked: "task_evidence_unavailable"},
+		{name: "source failure", factsCode: ports.ErrNodeUnavailable, wantCode: ports.ErrNodeUnavailable, wantCalls: 1},
+		{name: "task permission revoked", factsCode: ports.ErrForbidden, wantHidden: true, wantCalls: 1},
+		{name: "no saved evidence", withoutRecord: true, wantHidden: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			flow := ports.IssueWorkflow{Template: ports.TeamRef{Name: "migration", Revision: 1}, Stage: issue.Stage, Blocked: tc.storedBlocked}
+			if !tc.withoutRecord {
+				flow.Evidence = &evidence
+			}
+			projectMust(t, f.app.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+				return tx.PutWorkflow(issue.ID, flow)
+			}))
+			calls := 0
+			f.other.TeamTasks = nil
+			if !tc.withoutSource {
+				f.other.TeamTasks = historicalTeamFacts{read: func(caller ports.Caller, got ports.TeamTaskTarget) (ports.TeamTaskFacts, error) {
+					calls++
+					if caller.Principal != operator.Principal || got != target {
+						t.Fatalf("TeamFacts called for %s and %+v, want %s and %+v", caller.Principal, got, operator.Principal, target)
+					}
+					if tc.factsCode != "" {
+						return ports.TeamTaskFacts{}, contract.Error(tc.factsCode, nil)
+					}
+					current := evidence
+					if tc.change != nil {
+						tc.change(&current)
+					}
+					return current, nil
+				}}
+			}
+			got, err := f.other.ReadIssueWorkflow(ctx, operator, issue.ID)
+			if calls != tc.wantCalls {
+				t.Fatalf("TeamFacts calls = %d, want %d", calls, tc.wantCalls)
+			}
+			if tc.wantCode != "" {
+				projectCode(t, err, tc.wantCode)
+				return
+			}
+			projectMust(t, err)
+			wantEvidence := flow.Evidence
+			if tc.wantHidden {
+				wantEvidence = nil
+			}
+			if got == nil || got.Blocked != tc.wantBlocked || !reflect.DeepEqual(got.Evidence, wantEvidence) {
+				t.Fatalf("workflow = %+v, want blocked %q and evidence %+v", got, tc.wantBlocked, wantEvidence)
+			}
+			projectMust(t, f.app.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
+				stored, err := tx.Workflow(issue.ID)
+				if err == nil && !reflect.DeepEqual(stored, &flow) {
+					t.Fatalf("reading workflow changed the stored record: %+v", stored)
+				}
+				return err
+			}))
+		})
 	}
 }
 

@@ -356,11 +356,11 @@ func TestPanelsFingerprintsRunOutsideWriter(t *testing.T) {
 	r := newReviewRegression(t, regressionGroup(true), nil)
 	fixtureSQL(t, r.localFixture, "CREATE TABLE synthetic_fingerprint_probe (seen INTEGER)")
 	snapshots, reviews := 0, 0
-	*fixtureExecutorFields(r.engine).Products = panelsFingerprintProducts{r.engine.Products, func() {
+	r.engine.Products = panelsFingerprintProducts{r.engine.Products, func() {
 		snapshots++
 		fixtureSQL(t, r.localFixture, "INSERT INTO synthetic_fingerprint_probe VALUES (1)")
 	}}
-	*fixtureExecutorFields(r.engine).Packages = panelsFingerprintPackages{r.engine.Packages, func() {
+	r.engine.Packages = panelsFingerprintPackages{r.engine.Packages, func() {
 		reviews++
 		fixtureSQL(t, r.localFixture, "INSERT INTO synthetic_fingerprint_probe VALUES (2)")
 	}}

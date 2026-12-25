@@ -466,6 +466,9 @@ func (s *Store) admitTask(ctx context.Context, tx pgx.Tx, a ports.ClusterAdmissi
 		}
 		t.Version++
 		_, e = tx.Exec(ctx, `UPDATE ato_cluster.tasks SET desired='run',control_version=$1,reserved=true,status='queued',error=NULL,updated_at=clock_timestamp() WHERE task_id=$2`, t.Version, t.Task.ID)
+		if e != nil {
+			return empty, nil, e
+		}
 	case ports.CommandStop:
 		// An automatic push may already have reached the remote. Keep its
 		// publishing run eligible for reconciliation under the next lease.

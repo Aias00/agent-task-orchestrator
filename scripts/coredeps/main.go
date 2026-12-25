@@ -26,7 +26,7 @@ var sourceRoots = []string{
 	"internal/ports", "internal/contract", "internal/task", "internal/parent", "internal/runtime", "internal/application",
 	"internal/verification", "internal/gitops",
 	"internal/cluster", "internal/projectenv", "internal/observer", "internal/presentation",
-	"internal/storage", "internal/provider", "internal/webhook", "internal/chatbot", "internal/transport",
+	"internal/storage", "internal/provider", "internal/webhook", "internal/transport",
 }
 
 var compositionRoots = []string{"internal/transport/host"}
@@ -194,13 +194,13 @@ func restrictedImport(source, dependency string) bool {
 	if inLayers(source, "internal/contract") {
 		return inLayers(dependency, contractCorePackages...) ||
 			inLayers(dependency, "internal/credential", "internal/application", "internal/cluster",
-				"internal/storage", "internal/provider", "internal/observer", "internal/webhook", "internal/chatbot",
+				"internal/storage", "internal/provider", "internal/observer", "internal/webhook",
 				"internal/presentation", "internal/transport")
 	}
 
 	if inLayers(source, corePackages...) {
 		return inLayers(dependency, "internal/presentation", "internal/transport", "internal/storage",
-			"internal/provider", "internal/webhook", "internal/chatbot", "internal/cluster",
+			"internal/provider", "internal/webhook", "internal/cluster",
 			"internal/projectenv", "internal/observer")
 	}
 

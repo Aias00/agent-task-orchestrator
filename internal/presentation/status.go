@@ -3,6 +3,7 @@ package presentation
 import (
 	"encoding/json"
 	"regexp"
+	"strconv"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/credential"
@@ -180,7 +181,7 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 		doc["requirement_coverage"] = view.RequirementCoverage
 	}
 	if raw := fields["watchdog"]; len(raw) > 0 {
-		doc["watchdog"] = watchdogDelivery(publicWatchdogWorkerActivity(raw, view.Run), view.Intervention)
+		doc["watchdog"] = publicWatchdog(raw, view.Run, view.Intervention)
 	}
 	mergeLegacyDocument(doc, fields)
 	failedCompletion := task.CompletedWithFailedChecks(view.Task)
@@ -288,7 +289,7 @@ func (p *Projector) progressMetaFromView(view ports.StatusView, fields map[strin
 	if snap := stringValue(fields["snapshot_ref"]); snap != "" {
 		meta.SnapshotRef = snap
 	} else if view.Task.Task.Generation != nil && view.Task.Task.ControlEpoch != nil {
-		meta.SnapshotRef = string(view.Task.Task.ID) + "/g" + itoa64(int64(*view.Task.Task.Generation)) + "/e" + itoa64(int64(*view.Task.Task.ControlEpoch))
+		meta.SnapshotRef = string(view.Task.Task.ID) + "/g" + strconv.FormatInt(int64(*view.Task.Task.Generation), 10) + "/e" + strconv.FormatInt(int64(*view.Task.Task.ControlEpoch), 10)
 	}
 	meta.WorkChange = stringValue(fields["work_change_state"])
 	meta.ActivitySource = coalesce(view.Execution.Source, p.DefaultSource, "observer")
@@ -547,28 +548,6 @@ func blockedByFromFields(fields map[string]json.RawMessage) []string {
 		}
 	}
 	return out
-}
-
-func itoa64(v int64) string {
-	if v == 0 {
-		return "0"
-	}
-	neg := v < 0
-	if neg {
-		v = -v
-	}
-	var buf [20]byte
-	i := len(buf)
-	for v > 0 {
-		i--
-		buf[i] = byte('0' + v%10)
-		v /= 10
-	}
-	if neg {
-		i--
-		buf[i] = '-'
-	}
-	return string(buf[i:])
 }
 
 // ExecutionEvidence is the read-scope projection for a previously authorized

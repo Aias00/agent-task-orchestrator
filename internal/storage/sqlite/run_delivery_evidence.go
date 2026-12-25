@@ -45,7 +45,7 @@ const runDeliveryRunWindows = `WITH run_starts AS (
 		FROM run_starts
 	)`
 
-func (s *Local) readRunDeliveryEvidence(ctx context.Context, tx *sql.Tx, taskID ports.TaskID, run ports.RunID) (side runDeliveryEvidence, err error) {
+func (s *Local) readRunDeliveryEvidence(ctx context.Context, tx *sql.Tx, taskID ports.TaskID, run ports.RunID, includeChecks bool) (side runDeliveryEvidence, err error) {
 	side.RunID = run
 	var attempt *ports.Attempt
 	var phase ports.RunState
@@ -104,11 +104,13 @@ func (s *Local) readRunDeliveryEvidence(ctx context.Context, tx *sql.Tx, taskID 
 		if err := s.readProtectedDeliveryChecks(ctx, tx, taskID, &side, attempt, t.Spec); err != nil {
 			return side, err
 		}
-	} else if side.Checks, err = s.readDeliveryChecks(ctx, tx, taskID, run, attempt, t.Spec); err != nil {
-		return side, err
+	} else if includeChecks {
+		if side.Checks, err = s.readDeliveryChecks(ctx, tx, taskID, run, attempt, t.Spec); err != nil {
+			return side, err
+		}
 	}
 	completed := phase == ports.RunSettled && (side.State == "completed" || side.State == "passed")
-	if err = readRunDeliveryProduct(ctx, tx, taskID, &side, attempt, settled, completed); err != nil {
+	if err = readRunDeliveryProduct(ctx, tx, taskID, &side, attempt, settled, completed, includeChecks || t.Spec.CheckFiles != nil); err != nil {
 		return side, err
 	}
 	return side, nil
@@ -187,11 +189,9 @@ const runDeliveryPublicationBoundary = runDeliveryRunWindows + `, run_anchor AS 
 		WHERE r.id=:run OR EXISTS(SELECT 1 FROM publication_receipts p WHERE p.run_id=r.id)
 	), owner_checks AS (
 		SELECT r.*,c.created_at AS checks_at,json_extract(c.detail_json,'$.passed') AS checks_passed,
-			json_extract(c.detail_json,'$.attempt') AS checks_attempt,
 			coalesce(CASE WHEN r.id=:run THEN :product END,nullif(json_extract(c.detail_json,'$.product_id'),''),
-				nullif(json_extract(d.detail_json,'$.product_id'),'')) AS explicit_product,
-			coalesce(nullif(json_extract(c.detail_json,'$.product_id'),'')<>nullif(json_extract(d.detail_json,'$.product_id'),''),0) AS dispatch_conflict,
-			CASE WHEN json_type(l.detail_json,'$.product_id')='text' THEN nullif(json_extract(l.detail_json,'$.product_id'),'') END AS legacy_product
+				nullif(json_extract(d.detail_json,'$.product_id'),'')) AS checked_product,
+			coalesce(nullif(json_extract(c.detail_json,'$.product_id'),'')<>nullif(json_extract(d.detail_json,'$.product_id'),''),0) AS product_conflict
 		FROM owner_evidence r LEFT JOIN events c ON c.id=r.checks_id
 		LEFT JOIN events d ON d.id=(
 			SELECT coalesce(max(e.id) FILTER (WHERE e.id=json_extract(c.detail_json,'$.dispatch_id')),
@@ -200,22 +200,9 @@ const runDeliveryPublicationBoundary = runDeliveryRunWindows + `, run_anchor AS 
 			FROM events e WHERE e.task_id=:task AND e.run_id=r.id AND e.kind='verification_dispatch_open'
 				AND e.id<c.id AND json_extract(e.detail_json,'$.source')='checks'
 		)
-		-- The Python writer put the product on host_checks_started. Its
-		-- completion and manual-only checks supply no other product ID.
-		LEFT JOIN events l ON l.id=(
-			SELECT max(e.id) FROM events e WHERE e.task_id=:task AND e.run_id=r.id AND e.kind='host_checks_started'
-				AND e.id<c.id AND json_type(c.detail_json,'$.passed')='true'
-				AND json_type(e.detail_json,'$.attempt')='integer' AND json_type(c.detail_json,'$.attempt')='integer'
-				AND json_extract(e.detail_json,'$.attempt')=json_extract(c.detail_json,'$.attempt')
-		)
 	), owner_boundaries AS MATERIALIZED (
 		SELECT r.*,b.id AS boundary_id,b.kind AS boundary_kind,b.detail_json AS boundary_detail,b.created_at AS boundary_at,
-			json_extract(b.detail_json,'$.outcome') AS boundary_outcome,
-			coalesce(r.explicit_product,r.legacy_product) AS checked_product,
-			r.dispatch_conflict OR (r.legacy_product IS NOT NULL AND (
-				coalesce(r.explicit_product<>r.legacy_product,0) OR EXISTS(SELECT 1 FROM checks c
-					WHERE c.task_id=:task AND c.run_id=r.id AND c.attempt=r.checks_attempt
-						AND nullif(c.product_id,'')<>r.legacy_product))) AS product_conflict
+			json_extract(b.detail_json,'$.outcome') AS boundary_outcome
 		FROM owner_checks r
 		LEFT JOIN events b ON b.id=coalesce(CASE WHEN r.kind='recheck' THEN (
 			SELECT min(id) FROM events e WHERE e.task_id=:task AND e.run_id=r.id AND e.kind='recheck_completed'
@@ -223,10 +210,10 @@ const runDeliveryPublicationBoundary = runDeliveryRunWindows + `, run_anchor AS 
 				AND (r.next_event IS NULL OR e.id<r.next_event)
 		) END,r.settlement_id)
 	), product_binding AS MATERIALIZED (
-		SELECT boundary_id,boundary_kind,boundary_at,boundary_detail,legacy_product,product_conflict,
+		SELECT boundary_id,boundary_kind,boundary_at,boundary_detail,product_conflict,
 			coalesce(:product,CASE WHEN :recheck_settled AND boundary_kind='recheck_completed'
 				AND json_extract(boundary_detail,'$.passed')=1 AND json_type(boundary_detail,'$.product_id')='text'
-				THEN nullif(json_extract(boundary_detail,'$.product_id'),'') END,legacy_product) AS product_id
+				THEN nullif(json_extract(boundary_detail,'$.product_id'),'') END) AS product_id
 		FROM owner_boundaries WHERE id=:run
 	), publication_cutoff AS (
 		SELECT b.boundary_id AS id,coalesce(b.boundary_at,:settled_at) AS settled_at,c.id AS checks_id,c.created_at AS checks_at,
@@ -242,8 +229,7 @@ const runDeliveryPublicationBoundary = runDeliveryRunWindows + `, run_anchor AS 
 
 const runDeliveryPublicationReceipts = `
 	, task_product AS (
-		SELECT product_json AS d,json_extract(product_json,'$.host_finalization') AS h,
-			json_extract(product_json,'$.task_input') AS input,origin_kind,active_run_id,worktree_path
+		SELECT product_json AS d,json_extract(product_json,'$.host_finalization') AS h
 		FROM tasks WHERE id=:task
 	), receipts AS (
 		SELECT id,run_id,created_at,detail_json AS d
@@ -264,21 +250,29 @@ const runDeliveryPublicationReceipts = `
 			AND nullif(json_extract(d,'$.product_id'),'') IS NOT NULL
 	)`
 
-func readRunDeliveryProduct(ctx context.Context, tx *sql.Tx, task ports.TaskID, side *runDeliveryEvidence, attempt *ports.Attempt, settledAt *float64, completed bool) error {
+func readRunDeliveryProduct(ctx context.Context, tx *sql.Tx, task ports.TaskID, side *runDeliveryEvidence, attempt *ports.Attempt, settledAt *float64, completed, checksLoaded bool) error {
 	var checkProduct *ports.ProductID
 	if side.ProductID == nil {
-		// Legacy completion events can omit the product. Only use check rows
-		// that agree on the product and belong to the selected attempt.
-		for _, check := range side.Checks {
-			if !record.Equal(check.Receipt.Binding.Attempt, attempt) {
-				continue
+		if checksLoaded {
+			for _, check := range side.Checks {
+				if record.Equal(check.Receipt.Binding.Attempt, attempt) {
+					p := check.Receipt.Binding.ProductID
+					if p == nil || *p == "" || (checkProduct != nil && *checkProduct != *p) {
+						checkProduct = nil
+						break
+					}
+					checkProduct = p
+				}
 			}
-			product := check.Receipt.Binding.ProductID
-			if product == nil || *product == "" || checkProduct != nil && *checkProduct != *product {
-				checkProduct = nil
-				break
+		} else if attempt != nil {
+			rows, err := readRows(ctx, tx, func(row scanner) (p *ports.ProductID, err error) { return p, row.Scan(&p) },
+				`SELECT DISTINCT nullif(product_id,'') FROM checks WHERE task_id=? AND run_id=? AND attempt=? LIMIT 2`, task, side.RunID, *attempt)
+			if err != nil {
+				return err
 			}
-			checkProduct = product
+			if len(rows) == 1 && rows[0] != nil {
+				checkProduct = rows[0]
+			}
 		}
 	}
 	isRecheck := side.Kind == ports.RunRecheck
@@ -303,18 +297,9 @@ func readRunDeliveryProduct(ctx context.Context, tx *sql.Tx, task ports.TaskID, 
 		sql.Named("host_retry", side.Kind == ports.RunHostGit), sql.Named("run_completed", completed),
 		sql.Named("checks_passed", side.ChecksPassed))
 	err := tx.QueryRowContext(ctx, runDeliveryPublicationBoundary+runDeliveryPublicationReceipts+`
-	, generation AS (
-		SELECT max(id) FILTER (WHERE before_run) AS started, min(id) FILTER (WHERE NOT before_run) AS replaced
-		FROM (
-			SELECT g.id,CASE WHEN a.event_id IS NULL THEN g.created_at<=a.created_at ELSE g.id<a.event_id END AS before_run
-			FROM events g CROSS JOIN run_anchor a WHERE g.task_id=:task AND g.kind='task_generation'
-		)
-	), retained AS (
-		SELECT d,input FROM task_product CROSS JOIN product_binding b
-		WHERE (json_extract(d,'$.run_id')=:run
-				OR (coalesce(json_extract(d,'$.run_id'),'')='' AND origin_kind='child_task'
-					AND active_run_id=:run AND json_extract(input,'$.run_id')=:run
-					AND json_extract(d,'$.worktree')=worktree_path))
+	, retained AS (
+		SELECT d FROM task_product CROSS JOIN product_binding b
+		WHERE json_extract(d,'$.run_id')=:run
 			AND (b.product_id IS NULL OR json_extract(d,'$.product_id')=b.product_id)
 			AND ((:recheck_passed AND b.product_id IS NOT NULL) OR :attempt IS NULL OR json_extract(d,'$.attempt') IS NULL
 				OR json_extract(d,'$.attempt')=:attempt OR nullif(json_extract(d,'$.producing_run_id'),'')<>:run)
@@ -347,8 +332,8 @@ func readRunDeliveryProduct(ctx context.Context, tx *sql.Tx, task ports.TaskID, 
 				ORDER BY (q.candidate_commit IS NOT NULL) DESC,q.id DESC LIMIT 1)
 		GROUP BY r.id
 	), receipt_owners AS (
-		SELECT p.*,r.kind AS owner_kind,r.seq AS owner_seq,r.created_at AS owner_created_at,e.id IS NOT NULL AS in_owner_window,
-			r.event_id AS owner_event,r.completed AS owner_completed,
+		SELECT p.*,r.kind AS owner_kind,r.seq AS owner_seq,e.id IS NOT NULL AS in_owner_window,
+			r.completed AS owner_completed,
 			CASE WHEN r.boundary_kind='recheck_completed' OR r.boundary_outcome IN ('completed','passed')
 				THEN r.boundary_id END AS owner_success_event,
 			CASE WHEN r.boundary_kind='recheck_completed' OR r.boundary_outcome IN ('completed','passed')
@@ -383,18 +368,10 @@ func readRunDeliveryProduct(ctx context.Context, tx *sql.Tx, task ports.TaskID, 
 		FROM publication_receipts p LEFT JOIN owner_boundaries r ON r.id=p.run_id
 		LEFT JOIN bounded_receipts e ON e.id=p.id LEFT JOIN finalization_ends f ON f.run_id=p.run_id
 	), applicable_publications AS (
-		SELECT p.* FROM receipt_owners p CROSS JOIN generation g
-		LEFT JOIN events started ON started.id=g.started LEFT JOIN events replaced ON replaced.id=g.replaced
-		WHERE p.run_id=:run OR CASE
-			WHEN p.id IS NOT NULL THEN p.id>coalesce(g.started,0) AND (g.replaced IS NULL OR p.id<g.replaced)
-				AND coalesce(p.owner_event>coalesce(g.started,0),1)
-				AND (:is_recheck OR p.verified_run_id=:run)
-			WHEN :is_recheck AND p.owner_seq IS NOT NULL THEN CASE WHEN p.owner_event IS NOT NULL
-				THEN p.owner_event>coalesce(g.started,0) AND (g.replaced IS NULL OR p.owner_event<g.replaced)
-				ELSE (g.started IS NULL OR p.owner_created_at>=started.created_at)
-					AND (g.replaced IS NULL OR p.owner_created_at<=replaced.created_at) END
-			ELSE EXISTS(SELECT 1 FROM retained)
-		END
+		SELECT p.* FROM receipt_owners p
+		WHERE p.run_id=:run
+			OR (p.id IS NOT NULL AND (:is_recheck OR p.verified_run_id=:run))
+			OR (p.id IS NULL AND ((:is_recheck AND p.owner_seq IS NOT NULL) OR EXISTS(SELECT 1 FROM retained)))
 	), publication_eligibility AS MATERIALIZED (
 		SELECT p.*,p.owner_eligible AND CASE
 			WHEN p.run_id=:run THEN :run_completed AND (NOT :is_recheck OR :recheck_settled)
@@ -457,8 +434,7 @@ func readRunDeliveryProduct(ctx context.Context, tx *sql.Tx, task ports.TaskID, 
 		EXISTS(SELECT 1 FROM retained WHERE nullif(json_extract(d,'$.commit'),'') IS NULL),
 		b.product_conflict OR coalesce(b.boundary_kind='recheck_completed' AND b.boundary_id>:checks_event
 			AND (json_type(b.boundary_detail,'$.passed')='false' OR json_type(b.boundary_detail,'$.checks_passed')='false'
-				OR nullif(json_extract(b.boundary_detail,'$.product_id'),'')<>b.product_id
-				OR nullif(json_extract(b.boundary_detail,'$.product_id'),'')<>b.legacy_product),0)
+				OR nullif(json_extract(b.boundary_detail,'$.product_id'),'')<>b.product_id),0)
 	FROM product_binding b LEFT JOIN owned o ON true LEFT JOIN inherited i ON true`, args...).
 		Scan(&boundProduct, &retained, &retainedCommit, &finalizationProduct, &publishedCommit, &publishedEvent, &publishedAt, &retentionOnly, &productConflict)
 	if err != nil {

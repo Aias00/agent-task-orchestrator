@@ -58,12 +58,12 @@ func (w *controlWorker) stepReply(ctx context.Context) (bool, error) {
 	if associated || r.kind == newTopicCommand {
 		allowed = len(w.cfg.followupRoutes(r.message)) > 0
 	}
-	if r.kind == ChatCompletion || r.kind == "" && r.chatScope != "" {
+	if r.kind == chatCompletionKind || r.kind == "" && r.chatScope != "" {
 		allowed = w.cfg.chatPlacementAllowed(r.message, r.chatScope, r.repo, r.project, r.node)
 	} else if r.chatScope != "" {
 		allowed = w.cfg.chatScope(r.message) == r.chatScope && (r.repo == "" || allowed)
 	}
-	if allowed && r.kind == ChatCompletion {
+	if allowed && r.kind == chatCompletionKind {
 		var issued bool
 		if !w.cfg.notificationOutbox {
 			issued, err = w.store.terminalNoticeIssued(ctx, r.taskID, feishuTarget(r.message))
@@ -109,55 +109,14 @@ func (w *controlWorker) stepReply(ctx context.Context) (bool, error) {
 	return true, w.store.finishReply(ctx, r, inFlight, state, id)
 }
 
-func (w *controlWorker) followupReply(ctx context.Context, r replyIntent) (string, error) {
-	if r.outcome == "followup_denied" {
-		return FollowupDenied, nil
-	}
-	host := chatHost{store: w.store, cfg: w.cfg, ato: w.ato, reply: &r}
-	if _, allowed, err := host.Association(ctx); err != nil || !allowed {
-		return FollowupDenied, err
-	}
-	if w.cfg.chat == nil {
-		if r.outcome == "followup_input_unconfirmed" {
-			return inputUncertain, nil
-		}
-		return FollowupDenied, nil
-	}
-	text, err := w.cfg.chat.FollowupReply(ctx, host, ChatReply{
-		ChatMessage: r.message.forChat(), Outcome: r.outcome, Association: r.association,
-		TaskID: r.taskID, Text: r.text, InputRevision: r.inputRevision,
-	})
-	if err != nil {
-		return "", err
-	}
-	// The association can be revoked while the extension formats the reply.
-	if _, allowed, err := host.Association(ctx); err != nil || !allowed {
-		return FollowupDenied, err
-	}
-	return text, nil
-}
-
 func (w *controlWorker) handle(ctx context.Context, c control) error {
 	finish := func(result controlResult) error { return w.store.finishControl(ctx, c, result, w.now()) }
 	if usesFollowup(c.kind, c.association) {
-		if w.cfg.chat == nil {
-			if c.state == inFlight {
-				// The previous process may have committed the append at ATO.
-				return finish(controlResult{uncertain, "followup_input_unconfirmed", inputUncertain})
-			}
-			return finish(controlResult{rejected, "followup_denied", FollowupDenied})
-		}
-		bound := c
-		updated, result, err := w.cfg.chat.Followup(ctx, chatHost{store: w.store, cfg: w.cfg, ato: w.ato, control: &bound}, ChatControl{
-			ChatMessage: c.message.forChat(), Key: c.key, State: c.state, TaskID: c.taskID,
-			Association: c.association,
-		}, w.now())
+		result, err := w.followup(ctx, &c)
 		if err != nil {
 			return err
 		}
-		c.state, c.taskID = updated.State, updated.TaskID
-		c.inputID, c.inputRevision = bound.inputID, bound.inputRevision
-		return finish(controlResult{result.State, result.Code, result.Text})
+		return finish(result)
 	}
 	route, _ := w.cfg.messageRoute(c.message)
 	if !w.cfg.allows(c.message, c.repo) || route.project != c.project ||

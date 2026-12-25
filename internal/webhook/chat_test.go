@@ -1,4 +1,4 @@
-package chatbot
+package webhook
 
 import (
 	"context"
@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/webhook"
 	"github.com/Aias00/agent-task-orchestrator/internal/webhook/webhooktest"
 )
 
@@ -43,7 +42,7 @@ experimental_bearer_token = "fixture-token"
 	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
-	chat := chatConfig{CodexProvider: "fixture", BaseURL: "https://inference.example.invalid", Model: "webhook-model"}
+	chat := conversationConfig{CodexProvider: "fixture", BaseURL: "https://inference.example.invalid", Model: "webhook-model"}
 	settings, err := compileChat(&chat, true)
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +106,7 @@ func TestFeishuQuestionGetsWorktreeEvidenceAndKeepsScopedContext(t *testing.T) {
 	webhooktest.SendConversation(t, h, "om_question", "oc_example", "", "", question)
 
 	inferences, inspections := 0, 0
-	model := modelFixture(t, cfg.chat, func(lines []chatLine) string {
+	model := modelFixture(t, cfg, func(lines []chatLine) string {
 		inferences++
 		last := lines[len(lines)-1].Content
 		switch inferences {
@@ -141,8 +140,8 @@ func TestFeishuQuestionGetsWorktreeEvidenceAndKeepsScopedContext(t *testing.T) {
 			t.Fatalf("unexpected ATO call: %s %s", r.Method, r.URL)
 		}
 		w := httptest.NewRecorder()
-		writeJSON(w, fixtureOK(webhook.WorktreeFacts{Repo: "tetherd", Reference: "refs/remotes/origin/HEAD",
-			Worktrees: []webhook.WorktreeFact{
+		writeJSON(w, fixtureOK(WorktreeFacts{Repo: "tetherd", Reference: "refs/remotes/origin/HEAD",
+			Worktrees: []WorktreeFact{
 				{Name: "clean-one", GitStatus: "clean", Ancestry: "reachable"},
 				{Name: "clean-two", GitStatus: "clean", Ancestry: "reachable"},
 				{Name: "clean-three", GitStatus: "clean", Ancestry: "reachable"},
@@ -150,7 +149,7 @@ func TestFeishuQuestionGetsWorktreeEvidenceAndKeepsScopedContext(t *testing.T) {
 			}}))
 		return w.Result(), nil
 	}
-	chat := chatWorker{runtime: cfg, host: h.ChatHost(), decide: model.decide, inspect: h.ChatHost().WorktreeFacts, now: time.Now}
+	chat := chatWorker{host: h.chatHost(), decide: model.decide, inspect: h.chatHost().WorktreeFacts, now: time.Now}
 	if !webhooktest.Step(t, chat.step) || !webhooktest.Step(t, h.Step) || inspections != 1 ||
 		len(fixture.replies) != 1 || fixture.replies[0].id != "om_question" || fixture.replies[0].text != response {
 		t.Fatalf("wrong evidence or original reply: %+v", fixture.replies)
@@ -159,9 +158,9 @@ func TestFeishuQuestionGetsWorktreeEvidenceAndKeepsScopedContext(t *testing.T) {
 	if err := h.Close(); err != nil {
 		t.Fatal(err)
 	}
-	h, cfg = fixture.open(t)
-	chat.runtime, chat.host = cfg, h.ChatHost()
-	chat.inspect = h.ChatHost().WorktreeFacts
+	h, _ = fixture.open(t)
+	chat.host = h.chatHost()
+	chat.inspect = h.chatHost().WorktreeFacts
 	webhooktest.SendConversation(t, h, "om_question", "oc_example", "", "", question)
 	if webhooktest.Step(t, chat.step) || webhooktest.Step(t, h.Step) {
 		t.Fatal("restart replayed an answered question")
@@ -193,7 +192,7 @@ func TestFeishuActionUsesFrozenTemplateAndRepliesWithFinalSummary(t *testing.T) 
 	fixture := newReceiverFixture(t)
 	h, cfg := fixture.open(t)
 	webhooktest.SendConversation(t, h, "om_action", "oc_example", "", "", "替我整理 tetherd 的 README，按模板执行。")
-	model := modelFixture(t, cfg.chat, func([]chatLine) string {
+	model := modelFixture(t, cfg, func([]chatLine) string {
 		return `{"action":{"repo":"tetherd","request":"整理 README 内容"}}`
 	})
 	var requestKey string
@@ -229,15 +228,15 @@ func TestFeishuActionUsesFrozenTemplateAndRepliesWithFinalSummary(t *testing.T) 
 		return w.Result(), nil
 	}
 	now := func() time.Time { return time.Now().Add(time.Minute) }
-	chat := chatWorker{runtime: cfg, host: h.ChatHost(), decide: model.decide, now: now}
+	chat := chatWorker{host: h.chatHost(), decide: model.decide, now: now}
 	if !webhooktest.Step(t, chat.step) || !webhooktest.Step(t, h.Step) {
 		t.Fatal("explicit natural request failed to submit")
 	}
 	if err := h.Close(); err != nil {
 		t.Fatal(err)
 	}
-	h, cfg = fixture.open(t)
-	chat.runtime, chat.host = cfg, h.ChatHost()
+	h, _ = fixture.open(t)
+	chat.host = h.chatHost()
 	if !webhooktest.Step(t, chat.stepCompletion) || !webhooktest.Step(t, h.Step) {
 		t.Fatal("completion was not delivered")
 	}
@@ -255,7 +254,7 @@ func TestEvidenceTurnCannotBecomeAction(t *testing.T) {
 	fixture := newReceiverFixture(t)
 	h, cfg := fixture.open(t)
 	webhooktest.SendConversation(t, h, "om_bad", "oc_example", "", "", "检查一下其他工程的工作树")
-	model := modelFixture(t, cfg.chat, func(lines []chatLine) string {
+	model := modelFixture(t, cfg, func(lines []chatLine) string {
 		if len(lines) == 2 {
 			return `{"inspect":"ungranted"}`
 		}
@@ -264,10 +263,10 @@ func TestEvidenceTurnCannotBecomeAction(t *testing.T) {
 		}
 		return `{"action":{"repo":"tetherd","request":"修改文件"}}`
 	})
-	chat := chatWorker{runtime: cfg, host: h.ChatHost(), decide: model.decide, now: time.Now,
-		inspect: func(context.Context, string, string) (webhook.WorktreeFacts, bool) {
+	chat := chatWorker{host: h.chatHost(), decide: model.decide, now: time.Now,
+		inspect: func(context.Context, string, string) (WorktreeFacts, bool) {
 			t.Fatal("sent an ungranted alias to ATO")
-			return webhook.WorktreeFacts{}, false
+			return WorktreeFacts{}, false
 		}}
 	if !webhooktest.Step(t, chat.step) {
 		t.Fatal("question not processed")
@@ -286,8 +285,8 @@ func TestEvidenceTurnCannotBecomeAction(t *testing.T) {
 	if webhooktest.Step(t, chat.step) || !webhooktest.Step(t, h.Step) || !webhooktest.Step(t, h.Step) {
 		t.Fatal("explicit command failed to use the core submission queue")
 	}
-	watch, err := h.ChatHost().DueCompletion(t.Context(), time.Now())
-	if err != nil || watch.ID != "om_legacy" || watch.Scope == "" {
+	watch, err := h.chatHost().DueCompletion(t.Context(), time.Now())
+	if err != nil || watch.id != "om_legacy" || watch.Scope == "" {
 		t.Fatalf("explicit submission lost its completion watch: %+v, %v", watch, err)
 	}
 }

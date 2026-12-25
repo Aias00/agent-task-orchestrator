@@ -1,7 +1,6 @@
 package webhook
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -85,13 +84,7 @@ func (h *ingress) manageFeishu(w http.ResponseWriter, r *http.Request) {
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<10))
 	var req associationRequest
-	if err != nil || !DecodeObject(raw, &req) {
-		http.Error(w, "invalid association request", http.StatusBadRequest)
-		return
-	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&req) != nil {
+	if err != nil || !decodeStrictObject(raw, &req) {
 		http.Error(w, "invalid association request", http.StatusBadRequest)
 		return
 	}
@@ -318,7 +311,7 @@ func freezeFeishuAssociation(ctx context.Context, tx *sql.Tx, a admission) error
 	return err
 }
 
-func (cfg settings) currentAssociation(ctx context.Context, store *store, ato submitter, m message, id, operation string) (association, bool, error) {
+func (cfg settings) resolveAssociation(ctx context.Context, store *store, m message, id, operation string) (association, bool, error) {
 	a, err := readAssociation(ctx, store.db, "a.id=? AND a.revoked_at=0", id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, false, nil
@@ -333,96 +326,49 @@ func (cfg settings) currentAssociation(ctx context.Context, store *store, ato su
 		!(operation == "query" && a.Query || operation == "append" && a.Append) {
 		return a, false, nil
 	}
-	access, ok := ato.feishuAccess(ctx, m, a.Task, a.Repo, operation)
+	return a, true, nil
+}
+
+func (w *controlWorker) authorizeAssociation(ctx context.Context, m message, a association, operation string) (bool, error) {
+	access, ok := w.ato.feishuAccess(ctx, m, a.Task, a.Repo, operation)
 	if !ok || access.Operator != a.Operator || access.Service != a.Service || string(access.Repo) != a.Repo || a.Node != "" && string(access.Node) != a.Node {
-		return a, false, ctx.Err()
+		return false, ctx.Err()
 	}
+	return w.store.activeAssociation(ctx, a.ID)
+}
+
+func (s *store) activeAssociation(ctx context.Context, id string) (bool, error) {
 	var active bool
-	err = store.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM feishu_associations WHERE id=? AND revoked_at=0)`, id).Scan(&active)
-	return a, active, err
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM feishu_associations WHERE id=? AND revoked_at=0)`, id).Scan(&active)
+	return active, err
 }
 
-func (h chatHost) Association(ctx context.Context) (ChatAssociation, bool, error) {
-	var m message
-	var id string
-	var op string
-	switch {
-	case h.control != nil:
-		m, id = h.control.message, h.control.association
-		if h.control.kind == inputCommand {
-			op = "append"
-		} else {
-			op = "query"
-		}
-	case h.reply != nil:
-		m, id = h.reply.message, h.reply.association
-		m.target = h.reply.taskID
-		if h.reply.kind == followupCommand {
-			op = "query"
-		} else {
-			op = "append"
-		}
-	default:
-		return ChatAssociation{}, false, nil
-	}
-	a, allowed, err := h.cfg.currentAssociation(ctx, h.store, h.ato, m, id, op)
-	if !allowed || err != nil {
-		return ChatAssociation{}, false, err
-	}
-	return ChatAssociation{ID: a.ID, Task: a.Task, Repo: a.Repo}, true, nil
+type inputDelivery struct {
+	Revision              ports.Revision
+	Withdrawn, Superseded bool
+	CoveredBy             ports.RunID
 }
 
-func (h chatHost) AssociatedStatus(ctx context.Context) (TaskStatus, bool) {
-	if h.control != nil && h.control.kind != followupCommand || h.reply != nil && h.reply.kind != followupCommand {
-		return TaskStatus{}, false
-	}
-	a, allowed, err := h.Association(ctx)
-	if err != nil || !allowed {
-		return TaskStatus{}, false
-	}
-	return h.ato.taskStatus(ctx, a.Task, a.Repo)
-}
-
-func (h chatHost) AssociatedInputPreflight(ctx context.Context) (acceptsInput, available bool) {
-	if h.control == nil || h.control.kind != inputCommand {
-		return false, false
-	}
-	a, allowed, err := h.Association(ctx)
-	if err != nil || !allowed {
-		return false, false
-	}
-	status, ok := h.ato.taskStatus(ctx, a.Task, a.Repo)
-	return ok && status.AcceptsInput(), ok
-}
-
-func (h chatHost) AssociatedInputDelivery(ctx context.Context) (ChatInputDelivery, error) {
-	var delivery ChatInputDelivery
-	r := h.reply
-	if r == nil || r.kind != inputCommand && r.kind != followupCommand {
-		return delivery, nil
-	}
-	a, allowed, err := h.Association(ctx)
-	if err != nil || !allowed {
-		return delivery, err
-	}
+func (w *controlWorker) associatedInputDelivery(ctx context.Context, r replyIntent, a association) (inputDelivery, error) {
+	var delivery inputDelivery
 	inputID := r.inputID
 	delivery.Revision = r.inputRevision
 	if r.kind == followupCommand {
-		err := h.store.db.QueryRowContext(ctx, `SELECT input_receipt_id,input_receipt_revision FROM jobs
+		err := w.store.db.QueryRowContext(ctx, `SELECT input_receipt_id,input_receipt_revision FROM jobs
 			WHERE association_id=? AND task_id=? AND kind='input' AND state='done'
 			  AND outcome='followup_input_stored' AND input_receipt_revision>0
 			ORDER BY input_receipt_revision DESC LIMIT 1`, a.ID, a.Task).Scan(&inputID, &delivery.Revision)
 		if errors.Is(err, sql.ErrNoRows) {
-			return ChatInputDelivery{}, nil
+			return inputDelivery{}, nil
 		}
 		if err != nil {
-			return ChatInputDelivery{}, err
+			return inputDelivery{}, err
 		}
 	}
 	if !contract.ValidID(inputID, "input") || delivery.Revision <= 0 {
 		return delivery, nil
 	}
-	res, ok := h.ato.taskRequest(ctx, http.MethodGet, a.Task, "/surface?details=true", "", nil, 256<<10)
+	res, ok := w.ato.taskRequest(ctx, http.MethodGet, a.Task, "/surface?details=true", "", nil, 256<<10)
 	var view presentation.TaskSurface
 	if !ok || !res.OK || !DecodeObject(res.Data, &view) || view.Version != 1 ||
 		view.Task.ID != ports.TaskID(a.Task) || view.Task.Repo != ports.RepoAlias(a.Repo) || view.Details == nil {
@@ -450,38 +396,9 @@ func (h chatHost) AssociatedInputDelivery(ctx context.Context) (ChatInputDeliver
 	return delivery, nil
 }
 
-func (h chatHost) ReserveInput(ctx context.Context, now time.Time) error {
-	c := h.control
-	if c == nil || c.kind != inputCommand || c.association == "" || c.association == "none" ||
-		!contract.ValidID(c.target, "task") || c.taskID != "" && c.taskID != c.target {
-		return errChatScope
-	}
-	reservation := *c
-	reservation.taskID = c.target
-	if err := h.store.reserveInput(ctx, reservation, now); err != nil {
-		return err
-	}
-	return nil
-}
-
-func (h chatHost) AppendAssociatedInput(ctx context.Context) (ports.Revision, ports.ErrorCode) {
-	c := h.control
-	if c == nil || c.kind != inputCommand {
-		return 0, ""
-	}
-	var reserved bool
-	err := h.store.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs
-		WHERE key=? AND kind='input' AND state='in_flight' AND association_id=? AND task_id=?)`,
-		c.key, c.association, c.target).Scan(&reserved)
-	if err != nil || !reserved {
-		return 0, ""
-	}
-	a, allowed, err := h.Association(ctx)
-	if err != nil || !allowed {
-		return 0, ""
-	}
+func (w *controlWorker) appendAssociatedInput(ctx context.Context, c *control, a association) (ports.Revision, ports.ErrorCode) {
 	body, _ := json.Marshal(map[string]string{"text": c.material})
-	res, ok := h.ato.taskRequest(ctx, http.MethodPost, a.Task, "/inputs", c.key, body, maxReceiptBytes)
+	res, ok := w.ato.taskRequest(ctx, http.MethodPost, a.Task, "/inputs", c.key, body, maxReceiptBytes)
 	if !ok {
 		return 0, ""
 	}

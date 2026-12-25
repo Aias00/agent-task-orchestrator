@@ -1,4 +1,4 @@
-package chatbot
+package webhook
 
 import (
 	"context"
@@ -10,17 +10,16 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/webhook"
 	"github.com/Aias00/agent-task-orchestrator/internal/webhook/webhooktest"
 )
 
 func TestCleanupUsesDeliveredListAndSkipsChangedHead(t *testing.T) {
 	fixture := newReceiverFixture(t)
-	h, cfg := fixture.open(t)
-	facts := webhook.WorktreeFacts{Repo: "tetherd"}
+	h, _ := fixture.open(t)
+	facts := WorktreeFacts{Repo: "tetherd"}
 	for i := 1; i <= 10; i++ {
 		id := fmt.Sprintf("task-%032x", i)
-		facts.Worktrees = append(facts.Worktrees, webhook.WorktreeFact{Name: id, Branch: "ato/" + id, Head: strings.Repeat("1", 40), Managed: true,
+		facts.Worktrees = append(facts.Worktrees, WorktreeFact{Name: id, Branch: "ato/" + id, Head: strings.Repeat("1", 40), Managed: true,
 			GitStatus: "clean", Ancestry: "reachable", ATOLedger: "eligible", Locked: i == 1 || i == 10, StorageLock: i == 1})
 	}
 	var removed []string
@@ -41,7 +40,7 @@ func TestCleanupUsesDeliveredListAndSkipsChangedHead(t *testing.T) {
 		writeJSON(w, fixtureOK(rec))
 		return w.Result(), nil
 	}
-	worker := chatWorker{runtime: cfg, host: h.ChatHost(), now: time.Now, inspect: h.ChatHost().WorktreeFacts, decide: func(context.Context, []chatLine) (chatDecision, error) {
+	worker := chatWorker{host: h.chatHost(), now: time.Now, inspect: h.chatHost().WorktreeFacts, decide: func(context.Context, []chatLine) (chatDecision, error) {
 		return chatDecision{CleanupList: "tetherd"}, nil
 	}}
 	webhooktest.SendConversation(t, h, "om_list", "oc_example", "", "", "查看可清理的工作树")
@@ -71,7 +70,7 @@ func TestCleanupUsesDeliveredListAndSkipsChangedHead(t *testing.T) {
 func TestSignedChatOperationsDoNotDependOnModel(t *testing.T) {
 	fixture := newReceiverFixture(t)
 	fixture.operations = true
-	h, cfg := fixture.open(t)
+	h, _ := fixture.open(t)
 	const id = "task-00000000000000000000000000000001"
 	writes := 0
 	fixture.transport = func(r *http.Request) (*http.Response, error) {
@@ -93,7 +92,7 @@ func TestSignedChatOperationsDoNotDependOnModel(t *testing.T) {
 		}
 		return reply.Result(), nil
 	}
-	worker := chatWorker{runtime: cfg, host: h.ChatHost(), now: time.Now}
+	worker := chatWorker{host: h.chatHost(), now: time.Now}
 	for i, prompt := range []string{"ATO 操作", "/ato op stop {\"task_id\":\"" + id + "\"}", "ATO 操作 runtime_drain {\"mode\":\"drain\"}", "ATO 操作 list {\"repo\":\"other\"}", "ATO 操作 submit {\"repo\":\"tetherd\",\"spec\":{}}"} {
 		msg := fmt.Sprintf("om_call_%d", i)
 		webhooktest.SendConversation(t, h, msg, "oc_example", "", "", prompt)

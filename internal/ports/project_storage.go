@@ -73,7 +73,6 @@ type ProjectReadTx interface {
 	TriggerRules(ProjectID, string, int) ([]TriggerRule, error)
 	TriggerRecord(RequestKey) (TriggerRecord, error)
 	RecentTriggers(ProjectID, string, int) ([]TriggerReceipt, error)
-	ReadyTriggers(int) ([]RequestKey, error)
 	WakeupReceipts(PrincipalID, int) ([]TriggerReceipt, error)
 	VCSIntent(RequestKey) (VCSIntent, error)
 	VCSReceipts(IssueID, int) ([]VCSReceipt, error)
@@ -113,10 +112,7 @@ type ProjectWriteTx interface {
 	InsertDispatch(ProjectDispatchIntent) error
 	PutWorkbenchRecord(record WorkbenchRecord, previous Revision) error
 	UpdateDispatch(ProjectDispatchIntent, int64) error
-	InsertTriggerVersion(TriggerVersion) error
-	InsertTriggerRecord(TriggerRecord) error
 	UpdateTriggerRecord(TriggerRecord) error
-	InsertVCSIntent(VCSIntent) error
 	UpdateVCSIntent(VCSIntent) error
 }
 

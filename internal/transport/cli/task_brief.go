@@ -66,14 +66,34 @@ func runTaskRead(ctx context.Context, opts Options, command string, args []strin
 	} else if err != nil || fs.NArg() != 0 {
 		return bad()
 	}
-	if command == "status" && (since == "" || !contract.ValidID(taskID, "task")) || command == "evidence" && event == "" {
-		return bad()
-	}
-	var repoSet bool
+	var repoSet, limitSet, taskSet bool
 	fs.Visit(func(f *flag.Flag) {
 		repoSet = repoSet || f.Name == "repo"
+		limitSet = limitSet || f.Name == "limit"
+		taskSet = taskSet || f.Name == "task-id"
 	})
 	if repoSet && repo == "" {
+		return bad()
+	}
+	readArgs := map[string]any{}
+	if limitSet {
+		readArgs["limit"] = limit
+	}
+	var op ports.Operation
+	switch command {
+	case "brief":
+		op = ports.OpTaskBrief
+	case "status":
+		op = ports.OpTaskChanges
+		readArgs["task_id"], readArgs["since"] = taskID, since
+	case "evidence":
+		op = ports.OpTaskEvent
+		readArgs["event_id"] = event
+		if taskSet {
+			readArgs["task_id"] = taskID
+		}
+	}
+	if contract.CheckArguments(op, readArgs, contract.ArgumentSurface{LocalCLI: true}) != nil {
 		return bad()
 	}
 	reader, ctx, caller, closeRead, err := openTaskReader(ctx, opts, *config)

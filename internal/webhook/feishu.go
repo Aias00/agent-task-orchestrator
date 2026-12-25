@@ -231,13 +231,13 @@ func (a feishuAdapter) normalize(e feishuEnvelope) (delivery, error) {
 			return delivery{message: &in}, nil
 		}
 		if a.isOperation != nil && a.isOperation(text) && ValidMaterial(text, maxInputBytes) && (in.direct || mentioned || a.acceptGroupText || in.parent != "" || in.root != "") {
-			in.kind, in.material, in.chatFallback = ChatTurn, text, true
+			in.kind, in.material, in.chatFallback = chatTurnKind, text, true
 			return delivery{message: &in}, nil
 		}
 		if a.conversation && word != "状态" && word != "补充" && !strings.HasPrefix(text, "/") {
 			topLevel := in.direct || mentioned || a.acceptGroupText
 			if (topLevel || in.parent != "" || in.root != "") && ValidMaterial(text, maxInputBytes) {
-				in.kind, in.material, in.chatFallback = ChatTurn, text, topLevel
+				in.kind, in.material, in.chatFallback = chatTurnKind, text, topLevel
 				return delivery{message: &in}, nil
 			}
 			return delivery{}, nil

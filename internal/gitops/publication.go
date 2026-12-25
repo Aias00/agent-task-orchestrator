@@ -619,6 +619,10 @@ func (r *Repository) RetainProduct(ctx context.Context, wt ports.Worktree, expec
 			return product, failure(ports.ErrBindingChanged, "task branch changed before retention")
 		}
 	}
+	format, err := gitText(ctx, wt.Path, env, "rev-parse", "--show-object-format")
+	if err != nil {
+		return product, err
+	}
 	files, err := retentionIndex(ctx, wt.Path, env)
 	if err != nil {
 		return product, err
@@ -644,11 +648,17 @@ func (r *Repository) RetainProduct(ctx context.Context, wt ports.Worktree, expec
 			delete(files, name)
 			continue
 		}
-		out, err := gitTextInput(ctx, wt.Path, env, file.data, "hash-object", "-w", "--stdin")
+		oid, err := rawOID(format, file.data)
 		if err != nil {
 			return product, err
 		}
-		files[name] = entry{file.mode(), out}
+		if files[name].oid != oid {
+			written, err := gitTextInput(ctx, wt.Path, env, file.data, "hash-object", "-w", "--stdin")
+			if err != nil || written != oid {
+				return product, failure(ports.ErrHostGitFailed, "retained Git blob could not be written")
+			}
+		}
+		files[name] = entry{file.mode(), oid}
 	}
 	tree, err := writeTree(ctx, wt.Path, env, files)
 	if err != nil {

@@ -142,14 +142,11 @@ func wireProjectConfigReload(projects *application.Projects, store *auth.ConfigS
 		tasks.NativeProjectTasks = update(tasks.NativeProjectTasks)
 		projects.TeamTasks = tasks
 	}
-	projects.TriggerGrantCurrent = func(c ports.Caller, repo ports.RepoAlias, scope ports.Scope) bool {
-		return host.ProjectTriggerGrant(store.Current())(c, repo, scope)
-	}
-	projects.TriggerGrantCurrentCtx = func(ctx context.Context, c ports.Caller, repo ports.RepoAlias, scope ports.Scope) bool {
+	projects.RepositoryGrant = func(ctx context.Context, c ports.Caller, repo ports.RepoAlias, scope ports.Scope) bool {
 		cfg, ok := auth.ConfigFromContext(ctx)
 		if !ok {
 			cfg = store.Current()
 		}
-		return host.ProjectTriggerGrant(cfg)(c, repo, scope)
+		return host.ProjectRepositoryGrant(cfg)(ctx, c, repo, scope)
 	}
 }
