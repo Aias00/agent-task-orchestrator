@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -32,9 +31,7 @@ fi
 	t.Setenv("GIT_OPTIONAL_LOCKS", "0")
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
-	services, err := host.Bootstrap(ctx)
-	requireNoError(t, err)
-	t.Cleanup(func() { requireNoError(t, services.Close()) })
+	services := bootstrapServices(t, ctx)
 	layout := host.LayoutFromEnv()
 	db, err := sql.Open("sqlite", layout.TasksDB)
 	requireNoError(t, err)
@@ -44,12 +41,7 @@ fi
 	requireNoError(t, err)
 	git := func(dir string, args ...string) []byte {
 		t.Helper()
-		cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-		out, err := cmd.Output()
-		if err != nil {
-			t.Fatalf("git %q in %s: %v", args, dir, err)
-		}
-		return out
+		return archiveGit(t, dir, args...)
 	}
 	const worker = `{"objective":"Produce a local cleanup fixture","scope":"fixture","authorization":"local fixture only",
 		"agent":{"kind":"codex"},
@@ -58,13 +50,7 @@ fi
 		t.Helper()
 		args := f.spec(t, worker, `,"max_parallel":1,"children":[{"child_key":"build","depends_on":[],"worker_contract":`+worker+`}]`)
 		id := runtimeTaskID(t, f.call(t, append([]string{"run", "--request-id", key}, args...)...))
-		t.Cleanup(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-			defer cancel()
-			if services.ParentEngine.RequestStop(ctx, id) == nil {
-				_ = services.ParentEngine.TickLocal(ctx, id)
-			}
-		})
+		stopParentOnCleanup(t, services, id)
 		requireNoError(t, services.ParentEngine.TickLocal(ctx, id))
 		return id
 	}
@@ -96,11 +82,7 @@ fi
 	}
 	cleanup := func(id ports.TaskID, confirm bool) ports.ParentCleanupReport {
 		t.Helper()
-		args := []string{"project", "cleanup", string(id)}
-		if confirm {
-			args = append(args, "--confirm")
-		}
-		return value[ports.ParentCleanupReport](t, f.call(t, args...))
+		return cleanupParentCLI(t, f, id, confirm)
 	}
 	find := func(report ports.ParentCleanupReport, member ports.TaskID, kind string) ports.ParentCleanupWorktree {
 		t.Helper()

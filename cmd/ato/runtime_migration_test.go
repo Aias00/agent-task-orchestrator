@@ -60,17 +60,10 @@ if [ "$1" = exec ] && [ "$2" = --help ]; then
 fi
 `
 	requireNoError(t, os.WriteFile(provider, []byte(preflight+script), 0700))
-	git := func(args ...string) {
-		t.Helper()
-		cmd := exec.CommandContext(t.Context(), "git", args...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %q: %v: %s", args, err, out)
-		}
-	}
-	git("init", "--quiet", "--template=", "--object-format=sha1", repo)
+	archiveGit(t, root, "init", "--quiet", "--template=", "--object-format=sha1", repo)
 	requireNoError(t, os.WriteFile(filepath.Join(repo, "README.md"), []byte("fixture\n"), 0600))
-	git("-C", repo, "add", "README.md")
-	git("-C", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@invalid", "commit", "--quiet", "-m", "initial")
+	archiveGit(t, repo, "add", "README.md")
+	archiveGit(t, repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@invalid", "commit", "--quiet", "-m", "initial")
 	f := runtimeCLI{root: root, repo: repo, bin: exe}
 	f.call(t, "system", "initialize", "--confirm")
 	store, err := sqlite.OpenLocal(t.Context(), host.LayoutFromEnv().TasksDB, contract.Codec{}, "fixture", false)
@@ -102,6 +95,46 @@ func (f runtimeCLI) call(t *testing.T, args ...string) json.RawMessage {
 			args, time.Since(started).Round(time.Millisecond), err, ctx.Err(), unmarshal, raw, stderr)
 	}
 	return reply.Data
+}
+
+func (f runtimeCLI) callStatus(t *testing.T, ctx context.Context, code ports.ErrorCode, args ...string) json.RawMessage {
+	t.Helper()
+	cmd := exec.CommandContext(ctx, f.bin, append([]string{"--ato-cli-fixture"}, args...)...)
+	cmd.Dir = f.root
+	raw, err := cmd.Output()
+	reply := value[envelope.Result](t, raw)
+	if reply.OK != (code == "") || (err == nil) != reply.OK || (!reply.OK && (reply.Error == nil || reply.Error.Code != code)) {
+		t.Fatalf("%q: got %s (%v), want %s", args, raw, err, code)
+	}
+	return reply.Data
+}
+
+func bootstrapServices(t *testing.T, ctx context.Context) *host.Services {
+	t.Helper()
+	services, err := host.Bootstrap(ctx)
+	requireNoError(t, err)
+	t.Cleanup(func() { requireNoError(t, services.Close()) })
+	return services
+}
+
+func stopParentOnCleanup(t *testing.T, services *host.Services, id ports.TaskID) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if services.ParentEngine.RequestStop(ctx, id) == nil {
+			_ = services.ParentEngine.TickLocal(ctx, id)
+		}
+	})
+}
+
+func cleanupParentCLI(t *testing.T, f runtimeCLI, id ports.TaskID, confirm bool) ports.ParentCleanupReport {
+	t.Helper()
+	args := []string{"project", "cleanup", string(id)}
+	if confirm {
+		args = append(args, "--confirm")
+	}
+	return value[ports.ParentCleanupReport](t, f.call(t, args...))
 }
 
 func (f runtimeCLI) logRuntimeState(t *testing.T) {

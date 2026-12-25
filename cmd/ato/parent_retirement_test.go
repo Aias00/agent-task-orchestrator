@@ -27,7 +27,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
 	parentfixture "github.com/Aias00/agent-task-orchestrator/internal/testfixture/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
-	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 	"golang.org/x/sys/unix"
 )
@@ -129,21 +128,15 @@ func TestLegacyParentRetirementCLI(t *testing.T) {
 
 	call := func(code ports.ErrorCode, tokens ...ports.SHA256) ports.ParentCleanupReport {
 		t.Helper()
-		args := []string{"--ato-cli-fixture", "project", "retire-worktrees", parentID}
+		args := []string{"project", "retire-worktrees", parentID}
 		for _, token := range tokens {
 			args = append(args, "--confirm", string(token))
 		}
-		cmd := exec.CommandContext(ctx, f.bin, args...)
-		cmd.Dir = f.root
-		raw, err := cmd.Output()
-		reply := value[envelope.Result](t, raw)
-		if reply.OK != (code == "") || reply.OK != (err == nil) || (!reply.OK && (reply.Error == nil || reply.Error.Code != code)) {
-			t.Fatalf("retirement %q: %s (%v), want %s", tokens, raw, err, code)
-		}
-		if !reply.OK {
+		data := f.callStatus(t, ctx, code, args...)
+		if code != "" {
 			return ports.ParentCleanupReport{}
 		}
-		return value[ports.ParentCleanupReport](t, reply.Data)
+		return value[ports.ParentCleanupReport](t, data)
 	}
 	find := func(report ports.ParentCleanupReport, path string) ports.ParentCleanupWorktree {
 		t.Helper()

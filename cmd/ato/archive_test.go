@@ -18,7 +18,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
 	parentfixture "github.com/Aias00/agent-task-orchestrator/internal/testfixture/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
-	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 	"golang.org/x/sys/unix"
 )
@@ -54,17 +53,11 @@ func archiveSQL(t *testing.T, db *sql.DB, query string, args ...any) {
 
 func archiveCLI(t *testing.T, f runtimeCLI, code ports.ErrorCode, args ...string) ports.ArchiveReceipt {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), f.bin, append([]string{"--ato-cli-fixture", "project", "archive"}, args...)...)
-	cmd.Dir = f.root
-	raw, err := cmd.Output()
-	reply := value[envelope.Result](t, raw)
-	if reply.OK != (code == "") || (err == nil) != reply.OK || (!reply.OK && (reply.Error == nil || reply.Error.Code != code)) {
-		t.Fatalf("%q: got %s (%v), want %s", args, raw, err, code)
-	}
-	if !reply.OK {
+	data := f.callStatus(t, t.Context(), code, append([]string{"project", "archive"}, args...)...)
+	if code != "" {
 		return ports.ArchiveReceipt{}
 	}
-	return value[ports.ArchiveReceipt](t, reply.Data)
+	return value[ports.ArchiveReceipt](t, data)
 }
 
 func archiveCheckout(t *testing.T, f runtimeCLI, logical, physical ports.TaskID) (ports.Worktree, ports.FrozenSpec) {

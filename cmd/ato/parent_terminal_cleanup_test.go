@@ -25,9 +25,7 @@ printf 'product\n' > delivery.txt
 `+fixtureWorkerOK)
 	t.Setenv("GIT_OPTIONAL_LOCKS", "0")
 	ctx := t.Context()
-	services, err := host.Bootstrap(ctx)
-	requireNoError(t, err)
-	t.Cleanup(func() { requireNoError(t, services.Close()) })
+	services := bootstrapServices(t, ctx)
 	layout := host.LayoutFromEnv()
 	db := archiveDB(t, layout.TasksDB)
 	const workerBase = `{"objective":"Produce a local cleanup fixture","scope":"fixture","authorization":"local fixture only",
@@ -97,11 +95,7 @@ printf 'product\n' > delivery.txt
 	done := finish(1)
 	cleanup := func(confirm bool) ports.ParentCleanupReport {
 		t.Helper()
-		args := []string{"project", "cleanup", string(id)}
-		if confirm {
-			args = append(args, "--confirm")
-		}
-		return value[ports.ParentCleanupReport](t, f.call(t, args...))
+		return cleanupParentCLI(t, f, id, confirm)
 	}
 	find := func(report ports.ParentCleanupReport, task ports.TaskID, gen ports.Generation, kind string) ports.ParentCleanupWorktree {
 		t.Helper()

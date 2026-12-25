@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 )
 
@@ -58,13 +56,7 @@ func TestLocalWorktreeStorageCLI(t *testing.T) {
 	}
 	fail := func(code ports.ErrorCode, args ...string) {
 		t.Helper()
-		cmd := exec.CommandContext(t.Context(), f.bin, append([]string{"--ato-cli-fixture"}, args...)...)
-		cmd.Dir = f.root
-		raw, err := cmd.Output()
-		reply := value[envelope.Result](t, raw)
-		if err == nil || reply.Error == nil || reply.Error.Code != code {
-			t.Fatalf("ato %q: %s (%v), want %s", args, raw, err, code)
-		}
+		f.callStatus(t, t.Context(), code, args...)
 	}
 	if got := config("get"); got.Configured || !got.Available || got.Worktrees != layout.WorktreesDir {
 		t.Fatalf("default storage: %+v", got)
@@ -100,10 +92,7 @@ func TestLocalWorktreeStorageCLI(t *testing.T) {
 	if got := config("get"); got.Available || !got.Configured {
 		t.Fatalf("offline filesystem appeared available: %+v", got)
 	}
-	prune := exec.CommandContext(t.Context(), "git", "-C", f.repo, "worktree", "prune", "--expire", "now")
-	if out, err := prune.CombinedOutput(); err != nil {
-		t.Fatalf("git worktree prune: %v: %s", err, out)
-	}
+	archiveGit(t, f.repo, "worktree", "prune", "--expire", "now")
 	fail(ports.ErrWorktreeStorageUnavailable, append([]string{"run", "--foreground"}, args...)...)
 	fail(ports.ErrWorktreeStorageUnavailable, "system", "worktree-storage", "set", external)
 	archiveCLI(t, f, ports.ErrWorktreeStorageUnavailable, placedID, "--confirm")

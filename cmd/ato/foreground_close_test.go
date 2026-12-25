@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -30,8 +29,7 @@ func verifyForegroundClose(t *testing.T, outcome string) {
 	ctx := t.Context()
 	binding := ports.TaskBinding{ID: taskID, Kind: ports.StandaloneTask,
 		Repository: ports.Repository{Root: f.repo, Key: ports.RepoKey(filepath.Join(f.repo, ".git"))}}
-	head, err := exec.CommandContext(ctx, "git", "-C", f.repo, "rev-parse", "HEAD").Output()
-	requireNoError(t, err)
+	head := archiveGit(t, f.repo, "rev-parse", "HEAD")
 	spec := ports.FrozenSpec{Repo: binding.Repository, Base: ports.GitOID(strings.TrimSpace(string(head))),
 		Document: ports.JSONDocument(`{"schema_version":1,"worker_contract":{"agent":{"kind":"codex"},"acceptance":[{"id":"review","kind":"manual","description":"Sign off"}]}}`)}
 	spec.Digest = contract.SHA256(spec.Document)
@@ -43,14 +41,7 @@ func verifyForegroundClose(t *testing.T, outcome string) {
 	requireNoError(t, err)
 	call := func(code ports.ErrorCode, args ...string) json.RawMessage {
 		t.Helper()
-		cmd := exec.CommandContext(ctx, f.bin, append([]string{"--ato-cli-fixture"}, args...)...)
-		cmd.Dir = f.root
-		raw, err := cmd.Output()
-		reply := value[envelope.Result](t, raw)
-		if reply.OK != (code == "") || (err == nil) != reply.OK || (!reply.OK && (reply.Error == nil || reply.Error.Code != code)) {
-			t.Fatalf("%q: got %s (%v), want %s", args, raw, err, code)
-		}
-		return reply.Data
+		return f.callStatus(t, ctx, code, args...)
 	}
 	task := string(taskID)
 	request := func(run, tests string) []string {

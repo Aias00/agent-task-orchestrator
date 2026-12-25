@@ -5,18 +5,25 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
+	"github.com/Aias00/agent-task-orchestrator/internal/parent"
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/postgres"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/cli"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
+	"github.com/Aias00/agent-task-orchestrator/internal/verification"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -139,4 +146,60 @@ func initPostgresController(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 	_, err := store.Initialize(ctx)
 	must(t, err)
 	return store
+}
+
+type localGitParentEnv struct {
+	authority  *sqlite.Parents
+	repository *gitops.Repository
+	executor   *runtime.Executor
+	engine     *parent.Engine
+}
+
+func newLocalGitParentEnv(t *testing.T, f *localFixture, codec contract.Codec,
+	workers map[ports.ProviderKind]ports.WorkerAdapter, childRuntime parent.ChildRuntime,
+	onLaunch func(ports.RunPreparation)) localGitParentEnv {
+	t.Helper()
+	must(t, sqlite.InitializeParents(f.ctx, f.path))
+	authority, err := sqlite.OpenParents(f.ctx, f.path, codec, false)
+	must(t, err)
+	t.Cleanup(func() { must(t, authority.Close()) })
+	repository := &gitops.Repository{
+		WorktreesDir: filepath.Join(f.root, "worktrees"), ArtifactsDir: filepath.Join(f.root, "artifacts"),
+		CanonicalJSON: codec.CanonicalJSON,
+		FrozenSpec: func(ctx context.Context, b ports.TaskBinding) (ports.FrozenSpec, error) {
+			row, err := f.store.Task(ctx, b.ID)
+			return row.Spec, err
+		},
+	}
+	checks := verification.Checks{Tx: f.store, Tasks: f.store, Products: repository, Env: []string{},
+		Exec: fixtureExec(func(ctx context.Context, req ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
+			cmd := exec.CommandContext(ctx, req.Argv[0], req.Argv[1:]...)
+			cmd.Dir, cmd.Env = req.Directory, []string{"HOME=" + f.root, "PATH=/usr/bin:/bin"}
+			out, err := cmd.CombinedOutput()
+			exit := 0
+			if err != nil {
+				var failure *exec.ExitError
+				if !errors.As(err, &failure) {
+					return ports.ProcessResult{Code: platform.OK, ExitCode: pointer(0), Cleanup: ports.ProcessExited, Stdout: out}, err
+				}
+				exit = failure.ExitCode()
+			}
+			return ports.ProcessResult{Code: platform.OK, ExitCode: pointer(exit), Cleanup: ports.ProcessExited, Stdout: out}, nil
+		}),
+	}
+	executor := &runtime.Executor{
+		Rows: f.store, Runs: f.store, Material: f.store, Control: f.store,
+		Verify: f.store, Worktrees: repository, Products: repository, Checks: checks,
+		Inspector: f.process, Locks: platform.Locks{}, Codec: codec, ParentStopped: authority.ParentStopped,
+		Workers: workers, Redact: func(s string) string { return s },
+		StateRoot: f.root, RuntimeRoot: filepath.Join(f.root, "runtime"),
+	}
+	launcher := launchFunc{launch: func(_ context.Context, p ports.RunPreparation) (ports.LaunchReceipt, error) {
+		onLaunch(p)
+		return ports.LaunchReceipt{State: ports.EffectApplied}, nil
+	}}
+	engine := parent.NewLocalEngine(authority, parent.LocalBackend{
+		Store: f.store, Git: repository, Launcher: launcher, Runtime: childRuntime,
+	}, repository, f.store)
+	return localGitParentEnv{authority: authority, repository: repository, executor: executor, engine: engine}
 }

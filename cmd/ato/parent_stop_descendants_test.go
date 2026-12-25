@@ -46,16 +46,9 @@ func TestHold(t *testing.T) {
 	} {
 		requireNoError(t, os.WriteFile(filepath.Join(f.repo, name), []byte(data), 0600))
 	}
-	git := exec.CommandContext(ctx, "git", "-C", f.repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "test fixture", "--allow-empty")
-	if out, err := exec.CommandContext(ctx, "git", "-C", f.repo, "add", "go.mod", "hold_test.go").CombinedOutput(); err != nil {
-		t.Fatalf("git add: %v: %s", err, out)
-	}
-	if out, err := git.CombinedOutput(); err != nil {
-		t.Fatalf("git commit: %v: %s", err, out)
-	}
-	services, err := host.Bootstrap(ctx)
-	requireNoError(t, err)
-	t.Cleanup(func() { requireNoError(t, services.Close()) })
+	archiveGit(t, f.repo, "add", "go.mod", "hold_test.go")
+	archiveGit(t, f.repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "test fixture", "--allow-empty")
+	services := bootstrapServices(t, ctx)
 	const worker = `{"objective":"Run synthetic test","scope":"fixture","authorization":"local fixture only",
 		"agent":{"kind":"codex"},
 		"acceptance":[{"id":"check","kind":"command","description":"fixture","checks":[["/usr/bin/true"]]}]}`
@@ -70,13 +63,7 @@ func TestHold(t *testing.T) {
 	}
 	selected, other := submit("selected-stop-fixture", "owned", "stale"), submit("parallel-stop-fixture", "other")
 	for _, id := range []ports.TaskID{selected, other} {
-		t.Cleanup(func() {
-			cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			if services.ParentEngine.RequestStop(cleanup, id) == nil {
-				_ = services.ParentEngine.TickLocal(cleanup, id)
-			}
-		})
+		stopParentOnCleanup(t, services, id)
 		requireNoError(t, services.ParentEngine.TickLocal(ctx, id))
 	}
 	type memberFixture struct {

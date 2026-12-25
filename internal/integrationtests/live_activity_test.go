@@ -7,13 +7,13 @@ import (
 	"encoding/json"
 	"io"
 	"net/http/httptest"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/cli"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 )
 
 type cancelAfterFrames struct {
@@ -43,13 +43,8 @@ func TestIdleActivityStreamAuditsOneRequest(t *testing.T) {
 	}
 }
 
-// Exercise the compiled CLI against the same run the MCP and HTTP clients see.
+// Exercise the CLI watch surface against the same run the MCP and HTTP clients see.
 func TestLiveActivitySurfaces(t *testing.T) {
-	binary := filepath.Join(t.TempDir(), "ato")
-	build := exec.CommandContext(t.Context(), "go", "build", "-buildvcs=false", "-o", binary, "../../cmd/ato")
-	if raw, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build: %v: %s", err, raw)
-	}
 	r := newReviewRegression(t, map[string]any{"agent": map[string]any{"kind": "codex"}, "max_review_rounds": 2}, nil)
 	r.queries.Runtime = r.engine.RuntimeRoot
 	h := r.handler()
@@ -61,19 +56,26 @@ func TestLiveActivitySurfaces(t *testing.T) {
 		return decode[ports.ActivityPage](t, res.Data)
 	}
 	t.Setenv("ATO_HOME", r.root)
+	services, err := host.Bootstrap(t.Context())
+	must(t, err)
+	t.Cleanup(func() { must(t, services.Close()) })
 	watchCtx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	watch := exec.CommandContext(watchCtx, binary, "watch", string(taskOne), "--interval", "25ms")
-	pipe, err := watch.StdoutPipe()
-	must(t, err)
-	var log bytes.Buffer
-	reader := bufio.NewReader(io.TeeReader(pipe, &log))
-	must(t, watch.Start())
+	pr, pw := io.Pipe()
+	var log, watchErr bytes.Buffer
+	reader := bufio.NewReader(io.TeeReader(pr, &log))
+	watchDone := make(chan struct{})
+	var watchCode int
+	go func() {
+		defer close(watchDone)
+		defer pw.Close()
+		watchCode = cli.Run(watchCtx, cli.Options{Gateway: services.Gateway, Host: services, Out: pw, Err: &watchErr},
+			[]string{"watch", string(taskOne), "--interval", "25ms"})
+	}()
 	defer func() {
-		if watch.ProcessState == nil {
-			cancel()
-			_ = watch.Wait()
-		}
+		cancel()
+		_ = pr.Close()
+		<-watchDone
 	}()
 
 	original := r.onWorker
@@ -145,20 +147,22 @@ func TestLiveActivitySurfaces(t *testing.T) {
 	}
 	_, err = io.Copy(io.Discard, reader)
 	must(t, err)
-	must(t, watch.Wait())
+	<-watchDone
+	if watchCode != 0 {
+		t.Fatalf("watch exited %d: %s", watchCode, watchErr.String())
+	}
 	if !strings.Contains(log.String(), "Final: completed") || !strings.Contains(log.String(), "R1(1) -> R2(0)") {
 		t.Fatal(log.String())
 	}
 	t.Logf("ato watch %s --interval 25ms\n%s", taskOne, log.String())
-	cmd := exec.CommandContext(t.Context(), binary, "watch", string(taskOne), "--json")
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	raw, err := cmd.Output()
-	if err != nil || !strings.Contains(stderr.String(), "Final: completed") {
-		t.Fatal(err, stderr.String())
+	var raw, stderr bytes.Buffer
+	code := cli.Run(t.Context(), cli.Options{Gateway: services.Gateway, Host: services, Out: &raw, Err: &stderr},
+		[]string{"watch", string(taskOne), "--json"})
+	if code != 0 || !strings.Contains(stderr.String(), "Final: completed") {
+		t.Fatalf("watch --json exited %d: %s", code, stderr.String())
 	}
 	previous := ""
-	for _, line := range bytes.Split(bytes.TrimSpace(raw), []byte{'\n'}) {
+	for _, line := range bytes.Split(bytes.TrimSpace(raw.Bytes()), []byte{'\n'}) {
 		e := decode[ports.ActivityEvent](t, line)
 		if e.Cursor <= previous {
 			t.Fatal(e)

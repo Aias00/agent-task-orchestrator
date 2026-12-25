@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -116,47 +115,11 @@ func prepareGitGraph(t *testing.T, maxParallel int, finalCommand string, finalMa
 		"worker_contract": workerContract(finalCommand, false, finalManual), "children": nodes,
 	})
 	must(t, err)
-	must(t, sqlite.InitializeParents(f.ctx, f.path))
-	f.authority, err = sqlite.OpenParents(f.ctx, f.path, codec, false)
-	must(t, err)
-	t.Cleanup(func() { must(t, f.authority.Close()) })
-	f.repoGit = &gitops.Repository{
-		WorktreesDir: filepath.Join(f.root, "worktrees"), ArtifactsDir: filepath.Join(f.root, "artifacts"),
-		CanonicalJSON: codec.CanonicalJSON,
-		FrozenSpec: func(ctx context.Context, task ports.TaskBinding) (ports.FrozenSpec, error) {
-			row, err := f.store.Task(ctx, task.ID)
-			return row.Spec, err
-		},
-	}
-	checks := verification.Checks{Tx: f.store, Tasks: f.store, Products: f.repoGit, Env: []string{},
-		Exec: fixtureExec(func(ctx context.Context, req ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
-			cmd := exec.CommandContext(ctx, req.Argv[0], req.Argv[1:]...)
-			cmd.Dir, cmd.Env = req.Directory, []string{"HOME=" + f.root, "PATH=/usr/bin:/bin"}
-			out, err := cmd.CombinedOutput()
-			exit := 0
-			if err != nil {
-				var failure *exec.ExitError
-				if !errors.As(err, &failure) {
-					t.Fatalf("host check %q in %s: %v\n%s", req.Argv, req.Directory, err, out)
-				}
-				exit = failure.ExitCode()
-			}
-			return ports.ProcessResult{Code: platform.OK, ExitCode: pointer(exit), Cleanup: ports.ProcessExited, Stdout: out}, nil
-		}),
-	}
-	f.executor = &runtime.Executor{
-		Rows: f.store, Runs: f.store, Material: f.store,
-		Verify: f.store, Worktrees: f.repoGit, Products: f.repoGit, Checks: checks,
-		Inspector: f.process, Locks: platform.Locks{}, Codec: codec,
-		Workers: map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: &f.worker},
-		Redact:  func(s string) string { return s }, StateRoot: f.root, RuntimeRoot: filepath.Join(f.root, "runtime"),
-	}
-	launcher := launchFunc{launch: func(_ context.Context, p ports.RunPreparation) (ports.LaunchReceipt, error) {
-		f.launched = append(f.launched, p)
-		return ports.LaunchReceipt{State: ports.EffectApplied}, nil
-	}}
-	f.engine = parent.NewLocalEngine(f.authority, parent.LocalBackend{Store: f.store, Git: f.repoGit,
-		Launcher: launcher, Runtime: historicalChildRuntime{store: f.store}}, f.repoGit, f.store)
+	env := newLocalGitParentEnv(t, f.localFixture, codec,
+		map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: &f.worker},
+		historicalChildRuntime{store: f.store},
+		func(p ports.RunPreparation) { f.launched = append(f.launched, p) })
+	f.authority, f.repoGit, f.executor, f.engine = env.authority, env.repository, env.executor, env.engine
 	return f, raw
 }
 

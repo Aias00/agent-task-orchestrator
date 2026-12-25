@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -22,8 +21,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
-
-	"github.com/Aias00/agent-task-orchestrator/internal/verification"
 )
 
 type workflowFixtureWorker func(context.Context, ports.WorkerRequest) (ports.WorkerResult, error)
@@ -100,43 +97,20 @@ func newGitWorkflowFixtureWithChecks(t *testing.T, nodes []workflowNode, manualF
 	must(t, err)
 	def, err := codec.NormalizeParent(f.ctx, ports.SpecNormalization{Repository: f.repo, Source: ports.SpecSource{RepoAlias: f.repo.Alias, RawSpec: doc}})
 	must(t, err)
-	must(t, sqlite.InitializeParents(f.ctx, f.path))
-	g.authority, err = sqlite.OpenParents(f.ctx, f.path, codec, false)
-	must(t, err)
-	t.Cleanup(func() { must(t, g.authority.Close()) })
-	g.admission = ports.ParentAdmission{Definition: def, Request: ports.RequestIntent{Caller: ports.Caller{Principal: "fixture"}, Operation: ports.OpSubmit, Key: "fixture-parent", Digest: def.Digest}, Origin: ports.SubmissionOrigin{Kind: "codex", SessionID: pointer(session)}}
-	initial, err := g.authority.CreateParent(f.ctx, g.admission)
-	must(t, err)
-	g.parentID = initial.Task.ID
-	g.repository = &gitops.Repository{WorktreesDir: filepath.Join(f.root, "worktrees"), ArtifactsDir: filepath.Join(f.root, "artifacts"), CanonicalJSON: codec.CanonicalJSON,
-		FrozenSpec: func(ctx context.Context, b ports.TaskBinding) (ports.FrozenSpec, error) {
-			row, err := f.store.Task(ctx, b.ID)
-			return row.Spec, err
-		}}
 	worker := workflowFixtureWorker(func(_ context.Context, r ports.WorkerRequest) (ports.WorkerResult, error) {
 		name := r.Dispatch.Run.Task.ChildName
 		err := os.WriteFile(filepath.Join(r.Worktree, name+".txt"), []byte(name), 0600)
 		return ports.WorkerResult{Status: ports.WorkerCompleted, Reported: true}, err
 	})
-	checks := verification.Checks{Tx: f.store, Tasks: f.store, Products: g.repository, Env: []string{}, Exec: fixtureExec(func(ctx context.Context, r ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
-		cmd := exec.CommandContext(ctx, r.Argv[0], r.Argv[1:]...)
-		cmd.Dir = r.Directory
-		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + f.root}
-		data, err := cmd.CombinedOutput()
-		return ports.ProcessResult{Code: platform.OK, ExitCode: pointer(0), Cleanup: ports.ProcessExited, Stdout: data}, err
-	})}
-	g.executor = &runtime.Executor{
-		Rows: f.store, Runs: f.store, Material: f.store, Control: f.store,
-		Verify: f.store, Worktrees: g.repository, Products: g.repository, Checks: checks,
-		Inspector: f.process, Locks: platform.Locks{}, Codec: codec, ParentStopped: g.authority.ParentStopped,
-		Workers: map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: worker, ports.ProviderClaude: worker},
-		Redact:  func(s string) string { return s }, StateRoot: f.root, RuntimeRoot: filepath.Join(f.root, "runtime"),
-	}
-	launch := launchFunc{launch: func(_ context.Context, p ports.RunPreparation) (ports.LaunchReceipt, error) {
-		g.launches = append(g.launches, p)
-		return ports.LaunchReceipt{State: ports.EffectApplied}, nil
-	}}
-	g.engine = parent.NewLocalEngine(g.authority, parent.LocalBackend{Store: f.store, Git: g.repository, Launcher: launch, Runtime: historicalChildRuntime{ChildRuntime: &host.RuntimeHost{App: f.app, Queries: f.queries}, store: f.store}}, g.repository, f.store)
+	env := newLocalGitParentEnv(t, f, codec,
+		map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: worker, ports.ProviderClaude: worker},
+		historicalChildRuntime{ChildRuntime: &host.RuntimeHost{App: f.app, Queries: f.queries}, store: f.store},
+		func(p ports.RunPreparation) { g.launches = append(g.launches, p) })
+	g.authority, g.repository, g.executor, g.engine = env.authority, env.repository, env.executor, env.engine
+	g.admission = ports.ParentAdmission{Definition: def, Request: ports.RequestIntent{Caller: ports.Caller{Principal: "fixture"}, Operation: ports.OpSubmit, Key: "fixture-parent", Digest: def.Digest}, Origin: ports.SubmissionOrigin{Kind: "codex", SessionID: pointer(session)}}
+	initial, err := g.authority.CreateParent(f.ctx, g.admission)
+	must(t, err)
+	g.parentID = initial.Task.ID
 	return g
 }
 func (g *gitWorkflowFixture) tick(t *testing.T) ports.ParentSnapshot {
