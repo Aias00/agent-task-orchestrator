@@ -411,3 +411,103 @@ func TestClusterStatusLandingAndWorkerProgress(t *testing.T) {
 		})
 	}
 }
+
+func TestBoundNodeExecutionResult(t *testing.T) {
+	local := ports.TaskID("local")
+	node := ports.NodeBinding{Instance: "instance"}
+	g := ports.Generation(2)
+	b := ports.TaskBinding{ID: local, Node: &node, Generation: &g}
+	result := ports.ExecutionResult{TaskID: local, RunID: "run", Attempt: 2, Generation: &g, NodeInstance: node.Instance, ProductID: "product", Base: "base", Summary: "Updated src/example.go"}
+	raw, _ := json.Marshal(map[string]any{"run_id": "run", "turn": 2, "stage_id": "host_finalization", "execution_result": result})
+	observed := ports.StatusView{Task: ports.TaskSummary{Task: b}, Run: &ports.RunRecord{Binding: ports.RunBinding{Task: b, RunID: "run", Attempt: 2}, State: ports.RunSettled, Stage: raw}, Document: []byte(`{"product":{"product_id":"product","run_id":"run"}}`)}
+	observed.Execution.Current = true
+	b.ID = "public"
+	b.LocalTaskID = &local
+	out := ports.StatusView{Task: ports.TaskSummary{Task: b}, Document: []byte(`{"product":{"product_id":"product","run_id":"run"}}`)}
+	s := Service{}
+	merged := out
+	merged.Task.Task = publicTask(out.Task.Task)
+	s.mergeNodeStatus(&merged, &observed, local, "run", &g)
+	merged.Execution.Current = observed.Execution.Current // Service.Status propagates the matched read.
+	doc := presentation.New().Status(merged)
+	if doc["execution_result"] == nil {
+		t.Fatalf("real product shape lost at presentation: %s %+v", merged.Run.Stage, doc)
+	}
+	for _, secret := range []string{"<&private>", "quoted\"value", "line\nvalue"} {
+		privateResult := result
+		privateResult.Summary = "Safe " + secret
+		observed.Run.Stage, _ = json.Marshal(map[string]any{"run_id": "run", "turn": 2, "stage_id": "host_finalization", "execution_result": privateResult})
+		protected := Service{ProtectedValues: []string{secret}}
+		if protected.boundNodeExecutionResult(&out, &observed, local, "run", &g) != nil {
+			t.Fatal("escaped protected value exposed")
+		}
+	}
+	observed.Run.Stage = raw
+	if got := s.boundNodeExecutionResult(&out, &observed, local, "run", &g); got == nil || got.TaskID != "public" {
+		t.Fatalf("matched result lost: %+v", got)
+	}
+	for _, change := range []func(*ports.ExecutionResult){func(r *ports.ExecutionResult) { r.NodeInstance = "stale" }, func(r *ports.ExecutionResult) { r.Attempt = 1 }, func(r *ports.ExecutionResult) { r.Generation = nil }, func(r *ports.ExecutionResult) { r.TaskID = "other" }, func(r *ports.ExecutionResult) { r.RunID = "other" }} {
+		altered := result
+		change(&altered)
+		observed.Run.Stage, _ = json.Marshal(map[string]any{"run_id": "run", "turn": 2, "execution_result": altered})
+		if s.boundNodeExecutionResult(&out, &observed, local, "run", &g) != nil {
+			t.Fatal("mismatched evidence accepted")
+		}
+	}
+	observed.Run.Stage = raw
+
+	out.Document = []byte(`{"product":{"product_id":"other","run_id":"run"}}`)
+	if s.boundNodeExecutionResult(&out, &observed, local, "run", &g) != nil {
+		t.Fatal("product mismatch accepted")
+	}
+}
+
+func TestServiceStatusExecutionResultRealProductShape(t *testing.T) {
+	var observed ports.StatusView
+	s, public, run, caller := standaloneEvidenceService(t, "completed", standaloneEvidenceRPC{read: func(ports.NodeEvidenceRequest) ports.NodeEvidence { return ports.NodeEvidence{Status: &observed} }})
+	authority := s.Authority.(observerStatusAuthority)
+	local := public
+	local.ID = "task-00000000000000000000000000000003"
+	authority.task.Placement.LocalTaskID = local.ID
+	// Match actual PG snapshots: no product.attempt, and identity comes from placement.
+	authority.task.Task.Node = nil
+	s.Authority = authority
+	result := ports.ExecutionResult{TaskID: local.ID, RunID: run, Attempt: 2, NodeInstance: public.Node.Instance, ProductID: "product", Base: "base", Summary: "Updated src/example.go"}
+	stage := map[string]any{"run_id": run, "stage_id": "host_finalization", "turn": 2, "execution_result": result}
+	observed = ports.StatusView{Task: ports.TaskSummary{Task: local, State: "completed"}, Run: &ports.RunRecord{Binding: ports.RunBinding{Task: local, RunID: run, Attempt: 2}, State: ports.RunSettled}, Document: []byte(`{"product":{"product_id":"product","run_id":"` + string(run) + `"}}`)}
+	observed.Execution.Current = true
+	read := func() map[string]any {
+		observed.Run.Stage, _ = json.Marshal(stage)
+		view, err := s.Status(t.Context(), caller, ports.StatusRequest{Target: ports.TaskTarget{TaskID: public.ID}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return presentation.New().Status(view)
+	}
+	if got := read()["execution_result"]; got == nil || got.(*ports.ExecutionResult).TaskID != public.ID {
+		t.Fatalf("result lost: %+v", got)
+	}
+	observed.Run.Binding.Task.Node = nil
+	if read()["execution_result"] == nil {
+		t.Fatal("SQLite nil run node lost result")
+	}
+	wrong := *public.Node
+	wrong.Instance = "stale"
+	observed.Run.Binding.Task.Node = &wrong
+	if read()["execution_result"] != nil {
+		t.Fatal("explicit node mismatch accepted")
+	}
+	observed.Run.Binding.Task.Node = nil
+	observed.Run.Binding.Attempt = 3
+	if read()["execution_result"] != nil {
+		t.Fatal("nonzero attempt mismatch accepted")
+	}
+	observed.Run.Binding.Attempt = 0
+	if read()["execution_result"] == nil {
+		t.Fatal("legacy run binding without attempt rejected")
+	}
+	observed.Document = []byte(`{"product":{"product_id":"other","run_id":"` + string(run) + `"}}`)
+	if read()["execution_result"] != nil {
+		t.Fatal("remote product mismatch accepted")
+	}
+}

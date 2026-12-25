@@ -35,6 +35,7 @@ function loadDetail(name, imports) {
       '@/locale-provider': { useLocale: () => localeContext },
       '@/components/ui/button': { Button },
       './preflight': { PlannedHandoffs: stub },
+      './execution-result': { ExecutionResultPanel: stub },
       './content-blocks': { ContentBlocks: stub },
       './four-questions': { FourQuestions: stub },
       './standalone-delivery': { StandaloneDeliveryEvidence: stub },
@@ -533,4 +534,23 @@ test('W6-3 delivery shows independent evidence and reloads the authorized report
    assert.doesNotMatch(refreshed, /04e08151|fixture\.invalid\/commit/);
    assert.ok(calls.every(([, , method]) => method === 'GET'));
    assert.equal(standaloneDelivery.deliveryReportURL('javascript:alert(1)'), undefined);
+});
+
+
+test('execution result renders bilingual text, missing evidence and escaped agent content', () => {
+ for (const language of ['en', 'zh-CN']) {
+  localeContext.locale = language;
+  const { ExecutionResultPanel } = loadDetail('execution-result', {});
+  const empty = renderToStaticMarkup(createElement(ExecutionResultPanel, {}));
+  assert.match(empty, language === 'zh-CN' ? /未提供/ : /Not provided/);
+  const html = renderToStaticMarkup(createElement(ExecutionResultPanel, {result: {
+   run_id:'run',attempt:2,product_id:'product',base:'abc',summary:'<script>alert(1)</script>',
+   files:['src/main.go'],files_known:true,omitted:2,checks:['invalidated'],risks:[],checks_omitted:1,risks_omitted:2,
+  }}));
+  assert.ok(!html.includes('<script>'));
+  assert.match(html,/&lt;script&gt;/);
+  assert.match(html,/src\/main.go/);
+  assert.match(html, language === 'zh-CN' ? /检查记录已截断/ : /Check records truncated/);
+  assert.match(html, language === 'zh-CN' ? /未提供/ : /Not provided/);
+ }
 });

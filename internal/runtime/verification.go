@@ -50,6 +50,10 @@ func (r *execution) checkProduct(ctx context.Context) (ports.Product, []task.Gua
 
 func (r *execution) check(ctx context.Context, p ports.Product) (ports.Product, ports.CheckSet, error) {
 	var set ports.CheckSet
+	if r.executionResult != nil {
+		r.executionResult.Checks = nil
+		r.executionResult.ChecksOmitted = 0
+	}
 	for _, criterion := range r.task.Spec.Contract.Acceptance {
 		if criterion.Kind == ports.CommandCriterion {
 			purposeValues := []any{p.ID, r.inputs.Revision, r.inputs.Digest, criterion.ID, criterion.Checks}
@@ -119,6 +123,7 @@ func (r *execution) check(ctx context.Context, p ports.Product) (ports.Product, 
 	if err != nil {
 		return p, set, err
 	}
+	r.captureResultChecks(p, set)
 	activity.Kind, activity.Summary = "check_done", "Acceptance checks failed"
 	if set.Passed {
 		activity.Summary = "Acceptance checks passed"
@@ -239,6 +244,29 @@ func (r *execution) productObservation(ctx context.Context, p ports.Product) ([]
 	}
 	if p.Base != current.Base || p.ID != current.ID {
 		return nil, invalid(ports.ErrProductChanged)
+	}
+	if result := r.executionResult; result != nil {
+		if result.ProductID != p.ID {
+			result.Checks = nil
+			result.ChecksOmitted = 0
+			result.Risks = nil
+			result.RisksOmitted = 0
+		}
+		result.ProductID, result.Base = p.ID, diff.Base
+		result.FilesKnown = true
+		result.Files = nil
+		result.Omitted = 0
+		for _, file := range diff.Files {
+			if len(result.Files) < 100 && task.ResultPath(file.Path) && r.text(file.Path, 240) == file.Path {
+				result.Files = append(result.Files, file.Path)
+			} else {
+				result.Omitted++
+			}
+		}
+		if diff.Truncated || diff.Base != p.Base {
+			result.FilesKnown = false
+			result.Files = nil
+		}
 	}
 	return nil, nil
 }
@@ -371,4 +399,34 @@ func (r *execution) observeRecheck(ctx context.Context, p ports.Product) error {
 		return invalid(ports.ErrHostGitConflict)
 	}
 	return nil
+}
+
+func (r *execution) captureResultChecks(p ports.Product, set ports.CheckSet) {
+	result := r.executionResult
+	if result == nil {
+		return
+	}
+	result.Checks = nil
+	result.ChecksOmitted = 0
+	if result.ProductID != p.ID || result.RunID != set.Run.RunID || result.TaskID != set.Run.Task.ID || result.Attempt != set.Run.Attempt || set.Binding.ProductID == nil || *set.Binding.ProductID != p.ID {
+		return
+	}
+	result.ChecksOmitted = max(0, len(set.Receipts)-100)
+	if set.Failure != nil {
+		result.Checks = []string{"invalidated"}
+		return
+	}
+	for _, receipt := range set.Receipts[:min(len(set.Receipts), 100)] {
+		// A saved receipt for different check files cannot attest this run.
+		if manifest := r.task.Spec.CheckFiles; manifest != nil && receipt.CheckFilesSHA256 != manifest.Digest {
+			result.Checks = append(result.Checks, "invalidated")
+			continue
+		}
+		switch receipt.State {
+		case "passed", "failed", "skipped", "error":
+			result.Checks = append(result.Checks, receipt.State)
+		default:
+			result.ChecksOmitted++
+		}
+	}
 }
