@@ -117,27 +117,24 @@ spread into domain logic.
 
 ## Runtime composition guardrail
 
-`runtime.Executor` exposes compatibility fields during the migration. New
-cross-package composition goes through `runtime.NewExecutor` with
-`TaskRuntimeDependencies`, `VerificationDeliveryDependencies`, and
-`HostExecutionDependencies`. Same-package runtime code and tests can compose
-the executor directly.
+The runtime package owns `Executor`. In production code outside that package,
+`newExecutor` in `internal/transport/host/executor.go` constructs the executor
+with a struct literal. Supply new dependencies there. Other consumers can read
+the executor's fields but must leave its wiring to the host.
+
+`Bootstrap` in `internal/transport/host/bootstrap.go` sets `ActionPolicy`,
+`GuestTestConfigured`, and `HostCheckLauncher` after creating the application.
+It also sets `ParentStopped` when parent storage is available. The checker
+allows each of these four assignments once.
+
+Test files directly in `internal/runtime` and `internal/integrationtests` may
+construct executors and swap adapters to simulate failures or reopen a store
+between runs. This includes the external `runtime_test` package. Tests in
+other consumer packages follow the production rules.
 
 Run `go run ./scripts/runtimecomposition` to check the Go packages under
 `internal/` for the current build configuration. CI runs the check on macOS
 and Linux. The checker uses the Go AST and type information to report executor
-literals and field writes by file and line. It resolves aliases, dot imports,
-and fields reached through fixture structs or inferred values. It also checks
-external tests, including `runtime_test`.
-
-The `fixtureExecutorFields` function in
-`internal/integrationtests/runtime_composition_test.go` is the only
-cross-package test helper allowed to take addresses of executor fields.
-Some scenarios replace a single adapter between runs to inject faults or reopen
-a store. The helper preserves the executor shared by the fixture, its launcher,
-and the application. Fixture construction still uses the dependency groups.
-
-The checker allows four existing assignments in
-`internal/transport/host/bootstrap.go` while that production file is outside
-the migration scope. Each assignment is allowed once in `Bootstrap`. New field
-writes are checked in that file as well.
+literals, field writes, and field address-taking by file and line. It resolves
+aliases, dot imports, and fields reached through wrapper structs or inferred
+values.
