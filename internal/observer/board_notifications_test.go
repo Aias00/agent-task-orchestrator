@@ -301,8 +301,8 @@ func TestBoardNotificationRoutesObserverCodexOnly(t *testing.T) {
 	feishu := subscribe(ports.ChannelFeishu, fixtureNotificationFeishu)
 	inbox := subscribe(ports.ChannelWorkbenchInbox, "alice")
 	q := f.question(t)
-	s := f.local.Gateway.Backend.Notifications
-	s.Board = f.local.Gateway.Backend.ExecutionBoard
+	s := f.local.Gateway.Backend.Notification.(application.BoardNotifications)
+	s.Board = f.local.Gateway.Backend.Board
 	c := auth.NetworkCaller(f.config.Current().Principals["alice"], ports.OriginREST, ports.LocalAuthority)
 	reauth := func(ctx context.Context) context.Context {
 		cfg := f.config.Current()

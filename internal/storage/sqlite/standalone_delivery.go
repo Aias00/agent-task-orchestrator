@@ -48,7 +48,7 @@ func (s *Local) StandaloneDeliveryFacts(ctx context.Context, task ports.TaskBind
 		if run == nil {
 			return nil
 		}
-		side, err := s.readRunDeliveryEvidence(ctx, tx, task.ID, *run)
+		side, err := s.readRunDeliveryEvidence(ctx, tx, task.ID, *run, true)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}

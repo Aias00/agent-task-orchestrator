@@ -230,7 +230,9 @@ func (s *Local) prepareRunWithHandoff(ctx context.Context, tx *sql.Tx, p ports.R
 	var workerRecovery *ports.VerificationRecheckEvidence
 	switch p.Kind {
 	case ports.RunInitial:
-		if t.active != nil || t.Summary.State != "queued" || t.Stop {
+		admissionHold := t.active == nil && t.Summary.State == "blocked" && t.Summary.Blocker != nil &&
+			*t.Summary.Blocker == ports.ErrForbidden
+		if t.active != nil || t.Stop || t.Summary.State != "queued" && !admissionHold {
 			return out, record.Error(ports.ErrNotResumable)
 		}
 	case ports.RunResume:
@@ -278,6 +280,9 @@ func (s *Local) prepareRunWithHandoff(ctx context.Context, tx *sql.Tx, p ports.R
 			VALUES(?,?,?,'settled',?,?,'blocked',?,?,?) ON CONFLICT(id) DO NOTHING`, p.RunID, p.Task.ID, p.Kind, identity.PID, identity.Birth, ports.ErrHostFinalizationPending, now, now); e != nil {
 			return out, e
 		}
+		if e = s.recordRunEnvironmentSnapshot(ctx, tx, p, t.Spec); e != nil {
+			return out, e
+		}
 		legacySend := !h.PushProtocol && h.Commit != "" && (h.State == "pending" ||
 			h.Reason != nil && *h.Reason == ports.ErrHostPushFailed)
 		if t.Spec.PushEnabled() && legacySend && h.LegacyPushRun == "" {
@@ -287,7 +292,7 @@ func (s *Local) prepareRunWithHandoff(ctx context.Context, tx *sql.Tx, p ports.R
 			h.LegacyPushRun = ""
 			h.PushProtocol = t.Spec.PushEnabled()
 		}
-		h.Run, h.State, h.Reason, h.Landing = p.RunID, "pending", nil, nil
+		h.Run, h.State, h.Reason, h.Landing, h.Conflict = p.RunID, "pending", nil, nil, nil
 		product, e := productWithReceipt(*t.Product, h)
 		if e != nil {
 			return out, e
@@ -313,6 +318,9 @@ func (s *Local) prepareRunWithHandoff(ctx context.Context, tx *sql.Tx, p ports.R
 	now := record.Now()
 	if err = affectedRow(tx, ctx, ports.ErrRequestConflict, `INSERT INTO runs(id,task_id,kind,phase,created_at)
 		VALUES(?,?,?,'launching',?) ON CONFLICT(id) DO NOTHING`, p.RunID, p.Task.ID, p.Kind, now); err != nil {
+		return out, err
+	}
+	if err = s.recordRunEnvironmentSnapshot(ctx, tx, p, t.Spec); err != nil {
 		return out, err
 	}
 	if err = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE tasks SET active_run_id=?,stage_json=NULL,stop_requested=0,status='queued',reason=NULL,

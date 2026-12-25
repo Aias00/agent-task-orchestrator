@@ -22,7 +22,20 @@ func parentException(kind ports.NoticeKind) bool {
 // The parent transaction excludes STOP and generation changes until the
 // independent task database commits the notification.
 func (s *Local) SampleParentException(ctx context.Context, id ports.TaskID) error {
-	return s.withParentNotice(ctx, id, func(p record.Parent, child ports.ChildSnapshot) error {
+	return (LocalOutbox{Local: s}).SampleParentException(ctx, id)
+}
+
+func (s LocalOutbox) SampleParentException(ctx context.Context, id ports.TaskID) error {
+	parents := s.Parents
+	if parents == nil {
+		var err error
+		parents, err = OpenParents(ctx, s.path, s.codec, false)
+		if err != nil {
+			return err
+		}
+		defer parents.Close()
+	}
+	return parents.withParentNotice(ctx, id, func(p record.Parent, child ports.ChildSnapshot) error {
 		var kind ports.NoticeKind
 		switch child.State {
 		case "blocked":
@@ -77,14 +90,9 @@ func (s *Local) SampleParentException(ctx context.Context, id ports.TaskID) erro
 	})
 }
 
-func (s *Local) withParentNotice(ctx context.Context, id ports.TaskID, action func(record.Parent, ports.ChildSnapshot) error) error {
-	parents, err := OpenParents(ctx, s.path, s.codec, false)
-	if err != nil {
-		return err
-	}
-	defer parents.Close()
-	return parents.write(ctx, func(tx *sql.Tx) error {
-		p, err := parents.parentForNotice(ctx, tx, id)
+func (s *Parents) withParentNotice(ctx context.Context, id ports.TaskID, action func(record.Parent, ports.ChildSnapshot) error) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		p, err := s.parentForNotice(ctx, tx, id)
 		if err != nil || p.Task.ID == "" {
 			return err
 		}

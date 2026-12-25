@@ -24,7 +24,11 @@ func boardRequest(ctx context.Context) bool {
 }
 
 func (g *Gateway) statusOverview(ctx context.Context, caller ports.Caller, view ports.StatusView, id ports.TaskID) (any, error) {
-	group, err := g.Backend.ExecutionBoard.Group(ctx, caller, id)
+	var group ports.ExecutionBoardGroup
+	var err error
+	if board := g.Backend.executionBoardService(); board != nil {
+		group, err = board.Group(ctx, caller, id)
+	}
 	if err != nil && !record.Is(err, ports.ErrNotFound) && !record.Is(err, ports.ErrUnsupportedCapability) &&
 		!record.Is(err, ports.ErrStaleRequest) {
 		return nil, err

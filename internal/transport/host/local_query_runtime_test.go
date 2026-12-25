@@ -38,3 +38,23 @@ func TestTerminalRuntimeEvidenceHidesHistoricalIncidents(t *testing.T) {
 		t.Fatalf("terminal runtime evidence retained incidents: %#v", got)
 	}
 }
+
+func TestTerminalReservationBlocksExternalEffects(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		detail string
+		want   bool
+	}{
+		{name: "land", detail: `{"operation":"land"}`, want: true},
+		{name: "accept", detail: `{"operation":"accept"}`, want: true},
+		{name: "submit", detail: `{"operation":"submit"}`, want: false},
+		{name: "malformed", detail: `{`, want: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := terminalReservationBlocks(ports.Incident{Detail: ports.JSONDocument(tt.detail)})
+			if got != tt.want {
+				t.Fatalf("terminalReservationBlocks(%s) = %v, want %v", tt.detail, got, tt.want)
+			}
+		})
+	}
+}

@@ -14,7 +14,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/provider"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 // Reviews is called by the run owner after independent checks. The transaction
@@ -110,12 +109,12 @@ func (v Reviews) RunReview(ctx context.Context, req ReviewRun) (ports.ReviewResu
 func equalReviewBinding(a, b ports.ReviewerRequestBinding) bool {
 	x, y := a.Run.Task, b.Run.Task
 	return a.Product == b.Product && a.ConfigSHA == b.ConfigSHA && a.Round == b.Round &&
-		a.Phase == b.Phase && a.InputSHA == b.InputSHA && record.Equal(a.GroupID, b.GroupID) &&
-		record.Equal(a.MemberID, b.MemberID) && a.Run.RunID == b.Run.RunID && a.Run.Attempt == b.Run.Attempt &&
-		a.Run.Owner == b.Run.Owner && record.Equal(a.Run.OwnerEpoch, b.Run.OwnerEpoch) &&
+		a.Phase == b.Phase && a.InputSHA == b.InputSHA && ports.Equal(a.GroupID, b.GroupID) &&
+		ports.Equal(a.MemberID, b.MemberID) && a.Run.RunID == b.Run.RunID && a.Run.Attempt == b.Run.Attempt &&
+		a.Run.Owner == b.Run.Owner && ports.Equal(a.Run.OwnerEpoch, b.Run.OwnerEpoch) &&
 		x.ID == y.ID && x.Kind == y.Kind && x.ChildName == y.ChildName && x.Repository == y.Repository && x.Owner == y.Owner &&
-		record.Equal(x.ParentID, y.ParentID) && record.Equal(x.Node, y.Node) && record.Equal(x.LocalTaskID, y.LocalTaskID) &&
-		record.Equal(x.Generation, y.Generation) && record.Equal(x.ControlEpoch, y.ControlEpoch)
+		ports.Equal(x.ParentID, y.ParentID) && ports.Equal(x.Node, y.Node) && ports.Equal(x.LocalTaskID, y.LocalTaskID) &&
+		ports.Equal(x.Generation, y.Generation) && ports.Equal(x.ControlEpoch, y.ControlEpoch)
 }
 
 func (v Reviews) turn(ctx context.Context, req ReviewRun, session *string, peerIDs []string, peerContext *string) (ports.ReviewReceipt, error) {

@@ -185,7 +185,7 @@ func TestRetryRecheckExceptionSettlesOwnedRun(t *testing.T) {
 		{&os.PathError{Op: "read", Path: "synthetic", Err: os.ErrPermission}, ports.ErrInternal},
 	} {
 		r.prepareRecheck(t)
-		r.engine.Worktrees = retryBrokenWorktree{Worktrees: r.engine.Worktrees, err: tc.failure}
+		*fixtureExecutorFields(r.engine).Worktrees = retryBrokenWorktree{Worktrees: r.engine.Worktrees, err: tc.failure}
 		r.run(t, "blocked", tc.reason)
 		run, err := r.store.Run(r.ctx, r.prep.RunID)
 		must(t, err)
@@ -296,9 +296,9 @@ func TestRetryFrozenCheckRoundsAndRecovery(t *testing.T) {
 func TestRetryVerificationGuardsPrecedeChecksAndCompletion(t *testing.T) {
 	r := newReviewRegression(t, nil, map[string]any{"protected_paths": []string{"README.md"}})
 	var order []string
-	r.engine.Products = retryCheckOrder{Products: r.engine.Products, diff: func() { order = append(order, "diff") }}
+	*fixtureExecutorFields(r.engine).Products = retryCheckOrder{Products: r.engine.Products, diff: func() { order = append(order, "diff") }}
 	r.onCheck = func(ports.ExecRequest) int { order = append(order, "check"); return 0 }
-	r.engine.Verify = retryCheckReceiptObserver{VerificationTx: r.store, saved: func(ctx context.Context, set ports.CheckSet) error {
+	*fixtureExecutorFields(r.engine).Verify = retryCheckReceiptObserver{VerificationTx: r.store, saved: func(ctx context.Context, set ports.CheckSet) error {
 		order = append(order, "receipts")
 		row, err := r.store.Task(ctx, taskOne)
 		if err != nil {

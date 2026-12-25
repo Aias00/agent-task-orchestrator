@@ -115,7 +115,9 @@ Look for `data.status` equal to `completed` and the `greeting` entry in `data.cr
 
 With a [workbench service](docs/zh/workbench-self-hosting.md) running and `execution_board_enabled` set to `true`, run `ato web` to open the board and sign in with your personal credentials. The command opens the configured URL. Start the server separately with `ato serve` or `ato cluster serve` and a server configuration.
 
-Use `ato web --print-url` over SSH. The default address is `http://127.0.0.1:8765/workbench/board/`. Set `ATO_WORKBENCH_URL` to the full URL for a remote deployment. [Board setup and permissions](docs/zh/go/execution-workbench.md)
+Open a task directly with `ato web --task-id TASK_ID`. For a child, pass its parent as `--task-id` and add `--child-task-id CHILD_ID`. Add `--run-id RUN_ID` to inspect a specific run.
+
+Over SSH, add `--print-url` to print the link. The default board address is `http://127.0.0.1:8765/workbench/board/`. Set `ATO_WORKBENCH_URL` to the full board root URL for a remote deployment. [Board setup and permissions](docs/zh/go/execution-workbench.md)
 
 ## Everyday commands
 

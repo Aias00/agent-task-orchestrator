@@ -11,6 +11,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	parentfixture "github.com/Aias00/agent-task-orchestrator/internal/testfixture/parent"
 )
 
 var _ parent.LocalAuthority = (*Parents)(nil)
@@ -23,7 +24,7 @@ func fixtureParentLaunch(t *testing.T) (*Parents, context.Context, ports.TaskBin
 	must(t, err)
 	t.Cleanup(func() { p.Close() })
 	before, err := p.CreateParent(ctx, ports.ParentAdmission{
-		Definition: ports.ParentDefinition{Document: record.Document(`{"base_commit":"fixture-base","max_parallel":1,"order":["child"],"parent":{"worker_contract":{"acceptance":[]}},"nodes":[{"id":"child","depends_on":[],"spec":{"worker_contract":{"acceptance":[]}}}]}`)},
+		Definition: ports.ParentDefinition{Document: parentfixture.Frozen(t, record.Document(`{"base_commit":"fixture-base","max_parallel":1,"order":["child"],"parent":{"worker_contract":{"acceptance":[]}},"nodes":[{"id":"child","depends_on":[],"spec":{"worker_contract":{"acceptance":[]}}}]}`))},
 		Request:    ports.RequestIntent{Caller: ports.Caller{Principal: "fixture"}, Operation: ports.OpSubmit, Key: "parent-launch", Digest: "digest"},
 	})
 	must(t, err)

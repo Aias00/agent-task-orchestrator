@@ -25,6 +25,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
+	parentfixture "github.com/Aias00/agent-task-orchestrator/internal/testfixture/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
@@ -43,9 +44,9 @@ func TestLegacyParentRetirementCLI(t *testing.T) {
 	tree := strings.TrimSpace(string(archiveGit(t, f.repo, "rev-parse", "HEAD^{tree}")))
 	repoKey := filepath.Join(f.repo, ".git")
 	specJSON := fmt.Sprintf(`{"base_ref":%q,"repo":%q,"schema_version":1,"worker_contract":{"acceptance":[]}}`, base, f.repo)
-	p, err := parents.CreateParent(ctx, ports.ParentAdmission{Definition: ports.ParentDefinition{Document: ports.JSONDocument(fmt.Sprintf(
+	p, err := parents.CreateParent(ctx, ports.ParentAdmission{Definition: ports.ParentDefinition{Document: parentfixture.Frozen(t, ports.JSONDocument(fmt.Sprintf(
 		`{"repo_root":%q,"repo_key":%q,"base_commit":%q,"max_parallel":1,"order":["child"],"parent":%s,"nodes":[{"id":"child","depends_on":[],"spec":%s}]}`,
-		f.repo, repoKey, base, specJSON, specJSON))},
+		f.repo, repoKey, base, specJSON, specJSON)))},
 		Request: ports.RequestIntent{Caller: auth.LocalCaller(), Operation: ports.OpSubmit, Key: "retire-fixture", Digest: "retire-fixture-digest"}})
 	requireNoError(t, err)
 	db := archiveDB(t, layout.TasksDB)

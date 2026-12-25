@@ -8,7 +8,6 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/verification"
 )
@@ -54,6 +53,30 @@ func (r *execution) check(ctx context.Context, p ports.Product) (ports.Product, 
 	if r.executionResult != nil {
 		r.executionResult.Checks = nil
 		r.executionResult.ChecksOmitted = 0
+	}
+	for _, criterion := range r.task.Spec.Contract.Acceptance {
+		if criterion.Kind == ports.CommandCriterion {
+			purposeValues := []any{p.ID, r.inputs.Revision, r.inputs.Digest, criterion.ID, criterion.Checks}
+			if r.engine.ActionPolicy.Decide(ports.PolicyHostCheck) == ports.PolicyAsk {
+				candidate := p
+				candidate.Run = r.binding
+				candidate.ProducingAttempt = r.binding.Attempt
+				var docErr error
+				candidate.Document, docErr = productDocument(candidate)
+				if docErr != nil {
+					return p, set, docErr
+				}
+				r.product = &candidate
+			}
+			// A host-check approval is consumed by this exact verification-only
+			// resume. Fresh rechecks have a new run binding and must ask again.
+			if !(r.prep.VerificationOnly && r.prep.Kind == ports.RunResume) {
+				if err := r.engine.requirePolicy(ctx, ports.PolicyHostCheck, r.task, r.binding, purposeValues...); err != nil {
+					return p, set, err
+				}
+			}
+			break
+		}
 	}
 	req := ports.CheckRequest{Binding: r.binding, Worktree: r.wt, Criteria: r.task.Spec.Contract.Acceptance, Snapshot: &p.ID,
 		Inputs: r.inputs, Hooks: r.hooks(ctx).Exec, Handoff: r.hostCheckReceipt}
@@ -117,7 +140,8 @@ func (r *execution) check(ctx context.Context, p ports.Product) (ports.Product, 
 	p.Run = r.binding
 	if !r.verificationOnly() {
 		p.ProducingAttempt = r.binding.Attempt
-	} else if old := r.task.Product; r.prep.Kind == ports.RunRecheck && old != nil && old.ID == p.ID && old.ProducingAttempt > 0 {
+		p.ProducingRun = r.binding.RunID
+	} else if old := r.task.Product; old != nil && old.ID == p.ID && old.ProducingAttempt > 0 {
 		p.ProducingAttempt, p.ProducingRun = old.ProducingAttempt, old.ProducingRun
 		if p.ProducingRun == "" {
 			p.ProducingRun = old.Run.RunID
@@ -371,7 +395,7 @@ func (r *execution) observeRecheck(ctx context.Context, p ports.Product) error {
 	if err != nil {
 		return err
 	}
-	if receipt.State != ports.EffectApplied || receipt.RefHead == nil || !record.Equal(receipt.RefHead, saved.RefHead) {
+	if receipt.State != ports.EffectApplied || receipt.RefHead == nil || !ports.Equal(receipt.RefHead, saved.RefHead) {
 		return invalid(ports.ErrHostGitConflict)
 	}
 	return nil

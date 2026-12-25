@@ -44,6 +44,16 @@
 
 已完成的独立任务可以使用 `ato project land TASK_ID [--push]` 发布到现有的 `main`。空产物同样要求 `main` 包含冻结基线。清理工作树后再执行 `--push`，发送的仍是原落地记录中的提交。集群接口为 `ato cluster land --config CONFIG --task-id TASK_ID [--push]` 和 `POST /api/v1/tasks/{task_id}/land`。HTTP 请求使用幂等键及可选布尔字段 `push`，调用方需要目标节点、仓库的授权以及 `maintain` 权限。控制端将命令与已验证的运行及执行节点绑定，同一幂等键可查询执行回执。
 
+### HTTPS 认证
+
+仅当原始 `remote.origin.url` 指向 `https://github.com/OWNER/REPO`（可带 `.git`，端口省略或显式指定 `:443`）时，宿主才为推送、`ls-remote` 和核验用的 fetch 启用凭据助手。其他 HTTPS 主机及端口维持匿名访问。SSH 和本地路径的处理不变。
+
+GitHub 要求认证时，宿主优先使用固定安装位置的 GitHub CLI（`gh auth git-credential`），在 macOS 上还可使用系统 Git 的钥匙串助手。助手只收到读取请求，ATO 不保存或删除凭据。宿主会检查助手文件和目录的所有者及写权限，允许 macOS 的 admin 组维护 Homebrew 目录。Git 全局及系统配置、仓库助手、URL 重写、重定向和交互提示仍然禁用。Worker、验收命令和托管仓库克隆不会获得这条认证路径。
+
+请确认运行宿主的账户已通过 `gh auth status --hostname github.com` 登录，或可访问已有钥匙串条目。前台登录成功也可能因后台进程的钥匙串访问权限而无法使用。
+
+Git 交付层会区分缺少凭据、认证被拒和网络不可达。连接失败时，远端可能已收到提交。对于发送结果未决的任务，修复认证或手动推送原落地提交后，执行 `ato resume TASK_ID`。宿主只读核验原目标引用是否包含原落地提交，不会重复推送。验证成功后记录 `observed`。端点变化、引用缺失或提交未被包含时保留未决状态。
+
 ## 回执与恢复
 
 | 收据状态 | 含义 |

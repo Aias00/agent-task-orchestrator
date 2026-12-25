@@ -136,6 +136,9 @@ func perform[T any](ctx context.Context, a *Local, i *ports.RequestIntent, prefl
 			return out, inputRequestError(ctx, a, *i, err)
 		}
 		if (i.Operation == ports.OpAnswer || i.Operation == ports.OpAccept) && task.DecisionRejection(err) {
+			if e := finishRequest(ctx, a, *i, retained[T]{Schema: ports.EnvelopeVersion, Error: contract.PublicError(err)}); e != nil {
+				return out, e
+			}
 			return out, err
 		}
 		return out, contract.Error(ports.ErrRequestUnresolved, i.TaskID)

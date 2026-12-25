@@ -13,7 +13,7 @@ func withFinalCandidate(p *ports.Product, status ports.StatusView, manifest port
 	fields := record.Get[record.Object](record.Object{"view": status.Document}, "view")
 	observed := record.Get[record.Object](fields, "product")
 	if p == nil || p.Run.RunID != b.RunID || p.Run.Task.ID != b.Task.ID ||
-		status.Task.Task.ID != b.Task.ID || b.Task.Generation == nil || !record.Equal(status.Task.Task.Generation, b.Task.Generation) ||
+		status.Task.Task.ID != b.Task.ID || b.Task.Generation == nil || !ports.Equal(status.Task.Task.Generation, b.Task.Generation) ||
 		record.Get[ports.ProductID](observed, "product_id") != p.ID || record.Get[ports.RunID](observed, "run_id") != b.RunID ||
 		p.Base != manifest.Base || !contract.ValidProduct(p.ID) || p.Tree == nil || !contract.ValidOID(*p.Tree) {
 		return report, nil

@@ -208,11 +208,6 @@ func privateDir(path string) error {
 	return err
 }
 
-func ownedByUser(path string) bool {
-	var info unix.Stat_t
-	return unix.Lstat(path, &info) == nil && info.Uid == uint32(os.Getuid())
-}
-
 func prepareRuntime(worktree, run string) error {
 	work, err := filepath.EvalSymlinks(worktree)
 	if err != nil {
@@ -304,8 +299,8 @@ func (a Adapter) RunWorker(ctx context.Context, req ports.WorkerRequest) (ports.
 	if req.Sandbox.Mode != ports.SandboxWorkspaceWrite && req.Sandbox.Mode != ports.SandboxReadOnly {
 		return workerFailure(ports.WorkerBlocked, ports.ErrUnsupportedCapability, "Unsupported worker sandbox policy.", nil), nil
 	}
-	if req.Agent.Transport != "" && req.Agent.Transport != ports.WorkerBatch &&
-		(req.Agent.Kind != ports.ProviderCodex || req.Agent.Transport != ports.WorkerAppServer) {
+	_, supported := contract.WorkerCapabilityFor(req.Agent.Kind, req.Agent.Transport)
+	if !supported && req.Agent.Transport != "" && req.Agent.Transport != ports.WorkerBatch {
 		return workerFailure(ports.WorkerBlocked, ports.ErrUnsupportedCapability, "Unsupported worker transport.", nil), nil
 	}
 	work, err := filepath.EvalSymlinks(req.Worktree)
@@ -316,9 +311,7 @@ func (a Adapter) RunWorker(ctx context.Context, req ports.WorkerRequest) (ports.
 	if err := prepareRuntime(req.Worktree, req.RuntimeDir); err != nil {
 		return ports.WorkerResult{}, err
 	}
-	switch req.Agent.Kind {
-	case ports.ProviderCodex, ports.ProviderClaude, ports.ProviderCursor, ports.ProviderPi, ports.ProviderDSH:
-	default:
+	if !supported {
 		return workerFailure(ports.WorkerBlocked, ports.ErrUnsupportedCapability, "Unsupported worker provider.", nil), nil
 	}
 	if req.Agent.Kind == ports.ProviderDSH {

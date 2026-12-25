@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"sort"
-	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -12,24 +11,8 @@ import (
 
 // TaskDeliveryReport is a task-level report. Even a merge SHA is not a
 // binding to an accepted worktree or evidence of the current remote HEAD.
-type TaskDeliveryReport struct {
-	Source     string     `json:"source"`
-	Ref        string     `json:"ref"`
-	Actor      string     `json:"actor,omitempty"`
-	At         *time.Time `json:"at,omitempty"`
-	URL        string     `json:"url,omitempty"`
-	Error      string     `json:"error,omitempty"`
-	Provider   string     `json:"provider,omitempty"`
-	Repository string     `json:"repository,omitempty"`
-	Base       string     `json:"base,omitempty"`
-	Commit     string     `json:"commit,omitempty"`
-	State      string     `json:"state,omitempty"`
-}
-
-type TaskDeliveryFacts struct {
-	TaskID  ports.TaskID         `json:"task_id"`
-	Reports []TaskDeliveryReport `json:"reports"`
-}
+type TaskDeliveryReport = ports.TaskDeliveryReport
+type TaskDeliveryFacts = ports.TaskDeliveryFacts
 
 func (a *Projects) TaskDeliveryFacts(ctx context.Context, c ports.Caller, root ports.TaskID) (TaskDeliveryFacts, error) {
 	var empty TaskDeliveryFacts

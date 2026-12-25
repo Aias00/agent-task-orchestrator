@@ -28,7 +28,7 @@ func collabArgs[T any](args map[string]any) (out T, err error) {
 }
 
 func (g *Gateway) callCollaboration(ctx context.Context, c ports.Caller, op ports.Operation, args map[string]any) envelope.Result {
-	a := g.Backend.Projects
+	a := g.Backend.Workbench
 	if a == nil {
 		return envelope.Fail(ports.ErrUnsupportedCapability, "", nil)
 	}
@@ -74,7 +74,7 @@ func (i issueMutationInput) mutation() ports.IssueMutation {
 }
 
 func (g *Gateway) collaboration(ctx context.Context, c ports.Caller, op ports.Operation, args map[string]any) (any, error) {
-	a := g.Backend.Projects
+	a := g.Backend.Workbench
 	switch op {
 	case catalog.TeamResourceSave:
 		q, err := collabArgs[struct {

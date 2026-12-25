@@ -64,6 +64,9 @@ func (s *Local) publicationEvidence(ctx context.Context, tx *sql.Tx, t taskRow, 
 		}
 	}
 	workerRun, workerAttempt := verified, attempt
+	if p.ProducingRun != "" && p.ProducingAttempt > 0 {
+		workerRun, workerAttempt = p.ProducingRun, p.ProducingAttempt
+	}
 	recovery, e := readVerificationRecheck(ctx, tx, task, verified)
 	if e != nil {
 		return "", e
@@ -172,6 +175,18 @@ func receiptFromProduct(p *ports.Product) (hostReceipt, error) {
 		return hostReceipt{}, record.Error(ports.ErrInvalidEvidence)
 	}
 	return record.Decode[hostReceipt](string(receipt))
+}
+
+func hasHostFinalization(p *ports.Product) bool {
+	if p == nil {
+		return false
+	}
+	fields, err := record.Decode[record.Object](string(p.Document))
+	if err != nil {
+		return true
+	}
+	receipt, ok := fields["host_finalization"]
+	return ok && len(receipt) > 0 && string(receipt) != "null"
 }
 
 func productWithReceipt(p ports.Product, h hostReceipt) (ports.Product, error) {

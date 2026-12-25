@@ -41,8 +41,11 @@ func (l Layout) boardDeliveryMute(a ports.Authorizer) func(context.Context, port
 // BoardCodexPoll is wired only on the host designated to deliver to its local
 // Codex queue. No network messaging adapter is constructed by this process.
 func (l Layout) BoardCodexPoll(g *gateway.Gateway, config func() auth.Config, fault func(ports.ErrorCode)) func(context.Context) {
-	s := g.Backend.Notifications
-	s.Board = g.Backend.ExecutionBoard
+	s, ok := g.Backend.Notification.(application.BoardNotifications)
+	if !ok {
+		return func(context.Context) {}
+	}
+	s.Board = g.Backend.Board
 	s.PolicyCurrent = auth.NotificationPolicyCurrent
 	return func(ctx context.Context) {
 		settings, err := readSettings(l)
@@ -81,11 +84,11 @@ func pollBoardCodex(ctx context.Context, s application.BoardNotifications, calle
 // RunBoardNotificationOutbox materializes authorized Feishu and workbench
 // events on the API authority, even while the consumer is offline.
 func RunBoardNotificationOutbox(ctx context.Context, g *gateway.Gateway, config func() auth.Config, fault func(ports.ErrorCode)) {
-	s := g.Backend.Notifications
-	if s.Store == nil {
+	s, ok := g.Backend.Notification.(application.BoardNotifications)
+	if !ok || s.Store == nil {
 		return
 	}
-	s.Board, s.PolicyCurrent = g.Backend.ExecutionBoard, auth.NotificationPolicyCurrent
+	s.Board, s.PolicyCurrent = g.Backend.Board, auth.NotificationPolicyCurrent
 	for ctx.Err() == nil {
 		cfg := config()
 		for _, p := range cfg.Principals {

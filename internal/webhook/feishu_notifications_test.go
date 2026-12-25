@@ -87,6 +87,18 @@ func TestFeishuOutboxDeduplicatesPollingReceipts(t *testing.T) {
 			if begin != want || sent != want {
 				t.Fatalf("outbox begin=%d, provider sends=%d, want %d each", begin, sent, want)
 			}
+			if tc.wantSend {
+				// A different delivery for the same terminal task is also already covered.
+				for _, id := range []string{notice.ID, strings.Repeat("d", 64)} {
+					notice.ID = id
+					if err := worker.deliver(ctx, route, notice, "chat_id", tc.target); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if begin != 1 || sent != 1 {
+					t.Fatalf("prior Feishu receipt allowed another begin or send: %d, %d", begin, sent)
+				}
+			}
 		})
 	}
 }
@@ -107,7 +119,7 @@ func TestFeishuOutboxPrivateSummaryUsesFrozenSubmissionPlacement(t *testing.T) {
 		t.Run(tc.node, func(t *testing.T) {
 			ctx, now := t.Context(), time.Now()
 			cfg := conversationSettings(t)
-			cfg.chat = fixtureChatRuntime{}
+			cfg.chat = &chatSettings{}
 			cfg.taskWebURL = "https://fixture.example.invalid"
 			cfg.notificationOutbox = true
 			db := openFixtureStore(t, filepath.Join(t.TempDir(), "state"), endpoint)
@@ -119,7 +131,7 @@ func TestFeishuOutboxPrivateSummaryUsesFrozenSubmissionPlacement(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			source.chatScope, err = cfg.chat.Scope(m.forChat(), nil)
+			source.chatScope, err = cfg.chat.scope(m, projectGroup{r.repo: r})
 			if err != nil {
 				t.Fatal(err)
 			}

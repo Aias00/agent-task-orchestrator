@@ -9,7 +9,6 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 // ActivityAt reads the original activity-file protocol used by Observer.
@@ -41,6 +40,11 @@ func ReadExecutionView(ctx context.Context, rows ports.TaskRows, material ports.
 	inputs, handoff, err := readExecutionEvidence(ctx, rows, material, task, run, environment)
 	if err != nil {
 		return inputs, handoff, nil, err
+	}
+	if environment.snapshotError != nil {
+		// A bad environment receipt cannot authenticate an environment,
+		// but the independently bound run and input state remain readable.
+		return inputs, handoff, nil, nil
 	}
 	return inputs, handoff, environment.finish(run), nil
 }
@@ -185,5 +189,5 @@ func readExecutionEvidence(ctx context.Context, rows ports.TaskRows, material po
 }
 
 func sameEvidenceRef(a, b ports.EventRef) bool {
-	return a.ID == b.ID && a.TaskID == b.TaskID && a.SourceInstance == b.SourceInstance && record.Equal(a.RunID, b.RunID)
+	return a.ID == b.ID && a.TaskID == b.TaskID && a.SourceInstance == b.SourceInstance && ports.Equal(a.RunID, b.RunID)
 }

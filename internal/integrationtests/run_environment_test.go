@@ -245,11 +245,15 @@ func seedEnvironmentRun(t *testing.T, f *localFixture, kind ports.ProviderKind, 
 }
 
 func environmentRunExecutor(f *localFixture, p ports.RunPreparation, adapter provider.Adapter) *runtime.Executor {
-	return &runtime.Executor{Rows: f.store, Runs: f.store, Control: f.store, Material: f.store, Live: f.store,
-		Worktrees: environmentWorktree{}, Inspector: environmentInspector{owner: f.process}, Locks: platform.Locks{}, Codec: contract.Codec{},
-		RuntimeRoot: filepath.Join(f.root, "runtime"), StateRoot: f.root, Version: "synthetic-runtime",
-		Workers: map[ports.ProviderKind]ports.WorkerAdapter{p.Frozen.Contract.Agent.Kind: adapter},
-	}
+	return runtime.NewExecutor(
+		runtime.TaskRuntimeDependencies{Rows: f.store, Runs: f.store, Material: f.store, Control: f.store, Live: f.store},
+		runtime.NewVerificationDeliveryDependencies(nil, nil, environmentWorktree{}, nil, nil, nil, nil),
+		runtime.HostExecutionDependencies{
+			Inspector: environmentInspector{owner: f.process}, Locks: platform.Locks{}, Codec: contract.Codec{},
+			RuntimeRoot: filepath.Join(f.root, "runtime"), StateRoot: f.root, Version: "synthetic-runtime",
+			Workers: map[ports.ProviderKind]ports.WorkerAdapter{p.Frozen.Contract.Agent.Kind: adapter},
+		},
+	)
 }
 
 func executeEnvironmentRun(t *testing.T, f *localFixture, p ports.RunPreparation, adapter provider.Adapter) {

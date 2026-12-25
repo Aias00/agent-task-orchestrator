@@ -93,16 +93,19 @@ func newFrozenCheckFixtureWithScript(t *testing.T, protect, npm bool, attempts i
 		Summary: ports.TaskSummary{Task: binding}, Spec: spec, Worktree: &wt,
 	}, Run: &r.prep})
 	must(t, err)
-	r.engine = runtime.Executor{Rows: f.store, Runs: f.store, Material: f.store, Control: f.store,
-		Verify: f.store, Proof: f.store, Inspector: f.process, Worktrees: repository, Products: repository,
-		Codec: codec, Locks: platform.Locks{}, StateRoot: f.root, RuntimeRoot: filepath.Join(f.root, "runtime"),
-		Checks: verification.Checks{Tasks: f.store, Tx: f.store, Products: repository, Exec: fixtureExec(runFrozenCheckCommand),
-			Env: []string{"PATH=/usr/bin:/bin", "HOME=" + f.root}},
-		Workers: map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: fixtureWorkerFunc(func(req ports.WorkerRequest) ports.WorkerResult {
-			r.workerCalls++
-			return r.onWorker(req)
-		})},
-	}
+	checks := verification.Checks{Tasks: f.store, Tx: f.store, Products: repository, Exec: fixtureExec(runFrozenCheckCommand),
+		Env: []string{"PATH=/usr/bin:/bin", "HOME=" + f.root}}
+	r.engine = runtime.NewExecutor(
+		runtime.TaskRuntimeDependencies{Rows: f.store, Runs: f.store, Material: f.store, Control: f.store},
+		runtime.NewVerificationDeliveryDependencies(f.store, f.store, repository, repository, nil, checks, nil),
+		runtime.HostExecutionDependencies{
+			Inspector: f.process, Codec: codec, Locks: platform.Locks{}, StateRoot: f.root, RuntimeRoot: filepath.Join(f.root, "runtime"),
+			Workers: map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: fixtureWorkerFunc(func(req ports.WorkerRequest) ports.WorkerResult {
+				r.workerCalls++
+				return r.onWorker(req)
+			})},
+		},
+	)
 	f.app.Products, f.app.Worktrees, f.app.Locks = repository, repository, r.engine.Locks
 	f.queries.Git = repository
 	return r, sentinel
@@ -219,7 +222,7 @@ func TestFrozenCheckFilesReceipt(t *testing.T) {
 	}
 	checks := r.engine.Checks
 	var firstID string
-	r.engine.Checks = frozenCheckRunner(func(ctx context.Context, req ports.CheckRequest) (ports.CheckSet, error) {
+	*fixtureExecutorFields(r.engine).Checks = frozenCheckRunner(func(ctx context.Context, req ports.CheckRequest) (ports.CheckSet, error) {
 		delegated := req
 		delegated.Handoff = 1
 		if _, err := checks.RunChecks(ctx, delegated); err == nil || contract.PublicError(err).Code != ports.ErrUnsupportedCapability {
@@ -576,7 +579,7 @@ func testFrozenCheckFilesConflictRepair(t *testing.T) {
 	t.Setenv("ATO_CONFLICT_REPAIR_PARENTS", string(g.parentID))
 	t.Setenv("ATO_CONFLICT_REPAIR_WORKER", "")
 	must(t, os.Unsetenv("ATO_CONFLICT_REPAIR_WORKER"))
-	g.executor.Workers[ports.ProviderCodex] = workflowFixtureWorker(func(ctx context.Context, req ports.WorkerRequest) (ports.WorkerResult, error) {
+	fixtureExecutorFields(g.executor).Workers[ports.ProviderCodex] = workflowFixtureWorker(func(ctx context.Context, req ports.WorkerRequest) (ports.WorkerResult, error) {
 		result, err := g.worker.RunWorker(ctx, req)
 		if err != nil {
 			return result, err
@@ -645,7 +648,7 @@ func testFrozenCheckFilesDAG(t *testing.T, tamper bool) {
 	must(t, err)
 	g.parentID = started.Task.ID
 	if tamper {
-		g.executor.Workers[ports.ProviderCodex] = workflowFixtureWorker(func(ctx context.Context, req ports.WorkerRequest) (ports.WorkerResult, error) {
+		fixtureExecutorFields(g.executor).Workers[ports.ProviderCodex] = workflowFixtureWorker(func(ctx context.Context, req ports.WorkerRequest) (ports.WorkerResult, error) {
 			result, err := g.worker.RunWorker(ctx, req)
 			must(t, err)
 			return result, os.WriteFile(filepath.Join(req.Worktree, checkScript), []byte(changedCheck), 0600)

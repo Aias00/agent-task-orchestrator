@@ -25,7 +25,7 @@ func TestQuotaRecoveryScheduler(t *testing.T) {
 				w["quota_recovery"] = true
 				w["agent"] = map[string]any{"kind": "codex", "transport": "app_server", "model": "synthetic-model"}
 			})
-			r.engine.Live = r.store
+			*fixtureExecutorFields(r.engine).Live = r.store
 			r.app.Worktrees = r.engine.Worktrees
 			reset := time.Now().Add(2 * time.Hour).Truncate(time.Second)
 			binding := contract.SHA256([]byte("synthetic quota account binding"))

@@ -524,7 +524,10 @@ func prepareBrowserRequest(w http.ResponseWriter, r *http.Request, limit int64, 
 		http.Error(w, "Bad request", http.StatusBadRequest)
 		return false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, min(limit, 32<<10))
+	if limit <= 0 || limit > 32<<10 {
+		limit = 32 << 10
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "Bad request", http.StatusBadRequest)
 		return false

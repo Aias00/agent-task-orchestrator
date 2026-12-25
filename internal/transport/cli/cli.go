@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -41,6 +42,8 @@ func RunReadOnly(ctx context.Context, opts Options, argv []string) (int, bool) {
 		return 0, false
 	}
 	switch argv[0] {
+	case "run":
+		return 0, runHelp(opts.withDefaults().Err, argv[1:])
 	case "brief", "evidence":
 		return runTaskRead(ctx, opts.withDefaults(), argv[0], argv[1:]), true
 	case "status":
@@ -81,6 +84,8 @@ func Run(ctx context.Context, opts Options, argv []string) int {
 	case "--help", "-h", "help":
 		printUsage(opts.Out)
 		return 0
+	case "repository":
+		return runRepository(ctx, opts, argv[1:])
 	case "web":
 		return openWorkbench(ctx, opts, argv[1:])
 	case "agent":
@@ -166,7 +171,11 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	if argv[0] == "input-add" {
 		fs.StringVar(&withdraws, "withdraw-input-id", "", "")
 		fs.StringVar(&supersedes, "supersedes-input-id", "", "")
-		fs.Func("materials", "", func(value string) error { return json.Unmarshal([]byte(value), &materials) })
+		fs.Func("materials", "", func(value string) error {
+			var err error
+			materials, err = parseMaterials(value)
+			return err
+		})
 		fs.Func("source-ref", "JSON task input source reference", func(value string) error {
 			var err error
 			sourceRef, err = validate.StrictObject([]byte(value))
@@ -235,7 +244,6 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 		if err != nil {
 			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 		}
-		listCursor = ""
 	}
 	args := map[string]any{}
 	if historyView != ports.HistoryDefault {
@@ -244,7 +252,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	if op == ports.OpArtifactRead {
 		args["artifact_id"], args["offset"] = artifactID, offset
 	}
-	if repo != "" {
+	if repo != "" || flags["repo"] {
 		if op == ports.OpActionItems {
 			args["repo"] = strings.TrimPrefix(repo, "@")
 		} else if op != ports.OpList {
@@ -258,25 +266,19 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 			args["local_repo_path"] = repo
 		}
 	}
-	if taskID != "" {
-		args["task_id"] = taskID
+	for name, value := range map[string]string{
+		"task-id": taskID, "child-task-id": childID, "request-id": requestID,
+		"question-id": questionID, "answer": answer, "commit": commit,
+		"text": text, "consumer": consumer, "receipt-id": receipt, "parent-task-id": parentID,
+		"product-id": product, "input-sha256": inputDigest, "run-id": run,
+		"recovery-token": recoverToken, "evidence-sha256": recoverDigest, "occurrence-id": occurrence,
+		"withdraw-input-id": withdraws, "supersedes-input-id": supersedes,
+	} {
+		if value != "" || flags[name] {
+			args[strings.ReplaceAll(name, "-", "_")] = value
+		}
 	}
-	if childID != "" {
-		args["child_task_id"] = childID
-	}
-	if requestID != "" {
-		args["request_id"] = requestID
-	}
-	if questionID != "" {
-		args["question_id"] = questionID
-	}
-	if answer != "" {
-		args["answer"] = answer
-	}
-	if commit != "" {
-		args["commit"] = commit
-	}
-	if evidence != "" {
+	if flags["evidence"] {
 		const maxEvidence = contract.MaxAcceptanceNoteBytes
 		file, err := os.OpenFile(evidence, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 		if err != nil {
@@ -288,21 +290,6 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 		}
 		args["evidence"] = string(note)
-	}
-	for key, value := range map[string]string{"text": text, "consumer": consumer, "receipt_id": receipt, "parent_task_id": parentID, "product_id": product, "input_sha256": inputDigest, "run_id": run, "recovery_token": recoverToken, "evidence_sha256": recoverDigest, "occurrence_id": occurrence} {
-		if value != "" {
-			args[key] = value
-		}
-	}
-	detail := op == ports.OpReceipts && flags["receipt-id"]
-	if detail {
-		args["receipt_id"] = receipt
-	}
-	if withdraws != "" {
-		args["withdraw_input_id"] = withdraws
-	}
-	if supersedes != "" {
-		args["supersedes_input_id"] = supersedes
 	}
 	if materials != nil {
 		args["materials"] = materials
@@ -316,11 +303,15 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	if force {
 		args["force"] = true
 	}
-	if generation >= 0 {
+	if flags["generation"] {
 		args["generation"] = generation
 	}
-	if listCursor != "" || aggregate && flags["cursor"] {
-		args["cursor"] = listCursor
+	if flags["cursor"] {
+		if op == ports.OpList || aggregate {
+			args["cursor"] = listCursor
+		} else {
+			args["cursor"] = cursor
+		}
 	}
 	if details {
 		args["details"] = true
@@ -331,19 +322,13 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	if overview {
 		args["overview"] = true
 	}
-	if cursor != 0 {
-		args["cursor"] = cursor
-	}
-	if detail && flags["cursor"] {
-		args["cursor"] = cursor
-	}
-	if limit != 0 || (op == ports.OpInbox || op == ports.OpActionItems || detail) && flags["limit"] {
+	if flags["limit"] {
 		args["limit"] = limit
 	}
 	if foreground {
 		args["foreground"] = true
 	}
-	if requestID == "" && catalog.Mutations[op] {
+	if !flags["request-id"] && catalog.RequiresRequestKey(op) {
 		key, err := contract.NewID("request")
 		if err != nil {
 			return emit(opts, envelope.FromError(err))
@@ -375,6 +360,17 @@ func mapCommand(name string) ports.Operation {
 		return ports.OpSubmit
 	}
 	return ports.Operation(strings.ReplaceAll(name, "-", "_"))
+}
+
+func parseMaterials(value string) ([]any, error) {
+	var refs []any
+	if err := json.Unmarshal([]byte(value), &refs); err != nil {
+		return nil, err
+	}
+	if refs == nil {
+		return nil, fmt.Errorf("expected a JSON array")
+	}
+	return refs, nil
 }
 
 func runProject(ctx context.Context, opts Options, argv []string) int {
@@ -614,7 +610,11 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 	defer closeHost()
 	store := auth.NewConfigStore(cfg)
 	wireLocalCredentialReload(opts.Host, store)
-	wireProjectConfigReload(opts.Gateway.Backend.Projects, store)
+	var localProjects *application.Projects
+	if opts.Host != nil {
+		localProjects = opts.Host.Projects
+	}
+	wireProjectConfigReload(localProjects, store)
 	svc := &http.Service{
 		ConfigSource:         store.Current,
 		Gateway:              opts.Gateway,
@@ -630,7 +630,7 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 	defer watchConfigReload(ctx, opts.Err, store, func(ctx context.Context) (auth.Config, error) {
 		return reloadStandalone(ctx, configPath, cfg, launcherEnv)
 	})()
-	stopProjects := startProjectDispatch(ctx, opts, opts.Gateway.Backend.Projects)
+	stopProjects := startProjectDispatch(ctx, opts, opts.Gateway.Backend.Dispatch)
 	defer stopProjects()
 	return serveRole(ctx, opts, netJoin(address, port), uds, "", "", handler)
 }
@@ -659,7 +659,7 @@ func runMCP(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.FromError(err))
 	}
 	defer closeHost()
-	defer startProjectDispatch(ctx, opts, opts.Gateway.Backend.Projects)()
+	defer startProjectDispatch(ctx, opts, opts.Gateway.Backend.Dispatch)()
 	if err := mcpbridge.RunStdio(ctx, opts.Gateway, principal, false); err != nil && err != context.Canceled {
 		return envelope.ExitCode(ports.ErrInternal)
 	}
@@ -684,8 +684,8 @@ func emit(opts Options, res envelope.Result) int {
 }
 
 func printUsage(w io.Writer) {
-	_, _ = fmt.Fprintln(w, "Usage: ato <web|run|list|brief|trace|evidence|watch|status|wait|withdraw|supersede|archive|restore|history|goal|retire|prune|task-surface|artifact|artifact-read|stop|resume|recover|inbox|answer|accept|decision-receipt|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|automation|guest-test> [options]")
-	_, _ = fmt.Fprintln(w, "Watch a task with ato watch TASK_ID [--json] [--interval 1s].\nOpen the execution workbench in your browser with ato web.")
+	_, _ = fmt.Fprintln(w, "Usage: ato <web|repository|run|list|brief|trace|evidence|watch|status|wait|withdraw|supersede|archive|restore|history|goal|retire|prune|task-surface|artifact|artifact-read|stop|resume|recover|inbox|answer|accept|decision-receipt|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|automation|guest-test> [options]")
+	_, _ = fmt.Fprintln(w, "Watch a task with ato watch TASK_ID [--json] [--interval 1s].\nOpen the execution workbench with ato web [--task-id ID [--child-task-id ID] [--run-id ID]] [--print-url].")
 	_, _ = fmt.Fprintln(w, "List archived tasks with ato list --archived or read receipts with ato history TASK_ID.")
 	_, _ = fmt.Fprintln(w, "Read cross-task action items with ato inbox --aggregate or ato cluster inbox --aggregate --config FILE.")
 	_, _ = fmt.Fprintln(w, "Archive a terminal local worktree with ato project archive --help.\nConfigure local placement with ato system worktree-storage get, set ABSOLUTE_PATH, or reset.")

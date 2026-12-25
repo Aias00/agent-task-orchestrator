@@ -31,7 +31,7 @@ func TestReviewWorkerProbeDiagnostic(t *testing.T) {
 					res.Stderr = []byte("raw fixture stderr " + secret)
 					return res, nil
 				}), Config: provider.Config{Env: []string{"PATH=/usr/bin:/bin", "HOME=" + r.root, "ATO_CODEX_BIN=" + exe}}}
-				r.engine.Workers[ports.ProviderCodex] = a
+				fixtureExecutorFields(r.engine).Workers[ports.ProviderCodex] = a
 				want = "--output-schema"
 			} else {
 				r.onWorker = func(ports.WorkerRequest) ports.WorkerResult {
@@ -42,7 +42,7 @@ func TestReviewWorkerProbeDiagnostic(t *testing.T) {
 					}
 					return out
 				}
-				r.engine.Redact = func(text string) string { return strings.ReplaceAll(text, secret, "[redacted]") }
+				*fixtureExecutorFields(r.engine).Redact = func(text string) string { return strings.ReplaceAll(text, secret, "[redacted]") }
 				if mode == "redact-and-bound" {
 					want = "Public guidance [redacted]"
 				}

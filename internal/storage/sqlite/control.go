@@ -136,7 +136,9 @@ func (s *Local) OpenQuestion(ctx context.Context, q ports.Question, notice *port
 		if !errors.Is(e, sql.ErrNoRows) {
 			return e
 		}
-		if t.Stop || t.Summary.State == "completed" || t.Summary.State == "stopped" || (q.RunID != nil && !record.Equal(t.active, q.RunID)) {
+		policyQuestion := q.Kind == "action_policy"
+		admissionQuestion := policyQuestion && q.Reason == "ACTION_POLICY_APPROVAL:"+string(ports.PolicyTaskAdmission) && t.active == nil
+		if t.Stop || !policyQuestion && (t.Summary.State == "completed" || t.Summary.State == "stopped") || (q.RunID != nil && t.active != nil && !record.Equal(t.active, q.RunID)) {
 			return record.Error(ports.ErrStopped)
 		}
 		if q.RunID == nil {
@@ -150,9 +152,17 @@ func (s *Local) OpenQuestion(ctx context.Context, q ports.Question, notice *port
 		if t.Origin.Kind == "cluster" || t.Origin.Kind == "cluster_host_git" {
 			answerCommand = "ato cluster answer"
 		}
-		if e = affectedRow(tx, ctx, ports.ErrStopped, `UPDATE tasks SET status='waiting_input',reason='NEEDS_INPUT',next_step=?,
-			revision=revision+1,updated_at=? WHERE id=? AND revision=? AND stop_requested=0`, "Answer "+string(q.ID)+" via "+answerCommand+".", now, q.TaskID, t.Revision); e != nil {
-			return e
+		if admissionQuestion {
+			if e = affectedRow(tx, ctx, ports.ErrStopped, `UPDATE tasks SET status='blocked',reason='FORBIDDEN',next_step=?,
+				revision=revision+1,updated_at=? WHERE id=? AND revision=? AND stop_requested=0`,
+				"Approve the task_admission action, then resume the task.", now, q.TaskID, t.Revision); e != nil {
+				return e
+			}
+		} else if !policyQuestion {
+			if e = affectedRow(tx, ctx, ports.ErrStopped, `UPDATE tasks SET status='waiting_input',reason='NEEDS_INPUT',next_step=?,
+				revision=revision+1,updated_at=? WHERE id=? AND revision=? AND stop_requested=0`, "Answer "+string(q.ID)+" via "+answerCommand+".", now, q.TaskID, t.Revision); e != nil {
+				return e
+			}
 		}
 		if t.Origin.Kind == "codex" && t.Origin.SessionID != nil && *t.Origin.SessionID != "" {
 			n := ports.Notification{TaskID: q.TaskID, Kind: ports.NoticeQuestion, DedupeKey: "question:" + string(q.ID), Target: t.Origin.SessionID, State: ports.NoticePending}
@@ -224,7 +234,8 @@ func (s *Local) RecordAnswer(ctx context.Context, id ports.TaskID, req ports.Ans
 			t.Summary.State == "cancelled" || t.Summary.State == "awaiting_acceptance") {
 			return record.Error(ports.ErrStaleRequest)
 		}
-		if (q.Occurrence != nil || q.RunID != nil) && !record.Equal(q.RunID, t.active) {
+		admissionQuestion := q.Kind == "action_policy" && q.Reason == "ACTION_POLICY_APPROVAL:"+string(ports.PolicyTaskAdmission) && t.active == nil
+		if (q.Occurrence != nil || q.RunID != nil) && !admissionQuestion && !record.Equal(q.RunID, t.active) {
 			return record.Error(ports.ErrStaleRequest)
 		}
 		if q.Occurrence != nil && q.Occurrence.Generation != nil {
@@ -462,15 +473,6 @@ func (s *Local) SetReviewer(ctx context.Context, expected ports.TaskRecord, cfg 
 	})
 }
 
-func (s *Local) RecordRemoval(ctx context.Context, expected ports.TaskRecord, head ports.GitOID) error {
-	l, e := s.worktreeLock(ctx, expected.Summary.Task.ID)
-	if e != nil {
-		return e
-	}
-	defer l.Release()
-	return s.recordRemoval(ctx, expected, head)
-}
-
 type removalRecord struct {
 	Retirement *ports.TaskRetirementConfirmation `json:"retirement,omitempty"`
 	Revision   ports.Revision                    `json:"revision"`
@@ -612,23 +614,6 @@ func (s *Local) removable(ctx context.Context, tx *sql.Tx, t taskRow, expected p
 		return record.Error(ports.ErrCleanupBlocked)
 	}
 	return s.idleWithRemoval(ctx, tx, t, true)
-}
-
-func (s *Local) recordRemoval(ctx context.Context, expected ports.TaskRecord, head ports.GitOID) error {
-	id := expected.Summary.Task.ID
-	return s.write(ctx, func(tx *sql.Tx) error {
-		t, e := s.task(ctx, tx, id)
-		if e != nil {
-			return e
-		}
-		if e = s.removable(ctx, tx, t, expected); e != nil {
-			return e
-		}
-		if e = s.idle(ctx, tx, t); e != nil {
-			return e
-		}
-		return s.finishRemoval(ctx, tx, t, head)
-	})
 }
 
 func (s *Local) finishRemoval(ctx context.Context, tx *sql.Tx, t taskRow, head ports.GitOID) error {

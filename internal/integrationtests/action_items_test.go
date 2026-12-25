@@ -21,6 +21,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	parentfixture "github.com/Aias00/agent-task-orchestrator/internal/testfixture/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/cli"
@@ -442,7 +443,7 @@ func actionParentAdmission(t *testing.T, east, west ports.Repository) ports.Pare
 		"parent":   frozen, "nodes": []map[string]any{{"id": "child", "node_id": "east", "depends_on": []string{}, "spec": frozen}},
 	})
 	must(t, err)
-	return ports.ParentAdmission{Definition: ports.ParentDefinition{Document: doc},
+	return ports.ParentAdmission{Definition: ports.ParentDefinition{Document: parentfixture.Frozen(t, doc)},
 		Request: ports.RequestIntent{Caller: ports.Caller{Principal: "operator"}, Operation: ports.OpSubmit, Key: "action-items-parent", Digest: contract.SHA256(doc)}}
 }
 

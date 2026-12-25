@@ -93,7 +93,7 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 	if err != nil {
 		return ports.StatusView{}, err
 	}
-	if task.TerminalState(string(row.Summary.State)) {
+	if task.TerminalState(string(row.Summary.State)) && terminalEvidenceQuiescent(run) {
 		runtimeReport = terminalRuntimeEvidence(runtimeReport)
 	}
 	document["runtime_evidence"] = runtimeReport
@@ -114,6 +114,10 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 		Criteria: view.Criteria}
 	view.Execution.Explanation = task.Explain(facts).Explanation
 	return view, nil
+}
+
+func terminalEvidenceQuiescent(run *ports.RunRecord) bool {
+	return run == nil || run.State == ports.RunSettled && run.Child == nil
 }
 
 func terminalRuntimeEvidence(raw ports.JSONDocument) ports.JSONDocument {

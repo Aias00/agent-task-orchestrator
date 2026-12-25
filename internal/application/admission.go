@@ -7,7 +7,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	atoruntime "github.com/Aias00/agent-task-orchestrator/internal/runtime"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 type repositoryVerifier interface {
@@ -53,6 +52,9 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 			return out, api(ports.ErrParentTaskControl)
 		}
 		return a.Parent.Submit(ctx, c, req)
+	}
+	if a.ActionPolicy.Decide(ports.PolicyTaskAdmission) == ports.PolicyDeny {
+		return out, a.ActionPolicy.Require(ports.PolicyTaskAdmission, nil)
 	}
 	workspace := a.workspaceSource(c, req.SpecSource)
 	var repo ports.Repository
@@ -194,6 +196,18 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 			}
 			return retain(ctx, a, old.Intent, receipt)
 		}
+		held, heldErr := a.Rows.Task(ctx, id)
+		if heldErr != nil {
+			return out, heldErr
+		}
+		if a.ActionPolicy.Decide(ports.PolicyTaskAdmission) == ports.PolicyAsk && held.Summary.Blocker != nil &&
+			*held.Summary.Blocker == ports.ErrForbidden {
+			// The task row and worktree may have committed before the approval
+			// question was written. Reconcile that durable held state without
+			// requiring a prepared worker run.
+			return retain(ctx, a, old.Intent, ports.SubmissionReceipt{Task: b,
+				Detail: ports.JSONDocument(`{"dispatch":"held","launch_state":"not_issued","reason":"FORBIDDEN"}`)})
+		}
 		run, err := a.preparedRequest(ctx, b, old)
 		if err != nil || run.Kind != ports.RunInitial {
 			return out, contract.Error(ports.ErrRequestUnresolved, &id)
@@ -283,13 +297,19 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 			return out, err
 		}
 		task.Worktree, prep.Worktree = &wt, &wt
+		admissionAsk := a.ActionPolicy.Decide(ports.PolicyTaskAdmission) == ports.PolicyAsk
 		creation := ports.TaskCreation{Task: task, Run: &prep, RetryFrom: req.RetryFrom, InitialMaterials: materials, Submitter: c}
+		if admissionAsk {
+			// Keep the task and its worktree durable while waiting for the
+			// operator. No worker run is prepared or launched before approval.
+			creation.Run = nil
+		}
 		if req.After != "" {
 			creation.Run = nil
 			creation.Followup = &ports.FollowupIntent{After: req.After, Run: prep.RunID, Version: a.FollowupVersion,
 				Spec: prep.Frozen.Digest, Repo: prep.Task.Repository.Key, Root: prep.Task.Repository.Root}
 		}
-		_, err = a.Runs.CreateTask(ctx, creation)
+		created, err := a.Runs.CreateTask(ctx, creation)
 		if err != nil {
 			// A failed database call may have committed. Keep the isolated
 			// worktree so its durable task can be reconciled.
@@ -297,6 +317,18 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 		}
 		if req.After != "" {
 			return a.followupReceipt(ctx, prep.Task)
+		}
+		if admissionAsk {
+			if err := a.holdTaskAdmission(ctx, created, prep.RunID); err != nil {
+				return out, err
+			}
+			blocked, err := a.Rows.Task(ctx, prep.Task.ID)
+			if err != nil {
+				return out, err
+			}
+			ports.BindIngress(ctx, blocked.Summary.Task, &prep.RunID, nil)
+			return ports.SubmissionReceipt{Task: blocked.Summary.Task,
+				Detail: ports.JSONDocument(`{"dispatch":"held","launch_state":"not_issued","reason":"FORBIDDEN"}`)}, nil
 		}
 		ports.BindIngress(ctx, prep.Task, &prep.RunID, nil)
 		l := a.launch(ctx, prep)
@@ -418,8 +450,8 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 		if err != nil {
 			return err
 		}
-		if x := req.Expected; x != nil && (x.OnlyIfBlocked && (t.Stop || t.Summary.State != "blocked") || !record.Equal(x.Run, active) ||
-			!record.Equal(x.Generation, t.Summary.Task.Generation) || !record.Equal(x.Epoch, t.Summary.Task.ControlEpoch)) {
+		if x := req.Expected; x != nil && (x.OnlyIfBlocked && (t.Stop || t.Summary.State != "blocked") || !ports.Equal(x.Run, active) ||
+			!ports.Equal(x.Generation, t.Summary.Task.Generation) || !ports.Equal(x.Epoch, t.Summary.Task.ControlEpoch)) {
 			return api(ports.ErrStaleRequest)
 		}
 		if t.Summary.Blocker != nil && *t.Summary.Blocker == ports.ErrHostCheckHandoffPending && !req.Force {
@@ -467,9 +499,56 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 		if len(qs) > 0 {
 			return api(ports.ErrNotResumable)
 		}
+		allQuestions, err := a.Rows.Questions(ctx, &b.ID, nil)
+		if err != nil {
+			return err
+		}
+		var admissionRun *ports.RunID
+		admissionHeld := false
+		if t.Summary.Blocker != nil && *t.Summary.Blocker == ports.ErrForbidden && active != nil {
+			if found, approved := policyQuestionDecision(allQuestions, ports.PolicyTaskAdmission, active); found {
+				if !approved {
+					return contract.ErrorDetail(ports.ErrForbidden, &taskID, "Operator declined task_admission for this exact operation.")
+				}
+			} else if a.ActionPolicy.Decide(ports.PolicyTaskAdmission) == ports.PolicyAsk {
+				return contract.ErrorDetail(ports.ErrForbidden, &taskID, "Task admission still requires operator approval.")
+			}
+		} else if t.Summary.Blocker != nil && *t.Summary.Blocker == ports.ErrForbidden && active == nil {
+			var found, approved bool
+			found, approved, admissionRun = taskAdmissionDecision(t, allQuestions)
+			policy := a.ActionPolicy.Decide(ports.PolicyTaskAdmission)
+			if policy == ports.PolicyDeny {
+				return contract.ErrorDetail(ports.ErrForbidden, &taskID, "Action policy denies task_admission.")
+			}
+			if !found && policy == ports.PolicyAsk {
+				return contract.ErrorDetail(ports.ErrForbidden, &taskID, "Task admission still requires operator approval.")
+			}
+			if found && !approved {
+				return contract.ErrorDetail(ports.ErrForbidden, &taskID, "Operator declined task_admission for this exact operation.")
+			}
+			admissionHeld = found && approved
+		}
+		verificationOnly := false
+		if a.ActionPolicy.Decide(ports.PolicyHostCheck) == ports.PolicyAsk && t.Summary.Blocker != nil && *t.Summary.Blocker == ports.ErrForbidden {
+			if found, approved := policyQuestionDecision(allQuestions, ports.PolicyHostCheck, active); found {
+				if !approved {
+					return contract.ErrorDetail(ports.ErrForbidden, &taskID, "Operator declined host_check for this exact operation.")
+				}
+				verificationOnly = true
+			}
+		}
 		wt, err := a.Worktrees.Verify(ctx, atoruntime.Worktree(*t.Worktree))
 		if err != nil {
 			return err
+		}
+		if verificationOnly && t.Product != nil {
+			observed, err := a.Products.Snapshot(ctx, wt)
+			if err != nil {
+				return err
+			}
+			if observed.ID != t.Product.ID || observed.Base != t.Product.Base || t.Product.Tree != nil && observed.Tree != nil && *observed.Tree != *t.Product.Tree {
+				return api(ports.ErrProductChanged)
+			}
 		}
 		kind := ports.RunResume
 		if t.HostGit != nil && !landingRepairContinuation(t.HostGit) {
@@ -497,8 +576,23 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 		if err != nil {
 			return err
 		}
+		if admissionHeld {
+			// This is the first worker run after an admission hold. Reuse the
+			// run ID bound to the approval and use initial-run semantics so the
+			// worker does not receive retry-only handoff requirements.
+			id = string(*admissionRun)
+			kind = ports.RunInitial
+		}
+		runRequest := intent
+		if admissionHeld {
+			// The admission was already journaled when the task was created.
+			// RunInitial accepts only submit request bindings, so the resume
+			// command remains journaled at the application layer while the
+			// preparation deliberately has no request binding.
+			runRequest = nil
+		}
 		prep = ports.RunPreparation{Task: b, RunID: ports.RunID(id), Kind: kind, ExpectedRowRevision: t.Revision,
-			Frozen: t.Spec, Worktree: &wt, Request: intent, ForceHostCheckResume: req.Force}
+			Frozen: t.Spec, Worktree: &wt, Request: runRequest, VerificationOnly: verificationOnly, ForceHostCheckResume: req.Force}
 		if trustedLocal(c) && !req.Automatic {
 			prep.FollowupVersion = a.FollowupVersion
 		}

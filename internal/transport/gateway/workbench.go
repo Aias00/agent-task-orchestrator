@@ -86,7 +86,7 @@ type workbenchArgs struct {
 }
 
 func (g *Gateway) workbench(ctx context.Context, c ports.Caller, op ports.Operation, fields string, args map[string]any) envelope.Result {
-	if g.Backend.Projects == nil {
+	if !g.Backend.WorkbenchConfigured() {
 		return envelope.Fail(ports.ErrUnsupportedCapability, "", nil)
 	}
 	if !allowsPrincipal(ctx, c, true, op) {
@@ -123,7 +123,7 @@ func (g *Gateway) workbench(ctx context.Context, c ports.Caller, op ports.Operat
 	}
 	var q workbenchArgs
 	if !decodeArguments(normalized, &q) || len(q.Cursor) > 128 || q.Limit < 0 || q.Limit > 200 ||
-		catalog.Mutations[op] && !contract.ValidRequestKey(string(q.Key)) {
+		catalog.RequiresRequestKey(op) && !contract.ValidRequestKey(string(q.Key)) {
 		return envelope.Fail(ports.ErrUsage, "", nil)
 	}
 	if q.Expected != nil {
@@ -167,40 +167,76 @@ func workbenchError(err error) envelope.Result {
 }
 
 func (g *Gateway) dispatchWorkbench(ctx context.Context, c ports.Caller, op ports.Operation, q workbenchArgs) (any, error) {
-	a := g.Backend.Projects
+	commands := g.Backend.ProjectCommands
+	queries := g.Backend.ProjectQueries
+	workbench := g.Backend.Workbench
+	automation := g.Backend.Automation
 	switch op {
 	case catalog.WorkspaceList:
-		return a.Workspaces(ctx, c)
+		if queries == nil {
+			return nil, missing("ProjectQueries")
+		}
+		return queries.Workspaces(ctx, c)
 	case catalog.WorkspaceCreate:
-		return a.CreateWorkspace(ctx, c, q.Key, q.Name)
+		if commands == nil {
+			return nil, missing("ProjectCommands")
+		}
+		return commands.CreateWorkspace(ctx, c, q.Key, q.Name)
 	case catalog.ProjectList:
-		return a.Projects(ctx, c, q.Workspace)
+		if queries == nil {
+			return nil, missing("ProjectQueries")
+		}
+		return queries.Projects(ctx, c, q.Workspace)
 	case catalog.ProjectCreate:
-		return a.CreateProject(ctx, c, q.Key, q.Workspace, q.Name, q.Repos)
+		if commands == nil {
+			return nil, missing("ProjectCommands")
+		}
+		return commands.CreateProject(ctx, c, q.Key, q.Workspace, q.Name, q.Repos)
 	case catalog.ProjectMembers:
-		return a.ProjectMembers(ctx, c, q.Project)
+		if queries == nil {
+			return nil, missing("ProjectQueries")
+		}
+		return queries.ProjectMembers(ctx, c, q.Project)
 	case catalog.ProjectMember:
 		if q.Active == nil {
 			break
 		}
-		return a.SetProjectMember(ctx, c, q.Key, ports.ProjectMembership{Project: q.Project, Principal: q.Principal, Role: q.Role, Active: *q.Active})
+		if commands == nil {
+			return nil, missing("ProjectCommands")
+		}
+		return commands.SetProjectMember(ctx, c, q.Key, ports.ProjectMembership{Project: q.Project, Principal: q.Principal, Role: q.Role, Active: *q.Active})
 	case catalog.ProjectInsights, catalog.IssueInsights:
 		return g.insights(ctx, c, q)
 	case catalog.IssueFind:
-		return a.FindIssues(ctx, c, ports.FindIssues{Project: q.Project, Search: q.Search, Stage: q.Stage, Assignee: q.Assignee, Cursor: q.Cursor, Limit: q.Limit})
+		if queries == nil {
+			return nil, missing("ProjectQueries")
+		}
+		return queries.FindIssues(ctx, c, ports.FindIssues{Project: q.Project, Search: q.Search, Stage: q.Stage, Assignee: q.Assignee, Cursor: q.Cursor, Limit: q.Limit})
 	case catalog.IssueGet:
-		return a.AuthorizeIssue(ctx, c, q.ID, ports.IssueRead)
+		if queries == nil {
+			return nil, missing("ProjectQueries")
+		}
+		return queries.AuthorizeIssue(ctx, c, q.ID, ports.IssueRead)
 	case catalog.IssueCreate:
-		return a.CreateIssue(ctx, c, ports.CreateIssue{Key: q.Key, Project: q.Project, Title: q.Title, Objective: q.Objective})
+		if commands == nil {
+			return nil, missing("ProjectCommands")
+		}
+		return commands.CreateIssue(ctx, c, ports.CreateIssue{Key: q.Key, Project: q.Project, Title: q.Title, Objective: q.Objective})
 	case catalog.IssueUpdate:
-		return a.UpdateIssue(ctx, c, q.mutation(), q.Patch)
+		if commands == nil {
+			return nil, missing("ProjectCommands")
+		}
+		return commands.UpdateIssue(ctx, c, q.mutation(), q.Patch)
 	case catalog.IssueBatch:
+		if commands == nil {
+			return nil, missing("ProjectCommands")
+		}
 		if len(q.Items) == 0 || len(q.Items) > 100 {
 			break
 		}
 		out := make([]envelope.Result, 0, len(q.Items))
 		for _, item := range q.Items {
-			issue, err := a.UpdateIssue(ctx, c, item.mutation(), item.Patch)
+			issue, err := commands.UpdateIssue(ctx, c, item.mutation(), item.Patch)
 			if err != nil {
 				out = append(out, workbenchError(err))
 			} else {
@@ -209,60 +245,123 @@ func (g *Gateway) dispatchWorkbench(ctx context.Context, c ports.Caller, op port
 		}
 		return out, nil
 	case catalog.IssueAssign:
-		return a.AssignIssue(ctx, c, q.mutation(), q.Principal, q.Reason)
+		if commands == nil {
+			return nil, missing("ProjectCommands")
+		}
+		return commands.AssignIssue(ctx, c, q.mutation(), q.Principal, q.Reason)
 	case catalog.IssueShare:
 		if q.Active == nil {
 			break
 		}
-		return a.ShareIssue(ctx, c, q.mutation(), q.Principal, *q.Active)
+		if commands == nil {
+			return nil, missing("ProjectCommands")
+		}
+		return commands.ShareIssue(ctx, c, q.mutation(), q.Principal, *q.Active)
 	case catalog.IssueComment:
-		return a.Comment(ctx, c, q.mutation(), ports.IssueComment{Text: q.Text, Mentions: q.Mentions, Attachments: q.Attachments})
+		if workbench == nil {
+			return nil, missing("ProjectWorkbenchService")
+		}
+		return workbench.Comment(ctx, c, q.mutation(), ports.IssueComment{Text: q.Text, Mentions: q.Mentions, Attachments: q.Attachments})
 	case catalog.IssueDelivery:
-		return a.RecordIssueDelivery(ctx, c, q.mutation(), q.Task, q.ExternalDelivery)
+		if automation == nil {
+			return nil, missing("ProjectAutomationService")
+		}
+		return automation.RecordIssueDelivery(ctx, c, q.mutation(), q.Task, q.ExternalDelivery)
 	case catalog.IssueAttachment:
-		return a.Attachment(ctx, c, q.ID, q.Attachment)
+		if workbench == nil {
+			return nil, missing("ProjectWorkbenchService")
+		}
+		return workbench.Attachment(ctx, c, q.ID, q.Attachment)
 	case catalog.IssueRelate:
-		return a.RelateIssue(ctx, c, q.mutation(), q.Related)
+		if workbench == nil {
+			return nil, missing("ProjectWorkbenchService")
+		}
+		return workbench.RelateIssue(ctx, c, q.mutation(), q.Related)
 	case catalog.TaskDeliveryFacts:
-		return a.TaskDeliveryFacts(ctx, c, q.Task)
+		if workbench == nil {
+			return nil, missing("ProjectWorkbenchService")
+		}
+		return workbench.TaskDeliveryFacts(ctx, c, q.Task)
 	case catalog.IssueTimeline:
-		return a.IssueTimeline(ctx, c, q.ID, q.Cursor, q.Limit)
+		if queries == nil {
+			return nil, missing("ProjectQueries")
+		}
+		return queries.IssueTimeline(ctx, c, q.ID, q.Cursor, q.Limit)
 	case catalog.IssueSubscription:
-		return a.IssueSubscription(ctx, c, q.ID)
+		if workbench == nil {
+			return nil, missing("ProjectWorkbenchService")
+		}
+		return workbench.IssueSubscription(ctx, c, q.ID)
 	case catalog.IssueSubscribe:
 		if q.Active == nil {
 			return nil, contract.Error(ports.ErrUsage, nil)
 		}
-		return a.SetIssueSubscription(ctx, c, q.ID, q.Key, *q.Active)
+		if workbench == nil {
+			return nil, missing("ProjectWorkbenchService")
+		}
+		return workbench.SetIssueSubscription(ctx, c, q.ID, q.Key, *q.Active)
 	case catalog.IssueSubscriptionEvents:
-		return a.SubscribedIssueTimeline(ctx, c, q.ID, q.Cursor, q.Limit)
+		if workbench == nil {
+			return nil, missing("ProjectWorkbenchService")
+		}
+		return workbench.SubscribedIssueTimeline(ctx, c, q.ID, q.Cursor, q.Limit)
 	case catalog.IssueLinks:
-		return a.IssueTaskLinks(ctx, c, q.ID)
+		if queries == nil {
+			return nil, missing("ProjectQueries")
+		}
+		return queries.IssueTaskLinks(ctx, c, q.ID)
 	case catalog.IssueLink:
-		return a.LinkIssueTask(ctx, c, ports.LinkIssueTask{IssueMutation: q.mutation(), Root: q.Task, Purpose: q.Purpose, Primary: q.Primary, Share: q.Share})
+		if commands == nil {
+			return nil, missing("ProjectCommands")
+		}
+		return commands.LinkIssueTask(ctx, c, ports.LinkIssueTask{IssueMutation: q.mutation(), Root: q.Task, Purpose: q.Purpose, Primary: q.Primary, Share: q.Share})
 	case catalog.IssueDispatch:
-		return a.QueueIssueDispatch(ctx, c, ports.QueueIssueDispatch{IssueMutation: q.mutation(), Agents: q.Agents,
+		if commands == nil {
+			return nil, missing("ProjectCommands")
+		}
+		return commands.QueueIssueDispatch(ctx, c, ports.QueueIssueDispatch{IssueMutation: q.mutation(), Agents: q.Agents,
 			Plan: q.Plan, Continuation: q.Continuation, Repository: q.Repo, Node: q.Node, Spec: q.Spec, Purpose: q.Purpose, Share: q.Share})
 	case catalog.IssueDispatchGet:
-		return a.IssueDispatchDetail(ctx, c, q.ID, q.Dispatch)
+		if workbench == nil {
+			return nil, missing("ProjectWorkbenchService")
+		}
+		return workbench.IssueDispatchDetail(ctx, c, q.ID, q.Dispatch)
 	case catalog.IssueTaskRead, catalog.IssueTaskAct:
 		return g.issueTask(ctx, c, op, q)
 	case catalog.DraftList:
-		return a.Drafts(ctx, c, q.Cursor, q.Limit)
+		if workbench == nil {
+			return nil, missing("ProjectWorkbenchService")
+		}
+		return workbench.Drafts(ctx, c, q.Cursor, q.Limit)
 	case catalog.DraftSave:
-		return a.SaveDraft(ctx, c, q.Key, q.Draft)
+		if workbench == nil {
+			return nil, missing("ProjectWorkbenchService")
+		}
+		return workbench.SaveDraft(ctx, c, q.Key, q.Draft)
 	case catalog.DraftPublish:
-		return a.PublishDraft(ctx, c, q.Key, q.DraftID, q.Revision, q.Selected, q.Launch)
+		if workbench == nil {
+			return nil, missing("ProjectWorkbenchService")
+		}
+		return workbench.PublishDraft(ctx, c, q.Key, q.DraftID, q.Revision, q.Selected, q.Launch)
 	case catalog.TemplateList:
-		return a.Templates(ctx, c, q.Project, q.Cursor, q.Limit)
+		if workbench == nil {
+			return nil, missing("ProjectWorkbenchService")
+		}
+		return workbench.Templates(ctx, c, q.Project, q.Cursor, q.Limit)
 	case catalog.TemplateSave:
 		if q.Template.Project != "" && q.Template.Project != q.Project {
 			break
 		}
 		q.Template.Project = q.Project
-		return a.SaveTemplate(ctx, c, q.Key, q.Template)
+		if workbench == nil {
+			return nil, missing("ProjectWorkbenchService")
+		}
+		return workbench.SaveTemplate(ctx, c, q.Key, q.Template)
 	case catalog.ViewList:
-		return a.Views(ctx, c, q.Project, q.Cursor, q.Limit)
+		if workbench == nil {
+			return nil, missing("ProjectWorkbenchService")
+		}
+		return workbench.Views(ctx, c, q.Project, q.Cursor, q.Limit)
 	case catalog.ViewSave:
 		if q.View.Project != "" && q.View.Project != q.Project {
 			break
@@ -281,17 +380,30 @@ func (g *Gateway) dispatchWorkbench(ctx context.Context, c ports.Caller, op port
 			}
 		}
 		q.View.Project = q.Project
-		return a.SaveView(ctx, c, q.Key, q.View)
+		if workbench == nil {
+			return nil, missing("ProjectWorkbenchService")
+		}
+		return workbench.SaveView(ctx, c, q.Key, q.View)
 	case catalog.PersonalInbox:
 		return g.personalInbox(ctx, c, q)
 	case catalog.InboxSnooze:
-		return a.Snooze(ctx, c, q.Key, q.ID, q.Until)
+		if workbench == nil {
+			return nil, missing("ProjectWorkbenchService")
+		}
+		return workbench.Snooze(ctx, c, q.Key, q.ID, q.Until)
 	}
 	return nil, contract.Error(ports.ErrUsage, nil)
 }
 
 func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operation, q workbenchArgs) (any, error) {
-	a := g.Backend.Projects
+	a := g.Backend.Workbench
+	queries := g.Backend.ProjectQueries
+	if a == nil {
+		return nil, missing("ProjectWorkbenchService")
+	}
+	if queries == nil {
+		return nil, missing("ProjectQueries")
+	}
 	target := ports.TaskTarget{TaskID: q.Root, ChildTaskID: q.Child}
 	if op == catalog.IssueTaskAct {
 		switch q.Operation {
@@ -311,7 +423,7 @@ func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operat
 		if q.Operation == ports.OpAccept && args["occurrence_id"] == nil && (args["product_id"] == nil || args["run_id"] == nil) {
 			return nil, contract.Error(ports.ErrUsage, nil)
 		}
-		intent := application.IssueEffectRequest{Issue: q.ID, Target: target, Operation: q.Operation, Arguments: args}
+		intent := ports.IssueEffectRequest{Issue: q.ID, Target: target, Operation: q.Operation, Arguments: args}
 		nativeKey, prior, err := a.BeginIssueEffect(ctx, c, q.Key, intent)
 		if err != nil {
 			return nil, err
@@ -378,13 +490,7 @@ func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operat
 	case "", ports.OpTaskSurface:
 		q.Operation = ports.OpTaskSurface
 		args["details"] = true
-		if q.Cursor != "" {
-			args["cursor"] = q.Cursor
-		}
 	case ports.OpEvidence, ports.OpReviews, ports.OpDiff:
-		if q.Cursor != "" {
-			args["cursor"] = q.Cursor
-		}
 	default:
 		return nil, contract.Error(ports.ErrUsage, nil)
 	}
@@ -417,11 +523,16 @@ func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operat
 	}
 	if _, shared := ports.ProjectEvidence(authorized, c); shared && q.Operation == ports.OpTaskSurface {
 		delete(args, "details")
-		delete(args, "cursor")
+	} else if q.Cursor != "" {
+		cursor, err := strconv.ParseInt(q.Cursor, 10, 64)
+		if err != nil {
+			return nil, contract.Error(ports.ErrUsage, nil)
+		}
+		args["cursor"] = cursor
 	}
 	result := g.Call(authorized, c, q.Operation, args)
 	if result.OK {
-		if err := a.AuthorizeIssueTask(ctx, c, q.ID, target, authorization); err != nil {
+		if err := queries.AuthorizeIssueTask(ctx, c, q.ID, target, authorization); err != nil {
 			return nil, err
 		}
 		if q.Section == ports.EvidenceRunUsage {
@@ -444,23 +555,30 @@ func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operat
 }
 
 func (g *Gateway) personalInbox(ctx context.Context, c ports.Caller, q workbenchArgs) (any, error) {
-	a := g.Backend.Projects
+	workbench := g.Backend.Workbench
+	queries := g.Backend.ProjectQueries
+	if workbench == nil {
+		return nil, missing("ProjectWorkbenchService")
+	}
+	if queries == nil {
+		return nil, missing("ProjectQueries")
+	}
 	switch q.Kind {
 	case "", "assigned", "unassigned", "answer", "accept", "repair", "mention":
 	default:
 		return nil, contract.Error(ports.ErrUsage, nil)
 	}
-	found, err := a.FindIssues(ctx, c, ports.FindIssues{Project: q.Project, Cursor: q.Cursor, Limit: q.Limit})
+	found, err := queries.FindIssues(ctx, c, ports.FindIssues{Project: q.Project, Cursor: q.Cursor, Limit: q.Limit})
 	if err != nil {
 		return nil, err
 	}
 	out := ports.ProjectPage[ports.IssueInboxItem]{Items: []ports.IssueInboxItem{}, NextCursor: found.NextCursor, HasMore: found.HasMore}
 	for _, candidate := range found.Items {
-		issue, role, mentioned, err := a.InboxIssue(ctx, c, candidate.ID)
+		issue, role, mentioned, err := workbench.InboxIssue(ctx, c, candidate.ID)
 		if err != nil || issue.Stage == ports.IssueArchived {
 			continue
 		}
-		until, err := a.SnoozedUntil(ctx, c, issue.ID)
+		until, err := workbench.SnoozedUntil(ctx, c, issue.ID)
 		if err != nil || until != nil && !q.Snoozed {
 			continue
 		}
@@ -479,7 +597,7 @@ func (g *Gateway) personalInbox(ctx context.Context, c ports.Caller, q workbench
 		}
 		var repairPending bool
 		if q.Kind == "" || q.Kind == "repair" {
-			repair, pending, err := a.IssueRepairForInbox(ctx, c, issue.ID)
+			repair, pending, err := workbench.IssueRepairForInbox(ctx, c, issue.ID)
 			repairPending = pending
 			if err == nil && repair != nil {
 				target := repair.Request.Target
@@ -499,7 +617,7 @@ func (g *Gateway) personalInbox(ctx context.Context, c ports.Caller, q workbench
 			continue
 		}
 		add("assigned", "", "", "")
-		links, err := a.IssueTaskLinks(ctx, c, issue.ID)
+		links, err := queries.IssueTaskLinks(ctx, c, issue.ID)
 		if err != nil {
 			continue
 		}
@@ -509,7 +627,7 @@ func (g *Gateway) personalInbox(ctx context.Context, c ports.Caller, q workbench
 			}
 			view, err := g.taskSurface(ctx, c, map[string]any{"task_id": string(link.Root)})
 			if err == nil {
-				err = a.AuthorizeIssueTask(ctx, c, issue.ID, ports.TaskTarget{TaskID: link.Root}, ports.OpStatus)
+				err = queries.AuthorizeIssueTask(ctx, c, issue.ID, ports.TaskTarget{TaskID: link.Root}, ports.OpStatus)
 			}
 			if err != nil {
 				continue

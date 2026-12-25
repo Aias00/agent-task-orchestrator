@@ -194,13 +194,6 @@ func TestInvalidParentSpecHasNoAdmissionEffects(t *testing.T) {
 	}
 }
 
-func mustJSONString(t *testing.T, value string) string {
-	t.Helper()
-	raw, err := json.Marshal(value)
-	must(t, err)
-	return string(raw)
-}
-
 func TestC04SubmitLossReplaysOriginalRun(t *testing.T) {
 	f := newLocal(t)
 	_, raw := configureAdmission(t, f)

@@ -14,24 +14,26 @@ import (
 // Projects serves project collaboration through one repository and one task
 // control authority. Use the same instance across REST, MCP, CLI and channels.
 type Projects struct {
-	Repository               ports.ProjectRepository
-	Tasks                    ProjectTaskAuthority
-	ResolveAttachment        func(context.Context, ports.Caller, ports.GitAttachment, *ports.GitAttachmentSource) (ports.GitAttachmentData, error)
-	ResourceNode             ports.ProjectResourceNode
-	ResourceAuth             ports.Authorizer
-	TeamTasks                ports.TeamTaskAuthority
-	TeamAuthorization        ports.Authorizer
-	TeamNodes                func(context.Context, ports.Caller) ([]ports.NodeObservation, error)
-	TriggerSourceCurrent     func(ports.ProjectID, string, string) ports.SHA256
-	TriggerGrantCurrent      func(ports.Caller, ports.RepoAlias, ports.Scope) bool
-	TriggerGrantCurrentCtx   func(context.Context, ports.Caller, ports.RepoAlias, ports.Scope) bool
-	TriggerDelegationCurrent func(ports.Caller, ports.Caller, ports.RepoAlias, string) bool
+	Repository        ports.ProjectRepository
+	Tasks             ProjectTaskAuthority
+	ResolveAttachment func(context.Context, ports.Caller, ports.GitAttachment, *ports.GitAttachmentSource) (ports.GitAttachmentData, error)
+	ResourceNode      ports.ProjectResourceNode
+	ResourceAuth      ports.Authorizer
+	TeamTasks         ports.TeamTaskAuthority
+	TeamAuthorization ports.Authorizer
+	RepositoryGrant   func(context.Context, ports.Caller, ports.RepoAlias, ports.Scope) bool
+	TeamNodes         func(context.Context, ports.Caller) ([]ports.NodeObservation, error)
 }
 
 var (
-	_ ports.ProjectCommands  = (*Projects)(nil)
-	_ ports.ProjectQueries   = (*Projects)(nil)
-	_ ports.ProjectResources = (*Projects)(nil)
+	_ ports.ProjectCommands            = (*Projects)(nil)
+	_ ports.ProjectQueries             = (*Projects)(nil)
+	_ ports.ProjectResources           = (*Projects)(nil)
+	_ ports.ProjectWorkbenchService    = (*Projects)(nil)
+	_ ports.ProjectAutomationService   = (*Projects)(nil)
+	_ ports.ProjectDispatchService     = (*Projects)(nil)
+	_ ports.ProjectProvisioningService = (*Projects)(nil)
+	_ ports.ProjectIdentityService     = (*Projects)(nil)
 )
 
 func writeProject(ctx context.Context, repo ports.ProjectRepository, project ports.ProjectID, fn func(ports.ProjectWriteTx) error) error {

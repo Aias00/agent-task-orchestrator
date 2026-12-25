@@ -96,7 +96,6 @@ type LocalControlTx interface {
 	RecordAnswer(context.Context, TaskID, AnswerRequest) (Question, error)
 	RecordAcceptance(context.Context, TaskRecord, AcceptRequest) (ControlReceipt, error)
 	SetReviewer(context.Context, TaskRecord, ReviewerConfig) error
-	RecordRemoval(context.Context, TaskRecord, GitOID) error
 	CommitDrain(context.Context, PrincipalID, DrainMode) (RuntimeReport, error)
 }
 

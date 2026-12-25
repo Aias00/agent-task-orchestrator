@@ -105,7 +105,7 @@ func (e *Engine) graphRepair(ctx context.Context, caller ports.Caller, key ports
 	if err != nil {
 		return out, err
 	}
-	if f.GraphRevision != req.Expected || f.Epoch != req.Epoch || f.Generation != req.Generation || !record.Equal(f.Run, req.Run) || f.Product != req.Product {
+	if f.GraphRevision != req.Expected || f.Epoch != req.Epoch || f.Generation != req.Generation || !ports.Equal(f.Run, req.Run) || f.Product != req.Product {
 		return out, contract.Error(ports.ErrStaleRequest, &id)
 	}
 	switch f.State {

@@ -234,10 +234,41 @@ func (s *Local) validClaim(row *noticeRow, c ports.NoticeClaim, now time.Time) (
 	return *row.delivery == (delivery{Claim: c.Token, Binding: c.Binding, Summary: row.delivery.Summary}) && c.Binding == binding, err
 }
 
-func (s *Local) Begin(ctx context.Context, c ports.NoticeClaim, w *ports.ParentNoticeWitness) (out *ports.NoticeAttempt, err error) {
-	if parentException(c.Notice.Kind) {
+// LocalOutbox reuses an open workflow ledger for notices that need a parent fence.
+type LocalOutbox struct {
+	*Local
+	Parents *Parents
+}
+
+func (s *Local) Begin(ctx context.Context, c ports.NoticeClaim, w *ports.ParentNoticeWitness) (*ports.NoticeAttempt, error) {
+	return (LocalOutbox{Local: s}).Begin(ctx, c, w)
+}
+
+func (s LocalOutbox) Begin(ctx context.Context, c ports.NoticeClaim, w *ports.ParentNoticeWitness) (out *ports.NoticeAttempt, err error) {
+	exception := parentException(c.Notice.Kind)
+	if !exception {
+		if c.Notice.Kind != ports.NoticeParent {
+			return s.beginNotice(ctx, c, false, nil)
+		}
+		if c.Token == "" {
+			return nil, nil
+		}
+		if w != nil && (w.ParentID == "" || w.FinalID != c.Notice.TaskID || c.Notice.Target == nil || *c.Notice.Target != w.Target ||
+			c.Notice.DedupeKey != "task-completed:"+string(w.ParentID)+":"+string(w.Commit)) {
+			return nil, record.Error(ports.ErrBindingChanged)
+		}
+	}
+	parents := s.Parents
+	if parents == nil {
+		parents, err = OpenParents(ctx, s.path, s.codec, false)
+		if err != nil {
+			return nil, err
+		}
+		defer parents.Close()
+	}
+	if exception {
 		found := false
-		err = s.withParentNotice(ctx, c.Notice.TaskID, func(p record.Parent, child ports.ChildSnapshot) error {
+		err = parents.withParentNotice(ctx, c.Notice.TaskID, func(p record.Parent, child ports.ChildSnapshot) error {
 			found = true
 			target := parentNoticeTarget(p)
 			if target == nil || !record.Equal(target, c.Notice.Target) {
@@ -253,23 +284,11 @@ func (s *Local) Begin(ctx context.Context, c ports.NoticeClaim, w *ports.ParentN
 		if err == nil && !found {
 			err = s.cancelParentException(ctx, c)
 		}
+		if out != nil {
+			return out, nil
+		}
 		return
 	}
-	if c.Notice.Kind != ports.NoticeParent {
-		return s.beginNotice(ctx, c, false, nil)
-	}
-	if c.Token == "" {
-		return nil, nil
-	}
-	if w != nil && (w.ParentID == "" || w.FinalID != c.Notice.TaskID || c.Notice.Target == nil || *c.Notice.Target != w.Target ||
-		c.Notice.DedupeKey != "task-completed:"+string(w.ParentID)+":"+string(w.Commit)) {
-		return nil, record.Error(ports.ErrBindingChanged)
-	}
-	parents, e := OpenParents(ctx, s.path, s.codec, false)
-	if e != nil {
-		return nil, e
-	}
-	defer parents.Close()
 	if w != nil {
 		l, e := parents.AcquireParentLease(ctx, w.ParentID, false)
 		if record.Is(e, ports.ErrBusy) {
@@ -311,8 +330,10 @@ func (s *Local) Begin(ctx context.Context, c ports.NoticeClaim, w *ports.ParentN
 		out, e = s.beginNotice(ctx, c, current, nil)
 		return e
 	})
-	if err != nil {
-		return nil, err
+	if out != nil {
+		// The task ledger committed the send intent. The parent transaction
+		// only fenced reads, so its close result cannot undo that intent.
+		return out, nil
 	}
 	return
 }

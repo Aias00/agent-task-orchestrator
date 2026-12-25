@@ -9,8 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	parentfixture "github.com/Aias00/agent-task-orchestrator/internal/testfixture/parent"
 )
 
 func must(t *testing.T, err error) {
@@ -44,6 +46,11 @@ func (fixtureCodec) CanonicalJSON(doc ports.JSONDocument) ([]byte, error) {
 const fixtureTask = ports.TaskID("task-00000000000000000000000000000001")
 const fixtureSession = "12345678-1234-4234-9234-123456789abc"
 
+func fixtureFrozenSpec(base ports.GitOID) ports.FrozenSpec {
+	doc := record.Document(`{"worker_contract":{"acceptance":[]}}`)
+	return ports.FrozenSpec{Document: doc, Base: base, Digest: contract.SHA256(doc)}
+}
+
 func fixtureLocal(t *testing.T) (*Local, context.Context, ports.TaskRecord) {
 	t.Helper()
 	ctx := context.Background()
@@ -58,7 +65,7 @@ func fixtureLocal(t *testing.T) (*Local, context.Context, ports.TaskRecord) {
 	session := fixtureSession
 	b := ports.TaskBinding{ID: fixtureTask, Kind: ports.StandaloneTask, Repository: ports.Repository{Root: "/fixture/repo", Key: "/fixture/repo/.git"}}
 	task, err := s.CreateTask(ctx, ports.TaskCreation{Task: ports.TaskRecord{Summary: ports.TaskSummary{Task: b},
-		Spec:   ports.FrozenSpec{Document: json.RawMessage(`{"worker_contract":{"acceptance":[]}}`), Base: "fixture-base", Digest: "fixture-spec"},
+		Spec:   fixtureFrozenSpec("fixture-base"),
 		Origin: ports.SubmissionOrigin{Kind: "codex", SessionID: &session}}})
 	must(t, err)
 	return s, ctx, task
@@ -316,6 +323,22 @@ func TestNodeAuthorityKeepsIdentityAndRejectsRegressingFences(t *testing.T) {
 	})
 }
 
+func TestCreateParentRejectsMissingFrozenSchema(t *testing.T) {
+	s, ctx, _ := fixtureLocal(t)
+	must(t, InitializeParents(ctx, s.path))
+	parents, err := OpenParents(ctx, s.path, fixtureCodec{}, false)
+	must(t, err)
+	defer parents.Close()
+	doc := record.Document(`{"order":["child"],"parent":{"worker_contract":{"acceptance":[]}},"nodes":[{"id":"child","spec":{"worker_contract":{"acceptance":[]}}}]}`)
+	_, err = parents.CreateParent(ctx, ports.ParentAdmission{
+		Definition: ports.ParentDefinition{Document: doc},
+		Request:    ports.RequestIntent{Caller: ports.Caller{Principal: "fixture"}, Operation: ports.OpSubmit, Key: "invalid-parent", Digest: contract.SHA256(doc)},
+	})
+	if !record.Is(err, ports.ErrUnsupportedVersion) {
+		t.Fatalf("admission of incomplete definition: %v", err)
+	}
+}
+
 func TestParentNoticeRequiresCurrentFinalProductAndEpoch(t *testing.T) {
 	s, ctx, _ := fixtureLocal(t)
 	must(t, InitializeParents(ctx, s.path))
@@ -325,7 +348,7 @@ func TestParentNoticeRequiresCurrentFinalProductAndEpoch(t *testing.T) {
 	session := fixtureSession
 	spec := json.RawMessage(`{"base_commit":"fixture-base","max_parallel":1,"order":["child"],"parent":{"base_ref":"fixture-base","worker_contract":{"acceptance":[]}},"nodes":[{"id":"child","depends_on":[],"spec":{"base_ref":"fixture-base","worker_contract":{"acceptance":[]}}}]}`)
 	p, e := parents.CreateParent(ctx, ports.ParentAdmission{
-		Definition: ports.ParentDefinition{Document: spec},
+		Definition: ports.ParentDefinition{Document: parentfixture.Frozen(t, spec)},
 		Request:    ports.RequestIntent{Caller: ports.Caller{Principal: "fixture"}, Operation: "submit", Key: "parent", Digest: "digest"},
 		Origin:     ports.SubmissionOrigin{Kind: "codex", SessionID: &session},
 	})
@@ -359,7 +382,7 @@ func TestParentNoticeRequiresCurrentFinalProductAndEpoch(t *testing.T) {
 	final := p.Final.Task.ID
 	binding := ports.TaskBinding{ID: final, Kind: ports.FinalTask, Repository: ports.Repository{Root: "/fixture/repo", Key: "/fixture/repo/.git"}}
 	if _, e = s.CreateTask(ctx, ports.TaskCreation{Task: ports.TaskRecord{Summary: ports.TaskSummary{Task: binding},
-		Spec:   ports.FrozenSpec{Document: json.RawMessage(`{"worker_contract":{"acceptance":[]}}`), Base: "fixture-base", Digest: "final-digest"},
+		Spec:   fixtureFrozenSpec("fixture-base"),
 		Origin: ports.SubmissionOrigin{Kind: "child_task"}}}); e != nil {
 		t.Fatal(e)
 	}
@@ -428,7 +451,7 @@ func TestGlobalInboxFiltersMirroredParentMembers(t *testing.T) {
 	member.Repository = ports.Repository{Root: "/fixture/repo", Key: "/fixture/repo/.git"}
 	if _, err = store.CreateTask(ctx, ports.TaskCreation{Task: ports.TaskRecord{
 		Summary: ports.TaskSummary{Task: member},
-		Spec:    ports.FrozenSpec{Document: json.RawMessage(`{"worker_contract":{"acceptance":[]}}`), Base: "fixture-base", Digest: "fixture-child"},
+		Spec:    fixtureFrozenSpec("fixture-base"),
 		Origin:  ports.SubmissionOrigin{Kind: "child_task"},
 	}}); err != nil {
 		t.Fatal(err)

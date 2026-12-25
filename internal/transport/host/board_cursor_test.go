@@ -14,7 +14,7 @@ func TestConfiguredLocalBoardCursorKeyTracksAuthenticatedView(t *testing.T) {
 	ctx := t.Context()
 	services := &Services{App: &application.Local{NodeStore: true}, Gateway: &gateway.Gateway{}}
 	services.configureExecutionBoard(LocalTrust{})
-	reader := services.Gateway.Backend.ExecutionBoard.Reader.(sqlite.ExecutionBoard)
+	reader := services.Gateway.Backend.Board.(application.ExecutionBoard).Reader.(sqlite.ExecutionBoard)
 	principal := auth.Principal{Name: "alice", Token: "fixture-token", Authority: ports.LocalAuthority,
 		Scopes: map[ports.Scope]bool{ports.ScopeRead: true}, Repos: map[ports.RepoAlias]bool{"fixture": true}}
 	caller := auth.NetworkCaller(principal, ports.OriginREST, principal.Authority)

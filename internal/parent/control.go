@@ -254,7 +254,7 @@ func ResumeMatches(expected ports.ResumeBinding, parent ports.ParentSnapshot, me
 	if member == nil {
 		return expected.Run == nil && expected.Generation == nil
 	}
-	return record.Equal(expected.Run, member.RunID) && record.Equal(expected.Generation, &member.Generation)
+	return ports.Equal(expected.Run, member.RunID) && ports.Equal(expected.Generation, &member.Generation)
 }
 
 func (e *Engine) ControlLocal(ctx context.Context, id ports.TaskID, ctl Control) error {
@@ -323,7 +323,7 @@ func (e *Engine) prepareControl(ctx context.Context, c *checkpoint, ctl Control)
 			manifestDigest = ch.Manifest.Digest
 		}
 		if ctl.Command != "" && (ctl.Fence.Generation != ch.Generation ||
-			ctl.Kind != ports.CommandAccept && !record.Equal(ctl.Fence.RunID, ch.RunID) ||
+			ctl.Kind != ports.CommandAccept && !ports.Equal(ctl.Fence.RunID, ch.RunID) ||
 			ctl.Fence.ManifestSHA != nil && manifestDigest != *ctl.Fence.ManifestSHA) {
 			return contract.Error(ports.ErrStaleRequest, &c.snapshot.Task.ID)
 		}

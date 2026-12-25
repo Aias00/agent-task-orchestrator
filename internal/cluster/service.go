@@ -28,6 +28,7 @@ type ParentIndex interface {
 }
 
 type Service struct {
+	ActionPolicy    contract.ActionPolicy
 	Authority       ServiceAuthority
 	Auth            ports.Authorizer
 	NodesRPC        ports.NodeRPC
@@ -178,6 +179,7 @@ func (s Service) normalize(ctx context.Context, caller ports.Caller, op ports.Op
 		// Other task runs' operation receipts are scoped to those runs.
 		capabilities := record.PublicCapabilities(v.Capabilities.WithoutWorkerDiagnostics(), node.Binding)
 		capabilities.Witnesses = nil
+		capabilities.WorkerCapabilities = nil
 		caps[id], err = canonicalStruct(map[string]any{"runtime": map[string]any{"execution_policy": v.Runtime.Declaration.Policy,
 			"role": v.Runtime.Declaration.Role, "schema_version": v.Runtime.Declaration.Schema, "handover_protocol": v.Runtime.Declaration.Handover,
 			"version": v.Runtime.Declaration.Version}, "instance_id": node.Binding.Instance, "ato_capability_witness_v1": capabilities})
@@ -264,6 +266,9 @@ func (s Service) Submit(ctx context.Context, caller ports.Caller, q ports.Submit
 			}
 			return submission(*prior), nil
 		}
+	}
+	if err := s.ActionPolicy.Require(ports.PolicyTaskAdmission, nil); err != nil {
+		return out, err
 	}
 	v, node, err := s.normalize(ctx, caller, ports.OpSubmit, q.SpecSource)
 	if err != nil {
@@ -499,6 +504,19 @@ func (s Service) admitControl(ctx context.Context, caller ports.Caller, op ports
 			}
 		}
 		if kind == ports.CommandLand {
+			if denied := s.ActionPolicy.Require(ports.PolicyGitPublication, &b.ID); denied != nil {
+				prior, err := s.Authority.FindClusterRequest(ctx, intent)
+				if err != nil {
+					return out, err
+				}
+				if prior == nil {
+					return out, denied
+				}
+				if a := ports.Ingress(ctx); a != nil {
+					a.Duplicate = true
+				}
+				return *prior, nil
+			}
 			r, err = s.Authority.AdmitLand(ctx, b, intent)
 		} else {
 			r, err = s.Authority.AdmitCommand(ctx, ports.ClusterAdmission{Request: intent, Kind: kind, Task: b})

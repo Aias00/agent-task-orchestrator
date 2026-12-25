@@ -9,21 +9,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
-type VCSWriteRequest struct {
-	Key     ports.RequestKey `json:"request_id"`
-	Subject ports.VCSSubject `json:"subject"`
-	Title   string           `json:"title"`
-	Body    string           `json:"body,omitempty"`
-}
-
-func (a *Projects) BindVCS(ctx context.Context, c ports.Caller, key ports.RequestKey, s ports.VCSSubject, number int64) (out ports.VCSReceipt, err error) {
-	return ports.VCSReceipt{}, api(ports.ErrUnsupportedCapability)
-}
-
-func (a *Projects) CreateVCS(ctx context.Context, c ports.Caller, q VCSWriteRequest) (out ports.VCSReceipt, err error) {
-	return ports.VCSReceipt{}, api(ports.ErrUnsupportedCapability)
-}
-
 func (a *Projects) ReconcileVCS(ctx context.Context, c ports.Caller, id ports.RequestKey) (ports.VCSReceipt, error) {
 	d, err := a.historicalVCS(ctx, c, id)
 	if err != nil || !d.Issued || !unsettledDelivery(d.Receipt.State) {
@@ -42,10 +27,6 @@ func (a *Projects) ReconcileVCS(ctx context.Context, c ports.Caller, id ports.Re
 		return ports.VCSReceipt{}, err
 	}
 	return d.Receipt, nil
-}
-
-func (a *Projects) RefreshVCS(ctx context.Context, c ports.Caller, id ports.RequestKey) (ports.VCSReceipt, error) {
-	return ports.VCSReceipt{}, api(ports.ErrUnsupportedCapability)
 }
 
 func appendVCSEvent(tx ports.ProjectWriteTx, c ports.Caller, r ports.VCSReceipt) error {

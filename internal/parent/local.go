@@ -107,7 +107,7 @@ func (b LocalBackend) prepare(ctx context.Context, ex ports.ChildExecution) (por
 	}
 	manifest, err := ReadManifest(ex.Manifest.Document)
 	if err != nil || manifest.Digest != ex.Manifest.Digest || manifest.Base != ex.Manifest.Base ||
-		!record.Equal(manifest.InputTree, ex.Manifest.InputTree) {
+		!ports.Equal(manifest.InputTree, ex.Manifest.InputTree) {
 		return empty, contract.Error(ports.ErrInvalidEvidence, &ch.Task.ID)
 	}
 	ex.Manifest = manifest
@@ -216,7 +216,7 @@ func (b LocalBackend) LaunchChild(ctx context.Context, ex ports.ChildExecution, 
 	}
 	if ex.Control.Owner != "" || ex.Control.Fence != 0 || ex.Child.Task.Node != nil || ex.Control.ParentID != ex.Parent ||
 		ex.Control.ChildName != ex.Child.Task.ChildName || ex.Control.Generation != ex.Child.Generation ||
-		!record.Equal(ex.Control.RunID, ex.Child.RunID) || ex.Control.ManifestSHA == nil || *ex.Control.ManifestSHA != ex.Manifest.Digest ||
+		!ports.Equal(ex.Control.RunID, ex.Child.RunID) || ex.Control.ManifestSHA == nil || *ex.Control.ManifestSHA != ex.Manifest.Digest ||
 		(ex.Child.State != "launching" && ex.Child.State != "resuming") {
 		return "", contract.Error(ports.ErrBindingChanged, &ex.Child.Task.ID)
 	}
@@ -437,14 +437,14 @@ func (b LocalBackend) requirePass(ctx context.Context, ex ports.ChildExecution, 
 		proof := check.Proof
 		bind := proof.Binding
 		if !criteria[check.Criterion] || check.State != "passed" || check.Superseded || proof.Source != ports.ProofHostCheck ||
-			proof.ReceiptID == "" || bind.TaskID != id || !record.Equal(bind.RunID, &run.Binding.RunID) ||
-			run.Binding.Attempt > 0 && !record.Equal(bind.Attempt, &run.Binding.Attempt) ||
+			proof.ReceiptID == "" || bind.TaskID != id || !ports.Equal(bind.RunID, &run.Binding.RunID) ||
+			run.Binding.Attempt > 0 && !ports.Equal(bind.Attempt, &run.Binding.Attempt) ||
 			bind.ProductID != nil && *bind.ProductID != p.ID || bind.Base != nil && *bind.Base != p.Base ||
 			bind.Generation != nil && *bind.Generation != ex.Child.Generation {
 			return bad
 		}
 		if t.Spec.CheckFiles != nil && (check.CheckFilesSHA256 != t.Spec.CheckFilesDigest() || check.Delegated != nil ||
-			proof.Event == nil || bind.ProductID == nil || bind.Base == nil || !record.Equal(bind.Generation, &ex.Child.Generation) ||
+			proof.Event == nil || bind.ProductID == nil || bind.Base == nil || !ports.Equal(bind.Generation, &ex.Child.Generation) ||
 			bind.Input == nil || p.InputRevision == nil || p.InputSHA256 == nil ||
 			bind.Input.Revision != *p.InputRevision || bind.Input.Digest != *p.InputSHA256) {
 			return bad

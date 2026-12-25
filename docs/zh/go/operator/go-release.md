@@ -19,7 +19,7 @@
 - 写动作故障时将 `execution_board_actions` 设为 `false`，页面或轮询故障时将 `execution_board_enabled` 设为 `false`。SIGHUP 后核对对应路由返回 404，原协作入口和 CLI 可用。重新启用只读工作台后核对原答复、运行和通知回执。飞书通知的消费开关和目的地授权在接收器与 ATO 通知配置中分别维护。关闭页面期间同步处理指向该页面的活动路由。
 - 预演自定义静态包时，保留上一完整、不可变的目录。使用 `--execution-board-dist` 的服务通过启动配置切换该目录并核对页面清单。使用内置包的服务通过本手册的二进制回退流程恢复上一候选版本。数据库回退依据当前数据与目标版本兼容性。
 
-基线 `version`（等价 `--version`）在打开库之前输出 `ato <version>`。v2.5.0 源码默认值是 `2.5.0`，正式包装脚本通过 `-X` 为 `internal/transport/host.Version` 注入该 Go 产物的版本。普通入口包括 `list`、`status` 和 `system runtime-status`，当前共用正常 Bootstrap 并打开读写 Store。需要无写入观察时，使用离线一致性快照或经核验的只读工具。单独的 `agent doctor` 支持 `--probe-versions`，执行探测须纳入该窗口授权。
+基线 `version`（等价 `--version`）在打开库之前输出 `ato <version>`。源码默认值由构建版本注入，正式包装脚本通过 `-X` 为 `internal/transport/host.Version` 注入该 Go 产物的版本。普通入口包括 `list`、`status` 和 `system runtime-status`，当前共用正常 Bootstrap 并打开读写 Store。需要无写入观察时，使用离线一致性快照或经核验的只读工具。单独的 `agent doctor` 支持 `--probe-versions`，执行探测须纳入该窗口授权。
 
 ## 盘点机器、状态与运行角色
 

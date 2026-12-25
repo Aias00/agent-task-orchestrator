@@ -46,7 +46,7 @@ Use the same `ATO_HOME` for these commands and for task dispatch.
 
 ```sh
 ato system worktree-storage get
-ato system worktree-storage set /Volumes/data/ato-local
+ato system worktree-storage set /path/to/ato-local
 ato system worktree-storage reset
 ```
 

@@ -8,6 +8,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	parentfixture "github.com/Aias00/agent-task-orchestrator/internal/testfixture/parent"
 )
 
 func TestSaveTransitionSwapsMemberSlotAtCapacity(t *testing.T) {
@@ -22,7 +23,7 @@ func TestSaveTransitionSwapsMemberSlotAtCapacity(t *testing.T) {
 			{"id":"second","node_id":"node","depends_on":[],"spec":{"base_ref":"fixture-base","worker_contract":{"acceptance":[]}}}
 		]
 	}`)
-	parent, err := s.CreateParent(ctx, ports.ParentAdmission{Definition: ports.ParentDefinition{Document: spec},
+	parent, err := s.CreateParent(ctx, ports.ParentAdmission{Definition: ports.ParentDefinition{Document: parentfixture.Frozen(t, spec)},
 		Request: ports.RequestIntent{Caller: ports.Caller{Principal: "fixture"}, Key: "swap", Digest: "fixture-digest", Operation: ports.OpSubmit}})
 	if err != nil {
 		t.Fatal(err)

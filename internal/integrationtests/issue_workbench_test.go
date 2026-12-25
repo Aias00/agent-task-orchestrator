@@ -43,7 +43,7 @@ func newIssueWorkbench(t *testing.T, f *localFixture) workbenchFixture {
 			return auth.WithPrincipal(ctx, p), nil
 		},
 	}}
-	f.gw.Backend.Projects = a
+	bindProjectCapabilities(f.gw, a)
 	operator := f.cfg.Principals["fixture"]
 	operator.Personal = true
 	f.cfg.Principals[operator.Name] = operator
@@ -77,6 +77,75 @@ func (f workbenchFixture) call(t *testing.T, method, path, key string, body any,
 		r.Header.Set("Authorization", "Bearer "+token[0])
 	}
 	return replyFrom(t, f.handler, r)
+}
+
+type issueTaskPagingQueries struct {
+	ports.TaskQueries
+	traceCursors    []ports.EventID
+	evidenceCursors []*int64
+}
+
+func (q *issueTaskPagingQueries) Trace(ctx context.Context, c ports.Caller, req ports.TraceRequest) (ports.TraceView, error) {
+	if req.InputReceipts && req.Cursor != nil {
+		q.traceCursors = append(q.traceCursors, *req.Cursor)
+	}
+	return q.TaskQueries.Trace(ctx, c, req)
+}
+
+func (q *issueTaskPagingQueries) Evidence(ctx context.Context, c ports.Caller, req ports.EvidenceRequest) (ports.EvidenceView, error) {
+	q.evidenceCursors = append(q.evidenceCursors, req.Cursor)
+	return q.TaskQueries.Evidence(ctx, c, req)
+}
+
+func TestIssueTaskReadMCPPaging(t *testing.T) {
+	f := newIssueWorkbench(t, newLocal(t))
+	f.seed(t, taskOne, "", f.repo)
+	queries := &issueTaskPagingQueries{TaskQueries: f.queries}
+	f.gw.Backend.Queries = queries
+	created := f.call(t, http.MethodPost, "/api/v1/issues", "paging-issue", map[string]any{
+		"project_id": f.project.ID, "title": "Paged task evidence", "objective": "Read later pages",
+	})
+	requireReply(t, created, "")
+	issue := decode[ports.Issue](t, created.Data)
+	requireReply(t, f.call(t, http.MethodPost, "/api/v1/issues/"+string(issue.ID)+"/task-links", "paging-link", map[string]any{
+		"revision": issue.Revision, "task_id": taskOne, "purpose": "Fixture",
+	}), "")
+	requireReply(t, f.call(t, http.MethodPost, taskPath(taskOne)+"/inputs", "paging-input", map[string]any{"text": "Read input receipts"}), "")
+
+	for _, op := range []ports.Operation{ports.OpTaskSurface, ports.OpEvidence} {
+		t.Run(string(op), func(t *testing.T) {
+			args := map[string]any{"issue_id": issue.ID, "root_task_id": taskOne, "operation": op}
+			if op == ports.OpEvidence {
+				args["section"] = ports.EvidenceTimeline
+			}
+			read := func() envelope.Result {
+				return workflowMCP(t, f.localFixture, f.handler, "ato_issue_task_read", args)
+			}
+			requireReply(t, read(), "")
+			args["cursor"] = "20"
+			requireReply(t, read(), "")
+			for _, invalid := range []string{"twenty", "-1", "9223372036854775808"} {
+				args["cursor"] = invalid
+				requireReply(t, read(), ports.ErrUsage)
+			}
+		})
+	}
+	if len(queries.traceCursors) != 2 || queries.traceCursors[0] != 0 || queries.traceCursors[1] != 20 {
+		t.Fatalf("task details trace cursors: %v", queries.traceCursors)
+	}
+	if len(queries.evidenceCursors) != 2 || queries.evidenceCursors[0] != nil ||
+		queries.evidenceCursors[1] == nil || *queries.evidenceCursors[1] != 20 {
+		t.Fatalf("execution timeline did not receive the omitted cursor and cursor 20: %v", queries.evidenceCursors)
+	}
+	for _, tool := range []string{"ato_task_surface", "ato_evidence"} {
+		args := map[string]any{"task_id": taskOne, "cursor": "20"}
+		if tool == "ato_task_surface" {
+			args["details"] = true
+		} else {
+			args["section"] = ports.EvidenceTimeline
+		}
+		requireReply(t, workflowMCP(t, f.localFixture, f.handler, tool, args), ports.ErrUsage)
+	}
 }
 
 type workbenchProduct struct {

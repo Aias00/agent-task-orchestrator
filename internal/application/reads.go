@@ -5,7 +5,6 @@ import (
 	"slices"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
@@ -84,7 +83,7 @@ func (a *Local) Inbox(ctx context.Context, c ports.Caller, req ports.InboxReques
 		return page, err
 	}
 	if req.CurrentOnly {
-		rows = slices.DeleteFunc(rows, func(q ports.Question) bool { return !record.Equal(q.RunID, currentRun) })
+		rows = slices.DeleteFunc(rows, func(q ports.Question) bool { return !ports.Equal(q.RunID, currentRun) })
 	}
 	total := int64(len(rows))
 	page.InboxTotal, page.InboxTask = &total, id

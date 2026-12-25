@@ -8,7 +8,6 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 func (a *Projects) resourceRepository(ctx context.Context, caller ports.Caller, alias ports.RepoAlias, op ports.Operation) (ports.Repository, error) {
@@ -343,7 +342,7 @@ type resourceEffect struct {
 
 func (r resourceEffect) matches(other *resourceEffect) bool {
 	return other != nil && r.Repository == other.Repository && r.Snapshot == other.Snapshot &&
-		record.Equal(r.Placement, other.Placement)
+		ports.Equal(r.Placement, other.Placement)
 }
 
 type resourceEffectReceipt struct {
@@ -446,7 +445,7 @@ func (a *Projects) ResourceEnvironment(ctx context.Context, caller ports.Caller,
 		if !sameResourceNode(nodeTarget.Placement, intent.Placement) || resource.Repo != intent.Repository || resource.Summary.Digest != intent.Snapshot {
 			return api(ports.ErrBindingChanged)
 		}
-		readOnly = retired || !record.Equal(nodeTarget.Placement, intent.Placement)
+		readOnly = retired || !ports.Equal(nodeTarget.Placement, intent.Placement)
 		return nil
 	})
 	if err != nil {
@@ -524,7 +523,7 @@ func (a *Projects) ResourceEnvironment(ctx context.Context, caller ports.Caller,
 	if err != nil {
 		return ports.ResourceEnvironment{}, err
 	}
-	if current.Repo != intent.Repository || current.Summary.Digest != intent.Snapshot || !record.Equal(target.Placement, nodeTarget.Placement) {
+	if current.Repo != intent.Repository || current.Summary.Digest != intent.Snapshot || !ports.Equal(target.Placement, nodeTarget.Placement) {
 		return ports.ResourceEnvironment{}, api(ports.ErrBindingChanged)
 	}
 	return out, nil

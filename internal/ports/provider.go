@@ -311,13 +311,14 @@ type DoctorRequest struct {
 }
 
 type DoctorReport struct {
-	Declarations      []CapabilityDeclaration
-	Diagnostics       []CapabilityDiagnostic
-	Witnesses         []CapabilityWitness
-	WorkerDiagnostics []WorkerDiagnostic        `json:"worker_diagnostics,omitempty"`
-	WorkerReceipts    []WorkerDiagnosticReceipt `json:"worker_receipts,omitempty"`
-	WorktreeStorage   *WorkerDiagnosticFact     `json:"worktree_storage,omitempty"`
-	RepositoryAccess  *WorkerDiagnosticFact     `json:"repository_access,omitempty"`
+	Declarations       []CapabilityDeclaration
+	Diagnostics        []CapabilityDiagnostic
+	Witnesses          []CapabilityWitness
+	WorkerCapabilities []WorkerCapability        `json:"worker_capabilities,omitempty"`
+	WorkerDiagnostics  []WorkerDiagnostic        `json:"worker_diagnostics,omitempty"`
+	WorkerReceipts     []WorkerDiagnosticReceipt `json:"worker_receipts,omitempty"`
+	WorktreeStorage    *WorkerDiagnosticFact     `json:"worktree_storage,omitempty"`
+	RepositoryAccess   *WorkerDiagnosticFact     `json:"repository_access,omitempty"`
 }
 
 type ProviderDoctor interface {

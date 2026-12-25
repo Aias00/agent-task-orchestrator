@@ -104,7 +104,7 @@ func (v stalePanelMemberDigest) BeginReviewGroup(ctx context.Context, input port
 
 func TestReviewExecutorRejectsPanelDigestInPlaceOfMemberDigest(t *testing.T) {
 	r := newReviewRegression(t, regressionGroup(false), nil)
-	r.engine.Verify = stalePanelMemberDigest{r.store}
+	*fixtureExecutorFields(r.engine).Verify = stalePanelMemberDigest{r.store}
 	r.onReview = func(ports.ReviewRequest) ports.ReviewResult {
 		t.Fatal("unbound member reached reviewer")
 		return ports.ReviewResult{}

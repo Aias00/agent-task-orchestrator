@@ -3,6 +3,7 @@ package sqlite
 import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	parentfixture "github.com/Aias00/agent-task-orchestrator/internal/testfixture/parent"
 	"strings"
 	"testing"
 	"testing/cryptotest"
@@ -15,7 +16,7 @@ func TestWorkflowUnknownTransitionAndReceiptCommitTogether(t *testing.T) {
 	must(t, err)
 	t.Cleanup(func() { p.Close() })
 	before, err := p.CreateParent(ctx, ports.ParentAdmission{
-		Definition: ports.ParentDefinition{Document: record.Document(`{"base_commit":"fixture","max_parallel":1,"order":["a"],"parent":{"worker_contract":{"acceptance":[]}},"nodes":[{"id":"a","depends_on":[],"spec":{"worker_contract":{"acceptance":[]}}}]}`)},
+		Definition: ports.ParentDefinition{Document: parentfixture.Frozen(t, record.Document(`{"base_commit":"fixture","max_parallel":1,"order":["a"],"parent":{"worker_contract":{"acceptance":[]}},"nodes":[{"id":"a","depends_on":[],"spec":{"worker_contract":{"acceptance":[]}}}]}`))},
 		Request:    ports.RequestIntent{Caller: ports.Caller{Principal: "fixture"}, Operation: ports.OpSubmit, Key: "transition-receipt", Digest: "fixture"},
 	})
 	must(t, err)
@@ -78,7 +79,7 @@ func TestWorkflowParentStopPollingUsesOnlyIndexedBit(t *testing.T) {
 	must(t, err)
 	defer p.Close()
 	row, err := p.CreateParent(ctx, ports.ParentAdmission{
-		Definition: ports.ParentDefinition{Document: record.Document(`{"base_commit":"fixture","max_parallel":1,"order":["a"],"parent":{"worker_contract":{"acceptance":[]}},"nodes":[{"id":"a","depends_on":[],"spec":{"worker_contract":{"acceptance":[]}}}]}`)},
+		Definition: ports.ParentDefinition{Document: parentfixture.Frozen(t, record.Document(`{"base_commit":"fixture","max_parallel":1,"order":["a"],"parent":{"worker_contract":{"acceptance":[]}},"nodes":[{"id":"a","depends_on":[],"spec":{"worker_contract":{"acceptance":[]}}}]}`))},
 		Request:    ports.RequestIntent{Caller: ports.Caller{Principal: "fixture"}, Operation: ports.OpSubmit, Key: "poll", Digest: "fixture"},
 	})
 	must(t, err)
@@ -161,7 +162,7 @@ func TestWorkflowAdmissionRejectsReservedStandaloneID(t *testing.T) {
 	t.Run("collision", func(t *testing.T) {
 		cryptotest.SetGlobalRandom(t, seed)
 		_, errno := p.CreateParent(ctx, ports.ParentAdmission{
-			Definition: ports.ParentDefinition{Document: record.Document(`{"base_commit":"fixture","max_parallel":1,"order":["a"],"parent":{"worker_contract":{"acceptance":[]}},"nodes":[{"id":"a","depends_on":[],"spec":{"worker_contract":{"acceptance":[]}}}]}`)},
+			Definition: ports.ParentDefinition{Document: parentfixture.Frozen(t, record.Document(`{"base_commit":"fixture","max_parallel":1,"order":["a"],"parent":{"worker_contract":{"acceptance":[]}},"nodes":[{"id":"a","depends_on":[],"spec":{"worker_contract":{"acceptance":[]}}}]}`))},
 			Request:    ports.RequestIntent{Caller: ports.Caller{Principal: "fixture"}, Operation: ports.OpSubmit, Key: "collision", Digest: "fixture"},
 		})
 		if !record.Is(errno, ports.ErrTaskIDCollision) {

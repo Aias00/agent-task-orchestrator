@@ -188,7 +188,7 @@ func (a feishuAdapter) normalize(e feishuEnvelope) (delivery, error) {
 		return delivery{}, nil
 	}
 	m, s := e.Event.Message, e.Event.Sender
-	if s.Type != "user" || s.ID.OpenID == a.bot || (a.tenant != "" && s.Tenant != "" && s.Tenant != a.tenant) ||
+	if s.Type != "user" || s.ID.OpenID == a.bot || (s.Tenant != "" && s.Tenant != e.Header.Tenant) ||
 		m.Type != "text" || (m.ChatType != "p2p" && m.ChatType != "group") {
 		return delivery{}, nil
 	}
@@ -231,13 +231,13 @@ func (a feishuAdapter) normalize(e feishuEnvelope) (delivery, error) {
 			return delivery{message: &in}, nil
 		}
 		if a.isOperation != nil && a.isOperation(text) && ValidMaterial(text, maxInputBytes) && (in.direct || mentioned || a.acceptGroupText || in.parent != "" || in.root != "") {
-			in.kind, in.material, in.chatFallback = ChatTurn, text, true
+			in.kind, in.material, in.chatFallback = chatTurnKind, text, true
 			return delivery{message: &in}, nil
 		}
 		if a.conversation && word != "状态" && word != "补充" && !strings.HasPrefix(text, "/") {
 			topLevel := in.direct || mentioned || a.acceptGroupText
 			if (topLevel || in.parent != "" || in.root != "") && ValidMaterial(text, maxInputBytes) {
-				in.kind, in.material, in.chatFallback = ChatTurn, text, topLevel
+				in.kind, in.material, in.chatFallback = chatTurnKind, text, topLevel
 				return delivery{message: &in}, nil
 			}
 			return delivery{}, nil

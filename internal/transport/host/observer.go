@@ -20,6 +20,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
 )
 
 const observerPoll = 2 * time.Second
@@ -204,7 +205,8 @@ func (s *Services) ServeObserverWithNotifications(ctx context.Context, poll func
 	o, err := observer.New(observer.Dependencies{
 		Role: role, Lifetime: ctx, Locks: platform.Locks{},
 		LockPath: filepath.Join(layout.StateRoot, "observer.lock"), Process: process, Rows: s.Local,
-		Parents: parents, ParentProgress: progress, BoardCodex: poll, Outbox: s.Local, ParentOutbox: parentOutbox, ParentPolicy: layout.ParentNotificationPolicy, History: s.Local, Watchdog: s.Local, Inspect: inspector, Diff: s.Queries.Git,
+		Parents: parents, ParentProgress: progress, BoardCodex: poll, Outbox: sqlite.LocalOutbox{Local: s.Local, Parents: s.Parents},
+		ParentOutbox: parentOutbox, ParentPolicy: layout.ParentNotificationPolicy, History: s.Local, Watchdog: s.Local, Inspect: inspector, Diff: s.Queries.Git,
 		Activity: func(task ports.TaskID, run ports.RunID) *time.Time {
 			return runtime.ActivityAt(layout.RuntimeRoot, task, run)
 		},

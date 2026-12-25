@@ -30,15 +30,20 @@ func (s *Store) EnsureLifecycle(ctx context.Context) error {
 	return err
 }
 
-const ingressFields = `seq,id,transport,operation,principal,authority,repo,task,run,command,logical,outcome,reason,duplicate,started,finished`
+func (s *Store) ingressLedger() record.IngressLedger {
+	return record.IngressLedger{
+		Postgres: true,
+		Run:      s.ledgerRun(false),
+		Scan: func(row interface{ Scan(...any) error }) (a ports.IngressAttempt, err error) {
+			err = record.ScanIngress(row, &a, &a.Started, &a.Finished)
+			return
+		},
+	}
+}
 
 func (s *Store) StartIngress(ctx context.Context, a ports.IngressAttempt) error {
 	return s.tx(ctx, false, false, func(tx pgx.Tx) error {
-		limit, retained := 300, 20000
-		if a.Principal == "" {
-			limit, retained = 60, 1000
-		}
-		attributed := a.Principal != ""
+		limit, retained, attributed := record.IngressQuota(a.Principal)
 		bucket := 0
 		if attributed {
 			bucket = 1
@@ -71,52 +76,15 @@ func (s *Store) StartIngress(ctx context.Context, a ports.IngressAttempt) error 
 }
 
 func (s *Store) FinishIngress(ctx context.Context, a ports.IngressAttempt) error {
-	return s.tx(ctx, false, false, func(tx pgx.Tx) error {
-		return changed(ctx, tx, ports.ErrNotFound, `UPDATE ato_cluster.lifecycle_ingress SET repo=$1,task=$2,run=$3,command=$4,
-			logical=$5,outcome=$6,reason=$7,duplicate=$8,finished=clock_timestamp()
-			WHERE id=$9 AND principal=$10 AND authority=$11 AND outcome='pending'`,
-			a.Repository, a.TaskID, a.RunID, a.CommandID, a.LogicalID, a.Outcome, a.Reason, a.Duplicate, a.ID, a.Principal, a.Authority)
-	})
+	return s.ingressLedger().FinishIngress(ctx, a)
 }
 
-func scanIngress(row pgx.Row) (a ports.IngressAttempt, err error) {
-	err = record.ScanIngress(row, &a, &a.Started, &a.Finished)
-	return
+func (s *Store) ReadIngress(ctx context.Context, id string) (ports.IngressAttempt, error) {
+	return s.ingressLedger().ReadIngress(ctx, id)
 }
 
-func (s *Store) ReadIngress(ctx context.Context, id string) (a ports.IngressAttempt, err error) {
-	err = s.tx(ctx, true, true, func(tx pgx.Tx) error {
-		a, err = scanIngress(tx.QueryRow(ctx, "SELECT "+ingressFields+" FROM ato_cluster.lifecycle_ingress WHERE id=$1", id))
-		return err
-	})
-	return
-}
-
-func (s *Store) TaskIngress(ctx context.Context, tasks []ports.TaskID, principal ports.PrincipalID, authority ports.Authority, cursor int64, limit int) (out []ports.IngressAttempt, err error) {
-	if len(tasks) == 0 || len(tasks) > 256 || cursor < 0 || limit < 1 || limit > 101 {
-		return nil, record.Error(ports.ErrUsage)
-	}
-	ids := make([]string, 0, len(tasks))
-	for _, task := range tasks {
-		ids = append(ids, string(task))
-	}
-	err = s.tx(ctx, true, true, func(tx pgx.Tx) error {
-		rows, e := tx.Query(ctx, "SELECT "+ingressFields+` FROM ato_cluster.lifecycle_ingress WHERE task=ANY($1)
-			AND seq>$2 AND principal=$3 AND authority=$4 AND outcome<>'rejected' ORDER BY seq LIMIT $5`, ids, cursor, principal, authority, limit)
-		if e != nil {
-			return e
-		}
-		defer rows.Close()
-		for rows.Next() {
-			a, e := scanIngress(rows)
-			if e != nil {
-				return e
-			}
-			out = append(out, a)
-		}
-		return rows.Err()
-	})
-	return
+func (s *Store) TaskIngress(ctx context.Context, tasks []ports.TaskID, principal ports.PrincipalID, authority ports.Authority, cursor int64, limit int) ([]ports.IngressAttempt, error) {
+	return s.ingressLedger().TaskIngress(ctx, tasks, principal, authority, cursor, limit)
 }
 
 // Persist required trace evidence inside the owning transition.

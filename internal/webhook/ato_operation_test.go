@@ -48,16 +48,16 @@ func TestChatHostRequiresPersonalSessionForTeamResources(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			cfg := conversationSettings(t)
-			cfg.chat = fixtureChatRuntime{}
+
 			cfg.feishu.acceptGroupText = true
-			cfg.chatAccess = chatAccess{Actions: true, Operations: true}
+			cfg.chat = &chatSettings{actions: true, operations: true}
 			cfg.endpoint, cfg.token = endpoint, webhooktest.BearerToken
 			r := cfg.routes["oc_example"]
 			r.project = project
 			cfg.routes["oc_example"] = r
 			db := openFixtureStore(t, filepath.Join(t.TempDir(), "state"), endpoint)
 			ingress := newIngress(db, cfg)
-			host := (&Receiver{cfg: cfg, ingress: ingress, worker: worker{store: db}}).ChatHost()
+			host := (&Receiver{cfg: cfg, ingress: ingress, worker: worker{store: db}}).chatHost()
 			var requests []string
 			ingress.ato.client.Transport = staticTransport(func(req *http.Request) (*http.Response, error) {
 				requests = append(requests, req.Method+" "+req.URL.String())
@@ -79,10 +79,10 @@ func TestChatHostRequiresPersonalSessionForTeamResources(t *testing.T) {
 			webhooktest.SendConversation(t, ingress, "om_team_resource", "oc_example", "", "", fmt.Sprintf(
 				`/ato op %s {"project_id":%q,"kind":"agent"%s}`, tc.op, project, tc.args))
 			turn, err := host.NextTurn(ctx)
-			if err != nil || turn.ID != "om_team_resource" {
+			if err != nil || turn.id != "om_team_resource" {
 				t.Fatalf("missing authenticated turn: %+v %v", turn, err)
 			}
-			if routes := host.Routes(turn.ChatMessage); len(routes) != 1 || routes["demo"].Project != project {
+			if routes := host.cfg.chatRoutes(turn.message); len(routes) != 1 || routes["demo"].project != project {
 				t.Fatalf("expected one route to the project's demo repository: %+v", routes)
 			}
 			result, code, err := host.CallOperation(ctx, turn.Key, tc.op)
@@ -114,9 +114,9 @@ func TestChatHostRequiresPersonalSessionForProjectAndRuntimeOperations(t *testin
 		t.Run(string(tc.op), func(t *testing.T) {
 			ctx := t.Context()
 			cfg := conversationSettings(t)
-			cfg.chat = fixtureChatRuntime{}
+
 			cfg.feishu.acceptGroupText = true
-			cfg.chatAccess = chatAccess{Actions: true, Operations: true}
+			cfg.chat = &chatSettings{actions: true, operations: true}
 			cfg.endpoint, cfg.token = endpoint, webhooktest.BearerToken
 			r := cfg.routes["oc_example"]
 			r.project, r.node = project, "node-a"
@@ -161,7 +161,7 @@ func TestChatHostRequiresPersonalSessionForProjectAndRuntimeOperations(t *testin
 			}
 			webhooktest.SendConversation(t, ingress, "om_wide_operation", "oc_example", "", "", "/ato op "+string(tc.op)+" "+tc.args)
 			turn, err := host.NextTurn(ctx)
-			if err != nil || turn.ID != "om_wide_operation" {
+			if err != nil || turn.id != "om_wide_operation" {
 				t.Fatalf("missing authenticated turn: %+v %v", turn, err)
 			}
 			result, code, err := host.CallOperation(ctx, turn.Key, tc.op)
@@ -188,9 +188,9 @@ func TestChatHostBatchCleanupChecksEachTaskPlacement(t *testing.T) {
 	)
 	ctx, now := t.Context(), time.Now()
 	cfg := conversationSettings(t)
-	cfg.chat = fixtureChatRuntime{}
+
 	cfg.feishu.acceptGroupText = true
-	cfg.chatAccess = chatAccess{Actions: true, Worktrees: []string{"demo"}}
+	cfg.chat = &chatSettings{actions: true, worktrees: map[string]bool{"demo": true}}
 	cfg.endpoint, cfg.token = endpoint, webhooktest.BearerToken
 	for chat, project := range map[string]ports.ProjectID{"oc_example": projectA, "oc_other": projectB} {
 		r := cfg.routes[chat]
@@ -242,7 +242,7 @@ func TestChatHostBatchCleanupChecksEachTaskPlacement(t *testing.T) {
 	})
 	webhooktest.SendConversation(t, ingress, "om_cleanup_list", "oc_example", "", "", "查看可清理的工作树")
 	listTurn, err := host.NextTurn(ctx)
-	if err != nil || listTurn.ID != "om_cleanup_list" {
+	if err != nil || listTurn.id != "om_cleanup_list" {
 		t.Fatalf("missing cleanup list turn: %+v %v", listTurn, err)
 	}
 	list := fmt.Sprintf(`{"repo":"demo","candidates":[{"id":%q,"head":%q},{"id":%q,"head":%q}]}`, webhooktest.TaskID, head, otherTaskID, head)
@@ -251,7 +251,7 @@ func TestChatHostBatchCleanupChecksEachTaskPlacement(t *testing.T) {
 	}
 	const listReply = "om_cleanup_list_reply"
 	worker := controlWorker{store: db, cfg: cfg, send: func(_ context.Context, reply replyIntent) (string, string) {
-		if reply.id != listTurn.ID {
+		if reply.id != listTurn.id {
 			t.Fatalf("unexpected reply: %+v", reply)
 		}
 		return listReply, "sent"
@@ -261,7 +261,7 @@ func TestChatHostBatchCleanupChecksEachTaskPlacement(t *testing.T) {
 	}
 	webhooktest.SendConversation(t, ingress, "om_cleanup_selection", "oc_example", listReply, "", "清理前2个")
 	selection, err := host.NextTurn(ctx)
-	if err != nil || selection.ID != "om_cleanup_selection" {
+	if err != nil || selection.id != "om_cleanup_selection" {
 		t.Fatalf("missing cleanup selection: %+v %v", selection, err)
 	}
 	if err := host.SaveCleanupProgress(ctx, selection.Key, []byte(list)); err != nil {

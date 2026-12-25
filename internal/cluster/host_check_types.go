@@ -93,15 +93,16 @@ type hostCheckStore interface {
 // NodeHostChecks keeps the running process at its execution node. The
 // controller renews its permission to run by polling through the source fence.
 type NodeHostChecks struct {
-	Store     hostCheckStore
-	Git       *gitops.Repository
-	Checks    verification.Checks
-	Root      string
-	Probe     func(context.Context, string) error
-	Locks     ports.HostLocks
-	Inspector ports.ProcessInspector
-	Lifetime  context.Context
-	Continue  func(context.Context, ports.HostCheckHandoffRef, ports.HostCheckActor, ports.HostCheckActor, func(context.Context, ports.HostCheckObjectRef) ([]byte, error)) (ports.ControlReceipt, error)
+	ActionPolicy contract.ActionPolicy
+	Store        hostCheckStore
+	Git          *gitops.Repository
+	Checks       verification.Checks
+	Root         string
+	Probe        func(context.Context, string) error
+	Locks        ports.HostLocks
+	Inspector    ports.ProcessInspector
+	Lifetime     context.Context
+	Continue     func(context.Context, ports.HostCheckHandoffRef, ports.HostCheckActor, ports.HostCheckActor, func(context.Context, ports.HostCheckObjectRef) ([]byte, error)) (ports.ControlReceipt, error)
 
 	mu    sync.Mutex
 	jobs  map[hostCheckKey]*hostCheckJob

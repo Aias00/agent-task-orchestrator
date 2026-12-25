@@ -63,6 +63,7 @@ cmp -s "$stage/expected-manifest" "$stage/payload/MANIFEST" ||
     die 'release version, host target, build metadata, or artifact checksum mismatch'
 chmod 755 "$stage/payload/activate.sh" "$stage/payload/ato-go" "$stage/payload/ato-webhook"
 chmod 644 "$stage/payload/MANIFEST" "$stage/payload/LICENSE" "$stage/payload/THIRD-PARTY-NOTICES.txt"
+[[ -e $stage/payload/skills.tar ]] && chmod 644 "$stage/payload/skills.tar"
 if [[ $target_os == linux ]]; then
     chmod 644 "$stage/payload/ato-agent-v1" "$stage/payload/ato-bwrap-v1"
 fi
@@ -80,6 +81,19 @@ if [[ -n $activate_dir ]]; then
     fi
     if (( env_wrapper )) && ! bash "$activator" --supports-env-wrapper >/dev/null 2>&1; then
         activator=$packaging/activate.sh
+    fi
+    skill_destination=
+    previous=
+    for option in "$@"; do
+        if [[ $previous == --skills-dir ]]; then
+            skill_destination=$option
+        fi
+        previous=$option
+    done
+    if [[ -n $skill_destination && -f $destination/skills.tar ]]; then
+        skill_tmp=$(mktemp -d "$stage/skills.XXXXXXXX")
+        tar -xf "$destination/skills.tar" -C "$skill_tmp"
+        set -- "$@" --skills-source "$skill_tmp/skills/ato"
     fi
     bash "$activator" "$destination/ato-go" "$destination/ato-webhook" "$activate_dir" "$@"
 fi

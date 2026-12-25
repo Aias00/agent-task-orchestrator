@@ -39,6 +39,9 @@ func (a *Local) LandStandalone(ctx context.Context, t ports.TaskRecord, q ports.
 	if t.Summary.Task.Kind != ports.StandaloneTask || t.Summary.ForegroundClosure != nil || t.Product == nil {
 		return empty, api(ports.ErrChecksRequired)
 	}
+	if err := a.requirePublicationPolicy(ctx, t, q); err != nil {
+		return empty, err
+	}
 	if override {
 		if t.WorktreeState != "present" || t.Worktree == nil {
 			return empty, api(ports.ErrChecksRequired)

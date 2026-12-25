@@ -37,6 +37,7 @@ type Services struct {
 	Requests     *sqlite.Requests
 	Parents      *sqlite.Parents
 	ProjectStore *sqlite.ProjectStore
+	Projects     *application.Projects
 	ParentEngine *parent.Engine
 	Executor     *runtime.Executor
 	App          *application.Local
@@ -184,7 +185,7 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 	workspaces := filepath.Join(root, "task-workspaces")
 	auth := LocalTrust{Rows: store, Repos: repos, WorkspaceDir: workspaces}
 	app := &application.Local{
-		Rows: store, Runs: store, Control: store, Material: store, Journal: journal,
+		ActionPolicy: cfg.actionPolicy, Rows: store, Runs: store, Control: store, Material: store, Journal: journal,
 		RemoteDeliveryJournal: store, RemoteDeliveryOrigin: gitops.RemoteDeliveryOrigin,
 		Authorization: auth, Codec: codec, Worktrees: git, Products: git, Launcher: NewLauncher(store, layout, exe),
 		Stopper: NewStopper(store, layout), Locks: platform.Locks{}, StateRoot: layout.StateRoot,
@@ -192,10 +193,15 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 		RejectMaterial:  materialGuard(nil),
 		FollowupVersion: Version, WorkspaceDir: workspaces, CreateWorkspace: gitops.CreateWorkspace,
 	}
+	if cfg.actionPolicy.Decide(ports.PolicyGitPublication) != ports.PolicyAllow {
+		app.Products = landingProducts{Repository: git, policy: cfg.actionPolicy}
+		app.Journal = landingJournal{Requests: journal, policy: cfg.actionPolicy}
+	}
 	queries := &LocalQueries{App: app, Store: store, Git: git, Repos: repos, Auth: auth, Runtime: layout.RuntimeRoot, Layout: layout}
 	runtimeHost := &RuntimeHost{App: app, Queries: queries}
 	services.App, services.Queries, services.Runtime = app, queries, runtimeHost
 	services.Executor = newExecutor(store, layout, git, providerAdapter(layout, cfg))
+	services.Executor.ActionPolicy = cfg.actionPolicy
 	services.Executor.GuestTestConfigured = cfg.Guest != nil
 	services.Executor.HostCheckLauncher = app.Launcher
 	app.Executor = services.Executor
@@ -220,6 +226,9 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 			app.Authorization, queries.Auth, auth = trust, trust, trust
 			services.ParentEngine = parent.NewLocalEngine(parents, parent.LocalBackend{Store: store, Git: git, Launcher: app.Launcher, Runtime: runtimeHost, Live: runtimeHost.SyncMemberLive, AdvanceHostCheck: services.Executor.AdvanceMemberHostCheck}, git, store)
 			fallback := *app
+			if cfg.actionPolicy.Decide(ports.PolicyTaskAdmission) != ports.PolicyAllow {
+				fallback.Codec = parentAdmissionCodec{ContractCodec: app.Codec, policy: cfg.actionPolicy}
+			}
 			commands := &application.ParentCommands{Local: &fallback, Service: parent.Service{Authority: parents, Auth: trust}, Engine: services.ParentEngine}
 			app.Parent = commands
 			queries.Parent = commands
@@ -253,13 +262,15 @@ func (s *Services) configureExecutionBoard(trust LocalTrust) {
 			return cfg.Generation()
 		},
 	}
-	s.Gateway.Backend.ExecutionBoard = application.ExecutionBoard{Reader: reader}
+	board := application.ExecutionBoard{Reader: reader}
+	s.Gateway.Backend.Board = board
 	if !s.App.NodeStore {
-		s.Gateway.Backend.Notifications = application.BoardNotifications{Store: s.Local.BoardNotifications(), AuthorizeTarget: auth.AuthorizeNotificationTarget, CanDecide: auth.NotificationDecisionGrant(trust), QuestionActor: auth.NotificationQuestionActor, CanReadRoute: auth.NotificationOperatorGrant(trust), DeliveryMute: s.Layout.boardDeliveryMute(trust)}
-		s.Gateway.Backend.Notifications.StallCurrent = func(ctx context.Context, at *time.Time) bool {
+		notifications := application.BoardNotifications{Store: s.Local.BoardNotifications(), Board: board, AuthorizeTarget: auth.AuthorizeNotificationTarget, CanDecide: auth.NotificationDecisionGrant(trust), QuestionActor: auth.NotificationQuestionActor, CanReadRoute: auth.NotificationOperatorGrant(trust), DeliveryMute: s.Layout.boardDeliveryMute(trust)}
+		notifications.StallCurrent = func(ctx context.Context, at *time.Time) bool {
 			report, _ := s.Layout.ObserverStatus(ctx)
 			return currentObserverSample(report, at)
 		}
+		s.Gateway.Backend.Notification = notifications
 		s.Gateway.Backend.SubmissionOrigin = func(ctx context.Context, id ports.TaskID) (ports.SubmissionOrigin, error) {
 			row, err := s.Local.Task(ctx, id)
 			return row.Origin, err

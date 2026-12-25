@@ -37,6 +37,7 @@ jobs:
           GOTOOLCHAIN: local
           SHARD: ${{ matrix.shard }}
           ATO_INTEGRATION_GIT: ${{ (matrix.shard == 'cluster-pg' || matrix.shard == 'integration') && '1' || '0' }}
+          ATO_INTEGRATION_POSTGRES: ${{ matrix.shard == 'integration' && '1' || '0' }}
           GORACE: atexit_sleep_ms=0
           # Go applies this deadline to the entire integration test package.
           GO_TEST_TIMEOUT: ${{ runner.os == 'macOS' && '70m' || '45m' }}
@@ -45,7 +46,7 @@ jobs:
           module=$(go list -m)
           cluster=("$module/cmd/ato" "$module/internal/cluster" "$module/internal/storage/postgres")
           sqlite=("$module/internal/storage/sqlite")
-          integration=("$module/internal/integrationtests")
+          integration=("$module/internal/integrationtests" "$module/internal/gitops")
           dedicated=("${cluster[@]}" "${sqlite[@]}" "${integration[@]}")
           fast=$(printf '%s\n' "$all" | grep -vFx -f <(printf '%s\n' "${dedicated[@]}"))
           diff -u <(printf '%s\n' "$all" | sort) <(printf '%s\n' "$fast" "${dedicated[@]}" | sort)
@@ -77,6 +78,7 @@ jobs:
           node scripts/check_tracked_artifacts.mjs
           node scripts/check_doc_links.mjs
           node --test scripts/check_tracked_artifacts.test.mjs
+          node --test scripts/check_doc_links.test.mjs
       - name: Verify Workbench tests and committed release
         shell: bash
         run: |
@@ -95,8 +97,14 @@ jobs:
         run: bash web/workbench/tests/launch-agent-upgrade.sh
       - name: Rehearse release packaging and publication with local fixtures
         run: bash packaging/go/tests/release.sh
-      - name: Check task core dependencies
-        run: sh scripts/check_core_dependencies.sh
+      - name: Check core dependencies and runtime composition
+        run: |
+          go test ./scripts/coredeps
+          go vet ./scripts/coredeps
+          sh scripts/check_core_dependencies.sh
+          go test ./scripts/runtimecomposition
+          go vet ./scripts/runtimecomposition
+          go run ./scripts/runtimecomposition
       - name: Vet Go packages
         run: go vet ./...
       - name: Build Go binaries

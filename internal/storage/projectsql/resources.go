@@ -29,8 +29,9 @@ func (t *transaction) Resource(project ports.ProjectID, id ports.ProjectResource
 }
 
 func (t *transaction) Resources(project ports.ProjectID, after ports.ProjectResourceID, limit int) ([]ports.StoredProjectResource, error) {
-	return collect(t, scanResource, `SELECT summary,revoked FROM collab_resources WHERE project=$1 AND position > COALESCE(
-		(SELECT position FROM collab_resources WHERE project=$1 AND id=$2), 0) ORDER BY position LIMIT $3`, project, after, limit)
+	return collect(t, scanResource, `SELECT summary,revoked FROM collab_resources WHERE project=$1 AND position >
+		CASE WHEN $2='' THEN 0 ELSE (SELECT position FROM collab_resources WHERE project=$1 AND id=$2) END
+		ORDER BY position LIMIT $3`, project, after, limit)
 }
 
 func (t *transaction) InsertResource(resource ports.StoredProjectResource, entries []ports.SnapshotEntry) error {

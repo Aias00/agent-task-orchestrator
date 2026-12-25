@@ -146,6 +146,7 @@ func (a *Projects) projectIssueWorkflow(ctx context.Context, c ports.Caller, id 
 			out.Repair = nil
 		}
 	}
+	// Older workflows can still hold evidence written by the retired advance action.
 	if out.Evidence == nil {
 		return out, nil
 	}

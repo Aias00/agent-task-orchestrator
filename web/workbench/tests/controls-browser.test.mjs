@@ -12,7 +12,8 @@ const run = 'run-fixture';
 
 const preparedScenarios = ['prepared rejection', 'prepared answer', 'run switch', 'permission revoked', 'other entry recorded'];
 const inputScenarios = ['unresolved input', 'input after completion', 'changed input', 'input conflict', 'input rejection'];
-for (const scenario of ['original', 'refresh inputs', ...preparedScenarios, 'unresolved answer', 'unresolved resume', 'decision conflict', ...inputScenarios]) {
+for (const scenario of ['original', 'refresh inputs', ...preparedScenarios, 'unresolved answer', 'unresolved resume', 'decision conflict', ...inputScenarios,
+   ...['codex', 'claude', 'cursor', 'pi', 'dsh'].map(kind => 'worker ' + kind)]) {
    test('task controls in Chromium / ' + scenario, {
       skip: !playwright && 'Set ATO_BOARD_PLAYWRIGHT to use Chromium',
    }, () => checkTaskControls(scenario));
@@ -144,6 +145,9 @@ async function checkTaskControls(scenario) {
       await page.goto(origin + mount);
       await button('Create task').click();
       const drawer = page.getByRole('dialog', { name: 'Create task' });
+      const worker = drawer.getByLabel('Worker provider', { exact: true });
+      assert.equal(await worker.inputValue(), 'codex');
+      if (scenario.startsWith('worker ')) await worker.selectOption(scenario.slice('worker '.length));
       await drawer.getByLabel('Repository alias').selectOption('demo');
       await drawer.getByLabel('Task objective').fill('Repair fixture');
       await drawer.getByLabel('Authorized changes').fill('Fixture files only');
@@ -159,6 +163,10 @@ async function checkTaskControls(scenario) {
       assert.equal(writes[0].body.spec.reviewer.max_review_rounds, 3);
       assert.equal(writes[0].body.spec.reviewer.members.length, 2);
       assert.equal(writes[0].body.repo, 'demo');
+      assert.equal(writes[0].body.spec.worker_contract.agent.kind,
+         scenario.startsWith('worker ') ? scenario.slice('worker '.length) : 'codex');
+      assert.deepEqual(writes[0].body.spec.reviewer.members.map(member => member.agent.kind), ['codex', 'claude']);
+      if (scenario.startsWith('worker ')) return;
       await page.getByText('Round 1 of 1. Latest review has 2 findings.').waitFor();
       await button('Stop rework').waitFor();
       if (scenario === 'refresh inputs') {

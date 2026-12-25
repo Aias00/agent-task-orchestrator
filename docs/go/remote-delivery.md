@@ -63,7 +63,10 @@ Configure exactly one `remote.origin.url` directly in the primary repository's
 common Git config. It supports local paths, `file://` URLs, HTTPS without
 embedded credentials, and SSH URLs or scp-style addresses. SSH uses standard
 keys, an available agent, and known hosts with interactive prompts and SSH
-config disabled. The observer ignores Git URL rewrites, includes, credential
-helpers, and HTTPS redirects. Use an accessible origin under those settings.
+config disabled. The observer ignores Git URL rewrites, includes, configured
+credential helpers, and HTTPS redirects. Use an accessible origin under those settings.
+For a GitHub repository at `https://github.com/OWNER/REPO` (default port or
+explicit `:443`), the delivery host can use its existing GitHub CLI login or
+macOS Git Keychain entry. Other HTTPS hosts and ports stay anonymous. See [HTTPS authentication for host delivery](../zh/host-git-finalization.md#https-认证).
 The CLI and receipts expose the origin fingerprint and stable states without
 publishing the URL or raw Git diagnostics.

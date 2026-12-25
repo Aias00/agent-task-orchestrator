@@ -45,7 +45,7 @@ func TestWorkerBlockerOGO01(t *testing.T) {
 		}),
 		Config: provider.Config{Executables: map[ports.ProviderKind]string{ports.ProviderCodex: worker}, Env: []string{"PATH=/usr/bin:/bin", "HOME=" + r.root}},
 	}
-	r.engine.Workers[ports.ProviderCodex] = adapter
+	fixtureExecutorFields(r.engine).Workers[ports.ProviderCodex] = adapter
 	r.run(t, "blocked", "WORKER_BLOCKED")
 	first := r.prep.RunID
 	db := openSQLite(t, r.path)
@@ -120,7 +120,7 @@ func TestWorkerBlockerSensitiveDetailsAtPublicBoundaries(t *testing.T) {
 	t.Cleanup(func() { must(t, services.Close()) })
 	r.cfg.CredentialNames = []string{"ATO_CLUSTER_FIXTURE_NODE"}
 	must(t, services.ConfigureLocal(r.cfg))
-	r.engine.Redact = services.Executor.Redact
+	*fixtureExecutorFields(r.engine).Redact = services.Executor.Redact
 	r.app.RejectMaterial = services.App.RejectMaterial
 
 	details := ports.WorkerBlockerDetails{Version: 1, Category: "missing_evidence", Evidence: []ports.WorkerBlockerEvidence{

@@ -24,7 +24,7 @@ func (s *Services) MigrateProjects(ctx context.Context, cfg auth.Config) (ports.
 	if err := s.OpenProjects(ctx, LocalProjectControl(), cfg); err != nil {
 		return ports.Project{}, err
 	}
-	a := s.Gateway.Backend.Projects
+	a := s.Projects
 	if err := EnrollProjects(ctx, a.Repository, cfg); err != nil {
 		return ports.Project{}, err
 	}

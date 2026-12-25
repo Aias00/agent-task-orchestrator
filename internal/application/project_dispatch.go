@@ -8,7 +8,6 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 const (
@@ -317,15 +316,6 @@ func dispatchTriggerProject(d ports.ProjectDispatchIntent) ports.ProjectID {
 }
 
 func (a *Projects) dispatchAllowed(tx ports.ProjectReadTx, d ports.ProjectDispatchIntent) error {
-	if d.Trigger != nil {
-		reason, err := a.currentTrigger(context.Background(), tx, *d.Trigger)
-		if err != nil {
-			return err
-		}
-		if reason != "" {
-			return api(ports.ErrForbidden)
-		}
-	}
 	i, err := a.AuthorizeIssueIn(tx, d.Caller, d.Receipt.Issue, ports.IssueWrite)
 	if err != nil {
 		return err
@@ -441,7 +431,7 @@ func (a *Projects) DispatchProjectIntent(ctx context.Context, id ports.DispatchI
 			return a.finishDispatch(ctx, d, project, nil, err, true)
 		}
 		if facts.Commit != d.Continuation.Commit || facts.InputSHA != d.Continuation.InputSHA ||
-			!record.Equal(facts.InputRevision, d.Continuation.InputRevision) {
+			!ports.Equal(facts.InputRevision, d.Continuation.InputRevision) {
 			return a.finishDispatch(ctx, d, project, nil, api(ports.ErrBindingChanged), true)
 		}
 	}

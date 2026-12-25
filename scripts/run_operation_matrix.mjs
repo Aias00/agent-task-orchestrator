@@ -104,7 +104,7 @@ try {
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_TERMINAL_PROMPT: '0',
     ATO_INTEGRATION_GIT: '1',
-    LC_ALL: 'en_US.UTF-8',
+    LC_ALL: 'C',
   });
   const pg = opts['postgres-bin'] && path.resolve(opts['postgres-bin']);
   if (pg) env.PATH = pg + path.delimiter + env.PATH;
@@ -167,8 +167,13 @@ try {
       const outcomes = new Map();
       for (const line of proc.stdout.trimEnd().split('\n')) {
         if (!line) continue;
-        const e = JSON.parse(line);
-        if (e.Package === mod + pkg.slice(1) && e.Test && ['pass', 'fail', 'skip'].includes(e.Action))
+        let e;
+        try {
+          e = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (e?.Package === mod + pkg.slice(1) && e.Test && ['pass', 'fail', 'skip'].includes(e.Action))
           outcomes.set(e.Test, e.Action);
       }
       for (const [key, name] of tests) {

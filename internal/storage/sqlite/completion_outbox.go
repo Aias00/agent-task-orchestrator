@@ -40,6 +40,15 @@ func (s *Local) ExpireCompletions(ctx context.Context, repo ports.Repository, ta
 	}
 	target = strings.ToLower(target)
 	err = s.write(ctx, func(tx *sql.Tx) error {
+		if after != "" {
+			var known bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM notifications WHERE id=?)", after).Scan(&known); err != nil {
+				return err
+			}
+			if !known {
+				return record.Error(ports.ErrNotFound)
+			}
+		}
 		query := noticeSelect + completionDestination + unsentCompletion + `
 			AND n.kind=? AND n.created_at>0 AND n.created_at<=?`
 		args := []any{repo.Key, repo.Root, target, ports.NoticeCompletion, record.Unix(cutoff)}
@@ -137,9 +146,9 @@ func (s *Local) saveCompletionSummary(ctx context.Context, tx *sql.Tx, anchor *n
 	if err != nil {
 		return err
 	}
-	return affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state='pending',body=?,delivery_json=?
+	return affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state='pending',body=?,delivery_json=?,updated_at=?
 		WHERE dedupe_key=? AND state IN ('pending','claimed')`,
-		summary.body(row.TaskID), doc, row.DedupeKey)
+		summary.body(row.TaskID), doc, record.Now(), row.DedupeKey)
 }
 
 func (s completionSummary) body(anchor ports.TaskID) string {

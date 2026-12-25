@@ -315,7 +315,7 @@ func TestCollaborationDeliveryWorkbench(t *testing.T) {
 		return receipt, err
 	}
 	app := &application.Projects{Repository: store, Tasks: native, TeamTasks: application.NativeTeamTasks{NativeProjectTasks: native, Parents: parents, Queries: f.queries, Repair: repairAuthority}}
-	f.gw.Backend.Projects, f.gw.Backend.Resources = app, app
+	bindProjectCapabilities(f.gw, app)
 	app.ResourceAuth, app.TeamAuthorization = trust, trust
 	available := true
 	app.TeamNodes = func(context.Context, ports.Caller) ([]ports.NodeObservation, error) {
@@ -326,7 +326,7 @@ func TestCollaborationDeliveryWorkbench(t *testing.T) {
 	app.ResourceNode = projectenv.Node{ID: "local", Root: filepath.Join(f.root, "environments")}
 	must(t, host.EnrollProjects(f.ctx, store, f.cfg))
 	must(t, (application.ProjectIdentityAdmin{Repository: store}).PutPrincipal(f.ctx, ports.ProjectPrincipal{ID: "@local", Kind: ports.HumanPrincipal, Active: true}))
-	h := (&atohttp.Service{Config: f.cfg, Gateway: f.gw, Ops: catalog.Operations(false), MCPPath: "/mcp"}).NewHandler()
+	h := (&atohttp.Service{Config: f.cfg, Gateway: f.gw, Ops: catalog.Operations(), MCPPath: "/mcp"}).NewHandler()
 	const origin = "https://fixture.invalid"
 	var cookie *http.Cookie
 	browser := func(method, path string, values url.Values) *httptest.ResponseRecorder {

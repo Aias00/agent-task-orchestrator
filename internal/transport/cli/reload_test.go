@@ -335,10 +335,10 @@ func TestTriggerGrantPinsRequestSnapshot(t *testing.T) {
 	store.Swap(revoked)
 
 	caller := ports.Caller{Principal: "alice", Origin: ports.OriginREST, Authority: ports.LocalAuthority}
-	if !projects.TriggerGrantCurrentCtx(pinnedCtx, caller, "demo", ports.ScopeRead) {
+	if !projects.RepositoryGrant(pinnedCtx, caller, "demo", ports.ScopeRead) {
 		t.Fatal("in-flight trigger check lost grant from pinned request snapshot")
 	}
-	if projects.TriggerGrantCurrentCtx(t.Context(), caller, "demo", ports.ScopeRead) {
+	if projects.RepositoryGrant(t.Context(), caller, "demo", ports.ScopeRead) {
 		t.Fatal("background/subsequent trigger check used revoked grant")
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"math"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -63,6 +64,10 @@ func stringRule(minimum, maximum int, pattern string) object {
 	return rule
 }
 
+func byteStringRule(minimum, maximum int, pattern string) object {
+	return combine(stringRule(minimum, maximum, pattern), object{"x-maxBytes": maximum})
+}
+
 func intRule(low, high int64) object {
 	return object{"type": "integer", "minimum": low, "maximum": high}
 }
@@ -90,6 +95,17 @@ var (
 		"revised_findings", "revised_checked_items", "revised_residual_risks"}
 )
 
+const activityCursorPattern = `^[0-9]{19}-run-[0-9a-f]{32}:[0-9]{6}:[0-9]{13}(:[0-9]{6})?$`
+
+func resumeBindingSchema() object {
+	nullable := func(rule object) object {
+		return object{"anyOf": []object{rule, {"type": "null"}}}
+	}
+	return schema(object{"run_id": nullable(runIDRule), "generation": nullable(intRule(0, math.MaxInt64)),
+		"control_epoch": nullable(intRule(0, math.MaxInt64)), "only_if_blocked": booleanRule},
+		"run_id", "generation", "control_epoch")
+}
+
 var networkOperations = operationTable()
 
 func operationTable() []operation {
@@ -98,8 +114,8 @@ func operationTable() []operation {
 	mut := combine(child, object{"request_id": keyRule})
 	page := object{"cursor": intRule(0, math.MaxInt64), "limit": intRule(1, 100)}
 	tracePage := object{"cursor": intRule(0, math.MaxInt64), "limit": intRule(1, TracePageLimit)}
-	timeline := object{"trace_version": intRule(1, 1), "run_id": runIDRule,
-		"event_id": intRule(1, math.MaxInt64), "page_cursor": stringRule(1, ports.TimelineCursorMax, ""), "source_instance": shaRule}
+	timeline := object{"event_kinds": arrayRule(stringRule(1, 64, timelineEventKind.String()), 0, MaxTimelineEventKinds), "trace_version": intRule(1, 1), "run_id": runIDRule,
+		"event_id": intRule(1, math.MaxInt64), "page_cursor": byteStringRule(1, ports.TimelineCursorMax, ""), "source_instance": shaRule}
 	reviewIDs := object{"group_id": intRule(1, math.MaxInt64), "review_id": intRule(1, math.MaxInt64), "member_id": memberRule}
 	material := combine(schema(object{"path": boundedRule(512), "commit": commitRule}), object{"minProperties": 1})
 	read, control, human, maintain := ports.ScopeRead, ports.ScopeControl, ports.ScopeHuman, ports.ScopeMaintain
@@ -108,14 +124,16 @@ func operationTable() []operation {
 		op(ports.OpRuntimeDrain, maintain, true, "Persist a runtime admission drain or reopen admission.",
 			object{"mode": choice("drain", "open"), "request_id": keyRule}, "mode", "request_id"),
 		op(ports.OpRepositories, read, false, "List repository aliases available to this principal.", nil),
+		op(ports.OpNodes, read, false, "List execution nodes available to this principal.", nil),
 		op(ports.OpWorktreeFacts, read, false, "Read narrowly granted live Git worktree facts for one repository.", object{"repo": aliasRule}, "repo"),
 		op(ports.OpValidate, control, false, "Validate a local task workspace spec or a spec for an allowed repository.",
 			object{"repo": stringRule(1, 8192, ""), "spec": object{"type": "object"}}, "spec"),
 		op(ports.OpSubmit, control, true, "Submit asynchronously and use the returned task ID to read status and evidence.",
 			object{"repo": stringRule(1, 8192, ""), "spec": object{"type": "object"}, "request_id": keyRule}, "spec", "request_id"),
 		op(ports.OpList, read, false, "List authorized standalone tasks, parents and children.",
-			object{"repo": stringRule(1, 8192, ""), "parent_task_id": taskIDRule, "cursor": taskIDRule, "limit": page["limit"]}),
-		op(ports.OpActivity, read, false, "Read bounded semantic activity for the current run.", combine(child, object{"after_cursor": stringRule(1, 100, ""), "limit": page["limit"]}), "task_id"),
+			object{"repo": stringRule(1, 8192, ""), "history_view": choice(string(ports.HistoryDefault), string(ports.HistoryOnly),
+				string(ports.HistoryArchived), string(ports.HistoryAll), string(ports.HistoryPendingAcceptance)), "parent_task_id": taskIDRule, "cursor": taskIDRule, "limit": page["limit"]}),
+		op(ports.OpActivity, read, false, "Read bounded semantic activity for the current run.", combine(child, object{"after_cursor": stringRule(1, 100, activityCursorPattern), "limit": page["limit"]}), "task_id"),
 		op(ports.OpStatus, read, false, "Read task execution, checks, reviewer, STOP and Git finalization facts.",
 			combine(child, object{"check_history": booleanRule, "overview": booleanRule, "result_key": keyRule}), "task_id"),
 		op(ports.OpTaskSurface, read, false, "Read task coordination and input coverage.",
@@ -125,14 +143,14 @@ func operationTable() []operation {
 			combine(child, tracePage, reviewIDs, object{"section": choice(reviewSections...)}), "task_id"),
 		op(ports.OpTrace, read, false, "Read recent task events or page forward by task event ID.",
 			combine(child, tracePage, timeline), "task_id"),
-		op(ports.OpStop, control, true, "Request durable STOP.", combine(task, object{"request_id": keyRule}), "task_id", "request_id"),
+		op(ports.OpStop, control, true, "Request durable STOP.", mut, "task_id", "request_id"),
 		op(ports.OpRecover, human, true, "Record a human reconciliation of unknown execution or input delivery.",
 			combine(mut, object{"run_id": runIDRule, "recovery_token": shaRule, "evidence_sha256": shaRule}),
 			"task_id", "request_id", "run_id", "recovery_token", "evidence_sha256"),
 		op(ports.OpResume, control, true, "Resume an eligible task or retry verified Git publication.",
-			combine(mut, object{"timeout_seconds": legacyTimeoutRule}), "task_id", "request_id"),
+			combine(mut, object{"timeout_seconds": legacyTimeoutRule, "expected_binding": resumeBindingSchema()}), "task_id", "request_id"),
 		op(ports.OpInputAdd, control, true, "Store, withdraw or supersede bounded task material.",
-			combine(mut, object{"text": boundedRule(8192), "materials": arrayRule(material, 0, 8), "source_ref": sourceReferenceSchema(),
+			combine(mut, object{"text": byteStringRule(1, 8192, nonblankPattern), "materials": arrayRule(material, 0, 8), "source_ref": sourceReferenceSchema(),
 				"withdraw_input_id":   stringRule(1, 38, pattern(`input-[0-9a-f]{32}`)),
 				"supersedes_input_id": stringRule(1, 38, pattern(`input-[0-9a-f]{32}`))}),
 			"task_id", "request_id"),
@@ -145,13 +163,13 @@ func operationTable() []operation {
 			"task_id", "consumer", "request_id", "cursor", "receipt_id"),
 		op(ports.OpInbox, read, false, "Read open human questions for one allowed task.", combine(child, page), "task_id"),
 		op(ports.OpActionItems, read, false, "Page authorized human questions, manual acceptance, and reconciliation.",
-			object{"repo": aliasRule, "parent_task_id": taskIDRule, "cursor": shaRule, "limit": page["limit"]}),
+			object{"repo": aliasRule, "parent_task_id": taskIDRule, "cursor": shaRule, "limit": page["limit"], "questions_only": booleanRule}),
 		op(ports.OpAnswer, human, true, "Record an explicit human answer.",
-			combine(mut, object{"question_id": stringRule(0, 40, pattern(`request-[0-9a-f]{32}`)), "answer": stringRule(1, 8192, ""),
+			combine(mut, object{"question_id": stringRule(0, 40, pattern(`request-[0-9a-f]{32}`)), "answer": byteStringRule(1, 8192, nonblankPattern),
 				"occurrence_id": decisionOccurrenceRule()}),
 			"task_id", "question_id", "answer", "request_id"),
 		op(ports.OpAccept, human, true, "Record human acceptance for the bound product.",
-			combine(mut, object{"evidence": boundedRule(MaxAcceptanceNoteBytes), "product_id": stringRule(1, 72, pattern(`product-[0-9a-f]{64}`)),
+			combine(mut, object{"evidence": byteStringRule(1, MaxAcceptanceNoteBytes, nonblankPattern), "product_id": stringRule(1, 72, pattern(`product-[0-9a-f]{64}`)),
 				"run_id": runIDRule, "generation": intRule(0, 16), "input_sha256": shaRule, "occurrence_id": decisionOccurrenceRule()}), "task_id", "request_id"),
 		op(ports.OpDecisionReceipt, human, false, "Read a recorded answer or acceptance decision.",
 			combine(child, object{"occurrence_id": decisionOccurrenceRule()}), "task_id", "occurrence_id"),
@@ -173,7 +191,32 @@ func sourceReferenceSchema() object {
 }
 
 func buildOperations(cluster bool) []operation {
-	entries := slices.Clone(networkOperations)
+	maintenanceText := byteStringRule(1, 8192, nonblankPattern)
+	optionalMaintenanceText := byteStringRule(0, 8192, "")
+	entries := append(slices.Clone(networkOperations),
+		op(ports.OpBinding, ports.ScopeRead, false, "Read agent binding witnessed for a task.", object{"task_id": taskIDRule}, "task_id"),
+		op(ports.OpLand, ports.ScopeMaintain, true, "Land a verified standalone product on the execution host.",
+			object{"task_id": taskIDRule, "request_id": keyRule, "push": booleanRule, "force_review": booleanRule}, "task_id", "request_id"),
+		op(ports.OpRecheck, ports.ScopeMaintain, true, "Recheck a retained verification run.",
+			object{"task_id": taskIDRule, "request_id": keyRule, "checks_only": booleanRule}, "task_id", "request_id"),
+		op(ports.OpCleanup, ports.ScopeMaintain, true, "Remove an eligible worktree.",
+			object{"task_id": taskIDRule, "request_id": keyRule, "confirm": booleanRule}, "task_id", "request_id", "confirm"),
+		op(ports.OpAsk, ports.ScopeControl, true, "Record a human question.",
+			object{"task_id": taskIDRule, "request_id": keyRule, "kind": maintenanceText, "question": maintenanceText,
+				"reason": optionalMaintenanceText, "continuation": optionalMaintenanceText, "purpose_ref": optionalMaintenanceText}, "task_id", "request_id", "kind", "question"),
+		op(ports.OpSetReviewer, ports.ScopeMaintain, true, "Configure the task's reviewer.",
+			object{"task_id": taskIDRule, "request_id": keyRule, "kind": maintenanceText, "member_id": optionalMaintenanceText,
+				"model": optionalMaintenanceText, "effort": optionalMaintenanceText, "evidence": optionalMaintenanceText}, "task_id", "request_id", "kind"))
+	if !cluster {
+		entries = append(entries,
+			op(ports.OpTaskGoal, ports.ScopeRead, false, "Read the task's authorized goal lineage and evidence coverage.", object{"task_id": taskIDRule}, "task_id"),
+			op(ports.OpTaskBrief, ports.ScopeRead, false, "Read the authorized local task brief.",
+				object{"repo": aliasRule, "expand": booleanRule, "limit": intRule(1, ports.TaskBriefMaxRows)}),
+			op(ports.OpTaskChanges, ports.ScopeRead, false, "Read changes strictly after a task event.",
+				object{"task_id": taskIDRule, "since": byteStringRule(1, 64, ""), "limit": intRule(1, ports.TaskChangesMaxRows)}, "task_id", "since"),
+			op(ports.OpTaskEvent, ports.ScopeRead, false, "Read one authorized task event.",
+				object{"task_id": taskIDRule, "event_id": byteStringRule(1, 64, "")}, "task_id", "event_id"))
+	}
 	if cluster {
 		provider := stringRule(1, 10, "^(codex|claude|cursor|pi)$")
 		version := stringRule(1, 48, workerVersion.String())
@@ -189,8 +232,6 @@ func buildOperations(cluster bool) []operation {
 				object{"node": aliasRule, "request_id": keyRule}, "node", "request_id"))
 		entries = append(entries, op(ports.OpRepositoryProvision, ports.ScopeMaintain, true, "Provision a managed Git repository for the calling operator.",
 			object{"node": aliasRule, "remote": stringRule(1, 2048, ""), "request_id": keyRule}, "node", "remote", "request_id"))
-		entries = append(entries, op(ports.OpLand, ports.ScopeMaintain, true, "Land a verified standalone product on the execution host.", object{"task_id": taskIDRule, "request_id": keyRule, "push": booleanRule, "force_review": booleanRule}, "task_id", "request_id"))
-		entries = append(entries, op(ports.OpNodes, ports.ScopeRead, false, "List execution nodes available to this principal.", nil))
 	}
 	return append(entries,
 		op(ports.OpArtifact, ports.ScopeRead, false, "Export an idle task's complete binary patch and manifest.",
@@ -245,12 +286,6 @@ var argumentPatterns = func() map[string]*regexp.Regexp {
 	return out
 }()
 
-// OperationField reports whether the shared schema declares an argument.
-func OperationField(op ports.Operation, field string, cluster bool) bool {
-	_, ok := operationByID[cluster][op].properties[field]
-	return ok
-}
-
 // BooleanOperationField reports whether an operation takes a boolean argument.
 func BooleanOperationField(op ports.Operation, field string) bool {
 	rule, _ := operationByID[true][op].properties[field].(object)
@@ -266,7 +301,7 @@ func Operations(cluster, mcp bool) ([]OperationDescription, error) {
 	entries := operationSets[cluster]
 	out := make([]OperationDescription, 0, len(entries))
 	for _, entry := range entries {
-		if mcp && entry.op == ports.OpWorktreeFacts {
+		if mcp && !mcpOperation(entry.op, cluster) {
 			continue
 		}
 		props := operationProperties(entry, cluster)
@@ -290,8 +325,12 @@ func Operations(cluster, mcp bool) ([]OperationDescription, error) {
 				props["repo"] = aliasRule
 			}
 		}
-		if mcp && entry.op == ports.OpStatus {
-			delete(props, "result_key")
+		if mcp {
+			for field := range props {
+				if !mcpField(entry.op, field) {
+					delete(props, field)
+				}
+			}
 		}
 		required := slices.Clone(entry.required)
 		if cluster && (entry.op == ports.OpSubmit || entry.op == ports.OpValidate) {
@@ -316,57 +355,139 @@ func Operations(cluster, mcp bool) ([]OperationDescription, error) {
 	return out, nil
 }
 
-// ValidateArguments is intentionally shallow. In particular an admitted
-// request can replay before newer nested spec constraints are evaluated.
-func ValidateArguments(operationID ports.Operation, args ports.JSONDocument, cluster bool) (ports.JSONDocument, error) {
-	raw, err := parseObject(args, ports.ErrUsage)
-	if err != nil {
-		return nil, err
+func mcpOperation(op ports.Operation, cluster bool) bool {
+	switch op {
+	case ports.OpWorktreeFacts, ports.OpTaskBrief, ports.OpTaskChanges, ports.OpTaskEvent, ports.OpTaskGoal:
+		return false
+	default:
+		return cluster || !ports.CommandKind(op).StandaloneMaintenance()
 	}
-	if err := CheckArguments(operationID, raw, cluster); err != nil {
-		return nil, err
-	}
-	switch operationID {
-	case ports.OpReceipts:
-		_, detail := raw["receipt_id"]
-		_, cursor := raw["cursor"]
-		_, limit := raw["limit"]
-		if detail && (cursor || limit) {
-			return nil, Error(ports.ErrUsage, nil)
-		}
-	case ports.OpStatus:
-		raw["check_history"] = fallback(raw, "check_history", false)
-	case ports.OpDiff:
-		raw["stat"] = fallback(raw, "stat", false)
-	case ports.OpInputAdd:
-		if raw["withdraw_input_id"] == nil {
-			raw["materials"] = fallback(raw, "materials", []any{})
-		}
-	}
-	return Encode(raw)
 }
 
-// CheckArguments validates decoded arguments without encoding them.
-func CheckArguments(op ports.Operation, args map[string]any, cluster bool) error {
-	entry, ok := operationByID[cluster][op]
-	if !ok {
+func mcpField(op ports.Operation, field string) bool {
+	switch op {
+	case ports.OpStatus:
+		return field != "result_key"
+	case ports.OpActionItems:
+		return field != "questions_only"
+	default:
+		return true
+	}
+}
+
+type ArgumentSurface struct {
+	Cluster  bool
+	MCP      bool
+	LocalCLI bool
+}
+
+var localCLIProperties = map[ports.Operation]object{
+	ports.OpSubmit: {"foreground": booleanRule},
+	ports.OpResume: {"foreground": booleanRule, "force": booleanRule},
+	ports.OpList:   {"local_repo_path": stringRule(1, 8192, "")},
+}
+
+// CheckArguments validates shallow decoded arguments and normalizes scalar
+// values in place. Spec contents are validated after admission replay checks.
+func CheckArguments(op ports.Operation, args map[string]any, surface ArgumentSurface) error {
+	entry, ok := operationByID[surface.Cluster][op]
+	if !ok || surface.MCP && !mcpOperation(op, surface.Cluster) {
 		return Error(ports.ErrNotFound, nil)
 	}
-	if cluster && (op == ports.OpSubmit || op == ports.OpValidate) && args["repo"] == nil {
+	if surface.Cluster && (op == ports.OpSubmit || op == ports.OpValidate) && args["repo"] == nil {
 		return Error(ports.ErrUsage, nil)
 	}
 	for _, key := range entry.required {
-		if _, exists := args[key]; !exists {
-			return Error(ports.ErrUsage, nil)
+		if _, exists := args[key]; exists {
+			continue
 		}
+		if surface.LocalCLI && key == "task_id" &&
+			(op == ports.OpTaskEvent || args["child_task_id"] == nil && (op == ports.OpInbox || op == ports.OpAnswer)) {
+			continue
+		}
+		return Error(ports.ErrUsage, nil)
 	}
 	for key, value := range args {
 		rule, _ := entry.properties[key].(object)
-		if !validArgument(value, rule) {
+		if surface.MCP {
+			if !mcpField(op, key) {
+				return Error(ports.ErrUsage, nil)
+			}
+			if key == "repo" && (op == ports.OpValidate || op == ports.OpSubmit) {
+				rule = aliasRule
+			}
+		}
+		if rule == nil && surface.LocalCLI {
+			rule, _ = localCLIProperties[op][key].(object)
+		}
+		if rule == nil {
 			return Error(ports.ErrUsage, nil)
 		}
+		if !surface.MCP {
+			value = transportScalar(op, key, value, rule, args, surface.LocalCLI)
+		}
+		if !validArgument(value, rule) {
+			return invalidArgument(op, key, value, args)
+		}
+		if rule["type"] == "integer" {
+			value, _ = integer(value)
+		}
+		args[key] = value
 	}
 	return nil
+}
+
+func invalidArgument(op ports.Operation, key string, value any, args object) error {
+	text, ok := value.(string)
+	if !ok || text == "" {
+		return Error(ports.ErrUsage, nil)
+	}
+	switch key {
+	case "task_id", "question_id", "run_id":
+		return Error(ports.ErrInvalidID, nil)
+	case "parent_task_id":
+		if op == ports.OpActionItems {
+			return Error(ports.ErrInvalidID, nil)
+		}
+	case "child_task_id":
+		switch op {
+		case ports.OpTaskSurface, ports.OpActivity, ports.OpDiff, ports.OpTrace, ports.OpEvidence, ports.OpReviews, ports.OpInbox:
+			return Error(ports.ErrInvalidID, nil)
+		}
+	case "evidence":
+		if op == ports.OpAccept && args["product_id"] != nil && len(text) > MaxAcceptanceNoteBytes &&
+			validChars(text, 1, len(text)) && strings.TrimSpace(text) != "" {
+			return Error(ports.ErrInvalidEvidence, nil)
+		}
+	}
+	return Error(ports.ErrUsage, nil)
+}
+
+func transportScalar(op ports.Operation, key string, value any, rule, args object, localCLI bool) any {
+	text, ok := value.(string)
+	if !ok {
+		return value
+	}
+	switch rule["type"] {
+	case "boolean":
+		switch key {
+		case "check_history", "overview", "stat", "questions_only":
+			if text == "true" || text == "false" {
+				return text == "true"
+			}
+		}
+	case "integer":
+		// Timeline paging keeps its numeric wire format. Other legacy flag
+		// and query selectors accept decimal strings as well as JSON integers.
+		timeline := op == ports.OpTrace || op == ports.OpEvidence && args["section"] == "trace"
+		if !localCLI && (timeline && (key == "cursor" || key == "limit") || key == "timeout_seconds") {
+			return value
+		}
+		if n, err := strconv.ParseInt(text, 10, 64); err == nil {
+			return n
+		}
+	}
+	return value
 }
 
 func validArgument(value any, rule object) bool {
@@ -378,13 +499,16 @@ func validArgument(value any, rule object) bool {
 		}
 		minimum, _ := fallback(rule, "minLength", 0).(int)
 		maximum, _ := fallback(rule, "maxLength", 8192).(int)
-		if !validChars(s, minimum, maximum) {
+		maxBytes, byteBounded := rule["x-maxBytes"].(int)
+		if byteBounded && len(s) > maxBytes || !validChars(s, minimum, maximum) {
 			return false
 		}
 		if items, ok := rule["enum"].([]string); ok {
 			return slices.Contains(items, s)
 		}
-		if p, _ := rule["pattern"].(string); p != "" && p != nonblankPattern {
+		if p, _ := rule["pattern"].(string); p == nonblankPattern {
+			return strings.TrimSpace(s) != ""
+		} else if p != "" {
 			return argumentPatterns[p].MatchString(s)
 		}
 		return true
@@ -397,8 +521,11 @@ func validArgument(value any, rule object) bool {
 		_, ok := value.(bool)
 		return ok
 	case "array":
-		_, ok := value.([]any)
-		return ok
+		switch value.(type) {
+		case []any, []string:
+			return true
+		}
+		return false
 	case "object":
 		_, ok := value.(object)
 		return ok
@@ -408,14 +535,6 @@ func validArgument(value any, rule object) bool {
 }
 
 var sourceReference = sourceReferenceSchema()
-
-func ValidateSourceReference(doc ports.JSONDocument) (*ports.SourceRef, error) {
-	raw, err := parseObject(doc, ports.ErrUsage)
-	if err != nil {
-		return nil, err
-	}
-	return ParseSourceReference(raw)
-}
 
 func ParseSourceReference(raw map[string]any) (*ports.SourceRef, error) {
 	required := sourceReference["required"].([]string)

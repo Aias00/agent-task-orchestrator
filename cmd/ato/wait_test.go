@@ -17,6 +17,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
+	parentfixture "github.com/Aias00/agent-task-orchestrator/internal/testfixture/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
@@ -125,9 +126,9 @@ func createWaitParent(t *testing.T, layout host.Layout, root string, base ports.
 	requireNoError(t, err)
 	defer func() { requireNoError(t, parents.Close()) }()
 	parent, err := parents.CreateParent(t.Context(), ports.ParentAdmission{
-		Definition: ports.ParentDefinition{Document: ports.JSONDocument(fmt.Sprintf(
+		Definition: ports.ParentDefinition{Document: parentfixture.Frozen(t, ports.JSONDocument(fmt.Sprintf(
 			`{"repo_root":%q,"repo_key":%q,"base_commit":%q,"max_parallel":1,"order":["child"],"parent":%s,"nodes":[{"id":"child","depends_on":[],"spec":%s}]}`,
-			root, filepath.Join(root, ".git"), base, spec, spec))},
+			root, filepath.Join(root, ".git"), base, spec, spec)))},
 		Request: ports.RequestIntent{Caller: auth.LocalCaller(), Operation: ports.OpSubmit, Key: "wait-fixture", Digest: "fixture-digest"},
 	})
 	requireNoError(t, err)

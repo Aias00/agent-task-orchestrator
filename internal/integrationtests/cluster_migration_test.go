@@ -39,14 +39,15 @@ func TestClusterRESTAndMCPDiscoverFixedPlacement(t *testing.T) {
 		f.cfg.Principals["fixture"] = p
 		r := replyFrom(t, f.handler(), request(f.ctx, "GET", "/api/v1/openapi.json", "", ""))
 		requireReply(t, r, "")
+		type parameter struct {
+			Name     string
+			Required bool
+		}
 		api := decode[struct {
 			Paths map[string]map[string]struct {
-				Operation string `json:"operationId"`
-				Params    []struct {
-					Name     string
-					Required bool
-				} `json:"parameters"`
-				Body struct {
+				Operation string      `json:"operationId"`
+				Params    []parameter `json:"parameters"`
+				Body      struct {
 					Content map[string]struct{ Schema json.RawMessage }
 				} `json:"requestBody"`
 			}
@@ -61,6 +62,24 @@ func TestClusterRESTAndMCPDiscoverFixedPlacement(t *testing.T) {
 		}
 		if answer.Operation != "answer" || !slices.Equal(names, []string{"task_id", "question_id", "Idempotency-Key"}) {
 			t.Fatalf("answer discovery = %+v", answer)
+		}
+		for path, fields := range map[string][]string{
+			"/api/v1/tasks":                    {"history_view"},
+			"/api/v1/tasks/{task_id}/trace":    {"event_kinds"},
+			"/api/v1/tasks/{task_id}/evidence": {"event_kinds", "section", "review_section"},
+			"/api/v1/tasks/{task_id}/activity": {"after_cursor"},
+		} {
+			for _, field := range fields {
+				if !slices.ContainsFunc(api.Paths[path]["get"].Params, func(param parameter) bool { return param.Name == field }) {
+					t.Errorf("OpenAPI missing %s for %s", field, path)
+				}
+			}
+		}
+		for operation, field := range map[string]string{"stop": "child_task_id", "resume": "expected_binding"} {
+			body := api.Paths["/api/v1/tasks/{task_id}/"+operation]["post"].Body.Content["application/json"].Schema
+			if decode[clusterTestJSON](t, decode[clusterTestJSON](t, body)["properties"])[field] == nil {
+				t.Errorf("OpenAPI missing %s for %s", field, operation)
+			}
 		}
 		mcp := clusterMCP(t, f, `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`)
 		tools := decode[[]struct {
@@ -147,7 +166,9 @@ func TestClusterControllerBundleExamplesAndInlineValidation(t *testing.T) {
 		for name, args := range calls {
 			op := ports.Operation(name)
 			seen[op] = true
-			if _, err := contract.ValidateArguments(op, args, false); err != nil {
+			fields, err := contract.ParseObject(args, ports.ErrInvalidJSON)
+			must(t, err)
+			if err := contract.CheckArguments(op, fields, contract.ArgumentSurface{MCP: true}); err != nil {
 				t.Fatalf("example %s rejected by shared contract: %s", name, err)
 			}
 		}

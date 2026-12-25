@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
@@ -73,16 +74,22 @@ func TestR2LocalPublicationObservesPriorCandidateWithoutCAS(t *testing.T) {
 	product := ports.Product{ID: "fixture-product", Run: run, Base: "fixture-base", Branch: "ato/fixture-task"}
 	c := ports.GitCandidate{Run: run, Product: product, Expected: product.Base, Commit: "fixture-commit", Ref: "refs/heads/ato/fixture-task"}
 	row := ports.TaskRecord{Revision: 7, Product: &product, HostGit: &ports.GitPublication{Candidate: c, State: ports.EffectUnknown}}
+	policy, err := contract.ParseActionPolicy([]byte(`{"version":1,"actions":{"git_publication":"DENY"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, test := range []struct {
 		name       string
 		open       ports.EffectState
 		ref        ports.EffectState
 		cas, reads int
 		want       ports.ErrorCode
+		policy     contract.ActionPolicy
 	}{
-		{"fresh", ports.EffectPrepared, ports.EffectPrepared, 1, 0, ""},
-		{"prior-ref-still-old", ports.EffectUnknown, ports.EffectPrepared, 0, 1, ports.ErrRequestUnresolved},
-		{"prior-ref-is-candidate", ports.EffectUnknown, ports.EffectApplied, 0, 1, ""},
+		{name: "fresh", open: ports.EffectPrepared, ref: ports.EffectPrepared, cas: 1},
+		{name: "prior-ref-still-old", open: ports.EffectUnknown, ref: ports.EffectPrepared, reads: 1, want: ports.ErrRequestUnresolved},
+		{name: "prior-ref-is-candidate", open: ports.EffectUnknown, ref: ports.EffectApplied, reads: 1},
+		{name: "publication-denied", open: ports.EffectPrepared, want: ports.ErrForbidden, policy: policy},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			revision := row.Revision
@@ -91,7 +98,7 @@ func TestR2LocalPublicationObservesPriorCandidateWithoutCAS(t *testing.T) {
 			}
 			p := &publicationProductFixture{product: product, observed: test.ref}
 			execution := execution{binding: run, task: row, wt: ports.Worktree{Ref: product.Branch},
-				engine: &Executor{Rows: publicationRows{task: row}, Products: p,
+				engine: &Executor{Rows: publicationRows{task: row}, Products: p, ActionPolicy: test.policy,
 					Publication: publicationFenceFixture{candidateState: test.open, revision: revision}}}
 			err := execution.publish(context.Background())
 			if codeOf(err, "") != test.want || (test.want == "" && err != nil) || p.cas != test.cas || p.reads != test.reads {

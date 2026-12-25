@@ -453,6 +453,9 @@ func (s *Local) requireCompletionChecks(ctx context.Context, tx *sql.Tx, t taskR
 	if len(command) == 0 && !bound {
 		return nil
 	}
+	if p == nil {
+		return record.Error(ports.ErrInvalidEvidence)
+	}
 	var passed *bool
 	var attempt *ports.Attempt
 	var event ports.EventID
@@ -470,7 +473,7 @@ func (s *Local) requireCompletionChecks(ctx context.Context, tx *sql.Tx, t taskR
 		if err != nil {
 			return err
 		}
-		if batch == nil || p == nil {
+		if batch == nil {
 			return record.Error(ports.ErrInvalidEvidence)
 		}
 		if !batch.result.Passed || b.Attempt > 0 && batch.attempt != b.Attempt {

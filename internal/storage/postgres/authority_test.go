@@ -11,8 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	parentfixture "github.com/Aias00/agent-task-orchestrator/internal/testfixture/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/testfixture/postgres"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -167,11 +169,12 @@ func TestHeartbeatPreservesConfiguredCapacity(t *testing.T) {
 
 func fixtureAdmission(key string, id ports.TaskID) ports.ClusterAdmission {
 	b := ports.TaskBinding{ID: id, Repository: ports.Repository{Alias: "fixture", Root: "/fixture", Key: "/fixture/.git"}}
+	doc := json.RawMessage(`{"worker_contract":{"acceptance":[]}}`)
 	return ports.ClusterAdmission{
 		Request: ports.RequestIntent{Caller: ports.Caller{Principal: "fixture"}, Key: ports.RequestKey(key), Digest: "fixture-digest", Operation: "submit"},
 		Kind:    ports.CommandSubmit, Task: b, Frozen: &ports.ClusterTask{Task: b,
 			Placement: ports.Placement{Node: ports.NodeBinding{Cluster: "fixture", Node: "node", Instance: "fixture-node"}, Repo: "fixture", LocalTaskID: "local-fixture"},
-			Spec:      ports.FrozenSpec{Repo: b.Repository, Document: json.RawMessage(`{"worker_contract":{"acceptance":[]}}`), Base: "fixture-base", Digest: "fixture-spec"},
+			Spec:      ports.FrozenSpec{Repo: b.Repository, Document: doc, Base: "fixture-base", Digest: contract.SHA256(doc)},
 			RawSpec:   json.RawMessage(`{}`),
 		},
 	}
@@ -207,6 +210,48 @@ func TestAdmissionFaultRollsBackPlacementAndCommand(t *testing.T) {
 	again, e := s.AdmitCommand(ctx, a)
 	if e != nil || !again.Replay || r.Command.ID != again.Command.ID {
 		t.Fatalf("request replay: %v %v", again, e)
+	}
+}
+
+func TestResumeAdmissionReturnsTaskUpdateFault(t *testing.T) {
+	s, ctx := testAuthority(t)
+	const id = ports.TaskID("task-00000000000000000000000000000001")
+	if _, e := s.AdmitCommand(ctx, fixtureAdmission("submit", id)); e != nil {
+		t.Fatal(e)
+	}
+	setup := []string{
+		`UPDATE ato_cluster.nodes SET capabilities=coalesce(capabilities,'{}'::jsonb) ||
+			jsonb_build_object('runtime',jsonb_build_object('execution_policy','` + ports.ObserverOnly + `')) WHERE node_id='node'`,
+		`UPDATE ato_cluster.commands SET state='` + string(ports.CommandAcknowledged) + `' WHERE task_id='` + string(id) + `'`,
+		`UPDATE ato_cluster.tasks SET reserved=false,status='stopped',desired='stop',
+			snapshot='{"execution":{"state":"idle"}}'::jsonb WHERE task_id='` + string(id) + `'`,
+		`CREATE FUNCTION ato_cluster.fail_resume() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+			RAISE EXCEPTION 'fixture lock timeout' USING ERRCODE = 'lock_not_available'; END; $$`,
+		`CREATE TRIGGER fail_resume BEFORE UPDATE ON ato_cluster.tasks FOR EACH ROW
+			WHEN (OLD.status <> 'queued' AND NEW.status = 'queued') EXECUTE FUNCTION ato_cluster.fail_resume()`,
+	}
+	for _, sql := range setup {
+		if _, e := s.Pool.Exec(ctx, sql); e != nil {
+			t.Fatal(e)
+		}
+	}
+	b := ports.TaskBinding{ID: id, Repository: ports.Repository{Alias: "fixture", Root: "/fixture", Key: "/fixture/.git"}}
+	resume := ports.ClusterAdmission{
+		Request: ports.RequestIntent{Caller: ports.Caller{Principal: "fixture"}, Key: "resume", Digest: "fixture-digest", Operation: "resume"},
+		Kind:    ports.CommandResume, Task: b,
+	}
+	if _, e := s.AdmitCommand(ctx, resume); !record.Is(e, ports.ErrBusy) {
+		t.Fatalf("resume admission hid the task update lock timeout: got %v, want BUSY", e)
+	}
+	var count int
+	if e := s.Pool.QueryRow(ctx, `SELECT count(*) FROM ato_cluster.commands WHERE task_id=$1 AND kind='resume'`, id).Scan(&count); e != nil || count != 0 {
+		t.Fatalf("failed resume left %d commands: %v", count, e)
+	}
+	if _, e := s.Pool.Exec(ctx, "DROP TRIGGER fail_resume ON ato_cluster.tasks"); e != nil {
+		t.Fatal(e)
+	}
+	if r, e := s.AdmitCommand(ctx, resume); e != nil || r.Command.Kind != ports.CommandResume {
+		t.Fatalf("resume admission after fault: %v %v", r, e)
 	}
 }
 
@@ -249,7 +294,7 @@ func TestExpiredLeaseAndUnknownKeepCapacityReserved(t *testing.T) {
 func TestParentSlotAndStateRollbackTogether(t *testing.T) {
 	s, ctx := testAuthority(t)
 	spec := json.RawMessage(`{"base_commit":"fixture-base","repo_alias":"fixture","repo_root":"fixture","repo_key":"fixture","max_parallel":1,"order":["child"],"integration_node_id":"node","final_node_id":"node","bindings":{"node":{"root":"/fixture","key":"/fixture/.git"}},"parent":{"base_ref":"fixture-base","worker_contract":{"acceptance":[]}},"nodes":[{"id":"child","node_id":"node","depends_on":[],"spec":{"base_ref":"fixture-base","worker_contract":{"acceptance":[]}}}]}`)
-	p, e := s.CreateParent(ctx, ports.ParentAdmission{Definition: ports.ParentDefinition{Document: spec},
+	p, e := s.CreateParent(ctx, ports.ParentAdmission{Definition: ports.ParentDefinition{Document: parentfixture.Frozen(t, spec)},
 		Request: ports.RequestIntent{Caller: ports.Caller{Principal: "fixture"}, Key: "parent", Digest: "fixture-digest", Operation: "submit"}})
 	if e != nil {
 		t.Fatal(e)

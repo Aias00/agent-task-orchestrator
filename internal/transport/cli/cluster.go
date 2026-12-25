@@ -38,8 +38,23 @@ func bootstrapController(ctx context.Context, cfg controllerConfig) (cluster.Ser
 		return cluster.Service{}, cluster.Scheduler{}, err
 	}
 	service, scheduler, err := cluster.NewController(cfg.Store, cfg.Store, cfg.Store, cfg.RPC, cfg.Grants, ports.OwnerID(owner), cfg.Lease, min(15*time.Second, cfg.Lease/2))
+	if err != nil {
+		return service, scheduler, err
+	}
 	service.ProtectedValues = cfg.Secrets
+	service.ActionPolicy, err = host.ReadActionPolicy(host.LayoutFromEnv())
 	return service, scheduler, err
+}
+
+func boolArgumentFlag(fs *flag.FlagSet, args map[string]any, name, usage string) {
+	fs.BoolFunc(strings.ReplaceAll(name, "_", "-"), usage, func(value string) error {
+		parsed, err := strconv.ParseBool(value)
+		if err != nil {
+			return err
+		}
+		args[name] = parsed
+		return nil
+	})
 }
 
 func runCluster(ctx context.Context, opts Options, argv []string) int {
@@ -115,8 +130,8 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 			return nil
 		})
 		fs.Func("materials", "", func(value string) error {
-			var refs []any
-			if err := json.Unmarshal([]byte(value), &refs); err != nil {
+			refs, err := parseMaterials(value)
+			if err != nil {
 				return err
 			}
 			args["materials"] = refs
@@ -128,12 +143,11 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		fs.Func("command-limit", "", func(v string) error { args["command_limit"] = v; return nil })
 	}
 	for _, name := range []string{"check_history", "stat", "checks_only", "details"} {
-		name := name
-		fs.BoolFunc(strings.ReplaceAll(name, "_", "-"), "", func(v string) error { args[name] = v == "true"; return nil })
+		boolArgumentFlag(fs, args, name, "")
 	}
 	if op == ports.OpLand {
-		fs.BoolFunc("force-review", "Land a stopped or blocked product with passing command checks", func(v string) error { force, err := strconv.ParseBool(v); args["force_review"] = force; return err })
-		fs.BoolFunc("push", "Push the landed branch to origin", func(v string) error { push, err := strconv.ParseBool(v); args["push"] = push; return err })
+		boolArgumentFlag(fs, args, "force_review", "Land a stopped or blocked product with passing command checks")
+		boolArgumentFlag(fs, args, "push", "Push the landed branch to origin")
 	}
 	if fs.Parse(argv[1:]) != nil || fs.NArg() != 0 || *config == "" ||
 		*parentNotices && action != "scheduler" {
@@ -194,12 +208,11 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
-	gw.Backend.Projects = projects
+	if projects != nil {
+		bindProjectBackend(gw, projects)
+	}
 	if store != nil {
 		wireProjectConfigReload(projects, store)
-	}
-	if projects != nil {
-		gw.Backend.Resources = projects
 	}
 	principal := cfg.Auth.Principals[cfg.Auth.StdioPrincipal]
 	switch action {
@@ -209,7 +222,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		if !*stdio || principal.Name == "" {
 			return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 		}
-		defer startProjectDispatch(ctx, opts, gw.Backend.Projects)()
+		defer startProjectDispatch(ctx, opts, gw.Backend.Dispatch)()
 		if err = mcpbridge.RunStdio(ctx, gw, principal, true); err != nil && ctx.Err() == nil {
 			return envelope.ExitCode(ports.ErrInternal)
 		}
@@ -337,7 +350,7 @@ func runClusterHTTP(ctx context.Context, opts Options, cfg controllerConfig, gw 
 		return emit(opts, envelope.FromError(err))
 	}
 	defer closeAssets()
-	defer startProjectDispatch(ctx, opts, gw.Backend.Projects)()
+	defer startProjectDispatch(ctx, opts, gw.Backend.Dispatch)()
 	defer startBoardNotificationOutbox(ctx, opts, gw, store)()
 	api := (&http.Service{
 		Gateway: gw, ConfigSource: store.Current, Ops: catalog.ServerOperations(ports.ClusterAuthority, false),
@@ -372,7 +385,7 @@ func runClusterHTTP(ctx context.Context, opts Options, cfg controllerConfig, gw 
 
 func runClusterScheduler(ctx context.Context, opts Options, cfg controllerConfig, gw *gateway.Gateway,
 	service cluster.Service, scheduler cluster.Scheduler, config string, parentNotices bool) int {
-	stopProjects := startProjectDispatch(ctx, opts, gw.Backend.Projects)
+	stopProjects := startProjectDispatch(ctx, opts, gw.Backend.Dispatch)
 	defer stopProjects()
 	if parentNotices {
 		layout := host.LayoutFromEnv()

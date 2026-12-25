@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"runtime"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -12,6 +13,27 @@ import (
 )
 
 var _ ports.RunProcessEvidenceTx = (*Local)(nil)
+
+func (s *Local) recordRunEnvironmentSnapshot(ctx context.Context, tx *sql.Tx, p ports.RunPreparation, spec ports.FrozenSpec) error {
+	platform, architecture := runtime.GOOS, runtime.GOARCH
+	if platform != "darwin" && platform != "linux" {
+		platform = "unknown"
+	}
+	if architecture != "amd64" && architecture != "arm64" {
+		architecture = "unknown"
+	}
+	scope := contract.RunEnvironmentScope(p.Task, p.RunID)
+	snapshot := ports.RunEnvironmentSnapshot{Version: 1, RunID: p.RunID, Kind: p.Kind, SpecSHA256: spec.Digest,
+		ExecutionPolicy: ports.ObserverOnly, Platform: platform, Architecture: architecture,
+		ChecksOnly: p.ChecksOnly, VerificationOnly: p.VerificationOnly, Declared: contract.DeclaredRunEnvironment(spec.Contract)}
+	digest := contract.RunEnvironmentSnapshotSHA(scope, snapshot)
+	if !contract.ValidRunEnvironmentSnapshot(scope, digest, p.RunID, snapshot) {
+		return record.Error(ports.ErrInvalidEvidence)
+	}
+	_, err := s.event(ctx, tx, p.Task.ID, &p.RunID, ports.RunEnvironmentSnapshotEvent,
+		ports.RunEnvironmentSnapshotReceipt{Scope: scope, Digest: digest, Snapshot: snapshot})
+	return err
+}
 
 func (s *Local) RecordRunChild(ctx context.Context, b ports.RunBinding, id ports.ProcessIdentity, launch *ports.WorkerLaunchEnvironment) error {
 	return s.recordChild(ctx, b, &id, func(tx *sql.Tx, r ports.RunRecord) error {

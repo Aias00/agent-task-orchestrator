@@ -51,8 +51,8 @@ func saveActionObservation(n record.Object, ch ports.ChildSnapshot, r ports.Chil
 	now := time.Now().UTC()
 	// Refresh a continuing observation without writing on every scheduler tick.
 	if prior.ObservedAt != nil && now.Sub(*prior.ObservedAt) < task.ActionObservationTTL/3 &&
-		record.Equal(prior.RunID, o.RunID) && record.Equal(prior.Generation, o.Generation) &&
-		record.Equal(prior.RecoveryEvent, o.RecoveryEvent) && slices.Equal(prior.Questions, o.Questions) &&
+		ports.Equal(prior.RunID, o.RunID) && ports.Equal(prior.Generation, o.Generation) &&
+		ports.Equal(prior.RecoveryEvent, o.RecoveryEvent) && slices.Equal(prior.Questions, o.Questions) &&
 		maps.EqualFunc(prior.QuestionOccurrences, o.QuestionOccurrences, func(a, b ports.DecisionOccurrence) bool { return a.ID == b.ID }) {
 		return
 	}

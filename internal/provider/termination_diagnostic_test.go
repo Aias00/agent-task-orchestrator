@@ -3,9 +3,17 @@ package provider
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
+
+func TestBoundedTerminationKeepsWholeUTF8Runes(t *testing.T) {
+	prefix := strings.Repeat("a", 2047)
+	if got := boundedTermination(prefix + "界"); !utf8.ValidString(got) || got != prefix {
+		t.Fatalf("truncation returned %d bytes of valid UTF-8=%t", len(got), utf8.ValidString(got))
+	}
+}
 
 func TestCodexTerminationDiagnosticRecognizesTypedEvidence(t *testing.T) {
 	for _, tc := range []struct {
@@ -36,5 +44,12 @@ func TestCodexTerminationDiagnosticRecognizesRealLoopGuardEvidence(t *testing.T)
 func TestCodexTerminationDiagnosticRejectsOrdinaryProse(t *testing.T) {
 	if d := codexTerminationDiagnostic([]byte("The worker saw a repeated write_stdin call and continued."), nil, nil, ports.WorkerBatch); d != nil {
 		t.Fatalf("ordinary prose was trusted: %+v", d)
+	}
+}
+
+func TestCodexTerminationDiagnosticDoesNotOverrideValidExitResult(t *testing.T) {
+	payload := []byte(`{"status":"completed","summary":"Provider turn interrupted: the provider stopped the turn, but the task completed.","blocker":"","next_step":""}`)
+	if d := codexTerminationDiagnosticIfUnvalidated(payload, "OK", payload, nil, []byte("Provider turn interrupted: stale prose"), ports.WorkerBatch); d != nil {
+		t.Fatalf("valid exit result was treated as termination: %+v", d)
 	}
 }

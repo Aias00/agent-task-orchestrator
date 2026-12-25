@@ -20,6 +20,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/postgres"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	parentfixture "github.com/Aias00/agent-task-orchestrator/internal/testfixture/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/cli"
@@ -413,6 +414,7 @@ func testExecutionBoardLocal(t *testing.T, questionActions bool) {
 			"max_parallel":1,"order":["step"],"parent":{"worker_contract":{"objective":"Synthetic parent","acceptance":[]}},
 			"nodes":[{"id":"step","depends_on":[],"spec":{"worker_contract":{"objective":"Synthetic member","acceptance":[]}}}]}`,
 			strings.Repeat("a", 40), repo.Alias, repo.Root, repo.Key)
+		parentDoc = parentfixture.Frozen(t, parentDoc)
 		parent, err := local.Parents.CreateParent(ctx, ports.ParentAdmission{
 			Definition: ports.ParentDefinition{Document: parentDoc},
 			Request: ports.RequestIntent{Caller: ports.Caller{Principal: "alice", Authority: ports.LocalAuthority},

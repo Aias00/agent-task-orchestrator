@@ -22,6 +22,14 @@ func BoundCapability(w ports.CapabilityWitness, node ports.NodeBinding) bool {
 // records. The execution host retains paths and native session identifiers.
 func PublicCapabilities(r ports.DoctorReport, node ports.NodeBinding) ports.DoctorReport {
 	out := ports.DoctorReport{Declarations: slices.Clone(r.Declarations), Diagnostics: slices.Clone(r.Diagnostics)}
+	builtins := contract.WorkerCapabilities()
+	if len(r.WorkerCapabilities) > 0 && len(r.WorkerCapabilities) <= len(builtins) {
+		for _, entry := range builtins {
+			if slices.Contains(r.WorkerCapabilities, entry) {
+				out.WorkerCapabilities = append(out.WorkerCapabilities, entry)
+			}
+		}
+	}
 	for i := range out.Diagnostics {
 		out.Diagnostics[i].Path = nil
 		out.Diagnostics[i].Detail = ""

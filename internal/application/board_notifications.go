@@ -9,7 +9,6 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 var (
@@ -33,7 +32,7 @@ func ValidNotificationTarget(channel ports.NotificationChannel, target string) b
 
 type BoardNotifications struct {
 	Store ports.BoardNotificationStore
-	Board ExecutionBoard
+	Board ports.ExecutionBoardService
 	// AuthorizeTarget checks the authenticated caller's current enrollment for
 	// this exact destination. Task visibility is independently checked via Board.
 	AuthorizeTarget func(context.Context, ports.Caller, ports.NotificationRoute) bool
@@ -46,15 +45,19 @@ type BoardNotifications struct {
 	StallCurrent  func(context.Context, *time.Time) bool
 }
 
-type BoardNoticeReceiptPage struct {
-	Deliveries []ports.BoardNotice `json:"deliveries"`
-	Next       string              `json:"next_cursor,omitempty"`
+var _ ports.BoardNotificationService = BoardNotifications{}
+var _ ports.BoardNotificationConfigurator = BoardNotifications{}
+
+// ConfigureBoard returns a request-scoped notification service with the
+// current board projection and policy hooks installed by the composition root.
+func (s BoardNotifications) ConfigureBoard(board ports.ExecutionBoardService, policy func(context.Context) bool) ports.BoardNotificationService {
+	s.Board = board
+	s.PolicyCurrent = policy
+	return s
 }
 
-type NotificationRoutePage struct {
-	Routes []ports.NotificationRoute `json:"routes"`
-	Next   string                    `json:"next_cursor,omitempty"`
-}
+type BoardNoticeReceiptPage = ports.BoardNoticeReceiptPage
+type NotificationRoutePage = ports.NotificationRoutePage
 
 const notificationPageSize = 50
 
@@ -142,7 +145,7 @@ func (s BoardNotifications) Routes(ctx context.Context, c ports.Caller, channel 
 		}
 		for _, route := range routes {
 			if _, _, err := s.current(ctx, c, route); err != nil {
-				if record.Is(err, ports.ErrNotFound) || record.Is(err, ports.ErrForbidden) {
+				if ports.Is(err, ports.ErrNotFound) || ports.Is(err, ports.ErrForbidden) {
 					continue
 				}
 				return out, err
@@ -167,7 +170,7 @@ func (s BoardNotifications) Routes(ctx context.Context, c ports.Caller, channel 
 			}
 			_, _, err = s.current(ctx, c, saved)
 		}
-		if record.Is(err, ports.ErrNotFound) || record.Is(err, ports.ErrForbidden) {
+		if ports.Is(err, ports.ErrNotFound) || ports.Is(err, ports.ErrForbidden) {
 			return out, contract.Error(ports.ErrStaleRequest, nil)
 		}
 		if err != nil {

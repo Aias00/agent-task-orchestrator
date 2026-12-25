@@ -89,6 +89,9 @@ func (s *Store) EnqueueParentControl(ctx context.Context, a ports.ParentControlA
 		if e != nil {
 			return e
 		}
+		if a.Kind == ports.CommandStop && !p.Stop && (p.Status == "completed" || p.Status == "notifying") {
+			return record.Error(ports.ErrNotResumable)
+		}
 		args := record.Object{}
 		if len(a.Arguments) > 0 && (json.Unmarshal(a.Arguments, &args) != nil || args == nil) {
 			return record.Error(ports.ErrInvalidJSON)
@@ -153,7 +156,7 @@ func (s *Store) EnqueueParentControl(ctx context.Context, a ports.ParentControlA
 			if a.ChildName != nil {
 				return record.Error(ports.ErrUsage)
 			}
-			if e = fenceParentStop(ctx, tx, p.Task.ID, p.Epoch); e != nil {
+			if e = fenceParentStop(ctx, tx, p); e != nil {
 				return e
 			}
 			if _, e = tx.Exec(ctx, `UPDATE ato_cluster.workflow_commands SET state='superseded' WHERE workflow_id=$1 AND operation='resume'

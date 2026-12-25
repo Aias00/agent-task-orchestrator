@@ -73,6 +73,7 @@ func Explain(f StatusFacts) StatusExplanation {
 		state = "unknown"
 	}
 	stopped := f.Stop || status == "stopped" || status == "stop_requested"
+	terminal := TerminalState(status)
 	idle := oneOf(state, "idle", "stopped", "verified", "blocked") && (f.Current || f.AuthorityIdle)
 	raw := ""
 	if f.Task.Blocker != nil {
@@ -101,7 +102,7 @@ func Explain(f StatusFacts) StatusExplanation {
 		}) {
 			phase, code = "dependency_wait", "DEPENDENCIES_PENDING"
 		}
-	case !stopped && (oneOf(status, "unknown", "dispatch_unknown", "reconciling", "stopping", "stop_requested") ||
+	case !terminal && (oneOf(status, "unknown", "dispatch_unknown", "reconciling", "stopping", "stop_requested") ||
 		state == "unknown" && (f.RunID != nil || f.HasExecution && !oneOf(status, "passed", "completed", "stopped", "awaiting_acceptance"))):
 		fallback := "EXECUTION_UNKNOWN"
 		if stopped {
@@ -168,7 +169,7 @@ func Explain(f StatusFacts) StatusExplanation {
 		phase, responsible, actions = "orchestrating", "scheduler", append(actions, "stop")
 	}
 
-	if !stopped && f.Recoverable && state == "unknown" {
+	if !terminal && f.Recoverable && state == "unknown" {
 		phase, responsible, actions = "unknown", "human", []string{"inspect_evidence", "recover"}
 	}
 	var refs []ports.EventRef

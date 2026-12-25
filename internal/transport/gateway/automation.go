@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"strconv"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
@@ -32,7 +31,7 @@ func result[T any](value T, err error) envelope.Result {
 }
 
 func (g *Gateway) callAutomation(ctx context.Context, c ports.Caller, op ports.Operation, args map[string]any) envelope.Result {
-	a := g.Backend.Projects
+	a := g.Backend.Automation
 	if a == nil {
 		return envelope.Fail(ports.ErrNotFound, "", nil)
 	}
@@ -54,20 +53,6 @@ func (g *Gateway) callAutomation(ctx context.Context, c ports.Caller, op ports.O
 			return bad
 		}
 		return result(a.TriggerRules(ctx, c, q.Project, q.Cursor))
-	case catalog.OpTriggerPut:
-		var q struct {
-			application.TriggerAdminRequest
-			Project ports.ProjectID `json:"project_id"`
-		}
-		if !decodeArguments(args, &q) || q.Project == "" || q.Rule.Project != "" && q.Rule.Project != q.Project {
-			return bad
-		}
-		q.Rule.Project = q.Project
-		var binding ports.SHA256
-		if a.TriggerSourceCurrent != nil {
-			binding = a.TriggerSourceCurrent(q.Project, q.Rule.ID, q.Rule.Source)
-		}
-		return result(a.PutTriggerRule(ctx, c, q.TriggerAdminRequest, binding))
 	case catalog.OpTriggerGet, catalog.OpTriggerReceipts:
 		var q struct {
 			Project ports.ProjectID `json:"project_id"`
@@ -101,21 +86,6 @@ func (g *Gateway) callAutomation(ctx context.Context, c ports.Caller, op ports.O
 			return bad
 		}
 		return result(a.GetTriggerRule(ctx, c, q.Project, q.Rule, version))
-	case catalog.OpTriggerFire:
-		var q struct {
-			Project  ports.ProjectID       `json:"project_id"`
-			Rule     string                `json:"rule_id"`
-			Request  ports.RequestKey      `json:"request_id"`
-			Delivery ports.TriggerDelivery `json:"delivery"`
-		}
-		if !decodeArguments(args, &q) || q.Request != "" && q.Delivery.Source != "manual" ||
-			q.Request != "" && q.Delivery.ID != "" && string(q.Request) != q.Delivery.ID {
-			return bad
-		}
-		if q.Request != "" {
-			q.Delivery.ID = string(q.Request)
-		}
-		return result(a.FireTrigger(ctx, c, q.Project, q.Rule, q.Delivery))
 	case catalog.OpTriggerReconcile:
 		var q struct {
 			Project ports.ProjectID  `json:"project_id"`
@@ -139,31 +109,12 @@ func (g *Gateway) callAutomation(ctx context.Context, c ports.Caller, op ports.O
 			return bad
 		}
 		return result(a.SettleHistoricalVCS(ctx, c, q.ID, q.Key, q.ExternalDelivery))
-	case catalog.OpVCSCreate:
-		var q application.VCSWriteRequest
-		if !decodeArguments(args, &q) {
-			return bad
-		}
-		return result(a.CreateVCS(ctx, c, q))
-	case catalog.OpVCSBind:
-		var q struct {
-			Key     ports.RequestKey `json:"request_id"`
-			Subject ports.VCSSubject `json:"subject"`
-			Number  int64            `json:"number"`
-		}
-		if !decodeArguments(args, &q) {
-			return bad
-		}
-		return result(a.BindVCS(ctx, c, q.Key, q.Subject, q.Number))
-	case catalog.OpVCSReconcile, catalog.OpVCSRefresh:
+	case catalog.OpVCSReconcile:
 		var q struct {
 			ID ports.RequestKey `json:"receipt_id"`
 		}
 		if !decodeArguments(args, &q) || q.ID == "" {
 			return bad
-		}
-		if op == catalog.OpVCSRefresh {
-			return result(a.RefreshVCS(ctx, c, q.ID))
 		}
 		return result(a.ReconcileVCS(ctx, c, q.ID))
 	case catalog.OpWakeupInbox:

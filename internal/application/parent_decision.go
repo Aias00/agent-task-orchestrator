@@ -8,7 +8,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
@@ -78,7 +77,7 @@ func (a *ParentCommands) Answer(ctx context.Context, c ports.Caller, req ports.A
 		return ports.ControlReceipt{}, err
 	}
 	checkOpen := func(q ports.Question) error {
-		if !record.Equal(q.RunID, ch.RunID) || q.Occurrence != nil && q.Occurrence.Generation != nil && *q.Occurrence.Generation != ch.Generation {
+		if !ports.Equal(q.RunID, ch.RunID) || q.Occurrence != nil && q.Occurrence.Generation != nil && *q.Occurrence.Generation != ch.Generation {
 			return api(ports.ErrStaleRequest)
 		}
 		if ch.RunID == nil {

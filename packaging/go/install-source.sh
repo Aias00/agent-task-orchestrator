@@ -6,6 +6,7 @@ bin_dir=$HOME/.local/bin
 skills_dir=
 services=()
 local_sign=0
+env_wrapper=0
 while (($#)); do
     case $1 in
         --help|-h)
@@ -21,6 +22,7 @@ while (($#)); do
             case $1 in
                 --bin-dir) bin_dir=$2 ;;
                 --skills-dir) skills_dir=$2 ;;
+                --env-wrapper) env_wrapper=1; services+=("$1" "$2") ;;
                 *) services+=("$1" "$2") ;;
             esac
             shift 2 ;;
@@ -29,6 +31,10 @@ while (($#)); do
 done
 if (( local_sign )) && [[ $(uname -s) != Darwin ]]; then
     echo 'ATO installer: --macos-local-sign requires macOS' >&2
+    exit 2
+fi
+if (( env_wrapper )) && [[ $(uname -s) != Darwin ]]; then
+    echo 'ATO installer: --env-wrapper requires macOS' >&2
     exit 2
 fi
 mkdir -p "$bin_dir"

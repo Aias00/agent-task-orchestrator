@@ -144,11 +144,15 @@ func prepareGitGraph(t *testing.T, maxParallel int, finalCommand string, finalMa
 			return ports.ProcessResult{Code: platform.OK, ExitCode: pointer(exit), Cleanup: ports.ProcessExited, Stdout: out}, nil
 		}),
 	}
-	f.executor = &runtime.Executor{Rows: f.store, Runs: f.store, Material: f.store, Verify: f.store,
-		Inspector: f.process, Worktrees: f.repoGit, Products: f.repoGit, Locks: platform.Locks{}, Codec: codec,
-		Checks: checks, Workers: map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: &f.worker},
-		Redact: func(s string) string { return s }, StateRoot: f.root, RuntimeRoot: filepath.Join(f.root, "runtime"),
-	}
+	f.executor = runtime.NewExecutor(
+		runtime.TaskRuntimeDependencies{Rows: f.store, Runs: f.store, Material: f.store},
+		runtime.NewVerificationDeliveryDependencies(f.store, nil, f.repoGit, f.repoGit, nil, checks, nil),
+		runtime.HostExecutionDependencies{
+			Inspector: f.process, Locks: platform.Locks{}, Codec: codec,
+			Workers: map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: &f.worker},
+			Redact:  func(s string) string { return s }, StateRoot: f.root, RuntimeRoot: filepath.Join(f.root, "runtime"),
+		},
+	)
 	launcher := launchFunc{launch: func(_ context.Context, p ports.RunPreparation) (ports.LaunchReceipt, error) {
 		f.launched = append(f.launched, p)
 		return ports.LaunchReceipt{State: ports.EffectApplied}, nil
@@ -176,7 +180,7 @@ func TestParentRecoversUnknownFinalVerification(t *testing.T) {
 	checks.Exec = fixtureExec(func(context.Context, ports.ExecRequest, ports.ExecHooks) (ports.ProcessResult, error) {
 		return ports.ProcessResult{Cleanup: ports.ProcessUnknown}, platform.ErrProcessUnknown
 	})
-	f.executor.Checks = checks
+	*fixtureExecutorFields(f.executor).Checks = checks
 	_ = f.executor.Execute(f.ctx, final)
 	if snapshot := f.tick(t); snapshot.Final.State != "unknown" {
 		t.Fatalf("unresolved final dispatch reported %s", snapshot.Final.State)

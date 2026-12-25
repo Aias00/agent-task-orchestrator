@@ -105,6 +105,9 @@ func (a *Local) recoverRun(call context.Context, c ports.Caller, req ports.Recov
 
 func (a *Local) Ask(ctx context.Context, c ports.Caller, req ports.AskRequest) (ports.Question, error) {
 	var out ports.Question
+	if req.Kind == "action_policy" || strings.HasPrefix(req.Reason, "ACTION_POLICY_APPROVAL:") {
+		return out, api(ports.ErrForbidden)
+	}
 	call, cancel := rpc(ctx)
 	defer cancel()
 	t, other, err := a.selectTask(call, c, ports.OpAsk, targetOf(req.TaskID))
@@ -123,6 +126,9 @@ func (a *Local) Ask(ctx context.Context, c ports.Caller, req ports.AskRequest) (
 }
 
 func (a *Local) OpenTaskQuestion(ctx context.Context, id ports.TaskID, questionID ports.RequestID, req ports.AskRequest) (ports.Question, error) {
+	if req.Kind == "action_policy" || strings.HasPrefix(req.Reason, "ACTION_POLICY_APPROVAL:") {
+		return ports.Question{}, api(ports.ErrForbidden)
+	}
 	if err := task.ValidateQuestion(req); err != nil {
 		return ports.Question{}, err
 	}

@@ -68,6 +68,7 @@ func runAutomation(ctx context.Context, opts Options, argv []string) int {
 	gw := opts.Gateway
 	var repos map[ports.RepoAlias]ports.Repository
 	var cfg auth.Config
+	var app *application.Projects
 	var err error
 	if *controller != "" {
 		cc, err := loadController(ctx, *controller)
@@ -97,10 +98,12 @@ func runAutomation(ctx context.Context, opts Options, argv []string) int {
 			return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 		}
 		c, ctx = auth.NetworkCaller(p, ports.OriginMCP, ports.ClusterAuthority), auth.WithPrincipal(ctx, p)
-		gw.Backend.Projects, err = openClusterProjects(ctx, cc, service, scheduler, true)
+		projects, err := openClusterProjects(ctx, cc, service, scheduler, true)
 		if err != nil {
 			return emit(opts, envelope.FromError(err))
 		}
+		bindProjectBackend(gw, projects)
+		app = projects
 	} else {
 		if opts.Host == nil {
 			return bad()
@@ -130,8 +133,8 @@ func runAutomation(ctx context.Context, opts Options, argv []string) int {
 			return emit(opts, envelope.FromError(err))
 		}
 		repos = opts.Host.Queries.Repos
+		app = opts.Host.Projects
 	}
-	app := gw.Backend.Projects
 	var args map[string]any
 	if *input != "" && (operation || action == "bootstrap" || action == "issue-timeline") {
 		if err := readConfig(*input, &args); err != nil {

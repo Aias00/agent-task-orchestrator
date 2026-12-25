@@ -13,6 +13,8 @@ type ExecutionBoard struct {
 	Reader ports.ExecutionBoardReader
 }
 
+var _ ports.ExecutionBoardService = ExecutionBoard{}
+
 func (b ExecutionBoard) Page(ctx context.Context, caller ports.Caller, query ports.ExecutionBoardQuery) (ports.ExecutionBoardPage, error) {
 	if b.Reader == nil {
 		return ports.ExecutionBoardPage{}, contract.Error(ports.ErrUnsupportedCapability, nil)

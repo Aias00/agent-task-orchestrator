@@ -66,9 +66,17 @@ func TestLifecycleIngressQuotaAndPrincipalPaging(t *testing.T) {
 		a.TaskID, a.Outcome = fixtureTask, "accepted"
 		must(t, s.FinishIngress(ctx, a))
 	}
+	rejected := ports.IngressAttempt{ID: "rejected", Principal: "first", Authority: ports.LocalAuthority, Operation: ports.OpSubmit, Transport: "rest"}
+	must(t, s.StartIngress(ctx, rejected))
+	rejected.TaskID, rejected.Outcome = fixtureTask, "rejected"
+	must(t, s.FinishIngress(ctx, rejected))
 	got, err := s.TaskIngress(ctx, []ports.TaskID{fixtureTask}, "first", ports.LocalAuthority, 0, 1)
 	if err != nil || len(got) != 1 || got[0].Principal != "first" {
 		t.Fatalf("principal page = %+v, %v", got, err)
+	}
+	got, err = s.TaskIngress(ctx, []ports.TaskID{fixtureTask}, "", ports.LocalAuthority, 0, 10)
+	if err != nil || len(got) != 2 || got[0].ID != "first" || got[1].ID != "second" {
+		t.Fatalf("local authority page = %+v, %v", got, err)
 	}
 }
 

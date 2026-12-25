@@ -49,9 +49,6 @@ func init() {
 			scope, mutation = ports.ScopeRead, false
 		}
 		LocalOperations[op] = OperationMeta{op, scope, description, mutation, "ato_" + string(op)}
-		if mutation {
-			Mutations[op] = true
-		}
 	}
 	LocalRoutes = append(LocalRoutes, collaborationRoutes...)
 }

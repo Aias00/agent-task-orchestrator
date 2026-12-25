@@ -23,6 +23,8 @@ var Version = "2.10.1"
 var probePath = regexp.MustCompile(`^/[A-Za-z0-9_./-]+$`)
 
 type settings struct {
+	ActionPolicy      json.RawMessage `json:"action_policy"`
+	actionPolicy      contract.ActionPolicy
 	WorkerReleases    provider.WorkerReleaseConfig `json:"worker_versions"`
 	WorktreeStorage   gitops.WorktreeStorage       `json:"worktree_storage"`
 	Guest             *platform.GuestSettings      `json:"macos_test_guest"`
@@ -50,7 +52,27 @@ func readSettings(layout Layout) (settings, error) {
 	if err != nil || json.Unmarshal(raw, &cfg) != nil {
 		return cfg, contract.Error(ports.ErrInvalidServerConfig, nil)
 	}
+	if cfg.ActionPolicy != nil {
+		object, err := contract.ParseObject(raw, ports.ErrInvalidServerConfig)
+		if err != nil || object["action_policy"] == nil {
+			return cfg, contract.Error(ports.ErrInvalidServerConfig, nil)
+		}
+		for key := range object {
+			if key != "action_policy" && strings.EqualFold(key, "action_policy") {
+				return cfg, contract.Error(ports.ErrInvalidServerConfig, nil)
+			}
+		}
+		cfg.actionPolicy, err = contract.ParseActionPolicy(cfg.ActionPolicy)
+		if err != nil {
+			return cfg, err
+		}
+	}
 	return cfg, nil
+}
+
+func ReadActionPolicy(layout Layout) (contract.ActionPolicy, error) {
+	cfg, err := readSettings(layout)
+	return cfg.actionPolicy, err
 }
 
 func (s settings) muted(root string) bool {
@@ -149,8 +171,8 @@ func newExecutor(store *sqlite.Local, layout Layout, git *gitops.Repository, ada
 		adapter.Config.ManagedWorktreePath = git.LocalStorage.Contains
 	}
 	workers := make(map[ports.ProviderKind]ports.WorkerAdapter)
-	for _, kind := range []ports.ProviderKind{ports.ProviderCodex, ports.ProviderClaude, ports.ProviderCursor, ports.ProviderPi, ports.ProviderDSH} {
-		workers[kind] = adapter
+	for _, capability := range contract.WorkerCapabilities() {
+		workers[capability.Provider] = adapter
 	}
 	reviewers := make(map[ports.ProviderKind]ports.ReviewAdapter)
 	for _, kind := range []ports.ProviderKind{ports.ProviderCodex, ports.ProviderClaude, ports.ProviderAGY, ports.ProviderACPX} {
@@ -172,31 +194,32 @@ func newExecutor(store *sqlite.Local, layout Layout, git *gitops.Repository, ada
 	if exe, err := os.Executable(); err == nil && probePath.MatchString(exe) {
 		probeCommand = exe + " system check-worker-test-env loopback"
 	}
-	return &runtime.Executor{
-		Version: Version,
-		Rows:    store, Runs: store, Control: store, Material: store, Live: store, ACP: store,
-		Verify: store, Proof: store, Worktrees: git, Products: git, Publication: store,
-		Inspector: adapter.Inspector, Locks: platform.Locks{}, Codec: contract.Codec{},
-		Checks: checks, HostCheckHandoffs: store, HostCheckProbeCommand: probeCommand,
-		HostCheckSites: func(_ context.Context, _ ports.TaskBinding, node ports.NodeBinding) ([]ports.HostCheckSite, error) {
-			return []ports.HostCheckSite{verification.LocalCheckSite{Checks: checks,
-				Identity: ports.HostCheckIdentity{Principal: "ato-check", Role: ports.ProcessCheck, Node: node}}}, nil
+	return runtime.NewExecutor(
+		runtime.NewTaskRuntimeDependencies(store),
+		runtime.NewVerificationDeliveryDependencies(
+			store, store, git, git, store, checks, verification.Packages{
+				Git: git, Exec: adapter.Exec, ProtectedValues: secrets,
+				Env:          provider.Environment(os.Environ(), credentials, secrets),
+				PrivatePaths: []string{layout.StateRoot, privateHome("CODEX_HOME", ".codex")},
+			}),
+		runtime.HostExecutionDependencies{
+			Version: Version, Inspector: adapter.Inspector, Locks: platform.Locks{}, Codec: contract.Codec{},
+			Workers: workers, Reviewers: reviewers, RuntimeRoot: layout.RuntimeRoot, StateRoot: layout.StateRoot,
+			HostCheckProbeCommand: probeCommand,
+			HostCheckSites: func(_ context.Context, _ ports.TaskBinding, node ports.NodeBinding) ([]ports.HostCheckSite, error) {
+				return []ports.HostCheckSite{verification.LocalCheckSite{Checks: checks,
+					Identity: ports.HostCheckIdentity{Principal: "ato-check", Role: ports.ProcessCheck, Node: node}}}, nil
+			},
+			WorkerOptions: func(ctx context.Context, task ports.TaskRecord, agent ports.AgentSelection) ([]string, error) {
+				if agent.Kind != ports.ProviderCodex || agent.Model != nil || adapter.Config.CodexDefaultModel != "" ||
+					task.Origin.Kind != "codex" || task.Origin.SessionID == nil {
+					return nil, nil
+				}
+				return codexSessionSelection(ctx, adapter.Config.CodexHome, *task.Origin.SessionID), nil
+			},
+			Redact: func(s string) string { return string(provider.Redact([]byte(s), redactionSecrets)) },
 		},
-		Packages: verification.Packages{
-			Git: git, Exec: adapter.Exec, ProtectedValues: secrets,
-			Env:          provider.Environment(os.Environ(), credentials, secrets),
-			PrivatePaths: []string{layout.StateRoot, privateHome("CODEX_HOME", ".codex")},
-		},
-		Workers: workers, Reviewers: reviewers, RuntimeRoot: layout.RuntimeRoot, StateRoot: layout.StateRoot,
-		WorkerOptions: func(ctx context.Context, task ports.TaskRecord, agent ports.AgentSelection) ([]string, error) {
-			if agent.Kind != ports.ProviderCodex || agent.Model != nil || adapter.Config.CodexDefaultModel != "" ||
-				task.Origin.Kind != "codex" || task.Origin.SessionID == nil {
-				return nil, nil
-			}
-			return codexSessionSelection(ctx, adapter.Config.CodexHome, *task.Origin.SessionID), nil
-		},
-		Redact: func(s string) string { return string(provider.Redact([]byte(s), redactionSecrets)) },
-	}
+	)
 }
 
 // Doctor reports declarations and local installation diagnostics. Callers

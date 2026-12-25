@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
@@ -184,7 +185,7 @@ func (a Adapter) runBatch(ctx context.Context, req ports.WorkerRequest, exe stri
 		return workerFailure(status, "SECRET_IN_WORKER_OUTPUT", "Worker result contained a credential.", result.ExitCode), nil
 	}
 	if kind == ports.ProviderCodex {
-		if termination := codexTerminationDiagnostic(Redact(payload, secrets), stdout, stderr, req.Agent.Transport); termination != nil {
+		if termination := codexTerminationDiagnosticIfUnvalidated(payload, code, Redact(payload, secrets), stdout, stderr, req.Agent.Transport); termination != nil {
 			termination.ExitCode = result.ExitCode
 			out := workerFailure(status, termination.Code, termination.Reason, result.ExitCode)
 			out.Termination = termination
@@ -262,6 +263,15 @@ func (a Adapter) runBatch(ctx context.Context, req ports.WorkerRequest, exe stri
 	return out, nil
 }
 
+func codexTerminationDiagnosticIfUnvalidated(payload []byte, code ports.ErrorCode, redactedPayload, stdout, stderr []byte, runtime ports.WorkerTransport) *ports.WorkerTerminationDiagnostic {
+	if code == ok {
+		if _, err := contract.ValidateWorkerResult(payload); err == nil {
+			return nil
+		}
+	}
+	return codexTerminationDiagnostic(redactedPayload, stdout, stderr, runtime)
+}
+
 // codexTerminationDiagnostic accepts only the provider/runtime's stable
 // termination prefixes and Codex's loop-guard worker-result sentence.
 // Ordinary worker prose that happens to mention tools or interruptions remains
@@ -319,7 +329,11 @@ func codexTerminationLine(value string, runtime ports.WorkerTransport) *ports.Wo
 func boundedTermination(value string) string {
 	value = strings.TrimSpace(value)
 	if len(value) > 2048 {
-		return value[:2048]
+		n := 2048
+		for n > 0 && !utf8.RuneStart(value[n]) {
+			n--
+		}
+		return value[:n]
 	}
 	return value
 }
@@ -417,6 +431,11 @@ func claudeAuth(row object) bool {
 
 var jsonFence = regexp.MustCompile("(?s)^\x60\x60\x60json[ \\t]*\\r?\\n(.*?)\\r?\\n\x60\x60\x60$")
 
+// Cursor sometimes describes the two Git credential record prefixes literally.
+// A bare "password= value" is still an assignment. Only normalize a list of
+// empty field names followed by a description of the record format.
+var cursorGitFields = regexp.MustCompile(`\b(?:username=[ \t]+(?:and|or)[ \t]+password=|password=[ \t]+(?:and|or)[ \t]+username=)[ \t]+(?:lines|fields|keys|prefixes)[.,;]?(?:[ \t\r\n]|$)`)
+
 func cursorDocument(value []byte) []byte {
 	var content string
 	if json.Unmarshal(value, &content) == nil && len(value) > 0 && value[0] == '"' {
@@ -424,9 +443,21 @@ func cursorDocument(value []byte) []byte {
 	}
 	value = bytes.TrimSpace(value)
 	if fields := jsonFence.FindSubmatch(value); len(fields) == 2 {
-		return fields[1]
+		value = fields[1]
 	}
-	return value
+	doc, err := decode(value)
+	if err != nil || field[string](doc, "status") != string(ports.WorkerCompleted) {
+		return value
+	}
+	summary := field[string](doc, "summary")
+	clean := cursorGitFields.ReplaceAllStringFunc(summary, func(list string) string {
+		return strings.ReplaceAll(list, "=", "")
+	})
+	if clean == summary {
+		return value
+	}
+	doc["summary"] = jsonData(clean)
+	return jsonData(doc)
 }
 
 func cursorResult(stdout []byte) ([]byte, bool, error) {
@@ -435,7 +466,7 @@ func cursorResult(stdout []byte) ([]byte, bool, error) {
 		return cursorDocument(trimmed), false, nil
 	}
 	if doc, err := decode(trimmed); err == nil && doc["type"] == nil {
-		return trimmed, false, nil
+		return cursorDocument(trimmed), false, nil
 	}
 	var assistant string
 	var terminal object

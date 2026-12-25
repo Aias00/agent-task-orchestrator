@@ -547,7 +547,15 @@ monitor:
 	if inputDone != nil && streams.Err() == nil {
 		select {
 		case inputErr = <-inputDone:
+			inputDone = nil
 		case <-streams.Done():
+		}
+	}
+	if inputDone != nil {
+		select {
+		case inputErr = <-inputDone:
+		case <-time.After(time.Second):
+			cancel()
 		}
 	}
 	if stdout.err != nil || stderr.err != nil {

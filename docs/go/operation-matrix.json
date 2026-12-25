@@ -95,7 +95,9 @@
           "node",
           "scripts/run_operation_matrix.mjs",
           "--only",
-          "worker_version_upgrade"
+          "worker_version_upgrade",
+          "--postgres-bin",
+          "<fixed PostgreSQL bin directory>"
         ],
         "cases": {
           "go:./internal/integrationtests#TestClusterWorkerVersionManagement": "Exercise the controller gateway and authenticated RPC with a synthetic release.",
@@ -173,7 +175,7 @@
           "runtime_status"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/runtime_status": "Assert REST scope denial. Check the drain flag. drain also reopens both ledgers, replays a receipt and rejects changed intent."
+          "go:./internal/integrationtests#TestOperationMatrixPublic/runtime_status": "Assert REST scope denial and verify that the isolated runtime starts out undrained."
         },
         "pending": "Compare cluster maintenance status, pending commands and live process identity under current grants."
       },
@@ -213,7 +215,7 @@
           "runtime_drain"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/runtime_drain": "Assert REST scope denial. Check the drain flag. drain also reopens both ledgers, replays a receipt and rejects changed intent."
+          "go:./internal/integrationtests#TestOperationMatrixPublic/runtime_drain": "Assert REST scope denial, verify the drain flag, then reopen both ledgers to replay the receipt and reject changed intent."
         },
         "pending": "Validate Go public controller drain/reopen with queued work and current scheduler ownership."
       },
@@ -253,7 +255,7 @@
           "repositories"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/repositories": "Assert REST scope denial. Check allowed alias or empty-list projection."
+          "go:./internal/integrationtests#TestOperationMatrixPublic/repositories": "Assert REST scope denial and verify that the response exposes only the allowed repository alias."
         },
         "pending": "Exercise Go controller grant changes and per-node aliases against a temporary PG controller."
       },
@@ -378,7 +380,7 @@
           "list"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixPublic/list": "Assert REST scope denial. Check allowed alias or empty-list projection.",
+          "go:./internal/integrationtests#TestOperationMatrixPublic/list": "Assert REST scope denial and verify the empty task list for the authorized principal.",
           "go:./internal/cluster#TestListUsesMemberIDsAndCurrentGrantsAcrossHistoricalPages": "Go controller read uses historical member IDs and current grants.",
           "go:./internal/integrationtests#TestC03HistoricalParentMemberPages": "Go local REST pages historical children and final, and rechecks current repository visibility.",
           "go:./cmd/ato#TestLocalListRepositoryPaths": "Go actual CLI lists only the selected canonical repository and enforces scoped aliases."
@@ -645,7 +647,7 @@
         },
         "pending": "Run positive Go cluster public STOP on reachable and unreachable members with temporary PG and verify the node proof."
       },
-      "binding": "standalone STOP or parent propagation; no child STOP",
+      "binding": "standalone STOP or parent propagation; a child selector does not stop a child independently",
       "go_source": [
         "internal/application/control.go",
         "internal/application/parent.go",
@@ -2419,7 +2421,9 @@
           "node",
           "scripts/run_operation_matrix.mjs",
           "--only",
-          "mcp.tools_call"
+          "mcp.tools_call",
+          "--postgres-bin",
+          "<fixed PostgreSQL bin directory>"
         ],
         "cases": {
           "go:./internal/integrationtests#TestC16RESTMCPCredentialsAndNodeIncarnation": "Go MCP call cannot inherit a privileged session and verifies current scope.",
@@ -4661,7 +4665,7 @@
       },
       "binding": "sample/reduce only; quit never STOPs executor",
       "go_source": [
-        "internal/observer/sample.go",
+        "internal/observer/sample_cycle.go",
         "internal/storage/sqlite/observer.go",
         "internal/presentation/watchdog.go"
       ],

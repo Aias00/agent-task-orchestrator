@@ -57,7 +57,7 @@ func TestRetryPublishedContentChecksOnlyRecheck(t *testing.T) {
 				return regressionVerdict("approve")
 			}
 			products := &retryPublicationProducts{Products: r.engine.Products}
-			r.engine.Products = products
+			*fixtureExecutorFields(r.engine).Products = products
 			initial := r.run(t, "completed", "")
 			if initial.HostGit == nil || initial.HostGit.State != ports.EffectApplied || initial.HostGit.Candidate.Commit == initial.Spec.Base {
 				t.Fatalf("initial publication missing: %+v", initial.HostGit)
@@ -138,14 +138,14 @@ func TestRetryRecheckLegacyTaskPublication(t *testing.T) {
 	git := fixtureGit(t, r.localFixture)
 	git(r.repo.Root, "branch", "-M", "main")
 	products := r.engine.Products
-	r.engine.Products = legacyTaskPublisher{Products: products, git: git}
+	*fixtureExecutorFields(r.engine).Products = legacyTaskPublisher{Products: products, git: git}
 	initial := r.run(t, "completed", "")
 	c := initial.HostGit.Candidate
 	if c.Commit == c.Expected || initial.HostGit.State != ports.EffectApplied || string(git(r.repo.Root, "rev-parse", c.Ref)) != string(c.Commit) {
 		t.Fatal("expected a completed task-ref publication with a changed product")
 	}
 
-	r.engine.Products = products
+	*fixtureExecutorFields(r.engine).Products = products
 	r.prep.ChecksOnly = true
 	r.prepareRecheck(t)
 	row := r.run(t, "completed", "")
@@ -163,7 +163,7 @@ func TestRetryUpgradeWitnessedLegacyCandidate(t *testing.T) {
 	git := fixtureGit(t, r.localFixture)
 	git(r.repo.Root, "branch", "-M", "main")
 	products := r.engine.Products
-	r.engine.Products = retryPublicationFault{
+	*fixtureExecutorFields(r.engine).Products = retryPublicationFault{
 		Products: legacyTaskPublisher{Products: products, git: git},
 		afterCAS: func(ports.GitPublication) error { return errors.New("lost legacy settlement") },
 	}
@@ -175,7 +175,7 @@ func TestRetryUpgradeWitnessedLegacyCandidate(t *testing.T) {
 		string(git(r.repo.Root, "rev-parse", "main")) != string(c.Expected) {
 		t.Fatal("expected only the legacy task branch CAS to have completed")
 	}
-	r.engine.Products = products
+	*fixtureExecutorFields(r.engine).Products = products
 	retryPrepareKind(t, r, ports.RunHostGit)
 	landed := r.run(t, "completed", "")
 	if landed.HostGit.Candidate.Commit != c.Commit || string(git(r.repo.Root, "rev-parse", "main")) != string(c.Commit) {
@@ -280,7 +280,7 @@ func TestRetryHostGitCASPreservesCompetingRef(t *testing.T) {
 	r := newReviewRegression(t, nil, nil, retryOptIn)
 	git := fixtureGit(t, r.localFixture)
 	var foreign string
-	r.engine.Products = retryPublicationFault{Products: r.engine.Products, beforeCAS: func(c ports.GitCandidate) {
+	*fixtureExecutorFields(r.engine).Products = retryPublicationFault{Products: r.engine.Products, beforeCAS: func(c ports.GitCandidate) {
 		tree := string(git(r.repo.Root, "rev-parse", string(c.Expected)+"^{tree}"))
 		foreign = string(git(r.repo.Root, "commit-tree", tree, "-p", string(c.Expected), "-m", "concurrent commit"))
 		git(r.repo.Root, "update-ref", c.Ref, foreign, string(c.Expected))
@@ -309,7 +309,7 @@ func TestRetryHostGitFencesStopAndOwnerLoss(t *testing.T) {
 	for _, name := range []string{"stop", "owner"} {
 		t.Run(name, func(t *testing.T) {
 			r := newReviewRegression(t, nil, nil, retryOptIn)
-			r.engine.Products = retryPublicationFault{Products: r.engine.Products, beforePrepare: func(ports.Worktree) error {
+			*fixtureExecutorFields(r.engine).Products = retryPublicationFault{Products: r.engine.Products, beforePrepare: func(ports.Worktree) error {
 				if name == "stop" {
 					_, err := r.store.RequestStop(r.ctx, ports.StopRequest{TaskID: taskOne, ExpectedRun: &r.prep.RunID})
 					must(t, err)
@@ -340,7 +340,7 @@ func TestRetryHostGitResumesOnlyVerifiedProduct(t *testing.T) {
 	git := fixtureGit(t, r.localFixture)
 	wt := r.prep.Worktree
 	path := filepath.Join(wt.Path, "app.py")
-	r.engine.Products = retryPublicationFault{Products: baseProducts, beforePrepare: func(ports.Worktree) error {
+	*fixtureExecutorFields(r.engine).Products = retryPublicationFault{Products: baseProducts, beforePrepare: func(ports.Worktree) error {
 		return os.WriteFile(path, []byte("drift after checks"), 0600)
 	}}
 	requireCode(t, r.engine.Execute(r.ctx, r.prep), ports.ErrProductChanged)
@@ -349,7 +349,7 @@ func TestRetryHostGitResumesOnlyVerifiedProduct(t *testing.T) {
 	}
 	must(t, os.WriteFile(path, []byte("# turn 1"), 0600))
 	retryPrepareKind(t, r, ports.RunHostGit)
-	r.engine.Products = retryPublicationFault{Products: baseProducts, beforePrepare: func(ports.Worktree) error {
+	*fixtureExecutorFields(r.engine).Products = retryPublicationFault{Products: baseProducts, beforePrepare: func(ports.Worktree) error {
 		return contract.Error(ports.ErrHostGitFailed, nil)
 	}}
 	requireCode(t, r.engine.Execute(r.ctx, r.prep), ports.ErrHostGitFailed)
@@ -357,7 +357,7 @@ func TestRetryHostGitResumesOnlyVerifiedProduct(t *testing.T) {
 		t.Fatal("failed preparation moved the ref")
 	}
 	retryPrepareKind(t, r, ports.RunHostGit)
-	r.engine.Products = baseProducts
+	*fixtureExecutorFields(r.engine).Products = baseProducts
 	row := r.run(t, "completed", "")
 	doc := decode[map[string]json.RawMessage](t, row.Product.Document)
 	data := decode[map[string]any](t, doc["host_finalization"])
@@ -380,11 +380,19 @@ func TestRetryHostGitLandsAfterCheckoutConflict(t *testing.T) {
 	must(t, os.WriteFile(path, []byte("local edit"), 0600))
 	row := r.run(t, "blocked", ports.ErrHostGitConflict)
 	c := row.HostGit.Candidate
+	if row.HostGit.Conflict == nil {
+		t.Fatal("original conflict evidence missing")
+	}
 	if string(git(r.repo.Root, "rev-parse", c.Ref)) != string(c.Commit) || string(git(r.repo.Root, "rev-parse", "main")) != string(c.Expected) {
 		t.Fatal("missing task witness or premature primary branch update")
 	}
 	git(r.repo.Root, "restore", "--", "app.py")
 	retryPrepareKind(t, r, ports.RunHostGit)
+	pending, err := r.store.Task(r.ctx, taskOne)
+	must(t, err)
+	if pending.HostGit == nil || pending.HostGit.Conflict != nil {
+		t.Fatalf("retry retained stale conflict evidence: %+v", pending.HostGit)
+	}
 	row = r.run(t, "completed", "")
 	if row.HostGit.Candidate.Commit != c.Commit || string(git(r.repo.Root, "rev-parse", "main")) != string(c.Commit) ||
 		len(git(r.repo.Root, "status", "--porcelain=v1")) != 0 || r.workerCalls != 1 {
@@ -395,13 +403,13 @@ func TestRetryHostGitLandsAfterCheckoutConflict(t *testing.T) {
 func TestRetryHostGitRejectsMismatchedCheckOnRecovery(t *testing.T) {
 	r := newReviewRegression(t, nil, nil, retryOptIn)
 	baseProducts := r.engine.Products
-	r.engine.Products = retryPublicationFault{Products: baseProducts, beforePrepare: func(ports.Worktree) error {
+	*fixtureExecutorFields(r.engine).Products = retryPublicationFault{Products: baseProducts, beforePrepare: func(ports.Worktree) error {
 		return contract.Error(ports.ErrHostGitFailed, nil)
 	}}
 	requireCode(t, r.engine.Execute(r.ctx, r.prep), ports.ErrHostGitFailed)
 	retrySQL(t, r, "UPDATE checks SET product_id=? WHERE task_id=?", "product-"+strings.Repeat("1", 64), taskOne)
 	retryPrepareKind(t, r, ports.RunHostGit)
-	r.engine.Products = retryPublicationFault{Products: baseProducts, beforeCAS: func(ports.GitCandidate) {
+	*fixtureExecutorFields(r.engine).Products = retryPublicationFault{Products: baseProducts, beforeCAS: func(ports.GitCandidate) {
 		t.Fatal("published after receipt tampering")
 	}}
 	requireCode(t, r.engine.Execute(r.ctx, r.prep), ports.ErrChecksRequired)
@@ -416,7 +424,7 @@ func TestRetryHostGitRecoversLostSettlementWithoutNewEffects(t *testing.T) {
 	git := fixtureGit(t, r.localFixture)
 	p := &retryPublicationProducts{Products: r.engine.Products}
 	lost := errors.New("synthetic loss after ref update")
-	r.engine.Products = retryPublicationFault{Products: p, afterCAS: func(pub ports.GitPublication) error {
+	*fixtureExecutorFields(r.engine).Products = retryPublicationFault{Products: p, afterCAS: func(pub ports.GitPublication) error {
 		if pub.State != ports.EffectApplied || pub.RefHead == nil {
 			t.Fatalf("effect did not precede crash: %+v", pub)
 		}
@@ -430,7 +438,7 @@ func TestRetryHostGitRecoversLostSettlementWithoutNewEffects(t *testing.T) {
 		t.Fatalf("unsettled ref update lost its candidate: %+v", pending.HostGit)
 	}
 	retryPrepareKind(t, r, ports.RunHostGit)
-	r.engine.Products = p
+	*fixtureExecutorFields(r.engine).Products = p
 	row := r.run(t, "completed", "")
 	events, err := r.store.Events(r.ctx, taskOne, nil, 200)
 	must(t, err)
@@ -528,7 +536,7 @@ func TestRetryHostGitWorkspaceWritesAndRetainsEvidence(t *testing.T) {
 		return regressionVerdict("approve")
 	}
 	baseProducts := r.engine.Products
-	r.engine.Products = retryPublicationFault{Products: baseProducts, beforePrepare: func(ports.Worktree) error {
+	*fixtureExecutorFields(r.engine).Products = retryPublicationFault{Products: baseProducts, beforePrepare: func(ports.Worktree) error {
 		return os.Chmod(gitdir, mode)
 	}}
 	published := r.run(t, "completed", "")
@@ -593,7 +601,7 @@ func TestRetryHostGitUncertainCandidateDoesNotReissueCAS(t *testing.T) {
 	file := filepath.Join(wt.Path, "app.py")
 	git := fixtureGit(t, r.localFixture)
 	products := &retryPublicationProducts{Products: r.engine.Products}
-	r.engine.Products = retryPublicationFault{Products: products, beforeCAS: func(ports.GitCandidate) {
+	*fixtureExecutorFields(r.engine).Products = retryPublicationFault{Products: products, beforeCAS: func(ports.GitCandidate) {
 		must(t, os.WriteFile(file, []byte("drift after candidate saved"), 0600))
 	}}
 	requireCode(t, r.engine.Execute(r.ctx, r.prep), ports.ErrProductChanged)
@@ -605,7 +613,7 @@ func TestRetryHostGitUncertainCandidateDoesNotReissueCAS(t *testing.T) {
 	}
 	must(t, os.WriteFile(file, []byte("# turn 1"), 0600))
 	retryPrepareKind(t, r, ports.RunHostGit)
-	r.engine.Products = products
+	*fixtureExecutorFields(r.engine).Products = products
 	requireCode(t, r.engine.Execute(r.ctx, r.prep), ports.ErrRequestUnresolved)
 	final, err := r.store.Task(r.ctx, taskOne)
 	must(t, err)

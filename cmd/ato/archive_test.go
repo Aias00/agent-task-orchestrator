@@ -16,6 +16,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
+	parentfixture "github.com/Aias00/agent-task-orchestrator/internal/testfixture/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
@@ -253,15 +254,17 @@ func TestWorktreeArchiveParentMemberCLI(t *testing.T) {
 	defer parents.Close()
 	base := strings.TrimSpace(string(archiveGit(t, f.repo, "rev-parse", "HEAD")))
 	doc := ports.JSONDocument(fmt.Sprintf(`{"base_ref":%q,"repo":%q,"schema_version":1,"worker_contract":{"acceptance":[]}}`, base, f.repo))
-	parent, err := parents.CreateParent(ctx, ports.ParentAdmission{Definition: ports.ParentDefinition{Document: ports.JSONDocument(fmt.Sprintf(
+	parent, err := parents.CreateParent(ctx, ports.ParentAdmission{Definition: ports.ParentDefinition{Document: parentfixture.Frozen(t, ports.JSONDocument(fmt.Sprintf(
 		`{"repo_root":%q,"repo_key":%q,"base_commit":%q,"max_parallel":1,"order":["child"],"parent":%s,"nodes":[{"id":"child","depends_on":[],"spec":%s}]}`,
-		f.repo, filepath.Join(f.repo, ".git"), base, doc, doc))},
+		f.repo, filepath.Join(f.repo, ".git"), base, doc, doc)))},
 		Request: ports.RequestIntent{Caller: auth.LocalCaller(), Operation: ports.OpSubmit, Key: "fixture", Digest: "fixture-digest"}})
 	requireNoError(t, err)
 	member := parent.Children[0].Task.ID
 	old, _ := archiveCheckout(t, f, member, member)
 	physical := record.StableTaskID(parent.Task.ID, "execution/child/2")
-	wt, spec := archiveCheckout(t, f, member, physical)
+	wt, _ := archiveCheckout(t, f, member, physical)
+	spec, err := contract.RebaseTask(parent.Definition.Children[0].Spec, ports.GitOID(base), "")
+	requireNoError(t, err)
 	db := archiveDB(t, layout.TasksDB)
 	parentDB := archiveDB(t, sqlite.ParentPath(layout.TasksDB))
 	// Insert a historical child row with no Go admission event. Its logical

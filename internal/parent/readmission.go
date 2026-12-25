@@ -65,7 +65,7 @@ func (b LocalBackend) verifyReadmission(ctx context.Context, ex ports.ChildExecu
 	if p == nil || p.Task.ID != ex.Parent || p.Epoch != f.ControlEpoch || p.Stop ||
 		p.Status == "stopped" || p.Status == "completed" || p.Status == "notifying" ||
 		f.ParentID != ex.Parent || f.ChildName != ch.Task.ChildName || f.Generation != ch.Generation ||
-		!record.Equal(f.RunID, ch.RunID) || f.ManifestSHA == nil || *f.ManifestSHA != m.Digest ||
+		!ports.Equal(f.RunID, ch.RunID) || f.ManifestSHA == nil || *f.ManifestSHA != m.Digest ||
 		row.Origin.Kind != "child_task" || row.Worktree == nil || row.WorktreeState != "present" || row.Spec.Base != ex.Frozen.Base ||
 		row.Spec.Digest != ex.Frozen.Digest || row.Spec.Repo.Root != ex.Frozen.Repo.Root || row.Spec.Repo.Key != ex.Frozen.Repo.Key {
 		return bad
@@ -83,14 +83,14 @@ func (b LocalBackend) verifyReadmission(ctx context.Context, ex ports.ChildExecu
 	generation := record.Get[*ports.Generation](fields, "generation")
 	if generation == nil || *generation != ch.Generation || authoritative.Child.Task.ID != ch.Task.ID ||
 		ch.Task.ID != record.StableTaskID(ex.Parent, ch.Task.ChildName) || authoritative.Child.State != ch.State ||
-		!record.Equal(authoritative.Child.RunID, ch.RunID) || authoritative.Manifest.Digest != m.Digest ||
+		!ports.Equal(authoritative.Child.RunID, ch.RunID) || authoritative.Manifest.Digest != m.Digest ||
 		authoritative.Frozen.Digest != row.Spec.Digest {
 		return bad
 	}
 	if _, err := contract.VerifyDocument(row.Spec.Document, row.Spec.Digest); err != nil {
 		return err
 	}
-	if !record.Equal(reviewerDigest(row.Reviewer), reviewerDigest(ex.Frozen.Reviewer)) {
+	if !ports.Equal(reviewerDigest(row.Reviewer), reviewerDigest(ex.Frozen.Reviewer)) {
 		return bad
 	}
 	switch ch.State {

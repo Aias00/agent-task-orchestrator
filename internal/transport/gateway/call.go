@@ -28,9 +28,6 @@ func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operat
 	if _, historical := catalog.HistoricalOperations[op]; historical {
 		return g.callAutomation(ctx, caller, op, args)
 	}
-	if _, automation := catalog.AutomationOperations[op]; automation && g.Backend.Automation {
-		return g.callAutomation(ctx, caller, op, args)
-	}
 	if fields, ok := catalog.WorkbenchFields[op]; ok {
 		return g.workbench(ctx, caller, op, fields, args)
 	}
@@ -97,7 +94,7 @@ func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operat
 			ports.BindIngress(ctx, *scope.Task, nil, nil)
 		}
 	}
-	if catalog.Mutations[op] && caller.Origin != ports.OriginCLI {
+	if catalog.RequiresRequestKey(op) && caller.Origin != ports.OriginCLI {
 		if _, ok := normalized["request_id"]; !ok {
 			return envelope.Fail(ports.ErrUsage, "", nil)
 		}
@@ -181,7 +178,7 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 	if catalog.IsResourceOperation(op) {
 		return g.projectResources(ctx, caller, op, args)
 	}
-	if g.Backend.Queries == nil && requiresTaskQueries(op) {
+	if g.Backend.coreQueries() == nil && requiresTaskQueries(op) {
 		return nil, missing("TaskQueries")
 	}
 	switch op {
@@ -190,11 +187,11 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		if err != nil {
 			return nil, err
 		}
-		return g.Backend.ExecutionBoard.Page(ctx, caller, q)
+		return g.Backend.executionBoardService().Page(ctx, caller, q)
 	case ports.OpRuntimeStatus:
-		return g.Backend.Queries.RuntimeStatus(ctx, caller)
+		return g.Backend.coreQueries().RuntimeStatus(ctx, caller)
 	case ports.OpRuntimeDrain:
-		if g.Backend.Commands == nil {
+		if g.Backend.coreCommands() == nil {
 			return nil, missing("TaskCommands")
 		}
 		mode := ports.Drain
@@ -206,7 +203,7 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 			kk := ports.RequestKey(k)
 			key = &kk
 		}
-		return g.Backend.Commands.SetDrain(ctx, caller, ports.DrainRequest{Key: key, Mode: mode})
+		return g.Backend.coreCommands().SetDrain(ctx, caller, ports.DrainRequest{Key: key, Mode: mode})
 	case ports.OpWorkerVersions, ports.OpWorkerVersionPreview, ports.OpWorkerVersionUpgrade, ports.OpWorkerVersionStatus:
 		service, ok := g.Backend.Health.(interface {
 			WorkerVersions(context.Context, ports.Caller, ports.NodeID, bool) ([]ports.WorkerVersionInventory, error)
@@ -221,7 +218,7 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		}
 		return service.ManageWorkerVersion(ctx, caller, op, ports.NodeID(node), validate.WorkerVersionRequest(args))
 	case ports.OpRepositoryProvision:
-		provisioner, ok := g.Backend.Commands.(interface {
+		provisioner, ok := g.Backend.coreCommands().(interface {
 			ProvisionRepository(context.Context, ports.Caller, ports.RepositoryProvision) (ports.RepositoryRegistration, error)
 		})
 		if !ok {
@@ -230,7 +227,7 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		q := ports.RepositoryProvision{Node: ports.NodeID(args["node"].(string)), Remote: args["remote"].(string), Key: ports.RequestKey(args["request_id"].(string))}
 		return provisioner.ProvisionRepository(ctx, caller, q)
 	case ports.OpRepositories:
-		repos, err := g.Backend.Queries.Repositories(ctx, caller)
+		repos, err := g.Backend.coreQueries().Repositories(ctx, caller)
 		if err != nil {
 			return nil, err
 		}
@@ -244,7 +241,7 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		}
 		return result, nil
 	case ports.OpWorktreeFacts:
-		reader, ok := g.Backend.Queries.(interface {
+		reader, ok := g.Backend.coreQueries().(interface {
 			WorktreeFacts(context.Context, ports.Caller, ports.RepoAlias) (any, error)
 		})
 		if !ok {
@@ -252,15 +249,15 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		}
 		return reader.WorktreeFacts(ctx, caller, ports.RepoAlias(args["repo"].(string)))
 	case ports.OpValidate:
-		if g.Backend.Queries == nil || g.Backend.Codec == nil {
+		if g.Backend.coreQueries() == nil || g.Backend.Codec == nil {
 			return nil, missing("TaskQueries/ContractCodec")
 		}
 		repo, _ := args["repo"].(string)
 		spec, _ := json.Marshal(args["spec"])
-		receipt, err := g.Backend.Queries.Validate(ctx, caller, sourceFromArgs(ports.RepoAlias(repo), spec, args))
+		receipt, err := g.Backend.coreQueries().Validate(ctx, caller, sourceFromArgs(ports.RepoAlias(repo), spec, args))
 		return receipt.Preview, err
 	case ports.OpSubmit:
-		if g.Backend.Commands == nil {
+		if g.Backend.coreCommands() == nil {
 			return nil, missing("TaskCommands")
 		}
 		repo, _ := args["repo"].(string)
@@ -275,7 +272,7 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 				req.Foreground = fg
 			}
 		}
-		receipt, err := g.Backend.Commands.Submit(ctx, caller, req)
+		receipt, err := g.Backend.coreCommands().Submit(ctx, caller, req)
 		ports.BindIngress(ctx, receipt.Task, receipt.RunID, receipt.Command)
 		if caller != auth.LocalCaller() && repo == "" {
 			receipt.Task.Repository = ports.Repository{}
@@ -309,7 +306,7 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 			n := int(v)
 			req.Limit = &n
 		}
-		list, err := g.Backend.Queries.List(ctx, caller, req)
+		list, err := g.Backend.coreQueries().List(ctx, caller, req)
 		if err != nil {
 			return nil, err
 		}
@@ -317,7 +314,7 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 	case ports.OpActivity:
 		return g.queryActivity(ctx, caller, args)
 	case ports.OpTaskBrief, ports.OpTaskChanges, ports.OpTaskEvent:
-		reader, ok := g.Backend.Queries.(ports.TaskBriefReader)
+		reader, ok := g.Backend.coreQueries().(ports.TaskBriefReader)
 		if !ok {
 			return nil, contract.Error(ports.ErrUnsupportedCapability, nil)
 		}
@@ -337,7 +334,7 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 			return reader.TaskEvent(ctx, caller, ports.TaskEventRequest{Task: targetFromArgs(args).TaskID, Event: args["event_id"].(string)})
 		}
 	case ports.OpTaskGoal:
-		reader, ok := g.Backend.Queries.(ports.TaskGoalReader)
+		reader, ok := g.Backend.coreQueries().(ports.TaskGoalReader)
 		if !ok {
 			return nil, contract.Error(ports.ErrUnsupportedCapability, nil)
 		}
@@ -367,7 +364,7 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 	case ports.OpActionItems:
 		return g.queryActionItems(ctx, caller, args)
 	case ports.OpNodes:
-		nodes, err := g.Backend.Queries.Nodes(ctx, caller)
+		nodes, err := g.Backend.coreQueries().Nodes(ctx, caller)
 		if err != nil {
 			return nil, err
 		}
@@ -376,16 +373,16 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		}
 		return g.presentNodes(nodes), nil
 	case ports.OpBinding:
-		b, err := g.Backend.Queries.Binding(ctx, caller, ports.TaskID(args["task_id"].(string)))
+		b, err := g.Backend.coreQueries().Binding(ctx, caller, ports.TaskID(args["task_id"].(string)))
 		if err != nil {
 			return nil, err
 		}
 		return g.presentBinding(b), nil
 	case ports.OpArtifact:
-		return g.Backend.Queries.Artifact(ctx, caller, ports.TaskID(args["task_id"].(string)))
+		return g.Backend.coreQueries().Artifact(ctx, caller, ports.TaskID(args["task_id"].(string)))
 	case ports.OpArtifactRead:
 		aid, _ := args["artifact_id"].(string)
-		return g.Backend.Queries.ArtifactRead(ctx, caller, ports.ArtifactReadRequest{
+		return g.Backend.coreQueries().ArtifactRead(ctx, caller, ports.ArtifactReadRequest{
 			TaskID:     ports.TaskID(args["task_id"].(string)),
 			ArtifactID: ports.SHA256(aid),
 			Offset:     offsetFromArgs(args),
@@ -456,7 +453,7 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 			})
 		})
 	case ports.OpDecisionReceipt:
-		receipt, err := g.Backend.Queries.DecisionReceipt(ctx, caller, ports.DecisionRequest{Target: targetFromArgs(args), OccurrenceID: args["occurrence_id"].(string)})
+		receipt, err := g.Backend.coreQueries().DecisionReceipt(ctx, caller, ports.DecisionRequest{Target: targetFromArgs(args), OccurrenceID: args["occurrence_id"].(string)})
 		if err == nil && boardRequest(ctx) && receipt.Occurrence.Kind != ports.CommandAnswer {
 			return nil, contract.Error(ports.ErrNotFound, nil)
 		}
@@ -578,10 +575,10 @@ func mutationFromArgs(args map[string]any) ports.Mutation {
 type commandFunc func(ports.TaskCommands) (any, error)
 
 func (g *Gateway) controlMutation(ctx context.Context, caller ports.Caller, fn commandFunc) (any, error) {
-	if g.Backend.Commands == nil {
+	if g.Backend.coreCommands() == nil {
 		return nil, missing("TaskCommands")
 	}
-	return fn(g.Backend.Commands)
+	return fn(g.Backend.coreCommands())
 }
 
 func targetFromArgs(args map[string]any) ports.TaskTarget {
@@ -617,7 +614,7 @@ func (g *Gateway) queryStatus(ctx context.Context, caller ports.Caller, args map
 	if req.Overview && req.Target.ChildTaskID != nil {
 		return nil, contract.ErrorDetail(ports.ErrUsage, nil, "Overview requires a root task ID.")
 	}
-	view, err := g.Backend.Queries.Status(ctx, caller, req)
+	view, err := g.Backend.coreQueries().Status(ctx, caller, req)
 	if err != nil {
 		return nil, err
 	}
@@ -654,7 +651,7 @@ func (g *Gateway) queryDiff(ctx context.Context, caller ports.Caller, args map[s
 	if v, ok := args["stat"].(bool); ok {
 		req.Stat = v
 	}
-	view, err := g.Backend.Queries.Diff(ctx, caller, req)
+	view, err := g.Backend.coreQueries().Diff(ctx, caller, req)
 	if err != nil {
 		return nil, err
 	}
@@ -683,7 +680,7 @@ func (g *Gateway) queryTrace(ctx context.Context, caller ports.Caller, args map[
 		n := int(v)
 		req.Limit = &n
 	}
-	view, err := g.Backend.Queries.Trace(ctx, caller, req)
+	view, err := g.Backend.coreQueries().Trace(ctx, caller, req)
 	if err != nil {
 		return nil, err
 	}
@@ -706,7 +703,7 @@ func (g *Gateway) queryReviews(ctx context.Context, caller ports.Caller, args ma
 		req.Section = &s
 	}
 	req.Page = pageFromArgs(args)
-	page, err := g.Backend.Queries.Reviews(ctx, caller, req)
+	page, err := g.Backend.coreQueries().Reviews(ctx, caller, req)
 	if err != nil {
 		return nil, err
 	}
@@ -762,7 +759,7 @@ func (g *Gateway) queryEvidence(ctx context.Context, caller ports.Caller, args m
 		section := ports.ReviewSection(v)
 		req.ReviewSection = &section
 	}
-	view, err := g.Backend.Queries.Evidence(ctx, caller, req)
+	view, err := g.Backend.coreQueries().Evidence(ctx, caller, req)
 	if err != nil {
 		return nil, err
 	}
@@ -802,7 +799,7 @@ func (g *Gateway) queryEvidence(ctx context.Context, caller ports.Caller, args m
 func (g *Gateway) queryInputList(ctx context.Context, caller ports.Caller, args map[string]any) (any, error) {
 	req := ports.InputListRequest{Target: targetFromArgs(args)}
 	req.Page = pageFromArgs(args)
-	view, err := g.Backend.Queries.InputList(ctx, caller, req)
+	view, err := g.Backend.coreQueries().InputList(ctx, caller, req)
 	if err != nil {
 		return nil, err
 	}
@@ -816,7 +813,7 @@ func (g *Gateway) queryReceipts(ctx context.Context, caller ports.Caller, args m
 	}
 	req.ReceiptID, _ = args["receipt_id"].(string)
 	req.Page = pageFromArgs(args)
-	view, err := g.Backend.Queries.Receipts(ctx, caller, req)
+	view, err := g.Backend.coreQueries().Receipts(ctx, caller, req)
 	if err != nil {
 		return nil, err
 	}
@@ -833,7 +830,7 @@ func (g *Gateway) queryInbox(ctx context.Context, caller ports.Caller, args map[
 		}
 	}
 	req.Page = pageFromArgs(args)
-	page, err := g.Backend.Queries.Inbox(ctx, caller, req)
+	page, err := g.Backend.coreQueries().Inbox(ctx, caller, req)
 	if err != nil {
 		return nil, err
 	}

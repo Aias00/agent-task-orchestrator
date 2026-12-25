@@ -8,9 +8,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func (s *Store) BoardNotifications() ports.BoardNotificationStore {
-	return record.NotificationLedger{Run: func(ctx context.Context, write bool, fn func(record.NotificationQuery) error) error {
-		return s.tx(ctx, !write, true, func(tx pgx.Tx) error {
+func (s *Store) ledgerRun(check bool) func(context.Context, bool, func(record.NotificationQuery) error) error {
+	return func(ctx context.Context, write bool, fn func(record.NotificationQuery) error) error {
+		return s.tx(ctx, !write, check || !write, func(tx pgx.Tx) error {
 			return fn(record.NotificationQuery{
 				Exec: func(query string, args ...any) (int64, error) {
 					res, err := tx.Exec(ctx, record.PostgresNotificationSQL(query), args...)
@@ -29,5 +29,9 @@ func (s *Store) BoardNotifications() ports.BoardNotificationStore {
 				},
 			})
 		})
-	}}
+	}
+}
+
+func (s *Store) BoardNotifications() ports.BoardNotificationStore {
+	return record.NotificationLedger{Run: s.ledgerRun(true)}
 }

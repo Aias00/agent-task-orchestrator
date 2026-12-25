@@ -284,7 +284,7 @@ func (r *Repository) reconcileLocalPublication(ctx context.Context, wt ports.Wor
 		code := ports.ErrHostGitConflict
 		pub.State, pub.Reason = ports.EffectRejected, &code
 		pub.Conflict = &ports.LandingConflict{Category: landingConflictStale, FrozenBase: c.Product.Base,
-			Candidate: c.Commit, TargetHead: head, Recovery: "recreate_candidate"}
+			Candidate: c.Commit, TargetRef: c.Ref, TargetHead: head, Recovery: "recreate_candidate"}
 		return pub, &ports.APIError{Code: code, Message: "task branch moved outside the publication intent", Conflict: pub.Conflict}
 	}
 	return pub, nil
@@ -476,7 +476,9 @@ func (r *Repository) publishLocal(ctx context.Context, c ports.GitCandidate, che
 			if current != c.Commit {
 				code := ports.ErrHostGitConflict
 				pub.RefHead, pub.State, pub.Reason = &current, ports.EffectRejected, &code
-				return pub, failure(code, "task branch moved outside the publication intent")
+				pub.Conflict = &ports.LandingConflict{Category: landingConflictStale, FrozenBase: c.Product.Base,
+					Candidate: c.Commit, TargetRef: c.Ref, TargetHead: current, Recovery: "recreate_candidate"}
+				return pub, &ports.APIError{Code: code, Message: "task branch moved outside the publication intent", Conflict: pub.Conflict}
 			}
 		}
 	}
@@ -505,7 +507,7 @@ func (r *Repository) publishLocal(ctx context.Context, c ports.GitCandidate, che
 		}
 		if err := r.landProduct(ctx, wt, c, spec, false, check); err != nil {
 			var api *ports.APIError
-			if errors.As(err, &api) && (api.Code == ports.ErrHostGitConflict || api.Code == ports.ErrGuardrailViolation || api.Code == ports.ErrLandingRepairRequired) {
+			if errors.As(err, &api) && (api.Code == ports.ErrHostGitConflict || api.Code == ports.ErrGuardrailViolation || api.Code == ports.ErrLandingRepairRequired || api.Code == ports.ErrLandingRepairBlocked) {
 				pub.State, pub.Reason = ports.EffectRejected, &api.Code
 				pub.Conflict = api.Conflict
 				if pub.Conflict == nil && api.Code == ports.ErrHostGitConflict {

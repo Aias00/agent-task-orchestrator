@@ -292,40 +292,45 @@ func testClusterHostCheckPlacementWithProbe(t *testing.T, mode string, probe fun
 	}}
 	f.app.Launcher, f.app.Products = launcher, sourceGit
 	f.queries.Git = sourceGit
-	executor := runtime.Executor{Rows: f.store, Runs: f.store, Control: f.store, Material: f.store, Verify: f.store, Proof: f.store,
-		Inspector: f.process, Worktrees: sourceGit, Products: sourceGit, Locks: platform.Locks{}, Codec: codec, Checks: checks,
-		HostCheckHandoffs: f.store, HostCheckProbeCommand: "ato system check-worker-test-env loopback",
-		StateRoot: f.root, RuntimeRoot: filepath.Join(f.root, "runtime"),
-		Workers: map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: workflowFixtureWorker(func(ctx context.Context, q ports.WorkerRequest) (ports.WorkerResult, error) {
-			if continuation == nil {
-				if err := q.Hooks.WorkerLoopbackProbe(ctx, ports.ObservationUnavailable); err != nil {
-					return ports.WorkerResult{}, err
-				}
-				// Freeze a worker commit, a distinct staged version and a dirty
-				// worktree. The destination clone initially has only the base.
-				must(t, os.WriteFile(filepath.Join(q.Worktree, "fixture.txt"), []byte("commit"), 0600))
-				git(q.Worktree, "add", "fixture.txt")
-				git(q.Worktree, "commit", "-m", "worker commit")
-				must(t, os.WriteFile(filepath.Join(q.Worktree, "fixture.txt"), []byte("staged"), 0600))
-				git(q.Worktree, "add", "fixture.txt")
-				must(t, os.WriteFile(filepath.Join(q.Worktree, "fixture.txt"), []byte("ready"), 0600))
-				if mode == "chunked" {
-					var data []byte
-					for i := range 8192 {
-						chunk := sha256.Sum256(binary.AppendUvarint(nil, uint64(i)))
-						data = append(data, chunk[:]...)
+	executor := runtime.NewExecutor(
+		runtime.TaskRuntimeDependencies{Rows: f.store, Runs: f.store, Material: f.store, Control: f.store, HostCheckHandoffs: f.store},
+		runtime.NewVerificationDeliveryDependencies(f.store, f.store, sourceGit, sourceGit, nil, checks, nil),
+		runtime.HostExecutionDependencies{
+			Inspector: f.process, Locks: platform.Locks{}, Codec: codec,
+			HostCheckProbeCommand: "ato system check-worker-test-env loopback",
+			StateRoot:             f.root, RuntimeRoot: filepath.Join(f.root, "runtime"),
+			Workers: map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: workflowFixtureWorker(func(ctx context.Context, q ports.WorkerRequest) (ports.WorkerResult, error) {
+				if continuation == nil {
+					if err := q.Hooks.WorkerLoopbackProbe(ctx, ports.ObservationUnavailable); err != nil {
+						return ports.WorkerResult{}, err
 					}
-					must(t, os.WriteFile(filepath.Join(q.Worktree, "binary"), data, 0640))
+					// Freeze a worker commit, a distinct staged version and a dirty
+					// worktree. The destination clone initially has only the base.
+					must(t, os.WriteFile(filepath.Join(q.Worktree, "fixture.txt"), []byte("commit"), 0600))
+					git(q.Worktree, "add", "fixture.txt")
+					git(q.Worktree, "commit", "-m", "worker commit")
+					must(t, os.WriteFile(filepath.Join(q.Worktree, "fixture.txt"), []byte("staged"), 0600))
+					git(q.Worktree, "add", "fixture.txt")
+					must(t, os.WriteFile(filepath.Join(q.Worktree, "fixture.txt"), []byte("ready"), 0600))
+					if mode == "chunked" {
+						var data []byte
+						for i := range 8192 {
+							chunk := sha256.Sum256(binary.AppendUvarint(nil, uint64(i)))
+							data = append(data, chunk[:]...)
+						}
+						must(t, os.WriteFile(filepath.Join(q.Worktree, "binary"), data, 0640))
+					}
+				} else if !bytes.Contains([]byte(q.Prompt), []byte("Independent host check receipt")) {
+					t.Fatal("receipt context omitted from original worker continuation")
 				}
-			} else if !bytes.Contains([]byte(q.Prompt), []byte("Independent host check receipt")) {
-				t.Fatal("receipt context omitted from original worker continuation")
-			}
-			return ports.WorkerResult{Status: ports.WorkerCompleted, Reported: true}, nil
-		})},
-		HostCheckSites: func(_ context.Context, _ ports.TaskBinding, node ports.NodeBinding) ([]ports.HostCheckSite, error) {
-			return []ports.HostCheckSite{verification.LocalCheckSite{Checks: checks, Probe: deny,
-				Identity: ports.HostCheckIdentity{Principal: "ato-check", Role: ports.ProcessCheck, Node: node}}}, nil
-		}}
+				return ports.WorkerResult{Status: ports.WorkerCompleted, Reported: true}, nil
+			})},
+			HostCheckSites: func(_ context.Context, _ ports.TaskBinding, node ports.NodeBinding) ([]ports.HostCheckSite, error) {
+				return []ports.HostCheckSite{verification.LocalCheckSite{Checks: checks, Probe: deny,
+					Identity: ports.HostCheckIdentity{Principal: "ato-check", Role: ports.ProcessCheck, Node: node}}}, nil
+			},
+		},
+	)
 	must(t, executor.Execute(f.ctx, prep))
 	if mode == "changed-candidate" {
 		must(t, os.WriteFile(filepath.Join(wt.Path, "fixture.txt"), []byte("changed after offer"), 0600))

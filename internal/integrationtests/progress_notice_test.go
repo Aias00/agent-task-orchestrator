@@ -16,6 +16,19 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
 
+type progressNoticeLocks struct {
+	platform.Locks
+	t *testing.T
+}
+
+func (l progressNoticeLocks) Acquire(ctx context.Context, path string, exclusive bool) (ports.FileLease, error) {
+	lease, err := l.Locks.Acquire(ctx, path, exclusive)
+	if err != nil {
+		l.t.Logf("acquire progress observer lock: %v", err)
+	}
+	return lease, err
+}
+
 func TestProgressNoticeChecksAndManualFinish(t *testing.T) {
 	for _, mode := range []ports.NotificationMode{ports.NotificationNormal, ports.NotificationVerbose} {
 		t.Run(string(mode), func(t *testing.T) { testProgressNoticeChecksAndManualFinish(t, mode) })
@@ -70,7 +83,7 @@ func testProgressNoticeChecksAndManualFinish(t *testing.T, mode ports.Notificati
 	})
 	start := func() *observer.Observer {
 		t.Helper()
-		o, err := observer.New(observer.Dependencies{Role: observer.NodeAuthority, Lifetime: r.ctx, Locks: platform.Locks{},
+		o, err := observer.New(observer.Dependencies{Role: observer.NodeAuthority, Lifetime: r.ctx, Locks: progressNoticeLocks{t: t},
 			LockPath: r.path + ".progress-observer", Process: ports.ProcessIdentity{PID: os.Getpid(), Birth: "fixture-observer"},
 			Rows: r.store, History: r.store, Outbox: r.store, Watchdog: r.store,
 			Inspect: r.process, Diff: r.engine.Products.(*gitops.Repository), Sender: sender,

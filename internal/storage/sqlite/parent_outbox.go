@@ -20,9 +20,11 @@ func (s *Parents) PendingParentNotices(ctx context.Context) (out []ports.Notific
 			return record.Decode[ports.Notification](raw)
 		}, `SELECT json_extract(n.value,'$.Notice') FROM workflows w
 			JOIN json_each(w.state_json,'$.receipt_outbox.`+record.ParentNoticeField+`') n
-			WHERE w.id LIKE 'task-%' AND (json_extract(n.value,'$.Notice.State')='pending'
+			WHERE w.id LIKE 'task-%' AND json_extract(w.state_json,'$.backend')='local'
+				AND COALESCE(json_extract(w.state_json,'$.cluster_mirror'),0)=0
+				AND (json_extract(n.value,'$.Notice.State')='pending'
 				OR (json_extract(n.value,'$.Notice.State')='claimed' AND julianday(json_extract(n.value,'$.Expires'))<=julianday('now')))
-			ORDER BY json_extract(n.value,'$.Notice.UpdatedAt'), n.key LIMIT 100`)
+			ORDER BY julianday(json_extract(n.value,'$.Notice.UpdatedAt')), n.key LIMIT 100`)
 		return err
 	})
 	return
@@ -47,39 +49,24 @@ func (s *Parents) WithParentNotice(ctx context.Context, id ports.TaskID, notice 
 }
 
 func (s *Parents) SampleParentProgress(ctx context.Context, id ports.TaskID, interval time.Duration, mode ports.NotificationMode, render record.ParentProgressRenderer, readers ...ports.ParentActivityReader) error {
-	read := func(tx *sql.Tx) (p record.Parent, created time.Time, err error) {
-		p, err = s.parent(ctx, tx, id)
-		if err != nil || p.Mirror || p.Backend != "local" || p.Status != "running" {
-			return
+	return record.SampleParentProgress(ctx, interval, mode, render, readers, func(ctx context.Context, write bool, fn func(*record.Parent, time.Time, time.Time, func(*record.Parent) error) error) error {
+		run := s.read
+		if write {
+			run = s.write
 		}
-		var seconds float64
-		err = tx.QueryRowContext(ctx, "SELECT created_at FROM workflows WHERE id=?", id).Scan(&seconds)
-		return p, record.Time(seconds), err
-	}
-	var samples []ports.MemberActivity
-	if len(readers) > 0 && readers[0] != nil {
-		var p record.Parent
-		var created time.Time
-		if err := s.read(ctx, func(tx *sql.Tx) (err error) {
-			p, created, err = read(tx)
-			return err
-		}); err != nil {
-			return err
-		}
-		if created.IsZero() || !p.ProgressDue(created, time.Now().UTC(), interval, mode) {
-			return nil
-		}
-		samples = readers[0](ctx, p.ParentSnapshot)
-	}
-	return s.write(ctx, func(tx *sql.Tx) error {
-		p, created, err := read(tx)
-		if err != nil || created.IsZero() {
-			return err
-		}
-		if !p.CaptureProgress(created, time.Now().UTC(), interval, mode, render, samples...) {
-			return nil
-		}
-		return saveParentOutbox(ctx, tx, &p)
+		return run(ctx, func(tx *sql.Tx) error {
+			p, err := s.parent(ctx, tx, id)
+			if err != nil || p.Mirror || p.Backend != "local" || p.Status != "running" {
+				return err
+			}
+			var seconds float64
+			if err := tx.QueryRowContext(ctx, "SELECT created_at FROM workflows WHERE id=?", id).Scan(&seconds); err != nil {
+				return err
+			}
+			return fn(&p, record.Time(seconds), time.Now().UTC(), func(updated *record.Parent) error {
+				return saveParentOutbox(ctx, tx, updated)
+			})
+		})
 	})
 }
 

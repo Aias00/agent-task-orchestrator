@@ -14,6 +14,16 @@ func boundRunEnvironment(environment *ports.RunEnvironment, node ports.NodeBindi
 	if environment.Scope != contract.RunEnvironmentScope(binding, *run) {
 		return nil
 	}
+	evidence := environment.Evidence
+	if evidence.Snapshot != nil {
+		if !contract.ValidRunEnvironmentSnapshot(environment.Scope, evidence.SnapshotSHA256, *run, *evidence.Snapshot) ||
+			evidence.PolicySHA256 != contract.RunEnvironmentPolicySHA(evidence.Snapshot.Declared) ||
+			evidence.PolicySHA256 != contract.RunEnvironmentPolicySHA(evidence.Declared) {
+			return nil
+		}
+	} else if evidence.SnapshotSHA256 != "" {
+		return nil
+	}
 	return environment
 }
 

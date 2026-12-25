@@ -122,10 +122,21 @@ func (w feishuNoticeWorker) deliver(ctx context.Context, route ports.Notificatio
 	if text == "" {
 		return nil
 	}
+	var existing bool
+	if err := w.store.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM feishu_notice_receipts WHERE route_id=? AND delivery_id=?)`, route.ID, n.ID).Scan(&existing); err != nil {
+		return err
+	}
+	if existing {
+		return nil
+	}
 	if n.Kind == ports.BoardNoticeCompleted || n.Kind == ports.BoardNoticeStopped || n.Kind == ports.BoardNoticeFailed {
+		issued, err := w.store.terminalNoticeIssued(ctx, string(n.TaskID), route.Target)
+		if err != nil || issued {
+			return err
+		}
 		// Polling-mode sends can retain a receipt across the switch to the outbox.
 		var sentOrReserved bool
-		err := w.store.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs
+		err = w.store.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs
 			WHERE kind='chat_completion' AND provider='feishu' AND task_id=? AND tenant=? AND app=?
 			AND CASE WHEN direct=1 THEN sender_id ELSE chat_id END=?
 			AND reply_state IN ('sent','in_flight','uncertain'))`, n.TaskID, w.cfg.feishu.tenant, w.cfg.feishu.app, id).Scan(&sentOrReserved)

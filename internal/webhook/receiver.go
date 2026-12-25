@@ -2,8 +2,6 @@ package webhook
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"net/http"
 	"time"
 )
@@ -23,15 +21,6 @@ func OpenReceiver(ctx context.Context, configPath string, options ServeOptions) 
 	cfg, err := loadSettings(configPath)
 	if err != nil {
 		return nil, err
-	}
-	if options.Chat != nil {
-		if len(cfg.conversation) > 0 && json.Unmarshal(cfg.conversation, &cfg.chatAccess) != nil {
-			return nil, errors.New("invalid webhook conversation grants")
-		}
-		cfg.chat, err = options.Chat(ChatConfig{Conversation: cfg.conversation, FeishuReplies: cfg.feishuSecret != "", Redact: cfg.redactHost})
-		if err != nil {
-			return nil, err
-		}
 	}
 	startup, cancelStartup := context.WithTimeout(ctx, 3*time.Second)
 	db, err := openStore(startup, cfg.stateDir, cfg.endpoint, cfg.token)
@@ -91,7 +80,7 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 // Step processes available core work. Call it from one worker at a time.
 func (r *Receiver) Step(ctx context.Context) (bool, error) {
 	settled := false
-	if r.cfg.chat == nil || !r.cfg.chat.ModelEnabled() {
+	if r.cfg.chat == nil {
 		var err error
 		settled, err = r.worker.store.settleDisabledChat(ctx, time.Now())
 		if err != nil {
@@ -102,7 +91,7 @@ func (r *Receiver) Step(ctx context.Context) (bool, error) {
 	return settled || worked, err
 }
 
-func (r *Receiver) ChatHost() ChatHost {
+func (r *Receiver) chatHost() chatHost {
 	return chatHost{store: r.worker.store, cfg: r.cfg, ato: r.ingress.ato}
 }
 

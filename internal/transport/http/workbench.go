@@ -32,7 +32,7 @@ func (s *Service) legacyWorkbenchAvailable() bool {
 }
 
 func (s *Service) projectWorkbenchAvailable() bool {
-	return s.Gateway.Backend.Projects != nil || !s.Cluster && s.Ops[ports.OpSubmit].Operation != ""
+	return s.Gateway.Backend.WorkbenchConfigured() || !s.Cluster && s.Ops[ports.OpSubmit].Operation != ""
 }
 
 func workbenchTaskOperation(op ports.Operation) bool {
@@ -50,7 +50,7 @@ var workbenchHTML string
 var workbenchPage = template.Must(template.New("workbench").Parse(workbenchHTML))
 
 func (b *taskBrowser) activeSession(ctx context.Context, p auth.Principal) bool {
-	a := b.service.Gateway.Backend.Projects
+	a := b.service.Gateway.Backend.Identity
 	if a == nil {
 		return true
 	}

@@ -11,7 +11,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/chatbot"
 	"github.com/Aias00/agent-task-orchestrator/internal/webhook"
 )
 
@@ -34,7 +33,7 @@ func run(ctx context.Context, args []string) error {
 				return err
 			}
 			if *config != "" && flags.NArg() == 0 {
-				return webhook.ServeWithOptions(ctx, *config, webhook.ServeOptions{Chat: chatbot.New})
+				return webhook.ServeWithOptions(ctx, *config, webhook.ServeOptions{})
 			}
 		case "status":
 			flags := flag.NewFlagSet("status", flag.ContinueOnError)

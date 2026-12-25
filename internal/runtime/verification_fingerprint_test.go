@@ -38,7 +38,9 @@ func (f fingerprintCheck) Run(ctx context.Context, request ports.ExecRequest, ho
 
 type fingerprintFixture struct {
 	store      *sqlite.Local
-	engine     runtime.Executor
+	state      runtime.TaskRuntimeDependencies
+	delivery   runtime.VerificationDeliveryDependencies
+	host       runtime.HostExecutionDependencies
 	prep       ports.RunPreparation
 	codec      contract.Codec
 	db         string
@@ -138,11 +140,15 @@ func newFingerprintFixture(t *testing.T, attempts int, policy ports.Verification
 	if check == nil {
 		check = platformExec
 	}
-	f.engine = runtime.Executor{Rows: store, Runs: store, Material: store, Verify: store, Proof: store, Inspector: process, Publication: store,
-		Worktrees: gitRepository, Products: gitRepository, Locks: platform.Locks{}, StateRoot: root, RuntimeRoot: filepath.Join(root, "runtime"),
-		Redact: func(s string) string { return s }, Codec: codec,
+	f.state = runtime.TaskRuntimeDependencies{Rows: store, Runs: store, Material: store}
+	f.delivery = runtime.VerificationDeliveryDependencies{
+		Verify: store, Proof: store, Worktrees: gitRepository, Products: gitRepository, Publication: store,
 		Checks:   verification.Checks{Tasks: store, Tx: store, Products: gitRepository, Env: []string{"PATH=" + f.bin}, Exec: check},
 		Packages: verification.Packages{Git: gitRepository, Exec: platformExec, Env: []string{}},
+	}
+	f.host = runtime.HostExecutionDependencies{
+		Inspector: process, Locks: platform.Locks{}, StateRoot: root, RuntimeRoot: filepath.Join(root, "runtime"),
+		Redact: func(s string) string { return s }, Codec: codec,
 		Workers: map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: fingerprintWorker(func(req ports.WorkerRequest) ports.WorkerResult {
 			f.calls++
 			f.lastPrompt = req.Prompt
@@ -155,7 +161,8 @@ func newFingerprintFixture(t *testing.T, attempts int, policy ports.Verification
 
 func (f *fingerprintFixture) run(t *testing.T, state ports.TaskState, reason ports.ErrorCode) ports.TaskRecord {
 	t.Helper()
-	fingerprintMust(t, f.engine.Execute(t.Context(), f.prep))
+	executor := runtime.NewExecutor(f.state, f.delivery, f.host)
+	fingerprintMust(t, executor.Execute(t.Context(), f.prep))
 	row, err := f.store.Task(t.Context(), f.prep.Task.ID)
 	fingerprintMust(t, err)
 	got := ports.ErrorCode("")
@@ -302,7 +309,7 @@ func TestVerificationFingerprintConcurrentReplay(t *testing.T) {
 	other, err := sqlite.OpenLocal(t.Context(), f.db, f.codec, "fixture", false, platform.Inspector{})
 	fingerprintMust(t, err)
 	t.Cleanup(func() { fingerprintMust(t, other.Close()) })
-	f.engine.Runs = replayDisposition{f.store, other}
+	f.state.Runs = replayDisposition{f.store, other}
 	f.run(t, "blocked", "CHECKS_FAILED")
 	ledger := f.ledger(t)
 	if f.calls != 2 || len(ledger.History) != 2 || len(ledger.Issues) != 1 || ledger.Issues[0].AutoReworks != 1 {
@@ -379,7 +386,7 @@ func TestVerificationFingerprintResetsContinuousCountAfterPass(t *testing.T) {
 	}), func(spec, _ map[string]any) {
 		spec["reviewer"] = map[string]any{"agent": map[string]any{"kind": "codex"}}
 	})
-	f.engine.Reviewers = map[ports.ProviderKind]ports.ReviewAdapter{ports.ProviderCodex: fingerprintReview(func() ports.ReviewResult {
+	f.host.Reviewers = map[ports.ProviderKind]ports.ReviewAdapter{ports.ProviderCodex: fingerprintReview(func() ports.ReviewResult {
 		reviews++
 		return ports.ReviewResult{OK: true, Code: "OK", Verdict: &ports.ReviewVerdict{
 			Verdict: "request_changes", Summary: "fixture review",
@@ -444,12 +451,12 @@ func TestWorkerBlockedHostVerification(t *testing.T) {
 			// host executor, including command lookup by the check's child shell.
 			t.Setenv("PATH", f.bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("ATO_SERVER_TOKEN_FIXTURE", "synthetic-host-credential")
-			checks := f.engine.Checks.(verification.Checks)
+			checks := f.delivery.Checks.(verification.Checks)
 			checks.Env = nil
-			f.engine.Checks = checks
+			f.delivery.Checks = checks
 			fingerprintMust(t, os.WriteFile(filepath.Join(f.bin, "fixture-check"), []byte("#!/bin/sh\ntest -z \"$ATO_SERVER_TOKEN_FIXTURE\" && fixture-child\n"), 0700))
 			fingerprintMust(t, os.WriteFile(filepath.Join(f.bin, "fixture-child"), []byte("#!/bin/sh\nexit 0\n"), 0700))
-			f.engine.Workers[ports.ProviderCodex] = fingerprintWorker(func(req ports.WorkerRequest) ports.WorkerResult {
+			f.host.Workers[ports.ProviderCodex] = fingerprintWorker(func(req ports.WorkerRequest) ports.WorkerResult {
 				f.calls++
 				w := ports.WorkerResult{Reported: true, Status: ports.WorkerBlocked, ExitCode: new(0)}
 				if tc.edit {
@@ -472,7 +479,7 @@ func TestWorkerBlockedHostVerification(t *testing.T) {
 				if !tc.recover {
 					return
 				}
-				app := application.Local{Rows: f.store, Worktrees: f.engine.Worktrees}
+				app := application.Local{Rows: f.store, Worktrees: f.delivery.Worktrees}
 				prep, err := app.PrepareRecheck(t.Context(), row, false)
 				fingerprintMust(t, err)
 				f.prep = prep

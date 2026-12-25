@@ -50,7 +50,7 @@ func runProjectResources(ctx context.Context, opts Options, argv []string) int {
 	if op == "" && !admin {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
-	if (catalog.Mutations[op] || admin) && args["request_id"] == nil {
+	if (catalog.RequiresRequestKey(op) || admin) && args["request_id"] == nil {
 		key, err := contract.NewID("request")
 		if err != nil {
 			return emitValue(opts, nil, err)
@@ -90,7 +90,7 @@ func resourceCLIAction(action string, args map[string]any) (ports.Operation, boo
 }
 
 func projectResourceAdmin(ctx context.Context, opts Options, action string, args map[string]any) (any, error) {
-	app, caller := opts.Gateway.Backend.Projects, auth.LocalCaller()
+	app, caller := opts.Host.Projects, auth.LocalCaller()
 	project, _ := args["project_id"].(string)
 	key, _ := args["request_id"].(string)
 	if !contract.ValidID(project, "project") || !contract.ValidRequestKey(key) {

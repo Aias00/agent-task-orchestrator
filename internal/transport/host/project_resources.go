@@ -36,7 +36,7 @@ func (s *Services) OpenProjectResources(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	app := s.Gateway.Backend.Projects
+	app := s.Projects
 	app.ResourceAuth, app.ResourceNode = s.Gateway.Backend.Authorizer, projectNode(root)
 	s.Gateway.Backend.Resources = app
 	return nil
@@ -63,5 +63,5 @@ func (s *Services) InitProjectResources(ctx context.Context) (ports.Project, err
 		repos = append(repos, alias)
 	}
 	slices.Sort(repos)
-	return s.Gateway.Backend.Projects.DefaultLocalProject(ctx, auth.LocalCaller(), repos)
+	return s.Projects.DefaultLocalProject(ctx, auth.LocalCaller(), repos)
 }

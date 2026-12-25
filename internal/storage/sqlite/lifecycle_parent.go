@@ -3,7 +3,6 @@ package sqlite
 import (
 	"context"
 	"database/sql"
-	"fmt"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
@@ -41,13 +40,12 @@ func (s *Parents) traceParent(ctx context.Context, tx *sql.Tx, id ports.TaskID, 
 }
 
 func (s *Parents) LifecycleParent(ctx context.Context, parent, member ports.TaskID, run *ports.RunID, cursor int64, limit int) (out ports.LifecyclePage, err error) {
-	if cursor < 0 || limit < 1 || limit > 100 {
-		return out, record.Error(ports.ErrUsage)
+	if err = record.ValidateLifecyclePage(cursor, limit); err != nil {
+		return out, err
 	}
 	if !s.lifecycle {
 		return out, record.Error(ports.ErrUnsupportedCapability)
 	}
-	out.Entries = []ports.LifecycleEntry{}
 	err = s.read(ctx, func(tx *sql.Tx) error {
 		rows, e := tx.QueryContext(ctx, `SELECT seq,task,run,kind,state,facts,at FROM lifecycle_parent
 			WHERE parent=? AND seq>? AND (?='' OR task=?) AND (? IS NULL OR run=?) ORDER BY seq LIMIT ?`, parent, cursor, member, member, run, run, limit+1)
@@ -55,27 +53,17 @@ func (s *Parents) LifecycleParent(ctx context.Context, parent, member ports.Task
 			return e
 		}
 		defer rows.Close()
-		for rows.Next() {
-			var entry ports.LifecycleEntry
+		out, e = record.CollectLifecyclePage(rows.Next, rows.Err, limit, "dag", parent, func() (entry ports.LifecycleEntry, err error) {
 			var raw string
 			var at float64
-			if e := rows.Scan(&entry.Cursor, &entry.TaskID, &entry.RunID, &entry.Kind, &entry.State, &raw, &at); e != nil {
-				return e
+			if err = rows.Scan(&entry.Cursor, &entry.TaskID, &entry.RunID, &entry.Kind, &entry.State, &raw, &at); err != nil {
+				return entry, err
 			}
-			if len(out.Entries) == limit {
-				next := out.Entries[limit-1].Cursor
-				out.Next = &next
-				break
-			}
-			entry.EventID = fmt.Sprintf("dag:%s:%d", parent, entry.Cursor)
 			entry.At = record.Time(at)
-			entry.Facts, e = record.Decode[map[string]any](raw)
-			if e != nil {
-				return e
-			}
-			out.Entries = append(out.Entries, entry)
-		}
-		return rows.Err()
+			entry.Facts, err = record.Decode[map[string]any](raw)
+			return entry, err
+		})
+		return e
 	})
 	return
 }
