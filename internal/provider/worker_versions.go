@@ -126,41 +126,19 @@ func (m *WorkerVersions) lock(ctx context.Context, exclusive bool) (ports.FileLe
 }
 
 func privateWorkerRoot(root string) error {
-	if !filepath.IsAbs(root) {
+	if err := platform.EnsurePrivateDir(root, false); errors.Is(err, platform.ErrPrivateDir) {
 		return os.ErrInvalid
-	}
-	var st unix.Stat_t
-	if err := unix.Lstat(root, &st); err != nil {
+	} else {
 		return err
 	}
-	if st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Mode&0077 != 0 || int(st.Uid) != os.Geteuid() {
-		return os.ErrInvalid
-	}
-	return nil
 }
 
 func (m *WorkerVersions) write(state workerReleaseState) error {
-	f, err := os.CreateTemp(m.root(), ".state-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
 	data, err := json.Marshal(state)
 	if err != nil || len(data) > maxWorkerState {
-		f.Close()
 		return os.ErrInvalid
 	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	if err := errors.Join(f.Sync(), f.Close()); err != nil {
-		return err
-	}
-	if err := os.Rename(f.Name(), filepath.Join(m.root(), "state.json")); err != nil {
-		return err
-	}
-	return syncWorkerDirectory(m.root())
+	return platform.WriteAtomicFile(filepath.Join(m.root(), "state.json"), data, true)
 }
 
 func (m *WorkerVersions) Cached() ports.DoctorReport {

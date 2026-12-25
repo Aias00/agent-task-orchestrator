@@ -61,10 +61,6 @@ type NotificationRoutePage = ports.NotificationRoutePage
 
 const notificationPageSize = 50
 
-type notificationRouteSnapshot interface {
-	NotificationRoutesActive(context.Context, ports.PrincipalID, ports.NotificationChannel, []string) (bool, error)
-}
-
 func (s BoardNotifications) Subscribe(ctx context.Context, c ports.Caller, key ports.RequestKey, route ports.NotificationRoute) (ports.NotificationRoute, error) {
 	if route.Root == "" {
 		route.Root = route.Task
@@ -182,11 +178,7 @@ func (s BoardNotifications) Routes(ctx context.Context, c ports.Caller, channel 
 	// Authorization can overlap a revocation. Verify all IDs in one ledger
 	// snapshot after the callbacks have finished.
 	if len(ids) > 0 {
-		ledger, ok := s.Store.(notificationRouteSnapshot)
-		if !ok {
-			return out, contract.Error(ports.ErrUnsupportedCapability, nil)
-		}
-		active, err := ledger.NotificationRoutesActive(ctx, c.Principal, channel, ids)
+		active, err := s.Store.NotificationRoutesActive(ctx, c.Principal, channel, ids)
 		if err != nil {
 			return out, err
 		}

@@ -139,7 +139,7 @@ func TestParentProgressValidationFlow(t *testing.T) {
 		return row
 	}
 
-	fixtureExecutorFields(f.executor).Workers[ports.ProviderCodex] = fixtureWorkerFunc(func(req ports.WorkerRequest) ports.WorkerResult {
+	f.executor.Workers[ports.ProviderCodex] = fixtureWorkerFunc(func(req ports.WorkerRequest) ports.WorkerResult {
 		switch req.Dispatch.Run.Task.ID {
 		case alpha:
 			if !strings.Contains(req.Prompt, `"validation_scope":"focused"`) ||
@@ -189,7 +189,7 @@ func TestParentProgressValidationFlow(t *testing.T) {
 	var notices <-chan ports.NoticeAttempt
 	var stopObserver func()
 	checks := f.executor.Checks
-	*fixtureExecutorFields(f.executor).Checks = graphCheckFunc(func(ctx context.Context, req ports.CheckRequest) (ports.CheckSet, error) {
+	f.executor.Checks = graphCheckFunc(func(ctx context.Context, req ports.CheckRequest) (ports.CheckSet, error) {
 		if req.Binding.Task.ID == beta {
 			current := readStatus()
 			row := checkChildEvidence(current, "child_evidence_final_pending", f.launched[0])

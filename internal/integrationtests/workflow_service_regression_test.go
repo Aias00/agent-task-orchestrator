@@ -474,7 +474,7 @@ func TestWorkflowServiceResumeChecksQuestionsAndState(t *testing.T) {
 	requireReply(t, resume(), ports.ErrNotResumable)
 	running := g.tick(t)
 	requireReply(t, resume(), ports.ErrNotResumable)
-	fixtureExecutorFields(g.executor).Workers[ports.ProviderCodex] = workflowFixtureWorker(func(context.Context, ports.WorkerRequest) (ports.WorkerResult, error) {
+	g.executor.Workers[ports.ProviderCodex] = workflowFixtureWorker(func(context.Context, ports.WorkerRequest) (ports.WorkerResult, error) {
 		return ports.WorkerResult{Status: ports.WorkerNeedsInput, Reported: true, Summary: "Which fixture?", Blocker: "need selection"}, nil
 	})
 	g.finish(t, "a")

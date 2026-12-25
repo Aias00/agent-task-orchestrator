@@ -125,15 +125,13 @@ func newGitWorkflowFixtureWithChecks(t *testing.T, nodes []workflowNode, manualF
 		data, err := cmd.CombinedOutput()
 		return ports.ProcessResult{Code: platform.OK, ExitCode: pointer(0), Cleanup: ports.ProcessExited, Stdout: data}, err
 	})}
-	g.executor = runtime.NewExecutor(
-		runtime.TaskRuntimeDependencies{Rows: f.store, Runs: f.store, Material: f.store, Control: f.store},
-		runtime.NewVerificationDeliveryDependencies(f.store, nil, g.repository, g.repository, nil, checks, nil),
-		runtime.HostExecutionDependencies{
-			Inspector: f.process, Locks: platform.Locks{}, Codec: codec, ParentStopped: g.authority.ParentStopped,
-			Workers: map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: worker, ports.ProviderClaude: worker},
-			Redact:  func(s string) string { return s }, StateRoot: f.root, RuntimeRoot: filepath.Join(f.root, "runtime"),
-		},
-	)
+	g.executor = &runtime.Executor{
+		Rows: f.store, Runs: f.store, Material: f.store, Control: f.store,
+		Verify: f.store, Worktrees: g.repository, Products: g.repository, Checks: checks,
+		Inspector: f.process, Locks: platform.Locks{}, Codec: codec, ParentStopped: g.authority.ParentStopped,
+		Workers: map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: worker, ports.ProviderClaude: worker},
+		Redact:  func(s string) string { return s }, StateRoot: f.root, RuntimeRoot: filepath.Join(f.root, "runtime"),
+	}
 	launch := launchFunc{launch: func(_ context.Context, p ports.RunPreparation) (ports.LaunchReceipt, error) {
 		g.launches = append(g.launches, p)
 		return ports.LaunchReceipt{State: ports.EffectApplied}, nil
@@ -205,7 +203,7 @@ func TestWorkflowConcurrentWorkersHaveDistinctPlacements(t *testing.T) {
 		}
 	})
 	for _, kind := range []ports.ProviderKind{ports.ProviderCodex, ports.ProviderClaude} {
-		fixtureExecutorFields(g.executor).Workers[kind] = run
+		g.executor.Workers[kind] = run
 	}
 	g.tick(t)
 	errs := make(chan error, 2)
@@ -239,7 +237,7 @@ func TestWorkflowConcurrentWorkersHaveDistinctPlacements(t *testing.T) {
 func TestWorkflowBlockedBranchLeavesIndependentSlot(t *testing.T) {
 	g := newGitWorkflowFixture(t, []workflowNode{{name: "a"}, {name: "b"}, {name: "c"}, {name: "join", deps: []string{"a", "b", "c"}}}, false)
 	orig := g.executor.Workers[ports.ProviderCodex]
-	fixtureExecutorFields(g.executor).Workers[ports.ProviderCodex] = workflowFixtureWorker(func(ctx context.Context, r ports.WorkerRequest) (ports.WorkerResult, error) {
+	g.executor.Workers[ports.ProviderCodex] = workflowFixtureWorker(func(ctx context.Context, r ports.WorkerRequest) (ports.WorkerResult, error) {
 		if r.Dispatch.Run.Task.ChildName == "a" {
 			return ports.WorkerResult{Reported: true, Status: ports.WorkerBlocked, Blocker: "synthetic blocker", NextStep: "repair fixture"}, nil
 		}
@@ -466,7 +464,7 @@ func TestWorkflowManualAcceptanceBinding(t *testing.T) {
 
 func TestWorkflowConflictedMergeRequiresBoundResolution(t *testing.T) {
 	g := newGitWorkflowFixture(t, []workflowNode{{name: "a"}, {name: "b"}, {name: "join", deps: []string{"a", "b"}}}, false)
-	fixtureExecutorFields(g.executor).Workers[ports.ProviderCodex] = workflowFixtureWorker(func(_ context.Context, r ports.WorkerRequest) (ports.WorkerResult, error) {
+	g.executor.Workers[ports.ProviderCodex] = workflowFixtureWorker(func(_ context.Context, r ports.WorkerRequest) (ports.WorkerResult, error) {
 		return ports.WorkerResult{Status: ports.WorkerCompleted, Reported: true}, os.WriteFile(filepath.Join(r.Worktree, "collision.txt"), []byte(r.Dispatch.Run.Task.ChildName+"\n"), 0600)
 	})
 	g.tick(t)

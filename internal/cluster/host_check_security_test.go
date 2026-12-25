@@ -63,6 +63,7 @@ func TestHostCheckOwnerUsesSecondTasksSubmit(t *testing.T) {
 type checkSecurityAuthority struct {
 	NodeAuthority
 	ParentNodeAuthority
+	ports.ParentAuthority
 	clusterTask    ports.ClusterTask
 	parent         ports.ParentSnapshot
 	nodes          []ports.NodeObservation

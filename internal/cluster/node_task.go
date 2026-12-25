@@ -11,7 +11,12 @@ import (
 )
 
 type NodeAuthority interface {
-	ports.ClusterAuthorityTx
+	ClusterTask(context.Context, ports.TaskID) (ports.ClusterTask, error)
+	ClusterInputs(context.Context, ports.TaskID) ([]ports.InputRecord, error)
+	PendingCommand(context.Context, ports.TaskID) (*ports.CommandRecord, error)
+	CommandHistory(context.Context, ports.TaskID, ports.InputPage) (ports.Page[ports.CommandRecord], error)
+	FenceTask(context.Context, ports.TaskLease, *ports.NodeBinding) (ports.ClusterTask, error)
+	SettleCommand(context.Context, ports.ClusterSettlement) error
 	NodeInputAuthority
 	WithTaskCommandFence(context.Context, ports.LeaseCommand, func(context.Context, ports.ClusterTask, ports.CommandRecord) error) error
 }

@@ -76,6 +76,7 @@ type BoardNotificationStore interface {
 	PutNotificationRoute(context.Context, NotificationRoute) (NotificationRoute, error)
 	NotificationRoute(context.Context, string) (NotificationRoute, error)
 	NotificationRoutes(context.Context, PrincipalID, NotificationChannel, string, int) ([]NotificationRoute, error)
+	NotificationRoutesActive(context.Context, PrincipalID, NotificationChannel, []string) (bool, error)
 	RevokeNotificationRoute(context.Context, PrincipalID, string) (bool, error)
 	PutBoardNotice(context.Context, BoardNotice) (BoardNotice, error)
 	BoardNotice(context.Context, string, string) (BoardNotice, error)

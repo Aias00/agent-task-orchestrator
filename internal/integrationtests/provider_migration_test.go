@@ -47,14 +47,14 @@ func TestProviderMigrationCursorTaskOutcomes(t *testing.T) {
 			}
 			executor := platform.Executor{}
 			r.process.children = platform.Inspector{}
-			*fixtureExecutorFields(r.engine).Inspector = r.process
+			r.engine.Inspector = r.process
 			r.app.Worktrees = r.engine.Worktrees
 			r.app.Launcher = launchFunc{launch: func(ctx context.Context, p ports.RunPreparation) (ports.LaunchReceipt, error) {
 				return ports.LaunchReceipt{State: ports.EffectApplied}, r.engine.Execute(ctx, p)
 			}}
 			calls, checks := 0, 0
 			r.onCheck = func(ports.ExecRequest) int { checks++; return 0 }
-			fixtureExecutorFields(r.engine).Workers[ports.ProviderCursor] = provider.Adapter{Exec: executor, Config: provider.Config{
+			r.engine.Workers[ports.ProviderCursor] = provider.Adapter{Exec: executor, Config: provider.Config{
 				Env:         []string{"CODEX_THREAD_ID=ambient-thread", "ANTIGRAVITY_CONVERSATION_ID=ambient-conversation"},
 				Executables: map[ports.ProviderKind]string{ports.ProviderCursor: binary},
 			}, Sandbox: providerMigrationSandbox{run: func(q ports.SandboxRequest, cmd ports.ExecRequest, hooks ports.ExecHooks) (ports.ProcessResult, error) {
@@ -169,7 +169,7 @@ func TestProviderMigrationGuestPrompt(t *testing.T) {
 					worker["permissions"] = map[string]any{"network_access": false}
 				}
 			})
-			*fixtureExecutorFields(r.engine).GuestTestConfigured = test.configured
+			r.engine.GuestTestConfigured = test.configured
 			r.onWorker = func(req ports.WorkerRequest) ports.WorkerResult {
 				if strings.Contains(req.Prompt, "ato guest-test -- COMMAND") != test.want || string(req.Sandbox.Mode) != test.mode ||
 					(req.Sandbox.NetworkAccess != nil && !*req.Sandbox.NetworkAccess) != test.offline || contract.SHA256([]byte(req.Prompt)) != req.Dispatch.PromptSHA {

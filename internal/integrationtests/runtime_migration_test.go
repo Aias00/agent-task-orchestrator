@@ -115,7 +115,7 @@ func TestRuntimeReviewRetryTripwiresAndExhaustedDetail(t *testing.T) {
 			must(t, err)
 			const secret = "synthetic-secret-runtime-review"
 			const detail = "findings[0].severity: check the permitted values"
-			*fixtureExecutorFields(r.engine).Redact = func(s string) string { return strings.ReplaceAll(s, secret, "[redacted]") }
+			r.engine.Redact = func(s string) string { return strings.ReplaceAll(s, secret, "[redacted]") }
 			calls := 0
 			if action == "stop" {
 				r.onCheck = func(ports.ExecRequest) int {
@@ -302,7 +302,7 @@ func TestRuntimeTransientRetryAndStopDuringBackoff(t *testing.T) {
 func TestRuntimeUnknownRequiresBoundRecoveryBeforeResume(t *testing.T) {
 	r := newReviewRegression(t, nil, nil)
 	const secret = "synthetic-secret-unknown"
-	*fixtureExecutorFields(r.engine).Redact = func(s string) string { return strings.ReplaceAll(s, secret, "[redacted]") }
+	r.engine.Redact = func(s string) string { return strings.ReplaceAll(s, secret, "[redacted]") }
 	r.onWorker = func(ports.WorkerRequest) ports.WorkerResult {
 		return ports.WorkerResult{Status: ports.WorkerFailed, Summary: "token=" + secret,
 			Metadata: ports.JSONDocument(`{"failure":{"source":"fixture","code":"STREAM_LOST","category":"network","phase":"submitted","execution":"unknown","side_effects":"occurred"}}`)}
@@ -590,7 +590,7 @@ func TestRuntimeChildReleasedOnlyAfterCleanupProof(t *testing.T) {
 				}
 				return ports.ProcessExited, nil
 			}
-			*fixtureExecutorFields(r.engine).Inspector = proc
+			r.engine.Inspector = proc
 			r.onWorker = func(req ports.WorkerRequest) ports.WorkerResult {
 				must(t, req.Hooks.Exec.Started(ports.ProcessGroup{Leader: child, PGID: child.PID}))
 				ordered = append(ordered, "spawn")

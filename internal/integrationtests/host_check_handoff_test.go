@@ -197,8 +197,7 @@ func testHostCheckReceiptAndResume(t *testing.T, scenario string, operatorSurfac
 	must(t, err)
 	defer restarted.Close()
 	r.app.Rows, r.app.Runs, r.app.Material, r.queries.Store = restarted, restarted, restarted, restarted
-	fields := fixtureExecutorFields(r.engine)
-	*fields.Rows, *fields.Runs, *fields.Material, *fields.Verify, *fields.Proof = restarted, restarted, restarted, restarted, restarted
+	r.engine.Rows, r.engine.Runs, r.engine.Material, r.engine.Verify, r.engine.Proof = restarted, restarted, restarted, restarted, restarted
 	r.onWorker = func(req ports.WorkerRequest) ports.WorkerResult {
 		if req.Dispatch.Run.RunID != parked.Continuation.Run || req.Dispatch.Run.Task.ID != taskOne || req.Dispatch.Inputs.Revision != parked.Input.Revision ||
 			!strings.Contains(req.Prompt, "Reconcile the host receipt") || !strings.Contains(req.Prompt, string(receipt.Digest)) ||
@@ -208,7 +207,7 @@ func testHostCheckReceiptAndResume(t *testing.T, scenario string, operatorSurfac
 		return ports.WorkerResult{Reported: true, Status: ports.WorkerCompleted}
 	}
 	var localCommands []string
-	*fields.Checks = verification.Checks{Tx: restarted, Tasks: restarted, Products: r.engine.Products, Env: []string{"PATH=/usr/bin:/bin"},
+	r.engine.Checks = verification.Checks{Tx: restarted, Tasks: restarted, Products: r.engine.Products, Env: []string{"PATH=/usr/bin:/bin"},
 		Exec: fixtureExec(func(ctx context.Context, req ports.ExecRequest, hooks ports.ExecHooks) (ports.ProcessResult, error) {
 			localCommands = append(localCommands, req.Argv[2])
 			return (platform.Executor{}).Run(ctx, req, hooks)
