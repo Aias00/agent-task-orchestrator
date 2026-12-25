@@ -15,6 +15,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const appServerPollInterval = 100 * time.Millisecond
+
 var nativeID = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,128}$`)
 var stopRequested = errors.New("run STOP requested")
 
@@ -396,6 +398,9 @@ func (s *appServer) work(ctx context.Context, tmp string) error {
 		return err
 	}
 	s.activity.start(s.native.ThreadID, s.native.TurnID)
+	// A tick due during the handshake must not trigger an immediate input
+	// offer while the peer's terminal frame or EOF is still arriving.
+	s.ticker.Reset(appServerPollInterval)
 	paused := false
 	var deliveryErr error
 	for s.terminal == "" {
@@ -551,7 +556,7 @@ func (a Adapter) runAppServer(ctx context.Context, req ports.WorkerRequest, exe 
 		return out, nil
 	}
 	wire := openStdio(ctx, child, 1<<20)
-	s := appServer{wire: wire, req: req, secrets: a.secrets(), ticker: time.NewTicker(100 * time.Millisecond)}
+	s := appServer{wire: wire, req: req, secrets: a.secrets(), ticker: time.NewTicker(appServerPollInterval)}
 	s.activity = newCodexActivity(ctx, req, ports.WorkerAppServer)
 	defer s.ticker.Stop()
 	defer func() {
