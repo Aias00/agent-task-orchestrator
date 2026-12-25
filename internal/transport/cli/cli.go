@@ -42,6 +42,8 @@ func RunReadOnly(ctx context.Context, opts Options, argv []string) (int, bool) {
 		return 0, false
 	}
 	switch argv[0] {
+	case "run":
+		return 0, runHelp(opts.withDefaults().Err, argv[1:])
 	case "brief", "evidence":
 		return runTaskRead(ctx, opts.withDefaults(), argv[0], argv[1:]), true
 	case "status":

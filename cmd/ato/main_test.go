@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -48,6 +50,62 @@ func TestMain(m *testing.M) {
 		main()
 	}
 	os.Exit(m.Run())
+}
+
+func TestRunHelpSkipsSubmission(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("ATO_HOME", filepath.Join(root, "ato"))
+	exe, err := os.Executable()
+	requireNoError(t, err)
+	command := func(args ...string) *exec.Cmd {
+		cmd := exec.CommandContext(t.Context(), exe, append([]string{"--ato-cli-fixture", "run"}, args...)...)
+		cmd.Dir = root
+		return cmd
+	}
+	checkHelp := func(args ...string) {
+		t.Helper()
+		cmd := command(args...)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil || len(out) != 0 || !strings.Contains(stderr.String(), "Usage: ato run") || !strings.Contains(stderr.String(), "-after") {
+			t.Errorf("run %q: %v, stdout %q, stderr %q", args, err, out, stderr.String())
+		}
+	}
+	checkHelp("--help")
+	layout := host.LayoutFromEnv()
+	if _, err := os.Stat(layout.Home); !os.IsNotExist(err) {
+		t.Fatalf("help touched ATO_HOME: %v", err)
+	}
+
+	f := runtimeCLI{root: root, bin: exe}
+	f.call(t, "system", "initialize", "--confirm")
+	checkHelp("-h")
+	checkHelp("--repo", ".", "--help")
+	db := archiveDB(t, layout.RequestsDB)
+	var count int
+	requireNoError(t, db.QueryRow("SELECT count(*) FROM lifecycle_ingress").Scan(&count))
+	if count != 0 {
+		t.Errorf("help recorded %d ingress attempts", count)
+	}
+
+	// A flag value or a positional argument named --help is still a submission.
+	for _, tc := range []struct {
+		args []string
+		want ports.ErrorCode
+	}{
+		{[]string{"--spec", "--help"}, ports.ErrInvalidSpec},
+		{[]string{"--", "--help"}, ports.ErrUsage},
+		{[]string{"--after", "bad-id", "--help"}, ports.ErrUsage},
+		{[]string{"--spec"}, ports.ErrUsage},
+	} {
+		out, err := command(tc.args...).Output()
+		var reply envelope.Result
+		requireNoError(t, json.Unmarshal(out, &reply))
+		if err == nil || reply.OK || reply.IngressID == "" || reply.Error == nil || reply.Error.Code != tc.want {
+			t.Errorf("run %q: expected a journaled %s error, got %v, %s", tc.args, tc.want, err, out)
+		}
+	}
 }
 
 func TestLocalListRepositoryPaths(t *testing.T) {
