@@ -53,6 +53,12 @@ func ServeWithOptions(ctx context.Context, configPath string, options ServeOptio
 	}
 	httpDone := make(chan error, 1)
 	go func() { httpDone <- srv.Serve(listener) }()
+	var githubDone chan error
+	if receiver.github != nil {
+		gh := &githubWorker{recv: receiver.github, now: time.Now}
+		githubDone = make(chan error, 1)
+		go func() { githubDone <- gh.run(run) }()
+	}
 
 	var runErr error
 	workerStopped := false
@@ -72,6 +78,11 @@ func ServeWithOptions(ctx context.Context, configPath string, options ServeOptio
 		noticeDone = nil
 		if err != nil {
 			runErr = errors.New("webhook notification worker could not access durable state")
+		}
+	case err := <-githubDone:
+		githubDone = nil
+		if err != nil {
+			runErr = errors.New("webhook GitHub writeback worker could not access durable state")
 		}
 	case err := <-httpDone:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -97,6 +108,11 @@ func ServeWithOptions(ctx context.Context, configPath string, options ServeOptio
 	if noticeDone != nil {
 		if err := <-noticeDone; err != nil && runErr == nil {
 			runErr = errors.New("webhook notification worker could not access durable state")
+		}
+	}
+	if githubDone != nil {
+		if err := <-githubDone; err != nil && runErr == nil {
+			runErr = errors.New("webhook GitHub writeback worker could not access durable state")
 		}
 	}
 	return runErr

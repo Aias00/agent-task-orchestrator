@@ -54,15 +54,17 @@ The same operations are exposed as MCP tools (`ato_github_board`, `ato_github_sy
 
 ## Storage
 
-Cached GitHub data is derived state and is stored beside task state in both SQLite and PostgreSQL:
+Cached GitHub data is derived state kept in a dedicated SQLite file, `github-cache.db`, under the ATO state directory (`ATO_HOME`, `~/.local/share/ato/v2` by default). The cache is local-server state: cluster controllers do not advertise the GitHub operations and PostgreSQL parity is not part of this version.
 
-- `github_tracked_repos`: alias, full name, owner, name, default branch, color tag, enabled flag, last sync time.
-- `github_tracked_items`: pull request and issue snapshots per repository (state, draft, author, review decision, CI status, labels, additions, deletions, section titles, URLs, timestamps).
-- `github_project_items`: Projects v2 cards (project, repo, content type and number, status, priority, iteration, URL, timestamp).
+Tables:
+
+- `github_tracked_repos`: alias, full name, owner, name, default branch, color tag, enabled flag, last sync time, open PR/issue counters.
+- `github_tracked_items`: pull request and issue snapshots per repository (state, draft, author, labels, URLs, timestamps).
+- `github_project_items`: Projects v2 cards (project, repository, content type and number, status, priority, iteration, URL, timestamp).
 - `github_daily_activities`: dated activity records used by the heatmap and the daily record view.
-- `github_sync_state`: per-scope sync status, last sync time, cursor, and error message.
+- `github_sync_state`: per-scope sync status, last sync time, and error message.
 
-Shared encoding and validation live in `internal/storage/record`; both storage backends add the same tables in their migrations. Removing tracking deletes the repository's cached rows; the next sync rebuilds them.
+Removing tracking deletes the repository's cached rows; the next sync rebuilds them. The cache file is created owner-only beside the task ledger, and mirrors the existing standalone state layout.
 
 ## Workbench
 
@@ -79,7 +81,7 @@ The view follows the existing workbench conventions: same-origin session authent
 `ato-webhook` gains a `github` adapter served on the loopback listener at `POST /webhooks/github`. See [examples/github-webhook.json](../examples/github-webhook.json) for a complete configuration.
 
 - Verification: every delivery must carry `X-Hub-Signature-256`, an HMAC-SHA256 of the raw body keyed by the secret named in `github.webhook_secret_env`. Missing or invalid signatures are rejected with `401` without reading task state. Requests with an `Origin` header are rejected.
-- Delivery identity: `X-GitHub-Delivery` is required. The ATO submission uses the idempotency key `ato-webhook-v1:github:<owner/repo>:<delivery_id>`, and the receiver's SQLite journal deduplicates replays. `ping` deliveries are acknowledged without creating work.
+- Delivery identity: `X-GitHub-Delivery` is required. The ATO submission uses the idempotency key derived by `contract.InboundKey` from `ato-webhook-v1`, `github`, the repository full name, and the delivery ID. The receiver's SQLite journal deduplicates replays. `ping` deliveries are acknowledged without creating work.
 - Routes: `github.repositories` maps `<owner/repo>` to a route with an ATO repository alias (`repo`), a required `senders` allowlist, optional triggers, an optional writeback policy, and a task specification template.
 
 ### Triggers
@@ -102,11 +104,11 @@ A trigger carries a task specification object like the ones accepted by `POST /a
 - Pull request context: `{pr.number}`, `{pr.title}`, `{pr.body}`, `{pr.url}`, `{pr.head_sha}`, `{pr.head_ref}`, `{pr.base_ref}`.
 - Delivery context: `{sender}`, `{command_args}`, `{comment_url}`.
 
-Placeholders are replaced with JSON-escaped values, and text bodies are truncated to a bounded UTF-8 length before substitution. A template that does not produce a valid task specification is rejected and recorded without calling ATO. `base_ref` in the template is passed through unchanged; `HEAD` resolves to the ATO repository HEAD, while `{pr.head_sha}` requires that commit to exist in the ATO repository.
+Placeholders are replaced with JSON-escaped values, and text bodies are truncated to a bounded UTF-8 length before substitution. `{pr.head_sha}`, `{pr.head_ref}` and `{pr.base_ref}` are available only to pull request event triggers; an Issue/PR comment command on a pull request provides the PR number, title, body and URL, and rejects the event when a template requires an unavailable placeholder. A template that does not produce a valid task specification is rejected and recorded without calling ATO. `base_ref` in the template is passed through unchanged; `HEAD` resolves to the ATO repository HEAD, while `{pr.head_sha}` requires that commit to exist in the ATO repository.
 
 ### Associations and writeback
 
-When ATO accepts a task, the receiver stores an association (repository, subject kind and number, task ID, status comment ID, last known state) in its SQLite journal and exposes read access on the receiver's management surface. A background worker polls `GET /api/v1/tasks/{task_id}` with backoff and, when the task state changes, applies the route's `writeback` policy:
+When ATO accepts a task, the receiver stores an association (repository, subject kind and number, task ID, status comment ID, last known state) in its SQLite journal (`github_tasks`) and exposes read access at `GET /manage/github/associations`, authorized with the receiver's ATO bearer token. A background worker polls `GET /api/v1/tasks/{task_id}` with backoff and, when the task state changes, applies the route's `writeback` policy:
 
 - `writeback.comments`: create or update a single status comment on the issue or pull request. The comment carries a hidden `<!-- ato-association:<task_id> -->` marker and is edited in place for later state changes.
 - `writeback.labels`: add the configured label for the current state (`running`, `passed`, `failed`) and remove the other mapped state labels.
@@ -131,5 +133,7 @@ Writeback calls use the token from `github.token_env`, the fixed GitHub API orig
 ## First-version limitations
 
 - One server-side token; no per-user GitHub credentials and no GitHub App flow.
+- The dashboard cache is local standalone state; cluster controllers and PostgreSQL parity are not included.
 - Projects v2 data requires a token with Projects read access; without it the project item list stays empty and the sync state reports the missing capability.
-- `github_sync` runs within one request; very large repositories may need smaller tracked sets or a future background sync worker.
+- `github_sync` runs within one request (90 second deadline); very large repositories may need smaller tracked sets or a future background sync worker.
+- The legacy `gh-dash` desktop `config.yml` section rules are not imported; repository tracking is managed through the operations above.

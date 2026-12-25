@@ -13,6 +13,7 @@ type Receiver struct {
 	worker          worker
 	controls        *controlWorker
 	feishu          *feishuReplies
+	github          *githubReceiver
 	providerClients []*http.Client
 }
 
@@ -70,10 +71,20 @@ func OpenReceiver(ctx context.Context, configPath string, options ServeOptions) 
 				return "", "skipped"
 			}}
 	}
+	if cfg.github != nil {
+		r.github, err = openGitHubReceiver(db, cfg.github, ato, cfg.token, cfg.taskWebURL, time.Now)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return r, nil
 }
 
 func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if r.github != nil && (req.URL.Path == githubPath || req.URL.Path == githubAssociations) {
+		r.github.ServeHTTP(w, req)
+		return
+	}
 	r.ingress.ServeHTTP(w, req)
 }
 

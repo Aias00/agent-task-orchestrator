@@ -54,15 +54,17 @@ ATO 服务持有一个 GitHub 令牌，并在服务配置中把 GitHub 仓库绑
 
 ## 存储
 
-GitHub 缓存属于派生状态，与任务状态一起存放在 SQLite 与 PostgreSQL 中：
+GitHub 缓存属于派生状态，单独保存在 ATO 状态目录（`ATO_HOME`，默认 `~/.local/share/ato/v2`）下的 SQLite 文件 `github-cache.db` 中。缓存仅属于本机服务：集群控制端不提供这些 GitHub 操作，PostgreSQL 一致性不在本版本内。
 
-- `github_tracked_repos`：别名、完整名称、owner、name、默认分支、颜色标签、启用状态、上次同步时间。
-- `github_tracked_items`：每个仓库的 Pull Request 与 Issue 快照（state、draft、author、review decision、CI 状态、标签、增删行数、分区标题、URL、时间）。
+表：
+
+- `github_tracked_repos`：别名、完整名称、owner、name、默认分支、颜色标签、启用状态、上次同步时间，以及开放 PR/Issue 计数。
+- `github_tracked_items`：每个仓库的 Pull Request 与 Issue 快照（state、draft、author、标签、URL、时间）。
 - `github_project_items`：Projects v2 卡片（项目、仓库、内容类型与编号、状态、优先级、迭代、URL、时间）。
 - `github_daily_activities`：供热力图和日报视图使用的按日期活动记录。
-- `github_sync_state`：按范围的同步状态、上次同步时间、游标与错误信息。
+- `github_sync_state`：按范围的同步状态、上次同步时间与错误信息。
 
-共享编码与校验放在 `internal/storage/record`，两个存储后端在迁移中添加同名表。取消跟踪会删除该仓库的缓存行，下次同步会重新生成。
+取消跟踪会删除该仓库的缓存行，下次同步会重新生成。缓存文件以仅属主可用权限创建在任务账本旁，沿用现有单机状态布局。
 
 ## 工作台
 
@@ -79,7 +81,7 @@ GitHub 缓存属于派生状态，与任务状态一起存放在 SQLite 与 Post
 `ato-webhook` 新增 `github` 适配器，在回环监听的 `POST /webhooks/github` 提供服务。完整配置示例见 [examples/github-webhook.json](../../examples/github-webhook.json)。
 
 - 验签：每次投递必须携带 `X-Hub-Signature-256`，即用 `github.webhook_secret_env` 指定密钥对原始正文计算的 HMAC-SHA256。缺失或签名不符直接返回 `401`，不读取任务状态。带 `Origin` 头的请求会被拒绝。
-- 投递身份：必须携带 `X-GitHub-Delivery`。提交到 ATO 时使用幂等键 `ato-webhook-v1:github:<owner/repo>:<delivery_id>`，接收器自己的 SQLite 日志对重放去重。`ping` 投递只应答，不创建任务。
+- 投递身份：必须携带 `X-GitHub-Delivery`。提交到 ATO 时使用由 `contract.InboundKey` 基于 `ato-webhook-v1`、`github`、仓库完整名称与投递 ID 派生的幂等键，接收器自己的 SQLite 日志对重放去重。`ping` 投递只应答，不创建任务。
 - 路由：`github.repositories` 把 `<owner/repo>` 映射到一条路由，包含 ATO 仓库别名（`repo`）、必填的 `senders` 允许名单、可选触发器、可选回写策略与任务规范模板。
 
 ### 触发器
@@ -102,11 +104,11 @@ GitHub 缓存属于派生状态，与任务状态一起存放在 SQLite 与 Post
 - Pull Request 上下文：`{pr.number}`、`{pr.title}`、`{pr.body}`、`{pr.url}`、`{pr.head_sha}`、`{pr.head_ref}`、`{pr.base_ref}`。
 - 投递上下文：`{sender}`、`{command_args}`、`{comment_url}`。
 
-占位符替换为经过 JSON 转义的值；正文类文本在替换前按 UTF-8 边界截断到有界长度。无法生成合法任务规范的模板会被拒绝并记录，不调用 ATO。模板中的 `base_ref` 原样传递：`HEAD` 解析为 ATO 仓库的 HEAD，`{pr.head_sha}` 要求该提交已存在于 ATO 仓库中。
+占位符替换为经过 JSON 转义的值；正文类文本在替换前按 UTF-8 边界截断到有界长度。`{pr.head_sha}`、`{pr.head_ref}`、`{pr.base_ref}` 只对 Pull Request 事件触发器可用；Pull Request 上的 Issue/PR 评论命令提供 PR 的编号、标题、正文与 URL，模板要求不可用的占位符时拒绝该事件。无法生成合法任务规范的模板会被拒绝并记录，不调用 ATO。模板中的 `base_ref` 原样传递：`HEAD` 解析为 ATO 仓库的 HEAD，`{pr.head_sha}` 要求该提交已存在于 ATO 仓库中。
 
 ### 关联与回写
 
-ATO 受理任务后，接收器在 SQLite 日志中保存关联（仓库、对象类型与编号、任务 ID、状态评论 ID、最近状态），并在接收器管理入口提供读取。后台工作器以退避间隔轮询 `GET /api/v1/tasks/{task_id}`，在任务状态变化时按路由的 `writeback` 策略执行：
+ATO 受理任务后，接收器在 SQLite 日志（`github_tasks`）中保存关联（仓库、对象类型与编号、任务 ID、状态评论 ID、最近状态），并在 `GET /manage/github/associations` 提供读取，调用时需携带接收器自己的 ATO bearer 令牌。后台工作器以退避间隔轮询 `GET /api/v1/tasks/{task_id}`，在任务状态变化时按路由的 `writeback` 策略执行：
 
 - `writeback.comments`：在 Issue 或 Pull Request 上创建或更新一条状态评论。评论带有隐藏标记 `<!-- ato-association:<task_id> -->`，后续状态变化原地编辑。
 - `writeback.labels`：为当前状态添加配置的标签（`running`、`passed`、`failed`），并移除其他状态映射的标签。
@@ -131,5 +133,7 @@ ATO 受理任务后，接收器在 SQLite 日志中保存关联（仓库、对�
 ## 首版限制
 
 - 只使用一个服务端令牌；没有按用户的 GitHub 凭据，也没有 GitHub App 流程。
+- 看板缓存仅为本机单机状态；不含集群控制端与 PostgreSQL 一致性。
 - Projects v2 数据需要令牌具备 Projects 读取权限；缺少权限时项目条目保持为空，同步状态会报告缺少能力。
-- `github_sync` 在单个请求内执行；特别大的仓库可能需要减少跟踪仓库数量，或将后台同步工作器留待后续版本。
+- `github_sync` 在单个请求内执行（90 秒期限）；特别大的仓库可能需要减少跟踪仓库数量，或将后台同步工作器留待后续版本。
+- 不导入原 gh-dash 桌面程序的 `config.yml` 分区规则；仓库跟踪通过上述操作管理。
