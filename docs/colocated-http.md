@@ -95,8 +95,9 @@ verify ownership and inactivity before manually removing an unrecognized entry.
 `--host` and `--port` when opening the Unix socket. The Apache example listens
 on `127.0.0.1:8765`, while direct Go TCP listeners default to `127.0.0.1:8787`
 for standalone (`ato serve`), `127.0.0.1:8788` for cluster
-(`ato cluster serve`), and `127.0.0.1:8799` for node (`ato node serve`). The
-cluster and node launchers can still use their existing paired TLS settings.
+(`ato cluster serve`), and `127.0.0.1:8799` for node (`ato node serve`). All
+three launchers accept paired `--tls-cert` and `--tls-key` settings for direct
+TLS listeners.
 
 ## Keep existing HTTPS tunnel URLs
 
