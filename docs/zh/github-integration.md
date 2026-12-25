@@ -74,7 +74,7 @@ GitHub 缓存属于派生状态，单独保存在 ATO 状态目录（`ATO_HOME`�
 - 跟踪项：所选仓库的 Pull Request、Issue 与 Projects v2 卡片。
 - 仓库管理：添加、启用、停用、移除已跟踪仓库，设置颜色标签，执行 `github_sync` 并查看上次同步状态。
 
-视图沿用现有工作台约定：同源会话鉴权、现有 CSP、中英文界面文案，以及与其他任务视图相同的响应封套。
+视图沿用现有工作台约定：同源会话鉴权、现有 CSP、中英文界面文案，以及与其他任务视图相同的响应封套。仓库变更（同步、跟踪、更新、移除）受执行看板 `can_act` 操作开关约束：只读看板保留读取能力并禁用写入控件。
 
 ## Webhook 接收器
 
@@ -112,6 +112,8 @@ ATO 受理任务后，接收器在 SQLite 日志（`github_tasks`）中保存关
 
 - `writeback.comments`：在 Issue 或 Pull Request 上创建或更新一条状态评论。评论带有隐藏标记 `<!-- ato-association:<task_id> -->`，后续状态变化原地编辑。
 - `writeback.labels`：为当前状态添加配置的标签（`running`、`passed`、`failed`），并移除其他状态映射的标签。
+
+任务状态映射：`completed` 与 `passed` 映射为 `passed`；`failed`、`stopped`、`cancelled`、`canceled`、`invalidated`、`rejected` 映射为 `failed`。其余状态（包括 `blocked`、`waiting_input`、`awaiting_acceptance`）保持 `running` 标签并继续轮询，直至任务结算。配置了 `task_web_url` 时，状态评论附带 `<task_web_url>/tasks/<task_id>` 任务页链接，与其他渠道消息使用同一任务页。
 
 回写请求使用 `github.token_env` 的令牌和固定的 GitHub API 源站，限制响应大小，按退避重试，遇到永久失败（`404`、`403`）停止并在关联上记录错误。
 

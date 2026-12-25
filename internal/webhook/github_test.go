@@ -574,3 +574,32 @@ func TestCompileGitHubValidation(t *testing.T) {
 		t.Error("short webhook secret accepted")
 	}
 }
+
+func TestGitHubStateMappingAndStatusComment(t *testing.T) {
+	cases := map[string]string{
+		"": "", "completed": "passed", "passed": "passed",
+		"failed": "failed", "stopped": "failed", "cancelled": "failed", "canceled": "failed",
+		"invalidated": "failed", "rejected": "failed",
+		"queued": "running", "pending": "running", "running": "running", "blocked": "running",
+		"waiting_input": "running", "awaiting_acceptance": "running", "stopping": "running",
+		"stop_requested": "running", "unknown": "running", "dispatch_unknown": "running",
+		"reconciling": "running", "reserved": "running", "launching": "running", "retry_pending": "running",
+	}
+	for status, want := range cases {
+		if got := githubStateForStatus(status); got != want {
+			t.Errorf("githubStateForStatus(%q) = %q, want %q", status, got, want)
+		}
+	}
+	task := "task-00000000000000000000000000000001"
+	body := githubStatusComment(task, "passed", "https://ato.example")
+	if !strings.Contains(body, "<!-- ato-association:"+task+" -->") || !strings.Contains(body, "**passed**") ||
+		!strings.Contains(body, "https://ato.example/tasks/"+task) {
+		t.Fatalf("status comment missing marker or task link: %q", body)
+	}
+	if withBase := githubStatusComment(task, "running", "https://ato.example/ato/"); !strings.Contains(withBase, "https://ato.example/ato/tasks/"+task) {
+		t.Fatalf("status comment base path: %q", withBase)
+	}
+	if without := githubStatusComment(task, "running", ""); strings.Contains(without, "/tasks/") {
+		t.Fatalf("status comment without task web url linked: %q", without)
+	}
+}

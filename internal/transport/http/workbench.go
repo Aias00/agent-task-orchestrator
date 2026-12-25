@@ -44,15 +44,6 @@ func workbenchTaskOperation(op ports.Operation) bool {
 	}
 }
 
-func githubTaskOperation(op ports.Operation) bool {
-	switch op {
-	case ports.OpGithubBoard, ports.OpGithubSync, ports.OpGithubRepoAdd, ports.OpGithubRepoUpdate, ports.OpGithubRepoRemove:
-		return true
-	default:
-		return false
-	}
-}
-
 //go:embed workbench.html
 var workbenchHTML string
 
@@ -566,7 +557,7 @@ func (b *taskBrowser) serveWorkbenchAPI(w http.ResponseWriter, r *http.Request, 
 		}
 		return
 	}
-	legacy := legacyAvailable && (catalog.WorkbenchOperation(op) || workbenchTaskOperation(op) || githubTaskOperation(op))
+	legacy := legacyAvailable && (catalog.WorkbenchOperation(op) || workbenchTaskOperation(op))
 	if !ok || !board && !legacy || catalog.IsResourceOperation(op) && b.service.Gateway.ProjectResourceBackend() == nil {
 		http.NotFound(w, r)
 		return

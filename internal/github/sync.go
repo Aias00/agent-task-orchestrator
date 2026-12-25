@@ -64,7 +64,7 @@ func (s *Syncer) Sync(ctx context.Context, repos []Repo) (SyncResult, error) {
 		result.Warnings = append(result.Warnings, warning)
 		_ = s.Store.MarkSyncError(ctx, "projects", warning)
 	} else if err := s.Store.ReplaceProjectItems(ctx, projects, syncedAt); err != nil {
-		result.Warnings = append(result.Warnings, "Projects v2 写入失败: "+truncateString(err.Error(), 200))
+		result.Warnings = append(result.Warnings, "Projects v2 write failed: "+truncateString(err.Error(), 200))
 	} else {
 		result.Projects = len(projects)
 	}
@@ -350,7 +350,7 @@ func (s *Syncer) syncProjects(ctx context.Context) ([]ProjectItem, string) {
 		}
 		var resp projectsResponse
 		if err := s.Client.graphql(ctx, projectsV2Query, vars, &resp); err != nil {
-			return projects, "Projects v2 同步跳过: " + truncateString(err.Error(), 200)
+			return projects, "Projects v2 sync skipped: " + truncateString(err.Error(), 200)
 		}
 		for _, p := range resp.Viewer.ProjectsV2.Nodes {
 			for _, it := range p.Items.Nodes {

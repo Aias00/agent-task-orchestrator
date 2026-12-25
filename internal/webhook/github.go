@@ -972,11 +972,13 @@ func githubStateForStatus(status string) string {
 	switch status {
 	case "":
 		return ""
-	case "completed":
+	case "completed", "passed":
 		return "passed"
-	case "failed", "blocked", "stopped", "cancelled", "canceled", "rejected":
+	case "failed", "stopped", "cancelled", "canceled", "invalidated", "rejected":
 		return "failed"
 	default:
+		// queued, running, blocked, waiting_input, awaiting_acceptance, stopping,
+		// unknown and other recoverable or in-flight states keep the running label.
 		return "running"
 	}
 }

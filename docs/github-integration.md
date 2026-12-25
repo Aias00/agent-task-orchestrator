@@ -74,7 +74,7 @@ Removing tracking deletes the repository's cached rows; the next sync rebuilds t
 - Tracked items: pull requests, issues, and Projects v2 cards for the selected repository.
 - Repository management: add, enable, disable, and remove tracked repositories, set color tags, run `github_sync`, and read the last sync status.
 
-The view follows the existing workbench conventions: same-origin session authentication, the existing CSP, locale strings in Chinese and English, and the same API envelope as other task views.
+The view follows the existing workbench conventions: same-origin session authentication, the existing CSP, locale strings in Chinese and English, and the same API envelope as other task views. Repository changes (sync, track, update, remove) honor the execution board `can_act` action flag; read-only boards keep the reads available and disable the write controls.
 
 ## Webhook receiver
 
@@ -112,6 +112,8 @@ When ATO accepts a task, the receiver stores an association (repository, subject
 
 - `writeback.comments`: create or update a single status comment on the issue or pull request. The comment carries a hidden `<!-- ato-association:<task_id> -->` marker and is edited in place for later state changes.
 - `writeback.labels`: add the configured label for the current state (`running`, `passed`, `failed`) and remove the other mapped state labels.
+
+Task statuses `completed` and `passed` map to `passed`; `failed`, `stopped`, `cancelled`, `canceled`, `invalidated`, and `rejected` map to `failed`. All other statuses (including `blocked`, `waiting_input`, and `awaiting_acceptance`) keep the `running` label and keep polling until the task settles. When `task_web_url` is configured, the status comment links to `<task_web_url>/tasks/<task_id>`, the same task page used by other channel messages.
 
 Writeback calls use the token from `github.token_env`, the fixed GitHub API origin, bounded responses, bounded retries with backoff, and stop on permanent failures (`404`, `403`) while recording the error on the association.
 
