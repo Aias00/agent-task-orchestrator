@@ -1,0 +1,135 @@
+# GitHub 集成
+
+[English](../github-integration.md)
+
+ATO 原生跟踪 GitHub 仓库，把活动投影到执行工作台，并可由 GitHub 事件创建任务、把任务状态写回 GitHub。集成实现在 ATO 服务、`web/workbench` 前端和官方 `ato-webhook` 接收器中；原来的独立桌面看板不再保留，浏览器直接使用工作台。
+
+## 范围
+
+纳入本版本：
+
+- 仓库管理：跟踪已绑定到已授权 ATO 仓库的 GitHub 仓库。
+- 看板数据：缓存的 Pull Request、Issue、Projects v2 条目、年度活动热力图与每日活动记录。
+- GitHub 事件派发：Issue 标签、Issue/PR 评论命令、Pull Request 事件创建 ATO 任务。
+- 状态回写：任务状态变化写回 Issue/PR 评论与标签。
+- 关联：保存 GitHub Issue/PR 与由它创建的 ATO 任务之间的关联。
+
+本版本不包含：
+
+- 贡献者排行与 ASF 角色徽章。
+- GitHub Enterprise Server 与 GitHub App 安装令牌；首版使用一个服务端令牌访问固定的 `https://api.github.com`。
+- 通过 GitHub 评论执行任务操作；回答、验收、STOP 和恢复仍在工作台、REST 与 MCP 中进行。
+
+## 凭据与授权
+
+ATO 服务持有一个 GitHub 令牌，并在服务配置中把 GitHub 仓库绑定到 ATO 仓库别名：
+
+```json
+{
+  "github": {
+    "token_env": "ATO_GITHUB_TOKEN",
+    "repositories": { "demo": "example-org/example-repo" }
+  }
+}
+```
+
+- 令牌从 `token_env` 指定的环境变量读取，不写入状态数据库、不由操作返回、不写入日志。
+- GitHub API 源站固定为 `https://api.github.com`，ATO 不会为本集成请求用户提供的 URL。
+- 每次看板读取和仓库管理都按绑定的 ATO 仓库别名授权，调用者只能看到其有权访问的别名对应的 GitHub 数据。
+- `github_board` 需要 `read`；`github_sync` 与仓库管理需要 `control`。修改类操作沿用现有的 `request_id` / `Idempotency-Key` 规则。
+
+## 操作
+
+| 操作 | REST | scope | 作用 |
+| --- | --- | --- | --- |
+| `github_board` | `GET /api/v1/github/board` | `read` | 读取授权范围内的看板快照，可用 `year`、`date`、`repo`（ATO 别名）过滤。 |
+| `github_sync` | `POST /api/v1/github/sync` | `control` | 同步一个或全部已跟踪仓库的 GitHub 缓存数据。 |
+| `github_repo_add` | `POST /api/v1/github/repositories` | `control` | 开始跟踪一个已绑定的仓库，并记录可选的颜色标签。 |
+| `github_repo_update` | `POST /api/v1/github/repositories/{repo}/update` | `control` | 修改已跟踪仓库的启用状态或颜色标签。 |
+| `github_repo_remove` | `POST /api/v1/github/repositories/{repo}/remove` | `control` | 取消跟踪并删除该仓库的看板缓存行。 |
+
+相同操作同时以 MCP 工具提供（`ato_github_board`、`ato_github_sync`、`ato_github_repo_add`、`ato_github_repo_update`、`ato_github_repo_remove`），并在工作台 API 的 `/workbench/api/v1/github/...` 下提供。`github_board` 返回已跟踪仓库及其同步状态、跟踪的 Pull Request 与 Issue、Projects v2 条目，以及所请求年份和日期的活动热力图与日报。
+
+`github_sync` 在请求时限内同步执行：刷新所选仓库的跟踪条目与每日活动，记录 `sync_state`（状态、错误、上次同步时间）；GitHub 不可用时保留上一次快照。
+
+## 存储
+
+GitHub 缓存属于派生状态，与任务状态一起存放在 SQLite 与 PostgreSQL 中：
+
+- `github_tracked_repos`：别名、完整名称、owner、name、默认分支、颜色标签、启用状态、上次同步时间。
+- `github_tracked_items`：每个仓库的 Pull Request 与 Issue 快照（state、draft、author、review decision、CI 状态、标签、增删行数、分区标题、URL、时间）。
+- `github_project_items`：Projects v2 卡片（项目、仓库、内容类型与编号、状态、优先级、迭代、URL、时间）。
+- `github_daily_activities`：供热力图和日报视图使用的按日期活动记录。
+- `github_sync_state`：按范围的同步状态、上次同步时间、游标与错误信息。
+
+共享编码与校验放在 `internal/storage/record`，两个存储后端在迁移中添加同名表。取消跟踪会删除该仓库的缓存行，下次同步会重新生成。
+
+## 工作台
+
+`web/workbench` 新增 GitHub 视图，包含三个区域：
+
+- 概览：所选仓库与日期的年度活动热力图与每日活动记录。
+- 跟踪项：所选仓库的 Pull Request、Issue 与 Projects v2 卡片。
+- 仓库管理：添加、启用、停用、移除已跟踪仓库，设置颜色标签，执行 `github_sync` 并查看上次同步状态。
+
+视图沿用现有工作台约定：同源会话鉴权、现有 CSP、中英文界面文案，以及与其他任务视图相同的响应封套。
+
+## Webhook 接收器
+
+`ato-webhook` 新增 `github` 适配器，在回环监听的 `POST /webhooks/github` 提供服务。完整配置示例见 [examples/github-webhook.json](../../examples/github-webhook.json)。
+
+- 验签：每次投递必须携带 `X-Hub-Signature-256`，即用 `github.webhook_secret_env` 指定密钥对原始正文计算的 HMAC-SHA256。缺失或签名不符直接返回 `401`，不读取任务状态。带 `Origin` 头的请求会被拒绝。
+- 投递身份：必须携带 `X-GitHub-Delivery`。提交到 ATO 时使用幂等键 `ato-webhook-v1:github:<owner/repo>:<delivery_id>`，接收器自己的 SQLite 日志对重放去重。`ping` 投递只应答，不创建任务。
+- 路由：`github.repositories` 把 `<owner/repo>` 映射到一条路由，包含 ATO 仓库别名（`repo`）、必填的 `senders` 允许名单、可选触发器、可选回写策略与任务规范模板。
+
+### 触发器
+
+每条路由可以启用以下任意触发器：
+
+| 触发器 | GitHub 事件 | 配置 | 任务规范来源 |
+| --- | --- | --- | --- |
+| Issue 标签 | `issues`，action 为 `labeled` | `triggers.issue_label.labels`（标签允许名单） | `triggers.issue_label.spec` |
+| 评论命令 | `issue_comment`，action 为 `created`，对象为 Issue 或 Pull Request | `triggers.comment_command.command`（例如 `/ato run`） | `triggers.comment_command.spec` |
+| Pull Request | `pull_request`，action 在配置列表中 | `triggers.pull_request.actions`（例如 `opened`、`synchronize`、`reopened`） | `triggers.pull_request.spec` |
+
+评论命令必须是评论正文首个非空行的前缀；命令之后的文本以 `{command_args}` 提供给模板。所有触发器的发送者登录名都必须出现在该路由的 `senders` 允许名单中。
+
+### 任务规范模板
+
+触发器携带与 `POST /api/v1/tasks` 相同的任务规范对象。模板中的字符串值可以使用以下占位符：
+
+- Issue 上下文：`{issue.number}`、`{issue.title}`、`{issue.body}`、`{issue.url}`、`{issue.labels}`。
+- Pull Request 上下文：`{pr.number}`、`{pr.title}`、`{pr.body}`、`{pr.url}`、`{pr.head_sha}`、`{pr.head_ref}`、`{pr.base_ref}`。
+- 投递上下文：`{sender}`、`{command_args}`、`{comment_url}`。
+
+占位符替换为经过 JSON 转义的值；正文类文本在替换前按 UTF-8 边界截断到有界长度。无法生成合法任务规范的模板会被拒绝并记录，不调用 ATO。模板中的 `base_ref` 原样传递：`HEAD` 解析为 ATO 仓库的 HEAD，`{pr.head_sha}` 要求该提交已存在于 ATO 仓库中。
+
+### 关联与回写
+
+ATO 受理任务后，接收器在 SQLite 日志中保存关联（仓库、对象类型与编号、任务 ID、状态评论 ID、最近状态），并在接收器管理入口提供读取。后台工作器以退避间隔轮询 `GET /api/v1/tasks/{task_id}`，在任务状态变化时按路由的 `writeback` 策略执行：
+
+- `writeback.comments`：在 Issue 或 Pull Request 上创建或更新一条状态评论。评论带有隐藏标记 `<!-- ato-association:<task_id> -->`，后续状态变化原地编辑。
+- `writeback.labels`：为当前状态添加配置的标签（`running`、`passed`、`failed`），并移除其他状态映射的标签。
+
+回写请求使用 `github.token_env` 的令牌和固定的 GitHub API 源站，限制响应大小，按退避重试，遇到永久失败（`404`、`403`）停止并在关联上记录错误。
+
+## 安全
+
+- 任何状态读取之前先验签：HMAC-SHA256 常量时间比较、只允许单个签名字段、请求体大小上限、严格 JSON 解码、必须携带 Delivery ID。
+- 密钥（webhook secret、GitHub 令牌、ATO bearer）只来自环境变量，不写日志，并纳入现有脱敏。
+- GitHub API 源站固定，ATO 不请求事件或模板提供的 URL；事件中的链接仅作为文本保存。
+- 双重授权：ATO 校验接收器主体对提交与状态读取的 scope 与仓库绑定；工作台校验登录主体对看板读取与仓库管理的仓库访问权限。
+
+## 测试
+
+- 单元测试覆盖签名校验向量、缺失与重复请求头、请求体超限、重放去重、路由允许名单、模板替换与转义、非法模板拒绝。
+- 同步测试通过注入的 HTTP 传输连接 `httptest` 的 GitHub GraphQL/REST 夹具与假 ATO API，沿用现有 provider 与 webhook 测试方式。
+- 存储测试通过共享记录层同时覆盖 SQLite 与 PostgreSQL 后端。
+- 工作台测试覆盖新视图的数据映射，并运行 `tsc --noEmit`、`npm test` 与 `vite build`。
+- 仓库守门脚本（`check_core_dependencies.sh`、`check_tracked_artifacts.mjs`、`check_doc_links.mjs` 与操作矩阵）保持通过。
+
+## 首版限制
+
+- 只使用一个服务端令牌；没有按用户的 GitHub 凭据，也没有 GitHub App 流程。
+- Projects v2 数据需要令牌具备 Projects 读取权限；缺少权限时项目条目保持为空，同步状态会报告缺少能力。
+- `github_sync` 在单个请求内执行；特别大的仓库可能需要减少跟踪仓库数量，或将后台同步工作器留待后续版本。
