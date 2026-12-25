@@ -48,11 +48,25 @@ const TASK_TABS: readonly { key: TaskSubTab; label: 'ghSubProjects' | 'ghSubPr' 
 ];
 
 const HEAT_COLORS = ['#EBEDF0', '#E6F4EA', '#A8DAB5', '#5BB974', '#2E7D32'];
+const HEAT_COLORS_DARK = ['#21262D', '#0E4429', '#006D32', '#26A641', '#39D353'];
 const DEFAULT_REPO_COLOR = '#5BB974';
 const NAMED_COLORS: Record<string, string> = {
    blue: '#3B82F6', green: '#5BB974', red: '#DC2626', purple: '#7E22CE', yellow: '#B45309',
    orange: '#EA580C', pink: '#DB2777', gray: '#6B7280', grey: '#6B7280', teal: '#0D9488', indigo: '#4338CA',
 };
+
+function useDarkTheme() {
+   const [dark, setDark] = useState(() => typeof document !== 'undefined' && document.documentElement.classList.contains('dark'));
+   useEffect(() => {
+      const root = document.documentElement;
+      const sync = () => setDark(root.classList.contains('dark'));
+      sync();
+      const observer = new MutationObserver(sync);
+      observer.observe(root, { attributes: true, attributeFilter: ['class'] });
+      return () => observer.disconnect();
+   }, []);
+   return dark;
+}
 
 function isoDate(value: Date) {
    const month = String(value.getMonth() + 1).padStart(2, '0');
@@ -144,17 +158,17 @@ function activityMatches(activity: GitHubActivity, dimension: Dimension) {
 function activityMeta(type: string): { label: string; className: string } {
    switch (type) {
       case 'commit':
-         return { label: 'Commit', className: 'bg-[#E6F4EA] text-[#2E7D32]' };
+         return { label: 'Commit', className: 'bg-[#E6F4EA] dark:bg-[#12351F] text-[#2E7D32] dark:text-[#56D364]' };
       case 'pr':
       case 'pr_opened':
       case 'pr_merged':
-         return { label: 'PR', className: 'bg-[#EEF2FF] text-[#4338CA]' };
+         return { label: 'PR', className: 'bg-[#EEF2FF] dark:bg-[#1A2D4D] text-[#4338CA] dark:text-[#79C0FF]' };
       case 'issue':
       case 'issue_opened':
       case 'issue_closed':
-         return { label: 'Issue', className: 'bg-[#FEF3C7] text-[#B45309]' };
+         return { label: 'Issue', className: 'bg-[#FEF3C7] dark:bg-[#3E2B12] text-[#B45309] dark:text-[#F2CC60]' };
       default:
-         return { label: type, className: 'bg-gray-100 text-gray-600' };
+         return { label: type, className: 'bg-gray-100 dark:bg-[#2A2C31] text-gray-600 dark:text-[#B1BAC4]' };
    }
 }
 
@@ -173,57 +187,57 @@ function itemStateLabel(item: GitHubItem, t: Translate) {
 }
 
 function itemStateClass(item: GitHubItem) {
-   if (item.item_type === 'pr' && item.is_draft) return 'bg-gray-100 text-gray-600';
+   if (item.item_type === 'pr' && item.is_draft) return 'bg-gray-100 dark:bg-[#2A2C31] text-gray-600 dark:text-[#B1BAC4]';
    switch (item.state) {
       case 'OPEN':
-         return 'bg-[#E6F4EA] text-[#2E7D32]';
+         return 'bg-[#E6F4EA] dark:bg-[#12351F] text-[#2E7D32] dark:text-[#56D364]';
       case 'MERGED':
-         return 'bg-[#F3E8FF] text-[#7E22CE]';
+         return 'bg-[#F3E8FF] dark:bg-[#2B1F4A] text-[#7E22CE] dark:text-[#D2A8FF]';
       case 'CLOSED':
-         return 'bg-[#FEE2E2] text-[#B91C1C]';
+         return 'bg-[#FEE2E2] dark:bg-[#3B1D1D] text-[#B91C1C] dark:text-[#F85149]';
       default:
-         return 'bg-gray-100 text-gray-600';
+         return 'bg-gray-100 dark:bg-[#2A2C31] text-gray-600 dark:text-[#B1BAC4]';
    }
 }
 
 function StateIcon({ item }: { item: GitHubItem }) {
    if (item.item_type === 'issue') {
       return item.state === 'CLOSED'
-         ? <CheckCircle2 className="h-4 w-4 shrink-0 text-[#7E22CE]" />
-         : <CircleDot className="h-4 w-4 shrink-0 text-[#2E7D32]" />;
+         ? <CheckCircle2 className="h-4 w-4 shrink-0 text-[#7E22CE] dark:text-[#D2A8FF]" />
+         : <CircleDot className="h-4 w-4 shrink-0 text-[#2E7D32] dark:text-[#56D364]" />;
    }
-   if (item.is_draft) return <GitPullRequestDraft className="h-4 w-4 shrink-0 text-gray-400" />;
-   if (item.state === 'MERGED') return <GitMerge className="h-4 w-4 shrink-0 text-[#7E22CE]" />;
-   if (item.state === 'CLOSED') return <GitPullRequestClosed className="h-4 w-4 shrink-0 text-[#DC2626]" />;
-   return <GitPullRequest className="h-4 w-4 shrink-0 text-[#2E7D32]" />;
+   if (item.is_draft) return <GitPullRequestDraft className="h-4 w-4 shrink-0 text-gray-400 dark:text-[#8B949E]" />;
+   if (item.state === 'MERGED') return <GitMerge className="h-4 w-4 shrink-0 text-[#7E22CE] dark:text-[#D2A8FF]" />;
+   if (item.state === 'CLOSED') return <GitPullRequestClosed className="h-4 w-4 shrink-0 text-[#DC2626] dark:text-[#F85149]" />;
+   return <GitPullRequest className="h-4 w-4 shrink-0 text-[#2E7D32] dark:text-[#56D364]" />;
 }
 
 function TrackedRow({ item, t, onOpen }: { item: GitHubItem; t: Translate; onOpen: (url: string) => void }) {
    const href = safeUrl(item.url);
    return (
       <button type="button" disabled={!href} onClick={() => href && onOpen(href)}
-         className="group flex w-full items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-gray-50 disabled:cursor-default disabled:hover:bg-transparent">
+         className="group flex w-full items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-gray-50 dark:hover:bg-white/5 disabled:cursor-default disabled:hover:bg-transparent">
          <span className="pt-0.5"><StateIcon item={item} /></span>
          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
-               <span className="shrink-0 font-mono text-xs text-gray-400">#{item.number}</span>
-               <span className="truncate text-sm font-medium text-[#111827]">{item.title}</span>
+               <span className="shrink-0 font-mono text-xs text-gray-400 dark:text-[#8B949E]">#{item.number}</span>
+               <span className="truncate text-sm font-medium text-[#111827] dark:text-[#F3F4F6]">{item.title}</span>
             </div>
-            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-gray-400">
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-gray-400 dark:text-[#8B949E]">
                <span className="truncate">{item.repo_full_name}</span>
-               <span className="text-gray-300">·</span>
+               <span className="text-gray-300 dark:text-[#3A3D44]">·</span>
                <span className={`rounded-md px-1.5 py-0.5 font-medium leading-none ${itemStateClass(item)}`}>
                   {itemStateLabel(item, t)}
                </span>
                {item.labels.slice(0, 3).map((label) => (
-                  <span key={label} className="rounded-md bg-[#F3E8FF] px-1.5 py-0.5 font-medium leading-none text-[#7E22CE]">{label}</span>
+                  <span key={label} className="rounded-md bg-[#F3E8FF] dark:bg-[#2B1F4A] px-1.5 py-0.5 font-medium leading-none text-[#7E22CE] dark:text-[#D2A8FF]">{label}</span>
                ))}
-               {item.author && <><span className="text-gray-300">·</span><span>{item.author}</span></>}
+               {item.author && <><span className="text-gray-300 dark:text-[#3A3D44]">·</span><span>{item.author}</span></>}
             </div>
          </div>
-         <div className="flex shrink-0 items-center gap-2 text-[11px] text-gray-400">
+         <div className="flex shrink-0 items-center gap-2 text-[11px] text-gray-400 dark:text-[#8B949E]">
             <span className="tabular-nums">{relativeTime(item.updated_at, t)}</span>
-            <ExternalLink className="h-3.5 w-3.5 text-gray-300 opacity-0 transition-opacity group-hover:opacity-100" />
+            <ExternalLink className="h-3.5 w-3.5 text-gray-300 dark:text-[#3A3D44] opacity-0 transition-opacity group-hover:opacity-100" />
          </div>
       </button>
    );
@@ -233,13 +247,13 @@ function FallbackItem({ item, t, onOpen }: { item: GitHubItem; t: Translate; onO
    const href = safeUrl(item.url);
    return (
       <button type="button" disabled={!href} onClick={() => href && onOpen(href)}
-         className="w-full rounded-lg border border-[#E5E7EB] bg-white p-2.5 text-left transition-colors hover:border-[#D1D5DB] disabled:cursor-default">
-         <div className="flex items-center gap-1 text-[11px] text-gray-400">
+         className="w-full rounded-lg border border-[#E5E7EB] dark:border-[#2A2C31] bg-white dark:bg-[#18191C] p-2.5 text-left transition-colors hover:border-[#D1D5DB] dark:hover:border-[#484F58] disabled:cursor-default">
+         <div className="flex items-center gap-1 text-[11px] text-gray-400 dark:text-[#8B949E]">
             <span className="truncate">{item.repo_full_name}</span>
             <span className="font-mono">#{item.number}</span>
          </div>
-         <div className="mt-1 line-clamp-2 text-[13px] leading-snug text-[#111827]">{item.title}</div>
-         <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-gray-400">
+         <div className="mt-1 line-clamp-2 text-[13px] leading-snug text-[#111827] dark:text-[#F3F4F6]">{item.title}</div>
+         <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-gray-400 dark:text-[#8B949E]">
             <span className={`rounded-md px-1.5 py-0.5 font-medium leading-none ${itemStateClass(item)}`}>{itemStateLabel(item, t)}</span>
             <span className="shrink-0 tabular-nums">{relativeTime(item.updated_at, t)}</span>
          </div>
@@ -270,15 +284,15 @@ function ProjectBoard({ items, t, onOpen }: { items: GitHubProjectItem[]; t: Tra
          {projects.map((project) => (
             <div key={project.title}>
                <div className="mb-2 flex items-center gap-2">
-                  <Layers className="h-3.5 w-3.5 text-gray-400" />
-                  <span className="text-sm font-semibold text-[#111827]">{project.title}</span>
+                  <Layers className="h-3.5 w-3.5 text-gray-400 dark:text-[#8B949E]" />
+                  <span className="text-sm font-semibold text-[#111827] dark:text-[#F3F4F6]">{project.title}</span>
                </div>
                <div className="flex gap-3 overflow-x-auto pb-1">
                   {[...project.columns.entries()].map(([status, cards]) => (
-                     <div key={status} className="flex w-[240px] shrink-0 flex-col rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] p-2.5">
+                     <div key={status} className="flex w-[240px] shrink-0 flex-col rounded-xl border border-[#E5E7EB] dark:border-[#2A2C31] bg-[#F9FAFB] dark:bg-[#1E2024] p-2.5">
                         <div className="mb-2 flex items-center justify-between">
-                           <span className="text-xs font-semibold text-gray-600">{status}</span>
-                           <span className="rounded-full border border-[#E5E7EB] bg-white px-1.5 py-0.5 text-[11px] tabular-nums text-gray-500">{cards.length}</span>
+                           <span className="text-xs font-semibold text-gray-600 dark:text-[#B1BAC4]">{status}</span>
+                           <span className="rounded-full border border-[#E5E7EB] dark:border-[#2A2C31] bg-white dark:bg-[#18191C] px-1.5 py-0.5 text-[11px] tabular-nums text-gray-500 dark:text-[#9CA3AF]">{cards.length}</span>
                         </div>
                         <div className="space-y-2">
                            {cards.map((card) => {
@@ -286,16 +300,16 @@ function ProjectBoard({ items, t, onOpen }: { items: GitHubProjectItem[]; t: Tra
                               const isPr = card.content_type === 'PullRequest' || card.content_type === 'PULL_REQUEST';
                               return (
                                  <button key={card.id} type="button" disabled={!href} onClick={() => href && onOpen(href)}
-                                    className="w-full rounded-lg border border-[#E5E7EB] bg-white p-2.5 text-left transition-colors hover:border-[#D1D5DB] disabled:cursor-default">
-                                    <div className="flex items-center gap-1 text-[11px] text-gray-400">
+                                    className="w-full rounded-lg border border-[#E5E7EB] dark:border-[#2A2C31] bg-white dark:bg-[#18191C] p-2.5 text-left transition-colors hover:border-[#D1D5DB] dark:hover:border-[#484F58] disabled:cursor-default">
+                                    <div className="flex items-center gap-1 text-[11px] text-gray-400 dark:text-[#8B949E]">
                                        {isPr ? <GitPullRequest className="h-3 w-3" /> : <CircleDot className="h-3 w-3" />}
                                        <span className="truncate">{card.repo_full_name || t('ghUnassignedRepo')}</span>
                                        {card.content_number > 0 && <span className="font-mono">#{card.content_number}</span>}
                                     </div>
-                                    <div className="mt-1 line-clamp-2 text-[13px] leading-snug text-[#111827]">{card.title}</div>
-                                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-gray-400">
-                                       {card.priority && <span className="rounded bg-[#FEF3C7] px-1.5 py-0.5 leading-none text-[#B45309]">{card.priority}</span>}
-                                       {card.iteration && <span className="rounded bg-[#EEF2FF] px-1.5 py-0.5 leading-none text-[#4338CA]">{card.iteration}</span>}
+                                    <div className="mt-1 line-clamp-2 text-[13px] leading-snug text-[#111827] dark:text-[#F3F4F6]">{card.title}</div>
+                                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-gray-400 dark:text-[#8B949E]">
+                                       {card.priority && <span className="rounded bg-[#FEF3C7] dark:bg-[#3E2B12] px-1.5 py-0.5 leading-none text-[#B45309] dark:text-[#F2CC60]">{card.priority}</span>}
+                                       {card.iteration && <span className="rounded bg-[#EEF2FF] dark:bg-[#1A2D4D] px-1.5 py-0.5 leading-none text-[#4338CA] dark:text-[#79C0FF]">{card.iteration}</span>}
                                        <span className="ml-auto tabular-nums">{relativeTime(card.updated_at, t)}</span>
                                     </div>
                                  </button>
@@ -314,35 +328,35 @@ function ProjectBoard({ items, t, onOpen }: { items: GitHubProjectItem[]; t: Tra
 function RepoGroupCard({ group, color, t, onOpen }: { group: DailyGroup; color: string; t: Translate; onOpen: (url: string) => void }) {
    const range = group.firstTime === group.lastTime ? group.firstTime : `${group.firstTime} ~ ${group.lastTime}`;
    return (
-      <div className="overflow-hidden rounded-xl border border-[#E5E7EB] bg-white">
-         <div className="flex items-center justify-between gap-3 border-b border-[#E5E7EB] bg-[#F9FAFB] px-4 py-2.5">
+      <div className="overflow-hidden rounded-xl border border-[#E5E7EB] dark:border-[#2A2C31] bg-white dark:bg-[#18191C]">
+         <div className="flex items-center justify-between gap-3 border-b border-[#E5E7EB] dark:border-[#2A2C31] bg-[#F9FAFB] dark:bg-[#1E2024] px-4 py-2.5">
             <div className="flex min-w-0 items-center gap-2">
                <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: color }} />
-               <span className="truncate text-[13px] font-medium text-[#111827]">{group.repoFullName}</span>
+               <span className="truncate text-[13px] font-medium text-[#111827] dark:text-[#F3F4F6]">{group.repoFullName}</span>
             </div>
-            <div className="flex shrink-0 items-center gap-2 text-[11px] text-gray-400">
-               <span className="rounded-md border border-[#E5E7EB] bg-white px-1.5 py-0.5 font-medium text-gray-600">
+            <div className="flex shrink-0 items-center gap-2 text-[11px] text-gray-400 dark:text-[#8B949E]">
+               <span className="rounded-md border border-[#E5E7EB] dark:border-[#2A2C31] bg-white dark:bg-[#18191C] px-1.5 py-0.5 font-medium text-gray-600 dark:text-[#B1BAC4]">
                   {t('ghTimesCount', { count: group.total })}
                </span>
                <span className="tabular-nums">{range}</span>
             </div>
          </div>
-         <div className="divide-y divide-[#F1F3F5]">
+         <div className="divide-y divide-[#F1F3F5] dark:divide-[#24262A]">
             {group.activities.map((activity) => {
                const meta = activityMeta(activity.activity_type);
                const href = safeUrl(activity.url);
                return (
                   <button key={activity.id} type="button" disabled={!href} onClick={() => href && onOpen(href)}
-                     className="group flex w-full items-start gap-3 px-4 py-2.5 text-left transition-colors hover:bg-gray-50 disabled:cursor-default disabled:hover:bg-transparent">
-                     <span className="w-10 shrink-0 pt-0.5 text-xs tabular-nums text-gray-400">{formatClock(activity.occurred_at)}</span>
+                     className="group flex w-full items-start gap-3 px-4 py-2.5 text-left transition-colors hover:bg-gray-50 dark:hover:bg-white/5 disabled:cursor-default disabled:hover:bg-transparent">
+                     <span className="w-10 shrink-0 pt-0.5 text-xs tabular-nums text-gray-400 dark:text-[#8B949E]">{formatClock(activity.occurred_at)}</span>
                      <span className={`shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-none ${meta.className}`}>{meta.label}</span>
                      <span className="min-w-0 flex-1">
                         <span className="flex items-center gap-1.5">
-                           <span className="truncate text-sm text-[#111827]">{activity.title || activity.summary || activity.id}</span>
-                           {href && <ExternalLink className="h-3 w-3 shrink-0 text-gray-300 opacity-0 transition-opacity group-hover:opacity-100" />}
+                           <span className="truncate text-sm text-[#111827] dark:text-[#F3F4F6]">{activity.title || activity.summary || activity.id}</span>
+                           {href && <ExternalLink className="h-3 w-3 shrink-0 text-gray-300 dark:text-[#3A3D44] opacity-0 transition-opacity group-hover:opacity-100" />}
                         </span>
                         {activity.summary && activity.summary !== activity.title && (
-                           <span className="mt-0.5 block truncate text-xs text-gray-400">{activity.summary}</span>
+                           <span className="mt-0.5 block truncate text-xs text-gray-400 dark:text-[#8B949E]">{activity.summary}</span>
                         )}
                      </span>
                   </button>
@@ -355,6 +369,8 @@ function RepoGroupCard({ group, color, t, onOpen }: { group: DailyGroup; color: 
 
 export function GitHubView({ data, refreshVersion, actions }: { data?: WorkbenchData; refreshVersion: number; actions: boolean }) {
    const { t, locale, formatNotice, formatNumber } = useLocale();
+   const dark = useDarkTheme();
+   const heatColors = dark ? HEAT_COLORS_DARK : HEAT_COLORS;
    const canWrite = actions;
    const today = useMemo(() => new Date(), []);
    const todayStr = isoDate(today);
@@ -545,13 +561,13 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
 
    function renderTaskList(items: GitHubItem[], emptyKey: 'ghNoPr' | 'ghNoIssue') {
       if (loading && items.length === 0) {
-         return <div className="py-10 text-center text-sm text-gray-400">{t('ghLoadingTasks')}</div>;
+         return <div className="py-10 text-center text-sm text-gray-400 dark:text-[#8B949E]">{t('ghLoadingTasks')}</div>;
       }
       if (items.length === 0) {
-         return <div className="py-10 text-center text-sm text-gray-400">{t(emptyKey)}</div>;
+         return <div className="py-10 text-center text-sm text-gray-400 dark:text-[#8B949E]">{t(emptyKey)}</div>;
       }
       return (
-         <div className="divide-y divide-[#F1F3F5] overflow-hidden rounded-xl border border-[#E5E7EB] bg-white">
+         <div className="divide-y divide-[#F1F3F5] dark:divide-[#24262A] overflow-hidden rounded-xl border border-[#E5E7EB] dark:border-[#2A2C31] bg-white dark:bg-[#18191C]">
             {items.map((item) => (
                <TrackedRow key={`${item.repo_full_name}:${item.id}`} item={item} t={t} onOpen={openExternal} />
             ))}
@@ -562,7 +578,7 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
    function renderProjects() {
       const projects = board?.projects ?? [];
       if (loading && projects.length === 0 && prItems.length === 0 && issueItems.length === 0) {
-         return <div className="py-10 text-center text-sm text-gray-400">{t('ghLoadingTasks')}</div>;
+         return <div className="py-10 text-center text-sm text-gray-400 dark:text-[#8B949E]">{t('ghLoadingTasks')}</div>;
       }
       if (projects.length > 0) {
          return <ProjectBoard items={projects} t={t} onOpen={openExternal} />;
@@ -576,31 +592,31 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
       const hasAny = columns.some((column) => column.items.length > 0);
       return (
          <div className="space-y-3">
-            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] px-3.5 py-2.5 text-xs text-gray-500">
-               <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[#B45309]" />
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#E5E7EB] dark:border-[#2A2C31] bg-[#F9FAFB] dark:bg-[#1E2024] px-3.5 py-2.5 text-xs text-gray-500 dark:text-[#9CA3AF]">
+               <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[#B45309] dark:text-[#F2CC60]" />
                <span>{t('ghProjectFallback')}</span>
             </div>
             {hasAny ? (
                <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
                   {columns.map((column) => (
-                     <div key={column.title} className="flex min-h-[130px] flex-col rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] p-3">
+                     <div key={column.title} className="flex min-h-[130px] flex-col rounded-xl border border-[#E5E7EB] dark:border-[#2A2C31] bg-[#F9FAFB] dark:bg-[#1E2024] p-3">
                         <div className="mb-2 flex items-center justify-between">
-                           <span className="text-xs font-semibold text-gray-600">{t(column.title)}</span>
-                           <span className="rounded-full border border-[#E5E7EB] bg-white px-1.5 py-0.5 text-[11px] tabular-nums text-gray-500">{column.items.length}</span>
+                           <span className="text-xs font-semibold text-gray-600 dark:text-[#B1BAC4]">{t(column.title)}</span>
+                           <span className="rounded-full border border-[#E5E7EB] dark:border-[#2A2C31] bg-white dark:bg-[#18191C] px-1.5 py-0.5 text-[11px] tabular-nums text-gray-500 dark:text-[#9CA3AF]">{column.items.length}</span>
                         </div>
                         <div className="space-y-2">
                            {column.items.map((item) => (
                               <FallbackItem key={`${item.repo_full_name}:${item.id}`} item={item} t={t} onOpen={openExternal} />
                            ))}
-                           {column.items.length === 0 && <div className="py-4 text-center text-[11px] text-gray-400">{t('ghNone')}</div>}
+                           {column.items.length === 0 && <div className="py-4 text-center text-[11px] text-gray-400 dark:text-[#8B949E]">{t('ghNone')}</div>}
                         </div>
                      </div>
                   ))}
                </div>
             ) : (
                <div className="py-10 text-center">
-                  <div className="text-sm text-gray-500">{t('ghNoTasks')}</div>
-                  <div className="mt-1 text-xs text-gray-400">{t('ghNoTasksHint')}</div>
+                  <div className="text-sm text-gray-500 dark:text-[#9CA3AF]">{t('ghNoTasks')}</div>
+                  <div className="mt-1 text-xs text-gray-400 dark:text-[#8B949E]">{t('ghNoTasksHint')}</div>
                </div>
             )}
          </div>
@@ -608,15 +624,15 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
    }
 
    return (
-      <div className="h-full overflow-y-auto bg-[#F9FAFB] text-[#111827]"
+      <div className="h-full overflow-y-auto bg-[#F9FAFB] dark:bg-[#111113] text-[#111827] dark:text-[#F3F4F6]"
          style={{ fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif' }}>
          <div className="mx-auto max-w-[1240px] space-y-5 px-7 py-6">
             <header className="flex flex-wrap items-end justify-between gap-3">
                <div className="min-w-0">
-                  <h1 className="truncate text-[20px] font-semibold leading-tight text-[#111827]">{title}</h1>
-                  <p className="mt-1 text-xs text-gray-400">{subtitle}</p>
+                  <h1 className="truncate text-[20px] font-semibold leading-tight text-[#111827] dark:text-[#F3F4F6]">{title}</h1>
+                  <p className="mt-1 text-xs text-gray-400 dark:text-[#8B949E]">{subtitle}</p>
                </div>
-               <div className="flex flex-wrap items-center gap-2 text-xs text-gray-500">
+               <div className="flex flex-wrap items-center gap-2 text-xs text-gray-500 dark:text-[#9CA3AF]">
                   {latestSynced && (
                      <span className="flex items-center gap-1.5 tabular-nums">
                         <span className="h-1.5 w-1.5 rounded-full bg-[#5BB974]" />
@@ -624,14 +640,14 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
                      </span>
                   )}
                   <select value={repo} onChange={(event) => setRepo(event.target.value)} aria-label={t('githubAllRepos')}
-                     className="rounded-lg border border-[#E5E7EB] bg-white px-2.5 py-1.5 text-sm text-[#111827] outline-none transition-colors focus:border-[#9CA3AF]">
+                     className="rounded-lg border border-[#E5E7EB] dark:border-[#2A2C31] bg-white dark:bg-[#18191C] px-2.5 py-1.5 text-sm text-[#111827] dark:text-[#F3F4F6] outline-none transition-colors focus:border-[#9CA3AF] dark:focus:border-[#6B7280]">
                      <option value="">{t('githubAllRepos')}</option>
                      {(board?.repos ?? []).map((entry) => (
                         <option key={entry.repo} value={entry.repo}>{entry.full_name}</option>
                      ))}
                   </select>
                   <button type="button" onClick={() => sync(repo)} disabled={!canWrite || Boolean(busy)}
-                     className="flex items-center gap-1.5 rounded-xl bg-[#111827] px-3.5 py-2 text-[13px] font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40">
+                     className="flex items-center gap-1.5 rounded-xl bg-[#111827] dark:bg-[#E5E7EB] px-3.5 py-2 text-[13px] font-medium text-white dark:text-[#111113] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40">
                      <RefreshCw className={`h-3.5 w-3.5 ${busy === `sync:${repo}` ? 'animate-spin' : ''}`} />
                      {t(busy === `sync:${repo}` ? 'githubSyncing' : 'githubSyncNow')}
                   </button>
@@ -639,52 +655,52 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
             </header>
 
             {!data && (
-               <div className="rounded-2xl border border-[#E5E7EB] bg-white p-5 text-sm text-gray-400">{t('githubNotConfigured')}</div>
+               <div className="rounded-2xl border border-[#E5E7EB] dark:border-[#2A2C31] bg-white dark:bg-[#18191C] p-5 text-sm text-gray-400 dark:text-[#8B949E]">{t('githubNotConfigured')}</div>
             )}
             {error && (
-               <div className="flex items-center gap-2 rounded-2xl border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-sm text-[#B91C1C]">
+               <div className="flex items-center gap-2 rounded-2xl border border-[#FECACA] dark:border-[#5B2226] bg-[#FEF2F2] dark:bg-[#2D1618] px-4 py-3 text-sm text-[#B91C1C] dark:text-[#F85149]">
                   <AlertCircle className="h-4 w-4 shrink-0" />
                   <span className="min-w-0">{formatNotice(error)}</span>
                </div>
             )}
             {loading && !board && data && (
-               <div className="flex items-center justify-center rounded-2xl border border-[#E5E7EB] bg-white py-16 text-sm text-gray-400">
+               <div className="flex items-center justify-center rounded-2xl border border-[#E5E7EB] dark:border-[#2A2C31] bg-white dark:bg-[#18191C] py-16 text-sm text-gray-400 dark:text-[#8B949E]">
                   <Activity className="mr-2 h-4 w-4 animate-pulse" />{t('ghLoading')}
                </div>
             )}
 
             {data && (
-               <section className="rounded-2xl border border-[#E5E7EB] bg-white p-5">
+               <section className="rounded-2xl border border-[#E5E7EB] dark:border-[#2A2C31] bg-white dark:bg-[#18191C] p-5">
                   <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                      <div className="flex items-center gap-4">
                         {DIMENSIONS.map((item) => (
                            <button key={item.key} type="button" onClick={() => setDimension(item.key)}
                               className={`text-[15px] leading-none transition-colors ${
-                                 dimension === item.key ? 'font-semibold text-[#111827]' : 'font-medium text-[#9CA3AF] hover:text-gray-600'
+                                 dimension === item.key ? 'font-semibold text-[#111827] dark:text-[#F3F4F6]' : 'font-medium text-[#9CA3AF] dark:text-[#8B949E] hover:text-gray-600 dark:hover:text-[#E5E7EB]'
                               }`}>
                               {t(item.label)}
                            </button>
                         ))}
                      </div>
                      <div className="flex items-center gap-3">
-                        <div className="flex items-center gap-2 text-xs text-gray-500">
+                        <div className="flex items-center gap-2 text-xs text-gray-500 dark:text-[#9CA3AF]">
                            <span>
-                              {t('ghYearLabel')} <span className="font-semibold text-[#111827] tabular-nums">{formatNumber(heatStats.total)}</span> {t('ghTimesUnit')}
+                              {t('ghYearLabel')} <span className="font-semibold text-[#111827] dark:text-[#F3F4F6] tabular-nums">{formatNumber(heatStats.total)}</span> {t('ghTimesUnit')}
                            </span>
-                           <span className="text-gray-300">·</span>
+                           <span className="text-gray-300 dark:text-[#3A3D44]">·</span>
                            <span>
-                              {t('ghActiveLabel')} <span className="font-semibold text-[#111827] tabular-nums">{formatNumber(heatStats.activeDays)}</span> {t('ghDaysUnit')}
+                              {t('ghActiveLabel')} <span className="font-semibold text-[#111827] dark:text-[#F3F4F6] tabular-nums">{formatNumber(heatStats.activeDays)}</span> {t('ghDaysUnit')}
                            </span>
                         </div>
                         <select value={year} onChange={(event) => setYear(Number(event.target.value))} aria-label={t('githubYear')}
-                           className="rounded-lg border border-[#E5E7EB] bg-white px-2.5 py-1.5 text-sm text-[#111827] outline-none transition-colors focus:border-[#9CA3AF]">
+                           className="rounded-lg border border-[#E5E7EB] dark:border-[#2A2C31] bg-white dark:bg-[#18191C] px-2.5 py-1.5 text-sm text-[#111827] dark:text-[#F3F4F6] outline-none transition-colors focus:border-[#9CA3AF] dark:focus:border-[#6B7280]">
                            {years.map((value) => <option key={value} value={value}>{value}</option>)}
                         </select>
                      </div>
                   </div>
 
                   {loading && !board ? (
-                     <div className="flex h-[140px] items-center justify-center text-sm text-gray-400">{t('ghHeatLoading')}</div>
+                     <div className="flex h-[140px] items-center justify-center text-sm text-gray-400 dark:text-[#8B949E]">{t('ghHeatLoading')}</div>
                   ) : (
                      <>
                         <div className="grid gap-[4px]"
@@ -703,16 +719,16 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
                                     onMouseEnter={(event) => showTip(event, cell.date, count)}
                                     onMouseLeave={() => setTip(null)}
                                     className={`relative aspect-square w-full rounded-[3px] transition-transform duration-100 hover:z-10 hover:scale-125 focus:outline-none ${
-                                       locked ? 'z-10 outline outline-2 outline-offset-1 outline-[#111827]' : ''
+                                       locked ? 'z-10 outline outline-2 outline-offset-1 outline-[#111827] dark:outline-[#E5E7EB]' : ''
                                     }`}
-                                    style={{ backgroundColor: HEAT_COLORS[level] }} />
+                                    style={{ backgroundColor: heatColors[level] }} />
                               );
                            })}
                         </div>
                         <div className="mt-1.5 grid gap-[4px]" style={{ gridTemplateColumns: `repeat(${heatLayout.weeks}, minmax(0, 1fr))` }}>
                            {heatLayout.monthCols.map((entry) => (
                               <span key={entry.month} style={{ gridColumn: entry.col + 1, gridRow: 1 }}
-                                 className="justify-self-start whitespace-nowrap text-[11px] leading-none text-gray-400">
+                                 className="justify-self-start whitespace-nowrap text-[11px] leading-none text-gray-400 dark:text-[#8B949E]">
                                  {monthLabel(year, entry.month, locale)}
                               </span>
                            ))}
@@ -723,12 +739,12 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
             )}
 
             {data && (
-               <section className="rounded-2xl border border-[#E5E7EB] bg-white p-5">
-                  <div className="mb-4 flex items-center gap-5 border-b border-[#F1F3F5]">
+               <section className="rounded-2xl border border-[#E5E7EB] dark:border-[#2A2C31] bg-white dark:bg-[#18191C] p-5">
+                  <div className="mb-4 flex items-center gap-5 border-b border-[#F1F3F5] dark:border-[#24262A]">
                      {LOWER_TABS.map((item) => (
                         <button key={item.key} type="button" onClick={() => setLowerTab(item.key)}
                            className={`-mb-px border-b-2 pb-2.5 text-[15px] leading-none transition-colors ${
-                              lowerTab === item.key ? 'border-[#111827] font-semibold text-[#111827]' : 'border-transparent font-medium text-[#9CA3AF] hover:text-gray-600'
+                              lowerTab === item.key ? 'border-[#111827] dark:border-[#E5E7EB] font-semibold text-[#111827] dark:text-[#F3F4F6]' : 'border-transparent font-medium text-[#9CA3AF] dark:text-[#8B949E] hover:text-gray-600 dark:hover:text-[#E5E7EB]'
                            }`}>
                            {t(item.label)}
                         </button>
@@ -739,21 +755,21 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
                      <div>
                         {dailyGroups.length === 0 ? (
                            <div className="py-10 text-center">
-                              <div className="text-sm text-gray-500">{t('ghNoRecords')}</div>
-                              <div className="mt-1.5 text-xs text-gray-400">{t('ghNoActivityHint')}</div>
+                              <div className="text-sm text-gray-500 dark:text-[#9CA3AF]">{t('ghNoRecords')}</div>
+                              <div className="mt-1.5 text-xs text-gray-400 dark:text-[#8B949E]">{t('ghNoActivityHint')}</div>
                            </div>
                         ) : (
                            <>
                               <div className="mb-3 flex items-center justify-between gap-3">
                                  <div className="flex items-center gap-2">
-                                    <CalendarDays className="h-4 w-4 text-gray-400" />
-                                    <span className="text-sm font-semibold text-[#111827] tabular-nums">{date}</span>
-                                    <span className="text-xs text-gray-400">{weekdayLabel(date, locale)}</span>
-                                    <span className="text-xs text-gray-400">· {t('ghDayTotal', { count: formatNumber(dailyTotal) })}</span>
+                                    <CalendarDays className="h-4 w-4 text-gray-400 dark:text-[#8B949E]" />
+                                    <span className="text-sm font-semibold text-[#111827] dark:text-[#F3F4F6] tabular-nums">{date}</span>
+                                    <span className="text-xs text-gray-400 dark:text-[#8B949E]">{weekdayLabel(date, locale)}</span>
+                                    <span className="text-xs text-gray-400 dark:text-[#8B949E]">· {t('ghDayTotal', { count: formatNumber(dailyTotal) })}</span>
                                  </div>
                                  {date !== todayStr && (
                                     <button type="button" onClick={() => setDate(todayStr)}
-                                       className="flex items-center gap-1 rounded-lg border border-[#E5E7EB] bg-white px-2.5 py-1.5 text-xs text-gray-600 transition-colors hover:bg-gray-50">
+                                       className="flex items-center gap-1 rounded-lg border border-[#E5E7EB] dark:border-[#2A2C31] bg-white dark:bg-[#18191C] px-2.5 py-1.5 text-xs text-gray-600 dark:text-[#B1BAC4] transition-colors hover:bg-gray-50 dark:hover:bg-white/5">
                                        <X className="h-3 w-3" />{t('ghBackToToday')}
                                     </button>
                                  )}
@@ -772,11 +788,11 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
 
                   {lowerTab === 'tasks' && (
                      <div>
-                        <div className="mb-4 flex w-fit items-center gap-1 rounded-xl bg-[#F3F4F6] p-1">
+                        <div className="mb-4 flex w-fit items-center gap-1 rounded-xl bg-[#F3F4F6] dark:bg-[#1E2024] p-1">
                            {TASK_TABS.map((item) => (
                               <button key={item.key} type="button" onClick={() => setTaskTab(item.key)}
                                  className={`rounded-lg px-3 py-1.5 text-[13px] transition-colors ${
-                                    taskTab === item.key ? 'bg-white font-medium text-[#111827]' : 'text-gray-500 hover:text-gray-700'
+                                    taskTab === item.key ? 'bg-white dark:bg-[#2A2C31] font-medium text-[#111827] dark:text-[#F3F4F6]' : 'text-gray-500 dark:text-[#9CA3AF] hover:text-gray-700 dark:hover:text-[#E5E7EB]'
                                  }`}>
                                  {t(item.label)}
                               </button>
@@ -791,7 +807,7 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
                   {lowerTab === 'repos' && (
                      <div className="space-y-5">
                         {syncErrors.length > 0 && (
-                           <div className="flex items-start gap-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2.5 text-xs text-[#B91C1C]">
+                           <div className="flex items-start gap-2 rounded-xl border border-[#FECACA] dark:border-[#5B2226] bg-[#FEF2F2] dark:bg-[#2D1618] px-3.5 py-2.5 text-xs text-[#B91C1C] dark:text-[#F85149]">
                               <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                               <div className="min-w-0 space-y-0.5">
                                  {syncErrors.map((entry) => (<div key={entry.scope} className="break-words">{entry.scope}: {entry.error_message}</div>))}
@@ -799,21 +815,21 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
                            </div>
                         )}
                         {board?.repos.length === 0
-                           ? <div className="py-8 text-center text-sm text-gray-400">{t('githubNoRepos')}</div>
+                           ? <div className="py-8 text-center text-sm text-gray-400 dark:text-[#8B949E]">{t('githubNoRepos')}</div>
                            : (
-                              <div className="border-b border-[#F1F3F5]">
+                              <div className="border-b border-[#F1F3F5] dark:border-[#24262A]">
                                  {(board?.repos ?? []).map((entry) => {
                                     const draft = colorDrafts[entry.repo] ?? entry.color_tag;
                                     return (
-                                       <div key={entry.repo} className="flex flex-wrap items-center justify-between gap-3 border-b border-[#F1F3F5] py-3 last:border-b-0">
+                                       <div key={entry.repo} className="flex flex-wrap items-center justify-between gap-3 border-b border-[#F1F3F5] dark:border-[#24262A] py-3 last:border-b-0">
                                           <div className="flex min-w-0 items-center gap-2.5">
                                              <span className={`h-2 w-2 shrink-0 rounded-full ${entry.enabled ? '' : 'opacity-30'}`}
                                                 style={{ backgroundColor: repoColor(entry.color_tag) }} />
                                              <div className="min-w-0">
-                                                <div className={`truncate text-[13px] font-medium ${entry.enabled ? 'text-[#111827]' : 'text-gray-400'}`}>
-                                                   {entry.full_name}<span className="ml-1 font-normal text-gray-400">({entry.repo})</span>
+                                                <div className={`truncate text-[13px] font-medium ${entry.enabled ? 'text-[#111827] dark:text-[#F3F4F6]' : 'text-gray-400 dark:text-[#8B949E]'}`}>
+                                                   {entry.full_name}<span className="ml-1 font-normal text-gray-400 dark:text-[#8B949E]">({entry.repo})</span>
                                                 </div>
-                                                <div className="mt-0.5 text-[11px] text-gray-400 tabular-nums">
+                                                <div className="mt-0.5 text-[11px] text-gray-400 dark:text-[#8B949E] tabular-nums">
                                                    {t('githubOpenCounts', { prs: formatNumber(entry.open_prs), issues: formatNumber(entry.open_issues) })}
                                                    {' · '}{entry.last_synced_at ? t('githubLastSynced', { time: formatDateTime(entry.last_synced_at) }) : t('githubNeverSynced')}
                                                    {' · '}{t(entry.enabled ? 'githubEnabled' : 'githubDisabled')}
@@ -824,26 +840,26 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
                                              <input value={draft} maxLength={32} disabled={!canWrite}
                                                 placeholder={t('githubColorTag')} aria-label={t('githubColorTag')}
                                                 onChange={(event) => setColorDrafts({ ...colorDrafts, [entry.repo]: event.target.value })}
-                                                className="w-28 rounded-xl border border-[#E5E7EB] bg-white px-2.5 py-1.5 text-xs text-[#111827] outline-none transition-colors placeholder:text-gray-400 focus:border-[#9CA3AF] disabled:opacity-40" />
+                                                className="w-28 rounded-xl border border-[#E5E7EB] dark:border-[#2A2C31] bg-white dark:bg-[#18191C] px-2.5 py-1.5 text-xs text-[#111827] dark:text-[#F3F4F6] outline-none transition-colors placeholder:text-gray-400 dark:placeholder:text-[#6B7280] focus:border-[#9CA3AF] dark:focus:border-[#6B7280] disabled:opacity-40" />
                                              <button type="button" disabled={!canWrite || Boolean(busy) || draft === entry.color_tag}
                                                 onClick={() => saveColor(entry, draft.trim())}
-                                                className="rounded-xl bg-[#111827] px-2.5 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-30">
+                                                className="rounded-xl bg-[#111827] dark:bg-[#E5E7EB] px-2.5 py-1.5 text-xs font-medium text-white dark:text-[#111113] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-30">
                                                 {t('githubSave')}
                                              </button>
                                              <button type="button" disabled={!canWrite || Boolean(busy)} onClick={() => sync(entry.repo)}
-                                                className="flex items-center gap-1 rounded-lg border border-[#E5E7EB] bg-white px-2.5 py-1.5 text-xs text-gray-600 transition-colors hover:bg-gray-50 disabled:opacity-40">
+                                                className="flex items-center gap-1 rounded-lg border border-[#E5E7EB] dark:border-[#2A2C31] bg-white dark:bg-[#18191C] px-2.5 py-1.5 text-xs text-gray-600 dark:text-[#B1BAC4] transition-colors hover:bg-gray-50 dark:hover:bg-white/5 disabled:opacity-40">
                                                 <RefreshCw className={`h-3 w-3 ${busy === `sync:${entry.repo}` ? 'animate-spin' : ''}`} />
                                                 {t(busy === `sync:${entry.repo}` ? 'githubSyncing' : 'githubSync')}
                                              </button>
                                              <button type="button" role="switch" aria-checked={entry.enabled}
                                                 aria-label={t(entry.enabled ? 'githubDisable' : 'githubEnable')}
                                                 disabled={!canWrite || Boolean(busy)} onClick={() => toggle(entry)}
-                                                className={`relative h-5 w-9 rounded-full transition-colors ${entry.enabled ? 'bg-[#111827]' : 'bg-gray-300'} disabled:opacity-40`}>
-                                                <span className={`absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white transition-transform ${entry.enabled ? 'translate-x-4' : ''}`} />
+                                                className={`relative h-5 w-9 rounded-full transition-colors ${entry.enabled ? 'bg-[#111827] dark:bg-[#E5E7EB]' : 'bg-gray-300 dark:bg-[#30363D]'} disabled:opacity-40`}>
+                                                <span className={`absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white dark:bg-[#18191C] transition-transform ${entry.enabled ? 'translate-x-4' : ''}`} />
                                              </button>
                                              <button type="button" disabled={!canWrite || Boolean(busy)} onClick={() => remove(entry)}
                                                 aria-label={t('githubRemove')} title={t('githubRemove')}
-                                                className="flex h-8 w-8 items-center justify-center rounded-lg text-gray-400 transition-colors hover:bg-[#FEF2F2] hover:text-[#DC2626] disabled:opacity-40">
+                                                className="flex h-8 w-8 items-center justify-center rounded-lg text-gray-400 dark:text-[#8B949E] transition-colors hover:bg-[#FEF2F2] dark:hover:bg-[#3B1D1D] hover:text-[#DC2626] dark:hover:text-[#F85149] disabled:opacity-40">
                                                 <Trash2 className="h-3.5 w-3.5" />
                                              </button>
                                           </div>
@@ -854,22 +870,22 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
                            )}
                         {(board?.available_repos ?? []).length > 0 && (
                            <div>
-                              <div className="mb-2 text-sm font-semibold text-[#111827]">{t('githubAvailableRepos')}</div>
-                              <div className="border-b border-[#F1F3F5]">
+                              <div className="mb-2 text-sm font-semibold text-[#111827] dark:text-[#F3F4F6]">{t('githubAvailableRepos')}</div>
+                              <div className="border-b border-[#F1F3F5] dark:border-[#24262A]">
                                  {(board?.available_repos ?? []).map((binding) => (
-                                    <div key={binding.repo} className="flex flex-wrap items-center justify-between gap-3 border-b border-[#F1F3F5] py-3 last:border-b-0">
+                                    <div key={binding.repo} className="flex flex-wrap items-center justify-between gap-3 border-b border-[#F1F3F5] dark:border-[#24262A] py-3 last:border-b-0">
                                        <div className="min-w-0">
-                                          <div className="truncate text-[13px] font-medium text-[#111827]">{binding.full_name}</div>
-                                          <div className="mt-0.5 text-[11px] text-gray-400">{binding.repo}</div>
+                                          <div className="truncate text-[13px] font-medium text-[#111827] dark:text-[#F3F4F6]">{binding.full_name}</div>
+                                          <div className="mt-0.5 text-[11px] text-gray-400 dark:text-[#8B949E]">{binding.repo}</div>
                                        </div>
                                        <div className="flex shrink-0 items-center gap-2">
                                           <input value={colorDrafts[binding.repo] ?? ''} maxLength={32} disabled={!canWrite}
                                              placeholder={t('githubColorTag')} aria-label={t('githubColorTag')}
                                              onChange={(event) => setColorDrafts({ ...colorDrafts, [binding.repo]: event.target.value })}
-                                             className="w-28 rounded-xl border border-[#E5E7EB] bg-white px-2.5 py-1.5 text-xs text-[#111827] outline-none transition-colors placeholder:text-gray-400 focus:border-[#9CA3AF] disabled:opacity-40" />
+                                             className="w-28 rounded-xl border border-[#E5E7EB] dark:border-[#2A2C31] bg-white dark:bg-[#18191C] px-2.5 py-1.5 text-xs text-[#111827] dark:text-[#F3F4F6] outline-none transition-colors placeholder:text-gray-400 dark:placeholder:text-[#6B7280] focus:border-[#9CA3AF] dark:focus:border-[#6B7280] disabled:opacity-40" />
                                           <button type="button" disabled={!canWrite || Boolean(busy)}
                                              onClick={() => track(binding.repo, (colorDrafts[binding.repo] ?? '').trim())}
-                                             className="flex shrink-0 items-center gap-1.5 rounded-xl bg-[#111827] px-3.5 py-2 text-[13px] font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40">
+                                             className="flex shrink-0 items-center gap-1.5 rounded-xl bg-[#111827] dark:bg-[#E5E7EB] px-3.5 py-2 text-[13px] font-medium text-white dark:text-[#111113] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40">
                                              <Plus className="h-3.5 w-3.5" />{t('githubTrack')}
                                           </button>
                                        </div>
@@ -885,16 +901,16 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
          </div>
 
          {tip && (
-            <div className="pointer-events-none fixed z-50 whitespace-nowrap rounded-lg bg-[#111827] px-2.5 py-1.5 text-xs text-white shadow-sm"
+            <div className="pointer-events-none fixed z-50 whitespace-nowrap rounded-lg bg-[#111827] dark:bg-[#30363D] px-2.5 py-1.5 text-xs text-white dark:text-[#F0F6FC] shadow-sm dark:border dark:border-[#484F58]"
                style={{ left: tip.x, top: tip.y, transform: tip.below ? 'translate(-50%, 0)' : 'translate(-50%, -100%)' }}>
                {tip.text}
             </div>
          )}
          {toast && (
-            <div className="fixed bottom-5 right-5 z-[60] flex max-w-[440px] items-center gap-2 rounded-xl border border-[#E5E7EB] bg-white px-4 py-2.5 text-[13px] text-[#111827] shadow-[0_4px_16px_rgba(0,0,0,0.06)]">
+            <div className="fixed bottom-5 right-5 z-[60] flex max-w-[440px] items-center gap-2 rounded-xl border border-[#E5E7EB] dark:border-[#2A2C31] bg-white dark:bg-[#18191C] px-4 py-2.5 text-[13px] text-[#111827] dark:text-[#F3F4F6] shadow-[0_4px_16px_rgba(0,0,0,0.06)]">
                {toast.kind === 'success'
-                  ? <CheckCircle2 className="h-4 w-4 shrink-0 text-[#2E7D32]" />
-                  : <AlertCircle className="h-4 w-4 shrink-0 text-[#DC2626]" />}
+                  ? <CheckCircle2 className="h-4 w-4 shrink-0 text-[#2E7D32] dark:text-[#56D364]" />
+                  : <AlertCircle className="h-4 w-4 shrink-0 text-[#DC2626] dark:text-[#F85149]" />}
                <span className="min-w-0 break-words">{toast.text}</span>
             </div>
          )}
