@@ -19,6 +19,7 @@ import MainLayout from './components/layout/main-layout';
 import { SavedViews } from './components/layout/headers/issues/saved-views';
 import { AppSidebar } from './components/layout/sidebar/app-sidebar';
 import { GitHubView } from './components/github/github-view';
+import { runViewTransition } from './components/github/github-helpers';
 import { Button } from './components/ui/button';
 import { useBoard } from './use-board';
 import { useTask } from './use-task';
@@ -196,8 +197,26 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate,
    }
 
    function onView(next: View) {
-      navigate({ view: next, filters: { ...(next === 'inbox' && { assigned_to_me: true }), sort: temporalSort } });
+      const targetRoute: Route = { view: next, filters: { ...(next === 'inbox' && { assigned_to_me: true }), sort: temporalSort } };
+      if (next === view) {
+         navigate(targetRoute);
+         return;
+      }
+      runViewTransition('vt-stage-shift', () => navigate(targetRoute));
    }
+
+   const toggleTheme = useCallback((event?: MouseEvent<HTMLButtonElement>) => {
+      let origin: { x: number; y: number } | undefined;
+      if (event) {
+         if (event.clientX > 0 || event.clientY > 0) {
+            origin = { x: event.clientX, y: event.clientY };
+         } else {
+            const rect = event.currentTarget.getBoundingClientRect();
+            origin = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+         }
+      }
+      runViewTransition('vt-theme-reveal', () => setDark((prev) => !prev), origin);
+   }, []);
 
    function onFilter(next: Filters) {
       navigate({ view, filters: next });
@@ -239,7 +258,7 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate,
    if (view === 'github') {
       return (
          <div className="contents" onClick={clickLink}>
-            <MainLayout sidebar={<AppSidebar view={view} onView={onView} dark={dark} toggleTheme={() => setDark(!dark)} inboxCount={page?.assigned_count} />}
+            <MainLayout sidebar={<AppSidebar view={view} onView={onView} dark={dark} toggleTheme={toggleTheme} inboxCount={page?.assigned_count} />}
                header={<Header title={t('githubTitle')} filters={{}} onFilter={() => {}} sort={display.sort} onSort={() => {}}
                   onResetSort={() => {}} onRefresh={refresh} />}>
                <GitHubView data={data} refreshVersion={refreshVersion} actions={actions} />

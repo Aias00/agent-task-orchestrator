@@ -154,4 +154,254 @@
       animation-duration: 0.01ms !important;
       transition-duration: 0.01ms !important;
    }
+   ::view-transition-group(*),
+   ::view-transition-old(*),
+   ::view-transition-new(*) {
+      animation: none !important;
+   }
+}
+
+/* Native View Transitions: circular theme reveal + directional view/tab morphs */
+::view-transition {
+   pointer-events: none;
+}
+
+@keyframes vt-circle-reveal {
+   from { clip-path: circle(0px at var(--vt-x, 50%) var(--vt-y, 50%)); }
+   to { clip-path: circle(var(--vt-r, 150vmax) at var(--vt-x, 50%) var(--vt-y, 50%)); }
+}
+
+@keyframes vt-slide-out-left {
+   from { opacity: 1; transform: translateX(0); }
+   to { opacity: 0; transform: translateX(-14px); }
+}
+
+@keyframes vt-slide-in-right {
+   from { opacity: 0; transform: translateX(14px); }
+   to { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes vt-slide-out-right {
+   from { opacity: 1; transform: translateX(0); }
+   to { opacity: 0; transform: translateX(14px); }
+}
+
+@keyframes vt-slide-in-left {
+   from { opacity: 0; transform: translateX(-14px); }
+   to { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes vt-stage-out {
+   from { opacity: 1; transform: translateY(0) scale(1); }
+   to { opacity: 0; transform: translateY(-6px) scale(0.995); }
+}
+
+@keyframes vt-stage-in {
+   from { opacity: 0; transform: translateY(8px) scale(0.995); }
+   to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+html.vt-theme-reveal::view-transition-old(root) {
+   animation: none;
+   z-index: 1;
+}
+
+html.vt-theme-reveal::view-transition-new(root) {
+   animation: vt-circle-reveal 440ms cubic-bezier(0.22, 1, 0.36, 1) both;
+   z-index: 999;
+}
+
+html.vt-stage-shift #workbench-content {
+   view-transition-name: workbench-stage;
+}
+
+html.vt-stage-shift::view-transition-old(workbench-stage) {
+   animation: vt-stage-out 180ms ease-out both;
+}
+
+html.vt-stage-shift::view-transition-new(workbench-stage) {
+   animation: vt-stage-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+html.vt-tab-forward .gh-tab-stage,
+html.vt-tab-backward .gh-tab-stage {
+   view-transition-name: gh-tab-stage;
+}
+
+html.vt-tab-forward::view-transition-old(gh-tab-stage) {
+   animation: vt-slide-out-left 160ms ease-out both;
+}
+
+html.vt-tab-forward::view-transition-new(gh-tab-stage) {
+   animation: vt-slide-in-right 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+html.vt-tab-backward::view-transition-old(gh-tab-stage) {
+   animation: vt-slide-out-right 160ms ease-out both;
+}
+
+html.vt-tab-backward::view-transition-new(gh-tab-stage) {
+   animation: vt-slide-in-left 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* GitHub High-Tech Atmospheric Mesh + Precision Grid + Optical Spotlight */
+.gh-atmosphere {
+   --gh-mesh-a: oklch(0.84 0.08 248 / 0.42);
+   --gh-mesh-b: oklch(0.89 0.06 212 / 0.35);
+   --gh-mesh-c: oklch(0.92 0.04 275 / 0.28);
+   --gh-grid-line: oklch(0.55 0.04 250 / 0.08);
+   --gh-grid-glow: oklch(0.56 0.17 252 / 0.24);
+   --gh-glass: oklch(1 0 0 / 0.76);
+   --gh-glass-strong: oklch(1 0 0 / 0.88);
+   --gh-glass-border: oklch(0.82 0.02 255 / 0.65);
+   --gh-spot: oklch(0.62 0.16 250 / 0.12);
+   --gh-spot-border: oklch(0.6 0.18 250 / 0.32);
+   --gh-heat-0: oklch(0.945 0.006 250);
+   --gh-heat-1: oklch(0.91 0.065 154);
+   --gh-heat-2: oklch(0.82 0.12 154);
+   --gh-heat-3: oklch(0.69 0.155 152);
+   --gh-heat-4: oklch(0.54 0.155 150);
+   background-color: oklch(0.985 0.006 250);
+}
+
+.dark .gh-atmosphere {
+   --gh-mesh-a: oklch(0.32 0.1 256 / 0.34);
+   --gh-mesh-b: oklch(0.28 0.09 214 / 0.26);
+   --gh-mesh-c: oklch(0.3 0.09 286 / 0.22);
+   --gh-grid-line: oklch(0.75 0.03 250 / 0.065);
+   --gh-grid-glow: oklch(0.7 0.16 246 / 0.22);
+   --gh-glass: oklch(0.185 0.009 262 / 0.72);
+   --gh-glass-strong: oklch(0.21 0.01 262 / 0.86);
+   --gh-glass-border: oklch(0.38 0.02 258 / 0.45);
+   --gh-spot: oklch(0.7 0.15 245 / 0.14);
+   --gh-spot-border: oklch(0.72 0.17 245 / 0.36);
+   --gh-heat-0: oklch(0.24 0.008 260);
+   --gh-heat-1: oklch(0.31 0.065 154);
+   --gh-heat-2: oklch(0.43 0.115 154);
+   --gh-heat-3: oklch(0.58 0.155 152);
+   --gh-heat-4: oklch(0.73 0.175 148);
+   background-color: oklch(0.135 0.008 262);
+}
+
+.gh-mesh-bg {
+   background-image:
+      radial-gradient(64% 52% at 14% 8%, var(--gh-mesh-a), transparent 70%),
+      radial-gradient(54% 48% at 86% 12%, var(--gh-mesh-b), transparent 68%),
+      radial-gradient(58% 46% at 50% 96%, var(--gh-mesh-c), transparent 72%);
+}
+
+.gh-grid-base {
+   background-image:
+      linear-gradient(to right, var(--gh-grid-line) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--gh-grid-line) 1px, transparent 1px);
+   background-size: 36px 36px;
+}
+
+.gh-grid-spotlight {
+   background-image:
+      linear-gradient(to right, var(--gh-grid-glow) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--gh-grid-glow) 1px, transparent 1px);
+   background-size: 36px 36px;
+   -webkit-mask-image: radial-gradient(300px circle at var(--mx, -999px) var(--my, -999px), #000 0%, transparent 72%);
+   mask-image: radial-gradient(300px circle at var(--mx, -999px) var(--my, -999px), #000 0%, transparent 72%);
+}
+
+.gh-glass-panel {
+   background-color: var(--gh-glass);
+   border: 1px solid var(--gh-glass-border);
+   backdrop-filter: blur(14px);
+   -webkit-backdrop-filter: blur(14px);
+}
+
+.gh-glass-dock {
+   background-color: var(--gh-glass-strong);
+   border: 1px solid var(--gh-glass-border);
+   backdrop-filter: blur(16px);
+   -webkit-backdrop-filter: blur(16px);
+}
+
+.gh-spotlight-card {
+   position: relative;
+   overflow: hidden;
+   background-color: var(--gh-glass);
+   border: 1px solid var(--gh-glass-border);
+   backdrop-filter: blur(14px);
+   -webkit-backdrop-filter: blur(14px);
+   transition: border-color 180ms ease-out, box-shadow 180ms ease-out, transform 180ms ease-out;
+}
+
+.gh-spotlight-card::before {
+   content: "";
+   position: absolute;
+   inset: 0;
+   pointer-events: none;
+   opacity: 0;
+   background: radial-gradient(260px circle at var(--cx, 50%) var(--cy, 50%), var(--gh-spot), transparent 72%);
+   transition: opacity 220ms ease-out;
+}
+
+@media (hover: hover) {
+   .gh-spotlight-card:hover {
+      border-color: var(--gh-spot-border);
+   }
+   .gh-spotlight-card:hover::before {
+      opacity: 1;
+   }
+}
+
+.gh-optical-orb {
+   position: absolute;
+   top: 0;
+   left: 0;
+   width: 44px;
+   height: 44px;
+   margin-top: -22px;
+   margin-left: -22px;
+   border-radius: 9999px;
+   background: #fff;
+   mix-blend-mode: difference;
+   pointer-events: none;
+   z-index: 30;
+   opacity: 0;
+   transition: opacity 180ms ease-out, width 200ms ease-out, height 200ms ease-out, margin 200ms ease-out;
+}
+
+.gh-optical-orb[data-active="true"] {
+   opacity: 1;
+}
+
+.gh-optical-orb[data-expanded="true"] {
+   width: 62px;
+   height: 62px;
+   margin-top: -31px;
+   margin-left: -31px;
+}
+
+@keyframes gh-sync-scan {
+   0% { transform: translateX(-100%); }
+   100% { transform: translateX(220%); }
+}
+
+.gh-sync-beam {
+   position: relative;
+   overflow: hidden;
+}
+
+.gh-sync-beam::after {
+   content: "";
+   position: absolute;
+   inset: 0;
+   width: 45%;
+   background: linear-gradient(90deg, transparent, oklch(0.95 0.04 240 / 0.35), transparent);
+   animation: gh-sync-scan 1.2s linear infinite;
+   pointer-events: none;
+}
+
+@keyframes gh-fade-up {
+   from { opacity: 0; transform: translateY(6px); }
+   to { opacity: 1; transform: translateY(0); }
+}
+
+.gh-row-enter {
+   animation: gh-fade-up 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }

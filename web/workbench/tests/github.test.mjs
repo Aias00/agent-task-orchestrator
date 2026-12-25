@@ -2,6 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHTTPData } from '../src/board-data.ts';
 import { readRoute, routeHref, viewTitles } from '../src/board-routes.ts';
+import {
+   buildHeatmapGrid,
+   COLOR_PRESETS,
+   filterTrackedItems,
+   groupProjectItems,
+   heatLevel,
+   resolveRepoColor,
+} from '../src/components/github/github-logic.ts';
 import { translator } from '../src/locale.ts';
 import { messages } from '../src/messages.ts';
 
@@ -87,4 +95,46 @@ test('github mutations send JSON bodies with idempotency keys', async () => {
    assert.equal(calls[5].url, api + 'github/repositories/demo/remove');
    assert.equal(calls[5].request.headers.get('Idempotency-Key'), 'key-remove');
    assert.deepEqual(JSON.parse(calls[5].request.body), {});
+});
+
+test('github heatmap grid aligns weeks on Monday and maps 12 month columns', () => {
+   const layout = buildHeatmapGrid(2026, [
+      { date: '2026-01-01', count: 2, commits: 1, prs: 1, issues: 0 },
+      { date: '2026-12-31', count: 7, commits: 5, prs: 1, issues: 1 },
+   ]);
+   assert.equal(layout.cells.length, layout.weeks * 7);
+   assert.equal(layout.monthCols.length, 12);
+   assert.equal(layout.monthCols[0].month, 1);
+   assert.equal(layout.monthCols[11].month, 12);
+   const jan1 = layout.cells.find((cell) => cell.date === '2026-01-01');
+   assert.ok(jan1?.inYear);
+   assert.equal(jan1?.day?.count, 2);
+   assert.equal(heatLevel(0), 0);
+   assert.equal(heatLevel(1), 1);
+   assert.equal(heatLevel(3), 2);
+   assert.equal(heatLevel(6), 3);
+   assert.equal(heatLevel(7), 4);
+});
+
+test('github item filters, color presets and project grouping work cleanly', () => {
+   assert.ok(COLOR_PRESETS.length >= 6);
+   assert.equal(resolveRepoColor('#2563EB'), '#2563EB');
+   assert.equal(resolveRepoColor('blue'), '#3B82F6');
+   assert.equal(resolveRepoColor('unknown-color'), '#10B981');
+
+   const sample = [
+      { id: '1', repo_full_name: 'acme/ato', item_type: 'pr', number: 42, title: 'Add GitHub view', state: 'OPEN', is_draft: false, author: 'alice', labels: ['ui', 'feature'], url: 'https://github.com/acme/ato/pull/42', created_at: '', updated_at: '' },
+      { id: '2', repo_full_name: 'acme/ato', item_type: 'issue', number: 19, title: 'Fix sync retry', state: 'CLOSED', is_draft: false, author: 'bob', labels: ['bug'], url: 'https://github.com/acme/ato/issues/19', created_at: '', updated_at: '' },
+   ];
+   assert.equal(filterTrackedItems(sample, '', 'pr', 'all').length, 1);
+   assert.equal(filterTrackedItems(sample, '#19', 'all', 'CLOSED').length, 1);
+   assert.equal(filterTrackedItems(sample, 'feature', 'all', 'OPEN').length, 1);
+   assert.equal(filterTrackedItems(sample, 'nonexistent', 'all', 'all').length, 0);
+
+   const grouped = groupProjectItems([
+      { id: 'p1', project_id: 'proj-1', project_title: 'Roadmap', repo_full_name: 'acme/ato', content_type: 'Issue', content_number: 19, title: 'Fix sync retry', status_name: 'In Progress', priority: 'P1', iteration: 'Sprint 4', url: '', updated_at: '' },
+      { id: 'p2', project_id: 'proj-1', project_title: 'Roadmap', repo_full_name: 'acme/ato', content_type: 'PullRequest', content_number: 42, title: 'Add GitHub view', status_name: '', priority: '', iteration: '', url: '', updated_at: '' },
+   ], 'Untitled', 'Ungrouped');
+   assert.equal(grouped.length, 1);
+   assert.deepEqual(grouped[0].groups.map((g) => g.status).sort(), ['In Progress', 'Ungrouped']);
 });

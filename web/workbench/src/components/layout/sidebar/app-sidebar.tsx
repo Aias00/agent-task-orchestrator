@@ -1,3 +1,4 @@
+import type { MouseEvent } from 'react';
 import { useLocale } from '@/locale-provider';
 import { Boxes, FolderKanban, Github, Inbox, Moon, Sun, Workflow, X } from 'lucide-react';
 import { viewTitles, type View } from '@/board-routes';
@@ -20,7 +21,7 @@ export function AppSidebar({ view, onView, dark, toggleTheme, inboxCount }: {
    view: View;
    onView: (view: View) => void;
    dark: boolean;
-   toggleTheme: () => void;
+   toggleTheme: (event?: MouseEvent<HTMLButtonElement>) => void;
    inboxCount?: number | null;
 }) {
    const { t, formatNumber } = useLocale();
@@ -44,7 +45,7 @@ export function AppSidebar({ view, onView, dark, toggleTheme, inboxCount }: {
                   </div>
                </div>
                <Button type="button" size="icon" variant="ghost" className="size-8"
-                  onClick={toggleTheme} aria-label={themeLabel} title={themeLabel}>
+                  onClick={(event) => toggleTheme(event)} aria-label={themeLabel} title={themeLabel}>
                   <ThemeIcon aria-hidden="true" className="size-4" />
                </Button>
                {isMobile && <SheetClose asChild>
