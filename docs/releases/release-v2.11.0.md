@@ -26,6 +26,7 @@ ato repository add --config "$ATO_CONFIG" --alias my-project --repo . --confirm
 ## 执行、交付与升级
 
 - 改进 Cursor 完成结果的识别，减少因摘要中提及 Git 凭据字段而误判执行状态的情况。修复集群恢复任务时遗漏更新错误的问题。
+- 修复预览进程在清理检查期间被回收时，偶发误报 `CLEANUP_BLOCKED` 的问题。
 - 改进 Git 发布中断后的恢复。宿主通过标准 HTTPS 端口向 `github.com` 推送或核对交付时，可使用已有的 GitHub CLI 登录或 macOS 钥匙串凭据。Worker 和验收命令无法通过此入口获取凭据。
 - 升级预检会排除已结束任务的历史未决记录，仍检查存活进程和在途操作。从 v2.10.1 升级无需额外迁移数据库。
 - 旧的 `ato system notification-schema` 命令已移除。本地任务库低于 schema 7 时，先用兼容版本迁至 7。普通单机安装器会处理 7 到 8 的迁移。手动迁移和回滚请按维护文档停写并保留一致性备份。
