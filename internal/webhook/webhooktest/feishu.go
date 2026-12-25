@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -71,14 +72,20 @@ func Encrypt(t *testing.T, plain string) []byte {
 	return []byte(`{"encrypt":"` + base64.StdEncoding.EncodeToString(append(iv, padded...)) + `"}`)
 }
 
-func Sign(raw []byte, at time.Time) http.Header {
+var signCounter atomic.Uint64
+
+func SignNonce(raw []byte, at time.Time, nonce string) http.Header {
 	timestamp := fmt.Sprint(at.Unix())
-	sum := sha256.Sum256([]byte(timestamp + "fixture-nonce" + EncryptKey + string(raw)))
+	sum := sha256.Sum256([]byte(timestamp + nonce + EncryptKey + string(raw)))
 	h := http.Header{}
 	h.Set("X-Lark-Request-Timestamp", timestamp)
-	h.Set("X-Lark-Request-Nonce", "fixture-nonce")
+	h.Set("X-Lark-Request-Nonce", nonce)
 	h.Set("X-Lark-Signature", hex.EncodeToString(sum[:]))
 	return h
+}
+
+func Sign(raw []byte, at time.Time) http.Header {
+	return SignNonce(raw, at, fmt.Sprintf("fixture-nonce-%d", signCounter.Add(1)))
 }
 
 func Send(handler http.Handler, raw []byte, signed bool) *httptest.ResponseRecorder {

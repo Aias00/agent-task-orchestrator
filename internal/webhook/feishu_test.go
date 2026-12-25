@@ -29,7 +29,7 @@ func TestFeishuChallengeAndRawSignature(t *testing.T) {
 	now := time.Unix(1760000000, 0)
 	a := fixtureFeishu()
 	raw := []byte(challengeBody)
-	headers := webhooktest.Sign(raw, now)
+	headers := webhooktest.SignNonce(raw, now, "fixture-nonce")
 	if got := headers.Get("X-Lark-Signature"); got != "f19cb498083e108992866b4bf8e04682e31a653f759f44646a080ef47846782c" {
 		t.Fatal("challenge fixture differs from the independent signature")
 	}

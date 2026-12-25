@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -24,6 +25,7 @@ const (
 	timestampHeader = "X-Lark-Request-Timestamp"
 	nonceHeader     = "X-Lark-Request-Nonce"
 	signatureSkew   = 5 * time.Minute
+	maxFeishuNonces = 4096
 )
 
 var (
@@ -45,10 +47,44 @@ type feishuAdapter struct {
 	acceptGroupText bool
 	conversation    bool
 	isOperation     func(string) bool
+	nonces          *feishuNonceCache
 }
 
 func newFeishu(tenant, app, bot, key, token string) feishuAdapter {
-	return feishuAdapter{tenant: tenant, app: app, bot: bot, encryptKey: key, tokenDigest: sha256.Sum256([]byte(token))}
+	return feishuAdapter{tenant: tenant, app: app, bot: bot, encryptKey: key, tokenDigest: sha256.Sum256([]byte(token)),
+		nonces: newFeishuNonceCache(maxFeishuNonces)}
+}
+
+type feishuNonceCache struct {
+	mu   sync.Mutex
+	seen map[string]int64
+	max  int
+}
+
+func newFeishuNonceCache(max int) *feishuNonceCache {
+	return &feishuNonceCache{seen: make(map[string]int64), max: max}
+}
+
+// accept records timestamp+nonce until the signature window has passed. A
+// duplicate or a full cache rejects the request.
+func (c *feishuNonceCache) accept(timestamp, nonce string, now time.Time, expiresUnix int64) bool {
+	nowUnix := now.Unix()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key, expiry := range c.seen {
+		if expiry <= nowUnix {
+			delete(c.seen, key)
+		}
+	}
+	key := timestamp + "\x00" + nonce
+	if expiry, ok := c.seen[key]; ok && expiry > nowUnix {
+		return false
+	}
+	if c.max > 0 && len(c.seen) >= c.max {
+		return false
+	}
+	c.seen[key] = expiresUnix
+	return true
 }
 
 type feishuEnvelope struct {
@@ -147,7 +183,10 @@ func (a feishuAdapter) validSignature(headers http.Header, raw []byte, now time.
 	hash.Write([]byte(nonces[0]))
 	hash.Write([]byte(a.encryptKey))
 	hash.Write(raw)
-	return subtle.ConstantTimeCompare(got, hash.Sum(nil)) == 1
+	if subtle.ConstantTimeCompare(got, hash.Sum(nil)) != 1 || a.nonces == nil {
+		return false
+	}
+	return a.nonces.accept(timestamps[0], nonces[0], now, stamp+window+1)
 }
 
 func decryptFeishu(key, encoded string) ([]byte, error) {
