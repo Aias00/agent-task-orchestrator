@@ -2,8 +2,9 @@ package task
 
 import (
 	"encoding/json"
-	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"reflect"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
 func PublicExecutionResult(view ports.StatusView) *ports.ExecutionResult {
@@ -23,6 +24,10 @@ func PublicExecutionResult(view ports.StatusView) *ports.ExecutionResult {
 	if r.TaskID != view.Task.Task.ID || r.RunID != run.Binding.RunID || r.Attempt < 1 || r.Attempt != stage.Turn || r.ProductID == "" {
 		return nil
 	}
+	// Legacy rows may lack an attempt, but a known binding overrides the stage.
+	if run.Binding.Attempt != 0 && run.Binding.Attempt != r.Attempt {
+		return nil
+	}
 	if (r.Generation == nil) != (view.Task.Task.Generation == nil) || r.Generation != nil && *r.Generation != *view.Task.Task.Generation {
 		return nil
 	}
@@ -35,6 +40,9 @@ func PublicExecutionResult(view ports.StatusView) *ports.ExecutionResult {
 	}
 	product := resultObject(resultObject(view.Document)["product"])
 	if resultString(product["product_id"]) != string(r.ProductID) {
+		return nil
+	}
+	if raw := product["run_id"]; len(raw) > 0 && resultString(raw) != string(r.RunID) {
 		return nil
 	}
 	// Rebuild each optional field. Never forward arbitrary retained JSON.

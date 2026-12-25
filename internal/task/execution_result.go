@@ -1,17 +1,29 @@
 package task
 
 import (
-	"github.com/Aias00/agent-task-orchestrator/internal/credential"
 	"net/netip"
 	"path"
 	"regexp"
 	"sort"
 	"strings"
 	"unicode"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/credential"
 )
 
 var resultKeyBlock = regexp.MustCompile(`(?is)-----BEGIN [^-]*PRIVATE KEY-----.*?(?:-----END [^-]*PRIVATE KEY-----|$)`)
-var resultPrivate = regexp.MustCompile(`(?i)(?:[a-z]+://[^\s]+|[a-z]:[\\/][^\s]+|(?:^|[^a-zA-Z0-9_.])/(?:[^\s]+)|(?:token|secret|password|api[_-]?key|authorization)\s*[:=]\s*[^\n]*|-----BEGIN[^\n]*|\b(?:go test|npm |curl |git |sudo |bash |sh -)[^\n]*)`)
+var resultPrivate = regexp.MustCompile(`(?i)(?:(?:token|secret|password|api[_-]?key|authorization)\s*[:=]\s*[^\n]*|-----BEGIN[^\n]*)`)
+var resultLocation = regexp.MustCompile(`(?i)(?:[a-z]+://[^\s]+|[a-z]:[\\/][^\s]+|(?:^|[^a-zA-Z0-9_.])/[^\s]+)`)
+
+// Git is also a proper noun. Require an option or subcommand before
+// suppressing the rest of a line, including inline and quoted commands.
+const resultGitCommand = `git[ \t]+(?:-|[a-z0-9_-]+[ \t]+-|(?:` +
+	`add|am|annotate|apply|archive|bisect|blame|branch|bundle|checkout|cherry|clean|clone|commit|config|credential|` +
+	`describe|diagnose|diff|difftool|fetch|fsck|gc|grep|help|init|lfs|log|maintenance|merge|mergetool|mv|notes|` +
+	`prune|pull|push|range-diff|rebase|reflog|remote|repack|replace|reset|restore|revert|rm|show|shortlog|` +
+	`stash|status|submodule|subtree|svn|switch|tag|version|whatchanged|worktree|[a-z]+-[a-z-]+)\b)`
+
+var resultCommand = regexp.MustCompile(`(?i)\b(?:go[ \t]+test|(?:npm|curl|sudo|bash)[ \t]+|sh[ \t]+-|` + resultGitCommand + `)[^\n]*`)
 
 // Keep whole words to avoid consuming a hexadecimal prefix of prose.
 // Dots belong only to numeric IPv4 tail components. Prose punctuation and
@@ -30,14 +42,23 @@ func ResultText(s string) string {
 		return ""
 	}
 	s = resultKeyBlock.ReplaceAllString(s, "[omitted]")
+	s = resultCommand.ReplaceAllString(s, "[omitted]")
 	s = resultPrivate.ReplaceAllString(s, "[omitted]")
+	s = resultLocation.ReplaceAllString(s, "[omitted]")
 	s = resultIPv6.ReplaceAllStringFunc(s, omitResultIPv6)
 	s = resultAddress.ReplaceAllString(s, "[omitted]")
 	return s
 }
 
 func ResultPath(s string) bool {
-	return s != "" && len(s) <= 240 && path.Clean(s) == s && !path.IsAbs(s) && s != ".." && !strings.HasPrefix(s, "../") && !strings.ContainsAny(s, "\\:\n\r\t\x00") && !credential.Contains(s) && ResultText(strings.ReplaceAll(s, "/", " ")) == strings.ReplaceAll(s, "/", " ") && !strings.Contains(strings.ToLower(s), "secret")
+	if s == "" || len(s) > 240 || s != strings.TrimSpace(s) || path.Clean(s) != s ||
+		path.IsAbs(s) || s == "." || s == ".." || strings.HasPrefix(s, "../") ||
+		strings.ContainsAny(s, "\\:") || strings.ContainsFunc(s, unicode.IsControl) {
+		return false
+	}
+	// Inspect the original path. Separators are not shell argument boundaries.
+	return !credential.Contains(s) && !strings.Contains(strings.ToLower(s), "secret") &&
+		!resultAddress.MatchString(s) && !resultPrivate.MatchString(s) && !resultCommand.MatchString(s)
 }
 
 // Check four fixed interpretations, never arbitrary substrings. Overlapping

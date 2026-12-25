@@ -2,10 +2,66 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"testing"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
+
+type resultDispatch struct {
+	ports.VerificationTx
+	stop error
+}
+
+func (d resultDispatch) OpenCheckDispatch(context.Context, ports.CheckRequest) (ports.EventRef, error) {
+	return ports.EventRef{}, d.stop
+}
+
+type resultPolicyRows struct{ ports.TaskRows }
+
+func (resultPolicyRows) Questions(context.Context, *ports.TaskID, *string) ([]ports.Question, error) {
+	return nil, nil
+}
+
+func TestResultCheckResetAndPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name, decision       string
+		kind                 ports.RunKind
+		verifyOnly, dispatch bool
+	}{
+		{"denied", "DENY", ports.RunInitial, false, false},
+		{"allowed", "ALLOW", ports.RunInitial, false, true},
+		{"normal resume asks", "ASK", ports.RunResume, false, false},
+		{"approved verification resume", "ASK", ports.RunResume, true, true},
+		{"fresh recheck asks", "ASK", ports.RunRecheck, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policy, err := contract.ParseActionPolicy([]byte(`{"version":1,"actions":{"host_check":"` + tc.decision + `"}}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			stop := errors.New("reached dispatch")
+			r := execution{
+				engine:          &Executor{ActionPolicy: policy, Rows: resultPolicyRows{}, Verify: resultDispatch{stop: stop}},
+				binding:         ports.RunBinding{RunID: "current", Attempt: 3},
+				prep:            ports.RunPreparation{Kind: tc.kind, VerificationOnly: tc.verifyOnly},
+				executionResult: &ports.ExecutionResult{Checks: []string{"passed"}, ChecksOmitted: 1},
+			}
+			r.task.Spec.Contract.Acceptance = []ports.Criterion{{ID: "check", Kind: ports.CommandCriterion}}
+			_, _, err = r.check(t.Context(), ports.Product{ID: "product"})
+			if tc.dispatch && err != stop || !tc.dispatch && codeOf(err, "") != ports.ErrForbidden {
+				t.Fatalf("dispatch = %t, got %v", tc.dispatch, err)
+			}
+			if len(r.executionResult.Checks) != 0 || r.executionResult.ChecksOmitted != 0 {
+				t.Fatal("previous check evidence survived a new check")
+			}
+			if tc.decision == "ASK" && (r.product == nil || r.product.Run.RunID != r.binding.RunID || r.product.ProducingAttempt != r.binding.Attempt) {
+				t.Fatalf("unbound candidate: %+v", r.product)
+			}
+		})
+	}
+}
 
 type resultProducts struct {
 	ports.Products

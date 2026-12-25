@@ -34,6 +34,30 @@ func TestResultProse(t *testing.T) {
 	}
 }
 
+func TestResultCommandAndPrivateFragments(t *testing.T) {
+	for _, input := range []string{
+		"git status --short", "Ran git diff --stat", "git -C repo log -1", "git fsck",
+		"Run `git rev-parse HEAD`", "GIT CHECKOUT main", "git\tshow HEAD",
+		"go test ./...", "npm run build", "curl -fsS example.test",
+		"token=synthetic", "Authorization: Bearer synthetic-test",
+		"read /private/synthetic.txt", "read C:\\synthetic\\file.txt",
+	} {
+		if got := ResultText(input); got != "" && !strings.Contains(got, "[omitted]") {
+			t.Errorf("unsafe text %q preserved as %q", input, got)
+		}
+	}
+	for _, file := range []string{"internal/git/file.go", "tools/npm/index.js", "docs/go/test.md", "文档/示例.md"} {
+		if !ResultPath(file) {
+			t.Errorf("relative path rejected: %q", file)
+		}
+	}
+	for _, file := range []string{"../escape", "/private/synthetic", "dir/token=synthetic", "dir/192.0.2.1/log", "dir/host.local/log"} {
+		if ResultPath(file) {
+			t.Errorf("unsafe path accepted: %q", file)
+		}
+	}
+}
+
 func TestResultQuotedPathsAndKeyBlock(t *testing.T) {
 	for _, s := range []string{"路径：`/private/synthetic/file` 完成", "Path: \"/private/synthetic/file\"", "路径：/private/synthetic/file", "ok\n-----BEGIN PRIVATE KEY-----\nsynthetic-body\n-----END PRIVATE KEY-----\ndone"} {
 		got := ResultText(s)
