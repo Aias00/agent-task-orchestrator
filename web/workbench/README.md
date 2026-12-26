@@ -72,6 +72,8 @@ PLAYWRIGHT_BROWSERS_PATH=/path/to/browser-cache \
 
 任务详情的「执行器活动证据」显示当前运行的最近监控采样，Trace 使用既有分页和续读游标。按任务和运行切换时重新绑定证据。旧节点、缺字段或权限拒绝时显示未知或不可用。断连后保留同一来源的历史 Trace，并显示观测缺口。
 
+「运行证据」中的[Worker 上下文](../../docs/zh/go/execution-workbench.md#worker-上下文)在展开时读取 `evidence?section=context`。清单按任务、运行和代次核对，仅供当前运行查看。
+
 「输入修订」首先显示保存的修订号。已有运行的「输入回执记录」按所选运行展示选取、准备、派发提供、厂商确认、拒绝和产物覆盖的可用证据。回执缺少轮次时显示未知。批处理未选取的新修订可处于待后续运行选用状态。原生投递结果未知单独显示。回执读取沿用现有任务授权和游标。
 
 从仓库根目录使用已安装的 Playwright 和浏览器缓存运行下面的命令。构建离线使用 `npm ci --offline --ignore-scripts --no-audit --no-fund` 和 `npm run build`，产物位于 `web/workbench/release/`。
