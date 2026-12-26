@@ -198,7 +198,7 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate,
 
    function onView(next: View) {
       const targetRoute: Route = { view: next, filters: { ...(next === 'inbox' && { assigned_to_me: true }), sort: temporalSort } };
-      if (next === view) {
+      if (next === view || (view !== 'github' && next !== 'github')) {
          navigate(targetRoute);
          return;
       }

@@ -42,3 +42,4 @@ function TabsTrigger({ className, ...props }: React.ComponentProps<typeof TabsPr
 }
 
 export { Tabs, TabsList, TabsTrigger };
+export { Content as TabsContent } from '@radix-ui/react-tabs';

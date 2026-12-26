@@ -221,7 +221,7 @@ export function GitHubReposPanel({
                                     </Button>
                                  ) : (
                                     <div className="flex items-center gap-1.5 rounded-lg border border-destructive/40 bg-destructive/10 px-2 py-1">
-                                       <Button type="button" size="xxs" variant="destructive"
+                                       <Button type="button" size="xs" className="bg-destructive text-white hover:bg-destructive/90"
                                           disabled={!canWrite || Boolean(busy)}
                                           onClick={() => {
                                              setConfirmRemove(null);
@@ -229,7 +229,7 @@ export function GitHubReposPanel({
                                           }}>
                                           {t('githubConfirmRemove', { repo: entry.repo })}
                                        </Button>
-                                       <Button type="button" size="xxs" variant="ghost"
+                                       <Button type="button" size="xs" variant="ghost"
                                           onClick={() => setConfirmRemove(null)}>
                                           {t('githubCancel')}
                                        </Button>
