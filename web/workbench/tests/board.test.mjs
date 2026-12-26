@@ -5,7 +5,7 @@ import { insightsBreakdown } from '../src/board-insights.ts';
 import { listLabel, timeLabel, translator } from '../src/locale.ts';
 import { boardColumn, boardColumns, canAppearInInbox, currentIntervention, gapText, hostCheckProgress, sameTask, visibleGroups } from '../src/board-model.ts';
 import { activeFilterCount, readRoute, routeHref } from '../src/board-routes.ts';
-import { readTask, readTimeline, readUsage } from '../src/task-data.ts';
+import { readContextManifest, readTask, readTimeline, readUsage } from '../src/task-data.ts';
 
 const zh = translator('zh-CN');
 const zhTime = (value) => timeLabel(value, 'zh-CN', zh);
@@ -275,6 +275,29 @@ test('member details discard denied and mismatched parent dependency data', asyn
       dependency_index: { [child]: { depended_by: [{ task_id: 'stale-consumer' }] } },
    } });
    assert.equal((await readTask(mismatched.data, target, signal)).checkpoint, undefined);
+});
+
+test('context reads target the current member and reject evidence for another task, run or generation', async () => {
+   const context = { task_id: child, run_id: run, generation: 2, attempts: null, limit_bytes: 131072,
+      rejections: [{ attempt: 1, event_id: 4, code: 'WORKER_CONTEXT_TOO_LARGE', bytes: 140000, limit_bytes: 131072 }] };
+   const { data, calls } = mockRead({ context });
+   const detail = await readTask(data, target, signal);
+   assert.ok(!calls.some(call => call.key === 'context'));
+   assert.deepEqual(await readContextManifest(data, detail.card, signal), context);
+   const { url, request } = calls.at(-1);
+   assert.equal(request.method, 'GET');
+   assert.equal(url.pathname, api + 'tasks/' + root + '/evidence');
+   assert.deepEqual(Object.fromEntries(url.searchParams), { section: 'context', child_task_id: child });
+   for (const change of [{ task_id: source }, { run_id: oldRun }, { generation: 1 }, { generation: undefined }]) {
+      const wrong = mockRead({ context: { ...context, ...change } });
+      await assert.rejects(readContextManifest(wrong.data, current, signal), {
+         messageKey: change.task_id ? 'wrongTask' : 'runBindingChanged',
+      });
+   }
+   for (const change of [{ attempts: [{ attempt: 1, dispatch_event_id: 10 }] }, { rejections: [{ code: 'unknown' }] }]) {
+      const malformed = mockRead({ context: { ...context, ...change } });
+      await assert.rejects(readContextManifest(malformed.data, current, signal), { messageKey: 'invalidResponse' });
+   }
 });
 
 test('a revoked task, mismatched trace or stale result cannot be displayed', async () => {

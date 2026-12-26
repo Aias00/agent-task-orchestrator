@@ -8,6 +8,7 @@ import { readTimeline, readUsage, type TaskDetail, type Timeline, type TraceEven
 import { Button } from '@/components/ui/button';
 import { money } from '@/insights-data';
 import { EffectiveUsage } from './usage-details';
+import { WorkerContext } from './worker-context';
 
 import { ActivityFeed } from './activity-feed';
 import { ContentBlocks } from './content-blocks';
@@ -194,6 +195,7 @@ export function RunEvidence({ run, detail, data, target, linkFor, onDenied }: {
          </nav>
          {status && <p className="text-xs">{t('runStatus', { status: executionStatus(status, t) })}</p>}
          <CheckEvidence detail={detail} />
+         {current && <WorkerContext key={detail.card.generation} data={data} card={detail.card} />}
          <ActivityFeed timeline={timeline} events={events}>
             <Button size="xs" variant="outline" disabled={pending} onClick={() => void load('timeline')}>
                {continuation?.resync_required ? t('reloadTrace') : continuation?.next_cursor ? t('moreEvents') : t('refreshTrace')}

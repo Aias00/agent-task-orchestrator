@@ -4,7 +4,7 @@ import { currentIntervention, hasAnswerableQuestion, sameTask, type Card, type D
 import { verificationForRun, type InputProgress, type PriceEstimate, type VerificationDisposition, type VerificationLedger } from './insights-data.ts';
 
 import { readStandaloneDelivery, type StandaloneDelivery } from './standalone-delivery.ts';
-import type { WorkerActivityFact, WorkerActivityObservation } from './worker-evidence.ts';
+import { positiveInt, type WorkerActivityFact, type WorkerActivityObservation } from './worker-evidence.ts';
 
 interface RunRef {
    run_id: string;
@@ -270,6 +270,67 @@ export async function readTimeline(data: WorkbenchData, target: Target, run: str
       event.evidence_ref.source_instance !== page.source_instance)) {
       throw new WorkbenchError('wrongTraceRun');
    }
+   return page;
+}
+
+interface ContextItem {
+   kind: string;
+   required: boolean;
+   included: boolean;
+   reason?: string;
+   bytes?: number;
+}
+
+export interface ContextAttempt {
+   attempt: number;
+   dispatch_event_id: number;
+   selected_input_revision: number;
+   known_bytes: number;
+   missing_bytes_items?: string[];
+   groups: {
+      contract_and_inputs: ContextItem[];
+      current_stage: ContextItem[];
+      historical_handoff: ContextItem[];
+   };
+   diff?: {
+      compared_to_attempt: number;
+      added?: string[];
+      removed?: string[];
+      changed?: { kind: string; change: string }[];
+   };
+}
+
+export interface ContextManifest {
+   task_id: string;
+   run_id?: string;
+   generation?: number;
+   limit_bytes: number;
+   attempts: ContextAttempt[] | null;
+   rejections?: { event_id: number; attempt: number; code: string; bytes: number; limit_bytes: number }[];
+}
+
+function validAttempt(row: ContextAttempt) {
+   if (!row) return false;
+   const { diff, groups } = row;
+   const items = [groups?.contract_and_inputs, groups?.current_stage, groups?.historical_handoff];
+   return positiveInt(row.attempt) && positiveInt(row.dispatch_event_id) &&
+      items.every(list => Array.isArray(list) && list.every(item =>
+         typeof item?.included === 'boolean' && typeof item.required === 'boolean')) &&
+      (!diff || positiveInt(diff.compared_to_attempt)) &&
+      [row.missing_bytes_items, diff?.added, diff?.removed, diff?.changed].every(list => list == null || Array.isArray(list));
+}
+
+export async function readContextManifest(data: WorkbenchData, card: Card, signal: AbortSignal) {
+   // This section has no run selector. A new dispatch can race the detail read.
+   const page = await data.readTaskData<ContextManifest>(card, '/evidence', { section: 'context' }, signal);
+   if (!matchesCurrent(card, page.run_id, page.generation)) throw new WorkbenchError('runBindingChanged');
+   // A rejected prompt can have no dispatch, in which case attempts is null.
+   const { attempts, rejections = [] } = page;
+   const validAttempts = attempts === null || Array.isArray(attempts) && attempts.every(validAttempt);
+   const validRejections = Array.isArray(rejections) && rejections.every(row =>
+      row?.code === 'WORKER_CONTEXT_TOO_LARGE' && positiveInt(row.attempt) && positiveInt(row.event_id) &&
+      positiveInt(row.bytes) && positiveInt(row.limit_bytes) && row.bytes > row.limit_bytes);
+   if (!validAttempts || !validRejections) throw new WorkbenchError('invalidResponse');
    return page;
 }
 

@@ -44,6 +44,7 @@ function loadDetail(name, imports) {
       './usage-details': { EffectiveUsage: stub },
       './worker-environment': { WorkerEnvironment: stub },
       './worker-activity': { WorkerActivitySummary: stub },
+      './worker-context': { WorkerContext: stub },
       './input-receipts': { InputDeliverySummary: stub, InputReceiptHistory: stub },
       ...imports,
    };
