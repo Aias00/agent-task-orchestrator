@@ -40,6 +40,7 @@ type config struct {
 	DirectRoutes  []routeConfig                 `json:"direct_routes,omitempty"`
 	Conversation  *conversationConfig           `json:"conversation,omitempty"`
 	Telegram      *telegramConfig               `json:"telegram,omitempty"`
+	GitHub        *githubConfig                 `json:"github,omitempty"`
 }
 
 type feishuConfig struct {
@@ -79,6 +80,7 @@ type settings struct {
 	chat               *chatSettings
 	hostSecrets        []string
 	telegram           *telegramSettings
+	github             *githubSettings
 }
 
 type route struct {
@@ -150,7 +152,15 @@ func compileSettings(cfg config) (settings, error) {
 		}
 		out.hostSecrets = append(out.hostSecrets, out.telegram.token)
 	}
-	if cfg.Conversation == nil && cfg.Feishu == (feishuConfig{}) && len(cfg.Routes)+len(cfg.ProjectGroups)+len(cfg.DirectRoutes) == 0 && out.telegram != nil {
+	if cfg.GitHub != nil {
+		out.github, err = compileGitHub(*cfg.GitHub)
+		if err != nil {
+			return settings{}, err
+		}
+		out.github.taskWebURL = webBase
+		out.hostSecrets = append(out.hostSecrets, out.github.secret, out.github.token)
+	}
+	if cfg.Conversation == nil && cfg.Feishu == (feishuConfig{}) && len(cfg.Routes)+len(cfg.ProjectGroups)+len(cfg.DirectRoutes) == 0 && (out.telegram != nil || out.github != nil) {
 		return out, nil
 	}
 	if (cfg.Feishu.TenantKey != "" && !contract.ValidToken(cfg.Feishu.TenantKey)) || !feishuID(cfg.Feishu.AppID, "cli_") ||

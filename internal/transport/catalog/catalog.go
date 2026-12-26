@@ -15,6 +15,11 @@ type Route struct {
 
 // LocalRoutes are served for a single-node deployment.
 var LocalRoutes = []Route{
+	{"GET", "/api/v1/github/board", ports.OpGithubBoard},
+	{"POST", "/api/v1/github/sync", ports.OpGithubSync},
+	{"POST", "/api/v1/github/repositories", ports.OpGithubRepoAdd},
+	{"POST", "/api/v1/github/repositories/{repo}/update", ports.OpGithubRepoUpdate},
+	{"POST", "/api/v1/github/repositories/{repo}/remove", ports.OpGithubRepoRemove},
 	{"GET", "/api/v1/tasks/{task_id}/feishu-access", ports.OpFeishuAccess},
 	{"GET", "/api/v1/notification-routes", ports.OpBoardNotificationRead},
 	{"GET", "/api/v1/notification-routes/{route_id}/outbox", ports.OpBoardNotificationRead},
@@ -122,6 +127,13 @@ func RequiresRequestKey(op ports.Operation) bool {
 // ServerOperations combines authority-specific task operations with enabled automation.
 func ServerOperations(authority ports.Authority, automation bool) map[ports.Operation]OperationMeta {
 	ops := Operations()
+	if authority != ports.LocalAuthority {
+		delete(ops, ports.OpGithubBoard)
+		delete(ops, ports.OpGithubSync)
+		delete(ops, ports.OpGithubRepoAdd)
+		delete(ops, ports.OpGithubRepoUpdate)
+		delete(ops, ports.OpGithubRepoRemove)
+	}
 	if authority != ports.LocalAuthority {
 		delete(ops, ports.OpTaskGoal)
 		delete(ops, ports.OpTaskBrief)

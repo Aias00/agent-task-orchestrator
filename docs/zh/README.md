@@ -46,6 +46,7 @@
 - [Multica 协作交付](multica-collaboration-delivery.md)
 - [事项工作台](issue-workbench.md)
 - [飞书接入](feishu-webhook.md)
+- [GitHub 集成](github-integration.md)
 - [看板通知](go/board-notifications.md)
 - [团队工作流](go/team-workflow.md)
 - [项目核心](go/project-core.md)

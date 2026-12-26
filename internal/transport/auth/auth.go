@@ -75,6 +75,12 @@ func (p Principal) HasScope(op ports.Operation) bool {
 	return true
 }
 
+// GitHubConfig holds the service-wide GitHub token and repository bindings.
+type GitHubConfig struct {
+	Token    string
+	Bindings map[ports.RepoAlias]string
+}
+
 // Config is the on-disk server configuration consumed by REST/MCP listeners.
 type Config struct {
 	ExecutionBoardEnabled bool
@@ -88,6 +94,7 @@ type Config struct {
 	Principals            map[ports.PrincipalID]Principal
 	Repositories          map[ports.RepoAlias]ports.Repository
 	InsightPricing        ports.InsightPricing
+	GitHub                GitHubConfig
 	protectedTokens       map[string]struct{}
 }
 

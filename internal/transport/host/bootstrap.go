@@ -17,6 +17,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/cluster"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/github"
 	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
@@ -46,6 +47,7 @@ type Services struct {
 	Node         *cluster.Node
 	NodeRPC      cluster.RPCHandler
 	Cluster      cluster.Service
+	GitHub       *github.Service
 	waitLedgers  []string
 }
 
@@ -355,6 +357,10 @@ func (s *Services) Close() error {
 	if s.Local != nil {
 		err = errors.Join(err, s.Local.Close())
 	}
+	if s.GitHub != nil {
+		err = errors.Join(err, s.GitHub.Close())
+		s.GitHub = nil
+	}
 	return err
 }
 
@@ -379,7 +385,44 @@ func (s *Services) ConfigureLocal(cfg auth.Config) error {
 	s.Gateway.Backend.Pricing = cfg.InsightPricing
 	s.configureProjects(cfg)
 	s.configureExecutionBoard(trust)
+	if err := s.configureGitHub(cfg); err != nil {
+		return err
+	}
 	s.stripLauncherCredentials(cfg.CredentialNames, cfg.ProtectedTokens()...)
+	return nil
+}
+
+func (s *Services) configureGitHub(cfg auth.Config) error {
+	if cfg.GitHub.Token == "" || len(cfg.GitHub.Bindings) == 0 {
+		if s.GitHub != nil {
+			_ = s.GitHub.Close()
+			s.GitHub = nil
+		}
+		s.Gateway.Backend.GitHub = nil
+		return nil
+	}
+	bindings := make([]github.Binding, 0, len(cfg.GitHub.Bindings))
+	for alias, fullName := range cfg.GitHub.Bindings {
+		bindings = append(bindings, github.Binding{Alias: string(alias), FullName: fullName})
+	}
+	svc, err := github.Open(github.Config{
+		Token:    cfg.GitHub.Token,
+		Bindings: bindings,
+		DBPath:   filepath.Join(s.Layout.StateRoot, "github-cache.db"),
+	})
+	if err != nil {
+		return contract.Error(ports.ErrInvalidServerConfig, nil)
+	}
+	if s.GitHub != nil {
+		_ = s.GitHub.Close()
+	}
+	s.GitHub = svc
+	s.Gateway.Backend.GitHub = application.GitHub{
+		Service: svc,
+		Repos: func(ctx context.Context, c ports.Caller) ([]ports.RepoAlias, error) {
+			return s.Queries.Repositories(ctx, c)
+		},
+	}
 	return nil
 }
 

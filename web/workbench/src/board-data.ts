@@ -9,6 +9,36 @@ import { eventOwner, type Brief, type ChangeEvent, type Changes, type Goal, type
 
 export type BoardResult = { page: BoardPage; etag?: string } | { notModified: true };
 
+export interface GitHubRepo {
+   repo: string; full_name: string; owner: string; name: string; default_branch: string;
+   color_tag: string; enabled: boolean; last_synced_at: string; open_prs: number; open_issues: number;
+}
+export interface GitHubBinding { repo: string; full_name: string }
+export interface GitHubItem {
+   id: string; repo_full_name: string; item_type: string; number: number; title: string; state: string;
+   is_draft: boolean; author: string; labels: string[]; url: string; created_at: string; updated_at: string;
+}
+export interface GitHubProjectItem {
+   id: string; project_id: string; project_title: string; repo_full_name: string; content_type: string;
+   content_number: number; title: string; status_name: string; priority: string; iteration: string;
+   url: string; updated_at: string;
+}
+export interface GitHubActivity {
+   id: string; repo_full_name: string; activity_type: string; occurred_at: string; activity_date: string;
+   title: string; summary: string; ref_id: string; url: string;
+}
+export interface GitHubHeatmapDay { date: string; count: number; commits: number; prs: number; issues: number }
+export interface GitHubSyncState { scope: string; last_synced_at: string; status: string; error_message?: string }
+export interface GitHubBoard {
+   year: number; date: string; repos: GitHubRepo[]; available_repos: GitHubBinding[]; items: GitHubItem[];
+   projects: GitHubProjectItem[]; heatmap: GitHubHeatmapDay[];
+   daily: { date: string; activities: GitHubActivity[] }; sync_state: GitHubSyncState[];
+}
+export interface GitHubSyncResult {
+   repos: { repo: string; full_name: string; status: string; error_message?: string; items: number; activities: number }[];
+   projects: number; warnings?: string[];
+}
+
 export interface BoardQuery {
    cursor?: string;
    root?: string;
@@ -378,6 +408,23 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
       },
       resume(target: Target, key: string, signal: AbortSignal, binding?: { run_id: string; generation: number | null; control_epoch: number | null }) {
          return control(target, '/resume', binding ? { expected_binding: { ...binding, only_if_blocked: true } } : {}, key, signal);
+      },
+      async readGitHubBoard(year: number, date: string, repo: string, signal: AbortSignal) {
+         const params = new URLSearchParams({ year: String(year), date });
+         if (repo) params.set('repo', repo);
+         return unwrap<GitHubBoard>(await get('github/board', params, new Headers({ Accept: 'application/json' }), signal));
+      },
+      githubSync(repo: string, key: string, signal: AbortSignal) {
+         return post<GitHubSyncResult>('github/sync', repo ? { repo } : {}, signal, key);
+      },
+      githubAddRepo(repo: string, colorTag: string, key: string, signal: AbortSignal) {
+         return post<GitHubRepo>('github/repositories', colorTag ? { repo, color_tag: colorTag } : { repo }, signal, key);
+      },
+      githubUpdateRepo(repo: string, update: { enabled?: boolean; color_tag?: string }, key: string, signal: AbortSignal) {
+         return post<GitHubRepo>('github/repositories/' + encodeURIComponent(repo) + '/update', update, signal, key);
+      },
+      async githubRemoveRepo(repo: string, key: string, signal: AbortSignal) {
+         await post<Record<string, never>>('github/repositories/' + encodeURIComponent(repo) + '/remove', {}, signal, key);
       },
    };
 }

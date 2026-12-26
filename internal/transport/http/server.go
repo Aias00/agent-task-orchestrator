@@ -289,6 +289,10 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 		timeout = workerTimeout + 5*time.Second
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + 5*time.Second))
 	}
+	if rt.Operation == ports.OpGithubSync {
+		timeout = 90 * time.Second
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + 5*time.Second))
+	}
 	ctx, cancel := context.WithTimeout(traceCtx, timeout)
 	defer cancel()
 	if board && rt.Operation == ports.OpActionItems {

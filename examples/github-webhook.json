@@ -1,0 +1,95 @@
+{
+  "state_dir": "/var/lib/ato-webhook/state",
+  "ato_url": "http://127.0.0.1:8765",
+  "ato_token_env": "ATO_WEBHOOK_BEARER",
+  "github": {
+    "webhook_secret_env": "ATO_GITHUB_WEBHOOK_SECRET",
+    "token_env": "ATO_GITHUB_TOKEN",
+    "repositories": {
+      "example-org/example-repo": {
+        "repo": "demo",
+        "senders": ["example-maintainer"],
+        "triggers": {
+          "issue_label": {
+            "labels": ["ato:run"],
+            "spec": {
+              "schema_version": 1,
+              "repo": "demo",
+              "base_ref": "HEAD",
+              "worker_contract": {
+                "objective": "Handle GitHub issue #{issue.number}: {issue.title}",
+                "scope": "Only the files described by the issue: {issue.body}",
+                "authorization": "Edit the task worktree and run the repository test command.",
+                "agent": {"kind": "codex"},
+                "acceptance": [
+                  {
+                    "id": "repository-tests",
+                    "kind": "command",
+                    "description": "Repository tests pass after the change.",
+                    "checks": [["go", "test", "./..."]]
+                  }
+                ]
+              }
+            }
+          },
+          "comment_command": {
+            "command": "/ato run",
+            "spec": {
+              "schema_version": 1,
+              "repo": "demo",
+              "base_ref": "HEAD",
+              "worker_contract": {
+                "objective": "Handle GitHub issue #{issue.number}: {issue.title}. Follow-up request from {sender}: {command_args}",
+                "scope": "Only the files described by the issue: {issue.body}",
+                "authorization": "Edit the task worktree and run the repository test command.",
+                "agent": {"kind": "codex"},
+                "acceptance": [
+                  {
+                    "id": "repository-tests",
+                    "kind": "command",
+                    "description": "Repository tests pass after the change.",
+                    "checks": [["go", "test", "./..."]]
+                  }
+                ]
+              }
+            }
+          },
+          "pull_request": {
+            "actions": ["opened", "synchronize", "reopened"],
+            "spec": {
+              "schema_version": 1,
+              "repo": "demo",
+              "base_ref": "{pr.head_sha}",
+              "worker_contract": {
+                "objective": "Review pull request #{pr.number}: {pr.title}",
+                "scope": "Read the pull request diff and report findings without editing tracked files.",
+                "authorization": "Read-only review in the task worktree; do not commit or push.",
+                "agent": {"kind": "codex"},
+                "sandbox": "read-only",
+                "permissions": {"network_access": false},
+                "commit_on_completion": false,
+                "max_attempts": 1,
+                "acceptance": [
+                  {
+                    "id": "review-note",
+                    "kind": "command",
+                    "description": "The review note exists in the task worktree.",
+                    "checks": [["test", "-s", "REVIEW.md"]]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "writeback": {
+          "comments": true,
+          "labels": {
+            "running": "ato:running",
+            "passed": "ato:passed",
+            "failed": "ato:failed"
+          }
+        }
+      }
+    }
+  }
+}

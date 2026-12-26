@@ -100,6 +100,19 @@ func chatResultKey(key string) string {
 }
 
 func (cfg settings) submitOnRoute(ctx context.Context, s submitter, j job) outcome {
+	if j.message.provider == "github" {
+		if cfg.github == nil {
+			return outcome{state: rejected, code: "route_changed"}
+		}
+		route, ok := cfg.github.routes[j.message.chat]
+		var frozen struct {
+			Repo string `json:"repo"`
+		}
+		if !ok || route.repo != j.repo || !DecodeObject(j.request, &frozen) || frozen.Repo != j.repo {
+			return outcome{state: rejected, code: "route_changed"}
+		}
+		return s.submit(ctx, j)
+	}
 	current, ok := cfg.admissionRoute(j.message, j.repo)
 	var frozen struct {
 		Repo    string          `json:"repo"`

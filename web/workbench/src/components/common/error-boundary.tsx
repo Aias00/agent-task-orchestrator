@@ -7,6 +7,10 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { failed: 
       return { failed: true };
    }
 
+   componentDidCatch(error: unknown) {
+      console.error('Workbench ErrorBoundary caught error:', error);
+   }
+
    render() {
       if (!this.state.failed) return this.props.children;
       const chinese = document.documentElement.lang === 'zh-CN';

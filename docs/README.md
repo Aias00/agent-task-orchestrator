@@ -17,6 +17,7 @@
 - [Worker CLI version management](worker-version-management.md)
 - [REST and MCP deployment](mcp-api.md)
 - [MCP controller setup](mcp-controller.md)
+- [GitHub integration](github-integration.md)
 - [Node authority proxy](node-authority-proxy.md)
 - [Ubuntu deployment](ubuntu.md)
 - [Operator guide](go/operator/README.md)
