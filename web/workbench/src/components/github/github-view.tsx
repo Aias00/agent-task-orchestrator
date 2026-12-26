@@ -11,7 +11,7 @@ import {
    Lock,
    RefreshCw,
 } from 'lucide-react';
-import type { GitHubBoard, GitHubRepo, WorkbenchData } from '@/board-data';
+import { isAccessDenied, type GitHubBoard, type GitHubRepo, type WorkbenchData } from '@/board-data';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { errorNotice, type Notice } from '@/locale';
@@ -69,17 +69,21 @@ function KpiCard({
 
 export function GitHubView({ data, refreshVersion, actions }: { data?: WorkbenchData; refreshVersion: number; actions: boolean }) {
    const { t, locale, formatNotice, formatNumber } = useLocale();
-   const canWrite = actions;
    const today = useMemo(() => new Date(), []);
    const todayStr = isoDate(today);
    const currentYear = today.getFullYear();
 
    const [year, setYear] = useState(currentYear);
    const [date, setDate] = useState(todayStr);
-   const [repo, setRepo] = useState('');
+   // An empty filter requests all repositories. Pause reads after access is denied until Retry.
+   const [filter, setFilter] = useState<string | null>('');
+   const repo = filter ?? '';
+   const canWrite = actions && filter !== null;
    const [tab, setTab] = useState<GitHubTab>('overview');
    const [dimension, setDimension] = useState<HeatDimension>('all');
    const [board, setBoard] = useState<GitHubBoard>();
+   const [repoOptions, setRepoOptions] = useState<GitHubRepo[]>([]);
+   const [optionsData, setOptionsData] = useState(data);
    const [loading, setLoading] = useState(false);
    const [error, setError] = useState<Notice>();
    const [statusText, setStatusText] = useState('');
@@ -105,24 +109,41 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
       setStatusText('');
    }, [locale]);
 
+   if (optionsData !== data) {
+      setOptionsData(data);
+      setBoard(undefined);
+      setRepoOptions([]);
+      setFilter('');
+   }
+
+   const clearDeniedBoard = useCallback(() => {
+      setBoard(undefined);
+      setRepoOptions([]);
+      setFilter(null);
+      setStatusText('');
+      setLoading(false);
+   }, []);
+
    useEffect(() => {
-      if (!data) return;
+      if (!data || filter === null) return;
       const controller = new AbortController();
       setLoading(true);
       setError(undefined);
-      data.readGitHubBoard(year, date, repo, controller.signal)
+      data.readGitHubBoard(year, date, filter, controller.signal)
          .then((next) => {
             if (controller.signal.aborted) return;
             setBoard(next);
+            if (!filter) setRepoOptions(next.repos ?? []);
             setLoading(false);
          })
          .catch((caught) => {
             if (controller.signal.aborted) return;
+            if (isAccessDenied(caught)) clearDeniedBoard();
             setError(errorNotice(caught, 'githubLoadFailed'));
             setLoading(false);
          });
       return () => controller.abort();
-   }, [data, year, date, repo, refreshVersion, version]);
+   }, [data, year, date, filter, refreshVersion, version, clearDeniedBoard]);
 
    const reload = useCallback(() => setVersion((value) => value + 1), []);
 
@@ -137,13 +158,14 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
          if (!controller.signal.aborted && mountedRef.current) reload();
       } catch (caught) {
          if (!controller.signal.aborted && mountedRef.current) {
+            if (isAccessDenied(caught)) clearDeniedBoard();
             setError(errorNotice(caught, 'githubActionFailed'));
          }
       } finally {
          if (actionAbortRef.current === controller) actionAbortRef.current = null;
          if (mountedRef.current) setBusy('');
       }
-   }, [busy, reload]);
+   }, [busy, reload, clearDeniedBoard]);
 
    const sync = useCallback((target: string) => {
       if (!data) return;
@@ -187,7 +209,8 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
       if (!data) return;
       void run(`remove:${entry.repo}`, async (signal) => {
          await data.githubRemoveRepo(entry.repo, newIdempotencyKey(), signal);
-         if (repo === entry.repo) setRepo('');
+         setRepoOptions((entries) => entries.filter((option) => option.repo !== entry.repo));
+         if (repo === entry.repo) setFilter('');
          setStatusText(t('githubRepoRemoved', { repo: entry.repo }));
       });
    }, [data, repo, run, t]);
@@ -327,7 +350,7 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
                      <AlertCircle aria-hidden="true" className="size-4 shrink-0" />
                      <span className="min-w-0 break-words">{formatNotice(error)}</span>
                   </div>
-                  <Button type="button" size="xs" variant="outline" onClick={reload}>
+                  <Button type="button" size="xs" variant="outline" onClick={() => filter === null ? setFilter('') : reload()}>
                      {t('githubRetry')}
                   </Button>
                </div>
@@ -361,11 +384,11 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
                         </TabsList>
 
                         <div className="flex flex-wrap items-center gap-2">
-                           <select value={repo} onChange={(event) => setRepo(event.target.value)}
+                           <select value={repo} onChange={(event) => setFilter(event.target.value)}
                               aria-label={t('githubRepositories')}
                               className="h-8 rounded-lg border border-input bg-background/80 px-2.5 text-base text-foreground shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:text-xs">
                               <option value="">{t('githubAllRepos')}</option>
-                              {repos.map((entry) => (
+                              {repoOptions.map((entry) => (
                                  <option key={entry.repo} value={entry.repo}>{entry.full_name}</option>
                               ))}
                            </select>
