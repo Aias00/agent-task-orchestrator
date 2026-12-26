@@ -289,12 +289,14 @@ test('packaged task Worker activity and input receipts follow the authorized tas
    await page.getByText('输入回执记录不可用。').waitFor();
 });
 
-test('Worker context loads on expansion, compares attempts and stays bound to the current run', options, async t => {
+test('Worker context loads on expansion, shows dispatch evidence and stays bound to the current run', options, async t => {
    const item = { kind: 'input_snapshot', required: true, included: true, bytes: 512, prompt: secret };
-   const first = { attempt: 1, dispatch_event_id: 10, selected_input_revision: 0, known_bytes: 640,
+   const first = { attempt: 1, dispatch_event_id: 10, dispatch_state: 'applied', dispatch_reason: null,
+      selected_input_revision: 0, known_bytes: 640,
       groups: { contract_and_inputs: [item], current_stage: [],
          historical_handoff: [{ kind: 'handoff_delta', required: false, included: true, bytes: 128 }] } };
-   const second = { attempt: 2, dispatch_event_id: 20, selected_input_revision: 3, known_bytes: 768,
+   const second = { attempt: 2, dispatch_event_id: 20, dispatch_state: 'rejected', dispatch_reason: 'AUTH_BLOCKED',
+      selected_input_revision: 3, known_bytes: 768,
       missing_bytes_items: ['controller_profile'],
       groups: {
          contract_and_inputs: [item, { kind: 'controller_profile', required: true, included: true }],
@@ -305,16 +307,45 @@ test('Worker context loads on expansion, compares attempts and stays bound to th
          changed: [{ kind: 'input_snapshot', change: 'replaced' }, { kind: 'handoff_delta', change: 'omitted' }] },
    };
    const context = { task_id: task, run_id: run, attempts: [first, second], limit_bytes: 131072 };
+   const parentTask = 'task-' + '3'.repeat(32);
+   const parentCard = { ...cards[1], root_task_id: parentTask, task_id: parentTask, kind: 'parent' };
+   const childCard = { ...cards[0], root_task_id: parentTask, kind: 'child' };
+   const emptyGroups = { contract_and_inputs: [], current_stage: [], historical_handoff: [] };
+   const open = { attempt: 3, dispatch_event_id: 30, dispatch_state: 'open', selected_input_revision: 3, known_bytes: 0, groups: emptyGroups };
+   const notIssued = { attempt: 4, dispatch_event_id: 40, dispatch_state: 'not_issued', dispatch_reason: 'PROVIDER_PROBE_FAILED',
+      selected_input_revision: 3, known_bytes: 0, groups: emptyGroups };
+   const unknown = { attempt: 5, dispatch_event_id: 50, dispatch_state: secret, dispatch_reason: secret,
+      selected_input_revision: 3, known_bytes: 0, groups: emptyGroups };
+   const legacy = { attempt: 6, dispatch_event_id: 60, selected_input_revision: 2, known_bytes: 0, groups: emptyGroups };
    let response = context;
    const reads = [];
+   const rawTraces = [];
    const page = await fixture(t, {
       viewport: { width: 390, height: 760 }, flags: [],
       handler({ pathname, searchParams }, request, wrap, fail, route) {
-         if (pathname.endsWith('/execution-board')) return wrap(board([cards[0]]));
+         if (pathname.endsWith('/execution-board')) {
+            if (searchParams.get('root_task_id') === parentTask) return wrap({
+               groups: [{ root: parentCard, members: [childCard], summary: {} }], filters: {}, assigned_count: 0, snapshot_sequence: 1,
+            });
+            return wrap(board([cards[0]]));
+         }
+         if (pathname.endsWith('/tasks/' + parentTask)) {
+            if (searchParams.get('overview') === 'true') return wrap({ task_id: parentTask, children: [] });
+            return wrap({ task_id: task, parent_task_id: parentTask, role: 'child', run_id: run, status: 'running' });
+         }
          if (pathname.endsWith('/tasks/' + task)) return wrap({ task_id: task, role: 'standalone', run_id: run,
             status: 'running', run_history: [{ run_id: oldRun }] });
-         if (pathname.endsWith('/trace')) return wrap({ task_id: task, run_id: searchParams.get('run_id'),
-            trace_version: 1, events: [] });
+         if (pathname.endsWith('/trace')) {
+            const event = searchParams.get('event_id');
+            if (event) {
+               rawTraces.push(Object.fromEntries(searchParams));
+               return wrap({ task_id: task, run_id: run, trace_version: 1, events: [], event: {
+                  id: Number(event), kind: 'worker_dispatch_open', run_id: run, created_at: now,
+                  evidence_ref: { task_id: task, run_id: run, source_instance: 'fixture-source', event_id: Number(event) },
+               } });
+            }
+            return wrap({ task_id: task, run_id: searchParams.get('run_id'), trace_version: 1, events: [] });
+         }
          if (pathname.endsWith('/inputs')) return wrap({ task_id: task, stored_revision: 3, inputs: [] });
          if (pathname.endsWith('/activity')) return wrap({ events: [], summary: { run_id: run, status: 'stopped', review_trend: [] } });
          if (pathname.endsWith('/activity/stream')) return route.fulfill({ contentType: 'text/event-stream', body: '' });
@@ -331,7 +362,13 @@ test('Worker context loads on expansion, compares attempts and stays bound to th
    await summary.focus();
    assert.deepEqual(reads, []);
    await page.keyboard.press('Enter');
-   await panel.getByText('Input revision 3', { exact: false }).waitFor();
+   await panel.getByText(/Input revision 3 · Dispatch Trace #20/).waitFor();
+   await panel.getByText('Dispatch state · Dispatch rejected', { exact: true }).waitFor();
+   await panel.getByText('Dispatch reason · Provider authentication required', { exact: true }).waitFor();
+   const traceHref = await panel.getByRole('link', { name: 'Dispatch Trace #20', exact: true }).getAttribute('href');
+   const traceURL = new URL(traceHref, origin);
+   assert.equal(traceURL.pathname, '/workbench/api/v1/tasks/' + task + '/trace');
+   assert.deepEqual(Object.fromEntries(traceURL.searchParams), { trace_version: '1', run_id: run, event_id: '20' });
    assert.deepEqual(reads, ['GET']);
    const text = await panel.innerText();
    assert.match(text, /Known material size 768 B · Context limit 131,072 B/);
@@ -343,19 +380,21 @@ test('Worker context loads on expansion, compares attempts and stays bound to th
    assert.ok(!text.includes(secret));
    assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
    await panel.getByRole('button', { name: 'Attempt 1' }).click();
-   await panel.getByText(/Input revision 0 · Dispatch #10/).waitFor();
+   await panel.getByText(/Input revision 0 · Dispatch Trace #10/).waitFor();
+   await panel.getByText('Dispatch state · Dispatched', { exact: true }).waitFor();
+   assert.equal(await panel.getByText(/Dispatch reason ·/).count(), 0);
    assert.doesNotMatch(await panel.innerText(), /Changes since/);
 
    const refresh = () => page.getByRole('button', { name: 'Refresh task status' }).click();
    response = { ...context, run_id: oldRun };
    await refresh();
    await panel.getByText('The run binding changed. Refresh to view evidence.').waitFor();
-   assert.doesNotMatch(await panel.innerText(), /Dispatch #10/);
+   assert.doesNotMatch(await panel.innerText(), /Dispatch Trace #10/);
    response = { ...context, attempts: null,
       rejections: [{ attempt: 1, event_id: 31, code: 'WORKER_CONTEXT_TOO_LARGE', bytes: 140000, limit_bytes: 131072 }] };
    await refresh();
    await panel.getByText(/WORKER_CONTEXT_TOO_LARGE · Trace #31/).waitFor();
-   assert.doesNotMatch(await panel.innerText(), /Dispatch #10/);
+   assert.doesNotMatch(await panel.innerText(), /Dispatch Trace #10/);
    response = 403;
    await refresh();
    await panel.getByText('Evidence inaccessible.').waitFor();
@@ -369,16 +408,55 @@ test('Worker context loads on expansion, compares attempts and stays bound to th
    await panel.getByText('No context records for this run.').waitFor();
    response = context;
    await refresh();
-   await panel.getByText(/Input revision 0 · Dispatch #10/).waitFor();
+   await panel.getByText(/Input revision 0 · Dispatch Trace #10/).waitFor();
    await panel.getByRole('button', { name: 'Attempt 2' }).click();
    await panel.getByText(/Changes since attempt 1/).waitFor();
+
+   response = { ...context, attempts: [open, notIssued, unknown, legacy] };
+   await refresh();
+   await panel.getByText(/Input revision 2 · Dispatch Trace #60/).waitFor();
+   await panel.getByText('Evidence is currently unavailable', { exact: true }).waitFor();
+   assert.equal(await panel.getByText(/Dispatch state ·/).count(), 0);
+   assert.equal(await panel.getByText(/Dispatch reason ·/).count(), 0);
+   await panel.getByRole('button', { name: 'Attempt 3' }).click();
+   await panel.getByText('Dispatch state · Awaiting dispatch receipt', { exact: true }).waitFor();
+   await panel.getByRole('link', { name: 'Dispatch Trace #30', exact: true }).waitFor();
+   await panel.getByText('Evidence is currently unavailable', { exact: true }).waitFor();
+   assert.equal(await panel.getByText(/Dispatch reason ·/).count(), 0);
+   await panel.getByRole('button', { name: 'Attempt 4' }).click();
+   await panel.getByText('Dispatch state · Not issued', { exact: true }).waitFor();
+   await panel.getByText('Dispatch reason · Probe failed', { exact: true }).waitFor();
+   await panel.getByRole('button', { name: 'Attempt 5' }).click();
+   await panel.getByText('Dispatch state · Unknown', { exact: true }).waitFor();
+   await panel.getByText('Dispatch reason · Unknown', { exact: true }).waitFor();
+   assert.ok(!(await panel.innerText()).includes(secret));
+
+   response = context;
+   await refresh();
+   await panel.getByText('Dispatch state · Dispatch rejected', { exact: true }).waitFor();
    await page.getByRole('combobox', { name: 'Interface language' }).selectOption('zh-CN');
    await page.getByText('相比第 1 轮的变化').waitFor();
+   await page.getByText('派发状态 · 派发被拒绝', { exact: true }).waitFor();
+   await page.getByText('派发原因 · 厂商需要认证', { exact: true }).waitFor();
    const count = reads.length;
    await page.getByRole('link', { name: oldRun, exact: true }).click();
    await page.getByRole('link', { name: oldRun, exact: true }).and(page.locator('[aria-current="page"]')).waitFor();
    assert.equal(await page.locator('summary').filter({ hasText: 'Worker 上下文' }).count(), 0);
    assert.equal(reads.length, count);
+
+   await page.goto(origin + base + 'tasks/' + parentTask + '/' + task);
+   const currentSummary = page.locator('summary').filter({ hasText: 'Worker 上下文' });
+   await currentSummary.click();
+   const childTrace = currentSummary.locator('..').getByRole('link', { name: '派发事件 Trace #20', exact: true });
+   const childTraceURL = new URL(await childTrace.getAttribute('href'), origin);
+   assert.equal(childTraceURL.pathname, '/workbench/api/v1/tasks/' + parentTask + '/trace');
+   assert.deepEqual(Object.fromEntries(childTraceURL.searchParams), {
+      trace_version: '1', run_id: run, event_id: '20', child_task_id: task,
+   });
+   await childTrace.click();
+   await page.getByText(/worker_dispatch_open/).waitFor();
+   assert.deepEqual(rawTraces, [{ trace_version: '1', run_id: run, event_id: '20', child_task_id: task }]);
+   assert.equal(await page.getByText(/worker_finished/).count(), 0);
 });
 
 test('local repository setup keeps drafts and selects only an allowed alias', options, async t => {
