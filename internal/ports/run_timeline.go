@@ -2,7 +2,6 @@ package ports
 
 const TimelineVersion = 1
 const TimelineCursorMax = 2048
-const NodeControllerPrincipal PrincipalID = "@node-controller"
 
 // A nil TimelineQuery selects the historical numeric trace contract.
 type TimelineQuery struct {

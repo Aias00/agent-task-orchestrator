@@ -1,7 +1,6 @@
 package ports
 
 import (
-	"context"
 	"errors"
 	"time"
 )
@@ -60,11 +59,6 @@ type TaskHistorySummary struct {
 type TaskHistoryPage struct {
 	Receipts   []TaskHistoryReceipt `json:"receipts"`
 	NextCursor *int64               `json:"next_cursor,omitempty"`
-}
-
-// TaskHistoryReader returns caller-authorized receipts in descending ID order.
-type TaskHistoryReader interface {
-	TaskHistory(context.Context, Caller, TaskID, InputPage) (TaskHistoryPage, error)
 }
 
 type TaskRetirementConfirmation struct {

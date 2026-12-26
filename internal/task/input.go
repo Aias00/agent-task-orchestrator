@@ -3,14 +3,10 @@
 package task
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
-	"math"
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -171,108 +167,6 @@ func inputRecordFields(record ports.InputRecord, doc map[string]any) map[string]
 	doc["request_id"], doc["revision"], doc["sha256"], doc["bytes"] = record.Key, record.Revision, record.Digest, record.Bytes
 	doc["created_at"], doc["state"] = float64(record.At.Unix())+float64(record.At.Nanosecond())/1e9, "stored"
 	return doc
-}
-
-func inputRecordFromDocument(doc ports.JSONDocument) (ports.InputRecord, error) {
-	var out ports.InputRecord
-	bad := contract.Error(ports.ErrStateCorrupt, nil)
-	checked, err := (contract.Codec{}).StrictObject(doc, ports.ErrStateCorrupt)
-	if err != nil {
-		return out, err
-	}
-	var fields struct {
-		ID        string            `json:"input_id"`
-		TaskID    ports.TaskID      `json:"task_id"`
-		Revision  ports.Revision    `json:"revision"`
-		Actor     ports.PrincipalID `json:"actor"`
-		Origin    ports.Origin      `json:"source"`
-		Key       ports.RequestKey  `json:"request_id"`
-		At        *float64          `json:"created_at"`
-		Text      string            `json:"text"`
-		Materials []struct {
-			Path   *string       `json:"path"`
-			Commit *ports.GitOID `json:"commit"`
-		} `json:"materials"`
-		Withdraws  string                   `json:"withdraw_input_id"`
-		Supersedes string                   `json:"supersedes_input_id"`
-		Source     ports.JSONDocument       `json:"source_ref"`
-		Repair     *ports.RepairInputSource `json:"repair_source"`
-		Digest     ports.SHA256             `json:"sha256"`
-		Bytes      int                      `json:"bytes"`
-		State      string                   `json:"state"`
-	}
-	decoder := json.NewDecoder(bytes.NewReader(checked))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&fields); err != nil || fields.At == nil || fields.State != "stored" ||
-		fields.Revision < 1 || fields.Revision > MaxInputRecords || !contract.ValidID(fields.ID, "input") ||
-		!contract.ValidID(string(fields.TaskID), "task") || fields.Actor == "" || fields.Origin == "" ||
-		fields.Key == "" || fields.Materials == nil || len(fields.Materials) > 8 ||
-		fields.Bytes < 1 || fields.Bytes > MaxInputBytes || !contract.ValidRepairInputSource(fields.Repair) {
-		return out, bad
-	}
-	seconds, frac := math.Modf(*fields.At)
-	if seconds < -0x1p63 || seconds >= 0x1p63 {
-		return out, bad
-	}
-	out = ports.InputRecord{ID: fields.ID, TaskID: fields.TaskID, Revision: fields.Revision, Actor: fields.Actor,
-		Origin: fields.Origin, Key: fields.Key, At: time.Unix(int64(seconds), int64(math.Round(frac*1e9))).UTC(),
-		Text: fields.Text, Repair: fields.Repair, Withdraws: fields.Withdraws, Supersedes: fields.Supersedes, Digest: fields.Digest, Bytes: fields.Bytes, Materials: make([]ports.MaterialRef, 0, len(fields.Materials))}
-	for _, ref := range fields.Materials {
-		material := ports.MaterialRef{Path: ref.Path, Commit: ref.Commit}
-		if !validMaterial(material) {
-			return ports.InputRecord{}, bad
-		}
-		out.Materials = append(out.Materials, material)
-	}
-	if fields.Source != nil {
-		source, err := contract.ParseObject(fields.Source, ports.ErrStateCorrupt)
-		if err != nil {
-			return ports.InputRecord{}, bad
-		}
-		out.SourceRef, err = contract.ParseSourceReference(source)
-		if err != nil {
-			return ports.InputRecord{}, bad
-		}
-	}
-	payload, err := contract.Encode(inputObject(out.Text, out.Materials, out.SourceRef, out.Withdraws, out.Supersedes, out.Repair))
-	if err != nil || !contract.ValidInputAmendment(ports.InputAddRequest{Text: out.Text, Materials: out.Materials, SourceRef: out.SourceRef, Withdraws: out.Withdraws, Supersedes: out.Supersedes}) || len(payload) != fields.Bytes || contract.SHA256(payload) != fields.Digest {
-		return ports.InputRecord{}, bad
-	}
-	return out, nil
-}
-
-// FreezeInputDocuments hashes the persisted prefix, including an empty prefix.
-// Pass the authoritative record documents so older timestamp lexemes and
-// optional fields keep their original canonical meaning.
-func FreezeInputDocuments(id ports.TaskID, docs []ports.JSONDocument, selected *ports.Revision) (ports.InputSnapshot, error) {
-	count := ports.Revision(len(docs))
-	if selected != nil {
-		count = *selected
-	}
-	bad := contract.Error(ports.ErrStateCorrupt, &id)
-	if count < 0 || count > ports.Revision(len(docs)) || count > MaxInputRecords {
-		return ports.InputSnapshot{}, bad
-	}
-	rows := make([]ports.InputRecord, 0, count)
-	values := make([]ports.JSONDocument, 0, count)
-	total := 0
-	for i, doc := range docs[:count] {
-		record, err := inputRecordFromDocument(doc)
-		if err != nil || record.TaskID != id || record.Revision != ports.Revision(i+1) {
-			return ports.InputSnapshot{}, bad
-		}
-		total += record.Bytes
-		if total > MaxInputBytes {
-			return ports.InputSnapshot{}, bad
-		}
-		values = append(values, doc)
-		rows = append(rows, record)
-	}
-	digest, err := contract.Digest(values)
-	if err != nil {
-		return ports.InputSnapshot{}, err
-	}
-	return ports.InputSnapshot{Revision: count, Digest: digest, Records: rows}, nil
 }
 
 // FreezeInputRecords checks a typed input prefix and hashes its canonical record form.

@@ -93,8 +93,8 @@ func TestNodeEvidenceRPC(t *testing.T) {
 	for _, q := range []ports.NodeEvidenceRequest{
 		{TaskID: childID, Operation: ports.OpStatus, Activity: &witness},
 		{TaskID: childID, Operation: ports.OpTrace, Trace: &ports.TraceRequest{}},
-		{TaskID: childID, Operation: ports.OpTrace, TimelinePrincipal: ports.NodeControllerPrincipal, Trace: &ports.TraceRequest{Timeline: timeline}},
-		{TaskID: childID, Operation: ports.OpEvidence, TimelinePrincipal: ports.NodeControllerPrincipal, Evidence: &ports.EvidenceRequest{Section: &traceSection, Timeline: timeline}},
+		{TaskID: childID, Operation: ports.OpTrace, TimelinePrincipal: "@node-controller", Trace: &ports.TraceRequest{Timeline: timeline}},
+		{TaskID: childID, Operation: ports.OpEvidence, TimelinePrincipal: "@node-controller", Evidence: &ports.EvidenceRequest{Section: &traceSection, Timeline: timeline}},
 	} {
 		name := string(q.Operation)
 		if q.Trace != nil && q.Trace.Timeline == nil {

@@ -59,7 +59,6 @@
 - [Run 时间线](../go/run-timeline.md)
 - [Run 环境](go/run-environment.md)
 - [父任务进度](go/parent-progress-and-validation.md)
-- [操作矩阵](../go/operation-matrix.json)与[复验入口](go/operation-validation.md)
 
 ## 开发
 

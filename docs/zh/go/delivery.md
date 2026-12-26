@@ -25,7 +25,7 @@
 
 - **Node 协议决策。** Go controller 与所有执行节点同批直升 v2。按用户决定撤出 v1 混部、字段等价、旧 RPC 和 v1/v2 差分。历史适配器、夹具和审查保留。历史任务、数据库、journal、产物及可证明的旧工作流重新准入继续交付。无原权威证据、代次或产物不符、可能已派发的记录由既有拒绝与对账路径处理。
 - **集群维护。** Recheck、Cleanup、Ask、SetReviewer 经 PG 命令队列派发到绑定的 Node v2 实例。权限、入口和回执见下节。
-- **行为验收。** 宿主分别核对 `TestActionItems`、`TestDecisionReceipt`、`TestRunTimeline`、`TestRunEnvironment` 和 `TestReferenceCrossAgent`。跨端场景包括节点断连与恢复、Codex 答复、DSH 回读、授权拒绝和旧代次拒绝。[操作矩阵](../../go/operation-matrix.json)
+- **行为验收。** 宿主分别核对 `TestActionItems`、`TestDecisionReceipt`、`TestRunTimeline`、`TestRunEnvironment` 和 `TestReferenceCrossAgent`。跨端场景包括节点断连与恢复、Codex 答复、DSH 回读、授权拒绝和旧代次拒绝。
 - **存储兼容。** 新字段随现有 SQLite 事件和父权威检查点、PG 节点检查点及命令结果写入。SQLite task schema 为 6，parent schema 为 3，PG schema 为 5。部署时按既有显式迁移路径处理存量版本。
 - **发行和主机切换。** G5 需验证版本注入、schema 5 drain、多库升级、旧 owner 退场、PG schema 5 同版回退预检及唯一 Observer。PG 5→1–4 无逆迁移契约。[发行与回退](operator/go-release.md)
 

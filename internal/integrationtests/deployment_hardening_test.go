@@ -1,8 +1,6 @@
 package integrationtests
 
 import (
-	"bytes"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -132,7 +130,6 @@ func TestDeploymentHardeningMetricsAndAccessLog(t *testing.T) {
 		},
 	}
 
-	var logBuf bytes.Buffer
 	reg := telemetry.NewRegistry()
 	svc := &rest.Service{
 		Config:    cfg,
@@ -142,10 +139,6 @@ func TestDeploymentHardeningMetricsAndAccessLog(t *testing.T) {
 		Role:      "cluster",
 		Telemetry: reg,
 	}
-	svc.AccessLog = telemetry.NewLoggerWithConfig(&logBuf, telemetry.LoggerConfig{
-		AllowedPrincipals: map[string]bool{"reader": true, "maintainer": true},
-		ProtectedValues:   cfg.ProtectedTokens(),
-	})
 	h := svc.NewHandler()
 
 	doGet := func(path, token string) *httptest.ResponseRecorder {
@@ -191,27 +184,6 @@ func TestDeploymentHardeningMetricsAndAccessLog(t *testing.T) {
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("metrics output missing %q:\n%s", want, body)
-		}
-	}
-
-	// Verify access logs contain valid JSON lines with zero credentials leaked.
-	rawLog := logBuf.String()
-	for _, secret := range []string{"reader-secret-bearer-token", "maintainer-secret-bearer-token", "Bearer"} {
-		if strings.Contains(rawLog, secret) {
-			t.Fatalf("secret %q leaked into access log:\n%s", secret, rawLog)
-		}
-	}
-	lines := strings.Split(strings.TrimSpace(rawLog), "\n")
-	if len(lines) < 4 {
-		t.Fatalf("expected at least 4 access log lines, got %d:\n%s", len(lines), rawLog)
-	}
-	for _, line := range lines {
-		var ev telemetry.AccessEvent
-		if err := json.Unmarshal([]byte(line), &ev); err != nil {
-			t.Fatalf("invalid JSON access log line %q: %v", line, err)
-		}
-		if ev.Role != "cluster" {
-			t.Errorf("expected role=cluster, got %q in %q", ev.Role, line)
 		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	atoruntime "github.com/Aias00/agent-task-orchestrator/internal/runtime"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
 type repositoryVerifier interface {
@@ -643,9 +644,7 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 }
 
 func landingRepairContinuation(h *ports.GitPublication) bool {
-	return h != nil && h.Reason != nil &&
-		(*h.Reason == ports.ErrLandingRepairRequired ||
-			*h.Reason == ports.ErrHostGitConflict && h.Conflict != nil && h.Conflict.Category == "text_merge_conflict")
+	return task.LandingRepairCandidate(h)
 }
 
 func (a *Local) Recheck(ctx context.Context, c ports.Caller, req ports.RecheckRequest) (ports.ControlReceipt, error) {

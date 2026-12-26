@@ -68,13 +68,11 @@ func TestInputSnapshotAndReplay(t *testing.T) {
 	if err != nil || !strings.Contains(string(doc), `"created_at":1700000000.0`) {
 		t.Fatalf("input record = %s, %v", doc, err)
 	}
-	docs := []ports.JSONDocument{doc}
-	zero := ports.Revision(0)
-	first, err := FreezeInputDocuments(taskID, docs, &zero)
+	first, err := FreezeInputRecords(taskID, nil)
 	if err != nil || first.Revision != 0 || first.Digest != contract.SHA256([]byte("[]")) {
 		t.Fatalf("zero snapshot = %#v, %v", first, err)
 	}
-	second, err := FreezeInputDocuments(taskID, docs, nil)
+	second, err := FreezeInputRecords(taskID, []ports.InputRecord{row})
 	if err != nil || second.Revision != 1 || len(second.Records) != 1 ||
 		second.Digest != contract.SHA256(append(append([]byte{'['}, doc...), ']')) {
 		t.Fatalf("selected snapshot = %#v, %v", second, err)

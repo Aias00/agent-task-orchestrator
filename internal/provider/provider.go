@@ -70,9 +70,8 @@ type Adapter struct {
 }
 
 var (
-	_ ports.WorkerAdapter  = Adapter{}
-	_ ports.ReviewAdapter  = Adapter{}
-	_ ports.ProviderDoctor = Adapter{}
+	_ ports.WorkerAdapter = Adapter{}
+	_ ports.ReviewAdapter = Adapter{}
 )
 
 func (a Adapter) environment() []string {

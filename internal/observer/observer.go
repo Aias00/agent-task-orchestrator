@@ -89,8 +89,6 @@ type loop struct {
 	done   chan struct{}
 }
 
-var _ ports.ObserverControl = (*Observer)(nil)
-
 var (
 	errConfig      = errors.New("invalid observer configuration")
 	errUnavailable = errors.New("observer dependency unavailable")

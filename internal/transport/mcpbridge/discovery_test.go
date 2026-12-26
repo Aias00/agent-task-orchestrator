@@ -1,6 +1,7 @@
 package mcpbridge
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -38,6 +39,14 @@ func toolNames(tools []*mcp.Tool) map[string]bool {
 	return m
 }
 
+func catalogPayloadBytes(tools []*mcp.Tool) (int, error) {
+	raw, err := json.Marshal(tools)
+	if err != nil {
+		return 0, err
+	}
+	return len(raw), nil
+}
+
 func TestPhaseDiscoveryReducesFootprintAndPreservesFallbackAndPermissions(t *testing.T) {
 	fullPrincipal := auth.Principal{
 		Name:      "controller",
@@ -56,7 +65,7 @@ func TestPhaseDiscoveryReducesFootprintAndPreservesFallbackAndPermissions(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	fullBytes, err := CatalogPayloadBytes(legacy.Tools)
+	fullBytes, err := catalogPayloadBytes(legacy.Tools)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +87,7 @@ func TestPhaseDiscoveryReducesFootprintAndPreservesFallbackAndPermissions(t *tes
 	if planNames["ato_stop"] || planNames["ato_answer"] {
 		t.Fatalf("planning phase should not prioritize exception tools: %v", planNames)
 	}
-	planBytes, err := CatalogPayloadBytes(planning.Tools)
+	planBytes, err := catalogPayloadBytes(planning.Tools)
 	if err != nil {
 		t.Fatal(err)
 	}

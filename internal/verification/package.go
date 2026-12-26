@@ -323,16 +323,3 @@ func findingDocuments(findings []ports.Finding) []map[string]string {
 	}
 	return out
 }
-
-func verdictDocument(verdict ports.ReviewVerdict) map[string]any {
-	out := map[string]any{"verdict": verdict.Verdict, "summary": verdict.Summary, "findings": findingDocuments(verdict.Findings),
-		"checked_items": append([]string{}, verdict.CheckedItems...), "residual_risks": append([]string{}, verdict.Risks...)}
-	if flags := verdict.Assessments; flags != nil {
-		out["assessments"] = map[string]any{
-			"requirements":     map[string]string{"conclusion": flags.Requirements.Conclusion, "summary": flags.Requirements.Summary},
-			"code_quality":     map[string]string{"conclusion": flags.CodeQuality.Conclusion, "summary": flags.CodeQuality.Summary},
-			"missing_evidence": append([]string{}, flags.MissingEvidence...),
-		}
-	}
-	return out
-}

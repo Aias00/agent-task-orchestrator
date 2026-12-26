@@ -73,15 +73,7 @@ func (b *teamExecutor) QueryChild(_ context.Context, e ports.ChildExecution) (ou
 	if e.Child.Task.ChildName == b.unknown {
 		return ports.ChildReport{State: "unknown", Run: &ports.RunRecord{State: ports.RunSettled, Binding: binding, FinishedAt: &now}}, nil
 	}
-	var docs []ports.JSONDocument
-	for _, in := range e.Inputs {
-		doc, err := task.InputRecordDocument(in)
-		if err != nil {
-			return out, err
-		}
-		docs = append(docs, doc)
-	}
-	input, err := task.FreezeInputDocuments(e.Child.Task.ID, docs, nil)
+	input, err := task.FreezeInputRecords(e.Child.Task.ID, e.Inputs)
 	if err != nil {
 		return out, err
 	}

@@ -362,12 +362,6 @@ type NodeRPC interface {
 	BundleStatus(context.Context, NodeBinding, BundleReadRequest) (BundleStatus, error)
 }
 
-type ClusterMaintenance interface {
-	Initialize(context.Context) (HealthView, error)
-	Migrate(context.Context, bool) (HealthView, error)
-	Configure(context.Context, SHA256, bool) (HealthView, error)
-}
-
 type ClusterGitFence interface {
 	BeginInputPublication(context.Context, TaskLease, RunBinding, InputSnapshot) error
 	WithInputPublication(context.Context, TaskLease, RunBinding, func(context.Context) (GitPublication, error)) (GitPublication, error)

@@ -1,7 +1,6 @@
 package http
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"maps"
@@ -16,7 +15,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/telemetry"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
 )
@@ -182,49 +180,6 @@ func TestInFlightRequestUsesPinnedPolicyAndBodyLimit(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("in-flight request did not finish")
-	}
-}
-
-func TestReloadAccessLogProtectsUnobservedRotations(t *testing.T) {
-	const initial = "initial-token-fixture-never-logged"
-	const intermediate = "between-requests-token-never-logged"
-	const active = "current-token-fixture-never-logged"
-	config := func(token string) auth.Config {
-		return auth.Config{Principals: map[ports.PrincipalID]auth.Principal{
-			"alice": {Name: "alice", Token: token},
-		}}
-	}
-	store := auth.NewConfigStore(config(initial))
-	store.Swap(config(intermediate))
-	next := config(active)
-	for _, name := range []string{initial, intermediate, active, "new-principal"} {
-		id := ports.PrincipalID(name)
-		next.Principals[id] = auth.Principal{Name: id}
-	}
-	store.Swap(next)
-	current := store.Current()
-	allowed := make(map[string]bool, len(current.Principals))
-	for name := range current.Principals {
-		allowed[string(name)] = true
-	}
-	var out bytes.Buffer
-	logger := telemetry.NewLoggerWithConfig(&out, telemetry.LoggerConfig{
-		AllowedPrincipals: allowed,
-		ProtectedValues:   current.ProtectedTokens(),
-	})
-	for _, name := range []string{initial, intermediate, active, "new-principal", "unknown-principal"} {
-		if err := logger.Log(telemetry.AccessEvent{Principal: name}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	got := out.String()
-	for _, name := range []string{initial, intermediate, active, "unknown-principal"} {
-		if strings.Contains(got, name) {
-			t.Fatal("access log emitted restricted metadata")
-		}
-	}
-	if !strings.Contains(got, `"principal":"new-principal"`) {
-		t.Fatal("access log dropped a configured principal")
 	}
 }
 

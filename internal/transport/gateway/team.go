@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"strconv"
@@ -15,13 +14,7 @@ import (
 )
 
 func collabArgs[T any](args map[string]any) (out T, err error) {
-	raw, err := json.Marshal(args)
-	if err != nil {
-		return out, contract.Error(ports.ErrInvalidJSON, nil)
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&out); err != nil {
+	if !decodeArguments(args, &out) {
 		return out, contract.Error(ports.ErrUsage, nil)
 	}
 	return out, nil

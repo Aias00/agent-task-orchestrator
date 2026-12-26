@@ -305,13 +305,3 @@ func summarizeInputSchema(raw any) json.RawMessage {
 	}
 	return out
 }
-
-// CatalogPayloadBytes returns the serialized JSON size of a tool catalog for
-// comparing initial discovery footprint across phases and detail modes.
-func CatalogPayloadBytes(tools []*mcpsdk.Tool) (int, error) {
-	raw, err := json.Marshal(tools)
-	if err != nil {
-		return 0, err
-	}
-	return len(raw), nil
-}

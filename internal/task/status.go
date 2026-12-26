@@ -55,6 +55,14 @@ func CompletedWithFailedChecks(t ports.TaskSummary) bool {
 	return t.State == "completed" && t.Blocker != nil && *t.Blocker == "CHECKS_FAILED"
 }
 
+// LandingRepairCandidate reports whether a failed host publication can be
+// continued through a landing repair pass.
+func LandingRepairCandidate(h *ports.GitPublication) bool {
+	return h != nil && h.Reason != nil &&
+		(*h.Reason == ports.ErrLandingRepairRequired ||
+			*h.Reason == ports.ErrHostGitConflict && h.Conflict != nil && h.Conflict.Category == "text_merge_conflict")
+}
+
 func Explain(f StatusFacts) StatusExplanation {
 	status := string(f.Task.State)
 	if status == "" {

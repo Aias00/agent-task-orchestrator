@@ -85,7 +85,7 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 	if err := q.addStatusHistory(ctx, req, row, run, document); err != nil {
 		return ports.StatusView{}, err
 	}
-	if err := q.addStatusPublication(ctx, row, run, &view, document); err != nil {
+	if err := q.addStatusPublication(row, run, &view, document); err != nil {
 		return ports.StatusView{}, err
 	}
 	id := row.Summary.Task.ID
@@ -423,7 +423,7 @@ func (q *LocalQueries) addStatusHistory(ctx context.Context, req ports.StatusReq
 	return nil
 }
 
-func (q *LocalQueries) addStatusPublication(ctx context.Context, row ports.TaskRecord, run *ports.RunRecord, view *ports.StatusView, document map[string]any) error {
+func (q *LocalQueries) addStatusPublication(row ports.TaskRecord, run *ports.RunRecord, view *ports.StatusView, document map[string]any) error {
 	id := row.Summary.Task.ID
 	pushEnabled := row.Spec.PushEnabled()
 	document["push_on_completion"] = pushEnabled

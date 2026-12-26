@@ -50,16 +50,5 @@ scrape_configs:
       - targets: ["ato.example.invalid:443"]
 ```
 
-## Access logs
-
-Share one `telemetry.Logger` across request handlers using the same log writer.
-Use `NewLoggerWithConfig` to supply the configured `AllowedPrincipals` map and
-any `ProtectedValues` (such as configured bearer tokens) so only verified
-application metadata can be logged. Each call writes one JSON line with `at`
-(UTC, RFC3339Nano), `role`, `method`, `operation`, `status`, `latency_ms`,
-`principal`, `ingress_id`, and `error_code`. Fields are strictly validated by
-source format (`role` allowlist, HTTP verb, lowercase operation slug,
-configured principal or `@local`, `ingress-<32 hex>` ID, uppercase error code)
-and dropped if unrecognized or listed in `ProtectedValues`. Keep Authorization
-headers, cookies, raw tokens, query strings, and request bodies out of both
-logging and metric inputs.
+Keep Authorization headers, cookies, raw tokens, query strings, and request
+bodies out of metric inputs and external HTTP proxy logs.

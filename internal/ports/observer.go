@@ -207,12 +207,6 @@ type WatchdogTx interface {
 	SaveWatchdog(context.Context, WatchdogSample, []WatchdogAlert) error
 }
 
-type ObserverControl interface {
-	StartObserver(context.Context) (ObserverReport, error)
-	StopObserver(context.Context) (ObserverReport, error)
-	NotificationPolicy(context.Context, *RepoKey) (NotificationPolicy, error)
-}
-
 type NotificationMode string
 
 const (

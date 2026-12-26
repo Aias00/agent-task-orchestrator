@@ -321,10 +321,6 @@ type DoctorReport struct {
 	RepositoryAccess   *WorkerDiagnosticFact     `json:"repository_access,omitempty"`
 }
 
-type ProviderDoctor interface {
-	Diagnose(context.Context, DoctorRequest) (DoctorReport, error)
-}
-
 // DSHCapabilityFacts contains public local installation facts for Node v1.
 // Nil versions and compatibility represent missing observations.
 type DSHCapabilityFacts struct {

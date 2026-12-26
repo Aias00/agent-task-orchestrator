@@ -49,8 +49,6 @@ type Store struct {
 	lifecycle    bool
 }
 
-var _ ports.ClusterMaintenance = (*Store)(nil)
-
 func mapError(err error) error {
 	if err == nil {
 		return nil

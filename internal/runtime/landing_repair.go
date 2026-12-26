@@ -7,6 +7,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
 const landingRepairFeedback = "The host prepared a Git landing against the latest target in this task checkout. Resolve any text conflict markers, preserve the target's changes, and complete the original objective. Report a blocker if the correct resolution is uncertain. The host will verify the resulting product before publication."
@@ -88,7 +89,5 @@ func (e *Executor) continueLanding(ctx context.Context, b ports.TaskBinding, set
 }
 
 func landingRepairCandidate(h *ports.GitPublication) bool {
-	return h != nil && h.Reason != nil &&
-		(*h.Reason == ports.ErrLandingRepairRequired ||
-			*h.Reason == ports.ErrHostGitConflict && h.Conflict != nil && h.Conflict.Category == "text_merge_conflict")
+	return task.LandingRepairCandidate(h)
 }

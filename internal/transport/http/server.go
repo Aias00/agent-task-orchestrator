@@ -41,7 +41,6 @@ type Service struct {
 	BasePath             string              // Optional single URL path segment under which the service is mounted.
 	Role                 string              // Optional service role for telemetry ("standalone", "cluster").
 	Telemetry            *telemetry.Registry // Optional Prometheus registry; auto-initialized in NewHandler if nil.
-	AccessLog            AccessLogger        // Optional structured access logger.
 	ExecutionBoardAssets *ExecutionBoardAssets
 	routes               []catalog.Route
 	boardSequence        atomic.Int64
@@ -61,11 +60,6 @@ func (s *Service) requestConfig(ctx context.Context) auth.Config {
 	return s.currentConfig()
 }
 
-// AccessLogger writes classified request events.
-type AccessLogger interface {
-	Log(telemetry.AccessEvent) error
-}
-
 func (s *Service) telemetryRole() string {
 	if s.Role != "" {
 		return s.Role
@@ -80,18 +74,6 @@ func (s *Service) recordTelemetry(r *http.Request, op string, status int, dur ti
 		if errCode == ports.ErrAuthRequired || errCode == ports.ErrForbidden {
 			s.Telemetry.RecordAuthRejection(role, string(errCode))
 		}
-	}
-	if s.AccessLog != nil {
-		_ = s.AccessLog.Log(telemetry.AccessEvent{
-			Role:      role,
-			Method:    r.Method,
-			Operation: op,
-			Status:    status,
-			LatencyMS: float64(dur) / float64(time.Millisecond),
-			Principal: string(principal),
-			IngressID: ingressID,
-			ErrorCode: string(errCode),
-		})
 	}
 }
 

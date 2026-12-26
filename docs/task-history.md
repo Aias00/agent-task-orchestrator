@@ -100,9 +100,8 @@ the local maintenance readers support. Ordinary status and list retain their
 existing schema compatibility rules. Node mirrors and cluster controllers
 retain their existing commands and do not accept local history writes.
 
-Downstream Go views can use `ports.TaskHistoryReader.TaskHistory` through
-`host.LocalQueries` for authorized receipts, including the outgoing replacement
-ID. `ports.TaskQueries.List` accepts `ListRequest.HistoryView`, and task
+Downstream Go views can use `host.LocalQueries.TaskHistory` for authorized
+receipts, including the outgoing replacement ID. `ports.TaskQueries.List` accepts `ListRequest.HistoryView`, and task
 summaries from list and status can include `TaskHistorySummary`. The local
 list gateway accepts the corresponding `history_view` values `history`,
 `archived`, `all`, and `pending-acceptance`. A reader must be allowed to see

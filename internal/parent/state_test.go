@@ -115,11 +115,7 @@ func TestVerifyChildRejectsUncoveredOrDifferentPrefix(t *testing.T) {
 	if err != nil || !created {
 		t.Fatalf("fixture input: %v", err)
 	}
-	doc, err := task.InputRecordDocument(input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	frozen, err := task.FreezeInputDocuments(id, []ports.JSONDocument{doc}, nil)
+	frozen, err := task.FreezeInputRecords(id, []ports.InputRecord{input})
 	if err != nil {
 		t.Fatal(err)
 	}

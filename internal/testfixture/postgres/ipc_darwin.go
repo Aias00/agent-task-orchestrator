@@ -157,5 +157,3 @@ func parseDarwinInventory(output string) (map[int]ipcSegment, error) {
 	}
 	return rows, nil
 }
-
-func beginRehearsal(_ context.Context, data string) (*ipcCleanup, error) { return startDarwinIPC(data) }

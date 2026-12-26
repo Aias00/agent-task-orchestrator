@@ -44,11 +44,7 @@ func TestFreezeHistoricalInputWithMultibyteSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	persisted, err := FreezeInputDocuments(row.TaskID, docs, nil)
-	if err != nil || persisted.Digest != want || persisted.Revision != 1 || len(persisted.Records) != 1 {
-		t.Fatalf("freeze persisted input: digest %q, revision %d, error %v", persisted.Digest, persisted.Revision, err)
-	}
-	verified, err := FreezeInputRecords(row.TaskID, persisted.Records)
+	verified, err := FreezeInputRecords(row.TaskID, []ports.InputRecord{row})
 	if err != nil || verified.Digest != want || verified.Revision != 1 || len(verified.Records) != 1 {
 		t.Fatalf("verify typed input: digest %q, revision %d, error %v", verified.Digest, verified.Revision, err)
 	}

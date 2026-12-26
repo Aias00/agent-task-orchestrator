@@ -8,8 +8,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
 
-var _ ports.TaskHistoryReader = (*LocalQueries)(nil)
-
 func (q *LocalQueries) historyReceipt(ctx context.Context, c ports.Caller, r *ports.TaskHistoryReceipt) (*ports.TaskHistoryReceipt, error) {
 	if r == nil {
 		return nil, nil
