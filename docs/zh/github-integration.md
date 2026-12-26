@@ -38,6 +38,8 @@ ATO 服务持有一个 GitHub 令牌，并在服务配置中把 GitHub 仓库绑
 - 每次看板读取和仓库管理都按绑定的 ATO 仓库别名授权，调用者只能看到其有权访问的别名对应的 GitHub 数据。
 - `github_board` 需要 `read`；`github_sync` 与仓库管理需要 `control`。修改类操作沿用现有的 `request_id` / `Idempotency-Key` 规则。
 
+修改 GitHub 仓库绑定或服务令牌后，请重启 `ato serve`。监听进程在启动时创建 GitHub 客户端。若用 `SIGHUP` 重载这些变更，进程会返回 `BINDING_CHANGED` 并保留原配置。
+
 ## 操作
 
 | 操作 | REST | scope | 作用 |

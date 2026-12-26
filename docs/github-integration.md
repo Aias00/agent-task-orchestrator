@@ -38,6 +38,8 @@ The ATO service holds one GitHub token and binds GitHub repositories to ATO repo
 - Every dashboard read and repository change is authorized against the bound ATO repository alias. A principal sees only GitHub data for aliases it may access.
 - `github_board` requires `read`; `github_sync` and repository changes require `control`. Mutations use the existing `request_id` / `Idempotency-Key` rules.
 
+Restart `ato serve` after changing GitHub repository bindings or the service token. The listener creates the GitHub client at startup. A reload that changes these settings returns `BINDING_CHANGED` and keeps the previous configuration.
+
 ## Operations
 
 | Operation | REST | Scope | Purpose |

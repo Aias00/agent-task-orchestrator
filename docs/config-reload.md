@@ -49,7 +49,8 @@ principal tokens and browser eligibility. Standalone also reloads HTTP
 principal membership, scopes, repository and worktree permissions for existing
 repository bindings, and DSH session registrations.
 
-Standalone repository aliases and resolved Git identities, insight pricing,
+Standalone repository aliases and resolved Git identities, the GitHub client
+token and repository bindings, insight pricing,
 the stdio principal, and any credential whose value remains present in the
 scrubbed launch environment require a restart. Moving between a startup
 credential file and a preloaded `ATO_SERVER_TOKEN_*` variable (already stripped

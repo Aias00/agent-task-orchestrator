@@ -247,6 +247,38 @@ func TestSIGHUPReloadPublishesOnlyValidConfig(t *testing.T) {
 	}
 }
 
+func TestStandaloneReloadKeepsGitHubBindings(t *testing.T) {
+	root := canonicalTempDir(t)
+	cfg := standaloneReloadConfig(t, root)
+	entry := cfg.Principals["alice"]
+	entry.TokenEnv = "ATO_SERVER_TOKEN_TEST_RELOAD"
+	t.Setenv(entry.TokenEnv, strings.Repeat("A", 32))
+	cfg.Principals["alice"] = entry
+	cfg.GitHub = &githubConfig{TokenEnv: "ATO_GITHUB_TOKEN", Repositories: map[string]string{"demo": "acme/demo"}}
+	t.Setenv(cfg.GitHub.TokenEnv, strings.Repeat("B", 32))
+	path := filepath.Join(root, "server.json")
+	writeReloadConfig(t, path, cfg)
+	initial, err := LoadServerConfig(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reload := func() error {
+		writeReloadConfig(t, path, cfg)
+		_, err := reloadStandalone(t.Context(), path, initial, nil)
+		return err
+	}
+	if err := reload(); err != nil {
+		t.Fatal(err)
+	}
+	cfg.GitHub.Repositories["demo"] = "acme/other"
+	requireReloadError(t, reload(), ports.ErrBindingChanged)
+	cfg.GitHub.Repositories["demo"] = "acme/demo"
+	t.Setenv(cfg.GitHub.TokenEnv, strings.Repeat("C", 32))
+	requireReloadError(t, reload(), ports.ErrBindingChanged)
+	cfg.GitHub = nil
+	requireReloadError(t, reload(), ports.ErrBindingChanged)
+}
+
 func TestControllerReloadKeepsStartupBindings(t *testing.T) {
 	raw := workflowControllerConfig(t)
 	dir := canonicalTempDir(t)
