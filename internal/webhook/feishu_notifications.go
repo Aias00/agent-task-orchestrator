@@ -239,7 +239,11 @@ func noticeText(route ports.NotificationRoute, n ports.BoardNotice, origin strin
 		if !contract.ValidToken(n.OccurrenceID) {
 			return ""
 		}
-		title = "ATO 待处理 · 有问题需要答复"
+		if n.Reason == "REVIEW_CHANGES_REQUESTED" {
+			title = "ATO 待拍板 · 审查已达轮次上限"
+		} else {
+			title = "ATO 待处理 · 有问题需要答复"
+		}
 	case ports.BoardNoticeAcceptance:
 		if n.OccurrenceID != "" && !task.ValidOccurrence(n.OccurrenceID) {
 			return ""

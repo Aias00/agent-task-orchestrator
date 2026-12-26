@@ -121,16 +121,17 @@ func reviewerSchema(model, pathRule object) object {
 		"timeout_seconds": legacyTimeoutRule, "checklist": defaultRule(arrayRule(boundedRule(4096), 0, 128), []string{}),
 	}
 	rounds := defaultRule(intRule(1, 50), 10)
+	autoRework := nullable(intRule(1, 50))
 	docs := defaultRule(arrayRule(pathRule, 0, 128), []string{})
 	constraints := []object{{"if": object{"type": "object", "required": []string{"agent"}, "properties": object{
 		"agent": object{"required": []string{"kind"}, "properties": object{"kind": object{"const": "codex_acpx"}}}}},
 		"then": object{"properties": object{"session_mode": object{"const": "fresh_only"}, "agent": object{"properties": object{
 			"model": object{"type": "null"}, "effort": object{"type": "null"}}}}}}}
-	single := nullable(schema(combine(fields, object{"max_review_rounds": rounds, "design_docs": docs}), "agent"))
+	single := nullable(schema(combine(fields, object{"max_review_rounds": rounds, "auto_rework_limit": autoRework, "design_docs": docs}), "agent"))
 	single["allOf"] = constraints
 	member := schema(combine(fields, object{"id": memberRule}), "id", "agent")
 	member["allOf"] = constraints
-	panel := schema(object{"policy": defaultRule(choice("all"), "all"), "max_review_rounds": rounds, "design_docs": docs,
+	panel := schema(object{"policy": defaultRule(choice("all"), "all"), "max_review_rounds": rounds, "auto_rework_limit": autoRework, "design_docs": docs,
 		"checklist": fields["checklist"], "cross_review": defaultRule(booleanRule, false), "members": arrayRule(member, 2, 8)}, "members")
 	contains := make([]object, 0, 2)
 	for _, kind := range []string{"agy", "codex"} {

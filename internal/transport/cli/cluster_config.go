@@ -136,6 +136,7 @@ type controllerFile struct {
 		FeishuFollowupTargets []string                               `json:"feishu_followup_targets,omitempty"`
 		Personal              bool                                   `json:"personal,omitempty"`
 		Scopes                []ports.Scope                          `json:"scopes"`
+		ToolProfile           string                                 `json:"tool_profile,omitempty"`
 		WorkerMaintenance     []ports.NodeID                         `json:"worker_maintenance_nodes,omitempty"`
 		ManagedNodes          []ports.NodeID                         `json:"managed_repository_nodes,omitempty"`
 		Grants                map[ports.NodeID][]ports.RepoAlias     `json:"grants"`
@@ -331,8 +332,11 @@ func readControllerSettings(path string, expectedCluster ports.ClusterID) (contr
 			}
 			workers[node] = true
 		}
+		if !auth.ValidToolProfile(raw.ToolProfile) {
+			return out, bad
+		}
 		grants[id] = cluster.PrincipalGrant{Scopes: scope, Repositories: nodeGrants, ManagedNodes: managed, WorkerMaintenanceNodes: workers}
-		p := auth.Principal{Name: id, Token: token, Personal: raw.Personal, Scopes: scope, Repos: visible, Authority: ports.ClusterAuthority}
+		p := auth.Principal{Name: id, Token: token, Personal: raw.Personal, Scopes: scope, ToolProfile: raw.ToolProfile, Repos: visible, Authority: ports.ClusterAuthority}
 		if !configureNotificationTargets(&p, raw.NotificationTargets) || !configureFeishuFollowup(&p, raw.FeishuOperator, raw.FeishuFollowupTargets) || !registerDSHSession(&p, raw.DSHSession, dshSessions) {
 			return out, bad
 		}

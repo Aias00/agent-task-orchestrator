@@ -167,6 +167,12 @@ func (p Packages) PrepareReview(ctx context.Context, pkg ports.ReviewPackage) (p
 		gaps = append(gaps, "diff_unavailable")
 	} else {
 		gaps = append(gaps, diff.CollectionGaps...)
+		if req.Agent.Effort == nil && req.Agent.Kind != ports.ProviderACPX {
+			if decision := contract.SelectReviewDepth(req.Agent, diff.Diff); decision.Effort != "" {
+				effort := decision.Effort
+				req.Agent.Effort = &effort
+			}
+		}
 	}
 	if pkg.Diff.Base != "" && pkg.Diff.Base != pkg.Worktree.Base {
 		return req, mutation, contract.Error(ports.ErrBindingChanged, nil)

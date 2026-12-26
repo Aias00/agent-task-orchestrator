@@ -26,6 +26,7 @@ type configPrincipal struct {
 	TokenEnv              string                                 `json:"token_env"`
 	TokenFile             string                                 `json:"token_file,omitempty"`
 	Scopes                []string                               `json:"scopes"`
+	ToolProfile           string                                 `json:"tool_profile,omitempty"`
 	Repositories          []string                               `json:"repositories"`
 	TaskWorkspaces        bool                                   `json:"task_workspaces,omitempty"`
 	WorkspaceOwners       []ports.PrincipalID                    `json:"task_workspace_owners,omitempty"`
@@ -97,9 +98,12 @@ func loadServerConfig(ctx context.Context, path string, defaultHosts []string) (
 			len(entry.Repositories) == 0 && !entry.TaskWorkspaces && len(entry.WorkspaceOwners) == 0 {
 			return auth.Config{}, bad
 		}
+		if !auth.ValidToolProfile(entry.ToolProfile) {
+			return auth.Config{}, bad
+		}
 		tokens[token] = true
 		p := auth.Principal{Name: ports.PrincipalID(name), Token: token, Personal: entry.Personal, LocalMaintenance: entry.LocalMaintenance, Authority: ports.LocalAuthority,
-			Scopes: map[ports.Scope]bool{}, Repos: map[ports.RepoAlias]bool{}}
+			ToolProfile: entry.ToolProfile, Scopes: map[ports.Scope]bool{}, Repos: map[ports.RepoAlias]bool{}}
 		for _, name := range entry.Scopes {
 			scope := ports.Scope(name)
 			switch scope {

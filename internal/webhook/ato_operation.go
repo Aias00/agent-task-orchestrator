@@ -18,6 +18,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
@@ -171,6 +172,16 @@ var chatOperationRoutes = func() map[ports.Operation]catalog.Route {
 
 func ChatOperationNames() []ports.Operation {
 	return slices.Sorted(maps.Keys(chatOperationRoutes))
+}
+
+// RouterChatOperationAllowed reports whether an operation is permitted for a
+// router-isolated conversational surface (read/inspect/validate/submit only,
+// excluding destructive/maintenance/execution-altering actions).
+func RouterChatOperationAllowed(op ports.Operation) bool {
+	if _, ok := chatOperationRoutes[op]; !ok {
+		return false
+	}
+	return auth.RouterAllowedOperation(op)
 }
 
 // CallOperation reconstructs the full request from the authenticated, ordered

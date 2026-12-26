@@ -551,9 +551,8 @@ func (r *execution) prepareExecution(ctx context.Context) error {
 	}
 	track.MaxReviewRounds = 10
 	if r.task.Reviewer != nil {
-		track.MaxReviewRounds = max(1, r.task.Reviewer.MaxRounds)
-	}
-	if r.reviewBudget > 0 {
+		track.MaxReviewRounds = contract.EffectiveAutoReviewRounds(r.task.Reviewer.MaxRounds, r.task.Reviewer.AutoReworkLimit, r.reviewBudget)
+	} else if r.reviewBudget > 0 {
 		track.MaxReviewRounds = r.reviewBudget
 	}
 	track.progress()
@@ -805,9 +804,15 @@ func (r *execution) runReviewStage(ctx context.Context, s *executionStages, p po
 	}
 	s.reviewSessions = sessions
 	if result := r.executionResult; result != nil {
+		_, advisory := contract.PartitionFindings(verdict.Findings)
+		allRisks := make([]string, 0, len(verdict.Risks)+len(advisory))
+		allRisks = append(allRisks, verdict.Risks...)
+		for _, finding := range advisory {
+			allRisks = append(allRisks, contract.AdvisoryFindingRisk(finding))
+		}
 		result.Risks = nil
-		result.RisksOmitted = max(0, len(verdict.Risks)-20)
-		for _, risk := range verdict.Risks[:min(len(verdict.Risks), 20)] {
+		result.RisksOmitted = max(0, len(allRisks)-20)
+		for _, risk := range allRisks[:min(len(allRisks), 20)] {
 			if text := task.ResultText(r.text(risk, 4096)); text != "" {
 				result.Risks = append(result.Risks, text)
 			} else {
@@ -826,15 +831,20 @@ func (r *execution) runReviewStage(ctx context.Context, s *executionStages, p po
 		}
 		track.reviewFailure(verdict.Findings)
 		if !s.verificationOnly && s.reviewRound >= track.MaxReviewRounds {
-			titles := make([]string, 0, min(len(verdict.Findings), 4))
-			for _, finding := range verdict.Findings[:min(len(verdict.Findings), 4)] {
+			blocking, advisory := contract.PartitionFindings(verdict.Findings)
+			summarySource := blocking
+			if len(summarySource) == 0 {
+				summarySource = verdict.Findings
+			}
+			titles := make([]string, 0, min(len(summarySource), 4))
+			for _, finding := range summarySource[:min(len(summarySource), 4)] {
 				titles = append(titles, r.text(finding.Title, 160))
 			}
 			checkSummary := "No automated checks configured"
 			if len(checks.Receipts) > 0 {
 				checkSummary = fmt.Sprintf("Automated checks passed (%d criteria)", len(checks.Receipts))
 			}
-			r.reviewQuestion = fmt.Sprintf("Review round %d reached the limit of %d. %s. Latest review: %d findings. %s. Answer +1 to +50 and resume, or stop the task.", s.reviewRound, track.MaxReviewRounds, checkSummary, len(verdict.Findings), strings.Join(titles, "; "))
+			r.reviewQuestion = fmt.Sprintf("Review round %d reached the limit of %d. %s. Latest review: %d blocking, %d advisory findings. %s. Answer +1 to +50 and resume, or stop the task.", s.reviewRound, track.MaxReviewRounds, checkSummary, len(blocking), len(advisory), strings.Join(titles, "; "))
 			return stageFinished, r.block(ctx, "REVIEW_CHANGES_REQUESTED", r.reviewQuestion)
 		}
 		if paused, err := r.repeatedPause(ctx, &s.feedback); paused {

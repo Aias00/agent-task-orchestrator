@@ -344,6 +344,7 @@ type ReviewerConfig struct {
 	AllowedKinds       []ProviderKind
 	SessionMode        string
 	MaxRounds          int
+	AutoReworkLimit    int
 	Checklist          []string
 	DesignDocs         []FrozenDesignDoc
 	Members            []ReviewMemberConfig
@@ -351,6 +352,16 @@ type ReviewerConfig struct {
 	AssessmentRequired bool
 	Document           JSONDocument // Normalized config for historical matching.
 	Digest             SHA256
+}
+
+// ReviewDepthDecision describes the risk-tiered reasoning depth chosen for a
+// review turn based on changed paths, diff volume, and provider capabilities.
+type ReviewDepthDecision struct {
+	Tier           string   `json:"tier"`
+	Effort         string   `json:"effort,omitempty"`
+	Reasons        []string `json:"reasons,omitempty"`
+	SensitivePaths []string `json:"sensitive_paths,omitempty"`
+	Overridden     bool     `json:"overridden,omitempty"`
 }
 
 type ReviewMemberConfig struct {

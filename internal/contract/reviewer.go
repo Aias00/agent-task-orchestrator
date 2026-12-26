@@ -7,7 +7,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
-var reviewerOptional = []string{"allowed_kinds", "session_mode", "max_review_rounds", "timeout_seconds", "checklist", "design_docs"}
+var reviewerOptional = []string{"allowed_kinds", "session_mode", "max_review_rounds", "auto_rework_limit", "timeout_seconds", "checklist", "design_docs"}
 
 func normalizeReviewer(value any, stored bool, blob func(string) (ports.SHA256, error)) (*ports.ReviewerConfig, object, error) {
 	if value == nil {
@@ -59,6 +59,14 @@ func normalizeSingleReviewer(raw object, stored bool, blob func(string) (ports.S
 	if !ok {
 		return nil, nil, bad
 	}
+	autoLimit := 0
+	if rawLimit, exists := raw["auto_rework_limit"]; exists && rawLimit != nil {
+		parsed, ok := inRange(rawLimit, 1, 50)
+		if !ok {
+			return nil, nil, bad
+		}
+		autoLimit = int(parsed)
+	}
 	checklist, ok := textList(fallback(raw, "checklist", []any{}), 128, func(s string) bool {
 		_, valid := boundedText(s, 4096)
 		return valid
@@ -71,7 +79,7 @@ func normalizeSingleReviewer(raw object, stored bool, blob func(string) (ports.S
 		return nil, nil, bad
 	}
 	docs := make([]object, 0, len(items))
-	out := &ports.ReviewerConfig{Agent: agent, SessionMode: mode, MaxRounds: int(rounds), Checklist: checklist, DesignDocs: []ports.FrozenDesignDoc{}}
+	out := &ports.ReviewerConfig{Agent: agent, SessionMode: mode, MaxRounds: int(rounds), AutoReworkLimit: autoLimit, Checklist: checklist, DesignDocs: []ports.FrozenDesignDoc{}}
 	for _, kind := range allowed {
 		out.AllowedKinds = append(out.AllowedKinds, ports.ProviderKind(kind))
 	}
@@ -101,6 +109,9 @@ func normalizeSingleReviewer(raw object, stored bool, blob func(string) (ports.S
 	}
 	doc := object{"agent": agentDoc, "allowed_kinds": allowed, "session_mode": mode,
 		"max_review_rounds": rounds, "checklist": checklist, "design_docs": docs}
+	if autoLimit > 0 {
+		doc["auto_rework_limit"] = autoLimit
+	}
 	if err := retainFrozenTimeout(raw, doc, stored); err != nil {
 		return nil, nil, err
 	}
@@ -109,7 +120,7 @@ func normalizeSingleReviewer(raw object, stored bool, blob func(string) (ports.S
 
 func normalizePanel(raw object, stored bool, blob func(string) (ports.SHA256, error)) (*ports.ReviewerConfig, object, error) {
 	bad := Error(invalidSpec, nil)
-	if !hasFields(raw, []string{"members"}, []string{"policy", "max_review_rounds", "checklist", "design_docs", "cross_review"}) ||
+	if !hasFields(raw, []string{"members"}, []string{"policy", "max_review_rounds", "auto_rework_limit", "checklist", "design_docs", "cross_review"}) ||
 		fallback(raw, "policy", "all") != "all" {
 		return nil, nil, bad
 	}
@@ -122,7 +133,7 @@ func normalizePanel(raw object, stored bool, blob func(string) (ports.SHA256, er
 		return nil, nil, ErrorDetail(invalidSpec, nil, "cross_review must be a boolean.")
 	}
 	common := object{"agent": object{"kind": "codex"}}
-	for _, key := range []string{"max_review_rounds", "checklist", "design_docs"} {
+	for _, key := range []string{"max_review_rounds", "auto_rework_limit", "checklist", "design_docs"} {
 		if v, exists := raw[key]; exists {
 			common[key] = v
 		}
@@ -131,7 +142,7 @@ func normalizePanel(raw object, stored bool, blob func(string) (ports.SHA256, er
 	if err != nil {
 		return nil, nil, err
 	}
-	out := &ports.ReviewerConfig{MaxRounds: config.MaxRounds, Checklist: config.Checklist, DesignDocs: config.DesignDocs, CrossReview: cross}
+	out := &ports.ReviewerConfig{MaxRounds: config.MaxRounds, AutoReworkLimit: config.AutoReworkLimit, Checklist: config.Checklist, DesignDocs: config.DesignDocs, CrossReview: cross}
 	docs := make([]object, 0, len(members))
 	seen := make(map[string]bool)
 	kinds := make(map[ports.ProviderKind]bool)
@@ -174,6 +185,9 @@ func normalizePanel(raw object, stored bool, blob func(string) (ports.SHA256, er
 	}
 	doc := object{"policy": "all", "max_review_rounds": commonDoc["max_review_rounds"], "checklist": config.Checklist,
 		"design_docs": commonDoc["design_docs"], "members": docs}
+	if config.AutoReworkLimit > 0 {
+		doc["auto_rework_limit"] = config.AutoReworkLimit
+	}
 	if cross {
 		doc["cross_review"] = true
 	}

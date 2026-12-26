@@ -13,11 +13,44 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 )
 
+const (
+	// ToolProfileDefault preserves the principal's configured scope surface.
+	ToolProfileDefault = ""
+	// ToolProfileRouter physically strips execution-mutating and maintenance
+	// tools from persistent router/coordinator principals, leaving only
+	// read/inspect/preflight/submit/brief/goal capabilities.
+	ToolProfileRouter = "router"
+)
+
+// ValidToolProfile reports whether profile is an accepted principal tool profile.
+func ValidToolProfile(profile string) bool {
+	return profile == ToolProfileDefault || profile == ToolProfileRouter
+}
+
+// RouterAllowedOperation defines the strict operation allowlist for
+// ToolProfileRouter principals.
+func RouterAllowedOperation(op ports.Operation) bool {
+	switch op {
+	case ports.OpRepositories, ports.OpNodes, ports.OpList, ports.OpActivity,
+		ports.OpStatus, ports.OpTaskSurface, ports.OpDiff, ports.OpReviews,
+		ports.OpTrace, ports.OpInputList, ports.OpReceipts, ports.OpInbox,
+		ports.OpActionItems, ports.OpEvidence, ports.OpBinding,
+		ports.OpArtifact, ports.OpArtifactRead,
+		ports.OpTaskBrief, ports.OpTaskChanges, ports.OpTaskEvent, ports.OpTaskGoal,
+		ports.OpWorktreeFacts,
+		ports.OpValidate, ports.OpSubmit:
+		return true
+	default:
+		return false
+	}
+}
+
 // Principal carries configured credentials and grants for one actor.
 type Principal struct {
 	Name                  ports.PrincipalID
 	Token                 string
 	Scopes                map[ports.Scope]bool
+	ToolProfile           string
 	Repos                 map[ports.RepoAlias]bool
 	WorktreeRepos         map[ports.RepoAlias]bool
 	WorkspaceOwners       map[ports.PrincipalID]bool
@@ -33,7 +66,13 @@ type Principal struct {
 
 // HasScope reports whether the principal may invoke operations in a scope.
 func (p Principal) HasScope(op ports.Operation) bool {
-	return catalog.AllowsScope(p.Authority, op, p.Scopes)
+	if !catalog.AllowsScope(p.Authority, op, p.Scopes) {
+		return false
+	}
+	if p.ToolProfile == ToolProfileRouter {
+		return RouterAllowedOperation(op)
+	}
+	return true
 }
 
 // Config is the on-disk server configuration consumed by REST/MCP listeners.

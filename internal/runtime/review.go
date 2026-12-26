@@ -16,14 +16,34 @@ import (
 )
 
 func reviewFeedback(findings []ports.Finding) (string, error) {
-	raw, err := document(contract.ReviewFindingsFields(findings))
+	blocking, advisory := contract.PartitionFindings(findings)
+	if len(blocking) == 0 || len(advisory) == 0 {
+		raw, err := document(contract.ReviewFindingsFields(findings))
+		if err != nil {
+			return "", err
+		}
+		if len(raw) > 24*1024 {
+			return "", invalid("REVIEW_FEEDBACK_TOO_LARGE")
+		}
+		return "Reviewer requested changes:\n" + string(raw), nil
+	}
+	blockRaw, err := document(contract.ReviewFindingsFields(blocking))
 	if err != nil {
 		return "", err
 	}
-	if len(raw) > 24*1024 {
-		return "", invalid("REVIEW_FEEDBACK_TOO_LARGE")
+	advRaw, err := document(contract.ReviewFindingsFields(advisory))
+	if err != nil {
+		return "", err
 	}
-	return "Reviewer requested changes:\n" + string(raw), nil
+	text := "Reviewer requested changes (blocking findings — must resolve):\n" + string(blockRaw) +
+		"\nNon-blocking advisory findings (recorded as risks; optional):\n" + string(advRaw)
+	if len(text) > 24*1024 {
+		if len(blockRaw) > 24*1024 {
+			return "", invalid("REVIEW_FEEDBACK_TOO_LARGE")
+		}
+		return "Reviewer requested changes (blocking findings — must resolve):\n" + string(blockRaw), nil
+	}
+	return text, nil
 }
 
 func (r *execution) review(ctx context.Context, p ports.Product, checks ports.CheckSet, round int, previous []ports.Finding, sessions map[string]string) (*ports.ReviewVerdict, map[string]string, error) {
@@ -233,7 +253,14 @@ func (r *execution) reviewTurn(ctx context.Context, p ports.Product, checks port
 	if err != nil {
 		return receipt, err
 	}
-	req.Binding, req.Agent, req.Worktree, req.SessionMode, req.AssessmentsRequired = b, agent, r.wt.Path, mode, assessments
+	resolvedAgent := agent
+	if resolvedAgent.Effort == nil && resolvedAgent.Kind != ports.ProviderACPX {
+		if decision := contract.SelectReviewDepth(resolvedAgent, diff); decision.Effort != "" {
+			effort := decision.Effort
+			resolvedAgent.Effort = &effort
+		}
+	}
+	req.Binding, req.Agent, req.Worktree, req.SessionMode, req.AssessmentsRequired = b, resolvedAgent, r.wt.Path, mode, assessments
 	req.Hooks, req.ACP = r.hooks(ctx), r.engine.ACP
 	if mode != "fresh_only" && agent.Kind != ports.ProviderClaude && session != "" {
 		req.ResumeSessionID = &session
