@@ -165,27 +165,6 @@ type GraphReceipt struct {
 	InputRevision Revision       `json:"input_revision,omitempty"`
 }
 
-// ParentReworkRequest previews or atomically applies targeted rework on an
-// ordinary parent task without requiring optional project collaboration.
-type ParentReworkRequest struct {
-	Mutation
-	ChildTaskID   TaskID             `json:"child_task_id"`
-	Reason        string             `json:"reason"`
-	Criterion     string             `json:"criterion,omitempty"`
-	Final         *FinalRepairSource `json:"final,omitempty"`
-	Impact        SHA256             `json:"impact_sha256,omitempty"`
-	Apply         bool               `json:"apply"`
-	Expected      *Revision          `json:"expected_graph_revision,omitempty"`
-	ExpectedEpoch *Epoch             `json:"expected_epoch,omitempty"`
-	Generation    *Generation        `json:"generation,omitempty"`
-	Run           *RunID             `json:"run_id,omitempty"`
-	Product       ProductID          `json:"product_id,omitempty"`
-}
-
-type ParentReworkService interface {
-	Rework(context.Context, Caller, ParentReworkRequest) (GraphReceipt, error)
-}
-
 type GraphBlocker struct {
 	Child string `json:"child"`
 	State string `json:"state"`

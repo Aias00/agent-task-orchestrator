@@ -5,6 +5,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   go:
     name: go-${{ matrix.shard }} (${{ matrix.os }})
@@ -60,9 +63,9 @@ jobs:
           diff -u <(printf '%s\n' "$all" | sort) <(printf '%s\n' "$fast" "${dedicated[@]}" | sort)
           case "$SHARD" in
             fast) export ATO_TEST_PACKAGES="$fast" ATO_TEST_PARALLEL=4 ;;
-            cluster-pg) export ATO_TEST_PACKAGES="${cluster[*]}" ;;
+            cluster-pg) export ATO_TEST_PACKAGES="${cluster[*]}" ATO_TEST_PARALLEL=2 ;;
             sqlite) export ATO_TEST_PACKAGES="${sqlite[*]}" ;;
-            integration) export ATO_TEST_PACKAGES="${integration[*]}" ;;
+            integration) export ATO_TEST_PACKAGES="${integration[*]}" ATO_TEST_PARALLEL=2 ;;
           esac
           time sh scripts/run_go_tests.sh -race -timeout="$GO_TEST_TIMEOUT"
   checks:
@@ -79,15 +82,20 @@ jobs:
         with:
           go-version-file: go.mod
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: runner.os == 'Linux'
         with:
           node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/workbench/package-lock.json
       - name: Check tracked files for private runtime artifacts
+        if: runner.os == 'Linux'
         run: |
           node scripts/check_tracked_artifacts.mjs
           node scripts/check_doc_links.mjs
           node --test scripts/check_tracked_artifacts.test.mjs
           node --test scripts/check_doc_links.test.mjs
       - name: Verify Workbench tests and committed release
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           out=$(mktemp -d "$RUNNER_TEMP/workbench-release.XXXXXXXX")
@@ -98,6 +106,7 @@ jobs:
           (cd web/workbench && ./node_modules/.bin/vite build --outDir "$out" --emptyOutDir)
           diff -rq web/workbench/release "$out"
       - name: Verify controller intent replay
+        if: runner.os == 'Linux'
         run: node --test scripts/controller_intent.test.mjs
       - name: Verify isolated installer handover and rollback
         run: bash packaging/go/tests/upgrade.sh
@@ -106,6 +115,7 @@ jobs:
       - name: Rehearse release packaging and publication with local fixtures
         run: bash packaging/go/tests/release.sh
       - name: Check core dependencies and runtime composition
+        if: runner.os == 'Linux'
         run: |
           go test ./scripts/coredeps
           go vet ./scripts/coredeps
@@ -114,6 +124,7 @@ jobs:
           go vet ./scripts/runtimecomposition
           go run ./scripts/runtimecomposition
       - name: Vet Go packages
+        if: runner.os == 'Linux'
         run: go vet ./...
       - name: Build Go binaries
         if: runner.os == 'Linux'

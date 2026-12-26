@@ -134,13 +134,14 @@ func (s BoardNotifications) Routes(ctx context.Context, c ports.Caller, channel 
 		return out, contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
 	selected := make([]ports.NotificationRoute, 0, notificationPageSize+1)
+	firstPassGroups := map[ports.TaskID]boardGroupCache{}
 	for len(selected) <= notificationPageSize {
 		routes, err := s.Store.NotificationRoutes(ctx, c.Principal, channel, after, notificationPageSize+1)
 		if err != nil {
 			return out, err
 		}
 		for _, route := range routes {
-			if _, _, err := s.current(ctx, c, route); err != nil {
+			if _, _, err := s.currentWithGroups(ctx, c, route, firstPassGroups); err != nil {
 				if ports.Is(err, ports.ErrNotFound) || ports.Is(err, ports.ErrForbidden) {
 					continue
 				}
@@ -158,13 +159,14 @@ func (s BoardNotifications) Routes(ctx context.Context, c ports.Caller, channel 
 	}
 	// Recheck authorization for the whole selection, including the lookahead.
 	ids := make([]string, len(selected))
+	recheckGroups := map[ports.TaskID]boardGroupCache{}
 	for i, route := range selected {
 		saved, err := s.owned(ctx, c, route.ID)
 		if err == nil {
 			if saved.Channel != channel {
 				return out, contract.Error(ports.ErrStaleRequest, nil)
 			}
-			_, _, err = s.current(ctx, c, saved)
+			_, _, err = s.currentWithGroups(ctx, c, saved, recheckGroups)
 		}
 		if ports.Is(err, ports.ErrNotFound) || ports.Is(err, ports.ErrForbidden) {
 			return out, contract.Error(ports.ErrStaleRequest, nil)
@@ -482,7 +484,16 @@ func (s BoardNotifications) delivery(ctx context.Context, c ports.Caller, routeI
 	return route, notice, err
 }
 
+type boardGroupCache struct {
+	group ports.ExecutionBoardGroup
+	err   error
+}
+
 func (s BoardNotifications) current(ctx context.Context, c ports.Caller, route ports.NotificationRoute) (ports.ExecutionCard, *ports.ExecutionCard, error) {
+	return s.currentWithGroups(ctx, c, route, nil)
+}
+
+func (s BoardNotifications) currentWithGroups(ctx context.Context, c ports.Caller, route ports.NotificationRoute, cache map[ports.TaskID]boardGroupCache) (ports.ExecutionCard, *ports.ExecutionCard, error) {
 	var out ports.ExecutionCard
 	if s.Store == nil || s.AuthorizeTarget == nil {
 		return out, nil, contract.Error(ports.ErrUnsupportedCapability, nil)
@@ -490,7 +501,18 @@ func (s BoardNotifications) current(ctx context.Context, c ports.Caller, route p
 	if route.Revoked || !s.AuthorizeTarget(ctx, c, route) || s.CanReadRoute != nil && !s.CanReadRoute(ctx, c, route) {
 		return out, nil, contract.Error(ports.ErrNotFound, nil)
 	}
-	group, err := s.Board.Group(ctx, c, route.Root)
+	var group ports.ExecutionBoardGroup
+	var err error
+	if cache != nil {
+		if entry, ok := cache[route.Root]; ok {
+			group, err = entry.group, entry.err
+		} else {
+			group, err = s.Board.Group(ctx, c, route.Root)
+			cache[route.Root] = boardGroupCache{group: group, err: err}
+		}
+	} else {
+		group, err = s.Board.Group(ctx, c, route.Root)
+	}
 	if err != nil {
 		return out, nil, err
 	}
@@ -513,7 +535,7 @@ func (s BoardNotifications) current(ctx context.Context, c ports.Caller, route p
 	}
 	if operatorGroup != nil {
 		other, _, visible := notificationCard(*operatorGroup, route.Task)
-		if visible && pointerEqual(card.RunID, other.RunID) && pointerEqual(card.Generation, other.Generation) {
+		if visible && ports.Equal(card.RunID, other.RunID) && ports.Equal(card.Generation, other.Generation) {
 			card.Questions = other.Questions
 		}
 	}
@@ -533,10 +555,6 @@ func notificationCard(group ports.ExecutionBoardGroup, id ports.TaskID) (ports.E
 		}
 	}
 	return ports.ExecutionCard{}, nil, false
-}
-
-func pointerEqual[T comparable](a, b *T) bool {
-	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }
 
 func (s BoardNotifications) materialize(ctx context.Context, c ports.Caller, route ports.NotificationRoute, card ports.ExecutionCard, final *ports.ExecutionCard) ([]ports.BoardNotice, error) {
@@ -658,7 +676,7 @@ func boardNoticeEvents(route ports.NotificationRoute, card ports.ExecutionCard, 
 	}
 	if n := card.Intervention; n != nil && n.Event == ports.BoardNoticeStalled && contract.ValidID(n.Occurrence, "alert") &&
 		card.RunID != nil && contract.ValidID(string(*card.RunID), "run") && n.TaskID == card.TaskID &&
-		pointerEqual(n.RunID, card.RunID) && pointerEqual(n.Generation, card.Generation) {
+		ports.Equal(n.RunID, card.RunID) && ports.Equal(n.Generation, card.Generation) {
 		add(ports.BoardNoticeStalled, n.Occurrence)
 	}
 	switch card.DisplayPhase {

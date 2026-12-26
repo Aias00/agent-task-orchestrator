@@ -451,21 +451,28 @@ func (a Adapter) executeDSH(ctx context.Context, req ports.WorkerRequest, cfg DS
 		prompt := req.Prompt + "\n\nReturn only one JSON object matching this schema, without code fences.\n" + string(schema)
 		writeDone <- errors.Join(child.Write(inputCtx, []byte(prompt)), child.CloseInput())
 	}()
-	tick := time.NewTicker(50 * time.Millisecond)
+	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	var stream dshStream
 	var witnessErr error
 	exiting, framingLost := false, false
+	checkStop := true
 	code := ok
 	for !exiting && !framingLost {
-		stop, err := stopped(ctx, req.Hooks.Exec)
-		if stop || err != nil {
-			code = ports.ErrStopped
-			break
+		if checkStop {
+			stop, err := stopped(ctx, req.Hooks.Exec)
+			if stop || err != nil {
+				code = ports.ErrStopped
+				break
+			}
+			checkStop = false
 		}
 		// Keep draining once the parser rejects an event, so a child can exit
 		// normally and retain its real exit status.
 		frame, elapsed, err := wire.read(ctx, tick.C)
+		if elapsed {
+			checkStop = true
+		}
 		switch {
 		case err != nil:
 			if err != io.EOF && stream.issue == "" {

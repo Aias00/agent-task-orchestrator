@@ -8,7 +8,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/presentation/execution"
+	"github.com/Aias00/agent-task-orchestrator/internal/task/execution"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )

@@ -72,21 +72,16 @@ func (c Codec) freezeCheckFiles(ctx context.Context, spec ports.FrozenSpec, decl
 // exist in the frozen Git tree. It deliberately accepts a small, explicit set
 // of runners and rejects shell indirection that could point at another file.
 func (c Codec) inferNPMCheckFiles(ctx context.Context, spec ports.FrozenSpec, selected map[string]bool) error {
-	var packageJSON bool
 	for _, criterion := range spec.Contract.Acceptance {
 		for _, argv := range criterion.Checks {
 			if !npmTestInvocation(argv) {
 				continue
 			}
-			packageJSON = true
 			selected["package.json"] = true
 			if err := c.inferNPMTestScript(ctx, spec, selected); err != nil {
 				return err
 			}
 		}
-	}
-	if packageJSON {
-		selected["package.json"] = true
 	}
 	return nil
 }

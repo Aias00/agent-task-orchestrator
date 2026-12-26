@@ -240,7 +240,7 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 		return q.attemptDiffEvidence(ctx, binding, row, attemptProductRun(run, child), req)
 	}
 	// Read evidence with the stored run binding and present the authorized target.
-	view, err := q.evidence(ctx, req, row, run)
+	view, err := q.evidence(ctx, c, req, row, run)
 	view.Target = binding
 	if child != nil && (!record.Equal(runID(run), child.RunID) ||
 		!record.Equal(row.Summary.Task.Generation, &child.Generation) || !record.Equal(row.Summary.Task.ParentID, child.Task.ParentID)) {
@@ -249,7 +249,7 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 	return view, err
 }
 
-func (q *LocalQueries) evidence(ctx context.Context, req ports.EvidenceRequest, row ports.TaskRecord, run *ports.RunRecord) (ports.EvidenceView, error) {
+func (q *LocalQueries) evidence(ctx context.Context, c ports.Caller, req ports.EvidenceRequest, row ports.TaskRecord, run *ports.RunRecord) (ports.EvidenceView, error) {
 	section := ports.EvidenceSpec
 	if req.Section != nil {
 		section = *req.Section
@@ -329,10 +329,21 @@ func (q *LocalQueries) evidence(ctx context.Context, req ports.EvidenceRequest, 
 			deliveries, _ = q.App.RemoteDeliveryJournal.RemoteDeliveryReceipts(ctx, taskID)
 		}
 		viewer := presentation.AttributionViewer{
-			Caller: ports.Caller{Origin: ports.OriginCLI, Authority: ports.LocalAuthority},
+			Caller: c,
+		}
+		if viewer.Caller.Origin == "" {
+			viewer.Caller.Origin = ports.OriginCLI
+		}
+		if viewer.Caller.Authority == "" {
+			viewer.Caller.Authority = ports.LocalAuthority
 		}
 		if p, ok := auth.PrincipalFromContext(ctx); ok {
-			viewer.Caller = ports.Caller{Principal: p.Name, Origin: ports.OriginREST, Authority: p.Authority}
+			if viewer.Caller.Principal == "" {
+				viewer.Caller.Principal = p.Name
+			}
+			if viewer.Caller.Authority == "" {
+				viewer.Caller.Authority = p.Authority
+			}
 			viewer.IsTaskOwner = p.Name == row.Summary.Task.Owner
 			viewer.HasControl = p.Scopes[ports.ScopeControl]
 			viewer.HasHuman = p.Scopes[ports.ScopeHuman]

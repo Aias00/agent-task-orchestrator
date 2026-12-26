@@ -249,16 +249,18 @@ func (s *acpExchange) exchange(ctx context.Context, host ACPXConfig) error {
 	}
 	setupDeadline := time.Now().Add(30 * time.Second)
 	var stopDeadline, doneDeadline time.Time
-	tick := time.NewTicker(50 * time.Millisecond)
+	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	count := 0
 	cleanupSeen := false
+	checkStop := true
 	for {
-		if !s.stopping {
+		if !s.stopping && checkStop {
 			stop, err := stopped(ctx, s.req.Hooks.Exec)
 			if err != nil {
 				return err
 			}
+			checkStop = false
 			if stop {
 				s.stopping = true
 				stopDeadline = time.Now().Add(2 * time.Second)
@@ -273,13 +275,18 @@ func (s *acpExchange) exchange(ctx context.Context, host ACPXConfig) error {
 		} else if deadline.IsZero() && !s.acknowledged {
 			deadline = setupDeadline
 		}
-		readCtx, cancel := context.WithCancel(ctx)
+		var readCtx context.Context
+		var cancel context.CancelFunc
 		if !deadline.IsZero() {
-			cancel()
 			readCtx, cancel = context.WithDeadline(ctx, deadline)
+		} else {
+			readCtx, cancel = context.WithCancel(ctx)
 		}
-		row, _, err := s.wire.read(readCtx, tick.C)
+		row, elapsed, err := s.wire.read(readCtx, tick.C)
 		cancel()
+		if elapsed {
+			checkStop = true
+		}
 		if err != nil {
 			if s.done != nil && (err == io.EOF || errors.Is(err, context.DeadlineExceeded)) {
 				return nil

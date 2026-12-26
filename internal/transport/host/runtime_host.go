@@ -131,7 +131,7 @@ func (h *RuntimeHost) Evidence(ctx context.Context, b ports.TaskBinding, req por
 	}
 	row.Summary.Task = b
 	req.Target = ports.TaskTarget{TaskID: b.ID}
-	return h.Queries.evidence(ctx, req, row, run)
+	return h.Queries.evidence(ctx, ports.Caller{}, req, row, run)
 }
 
 func (h *RuntimeHost) ValidatePlacement(ctx context.Context, spec ports.FrozenSpec, verificationOnly bool) error {
@@ -246,7 +246,7 @@ func (h *RuntimeHost) ReadEvidence(ctx context.Context, b ports.TaskBinding, req
 			return ports.NodeEvidence{Evidence: &v}, err
 		}
 		row.Summary.Task = b
-		v, err := h.Queries.evidence(ctx, *req.Evidence, row, run)
+		v, err := h.Queries.evidence(ctx, ports.Caller{}, *req.Evidence, row, run)
 		out.Evidence = &v
 		return out, err
 	case ports.OpArtifact:

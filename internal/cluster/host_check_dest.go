@@ -345,7 +345,9 @@ func (e *hostCheckExec) Run(ctx context.Context, req ports.ExecRequest, hooks po
 		}
 	}
 	hooks.Dispatched = func(child ports.ProcessIdentity) {
-		releaseFence()
+		if releaseFence != nil {
+			releaseFence()
+		}
 		if dispatched != nil {
 			dispatched(child)
 		}

@@ -55,9 +55,6 @@ func runForegroundClose(ctx context.Context, opts Options, argv []string) int {
 }
 
 func runProjectControl(ctx context.Context, opts Options, argv []string) int {
-	if op, ok := workerVersionOperation(argv[0]); ok {
-		return runLocalWorkerVersion(ctx, opts, op, argv[1:])
-	}
 	caller := auth.LocalCaller()
 	store := opts.Gateway.Backend.Ingress
 	action := argv[0]

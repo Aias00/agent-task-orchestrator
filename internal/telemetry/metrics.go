@@ -1,4 +1,4 @@
-// Package telemetry collects HTTP metrics and writes structured access events.
+// Package telemetry collects HTTP metrics for Prometheus scraping.
 package telemetry
 
 import (

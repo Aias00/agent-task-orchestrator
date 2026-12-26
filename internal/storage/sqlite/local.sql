@@ -196,3 +196,4 @@ CREATE INDEX IF NOT EXISTS idx_questions_task ON questions(task_id, state);
 CREATE INDEX IF NOT EXISTS idx_alerts_task ON watchdog_alerts(task_id, state);
 CREATE INDEX IF NOT EXISTS idx_notifications_state ON notifications(state, created_at);
 CREATE INDEX IF NOT EXISTS idx_events_task ON events(task_id, id);
+CREATE INDEX IF NOT EXISTS idx_events_task_kind ON events(task_id, kind, id);

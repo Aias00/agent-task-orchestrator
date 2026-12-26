@@ -105,9 +105,10 @@ export function WorkerEnvironment({ data, node, repo, cluster = true, refreshVer
       data: WorkbenchData; request: string; inventory?: NodeInventory; error?: MessageKey;
    }>();
    const selected = node.trim();
-   const request = JSON.stringify([selected, refreshVersion, snapshotSequence]);
+   const request = JSON.stringify([refreshVersion, snapshotSequence]);
+   const needsInventory = cluster && Boolean(selected);
    useEffect(() => {
-      if (!cluster || !selected) return;
+      if (!needsInventory) return;
       const controller = new AbortController();
       void data.readWorkerNodes(controller.signal).then((inventory) => {
          if (!controller.signal.aborted) setResponse({ data, request, inventory });
@@ -116,7 +117,7 @@ export function WorkerEnvironment({ data, node, repo, cluster = true, refreshVer
             error: isAccessDenied(error) ? 'workerEvidenceDenied' : 'workerEnvironmentMissing' });
       });
       return () => controller.abort();
-   }, [data, cluster, request]);
+   }, [data, needsInventory, request]);
    const current = response?.data === data && response.request === request ? response : undefined;
    const record = current?.inventory?.nodes?.find(({ node_id }) => node_id === selected);
    const diagnostics = record?.worker_diagnostics;

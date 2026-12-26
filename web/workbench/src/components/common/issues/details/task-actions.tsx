@@ -228,7 +228,13 @@ function Resume({ target, data, detail, refresh, onDenied, ready }: ActionProps 
    const changed = Boolean(attempt && card && (card.run_id !== attempt.run || card.raw_status !== attempt.status));
    useEffect(() => {
       if (!state || changed) return;
-      const timer = setInterval(refresh, 5000);
+      let ticks = 0;
+      const timer = setInterval(() => {
+         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+         ticks += 1;
+         refresh();
+         if (ticks >= 24) clearInterval(timer);
+      }, 5000);
       return () => clearInterval(timer);
    }, [state, changed, refresh]);
 
@@ -295,7 +301,7 @@ function QuestionLinkStatus({ target, occurrenceId, data }: Pick<ActionProps, 't
 }
 
 export function TaskActions({ detail, actions, ready, ...props }: ActionProps & { detail?: TaskDetail; actions: boolean; ready: boolean }) {
-   const { t } = useLocale();
+   const { t, formatNotice } = useLocale();
    const [retained, setRetained] = useState<QuestionRef[]>([]);
    const questions = detail?.questions ?? [];
    const selected = props.target.occurrence_id;
@@ -308,7 +314,10 @@ export function TaskActions({ detail, actions, ready, ...props }: ActionProps & 
    }, [reveal, selected]);
    const oldLink = detail && selected && !known.has(selected);
    const [stopState, setStopState] = useState<'busy' | 'done' | 'error'>();
+   const [stopError, setStopError] = useState<Notice>();
    const stopKey = useRef('');
+   const stopOp = useRef<AbortController>(null);
+   useEffect(() => () => stopOp.current?.abort(), []);
    const card = detail?.card;
    const currentRun = card && (!props.target.run_id || props.target.run_id === card.run_id);
    const eligibility = evaluateCardActions(card, props.target, actions);
@@ -317,13 +326,23 @@ export function TaskActions({ detail, actions, ready, ...props }: ActionProps & 
    async function stop() {
       if (!ready || !canStop || stopState === 'busy') return;
       stopKey.current ||= requestKey();
+      const controller = new AbortController();
+      stopOp.current = controller;
       setStopState('busy');
+      setStopError(undefined);
       try {
-         await props.data.stop(props.target, stopKey.current, new AbortController().signal);
-         setStopState('done');
-         props.refresh();
+         await props.data.stop(props.target, stopKey.current, controller.signal);
+         if (!controller.signal.aborted) {
+            setStopState('done');
+            props.refresh();
+         }
       } catch (error) {
+         if (controller.signal.aborted) return;
          if (isAccessDenied(error)) props.onDenied(error);
+         if (error instanceof BoardRequestError && error.status >= 400 && error.status < 500) {
+            stopKey.current = '';
+         }
+         setStopError(errorNotice(error, 'requestFailed'));
          setStopState('error');
       }
    }
@@ -339,7 +358,7 @@ export function TaskActions({ detail, actions, ready, ...props }: ActionProps & 
          </Button>}
       </div>
       {stopState === 'done' && <p role="status">{t('stopRequested')}</p>}
-      {stopState === 'error' && <p role="alert">{t('requestFailed')}</p>}
+      {stopState === 'error' && <p role="alert">{stopError ? formatNotice(stopError) : t('requestFailed')}</p>}
       {!!known.size && <h3 className="text-sm font-medium">{t('questionsAndAnswers')}</h3>}
       {oldLink && <QuestionLinkStatus data={props.data} target={props.target} occurrenceId={selected} />}
       {[...known.values()].map((question) => {

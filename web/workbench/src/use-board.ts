@@ -30,6 +30,7 @@ export function useBoard(data: WorkbenchData | undefined, filters: Filters, quer
       }
 
       async function refresh() {
+         let stopPolling = false;
          try {
             const result = await data!.readBoard(filters, query, cache.etag, controller.signal);
             if (controller.signal.aborted) return;
@@ -40,25 +41,41 @@ export function useBoard(data: WorkbenchData | undefined, filters: Filters, quer
             setCurrent({ key, page: cache.page, loading: false });
          } catch (caught) {
             if (controller.signal.aborted) return;
+            const denied = isAccessDenied(caught);
+            stopPolling = denied;
             if (!canKeepPreviousPage(caught)) {
                cache.page = undefined;
                cache.etag = undefined;
             }
             setCurrent({
-               key, page: cache.page, loading: false, accessDenied: isAccessDenied(caught),
+               key, page: cache.page, loading: false, accessDenied: denied,
                stale: isTemporalSort(filters.sort) && Boolean(query.cursor || query.memberCursor) &&
                   caught instanceof BoardRequestError && caught.status === 409,
                error: errorNotice(caught, 'boardLoadFailed'),
             });
          } finally {
-            if (!controller.signal.aborted) timer = setTimeout(refresh, 15_000);
+            if (!controller.signal.aborted && !stopPolling && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) {
+               timer = setTimeout(refresh, 15_000);
+            }
          }
+      }
+
+      const onVisibilityChange = () => {
+         if (controller.signal.aborted) return;
+         clearTimeout(timer);
+         if (document.visibilityState !== 'hidden') void refresh();
+      };
+      if (typeof document !== 'undefined') {
+         document.addEventListener('visibilitychange', onVisibilityChange);
       }
 
       void refresh();
       return () => {
          controller.abort();
          clearTimeout(timer);
+         if (typeof document !== 'undefined') {
+            document.removeEventListener('visibilitychange', onVisibilityChange);
+         }
       };
    }, [data, key, refreshVersion, cache]); // The key contains every query argument.
 

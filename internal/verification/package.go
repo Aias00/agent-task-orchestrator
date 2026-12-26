@@ -167,18 +167,13 @@ func (p Packages) PrepareReview(ctx context.Context, pkg ports.ReviewPackage) (p
 		gaps = append(gaps, "diff_unavailable")
 	} else {
 		gaps = append(gaps, diff.CollectionGaps...)
-		if req.Agent.Effort == nil && req.Agent.Kind != ports.ProviderACPX {
-			if decision := contract.SelectReviewDepth(req.Agent, diff.Diff); decision.Effort != "" {
-				effort := decision.Effort
-				req.Agent.Effort = &effort
-			}
-		}
 	}
 	if pkg.Diff.Base != "" && pkg.Diff.Base != pkg.Worktree.Base {
 		return req, mutation, contract.Error(ports.ErrBindingChanged, nil)
 	}
 	evidence := task.CriterionEvidence(pkg.Contract.Contract.Acceptance, task.CriterionFacts{TaskID: b.Run.Task.ID,
 		RunID: &b.Run.RunID, Attempt: &b.Run.Attempt, ProductID: &b.Product, Base: pkg.Worktree.Base,
+		CheckFilesSHA256: pkg.Contract.CheckFilesDigest(),
 		Inputs: &pkg.Inputs, Generation: b.Run.Task.Generation, Checks: pkg.Checks})
 	options := make([]map[string]any, 0, len(evidence))
 	for _, row := range evidence {
@@ -190,6 +185,7 @@ func (p Packages) PrepareReview(ctx context.Context, pkg ports.ReviewPackage) (p
 		options = append(options, entry)
 	}
 	pathsShown := []map[string]string{}
+	pathsBytes := 2 // "[]"
 	for _, file := range diff.Diff.Files {
 		entry := map[string]string{"path": file.Path, "status": file.Status}
 		if gap := diff.Gaps[file.Path]; gap != "" {
@@ -197,10 +193,15 @@ func (p Packages) PrepareReview(ctx context.Context, pkg ports.ReviewPackage) (p
 		} else if file.Binary != nil && *file.Binary {
 			entry["gap"] = "binary"
 		}
-		if len(pathsShown) == 200 || len(redact(wireJSON(append(pathsShown, entry)))) > 32<<10 {
+		entrySize := len(redact(wireJSON(entry)))
+		if len(pathsShown) > 0 {
+			entrySize++ // comma separator
+		}
+		if len(pathsShown) == 200 || pathsBytes+entrySize > 32<<10 {
 			gaps = append(gaps, "changed_file_list_limited")
 			break
 		}
+		pathsBytes += entrySize
 		pathsShown = append(pathsShown, entry)
 	}
 	patch := string(diff.Diff.Patch)
@@ -232,12 +233,32 @@ func (p Packages) PrepareReview(ctx context.Context, pkg ports.ReviewPackage) (p
 		gaps, patch = append(gaps, "patch_exceeds_inline_budget"), ""
 		body = render()
 	}
-	for len(body) > budget && len(pathsShown) > 0 {
-		pathsShown = pathsShown[:len(pathsShown)-1]
+	if len(body) > budget && len(pathsShown) > 0 {
 		if !slices.Contains(gaps, "changed_file_list_limited") {
 			gaps = append(gaps, "changed_file_list_limited")
 		}
-		body = render()
+		allShown := pathsShown
+		lo, hi := 0, len(allShown)
+		best := 0
+		bestBody := ""
+		for lo < hi {
+			mid := (lo + hi) / 2
+			pathsShown = allShown[:mid]
+			candidate := render()
+			if len(candidate) <= budget {
+				best = mid
+				bestBody = candidate
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		pathsShown = allShown[:best]
+		if bestBody != "" {
+			body = bestBody
+		} else {
+			body = render()
+		}
 	}
 	if len(body) > budget {
 		body = "\nInline diff is unavailable within the prompt limit. " + instructions

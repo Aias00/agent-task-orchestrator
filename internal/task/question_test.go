@@ -42,25 +42,6 @@ func TestStructuredClarificationValidationAndPreview(t *testing.T) {
 		Clarification: prompt,
 	}
 
-	// Select 2 of 3 findings -> unselected 3rd finding must NOT be marked solved,
-	// and product acceptance remains a separate action.
-	preview, err := PreviewClarificationSelection(q, []string{"f1", "f2"}, "")
-	if err != nil {
-		t.Fatalf("PreviewClarificationSelection failed: %v", err)
-	}
-	if len(preview.SelectedOptions) != 2 || len(preview.UnselectedOptions) != 1 || preview.UnselectedOptions[0].ID != "f3" {
-		t.Fatalf("unexpected selection preview: %+v", preview)
-	}
-	if preview.UnselectedMarkedSolved {
-		t.Fatal("unselected findings must never be marked solved")
-	}
-	if !preview.RequiresSeparateAccept {
-		t.Fatal("answering a clarification question must never silently sign off product acceptance")
-	}
-	if preview.OccurrenceID != "occurrence-1111" {
-		t.Fatalf("occurrence_id = %q, want occurrence-1111", preview.OccurrenceID)
-	}
-
 	// Structured JSON answer, comma-separated answer, and free-text fallback all work.
 	if err := ValidateClarificationAnswer(q, `{"selected":["f1","f2"],"note":"defer f3"}`); err != nil {
 		t.Fatalf("JSON structured answer rejected: %v", err)

@@ -62,6 +62,8 @@ type Principal struct {
 	FeishuOperator        ports.PrincipalID
 	FeishuFollowupTargets []string
 	Personal              bool // Explicitly enrolled for browser sign-in.
+	tokenDigest           [sha256.Size]byte
+	hasTokenDigest        bool
 }
 
 // HasScope reports whether the principal may invoke operations in a scope.
@@ -135,7 +137,10 @@ func matchBearerDigest(principals map[ports.PrincipalID]Principal, received [sha
 	var matched Principal
 	found := false
 	for _, p := range principals {
-		expected := sha256.Sum256([]byte(p.Token))
+		expected := p.tokenDigest
+		if !p.hasTokenDigest {
+			expected = sha256.Sum256([]byte(p.Token))
+		}
 		if compare(received[:], expected[:]) == 1 {
 			matched, found = p, true
 		}

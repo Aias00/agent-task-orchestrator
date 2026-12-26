@@ -1,4 +1,5 @@
 export const messages = {
+   signOut: ['Sign out', '退出登录'],
    goalsBrief: ['Goals & brief', '目标与简报'],
    workBrief: ['Brief', '简报'],
    workGoal: ['Goal', '目标'],

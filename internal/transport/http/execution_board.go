@@ -46,7 +46,8 @@ func (b *taskBrowser) boardCapabilities(cfg auth.Config, p auth.Principal) board
 	available := func(op ports.Operation) bool {
 		return cfg.ExecutionBoardActions && p.HasScope(op) && b.service.Ops[op].Operation == op
 	}
-	control, answer := available(ports.OpResume), available(ports.OpAnswer)
+	control := available(ports.OpResume) || available(ports.OpStop) || available(ports.OpInputAdd)
+	answer := available(ports.OpAnswer)
 	return boardCapabilities{Actions: control || answer, Control: control, Answer: answer,
 		Submit: available(ports.OpSubmit) && p.HasScope(ports.OpRepositories)}
 }

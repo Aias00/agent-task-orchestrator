@@ -123,34 +123,6 @@ func TestDeduplicateToolCallsPairsStartAndComplete(t *testing.T) {
 	}
 }
 
-func TestEvaluateInterventionSamplesPrecisionRecallAndDestinations(t *testing.T) {
-	q := EvaluateInterventionSamples([]ports.RunEvalInterventionLabel{
-		// Should alert & selected & delivered to two distinct authorized destinations -> NOT duplicate.
-		{OccurrenceID: "occ-1", Destination: "dest-alice", Expected: "alert", Selected: true, Delivered: true, DeliveryAttempts: 1},
-		{OccurrenceID: "occ-1", Destination: "dest-bob", Expected: "alert", Selected: true, Delivered: true, DeliveryAttempts: 1},
-		// Should alert but missed.
-		{OccurrenceID: "occ-2", Destination: "dest-alice", Expected: "alert", Selected: false},
-		// Should quiet but woke up with duplicate delivery and wrong reply.
-		{OccurrenceID: "occ-3", Destination: "dest-alice", Expected: "quiet", Selected: true, Delivered: true, DeliveryAttempts: 2, WrongReply: true},
-		// Should quiet & stayed quiet.
-		{OccurrenceID: "occ-4", Destination: "dest-alice", Expected: "quiet", Selected: false},
-		// Unlabeled sample with delivery failure: never counted as correct.
-		{OccurrenceID: "occ-5", Destination: "dest-alice", Expected: "", Selected: true, DeliveryFailed: true},
-	})
-	if q.ShouldAlertTotal != 3 || q.MissedAlerts != 1 {
-		t.Fatalf("alert stats = %+v", q)
-	}
-	if q.ShouldQuietTotal != 2 || q.FalseWakeups != 1 {
-		t.Fatalf("quiet stats = %+v", q)
-	}
-	if q.DuplicateDeliveries != 1 {
-		t.Fatalf("duplicate_deliveries = %d, want 1 (distinct destinations must not count)", q.DuplicateDeliveries)
-	}
-	if q.SelectedButDeliveryFailed != 1 || q.WrongReplyContent != 1 || q.UnlabeledCount != 1 {
-		t.Fatalf("secondary counters = %+v", q)
-	}
-}
-
 type pagedEvalRows struct {
 	ports.TaskRows
 	pages [][]ports.Event

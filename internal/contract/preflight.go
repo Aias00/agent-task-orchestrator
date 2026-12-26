@@ -273,9 +273,6 @@ func buildReviewerPreflightCheck(
 			check.Sandbox = PreflightFactAt(WorkerFact(state, ports.WorkerSandboxSource, observed, next), now, snapshotCurrent)
 		}
 	}
-	if agent.Kind == ports.ProviderCodex && check.Installation.State == ports.WorkerPassed && check.Sandbox.State == ports.WorkerNotChecked {
-		check.Sandbox = WorkerFact(ports.WorkerNotChecked, "", time.Time{}, "check_sandbox")
-	}
 	if agent.Model != nil && *agent.Model != "" {
 		check.Model = WorkerFact(ports.WorkerNotChecked, ports.WorkerConfigSource, now, "verify_model")
 	}

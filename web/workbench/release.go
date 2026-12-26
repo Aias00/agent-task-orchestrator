@@ -6,7 +6,7 @@ import (
 	"io/fs"
 )
 
-//go:embed release/.vite/manifest.json release/assets release/index.html release/*.md release/*.txt
+//go:embed release/.vite/manifest.json release/assets
 var files embed.FS
 
 // Release returns the build-time Vite distribution at its manifest root.

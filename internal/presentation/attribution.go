@@ -26,7 +26,6 @@ type AttributionInput struct {
 	Usage                    []ports.RunUsage
 	Pricing                  ports.InsightPricing
 	RemoteDeliveries         []ports.RemoteDeliveryReceipt
-	Template                 *ports.TaskTemplateProvenance
 	DeclaredResourceProvider string
 	PayerAgreement           *ports.PayerAgreement
 	RequestKey               *ports.RequestKey
@@ -157,10 +156,6 @@ func BuildTaskAttribution(in AttributionInput) ports.TaskAttributionView {
 		nodeID = &n
 		clusterID = &c
 	}
-	templateStatus := ports.AttributionMissingEvidence
-	if in.Template != nil && in.Template.TemplateID != "" {
-		templateStatus = ports.AttributionRecorded
-	}
 	privateResStatus := ports.AttributionUnauthorized
 	if canSeePrivate {
 		privateResStatus = ports.AttributionRecorded
@@ -173,8 +168,6 @@ func BuildTaskAttribution(in AttributionInput) ports.TaskAttributionView {
 		Status:                q2Status,
 		RepositoryAlias:       row.Summary.Task.Repository.Alias,
 		NodeID:                nodeID,
-		TemplateStatus:        templateStatus,
-		Template:              in.Template,
 		SandboxMode:           row.Spec.Contract.Sandbox.Mode,
 		NetworkAccess:         row.Spec.Contract.Sandbox.NetworkAccess,
 		CommitOnCompletion:    row.Spec.Contract.CommitOnCompletion,

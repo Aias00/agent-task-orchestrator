@@ -1,6 +1,6 @@
 import type { MouseEvent } from 'react';
 import { useLocale } from '@/locale-provider';
-import { Boxes, FolderKanban, Github, Inbox, Moon, Sun, Workflow, X } from 'lucide-react';
+import { Boxes, FolderKanban, Github, Inbox, LogOut, Moon, Sun, Workflow, X } from 'lucide-react';
 import { viewTitles, type View } from '@/board-routes';
 import { AtoLogo } from '@/components/layout/ato-logo';
 import { Button } from '@/components/ui/button';
@@ -17,12 +17,13 @@ const workspace = [
    { view: 'github', icon: Github },
 ] as const;
 
-export function AppSidebar({ view, onView, dark, toggleTheme, inboxCount }: {
+export function AppSidebar({ view, onView, dark, toggleTheme, inboxCount, signOutAction }: {
    view: View;
    onView: (view: View) => void;
    dark: boolean;
    toggleTheme: (event?: MouseEvent<HTMLButtonElement>) => void;
    inboxCount?: number | null;
+   signOutAction?: string;
 }) {
    const { t, formatNumber } = useLocale();
    const { isMobile, setOpenMobile } = useSidebar();
@@ -48,6 +49,12 @@ export function AppSidebar({ view, onView, dark, toggleTheme, inboxCount }: {
                   onClick={(event) => toggleTheme(event)} aria-label={themeLabel} title={themeLabel}>
                   <ThemeIcon aria-hidden="true" className="size-4" />
                </Button>
+               {signOutAction && <form method="post" action={signOutAction} className="inline-flex">
+                  <input type="hidden" name="action" value="logout" />
+                  <Button type="submit" size="icon" variant="ghost" className="size-8" aria-label={t('signOut')} title={t('signOut')}>
+                     <LogOut aria-hidden="true" className="size-4" />
+                  </Button>
+               </form>}
                {isMobile && <SheetClose asChild>
                   <Button type="button" size="icon" variant="ghost" className="size-8" aria-label={t('closeSidebar')}>
                      <X aria-hidden="true" className="size-4" />

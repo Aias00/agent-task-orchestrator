@@ -45,7 +45,14 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate,
    const [denied, setDenied] = useState<Notice>();
    const [insightsOpen, setInsightsOpen] = useState(false);
    const [briefOpen, setBriefOpen] = useState(false);
-   const [dark, setDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches);
+   const [dark, setDark] = useState(() => {
+      try {
+         const saved = window.localStorage.getItem('ato-workbench-theme');
+         if (saved === 'dark') return true;
+         if (saved === 'light') return false;
+      } catch { /* ignore unavailable storage */ }
+      return window.matchMedia('(prefers-color-scheme: dark)').matches;
+   });
    const peekTrigger = useRef<HTMLButtonElement>(null);
    const insightsTrigger = useRef<HTMLButtonElement>(null);
    const briefTrigger = useRef<HTMLButtonElement>(null);
@@ -114,6 +121,9 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate,
 
    useEffect(() => {
       document.documentElement.classList.toggle('dark', dark);
+      try {
+         window.localStorage.setItem('ato-workbench-theme', dark ? 'dark' : 'light');
+      } catch { /* ignore unavailable storage */ }
    }, [dark]);
 
    useEffect(() => {
@@ -258,7 +268,7 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate,
    if (view === 'github') {
       return (
          <div className="contents" onClick={clickLink}>
-            <MainLayout sidebar={<AppSidebar view={view} onView={onView} dark={dark} toggleTheme={toggleTheme} inboxCount={page?.assigned_count} />}
+            <MainLayout sidebar={<AppSidebar view={view} onView={onView} dark={dark} toggleTheme={toggleTheme} inboxCount={page?.assigned_count} signOutAction={data ? base : undefined} />}
                header={<Header title={t('githubTitle')} filters={{}} onFilter={() => {}} sort={display.sort} onSort={() => {}}
                   onResetSort={() => {}} onRefresh={refresh} />}>
                <GitHubView data={data} refreshVersion={refreshVersion} actions={actions} />
@@ -281,7 +291,7 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate,
 
    return (
       <div className="contents" onClick={clickLink}>
-         <MainLayout sidebar={<AppSidebar view={view} onView={onView} dark={dark} toggleTheme={() => setDark(!dark)} inboxCount={page?.assigned_count} />}
+         <MainLayout sidebar={<AppSidebar view={view} onView={onView} dark={dark} toggleTheme={toggleTheme} inboxCount={page?.assigned_count} signOutAction={data ? base : undefined} />}
             header={<Header key={target ? 'detail' : 'browse'} title={heading} filters={filters} options={page?.filters} onFilter={onFilter} onRefresh={refresh}
                sort={display.sort} onSort={onSort} onResetSort={onResetSort}
                collection={view === 'projects' ? undefined : collection} displayContent={displayContent}

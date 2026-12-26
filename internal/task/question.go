@@ -2,7 +2,6 @@ package task
 
 import (
 	"encoding/json"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -113,51 +112,4 @@ func ValidateClarificationAnswer(q ports.Question, answer string) error {
 		return nil
 	}
 	return contract.Error(ports.ErrUsage, nil)
-}
-
-// PreviewClarificationSelection builds a pre-submission impact preview for
-// structured choices (e.g. picking 2 of 3 review findings for rework). Unselected
-// items are explicitly retained as unresolved and never auto-closed, and product
-// acceptance always stays a separate operation.
-func PreviewClarificationSelection(q ports.Question, selectedIDs []string, freeText string) (ports.ClarificationSelectionPreview, error) {
-	preview := ports.ClarificationSelectionPreview{
-		QuestionID:             q.ID,
-		FreeText:               strings.TrimSpace(freeText),
-		UnselectedMarkedSolved: false,
-		RequiresSeparateAccept: true,
-	}
-	if q.Occurrence != nil {
-		preview.OccurrenceID = q.Occurrence.ID
-	}
-	if q.Clarification == nil {
-		preview.Mode = ports.ClarificationText
-		return preview, nil
-	}
-	p := q.Clarification
-	preview.Mode = p.Mode
-	chosen := map[string]bool{}
-	for _, id := range selectedIDs {
-		chosen[strings.TrimSpace(id)] = true
-	}
-	if p.Mode == ports.ClarificationSingleChoice && len(chosen) > 1 {
-		return preview, contract.Error(ports.ErrUsage, nil)
-	}
-	validCount := 0
-	for _, opt := range p.Options {
-		if chosen[opt.ID] {
-			preview.SelectedOptions = append(preview.SelectedOptions, opt)
-			validCount++
-		} else {
-			preview.UnselectedOptions = append(preview.UnselectedOptions, opt)
-		}
-	}
-	if validCount != len(chosen) {
-		return preview, contract.Error(ports.ErrUsage, nil)
-	}
-	if len(preview.SelectedOptions) == 0 && (!p.AllowFreeText || preview.FreeText == "") && p.Mode != ports.ClarificationText {
-		return preview, contract.Error(ports.ErrUsage, nil)
-	}
-	slices.SortFunc(preview.SelectedOptions, func(a, b ports.ClarificationOption) int { return strings.Compare(a.ID, b.ID) })
-	slices.SortFunc(preview.UnselectedOptions, func(a, b ports.ClarificationOption) int { return strings.Compare(a.ID, b.ID) })
-	return preview, nil
 }

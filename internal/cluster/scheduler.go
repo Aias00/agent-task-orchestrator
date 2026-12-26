@@ -67,6 +67,7 @@ func (s *Scheduler) Tick(ctx context.Context) (worked bool, err error) {
 	if command != nil && command.Kind == ports.CommandStop && command.State == ports.CommandPending {
 		return true, s.dispatch(ctx, *l, t, *command)
 	}
+	reconcileStart := time.Now()
 	c, cancel := context.WithTimeout(ctx, s.RPCTimeout)
 	snapshot, err := s.Nodes.Reconcile(c, t.Placement.Node, *l)
 	cancel()
@@ -99,6 +100,13 @@ func (s *Scheduler) Tick(ctx context.Context) (worked bool, err error) {
 	handoffLaunching := snapshot.Execution.HostCheck != nil && snapshot.Execution.HostCheck.State == ports.HostHandoffContinued &&
 		snapshot.Run != nil && snapshot.Run.State == ports.RunLaunching && snapshot.Run.Launch == nil && snapshot.Run.Executor == nil
 	if command == nil && t.Desired == "run" && (handoffPending || handoffLaunching) {
+		if s.LeaseDuration-time.Since(reconcileStart) <= s.RPCTimeout {
+			renewed, err := s.Authority.RenewTask(ctx, *l, s.LeaseDuration)
+			if err != nil {
+				return true, err
+			}
+			*l = renewed
+		}
 		c, cancel := context.WithTimeout(ctx, s.RPCTimeout)
 		out, err := s.advanceStandaloneHostCheck(c, t, *l, snapshot)
 		cancel()
@@ -175,15 +183,24 @@ func (s *Scheduler) Run(ctx context.Context, interval time.Duration, onError fun
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-timer.C:
+			var worked bool
 			if s.Parents != nil {
-				if _, err := s.Parents.Tick(ctx); err != nil && ctx.Err() == nil {
+				parentWorked, err := s.Parents.Tick(ctx)
+				worked = worked || parentWorked
+				if err != nil && ctx.Err() == nil {
 					onError(err)
 				}
 			}
-			if _, err := s.Tick(ctx); err != nil && ctx.Err() == nil {
+			taskWorked, err := s.Tick(ctx)
+			worked = worked || taskWorked
+			if err != nil && ctx.Err() == nil {
 				onError(err)
 			}
-			timer.Reset(interval)
+			if worked {
+				timer.Reset(0)
+			} else {
+				timer.Reset(interval)
+			}
 		}
 	}
 }

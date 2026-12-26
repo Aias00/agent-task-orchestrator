@@ -39,28 +39,23 @@ var legacyImports = map[string][]string{
 	"internal/contract/worker_blocker.go":               {"internal/credential"},
 	"internal/cluster/acceptance_sources.go":            {"internal/presentation"},
 	"internal/cluster/action_items.go":                  {"internal/transport/auth"},
-	"internal/cluster/execution_board.go":               {"internal/presentation/execution", "internal/transport/auth"},
-	"internal/cluster/execution_board_facts.go":         {"internal/presentation/execution"},
+	"internal/cluster/execution_board.go":               {"internal/transport/auth"},
 	"internal/cluster/grants.go":                        {"internal/transport/catalog"},
 	"internal/cluster/queries.go":                       {"internal/presentation"},
 	"internal/cluster/query_evidence.go":                {"internal/presentation"},
 	"internal/cluster/rpc.go":                           {"internal/transport/envelope"},
 	"internal/cluster/worker_blocker.go":                {"internal/presentation"},
-	"internal/storage/sqlite/board_observations.go":     {"internal/presentation/execution"},
-	"internal/storage/sqlite/execution_board.go":        {"internal/presentation/execution"},
-	"internal/storage/sqlite/execution_board_facts.go":  {"internal/presentation/execution"},
-	"internal/storage/sqlite/execution_board_parent.go": {"internal/presentation/execution"},
 
 	// These edges are retained while the existing Core implementation still
 	// uses the persistence record helpers and provider implementations directly.
 	// Keep each exception attached to one source file so a new edge cannot hide
 	// behind a package-wide allowlist.
 	"internal/task/action_items.go":                {"internal/storage/record"},
+	"internal/task/execution/execution_facts.go":   {"internal/storage/record"},
 	"internal/runtime/native.go":                   {"internal/provider"},
 	"internal/runtime/worker.go":                   {"internal/provider"},
 	"internal/application/team_resources.go":       {"internal/provider"},
 	"internal/application/team_placement.go":       {"internal/provider"},
-	"internal/application/execution_board.go":      {"internal/presentation/execution"},
 	"internal/application/team_native.go":          {"internal/storage/record"},
 	"internal/application/project_continuation.go": {"internal/storage/record"},
 	"internal/application/control.go":              {"internal/storage/record"},

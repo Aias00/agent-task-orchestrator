@@ -119,6 +119,9 @@ func wireLocalCredentialReload(services *host.Services, store *auth.ConfigStore)
 	if services.Queries.Parent != nil {
 		services.Queries.Parent.Local.RejectMaterial = guard
 	}
+	if services.ParentEngine != nil {
+		services.ParentEngine.RejectMaterial = guard
+	}
 }
 
 func wireProjectConfigReload(projects *application.Projects, store *auth.ConfigStore) {

@@ -188,11 +188,15 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 	}
 	switch op {
 	case ports.OpExecutionBoard:
+		board := g.Backend.executionBoardService()
+		if board == nil {
+			return nil, missing("ExecutionBoard")
+		}
 		q, err := validate.ExecutionBoardQuery(args)
 		if err != nil {
 			return nil, err
 		}
-		return g.Backend.executionBoardService().Page(ctx, caller, q)
+		return board.Page(ctx, caller, q)
 	case ports.OpRuntimeStatus:
 		return g.Backend.coreQueries().RuntimeStatus(ctx, caller)
 	case ports.OpRuntimeDrain:

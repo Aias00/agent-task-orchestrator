@@ -71,34 +71,6 @@ type RunEvalNotificationTimeline struct {
 	DisposedReason string     `json:"disposed_reason,omitempty"`
 }
 
-// RunEvalInterventionLabel represents one human-labeled notification/reply
-// sample for evaluating intervention precision and recall.
-type RunEvalInterventionLabel struct {
-	OccurrenceID     string `json:"occurrence_id"`
-	Destination      string `json:"destination"`
-	Expected         string `json:"expected"`          // "alert" | "quiet" | "" (unlabeled)
-	Selected         bool   `json:"selected"`          // whether policy chose to notify/reply
-	Delivered        bool   `json:"delivered"`         // whether channel confirmed send
-	DeliveryFailed   bool   `json:"delivery_failed"`   // selected but delivery failed
-	WrongReply       bool   `json:"wrong_reply"`       // reply content inaccurate
-	DeliveryAttempts int    `json:"delivery_attempts"` // >1 for same (occurrence_id, destination) => duplicate
-}
-
-// RunEvalInterventionQuality summarizes labeled intervention outcomes while
-// keeping unlabeled samples, delivery failures, and wrong replies distinct.
-type RunEvalInterventionQuality struct {
-	ShouldAlertTotal          int      `json:"should_alert_total"`
-	MissedAlerts              int      `json:"missed_alerts"`
-	MissedAlertRate           *float64 `json:"missed_alert_rate,omitempty"`
-	ShouldQuietTotal          int      `json:"should_quiet_total"`
-	FalseWakeups              int      `json:"false_wakeups"`
-	FalseWakeupRate           *float64 `json:"false_wakeup_rate,omitempty"`
-	SelectedButDeliveryFailed int      `json:"selected_but_delivery_failed"`
-	DuplicateDeliveries       int      `json:"duplicate_deliveries"`
-	WrongReplyContent         int      `json:"wrong_reply_content"`
-	UnlabeledCount            int      `json:"unlabeled_count"`
-}
-
 // RunEvalReport is the read-only execution review and quality summary for a
 // task/run. It never modifies task state, retry logic, or budgets.
 type RunEvalReport struct {

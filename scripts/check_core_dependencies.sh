@@ -2,7 +2,7 @@
 set -eu
 
 module=$(go list -m)
-deps=$(go list -deps ./internal/ports ./internal/contract ./internal/task ./internal/application ./internal/parent ./internal/runtime)
+deps=$(go list -deps ./internal/ports ./internal/contract ./internal/task ./internal/application ./internal/parent ./internal/runtime ./internal/verification ./internal/gitops)
 for pkg in $deps; do
     case "$pkg/" in
         "$module/internal/webhook/"*)

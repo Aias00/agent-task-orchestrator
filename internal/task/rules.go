@@ -7,10 +7,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
-func equalPtr[T comparable](a, b *T) bool {
-	return a == nil && b == nil || a != nil && b != nil && *a == *b
-}
-
 func HoldsChildSlot(state string) bool {
 	return slices.Contains([]string{"reserved", "preparing", "launching", "running", "unknown", "resuming", "invalidating"}, state)
 }

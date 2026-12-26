@@ -69,14 +69,14 @@ func checkApplicability(check ports.CheckReceipt, f CriterionFacts) string {
 		return "binding_mismatch"
 	case f.CheckFilesSHA256 != "" && (check.CheckFilesSHA256 != f.CheckFilesSHA256 || check.Delegated != nil || p.Event == nil):
 		return "check_files_binding_mismatch"
-	case check.Superseded || !equalPtr(b.RunID, f.RunID) ||
+	case check.Superseded || !ports.Equal(b.RunID, f.RunID) ||
 		b.Attempt != nil && f.Attempt != nil && *b.Attempt < *f.Attempt:
 		return "superseded_check"
 	case b.Base == nil || *b.Base == "":
 		return "unbound_receipt"
 	case b.ProductID == nil || *b.ProductID == "":
 		return "check_changed_snapshot"
-	case !equalPtr(b.ProductID, f.ProductID) || *b.Base != f.Base:
+	case !ports.Equal(b.ProductID, f.ProductID) || *b.Base != f.Base:
 		return "snapshot_mismatch"
 	case b.Attempt != nil && f.Attempt != nil && *b.Attempt != *f.Attempt:
 		return "attempt_mismatch"
@@ -91,16 +91,16 @@ func manualApplicability(proof ports.ProofRef, f CriterionFacts) string {
 		return "binding_mismatch"
 	case b.ProductID == nil || *b.ProductID == "" || b.Base == nil || *b.Base == "":
 		return "unbound_receipt"
-	case !equalPtr(b.ProductID, f.ProductID) || *b.Base != f.Base:
+	case !ports.Equal(b.ProductID, f.ProductID) || *b.Base != f.Base:
 		return "snapshot_mismatch"
-	case f.Generation != nil && !equalPtr(b.RunID, f.RunID):
+	case f.Generation != nil && !ports.Equal(b.RunID, f.RunID):
 		return "run_mismatch"
 	}
 	return additionalApplicability(b, f)
 }
 
 func additionalApplicability(b ports.ProofBinding, f CriterionFacts) string {
-	if b.Generation != nil && !equalPtr(b.Generation, f.Generation) {
+	if b.Generation != nil && !ports.Equal(b.Generation, f.Generation) {
 		return "generation_mismatch"
 	}
 	if b.Input != nil && (f.Inputs == nil || b.Input.Revision != f.Inputs.Revision || b.Input.Digest != f.Inputs.Digest) {
@@ -118,9 +118,9 @@ func ValidateAcceptance(record ports.TaskRecord, current *ports.ProductID, exist
 	if product.Base != record.Spec.Base || current == nil || product.ID != *current {
 		return contract.Error(ports.ErrProductChanged, &id)
 	}
-	if existing != nil && equalPtr(existing.Binding.ProductID, current) &&
+	if existing != nil && ports.Equal(existing.Binding.ProductID, current) &&
 		(existing.Binding.Base == nil || *existing.Binding.Base == product.Base) &&
-		attachment != nil && !equalPtr(previousAttachment, attachment) {
+		attachment != nil && !ports.Equal(previousAttachment, attachment) {
 		return contract.Error(ports.ErrDecisionConflict, &id)
 	}
 	return nil
@@ -201,7 +201,7 @@ func StandaloneProductGate(view ports.StatusView, run ports.RunID, product ports
 	for _, criterion := range view.Criteria {
 		proof := criterion.Source
 		bound := criterion.State == "passed" && proof != nil &&
-			equalPtr(proof.Binding.RunID, &run) && equalPtr(proof.Binding.ProductID, &product)
+			ports.Equal(proof.Binding.RunID, &run) && ports.Equal(proof.Binding.ProductID, &product)
 		switch criterion.Criterion.Kind {
 		case ports.CommandCriterion:
 			if !bound || proof.Source != ports.ProofHostCheck {

@@ -22,16 +22,3 @@ func TestFeishuNoticeHighlightsReviewRoundCircuitBreaker(t *testing.T) {
 		t.Fatalf("review budget Feishu notice = %q", got)
 	}
 }
-
-func TestRouterChatOperationAllowedStripsDestructiveAndMaintenanceOps(t *testing.T) {
-	for _, allowed := range []ports.Operation{ports.OpStatus, ports.OpList, ports.OpValidate, ports.OpSubmit, ports.OpTaskBrief, ports.OpTaskGoal} {
-		if !RouterChatOperationAllowed(allowed) {
-			t.Fatalf("expected router chat to allow %q", allowed)
-		}
-	}
-	for _, denied := range []ports.Operation{ports.OpCleanup, ports.OpLand, ports.OpRecheck, ports.OpResolve, ports.OpSetReviewer, ports.OpStop, ports.OpResume, ports.OpInputAdd} {
-		if RouterChatOperationAllowed(denied) {
-			t.Fatalf("expected router chat to block %q", denied)
-		}
-	}
-}

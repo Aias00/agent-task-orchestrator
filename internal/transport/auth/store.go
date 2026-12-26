@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"crypto/sha256"
 	"maps"
 	"slices"
 	"sync"
@@ -107,6 +108,8 @@ func cloneConfig(cfg Config) Config {
 		for channel, targets := range p.NotificationTargets {
 			p.NotificationTargets[channel] = slices.Clone(targets)
 		}
+		p.tokenDigest = sha256.Sum256([]byte(p.Token))
+		p.hasTokenDigest = true
 		cfg.Principals[name] = p
 	}
 	cfg.Repositories = maps.Clone(cfg.Repositories)

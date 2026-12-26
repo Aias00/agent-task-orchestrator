@@ -293,6 +293,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	}
 	service.Origin = host.SubmissionOrigin
 	gw.Backend.Commands = service
+	gw.Backend.Queries = service
 	if overview {
 		args["overview"] = true
 	}

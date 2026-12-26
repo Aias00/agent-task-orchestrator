@@ -23,4 +23,3 @@ node_modules/
 operator-evidence/
 *.pem
 *.key
-node_modules

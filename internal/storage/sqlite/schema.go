@@ -103,7 +103,7 @@ func MigrateLocal(ctx context.Context, path string) (int, error) {
 		if !draining {
 			return record.Error(ports.ErrBusy)
 		}
-		if _, err := tx.ExecContext(ctx, hostCheckHandoffDDL+`DROP TRIGGER IF EXISTS notifications_legacy_insert;`); err != nil {
+		if _, err := tx.ExecContext(ctx, hostCheckHandoffDDL+`CREATE INDEX IF NOT EXISTS idx_events_task_kind ON events(task_id, kind, id);`); err != nil {
 			return err
 		}
 		return setVersion(ctx, tx, ports.LocalSchemaVersion)

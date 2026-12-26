@@ -46,7 +46,6 @@ type Services struct {
 	Runtime      *RuntimeHost
 	Node         *cluster.Node
 	NodeRPC      cluster.RPCHandler
-	Cluster      cluster.Service
 	GitHub       *github.Service
 	waitLedgers  []string
 }
@@ -379,6 +378,9 @@ func (s *Services) ConfigureLocal(cfg auth.Config) error {
 	s.App.RejectMaterial = materialGuard(cfg.CredentialNames, cfg.ProtectedTokens()...)
 	if s.Queries.Parent != nil {
 		s.Queries.Parent.Local.RejectMaterial = s.App.RejectMaterial
+	}
+	if s.ParentEngine != nil {
+		s.ParentEngine.RejectMaterial = s.App.RejectMaterial
 	}
 	s.Queries.Auth, s.Queries.Repos = trust, cfg.Repositories
 	s.Gateway.Backend.Authorizer = trust

@@ -9,9 +9,12 @@ fi
 [[ -n $1 && -n $2 && ( $# == 2 || -n $4 ) ]] || { echo 'Backup paths must be nonempty.' >&2; exit 2; }
 state=$(cd -- "$1/v2" && pwd -P)
 sources=("$state/ato.db")
-for name in ato-collaboration.db ato-requests.db transport-requests.db; do
+for name in ato-workflows.db ato-collaboration.db transport-requests.db; do
     if [[ -e $state/$name ]]; then sources+=("$state/$name"); fi
 done
+if [[ -e $state/cluster-node/node-journal.db ]]; then
+    sources+=("$state/cluster-node/node-journal.db")
+fi
 if [[ $# == 4 ]]; then
     webhook=$(cd -- "$4" && pwd -P)
     sources+=("$webhook/webhook.sqlite3")

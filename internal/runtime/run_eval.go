@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -234,59 +235,6 @@ func DeduplicateToolCalls(events []ports.Event) int {
 	return len(seen)
 }
 
-// EvaluateInterventionSamples computes missed-alert and false-wakeup rates on
-// human-labeled samples without marking unlabeled events as correct or counting
-// necessary alerts to distinct destinations as duplicates.
-func EvaluateInterventionSamples(samples []ports.RunEvalInterventionLabel) ports.RunEvalInterventionQuality {
-	var out ports.RunEvalInterventionQuality
-	type destKey struct {
-		occurrence  string
-		destination string
-	}
-	seenDeliveries := map[destKey]int{}
-	for _, s := range samples {
-		if s.Selected && s.DeliveryFailed {
-			out.SelectedButDeliveryFailed++
-		}
-		if s.WrongReply {
-			out.WrongReplyContent++
-		}
-		if s.Delivered && s.OccurrenceID != "" && s.Destination != "" {
-			k := destKey{occurrence: s.OccurrenceID, destination: s.Destination}
-			attempts := max(1, s.DeliveryAttempts)
-			seenDeliveries[k] += attempts
-		}
-		switch s.Expected {
-		case "alert":
-			out.ShouldAlertTotal++
-			if !s.Selected {
-				out.MissedAlerts++
-			}
-		case "quiet":
-			out.ShouldQuietTotal++
-			if s.Selected {
-				out.FalseWakeups++
-			}
-		default:
-			out.UnlabeledCount++
-		}
-	}
-	for _, count := range seenDeliveries {
-		if count > 1 {
-			out.DuplicateDeliveries += count - 1
-		}
-	}
-	if out.ShouldAlertTotal > 0 {
-		rate := float64(out.MissedAlerts) / float64(out.ShouldAlertTotal)
-		out.MissedAlertRate = &rate
-	}
-	if out.ShouldQuietTotal > 0 {
-		rate := float64(out.FalseWakeups) / float64(out.ShouldQuietTotal)
-		out.FalseWakeupRate = &rate
-	}
-	return out
-}
-
 // ReadRunEval projects a strictly read-only execution review summary for one
 // task/run directly from stored events, questions, checks, and context facts.
 func ReadRunEval(
@@ -335,9 +283,13 @@ func ReadRunEval(
 		after = &last
 	}
 
+	type verificationOpenSpan struct {
+		start  time.Time
+		source string
+	}
 	var intervals []ports.RunEvalInterval
 	workerOpen := map[ports.EventID]time.Time{}
-	checkOpen := map[ports.EventID]time.Time{}
+	checkOpen := map[ports.EventID]verificationOpenSpan{}
 	notices := map[string]*ports.RunEvalNotificationTimeline{}
 	var noticeOrder []string
 	ensureNotice := func(id string) *ports.RunEvalNotificationTimeline {
@@ -414,7 +366,27 @@ func ReadRunEval(
 				}
 			}
 		case "verification_dispatch_open":
-			checkOpen[e.Ref.ID] = at
+			var d struct {
+				Source string `json:"source"`
+			}
+			_ = json.Unmarshal(e.Detail, &d)
+			checkOpen[e.Ref.ID] = verificationOpenSpan{start: at, source: d.Source}
+		case "verification_dispatch_resolved":
+			var d struct {
+				Source     string        `json:"source"`
+				DispatchID ports.EventID `json:"dispatch_id"`
+			}
+			if json.Unmarshal(e.Detail, &d) == nil {
+				if span, ok := checkOpen[d.DispatchID]; ok {
+					s, end := span.start, at
+					cat := "host_check"
+					if span.source == "reviewer" || d.Source == "reviewer" {
+						cat = "review"
+					}
+					intervals = append(intervals, ports.RunEvalInterval{Branch: string(runID), Category: cat, StartAt: &s, EndAt: &end})
+					delete(checkOpen, d.DispatchID)
+				}
+			}
 		case "checks_finished":
 			enteredChecks = true
 			var d struct {
@@ -435,20 +407,21 @@ func ReadRunEval(
 					checkRounds[round] = cr
 				}
 				cr.FailedCriteria = append(cr.FailedCriteria, d.FailedCriteria...)
-				if start, ok := checkOpen[d.DispatchID]; ok {
-					s, end := start, at
+				if span, ok := checkOpen[d.DispatchID]; ok {
+					s, end := span.start, at
 					intervals = append(intervals, ports.RunEvalInterval{Branch: string(runID), Category: "host_check", StartAt: &s, EndAt: &end})
 					delete(checkOpen, d.DispatchID)
 				}
 			}
 		case "worker_usage":
 			var d struct {
-				Attempt     ports.Attempt `json:"attempt"`
-				Provider    string        `json:"provider"`
-				Source      string        `json:"source"`
-				Scope       string        `json:"scope"`
-				Mode        string        `json:"mode"`
-				TotalTokens *int64        `json:"total_tokens"`
+				Attempt      ports.Attempt `json:"attempt"`
+				Provider     string        `json:"provider"`
+				Source       string        `json:"source"`
+				Scope        string        `json:"scope"`
+				ThreadSHA256 string        `json:"thread_sha256"`
+				Mode         string        `json:"mode"`
+				TotalTokens  *int64        `json:"total_tokens"`
 			}
 			if json.Unmarshal(e.Detail, &d) == nil {
 				if d.TotalTokens == nil {
@@ -457,7 +430,7 @@ func ReadRunEval(
 				}
 				hasTokens = true
 				if d.Mode == "cumulative" {
-					key := string(runID) + "|" + d.Provider + "|" + d.Source + "|" + d.Scope
+					key := string(runID) + "|" + strconv.Itoa(int(d.Attempt)) + "|" + d.Provider + "|" + d.Source + "|" + d.Scope + "|" + d.ThreadSHA256
 					if prev, ok := usageSeen[key]; !ok || e.Ref.ID > prev.id {
 						usageSeen[key] = struct {
 							id     ports.EventID
@@ -475,9 +448,13 @@ func ReadRunEval(
 		s := start
 		intervals = append(intervals, ports.RunEvalInterval{Branch: string(runID), Category: "execution", StartAt: &s})
 	}
-	for _, start := range checkOpen {
-		s := start
-		intervals = append(intervals, ports.RunEvalInterval{Branch: string(runID), Category: "host_check", StartAt: &s})
+	for _, span := range checkOpen {
+		s := span.start
+		cat := "host_check"
+		if span.source == "reviewer" {
+			cat = "review"
+		}
+		intervals = append(intervals, ports.RunEvalInterval{Branch: string(runID), Category: cat, StartAt: &s})
 	}
 	for _, q := range questions {
 		if q.RunID == nil || *q.RunID != runID {

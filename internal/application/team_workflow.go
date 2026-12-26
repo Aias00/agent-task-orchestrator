@@ -10,13 +10,7 @@ import (
 )
 
 func sameTeamTarget(a, b ports.TeamTaskTarget) bool {
-	if a.TaskID != b.TaskID {
-		return false
-	}
-	if a.ChildTaskID == nil || b.ChildTaskID == nil {
-		return a.ChildTaskID == b.ChildTaskID
-	}
-	return *a.ChildTaskID == *b.ChildTaskID
+	return a.TaskID == b.TaskID && ports.Equal(a.ChildTaskID, b.ChildTaskID)
 }
 
 func (a *Projects) ReadIssueWorkflow(ctx context.Context, c ports.Caller, id ports.IssueID) (*ports.IssueWorkflow, error) {

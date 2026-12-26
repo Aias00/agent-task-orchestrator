@@ -71,7 +71,11 @@ func (g *Gateway) projectIntervention(ctx context.Context, caller ports.Caller, 
 
 	p, authenticated := auth.PrincipalFromContext(ctx)
 	if authenticated && p.Name == caller.Principal && p.Authority == caller.Authority && p.HasScope(ports.OpBoardNotificationRead) {
-		group, err := g.Backend.executionBoardService().Group(ctx, caller, root)
+		board := g.Backend.executionBoardService()
+		if board == nil {
+			return nil
+		}
+		group, err := board.Group(ctx, caller, root)
 		if err == nil {
 			cards := append([]ports.ExecutionCard{group.Root}, group.Members...)
 			if group.FinalAcceptance != nil {

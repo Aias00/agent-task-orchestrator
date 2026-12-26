@@ -1,5 +1,3 @@
-'use client';
-
 import { useLocale } from '@/locale-provider';
 
 import * as React from 'react';

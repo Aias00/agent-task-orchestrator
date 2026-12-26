@@ -136,7 +136,7 @@ func operationInPhase(op ports.Operation, phase ToolPhase) bool {
 	case PhasePlanning:
 		switch op {
 		case ports.OpRepositories, ports.OpNodes, ports.OpValidate, ports.OpSubmit,
-			ports.OpList, ports.OpTaskBrief, ports.OpTaskGoal,
+			ports.OpList,
 			catalog.TemplateList, catalog.DraftList, catalog.DraftSave,
 			catalog.TeamResources, catalog.TeamAgentPreview:
 			return true
@@ -149,7 +149,6 @@ func operationInPhase(op ports.Operation, phase ToolPhase) bool {
 			ports.OpDiff, ports.OpReviews, ports.OpTrace, ports.OpEvidence,
 			ports.OpInputList, ports.OpReceipts, ports.OpBinding,
 			ports.OpArtifact, ports.OpArtifactRead,
-			ports.OpTaskBrief, ports.OpTaskChanges, ports.OpTaskEvent, ports.OpTaskGoal,
 			catalog.ProjectInsights, catalog.IssueInsights, catalog.TeamTaskFacts:
 			return true
 		default:
@@ -159,7 +158,7 @@ func operationInPhase(op ports.Operation, phase ToolPhase) bool {
 		switch op {
 		case ports.OpInbox, ports.OpActionItems, ports.OpAnswer, ports.OpAccept,
 			ports.OpDecisionReceipt, ports.OpRecover, ports.OpStop, ports.OpResume,
-			ports.OpResolve, ports.OpInputAdd, ports.OpReceiptAck, ports.OpAsk,
+			ports.OpResolve, ports.OpInputAdd, ports.OpReceiptAck,
 			ports.OpRecheck, ports.OpLand, ports.OpCleanup,
 			ports.OpRuntimeStatus, ports.OpRuntimeDrain,
 			ports.OpStatus, ports.OpEvidence, ports.OpTrace, ports.OpReviews:
@@ -181,7 +180,7 @@ func operationInRole(op ports.Operation, role string) bool {
 		case ports.OpList, ports.OpStatus, ports.OpActivity, ports.OpTaskSurface,
 			ports.OpDiff, ports.OpReviews, ports.OpTrace, ports.OpEvidence,
 			ports.OpInputList, ports.OpReceipts, ports.OpInbox, ports.OpActionItems,
-			ports.OpDecisionReceipt, ports.OpTaskBrief, ports.OpTaskGoal,
+			ports.OpDecisionReceipt,
 			ports.OpArtifact, ports.OpArtifactRead:
 			return true
 		default:
@@ -289,13 +288,13 @@ func summarizeInputSchema(raw any) json.RawMessage {
 	if props, ok := doc["properties"].(map[string]any); ok && len(props) > 0 {
 		shallow := make(map[string]any, len(props))
 		for name, val := range props {
-			propType := "any"
 			if m, ok := val.(map[string]any); ok {
 				if t, ok := m["type"].(string); ok && t != "" {
-					propType = t
+					shallow[name] = map[string]string{"type": t}
+					continue
 				}
 			}
-			shallow[name] = map[string]string{"type": propType}
+			shallow[name] = map[string]any{}
 		}
 		summary["properties"] = shallow
 	}

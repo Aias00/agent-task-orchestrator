@@ -50,11 +50,9 @@ type AttributionRequestSubmission struct {
 // AttributionResourceAuthorization answers Q2: who authorized which resources.
 type AttributionResourceAuthorization struct {
 	Status                AttributionStatus       `json:"status"`
-	RepositoryAlias       RepoAlias               `json:"repository_alias,omitempty"`
-	NodeID                *NodeID                 `json:"node_id,omitempty"`
-	TemplateStatus        AttributionStatus       `json:"template_status"`
-	Template              *TaskTemplateProvenance `json:"template,omitempty"`
-	SandboxMode           SandboxMode             `json:"sandbox_mode,omitempty"`
+	RepositoryAlias       RepoAlias         `json:"repository_alias,omitempty"`
+	NodeID                *NodeID           `json:"node_id,omitempty"`
+	SandboxMode           SandboxMode       `json:"sandbox_mode,omitempty"`
 	NetworkAccess         *bool                   `json:"network_access,omitempty"`
 	CommitOnCompletion    bool                    `json:"commit_on_completion"`
 	PushOnCompletion      bool                    `json:"push_on_completion"`

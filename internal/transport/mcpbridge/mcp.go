@@ -85,7 +85,8 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 	hasResources := gw.ProjectResourceBackend() != nil
 	for op, meta := range catalog.ServerOperations(principal.Authority, gw.Backend.Automation != nil) {
 		_, workbench := catalog.WorkbenchFields[op]
-		if meta.MCPTool == "" || (workbench || catalog.Collaboration(op)) && !gw.Backend.WorkbenchConfigured() ||
+		_, historical := catalog.HistoricalOperations[op]
+		if meta.MCPTool == "" || (workbench || historical || catalog.Collaboration(op)) && !gw.Backend.WorkbenchConfigured() ||
 			catalog.IsResourceOperation(op) && !hasResources {
 			continue
 		}

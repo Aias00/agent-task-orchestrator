@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { CircleDot, X } from 'lucide-react';
 import { responsibleLabel } from '@/board-data';
 import { insightsBreakdown } from '@/board-insights';
@@ -44,7 +44,7 @@ export function InsightsPanel({ view, collection, insights, phase, loading, fail
    const step = Math.ceil(peak / 4);
    const ticks = Array.from({ length: Math.ceil(peak / step) + 1 }, (_, index) => index * step);
    const top = ticks[ticks.length - 1];
-   const tickLabel = new Intl.NumberFormat(locale, { notation: 'compact' });
+   const tickLabel = useMemo(() => new Intl.NumberFormat(locale, { notation: 'compact' }), [locale]);
    const label = t('insights');
    const contents = <>
       <header className="shrink-0 border-b px-4 pt-4 pb-3">

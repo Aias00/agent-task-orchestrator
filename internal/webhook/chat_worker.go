@@ -215,7 +215,9 @@ func (w chatWorker) step(ctx context.Context) (bool, error) {
 				return finish(reply, "done", "chat_replied")
 			}
 		case d.NoReply:
-			return finish("", "done", "no_reply")
+			if !c.message.direct {
+				return finish("", "done", "no_reply")
+			}
 		case d.CleanupFirst > 0:
 			if evidenceRequested {
 				return finish("请引用要执行的编号清理清单。", "done", "cleanup_list_missing")

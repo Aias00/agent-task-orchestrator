@@ -5,7 +5,6 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
@@ -163,7 +162,7 @@ func terminalExecutionStop(state ports.TaskState) bool {
 }
 
 func sameExecutionRun(a, b ports.ExecutionBinding) bool {
-	return a.TaskID != "" && a.TaskID == b.TaskID && record.Equal(a.RunID, b.RunID) && record.Equal(a.Generation, b.Generation)
+	return a.TaskID != "" && a.TaskID == b.TaskID && ports.Equal(a.RunID, b.RunID) && ports.Equal(a.Generation, b.Generation)
 }
 
 func sameExecutionProduct(a ports.ExecutionProductBinding, b *ports.ExecutionProductBinding) bool {
