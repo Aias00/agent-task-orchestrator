@@ -141,7 +141,7 @@ func (e *Engine) graphRepair(ctx context.Context, caller ports.Caller, key ports
 		}
 		if occupies(child.State) || child.State == "waiting_input" {
 			if apply {
-				if child.State == "unknown" {
+				if child.State == "unknown" && (req.RepairChild == "" || req.Final != nil) {
 					return out, contract.Error(ports.ErrRequestUnresolved, &child.Task.ID)
 				}
 				return out, contract.Error(ports.ErrBusy, &child.Task.ID)
