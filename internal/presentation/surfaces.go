@@ -101,6 +101,9 @@ func InboxRow(q ports.Question) map[string]any {
 		raw, _ := json.Marshal(q.Occurrence)
 		out["occurrence"] = json.RawMessage(raw)
 	}
+	if q.Clarification != nil {
+		out["clarification"] = q.Clarification
+	}
 	return out
 }
 

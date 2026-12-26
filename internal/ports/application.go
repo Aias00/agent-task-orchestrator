@@ -131,13 +131,14 @@ type CleanupRequest struct {
 }
 
 type AskRequest struct {
-	TaskID       TaskID
-	Key          *RequestKey
-	Kind         string
-	Question     string
-	Reason       string
-	Continuation *string
-	PurposeRef   *string
+	TaskID        TaskID
+	Key           *RequestKey
+	Kind          string
+	Question      string
+	Reason        string
+	Continuation  *string
+	PurposeRef    *string
+	Clarification *ClarificationPrompt `json:"clarification,omitempty"`
 }
 
 type ReviewerRequest struct {
@@ -502,8 +503,9 @@ type Question struct {
 	Answer       *string
 	OpenedAt     time.Time
 	ResolvedAt   *time.Time
-	Occurrence   *DecisionOccurrence `json:",omitempty"`
-	Decision     *DecisionReceipt    `json:",omitempty"`
+	Occurrence    *DecisionOccurrence  `json:",omitempty"`
+	Decision      *DecisionReceipt     `json:",omitempty"`
+	Clarification *ClarificationPrompt `json:"clarification,omitempty"`
 
 	AnswerRequestSHA256 SHA256 `json:"-"` // Private binding to the request that recorded the answer.
 }

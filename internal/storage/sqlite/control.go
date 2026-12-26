@@ -24,18 +24,26 @@ const questionFields = `id,task_id,kind,question,reason,continuation,purpose_ref
 	(SELECT json_extract(e.detail_json,'$.occurrence') FROM events e WHERE e.task_id=questions.task_id
 	AND e.kind='question_opened' AND json_extract(e.detail_json,'$.request_id')=questions.id ORDER BY e.id DESC LIMIT 1),
 	(SELECT e.detail_json FROM events e WHERE e.task_id=questions.task_id
-	AND e.kind='question_answered' AND json_extract(e.detail_json,'$.request_id')=questions.id ORDER BY e.id DESC LIMIT 1)`
+	AND e.kind='question_answered' AND json_extract(e.detail_json,'$.request_id')=questions.id ORDER BY e.id DESC LIMIT 1),
+	(SELECT json_extract(e.detail_json,'$.clarification') FROM events e WHERE e.task_id=questions.task_id
+	AND e.kind='question_opened' AND json_extract(e.detail_json,'$.request_id')=questions.id ORDER BY e.id DESC LIMIT 1)`
 
 func scanQuestion(row scanner) (q ports.Question, err error) {
 	var at float64
 	var answered *float64
-	var occurrence, answerEvent *string
-	err = row.Scan(&q.ID, &q.TaskID, &q.Kind, &q.Text, &q.Reason, &q.Continuation, &q.PurposeRef, &q.Answer, &q.State, &at, &answered, &q.RunID, &occurrence, &answerEvent)
+	var occurrence, answerEvent, clarification *string
+	err = row.Scan(&q.ID, &q.TaskID, &q.Kind, &q.Text, &q.Reason, &q.Continuation, &q.PurposeRef, &q.Answer, &q.State, &at, &answered, &q.RunID, &occurrence, &answerEvent, &clarification)
 	if err != nil {
 		return
 	}
 	if occurrence != nil {
 		q.Occurrence, err = record.Decode[*ports.DecisionOccurrence](*occurrence)
+		if err != nil {
+			return
+		}
+	}
+	if clarification != nil {
+		q.Clarification, err = record.Decode[*ports.ClarificationPrompt](*clarification)
 		if err != nil {
 			return
 		}
@@ -212,6 +220,11 @@ func (s *Local) RecordAnswer(ctx context.Context, id ports.TaskID, req ports.Ans
 		}
 		if q.Kind == ports.ReviewBudgetQuestion {
 			if _, err := task.ReviewBudget(req.Answer); err != nil {
+				return err
+			}
+		}
+		if q.Clarification != nil {
+			if err := task.ValidateClarificationAnswer(q, req.Answer); err != nil {
 				return err
 			}
 		}
@@ -683,7 +696,11 @@ func (s *Local) insertQuestion(ctx context.Context, tx *sql.Tx, t taskRow, q por
 	if e != nil {
 		return e
 	}
-	if _, e := s.event(ctx, tx, q.TaskID, q.RunID, "question_opened", map[string]any{"request_id": q.ID, "kind": q.Kind, "occurrence": occurrence}); e != nil {
+	detail := map[string]any{"request_id": q.ID, "kind": q.Kind, "occurrence": occurrence}
+	if q.Clarification != nil {
+		detail["clarification"] = q.Clarification
+	}
+	if _, e := s.event(ctx, tx, q.TaskID, q.RunID, "question_opened", detail); e != nil {
 		return e
 	}
 	return nil

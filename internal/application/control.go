@@ -142,7 +142,7 @@ func (a *Local) openTaskQuestion(ctx context.Context, id ports.TaskID, questionI
 	}
 	return a.Control.OpenQuestion(ctx, ports.Question{
 		ID: questionID, TaskID: id, RunID: run, Kind: req.Kind, Text: req.Question, Reason: req.Reason,
-		Continuation: req.Continuation, PurposeRef: req.PurposeRef,
+		Continuation: req.Continuation, PurposeRef: req.PurposeRef, Clarification: req.Clarification,
 	}, nil)
 }
 

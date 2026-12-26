@@ -115,10 +115,11 @@ type TaskDependency struct {
 }
 
 type TaskQuestion struct {
-	ID         ports.RequestID `json:"question_id"`
-	Occurrence string          `json:"occurrence_id,omitempty"`
-	Text       string          `json:"text,omitempty"`
-	At         time.Time       `json:"opened_at"`
+	ID            ports.RequestID            `json:"question_id"`
+	Occurrence    string                     `json:"occurrence_id,omitempty"`
+	Text          string                     `json:"text,omitempty"`
+	At            time.Time                  `json:"opened_at"`
+	Clarification *ports.ClarificationPrompt `json:"clarification,omitempty"`
 }
 
 type TaskInputSummary struct {
@@ -392,6 +393,7 @@ func surfaceRow(view ports.StatusView, inbox *ports.Page[ports.Question], includ
 			}
 			if includeText {
 				row.Text = q.Text
+				row.Clarification = q.Clarification
 			}
 			out.Questions = append(out.Questions, row)
 		}
