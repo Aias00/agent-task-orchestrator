@@ -146,7 +146,7 @@ func TestTeamWorkflowGraphCASAndStop(t *testing.T) {
 	child := teamChild(t, initial, "up")
 	req := ports.GraphRepair{Target: ports.TeamTaskTarget{TaskID: initial.Task.ID, ChildTaskID: &child.Task.ID}, Reason: "Restore the original contract", RepairChild: "fix", Epoch: initial.Epoch}
 	_, err := e.GraphRepairLocal(f.ctx, actor, "unknown-dependent", req, true)
-	requireCode(t, err, ports.ErrRequestUnresolved)
+	requireCode(t, err, ports.ErrBusy)
 	before, err := p.Parent(f.ctx, initial.Task.ID)
 	must(t, err)
 	if len(before.Graph) != 0 || teamChild(t, before, "down").State != "unknown" {

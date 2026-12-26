@@ -35,6 +35,7 @@ type installedWorker struct {
 type workerChange struct {
 	ID      ports.SHA256               `json:"id"`
 	Old     installedWorker            `json:"old"`
+	Next    *installedWorker           `json:"next,omitempty"`
 	Witness ports.SHA256               `json:"witness"`
 	Receipt ports.WorkerVersionReceipt `json:"receipt"`
 }
@@ -385,6 +386,12 @@ func (m *WorkerVersions) rollback(ctx context.Context, state workerReleaseState,
 	change := state.Pending
 	out := change.Receipt
 	out.Result, out.Stage, out.Rollback = "failed", stage, "failed"
+	// A repair may have replaced the active directory in place. Restore
+	// its contents before reselecting or probing the previous release.
+	if err := m.restoreRelease(change); err != nil {
+		out.Stage = "rollback_record"
+		return out, nil
+	}
 	// Persist the restored selection before probing. Keep the pending
 	// receipt until the recovery result is durable.
 	state.install(out.Provider, change.Old)
@@ -482,11 +489,18 @@ func (m *WorkerVersions) Upgrade(ctx context.Context, node ports.NodeBinding, q 
 		m.publishWorker(q.Provider, before.report)
 		return record("already_current", "")
 	}
-	state.Pending = &workerChange{ID: id, Old: state.Active[q.Provider], Witness: before.witness, Receipt: r}
+	backup := m.releaseBackup(id)
+	if _, err := os.Lstat(backup); !errors.Is(err, os.ErrNotExist) {
+		return record("failed", "staging")
+	}
+	state.Pending = &workerChange{ID: id, Old: state.Active[q.Provider], Next: &next, Witness: before.witness, Receipt: r}
 	if err := m.write(state); err != nil {
 		return r, contract.Error(ports.ErrStateCorrupt, nil)
 	}
-	if stage := m.stage(ctx, release, dir); stage != "" {
+	if stage := m.stage(ctx, release, dir, backup); stage != "" {
+		if stage == "staging" {
+			return m.rollback(ctx, state, stage)
+		}
 		state.Pending = nil
 		return record("failed", stage)
 	}
@@ -514,11 +528,40 @@ func (m *WorkerVersions) Upgrade(ctx context.Context, node ports.NodeBinding, q 
 		state.Pending = pending
 		return m.rollback(ctx, state, "commit")
 	}
+	// The selection and successful receipt are now durable.
+	_ = os.RemoveAll(backup)
 	m.publishWorker(q.Provider, after.report)
 	return out, nil
 }
 
-func (m *WorkerVersions) stage(ctx context.Context, release workerRelease, dir string) string {
+func (m *WorkerVersions) releaseBackup(id ports.SHA256) string {
+	return filepath.Join(m.root(), ".previous-"+string(id))
+}
+
+func (m *WorkerVersions) restoreRelease(change *workerChange) error {
+	if change.Next == nil { // Pending changes written before directory replacement.
+		return nil
+	}
+	dir := workerReleasePath(m.root(), change.Receipt.Provider, *change.Next)
+	if dir == "" || !contract.ValidSHA(change.ID) {
+		return os.ErrInvalid
+	}
+	backup := m.releaseBackup(change.ID)
+	if _, err := os.Lstat(backup); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	if err := os.Rename(backup, dir); err != nil {
+		return err
+	}
+	return syncWorkerDirectory(m.root())
+}
+
+func (m *WorkerVersions) stage(ctx context.Context, release workerRelease, dir, backup string) string {
 	tmp, err := os.MkdirTemp(m.root(), ".stage-")
 	if err != nil {
 		return "staging"
@@ -545,38 +588,19 @@ func (m *WorkerVersions) stage(ctx context.Context, release workerRelease, dir s
 	if stage := m.verifyPackageSandbox(ctx, release.Provider, candidate, release.Version); stage != "" {
 		return "candidate_" + stage
 	}
-	return m.installWorkerRelease(candidate, dir)
+	return m.installWorkerRelease(candidate, dir, backup)
 }
 
-// installWorkerRelease replaces any existing entry at dir with the validated
-// candidate, restoring the previous entry if the swap fails.
-func (m *WorkerVersions) installWorkerRelease(candidate, dir string) string {
-	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
-		if os.Rename(candidate, dir) != nil || syncWorkerDirectory(m.root()) != nil {
+// Keep the old entry at a path that Recover can derive from the pending change.
+func (m *WorkerVersions) installWorkerRelease(candidate, dir, backup string) string {
+	if _, err := os.Lstat(dir); err == nil {
+		if os.Rename(dir, backup) != nil || syncWorkerDirectory(m.root()) != nil {
 			return "staging"
 		}
-		return ""
-	} else if err != nil {
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return "staging"
 	}
-	backup, err := os.MkdirTemp(m.root(), ".previous-")
-	if err != nil || os.Remove(backup) != nil {
-		return "staging"
-	}
-	if os.Rename(dir, backup) != nil {
-		return "staging"
-	}
-	if os.Rename(candidate, dir) != nil {
-		_ = os.Rename(backup, dir)
-		return "staging"
-	}
-	if syncWorkerDirectory(m.root()) != nil {
-		if os.Rename(dir, candidate) == nil {
-			_ = os.Rename(backup, dir)
-		}
-		return "staging"
-	}
-	if os.RemoveAll(backup) != nil {
+	if os.Rename(candidate, dir) != nil || syncWorkerDirectory(m.root()) != nil {
 		return "staging"
 	}
 	return ""
