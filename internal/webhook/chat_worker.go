@@ -20,6 +20,7 @@ const chatInstructions = `You are the assistant replying to a Feishu conversatio
 
 Return a JSON object with exactly one of these fields:
 - {"reply":"natural user-facing text"} for an answer or a specific clarifying question.
+- {"no_reply":true} only for optional chatter in an authorized group conversation where no task request, progress question, or follow-up on a prior bot reply is present. Never use no_reply for explicit questions, follow-ups, errors, or task notifications.
 - {"inspect":"alias"} to request current Git worktree facts for one allowed evidence alias. Inspect before answering questions about live worktrees. If the target is genuinely ambiguous, ask. The facts show the local reference and whether each recorded HEAD is reachable from it. Distinguish dirty, locked, prunable, detached, the main checkout, ATO-managed branches and unknown observations. Present candidates only when the evidence supports them, and explain that current Git facts cannot establish whether a checkout is used. For ATO-managed branches, the cleanup ledger must be eligible even to suggest a candidate for ATO cleanup. ATO still needs to verify retained work before removal. Never suggest removing those checkouts with Git directly. A truncated inventory is partial.
 - {"cleanup_list":"alias"} to list worktrees eligible for cleanup. The gateway persists and displays the ordered candidates.
 - {"cleanup_first":8} only when the latest user explicitly instructs you to clean the first 8 worktrees from that list. Use the actual requested count. Questions and negated requests are not cleanup instructions.
@@ -213,6 +214,8 @@ func (w chatWorker) step(ctx context.Context) (bool, error) {
 			if reply := w.host.cfg.redactChat(d.Reply); ValidMaterial(reply, maxChatReplyBytes) {
 				return finish(reply, "done", "chat_replied")
 			}
+		case d.NoReply:
+			return finish("", "done", "no_reply")
 		case d.CleanupFirst > 0:
 			if evidenceRequested {
 				return finish("请引用要执行的编号清理清单。", "done", "cleanup_list_missing")

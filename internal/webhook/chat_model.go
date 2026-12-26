@@ -92,6 +92,7 @@ type chatDecision struct {
 	CleanupFirst int         `json:"cleanup_first"`
 	CleanupList  string      `json:"cleanup_list"`
 	Reply        string      `json:"reply"`
+	NoReply      bool        `json:"no_reply"`
 	Inspect      string      `json:"inspect"`
 	Action       *chatAction `json:"action"`
 }
@@ -175,6 +176,8 @@ func parseChatDecision(content string) (chatDecision, error) {
 	d.Reply = strings.TrimSpace(d.Reply)
 	switch {
 	case ValidMaterial(d.Reply, maxChatReplyBytes):
+		return d, nil
+	case d.NoReply:
 		return d, nil
 	case contract.ValidAlias(d.Inspect), contract.ValidAlias(d.CleanupList), d.CleanupFirst > 0:
 		return d, nil

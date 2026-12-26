@@ -289,6 +289,22 @@ func (q *LocalQueries) evidence(ctx context.Context, req ports.EvidenceRequest, 
 		}
 		view.Document, err = json.Marshal(manifest)
 		return view, err
+	case ports.EvidenceRunEval:
+		taskID := row.Summary.Task.ID
+		questions, err := q.Store.Questions(ctx, &taskID, nil)
+		if err != nil {
+			return view, err
+		}
+		checks, err := q.Store.CheckHistory(ctx, taskID)
+		if err != nil {
+			return view, err
+		}
+		report, err := runtime.ReadRunEval(ctx, q.Store, q.Store, row, run, questions, checks)
+		if err != nil {
+			return view, err
+		}
+		view.Document, err = json.Marshal(report)
+		return view, err
 	case ports.EvidenceRunUsage, ports.EvidenceTimeline:
 		cursor, limit := int64(0), 20
 		if req.Cursor != nil {
