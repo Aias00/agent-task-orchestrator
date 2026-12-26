@@ -545,11 +545,38 @@ func (m *WorkerVersions) stage(ctx context.Context, release workerRelease, dir s
 	if stage := m.verifyPackageSandbox(ctx, release.Provider, candidate, release.Version); stage != "" {
 		return "candidate_" + stage
 	}
+	return m.installWorkerRelease(candidate, dir)
+}
+
+// installWorkerRelease replaces any existing entry at dir with the validated
+// candidate, restoring the previous entry if the swap fails.
+func (m *WorkerVersions) installWorkerRelease(candidate, dir string) string {
 	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
 		if os.Rename(candidate, dir) != nil || syncWorkerDirectory(m.root()) != nil {
 			return "staging"
 		}
+		return ""
 	} else if err != nil {
+		return "staging"
+	}
+	backup, err := os.MkdirTemp(m.root(), ".previous-")
+	if err != nil || os.Remove(backup) != nil {
+		return "staging"
+	}
+	if os.Rename(dir, backup) != nil {
+		return "staging"
+	}
+	if os.Rename(candidate, dir) != nil {
+		_ = os.Rename(backup, dir)
+		return "staging"
+	}
+	if syncWorkerDirectory(m.root()) != nil {
+		if os.Rename(dir, candidate) == nil {
+			_ = os.Rename(backup, dir)
+		}
+		return "staging"
+	}
+	if os.RemoveAll(backup) != nil {
 		return "staging"
 	}
 	return ""
