@@ -132,7 +132,8 @@ func allowsPrincipal(ctx context.Context, caller ports.Caller, required bool, op
 	}
 	p, ok := auth.PrincipalFromContext(ctx)
 	if !ok {
-		return !required
+		// Missing verified principals fail closed even when required is false.
+		return false
 	}
 	if required && (p.Name != caller.Principal || p.Authority != caller.Authority) {
 		return false

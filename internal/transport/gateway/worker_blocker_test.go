@@ -113,9 +113,12 @@ func TestDetailedTaskSurfaceRechecksWorkerBlockersAfterInbox(t *testing.T) {
 				return !bytes.Equal(provider.Redact(raw, protected()), raw)
 			}}}
 			caller := auth.LocalCaller()
+			ctx := t.Context()
 			if backend == "cluster" {
 				policy = cluster.Service{CurrentProtectedValues: protected}
 				caller = ports.Caller{Principal: "fixture", Authority: ports.ClusterAuthority, Origin: ports.OriginREST}
+				ctx = auth.WithPrincipal(ctx, auth.Principal{Name: "fixture", Authority: ports.ClusterAuthority,
+					Scopes: map[ports.Scope]bool{ports.ScopeRead: true}})
 			}
 			view := blockerParent(t, rotatedFixture)
 			stage := 0
@@ -139,7 +142,7 @@ func TestDetailedTaskSurfaceRechecksWorkerBlockersAfterInbox(t *testing.T) {
 				store.Swap(blockerConfig(lateFixture))
 			}}
 			g := gateway.Gateway{Backend: gateway.Backend{Queries: q, Authorizer: blockerAuthorizer(func(ports.Operation) {}), Projector: presentation.New()}}
-			result := g.Call(t.Context(), caller, ports.OpTaskSurface, map[string]any{"task_id": string(view.Task.Task.ID), "details": true})
+			result := g.Call(ctx, caller, ports.OpTaskSurface, map[string]any{"task_id": string(view.Task.Task.ID), "details": true})
 			var out presentation.TaskSurface
 			if stage != 3 || !result.OK || json.Unmarshal(result.Data, &out) != nil || out.Details == nil || len(out.Members) != 3 {
 				t.Fatalf("expected the full detailed surface, got %+v", result.Error)
