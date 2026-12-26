@@ -245,7 +245,6 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 		Queries:    queries,
 		Health:     queries,
 		Authorizer: auth,
-		Journal:    journal,
 		Ingress:    journal,
 		Codec:      codec,
 		Projector:  proj,

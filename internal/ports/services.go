@@ -5,13 +5,6 @@ import (
 	"time"
 )
 
-// CoreService is the application boundary for task admission, execution,
-// verification, parent DAG control, and acceptance.
-type CoreService interface {
-	TaskCommands
-	TaskQueries
-}
-
 // ProjectWorkbenchService owns issue, team, draft, and task-surface
 // coordination. It does not own Core task lifecycle state.
 type ProjectWorkbenchService interface {

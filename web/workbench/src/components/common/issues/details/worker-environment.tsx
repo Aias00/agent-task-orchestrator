@@ -5,7 +5,6 @@ import { useLocale } from '@/locale-provider';
 import {
    diagnosticSources as sources,
    diagnosticStates as states,
-   diagnosticSteps as steps,
    evaluateDiagnosticFact,
    evidenceInt,
    evidenceLabel,

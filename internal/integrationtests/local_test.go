@@ -139,7 +139,7 @@ func newLocal(t *testing.T) *localFixture {
 	app := &application.Local{Rows: store, Runs: store, Control: store, Material: store, Journal: journal, Authorization: trust, Codec: codec,
 		Stopper: runtime.Stopper{Rows: store, Runs: store, Inspector: process}, StateRoot: root, RejectMaterial: func([]byte) bool { return false }}
 	queries := &host.LocalQueries{App: app, Store: store, Auth: trust, Repos: repos, Runtime: root}
-	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: app, Queries: queries, Authorizer: trust, Codec: codec, Journal: journal, Projector: presentation.New()}}
+	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: app, Queries: queries, Authorizer: trust, Codec: codec, Projector: presentation.New()}}
 	principal := auth.Principal{Name: "fixture", Token: "fixture-token", Scopes: map[ports.Scope]bool{}, Repos: map[ports.RepoAlias]bool{"demo": true}, Authority: ports.LocalAuthority}
 	for _, meta := range catalog.LocalOperations {
 		principal.Scopes[meta.Scope] = true

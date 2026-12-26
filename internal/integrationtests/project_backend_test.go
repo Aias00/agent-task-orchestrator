@@ -12,6 +12,5 @@ func bindProjectCapabilities(g *gateway.Gateway, app *application.Projects) {
 	g.Backend.Resources = app
 	g.Backend.Automation = app
 	g.Backend.Dispatch = app
-	g.Backend.Provisioning = app
 	g.Backend.Identity = app
 }

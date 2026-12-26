@@ -10,8 +10,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 )
 
-const Header = envelope.IngressHeader
-
 const (
 	CLI      = "cli"
 	REST     = "rest"

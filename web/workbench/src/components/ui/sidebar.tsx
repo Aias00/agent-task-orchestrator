@@ -17,7 +17,6 @@ import {
    SheetHeader,
    SheetTitle,
 } from '@/components/ui/sheet';
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 
 const SIDEBAR_WIDTH = '244px'; // 16rem
 const SIDEBAR_WIDTH_MOBILE = '260px'; // 18rem
@@ -115,25 +114,23 @@ function SidebarProvider({
 
    return (
       <SidebarContext.Provider value={contextValue}>
-         <TooltipProvider delayDuration={0}>
-            <div
-               data-slot="sidebar-wrapper"
-               style={
-                  {
-                     '--sidebar-width': SIDEBAR_WIDTH,
-                     '--sidebar-width-icon': SIDEBAR_WIDTH_ICON,
-                     ...style,
-                  } as React.CSSProperties
-               }
-               className={cn(
-                  'group/sidebar-wrapper has-data-[variant=inset]:bg-sidebar flex h-svh overflow-hidden w-full',
-                  className
-               )}
-               {...props}
-            >
-               {children}
-            </div>
-         </TooltipProvider>
+         <div
+            data-slot="sidebar-wrapper"
+            style={
+               {
+                  '--sidebar-width': SIDEBAR_WIDTH,
+                  '--sidebar-width-icon': SIDEBAR_WIDTH_ICON,
+                  ...style,
+               } as React.CSSProperties
+            }
+            className={cn(
+               'group/sidebar-wrapper has-data-[variant=inset]:bg-sidebar flex h-svh overflow-hidden w-full',
+               className
+            )}
+            {...props}
+         >
+            {children}
+         </div>
       </SidebarContext.Provider>
    );
 }
@@ -148,25 +145,10 @@ function Sidebar({
 }: React.ComponentProps<'div'> & {
    side?: 'left' | 'right';
    variant?: 'sidebar' | 'floating' | 'inset';
-   collapsible?: 'offcanvas' | 'icon' | 'none';
+   collapsible?: 'offcanvas' | 'icon';
 }) {
    const { t } = useLocale();
    const { isMobile, state, openMobile, setOpenMobile } = useSidebar();
-
-   if (collapsible === 'none') {
-      return (
-         <div
-            data-slot="sidebar"
-            className={cn(
-               'bg-sidebar text-sidebar-foreground flex h-full w-(--sidebar-width) flex-col',
-               className
-            )}
-            {...props}
-         >
-            {children}
-         </div>
-      );
-   }
 
    if (isMobile) {
       return (
@@ -271,17 +253,6 @@ function SidebarHeader({ className, ...props }: React.ComponentProps<'div'>) {
    );
 }
 
-function SidebarFooter({ className, ...props }: React.ComponentProps<'div'>) {
-   return (
-      <div
-         data-slot="sidebar-footer"
-         data-sidebar="footer"
-         className={cn('flex flex-col gap-2 p-2', className)}
-         {...props}
-      />
-   );
-}
-
 function SidebarContent({ className, ...props }: React.ComponentProps<'div'>) {
    return (
       <div
@@ -377,18 +348,15 @@ function SidebarMenuButton({
    isActive = false,
    variant = 'default',
    size = 'default',
-   tooltip,
    className,
    ...props
 }: React.ComponentProps<'button'> & {
    asChild?: boolean;
    isActive?: boolean;
-   tooltip?: string | React.ComponentProps<typeof TooltipContent>;
 } & VariantProps<typeof sidebarMenuButtonVariants>) {
    const Comp = asChild ? Slot : 'button';
-   const { isMobile, state } = useSidebar();
 
-   const button = (
+   return (
       <Comp
          data-slot="sidebar-menu-button"
          data-sidebar="menu-button"
@@ -398,34 +366,11 @@ function SidebarMenuButton({
          {...props}
       />
    );
-
-   if (!tooltip) {
-      return button;
-   }
-
-   if (typeof tooltip === 'string') {
-      tooltip = {
-         children: tooltip,
-      };
-   }
-
-   return (
-      <Tooltip>
-         <TooltipTrigger asChild>{button}</TooltipTrigger>
-         <TooltipContent
-            side="right"
-            align="center"
-            hidden={state !== 'collapsed' || isMobile}
-            {...tooltip}
-         />
-      </Tooltip>
-   );
 }
 
 export {
    Sidebar,
    SidebarContent,
-   SidebarFooter,
    SidebarGroup,
    SidebarGroupLabel,
    SidebarHeader,

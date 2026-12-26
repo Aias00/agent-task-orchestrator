@@ -246,7 +246,7 @@ func operationSchema(op ports.Operation) *jsonschema.Schema {
 			kind = "array"
 		case "active", "primary", "share", "dispatch", "include_snoozed":
 			kind = "boolean"
-		case "revision", "expected_revision", "limit", "version", "number":
+		case "revision", "expected_revision", "limit", "version":
 			kind = "integer"
 		case "arguments", "patch", "draft", "template", "view", "spec", "plan", "continuation", "target", "repair":
 			kind = "object"

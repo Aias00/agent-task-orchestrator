@@ -575,7 +575,6 @@ type Worktrees interface {
 type Products interface {
 	Diff(context.Context, Worktree, bool) (DiffView, error)
 	Snapshot(context.Context, Worktree) (Product, error)
-	ExportArtifact(context.Context, Worktree, Product) (ArtifactManifest, error)
 	ReadArtifact(context.Context, ArtifactReadRequest) (ArtifactChunk, error)
 	PrepareCommit(context.Context, Worktree, GitCandidate) (GitCandidate, error)
 	PublishRefCAS(context.Context, GitCandidate) (GitPublication, error)

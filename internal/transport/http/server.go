@@ -461,7 +461,6 @@ func (s *Service) metrics(w http.ResponseWriter, r *http.Request, metricsHandler
 	principal, ok := auth.PrincipalFromContext(r.Context())
 	if !ok {
 		res := envelope.Fail(ports.ErrAuthRequired, "", nil)
-		w.Header().Set("WWW-Authenticate", "Bearer")
 		write(w, res)
 		s.recordTelemetry(r, "metrics", envelope.HTTPStatus(res), time.Since(start), "", res.IngressID, ports.ErrAuthRequired)
 		return
@@ -501,11 +500,7 @@ func (s *Service) openapi(w http.ResponseWriter, r *http.Request, basePath strin
 }
 
 func write(w http.ResponseWriter, res envelope.Result) {
-	writeStatus(w, res, envelope.HTTPStatus(res))
-}
-
-func writeStatus(w http.ResponseWriter, res envelope.Result, status int) {
-	envelope.WriteHTTP(w, res, status)
+	envelope.WriteHTTP(w, res, 0)
 }
 
 func (s *Service) writeAndRecord(w http.ResponseWriter, r *http.Request, res envelope.Result, status int, op string, elapsed time.Duration, principal ports.PrincipalID) {

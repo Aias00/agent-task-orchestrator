@@ -155,7 +155,6 @@ func bindProjectBackend(gw *gateway.Gateway, app *application.Projects) {
 	gw.Backend.Resources = app
 	gw.Backend.Automation = app
 	gw.Backend.Dispatch = app
-	gw.Backend.Provisioning = app
 	gw.Backend.Identity = app
 }
 

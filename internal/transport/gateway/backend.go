@@ -10,14 +10,12 @@ import (
 
 // Backend is the injected application surface. Nil fields remain unimplemented until DI wires them.
 type Backend struct {
-	Core             ports.CoreService
 	ProjectCommands  ports.ProjectCommands
 	ProjectQueries   ports.ProjectQueries
 	Workbench        ports.ProjectWorkbenchService
 	Resources        ports.ProjectResources
 	Automation       ports.ProjectAutomationService
 	Dispatch         ports.ProjectDispatchService
-	Provisioning     ports.ProjectProvisioningService
 	Identity         ports.ProjectIdentityService
 	Commands         ports.TaskCommands
 	Queries          ports.TaskQueries
@@ -26,7 +24,6 @@ type Backend struct {
 	SubmissionOrigin func(context.Context, ports.TaskID) (ports.SubmissionOrigin, error)
 	Health           ports.ServiceHealth
 	Authorizer       ports.Authorizer
-	Journal          ports.RequestJournal
 	Ingress          ports.IngressStore
 	Codec            ports.ContractCodec
 	Projector        *presentation.Projector
@@ -34,16 +31,10 @@ type Backend struct {
 }
 
 func (b Backend) coreCommands() ports.TaskCommands {
-	if b.Core != nil {
-		return b.Core
-	}
 	return b.Commands
 }
 
 func (b Backend) coreQueries() ports.TaskQueries {
-	if b.Core != nil {
-		return b.Core
-	}
 	return b.Queries
 }
 

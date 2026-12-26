@@ -343,7 +343,7 @@ func TestRawProductBinaryModePathAndCAS(t *testing.T) {
 	if err != nil || got.State != ports.EffectApplied {
 		t.Fatalf("reconcile %+v %v", got, err)
 	}
-	artifact, err := r.ExportArtifact(ctx, wt, snapshot)
+	artifact, err := r.ExportArtifactWithEvidence(ctx, wt, snapshot, ArtifactEvidence{})
 	if err != nil {
 		t.Fatal(err)
 	}

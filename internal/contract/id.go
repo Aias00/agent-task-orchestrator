@@ -63,11 +63,6 @@ func ValidProduct(id ports.ProductID) bool {
 	return ok && shaRE.MatchString(s)
 }
 
-func ValidReceipt(id string) bool {
-	s, ok := strings.CutPrefix(id, "receipt-")
-	return ok && shaRE.MatchString(s)
-}
-
 func NewID(kind string) (string, error) {
 	if !slices.Contains(idKinds, kind) {
 		return "", Error(ports.ErrInvalidID, nil)

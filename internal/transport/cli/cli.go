@@ -152,7 +152,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 		fs.Int64Var(&offset, "offset", 0, "byte offset")
 	}
 	fs.StringVar(&questionID, "question-id", "", "")
-	if len(argv) > 1 && !strings.HasPrefix(argv[1], "-") && argv[0] != "run" && argv[0] != "list" {
+	if len(argv) > 1 && !strings.HasPrefix(argv[1], "-") && argv[0] != "list" {
 		if argv[0] == "answer" && contract.ValidID(argv[1], "request") {
 			questionID = argv[1]
 		} else {
@@ -356,9 +356,6 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 }
 
 func mapCommand(name string) ports.Operation {
-	if name == "run" {
-		return ports.OpSubmit
-	}
 	return ports.Operation(strings.ReplaceAll(name, "-", "_"))
 }
 

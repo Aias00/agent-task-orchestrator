@@ -67,7 +67,6 @@ type sampleDetail struct {
 	FailureReason    string                     `json:"-"`
 	FailureCategory  string                     `json:"-"`
 	Execution        string                     `json:"execution,omitempty"`
-	WallTime         *float64                   `json:"wall_seconds,omitempty"`
 	ActiveTime       *float64                   `json:"observed_active_seconds"`
 	WaitTime         *float64                   `json:"observed_wait_seconds"`
 	RunCount         *int                       `json:"run_count"`

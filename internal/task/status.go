@@ -22,7 +22,6 @@ type StatusFacts struct {
 	ObservedAt              *time.Time
 	StageID                 string
 	NoProgressStreak        int
-	PublicationSealed       bool
 	OpenQuestions           int
 	QuestionsKnown          bool
 	Recoverable             bool
@@ -30,14 +29,7 @@ type StatusFacts struct {
 	Dependencies            []ports.DependencyExplanation
 	Inputs                  ports.InputProgress
 	Criteria                []ports.CriterionEvidence
-	ExplicitManual          bool
-	HumanReceipt            bool
 	ReviewerConfigured      *bool
-	ApprovalUsable          bool
-	CurrentReview           bool
-	ReviewVerdict           string
-	AuthWitness             string
-	AuthRef                 *ports.EventRef
 	VerificationResponsible string
 }
 
@@ -93,7 +85,7 @@ func Explain(f StatusFacts) StatusExplanation {
 			phase = "node_offline"
 		}
 		actions = []string{"inspect_node"}
-	case !stopped && !oneOf(status, "queued", "completed") && (raw == "HOST_FINALIZATION_PENDING" || f.PublicationSealed):
+	case !stopped && !oneOf(status, "queued", "completed") && raw == "HOST_FINALIZATION_PENDING":
 		phase, responsible, code = "finalization", "execution_host", "HOST_FINALIZATION_PENDING"
 	case oneOf(status, "queued", "pending", "reserved", "launching", "retry_pending") && !stopped:
 		phase, responsible, code, actions = "queued", "scheduler", valueOr(raw, "QUEUED"), []string{}
@@ -172,14 +164,8 @@ func Explain(f StatusFacts) StatusExplanation {
 	if !terminal && f.Recoverable && state == "unknown" {
 		phase, responsible, actions = "unknown", "human", []string{"inspect_evidence", "recover"}
 	}
-	var refs []ports.EventRef
 	if code == "AUTH_BLOCKED" {
-		if f.AuthRef != nil && f.AuthRef.TaskID == f.Task.Task.ID && equalPtr(f.AuthRef.RunID, f.RunID) && f.RunID != nil &&
-			oneOf(f.AuthWitness, "stderr", "stdout_diagnostic", "terminal_error") {
-			refs = append(refs, *f.AuthRef)
-		} else {
-			code = "AUTH_EVIDENCE_UNKNOWN"
-		}
+		code = "AUTH_EVIDENCE_UNKNOWN"
 	}
 	category := reasonCategory(code)
 	if oneOf(category, "authentication", "executable", "capability") {
@@ -207,7 +193,7 @@ func Explain(f StatusFacts) StatusExplanation {
 		at = &recorded
 	}
 	return StatusExplanation{
-		Explanation:   ports.Explanation{State: observed, Reason: code, Phase: phase, NextActions: hints, Dependencies: f.Dependencies, Evidence: refs},
+		Explanation:   ports.Explanation{State: observed, Reason: code, Phase: phase, NextActions: hints, Dependencies: f.Dependencies},
 		ReportedState: state, Verified: f.Current && observed != "unknown", Stop: stopped, RunID: f.RunID,
 		Responsible: responsible, ReasonCategory: category, Source: f.Source, At: at, RecordedAt: f.Task.Updated,
 		Inputs: f.Inputs, HostChecks: checks, Review: review, ManualAcceptance: manual, ActionNames: actions,
@@ -247,13 +233,11 @@ func acceptanceStatus(f StatusFacts, productAllowed bool) (checks, review, manua
 	}
 	if f.ReviewerConfigured != nil && !*f.ReviewerConfigured {
 		review = "disabled"
-	} else if productAllowed && (f.ApprovalUsable || f.CurrentReview && f.ReviewVerdict == "approve") {
-		review = "approved"
 	}
 	switch {
-	case productAllowed && (manuals > 0 && manualsPassed == manuals || f.ExplicitManual && f.HumanReceipt):
+	case productAllowed && manuals > 0 && manualsPassed == manuals:
 		manual = "accepted"
-	case manuals > 0 || f.ExplicitManual:
+	case manuals > 0:
 		manual = "pending"
 	case f.Criteria != nil:
 		manual = "not_configured"

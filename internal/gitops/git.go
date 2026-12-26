@@ -36,8 +36,7 @@ type Repository struct {
 	ArtifactsDir string
 	FrozenSpec   func(context.Context, ports.TaskBinding) (ports.FrozenSpec, error)
 	// CanonicalJSON is the shared contract codec for embedded acceptance evidence.
-	CanonicalJSON           func(ports.JSONDocument) ([]byte, error)
-	ResolveArtifactEvidence func(context.Context, ports.Worktree, ports.Product) (ArtifactEvidence, error)
+	CanonicalJSON func(ports.JSONDocument) ([]byte, error)
 }
 
 var (

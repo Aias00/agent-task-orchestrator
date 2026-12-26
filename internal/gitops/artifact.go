@@ -38,20 +38,6 @@ func pathArgs(paths []string) []string {
 	return args
 }
 
-func (r *Repository) ExportArtifact(ctx context.Context, wt ports.Worktree, p ports.Product) (ports.ArtifactManifest, error) {
-	evidence := ArtifactEvidence{}
-	if r.ResolveArtifactEvidence != nil {
-		var err error
-		evidence, err = r.ResolveArtifactEvidence(ctx, wt, p)
-		if err != nil {
-			return ports.ArtifactManifest{}, err
-		}
-	} else if wt.Task.Node != nil {
-		return ports.ArtifactManifest{}, failure(ports.ErrInvalidEvidence, "node artifact evidence resolver is unavailable")
-	}
-	return r.ExportArtifactWithEvidence(ctx, wt, p, evidence)
-}
-
 // ExportArtifactWithEvidence consumes the task owner's already-authorized idle
 // snapshot and firsthand acceptance projection. It does not authorize a caller.
 func (r *Repository) ExportArtifactWithEvidence(ctx context.Context, wt ports.Worktree, p ports.Product, e ArtifactEvidence) (ports.ArtifactManifest, error) {

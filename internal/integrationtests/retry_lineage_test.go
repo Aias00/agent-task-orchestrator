@@ -91,7 +91,7 @@ func (f *retryTestFixture) bindStore(store *sqlite.Local, journal *sqlite.Reques
 	f.app.Stopper = runtime.Stopper{Rows: store, Runs: store, Inspector: f.process}
 	trust := host.LocalTrust{Rows: store, Repos: f.queries.Repos}
 	f.app.Authorization, f.queries.Auth, f.queries.Store = trust, trust, store
-	f.gw.Backend.Authorizer, f.gw.Backend.Journal = trust, journal
+	f.gw.Backend.Authorizer = trust
 }
 
 func (f *retryTestFixture) fail(cause ports.FailureCause, model string) {

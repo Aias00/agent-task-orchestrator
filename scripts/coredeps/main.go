@@ -86,7 +86,6 @@ var legacyImports = map[string][]string{
 	"internal/parent/cleanup.go":                   {"internal/storage/record"},
 	"internal/parent/action_items.go":              {"internal/storage/record"},
 	"internal/parent/acceptance_candidate.go":      {"internal/storage/record"},
-	"internal/verification/reviews.go":             {"internal/provider"},
 	"internal/verification/checks.go":              {"internal/provider"},
 	"internal/verification/package.go":             {"internal/provider"},
 	"internal/verification/host_check_receipt.go":  {"internal/storage/record"},

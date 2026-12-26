@@ -111,7 +111,6 @@ func (s *Services) configureProjects(cfg auth.Config) {
 	s.Gateway.Backend.Workbench = a
 	s.Gateway.Backend.Automation = a
 	s.Gateway.Backend.Dispatch = a
-	s.Gateway.Backend.Provisioning = a
 	s.Gateway.Backend.Identity = a
 	a.Tasks, a.TeamTasks, a.TeamAuthorization = native, tasks, s.App.Authorization
 	a.ResolveAttachment = s.resolveGitAttachment
