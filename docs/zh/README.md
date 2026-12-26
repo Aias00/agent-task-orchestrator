@@ -63,7 +63,7 @@
 ## 开发
 
 - [开发与测试](../development.md)
-- [从 Super-agent 实践看 ATO 如何跟进任务、交接和验收](super-agent-practices.md)
+- [返工时核对 Worker 上下文与交接材料](go/execution-workbench.md#worker-上下文)
 - [ATO 任务执行与交付改进方案](ato-execution-improvements.md) · [从 LobeHub 吸收什么](ato-execution-improvements.md#从-lobehub-吸收什么)
 - [应用边界](../architecture-boundaries.md)
 - [ATO 演进总纲（v2.12–v3.x）](roadmap-v3.md)
