@@ -899,6 +899,7 @@ export const messages = {
    githubSyncNow: ['Sync now', '立即同步'],
    githubSyncing: ['Syncing…', '同步中…'],
    githubSynced: ['Synced {repos} repositories and {items} items.', '已同步 {repos} 个仓库、{items} 个条目。'],
+   githubSyncPartial: ['Synced {repos} repositories and {items} items, but Projects v2 refresh failed.', '已同步 {repos} 个仓库、{items} 个条目，但 Projects v2 刷新失败。'],
    githubSyncFailed: ['Sync failed: {message}', '同步失败：{message}'],
    githubActionFailed: ['Request failed.', '请求失败。'],
    githubActivity: ['{year} activity', '{year} 年活动'],
