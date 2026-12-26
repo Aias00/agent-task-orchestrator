@@ -1,3 +1,5 @@
+import type { RemoteDeliveryReminder } from './standalone-delivery.ts';
+
 export interface Brief {
    tasks: BriefTask[];
    considered?: number;
@@ -17,6 +19,7 @@ export interface BriefTask {
    stage?: string;
    attempt?: number;
    event_id?: string;
+   delivery_reminders?: RemoteDeliveryReminder[];
 }
 
 export interface GoalAlignmentItem {

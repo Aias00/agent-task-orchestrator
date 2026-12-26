@@ -427,5 +427,155 @@
         "ui_next_step_key": "inspectWorkerEvidence"
       }
     }
+  ],
+  "delivery_reminder_cases": [
+    {
+      "id": "no_delivery_intent_no_reminder",
+      "description": "Tasks without a declared remote delivery intent never emit delivery reminders.",
+      "execution_state": "completed",
+      "manual_acceptance": "accepted",
+      "receipts": [],
+      "expected": {
+        "count": 0
+      }
+    },
+    {
+      "id": "intent_recorded_unobserved",
+      "description": "Declared intent without any remote observation prompts operator to reconcile target branch.",
+      "execution_state": "completed",
+      "manual_acceptance": "accepted",
+      "receipts": [
+        {
+          "target_ref": "refs/heads/main",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "state": "intent"
+        }
+      ],
+      "expected": {
+        "count": 1,
+        "state": "unobserved",
+        "guidance": "reconcile_target",
+        "reminder_needed": true,
+        "has_last_verified": false,
+        "ui_state_key": "deliveryRemoteUnobserved",
+        "ui_guidance_key": "deliveryGuideReconcile"
+      }
+    },
+    {
+      "id": "target_branch_verified",
+      "description": "Verified target branch shows containment proof and needs no reminder.",
+      "execution_state": "completed",
+      "manual_acceptance": "not_required",
+      "receipts": [
+        {
+          "target_ref": "refs/heads/main",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "state": "verified",
+          "latest_observation": {
+            "state": "verified",
+            "remote_head": "abcdef0123456789abcdef0123456789abcdef01",
+            "observed_at": "2026-12-25T10:00:00Z"
+          },
+          "last_verified": {
+            "state": "verified",
+            "remote_head": "abcdef0123456789abcdef0123456789abcdef01",
+            "observed_at": "2026-12-25T10:00:00Z"
+          }
+        }
+      ],
+      "expected": {
+        "count": 1,
+        "state": "verified",
+        "guidance": "verified",
+        "reminder_needed": false,
+        "has_last_verified": true,
+        "ui_state_key": "deliveryRemoteVerified",
+        "ui_guidance_key": "deliveryGuideVerified"
+      }
+    },
+    {
+      "id": "not_contained_check_squash_or_rebase",
+      "description": "Uncontained commit reminds operator to check whether squash or rebase was used.",
+      "execution_state": "completed",
+      "manual_acceptance": "accepted",
+      "receipts": [
+        {
+          "target_ref": "refs/heads/main",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "state": "not_contained",
+          "latest_observation": {
+            "state": "not_contained",
+            "remote_head": "fedcba9876543210fedcba9876543210fedcba98",
+            "observed_at": "2026-12-25T10:05:00Z"
+          }
+        }
+      ],
+      "expected": {
+        "count": 1,
+        "state": "not_contained",
+        "guidance": "check_squash_or_rebase",
+        "reminder_needed": true,
+        "has_last_verified": false,
+        "ui_state_key": "deliveryRemoteNotContained",
+        "ui_guidance_key": "deliveryGuideSquashOrRebase"
+      }
+    },
+    {
+      "id": "target_branch_absent",
+      "description": "Missing target branch reminds operator to verify the delivery target ref.",
+      "execution_state": "completed",
+      "manual_acceptance": "accepted",
+      "receipts": [
+        {
+          "target_ref": "refs/heads/release-2.12",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "state": "target_absent",
+          "latest_observation": {
+            "state": "target_absent",
+            "observed_at": "2026-12-25T10:05:00Z"
+          }
+        }
+      ],
+      "expected": {
+        "count": 1,
+        "state": "target_absent",
+        "guidance": "check_target_branch",
+        "reminder_needed": true,
+        "has_last_verified": false,
+        "ui_state_key": "deliveryRemoteTargetAbsent",
+        "ui_guidance_key": "deliveryGuideTargetBranch"
+      }
+    },
+    {
+      "id": "previously_verified_then_remote_unavailable",
+      "description": "When remote becomes unreadable after a prior verification, both last_verified and latest_observation remain visible.",
+      "execution_state": "completed",
+      "manual_acceptance": "accepted",
+      "receipts": [
+        {
+          "target_ref": "refs/heads/main",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "state": "remote_unavailable",
+          "latest_observation": {
+            "state": "remote_unavailable",
+            "observed_at": "2026-12-25T11:00:00Z"
+          },
+          "last_verified": {
+            "state": "verified",
+            "remote_head": "abcdef0123456789abcdef0123456789abcdef01",
+            "observed_at": "2026-12-25T10:00:00Z"
+          }
+        }
+      ],
+      "expected": {
+        "count": 1,
+        "state": "remote_unavailable",
+        "guidance": "check_remote_access",
+        "reminder_needed": true,
+        "has_last_verified": true,
+        "ui_state_key": "deliveryRemoteUnavailable",
+        "ui_guidance_key": "deliveryGuideRemoteAccess"
+      }
+    }
   ]
 }

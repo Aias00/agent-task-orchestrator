@@ -2,7 +2,7 @@ import type { Target } from '@/board-model';
 import type { WorkbenchData } from '@/board-data';
 import { localizedLabel, type MessageKey } from '@/locale';
 import { useLocale } from '@/locale-provider';
-import { deliveryReportURL, type StandaloneDelivery } from '@/standalone-delivery';
+import { deliveryReminderGuidance, deliveryReportURL, type StandaloneDelivery } from '@/standalone-delivery';
 
 const linkClass = 'underline underline-offset-2';
 const recordClass = 'text-xs text-muted-foreground';
@@ -107,6 +107,34 @@ export function StandaloneDeliveryEvidence({ delivery, target, selectedRun, data
             </p>}
          </EvidenceRow>
          <EvidenceRow title={t('deliveryExternal')} scope={t('deliveryTaskScope')}>
+            {!!local?.delivery_reminders?.length && <div className="mb-2 space-y-2 rounded border p-2 text-xs">
+               <p className="font-medium">{t('deliveryTargetBranch')}</p>
+               <p className={recordClass}>{t('deliveryRemoteAncestryNote')}</p>
+               <ul className="space-y-1.5">
+                  {local.delivery_reminders.map((reminder, idx) => {
+                     const view = deliveryReminderGuidance(reminder);
+                     const manualKey: MessageKey = reminder.manual_acceptance === 'accepted'
+                        ? 'deliveryManualAccepted'
+                        : reminder.manual_acceptance === 'pending'
+                           ? 'deliveryManualPending'
+                           : reminder.manual_acceptance === 'not_required'
+                              ? 'deliveryManualNotRequired'
+                              : 'unknown';
+                     return <li key={`${reminder.target_ref}-${idx}`} className="space-y-0.5">
+                        <p className="font-medium">{reminder.target_ref} · {t(view.stateKey)}</p>
+                        <p>{t(view.guidanceKey)} · {t(manualKey)}</p>
+                        {reminder.latest_observation && <p className={recordClass}>
+                           {t(view.stateKey)}{reminder.latest_observation.remote_head && ' · ' + reminder.latest_observation.remote_head}
+                           {reminder.latest_observation.observed_at && ' · ' + formatTime(reminder.latest_observation.observed_at)}
+                        </p>}
+                        {view.showLastVerified && reminder.last_verified && <p className={recordClass}>
+                           {t('deliveryLastVerified')}{reminder.last_verified.remote_head && ' · ' + reminder.last_verified.remote_head}
+                           {reminder.last_verified.observed_at && ' · ' + formatTime(reminder.last_verified.observed_at)}
+                        </p>}
+                     </li>;
+                  })}
+               </ul>
+            </div>}
             <p className={recordClass}>{t('deliveryExternalScope')}</p>
             {reports?.length ? <ul className="space-y-2">
                {reports.map((report) => {

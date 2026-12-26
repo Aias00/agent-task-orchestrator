@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { evaluateCardActions } from '../src/board-model.ts';
+import { deliveryReminderGuidance } from '../src/standalone-delivery.ts';
 import { evaluateDiagnosticFact } from '../src/worker-evidence.ts';
 
 const fixturePath = new URL('../../../testdata/parity/operation_parity.json', import.meta.url);
@@ -44,5 +45,28 @@ test('shared operation parity fixtures match Workbench preflight diagnostic fact
       });
       assert.equal(got.stateKey, tc.expected.ui_state_key, `case ${tc.id}: stateKey mismatch`);
       assert.equal(got.nextStepKey, tc.expected.ui_next_step_key, `case ${tc.id}: nextStepKey mismatch`);
+   }
+});
+
+test('shared operation parity fixtures match Workbench delivery reminder guidance', () => {
+   assert.ok(suite.delivery_reminder_cases.length > 0, 'delivery_reminder_cases must not be empty');
+   for (const tc of suite.delivery_reminder_cases) {
+      if (tc.expected.count === 0) {
+         assert.equal(tc.receipts.length, 0, `case ${tc.id}: empty receipts expected`);
+         continue;
+      }
+      const receipt = tc.receipts[0];
+      const got = deliveryReminderGuidance({
+         state: tc.expected.state,
+         guidance: tc.expected.guidance,
+         last_verified: receipt.last_verified,
+      });
+      assert.equal(got.stateKey, tc.expected.ui_state_key, `case ${tc.id}: ui_state_key mismatch`);
+      assert.equal(got.guidanceKey, tc.expected.ui_guidance_key, `case ${tc.id}: ui_guidance_key mismatch`);
+      assert.equal(
+         got.showLastVerified,
+         Boolean(tc.expected.has_last_verified && tc.expected.state !== 'verified'),
+         `case ${tc.id}: showLastVerified mismatch`,
+      );
    }
 });

@@ -10,7 +10,8 @@ type StandaloneDelivery struct {
 	Run         *DeliveryRun        `json:"run,omitempty"`
 	Offline     bool                `json:"offline,omitempty"`
 	ObservedAt  *time.Time          `json:"observed_at,omitempty"`
-	Disposition WorktreeDisposition `json:"disposition"`
+	Disposition       WorktreeDisposition      `json:"disposition"`
+	DeliveryReminders []RemoteDeliveryReminder `json:"delivery_reminders,omitempty"`
 }
 
 type DeliveryRun struct {

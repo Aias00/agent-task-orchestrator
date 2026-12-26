@@ -38,6 +38,22 @@ type RemoteDeliveryReceipt struct {
 	LastVerified *RemoteDeliveryObservation `json:"last_verified,omitempty"`
 }
 
+// RemoteDeliveryReminder summarizes stored target-branch delivery proof for a
+// local standalone Git task with a declared delivery intent. It separates
+// execution state, manual acceptance, and stored remote observations without
+// performing network probes, pushes, or worktree cleanup.
+type RemoteDeliveryReminder struct {
+	TargetRef         string                     `json:"target_ref"`
+	SourceCommit      GitOID                     `json:"source_commit"`
+	ExecutionState    string                     `json:"execution_state"`
+	ManualAcceptance  string                     `json:"manual_acceptance"`
+	State             string                     `json:"state"`
+	Guidance          string                     `json:"guidance"`
+	LatestObservation *RemoteDeliveryObservation `json:"latest_observation,omitempty"`
+	LastVerified      *RemoteDeliveryObservation `json:"last_verified,omitempty"`
+	ReminderNeeded    bool                       `json:"reminder_needed"`
+}
+
 type RemoteDeliveryJournal interface {
 	// Passing an empty request records the intent. A nonempty request opens or
 	// replays a reconciliation against an existing intent.

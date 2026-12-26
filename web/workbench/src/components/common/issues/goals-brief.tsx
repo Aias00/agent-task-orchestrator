@@ -5,6 +5,7 @@ import type { WorkbenchData } from '@/board-data';
 import type { Target } from '@/board-model';
 import { executionStatus } from '@/execution-labels';
 import { eventOwner, historyViews, type ChangeEvent, type HistoryView } from '@/goals-brief-data';
+import { deliveryReminderGuidance } from '@/standalone-delivery';
 import { localizedLabel, type MessageKey } from '@/locale';
 import { useLocale } from '@/locale-provider';
 import { GoalView, historyLabels } from './goal-view';
@@ -70,6 +71,14 @@ function BriefView({ data, select }: { data: WorkbenchData; select: SelectTask }
                      {localizedLabel(actionLabels, row.action, t)}
                      {row.blocker && ' · ' + row.blocker}
                   </p>}
+                  {!!row.delivery_reminders?.length && <ul className="space-y-0.5 text-xs text-muted-foreground">
+                     {row.delivery_reminders.map((reminder, idx) => {
+                        const view = deliveryReminderGuidance(reminder);
+                        return <li key={`${reminder.target_ref}-${idx}`}>
+                           {reminder.target_ref} · {t(view.stateKey)} · {t(view.guidanceKey)}
+                        </li>;
+                     })}
+                  </ul>}
                   {(row.action_task_id || event) && <div className="flex flex-wrap gap-2 pt-1">
                      {row.action_task_id && <Button size="xs" variant="outline" onClick={() => select(attention)}>
                         {t('goalAttentionTask')}

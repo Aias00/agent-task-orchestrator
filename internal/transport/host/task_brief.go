@@ -355,6 +355,12 @@ func (q *LocalQueries) briefDetails(ctx context.Context, c ports.Caller, parents
 	if seq > 0 {
 		row.Event = fmt.Sprintf("%s:%s:%d", source, row.Task, seq)
 	}
+	if q.App != nil && !q.App.NodeStore && q.App.RemoteDeliveryJournal != nil &&
+		node.binding.Kind == ports.StandaloneTask && !contract.IsWorkspace(q.App.WorkspaceDir, node.binding.Repository) {
+		if receipts, rErr := q.App.RemoteDeliveryJournal.RemoteDeliveryReceipts(ctx, row.Task); rErr == nil && len(receipts) > 0 {
+			row.DeliveryReminders = presentation.BuildDeliveryReminders(receipts, string(node.row.Summary.State), presentation.ManualAcceptanceState(node.row))
+		}
+	}
 	return err
 }
 

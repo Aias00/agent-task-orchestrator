@@ -49,8 +49,9 @@ type TaskBriefRow struct {
 	Attempt    Attempt        `json:"attempt,omitempty"`
 	Run        RunID          `json:"run_id,omitempty"`
 	Event      string         `json:"event_id,omitempty"`
-	Progress   map[string]int `json:"progress,omitempty"`
-	Next       string         `json:"next"`
+	Progress          map[string]int           `json:"progress,omitempty"`
+	DeliveryReminders []RemoteDeliveryReminder `json:"delivery_reminders,omitempty"`
+	Next              string                   `json:"next"`
 }
 
 type TaskChangesRequest struct {

@@ -1,5 +1,54 @@
 import { BoardRequestError, type WorkbenchData } from './board-data.ts';
 import type { Target } from './board-model.ts';
+import type { MessageKey } from './locale.ts';
+
+export interface RemoteDeliveryObservation {
+   state: string;
+   remote_head?: string;
+   observed_at?: string;
+}
+
+export interface RemoteDeliveryReminder {
+   target_ref: string;
+   source_commit?: string;
+   execution_state: string;
+   manual_acceptance: string;
+   state: string;
+   guidance: string;
+   latest_observation?: RemoteDeliveryObservation;
+   last_verified?: RemoteDeliveryObservation;
+   reminder_needed: boolean;
+}
+
+const deliveryStateKeys: Record<string, MessageKey> = {
+   unobserved: 'deliveryRemoteUnobserved',
+   verified: 'deliveryRemoteVerified',
+   not_contained: 'deliveryRemoteNotContained',
+   target_absent: 'deliveryRemoteTargetAbsent',
+   remote_unavailable: 'deliveryRemoteUnavailable',
+   proof_unavailable: 'deliveryRemoteProofUnavailable',
+};
+
+const deliveryGuidanceKeys: Record<string, MessageKey> = {
+   reconcile_target: 'deliveryGuideReconcile',
+   verified: 'deliveryGuideVerified',
+   check_squash_or_rebase: 'deliveryGuideSquashOrRebase',
+   check_target_branch: 'deliveryGuideTargetBranch',
+   check_remote_access: 'deliveryGuideRemoteAccess',
+   inspect_delivery_proof: 'deliveryGuideInspectProof',
+};
+
+export function deliveryReminderGuidance(reminder: Pick<RemoteDeliveryReminder, 'state' | 'guidance' | 'last_verified'>): {
+   stateKey: MessageKey;
+   guidanceKey: MessageKey;
+   showLastVerified: boolean;
+} {
+   return {
+      stateKey: Object.hasOwn(deliveryStateKeys, reminder.state) ? deliveryStateKeys[reminder.state] : 'deliveryRemoteProofUnavailable',
+      guidanceKey: Object.hasOwn(deliveryGuidanceKeys, reminder.guidance) ? deliveryGuidanceKeys[reminder.guidance] : 'deliveryGuideInspectProof',
+      showLastVerified: Boolean(reminder.last_verified && reminder.state !== 'verified'),
+   };
+}
 
 interface Check {
    criterion_id: string;
@@ -42,6 +91,7 @@ interface LocalFacts {
    offline?: boolean;
    observed_at?: string;
    disposition: { state: string; last_completion?: DispositionEvent; pending_intent?: DispositionEvent };
+   delivery_reminders?: RemoteDeliveryReminder[];
    cleanup?: { ingress_id: string; outcome: string; reason?: string; started_at: string; finished_at?: string | null } | null;
 }
 
