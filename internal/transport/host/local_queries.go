@@ -44,7 +44,11 @@ func (q *LocalQueries) authorizeScope(ctx context.Context, c ports.Caller, op po
 }
 
 func (q *LocalQueries) Repositories(ctx context.Context, c ports.Caller) ([]ports.RepoAlias, error) {
-	if err := q.authorize(ctx, c, ports.OpRepositories, nil, nil); err != nil {
+	return q.repositoriesFor(ctx, c, ports.OpRepositories)
+}
+
+func (q *LocalQueries) repositoriesFor(ctx context.Context, c ports.Caller, op ports.Operation) ([]ports.RepoAlias, error) {
+	if err := q.authorize(ctx, c, op, nil, nil); err != nil {
 		return nil, err
 	}
 	out := make([]ports.RepoAlias, 0, len(q.Repos))

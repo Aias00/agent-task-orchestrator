@@ -50,7 +50,9 @@ The ATO service holds one GitHub token and binds GitHub repositories to ATO repo
 
 The same operations are exposed as MCP tools (`ato_github_board`, `ato_github_sync`, `ato_github_repo_add`, `ato_github_repo_update`, `ato_github_repo_remove`) and through the workbench API under `/workbench/api/v1/github/...`. `github_board` returns tracked repositories with their sync state, tracked pull requests and issues, Projects v2 items, and the activity heatmap and daily record for the requested year and date.
 
-`github_sync` runs synchronously within the request deadline. It refreshes the tracked items and daily activity for the selected repositories, records `sync_state` (status, error, last sync time), and keeps the previous snapshot when GitHub is unavailable.
+`github_sync` follows GitHub pagination for pull requests, issues, commits since January 1 UTC of the current year, Projects v2 and their cards. ATO updates each repository snapshot only after all its pages load. Projects have a separate snapshot. A failed page leaves the previous snapshot in place and the sync reports the failure.
+
+Retry a mutation with the same request ID to retrieve its recorded result. Use a new ID for a new action, including a fresh sync. Reusing an ID with different arguments or changed repository bindings returns `REQUEST_CONFLICT`. If an alias is rebound to another GitHub repository, the dashboard hides the old repository and stops syncing it. Add the new binding to start tracking it.
 
 ## Storage
 

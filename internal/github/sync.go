@@ -2,7 +2,6 @@ package github
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -135,7 +134,7 @@ func (s *Syncer) syncRepo(ctx context.Context, repo Repo, yearStart string) (ite
 	var meta struct {
 		DefaultBranch string `json:"default_branch"`
 	}
-	if err = s.Client.get(ctx, base, nil, &meta); err != nil {
+	if _, err = s.Client.do(ctx, "GET", base, nil, &meta); err != nil {
 		return nil, nil, "", 0, 0, err
 	}
 	branch = meta.DefaultBranch
@@ -143,13 +142,12 @@ func (s *Syncer) syncRepo(ctx context.Context, repo Repo, yearStart string) (ite
 		branch = repo.DefaultBranch
 	}
 
-	var pulls []restPull
-	if err = s.Client.get(ctx, base+"/pulls", url.Values{
+	for p, err := range restPages[restPull](ctx, s.Client, base+"/pulls", url.Values{
 		"state": {"all"}, "sort": {"updated"}, "direction": {"desc"}, "per_page": {"50"},
-	}, &pulls); err != nil {
-		return nil, nil, "", 0, 0, err
-	}
-	for _, p := range pulls {
+	}) {
+		if err != nil {
+			return nil, nil, "", 0, 0, err
+		}
 		state := strings.ToUpper(p.State)
 		if p.MergedAt != nil && *p.MergedAt != "" {
 			state = "MERGED"
@@ -188,13 +186,12 @@ func (s *Syncer) syncRepo(ctx context.Context, repo Repo, yearStart string) (ite
 		}
 	}
 
-	var issues []restIssue
-	if err = s.Client.get(ctx, base+"/issues", url.Values{
+	for iss, err := range restPages[restIssue](ctx, s.Client, base+"/issues", url.Values{
 		"state": {"all"}, "sort": {"updated"}, "direction": {"desc"}, "per_page": {"50"},
-	}, &issues); err != nil {
-		return nil, nil, "", 0, 0, err
-	}
-	for _, iss := range issues {
+	}) {
+		if err != nil {
+			return nil, nil, "", 0, 0, err
+		}
 		if iss.PullRequest != nil {
 			continue
 		}
@@ -223,19 +220,14 @@ func (s *Syncer) syncRepo(ctx context.Context, repo Repo, yearStart string) (ite
 		}
 	}
 
-	var commits []restCommit
 	commitQuery := url.Values{"since": {yearStart}, "per_page": {"100"}}
 	if branch != "" {
 		commitQuery.Set("sha", branch)
 	}
-	if err = s.Client.get(ctx, base+"/commits", commitQuery, &commits); err != nil {
-		var apiErr *APIError
-		if !errors.As(err, &apiErr) || apiErr.Status != 409 {
+	for c, err := range restPages[restCommit](ctx, s.Client, base+"/commits", commitQuery) {
+		if err != nil {
 			return nil, nil, "", 0, 0, err
 		}
-		commits = nil
-	}
-	for _, c := range commits {
 		occurred := c.Commit.Author.Date
 		if occurred == "" {
 			occurred = c.Commit.Committer.Date
@@ -273,124 +265,4 @@ func activityDate(ts string) string {
 		return ts[:10]
 	}
 	return ""
-}
-
-const projectsV2Query = `query($first: Int!, $cursor: String) {
-  viewer {
-    projectsV2(first: $first, after: $cursor) {
-      pageInfo { hasNextPage endCursor }
-      nodes {
-        id
-        title
-        items(first: 100) {
-          nodes {
-            id
-            content {
-              __typename
-              ... on Issue { number title url updatedAt repository { nameWithOwner } }
-              ... on PullRequest { number title url updatedAt repository { nameWithOwner } }
-              ... on DraftIssue { title updatedAt }
-            }
-            fieldValues(first: 20) {
-              nodes {
-                ... on ProjectV2ItemFieldSingleSelectValue { name field { ... on ProjectV2SingleSelectField { name } } }
-                ... on ProjectV2ItemFieldIterationValue { title field { ... on ProjectV2IterationField { name } } }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-}`
-
-type gqlFieldValue struct {
-	Name  string `json:"name"`
-	Title string `json:"title"`
-	Field *struct {
-		Name string `json:"name"`
-	} `json:"field"`
-}
-
-type projectsResponse struct {
-	Viewer struct {
-		ProjectsV2 struct {
-			PageInfo struct {
-				HasNextPage bool   `json:"hasNextPage"`
-				EndCursor   string `json:"endCursor"`
-			} `json:"pageInfo"`
-			Nodes []struct {
-				ID    string `json:"id"`
-				Title string `json:"title"`
-				Items struct {
-					Nodes []struct {
-						ID      string `json:"id"`
-						Content *struct {
-							Typename   string `json:"__typename"`
-							Number     int    `json:"number"`
-							Title      string `json:"title"`
-							URL        string `json:"url"`
-							UpdatedAt  string `json:"updatedAt"`
-							Repository *struct {
-								NameWithOwner string `json:"nameWithOwner"`
-							} `json:"repository"`
-						} `json:"content"`
-						FieldValues struct {
-							Nodes []gqlFieldValue `json:"nodes"`
-						} `json:"fieldValues"`
-					} `json:"nodes"`
-				} `json:"items"`
-			} `json:"nodes"`
-		} `json:"projectsV2"`
-	} `json:"viewer"`
-}
-
-func (s *Syncer) syncProjects(ctx context.Context) ([]ProjectItem, string) {
-	projects := []ProjectItem{}
-	cursor := ""
-	for page := 0; page < 3; page++ {
-		vars := map[string]any{"first": 20}
-		if cursor != "" {
-			vars["cursor"] = cursor
-		}
-		var resp projectsResponse
-		if err := s.Client.graphql(ctx, projectsV2Query, vars, &resp); err != nil {
-			return projects, "Projects v2 sync skipped: " + truncateString(err.Error(), 200)
-		}
-		for _, p := range resp.Viewer.ProjectsV2.Nodes {
-			for _, it := range p.Items.Nodes {
-				pi := ProjectItem{ID: it.ID, ProjectID: p.ID, ProjectTitle: truncateString(p.Title, 200)}
-				if it.Content != nil {
-					pi.ContentType = it.Content.Typename
-					pi.ContentNumber = it.Content.Number
-					pi.Title = truncateString(it.Content.Title, 300)
-					pi.URL = it.Content.URL
-					pi.UpdatedAt = it.Content.UpdatedAt
-					if it.Content.Repository != nil {
-						pi.RepoFullName = it.Content.Repository.NameWithOwner
-					}
-				}
-				for _, fv := range it.FieldValues.Nodes {
-					if fv.Field == nil {
-						continue
-					}
-					switch fv.Field.Name {
-					case "Status":
-						pi.StatusName = fv.Name
-					case "Priority":
-						pi.Priority = fv.Name
-					case "Iteration":
-						pi.Iteration = fv.Title
-					}
-				}
-				projects = append(projects, pi)
-			}
-		}
-		pi := resp.Viewer.ProjectsV2.PageInfo
-		if !pi.HasNextPage || pi.EndCursor == "" {
-			break
-		}
-		cursor = pi.EndCursor
-	}
-	return projects, ""
 }

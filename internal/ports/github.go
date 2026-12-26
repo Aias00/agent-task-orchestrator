@@ -18,11 +18,16 @@ type GitHubBoardQuery struct {
 	Repo RepoAlias
 }
 
+// GitHubMutation carries one validated repository change or sync request.
+type GitHubMutation struct {
+	Key      RequestKey
+	Repo     RepoAlias
+	Enabled  *bool
+	ColorTag *string
+}
+
 // GitHubService serves the authorized GitHub dashboard and repository tracking.
 type GitHubService interface {
 	GitHubBoard(context.Context, Caller, GitHubBoardQuery) (any, error)
-	GitHubSync(context.Context, Caller, RepoAlias) (any, error)
-	GitHubRepoAdd(context.Context, Caller, RepoAlias, string) (any, error)
-	GitHubRepoUpdate(context.Context, Caller, RepoAlias, *bool, *string) (any, error)
-	GitHubRepoRemove(context.Context, Caller, RepoAlias) error
+	MutateGitHub(context.Context, Caller, Operation, GitHubMutation) (any, error)
 }

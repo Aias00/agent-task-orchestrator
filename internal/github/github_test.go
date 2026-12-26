@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -68,11 +69,9 @@ const projectsJSON = `{"data":{"viewer":{"projectsV2":{"pageInfo":{"hasNextPage"
 	{"id":"P1","title":"Roadmap","items":{"nodes":[{"id":"I1",
 		"content":{"__typename":"Issue","number":7,"title":"Tracked card","url":"https://github.com/acme/demo/issues/7",
 			"updatedAt":"2026-12-18T00:00:00Z","repository":{"nameWithOwner":"acme/demo"}},
-		"fieldValues":{"nodes":[
-			{"name":"In Progress","field":{"name":"Status"}},
-			{"name":"High","field":{"name":"Priority"}},
-			{"title":"Sprint 1","field":{"name":"Iteration"}}
-		]}}]}}
+		"status":{"name":"In Progress"},
+		"priority":{"name":"High"},
+		"iteration":{"title":"Sprint 1"}}]}}
 ]}}}}`
 
 func (f *fakeGitHub) record(r *http.Request) {
@@ -394,5 +393,129 @@ func TestSyncMultiRepoActivityIsolationAndEmptyCommits(t *testing.T) {
 	// alpha has 1 PR + 1 commit, beta has 1 PR (and 0 commits from 409) => 3 activities total without #1 collision.
 	if len(board.Daily.Activities) != 3 {
 		t.Fatalf("expected 3 non-colliding activities across both repos, got %d: %+v", len(board.Daily.Activities), board.Daily.Activities)
+	}
+}
+
+func TestReboundAliasRequiresNewTracking(t *testing.T) {
+	old, fake, _ := newTestService(t)
+	ctx, allowed := t.Context(), []string{"demo"}
+	if _, err := old.Add(ctx, allowed, "demo", "blue"); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := old.Sync(ctx, allowed, "demo"); err != nil || result.Repos[0].Items != 3 {
+		t.Fatalf("old snapshot: %+v %v", result, err)
+	}
+	calls := len(fake.calls)
+	cfg := old.cfg
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Bindings = []Binding{{Alias: "demo", FullName: "acme/new"}}
+	svc, err := Open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	b, err := svc.Board(ctx, allowed, 2026, "", "demo")
+	if err != nil || len(b.Available) != 1 || b.Available[0].FullName != "acme/new" ||
+		len(b.Repos)+len(b.Items)+len(b.Projects)+len(b.Heatmap)+len(b.Daily.Activities)+len(b.SyncState) != 0 {
+		t.Fatalf("rebound board: %+v %v", b, err)
+	}
+	if _, err := svc.Sync(ctx, allowed, "demo"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("sync: %v", err)
+	}
+	if result, err := svc.Sync(ctx, allowed, ""); err != nil || len(result.Repos) != 0 || len(fake.calls) != calls {
+		t.Fatalf("old binding synced: %+v %v", result, err)
+	}
+	if _, err := svc.Update(ctx, allowed, "demo", nil, strPtr("red")); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("update: %v", err)
+	}
+	r, err := svc.Add(ctx, allowed, "demo", "")
+	if err != nil || r.FullName != "acme/new" || r.OpenPRs+r.OpenIssues != 0 || r.ColorTag != "" || r.LastSyncedAt != "" || r.DefaultBranch != "" {
+		t.Fatalf("stale repo metadata: %+v %v", r, err)
+	}
+}
+
+func TestSyncAllPagesAndKeepSnapshotsOnLaterFailure(t *testing.T) {
+	svc, fake, _ := newTestService(t)
+	initial := fake.handler()
+	var fail atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		write := func(body string) { _, _ = w.Write([]byte(body)) }
+		if r.URL.Path == "/graphql" {
+			var req struct{ Variables map[string]string }
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+				return
+			}
+			switch req.Variables["cursor"] {
+			case "":
+				write(`{"data":{"viewer":{"projectsV2":{"pageInfo":{"hasNextPage":true,"endCursor":"more-projects"},
+					"nodes":[{"id":"P1","title":"First","items":{"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":"more-items"}}}]}}}}`)
+			case "more-items":
+				if req.Variables["id"] != "P1" {
+					t.Error("missing project id")
+				}
+				if fail.Load() {
+					http.Error(w, "unavailable", 503)
+					return
+				}
+				write(`{"data":{"node":{"items":{"nodes":[{"id":"I2","content":{"title":"Second card","repository":{"nameWithOwner":"acme/demo"}}}]}}}}`)
+			case "more-projects":
+				write(strings.Replace(projectsJSON, "P1", "P2", 1))
+			default:
+				t.Errorf("unexpected cursor %v", req.Variables)
+			}
+			return
+		}
+		if r.URL.Path == "/repos/acme/demo" {
+			initial.ServeHTTP(w, r)
+			return
+		}
+		q := r.URL.Query()
+		switch q.Get("page") {
+		case "":
+			w.Header().Set("Link", `<https://api.github.com/repositories/123/ignored?page=2>; rel="next", <https://api.github.com/?page=2>; rel="last"`)
+			initial.ServeHTTP(w, r)
+		case "2":
+			switch r.URL.Path {
+			case "/repos/acme/demo/pulls", "/repos/acme/demo/issues":
+				if q.Get("state") != "all" {
+					t.Error("missing state")
+				}
+				write(`[{"number":22,"state":"open"}]`)
+			case "/repos/acme/demo/commits":
+				if q.Get("since") != "2026-01-01T00:00:00Z" || q.Get("sha") != "main" {
+					t.Error("missing commit filters")
+				}
+				if fail.Load() {
+					http.Error(w, "conflict", 409)
+					return
+				}
+				write(`[{"sha":"ccc333","commit":{"author":{"date":"2026-12-20T00:00:00Z"}}}]`)
+			default:
+				t.Errorf("unexpected URL %s", r.URL)
+			}
+		default:
+			t.Errorf("unexpected page %s", r.URL)
+		}
+	}))
+	defer srv.Close()
+	svc.client.APIBase = srv.URL
+	ctx, allowed := t.Context(), []string{"demo"}
+	if _, err := svc.Add(ctx, allowed, "demo", ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, failed := range []bool{false, true} {
+		fail.Store(failed)
+		res, err := svc.Sync(ctx, allowed, "demo")
+		if err != nil || len(res.Repos) != 1 || (res.Repos[0].Status == "error") != failed || (len(res.Warnings) > 0) != failed {
+			t.Fatalf("failed=%t sync=%+v err=%v", failed, res, err)
+		}
+		b, err := svc.Board(ctx, allowed, 2026, "2026-12-20", "demo")
+		if err != nil || len(b.Items) != 5 || len(b.Projects) != 2 || len(b.Daily.Activities) != 2 ||
+			len(b.Repos) != 1 || b.Repos[0].OpenPRs != 2 || b.Repos[0].OpenIssues != 2 {
+			t.Fatalf("failed=%t board=%+v err=%v", failed, b, err)
+		}
 	}
 }

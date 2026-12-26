@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -70,7 +72,7 @@ func NewClient(token string, httpClient *http.Client) *Client {
 	return &Client{Token: token, APIBase: defaultAPIBase, HTTP: httpClient}
 }
 
-func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
+func (c *Client) do(ctx context.Context, method, path string, body, out any) (http.Header, error) {
 	base := strings.TrimRight(c.APIBase, "/")
 	if base == "" {
 		base = defaultAPIBase
@@ -79,13 +81,13 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	if body != nil {
 		raw, err := json.Marshal(body)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		reader = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, base+path, reader)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
@@ -98,15 +100,15 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize+1))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(data) > maxResponseSize {
-		return errors.New("github response exceeds size limit")
+		return nil, errors.New("github response exceeds size limit")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		var failure struct {
@@ -117,21 +119,67 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		if message == "" {
 			message = truncateString(string(data), 200)
 		}
-		return &APIError{Status: resp.StatusCode, Message: message}
+		return nil, &APIError{Status: resp.StatusCode, Message: message}
 	}
 	if out != nil {
 		if err := json.Unmarshal(data, out); err != nil {
-			return fmt.Errorf("decode github response: %w", err)
+			return nil, fmt.Errorf("decode github response: %w", err)
 		}
 	}
-	return nil
+	return resp.Header, nil
 }
 
-func (c *Client) get(ctx context.Context, path string, query url.Values, out any) error {
-	if len(query) > 0 {
-		path += "?" + query.Encode()
+// Follow page numbers only. GitHub may use a numeric repository ID in Link,
+// but every request must keep the configured origin, path and filters.
+func restPages[T any](ctx context.Context, c *Client, path string, query url.Values) iter.Seq2[T, error] {
+	return func(yield func(T, error) bool) {
+		var zero T
+		for page := 1; ; page++ {
+			if page > 1 {
+				query.Set("page", strconv.Itoa(page))
+			}
+			var rows []T
+			headers, err := c.do(ctx, http.MethodGet, path+"?"+query.Encode(), nil, &rows)
+			if err != nil {
+				var apiErr *APIError
+				if page == 1 && strings.HasSuffix(path, "/commits") && errors.As(err, &apiErr) && apiErr.Status == http.StatusConflict {
+					return // Empty repository.
+				}
+				yield(zero, err)
+				return
+			}
+			for _, row := range rows {
+				if !yield(row, nil) {
+					return
+				}
+			}
+			more, err := nextPage(headers.Values("Link"), page)
+			if err != nil {
+				yield(zero, err)
+				return
+			}
+			if !more {
+				return
+			}
+		}
 	}
-	return c.do(ctx, http.MethodGet, path, nil, out)
+}
+
+func nextPage(links []string, current int) (bool, error) {
+	for _, link := range links {
+		for part := range strings.SplitSeq(link, ",") {
+			target, params, ok := strings.Cut(part, ";")
+			if !ok || !strings.Contains(params, `rel="next"`) {
+				continue
+			}
+			u, err := url.Parse(strings.Trim(strings.TrimSpace(target), "<>"))
+			if err != nil || u.Query().Get("page") != strconv.Itoa(current+1) {
+				return false, errors.New("invalid GitHub next page")
+			}
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (c *Client) graphql(ctx context.Context, query string, vars map[string]any, out any) error {
@@ -141,16 +189,16 @@ func (c *Client) graphql(ctx context.Context, query string, vars map[string]any,
 			Message string `json:"message"`
 		} `json:"errors"`
 	}
-	if err := c.do(ctx, http.MethodPost, "/graphql", map[string]any{"query": query, "variables": vars}, &resp); err != nil {
+	if _, err := c.do(ctx, http.MethodPost, "/graphql", map[string]any{"query": query, "variables": vars}, &resp); err != nil {
 		return err
 	}
 	if len(resp.Errors) > 0 {
 		return &APIError{Message: resp.Errors[0].Message}
 	}
-	if out != nil && len(resp.Data) > 0 {
-		return json.Unmarshal(resp.Data, out)
+	if len(resp.Data) == 0 || string(resp.Data) == "null" {
+		return errors.New("missing GitHub GraphQL data")
 	}
-	return nil
+	return json.Unmarshal(resp.Data, out)
 }
 
 func truncateString(s string, max int) string {

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 )
@@ -112,6 +111,21 @@ func aliasSet(allowed []string) map[string]bool {
 	return out
 }
 
+// A cached alias may have been removed or rebound in the server configuration.
+func (s *Service) tracked(ctx context.Context) ([]Repo, error) {
+	rows, err := s.store.ListRepos(ctx)
+	if err != nil {
+		return nil, err
+	}
+	current := rows[:0]
+	for _, r := range rows {
+		if b, ok := s.bindings[r.Alias]; ok && b.FullName == r.FullName {
+			current = append(current, r)
+		}
+	}
+	return current, nil
+}
+
 // Board returns the authorized dashboard snapshot. allowed lists the ATO
 // repository aliases the caller may access.
 func (s *Service) Board(ctx context.Context, allowed []string, year int, date, repoAlias string) (Board, error) {
@@ -132,7 +146,7 @@ func (s *Service) Board(ctx context.Context, allowed []string, year int, date, r
 	if repoAlias != "" && !allow[repoAlias] {
 		return Board{}, ErrForbidden
 	}
-	allRepos, err := s.store.ListRepos(ctx)
+	allRepos, err := s.tracked(ctx)
 	if err != nil {
 		return Board{}, err
 	}
@@ -176,7 +190,7 @@ func (s *Service) Board(ctx context.Context, allowed []string, year int, date, r
 	if err != nil {
 		return Board{}, err
 	}
-	selectedScopes := map[string]bool{"projects": true}
+	selectedScopes := map[string]bool{"projects": len(fullNames) > 0}
 	for _, fn := range fullNames {
 		selectedScopes["repo:"+fn] = true
 	}
@@ -227,7 +241,7 @@ func (s *Service) Sync(ctx context.Context, allowed []string, repoAlias string) 
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
 	allow := aliasSet(allowed)
-	tracked, err := s.store.ListRepos(ctx)
+	tracked, err := s.tracked(ctx)
 	if err != nil {
 		return SyncResult{}, err
 	}
@@ -274,15 +288,8 @@ func (s *Service) Add(ctx context.Context, allowed []string, repoAlias, colorTag
 	if !ok {
 		return Repo{}, ErrNotFound
 	}
-	tracked, err := s.store.ListRepos(ctx)
-	if err != nil {
-		return Repo{}, err
-	}
-	for _, r := range tracked {
-		if r.FullName == b.FullName && r.Alias != b.Alias {
-			return Repo{}, ErrUsage
-		}
-	}
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
 	return s.store.AddRepo(ctx, b, colorTag)
 }
 
@@ -295,7 +302,9 @@ func (s *Service) Update(ctx context.Context, allowed []string, repoAlias string
 	if colorTag != nil && !validColorTag(*colorTag) {
 		return Repo{}, ErrUsage
 	}
-	return s.store.UpdateRepo(ctx, repoAlias, enabled, colorTag)
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+	return s.store.UpdateRepo(ctx, s.bindings[repoAlias], enabled, colorTag)
 }
 
 // Remove stops tracking a repository and drops its cached rows.
@@ -304,14 +313,14 @@ func (s *Service) Remove(ctx context.Context, allowed []string, repoAlias string
 	if !allow[repoAlias] {
 		return ErrForbidden
 	}
-	return s.store.DeleteRepo(ctx, repoAlias)
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+	return s.store.DeleteRepo(ctx, s.bindings[repoAlias])
 }
 
-// Binding lists configured bindings (for tests and diagnostics).
+// Bindings lists configured bindings in alias order.
 func (s *Service) Bindings() []Binding {
 	out := make([]Binding, len(s.ordered))
 	copy(out, s.ordered)
 	return out
 }
-
-var _ = strings.TrimSpace

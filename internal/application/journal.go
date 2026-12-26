@@ -135,7 +135,9 @@ func perform[T any](ctx context.Context, a *Local, i *ports.RequestIntent, prefl
 		if i.Operation == ports.OpInputAdd {
 			return out, inputRequestError(ctx, a, *i, err)
 		}
-		if (i.Operation == ports.OpAnswer || i.Operation == ports.OpAccept) && task.DecisionRejection(err) {
+		// Dashboard mutations only refresh local cache data. Keep their terminal
+		// errors so a retry cannot act on a later tracking configuration.
+		if githubMutation(i.Operation) || (i.Operation == ports.OpAnswer || i.Operation == ports.OpAccept) && task.DecisionRejection(err) {
 			if e := finishRequest(ctx, a, *i, retained[T]{Schema: ports.EnvelopeVersion, Error: contract.PublicError(err)}); e != nil {
 				return out, e
 			}

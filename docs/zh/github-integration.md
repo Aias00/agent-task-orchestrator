@@ -50,7 +50,9 @@ ATO 服务持有一个 GitHub 令牌，并在服务配置中把 GitHub 仓库绑
 
 相同操作同时以 MCP 工具提供（`ato_github_board`、`ato_github_sync`、`ato_github_repo_add`、`ato_github_repo_update`、`ato_github_repo_remove`），并在工作台 API 的 `/workbench/api/v1/github/...` 下提供。`github_board` 返回已跟踪仓库及其同步状态、跟踪的 Pull Request 与 Issue、Projects v2 条目，以及所请求年份和日期的活动热力图与日报。
 
-`github_sync` 在请求时限内同步执行：刷新所选仓库的跟踪条目与每日活动，记录 `sync_state`（状态、错误、上次同步时间）；GitHub 不可用时保留上一次快照。
+`github_sync` 分页获取 Pull Request、Issue、当年 1 月 1 日零时（UTC）以来的提交、Projects v2 及其卡片。每个仓库的所有分页读取成功后才更新该仓库的快照。Projects 单独保存快照。任一页读取失败时，ATO 会保留对应的上一次快照并报告失败。
+
+重试同一次写操作时，沿用原请求 ID 即可取回已记录的结果。发起新操作（包括重新同步）时请使用新的 ID。参数或相关仓库绑定发生变化后复用旧 ID 会返回 `REQUEST_CONFLICT`。如果把别名改绑到另一个 GitHub 仓库，看板会隐藏旧仓库并停止同步它。需要重新添加新绑定才能开始跟踪。
 
 ## 存储
 

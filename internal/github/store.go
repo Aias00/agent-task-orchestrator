@@ -169,11 +169,9 @@ func scanRepo(row scanner) (Repo, error) {
 	return r, err
 }
 
-func (s *Store) getRepo(ctx context.Context, q interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}, alias string) (Repo, error) {
-	r, err := scanRepo(q.QueryRowContext(ctx, `SELECT repo, full_name, owner, name, default_branch, color_tag,
-		enabled, last_synced_at, open_prs, open_issues FROM github_tracked_repos WHERE repo = ?`, alias))
+func getRepo(ctx context.Context, tx *sql.Tx, b Binding) (Repo, error) {
+	r, err := scanRepo(tx.QueryRowContext(ctx, `SELECT repo, full_name, owner, name, default_branch, color_tag,
+		enabled, last_synced_at, open_prs, open_issues FROM github_tracked_repos WHERE repo = ? AND full_name = ?`, b.Alias, b.FullName))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Repo{}, ErrNotFound
 	}
@@ -189,27 +187,34 @@ func (s *Store) AddRepo(ctx context.Context, b Binding, colorTag string) (Repo, 
 	if !ok {
 		return Repo{}, errors.New("invalid GitHub repository name")
 	}
+	var out Repo
 	err := s.tx(ctx, func(tx *sql.Tx) error {
+		// Configured aliases and full names are unique. Discard only obsolete
+		// mappings so a newly tracked binding starts with fresh metadata.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM github_tracked_repos
+			WHERE (repo = ? AND full_name <> ?) OR (full_name = ? AND repo <> ?)`,
+			b.Alias, b.FullName, b.FullName, b.Alias); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO github_tracked_repos
 			(repo, full_name, owner, name, color_tag, enabled) VALUES (?, ?, ?, ?, ?, 1)
-			ON CONFLICT(repo) DO UPDATE SET full_name = excluded.full_name, owner = excluded.owner,
-				name = excluded.name, enabled = 1, color_tag = CASE WHEN excluded.color_tag != '' THEN excluded.color_tag ELSE github_tracked_repos.color_tag END`,
+			ON CONFLICT(repo) DO UPDATE SET enabled = 1,
+				color_tag = CASE WHEN excluded.color_tag != '' THEN excluded.color_tag ELSE github_tracked_repos.color_tag END`,
 			b.Alias, b.FullName, owner, name, colorTag); err != nil {
 			return err
 		}
-		return nil
+		var err error
+		out, err = getRepo(ctx, tx, b)
+		return err
 	})
-	if err != nil {
-		return Repo{}, err
-	}
-	return s.getRepo(ctx, s.db, b.Alias)
+	return out, err
 }
 
 // UpdateRepo changes the enabled flag and color tag of a tracked repository.
-func (s *Store) UpdateRepo(ctx context.Context, alias string, enabled *bool, colorTag *string) (Repo, error) {
+func (s *Store) UpdateRepo(ctx context.Context, b Binding, enabled *bool, colorTag *string) (Repo, error) {
 	var out Repo
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		cur, err := s.getRepo(ctx, tx, alias)
+		cur, err := getRepo(ctx, tx, b)
 		if err != nil {
 			return err
 		}
@@ -220,7 +225,7 @@ func (s *Store) UpdateRepo(ctx context.Context, alias string, enabled *bool, col
 			cur.ColorTag = *colorTag
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE github_tracked_repos SET enabled = ?, color_tag = ? WHERE repo = ?`,
-			boolInt(cur.Enabled), cur.ColorTag, alias); err != nil {
+			boolInt(cur.Enabled), cur.ColorTag, b.Alias); err != nil {
 			return err
 		}
 		out = cur
@@ -230,9 +235,9 @@ func (s *Store) UpdateRepo(ctx context.Context, alias string, enabled *bool, col
 }
 
 // DeleteRepo stops tracking alias and drops its cached rows. Missing aliases are a no-op.
-func (s *Store) DeleteRepo(ctx context.Context, alias string) error {
+func (s *Store) DeleteRepo(ctx context.Context, b Binding) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		cur, err := s.getRepo(ctx, tx, alias)
+		cur, err := getRepo(ctx, tx, b)
 		if errors.Is(err, ErrNotFound) {
 			return nil
 		}
@@ -248,7 +253,7 @@ func (s *Store) DeleteRepo(ctx context.Context, alias string) error {
 		} {
 			arg := cur.FullName
 			if strings.HasPrefix(stmt, "DELETE FROM github_tracked_repos") {
-				arg = alias
+				arg = b.Alias
 			} else if strings.HasPrefix(stmt, "DELETE FROM github_sync_state") {
 				arg = "repo:" + cur.FullName
 			}

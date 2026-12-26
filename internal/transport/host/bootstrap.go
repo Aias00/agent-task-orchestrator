@@ -419,9 +419,8 @@ func (s *Services) configureGitHub(cfg auth.Config) error {
 	s.GitHub = svc
 	s.Gateway.Backend.GitHub = application.GitHub{
 		Service: svc,
-		Repos: func(ctx context.Context, c ports.Caller) ([]ports.RepoAlias, error) {
-			return s.Queries.Repositories(ctx, c)
-		},
+		Local:   s.App,
+		Repos:   s.Queries.repositoriesFor,
 	}
 	return nil
 }
