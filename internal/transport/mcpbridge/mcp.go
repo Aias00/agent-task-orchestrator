@@ -45,7 +45,11 @@ func NewHTTP(gw *gateway.Gateway, cfg auth.Config, cluster bool) (http.Handler, 
 	}, &mcpsdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: cfg.MaxBodyBytes})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		extend := http.NewResponseController(w).SetWriteDeadline
-		handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), toolWriteDeadline{}, extend)))
+		ctx := context.WithValue(r.Context(), toolWriteDeadline{}, extend)
+		if opts := discoveryOptionsFromHTTP(r); opts.Phase != "" || opts.Role != "" || opts.Detail != "" || len(opts.Tools) > 0 {
+			ctx = WithDiscoveryOptions(ctx, opts)
+		}
+		handler.ServeHTTP(w, r.WithContext(ctx))
 	}), nil
 }
 
@@ -77,6 +81,7 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 		schemas[description.Operation] = description.Schema
 	}
 	denied := make(map[string]ports.Operation)
+	allowedTools := make(map[string]ports.Operation)
 	hasResources := gw.ProjectResourceBackend() != nil
 	for op, meta := range catalog.ServerOperations(principal.Authority, gw.Backend.Automation != nil) {
 		_, workbench := catalog.WorkbenchFields[op]
@@ -121,6 +126,7 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 			}
 		}
 		operation := op
+		allowedTools[meta.MCPTool] = op
 		srv.AddTool(tool, func(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
 			ctx = auth.WithPrincipal(ingress.WithTransport(ctx, transport), principal)
 			args := map[string]any{}
@@ -147,6 +153,34 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 	}
 	srv.AddReceivingMiddleware(func(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
 		return func(ctx context.Context, method string, request mcpsdk.Request) (mcpsdk.Result, error) {
+			if listReq, ok := request.(*mcpsdk.ListToolsRequest); ok {
+				res, err := next(ctx, method, request)
+				if err != nil {
+					return res, err
+				}
+				var reqMeta mcpsdk.Meta
+				if listReq.Params != nil {
+					reqMeta = listReq.Params.Meta
+				}
+				opts, active := resolveDiscoveryOptions(ctx, reqMeta)
+				if !active {
+					return res, nil
+				}
+				listRes, ok := res.(*mcpsdk.ListToolsResult)
+				if !ok || listRes == nil {
+					return res, nil
+				}
+				filtered, discoveryMeta := applyToolDiscovery(listRes.Tools, allowedTools, opts)
+				cp := *listRes
+				cp.Tools = filtered
+				meta := mcpsdk.Meta{}
+				for k, v := range listRes.Meta {
+					meta[k] = v
+				}
+				meta["ato_discovery"] = discoveryMeta
+				cp.Meta = meta
+				return &cp, nil
+			}
 			req, ok := request.(*mcpsdk.CallToolRequest)
 			if !ok || req.Params == nil {
 				return next(ctx, method, request)

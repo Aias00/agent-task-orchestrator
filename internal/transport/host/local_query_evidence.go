@@ -13,6 +13,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/verification"
 )
 
@@ -175,7 +176,7 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 		if section == ports.EvidenceSpec && req.ParentSpecOnly {
 			return presentation.New().SpecEvidence(binding, workflow.Definition.Spec, workflow.Definition.Digest)
 		}
-		if section == ports.EvidenceChecks || section == ports.EvidenceUsage || section == ports.EvidenceIncidents || section == ports.EvidenceRunUsage || section == ports.EvidenceTimeline {
+		if section == ports.EvidenceChecks || section == ports.EvidenceUsage || section == ports.EvidenceIncidents || section == ports.EvidenceRunUsage || section == ports.EvidenceTimeline || section == ports.EvidenceContext || section == ports.EvidenceRunEval || section == ports.EvidenceAttribution {
 			return ports.EvidenceView{}, contract.Error(ports.ErrParentTaskControl, &binding.ID)
 		}
 		if section == "" || section == ports.EvidenceManifest {
@@ -304,6 +305,49 @@ func (q *LocalQueries) evidence(ctx context.Context, req ports.EvidenceRequest, 
 			return view, err
 		}
 		view.Document, err = json.Marshal(report)
+		return view, err
+	case ports.EvidenceAttribution:
+		taskID := row.Summary.Task.ID
+		inputs, err := q.Store.StoredInputs(ctx, taskID)
+		if err != nil {
+			return view, err
+		}
+		agent := row.Spec.Contract.Agent
+		if agent.Model == nil {
+			agent.Model = row.Spec.Contract.LegacyModel
+		}
+		if row.Summary.Task.Kind == ports.FinalTask {
+			agent = ports.AgentSelection{}
+		}
+		usagePage, err := q.Store.RunUsage(ctx, taskID, agent, req.Run, 0, 50)
+		if err != nil {
+			return view, err
+		}
+		var deliveries []ports.RemoteDeliveryReceipt
+		if row.Summary.Task.Kind == ports.StandaloneTask && q.App != nil && !q.App.NodeStore && q.App.RemoteDeliveryJournal != nil &&
+			!contract.IsWorkspace(q.App.WorkspaceDir, row.Summary.Task.Repository) {
+			deliveries, _ = q.App.RemoteDeliveryJournal.RemoteDeliveryReceipts(ctx, taskID)
+		}
+		viewer := presentation.AttributionViewer{
+			Caller: ports.Caller{Origin: ports.OriginCLI, Authority: ports.LocalAuthority},
+		}
+		if p, ok := auth.PrincipalFromContext(ctx); ok {
+			viewer.Caller = ports.Caller{Principal: p.Name, Origin: ports.OriginREST, Authority: p.Authority}
+			viewer.IsTaskOwner = p.Name == row.Summary.Task.Owner
+			viewer.HasControl = p.Scopes[ports.ScopeControl]
+			viewer.HasHuman = p.Scopes[ports.ScopeHuman]
+			viewer.HasMaintain = p.Scopes[ports.ScopeMaintain]
+			viewer.ReadOnly = !viewer.HasControl && !viewer.HasHuman && !viewer.HasMaintain
+		}
+		attr := presentation.BuildTaskAttribution(presentation.AttributionInput{
+			Row:              row,
+			Run:              run,
+			Inputs:           inputs,
+			Usage:            usagePage.Runs,
+			RemoteDeliveries: deliveries,
+			Viewer:           viewer,
+		})
+		view.Document, err = json.Marshal(attr)
 		return view, err
 	case ports.EvidenceRunUsage, ports.EvidenceTimeline:
 		cursor, limit := int64(0), 20
