@@ -45,11 +45,23 @@ type InputListView struct {
 	Page[InputRecord]
 }
 
+// FinalRepairSource binds a targeted parent rework request to a specific
+// final-acceptance failure criterion, check receipt, or review finding.
+type FinalRepairSource struct {
+	FinalRun        *RunID      `json:"final_run_id,omitempty"`
+	FinalGeneration *Generation `json:"final_generation,omitempty"`
+	ParentCriterion string      `json:"parent_criterion,omitempty"`
+	ReceiptID       string      `json:"receipt_id,omitempty"`
+	ReviewID        string      `json:"review_id,omitempty"`
+	FindingID       string      `json:"finding_id,omitempty"`
+}
+
 type RepairInputSource struct {
-	Task       TaskID      `json:"task_id"`
-	Run        RunID       `json:"run_id,omitempty"`
-	Product    ProductID   `json:"product_id,omitempty"`
-	Generation *Generation `json:"generation,omitempty"`
+	Task       TaskID             `json:"task_id"`
+	Run        RunID              `json:"run_id,omitempty"`
+	Product    ProductID          `json:"product_id,omitempty"`
+	Generation *Generation        `json:"generation,omitempty"`
+	Final      *FinalRepairSource `json:"final,omitempty"`
 }
 
 type InputRecord struct {
@@ -132,6 +144,79 @@ type ContextItem struct {
 type ContextAssembly struct {
 	Version int
 	Items   []ContextItem
+}
+
+// ContextManifestItem is the read-only public projection of one assembled or
+// omitted material item recorded at worker dispatch.
+type ContextManifestItem struct {
+	Kind     string  `json:"kind"`
+	Required bool    `json:"required"`
+	Included bool    `json:"included"`
+	EventID  EventID `json:"event_id,omitempty"`
+	RunID    *RunID  `json:"run_id,omitempty"`
+	Digest   *SHA256 `json:"digest,omitempty"`
+	Reason   string  `json:"reason,omitempty"`
+	Bytes    *int    `json:"bytes,omitempty"`
+}
+
+// ContextManifestGroups organizes manifest items into three reading groups
+// without changing prompt assembly order, budget, or requiredness.
+type ContextManifestGroups struct {
+	ContractAndInputs []ContextManifestItem `json:"contract_and_inputs"`
+	CurrentStage      []ContextManifestItem `json:"current_stage"`
+	HistoricalHandoff []ContextManifestItem `json:"historical_handoff"`
+}
+
+type ContextManifestChange struct {
+	Kind       string `json:"kind"`
+	Change     string `json:"change"`
+	FromDigest string `json:"from_digest,omitempty"`
+	ToDigest   string `json:"to_digest,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+}
+
+type ContextManifestDiff struct {
+	ComparedToAttempt Attempt                 `json:"compared_to_attempt"`
+	Added             []string                `json:"added,omitempty"`
+	Removed           []string                `json:"removed,omitempty"`
+	Changed           []ContextManifestChange `json:"changed,omitempty"`
+}
+
+type ContextAttemptManifest struct {
+	Attempt               Attempt               `json:"attempt"`
+	DispatchEventID       EventID               `json:"dispatch_event_id"`
+	DispatchState         string                `json:"dispatch_state"`
+	DispatchReason        string                `json:"dispatch_reason,omitempty"`
+	SelectedInputRevision Revision              `json:"selected_input_revision"`
+	InputSHA256           SHA256                `json:"input_sha256,omitempty"`
+	SpecSHA256            SHA256                `json:"spec_sha256,omitempty"`
+	ContractViewSHA256    SHA256                `json:"contract_view_sha256,omitempty"`
+	PromptSHA256          SHA256                `json:"prompt_sha256,omitempty"`
+	KnownBytes            int                   `json:"known_bytes"`
+	MissingBytesItems     []string              `json:"missing_bytes_items,omitempty"`
+	Groups                ContextManifestGroups `json:"groups"`
+	Diff                  *ContextManifestDiff  `json:"diff,omitempty"`
+}
+
+type ContextRejectionRecord struct {
+	EventID    EventID   `json:"event_id"`
+	Attempt    Attempt   `json:"attempt"`
+	Code       ErrorCode `json:"code"`
+	Reason     string    `json:"reason"`
+	Bytes      int       `json:"bytes"`
+	LimitBytes int       `json:"limit_bytes"`
+}
+
+// ContextManifestView exposes read-only context assembly manifests, byte
+// accounting, over-budget rejections, and delivery stage evidence.
+type ContextManifestView struct {
+	TaskID         TaskID                   `json:"task_id"`
+	Generation     *Generation              `json:"generation,omitempty"`
+	RunID          *RunID                   `json:"run_id,omitempty"`
+	LimitBytes     int                      `json:"limit_bytes"`
+	Attempts       []ContextAttemptManifest `json:"attempts"`
+	Rejections     []ContextRejectionRecord `json:"rejections,omitempty"`
+	DeliveryStages *InputProgress           `json:"delivery_stages,omitempty"`
 }
 
 type Handoff struct {

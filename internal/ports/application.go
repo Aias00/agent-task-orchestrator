@@ -304,6 +304,7 @@ const (
 	EvidenceRunUsage    EvidenceSection = "run_usage"
 	EvidenceTimeline    EvidenceSection = "execution_timeline"
 	EvidenceDelivery    EvidenceSection = "standalone_delivery"
+	EvidenceContext     EvidenceSection = "context"
 )
 
 type EvidenceRequest struct {

@@ -48,3 +48,51 @@ func GoalCoverageState(evidence []ports.TaskGoalEvidence) string {
 		return "uncovered"
 	}
 }
+
+// BuildGoalAlignment separates unmet original requirements from unmapped review
+// findings or local-only criteria without inventing implicit mappings.
+func BuildGoalAlignment(criteria []ports.TaskGoalCriterion, candidateChildren map[string][]string, unmapped []ports.TaskGoalUnmappedItem) *ports.TaskGoalAlignment {
+	gaps := []ports.TaskGoalAlignmentItem{}
+	for _, c := range criteria {
+		if c.State == "covered" {
+			continue
+		}
+		item := ports.TaskGoalAlignmentItem{
+			CriterionID: c.ID,
+			Kind:        c.Kind,
+			Description: c.Description,
+			State:       c.State,
+			Guidance:    "needs_evidence",
+		}
+		if len(candidateChildren[c.ID]) > 0 {
+			kids := slices.Clone(candidateChildren[c.ID])
+			slices.Sort(kids)
+			item.CandidateChildren = slices.Compact(kids)
+		}
+		for i := len(c.Evidence) - 1; i >= 0; i-- {
+			ev := c.Evidence[i]
+			if ev.State == "failed" && ev.Receipt != "" {
+				item.LatestReceiptID = ev.Receipt
+				break
+			}
+		}
+		switch c.State {
+		case "failed", "conflict":
+			item.Guidance = "targeted_rework"
+		case "final_pending":
+			item.Guidance = "await_final_acceptance"
+		}
+		gaps = append(gaps, item)
+	}
+	items := []ports.TaskGoalUnmappedItem{}
+	for _, u := range unmapped {
+		if u.Guidance == "" {
+			u.Guidance = "operator_scope_check"
+		}
+		items = append(items, u)
+	}
+	return &ports.TaskGoalAlignment{
+		OriginalGaps:  gaps,
+		UnmappedItems: items,
+	}
+}

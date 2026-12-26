@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"time"
@@ -240,7 +241,99 @@ func (q *LocalQueries) TaskGoal(ctx context.Context, c ports.Caller, id ports.Ta
 	anchor := g.nodes[out.Anchor]
 	out.Objective = presentation.GoalText(anchor.spec().Contract.Objective, 512)
 	out.Criteria, err = q.goalCoverage(ctx, c, g, ids)
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	out.Alignment = q.goalAlignment(ctx, c, g, out.Criteria, id)
+	return out, nil
+}
+
+func (q *LocalQueries) goalAlignment(ctx context.Context, c ports.Caller, g goalGraph, criteria []ports.TaskGoalCriterion, queried ports.TaskID) *ports.TaskGoalAlignment {
+	anchor := g.nodes[g.anchor]
+	candidates := map[string][]string{}
+	if anchor.workflow != nil {
+		for _, child := range anchor.workflow.Definition.Children {
+			for _, rule := range child.Spec.Contract.Acceptance {
+				for _, parentID := range rule.CoversParent {
+					candidates[parentID] = append(candidates[parentID], child.Name)
+				}
+			}
+		}
+	}
+	var unmapped []ports.TaskGoalUnmappedItem
+	if current, ok := g.nodes[queried]; ok && q.authorize(ctx, c, ports.OpEvidence, &ports.TaskTarget{TaskID: queried}, nil) == nil {
+		if queried != g.anchor && current.binding.Kind == ports.StandaloneTask {
+			mappedLocal := map[string]bool{}
+			if link, err := q.Store.TaskGoalLink(ctx, queried); err == nil && link != nil {
+				for _, m := range link.Covers {
+					mappedLocal[m.Local] = true
+				}
+			}
+			for _, rule := range current.spec().Contract.Acceptance {
+				if !mappedLocal[rule.ID] {
+					unmapped = append(unmapped, ports.TaskGoalUnmappedItem{
+						Source:      "unmapped_criterion",
+						TaskID:      queried,
+						ID:          rule.ID,
+						Description: presentation.GoalText(rule.Description, 192),
+						Guidance:    "operator_scope_check",
+					})
+				}
+			}
+		}
+		reviewTaskID := queried
+		if current.workflow != nil && current.workflow.Final.Task.ID != "" {
+			reviewTaskID = current.workflow.Final.Task.ID
+		}
+		limit := 10
+		if reviews, err := q.Store.ReadReviews(ctx, reviewTaskID, ports.ReviewsRequest{Page: ports.InputPage{Limit: &limit}}); err == nil {
+			for _, raw := range reviews.Items {
+				var item struct {
+					ReviewID string `json:"review_id"`
+					Verdict  string `json:"verdict"`
+					Summary  string `json:"summary"`
+					Findings []struct {
+						ID          string `json:"id"`
+						Title       string `json:"title"`
+						RequiredFix string `json:"required_fix"`
+					} `json:"findings"`
+				}
+				if json.Unmarshal(raw, &item) != nil || item.Verdict != "request_changes" {
+					continue
+				}
+				if len(item.Findings) == 0 {
+					unmapped = append(unmapped, ports.TaskGoalUnmappedItem{
+						Source:      "review_finding",
+						TaskID:      reviewTaskID,
+						ID:          item.ReviewID,
+						Description: presentation.GoalText(item.Summary, 192),
+						ReviewID:    item.ReviewID,
+						Guidance:    "operator_scope_check",
+					})
+					continue
+				}
+				for _, finding := range item.Findings {
+					id := finding.ID
+					if id == "" {
+						id = item.ReviewID
+					}
+					desc := finding.Title
+					if desc == "" {
+						desc = finding.RequiredFix
+					}
+					unmapped = append(unmapped, ports.TaskGoalUnmappedItem{
+						Source:      "review_finding",
+						TaskID:      reviewTaskID,
+						ID:          id,
+						Description: presentation.GoalText(desc, 192),
+						ReviewID:    item.ReviewID,
+						Guidance:    "operator_scope_check",
+					})
+				}
+			}
+		}
+	}
+	return task.BuildGoalAlignment(criteria, candidates, unmapped)
 }
 
 func (q *LocalQueries) goalProgress(ctx context.Context, c ports.Caller, n goalNode) (ports.TaskGoalProgress, error) {

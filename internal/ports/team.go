@@ -133,33 +133,57 @@ type TeamTaskFacts struct {
 }
 
 type GraphRepair struct {
-	Target      TeamTaskTarget `json:"target"`
-	Expected    Revision       `json:"expected_graph_revision"`
-	Epoch       Epoch          `json:"expected_epoch"`
-	Generation  Generation     `json:"generation"`
-	Run         *RunID         `json:"run_id,omitempty"`
-	Product     ProductID      `json:"product_id,omitempty"`
-	Criterion   string         `json:"criterion,omitempty"`
-	Reason      string         `json:"reason"`
-	RepairChild string         `json:"repair_child,omitempty"`
-	Impact      SHA256         `json:"impact_sha256,omitempty"`
-	Review      *AttemptReview `json:"review,omitempty"`
+	Target      TeamTaskTarget     `json:"target"`
+	Expected    Revision           `json:"expected_graph_revision"`
+	Epoch       Epoch              `json:"expected_epoch"`
+	Generation  Generation         `json:"generation"`
+	Run         *RunID             `json:"run_id,omitempty"`
+	Product     ProductID          `json:"product_id,omitempty"`
+	Criterion   string             `json:"criterion,omitempty"`
+	Reason      string             `json:"reason"`
+	RepairChild string             `json:"repair_child,omitempty"`
+	Impact      SHA256             `json:"impact_sha256,omitempty"`
+	Review      *AttemptReview     `json:"review,omitempty"`
+	Final       *FinalRepairSource `json:"final,omitempty"`
 }
 
 type GraphReceipt struct {
-	Revision     Revision       `json:"graph_revision"`
-	PriorDigest  SHA256         `json:"prior_graph_sha256"`
-	Digest       SHA256         `json:"graph_sha256"`
-	Child        string         `json:"child"`
-	Dependencies []string       `json:"dependencies"`
-	Placement    *NodeID        `json:"node,omitempty"`
-	Contract     SHA256         `json:"contract_sha256"`
-	Invalidated  []string       `json:"invalidated"`
-	Impact       SHA256         `json:"impact_sha256"`
-	Blocked      []GraphBlocker `json:"blocked,omitempty"`
-	Withdrawn    []GraphProduct `json:"withdrawn"`
-	Retained     []GraphProduct `json:"retained"`
-	RepairTask   *TaskID        `json:"repair_task_id,omitempty"`
+	Revision      Revision       `json:"graph_revision"`
+	PriorDigest   SHA256         `json:"prior_graph_sha256"`
+	Digest        SHA256         `json:"graph_sha256"`
+	Child         string         `json:"child"`
+	Dependencies  []string       `json:"dependencies"`
+	Placement     *NodeID        `json:"node,omitempty"`
+	Contract      SHA256         `json:"contract_sha256"`
+	Invalidated   []string       `json:"invalidated"`
+	Impact        SHA256         `json:"impact_sha256"`
+	Blocked       []GraphBlocker `json:"blocked,omitempty"`
+	Withdrawn     []GraphProduct `json:"withdrawn"`
+	Retained      []GraphProduct `json:"retained"`
+	RepairTask    *TaskID        `json:"repair_task_id,omitempty"`
+	InputID       string         `json:"input_id,omitempty"`
+	InputRevision Revision       `json:"input_revision,omitempty"`
+}
+
+// ParentReworkRequest previews or atomically applies targeted rework on an
+// ordinary parent task without requiring optional project collaboration.
+type ParentReworkRequest struct {
+	Mutation
+	ChildTaskID   TaskID             `json:"child_task_id"`
+	Reason        string             `json:"reason"`
+	Criterion     string             `json:"criterion,omitempty"`
+	Final         *FinalRepairSource `json:"final,omitempty"`
+	Impact        SHA256             `json:"impact_sha256,omitempty"`
+	Apply         bool               `json:"apply"`
+	Expected      *Revision          `json:"expected_graph_revision,omitempty"`
+	ExpectedEpoch *Epoch             `json:"expected_epoch,omitempty"`
+	Generation    *Generation        `json:"generation,omitempty"`
+	Run           *RunID             `json:"run_id,omitempty"`
+	Product       ProductID          `json:"product_id,omitempty"`
+}
+
+type ParentReworkService interface {
+	Rework(context.Context, Caller, ParentReworkRequest) (GraphReceipt, error)
 }
 
 type GraphBlocker struct {

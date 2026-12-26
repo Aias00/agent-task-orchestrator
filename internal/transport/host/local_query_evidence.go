@@ -276,6 +276,13 @@ func (q *LocalQueries) evidence(ctx context.Context, req ports.EvidenceRequest, 
 		var err error
 		view.Document, err = q.checkEvidence(ctx, req, row, run)
 		return view, err
+	case ports.EvidenceContext:
+		manifest, err := runtime.ReadContextManifest(ctx, q.Store, q.Store, row, run)
+		if err != nil {
+			return view, err
+		}
+		view.Document, err = json.Marshal(manifest)
+		return view, err
 	case ports.EvidenceRunUsage, ports.EvidenceTimeline:
 		cursor, limit := int64(0), 20
 		if req.Cursor != nil {

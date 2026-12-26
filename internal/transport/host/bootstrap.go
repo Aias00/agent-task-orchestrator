@@ -228,6 +228,7 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 			trust := LocalTrust{Rows: store, Repos: repos, Parents: parents, WorkspaceDir: workspaces}
 			app.Authorization, queries.Auth, auth = trust, trust, trust
 			services.ParentEngine = parent.NewLocalEngine(parents, parent.LocalBackend{Store: store, Git: git, Launcher: app.Launcher, Runtime: runtimeHost, Live: runtimeHost.SyncMemberLive, AdvanceHostCheck: services.Executor.AdvanceMemberHostCheck}, git, store)
+			services.ParentEngine.RejectMaterial = app.RejectMaterial
 			fallback := *app
 			if cfg.actionPolicy.Decide(ports.PolicyTaskAdmission) != ports.PolicyAllow {
 				fallback.Codec = parentAdmissionCodec{ContractCodec: app.Codec, policy: cfg.actionPolicy}

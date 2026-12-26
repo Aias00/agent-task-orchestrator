@@ -15,12 +15,13 @@ import (
 const maxLaunchAttempts = 3
 
 type Engine struct {
-	Authority   ports.ParentAuthority
-	LocalLeases ports.ParentLeaseAuthority
-	Backend     ports.ChildBackend
-	Integration ports.ParentIntegration
-	Completion  func(context.Context, ports.ParentSnapshot) (string, error)
-	repair      *conflictRepair
+	Authority      ports.ParentAuthority
+	LocalLeases    ports.ParentLeaseAuthority
+	Backend        ports.ChildBackend
+	Integration    ports.ParentIntegration
+	Completion     func(context.Context, ports.ParentSnapshot) (string, error)
+	RejectMaterial func([]byte) bool
+	repair         *conflictRepair
 }
 
 func (e *Engine) TickLocal(ctx context.Context, id ports.TaskID) error {

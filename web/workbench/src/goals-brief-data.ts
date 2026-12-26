@@ -19,6 +19,25 @@ export interface BriefTask {
    event_id?: string;
 }
 
+export interface GoalAlignmentItem {
+   criterion_id: string;
+   kind: string;
+   description?: string;
+   state: string;
+   latest_receipt_id?: string;
+   candidate_children?: string[];
+   guidance: string;
+}
+
+export interface GoalUnmappedItem {
+   source: string;
+   task_id: string;
+   id: string;
+   description?: string;
+   review_id?: string;
+   guidance: string;
+}
+
 export interface Goal {
    task_id: string;
    anchor_task_id?: string;
@@ -26,6 +45,10 @@ export interface Goal {
    tasks?: GoalTask[] | null;
    edges?: { from_task_id: string; to_task_id: string; kind: string }[] | null;
    criteria?: GoalCriterion[] | null;
+   alignment?: {
+      original_gaps?: GoalAlignmentItem[];
+      unmapped_items?: GoalUnmappedItem[];
+   };
    issues?: string[] | null;
 }
 

@@ -78,6 +78,9 @@ func (e *Engine) graphRepair(ctx context.Context, caller ports.Caller, key ports
 		!contract.ValidAttemptReview(req) || req.RepairChild != "" && (!contract.ValidToken(req.RepairChild) || req.RepairChild == Final) {
 		return out, contract.Error(ports.ErrUsage, &id)
 	}
+	if e.RejectMaterial != nil && e.RejectMaterial([]byte(req.Reason)) {
+		return out, contract.Error(ports.ErrInvalidEvidence, &id)
+	}
 	c, err := e.checkpoint(ctx, id, lease)
 	if err != nil {
 		return out, err
@@ -98,6 +101,9 @@ func (e *Engine) graphRepair(ctx context.Context, caller ports.Caller, key ports
 	if c.snapshot.Stop {
 		return out, contract.Error(ports.ErrStopped, &id)
 	}
+	if c.hasCurrentCleanup() {
+		return out, contract.Error(ports.ErrCleanupBlocked, &id)
+	}
 	if c.snapshot.Status == "notifying" || len(c.snapshot.Graph) >= 256 {
 		return out, contract.Error(ports.ErrBusy, &id)
 	}
@@ -107,6 +113,9 @@ func (e *Engine) graphRepair(ctx context.Context, caller ports.Caller, key ports
 	}
 	if f.GraphRevision != req.Expected || f.Epoch != req.Epoch || f.Generation != req.Generation || !ports.Equal(f.Run, req.Run) || f.Product != req.Product {
 		return out, contract.Error(ports.ErrStaleRequest, &id)
+	}
+	if err := validateFinalRepairSource(c, req.Final, &id); err != nil {
+		return out, err
 	}
 	switch f.State {
 	case "passed", "awaiting_acceptance", "blocked", "integration_conflict", "invalidated":
@@ -132,6 +141,9 @@ func (e *Engine) graphRepair(ctx context.Context, caller ports.Caller, key ports
 		}
 		if occupies(child.State) || child.State == "waiting_input" {
 			if apply {
+				if child.State == "unknown" {
+					return out, contract.Error(ports.ErrRequestUnresolved, &child.Task.ID)
+				}
 				return out, contract.Error(ports.ErrBusy, &child.Task.ID)
 			}
 			blockers = append(blockers, ports.GraphBlocker{Child: n, State: child.State})
@@ -195,9 +207,11 @@ func (e *Engine) graphRepair(ctx context.Context, caller ports.Caller, key ports
 		}
 		c.nodes[materialTarget] = node
 	}
-	if err = repairMaterial(c.nodes[materialTarget], caller, key, req); err != nil {
+	input, err := repairMaterial(c.nodes[materialTarget], caller, key, req)
+	if err != nil {
 		return out, err
 	}
+	out.InputID, out.InputRevision = input.ID, input.Revision
 	revisions := append(slices.Clone(c.snapshot.Graph), ports.GraphRevision{Actor: caller.Principal, Key: key, Request: req, Receipt: out})
 	if err = c.state.Set("graph_revisions", revisions); err != nil {
 		return out, err
@@ -206,17 +220,57 @@ func (e *Engine) graphRepair(ctx context.Context, caller ports.Caller, key ports
 	return out, c.save(ctx, e.Authority, false)
 }
 
-func repairMaterial(node record.Object, caller ports.Caller, key ports.RequestKey, req ports.GraphRepair) error {
+func validateFinalRepairSource(c *checkpoint, final *ports.FinalRepairSource, parentID *ports.TaskID) error {
+	if final == nil {
+		return nil
+	}
+	fin := c.child(Final)
+	if final.FinalRun != nil && !ports.Equal(fin.RunID, final.FinalRun) {
+		return contract.Error(ports.ErrStaleRequest, parentID)
+	}
+	if final.FinalGeneration != nil && fin.Generation != *final.FinalGeneration {
+		return contract.Error(ports.ErrStaleRequest, parentID)
+	}
+	if final.ParentCriterion != "" {
+		found := false
+		for _, rule := range c.definitions[Final].Spec.Contract.Acceptance {
+			if rule.ID == final.ParentCriterion {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return contract.Error(ports.ErrInvalidEvidence, parentID)
+		}
+	}
+	return nil
+}
+
+func repairMaterial(node record.Object, caller ports.Caller, key ports.RequestKey, req ports.GraphRepair) (ports.InputRecord, error) {
 	rows, err := record.ParentInputs(node)
 	if err != nil {
-		return err
+		return ports.InputRecord{}, err
 	}
 	materialKey := ports.RequestKey("repair-" + string(contract.SHA256([]byte(key))))
 	reason := "Return for repair: " + req.Reason + contract.RepairReviewMaterial(req.Review)
 	if req.Criterion != "" {
 		reason += "\nAcceptance criterion: " + req.Criterion
 	}
-	source := &ports.RepairInputSource{Task: *req.Target.ChildTaskID, Generation: &req.Generation}
+	if req.Final != nil {
+		if req.Final.ParentCriterion != "" {
+			reason += "\nParent acceptance criterion: " + req.Final.ParentCriterion
+		}
+		if req.Final.ReceiptID != "" {
+			reason += "\nCheck receipt: " + req.Final.ReceiptID
+		}
+		if req.Final.ReviewID != "" {
+			reason += "\nReview: " + req.Final.ReviewID
+		}
+		if req.Final.FindingID != "" {
+			reason += "\nReview finding: " + req.Final.FindingID
+		}
+	}
+	source := &ports.RepairInputSource{Task: *req.Target.ChildTaskID, Generation: &req.Generation, Final: req.Final}
 	if contract.ValidProduct(req.Product) {
 		source.Product = req.Product
 	}
@@ -226,11 +280,11 @@ func repairMaterial(node record.Object, caller ports.Caller, key ports.RequestKe
 	material := ports.InputAddRequest{Mutation: ports.Mutation{Key: &materialKey}, Text: reason, RepairSource: source}
 	input, created, err := record.AppendInput(contract.Codec{}, rows, record.Get[ports.TaskID](node, "task_id"), caller.Principal, caller.Origin, material, func() error { return nil })
 	if err != nil || !created {
-		return err
+		return input, err
 	}
 	doc, err := record.EncodeInput(input)
 	if err != nil {
-		return err
+		return ports.InputRecord{}, err
 	}
-	return node.Set("task_inputs", append(record.Get[[]json.RawMessage](node, "task_inputs"), record.Document(doc)))
+	return input, node.Set("task_inputs", append(record.Get[[]json.RawMessage](node, "task_inputs"), record.Document(doc)))
 }

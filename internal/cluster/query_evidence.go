@@ -44,7 +44,7 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 				return view, err
 			}
 			return s.aggregateEvidence(ctx, c, *p, q, section)
-		case "usage", "incidents", "run_usage", "execution_timeline", "checks":
+		case "usage", "incidents", "run_usage", "execution_timeline", "checks", "context":
 			return ports.EvidenceView{}, contract.Error(ports.ErrParentTaskControl, &p.Task.ID)
 		default:
 			return s.aggregateEvidence(ctx, c, *p, q, section)

@@ -31,6 +31,13 @@ const criterionKinds = { command: 'goalCommandCriterion', manual: 'goalManualCri
    artifact: 'goalArtifactCriterion', metric: 'goalMetricCriterion',
 } as const satisfies Record<string, MessageKey>;
 
+const alignmentGuidance = {
+   targeted_rework: 'goalGuidanceTargetedRework',
+   await_final_acceptance: 'goalGuidanceAwaitFinal',
+   needs_evidence: 'goalGuidanceNeedsEvidence',
+   operator_scope_check: 'goalGuidanceScopeCheck',
+} as const satisfies Record<string, MessageKey>;
+
 function Criterion({ criterion }: { criterion: GoalCriterion }) {
    const { t } = useLocale();
    return <details className="rounded-md border px-3 py-2">
@@ -93,6 +100,35 @@ export function GoalView({ data, target, select }: {
          {criteria.length ? criteria.map(criterion => <Criterion key={criterion.id} criterion={criterion} />)
             : <p className="text-muted-foreground">{t('goalNoCriteria')}</p>}
       </section>
+      {goal.alignment && ((goal.alignment.original_gaps?.length ?? 0) > 0 || (goal.alignment.unmapped_items?.length ?? 0) > 0) && (
+         <section aria-labelledby="goal-alignment-title" className="space-y-2">
+            <h3 id="goal-alignment-title" className="font-semibold">{t('goalAlignmentTitle')}</h3>
+            {!!goal.alignment.original_gaps?.length && <div className="space-y-1">
+               <h4 className="text-xs font-medium text-muted-foreground">{t('goalOriginalGaps')}</h4>
+               <ul className="divide-y rounded-md border text-xs">
+                  {goal.alignment.original_gaps.map((item) => <li key={item.criterion_id} className="space-y-0.5 px-3 py-2">
+                     <p className="font-medium">{item.criterion_id} · {localizedLabel(coverageLabels, item.state, t)}</p>
+                     {item.description && <p>{item.description}</p>}
+                     <p className="text-muted-foreground">
+                        {[localizedLabel(alignmentGuidance, item.guidance, t), item.latest_receipt_id, item.candidate_children?.join(', ')].filter(Boolean).join(' · ')}
+                     </p>
+                  </li>)}
+               </ul>
+            </div>}
+            {!!goal.alignment.unmapped_items?.length && <div className="space-y-1">
+               <h4 className="text-xs font-medium text-muted-foreground">{t('goalUnmappedItems')}</h4>
+               <ul className="divide-y rounded-md border text-xs">
+                  {goal.alignment.unmapped_items.map((item, idx) => <li key={`${item.id}-${idx}`} className="space-y-0.5 px-3 py-2">
+                     <p className="font-medium">{item.id} · {item.source}</p>
+                     {item.description && <p>{item.description}</p>}
+                     <p className="text-muted-foreground">
+                        {[localizedLabel(alignmentGuidance, item.guidance, t), item.review_id].filter(Boolean).join(' · ')}
+                     </p>
+                  </li>)}
+               </ul>
+            </div>}
+         </section>
+      )}
       <section aria-labelledby="goal-related-title" className="space-y-2">
          <h3 id="goal-related-title" className="font-semibold">{t('goalRelatedTasks')}</h3>
          {tasks.length ? <ul className="divide-y rounded-md border">

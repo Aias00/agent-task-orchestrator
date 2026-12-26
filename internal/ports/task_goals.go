@@ -49,7 +49,34 @@ type TaskGoalView struct {
 	Tasks     []TaskGoalProgress  `json:"tasks"`
 	Edges     []TaskGoalEdge      `json:"edges"`
 	Criteria  []TaskGoalCriterion `json:"criteria"`
+	Alignment *TaskGoalAlignment  `json:"alignment,omitempty"`
 	Issues    []string            `json:"issues"`
+}
+
+// TaskGoalAlignment separates unmet original requirements from unmapped review
+// findings or current-task-only criteria so operators can prevent goal drift.
+type TaskGoalAlignment struct {
+	OriginalGaps  []TaskGoalAlignmentItem `json:"original_gaps"`
+	UnmappedItems []TaskGoalUnmappedItem  `json:"unmapped_items"`
+}
+
+type TaskGoalAlignmentItem struct {
+	CriterionID       string        `json:"criterion_id"`
+	Kind              CriterionKind `json:"kind"`
+	Description       string        `json:"description,omitempty"`
+	State             string        `json:"state"`
+	LatestReceiptID   string        `json:"latest_receipt_id,omitempty"`
+	CandidateChildren []string      `json:"candidate_children,omitempty"`
+	Guidance          string        `json:"guidance"`
+}
+
+type TaskGoalUnmappedItem struct {
+	Source      string `json:"source"`
+	TaskID      TaskID `json:"task_id"`
+	ID          string `json:"id"`
+	Description string `json:"description,omitempty"`
+	ReviewID    string `json:"review_id,omitempty"`
+	Guidance    string `json:"guidance"`
 }
 
 type TaskGoalProgress struct {
