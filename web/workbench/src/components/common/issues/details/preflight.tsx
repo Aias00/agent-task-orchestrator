@@ -41,11 +41,17 @@ interface PreflightProps {
    snapshotSequence?: number;
 }
 
-function PreviewForm({ data, refresh, cluster, refreshVersion, snapshotSequence }: PreflightProps) {
+interface PreflightDraft {
+   spec: string;
+   repo: string;
+   node: string;
+}
+
+function PreviewForm({ data, refresh, cluster, refreshVersion, snapshotSequence, draft }: PreflightProps & { draft?: PreflightDraft }) {
    const { t, formatList, formatNotice } = useLocale();
-   const [spec, setSpec] = useState('');
-   const [repo, setRepo] = useState('');
-   const [node, setNode] = useState('');
+   const [spec, setSpec] = useState(draft?.spec ?? '');
+   const [repo, setRepo] = useState(draft?.repo ?? '');
+   const [node, setNode] = useState(draft?.node ?? '');
    const [busy, setBusy] = useState(false);
    const [result, setResult] = useState<ValidationPreview>();
    const [message, setMessage] = useState<{ notice: Notice; diagnostic?: string; conflict?: boolean }>();
@@ -89,16 +95,16 @@ function PreviewForm({ data, refresh, cluster, refreshVersion, snapshotSequence 
 
    return <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void validate(); }}>
       <label className="block text-xs">{t('repoAlias')}
-         <Input value={repo} disabled={busy} onChange={(event) => { setRepo(event.target.value); setResult(undefined); }} />
+         <Input value={repo} disabled={busy} onChange={(event) => { const v = event.target.value; if (draft) draft.repo = v; setRepo(v); setResult(undefined); }} />
       </label>
       <label className="block text-xs">{t('clusterExecutionNode')}
-         <Input value={node} disabled={busy} onChange={(event) => { setNode(event.target.value); setResult(undefined); }} />
+         <Input value={node} disabled={busy} onChange={(event) => { const v = event.target.value; if (draft) draft.node = v; setNode(v); setResult(undefined); }} />
       </label>
       <WorkerEnvironment data={data} cluster={cluster} node={node} repo={repo}
          refreshVersion={refreshVersion} snapshotSequence={snapshotSequence} />
       <label className="block text-xs">{t('taskSpecJSON')}
          <textarea className="mt-1 w-full rounded border bg-background p-2 font-mono" rows={5} required value={spec}
-            disabled={busy} onChange={(event) => { setSpec(event.target.value); setResult(undefined); }} />
+            disabled={busy} onChange={(event) => { const v = event.target.value; if (draft) draft.spec = v; setSpec(v); setResult(undefined); }} />
       </label>
       <Button type="submit" variant="outline" size="xs" disabled={busy}>
          {t(busy ? 'checkingSpec' : message?.conflict ? 'confirmPreflightAgain' : 'validateAndPreview')}
@@ -172,10 +178,11 @@ function PreflightSummaryPanel({ summary }: { summary: PreflightSummary }) {
 
 export function Preflight(props: PreflightProps) {
    const { t } = useLocale();
+   const draft = useRef<PreflightDraft>({ spec: '', repo: '', node: '' });
    return <Popover>
       <PopoverTrigger asChild><Button size="xs" variant="outline">{t('dispatchPreflight')}</Button></PopoverTrigger>
       <PopoverContent align="end" className="max-h-[75vh] w-[min(26rem,92vw)] overflow-auto">
-         <PreviewForm {...props} />
+         <PreviewForm {...props} draft={draft.current} />
       </PopoverContent>
    </Popover>;
 }

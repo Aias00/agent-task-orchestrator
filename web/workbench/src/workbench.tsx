@@ -1,14 +1,13 @@
 import { errorNotice, type Notice } from './locale';
 import { useLocale } from '@/locale-provider';
-import { type MouseEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, BarChart3, ClipboardList, FolderKanban } from 'lucide-react';
 import { canAppearInInbox, isTemporalSort, sameTask, visibleGroups, type BoardSort, type Card, type Filters, type Gap, type Lane, type Target } from './board-model';
 import { isAccessDenied, type BoardCapabilities, type WorkbenchData } from './board-data';
+import { insightsPanelID } from './board-insights';
 import { readRoute, routeHref, viewTitles, type Route, type View } from './board-routes';
 import { ObservationGaps } from './components/common/issues/observation-gaps';
 import { GroupedIssuesView } from './components/common/issues/grouped-issues-view';
-import { InsightsPanel, insightsPanelID } from './components/common/issues/insights-panel';
-import { GoalsBrief } from './components/common/issues/goals-brief';
 import IssueDetails, { type DetailSection } from './components/common/issues/details/issue-details';
 import { Peek } from './components/common/issues/details/peek';
 import { TaskActions } from './components/common/issues/details/task-actions';
@@ -18,8 +17,7 @@ import Header from './components/layout/headers/issues/header';
 import MainLayout from './components/layout/main-layout';
 import { SavedViews } from './components/layout/headers/issues/saved-views';
 import { AppSidebar } from './components/layout/sidebar/app-sidebar';
-import { GitHubView } from './components/github/github-view';
-import { runViewTransition } from './components/github/github-helpers';
+import { runViewTransition } from './lib/view-transition';
 import { Button } from './components/ui/button';
 import { useBoard } from './use-board';
 import { useTask } from './use-task';
@@ -28,6 +26,10 @@ import { changeDisplay, useDisplay } from './display-store';
 import { useIsMobile } from './hooks/use-mobile';
 import type { openSavedView } from './insights-data';
 
+const GitHubView = lazy(() => import('./components/github/github-view').then((m) => ({ default: m.GitHubView })));
+const GoalsBrief = lazy(() => import('./components/common/issues/goals-brief').then((m) => ({ default: m.GoalsBrief })));
+const InsightsPanel = lazy(() => import('./components/common/issues/insights-panel').then((m) => ({ default: m.InsightsPanel })));
+
 function Status({ children }: { children: React.ReactNode }) {
    return <p role="status" className="px-4 py-5 text-sm text-muted-foreground">{children}</p>;
 }
@@ -35,13 +37,14 @@ function Status({ children }: { children: React.ReactNode }) {
 export function Workbench({ base, data, actions, canControl, canAnswer, readViews, saveViews, validate, submit, cluster }: {
    base: string; data?: WorkbenchData; actions: boolean; canControl?: boolean; canAnswer?: boolean; readViews: boolean; saveViews: boolean; validate: boolean; submit?: boolean; cluster?: boolean;
 }) {
-   const { t, formatNotice } = useLocale();
+   const { t, formatNotice, formatNumber } = useLocale();
    const [route, setRoute] = useState(() => readRoute(new URL(location.href), base));
    const [cursors, setCursors] = useState<string[]>([]);
    const [selection, setSelection] = useState<Pick<Target, 'root_task_id' | 'task_id'>>();
    const [member, setMember] = useState<{ root: string; trail: string[] }>();
    const [refreshVersion, setRefreshVersion] = useState(0);
    const [viewVersion, setViewVersion] = useState(0);
+   const [searchSignal, setSearchSignal] = useState(0);
    const [liveCaps, setLiveCaps] = useState<BoardCapabilities>();
    const [detailSection, setDetailSection] = useState<DetailSection>('all');
    const [denied, setDenied] = useState<Notice>();
@@ -89,7 +92,7 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
       setDetailSection('all');
    }, [targetKey]);
 
-   const boardPaused = Boolean(target);
+   const boardPaused = Boolean(target) || view === 'github';
    const { page, loading, error, accessDenied, stale } = useBoard(data, filters, {
       cursor: cursors.at(-1), standaloneOnly: view === 'standalone' && Boolean(temporalSort),
    }, refreshVersion, viewVersion, boardPaused);
@@ -123,6 +126,22 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
    const peek = useTask(data, selectedCard, refreshVersion, true, page?.snapshot_sequence, temporalSort);
    const task = useTask(data, accessDenied ? undefined : target, refreshVersion, false, page?.snapshot_sequence, temporalSort);
    const projects = page?.filters?.projects ?? [];
+   const projectStats = useMemo(() => {
+      const counts = new Map<string, { total: number; active: number; blocked: number }>();
+      const seen = new Set<string>();
+      for (const lane of page?.groups ?? []) {
+         for (const card of [lane.root, ...lane.cards]) {
+            if (!card.project_id || seen.has(card.task_id)) continue;
+            seen.add(card.task_id);
+            const stat = counts.get(card.project_id) ?? { total: 0, active: 0, blocked: 0 };
+            stat.total += 1;
+            if (card.display_phase === 'running' || card.display_phase === 'verifying' || card.display_phase === 'awaiting_parent_receipt' || card.display_phase === 'reconciling') stat.active += 1;
+            else if (card.display_phase === 'blocked' || card.display_phase === 'needs_input') stat.blocked += 1;
+            counts.set(card.project_id, stat);
+         }
+      }
+      return counts;
+   }, [page]);
    const projectTitle = projects.find(({ id }) => id === filters.project_id)?.label ?? filters.project_id;
    const title = view === 'board' && projectTitle ? projectTitle : t(viewTitles[view]);
    const heading = target ? t('taskDetails') : title;
@@ -220,7 +239,7 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
    }
 
    function actionLink(card: Card) {
-      if (actions && canAppearInInbox(card)) return { href: linkFor(card), label: t('answerQuestion') };
+      if (effectiveAnswer && canAppearInInbox(card)) return { href: linkFor(card), label: t('answerQuestion') };
    }
 
    function showGaps(gaps: Gap[], lanes: Lane[]) {
@@ -287,13 +306,36 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
       setRefreshVersion((version) => version + 1);
    }, []);
 
+   useEffect(() => {
+      const onKeyDown = (event: KeyboardEvent) => {
+         if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+         const active = event.target as HTMLElement | null;
+         if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT' || active.isContentEditable)) return;
+         if (document.querySelector('[role="dialog"]')) return;
+         if (event.key === '/' && !target && view !== 'projects' && view !== 'github') {
+            event.preventDefault();
+            setSearchSignal((n) => n + 1);
+         } else if (event.key === 'r' && !event.shiftKey) {
+            event.preventDefault();
+            refresh();
+         } else if (event.key === 'Escape' && target) {
+            event.preventDefault();
+            navigate({ view, filters }, false);
+         }
+      };
+      window.addEventListener('keydown', onKeyDown);
+      return () => window.removeEventListener('keydown', onKeyDown);
+   }, [target, view, filters, refresh]);
+
    if (view === 'github') {
       return (
          <div className="contents" onClick={clickLink}>
             <MainLayout sidebar={<AppSidebar view={view} onView={onView} dark={dark} toggleTheme={toggleTheme} inboxCount={page?.assigned_count} signOutAction={data ? base : undefined} />}
                header={<Header title={t('githubTitle')} filters={{}} onFilter={() => {}} sort={display.sort} onSort={() => {}}
                   onResetSort={() => {}} onRefresh={refresh} />}>
-               <GitHubView data={data} refreshVersion={refreshVersion} actions={effectiveControl} />
+               <Suspense fallback={<Status>{t('loadingView')}</Status>}>
+                  <GitHubView data={data} refreshVersion={refreshVersion} actions={effectiveControl} />
+               </Suspense>
             </MainLayout>
          </div>
       );
@@ -315,6 +357,7 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
       <div className="contents" onClick={clickLink}>
          <MainLayout sidebar={<AppSidebar view={view} onView={onView} dark={dark} toggleTheme={toggleTheme} inboxCount={page?.assigned_count} signOutAction={data ? base : undefined} />}
             header={<Header key={target ? 'detail' : 'browse'} title={heading} filters={filters} options={page?.filters} onFilter={onFilter} onRefresh={refresh}
+               refreshing={loading || task.loading} searchSignal={searchSignal}
                sort={display.sort} onSort={onSort} onResetSort={onResetSort}
                collection={view === 'projects' ? undefined : collection} displayContent={displayContent}
                briefControl={briefData && <Button ref={briefTrigger} type="button" size="xs" className="shrink-0"
@@ -353,16 +396,24 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
                   )}
                   {loading && <Status>{t('loadingBoard')}</Status>}
                   {page && view === 'projects' && (
-                     projects.length ? <ul className="min-h-0 flex-1 divide-y divide-border overflow-y-auto">
-                        {projects.map((project) => (
-                           <li key={project.id}>
-                              <Button variant="ghost" className="w-full justify-start rounded-none px-4" asChild>
-                                 <a href={routeHref(base, { view: 'board', filters: { project_id: project.id, sort: temporalSort } })}>
-                                    <FolderKanban className="size-4 text-muted-foreground" />{project.label}
-                                 </a>
-                              </Button>
-                           </li>
-                        ))}
+                     projects.length ? <ul className="grid min-h-0 flex-1 content-start grid-cols-1 gap-3 overflow-y-auto p-4 sm:grid-cols-2 lg:grid-cols-3">
+                        {projects.map((project) => {
+                           const stat = projectStats.get(project.id);
+                           return <li key={project.id}>
+                              <a href={routeHref(base, { view: 'board', filters: { project_id: project.id, sort: temporalSort } })}
+                                 className="flex flex-col gap-2 rounded-lg border bg-card p-4 transition-colors hover:border-foreground/30 hover:bg-accent/40 focus-visible:outline-2 focus-visible:outline-ring">
+                                 <span className="flex items-center gap-2 text-sm font-semibold">
+                                    <FolderKanban aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                                    <span className="truncate">{project.label}</span>
+                                 </span>
+                                 <span className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground tabular-nums">
+                                    <span>{t('projectTaskCounts', { total: formatNumber(stat?.total ?? 0) })}</span>
+                                    {(stat?.active ?? 0) > 0 && <span className="text-emerald-700 dark:text-emerald-400">{t('projectRunningCount', { count: formatNumber(stat!.active) })}</span>}
+                                    {(stat?.blocked ?? 0) > 0 && <span className="text-amber-700 dark:text-amber-400">{t('projectBlockedCount', { count: formatNumber(stat!.blocked) })}</span>}
+                                 </span>
+                              </a>
+                           </li>;
+                        })}
                      </ul> : <Status>{t('noProjects')}</Status>
                   )}
                   {view !== 'projects' && data &&
@@ -382,10 +433,10 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
                      </nav>
                   )}
                </div>
-               {insightsVisible && <InsightsPanel view={view} collection={insightsScope} insights={page?.insights}
+               {insightsVisible && <Suspense fallback={null}><InsightsPanel view={view} collection={insightsScope} insights={page?.insights}
                   phase={filters.display_phase} loading={loading} failed={Boolean(error)} mobile={drawer}
                   onPhase={(display_phase) => onFilter({ ...filters, display_phase })}
-                  close={closeInsights} restoreFocus={restoreInsightsFocus} />}
+                  close={closeInsights} restoreFocus={restoreInsightsFocus} /></Suspense>}
             </div>
             {target && <IssueDetails key={JSON.stringify(target)} detail={detail} data={data}
                target={target} linkFor={linkFor} onDenied={onDenied} actions={effectiveControl} refresh={refresh}
@@ -401,14 +452,15 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
                   key={JSON.stringify([detail?.card.run_id, detail?.card.generation])} detail={detail}
                   actions={effectiveActions} canControl={effectiveControl} canAnswer={effectiveAnswer}
                   ready={Boolean(detail) && !task.loading && !task.error}
+                  onJumpToInput={() => setDetailSection('overview')}
                   target={target} data={data} refresh={refresh} onDenied={onDenied} />}
             </IssueDetails>}
             {selectedCard && <Peek card={selectedCard} detail={peek.detail} error={peek.error}
                loading={peek.loading} href={linkFor(selectedCard)} linkFor={linkFor} close={() => setSelection(undefined)} restoreFocus={restoreFocus} />}
-            {briefOpen && briefData && <GoalsBrief data={briefData} initialTask={target}
+            {briefOpen && briefData && <Suspense fallback={null}><GoalsBrief data={briefData} initialTask={target}
                refreshVersion={refreshVersion} refresh={refresh} close={() => setBriefOpen(false)}
                restoreFocus={() => briefTrigger.current?.focus({ preventScroll: true })}
-               openTask={task => navigate({ view, filters, target: task }, false)} />}
+               openTask={task => navigate({ view, filters, target: task }, false)} /></Suspense>}
          </MainLayout>
       </div>
    );

@@ -15,7 +15,6 @@ import {
    COLOR_PRESETS,
    formatShortDateTime,
    resolveRepoColor,
-   trackCardSpotlight,
 } from './github-helpers';
 
 function ColorPickerInline({
@@ -139,7 +138,7 @@ export function GitHubReposPanel({
                      const confirming = confirmRemove === entry.repo;
 
                      return (
-                        <article key={entry.repo} onMouseMove={trackCardSpotlight}
+                        <article key={entry.repo}
                            className="gh-spotlight-card rounded-xl p-3.5">
                            <div className="relative z-10 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
                               {/* Identity & status */}
@@ -262,7 +261,7 @@ export function GitHubReposPanel({
                   {availableRepos.map((binding) => {
                      const draft = colorDrafts[binding.repo] ?? 'blue';
                      return (
-                        <div key={binding.repo} onMouseMove={trackCardSpotlight}
+                        <div key={binding.repo}
                            className="gh-spotlight-card flex flex-col gap-3 rounded-xl p-3.5 lg:flex-row lg:items-center lg:justify-between">
                            <div className="relative z-10 min-w-0">
                               <p className="truncate text-sm font-semibold text-foreground">{binding.full_name}</p>

@@ -218,7 +218,6 @@ html.vt-tab-backward::view-transition-new(gh-tab-stage) {
 
 /* GitHub View Surface Tokens (unified with Workbench light/dark palette) */
 .gh-atmosphere {
-   --gh-spot: oklch(0.62 0.12 250 / 0.08);
    --gh-spot-border: oklch(0.6 0.14 250 / 0.28);
    --gh-heat-0: oklch(0.945 0.006 250);
    --gh-heat-1: oklch(0.91 0.065 154);
@@ -229,7 +228,6 @@ html.vt-tab-backward::view-transition-new(gh-tab-stage) {
 }
 
 .dark .gh-atmosphere {
-   --gh-spot: oklch(0.7 0.12 245 / 0.1);
    --gh-spot-border: oklch(0.72 0.14 245 / 0.3);
    --gh-heat-0: oklch(0.24 0.008 260);
    --gh-heat-1: oklch(0.31 0.065 154);
@@ -257,22 +255,9 @@ html.vt-tab-backward::view-transition-new(gh-tab-stage) {
    transition: border-color 160ms ease-out, box-shadow 160ms ease-out;
 }
 
-.gh-spotlight-card::before {
-   content: "";
-   position: absolute;
-   inset: 0;
-   pointer-events: none;
-   opacity: 0;
-   background: radial-gradient(240px circle at var(--cx, 50%) var(--cy, 50%), var(--gh-spot), transparent 72%);
-   transition: opacity 200ms ease-out;
-}
-
 @media (hover: hover) {
    .gh-spotlight-card:hover {
       border-color: var(--gh-spot-border);
-   }
-   .gh-spotlight-card:hover::before {
-      opacity: 1;
    }
 }
 

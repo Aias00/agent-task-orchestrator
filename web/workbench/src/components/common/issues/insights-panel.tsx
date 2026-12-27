@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { CircleDot, X } from 'lucide-react';
 import { responsibleLabel } from '@/board-data';
-import { insightsBreakdown } from '@/board-insights';
+import { insightsBreakdown, insightsPanelID } from '@/board-insights';
 import { phaseInfo, type BoardPage } from '@/board-model';
 import type { View } from '@/board-routes';
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
 import { useLocale } from '@/locale-provider';
 
-export const insightsPanelID = 'board-insights';
+export { insightsPanelID };
 const titleID = 'board-insights-title';
 
 export function InsightsPanel({ view, collection, insights, phase, loading, failed, mobile, onPhase, close, restoreFocus }: {

@@ -190,10 +190,12 @@ test('the shipped Vite entry includes the views, preflight and evidence UI', asy
    const release = new URL('../release/', import.meta.url);
    const read = (name) => readFile(new URL(name, release), 'utf8');
    const manifest = JSON.parse(await read('.vite/manifest.json'));
-   const entry = manifest['index.html'].file;
+   const entryChunk = manifest['index.html'];
+   const entry = entryChunk.file;
    assert.match(entry, /^assets\/.+-[\w-]{8}\.js$/);
    assert.ok((await read('index.html')).includes('./' + entry));
-   const script = await read(entry);
+   const startupFiles = [entry, ...(entryChunk.imports ?? []).map((key) => manifest[key].file)];
+   const script = (await Promise.all(startupFiles.map(read))).join('\n');
    for (const label of ['个人保存视图', '输入修订', '派发预检', '父任务分工', '验证失败归因', '任务累计与有效样本',
       'Personal saved views', 'Dispatch preflight', 'Parent task assignments', 'Verification failure attribution', 'Task usage and effective samples']) {
       assert.ok(script.includes(label), label);

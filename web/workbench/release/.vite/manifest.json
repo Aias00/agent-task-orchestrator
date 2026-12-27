@@ -1,13 +1,25 @@
 {
+  "_button-DfkuEax9.js": {
+    "file": "assets/button-DfkuEax9.js",
+    "name": "button"
+  },
   "ato-favicon.png": {
     "file": "assets/ato-favicon-Bm81MR3o.png",
     "src": "ato-favicon.png"
   },
   "index.html": {
-    "file": "assets/index-36dilsBu.js",
+    "file": "assets/index-C2bnhAsK.js",
     "name": "index",
     "src": "index.html",
     "isEntry": true,
+    "imports": [
+      "_button-DfkuEax9.js"
+    ],
+    "dynamicImports": [
+      "src/components/github/github-view.tsx",
+      "src/components/common/issues/goals-brief.tsx",
+      "src/components/common/issues/insights-panel.tsx"
+    ],
     "assets": [
       "assets/ato-favicon-Bm81MR3o.png",
       "assets/geist-cyrillic-ext-wght-normal-DjL33-gN.woff2",
@@ -37,8 +49,38 @@
     "file": "assets/geist-vietnamese-wght-normal-6IgcOCM7.woff2",
     "src": "node_modules/@fontsource-variable/geist/files/geist-vietnamese-wght-normal.woff2"
   },
+  "src/components/common/issues/goals-brief.tsx": {
+    "file": "assets/goals-brief-Db7RUWnt.js",
+    "name": "goals-brief",
+    "src": "src/components/common/issues/goals-brief.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_button-DfkuEax9.js",
+      "index.html"
+    ]
+  },
+  "src/components/common/issues/insights-panel.tsx": {
+    "file": "assets/insights-panel-DLoNYlTQ.js",
+    "name": "insights-panel",
+    "src": "src/components/common/issues/insights-panel.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_button-DfkuEax9.js",
+      "index.html"
+    ]
+  },
+  "src/components/github/github-view.tsx": {
+    "file": "assets/github-view-TT246ofb.js",
+    "name": "github-view",
+    "src": "src/components/github/github-view.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_button-DfkuEax9.js",
+      "index.html"
+    ]
+  },
   "style.css": {
-    "file": "assets/style-TTNT36jj.css",
+    "file": "assets/style-C__cobXt.css",
     "src": "style.css"
   }
 }

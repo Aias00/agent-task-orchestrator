@@ -24,7 +24,6 @@ import {
    groupProjectItems,
    relativeTime,
    safeExternalUrl,
-   trackCardSpotlight,
    type ItemStateFilter,
    type ItemTypeFilter,
 } from './github-helpers';
@@ -304,7 +303,7 @@ export function GitHubItemsPanel({
                                           const isPr = card.content_type === 'PullRequest' || card.content_type === 'PULL_REQUEST';
                                           const cardLabel = card.title || card.id;
                                           return (
-                                             <div key={card.id} onMouseMove={trackCardSpotlight}
+                                             <div key={card.id}
                                                 className="gh-spotlight-card rounded-lg p-2.5">
                                                 <div className="relative z-10 flex items-center justify-between gap-1.5 text-[11px] text-muted-foreground">
                                                    <span className="flex min-w-0 items-center gap-1">

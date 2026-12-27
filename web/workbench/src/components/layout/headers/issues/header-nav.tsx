@@ -7,12 +7,13 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { SidebarTrigger } from '@/components/ui/sidebar';
 
-export default function HeaderNav({ title, search, onSearch, showSearch, detail, children }: {
+export default function HeaderNav({ title, search, onSearch, showSearch, detail, searchSignal, children }: {
    title: string;
    search: string;
    onSearch: (value: string) => void;
    showSearch: boolean;
    detail: boolean;
+   searchSignal?: number;
    children: React.ReactNode;
 }) {
    const { t } = useLocale();
@@ -22,6 +23,11 @@ export default function HeaderNav({ title, search, onSearch, showSearch, detail,
    const searchTrigger = useRef<HTMLButtonElement>(null);
    useEffect(() => setDraft(search), [search]);
    useEffect(() => { if (searchOpen) searchInput.current?.focus(); }, [searchOpen]);
+   useEffect(() => {
+      if (!searchSignal || !showSearch) return;
+      setSearchOpen(true);
+      requestAnimationFrame(() => searchInput.current?.focus());
+   }, [searchSignal, showSearch]);
 
    function clearSearch() {
       setDraft('');
@@ -77,7 +83,7 @@ export default function HeaderNav({ title, search, onSearch, showSearch, detail,
             ))}
             {children}
             <Button asChild variant="ghost" size="icon" className="size-8 shrink-0">
-               <a href="https://github.com/Aias00/agent-task-orchestrator" aria-label={t('githubRepository')} title={t('githubRepository')}>
+               <a href="https://github.com/Aias00/agent-task-orchestrator" target="_blank" rel="noopener noreferrer" aria-label={t('githubRepository')} title={t('githubRepository')}>
                   <Github aria-hidden="true" className="size-4" />
                </a>
             </Button>

@@ -22,7 +22,6 @@ import {
    newIdempotencyKey,
    resolveRepoColor,
    runViewTransition,
-   trackCardSpotlight,
    useAnimatedNumber,
    type GitHubTab,
    type HeatDimension,
@@ -47,8 +46,7 @@ function KpiCard({
    const { formatNumber } = useLocale();
    const animated = useAnimatedNumber(value);
    return (
-      <div onMouseMove={trackCardSpotlight}
-         className="gh-spotlight-card rounded-xl px-4 py-3.5">
+      <div className="gh-spotlight-card rounded-xl px-4 py-3.5">
          <div className="relative z-10 flex items-center justify-between gap-2 text-xs text-muted-foreground">
             <span className="truncate font-medium">{label}</span>
             <span aria-hidden="true" className="text-muted-foreground/80">{icon}</span>
@@ -231,9 +229,9 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
             {/* Hero header + global sync summary */}
             <header className="flex flex-wrap items-end justify-between gap-4">
                <div className="min-w-0">
-                  <h1 className="truncate text-2xl font-semibold tracking-tight text-foreground sm:text-[26px]">
+                  <h2 className="truncate text-2xl font-semibold tracking-tight text-foreground sm:text-[26px]">
                      {heading}
-                  </h1>
+                  </h2>
                   <p className="mt-1 text-xs text-muted-foreground">{subtitle}</p>
                </div>
 

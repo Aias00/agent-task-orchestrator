@@ -8,7 +8,6 @@ import {
    formatMonthShort,
    heatCountForDimension,
    heatLevel,
-   trackCardSpotlight,
    type HeatDimension,
 } from './github-helpers';
 
@@ -105,7 +104,7 @@ export function GitHubHeatmap({
    }
 
    return (
-      <section onMouseMove={trackCardSpotlight} className="gh-spotlight-card rounded-2xl p-4 sm:p-5">
+      <section className="gh-spotlight-card rounded-2xl p-4 sm:p-5">
          <div className="relative z-10 mb-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
                <span className="inline-flex size-7 items-center justify-center rounded-lg bg-primary/8 text-primary">

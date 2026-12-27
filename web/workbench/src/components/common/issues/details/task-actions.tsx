@@ -300,7 +300,7 @@ function QuestionLinkStatus({ target, occurrenceId, data }: Pick<ActionProps, 't
    return <p role="status" className="text-sm">{t(message)}</p>;
 }
 
-export function TaskActions({ detail, actions, canControl, canAnswer, ready, ...props }: ActionProps & { detail?: TaskDetail; actions: boolean; canControl?: boolean; canAnswer?: boolean; ready: boolean }) {
+export function TaskActions({ detail, actions, canControl, canAnswer, ready, onJumpToInput, ...props }: ActionProps & { detail?: TaskDetail; actions: boolean; canControl?: boolean; canAnswer?: boolean; ready: boolean; onJumpToInput?: () => void }) {
    const { t, formatNotice } = useLocale();
    const controlAllowed = canControl ?? actions;
    const answerAllowed = canAnswer ?? actions;
@@ -355,7 +355,10 @@ export function TaskActions({ detail, actions, canControl, canAnswer, ready, ...
             {t(questions.some((q) => q.kind === 'review_budget') ? 'stopRework' : 'stopTask')}
          </Button>}
          {controlAllowed && <Resume {...props} detail={detail} ready={ready} />}
-         {canAddInput && <Button size="xs" variant="outline" onClick={() => document.getElementById('input-' + props.target.task_id)?.focus()}>
+         {canAddInput && <Button size="xs" variant="outline" onClick={() => {
+            onJumpToInput?.();
+            requestAnimationFrame(() => document.getElementById('input-' + props.target.task_id)?.focus());
+         }}>
             {t('supplementalInput')}
          </Button>}
       </div>

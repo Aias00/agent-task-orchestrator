@@ -1,5 +1,5 @@
 import { useLocale } from '@/locale-provider';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ArrowUpRight, Link2 } from 'lucide-react';
 import { gapText, type Target, type TemporalSort } from '@/board-model';
 import type { WorkbenchData } from '@/board-data';
@@ -20,6 +20,11 @@ export function CopyLink({ href }: { href: string }) {
    const { t } = useLocale();
    const [manualLink, setManualLink] = useState('');
    const [copied, setCopied] = useState(false);
+   useEffect(() => {
+      if (!copied) return;
+      const timer = setTimeout(() => setCopied(false), 2500);
+      return () => clearTimeout(timer);
+   }, [copied]);
    return (
       <div className="flex items-center gap-2 flex-wrap">
          <Button variant="outline" size="xs" onClick={async () => {
@@ -143,7 +148,7 @@ export default function IssueDetails({ detail, data, target, linkFor, onDenied, 
                {card && <h1 className="break-words text-3xl font-semibold leading-tight text-balance">{card.title}</h1>}
                {detail && <FourQuestions detail={detail} linkFor={linkFor} />}
                {detail && onSection && (
-                  <nav aria-label={t('taskDetailBody')} className="sticky top-0 z-10 -mx-1 mt-5 flex flex-wrap gap-1 border-b border-border/70 bg-background/95 px-1 py-2 backdrop-blur-xs">
+                  <nav aria-label={t('detailSections')} className="sticky top-0 z-10 -mx-1 mt-5 flex flex-wrap gap-1 border-b border-border/70 bg-background/95 px-1 py-2 backdrop-blur-xs">
                      {sectionTabs.map(([id, label]) => (
                         <Button key={id} type="button" size="xs" variant={section === id ? 'secondary' : 'ghost'}
                            aria-pressed={section === id} onClick={() => onSection(id)}>
@@ -158,8 +163,8 @@ export default function IssueDetails({ detail, data, target, linkFor, onDenied, 
                   </Button>
                </div>}
                {status}
+               {children}
                {detail && <div className={show('overview') ? 'mt-6' : 'hidden'}><DetailNotices detail={detail} /></div>}
-               <div className={show('overview') ? undefined : 'hidden'}>{children}</div>
                {detail && card && data && <>
                   {detail.delivery && <div className={show('delivery') ? undefined : 'hidden'}><StandaloneDeliveryEvidence delivery={detail.delivery} selectedRun={selectedRun} target={target} data={data} /></div>}
                   {detail.parentLane && <div className={show('overview') ? 'mt-8' : 'hidden'}>

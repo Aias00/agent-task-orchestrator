@@ -1,5 +1,7 @@
 import { phases, type DisplayPhase } from './board-model.ts';
 
+export const insightsPanelID = 'board-insights';
+
 interface Bucket {
    display_phase: string;
    responsible: string;

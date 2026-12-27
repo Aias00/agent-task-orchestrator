@@ -18,7 +18,6 @@ import {
    formatClock,
    formatWeekday,
    safeExternalUrl,
-   trackCardSpotlight,
    type HeatDimension,
 } from './github-helpers';
 
@@ -172,7 +171,7 @@ export function GitHubDailyFeed({
                   const color = repoColorMap[group.repoFullName.toLowerCase()] ?? DEFAULT_REPO_COLOR;
                   const range = group.firstTime === group.lastTime ? group.firstTime : `${group.firstTime}–${group.lastTime}`;
                   return (
-                     <div key={group.repoFullName} onMouseMove={trackCardSpotlight}
+                     <div key={group.repoFullName}
                         style={{ animationDelay: `${Math.min(groupIndex * 24, 120)}ms` }}
                         className="gh-spotlight-card gh-row-enter rounded-xl">
                         <div className="relative z-10 flex items-center justify-between gap-3 border-b border-border/60 bg-muted/40 px-3.5 py-2">
