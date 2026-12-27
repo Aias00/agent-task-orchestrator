@@ -134,17 +134,33 @@ var boardPage = template.Must(template.New("execution-board").Parse(`<!doctype h
 {{if .Entry}}
 <meta name="ato-board-base" content="{{.Mount}}"><meta name="ato-api-base" content="{{.API}}">
 <meta name="ato-board-actions" content="{{.Actions}}">
+<meta name="ato-board-control" content="{{.Control}}"><meta name="ato-board-answer" content="{{.Answer}}">
 <meta name="ato-board-read-views" content="{{.ReadViews}}"><meta name="ato-board-save-views" content="{{.SaveViews}}">
 <meta name="ato-board-submit" content="{{.Submit}}"><meta name="ato-board-cluster" content="{{.Cluster}}">
 <meta name="ato-board-validate" content="{{.Validate}}">
 {{range .Preload}}<link rel="modulepreload" href="{{$.Mount}}{{.}}">{{end}}
 {{range .CSS}}<link rel="stylesheet" href="{{$.Mount}}{{.}}">{{end}}
 <script type="module" src="{{.Mount}}{{.Entry}}"></script>
-{{end}}</head>
+{{else}}<style>
+:root{color-scheme:light dark;--bg:#f8f8f9;--card:#fff;--fg:#18181b;--muted:#71717a;--border:#e4e4e7;--primary:#18181b;--primary-fg:#fafafa;--danger-bg:#fef2f2;--danger-fg:#b91c1c;--danger-border:#fecaca}
+@media(prefers-color-scheme:dark){:root{--bg:#09090b;--card:#101011;--fg:#fafafa;--muted:#a1a1aa;--border:#27272a;--primary:#fafafa;--primary-fg:#18181b;--danger-bg:#2a1215;--danger-fg:#fca5a5;--danger-border:#7f1d1d}}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;padding:1.5rem;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,-apple-system,sans-serif}
+main{width:100%;max-width:24rem;padding:1.75rem;border:1px solid var(--border);border-radius:0.75rem;background:var(--card)}
+h1{margin:0 0 .35rem;font-size:1.125rem;font-weight:600;letter-spacing:-0.01em}
+.sub{margin:0 0 1.25rem;font-size:.8125rem;color:var(--muted)}
+.alert{margin:0 0 1rem;padding:.625rem .75rem;border:1px solid var(--danger-border);border-radius:.5rem;background:var(--danger-bg);color:var(--danger-fg);font-size:.8125rem}
+form{display:grid;gap:1rem}
+label{display:grid;gap:.375rem;font-size:.8125rem;font-weight:500}
+input[type=password]{width:100%;height:2.25rem;padding:0 .75rem;border:1px solid var(--border);border-radius:.5rem;background:var(--bg);color:var(--fg);font:inherit}
+input[type=password]:focus{outline:2px solid var(--fg);outline-offset:1px}
+button{height:2.25rem;padding:0 1rem;border:0;border-radius:.5rem;background:var(--primary);color:var(--primary-fg);font:inherit;font-weight:500;cursor:pointer}
+button:hover{opacity:.92}
+</style>{{end}}</head>
 <body>{{if .Entry}}<div id="root"></div>{{else}}
-<main><h1>ATO 执行工作台</h1>
-{{if .Message}}<p role="alert">{{.Message}}</p>{{end}}
+<main><h1>ATO 执行工作台</h1><p class="sub">使用个人凭据登录以查看或操作授权任务。</p>
+{{if .Message}}<p class="alert" role="alert">{{.Message}}</p>{{end}}
 <form method="post"><input type="hidden" name="action" value="login">
-<label>个人凭据 <input name="credential" type="password" required></label>
+<label>个人凭据 <input name="credential" type="password" autocomplete="current-password" required></label>
 <button type="submit">登录</button></form></main>
 {{end}}</body></html>`))

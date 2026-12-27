@@ -110,12 +110,17 @@ function InputRevisions({ data, target, progress, selectedRevision, run, generat
       : { text, ...(amend && { supersedes_input_id: amend.id }) };
    const encoded = JSON.stringify(body);
    const retry = requests.current.get(encoded);
+   const [confirmWithdrawID, setConfirmWithdrawID] = useState<string>();
    const canSubmit = retry ? writable || retryCompleted
       : writable && encoded !== rejectedBody && page && (!amend || !amended.has(amend.id)) &&
          (amend?.kind === 'withdraw' || text.trim());
-   async function submit() {
+   async function submit(confirmed = false) {
       if (!active || write.current || !canSubmit || reading && !retry) return;
-      if (!retry && amend?.kind === 'withdraw' && !window.confirm(t('confirmWithdraw', { id: amend.id }))) return;
+      if (!retry && amend?.kind === 'withdraw' && !confirmed && confirmWithdrawID !== amend.id) {
+         setConfirmWithdrawID(amend.id);
+         return;
+      }
+      setConfirmWithdrawID(undefined);
       const controller = new AbortController();
       const { signal } = controller;
       write.current = controller;
@@ -194,8 +199,8 @@ function InputRevisions({ data, target, progress, selectedRevision, run, generat
             {row.withdraw_input_id && <p className="break-all">{t('withdrawsInput', { input: row.withdraw_input_id })}</p>}
             {row.text && <p className="whitespace-pre-wrap break-words">{row.text}</p>}
             {writable && !row.withdraw_input_id && !amended.has(row.id) && <div className="flex gap-2">
-               <Button size="xs" variant="ghost" disabled={busy} onClick={() => { setAmend({ id: row.id, kind: 'replace' }); setText(row.text ?? ''); }}>{t('replaceRevision')}</Button>
-               <Button size="xs" variant="ghost" disabled={busy} onClick={() => { setAmend({ id: row.id, kind: 'withdraw' }); setText(''); }}>{t('withdrawRevision')}</Button>
+               <Button size="xs" variant="ghost" disabled={busy} onClick={() => { setAmend({ id: row.id, kind: 'replace' }); setConfirmWithdrawID(undefined); setText(row.text ?? ''); }}>{t('replaceRevision')}</Button>
+               <Button size="xs" variant="ghost" disabled={busy} onClick={() => { setAmend({ id: row.id, kind: 'withdraw' }); setConfirmWithdrawID(undefined); setText(''); }}>{t('withdrawRevision')}</Button>
             </div>}
          </li>)}
       </ol> : <p className="text-xs text-muted-foreground">{t('noInputRevisions')}</p>)}
@@ -209,11 +214,20 @@ function InputRevisions({ data, target, progress, selectedRevision, run, generat
          {amend && <p className="break-all text-xs">{t(amend.kind === 'withdraw' ? 'withdrawInput' : 'replaceInput', { id: amend.id })}</p>}
          {amend?.kind !== 'withdraw' && <textarea id={'input-' + target.task_id} aria-label={t('supplementalInput')} placeholder={t('supplementalInput')} className="w-full rounded border bg-background p-2 text-sm"
             rows={3} maxLength={8192} value={text} disabled={busy} readOnly={!writable} onChange={(event) => setText(event.target.value)} />}
+         {confirmWithdrawID && amend?.kind === 'withdraw' && confirmWithdrawID === amend.id && (
+            <div role="alert" className="flex flex-wrap items-center gap-2 rounded border border-amber-500/50 bg-amber-500/10 p-2 text-xs">
+               <span className="break-all">{t('confirmWithdraw', { id: amend.id })}</span>
+               <Button size="xs" variant="default" className="bg-destructive text-white hover:bg-destructive/90" type="button" disabled={busy} onClick={() => void submit(true)}>{t('submitWithdrawal')}</Button>
+               <Button size="xs" variant="ghost" type="button" disabled={busy} onClick={() => setConfirmWithdrawID(undefined)}>{t('cancelRevision')}</Button>
+            </div>
+         )}
          <div className="flex gap-2">
-            <Button size="xs" variant="outline" type="submit" disabled={busy || reading && !retry || !canSubmit}>
-               {t(retry ? 'retryRequest' : conflict ? 'confirmAgain' : amend?.kind === 'withdraw' ? 'submitWithdrawal' : amend?.kind === 'replace' ? 'saveReplacement' : 'appendInput')}
-            </Button>
-            {writable && amend && <Button size="xs" variant="ghost" type="button" disabled={busy} onClick={() => { setAmend(undefined); setText(''); }}>{t('cancelRevision')}</Button>}
+            {!(confirmWithdrawID && amend?.kind === 'withdraw' && confirmWithdrawID === amend.id) && (
+               <Button size="xs" variant="outline" type="submit" disabled={busy || reading && !retry || !canSubmit}>
+                  {t(retry ? 'retryRequest' : conflict ? 'confirmAgain' : amend?.kind === 'withdraw' ? 'submitWithdrawal' : amend?.kind === 'replace' ? 'saveReplacement' : 'appendInput')}
+               </Button>
+            )}
+            {writable && amend && <Button size="xs" variant="ghost" type="button" disabled={busy} onClick={() => { setAmend(undefined); setConfirmWithdrawID(undefined); setText(''); }}>{t('cancelRevision')}</Button>}
          </div>
       </form>}
       {message && !storedButUnread && <p role="status" className="text-xs">{formatNotice(message)}</p>}

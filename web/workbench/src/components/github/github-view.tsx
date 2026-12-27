@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { MouseEvent } from 'react';
 import {
    Activity,
    AlertCircle,
@@ -21,7 +20,6 @@ import {
    formatShortDateTime,
    isoDate,
    newIdempotencyKey,
-   prefersReducedMotion,
    resolveRepoColor,
    runViewTransition,
    trackCardSpotlight,
@@ -40,21 +38,17 @@ function KpiCard({
    value,
    suffix,
    icon,
-   onEnterHero,
-   onLeaveHero,
 }: {
    label: string;
    value: number;
    suffix?: string;
    icon: React.ReactNode;
-   onEnterHero: () => void;
-   onLeaveHero: () => void;
 }) {
    const { formatNumber } = useLocale();
    const animated = useAnimatedNumber(value);
    return (
-      <div onMouseMove={trackCardSpotlight} onMouseEnter={onEnterHero} onMouseLeave={onLeaveHero}
-         className="gh-spotlight-card rounded-2xl px-4 py-3.5">
+      <div onMouseMove={trackCardSpotlight}
+         className="gh-spotlight-card rounded-xl px-4 py-3.5">
          <div className="relative z-10 flex items-center justify-between gap-2 text-xs text-muted-foreground">
             <span className="truncate font-medium">{label}</span>
             <span aria-hidden="true" className="text-muted-foreground/80">{icon}</span>
@@ -86,9 +80,6 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
    const [busy, setBusy] = useState('');
    const [version, setVersion] = useState(0);
 
-   const canvasRef = useRef<HTMLDivElement>(null);
-   const orbRef = useRef<HTMLDivElement>(null);
-   const frameRef = useRef(0);
    const mountedRef = useRef(true);
    const actionAbortRef = useRef<AbortController | null>(null);
 
@@ -97,7 +88,6 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
       return () => {
          mountedRef.current = false;
          actionAbortRef.current?.abort();
-         if (frameRef.current) cancelAnimationFrame(frameRef.current);
       };
    }, []);
 
@@ -207,31 +197,6 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
       }
    }, [year]);
 
-   const handleCanvasMove = useCallback((event: MouseEvent<HTMLDivElement>) => {
-      const container = canvasRef.current;
-      if (!container) return;
-      const clientX = event.clientX;
-      const clientY = event.clientY;
-      if (frameRef.current) cancelAnimationFrame(frameRef.current);
-      frameRef.current = requestAnimationFrame(() => {
-         const rect = container.getBoundingClientRect();
-         const x = clientX - rect.left;
-         const y = clientY - rect.top;
-         container.style.setProperty('--mx', `${x}px`);
-         container.style.setProperty('--my', `${y}px`);
-         if (orbRef.current) {
-            orbRef.current.style.transform = `translate3d(${x}px, ${y}px, 0)`;
-         }
-      });
-   }, []);
-
-   const setOrbState = useCallback((active: boolean, expanded = false) => {
-      const orb = orbRef.current;
-      if (!orb || prefersReducedMotion() || window.matchMedia('(pointer: coarse)').matches) return;
-      orb.dataset.active = active ? 'true' : 'false';
-      orb.dataset.expanded = expanded ? 'true' : 'false';
-   }, []);
-
    const repos = board?.repos ?? [];
    const selectedRepo = repos.find((entry) => entry.repo === repo);
    const enabledCount = repos.filter((entry) => entry.enabled).length;
@@ -261,20 +226,11 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
    const syncingGlobal = busy === `sync:${repo}`;
 
    return (
-      <div ref={canvasRef} onMouseMove={handleCanvasMove} onMouseLeave={() => setOrbState(false)}
-         className="gh-atmosphere isolate relative h-full overflow-y-auto overflow-x-hidden">
-         {/* Atmospheric volumetric mesh + interactive precision grid */}
-         <div aria-hidden="true" className="gh-mesh-bg pointer-events-none absolute inset-0 z-0 opacity-90" />
-         <div aria-hidden="true" className="gh-grid-base pointer-events-none absolute inset-0 z-0" />
-         <div aria-hidden="true" className="gh-grid-spotlight pointer-events-none absolute inset-0 z-0" />
-
-         {/* Optical inversion orb (DeepSeek-style lens, scoped to Hero & KPI titles) */}
-         <div ref={orbRef} aria-hidden="true" data-active="false" data-expanded="false" className="gh-optical-orb" />
-
-         <div className="relative z-10 mx-auto max-w-[1260px] space-y-5 px-4 py-5 sm:px-7 sm:py-6">
+      <div className="gh-atmosphere relative h-full overflow-y-auto overflow-x-hidden">
+         <div className="mx-auto max-w-[1260px] space-y-5 px-4 py-5 sm:px-7 sm:py-6">
             {/* Hero header + global sync summary */}
             <header className="flex flex-wrap items-end justify-between gap-4">
-               <div className="min-w-0" onMouseEnter={() => setOrbState(true, true)} onMouseLeave={() => setOrbState(false)}>
+               <div className="min-w-0">
                   <h1 className="truncate text-2xl font-semibold tracking-tight text-foreground sm:text-[26px]">
                      {heading}
                   </h1>
@@ -338,17 +294,13 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
                   {/* 4 KPI cards strip */}
                   <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
                      <KpiCard label={t('githubKpiRepos')} value={enabledCount} suffix={`/ ${formatNumber(repos.length)}`}
-                        icon={<FolderGit2 className="size-4" />}
-                        onEnterHero={() => setOrbState(true, false)} onLeaveHero={() => setOrbState(false)} />
+                        icon={<FolderGit2 className="size-4" />} />
                      <KpiCard label={t('githubKpiOpenPRs')} value={openPRs}
-                        icon={<GitPullRequest className="size-4" />}
-                        onEnterHero={() => setOrbState(true, false)} onLeaveHero={() => setOrbState(false)} />
+                        icon={<GitPullRequest className="size-4" />} />
                      <KpiCard label={t('githubKpiOpenIssues')} value={openIssues}
-                        icon={<CircleDot className="size-4" />}
-                        onEnterHero={() => setOrbState(true, false)} onLeaveHero={() => setOrbState(false)} />
+                        icon={<CircleDot className="size-4" />} />
                      <KpiCard label={t('githubKpiYearActivity')} value={yearTotal} suffix={t('ghTimesUnit')}
-                        icon={<Activity className="size-4" />}
-                        onEnterHero={() => setOrbState(true, false)} onLeaveHero={() => setOrbState(false)} />
+                        icon={<Activity className="size-4" />} />
                   </div>
 
                   {/* Radix Tabs + Frosted Glass Filter Dock */}

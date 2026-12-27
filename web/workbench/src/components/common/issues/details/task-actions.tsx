@@ -300,8 +300,10 @@ function QuestionLinkStatus({ target, occurrenceId, data }: Pick<ActionProps, 't
    return <p role="status" className="text-sm">{t(message)}</p>;
 }
 
-export function TaskActions({ detail, actions, ready, ...props }: ActionProps & { detail?: TaskDetail; actions: boolean; ready: boolean }) {
+export function TaskActions({ detail, actions, canControl, canAnswer, ready, ...props }: ActionProps & { detail?: TaskDetail; actions: boolean; canControl?: boolean; canAnswer?: boolean; ready: boolean }) {
    const { t, formatNotice } = useLocale();
+   const controlAllowed = canControl ?? actions;
+   const answerAllowed = canAnswer ?? actions;
    const [retained, setRetained] = useState<QuestionRef[]>([]);
    const questions = detail?.questions ?? [];
    const selected = props.target.occurrence_id;
@@ -320,7 +322,7 @@ export function TaskActions({ detail, actions, ready, ...props }: ActionProps & 
    useEffect(() => () => stopOp.current?.abort(), []);
    const card = detail?.card;
    const currentRun = card && (!props.target.run_id || props.target.run_id === card.run_id);
-   const eligibility = evaluateCardActions(card, props.target, actions);
+   const eligibility = evaluateCardActions(card, props.target, controlAllowed);
    const canStop = eligibility.can_stop;
    const canAddInput = eligibility.can_add_input;
    async function stop() {
@@ -347,12 +349,12 @@ export function TaskActions({ detail, actions, ready, ...props }: ActionProps & 
       }
    }
    return <section className="space-y-4 has-[>*]:mt-6">
-      {!actions && <p className="text-xs text-muted-foreground">{t('boardReadOnly')}</p>}
+      {!controlAllowed && !answerAllowed && <p className="text-xs text-muted-foreground">{t('boardReadOnly')}</p>}
       <div className="flex flex-wrap items-start gap-2 empty:hidden">
          {canStop && <Button size="xs" variant="outline" disabled={!ready || stopState === 'busy' || stopState === 'done'} onClick={stop}>
             {t(questions.some((q) => q.kind === 'review_budget') ? 'stopRework' : 'stopTask')}
          </Button>}
-         {actions && <Resume {...props} detail={detail} ready={ready} />}
+         {controlAllowed && <Resume {...props} detail={detail} ready={ready} />}
          {canAddInput && <Button size="xs" variant="outline" onClick={() => document.getElementById('input-' + props.target.task_id)?.focus()}>
             {t('supplementalInput')}
          </Button>}
@@ -369,7 +371,7 @@ export function TaskActions({ detail, actions, ready, ...props }: ActionProps & 
          const focused = selected === question.occurrenceId;
          return <div key={question.occurrenceId} ref={focused ? focus : undefined} tabIndex={focused ? -1 : undefined}
             className={focused ? 'rounded border p-3' : undefined}>
-            {actions ? <Answer {...props} question={question} current={current} ready={ready} canResumeReview={Boolean(canResumeReview)}
+            {answerAllowed ? <Answer {...props} question={question} current={current} ready={ready} canResumeReview={Boolean(canResumeReview)}
                retain={({ id, occurrenceId, runId, generation }) => setRetained((prior) => prior.some((q) => q.occurrenceId === occurrenceId)
                   ? prior : [...prior, { id, occurrenceId, runId, generation }])} />
                : <p className="whitespace-pre-wrap break-words text-sm">{current?.text}</p>}

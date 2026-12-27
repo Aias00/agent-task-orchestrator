@@ -39,6 +39,13 @@ interface GitHubSyncResult {
    projects: number; warnings?: string[];
 }
 
+export interface BoardCapabilities {
+   can_act: boolean;
+   can_submit: boolean;
+   can_control: boolean;
+   can_answer: boolean;
+}
+
 export interface BoardQuery {
    cursor?: string;
    root?: string;
@@ -306,6 +313,9 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
             throw new WorkbenchError('wrongTask');
          }
          return event;
+      },
+      async readCapabilities(signal: AbortSignal) {
+         return unwrap<BoardCapabilities>(await get('board/capabilities', new URLSearchParams(), new Headers({ Accept: 'application/json' }), signal));
       },
       async readBoard(filters: Filters, query: BoardQuery, etag: string | undefined, signal: AbortSignal): Promise<BoardResult> {
          const params = filterParams(filters);

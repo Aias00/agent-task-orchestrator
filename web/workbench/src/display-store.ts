@@ -1,4 +1,4 @@
-import { create } from 'zustand';
+import { useSyncExternalStore } from 'react';
 import { defaultBrowserDisplay, readDisplays, writeDisplays, type BrowserDisplay, type DisplayCollection } from './display-preferences.ts';
 
 function browserStorage() {
@@ -10,23 +10,37 @@ function browserStorage() {
 }
 
 type DisplayState = ReturnType<typeof readDisplays>;
-const useDisplayStore = create<DisplayState>(() => readDisplays(browserStorage()));
-useDisplayStore.subscribe((displays) => writeDisplays(browserStorage(), displays));
+let state: DisplayState = readDisplays(browserStorage());
+const listeners = new Set<() => void>();
+
+function update(next: DisplayState) {
+   state = next;
+   writeDisplays(browserStorage(), state);
+   for (const listener of listeners) listener();
+}
+
+function subscribe(listener: () => void) {
+   listeners.add(listener);
+   return () => { listeners.delete(listener); };
+}
 
 export function changeDisplay(collection: DisplayCollection, patch: Partial<BrowserDisplay>) {
-   useDisplayStore.setState((state) => ({
+   update({
+      ...state,
       [collection]: { ...(state[collection] ?? defaultBrowserDisplay(collection)), ...patch },
-   }));
+   });
 }
 
 export function resetDisplay(collection: DisplayCollection) {
-   useDisplayStore.setState((state) => {
-      const next = { ...state };
-      delete next[collection];
-      return next;
-   }, true);
+   const next = { ...state };
+   delete next[collection];
+   update(next);
 }
 
 export function useDisplay(collection: DisplayCollection) {
-   return useDisplayStore((state) => state[collection]) ?? defaultBrowserDisplay(collection);
+   return useSyncExternalStore(
+      subscribe,
+      () => state[collection],
+      () => state[collection],
+   ) ?? defaultBrowserDisplay(collection);
 }

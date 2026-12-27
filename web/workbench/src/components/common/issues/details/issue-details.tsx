@@ -105,7 +105,9 @@ export function DetailNotices({ detail, preview }: { detail: TaskDetail; preview
    </>;
 }
 
-export default function IssueDetails({ detail, data, target, linkFor, onDenied, actions, refresh, sort, refreshVersion, snapshotSequence, originalTaskHref, status, children }: {
+export type DetailSection = 'all' | 'overview' | 'activity' | 'evidence' | 'delivery';
+
+export default function IssueDetails({ detail, data, target, linkFor, onDenied, actions, refresh, sort, refreshVersion, snapshotSequence, originalTaskHref, section = 'all', onSection, status, children }: {
    detail?: TaskDetail;
    data?: WorkbenchData;
    target: Target;
@@ -117,12 +119,22 @@ export default function IssueDetails({ detail, data, target, linkFor, onDenied, 
    refreshVersion: number;
    snapshotSequence?: number;
    originalTaskHref?: string;
+   section?: DetailSection;
+   onSection?: (section: DetailSection) => void;
    status?: React.ReactNode;
    children?: React.ReactNode;
 }) {
    const { t } = useLocale();
    const card = detail?.card;
    const selectedRun = detail?.selectedRun;
+   const show = (tab: 'overview' | 'activity' | 'evidence' | 'delivery') => section === 'all' || section === tab;
+   const sectionTabs = [
+      ['all', 'detailTabAll'],
+      ['overview', 'detailTabOverview'],
+      ['activity', 'detailTabActivity'],
+      ['evidence', 'detailTabEvidence'],
+      ['delivery', 'detailTabDelivery'],
+   ] as const;
 
    return (
       <div className="flex h-full w-full flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
@@ -130,33 +142,43 @@ export default function IssueDetails({ detail, data, target, linkFor, onDenied, 
             <div className="mx-auto max-w-3xl px-4 py-6 sm:px-8 sm:py-10">
                {card && <h1 className="break-words text-3xl font-semibold leading-tight text-balance">{card.title}</h1>}
                {detail && <FourQuestions detail={detail} linkFor={linkFor} />}
-               {originalTaskHref && <div className="mt-6 flex items-center gap-3 text-muted-foreground">
+               {detail && onSection && (
+                  <nav aria-label={t('taskDetailBody')} className="sticky top-0 z-10 -mx-1 mt-5 flex flex-wrap gap-1 border-b border-border/70 bg-background/95 px-1 py-2 backdrop-blur-xs">
+                     {sectionTabs.map(([id, label]) => (
+                        <Button key={id} type="button" size="xs" variant={section === id ? 'secondary' : 'ghost'}
+                           aria-pressed={section === id} onClick={() => onSection(id)}>
+                           {t(label)}
+                        </Button>
+                     ))}
+                  </nav>
+               )}
+               {originalTaskHref && <div className="mt-4 flex items-center gap-3 text-muted-foreground">
                   <Button size="xs" variant="outline" asChild>
                      <a href={originalTaskHref}><ArrowUpRight aria-hidden="true" />{t('viewOriginalTask')}</a>
                   </Button>
                </div>}
                {status}
-               {detail && <div className="mt-6"><DetailNotices detail={detail} /></div>}
-               {children}
+               {detail && <div className={show('overview') ? 'mt-6' : 'hidden'}><DetailNotices detail={detail} /></div>}
+               <div className={show('overview') ? undefined : 'hidden'}>{children}</div>
                {detail && card && data && <>
-                  {detail.delivery && <StandaloneDeliveryEvidence delivery={detail.delivery} selectedRun={selectedRun} target={target} data={data} />}
-                  {detail.parentLane && <div className="mt-8">
+                  {detail.delivery && <div className={show('delivery') ? undefined : 'hidden'}><StandaloneDeliveryEvidence delivery={detail.delivery} selectedRun={selectedRun} target={target} data={data} /></div>}
+                  {detail.parentLane && <div className={show('overview') ? 'mt-8' : 'hidden'}>
                      <ParentAssignments key={sort ?? 'authority'} lane={detail.parentLane} data={data} linkFor={linkFor}
                         actions={actions} refresh={refresh} onDenied={onDenied} sort={sort} refreshVersion={refreshVersion}
                         snapshotSequence={detail.parentSnapshotSequence} />
                   </div>}
                   {card.kind !== 'parent' && (!selectedRun || selectedRun === card.run_id) &&
-                     <LiveActivity key={`${target.task_id}/${card.run_id ?? ''}`} data={data} target={target} />}
-                  {card.kind !== 'parent' && selectedRun && <WorkerActivitySummary observation={detail.workerObservation} />}
-                  <div className="mt-8">
+                     <div className={show('activity') ? undefined : 'hidden'}><LiveActivity key={`${target.task_id}/${card.run_id ?? ''}`} data={data} target={target} /></div>}
+                  {card.kind !== 'parent' && selectedRun && <div className={show('activity') ? undefined : 'hidden'}><WorkerActivitySummary observation={detail.workerObservation} /></div>}
+                  <div className={show('overview') ? 'mt-8' : 'hidden'}>
                      <Assignment card={card} data={data} progress={detail.inputProgress} selectedRevision={detail.executionHandoff?.selected_revision}
                         run={selectedRun} actions={actions && (!selectedRun || selectedRun === card.run_id)} refresh={refresh}
                         refreshVersion={refreshVersion} snapshotSequence={snapshotSequence} onDenied={onDenied} />
                   </div>
                   {card.kind !== 'parent' && <>
-                     <ExecutionResultPanel result={detail.executionResult} running={detail.runs.find((r) => r.run_id === selectedRun)?.state === 'running'} />
-                     <div className="mt-8"><Handoffs detail={detail} linkFor={linkFor} /></div>
-                     <section aria-label={t('runEvidence')} className="mt-8 border-t border-border/60 pt-4 text-sm">
+                     <div className={show('overview') ? undefined : 'hidden'}><ExecutionResultPanel result={detail.executionResult} running={detail.runs.find((r) => r.run_id === selectedRun)?.state === 'running'} /></div>
+                     <div className={show('delivery') ? 'mt-8' : 'hidden'}><Handoffs detail={detail} linkFor={linkFor} /></div>
+                     <section aria-label={t('runEvidence')} className={show('evidence') ? 'mt-8 border-t border-border/60 pt-4 text-sm' : 'hidden'}>
                         {selectedRun ? <RunEvidence key={selectedRun} run={selectedRun} detail={detail} data={data}
                            target={target} linkFor={linkFor} onDenied={onDenied} />
                            : <EffectiveUsage data={data} target={target} onDenied={onDenied} />}

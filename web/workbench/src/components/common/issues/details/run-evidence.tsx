@@ -87,7 +87,9 @@ export function RunEvidence({ run, detail, data, target, linkFor, onDenied }: {
    const [pending, setPending] = useState(false);
    const [message, setMessage] = useState<Notice>();
    const request = useRef<AbortController>(null);
-   let trace = savedTrace;
+   const latestTrace = useRef<TraceState>(undefined);
+   const priorTrace = savedTrace?.detail === detail ? savedTrace : (savedTrace ?? latestTrace.current);
+   let trace = priorTrace;
    if (trace?.detail !== detail) {
       const first = detail.timeline;
       // Use the fresh snapshot for status and retain pagination across refreshes
@@ -99,8 +101,8 @@ export function RunEvidence({ run, detail, data, target, linkFor, onDenied }: {
          events: mergeEvents(retained?.events ?? [], first?.events ?? []),
          keepContinuation: Boolean(retained),
       };
-      setTrace(trace);
    }
+   latestTrace.current = trace;
    const { page: continuation, display: timeline, events } = trace;
    const runPages = usagePage?.detail === detail ? usagePage : undefined;
    const usage = detail.usage ?? runPages?.usage;

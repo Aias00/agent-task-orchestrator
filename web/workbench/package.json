@@ -23,8 +23,7 @@
     "lucide-react": "0.468.0",
     "react": "19.2.7",
     "react-dom": "19.2.7",
-    "tailwind-merge": "3.7.0",
-    "zustand": "5.0.15"
+    "tailwind-merge": "3.7.0"
   },
   "devDependencies": {
     "@tailwindcss/vite": "4.3.5",

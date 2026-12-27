@@ -19,7 +19,12 @@ function MountError({ error }: { error: unknown }) {
 function Board() {
    try {
       const { base, api } = mountPaths(origin, import.meta.url, meta('ato-board-base'), meta('ato-api-base'));
-      return <Workbench base={base} actions={meta('ato-board-actions') === 'true'}
+      const actions = meta('ato-board-actions') === 'true';
+      const controlMeta = meta('ato-board-control');
+      const answerMeta = meta('ato-board-answer');
+      return <Workbench base={base} actions={actions}
+         canControl={controlMeta ? controlMeta === 'true' : actions}
+         canAnswer={answerMeta ? answerMeta === 'true' : actions}
          readViews={meta('ato-board-read-views') === 'true'} saveViews={meta('ato-board-save-views') === 'true'}
          submit={meta('ato-board-submit') === 'true'} cluster={meta('ato-board-cluster') === 'true'} validate={meta('ato-board-validate') === 'true'}
          data={api ? createHTTPData(api) : undefined} />;

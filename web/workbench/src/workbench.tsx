@@ -3,13 +3,13 @@ import { useLocale } from '@/locale-provider';
 import { type MouseEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, BarChart3, ClipboardList, FolderKanban } from 'lucide-react';
 import { canAppearInInbox, isTemporalSort, sameTask, visibleGroups, type BoardSort, type Card, type Filters, type Gap, type Lane, type Target } from './board-model';
-import { isAccessDenied, type WorkbenchData } from './board-data';
+import { isAccessDenied, type BoardCapabilities, type WorkbenchData } from './board-data';
 import { readRoute, routeHref, viewTitles, type Route, type View } from './board-routes';
 import { ObservationGaps } from './components/common/issues/observation-gaps';
 import { GroupedIssuesView } from './components/common/issues/grouped-issues-view';
 import { InsightsPanel, insightsPanelID } from './components/common/issues/insights-panel';
 import { GoalsBrief } from './components/common/issues/goals-brief';
-import IssueDetails from './components/common/issues/details/issue-details';
+import IssueDetails, { type DetailSection } from './components/common/issues/details/issue-details';
 import { Peek } from './components/common/issues/details/peek';
 import { TaskActions } from './components/common/issues/details/task-actions';
 import { CreateTask } from './components/common/issues/details/create-task';
@@ -32,8 +32,8 @@ function Status({ children }: { children: React.ReactNode }) {
    return <p role="status" className="px-4 py-5 text-sm text-muted-foreground">{children}</p>;
 }
 
-export function Workbench({ base, data, actions, readViews, saveViews, validate, submit, cluster }: {
-   base: string; data?: WorkbenchData; actions: boolean; readViews: boolean; saveViews: boolean; validate: boolean; submit?: boolean; cluster?: boolean;
+export function Workbench({ base, data, actions, canControl, canAnswer, readViews, saveViews, validate, submit, cluster }: {
+   base: string; data?: WorkbenchData; actions: boolean; canControl?: boolean; canAnswer?: boolean; readViews: boolean; saveViews: boolean; validate: boolean; submit?: boolean; cluster?: boolean;
 }) {
    const { t, formatNotice } = useLocale();
    const [route, setRoute] = useState(() => readRoute(new URL(location.href), base));
@@ -42,6 +42,8 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate,
    const [member, setMember] = useState<{ root: string; trail: string[] }>();
    const [refreshVersion, setRefreshVersion] = useState(0);
    const [viewVersion, setViewVersion] = useState(0);
+   const [liveCaps, setLiveCaps] = useState<BoardCapabilities>();
+   const [detailSection, setDetailSection] = useState<DetailSection>('all');
    const [denied, setDenied] = useState<Notice>();
    const [insightsOpen, setInsightsOpen] = useState(false);
    const [briefOpen, setBriefOpen] = useState(false);
@@ -68,12 +70,32 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate,
       return routeHref(base, { view, filters: { ...filters, sort } });
    }, [base, browserDisplay.sort]);
    const browseHref = browseLink(route);
+   const effectiveActions = liveCaps?.can_act ?? actions;
+   const effectiveControl = liveCaps?.can_control ?? canControl ?? actions;
+   const effectiveAnswer = liveCaps?.can_answer ?? canAnswer ?? actions;
+   const effectiveSubmit = liveCaps?.can_submit ?? Boolean(submit);
+
+   useEffect(() => {
+      if (!data?.readCapabilities || refreshVersion === 0) return;
+      const controller = new AbortController();
+      void data.readCapabilities(controller.signal).then((caps) => {
+         if (!controller.signal.aborted) setLiveCaps(caps);
+      }, () => { /* keep previous capability snapshot on transient read failure */ });
+      return () => controller.abort();
+   }, [data, refreshVersion]);
+
+   const targetKey = target ? JSON.stringify([target.root_task_id, target.task_id]) : '';
+   useEffect(() => {
+      setDetailSection('all');
+   }, [targetKey]);
+
+   const boardPaused = Boolean(target);
    const { page, loading, error, accessDenied, stale } = useBoard(data, filters, {
       cursor: cursors.at(-1), standaloneOnly: view === 'standalone' && Boolean(temporalSort),
-   }, refreshVersion, viewVersion);
+   }, refreshVersion, viewVersion, boardPaused);
    const memberActive = member && page?.groups.some((lane) => lane.root_task_id === member.root);
    const continued = useBoard(memberActive ? data : undefined, filters,
-      { root: member?.root, memberCursor: member?.trail.at(-1) }, refreshVersion);
+      { root: member?.root, memberCursor: member?.trail.at(-1) }, refreshVersion, 0, boardPaused);
    const memberLane = continued.page?.groups.find((lane) => lane.root_task_id === member?.root);
    const activePage = page && memberActive && memberLane
       ? { ...page, groups: page.groups.map((lane) => lane.root_task_id === member.root ? memberLane : lane) } : page;
@@ -271,7 +293,7 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate,
             <MainLayout sidebar={<AppSidebar view={view} onView={onView} dark={dark} toggleTheme={toggleTheme} inboxCount={page?.assigned_count} signOutAction={data ? base : undefined} />}
                header={<Header title={t('githubTitle')} filters={{}} onFilter={() => {}} sort={display.sort} onSort={() => {}}
                   onResetSort={() => {}} onRefresh={refresh} />}>
-               <GitHubView data={data} refreshVersion={refreshVersion} actions={actions} />
+               <GitHubView data={data} refreshVersion={refreshVersion} actions={effectiveControl} />
             </MainLayout>
          </div>
       );
@@ -306,8 +328,8 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate,
                   aria-controls={insightsVisible ? insightsPanelID : undefined} onClick={() => setInsightsOpen(!insightsOpen)}>
                   <BarChart3 aria-hidden="true" className="size-4" />
                </Button>}
-               utility={data && (submit || validate && view !== 'inbox') && <>
-                  {submit && <CreateTask data={data} cluster={!!cluster} refreshVersion={refreshVersion} snapshotSequence={page?.snapshot_sequence} onCreated={(id) => {
+               utility={data && (effectiveSubmit || validate && view !== 'inbox') && <>
+                  {effectiveSubmit && <CreateTask data={data} cluster={!!cluster} refreshVersion={refreshVersion} snapshotSequence={page?.snapshot_sequence} onCreated={(id) => {
                      refresh();
                      navigate({ view: 'board', filters: {}, target: { root_task_id: id, task_id: id } });
                   }} />}
@@ -366,8 +388,9 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate,
                   close={closeInsights} restoreFocus={restoreInsightsFocus} />}
             </div>
             {target && <IssueDetails key={JSON.stringify(target)} detail={detail} data={data}
-               target={target} linkFor={linkFor} onDenied={onDenied} actions={actions} refresh={refresh}
+               target={target} linkFor={linkFor} onDenied={onDenied} actions={effectiveControl} refresh={refresh}
                sort={temporalSort} refreshVersion={refreshVersion} snapshotSequence={page?.snapshot_sequence}
+               section={detailSection} onSection={setDetailSection}
                originalTaskHref={detail && originalTaskHref(detail.card)} status={
                   detailError ? <Status>{formatNotice(detailError)}</Status>
                      : task.loading || loading ? <Status>{t('loadingTask')}</Status>
@@ -375,7 +398,8 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate,
                      : !detail && <Status>{t('taskNotVisible')}</Status>
                }>
                {data && !denied && !accessDenied && <TaskActions
-                  key={JSON.stringify([detail?.card.run_id, detail?.card.generation])} detail={detail} actions={actions}
+                  key={JSON.stringify([detail?.card.run_id, detail?.card.generation])} detail={detail}
+                  actions={effectiveActions} canControl={effectiveControl} canAnswer={effectiveAnswer}
                   ready={Boolean(detail) && !task.loading && !task.error}
                   target={target} data={data} refresh={refresh} onDenied={onDenied} />}
             </IssueDetails>}
