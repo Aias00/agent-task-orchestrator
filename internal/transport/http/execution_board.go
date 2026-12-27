@@ -98,8 +98,17 @@ func (b *taskBrowser) serveBoard(w http.ResponseWriter, r *http.Request) {
 		secure := strings.HasPrefix(r.Header.Get("Origin"), "https://")
 		switch r.PostForm.Get("action") {
 		case "login":
+			limiter := b.loginLimiter()
+			clientKey := loginClientKey(r)
+			if retryAfter, ok := limiter.allow(clientKey); !ok {
+				writeRetryAfter(w, retryAfter)
+				status, message = http.StatusTooManyRequests, "登录尝试过于频繁，请稍后重试。"
+				p = auth.Principal{}
+				break
+			}
 			loggedIn, err := b.authenticate(r.Context(), r.PostForm.Get("credential"))
 			if err != nil {
+				limiter.recordFailure(clientKey)
 				status, message = http.StatusUnauthorized, "个人凭据无效。"
 				p = auth.Principal{}
 				break
@@ -108,6 +117,7 @@ func (b *taskBrowser) serveBoard(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
 				return
 			}
+			limiter.reset(clientKey)
 			b.revoke(session)
 		case "logout":
 			b.logout(w, session, secure)

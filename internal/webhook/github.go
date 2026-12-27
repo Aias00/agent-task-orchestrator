@@ -567,15 +567,17 @@ func (g *githubSettings) plan(event string, raw []byte, now time.Time) (*githubP
 // githubReceiver authenticates GitHub webhook deliveries, admits durable jobs
 // into the shared webhook store and hosts the GitHub association surface.
 type githubReceiver struct {
-	cfg     *githubSettings
-	store   *store
-	ato     submitter
-	writer  *githubWriter
-	now     func() time.Time
-	slots   chan struct{}
-	secret  []byte
-	token   string
-	webBase string
+	cfg           *githubSettings
+	store         *store
+	ato           submitter
+	writer        *githubWriter
+	now           func() time.Time
+	slots         chan struct{}
+	sourceLimiter *ingressRateLimiter
+	senderLimiter *ingressRateLimiter
+	secret        []byte
+	token         string
+	webBase       string
 }
 
 func openGitHubReceiver(db *store, cfg *githubSettings, ato submitter, token, webBase string, now func() time.Time) (*githubReceiver, error) {
@@ -604,8 +606,13 @@ func openGitHubReceiver(db *store, cfg *githubSettings, ato submitter, token, we
 	if now == nil {
 		now = time.Now
 	}
-	return &githubReceiver{cfg: cfg, store: db, ato: ato, writer: newGitHubWriter(cfg.token, cfg.apiBase),
-		now: now, slots: make(chan struct{}, 32), secret: []byte(cfg.secret), token: token, webBase: webBase}, nil
+	return &githubReceiver{
+		cfg: cfg, store: db, ato: ato, writer: newGitHubWriter(cfg.token, cfg.apiBase),
+		now: now, slots: make(chan struct{}, 32),
+		sourceLimiter: newIngressRateLimiter(defaultWebhookSourceBurst, defaultWebhookSourceRate, defaultWebhookLimitBuckets, now),
+		senderLimiter: newIngressRateLimiter(defaultWebhookSenderBurst, defaultWebhookSenderRate, defaultWebhookLimitBuckets, now),
+		secret:        []byte(cfg.secret), token: token, webBase: webBase,
+	}, nil
 }
 
 func singleHeader(h http.Header, name string) string {
@@ -644,6 +651,10 @@ func (g *githubReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if wait, ok := g.sourceLimiter.allow(webhookSourceKey(r)); !ok {
+		writeRateLimitExceeded(w, wait)
 		return
 	}
 	select {
@@ -697,6 +708,11 @@ func (g *githubReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if !ok {
 		writeJSON(w, struct{}{})
+		return
+	}
+	senderKey := "github:" + plan.fullName + ":" + strings.ToLower(plan.sender)
+	if wait, ok := g.senderLimiter.allow(senderKey); !ok {
+		writeRateLimitExceeded(w, wait)
 		return
 	}
 	if err := g.admit(ctx, plan, deliveryID, now); err != nil {

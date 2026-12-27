@@ -17,9 +17,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/telemetry"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
@@ -42,6 +42,7 @@ type Service struct {
 	Role                 string              // Optional service role for telemetry ("standalone", "cluster").
 	Telemetry            *telemetry.Registry // Optional Prometheus registry; auto-initialized in NewHandler if nil.
 	ExecutionBoardAssets *ExecutionBoardAssets
+	LoginRateLimit       LoginRateLimit // Optional browser login failure rate limit; zero uses safe defaults.
 	routes               []catalog.Route
 	boardSequence        atomic.Int64
 }

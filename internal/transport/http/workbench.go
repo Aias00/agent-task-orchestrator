@@ -15,8 +15,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
@@ -165,6 +165,8 @@ func (b *taskBrowser) serveWorkbench(w http.ResponseWriter, r *http.Request) {
 			switch status {
 			case http.StatusUnauthorized:
 				page.Principal, page.Message = "", "个人凭据无效。"
+			case http.StatusTooManyRequests:
+				page.Principal, page.Message = "", "登录尝试过于频繁，请稍后重试。"
 			case http.StatusServiceUnavailable:
 				return
 			}
