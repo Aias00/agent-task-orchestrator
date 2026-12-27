@@ -78,6 +78,7 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (out port
 	if err != nil {
 		return out, err
 	}
+	snapshotFresh := false
 	dispatch := req.Dispatch
 	if (dispatch == nil || protected) && (product.ID != *req.Snapshot || product.Base != wt.Base) {
 		return out, contract.Error(ports.ErrProductChanged, &id)
@@ -198,6 +199,7 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (out port
 				if protected && changed {
 					return out, contract.Error(ports.ErrProductChanged, &id)
 				}
+				snapshotFresh = false
 				result, err = c.invoke(ctx, id, process, req.Hooks)
 				if err != nil {
 					return out, err
@@ -215,6 +217,7 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (out port
 			if err != nil {
 				return out, err
 			}
+			snapshotFresh = true
 			if product.ID != *req.Snapshot || product.Base != wt.Base {
 				receipt.Proof.Binding.ProductID = nil
 				changed = true
@@ -231,6 +234,7 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (out port
 					if err := RequireCheckFiles(ctx, c.Products, wt, row.Spec); err != nil {
 						return out, err
 					}
+					snapshotFresh = false
 					probe, err := c.invoke(ctx, id, process, req.Hooks)
 					if err != nil {
 						return out, err
@@ -248,6 +252,7 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (out port
 					if err != nil {
 						return out, err
 					}
+					snapshotFresh = true
 					if product.ID != *req.Snapshot || product.Base != wt.Base {
 						receipt.Proof.Binding.ProductID = nil
 						changed = true
@@ -271,14 +276,20 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (out port
 	if err := RequireCheckFiles(ctx, c.Products, wt, row.Spec); err != nil {
 		return out, err
 	}
-	product, err = c.Products.Snapshot(ctx, wt)
-	if err != nil {
-		return out, err
+	if !snapshotFresh {
+		product, err = c.Products.Snapshot(ctx, wt)
+		if err != nil {
+			return out, err
+		}
 	}
 	if candidate != nil {
 		var current ports.HostCheckCandidate
 		if req.Handoff == 0 {
-			current, err = c.Products.(ports.HostCheckCandidateObserver).ObserveHostCheckCandidate(ctx, wt)
+			observer, ok := c.Products.(ports.HostCheckCandidateObserver)
+			if !ok {
+				return out, contract.Error(ports.ErrUnsupportedCapability, nil)
+			}
+			current, err = observer.ObserveHostCheckCandidate(ctx, wt)
 		} else {
 			current, err = ObserveHostCheckCandidate(ctx, c.Products, wt)
 		}

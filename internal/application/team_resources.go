@@ -69,7 +69,7 @@ func (a *Projects) SaveTeamResource(ctx context.Context, c ports.Caller, key por
 			return err
 		}
 		latest, err := tx.TeamResource(r.Project, r.Kind, ports.TeamRef{Name: r.Name})
-		if err != nil && !isCode(err, ports.ErrNotFound) {
+		if err != nil && !ports.Is(err, ports.ErrNotFound) {
 			return err
 		}
 		if role != ports.ProjectAdmin {
@@ -128,7 +128,7 @@ func activeTeamMember(tx ports.ProjectReadTx, p ports.ProjectID, id ports.Princi
 }
 
 func ignoreMissing(err error) error {
-	if isCode(err, ports.ErrNotFound) {
+	if ports.Is(err, ports.ErrNotFound) {
 		return nil
 	}
 	return err

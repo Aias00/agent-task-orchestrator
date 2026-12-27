@@ -185,7 +185,7 @@ func checkDraftRevision(tx ports.ProjectReadTx, c ports.Caller, d ports.Draft, e
 	}
 	difference := &DraftConflict{Current: d, Fields: []string{}}
 	prior, err := tx.WorkbenchRecord("draft", string(c.Principal), d.ID, expected)
-	if isCode(err, ports.ErrNotFound) {
+	if ports.Is(err, ports.ErrNotFound) {
 		return difference
 	}
 	if err != nil {

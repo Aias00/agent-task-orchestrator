@@ -43,27 +43,20 @@ func ReportedWorkerVersion(output *string) string {
 }
 
 func WorkerProtocol(provider ports.ProviderKind, transport ports.WorkerTransport) string {
-	protocol := string(transport)
-	if provider == ports.ProviderDSH && transport == ports.WorkerBatch {
-		protocol = "headless_ndjson"
-	}
-	if !KnownWorkerProtocol(provider, protocol) {
+	cap, ok := WorkerCapabilityFor(provider, transport)
+	if !ok {
 		return ""
 	}
-	return protocol
+	return string(cap.Protocol)
 }
 
 func KnownWorkerProtocol(provider ports.ProviderKind, protocol string) bool {
-	switch provider {
-	case ports.ProviderCodex:
-		return protocol == "batch" || protocol == "app_server"
-	case ports.ProviderClaude, ports.ProviderCursor, ports.ProviderPi:
-		return protocol == "batch"
-	case ports.ProviderDSH:
-		return protocol == "headless_ndjson"
-	default:
-		return false
+	for _, entry := range workerCapabilities {
+		if entry.Provider == provider && string(entry.Protocol) == protocol {
+			return true
+		}
 	}
+	return false
 }
 
 func WorkerFact(state ports.WorkerDiagnosticState, source ports.WorkerEvidenceSource, at time.Time, next string) ports.WorkerDiagnosticFact {

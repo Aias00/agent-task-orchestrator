@@ -250,7 +250,7 @@ export function hasAnswerableQuestion(card: Card) {
       card.questions?.some((ref) => Boolean(ref.occurrence_id)) === true;
 }
 
-export interface CardActionEligibility {
+interface CardActionEligibility {
    can_stop: boolean;
    can_resume: boolean;
    can_add_input: boolean;

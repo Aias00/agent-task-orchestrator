@@ -548,7 +548,7 @@ func (a *Projects) applyIssueRepair(ctx context.Context, c ports.Caller, q ports
 	}
 	// Phase 2b: execute idempotent native graph repair outside any collaboration DB lock.
 	receipt, graphErr := a.TeamTasks.GraphRepair(ctx, c, nativeGraphKey(issueID, q.Key), repairReq, true)
-	if graphErr != nil && !isCode(graphErr, ports.ErrStaleRequest) && !isCode(graphErr, ports.ErrStopped) && !isCode(graphErr, ports.ErrTaskIDCollision) {
+	if graphErr != nil && !ports.Is(graphErr, ports.ErrStaleRequest) && !ports.Is(graphErr, ports.ErrStopped) && !ports.Is(graphErr, ports.ErrTaskIDCollision) {
 		return out, graphErr
 	}
 	// Phase 2c: settle receipt or terminal native rejection in a short write transaction.

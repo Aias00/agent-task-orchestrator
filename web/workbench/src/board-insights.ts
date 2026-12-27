@@ -12,7 +12,7 @@ export interface BoardInsights {
    inbox: Bucket[];
 }
 
-export const responsibleSeries = [
+const responsibleSeries = [
    ['execution_host', '#357bd4'],
    ['parent_scheduler', '#8b5cd1'],
    ['operator', '#d46a2d'],

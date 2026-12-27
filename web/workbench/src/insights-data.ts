@@ -116,7 +116,7 @@ export interface FrozenInstructions {
    acceptance?: { id: string; description?: string }[];
 }
 
-export interface InputRevision {
+interface InputRevision {
    id: string;
    revision: number;
    actor: string;
@@ -197,7 +197,7 @@ interface UsageFields {
    estimated_currency?: string | null;
 }
 
-export interface EffectiveSample extends UsageFields {
+interface EffectiveSample extends UsageFields {
    cursor: number;
    run_id: string | null;
    attempt: number | null;
@@ -206,7 +206,7 @@ export interface EffectiveSample extends UsageFields {
    mode: string;
 }
 
-export interface UsageSummary extends UsageFields {
+interface UsageSummary extends UsageFields {
    samples: number;
    observed_attempts: number;
    recorded_attempts: number;

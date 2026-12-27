@@ -163,7 +163,7 @@ func (a *Projects) linkCandidates(ctx context.Context, caller ports.Caller, issu
 					return err
 				}
 				if primary.Root != "" && primary.Issue != issue {
-					if _, err := a.AuthorizeIssueIn(tx, caller, primary.Issue, ports.IssueRead); isCode(err, ports.ErrNotFound) {
+					if _, err := a.AuthorizeIssueIn(tx, caller, primary.Issue, ports.IssueRead); ports.Is(err, ports.ErrNotFound) {
 						continue
 					} else if err != nil {
 						return err
@@ -203,7 +203,7 @@ func (a *Projects) authorizeLink(ctx context.Context, caller ports.Caller, link 
 }
 
 func accessDenied(err error) bool {
-	return isCode(err, ports.ErrNotFound) || isCode(err, ports.ErrForbidden) || isCode(err, ports.ErrAuthRequired)
+	return ports.Is(err, ports.ErrNotFound) || ports.Is(err, ports.ErrForbidden) || ports.Is(err, ports.ErrAuthRequired)
 }
 
 func (a *Projects) IssueTaskLinks(ctx context.Context, caller ports.Caller, issue ports.IssueID) ([]ports.IssueTaskLink, error) {

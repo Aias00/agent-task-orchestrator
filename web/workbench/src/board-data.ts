@@ -7,7 +7,7 @@ import type { EffectiveUsagePage, FrozenInstructions, InputPage, SavedView, Vali
 import type { InputReceiptSurface, NodeInventory } from './worker-evidence.ts';
 import { eventOwner, type Brief, type ChangeEvent, type Changes, type Goal, type HistoryPage, type HistoryView } from './goals-brief-data.ts';
 
-export type BoardResult = { page: BoardPage; etag?: string } | { notModified: true };
+type BoardResult = { page: BoardPage; etag?: string } | { notModified: true };
 
 export interface GitHubRepo {
    repo: string; full_name: string; owner: string; name: string; default_branch: string;
@@ -34,7 +34,7 @@ export interface GitHubBoard {
    projects: GitHubProjectItem[]; heatmap: GitHubHeatmapDay[];
    daily: { date: string; activities: GitHubActivity[] }; sync_state: GitHubSyncState[];
 }
-export interface GitHubSyncResult {
+interface GitHubSyncResult {
    repos: { repo: string; full_name: string; status: string; error_message?: string; items: number; activities: number }[];
    projects: number; warnings?: string[];
 }

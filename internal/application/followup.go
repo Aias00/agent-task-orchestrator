@@ -91,7 +91,7 @@ func (a *Local) DispatchFollowups(ctx context.Context) error {
 			_, err = a.launchFollowup(call, row, false)
 		}
 		cancel()
-		if err != nil && !isCode(err, ports.ErrBusy) && !isCode(err, ports.ErrNotResumable) && !isCode(err, ports.ErrRuntimeDraining) {
+		if err != nil && !ports.Is(err, ports.ErrBusy) && !ports.Is(err, ports.ErrNotResumable) && !ports.Is(err, ports.ErrRuntimeDraining) {
 			issues = errors.Join(issues, contract.PublicError(err))
 		}
 	}

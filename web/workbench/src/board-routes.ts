@@ -22,7 +22,7 @@ function directory(path: string) {
    return path.endsWith('/') ? path : path + '/';
 }
 
-export function pathPrefix(path: string, origin: string) {
+function pathPrefix(path: string, origin: string) {
    if (!path.startsWith('/') || path.startsWith('//')) {
       throw new WorkbenchError('absoluteMountPath');
    }

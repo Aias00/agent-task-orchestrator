@@ -55,7 +55,7 @@ func (a *Projects) IssueVCS(ctx context.Context, c ports.Caller, issue ports.Iss
 		d, err := a.historicalVCS(ctx, c, r.ID)
 		if err == nil {
 			out = append(out, d.Receipt)
-		} else if !accessDenied(err) && !isCode(err, ports.ErrBindingChanged) {
+		} else if !accessDenied(err) && !ports.Is(err, ports.ErrBindingChanged) {
 			return nil, err
 		}
 	}

@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   reviewer_json TEXT,
   reviewer_sources_json TEXT,
   created_at REAL NOT NULL,
-  updated_at REAL NOT NULL
+  updated_at REAL NOT NULL,
+  delivery_json TEXT
 );
 
 CREATE TABLE IF NOT EXISTS runs (
@@ -87,6 +88,7 @@ CREATE TABLE IF NOT EXISTS review_groups (
   error TEXT,
   created_at REAL NOT NULL,
   finished_at REAL,
+  cross_review INTEGER NOT NULL DEFAULT 0 CHECK(cross_review IN (0,1)),
   UNIQUE(run_id, round)
 );
 CREATE INDEX IF NOT EXISTS idx_review_groups_task ON review_groups(task_id, id);
@@ -177,7 +179,8 @@ CREATE TABLE IF NOT EXISTS notifications (
   receipt_id TEXT,
   error TEXT,
   created_at REAL NOT NULL,
-  updated_at REAL NOT NULL
+  updated_at REAL NOT NULL,
+  delivery_json TEXT
 );
 
 CREATE TABLE IF NOT EXISTS events (
@@ -191,6 +194,7 @@ CREATE TABLE IF NOT EXISTS events (
 
 CREATE INDEX IF NOT EXISTS idx_runs_task ON runs(task_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_checks_task ON checks(task_id, run_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_checks_attempt ON checks(task_id,run_id,attempt,criterion_id) WHERE attempt IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_reviews_task ON reviews(task_id, run_id);
 CREATE INDEX IF NOT EXISTS idx_questions_task ON questions(task_id, state);
 CREATE INDEX IF NOT EXISTS idx_alerts_task ON watchdog_alerts(task_id, state);

@@ -121,7 +121,7 @@ func (a *Local) ContinueHostCheck(ctx context.Context, ref ports.HostCheckHandof
 			Key: hostCheckKey(ref.Open, "resume"), Input: h.Input.Event.ID, Candidate: current, Reconcile: h.Plan.Environment != nil}, prep)
 		// A concurrent caller can prepare first with its own proposed run ID.
 		// Always reconcile via the single committed continuation.
-		if err != nil && !isCode(err, ports.ErrRequestConflict) {
+		if err != nil && !ports.Is(err, ports.ErrRequestConflict) {
 			return out, err
 		}
 		h, err = ledger.ReadHostCheckHandoff(ctx, ref)

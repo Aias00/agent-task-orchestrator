@@ -13,6 +13,8 @@ TMPDIR=$(CDPATH= cd -P -- "${TMPDIR:-/tmp}" && pwd -P)
 export TMPDIR
 test_root=$(mktemp -d "$TMPDIR/ato-go-tests.XXXXXXXX")
 trap 'rm -rf "$test_root"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 mkdir -p "$test_root/home" "$test_root/ato" "$test_root/codex"
 export HOME="$test_root/home" ATO_HOME="$test_root/ato" CODEX_HOME="$test_root/codex"
 export GOCACHE="$gocache" GOMODCACHE="$gomodcache" GOPATH="$gopath" GOTMPDIR="$gotmpdir"
@@ -62,7 +64,17 @@ run_tests() {
     # Package patterns are whitespace-delimited.
     go test "$@" ${ATO_TEST_PACKAGES:-./...}
 }
+has_timeout=0
+for arg do
+    case "$arg" in
+        --) break ;;
+        -timeout|-timeout=*) has_timeout=1; break ;;
+    esac
+done
 if [ -n "$parallel" ]; then
     set -- -p="$parallel" "$@"
 fi
-run_tests -count=1 -timeout=45m "$@"
+if [ "$has_timeout" -eq 0 ]; then
+    set -- -timeout=45m "$@"
+fi
+run_tests -count=1 "$@"

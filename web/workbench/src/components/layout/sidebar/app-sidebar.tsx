@@ -63,7 +63,7 @@ export function AppSidebar({ view, onView, dark, toggleTheme, inboxCount, signOu
             </div>
          </SidebarHeader>
          <SidebarContent>
-            <SidebarGroup className="group-data-[collapsible=icon]:hidden">
+            <SidebarGroup>
                <SidebarMenu>
                   <SidebarMenuItem>
                      <SidebarMenuButton type="button" isActive={view === 'inbox'} aria-current={view === 'inbox' ? 'page' : undefined}
@@ -78,7 +78,7 @@ export function AppSidebar({ view, onView, dark, toggleTheme, inboxCount, signOu
                   </SidebarMenuItem>
                </SidebarMenu>
             </SidebarGroup>
-            <SidebarGroup className="group-data-[collapsible=icon]:hidden">
+            <SidebarGroup>
                <SidebarGroupLabel>{t('workspace')}</SidebarGroupLabel>
                <SidebarMenu>
                   {workspace.map(({ view: id, icon: Icon }) => (

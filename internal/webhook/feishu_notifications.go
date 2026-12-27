@@ -43,9 +43,17 @@ func (w feishuNoticeWorker) run(ctx context.Context) error {
 const routeAPI = "/api/v1/notification-routes"
 
 func (s submitter) noticeRequest(ctx context.Context, method, path string, args map[string]any, out any) bool {
-	rt := catalog.Route{Method: method, Path: path, Operation: ports.OpBoardNotificationRead}
-	res, ok := s.callOperation(ctx, rt, args, "")
+	res, ok := s.noticeOperation(ctx, method, path, args)
 	return ok && res.OK && len(res.Data) > 0 && json.Unmarshal(res.Data, out) == nil
+}
+
+func (s submitter) noticeOperation(ctx context.Context, method, path string, args map[string]any) (ATOResult, bool) {
+	op := ports.OpBoardNotificationRead
+	if method == http.MethodPost {
+		op = ports.OpBoardNotificationSend
+	}
+	rt := catalog.Route{Method: method, Path: path, Operation: op}
+	return s.callOperation(ctx, rt, args, "")
 }
 
 func (cfg settings) noticeRecipient(target string) (kind, id string, ok bool) {
@@ -337,8 +345,19 @@ func (w feishuNoticeWorker) confirm(ctx context.Context, r feishuNoticeReceipt) 
 		return nil
 	}
 	args := map[string]any{"route_id": r.route, "delivery_id": r.id, "attempt_id": r.attempt, "receipt_id": r.message}
+	res, ok := w.ato.noticeOperation(ctx, http.MethodPost, deliveryAPI+"/confirm", args)
+	if !ok {
+		return nil
+	}
+	if !res.OK {
+		if res.Error != nil && (res.Error.Code == ports.ErrNotFound || res.Error.Code == ports.ErrForbidden) {
+			return expectOne(w.store.db.ExecContext(ctx, `UPDATE feishu_notice_receipts SET state='withheld'
+				WHERE route_id=? AND delivery_id=? AND state='confirm_pending'`, r.route, r.id))
+		}
+		return nil
+	}
 	var result ports.BoardNotice
-	if !w.ato.noticeRequest(ctx, http.MethodPost, deliveryAPI+"/confirm", args, &result) ||
+	if len(res.Data) == 0 || json.Unmarshal(res.Data, &result) != nil ||
 		result.ID != r.id || result.RouteID != r.route || result.Receipt != r.message ||
 		result.Attempt != r.attempt || result.State != ports.BoardNoticeSent {
 		return nil

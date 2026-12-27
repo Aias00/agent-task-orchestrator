@@ -71,7 +71,7 @@ export interface WorkerActivityFact {
    native_children?: string[];
 }
 
-export interface WorkerActivityEvent {
+interface WorkerActivityEvent {
    event_id: number;
    at: string;
    fact: WorkerActivityFact;
@@ -94,7 +94,7 @@ export interface WorkerActivityObservation {
    };
 }
 
-export interface InputReceipt {
+interface InputReceipt {
    stage: string;
    event_id: number;
    run_id: string;
@@ -170,7 +170,7 @@ export const diagnosticSources: Record<string, MessageKey> = {
    user_npm_bin: 'sourceUserNpm', layout: 'sourceLayout', cli_version: 'sourceCliVersion',
 };
 
-export const diagnosticSteps: Record<string, MessageKey> = {
+const diagnosticSteps: Record<string, MessageKey> = {
    inspect_evidence: 'inspectWorkerEvidence', check_installation: 'checkWorkerInstall', check_override: 'checkWorkerOverride',
    inspect_probe: 'inspectWorkerProbe', verify_cli_login: 'verifyWorkerLogin', verify_model: 'verifyWorkerModel',
    check_quota: 'checkWorkerQuota', check_sandbox: 'checkWorkerSandbox', check_repository: 'checkWorkerRepo', check_storage: 'checkWorkerStorage',
@@ -196,7 +196,7 @@ export function evaluateDiagnosticFact(
    return { stateKey, nextStepKey };
 }
 
-export interface PreflightTarget {
+interface PreflightTarget {
    topology?: string;
    node_id?: string;
    service_identity?: string;
@@ -207,7 +207,7 @@ export interface PreflightTarget {
    workspace?: boolean;
 }
 
-export interface PreflightReceiptRef {
+interface PreflightReceiptRef {
    kind?: string;
    fact?: DiagnosticFact;
    task_id?: string;
@@ -233,19 +233,19 @@ export interface PreflightAgentCheck {
    failure_receipts?: PreflightReceiptRef[];
 }
 
-export interface PreflightToolDependency {
+interface PreflightToolDependency {
    tool: string;
    fact?: DiagnosticFact;
 }
 
-export interface PreflightRepositoryCheck {
+interface PreflightRepositoryCheck {
    access?: DiagnosticFact;
    baseline?: DiagnosticFact;
    worktree_storage?: DiagnosticFact;
    check_tools?: PreflightToolDependency[];
 }
 
-export interface PreflightSiteSummary {
+interface PreflightSiteSummary {
    target?: PreflightTarget;
    workers?: PreflightAgentCheck[];
    reviewers?: PreflightAgentCheck[];

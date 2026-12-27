@@ -224,7 +224,7 @@ func (a *Local) LookupProjectSubmission(ctx context.Context, c ports.Caller, q p
 		return nil, api(ports.ErrStateCorrupt)
 	}
 	task, err := a.Rows.Task(ctx, *id)
-	if isCode(err, ports.ErrNotFound) && request.State == ports.EffectUnknown {
+	if ports.Is(err, ports.ErrNotFound) && request.State == ports.EffectUnknown {
 		return nil, nil
 	}
 	if err != nil {
@@ -291,7 +291,7 @@ func (a *Local) lookupProjectResume(ctx context.Context, c ports.Caller, q ports
 	var dag *ports.ParentSnapshot
 	if commands, ok := a.Parent.(*ParentCommands); ok {
 		snapshot, err := commands.Service.Authority.Parent(ctx, id)
-		if err != nil && !isCode(err, ports.ErrNotFound) {
+		if err != nil && !ports.Is(err, ports.ErrNotFound) {
 			return nil, err
 		}
 		if err == nil {
@@ -344,7 +344,7 @@ func (a *Local) lookupProjectResume(ctx context.Context, c ports.Caller, q ports
 		return nil, nil
 	}
 	run, err := a.preparedRequest(ctx, binding, *old)
-	if isCode(err, ports.ErrRequestUnresolved) && repair {
+	if ports.Is(err, ports.ErrRequestUnresolved) && repair {
 		// The journal entry predates the atomic run preparation.
 		return nil, nil
 	}

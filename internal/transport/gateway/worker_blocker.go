@@ -53,11 +53,13 @@ func mayContainWorkerBlockerKey(data []byte) bool {
 		if pos+4 > len(data) {
 			return true
 		}
-		switch string(data[pos : pos+4]) {
-		case "003c", "003e", "0026", "2028", "2029", "003C", "003E":
-			i = pos + 4
-		default:
+		switch string(bytes.ToLower(data[pos : pos+4])) {
+		// Only \uXXXX escapes that can spell characters in "worker_blocker"
+		// (w,o,r,k,e,_,b,l,c) require full JSON unmarshal inspection.
+		case "0077", "006f", "0072", "006b", "0065", "005f", "0062", "006c", "0063":
 			return true
+		default:
+			i = pos + 4
 		}
 	}
 }

@@ -8,7 +8,7 @@ export interface Brief {
    partial?: boolean;
 }
 
-export interface BriefTask {
+interface BriefTask {
    task_id: string;
    state: string;
    activity?: string;
@@ -22,7 +22,7 @@ export interface BriefTask {
    delivery_reminders?: RemoteDeliveryReminder[];
 }
 
-export interface GoalAlignmentItem {
+interface GoalAlignmentItem {
    criterion_id: string;
    kind: string;
    description?: string;
@@ -32,7 +32,7 @@ export interface GoalAlignmentItem {
    guidance: string;
 }
 
-export interface GoalUnmappedItem {
+interface GoalUnmappedItem {
    source: string;
    task_id: string;
    id: string;

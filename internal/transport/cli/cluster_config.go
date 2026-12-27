@@ -295,7 +295,7 @@ func readControllerSettings(path string, expectedCluster ports.ClusterID) (contr
 				return out, bad
 			}
 		}
-		if !raw.Personal && scope[ports.ScopeHuman] && scope[ports.ScopeControl] {
+		if raw.Personal && !scope[ports.ScopeRead] || !raw.Personal && scope[ports.ScopeHuman] && scope[ports.ScopeControl] {
 			return out, bad
 		}
 		nodeGrants := map[ports.NodeID]map[ports.RepoAlias]bool{}
@@ -350,6 +350,12 @@ func readControllerSettings(path string, expectedCluster ports.ClusterID) (contr
 		}
 		if p.DSHSession != "" {
 			policyPrincipal["dsh_session_id"] = p.DSHSession
+		}
+		if p.ToolProfile != "" {
+			policyPrincipal["tool_profile"] = p.ToolProfile
+		}
+		if p.Personal {
+			policyPrincipal["personal"] = true
 		}
 		policyPrincipals[id] = policyPrincipal
 	}

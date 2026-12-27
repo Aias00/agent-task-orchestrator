@@ -166,10 +166,10 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 		}
 		id := *old.Intent.TaskID
 		b, err := a.boundSubmission(ctx, c, id, repositoryFor(id))
-		if isCode(err, ports.ErrNotFound) {
+		if ports.Is(err, ports.ErrNotFound) {
 			// An interrupted submit may reserve its ID before a task exists.
 			// A retained task must still pass the current task grant.
-			if _, lookupErr := a.Rows.Task(ctx, id); isCode(lookupErr, ports.ErrNotFound) {
+			if _, lookupErr := a.Rows.Task(ctx, id); ports.Is(lookupErr, ports.ErrNotFound) {
 				if workspace {
 					if err := preflight(ctx); err != nil {
 						return out, err
@@ -288,7 +288,7 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 			}
 		}
 		wt, err := a.Worktrees.Create(ctx, prep.Task, prep.Frozen)
-		if recoveringWorkspace && isCode(err, ports.ErrBusy) {
+		if recoveringWorkspace && ports.Is(err, ports.ErrBusy) {
 			wt, err = a.Worktrees.Verify(ctx, wt)
 			if err == nil && (wt.Head == nil || *wt.Head != prep.Frozen.Base) {
 				err = api(ports.ErrBindingChanged)

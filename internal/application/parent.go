@@ -61,14 +61,14 @@ func (a *ParentCommands) Submit(ctx context.Context, c ports.Caller, req ports.S
 			return empty, err
 		}
 		prior, err := a.Service.Authority.FindParentRequest(ctx, *legacy)
-		if err != nil && !isCode(err, ports.ErrRequestConflict) {
+		if err != nil && !ports.Is(err, ports.ErrRequestConflict) {
 			return empty, err
 		}
 		if prior != nil {
 			intent = legacy
 		} else if err == nil && a.Journal != nil {
 			old, err := a.Journal.FindRequest(ctx, *legacy)
-			if err != nil && !isCode(err, ports.ErrRequestConflict) {
+			if err != nil && !ports.Is(err, ports.ErrRequestConflict) {
 				return empty, err
 			}
 			if old != nil {

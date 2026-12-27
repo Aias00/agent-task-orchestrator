@@ -46,7 +46,7 @@ func verifyIssueProject(tx ports.ProjectWriteTx, id ports.IssueID, project ports
 		return nil
 	}
 	issue, err := tx.IssueRecord(id)
-	if isCode(err, ports.ErrNotFound) || err == nil && issue.Project != project {
+	if ports.Is(err, ports.ErrNotFound) || err == nil && issue.Project != project {
 		return api(ports.ErrBindingChanged)
 	}
 	return err
@@ -461,7 +461,7 @@ func (a *Projects) issueTimeline(ctx context.Context, caller ports.Caller, issue
 		}
 		if e.Kind == "issue.vcs_observed" {
 			_, err := a.historicalVCS(ctx, caller, ports.RequestKey(e.Reason))
-			if accessDenied(err) || isCode(err, ports.ErrBindingChanged) {
+			if accessDenied(err) || ports.Is(err, ports.ErrBindingChanged) {
 				continue
 			}
 			if err != nil {

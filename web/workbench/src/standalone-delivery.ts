@@ -2,7 +2,7 @@ import { BoardRequestError, type WorkbenchData } from './board-data.ts';
 import type { Target } from './board-model.ts';
 import type { MessageKey } from './locale.ts';
 
-export interface RemoteDeliveryObservation {
+interface RemoteDeliveryObservation {
    state: string;
    remote_head?: string;
    observed_at?: string;
@@ -77,7 +77,7 @@ interface Run {
    product_at?: number;
 }
 
-export interface DispositionEvent {
+interface DispositionEvent {
    event_id: number;
    kind: string;
    at?: number | null;

@@ -1,7 +1,7 @@
 import { isAccessDenied, type WorkbenchData } from './board-data.ts';
 import type { Target } from './board-model.ts';
 
-export interface ActivityEvent {
+interface ActivityEvent {
    cursor: string;
    actor: 'worker' | 'reviewer' | 'host_check' | 'orchestrator';
    ts: string;
@@ -37,17 +37,28 @@ export function trackActivity(data: WorkbenchData, target: Target, render: (page
       render({ ...page, events: history });
       return !page.has_more && ['completed', 'failed', 'blocked', 'stopped'].includes(page.summary.status);
    }
+   let consecutiveErrors = 0;
+   let consecutivePages = 0;
    async function poll() {
       let delay = 1500;
       try {
          const page = await data.readActivity(target, cursor, controller.signal);
          if (controller.signal.aborted || apply(page)) return;
-         if (page.has_more) delay = 0;
+         consecutiveErrors = 0;
+         if (page.has_more) {
+            consecutivePages += 1;
+            delay = consecutivePages <= 5 ? 0 : 250;
+         } else {
+            consecutivePages = 0;
+         }
       } catch (error) {
          if (controller.signal.aborted) return;
          const denied = isAccessDenied(error);
          unavailable(denied);
          if (denied) return;
+         consecutivePages = 0;
+         consecutiveErrors = Math.min(consecutiveErrors + 1, 4);
+         delay = Math.min(15_000, 1500 * (2 ** (consecutiveErrors - 1)));
       }
       timer = setTimeout(poll, delay);
    }

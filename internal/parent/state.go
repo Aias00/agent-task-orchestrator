@@ -301,7 +301,9 @@ func EncodeManifest(m ports.IntegrationManifest, integrated *ports.BundleManifes
 		return m, contract.Error(ports.ErrInvalidEvidence, nil)
 	}
 	if integrated != nil {
-		_ = fields.Set("integrated_bundle", BundleDocument(*integrated))
+		if err := fields.Set("integrated_bundle", BundleDocument(*integrated)); err != nil {
+			return m, err
+		}
 	} else {
 		delete(fields, "integrated_bundle")
 	}

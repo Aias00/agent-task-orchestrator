@@ -5,7 +5,7 @@ export type GitHubTab = 'overview' | 'items' | 'repositories';
 export type ItemTypeFilter = 'all' | 'pr' | 'issue';
 export type ItemStateFilter = 'all' | 'OPEN' | 'MERGED' | 'CLOSED';
 
-export interface ColorPreset {
+interface ColorPreset {
    id: string;
    hex: string;
 }
@@ -80,18 +80,18 @@ export function activityMatchesDimension(activity: GitHubActivity, dimension: He
    return true;
 }
 
-export interface HeatCell {
+interface HeatCell {
    date: string;
    inYear: boolean;
    day?: GitHubHeatmapDay;
 }
 
-export interface HeatMonthColumn {
+interface HeatMonthColumn {
    month: number;
    col: number;
 }
 
-export interface HeatGridLayout {
+interface HeatGridLayout {
    cells: HeatCell[];
    weeks: number;
    monthCols: HeatMonthColumn[];
@@ -147,12 +147,12 @@ export function filterTrackedItems(
    });
 }
 
-export interface ProjectStatusGroup {
+interface ProjectStatusGroup {
    status: string;
    cards: GitHubProjectItem[];
 }
 
-export interface GroupedProject {
+interface GroupedProject {
    id: string;
    title: string;
    groups: ProjectStatusGroup[];

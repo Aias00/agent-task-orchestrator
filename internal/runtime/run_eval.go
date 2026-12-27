@@ -507,9 +507,9 @@ func ReadRunEval(
 		}
 		out.Usage.ProviderTotalTokens = &total
 	}
-	if manifest, err := ReadContextManifest(ctx, rows, material, task, run); err == nil && len(manifest.Attempts) > 0 {
+	if attempts, _ := buildContextManifestFromEvents(runID, events); len(attempts) > 0 {
 		sumBytes := 0
-		for _, a := range manifest.Attempts {
+		for _, a := range attempts {
 			sumBytes += a.KnownBytes
 		}
 		out.Usage.ContextKnownBytes = &sumBytes

@@ -90,8 +90,14 @@ func (e *Engine) graphRepair(ctx context.Context, caller ports.Caller, key ports
 	}
 	for _, prior := range c.snapshot.Graph {
 		if prior.Actor == caller.Principal && prior.Key == key {
-			a, _ := json.Marshal(prior.Request)
-			b, _ := json.Marshal(req)
+			a, err := json.Marshal(prior.Request)
+			if err != nil {
+				return out, err
+			}
+			b, err := json.Marshal(req)
+			if err != nil {
+				return out, err
+			}
 			if string(a) != string(b) {
 				return out, contract.Error(ports.ErrRequestConflict, &id)
 			}

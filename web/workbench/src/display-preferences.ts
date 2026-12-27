@@ -3,7 +3,7 @@ import { isBoardSort, type BoardSort } from './board-model.ts';
 import { cardProperties, defaultDisplay, type DisplayPreferences } from './insights-data.ts';
 
 export const displayStorageKey = 'ato.workbench.display.v1';
-export const displayCollections = ['board', 'project', 'standalone', 'inbox'] as const;
+const displayCollections = ['board', 'project', 'standalone', 'inbox'] as const;
 export type DisplayCollection = (typeof displayCollections)[number];
 
 export const localCardProperties = [

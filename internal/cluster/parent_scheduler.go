@@ -3,6 +3,8 @@ package cluster
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -48,7 +50,7 @@ func NewParentScheduler(a ParentSchedulerAuthority, inventory interface {
 
 // Tick is called by one controller loop. Other controllers take independent
 // leases. A cursor avoids favoring a permanently unresolved low-ID parent.
-func (s *ParentScheduler) Tick(ctx context.Context) (bool, error) {
+func (s *ParentScheduler) Tick(ctx context.Context) (worked bool, err error) {
 	if s.Owner == "" || s.RPCTimeout <= 0 || s.LeaseDuration <= s.RPCTimeout {
 		return false, contract.Error(ports.ErrUsage, nil)
 	}
@@ -67,7 +69,9 @@ func (s *ParentScheduler) Tick(ctx context.Context) (bool, error) {
 	defer func() {
 		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.RPCTimeout)
 		defer cancel()
-		_ = s.Authority.ReleaseParent(c, *l)
+		if releaseErr := s.Authority.ReleaseParent(c, *l); releaseErr != nil {
+			err = errors.Join(err, fmt.Errorf("release parent lease for %s: %w", l.TaskID, releaseErr))
+		}
 	}()
 	p, err := s.Authority.Parent(ctx, l.TaskID)
 	if err != nil {

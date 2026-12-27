@@ -58,22 +58,47 @@ func (r *execution) descendantDispatch(id ports.ProcessIdentity) {
 
 func (r *execution) sampleDescendants(ctx context.Context) {
 	r.children.Lock()
-	defer r.children.Unlock()
 	s := &r.descendants
 	now := time.Now()
 	if r.group == nil || !s.dispatched || s.reaped || now.Before(s.next) {
+		r.children.Unlock()
 		return
 	}
 	s.next = now.Add(2 * time.Second)
+	leader := r.group.Leader
+	wtPath := r.wt.Path
+	priorProcesses := slices.Clone(s.processes)
+	r.children.Unlock()
+
 	scan, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
 	observer, available := r.engine.Inspector.(interface {
 		ObserveGoTestProcesses(context.Context, ports.ProcessIdentity, string) ([]ports.ProcessIdentity, []string)
 	})
 	var observed []ports.ProcessIdentity
+	var gaps []string
 	if available {
-		var gaps []string
-		observed, gaps = observer.ObserveGoTestProcesses(scan, r.group.Leader, r.wt.Path)
+		observed, gaps = observer.ObserveGoTestProcesses(scan, leader, wtPath)
+	}
+	var stillAlive map[ports.ProcessIdentity]bool
+	if len(priorProcesses) > 0 && !(available && len(gaps) == 1 && gaps[0] == ports.DescendantLaunchGatePending) {
+		stillAlive = make(map[ports.ProcessIdentity]bool, len(priorProcesses))
+		for _, id := range priorProcesses {
+			o, err := r.engine.Inspector.Inspect(scan, id)
+			if err == nil && o.Identity == id && (o.Disposition == ports.ProcessAbsent || o.Disposition == ports.ProcessExited || o.Disposition == ports.ProcessOther) {
+				continue
+			}
+			stillAlive[id] = true
+		}
+	}
+
+	r.children.Lock()
+	defer r.children.Unlock()
+	s = &r.descendants
+	if r.group == nil || r.group.Leader != leader || s.reaped {
+		return
+	}
+	if available {
 		if len(gaps) == 1 && gaps[0] == ports.DescendantLaunchGatePending {
 			s.next = now.Add(100 * time.Millisecond)
 			return
@@ -88,8 +113,7 @@ func (r *execution) sampleDescendants(ctx context.Context) {
 	s.observed = s.observed || len(observed) != 0
 	keep := make([]ports.ProcessIdentity, 0, len(s.processes))
 	for _, id := range s.processes {
-		o, err := r.engine.Inspector.Inspect(scan, id)
-		if err == nil && o.Identity == id && (o.Disposition == ports.ProcessAbsent || o.Disposition == ports.ProcessExited || o.Disposition == ports.ProcessOther) {
+		if stillAlive != nil && !stillAlive[id] {
 			continue
 		}
 		keep = append(keep, id)

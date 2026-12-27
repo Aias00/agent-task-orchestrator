@@ -152,7 +152,7 @@ func (a *Projects) Comment(ctx context.Context, c ports.Caller, q ports.IssueMut
 					return out, err
 				}
 				prior, err := tx.WorkbenchRecord("mention", string(recipient), string(i.ID), 0)
-				if err != nil && !isCode(err, ports.ErrNotFound) {
+				if err != nil && !ports.Is(err, ports.ErrNotFound) {
 					return out, err
 				}
 				if err := putWorkbench(tx, "mention", string(recipient), string(i.ID), prior.Revision, e.Revision); err != nil {
@@ -349,7 +349,7 @@ func (a *Projects) Snooze(ctx context.Context, c ports.Caller, key ports.Request
 				return out, api(ports.ErrUsage)
 			}
 			prior, err := tx.WorkbenchRecord("snooze", string(c.Principal), string(issue), 0)
-			if err != nil && !isCode(err, ports.ErrNotFound) {
+			if err != nil && !ports.Is(err, ports.ErrNotFound) {
 				return out, err
 			}
 			return until, putWorkbench(tx, "snooze", string(c.Principal), string(issue), prior.Revision, until)
@@ -365,7 +365,7 @@ func (a *Projects) SnoozedUntil(ctx context.Context, c ports.Caller, issue ports
 			return err
 		}
 		until, err := getWorkbench[time.Time](tx, "snooze", string(c.Principal), string(issue), 0)
-		if isCode(err, ports.ErrNotFound) {
+		if ports.Is(err, ports.ErrNotFound) {
 			return nil
 		}
 		if err != nil {
@@ -429,11 +429,11 @@ func (a *Projects) InboxIssue(ctx context.Context, c ports.Caller, id ports.Issu
 		out, role = visible.Issue, visible.Role
 		if out.Assignee != "" {
 			p, err := tx.Principal(out.Assignee)
-			if err != nil && !isCode(err, ports.ErrNotFound) {
+			if err != nil && !ports.Is(err, ports.ErrNotFound) {
 				return err
 			}
 			r, err := tx.ProjectRole(out.Project, out.Assignee)
-			if err != nil && !isCode(err, ports.ErrNotFound) {
+			if err != nil && !ports.Is(err, ports.ErrNotFound) {
 				return err
 			}
 			if !p.Active || r == "" || r == ports.ProjectGuest {
@@ -442,7 +442,7 @@ func (a *Projects) InboxIssue(ctx context.Context, c ports.Caller, id ports.Issu
 		}
 		_, err = tx.WorkbenchRecord("mention", string(c.Principal), string(id), 0)
 		mentioned = err == nil
-		if isCode(err, ports.ErrNotFound) {
+		if ports.Is(err, ports.ErrNotFound) {
 			return nil
 		}
 		return err
@@ -571,7 +571,7 @@ func (a *Projects) FinishIssueEffect(ctx context.Context, c ports.Caller, key po
 			return err
 		}
 		_, err = tx.WorkbenchRecord("native_receipt", string(issue), string(id), 0)
-		if !isCode(err, ports.ErrNotFound) {
+		if !ports.Is(err, ports.ErrNotFound) {
 			return err
 		}
 		now, err := tx.Now()
@@ -585,7 +585,7 @@ func (a *Projects) FinishIssueEffect(ctx context.Context, c ports.Caller, key po
 
 func issueSubscription(tx ports.ProjectReadTx, caller ports.Caller, issue ports.IssueID) (ports.IssueSubscription, ports.Revision, error) {
 	rec, err := tx.WorkbenchRecord("subscription", string(caller.Principal), string(issue), 0)
-	if isCode(err, ports.ErrNotFound) {
+	if ports.Is(err, ports.ErrNotFound) {
 		return ports.IssueSubscription{Issue: issue}, 0, nil
 	}
 	if err != nil {

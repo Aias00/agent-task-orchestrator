@@ -281,9 +281,10 @@ func buildReviewerPreflightCheck(
 }
 
 func reviewerProtocolFor(kind ports.ProviderKind) string {
+	if p := WorkerProtocol(kind, ports.WorkerBatch); p != "" {
+		return p
+	}
 	switch kind {
-	case ports.ProviderCodex, ports.ProviderClaude:
-		return "batch"
 	case ports.ProviderAGY:
 		return "headless_json"
 	case ports.ProviderACPX:
@@ -312,13 +313,31 @@ func applyReceiptsToAgentCheck(check *ports.PreflightAgentCheck, receipts []port
 			EventID: r.EventID,
 		})
 		if r.Fact.State == ports.WorkerFailedState {
+			shouldReplace := func(cur ports.WorkerDiagnosticFact) bool {
+				if cur.State != ports.WorkerFailedState {
+					return true
+				}
+				if r.Fact.ObservedAt == nil {
+					return cur.ObservedAt == nil
+				}
+				if cur.ObservedAt == nil {
+					return true
+				}
+				return !r.Fact.ObservedAt.Before(*cur.ObservedAt)
+			}
 			switch r.Kind {
 			case "cli_login":
-				check.CLILogin = r.Fact
+				if shouldReplace(check.CLILogin) {
+					check.CLILogin = r.Fact
+				}
 			case "model":
-				check.Model = r.Fact
+				if shouldReplace(check.Model) {
+					check.Model = r.Fact
+				}
 			case "quota":
-				check.Quota = r.Fact
+				if shouldReplace(check.Quota) {
+					check.Quota = r.Fact
+				}
 			}
 		}
 	}

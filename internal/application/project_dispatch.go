@@ -235,7 +235,7 @@ func (a *Projects) claimDispatch(ctx context.Context, id ports.DispatchID) (d po
 	if _, ok := a.Repository.(ports.ScopedProjectRepository); ok {
 		err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
 			prefetched, err := tx.Dispatch(id)
-			if isCode(err, ports.ErrNotFound) {
+			if ports.Is(err, ports.ErrNotFound) {
 				return nil
 			}
 			if err != nil {
@@ -284,7 +284,7 @@ func dispatchIssueProject(tx ports.ProjectReadTx, d ports.ProjectDispatchIntent)
 		IssueRecord(ports.IssueID) (ports.Issue, error)
 	}); ok {
 		issue, err := reader.IssueRecord(d.Receipt.Issue)
-		if isCode(err, ports.ErrNotFound) {
+		if ports.Is(err, ports.ErrNotFound) {
 			return "", nil
 		}
 		return issue.Project, err
@@ -466,10 +466,10 @@ func dispatchErrorCode(err error) ports.ErrorCode {
 }
 
 func definitiveDispatchDenial(err error) bool {
-	return accessDenied(err) || isCode(err, ports.ErrInvalidSpec) || isCode(err, ports.ErrInvalidRepo) ||
-		isCode(err, ports.ErrUsage) || isCode(err, ports.ErrBindingChanged) || isCode(err, ports.ErrUnsupportedCapability) ||
-		isCode(err, ports.ErrUnsupportedVersion) || isCode(err, ports.ErrInvalidJSON) || isCode(err, ports.ErrHostGitScopeUnsupported) ||
-		isCode(err, ports.ErrStopped) || isCode(err, ports.ErrStaleRequest) || isCode(err, ports.ErrChecksRequired)
+	return accessDenied(err) || ports.Is(err, ports.ErrInvalidSpec) || ports.Is(err, ports.ErrInvalidRepo) ||
+		ports.Is(err, ports.ErrUsage) || ports.Is(err, ports.ErrBindingChanged) || ports.Is(err, ports.ErrUnsupportedCapability) ||
+		ports.Is(err, ports.ErrUnsupportedVersion) || ports.Is(err, ports.ErrInvalidJSON) || ports.Is(err, ports.ErrHostGitScopeUnsupported) ||
+		ports.Is(err, ports.ErrStopped) || ports.Is(err, ports.ErrStaleRequest) || ports.Is(err, ports.ErrChecksRequired)
 }
 
 func (a *Projects) finishDispatch(ctx context.Context, d ports.ProjectDispatchIntent, project ports.ProjectID, binding *ports.TaskBinding, cause error, confirmedAbsent bool) (out ports.DispatchReceipt, err error) {
@@ -544,7 +544,7 @@ func (a *Projects) finishDispatch(ctx context.Context, d ports.ProjectDispatchIn
 	}
 	scope := dispatchProjects(project, d)
 	err = writeProjects(settle, a.Repository, scope, true, finish)
-	if project != "" && linkErr != nil && isCode(err, ports.ErrRequestConflict) {
+	if project != "" && linkErr != nil && ports.Is(err, ports.ErrRequestConflict) {
 		// A concurrent cross-project link may have won the unique root.
 		// Re-read it in a new transaction to record the blocked dispatch.
 		err = writeProjects(settle, a.Repository, scope, true, finish)
@@ -629,7 +629,7 @@ func (a *Projects) IssueWorkerAgent(ctx context.Context, c ports.Caller, issue p
 		}
 		intent, err := tx.Dispatch(ports.DispatchID(link.RequestKey))
 		if err != nil {
-			if isCode(err, ports.ErrNotFound) {
+			if ports.Is(err, ports.ErrNotFound) {
 				return nil
 			}
 			return err

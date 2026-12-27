@@ -15,7 +15,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const appServerPollInterval = 100 * time.Millisecond
+const appServerPollInterval = 200 * time.Millisecond
 
 var nativeID = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,128}$`)
 var stopRequested = errors.New("run STOP requested")

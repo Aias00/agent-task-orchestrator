@@ -14,7 +14,7 @@ interface RunRef {
    created_at?: number | string;
 }
 
-export interface RunUsage extends RunRef {
+interface RunUsage extends RunRef {
    failure?: string;
    provider?: string;
    model?: string;
@@ -68,7 +68,7 @@ interface ObservationEvidence {
    at?: number | string | null;
 }
 
-export interface DependencyEdge {
+interface DependencyEdge {
    task_id?: string;
    child_key: string;
    status: string;
@@ -125,7 +125,7 @@ interface ManifestData {
    manifest?: { dependencies?: DependencyPin[] } | null;
 }
 
-export interface HostCheck {
+interface HostCheck {
    task_id: string;
    check_id?: string;
    run_id?: string;

@@ -198,7 +198,7 @@ func (a *Projects) ProjectResources(ctx context.Context, caller ports.Caller, pr
 		for _, row := range rows {
 			after = row.Summary.ID
 			err := a.checkResourcePlacement(ctx, caller, ports.OpProjectResourceList, row.Summary.Repository, row.Summary.Nodes, &row.Repo)
-			if accessDenied(err) || isCode(err, ports.ErrBindingChanged) {
+			if accessDenied(err) || ports.Is(err, ports.ErrBindingChanged) {
 				continue
 			}
 			if err != nil {
@@ -477,7 +477,7 @@ func (a *Projects) ResourceEnvironment(ctx context.Context, caller ports.Caller,
 		}
 		out, err = a.ResourceNode.Environment(ctx, nodeTarget, resource, nil, action, ports.RequestKey(effect))
 	}
-	if readOnly || isCode(err, ports.ErrNodeIdentityMismatch) {
+	if readOnly || ports.Is(err, ports.ErrNodeIdentityMismatch) {
 		out, err = a.readEnvironmentReceipt(ctx, nodeTarget, resource, action, ports.RequestKey(effect))
 	}
 	if err != nil && out.Rejection == "" {

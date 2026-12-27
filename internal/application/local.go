@@ -4,7 +4,6 @@ package application
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -73,10 +72,6 @@ func rpc(ctx context.Context) (context.Context, context.CancelFunc) {
 
 func api(code ports.ErrorCode) error { return contract.Error(code, nil) }
 
-func isCode(err error, code ports.ErrorCode) bool {
-	var p *ports.APIError
-	return errors.As(err, &p) && p.Code == code
-}
 
 func trustedLocal(c ports.Caller) bool {
 	return c.Authority == ports.LocalAuthority && c.Origin == ports.OriginCLI && c.Principal == "@local"

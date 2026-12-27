@@ -39,77 +39,84 @@ func ReadContextManifest(
 		out.DeliveryStages = &progress
 	}
 
-	var attempts []ports.ContextAttemptManifest
-	byDispatch := map[ports.EventID]int{}
+	var events []ports.Event
 	var after *ports.EventID
 	for {
 		call, cancel := short(ctx)
-		events, err := rows.Events(call, task.Summary.Task.ID, after, 200)
+		page, err := rows.Events(call, task.Summary.Task.ID, after, 200)
 		cancel()
 		if err != nil {
 			return out, err
 		}
-		for _, e := range events {
-			if e.Ref.RunID == nil || *e.Ref.RunID != runID {
-				continue
-			}
-			switch e.Kind {
-			case "worker_dispatch_open":
-				manifest, ok := decodeDispatchManifest(e)
-				if !ok {
-					continue
-				}
-				byDispatch[e.Ref.ID] = len(attempts)
-				attempts = append(attempts, manifest)
-			case "worker_dispatch_resolved":
-				var d struct {
-					DispatchID ports.EventID `json:"dispatch_id"`
-					State      string        `json:"state"`
-					Reason     string        `json:"reason"`
-				}
-				if json.Unmarshal(e.Detail, &d) == nil {
-					if idx, ok := byDispatch[d.DispatchID]; ok {
-						if d.State != "" {
-							attempts[idx].DispatchState = d.State
-						}
-						attempts[idx].DispatchReason = d.Reason
-					}
-				}
-			case "worker_context_rejected":
-				var d struct {
-					Attempt    ports.Attempt `json:"attempt"`
-					Reason     string        `json:"reason"`
-					Bytes      int           `json:"bytes"`
-					LimitBytes int           `json:"limit_bytes"`
-				}
-				if json.Unmarshal(e.Detail, &d) == nil {
-					limit := d.LimitBytes
-					if limit <= 0 {
-						limit = promptLimit
-					}
-					out.Rejections = append(out.Rejections, ports.ContextRejectionRecord{
-						EventID:    e.Ref.ID,
-						Attempt:    d.Attempt,
-						Code:       ports.ErrorCode("WORKER_CONTEXT_TOO_LARGE"),
-						Reason:     d.Reason,
-						Bytes:      d.Bytes,
-						LimitBytes: limit,
-					})
-				}
-			}
-		}
-		if len(events) < 200 {
+		events = append(events, page...)
+		if len(page) < 200 {
 			break
 		}
-		last := events[len(events)-1].Ref.ID
+		last := page[len(page)-1].Ref.ID
 		after = &last
 	}
 
+	out.Attempts, out.Rejections = buildContextManifestFromEvents(runID, events)
+	return out, nil
+}
+
+func buildContextManifestFromEvents(runID ports.RunID, events []ports.Event) ([]ports.ContextAttemptManifest, []ports.ContextRejectionRecord) {
+	attempts := []ports.ContextAttemptManifest{}
+	var rejections []ports.ContextRejectionRecord
+	byDispatch := map[ports.EventID]int{}
+	for _, e := range events {
+		if e.Ref.RunID == nil || *e.Ref.RunID != runID {
+			continue
+		}
+		switch e.Kind {
+		case "worker_dispatch_open":
+			manifest, ok := decodeDispatchManifest(e)
+			if !ok {
+				continue
+			}
+			byDispatch[e.Ref.ID] = len(attempts)
+			attempts = append(attempts, manifest)
+		case "worker_dispatch_resolved":
+			var d struct {
+				DispatchID ports.EventID `json:"dispatch_id"`
+				State      string        `json:"state"`
+				Reason     string        `json:"reason"`
+			}
+			if json.Unmarshal(e.Detail, &d) == nil {
+				if idx, ok := byDispatch[d.DispatchID]; ok {
+					if d.State != "" {
+						attempts[idx].DispatchState = d.State
+					}
+					attempts[idx].DispatchReason = d.Reason
+				}
+			}
+		case "worker_context_rejected":
+			var d struct {
+				Attempt    ports.Attempt `json:"attempt"`
+				Reason     string        `json:"reason"`
+				Bytes      int           `json:"bytes"`
+				LimitBytes int           `json:"limit_bytes"`
+			}
+			if json.Unmarshal(e.Detail, &d) == nil {
+				limit := d.LimitBytes
+				if limit <= 0 {
+					limit = promptLimit
+				}
+				rejections = append(rejections, ports.ContextRejectionRecord{
+					EventID:    e.Ref.ID,
+					Attempt:    d.Attempt,
+					Code:       ports.ErrorCode("WORKER_CONTEXT_TOO_LARGE"),
+					Reason:     d.Reason,
+					Bytes:      d.Bytes,
+					LimitBytes: limit,
+				})
+			}
+		}
+	}
 	for i := 1; i < len(attempts); i++ {
 		attempts[i].Diff = diffContextAttempts(attempts[i-1], attempts[i])
 	}
-	out.Attempts = attempts
-	return out, nil
+	return attempts, rejections
 }
 
 func decodeDispatchManifest(e ports.Event) (ports.ContextAttemptManifest, bool) {

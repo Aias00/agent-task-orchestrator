@@ -93,7 +93,7 @@ func (m *WorkerVersions) verifyCodexHandshake(ctx context.Context, pack, target 
 		return "protocol"
 	}
 	wire := openStdio(ctx, child, 32<<10)
-	ticker := time.NewTicker(100 * time.Millisecond)
+	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	s := appServer{wire: wire, secrets: a.secrets(), ticker: ticker}
 	info, err := s.handshake(ctx)

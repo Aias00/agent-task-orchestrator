@@ -1,7 +1,7 @@
 import { executionStatus } from '@/execution-labels';
 import type { Notice } from '@/locale';
 import { useLocale } from '@/locale-provider';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { responsibleLabel } from '@/board-data';
 import { boardColumn, boardColumns, phaseInfo, sameTask, type Card, type Gap, type Lane, type Option } from '@/board-model';
@@ -61,23 +61,34 @@ export function GroupedIssuesView({ groups, projects, display, selectedPhase, in
    const { group_by, layout } = display;
    const board = layout === 'board';
    const flat = group_by === 'none';
-   const { cards: shown, sections, ordered, showMembers, parentSummaries, collapsedCount } = displayPage(groups, display, inbox, selectedPhase, locale);
-   const columns = boardColumns.map(([column, name]) => ({
+   const { cards: shown, sections, ordered, showMembers, parentSummaries, collapsedCount } = useMemo(
+      () => displayPage(groups, display, inbox, selectedPhase, locale),
+      [groups, display, inbox, selectedPhase, locale]
+   );
+   const columns = useMemo(() => boardColumns.map(([column, name]) => ({
       column, name: t(name), issues: shown.filter((card) => boardColumn(card) === column),
-   }));
-   const endedCards = (flat ? shown : sections.flatMap(({ lane, cards }) =>
+   })), [shown, t]);
+   const endedCards = useMemo(() => (flat ? shown : sections.flatMap(({ lane, cards }) =>
       !inbox && lane?.kind === 'parent' && collapsed.has(lane.root_task_id) ? [] : cards))
-      .filter((card) => boardColumn(card) === 'ended');
-   const ended = endedColumn(endedCards, endedExpanded);
-   const visibleEnded = new Set(ended.visible.map(({ task_id }) => task_id));
+      .filter((card) => boardColumn(card) === 'ended'), [flat, shown, sections, inbox, collapsed]);
+   const ended = useMemo(() => endedColumn(endedCards, endedExpanded), [endedCards, endedExpanded]);
+   const visibleEnded = useMemo(() => new Set(ended.visible.map(({ task_id }) => task_id)), [ended.visible]);
    const endedToggle = ended.overflow > 0 && <Button type="button" size="xs" variant="ghost"
       aria-expanded={endedExpanded} onClick={() => setEndedExpanded((expanded) => !expanded)}>
       {t(endedExpanded ? 'collapseEnded' : 'expandEnded', { count: ended.overflow })}
    </Button>;
-   const passed = shown.filter((card) => card.display_phase === 'passed').length;
-   const stopped = shown.filter((card) => card.display_phase === 'stopped').length;
+   const { passed, stopped } = useMemo(() => {
+      let p = 0, s = 0;
+      for (const card of shown) {
+         if (card.display_phase === 'passed') p += 1;
+         else if (card.display_phase === 'stopped') s += 1;
+      }
+      return { passed: p, stopped: s };
+   }, [shown]);
    const outsideColumns = (cards: Card[]) => cards.filter((card) =>
       card.display_phase === 'notifying' || inbox && boardColumn(card) === null);
+   const outsideShown = useMemo(() => shown.filter((card) =>
+      card.display_phase === 'notifying' || inbox && boardColumn(card) === null), [shown, inbox]);
    const memberPages = showMembers ? ordered.filter((lane) => lane.next_member_cursor || memberPage?.root === lane.root_task_id) : [];
    const sectionLanes = new Set(sections.flatMap(({ lane }) => lane ? [lane.root_task_id] : []));
    const endedCounts = (passed > 0 || stopped > 0) &&
@@ -129,7 +140,7 @@ export function GroupedIssuesView({ groups, projects, display, selectedPhase, in
          <div className="flex min-h-0 flex-1 flex-col">
             {expandPassed}
             {emptyState}
-            {outsideColumns(shown).length > 0 && <div className="max-h-24 shrink-0 overflow-y-auto">{renderLines(outsideColumns(shown))}</div>}
+            {outsideShown.length > 0 && <div className="max-h-24 shrink-0 overflow-y-auto">{renderLines(outsideShown)}</div>}
             <BoardSelection>{(selected) => (
                <div className="flex h-full min-w-max gap-3 px-2 py-2">
                   {columns.map(({ column, name, issues }) => (

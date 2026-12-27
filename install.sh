@@ -79,6 +79,7 @@ download() {
                         return 0
                     fi
                     url=$(awk '
+                        { sub(/\r$/, "") }
                         $1 ~ /^HTTP\// { status = $2; location = "" }
                         tolower($1) == "location:" && NF == 2 { location = $2 }
                         END { if (status ~ /^30[12378]$/) print location }
@@ -213,6 +214,10 @@ cmp -s "$stage/expected-payload" "$stage/manifest-payload" || die 'release manif
 
 if [ -n "$skills_dir" ]; then
     [ -f "$stage/skills.tar" ] || die 'selected release lacks bundled skills. Use --from-source with the matching ref.'
+    tar -tf "$stage/skills.tar" > "$stage/skill-members"
+    awk '/^\// || /(^|\/)\.\.(\/|$)/ {exit 1}' "$stage/skill-members" || die 'unsafe path in skills archive'
+    tar -tvf "$stage/skills.tar" > "$stage/skill-types"
+    awk 'substr($0,1,1) !~ /^[-d]$/ {exit 1}' "$stage/skill-types" || die 'skills archive includes non-regular files'
     mkdir "$stage/skills"
     tar -xf "$stage/skills.tar" -C "$stage/skills"
     set -- --skills-source "$stage/skills/skills/ato" --skills-dir "$skills_dir" "$@"

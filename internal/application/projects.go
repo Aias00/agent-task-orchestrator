@@ -96,7 +96,7 @@ func (a *Projects) ResolvePrincipal(ctx context.Context, i ports.VerifiedIdentit
 	}
 	err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
 		id, err := tx.Identity(i)
-		if isCode(err, ports.ErrNotFound) {
+		if ports.Is(err, ports.ErrNotFound) {
 			return api(ports.ErrAuthRequired)
 		}
 		if err == nil {
@@ -371,7 +371,7 @@ func (a *Projects) DefaultLocalProject(ctx context.Context, caller ports.Caller,
 	aliases = slices.Compact(aliases)
 	var out ports.Project
 	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
-		if _, err := tx.Principal(caller.Principal); isCode(err, ports.ErrNotFound) {
+		if _, err := tx.Principal(caller.Principal); ports.Is(err, ports.ErrNotFound) {
 			if err := tx.PutPrincipal(ports.ProjectPrincipal{ID: caller.Principal, Kind: ports.HumanPrincipal, Active: true}); err != nil {
 				return err
 			}
@@ -386,7 +386,7 @@ func (a *Projects) DefaultLocalProject(ctx context.Context, caller ports.Caller,
 			out = p
 			return nil
 		}
-		if !isCode(err, ports.ErrNotFound) {
+		if !ports.Is(err, ports.ErrNotFound) {
 			return err
 		}
 		if err := tx.InsertWorkspace(ports.Workspace{ID: wid, Name: "Personal", Owner: caller.Principal}); err != nil {
@@ -416,7 +416,7 @@ func (a ProjectIdentityAdmin) EnrollConfigured(ctx context.Context, id ports.Pri
 			}
 			return nil
 		}
-		if !isCode(err, ports.ErrNotFound) {
+		if !ports.Is(err, ports.ErrNotFound) {
 			return err
 		}
 		if err := tx.PutPrincipal(ports.ProjectPrincipal{ID: id, Kind: kind, Active: true}); err != nil {

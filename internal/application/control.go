@@ -37,7 +37,7 @@ func (a *Local) Stop(ctx context.Context, c ports.Caller, m ports.Mutation) (por
 		id := t.Summary.Task.ID
 		req := ports.StopRequest{TaskID: id, ExpectedRun: run, RequireExpectedRun: true}
 		receipt, err := a.Stopper.Stop(ctx, req)
-		if run != nil || !isCode(err, ports.ErrBindingChanged) {
+		if run != nil || !ports.Is(err, ports.ErrBindingChanged) {
 			return receipt, err
 		}
 		// Queued work may acquire its first run after the STOP preflight.
@@ -120,7 +120,11 @@ func (a *Local) Ask(ctx context.Context, c ports.Caller, req ports.AskRequest) (
 	if err := task.ValidateQuestion(req); err != nil {
 		return out, err
 	}
-	return maintenanceEffect(call, a, c, ports.OpAsk, req.Key, t, map[string]any{"kind": req.Kind, "question": req.Question, "reason": req.Reason, "continuation": req.Continuation, "purpose_ref": req.PurposeRef}, func(ctx context.Context) (ports.Question, error) {
+	payload := map[string]any{"kind": req.Kind, "question": req.Question, "reason": req.Reason, "continuation": req.Continuation, "purpose_ref": req.PurposeRef}
+	if req.Clarification != nil {
+		payload["clarification"] = req.Clarification
+	}
+	return maintenanceEffect(call, a, c, ports.OpAsk, req.Key, t, payload, func(ctx context.Context) (ports.Question, error) {
 		return a.openTaskQuestion(ctx, t.Summary.Task.ID, "", req)
 	})
 }

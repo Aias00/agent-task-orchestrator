@@ -59,10 +59,7 @@ func InitializeLocal(ctx context.Context, path string) error {
 			return record.Error(ports.ErrLocalSchemaMismatch)
 		}
 		for _, ddl := range []string{localDDL, record.BoardNotificationDDL, maintenanceDDL,
-			reviewResponsesDDL, hostCheckHandoffDDL, `
-			ALTER TABLE review_groups ADD COLUMN cross_review INTEGER NOT NULL DEFAULT 0 CHECK(cross_review IN (0,1));
-			ALTER TABLE notifications ADD COLUMN delivery_json TEXT;
-			CREATE UNIQUE INDEX idx_checks_attempt ON checks(task_id,run_id,attempt,criterion_id) WHERE attempt IS NOT NULL;`} {
+			reviewResponsesDDL, hostCheckHandoffDDL} {
 			if _, err := tx.ExecContext(ctx, ddl); err != nil {
 				return err
 			}

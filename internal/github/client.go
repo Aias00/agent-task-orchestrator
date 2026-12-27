@@ -33,18 +33,6 @@ func (e *APIError) Error() string {
 	return "github api: " + e.Message
 }
 
-// IsScope reports a missing OAuth scope such as read:project.
-func (e *APIError) IsScope() bool {
-	m := strings.ToLower(e.Message)
-	return e.Status == 401 || e.Status == 403 && (strings.Contains(m, "scope") || strings.Contains(m, "permission"))
-}
-
-// IsRateLimit reports a primary or secondary rate limit response.
-func (e *APIError) IsRateLimit() bool {
-	m := strings.ToLower(e.Message)
-	return e.Status == 429 || e.Status == 403 && strings.Contains(m, "rate limit")
-}
-
 // ErrUsage reports an invalid input to the GitHub service.
 var ErrUsage = errors.New("invalid github request")
 

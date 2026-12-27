@@ -1,6 +1,10 @@
 package catalog
 
-import "github.com/Aias00/agent-task-orchestrator/internal/ports"
+import (
+	"slices"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+)
 
 const (
 	TeamResources      ports.Operation = "team_resources"
@@ -50,7 +54,11 @@ func init() {
 		}
 		LocalOperations[op] = OperationMeta{op, scope, description, mutation, "ato_" + string(op)}
 	}
-	LocalRoutes = append(LocalRoutes, collaborationRoutes...)
+	for _, rt := range collaborationRoutes {
+		if !slices.Contains(LocalRoutes, rt) {
+			LocalRoutes = append(LocalRoutes, rt)
+		}
+	}
 }
 
 // AllowsScope permits a human review credential to participate in the
