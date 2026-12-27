@@ -19,9 +19,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
@@ -56,11 +56,13 @@ type revokedSession struct {
 }
 
 type taskBrowser struct {
-	service  *Service
-	basePath string
-	mu       sync.Mutex
-	revoked  map[string]revokedSession
-	cutoff   map[ports.PrincipalID]int64
+	service         *Service
+	basePath        string
+	revocationPath  string
+	mu              sync.Mutex
+	revoked         map[string]revokedSession
+	cutoff          map[ports.PrincipalID]int64
+	corruptCutoffNS int64
 }
 
 //go:embed task_browser.html
@@ -435,6 +437,7 @@ func (b *taskBrowser) principal(r *http.Request, required ports.Operation) (auth
 	issuedNS := session.issuedUnixNano()
 	b.mu.Lock()
 	revoked := b.revoked[session.Nonce].expiresAt > now ||
+		(b.corruptCutoffNS > 0 && issuedNS <= b.corruptCutoffNS) ||
 		(b.cutoff != nil && b.cutoff[session.Principal] > 0 && issuedNS <= b.cutoff[session.Principal])
 	b.mu.Unlock()
 	if revoked {
@@ -451,7 +454,6 @@ func (b *taskBrowser) revoke(session browserSession) {
 	if session.ExpiresAt <= now || session.Nonce == "" || session.Principal == "" {
 		return
 	}
-	lifetimeSec := int64(browserLifetime / time.Second)
 	issuedNS := session.issuedUnixNano()
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -461,47 +463,16 @@ func (b *taskBrowser) revoke(session browserSession) {
 	if b.cutoff == nil {
 		b.cutoff = make(map[ports.PrincipalID]int64)
 	}
-	for principal, cut := range b.cutoff {
-		if cut/int64(time.Second)+lifetimeSec <= now {
-			delete(b.cutoff, principal)
-		}
-	}
-	for nonce, entry := range b.revoked {
-		if entry.expiresAt <= now || (b.cutoff[entry.principal] > 0 && entry.issuedNS <= b.cutoff[entry.principal]) {
-			delete(b.revoked, nonce)
-		}
-	}
+	pruneBrowserRevocations(b.revoked, b.cutoff, now)
 	if b.cutoff[session.Principal] > 0 && issuedNS <= b.cutoff[session.Principal] {
 		return
 	}
 	if _, listed := b.revoked[session.Nonce]; !listed && len(b.revoked) >= maxBrowserRevocations {
-		// Compact the principal holding the most revocations into a per-principal
-		// cutoff so evicted logged-out cookies remain rejected until expiry.
-		counts := make(map[ports.PrincipalID]int)
-		earliest := make(map[ports.PrincipalID]int64)
-		for _, entry := range b.revoked {
-			counts[entry.principal]++
-			if prev, ok := earliest[entry.principal]; !ok || entry.issuedNS < prev {
-				earliest[entry.principal] = entry.issuedNS
-			}
-		}
-		var victim ports.PrincipalID
-		for principal, count := range counts {
-			if victim == "" || count > counts[victim] ||
-				(count == counts[victim] && (earliest[principal] < earliest[victim] ||
-					(earliest[principal] == earliest[victim] && principal < victim))) {
-				victim = principal
-			}
-		}
-		if cut := earliest[victim]; cut > b.cutoff[victim] {
-			b.cutoff[victim] = cut
-		}
-		for nonce, entry := range b.revoked {
-			if entry.principal == victim && entry.issuedNS <= b.cutoff[victim] {
-				delete(b.revoked, nonce)
-			}
-		}
+		compactBrowserRevocations(b.revoked, b.cutoff)
 		if b.cutoff[session.Principal] > 0 && issuedNS <= b.cutoff[session.Principal] {
+			if b.revocationPath != "" {
+				_ = saveBrowserRevocations(b.revocationPath, b.revoked, b.cutoff)
+			}
 			return
 		}
 	}
@@ -509,6 +480,9 @@ func (b *taskBrowser) revoke(session browserSession) {
 		principal: session.Principal,
 		issuedNS:  issuedNS,
 		expiresAt: session.ExpiresAt,
+	}
+	if b.revocationPath != "" {
+		_ = saveBrowserRevocations(b.revocationPath, b.revoked, b.cutoff)
 	}
 }
 
@@ -559,6 +533,9 @@ func (b *taskBrowser) login(w http.ResponseWriter, p auth.Principal, secure bool
 	b.mu.Lock()
 	if b.cutoff != nil && ts <= b.cutoff[p.Name] {
 		ts = b.cutoff[p.Name] + 1
+	}
+	if b.corruptCutoffNS > 0 && ts <= b.corruptCutoffNS {
+		ts = b.corruptCutoffNS + 1
 	}
 	b.mu.Unlock()
 	issuedAt := ts / int64(time.Second)

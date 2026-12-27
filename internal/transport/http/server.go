@@ -17,9 +17,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/telemetry"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
@@ -32,18 +32,19 @@ import (
 
 // Service binds gateway dispatch to REST routes from catalog.
 type Service struct {
-	Config               auth.Config
-	ConfigSource         func() auth.Config
-	Gateway              *gateway.Gateway
-	Ops                  map[ports.Operation]catalog.OperationMeta
-	MCPPath              string
-	Cluster              bool
-	BasePath             string              // Optional single URL path segment under which the service is mounted.
-	Role                 string              // Optional service role for telemetry ("standalone", "cluster").
-	Telemetry            *telemetry.Registry // Optional Prometheus registry; auto-initialized in NewHandler if nil.
-	ExecutionBoardAssets *ExecutionBoardAssets
-	routes               []catalog.Route
-	boardSequence        atomic.Int64
+	Config                auth.Config
+	ConfigSource          func() auth.Config
+	Gateway               *gateway.Gateway
+	Ops                   map[ports.Operation]catalog.OperationMeta
+	MCPPath               string
+	Cluster               bool
+	BasePath              string              // Optional single URL path segment under which the service is mounted.
+	Role                  string              // Optional service role for telemetry ("standalone", "cluster").
+	Telemetry             *telemetry.Registry // Optional Prometheus registry; auto-initialized in NewHandler if nil.
+	ExecutionBoardAssets  *ExecutionBoardAssets
+	BrowserRevocationPath string // Optional durable path for persisted browser session revocations.
+	routes                []catalog.Route
+	boardSequence         atomic.Int64
 }
 
 func (s *Service) currentConfig() auth.Config {
@@ -121,7 +122,7 @@ func (s *Service) NewHandler() http.Handler {
 		inner = s.wrapMCP(inner, mcpbridge.NewHTTP)
 	}
 	api := &auth.Boundary{ConfigSource: s.currentConfig, Handler: inner, Reject: s.reject}
-	browser := taskBrowser{service: s, basePath: basePath}
+	browser := newTaskBrowser(s, basePath)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		if p == workbenchPath || strings.HasPrefix(p, workbenchPath+"/") {

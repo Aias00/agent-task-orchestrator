@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,8 +16,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
@@ -614,14 +615,19 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 		localProjects = opts.Host.Projects
 	}
 	wireProjectConfigReload(localProjects, store)
+	var browserRevocationPath string
+	if opts.Host != nil && opts.Host.Layout.StateRoot != "" {
+		browserRevocationPath = filepath.Join(opts.Host.Layout.StateRoot, "browser-revocations.json")
+	}
 	svc := &http.Service{
-		ConfigSource:         store.Current,
-		Gateway:              opts.Gateway,
-		Ops:                  catalog.ServerOperations(ports.LocalAuthority, false),
-		MCPPath:              "/mcp",
-		BasePath:             *basePath,
-		Role:                 "standalone",
-		ExecutionBoardAssets: assets,
+		ConfigSource:          store.Current,
+		Gateway:               opts.Gateway,
+		Ops:                   catalog.ServerOperations(ports.LocalAuthority, false),
+		MCPPath:               "/mcp",
+		BasePath:              *basePath,
+		Role:                  "standalone",
+		ExecutionBoardAssets:  assets,
+		BrowserRevocationPath: browserRevocationPath,
 	}
 	handler := svc.NewHandler()
 	defer startBoardNotificationOutbox(ctx, opts, opts.Gateway, store)()

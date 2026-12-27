@@ -7,13 +7,14 @@ import (
 	"fmt"
 	nethttp "net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/cluster"
-	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/observer"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
@@ -353,9 +354,14 @@ func runClusterHTTP(ctx context.Context, opts Options, cfg controllerConfig, gw 
 	defer closeAssets()
 	defer startProjectDispatch(ctx, opts, gw.Backend.Dispatch)()
 	defer startBoardNotificationOutbox(ctx, opts, gw, store)()
+	var browserRevocationPath string
+	if stateRoot := host.LayoutFromEnv().StateRoot; stateRoot != "" {
+		browserRevocationPath = filepath.Join(stateRoot, "browser-revocations.json")
+	}
 	api := (&http.Service{
 		Gateway: gw, ConfigSource: store.Current, Ops: catalog.ServerOperations(ports.ClusterAuthority, false),
 		MCPPath: "/mcp", Cluster: true, BasePath: basePath, Role: "cluster", ExecutionBoardAssets: assets,
+		BrowserRevocationPath: browserRevocationPath,
 	}).NewHandler()
 	h, proxy, err := clusterServeHandler(host.WrapPostgresNodeAuthority(cfg.Store), cfg.RPC.Endpoints, store, api, basePath)
 	if err != nil {
