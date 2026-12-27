@@ -15,6 +15,7 @@
 - **Split a larger project.** Run independent [child tasks](docs/parent-child-tasks.md) in parallel, pass their outputs to dependent tasks, and check the integrated result against the parent goal.
 - **Repair a rejected integration.** Use `ato status PARENT_ID --overview` to inspect final evidence and candidate children. After choosing a child, run `ato resume PARENT_ID --child-task-id CHILD_ID` to rebuild it and its downstream tasks before final verification. [Repair instructions](docs/parent-child-tasks.md#repair-after-final-acceptance-fails)
 - **Pick up work later.** Run `ato brief --repo .` to find questions, blockers, and results awaiting acceptance. Open **Goals & brief** on the local board to trace a follow-up task back to the original criteria.
+- **Track GitHub repositories.** Bind authorized repositories to view PRs, issues, Projects v2 items, and activity heatmaps inside the workbench, or dispatch tasks and write back status through `ato-webhook`. [GitHub integration](docs/github-integration.md)
 - **Work from text.** For a report or summary, submit a goal and source materials. ATO creates a [private local workspace](docs/zh/go/task-workspaces.md) without requiring an existing repository.
 
 ## Installation
@@ -125,8 +126,9 @@ ato web
 
 For a remote service, use the full board URL, including any deployment prefix. For direct HTTPS, pass both `--tls-cert` and `--tls-key` to `ato serve` and use an `https://` URL. [Connection settings](docs/cli-and-spec.md#open-a-workbench-task)
 
-- **Create a task.** With `execution_board_actions` enabled and permission to submit, choose Codex (default), Claude, Cursor, Pi, or DSH. Select the review mode separately. On a standalone host, **Add local repository** guides you through [`ato repository add` and access grants](docs/cli-and-spec.md#register-an-existing-local-checkout).
-- **Review a run.** In task details, **Execution result** shows the agent's report, the host's record of changed files and check results, and risks flagged by reviewers. Use `ato status TASK_ID` to confirm which acceptance criteria passed.
+- **Create a task.** With `execution_board_actions` enabled and permission to submit, choose Codex (default), Claude, Cursor, Pi, or DSH, optionally set a model override or command check, and select the review mode separately. Form drafts persist if you close and reopen the sheet. On a standalone host, **Add local repository** guides you through [`ato repository add` and access grants](docs/cli-and-spec.md#register-an-existing-local-checkout).
+- **Navigate and review a run.** Switch task details between **All**, **Overview**, **Activity**, **Evidence**, and **Delivery** while keeping task controls accessible. **Execution result** shows the agent's report, host-recorded file changes and check results, and reviewer findings. Use `/` to search, `r` to refresh, `Esc` to return to the list, or drag-select cards on the board to copy task IDs. Permissions follow fine-grained board capabilities (`control`, `answer`, `submit`), with persisted light/dark theme and sidebar sign-out.
+- **Inspect GitHub activity.** Open the **GitHub** workspace tab to browse yearly heatmaps, daily records, PRs/issues, and tracked repositories for authorized bindings. [GitHub integration](docs/github-integration.md)
 - **Open a specific task.** Use `ato web --task-id TASK_ID`. For a child, pass its parent's ID and add `--child-task-id CHILD_ID`. Use `--run-id RUN_ID` to select a run or `--print-url` to print the link over SSH. [Board permissions](docs/zh/go/execution-workbench.md)
 
 ## Everyday commands
@@ -156,5 +158,6 @@ ATO sets no fixed time limit on a run. Start the [Observer](docs/observer-execut
 ## Guides
 
 - [Controllers](docs/mcp-controller.md) · [Workers and reviewers](docs/workers.md) · [Parent and child tasks](docs/parent-child-tasks.md)
-- [Task collaboration](docs/task-collaboration.md) · [HTTP and MCP](docs/mcp-api.md) · [Cluster mode](docs/go/operator/README.md#cluster-controller)
-- [Runtime reliability](docs/runtime-reliability.md) · [Development and testing](docs/development.md) · [中文文档](docs/zh/README.md)
+- [Task collaboration](docs/task-collaboration.md) · [GitHub integration](docs/github-integration.md) · [HTTP and MCP](docs/mcp-api.md) · [Cluster mode](docs/go/operator/README.md#cluster-controller)
+- [Config reload](docs/config-reload.md) · [Observability](docs/observability.md) · [Runtime reliability](docs/runtime-reliability.md)
+- [Development and testing](docs/development.md) · [中文文档](docs/zh/README.md)

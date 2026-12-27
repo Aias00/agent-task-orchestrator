@@ -15,6 +15,7 @@
 - **拆分大型任务**。让互不依赖的[子任务](docs/parent-child-tasks.md)并行执行，把产物交给下游任务，最后按父任务的目标验收集成结果。
 - **返修未通过验收的集成结果**。用 `ato status PARENT_ID --overview` 查看最终验收证据和候选子任务。选定后执行 `ato resume PARENT_ID --child-task-id CHILD_ID`，重建该子任务及其下游，再复验集成结果。[返修步骤](docs/parent-child-tasks.md#repair-after-final-acceptance-fails)
 - **接手长任务**。用 `ato brief --repo .` 找出待答复、受阻和待验收的任务。在本地工作台打开「目标与简报」，可以从后续任务追溯原始验收条件。
+- **联动 GitHub 仓库**。绑定已授权仓库后，可在工作台内直接查看 PR、Issue、Projects v2 和年度活动热力图，或通过 `ato-webhook` 响应 GitHub 事件派发任务并回写状态。[GitHub 集成](docs/zh/github-integration.md)
 - **整理文字材料**。撰写报告或摘要时，提交目标和材料即可。ATO 会创建[本机私有工作区](docs/zh/go/task-workspaces.md)，无需预先准备 Git 仓库。
 
 ## 安装
@@ -125,8 +126,9 @@ ato web
 
 连接远程服务时，填写包含部署路径前缀的完整看板网址。要直接启用 HTTPS，启动 `ato serve` 时同时指定 `--tls-cert` 和 `--tls-key`，并将看板地址改为 `https://` 开头。[连接与部署](docs/zh/workbench-self-hosting.md#连接执行看板)
 
-- **新建任务**。开启 `execution_board_actions` 且账号有提交权限时，可选择 Codex（默认）、Claude、Cursor、Pi 或 DSH，审核模式单独设置。单机用户可从「添加本地仓库」查看 [`ato repository add` 和授权步骤](docs/zh/workbench-self-hosting.md#添加本地仓库)。
-- **查看执行结果**。在任务详情的「执行结果」中，对照智能体自述、宿主记录的文件变更和检查结果，查看审阅发现的遗留风险。用 `ato status TASK_ID` 核对各项验收条件是否通过。
+- **新建任务**。开启 `execution_board_actions` 且账号有提交权限时，可选择 Codex（默认）、Claude、Cursor、Pi 或 DSH，支持可选模型覆盖和命令验收检查，审核模式单独设置；关闭再打开抽屉会保留草稿。单机用户可从「添加本地仓库」查看 [`ato repository add` 和授权步骤](docs/zh/workbench-self-hosting.md#添加本地仓库)。
+- **导航与查看执行结果**。任务详情支持在「全部 / 概览 / 活动 / 证据 / 交付」间分段切换，同时保持任务操作条常驻。在「执行结果」中可对照智能体自述、宿主记录的文件变更和检查结果，以及审阅发现的风险。支持 `/` 聚焦搜索、`r` 刷新、`Esc` 返回列表，以及看板框选一键复制任务 ID；界面按 `control` / `answer` / `submit` 细粒度权限控制，支持深浅色主题持久化与侧栏退出登录。
+- **查看 GitHub 活动**。切换到侧栏「GitHub」视图，可浏览授权仓库的年度热力图、每日动态、PR / Issue 与仓库同步状态。[GitHub 集成](docs/zh/github-integration.md)
 - **直达任务**。用 `ato web --task-id TASK_ID` 打开任务。查看子任务时，传入父任务 ID 并加上 `--child-task-id CHILD_ID`。用 `--run-id RUN_ID` 指定运行，或在 SSH 终端加 `--print-url` 打印链接。[看板权限](docs/zh/go/execution-workbench.md)
 
 ## 常用命令
@@ -156,5 +158,6 @@ ATO 不为单次运行设置固定时限。用 `ato system observer-start` 启�
 ## 更多文档
 
 - [控制器](docs/mcp-controller.md) · [Worker 与审阅器](docs/workers.md) · [父子任务](docs/parent-child-tasks.md)
-- [任务协作](docs/task-collaboration.md) · [HTTP 与 MCP](docs/mcp-api.md) · [集群模式](docs/go/operator/README.md#cluster-controller)
-- [运行可靠性](docs/runtime-reliability.md) · [开发与测试](docs/development.md) · [English documentation](docs/README.md)
+- [任务协作](docs/task-collaboration.md) · [GitHub 集成](docs/zh/github-integration.md) · [HTTP 与 MCP](docs/mcp-api.md) · [集群模式](docs/go/operator/README.md#cluster-controller)
+- [配置热重载](docs/config-reload.md) · [可观测性](docs/observability.md) · [运行可靠性](docs/runtime-reliability.md)
+- [开发与测试](docs/development.md) · [English documentation](docs/README.md)

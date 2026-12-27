@@ -1,14 +1,14 @@
 # ATO 执行工作台
 
-Circle 基线采用 [ln-dev7/circle b0ba7dd](https://github.com/ln-dev7/circle/tree/b0ba7ddcc3d0f4c16092236ca6a01b56c0614810)。执行页移植了 `components/common/issues/{grouped-issues-view,group-issues,issue-grid,issue-line}.tsx`、`components/layout/headers/issues/` 及侧栏的工作区和待办导航。保留双行工具栏、50px 列头和独立卡片栈。ATO 使用五个固定的 16rem 阶段列，搜索和筛选由服务端执行。可从连续看板空白处拖动圈选卡片，点击空白处或按 Esc 清除。
+Circle 基线采用 [ln-dev7/circle b0ba7dd](https://github.com/ln-dev7/circle/tree/b0ba7ddcc3d0f4c16092236ca6a01b56c0614810)。执行页移植了 `components/common/issues/{grouped-issues-view,group-issues,issue-grid,issue-line}.tsx`、`components/layout/headers/issues/` 及侧栏的工作区和待办导航。保留双行工具栏、50px 列头和独立卡片栈。ATO 使用五个固定的 16rem 阶段列，搜索和筛选由服务端执行；窄屏将次级筛选折叠到「筛选」按钮中。可从连续看板空白处拖动圈选卡片，底部浮条展示已选数量并支持一键复制任务 ID 或清空，点击空白处或按 Esc 清除。支持 `/` 聚焦搜索、`r` 刷新与 `Esc` 从详情返回列表。项目视图以卡片网格展示各项目的任务数、进行中与阻塞计数。深浅色主题持久化在 `localStorage`，侧栏提供退出登录入口。
 
-「显示」面板沿用 Circle 的 `components/layout/headers/display-options.tsx` 层级。工具栏和面板共用列表／看板布局。执行任务、已选项目、独立任务和待我处理各自记住浏览器设置，待我处理默认为列表，其他任务集合默认为连续看板。打开个人保存视图时会应用其布局、分组、排序、已通过项可见性和卡片属性。可按项目或责任方对当前页分组和排序，也可按标题或最近观测排序。项目／责任方分组和排序、子任务可见性，以及运行 ID 和最近观测字段的显隐保存在当前浏览器。项目个人视图支持无分组、父任务分组，以及服务端顺序、标题和最近观测排序。「重置显示」恢复当前集合的显示默认值并保留筛选。
+「显示」面板沿用 Circle 的 `components/layout/headers/display-options.tsx` 层级，本地状态基于 React 19 `useSyncExternalStore` 实现。工具栏和面板共用列表／看板布局。执行任务、已选项目、独立任务和待我处理各自记住浏览器设置，待我处理默认为列表，其他任务集合默认为连续看板。打开个人保存视图时会应用其布局、分组、排序、已通过项可见性和卡片属性。可按项目或责任方对当前页分组和排序，也可按标题或最近观测排序。项目／责任方分组和排序、子任务可见性，以及运行 ID 和最近观测字段的显隐保存在当前浏览器。项目个人视图支持无分组、父任务分组，以及服务端顺序、标题和最近观测排序。「重置显示」恢复当前集合的显示默认值并保留筛选。
 
 「显示」左侧的柱状图按钮打开「洞察」。面板沿用 Circle 的布局，按执行阶段展示柱状图与明细表，用责任方分色。点击柱或阶段行会应用阶段筛选。再次点击当前阶段或选择「清除阶段筛选」可清除。其他筛选保留，浏览器后退和前进会恢复相应筛选。窄屏使用可关闭的右侧浮层。 [Circle Insights](https://github.com/ln-dev7/circle/blob/b0ba7ddcc3d0f4c16092236ca6a01b56c0614810/components/common/issues/insights-panel.tsx)
 
 洞察覆盖当前集合和服务端筛选下的全部分页。统计包括符合筛选的父任务、子任务和最终验收任务，按任务 ID 去重。每页卡片数仍取决于分页和显示设置。独立任务仅含无项目归属的独立任务。待我处理仅统计具有当前可答复问题的任务，每个任务计一次。可见但阶段无法确定的任务计入「观测缺口」。前端未识别的新阶段计入「其他阶段」，未知责任方计入「未知」。旧接口缺少洞察时显示不可用，空结果显示零。
 
-详情移植了 `components/common/issues/details/{issue-details,activity-feed,issue-properties-panel,content-blocks}.tsx` 的正文、活动流和属性栏。主栏展示运行交接、Trace、检查与回执，属性来自当前任务快照。窄屏将属性放到正文下方。Peek 的属性、证据和详情链接随当前卡片更新。无 run 参数的详情随任务更新运行证据。通过「查看原任务页」可访问由 ATO 按权限提供的原有操作。主题及 Circle MIT 声明随静态包交付。
+详情移植了 `components/common/issues/details/{issue-details,activity-feed,issue-properties-panel,content-blocks}.tsx` 的正文、活动流和属性栏。详情顶部的吸顶分段栏支持在「全部 / 概览 / 活动 / 证据 / 交付」间切换（通过 CSS 隐藏保留实时活动流和输入草稿），任务操作条（停止、恢复、答复）跨分段常驻；撤回待选用输入采用行内二次确认。主栏展示运行交接、Trace、检查与回执，属性来自当前任务快照。窄屏将属性放到正文下方。Peek 的属性、证据和详情链接随当前卡片更新。无 run 参数的详情随任务更新运行证据。「新建任务」支持可选模型覆盖与命令验收检查，「新建任务」与「派发预检」在关闭并重新打开弹层时保留草稿。通过「查看原任务页」可访问由 ATO 按权限提供的原有操作。主题及 Circle MIT 声明随静态包交付。
 
 右上角可切换 English 和简体中文。工作台优先使用浏览器中保存的界面语言，其次使用浏览器语言，默认回退到英文。切换语言保留当前页面、筛选和任务内容。侧栏和移动端顶栏在构建时内联与项目首页共用的 [ATO 标识](../../docs/assets/logo.svg)，深色模式下反色显示。更换标识时，将同一份 SVG 导出为 32×32 的 [浏览器标签页图标](ato-favicon.png)，再重新构建工作台。
 
@@ -26,11 +26,11 @@ npm --prefix web/workbench test
 
 ## Go 托管契约
 
-- `release/index.html` 是入口模板，`release/.vite/manifest.json` 是 Vite 原生清单。入口脚本取 `manifest["index.html"].file`。递归遍历入口的 `imports` 取静态 JS 预加载和依赖 CSS。全局 CSS 位于 `manifest["style.css"].file`，因为构建配置使用了 `cssCodeSplit: false`。使用带哈希的 CSS 路径并去重。
-- 以 `--base-path=/cluster` 为例，发送 HTML 时将 `ato-board-base` 和 `ato-api-base` 两个 meta 的 `content` 分别填为 `/cluster/workbench/board/` 和 `/cluster/workbench/api/v1/`。两值都使用带尾斜杠、经过 HTML 转义的同源绝对路径。用页面挂载点加清单路径生成首屏脚本、CSS 和预加载标签，确保 `/cluster/workbench/board/tasks/task-root/task-child?run=run-2` 刷新时也能加载它们。
+- `release/index.html` 是入口模板，`release/.vite/manifest.json` 是 Vite 原生清单。入口脚本取 `manifest["index.html"].file`。递归遍历入口的 `imports` 取静态 JS 预加载和依赖 CSS；GitHub 视图、目标与简报及洞察面板按需动态分包，列入 `dynamicImports` 并由同一静态资源边界托管。全局 CSS 位于 `manifest["style.css"].file`，因为构建配置使用了 `cssCodeSplit: false`。使用带哈希的 CSS 路径并去重。
+- 以 `--base-path=/cluster` 为例，发送 HTML 时将 `ato-board-base` 和 `ato-api-base` 两个 meta 的 `content` 分别填为 `/cluster/workbench/board/` 和 `/cluster/workbench/api/v1/`，同时输出 `ato-board-actions`、`ato-board-control`、`ato-board-answer`、`ato-board-submit` 等能力标记（刷新时同步读取 `GET board/capabilities`）。两值都使用带尾斜杠、经过 HTML 转义的同源绝对路径。用页面挂载点加清单路径生成首屏脚本、CSS 和预加载标签，确保 `/cluster/workbench/board/tasks/task-root/task-child?run=run-2` 刷新时也能加载它们。
 - Vite 基址是 `./`。CSS 内字体 URL 相对于 CSS 文件解析。入口根路径可由普通静态托管器直接提供。自定义静态挂载点可以留空两个 meta，此时页面从模块 URL 识别挂载点并显示 API 配置状态。挂载点以 `/workbench/board/` 结尾时，空的 API meta 默认为同源的 `/workbench/api/v1/`，继承前置路径。
 - Go 只对页面导航提供 SPA 回退，缺失资产返回 404，API 保留自己的状态码。入口使用 `Cache-Control: no-store`，带哈希资产可长缓存。`base-uri 'none'` 下无需插入 `<base>`。
-- 页面路由包括挂载根目录、`projects`、`standalone`、`inbox` 和 `tasks/{root}[/member]`。`run` 查询参数指定运行。下文所列看板筛选键和来源视图随任务深链保留。
+- 页面路由包括挂载根目录、`projects`、`standalone`、`inbox`、`github` 和 `tasks/{root}[/member]`。进入任务详情或 GitHub 视图时自动暂停主看板 15 秒后台轮询。`run` 查询参数指定运行。下文所列看板筛选键和来源视图随任务深链保留。
 
 ## 数据适配
 
