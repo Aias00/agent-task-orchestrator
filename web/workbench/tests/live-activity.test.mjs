@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { trackActivity } from '../src/live-activity.ts';
+import { trackActivity } from '../src/data/live-activity.ts';
 
 test('a broken stream resumes from the last cursor and drains terminal pages', async () => {
    let stream;

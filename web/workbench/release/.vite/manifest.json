@@ -17,8 +17,8 @@
     ],
     "dynamicImports": [
       "src/components/github/github-view.tsx",
-      "src/components/common/issues/goals-brief.tsx",
-      "src/components/common/issues/insights-panel.tsx"
+      "src/components/board/goals-brief.tsx",
+      "src/components/board/insights-panel.tsx"
     ],
     "assets": [
       "assets/ato-favicon-Bm81MR3o.png",
@@ -49,20 +49,20 @@
     "file": "assets/geist-vietnamese-wght-normal-6IgcOCM7.woff2",
     "src": "node_modules/@fontsource-variable/geist/files/geist-vietnamese-wght-normal.woff2"
   },
-  "src/components/common/issues/goals-brief.tsx": {
+  "src/components/board/goals-brief.tsx": {
     "file": "assets/goals-brief-Db7RUWnt.js",
     "name": "goals-brief",
-    "src": "src/components/common/issues/goals-brief.tsx",
+    "src": "src/components/board/goals-brief.tsx",
     "isDynamicEntry": true,
     "imports": [
       "_button-DfkuEax9.js",
       "index.html"
     ]
   },
-  "src/components/common/issues/insights-panel.tsx": {
+  "src/components/board/insights-panel.tsx": {
     "file": "assets/insights-panel-DLoNYlTQ.js",
     "name": "insights-panel",
-    "src": "src/components/common/issues/insights-panel.tsx",
+    "src": "src/components/board/insights-panel.tsx",
     "isDynamicEntry": true,
     "imports": [
       "_button-DfkuEax9.js",

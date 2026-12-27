@@ -1,4 +1,4 @@
-import { useLocale } from '@/locale-provider';
+import { useLocale } from '@/i18n/locale-provider';
 
 import * as React from 'react';
 import * as SheetPrimitive from '@radix-ui/react-dialog';

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/platform"
-	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
 
 const detachedFixtureHome = "detached-fixture-ato"

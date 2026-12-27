@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createHTTPData } from '../src/board-data.ts';
-import { readRoute, routeHref, viewTitles } from '../src/board-routes.ts';
+import { createHTTPData } from '../src/data/board-data.ts';
+import { readRoute, routeHref, viewTitles } from '../src/model/board-routes.ts';
 import {
    buildHeatmapGrid,
    COLOR_PRESETS,
@@ -10,8 +10,8 @@ import {
    heatLevel,
    resolveRepoColor,
 } from '../src/components/github/github-logic.ts';
-import { translator } from '../src/locale.ts';
-import { messages } from '../src/messages.ts';
+import { translator } from '../src/i18n/locale.ts';
+import { messages } from '../src/i18n/messages.ts';
 
 const origin = 'https://ato.invalid';
 const base = '/workbench/board/';

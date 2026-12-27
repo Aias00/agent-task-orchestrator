@@ -1,6 +1,6 @@
 # ATO 执行工作台
 
-Circle 基线采用 [ln-dev7/circle b0ba7dd](https://github.com/ln-dev7/circle/tree/b0ba7ddcc3d0f4c16092236ca6a01b56c0614810)。执行页移植了 `components/common/issues/{grouped-issues-view,group-issues,issue-grid,issue-line}.tsx`、`components/layout/headers/issues/` 及侧栏的工作区和待办导航。保留双行工具栏、50px 列头和独立卡片栈。ATO 使用五个固定的 16rem 阶段列，搜索和筛选由服务端执行；窄屏将次级筛选折叠到「筛选」按钮中。可从连续看板空白处拖动圈选卡片，底部浮条展示已选数量并支持一键复制任务 ID 或清空，点击空白处或按 Esc 清除。支持 `/` 聚焦搜索、`r` 刷新与 `Esc` 从详情返回列表。项目视图以卡片网格展示各项目的任务数、进行中与阻塞计数。深浅色主题持久化在 `localStorage`，侧栏提供退出登录入口。
+Circle 基线采用 [ln-dev7/circle b0ba7dd](https://github.com/ln-dev7/circle/tree/b0ba7ddcc3d0f4c16092236ca6a01b56c0614810)。执行页移植了 `components/board/{grouped-issues-view,group-issues,issue-grid,issue-line}.tsx`、`components/layout/header/` 及侧栏的工作区和待办导航。保留双行工具栏、50px 列头和独立卡片栈。ATO 使用五个固定的 16rem 阶段列，搜索和筛选由服务端执行；窄屏将次级筛选折叠到「筛选」按钮中。可从连续看板空白处拖动圈选卡片，底部浮条展示已选数量并支持一键复制任务 ID 或清空，点击空白处或按 Esc 清除。支持 `/` 聚焦搜索、`r` 刷新与 `Esc` 从详情返回列表。项目视图以卡片网格展示各项目的任务数、进行中与阻塞计数。深浅色主题持久化在 `localStorage`，侧栏提供退出登录入口。
 
 「显示」面板沿用 Circle 的 `components/layout/headers/display-options.tsx` 层级，本地状态基于 React 19 `useSyncExternalStore` 实现。工具栏和面板共用列表／看板布局。执行任务、已选项目、独立任务和待我处理各自记住浏览器设置，待我处理默认为列表，其他任务集合默认为连续看板。打开个人保存视图时会应用其布局、分组、排序、已通过项可见性和卡片属性。可按项目或责任方对当前页分组和排序，也可按标题或最近观测排序。项目／责任方分组和排序、子任务可见性，以及运行 ID 和最近观测字段的显隐保存在当前浏览器。项目个人视图支持无分组、父任务分组，以及服务端顺序、标题和最近观测排序。「重置显示」恢复当前集合的显示默认值并保留筛选。
 
@@ -8,7 +8,7 @@ Circle 基线采用 [ln-dev7/circle b0ba7dd](https://github.com/ln-dev7/circle/t
 
 洞察覆盖当前集合和服务端筛选下的全部分页。统计包括符合筛选的父任务、子任务和最终验收任务，按任务 ID 去重。每页卡片数仍取决于分页和显示设置。独立任务仅含无项目归属的独立任务。待我处理仅统计具有当前可答复问题的任务，每个任务计一次。可见但阶段无法确定的任务计入「观测缺口」。前端未识别的新阶段计入「其他阶段」，未知责任方计入「未知」。旧接口缺少洞察时显示不可用，空结果显示零。
 
-详情移植了 `components/common/issues/details/{issue-details,activity-feed,issue-properties-panel,content-blocks}.tsx` 的正文、活动流和属性栏。详情顶部的吸顶分段栏支持在「全部 / 概览 / 活动 / 证据 / 交付」间切换（通过 CSS 隐藏保留实时活动流和输入草稿），任务操作条（停止、恢复、答复）跨分段常驻；撤回待选用输入采用行内二次确认。主栏展示运行交接、Trace、检查与回执，属性来自当前任务快照。窄屏将属性放到正文下方。Peek 的属性、证据和详情链接随当前卡片更新。无 run 参数的详情随任务更新运行证据。「新建任务」支持可选模型覆盖与命令验收检查，「新建任务」与「派发预检」在关闭并重新打开弹层时保留草稿。通过「查看原任务页」可访问由 ATO 按权限提供的原有操作。主题及 Circle MIT 声明随静态包交付。
+详情移植了 `components/task/{issue-details,activity-feed,issue-properties-panel,content-blocks}.tsx` 的正文、活动流和属性栏。详情顶部的吸顶分段栏支持在「全部 / 概览 / 活动 / 证据 / 交付」间切换（通过 CSS 隐藏保留实时活动流和输入草稿），任务操作条（停止、恢复、答复）跨分段常驻；撤回待选用输入采用行内二次确认。主栏展示运行交接、Trace、检查与回执，属性来自当前任务快照。窄屏将属性放到正文下方。Peek 的属性、证据和详情链接随当前卡片更新。无 run 参数的详情随任务更新运行证据。「新建任务」支持可选模型覆盖与命令验收检查，「新建任务」与「派发预检」在关闭并重新打开弹层时保留草稿。通过「查看原任务页」可访问由 ATO 按权限提供的原有操作。主题及 Circle MIT 声明随静态包交付。
 
 右上角可切换 English 和简体中文。工作台优先使用浏览器中保存的界面语言，其次使用浏览器语言，默认回退到英文。切换语言保留当前页面、筛选和任务内容。侧栏和移动端顶栏在构建时内联与项目首页共用的 [ATO 标识](../../docs/assets/logo.svg)，深色模式下反色显示。更换标识时，将同一份 SVG 导出为 32×32 的 [浏览器标签页图标](ato-favicon.png)，再重新构建工作台。
 
@@ -34,9 +34,9 @@ npm --prefix web/workbench test
 
 ## 数据适配
 
-[`src/board-data.ts`](src/board-data.ts) 解码 Go 响应信封和看板分组，使用服务端的 root / member 游标、可见筛选候选及快照序号。条件请求使用 `If-None-Match`。父任务摘要采用登记进度、并发上限、观测覆盖和阻塞原因。
+[`src/data/board-data.ts`](src/data/board-data.ts) 解码 Go 响应信封和看板分组，使用服务端的 root / member 游标、可见筛选候选及快照序号。条件请求使用 `If-None-Match`。父任务摘要采用登记进度、并发上限、观测覆盖和阻塞原因。
 
-[`src/task-data.ts`](src/task-data.ts) 按需读取授权目标的状态、输入清单、宿主检查、版本化 Trace 和运行用量。成员请求带 `child_task_id`，运行深链保留筛选和 run。当前问题正文需要与看板摘要的发生实例关联。交接显示计划边、上游登记产物和下游输入绑定。缺少时间或证据的老记录显示为未知或不可用。日志区域使用受限的结构化检查诊断与事件引用。执行卡的阶段由 Go 快照推进。
+[`src/data/task-data.ts`](src/data/task-data.ts) 按需读取授权目标的状态、输入清单、宿主检查、版本化 Trace 和运行用量。成员请求带 `child_task_id`，运行深链保留筛选和 run。当前问题正文需要与看板摘要的发生实例关联。交接显示计划边、上游登记产物和下游输入绑定。缺少时间或证据的老记录显示为未知或不可用。日志区域使用受限的结构化检查诊断与事件引用。执行卡的阶段由 Go 快照推进。
 
 ## 个人待办与答复
 

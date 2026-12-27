@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
-	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/gitops"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 )
 

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { evaluateCardActions } from '../src/board-model.ts';
-import { deliveryReminderGuidance } from '../src/standalone-delivery.ts';
-import { evaluateDiagnosticFact } from '../src/worker-evidence.ts';
+import { evaluateCardActions } from '../src/model/board-model.ts';
+import { deliveryReminderGuidance } from '../src/model/standalone-delivery.ts';
+import { evaluateDiagnosticFact } from '../src/model/worker-evidence.ts';
 
 const fixturePath = new URL('../../../testdata/parity/operation_parity.json', import.meta.url);
 const suite = JSON.parse(await readFile(fixturePath, 'utf8'));

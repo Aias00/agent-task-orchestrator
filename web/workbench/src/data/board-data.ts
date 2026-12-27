@@ -1,0 +1,446 @@
+import type { ActivityPage } from './live-activity.ts';
+import { localizedLabel, WorkbenchError, type MessageKey, type Translate } from '../i18n/locale.ts';
+import { type BoardPage, type Card, type Filters, type Gap, type Target } from '../model/board-model.ts';
+import { filterParams } from '../model/board-routes.ts';
+import { normalizeInsights } from '../model/board-insights.ts';
+import type { EffectiveUsagePage, FrozenInstructions, InputPage, SavedView, ValidationPreview, ViewPage } from './insights-data.ts';
+import type { InputReceiptSurface, NodeInventory } from '../model/worker-evidence.ts';
+import { eventOwner, type Brief, type ChangeEvent, type Changes, type Goal, type HistoryPage, type HistoryView } from './goals-brief-data.ts';
+
+type BoardResult = { page: BoardPage; etag?: string } | { notModified: true };
+
+export interface GitHubRepo {
+   repo: string; full_name: string; owner: string; name: string; default_branch: string;
+   color_tag: string; enabled: boolean; last_synced_at: string; open_prs: number; open_issues: number;
+}
+export interface GitHubBinding { repo: string; full_name: string }
+export interface GitHubItem {
+   id: string; repo_full_name: string; item_type: string; number: number; title: string; state: string;
+   is_draft: boolean; author: string; labels: string[]; url: string; created_at: string; updated_at: string;
+}
+export interface GitHubProjectItem {
+   id: string; project_id: string; project_title: string; repo_full_name: string; content_type: string;
+   content_number: number; title: string; status_name: string; priority: string; iteration: string;
+   url: string; updated_at: string;
+}
+export interface GitHubActivity {
+   id: string; repo_full_name: string; activity_type: string; occurred_at: string; activity_date: string;
+   title: string; summary: string; ref_id: string; url: string;
+}
+export interface GitHubHeatmapDay { date: string; count: number; commits: number; prs: number; issues: number }
+export interface GitHubSyncState { scope: string; last_synced_at: string; status: string; error_message?: string }
+export interface GitHubBoard {
+   year: number; date: string; repos: GitHubRepo[]; available_repos: GitHubBinding[]; items: GitHubItem[];
+   projects: GitHubProjectItem[]; heatmap: GitHubHeatmapDay[];
+   daily: { date: string; activities: GitHubActivity[] }; sync_state: GitHubSyncState[];
+}
+interface GitHubSyncResult {
+   repos: { repo: string; full_name: string; status: string; error_message?: string; items: number; activities: number }[];
+   projects: number; warnings?: string[];
+}
+
+export interface BoardCapabilities {
+   can_act: boolean;
+   can_submit: boolean;
+   can_control: boolean;
+   can_answer: boolean;
+}
+
+export interface BoardQuery {
+   cursor?: string;
+   root?: string;
+   memberCursor?: string;
+   standaloneOnly?: boolean;
+}
+
+interface WireGroup {
+   project_id: string | null;
+   root: Card;
+   root_matched?: boolean;
+   summary: BoardPage['groups'][number]['summary'];
+   members: Card[];
+   final_acceptance: Card | null;
+   next_member_cursor: string | null;
+   missing_sources: Gap[] | null;
+}
+
+interface WirePage extends Omit<BoardPage, 'groups' | 'filters' | 'insights'> {
+   groups: WireGroup[];
+   insights?: unknown;
+   filters: {
+      projects: string[] | null;
+      display_phases: string[] | null;
+      responsible: string[] | null;
+      nodes: string[] | null;
+   };
+}
+
+export class BoardRequestError extends WorkbenchError {
+   readonly status: number;
+   readonly code?: string;
+   readonly serverMessage?: string;
+
+   constructor(status: number, code?: string, serverMessage?: string) {
+      super(status === 401 || status === 403 ? 'signInRequired'
+         : status === 404 ? 'taskInaccessible'
+         : isUnresolvedCode(code) ? 'requestUncertain'
+         : status === 409 && (!code || issueConflictCodes.has(code)) ? 'requestConflict' : 'requestFailed');
+      this.name = 'BoardRequestError';
+      this.status = status;
+      this.code = code;
+      this.serverMessage = serverMessage;
+   }
+}
+
+export function isAccessDenied(error: unknown) {
+   return error instanceof BoardRequestError && [401, 403, 404].includes(error.status);
+}
+
+const issueConflictCodes = new Set([
+   'CONFLICT', 'ISSUE_CONFLICT', 'STALE_REQUEST', 'DECISION_CONFLICT', 'PRODUCT_CHANGED',
+   'IDEMPOTENCY_CONFLICT', 'BINDING_CHANGED', 'STOPPED', 'BUSY',
+]);
+
+function isUnresolvedCode(code?: string) {
+   return code === 'REQUEST_UNRESOLVED' || code === 'EXECUTION_UNKNOWN' || code === 'NODE_TIMEOUT';
+}
+
+export function isUncertainWrite(error: unknown) {
+   return !(error instanceof BoardRequestError) || error.status >= 500 || isUnresolvedCode(error.code);
+}
+
+export function isIssueConflict(error: unknown) {
+   return error instanceof BoardRequestError && (error.code ? issueConflictCodes.has(error.code) : error.status === 409);
+}
+
+export function canKeepPreviousPage(error: unknown) {
+   return !(error instanceof BoardRequestError && [400, 401, 403, 404, 409].includes(error.status));
+}
+
+interface Envelope {
+   schema_version: number;
+   ok: boolean;
+   data: unknown;
+}
+
+async function unwrap<T>(response: Response): Promise<T> {
+   if (!response.ok) {
+      const body = await response.json().catch(() => undefined);
+      const message = body?.error?.message;
+      throw new BoardRequestError(response.status, body?.error?.code, typeof message === 'string' ? message.slice(0, 320) : undefined);
+   }
+   const envelope: Envelope = await response.json();
+   if (envelope?.schema_version !== 1 || envelope.ok !== true || !envelope.data || typeof envelope.data !== 'object') {
+      throw new WorkbenchError('invalidResponse');
+   }
+   return envelope.data as T;
+}
+
+interface Occurrence {
+   occurrence_id: string;
+   kind: string;
+   task_id: string;
+   question_id: string;
+   run_id?: string | null;
+   generation?: number | null;
+}
+
+interface DecisionReceipt {
+   version: number;
+   receipt_id: string;
+   state: 'recorded';
+   occurrence: Occurrence;
+}
+
+interface ControlReceipt {
+   Task: { ID: string };
+   State: 'applied' | 'prepared';
+   Detail?: { decision?: DecisionReceipt; answer_recorded_by_request?: boolean };
+}
+
+export interface QuestionRef {
+   id: string;
+   occurrenceId: string;
+   runId?: string | null;
+   generation?: number | null;
+}
+
+type DecisionLookup = Omit<QuestionRef, 'id'> & { id?: string };
+
+function checkReceipt(receipt: DecisionReceipt, target: Target, question: DecisionLookup) {
+   if (receipt.version !== 1 || receipt.state !== 'recorded' || !receipt.receipt_id ||
+       receipt.occurrence?.kind !== 'answer' || receipt.occurrence.task_id !== target.task_id ||
+       receipt.occurrence.occurrence_id !== question.occurrenceId || !receipt.occurrence.question_id ||
+       question.id && receipt.occurrence.question_id !== question.id ||
+       question.runId !== undefined && (receipt.occurrence.run_id ?? null) !== question.runId ||
+       question.generation !== undefined && (receipt.occurrence.generation ?? null) !== question.generation) {
+      throw new WorkbenchError('wrongDecision');
+   }
+   return receipt;
+}
+
+const labels: Partial<Record<string, MessageKey>> = {
+   none: 'none', execution_host: 'executionHost', parent_scheduler: 'parentScheduler', operator: 'operator',
+   controller: 'controller', human: 'human', worker: 'worker', reviewer: 'reviewer', node: 'node', upstream_member: 'upstreamTask',
+};
+
+export function responsibleLabel(id: string, t: Translate) {
+   return localizedLabel(labels, id, t);
+}
+
+export function normalizeBoard(wire: WirePage): BoardPage {
+   if (!Array.isArray(wire.groups) || !wire.filters || !Number.isSafeInteger(wire.snapshot_sequence) ||
+      !Number.isSafeInteger(wire.assigned_count) ||
+      wire.groups.some((group) => !group?.root?.task_id || !group.summary || !Array.isArray(group.members))) {
+      throw new WorkbenchError('invalidBoard');
+   }
+   const options = (ids: string[] | null) => (ids ?? []).map((id) => ({ id, label: id }));
+   return {
+      snapshot_sequence: wire.snapshot_sequence,
+      assigned_count: wire.assigned_count,
+      next_cursor: wire.next_cursor,
+      missing_sources: wire.missing_sources ?? [],
+      insights: normalizeInsights(wire.insights),
+      filters: {
+         projects: options(wire.filters.projects),
+         phases: options(wire.filters.display_phases),
+         responsible: options(wire.filters.responsible),
+         nodes: options(wire.filters.nodes),
+      },
+      groups: wire.groups.map((group) => {
+         const card = (source: Card) => ({
+            ...source,
+            title: source.title || source.child_key || source.task_id,
+            project_id: group.project_id,
+         });
+         const root = card(group.root);
+         const parent = root.kind === 'parent';
+         const members = group.final_acceptance ? [...group.members, group.final_acceptance] : group.members;
+         return {
+            root_task_id: root.task_id, title: root.title, root, kind: parent ? 'parent' : 'standalone',
+            root_matched: group.root_matched ?? true,
+            cards: parent ? members.map(card) : [root],
+            summary: group.summary, next_member_cursor: group.next_member_cursor,
+            missing_sources: group.missing_sources,
+         };
+      }),
+   };
+}
+
+export function preferBoardPage(previous: BoardPage | undefined, incoming: BoardPage) {
+   return !previous || incoming.snapshot_sequence >= previous.snapshot_sequence;
+}
+
+type TaskReadPath = '' | '/trace' | '/evidence' | '/inbox' | '/inputs' | '/delivery-facts';
+
+export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
+   const taskPath = (target: Target) => 'tasks/' + encodeURIComponent(target.root_task_id);
+   const childSelector = (target: Target): Record<string, string> =>
+      target.task_id !== target.root_task_id ? { child_task_id: target.task_id } : {};
+
+   function get(path: string, params: URLSearchParams, headers: Headers, signal: AbortSignal) {
+      const query = params.toString();
+      return request(apiBase + path + (query ? '?' + query : ''), {
+         method: 'GET', credentials: 'same-origin', cache: 'no-store', redirect: 'error', headers, signal,
+      });
+   }
+
+   async function post<T>(path: string, body: object, signal: AbortSignal, key?: string) {
+      const headers = new Headers({ Accept: 'application/json', 'Content-Type': 'application/json' });
+      if (key) headers.set('Idempotency-Key', key);
+      return unwrap<T>(await request(apiBase + path, {
+         method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal,
+         headers, body: JSON.stringify(body),
+      }));
+   }
+
+   async function control(target: Target, path: string, body: object, key: string, signal: AbortSignal) {
+      const receipt = await post<ControlReceipt>(taskPath(target) + path, { ...childSelector(target), ...body }, signal, key);
+      if (receipt.Task?.ID !== target.task_id || !['prepared', 'applied'].includes(receipt.State)) {
+         throw new WorkbenchError('invalidControlResult');
+      }
+      return receipt;
+   }
+
+   async function readTaskData<T extends { task_id?: string }>(
+      target: Target, path: TaskReadPath,
+      query: Record<string, string>, signal: AbortSignal,
+   ): Promise<T> {
+      const params = new URLSearchParams({ ...query, ...childSelector(target) });
+      const response = await get(taskPath(target) + path, params, new Headers({ Accept: 'application/json' }), signal);
+      const data = await unwrap<T>(response);
+      if (data.task_id !== target.task_id && !(path === '/inbox' && data.task_id === target.root_task_id)) throw new WorkbenchError('wrongTask');
+      return data;
+   }
+
+   const viewPath = (project: string) => 'projects/' + encodeURIComponent(project) + '/views';
+   const taskProjectionPath = (task: string, section: string) => 'tasks/' + encodeURIComponent(task) + '/' + section;
+
+   async function readProjection<T>(path: string, query: Record<string, string>, signal: AbortSignal) {
+      return unwrap<T>(await get(path, new URLSearchParams(query), new Headers({ Accept: 'application/json' }), signal));
+   }
+
+   return {
+      async readBrief(expand: boolean, signal: AbortSignal) {
+         const brief = await readProjection<Brief>('brief', expand ? { expand: 'true' } : {}, signal);
+         if (!Array.isArray(brief.tasks)) throw new WorkbenchError('projectionUnavailable');
+         return brief;
+      },
+      async readGoal(task: string, signal: AbortSignal) {
+         const goal = await readProjection<Goal>(taskProjectionPath(task, 'goal'), {}, signal);
+         if (goal.task_id !== task) throw new WorkbenchError('wrongTask');
+         return goal;
+      },
+      async readHistory(view: HistoryView, cursor: string | undefined, signal: AbortSignal) {
+         const result = await readProjection<HistoryPage>('tasks', { history_view: view, limit: '20', ...(cursor && { cursor }) }, signal);
+         if (!Array.isArray(result.tasks)) throw new WorkbenchError('projectionUnavailable');
+         return result;
+      },
+      async readChanges(task: string, since: string, signal: AbortSignal) {
+         const page = await readProjection<Changes>(taskProjectionPath(task, 'changes'), { since, limit: '20' }, signal);
+         if (page.task_id !== task) throw new WorkbenchError('wrongTask');
+         if (!Array.isArray(page.events)) throw new WorkbenchError('projectionUnavailable');
+         if (page.events.some((event) => !matchesChangeOwner(event, task)) ||
+             page.has_more && (!page.next_cursor || eventOwner(page.next_cursor) !== task || page.next_cursor === since)) {
+            throw new WorkbenchError('wrongTask');
+         }
+         return page;
+      },
+      async readChangeEvent(task: string, eventID: string, signal: AbortSignal) {
+         if (eventOwner(eventID) !== task) throw new WorkbenchError('wrongTask');
+         const event = await readProjection<ChangeEvent>(taskProjectionPath(task, 'events/' + eventID), {}, signal);
+         if (event.event_id !== eventID || !matchesChangeOwner(event, task)) {
+            throw new WorkbenchError('wrongTask');
+         }
+         return event;
+      },
+      async readCapabilities(signal: AbortSignal) {
+         return unwrap<BoardCapabilities>(await get('board/capabilities', new URLSearchParams(), new Headers({ Accept: 'application/json' }), signal));
+      },
+      async readBoard(filters: Filters, query: BoardQuery, etag: string | undefined, signal: AbortSignal): Promise<BoardResult> {
+         const params = filterParams(filters);
+         if (query.cursor) params.set('cursor', query.cursor);
+         if (query.root) params.set('root_task_id', query.root);
+         if (query.memberCursor) params.set('member_cursor', query.memberCursor);
+         if (query.standaloneOnly) params.set('standalone_only', 'true');
+         const headers = new Headers({ Accept: 'application/json' });
+         if (etag) headers.set('If-None-Match', etag);
+         const result = await get('execution-board', params, headers, signal);
+         if (result.status === 304 && etag) return { notModified: true };
+         return { page: normalizeBoard(await unwrap<WirePage>(result)), etag: result.headers.get('ETag') ?? undefined };
+      },
+      readTaskData,
+      async readInputReceipts(target: Target, signal: AbortSignal, cursor?: number) {
+         const params = new URLSearchParams({ details: 'true', ...childSelector(target) });
+         if (cursor != null) params.set('cursor', String(cursor));
+         const result = await unwrap<InputReceiptSurface>(await get(taskPath(target) + '/surface', params, new Headers({ Accept: 'application/json' }), signal));
+         if (result.task?.task_id !== target.task_id) throw new WorkbenchError('wrongTask');
+         return result;
+      },
+      async readWorkerNodes(signal: AbortSignal) {
+         return unwrap<NodeInventory>(await get('nodes', new URLSearchParams(), new Headers({ Accept: 'application/json' }), signal));
+      },
+      activityStream(target: Target) {
+         const query = new URLSearchParams(childSelector(target)).toString();
+         return apiBase + taskPath(target) + '/activity/stream' + (query ? '?' + query : '');
+      },
+      async readActivity(target: Target, after: string, signal: AbortSignal) {
+         const params = new URLSearchParams(childSelector(target));
+         if (after) params.set('after_cursor', after);
+         return unwrap<ActivityPage>(await get(taskPath(target) + '/activity', params, new Headers({ Accept: 'application/json' }), signal));
+      },
+      taskReadHref(target: Target, path: TaskReadPath, query: Record<string, string> = {}) {
+         const params = new URLSearchParams({ ...query, ...childSelector(target) }).toString();
+         return apiBase + taskPath(target) + path + (params ? '?' + params : '');
+      },
+      async readViews(project: string, signal: AbortSignal, cursor?: string) {
+         const params = new URLSearchParams(cursor ? { cursor } : {});
+         const page = await unwrap<ViewPage>(await get(viewPath(project), params, new Headers({ Accept: 'application/json' }), signal));
+         if (page.items?.some((view) => view.project_id !== project)) throw new WorkbenchError('wrongProjectViews');
+         return page;
+      },
+      async saveView(view: SavedView, key: string, signal: AbortSignal) {
+         const saved = await post<SavedView>(viewPath(view.project_id), { view }, signal, key);
+         if (saved.project_id !== view.project_id || !saved.id || view.id && saved.id !== view.id ||
+             !Number.isSafeInteger(saved.revision) || saved.revision !== (view.revision ?? 0) + 1) {
+            throw new WorkbenchError('wrongViewRevision');
+         }
+         return saved;
+      },
+      validateSpec(spec: object, repo: string, node: string, signal: AbortSignal) {
+         return post<ValidationPreview>('validate', { spec, ...(repo && { repo }), ...(node && { node }) }, signal);
+      },
+      async readInstructions(target: Target, signal: AbortSignal) {
+         type Spec = { worker_contract?: FrozenInstructions };
+         const result = await readTaskData<{ task_id: string; spec?: Spec; document?: { spec?: Spec } }>(
+            target, '/evidence', { section: 'spec' }, signal);
+         return (result.spec ?? result.document?.spec)?.worker_contract;
+      },
+      readInputs(target: Target, signal: AbortSignal, cursor?: number) {
+         return readTaskData<InputPage>(target, '/inputs', { limit: '20', ...(cursor != null && { cursor: String(cursor) }) }, signal);
+      },
+      async addInput(target: Target, body: { text?: string; withdraw_input_id?: string; supersedes_input_id?: string }, key: string, signal: AbortSignal) {
+         const record = await post<{ TaskID: string; ID: string; Revision: number }>(
+            taskPath(target) + '/inputs', { ...childSelector(target), ...body }, signal, key);
+         if (record.TaskID !== target.task_id || !record.ID || !Number.isSafeInteger(record.Revision) || record.Revision < 1) {
+            throw new WorkbenchError('wrongInputRevision');
+         }
+         return record;
+      },
+      readEffectiveUsage(target: Target, signal: AbortSignal, cursor?: number) {
+         return readTaskData<EffectiveUsagePage>(target, '/evidence',
+            { section: 'usage', limit: '20', ...(cursor != null && { cursor: String(cursor) }) }, signal);
+      },
+      async answer(target: Target, question: QuestionRef, answer: string, key: string, signal: AbortSignal) {
+         const receipt = await control(target, '/questions/' + encodeURIComponent(question.id) + '/answer',
+            { answer, occurrence_id: question.occurrenceId }, key, signal);
+         if (receipt.State === 'prepared') return undefined;
+         if (!receipt.Detail?.decision) throw new WorkbenchError('missingDecision');
+         return {
+            decision: checkReceipt(receipt.Detail.decision, target, question),
+            recordedByRequest: receipt.Detail.answer_recorded_by_request === true,
+         };
+      },
+      async readDecision(target: Target, question: DecisionLookup, signal: AbortSignal) {
+         const response = await get(taskPath(target) + '/decisions/' + encodeURIComponent(question.occurrenceId),
+            new URLSearchParams(childSelector(target)), new Headers({ Accept: 'application/json' }), signal);
+         return checkReceipt(await unwrap<DecisionReceipt>(response), target, question);
+      },
+      repositories(signal: AbortSignal) {
+         return get('repositories', new URLSearchParams(), new Headers({ Accept: 'application/json' }), signal)
+            .then(response => unwrap<{ repositories: { alias: string }[] }>(response));
+      },
+      createTask(spec: { repo: string }, node: string, key: string, signal: AbortSignal) {
+         return post<{ task_id: string }>('board/tasks', { repo: spec.repo, spec, ...(node && { node }) }, signal, key);
+      },
+      stop(target: Target, key: string, signal: AbortSignal) {
+         return control(target, '/stop', {}, key, signal);
+      },
+      resume(target: Target, key: string, signal: AbortSignal, binding?: { run_id: string; generation: number | null; control_epoch: number | null }) {
+         return control(target, '/resume', binding ? { expected_binding: { ...binding, only_if_blocked: true } } : {}, key, signal);
+      },
+      async readGitHubBoard(year: number, date: string, repo: string, signal: AbortSignal) {
+         const params = new URLSearchParams({ year: String(year), date });
+         if (repo) params.set('repo', repo);
+         return unwrap<GitHubBoard>(await get('github/board', params, new Headers({ Accept: 'application/json' }), signal));
+      },
+      githubSync(repo: string, key: string, signal: AbortSignal) {
+         return post<GitHubSyncResult>('github/sync', repo ? { repo } : {}, signal, key);
+      },
+      githubAddRepo(repo: string, colorTag: string, key: string, signal: AbortSignal) {
+         return post<GitHubRepo>('github/repositories', colorTag ? { repo, color_tag: colorTag } : { repo }, signal, key);
+      },
+      githubUpdateRepo(repo: string, update: { enabled?: boolean; color_tag?: string }, key: string, signal: AbortSignal) {
+         return post<GitHubRepo>('github/repositories/' + encodeURIComponent(repo) + '/update', update, signal, key);
+      },
+      async githubRemoveRepo(repo: string, key: string, signal: AbortSignal) {
+         await post<Record<string, never>>('github/repositories/' + encodeURIComponent(repo) + '/remove', {}, signal, key);
+      },
+   };
+}
+
+function matchesChangeOwner(event: ChangeEvent, task: string) {
+   return eventOwner(event.event_id) === task && (event.event_id.startsWith('dag:') || event.task_id === task);
+}
+
+export type WorkbenchData = ReturnType<typeof createHTTPData>;

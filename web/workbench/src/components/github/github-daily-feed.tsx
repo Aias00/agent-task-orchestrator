@@ -9,9 +9,9 @@ import {
    RotateCcw,
    Sparkles,
 } from 'lucide-react';
-import type { GitHubActivity, GitHubHeatmapDay } from '@/board-data';
+import type { GitHubActivity, GitHubHeatmapDay } from '@/data/board-data';
 import { Button } from '@/components/ui/button';
-import { useLocale } from '@/locale-provider';
+import { useLocale } from '@/i18n/locale-provider';
 import {
    activityMatchesDimension,
    DEFAULT_REPO_COLOR,

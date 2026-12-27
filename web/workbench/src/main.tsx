@@ -1,10 +1,10 @@
 import { createRoot } from 'react-dom/client';
-import { createHTTPData } from './board-data';
-import { mountPaths } from './board-routes';
+import { createHTTPData } from './data/board-data';
+import { mountPaths } from './model/board-routes';
 import { Workbench } from './workbench';
-import { LocaleProvider, useLocale } from './locale-provider';
-import { WorkbenchError } from './locale';
-import { ErrorBoundary } from './components/common/error-boundary';
+import { LocaleProvider, useLocale } from './i18n/locale-provider';
+import { WorkbenchError } from './i18n/locale';
+import { ErrorBoundary } from './components/error-boundary';
 import favicon from '../ato-favicon.png';
 import '@fontsource-variable/geist/wght.css';
 import './theme.css';

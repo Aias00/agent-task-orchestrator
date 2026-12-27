@@ -1,6 +1,6 @@
 import { ChevronDown } from 'lucide-react';
-import { isLocale, locales } from '@/locale';
-import { useLocale } from '@/locale-provider';
+import { isLocale, locales } from '@/i18n/locale';
+import { useLocale } from '@/i18n/locale-provider';
 
 export function LanguageSelector() {
    const { locale, setLocale, t } = useLocale();

@@ -358,7 +358,7 @@ See [host Git finalization](zh/host-git-finalization.md).
 
 Omit legacy timeout metadata on new runs. Inspect historical values in `ato status TASK_ID --check-history`. [Observer execution policy](observer-execution-policy.md)
 
-The `pi` worker runs `pi --mode json --print` under the [outer sandbox](ubuntu.md) with `pi-path-guard.mjs` (see [internal/provider/assets/pi-path-guard.mjs](../internal/provider/assets/pi-path-guard.mjs)).
+The `pi` worker runs `pi --mode json --print` under the [outer sandbox](ubuntu.md) with `pi-path-guard.mjs` (see [internal/provider/assets/pi-path-guard.mjs](../internal/infra/provider/assets/pi-path-guard.mjs)).
 
 Cursor is supported as a worker (`"agent": {"kind": "cursor"}`). See
 [worker executable discovery](workers.md#worker-executable-discovery) for lookup,

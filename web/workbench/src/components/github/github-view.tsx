@@ -10,11 +10,11 @@ import {
    Lock,
    RefreshCw,
 } from 'lucide-react';
-import type { GitHubBoard, GitHubRepo, WorkbenchData } from '@/board-data';
+import type { GitHubBoard, GitHubRepo, WorkbenchData } from '@/data/board-data';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { errorNotice, type Notice } from '@/locale';
-import { useLocale } from '@/locale-provider';
+import { errorNotice, type Notice } from '@/i18n/locale';
+import { useLocale } from '@/i18n/locale-provider';
 import { GitHubDailyFeed } from './github-daily-feed';
 import {
    formatShortDateTime,

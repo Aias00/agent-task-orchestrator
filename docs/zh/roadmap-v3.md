@@ -88,13 +88,13 @@ flowchart TD
    - 按目标节点、服务实际运行身份和仓库绑定聚合 Worker/Reviewer（可执行文件、协议、沙箱、登录、模型、配额）与仓库（权限、基线、worktree 存储、可识别检查工具依赖）状态。
    - 保留 `unknown` / `unchecked` / `unsupported` / `passed` / `failed` / `expired` 六态及 `source`、`observed_at`、`expires_at`、`next_step`；只读预览不碰凭据、不自动探测登录或调模型；切换节点或基线时派发强制重验。
 2. **S1-2 整改意见与定向返工同事务提交**（详设见[定向返工](ato-execution-improvements.md#定向返工)）
-   - 复用[父任务图](../../internal/parent/graph.go)实现四步闭环：选定失败证据 → 预览重建目标/下游/失效人工决定/可保留产物 → 父任务同事务校验并保存整改材料与重建决定后才派发 → 重新运行 `__final__` 验收。
+   - 复用[父任务图](../../internal/core/parent/graph.go)实现四步闭环：选定失败证据 → 预览重建目标/下游/失效人工决定/可保留产物 → 父任务同事务校验并保存整改材料与重建决定后才派发 → 重新运行 `__final__` 验收。
    - 根治 `resume` 与 `input-add` 两步竞态；同幂等键只重建一次；关闭项目协作服务仍可完整执行。
 3. **S1-3 任务目标防漂移与跨会话跟进**（详设见[任务目标防漂移](ato-execution-improvements.md#任务目标防漂移)）
    - 依托 [`ato goal show`](../task-goals.md) 及显式 `--after`/`--with`/`--covers` 关系，在追加轮次、选择替代任务、返工预览和最终验收时并排展示**原始要求、本轮待解问题、仍缺证据**；把“原范围返工”与“审阅新增建议”拆开，禁止按同名标题/命令自动臆测映射。
    - **跨会话跟进**：换会话后可从已授权任务 ID 或[飞书话题关联](feishu-webhook.md#连续讨论和跨入口跟进)按「原始要求 → 关联任务 → 运行与产物」找回全部可见进展；会话只提供讨论来源、不授予写入/恢复/验收权限，撤销话题关联后不得继续读取详情。
 4. **S1-4 上下文治理与可视化**（详设见[上下文治理与可视化](ato-execution-improvements.md#上下文治理与可视化)）
-   - 基于[运行时材料装配](../../internal/runtime/material.go)（128 KiB 上限）、[上下文清单](../../internal/ports/proof.go)与[派发事件](../../internal/storage/sqlite/run_dispatch.go)，按**合同与有效输入 / 当前阶段 / 历史交接**三组展示每轮材料的 `Required`/`Included`/字节数、省略原因及交接增量差异。
+   - 基于[运行时材料装配](../../internal/core/runtime/material.go)（128 KiB 上限）、[上下文清单](../../internal/core/ports/proof.go)与[派发事件](../../internal/infra/storage/sqlite/run_dispatch.go)，按**合同与有效输入 / 当前阶段 / 历史交接**三组展示每轮材料的 `Required`/`Included`/字节数、省略原因及交接增量差异。
    - 首期只读展示，不改变装配逻辑；区分宿主已组装、适配器已提供、运行时已确认与产物已覆盖四层证据，为 Stage 3 的“活跃上下文桌面整理”提供真实度量基线。
 5. **S1-5 已验收产物的交付提醒**（详设见[已验收产物的交付提醒](ato-execution-improvements.md#已验收产物的交付提醒)）
    - 首期覆盖声明过交付意图的本地独立 Git 任务，复用 `remote_delivery` 在[任务简报](../task-brief.md)与工作台分列执行结果、人工验收与目标分支观测（`verified` / `not_contained` / `target_absent` / `remote_unavailable` / `proof_unavailable`）。

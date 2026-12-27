@@ -54,7 +54,7 @@ func check(root string) error {
 	if err != nil {
 		return err
 	}
-	runtimeDir := filepath.Join(root, "internal", "runtime")
+	runtimeDir := filepath.Join(root, "internal", "core", "runtime")
 	cmd := exec.Command("go", "list", "-deps", "-test", "-export", "-json", "./internal/...")
 	cmd.Dir = root
 	out, err := cmd.Output()
@@ -97,7 +97,7 @@ func check(root string) error {
 		}
 	}
 	if runtimePath == "" {
-		return errors.New("internal/runtime package missing from Go package list")
+		return errors.New("internal/core/runtime package missing from Go package list")
 	}
 
 	fset := token.NewFileSet()
@@ -177,7 +177,7 @@ func checkFile(fset *token.FileSet, file *ast.File, rel string, info *types.Info
 	// files in the same directories and tests in other consumer packages.
 	if strings.HasSuffix(rel, "_test.go") {
 		switch path.Dir(rel) {
-		case "internal/runtime", "internal/integrationtests":
+		case "internal/core/runtime", "internal/testkit/integrationtests":
 			return nil
 		}
 	}

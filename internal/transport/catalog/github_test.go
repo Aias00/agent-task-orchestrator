@@ -2,7 +2,7 @@ package catalog
 
 import "testing"
 
-import "github.com/Aias00/agent-task-orchestrator/internal/ports"
+import "github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 
 func TestGitHubOperationsCatalog(t *testing.T) {
 	scopes := map[ports.Operation]ports.Scope{

@@ -84,7 +84,7 @@ cp LICENSE "$stage/payload/LICENSE"
 cp packaging/go/activate.sh "$stage/payload/activate.sh"
 if [[ $target_os == linux ]]; then
     for name in ato-agent-v1 ato-bwrap-v1; do
-        cp "internal/platform/apparmor/$name" "$stage/payload/$name"
+        cp "internal/infra/platform/apparmor/$name" "$stage/payload/$name"
     done
 fi
 git -C "$repo" --no-replace-objects archive --format=tar "$commit" -- skills/ato > "$stage/payload/skills.tar"

@@ -7,10 +7,10 @@ import {
    RefreshCw,
    Trash2,
 } from 'lucide-react';
-import type { GitHubBinding, GitHubRepo, GitHubSyncState } from '@/board-data';
+import type { GitHubBinding, GitHubRepo, GitHubSyncState } from '@/data/board-data';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { useLocale } from '@/locale-provider';
+import { useLocale } from '@/i18n/locale-provider';
 import {
    COLOR_PRESETS,
    formatShortDateTime,

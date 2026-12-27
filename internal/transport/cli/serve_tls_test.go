@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
 
 func serveTLSFixture(t *testing.T) (string, string, *x509.CertPool) {

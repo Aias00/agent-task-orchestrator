@@ -1,6 +1,6 @@
 package catalog
 
-import "github.com/Aias00/agent-task-orchestrator/internal/ports"
+import "github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 
 const (
 	WorkspaceList           ports.Operation = "workspace_list"

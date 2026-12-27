@@ -1,6 +1,6 @@
 package validate
 
-import "github.com/Aias00/agent-task-orchestrator/internal/ports"
+import "github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 
 func WorkerVersionRequest(args map[string]any) ports.WorkerVersionRequest {
 	provider, _ := args["provider"].(string)

@@ -4,7 +4,7 @@ import (
 	"context"
 	"slices"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
 
 func AuthorizeNotificationTarget(ctx context.Context, caller ports.Caller, route ports.NotificationRoute) bool {

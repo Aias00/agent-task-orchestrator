@@ -6,15 +6,15 @@ import (
 	"slices"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/parent"
-	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
-	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
-	"github.com/Aias00/agent-task-orchestrator/internal/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/parent"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/runtime"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
-	"github.com/Aias00/agent-task-orchestrator/internal/verification"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/verification"
 )
 
 func (q *LocalQueries) Diff(ctx context.Context, c ports.Caller, req ports.DiffRequest) (ports.DiffView, error) {

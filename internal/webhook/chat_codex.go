@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/platform"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/pelletier/go-toml/v2"
 	"golang.org/x/sys/unix"
 )

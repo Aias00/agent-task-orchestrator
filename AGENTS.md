@@ -5,10 +5,11 @@ Use the existing task interfaces.
 ## Architecture
 
 - `cmd/ato` and `cmd/ato-webhook` are the executable entry points.
-- `internal/transport` adapts CLI, REST, and MCP requests. The HTTP and MCP adapters use the shared gateway to dispatch operations with the caller's authority.
-- `internal/contract` defines wire schemas and validates task specifications. `internal/ports` defines the Go types and interfaces shared by the layers.
-- `internal/task` owns task rules. `internal/application` coordinates use cases, and `internal/runtime` manages execution.
-- `internal/storage` implements persistence. `internal/provider` adapts worker agents. Keep transport and presentation dependencies out of new storage code.
+- `internal/core` owns domain contracts, types, task rules, orchestration, execution, verification, and gitops (`ports`, `contract`, `task`, `parent`, `runtime`, `application`, `verification`, `gitops`).
+- `internal/controlplane` holds cluster coordination, observer, presentation projections, and project environments (`cluster`, `observer`, `presentation`, `projectenv`).
+- `internal/infra` implements persistence (`storage`), worker adapters (`provider`), OS/platform probes (`platform`), GitHub API client (`github`), credentials (`credential`), and metrics (`telemetry`). Keep transport and presentation dependencies out of new storage code.
+- `internal/transport` adapts CLI, REST, and MCP requests, with `internal/transport/host` as the composition root; `internal/webhook` handles inbound webhooks.
+- `internal/testkit` holds integration suites (`integrationtests`) and shared test helpers (`testfixture`).
 
 ## Editing boundaries
 

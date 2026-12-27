@@ -3,7 +3,7 @@ package envelope
 import (
 	"testing"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
 
 // Transport unit tests are delivered but not executed by worker policy.

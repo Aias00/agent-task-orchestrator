@@ -15,7 +15,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
 
 func verifyCodexSession(ctx context.Context, home, id string) (bool, error) {

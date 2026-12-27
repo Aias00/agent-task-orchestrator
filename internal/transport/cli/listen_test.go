@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/testfixture/socketdir"
+	"github.com/Aias00/agent-task-orchestrator/internal/testkit/testfixture/socketdir"
 )
 
 func TestNewHTTPServerTimeouts(t *testing.T) {

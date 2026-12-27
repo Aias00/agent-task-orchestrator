@@ -53,7 +53,7 @@
 
 ### 首批实现可以复用的字段
 
-建议从[简报行](../../internal/ports/task_brief.go)的 `action_task_id` 找到需要处理的成员，按任务、run 和适用代次核对[待办](../../internal/ports/action_items.go)的来源、观测时间与允许操作。再查[Watchdog 观察](../../internal/presentation/watchdog.go)是否仍对应当前执行。简报保留一句结论和查询入口，详情按权限展开回执。遇到简报截断、记录过期或缺少关联标识时，说明还需查哪一项，避免拼接不同轮次的证据。
+建议从[简报行](../../internal/core/ports/task_brief.go)的 `action_task_id` 找到需要处理的成员，按任务、run 和适用代次核对[待办](../../internal/core/ports/action_items.go)的来源、观测时间与允许操作。再查[Watchdog 观察](../../internal/controlplane/presentation/watchdog.go)是否仍对应当前执行。简报保留一句结论和查询入口，详情按权限展开回执。遇到简报截断、记录过期或缺少关联标识时，说明还需查哪一项，避免拼接不同轮次的证据。
 
 ## 让接手人能够复核前一个角色的交付
 

@@ -4,8 +4,8 @@ import (
 	"math"
 	"regexp"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
 
 var insightCurrency = regexp.MustCompile(`^[A-Z]{3}$`)

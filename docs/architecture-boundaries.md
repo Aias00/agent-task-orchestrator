@@ -82,17 +82,9 @@ changes in this phase.
 production Go files. The checker evaluates direct imports without loading build
 tags, so a platform-specific file cannot bypass the boundary.
 
-The guarded Core set is `ports`, `contract`, `task`, `parent`, `runtime`, and
-`application`. The existing execution support packages `verification` and
-`gitops` remain guarded as well. Core files cannot add direct imports of
-transport, concrete storage, provider, webhook, presentation, or
-control-plane packages. Contract keeps its stricter rule against importing
-runtime and other Core implementations.
+The guarded Core layer is `internal/core` (`ports`, `contract`, `task`, `parent`, `runtime`, `application`, `verification`, and `gitops`). Core files cannot add direct imports of transport, concrete storage, provider, webhook, or control-plane packages (`internal/controlplane`). Contract keeps its stricter rule against importing runtime and other Core implementations.
 
-Control-plane packages (`cluster`, `projectenv`, `observer`, and
-`presentation`) cannot import concrete storage implementations. Every storage
-package is checked for reverse imports from transport. `internal/transport/host`
-is the production composition root and may assemble concrete implementations.
+Control-plane packages (`internal/controlplane`: `cluster`, `projectenv`, `observer`, and `presentation`) cannot import concrete storage implementations (`internal/infra/storage` outside `record`). Every storage package is checked for reverse imports from transport or presentation. `internal/transport/host` is the production composition root and may assemble concrete implementations.
 
 The checker keeps compatibility edges as a file-and-import allowlist. Existing
 record helpers, provider wiring, presentation projections, and the documented
@@ -127,7 +119,7 @@ the executor's fields but must leave its wiring to the host.
 It also sets `ParentStopped` when parent storage is available. The checker
 allows each of these four assignments once.
 
-Test files directly in `internal/runtime` and `internal/integrationtests` may
+Test files directly in `internal/core/runtime` and `internal/testkit/integrationtests` may
 construct executors and swap adapters to simulate failures or reopen a store
 between runs. This includes the external `runtime_test` package. Tests in
 other consumer packages follow the production rules.

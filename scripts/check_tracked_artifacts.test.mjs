@@ -83,7 +83,7 @@ test('allows fixture paths and skips ignored or untracked artifacts', t => {
     'testdata/compat/provider/cursor.jsonl',
     'testdata/compat/provider/dsh.jsonl',
     'testdata/compat/provider/pi.jsonl',
-    'tests/fixtures/codex_native_rpc.cjs',
+    'testdata/fixtures/codex_native_rpc.cjs',
     'tests/fixtures/auth.json',
     'tests/fixtures/credentials',
     'tests/fixtures/tasks.db',

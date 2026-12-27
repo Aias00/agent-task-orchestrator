@@ -3,7 +3,7 @@ package auth
 import (
 	"context"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
 
 func ActionItemsCursorKey(ctx context.Context, caller ports.Caller, localKey string) string {

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { prefersReducedMotion, runViewTransition } from '@/lib/view-transition';
-import type { Translate } from '@/locale';
+import type { Translate } from '@/i18n/locale';
 
 export * from './github-logic';
 export { prefersReducedMotion, runViewTransition };

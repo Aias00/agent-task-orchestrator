@@ -1,4 +1,4 @@
-import { useLocale } from '@/locale-provider';
+import { useLocale } from '@/i18n/locale-provider';
 
 import * as React from 'react';
 import { Slot } from '@radix-ui/react-slot';

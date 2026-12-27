@@ -1,0 +1,504 @@
+import { WorkbenchError, type MessageKey } from '../i18n/locale.ts';
+import { BoardRequestError, type WorkbenchData } from './board-data.ts';
+import { currentIntervention, hasAnswerableQuestion, sameTask, type Card, type Dependency, type InterventionNotice, type Lane, type ProductBinding, type Target, type TemporalSort } from '../model/board-model.ts';
+import { verificationForRun, type InputProgress, type PriceEstimate, type VerificationDisposition, type VerificationLedger } from './insights-data.ts';
+
+import { readStandaloneDelivery, type StandaloneDelivery } from '../model/standalone-delivery.ts';
+import { positiveInt, type WorkerActivityFact, type WorkerActivityObservation } from '../model/worker-evidence.ts';
+
+interface RunRef {
+   run_id: string;
+   state?: string;
+   outcome?: string | null;
+   error_code?: string | null;
+   created_at?: number | string;
+}
+
+interface RunUsage extends RunRef {
+   failure?: string;
+   provider?: string;
+   model?: string;
+   input_tokens: number | null;
+   output_tokens: number | null;
+   total_tokens: number | null;
+   reasoning_tokens: number | null;
+   cache_read_tokens: number | null;
+   cache_write_tokens: number | null;
+   native_cost: number | null;
+   currency?: string;
+}
+
+interface ExecutionHandoff {
+   status: string;
+   selected_revision: number;
+   dispatch_event_id?: number;
+}
+
+export interface ExecutionResult {
+ task_id: string; run_id: string; attempt: number; generation?: number; product_id: string;
+ base: string; summary?: string; files?: string[]; files_known: boolean; omitted: number;
+ checks?: string[]; risks?: string[]; checks_omitted?: number; risks_omitted?: number;
+}
+
+interface StatusData {
+ execution_result?: ExecutionResult;
+   task_id: string;
+   parent_task_id?: string | null;
+   role: string;
+   status: string;
+   reason?: string;
+   child_key?: string;
+   execution_node_id?: string;
+   explanation?: { responsible?: string; evidence?: ObservationEvidence };
+   next_step?: string;
+   generation?: number;
+   run_id?: string;
+   active_run?: RunRef;
+   execution?: RunRef;
+   run_history?: RunRef[];
+   execution_evidence?: { run_id: string; handoff?: ExecutionHandoff };
+   input?: InputProgress;
+   watchdog?: { observation?: WorkerActivityObservation };
+   verification_ledger?: VerificationLedger;
+   intervention_notice?: InterventionNotice;
+}
+
+interface ObservationEvidence {
+   source?: string;
+   at?: number | string | null;
+}
+
+interface DependencyEdge {
+   task_id?: string;
+   child_key: string;
+   status: string;
+   satisfied: boolean;
+   gap?: string;
+   deliverables?: string[];
+}
+
+interface MemberDependencies {
+   depends_on?: DependencyEdge[];
+   depended_by?: DependencyEdge[];
+}
+
+interface CheckpointMember extends MemberDependencies {
+   task_id?: string;
+   status: string;
+   generation: number;
+   run_id?: string;
+   product_id?: string;
+   commit?: string;
+   registration_gap?: string;
+}
+
+interface ParentOverview {
+   task_id: string;
+   source?: string;
+   updated_at?: number | string | null;
+   children?: CheckpointMember[];
+   final_acceptance?: CheckpointMember | null;
+   dependency_index?: Record<string, MemberDependencies>;
+}
+
+interface DependencyPin extends ProductBinding {
+   node: string;
+   commit?: string;
+}
+
+export interface Handoff extends Dependency {
+   pin?: DependencyPin;
+   waiting?: boolean;
+}
+
+interface RegisteredReceipt extends ProductBinding {
+   receipt_id: string;
+   at?: number | null;
+}
+
+interface ManifestData {
+   task_id: string;
+   generation?: number;
+   run_id?: string;
+   input_sha256?: string;
+   registered_receipt?: RegisteredReceipt;
+   manifest?: { dependencies?: DependencyPin[] } | null;
+}
+
+interface HostCheck {
+   task_id: string;
+   check_id?: string;
+   run_id?: string;
+   generation?: number | null;
+   product_id?: string;
+   source_instance?: string;
+   state: string;
+   result?: {
+      event_id: number;
+      passed: boolean;
+      failure?: string;
+      failed_criteria?: string[];
+      receipt_ids?: string[];
+      diagnostics?: { criterion_id: string; command_index: number; code: string; returncode: number }[];
+   };
+}
+
+interface EventRef {
+   task_id: string;
+   run_id: string;
+   event_id: number;
+   source_instance: string;
+}
+
+export interface TraceEvent {
+   id: number;
+   kind: string;
+   run_id: string;
+   created_at: number;
+   evidence_ref: EventRef;
+   worker_activity?: WorkerActivityFact;
+}
+
+export interface Timeline {
+   task_id: string;
+   run_id: string;
+   trace_version: number;
+   generation?: number;
+   source?: string;
+   source_instance?: string;
+   events?: TraceEvent[] | null;
+   next_cursor?: string | null;
+   checkpoint_cursor?: string | null;
+   gap?: { reason: string; last_observed_at?: number } | null;
+   resync_required?: boolean;
+   lifecycle?: {
+      dispatch?: EventRef | null;
+      started?: EventRef | null;
+      terminal?: { outcome: string; settled_at: number } | null;
+      gaps?: string[] | null;
+   };
+}
+
+interface UsagePage {
+   task_id: string;
+   runs?: RunUsage[] | null;
+   next_cursor?: number | null;
+   price_estimates?: Record<string, PriceEstimate>;
+}
+
+interface InboxData {
+   task_id: string;
+   next_cursor?: number | null;
+   requests?: {
+      request_id: string; task_id: string; question: string; kind?: string;
+      occurrence?: { occurrence_id: string; kind: string; task_id: string; question_id: string; run_id?: string; generation?: number };
+   }[];
+}
+
+export interface CurrentQuestion {
+   kind?: string;
+   resumeBinding?: { run_id: string; generation: number | null; control_epoch: number | null };
+   id: string;
+   occurrenceId: string;
+   runId: string | null;
+   generation: number | null;
+   text: string;
+}
+
+export interface TaskDetail {
+   executionResult?: ExecutionResult;
+   card: Card;
+   selectedRun?: string;
+   runs: RunRef[];
+   usage?: RunUsage;
+   priceEstimate?: PriceEstimate;
+   nextUsageCursor?: number | null;
+   dependencies: Handoff[];
+   inputDigest?: string;
+   executionHandoff?: ExecutionHandoff;
+   checks?: HostCheck;
+   registeredReceipt?: RegisteredReceipt;
+   timeline?: Timeline;
+   questions?: CurrentQuestion[];
+   inputProgress?: InputProgress;
+   workerObservation?: WorkerActivityObservation;
+   verification?: VerificationDisposition;
+   delivery?: StandaloneDelivery;
+   parentLane?: Lane;
+   parentSnapshotSequence?: number;
+   parentLaneUnavailable?: boolean;
+   checkpoint?: { member: CheckpointMember; edges?: MemberDependencies; evidence: ObservationEvidence };
+   statusEvidence?: ObservationEvidence;
+   unavailable: MessageKey[];
+}
+
+async function optional<T>(promise: Promise<T>, field: MessageKey, unavailable: MessageKey[]) {
+   try {
+      return await promise;
+   } catch (error) {
+      if (!(error instanceof BoardRequestError) || error.status === 401 || error.status === 403) throw error;
+      unavailable.push(field);
+   }
+}
+
+async function readCheckpoint(data: WorkbenchData, card: Card, signal: AbortSignal): Promise<TaskDetail['checkpoint']> {
+   const root = { root_task_id: card.root_task_id, task_id: card.root_task_id };
+   let overview: ParentOverview;
+   try {
+      overview = await data.readTaskData<ParentOverview>(root, '', { overview: 'true' }, signal);
+   } catch (error) {
+      // Reading a member does not grant access to its parent overview.
+      if (!(error instanceof BoardRequestError) || error.status === 401) throw error;
+      return;
+   }
+   const member = card.kind === 'final' ? overview.final_acceptance :
+      overview.children?.find(({ task_id }) => task_id === card.task_id);
+   if (member?.task_id !== card.task_id || member.generation !== card.generation ||
+       (member.run_id ?? null) !== (card.run_id ?? null)) return;
+   const indexed = overview.dependency_index && Object.hasOwn(overview.dependency_index, card.task_id);
+   const edges = indexed ? overview.dependency_index?.[card.task_id] :
+      member.depends_on || member.depended_by ? member : undefined;
+   return { member, edges, evidence: { source: overview.source, at: overview.updated_at } };
+}
+
+export async function readTimeline(data: WorkbenchData, target: Target, run: string, signal: AbortSignal, cursor?: string) {
+   const query: Record<string, string> = { trace_version: '1', run_id: run, limit: '20' };
+   if (cursor) query.page_cursor = cursor;
+   const page = await data.readTaskData<Timeline>(target, '/trace', query, signal);
+   if (page.trace_version !== 1 || page.run_id !== run || page.events?.some((event) =>
+      event.run_id !== run || event.evidence_ref.run_id !== run || event.evidence_ref.task_id !== target.task_id ||
+      event.evidence_ref.source_instance !== page.source_instance)) {
+      throw new WorkbenchError('wrongTraceRun');
+   }
+   return page;
+}
+
+interface ContextItem {
+   kind: string;
+   required: boolean;
+   included: boolean;
+   reason?: string;
+   bytes?: number;
+}
+
+export interface ContextAttempt {
+   attempt: number;
+   dispatch_event_id: number;
+   selected_input_revision: number;
+   known_bytes: number;
+   missing_bytes_items?: string[];
+   groups: {
+      contract_and_inputs: ContextItem[];
+      current_stage: ContextItem[];
+      historical_handoff: ContextItem[];
+   };
+   diff?: {
+      compared_to_attempt: number;
+      added?: string[];
+      removed?: string[];
+      changed?: { kind: string; change: string }[];
+   };
+}
+
+export interface ContextManifest {
+   task_id: string;
+   run_id?: string;
+   generation?: number;
+   limit_bytes: number;
+   attempts: ContextAttempt[] | null;
+   rejections?: { event_id: number; attempt: number; code: string; bytes: number; limit_bytes: number }[];
+}
+
+function validAttempt(row: ContextAttempt) {
+   if (!row) return false;
+   const { diff, groups } = row;
+   const items = [groups?.contract_and_inputs, groups?.current_stage, groups?.historical_handoff];
+   return positiveInt(row.attempt) && positiveInt(row.dispatch_event_id) &&
+      items.every(list => Array.isArray(list) && list.every(item =>
+         typeof item?.included === 'boolean' && typeof item.required === 'boolean')) &&
+      (!diff || positiveInt(diff.compared_to_attempt)) &&
+      [row.missing_bytes_items, diff?.added, diff?.removed, diff?.changed].every(list => list == null || Array.isArray(list));
+}
+
+export async function readContextManifest(data: WorkbenchData, card: Card, signal: AbortSignal) {
+   // This section has no run selector. A new dispatch can race the detail read.
+   const page = await data.readTaskData<ContextManifest>(card, '/evidence', { section: 'context' }, signal);
+   if (!matchesCurrent(card, page.run_id, page.generation)) throw new WorkbenchError('runBindingChanged');
+   // A rejected prompt can have no dispatch, in which case attempts is null.
+   const { attempts, rejections = [] } = page;
+   const validAttempts = attempts === null || Array.isArray(attempts) && attempts.every(validAttempt);
+   const validRejections = Array.isArray(rejections) && rejections.every(row =>
+      row?.code === 'WORKER_CONTEXT_TOO_LARGE' && positiveInt(row.attempt) && positiveInt(row.event_id) &&
+      positiveInt(row.bytes) && positiveInt(row.limit_bytes) && row.bytes > row.limit_bytes);
+   if (!validAttempts || !validRejections) throw new WorkbenchError('invalidResponse');
+   return page;
+}
+
+export function readUsage(data: WorkbenchData, target: Target, signal: AbortSignal, cursor?: number) {
+   return data.readTaskData<UsagePage>(target, '/evidence', {
+      section: 'run_usage', limit: '20', ...(cursor != null ? { cursor: String(cursor) } : {}),
+   }, signal);
+}
+
+async function readSelectedUsage(data: WorkbenchData, target: Target, run: string, signal: AbortSignal) {
+   const page = await data.readTaskData<UsagePage>(target, '/evidence', { section: 'run_usage', run_id: run }, signal);
+   if (page.runs?.some((row) => row.run_id !== run)) throw new WorkbenchError('wrongUsageRun');
+   return page;
+}
+
+export function handoffs(planned: Dependency[], waiting: Dependency[], pins: DependencyPin[]): Handoff[] {
+   const edges = new Map<string, Handoff>();
+   const key = (edge: Dependency) => edge.upstream_task_id || edge.upstream_key;
+   for (const edge of planned) {
+      const id = key(edge);
+      if (id) edges.set(id, edge);
+   }
+   for (const edge of waiting) {
+      const id = key(edge);
+      if (id) edges.set(id, { ...edges.get(id), ...edge, waiting: true });
+   }
+   for (const pin of pins) {
+      const edge = edges.get(pin.task_id);
+      if (edge) edges.set(pin.task_id, { ...edge, pin });
+   }
+   return [...edges.values()];
+}
+
+function matchesCurrent(card: Card, run?: string | null, generation?: number | null) {
+   return Boolean(run) && run === card.run_id && (generation ?? null) === (card.generation ?? null);
+}
+
+async function readQuestions(data: WorkbenchData, target: Target, card: Card, signal: AbortSignal) {
+   const pending = new Map(card.questions?.filter((ref) => ref.occurrence_id)
+      .map((ref) => [ref.question_id, ref.occurrence_id!]));
+   const questions: CurrentQuestion[] = [];
+   let cursor = 0;
+   while (pending.size) {
+      const page = await data.readTaskData<InboxData>(target, '/inbox', { limit: '100', cursor: String(cursor) }, signal);
+      for (const row of page.requests ?? []) {
+         const o = row.occurrence;
+         if (o?.kind === 'answer' && row.task_id === target.task_id && o.task_id === target.task_id &&
+             o.question_id === row.request_id && (o.run_id ?? null) === (card.run_id ?? null) &&
+             (o.generation ?? null) === (card.generation ?? null) && pending.get(row.request_id) === o.occurrence_id) {
+            pending.delete(row.request_id);
+            const resumeBinding = row.kind === 'review_budget' && o.run_id && card.can_resume_after_answer
+               ? { run_id: o.run_id, generation: o.generation ?? null, control_epoch: card.control_epoch ?? null } : undefined;
+            questions.push({ id: row.request_id, text: row.question, occurrenceId: o.occurrence_id,
+               runId: o.run_id ?? null, generation: o.generation ?? null,
+               ...(row.kind && { kind: row.kind }), ...(resumeBinding && { resumeBinding }) });
+         }
+      }
+      if (page.next_cursor == null) break;
+      if (!Number.isSafeInteger(page.next_cursor) || page.next_cursor <= cursor) throw new WorkbenchError('invalidQuestionCursor');
+      cursor = page.next_cursor;
+   }
+   return questions;
+}
+
+export async function readTask(data: WorkbenchData, target: Target, signal: AbortSignal, preview = false, sort?: TemporalSort): Promise<TaskDetail> {
+   const unavailable: MessageKey[] = [];
+   let boardReadFailed = false;
+   const result = await optional(data.readBoard(
+      { ...(sort && { sort }), ...(target.task_id !== target.root_task_id && { search: target.task_id }) },
+      { root: target.root_task_id }, undefined, signal).catch((error: unknown) => {
+      boardReadFailed = error instanceof BoardRequestError && (error.status >= 500 || error.status === 429);
+      throw error;
+   }), 'currentBoardSummary', unavailable);
+   const board = result && 'page' in result ? result.page : undefined;
+   const lane = board?.groups.find((entry) => entry.root_task_id === target.root_task_id);
+   const projected = lane ? [lane.root, ...lane.cards].find((card) => sameTask(card, target)) : undefined;
+   if (projected?.kind === 'parent') {
+      const status = projected.display_phase === 'blocked' && await data.readTaskData<StatusData>(target, '', {}, signal);
+      const card = { ...projected, intervention_notice: status ? currentIntervention(projected, status.intervention_notice) : undefined };
+      return { card, runs: [], dependencies: [], unavailable,
+         ...(!preview && lane && { parentLane: lane, parentSnapshotSequence: board?.snapshot_sequence }) };
+   }
+   const status = await data.readTaskData<StatusData>(target, '', target.run_id ? { check_history: 'true' } : {}, signal);
+   if ((status.parent_task_id || status.task_id) !== target.root_task_id) {
+      throw new WorkbenchError('wrongRoot');
+   }
+   const run = status.run_id || status.active_run?.run_id || status.execution?.run_id || projected?.run_id || undefined;
+   const card: Card = {
+      ...projected,
+      root_task_id: target.root_task_id, task_id: target.task_id,
+      title: projected?.title || status.child_key || target.task_id,
+      kind: status.role === 'final_acceptance' ? 'final' : status.role === 'child' || status.role === 'parent' ? status.role : 'standalone',
+      display_phase: projected?.display_phase ?? 'unknown',
+      raw_status: status.status, reason: projected?.reason || status.reason,
+      responsible: projected?.responsible || status.explanation?.responsible,
+      next_step: projected?.next_step || status.next_step,
+      node: projected?.node || status.execution_node_id, generation: status.generation, run_id: run,
+   };
+   if (card.kind === 'parent' && !preview && boardReadFailed) {
+      card.intervention_notice = currentIntervention(card, status.intervention_notice);
+      return { card, runs: [], dependencies: [], unavailable, parentLaneUnavailable: true };
+   }
+   // Peek uses the run shown on the board, which may differ from the authority
+   // or from a newer task-scoped projection.
+   const previewRunChanged = preview && (target.run_id ?? null) !== (run ?? null);
+   const projectionChanged = projected && ((projected.run_id ?? null) !== (run ?? null) ||
+      (projected.generation ?? null) !== (status.generation ?? null));
+   if (previewRunChanged || projectionChanged) {
+      return {
+         card: {
+            root_task_id: card.root_task_id, task_id: card.task_id, title: card.title, kind: card.kind,
+            created_at: card.created_at, updated_at: card.updated_at,
+            display_phase: 'unknown', raw_status: card.raw_status, generation: card.generation, run_id: run,
+         },
+         selectedRun: target.run_id || run, runs: [], dependencies: [], unavailable: ['runBindingChanged'],
+      };
+   }
+
+   const selectedRun = target.run_id || run || status.run_history?.[0]?.run_id;
+   card.intervention_notice = currentIntervention(card, status.intervention_notice, target.run_id);
+   const member = card.kind === 'child' || card.kind === 'final';
+   const inspectManifest = member && (!selectedRun || selectedRun === run);
+   const inspectRun = !preview && card.kind !== 'parent' && Boolean(selectedRun);
+   const selectedCurrent = Boolean(selectedRun && selectedRun === run);
+   const inspectQuestions = (!target.run_id || selectedCurrent) && hasAnswerableQuestion(card);
+   const [manifest, usage, check, timeline, questions, checkpoint, delivery] = await Promise.all([
+      inspectManifest ? optional(data.readTaskData<ManifestData>(target, '/evidence', { section: 'manifest' }, signal), 'handoffEvidence', unavailable) : undefined,
+      inspectRun ? optional(readUsage(data, target, signal), 'tokenUsage', unavailable) : undefined,
+      selectedCurrent ? optional(data.readTaskData<HostCheck>(target, '/evidence', { section: 'checks' }, signal), 'hostChecks', unavailable) : undefined,
+      inspectRun && selectedRun ? optional(readTimeline(data, target, selectedRun, signal), 'trace', unavailable) : undefined,
+      inspectQuestions ? optional(readQuestions(data, target, card, signal), 'questionDetails', unavailable) : undefined,
+      member && !preview ? readCheckpoint(data, card, signal) : undefined,
+      !preview && card.kind === 'standalone' && card.root_task_id === card.task_id
+         ? readStandaloneDelivery(data, target, selectedRun, signal) : undefined,
+   ]);
+   const pins = (manifest && matchesCurrent(card, manifest.run_id, manifest.generation)) ? manifest : undefined;
+   const receipt = pins?.registered_receipt;
+   const registeredReceipt = receipt?.task_id === card.task_id && receipt.product_id &&
+      (!card.product_id || receipt.product_id === card.product_id) &&
+      matchesCurrent(card, receipt.run_id, receipt.generation) ? receipt : undefined;
+   const checks = check?.check_id && matchesCurrent(card, check.run_id, check.generation) &&
+      (!card.product_id || card.product_id === check.product_id) ? check : undefined;
+   const selectedUsage = usage && selectedRun && !usage.runs?.some((row) => row.run_id === selectedRun)
+      ? await optional(readSelectedUsage(data, target, selectedRun, signal), 'selectedRunUsage', unavailable) : usage;
+   const runs = new Map<string, RunRef>();
+   for (const row of [status.active_run, ...(status.run_history ?? []), ...(usage?.runs ?? []), ...(selectedUsage?.runs ?? [])]) {
+      if (row?.run_id) runs.set(row.run_id, { ...runs.get(row.run_id), ...row });
+   }
+   if (run && !runs.has(run)) runs.set(run, { run_id: run });
+   if (selectedRun && !runs.has(selectedRun)) runs.set(selectedRun, { run_id: selectedRun });
+
+   return {
+      card, selectedRun, runs: [...runs.values()], usage: selectedUsage?.runs?.find((row) => row.run_id === selectedRun),
+      priceEstimate: selectedRun ? selectedUsage?.price_estimates?.[selectedRun] : undefined,
+      nextUsageCursor: usage?.next_cursor, timeline, checks, registeredReceipt, questions, checkpoint, delivery,
+      statusEvidence: status.explanation?.evidence, unavailable,
+      executionResult: selectedCurrent && status.execution_result?.task_id === target.task_id &&
+         status.execution_result.run_id === selectedRun &&
+         (status.execution_result.generation ?? null) === (card.generation ?? null)
+         ? status.execution_result : undefined,
+      dependencies: handoffs(card.dependencies ?? [], [...card.waiting_for ?? [], ...card.reconciliation?.affected_dependencies ?? []],
+         pins?.manifest?.dependencies ?? []),
+      inputDigest: pins?.input_sha256,
+      executionHandoff: selectedCurrent && status.execution_evidence?.run_id === selectedRun
+         ? status.execution_evidence?.handoff : undefined,
+      inputProgress: status.input,
+      workerObservation: selectedCurrent && status.watchdog?.observation?.worker_activity?.run_id === selectedRun
+         ? status.watchdog?.observation : undefined,
+      verification: verificationForRun(status.verification_ledger, selectedRun),
+   };
+}

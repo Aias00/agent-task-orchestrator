@@ -4,7 +4,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 )
 
 // Layout uses the v2 state path and recognizes the earlier Go layout when

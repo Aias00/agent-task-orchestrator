@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 )
 
 // A group name identifies operator configuration. Only the listed ATO aliases

@@ -1,4 +1,4 @@
-import type { GitHubActivity, GitHubHeatmapDay, GitHubItem, GitHubProjectItem } from '../../board-data.ts';
+import type { GitHubActivity, GitHubHeatmapDay, GitHubItem, GitHubProjectItem } from '../../data/board-data.ts';
 
 export type HeatDimension = 'all' | 'commits' | 'prIssue';
 export type GitHubTab = 'overview' | 'items' | 'repositories';

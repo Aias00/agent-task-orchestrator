@@ -78,7 +78,7 @@
 
 ### 定向返工
 
-[普通父任务](../parent-child-tasks.md#repair-after-final-acceptance-fails)已经通过 `final_repair` 提示候选子任务。操作员先执行 `resume` 重建，再用 `input-add` 补充意见。新 Worker 可能在第二步前就启动。[团队工作流](go/team-workflow.md#分派与退修)已有退修预览与确认，可复用底层[父任务实现](../../internal/parent/graph.go)，让普通父任务也能使用。
+[普通父任务](../parent-child-tasks.md#repair-after-final-acceptance-fails)已经通过 `final_repair` 提示候选子任务。操作员先执行 `resume` 重建，再用 `input-add` 补充意见。新 Worker 可能在第二步前就启动。[团队工作流](go/team-workflow.md#分派与退修)已有退修预览与确认，可复用底层[父任务实现](../../internal/core/parent/graph.go)，让普通父任务也能使用。
 
 建议先支持最终验收失败后、原合同内的代码整改。环境恢复后用现有 `recheck` 复验，集成冲突沿用 `resolve`。
 
@@ -111,13 +111,13 @@
 
 ### 上下文治理与可视化
 
-[运行时](../../internal/runtime/material.go)目前为 Worker 启动提示词设置 128 KiB 的字节上限。[上下文清单](../../internal/ports/proof.go)记录材料类型、必需性、是否纳入、引用和可用的字节数，[派发事件](../../internal/storage/sqlite/run_dispatch.go)保存清单。首期只把这些事实展示出来，不改变装配顺序、预算或内容。
+[运行时](../../internal/core/runtime/material.go)目前为 Worker 启动提示词设置 128 KiB 的字节上限。[上下文清单](../../internal/core/ports/proof.go)记录材料类型、必需性、是否纳入、引用和可用的字节数，[派发事件](../../internal/infra/storage/sqlite/run_dispatch.go)保存清单。首期只把这些事实展示出来，不改变装配顺序、预算或内容。
 
 | 展示分组 | 典型材料 | 主控要核对的问题 |
 | --- | --- | --- |
 | 合同与有效输入 | 原始目标、授权、范围、验收项、已选输入修订 | 当前执行依据哪一版要求？ |
 | 当前阶段 | 依赖清单、已答问题、宿主失败回执、整改意见 | 本轮要解决的问题有没有纳入？ |
-| 历史交接 | 上轮交接摘要、[交接增量](../../internal/runtime/handoff_delta.go)、更早的证据引用 | 相比上一轮新增、替换或省略了什么？ |
+| 历史交接 | 上轮交接摘要、[交接增量](../../internal/core/runtime/handoff_delta.go)、更早的证据引用 | 相比上一轮新增、替换或省略了什么？ |
 
 按任务、代次、运行和轮次查看清单差异，按实际的 `Required` 与 `Included` 标记解释省略原因。分组只影响阅读，不能把恢复所需的交接材料降为可选。详情沿用[输入证据](task-surface.md#输入证据)的授权与绑定，区分宿主已组装、适配器已提供、运行时已确认、产物已覆盖。清单无法证明模型理解或执行了某条意见。
 
@@ -158,11 +158,11 @@
 
 对已人工标注的可见样本，分别统计「应提醒却被静默」占应提醒样本的比例，以及「应静默却建议发出」占应静默样本的比例。单列已选中但投递失败、重复送达、回复内容有误，以及缺少标签的样本。按问题实例和授权目的地比较，避免把发给不同责任人的必要提醒算成重复。没有反馈的事件不自动标成正确。
 
-**验收**　两个同时开始、分别耗时 20 和 30 分钟的子任务，显示该并行区间经过 30 分钟、累计 50 分钟。重复翻页不会多算，能从每次返工追到对应失败回执。复盘仅返回有权查看的脱敏信息，不修改[重试判断](../../internal/runtime/retry.go)或预算。
+**验收**　两个同时开始、分别耗时 20 和 30 分钟的子任务，显示该并行区间经过 30 分钟、累计 50 分钟。重复翻页不会多算，能从每次返工追到对应失败回执。复盘仅返回有权查看的脱敏信息，不修改[重试判断](../../internal/core/runtime/retry.go)或预算。
 
 ### 主动介入与静默策略
 
-目前有两条不同的路径。[飞书入口](../../internal/webhook/feishu.go)会筛选消息，[自然语言会话](../../internal/webhook/chat_worker.go)进入模型判断后可以回复、查询或请求执行，缺少明确的「无需回复」结果。运行中的任务则已有[通知模式](../notification-modes.md)、里程碑去重和[发送前复核](../../internal/observer/delivery.go)。`normal` 会检查里程碑变化，`verbose` 允许周期进度，`quiet` 抑制常规进度。
+目前有两条不同的路径。[飞书入口](../../internal/webhook/feishu.go)会筛选消息，[自然语言会话](../../internal/webhook/chat_worker.go)进入模型判断后可以回复、查询或请求执行，缺少明确的「无需回复」结果。运行中的任务则已有[通知模式](../notification-modes.md)、里程碑去重和[发送前复核](../../internal/controlplane/observer/delivery.go)。`normal` 会检查里程碑变化，`verbose` 允许周期进度，`quiet` 抑制常规进度。
 
 **先用确定性规则并行计算建议。** 在合成样例上分别回答三个问题。第一步判断消息与哪个任务、哪个责任人有关。第二步判断是否出现需要处理的新事实。第三步判断此刻应向谁解释或请求决定。命中职责范围只说明值得检查，不能授权派发、恢复、审批或发送消息。
 

@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react';
 import type { FocusEvent, MouseEvent } from 'react';
 import { Flame } from 'lucide-react';
-import type { GitHubHeatmapDay } from '@/board-data';
-import { useLocale } from '@/locale-provider';
+import type { GitHubHeatmapDay } from '@/data/board-data';
+import { useLocale } from '@/i18n/locale-provider';
 import {
    buildHeatmapGrid,
    formatMonthShort,

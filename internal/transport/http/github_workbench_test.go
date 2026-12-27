@@ -3,7 +3,7 @@ package http
 import (
 	"testing"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
 
 func TestBoardTaskOperationClassifiesGitHubOperations(t *testing.T) {

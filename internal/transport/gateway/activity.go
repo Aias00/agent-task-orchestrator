@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 )
 
 func (g *Gateway) queryActivity(ctx context.Context, caller ports.Caller, args map[string]any) (any, error) {

@@ -8,15 +8,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/parentactivity"
-	"github.com/Aias00/agent-task-orchestrator/internal/platform"
-	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
-	"github.com/Aias00/agent-task-orchestrator/internal/provider"
-	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
-	"github.com/Aias00/agent-task-orchestrator/internal/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/parent/activity"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/runtime"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 )
 
 func (q *LocalQueries) observeMember(ctx context.Context, c ports.Caller, req ports.StatusRequest, member *ports.ChildSnapshot, parentSpec ports.SHA256) error {

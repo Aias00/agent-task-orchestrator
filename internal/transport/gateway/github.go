@@ -3,7 +3,7 @@ package gateway
 import (
 	"context"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
 
 func (g *Gateway) github(ctx context.Context, caller ports.Caller, op ports.Operation, args map[string]any) (any, error) {

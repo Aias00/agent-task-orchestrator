@@ -6,11 +6,11 @@
 
 | 工作 | 使用入口 | 回归位置 |
 | --- | --- | --- |
-| 飞书与浏览器 | 在获准的会话查询任务状态，从任务链接打开个人操作页，使用自己的凭据回答或补充材料。 [飞书接入](feishu-webhook.md) · [任务投影](task-surface.md) | [投影及权限](../../internal/integrationtests/insights_channels_test.go) |
-| 事项和派发 | 在项目页建立事项或发布草稿，通过事项页填写仓库、规范、目标和交付条件。从回执打开根任务、图、成员执行和检查。 [工作台](issue-workbench.md) | [事项与派发回归](../../internal/integrationtests/issue_workbench_test.go) |
-| 团队分工与退修 | 配置版本化 Skill 和 Agent。在事项页选择模板、预览能力和绑定节点。对已发出的 DAG 查看产品证据、批准退修或按原键对账。 [团队工作流](go/team-workflow.md) | [图退修](../../internal/integrationtests/team_workflow_test.go) · [写锁边界](../../internal/application/lock_release_test.go) |
-| 自动化与 Git | 规则发布后由签名事件或外部调度器送入。使用事项的 Git 交付区域绑定 PR/MR、刷新 CI 或对账。创建需指定已推送的精确 head，使用各自 Git 供应商的读写凭据。 [操作指南](trigger-vcs.md) | [触发与权限](../../internal/integrationtests/trigger_vcs_test.go) · [外部回执](../../internal/application/trigger_vcs_test.go) |
-| 快照、预览与统计 | 捕获选定文件，在事项关联任务的环境中准备、启动、访问、停止或清理预览。从项目与事项页读取当前权限内的用量、费用和故障。 [资源说明](go/project-resources.md) · [统计与自托管](workbench-self-hosting.md) | [预览生命周期](../../internal/projectenv/project_resources_test.go) · [统计与时间线](../../internal/integrationtests/insights_channels_test.go) |
+| 飞书与浏览器 | 在获准的会话查询任务状态，从任务链接打开个人操作页，使用自己的凭据回答或补充材料。 [飞书接入](feishu-webhook.md) · [任务投影](task-surface.md) | [投影及权限](../../internal/testkit/integrationtests/insights_channels_test.go) |
+| 事项和派发 | 在项目页建立事项或发布草稿，通过事项页填写仓库、规范、目标和交付条件。从回执打开根任务、图、成员执行和检查。 [工作台](issue-workbench.md) | [事项与派发回归](../../internal/testkit/integrationtests/issue_workbench_test.go) |
+| 团队分工与退修 | 配置版本化 Skill 和 Agent。在事项页选择模板、预览能力和绑定节点。对已发出的 DAG 查看产品证据、批准退修或按原键对账。 [团队工作流](go/team-workflow.md) | [图退修](../../internal/testkit/integrationtests/team_workflow_test.go) · [写锁边界](../../internal/core/application/lock_release_test.go) |
+| 自动化与 Git | 规则发布后由签名事件或外部调度器送入。使用事项的 Git 交付区域绑定 PR/MR、刷新 CI 或对账。创建需指定已推送的精确 head，使用各自 Git 供应商的读写凭据。 [操作指南](trigger-vcs.md) | [触发与权限](../../internal/testkit/integrationtests/trigger_vcs_test.go) · [外部回执](../../internal/core/application/trigger_vcs_test.go) |
+| 快照、预览与统计 | 捕获选定文件，在事项关联任务的环境中准备、启动、访问、停止或清理预览。从项目与事项页读取当前权限内的用量、费用和故障。 [资源说明](go/project-resources.md) · [统计与自托管](workbench-self-hosting.md) | [预览生命周期](../../internal/controlplane/projectenv/project_resources_test.go) · [统计与时间线](../../internal/testkit/integrationtests/insights_channels_test.go) |
 
 ## 交付不同事项
 
@@ -47,16 +47,16 @@ REST 使用 `POST /api/v1/issues/{issue_id}/dispatches` 与 `GET /api/v1/issues/
 
 | 审阅项 | 实际入口和回归 |
 | --- | --- |
-| 人工验收门槛 | 工作台阶段推进及 `issue-dispatch` 从同一独立任务 run 和产物读取检查、审阅及人工决定。待人工验收只满足技术验证门槛。浏览器验收后才可推进 `passed` 阶段和续办，旧页面与旧回执不能授权新产物。 `TestCollaborationDeliveryStandaloneAcceptanceFromBrowser`。 [实现](../../internal/application/team_native.go) |
-| 附件来源授权 | 评论提交时保存实际提供内容的集群、节点和仓库绑定。下载对该来源复核授权、固定提交、路径和摘要。旧记录无来源时从仍有授权且可提供同一对象和摘要的仓库实读。两个节点同名仓库的回归撤销来源节点权限，另一节点仍授权但没有该提交，下载被拒绝。 `TestCollaborationDeliveryClusterPreviewAndGitAttachment`。 [实现](../../internal/cluster/project_resources.go) |
-| 独立任务退修对账 | 项目管理员在工作流调用 `reconcile_repair`，凭原批准键只读查找补充输入和恢复回执。在原批准人撤权及协作库排空后仍可登记已受理的恢复。没有发出的恢复可记录终止。回归核对一次启动、保留的输入和取消路径。 `TestCollaborationDeliveryStandaloneRepairResumesOriginalContract`。 [实现](../../internal/application/team_workflow.go) |
-| 退修待办标志 | v4 迁移重算旧的待办标志。已记录独立任务恢复或图修订回执的退修可以正常排空和关闭，真正未结算的批准继续阻止关闭。 `TestCollaborationDeliveryStandaloneRepairIndexUpgrade`、`TestCollaborationDeliveryPostgresStandaloneRepairIndexUpgrade`。 [实现](../../internal/storage/projectsql/team.go) |
-| 续办输入绑定 | 建立和发出派发意图时，分别核对原生产品记录中的输入修订和摘要。用覆盖补充材料的产物验证回执非空且精确匹配。已排队的旧产物在原任务重验后被拒绝，新产物验收后可派发。 `TestCollaborationDeliveryStandaloneAcceptanceFromBrowser`。 [实现](../../internal/application/project_continuation.go) |
-| 派发能力复核 | 实际约束合并固定 Agent 版本和分工要求。排队后仅 Agent 配置声明的 `live_input` 见证消失，或同一节点换了实例时，拒绝派发。 `TestCollaborationDeliveryFrozenAgentCapabilityRecheck`。 [实现](../../internal/application/team_placement.go) |
-| PR 明确拒绝 | GitHub 的结构化「分支间无提交」422 结束本次写入意图并释放创建绑定。修正后用新键提交同一 head/base。响应丢失按原关联标记查回，避免二次创建。 `TestCollaborationDeliveryVCSReplayAndReconciliation`。 [当前 VCS 写入入口](../../internal/application/project_vcs.go) |
-| Linux 预览诊断 | `TestCollaborationDeliveryLinuxPreviewProbeLayout` 验证生产诊断命令的挂载参数，用合成文件权限核对只读探针、可写工作区与运行目录，并覆盖挂载缺失、宿主路径可见和探针可写三种失败。`TestCollaborationDeliveryPreviewRejectsFailedDiagnosis` 经节点启动入口核对诊断不可用时预览命令未执行、内容不可读。`TestCollaborationDeliveryLinuxNativePreview` 经正常节点入口核对原生启动、内容读取、停止和清理，需要启用 AppArmor 并加载 ATO 配置的 bubblewrap 宿主。 [实现](../../internal/platform/sandbox.go) · [Linux 部署](../ubuntu.md) |
-| 旧启动键重放 | 节点保留每个启动键与代次的原始回执。工作台回归在节点启动成功后丢失协作回执，再启动并清理另一代，重放旧键仍保持清理结果。 `TestCollaborationDeliveryStartReplayAcrossLaunches`、`TestCollaborationDeliveryWorkbench`。 [实现](../../internal/projectenv/node.go) |
-| 预览调用与并发写 | 资源入口在短事务内冻结作用对象，复核授权后在事务外调用节点，再按原键结算。合成节点阻塞期间，另一个项目仍可撤销成员和建立新事项。 `TestCollaborationDeliveryClusterPreviewAndGitAttachment`。 [实现](../../internal/application/project_resources.go) |
+| 人工验收门槛 | 工作台阶段推进及 `issue-dispatch` 从同一独立任务 run 和产物读取检查、审阅及人工决定。待人工验收只满足技术验证门槛。浏览器验收后才可推进 `passed` 阶段和续办，旧页面与旧回执不能授权新产物。 `TestCollaborationDeliveryStandaloneAcceptanceFromBrowser`。 [实现](../../internal/core/application/team_native.go) |
+| 附件来源授权 | 评论提交时保存实际提供内容的集群、节点和仓库绑定。下载对该来源复核授权、固定提交、路径和摘要。旧记录无来源时从仍有授权且可提供同一对象和摘要的仓库实读。两个节点同名仓库的回归撤销来源节点权限，另一节点仍授权但没有该提交，下载被拒绝。 `TestCollaborationDeliveryClusterPreviewAndGitAttachment`。 [实现](../../internal/controlplane/cluster/project_resources.go) |
+| 独立任务退修对账 | 项目管理员在工作流调用 `reconcile_repair`，凭原批准键只读查找补充输入和恢复回执。在原批准人撤权及协作库排空后仍可登记已受理的恢复。没有发出的恢复可记录终止。回归核对一次启动、保留的输入和取消路径。 `TestCollaborationDeliveryStandaloneRepairResumesOriginalContract`。 [实现](../../internal/core/application/team_workflow.go) |
+| 退修待办标志 | v4 迁移重算旧的待办标志。已记录独立任务恢复或图修订回执的退修可以正常排空和关闭，真正未结算的批准继续阻止关闭。 `TestCollaborationDeliveryStandaloneRepairIndexUpgrade`、`TestCollaborationDeliveryPostgresStandaloneRepairIndexUpgrade`。 [实现](../../internal/infra/storage/projectsql/team.go) |
+| 续办输入绑定 | 建立和发出派发意图时，分别核对原生产品记录中的输入修订和摘要。用覆盖补充材料的产物验证回执非空且精确匹配。已排队的旧产物在原任务重验后被拒绝，新产物验收后可派发。 `TestCollaborationDeliveryStandaloneAcceptanceFromBrowser`。 [实现](../../internal/core/application/project_continuation.go) |
+| 派发能力复核 | 实际约束合并固定 Agent 版本和分工要求。排队后仅 Agent 配置声明的 `live_input` 见证消失，或同一节点换了实例时，拒绝派发。 `TestCollaborationDeliveryFrozenAgentCapabilityRecheck`。 [实现](../../internal/core/application/team_placement.go) |
+| PR 明确拒绝 | GitHub 的结构化「分支间无提交」422 结束本次写入意图并释放创建绑定。修正后用新键提交同一 head/base。响应丢失按原关联标记查回，避免二次创建。 `TestCollaborationDeliveryVCSReplayAndReconciliation`。 [当前 VCS 写入入口](../../internal/core/application/project_vcs.go) |
+| Linux 预览诊断 | `TestCollaborationDeliveryLinuxPreviewProbeLayout` 验证生产诊断命令的挂载参数，用合成文件权限核对只读探针、可写工作区与运行目录，并覆盖挂载缺失、宿主路径可见和探针可写三种失败。`TestCollaborationDeliveryPreviewRejectsFailedDiagnosis` 经节点启动入口核对诊断不可用时预览命令未执行、内容不可读。`TestCollaborationDeliveryLinuxNativePreview` 经正常节点入口核对原生启动、内容读取、停止和清理，需要启用 AppArmor 并加载 ATO 配置的 bubblewrap 宿主。 [实现](../../internal/infra/platform/sandbox.go) · [Linux 部署](../ubuntu.md) |
+| 旧启动键重放 | 节点保留每个启动键与代次的原始回执。工作台回归在节点启动成功后丢失协作回执，再启动并清理另一代，重放旧键仍保持清理结果。 `TestCollaborationDeliveryStartReplayAcrossLaunches`、`TestCollaborationDeliveryWorkbench`。 [实现](../../internal/controlplane/projectenv/node.go) |
+| 预览调用与并发写 | 资源入口在短事务内冻结作用对象，复核授权后在事务外调用节点，再按原键结算。合成节点阻塞期间，另一个项目仍可撤销成员和建立新事项。 `TestCollaborationDeliveryClusterPreviewAndGitAttachment`。 [实现](../../internal/core/application/project_resources.go) |
 
 ## 最终集成复核
 

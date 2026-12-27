@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/platformprobe"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform/probe"
 )
 
 func runWorkerProbe(ctx context.Context, opts Options, args []string) int {

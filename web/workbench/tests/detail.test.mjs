@@ -6,13 +6,13 @@ import { setImmediate } from 'node:timers/promises';
 import { createElement, isValidElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
-import * as boardData from '../src/board-data.ts';
-import * as boardModel from '../src/board-model.ts';
-import * as locale from '../src/locale.ts';
-import * as taskData from '../src/task-data.ts';
-import * as standaloneDelivery from '../src/standalone-delivery.ts';
-import * as workerEvidence from '../src/worker-evidence.ts';
-import { fourQuestions } from '../src/four-questions-model.ts';
+import * as boardData from '../src/data/board-data.ts';
+import * as boardModel from '../src/model/board-model.ts';
+import * as locale from '../src/i18n/locale.ts';
+import * as taskData from '../src/data/task-data.ts';
+import * as standaloneDelivery from '../src/model/standalone-delivery.ts';
+import * as workerEvidence from '../src/model/worker-evidence.ts';
+import { fourQuestions } from '../src/model/four-questions-model.ts';
 
 const require = createRequire(import.meta.url);
 const Button = () => null;
@@ -25,16 +25,16 @@ const linkFor = ({ run_id }) => '#' + run_id;
 // Exercise the detail components' JSX and callback state with the locked
 // compiler. Stub surrounding UI and leave DOM behavior to the browser fixtures.
 function loadDetail(name, imports) {
-   const source = readFileSync(new URL(`../src/components/common/issues/details/${name}.tsx`, import.meta.url), 'utf8');
+   const source = readFileSync(new URL(`../src/components/task/${name}.tsx`, import.meta.url), 'utf8');
    const { outputText } = ts.transpileModule(source, { compilerOptions: {
       module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX,
    } });
    const dependencies = {
-      '@/board-data': boardData,
-      '@/board-model': boardModel,
-      '@/worker-evidence': workerEvidence,
-      '@/locale': locale,
-      '@/locale-provider': { useLocale: () => localeContext },
+      '@/data/board-data': boardData,
+      '@/model/board-model': boardModel,
+      '@/model/worker-evidence': workerEvidence,
+      '@/i18n/locale': locale,
+      '@/i18n/locale-provider': { useLocale: () => localeContext },
       '@/components/ui/button': { Button },
       './preflight': { PlannedHandoffs: stub },
       './execution-result': { ExecutionResultPanel: stub },
@@ -248,7 +248,7 @@ test('input submission conflict refreshes revisions and retains the draft', asyn
       },
    };
    const render = mount((react) => {
-      const { Assignment } = loadDetail('assignment', { react, '@/use-board': {}, '../issue-grid': {} });
+      const { Assignment } = loadDetail('assignment', { react, '@/hooks/use-board': {}, '../board/issue-grid': {} });
       const input = Assignment(props).props.children[1];
       return () => input.type(input.props);
    }, true);
@@ -273,7 +273,7 @@ test('parent detail binds continuation requests and pagination state to the curr
    const calls = [];
    const assignment = loadDetail('assignment', {
       react: { useState: (...args) => hooks.useState(...args), useEffect: stub },
-      '@/use-board': { useBoard: (...args) => { calls.push(args); return {}; } },
+      '@/hooks/use-board': { useBoard: (...args) => { calls.push(args); return {}; } }, '../board/issue-grid': {},
       '../issue-grid': { PhaseBadge: stub },
    });
    const { default: IssueDetails } = loadDetail('issue-details', {
@@ -281,7 +281,7 @@ test('parent detail binds continuation requests and pagination state to the curr
       './live-activity': { LiveActivity: stub },
       './issue-properties-panel': { IssuePropertiesPanel: stub },
       './run-evidence': { RunEvidence: stub },
-      '@/execution-labels': {},
+      '@/model/execution-labels': {},
    });
    let hooks;
    const mountAssignments = () => mount((state) => (props) => {
@@ -351,9 +351,9 @@ test('run evidence refresh replaces stale first-page data and preserves explicit
    };
    const render = mount((react) => loadDetail('run-evidence', {
       react,
-      '@/task-data': taskData,
-      '@/execution-labels': {},
-      '@/insights-data': { money: stub },
+      '@/data/task-data': taskData,
+      '@/model/execution-labels': {},
+      '@/data/insights-data': { money: stub },
       './activity-feed': { ActivityFeed },
    }).RunEvidence);
    const props = { run, data, target, linkFor, onDenied: assert.fail };
@@ -403,9 +403,9 @@ test('run evidence retries the saved cursor after automatic and explicit source 
    };
    const render = mount((react) => loadDetail('run-evidence', {
       react,
-      '@/task-data': taskData,
-      '@/execution-labels': {},
-      '@/insights-data': { money: stub },
+      '@/data/task-data': taskData,
+      '@/model/execution-labels': {},
+      '@/data/insights-data': { money: stub },
       './activity-feed': { ActivityFeed },
    }).RunEvidence);
    const props = { run, data, target, linkFor, onDenied: assert.fail };
@@ -487,7 +487,7 @@ test('W6-3 delivery shows independent evidence and reloads the authorized report
       const t = locale.translator(language);
       const useLocale = () => ({ t, formatTime: (value) => locale.timeLabel(value, language, t), formatList: (items) => items.join(', ') });
       const evidence = loadDetail('standalone-delivery', {
-         '@/locale-provider': { useLocale }, '@/standalone-delivery': standaloneDelivery,
+         '@/i18n/locale-provider': { useLocale }, '@/model/standalone-delivery': standaloneDelivery,
       });
       const { default: IssueDetails } = loadDetail('issue-details', {
          './assignment': { Assignment: stub },
@@ -495,7 +495,7 @@ test('W6-3 delivery shows independent evidence and reloads the authorized report
          './run-evidence': { RunEvidence: stub },
          './standalone-delivery': evidence,
          './live-activity': { LiveActivity: stub },
-         '@/locale-provider': { useLocale },
+         '@/i18n/locale-provider': { useLocale },
       });
       return renderToStaticMarkup(createElement(IssueDetails, { detail, target, data, linkFor }));
    }

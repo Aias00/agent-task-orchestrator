@@ -3,7 +3,7 @@ package catalog
 import (
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
 
 func IsWorkerVersionOperation(op ports.Operation) bool {

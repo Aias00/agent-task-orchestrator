@@ -6,9 +6,9 @@ import (
 	"errors"
 	"os"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 func (q *LocalQueries) attemptDiff(ctx context.Context, binding ports.TaskBinding, row ports.TaskRecord, active *ports.RunRecord, selector ports.AttemptSelector, stat bool) (ports.DiffView, error) {

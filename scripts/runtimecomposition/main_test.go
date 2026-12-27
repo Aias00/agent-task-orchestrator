@@ -10,18 +10,18 @@ import (
 func TestCheckAllowsHostConstructionAndRuntimeFixtures(t *testing.T) {
 	root := fixture(t, map[string]string{
 		"internal/transport/host/executor.go": `package host
-import rt "example.org/ato/internal/runtime"
+import rt "example.org/ato/internal/core/runtime"
 func newExecutor() *rt.Executor { return &rt.Executor{Rows: 1} }`,
-		"internal/runtime/executor_test.go": `package runtime
+		"internal/core/runtime/executor_test.go": `package runtime
 var _ = Executor{Rows: 1}`,
-		"internal/runtime/executor_external_test.go": `package runtime_test
-import . "example.org/ato/internal/runtime"
+		"internal/core/runtime/executor_external_test.go": `package runtime_test
+import . "example.org/ato/internal/core/runtime"
 func configure() { e := &Executor{}; e.Rows = 1 }`,
-		"internal/integrationtests/composition_test.go": `package integrationtests
-import rt "example.org/ato/internal/runtime"
+		"internal/testkit/integrationtests/composition_test.go": `package integrationtests
+import rt "example.org/ato/internal/core/runtime"
 func configure() { e := &rt.Executor{}; e.Workers = nil }`,
 		"internal/consumer/inspect.go": `package consumer
-import rt "example.org/ato/internal/runtime"
+import rt "example.org/ato/internal/core/runtime"
 func inspect(executor *rt.Executor) int { return executor.Rows }
 func shadow(executor *rt.Executor) {
 	if executor := new(struct{ Rows int }); executor.Rows == 0 {
@@ -37,11 +37,11 @@ func shadow(executor *rt.Executor) {
 func TestCheckReportsResolvedLiteralsAndWrites(t *testing.T) {
 	root := fixture(t, map[string]string{
 		"internal/consumer/fixture.go": `package consumer
-import rt "example.org/ato/internal/runtime"
+import rt "example.org/ato/internal/core/runtime"
 type fixture struct { executor *rt.Executor }
 func (f fixture) current() *rt.Executor { return f.executor }`,
 		"internal/consumer/composition_test.go": `package consumer
-import alias "example.org/ato/internal/runtime"
+import alias "example.org/ato/internal/core/runtime"
 type executorAlias = alias.Executor
 var _ = &executorAlias{
 	Rows: 1,
@@ -58,25 +58,25 @@ func wire(holder fixture) {
 func rewire(holder fixture) {
 	holder.executor.Rows++
 }`,
-		"internal/integrationtests/helper.go": `package integrationtests
-import rt "example.org/ato/internal/runtime"
+		"internal/testkit/integrationtests/helper.go": `package integrationtests
+import rt "example.org/ato/internal/core/runtime"
 func unexpected(executor *rt.Executor) *int { return &executor.Rows }`,
 		"internal/consumer/external_test.go": `package consumer_test
-import . "example.org/ato/internal/runtime"
+import . "example.org/ato/internal/core/runtime"
 var _ = Executor{}
 var _ = "Executor{Rows: 3}"`,
-		"internal/runtime/extra/composition.go": `package extra
-import "example.org/ato/internal/runtime"
+		"internal/core/runtime/extra/composition.go": `package extra
+import "example.org/ato/internal/core/runtime"
 var _ = runtime.Executor{}`,
 		"internal/transport/host/executor.go": `package host
-import rt "example.org/ato/internal/runtime"
+import rt "example.org/ato/internal/core/runtime"
 func newExecutor(e *rt.Executor) *rt.Executor {
 	e.Rows = 1
 	return &rt.Executor{}
 }
 func other() *rt.Executor { return &rt.Executor{} }`,
 		"internal/transport/other/executor.go": `package other
-import rt "example.org/ato/internal/runtime"
+import rt "example.org/ato/internal/core/runtime"
 func newExecutor() *rt.Executor { return &rt.Executor{} }`,
 	})
 	want := []string{
@@ -88,8 +88,8 @@ func newExecutor() *rt.Executor { return &rt.Executor{} }`,
 		"internal/consumer/composition_test.go:13: wire runtime.Executor.Rows",
 		"internal/consumer/cross_file_test.go:3: wire runtime.Executor.Rows",
 		"internal/consumer/external_test.go:3: construct runtime.Executor",
-		"internal/integrationtests/helper.go:3: wire runtime.Executor.Rows",
-		"internal/runtime/extra/composition.go:3: construct runtime.Executor",
+		"internal/core/runtime/extra/composition.go:3: construct runtime.Executor",
+		"internal/testkit/integrationtests/helper.go:3: wire runtime.Executor.Rows",
 		"internal/transport/host/executor.go:4: wire runtime.Executor.Rows",
 		"internal/transport/host/executor.go:7: construct runtime.Executor",
 		"internal/transport/other/executor.go:3: construct runtime.Executor",
@@ -100,7 +100,7 @@ func newExecutor() *rt.Executor { return &rt.Executor{} }`,
 func TestCheckBoundsExistingBootstrapWiring(t *testing.T) {
 	root := fixture(t, map[string]string{
 		"internal/transport/host/bootstrap.go": `package host
-import rt "example.org/ato/internal/runtime"
+import rt "example.org/ato/internal/core/runtime"
 func Bootstrap(services struct{ Executor *rt.Executor }, cfg struct{ Guest *int }) {
 	services.Executor.GuestTestConfigured = cfg.Guest != nil
 	services.Executor.GuestTestConfigured = cfg.Guest != nil
@@ -137,7 +137,7 @@ func fixture(t *testing.T, files map[string]string) string {
 	t.Helper()
 	root := t.TempDir()
 	files["go.mod"] = "module example.org/ato\n\ngo 1.25.0\n"
-	files["internal/runtime/executor.go"] = `package runtime
+	files["internal/core/runtime/executor.go"] = `package runtime
 type Executor struct {
 	Rows int
 	Workers map[string]int

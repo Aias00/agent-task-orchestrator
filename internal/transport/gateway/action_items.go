@@ -3,7 +3,7 @@ package gateway
 import (
 	"context"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
 
 func (g *Gateway) queryActionItems(ctx context.Context, c ports.Caller, args map[string]any) (any, error) {

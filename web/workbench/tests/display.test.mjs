@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { boardColumn, temporalSorts, visibleGroups } from '../src/board-model.ts';
-import { displayPage, endedColumn, ENDED_COLUMN_COLLAPSE_THRESHOLD } from '../src/display-model.ts';
+import { boardColumn, temporalSorts, visibleGroups } from '../src/model/board-model.ts';
+import { displayPage, endedColumn, ENDED_COLUMN_COLLAPSE_THRESHOLD } from '../src/model/display-model.ts';
 import {
    defaultBrowserDisplay, displayCollection, displayStorageKey, namedDisplay, readDisplays, writeDisplays,
-} from '../src/display-preferences.ts';
-import { openSavedView, saveView } from '../src/insights-data.ts';
+} from '../src/model/display-preferences.ts';
+import { openSavedView, saveView } from '../src/data/insights-data.ts';
 
 test('ended column folds only overflow and keeps the first ten in display order', () => {
    assert.equal(ENDED_COLUMN_COLLAPSE_THRESHOLD, 10);

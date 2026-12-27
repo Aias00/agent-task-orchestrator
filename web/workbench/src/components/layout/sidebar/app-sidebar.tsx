@@ -1,7 +1,7 @@
 import type { MouseEvent } from 'react';
-import { useLocale } from '@/locale-provider';
+import { useLocale } from '@/i18n/locale-provider';
 import { Boxes, FolderKanban, Github, Inbox, LogOut, Moon, Sun, Workflow, X } from 'lucide-react';
-import { viewTitles, type View } from '@/board-routes';
+import { viewTitles, type View } from '@/model/board-routes';
 import { AtoLogo } from '@/components/layout/ato-logo';
 import { Button } from '@/components/ui/button';
 import { SheetClose } from '@/components/ui/sheet';

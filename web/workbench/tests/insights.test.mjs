@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { createHTTPData, BoardRequestError } from '../src/board-data.ts';
-import { defaultDisplay, money, openSavedView, saveView, usageCoverage } from '../src/insights-data.ts';
-import { readTask } from '../src/task-data.ts';
-import { translator } from '../src/locale.ts';
+import { createHTTPData, BoardRequestError } from '../src/data/board-data.ts';
+import { defaultDisplay, money, openSavedView, saveView, usageCoverage } from '../src/data/insights-data.ts';
+import { readTask } from '../src/data/task-data.ts';
+import { translator } from '../src/i18n/locale.ts';
 
 const origin = 'https://ato.invalid';
 const base = '/cluster/workbench/api/v1/';

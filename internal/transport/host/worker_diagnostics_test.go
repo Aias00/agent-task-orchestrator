@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
-	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/gitops"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 func TestLocalDoctorCodexComponentDisclosure(t *testing.T) {

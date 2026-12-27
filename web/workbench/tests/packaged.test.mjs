@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import { posix } from 'node:path';
 import test from 'node:test';
-import { mountPaths, readRoute, routeHref } from '../src/board-routes.ts';
+import { mountPaths, readRoute, routeHref } from '../src/model/board-routes.ts';
 
 const origin = 'https://ato.invalid';
 const mount = '/cluster/workbench/board/';

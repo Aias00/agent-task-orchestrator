@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BoardRequestError, canKeepPreviousPage, createHTTPData, normalizeBoard, preferBoardPage } from '../src/board-data.ts';
-import { insightsBreakdown } from '../src/board-insights.ts';
-import { listLabel, timeLabel, translator } from '../src/locale.ts';
-import { boardColumn, boardColumns, canAppearInInbox, currentIntervention, gapText, hostCheckProgress, sameTask, visibleGroups } from '../src/board-model.ts';
-import { activeFilterCount, readRoute, routeHref } from '../src/board-routes.ts';
-import { readContextManifest, readTask, readTimeline, readUsage } from '../src/task-data.ts';
+import { BoardRequestError, canKeepPreviousPage, createHTTPData, normalizeBoard, preferBoardPage } from '../src/data/board-data.ts';
+import { insightsBreakdown } from '../src/model/board-insights.ts';
+import { listLabel, timeLabel, translator } from '../src/i18n/locale.ts';
+import { boardColumn, boardColumns, canAppearInInbox, currentIntervention, gapText, hostCheckProgress, sameTask, visibleGroups } from '../src/model/board-model.ts';
+import { activeFilterCount, readRoute, routeHref } from '../src/model/board-routes.ts';
+import { readContextManifest, readTask, readTimeline, readUsage } from '../src/data/task-data.ts';
 
 const zh = translator('zh-CN');
 const zhTime = (value) => timeLabel(value, 'zh-CN', zh);

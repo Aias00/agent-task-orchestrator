@@ -14,10 +14,10 @@ import {
    Search,
    X,
 } from 'lucide-react';
-import type { GitHubItem, GitHubProjectItem } from '@/board-data';
+import type { GitHubItem, GitHubProjectItem } from '@/data/board-data';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { useLocale } from '@/locale-provider';
+import { useLocale } from '@/i18n/locale-provider';
 import {
    DEFAULT_REPO_COLOR,
    filterTrackedItems,

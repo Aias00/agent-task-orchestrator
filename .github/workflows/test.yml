@@ -55,9 +55,9 @@ jobs:
         run: |
           all=$(go list ./...)
           module=$(go list -m)
-          cluster=("$module/cmd/ato" "$module/internal/cluster" "$module/internal/storage/postgres")
-          sqlite=("$module/internal/storage/sqlite")
-          integration=("$module/internal/integrationtests" "$module/internal/gitops")
+          cluster=("$module/cmd/ato" "$module/internal/controlplane/cluster" "$module/internal/infra/storage/postgres")
+          sqlite=("$module/internal/infra/storage/sqlite")
+          integration=("$module/internal/testkit/integrationtests" "$module/internal/core/gitops")
           dedicated=("${cluster[@]}" "${sqlite[@]}" "${integration[@]}")
           fast=$(printf '%s\n' "$all" | grep -vFx -f <(printf '%s\n' "${dedicated[@]}"))
           diff -u <(printf '%s\n' "$all" | sort) <(printf '%s\n' "$fast" "${dedicated[@]}" | sort)

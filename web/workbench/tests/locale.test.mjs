@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BoardRequestError, responsibleLabel } from '../src/board-data.ts';
-import { phaseInfo } from '../src/board-model.ts';
-import { executionNextStep, executionStatus } from '../src/execution-labels.ts';
-import { chooseLocale, errorNotice, listLabel, timeLabel, translator } from '../src/locale.ts';
-import { messages } from '../src/messages.ts';
+import { BoardRequestError, responsibleLabel } from '../src/data/board-data.ts';
+import { phaseInfo } from '../src/model/board-model.ts';
+import { executionNextStep, executionStatus } from '../src/model/execution-labels.ts';
+import { chooseLocale, errorNotice, listLabel, timeLabel, translator } from '../src/i18n/locale.ts';
+import { messages } from '../src/i18n/messages.ts';
 
 const en = translator('en');
 const zh = translator('zh-CN');

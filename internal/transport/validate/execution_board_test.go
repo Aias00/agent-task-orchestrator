@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
 
 func requireUsageErr(t *testing.T, err error, label string) {

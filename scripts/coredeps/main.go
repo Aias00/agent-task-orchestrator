@@ -14,19 +14,19 @@ import (
 )
 
 var corePackages = []string{
-	"internal/ports", "internal/contract", "internal/task", "internal/parent", "internal/runtime", "internal/application",
-	"internal/verification", "internal/gitops",
+	"internal/core",
 }
 
 var contractCorePackages = []string{
-	"internal/task", "internal/parent", "internal/runtime", "internal/verification", "internal/gitops",
+	"internal/core/task", "internal/core/parent", "internal/core/runtime", "internal/core/verification", "internal/core/gitops",
 }
 
 var sourceRoots = []string{
-	"internal/ports", "internal/contract", "internal/task", "internal/parent", "internal/runtime", "internal/application",
-	"internal/verification", "internal/gitops",
-	"internal/cluster", "internal/projectenv", "internal/observer", "internal/presentation",
-	"internal/storage", "internal/provider", "internal/webhook", "internal/transport",
+	"internal/core",
+	"internal/controlplane",
+	"internal/infra",
+	"internal/webhook",
+	"internal/transport",
 }
 
 var compositionRoots = []string{"internal/transport/host"}
@@ -36,54 +36,54 @@ var compositionRoots = []string{"internal/transport/host"}
 var legacyImports = map[string][]string{
 	// Move the shared credential naming and classification rules into a leaf
 	// package before removing this exception.
-	"internal/contract/worker_blocker.go":               {"internal/credential"},
-	"internal/cluster/acceptance_sources.go":            {"internal/presentation"},
-	"internal/cluster/action_items.go":                  {"internal/transport/auth"},
-	"internal/cluster/execution_board.go":               {"internal/transport/auth"},
-	"internal/cluster/grants.go":                        {"internal/transport/catalog"},
-	"internal/cluster/queries.go":                       {"internal/presentation"},
-	"internal/cluster/query_evidence.go":                {"internal/presentation"},
-	"internal/cluster/rpc.go":                           {"internal/transport/envelope"},
-	"internal/cluster/worker_blocker.go":                {"internal/presentation"},
+	"internal/core/contract/worker_blocker.go":            {"internal/infra/credential"},
+	"internal/controlplane/cluster/acceptance_sources.go": {"internal/controlplane/presentation"},
+	"internal/controlplane/cluster/action_items.go":       {"internal/transport/auth"},
+	"internal/controlplane/cluster/execution_board.go":    {"internal/transport/auth"},
+	"internal/controlplane/cluster/grants.go":             {"internal/transport/catalog"},
+	"internal/controlplane/cluster/queries.go":            {"internal/controlplane/presentation"},
+	"internal/controlplane/cluster/query_evidence.go":     {"internal/controlplane/presentation"},
+	"internal/controlplane/cluster/rpc.go":                {"internal/transport/envelope"},
+	"internal/controlplane/cluster/worker_blocker.go":     {"internal/controlplane/presentation"},
 
 	// These edges are retained while the existing Core implementation still
 	// uses the persistence record helpers and provider implementations directly.
 	// Keep each exception attached to one source file so a new edge cannot hide
 	// behind a package-wide allowlist.
-	"internal/task/action_items.go":                {"internal/storage/record"},
-	"internal/task/execution/execution_facts.go":   {"internal/storage/record"},
-	"internal/runtime/native.go":                   {"internal/provider"},
-	"internal/runtime/worker.go":                   {"internal/provider"},
-	"internal/application/team_resources.go":       {"internal/provider"},
-	"internal/application/team_placement.go":       {"internal/provider"},
-	"internal/application/team_native.go":          {"internal/storage/record"},
-	"internal/application/project_continuation.go": {"internal/storage/record"},
-	"internal/application/control.go":              {"internal/storage/record"},
-	"internal/parent/worker_activity.go":           {"internal/storage/record"},
-	"internal/parent/terminal_cleanup.go":          {"internal/storage/record"},
-	"internal/parent/state.go":                     {"internal/storage/record"},
-	"internal/parent/service.go":                   {"internal/storage/record"},
-	"internal/parent/requirement_coverage.go":      {"internal/storage/record"},
-	"internal/parent/readmission.go":               {"internal/storage/record"},
-	"internal/parent/pending_acceptance.go":        {"internal/storage/record"},
-	"internal/parent/local_driver.go":              {"internal/storage/record"},
-	"internal/parent/local.go":                     {"internal/storage/record"},
-	"internal/parent/legacy_query.go":              {"internal/storage/record"},
-	"internal/parent/host_check.go":                {"internal/storage/record"},
-	"internal/parent/graph.go":                     {"internal/storage/record"},
-	"internal/parent/git.go":                       {"internal/storage/record"},
-	"internal/parent/final_review_evidence.go":     {"internal/storage/record"},
-	"internal/parent/engine.go":                    {"internal/storage/record"},
-	"internal/parent/dependency_evidence.go":       {"internal/storage/record"},
-	"internal/parent/decision.go":                  {"internal/storage/record"},
-	"internal/parent/control.go":                   {"internal/storage/record"},
-	"internal/parent/conflict_repair.go":           {"internal/storage/record"},
-	"internal/parent/cleanup.go":                   {"internal/storage/record"},
-	"internal/parent/action_items.go":              {"internal/storage/record"},
-	"internal/parent/acceptance_candidate.go":      {"internal/storage/record"},
-	"internal/verification/checks.go":              {"internal/provider"},
-	"internal/verification/package.go":             {"internal/provider"},
-	"internal/verification/host_check_receipt.go":  {"internal/storage/record"},
+	"internal/core/task/action_items.go":                {"internal/infra/storage/record"},
+	"internal/core/task/execution/execution_facts.go":   {"internal/infra/storage/record"},
+	"internal/core/runtime/native.go":                   {"internal/infra/provider"},
+	"internal/core/runtime/worker.go":                   {"internal/infra/provider"},
+	"internal/core/application/team_resources.go":       {"internal/infra/provider"},
+	"internal/core/application/team_placement.go":       {"internal/infra/provider"},
+	"internal/core/application/team_native.go":          {"internal/infra/storage/record"},
+	"internal/core/application/project_continuation.go": {"internal/infra/storage/record"},
+	"internal/core/application/control.go":              {"internal/infra/storage/record"},
+	"internal/core/parent/worker_activity.go":           {"internal/infra/storage/record"},
+	"internal/core/parent/terminal_cleanup.go":          {"internal/infra/storage/record"},
+	"internal/core/parent/state.go":                     {"internal/infra/storage/record"},
+	"internal/core/parent/service.go":                   {"internal/infra/storage/record"},
+	"internal/core/parent/requirement_coverage.go":      {"internal/infra/storage/record"},
+	"internal/core/parent/readmission.go":               {"internal/infra/storage/record"},
+	"internal/core/parent/pending_acceptance.go":        {"internal/infra/storage/record"},
+	"internal/core/parent/local_driver.go":              {"internal/infra/storage/record"},
+	"internal/core/parent/local.go":                     {"internal/infra/storage/record"},
+	"internal/core/parent/legacy_query.go":              {"internal/infra/storage/record"},
+	"internal/core/parent/host_check.go":                {"internal/infra/storage/record"},
+	"internal/core/parent/graph.go":                     {"internal/infra/storage/record"},
+	"internal/core/parent/git.go":                       {"internal/infra/storage/record"},
+	"internal/core/parent/final_review_evidence.go":     {"internal/infra/storage/record"},
+	"internal/core/parent/engine.go":                    {"internal/infra/storage/record"},
+	"internal/core/parent/dependency_evidence.go":       {"internal/infra/storage/record"},
+	"internal/core/parent/decision.go":                  {"internal/infra/storage/record"},
+	"internal/core/parent/control.go":                   {"internal/infra/storage/record"},
+	"internal/core/parent/conflict_repair.go":           {"internal/infra/storage/record"},
+	"internal/core/parent/cleanup.go":                   {"internal/infra/storage/record"},
+	"internal/core/parent/action_items.go":              {"internal/infra/storage/record"},
+	"internal/core/parent/acceptance_candidate.go":      {"internal/infra/storage/record"},
+	"internal/core/verification/checks.go":              {"internal/infra/provider"},
+	"internal/core/verification/package.go":             {"internal/infra/provider"},
+	"internal/core/verification/host_check_receipt.go":  {"internal/infra/storage/record"},
 }
 
 func main() {
@@ -185,31 +185,31 @@ func restrictedImport(source, dependency string) bool {
 		return false
 	}
 
-	if inLayers(source, "internal/contract") {
+	if inLayers(source, "internal/core/contract") {
 		return inLayers(dependency, contractCorePackages...) ||
-			inLayers(dependency, "internal/credential", "internal/application", "internal/cluster",
-				"internal/storage", "internal/provider", "internal/observer", "internal/webhook",
-				"internal/presentation", "internal/transport")
+			inLayers(dependency, "internal/infra/credential", "internal/core/application",
+				"internal/controlplane", "internal/infra/storage", "internal/infra/provider",
+				"internal/webhook", "internal/transport")
 	}
 
 	if inLayers(source, corePackages...) {
-		return inLayers(dependency, "internal/presentation", "internal/transport", "internal/storage",
-			"internal/provider", "internal/webhook", "internal/cluster",
-			"internal/projectenv", "internal/observer")
+		return inLayers(dependency, "internal/controlplane", "internal/transport",
+			"internal/infra/storage", "internal/infra/provider", "internal/webhook")
 	}
 
-	if inLayers(source, "internal/cluster", "internal/projectenv", "internal/observer", "internal/presentation") {
+	if inLayers(source, "internal/controlplane") {
 		if concreteStorageImport(dependency) {
 			return true
 		}
-		return inLayers(dependency, "internal/presentation", "internal/transport")
+		return inLayers(dependency, "internal/controlplane/presentation", "internal/transport")
 	}
 
-	return inLayers(source, "internal/storage") && inLayers(dependency, "internal/presentation", "internal/transport")
+	return inLayers(source, "internal/infra/storage") &&
+		inLayers(dependency, "internal/controlplane/presentation", "internal/transport")
 }
 
 func concreteStorageImport(path string) bool {
-	return inLayers(path, "internal/storage") && !inLayers(path, "internal/storage/record")
+	return inLayers(path, "internal/infra/storage") && !inLayers(path, "internal/infra/storage/record")
 }
 
 func inLayers(path string, layers ...string) bool {
