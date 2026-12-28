@@ -136,6 +136,7 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
    const sync = useCallback((target: string) => {
       if (!data) return;
       void run(`sync:${target}`, async (signal) => {
+         setStatusText('');
          const result = await data.githubSync(target, newIdempotencyKey(), signal);
          const entries = result?.repos ?? [];
          const failed = entries.find((entry) => entry.status !== 'success');
@@ -144,7 +145,8 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
             return;
          }
          const total = entries.reduce((sum, entry) => sum + (entry.items ?? 0), 0);
-         setStatusText(t('githubSynced', { repos: formatNumber(entries.length), items: formatNumber(total) }));
+         const values = { repos: formatNumber(entries.length), items: formatNumber(total) };
+         setStatusText(t(result?.warnings?.length ? 'githubSyncPartial' : 'githubSynced', values));
       });
    }, [data, formatNumber, run, t]);
 

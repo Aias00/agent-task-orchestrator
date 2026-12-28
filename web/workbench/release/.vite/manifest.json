@@ -1,6 +1,6 @@
 {
-  "_button-DfkuEax9.js": {
-    "file": "assets/button-DfkuEax9.js",
+  "_button-TrIHJKMj.js": {
+    "file": "assets/button-TrIHJKMj.js",
     "name": "button"
   },
   "ato-favicon.png": {
@@ -8,12 +8,12 @@
     "src": "ato-favicon.png"
   },
   "index.html": {
-    "file": "assets/index-C2bnhAsK.js",
+    "file": "assets/index-CyasHCzB.js",
     "name": "index",
     "src": "index.html",
     "isEntry": true,
     "imports": [
-      "_button-DfkuEax9.js"
+      "_button-TrIHJKMj.js"
     ],
     "dynamicImports": [
       "src/components/github/github-view.tsx",
@@ -50,32 +50,32 @@
     "src": "node_modules/@fontsource-variable/geist/files/geist-vietnamese-wght-normal.woff2"
   },
   "src/components/board/goals-brief.tsx": {
-    "file": "assets/goals-brief-Db7RUWnt.js",
+    "file": "assets/goals-brief-DhHhA_yR.js",
     "name": "goals-brief",
     "src": "src/components/board/goals-brief.tsx",
     "isDynamicEntry": true,
     "imports": [
-      "_button-DfkuEax9.js",
+      "_button-TrIHJKMj.js",
       "index.html"
     ]
   },
   "src/components/board/insights-panel.tsx": {
-    "file": "assets/insights-panel-DLoNYlTQ.js",
+    "file": "assets/insights-panel-Cgk4Pj-X.js",
     "name": "insights-panel",
     "src": "src/components/board/insights-panel.tsx",
     "isDynamicEntry": true,
     "imports": [
-      "_button-DfkuEax9.js",
+      "_button-TrIHJKMj.js",
       "index.html"
     ]
   },
   "src/components/github/github-view.tsx": {
-    "file": "assets/github-view-TT246ofb.js",
+    "file": "assets/github-view-B34P2-Dc.js",
     "name": "github-view",
     "src": "src/components/github/github-view.tsx",
     "isDynamicEntry": true,
     "imports": [
-      "_button-DfkuEax9.js",
+      "_button-TrIHJKMj.js",
       "index.html"
     ]
   },
