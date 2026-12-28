@@ -22,24 +22,48 @@ const materials: Record<string, MessageKey> = {
 const reasons: Record<string, MessageKey> = {
    not_applicable: 'notApplicable', context_budget_exceeded: 'contextOverBudget',
 };
+const dispatchStates: Record<string, MessageKey> = {
+   open: 'workerDispatchOpen', applied: 'workerDispatchApplied', not_issued: 'workerDispatchNotIssued',
+   rejected: 'workerDispatchRejected', unknown: 'unknown',
+};
+const dispatchReasons: Record<string, MessageKey> = {
+   AUTH_BLOCKED: 'workerAuthRequired', PROVIDER_QUOTA_EXHAUSTED: 'workerQuotaLimited',
+   EXECUTION_UNKNOWN: 'workerExecutionUnverified', INPUT_DELIVERY_UNKNOWN: 'workerInputDeliveryUnknown',
+   UNSUPPORTED_CAPABILITY: 'workerCapabilityUnavailable', CODEX_APP_UNSUPPORTED: 'workerCapabilityUnavailable',
+   EXECUTABLE_UNAVAILABLE: 'selectionMissing', SANDBOX_UNAVAILABLE: 'workerSandboxUnavailable',
+   PROVIDER_EXECUTABLE_MISMATCH: 'selectionIdentity', PROVIDER_PROBE_FAILED: 'selectionProbeFailed',
+   PROVIDER_PROBE_TIMEOUT: 'selectionProbeTimeout', LAUNCH_FAILED: 'workerLaunchFailed',
+};
 
 function measured(n?: number): n is number {
    return n != null && Number.isSafeInteger(n) && n >= 0;
 }
 
-function AttemptMaterials({ row, limit }: { row: ContextAttempt; limit: number }) {
+function AttemptMaterials({ row, limit, traceHref }: { row: ContextAttempt; limit: number; traceHref: string }) {
    const { t, formatNumber, formatList } = useLocale();
    const label = (kind: string) => t(evidenceLabel(materials, kind) ?? 'unknown');
    const bytes = (n?: number) => measured(n) ? formatNumber(n) + ' B' : t('unknown');
+   const state = row.dispatch_state == null || row.dispatch_state === '' ? undefined : evidenceLabel(dispatchStates, row.dispatch_state) ?? 'unknown';
+   const reason = row.dispatch_reason == null || row.dispatch_reason === '' ? undefined : evidenceLabel(dispatchReasons, row.dispatch_reason) ?? 'unknown';
+   const header = <>
+      <p className="font-medium">{t('contextRevision', { revision: measured(row.selected_input_revision) ? row.selected_input_revision : t('unknown') })}
+         {' · '}<a className="underline underline-offset-2" href={traceHref}>
+            {t('workerDispatchTrace', { event: String(row.dispatch_event_id) })}
+         </a>
+      </p>
+      {state && <p>{t('workerDispatchState', { state: t(state) })}</p>}
+      {reason && <p>{t('workerDispatchReason', { reason: t(reason) })}</p>}
+   </>;
+   if (groups.every(([key]) => !row.groups[key].length)) return <>
+      <div className="space-y-1">{header}</div>
+      <p>{t('evidenceUnavailable')}</p>
+   </>;
    const diff = row.diff;
    // Included and omitted items already appear in added and removed.
    const replaced = diff?.changed?.filter(item => item?.change === 'replaced').map(item => item.kind);
-   if (groups.every(([key]) => !row.groups[key].length)) return <p>{t('evidenceUnavailable')}</p>;
-   const revision = row.selected_input_revision;
    return <>
       <div className="space-y-1">
-         <p className="font-medium">{t('contextRevision', { revision: measured(revision) ? revision : t('unknown') })}
-            {' · '}{t('workerDispatch', { event: String(row.dispatch_event_id) })}</p>
+         {header}
          <p>{t('contextBytes', { size: bytes(row.known_bytes), limit: bytes(limit) })}</p>
          {!!row.missing_bytes_items?.length && <p className="text-muted-foreground">
             {t('contextUnmeasured', { items: formatList(row.missing_bytes_items.map(label)) })}
@@ -68,7 +92,7 @@ function AttemptMaterials({ row, limit }: { row: ContextAttempt; limit: number }
    </>;
 }
 
-function Manifest({ page, error }: { page?: ContextManifest; error?: MessageKey }) {
+function Manifest({ page, error, data, card }: { page?: ContextManifest; error?: MessageKey; data: WorkbenchData; card: Card }) {
    const { t, formatNumber } = useLocale();
    const [selected, select] = useState<number>();
    if (!page) return <p role="status">{t(error ?? 'workerEvidenceLoading')}</p>;
@@ -89,7 +113,9 @@ function Manifest({ page, error }: { page?: ContextManifest; error?: MessageKey 
                {t('workerAttempt', { attempt: row.attempt })}
             </Button>)}
          </div>
-         <AttemptMaterials row={active} limit={page.limit_bytes} />
+         <AttemptMaterials row={active} limit={page.limit_bytes} traceHref={data.taskReadHref(card, '/trace', {
+            trace_version: '1', run_id: card.run_id!, event_id: String(active.dispatch_event_id),
+         })} />
          <p className="text-muted-foreground">{t('contextScope')}</p>
       </>}
    </>;
@@ -120,7 +146,7 @@ export function WorkerContext({ data, card }: { data: WorkbenchData; card: Card 
       }}>
       <summary className="cursor-pointer font-medium focus-visible:outline-2 focus-visible:outline-ring">{t('workerContext')}</summary>
       <div className="space-y-3 pt-3 text-xs">
-         {open && <Manifest page={current?.page} error={current?.error} />}
+         {open && <Manifest page={current?.page} error={current?.error} data={data} card={card} />}
       </div>
    </details>;
 }

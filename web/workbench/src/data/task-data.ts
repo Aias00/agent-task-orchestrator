@@ -284,6 +284,8 @@ interface ContextItem {
 export interface ContextAttempt {
    attempt: number;
    dispatch_event_id: number;
+   dispatch_state?: string;
+   dispatch_reason?: string | null;
    selected_input_revision: number;
    known_bytes: number;
    missing_bytes_items?: string[];
