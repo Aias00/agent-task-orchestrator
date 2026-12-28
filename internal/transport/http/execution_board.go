@@ -99,7 +99,7 @@ func (b *taskBrowser) serveBoard(w http.ResponseWriter, r *http.Request) {
 		switch r.PostForm.Get("action") {
 		case "login":
 			limiter := b.loginLimiter()
-			clientKey := loginClientKey(r)
+			clientKey := b.loginClientKey(r)
 			if retryAfter, ok := limiter.allow(clientKey); !ok {
 				writeRetryAfter(w, retryAfter)
 				status, message = http.StatusTooManyRequests, "登录尝试过于频繁，请稍后重试。"

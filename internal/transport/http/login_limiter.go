@@ -4,6 +4,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -72,15 +73,123 @@ func newLoginRateLimiter(cfg LoginRateLimit, now func() time.Time) *loginRateLim
 	}
 }
 
-func loginClientKey(r *http.Request) string {
+func (b *taskBrowser) loginClientKey(r *http.Request) string {
+	var trusted []netip.Prefix
+	trustUnix := false
+	if b.service != nil {
+		trustUnix = b.service.TrustUnixSocketProxy
+		cfg := b.service.requestConfig(r.Context())
+		if cfg.TrustUnixSocketProxy {
+			trustUnix = true
+		}
+		switch {
+		case len(b.service.TrustedProxyCIDRs) == 0:
+			trusted = cfg.TrustedProxies
+		case len(cfg.TrustedProxies) == 0:
+			trusted = b.service.TrustedProxyCIDRs
+		default:
+			trusted = make([]netip.Prefix, 0, len(b.service.TrustedProxyCIDRs)+len(cfg.TrustedProxies))
+			trusted = append(trusted, b.service.TrustedProxyCIDRs...)
+			trusted = append(trusted, cfg.TrustedProxies...)
+		}
+	}
+	return loginClientKey(r, trusted, trustUnix)
+}
+
+func loginClientKey(r *http.Request, trustedProxies []netip.Prefix, trustUnixSocket bool) string {
 	addr := strings.TrimSpace(r.RemoteAddr)
-	if addr == "" {
-		return "local"
+	fallback := "local"
+	trustedPeer := false
+	if addr == "" || addr == "@" {
+		if addr == "@" {
+			fallback = "@"
+		}
+		trustedPeer = trustUnixSocket
+	} else {
+		host := addr
+		if h, _, err := net.SplitHostPort(addr); err == nil && h != "" {
+			host = h
+		}
+		if peer, err := parseClientAddr(host); err == nil {
+			fallback = peer.String()
+			trustedPeer = matchesTrustedProxy(peer, trustedProxies)
+		} else {
+			fallback = host
+		}
 	}
-	if host, _, err := net.SplitHostPort(addr); err == nil && host != "" {
-		return host
+	if !trustedPeer {
+		return fallback
 	}
-	return addr
+	if forwarded := forwardedClientAddr(r.Header, trustedProxies); forwarded.IsValid() {
+		return forwarded.String()
+	}
+	return fallback
+}
+
+func parseClientAddr(raw string) (netip.Addr, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return netip.Addr{}, net.InvalidAddrError("empty")
+	}
+	if addr, err := netip.ParseAddr(s); err == nil {
+		return addr.Unmap(), nil
+	}
+	if host, _, err := net.SplitHostPort(s); err == nil && host != "" {
+		addr, err := netip.ParseAddr(host)
+		if err == nil {
+			return addr.Unmap(), nil
+		}
+	}
+	return netip.Addr{}, net.InvalidAddrError(s)
+}
+
+func matchesTrustedProxy(addr netip.Addr, trusted []netip.Prefix) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, p := range trusted {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// forwardedClientAddr resolves the client IP from trusted proxy headers by
+// walking X-Forwarded-For right-to-left and stopping at the rightmost address
+// outside trustedProxies (defeating client-spoofed leftmost entries).
+func forwardedClientAddr(h http.Header, trustedProxies []netip.Prefix) netip.Addr {
+	var hops []string
+	for _, line := range h.Values("X-Forwarded-For") {
+		for _, part := range strings.Split(line, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				hops = append(hops, trimmed)
+			}
+		}
+	}
+	var leftmostTrusted netip.Addr
+	validChain := len(hops) > 0
+	for i := len(hops) - 1; i >= 0; i-- {
+		addr, err := parseClientAddr(hops[i])
+		if err != nil {
+			validChain = false
+			break
+		}
+		if !matchesTrustedProxy(addr, trustedProxies) {
+			return addr
+		}
+		leftmostTrusted = addr
+	}
+	if validChain && leftmostTrusted.IsValid() {
+		return leftmostTrusted
+	}
+	if vals := h.Values("X-Real-IP"); len(vals) == 1 {
+		if addr, err := parseClientAddr(vals[0]); err == nil {
+			return addr
+		}
+	}
+	return netip.Addr{}
 }
 
 func (l *loginRateLimiter) allow(key string) (time.Duration, bool) {

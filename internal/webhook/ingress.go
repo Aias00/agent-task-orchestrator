@@ -165,7 +165,7 @@ func (h *ingress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if wait, ok := h.sourceLimiter.allow(webhookSourceKey(r)); !ok {
+	if wait, ok := h.sourceLimiter.allow(webhookSourceKey(r, h.cfg.trustedProxies, h.cfg.trustUnixSocket)); !ok {
 		writeRateLimitExceeded(w, wait)
 		return
 	}

@@ -73,6 +73,11 @@ task IDs and authorization policies still apply.
    and personal principal token. Signing out clears the browser cookie and
    revokes that session in the controller's bounded local revocation cache.
 
+   When running over `--uds`, browser login rate limiting trusts the local
+   Unix-socket proxy's `X-Forwarded-For` (right-to-left) or `X-Real-IP` header
+   to isolate clients. Direct TCP listeners ignore forwarding headers unless
+   the proxy's IP or CIDR is listed in `trusted_proxies`.
+
 5. When the controller and scheduler are colocated with the node, their node
    registry entry can use `"url": "http://127.0.0.1:8765"` with `"allow_http": true`.
    ATO appends `/node/v2/rpc` itself. Use this registry URL only if every

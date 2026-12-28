@@ -15,8 +15,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
@@ -622,6 +622,7 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 		BasePath:             *basePath,
 		Role:                 "standalone",
 		ExecutionBoardAssets: assets,
+		TrustUnixSocketProxy: uds != "",
 	}
 	handler := svc.NewHandler()
 	defer startBoardNotificationOutbox(ctx, opts, opts.Gateway, store)()

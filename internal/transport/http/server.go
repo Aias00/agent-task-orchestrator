@@ -9,6 +9,7 @@ import (
 	"math"
 	"mime"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"reflect"
 	"slices"
@@ -43,6 +44,8 @@ type Service struct {
 	Telemetry            *telemetry.Registry // Optional Prometheus registry; auto-initialized in NewHandler if nil.
 	ExecutionBoardAssets *ExecutionBoardAssets
 	LoginRateLimit       LoginRateLimit // Optional browser login failure rate limit; zero uses safe defaults.
+	TrustedProxyCIDRs    []netip.Prefix // Optional trusted proxy CIDRs for client IP extraction.
+	TrustUnixSocketProxy bool           // Trust forwarded client headers when serving behind a local Unix socket proxy.
 	routes               []catalog.Route
 	boardSequence        atomic.Int64
 }

@@ -3,6 +3,7 @@ package http
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -133,5 +134,85 @@ func TestBoardLoginRateLimitsRepeatedFailures(t *testing.T) {
 	}
 	if throttled.Header().Get("Retry-After") == "" {
 		t.Fatal("expected Retry-After header on 429 board login")
+	}
+}
+
+func TestBrowserLoginTrustedProxyIsolatesClients(t *testing.T) {
+	now := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	b, alice := newLoginLimitTestBrowser(t, &now, LoginRateLimit{
+		MaxFailures: 2,
+		Window:      time.Minute,
+		BaseLockout: 10 * time.Second,
+		MaxLockout:  time.Minute,
+	})
+	b.service.TrustUnixSocketProxy = true
+	b.service.Config.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
+
+	sendProxied := func(remoteAddr, xff, cred string) *httptest.ResponseRecorder {
+		req := makeLoginPost(remoteAddr, cred)
+		if xff != "" {
+			req.Header.Set("X-Forwarded-For", xff)
+		}
+		rec := httptest.NewRecorder()
+		status := b.handleBrowserLogin(rec, req, browserSession{}, false, ports.OpTaskSurface)
+		rec.Code = status
+		return rec
+	}
+
+	// Behind a Unix-socket proxy (RemoteAddr "@"), client A fails twice and is throttled.
+	for i := range 2 {
+		if rec := sendProxied("@", "203.0.113.10", "bad"); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("uds client A attempt %d: expected 401, got %d", i+1, rec.Code)
+		}
+	}
+	// Spoofing a leftmost X-Forwarded-For hop cannot bypass client A's throttle.
+	if rec := sendProxied("@", "1.2.3.4, 203.0.113.10", alice.Token); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected spoofed leftmost XFF to remain throttled (429), got %d", rec.Code)
+	}
+	// Client B through the same Unix-socket proxy is unaffected.
+	if rec := sendProxied("@", "203.0.113.20", alice.Token); rec.Code != http.StatusOK {
+		t.Fatalf("expected distinct client B behind UDS proxy to succeed (200), got %d", rec.Code)
+	}
+
+	// Behind a configured trusted TCP proxy (127.0.0.1/32), trusted hops are peeled right-to-left.
+	for i := range 2 {
+		if rec := sendProxied("127.0.0.1:41000", "9.9.9.9, 198.51.100.7, 127.0.0.1", "bad"); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("tcp proxy client C attempt %d: expected 401, got %d", i+1, rec.Code)
+		}
+	}
+	if rec := sendProxied("127.0.0.1:41001", "8.8.8.8, 198.51.100.7", alice.Token); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected client C behind trusted TCP proxy throttled (429), got %d", rec.Code)
+	}
+	if rec := sendProxied("127.0.0.1:41002", "198.51.100.8", alice.Token); rec.Code != http.StatusOK {
+		t.Fatalf("expected distinct client D behind trusted TCP proxy to succeed (200), got %d", rec.Code)
+	}
+}
+
+func TestBrowserLoginDirectConnectionIgnoresSpoofedHeaders(t *testing.T) {
+	now := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	b, alice := newLoginLimitTestBrowser(t, &now, LoginRateLimit{
+		MaxFailures: 2,
+		Window:      time.Minute,
+		BaseLockout: 10 * time.Second,
+		MaxLockout:  time.Minute,
+	})
+
+	// Direct untrusted peer rotates X-Forwarded-For and X-Real-IP on every request;
+	// headers must be ignored and throttling must still key on RemoteAddr.
+	for i, spoof := range []string{"203.0.113.1", "203.0.113.2"} {
+		req := makeLoginPost("198.51.100.42:55000", "wrong")
+		req.Header.Set("X-Forwarded-For", spoof)
+		req.Header.Set("X-Real-IP", spoof)
+		rec := httptest.NewRecorder()
+		if status := b.handleBrowserLogin(rec, req, browserSession{}, false, ports.OpTaskSurface); status != http.StatusUnauthorized {
+			t.Fatalf("direct attempt %d: expected 401, got %d", i+1, status)
+		}
+	}
+	req := makeLoginPost("198.51.100.42:55001", alice.Token)
+	req.Header.Set("X-Forwarded-For", "203.0.113.3")
+	req.Header.Set("X-Real-IP", "203.0.113.3")
+	rec := httptest.NewRecorder()
+	if status := b.handleBrowserLogin(rec, req, browserSession{}, false, ports.OpTaskSurface); status != http.StatusTooManyRequests {
+		t.Fatalf("expected direct connection throttled (429) despite spoofed headers, got %d", status)
 	}
 }

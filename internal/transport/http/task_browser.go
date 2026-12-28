@@ -554,7 +554,7 @@ func prepareBrowserRequest(w http.ResponseWriter, r *http.Request, limit int64, 
 
 func (b *taskBrowser) handleBrowserLogin(w http.ResponseWriter, r *http.Request, session browserSession, secure bool, operation ports.Operation) int {
 	limiter := b.loginLimiter()
-	clientKey := loginClientKey(r)
+	clientKey := b.loginClientKey(r)
 	if retryAfter, ok := limiter.allow(clientKey); !ok {
 		writeRetryAfter(w, retryAfter)
 		return http.StatusTooManyRequests

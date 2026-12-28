@@ -1,9 +1,11 @@
 package webhook
 
 import (
+	"errors"
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -115,16 +117,136 @@ func (l *ingressRateLimiter) pruneLocked(now time.Time) {
 	}
 }
 
-func webhookSourceKey(r *http.Request) string {
+func parseWebhookTrustedProxies(entries []string) ([]netip.Prefix, bool, error) {
+	if len(entries) > 64 {
+		return nil, false, errors.New("trusted_proxies accepts at most 64 entries")
+	}
+	var prefixes []netip.Prefix
+	trustUnix := false
+	for _, raw := range entries {
+		entry := strings.TrimSpace(raw)
+		if entry == "" {
+			return nil, false, errors.New("trusted_proxies entries must be IP addresses, CIDRs, or \"unix\"")
+		}
+		if entry == "unix" {
+			trustUnix = true
+			continue
+		}
+		if strings.Contains(entry, "/") {
+			p, err := netip.ParsePrefix(entry)
+			if err != nil {
+				return nil, false, errors.New("trusted_proxies contains an invalid CIDR")
+			}
+			addr := p.Addr().Unmap()
+			bits := p.Bits()
+			if p.Addr().Is4In6() {
+				bits -= 96
+				if bits < 0 {
+					return nil, false, errors.New("trusted_proxies contains an invalid CIDR")
+				}
+			}
+			prefixes = append(prefixes, netip.PrefixFrom(addr, bits).Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(entry)
+		if err != nil {
+			return nil, false, errors.New("trusted_proxies contains an invalid IP address")
+		}
+		addr = addr.Unmap()
+		prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return prefixes, trustUnix, nil
+}
+
+func parseWebhookAddr(raw string) (netip.Addr, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return netip.Addr{}, net.InvalidAddrError("empty")
+	}
+	if addr, err := netip.ParseAddr(s); err == nil {
+		return addr.Unmap(), nil
+	}
+	if host, _, err := net.SplitHostPort(s); err == nil && host != "" {
+		if addr, err := netip.ParseAddr(host); err == nil {
+			return addr.Unmap(), nil
+		}
+	}
+	return netip.Addr{}, net.InvalidAddrError(s)
+}
+
+func matchesWebhookTrustedProxy(addr netip.Addr, trusted []netip.Prefix) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, p := range trusted {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func forwardedWebhookAddr(h http.Header, trusted []netip.Prefix) netip.Addr {
+	var hops []string
+	for _, line := range h.Values("X-Forwarded-For") {
+		for _, part := range strings.Split(line, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				hops = append(hops, trimmed)
+			}
+		}
+	}
+	var leftmostTrusted netip.Addr
+	validChain := len(hops) > 0
+	for i := len(hops) - 1; i >= 0; i-- {
+		addr, err := parseWebhookAddr(hops[i])
+		if err != nil {
+			validChain = false
+			break
+		}
+		if !matchesWebhookTrustedProxy(addr, trusted) {
+			return addr
+		}
+		leftmostTrusted = addr
+	}
+	if validChain && leftmostTrusted.IsValid() {
+		return leftmostTrusted
+	}
+	if vals := h.Values("X-Real-IP"); len(vals) == 1 {
+		if addr, err := parseWebhookAddr(vals[0]); err == nil {
+			return addr
+		}
+	}
+	return netip.Addr{}
+}
+
+func webhookSourceKey(r *http.Request, trustedProxies []netip.Prefix, trustUnixSocket bool) string {
 	addr := strings.TrimSpace(r.RemoteAddr)
-	host := addr
-	if h, _, err := net.SplitHostPort(addr); err == nil && h != "" {
-		host = h
+	fallback := "local"
+	trustedPeer := false
+	if addr == "" || addr == "@" {
+		if addr == "@" {
+			fallback = "@"
+		}
+		trustedPeer = trustUnixSocket
+	} else {
+		host := addr
+		if h, _, err := net.SplitHostPort(addr); err == nil && h != "" {
+			host = h
+		}
+		if peer, err := parseWebhookAddr(host); err == nil {
+			fallback = peer.String()
+			trustedPeer = matchesWebhookTrustedProxy(peer, trustedProxies)
+		} else {
+			fallback = host
+		}
 	}
-	if host == "" {
-		host = "local"
+	if trustedPeer {
+		if forwarded := forwardedWebhookAddr(r.Header, trustedProxies); forwarded.IsValid() {
+			return r.URL.Path + ":" + forwarded.String()
+		}
 	}
-	return r.URL.Path + ":" + host
+	return r.URL.Path + ":" + fallback
 }
 
 func writeRateLimitExceeded(w http.ResponseWriter, wait time.Duration) {

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -93,11 +94,13 @@ type githubWriteback struct {
 }
 
 type githubSettings struct {
-	secret     string
-	token      string
-	apiBase    string
-	taskWebURL string
-	routes     map[string]githubRoute
+	secret          string
+	token           string
+	apiBase         string
+	taskWebURL      string
+	trustedProxies  []netip.Prefix
+	trustUnixSocket bool
+	routes          map[string]githubRoute
 }
 
 type githubRoute struct {
@@ -653,7 +656,7 @@ func (g *githubReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if wait, ok := g.sourceLimiter.allow(webhookSourceKey(r)); !ok {
+	if wait, ok := g.sourceLimiter.allow(webhookSourceKey(r, g.cfg.trustedProxies, g.cfg.trustUnixSocket)); !ok {
 		writeRateLimitExceeded(w, wait)
 		return
 	}
