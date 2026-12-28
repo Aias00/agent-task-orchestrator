@@ -188,6 +188,38 @@ func TestBrowserLoginTrustedProxyIsolatesClients(t *testing.T) {
 	}
 }
 
+func TestBrowserLoginTrustedProxyUsesXRealIP(t *testing.T) {
+	now := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	b, alice := newLoginLimitTestBrowser(t, &now, LoginRateLimit{
+		MaxFailures: 2,
+		Window:      time.Minute,
+		BaseLockout: 10 * time.Second,
+		MaxLockout:  time.Minute,
+	})
+	b.service.TrustUnixSocketProxy = true
+
+	sendProxied := func(realIP, cred string) int {
+		req := makeLoginPost("@", cred)
+		if realIP != "" {
+			req.Header.Set("X-Real-IP", realIP)
+		}
+		rec := httptest.NewRecorder()
+		return b.handleBrowserLogin(rec, req, browserSession{}, false, ports.OpTaskSurface)
+	}
+
+	for i := range 2 {
+		if status := sendProxied("203.0.113.30", "bad"); status != http.StatusUnauthorized {
+			t.Fatalf("x-real-ip client attempt %d: expected 401, got %d", i+1, status)
+		}
+	}
+	if status := sendProxied("203.0.113.30", alice.Token); status != http.StatusTooManyRequests {
+		t.Fatalf("expected x-real-ip client throttled (429), got %d", status)
+	}
+	if status := sendProxied("203.0.113.31", alice.Token); status != http.StatusOK {
+		t.Fatalf("expected distinct x-real-ip client to succeed (200), got %d", status)
+	}
+}
+
 func TestBrowserLoginDirectConnectionIgnoresSpoofedHeaders(t *testing.T) {
 	now := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
 	b, alice := newLoginLimitTestBrowser(t, &now, LoginRateLimit{

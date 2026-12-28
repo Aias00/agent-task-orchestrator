@@ -179,6 +179,25 @@ func TestWebhookTrustedProxyAndDirectHeaderHandling(t *testing.T) {
 	if rec := sendProxied("203.0.113.20"); rec.Code != http.StatusOK {
 		t.Fatalf("expected distinct proxied client B unaffected (200), got %d", rec.Code)
 	}
+	sendRealIP := func(realIP string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, feishuPath, bytes.NewReader([]byte(`{}`)))
+		req.RemoteAddr = "127.0.0.1:42000"
+		req.Header.Set("X-Real-IP", realIP)
+		rec := httptest.NewRecorder()
+		proxied.ServeHTTP(rec, req)
+		return rec
+	}
+	for i := range 2 {
+		if rec := sendRealIP("203.0.113.30"); rec.Code != http.StatusOK {
+			t.Fatalf("x-real-ip proxied client request %d: expected 200, got %d", i+1, rec.Code)
+		}
+	}
+	if rec := sendRealIP("203.0.113.30"); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected x-real-ip proxied client throttled (429), got %d", rec.Code)
+	}
+	if rec := sendRealIP("203.0.113.31"); rec.Code != http.StatusOK {
+		t.Fatalf("expected distinct x-real-ip proxied client unaffected (200), got %d", rec.Code)
+	}
 
 	// Validate trusted_proxies parser accepts IP/CIDR/"unix" and rejects invalid input.
 	if prefixes, unixOK, err := parseWebhookTrustedProxies([]string{"127.0.0.1", "10.0.0.0/24", "unix"}); err != nil || !unixOK || len(prefixes) != 2 {
