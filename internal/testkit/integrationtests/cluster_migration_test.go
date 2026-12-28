@@ -251,12 +251,17 @@ func TestClusterReviewPackageFitsByteBudgetAndScrubsPriorEvidence(t *testing.T) 
 	secret := "local-review-fixture-key"
 	endpoints := "/api/v1/tasks /tasks/{id} /health /dev/null"
 	private := "/Users/fixture/work /home/fixture/work /var/lib/ato.db /private/cache /tmp/log /Volumes/host file:///run/secret "
-	prior := ports.Finding{Evidence: private + wt.Path + "/fixture " + secret + " " + endpoints}
+	prior := ports.Finding{Severity: "blocker", Evidence: private + wt.Path + "/fixture " + secret + " " + endpoints}
 	p := verification.Packages{Git: g, Env: []string{"FIXTURE_API_KEY=" + secret}}
 	pkg := ports.ReviewPackage{Binding: ports.ReviewerRequestBinding{Run: ports.RunBinding{Task: binding, RunID: runOne}, Round: 1, Product: product.ID,
-		InputSHA: digest, ConfigSHA: cfg.Digest}, Worktree: wt, Contract: spec, Inputs: ports.InputSnapshot{Digest: digest}, Previous: []ports.Finding{prior}}
+		InputSHA: digest, ConfigSHA: cfg.Digest}, Worktree: wt, Contract: spec, Inputs: ports.InputSnapshot{Digest: digest}, Previous: []ports.Finding{
+			prior, {Severity: "major", Evidence: "advisory fixture outside the repair"},
+		}}
 	req, _, err := p.PrepareReview(f.ctx, pkg)
 	must(t, err)
+	if !strings.Contains(req.Prompt, "Targeted re-review") || strings.Contains(req.Prompt, "advisory fixture outside the repair") {
+		t.Fatal("re-review did not isolate the previous blocker")
+	}
 	if len(req.Prompt) >= 128<<10 || !strings.Contains(req.Prompt, "changed_file_list_limited") ||
 		!strings.Contains(req.Prompt, "patch_exceeds_inline_budget") || !strings.Contains(req.Prompt, endpoints) ||
 		strings.Count(req.Prompt, "[host-path]") != 8 || strings.Contains(req.Prompt, secret) || strings.Contains(req.Prompt, wt.Path) {
