@@ -151,6 +151,7 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 	if err = r.requireRunning(ctx); err != nil {
 		return result, decision, errors.Join(err, r.resolveWorker(ctx, intent, ports.EffectNotIssued, nil))
 	}
+	r.repairDiff = nil
 	artifacts, capture := r.engine.Products.(ports.AttemptArtifacts)
 	var before ports.AttemptBoundary
 	if capture {
@@ -209,6 +210,13 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 	var after ports.AttemptBoundary
 	if capture {
 		after = r.attemptBoundary(ctx, artifacts, intent, &before, err == nil)
+		// A single attempt describes the repair only when it started at the
+		// reviewed product. Host edits or intervening attempts break that link.
+		if r.priorReviewProduct != "" && before.Snapshot != nil && before.Snapshot.Product == r.priorReviewProduct &&
+			after.Snapshot != nil && after.Artifact != "" {
+			r.repairDiff = &ports.AttemptDiff{AttemptIdentity: after.AttemptIdentity, Dispatch: intent.Ref.ID,
+				Before: before.Snapshot, After: after.Snapshot, Artifact: after.Artifact}
+		}
 	}
 	if err != nil {
 		return result, decision, err

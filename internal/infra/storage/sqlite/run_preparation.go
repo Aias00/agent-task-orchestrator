@@ -333,6 +333,13 @@ func (s *Local) prepareRunWithHandoff(ctx context.Context, tx *sql.Tx, p ports.R
 		}
 	}
 	facts := runLifecycleFacts(ctx, p)
+	continuation, err := reviewContinuation(ctx, tx, p, t.Reviewer)
+	if err != nil {
+		return out, err
+	}
+	if continuation != nil {
+		facts["review_continuation"] = continuation
+	}
 	if t.active != nil && t.Summary.State == "blocked" && t.Summary.Blocker != nil && *t.Summary.Blocker == "REVIEW_CHANGES_REQUESTED" {
 		var state string
 		var answer sql.NullString
@@ -348,8 +355,21 @@ func (s *Local) prepareRunWithHandoff(ctx context.Context, tx *sql.Tx, p ports.R
 				return out, record.Error(ports.ErrNotResumable)
 			}
 			if p.Kind == ports.RunResume && state == "answered" && answer.Valid {
-				if t.Product == nil || t.Product.Run.RunID != *t.active {
-					return out, record.Error(ports.ErrInvalidEvidence)
+				if t.Product != nil && t.Product.Run.RunID == *t.active {
+					if continuation != nil && (continuation.RunID != *t.active || continuation.ProductID != t.Product.ID) {
+						return out, record.Error(ports.ErrInvalidEvidence)
+					}
+				} else {
+					// A resume already out of budget stopped before dispatch. Its
+					// question must be bound to the same retained review series.
+					prior, err := s.run(ctx, tx, t, *t.active)
+					if err != nil {
+						return out, err
+					}
+					if continuation == nil || prior.Preparation == nil || prior.Preparation.ReviewContinuation == nil ||
+						*prior.Preparation.ReviewContinuation != *continuation {
+						return out, record.Error(ports.ErrInvalidEvidence)
+					}
 				}
 				n, err := task.ReviewBudget(answer.String)
 				if err != nil {

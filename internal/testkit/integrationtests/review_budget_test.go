@@ -105,3 +105,82 @@ func TestReviewBudgetDecisions(t *testing.T) {
 		})
 	}
 }
+
+func TestReviewContinuationAfterInterruptedRepair(t *testing.T) {
+	for _, panel := range []bool{false, true} {
+		t.Run(fmt.Sprintf("panel=%t", panel), func(t *testing.T) {
+			cfg := map[string]any{"agent": map[string]any{"kind": "codex"}}
+			if panel {
+				cfg = regressionGroup(false)
+			}
+			cfg["max_review_rounds"] = 3
+			r := newReviewRegression(t, cfg, nil)
+			worker := r.onWorker
+			r.onWorker = func(req ports.WorkerRequest) ports.WorkerResult {
+				if r.workerCalls == 3 {
+					_, err := r.store.RequestStop(r.ctx, ports.StopRequest{TaskID: taskOne, ExpectedRun: &r.prep.RunID})
+					must(t, err)
+				}
+				if r.workerCalls == 4 && !strings.Contains(req.Prompt, "blocked-path-2") {
+					t.Fatal("resumed worker lost the last repair request")
+				}
+				return worker(req)
+			}
+			r.onReview = func(req ports.ReviewRequest) ports.ReviewResult {
+				if r.workerCalls == 4 {
+					if req.Binding.Round != 1 || !strings.Contains(req.Prompt, "Targeted re-review") ||
+						!strings.Contains(req.Prompt, "blocked-path-2") || strings.Contains(req.Prompt, "advisory-only") ||
+						strings.Contains(req.Prompt, "Paths changed since the previous review") {
+						t.Fatal("resumed reviewer lost targeted scope or conflated advisories with blockers")
+					}
+				}
+				f := regressionFinding("security")
+				f.Title = fmt.Sprintf("blocked-path-%d", r.workerCalls)
+				f.Category = "security"
+				n := regressionFinding("advice")
+				n.Severity, n.Evidence = "major", "advisory-only"
+				return regressionVerdict("request_changes", f, n)
+			}
+			r.run(t, "stopped", "STOPPED")
+			retryPrepareKind(t, r, ports.RunResume)
+			r.run(t, "blocked", "REVIEW_CHANGES_REQUESTED")
+			q := pendingReviewBudget(t, r)
+			if r.workerCalls != 4 || !strings.Contains(q.Text, "round 3 reached the limit of 3") || !strings.Contains(q.Text, "blocked-path-4") {
+				t.Fatalf("resume reset the budget or dropped new security evidence: %d calls, %s", r.workerCalls, q.Text)
+			}
+		})
+	}
+}
+
+func TestReviewContinuationExhaustedStopAndGrant(t *testing.T) {
+	r := newReviewRegression(t, map[string]any{"agent": map[string]any{"kind": "claude"}, "max_review_rounds": 4, "auto_rework_limit": 1}, nil)
+	usePanelsLauncher(r)
+	r.onReview = func(req ports.ReviewRequest) ports.ReviewResult {
+		return regressionVerdict("request_changes", regressionFinding("F1"))
+	}
+	r.run(t, "blocked", "REVIEW_CHANGES_REQUESTED")
+	requireReply(t, panelsCLI(t, r, "stop", string(taskOne)), "")
+	retryPrepareKind(t, r, ports.RunResume)
+	r.run(t, "blocked", "REVIEW_CHANGES_REQUESTED")
+	q := pendingReviewBudget(t, r)
+	if r.workerCalls != 1 || !strings.Contains(q.Text, "No worker dispatched") {
+		t.Fatalf("stop/resume granted extra work: %d %s", r.workerCalls, q.Text)
+	}
+	requireReply(t, panelsCLI(t, r, "answer", string(q.ID), "--answer", "+2"), "")
+	retryPrepareKind(t, r, ports.RunResume)
+	worker := r.onWorker
+	r.onWorker = func(req ports.WorkerRequest) ports.WorkerResult {
+		if r.workerCalls == 3 {
+			_, err := r.store.RequestStop(r.ctx, ports.StopRequest{TaskID: taskOne, ExpectedRun: &r.prep.RunID})
+			must(t, err)
+		}
+		return worker(req)
+	}
+	r.run(t, "stopped", "STOPPED")
+	retryPrepareKind(t, r, ports.RunResume)
+	r.run(t, "blocked", "REVIEW_CHANGES_REQUESTED")
+	q = pendingReviewBudget(t, r)
+	if r.workerCalls != 4 || !strings.Contains(q.Text, "round 3 reached the limit of 3") {
+		t.Fatalf("interrupted grant was lost or replayed: %d %s", r.workerCalls, q.Text)
+	}
+}

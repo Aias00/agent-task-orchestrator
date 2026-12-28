@@ -82,11 +82,21 @@ type LaunchObservation struct {
 	Claimed bool
 }
 
+// ReviewContinuation is a reference to prior feedback, never acceptance
+// evidence for the current worktree. Receipt round numbers stay run-local.
+type ReviewContinuation struct {
+	Used         int       `json:"used"`
+	GrantedLimit int       `json:"granted_limit,omitempty"`
+	RunID        RunID     `json:"run_id"`
+	ProductID    ProductID `json:"product_id"`
+}
+
 type RunPreparationMode struct {
-	ReviewBudget     int         `json:"review_budget,omitempty"`
-	ChecksOnly       bool        `json:"checks_only"`
-	VerificationOnly bool        `json:"verification_only"`
-	Generation       *Generation `json:"generation,omitempty"`
+	ReviewContinuation *ReviewContinuation `json:"review_continuation,omitempty"`
+	ReviewBudget       int                 `json:"review_budget,omitempty"`
+	ChecksOnly         bool                `json:"checks_only"`
+	VerificationOnly   bool                `json:"verification_only"`
+	Generation         *Generation         `json:"generation,omitempty"`
 }
 
 const (

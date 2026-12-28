@@ -145,7 +145,7 @@ func TestReviewExecutorRepairAndApprove(t *testing.T) {
 		if len(calls) == 1 {
 			return regressionVerdict("request_changes", regressionFinding("F1"))
 		}
-		if !strings.Contains(req.Prompt, "Wrong branch") {
+		if !strings.Contains(req.Prompt, "Wrong branch") || !strings.Contains(req.Prompt, "Paths changed since the previous review") {
 			t.Fatal("repair review lost initial findings")
 		}
 		return regressionVerdict("approve")

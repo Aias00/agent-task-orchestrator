@@ -60,7 +60,10 @@ var _ ports.RunExecutor = (*Executor)(nil)
 
 type execution struct {
 	reviewBudget         int
+	reviewContinuation   *ports.ReviewContinuation
 	reviewQuestion       string
+	priorReviewProduct   ports.ProductID
+	repairDiff           *ports.AttemptDiff
 	engine               *Executor
 	prep                 ports.RunPreparation
 	task                 ports.TaskRecord
@@ -179,6 +182,7 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 		started: time.Now(), stage: "implement", shutdown: shutdown}
 	if record.Preparation != nil {
 		x.reviewBudget = record.Preparation.ReviewBudget
+		x.reviewContinuation = record.Preparation.ReviewContinuation
 	}
 	if p.Kind == ports.RunHostGit {
 		if record.Executor == nil || *record.Executor != identity {
@@ -555,6 +559,14 @@ func (r *execution) prepareExecution(ctx context.Context) error {
 	} else if r.reviewBudget > 0 {
 		track.MaxReviewRounds = r.reviewBudget
 	}
+	if c := r.reviewContinuation; c != nil {
+		track.ReviewReworks = c.Used
+		if r.reviewBudget > 0 {
+			track.MaxReviewRounds = c.Used + r.reviewBudget
+		} else if c.GrantedLimit > 0 {
+			track.MaxReviewRounds = c.GrantedLimit
+		}
+	}
 	track.progress()
 	return nil
 }
@@ -581,22 +593,40 @@ func (r *execution) drive(ctx context.Context) error {
 	if repairing {
 		s.feedback = landingRepairFeedback
 	}
-	if r.reviewBudget > 0 {
-		p := r.task.Product
-		if p == nil || r.task.Reviewer == nil || r.engine.Proof == nil {
+	if r.reviewBudget > 0 || r.reviewContinuation != nil {
+		var run ports.RunID
+		var product ports.ProductID
+		if c := r.reviewContinuation; c != nil {
+			run, product = c.RunID, c.ProductID
+		} else if p := r.task.Product; p != nil {
+			run, product = p.Run.RunID, p.ID
+		}
+		if run == "" || product == "" || r.task.Reviewer == nil || r.engine.Proof == nil {
 			return invalid(ports.ErrInvalidEvidence)
 		}
 		err = withShort(ctx, func(call context.Context) error {
-			s.previous, err = r.engine.Proof.ReworkFindings(call, r.binding.Task.ID, p.Run.RunID, p.ID, r.task.Reviewer.Digest)
+			s.previous, err = r.engine.Proof.ReworkFindings(call, r.binding.Task.ID, run, product, r.task.Reviewer.Digest)
 			return err
 		})
 		if err != nil {
 			return err
 		}
-		s.feedback, err = reviewFeedback(s.previous)
+		r.priorReviewProduct = product
+		r.retry.reviewFailure(s.previous)
+		if r.retry.ReviewReworks >= r.retry.MaxReviewRounds {
+			r.retry.Category = "review_rework"
+			r.stage = "review"
+			r.reviewQuestion = fmt.Sprintf("Review round %d reached the limit of %d across runs. No worker dispatched. Inspect the previous findings, answer +1 to +50 and resume, or stop the task.", r.retry.ReviewReworks, r.retry.MaxReviewRounds)
+			return r.block(ctx, "REVIEW_CHANGES_REQUESTED", r.reviewQuestion)
+		}
+		feedback, err := reviewFeedback(s.previous)
 		if err != nil {
 			return err
 		}
+		if s.feedback != "" {
+			s.feedback += "\n"
+		}
+		s.feedback += feedback
 	}
 	for attempt := ports.Attempt(1); ; attempt++ {
 		r.binding.Attempt = attempt
@@ -824,13 +854,14 @@ func (r *execution) runReviewStage(ctx context.Context, s *executionStages, p po
 	case "approve":
 	case "request_changes":
 		track.ReviewReworks++
+		r.priorReviewProduct = p.ID
 		s.previous = verdict.Findings
 		s.feedback, err = reviewFeedback(s.previous)
 		if err != nil {
 			return stageFinished, err
 		}
 		track.reviewFailure(verdict.Findings)
-		if !s.verificationOnly && s.reviewRound >= track.MaxReviewRounds {
+		if !s.verificationOnly && track.ReviewReworks >= track.MaxReviewRounds {
 			blocking, advisory := contract.PartitionFindings(verdict.Findings)
 			summarySource := blocking
 			if len(summarySource) == 0 {
@@ -844,7 +875,7 @@ func (r *execution) runReviewStage(ctx context.Context, s *executionStages, p po
 			if len(checks.Receipts) > 0 {
 				checkSummary = fmt.Sprintf("Automated checks passed (%d criteria)", len(checks.Receipts))
 			}
-			r.reviewQuestion = fmt.Sprintf("Review round %d reached the limit of %d. %s. Latest review: %d blocking, %d advisory findings. %s. Answer +1 to +50 and resume, or stop the task.", s.reviewRound, track.MaxReviewRounds, checkSummary, len(blocking), len(advisory), strings.Join(titles, "; "))
+			r.reviewQuestion = fmt.Sprintf("Review round %d reached the limit of %d. %s. Latest review: %d blocking, %d advisory findings. %s. Answer +1 to +50 and resume, or stop the task.", track.ReviewReworks, track.MaxReviewRounds, checkSummary, len(blocking), len(advisory), strings.Join(titles, "; "))
 			return stageFinished, r.block(ctx, "REVIEW_CHANGES_REQUESTED", r.reviewQuestion)
 		}
 		if paused, err := r.repeatedPause(ctx, &s.feedback); paused {

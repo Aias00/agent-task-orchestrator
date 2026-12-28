@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -121,14 +120,12 @@ func (r *execution) review(ctx context.Context, p ports.Product, checks ports.Ch
 			}
 			var initials json.RawMessage
 			var peerIDs []string
-			findings := previous
 			if phase == ports.ReviewResponse {
 				var peer []ports.Finding
 				initials, peer, err = r.readReviewInitials(ctx, group, m.ID)
 				if err != nil {
 					return abort(err, &m.ID, nil)
 				}
-				findings = append(slices.Clone(previous), peer...)
 				peerIDs = make([]string, 0, len(peer))
 				for _, finding := range peer {
 					peerIDs = append(peerIDs, finding.ID)
@@ -140,7 +137,7 @@ func (r *execution) review(ctx context.Context, p ports.Product, checks ports.Ch
 			if err != nil {
 				return abort(err, &m.ID, nil)
 			}
-			receipt, turnErr := r.reviewTurn(ctx, p, checks, b, m.Agent, m.SessionMode, true, findings, sessions[m.ID], initials, peerIDs, baseline)
+			receipt, turnErr := r.reviewTurn(ctx, p, checks, b, m.Agent, m.SessionMode, true, previous, sessions[m.ID], initials, peerIDs, baseline)
 			if turnErr != nil {
 				return abort(turnErr, &m.ID, &receipt)
 			}
@@ -223,6 +220,9 @@ func (r *execution) reviewTurn(ctx context.Context, p ports.Product, checks port
 	if err != nil {
 		cancel()
 		return receipt, err
+	}
+	if d := r.repairDiff; d != nil && d.After.Product == p.ID && d.Attempt == r.binding.Attempt {
+		diff.Attempt = d
 	}
 	spec := r.task.Spec
 	spec.Reviewer = r.task.Reviewer

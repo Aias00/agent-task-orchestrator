@@ -114,10 +114,13 @@ func TestPanelsCrossNeedsEvidenceAndDisagreement(t *testing.T) {
 				member := *req.Binding.MemberID
 				turns = append(turns, fmt.Sprintf("%d/%s/%s", req.Binding.Round, req.Binding.Phase, member))
 				if req.Binding.Round == 2 {
-					if !strings.Contains(req.Prompt, first.Evidence) {
+					if !strings.Contains(req.Prompt, first.Evidence) || strings.Contains(req.Prompt, added.Evidence) {
 						t.Fatal("second round lost original blocker")
 					}
 					return regressionVerdict("approve")
+				}
+				if strings.Contains(req.Prompt, "Targeted re-review") {
+					t.Fatal("same-round peer response treated as historical rework")
 				}
 				if req.Binding.Phase == ports.ReviewInitial {
 					if member == "first" {

@@ -149,6 +149,7 @@ func Reviewer(codec ports.ContractCodec, d json.RawMessage) (*ports.ReviewerConf
 	var w struct {
 		member
 		Max         int  `json:"max_review_rounds"`
+		AutoLimit   int  `json:"auto_rework_limit"`
 		Cross       bool `json:"cross_review"`
 		Assessments bool `json:"assessments_required"`
 		DesignDocs  []struct {
@@ -160,7 +161,7 @@ func Reviewer(codec ports.ContractCodec, d json.RawMessage) (*ports.ReviewerConf
 	if e := json.Unmarshal(d, &w); e != nil {
 		return nil, Error(ports.ErrStateCorrupt)
 	}
-	r := &ports.ReviewerConfig{Agent: w.Agent.agent(), AllowedKinds: w.Allowed, SessionMode: w.Session, MaxRounds: w.Max, Checklist: w.Checklist,
+	r := &ports.ReviewerConfig{Agent: w.Agent.agent(), AllowedKinds: w.Allowed, SessionMode: w.Session, MaxRounds: w.Max, AutoReworkLimit: w.AutoLimit, Checklist: w.Checklist,
 		CrossReview: w.Cross, AssessmentRequired: w.Assessments, Document: d}
 	if r.Agent.Kind == "" {
 		r.Agent.Kind = w.Kind
