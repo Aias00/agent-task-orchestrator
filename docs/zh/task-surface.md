@@ -12,7 +12,7 @@ Go 本机服务和集群控制端提供下列入口。任务查询沿用现有�
 
 工作台登录需要设置 `"personal": true` 并授权目标仓库。单机和集群模式下，读取需要 `read`，恢复和补充材料需要 `control`，人工答复和验收需要 `human`。集群恢复还会检查该任务的控制授权。每个集群主体必须显式配置至少一项 scope。只有个人主体可以同时持有 `human` 和 `control`。
 
-把浏览器地址的 host 和完整 origin 写入 `allowed_hosts`、`allowed_origins`。使用 HTTPS，或为本机启用 `http://127.0.0.1:<port>`。登录表单使用 personal principal 对应的令牌创建八小时服务器会话。会话只保留在服务进程内，浏览器收到 HttpOnly Cookie。服务重启后重新登录，退出会立即注销当前会话。
+把浏览器地址的 host 和完整 origin 写入 `allowed_hosts`、`allowed_origins`。使用 HTTPS，或为本机启用 `http://127.0.0.1:<port>`。登录表单使用 personal principal 对应的令牌创建八小时服务器会话，浏览器收到 HttpOnly Cookie。会话令牌不保存在服务端；退出后的撤销记录持久化在状态目录的 `browser-revocations.json` 中，服务重启后仍保持注销状态。撤销文件损坏时按失效处理，使旧会话不可继续使用，同时保留恢复截止时间供新登录使用。
 
 回答写入指定问题，恢复另行操作。恢复表单绑定打开时的 run、代次和控制 epoch。若任务已变更，刷新详情后使用新动作。浏览器请求与 REST、MCP 共用命令校验和幂等回执。集群返回已受理时，可刷新查看实际执行结果。
 

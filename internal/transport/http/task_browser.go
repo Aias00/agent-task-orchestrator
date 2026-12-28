@@ -56,15 +56,18 @@ type revokedSession struct {
 }
 
 type taskBrowser struct {
-	service        *Service
-	basePath       string
-	revocationPath string
-	mu             sync.Mutex
-	revoked        map[string]revokedSession
-	cutoff         map[ports.PrincipalID]int64
-	globalCutoffNS int64
-	lastModTimeNS  int64
-	lastSize       int64
+	service          *Service
+	basePath         string
+	revocationPath   string
+	mu               sync.Mutex
+	revoked          map[string]revokedSession
+	cutoff           map[ports.PrincipalID]int64
+	globalCutoffNS   int64
+	lastModTimeNS    int64
+	lastSize         int64
+	corruptObserved  bool
+	corruptModTimeNS int64
+	corruptSize      int64
 }
 
 //go:embed task_browser.html
@@ -489,7 +492,8 @@ func (b *taskBrowser) revoke(session browserSession) error {
 	if b.revocationPath == "" {
 		return nil
 	}
-	snap, err := mergeAndSaveBrowserRevocations(b.revocationPath, b.revoked, b.cutoff, b.globalCutoffNS, now)
+	snap, err := mergeAndSaveBrowserRevocations(b.revocationPath, b.revoked, b.cutoff, b.globalCutoffNS,
+		b.corruptObserved, b.corruptModTimeNS, b.corruptSize, now)
 	if err != nil {
 		return err
 	}
@@ -498,6 +502,9 @@ func (b *taskBrowser) revoke(session browserSession) error {
 	b.globalCutoffNS = snap.globalCutoffNS
 	b.lastModTimeNS = snap.modTimeNS
 	b.lastSize = snap.size
+	b.corruptObserved = false
+	b.corruptModTimeNS = 0
+	b.corruptSize = 0
 	return nil
 }
 

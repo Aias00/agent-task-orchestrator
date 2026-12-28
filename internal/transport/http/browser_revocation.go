@@ -53,6 +53,20 @@ func newTaskBrowser(service *Service, basePath string) *taskBrowser {
 		b.lastSize = snap.size
 		if corrupt {
 			b.globalCutoffNS = max(b.globalCutoffNS, now.UnixNano())
+			b.corruptObserved = true
+			b.corruptModTimeNS = snap.modTimeNS
+			b.corruptSize = snap.size
+			if out, err := mergeAndSaveBrowserRevocations(b.revocationPath, b.revoked, b.cutoff, b.globalCutoffNS,
+				b.corruptObserved, b.corruptModTimeNS, b.corruptSize, now); err == nil {
+				b.revoked = out.revoked
+				b.cutoff = out.cutoff
+				b.globalCutoffNS = out.globalCutoffNS
+				b.lastModTimeNS = out.modTimeNS
+				b.lastSize = out.size
+				b.corruptObserved = false
+				b.corruptModTimeNS = 0
+				b.corruptSize = 0
+			}
 		}
 	}
 	return b
@@ -307,14 +321,17 @@ func saveBrowserRevocationsUnlocked(path string, revoked map[string]revokedSessi
 
 // mergeAndSaveBrowserRevocations coordinates independent writers with an exclusive
 // file lock, merging on-disk updates before atomically writing the combined state.
-func mergeAndSaveBrowserRevocations(path string, memRevoked map[string]revokedSession, memCutoff map[ports.PrincipalID]int64, memGlobalCutoffNS int64, now time.Time) (revocationSnapshot, error) {
+func mergeAndSaveBrowserRevocations(path string, memRevoked map[string]revokedSession, memCutoff map[ports.PrincipalID]int64,
+	memGlobalCutoffNS int64, corruptObserved bool, corruptModTimeNS, corruptSize int64, now time.Time) (revocationSnapshot, error) {
 	var out revocationSnapshot
 	err := withRevocationLock(path, true, func() error {
 		disk, corrupt := loadBrowserRevocationsUnlocked(path, now.Unix())
 		mergedRevoked := make(map[string]revokedSession, len(disk.revoked)+len(memRevoked))
 		mergedCutoff := make(map[ports.PrincipalID]int64, len(disk.cutoff)+len(memCutoff))
 		mergedGlobal := disk.globalCutoffNS
-		if corrupt {
+		knownCorruption := corruptObserved && memGlobalCutoffNS > 0 &&
+			disk.modTimeNS == corruptModTimeNS && disk.size == corruptSize
+		if corrupt && !knownCorruption {
 			mergedGlobal = max(mergedGlobal, now.UnixNano())
 		}
 		mergeBrowserRevocations(mergedRevoked, mergedCutoff, &mergedGlobal, disk.revoked, disk.cutoff, disk.globalCutoffNS)
@@ -357,6 +374,9 @@ func (b *taskBrowser) syncFromDiskLocked(now time.Time) {
 	snap, corrupt := loadBrowserRevocationsLocked(b.revocationPath, now.Unix())
 	if corrupt {
 		b.globalCutoffNS = max(b.globalCutoffNS, now.UnixNano())
+		b.corruptObserved = true
+		b.corruptModTimeNS = snap.modTimeNS
+		b.corruptSize = snap.size
 		b.lastModTimeNS = snap.modTimeNS
 		b.lastSize = snap.size
 		return
@@ -371,4 +391,7 @@ func (b *taskBrowser) syncFromDiskLocked(now time.Time) {
 	pruneBrowserRevocations(b.revoked, b.cutoff, &b.globalCutoffNS, now.Unix())
 	b.lastModTimeNS = snap.modTimeNS
 	b.lastSize = snap.size
+	b.corruptObserved = false
+	b.corruptModTimeNS = 0
+	b.corruptSize = 0
 }

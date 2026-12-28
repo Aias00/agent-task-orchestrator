@@ -240,23 +240,37 @@ func TestBrowserRevocationKeepsRecoveryCutoffAcrossSecondRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// First restart after corruption: pre-corruption cookie is rejected, fresh login works.
+	// First restart after corruption: pre-corruption cookie is rejected, fresh login works,
+	// and the recovery cutoff is persisted immediately.
 	b2 := newTaskBrowser(newRevocationTestService(t, path), "")
+	snap, corrupt := loadBrowserRevocationsLocked(path, time.Now().Unix())
+	if corrupt || snap.globalCutoffNS <= 0 {
+		t.Fatalf("expected recovery cutoff persisted after corrupt startup, corrupt=%v cutoff=%d", corrupt, snap.globalCutoffNS)
+	}
 	if got, _ := b2.principal(cookieRequest(preCorruptCookie), ""); got.Name != "" {
 		t.Fatalf("expected pre-corruption cookie rejected on first restart, got %q", got.Name)
 	}
 	freshCookie1, freshSession1 := mintTestCookie(t, b2, alice)
+	keptCookie, _ := mintTestCookie(t, b2, alice)
 	if got, _ := b2.principal(cookieRequest(freshCookie1), ""); got.Name != "alice" {
 		t.Fatalf("expected fresh login accepted after corrupt startup, got %q", got.Name)
 	}
+	if got, _ := b2.principal(cookieRequest(keptCookie), ""); got.Name != "alice" {
+		t.Fatalf("expected second fresh login accepted after corrupt startup, got %q", got.Name)
+	}
 
-	// Next successful save rewrites the file and MUST persist the recovery global cutoff.
+	// Next successful save MUST persist the original recovery cutoff without
+	// advancing it to the save time and invalidating newer fresh logins.
+	time.Sleep(5 * time.Millisecond)
 	if err := b2.revoke(freshSession1); err != nil {
 		t.Fatalf("revoke after recovery failed: %v", err)
 	}
+	if got, _ := b2.principal(cookieRequest(keptCookie), ""); got.Name != "alice" {
+		t.Fatalf("expected unrelated fresh login to remain usable after recovery save, got %q", got.Name)
+	}
 
 	// Second restart: both pre-corruption cookie and revoked fresh cookie remain rejected,
-	// while a brand-new login remains usable.
+	// while unrelated fresh logins and brand-new logins remain usable.
 	b3 := newTaskBrowser(newRevocationTestService(t, path), "")
 	if got, _ := b3.principal(cookieRequest(preCorruptCookie), ""); got.Name != "" {
 		t.Fatalf("expected pre-corruption cookie still rejected after second restart, got %q", got.Name)
@@ -264,9 +278,62 @@ func TestBrowserRevocationKeepsRecoveryCutoffAcrossSecondRestart(t *testing.T) {
 	if got, _ := b3.principal(cookieRequest(freshCookie1), ""); got.Name != "" {
 		t.Fatalf("expected revoked cookie still rejected after second restart, got %q", got.Name)
 	}
+	if got, _ := b3.principal(cookieRequest(keptCookie), ""); got.Name != "alice" {
+		t.Fatalf("expected fresh login to remain usable after second restart, got %q", got.Name)
+	}
 	freshCookie2, _ := mintTestCookie(t, b3, alice)
 	if got, _ := b3.principal(cookieRequest(freshCookie2), ""); got.Name != "alice" {
-		t.Fatalf("expected fresh login accepted after second restart, got %q", got.Name)
+		t.Fatalf("expected new login accepted after second restart, got %q", got.Name)
+	}
+}
+
+func TestBrowserRevocationPreservesRecoveryCutoffAfterFailedStartupRewrite(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "browser-revocations.json")
+	svc0 := newRevocationTestService(t, "")
+	b0 := newTaskBrowser(svc0, "")
+	alice := svc0.Config.Principals["alice"]
+	preCorruptCookie, _ := mintTestCookie(t, b0, alice)
+	time.Sleep(5 * time.Millisecond)
+	if err := os.WriteFile(path, []byte("{corrupt json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Block the lock file so the startup rewrite of the corrupt file fails.
+	lockPath := path + ".lock"
+	if err := os.MkdirAll(lockPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	b1 := newTaskBrowser(newRevocationTestService(t, path), "")
+	if got, _ := b1.principal(cookieRequest(preCorruptCookie), ""); got.Name != "" {
+		t.Fatalf("expected pre-corruption cookie rejected after failed recovery rewrite, got %q", got.Name)
+	}
+	keptCookie, _ := mintTestCookie(t, b1, alice)
+	if got, _ := b1.principal(cookieRequest(keptCookie), ""); got.Name != "alice" {
+		t.Fatalf("expected fresh login accepted after failed recovery rewrite, got %q", got.Name)
+	}
+
+	time.Sleep(5 * time.Millisecond)
+	if err := os.RemoveAll(lockPath); err != nil {
+		t.Fatal(err)
+	}
+	victimCookie, victimSession := mintTestCookie(t, b1, alice)
+	if err := b1.revoke(victimSession); err != nil {
+		t.Fatalf("revoke after recovery failed: %v", err)
+	}
+	if got, _ := b1.principal(cookieRequest(keptCookie), ""); got.Name != "alice" {
+		t.Fatalf("expected earlier fresh login usable after delayed recovery save, got %q", got.Name)
+	}
+
+	reloaded := newTaskBrowser(newRevocationTestService(t, path), "")
+	if got, _ := reloaded.principal(cookieRequest(preCorruptCookie), ""); got.Name != "" {
+		t.Fatalf("expected pre-corruption cookie rejected after reload, got %q", got.Name)
+	}
+	if got, _ := reloaded.principal(cookieRequest(victimCookie), ""); got.Name != "" {
+		t.Fatalf("expected revoked cookie rejected after reload, got %q", got.Name)
+	}
+	if got, _ := reloaded.principal(cookieRequest(keptCookie), ""); got.Name != "alice" {
+		t.Fatalf("expected earlier fresh login usable after reload, got %q", got.Name)
 	}
 }
 

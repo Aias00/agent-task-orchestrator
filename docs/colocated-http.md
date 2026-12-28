@@ -71,7 +71,10 @@ task IDs and authorization policies still apply.
 
    A cluster browser session works across controllers with the same mount path
    and personal principal token. Signing out clears the browser cookie and
-   revokes that session in the controller's bounded local revocation cache.
+   records the revocation in `browser-revocations.json` under the service state
+   root, so it stays valid across restarts and shared standalone/cluster writers.
+   A corrupt revocation file fails closed by invalidating older sessions while
+   preserving the recovery cutoff for new logins.
 
 5. When the controller and scheduler are colocated with the node, their node
    registry entry can use `"url": "http://127.0.0.1:8765"` with `"allow_http": true`.
