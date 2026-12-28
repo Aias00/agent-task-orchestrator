@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -24,9 +26,20 @@ func newRevocationTestService(t *testing.T, revocationPath string) *Service {
 		Personal:  true,
 		Scopes:    map[ports.Scope]bool{ports.ScopeRead: true, ports.ScopeControl: true},
 	}
+	bob := auth.Principal{
+		Name:      "bob",
+		Token:     "bob-secret-token-for-revocation-tests-0123456789ab",
+		Authority: ports.LocalAuthority,
+		Personal:  true,
+		Scopes:    map[ports.Scope]bool{ports.ScopeRead: true, ports.ScopeControl: true},
+	}
 	return &Service{
 		Config: auth.Config{
-			Principals: map[ports.PrincipalID]auth.Principal{alice.Name: alice},
+			Principals:            map[ports.PrincipalID]auth.Principal{alice.Name: alice, bob.Name: bob},
+			AllowedHosts:          map[string]bool{"127.0.0.1:8765": true},
+			AllowedOrigins:        map[string]bool{"http://127.0.0.1:8765": true},
+			MaxBodyBytes:          32 << 10,
+			ExecutionBoardEnabled: true,
 		},
 		Gateway:               &gateway.Gateway{},
 		BrowserRevocationPath: revocationPath,
@@ -52,6 +65,12 @@ func mintTestCookie(t *testing.T, b *taskBrowser, p auth.Principal) (*http.Cooki
 	return cookies[0], session
 }
 
+func cookieRequest(cookie *http.Cookie) *http.Request {
+	req := httptest.NewRequest(http.MethodGet, "/workbench", nil)
+	req.AddCookie(cookie)
+	return req
+}
+
 func TestBrowserRevocationPersistsAcrossRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "browser-revocations.json")
 	svc1 := newRevocationTestService(t, path)
@@ -59,27 +78,122 @@ func TestBrowserRevocationPersistsAcrossRestart(t *testing.T) {
 	alice := svc1.Config.Principals["alice"]
 
 	cookie, session := mintTestCookie(t, b1, alice)
-	b1.revoke(session)
+	if err := b1.revoke(session); err != nil {
+		t.Fatalf("revoke failed: %v", err)
+	}
 
-	req := httptest.NewRequest(http.MethodGet, "/workbench", nil)
-	req.AddCookie(cookie)
-	if got, _ := b1.principal(req, ""); got.Name != "" {
+	if got, _ := b1.principal(cookieRequest(cookie), ""); got.Name != "" {
 		t.Fatalf("expected revoked cookie rejected before restart, got %q", got.Name)
 	}
 
-	// Simulate a full service restart with a brand new Service and taskBrowser.
 	svc2 := newRevocationTestService(t, path)
 	b2 := newTaskBrowser(svc2, "")
-	if got, _ := b2.principal(req, ""); got.Name != "" {
+	if got, _ := b2.principal(cookieRequest(cookie), ""); got.Name != "" {
 		t.Fatalf("expected revoked cookie to stay rejected after restart, got %q", got.Name)
 	}
 
-	// Fresh login after restart must still work.
 	freshCookie, _ := mintTestCookie(t, b2, alice)
-	freshReq := httptest.NewRequest(http.MethodGet, "/workbench", nil)
-	freshReq.AddCookie(freshCookie)
-	if got, _ := b2.principal(freshReq, ""); got.Name != "alice" {
+	if got, _ := b2.principal(cookieRequest(freshCookie), ""); got.Name != "alice" {
 		t.Fatalf("expected fresh login accepted after restart, got %q", got.Name)
+	}
+}
+
+func TestBrowserRevocationPreservesIndependentWriters(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "browser-revocations.json")
+	svcA := newRevocationTestService(t, path)
+	svcB := newRevocationTestService(t, path)
+	// Initialize both independent instances before either writes.
+	browserA := newTaskBrowser(svcA, "")
+	browserB := newTaskBrowser(svcB, "")
+
+	alice := svcA.Config.Principals["alice"]
+	bob := svcB.Config.Principals["bob"]
+
+	cookieA, sessionA := mintTestCookie(t, browserA, alice)
+	cookieB, sessionB := mintTestCookie(t, browserB, bob)
+
+	if err := browserA.revoke(sessionA); err != nil {
+		t.Fatalf("browserA revoke failed: %v", err)
+	}
+	if err := browserB.revoke(sessionB); err != nil {
+		t.Fatalf("browserB revoke failed: %v", err)
+	}
+
+	// Both live instances and a fresh reload must reject both revoked cookies.
+	if got, _ := browserA.principal(cookieRequest(cookieB), ""); got.Name != "" {
+		t.Fatalf("expected browserA to observe browserB revocation, got %q", got.Name)
+	}
+	if got, _ := browserB.principal(cookieRequest(cookieA), ""); got.Name != "" {
+		t.Fatalf("expected browserB to preserve browserA revocation, got %q", got.Name)
+	}
+
+	reloaded := newTaskBrowser(newRevocationTestService(t, path), "")
+	if got, _ := reloaded.principal(cookieRequest(cookieA), ""); got.Name != "" {
+		t.Fatalf("reloaded instance accepted cookieA: %q", got.Name)
+	}
+	if got, _ := reloaded.principal(cookieRequest(cookieB), ""); got.Name != "" {
+		t.Fatalf("reloaded instance accepted cookieB: %q", got.Name)
+	}
+}
+
+func TestBrowserRevocationWriteFailureAndRecovery(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "browser-revocations.json")
+
+	svc := newRevocationTestService(t, path)
+	b := newTaskBrowser(svc, "")
+	alice := svc.Config.Principals["alice"]
+	bob := svc.Config.Principals["bob"]
+
+	cookieAlice, _ := mintTestCookie(t, b, alice)
+	cookieBob, _ := mintTestCookie(t, b, bob)
+
+	// Block durable revocation writes by replacing the lock file with a directory
+	// (open O_RDWR fails with EISDIR even when tests run as root).
+	lockPath := path + ".lock"
+	_ = os.Remove(lockPath)
+	if err := os.MkdirAll(lockPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	postLogout := func(cookie *http.Cookie) *httptest.ResponseRecorder {
+		form := url.Values{"action": {"logout"}}
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8765/workbench/board/", strings.NewReader(form.Encode()))
+		req.Host = "127.0.0.1:8765"
+		req.Header.Set("Origin", "http://127.0.0.1:8765")
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		b.serveBoard(rec, req)
+		return rec
+	}
+
+	// Durable write fails: flow must surface 503 rather than reporting 303/200 success.
+	failedRec := postLogout(cookieAlice)
+	if failedRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 on failed durable logout, got %d", failedRec.Code)
+	}
+	// In-memory revocation must still hold immediately.
+	if got, _ := b.principal(cookieRequest(cookieAlice), ""); got.Name != "" {
+		t.Fatalf("expected in-memory revocation preserved after write failure, got %q", got.Name)
+	}
+
+	// Remove the blocker so durable persistence can recover.
+	if err := os.RemoveAll(lockPath); err != nil {
+		t.Fatal(err)
+	}
+	recoveredRec := postLogout(cookieBob)
+	if recoveredRec.Code != http.StatusSeeOther {
+		t.Fatalf("expected 303 after persistence recovery, got %d", recoveredRec.Code)
+	}
+
+	// Reload must reject BOTH Alice (recovered from in-memory state) and Bob.
+	reloaded := newTaskBrowser(newRevocationTestService(t, path), "")
+	if got, _ := reloaded.principal(cookieRequest(cookieAlice), ""); got.Name != "" {
+		t.Fatalf("expected Alice revocation persisted on recovery, got %q", got.Name)
+	}
+	if got, _ := reloaded.principal(cookieRequest(cookieBob), ""); got.Name != "" {
+		t.Fatalf("expected Bob revocation persisted on recovery, got %q", got.Name)
 	}
 }
 
@@ -88,59 +202,71 @@ func TestBrowserRevocationPrunesExpiredAndCompactsCutoff(t *testing.T) {
 	now := time.Now().Unix()
 	cutNS := time.Now().Add(-time.Second).UnixNano()
 
-	err := saveBrowserRevocations(path, map[string]revokedSession{
+	_, _, err := saveBrowserRevocationsUnlocked(path, map[string]revokedSession{
 		"expired-nonce": {principal: "alice", issuedNS: now*int64(time.Second) - int64(browserLifetime) - 10, expiresAt: now - 10},
 		"active-nonce":  {principal: "alice", issuedNS: cutNS + int64(time.Millisecond), expiresAt: now + 3600},
 	}, map[ports.PrincipalID]int64{
 		"alice": cutNS,
-	})
+	}, 0)
 	if err != nil {
 		t.Fatalf("save failed: %v", err)
 	}
 
-	revoked, cutoff, corrupt := loadBrowserRevocations(path, now)
+	snap, corrupt := loadBrowserRevocationsLocked(path, now)
 	if corrupt {
 		t.Fatal("expected valid revocation file")
 	}
-	if _, ok := revoked["expired-nonce"]; ok {
+	if _, ok := snap.revoked["expired-nonce"]; ok {
 		t.Fatal("expired nonce was not pruned")
 	}
-	if _, ok := revoked["active-nonce"]; !ok {
+	if _, ok := snap.revoked["active-nonce"]; !ok {
 		t.Fatal("active nonce should be retained")
 	}
-	if cutoff["alice"] != cutNS {
-		t.Fatalf("cutoff mismatch: got %d want %d", cutoff["alice"], cutNS)
+	if snap.cutoff["alice"] != cutNS {
+		t.Fatalf("cutoff mismatch: got %d want %d", snap.cutoff["alice"], cutNS)
 	}
 }
 
-func TestBrowserRevocationCorruptFileFailsClosed(t *testing.T) {
+func TestBrowserRevocationKeepsRecoveryCutoffAcrossSecondRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "browser-revocations.json")
 	svc1 := newRevocationTestService(t, "")
 	b1 := newTaskBrowser(svc1, "")
 	alice := svc1.Config.Principals["alice"]
 
-	preRestartCookie, _ := mintTestCookie(t, b1, alice)
+	preCorruptCookie, _ := mintTestCookie(t, b1, alice)
 	time.Sleep(5 * time.Millisecond)
 
 	if err := os.WriteFile(path, []byte("{corrupt json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	svc2 := newRevocationTestService(t, path)
-	b2 := newTaskBrowser(svc2, "")
-
-	req := httptest.NewRequest(http.MethodGet, "/workbench", nil)
-	req.AddCookie(preRestartCookie)
-	if got, _ := b2.principal(req, ""); got.Name != "" {
-		t.Fatalf("expected pre-restart cookie rejected when revocation file is corrupt, got %q", got.Name)
+	// First restart after corruption: pre-corruption cookie is rejected, fresh login works.
+	b2 := newTaskBrowser(newRevocationTestService(t, path), "")
+	if got, _ := b2.principal(cookieRequest(preCorruptCookie), ""); got.Name != "" {
+		t.Fatalf("expected pre-corruption cookie rejected on first restart, got %q", got.Name)
+	}
+	freshCookie1, freshSession1 := mintTestCookie(t, b2, alice)
+	if got, _ := b2.principal(cookieRequest(freshCookie1), ""); got.Name != "alice" {
+		t.Fatalf("expected fresh login accepted after corrupt startup, got %q", got.Name)
 	}
 
-	// Fresh login minted after restart gets issuedNS > corruptCutoffNS and succeeds.
-	freshCookie, _ := mintTestCookie(t, b2, alice)
-	freshReq := httptest.NewRequest(http.MethodGet, "/workbench", nil)
-	freshReq.AddCookie(freshCookie)
-	if got, _ := b2.principal(freshReq, ""); got.Name != "alice" {
-		t.Fatalf("expected fresh login accepted after corrupt-file fail-closed startup, got %q", got.Name)
+	// Next successful save rewrites the file and MUST persist the recovery global cutoff.
+	if err := b2.revoke(freshSession1); err != nil {
+		t.Fatalf("revoke after recovery failed: %v", err)
+	}
+
+	// Second restart: both pre-corruption cookie and revoked fresh cookie remain rejected,
+	// while a brand-new login remains usable.
+	b3 := newTaskBrowser(newRevocationTestService(t, path), "")
+	if got, _ := b3.principal(cookieRequest(preCorruptCookie), ""); got.Name != "" {
+		t.Fatalf("expected pre-corruption cookie still rejected after second restart, got %q", got.Name)
+	}
+	if got, _ := b3.principal(cookieRequest(freshCookie1), ""); got.Name != "" {
+		t.Fatalf("expected revoked cookie still rejected after second restart, got %q", got.Name)
+	}
+	freshCookie2, _ := mintTestCookie(t, b3, alice)
+	if got, _ := b3.principal(cookieRequest(freshCookie2), ""); got.Name != "alice" {
+		t.Fatalf("expected fresh login accepted after second restart, got %q", got.Name)
 	}
 }
 
@@ -155,23 +281,25 @@ func TestBrowserRevocationConcurrentLogouts(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			b.revoke(browserSession{
+			if err := b.revoke(browserSession{
 				Version:   browserSessionVersion,
 				Principal: "alice",
 				IssuedAt:  now.Unix(),
 				IssuedNS:  int32(idx + 1),
 				ExpiresAt: now.Unix() + int64(browserLifetime/time.Second),
 				Nonce:     fmt.Sprintf("nonce-%02d", idx),
-			})
+			}); err != nil {
+				t.Errorf("concurrent revoke %d failed: %v", idx, err)
+			}
 		}(i)
 	}
 	wg.Wait()
 
-	revoked, _, corrupt := loadBrowserRevocations(path, now.Unix())
+	snap, corrupt := loadBrowserRevocationsLocked(path, now.Unix())
 	if corrupt {
 		t.Fatal("revocation file corrupted under concurrent logouts")
 	}
-	if len(revoked) != 20 {
-		t.Fatalf("expected 20 persisted revocations, got %d", len(revoked))
+	if len(snap.revoked) != 20 {
+		t.Fatalf("expected 20 persisted revocations, got %d", len(snap.revoked))
 	}
 }

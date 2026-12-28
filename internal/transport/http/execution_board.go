@@ -104,13 +104,19 @@ func (b *taskBrowser) serveBoard(w http.ResponseWriter, r *http.Request) {
 				p = auth.Principal{}
 				break
 			}
+			if err := b.revoke(session); err != nil {
+				http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
+				return
+			}
 			if !b.login(w, loggedIn, secure) {
 				http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
 				return
 			}
-			b.revoke(session)
 		case "logout":
-			b.logout(w, session, secure)
+			if err := b.logout(w, session, secure); err != nil {
+				http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
+				return
+			}
 		default:
 			http.Error(w, "Bad request", http.StatusBadRequest)
 			return

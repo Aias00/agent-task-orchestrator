@@ -15,8 +15,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
@@ -169,7 +169,10 @@ func (b *taskBrowser) serveWorkbench(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case "logout":
-			b.logout(w, session, secure)
+			if err := b.logout(w, session, secure); err != nil {
+				http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
+				return
+			}
 		default:
 			http.Error(w, "Bad request", http.StatusBadRequest)
 			return
