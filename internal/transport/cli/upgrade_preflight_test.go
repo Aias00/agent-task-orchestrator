@@ -12,6 +12,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 )
 
@@ -29,8 +30,20 @@ func TestUpgradePreflightPinsReviewedRequest(t *testing.T) {
 		return out.String()
 	}
 	call(true, "system", "initialize", "--target", "local", "--confirm")
-	call(true, "system", "upgrade-preflight")
 	layout := host.LayoutFromEnv()
+	// An unrelated parent awaiting review must not require a stop, including
+	// when a historical request needs a reviewed closeout below.
+	parents, err := sql.Open("sqlite", sqlite.ParentPath(layout.TasksDB))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parents.Close()
+	_, err = parents.Exec(`INSERT INTO workflows(id,owner,request_key,request_digest,spec_json,spec_digest,state_json,created_at,updated_at,status)
+		VALUES('task-00000000000000000000000000000002','@local','parent','digest','{}','digest','{}',1,1,'blocked')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call(true, "system", "upgrade-preflight")
 	db, err := sql.Open("sqlite", layout.RequestsDB)
 	if err != nil {
 		t.Fatal(err)

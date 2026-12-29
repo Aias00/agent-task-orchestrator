@@ -40,7 +40,7 @@ func closeoutMismatch(reason string) error {
 	return &ports.APIError{Code: ports.ErrRuntimeHandoverIncompatible, Message: "Upgrade closeout mismatch: " + reason}
 }
 
-func (s *Local) VerifyUpgradeCloseout(ctx context.Context, requests *Requests, parents *Parents, report ports.RuntimeReport, review UpgradeCloseout) error {
+func (s *Local) VerifyUpgradeCloseout(ctx context.Context, requests *Requests, report ports.RuntimeReport, review UpgradeCloseout) error {
 	if len(review.Items) == 0 || review.RecordedAt.IsZero() || review.RecordedAt.After(time.Now()) || !contract.ValidSHA(review.EvidenceSHA) ||
 		len(report.ActiveRuns) != 0 || len(report.PendingCommands) != 0 {
 		return closeoutMismatch("invalid review time, missing evidence, or active work")
@@ -82,18 +82,6 @@ func (s *Local) VerifyUpgradeCloseout(ctx context.Context, requests *Requests, p
 		if count != 0 {
 			return closeoutMismatch("runtime incident inventory differs")
 		}
-	}
-	if parents != nil {
-		return parents.read(ctx, func(tx *sql.Tx) error {
-			var pending bool
-			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM workflows WHERE status NOT IN ('completed','stopped'))").Scan(&pending); err != nil {
-				return err
-			}
-			if pending {
-				return closeoutMismatch("a workflow is nonterminal")
-			}
-			return nil
-		})
 	}
 	return nil
 }

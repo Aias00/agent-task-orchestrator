@@ -57,7 +57,9 @@ sh ./install.sh --closeout "$CLOSEOUT_FILE" --closeout-sha256 "$CLOSEOUT_SHA256"
 清单使用 `recorded_at`（RFC 3339）、同目录的 `evidence_file`、`evidence_sha256` 和 `items`。每项包含 `operator_disposition: "closed_after_review"` 和 `task_id`。
 
 - 本机未决请求填写 `operation`、`key_sha256`、`arguments_sha256` 和 `ato_journal_state: "unresolved"`。原请求必须属于 `@local`，在 `recorded_at` 当时或之前创建，且仍无结果。清单须覆盖请求日志中的全部未完成记录。
-- 运行记录填写当前 `run_id` 和 `ato_disposition`。已完成任务可使用 `EXECUTION_UNKNOWN` 或 `CLEANUP_BLOCKED`，已停止任务可使用 `stopped_after_reconciliation`，后者须有时间匹配且引用同一证据摘要的对账事件。核验同时检查未结算运行、待处理命令、未结束的 workflow 和复核后的状态变化。通过预检后，`runtime-status` 仍显示留存的原始记录。
+- 运行记录填写当前 `run_id` 和 `ato_disposition`。已完成任务可使用 `EXECUTION_UNKNOWN` 或 `CLEANUP_BLOCKED`，已停止任务可使用 `stopped_after_reconciliation`，后者须有时间匹配且引用同一证据摘要的对账事件。
+
+父任务无需全部完成或停止。等待评审或人工输入的父任务可以保持原状态。核验仍会检查活动和未结算的运行、待处理命令、历史子进程及复核后的状态变化。通过预检后，`runtime-status` 仍显示留存的原始记录。
 
 
 macOS 会检查当前账号的 LaunchAgent。已确认属于同一实例的 job 如果固定到当前旧发行文件，安装器会把它改为稳定的 `ato` 或 `ato-webhook` 入口。对于可识别的字面量 `exec` 包装脚本，只给该 job 写入专用副本。无关的 shell job 会跳过。原先应常驻的服务会重试启动，并核对进程及监听端口或 Unix socket；按需 job 可以回到等待状态。若 macOS 拒绝服务进程访问仓库卷，仍须由用户在系统中授权。

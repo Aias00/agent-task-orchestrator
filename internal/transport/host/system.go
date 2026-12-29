@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
@@ -145,7 +145,7 @@ func UpgradePreflight(ctx context.Context, review *sqlite.UpgradeCloseout) (port
 		if _, err := os.Stat(s.Layout.NodeJournalDB); !os.IsNotExist(err) {
 			return ports.RuntimeReport{}, &ports.APIError{Code: ports.ErrUsage, Message: "Reviewed closeouts apply to standalone instances only."}
 		}
-		if err := s.Local.VerifyUpgradeCloseout(ctx, s.Requests, s.Parents, report, *review); err != nil {
+		if err := s.Local.VerifyUpgradeCloseout(ctx, s.Requests, report, *review); err != nil {
 			return ports.RuntimeReport{}, err
 		}
 	} else if len(report.ActiveRuns)+len(report.Unresolved)+len(report.PendingCommands) > 0 {
