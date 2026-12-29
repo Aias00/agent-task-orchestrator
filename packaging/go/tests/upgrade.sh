@@ -28,9 +28,16 @@ runtime-status|upgrade-preflight)
     fi
     if [[ $version == new && -f $state/fail ]]; then exit 1; fi
     if [[ -f $state/query-fail ]]; then exit 1; fi
-    drain=false; active='[]'; pending='[]'; unresolved='[]'; historical='[]'; process=null; fields=
+    drain=false; active='[]'; owners='[]'; pending='[]'; unresolved='[]'; historical='[]'; process=null; fields=
     [[ ! -f $state/drain ]] || drain=true
     [[ ! -f $state/busy ]] || active='[{}]'
+    if [[ -f $state/executor && ! ( $drain == true && -f $state/settled ) ]]; then
+        birth=original
+        if [[ $drain == true && -f $state/replaced ]]; then birth=replaced; fi
+        executor="{\"PID\":52401,\"Birth\":\"$birth\"}"
+        active="[{\"Binding\":{\"Task\":{\"ID\":\"task-one\"},\"RunID\":\"run-one\"},\"Executor\":$executor}]"
+        owners="[{\"task_id\":\"task-one\",\"run_id\":\"run-one\",\"runtime\":{\"Current\":true,\"State\":\"witnessed\",\"Process\":$executor}}]"
+    fi
     [[ ! -f $state/unresolved ]] || unresolved='[{}]'
     if [[ $version == new && -f $state/terminal-history ]]; then unresolved='[]'; historical='[{}]'; fi
     if [[ $2 == upgrade-preflight && -f $state/reviewed ]]; then
@@ -42,7 +49,7 @@ runtime-status|upgrade-preflight)
     if [[ $version == old && -f $state/legacy-null ]]; then pending=null; unresolved=null; fi
     if [[ -f $state/bad-new && $version == new ]]; then pending=null; fi
     if [[ ! -f $state/missing ]]; then fields="\"Unresolved\":$unresolved,"; fi
-    printf '{"ok":true,"data":{"Draining":%s,"ActiveRuns":%s,%s"HistoricalUnresolved":%s,"PendingCommands":%s,"Observer":{"Process":%s}}}\n' "$drain" "$active" "$fields" "$historical" "$pending" "$process";;
+    printf '{"ok":true,"data":{"Draining":%s,"ActiveRuns":%s,"run_owners":%s,%s"historical_unresolved":%s,"PendingCommands":%s,"Observer":{"Process":%s}}}\n' "$drain" "$active" "$owners" "$fields" "$historical" "$pending" "$process";;
 upgrade-permissions)
     if [[ -f $state/restore-mode ]]; then
         rm "$state/restore-mode"; echo '{"ok":true,"data":{"repaired_files":1}}'
@@ -119,6 +126,7 @@ show)
         ExecStart) printf '{ path=%s ; argv[]=%s serve ; }\n' "$CASE/bin/ato" "$CASE/bin/ato" ;;
         ActiveState) if [[ -f $CASE/unit ]]; then echo active; else echo inactive; fi ;;
         MainPID) echo 0 ;;
+        KillMode) echo process ;;
         Environment) if [[ -f $CASE/unit-env ]]; then cat "$CASE/unit-env"; fi ;;
         EnvironmentFiles) if [[ -f $CASE/env-file ]]; then echo '/opaque.env (ignore_errors=no)'; fi ;;
         *) exit 1 ;;
@@ -250,6 +258,10 @@ SH
 cat > "$root/shims/ps" <<'SH'
 #!/usr/bin/env bash
 set -eu
+if [[ $2 == 52401 && $4 == pgid= ]]; then
+    if [[ -f $CASE/shared-group ]]; then cat "$CASE/agent-pid"; else echo "$2"; fi
+    exit
+fi
 [[ -f $CASE/agent-pid && $2 == "$(cat "$CASE/agent-pid")" ]] || exit 1
 echo "fixture birth $2"
 SH
@@ -422,6 +434,30 @@ for state in busy unresolved pending query-fail missing; do
     expect_fail activate
     untouched
 done
+for state in running settled replaced shared-group; do
+    new_case "executor-$state" Darwin
+    agent true "$ATO_HOME"
+    touch "$FIXTURE_STATE/live" "$FIXTURE_STATE/executor"
+    case $state in
+        settled|replaced) touch "$FIXTURE_STATE/$state" ;;
+        shared-group) touch "$CASE/shared-group" ;;
+    esac
+    if [[ $state == replaced || $state == shared-group ]]; then
+        expect_fail activate
+        pair old
+        [[ ! -e $CASE/service-log ]]
+    else
+        activate
+        pair new
+        [[ -e $CASE/agent && -e $CASE/service-log ]]
+    fi
+    [[ ! -e $FIXTURE_STATE/drain && -e $FIXTURE_STATE/live ]]
+    clean
+done
+new_case executor-migration Linux
+touch "$FIXTURE_STATE/schema7" "$FIXTURE_STATE/executor"
+expect_fail activate
+untouched
 new_case terminal-history Linux
 touch "$FIXTURE_STATE/unresolved" "$FIXTURE_STATE/terminal-history"
 activate
@@ -464,7 +500,7 @@ pair new
 [[ -d $CASE/bin/.ato-upgrade.lock ]]
 new_case reviewed-history Linux
 export TEST_REVIEW_SHA=$(printf '%064d' 1)
-touch "$CASE/review.json" "$FIXTURE_STATE/unresolved" "$FIXTURE_STATE/reviewed"
+touch "$CASE/review.json" "$FIXTURE_STATE/unresolved" "$FIXTURE_STATE/reviewed" "$FIXTURE_STATE/executor"
 source_install --closeout "$CASE/review.json" --closeout-sha256 "$TEST_REVIEW_SHA"
 pair new
 [[ $(jq -r .sha256 "$FIXTURE_STATE/upgrade-closeout.json") == "$TEST_REVIEW_SHA" ]]
@@ -531,7 +567,7 @@ touch "$CASE/unit"
 expect_fail activate
 untouched
 new_case explicit-unit Linux
-touch "$CASE/unit"
+touch "$CASE/unit" "$FIXTURE_STATE/executor"
 printf '"ATO_HOME=%s"\n' "$ATO_HOME" > "$CASE/unit-env"
 activate --user-unit ato.service
 pair new
@@ -566,11 +602,12 @@ for boundary in cli-before cli-after webhook-before webhook-after observer-stop 
     clean
 done
 new_case reopened-with-work Linux
-touch "$FIXTURE_STATE/live"
+touch "$FIXTURE_STATE/live" "$CASE/unit"
+printf '"ATO_HOME=%s"\n' "$ATO_HOME" > "$CASE/unit-env"
 export FAULT=open
 expect_term activate
 pair new
-[[ -e $FIXTURE_STATE/drain && -e $CASE/bin/.ato-upgrade.lock/old-ato ]]
+[[ -e $FIXTURE_STATE/drain && -e $CASE/bin/.ato-upgrade.lock/old-ato && -e $CASE/unit && -e $FIXTURE_STATE/live ]]
 new_case launchd-recover-unhealthy Darwin
 agent true "$ATO_HOME"
 rm "$CASE/agent-pid"

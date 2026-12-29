@@ -148,8 +148,10 @@ func UpgradePreflight(ctx context.Context, review *sqlite.UpgradeCloseout) (port
 		if err := s.Local.VerifyUpgradeCloseout(ctx, s.Requests, report, *review); err != nil {
 			return ports.RuntimeReport{}, err
 		}
-	} else if len(report.ActiveRuns)+len(report.Unresolved)+len(report.PendingCommands) > 0 {
-		return ports.RuntimeReport{}, &ports.APIError{Code: ports.ErrBusy, Message: "Upgrade blocked by active runs, pending commands, or unresolved effects. Inspect ato system runtime-status."}
+	} else if len(report.Unresolved)+len(report.PendingCommands) > 0 {
+		return ports.RuntimeReport{}, &ports.APIError{Code: ports.ErrBusy, Message: "Upgrade blocked by pending commands or unresolved effects. Inspect ato system runtime-status."}
+	} else if err := s.Local.VerifyUpgradeRuns(ctx, report); err != nil {
+		return ports.RuntimeReport{}, err
 	}
 	return report, nil
 }

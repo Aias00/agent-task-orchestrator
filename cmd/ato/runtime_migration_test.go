@@ -581,7 +581,20 @@ fi`
 			if childGroup != run.Child.PID || childGroup == executorGroup {
 				t.Fatal("child is not in a separate group")
 			}
+			report := value[ports.RuntimeReport](t, f.call(t, "system", "upgrade-preflight"))
+			if len(report.ActiveRuns) != 1 || report.ActiveRuns[0].Binding.RunID != *active ||
+				len(report.RunOwners) != 1 || !report.RunOwners[0].Runtime.Current ||
+				report.RunOwners[0].Runtime.Process == nil || *report.RunOwners[0].Runtime.Process != *run.Executor {
+				t.Fatal("preflight did not retain the live executor")
+			}
 			if kind == "worker" {
+				if err := f.store.VerifyUpgradeRuns(t.Context(), ports.RuntimeReport{}); err == nil {
+					t.Fatal("preflight missed an unsettled run outside the inventory")
+				}
+				report.RunOwners[0].Runtime.Declaration.Handover++
+				if err := f.store.VerifyUpgradeRuns(t.Context(), report); err == nil {
+					t.Fatal("preflight accepted an incompatible handover protocol")
+				}
 				q := f.call(t, "agent", "ask", string(id), "--kind", "clarification", "--question", "Confirm?", "--reason", "fixture")
 				if !strings.Contains(string(q), `"state":"open"`) {
 					t.Fatalf("question missing: %s", q)

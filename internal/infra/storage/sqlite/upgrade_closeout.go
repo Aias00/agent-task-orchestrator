@@ -40,10 +40,70 @@ func closeoutMismatch(reason string) error {
 	return &ports.APIError{Code: ports.ErrRuntimeHandoverIncompatible, Message: "Upgrade closeout mismatch: " + reason}
 }
 
+// VerifyUpgradeRuns keeps the existing executor in charge of each admitted
+// run. The observer can restart without claiming or replaying that run.
+func (s *Local) VerifyUpgradeRuns(ctx context.Context, report ports.RuntimeReport) error {
+	return s.read(ctx, func(tx *sql.Tx) error {
+		return verifyUpgradeRuns(ctx, tx, report)
+	})
+}
+
+func verifyUpgradeRuns(ctx context.Context, tx *sql.Tx, report ports.RuntimeReport) error {
+	incompatible := func(id ports.TaskID) error {
+		return &ports.APIError{Code: ports.ErrRuntimeHandoverIncompatible, TaskID: &id,
+			Message: "Cannot verify a compatible live executor for the active run. Inspect system runtime-status."}
+	}
+	owners := make(map[ports.RunID]ports.RuntimeRunOwner, len(report.RunOwners))
+	for _, owner := range report.RunOwners {
+		r := owner.Runtime
+		d := r.Declaration
+		if _, duplicate := owners[owner.RunID]; duplicate || !r.Current || r.State != ports.ObservationWitnessed ||
+			r.Process == nil || r.Process.PID <= 1 || r.Process.Birth == "" || d.Role != "executor" || d.Version == "" ||
+			d.Schema != ports.LocalSchemaVersion || d.Handover != ports.RuntimeHandoverVersion || d.Policy != ports.ObserverOnly {
+			return incompatible(owner.TaskID)
+		}
+		owners[owner.RunID] = owner
+	}
+	if len(owners) != len(report.ActiveRuns) {
+		return &ports.APIError{Code: ports.ErrRuntimeHandoverIncompatible, Message: "Incomplete active run ownership. Inspect system runtime-status."}
+	}
+	for _, run := range report.ActiveRuns {
+		owner, ok := owners[run.Binding.RunID]
+		if !ok || owner.TaskID != run.Binding.Task.ID || run.State != ports.RunRunning || run.Stop ||
+			run.Executor == nil || *run.Executor != *owner.Runtime.Process || run.Launch != nil && !run.Launch.Claimed {
+			return incompatible(run.Binding.Task.ID)
+		}
+	}
+	// RuntimeStatus walks tasks individually. An orphaned launch, a changed
+	// owner or another admission outside that snapshot must not slip through.
+	// A run that completed during inspection no longer needs a live owner.
+	rows, err := tx.QueryContext(ctx, `SELECT r.id,r.task_id,coalesce(r.pid,0),coalesce(r.pid_identity,''),
+		coalesce(r.phase='running' AND t.active_run_id=r.id AND t.status='running' AND t.stop_requested=0,0)
+		FROM runs r LEFT JOIN tasks t ON t.id=r.task_id WHERE r.phase<>'settled'`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id ports.RunID
+		var task ports.TaskID
+		var executor ports.ProcessIdentity
+		var current bool
+		if err := rows.Scan(&id, &task, &executor.PID, &executor.Birth, &current); err != nil {
+			return err
+		}
+		owner, ok := owners[id]
+		if !ok || !current || task != owner.TaskID || executor != *owner.Runtime.Process {
+			return incompatible(task)
+		}
+	}
+	return rows.Err()
+}
+
 func (s *Local) VerifyUpgradeCloseout(ctx context.Context, requests *Requests, report ports.RuntimeReport, review UpgradeCloseout) error {
 	if len(review.Items) == 0 || review.RecordedAt.IsZero() || review.RecordedAt.After(time.Now()) || !contract.ValidSHA(review.EvidenceSHA) ||
-		len(report.ActiveRuns) != 0 || len(report.PendingCommands) != 0 {
-		return closeoutMismatch("invalid review time, missing evidence, or active work")
+		len(report.PendingCommands) != 0 {
+		return closeoutMismatch("invalid review time, missing evidence, or pending commands")
 	}
 	observed := map[upgradeIncident]int{}
 	recordIncident := func(item ports.Incident) error {
@@ -75,7 +135,7 @@ func (s *Local) VerifyUpgradeCloseout(ctx context.Context, requests *Requests, r
 	if err := requests.verifyReviewedRequests(ctx, review, cutoff, observed); err != nil {
 		return err
 	}
-	if err := s.verifyReviewedRuns(ctx, review, cutoff, observed); err != nil {
+	if err := s.verifyReviewedRuns(ctx, report, review, cutoff, observed); err != nil {
 		return err
 	}
 	for _, count := range observed {
@@ -123,16 +183,12 @@ func (requests *Requests) verifyReviewedRequests(ctx context.Context, review Upg
 	})
 }
 
-func (s *Local) verifyReviewedRuns(ctx context.Context, review UpgradeCloseout, cutoff float64, observed map[upgradeIncident]int) error {
+func (s *Local) verifyReviewedRuns(ctx context.Context, report ports.RuntimeReport, review UpgradeCloseout, cutoff float64, observed map[upgradeIncident]int) error {
 	return s.read(ctx, func(tx *sql.Tx) error {
-		var unsettled bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM runs WHERE phase<>'settled')").Scan(&unsettled); err != nil {
+		if err := verifyUpgradeRuns(ctx, tx, report); err != nil {
 			return err
 		}
-		if unsettled {
-			return closeoutMismatch("a run is unsettled")
-		}
-		rows, err := tx.QueryContext(ctx, "SELECT DISTINCT child_pid FROM runs WHERE child_pid IS NOT NULL")
+		rows, err := tx.QueryContext(ctx, "SELECT DISTINCT child_pid FROM runs WHERE phase='settled' AND child_pid IS NOT NULL")
 		if err != nil {
 			return err
 		}

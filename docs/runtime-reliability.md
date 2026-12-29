@@ -90,6 +90,21 @@ claimed run. Observer handover keeps the existing lock and outbox. A recorded
 delivery remains recorded, and an uncertain delivery stays unknown.
 The owner runtime witness identifies the execution policy for a live Run.
 
+The local installer can switch compatible binaries while runs are active.
+It briefly drains new admissions and DAG dispatch, restarts the selected
+services and Observer, then restores the previous admission state. Each
+existing run keeps its executor and version until it finishes. New runs use
+the installed version. Compare `Runtime` and `run_owners` in
+`ato system runtime-status` to see both versions during the transition.
+
+The candidate's `system upgrade-preflight` checks each live claim against the
+ledger, process identity, schema, handover protocol and execution policy.
+The installer accepts natural completion during the switch and rejects new
+or replaced owners. It also checks whether stopping a service could terminate
+an executor in its process group or systemd cgroup. A reviewed closeout
+preserves these checks. Pending commands and unreviewed incidents still
+block activation.
+
 For an operator-approved upgrade, drain first and inspect process identity,
 handover compatibility, pending control intents, workflow reservations and
 human waits. Restart only the selected compatible control process and verify

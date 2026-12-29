@@ -101,8 +101,11 @@ rehearse_schema7() (
     jq --argjson original "$original" '.Draining = $original' <<< "$proof"
 )
 
-check_idle() {
-    local snapshot=$1 proof= response directory ready=0
+# A run may finish at any point. Across the admission fence the set can
+# shrink, but a new run or a different executor cannot inherit an earlier check.
+handover_runs=null
+check_handover() {
+    local snapshot=$1 proof= response directory ready=0 next
     local -a review_args=()
     if [[ -n $closeout ]]; then review_args=(--closeout "$closeout" --sha256 "$closeout_sha"); fi
     # Prefer the ordinary gate when a previous review is on file. Reuse its
@@ -134,24 +137,66 @@ check_idle() {
     [[ $(admission <<< "$proof") == "$(admission <<< "$snapshot")" ]] || return 1
     # Pipe both reports to jq. Large inventories can exceed the OS limit on
     # individual argv strings.
-    printf '%s\n' "$proof" "$snapshot" | jq -es --arg reviewed "$closeout_sha" '
+    next=$(printf '%s\n' "$proof" "$snapshot" "$handover_runs" | jq -ces --arg reviewed "$closeout_sha" --argjson migrate "$schema_upgrade" '
         def empty_list: type == "array" and length == 0;
-        .[0] as $new | .[1] as $old |
-        ($new.ActiveRuns | empty_list) and ($new.PendingCommands | empty_list) and
+        def incidents: (.Unresolved + (.historical_unresolved // .HistoricalUnresolved // [])) | sort;
+        def executors:
+            [.ActiveRuns[]? | [.Binding.Task.ID, .Binding.RunID, .Executor.PID, .Executor.Birth]] | sort;
+        .[0] as $new | .[1] as $old | .[2] as $previous |
+        ($new | executors) as $current |
+        select(
+        ($new.ActiveRuns | type == "array") and ($new.PendingCommands | empty_list) and
+        ($current | all(.[0] and .[1] and (.[2] | type == "number" and . > 1) and (.[3] | type == "string" and length > 0))) and
+        ($current == ([$new.run_owners[]? | select(.runtime.Current == true and .runtime.State == "witnessed") |
+            [.task_id,.run_id,.runtime.Process.PID,.runtime.Process.Birth]] | sort)) and
+        ($migrate == 0 or (($old.ActiveRuns // []) + $current | empty_list)) and
+        ($previous == null or ($current - $previous | empty_list)) and
         ($new.Unresolved | type == "array" and (length == 0 or $reviewed != "")) and
         (if $old | has("Draining") then
             ($old | has("ActiveRuns") and has("PendingCommands") and has("Unresolved")) and
-            ($old.ActiveRuns == null or ($old.ActiveRuns | empty_list)) and
+            ($old.ActiveRuns == null or ($old.ActiveRuns | type == "array")) and
+            ($current - ($old | executors) | empty_list) and
             ($old.PendingCommands == null or ($old.PendingCommands | empty_list)) and
-            ($old.Unresolved == null or
-                (($old.Unresolved + ($old.HistoricalUnresolved // [])) | sort) ==
-                (($new.Unresolved + ($new.HistoricalUnresolved // [])) | sort))
-         else $old.quiescent == true and ($new.Unresolved | empty_list) end)' >/dev/null
+            ($old.Unresolved == null or ($old | incidents) == ($new | incidents))
+         else $old.quiescent == true and ($current | empty_list) and ($new.Unresolved | empty_list) end))
+        | $current') || return 1
+    handover_runs=$next
 }
-verified_idle() {
+verified_handover() {
     local snapshot
     snapshot=$(runtime "$1") &&
-        [[ $(admission <<< "$snapshot") == "$2" ]] && check_idle "$snapshot"
+        [[ $(admission <<< "$snapshot") == "$2" ]] && check_handover "$snapshot"
+}
+
+# ATO starts executors in their own sessions. launchd stops the service
+# process group, whereas systemd can terminate an entire cgroup across sessions.
+check_service_isolation() {
+    local i=$1 id=${service_ids[$1]} pid pids main mode group membership pgid path
+    [[ $handover_runs != '[]' ]] || return 0
+    pids=$(jq -er '.[][2]' <<< "$handover_runs") || return 1
+    if [[ $os == Linux ]]; then
+        main=$(systemctl --user show -p MainPID --value "$id") || return 1
+        mode=$(systemctl --user show -p KillMode --value "$id") || return 1
+        if [[ $mode != process ]]; then
+            group=$(systemctl --user show -p ControlGroup --value "$id") || return 1
+            [[ $group == /* && $group != / ]] || return 1
+        fi
+    else
+        main=${service_pids[i]}
+    fi
+    while read -r pid; do
+        [[ $pid != "$main" ]] || return 1
+        if [[ $os == Darwin ]]; then
+            pgid=$(ps -p "$pid" -o pgid=) || return 1
+            [[ ${pgid// /} == "$pid" ]] || return 1
+        elif [[ $mode != process ]]; then
+            membership=$(sed -nE 's/^[0-9]+:(name=systemd)?:([/].*)$/\2/p' "/proc/$pid/cgroup") || return 1
+            [[ -n $membership ]] || return 1
+            while IFS= read -r path; do
+                [[ $path != "$group" && $path != "$group/"* ]] || return 1
+            done <<< "$membership"
+        fi
+    done <<< "$pids"
 }
 
 # Parse only service-manager evidence for the selected account and state home.
@@ -1143,7 +1188,7 @@ finish_migrated_runtime() {
     local n id state snapshot unavailable=0
     installed_pair_matches || return 1
     snapshot=$(runtime "$cli") && state=$(admission <<< "$snapshot") || return 1
-    if [[ $state == draining ]]; then check_idle "$snapshot" || return 1
+    if [[ $state == draining ]]; then check_handover "$snapshot" || return 1
     elif (( !restore_admission || !opening )); then return 1; fi
     for ((n=${#stopped[@]}-1;n>=0;n--)); do
         id=${stopped[n]}
@@ -1158,7 +1203,7 @@ finish_migrated_runtime() {
     fi
     snapshot=$(runtime "$cli") && state=$(admission <<< "$snapshot") || return 1
     if [[ $state == draining ]]; then
-        check_idle "$snapshot" || return 1
+        check_handover "$snapshot" || return 1
         if (( restore_admission )); then
             run_json "$cli" system drain --mode open >/dev/null &&
                 snapshot=$(runtime "$cli") && [[ $(admission <<< "$snapshot") == open ]] || return 1
@@ -1190,11 +1235,14 @@ finish() {
     fi
     if (( locked && !failed && !committed && rc != 0 )); then
         if (( opening )); then
-            run_json "$cli" system drain --mode drain >/dev/null && verified_idle "$cli" draining || failed=1
+            run_json "$cli" system drain --mode drain >/dev/null && verified_handover "$cli" draining || failed=1
         fi
-        # Stop anything started on the candidate before restoring the launchers.
-        for ((n=${#started[@]}-1;n>=0;n--)); do unit_action stop "${started[n]}" || failed=1; done
-        if (( observer_started )); then
+        # Newly admitted work may belong to a candidate service. Leave that
+        # service in place if we could not re-establish the handover fence.
+        if (( !failed )); then
+            for ((n=${#started[@]}-1;n>=0;n--)); do unit_action stop "${started[n]}" || failed=1; done
+        fi
+        if (( observer_started && !failed )); then
             run_json "$cli" system observer-stop >/dev/null &&
                 snapshot=$(runtime "$cli") && [[ $(observer_state <<< "$snapshot") == stopped ]] || failed=1
         fi
@@ -1430,7 +1478,7 @@ if (( had_predecessor )); then
     else die 'cannot inspect old runtime'; fi
     original=$(admission <<< "$before") || die 'cannot establish old admission state'
     observer_state <<< "$before" >/dev/null || die 'cannot establish old Observer state'
-    check_idle "$before" || die 'active or unresolved work, or incomplete runtime evidence; reconcile it before retrying'
+    check_handover "$before" || die 'incompatible execution, unresolved work or incomplete runtime evidence; reconcile it before retrying'
     remember "original admission: $original"
     handover_admission=draining
     if [[ -n $wrapped_agent ]]; then
@@ -1441,7 +1489,14 @@ if (( had_predecessor )); then
         remember 'draining'
         run_json "$previous_cli" system drain --mode drain >/dev/null || die 'failed to drain old runtime'
     fi
-    verified_idle "$previous_cli" "$handover_admission" || die 'old runtime is busy or its admission state is unexpected'
+    verified_handover "$previous_cli" "$handover_admission" || die 'old runtime ownership or admission changed'
+    for ((i=0;i<${#service_ids[@]};i++)); do
+        if ! check_service_isolation "$i"; then
+            # The executor may have finished between the inventory and ps.
+            verified_handover "$previous_cli" "$handover_admission" && check_service_isolation "$i" ||
+                die "cannot verify that stopping ${service_ids[i]} preserves active executors"
+        fi
+    done
     for ((i=0;i<${#service_ids[@]};i++)); do
         stopped+=("$i")
         remember "stopping ${service_ids[i]}"
@@ -1461,7 +1516,7 @@ if (( had_predecessor )); then
         upgrade_backup=$(mktemp -d "$state_home/upgrade-backups/schema7.XXXXXXXX")
         remember "standalone schema 7 backup: $upgrade_backup/source"
     fi
-    verified_idle "$previous_cli" "$handover_admission" || die 'old runtime is busy or its admission state changed'
+    verified_handover "$previous_cli" "$handover_admission" || die 'old runtime ownership or admission changed'
 fi
 
 for ((i=0;i<${#definition_paths[@]};i++)); do
@@ -1490,7 +1545,7 @@ if (( schema_upgrade )); then
         die 'standalone migration did not confirm schema 8'
 fi
 if (( had_predecessor )); then
-    verified_idle "$cli" "$handover_admission" || die 'new runtime cannot verify quiescence and expected admission'
+    verified_handover "$cli" "$handover_admission" || die 'new runtime cannot verify active owners and expected admission'
 fi
 for ((n=${#stopped[@]}-1;n>=0;n--)); do
     i=${stopped[n]}
@@ -1507,8 +1562,10 @@ if ((old_observer)); then
     after=$(runtime "$cli")
     [[ $(observer_state <<< "$after") == live ]] || die 'new Observer not ready'
 fi
+if ((had_predecessor)); then
+    verified_handover "$cli" "$handover_admission" || die 'new runtime changed after service startup'
+fi
 if ((restore_admission)); then
-    verified_idle "$cli" draining || die 'new runtime changed before reopening admission'
     opening=1
     remember 'opening admission'
     run_json "$cli" system drain --mode open >/dev/null
