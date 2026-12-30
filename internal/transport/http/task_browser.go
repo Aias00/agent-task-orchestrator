@@ -447,7 +447,8 @@ func (b *taskBrowser) principal(r *http.Request, required ports.Operation) (auth
 		return auth.Principal{}, browserSession{}
 	}
 	p := b.service.requestConfig(r.Context()).Principals[session.Principal]
-	now := time.Now().Unix()
+	checkedAt := time.Now()
+	now := checkedAt.Unix()
 	if !p.Personal || p.Token == "" || p.Name != session.Principal ||
 		session.Version != browserSessionVersion || session.BasePath != b.basePath || session.Nonce == "" ||
 		session.IssuedNS < 0 || session.IssuedNS >= int32(time.Second) ||
@@ -461,7 +462,7 @@ func (b *taskBrowser) principal(r *http.Request, required ports.Operation) (auth
 	}
 	issuedNS := session.issuedUnixNano()
 	b.mu.Lock()
-	b.syncFromDiskLocked(time.Unix(now, 0))
+	b.syncFromDiskLocked(checkedAt)
 	revoked := b.revoked[session.Nonce].expiresAt > now ||
 		(b.globalCutoffNS > 0 && issuedNS <= b.globalCutoffNS) ||
 		(b.cutoff != nil && b.cutoff[session.Principal] > 0 && issuedNS <= b.cutoff[session.Principal])
@@ -506,23 +507,7 @@ func (b *taskBrowser) revoke(session browserSession) error {
 			}
 		}
 	}
-	if b.revocationPath == "" {
-		return nil
-	}
-	snap, err := mergeAndSaveBrowserRevocations(b.revocationPath, b.revoked, b.cutoff, b.globalCutoffNS,
-		b.corruptObserved, b.corruptModTimeNS, b.corruptSize, now)
-	if err != nil {
-		return err
-	}
-	b.revoked = snap.revoked
-	b.cutoff = snap.cutoff
-	b.globalCutoffNS = snap.globalCutoffNS
-	b.lastModTimeNS = snap.modTimeNS
-	b.lastSize = snap.size
-	b.corruptObserved = false
-	b.corruptModTimeNS = 0
-	b.corruptSize = 0
-	return nil
+	return b.persistRevocationsLocked(now)
 }
 
 func (b *taskBrowser) logout(w http.ResponseWriter, session browserSession, secure bool) error {

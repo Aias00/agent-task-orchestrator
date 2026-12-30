@@ -370,3 +370,54 @@ func TestBrowserRevocationConcurrentLogouts(t *testing.T) {
 		t.Fatalf("expected 20 persisted revocations, got %d", len(snap.revoked))
 	}
 }
+
+func TestBrowserRevocationRuntimeRecoveryPersistsWithoutLogout(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "browser-revocations.json")
+	svc := newRevocationTestService(t, path)
+	b := newTaskBrowser(svc, "")
+	if err := os.WriteFile(path, []byte("{incomplete"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Login discovers corruption while the server is running. No logout or
+	// other write should be needed before a restart.
+	fresh, _ := mintTestCookie(t, b, svc.Config.Principals["alice"])
+	snap, corrupt := loadBrowserRevocationsLocked(path, time.Now().Unix())
+	if corrupt || snap.globalCutoffNS == 0 || snap.globalCutoffNS != b.globalCutoffNS {
+		t.Fatalf("runtime recovery not persisted: corrupt=%v disk=%d memory=%d", corrupt, snap.globalCutoffNS, b.globalCutoffNS)
+	}
+	restarted := newTaskBrowser(svc, "")
+	if got, _ := restarted.principal(cookieRequest(fresh), ""); got.Name != "alice" {
+		t.Fatal("new login lost after restart")
+	}
+}
+
+func TestBrowserRevocationBoundsMergedSnapshot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "browser-revocations.json")
+	b := newTaskBrowser(newRevocationTestService(t, path), "")
+	now := time.Now()
+	// A pending in-memory update after a failed write and a full snapshot
+	// published by another writer must both be represented after sync.
+	b.revoked["pending"] = revokedSession{principal: "alice", issuedNS: now.UnixNano(), expiresAt: now.Unix() + 3600}
+	disk := make(map[string]revokedSession, maxBrowserRevocations)
+	for i := range maxBrowserRevocations {
+		disk[fmt.Sprint(i)] = revokedSession{principal: "bob", issuedNS: now.UnixNano() - int64(i), expiresAt: now.Unix() + 3600}
+	}
+	if _, _, err := saveBrowserRevocationsUnlocked(path, disk, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.syncFromDiskLocked(now)
+	if len(b.revoked) > maxBrowserRevocations {
+		t.Fatalf("merged cache has %d entries, limit %d", len(b.revoked), maxBrowserRevocations)
+	}
+	if _, ok := b.revoked["pending"]; !ok {
+		t.Fatal("pending update was lost")
+	}
+	for nonce, entry := range disk {
+		if _, ok := b.revoked[nonce]; !ok && b.cutoff[entry.principal] < entry.issuedNS {
+			t.Fatalf("compaction lost record %s", nonce)
+		}
+	}
+}

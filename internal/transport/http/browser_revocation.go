@@ -46,30 +46,49 @@ func newTaskBrowser(service *Service, basePath string) *taskBrowser {
 	if b.revocationPath != "" {
 		now := time.Now()
 		snap, corrupt := loadBrowserRevocationsLocked(b.revocationPath, now.Unix())
-		b.revoked = snap.revoked
-		b.cutoff = snap.cutoff
-		b.globalCutoffNS = snap.globalCutoffNS
-		b.lastModTimeNS = snap.modTimeNS
-		b.lastSize = snap.size
+		b.useRevocationSnapshot(snap)
 		if corrupt {
-			b.globalCutoffNS = max(b.globalCutoffNS, now.UnixNano())
-			b.corruptObserved = true
-			b.corruptModTimeNS = snap.modTimeNS
-			b.corruptSize = snap.size
-			if out, err := mergeAndSaveBrowserRevocations(b.revocationPath, b.revoked, b.cutoff, b.globalCutoffNS,
-				b.corruptObserved, b.corruptModTimeNS, b.corruptSize, now); err == nil {
-				b.revoked = out.revoked
-				b.cutoff = out.cutoff
-				b.globalCutoffNS = out.globalCutoffNS
-				b.lastModTimeNS = out.modTimeNS
-				b.lastSize = out.size
-				b.corruptObserved = false
-				b.corruptModTimeNS = 0
-				b.corruptSize = 0
-			}
+			b.recoverRevocationsLocked(snap, now)
 		}
 	}
 	return b
+}
+
+func (b *taskBrowser) useRevocationSnapshot(snap revocationSnapshot) {
+	b.revoked = snap.revoked
+	b.cutoff = snap.cutoff
+	b.globalCutoffNS = snap.globalCutoffNS
+	b.lastModTimeNS = snap.modTimeNS
+	b.lastSize = snap.size
+	b.corruptObserved = false
+	b.corruptModTimeNS = 0
+	b.corruptSize = 0
+}
+
+func (b *taskBrowser) persistRevocationsLocked(now time.Time) error {
+	if b.revocationPath == "" {
+		return nil
+	}
+	snap, err := mergeAndSaveBrowserRevocations(b.revocationPath, b.revoked, b.cutoff, b.globalCutoffNS,
+		b.corruptObserved, b.corruptModTimeNS, b.corruptSize, now)
+	if err != nil {
+		return err
+	}
+	b.useRevocationSnapshot(snap)
+	return nil
+}
+
+// Recover on first observation, both at startup and during a running server's
+// refresh. If the rewrite fails, retain the cutoff and file identity in memory
+// so the next successful save can preserve the original recovery time.
+func (b *taskBrowser) recoverRevocationsLocked(snap revocationSnapshot, now time.Time) {
+	b.globalCutoffNS = max(b.globalCutoffNS, now.UnixNano())
+	b.corruptObserved = true
+	b.corruptModTimeNS = snap.modTimeNS
+	b.corruptSize = snap.size
+	b.lastModTimeNS = snap.modTimeNS
+	b.lastSize = snap.size
+	_ = b.persistRevocationsLocked(now)
 }
 
 func withRevocationLock(path string, exclusive bool, fn func() error) error {
@@ -373,12 +392,7 @@ func (b *taskBrowser) syncFromDiskLocked(now time.Time) {
 	}
 	snap, corrupt := loadBrowserRevocationsLocked(b.revocationPath, now.Unix())
 	if corrupt {
-		b.globalCutoffNS = max(b.globalCutoffNS, now.UnixNano())
-		b.corruptObserved = true
-		b.corruptModTimeNS = snap.modTimeNS
-		b.corruptSize = snap.size
-		b.lastModTimeNS = snap.modTimeNS
-		b.lastSize = snap.size
+		b.recoverRevocationsLocked(snap, now)
 		return
 	}
 	if b.revoked == nil {
@@ -389,6 +403,9 @@ func (b *taskBrowser) syncFromDiskLocked(now time.Time) {
 	}
 	mergeBrowserRevocations(b.revoked, b.cutoff, &b.globalCutoffNS, snap.revoked, snap.cutoff, snap.globalCutoffNS)
 	pruneBrowserRevocations(b.revoked, b.cutoff, &b.globalCutoffNS, now.Unix())
+	if len(b.revoked) > maxBrowserRevocations {
+		compactBrowserRevocations(b.revoked, b.cutoff)
+	}
 	b.lastModTimeNS = snap.modTimeNS
 	b.lastSize = snap.size
 	b.corruptObserved = false
