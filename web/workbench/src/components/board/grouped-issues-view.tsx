@@ -4,7 +4,7 @@ import { useLocale } from '@/i18n/locale-provider';
 import { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { responsibleLabel } from '@/data/board-data';
-import { boardColumn, boardColumns, phaseInfo, sameTask, type Card, type Gap, type Lane, type Option } from '@/model/board-model';
+import { boardColumn, boardColumns, phaseInfo, sameTask, type Card, type Filters, type Gap, type Lane, type Option } from '@/model/board-model';
 import { Button } from '@/components/ui/button';
 import type { BrowserDisplay } from '@/model/display-preferences';
 import { displayPage, endedColumn } from '@/model/display-model';
@@ -41,7 +41,7 @@ function LaneHeader({ lane, collapsed, toggle, onPeek, showGaps }: {
    );
 }
 
-export function GroupedIssuesView({ groups, projects, display, selectedPhase, inbox, onPeek, onMembers, memberPage, showGaps, actionLink, expandPassedTasks, pageLoaded }: {
+export function GroupedIssuesView({ groups, projects, display, selectedPhase, inbox, onPeek, onMembers, memberPage, showGaps, actionLink, expandPassedTasks, pageLoaded, filters, inboxCoverageGap, sourceUnavailable, openAcceptance }: {
    showGaps: ShowGaps;
    groups: Lane[];
    projects: Option[];
@@ -50,6 +50,10 @@ export function GroupedIssuesView({ groups, projects, display, selectedPhase, in
    selectedPhase?: string;
    inbox: boolean;
    pageLoaded: boolean;
+   filters: Filters;
+   inboxCoverageGap: boolean;
+   sourceUnavailable: boolean;
+   openAcceptance: () => void;
    expandPassedTasks: () => void;
    onPeek: IssueProps['onPeek'];
    onMembers: (root: string, next?: string) => void;
@@ -95,7 +99,18 @@ export function GroupedIssuesView({ groups, projects, display, selectedPhase, in
       <span className="shrink-0 text-xs text-muted-foreground">{t('endedCounts', { passed, stopped })}</span>;
    const cardAction = (card: Card) => inbox ? undefined : actionLink(card);
    const emptyState = pageLoaded && !shown.length && !collapsedCount && (
-      <p role="status" className="px-4 py-5 text-sm text-muted-foreground">{t(inbox ? 'noAnswerableQuestions' : 'noTasks')}</p>
+      <div className="space-y-2 px-4 py-5 text-sm text-muted-foreground">
+         <p role="status">{inbox && t('inboxCoverage') + ' '}{t(inbox ? 'noAnswerableQuestions' : 'noTasks')}</p>
+         {inbox && <p className="break-words text-xs">{[
+            filters.project_id && t('project') + ' · ' + filters.project_id,
+            filters.display_phase && t('executionPhase') + ' · ' + t(phaseInfo(filters.display_phase)[1]),
+            filters.responsible && t('responsible') + ' · ' + responsibleLabel(filters.responsible, t),
+            filters.node && t('node') + ' · ' + filters.node,
+            filters.search && t('search') + ' · ' + filters.search,
+         ].filter(Boolean).join(' / ')}</p>}
+         {inbox && inboxCoverageGap && <p>{t(sourceUnavailable ? 'inboxSourceOffline' : 'inboxSourcesMissing')}</p>}
+         {inbox && <Button size="xs" variant="outline" onClick={openAcceptance}>{t('inspectAcceptance')}</Button>}
+      </div>
    );
 
    function renderLines(cards: Card[]) {

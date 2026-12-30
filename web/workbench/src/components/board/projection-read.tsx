@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
-import { BoardRequestError } from '@/data/board-data';
+import { BoardRequestError, isAccessDenied } from '@/data/board-data';
 import { useLocale } from '@/i18n/locale-provider';
 import { errorNotice, type Notice } from '@/i18n/locale';
 
-export function useProjection<T>(read: (signal: AbortSignal) => Promise<T>) {
+export function useProjection<T>(read: (signal: AbortSignal) => Promise<T>, onDenied?: (error: unknown) => void) {
    const [result, setResult] = useState<{ read: typeof read; value?: T; error?: Notice }>();
    useEffect(() => {
       const request = new AbortController();
@@ -11,13 +11,17 @@ export function useProjection<T>(read: (signal: AbortSignal) => Promise<T>) {
          value => { if (!request.signal.aborted) setResult({ read, value }); },
          error => {
             if (request.signal.aborted) return;
+            if (onDenied && isAccessDenied(error)) {
+               onDenied(error);
+               return;
+            }
             const unavailable = error instanceof BoardRequestError &&
                (error.code === 'UNSUPPORTED_CAPABILITY' || error.status === 404 && !error.code);
             setResult({ read, error: unavailable ? { key: 'projectionUnavailable' } : errorNotice(error, 'projectionLoadFailed') });
          },
       );
       return () => request.abort();
-   }, [read]);
+   }, [read, onDenied]);
    return result?.read === read ? result : { value: undefined, error: undefined };
 }
 

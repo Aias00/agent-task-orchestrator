@@ -4,7 +4,8 @@ import type { Card } from '@/model/board-model';
 import { Button } from '@/components/ui/button';
 import { WorkbenchError, type MessageKey } from '@/i18n/locale';
 import { useLocale } from '@/i18n/locale-provider';
-import { readContextManifest, type ContextAttempt, type ContextManifest } from '@/data/task-data';
+import { currentRunTrace, readContextManifest, type ContextAttempt, type ContextManifest, type TaskDetail } from '@/data/task-data';
+import { TakeoverEvidence, type TakeoverSession } from './takeover-evidence';
 import { evidenceLabel } from '@/model/worker-evidence';
 
 const groups = [
@@ -92,20 +93,29 @@ function AttemptMaterials({ row, limit, traceHref }: { row: ContextAttempt; limi
    </>;
 }
 
-function Manifest({ page, error, data, card }: { page?: ContextManifest; error?: MessageKey; data: WorkbenchData; card: Card }) {
+function Manifest({ page, error, data, detail, session }: {
+   page?: ContextManifest; error?: MessageKey; data: WorkbenchData; detail: TaskDetail; session: TakeoverSession;
+}) {
    const { t, formatNumber } = useLocale();
    const [selected, select] = useState<number>();
-   if (!page) return <p role="status">{t(error ?? 'workerEvidenceLoading')}</p>;
-   const rows = page.attempts ?? [];
+   if (!session.ready) return null;
+   const card = detail.card;
+   const rows = page?.attempts ?? [];
    const active = rows.find(row => row.dispatch_event_id === selected) ?? rows.at(-1);
-   const rejected = page.rejections ?? [];
-   if (!active && !rejected.length) return <p>{t('contextEmpty')}</p>;
+   const rejected = page?.rejections ?? [];
+   const trace = currentRunTrace(detail);
+   const dispatch = trace?.source_instance && !trace.gap && !trace.resync_required && trace.events?.find(e =>
+      e.kind === 'worker_dispatch_open' && e.id === active?.dispatch_event_id && e.evidence_ref.event_id === e.id);
    return <>
+      <TakeoverEvidence detail={detail} data={data} row={active} session={session} />
+      {!page && <p role="status">{t(error ?? 'workerEvidenceLoading')}</p>}
+      {page && !active && !rejected.length && <p>{t('contextEmpty')}</p>}
       {rejected.map(row => <p key={row.event_id} className="rounded border border-amber-500/50 p-2 text-amber-800 dark:text-amber-300">
          {t('contextRejected', { attempt: row.attempt, size: formatNumber(row.bytes) + ' B', limit: formatNumber(row.limit_bytes) + ' B' })}
          {' · '}{row.code} · Trace #{row.event_id}
       </p>)}
-      {active && <>
+      {active && page && <>
+         {active !== rows.at(-1) && <p>{t('takeoverEarlierDispatch')}</p>}
          <div className="flex flex-wrap gap-1.5">
             {rows.map(row => <Button key={row.dispatch_event_id} size="xs" type="button"
                variant={active === row ? 'secondary' : 'outline'} aria-pressed={active === row}
@@ -115,18 +125,20 @@ function Manifest({ page, error, data, card }: { page?: ContextManifest; error?:
          </div>
          <AttemptMaterials row={active} limit={page.limit_bytes} traceHref={data.taskReadHref(card, '/trace', {
             trace_version: '1', run_id: card.run_id!, event_id: String(active.dispatch_event_id),
+            ...(dispatch && { source_instance: dispatch.evidence_ref.source_instance }),
          })} />
          <p className="text-muted-foreground">{t('contextScope')}</p>
       </>}
    </>;
 }
 
-export function WorkerContext({ data, card }: { data: WorkbenchData; card: Card }) {
+export function WorkerContext({ data, detail, session }: { data: WorkbenchData; detail: TaskDetail; session: TakeoverSession }) {
+   const card = detail.card;
    const { t } = useLocale();
    const [open, setOpen] = useState(false);
    const [result, setResult] = useState<{ card: Card; page?: ContextManifest; error?: MessageKey }>();
    useEffect(() => {
-      if (!open) return;
+      if (!open || !session.ready || !detail.selectedRun) return;
       const controller = new AbortController();
       readContextManifest(data, card, controller.signal).then(page => {
          if (!controller.signal.aborted) setResult({ card, page });
@@ -137,16 +149,17 @@ export function WorkerContext({ data, card }: { data: WorkbenchData; card: Card 
             : error instanceof WorkbenchError && error.messageKey === 'runBindingChanged' ? 'runBindingChanged' : 'evidenceUnavailable' });
       });
       return () => controller.abort();
-   }, [open, data, card]);
+   }, [open, data, card, session.ready]);
    const current = result?.card === card ? result : undefined;
-   return <details className="min-w-0 rounded border bg-container/40 p-3 [overflow-wrap:anywhere]"
+   return <details id="takeover-evidence" className="min-w-0 rounded border bg-container/40 p-3 [overflow-wrap:anywhere]"
       onToggle={event => {
          setOpen(event.currentTarget.open);
          if (!event.currentTarget.open) setResult(undefined);
       }}>
-      <summary className="cursor-pointer font-medium focus-visible:outline-2 focus-visible:outline-ring">{t('workerContext')}</summary>
+      <summary className="cursor-pointer font-medium focus-visible:outline-2 focus-visible:outline-ring">{t('takeoverTitle')}{detail.selectedRun && ' · ' + t('workerContext')}</summary>
       <div className="space-y-3 pt-3 text-xs">
-         {open && <Manifest page={current?.page} error={current?.error} data={data} card={card} />}
+         {open && !detail.selectedRun && session.ready && <TakeoverEvidence detail={detail} data={data} session={session} />}
+         {open && detail.selectedRun && <Manifest page={current?.page} error={current?.error} data={data} detail={detail} session={session} />}
       </div>
    </details>;
 }

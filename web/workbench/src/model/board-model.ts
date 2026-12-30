@@ -139,6 +139,9 @@ export interface InterventionNotice {
    run_id: string | null;
    generation: number | null;
    event: 'blocked' | 'failed' | 'stalled';
+   occurrence?: string;
+   observed_at?: string;
+   expires_at?: string;
    reason?: string;
    next_step?: string;
    deliveries: {
@@ -279,7 +282,7 @@ export function evaluateCardActions(card: Card | undefined, target: Target, boar
 }
 
 export function currentIntervention(card: Card, notice: InterventionNotice | undefined, selectedRun?: string | null) {
-   if (notice?.task_id === card.task_id && (notice.run_id ?? null) === (card.run_id ?? null) &&
+   if (Array.isArray(notice?.deliveries) && notice.task_id === card.task_id && (notice.run_id ?? null) === (card.run_id ?? null) &&
        (notice.generation ?? null) === (card.generation ?? null) &&
        (selectedRun == null || selectedRun === notice.run_id)) return notice;
 }

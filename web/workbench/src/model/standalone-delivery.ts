@@ -20,6 +20,32 @@ export interface RemoteDeliveryReminder {
    reminder_needed: boolean;
 }
 
+export interface RemoteDeliveryReceipt {
+   task_id: string; run_id: string; product_id: string; source_commit: string;
+   origin_sha256: string; target_ref: string; state: string;
+   latest_observation?: RemoteDeliveryObservation;
+   last_verified?: RemoteDeliveryObservation;
+}
+
+export function observedGuidance(reminder: RemoteDeliveryReminder) {
+   const observation = reminder.latest_observation;
+   if (reminder.state === 'verified' && (!reminder.source_commit || observation?.state !== 'verified' ||
+       !observation.remote_head || !observation.observed_at || !Number.isFinite(Date.parse(observation.observed_at)))) {
+      return deliveryReminderGuidance({ ...reminder, state: 'proof_unavailable', guidance: 'inspect_delivery_proof' });
+   }
+   return deliveryReminderGuidance(reminder);
+}
+
+export function receiptReminder(receipt: RemoteDeliveryReceipt): RemoteDeliveryReminder {
+   const state = receipt.latest_observation?.state ?? 'unobserved';
+   const guidance: Record<string, string> = {
+      verified: 'verified', unobserved: 'reconcile_target', not_contained: 'check_squash_or_rebase',
+      remote_unavailable: 'check_remote_access', target_absent: 'check_target_branch',
+   };
+   return { ...receipt, state, guidance: guidance[state] || 'inspect_delivery_proof', manual_acceptance: '',
+      execution_state: '', reminder_needed: state !== 'verified' };
+}
+
 const deliveryStateKeys: Record<string, MessageKey> = {
    unobserved: 'deliveryRemoteUnobserved',
    verified: 'deliveryRemoteVerified',

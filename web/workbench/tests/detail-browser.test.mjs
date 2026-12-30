@@ -444,12 +444,17 @@ test('packaged standalone detail refreshes reports without sending a mutation', 
          if (searchParams.get('section') === 'standalone_delivery') {
             return wrap({ task_id, source_instance: 'fixture', disposition: { state: 'archived' },
                cleanup: { ingress_id: 'cleanup-fixture', outcome: 'failed', reason: 'PRODUCT_CHANGED' },
-               run: { run_id, commit: null, checks: ['lint', 'tests'].map((criterion_id) => ({ criterion_id, state: 'passed' })) } });
+               run: { run_id, commit: null, product_id: 'product-fixture', checks: ['lint', 'tests'].map(criterion_id => ({
+                  criterion_id, state: 'passed', product_id: 'product-fixture', receipt_id: 'receipt-' + criterion_id })) } });
          }
          if (pathname.endsWith('/trace')) return wrap({ task_id, run_id, trace_version: 1, events: [] });
          if (pathname.endsWith('/evidence')) return wrap({ task_id, runs: [] });
          if (pathname.endsWith('/inputs')) return wrap({ task_id, inputs: [] });
-         if (pathname.includes('/api/')) return wrap({ task_id, run_id, status: 'completed', role: 'standalone' });
+         if (pathname.includes('/api/')) return wrap({ task_id, run_id, status: 'completed', role: 'standalone',
+            product: { run_id, product_id: 'product-fixture' }, criterion_evidence: ['lint', 'tests'].map(criterion_id => ({
+               criterion_id, kind: 'command', state: 'passed', evidence: { source: 'host_check', base_commit: 'a'.repeat(40),
+                  run_id, product_id: 'product-fixture', receipt_id: 'receipt-' + criterion_id },
+            })) });
          if (pathname.startsWith(base + 'assets/')) return route.fulfill({ path: fileURLToPath(new URL(pathname.slice(base.length), release)) });
          return route.fulfill({ contentType: 'text/html', body: html });
       });
