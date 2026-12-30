@@ -40,7 +40,9 @@ func ReadContextManifest(
 	}
 
 	var events []ports.Event
-	var after *ports.EventID
+	// A nil cursor returns the newest page; start forward pagination at zero.
+	zero := ports.EventID(0)
+	after := &zero
 	for {
 		call, cancel := short(ctx)
 		page, err := rows.Events(call, task.Summary.Task.ID, after, 200)

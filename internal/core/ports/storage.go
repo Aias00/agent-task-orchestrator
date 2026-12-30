@@ -25,6 +25,8 @@ type TaskRows interface {
 	ActiveRunID(context.Context, TaskID) (*RunID, error)
 	Run(context.Context, RunID) (RunRecord, error)
 	Runs(context.Context, TaskID) ([]RunRecord, error)
+	// Events returns events in ascending ID order. A nil cursor returns the
+	// newest limit events; a non-nil cursor returns events after it.
 	Events(context.Context, TaskID, *EventID, int) ([]Event, error)
 	Questions(context.Context, *TaskID, *string) ([]Question, error)
 	Question(context.Context, RequestID) (Question, error)
