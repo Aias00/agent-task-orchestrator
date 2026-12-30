@@ -1,8 +1,10 @@
 # <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg"><img src="docs/assets/logo.svg" width="40" height="40" alt=""></picture> agent-task-orchestrator
 
-[简体中文](README.zh-CN.md) · [Installation](#installation) · [Quick start](#quick-start) · [Workbench](#execution-workbench) · [Release notes](docs/releases/README.md) · [CLI reference](docs/cli-and-spec.md) · [Documentation](docs/README.md)
+[简体中文](README.zh-CN.md) · [Installation](#installation) · [Quick start](#quick-start) · [Local and remote tasks](#local-and-remote-tasks) · [Workbench](#execution-workbench) · [CLI reference](docs/cli-and-spec.md) · [Documentation](docs/README.md)
 
-**ATO dispatches tasks to local or remote agents and tracks each acceptance criterion.** You define the goal, scope, and checks. For code changes, the worker edits an isolated Git worktree and the host runs the checks independently. One task ID ties together each attempt, diff, review, and check result.
+**ATO is a self-hosted task manager for coding agents.** Run Codex, Claude Code, Cursor, Pi, or DeepSeek Harness on your machine or a remote node. You define the goal, scope, and acceptance criteria. For Git tasks, the worker edits an isolated worktree and the execution host runs your checks independently. Follow each attempt, diff, review, and result under one task ID.
+
+**[v2.13.0](https://github.com/Aias00/agent-task-orchestrator/releases/tag/v2.13.0)** brings local and cluster tasks into one view, adds SQLite for single-host controllers, and keeps re-reviews focused on the original findings. [Release notes](docs/releases/README.md)
 
 ![The ATO execution board showing example search and CSV export tasks across five phases](docs/assets/ato-board-en.png)
 
@@ -13,7 +15,7 @@
 - **Delegate a change.** Ask a worker to fix a bug, have the execution host run your regression test, and optionally request an independent [read-only review](docs/workers.md).
 - **Protect existing tests.** In a local Git task, add `"check_files": ["tests/acceptance.test.js"]` at the top level of the spec. The host checks the selected files against the base commit and rejects changes even if the test command passes. [How ATO selects files for npm and Go](docs/verification-integrity.md)
 - **Split a larger project.** Run independent [child tasks](docs/parent-child-tasks.md) in parallel, pass their outputs to dependent tasks, and check the integrated result against the parent goal.
-- **Repair a rejected integration.** Use `ato status PARENT_ID --overview` to inspect final evidence and candidate children. After choosing a child, run `ato resume PARENT_ID --child-task-id CHILD_ID` to rebuild it and its downstream tasks before final verification. [Repair instructions](docs/parent-child-tasks.md#repair-after-final-acceptance-fails)
+- **Follow a fix through review.** The first request for changes sets the review plan. The worker reports evidence for each fix. Missing or duplicate entries go back to the worker within the execution limits, without spending another review round. [Review coverage](docs/cli-and-spec.md#reading-review-coverage)
 - **Pick up work later.** Run `ato brief --repo .` to find questions, blockers, and results awaiting acceptance. Open **Goals & brief** on the local board to trace a follow-up task back to the original criteria.
 - **Track GitHub repositories.** Bind authorized repositories to view PRs, issues, Projects v2 items, and activity heatmaps inside the workbench, or dispatch tasks and write back status through `ato-webhook`. [GitHub integration](docs/github-integration.md)
 - **Work from text.** For a report or summary, submit a goal and source materials. ATO creates a [private local workspace](docs/zh/go/task-workspaces.md) without requiring an existing repository.
@@ -96,7 +98,7 @@ In a Git repository with at least one commit, save the following as `task.json` 
 }
 ```
 
-Preview the specification, then submit it from the same directory. Submission starts a real worker.
+For local Git tasks, `--repo` selects the checkout. The spec still requires a `repo` label, but a path saved on another machine cannot redirect the task. The first command resolves `base_ref` and previews the task. The second starts a worker.
 
 ```sh
 ato project validate --repo . --spec ./task.json
@@ -113,6 +115,33 @@ ato project diff TASK_ID --stat
 
 Look for `data.status` equal to `completed` and the `greeting` entry in `data.criterion_evidence` marked `passed`. The change stays in the task worktree. If a check fails, inspect its evidence and [recheck the same task](docs/cli-and-spec.md) after correcting the cause.
 
+## Local and remote tasks
+
+Start locally with SQLite. Add a controller when you want to dispatch work to other machines.
+
+| Deployment | Storage |
+| --- | --- |
+| One machine running its own tasks | Built-in SQLite task store |
+| One controller host managing remote nodes | [SQLite on the controller host](docs/sqlite-controller.md) or PostgreSQL |
+| Multiple controller hosts sharing one cluster | [Shared PostgreSQL database](docs/go/operator/README.md#cluster-controller) |
+
+A **source** owns the task history. A **node** runs the work. Set `ATO_SOURCES_FILE` to the absolute path of a [private sources file](docs/unified-sources.md) to query several sources from the CLI. Each source keeps its own history and permissions.
+
+Suppose the `team` controller has a node named `east` and you have access to the `demo` repository. Set `base_ref` to a branch or commit available there. These commands list nodes and preview the task without starting a worker.
+
+```sh
+ato nodes --source team
+ato project validate --node team:east --repo @demo --spec ./task.json
+```
+
+To run against the exact commit you previewed, copy the returned `base_commit` into `base_ref` before submitting. Set `SUBMIT_KEY` to a unique request ID. Reuse it only when retrying the same submission.
+
+```sh
+ato run --node team:east --repo @demo --spec ./task.json --request-id "$SUBMIT_KEY"
+```
+
+With no `--node` or `--source`, `ato run` defaults to local execution. Browsing remote tasks does not change that default. Use `ato status team:TASK_ID` to check progress on the `team` controller.
+
 ## Execution workbench
 
 Set `execution_board_enabled` to `true` in the [service configuration](docs/zh/workbench-self-hosting.md) and start `ato serve` or `ato cluster serve`. The `ato web` command opens a browser and expects the service to be running.
@@ -127,15 +156,25 @@ ato web
 For a remote service, use the full board URL, including any deployment prefix. For direct HTTPS, pass both `--tls-cert` and `--tls-key` to `ato serve` and use an `https://` URL. [Connection settings](docs/cli-and-spec.md#open-a-workbench-task)
 
 - **Create a task.** With `execution_board_actions` enabled and permission to submit, choose Codex (default), Claude, Cursor, Pi, or DSH, optionally set a model override or command check, and select the review mode separately. Form drafts persist if you close and reopen the sheet. On a standalone host, **Add local repository** guides you through [`ato repository add` and access grants](docs/cli-and-spec.md#register-an-existing-local-checkout).
-- **Navigate and review a run.** Switch task details between **All**, **Overview**, **Activity**, **Evidence**, and **Delivery** while keeping task controls accessible. **Execution result** shows the agent's report, host-recorded file changes and check results, and reviewer findings. Use `/` to search, `r` to refresh, `Esc` to return to the list, or drag-select cards on the board to copy task IDs. Permissions follow fine-grained board capabilities (`control`, `answer`, `submit`), with persisted light/dark theme and sidebar sign-out.
+- **Pick up a blocked task.** Open **My inbox** to see questions and decisions assigned to you. Follow the parent link to the affected child and inspect its review findings before granting more rounds. For a combined view, configure [`task_sources` for the signed-in user](docs/unified-sources.md#rest-mcp-and-execution-workbench-reads) on the server.
+- **Review a run.** Open **Execution result** to compare the worker's report with the changes recorded by the host, check results, and reviewer findings. Use **Evidence** and **Delivery** to inspect what was handed off and accepted.
+- **Navigate the board.** Press `/` to search, `r` to refresh, or `Esc` to return to the list. Drag-select cards to copy their task IDs.
 - **Inspect GitHub activity.** Open the **GitHub** workspace tab to browse yearly heatmaps, daily records, PRs/issues, and tracked repositories for authorized bindings. [GitHub integration](docs/github-integration.md)
 - **Open a specific task.** Use `ato web --task-id TASK_ID`. For a child, pass its parent's ID and add `--child-task-id CHILD_ID`. Use `--run-id RUN_ID` to select a run or `--print-url` to print the link over SSH. [Board permissions](docs/zh/go/execution-workbench.md)
+
+## When a parent task is blocked
+
+Start with `ato status PARENT_ID --overview` and `ato inbox --aggregate --parent-task-id PARENT_ID`. Even after every child passes, the integrated result still needs final acceptance.
+
+- **Final checks failed.** Inspect the failing check and select the child that needs repair. `ato resume PARENT_ID --child-task-id CHILD_ID` rebuilds that child and its dependents. [Repair steps](docs/parent-child-tasks.md#repair-after-final-acceptance-fails)
+- **A local child was invalidated.** If its product was retained, use `ato project recheck` through the parent to verify the original evidence. If the child stopped before producing a product, `ato project resume-worktree` can continue from its existing edits. [Required IDs and recovery checks](docs/cli-and-spec.md#check-receipts-and-recovery)
 
 ## Everyday commands
 
 | What you want to know | Command |
 | --- | --- |
 | Which local tasks need attention? | [`ato brief --repo .`](docs/task-brief.md) |
+| Which decisions are pending across sources? | [`ato inbox --aggregate`](docs/unified-sources.md#reading-tasks-and-decisions) lists authorized items. Check `missing_sources` and, for multiple sources, `partial` and `source_errors` before relying on the count. |
 | What changed since the last check? | [`ato status TASK_ID --since 0`](docs/task-brief.md) starts at the beginning. Pass `next_cursor` to `--since` to continue. |
 | Which original criteria still need evidence? | [`ato goal show TASK_ID`](docs/task-goals.md) follows linked local tasks. |
 | Which tasks have been archived? | [`ato list --archived`](docs/task-history.md) shows hidden tasks. `ato archive` and `ato restore` change visibility and preserve the worktree. Use `ato stop` to stop execution. |
