@@ -73,6 +73,19 @@ task IDs and authorization policies still apply.
    and personal principal token. Signing out clears the browser cookie and
    revokes that session in the controller's bounded local revocation cache.
 
+   Browser login failure limits and webhook source limits derive the client
+   address from trusted forwarding headers. Direct TCP peers ignore
+   `X-Forwarded-For` and `X-Real-IP` unless their IP or CIDR is listed in the
+   listener configuration's `trusted_proxies` (`"unix"` trusts a Unix-socket
+   peer). Services started with `--uds` trust the local Unix-socket proxy.
+   The trusted ingress must supply client identity by overwriting `X-Real-IP`
+   with the client address, or by stripping untrusted copies and setting or
+   appending the client address to `X-Forwarded-For`; ATO walks
+   `X-Forwarded-For` right-to-left and falls back to a single `X-Real-IP`.
+   Do not list addresses in `trusted_proxies` unless every connection from
+   them is a trusted proxy. Requests without usable identity headers share
+   the proxy peer's bucket.
+
 5. When the controller and scheduler are colocated with the node, their node
    registry entry can use `"url": "http://127.0.0.1:8765"` with `"allow_http": true`.
    ATO appends `/node/v2/rpc` itself. Use this registry URL only if every

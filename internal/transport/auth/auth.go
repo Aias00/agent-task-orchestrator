@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"net/http"
+	"net/netip"
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
@@ -92,6 +93,8 @@ type Config struct {
 	CredentialNames       []string
 	AllowedHosts          map[string]bool
 	AllowedOrigins        map[string]bool
+	TrustedProxies        []netip.Prefix
+	TrustUnixSocketProxy  bool
 	MaxBodyBytes          int64
 	Principals            map[ports.PrincipalID]Principal
 	Repositories          map[ports.RepoAlias]ports.Repository

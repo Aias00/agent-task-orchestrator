@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -17,9 +18,9 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/cluster"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/credential"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
-	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/postgres"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
@@ -76,8 +77,50 @@ type listenerPolicy struct {
 	ExecutionBoardActions bool                 `json:"execution_board_actions,omitempty"`
 	AllowedHosts          []string             `json:"allowed_hosts"`
 	AllowedOrigins        []string             `json:"allowed_origins"`
+	TrustedProxies        []string             `json:"trusted_proxies,omitempty"`
 	MaxBodyBytes          int64                `json:"max_body_bytes"`
 	InsightPricing        ports.InsightPricing `json:"insight_pricing,omitempty"`
+}
+
+func parseTrustedProxies(entries []string) ([]netip.Prefix, bool, bool) {
+	if len(entries) > 64 {
+		return nil, false, false
+	}
+	var prefixes []netip.Prefix
+	trustUnix := false
+	for _, raw := range entries {
+		entry := strings.TrimSpace(raw)
+		if entry == "" {
+			return nil, false, false
+		}
+		if entry == "unix" {
+			trustUnix = true
+			continue
+		}
+		if strings.Contains(entry, "/") {
+			p, err := netip.ParsePrefix(entry)
+			if err != nil {
+				return nil, false, false
+			}
+			addr := p.Addr().Unmap()
+			bits := p.Bits()
+			if p.Addr().Is4In6() {
+				bits -= 96
+				if bits < 0 {
+					return nil, false, false
+				}
+			}
+			prefixes = append(prefixes, netip.PrefixFrom(addr, bits).Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(entry)
+		if err != nil {
+			return nil, false, false
+		}
+		addr = addr.Unmap()
+		prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return prefixes, trustUnix, true
 }
 
 func (p listenerPolicy) boundary() (auth.Config, error) {
@@ -111,6 +154,12 @@ func (p listenerPolicy) boundary() (auth.Config, error) {
 		}
 		cfg.AllowedOrigins[origin] = true
 	}
+	prefixes, trustUnix, ok := parseTrustedProxies(p.TrustedProxies)
+	if !ok {
+		return cfg, bad
+	}
+	cfg.TrustedProxies = prefixes
+	cfg.TrustUnixSocketProxy = trustUnix
 	return cfg, nil
 }
 

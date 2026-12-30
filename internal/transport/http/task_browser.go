@@ -19,9 +19,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
@@ -61,6 +61,20 @@ type taskBrowser struct {
 	mu       sync.Mutex
 	revoked  map[string]revokedSession
 	cutoff   map[ports.PrincipalID]int64
+	limiter  *loginRateLimiter
+}
+
+func (b *taskBrowser) loginLimiter() *loginRateLimiter {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.limiter == nil {
+		var cfg LoginRateLimit
+		if b.service != nil {
+			cfg = b.service.LoginRateLimit
+		}
+		b.limiter = newLoginRateLimiter(cfg, nil)
+	}
+	return b.limiter
 }
 
 //go:embed task_browser.html
@@ -199,6 +213,9 @@ func (b *taskBrowser) serve(w http.ResponseWriter, r *http.Request) {
 			status := b.handleBrowserLogin(w, r, session, strings.HasPrefix(origin[0], "https://"), ports.OpTaskSurface)
 			if status == http.StatusUnauthorized {
 				page.Message = "个人凭据无效。"
+				renderTaskPage(w, status, page)
+			} else if status == http.StatusTooManyRequests {
+				page.Message = "登录尝试过于频繁，请稍后重试。"
 				renderTaskPage(w, status, page)
 			}
 			if status != http.StatusOK {
@@ -536,14 +553,22 @@ func prepareBrowserRequest(w http.ResponseWriter, r *http.Request, limit int64, 
 }
 
 func (b *taskBrowser) handleBrowserLogin(w http.ResponseWriter, r *http.Request, session browserSession, secure bool, operation ports.Operation) int {
+	limiter := b.loginLimiter()
+	clientKey := b.loginClientKey(r)
+	if retryAfter, ok := limiter.allow(clientKey); !ok {
+		writeRetryAfter(w, retryAfter)
+		return http.StatusTooManyRequests
+	}
 	p, err := b.authenticate(r.Context(), r.PostForm.Get("credential"))
 	if err != nil || !p.HasScope(operation) {
+		limiter.recordFailure(clientKey)
 		return http.StatusUnauthorized
 	}
 	if !b.login(w, p, secure) {
 		http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
 		return http.StatusServiceUnavailable
 	}
+	limiter.reset(clientKey)
 	b.revoke(session)
 	return http.StatusOK
 }

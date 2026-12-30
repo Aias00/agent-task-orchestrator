@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -29,18 +30,19 @@ const (
 )
 
 type config struct {
-	Listen        string                        `json:"listen"`
-	StateDir      string                        `json:"state_dir"`
-	ATOURL        string                        `json:"ato_url"`
-	TaskWebURL    string                        `json:"task_web_url,omitempty"`
-	ATOTokenEnv   string                        `json:"ato_token_env"`
-	Feishu        feishuConfig                  `json:"feishu"`
-	Routes        map[string]routeConfig        `json:"routes,omitempty"`
-	ProjectGroups map[string]projectGroupConfig `json:"project_groups,omitempty"`
-	DirectRoutes  []routeConfig                 `json:"direct_routes,omitempty"`
-	Conversation  *conversationConfig           `json:"conversation,omitempty"`
-	Telegram      *telegramConfig               `json:"telegram,omitempty"`
-	GitHub        *githubConfig                 `json:"github,omitempty"`
+	Listen         string                        `json:"listen"`
+	StateDir       string                        `json:"state_dir"`
+	ATOURL         string                        `json:"ato_url"`
+	TaskWebURL     string                        `json:"task_web_url,omitempty"`
+	ATOTokenEnv    string                        `json:"ato_token_env"`
+	TrustedProxies []string                      `json:"trusted_proxies,omitempty"`
+	Feishu         feishuConfig                  `json:"feishu"`
+	Routes         map[string]routeConfig        `json:"routes,omitempty"`
+	ProjectGroups  map[string]projectGroupConfig `json:"project_groups,omitempty"`
+	DirectRoutes   []routeConfig                 `json:"direct_routes,omitempty"`
+	Conversation   *conversationConfig           `json:"conversation,omitempty"`
+	Telegram       *telegramConfig               `json:"telegram,omitempty"`
+	GitHub         *githubConfig                 `json:"github,omitempty"`
 }
 
 type feishuConfig struct {
@@ -79,6 +81,8 @@ type settings struct {
 	openGroup          projectGroup
 	chat               *chatSettings
 	hostSecrets        []string
+	trustedProxies     []netip.Prefix
+	trustUnixSocket    bool
 	telegram           *telegramSettings
 	github             *githubSettings
 }
@@ -143,8 +147,15 @@ func compileSettings(cfg config) (settings, error) {
 	if err != nil || strings.ContainsAny(token, " \t") {
 		return settings{}, errors.New("ato_token_env must name a bearer credential without whitespace")
 	}
+	trustedProxies, trustUnix, err := parseWebhookTrustedProxies(cfg.TrustedProxies)
+	if err != nil {
+		return settings{}, err
+	}
 	base.Path += submitPath
-	out := settings{listen: cfg.Listen, stateDir: cfg.StateDir, endpoint: base.String(), token: token, taskWebURL: webBase, hostSecrets: []string{token}}
+	out := settings{
+		listen: cfg.Listen, stateDir: cfg.StateDir, endpoint: base.String(), token: token, taskWebURL: webBase,
+		hostSecrets: []string{token}, trustedProxies: trustedProxies, trustUnixSocket: trustUnix,
+	}
 	if cfg.Telegram != nil {
 		out.telegram, err = compileTelegram(*cfg.Telegram)
 		if err != nil {
@@ -158,6 +169,8 @@ func compileSettings(cfg config) (settings, error) {
 			return settings{}, err
 		}
 		out.github.taskWebURL = webBase
+		out.github.trustedProxies = trustedProxies
+		out.github.trustUnixSocket = trustUnix
 		out.hostSecrets = append(out.hostSecrets, out.github.secret, out.github.token)
 	}
 	if cfg.Conversation == nil && cfg.Feishu == (feishuConfig{}) && len(cfg.Routes)+len(cfg.ProjectGroups)+len(cfg.DirectRoutes) == 0 && (out.telegram != nil || out.github != nil) {

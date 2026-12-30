@@ -86,6 +86,7 @@ GitHub 缓存属于派生状态，单独保存在 ATO 状态目录（`ATO_HOME`�
 
 - 验签：每次投递必须携带 `X-Hub-Signature-256`，即用 `github.webhook_secret_env` 指定密钥对原始正文计算的 HMAC-SHA256。缺失或签名不符直接返回 `401`，不读取任务状态。带 `Origin` 头的请求会被拒绝。
 - 投递身份：必须携带 `X-GitHub-Delivery`。提交到 ATO 时使用由 `contract.InboundKey` 基于 `ato-webhook-v1`、`github`、仓库完整名称与投递 ID 派生的幂等键，接收器自己的 SQLite 日志对重放去重。`ping` 投递只应答，不创建任务。
+- 客户端身份与限流：来源配额按路由和客户端地址计，发送者配额按仓库和已验签发送者计。顶层 `trusted_proxies` 接受 IP、CIDR 或 `"unix"`；只有来自列出的代理对端时才从右向左解析 `X-Forwarded-For`，或回退到单个 `X-Real-IP`，其他直连对端会忽略转发头并使用对端地址。经由反代部署时，将 `trusted_proxies` 设为反代地址，并要求反代覆盖 `X-Real-IP` 或清除客户端自带值后追加真实客户端地址到 `X-Forwarded-For`。
 - 路由：`github.repositories` 把 `<owner/repo>` 映射到一条路由，包含 ATO 仓库别名（`repo`）、必填的 `senders` 允许名单、可选触发器、可选回写策略与任务规范模板。
 
 ### 触发器

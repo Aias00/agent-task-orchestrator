@@ -112,11 +112,13 @@ func (r route) freezeTask(m message, guidance string) (admission, error) {
 }
 
 type ingress struct {
-	ato      submitter
-	adapters map[string]adapter
-	cfg      settings
-	store    *store
-	slots    chan struct{}
+	ato           submitter
+	adapters      map[string]adapter
+	cfg           settings
+	store         *store
+	slots         chan struct{}
+	sourceLimiter *ingressRateLimiter
+	senderLimiter *ingressRateLimiter
 }
 
 func newIngress(db *store, cfg settings) *ingress {
@@ -134,11 +136,13 @@ func newIngress(db *store, cfg settings) *ingress {
 		adapters[telegramPath] = cfg.telegram.telegramAdapter
 	}
 	return &ingress{
-		ato:      newSubmitter(cfg.endpoint, cfg.token),
-		adapters: adapters,
-		cfg:      cfg,
-		store:    db,
-		slots:    make(chan struct{}, 32),
+		ato:           newSubmitter(cfg.endpoint, cfg.token),
+		adapters:      adapters,
+		cfg:           cfg,
+		store:         db,
+		slots:         make(chan struct{}, 32),
+		sourceLimiter: newIngressRateLimiter(defaultWebhookSourceBurst, defaultWebhookSourceRate, defaultWebhookLimitBuckets, nil),
+		senderLimiter: newIngressRateLimiter(defaultWebhookSenderBurst, defaultWebhookSenderRate, defaultWebhookLimitBuckets, nil),
 	}
 }
 
@@ -159,6 +163,10 @@ func (h *ingress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if wait, ok := h.sourceLimiter.allow(webhookSourceKey(r, h.cfg.trustedProxies, h.cfg.trustUnixSocket)); !ok {
+		writeRateLimitExceeded(w, wait)
 		return
 	}
 	select {
@@ -198,6 +206,11 @@ func (h *ingress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if m := event.message; m != nil {
+		senderKey := m.provider + ":" + m.chat + ":" + m.sender
+		if wait, ok := h.senderLimiter.allow(senderKey); !ok {
+			writeRateLimitExceeded(w, wait)
+			return
+		}
 		if err := h.admit(ctx, *m, time.Now()); err != nil {
 			http.Error(w, "admission unavailable", http.StatusServiceUnavailable)
 			return

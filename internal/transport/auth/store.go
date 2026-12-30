@@ -97,6 +97,7 @@ func (c Config) ProtectedTokens() []string {
 func cloneConfig(cfg Config) Config {
 	cfg.AllowedHosts = maps.Clone(cfg.AllowedHosts)
 	cfg.AllowedOrigins = maps.Clone(cfg.AllowedOrigins)
+	cfg.TrustedProxies = slices.Clone(cfg.TrustedProxies)
 	cfg.Principals = maps.Clone(cfg.Principals)
 	for name, p := range cfg.Principals {
 		p.Scopes = maps.Clone(p.Scopes)
