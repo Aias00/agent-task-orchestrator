@@ -8,8 +8,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 func (a *Local) Stop(ctx context.Context, c ports.Caller, m ports.Mutation) (ports.ControlReceipt, error) {
@@ -68,10 +68,10 @@ func (a *Local) Recover(ctx context.Context, c ports.Caller, req ports.RecoverRe
 	if other != nil {
 		return other.Recover(ctx, c, req)
 	}
-	return a.recoverRun(call, c, req, t)
+	return a.recoverRun(call, c, req, t, false)
 }
 
-func (a *Local) recoverRun(call context.Context, c ports.Caller, req ports.RecoverRequest, t ports.TaskRecord) (ports.ControlReceipt, error) {
+func (a *Local) recoverRun(call context.Context, c ports.Caller, req ports.RecoverRequest, t ports.TaskRecord, cascadedStop bool) (ports.ControlReceipt, error) {
 	var out ports.ControlReceipt
 	if !contract.ValidID(string(req.RunID), "run") || !contract.ValidSHA(req.RecoveryToken) || !contract.ValidSHA(req.EvidenceSHA256) {
 		return out, api(ports.ErrUsage)
@@ -90,7 +90,7 @@ func (a *Local) recoverRun(call context.Context, c ports.Caller, req ports.Recov
 			return out, api(ports.ErrNotFound)
 		}
 		return a.Runs.RecordRecovery(ctx, ports.RecoveryResolution{Run: r.Binding, Token: req.RecoveryToken,
-			Evidence: req.EvidenceSHA256, Actor: c.Principal})
+			Evidence: req.EvidenceSHA256, Actor: c.Principal, RequireCascadedStop: cascadedStop})
 	}
 	return perform(call, a, intent, nil, effect, func(ctx context.Context, _ ports.RequestRecord) (ports.ControlReceipt, error) {
 		// Recovery's natural key is the retained token on the exact run.

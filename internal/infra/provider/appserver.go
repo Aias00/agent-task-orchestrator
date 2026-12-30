@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"golang.org/x/sys/unix"
 )
 
@@ -380,7 +380,7 @@ func (s *appServer) work(ctx context.Context, tmp string) error {
 			return err
 		}
 	}
-	schema, err := contract.CodexWorkerResultSchema()
+	schema, err := contract.WorkerResultSchema(true, len(s.req.RepairItems))
 	if err != nil {
 		return err
 	}

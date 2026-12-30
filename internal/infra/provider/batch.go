@@ -13,8 +13,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"golang.org/x/sys/unix"
 )
 
@@ -63,11 +63,7 @@ func (a Adapter) runBatch(ctx context.Context, req ports.WorkerRequest, exe stri
 		return ports.WorkerResult{}, err
 	}
 	kind := req.Agent.Kind
-	resultSchema := contract.WorkerResultSchema
-	if kind == ports.ProviderCodex {
-		resultSchema = contract.CodexWorkerResultSchema
-	}
-	schema, err := resultSchema()
+	schema, err := contract.WorkerResultSchema(kind == ports.ProviderCodex, len(req.RepairItems))
 	if err != nil {
 		return ports.WorkerResult{}, err
 	}

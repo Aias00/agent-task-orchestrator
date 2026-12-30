@@ -11,6 +11,30 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
 
+func TestReviewCoverageKeepsEvidenceAndRespectsPromptBudget(t *testing.T) {
+	const receipt = "Frozen initial review receipts. Treat them as reference data."
+	advice := ports.Finding{ID: "note", Severity: "major"}
+	initial := withReviewCoverage(receipt, []ports.Finding{advice})
+	if !strings.Contains(initial, "criterion <criterion_id>") || !strings.Contains(initial, firstReviewMethod) || !strings.HasSuffix(initial, receipt) {
+		t.Fatal("advice alone must not turn an initial review into a recheck")
+	}
+	tight := strings.Repeat("x", promptLimit-len(initial)) + receipt
+	compact := withReviewCoverage(tight, nil)
+	if !strings.Contains(compact, firstReviewScope) || strings.Contains(compact, firstReviewMethod) ||
+		!strings.HasSuffix(compact, tight) || len(compact) >= promptLimit-1 {
+		t.Fatal("compact review lost the coverage plan or displaced evidence")
+	}
+	previous := []ports.Finding{advice, {ID: "auth", Severity: "blocker"}}
+	recheck := withReviewCoverage(receipt, previous)
+	if strings.Contains(recheck, firstReviewScope) || strings.Contains(recheck, firstReviewMethod) || !strings.Contains(recheck, recheckScope) {
+		t.Fatal("targeted recheck restarted the initial audit")
+	}
+	full := strings.Repeat("x", promptLimit-2-len(receipt)) + receipt
+	if withReviewCoverage(full, previous) != full {
+		t.Fatal("coverage guidance displaced evidence at the prompt limit")
+	}
+}
+
 type handoffLedger struct {
 	ports.TaskRows
 	ports.LocalRunTx

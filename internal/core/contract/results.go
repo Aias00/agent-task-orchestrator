@@ -54,7 +54,7 @@ func ValidateWorkerResult(doc ports.JSONDocument) (ports.WorkerResult, error) {
 	if err != nil {
 		return out, err
 	}
-	if !hasFields(raw, []string{"status", "summary", "blocker", "next_step"}, []string{"acceptance_suggestions", "blocker_details"}) {
+	if !hasFields(raw, []string{"status", "summary", "blocker", "next_step"}, []string{"acceptance_suggestions", "blocker_details", "repair_checks"}) {
 		return out, Error(ports.ErrInvalidEvidence, nil)
 	}
 	status, _ := raw["status"].(string)
@@ -86,6 +86,9 @@ func ValidateWorkerResult(doc ports.JSONDocument) (ports.WorkerResult, error) {
 		}
 	}
 	result := ports.WorkerResult{AcceptanceSuggestions: suggestions, Status: ports.WorkerStatus(status), Summary: redactWorkerHomePath(summary), Blocker: redactWorkerHomePath(blocker), NextStep: redactWorkerHomePath(next), Reported: true}
+	if checks, ok := raw["repair_checks"]; ok {
+		result.RepairChecks = workerRepairChecks(checks)
+	}
 	if details := raw["blocker_details"]; details != nil {
 		parsed, detailErr := workerBlockerDetails(details)
 		if errors.Is(detailErr, errWorkerBlockerDetailTooLarge) {

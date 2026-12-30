@@ -9,15 +9,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/gitops"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/runtime"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/verification"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 )
 
 type fingerprintWorker func(ports.WorkerRequest) ports.WorkerResult
@@ -149,7 +149,11 @@ func newFingerprintFixture(t *testing.T, attempts int, policy ports.Verification
 			f.calls++
 			f.lastPrompt = req.Prompt
 			fingerprintMust(t, os.WriteFile(filepath.Join(req.Worktree, "example.txt"), []byte(fmt.Sprintf("fixture turn %d\n", f.calls)), 0600))
-			return ports.WorkerResult{Reported: true, Status: ports.WorkerCompleted}
+			out := ports.WorkerResult{Reported: true, Status: ports.WorkerCompleted}
+			for _, item := range req.RepairItems {
+				out.RepairChecks = append(out.RepairChecks, ports.WorkerRepairCheck{ItemID: item.ID, Verified: true, Path: "example.txt", Lines: "L1", Observation: "fixture " + item.ID})
+			}
+			return out
 		})},
 	}
 	return f
@@ -383,10 +387,14 @@ func TestVerificationFingerprintResetsContinuousCountAfterPass(t *testing.T) {
 	})
 	f.executor.Reviewers = map[ports.ProviderKind]ports.ReviewAdapter{ports.ProviderCodex: fingerprintReview(func() ports.ReviewResult {
 		reviews++
+		check := "criterion behavior"
+		if reviews > 1 {
+			check = "recheck F1 unresolved"
+		}
 		return ports.ReviewResult{OK: true, Code: "OK", Verdict: &ports.ReviewVerdict{
-			Verdict: "request_changes", Summary: "fixture review",
+			Verdict: "request_changes", Summary: "fixture review", CheckedItems: []string{check + "\nrule behavior\noriginal empty | failed\nvariant absent | failed"},
 			Findings: []ports.Finding{{ID: "F1", Severity: "blocker", Category: "correctness", File: "example.txt",
-				Lines: "L1", Title: fmt.Sprintf("Review request %d", reviews), Evidence: "fixture", RequiredFix: "change fixture"}},
+				Lines: "L1", Title: "Review request", Evidence: fmt.Sprintf("fixture %d", reviews), RequiredFix: "item change fixture\noriginal empty\nvariant absent"}},
 			Assessments: &ports.ReviewAssessments{Requirements: ports.Assessment{Conclusion: "pass", Summary: "fixture"},
 				CodeQuality: ports.Assessment{Conclusion: "pass", Summary: "fixture"}},
 		}}

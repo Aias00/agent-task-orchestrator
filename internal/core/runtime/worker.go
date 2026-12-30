@@ -12,8 +12,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/verification"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
 )
 
 type workerDecision struct {
@@ -163,7 +163,7 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 	r.children.Lock()
 	r.launched = false
 	r.children.Unlock()
-	req := ports.WorkerRequest{Dispatch: intent, Worktree: r.wt.Path, RuntimeDir: path, Prompt: prompt,
+	req := ports.WorkerRequest{RepairItems: slices.Clone(r.priorReview.items), Dispatch: intent, Worktree: r.wt.Path, RuntimeDir: path, Prompt: prompt,
 		Sandbox: r.task.Spec.Contract.Sandbox, Agent: r.agent, ControllerArgs: args, Hooks: r.hooks(ports.WithWorkerPickup(ctx, intent.Ref.ID))}
 	req.Hooks.Exec.Stdout = r.providerActivity("worker")
 	req.Hooks.Event = r.workerActivityHook(intent, req.Hooks.Event)
@@ -212,7 +212,7 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 		after = r.attemptBoundary(ctx, artifacts, intent, &before, err == nil)
 		// A single attempt describes the repair only when it started at the
 		// reviewed product. Host edits or intervening attempts break that link.
-		if r.priorReviewProduct != "" && before.Snapshot != nil && before.Snapshot.Product == r.priorReviewProduct &&
+		if r.priorReview.product != "" && before.Snapshot != nil && before.Snapshot.Product == r.priorReview.product &&
 			after.Snapshot != nil && after.Artifact != "" {
 			r.repairDiff = &ports.AttemptDiff{AttemptIdentity: after.AttemptIdentity, Dispatch: intent.Ref.ID,
 				Before: before.Snapshot, After: after.Snapshot, Artifact: after.Artifact}

@@ -191,12 +191,20 @@ func (a *ParentCommands) control(ctx context.Context, c ports.Caller, op ports.O
 	if ch != nil {
 		binding = ch.Task
 		ctl.Fence.ChildName = ch.Task.ChildName
+		ctl.Fence.Generation = ch.Generation
 	}
 	run := (*ports.RunID)(nil)
 	if ch != nil {
 		run = ch.RunID
 	}
 	args := map[string]any{"task_id": req.Target.TaskID, "child_task_id": req.Target.ChildTaskID, "acceptance": ctl.Acceptance, "resolution": ctl.Resolution, "note": ctl.Note}
+	if ctl.ReuseWorktree != "" {
+		if !trustedLocal(c) || req.Key == nil || req.Target.ChildTaskID == nil || p.Task.ID != req.Target.TaskID ||
+			ch == nil || ch.Task.Kind != ports.ChildTask || !contract.ValidID(string(ctl.ReuseWorktree), "run") {
+			return ports.ControlReceipt{}, api(ports.ErrForbidden)
+		}
+		args["reuse_worktree_run"] = ctl.ReuseWorktree
+	}
 	if ctl.ExpectedResume != nil {
 		args["expected_binding"] = ctl.ExpectedResume
 	}
@@ -208,7 +216,7 @@ func (a *ParentCommands) control(ctx context.Context, c ports.Caller, op ports.O
 		return ports.ControlReceipt{}, err
 	}
 	var recover func(context.Context, ports.RequestRecord) (ports.ControlReceipt, error)
-	if intent != nil && op == ports.OpResume && ctl.Automatic {
+	if intent != nil && op == ports.OpResume && (ctl.Automatic || ctl.ReuseWorktree != "") {
 		ctl.LocalRequest = intent
 		recover = func(ctx context.Context, _ ports.RequestRecord) (ports.ControlReceipt, error) {
 			latest, err := a.Service.Authority.Parent(ctx, p.Task.ID)
@@ -253,7 +261,7 @@ func (a *ParentCommands) Resume(ctx context.Context, c ports.Caller, req ports.R
 	if req.Foreground || req.Force {
 		return ports.ControlReceipt{}, api(ports.ErrUnsupportedCapability)
 	}
-	return a.control(ctx, c, ports.OpResume, req.Mutation, parent.Control{Kind: ports.CommandResume, ExpectedResume: req.Expected, Automatic: req.Automatic})
+	return a.control(ctx, c, ports.OpResume, req.Mutation, parent.Control{Kind: ports.CommandResume, ExpectedResume: req.Expected, Automatic: req.Automatic, ReuseWorktree: req.ReuseWorktree})
 }
 
 func (a *ParentCommands) Resolve(ctx context.Context, c ports.Caller, req ports.ResolveRequest) (ports.ControlReceipt, error) {
@@ -328,6 +336,25 @@ func (a *ParentCommands) InputList(ctx context.Context, c ports.Caller, req port
 }
 
 func (a *ParentCommands) Recheck(ctx context.Context, c ports.Caller, req ports.RecheckRequest) (ports.ControlReceipt, error) {
+	if pin := req.Retained; pin != nil {
+		if !trustedLocal(c) || req.ChecksOnly {
+			return ports.ControlReceipt{}, api(ports.ErrForbidden)
+		}
+		target := ports.TaskTarget{TaskID: req.TaskID, ChildTaskID: &pin.ChildTaskID}
+		p, ch, err := a.Service.Target(ctx, c, ports.OpRecheck, target, "")
+		if err != nil {
+			return ports.ControlReceipt{}, err
+		}
+		if ch == nil || p.Task.ID != req.TaskID || ch.Task.ID != pin.ChildTaskID || ch.Task.Kind == ports.FinalTask {
+			return ports.ControlReceipt{}, api(ports.ErrBindingChanged)
+		}
+		fence := ports.ParentFence{ParentID: p.Task.ID, ControlEpoch: p.Epoch, ChildName: ch.Task.ChildName,
+			Generation: ch.Generation, RunID: &pin.RunID}
+		if err := a.Engine.RevalidateRetainedLocal(ctx, fence, *pin); err != nil {
+			return ports.ControlReceipt{}, err
+		}
+		return receiptFor(ch.Task, &pin.RunID, ports.EffectApplied, nil), nil
+	}
 	p, ch, err := a.Service.Target(ctx, c, ports.OpRecheck, targetOf(req.TaskID), "")
 	if err != nil {
 		return ports.ControlReceipt{}, err

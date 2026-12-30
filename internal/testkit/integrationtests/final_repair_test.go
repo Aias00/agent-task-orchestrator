@@ -12,18 +12,18 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/verification"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/cli"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
-	"github.com/Aias00/agent-task-orchestrator/internal/core/verification"
 )
 
 type finalRepairAccess struct {
@@ -284,7 +284,9 @@ func testFinalRepairReviewVisibility(t *testing.T) {
 		reviews++
 		finding := regressionFinding("final-finding-" + strconv.Itoa(reviews))
 		finding.File = "alpha.txt"
-		return regressionVerdict("request_changes", finding)
+		out := regressionVerdict("request_changes", finding)
+		out.Verdict.CheckedItems = []string{"criterion check\nrule final integration\noriginal change failed\nvariant retry failed"}
+		return out
 	})}
 	f.tick(t)
 	executeRepairRun(t, f, 0, "alpha")

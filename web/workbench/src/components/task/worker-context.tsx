@@ -17,7 +17,8 @@ const groups = [
 const materials: Record<string, MessageKey> = {
    worker_contract: 'contextContract', input_snapshot: 'contextSnapshot', input_offer: 'contextOffer',
    controller_profile: 'contextProfile', dependency_manifest: 'contextDependencies', answered_questions: 'contextAnswers',
-   host_check_receipt: 'contextReceipt', prior_feedback: 'contextFeedback', worker_handoff: 'contextHandoff',
+   host_check_receipt: 'contextReceipt', prior_feedback: 'contextFeedback', review_feedback: 'contextReviewFeedback',
+   worker_handoff: 'contextHandoff',
    handoff_delta: 'contextDelta',
 };
 const reasons: Record<string, MessageKey> = {

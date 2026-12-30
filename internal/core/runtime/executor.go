@@ -62,7 +62,7 @@ type execution struct {
 	reviewBudget         int
 	reviewContinuation   *ports.ReviewContinuation
 	reviewQuestion       string
-	priorReviewProduct   ports.ProductID
+	priorReview          reviewRepair
 	repairDiff           *ports.AttemptDiff
 	engine               *Executor
 	prep                 ports.RunPreparation
@@ -573,7 +573,6 @@ func (r *execution) prepareExecution(ctx context.Context) error {
 
 type executionStages struct {
 	feedback                     string
-	previous                     []ports.Finding
 	reviewSessions               map[string]string
 	reviewRound, failedTransport int
 	repairing, verificationOnly  bool
@@ -596,41 +595,51 @@ func (r *execution) drive(ctx context.Context) error {
 	if r.reviewBudget > 0 || r.reviewContinuation != nil {
 		var run ports.RunID
 		var product ports.ProductID
+		var firstID int64
 		if c := r.reviewContinuation; c != nil {
-			run, product = c.RunID, c.ProductID
+			run, product, firstID = c.RunID, c.ProductID, c.FirstReviewID
 		} else if p := r.task.Product; p != nil {
 			run, product = p.Run.RunID, p.ID
 		}
 		if run == "" || product == "" || r.task.Reviewer == nil || r.engine.Proof == nil {
 			return invalid(ports.ErrInvalidEvidence)
 		}
+		var previous ports.ReviewRepair
 		err = withShort(ctx, func(call context.Context) error {
-			s.previous, err = r.engine.Proof.ReworkFindings(call, r.binding.Task.ID, run, product, r.task.Reviewer.Digest)
+			previous, err = r.engine.Proof.ReworkReview(call, r.binding.Task.ID, run, product, r.task.Reviewer.Digest, firstID)
 			return err
 		})
 		if err != nil {
 			return err
 		}
-		r.priorReviewProduct = product
-		r.retry.reviewFailure(s.previous)
+		r.retry.reviewFailure(previous.Findings)
+		if c := r.reviewContinuation; c != nil && c.RepairFailures > 0 {
+			r.retry.restoreRepairFailures(*c)
+			if r.retry.repeatedLimit() || r.retry.ExecutionFailures >= r.retry.MaxExecutionFailures {
+				r.stage = "implement"
+				r.retry.Category = "execution_failure"
+				reason := ports.ErrorCode("WORKER_FAILED")
+				if r.retry.repeatedLimit() {
+					r.retry.Category = "repeated_no_progress"
+					reason = "REPEATED_NO_PROGRESS"
+				}
+				return r.block(ctx, reason, fmt.Sprintf("Repair stopped after %d/%d execution failures across runs (no-progress streak %d/%d). No worker dispatched. Inspect the previous repair receipts.", r.retry.ExecutionFailures, r.retry.MaxExecutionFailures, r.retry.Streak, r.retry.MaxNoProgress))
+			}
+		}
 		if r.retry.ReviewReworks >= r.retry.MaxReviewRounds {
 			r.retry.Category = "review_rework"
 			r.stage = "review"
 			r.reviewQuestion = fmt.Sprintf("Review round %d reached the limit of %d across runs. No worker dispatched. Inspect the previous findings, answer +1 to +50 and resume, or stop the task.", r.retry.ReviewReworks, r.retry.MaxReviewRounds)
 			return r.block(ctx, "REVIEW_CHANGES_REQUESTED", r.reviewQuestion)
 		}
-		feedback, err := reviewFeedback(s.previous)
-		if err != nil {
+		if err := r.setReviewRepair(product, previous.Findings, previous.FirstChecks); err != nil {
 			return err
 		}
-		if s.feedback != "" {
-			s.feedback += "\n"
-		}
-		s.feedback += feedback
 	}
 	for attempt := ports.Attempt(1); ; attempt++ {
 		r.binding.Attempt = attempt
 		s.blockedProduct = ""
+		r.priorReview.checks = nil
 		if err := r.requireRunning(ctx); err != nil {
 			return err
 		}
@@ -720,43 +729,64 @@ func (r *execution) runWorkerStage(ctx context.Context, s *executionStages) (sta
 		if !changed {
 			return stageFinished, r.block(ctx, "WORKER_BLOCKED", r.text(w.NextStep, 2000))
 		}
-		track.passed("execution_failure")
 	case ports.WorkerFailed:
-		track.ExecutionFailures++
-		track.Category = "execution_failure"
-		summary, blocker := r.text(w.Summary, 4000), r.text(w.Blocker, 1000)
-		s.feedback = "Worker failed: " + summary + "\n" + blocker
-		track.failure("execution_failure", r.failureKey(ctx, blocker, strings.Join(strings.Fields(summary), " ")),
-			[]map[string]string{{"blocker": blocker, "summary": summary}})
-		if paused, err := r.repeatedPause(ctx, &s.feedback); paused {
-			return stageFinished, err
-		}
-		if track.ExecutionFailures >= track.MaxExecutionFailures {
-			return stageFinished, r.block(ctx, "WORKER_FAILED", s.feedback)
-		}
-		if err := r.progress(ctx, "implement"); err != nil {
-			return stageFinished, err
-		}
-		return stageRetry, nil
+		return r.retryWorkerFailure(ctx, s, r.text(w.Summary, 4000), r.text(w.Blocker, 1000), nil)
 	case ports.WorkerCompleted:
-		track.passed("execution_failure")
-		if w.Reported {
-			summary := r.text(w.Summary, 4096)
-			r.executionResult = &ports.ExecutionResult{
-				TaskID: r.binding.Task.ID, RunID: r.binding.RunID, Attempt: r.binding.Attempt,
-				Generation: r.binding.Task.Generation, Summary: task.ResultText(summary),
-			}
-			if node := r.binding.Task.Node; node != nil {
-				r.executionResult.NodeInstance = node.Instance
-			}
-			if r.task.Origin.Kind == contract.FeishuTaskOrigin {
-				r.finalSummary = strings.TrimSpace(summary)
-			}
-		}
 	default:
 		return stageFinished, invalid(ports.ErrExecutionUnknown)
 	}
+	if next, err := r.checkRepair(ctx, s, w); err != nil || next != stageContinue {
+		return next, err
+	}
+	track.passed("execution_failure")
+	if w.Status == ports.WorkerCompleted && w.Reported {
+		summary := r.text(w.Summary, 4096)
+		r.executionResult = &ports.ExecutionResult{
+			TaskID: r.binding.Task.ID, RunID: r.binding.RunID, Attempt: r.binding.Attempt,
+			Generation: r.binding.Task.Generation, Summary: task.ResultText(summary),
+		}
+		if node := r.binding.Task.Node; node != nil {
+			r.executionResult.NodeInstance = node.Instance
+		}
+		if r.task.Origin.Kind == contract.FeishuTaskOrigin {
+			r.finalSummary = strings.TrimSpace(summary)
+		}
+	}
 	return stageContinue, nil
+}
+
+func (r *execution) retryWorkerFailure(ctx context.Context, s *executionStages, summary, blocker string, coverage map[string]any) (stageOutcome, error) {
+	track := &r.retry
+	track.ExecutionFailures++
+	track.Category = "execution_failure"
+	s.feedback = "Worker failed: " + summary + "\n" + blocker
+	track.failure("execution_failure", r.failureKey(ctx, blocker, strings.Join(strings.Fields(summary), " ")),
+		[]map[string]string{{"blocker": blocker, "summary": summary}})
+	// Persist the failure and its signature together before any retry or STOP.
+	if len(r.priorReview.items) > 0 {
+		kind := "worker_repair_coverage"
+		if coverage == nil {
+			kind = "worker_repair_failure"
+			coverage = map[string]any{"attempt": r.binding.Attempt, "dispatch_id": r.workerDispatch.ID, "complete": false}
+		}
+		// An earlier, ordinary worker failure may already have spent
+		// part of this run's execution allowance before the first review.
+		coverage["execution_failures"] = track.ExecutionFailures
+		coverage["failure_signature"] = track.signature
+		if err := r.event(ctx, kind, coverage); err != nil {
+			return stageFinished, err
+		}
+	}
+	if paused, err := r.repeatedPause(ctx, &s.feedback); paused {
+		return stageFinished, err
+	}
+	if track.ExecutionFailures >= track.MaxExecutionFailures {
+		return stageFinished, r.block(ctx, "WORKER_FAILED", s.feedback)
+	}
+	if err := r.progress(ctx, "implement"); err != nil {
+		return stageFinished, err
+	}
+	return stageRetry, nil
 }
 
 func (r *execution) runVerifyStage(ctx context.Context, s *executionStages) (ports.Product, ports.CheckSet, stageOutcome, error) {
@@ -828,7 +858,7 @@ func (r *execution) runReviewStage(ctx context.Context, s *executionStages, p po
 	if err := r.progress(ctx, "review"); err != nil {
 		return stageFinished, err
 	}
-	verdict, sessions, err := r.review(ctx, p, checks, s.reviewRound, s.previous, s.reviewSessions)
+	verdict, sessions, err := r.review(ctx, p, checks, s.reviewRound, r.priorReview.findings, s.reviewSessions)
 	if err != nil {
 		return stageFinished, err
 	}
@@ -852,12 +882,11 @@ func (r *execution) runReviewStage(ctx context.Context, s *executionStages, p po
 	}
 	switch verdict.Verdict {
 	case "approve":
+		r.priorReview = reviewRepair{}
 	case "request_changes":
 		track.ReviewReworks++
-		r.priorReviewProduct = p.ID
-		s.previous = verdict.Findings
-		s.feedback, err = reviewFeedback(s.previous)
-		if err != nil {
+		s.feedback = ""
+		if err := r.setReviewRepair(p.ID, verdict.Findings, verdict.CheckedItems); err != nil {
 			return stageFinished, err
 		}
 		track.reviewFailure(verdict.Findings)
@@ -878,7 +907,7 @@ func (r *execution) runReviewStage(ctx context.Context, s *executionStages, p po
 			r.reviewQuestion = fmt.Sprintf("Review round %d reached the limit of %d. %s. Latest review: %d blocking, %d advisory findings. %s. Answer +1 to +50 and resume, or stop the task.", track.ReviewReworks, track.MaxReviewRounds, checkSummary, len(blocking), len(advisory), strings.Join(titles, "; "))
 			return stageFinished, r.block(ctx, "REVIEW_CHANGES_REQUESTED", r.reviewQuestion)
 		}
-		if paused, err := r.repeatedPause(ctx, &s.feedback); paused {
+		if paused, err := r.repeatedPause(ctx, &r.priorReview.feedback); paused {
 			return stageFinished, err
 		}
 		if s.verificationOnly {

@@ -16,13 +16,13 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/verification"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/cli"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
-	"github.com/Aias00/agent-task-orchestrator/internal/core/verification"
 )
 
 func TestWorkflowPublishedProductAndExplicitRecheck(t *testing.T) {
@@ -514,7 +514,9 @@ func TestWorkflowFinalPanelBindsIntegratedProduct(t *testing.T) {
 				if scenario == "mutates" {
 					must(t, os.WriteFile(filepath.Join(req.Worktree, "rogue.txt"), []byte("synthetic violation"), 0600))
 				}
-				return regressionVerdict("approve")
+				out := regressionVerdict("approve")
+				out.Verdict.CheckedItems = []string{"criterion fixture\nrule final integration\noriginal both present\nvariant both readable"}
+				return out
 			})}
 			g.tick(t)
 			g.finish(t, "a")

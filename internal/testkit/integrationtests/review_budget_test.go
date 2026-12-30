@@ -40,8 +40,9 @@ func TestReviewBudgetDecisions(t *testing.T) {
 					}
 					f := regressionFinding(id)
 					f.Title += " " + id
-					f.RequiredFix = "Handle the missing input for " + id
+					f.RequiredFix = "item Handle the missing input for " + id
 					fixes[f.RequiredFix] = true
+					f.RequiredFix += fixtureCases
 					findings = append(findings, f)
 				}
 				return regressionVerdict("request_changes", findings...)
@@ -80,6 +81,9 @@ func TestReviewBudgetDecisions(t *testing.T) {
 			worker := r.onWorker
 			r.onWorker = func(req ports.WorkerRequest) ports.WorkerResult {
 				if r.workerCalls == 2 {
+					if !strings.Contains(req.Prompt, "For each previous blocker ID") {
+						t.Fatal("resume lost per-blocker repair guidance")
+					}
 					for fix := range fixes {
 						if !strings.Contains(req.Prompt, fix) {
 							t.Errorf("first resumed worker prompt missing %q", fix)
@@ -88,11 +92,16 @@ func TestReviewBudgetDecisions(t *testing.T) {
 				}
 				return worker(req)
 			}
-			r.onReview = func(ports.ReviewRequest) ports.ReviewResult {
+			r.onReview = func(req ports.ReviewRequest) ports.ReviewResult {
 				if r.workerCalls == 3 {
 					return regressionVerdict("approve")
 				}
-				return regressionVerdict("request_changes", regressionFinding("F2"))
+				_, after, _ := strings.Cut(req.Prompt, "Previous blocker findings to re-verify\n")
+				line, _, _ := strings.Cut(after, "\n")
+				prev := decode[[]map[string]string](t, []byte(line))[1]
+				f := regressionFinding(prev["id"])
+				f.Title, f.RequiredFix = prev["title"], prev["required_fix"]
+				return regressionVerdict("request_changes", f)
 			}
 			for range 2 {
 				requireReply(t, panelsCLI(t, r, "resume", string(taskOne), "--foreground", "--request-id", "budget-resume"), "")
@@ -134,9 +143,10 @@ func TestReviewContinuationAfterInterruptedRepair(t *testing.T) {
 						t.Fatal("resumed reviewer lost targeted scope or conflated advisories with blockers")
 					}
 				}
-				f := regressionFinding("security")
+				f := regressionFinding(fmt.Sprintf("security%d", r.workerCalls))
 				f.Title = fmt.Sprintf("blocked-path-%d", r.workerCalls)
 				f.Category = "security"
+				f.Evidence = "exception authorization fixture\ncause unguarded fixture read\nreproduction read private record\nimpact disclosed data"
 				n := regressionFinding("advice")
 				n.Severity, n.Evidence = "major", "advisory-only"
 				return regressionVerdict("request_changes", f, n)

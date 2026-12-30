@@ -189,6 +189,21 @@ func (s *Local) RecordRecovery(ctx context.Context, r ports.RecoveryResolution) 
 		if stored.State != ports.RunSettled || (t.Summary.State != "blocked" && t.Summary.State != "stopped") {
 			return record.Error(ports.ErrBusy)
 		}
+		if r.RequireCascadedStop {
+			// Check again under the writer lock. The parent cleanup observation
+			// may outlive the dispatch or precede a separate review blocker.
+			if !t.Stop || !stored.Stop || stored.Child != nil || t.Summary.State != "blocked" ||
+				t.Summary.Blocker == nil || *t.Summary.Blocker != ports.ErrExecutionUnknown {
+				return record.Error(ports.ErrStaleRequest)
+			}
+			code, err := blockers(ctx, tx, r.Run.Task.ID)
+			if err != nil {
+				return err
+			}
+			if code != ports.ErrExecutionUnknown {
+				return record.Error(ports.ErrStaleRequest)
+			}
+		}
 		if stored.Child != nil {
 			if s.inspector == nil {
 				return record.Error(ports.ErrCleanupBlocked)

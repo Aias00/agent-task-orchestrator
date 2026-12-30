@@ -102,11 +102,23 @@ func (s *Parents) WithLocalDecisionFence(ctx context.Context, f ports.ParentFenc
 		if err != nil {
 			return err
 		}
-		stoppingRecovery := operation == ports.OpRecover && p.Stop && p.Status == "stopping"
 		if p.Epoch != f.ControlEpoch || p.Status == "completed" || p.Status == "notifying" ||
 			ch.Task.ID != member || ch.Generation != f.Generation || f.RunID == nil || !record.Equal(ch.RunID, f.RunID) ||
-			(ch.State == "invalidating" && !stoppingRecovery) || ch.State == "invalidated" || ch.State == "resetting" {
+			ch.State == "invalidated" || ch.State == "resetting" {
 			return record.Error(ports.ErrStaleRequest)
+		}
+		if ch.State == "invalidating" {
+			// Older schedulers persist CLEANUP_BLOCKED without a pending flag.
+			// RecordRecovery verifies the live STOP and dispatch in the task DB.
+			node, err := record.Decode[record.Object](string(ch.Document))
+			if err != nil {
+				return err
+			}
+			cascaded := !p.Stop && (p.Status == "running" || p.Status == "reconciling") &&
+				record.Get[ports.ErrorCode](node, "error") == ports.ErrCleanupBlocked
+			if operation != ports.OpRecover || !(cascaded || (p.Stop && p.Status == "stopping")) {
+				return record.Error(ports.ErrStaleRequest)
+			}
 		}
 		if err := ctx.Err(); err != nil {
 			return err

@@ -16,9 +16,9 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/credential"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
-	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"golang.org/x/sys/unix"
 )
 
@@ -427,7 +427,7 @@ func (a Adapter) executeDSH(ctx context.Context, req ports.WorkerRequest, cfg DS
 	}
 	argv := []string{cfg.Node, cfg.Executable, "--profile", "headless", "--patch", patch, "--json", "--permission-mode",
 		string(req.Sandbox.Mode), "--approval-policy", "never", "-"}
-	schema, err := contract.WorkerResultSchema()
+	schema, err := contract.WorkerResultSchema(false, len(req.RepairItems))
 	if err != nil {
 		return ports.WorkerResult{}, err
 	}

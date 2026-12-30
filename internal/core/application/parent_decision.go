@@ -42,7 +42,7 @@ func (a *ParentCommands) Recover(ctx context.Context, c ports.Caller, req ports.
 		if current.State == "invalidating" && !row.Stop {
 			return api(ports.ErrStaleRequest)
 		}
-		out, err = a.recoverRun(ctx, c, req, row)
+		out, err = a.recoverRun(ctx, c, req, row, current.State == "invalidating" && !p.Stop)
 		return err
 	})
 	return out, err

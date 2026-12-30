@@ -54,6 +54,37 @@ func runForegroundClose(ctx context.Context, opts Options, argv []string) int {
 	return emitValue(opts, value, err)
 }
 
+func runResumeWorktree(ctx context.Context, opts Options, argv []string) int {
+	if len(argv) == 0 || opts.Host == nil || opts.Host.App == nil || !contract.ValidID(argv[0], "task") {
+		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+	}
+	fs := flag.NewFlagSet("resume-worktree", flag.ContinueOnError)
+	fs.SetOutput(opts.Err)
+	child := fs.String("child-task-id", "", "Invalidated parent member")
+	run := fs.String("run-id", "", "Stopped run whose worktree to reuse")
+	key := fs.String("request-id", "", "Stable request key")
+	if err := fs.Parse(argv[1:]); err != nil || fs.NArg() != 0 || !contract.ValidID(*child, "task") ||
+		!contract.ValidID(*run, "run") || !contract.ValidRequestKey(*key) {
+		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+	}
+	caller := auth.LocalCaller()
+	ctx, attempt := ingress.Start(ctx, opts.Gateway.Backend.Ingress, caller, ingress.CLI, ports.OpResume)
+	finish := func(res envelope.Result) int { return emit(opts, ingress.Finish(ctx, opts.Gateway.Backend.Ingress, attempt, res)) }
+	if ingress.Unavailable(ctx) {
+		return finish(envelope.Fail(ports.ErrBusy, "", nil))
+	}
+	id, request := ports.TaskID(*child), ports.RequestKey(*key)
+	target := ports.TaskTarget{TaskID: ports.TaskID(argv[0]), ChildTaskID: &id}
+	receipt, err := opts.Host.App.Resume(ctx, caller, ports.ResumeRequest{
+		Mutation: ports.Mutation{Target: target, Key: &request}, ReuseWorktree: ports.RunID(*run),
+	})
+	ports.BindIngress(ctx, receipt.Task, receipt.RunID, receipt.Command)
+	if err != nil {
+		return finish(envelope.FromError(err))
+	}
+	return finish(envelope.OK(receipt))
+}
+
 func runProjectControl(ctx context.Context, opts Options, argv []string) int {
 	caller := auth.LocalCaller()
 	store := opts.Gateway.Backend.Ingress
@@ -72,6 +103,12 @@ func runProjectControl(ctx context.Context, opts Options, argv []string) int {
 	fs := flag.NewFlagSet(action, flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
 	var forceReview bool
+	var child, run, product string
+	if action == "recheck" {
+		fs.StringVar(&child, "child-task-id", "", "Revalidate a retained parent member")
+		fs.StringVar(&run, "run-id", "", "Original member run")
+		fs.StringVar(&product, "product-id", "", "Original pinned product")
+	}
 	option := "checks-only"
 	if action == "land" {
 		option = "push"
@@ -100,7 +137,17 @@ func runProjectControl(ctx context.Context, opts Options, argv []string) int {
 		if action == "land" {
 			value, err = opts.Host.App.Land(ctx, caller, ports.LandRequest{TaskID: id, Push: *yes, ForceReview: forceReview})
 		} else {
-			value, err = opts.Host.App.Recheck(ctx, caller, ports.RecheckRequest{TaskID: id, ChecksOnly: *yes})
+			req := ports.RecheckRequest{TaskID: id, ChecksOnly: *yes}
+			// Even explicitly empty selectors must not fall back to a new final run.
+			var selected bool
+			fs.Visit(func(f *flag.Flag) { selected = selected || f.Name != "checks-only" })
+			if selected {
+				if *yes || !contract.ValidID(child, "task") || !contract.ValidID(run, "run") || !contract.ValidProduct(ports.ProductID(product)) {
+					return finish(envelope.Fail(ports.ErrUsage, "", nil))
+				}
+				req.Retained = &ports.RetainedProductTarget{ChildTaskID: ports.TaskID(child), RunID: ports.RunID(run), ProductID: ports.ProductID(product)}
+			}
+			value, err = opts.Host.App.Recheck(ctx, caller, req)
 		}
 		ports.BindIngress(ctx, value.Task, value.RunID, value.Command)
 		if err != nil {

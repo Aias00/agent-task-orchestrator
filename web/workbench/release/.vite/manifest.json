@@ -4,7 +4,7 @@
     "src": "ato-favicon.png"
   },
   "index.html": {
-    "file": "assets/index-Bbnwtolb.js",
+    "file": "assets/index-BujAi6OT.js",
     "name": "index",
     "src": "index.html",
     "isEntry": true,
@@ -43,7 +43,7 @@
     "src": "node_modules/@fontsource-variable/geist/files/geist-vietnamese-wght-normal.woff2"
   },
   "src/components/board/goals-brief.tsx": {
-    "file": "assets/goals-brief-Dgf_nVOU.js",
+    "file": "assets/goals-brief-DfboZ8hQ.js",
     "name": "goals-brief",
     "src": "src/components/board/goals-brief.tsx",
     "isDynamicEntry": true,
@@ -52,7 +52,7 @@
     ]
   },
   "src/components/board/insights-panel.tsx": {
-    "file": "assets/insights-panel-HQ0W3alM.js",
+    "file": "assets/insights-panel-BfvJnZ5v.js",
     "name": "insights-panel",
     "src": "src/components/board/insights-panel.tsx",
     "isDynamicEntry": true,
@@ -61,7 +61,7 @@
     ]
   },
   "src/components/github/github-view.tsx": {
-    "file": "assets/github-view-BI00oWk2.js",
+    "file": "assets/github-view-B_2U-5ay.js",
     "name": "github-view",
     "src": "src/components/github/github-view.tsx",
     "isDynamicEntry": true,

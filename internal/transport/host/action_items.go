@@ -150,6 +150,10 @@ func (q *LocalQueries) ActionItems(ctx context.Context, c ports.Caller, req port
 					gaps = append(gaps, ports.ActionItemGap{Source: "local", TaskID: ch.Task.ID, ObservedAt: obs.ObservedAt, Code: "product_binding_unavailable"})
 				}
 				base := task.ActionItemBase(ch.Task, alias, nil, obs, freshness)
+				if !unknown && task.ParentProductChanged(p, ch) {
+					rows = append(rows, task.ProductChangedItem(base, *ch.RunID))
+					continue
+				}
 				rows = task.AppendActionItems(rows, base, obs, !p.Stop && task.ParentAwaitingAcceptance(ch), unknown, "")
 			}
 		}

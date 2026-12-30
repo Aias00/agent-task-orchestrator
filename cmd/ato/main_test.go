@@ -161,7 +161,7 @@ func TestLocalListRepositoryPaths(t *testing.T) {
 		{name: "current directory", cwd: project, repo: ".", wantRepo: project, wantTask: pathTask},
 		{name: "alias", cwd: root, repo: "@registered", wantRepo: "registered", wantTask: aliasTask},
 		{name: "unknown alias", cwd: root, repo: "@missing", wantError: ports.ErrNotFound},
-		{name: "invalid path", cwd: root, repo: "missing", wantError: ports.ErrInvalidRepo},
+		{name: "offline path without history", cwd: root, repo: "missing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.CommandContext(t.Context(), exe, "--ato-cli-fixture", "list", "--repo", tc.repo, "--limit", "10")
@@ -185,6 +185,12 @@ func TestLocalListRepositoryPaths(t *testing.T) {
 				} `json:"tasks"`
 			}
 			requireNoError(t, json.Unmarshal(reply.Data, &data))
+			if tc.wantTask == "" {
+				if !reply.OK || data.Tasks == nil || len(data.Tasks) != 0 {
+					t.Fatalf("list: got %s, want an empty task list", out)
+				}
+				return
+			}
 			if !reply.OK || len(data.Tasks) != 1 || data.Tasks[0].ID != tc.wantTask || data.Tasks[0].Repo != tc.wantRepo {
 				t.Fatalf("list: got %s, want task %s with repo %s", out, tc.wantTask, tc.wantRepo)
 			}

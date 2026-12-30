@@ -192,7 +192,8 @@ func TestParentValidateEvidencePlan(t *testing.T) {
 		fields := decode[map[string]json.RawMessage](t, reply.Data)
 		delete(fields, "evidence_plan")
 		wantKeys := []string{"valid", "role", "repo", "spec_sha256", "base_commit", "max_parallel",
-			"execution_policy", "execution_deadline", "backend", "order", "dependency_graph"}
+			"execution_policy", "execution_deadline", "backend", "order", "dependency_graph",
+			"intervention_destination", "intervention_next_step"}
 		if len(fields) != len(wantKeys) {
 			t.Fatalf("legacy summary fields changed: %s", reply.Data)
 		}
@@ -200,6 +201,11 @@ func TestParentValidateEvidencePlan(t *testing.T) {
 			if _, present := fields[key]; !present {
 				t.Fatalf("legacy summary lost %q: %s", key, reply.Data)
 			}
+		}
+		delivery := decode[ports.InterventionDelivery](t, fields["intervention_destination"])
+		if delivery.Destination != "workbench" || delivery.State != ports.NoticeUnsupported ||
+			delivery.Reason != "NO_ORIGIN_DESTINATION" || decode[string](t, fields["intervention_next_step"]) == "" {
+			t.Fatalf("missing workbench fallback for local preview: %s", reply.Data)
 		}
 		got := decode[preview](t, reply.Data)
 		if !reflect.DeepEqual(got.Order, []string{"alpha", "beta"}) ||

@@ -87,6 +87,10 @@ func PersonalActions(p ports.ParentSnapshot, page *ports.ActionItemsPage, allowe
 			if item.Freshness == "current" && can(ports.OpAccept, item.TaskID) && item.Occurrence != nil && item.Occurrence.ID == o.ID {
 				row.Occurrence, row.Operation = o.ID, "accept"
 			}
+		case ports.ActionProductChanged:
+			if !can(ports.OpEvidence, item.TaskID) || !task.ParentProductChanged(p, member) {
+				continue
+			}
 		case ports.ActionReconciliation:
 			if !can(ports.OpEvidence, item.TaskID) {
 				continue

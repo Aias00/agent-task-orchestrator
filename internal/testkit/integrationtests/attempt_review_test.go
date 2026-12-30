@@ -12,13 +12,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/cluster"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/cli"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
@@ -43,6 +43,7 @@ func TestAttemptReviewWorkbenchAndRecovery(t *testing.T) {
 	r.onReview = func(req ports.ReviewRequest) ports.ReviewResult {
 		finding := regressionFinding("F" + fmt.Sprint(req.Binding.Run.Attempt))
 		finding.Title += fmt.Sprint(req.Binding.Run.Attempt)
+		finding.Evidence = "exception regression fixture\ncause edit changed the condition\nreproduction replay branch\nimpact incorrect result"
 		return regressionVerdict("request_changes", finding)
 	}
 	original := r.run(t, "blocked", "REVIEW_CHANGES_REQUESTED")

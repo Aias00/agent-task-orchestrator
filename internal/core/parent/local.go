@@ -111,6 +111,21 @@ func (b LocalBackend) prepare(ctx context.Context, ex ports.ChildExecution) (por
 		return empty, contract.Error(ports.ErrInvalidEvidence, &ch.Task.ID)
 	}
 	ex.Manifest = manifest
+	fields := record.Get[record.Object](record.Object{"child": ch.Document}, "child")
+	if raw := fields["worktree_resume"]; raw != nil {
+		pin := record.Get[worktreeResume](fields, "worktree_resume")
+		if pin.Run == "" || pin.Run != record.Get[ports.RunID](fields, "resume_from") || !equalRun(ch.RunID, pin.Run) || pin.Generation != ch.Generation || pin.Manifest != manifest.Digest {
+			return empty, contract.Error(ports.ErrBindingChanged, &ch.Task.ID)
+		}
+		row, id, err := b.stoppedCheckout(ctx, ex)
+		if err != nil {
+			return empty, err
+		}
+		if id != pin.Snapshot {
+			return empty, contract.Error(ports.ErrProductChanged, &ch.Task.ID)
+		}
+		return row, nil
+	}
 	current, err := b.Store.Task(ctx, ch.Task.ID)
 	absent := isAbsent(err)
 	if err != nil && !absent {
@@ -251,7 +266,7 @@ func (b LocalBackend) LaunchChild(ctx context.Context, ex ports.ChildExecution, 
 
 func (b LocalBackend) QueryChild(ctx context.Context, ex ports.ChildExecution) (ports.ChildReport, error) {
 	// The remote parent can wait using the same bound read as the local scheduler.
-	if ex.Authority != nil && ex.Authority.Stop && ex.Child.State == "unknown" {
+	if ex.Authority != nil && ((ex.Authority.Stop && ex.Child.State == "unknown") || ex.Child.State == "invalidating") {
 		if run := b.boundStopRecoveryRun(ctx, ex); run != nil {
 			reason := ports.ErrExecutionUnknown
 			report, err := childReport("unknown", run, nil, ports.InputProgress{}, false, false, &reason)

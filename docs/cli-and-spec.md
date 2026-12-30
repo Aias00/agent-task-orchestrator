@@ -35,6 +35,8 @@
 | `ato project reviews TASK_ID [--group-id N] [--member-id ID] [--section NAME] [--cursor N] [--limit N]` | Paginated group/member evidence; see joint-review history below |
 | `ato project land TASK_ID [--push] [--force-review]` | Land a verified standalone product on local `main` and optionally push it to `origin` |
 | `ato project recheck TASK_ID [--checks-only]` | Re-run frozen host checks (and reviewer unless `--checks-only`) |
+| `ato project recheck PARENT_ID --child-task-id CHILD_ID --run-id RUN_ID --product-id PRODUCT_ID` | Verify an invalidated local member against its retained product and existing receipts without starting a run |
+| `ato project resume-worktree PARENT_ID --child-task-id CHILD_ID --run-id RUN_ID --request-id KEY` | Resume an invalidated, stopped local child in its existing checkout |
 | `ato project cleanup PARENT_ID [--confirm]` | Preview parent-owned worktrees, or archive and remove eligible worktrees after confirmation |
 | `ato project cleanup TASK_ID --confirm` | Retain the standalone task product and remove its worktree |
 | `ato agent doctor [--probe-versions]` | Inspect local Codex, Claude, Cursor, AGY, and Pi CLI availability |
@@ -390,7 +392,7 @@ valid worker result JSON object, optionally enclosed in a single JSON code fence
 
 Set `reviewer.max_review_rounds` to 1–50 for a single reviewer or a panel (default 10). The Workbench offers presets of 1, 2 and 5 rounds. If the last review requests changes, inspect the findings in `ato inbox`. Answer the review-budget question with `+N` and run `ato resume TASK_ID` to grant N additional rounds, or use `ato stop TASK_ID` to end rework. Both decisions are available in Workbench task details.
 
-An optional `reviewer.auto_rework_limit` (1–50) lowers the automatic limit when it is smaller than `max_review_rounds`. Omitting it keeps the configured maximum. Each final `request_changes` verdict consumes one round, including a panel verdict. Individual panel responses, format retries and verification-only rechecks do not consume automatic rounds. A repair review focuses on previous blockers and affected behavior. Newly discovered material failures still block acceptance.
+An optional `reviewer.auto_rework_limit` (1–50) lowers the automatic limit when it is smaller than `max_review_rounds`. Omitting it keeps the configured maximum. Each final `request_changes` verdict consumes one round, including a panel verdict. Individual panel responses, format retries and verification-only rechecks do not consume automatic rounds. A repair review focuses on previous blockers and affected behavior. A new blocker needs evidence of a direct repair regression or a material security, authorization or data integrity failure.
 
 For the same task generation and reviewer configuration, `stage.review_rework_rounds` counts rejections across resumed runs until approval. Each review receipt keeps its original run and round. A human-approved standalone team repair bound to a specific run and product starts a new series. A stop, a supplemental message, an interrupted repair or a worker change preserves the remaining allowance, including any unused part of an explicit grant. For example, after two rejections with a limit of three, a resume has one round left. When existing receipts already exhaust the limit, a resume requests a budget decision before dispatching a worker. Historical findings guide the repair. The new product still needs its own checks and approval.
 
@@ -476,6 +478,12 @@ attempt 1. Failed checks also show the command index, process code, and return
 code. For older receipts, the attempt and diagnostic can be `null`. The bounded
 `ato project trace TASK_ID` timeline identifies each new `checks_finished` event
 by Run, attempt, pass marker, and `failed_criteria`.
+
+For a blocked local parent with a member invalidated by `PRODUCT_CHANGED`, supply all three selectors in the parent form of `project recheck`. Use the run and product IDs from the original member. This local CLI operation verifies the dependency chain, current worktree, frozen inputs, checks, review, applicable manual decisions and retained Git export. A recorded product difference or missing evidence prevents restoration. Success restores only the selected member to `passed` in its existing generation and records the previous state. The parent remains blocked for separate handling of downstream work. This form excludes the final gate and cannot be combined with `--checks-only`.
+
+Use `ato inbox --aggregate --parent-task-id PARENT_ID` to inspect `product_changed` items. These are read-only and identify the affected run. Never-started dependents have no separate item.
+
+If a stopped child has no product, use `project resume-worktree` with its original run ID and a stable request key. This local command verifies the accepted upstream products, dependency manifest, stopped run and checkout before queuing a new run in the same generation. Replaying the key does not schedule another run. Only untouched dependents return to dependency waiting. A changed worktree snapshot before dispatch stops the launch. Normal checks, review and final acceptance still apply. Ordinary `resume` on an invalidated member can rebuild it in a new generation.
 
 After correcting a check failure, run `ato project recheck TASK_ID`. A passing
 recheck clears `CHECKS_FAILED` when required review also passes.
@@ -564,13 +572,16 @@ History defaults to groups in ascending ID order. `limit` is 1..20 (default 20),
 ato project reviews TASK_ID --limit 10
 ato project reviews TASK_ID --group-id 12 --section members
 ato project reviews TASK_ID --group-id 12 --section findings --cursor 0 --limit 10
+ato project reviews TASK_ID --group-id 12 --section checked_items
 ato project reviews TASK_ID --group-id 12 --member-id security --section findings
 ato project reviews TASK_ID --group-id 12 --member-id security --section checked_items
 ato project reviews TASK_ID --group-id 12 --section residual_risks
 ato project reviews TASK_ID --section legacy
 ato project reviews TASK_ID --review-id 3 --section findings
+ato project reviews TASK_ID --review-id 3 --section checked_items
 ato project reviews TASK_ID --group-id 13 --section responses
 ato project reviews TASK_ID --group-id 13 --member-id codex --section revised_findings
+ato project reviews TASK_ID --group-id 13 --member-id codex --section revised_checked_items
 ```
 
 The groups/legacy cursors are last-seen DB IDs; selected evidence uses array
@@ -587,6 +598,127 @@ panel requires `--reviewer-id ID`; it cannot silently become a single reviewer.
 Updates require idle state and revision/worktree fencing and revalidate the entire
 configuration. A changed completed task becomes `REVIEW_REQUIRED`. Member addition
 or removal belongs in a new task spec. Full recheck invokes the whole panel.
+
+### Reading review coverage
+
+For each frozen criterion, first trace the rule to every affected result,
+including unchanged callers and consumers. Check realistic combinations of
+triggers, prior state, identity changes and timing that could change the
+outcome. After finding a failure, finish checking the related paths. For
+example, a login expiry and a repository losing access can both leave an
+open form visible, even when the details panel closes.
+
+Keep one four-line `checked_items` string per criterion. Use the `original`
+line for the baseline and the `variant` line for all comparisons. For example,
+
+```text
+criterion access
+rule Denied reads withdraw protected details and actions.
+original case pass | login expired | details | browser replay hid the panel
+variant case fail | login expired | open form | replay retained draft || case fail | repository access revoked | open form | replay retained draft || case unverified | late response | cache | trace unavailable
+```
+
+Each case gives an outcome, conditions, affected path and evidence or reason.
+Separate fields with ` | ` and comparisons with ` || `. Use `pass` or `fail`
+for observed results, `unverified` for a gap and `not_applicable` for a
+scenario that cannot occur. List missing evidence by criterion in
+`assessments.missing_evidence`. The review details page exposes these rows in
+`reported_coverage[].cases` when the entire entry follows the notation.
+Free text stays readable. ATO never infers coverage for unlisted cases.
+The notation adds no approval requirement.
+
+The first settled rejection fixes the plan for that series.
+The worker and reviewer receive the same first-pass checks and outstanding
+blockers on each repair, including after a stop or budget extension. Later
+recheck reports cannot replace the plan. Existing receipts are preserved.
+Where legacy records lack named cases, the existing fix instructions and
+frozen criteria remain the reference.
+
+Report all substantiated blockers together, grouping failures by root cause.
+Give every independently testable failure its own `item` line in
+`required_fix`, even when there are more than two. End with two distinct,
+single-line case names.
+
+```text
+item Discard the open budget form when login expires.
+item Discard the open budget form when repository access is revoked.
+original expired login
+variant repository access revoked
+```
+
+ATO numbers these obligations in order, for example `access:1`, `access:2`,
+`access:original` and `access:variant`. Advisory findings are optional.
+For older findings, ATO derives items from the existing lines and punctuation
+without editing saved receipts or inventing comparison cases. The original text
+remains authoritative.
+
+Only repair candidates include `repair_checks` in the worker result. Each
+current ID needs a separate observation, including the two named cases when
+present. A single entry looks like this.
+
+```json
+{"item_id":"access:2","verified":true,"path":"tests/access.go","lines":"L12-L16","observation":"After denial and reauthorization the form opened empty."}
+```
+
+The host checks IDs, verification flags, repository file references, line
+range syntax and nonblank observations before verification. Missing, repeated,
+unknown or invalid entries return to the worker within the existing execution
+failure and no-progress limits. This also covers a changed candidate submitted
+as blocked with verification suggestions. A genuine blocker or input request
+keeps its normal handling. An incomplete report consumes no review round.
+Stopping and resuming the same outstanding review carries forward both
+execution failures and the consecutive no-progress streak. A review budget
+extension does not replenish execution attempts. A different missing item
+can break the streak, but the failure still counts. A complete report breaks
+the streak and the cumulative count remains until the review series ends.
+At either limit, resuming reports `WORKER_FAILED` or `REPEATED_NO_PROGRESS`
+before dispatching another worker. Each dispatch with a repair receipt counts
+once. A stopped attempt with no receipt adds nothing. Older runs without
+these receipts do not acquire inferred failures.
+
+The `worker_repair_coverage` event records evidence per attempt. The public
+trace summary omits paths and observation text. Each new attempt must report
+against its own worktree. The reviewer independently evaluates the claims.
+
+Each recheck reports every previous blocker ID exactly once. Keep the case
+names and append the observed evidence after ` | `. For example,
+
+```text
+recheck access variant
+rule Denied reads withdraw protected details and actions.
+original expired login | Browser replay cleared the draft and closed the form.
+variant repository access revoked | The form still displayed a protected title.
+```
+
+Use `resolved` when both cases and all items pass. Use `variant` for a failure
+of the fixed comparison case and `unresolved` for other outstanding items.
+Both failures require
+the same blocker ID, file, category, title and fix instructions. Use `unverified`
+with a blocked verdict and list the gap in `assessments.missing_evidence`.
+A blocked recheck needs an unverified case or a substantiated blocker.
+An approval cannot silently
+drop checks. The `checked_items` and `revised_checked_items` pages retain raw
+`items` and expose parsed entries in `reported_coverage`, including member IDs.
+
+Record ordinary first-pass omissions as advisory findings or residual risks.
+For a new blocker, use a fresh ID and four lines in `evidence`, for example,
+
+```text
+exception regression access
+cause The repair removed the clear call in the edited handler.
+reproduction Open the existing fixture and replay a denied read.
+impact The previously cleared title now stays visible.
+```
+
+The last token of the first line must identify a frozen criterion. A
+`regression` must cite the causal file in the verified change from the last
+reviewed product. A cumulative patch alone cannot establish this link.
+The other allowed kinds are `security` and `authorization` (category
+`security`) and `data_integrity` (category `correctness` or `security`).
+The runtime checks the receipt structure and available file evidence.
+The reviewer remains responsible for the truth of the explanation.
+Invalid reports follow existing protocol correction rules before settlement.
+Corrections consume no rework round and cannot grant approval automatically.
 
 ## Runtime controls and worker evidence
 

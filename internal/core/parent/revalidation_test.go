@@ -8,6 +8,34 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
+func TestInvalidationWaitsForBoundStopRecovery(t *testing.T) {
+	e, a, b := newStopLoopFixture(t, "invalidating")
+	a.current.Stop = false
+	for i := 0; i < 3; i++ {
+		if err := e.TickLocal(t.Context(), a.current.Task.ID); err != nil {
+			t.Fatal(err)
+		}
+		if b.stopCalls != 0 || a.current.Status != "reconciling" || a.current.Children[0].State != "invalidating" {
+			t.Fatalf("tick %d stops=%d status=%s", i, b.stopCalls, a.current.Status)
+		}
+	}
+	writes := a.writes
+	if err := e.TickLocal(t.Context(), a.current.Task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if a.writes != writes {
+		t.Fatal("waiting rewrote checkpoint")
+	}
+	b.report.State = "stopped"
+	b.stopErr = nil
+	if err := e.TickLocal(t.Context(), a.current.Task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if b.stopCalls != 1 || a.current.Children[0].State != "invalidated" {
+		t.Fatal("did not finish cleanup after recovery")
+	}
+}
+
 func TestRevalidationKeepsFirstCauseAndStopsRetrying(t *testing.T) {
 	e, a, _ := newStopLoopFixture(t, "passed")
 	a.current.Stop = false

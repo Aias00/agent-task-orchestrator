@@ -126,3 +126,49 @@ func assertStopFixtureState(t *testing.T, f r2Fixture, state ports.TaskState, re
 		}
 	}
 }
+
+func TestCascadedStopRecoveryRechecksTask(t *testing.T) {
+	for _, tc := range []struct{ name, change string }{
+		{"pending dispatch", ""},
+		{"no STOP", "UPDATE tasks SET stop_requested=0 WHERE id=?"},
+		{"child attached", "UPDATE runs SET child_pid=9217, child_pid_identity='child' WHERE task_id=?"},
+		{"other blocker", "UPDATE tasks SET reason='CLEANUP_BLOCKED' WHERE id=?"},
+		{"review pending", "INSERT INTO acpx_reviews(request_id,task_id,run_id,round,bridge_json) SELECT 'review',id,active_run_id,1,'{}' FROM tasks WHERE id=?"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newR2Fixture(t, false, nil)
+			f.claim(t, r2Run)
+			f.openChecks(t)
+			stop := requestFixtureStop(t, f)
+			must(t, f.SettleStop(f.ctx, stop, ports.ProcessExited))
+			doc, err := f.RecoveryEvidence(f.ctx, fixtureTask, r2Run)
+			must(t, err)
+			view, err := record.Decode[recoveryView](string(doc))
+			must(t, err)
+			res := ports.RecoveryResolution{Run: f.run.Binding, Actor: "fixture", Token: view.Token,
+				Evidence: contract.SHA256([]byte("verified stopped run")), RequireCascadedStop: true}
+			if tc.change != "" {
+				must(t, f.write(f.ctx, func(tx *sql.Tx) error {
+					_, err := tx.Exec(tc.change, fixtureTask)
+					return err
+				}))
+				if _, err := f.RecordRecovery(f.ctx, res); !record.Is(err, ports.ErrStaleRequest) {
+					t.Fatalf("changed target: %v", err)
+				}
+				after, err := f.RecoveryEvidence(f.ctx, fixtureTask, r2Run)
+				if err != nil || string(after) != string(doc) {
+					t.Fatalf("rejected decision changed recovery evidence: %v", err)
+				}
+				return
+			}
+			for range 2 {
+				_, err := f.RecordRecovery(f.ctx, res)
+				must(t, err)
+			}
+			task, run, pending, err := f.ReadStopRecoveryTarget(f.ctx, fixtureTask)
+			if err != nil || pending || task.Summary.State != "stopped" || run == nil || run.Binding.RunID != r2Run || run.State != ports.RunSettled {
+				t.Fatalf("recovery: state=%s pending=%v err=%v", task.Summary.State, pending, err)
+			}
+		})
+	}
+}

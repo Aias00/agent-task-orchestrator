@@ -202,6 +202,7 @@ func (e *Engine) observeCurrent(ctx context.Context, c *checkpoint, name string,
 	saveActionObservation(n, ch, r)
 	saveWorkerActivity(n, ch, r)
 	_ = n.Set("run_id", run.Binding.RunID)
+	archiveWorktreeResume(n)
 	delete(n, "host_check_guidance")
 	if g := r.HostCheck; g.BindsRun(&run.Binding.RunID) && g.Phase != "" {
 		_ = n.Set("host_check_guidance", g.Summary())
@@ -559,6 +560,13 @@ func (e *Engine) dispatch(ctx context.Context, c *checkpoint, name string, verif
 		}
 	}
 	err = e.Backend.SyncChildInputs(ctx, ex)
+	if err != nil && c.nodes[name]["worktree_resume"] != nil && code(err) == ports.ErrProductChanged {
+		// No launch occurred. Require a fresh explicit request for the new contents.
+		archiveWorktreeResume(c.nodes[name])
+		delete(c.nodes[name], "resume_from")
+		c.set(name, "invalidated", ports.ErrProductChanged)
+		return c.save(ctx, e.Authority, false)
+	}
 	if err != nil && (uncertain(err) || code(err) == ports.ErrRuntimeDraining) {
 		c.set(name, "preparing", code(err))
 		return c.save(ctx, e.Authority, false)
@@ -593,9 +601,17 @@ func (e *Engine) dispatch(ctx context.Context, c *checkpoint, name string, verif
 		c.set(name, "unknown", reason)
 	} else {
 		_ = c.nodes[name].Set("run_id", run)
+		archiveWorktreeResume(c.nodes[name])
 		c.set(name, "running", "")
 	}
 	return c.save(ctx, e.Authority, false)
+}
+
+func archiveWorktreeResume(node record.Object) {
+	if pin := node["worktree_resume"]; pin != nil {
+		node["last_worktree_resume"] = pin
+		delete(node, "worktree_resume")
+	}
 }
 
 func samePlan(a, b ports.IntegrationManifest) bool {

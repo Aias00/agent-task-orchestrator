@@ -495,6 +495,8 @@ func runProject(ctx context.Context, opts Options, argv []string) int {
 		return localSpec(ctx, opts, argv[1:], false)
 	case "land", "recheck", "cleanup":
 		return runProjectControl(ctx, opts, argv)
+	case "resume-worktree":
+		return runResumeWorktree(ctx, opts, argv[1:])
 	case "archive":
 		return runWorktreeArchive(ctx, opts, argv[1:])
 	case "retire-worktrees":

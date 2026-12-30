@@ -59,8 +59,8 @@ func decodeVerdict(doc *string) (*ports.ReviewVerdict, error) {
 }
 
 // Single and panel reviews both publish their final round verdict in reviews.
-func (s *Local) ReworkFindings(ctx context.Context, task ports.TaskID, run ports.RunID, product ports.ProductID, config ports.SHA256) ([]ports.Finding, error) {
-	var findings []ports.Finding
+func (s *Local) ReworkReview(ctx context.Context, task ports.TaskID, run ports.RunID, product ports.ProductID, config ports.SHA256, firstID int64) (ports.ReviewRepair, error) {
+	var repair ports.ReviewRepair
 	err := s.read(ctx, func(tx *sql.Tx) error {
 		var doc string
 		err := tx.QueryRowContext(ctx, `SELECT verdict_json FROM reviews
@@ -79,10 +79,31 @@ func (s *Local) ReworkFindings(ctx context.Context, task ports.TaskID, run ports
 		if v == nil || v.Verdict != "request_changes" || len(v.Findings) == 0 {
 			return record.Error(ports.ErrInvalidEvidence)
 		}
-		findings = v.Findings
+		repair.Findings = v.Findings
+		// Older prepared runs only identify the latest receipt. Never invent
+		// first-pass cases or borrow another task/configuration's checklist.
+		if firstID != 0 {
+			err = tx.QueryRowContext(ctx, `SELECT verdict_json FROM reviews
+				WHERE id=? AND task_id=? AND reviewer_sha256=? AND verdict='request_changes'`,
+				firstID, task, config).Scan(&doc)
+			if errors.Is(err, sql.ErrNoRows) {
+				return record.Error(ports.ErrInvalidEvidence)
+			}
+			if err != nil {
+				return err
+			}
+			first, err := decodeVerdict(&doc)
+			if err != nil {
+				return err
+			}
+			if first == nil || first.Verdict != "request_changes" {
+				return record.Error(ports.ErrInvalidEvidence)
+			}
+			repair.FirstChecks = first.CheckedItems
+		}
 		return nil
 	})
-	return findings, err
+	return repair, err
 }
 
 func (s *Local) SaveReview(ctx context.Context, r ports.ReviewReceipt) (out ports.ProofRef, err error) {

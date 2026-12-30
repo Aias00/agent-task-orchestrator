@@ -50,6 +50,7 @@ type Mutation struct {
 
 type ResumeRequest struct {
 	Mutation
+	ReuseWorktree RunID // Explicit local parent continuation of this stopped run.
 	Automatic  bool // Internal repair and historical replay. A durable STOP is never cleared.
 	Force      bool // Local operator explicitly reopens a parked host-check worker.
 	Foreground bool
@@ -137,6 +138,15 @@ type RecheckRequest struct {
 	TaskID     TaskID
 	ChecksOnly bool
 	Key        *RequestKey
+	Retained   *RetainedProductTarget
+}
+
+// RetainedProductTarget selects a pinned local member for evidence verification.
+// It never requests a new run.
+type RetainedProductTarget struct {
+	ChildTaskID TaskID
+	RunID       RunID
+	ProductID   ProductID
 }
 
 type CleanupRequest struct {

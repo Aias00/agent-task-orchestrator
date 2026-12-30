@@ -26,6 +26,7 @@ func TestRetryPersistentReviewBlockersAcrossProductChanges(t *testing.T) {
 	r.onReview = func(req ports.ReviewRequest) ports.ReviewResult {
 		blocker := regressionFinding(fmt.Sprintf("F%d", req.Binding.Round))
 		blocker.Title = "Fix bug"
+		blocker.Evidence = "exception regression fixture\ncause branch changed\nreproduction check new condition\nimpact incorrect result"
 		if req.Binding.Round == 2 {
 			blocker.Title = "  FIX    Bug "
 		}
@@ -34,6 +35,7 @@ func TestRetryPersistentReviewBlockersAcrossProductChanges(t *testing.T) {
 		}
 		extra := regressionFinding("extra")
 		extra.Title = "Another bug"
+		extra.Evidence = blocker.Evidence
 		return regressionVerdict("request_changes", blocker, extra)
 	}
 	got := r.run(t, "blocked", "REPEATED_NO_PROGRESS")
@@ -184,6 +186,15 @@ func TestRetryReviewAndVerificationBudgets(t *testing.T) {
 				if !strings.Contains(req.Prompt, "fixture-check") {
 					t.Fatal("worker prompt lost the frozen command")
 				}
+				if reviewed > 0 && tc.name != "blocker-resolved" {
+					if strings.Count(req.Prompt, fmt.Sprintf("Issue %d", reviewed)) != 1 ||
+						!strings.Contains(req.Prompt, "original case and the same frozen comparison case") {
+						t.Fatalf("attempt %d lost or duplicated repair coverage for review %d", r.workerCalls, reviewed)
+					}
+					if tc.name == "verification-reset" && r.workerCalls%2 == 0 && !strings.Contains(req.Prompt, "Failed independent checks") {
+						t.Fatal("repair evidence displaced the latest check diagnostic")
+					}
+				}
 				result := worker(req)
 				if tc.name == "interleaved-failures" && r.workerCalls%2 == 0 {
 					result.Status, result.Summary = ports.WorkerFailed, fmt.Sprintf("error %d", r.workerCalls)
@@ -214,6 +225,10 @@ func TestRetryReviewAndVerificationBudgets(t *testing.T) {
 				}
 				f := regressionFinding("F1")
 				f.Title = fmt.Sprintf("Issue %d", reviewed)
+				if tc.name != "blocker-resolved" {
+					f.ID = fmt.Sprintf("F%d", reviewed)
+					f.Evidence = "exception data_integrity fixture\ncause fixture write loses records\nreproduction save changed row\nimpact data loss"
+				}
 				if tc.name == "blocker-resolved" {
 					f.Title = "B"
 					if reviewed <= 2 {

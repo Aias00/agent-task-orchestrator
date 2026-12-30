@@ -462,8 +462,15 @@ type VerificationRecheckTx interface {
 	SettleRecheck(context.Context, RunOutcome, func(context.Context) error) (RunRecord, error)
 }
 
+// ReviewRepair binds the outstanding findings to the original checked cases.
+// Neither is approval evidence for the new product.
+type ReviewRepair struct {
+	Findings    []Finding
+	FirstChecks []string
+}
+
 type ProofReader interface {
-	ReworkFindings(context.Context, TaskID, RunID, ProductID, SHA256) ([]Finding, error)
+	ReworkReview(context.Context, TaskID, RunID, ProductID, SHA256, int64) (ReviewRepair, error)
 	CurrentChecks(context.Context, TaskID, *RunID) ([]CheckReceipt, error)
 	CheckHistory(context.Context, TaskID) ([]CheckReceipt, error)
 	ReadReviewGroup(context.Context, TaskID, *int64) (*ReviewGroup, error)
@@ -471,15 +478,18 @@ type ProofReader interface {
 }
 
 type ReviewPackage struct {
-	Binding   ReviewerRequestBinding
-	Worktree  Worktree
-	Diff      DiffView
-	Contract  FrozenSpec
-	Inputs    InputSnapshot
-	Checks    []CheckReceipt
-	Previous  []Finding
-	Responses []FindingResponse
-	Assembly  ContextAssembly
+	RepairItems  []RepairItem
+	WorkerChecks []WorkerRepairCheck
+	Binding      ReviewerRequestBinding
+	Worktree     Worktree
+	Diff         DiffView
+	Contract     FrozenSpec
+	Inputs       InputSnapshot
+	Checks       []CheckReceipt
+	Previous     []Finding
+	FrozenPlan   string
+	Responses    []FindingResponse
+	Assembly     ContextAssembly
 }
 
 type ReviewPackages interface {

@@ -316,14 +316,22 @@ func (s Service) parentActionItems(ctx context.Context, c ports.Caller, req port
 		}
 		manual := !p.Stop && task.ParentAwaitingAcceptance(ch)
 		unknown := task.UnknownActionState(ch.State, childSummary(ch, *p).Blocker)
+		changed := !unknown && task.ParentProductChanged(*p, ch)
 		waiting := !p.Stop && ch.State == "waiting_input"
-		if len(obs.Questions) == 0 && !manual && !unknown && !waiting && !task.HoldsChildSlot(ch.State) {
+		if !changed && len(obs.Questions) == 0 && !manual && !unknown && !waiting && !task.HoldsChildSlot(ch.State) {
 			continue
 		}
 		node := view.nodes[nodeID].Binding
 		node.Node = nodeID
 		if pinned := record.Get[ports.InstanceID](sites[nodeID], "instance_id"); pinned != "" {
 			node.Instance = pinned
+		}
+		if changed {
+			// The parent owns this invalidation, independently of node liveness.
+			obs.ObservedAt = &p.Updated
+			base := task.ActionItemBase(ch.Task, repo.Alias, &node, obs, "current")
+			view.items = append(view.items, task.ProductChangedItem(base, *ch.RunID))
+			continue
 		}
 		var gap string
 		switch {

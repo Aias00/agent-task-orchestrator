@@ -166,6 +166,9 @@ func publicTraceDetail(event ports.Event) ports.JSONDocument {
 		if json.Unmarshal(event.Detail, &mode) != nil {
 			return nil
 		}
+		if mode.ReviewContinuation != nil {
+			mode.ReviewContinuation.RepairSignature = ""
+		}
 		body, _ := json.Marshal(mode)
 		return body
 	case "notification_enqueued", "notification_disposed", "notification_dispatch_intent", "notification_sent", "followup_queued",
@@ -187,6 +190,14 @@ func publicTraceDetail(event ports.Event) ports.JSONDocument {
 		fields := publicObject(event.Detail)
 		delete(fields, "quota_binding")
 		delete(fields, "failure_binding_sha256")
+		data, _ := json.Marshal(fields)
+		return data
+	case "worker_repair_coverage", "worker_repair_failure":
+		// Trace readers can see gaps without receiving worker-supplied
+		// observations or repository paths from the private review package.
+		fields := publicObject(event.Detail)
+		delete(fields, "repair_checks")
+		delete(fields, "failure_signature")
 		data, _ := json.Marshal(fields)
 		return data
 	case "worker_finished":
@@ -344,6 +355,9 @@ func ReviewDetails(page ports.ReviewPage, req ports.ReviewsRequest, id ports.Tas
 		items = []ports.JSONDocument{}
 	}
 	doc := map[string]any{"task_id": id, "section": page.Section, "items": items, "total": page.Total, "next_cursor": page.NextCursor}
+	if checks := reportedCoverage(page, req); len(checks) != 0 {
+		doc["reported_coverage"] = checks
+	}
 	switch {
 	case page.Section == ports.ReviewLegacy || req.ReviewID != nil:
 		doc["review_id"] = req.ReviewID

@@ -85,10 +85,14 @@ type LaunchObservation struct {
 // ReviewContinuation is a reference to prior feedback, never acceptance
 // evidence for the current worktree. Receipt round numbers stay run-local.
 type ReviewContinuation struct {
-	Used         int       `json:"used"`
-	GrantedLimit int       `json:"granted_limit,omitempty"`
-	RunID        RunID     `json:"run_id"`
-	ProductID    ProductID `json:"product_id"`
+	RepairFailures  int       `json:"repair_failures,omitempty"`
+	RepairStreak    int       `json:"repair_streak,omitempty"`
+	RepairSignature string    `json:"repair_signature,omitempty"`
+	FirstReviewID   int64     `json:"first_review_id,omitempty"`
+	Used            int       `json:"used"`
+	GrantedLimit    int       `json:"granted_limit,omitempty"`
+	RunID           RunID     `json:"run_id"`
+	ProductID       ProductID `json:"product_id"`
 }
 
 type RunPreparationMode struct {
@@ -122,10 +126,11 @@ type RunOutcome struct {
 }
 
 type RecoveryResolution struct {
-	Run      RunBinding
-	Token    SHA256
-	Evidence SHA256
-	Actor    PrincipalID
+	Run                 RunBinding
+	Token               SHA256
+	Evidence            SHA256
+	Actor               PrincipalID
+	RequireCascadedStop bool
 }
 
 // RunLauncher launches an independently owned executor after durable prepare.

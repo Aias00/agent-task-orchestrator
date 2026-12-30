@@ -1117,15 +1117,21 @@ func testUnifiedReviewWorkflow(t *testing.T) {
 	adapter := fixtureWorkerFunc(func(req ports.WorkerRequest) ports.WorkerResult {
 		workers++
 		must(t, os.WriteFile(filepath.Join(req.Worktree, "app.py"), []byte(strings.Repeat("# fix\n", workers)), 0600))
-		return ports.WorkerResult{Status: ports.WorkerCompleted, Reported: true}
+		result := ports.WorkerResult{Status: ports.WorkerCompleted, Reported: true}
+		for _, item := range req.RepairItems {
+			result.RepairChecks = append(result.RepairChecks, ports.WorkerRepairCheck{
+				ItemID: item.ID, Verified: true, Path: "app.py", Lines: "L1", Observation: "fixture checked " + item.ID,
+			})
+		}
+		return result
 	})
 	env := newLocalGitParentEnv(t, f, codec, map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: adapter},
 		historicalChildRuntime{ChildRuntime: &host.RuntimeHost{App: f.app, Queries: f.queries}, store: f.store}, func(p ports.RunPreparation) { launches = append(launches, p) })
 	env.executor.Proof, env.executor.Publication = f.store, f.store
 	env.executor.Packages = verification.Packages{Git: env.repository, Exec: platform.Executor{}, Env: []string{}}
-	env.executor.Reviewers = map[ports.ProviderKind]ports.ReviewAdapter{ports.ProviderCodex: fixtureReviewFunc(func(ports.ReviewRequest) ports.ReviewResult {
+	env.executor.Reviewers = map[ports.ProviderKind]ports.ReviewAdapter{ports.ProviderCodex: fixtureReviewFunc(func(req ports.ReviewRequest) ports.ReviewResult {
 		rounds++
-		return regressionVerdict("request_changes", regressionFinding("F1"))
+		return fixtureCoverage(t, req, def.Children[0].Spec.Contract.Acceptance, regressionVerdict("request_changes", regressionFinding("F1")))
 	})}
 	p, err := env.authority.CreateParent(f.ctx, ports.ParentAdmission{Definition: def, Request: ports.RequestIntent{Caller: ports.Caller{Principal: "fixture"}, Operation: ports.OpSubmit, Key: "checks-review", Digest: def.Digest}, Origin: ports.SubmissionOrigin{Kind: "codex", SessionID: pointer(session)}})
 	must(t, err)

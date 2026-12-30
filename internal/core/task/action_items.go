@@ -151,6 +151,33 @@ func actionOccurrence(o *ports.DecisionOccurrence, item ports.ActionItem, kind p
 	return o
 }
 
+// ParentProductChanged identifies an inspectable checkpoint, not an open
+// execution or a request for manual acceptance. Never-run descendants wait.
+func ParentProductChanged(p ports.ParentSnapshot, ch ports.ChildSnapshot) bool {
+	if p.Stop || TerminalState(string(p.Status)) || ch.State != "invalidated" || ch.RunID == nil ||
+		ch.Task.ParentID == nil || *ch.Task.ParentID != p.Task.ID {
+		return false
+	}
+	var node struct {
+		Error ports.ErrorCode `json:"error"`
+		Root  string          `json:"invalidated_by"`
+	}
+	if json.Unmarshal(ch.Document, &node) != nil || node.Error != ports.ErrProductChanged {
+		return false
+	}
+	if node.Root != "" && node.Root != ch.Task.ChildName {
+		return slices.ContainsFunc(p.Children, func(root ports.ChildSnapshot) bool {
+			return root.Task.ChildName == node.Root && root.State == "passed"
+		})
+	}
+	return true
+}
+
+func ProductChangedItem(base ports.ActionItem, run ports.RunID) ports.ActionItem {
+	base.Type, base.ID, base.RunID = ports.ActionProductChanged, string(run), &run
+	return base
+}
+
 // ParentActionObservation trusts only references for the current run and
 // generation. A manual approval always follows the DAG's exact artifact pin.
 func ParentActionObservation(ch ports.ChildSnapshot) ports.ActionObservation {

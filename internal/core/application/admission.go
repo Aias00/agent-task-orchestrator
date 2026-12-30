@@ -375,6 +375,9 @@ func canWait(doc ports.JSONDocument) bool {
 
 func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequest) (ports.ControlReceipt, error) {
 	var out ports.ControlReceipt
+	if req.ReuseWorktree != "" && (!trustedLocal(c) || req.Target.ChildTaskID == nil || req.Automatic || req.Expected != nil || req.Key == nil) {
+		return out, api(ports.ErrForbidden)
+	}
 	if req.Force && (!trustedLocal(c) || req.Automatic) {
 		return out, api(ports.ErrForbidden)
 	}
@@ -640,7 +643,17 @@ func (a *Local) Recheck(ctx context.Context, c ports.Caller, req ports.RecheckRe
 	var out ports.ControlReceipt
 	call, cancel := rpc(ctx)
 	defer cancel()
-	t, other, err := a.selectTask(call, c, ports.OpRecheck, targetOf(req.TaskID))
+	target := targetOf(req.TaskID)
+	if pin := req.Retained; pin != nil {
+		if !trustedLocal(c) {
+			return out, api(ports.ErrForbidden)
+		}
+		if req.ChecksOnly || !contract.ValidID(string(pin.RunID), "run") || !contract.ValidProduct(pin.ProductID) {
+			return out, api(ports.ErrUsage)
+		}
+		target.ChildTaskID = &pin.ChildTaskID
+	}
+	t, other, err := a.selectTask(call, c, ports.OpRecheck, target)
 	if err != nil {
 		return out, err
 	}

@@ -48,6 +48,21 @@ func (s *retryTrack) progress() {
 	s.Streak, s.Progress, s.RepeatedKind, s.RepeatedItems = 0, true, nil, []any{}
 }
 
+// Apply after reviewFailure, which initializes the previous blocker set
+// and would otherwise overwrite the last execution failure signature.
+func (s *retryTrack) restoreRepairFailures(c ports.ReviewContinuation) {
+	s.ExecutionFailures = c.RepairFailures
+	if c.RepairSignature == "" {
+		return
+	}
+	s.phase, s.signature = "execution_failure", c.RepairSignature
+	s.Streak = c.RepairStreak
+	if s.Streak > 0 {
+		s.Progress = false
+		s.RepeatedKind = new("execution_failure")
+	}
+}
+
 func (s *retryTrack) passed(phase string) {
 	if s.phase == phase {
 		s.progress()

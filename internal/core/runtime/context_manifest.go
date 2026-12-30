@@ -197,7 +197,7 @@ func contextGroupFor(kind string) string {
 	switch kind {
 	case "worker_contract", "input_snapshot", "input_offer", "controller_profile":
 		return "contract_and_inputs"
-	case "dependency_manifest", "answered_questions", "host_check_receipt", "prior_feedback":
+	case "dependency_manifest", "answered_questions", "host_check_receipt", "prior_feedback", "review_feedback":
 		return "current_stage"
 	default:
 		return "historical_handoff"

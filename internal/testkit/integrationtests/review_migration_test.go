@@ -10,10 +10,10 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/gitops"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/runtime"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/verification"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 )
 
 type fixtureWorkerFunc func(ports.WorkerRequest) ports.WorkerResult
@@ -92,7 +92,9 @@ func newPanelReviewRegression(t *testing.T, reviewer map[string]any, guardrails 
 	}
 	rr.onReview = func(ports.ReviewRequest) ports.ReviewResult { return regressionVerdict("approve") }
 	rr.onCheck = func(ports.ExecRequest) int { return 0 }
-	adapter := fixtureReviewFunc(func(req ports.ReviewRequest) ports.ReviewResult { return rr.onReview(req) })
+	adapter := fixtureReviewFunc(func(req ports.ReviewRequest) ports.ReviewResult {
+		return fixtureCoverage(t, req, spec.Contract.Acceptance, rr.onReview(req))
+	})
 	checks := verification.Checks{Tasks: f.store, Tx: f.store, Products: repository, Env: []string{}, Exec: fixtureExec(func(_ context.Context, req ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
 		code := rr.onCheck(req)
 		result := ports.ProcessResult{ExitCode: &code, Cleanup: ports.ProcessExited, Code: platform.OK}
@@ -106,11 +108,51 @@ func newPanelReviewRegression(t *testing.T, reviewer map[string]any, guardrails 
 		Verify: f.store, Proof: f.store, Worktrees: repository, Products: repository, Publication: f.store, Checks: checks,
 		Packages:  verification.Packages{Git: repository, Exec: platform.Executor{}, Env: []string{}},
 		Inspector: f.process, Locks: platform.Locks{}, Codec: codec,
-		Workers:   map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: fixtureWorkerFunc(func(req ports.WorkerRequest) ports.WorkerResult { rr.workerCalls++; return rr.onWorker(req) })},
+		Workers: map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: fixtureWorkerFunc(func(req ports.WorkerRequest) ports.WorkerResult {
+			rr.workerCalls++
+			result := rr.onWorker(req)
+			// Emulate a complete report unless a test supplies explicit evidence.
+			if result.RepairChecks == nil && result.Status == ports.WorkerCompleted {
+				for _, item := range req.RepairItems {
+					result.RepairChecks = append(result.RepairChecks, ports.WorkerRepairCheck{ItemID: item.ID, Verified: true, Path: "app.py", Lines: "L1", Observation: "fixture checked " + item.ID})
+				}
+			}
+			return result
+		})},
 		Reviewers: map[ports.ProviderKind]ports.ReviewAdapter{ports.ProviderCodex: adapter, ports.ProviderClaude: adapter, ports.ProviderAGY: adapter},
 		StateRoot: f.root, RuntimeRoot: filepath.Join(f.root, "runtime"), Redact: func(s string) string { return s },
 	}
 	return rr
+}
+
+// Fixture adapters emulate a reviewer returning the required receipt. Explicit
+// checked_items (including a non-nil empty slice) always pass through unchanged.
+func fixtureCoverage(t *testing.T, req ports.ReviewRequest, criteria []ports.Criterion, result ports.ReviewResult) ports.ReviewResult {
+	t.Helper()
+	v := result.Verdict
+	if !result.OK || v == nil || v.CheckedItems != nil {
+		return result
+	}
+	const cases = "\nrule fixture behavior\noriginal empty | fixture result\nvariant absent | fixture comparison"
+	_, after, repair := strings.Cut(req.Prompt, "Previous blocker findings to re-verify\n")
+	if !repair {
+		for _, c := range criteria {
+			v.CheckedItems = append(v.CheckedItems, "criterion "+c.ID+cases)
+		}
+		return result
+	}
+	line, _, _ := strings.Cut(after, "\n")
+	old := decode[[]ports.Finding](t, []byte(line))
+	for _, prev := range old {
+		state := "resolved"
+		for _, f := range v.Findings {
+			if f.ID == prev.ID && f.Severity == "blocker" {
+				state = "unresolved"
+			}
+		}
+		v.CheckedItems = append(v.CheckedItems, "recheck "+prev.ID+" "+state+cases)
+	}
+	return result
 }
 
 func regressionVerdict(decision string, findings ...ports.Finding) ports.ReviewResult {
@@ -118,8 +160,10 @@ func regressionVerdict(decision string, findings ...ports.Finding) ports.ReviewR
 		Assessments: &ports.ReviewAssessments{Requirements: ports.Assessment{Conclusion: "pass", Summary: "Checked requirements"}, CodeQuality: ports.Assessment{Conclusion: "pass", Summary: "Checked quality"}}}}
 }
 
+const fixtureCases = "\noriginal empty\nvariant absent"
+
 func regressionFinding(id string) ports.Finding {
-	return ports.Finding{ID: id, File: "app.py", Lines: "L1", Severity: "blocker", Category: "correctness", Title: "Fix condition", Evidence: "Wrong branch", RequiredFix: "Handle missing input"}
+	return ports.Finding{ID: id, File: "app.py", Lines: "L1", Severity: "blocker", Category: "correctness", Title: "Fix condition", Evidence: "Wrong branch", RequiredFix: "item Handle missing input" + fixtureCases}
 }
 
 func (r *reviewRegression) run(t *testing.T, state ports.TaskState, reason ports.ErrorCode) ports.TaskRecord {
@@ -159,6 +203,89 @@ func TestReviewExecutorRepairAndApprove(t *testing.T) {
 	last := decode[map[string]any](t, history.Items[1])
 	if last["verdict"] != "approve" || last["reviewer_kind"] != "claude" {
 		t.Fatalf("missing final approval: %s", history.Items)
+	}
+}
+
+func TestReportedCoverageSurvivesRepairAndPaging(t *testing.T) {
+	r := newReviewRegression(t, map[string]any{"agent": map[string]any{"kind": "codex"}, "max_review_rounds": 2}, nil, func(w map[string]any) {
+		w["acceptance"] = []map[string]any{
+			{"id": "access", "kind": "command", "description": "Withdraw controls on denial", "checks": [][]string{{"access-check"}}},
+			{"id": "history", "kind": "command", "description": "Show only the latest round as current", "checks": [][]string{{"history-check"}}},
+		}
+	})
+	const denied = "criterion access\nrule Withdraw controls on denial\noriginal case pass | 401 | details | replay hid details" +
+		"\nvariant case fail | 401 | open form | replay retained draft || case fail | 404 revocation | open form | replay retained draft" +
+		" || case fail | 404 revocation | submit | replay left button enabled || case unverified | late response | cache | trace missing"
+	const historyCheck = "criterion history\nrule Only the latest round is current\noriginal case fail | same run | old round | replay showed current" +
+		"\nvariant case fail | new run | old round | replay showed current"
+	access, stale := regressionFinding("denied"), regressionFinding("stale")
+	access.RequiredFix = "item Clear the draft on 401\nitem Clear the draft on 404 revocation\nitem Disable submit on 404 revocation\noriginal 401 draft\nvariant 404 draft"
+	stale.RequiredFix = "item Retire old rounds in the same run\nitem Retire old rounds across runs\noriginal same run\nvariant new run"
+	worker := r.onWorker
+	r.onWorker = func(req ports.WorkerRequest) ports.WorkerResult {
+		if r.workerCalls == 2 && (len(req.RepairItems) != 9 || !strings.Contains(req.Prompt, "denied:3") || !strings.Contains(req.Prompt, "stale:2") ||
+			!strings.Contains(req.Prompt, "404 revocation") || !strings.Contains(req.Prompt, "across runs") || !strings.Contains(req.Prompt, "trace missing")) {
+			t.Fatal("worker lost a comparison, obligation or evidence gap")
+		}
+		return worker(req)
+	}
+	r.onReview = func(req ports.ReviewRequest) ports.ReviewResult {
+		if req.Binding.Round == 1 {
+			if !strings.Contains(req.Prompt, "criterion <criterion_id>") || !strings.Contains(req.Prompt, "meaningful combinations") ||
+				!strings.Contains(req.Prompt, "each blocking combination") || !strings.Contains(req.Prompt, "case <pass|fail|unverified|not_applicable>") {
+				t.Fatal("initial review omitted criterion coverage")
+			}
+			result := regressionVerdict("request_changes", access, stale)
+			result.Verdict.CheckedItems = []string{denied, historyCheck}
+			result.Verdict.Assessments.MissingEvidence = []string{"access: trace missing"}
+			return result
+		}
+		if !strings.Contains(req.Prompt, "recheck <previous_finding_id> <disposition>") || !strings.Contains(req.Prompt, "fixture checked denied:3") ||
+			!strings.Contains(req.Prompt, "fixture checked stale:2") || strings.Contains(req.Prompt, "meaningful combinations") {
+			t.Fatal("missing per-blocker verification")
+		}
+		result := regressionVerdict("request_changes", access)
+		result.Verdict.CheckedItems = []string{
+			"recheck denied variant\nrule Clear all task controls\noriginal 401 draft | cleared\nvariant 404 draft | draft visible (denied:2), submit disabled (denied:3)",
+			"recheck stale resolved\nrule Only the latest round is current\noriginal same run | Old round became historical\nvariant new run | New run also superseded the old round",
+		}
+		return result
+	}
+	r.run(t, "blocked", "REVIEW_CHANGES_REQUESTED")
+	history, err := r.store.ReadReviews(r.ctx, taskOne, ports.ReviewsRequest{Section: pointer(ports.ReviewLegacy)})
+	must(t, err)
+	if len(history.Items) != 2 || r.workerCalls != 2 {
+		t.Fatal("coverage changed the rework budget")
+	}
+	type reviewRow struct {
+		ID int64 `json:"review_id"`
+	}
+	first := decode[reviewRow](t, history.Items[0]).ID
+	reply := panelsCLI(t, r, "project", "reviews", string(taskOne), "--review-id", fmt.Sprint(first), "--section", "checked_items", "--limit", "1")
+	requireReply(t, reply, "")
+	page := decode[struct {
+		Items  []string
+		Checks []struct {
+			Cases []map[string]string `json:"cases"`
+		} `json:"reported_coverage"`
+	}](t, reply.Data)
+	if len(page.Items) != 1 || page.Items[0] != denied || len(page.Checks) != 1 || len(page.Checks[0].Cases) != 5 ||
+		page.Checks[0].Cases[2]["condition"] != "404 revocation" || page.Checks[0].Cases[3]["path"] != "submit" || page.Checks[0].Cases[4]["outcome"] != "unverified" {
+		t.Fatalf("missing first-pass evidence: %s", reply.Data)
+	}
+	id := decode[reviewRow](t, history.Items[1]).ID
+	for cursor, want := range []struct{ id, state string }{{"denied", "variant"}, {"stale", "resolved"}} {
+		reply := panelsCLI(t, r, "project", "reviews", string(taskOne), "--review-id", fmt.Sprint(id),
+			"--section", "checked_items", "--limit", "1", "--cursor", fmt.Sprint(cursor))
+		requireReply(t, reply, "")
+		page := decode[struct {
+			Items  []string
+			Checks []map[string]string `json:"reported_coverage"`
+		}](t, reply.Data)
+		if len(page.Items) != 1 || len(page.Checks) != 1 || page.Checks[0]["previous_finding_id"] != want.id ||
+			page.Checks[0]["disposition"] != want.state || !strings.HasSuffix(page.Items[0], "variant "+page.Checks[0]["variant"]) {
+			t.Fatalf("coverage did not follow its raw item: %s", reply.Data)
+		}
 	}
 }
 

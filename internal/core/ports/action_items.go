@@ -23,6 +23,7 @@ const (
 	ActionQuestion       ActionItemType = "question"
 	ActionAcceptance     ActionItemType = "manual_acceptance"
 	ActionReconciliation ActionItemType = "reconciliation"
+	ActionProductChanged ActionItemType = "product_changed"
 )
 
 type ActionItem struct {

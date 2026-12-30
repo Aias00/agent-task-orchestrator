@@ -19,7 +19,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
 
-const syntheticACPApprove = `{"verdict":"approve","summary":"reviewed","findings":[],"checked_items":[],"residual_risks":[],"assessments":{"requirements":{"conclusion":"pass","summary":"requested change verified"},"code_quality":{"conclusion":"pass","summary":"quality checked"},"missing_evidence":[]}}`
+const syntheticACPApprove = `{"verdict":"approve","summary":"reviewed","findings":[],"checked_items":["criterion fixture\nrule fixture behavior\noriginal verified\nvariant verified"],"residual_risks":[],"assessments":{"requirements":{"conclusion":"pass","summary":"requested change verified"},"code_quality":{"conclusion":"pass","summary":"quality checked"},"missing_evidence":[]}}`
 
 type acpMigrationJournal struct {
 	ports.ACPJournal

@@ -7,8 +7,8 @@ import (
 	"os"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 const nativePending = `SELECT EXISTS(SELECT 1 FROM events offer WHERE offer.task_id=? AND offer.kind='native_input_offered'
@@ -367,7 +367,7 @@ func (s *Local) prepareRunWithHandoff(ctx context.Context, tx *sql.Tx, p ports.R
 						return out, err
 					}
 					if continuation == nil || prior.Preparation == nil || prior.Preparation.ReviewContinuation == nil ||
-						*prior.Preparation.ReviewContinuation != *continuation {
+						!sameReviewSeries(*prior.Preparation.ReviewContinuation, *continuation) {
 						return out, record.Error(ports.ErrInvalidEvidence)
 					}
 				}

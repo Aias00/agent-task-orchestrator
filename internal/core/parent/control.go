@@ -48,6 +48,16 @@ func (e *Engine) cleanup(ctx context.Context, c *checkpoint, name string) error 
 	if err != nil {
 		return err
 	}
+	node := c.nodes[name]
+	if ex.Child.State == "invalidating" && record.Get[ports.ErrorCode](node, "error") == ports.ErrCleanupBlocked &&
+		e.waitingForStopRecovery(ctx, ex, ports.ErrCleanupBlocked) {
+		if record.Get[bool](node, "stop_recovery_pending") {
+			return nil
+		}
+		_ = node.Set("stop_recovery_pending", true)
+		return c.save(ctx, e.Authority, false)
+	}
+	delete(node, "stop_recovery_pending")
 	if err = e.Backend.StopChild(ctx, ex); err != nil {
 		c.set(name, ex.Child.State, code(err))
 		return c.save(ctx, e.Authority, false)
@@ -207,6 +217,7 @@ func (e *Engine) stopDescendants(ctx context.Context, c *checkpoint) (bool, erro
 }
 
 type Control struct {
+	ReuseWorktree  ports.RunID
 	ChecksOnly     bool
 	Fence          ports.ParentFence
 	Command        ports.CommandID // Durable cluster command; blank for local controls.
@@ -333,6 +344,12 @@ func (e *Engine) prepareControl(ctx context.Context, c *checkpoint, ctl Control)
 			return err
 		}
 	case ports.CommandResume:
+		if ctl.ReuseWorktree != "" {
+			if err := e.resumeWorktree(ctx, c, ctl); err != nil {
+				return err
+			}
+			break
+		}
 		if expected := ctl.ExpectedResume; expected != nil {
 			var member *ports.ChildSnapshot
 			if name != "" {
@@ -543,7 +560,7 @@ func (c *checkpoint) rebuild(name string) error {
 		ch := c.child(n)
 		node := c.nodes[n]
 		previous := record.Object{}
-		for _, key := range []string{"generation", "run_id", "manifest", "artifact", "acceptance", "state", "error", "input_revision", "input_material_sha256", "observed_product_id", "acceptance_candidate", "run_outcome", "run_error", "conflict_repairs", "descendant_cleanup", "snapshot_difference", "changed_artifact", "invalidated_by", "revalidation", "last_revalidation", "pinned_attempt"} {
+		for _, key := range []string{"generation", "run_id", "manifest", "artifact", "acceptance", "state", "error", "input_revision", "input_material_sha256", "observed_product_id", "acceptance_candidate", "run_outcome", "run_error", "conflict_repairs", "descendant_cleanup", "snapshot_difference", "changed_artifact", "worktree_resume", "last_worktree_resume", "invalidated_by", "revalidation", "last_revalidation", "pinned_attempt"} {
 			previous[key] = node[key]
 			if key != "generation" {
 				_ = node.Set(key, nil)
@@ -561,7 +578,7 @@ func (c *checkpoint) rebuild(name string) error {
 		delete(node, "launch_attempts")
 		delete(node, "blocked_by")
 		delete(node, "stale_plan")
-		for _, key := range []string{"revalidation", "dependency_hold", "invalidated_by", "changed_artifact", "snapshot_difference", "last_revalidation", "pinned_attempt"} {
+		for _, key := range []string{"worktree_resume", "last_worktree_resume", "revalidation", "dependency_hold", "invalidated_by", "stop_recovery_pending", "changed_artifact", "snapshot_difference", "last_revalidation", "pinned_attempt"} {
 			delete(node, key)
 		}
 		c.set(n, "resetting", "")

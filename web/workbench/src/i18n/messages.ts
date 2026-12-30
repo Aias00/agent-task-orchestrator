@@ -1033,6 +1033,7 @@ export const messages = {
    contextAnswers: ['Answered questions', '已答复的问题'],
    contextReceipt: ['Host check receipt', '宿主检查回执'],
    contextFeedback: ['Prior feedback', '上轮反馈'],
+   contextReviewFeedback: ['Retained review findings', '保留的审阅意见'],
    contextHandoff: ['Worker handoff', 'Worker 交接'],
    contextDelta: ['Handoff changes', '交接增量'],
    contextRequired: ['Required', '必需'],

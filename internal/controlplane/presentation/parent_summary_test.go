@@ -178,3 +178,31 @@ func TestParentPersonalActionsDegradesMissingAndLateSources(t *testing.T) {
 		t.Fatalf("late question became current: %+v", v)
 	}
 }
+
+func TestProductChangedInspection(t *testing.T) {
+	id, run, gen := ports.TaskID("parent"), ports.RunID("run-current"), ports.Generation(2)
+	b := ports.TaskBinding{ID: "child", ParentID: &id, ChildName: "b", Generation: &gen}
+	ch := ports.ChildSnapshot{Task: b, RunID: &run, Generation: gen, State: "invalidated", Document: ports.JSONDocument(`{"error":"PRODUCT_CHANGED","invalidated_by":"a"}`)}
+	p := ports.ParentSnapshot{Task: ports.TaskBinding{ID: id}, Status: "blocked", Children: []ports.ChildSnapshot{{Task: ports.TaskBinding{ChildName: "a"}, State: "invalidated"}, ch}}
+	if task.ParentProductChanged(p, ch) {
+		t.Fatal("duplicate cascade item")
+	}
+	p.Children[0].State = "passed"
+	if !task.ParentProductChanged(p, ch) {
+		t.Fatal("missing item after upstream recheck")
+	}
+	item := task.ProductChangedItem(task.ActionItemBase(b, "demo", &ports.NodeBinding{Node: "east"}, task.ParentActionObservation(ch), "current"), run)
+	page := ports.ActionItemsPage{Items: []ports.ActionItem{item}}
+	allow := func(h ports.ActionHint) bool { return h.Operation == ports.OpEvidence && h.Target.TaskID == b.ID }
+	v := PersonalActions(p, &page, allow)
+	if len(v.Items) != 1 || v.Items[0].Operation != "inspect" || v.Items[0].Occurrence != "" || item.Source != "east" {
+		t.Fatalf("expected inspection: %+v", v)
+	}
+	if len(PersonalActions(p, &page, func(ports.ActionHint) bool { return false }).Items) != 0 {
+		t.Fatal("unprivileged item")
+	}
+	p.Stop = true
+	if len(PersonalActions(p, &page, allow).Items) != 0 {
+		t.Fatal("stopped parent item")
+	}
+}

@@ -195,3 +195,33 @@ func TestInvalidatingChildOnlyAllowsStoppingRecovery(t *testing.T) {
 		t.Fatalf("stopping recovery: calls=%d, err=%v", calls, err)
 	}
 }
+
+func TestCascadedStopRecoveryFence(t *testing.T) {
+	p, ctx, member, fence := fixtureParentLaunch(t)
+	for _, state := range []string{"running", "reconciling"} {
+		p.execFixture(t, ctx, `UPDATE workflows SET status=?, state_json=json_set(state_json,
+			'$.status',?,'$.nodes.child.state','invalidating','$.nodes.child.error','CLEANUP_BLOCKED')
+			WHERE id=?`, state, state, fence.ParentID)
+		calls := 0
+		decide := func(_ context.Context, ch ports.ChildSnapshot) error {
+			calls++
+			return nil
+		}
+		stale := fence
+		stale.Generation++
+		if err := p.WithLocalDecisionFence(ctx, stale, member.ID, ports.OpRecover, decide); !record.Is(err, ports.ErrStaleRequest) {
+			t.Fatalf("stale generation: %v", err)
+		}
+		if err := p.WithLocalDecisionFence(ctx, fence, member.ID, ports.OpAnswer, decide); !record.Is(err, ports.ErrStaleRequest) {
+			t.Fatalf("answer on invalidating child: %v", err)
+		}
+		if err := p.WithLocalDecisionFence(ctx, fence, member.ID, ports.OpRecover, decide); err != nil || calls != 1 {
+			t.Fatalf("parent %s, cascaded STOP: calls=%d err=%v", state, calls, err)
+		}
+		p.execFixture(t, ctx, `UPDATE workflows SET state_json=json_set(state_json,
+			'$.nodes.child.error','PRODUCT_CHANGED') WHERE id=?`, fence.ParentID)
+		if err := p.WithLocalDecisionFence(ctx, fence, member.ID, ports.OpRecover, decide); !record.Is(err, ports.ErrStaleRequest) || calls != 1 {
+			t.Fatalf("before cleanup: calls=%d err=%v", calls, err)
+		}
+	}
+}

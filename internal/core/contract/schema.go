@@ -142,17 +142,9 @@ func reviewerSchema(model, pathRule object) object {
 	return object{"oneOf": []object{single, panel}}
 }
 
-func WorkerResultSchema() (ports.JSONDocument, error) {
-	return workerResultSchema(false)
-}
-
-// Codex structured output requires every property to be declared required.
-// A null details value represents an omitted receipt on that wire.
-func CodexWorkerResultSchema() (ports.JSONDocument, error) {
-	return workerResultSchema(true)
-}
-
-func workerResultSchema(strict bool) (ports.JSONDocument, error) {
+// Codex requires every property to be required. Advertise repair_checks
+// only on repair attempts, keeping ordinary worker schemas unchanged.
+func WorkerResultSchema(strict bool, repairItems int) (ports.JSONDocument, error) {
 	evidenceFields := []string{"path", "observation"}
 	detailFields := []string{"version", "category"}
 	fields := []string{"status", "summary", "blocker", "next_step", "acceptance_suggestions"}
@@ -169,8 +161,18 @@ func workerResultSchema(strict bool) (ports.JSONDocument, error) {
 		"affected":        arrayRule(stringRule(1, blockerLabelMax, pattern(blockerLabelPattern)), 0, WorkerBlockerMaxItems),
 		"suggested_owner": stringRule(0, blockerLabelMax, pattern("(?:"+blockerLabelPattern+")?")),
 		"next_step":       stringRule(0, blockerTextMax, "")}, detailFields...)
-	return Encode(schema(object{"status": choice("completed", "blocked", "needs_input"), "summary": stringRule(1, 8192, ""),
+	props := object{"status": choice("completed", "blocked", "needs_input"), "summary": stringRule(1, 8192, ""),
 		"blocker": stringRule(0, 4096, ""), "next_step": stringRule(0, 4096, ""),
 		"acceptance_suggestions": arrayRule(memberRule, 0, 16),
-		"blocker_details":        object{"anyOf": []object{details, {"type": "null"}}}}, fields...))
+		"blocker_details":        object{"anyOf": []object{details, {"type": "null"}}}}
+	if repairItems > 0 {
+		check := schema(object{
+			"item_id": stringRule(1, 140, ""), "verified": booleanRule,
+			"path": stringRule(1, 1024, ""), "lines": stringRule(1, 32, pattern(linePattern)),
+			"observation": stringRule(1, blockerTextMax, ""),
+		}, repairCheckFields...)
+		props["repair_checks"] = arrayRule(check, 0, repairItems)
+		fields = append(fields, "repair_checks")
+	}
+	return Encode(schema(props, fields...))
 }

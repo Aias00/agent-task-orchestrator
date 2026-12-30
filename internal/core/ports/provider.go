@@ -24,7 +24,23 @@ const (
 	WorkerAppServer WorkerTransport = "app_server"
 )
 
+// RepairItem identifies one obligation in an unchanged review finding.
+type RepairItem struct {
+	ID          string `json:"item_id"`
+	Requirement string `json:"requirement"`
+}
+
+// WorkerRepairCheck is a worker claim, never a host check or approval.
+type WorkerRepairCheck struct {
+	ItemID      string `json:"item_id"`
+	Verified    bool   `json:"verified"`
+	Path        string `json:"path"`
+	Lines       string `json:"lines"`
+	Observation string `json:"observation"`
+}
+
 type WorkerRequest struct {
+	RepairItems    []RepairItem
 	QuotaProbe     bool
 	QuotaBinding   SHA256
 	Dispatch       DispatchIntent
@@ -50,6 +66,7 @@ const (
 )
 
 type WorkerResult struct {
+	RepairChecks          []WorkerRepairCheck
 	Termination           *WorkerTerminationDiagnostic
 	FailureCause          FailureCause // Normalized from the adapter's terminal evidence.
 	FailureBinding        SHA256       // Digest of the witnessed provider and model selection.
@@ -214,6 +231,7 @@ type ReviewerRequestBinding struct {
 }
 
 type ReviewRequest struct {
+	RepairPaths         []string // Verified changes from the preceding reviewed product only.
 	Binding             ReviewerRequestBinding
 	Agent               AgentSelection
 	Worktree            string

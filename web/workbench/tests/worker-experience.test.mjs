@@ -300,7 +300,8 @@ test('Worker context loads on expansion, shows dispatch evidence and stays bound
       missing_bytes_items: ['controller_profile'],
       groups: {
          contract_and_inputs: [item, { kind: 'controller_profile', required: true, included: true }],
-         current_stage: [{ ...item, kind: 'host_check_receipt', bytes: 256 }],
+         current_stage: [{ ...item, kind: 'host_check_receipt', bytes: 256 },
+            { kind: 'review_feedback', required: false, included: false, reason: 'context_budget_exceeded' }],
          historical_handoff: [{ kind: 'handoff_delta', required: false, included: false, reason: 'context_budget_exceeded' }],
       },
       diff: { compared_to_attempt: 1, added: ['host_check_receipt'], removed: ['handoff_delta'],
@@ -375,6 +376,7 @@ test('Worker context loads on expansion, shows dispatch evidence and stays bound
    assert.match(text, /Size unknown for Controller profile/);
    assert.match(text, /Omitted · Context limit exceeded/);
    assert.match(text, /Added Host check receipt/);
+   assert.match(text, /Retained review findings/);
    assert.match(text, /Replaced Input snapshot/);
    assert.match(text, /Removed Handoff changes/);
    assert.ok(!text.includes(secret));
