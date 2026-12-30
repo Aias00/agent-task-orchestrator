@@ -17,7 +17,17 @@ var _ ports.ParentAuthority = (*Store)(nil)
 var _ ports.ClusterParentTx = (*Store)(nil)
 
 const parentSelect = `SELECT id,owner,spec,spec_digest,state,stop_requested,control_epoch,updated_at,lease_owner,fence,lease_until,created_at FROM ato_cluster.workflows`
+
+// A handover can leave a scheduled product read under a blocked aggregate.
+// Claim its existing lease normally. The engine still verifies the manifest,
+// generation and product, and owns the retry budget.
 const parentActive = `(w.state->>'status' NOT IN ('completed','stopped','blocked','waiting_input')
+	OR (w.state->>'status'='blocked' AND EXISTS (
+		SELECT 1 FROM jsonb_each(w.state->'nodes') AS n
+		WHERE n.value->>'state'='blocked'
+			AND n.value#>>'{artifact,product_id}' IS NOT NULL
+			AND n.value#>>'{artifact,run_id}'=n.value->>'run_id'
+			AND (n.value#>>'{revalidation,next}')::timestamptz <= statement_timestamp()))
 	OR (w.stop_requested AND w.state->>'status'<>'stopped') OR EXISTS(SELECT 1 FROM ato_cluster.workflow_commands c
 	WHERE c.workflow_id=w.id AND c.state IN ('pending','executing','unknown')))`
 
