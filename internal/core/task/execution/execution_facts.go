@@ -2,9 +2,10 @@ package execution
 
 import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/parent/activity"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 // BoardSettledExitActivity carries a run settlement witness in the existing
@@ -65,7 +66,12 @@ func MemberExecutionPhaseFacts(p ports.ParentSnapshot, member ports.ChildSnapsho
 			f.Responsible = ports.ExecutionResponsible(ledger.Latest.Responsible)
 		}
 	}
-	f.ParentCheckpoint = &ports.ExecutionParentCheckpoint{}
+	class := parentactivity.Classify(member)
+	f.ParentCheckpoint = &ports.ExecutionParentCheckpoint{
+		WaitingDependency: class.Category == "waiting_dependencies", RecheckPending: class.RetryAt != nil,
+		CleanupBlocked: class.Category == "blocked" && (member.State == "invalidating" || member.State == "resetting"),
+		NeedsRecovery:  class.NeedsRecovery,
+	}
 	parentStopSettled := terminalExecutionStop(p.Status)
 	// Only a draining parent can resume waiting for a member's active run.
 	f.StopRequested = p.Stop && !parentStopSettled

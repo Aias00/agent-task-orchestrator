@@ -5,9 +5,10 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/parent/activity"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 // ParentOverview is the compact status projection of an authorized checkpoint.
@@ -38,6 +39,8 @@ type OverviewMemberStatus struct {
 }
 
 type MemberOverview struct {
+	RecheckAt    *time.Time         `json:"recheck_at,omitempty"`
+	ProductState string             `json:"product_state,omitempty"`
 	DisplayPhase ports.DisplayPhase `json:"display_phase,omitempty"`
 	OverviewMemberStatus
 	DescendantCleanup *ports.DescendantCleanup `json:"descendant_cleanup,omitempty"`
@@ -125,7 +128,22 @@ func memberOverview(parent ports.ParentSnapshot, child ports.ChildSnapshot, def 
 	} else if waitingForRegistration(child) {
 		row.RegistrationGap = waitingParentRegistration
 	}
-	if !parent.Stop && slices.Contains([]string{"pending", "queued", "retry_pending", "reserved", "preparing"}, child.State) {
+	class := parentactivity.Classify(child)
+	row.RecheckAt = class.RetryAt
+	switch {
+	case child.State == "invalidated" || child.State == "invalidating":
+		fields := publicObject(child.Document)
+		if class.Category != "waiting_dependencies" && (len(fields["snapshot_difference"]) > 0 || len(fields["changed_artifact"]) > 0) {
+			row.ProductState = "changed"
+		} else if child.Artifact != nil {
+			row.ProductState = "pending_verification"
+		}
+	case child.Artifact != nil && child.State == "passed":
+		row.ProductState = "verified"
+	case child.Artifact != nil || class.Revalidating:
+		row.ProductState = "pending_verification"
+	}
+	if !parent.Stop && (class.Category == "waiting_dependencies" || slices.Contains([]string{"pending", "queued", "retry_pending", "reserved", "preparing"}, child.State)) {
 		// Older checkpoints may not carry blocked_by. Frozen dependencies
 		// with a non-passing state are still known to be outstanding.
 		blockedBy := blockedByFromDocument(child.Document)
@@ -156,27 +174,27 @@ func memberOverview(parent ports.ParentSnapshot, child ports.ChildSnapshot, def 
 		Source: "parent_checkpoint",
 	})
 	switch {
-	case child.State == "passed" || child.State == "completed":
+	case class.Category == "completed":
 		row.Category = "completed"
-	case child.State == "running":
+	case class.Category == "running":
 		row.Category, row.Responsible, row.NextStep = "running", "unknown", "Monitor status"
-	case child.State == "failed" || child.State == "blocked" || child.State == "invalidated" || child.State == "integration_conflict":
+	case class.Category == "blocked":
 		row.Category, row.Reason = "blocked", coalesce(row.Reason, "unknown")
 		row.Responsible = "unknown"
 		if explanation.Phase != "blocked" && explanation.Phase != "unknown" || explanation.ReasonCategory != "" {
 			row.Responsible = explanation.Responsible
 		}
-	case child.State == "waiting_input" || child.State == "awaiting_acceptance":
+	case class.Category == "waiting_human":
 		row.Category, row.Responsible = "waiting_human", "human"
 		row.Reason = coalesce(row.Reason, explanation.Reason)
-	case child.State == "stopped":
+	case class.Category == "stopped":
 		row.Category = "stopped"
-	case len(row.WaitingFor) > 0:
+	case len(row.WaitingFor) > 0 || class.Category == "waiting_dependencies":
 		row.Category, row.Responsible, row.NextStep = "waiting_dependencies", "scheduler", "Wait for dependencies"
 		row.Reason = coalesce(row.Reason, "DEPENDENCIES_PENDING")
-	case slices.Contains([]string{"queued", "pending", "reserved", "retry_pending"}, child.State):
+	case class.Category == "queued":
 		row.Category, row.Responsible, row.NextStep = "queued", "scheduler", "Wait for scheduler"
-	case slices.Contains([]string{"launching", "preparing", "integrating", "resuming", "resetting", "invalidating", "stopping", "stop_requested"}, child.State):
+	case class.Category == "transitioning":
 		row.Category, row.Responsible, row.NextStep = "transitioning", "scheduler", "Monitor status"
 	default:
 		row.Category, row.Reason, row.Responsible = "unknown", coalesce(row.Reason, "unknown"), "unknown"
@@ -189,6 +207,15 @@ func memberOverview(parent ports.ParentSnapshot, child ports.ChildSnapshot, def 
 	}
 	if row.Category == "blocked" || row.Category == "waiting_human" || row.Category == "unknown" {
 		addOverviewActions(&row, explanation, parent.Stop, allowed)
+	}
+	switch {
+	case class.NeedsRecovery:
+		row.DisplayPhase = ports.PhaseBlocked
+		row.Responsible, row.NextStep = "operator", "Inspect the stopped run and reconcile its execution through the parent"
+	case class.RetryAt != nil:
+		row.NextStep = "Wait for read-only verification of the retained product"
+	case class.Revalidating:
+		row.Responsible, row.NextStep = "operator", "Inspect verification evidence before resuming the pinned member"
 	}
 	return row
 }

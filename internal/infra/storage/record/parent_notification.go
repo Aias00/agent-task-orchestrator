@@ -55,6 +55,25 @@ func parentNotificationKind(state string) ports.NoticeKind {
 	}
 }
 
+// Parent-owned blockers have no corresponding worker notification. Key them
+// by the checkpoint occurrence, including repeated failures on the same run.
+func (p Parent) memberNotice(c ports.ChildSnapshot) (ports.NoticeKind, string) {
+	class := parentactivity.Classify(c)
+	if class.Category == "waiting_dependencies" || class.RetryAt != nil {
+		return "", ""
+	}
+	if class.Revalidating || (class.Category == "blocked" && (c.State == "invalidating" || c.State == "resetting" || c.State == "invalidated")) {
+		node := p.Nodes[c.Task.ChildName]
+		key := fmt.Sprintf("parent-observation:%s:%s:%d:%d:%s", p.Task.ID, c.Task.ID, c.Generation, p.Epoch,
+			Digest(node["state_at"]))
+		if c.RunID != nil {
+			key += ":" + string(*c.RunID)
+		}
+		return ports.NoticeParentBlocked, key
+	}
+	return parentNotificationKind(c.State), ""
+}
+
 func (p Parent) noticeOrigin() ports.SubmissionOrigin {
 	origin := Get[[]*string](p.State, "origin")
 	if p.Mirror || p.Task.Owner == "" || (p.Backend != "local" && p.Backend != "cluster") ||
@@ -92,9 +111,13 @@ func (p Parent) noticeCurrent(n ParentNotification, now time.Time) bool {
 		}
 		child = p.Children[index]
 	}
+	kind, key := p.memberNotice(child)
 	if child.Task.ID != n.MemberID || child.Generation != n.Generation ||
-		!Equal(child.RunID, n.RunID) || parentNotificationKind(child.State) != n.Notice.Kind {
+		!Equal(child.RunID, n.RunID) || kind != n.Notice.Kind {
 		return false
+	}
+	if key != "" || strings.HasPrefix(n.Notice.DedupeKey, "parent-observation:") {
+		return key == n.Notice.DedupeKey
 	}
 	if p.Backend == "local" && (child.State == "integration_conflict" || strings.HasPrefix(n.Notice.DedupeKey, "parent-conflict:")) {
 		repair := CurrentConflictRepair(p.Task.ID, child, p.Nodes[n.Member])
@@ -121,7 +144,7 @@ func (p Parent) conflictNoticeEligible(c ports.ChildSnapshot, repair ConflictRep
 
 func (p Parent) aggregateNoticeKind() ports.NoticeKind {
 	for _, c := range append(append([]ports.ChildSnapshot{}, p.Children...), p.Final) {
-		if parentNotificationKind(c.State) != "" {
+		if kind, _ := p.memberNotice(c); kind != "" {
 			return ""
 		}
 	}
@@ -164,9 +187,9 @@ func (p *Parent) CaptureParentNotifications(codec ports.ContractCodec, now time.
 	}
 	add := func(kind ports.NoticeKind, name string, member ports.TaskID, generation ports.Generation, run *ports.RunID, reason, key string) {
 		var repairReason ports.ErrorCode
-		if key != "" {
+		if strings.HasPrefix(key, "parent-conflict:") {
 			repairReason = ports.ErrorCode(reason)
-		} else {
+		} else if key == "" {
 			key = fmt.Sprintf("%s:%s:%s:%d:%d", kind, p.Task.ID, member, generation, p.Epoch)
 			if run != nil {
 				key += ":" + string(*run)
@@ -201,6 +224,9 @@ func (p *Parent) CaptureParentNotifications(codec ports.ContractCodec, now time.
 			subject += fmt.Sprintf(" 的阶段 %s（子任务 %s）", name, member)
 		}
 		body := fmt.Sprintf("%s 需要处理，原因 %s。请查看父任务 status 和 inbox，通过父任务执行处理。", subject, reason)
+		if strings.HasPrefix(key, "parent-observation:") {
+			body = fmt.Sprintf("%s 需要处理，原因 %s。请通过父任务查看 status 和聚合待办，核实执行与产物证据。", subject, reason)
+		}
 		if kind == ports.NoticeParentBlocked {
 			if g := Get[*ports.HostCheckGuidance](p.Nodes[name], "host_check_guidance"); g.BindsRun(run) && g.Phase != "" {
 				body += " " + g.Description()
@@ -215,8 +241,8 @@ func (p *Parent) CaptureParentNotifications(codec ports.ContractCodec, now time.
 	}
 	for _, c := range append(append([]ports.ChildSnapshot{}, p.Children...), p.Final) {
 		// Local Codex notices for observed member runs retain the execution-ledger path.
-		if kind := parentNotificationKind(c.State); kind != "" &&
-			(c.RunID == nil || p.Backend == "cluster" || origin.Kind == "dsh" || kind == ports.NoticeParentUnknown) {
+		if kind, key := p.memberNotice(c); kind != "" &&
+			(key != "" || c.RunID == nil || p.Backend == "cluster" || origin.Kind == "dsh" || kind == ports.NoticeParentUnknown) {
 			node := p.Nodes[c.Task.ChildName]
 			if p.Backend == "local" && c.State == "integration_conflict" {
 				repair := CurrentConflictRepair(p.Task.ID, c, node)
@@ -233,7 +259,7 @@ func (p *Parent) CaptureParentNotifications(codec ports.ContractCodec, now time.
 				}
 				continue
 			}
-			add(kind, c.Task.ChildName, c.Task.ID, c.Generation, c.RunID, Get[string](node, "error"), "")
+			add(kind, c.Task.ChildName, c.Task.ID, c.Generation, c.RunID, Get[string](node, "error"), key)
 		}
 	}
 	if kind := p.aggregateNoticeKind(); kind != "" {
@@ -365,6 +391,9 @@ func (p *Parent) progressBody(progress ParentProgress, now time.Time, render Par
 	summary := parentactivity.Summary(p.ParentSnapshot, progress.Samples, now)
 	body := fmt.Sprintf("ATO 父任务 %s 已创建 %d 分钟。子任务 %d/%d 已通过，%d 项处于运行状态，%d 项排队，%d 项受阻。",
 		p.Task.ID, int(now.Sub(progress.Created).Minutes()), summary.Passed, summary.ChildCount, summary.Running, summary.Queued, summary.Blocked)
+	if summary.Stopped > 0 {
+		body += fmt.Sprintf("%d 项已停止。", summary.Stopped)
+	}
 	if summary.FinalRunning {
 		body += "当前正在最终验收。"
 	}

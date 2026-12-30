@@ -107,6 +107,14 @@ func executionPhase(f ports.ExecutionPhaseFacts, openQuestion bool) (ports.Displ
 		return ports.PhaseStopping, ports.ResponsibleExecutionHost, reason, "Wait for stop settlement and cleanup"
 	case terminalExecutionStop(state):
 		return ports.PhaseStopped, ports.ResponsibleNone, reason, ""
+	case member && f.ParentCheckpoint != nil && f.ParentCheckpoint.WaitingDependency:
+		return ports.PhaseWaitingDependency, ports.ResponsibleUpstreamMember, reason, "Wait for the frozen upstream inputs"
+	case member && f.ParentCheckpoint != nil && f.ParentCheckpoint.RecheckPending:
+		return ports.PhaseReconciling, ports.ResponsibleParentScheduler, reason, "Wait for read-only verification of the retained product"
+	case member && f.ParentCheckpoint != nil && f.ParentCheckpoint.NeedsRecovery:
+		return ports.PhaseBlocked, ports.ResponsibleOperator, reason, "Inspect the stopped run and reconcile its execution through the parent"
+	case member && f.ParentCheckpoint != nil && f.ParentCheckpoint.CleanupBlocked || f.Kind == ports.ParentTask && state == "reconciling" && reason == ports.ErrCleanupBlocked:
+		return ports.PhaseBlocked, ports.ResponsibleExecutionHost, reason, "Inspect the current blocker"
 	case member && (state == "invalidating" || state == "resetting"):
 		return ports.PhaseReconciling, ports.ResponsibleExecutionHost, reconciliationReason(f), "Wait for invalidated execution cleanup"
 	case member && state == "invalidated" || f.Kind == ports.ParentTask && state == "reconciling":

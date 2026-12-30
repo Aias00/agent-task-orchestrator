@@ -8,8 +8,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 const Final = contract.FinalChild
@@ -108,6 +108,15 @@ func (c *checkpoint) execution(name string) (ports.ChildExecution, error) {
 	}
 	ex.Inputs, err = record.ParentInputs(c.nodes[name])
 	return ex, err
+}
+
+// Keep the previous observation available for inspection without making
+// a completed retry window actionable on a later run.
+func finishRevalidation(n record.Object) {
+	if raw := n["revalidation"]; len(raw) > 0 {
+		n["last_revalidation"] = raw
+		delete(n, "revalidation")
+	}
 }
 
 func (c *checkpoint) set(name, state string, reason ports.ErrorCode) {

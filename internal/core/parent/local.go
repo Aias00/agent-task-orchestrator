@@ -12,8 +12,8 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/verification"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 type ChildStore interface {
@@ -343,9 +343,19 @@ func (b LocalBackend) QueryChild(ctx context.Context, ex ports.ChildExecution) (
 			reason := ports.ErrInvalidEvidence
 			return reportForRun("blocked", nil, false, false, &reason)
 		}
-		if err = b.requirePass(ctx, ex, t, r, &product); err != nil {
+		var diff snapshotDifference
+		if err = b.requirePass(ctx, ex, t, r, &product, &diff); err != nil {
 			reason := code(err)
-			return childReport("blocked", r, nil, inputs, false, false, &reason)
+			report, err := childReport("blocked", r, nil, inputs, false, false, &reason)
+			if err != nil || diff.Actual == "" {
+				return report, err
+			}
+			fields := reportFields(report)
+			if err = fields.Set("snapshot_difference", diff); err != nil {
+				return report, err
+			}
+			report.Document, err = contract.Encode(fields)
+			return report, err
 		}
 		// The verified settled run supplies the logical task, owner and attempt.
 		product.Run = r.Binding
@@ -384,7 +394,7 @@ func (b LocalBackend) QueryChild(ctx context.Context, ex ports.ChildExecution) (
 	return reportForRun(state, nil, notIssued, open, status.Task.Blocker)
 }
 
-func (b LocalBackend) requirePass(ctx context.Context, ex ports.ChildExecution, t ports.TaskRecord, run *ports.RunRecord, p *ports.Product) error {
+func (b LocalBackend) requirePass(ctx context.Context, ex ports.ChildExecution, t ports.TaskRecord, run *ports.RunRecord, p *ports.Product, diff *snapshotDifference) error {
 	id := ex.Child.Task.ID
 	bad := contract.Error(ports.ErrChecksRequired, &id)
 	if run.FinishedAt == nil || run.Outcome == nil || *run.Outcome != "completed" || run.Stop {
@@ -408,6 +418,9 @@ func (b LocalBackend) requirePass(ctx context.Context, ex ports.ChildExecution, 
 		return err
 	}
 	if current.ID != p.ID {
+		if t.Spec.Digest == ex.Frozen.Digest && wt.Base == ex.Frozen.Base && p.Base == wt.Base {
+			*diff = snapshotDifference{Expected: p.ID, Actual: current.ID, Base: p.Base, Attempt: run.Binding.Attempt}
+		}
 		return contract.Error(ports.ErrProductChanged, &id)
 	}
 	if rules := ex.Frozen.Guardrails; len(rules.ProtectedPaths) > 0 || len(rules.ForbidDeletePaths) > 0 {
@@ -600,6 +613,14 @@ func (b LocalBackend) ExportChild(ctx context.Context, ex ports.ChildExecution) 
 		return a, err
 	}
 	if r.State != "verified" || !reportBinds(ex, r) || r.Run.State != ports.RunSettled {
+		if ex.Child.Artifact != nil {
+			reason := record.Get[ports.ErrorCode](reportFields(r), "error")
+			// Preserve the legacy export error for rejected bindings, but
+			// propagate transport failures to the parent's read retry policy.
+			if retryableRead(reason) {
+				return a, contract.Error(reason, &ex.Child.Task.ID)
+			}
+		}
 		return a, contract.Error(ports.ErrProductChanged, &ex.Child.Task.ID)
 	}
 	if err = verifyProduct(ex, r); err != nil {

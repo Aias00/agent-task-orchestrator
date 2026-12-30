@@ -105,7 +105,11 @@ type ExecutionTechnicalFacts struct {
 }
 
 type ExecutionParentCheckpoint struct {
-	Passed *ExecutionProductBinding // Current authoritative checkpoint receipt, when present.
+	WaitingDependency bool
+	RecheckPending    bool
+	CleanupBlocked    bool
+	NeedsRecovery     bool
+	Passed            *ExecutionProductBinding // Current authoritative checkpoint receipt, when present.
 }
 
 type ExecutionConflictRepair struct {

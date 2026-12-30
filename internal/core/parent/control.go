@@ -5,8 +5,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 func (e *Engine) invalidate(ctx context.Context, c *checkpoint, name string) error {
@@ -15,6 +15,9 @@ func (e *Engine) invalidate(ctx context.Context, c *checkpoint, name string) err
 		if !occupies(c.child(n).State) {
 			state = "invalidated"
 		}
+		finishRevalidation(c.nodes[n])
+		delete(c.nodes[n], "dependency_hold")
+		_ = c.nodes[n].Set("invalidated_by", name)
 		c.set(n, state, ports.ErrProductChanged)
 		_ = c.nodes[n].Set("acceptance", nil)
 	}
@@ -347,6 +350,11 @@ func (e *Engine) prepareControl(ctx context.Context, c *checkpoint, ctl Control)
 			}
 		}
 		if ctl.Automatic {
+			for _, step := range c.order {
+				if (name == "" || step == name) && c.nodes[step]["revalidation"] != nil {
+					return contract.Error(ports.ErrNotResumable, &c.snapshot.Task.ID)
+				}
+			}
 			if c.snapshot.Stop {
 				return contract.Error(ports.ErrStopped, &c.snapshot.Task.ID)
 			}
@@ -437,6 +445,15 @@ func (e *Engine) resume(ctx context.Context, c *checkpoint, name string) error {
 		default:
 			continue
 		}
+		if record.Get[bool](c.nodes[n], "dependency_hold") {
+			continue
+		}
+		if ch.Artifact != nil && c.nodes[n]["revalidation"] != nil {
+			// Explicit resume authorizes another observation of the same pin only.
+			finishRevalidation(c.nodes[n])
+			found = true
+			continue
+		}
 		if record.Get[ports.ErrorCode](c.nodes[n], "error") == ports.ErrHostCheckHandoffPending && !c.snapshot.Stop {
 			pending = &ch.Task.ID
 			pendingGuidance = record.Get[*ports.HostCheckGuidance](c.nodes[n], "host_check_guidance")
@@ -446,6 +463,14 @@ func (e *Engine) resume(ctx context.Context, c *checkpoint, name string) error {
 			continue
 		}
 		if ch.RunID == nil {
+			if record.Get[bool](c.nodes[n], "stale_plan") {
+				// No launch has occurred. Re-plan just this consumer from current pins.
+				if record.Get[int](c.nodes[n], "launch_attempts") != 0 {
+					return contract.Error(ports.ErrRequestUnresolved, &ch.Task.ID)
+				}
+				delete(c.nodes[n], "manifest")
+				delete(c.nodes[n], "stale_plan")
+			}
 			c.set(n, "pending", "")
 		} else {
 			ex, err := c.execution(n)
@@ -525,7 +550,7 @@ func (c *checkpoint) rebuild(name string) error {
 		ch := c.child(n)
 		node := c.nodes[n]
 		previous := record.Object{}
-		for _, key := range []string{"generation", "run_id", "manifest", "artifact", "acceptance", "state", "error", "input_revision", "input_material_sha256", "observed_product_id", "acceptance_candidate", "run_outcome", "run_error", "conflict_repairs", "descendant_cleanup"} {
+		for _, key := range []string{"generation", "run_id", "manifest", "artifact", "acceptance", "state", "error", "input_revision", "input_material_sha256", "observed_product_id", "acceptance_candidate", "run_outcome", "run_error", "conflict_repairs", "descendant_cleanup", "snapshot_difference", "changed_artifact", "invalidated_by", "revalidation", "last_revalidation", "pinned_attempt"} {
 			previous[key] = node[key]
 			if key != "generation" {
 				_ = node.Set(key, nil)
@@ -542,6 +567,10 @@ func (c *checkpoint) rebuild(name string) error {
 		delete(node, "checks_only")
 		delete(node, "launch_attempts")
 		delete(node, "blocked_by")
+		delete(node, "stale_plan")
+		for _, key := range []string{"revalidation", "dependency_hold", "invalidated_by", "changed_artifact", "snapshot_difference", "last_revalidation", "pinned_attempt"} {
+			delete(node, key)
+		}
 		c.set(n, "resetting", "")
 	}
 	_ = c.state.Set("product", nil)
@@ -694,7 +723,7 @@ func (e *Engine) recheckFinal(ctx context.Context, c *checkpoint, checksOnly boo
 	_ = n.Set("resume_from", ch.RunID)
 	_ = n.Set("retry_kind", ports.RunRecheck)
 	_ = n.Set("checks_only", checksOnly)
-	for _, key := range []string{"artifact", "acceptance", "input_revision", "input_material_sha256", "observed_product_id", "acceptance_candidate", "launch_attempts"} {
+	for _, key := range []string{"artifact", "acceptance", "input_revision", "input_material_sha256", "observed_product_id", "acceptance_candidate", "launch_attempts", "pinned_attempt", "revalidation", "last_revalidation", "dependency_hold", "snapshot_difference", "changed_artifact", "invalidated_by"} {
 		delete(n, key)
 	}
 	_ = c.state.Set("product", nil)
@@ -708,7 +737,7 @@ func archiveFinalRun(n record.Object) {
 	history := record.Get[[]record.Object](n, "history")
 	entry := record.Object{}
 	for _, key := range []string{"generation", "run_id", "manifest", "artifact", "acceptance", "state", "error", "input_revision",
-		"input_material_sha256", "observed_product_id", "acceptance_candidate", "run_outcome", "run_error", "conflict_repairs", "descendant_cleanup"} {
+		"input_material_sha256", "observed_product_id", "acceptance_candidate", "run_outcome", "run_error", "conflict_repairs", "descendant_cleanup", "snapshot_difference", "changed_artifact", "invalidated_by", "revalidation", "last_revalidation", "pinned_attempt"} {
 		entry[key] = n[key]
 	}
 	_ = n.Set("history", append(history, entry))

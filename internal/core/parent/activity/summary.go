@@ -83,14 +83,16 @@ func Stage(value string) string {
 func Summary(p ports.ParentSnapshot, samples []ports.MemberActivity, now time.Time) ports.ParentActivitySummary {
 	out := ports.ParentActivitySummary{ChildCount: len(p.Children), FinalRunning: p.Final.State == "running"}
 	for _, member := range p.Children {
-		switch member.State {
-		case "passed":
+		switch Classify(member).Category {
+		case "completed":
 			out.Passed++
 		case "running":
 			out.Running++
-		case "pending", "queued", "retry_pending", "reserved":
+		case "queued", "waiting_dependencies", "transitioning":
 			out.Queued++
-		case "blocked", "unknown", "integration_conflict", "waiting_input", "awaiting_acceptance":
+		case "stopped":
+			out.Stopped++
+		default:
 			out.Blocked++
 		}
 	}

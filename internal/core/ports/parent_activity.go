@@ -67,6 +67,7 @@ type MemberActivitySummary struct {
 }
 
 type ParentActivitySummary struct {
+	Stopped      int                     `json:"stopped,omitempty"`
 	ChildCount   int                     `json:"child_count"`
 	Passed       int                     `json:"passed"`
 	Running      int                     `json:"running"`

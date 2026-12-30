@@ -5,11 +5,12 @@ package parent
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 const maxLaunchAttempts = 3
@@ -67,13 +68,17 @@ func (e *Engine) tick(ctx context.Context, id ports.TaskID, lease *ports.TaskLea
 		case "invalidating", "resetting":
 			err = e.cleanup(ctx, c, name)
 		case "launching", "resuming", "running", "unknown", "passed", "awaiting_acceptance", "waiting_input", "blocked":
-			verified[name], err = e.observe(ctx, c, name)
+			verified[name], err = e.observeCurrent(ctx, c, name, c.dependenciesCurrent(name, verified))
 		}
 		if err != nil {
 			return err
 		}
 	}
-	if c.snapshot.Status == "notifying" {
+	if c.snapshot.Status == "notifying" && c.child(Final).State != "passed" {
+		_ = c.state.Set("product", nil)
+		_ = c.state.Set("notification", nil)
+	}
+	if c.snapshot.Status == "notifying" && c.child(Final).State == "passed" {
 		for _, name := range c.order {
 			if !verified[name] {
 				return nil
@@ -100,12 +105,28 @@ func (e *Engine) checkpoint(ctx context.Context, id ports.TaskID, lease *ports.T
 }
 
 func (e *Engine) observe(ctx context.Context, c *checkpoint, name string) (bool, error) {
+	return e.observeCurrent(ctx, c, name, true)
+}
+
+func (e *Engine) observeCurrent(ctx context.Context, c *checkpoint, name string, dependenciesCurrent bool) (bool, error) {
+	if raw := c.nodes[name]["revalidation"]; len(raw) > 0 {
+		var failure revalidation
+		if json.Unmarshal(raw, &failure) != nil || failure.Failures < 1 {
+			return false, contract.Error(ports.ErrStateCorrupt, &c.snapshot.Task.ID)
+		}
+		if failure.Next == nil || time.Now().Before(*failure.Next) {
+			return false, nil
+		}
+	}
 	ex, err := c.execution(name)
 	if err != nil {
 		return false, err
 	}
 	ch, n := ex.Child, c.nodes[name]
 	if ch.Manifest == nil || ch.Manifest.Base == "" {
+		if ch.Artifact != nil {
+			return e.unconfirmed(ctx, c, name, "manifest", ports.ErrInvalidEvidence)
+		}
 		if occupies(ch.State) {
 			c.set(name, "unknown", ports.ErrStateCorrupt)
 			return false, c.save(ctx, e.Authority, false)
@@ -114,8 +135,9 @@ func (e *Engine) observe(ctx context.Context, c *checkpoint, name string) (bool,
 	}
 	r, err := e.Backend.QueryChild(ctx, ex)
 	if err != nil {
-		// A previously pinned product remains historical, but cannot authorize
-		// new execution while its source cannot be verified.
+		if ch.Artifact != nil {
+			return e.unconfirmed(ctx, c, name, "query", code(err))
+		}
 		if occupies(ch.State) {
 			c.set(name, "unknown", code(err))
 			return false, c.save(ctx, e.Authority, false)
@@ -141,7 +163,7 @@ func (e *Engine) observe(ctx context.Context, c *checkpoint, name string) (bool,
 	}
 	if r.State == "absent" || r.State == "prepared" {
 		if ch.Artifact != nil {
-			return false, e.invalidate(ctx, c, name)
+			return e.unconfirmed(ctx, c, name, "presence", ports.ErrInvalidEvidence)
 		}
 		// A launch checkpoint is itself ambiguous. Only an explicit durable
 		// pre-effect witness may clear it. A bare absent/prepared report cannot.
@@ -152,6 +174,9 @@ func (e *Engine) observe(ctx context.Context, c *checkpoint, name string) (bool,
 		return false, nil
 	}
 	if r.Run == nil || !reportBinds(ex, r) {
+		if ch.Artifact != nil {
+			return e.unconfirmed(ctx, c, name, "binding", ports.ErrBindingChanged)
+		}
 		if occupies(ch.State) {
 			c.set(name, "unknown", ports.ErrExecutionUnknown)
 			return false, c.save(ctx, e.Authority, false)
@@ -159,6 +184,12 @@ func (e *Engine) observe(ctx context.Context, c *checkpoint, name string) (bool,
 		return false, nil
 	}
 	run := r.Run
+	if ch.Artifact != nil {
+		if prior := record.Get[*ports.Attempt](n, "pinned_attempt"); prior != nil && *prior != run.Binding.Attempt {
+			return e.unconfirmed(ctx, c, name, "attempt", ports.ErrBindingChanged)
+		}
+	}
+	delete(n, "dependency_hold")
 	if prior := record.Get[ports.RunID](n, "resume_from"); prior == run.Binding.RunID && occupies(ch.State) {
 		c.set(name, "unknown", ports.ErrExecutionUnknown)
 		return false, c.save(ctx, e.Authority, false)
@@ -181,7 +212,7 @@ func (e *Engine) observe(ctx context.Context, c *checkpoint, name string) (bool,
 	}
 	if run.State != ports.RunSettled {
 		if ch.Artifact != nil {
-			return false, e.invalidate(ctx, c, name)
+			return e.unconfirmed(ctx, c, name, "settlement", ports.ErrExecutionUnknown)
 		}
 		if r.State == "running" && run.State == ports.RunRunning {
 			c.set(name, "running", "")
@@ -214,9 +245,6 @@ func (e *Engine) observe(ctx context.Context, c *checkpoint, name string) (bool,
 		return false, c.save(ctx, e.Authority, false)
 	}
 	if r.State != "verified" || run.FinishedAt == nil {
-		if ch.Artifact != nil {
-			return false, e.invalidate(ctx, c, name)
-		}
 		state := r.State
 		switch state {
 		case "blocked", "waiting_input", "stopped":
@@ -226,6 +254,16 @@ func (e *Engine) observe(ctx context.Context, c *checkpoint, name string) (bool,
 		reason := record.Get[ports.ErrorCode](reportFields(r), "error")
 		if reason == "" && run.Reason != nil {
 			reason = *run.Reason
+		}
+		if ch.Artifact != nil {
+			diff := record.Get[snapshotDifference](reportFields(r), "snapshot_difference")
+			if reason == ports.ErrProductChanged && diff.confirms(ex, r) {
+				if err := n.Set("snapshot_difference", diff); err != nil {
+					return false, err
+				}
+				return false, e.invalidate(ctx, c, name)
+			}
+			return e.unconfirmed(ctx, c, name, "verification", reason)
 		}
 		c.set(name, state, reason)
 		if err := c.save(ctx, e.Authority, false); err != nil {
@@ -242,9 +280,16 @@ func (e *Engine) observe(ctx context.Context, c *checkpoint, name string) (bool,
 	}
 	if err = verifyProduct(ex, r); err != nil {
 		if ch.Artifact != nil {
-			return false, e.invalidate(ctx, c, name)
+			return e.unconfirmed(ctx, c, name, "product_binding", code(err))
 		}
 		c.set(name, "blocked", code(err))
+		return false, c.save(ctx, e.Authority, false)
+	}
+	// A settled consumer cannot publish or authorize its own consumers while
+	// any ancestor is unverified, even if the worker finished successfully.
+	if !dependenciesCurrent {
+		_ = n.Set("dependency_hold", true)
+		c.set(name, "blocked", "DEPENDENCIES_BLOCKED")
 		return false, c.save(ctx, e.Authority, false)
 	}
 	p := r.Product
@@ -265,33 +310,44 @@ func (e *Engine) observe(ctx context.Context, c *checkpoint, name string) (bool,
 	}
 	a, err := e.Backend.ExportChild(ctx, ex)
 	if err != nil {
-		if code(err) == ports.ErrProductChanged && ch.Artifact != nil {
-			return false, e.invalidate(ctx, c, name)
+		if ch.Artifact != nil {
+			return e.unconfirmed(ctx, c, name, "export", code(err))
 		}
-		if ch.Artifact == nil {
-			state := "blocked"
-			if uncertain(err) {
-				state = "unknown"
-			}
-			c.set(name, state, code(err))
-			return false, c.save(ctx, e.Authority, false)
+
+		state := "blocked"
+		if uncertain(err) {
+			state = "unknown"
 		}
-		return false, nil
+		c.set(name, state, code(err))
+		return false, c.save(ctx, e.Authority, false)
 	}
 	inputTree := ex.Manifest.InputTree
 	if name == Final && inputTree == nil {
 		t := record.Get[ports.GitOID](reportFields(r), "legacy_input_tree")
 		inputTree = &t
 	}
-	if !artifactMatches(ch, a) || a.ProductID != p.ID || (p.Tree != nil && a.Tree != *p.Tree) ||
-		(name == Final && (inputTree == nil || a.Tree != *inputTree)) ||
+	exportBound := artifactMatches(ch, a) && a.ProductID == p.ID && (p.Tree == nil || a.Tree == *p.Tree)
+	if !exportBound || (name == Final && (inputTree == nil || a.Tree != *inputTree)) ||
 		(ch.Artifact != nil && !sameArtifact(*ch.Artifact, a)) {
-		return false, e.invalidate(ctx, c, name)
+		if ch.Artifact != nil {
+			if exportBound && artifactMatches(ch, *ch.Artifact) &&
+				(a.ProductID != ch.Artifact.ProductID || (p.Tree != nil && a.Tree != ch.Artifact.Tree)) {
+				if err := n.Set("changed_artifact", dependencyDocument(a)); err != nil {
+					return false, err
+				}
+				return false, e.invalidate(ctx, c, name)
+			}
+			return e.unconfirmed(ctx, c, name, "export_binding", ports.ErrInvalidEvidence)
+		}
+		c.set(name, "blocked", ports.ErrInvalidEvidence)
+		return false, c.save(ctx, e.Authority, false)
 	}
+	finishRevalidation(n)
 	// Re-observation of an existing artifact preserves the original document
 	// because older dependency pins contain an exact copy of that document.
 	if ch.Artifact == nil {
 		_ = n.Set("artifact", dependencyDocument(a))
+		_ = n.Set("pinned_attempt", run.Binding.Attempt)
 	}
 	manual := manualCriteria(ex.Frozen)
 	_ = n.Set("manual_criteria", manual)
@@ -417,7 +473,9 @@ func (e *Engine) dispatch(ctx context.Context, c *checkpoint, name string, verif
 			if ch.Manifest == nil {
 				_ = c.nodes[name].Set("manifest", manifest.Document)
 			} else if !samePlan(*ch.Manifest, manifest) {
-				return e.invalidate(ctx, c, name)
+				_ = c.nodes[name].Set("stale_plan", true)
+				c.set(name, "blocked", ports.ErrBindingChanged)
+				return c.save(ctx, e.Authority, false)
 			}
 		}
 		c.set(name, "reserved", "")
@@ -445,7 +503,9 @@ func (e *Engine) dispatch(ctx context.Context, c *checkpoint, name string, verif
 			return nil
 		}
 		if !matchesDependencyPin(ch.Manifest, up) {
-			return e.invalidate(ctx, c, dep)
+			_ = c.nodes[name].Set("stale_plan", true)
+			c.set(name, "blocked", ports.ErrBindingChanged)
+			return c.save(ctx, e.Authority, false)
 		}
 	}
 	ex, err := c.execution(name)
@@ -548,6 +608,7 @@ func samePlan(a, b ports.IntegrationManifest) bool {
 
 func (e *Engine) complete(ctx context.Context, c *checkpoint, verified map[string]bool) error {
 	allPassed, allVerified, active, ready, human := true, true, false, false, false
+	var pending, cleanup bool
 	var unknown, handoffPending bool
 	var failure ports.ErrorCode
 	for _, name := range c.order {
@@ -559,9 +620,12 @@ func (e *Engine) complete(ctx context.Context, c *checkpoint, verified map[strin
 		// An uncertain dispatch still reserves capacity and must be polled.
 		// It cannot establish that the workflow is running.
 		unknown = unknown || state == "unknown"
-		active = active || state != "unknown" && occupies(state)
+		active = active || state == "running"
+		waitingRead := record.Get[revalidation](node, "revalidation").Next != nil
+		pending = pending || waitingRead || (state != "running" && state != "unknown" && occupies(state))
+		cleanup = cleanup || (state == "invalidating" || state == "resetting") && record.Get[ports.ErrorCode](node, "error") != ""
 		human = human || state == "waiting_input" || state == "awaiting_acceptance"
-		ready = ready || state == "retry_pending" || state == "pending" && len(record.Get[[]string](node, "blocked_by")) == 0
+		ready = ready || (state == "retry_pending" || state == "pending") && len(record.Get[[]string](node, "blocked_by")) == 0
 		if failure == "" {
 			failure = record.Get[ports.ErrorCode](node, "error")
 		}
@@ -589,10 +653,14 @@ func (e *Engine) complete(ctx context.Context, c *checkpoint, verified map[strin
 		c.status("completed", nil)
 	} else if active {
 		c.status("running", nil)
+	} else if cleanup {
+		c.status("reconciling", ports.ErrCleanupBlocked)
 	} else if unknown {
 		c.status("reconciling", ports.ErrExecutionUnknown)
 	} else if ready {
 		c.status("queued", nil)
+	} else if pending {
+		c.status("reconciling", failure)
 	} else if handoffPending {
 		c.status("reconciling", ports.ErrHostCheckHandoffPending)
 	} else if human {

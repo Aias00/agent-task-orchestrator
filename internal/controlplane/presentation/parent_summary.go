@@ -265,7 +265,7 @@ func ParentSummaryText(v ParentOverview) string {
 		label += " · " + TaskWebPath(item.Evidence.TaskID)
 	}
 	label += fmt.Sprintf(" · %d/%d children passed or completed · %d running", v.Counts["completed"], v.ChildCount, v.Counts["running"])
-	for _, count := range []string{"queued", "waiting_dependencies", "blocked", "waiting_human", "unknown"} {
+	for _, count := range []string{"queued", "waiting_dependencies", "transitioning", "blocked", "waiting_human", "unknown", "stopped"} {
 		if n := v.Counts[count]; n > 0 {
 			label += fmt.Sprintf(" · %d %s", n, strings.ReplaceAll(count, "_", " "))
 		}
