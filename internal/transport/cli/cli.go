@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -614,15 +615,20 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 		localProjects = opts.Host.Projects
 	}
 	wireProjectConfigReload(localProjects, store)
+	var browserRevocationPath string
+	if opts.Host != nil && opts.Host.Layout.StateRoot != "" {
+		browserRevocationPath = filepath.Join(opts.Host.Layout.StateRoot, "browser-revocations.json")
+	}
 	svc := &http.Service{
-		ConfigSource:         store.Current,
-		Gateway:              opts.Gateway,
-		Ops:                  catalog.ServerOperations(ports.LocalAuthority, false),
-		MCPPath:              "/mcp",
-		BasePath:             *basePath,
-		Role:                 "standalone",
-		ExecutionBoardAssets: assets,
-		TrustUnixSocketProxy: uds != "",
+		ConfigSource:          store.Current,
+		Gateway:               opts.Gateway,
+		Ops:                   catalog.ServerOperations(ports.LocalAuthority, false),
+		MCPPath:               "/mcp",
+		BasePath:              *basePath,
+		Role:                  "standalone",
+		ExecutionBoardAssets:  assets,
+		TrustUnixSocketProxy:  uds != "",
+		BrowserRevocationPath: browserRevocationPath,
 	}
 	handler := svc.NewHandler()
 	defer startBoardNotificationOutbox(ctx, opts, opts.Gateway, store)()

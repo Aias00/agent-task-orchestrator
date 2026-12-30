@@ -33,21 +33,22 @@ import (
 
 // Service binds gateway dispatch to REST routes from catalog.
 type Service struct {
-	Config               auth.Config
-	ConfigSource         func() auth.Config
-	Gateway              *gateway.Gateway
-	Ops                  map[ports.Operation]catalog.OperationMeta
-	MCPPath              string
-	Cluster              bool
-	BasePath             string              // Optional single URL path segment under which the service is mounted.
-	Role                 string              // Optional service role for telemetry ("standalone", "cluster").
-	Telemetry            *telemetry.Registry // Optional Prometheus registry; auto-initialized in NewHandler if nil.
-	ExecutionBoardAssets *ExecutionBoardAssets
-	LoginRateLimit       LoginRateLimit // Optional browser login failure rate limit; zero uses safe defaults.
-	TrustedProxyCIDRs    []netip.Prefix // Optional trusted proxy CIDRs for client IP extraction.
-	TrustUnixSocketProxy bool           // Trust forwarded client headers when serving behind a local Unix socket proxy.
-	routes               []catalog.Route
-	boardSequence        atomic.Int64
+	Config                auth.Config
+	ConfigSource          func() auth.Config
+	Gateway               *gateway.Gateway
+	Ops                   map[ports.Operation]catalog.OperationMeta
+	MCPPath               string
+	Cluster               bool
+	BasePath              string              // Optional single URL path segment under which the service is mounted.
+	Role                  string              // Optional service role for telemetry ("standalone", "cluster").
+	Telemetry             *telemetry.Registry // Optional Prometheus registry; auto-initialized in NewHandler if nil.
+	ExecutionBoardAssets  *ExecutionBoardAssets
+	LoginRateLimit        LoginRateLimit // Optional browser login failure rate limit; zero uses safe defaults.
+	TrustedProxyCIDRs     []netip.Prefix // Optional trusted proxy CIDRs for client IP extraction.
+	TrustUnixSocketProxy  bool           // Trust forwarded client headers when serving behind a local Unix socket proxy.
+	BrowserRevocationPath string         // Optional durable path for persisted browser session revocations.
+	routes                []catalog.Route
+	boardSequence         atomic.Int64
 }
 
 func (s *Service) currentConfig() auth.Config {
@@ -125,7 +126,7 @@ func (s *Service) NewHandler() http.Handler {
 		inner = s.wrapMCP(inner, mcpbridge.NewHTTP)
 	}
 	api := &auth.Boundary{ConfigSource: s.currentConfig, Handler: inner, Reject: s.reject}
-	browser := taskBrowser{service: s, basePath: basePath}
+	browser := newTaskBrowser(s, basePath)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		if p == workbenchPath || strings.HasPrefix(p, workbenchPath+"/") {

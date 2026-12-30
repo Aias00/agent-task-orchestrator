@@ -171,7 +171,10 @@ func (b *taskBrowser) serveWorkbench(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case "logout":
-			b.logout(w, session, secure)
+			if err := b.logout(w, session, secure); err != nil {
+				http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
+				return
+			}
 		default:
 			http.Error(w, "Bad request", http.StatusBadRequest)
 			return

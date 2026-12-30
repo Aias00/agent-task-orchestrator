@@ -56,12 +56,19 @@ type revokedSession struct {
 }
 
 type taskBrowser struct {
-	service  *Service
-	basePath string
-	mu       sync.Mutex
-	revoked  map[string]revokedSession
-	cutoff   map[ports.PrincipalID]int64
-	limiter  *loginRateLimiter
+	service          *Service
+	basePath         string
+	revocationPath   string
+	mu               sync.Mutex
+	revoked          map[string]revokedSession
+	cutoff           map[ports.PrincipalID]int64
+	globalCutoffNS   int64
+	lastModTimeNS    int64
+	lastSize         int64
+	corruptObserved  bool
+	corruptModTimeNS int64
+	corruptSize      int64
+	limiter          *loginRateLimiter
 }
 
 func (b *taskBrowser) loginLimiter() *loginRateLimiter {
@@ -237,7 +244,10 @@ func (b *taskBrowser) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.PostForm.Get("action") == "logout" {
-			b.logout(w, session, strings.HasPrefix(origin[0], "https://"))
+			if err := b.logout(w, session, strings.HasPrefix(origin[0], "https://")); err != nil {
+				http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
+				return
+			}
 			http.Redirect(w, r, b.basePath+presentation.TaskWebPath(page.ID), http.StatusSeeOther)
 			return
 		}
@@ -451,7 +461,9 @@ func (b *taskBrowser) principal(r *http.Request, required ports.Operation) (auth
 	}
 	issuedNS := session.issuedUnixNano()
 	b.mu.Lock()
+	b.syncFromDiskLocked(time.Unix(now, 0))
 	revoked := b.revoked[session.Nonce].expiresAt > now ||
+		(b.globalCutoffNS > 0 && issuedNS <= b.globalCutoffNS) ||
 		(b.cutoff != nil && b.cutoff[session.Principal] > 0 && issuedNS <= b.cutoff[session.Principal])
 	b.mu.Unlock()
 	if revoked {
@@ -463,12 +475,12 @@ func (b *taskBrowser) principal(r *http.Request, required ports.Operation) (auth
 	return p, session
 }
 
-func (b *taskBrowser) revoke(session browserSession) {
-	now := time.Now().Unix()
-	if session.ExpiresAt <= now || session.Nonce == "" || session.Principal == "" {
-		return
+func (b *taskBrowser) revoke(session browserSession) error {
+	now := time.Now()
+	nowSec := now.Unix()
+	if session.ExpiresAt <= nowSec || session.Nonce == "" || session.Principal == "" {
+		return nil
 	}
-	lifetimeSec := int64(browserLifetime / time.Second)
 	issuedNS := session.issuedUnixNano()
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -478,62 +490,47 @@ func (b *taskBrowser) revoke(session browserSession) {
 	if b.cutoff == nil {
 		b.cutoff = make(map[ports.PrincipalID]int64)
 	}
-	for principal, cut := range b.cutoff {
-		if cut/int64(time.Second)+lifetimeSec <= now {
-			delete(b.cutoff, principal)
+	pruneBrowserRevocations(b.revoked, b.cutoff, &b.globalCutoffNS, nowSec)
+	alreadyCovered := (b.globalCutoffNS > 0 && issuedNS <= b.globalCutoffNS) ||
+		(b.cutoff[session.Principal] > 0 && issuedNS <= b.cutoff[session.Principal])
+	if !alreadyCovered {
+		if _, listed := b.revoked[session.Nonce]; !listed && len(b.revoked) >= maxBrowserRevocations {
+			compactBrowserRevocations(b.revoked, b.cutoff)
+			alreadyCovered = b.cutoff[session.Principal] > 0 && issuedNS <= b.cutoff[session.Principal]
 		}
-	}
-	for nonce, entry := range b.revoked {
-		if entry.expiresAt <= now || (b.cutoff[entry.principal] > 0 && entry.issuedNS <= b.cutoff[entry.principal]) {
-			delete(b.revoked, nonce)
-		}
-	}
-	if b.cutoff[session.Principal] > 0 && issuedNS <= b.cutoff[session.Principal] {
-		return
-	}
-	if _, listed := b.revoked[session.Nonce]; !listed && len(b.revoked) >= maxBrowserRevocations {
-		// Compact the principal holding the most revocations into a per-principal
-		// cutoff so evicted logged-out cookies remain rejected until expiry.
-		counts := make(map[ports.PrincipalID]int)
-		earliest := make(map[ports.PrincipalID]int64)
-		for _, entry := range b.revoked {
-			counts[entry.principal]++
-			if prev, ok := earliest[entry.principal]; !ok || entry.issuedNS < prev {
-				earliest[entry.principal] = entry.issuedNS
+		if !alreadyCovered {
+			b.revoked[session.Nonce] = revokedSession{
+				principal: session.Principal,
+				issuedNS:  issuedNS,
+				expiresAt: session.ExpiresAt,
 			}
 		}
-		var victim ports.PrincipalID
-		for principal, count := range counts {
-			if victim == "" || count > counts[victim] ||
-				(count == counts[victim] && (earliest[principal] < earliest[victim] ||
-					(earliest[principal] == earliest[victim] && principal < victim))) {
-				victim = principal
-			}
-		}
-		if cut := earliest[victim]; cut > b.cutoff[victim] {
-			b.cutoff[victim] = cut
-		}
-		for nonce, entry := range b.revoked {
-			if entry.principal == victim && entry.issuedNS <= b.cutoff[victim] {
-				delete(b.revoked, nonce)
-			}
-		}
-		if b.cutoff[session.Principal] > 0 && issuedNS <= b.cutoff[session.Principal] {
-			return
-		}
 	}
-	b.revoked[session.Nonce] = revokedSession{
-		principal: session.Principal,
-		issuedNS:  issuedNS,
-		expiresAt: session.ExpiresAt,
+	if b.revocationPath == "" {
+		return nil
 	}
+	snap, err := mergeAndSaveBrowserRevocations(b.revocationPath, b.revoked, b.cutoff, b.globalCutoffNS,
+		b.corruptObserved, b.corruptModTimeNS, b.corruptSize, now)
+	if err != nil {
+		return err
+	}
+	b.revoked = snap.revoked
+	b.cutoff = snap.cutoff
+	b.globalCutoffNS = snap.globalCutoffNS
+	b.lastModTimeNS = snap.modTimeNS
+	b.lastSize = snap.size
+	b.corruptObserved = false
+	b.corruptModTimeNS = 0
+	b.corruptSize = 0
+	return nil
 }
 
-func (b *taskBrowser) logout(w http.ResponseWriter, session browserSession, secure bool) {
-	b.revoke(session)
+func (b *taskBrowser) logout(w http.ResponseWriter, session browserSession, secure bool) error {
+	err := b.revoke(session)
 	cookie := b.sessionCookie(secure)
 	cookie.MaxAge = -1
 	http.SetCookie(w, cookie)
+	return err
 }
 
 func prepareBrowserRequest(w http.ResponseWriter, r *http.Request, limit int64, noQuery bool) bool {
@@ -564,12 +561,15 @@ func (b *taskBrowser) handleBrowserLogin(w http.ResponseWriter, r *http.Request,
 		limiter.recordFailure(clientKey)
 		return http.StatusUnauthorized
 	}
+	if err := b.revoke(session); err != nil {
+		http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
+		return http.StatusServiceUnavailable
+	}
 	if !b.login(w, p, secure) {
 		http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
 		return http.StatusServiceUnavailable
 	}
 	limiter.reset(clientKey)
-	b.revoke(session)
 	return http.StatusOK
 }
 
@@ -582,8 +582,12 @@ func (b *taskBrowser) login(w http.ResponseWriter, p auth.Principal, secure bool
 	now := time.Now()
 	ts := now.UnixNano()
 	b.mu.Lock()
+	b.syncFromDiskLocked(now)
 	if b.cutoff != nil && ts <= b.cutoff[p.Name] {
 		ts = b.cutoff[p.Name] + 1
+	}
+	if b.globalCutoffNS > 0 && ts <= b.globalCutoffNS {
+		ts = b.globalCutoffNS + 1
 	}
 	b.mu.Unlock()
 	issuedAt := ts / int64(time.Second)
