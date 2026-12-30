@@ -95,10 +95,18 @@ func TestBrowserLoginRateLimitsRepeatedFailures(t *testing.T) {
 		t.Fatalf("expected login to recover after lockout, got %d", status)
 	}
 
-	// After reset, another failure returns 401 instead of immediate 429.
-	afterResetRec := httptest.NewRecorder()
-	if status := b.handleBrowserLogin(afterResetRec, makeLoginPost("10.0.0.1:9999", "wrong"), browserSession{}, false, ports.OpTaskSurface); status != http.StatusUnauthorized {
-		t.Fatalf("expected 401 after counter reset, got %d", status)
+	// The first failure alone would return 401 even with a stale counter.
+	// A successful login must restore the entire allowance.
+	for i := range 3 {
+		rec := httptest.NewRecorder()
+		status := b.handleBrowserLogin(rec, makeLoginPost("10.0.0.1:9999", "wrong"), browserSession{}, false, ports.OpTaskSurface)
+		if status != http.StatusUnauthorized {
+			t.Fatalf("attempt %d after reset: expected 401, got %d", i+1, status)
+		}
+	}
+	rec = httptest.NewRecorder()
+	if status := b.handleBrowserLogin(rec, makeLoginPost("10.0.0.1:9999", alice.Token), browserSession{}, false, ports.OpTaskSurface); status != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 after consuming the restored allowance, got %d", status)
 	}
 }
 

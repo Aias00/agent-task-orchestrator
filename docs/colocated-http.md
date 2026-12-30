@@ -79,8 +79,10 @@ task IDs and authorization policies still apply.
    Browser login failure limits and webhook source limits derive the client
    address from trusted forwarding headers. Direct TCP peers ignore
    `X-Forwarded-For` and `X-Real-IP` unless their IP or CIDR is listed in the
-   listener configuration's `trusted_proxies` (`"unix"` trusts a Unix-socket
-   peer). Services started with `--uds` trust the local Unix-socket proxy.
+   listener configuration's `trusted_proxies`. ATO browser services started
+   with `--uds` trust the local Unix-socket proxy automatically. The separate
+   `ato-webhook` command listens only on loopback TCP. Configure its proxy
+   by IP or CIDR because `"unix"` has no effect on a TCP listener.
    The trusted ingress must supply client identity by overwriting `X-Real-IP`
    with the client address, or by stripping untrusted copies and setting or
    appending the client address to `X-Forwarded-For`; ATO walks
