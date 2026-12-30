@@ -4,16 +4,16 @@ import { trackActivity, type ActivityPage } from '@/data/live-activity';
 import { useLocale } from '@/i18n/locale-provider';
 import type { Target } from '@/model/board-model';
 
-export function LiveActivity({ data, target }: { data: WorkbenchData; target: Target }) {
+export function LiveActivity({ data, target, onMissing }: { data: WorkbenchData; target: Target; onMissing?: () => void }) {
    const { t, formatTime } = useLocale();
    const [page, setPage] = useState<ActivityPage>();
    const [error, setError] = useState(false);
    const list = useRef<HTMLOListElement>(null);
    const follow = useRef(true);
-   const { root_task_id, task_id } = target;
-   useEffect(() => trackActivity(data, { root_task_id, task_id }, next => {
+   const { task_source, root_task_id, task_id } = target;
+   useEffect(() => trackActivity(data, { task_source, root_task_id, task_id }, next => {
       setPage(next); setError(false);
-   }, denied => { setError(true); if (denied) setPage(undefined); }), [data, root_task_id, task_id]);
+   }, denied => { setError(true); if (denied) setPage(undefined); }, onMissing), [data, task_source, root_task_id, task_id, onMissing]);
    useEffect(() => { if (follow.current && list.current) list.current.scrollTop = list.current.scrollHeight; }, [page]);
    const bound = target.run_id && page?.summary.run_id !== target.run_id ? undefined : page;
    const summary = bound?.summary;

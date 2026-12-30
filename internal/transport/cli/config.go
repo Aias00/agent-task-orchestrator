@@ -10,9 +10,9 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/credential"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
-	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"golang.org/x/sys/unix"
 )
@@ -33,6 +33,7 @@ type githubConfig struct {
 }
 
 type configPrincipal struct {
+	TaskSources           *sourceConfig                          `json:"task_sources,omitempty"`
 	TokenEnv              string                                 `json:"token_env"`
 	TokenFile             string                                 `json:"token_file,omitempty"`
 	Scopes                []string                               `json:"scopes"`
@@ -179,6 +180,23 @@ func loadServerConfig(ctx context.Context, path string, defaultHosts []string) (
 		}
 		if !configureNotificationTargets(&p, entry.NotificationTargets) || !configureFeishuFollowup(&p, entry.FeishuOperator, entry.FeishuFollowupTargets) {
 			return auth.Config{}, bad
+		}
+		if registry := entry.TaskSources; registry != nil {
+			if !p.HasScope(ports.OpList) || !contract.ValidAlias(registry.Local) || registry.Local == "all" || validateSources(*registry) != nil {
+				return auth.Config{}, bad
+			}
+			p.TaskSources = &auth.TaskSources{Local: registry.Local}
+			for _, c := range registry.Clusters {
+				client, err := clusterClient(c)
+				secret := configuredPrincipalSecret(c.TokenEnv, c.TokenFile)
+				if err != nil || secret == "" || c.ID == "all" {
+					return auth.Config{}, bad
+				}
+				if c.TokenEnv != "" {
+					cfg.CredentialNames = append(cfg.CredentialNames, c.TokenEnv)
+				}
+				p.TaskSources.Clusters = append(p.TaskSources.Clusters, auth.TaskCluster{ID: c.ID, Origin: c.Origin, Token: secret, Client: client})
+			}
 		}
 		cfg.Principals[p.Name] = p
 	}

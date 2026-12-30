@@ -8,8 +8,8 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 func (s Service) InputList(ctx context.Context, c ports.Caller, q ports.InputListRequest) (ports.InputListView, error) {
@@ -63,6 +63,24 @@ func emptyInboxPage(id ports.TaskID) ports.Page[ports.Question] {
 	return ports.Page[ports.Question]{Items: []ports.Question{}, InboxTask: &id, InboxTotal: &total}
 }
 
+// An inbox row and its decision must describe the same question before
+// translating a replica ID. Older nodes may omit the occurrence entirely.
+func publicInboxQuestion(q ports.Question, local, public ports.TaskID, generation *ports.Generation) (ports.Question, error) {
+	if q.TaskID != local && q.TaskID != public {
+		return ports.Question{}, contract.Error(ports.ErrNodeProtocolError, nil)
+	}
+	if q.Occurrence != nil {
+		o := task.PublicActionOccurrence(q.Occurrence, local, public)
+		if o == nil || o.Kind != ports.CommandAnswer || o.QuestionID != q.ID ||
+			!record.Equal(o.RunID, q.RunID) || !record.Equal(o.Generation, generation) {
+			return ports.Question{}, contract.Error(ports.ErrNodeProtocolError, nil)
+		}
+		q.Occurrence = o
+	}
+	q.TaskID = public
+	return q, nil
+}
+
 func (s Service) Inbox(ctx context.Context, c ports.Caller, q ports.InboxRequest) (ports.Page[ports.Question], error) {
 	var out ports.Page[ports.Question]
 	if q.Target == nil {
@@ -77,7 +95,6 @@ func (s Service) Inbox(ctx context.Context, c ports.Caller, q ports.InboxRequest
 	}
 	if p == nil || q.CurrentOnly && ch != nil {
 		var expectedRun *ports.RunID
-		var localTask ports.TaskID
 		if q.CurrentOnly {
 			if err := validInboxPage(q.Page); err != nil {
 				return out, err
@@ -96,7 +113,6 @@ func (s Service) Inbox(ctx context.Context, c ports.Caller, q ports.InboxRequest
 					return emptyInboxPage(binding.ID), nil
 				}
 				expectedRun = snapshotRunID(row)
-				localTask = row.Placement.LocalTaskID
 			}
 		}
 		data, err := s.readBound(ctx, binding, p, ch, ports.NodeEvidenceRequest{Operation: ports.OpInbox, Inbox: &q})
@@ -110,15 +126,18 @@ func (s Service) Inbox(ctx context.Context, c ports.Caller, q ports.InboxRequest
 			filtered := make([]ports.Question, 0, len(data.Inbox.Items))
 			dropped := false
 			for _, question := range data.Inbox.Items {
-				if ch != nil && question.TaskID != ch.Task.ID {
-					return out, contract.Error(ports.ErrNodeProtocolError, nil)
-				}
-				if ch == nil && question.TaskID != localTask && question.TaskID != binding.ID {
+				if question.TaskID != binding.ID {
 					return out, contract.Error(ports.ErrNodeProtocolError, nil)
 				}
 				if !record.Equal(question.RunID, expectedRun) {
 					dropped = true
 					continue
+				}
+				if ch != nil {
+					question, err = publicInboxQuestion(question, ch.Task.ID, binding.ID, &ch.Generation)
+					if err != nil {
+						return out, err
+					}
 				}
 				filtered = append(filtered, question)
 			}
@@ -133,14 +152,6 @@ func (s Service) Inbox(ctx context.Context, c ports.Caller, q ports.InboxRequest
 			}
 		}
 		data.Inbox.InboxTask = &binding.ID
-		for i := range data.Inbox.Items {
-			data.Inbox.Items[i].TaskID = binding.ID
-			if o := data.Inbox.Items[i].Occurrence; o != nil {
-				public := *o
-				public.TaskID = binding.ID
-				data.Inbox.Items[i].Occurrence = &public
-			}
-		}
 		return *data.Inbox, nil
 	}
 	out.InboxTask = &q.Target.TaskID
@@ -186,6 +197,10 @@ func (s Service) Inbox(ctx context.Context, c ports.Caller, q ports.InboxRequest
 			}
 			for _, question := range data.Inbox.Items {
 				if question.TaskID == member.Task.ID && record.Equal(question.RunID, member.RunID) {
+					question, err = publicInboxQuestion(question, member.Task.ID, member.Task.ID, &member.Generation)
+					if err != nil {
+						return out, err
+					}
 					memberRows = append(memberRows, question)
 				}
 			}

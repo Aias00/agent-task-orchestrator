@@ -92,6 +92,7 @@ type ReviewContinuation struct {
 }
 
 type RunPreparationMode struct {
+	CommandID          CommandID           `json:"command_id,omitempty"`
 	ReviewContinuation *ReviewContinuation `json:"review_continuation,omitempty"`
 	ReviewBudget       int                 `json:"review_budget,omitempty"`
 	ChecksOnly         bool                `json:"checks_only"`

@@ -22,6 +22,7 @@ export function Peek({ card, href, detail, error, loading, linkFor, close, resto
    restoreFocus: (event: Event) => void;
 }) {
    const { t, formatNotice } = useLocale();
+   const current = !loading && !error ? detail?.card : undefined;
    return (
       <Sheet open onOpenChange={(open) => { if (!open) close(); }}>
          <SheetContent className="workbench-peek w-full sm:max-w-md overflow-auto text-sm" onCloseAutoFocus={restoreFocus}>
@@ -41,11 +42,11 @@ export function Peek({ card, href, detail, error, loading, linkFor, close, resto
                   <CopyLink key={href} href={href} />
                   <div className="ml-auto"><LanguageSelector /></div>
                </div>
-               {card.next_step && <p className="text-sm">{executionNextStep(card.next_step, t)}</p>}
-               <CardProperties card={{ ...card, intervention_notice: detail?.card.intervention_notice }} parentHref={linkFor({ root_task_id: card.root_task_id, task_id: card.root_task_id })} />
+               {current?.next_step && <p className="text-sm">{executionNextStep(current.next_step, t)}</p>}
+               {current && <CardProperties card={current} parentHref={linkFor({ task_source: current.task_source, root_task_id: current.root_task_id, task_id: current.root_task_id })} />}
                {loading && <p role="status" className="text-xs">{t('loadingHandoff')}</p>}
                {error && <p role="status" className="text-xs">{formatNotice(error)}</p>}
-               {detail && <>
+               {current && detail && <>
                   <DetailNotices detail={detail} preview />
                   {card.kind !== 'parent' && <>
                      <Handoffs detail={detail} linkFor={linkFor} />

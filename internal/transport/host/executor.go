@@ -163,7 +163,7 @@ func providerAdapter(layout Layout, cfg settings) provider.Adapter {
 }
 
 func credentialNames() []string {
-	return append([]string{"ATO_PG_DSN", "ATO_CONTROLLER_TOKEN", "ATO_NODE_TOKEN"}, strings.Fields(os.Getenv("ATO_TRANSPORT_CREDENTIAL_NAMES"))...)
+	return append([]string{"ATO_SOURCES_FILE", "ATO_PG_DSN", "ATO_CONTROLLER_TOKEN", "ATO_NODE_TOKEN"}, strings.Fields(os.Getenv("ATO_TRANSPORT_CREDENTIAL_NAMES"))...)
 }
 
 func newExecutor(store *sqlite.Local, layout Layout, git *gitops.Repository, adapter provider.Adapter) *runtime.Executor {

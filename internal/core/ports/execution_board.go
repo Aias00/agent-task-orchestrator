@@ -167,6 +167,7 @@ type ExecutionPhaseFacts struct {
 	StopSettled         bool // The requested terminal settlement and cleanup are both complete.
 	ManualPending       *ExecutionProductBinding
 	ParentCheckpoint    *ExecutionParentCheckpoint
+	BlockingMember      *ExecutionBinding
 	ConflictRepair      *ExecutionConflictRepair // Selected and checked against the current conflict by the reader.
 	Reconciliation      *ExecutionReconciliation
 	Technical           *ExecutionTechnicalFacts
@@ -195,6 +196,7 @@ type ExecutionPhaseFacts struct {
 }
 
 type ExecutionQuestionRef struct {
+	ReviewBudget bool      `json:"-"`
 	QuestionID   RequestID `json:"question_id"`
 	OccurrenceID string    `json:"occurrence_id,omitempty"`
 }
@@ -220,6 +222,10 @@ type ExecutionCard struct {
 	HostCheck         *HostCheckGuidance   `json:"host_check_handoff,omitempty"`
 	Intervention      *InterventionNotice  `json:"intervention_notice,omitempty"`
 	NeedsIntervention bool                 `json:"needs_intervention,omitempty"`
+	BlockerBinding    *ExecutionBinding    `json:"-"`
+	BlockerIncident   SHA256               `json:"-"`
+	BlockingMember    *ExecutionBinding    `json:"-"`
+	StopFence         bool                 `json:"-"`
 
 	Activity        string                   `json:"activity,omitempty"`
 	ActiveWorker    *bool                    `json:"active_worker"`
@@ -325,6 +331,7 @@ type ExecutionBoardInsights struct {
 }
 
 type ExecutionBoardSnapshot struct {
+	ViewDigest     SHA256
 	Sequence       Revision
 	Groups         []ExecutionBoardGroupSnapshot
 	NextCursor     *string
@@ -335,6 +342,7 @@ type ExecutionBoardSnapshot struct {
 }
 
 type ExecutionBoardPage struct {
+	ViewDigest     SHA256                  `json:"authority_view,omitempty"`
 	Sequence       Revision                `json:"snapshot_sequence"`
 	Groups         []ExecutionBoardGroup   `json:"groups"`
 	NextCursor     *string                 `json:"next_cursor"`

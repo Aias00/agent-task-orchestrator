@@ -511,9 +511,12 @@ func (b *taskBrowser) serveWorkbenchAPI(w http.ResponseWriter, r *http.Request, 
 	cfg := b.service.requestConfig(r.Context())
 	if api == "board/capabilities" && cfg.ExecutionBoardEnabled && r.Method == http.MethodGet {
 		w.Header().Add("Vary", "Cookie")
-		principal, _ := b.principal(r, "")
+		principal, session := b.principal(r, "")
 		if principal.Name == "" {
 			write(w, envelope.Fail(ports.ErrAuthRequired, "", nil))
+			return
+		}
+		if !session.bindBoardRequest(w, r) {
 			return
 		}
 		if !principal.HasScope(ports.OpExecutionBoard) {
@@ -537,7 +540,7 @@ func (b *taskBrowser) serveWorkbenchAPI(w http.ResponseWriter, r *http.Request, 
 		http.NotFound(w, r)
 		return
 	}
-	boardHistory := op == ports.OpList && r.URL.Query().Get("history_view") != ""
+	boardHistory := op == ports.OpList && (r.URL.Query().Get("history_view") != "" || r.URL.Query().Has("source") || strings.Contains(r.URL.Query().Get("parent_task_id"), ":"))
 	board := cfg.ExecutionBoardEnabled && (create || boardHistory || boardTaskOperation(op, true))
 	if board && !boardHistory && (create || !boardTaskOperation(op, false)) && !cfg.ExecutionBoardActions {
 		write(w, envelope.Fail(ports.ErrForbidden, "", nil))
@@ -553,7 +556,7 @@ func (b *taskBrowser) serveWorkbenchAPI(w http.ResponseWriter, r *http.Request, 
 		required = ""
 		w.Header().Add("Vary", "Cookie")
 	}
-	p, _ := b.principal(r, required)
+	p, session := b.principal(r, required)
 	if p.Name == "" {
 		if board {
 			write(w, envelope.Fail(ports.ErrAuthRequired, "", nil))
@@ -562,15 +565,18 @@ func (b *taskBrowser) serveWorkbenchAPI(w http.ResponseWriter, r *http.Request, 
 		}
 		return
 	}
+	if (board || len(r.Header.Values(boardSessionHeader)) > 0) && !session.bindBoardRequest(w, r) {
+		return
+	}
 	legacy := legacyAvailable && (catalog.WorkbenchOperation(op) || workbenchTaskOperation(op))
 	if !ok || !board && !legacy || catalog.IsResourceOperation(op) && b.service.Gateway.ProjectResourceBackend() == nil {
 		http.NotFound(w, r)
 		return
 	}
-	r = r.Clone(auth.WithPrincipal(r.Context(), p))
+	r = r.Clone(auth.WithPrincipal(auth.WithLiveConfig(r.Context(), b.service.currentConfig), p))
 	r.URL.Path = apiPath
 	if board && op == ports.OpActivity && strings.HasSuffix(apiPath, "/stream") {
 		r = r.WithContext(context.WithValue(r.Context(), activitySessionKey{}, func() bool { current, _ := b.principal(r, ports.OpActivity); return current.Name == p.Name }))
 	}
-	b.service.serveOperation(w, r, matched, board)
+	b.service.serveOperation(w, r, matched, board, true)
 }

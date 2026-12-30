@@ -14,7 +14,7 @@ func ProjectExecutionPhase(root ports.TaskID, f ports.ExecutionPhaseFacts) ports
 	if root == "" {
 		root = f.TaskID
 	}
-	questions, questionGaps, openQuestion := executionQuestions(f)
+	questions, questionGaps, openQuestion, budget := executionQuestions(f)
 	phase, responsible, reason, next := executionPhase(f, openQuestion)
 	var hostCheck *ports.HostCheckGuidance
 	if g := f.HostCheck; g != nil && !f.StopRequested && !f.StopSettled && !openQuestion && f.RawStatus != "waiting_input" &&
@@ -61,12 +61,37 @@ func ProjectExecutionPhase(root ports.TaskID, f ports.ExecutionPhaseFacts) ports
 		RawStatus: f.RawStatus, RawReason: f.RawReason, DisplayPhase: phase, Responsible: responsible,
 		Reason: reason, NextStep: next, Review: executionReview(f), HostCheck: hostCheck,
 		Intervention: intervention, NeedsIntervention: needsIntervention,
+		StopFence: f.StopRequested || f.StopSettled, BlockingMember: f.BlockingMember,
 		Activity: f.Activity, ActiveWorker: f.ActiveWorker, ActiveWorkerAt: f.ActiveWorkerAt, WorkerStarts: f.WorkerStarts,
 		PhaseSince: f.PhaseSince, LastObservedAt: f.LastObservedAt, ChecksPassedAt: f.ChecksPassedAt,
 		Dependencies: f.Dependencies, WaitingFor: f.WaitingFor, Reconciliation: f.Reconciliation, Questions: questions, AssignedToMe: answerable || needsIntervention,
 		Deliverables: f.Deliverables, PlannedHandoffs: f.PlannedHandoffs,
 		MissingSources: append(append([]ports.ActionItemGap{}, f.MissingSources...), questionGaps...),
 		AllowedActions: []string{},
+	}
+	// Require the effective reviewer configuration as well as a matching
+	// active stage. A retained stage with no review contract leaves
+	// verification with the execution host.
+	if phase == ports.PhaseVerifying && f.RawStatus == "running" && !openQuestion &&
+		f.Technical != nil && f.Technical.ReviewerConfigured &&
+		f.Run != nil && f.Run.Current && f.Run.Active && f.Run.Stage == "review" &&
+		sameExecutionRun(f.ExecutionBinding, f.Run.ExecutionBinding) {
+		card.Review = "reviewing"
+		if hostCheck == nil {
+			card.Responsible = ports.ResponsibleReviewer
+			card.NextStep = "Wait for the reviewer to finish the current round."
+		}
+	}
+	if budget && !f.StopRequested && !f.StopSettled && (phase == ports.PhaseBlocked || phase == ports.PhaseNeedsInput) {
+		card.Review = "awaiting_review_budget"
+		card.Reason = "REVIEW_CHANGES_REQUESTED"
+		card.Responsible = ports.ResponsibleHuman
+		if answerable {
+			card.NextStep = "Review the findings, grant 1–50 more rounds and resume, or stop the task."
+		} else {
+			card.NextStep = "Wait for an authorized person to review the request."
+		}
+		card.ActiveWorker = nil
 	}
 	if phase == ports.PhaseUnknown && len(f.MissingSources) == 0 {
 		card.MissingSources = append(card.MissingSources, ports.ActionItemGap{
@@ -210,13 +235,13 @@ func executionReview(f ports.ExecutionPhaseFacts) string {
 	}
 }
 
-func executionQuestions(f ports.ExecutionPhaseFacts) ([]ports.ExecutionQuestionRef, []ports.ActionItemGap, bool) {
+func executionQuestions(f ports.ExecutionPhaseFacts) ([]ports.ExecutionQuestionRef, []ports.ActionItemGap, bool, bool) {
 	if f.StopRequested || f.StopSettled || slices.Contains([]ports.TaskState{"stopped", "cancelled", "passed", "completed", "awaiting_acceptance"}, f.RawStatus) {
-		return nil, nil, false
+		return nil, nil, false, false
 	}
 	var refs []ports.ExecutionQuestionRef
 	var gaps []ports.ActionItemGap
-	var openQuestion bool
+	var openQuestion, budget bool
 	for _, question := range f.Questions {
 		item := question.Item
 		if item.Type != ports.ActionQuestion {
@@ -238,8 +263,11 @@ func executionQuestions(f ports.ExecutionPhaseFacts) ([]ports.ExecutionQuestionR
 			if o == nil || o.Version != 1 || !task.ValidOccurrence(o.ID) || o.Kind != ports.CommandAnswer || o.QuestionID != id ||
 				!sameExecutionRun(f.ExecutionBinding, ports.ExecutionBinding{TaskID: o.TaskID, RunID: o.RunID, Generation: o.Generation}) {
 				code = "question_occurrence_unavailable"
-			} else if question.CanAnswer {
-				refs = append(refs, ports.ExecutionQuestionRef{QuestionID: id, OccurrenceID: o.ID})
+			} else {
+				budget = budget || f.RunID != nil && item.QuestionKind == ports.ReviewBudgetQuestion
+				if question.CanAnswer {
+					refs = append(refs, ports.ExecutionQuestionRef{QuestionID: id, OccurrenceID: o.ID, ReviewBudget: item.QuestionKind == ports.ReviewBudgetQuestion})
+				}
 			}
 		}
 		if code != "" {
@@ -247,7 +275,7 @@ func executionQuestions(f ports.ExecutionPhaseFacts) ([]ports.ExecutionQuestionR
 				SourceInstance: item.SourceInstance, ObservedAt: item.ObservedAt, Code: code})
 		}
 	}
-	return refs, gaps, openQuestion
+	return refs, gaps, openQuestion, budget
 }
 
 func executionOwner(actual, fallback, alternative ports.ExecutionResponsible) ports.ExecutionResponsible {

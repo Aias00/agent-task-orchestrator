@@ -87,6 +87,17 @@ func (p Parent) noticeOrigin() ports.SubmissionOrigin {
 	return ports.SubmissionOrigin{}
 }
 
+// ParentSubmissionOrigin reads the admission binding, including a Codex origin
+// with no verified session. Callers must keep this value private.
+func ParentSubmissionOrigin(p ports.ParentSnapshot) ports.SubmissionOrigin {
+	state := Get[Object](Object{"checkpoint": p.Document}, "checkpoint")
+	origin := Get[[]*string](state, "origin")
+	if p.Mirror || len(origin) != 2 || origin[0] == nil {
+		return ports.SubmissionOrigin{}
+	}
+	return ports.SubmissionOrigin{Kind: *origin[0], SessionID: origin[1]}
+}
+
 func (p Parent) noticeCurrent(n ParentNotification, now time.Time) bool {
 	origin := p.noticeOrigin()
 	if p.Stop || p.Status == "completed" || p.Status == "stopped" || origin.SessionID == nil ||
@@ -152,26 +163,10 @@ func (p Parent) aggregateNoticeKind() ports.NoticeKind {
 }
 
 func (p Parent) noticeRepository(member string) ports.Repository {
-	repo := p.Task.Repository
-	if p.Backend != "cluster" {
-		return repo
+	if bound := p.Definition.NotificationRepository(member); bound.Root != "" {
+		return bound
 	}
-	node := p.Definition.Integration
-	if member == Final {
-		node = p.Definition.FinalExecution
-	}
-	for _, child := range p.Definition.Children {
-		if child.Name == member {
-			node = child.Execution
-			break
-		}
-	}
-	if node != nil {
-		if bound, ok := p.Definition.NodeRepositories[*node]; ok {
-			return bound
-		}
-	}
-	return repo
+	return p.Task.Repository
 }
 
 // CaptureParentNotifications is called only by a parent authority in the same
@@ -713,4 +708,51 @@ func (p Parent) ParentNoticeRetained(child ports.ChildSnapshot, kind ports.Notic
 		}
 	}
 	return false
+}
+
+// BlockerDelivery consults the private authority outbox, whose attempt fields
+// are deliberately omitted from the public checkpoint. An enrolled origin
+// alone is insufficient evidence that a sender owns this block.
+func (p Parent) BlockerDelivery(binding ports.ExecutionBinding, target string, actor ports.PrincipalID) (ports.InterventionDelivery, *ports.ChildSnapshot) {
+	origin := p.noticeOrigin()
+	if origin.Kind != "codex" || p.Stop || (target == "" && p.Task.Owner != actor) || (target != "" && !strings.EqualFold(*origin.SessionID, target)) {
+		return ports.InterventionDelivery{}, nil
+	}
+	var child *ports.ChildSnapshot
+	if binding.TaskID != p.Task.ID {
+		for _, c := range append(slices.Clone(p.Children), p.Final) {
+			if c.Task.ID == binding.TaskID && Equal(binding.Generation, &c.Generation) && Equal(binding.RunID, c.RunID) && c.State == "blocked" {
+				child = &c
+				break
+			}
+		}
+		if child == nil {
+			return ports.InterventionDelivery{}, nil
+		}
+	}
+	var member ports.TaskID
+	if child != nil {
+		member = child.Task.ID
+	}
+	for _, n := range p.Notifications {
+		if n.Notice.Kind != ports.NoticeParentBlocked || n.MemberID != member || !p.noticeCurrent(n, time.Now()) {
+			continue
+		}
+		d := ports.InterventionDelivery{Destination: "origin_codex", State: n.Notice.State, At: &n.Notice.UpdatedAt}
+		switch d.State {
+		case ports.NoticeUnsupported:
+			d.Reason = "INVALID_NOTICE_TARGET"
+		case ports.NoticeUnknown:
+			d.Reason = "DELIVERY_UNCONFIRMED"
+		case ports.NoticeMuted:
+			if n.Notice.Reason != nil {
+				d.Reason = *n.Notice.Reason
+			}
+		}
+		return d, nil
+	}
+	if child != nil && child.RunID != nil && p.Backend == "local" {
+		return ports.InterventionDelivery{Destination: "origin_codex", State: ports.NoticeUnqueued, Reason: "NOTICE_NOT_QUEUED"}, child
+	}
+	return ports.InterventionDelivery{}, nil
 }

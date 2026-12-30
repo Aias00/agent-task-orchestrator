@@ -42,6 +42,7 @@ export interface WorkerDiagnostic {
 export interface NodeInventory {
    nodes?: {
       node_id: string;
+      node_ref?: string;
       current?: boolean;
       ready?: boolean;
       heartbeat_at?: number;

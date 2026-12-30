@@ -174,3 +174,14 @@ func (s *Store) AcquireParentObserver(ctx context.Context) (func(), error) {
 	}
 	return closeConn, nil
 }
+
+func (s *Store) ParentBlockerDelivery(ctx context.Context, root ports.TaskID, binding ports.ExecutionBinding, target string, actor ports.PrincipalID) (out ports.InterventionDelivery, err error) {
+	err = s.tx(ctx, true, true, func(tx pgx.Tx) error {
+		p, e := s.parent(ctx, tx, root, false)
+		if e == nil {
+			out, _ = p.BlockerDelivery(binding, target, actor)
+		}
+		return e
+	})
+	return
+}

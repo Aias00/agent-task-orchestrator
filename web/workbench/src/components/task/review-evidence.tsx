@@ -230,7 +230,7 @@ export function ReviewEvidence({ data, detail, onDenied, denied }: ReadProps & {
          {selected.summary?.receipt_id && <p>{t('receiptSummary', { receipt: selected.summary.receipt_id })}</p>}
          {selected.summary ? <Records data={data} detail={detail} onDenied={onDenied} /> :
             <p role="status">{t(selected.historical ? 'reviewHistoricalOnly' : 'reviewBindingMissing')}</p>}
-         {(budget || detail.card.reason === 'REVIEW_CHANGES_REQUESTED') &&
+         {(budget || detail.card.reason === 'REVIEW_CHANGES_REQUESTED' || detail.card.raw_reason === 'REVIEW_CHANGES_REQUESTED') &&
             <p className="text-muted-foreground">{t(budget ? 'reviewBudgetEffect' : 'reviewReworkEffect')}</p>}
          {budget && <Button size="xs" variant="outline" type="button" onClick={() => {
             if (!disclosure.current) return;

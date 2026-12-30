@@ -1,8 +1,8 @@
 import { useLocale } from '@/i18n/locale-provider';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { ArrowUpRight, Link2 } from 'lucide-react';
 import { gapText, type Target, type TemporalSort } from '@/model/board-model';
-import type { WorkbenchData } from '@/data/board-data';
+import { boardAccessAffected, invalidateBoardAccess, watchBoardAccess, type WorkbenchData } from '@/data/board-data';
 import { runEnvironmentRef, type TaskDetail } from '@/data/task-data';
 import { LiveActivity } from './live-activity';
 import { ExecutionResultPanel } from './execution-result';
@@ -67,7 +67,7 @@ export function Handoffs({ detail, linkFor }: { detail: TaskDetail; linkFor: (ta
                   {edge.upstream_task_id ? (
                      <a className="inline-flex items-center gap-1 underline underline-offset-2"
                         href={linkFor({
-                           root_task_id: card.root_task_id, task_id: edge.upstream_task_id,
+                           task_source: card.task_source, root_task_id: card.root_task_id, task_id: edge.upstream_task_id,
                            run_id: edge.pin?.run_id,
                         })}>
                         {edge.upstream_key || edge.upstream_task_id}<ArrowUpRight className="size-3.5" />
@@ -113,8 +113,12 @@ export function DetailNotices({ detail, preview }: { detail: TaskDetail; preview
 
 export type DetailSection = 'all' | 'overview' | 'activity' | 'evidence' | 'delivery';
 
-export default function IssueDetails({ detail, data, target, linkFor, onDenied, actions, canAnswer = actions, ready = true, cluster = false, refresh, sort, refreshVersion, snapshotSequence, originalTaskHref, section = 'all', onSection, openGoal, openChanges, status, children }: {
+export default function IssueDetails({ detail, data, target, actionKey, parent, inputReady = true, controlVersion = 0, linkFor, onDenied, actions, canAnswer = actions, ready = true, cluster = false, refresh, sort, refreshVersion, snapshotSequence, originalTaskHref, section = 'all', onSection, openGoal, openChanges, status, children }: {
    detail?: TaskDetail;
+   actionKey?: string;
+   parent?: boolean;
+   inputReady?: boolean;
+   controlVersion?: number;
    data?: WorkbenchData;
    target: Target;
    linkFor: (target: Target) => string;
@@ -136,7 +140,34 @@ export default function IssueDetails({ detail, data, target, linkFor, onDenied, 
    children?: React.ReactNode;
 }) {
    const { t } = useLocale();
+   // IssueDetails is keyed by the route target and survives a revoked read.
+   // Restore only a newly authorized task. Avoid an endless 404/remount loop
+   // on servers that provide status without an activity endpoint.
+   const [activityFallback, setActivityFallback] = useState<'checking' | 'missing'>();
+   const onMissing = useCallback(() => setActivityFallback('checking'), []);
+   useEffect(() => {
+      if (!data || activityFallback !== 'checking') return;
+      const controller = new AbortController();
+      const unsubscribe = watchBoardAccess(data, (_, owner) => {
+         if (!boardAccessAffected(data, target.task_source, owner)) return;
+         controller.abort();
+         setActivityFallback(undefined);
+      });
+      void data.readTaskData(target, '', {}, controller.signal).then(() => {
+         if (controller.signal.aborted) return;
+         setActivityFallback('missing');
+         refresh();
+      }, error => {
+         if (controller.signal.aborted) return;
+         // A denied status does not prove the activity API is absent. A
+         // later authorized refresh must be able to reconnect to the stream.
+         setActivityFallback(undefined);
+         invalidateBoardAccess(data, error, target.task_source);
+      });
+      return () => { unsubscribe(); controller.abort(); };
+   }, [data, activityFallback, target, refresh]);
    const card = detail?.card;
+   const inputCard = inputReady && !detail?.unavailable?.includes('currentBoardSummary') ? card : undefined;
    const selectedRun = detail?.selectedRun;
    const environment = detail && runEnvironmentRef(detail);
    const show = (tab: 'overview' | 'activity' | 'evidence' | 'delivery') => section === 'all' || section === tab;
@@ -189,23 +220,29 @@ export default function IssueDetails({ detail, data, target, linkFor, onDenied, 
                {status}
                {children}
                {detail && <div className={show('overview') ? 'mt-6' : 'hidden'}><DetailNotices detail={detail} /></div>}
+               {data && (detail?.parentLane || parent && actionKey) && <div className={show('overview') ? 'mt-8' : 'hidden'}>
+                  <ParentAssignments key={JSON.stringify([actionKey, sort])} target={target}
+                     lane={inputReady ? detail?.parentLane : undefined} data={data} linkFor={linkFor}
+                     summaryUnavailable={inputReady && detail?.unavailable?.includes('currentBoardSummary')}
+                     actions={actions} controlVersion={controlVersion} refresh={refresh} onDenied={onDenied} sort={sort} refreshVersion={refreshVersion}
+                     snapshotSequence={detail?.parentSnapshotSequence} />
+               </div>}
                {detail && card && data && <>
                   {ready && detail.delivery && <div className={show('delivery') ? undefined : 'hidden'}><StandaloneDeliveryEvidence delivery={detail.delivery} detail={detail} selectedRun={selectedRun}
                      selectedProduct={selectedRun === card.run_id ? card.product_id : undefined} selectedCommit={detail.acceptanceEvidence?.review.commit}
                      target={target} data={data} /></div>}
-                  {detail.parentLane && <div className={show('overview') ? 'mt-8' : 'hidden'}>
-                     <ParentAssignments key={sort ?? 'authority'} lane={detail.parentLane} data={data} linkFor={linkFor}
-                        actions={actions} refresh={refresh} onDenied={onDenied} sort={sort} refreshVersion={refreshVersion}
-                        snapshotSequence={detail.parentSnapshotSequence} />
-                  </div>}
                   {card.kind !== 'parent' && (!selectedRun || selectedRun === card.run_id) &&
-                     <div className={show('activity') ? undefined : 'hidden'}><LiveActivity key={JSON.stringify([target.task_id, card.run_id, card.generation, card.product_id])} data={data} target={card} /></div>}
+                     <div className={show('activity') ? undefined : 'hidden'}>{activityFallback ? <p role="status">{t('activityUnavailable')}</p> :
+                        <LiveActivity key={JSON.stringify([target.task_source, target.root_task_id, target.task_id, card.run_id, card.generation, card.product_id])} data={data} target={target} onMissing={onMissing} />}</div>}
                   {card.kind !== 'parent' && selectedRun && <div className={show('activity') ? undefined : 'hidden'}><WorkerActivitySummary observation={detail.workerObservation} /></div>}
-                  <div className={show('overview') ? 'mt-8' : 'hidden'}>
-                     <Assignment detail={ready && card.kind !== 'parent' ? detail : undefined} card={card} data={data} progress={detail.inputProgress} selectedRevision={detail.executionHandoff?.selected_revision}
-                        run={selectedRun} actions={actions && (!selectedRun || selectedRun === card.run_id)} refresh={refresh}
-                        refreshVersion={refreshVersion} snapshotSequence={snapshotSequence} onDenied={onDenied} />
-                  </div>
+               </>}
+               {data && (card || actionKey) && <div className={show('overview') ? 'mt-8' : 'hidden'}>
+                  <Assignment detail={ready && card && card.kind !== 'parent' ? detail : undefined} key={actionKey} target={target} card={inputCard} data={data} progress={detail?.inputProgress}
+                     selectedRevision={detail?.executionHandoff?.selected_revision} run={selectedRun}
+                     actions={actions && (!selectedRun || selectedRun === inputCard?.run_id)} controlVersion={controlVersion} refresh={refresh}
+                     refreshVersion={refreshVersion} snapshotSequence={snapshotSequence} onDenied={onDenied} />
+               </div>}
+               {detail && card && data && <>
                   {card.kind !== 'parent' && <>
                      <div className={show('overview') ? undefined : 'hidden'}><ExecutionResultPanel result={detail.executionResult} running={detail.runs.find((r) => r.run_id === selectedRun)?.state === 'running'} /></div>
                      <div className={show('delivery') ? 'mt-8' : 'hidden'}><Handoffs detail={detail} linkFor={linkFor} />
@@ -234,7 +271,7 @@ export default function IssueDetails({ detail, data, target, linkFor, onDenied, 
             </div>
          </article>
          {card && <aside aria-label={t('taskProperties')} className="shrink-0 border-t bg-container px-5 py-6 lg:h-full lg:w-80 lg:overflow-y-auto lg:border-t-0 lg:border-l">
-            <IssuePropertiesPanel card={card} parentHref={linkFor({ root_task_id: card.root_task_id, task_id: card.root_task_id })}>
+            <IssuePropertiesPanel card={card} parentHref={linkFor({ task_source: card.task_source, root_task_id: card.root_task_id, task_id: card.root_task_id })}>
                <CopyLink key={selectedRun} href={linkFor({ ...target, run_id: selectedRun })} />
             </IssuePropertiesPanel>
          </aside>}

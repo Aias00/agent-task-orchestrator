@@ -196,6 +196,9 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 		if err := n.checkPlacement(ctx, t); err != nil {
 			return err
 		}
+		if cmd.State == ports.CommandUnknown && t.Desired == "stop" && cmd.Version < t.Version && (cmd.Kind.LaunchesStandalone() || cmd.Kind == ports.CommandStop || cmd.Kind == ports.CommandRecover) {
+			return contract.Error(ports.ErrStaleRequest, &t.Task.ID)
+		}
 		task, command = t, cmd
 		digest, err := contract.ClusterCommandDigest(cmd.TaskID, string(cmd.Kind), cmd.Version, cmd.Payload)
 		if err != nil || digest != cmd.Digest {
@@ -251,7 +254,8 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 		if cmd.State == ports.CommandAcknowledged || cmd.State == ports.CommandFailed {
 			return contract.Error(ports.ErrRequestUnresolved, &task.Task.ID)
 		}
-		if cmd.Kind.StandaloneMaintenance() && (cmd.State != ports.CommandUnknown || current.Version != cmd.Version) {
+		if cmd.Kind.StandaloneMaintenance() && (cmd.State != ports.CommandUnknown || current.Version != cmd.Version) ||
+			current.Desired == "stop" && cmd.Version < current.Version && (cmd.Kind.LaunchesStandalone() || cmd.Kind == ports.CommandRecover || cmd.Kind == ports.CommandStop) {
 			return contract.Error(ports.ErrStaleRequest, &task.Task.ID)
 		}
 		fence := ports.NodeFence{Binding: binding, TaskID: current.Task.ID, Epoch: request.Lease.Epoch, Version: cmd.Version}
@@ -325,6 +329,9 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 		receipt, err = n.Runtime.ApplyStandalone(ctx, task, command, beforeLaunch)
 	}
 	if err != nil {
+		if command.Kind.LaunchesStandalone() && (errorCode(err) == ports.ErrRuntimeDraining || errorCode(err) == ports.ErrNotResumable) {
+			return n.settleRetained(ctx, request.Lease, task, *entry)
+		}
 		return command, err
 	}
 	if (command.Kind == ports.CommandSubmit || command.Kind == ports.CommandResume) && entry.RunID == nil {
@@ -410,20 +417,28 @@ func (n *Node) Reconcile(ctx context.Context, binding ports.NodeBinding, l ports
 	if cmd != nil && cmd.State == ports.CommandUnknown {
 		req := ports.LeaseCommand{Lease: l, Command: cmd.ID, Node: binding, Version: cmd.Version}
 		var entry *ports.JournalEntry
-		var witnessedUnissuedStop bool
+		var retryStop bool
 		err = n.Authority.WithTaskCommandFence(ctx, req, func(c context.Context, current ports.ClusterTask, command ports.CommandRecord) error {
 			if err := n.checkPlacement(ctx, current); err != nil {
 				return err
 			}
-			if command.Kind.StandaloneMaintenance() {
+			if command.Kind.StandaloneMaintenance() || current.Version > command.Version {
 				digest, err := contract.ClusterCommandDigest(command.TaskID, string(command.Kind), command.Version, command.Payload)
 				if err != nil || digest != command.Digest {
 					return contract.Error(ports.ErrInvalidEvidence, &current.Task.ID)
 				}
 			}
+			// Use the current STOP fence even when reading an older command.
+			// This path never admits a new launch.
 			f := ports.NodeFence{Binding: binding, TaskID: t.Task.ID, Epoch: l.Epoch, Version: cmd.Version}
+			if current.Desired == "stop" && current.Version > cmd.Version {
+				f.Version = current.Version
+			}
 			var e error
 			entry, e = n.Journal.ReadCommand(c, f, command)
+			if e == nil && entry != nil && entry.State != ports.EffectApplied && command.Kind == ports.CommandStop && current.Desired == "stop" && current.Version == command.Version {
+				retryStop = true
+			}
 			if e != nil || entry != nil {
 				return e
 			}
@@ -435,9 +450,9 @@ func (n *Node) Reconcile(ctx context.Context, binding ports.NodeBinding, l ports
 			}
 			j := ports.JournalEntry{Command: command, Fence: f, LocalTaskID: current.Placement.LocalTaskID}
 			j, e = n.Journal.ReserveCommand(c, j)
-			if e == nil && command.Kind == ports.CommandStop {
+			if e == nil && command.Kind == ports.CommandStop && current.Version == command.Version {
 				entry = &j
-				witnessedUnissuedStop = true
+				retryStop = current.Desired == "stop" && current.Version == command.Version
 				return nil
 			}
 			if e == nil {
@@ -454,11 +469,22 @@ func (n *Node) Reconcile(ctx context.Context, binding ports.NodeBinding, l ports
 			return out, err
 		}
 		if entry != nil {
-			if witnessedUnissuedStop {
-				entry.Receipt, err = n.Runtime.ApplyStandalone(ctx, t, *cmd, nil)
-				if err != nil {
-					return out, err
+			if retryStop {
+				// A retained STOP may already have committed the expected-run flag.
+				// Re-observe it under the host lock before invoking the idempotent effect.
+				state, _, doc, e := n.Runtime.ReconcileStandalone(ctx, t, *entry)
+				if e != nil {
+					return out, e
 				}
+				if state == ports.EffectApplied {
+					entry.Receipt = doc
+				} else {
+					entry.Receipt, err = n.Runtime.ApplyStandalone(ctx, t, *cmd, nil)
+					if err != nil {
+						return out, err
+					}
+				}
+
 				if _, err = n.finish(ctx, l, t, *entry, ports.EffectApplied); err != nil {
 					return out, err
 				}

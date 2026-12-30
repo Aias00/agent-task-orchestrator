@@ -13,6 +13,8 @@
 | `ato run --repo PATH --spec FILE --after TASK_ID [--request-id KEY]` | Queue a standalone task behind another local standalone task in the same Git repository |
 | `ato guest-test -- COMMAND [ARG ...]` | Run tests from the current Git worktree in a configured [macOS test VM](macos-guest-test.md) |
 | `ato list [--repo PATH] [--parent-task-id ID] [--cursor ID] [--limit N]` | Page through authorized tasks or one parent's children |
+| `ato list --source ID`, `ato status SOURCE:TASK_ID` | [Read configured task sources](unified-sources.md) · [Workbench and deployment choices](unified-sources.md#choose-a-deployment) |
+| `ato nodes`, `ato run --node SOURCE:NODE` | [Select a controller and execution node](unified-sources.md#dispatch-and-controls) |
 | `ato brief [--repo .] [--expand]` | Read the prioritized local task brief. [Task brief](task-brief.md) |
 | `ato status TASK_ID [--check-history]` | Inspect task state, execution, per-criterion evidence, latest checks, review, product, notifications, and watchdog. Add check history to inspect individual rounds. |
 | `ato status TASK_ID --since EVENT_ID [--limit N]` | Replay local task changes after a sequence cursor. [Task brief](task-brief.md#follow-one-task) |
@@ -21,6 +23,7 @@
 | `ato stop TASK_ID` | Durably request STOP and verify owned execution cleanup |
 | `ato resume TASK_ID [--child-task-id ID]` | Continue a task under its recorded contract. Standalone tasks also accept `--foreground` |
 | `ato inbox [--task-id ID] [--child-task-id ID]` | List open human questions across tasks or in one task |
+| `ato inbox --aggregate [--parent-task-id ID] [--cursor CURSOR] [--limit N]` | Read authorized action items and observation gaps. [Multiple sources](unified-sources.md) |
 | `ato answer REQUEST_ID --answer TEXT` | Record a user reply to an open question |
 | `ato accept TASK_ID [--evidence FILE]` | Record human acceptance. Parent/child acceptance binds the product, run, generation and input digest |
 | `ato project close-foreground TASK_ID --run-id RUN_ID --operator NAME --delivery-repo REPO --commit OID --static-review EVIDENCE --product-tests RESULT` | Record an operator's external delivery for a stopped local standalone task. [Go CLI procedure](zh/host-validation-handoff.md#登记前台接管结案) |

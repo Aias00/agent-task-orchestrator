@@ -54,8 +54,25 @@ func (s Service) ReadExecutionBoard(ctx context.Context, caller ports.Caller, q 
 		return out, contract.Error(ports.ErrUsage, nil)
 	}
 	q.Search = strings.ToLower(strings.TrimSpace(q.Search))
+	// Preserve the authenticated visibility of parent tasks. Only the
+	// actions offered on visible cards are capped by the originating UI.
+	humanViewer := grant.Scopes[ports.ScopeHuman]
+	if access, ok := auth.BoardAccessFrom(ctx); ok {
+		grant.Scopes = maps.Clone(grant.Scopes)
+		if !access.Answer {
+			delete(grant.Scopes, ports.ScopeHuman)
+		}
+		if !access.Control {
+			delete(grant.Scopes, ports.ScopeControl)
+		}
+	}
 	key := auth.ActionItemsCursorKey(ctx, caller, "ato-cluster-execution-board")
 	cursors := newBoardCursors(key, caller, grant, q)
+	// A human reader can see additional parents even when the local
+	// workbench forbids answering. Bind that visibility to continuations.
+	if humanViewer && !grant.Scopes[ports.ScopeHuman] {
+		cursors = cursors.withOrder([]byte("human-viewer"))
+	}
 	var rootAfter, memberAfter ports.TaskID
 	if !q.Sort.Temporal() {
 		rootAfter, err = cursors.decode(q.Cursor, "")
@@ -70,7 +87,7 @@ func (s Service) ReadExecutionBoard(ctx context.Context, caller ports.Caller, q 
 		}
 	}
 	v, err := store.ClusterBoardAuthority(ctx, ports.ClusterBoardReadScope{
-		Principal: caller.Principal, Repositories: grant.Repositories, Human: grant.Scopes[ports.ScopeHuman],
+		Principal: caller.Principal, Repositories: grant.Repositories, Human: humanViewer,
 	})
 	if err != nil {
 		return out, err
@@ -95,10 +112,10 @@ func (s Service) ReadExecutionBoard(ctx context.Context, caller ports.Caller, q 
 		}
 		group := view.standalone(row)
 		group.ProjectID = project
-		groups = filter.addGroup(groups, group, rootAfter)
+		groups = filter.addGroup(groups, group)
 	}
 	for _, parent := range v.Parents {
-		if parent.Task.Owner != caller.Principal && !grant.Scopes[ports.ScopeHuman] ||
+		if parent.Task.Owner != caller.Principal && !humanViewer ||
 			len(parent.Definition.NodeRepositories) == 0 {
 			continue
 		}
@@ -108,7 +125,7 @@ func (s Service) ReadExecutionBoard(ctx context.Context, caller ports.Caller, q 
 		}
 		group := view.parent(parent)
 		group.ProjectID = project
-		groups = filter.addGroup(groups, group, rootAfter)
+		groups = filter.addGroup(groups, group)
 	}
 	if err := ctx.Err(); err != nil {
 		return out, err
@@ -118,7 +135,18 @@ func (s Service) ReadExecutionBoard(ctx context.Context, caller ports.Caller, q 
 		return execution.CompareBoardTasks(q.Sort, a.Root, b.Root)
 	})
 	rootFacts := func(g ports.ExecutionBoardGroupSnapshot) ports.ExecutionPhaseFacts { return g.Root }
-	rootCursors := cursors.withOrder(execution.BoardOrderDigest(q.Sort, groups, rootFacts))
+	rootOrder := execution.BoardOrderDigest(q.Sort, groups, rootFacts)
+	out.ViewDigest = execution.BoardViewDigest(cursors.key, rootOrder, groups, rootFacts)
+	rootCursors := cursors.withOrder(rootOrder)
+	if rootAfter != "" {
+		offset, _ := slices.BinarySearchFunc(groups, rootAfter, func(g ports.ExecutionBoardGroupSnapshot, id ports.TaskID) int {
+			return strings.Compare(string(g.Root.TaskID), string(id))
+		})
+		if offset < len(groups) && groups[offset].Root.TaskID == rootAfter {
+			offset++
+		}
+		groups = groups[offset:]
+	}
 	if q.Sort.Temporal() && q.Cursor != "" {
 		start, err := temporalBoardOffset(rootCursors, q.Cursor, "", groups, rootFacts)
 		if err != nil {
@@ -204,7 +232,7 @@ func (f *boardFilter) match(root ports.TaskID, facts ports.ExecutionPhaseFacts) 
 	return card, execution.MatchesExecutionBoardCard(f.query, card)
 }
 
-func (f *boardFilter) addGroup(groups []ports.ExecutionBoardGroupSnapshot, group ports.ExecutionBoardGroupSnapshot, after ports.TaskID) []ports.ExecutionBoardGroupSnapshot {
+func (f *boardFilter) addGroup(groups []ports.ExecutionBoardGroupSnapshot, group ports.ExecutionBoardGroupSnapshot) []ports.ExecutionBoardGroupSnapshot {
 	root := group.Root.TaskID
 	if group.ProjectID != nil {
 		f.projects[*group.ProjectID] = true
@@ -252,8 +280,7 @@ func (f *boardFilter) addGroup(groups []ports.ExecutionBoardGroupSnapshot, group
 			group.FinalAcceptance = nil
 		}
 	}
-	if root <= after || (!rootMatch && !finalMatch && len(members) == 0 && f.query.RootTaskID == nil) ||
-		!groupInScope {
+	if !groupInScope || !rootMatch && !finalMatch && len(members) == 0 && f.query.RootTaskID == nil {
 		return groups
 	}
 	group.Members = members

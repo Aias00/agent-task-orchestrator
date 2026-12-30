@@ -9,8 +9,8 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 type ServiceAuthority interface {
@@ -28,6 +28,7 @@ type ParentIndex interface {
 }
 
 type Service struct {
+	StandaloneOnly  bool
 	ActionPolicy    contract.ActionPolicy
 	Authority       ServiceAuthority
 	Auth            ports.Authorizer
@@ -131,6 +132,9 @@ func (s Service) normalizeWithNodes(ctx context.Context, caller ports.Caller, op
 		out.Spec, out.Preview = &v.Spec, v.Preview
 		return out, &node.Binding, map[ports.NodeID]ports.NodeObservation{node.Binding.Node: node}, nil
 	}
+	if s.StandaloneOnly {
+		return out, nil, nil, contract.Error(ports.ErrUnsupportedCapability, nil)
+	}
 	placement, err := contract.ClusterParentPlacement(source)
 	if err != nil {
 		return out, nil, nil, err
@@ -221,7 +225,11 @@ func (s Service) Validate(ctx context.Context, caller ports.Caller, source ports
 	}
 	// Preview is the public contract. Normalized documents are private to PG
 	// and may contain checkout and repository paths.
-	return ports.ValidationReceipt{Preview: publicDocument(preview)}, nil
+	out := ports.ValidationReceipt{Preview: publicDocument(preview)}
+	if v.Parent != nil {
+		out.ParentOriginRepository = new(v.Parent.NotificationRepository(""))
+	}
+	return out, nil
 }
 
 func (s Service) buildClusterPreflight(ctx context.Context, caller ports.Caller, repo ports.RepoAlias, receipt ports.ValidationReceipt, observed map[ports.NodeID]ports.NodeObservation) (*ports.PreflightSummary, error) {
@@ -428,6 +436,9 @@ func (s Service) Submit(ctx context.Context, caller ports.Caller, q ports.Submit
 	if err != nil {
 		return out, err
 	}
+	if err := contract.CheckWritePolicy(ctx); err != nil {
+		return out, err
+	}
 	if isParent {
 		p, err := s.Authority.CreateParent(ctx, ports.ParentAdmission{Definition: *v.Parent, Request: intent, Origin: origin})
 		if err != nil {
@@ -474,7 +485,7 @@ func submission(r ports.AdmissionReceipt) ports.SubmissionReceipt {
 
 func parentSubmission(p ports.ParentSnapshot) ports.SubmissionReceipt {
 	f := publicTask(p.Final.Task)
-	out := ports.SubmissionReceipt{Task: publicTask(p.Task), Final: &f}
+	out := ports.SubmissionReceipt{Task: publicTask(p.Task), Final: &f, InterventionRepository: new(p.Definition.NotificationRepository(""))}
 	for _, ch := range p.Children {
 		out.Children = append(out.Children, publicTask(ch.Task))
 	}
@@ -527,7 +538,18 @@ func (s Service) control(ctx context.Context, caller ports.Caller, op ports.Oper
 			return receipt, err
 		}
 	}
-	return ports.ControlReceipt{Task: publicTask(r.Task), Command: &r.Command.ID, State: ports.EffectPrepared, Detail: publicDocument(r.Data)}, nil
+	state := ports.EffectPrepared
+	if op == ports.OpStop && r.Command.State == ports.CommandAcknowledged {
+		// Replay the original admission even if an asynchronous STOP has
+		// since settled. Only an immediate acknowledgement was applied then.
+		var admission struct {
+			Dispatch ports.CommandState `json:"dispatch"`
+		}
+		if json.Unmarshal(r.Data, &admission) == nil && admission.Dispatch == ports.CommandAcknowledged {
+			state = ports.EffectApplied
+		}
+	}
+	return ports.ControlReceipt{Task: publicTask(r.Task), Command: &r.Command.ID, State: state, Detail: publicDocument(r.Data)}, nil
 }
 
 func (s Service) admitControl(ctx context.Context, caller ports.Caller, op ports.Operation, m ports.Mutation, args map[string]any) (ports.AdmissionReceipt, error) {
@@ -556,6 +578,9 @@ func (s Service) admitControl(ctx context.Context, caller ports.Caller, op ports
 			if prior, err := s.Authority.FindClusterRequest(ctx, intent); err != nil {
 				return out, err
 			} else if prior != nil {
+				if a := ports.Ingress(ctx); a != nil {
+					a.Duplicate = true
+				}
 				return *prior, nil
 			}
 			resolved, err := parent.ResolveMemberAcceptance(*ch, ports.AcceptRequest{OccurrenceID: occurrence})
@@ -609,6 +634,9 @@ func (s Service) admitControl(ctx context.Context, caller ports.Caller, op ports
 			if prior, err := s.Authority.FindClusterRequest(ctx, intent); err != nil {
 				return out, err
 			} else if prior != nil {
+				if a := ports.Ingress(ctx); a != nil {
+					a.Duplicate = true
+				}
 				return *prior, nil
 			}
 			if next == "" {
@@ -623,6 +651,9 @@ func (s Service) admitControl(ctx context.Context, caller ports.Caller, op ports
 				return out, contract.Error(ports.ErrUsage, &b.ID)
 			}
 		}
+	}
+	if err := contract.CheckWritePolicy(ctx); err != nil {
+		return out, err
 	}
 	var r ports.AdmissionReceipt
 	if p != nil {
@@ -735,6 +766,9 @@ func (s Service) InputAdd(ctx context.Context, c ports.Caller, q ports.InputAddR
 	}
 	intent, err := s.request(c, ports.OpInputAdd, q.Key, &b.ID, args)
 	if err != nil {
+		return ports.InputRecord{}, err
+	}
+	if err := contract.CheckWritePolicy(ctx); err != nil {
 		return ports.InputRecord{}, err
 	}
 	contract.NoteIntent(ctx, intent)

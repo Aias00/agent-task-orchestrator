@@ -23,7 +23,9 @@ func BoardWorkerNodes(nodes []ports.NodeObservation) map[string]any {
 	now := time.Now()
 	rows := make([]map[string]any, 0, len(nodes))
 	for _, node := range nodes {
-		rows = append(rows, workerNodeFields(node, now))
+		row := workerNodeFields(node, now)
+		row["capacity"], row["reservations"] = node.Capacity, node.Reservations
+		rows = append(rows, row)
 	}
 	return map[string]any{"nodes": rows}
 }

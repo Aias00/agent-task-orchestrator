@@ -120,13 +120,12 @@ test('expanded member inputs follow automatic updates on both assignment pages',
       failParent = true;
       await refreshFirst.click();
       await page.getByText('Unavailable Current board summary', { exact: true }).waitFor();
-      assert.equal(await draft.inputValue(), 'Draft for the first member');
-      assert.equal(await draft.isDisabled(), true);
+      assert.equal(await draft.count(), 0);
+      assert.equal(await button('Retry original request').count(), 0);
       await rejectFirstWrite();
-      await button('Retry original request').waitFor();
       failParent = false;
       firstSequence++;
-      await refreshFirst.click();
+      await button('Refresh').click();
       await page.getByText('Member state 3', { exact: true }).waitFor();
       assert.equal(await draft.inputValue(), 'Draft for the first member');
       await button('Retry original request').click();

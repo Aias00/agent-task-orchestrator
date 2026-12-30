@@ -11,7 +11,7 @@ type TaskLease struct {
 	TaskID TaskID
 	Owner  OwnerID
 	Epoch  Epoch
-	Until  time.Time // PG database clock, not local process liveness.
+	Until  time.Time // Controller authority clock, independent of executor liveness.
 }
 
 type Placement struct {

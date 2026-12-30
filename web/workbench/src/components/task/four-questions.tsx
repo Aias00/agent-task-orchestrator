@@ -14,7 +14,7 @@ export function FourQuestions({ detail, linkFor, openGoal, openChanges, openTake
                <dt className="font-medium">{t(question)}</dt>
                {values.map(({ text, taskId }, index) => <dd key={taskId ?? index} className="text-muted-foreground">
                   {taskId ? <a className="underline underline-offset-2" href={linkFor({
-                     root_task_id: detail.card.root_task_id, task_id: taskId,
+                     task_source: detail.card.task_source, root_task_id: detail.card.root_task_id, task_id: taskId,
                   })}>{text}</a> : text}
                </dd>)}
                {(source || at != null) && <dd className="mt-0.5 text-xs text-muted-foreground">

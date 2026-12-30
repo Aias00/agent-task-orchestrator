@@ -11,6 +11,13 @@ import (
 )
 
 func (q *LocalQueries) Inbox(ctx context.Context, c ports.Caller, req ports.InboxRequest) (ports.Page[ports.Question], error) {
+	if req.Target == nil && ctx.Value(taskAuthorityOnly{}) == true {
+		app := *q.App
+		app.GlobalInboxQuestions = func(ctx context.Context) ([]ports.Question, error) {
+			return q.authorityQuestions(ctx, c)
+		}
+		return app.Inbox(ctx, c, req)
+	}
 	if req.Target == nil {
 		return q.App.Inbox(ctx, c, req)
 	}
@@ -34,6 +41,34 @@ func (q *LocalQueries) Inbox(ctx context.Context, c ports.Caller, req ports.Inbo
 		members = nil
 	}
 	return q.inbox(ctx, req.Target.TaskID, members, req.Page)
+}
+
+// Apply the same target visibility as status before counting or slicing.
+// A retained execution row can outlive the node journal.
+func (q *LocalQueries) authorityQuestions(ctx context.Context, c ports.Caller) ([]ports.Question, error) {
+	var rows []ports.Question
+	var err error
+	if q.App.GlobalInboxQuestions != nil {
+		rows, err = q.App.GlobalInboxQuestions(ctx)
+	} else {
+		open := "open"
+		rows, err = q.Store.Questions(ctx, nil, &open)
+	}
+	if err != nil {
+		return nil, err
+	}
+	visible := rows[:0]
+	for _, row := range rows {
+		err := q.authorize(ctx, c, ports.OpInbox, &ports.TaskTarget{TaskID: row.TaskID}, nil)
+		if ports.Is(err, ports.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		visible = append(visible, row)
+	}
+	return visible, nil
 }
 
 func (q *LocalQueries) InputList(ctx context.Context, c ports.Caller, req ports.InputListRequest) (ports.InputListView, error) {

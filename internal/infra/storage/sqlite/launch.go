@@ -105,6 +105,13 @@ func (s *Local) ReserveRunLaunch(ctx context.Context, i ports.LaunchIntent) erro
 		if t.Stop || t.active == nil || *t.active != i.Run.RunID || !taskBindingMatches(t.Summary.Task, i.Run.Task) || t.Spec.Digest != i.Spec {
 			return record.Error(ports.ErrBindingChanged)
 		}
+		// PrepareRun releases the maintenance lock. Serialize the last
+		// admission check with CommitDrain in the intent write itself.
+		if t.Origin.Kind == "cluster" || t.Origin.Kind == "cluster_host_git" {
+			if err := admission(ctx, tx); err != nil {
+				return err
+			}
+		}
 		if err := s.requireInitialFollowupLaunch(ctx, tx, t, i); err != nil {
 			return err
 		}

@@ -8,10 +8,18 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
+
+// SourceContext keeps standalone reads out of worker journals and replicas.
+func (q *LocalQueries) SourceContext(ctx context.Context) (context.Context, error) {
+	if q.App != nil && q.App.NodeStore {
+		return ctx, contract.Error(ports.ErrForbidden, nil)
+	}
+	return WithoutExecutionReplicas(ctx), nil
+}
 
 func (q *LocalQueries) List(ctx context.Context, c ports.Caller, req ports.ListRequest) (ports.TaskList, error) {
 	var out ports.TaskList
@@ -46,6 +54,24 @@ func (q *LocalQueries) List(ctx context.Context, c ports.Caller, req ports.ListR
 			return out, err
 		}
 		key = &repo.Key
+	}
+	if req.ViewBinding != "" {
+		// Network calls also bind effective grants, including for empty pages.
+		// Preserve the trusted CLI's existing ledger binding.
+		ledger, err := q.Store.LedgerIdentity()
+		if err != nil {
+			return out, err
+		}
+		p, _ := auth.PrincipalFromContext(ctx)
+		binding := []any{req.ViewBinding, c.Principal, q.Layout.TasksDB, ledger, key}
+		if c != auth.LocalCaller() {
+			binding = append(binding, p.Repos, p.TaskWorkspaces, p.WorkspaceOwners)
+		}
+		view, err := contract.Digest(binding)
+		if err != nil {
+			return out, err
+		}
+		out.ViewDigest = view
 	}
 	out.Tasks = []ports.TaskSummary{}
 	appendTask := func(row ports.TaskSummary, standalone *ports.TaskRecord) error {

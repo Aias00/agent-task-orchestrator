@@ -90,6 +90,11 @@ func (e *Engine) tick(ctx context.Context, id ports.TaskID, lease *ports.TaskLea
 			return err
 		}
 		if err = e.dispatch(ctx, c, name, verified); err != nil {
+			// The authority rejected the checkpoint before dispatch. Discard
+			// the tentative attempt and reload it on the next leased tick.
+			if lease != nil && code(err) == ports.ErrRuntimeDraining {
+				return nil
+			}
 			return err
 		}
 	}
@@ -565,6 +570,11 @@ func (e *Engine) dispatch(ctx context.Context, c *checkpoint, name string, verif
 	c.set(name, "launching", "")
 	if kind != ports.RunInitial {
 		c.set(name, "resuming", "")
+	}
+	// STOP advances the control epoch. Keep the command identity of the
+	// attempt that may already be reserved on its execution node.
+	if ex.Control.Owner != "" {
+		_ = c.nodes[name].Set("launch_version", int64(ex.Control.ControlEpoch)+1)
 	}
 	_ = c.nodes[name].Set("launch_attempts", record.Get[int](c.nodes[name], "launch_attempts")+1)
 	if err = c.save(ctx, e.Authority, false); err != nil {

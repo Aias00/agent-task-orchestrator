@@ -140,7 +140,10 @@ func independentCommand(k ports.CommandKind) bool {
 }
 
 func localCommand(ctx context.Context, tx *sql.Tx, f ports.NodeFence, c ports.CommandRecord) (*ports.JournalEntry, error) {
-	if c.TaskID != f.TaskID || c.ID == "" || c.Digest == "" || c.Version != f.Version {
+	// Under a newer STOP, reconciliation uses the newer version and epoch
+	// to read or close a retained identity. Effect preparation requires equality.
+	reconciling := c.State == ports.CommandUnknown && c.Version > 0 && c.Version < f.Version
+	if c.TaskID != f.TaskID || c.ID == "" || c.Digest == "" || c.Version != f.Version && !reconciling {
 		return nil, record.Error(ports.ErrBindingChanged)
 	}
 	if err := fenceNode(ctx, tx, f, independentCommand(c.Kind), false); err != nil {
@@ -287,6 +290,9 @@ func (n *Node) ReserveCommand(ctx context.Context, j ports.JournalEntry) (out po
 }
 
 func (n *Node) RecordPrepared(ctx context.Context, j ports.JournalEntry, id ports.RunID) error {
+	if j.Fence.Version != j.Command.Version {
+		return record.Error(ports.ErrLeaseLost)
+	}
 	if !contract.ValidID(string(id), "run") {
 		return record.Error(ports.ErrInvalidID)
 	}

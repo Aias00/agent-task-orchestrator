@@ -12,8 +12,8 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 // ExecutionHost is the runtime/application side of the node binding. All
@@ -257,6 +257,9 @@ func (r LocalNodeRuntime) prepareStandalone(ctx context.Context, t ports.Cluster
 			return empty, err
 		}
 		kind = ports.RunInitial
+	} else if kind == ports.RunResume && !automatic && row.Summary.State == "queued" && !row.Stop && row.WorktreeState == "present" {
+		// An idle initial task can survive a rejected, pre-launch admission.
+		kind = ports.RunInitial
 	} else if kind == ports.RunInitial {
 		return empty, contract.Error(ports.ErrTaskIDCollision, &t.Task.ID)
 	}
@@ -287,12 +290,14 @@ func (r LocalNodeRuntime) prepareStandalone(ctx context.Context, t ports.Cluster
 	if err != nil {
 		return empty, err
 	}
+	if row.Worktree == nil || row.WorktreeState != "present" {
+		return empty, contract.Error(ports.ErrNotResumable, &b.ID)
+	}
 	wt := *row.Worktree
 	wt.Task = b
 	wt.Ref = strings.TrimPrefix(wt.Ref, "refs/heads/")
 	prep := ports.RunPreparation{Task: b, RunID: ports.RunID(id), Kind: kind, ExpectedRowRevision: row.Revision, Frozen: t.Spec, Worktree: &wt}
-	_, err = r.Store.PrepareRun(ctx, prep)
-	return prep, err
+	return prep, nil
 }
 
 func appliedReceipt(data any) (ports.JSONDocument, error) {
@@ -326,11 +331,27 @@ func (r LocalNodeRuntime) ApplyStandalone(ctx context.Context, t ports.ClusterTa
 		if c.Kind == ports.CommandResume && len(c.Payload) > 0 && json.Unmarshal(c.Payload, &opts) != nil {
 			return nil, contract.Error(ports.ErrInvalidJSON, &t.Task.ID)
 		}
+		if gate, ok := r.Store.(interface {
+			IsDraining(context.Context) (bool, error)
+		}); ok {
+			draining, e := gate.IsDraining(ctx)
+			if e != nil {
+				return nil, e
+			}
+			if draining {
+				return nil, contract.Error(ports.ErrRuntimeDraining, &t.Task.ID)
+			}
+		}
 		p, err := r.prepareStandalone(ctx, t, kind, opts.Automatic)
 		if err != nil {
 			return nil, err
 		}
 		err = before(ctx, p.RunID, func(fenced context.Context) error {
+			// The controller admission gate encloses both durable run creation
+			// and the only launch. A revoked issue cannot strand a prepared run.
+			if _, err := r.Store.PrepareRun(fenced, p); err != nil {
+				return err
+			}
 			launched, err := r.Launcher.Launch(fenced, p)
 			if err != nil {
 				return err
@@ -372,7 +393,10 @@ func (r LocalNodeRuntime) ApplyStandalone(ctx context.Context, t ports.ClusterTa
 		}
 		out, err := r.Host.ApplyControl(ctx, localBinding(t), c.Kind, c.ID, c.Principal, c.Payload)
 		if err != nil {
-			if (c.Kind == ports.CommandAnswer || c.Kind == ports.CommandAccept) && task.DecisionRejection(err) {
+			if c.Kind == ports.CommandRecover && recoveryRefused(err) {
+				return failureReceipt(errorCode(err))
+			}
+			if (c.Kind == ports.CommandAnswer || c.Kind == ports.CommandAccept || c.Kind == ports.CommandRecover) && task.DecisionRejection(err) {
 				return failureReceipt(errorCode(err))
 			}
 			return nil, err
@@ -399,6 +423,14 @@ func (r LocalNodeRuntime) ApplyStandalone(ctx context.Context, t ports.ClusterTa
 	}
 }
 
+func recoveryRefused(err error) bool {
+	switch errorCode(err) {
+	case ports.ErrBindingChanged, ports.ErrRequestConflict, ports.ErrUsage, ports.ErrStaleRequest, ports.ErrNotFound:
+		return true
+	}
+	return false
+}
+
 func controlEnvelope(t ports.ClusterTask, c ports.ControlReceipt) (ports.JSONDocument, error) {
 	if c.Task.ID != t.Placement.LocalTaskID && c.Task.ID != t.Task.ID {
 		return nil, contract.Error(ports.ErrInvalidEvidence, &t.Task.ID)
@@ -418,39 +450,24 @@ func (r LocalNodeRuntime) ReconcileStandalone(ctx context.Context, t ports.Clust
 	case ports.CommandRecheck:
 		return r.reconcileRecheck(ctx, t, j)
 	case ports.CommandSubmit, ports.CommandResume:
-		view, err := r.InspectStandalone(ctx, t)
-		if err != nil {
-			return ports.EffectUnknown, nil, nil, err
-		}
-		if view.Run == nil || record.Equal(&view.Run.Binding.RunID, j.PreviousRunID) {
-			// A retained reservation may precede task/run or Git ledger
-			// writes. Only a fresh missing command row proves no dispatch.
-			return ports.EffectUnknown, nil, nil, nil
-		}
-		id := view.Run.Binding.RunID
-		if j.RunID != nil && *j.RunID != id || view.Run.State == ports.RunLaunching {
-			return ports.EffectUnknown, nil, nil, nil
-		}
-		if view.Run.State != ports.RunSettled && !(view.Execution.Current && view.Execution.Activity == ports.ObservationWitnessed) {
-			return ports.EffectUnknown, nil, nil, nil
-		}
-		data, err := appliedReceipt(map[string]any{"local_task_id": t.Placement.LocalTaskID, "run_id": id, "reconciled": true})
-		return ports.EffectApplied, &id, data, err
+		return r.reconcileWorkerLaunch(ctx, t, j)
 	case ports.CommandStop:
 		row, err := r.localTask(ctx, t)
 		if err != nil && !missing(err) {
 			return ports.EffectUnknown, nil, nil, err
 		}
-		if missing(err) {
-			status, e := r.InspectStandalone(ctx, t)
-			if e != nil || status.Task.State != "stopped" {
-				return ports.EffectUnknown, nil, nil, e
+		if err == nil && !row.Stop && row.Summary.State != "completed" {
+			if t.Version != j.Command.Version && t.Desired == "stop" {
+				doc, e := failureReceipt(ports.ErrStopped)
+				return ports.EffectRejected, nil, doc, e
 			}
-		} else if !row.Stop {
 			return ports.EffectUnknown, nil, nil, nil
 		}
-		data, err := appliedReceipt(map[string]any{"stop_acknowledged": true, "local_task_id": t.Placement.LocalTaskID})
-		return ports.EffectApplied, nil, data, err
+		if missing(err) && t.Desired != "stop" {
+			return ports.EffectUnknown, nil, nil, nil
+		}
+		doc, e := appliedReceipt(map[string]any{"stop_acknowledged": true, "local_task_id": t.Placement.LocalTaskID})
+		return ports.EffectApplied, nil, doc, e
 	case ports.CommandAccept, ports.CommandAnswer, ports.CommandRecover:
 		if j.Command.Kind == ports.CommandAccept {
 			if _, err := r.localTask(ctx, t); err != nil {
@@ -459,8 +476,25 @@ func (r LocalNodeRuntime) ReconcileStandalone(ctx context.Context, t ports.Clust
 		}
 		b := localBinding(t)
 		receipt, err := r.Host.ReconcileControl(ctx, b, j.Command.Kind, j.Command.ID, j.Command.Principal, j.Command.Payload, j.PreviousRunID)
-		if err != nil || receipt == nil {
+		if err != nil {
+			if j.Command.Kind == ports.CommandRecover && recoveryRefused(err) {
+				doc, e := failureReceipt(errorCode(err))
+				return ports.EffectRejected, nil, doc, e
+			}
 			return ports.EffectUnknown, nil, nil, err
+		}
+		if receipt == nil {
+			// A journaled recovery is bound to immutable run evidence. Under a
+			// superseding STOP, a mismatching receipt must never be reissued.
+			if j.Command.Kind == ports.CommandRecover && t.Desired == "stop" && j.Command.Version < t.Version {
+				doc, e := failureReceipt(ports.ErrStopped)
+				return ports.EffectRejected, nil, doc, e
+			}
+			return ports.EffectUnknown, nil, nil, nil
+		}
+		if receipt.State == ports.EffectNotIssued {
+			data, err := failureReceipt(ports.ErrLaunchFailed)
+			return receipt.State, nil, data, err
 		}
 		data, err := controlEnvelope(t, *receipt)
 		return receipt.State, nil, data, err
@@ -478,6 +512,10 @@ func (r LocalNodeRuntime) ReconcileStandalone(ctx context.Context, t ports.Clust
 			return receipt.State, nil, data, err
 		}
 		receipt.Task = publicTask(t.Task)
+		if receipt.State == ports.EffectNotIssued {
+			data, err := failureReceipt(ports.ErrLaunchFailed)
+			return receipt.State, nil, data, err
+		}
 		data, err := controlEnvelope(t, *receipt)
 		return receipt.State, nil, data, err
 	default:

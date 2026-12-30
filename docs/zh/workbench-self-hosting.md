@@ -6,6 +6,8 @@
 
 执行任务的看板入口、发布包及分页接口见[执行工作台发布接口](go/execution-workbench.md)。
 
+需要从同一页面管理本机与远程任务时，参见[来源配置、部署选择与回退](go/execution-workbench.md#在同一看板处理本机和远程任务)。
+
 ## 单人运行
 
 复制[本机示例](../../examples/workbench/local.json)。Git 任务填写已有仓库的绝对路径。仅使用普通任务时可省略仓库配置，为提交主体开启 `task_workspaces`，并按需为个人凭据配置 `task_workspace_owners`。为个人和渠道服务主体分别提供配置引用的环境变量。已有任务库按当前 Go 版本维护。新目录先显式初始化。

@@ -64,6 +64,13 @@ func (s *ConfigStore) publish(next Config) uint64 {
 		maps.Copy(next.protectedTokens, previous.protectedTokens)
 	}
 	for _, p := range next.Principals {
+		if p.TaskSources != nil {
+			for _, cluster := range p.TaskSources.Clusters {
+				if cluster.Token != "" {
+					next.protectedTokens[cluster.Token] = struct{}{}
+				}
+			}
+		}
 		if p.Token != "" {
 			next.protectedTokens[p.Token] = struct{}{}
 		}
@@ -87,6 +94,13 @@ func (c Config) ProtectedTokens() []string {
 		if p.Token != "" {
 			tokens = append(tokens, p.Token)
 		}
+		if p.TaskSources != nil {
+			for _, cluster := range p.TaskSources.Clusters {
+				if cluster.Token != "" {
+					tokens = append(tokens, cluster.Token)
+				}
+			}
+		}
 	}
 	if c.GitHub.Token != "" {
 		tokens = append(tokens, c.GitHub.Token)
@@ -100,6 +114,11 @@ func cloneConfig(cfg Config) Config {
 	cfg.TrustedProxies = slices.Clone(cfg.TrustedProxies)
 	cfg.Principals = maps.Clone(cfg.Principals)
 	for name, p := range cfg.Principals {
+		if p.TaskSources != nil {
+			registry := *p.TaskSources
+			registry.Clusters = slices.Clone(registry.Clusters)
+			p.TaskSources = &registry
+		}
 		p.Scopes = maps.Clone(p.Scopes)
 		p.Repos = maps.Clone(p.Repos)
 		p.WorkspaceOwners = maps.Clone(p.WorkspaceOwners)
