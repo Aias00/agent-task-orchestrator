@@ -51,6 +51,8 @@ ato repository add --config "$ATO_CONFIG" --alias my-project --repo .
 ato repository add --config "$ATO_CONFIG" --alias my-project --repo . --confirm
 ```
 
+登记路径时仓库可以暂时离线。派发时以命令行指定的路径或已授权的仓库别名为准，规格中旧的 `repo` 值不会改变目标。冻结任务时 Git 需要实际读到所选提交及其文件树。
+
 保存映射不会自动授权。把 `my-project` 加入目标账号在 `principals` 下的 `repositories` 列表。由于 SIGHUP 无法重载仓库映射，请重启 `ato serve`，再回到草稿点击「刷新并选择」。
 
 ## 团队运行

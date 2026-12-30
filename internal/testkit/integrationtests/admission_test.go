@@ -54,14 +54,8 @@ func configureAdmission(t *testing.T, f *localFixture) (contract.Codec, ports.JS
 		}
 		var out string
 		switch {
-		case slices.Contains(r.Argv, "--is-bare-repository"):
-			out = "false\n" + string(f.repo.Key) + "\n"
-		case slices.Contains(r.Argv, "worktree"):
-			out = "worktree " + f.repo.Root + "\x00\x00"
-		case slices.Contains(r.Argv, base+"^{commit}"):
-			out = base + "\n"
-		case slices.Contains(r.Argv, base+"^{tree}"):
-			out = "0000000000000000000000000000000000000002\n"
+		case slices.Contains(r.Argv, "--format=%H%n%T") && slices.Contains(r.Argv, base+"^{commit}"):
+			out = base + "\n0000000000000000000000000000000000000002\n"
 		case slices.Contains(r.Argv, base+":docs/规则.md"):
 			out = "0000000000000000000000000000000000000003\n"
 		case slices.Contains(r.Argv, "cat-file"):

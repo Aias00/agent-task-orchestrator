@@ -38,14 +38,5 @@ func (a *Local) validateRetrySource(ctx context.Context, c ports.Caller, spec po
 	if !ok {
 		return api(ports.ErrUnsupportedCapability)
 	}
-	if err = ledger.ValidateRetrySource(ctx, spec.Repo, *from); err != nil || from.Commit == "" {
-		return err
-	}
-	git, ok := a.Worktrees.(interface {
-		VerifyCommit(context.Context, ports.Repository, ports.GitOID) error
-	})
-	if !ok {
-		return api(ports.ErrUnsupportedCapability)
-	}
-	return git.VerifyCommit(ctx, spec.Repo, from.Commit)
+	return ledger.ValidateRetrySource(ctx, spec.Repo, *from)
 }

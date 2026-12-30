@@ -15,6 +15,20 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
 
+func TestBundleDoesNotDiscoverAncestorRepository(t *testing.T) {
+	root := t.TempDir()
+	if _, err := bundleGitText(t.Context(), root, "init", "-q"); err != nil {
+		t.Fatal(err)
+	}
+	nested := filepath.Join(root, "unavailable")
+	if err := os.Mkdir(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bundleGitText(t.Context(), nested, "rev-parse", "--git-dir"); err == nil {
+		t.Fatal("Git selected the ancestor of an unavailable checkout")
+	}
+}
+
 func TestBundleGitOutputLimit(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

@@ -36,20 +36,21 @@ func (s stubCodec) NormalizeTask(_ context.Context, _ ports.SpecNormalization) (
 
 type stubVerifyingWorktrees struct {
 	ports.Worktrees
-	verifyErr   error
+	verifyCalls int
 	createCalls int
 }
 
 func (s *stubVerifyingWorktrees) VerifyRepository(_ context.Context, _ ports.Repository) error {
-	return s.verifyErr
+	s.verifyCalls++
+	return &ports.APIError{Code: ports.ErrBindingChanged}
 }
 
 func (s *stubVerifyingWorktrees) Create(_ context.Context, _ ports.TaskBinding, _ ports.FrozenSpec) (ports.Worktree, error) {
 	s.createCalls++
-	return ports.Worktree{}, errors.New("Create must not run when repository verification fails")
+	return ports.Worktree{}, errors.New("simulated worktree creation failure")
 }
 
-func TestKeyedSubmitRejectsRepositoryBindingBeforeJournaling(t *testing.T) {
+func TestKeyedSubmitSkipsRepositoryProbes(t *testing.T) {
 	ctx := t.Context()
 	root := t.TempDir()
 	t.Setenv("ATO_HOME", root)
@@ -65,12 +66,11 @@ func TestKeyedSubmitRejectsRepositoryBindingBeforeJournaling(t *testing.T) {
 	t.Cleanup(func() { journal.Close() })
 
 	repo := ports.Repository{Alias: "demo", Root: root, Key: ports.RepoKey(filepath.Join(root, ".git"))}
-	worktrees := &stubVerifyingWorktrees{
-		verifyErr: &ports.APIError{Code: ports.ErrBindingChanged, Message: "Git top-level differs from the worktree"},
-	}
+	worktrees := &stubVerifyingWorktrees{}
 	app := &Local{
 		Authorization: stubAuthorizer{repo: repo},
 		ResolveRepository: func(context.Context, string) (ports.Repository, error) {
+			t.Fatal("authorized repository was resolved twice")
 			return repo, nil
 		},
 		Codec: stubCodec{
@@ -101,12 +101,8 @@ func TestKeyedSubmitRejectsRepositoryBindingBeforeJournaling(t *testing.T) {
 	}
 
 	_, err = app.Submit(ctx, caller, req)
-	var apiErr *ports.APIError
-	if !errors.As(err, &apiErr) || apiErr.Code != ports.ErrBindingChanged {
-		t.Fatalf("expected ErrBindingChanged without journaling, got %v", err)
-	}
-	if worktrees.createCalls != 0 {
-		t.Fatalf("expected Create not to be called, got %d", worktrees.createCalls)
+	if !ports.Is(err, ports.ErrRequestUnresolved) || worktrees.createCalls != 1 || worktrees.verifyCalls != 0 {
+		t.Fatalf("submit err=%v creates=%d probes=%d", err, worktrees.createCalls, worktrees.verifyCalls)
 	}
 	db, err := sql.Open("sqlite", journalPath)
 	if err != nil {
@@ -117,7 +113,7 @@ func TestKeyedSubmitRejectsRepositoryBindingBeforeJournaling(t *testing.T) {
 	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM requests").Scan(&count); err != nil {
 		t.Fatal(err)
 	}
-	if count != 0 {
-		t.Fatalf("expected 0 journal rows after preflight rejection, got %d", count)
+	if count != 1 {
+		t.Fatalf("expected 1 journal row for the attempted creation, got %d", count)
 	}
 }

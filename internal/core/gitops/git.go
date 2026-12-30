@@ -18,8 +18,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"golang.org/x/sys/unix"
 )
 
@@ -151,7 +151,8 @@ func gitCommand(ctx context.Context, root string, env []string, args ...string) 
 	if env == nil {
 		env = gitEnvironment
 	}
-	cmd.Env = env
+	// An offline checkout must not redirect Git to a repository above it.
+	cmd.Env = append(env[:len(env):len(env)], "GIT_CEILING_DIRECTORIES="+filepath.Dir(root))
 	return cmd
 }
 

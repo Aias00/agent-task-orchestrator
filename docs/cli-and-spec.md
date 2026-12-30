@@ -109,8 +109,9 @@ ato repository add --config "$ATO_CONFIG" --alias my-project --repo .
 ato repository add --config "$ATO_CONFIG" --alias my-project --repo . --confirm
 ```
 
-The command checks the server configuration, alias uniqueness and Git access.
-It rejects subdirectories, linked worktrees and already registered checkouts.
+The command records a path and checks the configuration for duplicate aliases
+and paths. The repository can be offline during registration. Choose the
+checkout root so Git can read its metadata when a task requests a commit.
 Saving replaces the service-owned file atomically after validation and requires
 write access to its directory. For managed or read-only configurations, make the
 equivalent change to the top-level `repositories` map in the configuration source.
@@ -210,9 +211,12 @@ the replacement and authorized replacements on the predecessor under
 
 ## Task Specification (`schema_version: 1`)
 
-The CLI reads a spec file with a repository path as shown below. The optional
-[MCP/API entrypoints](mcp-api.md) instead take inline JSON with `spec.repo` equal
-to an explicitly allowed repository **alias**, and reject extra writable roots.
+The CLI selects the repository with `--repo`. [MCP/API entrypoints](mcp-api.md)
+use the authorized repository alias from the request. The required `spec.repo`
+string is descriptive. An old path or alias in the spec cannot redirect the task
+or block submission. ATO reads the commit and tree together from the selected
+repository to freeze the task. A missing checkout or revision can still cause
+that Git operation to fail.
 REST mutations require `Idempotency-Key`; MCP mutations require `request_id`.
 They reuse the same validation, executor and durable state. Single-task endpoints do not expose
 arbitrary file reads, shell dispatch, accept, cleanup, merge, deploy or recheck.

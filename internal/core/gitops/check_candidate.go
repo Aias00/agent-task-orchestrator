@@ -52,18 +52,12 @@ func (r *Repository) CheckCandidatePatch(ctx context.Context, wt ports.Worktree,
 // NewCheckCandidateRepository prepares a private repository at the destination
 // using only the destination's registered Git object directory as an alternate.
 func NewCheckCandidateRepository(ctx context.Context, dir string, repo ports.Repository, spec ports.FrozenSpec) (*Repository, ports.Repository, error) {
-	if err := verifyRoot(ctx, repo.Root, repo.Key); err != nil {
-		return nil, repo, err
-	}
-	format, err := gitText(ctx, repo.Root, nil, "rev-parse", "--show-object-format")
+	metadata, err := gitText(ctx, repo.Root, nil, "rev-parse", "--show-object-format", "--path-format=absolute", "--git-path", "objects")
 	if err != nil {
 		return nil, repo, err
 	}
-	objects, err := gitText(ctx, repo.Root, nil, "rev-parse", "--path-format=absolute", "--git-path", "objects")
-	if err != nil {
-		return nil, repo, err
-	}
-	if strings.ContainsAny(objects, "\r\n") {
+	format, objects, _ := strings.Cut(metadata, "\n")
+	if !filepath.IsAbs(objects) || strings.ContainsAny(objects, "\r\n") {
 		return nil, repo, failure(ports.ErrInvalidEvidence, "invalid Git object directory")
 	}
 	root := filepath.Join(dir, "repository")
@@ -73,7 +67,6 @@ func NewCheckCandidateRepository(ctx context.Context, dir string, repo ports.Rep
 	if err := os.WriteFile(filepath.Join(root, ".git/objects/info/alternates"), []byte(objects+"\n"), 0600); err != nil {
 		return nil, repo, err
 	}
-	// Repository.Verify checks the common dir of the created linked worktree.
 	repo.Root, repo.Key = root, ports.RepoKey(filepath.Join(root, ".git"))
 	spec.Repo = repo
 	return &Repository{WorktreesDir: filepath.Join(dir, "worktrees"), FrozenSpec: func(context.Context, ports.TaskBinding) (ports.FrozenSpec, error) {

@@ -306,9 +306,6 @@ func (r *Repository) LandProduct(ctx context.Context, row ports.TaskRecord, q po
 	if task.Kind != ports.StandaloneTask || (!override && (row.Summary.State != "completed" || row.Stop || row.Summary.Blocker != nil)) || row.Summary.ForegroundClosure != nil || p == nil || p.Base != row.Spec.Base || p.Run.Task.ID != task.ID || p.Run.RunID == "" || check == nil {
 		return empty, failure(ports.ErrChecksRequired, "a verified standalone product is required")
 	}
-	if err := r.VerifyRepository(ctx, task.Repository); err != nil {
-		return empty, err
-	}
 	wt := ports.Worktree{Task: task, Base: p.Base, Ref: ports.TaskBranch(taskID(task))}
 	c := ports.GitCandidate{Run: p.Run, Product: *p, Expected: p.Base, Ref: branchRef(taskID(task))}
 	if row.WorktreeState == "present" {
@@ -354,9 +351,6 @@ func (r *Repository) LandProduct(ctx context.Context, row ports.TaskRecord, q po
 	if row.Spec.Contract.CommitOnCompletion && (!override || published) &&
 		(!published || row.HostGit.RefHead == nil || *row.HostGit.RefHead != c.Commit) {
 		return empty, failure(ports.ErrHostGitConflict, "published task commit differs from the product")
-	}
-	if err := r.VerifyCommit(ctx, task.Repository, c.Commit); err != nil {
-		return empty, err
 	}
 	if err := VerifyCheckTree(ctx, task.Repository, c.Commit, row.Spec.CheckFiles); err != nil {
 		return empty, err

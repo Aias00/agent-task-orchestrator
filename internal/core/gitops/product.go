@@ -671,7 +671,7 @@ func gitlinkHEAD(dir, common int) (string, error) {
 }
 
 func (r *Repository) Snapshot(ctx context.Context, wt ports.Worktree) (ports.Product, error) {
-	_, gitDir, err := r.verifyLinkedWorktree(ctx, wt)
+	_, gitDir, err := readWorktree(ctx, wt)
 	if err != nil {
 		return ports.Product{}, err
 	}
@@ -766,7 +766,7 @@ func (r *Repository) MatchingHeadTree(ctx context.Context, wt ports.Worktree) (p
 }
 
 func (r *Repository) MutationFingerprint(ctx context.Context, wt ports.Worktree) (ports.SHA256, error) {
-	_, gitDir, err := r.verifyLinkedWorktree(ctx, wt)
+	_, gitDir, err := readWorktree(ctx, wt)
 	if err != nil {
 		return "", err
 	}

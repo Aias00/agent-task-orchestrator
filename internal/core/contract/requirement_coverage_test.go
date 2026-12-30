@@ -20,6 +20,32 @@ func (c *countingParentExec) Run(ctx context.Context, request ports.ExecRequest,
 	return c.Exec.Run(ctx, request, hooks)
 }
 
+func TestTaskUsesSelectedRepositoryWithoutBindingProbes(t *testing.T) {
+	codec, repo := fixtureCodec(t)
+	exec := &countingParentExec{Exec: codec.Exec}
+	codec.Exec = exec
+	selected, err := codec.ResolveRepository(t.Context(), repo.Root)
+	if err != nil || selected.Key != repo.Key || exec.calls != 0 {
+		t.Fatalf("selection = %+v, probes = %d, err = %v", selected, exec.calls, err)
+	}
+	worker := object{"objective": "fixture", "scope": "fixture", "authorization": "fixture",
+		"acceptance": []object{{"id": "inspect", "kind": "manual", "description": "Inspect fixture"}}}
+	doc, err := Encode(object{"schema_version": 1, "repo": "../previous-host", "base_ref": fixtureBase,
+		"worker_contract": worker})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, alias := range []ports.RepoAlias{"", "demo"} {
+		exec.calls = 0
+		spec, err := codec.NormalizeTask(t.Context(), ports.SpecNormalization{Repository: selected,
+			Source: ports.SpecSource{RepoAlias: alias, RawSpec: doc}})
+		if err != nil || spec.Repo.Root != selected.Root || spec.Repo.Key != selected.Key ||
+			spec.Base != fixtureBase || spec.BaseTree != fixtureTree || exec.calls != 1 {
+			t.Fatalf("selected %q: repo=%+v reads=%d err=%v", alias, spec.Repo, exec.calls, err)
+		}
+	}
+}
+
 func TestNormalizeParentResolvesGitOnce(t *testing.T) {
 	codec, repo := fixtureCodec(t)
 	exec := &countingParentExec{Exec: codec.Exec}
@@ -40,8 +66,8 @@ func TestNormalizeParentResolvesGitOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if exec.calls != 4 {
-		t.Fatalf("Git probes = %d, want 4", exec.calls)
+	if exec.calls != 1 {
+		t.Fatalf("Git reads = %d, want 1", exec.calls)
 	}
 	for _, child := range parent.Children {
 		if child.Spec.Base != parent.Spec.Base || child.Spec.BaseTree != parent.Spec.BaseTree || child.Spec.Repo != parent.Spec.Repo {

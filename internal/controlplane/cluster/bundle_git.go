@@ -45,7 +45,9 @@ func bundleGit(ctx context.Context, root string, input []byte, limit int, args .
 	cmd := exec.CommandContext(c, "/usr/bin/git", append(options, args...)...)
 	// A Git subprocess can inherit the pipes after its parent is canceled.
 	cmd.WaitDelay = time.Second
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+	// Keep Git discovery within the selected directory, including when
+	// an offline checkout is nested below another repository.
+	cmd.Env = []string{"GIT_CEILING_DIRECTORIES=" + filepath.Dir(root), "PATH=/usr/bin:/bin", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1", "GIT_ALLOW_PROTOCOL="}
 	cmd.Stdin = bytes.NewReader(input)
 	out := &cappedOutput{limit: limit, cancel: cancel}
@@ -66,29 +68,6 @@ func bundleGit(ctx context.Context, root string, input []byte, limit int, args .
 func bundleGitText(ctx context.Context, root string, args ...string) (string, error) {
 	b, err := bundleGit(ctx, root, nil, 8<<20, args...)
 	return strings.TrimSpace(string(b)), err
-}
-
-func verifyRepository(ctx context.Context, repo ports.Repository) error {
-	if !filepath.IsAbs(repo.Root) || !filepath.IsAbs(string(repo.Key)) {
-		return contract.Error(ports.ErrInvalidRepo, nil)
-	}
-	root, err := filepath.EvalSymlinks(repo.Root)
-	if err != nil || root != repo.Root {
-		return contract.Error(ports.ErrBindingChanged, nil)
-	}
-	top, err := bundleGitText(ctx, root, "rev-parse", "--path-format=absolute", "--show-toplevel")
-	if err != nil || top != repo.Root {
-		return contract.Error(ports.ErrBindingChanged, nil)
-	}
-	common, err := bundleGitText(ctx, root, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err != nil {
-		return err
-	}
-	key, err := filepath.EvalSymlinks(common)
-	if err != nil || key != string(repo.Key) {
-		return contract.Error(ports.ErrBindingChanged, nil)
-	}
-	return nil
 }
 
 func publishRef(ctx context.Context, root, ref string, commit ports.GitOID) error {

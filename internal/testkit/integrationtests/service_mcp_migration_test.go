@@ -204,8 +204,8 @@ func TestServiceMCPValidationBeforeEffects(t *testing.T) {
 			value any
 			code  ports.ErrorCode
 		}{
-			{"repo", f.repo.Root, ports.ErrInvalidRepo},
-			{"repo", "../other", ports.ErrInvalidRepo},
+			{"repo", f.repo.Root, ""},
+			{"repo", "../other", ""},
 			{"unexpected", true, ports.ErrInvalidSpec},
 		} {
 			s := spec()

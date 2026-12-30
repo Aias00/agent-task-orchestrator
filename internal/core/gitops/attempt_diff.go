@@ -23,7 +23,7 @@ var _ ports.AttemptArtifacts = (*Repository)(nil)
 
 func (r *Repository) AttemptSnapshot(ctx context.Context, wt ports.Worktree) (ports.AttemptSnapshot, error) {
 	var out ports.AttemptSnapshot
-	verified, gitDir, err := r.verifyLinkedWorktree(ctx, wt)
+	verified, gitDir, err := readWorktree(ctx, wt)
 	if err != nil {
 		return out, err
 	}
@@ -59,7 +59,7 @@ func (r *Repository) AttemptSnapshot(ctx context.Context, wt ports.Worktree) (po
 		}
 		out.Product = ports.ProductID("product-" + digest)
 	}
-	after, afterGitDir, err := r.verifyLinkedWorktree(ctx, wt)
+	after, afterGitDir, err := readWorktree(ctx, wt)
 	if err != nil {
 		return out, err
 	}

@@ -11,8 +11,8 @@ import (
 	"syscall"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
 	"golang.org/x/sys/unix"
@@ -69,10 +69,8 @@ func addRepository(ctx context.Context, path, alias, root string, confirm bool) 
 	}
 	codec := contract.Codec{Exec: platform.Executor{}}
 	repo, err := codec.ResolveRepository(ctx, root)
-	abs, absErr := filepath.Abs(root)
-	real, realErr := filepath.EvalSymlinks(abs)
-	if err != nil || absErr != nil || realErr != nil || real != repo.Root {
-		return &ports.APIError{Code: ports.ErrInvalidRepo, Message: "Use a primary Git checkout root accessible to the ATO service account."}
+	if err != nil {
+		return contract.PublicError(err)
 	}
 	for _, registered := range cfg.Repositories {
 		if registered.Root == repo.Root {

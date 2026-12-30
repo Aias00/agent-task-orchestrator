@@ -89,15 +89,18 @@ func TestUpgradePreflightPinsReviewedRequest(t *testing.T) {
 	}
 }
 
-func TestServeIdentifiesUnresolvableRepository(t *testing.T) {
+func TestServerConfigCanReferenceOfflineRepository(t *testing.T) {
 	root := canonicalTempDir(t)
 	cfg := standaloneReloadConfig(t, root)
 	cfg.Repositories["demo"] = filepath.Join(root, "missing")
 	path := filepath.Join(root, "server.json")
+	principal := cfg.Principals["alice"]
+	principal.TokenEnv = "ATO_SERVER_TOKEN_REPO_TEST"
+	cfg.Principals["alice"] = principal
+	t.Setenv(principal.TokenEnv, strings.Repeat("a", 48))
 	writeReloadConfig(t, path, cfg)
-	var out bytes.Buffer
-	code, handled := RunStandalone(t.Context(), Options{Out: &out, Err: &out}, []string{"serve", "--config", path})
-	if !handled || code == 0 || !strings.Contains(out.String(), "Git repository demo") || strings.Contains(out.String(), root) {
-		t.Fatalf("unexpected diagnostic %s", &out)
+	got, err := LoadServerConfig(t.Context(), path)
+	if err != nil || got.Repositories["demo"].Root != cfg.Repositories["demo"] {
+		t.Fatalf("offline repository mapping lost: %v", err)
 	}
 }

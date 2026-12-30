@@ -11,8 +11,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/gitops"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 )
 
 type AutoFetchPolicy struct {
@@ -91,10 +91,6 @@ func commitAt(ctx context.Context, repo ports.Repository, ref string) ports.GitO
 // common in manually initialized repositories and leaves local HEAD visible.
 func (p AutoFetchPolicy) ObserveRepository(ctx context.Context, repo ports.Repository) ports.RepositoryState {
 	s := ports.RepositoryState{Alias: repo.Alias, AutoFetchEnabled: p.enabled(repo.Alias), ObservedAt: time.Now().UTC()}
-	if err := verifyRepository(ctx, repo); err != nil {
-		s.Error = ports.ErrInvalidRepo
-		return s
-	}
 	s.HeadCommit = commitAt(ctx, repo, "HEAD")
 	s.RemoteHeadCommit = commitAt(ctx, repo, "refs/remotes/"+p.remote()+"/HEAD")
 	if s.HeadCommit == "" || s.RemoteHeadCommit == "" {
@@ -106,9 +102,11 @@ func (p AutoFetchPolicy) ObserveRepository(ctx context.Context, repo ports.Repos
 func normalizeWithFetch[T any](ctx context.Context, n *Node, request ports.SpecNormalization, normalize func(context.Context, ports.SpecNormalization) (T, error)) (T, error) {
 	if request.Source.Node != nil && n.autoFetchPolicy(request.Source.RepoAlias).enabled(request.Source.RepoAlias) {
 		var missingRemoteBranch bool
+		var localCommit string
 		source, err := contract.ResolveNodeSource(request.Source, func(ref string) ports.GitOID {
-			if oid := ports.GitOID(ref); contract.ValidOID(oid) && commitAt(ctx, request.Repository, ref) == oid {
-				return oid
+			if contract.ValidOID(ports.GitOID(ref)) {
+				localCommit = ref
+				return ""
 			}
 			oid, missing := n.fetchNodeBase(ctx, request.Repository, ref)
 			missingRemoteBranch = missing
@@ -123,6 +121,17 @@ func normalizeWithFetch[T any](ctx context.Context, n *Node, request ports.SpecN
 			return zero, contract.Error(ports.ErrBaseCommitUnavailable, nil)
 		}
 		request.Source = source
+		// A pinned commit is normally local. Only fetch on a failed read;
+		// branch selectors still refresh from the configured remote first.
+		if localCommit != "" {
+			result, err := normalize(ctx, request)
+			if !ports.Is(err, ports.ErrBaseCommitUnavailable) || ctx.Err() != nil {
+				return result, err
+			}
+			if fetched, _ := n.fetchNodeBase(ctx, request.Repository, localCommit); fetched == "" {
+				return result, err
+			}
+		}
 	}
 	return normalize(ctx, request)
 }
@@ -138,32 +147,13 @@ func (n *Node) fetchNodeBase(ctx context.Context, repo ports.Repository, ref str
 	case <-ctx.Done():
 		return "", false
 	}
-	if verifyRepository(ctx, repo) != nil {
-		return "", false
-	}
-	// Another validator may already have fetched this commit.
-	oid := ports.GitOID(ref)
-	if contract.ValidOID(oid) && commitAt(ctx, repo, ref) == oid {
-		return oid, false
-	}
 	remote := n.autoFetchPolicy(repo.Alias).remote()
 	// An unknown remote argument to fetch can be interpreted as a local path.
 	if url, err := bundleGitText(ctx, repo.Root, "--git-dir="+string(repo.Key), "config", "--get", "remote."+remote+".url"); err != nil || url == "" {
 		return "", false
 	}
-	var fetched ports.GitOID
-	var missing bool
 	if _, configured := n.Repositories[repo.Alias]; configured {
-		fetched, missing = gitops.FetchNodeBase(ctx, repo, remote, ref, platform.Executor{})
-	} else {
-		fetched, missing = gitops.FetchManagedNodeBase(ctx, repo, ref, platform.Executor{})
+		return gitops.FetchNodeBase(ctx, repo, remote, ref, platform.Executor{})
 	}
-	if fetched == "" {
-		return "", missing
-	}
-	commit := commitAt(ctx, repo, string(fetched))
-	if contract.ValidOID(oid) && commit != oid {
-		return "", false
-	}
-	return commit, false
+	return gitops.FetchManagedNodeBase(ctx, repo, ref, platform.Executor{})
 }

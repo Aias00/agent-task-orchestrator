@@ -10,10 +10,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 )
 
-type repositoryVerifier interface {
-	VerifyRepository(context.Context, ports.Repository) error
-}
-
 func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequest) (ports.SubmissionReceipt, error) {
 	var out ports.SubmissionReceipt
 	call, cancel := context.WithTimeout(ctx, placementTimeout)
@@ -246,13 +242,6 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 		}
 		if err = a.validateRetrySource(ctx, c, spec, req.RetryFrom); err != nil {
 			return err
-		}
-		if !workspace {
-			if verifier, ok := a.Worktrees.(repositoryVerifier); ok {
-				if err = verifier.VerifyRepository(ctx, spec.Repo); err != nil {
-					return err
-				}
-			}
 		}
 		if err = a.preflight(ctx, spec); err != nil {
 			return err

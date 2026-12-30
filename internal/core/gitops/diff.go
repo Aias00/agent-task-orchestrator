@@ -85,9 +85,6 @@ func (r *Repository) collectDiff(ctx context.Context, wt ports.Worktree, retaine
 	removed := retained != nil || errors.Is(statErr, os.ErrNotExist)
 	if removed {
 		root = wt.Task.Repository.Root
-		if err = verifyRoot(ctx, root, wt.Task.Repository.Key); err != nil {
-			return out, err
-		}
 		ref := branchRef(taskID(wt.Task))
 		if retained == nil {
 			if err = directRef(ctx, root, ref); err != nil {
@@ -530,9 +527,6 @@ func (r *Repository) CompareTrees(ctx context.Context, repo ports.Repository, be
 	view := ports.DiffView{Base: before}
 	if !oidPattern.MatchString(string(before)) || !oidPattern.MatchString(string(after)) {
 		return view, failure(ports.ErrInvalidEvidence, "invalid acceptance tree")
-	}
-	if err := verifyRoot(ctx, repo.Root, repo.Key); err != nil {
-		return view, err
 	}
 	args := append(append([]string{}, diffFlags...), "--name-status", "-z", string(before)+"^{tree}", string(after)+"^{tree}", "--")
 	raw, _, err := gitLimit(ctx, repo.Root, nil, nil, diffPatchLimit, args...)

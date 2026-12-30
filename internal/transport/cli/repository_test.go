@@ -52,8 +52,8 @@ func TestRepositoryAdd(t *testing.T) {
 	call(path, "demo", checkout, true, false, "alias already registered")
 	call(path, "new", cfg.Repositories["demo"], true, false, "checkout is already registered")
 	call(path, "bad;name", checkout, true, false, "ASCII letters")
-	for _, invalid := range []string{subdir, root, filepath.Join(root, "absent")} {
-		call(path, "new", invalid, true, false, "primary Git checkout")
+	for _, location := range []string{subdir, filepath.Join(root, "absent")} {
+		call(path, "new", location, false, true, `"saved":false`)
 	}
 	link := filepath.Join(root, "link")
 	if err := os.Symlink(path, link); err != nil {

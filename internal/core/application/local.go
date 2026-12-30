@@ -72,7 +72,6 @@ func rpc(ctx context.Context) (context.Context, context.CancelFunc) {
 
 func api(code ports.ErrorCode) error { return contract.Error(code, nil) }
 
-
 func trustedLocal(c ports.Caller) bool {
 	return c.Authority == ports.LocalAuthority && c.Origin == ports.OriginCLI && c.Principal == "@local"
 }
@@ -165,25 +164,23 @@ func (a *Local) repository(ctx context.Context, c ports.Caller, op ports.Operati
 	if selected != "" && !trustedLocal(c) || src.SpecDirectory != "" && !trustedLocal(c) {
 		return ports.Repository{}, api(ports.ErrForbidden)
 	}
+	var bound ports.Repository
 	if auth.Repo != nil {
-		if selected == "" {
-			selected = auth.Repo.Root
+		bound = *auth.Repo
+	} else {
+		if alias != nil || !trustedLocal(c) || selected == "" {
+			return ports.Repository{}, api(ports.ErrForbidden)
 		}
-	} else if alias != nil || !trustedLocal(c) || selected == "" {
-		return ports.Repository{}, api(ports.ErrForbidden)
-	}
-	if a.ResolveRepository == nil {
-		return ports.Repository{}, api(ports.ErrUnsupportedCapability)
-	}
-	bound, err := a.ResolveRepository(ctx, selected)
-	if err != nil {
-		return bound, err
+		if a.ResolveRepository == nil {
+			return ports.Repository{}, api(ports.ErrUnsupportedCapability)
+		}
+		bound, err = a.ResolveRepository(ctx, selected)
+		if err != nil {
+			return bound, err
+		}
 	}
 	if attempt := ports.Ingress(ctx); attempt != nil {
 		attempt.Repository = src.RepoAlias
-	}
-	if auth.Repo != nil && (bound.Root != auth.Repo.Root || bound.Key != auth.Repo.Key) {
-		return ports.Repository{}, api(ports.ErrBindingChanged)
 	}
 	bound.Alias = src.RepoAlias
 	return bound, nil

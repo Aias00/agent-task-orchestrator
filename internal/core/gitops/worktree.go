@@ -19,7 +19,7 @@ func (r *Repository) policy(ctx context.Context, wt ports.Worktree) (ports.Froze
 	if err != nil {
 		return spec, err
 	}
-	if spec.Base != wt.Base || spec.Repo.Key != wt.Task.Repository.Key {
+	if spec.Base != wt.Base {
 		return spec, failure(ports.ErrBindingChanged, "frozen worktree policy does not match")
 	}
 	for _, link := range spec.SharedEnvironmentLinks {
@@ -95,27 +95,13 @@ func verifyRoot(ctx context.Context, root string, repoKey ports.RepoKey) error {
 	return nil
 }
 
-// VerifyRepository checks that the authorized repository root and Git common
-// directory still match before a keyed submission reserves a journal row.
+// VerifyRepository is an explicit operator diagnostic. Task admission
+// and placement do not depend on this probe.
 func (r *Repository) VerifyRepository(ctx context.Context, repo ports.Repository) error {
 	if !filepath.IsAbs(repo.Root) || !filepath.IsAbs(string(repo.Key)) {
 		return failure(ports.ErrBindingChanged, "invalid task worktree binding")
 	}
 	return verifyRoot(ctx, repo.Root, repo.Key)
-}
-
-func (r *Repository) VerifyCommit(ctx context.Context, repo ports.Repository, commit ports.GitOID) error {
-	if err := r.VerifyRepository(ctx, repo); err != nil {
-		return err
-	}
-	if !oidPattern.MatchString(string(commit)) {
-		return failure(ports.ErrBindingChanged, "invalid handoff commit")
-	}
-	resolved, err := gitText(ctx, repo.Root, nil, "rev-parse", "--verify", string(commit)+"^{commit}")
-	if err != nil || resolved != string(commit) {
-		return failure(ports.ErrBaseCommitUnavailable, "handoff commit is unavailable")
-	}
-	return nil
 }
 
 func (r *Repository) Create(ctx context.Context, task ports.TaskBinding, spec ports.FrozenSpec) (ports.Worktree, error) {
@@ -127,18 +113,12 @@ func (r *Repository) Create(ctx context.Context, task ports.TaskBinding, spec po
 	if !oidPattern.MatchString(string(spec.Base)) {
 		return wt, failure(ports.ErrBindingChanged, "invalid task worktree base")
 	}
-	if spec.Repo.Key != task.Repository.Key || spec.Repo.Root != task.Repository.Root {
-		return wt, failure(ports.ErrBindingChanged, "requested repository differs from frozen placement")
-	}
 	for _, link := range spec.SharedEnvironmentLinks {
 		if link != ".venv" && link != "venv" && link != "node_modules" {
 			return wt, failure(ports.ErrInvalidSpec, "invalid shared environment link")
 		}
 	}
 	root := task.Repository.Root
-	if err := verifyRoot(ctx, root, task.Repository.Key); err != nil {
-		return wt, err
-	}
 	var storage WorktreeStorage
 	if r.LocalStorage != nil {
 		storage, err = r.LocalStorage.reserve(task, filepath.Join(r.WorktreesDir, string(id)))
@@ -166,10 +146,7 @@ func (r *Repository) Create(ctx context.Context, task ports.TaskBinding, spec po
 	if err != nil {
 		return wt, err
 	}
-	base, err := gitText(ctx, root, env, "rev-parse", "--verify", string(spec.Base)+"^{commit}")
-	if err != nil || base != string(spec.Base) {
-		return wt, failure(ports.ErrBaseCommitUnavailable, "frozen base commit is unavailable")
-	}
+	base := string(spec.Base)
 	ref, code, err := gitLimit(ctx, root, env, nil, 4096, "rev-parse", "--verify", "--quiet", branchRef(id))
 	if err != nil && code != 1 {
 		return wt, err
@@ -231,8 +208,21 @@ func (r *Repository) Create(ctx context.Context, task ports.TaskBinding, spec po
 }
 
 func (r *Repository) Verify(ctx context.Context, wt ports.Worktree) (ports.Worktree, error) {
-	verified, _, err := r.verifyLinkedWorktree(ctx, wt)
-	return verified, err
+	current, _, err := readWorktree(ctx, wt)
+	return current, err
+}
+
+// Read the metadata the worker needs directly from the selected checkout.
+// An explicit gitfile prevents Git from walking up to a different repository.
+func readWorktree(ctx context.Context, wt ports.Worktree) (ports.Worktree, string, error) {
+	data, err := gitText(ctx, wt.Path, nil, "--git-dir="+filepath.Join(wt.Path, ".git"), "rev-parse", "--absolute-git-dir", "HEAD")
+	dir, head, _ := strings.Cut(data, "\n")
+	if err != nil || !filepath.IsAbs(dir) || !oidPattern.MatchString(head) {
+		return wt, "", failure(ports.ErrBindingChanged, "worktree HEAD is unavailable")
+	}
+	oid := ports.GitOID(head)
+	wt.Head = &oid
+	return wt, dir, nil
 }
 
 func (r *Repository) verifyLinkedWorktree(ctx context.Context, wt ports.Worktree) (ports.Worktree, string, error) {
@@ -291,7 +281,7 @@ func (r *Repository) remove(ctx context.Context, wt ports.Worktree, strict bool)
 	if _, err := os.Lstat(wt.Path); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	if _, err := r.Verify(ctx, wt); err != nil {
+	if _, _, err := r.verifyLinkedWorktree(ctx, wt); err != nil {
 		return err
 	}
 	root := wt.Task.Repository.Root

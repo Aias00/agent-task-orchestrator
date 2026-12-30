@@ -129,7 +129,7 @@ func TestNormalizeSpecGolden(t *testing.T) {
 
 func ptr[T any](v T) *T { return &v }
 
-type fixtureExec struct{ root, common string }
+type fixtureExec struct{ root string }
 
 func (f fixtureExec) Start(context.Context, ports.ExecRequest, ports.ExecHooks) (ports.ChildProcess, error) {
 	return nil, Error(ports.ErrInternal, nil)
@@ -141,14 +141,9 @@ func (f fixtureExec) Run(_ context.Context, request ports.ExecRequest, _ ports.E
 	}
 	var output string
 	switch {
-	case slices.Contains(request.Argv, "--is-bare-repository"):
-		output = "false\n" + f.common + "\n"
-	case slices.Contains(request.Argv, "worktree"):
-		output = "worktree " + f.root + "\x00\x00"
-	case slices.Contains(request.Argv, string(fixtureBase)+"^{commit}"), slices.Contains(request.Argv, "HEAD^{commit}"):
-		output = string(fixtureBase) + "\n"
-	case slices.Contains(request.Argv, string(fixtureBase)+"^{tree}"):
-		output = string(fixtureTree) + "\n"
+	case slices.Contains(request.Argv, "--format=%H%n%T") &&
+		(slices.Contains(request.Argv, string(fixtureBase)+"^{commit}") || slices.Contains(request.Argv, "HEAD^{commit}")):
+		output = string(fixtureBase) + "\n" + string(fixtureTree) + "\n"
 	case slices.Contains(request.Argv, string(fixtureBase)+":docs/规则.md"):
 		output = "0000000000000000000000000000000000000003\n"
 	case slices.Contains(request.Argv, "cat-file"):
@@ -170,7 +165,7 @@ func fixtureCodec(t *testing.T) (Codec, ports.Repository) {
 	if err := os.Mkdir(common, 0700); err != nil {
 		t.Fatal(err)
 	}
-	return Codec{Exec: fixtureExec{root, common}, ATOHome: t.TempDir()}, ports.Repository{Alias: "demo", Root: root, Key: ports.RepoKey(common)}
+	return Codec{Exec: fixtureExec{root}, ATOHome: t.TempDir()}, ports.Repository{Alias: "demo", Root: root, Key: ports.RepoKey(common)}
 }
 
 func TestReplayFrozenTask(t *testing.T) {

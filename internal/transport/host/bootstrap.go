@@ -382,9 +382,6 @@ func repositoriesFromEnv(ctx context.Context, codec contract.Codec) (map[ports.R
 		if err != nil {
 			return nil, err
 		}
-		if key := os.Getenv("ATO_REPO_KEY"); key != "" && key != string(repo.Key) {
-			return nil, contract.Error(ports.ErrBindingChanged, nil)
-		}
 		repo.Alias = alias
 		out[alias] = repo
 	}

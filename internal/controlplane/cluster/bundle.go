@@ -197,9 +197,6 @@ func (s Bundles) ExportBundle(ctx context.Context, repo ports.Repository, m port
 		return m, err
 	}
 	defer lease.Release()
-	if err = verifyRepository(ctx, repo); err != nil {
-		return m, err
-	}
 	index := s.path(bindingID, ".export.json")
 	old, err := os.ReadFile(index)
 	if err == nil {
@@ -411,9 +408,6 @@ func (s Bundles) CheckBundle(ctx context.Context, repo ports.Repository, m ports
 		if err != nil || int64(len(data)) != m.Bytes || contract.SHA256(data) != m.Digest {
 			return out, invalidBundle()
 		}
-		if err = verifyRepository(ctx, repo); err != nil {
-			return out, err
-		}
 		if err = checkBundleRef(ctx, repo, m, w.Ref); err != nil {
 			return out, err
 		}
@@ -424,9 +418,6 @@ func (s Bundles) CheckBundle(ctx context.Context, repo ports.Repository, m ports
 		return out, err
 	}
 	if published {
-		if err = verifyRepository(ctx, repo); err != nil {
-			return out, err
-		}
 		ref := "refs/ato/workflow-imports/" + string(m.ID)
 		if err := checkBundleRef(ctx, repo, m, ref); err != nil {
 			return out, err
@@ -470,9 +461,6 @@ func (s Bundles) PublishBundle(ctx context.Context, repo ports.Repository, m por
 		return out, err
 	}
 	defer l.Release()
-	if err = verifyRepository(ctx, repo); err != nil {
-		return out, err
-	}
 	ref := "refs/ato/workflow-imports/" + string(m.ID)
 	if known, err := s.publishedMarker(m); err != nil || known {
 		if err != nil {

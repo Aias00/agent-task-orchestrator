@@ -7,14 +7,14 @@ import (
 	"os"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/cluster"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/gitops"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/runtime"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 )
 
@@ -153,11 +153,6 @@ func (h *RuntimeHost) ValidatePlacement(ctx context.Context, spec ports.FrozenSp
 			if err := gitops.VerifyWorkspace(ctx, spec.Repo); err != nil {
 				return err
 			}
-		}
-	} else {
-		current, err := (contract.Codec{Exec: adapter.Exec, ATOHome: h.Queries.Layout.Home}).ResolveRepository(ctx, spec.Repo.Root)
-		if err != nil || !repoMatches(current, spec.Repo) {
-			return contract.Error(ports.ErrBindingChanged, nil)
 		}
 	}
 	return adapter.ValidatePlacement(ctx, spec, verificationOnly)

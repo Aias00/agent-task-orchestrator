@@ -8,8 +8,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/gitops"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 )
@@ -32,6 +32,11 @@ func WorkerDoctor(ctx context.Context, layout Layout, versions bool) (ports.Doct
 	if os.Getenv("ATO_REPO_ROOT") != "" {
 		repos, err := repositoriesFromEnv(ctx, codec)
 		state, next := ports.WorkerPassed, "none"
+		for _, repo := range repos {
+			if err == nil {
+				err = (&gitops.Repository{}).VerifyRepository(ctx, repo)
+			}
+		}
 		if err != nil || len(repos) == 0 {
 			state, next = ports.WorkerFailedState, "check_repository"
 		}

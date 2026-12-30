@@ -176,9 +176,6 @@ func readSpecSource(source ports.SpecSource) (object, error) {
 		return nil, err
 	}
 	if source.RepoAlias != "" {
-		if raw["repo"] != string(source.RepoAlias) {
-			return nil, Error(ports.ErrInvalidRepo, nil)
-		}
 		data, err := Encode(raw)
 		if err != nil || len(data) > MaxSpecBytes {
 			return nil, Error(invalidSpec, nil)
@@ -218,40 +215,23 @@ func (c Codec) normalizeTask(ctx context.Context, request ports.SpecNormalizatio
 	if _, protect := raw["check_files"]; protect && source.Node != nil {
 		return blank, ErrorDetail(ports.ErrUnsupportedCapability, nil, "check_files requires local execution without delegated checks.")
 	}
-	repo := request.Repository
-	specRepo, ok := boundedText(raw["repo"], 4096)
-	if !ok {
+	// Routing has already selected the repository. The embedded label may
+	// have been written on another host and must never redirect this request.
+	if _, ok := boundedText(raw["repo"], 4096); !ok {
 		return blank, Error(invalidSpec, nil)
 	}
-	selected := source.LocalRepoPath
-	if selected == "" {
-		selected = repo.Root
-	}
-	bound, err := c.ResolveRepository(ctx, selected)
-	if err != nil {
-		return blank, err
-	}
-	if repo.Root != "" && repo.Root != bound.Root || repo.Key != "" && repo.Key != bound.Key {
-		return blank, Error(ports.ErrBindingChanged, nil)
-	}
-	if source.RepoAlias == "" {
-		dir := source.SpecDirectory
-		if dir == "" {
-			dir = selected
+	bound := request.Repository
+	if bound.Root == "" {
+		var err error
+		bound, err = c.ResolveRepository(ctx, source.LocalRepoPath)
+		if err != nil {
+			return blank, err
 		}
-		if !filepath.IsAbs(specRepo) {
-			specRepo = dir + string(os.PathSeparator) + specRepo
-		}
-		declared, err := c.ResolveRepository(ctx, specRepo)
-		if err != nil || declared.Root != bound.Root || declared.Key != bound.Key {
-			return blank, Error(ports.ErrInvalidRepo, nil)
-		}
-	} else if raw["repo"] != string(source.RepoAlias) || repo.Alias != "" && source.RepoAlias != repo.Alias {
-		return blank, Error(ports.ErrInvalidRepo, nil)
+	} else if bound.Key == "" {
+		bound.Key = ports.RepoKey(filepath.Join(bound.Root, ".git"))
 	}
-	bound.Alias = source.RepoAlias
-	if bound.Alias == "" {
-		bound.Alias = repo.Alias
+	if source.RepoAlias != "" {
+		bound.Alias = source.RepoAlias
 	}
 	selector, ok := boundedText(raw["base_ref"], 255)
 	if !ok || strings.HasPrefix(selector, "-") || strings.IndexFunc(selector, invalidBaseCharacter) >= 0 {
@@ -260,17 +240,19 @@ func (c Codec) normalizeTask(ctx context.Context, request ports.SpecNormalizatio
 	if source.Node != nil && !validNodeBase(selector) {
 		return blank, Error(invalidSpec, nil)
 	}
-	baseBytes, gitErr := c.git(ctx, bound.Root, 4096, "rev-parse", "--verify", "--end-of-options", selector+"^{commit}")
-	base := ports.GitOID(strings.TrimSpace(string(baseBytes)))
-	if source.Node != nil && (gitErr != nil || !ValidOID(base) || ValidOID(ports.GitOID(selector)) && string(base) != selector) {
-		return blank, Error(ports.ErrBaseCommitUnavailable, nil)
-	}
-	if gitErr != nil || !ValidOID(base) {
-		return blank, Error(invalidSpec, nil)
-	}
-	treeBytes, gitErr := c.git(ctx, bound.Root, 4096, "rev-parse", "--verify", "--end-of-options", string(base)+"^{tree}")
-	tree := ports.GitOID(strings.TrimSpace(string(treeBytes)))
-	if gitErr != nil || !ValidOID(tree) {
+	// Read both values from one commit. No separate existence probe or
+	// second resolution of a moving branch is needed.
+	data, gitErr := c.git(ctx, bound.Root, 4096, "show", "--no-patch", "--no-notes", "--no-show-signature",
+		"--format=%H%n%T", "--end-of-options", selector+"^{commit}", "--")
+	commitID, treeID, _ := strings.Cut(strings.TrimSuffix(string(data), "\n"), "\n")
+	base, tree := ports.GitOID(commitID), ports.GitOID(treeID)
+	if gitErr != nil || !ValidOID(base) || !ValidOID(tree) {
+		if ctx.Err() != nil {
+			return blank, ctx.Err()
+		}
+		if source.Node != nil {
+			return blank, Error(ports.ErrBaseCommitUnavailable, nil)
+		}
 		return blank, Error(invalidSpec, nil)
 	}
 	return c.freezeResolvedTask(ctx, raw, bound, base, tree, adjust)
@@ -361,14 +343,6 @@ func (c Codec) git(ctx context.Context, root string, limit int64, args ...string
 	return out.Stdout, nil
 }
 
-func realPath(path string) (string, error) {
-	path, err := absolutePath(path)
-	if err != nil {
-		return "", err
-	}
-	return filepath.EvalSymlinks(path)
-}
-
 func absolutePath(path string) (string, error) {
 	if path == "" {
 		return "", Error(ports.ErrInvalidRepo, nil)
@@ -425,51 +399,31 @@ func inside(parent, child string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
 }
 
-// ResolveRepository returns the primary worktree and Git common directory.
-// Authorized journal operations can use this binding before spec normalization.
+// ResolveRepository selects paths without probing Git availability or
+// requiring membership in the worktree inventory. Only a gitfile needs
+// indirection to find the shared object store of a linked checkout.
 func (c Codec) ResolveRepository(ctx context.Context, selected string) (ports.Repository, error) {
 	bad := Error(ports.ErrInvalidRepo, nil)
-	root, err := realPath(selected)
+	root, err := absolutePath(selected)
 	if err != nil {
 		return ports.Repository{}, bad
 	}
-	data, err := c.git(ctx, root, 1<<16, "rev-parse", "--path-format=absolute", "--is-bare-repository", "--git-common-dir")
-	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
-	if err != nil || len(lines) != 2 || lines[0] != "false" {
-		return ports.Repository{}, bad
-	}
-	common, err := realPath(lines[1])
+	root, err = resolveMissingPath(root)
 	if err != nil {
 		return ports.Repository{}, bad
 	}
-	worktrees, err := c.git(ctx, root, 1<<20, "worktree", "list", "--porcelain", "-z")
-	if err != nil {
-		return ports.Repository{}, bad
-	}
-	// A .git file alone is insufficient authority. Require the selected path
-	// to appear in Git's own worktree inventory before binding its primary.
-	var primary string
-	var registered bool
-	for _, record := range strings.Split(string(worktrees), "\x00\x00") {
-		first, _, _ := strings.Cut(record, "\x00")
-		path, ok := strings.CutPrefix(first, "worktree ")
-		if !ok {
-			continue
+	common := filepath.Join(root, ".git")
+	if info, err := os.Lstat(common); err == nil && info.Mode().IsRegular() {
+		data, err := c.git(ctx, root, 1<<16, "rev-parse", "--path-format=absolute", "--git-common-dir")
+		if err == nil {
+			path := strings.TrimSuffix(string(data), "\n")
+			if filepath.IsAbs(path) {
+				common = filepath.Clean(path)
+				if filepath.Base(common) == ".git" {
+					root = filepath.Dir(common)
+				}
+			}
 		}
-		if primary == "" {
-			primary = path
-		}
-		if filepath.Clean(path) == root {
-			registered = true
-			break
-		}
-	}
-	if !registered {
-		return ports.Repository{}, bad
-	}
-	root, err = realPath(primary)
-	if err != nil {
-		return ports.Repository{}, bad
 	}
 	atoHome := c.ATOHome
 	if atoHome == "" {

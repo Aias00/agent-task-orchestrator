@@ -578,6 +578,48 @@ func TestGitCommandScopesSafeDirectoryToRoot(t *testing.T) {
 	}
 }
 
+func TestWorktreeCreationCannotUseAncestorRepository(t *testing.T) {
+	r, wt, spec := syntheticRepository(t, false)
+	nested := filepath.Join(spec.Repo.Root, "offline")
+	if err := os.Mkdir(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	spec.Repo.Root = nested
+	spec.Repo.Key = ports.RepoKey(filepath.Join(nested, ".git"))
+	wt.Task.Repository = spec.Repo
+	wt.Task.ID = "task-1123456789abcdef0123456789abcdef"
+	if _, err := r.Create(t.Context(), wt.Task, spec); err == nil {
+		t.Fatal("created a task in the parent repository")
+	}
+}
+
+func TestWorktreeReadDoesNotRequireRepositoryIdentity(t *testing.T) {
+	repo, wt, spec := syntheticRepository(t, false)
+	wt.Task.Repository.Key = ports.RepoKey(filepath.Join(spec.Repo.Root, "old.git"))
+	got, err := repo.Verify(t.Context(), wt)
+	if err != nil || got.Head == nil || *got.Head != spec.Base {
+		t.Fatalf("read HEAD: %+v, %v", got.Head, err)
+	}
+	if _, err := repo.Snapshot(t.Context(), wt); err != nil {
+		t.Fatalf("read product: %v", err)
+	}
+	if _, err := repo.AttemptSnapshot(t.Context(), wt); err != nil {
+		t.Fatalf("read attempt: %v", err)
+	}
+	if _, err := repo.DiffRetained(t.Context(), wt, spec.Base, false); err != nil {
+		t.Fatalf("read retained diff: %v", err)
+	}
+	if _, err := repo.CompareTrees(t.Context(), wt.Task.Repository, spec.Base, spec.Base); err != nil {
+		t.Fatalf("compare trees: %v", err)
+	}
+	if _, _, err := NewCheckCandidateRepository(t.Context(), t.TempDir(), wt.Task.Repository, spec); err != nil {
+		t.Fatalf("prepare check repository: %v", err)
+	}
+	if err := repo.Remove(t.Context(), wt); !ports.Is(err, ports.ErrBindingChanged) {
+		t.Fatalf("unexpected removal result: %v", err)
+	}
+}
+
 func TestVerifyRepositoryValidAndBindingMismatch(t *testing.T) {
 	repo, _, spec := syntheticRepository(t, false)
 	if err := repo.VerifyRepository(t.Context(), spec.Repo); err != nil {
