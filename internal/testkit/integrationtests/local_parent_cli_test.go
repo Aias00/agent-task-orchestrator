@@ -191,6 +191,12 @@ func TestParentValidateEvidencePlan(t *testing.T) {
 		reply := validate(t, spec, "")
 		fields := decode[map[string]json.RawMessage](t, reply.Data)
 		delete(fields, "evidence_plan")
+		comparisons := decode[[]contract.ChildComparison](t, fields["scope_comparisons"])
+		if len(comparisons) != 1 || comparisons[0].Left != "alpha" || comparisons[0].Right != "beta" ||
+			comparisons[0].Status != "scope_unknown" || !comparisons[0].ReadScopeUnknown || len(comparisons[0].Overlaps) != 0 {
+			t.Fatalf("unexpected comparison for undeclared scopes: %+v", comparisons)
+		}
+		delete(fields, "scope_comparisons")
 		wantKeys := []string{"valid", "role", "repo", "spec_sha256", "base_commit", "max_parallel",
 			"execution_policy", "execution_deadline", "backend", "order", "dependency_graph",
 			"intervention_destination", "intervention_next_step"}
