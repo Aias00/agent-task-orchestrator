@@ -91,6 +91,7 @@ export function cardOrder(a: Card, b: Card, sort: BoardSort, locale = 'zh-CN') {
 export interface PlannedHandoff {
    provider_child_key: string;
    consumer_child_key: string;
+   relation?: 'direct' | 'ancestor';
    deliverable: string | null;
    status: 'coarse' | 'declared' | 'unassigned';
    available_when: 'provider_passed' | null;
@@ -100,8 +101,21 @@ export interface PlannedHandoff {
 export interface ValidationPreview extends SubmissionNotice {
    valid: boolean;
    role?: string;
+   repo?: string;
+   backend?: string;
+   base_commit?: string;
+   spec_sha256?: string;
+   max_parallel?: number;
+   acceptance?: { id: string; checks?: string[][]; requires_loopback?: boolean; precheck?: boolean }[];
+   evidence_plan?: {
+      criterion_id: string;
+      kind: string;
+      description: string;
+      status: 'child_mapped' | 'final_only' | 'unmapped';
+      contributions: { child_key: string; criterion_id: string; kind: string }[];
+   }[];
    dependency_graph?: {
-      nodes: { child_key: string; depends_on: string[]; deliverables: string[]; execution_node_id?: string }[];
+      nodes: { child_key: string; depends_on: string[]; deliverables: string[]; execution_node_id?: string; spec_sha256?: string }[];
       handoffs: PlannedHandoff[];
    };
    preflight?: PreflightSummary;

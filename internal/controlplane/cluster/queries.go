@@ -66,6 +66,9 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 			}
 			return &observed
 		}
+		if q.Overview {
+			p.RequirementChecks = make(map[string]ports.RequirementVerification)
+		}
 		out.RequirementCoverage = parent.ReadRequirementCoverage(ctx, *p, s.Authority, s.Auth, c, observeEvidence)
 		if q.Overview {
 			rejection := parent.ReadFinalReviewRejection(ctx, *p, s.Authority, s.Auth, c, observeEvidence)

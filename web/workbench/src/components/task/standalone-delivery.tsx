@@ -172,26 +172,7 @@ export function StandaloneDeliveryEvidence({ detail, delivery, target, selectedR
             </div>}
             {!targets.length && <p>{t(Array.isArray(local?.delivery_reminders) && !local.offline ? 'deliveryTargetUndeclared' : 'deliveryTargetUnknown')}</p>}
             <p className={recordClass}>{t('deliveryExternalScope')}</p>
-            {!!reports?.length && <p className={recordClass}>{t('deliveryPRScope')}</p>}
-            {reports?.length ? <ul className="space-y-2">
-               {reports.map((report) => {
-                  const href = deliveryReportURL(report.url);
-                  const destination = [report.provider, report.repository, [report.base, report.commit].filter(Boolean).join('@')].filter(Boolean).join(' · ');
-                  return <li key={report.source + '/' + report.ref}>
-                     <p>{report.actor ? t('deliveryReportedBy', { actor: report.actor }) : t('deliveryReporterUnknown')}
-                        {destination && <> · <span className="break-all">{destination}</span></>}
-                        {report.state && <> · {localizedLabel({ merged: 'deliveryMerged', open: 'deliveryOpen', closed: 'deliveryClosed' }, report.state, t)}</>}
-                     </p>
-                     {report.source === 'historical_vcs' && <p>{t('deliveryPRHead')}</p>}
-                     {report.source === 'historical_vcs' && report.state === 'merged' && report.commit &&
-                        <p>{t('deliveryMergeCommit')} · {report.commit}</p>}
-                     {href && <p><a href={href} rel="noreferrer" className={`break-all ${linkClass}`}>{report.url}</a></p>}
-                     {report.error && <p className="whitespace-pre-wrap">{report.error}</p>}
-                     <p className={recordClass}>{localizedLabel(reportSources, report.source, t)} · {formatTime(report.at)} · {report.ref}</p>
-                  </li>;
-               })}
-            </ul> : <p>{t(reports ? 'deliveryReportsMissing' : 'deliveryUnavailable')}</p>}
-            {!!reports?.length && <a className={`${recordClass} ${linkClass}`} href={data.taskReadHref(target, '/delivery-facts')}>{t('deliveryReportRecords')}</a>}
+            <DeliveryReports reports={reports} data={data} target={target} />
          </EvidenceRow>
          <EvidenceRow title={t('deliveryWorktree')} scope={t('deliveryTaskScope')}>
             <p>{worktreeState && Object.hasOwn(worktreeStates, worktreeState) ? localizedLabel(worktreeStates, worktreeState, t) : t('deliveryUnavailable')}</p>
@@ -213,4 +194,32 @@ export function StandaloneDeliveryEvidence({ detail, delivery, target, selectedR
          </EvidenceRow>
       </dl>
    </section>;
+}
+
+export function DeliveryReports({ reports, data, target }: {
+   reports: StandaloneDelivery['reports']; data: WorkbenchData; target: Target;
+}) {
+   const { t, formatTime } = useLocale();
+   return <>
+      {!!reports?.length && <p className={recordClass}>{t('deliveryPRScope')}</p>}
+      {reports?.length ? <ul className="space-y-2">
+         {reports.map((report) => {
+            const href = deliveryReportURL(report.url);
+            const destination = [report.provider, report.repository, [report.base, report.commit].filter(Boolean).join('@')].filter(Boolean).join(' · ');
+            return <li key={report.source + '/' + report.ref}>
+               <p>{report.actor ? t('deliveryReportedBy', { actor: report.actor }) : t('deliveryReporterUnknown')}
+                  {destination && <> · <span className="break-all">{destination}</span></>}
+                  {report.state && <> · {localizedLabel({ merged: 'deliveryMerged', open: 'deliveryOpen', closed: 'deliveryClosed' }, report.state, t)}</>}
+               </p>
+               {report.source === 'historical_vcs' && <p>{t('deliveryPRHead')}</p>}
+               {report.source === 'historical_vcs' && report.state === 'merged' && report.commit &&
+                  <p>{t('deliveryMergeCommit')} · {report.commit}</p>}
+               {href && <p><a href={href} rel="noreferrer" className={`break-all ${linkClass}`}>{report.url}</a></p>}
+               {report.error && <p className="whitespace-pre-wrap">{report.error}</p>}
+               <p className={recordClass}>{localizedLabel(reportSources, report.source, t)} · {formatTime(report.at)} · {report.ref}</p>
+            </li>;
+         })}
+      </ul> : <p>{t(reports ? 'deliveryReportsMissing' : 'deliveryUnavailable')}</p>}
+      {!!reports?.length && <a className={`${recordClass} ${linkClass}`} href={data.taskReadHref(target, '/delivery-facts')}>{t('deliveryReportRecords')}</a>}
+   </>;
 }

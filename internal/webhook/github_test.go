@@ -308,6 +308,65 @@ func TestGitHubWebhookAdmissionSubmitAndWriteback(t *testing.T) {
 	}
 }
 
+func TestGitHubIssueIdentityAcrossRepositories(t *testing.T) {
+	t.Setenv("ATO_GITHUB_TEST_SECRET", githubTestSecret)
+	t.Setenv("ATO_GITHUB_TEST_TOKEN", githubTestToken)
+	repos := make(map[string]githubRepoEntry)
+	for _, alias := range []string{"demo", "guide"} {
+		spec := strings.Replace(githubIssueSpec, `"repo": "demo"`, `"repo": "`+alias+`"`, 1)
+		repos["acme/"+alias] = githubRepoEntry{Repo: alias, Senders: []string{"alice"},
+			Triggers: githubTriggers{IssueLabel: &githubLabelTrigger{Labels: []string{"ato:run"}, Spec: json.RawMessage(spec)}}}
+	}
+	gh, err := compileGitHub(githubConfig{WebhookSecretEnv: "ATO_GITHUB_TEST_SECRET",
+		TokenEnv: "ATO_GITHUB_TEST_TOKEN", Repositories: repos})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const endpoint = "http://127.0.0.1:8765/api/v1/tasks"
+	dir := filepath.Join(t.TempDir(), "state")
+	db := openFixtureStore(t, dir, endpoint)
+	recv, err := openGitHubReceiver(db, gh, newSubmitter(endpoint, webhooktest.BearerToken), webhooktest.BearerToken, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Same issue number, same delivery ID across repositories, then a
+	// separate delivery for a changed requirement in the original repo.
+	for _, event := range []struct{ id, body string }{
+		{"initial", githubIssueLabelBody}, {"initial", githubIssueLabelBody},
+		{"initial", strings.ReplaceAll(githubIssueLabelBody, "acme/demo", "acme/guide")},
+		{"addition", strings.Replace(githubIssueLabelBody, "Steps to reproduce", "Also document count", 1)},
+	} {
+		if rec := githubPost(t, recv, "issues", event.id, event.body, true); rec.Code != http.StatusOK {
+			t.Fatalf("delivery %s returned %d", event.id, rec.Code)
+		}
+	}
+	req := httptest.NewRequest(http.MethodGet, "/manage/github/associations", nil)
+	req.Header.Set("Authorization", "Bearer "+webhooktest.BearerToken)
+	rec := httptest.NewRecorder()
+	recv.ServeHTTP(rec, req)
+	var result struct{ Associations []githubAssociationView }
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &result) != nil || len(result.Associations) != 3 {
+		t.Fatalf("unexpected associations: %d %s", rec.Code, rec.Body)
+	}
+	expected := map[string]bool{"demo/initial": true, "guide/initial": true, "demo/addition": true}
+	for _, row := range result.Associations {
+		key := row.RepoAlias + "/" + row.DeliveryID
+		if !expected[key] || row.FullName != "acme/"+row.RepoAlias || row.SubjectNumber != 7 || row.TaskID != "" {
+			t.Fatalf("wrong issue association: %+v", row)
+		}
+		delete(expected, key)
+	}
+	jobs := statusFixture(t, dir)
+	if len(jobs) != 3 {
+		t.Fatalf("unexpected admission count: %d", len(jobs))
+	}
+	for _, j := range jobs {
+		if j.State != pending || j.ConflictCount != 0 {
+			t.Fatalf("duplicate or changed issue crossed deliveries: %+v", j)
+		}
+	}
+}
+
 func TestGitHubCommentAndPullRequestTriggers(t *testing.T) {
 	ctx := context.Background()
 	dir := filepath.Join(t.TempDir(), "state")
@@ -412,6 +471,14 @@ func TestGitHubTemplateUnavailablePlaceholderRejected(t *testing.T) {
 }
 
 func TestGitHubWritebackPartialFailureReusesComment(t *testing.T) {
+	testGitHubWritebackFailure(t, false)
+}
+
+func TestGitHubWritebackMissingCreateReceipt(t *testing.T) {
+	testGitHubWritebackFailure(t, true)
+}
+
+func testGitHubWritebackFailure(t *testing.T, missingCreateReceipt bool) {
 	ctx := context.Background()
 	dir := filepath.Join(t.TempDir(), "state")
 	endpoint := "http://127.0.0.1:8765/api/v1/tasks"
@@ -435,11 +502,16 @@ func TestGitHubWritebackPartialFailureReusesComment(t *testing.T) {
 		t.Fatal(err)
 	}
 	commentPosts, labelPosts := 0, 0
-	failLabel := true
+	failLabel := !missingCreateReceipt
 	recv.writer = &githubWriter{token: "writeback-token", apiBase: "https://api.github.test", client: &http.Client{Transport: staticTransport(func(req *http.Request) (*http.Response, error) {
 		w := httptest.NewRecorder()
 		if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/comments") {
 			commentPosts++
+			if missingCreateReceipt && commentPosts == 1 {
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte("{"))
+				return w.Result(), nil
+			}
 			writeJSON(w, map[string]any{"id": 777})
 			return w.Result(), nil
 		}
@@ -469,6 +541,26 @@ func TestGitHubWritebackPartialFailureReusesComment(t *testing.T) {
 	poll := &githubWorker{recv: recv, now: func() time.Time { return now.Add(30 * time.Second) }}
 	if err := poll.poll(ctx); err != nil {
 		t.Fatalf("first poll: %v", err)
+	}
+	if missingCreateReceipt {
+		// The provider may have created a comment. Without its ID the
+		// receiver cannot certify a successful writeback or apply labels.
+		var comment, state string
+		var done bool
+		if err := db.db.QueryRowContext(ctx, `SELECT comment_id, last_state, done FROM github_tasks WHERE delivery_id='delivery-partial'`).
+			Scan(&comment, &state, &done); err != nil {
+			t.Fatal(err)
+		}
+		if commentPosts != 1 || labelPosts != 0 || comment != "" || state != "" || done {
+			t.Fatalf("uncertain comment acknowledged: posts=%d labels=%d id=%q state=%q done=%t", commentPosts, labelPosts, comment, state, done)
+		}
+		// Count the next poll without making duplicate POSTs a requirement.
+		poll.now = func() time.Time { return now.Add(2 * time.Minute) }
+		if err := poll.poll(ctx); err != nil {
+			t.Fatalf("second poll: %v", err)
+		}
+		t.Logf("missing create receipt after two polls: comment POST=%d, label POST=%d", commentPosts, labelPosts)
+		return
 	}
 	poll.now = func() time.Time { return now.Add(2 * time.Minute) }
 	if err := poll.poll(ctx); err != nil {

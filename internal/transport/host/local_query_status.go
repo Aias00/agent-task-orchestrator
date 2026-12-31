@@ -58,6 +58,9 @@ func (q *LocalQueries) statusTarget(ctx context.Context, c ports.Caller, req por
 					}
 					return member.Observation
 				}
+				if req.Overview {
+					p.RequirementChecks = make(map[string]ports.RequirementVerification)
+				}
 				coverage := parent.ReadRequirementCoverage(ctx, p, q.Parent.Service.Authority, q.Auth, c, observeEvidence)
 				if req.Overview {
 					rejection := parent.ReadFinalReviewRejection(ctx, p, q.Parent.Service.Authority, q.Auth, c, observeEvidence)

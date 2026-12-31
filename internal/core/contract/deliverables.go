@@ -75,12 +75,16 @@ func ParentDependencyGraph(parent ports.ParentDefinition) (ports.JSONDocument, e
 	for _, child := range parent.Children {
 		node := object{"child_key": child.Name, "depends_on": append([]string{}, child.DependsOn...),
 			"deliverables": append([]string{}, child.Deliverables...)}
+		// Compare normalized drafts without returning worker instructions.
+		if ValidSHA(child.Spec.Digest) {
+			node["spec_sha256"] = child.Spec.Digest
+		}
 		if child.Execution != nil {
 			node["execution_node_id"] = *child.Execution
 		}
 		nodes = append(nodes, node)
 		for _, planned := range ChildPlannedHandoffs(child, deliverables) {
-			row := object{"provider_child_key": planned.Provider, "consumer_child_key": planned.Consumer,
+			row := object{"provider_child_key": planned.Provider, "consumer_child_key": planned.Consumer, "relation": planned.Relation,
 				"deliverable": planned.Deliverable, "available_when": planned.AvailableWhen, "status": planned.Status}
 			if planned.Hint != "" {
 				row["hint"] = planned.Hint
@@ -103,7 +107,10 @@ func ChildPlannedHandoffs(child ports.ChildDefinition, visible map[string][]stri
 			continue
 		}
 		declared[ref.ChildKey] = true
-		row := ports.PlannedHandoff{Provider: ref.ChildKey, Consumer: child.Name, Deliverable: &ref.Deliverable}
+		row := ports.PlannedHandoff{Provider: ref.ChildKey, Consumer: child.Name, Deliverable: &ref.Deliverable, Relation: "ancestor"}
+		if slices.Contains(child.DependsOn, ref.ChildKey) {
+			row.Relation = "direct"
+		}
 		if slices.Contains(outputs, ref.Deliverable) {
 			row.Status, row.AvailableWhen = "declared", &passed
 		} else {
@@ -115,7 +122,7 @@ func ChildPlannedHandoffs(child ports.ChildDefinition, visible map[string][]stri
 	for _, dep := range child.DependsOn {
 		if _, allowed := visible[dep]; allowed && !declared[dep] {
 			handoffs = append(handoffs, ports.PlannedHandoff{Provider: dep, Consumer: child.Name,
-				Status: "coarse", AvailableWhen: &passed,
+				Relation: "direct", Status: "coarse", AvailableWhen: &passed,
 				Hint: "Declare a deliverable and consumes reference if this dependency waits for a specific interface or artifact."})
 		}
 	}

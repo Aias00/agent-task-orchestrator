@@ -43,13 +43,20 @@ func parentDependencyIndex(parent ports.ParentSnapshot) ParentDependencyIndex {
 		for _, input := range definition.Consumes {
 			deliverables[input.ChildKey] = append(deliverables[input.ChildKey], input.Deliverable)
 		}
+		unknown := false
 		for _, key := range definition.DependsOn {
 			provider, visible := members[key]
+			if !visible && unknown {
+				continue
+			}
+			unknown = unknown || !visible
 			edge := DependencyEdge{Status: "unknown", Gap: "upstream_unknown"}
 			if visible {
 				edge = dependencyPeer(provider)
 				edge.Deliverables = deliverables[key]
 				switch {
+				case inputGap(provider):
+					edge.Gap = "input_pending"
 				case provider.State == "passed":
 					edge.Satisfied = true
 				case edge.ProductID == nil && waitingForRegistration(provider):
@@ -96,6 +103,21 @@ func checkpointProduct(child ports.ChildSnapshot) *ports.DependencyProduct {
 }
 
 func waitingForRegistration(child ports.ChildSnapshot) bool {
-	return child.RunID != nil && child.State != "passed" &&
+	return child.RunID != nil && !inputGap(child) &&
+		(child.State == "running" || child.State == "completed" || child.State == "settled") &&
 		(child.State == "completed" || child.State == "settled" || stringField(child.Document, "run_outcome") == "completed")
+}
+
+func inputGap(child ports.ChildSnapshot) bool {
+	// Before settlement the selected revision can be under review while
+	// formal coverage is still absent. Only the checkpoint can settle it.
+	if stringField(child.Document, "error") == string(ports.ErrInputPending) {
+		return true
+	}
+	if child.State == "passed" {
+		return child.Input.Pending || child.Input.Stored > 0 &&
+			(child.Input.Covered == nil || *child.Input.Covered < child.Input.Stored)
+	}
+	settled := child.State == "completed" || child.State == "settled" || stringField(child.Document, "run_outcome") == "completed"
+	return settled && child.Input.Covered != nil && *child.Input.Covered < child.Input.Stored
 }

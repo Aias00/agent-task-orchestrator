@@ -64,6 +64,9 @@
 ## 开发
 
 - [开发与测试](../development.md)
+- [ATO 任务规划、交接与交付设计 · Noodle 与 Cursor Plugins](noodle-cursor-plugins.md)
+  - [导出工单与预检样例](noodle-cursor-plugins.md#导出工单的任务图) · [27 项建议对照](noodle-cursor-plugins.md#两个专题如何合并) · [分期与决策](noodle-cursor-plugins.md#建议先做什么)
+  - [Noodle 参考设计专题](noodle-practices.md) · [Cursor Plugins 参考设计专题](cursor-plugins-practices.md) · [提前交接技术设计](cursor-plugins/handoff.md)
 - [从 Super-agent 与 Orca 看 ATO 如何跟进任务、交接和验收](super-agent-practices.md)
 - [返工时核对 Worker 上下文与交接材料](go/execution-workbench.md#worker-上下文)
 - [ATO 任务执行与交付改进方案](ato-execution-improvements.md) · [从 LobeHub 吸收什么](ato-execution-improvements.md#从-lobehub-吸收什么)

@@ -11,8 +11,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
@@ -95,6 +95,7 @@ func TestDeliverablePreflight(t *testing.T) {
 		type handoff struct {
 			Provider      string  `json:"provider_child_key"`
 			Consumer      string  `json:"consumer_child_key"`
+			Relation      string  `json:"relation"`
 			Deliverable   *string `json:"deliverable"`
 			AvailableWhen *string `json:"available_when"`
 			Status        string  `json:"status"`
@@ -104,9 +105,10 @@ func TestDeliverablePreflight(t *testing.T) {
 			Valid bool `json:"valid"`
 			Graph struct {
 				Nodes []struct {
-					Key          string   `json:"child_key"`
-					Dependencies []string `json:"depends_on"`
-					Deliverables []string `json:"deliverables"`
+					Key          string       `json:"child_key"`
+					Spec         ports.SHA256 `json:"spec_sha256"`
+					Dependencies []string     `json:"depends_on"`
+					Deliverables []string     `json:"deliverables"`
 				} `json:"nodes"`
 				Handoffs []handoff `json:"handoffs"`
 			} `json:"dependency_graph"`
@@ -120,14 +122,19 @@ func TestDeliverablePreflight(t *testing.T) {
 			!slices.Equal(nodes[2].Dependencies, []string{"bridge", "start"}) || len(rows) != 4 {
 			t.Fatalf("unexpected graph preview: %s", result.Preview)
 		}
+		for i, node := range nodes {
+			if !contract.ValidSHA(node.Spec) || node.Spec != result.Parent.Children[i].Spec.Digest {
+				t.Fatalf("preview lost the normalized spec for %s", node.Key)
+			}
+		}
 		ready, missing, iface, note := "provider_passed", "missing", "interface", rows[2].Hint
-		if !reflect.DeepEqual(rows[1], handoff{Provider: "start", Consumer: "finish", Deliverable: &iface, AvailableWhen: &ready, Status: "declared"}) ||
-			!reflect.DeepEqual(rows[2], handoff{Provider: "start", Consumer: "finish", Deliverable: &missing, Status: "unassigned", Hint: note}) || note == "" {
+		if !reflect.DeepEqual(rows[1], handoff{Provider: "start", Consumer: "finish", Relation: "direct", Deliverable: &iface, AvailableWhen: &ready, Status: "declared"}) ||
+			!reflect.DeepEqual(rows[2], handoff{Provider: "start", Consumer: "finish", Relation: "direct", Deliverable: &missing, Status: "unassigned", Hint: note}) || note == "" {
 			t.Fatalf("unexpected interface handoffs: %s", result.Preview)
 		}
 		for i, keys := range map[int][2]string{0: {"start", "bridge"}, 3: {"bridge", "finish"}} {
 			row := rows[i]
-			if row.Status != "coarse" || row.Provider != keys[0] || row.Consumer != keys[1] || row.Deliverable != nil || row.Hint == "" {
+			if row.Status != "coarse" || row.Relation != "direct" || row.Provider != keys[0] || row.Consumer != keys[1] || row.Deliverable != nil || row.Hint == "" {
 				t.Fatalf("invalid coarse handoff: %+v", row)
 			}
 		}
@@ -215,7 +222,7 @@ func TestDeliverablePreflight(t *testing.T) {
 		}
 		preview, err := contract.ParentValidationPreview(restored)
 		if err != nil || !bytes.Contains(preview, []byte(`"execution_node_id":"verify"`)) ||
-			!bytes.Contains(preview, []byte(`"consumer_child_key":"finish","deliverable":"interface","provider_child_key":"start","status":"declared"`)) ||
+			!bytes.Contains(preview, []byte(`"consumer_child_key":"finish","deliverable":"interface","provider_child_key":"start","relation":"ancestor","status":"declared"`)) ||
 			bytes.Contains(preview, []byte(repo.Root)) {
 			t.Fatalf("cluster preview: %v, %s", err, preview)
 		}

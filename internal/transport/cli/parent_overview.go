@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent/activity"
@@ -71,6 +72,9 @@ func writeParentOverview(out io.Writer, view presentation.ParentOverview, cluste
 		parent += "  " + view.Reason
 	}
 	fmt.Fprintln(table, parent)
+	if seconds, ok := view.UpdatedAt.(float64); ok && seconds > 0 {
+		fmt.Fprintf(table, "Checkpoint %s · control epoch %d\n", time.Unix(int64(seconds), 0).UTC().Format(time.RFC3339), view.ControlEpoch)
+	}
 	if summary := presentation.ParentSummaryText(view); summary != "" {
 		fmt.Fprintln(table, summary)
 	}
@@ -81,6 +85,9 @@ func writeParentOverview(out io.Writer, view presentation.ParentOverview, cluste
 		}
 	}
 	fmt.Fprintf(table, "Children (%d)  %s\n", view.ChildCount, strings.Join(counts, ", "))
+	if c := view.Capacity; c != nil {
+		fmt.Fprintf(table, "Graph slots occupied %d/%d at checkpoint\n", c.Occupied, c.Limit)
+	}
 	if activity := view.Activity; activity != nil {
 		fmt.Fprintf(table, "Passed %d/%d\n", activity.Passed, activity.ChildCount)
 		if activity.FullRace+activity.Focused > 0 {
@@ -200,6 +207,13 @@ func writeFinalRepair(out io.Writer, parent ports.TaskID, repair presentation.Fi
 			if len(downstream) > 0 {
 				fmt.Fprintf(out, "      Visible downstream: %s\n", strings.Join(downstream, ", "))
 			}
+			var retained []string
+			for _, member := range candidate.Retained {
+				retained = append(retained, member.ChildKey)
+			}
+			if len(retained) > 0 {
+				fmt.Fprintf(out, "      Passed outside this rebuild: %s\n", strings.Join(retained, ", "))
+			}
 			if candidate.CanResume {
 				fmt.Fprintf(out, "      %s --child-task-id %s\n", command("resume", parent), candidate.Member.TaskID)
 				if candidate.CanAddInput {
@@ -254,9 +268,55 @@ func writeOverviewMember(table io.Writer, name string, row presentation.MemberOv
 	if name != "" && row.TaskID != "" {
 		fmt.Fprintf(table, "  %s\n", row.TaskID)
 	}
+	if h := row.Handoff; h != nil {
+		writeHandoff(table, h)
+	}
 	if cleanup := row.DescendantCleanup; cleanup != nil {
 		fmt.Fprintf(table, "  Go test descendants (%s)  %d exited, %d PID reused, %d unverified\n",
 			strings.ReplaceAll(cleanup.Coverage, "_", " "), cleanup.Exited, cleanup.Replaced, cleanup.Unverified)
+	}
+}
+
+func writeHandoff(out io.Writer, h *presentation.MemberHandoff) {
+	if h.Wait != "" {
+		fmt.Fprintf(out, "  Wait: %s", strings.ReplaceAll(h.Wait, "_", " "))
+		if h.Process != "" {
+			fmt.Fprintf(out, " · child process %s", h.Process)
+		}
+		if h.ObservedAt != nil {
+			fmt.Fprintf(out, " · observed %s", h.ObservedAt.UTC().Format(time.RFC3339))
+		}
+		fmt.Fprintln(out)
+	}
+	if in := h.Input; in != nil && in.Stored > 0 {
+		revision := func(v *ports.Revision) string {
+			if v == nil {
+				return "?"
+			}
+			return fmt.Sprint(*v)
+		}
+		fmt.Fprintf(out, "  Input revisions: stored %d, selected %s, prepared %s, covered %s\n",
+			in.Stored, revision(in.Selected), revision(in.Prepared), revision(in.Covered))
+	}
+	if h.Base != "" {
+		fmt.Fprintf(out, "  Integration base %s · pins %s\n", h.Base, h.PinState)
+	}
+	for _, pin := range h.Pins {
+		fmt.Fprintf(out, "    %s · %s", pin.Key, pin.State)
+		if pin.Generation != nil {
+			fmt.Fprintf(out, " · generation %d · %s · %s", *pin.Generation, pin.RunID, pin.Commit)
+		}
+		fmt.Fprintln(out)
+	}
+	if r := h.Registration; r != nil {
+		fmt.Fprintf(out, "  Parent receipt %s · manifest %s\n", r.ID, r.ManifestState)
+	}
+	for _, check := range h.Checks {
+		fmt.Fprintf(out, "  %s · %s · attempt %d · event %d", check.Criterion, check.Status, check.Attempt, check.Event)
+		if check.MaterialState != "" {
+			fmt.Fprintf(out, " · input material %s", check.MaterialState)
+		}
+		fmt.Fprintln(out)
 	}
 }
 

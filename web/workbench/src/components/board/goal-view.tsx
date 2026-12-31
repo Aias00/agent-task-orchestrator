@@ -4,8 +4,8 @@ import type { WorkbenchData } from '@/data/board-data';
 import type { Target } from '@/model/board-model';
 import { useLocale } from '@/i18n/locale-provider';
 import { localizedLabel, type MessageKey } from '@/i18n/locale';
-import { executionStatus } from '@/model/execution-labels';
-import type { GoalCriterion } from '@/data/goals-brief-data';
+import { criterionKinds, executionStatus } from '@/model/execution-labels';
+import type { Goal, GoalCriterion } from '@/data/goals-brief-data';
 import { ProjectionStatus, useProjection } from './projection-read';
 
 export const historyLabels = {
@@ -27,16 +27,50 @@ const decisionLabels = { ...historyLabels, workflow_acceptance: 'goalAcceptanceR
    accept: 'goalAcceptanceRecorded', answer: 'goalQuestionAnswered',
 } as const satisfies Record<string, MessageKey>;
 
-const criterionKinds = { command: 'goalCommandCriterion', manual: 'goalManualCriterion',
-   artifact: 'goalArtifactCriterion', metric: 'goalMetricCriterion',
-} as const satisfies Record<string, MessageKey>;
-
 const alignmentGuidance = {
    targeted_rework: 'goalGuidanceTargetedRework',
    await_final_acceptance: 'goalGuidanceAwaitFinal',
    needs_evidence: 'goalGuidanceNeedsEvidence',
    operator_scope_check: 'goalGuidanceScopeCheck',
 } as const satisfies Record<string, MessageKey>;
+
+function PlanningEvidence({ goal, select }: { goal: Goal; select: (id: string) => void }) {
+   const { t } = useLocale();
+   const tasks = new Map(goal.tasks?.map(task => [task.task_id, task]));
+   if (goal.issues?.length || !goal.anchor_task_id || !tasks.has(goal.anchor_task_id)) return null;
+   // A passed member can supply material for inspection even while the
+   // original requirement is still waiting on final acceptance.
+   const receipts = (goal.criteria ?? []).flatMap(criterion => {
+      if (!['covered', 'passed', 'final_pending'].includes(criterion.state)) return [];
+      return (criterion.evidence ?? []).flatMap(item => {
+         const task = tasks.get(item.task_id);
+         if (!task || task.archived || !['passed', 'completed'].includes(task.status) ||
+            task.run_id !== item.run_id || task.generation !== item.generation ||
+            item.state !== 'passed' || !item.run_id || !item.receipt_id) return [];
+         return [{ criterion: criterion.id, item }];
+      });
+   });
+   const unmapped = goal.alignment?.unmapped_items?.filter(item => tasks.has(item.task_id)) ?? [];
+   if (!receipts.length && !unmapped.length) return null;
+   return <section className="space-y-2 rounded-md border p-3 text-xs [overflow-wrap:anywhere]" aria-labelledby="planning-evidence-title">
+      <h3 id="planning-evidence-title" className="font-medium">{t('planningEvidence')}</h3>
+      {receipts.length > 0 && <>
+         <p>{t('planningReuse')}</p>
+         <ul className="space-y-1">{receipts.map(({ criterion, item }, index) => <li key={index}>
+            <button type="button" className="text-left underline" onClick={() => select(item.task_id)}>
+               {criterion} · {item.criterion_id} · {item.receipt_id}
+            </button>
+            <p className="text-muted-foreground">{[item.run_id, item.product_id, item.contribution && t('goalContribution')].filter(Boolean).join(' · ')}</p>
+         </li>)}</ul>
+      </>}
+      {unmapped.length > 0 && <>
+         <p>{t('planningScope')}</p>
+         <ul>{unmapped.map((item, index) => <li key={index}>
+            <button type="button" className="text-left underline" onClick={() => select(item.task_id)}>{item.id} · {item.task_id}</button>
+         </li>)}</ul>
+      </>}
+   </section>;
+}
 
 function Criterion({ criterion }: { criterion: GoalCriterion }) {
    const { t } = useLocale();
@@ -95,6 +129,7 @@ export function GoalView({ data, target, select }: {
                {goal.objective && <p className="whitespace-pre-wrap">{goal.objective}</p>}
             </> : <p role="status" className="text-muted-foreground">{t('goalNoOriginal')}</p>}
       </section>
+      <PlanningEvidence goal={goal} select={selectTask} />
       <section aria-labelledby="goal-criteria-title" className="space-y-2">
          <h3 id="goal-criteria-title" className="font-semibold">{t('goalOriginalCriteria')}</h3>
          {criteria.length ? criteria.map(criterion => <Criterion key={criterion.id} criterion={criterion} />)

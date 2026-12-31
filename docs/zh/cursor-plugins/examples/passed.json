@@ -1,0 +1,124 @@
+{
+  "schema_version": 1,
+  "repo": "../../../..",
+  "base_ref": "HEAD",
+  "max_parallel": 2,
+  "worker_contract": {
+    "objective": "验证计数接口与客户端显示字段一致，集成后以三份 JSON 共同验证。",
+    "scope": "仅 examples/task-demo/ 下的 contract.json、api.json 和 ui.json。",
+    "authorization": "仅限隔离工作树内的示例文件及本规范只读检查。禁止联网、推送、部署和修改凭据。",
+    "agent": {
+      "kind": "codex"
+    },
+    "permissions": {
+      "network_access": false,
+      "writable_roots": []
+    },
+    "acceptance": [
+      {
+        "id": "integrated",
+        "final_only": true,
+        "kind": "command",
+        "description": "检查契约、服务端和客户端样例一致",
+        "checks": [
+          [
+            "node",
+            "-e",
+            "const a=require(\"node:assert/strict\"), read=n=>JSON.parse(require(\"node:fs\").readFileSync(\"examples/task-demo/\"+n+\".json\",\"utf8\")); const s=read(\"contract\"),v=read(\"api\"),u=read(\"ui\"); a.deepEqual(s,{field:\"count\",type:\"number\"}); a.equal(u.displayField,s.field); a.equal(typeof v[s.field],s.type); a.equal(v[u.displayField],3)"
+          ]
+        ]
+      }
+    ]
+  },
+  "children": [
+    {
+      "child_key": "api",
+      "depends_on": [],
+      "deliverables": [
+        "count_contract"
+      ],
+      "worker_contract": {
+        "objective": "生成计数接口契约和响应样例。契约定义 field 为 count、type 为 number。服务端样例返回 count 为 3。",
+        "scope": "仅 examples/task-demo/ 下的 contract.json 与 api.json。",
+        "authorization": "仅限隔离工作树内的示例文件及本规范只读检查。禁止联网、推送、部署和修改凭据。",
+        "agent": {
+          "kind": "codex"
+        },
+        "permissions": {
+          "network_access": false,
+          "writable_roots": []
+        },
+        "acceptance": [
+          {
+            "id": "api-shape",
+            "kind": "command",
+            "description": "检查响应契约与服务端样例",
+            "checks": [
+              [
+                "node",
+                "-e",
+                "const a=require(\"node:assert/strict\"), read=n=>JSON.parse(require(\"node:fs\").readFileSync(\"examples/task-demo/\"+n+\".json\",\"utf8\")); a.deepEqual(read(\"contract\"),{field:\"count\",type:\"number\"}); a.deepEqual(read(\"api\"),{count:3})"
+              ]
+            ]
+          }
+        ]
+      },
+      "reviewer": {
+        "agent": {
+          "kind": "codex"
+        },
+        "session_mode": "fresh_only",
+        "checklist": [
+          "确认响应字段和类型符合约定，核查只修改允许的示例文件。"
+        ]
+      }
+    },
+    {
+      "child_key": "ui",
+      "depends_on": [
+        "api"
+      ],
+      "consumes": [
+        {
+          "child_key": "api",
+          "deliverable": "count_contract"
+        }
+      ],
+      "worker_contract": {
+        "objective": "依据契约生成客户端示例，displayField 等于契约中的 field。",
+        "scope": "仅 examples/task-demo/ui.json。",
+        "authorization": "仅限隔离工作树内的示例文件及本规范只读检查。禁止联网、推送、部署和修改凭据。",
+        "agent": {
+          "kind": "codex"
+        },
+        "permissions": {
+          "network_access": false,
+          "writable_roots": []
+        },
+        "acceptance": [
+          {
+            "id": "ui-shape",
+            "kind": "command",
+            "description": "检查客户端样例读取相同字段",
+            "checks": [
+              [
+                "node",
+                "-e",
+                "const a=require(\"node:assert/strict\"), read=n=>JSON.parse(require(\"node:fs\").readFileSync(\"examples/task-demo/\"+n+\".json\",\"utf8\")); a.deepEqual(read(\"ui\"),{displayField:read(\"contract\").field})"
+              ]
+            ]
+          }
+        ]
+      },
+      "reviewer": {
+        "agent": {
+          "kind": "codex"
+        },
+        "session_mode": "fresh_only",
+        "checklist": [
+          "确认响应字段和类型符合约定，核查只修改允许的示例文件。"
+        ]
+      }
+    }
+  ]
+}

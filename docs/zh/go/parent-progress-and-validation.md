@@ -11,6 +11,24 @@
 
 合成回归覆盖 0 项通过时三 worker 的六轮可归属采样、失败传递范围、子项已有证据而最终待验、断联与旧运行证据、权限差异及 CLI、工作台和通知的投影一致性。版本差异测试在临时 Git 仓库比较两棵固定树。
 
+## 从概览核对交接
+
+先运行 `ato status "$PARENT_ID" --overview` 查看人读摘要。需要结构化字段时，用已有权限读取 `GET /api/v1/tasks/{parent_id}?overview=true`。普通状态去掉 `overview`，其中的 `acceptance_detail` 用于交叉核对。两次读取得到的任务来源、父任务、`control_epoch`、状态或 STOP 标志不一致时，重新读取。控制代次相同仍须核对成员的 `task_id`、`run_id`、`generation` 和 `product_id`。
+
+| 概览字段 | 怎样解读 |
+| --- | --- |
+| `graph_capacity.occupied / max_parallel` | 检查点上占用的图内名额，含仍占位的 `unknown`、`resetting` 和最终验收。图不完整时省略。执行节点的可用名额另查 |
+| `children[].handoff.wait` | `review` 等审阅，`waiting_parent_checkpoint_registration` 等父登记，`input_pending` 缺少最新材料覆盖。`graph_capacity`、`node_capacity` 和 `node_unavailable` 区分图内名额与节点问题。`observation_unknown` 表示缺少可信观测 |
+| `handoff.stage / child_process / observed_at` | 只取本次运行和代次的活动采样。处于审阅阶段也可能缺少进程证据 |
+| `handoff.pins[]` | 按实际整合顺序列出有权读取的直接输入。`matched` 表示与本检查点的上游版本匹配。`changed` 或 `unknown` 时不沿用旧提交。继续从提供者反查祖先材料 |
+| `handoff.inputs` | `stored_revision` 已保存，`selected_revision` 已选取，`prepared_revision` 已装配，`covered_revision` 为正式覆盖。`null` 代表未知。审阅期间覆盖为空且 `pending=true` 很常见，先看父检查点的结算结果 |
+| `handoff.registration` | `receipt_id` 指向当代正式登记。`input_sha256` 与 `handoff.manifest_sha256` 核对 Git 清单，`input_material_sha256` 核对材料快照 |
+| `handoff.checks[]` | 提供已核实的父项映射或最终命令检查。用 `receipt_id` 对照 `requirement_coverage`，用 `event_id`、`attempt`、`product_id` 追到当次宿主记录。`input_sha256` 和 `product_input_sha256` 应与登记的材料摘要相符 |
+
+`final_acceptance.handoff` 使用同样的字段。最终检查的 `base_commit` 可指向父规格的初始基线。实际交付起点要取 `acceptance_detail.version.commit`，并对照最终清单的 `base_commit`、`input_tree` 和产物的 `tree`。两个验收项可以共用一次宿主事件，各自仍需匹配相应回执。详见[导出工单的复查入口](../noodle-cursor-plugins.md#本轮实现与复查入口)。
+
+交接记录要求成员状态和证据的读取权限。输入修订及材料摘要还需材料列表权限，登记详情还需父回执权限。`activity.running` 沿用父图的运行计数，`activity.observed_members` 只统计获准且有新鲜采样的成员。即使前者为 1，后者也可能为 0。字段缺失时只能说明当前视图无法核实。概览不会确认消费回执、修改父图或触发派发。
+
 ## 本机父任务 STOP 的进程核验
 
 本机父任务执行 `ato stop TASK` 后，用 `ato status TASK --overview` 查看各成员的 Go 测试派生进程收尾。普通 `status` JSON 在成员的 `descendant_cleanup` 返回 run、代次、最近持久化采样时间，以及 `exited`、`pid_reused` 和 `unverified` 数量。内核核验已登记身份消失或进入僵尸状态才计入 `exited`。已复用的 PID、run 或代次绑定不符的记录只报告。当前绑定中的已知进程仍无法核验退出时，父任务保持 `stopping`，调度器继续核对。

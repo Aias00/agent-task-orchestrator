@@ -44,6 +44,72 @@ function board(cards, snapshot_sequence = 1) {
    return { groups: cards.map(root => ({ root, members: [], summary: {} })), filters: {}, assigned_count: 0, snapshot_sequence };
 }
 
+test('preflight compares successful drafts in one popover and makes no submission', options, async t => {
+   const posts = [];
+   const page = await fixture(t, {
+      viewport: { width: 390, height: 760 }, flags: ['validate'],
+      handler({ pathname }, request, wrap, fail) {
+         if (pathname.endsWith('/execution-board')) return wrap(board([]));
+         if (request.method() !== 'POST') return fail(404);
+         const { spec } = request.postDataJSON();
+         posts.push(pathname);
+         if (spec.invalid) return fail(400);
+         if (spec.denied) return fail(403);
+         return wrap({ valid: true, role: 'parent', backend: 'local', repo: 'demo', max_parallel: 2,
+            dependency_graph: { nodes: [
+               { child_key: 'repro', depends_on: [], deliverables: ['sample'] },
+               { child_key: 'fix', depends_on: ['repro'], deliverables: ['patch'], spec_sha256: spec.edition },
+               { child_key: 'bench', depends_on: ['fix'], deliverables: [] },
+            ], handoffs: [
+               { provider_child_key: 'repro', consumer_child_key: 'bench', relation: 'ancestor', deliverable: 'sample', status: 'declared' },
+               { provider_child_key: 'fix', consumer_child_key: 'bench', relation: 'direct', deliverable: 'bad', status: 'unassigned' },
+            ] },
+            evidence_plan: [
+               { criterion_id: 'pages', description: 'page limit', kind: 'command', status: spec.edition === 1 ? 'unmapped' : 'child_mapped',
+                  contributions: spec.edition === 1 ? [] : [{ child_key: 'bench', criterion_id: 'count' }] },
+               { criterion_id: 'integrated', description: 'field names', kind: 'command', status: 'final_only', contributions: [] },
+            ],
+         });
+      },
+   });
+   await page.goto(origin + base);
+   const trigger = page.getByRole('button', { name: 'Dispatch preflight' });
+   const spec = page.getByLabel('Task spec JSON');
+   const submit = page.getByRole('button', { name: 'Validate and preview' });
+   const preview = async values => {
+      await spec.fill(JSON.stringify(values));
+      await submit.click();
+      await page.getByText('Spec passed validation', { exact: true }).waitFor();
+   };
+   await trigger.click();
+   await preview({ edition: 1 });
+   await page.getByText(/Input from an indirect ancestor/).waitFor();
+   await page.getByText(/No matching output/).waitFor();
+   await page.getByText(/No mapping/).waitFor();
+   await page.getByText(/Execution environment evidence unavailable/).waitFor();
+   await spec.fill('{"invalid":true}');
+   await submit.click();
+   await submit.locator('..').getByRole('status').waitFor();
+   assert.equal(await spec.inputValue(), '{"invalid":true}');
+   assert.equal(await page.getByText('Spec passed validation').count(), 0);
+   await preview({ edition: 2 });
+   await page.getByText('Members · Changed · fix').waitFor();
+   await page.getByText('Parent acceptance criteria · Changed · pages').waitFor();
+   await page.getByText(/Child evidence from bench \/ count/).waitFor();
+   await page.getByText('Checked at final acceptance only').waitFor();
+   assert.ok(await submit.locator('..').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+   await spec.fill('{"denied":true}');
+   await submit.click();
+   await submit.locator('..').getByRole('status').waitFor();
+   await preview({ edition: 3 });
+   assert.equal(await page.getByText(/Changes since/).count(), 0);
+   await page.keyboard.press('Escape');
+   await trigger.click();
+   await preview({ edition: 4 });
+   assert.equal(await page.getByText(/Changes since/).count(), 0);
+   assert.deepEqual(posts, Array(6).fill('/workbench/api/v1/validate'));
+});
+
 test('packaged dispatch forms show saved node evidence, using keyboard and a narrow viewport', options, async t => {
    let denied = false;
    const calls = [];
@@ -88,9 +154,10 @@ test('packaged dispatch forms show saved node evidence, using keyboard and a nar
    await repo.fill('fixture');
    await selected.fill('node-current');
    const summary = page.locator('summary').filter({ hasText: 'Worker environment' });
-   await summary.getByText(/Node ready at observation/).waitFor();
+   assert.ok(!calls.some(([path]) => path.endsWith('/nodes')));
    await summary.focus();
    await page.keyboard.press('Space');
+   await summary.filter({ hasText: /Node ready at observation/ }).waitFor();
    const env = page.locator('details').filter({ has: summary }).first();
    await env.getByText(/Saved node heartbeat/).waitFor();
    assert.match(await env.getByText('Repository disk access', { exact: true }).locator('..').innerText(), /Passed/);

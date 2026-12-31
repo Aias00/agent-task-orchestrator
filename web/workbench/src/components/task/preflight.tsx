@@ -6,6 +6,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import type { PlannedHandoff, ValidationPreview } from '@/data/insights-data';
+import { comparePlans } from '@/model/plan-preview';
+import { criterionKinds } from '@/model/execution-labels';
 import {
    diagnosticSources,
    evaluateDiagnosticFact,
@@ -26,6 +28,7 @@ export function PlannedHandoffs({ rows, outputs = [] }: { rows: PlannedHandoff[]
          {rows.map((row) => <li key={JSON.stringify([row.provider_child_key, row.consumer_child_key, row.deliverable])}
             className="py-1.5 text-xs break-words">
             <span>{row.provider_child_key} → {row.consumer_child_key}{row.deliverable && ' · ' + row.deliverable}</span>
+            {row.relation && <span> · {t(row.relation === 'ancestor' ? 'ancestorInput' : 'directDependency')}</span>}
             {row.status === 'unassigned' && <span className="text-amber-700 dark:text-amber-300"> {t('unassignedHandoff')}</span>}
             {row.status === 'coarse' && <span> {t('coarseHandoff')}</span>}
             {row.available_when === 'provider_passed' && <span> {t('availableAfterUpstream')}</span>}
@@ -63,13 +66,62 @@ interface PreflightDraft {
    node: string;
 }
 
+function PlanPreview({ result, changes }: { result: ValidationPreview; changes?: ReturnType<typeof comparePlans> }) {
+   const { t, formatList } = useLocale();
+   const graph = result.dependency_graph;
+   if (!graph) return null;
+   const diff: string[] = [];
+   if (changes) {
+      for (const [label, rows] of [[t('planMembers'), changes.members], [t('planCriteria'), changes.criteria]] as const) {
+         if (!rows) continue;
+         for (const key of ['added', 'removed', 'changed'] as const) {
+            if (rows[key].length) diff.push(t('planChanges', {
+               label, action: t(({ added: 'planAdded', removed: 'planRemoved', changed: 'planChanged' } as const)[key]),
+               items: formatList(rows[key]),
+            }));
+         }
+      }
+      if (changes.baseline) diff.push(t('planBaseChanged'));
+      if (changes.parallel) diff.push(t('planParallelChanged'));
+      if (diff.length === 0) diff.push(t(changes.spec ? 'planOtherChanges' : 'planNoChanges'));
+   }
+   return <div className="space-y-2 break-words">
+      {changes && <div className="rounded border p-2" role="status">
+         <h4 className="font-medium">{t('planComparison')}</h4>
+         {diff.map(line => <p key={line}>{line}</p>)}
+      </div>}
+      <h4 className="font-medium">{t('planMembers')}{result.max_parallel != null && ' · ' + t('summaryParallel', { limit: result.max_parallel })}</h4>
+      {result.base_commit && <p>{t('preflightBaseline')} · <code className="break-all">{result.base_commit}</code></p>}
+      <ul>{graph.nodes.map(row => <li key={row.child_key} className="py-1">
+         <strong>{row.child_key}</strong>{row.execution_node_id && ' · ' + row.execution_node_id}
+         {' · '}{row.depends_on.length ? t('planDependsOn', { items: formatList(row.depends_on) }) : t('planRoot')}
+         {row.deliverables.length > 0 && ' · ' + t('deliverableSummary', { deliverables: formatList(row.deliverables) })}
+      </li>)}</ul>
+      <PlannedHandoffs rows={graph.handoffs} />
+      {!!result.evidence_plan?.length && <>
+         <h4 className="font-medium">{t('planCriteria')}</h4>
+         <p className="text-muted-foreground">{t('planFinalRequired')}</p>
+         <ul>{result.evidence_plan.map(row => <li key={row.criterion_id} className="py-1">
+            <strong>{row.criterion_id}</strong> · {localizedLabel(criterionKinds, row.kind, t)} · {row.description}
+            <p className={row.status === 'unmapped' ? 'text-amber-700 dark:text-amber-300' : undefined}>
+               {row.status === 'child_mapped' ? t('planContributions', {
+                  items: formatList(row.contributions.map(item => item.child_key + ' / ' + item.criterion_id)),
+               }) : t(row.status === 'final_only' ? 'planFinalOnly' : 'planUnmapped')}
+            </p>
+         </li>)}</ul>
+      </>}
+   </div>;
+}
+
 function PreviewForm({ data, refresh, cluster, refreshVersion, snapshotSequence, draft }: PreflightProps & { draft?: PreflightDraft }) {
-   const { t, formatList, formatNotice } = useLocale();
+   const { t, formatNotice } = useLocale();
    const [spec, setSpec] = useState(draft?.spec ?? '');
    const [repo, setRepo] = useState(draft?.repo ?? '');
    const [node, setNode] = useState(draft?.node ?? '');
    const [busy, setBusy] = useState(false);
    const [result, setResult] = useState<ValidationPreview>();
+   const previous = useRef<ValidationPreview | undefined>(undefined);
+   const [changes, setChanges] = useState<ReturnType<typeof comparePlans>>();
    const [message, setMessage] = useState<{ notice: Notice; diagnostic?: string; conflict?: boolean }>();
    const pending = useRef<AbortController>(null);
    useEffect(() => () => pending.current?.abort(), []);
@@ -91,9 +143,14 @@ function PreviewForm({ data, refresh, cluster, refreshVersion, snapshotSequence,
       setBusy(true);
       try {
          const preview = await data.validateSpec(parsed, repo.trim(), node.trim(), controller.signal);
-         if (!controller.signal.aborted) setResult(preview);
+         if (!controller.signal.aborted) {
+            setChanges(comparePlans(previous.current, preview));
+            if (preview.valid) previous.current = preview.dependency_graph ? preview : undefined;
+            setResult(preview);
+         }
       } catch (error) {
          if (controller.signal.aborted) return;
+         if (error instanceof BoardRequestError && [401, 403, 404].includes(error.status)) previous.current = undefined;
          const conflict = isIssueConflict(error);
          setMessage({
             conflict,
@@ -111,16 +168,16 @@ function PreviewForm({ data, refresh, cluster, refreshVersion, snapshotSequence,
 
    return <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void validate(); }}>
       <label className="block text-xs">{t('repoAlias')}
-         <Input value={repo} disabled={busy} onChange={(event) => { const v = event.target.value; if (draft) draft.repo = v; setRepo(v); setResult(undefined); }} />
+         <Input value={repo} disabled={busy} onChange={(event) => { const v = event.target.value; if (draft) draft.repo = v; previous.current = undefined; setRepo(v); setResult(undefined); setMessage(undefined); }} />
       </label>
       <label className="block text-xs">{t('clusterExecutionNode')}
-         <Input value={node} disabled={busy} onChange={(event) => { const v = event.target.value; if (draft) draft.node = v; setNode(v); setResult(undefined); }} />
+         <Input value={node} disabled={busy} onChange={(event) => { const v = event.target.value; if (draft) draft.node = v; previous.current = undefined; setNode(v); setResult(undefined); setMessage(undefined); }} />
       </label>
       <WorkerEnvironment data={data} cluster={cluster || node.includes(':')} node={node} repo={repo}
          refreshVersion={refreshVersion} snapshotSequence={snapshotSequence} />
       <label className="block text-xs">{t('taskSpecJSON')}
          <textarea className="mt-1 w-full rounded border bg-background p-2 font-mono" rows={5} required value={spec}
-            disabled={busy} onChange={(event) => { const v = event.target.value; if (draft) draft.spec = v; setSpec(v); setResult(undefined); }} />
+            disabled={busy} onChange={(event) => { const v = event.target.value; if (draft) draft.spec = v; setSpec(v); setResult(undefined); setMessage(undefined); }} />
       </label>
       <Button type="submit" variant="outline" size="xs" disabled={busy}>
          {t(busy ? 'checkingSpec' : message?.conflict ? 'confirmPreflightAgain' : 'validateAndPreview')}
@@ -132,25 +189,19 @@ function PreviewForm({ data, refresh, cluster, refreshVersion, snapshotSequence,
       {result && <section className="space-y-2 text-xs">
          <h3 className="font-medium">{result.valid ? t('specValid') : t('specInvalid')}</h3>
          <SubmissionDestination receipt={result} preview />
-         {result.preflight && <PreflightSummaryPanel summary={result.preflight} />}
-         {result.dependency_graph && <>
-            <ul>{result.dependency_graph.nodes.map((row) => <li className="break-words" key={row.child_key}>
-               {row.child_key}{row.execution_node_id && ' · ' + row.execution_node_id}
-               {row.deliverables.length > 0 && ' · ' + t('deliverableSummary', { deliverables: formatList(row.deliverables) })}
-            </li>)}</ul>
-            <PlannedHandoffs rows={result.dependency_graph.handoffs} />
-         </>}
+         {result.valid && <PlanPreview result={result} changes={changes} />}
+         {result.preflight ? <PreflightSummaryPanel summary={result.preflight} /> : <p>{t('planEnvironmentUnknown')}</p>}
       </section>}
    </form>;
 }
 
 function PreflightFactLine({ label, fact, stale }: { label: string; fact?: DiagnosticFact; stale: boolean }) {
-   const { t } = useLocale();
+   const { t, formatTime } = useLocale();
    const { stateKey, nextStepKey } = evaluateDiagnosticFact(fact, { stale });
    const sourceKey = evidenceLabel(diagnosticSources, fact?.source);
    return <div>
       <dt className="font-medium">{label}</dt>
-      <dd>{[t(stateKey), sourceKey && t(sourceKey), nextStepKey && t(nextStepKey)].filter(Boolean).join(' · ')}</dd>
+      <dd>{[t(stateKey), sourceKey && t(sourceKey), fact?.observed_at && formatTime(fact.observed_at), nextStepKey && t(nextStepKey)].filter(Boolean).join(' · ')}</dd>
    </div>;
 }
 
@@ -190,6 +241,7 @@ function PreflightSummaryPanel({ summary }: { summary: PreflightSummary }) {
       </dl>}
       {summary.workers && <PreflightAgentGroup title="preflightWorkers" agents={summary.workers} stale={stale} />}
       {summary.reviewers && <PreflightAgentGroup title="preflightReviewers" agents={summary.reviewers} stale={stale} />}
+      {summary.sites?.map((site, index) => <PreflightSummaryPanel key={index} summary={site} />)}
    </div>;
 }
 

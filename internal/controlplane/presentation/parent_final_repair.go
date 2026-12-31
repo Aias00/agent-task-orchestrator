@@ -37,6 +37,7 @@ type FinalRepairFailure struct {
 type FinalRepairCandidate struct {
 	Member      OverviewMemberStatus   `json:"member"`
 	Downstream  []OverviewMemberStatus `json:"downstream,omitempty"`
+	Retained    []OverviewMemberStatus `json:"retained,omitempty"`
 	CanResume   bool                   `json:"can_resume,omitempty"`
 	CanAddInput bool                   `json:"can_add_input,omitempty"`
 }
@@ -158,14 +159,14 @@ func FinalRepair(p ports.ParentSnapshot, coverage []ports.RequirementCoverage, r
 		if criterion.FinalOnly {
 			failure.Mapping = "final_only"
 		} else {
-			addRepairCandidates(out, &failure, p.Task.ID, row.Contributions, members, dependents, allowed)
+			addRepairCandidates(out, &failure, p, row.Contributions, members, dependents, allowed)
 		}
 		out.Failures = append(out.Failures, failure)
 	}
 	return out
 }
 
-func addRepairCandidates(out *FinalRepairGuidance, failure *FinalRepairFailure, parent ports.TaskID,
+func addRepairCandidates(out *FinalRepairGuidance, failure *FinalRepairFailure, p ports.ParentSnapshot,
 	contributions []ports.RequirementEvidence, members map[string]ports.ChildSnapshot, dependents map[string][]string, allowed func(ports.ActionHint) bool,
 ) {
 	seen := make(map[ports.TaskID]bool)
@@ -184,7 +185,7 @@ func addRepairCandidates(out *FinalRepairGuidance, failure *FinalRepairFailure, 
 			out.Truncated = true
 			break
 		}
-		target := ports.TaskTarget{TaskID: parent, ChildTaskID: &id}
+		target := ports.TaskTarget{TaskID: p.Task.ID, ChildTaskID: &id}
 		candidate := FinalRepairCandidate{
 			Member: overviewIdentity(ch),
 			CanResume: ch.State == "passed" && allowed(ports.ActionHint{Operation: ports.OpResume, Target: target}) &&
@@ -192,6 +193,26 @@ func addRepairCandidates(out *FinalRepairGuidance, failure *FinalRepairFailure, 
 			CanAddInput: allowed(ports.ActionHint{Operation: ports.OpInputAdd, Target: ports.TaskTarget{TaskID: id}}),
 		}
 		downstream := visibleRepairDescendants(ch.Task.ChildName, members, dependents)
+		// Classify against the full closure before trimming either list.
+		// Missing siblings make the complement unknowable to this caller.
+		if len(members) == len(p.Definition.Children) {
+			affected := map[ports.TaskID]bool{id: true}
+			for _, item := range downstream {
+				affected[item.TaskID] = true
+			}
+			for _, other := range p.Children {
+				if affected[other.Task.ID] || other.State != "passed" || other.Manifest == nil ||
+					checkpointProduct(other) == nil || inputGap(other) ||
+					!allowed(ports.ActionHint{Operation: ports.OpEvidence, Target: ports.TaskTarget{TaskID: other.Task.ID}}) {
+					continue
+				}
+				if len(candidate.Retained) == finalRepairLimit {
+					out.Truncated = true
+					break
+				}
+				candidate.Retained = append(candidate.Retained, overviewIdentity(other))
+			}
+		}
 		if len(downstream) > finalRepairLimit {
 			out.Truncated = true
 			downstream = downstream[:finalRepairLimit]

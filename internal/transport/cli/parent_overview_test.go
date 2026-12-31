@@ -12,12 +12,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/cluster"
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
@@ -134,6 +134,8 @@ func TestParentOverviewStatus(t *testing.T) {
 			Repository: repo}, State: state, Document: json.RawMessage(document)}
 	}
 	storage := member("2", "storage-adapter", "blocked", `{"error":"INPUT_PENDING","private":"secret"}`)
+	covered := ports.Revision(1)
+	storage.Input = ports.InputProgress{Stored: 2, Covered: &covered, Pending: true}
 	cli := member("3", "cli-update", "running", `{}`)
 	integration := member("4", "integration-tests", "pending", `{"blocked_by":["storage-adapter","cli-update"]}`)
 	human := member("5", "manual-check", "awaiting_acceptance", `{}`)
@@ -142,7 +144,7 @@ func TestParentOverviewStatus(t *testing.T) {
 	final.Task.Kind = ports.FinalTask
 	snapshot := ports.ParentSnapshot{
 		Task: ports.TaskBinding{ID: id, Kind: ports.ParentTask, Owner: "reader", Repository: repo},
-		Definition: ports.ParentDefinition{Children: []ports.ChildDefinition{
+		Definition: ports.ParentDefinition{MaxParallel: 2, Children: []ports.ChildDefinition{
 			{Name: storage.Task.ChildName}, {Name: cli.Task.ChildName},
 			{Name: integration.Task.ChildName, DependsOn: []string{storage.Task.ChildName, cli.Task.ChildName}},
 			{Name: human.Task.ChildName}, {Name: unknown.Task.ChildName},
@@ -163,6 +165,8 @@ func TestParentOverviewStatus(t *testing.T) {
 	table := stdout.String()
 	for _, want := range []string{
 		string(id) + "  running", "1 running, 1 blocked, 1 waiting on deps, 1 waiting on human, 1 unknown",
+		"Checkpoint 1970-01-01T00:02:03Z · control epoch 0", "Graph slots occupied 2/2 at checkpoint",
+		"Wait: input pending", "Input revisions: stored 2, selected ?, prepared ?, covered 1",
 		"storage-adapter", string(storage.Task.ID), "INPUT_PENDING", "inspect evidence / controller",
 		"cli-update", "integration-tests", "storage-adapter, cli-update", "Final verifier",
 	} {
@@ -256,7 +260,7 @@ func checkOverviewLegacyStatus(t *testing.T, wire []byte, local bool) {
 	if json.Unmarshal(wire, &res) != nil || !res.OK || res.SchemaVersion != ports.EnvelopeVersion ||
 		json.Unmarshal(res.Data, &doc) != nil || string(doc["status"]) != `"running"` ||
 		doc["progress"] == nil || doc["children"] == nil || doc["final_acceptance"] == nil ||
-		doc["counts"] != nil || doc["overview"] != nil || (doc["parent"] != nil) != local {
+		doc["counts"] != nil || doc["overview"] != nil || doc["graph_capacity"] != nil || (doc["parent"] != nil) != local {
 		t.Fatalf("default status changed: %s", wire)
 	}
 }

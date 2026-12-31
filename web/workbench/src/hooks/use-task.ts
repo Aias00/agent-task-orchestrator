@@ -94,7 +94,7 @@ export function useTask(data: WorkbenchData | undefined, target: Target | undefi
             return {
                key, baseRequest, request, data, binding, detail,
                parent: card.kind === 'parent',
-               actionKey: unavailable?.includes('runBindingChanged') ? undefined :
+               actionKey: detail.bindingUnavailable ? undefined :
                   preserve ? previous.actionKey : JSON.stringify([binding, card.control_epoch, card.node, card.product_id,
                      detail.executionResult?.node_instance, detail.timeline?.source_instance, unavailable?.includes('questionDetailsDenied')]),
             };
