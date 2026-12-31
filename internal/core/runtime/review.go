@@ -393,7 +393,7 @@ func (r *execution) executeReviewAttempt(ctx context.Context, req ports.ReviewRe
 	if err = r.claimBudgetCall(ctx, ports.BudgetReviewCall, ref.ID, memberID(b.MemberID), b.ConfigSHA); err != nil {
 		// Only a witnessed pre-call denial can release this child. An
 		// interrupted claim still has to be reconciled with the host.
-		if codeOf(err, "") == ports.ErrForbidden || codeOf(err, "") == ports.ErrBindingChanged {
+		if _, denied := err.(participantDenied); denied {
 			err = errors.Join(err, r.settleCheckExit(ctx, ref, "REVIEW_EXECUTION_ERROR"))
 		}
 		return receipt, err

@@ -205,7 +205,7 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 		}
 	}
 	if err = r.claimBudgetCall(ctx, ports.BudgetWorker, intent.Ref.ID, "", intent.SpecSHA); err != nil {
-		if codeOf(err, "") == ports.ErrForbidden || codeOf(err, "") == ports.ErrBindingChanged {
+		if _, denied := err.(participantDenied); denied {
 			err = errors.Join(err, r.resolveWorker(ctx, intent, ports.EffectNotIssued, nil))
 		}
 		return result, decision, err

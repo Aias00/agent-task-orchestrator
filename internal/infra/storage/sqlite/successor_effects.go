@@ -33,6 +33,31 @@ func (s *Local) recordBudgetBranch(ctx context.Context, tx *sql.Tx, ref ports.Ev
 		AND json_type(detail_json,'$.budget_admission')='object')`, id, run).Scan(&linked); err != nil || !linked && kind != "question_answered" {
 		return err
 	}
+	var raw string
+	if err := tx.QueryRowContext(ctx, "SELECT detail_json FROM events WHERE id=? AND task_id=? AND run_id=?", ref.ID, id, run).Scan(&raw); err != nil {
+		return err
+	}
+	doc, err := record.Decode[record.Object](raw)
+	if err != nil {
+		return err
+	}
+	if kind == "stop_observed" || kind == "run_launch_settled" {
+		if kind == "run_launch_settled" && record.Get[ports.EffectState](doc, "State") != ports.EffectNotIssued {
+			return nil
+		}
+		if kind == "stop_observed" && record.Get[string](doc, "state") != "stopped" {
+			return nil
+		}
+		// MarkRunStarted installs the executor and its budget preparation
+		// together. A launch that ended before this point has no allowance
+		// to close. Never look up the previous run's imported settlement.
+		var unstarted bool
+		if err := tx.QueryRowContext(ctx, `SELECT pid IS NULL AND pid_identity IS NULL AND NOT EXISTS (
+			SELECT 1 FROM budget_delivery WHERE local_task=? AND run_id=?)
+			FROM runs WHERE task_id=? AND id=?`, id, run, id, run).Scan(&unstarted); err != nil || unstarted {
+			return err
+		}
+	}
 	binding, err := s.existingLedger(ctx, tx, id, run)
 	if err != nil {
 		if kind != "stop_observed" && kind != "run_launch_settled" || !record.Is(err, ports.ErrBusy) {
@@ -57,22 +82,9 @@ func (s *Local) recordBudgetBranch(ctx context.Context, tx *sql.Tx, ref ports.Ev
 		if !linked && kind == "question_answered" {
 			return nil
 		}
-		if kind == "stop_observed" || kind == "run_launch_settled" {
-			// A negative launch before owner installation never activated
-			// the execution. Its native proof remains in the launch log.
-			return nil
-		}
 		return record.Error(ports.ErrBindingChanged)
 	}
 	b := *binding
-	var raw string
-	if err = tx.QueryRowContext(ctx, "SELECT detail_json FROM events WHERE id=? AND task_id=? AND run_id=?", ref.ID, id, run).Scan(&raw); err != nil {
-		return err
-	}
-	doc, err := record.Decode[record.Object](raw)
-	if err != nil {
-		return err
-	}
 	e := ports.BudgetEvent{Run: b, Receipt: ref.ID}
 	if kind == "review_call_validated" {
 		dispatch := record.Get[ports.EventID](doc, "dispatch_id")
@@ -140,12 +152,6 @@ func (s *Local) recordBudgetBranch(ctx context.Context, tx *sql.Tx, ref ports.Ev
 		_, err = s.journalDecision(ctx, tx, e)
 		return err
 	case "run_launch_settled", "stop_observed":
-		if kind == "run_launch_settled" && record.Get[ports.EffectState](doc, "State") != ports.EffectNotIssued {
-			return nil
-		}
-		if kind == "stop_observed" && record.Get[string](doc, "state") != "stopped" {
-			return nil
-		}
 		var alreadyClosed bool
 		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM budget_delivery WHERE local_task=? AND run_id=? AND json_extract(request,'$.Step')='close')`, id, run).Scan(&alreadyClosed); err != nil || alreadyClosed {
 			return err

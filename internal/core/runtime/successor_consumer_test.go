@@ -100,7 +100,7 @@ func exerciseWorkerRetry(t *testing.T, failAt int) {
 type stoppedReview struct {
 	ports.VerificationTx
 	afterVerdict bool
-	stop func()
+	stop         func()
 }
 
 func (s stoppedReview) SaveReviewMember(ctx context.Context, r ports.ReviewReceipt) error {
@@ -122,9 +122,9 @@ func (s stoppedReview) FinishReviewGroup(ctx context.Context, f ports.GroupFinis
 }
 
 func TestSuccessorReviewProviders(t *testing.T) {
-	for _, name := range []string{"single", "panel", "cross_review", "single_protocol_exhausted", "panel_aborted", "repair_source", "review_denied", "panel_denied", "stop_between_members", "stop_after_verdict"} {
+	for _, name := range []string{"single", "panel", "cross_review", "single_protocol_exhausted", "panel_aborted", "repair_source", "review_denied", "panel_denied", "review_stale", "panel_stale", "stop_between_members", "stop_after_verdict"} {
 		interrupted := name == "stop_between_members" || name == "stop_after_verdict"
-		panel := name == "panel" || name == "cross_review" || name == "panel_aborted" || name == "panel_denied" || interrupted
+		panel := name == "panel" || name == "cross_review" || name == "panel_aborted" || name == "panel_denied" || name == "panel_stale" || interrupted
 		cross := name == "cross_review"
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
@@ -166,6 +166,9 @@ func TestSuccessorReviewProviders(t *testing.T) {
 						t.Fatal("missing effective identity")
 					}
 					grants++
+					if name == "review_stale" || name == "panel_stale" {
+						return contract.Error(ports.ErrStaleRequest, nil)
+					}
 					if name == "review_denied" || name == "panel_denied" {
 						return contract.Error(ports.ErrForbidden, nil)
 					}
@@ -215,7 +218,7 @@ func TestSuccessorReviewProviders(t *testing.T) {
 				}
 				return
 			}
-			if name == "review_denied" || name == "panel_denied" {
+			if name == "review_denied" || name == "panel_denied" || name == "review_stale" || name == "panel_stale" {
 				err = f.executor.Execute(ctx, f.prep)
 				d, readErr := ledger.ReadBudget(ctx, loc)
 				fingerprintMust(t, readErr)
@@ -691,7 +694,7 @@ func TestSuccessorImportTransportBackoff(t *testing.T) {
 }
 
 func TestSuccessorLastFailureAndDispatchGrant(t *testing.T) {
-	for _, name := range []string{"revoke", "execution_exhausted", "transport_backoff", "waiting_input", "worker_blocked"} {
+	for _, name := range []string{"revoke", "stale", "execution_exhausted", "transport_backoff", "waiting_input", "worker_blocked"} {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			attempts := 1
@@ -715,6 +718,9 @@ func TestSuccessorLastFailureAndDispatchGrant(t *testing.T) {
 			calls, checks := 0, 0
 			f.executor.RecheckParticipant = func(_ context.Context, b ports.BudgetRun, stage ports.BudgetStage, member string, digest ports.SHA256) error {
 				checks++
+				if name == "stale" {
+					return contract.Error(ports.ErrStaleRequest, nil)
+				}
 				if name == "revoke" {
 					return contract.Error(ports.ErrForbidden, nil)
 				}
@@ -740,7 +746,7 @@ func TestSuccessorLastFailureAndDispatchGrant(t *testing.T) {
 			if status.Open != 0 || status.Execution.Reserved != 0 || status.Uncertain != 0 {
 				t.Fatal(status)
 			}
-			if name == "revoke" {
+			if name == "revoke" || name == "stale" {
 				if calls != 0 || checks != 1 || status.Execution.Total != 0 {
 					t.Fatal("revoked provider called", calls, checks, status)
 				}

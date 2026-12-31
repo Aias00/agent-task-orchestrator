@@ -230,6 +230,12 @@ func (r *execution) flushEffects(ctx context.Context) error {
 	return err
 }
 
+// participantDenied is raised only before the one-shot dispatch claim.
+// An identical error code from storage can mean that the claim is uncertain.
+type participantDenied struct{ error }
+
+func (e participantDenied) Unwrap() error { return e.error }
+
 // The same execution context fences worker, check and each real reviewer
 // attempt. A stale decision or a lost effect claim never enters the adapter.
 func (r *execution) claimBudgetCall(ctx context.Context, stage ports.BudgetStage, dispatch ports.EventID, member string, config ports.SHA256) error {
@@ -261,10 +267,10 @@ func (r *execution) claimBudgetCall(ctx context.Context, stage ports.BudgetStage
 	}
 	if stage == ports.BudgetWorker || stage == ports.BudgetReviewCall {
 		if r.engine.RecheckParticipant == nil {
-			return invalid(ports.ErrForbidden)
+			return participantDenied{invalid(ports.ErrForbidden)}
 		}
 		if err = r.engine.RecheckParticipant(ctx, run, stage, member, config); err != nil {
-			return err
+			return participantDenied{err}
 		}
 	}
 	claimed, err := session.Claim(ctx, r.binding, witness)

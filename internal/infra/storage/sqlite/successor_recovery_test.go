@@ -911,7 +911,8 @@ func exerciseReviewApproval(t *testing.T, mode string) {
 
 // Use the normal preparation, claim, dispatch, permission, terminal receipt
 // and settlement contracts. There is no direct counter update in this test.
-func TestSuccessorPreparedExecutionIsFenced(t *testing.T) {
+func preparedSuccessorLaunch(t *testing.T) (r2Fixture, ports.RunRecord, ports.LaunchIntent) {
+	t.Helper()
 	f, row, head := nativeSuccessorFixture(t)
 	ctx := f.ctx
 	policy, err := task.SuccessorBudgetPolicy(row.Spec, row.Reviewer)
@@ -931,6 +932,72 @@ func TestSuccessorPreparedExecutionIsFenced(t *testing.T) {
 	}
 	who := ports.ProcessIdentity{PID: os.Getpid(), Birth: f.inspector.birth}
 	launch := ports.LaunchIntent{Run: wait.Binding, Spec: row.Spec.Digest, Token: successor.Digest("prepare-release"), Launcher: who}
+	return f, wait, launch
+}
+
+func TestSuccessorBeforeOwnerInstallation(t *testing.T) {
+	for _, mode := range []string{"not_issued", "stop_before_reservation", "unknown", "stop_during_reservation"} {
+		t.Run(mode, func(t *testing.T) {
+			f, wait, launch := preparedSuccessorLaunch(t)
+			ctx := f.ctx
+			loc := wait.Preparation.Admission.Head.Location
+			before, err := f.SuccessorBudgets().ReadBudget(ctx, loc)
+			must(t, err)
+			if mode != "stop_before_reservation" {
+				must(t, f.ReserveRunLaunch(ctx, launch))
+			}
+			switch mode {
+			case "stop_before_reservation", "stop_during_reservation":
+				stop := ports.StopRequest{TaskID: fixtureTask, ExpectedRun: &wait.Binding.RunID}
+				_, err := f.RequestStop(ctx, stop)
+				must(t, err)
+				must(t, f.SettleStop(ctx, stop, ports.ProcessExited))
+				must(t, f.SettleStop(ctx, stop, ports.ProcessExited))
+			default:
+				set := ports.LaunchSettlement{Intent: launch, State: ports.EffectNotIssued}
+				if mode == "unknown" {
+					set.State = ports.EffectUnknown
+				}
+				for range 2 {
+					receipt, err := f.SettleRunLaunch(ctx, set)
+					must(t, err)
+					if receipt.State != set.State {
+						t.Fatal("wrong launch receipt", receipt)
+					}
+				}
+			}
+			row := f.current(t)
+			run, err := f.Run(ctx, r2Next)
+			must(t, err)
+			switch mode {
+			case "stop_before_reservation":
+				if row.Summary.State != "stopped" || run.State != ports.RunSettled {
+					t.Fatal("STOP failed to settle", row.Summary.State, run.State)
+				}
+			case "not_issued":
+				if row.Summary.State != "blocked" || run.State != ports.RunSettled || row.Summary.Blocker == nil || *row.Summary.Blocker != ports.ErrLaunchFailed {
+					t.Fatal("negative launch lost", row.Summary.State, run.State)
+				}
+			default:
+				if row.Summary.State != "blocked" || row.Summary.Blocker == nil || *row.Summary.Blocker != ports.ErrExecutionUnknown {
+					t.Fatal("unknown launch was released", row.Summary.State)
+				}
+			}
+			after, err := f.SuccessorBudgets().ReadBudget(ctx, loc)
+			must(t, err)
+			if after.Version != before.Version || after.Cursor != before.Cursor || after.Open != 0 || after.Approved != before.Approved || after.Pending != before.Pending {
+				t.Fatal("unstarted run changed budget", before, after)
+			}
+		})
+	}
+}
+
+func TestSuccessorPreparedExecutionIsFenced(t *testing.T) {
+	f, wait, launch := preparedSuccessorLaunch(t)
+	ctx, who := f.ctx, launch.Launcher
+	head := wait.Preparation.Admission.Head
+	row := f.current(t)
+	state := ports.ErrorCode("WORKER_BLOCKED")
 	must(t, f.ReserveRunLaunch(ctx, launch))
 	claim := ports.RunClaim{TaskID: fixtureTask, RunID: r2Next, Identity: who, LaunchToken: launch.Token}
 	must(t, f.MarkRunStarted(ctx, claim))
