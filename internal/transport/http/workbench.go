@@ -529,6 +529,12 @@ func (b *taskBrowser) serveWorkbenchAPI(w http.ResponseWriter, r *http.Request, 
 		write(w, envelope.OK(b.boardCapabilities(cfg, principal)))
 		return
 	}
+	// The board uses the existing private draft operations with its action
+	// switch. Keep the project workbench routes and permissions independent.
+	plan := api == "board/me/drafts" && (r.Method == http.MethodGet || r.Method == http.MethodPost)
+	if plan {
+		api = "me/drafts"
+	}
 	create := api == "board/tasks" && r.Method == http.MethodPost
 	if create {
 		api = "tasks"
@@ -539,12 +545,12 @@ func (b *taskBrowser) serveWorkbenchAPI(w http.ResponseWriter, r *http.Request, 
 		matched, ok = matchedRoute{route: executionBoardRoute}, true
 	}
 	op := matched.route.Operation
-	if create && !cfg.ExecutionBoardEnabled {
+	if (create || plan) && !cfg.ExecutionBoardEnabled {
 		http.NotFound(w, r)
 		return
 	}
 	boardHistory := op == ports.OpList && (r.URL.Query().Get("history_view") != "" || r.URL.Query().Has("source") || strings.Contains(r.URL.Query().Get("parent_task_id"), ":"))
-	board := cfg.ExecutionBoardEnabled && (create || boardHistory || boardTaskOperation(op, true))
+	board := cfg.ExecutionBoardEnabled && (create || plan || boardHistory || boardTaskOperation(op, true))
 	if board && !boardHistory && (create || !boardTaskOperation(op, false)) && !cfg.ExecutionBoardActions {
 		write(w, envelope.Fail(ports.ErrForbidden, "", nil))
 		return
@@ -556,7 +562,9 @@ func (b *taskBrowser) serveWorkbenchAPI(w http.ResponseWriter, r *http.Request, 
 	}
 	required := catalog.ProjectList
 	if board {
-		required = ""
+		if !plan {
+			required = ""
+		}
 		w.Header().Add("Vary", "Cookie")
 	}
 	p, _ := b.principal(r, required)
@@ -567,6 +575,13 @@ func (b *taskBrowser) serveWorkbenchAPI(w http.ResponseWriter, r *http.Request, 
 			http.Error(w, "Sign in required", http.StatusUnauthorized)
 		}
 		return
+	}
+	if plan {
+		caps := b.boardCapabilities(cfg, p)
+		if op != catalog.DraftList && op != catalog.DraftSave || op == catalog.DraftList && !caps.ReadDrafts || op == catalog.DraftSave && !caps.SaveDrafts {
+			write(w, envelope.Fail(ports.ErrForbidden, "", nil))
+			return
+		}
 	}
 	legacy := legacyAvailable && (catalog.WorkbenchOperation(op) || workbenchTaskOperation(op))
 	if !ok || !board && !legacy || catalog.IsResourceOperation(op) && b.service.Gateway.ProjectResourceBackend() == nil {

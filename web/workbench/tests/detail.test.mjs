@@ -47,6 +47,7 @@ function loadDetail(name, imports) {
       '@/components/ui/button': { Button },
       './product-acceptance': { ProductAcceptance: stub },
       './preflight': { PlannedHandoffs: stub },
+      './private-plans': { PrivatePlans: stub },
       './merge-preview': { ScopeComparisons: stub, MergePreview: stub },
       './execution-result': { ExecutionResultPanel: stub },
       './content-blocks': { ContentBlocks: stub },

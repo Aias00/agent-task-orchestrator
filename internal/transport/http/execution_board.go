@@ -37,11 +37,13 @@ func boardTaskOperation(op ports.Operation, actions bool) bool {
 }
 
 type boardCapabilities struct {
-	Sources []string `json:"task_sources,omitempty"`
-	Actions bool     `json:"can_act"`
-	Submit  bool     `json:"can_submit"`
-	Control bool     `json:"can_control"`
-	Answer  bool     `json:"can_answer"`
+	Sources    []string `json:"task_sources,omitempty"`
+	Actions    bool     `json:"can_act"`
+	Submit     bool     `json:"can_submit"`
+	Control    bool     `json:"can_control"`
+	Answer     bool     `json:"can_answer"`
+	ReadDrafts bool     `json:"can_read_drafts,omitempty"`
+	SaveDrafts bool     `json:"can_save_drafts,omitempty"`
 }
 
 func (b *taskBrowser) boardCapabilities(cfg auth.Config, p auth.Principal) boardCapabilities {
@@ -57,7 +59,8 @@ func (b *taskBrowser) boardCapabilities(cfg auth.Config, p auth.Principal) board
 			ids = append(ids, cluster.ID)
 		}
 	}
-	return boardCapabilities{Sources: ids, Actions: control || answer, Control: control, Answer: answer,
+	drafts := b.service.Gateway.Backend.Workbench != nil && p.HasScope(catalog.ProjectList) && available(ports.OpValidate)
+	return boardCapabilities{ReadDrafts: drafts && available(catalog.DraftList), SaveDrafts: drafts && available(catalog.DraftSave), Sources: ids, Actions: control || answer, Control: control, Answer: answer,
 		Submit: available(ports.OpSubmit) && p.HasScope(ports.OpRepositories)}
 }
 

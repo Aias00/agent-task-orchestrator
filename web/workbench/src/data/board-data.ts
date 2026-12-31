@@ -1,3 +1,4 @@
+import { checkPlanConflict, checkSavedPlan, projectPlans, type PlanDraft, type PlanPage, type SavedPlan } from './plan-drafts.ts';
 import type { ActivityPage } from './live-activity.ts';
 import { localizedLabel, WorkbenchError, type MessageKey, type Translate } from '../i18n/locale.ts';
 import { type BoardPage, type Card, type Filters, type Gap, type SubmissionNotice, type Target } from '../model/board-model.ts';
@@ -68,6 +69,8 @@ export interface BoardCapabilities {
    can_submit: boolean;
    can_control: boolean;
    can_answer: boolean;
+   can_read_drafts?: boolean;
+   can_save_drafts?: boolean;
 }
 
 export interface BoardQuery {
@@ -182,11 +185,12 @@ interface Envelope {
    data: unknown;
 }
 
-async function unwrap<T>(response: Response): Promise<T> {
+async function unwrap<T>(response: Response, plan?: PlanDraft): Promise<T> {
    if (!response.ok) {
       const body = await response.json().catch(() => undefined);
       const message = body?.error?.message;
       const data = body?.data;
+      if (plan && body?.error?.code === 'STALE_REQUEST') checkPlanConflict(plan, data);
       const binding = isUnresolvedCode(body?.error?.code) && typeof data?.task_source === 'string' && typeof data?.request_id === 'string'
          ? { task_source: data.task_source, request_id: data.request_id, node_ref: typeof data.node_ref === 'string' ? data.node_ref : undefined }
          : undefined;
@@ -380,13 +384,13 @@ export function createHTTPData(apiBase: string, transport: typeof fetch = fetch,
       });
    }
 
-   async function post<T>(path: string, body: object, signal: AbortSignal, key?: string) {
+   async function post<T>(path: string, body: object, signal: AbortSignal, key?: string, plan?: PlanDraft) {
       const headers = new Headers({ Accept: 'application/json', 'Content-Type': 'application/json' });
       if (key) headers.set('Idempotency-Key', key);
       return unwrap<T>(await request(apiBase + path, {
          method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal,
          headers, body: JSON.stringify(body),
-      }));
+      }), plan);
    }
 
    function requireNative(target: Target) {
@@ -556,6 +560,15 @@ export function createHTTPData(apiBase: string, transport: typeof fetch = fetch,
             throw new WorkbenchError('wrongViewRevision');
          }
          return saved;
+      },
+      async readPlans(project: string, signal: AbortSignal, cursor?: string) {
+         const params = new URLSearchParams(cursor ? { cursor } : {});
+         const page = await unwrap<PlanPage>(await get('board/me/drafts', params, new Headers({ Accept: 'application/json' }), signal));
+         return projectPlans(page, project, cursor);
+      },
+      async savePlan(draft: PlanDraft, key: string, signal: AbortSignal) {
+         const saved = await post<SavedPlan>('board/me/drafts', { draft }, signal, key, draft);
+         return checkSavedPlan(draft, saved);
       },
       validateSpec(spec: object, repo: string, node: string, signal: AbortSignal) {
          return post<ValidationPreview>('validate', { spec, ...(repo && { repo }), ...(node && { node }) }, signal);

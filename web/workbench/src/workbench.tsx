@@ -51,7 +51,7 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
    const [viewVersion, setViewVersion] = useState(0);
    const [searchSignal, setSearchSignal] = useState(0);
    const [capabilityState, setCapabilityState] = useState<{
-      data: WorkbenchData; caps: BoardCapabilities; answerVersion: number; controlVersion: number;
+      data: WorkbenchData; caps: BoardCapabilities; answerVersion: number; controlVersion: number; draftVersion: number;
    }>();
    const liveCapabilities = capabilityState?.data === data ? capabilityState : undefined;
    const liveCaps = liveCapabilities?.caps;
@@ -105,6 +105,8 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
          return {
             data, caps, answerVersion: (prior?.answerVersion ?? 0) + Number(lostAnswerAccess),
             controlVersion: (prior?.controlVersion ?? 0) + Number(lostControlAccess),
+            draftVersion: (prior?.draftVersion ?? 0) + Number(Boolean(
+               prior?.caps.can_read_drafts && !caps.can_read_drafts || prior?.caps.can_save_drafts && !caps.can_save_drafts)),
          };
       });
    }), [data]);
@@ -438,6 +440,7 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
    const detailError = denied || task.error || (!accessDenied || targetDenied ? error : undefined);
    const briefSource = target ? target.task_source : filters.board_source;
    const briefData = denied || (target ? targetDenied : accessDenied) || !nativeActions(briefSource) ? undefined : data;
+   const planAccess = !accessDenied && !targetDenied && !denied && nativeActions(filters.board_source) && nativeActions(target?.task_source);
    const displayContent = data && nativeActions(filters.board_source) && readViews && (filters.project_id
       ? <SavedViews key={filters.project_id} data={data} project={filters.project_id} view={view} filters={filters} display={display}
          canSave={saveViews} onOpen={({ route, display }: ReturnType<typeof openSavedView>) => {
@@ -471,6 +474,8 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
                      navigate({ view: 'board', filters: {}, submission, target: { task_source, root_task_id: task_id, task_id } });
                   }} />}
                   {validate && view !== 'inbox' && <Preflight data={data} refresh={refresh} cluster={!!cluster}
+                     key={JSON.stringify([filters.board_source, filters.project_id, planAccess, liveCapabilities?.draftVersion ?? 0])}
+                     project={filters.project_id} readPlans={planAccess && liveCaps?.can_read_drafts} savePlans={planAccess && liveCaps?.can_save_drafts}
                      refreshVersion={refreshVersion} snapshotSequence={page?.snapshot_sequence} />}
                </>}>
                {target && <div className="w-full border-b px-3 py-2 sm:px-6">

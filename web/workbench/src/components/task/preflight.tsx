@@ -20,6 +20,7 @@ import {
 } from '@/model/worker-evidence';
 import { deliveryDestinations, deliveryReasons, deliveryStatuses, type SubmissionNotice } from '@/model/board-model';
 import { WorkerEnvironment } from './worker-environment';
+import { PrivatePlans, type PreflightDraft } from './private-plans';
 
 export function PlannedHandoffs({ rows, outputs = [] }: { rows: PlannedHandoff[]; outputs?: string[] }) {
    const { t, formatList } = useLocale();
@@ -59,12 +60,9 @@ interface PreflightProps {
    cluster: boolean;
    refreshVersion: number;
    snapshotSequence?: number;
-}
-
-interface PreflightDraft {
-   spec: string;
-   repo: string;
-   node: string;
+   project?: string;
+   readPlans?: boolean;
+   savePlans?: boolean;
 }
 
 function PlanPreview({ result, changes }: { result: ValidationPreview; changes?: ReturnType<typeof comparePlans> }) {
@@ -114,21 +112,23 @@ function PlanPreview({ result, changes }: { result: ValidationPreview; changes?:
    </div>;
 }
 
-function PreviewForm({ data, refresh, cluster, refreshVersion, snapshotSequence, draft }: PreflightProps & { draft?: PreflightDraft }) {
+function PreviewForm({ data, refresh, cluster, refreshVersion, snapshotSequence, project, readPlans, savePlans, draft }: PreflightProps & { draft: PreflightDraft }) {
    const { t, formatNotice } = useLocale();
-   const [spec, setSpec] = useState(draft?.spec ?? '');
-   const [repo, setRepo] = useState(draft?.repo ?? '');
-   const [node, setNode] = useState(draft?.node ?? '');
+   const [spec, setSpec] = useState(draft.spec);
+   const [repo, setRepo] = useState(draft.repo);
+   const [node, setNode] = useState(draft.node);
    const [busy, setBusy] = useState(false);
    const [result, setResult] = useState<ValidationPreview>();
+   const [validated, setValidated] = useState<{ spec: object; repo: string; node: string }>();
    const previous = useRef<ValidationPreview | undefined>(undefined);
    const [changes, setChanges] = useState<ReturnType<typeof comparePlans>>();
+   const [comparisonMissing, setComparisonMissing] = useState(false);
    const [message, setMessage] = useState<{ notice: Notice; diagnostic?: string; conflict?: boolean }>();
    const pending = useRef<AbortController>(null);
    useEffect(() => () => pending.current?.abort(), []);
 
    async function validate() {
-      if (pending.current) return;
+      if (pending.current || busy) return;
       setResult(undefined);
       setMessage(undefined);
       let parsed: unknown;
@@ -143,10 +143,26 @@ function PreviewForm({ data, refresh, cluster, refreshVersion, snapshotSequence,
       pending.current = controller;
       setBusy(true);
       try {
+         const baseline = draft.compare;
+         if (baseline?.spec && (baseline.repo ?? '') === repo.trim() && (baseline.node ?? '') === node.trim()) {
+            try {
+               previous.current = await data.validateSpec(baseline.spec, repo.trim(), node.trim(), controller.signal);
+            } catch (error) {
+               if (!(error instanceof BoardRequestError) || error.code !== 'INVALID_SPEC') throw error;
+               previous.current = undefined;
+            }
+            if (controller.signal.aborted) return;
+         }
          const preview = await data.validateSpec(parsed, repo.trim(), node.trim(), controller.signal);
          if (!controller.signal.aborted) {
-            setChanges(comparePlans(previous.current, preview));
+            const diff = comparePlans(previous.current, preview);
+            setChanges(diff);
+            setComparisonMissing(!!baseline && !diff);
             if (preview.valid) previous.current = preview.dependency_graph ? preview : undefined;
+            if (preview.valid) {
+               draft.compare = undefined;
+               setValidated({ spec: parsed, repo: repo.trim() || preview.repo || '', node: node.trim() });
+            }
             setResult(preview);
          }
       } catch (error) {
@@ -169,20 +185,37 @@ function PreviewForm({ data, refresh, cluster, refreshVersion, snapshotSequence,
 
    return <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void validate(); }}>
       <label className="block text-xs">{t('repoAlias')}
-         <Input value={repo} disabled={busy} onChange={(event) => { const v = event.target.value; if (draft) draft.repo = v; previous.current = undefined; setRepo(v); setResult(undefined); setMessage(undefined); }} />
+         <Input value={repo} disabled={busy} onChange={(event) => { const v = event.target.value; draft.repo = v; previous.current = undefined; setRepo(v); setResult(undefined); setMessage(undefined); }} />
       </label>
       <label className="block text-xs">{t('clusterExecutionNode')}
-         <Input value={node} disabled={busy} onChange={(event) => { const v = event.target.value; if (draft) draft.node = v; previous.current = undefined; setNode(v); setResult(undefined); setMessage(undefined); }} />
+         <Input value={node} disabled={busy} onChange={(event) => { const v = event.target.value; draft.node = v; previous.current = undefined; setNode(v); setResult(undefined); setMessage(undefined); }} />
       </label>
       <WorkerEnvironment data={data} cluster={cluster || node.includes(':')} node={node} repo={repo}
          refreshVersion={refreshVersion} snapshotSequence={snapshotSequence} />
       <label className="block text-xs">{t('taskSpecJSON')}
          <textarea className="mt-1 w-full rounded border bg-background p-2 font-mono" rows={5} required value={spec}
-            disabled={busy} onChange={(event) => { const v = event.target.value; if (draft) draft.spec = v; setSpec(v); setResult(undefined); setMessage(undefined); }} />
+            disabled={busy} onChange={(event) => { const v = event.target.value; draft.spec = v; setSpec(v); setResult(undefined); setMessage(undefined); }} />
       </label>
       <Button type="submit" variant="outline" size="xs" disabled={busy}>
          {t(busy ? 'checkingSpec' : message?.conflict ? 'confirmPreflightAgain' : 'validateAndPreview')}
       </Button>
+      <PrivatePlans project={project} read={readPlans} write={savePlans} data={data} draft={draft}
+         validated={result?.valid ? validated : undefined} busy={busy} setBusy={setBusy} refresh={refresh} usePlan={(plan, keep) => {
+            if (!keep) {
+               draft.spec = plan.spec ? JSON.stringify(plan.spec, null, 2) : '';
+               draft.repo = plan.repo ?? '';
+               draft.node = plan.node ?? '';
+               setSpec(draft.spec);
+               setRepo(draft.repo);
+               setNode(draft.node);
+            }
+            draft.compare = keep ? plan : undefined;
+            previous.current = undefined;
+            setResult(undefined);
+            setValidated(undefined);
+            setMessage(undefined);
+            setChanges(undefined);
+         }} />
       {message && <p role={message.conflict ? 'alert' : 'status'}
          className={message.conflict ? 'rounded border border-amber-500/50 p-2 text-xs' : 'text-xs'}>
          {[formatNotice(message.notice), message.diagnostic].filter(Boolean).join(' · ')}
@@ -190,6 +223,7 @@ function PreviewForm({ data, refresh, cluster, refreshVersion, snapshotSequence,
       {result && <section className="space-y-2 text-xs">
          <h3 className="font-medium">{result.valid ? t('specValid') : t('specInvalid')}</h3>
          <SubmissionDestination receipt={result} preview />
+         {comparisonMissing && <p role="status">{t('planComparisonMissing')}</p>}
          {result.valid && <PlanPreview result={result} changes={changes} />}
          {result.preflight ? <PreflightSummaryPanel summary={result.preflight} /> : <p>{t('planEnvironmentUnknown')}</p>}
          <ScopeComparisons rows={result.scope_comparisons} />
