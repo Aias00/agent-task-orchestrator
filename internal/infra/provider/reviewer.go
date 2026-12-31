@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -118,6 +119,20 @@ func (a Adapter) runCLIReview(ctx context.Context, req ports.ReviewRequest) (por
 	secrets := a.secrets()
 	if containsSecret(jsonData(argv), secrets) {
 		return reviewFailure("SECRET_IN_REVIEW"), nil
+	}
+	if kind == ports.ProviderCodex && req.PromptCopy {
+		// TMPDIR is private to this format attempt. Expose only the same
+		// redacted bytes sent on stdin, outside the repository and argv.
+		file := filepath.Join(req.RuntimeDir, "tmp", ports.ReviewPromptFile)
+		f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0400)
+		if err != nil {
+			return ports.ReviewResult{}, err
+		}
+		defer os.Remove(file)
+		_, writeErr := f.WriteString(prompt)
+		if err := errors.Join(writeErr, f.Close()); err != nil {
+			return ports.ReviewResult{}, err
+		}
 	}
 	result, runErr := a.run(ctx, command(ports.ProcessReviewer, req.Worktree, env, argv, prompt), req.Hooks.Exec, outer)
 	if req.Binding.MemberID != nil {

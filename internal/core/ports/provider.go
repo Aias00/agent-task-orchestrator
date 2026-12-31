@@ -238,7 +238,11 @@ type ReviewerRequestBinding struct {
 	InputSHA  SHA256
 }
 
+// ReviewPromptFile is relative to the private TMPDIR of one reviewer attempt.
+const ReviewPromptFile = "ato-review-request"
+
 type ReviewRequest struct {
+	PromptCopy          bool // exact copy of the offered prompt, never raw host evidence
 	Previous            []Finding
 	Structured          bool
 	RepairPaths         []string // Verified changes from the preceding reviewed product only.
