@@ -21,6 +21,16 @@
     "date": "2026-12-20",
     "repo": "demo"
   },
+  "github_pr_evidence": {
+    "repo": "demo",
+    "number": 42
+  },
+  "github_pr_evidence_refresh": {
+    "repo": "demo",
+    "number": 42,
+    "refresh": true,
+    "request_id": "example-refresh-pr-42"
+  },
   "github_sync": {
     "request_id": "example-github-sync"
   },
