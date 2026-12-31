@@ -15,8 +15,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/gitops"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/cli"
@@ -231,7 +231,8 @@ func TestServiceKeylessForegroundUsesInjectedRunners(t *testing.T) {
 	var reviewed int
 	r.onReview = func(req ports.ReviewRequest) ports.ReviewResult {
 		reviewed++
-		return regressionVerdict("approve")
+		// The foreground task has different criteria from the seeded task.
+		return fixtureCoverage(t, req, launched.Frozen.Contract.Acceptance, regressionVerdict("approve"))
 	}
 	f.app.Launcher = launchFunc{launch: func(ctx context.Context, p ports.RunPreparation) (ports.LaunchReceipt, error) {
 		launched = p

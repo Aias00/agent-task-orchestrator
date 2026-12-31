@@ -198,11 +198,7 @@ func sqliteDispatch(t *testing.T, scenario string) {
 	peer := config()
 	must(t, peer.Open(ctx))
 	t.Cleanup(func() { _ = peer.Close() })
-	duration := 500 * time.Millisecond
-	if scenario != "ordinary" {
-		duration = 120 * time.Millisecond
-	}
-	first, err := store.ClaimTask(ctx, "old", duration)
+	first, err := store.ClaimTask(ctx, "old", time.Minute)
 	must(t, err)
 	if first == nil || first.TaskID != id {
 		t.Fatal("missing lease")
@@ -210,18 +206,24 @@ func sqliteDispatch(t *testing.T, scenario string) {
 	busy, err := peer.ClaimTask(ctx, "peer", time.Minute)
 	must(t, err)
 	if busy != nil {
-		t.Fatal("concurrent lease")
+		t.Fatalf("concurrent lease: first=%+v peer=%+v", *first, *busy)
 	}
-	time.Sleep(time.Until(first.Until) + 10*time.Millisecond)
+	// Start the short expiry window only after the peer has checked the live lease.
+	expiring, err := store.RenewTask(ctx, *first, time.Millisecond)
+	must(t, err)
+	if expiring.TaskID != id || expiring.Owner != first.Owner || expiring.Epoch != first.Epoch || !expiring.Until.Before(first.Until) {
+		t.Fatalf("expected a shorter lease with the same identity: %+v -> %+v", *first, expiring)
+	}
+	time.Sleep(time.Until(expiring.Until) + 10*time.Millisecond)
 	next, err := peer.ClaimTask(ctx, "new", time.Minute)
 	must(t, err)
-	if next == nil || next.Epoch <= first.Epoch {
+	if next == nil || next.TaskID != id || next.Epoch <= expiring.Epoch {
 		t.Fatal("expired claim was not fenced")
 	}
-	must(t, store.ReleaseLease(ctx, *first))
+	must(t, store.ReleaseLease(ctx, expiring))
 	_, err = store.FenceTask(ctx, *next, &b)
 	must(t, err)
-	_, err = store.RenewTask(ctx, *first, time.Minute)
+	_, err = store.RenewTask(ctx, expiring, time.Minute)
 	requireCode(t, err, ports.ErrLeaseLost)
 	_, err = store.FenceTask(ctx, *next, &ports.NodeBinding{Cluster: b.Cluster, Node: b.Node, Instance: "wrong"})
 	requireCode(t, err, ports.ErrLeaseLost)
