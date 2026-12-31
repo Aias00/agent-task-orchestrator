@@ -104,13 +104,11 @@ func TestSuccessorIdentityAndAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec, err := contract.ReadFrozenTask(canonical, contract.SHA256(canonical), ports.Repository{}, "")
+	spec, err := contract.ReadFrozenTask(canonical, contract.SHA256(canonical), ports.Repository{Alias: "fixture"}, ports.GitOID(strings.Repeat("b", 40)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	repo := spec.Repo
-	repo.Alias = "fixture"
-	target := ports.TaskBinding{ID: "task-00000000000000000000000000000001", Kind: ports.StandaloneTask, Repository: repo, Owner: "operator"}
+	target := ports.TaskBinding{ID: "task-00000000000000000000000000000001", Kind: ports.StandaloneTask, Repository: spec.Repo, Owner: "operator"}
 	source := ports.TaskRecord{Spec: spec, Reviewer: spec.Reviewer, Summary: ports.TaskSummary{Task: target}}
 	location, err := ExecutionLocation(target, "fixture")
 	if err != nil {
@@ -150,6 +148,8 @@ func TestSuccessorIdentityAndAuthority(t *testing.T) {
 		name   string
 		change func(*contract.SuccessorContract)
 	}{
+		{"base tree rebound", func(c *contract.SuccessorContract) { c.Spec.BaseTree = ports.GitOID(strings.Repeat("a", 40)) }},
+		{"repository alias rebound", func(c *contract.SuccessorContract) { c.Spec.Repo.Alias = "other" }},
 		{"author contract rollback", func(c *contract.SuccessorContract) { c.Spec = source.Spec }},
 		{"reviewer rollback", func(c *contract.SuccessorContract) { c.Reviewer = source.Reviewer }},
 		{"missing reviewer", func(c *contract.SuccessorContract) { c.Reviewer = nil }},

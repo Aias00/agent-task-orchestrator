@@ -311,8 +311,10 @@ func FreezeSuccessor(ctx context.Context, auth ports.Authorizer, resolver ports.
 }
 
 func (s SuccessorWitness) identityDigest() (ports.SHA256, error) {
+	// ReadFrozenTask receives the repository alias and base tree from
+	// storage. The document digest alone cannot bind either value.
 	return EvidenceDigest("successor_participants/v1", []any{s.subject, s.operator, s.replacedReviewer, s.PolicySHA, s.lineage, s.HistorySHA, s.inventory,
-		s.History, s.Author, s.Reviewers, s.Contract.DiffSHA})
+		s.History, s.Author, s.Reviewers, s.Contract.DiffSHA, s.Contract.Spec.Repo.Alias, s.Contract.Spec.BaseTree})
 }
 
 // MatchSource verifies that the fresh witness covers the actual producing
