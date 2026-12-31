@@ -143,11 +143,12 @@ func (c *githubWriter) findComment(ctx context.Context, fullName string, number 
 	issue := githubIssuePath(fullName, number)
 	match := ""
 	var previous int64
+	var pages githubCommentPages
 	for page := 1; ; page++ {
 		var comments []githubCommentObservation
 		path := issue + "/comments?per_page=30&page=" + strconv.Itoa(page)
 		headers, err := c.request(ctx, http.MethodGet, path, nil, &comments)
-		if err != nil || headers.Get("Content-Range") != "" || comments == nil || len(comments) > 30 {
+		if err != nil || comments == nil || len(comments) > 30 {
 			return "", errGitHubCommentUnknown
 		}
 		for _, comment := range comments {
@@ -156,6 +157,9 @@ func (c *githubWriter) findComment(ctx context.Context, fullName string, number 
 				return "", errGitHubCommentUnknown
 			}
 			previous = comment.ID
+			if comment.Body == body && comment.User.ID <= 0 {
+				return "", errGitHubCommentUnknown
+			}
 			if comment.Body == body && comment.User.ID == publisher.ID {
 				if match != "" {
 					return "", errGitHubCommentUnknown
@@ -163,11 +167,11 @@ func (c *githubWriter) findComment(ctx context.Context, fullName string, number 
 				match = strconv.FormatInt(comment.ID, 10)
 			}
 		}
-		more, err := githubCommentNext(headers.Values("Link"), page)
-		if err != nil || more && len(comments) == 0 {
+		more, err := pages.next(headers.Values("Link"), page, len(comments))
+		if err != nil {
 			return "", errGitHubCommentUnknown
 		}
-		if !more && len(comments) < 30 {
+		if !more {
 			break
 		}
 	}
@@ -177,7 +181,14 @@ func (c *githubWriter) findComment(ctx context.Context, fullName string, number 
 	return match, nil
 }
 
-func githubCommentNext(links []string, page int) (bool, error) {
+// A short response cannot end the scan if an earlier response promised
+// more pages. Forgetting that promise could make two matches look unique.
+type githubCommentPages struct {
+	last     int
+	promised bool
+}
+
+func (p *githubCommentPages) next(links []string, page, count int) (bool, error) {
 	more, last := false, 0
 	for _, header := range links {
 		for link := range strings.SplitSeq(header, ",") {
@@ -214,8 +225,16 @@ func githubCommentNext(links []string, page int) (bool, error) {
 			}
 		}
 	}
-	if last != 0 && more != (last > page) {
+	if last != 0 {
+		if p.last != 0 && last != p.last {
+			return false, errGitHubCommentUnknown
+		}
+		p.last = last
+	}
+	if count == 0 && (p.promised || more) || p.last != 0 && (page > p.last || more != (page < p.last)) {
 		return false, errGitHubCommentUnknown
 	}
-	return more, nil
+	p.promised = more
+	// A full unadvertised page may still have a successor.
+	return more || p.last == 0 && count == 30, nil
 }

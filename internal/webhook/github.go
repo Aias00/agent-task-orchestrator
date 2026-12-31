@@ -929,7 +929,8 @@ func (c *githubWriter) request(ctx context.Context, method, path string, body, o
 		permanent := resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != 408 && resp.StatusCode != 429
 		return nil, &githubWriteError{Status: resp.StatusCode, Message: "status " + strconv.Itoa(resp.StatusCode), Permanent: permanent}
 	}
-	if method == http.MethodGet && resp.StatusCode != http.StatusOK || out != nil && json.Unmarshal(raw, out) != nil {
+	if method == http.MethodGet && (resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Range") != "") ||
+		out != nil && json.Unmarshal(raw, out) != nil {
 		return nil, &githubWriteError{Message: "invalid response"}
 	}
 	return resp.Header, nil
