@@ -15,6 +15,8 @@ import * as taskData from '../src/data/task-data.ts';
 import { readRoute } from '../src/model/board-routes.ts';
 import * as standaloneDelivery from '../src/model/standalone-delivery.ts';
 import * as workerEvidence from '../src/model/worker-evidence.ts';
+import * as planPreview from '../src/model/plan-preview.ts';
+import * as executionLabels from '../src/model/execution-labels.ts';
 import { fourQuestions } from '../src/model/four-questions-model.ts';
 
 const require = createRequire(import.meta.url);
@@ -38,6 +40,8 @@ function loadDetail(name, imports) {
       '@/data/acceptance-data': acceptanceData,
       '@/model/board-model': boardModel,
       '@/model/worker-evidence': workerEvidence,
+      '@/model/plan-preview': planPreview,
+      '@/model/execution-labels': executionLabels,
       '@/i18n/locale': locale,
       '@/i18n/locale-provider': { useLocale: () => localeContext },
       '@/components/ui/button': { Button },
@@ -47,6 +51,7 @@ function loadDetail(name, imports) {
       './content-blocks': { ContentBlocks: stub },
       './four-questions': { FourQuestions: stub },
       './standalone-delivery': { StandaloneDeliveryEvidence: stub },
+      './parent-delivery': { HandoffEvidence: stub, ParentDelivery: stub },
       './usage-details': { EffectiveUsage: stub },
       './worker-environment': { WorkerEnvironment: stub },
       './worker-activity': { WorkerActivitySummary: stub },
@@ -147,6 +152,107 @@ test('detail summary attributes checkpoint waits, authorized dependents and regi
    assert.deepEqual(after[3].values.map(({ text }) => text), ['Registered product product-fixture', 'Commit abc123', 'Run run-fixture']);
    const historical = fourQuestions({ ...registered, selectedRun: 'old-run' }, locale.translator('en'));
    assert.equal(historical[3].values[0].text, 'Unknown');
+   assert.equal(fourQuestions({ ...detail, selectedRun: 'old-run' }, locale.translator('en'))[2].values[0].text, 'Unknown');
+});
+
+test('a completed host can still be waiting for parent registration, without authorizing the candidate', async () => {
+   const t = locale.translator('zh-CN');
+   async function read(change = () => {}) {
+      const target = { root_task_id: 'parent', task_id: 'member', run_id: 'run' };
+      const card = { ...target, kind: 'child', raw_status: 'running', display_phase: 'awaiting_parent_receipt',
+         generation: 0, control_epoch: 0, checks_passed_at: '2026-12-31T00:00:00Z', product_id: 'candidate',
+         allowed_actions: ['resume', 'answer', 'input_add'], can_resume_after_answer: true };
+      const status = { task_id: 'member', parent_task_id: 'parent', role: 'child', generation: 0,
+         status: 'completed', run_id: 'run', product: { run_id: 'run', product_id: 'candidate' } };
+      const member = { task_id: 'member', generation: 0, run_id: 'run', status: 'running',
+         handoff: { wait: 'waiting_parent_checkpoint_registration' } };
+      const overview = { task_id: 'parent', source: 'parent_checkpoint', control_epoch: 0, stop_requested: false,
+         updated_at: 123, children: [member] };
+      change({ target, card, status, member, overview });
+      const calls = [];
+      const detail = await taskData.readTask({
+         readBoard: async () => ({ page: { groups: [{ root_task_id: 'parent', root: { task_id: 'parent' }, cards: [card] }] } }),
+         async readTaskData(owner, path, query) {
+            assert.equal(path, '');
+            calls.push(owner.task_id);
+            if (owner.task_id === 'member') return status;
+            assert.deepEqual(query, { overview: 'true' });
+            return overview;
+         },
+      }, target, new AbortController().signal);
+      assert.equal(detail.bindingUnavailable, true);
+      assert.deepEqual(detail.card.allowed_actions, []);
+      assert.equal(detail.card.can_resume_after_answer, false);
+      assert.equal(detail.card.product_id, undefined);
+      assert.equal(detail.registeredReceipt, undefined);
+      assert.equal(detail.acceptanceEvidence, undefined);
+      assert.deepEqual(detail.card.missing_sources, detail.checkpoint ? card.missing_sources : undefined);
+      return { detail, calls, summary: fourQuestions(detail, t) };
+   }
+   for (const change of [() => {}, ({ card }) => {
+      card.missing_sources = [{ task_id: 'member', code: 'observation_unavailable', source: 'local' }];
+   }, ({ card, status, member, overview }) => {
+      card.kind = 'final';
+      status.role = 'final_acceptance';
+      overview.children = [];
+      overview.final_acceptance = member;
+   }]) {
+      const { detail, calls, summary } = await read(change);
+      assert.deepEqual(calls, ['member', 'parent']);
+      assert.deepEqual(detail.unavailable, []);
+      assert.equal(detail.card.display_phase, 'awaiting_parent_receipt');
+      assert.equal(summary[1].values[0].text, '等待父任务登记产物');
+      assert.equal(summary[1].at, 123);
+      assert.equal(summary[3].values[0].text, t('unknown'));
+   }
+   for (const change of [
+      ({ target }) => target.run_id = 'old',
+      ({ card }) => delete card.checks_passed_at,
+      ({ card }) => card.missing_sources = [{ task_id: 'other', code: 'observation_stale' }],
+      ({ card }) => card.missing_sources = [{ task_id: 'member', code: 'source_unavailable' }],
+      ({ status }) => status.product.product_id = 'other',
+      ({ status }) => status.product.run_id = 'old',
+      ({ status }) => status.stop_requested = true,
+      ({ status }) => status.input = { pending: true },
+      ({ status }) => status.input = { stored_revision: 2, covered_revision: 1 },
+      ({ status }) => status.control_epoch = 1,
+      ({ member }) => member.generation++,
+      ({ member }) => member.run_id = 'old',
+      ({ member }) => member.product_id = 'candidate',
+      ({ member }) => member.handoff.wait = 'input_pending',
+      ({ member }) => member.reason = 'INPUT_PENDING',
+      ({ member }) => member.handoff.registration = { receipt_id: 'registered' },
+      ({ member }) => delete member.handoff,
+      ({ overview }) => overview.stop_requested = true,
+      ({ overview }) => overview.control_epoch++,
+      ({ overview }) => overview.task_source = 'other',
+      ({ overview }) => overview.children = [],
+   ]) {
+      const { detail, summary } = await read(change);
+      assert.deepEqual(detail.unavailable, ['runBindingChanged'], String(change));
+      assert.equal(detail.card.display_phase, 'unknown');
+      assert.equal(summary[1].values[0].text, t('unknown'));
+   }
+});
+
+test('checkpoint evidence takes precedence over a completed run when the parent is missing the latest input', () => {
+   const t = locale.translator('zh-CN');
+   const run = 'run-fix';
+   const detail = {
+      card: { kind: 'child', run_id: run, raw_status: 'blocked', display_phase: 'awaiting_parent_receipt' },
+      selectedRun: run, timeline: { run_id: run, lifecycle: { terminal: { outcome: 'completed' } } },
+      checkpoint: { member: { status: 'blocked', handoff: { wait: 'input_pending' } },
+         evidence: { source: 'parent_checkpoint', at: 123 } },
+   };
+   assert.equal(fourQuestions(detail, t)[1].values[0].text, '核对尚未覆盖的材料修订');
+   assert.equal(fourQuestions(detail, t)[1].at, 123);
+   detail.card = { raw_status: 'pending', waiting_for: [{ upstream_task_id: 'upstream' }] };
+   detail.checkpoint.member = { status: 'pending', handoff: { wait: 'dependencies' } };
+   detail.checkpoint.edges = { depends_on: [{ task_id: 'upstream', child_key: 'fix', satisfied: false, gap: 'input_pending' }] };
+   delete detail.selectedRun;
+   assert.deepEqual(fourQuestions(detail, t)[1].values, [{ text: 'fix · 核对尚未覆盖的材料修订', taskId: 'upstream' }]);
+   detail.checkpoint.member.handoff.wait = 'graph_capacity';
+   assert.equal(fourQuestions(detail, t)[1].values[0].text, '图内并发名额已满');
 });
 
 function mountAnswer(question, t = localeContext.t) {

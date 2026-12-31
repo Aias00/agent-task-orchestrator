@@ -101,6 +101,7 @@ func TestFinalRejectionSelectiveRebuild(t *testing.T) {
 	candidate := failure.Candidates[0]
 	alpha, beta, join := rejected.Children[0], rejected.Children[1], rejected.Children[2]
 	if candidate.Member.TaskID != alpha.Task.ID || len(candidate.Downstream) != 1 || candidate.Downstream[0].TaskID != join.Task.ID ||
+		len(candidate.Retained) != 1 || candidate.Retained[0].TaskID != beta.Task.ID ||
 		!candidate.CanResume || !candidate.CanAddInput {
 		t.Fatalf("incorrect rebuild scope: %+v", candidate)
 	}
@@ -120,7 +121,7 @@ func TestFinalRejectionSelectiveRebuild(t *testing.T) {
 		return stdout.String()
 	}
 	overview := runCLI("status", string(f.parentID), "--overview")
-	for _, want := range []string{failure.ReceiptID, "Visible downstream: join", "ato project recheck " + string(f.parentID),
+	for _, want := range []string{failure.ReceiptID, "Visible downstream: join", "Passed outside this rebuild: beta", "ato project recheck " + string(f.parentID),
 		"ato resume " + string(f.parentID) + " --child-task-id " + string(alpha.Task.ID)} {
 		if !strings.Contains(overview, want) {
 			t.Fatalf("overview missing %q: %s", want, overview)
@@ -190,8 +191,21 @@ func TestFinalRejectionSelectiveRebuild(t *testing.T) {
 	}) {
 		t.Fatalf("expected original failure and new successful receipt: %+v", history)
 	}
-	if repair, _ := repairOverview(t, f); repair != nil {
+	if repair, wire := repairOverview(t, f); repair != nil {
 		t.Fatalf("repair still advertised after final passed: %+v", repair)
+	} else {
+		view := decode[presentation.ParentOverview](t, wire)
+		h := view.FinalAcceptance.Handoff
+		if h == nil || h.Registration == nil || h.Registration.ManifestState != "matched" ||
+			h.Base != passed.Final.Manifest.Base || h.Base != passed.Final.Artifact.Commit || h.PinState != "matched" ||
+			len(h.Pins) != 3 || len(h.Checks) != 1 || h.Checks[0].Status != "passed" || h.Checks[0].Receipt == failure.ReceiptID ||
+			h.Checks[0].Product != passed.Final.Artifact.ProductID || h.Checks[0].Base != passed.Definition.Spec.Base {
+			t.Fatalf("final check or registration not bound to replacement: %+v", h)
+		}
+		if h := view.Children[0].Handoff; h == nil || h.Input == nil || h.Input.Stored != 1 ||
+			h.Registration == nil || h.Registration.ManifestState != "matched" || len(h.Checks) != 1 || h.Checks[0].MaterialState != "matched" {
+			t.Fatalf("rebuild lost feedback binding: %+v", h)
+		}
 	}
 }
 
@@ -248,7 +262,7 @@ func testFinalRepairCheckVisibility(t *testing.T) {
 		t.Fatalf("restricted child leaked into the overview: %s", filtered)
 	}
 	candidate := visible.Failures[0].Candidates[0]
-	if candidate.Member.ChildKey != "alpha" || candidate.CanResume || candidate.CanAddInput || len(candidate.Downstream) != 0 || visible.CanRecheck {
+	if candidate.Member.ChildKey != "alpha" || candidate.CanResume || candidate.CanAddInput || len(candidate.Downstream) != 0 || len(candidate.Retained) != 0 || visible.CanRecheck {
 		t.Fatalf("unauthorized actions or descendants leaked: %+v", visible)
 	}
 	access.hidden = rejected.Final.Task.ID

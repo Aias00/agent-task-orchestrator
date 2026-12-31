@@ -5,6 +5,7 @@ import { currentIntervention, evaluateCardActions, hasAnswerableQuestion, sameTa
 import { verificationForRun, type InputProgress, type PriceEstimate, type VerificationDisposition, type VerificationLedger } from './insights-data.ts';
 
 import { readStandaloneDelivery, type RemoteDeliveryReceipt, type StandaloneDelivery } from '../model/standalone-delivery.ts';
+import type { MemberHandoff, ParentEvidence } from '../model/parent-delivery.ts';
 import { positiveInt, type WorkerActivityFact, type WorkerActivityObservation } from '../model/worker-evidence.ts';
 import { bindReview, type ReviewSummary, type ReviewSelection } from './review-data.ts';
 
@@ -143,6 +144,7 @@ interface MemberDependencies {
 }
 
 export interface CheckpointMember extends MemberDependencies {
+   handoff?: MemberHandoff;
    task_source?: string;
    parent_task_id?: string;
    task_id?: string;
@@ -162,7 +164,8 @@ export interface CheckpointMember extends MemberDependencies {
    product_state?: string;
 }
 
-export interface ParentOverview {
+export interface ParentOverview extends ParentEvidence {
+   control_epoch?: number;
    status?: string;
    display_phase?: string;
    reason?: string;
@@ -283,6 +286,8 @@ export interface CurrentQuestion {
 }
 
 export interface TaskDetail {
+   // The read can still explain a wait without binding any action or receipt.
+   bindingUnavailable?: true;
    repository?: string;
    launchCommand?: LaunchCommand;
    uncertainty?: StatusData['execution_uncertainty'];
@@ -320,7 +325,8 @@ export interface TaskDetail {
    remoteDelivery?: RemoteDeliveryReceipt[];
    parentLane?: Lane;
    parentSnapshotSequence?: number;
-   checkpoint?: { member: CheckpointMember; edges?: MemberDependencies; evidence: ObservationEvidence };
+   checkpoint?: { member: CheckpointMember; edges?: MemberDependencies; evidence: ObservationEvidence;
+      controlEpoch?: number; stopRequested?: boolean };
    statusEvidence?: ObservationEvidence;
    guidanceEvidence?: ObservationEvidence;
    unavailable: MessageKey[];
@@ -345,14 +351,19 @@ async function readCheckpoint(data: WorkbenchData, card: Card, signal: AbortSign
       if (!(error instanceof BoardRequestError) || error.status === 401) throw error;
       return;
    }
+   if (overview.task_id !== root.task_id || overview.task_source !== root.task_source) return;
    const member = card.kind === 'final' ? overview.final_acceptance :
       overview.children?.find(({ task_id }) => task_id === card.task_id);
    if (member?.task_id !== card.task_id || member.generation !== card.generation ||
+       member.parent_task_id && member.parent_task_id !== root.task_id ||
+       member.task_source && member.task_source !== root.task_source ||
+       card.product_id && member.product_id && member.product_id !== card.product_id ||
        (member.run_id ?? null) !== (card.run_id ?? null)) return;
    const indexed = overview.dependency_index && Object.hasOwn(overview.dependency_index, card.task_id);
    const edges = indexed ? overview.dependency_index?.[card.task_id] :
       member.depends_on || member.depended_by ? member : undefined;
-   return { member, edges, evidence: { source: overview.source, at: overview.updated_at } };
+   return { member, edges, evidence: { source: overview.source, at: overview.updated_at },
+      controlEpoch: overview.control_epoch, stopRequested: overview.stop_requested };
 }
 
 export async function readTimeline(data: WorkbenchData, target: Target, run: string, signal: AbortSignal, cursor?: string) {
@@ -622,6 +633,7 @@ function changedProjection(card: Card, status: StatusData) {
 
 function unboundDetail(card: Card, status: StatusData, run?: string, selectedRun?: string): TaskDetail {
    return {
+      bindingUnavailable: true,
       card: {
          task_source: card.task_source, root_task_id: card.root_task_id, task_id: card.task_id, title: card.title, kind: card.kind,
          created_at: card.created_at, updated_at: card.updated_at, control_epoch: status.control_epoch ?? card.control_epoch,
@@ -631,6 +643,30 @@ function unboundDetail(card: Card, status: StatusData, run?: string, selectedRun
       answerRestricted: status.pending_restricted, selectedRun: selectedRun || run,
       runs: [], dependencies: [], unavailable: ['runBindingChanged'],
    };
+}
+
+// A settled host and a still-running parent checkpoint describe different
+// steps. Confirm this one transition against the parent before showing it.
+// Keep the normal binding fence around receipts, decisions and actions.
+async function confirmRegistrationWait(data: WorkbenchData, projected: Card, status: StatusData, run: string | undefined, signal: AbortSignal) {
+   const input = status.input;
+   if (projected.display_phase !== 'awaiting_parent_receipt' || projected.raw_status !== 'running' ||
+       !projected.checks_passed_at || !projected.product_id ||
+       // A worker sample is independent of the durable host and parent reads.
+       projected.missing_sources?.some(gap => gap.task_id !== projected.task_id ||
+          gap.task_source !== projected.task_source || !['observation_unavailable', 'observation_stale'].includes(gap.code)) ||
+       !Number.isSafeInteger(projected.control_epoch) || !Number.isSafeInteger(projected.generation) ||
+       status.control_epoch != null && status.control_epoch !== projected.control_epoch ||
+       status.status !== 'completed' || status.stop_requested || status.reason || input?.pending ||
+       input?.covered_revision != null && input.stored_revision != null && input.covered_revision !== input.stored_revision ||
+       !run || status.product?.run_id !== run || status.product.product_id !== projected.product_id ||
+       !(projected.kind === 'child' && status.role === 'child' || projected.kind === 'final' && status.role === 'final_acceptance')) return;
+   const checkpoint = await readCheckpoint(data, projected, signal);
+   if (checkpoint?.evidence.source !== 'parent_checkpoint' || checkpoint.stopRequested !== false ||
+       checkpoint.controlEpoch !== projected.control_epoch || checkpoint.member.status !== projected.raw_status ||
+       checkpoint.member.product_id || checkpoint.member.reason === 'INPUT_PENDING' || checkpoint.member.handoff?.registration ||
+       checkpoint.member.handoff?.wait !== 'waiting_parent_checkpoint_registration') return;
+   return checkpoint;
 }
 
 export async function readTask(data: WorkbenchData, target: Target, signal: AbortSignal, preview = false, sort?: TemporalSort): Promise<TaskDetail> {
@@ -680,6 +716,18 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
       (projected.generation ?? null) !== (status.generation ?? null));
    if (previewRunChanged || projectionChanged || projected && changedProjection(projected, status)) {
       const fallback = unboundDetail(card, status, run, target.run_id || undefined);
+      if (!preview && !projectionChanged && projected && (!target.run_id || target.run_id === statusRun)) {
+         const checkpoint = await confirmRegistrationWait(data, projected, status, statusRun, signal);
+         if (checkpoint) {
+            fallback.checkpoint = checkpoint;
+            fallback.statusEvidence = checkpoint.evidence;
+            fallback.card.display_phase = 'awaiting_parent_receipt';
+            fallback.card.missing_sources = projected.missing_sources;
+            fallback.card.responsible = 'parent_scheduler';
+            fallback.unavailable = [];
+            return fallback;
+         }
+      }
       // A current status can explain a review transition independently.
       // Keep the earlier authority's grants and receipts off this projection.
       if (!previewRunChanged && !projectionChanged && reconcileReview(fallback.card, status, statusRun)) {
@@ -717,7 +765,7 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
       !preview && card.kind === 'standalone' && card.root_task_id === card.task_id
          ? readStandaloneDelivery(data, target, selectedRun, signal) : undefined,
    ]);
-   const pins = (manifest && matchesCurrent(card, manifest.run_id, manifest.generation)) ? manifest : undefined;
+   const pins = (manifest && manifest.task_id === card.task_id && matchesCurrent(card, manifest.run_id, manifest.generation)) ? manifest : undefined;
    const receipt = pins?.registered_receipt;
    const registeredReceipt = receipt?.task_id === card.task_id && receipt.product_id &&
       (!card.product_id || receipt.product_id === card.product_id) &&

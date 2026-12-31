@@ -109,6 +109,9 @@ type ChildSnapshot struct {
 }
 
 type ParentSnapshot struct {
+	// RequirementChecks is populated only for an overview read, indexed by
+	// the verified host receipt. It is never part of a persisted checkpoint.
+	RequirementChecks map[string]RequirementVerification `json:"-"`
 	// Mirror marks a worker's retained controller snapshot, including its members.
 	Mirror     bool                          `json:"-"`
 	Graph      []GraphRevision               `json:"-"`
@@ -147,7 +150,8 @@ type RequirementProduct struct {
 	Head          GitOID
 	SpecSHA       SHA256
 	InputRevision Revision
-	HeadTree      GitOID // Present when the visible product matched the HEAD tree.
+	InputSHA256   *SHA256 `json:",omitempty"`
+	HeadTree      GitOID  // Present when the visible product matched the HEAD tree.
 	FailedRecheck bool
 }
 
@@ -166,6 +170,20 @@ type RequirementEvidence struct {
 	ReceiptID   string      `json:"receipt_id,omitempty"`
 	RunID       *RunID      `json:"run_id,omitempty"`
 	Generation  *Generation `json:"generation,omitempty"`
+}
+
+type RequirementVerification struct {
+	TaskID             TaskID
+	CriterionID        string
+	ProductID          ProductID
+	Base               GitOID
+	Attempt            Attempt
+	Event              EventID
+	InputRevision      Revision
+	InputSHA256        SHA256
+	ProductInputSHA256 *SHA256
+	Selected           *Revision
+	Prepared           *Revision
 }
 
 type RequirementCoverage struct {

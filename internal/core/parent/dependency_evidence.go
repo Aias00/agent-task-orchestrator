@@ -7,8 +7,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 // DependencyEvidence describes the persisted checkpoint without turning a pin
@@ -39,7 +39,67 @@ func DependencyEvidence(p ports.ParentSnapshot, ch ports.ChildSnapshot) []ports.
 	return rows
 }
 
+// CheckpointPinMatcher decodes the saved manifest once for a read of all
+// visible providers. It neither observes the checkout nor authorizes dispatch.
+func CheckpointPinMatcher(m *ports.IntegrationManifest) func(ports.ChildSnapshot) bool {
+	var byName map[string]record.Object
+	if m != nil && len(m.Document) != 0 && len(m.Dependencies) != 0 {
+		byName = make(map[string]record.Object, len(m.Dependencies))
+		for _, pin := range savedDependencyPins(m) {
+			name := record.Get[string](pin, "node")
+			if _, seen := byName[name]; !seen {
+				byName[name] = pin
+			}
+		}
+	}
+	return func(up ports.ChildSnapshot) bool {
+		if up.State != "passed" || !matchesTypedPin(m, up) {
+			return false
+		}
+		pin, ok := byName[up.Task.ChildName]
+		return len(m.Document) == 0 || ok && dependencyGenerationMatches(pin, up)
+	}
+}
+
+// CheckpointSlots counts the very same states as dispatch, including an
+// uncertain launch and the final verifier. A filtered graph has no total.
+func CheckpointSlots(p ports.ParentSnapshot) (int, bool) {
+	if p.Final.Task.ID == "" || p.Definition.MaxParallel < 1 || len(p.Children) != len(p.Definition.Children) {
+		return 0, false
+	}
+	active := 0
+	for _, child := range p.Children {
+		if occupies(child.State) {
+			active++
+		}
+	}
+	if occupies(p.Final.State) {
+		active++
+	}
+	return active, true
+}
+
 func matchesDependencyPin(m *ports.IntegrationManifest, up ports.ChildSnapshot) bool {
+	if !matchesTypedPin(m, up) {
+		return false
+	}
+	if len(m.Document) == 0 {
+		return true
+	}
+	for _, pin := range savedDependencyPins(m) {
+		if record.Get[string](pin, "node") == up.Task.ChildName {
+			return dependencyGenerationMatches(pin, up)
+		}
+	}
+	return false
+}
+
+func savedDependencyPins(m *ports.IntegrationManifest) []record.Object {
+	fields := record.Get[record.Object](record.Object{"manifest": m.Document}, "manifest")
+	return record.Get[[]record.Object](fields, "dependencies")
+}
+
+func matchesTypedPin(m *ports.IntegrationManifest, up ports.ChildSnapshot) bool {
 	if m == nil || up.Artifact == nil || !artifactMatches(up, *up.Artifact) {
 		return false
 	}
@@ -59,16 +119,7 @@ func matchesDependencyPin(m *ports.IntegrationManifest, up ports.ChildSnapshot) 
 		}
 		count++
 	}
-	if count != 1 || len(m.Document) == 0 {
-		return count == 1
-	}
-	fields := record.Get[record.Object](record.Object{"manifest": m.Document}, "manifest")
-	for _, pin := range record.Get[[]record.Object](fields, "dependencies") {
-		if record.Get[string](pin, "node") == up.Task.ChildName {
-			return dependencyGenerationMatches(pin, up)
-		}
-	}
-	return false
+	return count == 1
 }
 
 func dependencyGenerationMatches(pin record.Object, source ports.ChildSnapshot) bool {

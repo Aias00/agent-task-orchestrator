@@ -6,8 +6,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 func TestHistoricalDependencyPinMatchesFrozenArtifactAtCurrentGeneration(t *testing.T) {
@@ -37,6 +37,12 @@ func TestHistoricalDependencyPinMatchesFrozenArtifactAtCurrentGeneration(t *test
 		}
 		if got := matchesDependencyPin(&manifest, source); got != want {
 			t.Fatalf("matchesDependencyPin = %v for %s", got, raw)
+		}
+		passed := source
+		passed.State = "passed"
+		matches := CheckpointPinMatcher(&manifest)
+		if matches(passed) != want || matches(source) {
+			t.Fatalf("checkpoint projection disagrees with current dependency: %s", raw)
 		}
 	}
 	check(true)

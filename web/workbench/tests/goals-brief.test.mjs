@@ -43,16 +43,24 @@ function goal(selected) {
       tasks: [
          { task_id: original, status: 'completed', archived: true, decisions: [{ kind: 'supersede', history_receipt_id: 17 }] },
          { task_id: workflow, status: 'running' },
+         { task_id: task('8'), status: 'passed', run_id: 'run-sample', generation: 2 },
+         { task_id: task('9'), status: 'completed' },
          { task_id: member, status: 'awaiting_acceptance' },
       ],
       edges: [
          { kind: 'continues', from_task_id: original, to_task_id: workflow },
          { kind: 'workflow_member', from_task_id: workflow, to_task_id: member },
+         { kind: 'workflow_member', from_task_id: workflow, to_task_id: task('8') },
       ],
+      alignment: { unmapped_items: [{ source: 'current_criterion', task_id: member, id: 'new-fields', guidance: 'operator_scope_check' }] },
       criteria: [
          { id: 'export-behavior', kind: 'command', state: 'final_pending', description: 'Exports open after migration.',
             checks: [unpublished], evidence: [
                { task_id: member, criterion_id: 'regression', state: 'passed', contribution: true, receipt_id: 'check-23', run_id: 'run-proof', product_id: 'product-proof' },
+               { task_id: task('8'), criterion_id: 'sample', state: 'passed', contribution: true, receipt_id: 'check-sample', run_id: 'run-sample', generation: 2 },
+               { task_id: task('8'), criterion_id: 'previous', state: 'passed', contribution: true, receipt_id: 'old-proof', run_id: 'run-old', generation: 1 },
+               { task_id: task('8'), criterion_id: 'unbound', state: 'passed', receipt_id: 'no-generation', run_id: 'run-sample' },
+               { task_id: task('9'), criterion_id: 'legacy', state: 'passed', receipt_id: 'no-current-run', run_id: 'run-prior' },
                { task_id: original, criterion_id: 'export-behavior', state: 'stale', receipt_id: 'check-12' },
             ] },
          { id: 'signoff', kind: 'manual', state: 'uncovered', evidence: [] },
@@ -160,6 +168,10 @@ test('packaged Workbench follows brief, goal coverage, change evidence and archi
 
       await panel.getByRole('button', { name: 'Goal', exact: true }).click();
       await panel.getByText('Original acceptance criteria').waitFor();
+      const planning = panel.getByRole('region', { name: 'Before planning more work' });
+      await planning.getByRole('button', { name: /sample · check-sample/ }).waitFor();
+      await planning.getByRole('button', { name: /new-fields/ }).waitFor();
+      assert.doesNotMatch(await planning.textContent(), /check-12|check-23|old-proof|no-generation|no-current-run/);
       await panel.locator('summary', { hasText: 'export-behavior' }).press('Enter');
       await panel.getByText('Exports open after migration.', { exact: true }).waitFor();
       await panel.getByText('Receipt check-23', { exact: true }).waitFor();

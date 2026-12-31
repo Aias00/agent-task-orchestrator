@@ -15,6 +15,21 @@ export function executionStatus(value: string, t: Translate) {
    return localizedLabel(statuses, value, t);
 }
 
+export const criterionKinds = { command: 'goalCommandCriterion', manual: 'goalManualCriterion',
+   artifact: 'goalArtifactCriterion', metric: 'goalMetricCriterion',
+} as const satisfies Record<string, MessageKey>;
+
+const handoffWaits = {
+   input_pending: 'handoffInputGap', review: 'waitForReviewVerdict', dependencies: 'topologyWaitDeps',
+   waiting_parent_checkpoint_registration: 'waitingParentRegistration', graph_capacity: 'handoffGraphFull',
+   node_capacity: 'handoffNodeFull', node_unavailable: 'handoffNodeUnavailable',
+   scheduler: 'topologyWaitScheduler', observation_unknown: 'handoffObserve', stopped: 'handoffStopRequested',
+} as const satisfies Record<string, MessageKey>;
+
+export function handoffWait(value: string, t: Translate) {
+   return localizedLabel(handoffWaits, value, t);
+}
+
 // These are the fixed next_step values emitted by the Go execution board.
 // Preserve any new or custom server-provided guidance until it has a translation.
 const nextStepKeys = [

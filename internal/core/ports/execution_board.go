@@ -138,6 +138,7 @@ type ExecutionDependency struct {
 type PlannedHandoff struct {
 	Provider      string  `json:"provider_child_key"`
 	Consumer      string  `json:"consumer_child_key"`
+	Relation      string  `json:"relation,omitempty"`
 	Deliverable   *string `json:"deliverable"`
 	Status        string  `json:"status"`
 	AvailableWhen *string `json:"available_when"`

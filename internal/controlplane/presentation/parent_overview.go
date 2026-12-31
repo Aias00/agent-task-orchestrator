@@ -15,6 +15,7 @@ import (
 type ParentOverview struct {
 	DisplayPhase        ports.DisplayPhase           `json:"display_phase,omitempty"`
 	TaskID              ports.TaskID                 `json:"task_id"`
+	ControlEpoch        ports.Epoch                  `json:"control_epoch"`
 	Status              string                       `json:"status"`
 	Reason              string                       `json:"reason,omitempty"`
 	StopRequested       bool                         `json:"stop_requested"`
@@ -30,6 +31,7 @@ type ParentOverview struct {
 	Activity            *ports.ParentActivitySummary `json:"activity,omitempty"`
 	RequirementCoverage []ports.RequirementCoverage  `json:"requirement_coverage,omitempty"`
 	DependencyIndex     *ParentDependencyIndex       `json:"dependency_index,omitempty"`
+	Capacity            *GraphCapacity               `json:"graph_capacity,omitempty"`
 }
 
 type OverviewMemberStatus struct {
@@ -57,6 +59,7 @@ type MemberOverview struct {
 	RegistrationGap   string                   `json:"registration_gap,omitempty"`
 	DependsOn         []DependencyEdge         `json:"depends_on,omitempty"`
 	DependedBy        []DependencyEdge         `json:"depended_by,omitempty"`
+	Handoff           *MemberHandoff           `json:"handoff,omitempty"`
 }
 
 type OverviewAction struct {
@@ -71,7 +74,7 @@ func Overview(parent ports.ParentSnapshot, allowed func(ports.ActionHint) bool) 
 
 func OverviewAt(parent ports.ParentSnapshot, allowed func(ports.ActionHint) bool, now time.Time) ParentOverview {
 	out := ParentOverview{
-		TaskID: parent.Task.ID, Status: coalesce(string(parent.Status), "unknown"),
+		TaskID: parent.Task.ID, ControlEpoch: parent.Epoch, Status: coalesce(string(parent.Status), "unknown"),
 		Reason: checkpointCode(stringField(parent.Document, "reason")), StopRequested: parent.Stop,
 		Source: "parent_checkpoint", UpdatedAt: publicTime(&parent.Updated),
 		Children: make([]MemberOverview, 0, len(parent.Children)), Counts: make(map[string]int),

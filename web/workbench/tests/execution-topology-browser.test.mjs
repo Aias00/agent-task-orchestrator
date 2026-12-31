@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { completedParent } from './parent-delivery-fixture.mjs';
 
 const playwright = process.env.ATO_BOARD_PLAYWRIGHT;
 const options = { skip: !playwright && 'Set ATO_BOARD_PLAYWRIGHT to use Chromium', timeout: 60_000 };
@@ -68,7 +69,7 @@ async function fixture(t, locale = 'en-GB', control = false, source) {
       }
       if (path === parentPath) {
          if (state.statusErrors[id]) return fail(state.statusErrors[id]);
-         if (id === root) return ok({ task_id: root, role: 'parent', status: overview.status, reason: overview.reason });
+         if (id === root) return ok({ task_id: root, role: 'parent', status: overview.status, reason: overview.reason, ...state.parentStatus });
          const member = [...children, overview.final_acceptance].find(row => row?.task_id === id);
          if (!member) return reject();
          const payload = { ...member, parent_task_id: root, role: member === overview.final_acceptance ? 'final_acceptance' : 'child',
@@ -91,6 +92,7 @@ async function fixture(t, locale = 'en-GB', control = false, source) {
       if (path === parentPath + '/evidence' && ['spec', 'run_usage'].includes(q.section)) return ok({ task_id: id });
       if (path === parentPath + '/reviews' && state.reviews) return ok({ task_id: id, section: q.section, items: state.reviews, next_cursor: null });
       if (path === parentPath + '/inputs') return ok({ task_id: id, stored_revision: 0, inputs: [] });
+      if (path === parentPath + '/delivery-facts' && state.reports) return ok({ task_id: root, reports: state.reports });
       if (path === parentPath + '/activity') return ok({ summary: { status: 'stopped' }, events: [] });
       if (path === parentPath + '/activity/stream') return route.fulfill({ contentType: 'text/event-stream', body: '' });
       if (path === parentPath + '/trace') return ok({ task_id: id, run_id: q.run_id, trace_version: 1, events: [] });
@@ -105,6 +107,48 @@ async function fixture(t, locale = 'en-GB', control = false, source) {
    t.after(() => assert.deepEqual(unexpected, []));
    return { page, overview, state, calls, toggle, panel, node, inspector, start, refresh };
 }
+
+test('parent delivery is lazy, distinguishes integration and historical reports and retires withdrawn evidence', options, async t => {
+   const { page, state, overview, calls, start, refresh } = await fixture(t);
+   state.parentStatus = { ...completedParent(overview),
+      parent_exception_delivery: [
+         { kind: 'parent_task_completion', control_epoch: 3, state: 'sent', id: 'completion-record' },
+         { kind: 'parent_task_completion', control_epoch: 2, state: 'sent', id: 'stale-record' },
+      ] };
+   state.reports = [{ source: 'historical_vcs', ref: 'prior-pr', state: 'merged', commit: 'historical-merge' },
+      { source: 'issue.delivery_recorded', ref: 'external-report', error: 'external comment failed' }];
+   await start();
+   assert.ok(!calls.some(c => c.q.overview || c.path.endsWith('/delivery-facts')));
+   await page.getByRole('button', { name: 'Delivery', exact: true }).click();
+   const panel = page.getByRole('region', { name: 'Parent acceptance and delivery' });
+   await panel.getByText(/all final receipts match/).waitFor();
+   await panel.getByText(/Remote state is unknown/).waitFor();
+   await panel.getByText(/Current writeback unconfirmed/).waitFor();
+   await panel.getByText(/Delivery confirmed.*completion-record/).waitFor();
+   assert.ok(!(await panel.textContent()).includes('stale-record'));
+   assert.match(await panel.textContent(), /historical-merge/);
+   assert.match(await panel.textContent(), /external comment failed/);
+   assert.ok(!calls.some(c => c.q.section === 'standalone_delivery'));
+   assert.equal(calls.filter(c => c.path.endsWith('/delivery-facts')).length, 1);
+   assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+   const coverage = overview.requirement_coverage.pop();
+   state.revision++;
+   await refresh();
+   await panel.getByText(/The parent recorded a pass. The visible evidence is incomplete/).waitFor();
+   await panel.getByText(/Command check · No applicable execution receipt is visible/).waitFor();
+   assert.doesNotMatch(await panel.textContent(), /all final receipts match|Final acceptance is pending/);
+   overview.requirement_coverage.push(coverage);
+   state.parentStatus.acceptance_detail.version.generation = 1;
+   state.reports = [];
+   state.revision++;
+   await refresh();
+   await panel.getByText(/integrated version or its inputs could not be confirmed/).waitFor();
+   assert.doesNotMatch(await panel.textContent(), /all final receipts match|historical-merge/);
+   state.revoked = true;
+   await refresh();
+   await panel.waitFor({ state: 'detached' });
+   assert.ok(!calls.some(c => c.method !== 'GET'));
+});
 
 test('four visible members converge, only alpha feeds join, and a narrow keyboard user can inspect the plan', options, async t => {
    const { page, calls, toggle, panel, node, inspector, start } = await fixture(t);

@@ -8,8 +8,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 // MemberStatusAllowed uses the direct member ID so authorization must resolve
@@ -79,7 +79,7 @@ func ReadRequirementCoverage(ctx context.Context, p ports.ParentSnapshot, author
 		for _, criterion := range def.Spec.Contract.Acceptance {
 			for _, ref := range criterion.CoversParent {
 				if i, ok := byID[ref]; ok {
-					checkpoint[i].Contributions = append(checkpoint[i].Contributions, requirementEvidence(child, criterion, view))
+					checkpoint[i].Contributions = append(checkpoint[i].Contributions, requirementEvidence(child, criterion, view, p.RequirementChecks))
 				}
 			}
 		}
@@ -88,7 +88,7 @@ func ReadRequirementCoverage(ctx context.Context, p ports.ParentSnapshot, author
 	if final.Task.ID != "" && final.RunID != nil && MemberStatusAllowed(ctx, auth, caller, final) {
 		if view := read(final, task.FinalDefinition(p.Definition)); view != nil {
 			for i, criterion := range criteria {
-				evidence := requirementEvidence(final, criterion, view)
+				evidence := requirementEvidence(final, criterion, view, p.RequirementChecks)
 				if evidence.Status != "pending" {
 					checkpoint[i].FinalEvidence = &evidence
 				}
@@ -102,6 +102,9 @@ func ReadRequirementCoverage(ctx context.Context, p ports.ParentSnapshot, author
 		latest, err := authority.Parent(ctx, p.Task.ID)
 		fresh = err == nil && latest.Epoch == p.Epoch && latest.Stop == p.Stop &&
 			latest.Definition.Digest == p.Definition.Digest && bytes.Equal(latest.Document, p.Document)
+	}
+	if !fresh {
+		clear(p.RequirementChecks)
 	}
 	for i := range checkpoint {
 		row := &checkpoint[i]
@@ -127,9 +130,9 @@ func currentRequirementPins(manifest *ports.IntegrationManifest, deps []string, 
 	if !contract.ValidSHA(manifest.Digest) || !contract.ValidOID(manifest.Base) || len(manifest.Dependencies) != len(deps) {
 		return false
 	}
+	matches := CheckpointPinMatcher(manifest)
 	for _, name := range deps {
-		up := members[name]
-		if up.State != "passed" || !matchesDependencyPin(manifest, up) {
+		if !matches(members[name]) {
 			return false
 		}
 	}
@@ -180,7 +183,7 @@ func requirementProductMatches(member ports.ChildSnapshot, spec ports.FrozenSpec
 	return member.Artifact.Tree == *member.Manifest.InputTree
 }
 
-func requirementEvidence(member ports.ChildSnapshot, criterion ports.Criterion, view *ports.StatusView) ports.RequirementEvidence {
+func requirementEvidence(member ports.ChildSnapshot, criterion ports.Criterion, view *ports.StatusView, checks map[string]ports.RequirementVerification) ports.RequirementEvidence {
 	out := ports.RequirementEvidence{TaskID: member.Task.ID, CriterionID: criterion.ID, Status: "pending"}
 	if member.Task.Kind == ports.ChildTask {
 		out.ChildKey = member.Task.ChildName
@@ -202,6 +205,19 @@ func requirementEvidence(member ports.ChildSnapshot, criterion ports.Criterion, 
 		}
 	} else if receipt := currentRequirementCheck(member, criterion, view); receipt != nil {
 		out.Status, out.Source, out.ReceiptID = receipt.State, ports.ProofHostCheck, receipt.Proof.ReceiptID
+		if checks != nil {
+			binding := receipt.Proof.Binding
+			verified := ports.RequirementVerification{
+				TaskID: member.Task.ID, CriterionID: criterion.ID,
+				ProductID: *binding.ProductID, Base: *binding.Base, Attempt: *binding.Attempt,
+				Event: receipt.Proof.Event.ID, InputRevision: binding.Input.Revision,
+				InputSHA256: binding.Input.Digest, ProductInputSHA256: view.RequirementProduct.InputSHA256,
+			}
+			if in := view.Execution.Inputs; in.Stored == member.Input.Stored {
+				verified.Selected, verified.Prepared = in.Selected, in.Prepared
+			}
+			checks[out.ReceiptID] = verified
+		}
 	}
 	if out.Source != "" {
 		out.RunID, out.Generation = member.RunID, &member.Generation

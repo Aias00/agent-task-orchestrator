@@ -112,9 +112,21 @@ func receiptEvidence(locator, node Object, detail *ports.ParentReceiptDetail) *p
 // RegisteredProductReceipt finds a passed receipt for the member's current
 // artifact. The caller has already authorized the member evidence read.
 func RegisteredProductReceipt(parent ports.ParentSnapshot, child ports.ChildSnapshot) *ports.ParentReceiptDetail {
-	artifact := child.Artifact
-	if child.State != "passed" || child.RunID == nil || artifact == nil ||
-		artifact.TaskID != child.Task.ID || artifact.RunID != *child.RunID || artifact.Generation != child.Generation {
+	return RegisteredProductReceipts(parent, []ports.ChildSnapshot{child})[child.Task.ID]
+}
+
+// RegisteredProductReceipts reads a single checkpoint and scans its outbox
+// once for the already authorized members. It never acknowledges receipts.
+func RegisteredProductReceipts(parent ports.ParentSnapshot, members []ports.ChildSnapshot) map[ports.TaskID]*ports.ParentReceiptDetail {
+	pending := make(map[ports.TaskID]ports.ChildSnapshot, len(members))
+	for _, child := range members {
+		artifact := child.Artifact
+		if child.State == "passed" && child.RunID != nil && artifact != nil &&
+			artifact.TaskID == child.Task.ID && artifact.RunID == *child.RunID && artifact.Generation == child.Generation {
+			pending[child.Task.ID] = child
+		}
+	}
+	if len(pending) == 0 {
 		return nil
 	}
 	state := Get[Object](Object{"parent": parent.Document}, "parent")
@@ -123,20 +135,23 @@ func RegisteredProductReceipt(parent ports.ParentSnapshot, child ports.ChildSnap
 	if err != nil {
 		return nil
 	}
-	for i := len(outbox.Events) - 1; i >= 0; i-- {
+	out := make(map[ports.TaskID]*ports.ParentReceiptDetail, len(pending))
+	for i := len(outbox.Events) - 1; i >= 0 && len(pending) > 0; i-- {
 		event := Get[Object](Object{"event": outbox.Events[i]}, "event")
 		kind := Get[string](event, "type")
-		if kind != "passed" && kind != "final_acceptance_passed" ||
-			Get[ports.TaskID](event, "child_id") != child.Task.ID ||
+		child, ok := pending[Get[ports.TaskID](event, "child_id")]
+		if !ok || kind != "passed" && kind != "final_acceptance_passed" ||
+			Get[string](event, "child_key") != child.Task.ChildName ||
 			!Equal(receiptField[ports.RunID](event, "run_id"), child.RunID) ||
 			!Equal(receiptField[ports.Generation](event, "generation"), &child.Generation) ||
-			Get[ports.ProductID](event, "product_id") != artifact.ProductID {
+			Get[ports.ProductID](event, "product_id") != child.Artifact.ProductID {
 			continue
 		}
 		detail, err := p.receiptDetail(outbox, Get[string](event, "receipt_id"), 0)
-		if err == nil && detail.CurrentRun && detail.ProductID != nil {
-			return detail
+		if err == nil && detail.Cursor == int64(i+1) && detail.CurrentRun && detail.ProductID != nil {
+			out[child.Task.ID] = detail
+			delete(pending, child.Task.ID)
 		}
 	}
-	return nil
+	return out
 }

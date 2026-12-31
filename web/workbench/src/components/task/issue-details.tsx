@@ -9,6 +9,7 @@ import { ExecutionResultPanel } from './execution-result';
 import { WorkerContext } from './worker-context';
 import { RunEvidence } from './run-evidence';
 import { StandaloneDeliveryEvidence } from './standalone-delivery';
+import { HandoffEvidence, ParentDelivery } from './parent-delivery';
 import { Button } from '@/components/ui/button';
 import { FourQuestions } from './four-questions';
 import { IssuePropertiesPanel } from './issue-properties-panel';
@@ -61,6 +62,8 @@ export function Handoffs({ detail, linkFor }: { detail: TaskDetail; linkFor: (ta
          <h3 className="font-medium">{t('dependenciesAndHandoffs')}</h3>
          <PlannedHandoffs rows={card.planned_handoffs ?? []} outputs={card.deliverables} />
          {historical && <p className="text-xs text-muted-foreground">{t('historicalHandoffsUnavailable')}</p>}
+         {!historical && detail.checkpoint?.member.handoff &&
+            <HandoffEvidence member={detail.checkpoint.member} progress={detail.inputProgress} />}
          {card.reconciliation?.reason && <p className="text-xs">{t('reconciliationReason', { reason: card.reconciliation.reason })}</p>}
          {dependencies.length ? <ul className="divide-y">
             {dependencies.map((edge) => (
@@ -86,7 +89,8 @@ export function Handoffs({ detail, linkFor }: { detail: TaskDetail; linkFor: (ta
                   {edge.waiting && <p className="text-amber-700 dark:text-amber-400">{t('waitingUpstream', { reason: edge.reason })}</p>}
                </li>
             ))}
-         </ul> : <p className="text-xs text-muted-foreground">{t('noHandoffs')}</p>}
+         </ul> : !historical && detail.checkpoint?.member.handoff?.pins?.length ? null :
+            <p className="text-xs text-muted-foreground">{t('noHandoffs')}</p>}
          {inputDigest && <p className="break-all text-xs">{t('inputDigest', { digest: inputDigest })}</p>}
          {executionHandoff?.dispatch_event_id && <p className="text-xs">
             {t('dispatchSummary', {
@@ -101,6 +105,8 @@ export function Handoffs({ detail, linkFor }: { detail: TaskDetail; linkFor: (ta
 export function DetailNotices({ detail, preview }: { detail: TaskDetail; preview?: boolean }) {
    const { t, formatTime, formatList } = useLocale();
    return <>
+      {detail.bindingUnavailable && detail.card.display_phase === 'awaiting_parent_receipt' &&
+         <p role="status" className="text-xs">{t('pendingRegistrationEvidence')}</p>}
       {!!detail.unavailable.length && <p role="status" className="text-xs">{t('unavailableSummary', { sections: formatList(detail.unavailable.map((key) => t(key))) })}</p>}
       {!!detail.card.missing_sources?.length && <ul className="text-xs break-all text-muted-foreground" aria-label={t('observationGap')}>
          {detail.card.missing_sources.map((gap, index) => <li key={index}>{gapText(gap, t, formatTime)}</li>)}
@@ -231,6 +237,9 @@ export default function IssueDetails({ detail, data, target, actionKey, parent, 
                      snapshotSequence={detail?.parentSnapshotSequence} />
                </div>}
                {detail && card && data && <>
+                  {ready && card.kind === 'parent' && !target.run_id && show('delivery') &&
+                     <ParentDelivery key={JSON.stringify([target.task_source, target.task_id])} target={target}
+                        detail={detail} data={data} linkFor={linkFor} expanded={section === 'delivery'} />}
                   {ready && detail.delivery && <div className={show('delivery') ? undefined : 'hidden'}><StandaloneDeliveryEvidence delivery={detail.delivery} detail={detail} selectedRun={selectedRun}
                      selectedProduct={selectedRun === card.run_id ? card.product_id : undefined} selectedCommit={detail.acceptanceEvidence?.review.commit}
                      target={target} data={data} /></div>}

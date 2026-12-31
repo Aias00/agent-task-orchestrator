@@ -1,0 +1,236 @@
+{
+  "schema_version": 1,
+  "repo": "../../..",
+  "base_ref": "HEAD",
+  "max_parallel": 2,
+  "worker_contract": {
+    "objective": "用离线样例验证 1001 行导出的分页方案和 count 字段说明。旧方案需要 11 页，新方案最多 10 页。此例仅验证页数，不测量实际延迟。",
+    "scope": "仅整合和检查 examples/export-demo/ 中的 sample.json、plan.json、report.json 和 fields.json。",
+    "authorization": "仅限隔离工作树内指定的示例文件及本规范的只读检查。禁止联网、推送、部署、回写工单和修改凭据。",
+    "agent": {
+      "kind": "codex"
+    },
+    "permissions": {
+      "network_access": false,
+      "writable_roots": []
+    },
+    "acceptance": [
+      {
+        "id": "page-budget",
+        "kind": "command",
+        "description": "从集成版本重算样本页数，核对报告末项并检查页数上限。",
+        "checks": [
+          [
+            "node",
+            "-e",
+            "const a=require(\"node:assert/strict\"), read=n=>JSON.parse(require(\"node:fs\").readFileSync(\"examples/export-demo/\"+n+\".json\",\"utf8\")); const s=read(\"sample\"), p=read(\"plan\"), r=read(\"report\"); a.equal(s.rows,1001); a.ok(Number.isSafeInteger(p.pageSize)&&p.pageSize>0); const pages=Math.ceil(s.rows/p.pageSize); a.equal(r.rows.at(-1),s.rows); a.equal(r.pages.at(-1),pages); a.ok(pages<=10)"
+          ]
+        ]
+      },
+      {
+        "id": "integrated",
+        "final_only": true,
+        "kind": "command",
+        "description": "核对旧样例、新方案、所有边界的页数和字段说明。",
+        "checks": [
+          [
+            "node",
+            "-e",
+            "const a=require(\"node:assert/strict\"), read=n=>JSON.parse(require(\"node:fs\").readFileSync(\"examples/export-demo/\"+n+\".json\",\"utf8\")); const s=read(\"sample\"); a.deepEqual(s,{rows:1001,oldPageSize:100}); a.equal(Math.ceil(s.rows/s.oldPageSize),11); const p=read(\"plan\"), size=p.pageSize; a.ok(Number.isSafeInteger(size)&&size>0&&size<s.rows); a.deepEqual(p,{count:s.rows,pageSize:size}); a.ok(Math.ceil(s.rows/size)<=10); const rows=[1,size,size+1,s.rows]; a.deepEqual(read(\"report\"),{rows,pages:rows.map(n=>Math.ceil(n/size))}); a.deepEqual(read(\"fields\"),{name:\"count\",unit:\"rows\"}); a.equal(p[read(\"fields\").name],s.rows)"
+          ]
+        ]
+      }
+    ]
+  },
+  "children": [
+    {
+      "child_key": "repro",
+      "depends_on": [],
+      "deliverables": [
+        "sample"
+      ],
+      "worker_contract": {
+        "objective": "在 sample.json 保存旧版样例，rows 为 1001，oldPageSize 为 100。",
+        "scope": "仅写入 examples/export-demo/sample.json。",
+        "authorization": "仅限隔离工作树内指定的示例文件及本规范的只读检查。禁止联网、推送、部署、回写工单和修改凭据。",
+        "agent": {
+          "kind": "codex"
+        },
+        "permissions": {
+          "network_access": false,
+          "writable_roots": []
+        },
+        "acceptance": [
+          {
+            "id": "old-pages",
+            "kind": "command",
+            "description": "重算旧方案，确认需要 11 页。",
+            "checks": [
+              [
+                "node",
+                "-e",
+                "const a=require(\"node:assert/strict\"), read=n=>JSON.parse(require(\"node:fs\").readFileSync(\"examples/export-demo/\"+n+\".json\",\"utf8\")); const s=read(\"sample\"); a.deepEqual(s,{rows:1001,oldPageSize:100}); a.equal(Math.ceil(s.rows/s.oldPageSize),11)"
+              ]
+            ]
+          }
+        ]
+      },
+      "reviewer": {
+        "agent": {
+          "kind": "codex"
+        },
+        "session_mode": "fresh_only",
+        "checklist": [
+          "确认样例足以复现超出 10 页的情况，并且没有引入真实业务数据。",
+          "确认变更仅限指定示例文件。"
+        ]
+      }
+    },
+    {
+      "child_key": "fix",
+      "depends_on": [
+        "repro"
+      ],
+      "deliverables": [
+        "export_plan"
+      ],
+      "consumes": [
+        {
+          "child_key": "repro",
+          "deliverable": "sample"
+        }
+      ],
+      "worker_contract": {
+        "objective": "读取 sample.json，在 plan.json 保存 count 和 pageSize。count 为样本总行数。选择小于总行数的正整数页大小，使样本不超过 10 页。可用 125。",
+        "scope": "仅写入 examples/export-demo/plan.json。",
+        "authorization": "仅限隔离工作树内指定的示例文件及本规范的只读检查。禁止联网、推送、部署、回写工单和修改凭据。",
+        "agent": {
+          "kind": "codex"
+        },
+        "permissions": {
+          "network_access": false,
+          "writable_roots": []
+        },
+        "acceptance": [
+          {
+            "id": "new-plan",
+            "kind": "command",
+            "description": "核对样本行数、页大小和新方案页数。",
+            "checks": [
+              [
+                "node",
+                "-e",
+                "const a=require(\"node:assert/strict\"), read=n=>JSON.parse(require(\"node:fs\").readFileSync(\"examples/export-demo/\"+n+\".json\",\"utf8\")); const s=read(\"sample\"), p=read(\"plan\"), size=p.pageSize; a.ok(Number.isSafeInteger(size)&&size>0&&size<s.rows); a.deepEqual(p,{count:s.rows,pageSize:size}); a.ok(Math.ceil(s.rows/size)<=10)"
+              ]
+            ]
+          }
+        ]
+      },
+      "reviewer": {
+        "agent": {
+          "kind": "codex"
+        },
+        "session_mode": "fresh_only",
+        "checklist": [
+          "独立核对新方案的页数和 count 语义，不将页数变化解释为实际耗时变化。",
+          "确认变更仅限指定示例文件。"
+        ]
+      }
+    },
+    {
+      "child_key": "bench",
+      "depends_on": [
+        "fix"
+      ],
+      "consumes": [
+        {
+          "child_key": "fix",
+          "deliverable": "export_plan"
+        },
+        {
+          "child_key": "repro",
+          "deliverable": "sample"
+        }
+      ],
+      "worker_contract": {
+        "objective": "读取 sample.json 和 plan.json，在 report.json 中列出 rows 和 pages 两个数组。按 1 行、整页、多 1 行、样本总行数的顺序记录输入行数和向上取整的页数。",
+        "scope": "仅写入 examples/export-demo/report.json。",
+        "authorization": "仅限隔离工作树内指定的示例文件及本规范的只读检查。禁止联网、推送、部署、回写工单和修改凭据。",
+        "agent": {
+          "kind": "codex"
+        },
+        "permissions": {
+          "network_access": false,
+          "writable_roots": []
+        },
+        "acceptance": [
+          {
+            "id": "boundary-pages",
+            "covers_parent": [
+              "page-budget"
+            ],
+            "kind": "command",
+            "description": "按实际页大小重算所有边界，并检查样本页数上限。",
+            "checks": [
+              [
+                "node",
+                "-e",
+                "const a=require(\"node:assert/strict\"), read=n=>JSON.parse(require(\"node:fs\").readFileSync(\"examples/export-demo/\"+n+\".json\",\"utf8\")); const s=read(\"sample\"), p=read(\"plan\"), size=p.pageSize; a.ok(Number.isSafeInteger(size)&&size>0&&size<s.rows); a.deepEqual(p,{count:s.rows,pageSize:size}); a.ok(Math.ceil(s.rows/size)<=10); const rows=[1,size,size+1,s.rows]; a.deepEqual(read(\"report\"),{rows,pages:rows.map(n=>Math.ceil(n/size))})"
+              ]
+            ]
+          }
+        ]
+      },
+      "reviewer": {
+        "agent": {
+          "kind": "codex"
+        },
+        "session_mode": "fresh_only",
+        "checklist": [
+          "核对边界输入来源和每项结果，特别检查整页后多一行的情况。",
+          "确认变更仅限指定示例文件。"
+        ]
+      }
+    },
+    {
+      "child_key": "docs",
+      "depends_on": [],
+      "worker_contract": {
+        "objective": "在 fields.json 说明既有字段，name 为 count，unit 为 rows。不依赖分页方案。",
+        "scope": "仅写入 examples/export-demo/fields.json。",
+        "authorization": "仅限隔离工作树内指定的示例文件及本规范的只读检查。禁止联网、推送、部署、回写工单和修改凭据。",
+        "agent": {
+          "kind": "codex"
+        },
+        "permissions": {
+          "network_access": false,
+          "writable_roots": []
+        },
+        "acceptance": [
+          {
+            "id": "field-definition",
+            "kind": "command",
+            "description": "核对字段名称和单位。",
+            "checks": [
+              [
+                "node",
+                "-e",
+                "const a=require(\"node:assert/strict\"), read=n=>JSON.parse(require(\"node:fs\").readFileSync(\"examples/export-demo/\"+n+\".json\",\"utf8\")); a.deepEqual(read(\"fields\"),{name:\"count\",unit:\"rows\"})"
+              ]
+            ]
+          }
+        ]
+      },
+      "reviewer": {
+        "agent": {
+          "kind": "codex"
+        },
+        "session_mode": "fresh_only",
+        "checklist": [
+          "确认 count 表示总行数，文档不对页数和性能作承诺。",
+          "确认变更仅限指定示例文件。"
+        ]
+      }
+    }
+  ]
+}

@@ -8,8 +8,10 @@ import { evidenceKey, memberPhase, registeredProduct, type Topology, type Topolo
 import { phaseInfo, type Target } from '@/model/board-model';
 import { WorkerActivitySummary } from './worker-activity';
 import { PlannedHandoffs } from './preflight';
+import { HandoffEvidence } from './parent-delivery';
 
 const dependencyGaps = { waiting_parent_checkpoint_registration: 'waitingParentRegistration',
+   input_pending: 'handoffInputGap',
    upstream_unknown: 'topologyIncomplete', upstream_not_passed: 'topologyUpstreamPending' } as const;
 
 export default function TopologyInspector({ data, root, graph, node, linkFor, versions }: {
@@ -99,6 +101,8 @@ export default function TopologyInspector({ data, root, graph, node, linkFor, ve
          {card?.deliverables?.length ? <p>{t('declaredOutputs', { outputs: formatList(card.deliverables) })}</p> : null}
          {!card && <p>{t('topologyBoardUnavailable')}</p>}
          {member.registration_gap && <p>{localizedLabel(dependencyGaps, member.registration_gap, t)}</p>}
+         {!!member.handoff && !result?.restricted.has('manifest') && !result?.restricted.has('checks') &&
+            <HandoffEvidence member={member} />}
          {member.run_id && <>
             <a className="underline" href={data.taskReadHref(target, '', {})}>{t('deliveryStatusWorktree')}</a>
             {result && ' · ' + formatTime(result.at)}

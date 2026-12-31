@@ -377,7 +377,7 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
    }, [data, target?.task_source]);
 
    const detail = !denied && !targetDenied ? task.detail : undefined;
-   const inputReady = Boolean(detail) && !task.loading && !task.error && !detail?.unavailable.includes('runBindingChanged');
+   const inputReady = Boolean(detail) && !task.loading && !task.error && !detail?.bindingUnavailable;
    const detailReady = inputReady && !detail?.unavailable.includes('currentBoardSummary');
    const reviewKey = JSON.stringify([target, detail?.selectedRun, detail?.card.generation, detail?.reviewSelection,
       detail?.reviewBudgetOccurrence, detail?.questions?.map(q => q.occurrenceId), effectiveActions, effectiveAnswer, effectiveControl]);

@@ -166,8 +166,9 @@ test('original dispatch, stale node and input coverage are independently bound o
    const original = new URL(await panel.getByRole('link', { name: 'Original event · Trace #42' }).getAttribute('href'), origin);
    assert.equal(original.pathname, api + taskPath + '/trace');
    assert.deepEqual(Object.fromEntries(original.searchParams), { trace_version: '1', run_id: run, source_instance: source, event_id: '42', child_task_id: task });
-   const env = panel.locator('summary').filter({ hasText: /Node snapshot stale/ });
+   const env = panel.locator('summary').filter({ hasText: 'Worker environment' });
    await env.click();
+   await env.filter({ hasText: /Node snapshot stale/ }).waitFor();
    await env.locator('..').getByText(/Expired/).first().waitFor();
    assert.ok(!await env.locator('..').getByText(/^Passed/).count());
    await panel.getByRole('button', { name: 'Attempt 1' }).click();

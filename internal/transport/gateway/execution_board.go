@@ -55,5 +55,6 @@ func (g *Gateway) statusOverview(ctx context.Context, caller ports.Caller, view 
 	if err == nil {
 		overview.ApplyExecutionPhases(group, parent)
 	}
+	overview.ApplyHandoffs(parent, allowed)
 	return overview, nil
 }

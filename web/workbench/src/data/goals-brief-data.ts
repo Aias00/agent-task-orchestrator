@@ -60,6 +60,8 @@ export interface Goal {
 interface GoalTask {
    task_id: string;
    status: string;
+   run_id?: string;
+   generation?: number;
    archived?: boolean;
    next?: { operation: string };
    decisions?: { kind: string; run_id?: string; event_id?: number; history_receipt_id?: number }[];
