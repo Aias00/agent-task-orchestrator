@@ -1,12 +1,12 @@
 # ATO 如何在上游审阅期间放行下游任务
 
-[Cursor Plugins 参考设计](../cursor-plugins-practices.md) · 2026-12-31 · 设计建议，待评审 · 对照 [ATO d739d43e](https://github.com/Aias00/agent-task-orchestrator/blob/d739d43e69d55a97111a88fd9891b904a9189e11/README.md) ／ [Cursor Plugins af458a9b](https://github.com/cursor/plugins/blob/af458a9b16b38f5777f6961c27cd628910380dfa/README.md)
+[Cursor Plugins 参考设计](../cursor-plugins-practices.md) · 2026-12-31 · [隔离封存试验](#单机隔离封存试验)已完成，消费者未启用 · 对照 [ATO d739d43e](https://github.com/Aias00/agent-task-orchestrator/blob/d739d43e69d55a97111a88fd9891b904a9189e11/README.md) ／ [Cursor Plugins af458a9b](https://github.com/cursor/plugins/blob/af458a9b16b38f5777f6961c27cd628910380dfa/README.md)
 
 [Noodle 与 Cursor Plugins 合并评审稿](../noodle-cursor-plugins.md) · [导出工单中的候选依赖](../noodle-cursor-plugins.md#只改一条依赖的提案) · [跨专题验证顺序](../noodle-cursor-plugins.md#建议先做什么)
 
 **建议用 `handed-off` 控制指定直接依赖的提前开工，用 `passed` 和原始输入清单控制正式采用。** 上游通过宿主检查后，先核对生产尝试、材料和快照。上游结算后，再核对正式覆盖与下游实际用过的版本。下游自身仍需独立验收。提前执行可能缩短等待，也可能增加返工和总耗时。
 
-当前版本只支持正式依赖。下文所有新增字段、行为、限制和统计口径均待确认。[父子任务合同](../../parent-child-tasks.md)和[宿主验收](../host-validation-handoff.md)仍适用于现有任务。
+当前版本只支持正式依赖。已确认的试验限于临时仓库中的封存、登记、撤回和重启。生产者仍按原流程审阅，消费者始终等待正式通过。下文的提前派发、使用、确认、跨节点传输与统计口径仍为提案。[父子任务合同](../../parent-child-tasks.md)和[宿主验收](../host-validation-handoff.md)仍适用于现有任务。
 
 | 想判断什么 | 阅读位置 |
 | --- | --- |
@@ -499,9 +499,36 @@ A 正式通过后，按[第 05 节](#最少应保存的证据)核对正式祖先
 
 如果实际瓶颈是强制串行、依赖划分过粗或复测太慢，优先解决对应原因。只有审阅形成了明显等待、并发有余量且候选返工成本可接受的场景，才值得承担新协议的复杂度。
 
+### 单机隔离封存试验
+
+2026-12-31 在 macOS arm64 上，用 Go 1.27.4 的竞态检测器、临时 SQLite 和真实 Git 仓库执行[生产者夹具](../../../internal/testkit/integrationtests/handoff_candidate_test.go)及[独立试验日志](../../../internal/testkit/integrationtests/handoff_candidate_journal_test.go)。在仓库根目录复跑。
+
+```sh
+ATO_INTEGRATION_GIT=1 sh scripts/run_go_tests.sh -race -v \
+  -run '^TestIsolatedHandoffCandidate$' -- ./internal/testkit/integrationtests
+```
+
+夹具只建立 `fix → bench` 两个成员，提供者没有上游，也没有人工验收。使用真实父图、宿主命令检查和运行记录，启动器、实现者与审阅者是测试替身。审阅回调内用宿主核实测试执行进程，在两个名额中只用一个。父图材料、派发时冻结的快照、当前检查批次和审阅对象必须一致。缺少观测不能等同于空材料。
+
+| 同一轮的单次读数 | 未提交文件，材料修订 1 | 已提交 HEAD，材料为空 |
+| --- | ---: | ---: |
+| 读取证据、封存并复核 | 394 ms | 368 ms |
+| 再次完整登记，复用已有 Git 对象 | 412 ms | 379 ms |
+| 稳定证明 JSON 字节数 | 1,238 | 1,237 |
+| 首次登记后的独立 SQLite 文件字节数 | 12,288 | 12,288 |
+| `bench` 与最终验收启动次数 | 均为 0 | 均为 0 |
+
+第一行不计试验日志、进程中断与重放。第二行从读取证据到完成新登记，包含日志写入、创建及核对 Git 引用。两行是不同测量，不能相加。文件大小包含 SQLite 页和索引，未计 Git 对象或其他任务存储。两组都读回 `fix.txt` 的受检内容。前者生成保留提交，后者沿用执行者的 HEAD。任务分支、工作树、正式引用和覆盖记录不变，消费者未生成工作树、清单或运行。试验到审阅结束即止，不推进下游调度。
+
+- **重启。** 试验写入进程分别在意图、Git 引用、登记和撤回落盘后立即退出。新进程重新打开原日志。只有引用时仍是待登记，复核原签发身份与内容后才可登记。旧意图与旧登记重放不增加记录。登记前已换代时直接撤回。
+- **暂时缺证。** 观测、材料、派发或批次缺失以及真实查询超时均不能签发。已有登记先暂停，重新核实同一来源才恢复。试验日志中的 `available` 仅表示证明完整，调度器不读取这份日志。
+- **确定失效。** 对未提交组实际追加第 2 版材料。另以夹具注入换代、换尝试、清单及材料漂移、检查失败、回执替换、审阅配置变化、同树不同提交和 STOP。撤回后恢复旧观测也不能复活。清理前核对引用仍指向原提交，被替换的引用和另一签发的引用均保留。
+
+本次没有测试真实消费者、跨节点传输、混合依赖、上下游并发撤回或生产数据库迁移。无法从这些数据推算整单提速。第 15 节中需要消费者启动的条目仍待单独评审。现有规格、`passed`、任务预算与自动恢复规则不变。
+
 ### 现行版本的复核方法
 
-在 macOS arm64 上使用 ATO `2.13.0+local.main.d739d43e69`、Go 1.27.4、Node.js 24.22.1、Git 2.54.0 和 PostgreSQL 17.12。对照提交与版本见页首。预检阶段只核对规范和计划。第 15 节所列的候选功能尚未实现，不能用下列结果代替它的验收。
+在 macOS arm64 上使用 ATO `2.13.0+local.main.d739d43e69`、Go 1.27.4、Node.js 24.22.1、Git 2.54.0 和 PostgreSQL 17.12。对照提交与版本见页首。预检阶段只核对规范和计划。下列结果属于原始对照，未测试候选消费，不能替代第 15 节的验收。
 
 - **计划。** 运行[三份样例](#三份可对照的样例)，对照 `dependency_graph.handoffs`、`evidence_plan` 与进程退出码。前两份的 `integrated` 均由最终验收负责。第三份与第一份的结构差异只有 `ui.dependency_gates`。
 - **断言。** 在空的临时目录创建 `examples/task-demo/`，分别把 `contract.json`、`api.json`、`ui.json` 设为 `{"field":"count","type":"number"}`、`{"count":3}`、`{"displayField":"count"}`。逐条运行示例的只读 Node.js 检查。分别改错契约类型、把数字改成字符串，或改错显示字段。每次只改变对应输入，集成项使用错误的显示字段。三份规范共 10 次正确样本检查返回 0，10 次错误样本检查均拒绝。部分命令重复。
