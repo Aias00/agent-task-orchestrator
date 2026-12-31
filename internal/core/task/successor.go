@@ -310,11 +310,58 @@ func FreezeSuccessor(ctx context.Context, auth ports.Authorizer, resolver ports.
 	return out, nil
 }
 
-func (s SuccessorWitness) identityDigest() (ports.SHA256, error) {
+// SuccessorIdentity is the immutable audit record of one transfer. It
+// carries actual dispatches separately from the proposed assignments.
+// Reading it never recreates a launch witness.
+type SuccessorIdentity struct {
+	Subject                 ports.TaskBinding
+	Operator                ports.PrincipalID
+	ReplacedReviewer        bool
+	Policy, Lineage, Cursor ports.SHA256
+	Inventory               []ports.Participation
+	History                 []ports.ParticipantProof
+	Author                  ports.ParticipantProof
+	Reviewers               []ports.ParticipantProof
+	Diff                    ports.SHA256
+	Alias                   ports.RepoAlias
+	BaseTree                ports.GitOID
+}
+
+func (s SuccessorWitness) IdentityArchive() SuccessorIdentity {
+	return SuccessorIdentity{
+		Subject: s.subject, Operator: s.operator, ReplacedReviewer: s.replacedReviewer,
+		Policy: s.PolicySHA, Lineage: s.lineage, Cursor: s.HistorySHA,
+		Inventory: slices.Clone(s.inventory), History: slices.Clone(s.History), Author: s.Author, Reviewers: slices.Clone(s.Reviewers),
+		Diff: s.Contract.DiffSHA, Alias: s.Contract.Spec.Repo.Alias, BaseTree: s.Contract.Spec.BaseTree,
+	}
+}
+
+func (s SuccessorIdentity) Digest() (ports.SHA256, error) {
 	// ReadFrozenTask receives the repository alias and base tree from
 	// storage. The document digest alone cannot bind either value.
-	return EvidenceDigest("successor_participants/v1", []any{s.subject, s.operator, s.replacedReviewer, s.PolicySHA, s.lineage, s.HistorySHA, s.inventory,
-		s.History, s.Author, s.Reviewers, s.Contract.DiffSHA, s.Contract.Spec.Repo.Alias, s.Contract.Spec.BaseTree})
+	return EvidenceDigest("successor_participants/v1", []any{s.Subject, s.Operator, s.ReplacedReviewer, s.Policy, s.Lineage, s.Cursor,
+		s.Inventory, s.History, s.Author, s.Reviewers, s.Diff, s.Alias, s.BaseTree})
+}
+
+func (s SuccessorWitness) identityDigest() (ports.SHA256, error) {
+	return s.IdentityArchive().Digest()
+}
+
+// MatchAncestors compares the entire previously sealed prefix, including
+// the historical identities. Only the new standalone task's own dispatches
+// may follow it. Members retain a stable task ID across generations.
+func (s SuccessorWitness) MatchAncestors(prior SuccessorIdentity) error {
+	n := len(prior.Inventory)
+	if len(prior.History) != n || n > len(s.inventory) || len(s.inventory) != len(s.History) ||
+		!slices.Equal(prior.Inventory, s.inventory[:n]) || !slices.Equal(prior.History, s.History[:n]) {
+		return invalidSuccessor()
+	}
+	for _, entry := range s.inventory[n:] {
+		if entry.Source.Key.Task != s.subject.ID {
+			return invalidSuccessor()
+		}
+	}
+	return nil
 }
 
 // MatchSource verifies that the fresh witness covers the actual producing
@@ -335,7 +382,15 @@ func (s SuccessorWitness) MatchSource(source TakeoverSource, old ports.TaskRecor
 	}
 	// A run with no dispatch can still have earlier authors or reviewers.
 	// Even an empty inventory needs the authority's explicit digest.
-	inventory, err := EvidenceDigest("successor_inventory/v1", s.inventory)
+	// The execution database attests only its own task. The budget
+	// authority checks the immutable predecessor prefix under the head lock.
+	local := s.inventory
+	if e.Location.Key.Parent == "" {
+		for len(local) > 0 && local[0].Source.Key.Task != e.Location.Key.Task {
+			local = local[1:]
+		}
+	}
+	inventory, err := EvidenceDigest("successor_inventory/v1", local)
 	if err != nil || inventory != e.Participants {
 		return invalidSuccessor()
 	}

@@ -1,6 +1,7 @@
 package budget
 
 import (
+	"database/sql"
 	"encoding/json"
 	"reflect"
 
@@ -73,6 +74,18 @@ func (q BudgetQuery) FreezeTransfer(req FrozenTransfer) (ports.BudgetDecision, e
 	if err != nil {
 		return zero, err
 	}
+	if evidence.Location.Key.Parent == "" {
+		ancestor, err := q.PredecessorIdentity(evidence.Location)
+		if err != nil {
+			return zero, err
+		}
+		if err = w.MatchAncestors(ancestor); err != nil {
+			return zero, err
+		}
+	}
+	if b.Head == e.Run.Head && b.current.Run != "" {
+		return zero, record.Error(ports.ErrBusy)
+	}
 	prior := b.key
 	limits, err := task.SuccessorBudgetPolicy(old.Spec, old.Reviewer)
 	if err != nil {
@@ -112,7 +125,7 @@ func (q BudgetQuery) FreezeTransfer(req FrozenTransfer) (ports.BudgetDecision, e
 	if err != nil {
 		return zero, err
 	}
-	proofs, err := record.JSON([]any{w.PolicySHA, w.HistorySHA, w.Author, w.Reviewers, w.History, w.Digest})
+	proofs, err := record.JSON(w.IdentityArchive())
 	if err != nil {
 		return zero, err
 	}
@@ -134,4 +147,53 @@ func (q BudgetQuery) FreezeTransfer(req FrozenTransfer) (ports.BudgetDecision, e
 		}
 	}
 	return d, nil
+}
+
+// PredecessorIdentity supplies the prefix for an independent task's history.
+// FreezeTransfer repeats this read under the group lock. A missing transfer
+// on a non-root binding cannot be treated as an empty participation history.
+func (q BudgetQuery) PredecessorIdentity(loc ports.ExecutionLocation) (task.SuccessorIdentity, error) {
+	var zero task.SuccessorIdentity
+	if err := q.checkAuthority(loc); err != nil {
+		return zero, err
+	}
+	key, err := bindingKey(loc)
+	if err != nil {
+		return zero, err
+	}
+	var location string
+	var parent, doc, source, sha sql.NullString
+	if err := q.Row(`SELECT m.location,m.predecessor,c.identity_doc,c.source_doc,c.source_sha FROM budget_member m
+		LEFT JOIN budget_contract c ON c.binding_key=m.binding_key AND c.group_id=m.group_id AND c.source_binding=m.predecessor
+		WHERE m.binding_key=?`, key).Scan(&location, &parent, &doc, &source, &sha); err != nil {
+		return zero, err
+	}
+	bound, err := record.Decode[ports.ExecutionLocation](location)
+	if err != nil || bound != loc {
+		return zero, record.Error(ports.ErrBindingChanged)
+	}
+	if !parent.Valid {
+		return zero, nil
+	}
+	seal := task.TakeoverSeal{Document: ports.JSONDocument(source.String), Digest: ports.SHA256(sha.String)}
+	if err := task.RevalidateSource(seal, seal); err != nil {
+		return zero, err
+	}
+	src, err := record.Decode[task.TakeoverSource](source.String)
+	if err != nil {
+		return zero, err
+	}
+	prior, err := bindingKey(src.Evidence.Location)
+	if err != nil || string(prior) != parent.String || !task.ExecutionSuccessor(src.Evidence.Location, loc) {
+		return zero, record.Error(ports.ErrBindingChanged)
+	}
+	saved, err := record.Decode[task.SuccessorIdentity](doc.String)
+	if err != nil {
+		return zero, err
+	}
+	digest, err := saved.Digest()
+	if err != nil || digest != src.Evidence.Identity || saved.Subject.ID != src.Evidence.Location.Key.Task {
+		return zero, record.Error(ports.ErrStateCorrupt)
+	}
+	return saved, nil
 }

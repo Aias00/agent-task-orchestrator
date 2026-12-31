@@ -15,10 +15,11 @@ import (
 )
 
 type transferAuthority struct {
-	binding ports.TaskBinding
-	site    ports.ExecutionSite
-	policy  ports.SHA256
-	history []ports.Participation
+	binding                  ports.TaskBinding
+	site                     ports.ExecutionSite
+	policy                   ports.SHA256
+	history                  []ports.Participation
+	nextAuthor, nextReviewer string
 }
 
 func (a transferAuthority) Authorize(_ context.Context, r ports.AuthorityRequest) (ports.AuthorizedScope, error) {
@@ -33,9 +34,18 @@ func (a transferAuthority) proof(slot ports.ParticipantSlot, name string) ports.
 		Site: a.site, Repository: a.binding.Repository.Key, Binding: Digest(name), Evidence: Digest("witness-" + name), Policy: a.policy}
 }
 func (a transferAuthority) Witness(_ context.Context, p ports.Participation) (ports.ParticipantProof, error) {
+	if a.nextAuthor != "" && p.Source.Key.Task == a.binding.ID {
+		return a.proof(p.ParticipantSlot, "prior-reviewer"), nil
+	}
 	return a.proof(p.ParticipantSlot, "prior-"+p.Role), nil
 }
 func (a transferAuthority) Launch(_ context.Context, _ ports.TaskBinding, p ports.ParticipantSlot) (ports.ParticipantProof, error) {
+	if a.nextAuthor != "" {
+		if p.Role == "author" {
+			return a.proof(p, a.nextAuthor), nil
+		}
+		return a.proof(p, a.nextReviewer), nil
+	}
 	if p.Role == "author" {
 		return a.proof(p, "prior-reviewer"), nil
 	}
@@ -107,6 +117,7 @@ func exerciseTransfer(t *testing.T, ctx context.Context, first, second ports.Bud
 		f.round(2, "request_changes", false)
 	}
 	verdict := f.seq
+	f.apply(f.event(ports.BudgetClose))
 	snap := f.read()
 	a := transferAuthority{binding: target, site: site, policy: Digest("policy")}
 	prior := Digest("trace")
@@ -267,6 +278,74 @@ func exerciseTransfer(t *testing.T, ctx context.Context, first, second ports.Bud
 		if d.GrantApplied != "extension" || d.Pending != 0 || d.Review.Limit != 5 || d.Review.Used != 2 {
 			t.Fatal(d)
 		}
+		// A -> B -> C. B's native store knows only its own dispatch.
+		// Both the complete ancestor history and B's local inventory must
+		// match, even if A and B belong to separate execution databases.
+		target.ID = destination
+		if target.Node != nil {
+			target.LocalTaskID = &next.Location.Local
+		}
+		old.Summary.Task, old.Spec, old.Reviewer = target, witness.Contract.Spec, witness.Contract.Reviewer
+		bound.Task, bound.Run = destination, f.run.Run
+		facts.Binding = bound
+		evidence.Binding, evidence.Location = bound, next.Location
+		evidence.References[0].Source, evidence.References[0].Run = next.Location, f.run.Run
+		evidence.Spec, evidence.Reviewer = old.Spec.Digest, old.Reviewer.Digest
+		snap = f.read()
+		evidence.Version.Budget = snap.Cursor
+		local := a.history[0]
+		local.Source, local.Run, local.Config = next.Location, f.run.Run, old.Spec.Digest
+		evidence.Participants, err = task.EvidenceDigest("successor_inventory/v1", []ports.Participation{local})
+		must(err)
+		public["binding"] = bound
+		doc, err = json.Marshal(map[string]any{"stall_diagnosis": public, "takeover_brief": public, "exportable": true})
+		must(err)
+		change = contract.SuccessorChange{Agent: ports.JSONDocument(`{"kind":"codex"}`), Reviewer: reviewer.Document}
+		follow := a
+		follow.binding, follow.nextAuthor = target, "author-C"
+		hop := func(history []ports.Participation, reviewerID string) error {
+			follow.history, follow.nextReviewer = history, reviewerID
+			w, err := task.FreezeSuccessor(ctx, follow, follow, caller, target, old, change, prior, a.policy)
+			if err != nil {
+				return err
+			}
+			evidence.Identity = w.Digest
+			seal, err := task.BindSource(facts, evidence, ports.EvidenceView{Target: target, Section: ports.EvidenceStallDiagnosis, Document: doc}, nil)
+			must(err)
+			final := f.next("task-00000000000000000000000000000021")
+			final.Contract = w.Contract.Spec.Digest
+			ev := ports.BudgetEvent{Run: ports.BudgetRun{Head: next}, Step: ports.BudgetAdvance, Receipt: 33, Next: &final, NextReviewer: w.Contract.Reviewer.Digest}
+			intent := Digest("second-transfer")
+			ev.Evidence, err = task.EvidenceDigest("execution_contract/v1", []any{intent, seal.Digest, w.Digest, w.Contract.DiffSHA, &final, snap.Version})
+			must(err)
+			_, err = transfer(first, budget.FrozenTransfer{Intent: intent, Preview: seal, Current: seal, Old: old, Change: change, Witness: w, ExpectedVersion: snap.Version, Transfer: ev}, false)
+			return err
+		}
+		full := append(a.history, local)
+		if err := hop(full, "independent-C"); err == nil || f.read().Cursor != snap.Cursor {
+			t.Fatal("advanced an unsettled run")
+		}
+		f.apply(f.event(ports.BudgetClose))
+		snap = f.read()
+		evidence.Version.Budget = snap.Cursor
+		rebound := append([]ports.Participation(nil), full...)
+		rebound[0].Receipt = Digest("unrelated-dispatch")
+		if err := hop(rebound, "independent-C"); err == nil {
+			t.Fatal("substituted the original author's evidence")
+		}
+		if err := hop([]ports.Participation{local}, "prior-author"); err == nil {
+			t.Fatal("omitted A from B's history and admitted A as C's reviewer")
+		}
+		if err := hop(full, "prior-author"); err == nil {
+			t.Fatal("ancestor reviewed its own lineage")
+		}
+		if err := hop(full[1:], "independent-C"); err == nil {
+			t.Fatal("dropped ancestor")
+		}
+		if f.read().Cursor != snap.Cursor {
+			t.Fatal("rejected handoff changed the budget")
+		}
+		must(hop(full, "independent-C"))
 		return
 	}
 	if d := f.apply(f.event(ports.BudgetPrepare)); d.Review.Used != snap.Review.Used {
