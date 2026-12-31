@@ -240,7 +240,7 @@ export default function IssueDetails({ detail, data, target, actionKey, parent, 
                {detail && card && data && <>
                   {ready && card.kind === 'parent' && !target.run_id && show('delivery') &&
                      <ParentDelivery key={JSON.stringify([target.task_source, target.task_id])} target={target}
-                        detail={detail} data={data} linkFor={linkFor} expanded={section === 'delivery'} />}
+                        detail={detail} data={data} linkFor={linkFor} refresh={refresh} expanded={section === 'delivery'} />}
                   {ready && detail.delivery && <div className={show('delivery') ? undefined : 'hidden'}><StandaloneDeliveryEvidence delivery={detail.delivery} detail={detail} selectedRun={selectedRun}
                      selectedProduct={selectedRun === card.run_id ? card.product_id : undefined} selectedCommit={detail.acceptanceEvidence?.review.commit}
                      target={target} data={data} /></div>}

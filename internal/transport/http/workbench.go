@@ -535,6 +535,10 @@ func (b *taskBrowser) serveWorkbenchAPI(w http.ResponseWriter, r *http.Request, 
 	if plan {
 		api = "me/drafts"
 	}
+	repair := strings.HasPrefix(api, "board/issues/")
+	if repair {
+		api = strings.TrimPrefix(api, "board/")
+	}
 	create := api == "board/tasks" && r.Method == http.MethodPost
 	if create {
 		api = "tasks"
@@ -545,12 +549,16 @@ func (b *taskBrowser) serveWorkbenchAPI(w http.ResponseWriter, r *http.Request, 
 		matched, ok = matchedRoute{route: executionBoardRoute}, true
 	}
 	op := matched.route.Operation
-	if (create || plan) && !cfg.ExecutionBoardEnabled {
+	if repair && op != catalog.TeamWorkflowGet && op != catalog.TeamTaskFacts && op != catalog.TeamWorkflowAction {
+		http.NotFound(w, r)
+		return
+	}
+	if (create || plan || repair) && !cfg.ExecutionBoardEnabled {
 		http.NotFound(w, r)
 		return
 	}
 	boardHistory := op == ports.OpList && (r.URL.Query().Get("history_view") != "" || r.URL.Query().Has("source") || strings.Contains(r.URL.Query().Get("parent_task_id"), ":"))
-	board := cfg.ExecutionBoardEnabled && (create || plan || boardHistory || boardTaskOperation(op, true))
+	board := cfg.ExecutionBoardEnabled && (create || plan || repair || boardHistory || boardTaskOperation(op, true))
 	if board && !boardHistory && (create || !boardTaskOperation(op, false)) && !cfg.ExecutionBoardActions {
 		write(w, envelope.Fail(ports.ErrForbidden, "", nil))
 		return
@@ -562,7 +570,7 @@ func (b *taskBrowser) serveWorkbenchAPI(w http.ResponseWriter, r *http.Request, 
 	}
 	required := catalog.ProjectList
 	if board {
-		if !plan {
+		if !plan && !repair {
 			required = ""
 		}
 		w.Header().Add("Vary", "Cookie")
@@ -574,6 +582,10 @@ func (b *taskBrowser) serveWorkbenchAPI(w http.ResponseWriter, r *http.Request, 
 		} else {
 			http.Error(w, "Sign in required", http.StatusUnauthorized)
 		}
+		return
+	}
+	if repair && !b.boardCapabilities(cfg, p).Repair {
+		write(w, envelope.Fail(ports.ErrForbidden, "", nil))
 		return
 	}
 	if plan {

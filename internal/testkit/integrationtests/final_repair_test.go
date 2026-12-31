@@ -291,7 +291,7 @@ func testFinalRepairReviewVisibility(t *testing.T) {
 	spec := editableRepairSpec(t, raw)
 	spec["reviewer"] = map[string]any{"agent": map[string]any{"kind": "claude"}}
 	admitRepairFixture(t, f, spec)
-	setupFinalRepair(f)
+	access := setupFinalRepair(f)
 	reviews := 0
 	f.executor.Packages = verification.Packages{Git: f.repoGit, Exec: platform.Executor{}, Env: []string{}}
 	f.executor.Reviewers = map[ports.ProviderKind]ports.ReviewAdapter{ports.ProviderClaude: fixtureReviewFunc(func(ports.ReviewRequest) ports.ReviewResult {
@@ -333,8 +333,23 @@ func testFinalRepairReviewVisibility(t *testing.T) {
 	if !bytes.Contains(evidence.Data, []byte(`"final-finding-21"`)) {
 		t.Fatalf("review evidence link did not show the rejected run: %s", evidence.Data)
 	}
+	engine := f.engine.WithRepairEvidence(f.queries, access)
+	child := rejected.Children[0]
+	source := &ports.FinalRepairSource{FinalRun: rejected.Final.RunID, FinalGeneration: &rejected.Final.Generation,
+		ReviewID: strconv.FormatInt(repair.ReviewID, 10), FindingID: "final-finding-1"}
+	change := ports.GraphRepair{Target: ports.TeamTaskTarget{TaskID: f.parentID, ChildTaskID: &child.Task.ID},
+		Epoch: rejected.Epoch, Generation: child.Generation, Run: child.RunID, Product: child.Artifact.ProductID,
+		Reason: "Address rejected input handling", Final: source}
+	_, err := engine.GraphRepairLocal(f.ctx, auth.LocalCaller(), "old-finding", change, false)
+	requireCode(t, err, ports.ErrInvalidEvidence)
+	source.FindingID = "final-finding-21"
+	preview, err := engine.GraphRepairLocal(f.ctx, auth.LocalCaller(), "current-finding", change, false)
+	must(t, err)
+	change.Impact = preview.Impact
 	file := filepath.Join(f.launched[len(f.launched)-1].Worktree.Path, "alpha.txt")
 	must(t, os.WriteFile(file, []byte("drifted after review"), 0600))
+	_, err = engine.GraphRepairLocal(f.ctx, auth.LocalCaller(), "drifted-finding", change, true)
+	requireCode(t, err, ports.ErrStaleRequest)
 	stale, wire := repairOverview(t, f)
 	if stale == nil || stale.ReviewState != "unverified" || stale.ReviewID != 0 || stale.ReviewSection != ports.ReviewLegacy ||
 		!record.Equal(stale.RunID, rejected.Final.RunID) {

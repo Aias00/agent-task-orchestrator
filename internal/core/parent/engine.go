@@ -23,6 +23,8 @@ type Engine struct {
 	Completion     func(context.Context, ports.ParentSnapshot) (string, error)
 	RejectMaterial func([]byte) bool
 	repair         *conflictRepair
+	repairQueries  ports.TaskQueries
+	repairAuth     ports.Authorizer
 }
 
 func (e *Engine) TickLocal(ctx context.Context, id ports.TaskID) error {

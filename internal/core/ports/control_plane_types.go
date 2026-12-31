@@ -27,6 +27,17 @@ type TaskDeliveryReport struct {
 type TaskDeliveryFacts struct {
 	TaskID  TaskID               `json:"task_id"`
 	Reports []TaskDeliveryReport `json:"reports"`
+	Repair  *IssueRepairLink     `json:"repair_link,omitempty"`
+}
+
+// IssueRepairLink locates the primary writable issue without disclosing
+// membership, the identity of the owner or a proposal's contents.
+type IssueRepairLink struct {
+	Issue    IssueID  `json:"issue_id"`
+	Revision Revision `json:"revision"`
+	Pending  bool     `json:"pending"`
+	Owner    bool     `json:"owner,omitempty"`
+	Cancel   bool     `json:"can_cancel,omitempty"`
 }
 
 type PublishDraftResult struct {

@@ -53,6 +53,7 @@ type FinalRepairSource struct {
 	ParentCriterion string      `json:"parent_criterion,omitempty"`
 	ReceiptID       string      `json:"receipt_id,omitempty"`
 	ReviewID        string      `json:"review_id,omitempty"`
+	GroupID         string      `json:"group_id,omitempty"`
 	FindingID       string      `json:"finding_id,omitempty"`
 }
 

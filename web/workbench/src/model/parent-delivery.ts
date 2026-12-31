@@ -2,7 +2,7 @@ import type { WorkbenchData } from '../data/board-data.ts';
 import type { CheckpointMember, ParentOverview } from '../data/task-data.ts';
 import type { Card, Target } from './board-model.ts';
 import { buildTopology } from './execution-topology.ts';
-import { readDeliveryReports } from './standalone-delivery.ts';
+import { readDeliveryFacts } from './standalone-delivery.ts';
 
 type Match = 'matched' | 'changed' | 'unknown';
 type Identity = { task_id: string; child_key?: string; status: string };
@@ -42,7 +42,7 @@ export interface ParentEvidence {
    }[];
    final_repair?: {
       kind: string; final: Identity; generation: number; run_id?: string; truncated?: boolean;
-      reverify_final_after_rebuild?: boolean;
+      reverify_final_after_rebuild?: boolean; review_evidence_state?: string; review_id?: number; group_id?: number;
       failures?: { criterion_id: string; receipt_id: string; mapping: string;
          candidates?: { member: Identity; downstream?: Identity[]; retained?: Identity[] }[];
       }[];
@@ -189,13 +189,13 @@ export function parentEvidence(overview: ParentOverview, status: ParentStatus, r
 export async function readParentDelivery(data: WorkbenchData, root: Target, card: Card, signal: AbortSignal) {
    if (root.run_id || root.task_id !== root.root_task_id || root.task_id !== card.task_id ||
       root.task_source !== card.task_source || card.kind !== 'parent') throw Error('Invalid parent target');
-   const [overview, status, reports] = await Promise.all([
+   const [overview, status, facts] = await Promise.all([
       data.readTaskData<ParentOverview>(root, '', { overview: 'true' }, signal),
       data.readTaskData<ParentStatus>(root, '', {}, signal),
-      readDeliveryReports(data, root, signal),
+      readDeliveryFacts(data, root, signal),
    ]);
    signal.throwIfAborted();
    if (card.raw_status && card.raw_status !== overview.status ||
       card.control_epoch != null && overview.control_epoch !== card.control_epoch) throw Error('Stale board');
-   return { ...parentEvidence(overview, status, root), reports };
+   return { ...parentEvidence(overview, status, root), reports: facts?.reports, link: facts?.repair_link };
 }

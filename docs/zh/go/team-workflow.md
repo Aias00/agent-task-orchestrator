@@ -32,6 +32,51 @@
 
 客户端可以通过 `GET /api/v1/issues/{issue_id}/task-links` 找到已关联的根任务，并经原有状态接口定位 child 与 final。旧任务可以通过事项的 `task-links` 入口显式关联。Go 会继续读取历史任务。Python 仍能处理已有格式的图。已修订的图要求 Go 调度和读取权威状态，本机父任务降级会拒绝这类记录。
 
+## 根据最终失败定向返工
+
+在主关联事项上，先读父任务 `GET /api/v1/tasks/{parent_id}?overview=true` 中的 `final_repair`。只有当前最终运行的宿主检查失败或已核实的退修意见可以作为依据。再向事项的 `workflow/evidence` 提交所选成员的 `target`，取得该成员的当前绑定。成员由人选择，需求映射仅用于定位。环境故障先修复环境，集成冲突走原冲突处理流程。
+
+以下是向同一个 `POST /api/v1/issues/{issue_id}/workflow` 提交的两个请求。示例中的标识、修订、代次和摘要均须替换为实际返回值。每次操作使用独立的 `Idempotency-Key`。
+
+先提交提案。`expected_revision` 取事项当前修订，`repair` 的图修订和运行绑定取自成员证据，`repair.final` 的运行绑定与回执来自最终失败。
+
+```json
+{
+  "action": "propose_repair",
+  "expected_revision": 3,
+  "reason": "补上空页处理并核对分页次数",
+  "repair": {
+    "target": {"task_id": "<parent_id>", "child_task_id": "<member_id>"},
+    "expected_graph_revision": 0,
+    "expected_epoch": 1,
+    "generation": 0,
+    "run_id": "<member_run>",
+    "product_id": "<member_product>",
+    "final": {
+      "final_run_id": "<final_run>",
+      "final_generation": 0,
+      "parent_criterion": "page-budget",
+      "receipt_id": "<failed_check_receipt>"
+    }
+  }
+}
+```
+
+若依据为审阅意见，保留 `final_run_id` 和 `final_generation`，以字符串 `review_id` 或 `group_id` 二选一替换 `parent_criterion` 和 `receipt_id`。可附 `finding_id`，该意见必须在当前审阅中唯一可查。`criterion` 如有填写，指成员自身的验收项。
+
+保存只增加事项记录。核对响应中的 `repair.preview`，其中 `affected` 包括尚无正式产物的最终运行，`withdrawn` 和 `retained` 分别列出将撤销和保留的产物。逐项核对运行、代次、输入清单、材料修订、提交和人工批准。`blocked` 非空时不能执行。任务所有者确认后，使用**更新后的事项修订**和原样复制到顶层的 `repair.preview.impact_sha256` 提交第二次决定。
+
+```json
+{
+  "action": "apply_repair",
+  "expected_revision": 4,
+  "reason": "已核对修复、基准测试和最终验收会重跑，说明文档保留",
+  "impact_sha256": "<repair.preview.impact_sha256>"
+}
+```
+
+确认需要主关联所有者的原生任务控制权、项目写权限和当前相关证据访问权。时间线、待办和旧请求回放也会按当前授权过滤。提案保存后，材料、图、运行、产物、审批或最终失败依据发生变化时，旧确认不能执行。收到 `STALE_REQUEST` 后刷新事项和失败证据，未批准的旧提案仍在时先用 `cancel_repair` 撤销。收到 `repair.receipt` 说明图修订和返工材料已登记，最终验收须在新集成版本上重新完成。响应丢失沿用原键核对，避免重复发起。
+
 ## CLI、REST 与 MCP 入口
 
 CLI 和 MCP 使用相同的应用操作。例如 `ato project collaborate team_workflow_action --json request.json` 对应 `ato_team_workflow_action`。集群 CLI 使用 `ato cluster collaborate --config controller.json team_workflow_action --json request.json`。JSON 参数包含 `issue_id` 或 `project_id`，需要重放时保留 `request_id`。CLI 接受 `--json -` 从标准输入读取。可从 REST 的 `/api/v1/openapi.json` 或 MCP 的工具目录发现操作。

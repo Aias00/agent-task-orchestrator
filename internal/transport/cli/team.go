@@ -147,7 +147,12 @@ func openClusterProjects(ctx context.Context, cfg controllerConfig, service clus
 		return nil, err
 	}
 	native := application.NativeProjectTasks{Authorizer: service.Auth, Backend: service, Reload: host.ReloadProjectCaller(cfg.Auth), Queries: service, Commands: service}
-	tasks := application.NativeTeamTasks{NativeProjectTasks: native, Parents: cfg.Store, Queries: service, Repair: scheduler.Parents.GraphRepair}
+	tasks := application.NativeTeamTasks{NativeProjectTasks: native, Parents: cfg.Store, Queries: service}
+	if scheduler.Parents != nil && scheduler.Parents.Engine != nil {
+		repairs := *scheduler.Parents
+		repairs.Engine = repairs.Engine.WithRepairEvidence(service, service.Auth)
+		tasks.Repair = repairs.GraphRepair
+	}
 	resources := cluster.ProjectResources{Service: service, RPC: cfg.RPC}
 	return &application.Projects{Repository: repo, Tasks: native, TeamTasks: tasks, TeamAuthorization: service.Auth,
 		TeamNodes: service.Nodes, ResourceAuth: service.Auth, ResourceNode: resources, ResolveAttachment: resources.ReadAttachment,

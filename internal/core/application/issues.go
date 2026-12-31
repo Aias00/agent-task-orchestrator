@@ -431,9 +431,7 @@ func (a *Projects) issueTimeline(ctx context.Context, caller ports.Caller, issue
 	visible := out.Items[:0]
 	for _, e := range out.Items {
 		if e.Repair != nil {
-			if a.Tasks == nil {
-				e.Repair, e.Reason = nil, ""
-			} else if _, err := a.Tasks.AuthorizeTask(ctx, caller, ports.TaskTarget(e.Repair.Request.Target), ports.OpStatus); err != nil {
+			if err := a.authorizeRepairRead(ctx, caller, e.Repair); err != nil {
 				if !accessDenied(err) {
 					return ports.ProjectPage[ports.IssueEvent]{}, err
 				}

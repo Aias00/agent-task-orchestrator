@@ -3,6 +3,7 @@
 package task
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -54,17 +55,10 @@ func inputObject(text string, refs []ports.MaterialRef, source *ports.SourceRef,
 		doc["source_ref"] = contract.SourceReferenceFields(source)
 	}
 	if repair != nil {
-		fields := map[string]any{"task_id": repair.Task}
-		if repair.Generation != nil {
-			fields["generation"] = *repair.Generation
-		}
-		if repair.Run != "" {
-			fields["run_id"] = repair.Run
-		}
-		if repair.Product != "" {
-			fields["product_id"] = repair.Product
-		}
-		doc["repair_source"] = fields
+		// Use the same wire fields as storage, including the source of a
+		// failed final check or review. Encode canonicalizes the raw JSON.
+		raw, _ := json.Marshal(repair) // Only strings and integers.
+		doc["repair_source"] = json.RawMessage(raw)
 	}
 	if withdraws != "" {
 		doc["withdraw_input_id"] = withdraws

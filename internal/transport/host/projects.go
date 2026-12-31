@@ -116,7 +116,7 @@ func (s *Services) configureProjects(cfg auth.Config) {
 	native := application.NativeProjectTasks{Authorizer: s.App.Authorization, Backend: s.App, Reload: ReloadProjectCaller(cfg), Queries: s.Queries, Commands: s.App}
 	tasks := application.NativeTeamTasks{NativeProjectTasks: native, Queries: s.Queries}
 	if s.ParentEngine != nil {
-		tasks.Parents, tasks.Repair = s.Parents, s.ParentEngine.GraphRepairLocal
+		tasks.Parents, tasks.Repair = s.Parents, s.ParentEngine.WithRepairEvidence(s.Queries, s.App.Authorization).GraphRepairLocal
 	}
 	a := s.Projects
 	if a == nil {

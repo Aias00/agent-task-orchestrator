@@ -120,9 +120,6 @@ func (e *Engine) graphRepair(ctx context.Context, caller ports.Caller, key ports
 	if f.GraphRevision != req.Expected || f.Epoch != req.Epoch || f.Generation != req.Generation || !ports.Equal(f.Run, req.Run) || f.Product != req.Product {
 		return out, contract.Error(ports.ErrStaleRequest, &id)
 	}
-	if err := validateFinalRepairSource(c, req.Final, &id); err != nil {
-		return out, err
-	}
 	switch f.State {
 	case "passed", "awaiting_acceptance", "blocked", "integration_conflict", "invalidated":
 	default:
@@ -168,6 +165,14 @@ func (e *Engine) graphRepair(ctx context.Context, caller ports.Caller, key ports
 	}
 	for _, n := range c.order {
 		child := c.child(n)
+		if req.Final != nil && slices.Contains(affected, n) {
+			state := ports.GraphMember{Child: n, Task: child.Task.ID, State: child.State, Generation: child.Generation, Run: child.RunID,
+				Stored: child.Input.Stored, Covered: child.Input.Covered}
+			if child.Manifest != nil {
+				state.Manifest = child.Manifest.Digest
+			}
+			out.Affected = append(out.Affected, state)
+		}
 		if child.Artifact == nil || child.Manifest == nil {
 			continue
 		}
@@ -179,19 +184,24 @@ func (e *Engine) graphRepair(ctx context.Context, caller ports.Caller, key ports
 			out.Retained = append(out.Retained, product)
 		}
 	}
-	withdrawn, err := json.Marshal(out.Withdrawn)
+	var evidence ports.SHA256
+	if req.Final != nil {
+		evidence, err = e.verifyRepairSource(ctx, caller, c.snapshot, *req.Final, affected)
+		if err != nil {
+			if apply && ports.Is(err, ports.ErrInvalidEvidence) {
+				return out, contract.Error(ports.ErrStaleRequest, &id)
+			}
+			return out, err
+		}
+	}
+	out.Impact, err = repairImpact(c, req, out, evidence)
 	if err != nil {
 		return out, err
 	}
-	impact, err := contract.Encode([]any{out.PriorDigest, out.Digest, out.Invalidated, json.RawMessage(withdrawn)})
-	if err != nil {
-		return out, err
-	}
-	out.Impact = contract.SHA256(impact)
 	if !apply {
 		return out, nil
 	}
-	if req.Impact != "" && req.Impact != out.Impact {
+	if (req.Final != nil || req.Impact != "") && req.Impact != out.Impact {
 		return out, contract.Error(ports.ErrStaleRequest, &id)
 	}
 	if err = c.rebuild(name); err != nil {
@@ -226,30 +236,40 @@ func (e *Engine) graphRepair(ctx context.Context, caller ports.Caller, key ports
 	return out, c.save(ctx, e.Authority, false)
 }
 
-func validateFinalRepairSource(c *checkpoint, final *ports.FinalRepairSource, parentID *ports.TaskID) error {
-	if final == nil {
-		return nil
-	}
-	fin := c.child(Final)
-	if final.FinalRun != nil && !ports.Equal(fin.RunID, final.FinalRun) {
-		return contract.Error(ports.ErrStaleRequest, parentID)
-	}
-	if final.FinalGeneration != nil && fin.Generation != *final.FinalGeneration {
-		return contract.Error(ports.ErrStaleRequest, parentID)
-	}
-	if final.ParentCriterion != "" {
-		found := false
-		for _, rule := range c.definitions[Final].Spec.Contract.Acceptance {
-			if rule.ID == final.ParentCriterion {
-				found = true
-				break
-			}
+// Include the proposed change, not the request key or the preview's own
+// digest. Unpublished members can change run, material, or actual inputs
+// without contributing anything to Withdrawn.
+func repairImpact(c *checkpoint, req ports.GraphRepair, out ports.GraphReceipt, evidence ports.SHA256) (ports.SHA256, error) {
+	// Keep the existing digest for ordinary repairs so an upgrade cannot
+	// invalidate an in-flight proposal unrelated to final acceptance.
+	if req.Final == nil {
+		withdrawn, err := json.Marshal(out.Withdrawn)
+		if err != nil {
+			return "", err
 		}
-		if !found {
-			return contract.Error(ports.ErrInvalidEvidence, parentID)
+		raw, err := contract.Encode([]any{out.PriorDigest, out.Digest, out.Invalidated, json.RawMessage(withdrawn)})
+		if err != nil {
+			return "", err
 		}
+		return contract.SHA256(raw), nil
 	}
-	return nil
+	req.Impact = ""
+	members := make([]any, 0, len(c.order))
+	for _, name := range c.order {
+		member := c.child(name)
+		if !slices.Contains(out.Invalidated, name) && member.State != "passed" {
+			continue
+		}
+		node := c.nodes[name]
+		members = append(members, []any{name, c.definitions[name].Spec.Digest, member.Input, member.Manifest,
+			member.Artifact, member.Approval, member.ConflictRepair, node["task_inputs"], node["input_material_sha256"],
+			node["acceptance"], node["acceptance_candidate"], node["run_outcome"], node["observed_product_id"], node["error"]})
+	}
+	raw, err := json.Marshal([]any{"graph-repair-v2", c.snapshot.Definition.Digest, c.state["task_inputs"], req, out, members, evidence})
+	if err != nil {
+		return "", err
+	}
+	return contract.SHA256(raw), nil
 }
 
 func repairMaterial(node record.Object, caller ports.Caller, key ports.RequestKey, req ports.GraphRepair) (ports.InputRecord, error) {
@@ -271,6 +291,9 @@ func repairMaterial(node record.Object, caller ports.Caller, key ports.RequestKe
 		}
 		if req.Final.ReviewID != "" {
 			reason += "\nReview: " + req.Final.ReviewID
+		}
+		if req.Final.GroupID != "" {
+			reason += "\nReview group: " + req.Final.GroupID
 		}
 		if req.Final.FindingID != "" {
 			reason += "\nReview finding: " + req.Final.FindingID

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { completedParent } from './parent-delivery-fixture.mjs';
+import { completedParent, rejectedParent } from './parent-delivery-fixture.mjs';
 
 const playwright = process.env.ATO_BOARD_PLAYWRIGHT;
 const options = { skip: !playwright && 'Set ATO_BOARD_PLAYWRIGHT to use Chromium', timeout: 60_000 };
@@ -43,17 +43,19 @@ async function fixture(t, locale = 'en-GB', control = false, source) {
       const path = url.pathname.slice(api.length);
       calls.push({ path, q, method: req.method(), url: url.href });
       const reject = () => { unexpected.push([req.method(), url.href]); return route.abort(); };
+      if (url.origin === origin && state.workflow && url.pathname.startsWith(api + 'board/issues/')) return state.workflow(route, path);
       if (url.origin !== origin || req.method() !== 'GET' || req.postData() !== null) return reject();
       if (url.pathname.startsWith(base + 'assets/')) return route.fulfill({ path: fileURLToPath(new URL(url.pathname.slice(base.length), release)) });
-      if (url.pathname === base + parentPath || url.pathname.startsWith(base + parentPath + '/')) return route.fulfill({ contentType: 'text/html', body: html });
+      if (url.pathname === base + parentPath || url.pathname.startsWith(base + parentPath + '/')) return route.fulfill({ contentType: 'text/html', body: state.workflow ?
+         html.replace('name="ato-api-base" content=""', 'name="ato-api-base" content="' + api + '"') : html });
       if (!url.pathname.startsWith(api)) return reject();
       const ok = data => route.fulfill({ json: { schema_version: 1, ok: true, data: path.startsWith(parentPath) ? { ...data, task_source: q.source } : data } });
       const fail = status => route.fulfill({ status, json: { ok: false, error: { code: 'UNAVAILABLE' } } });
-      if (path === 'board/capabilities') return ok({ task_sources: source && [source], can_control: control, can_answer: false, can_act: false });
+      if (path === 'board/capabilities') return ok({ task_sources: source && [source], can_control: control, can_answer: false, can_act: false, can_propose_repair: state.canRepair, can_confirm_repair: state.canRepair && control });
       if (path === 'execution-board') {
          if (state.revoked) return fail(403);
          const parent = { task_source: q.source, task_id: root, root_task_id: root, kind: 'parent', title: 'Parallel example', allowed_actions: ['stop'],
-            raw_status: overview.status, display_phase: overview.status, reason: overview.reason };
+            raw_status: overview.status, display_phase: overview.status, reason: overview.reason, control_epoch: overview.control_epoch };
          const a = children[0];
          const first = { ...a, title: 'Alpha instructions', allowed_actions: ['input_add'], root_task_id: root, kind: 'child', raw_status: a.status,
             display_phase: a.status, node: 'example-node', activity: 'quiet', deliverables: ['alpha.txt'] };
@@ -92,7 +94,7 @@ async function fixture(t, locale = 'en-GB', control = false, source) {
       if (path === parentPath + '/evidence' && ['spec', 'run_usage'].includes(q.section)) return ok({ task_id: id });
       if (path === parentPath + '/reviews' && state.reviews) return ok({ task_id: id, section: q.section, items: state.reviews, next_cursor: null });
       if (path === parentPath + '/inputs') return ok({ task_id: id, stored_revision: 0, inputs: [] });
-      if (path === parentPath + '/delivery-facts' && state.reports) return ok({ task_id: root, reports: state.reports });
+      if (path === parentPath + '/delivery-facts' && state.reports) return ok({ task_id: root, reports: state.reports, repair_link: state.link });
       if (path === parentPath + '/activity') return ok({ summary: { status: 'stopped' }, events: [] });
       if (path === parentPath + '/activity/stream') return route.fulfill({ contentType: 'text/event-stream', body: '' });
       if (path === parentPath + '/trace') return ok({ task_id: id, run_id: q.run_id, trace_version: 1, events: [] });
@@ -556,4 +558,75 @@ test('Chinese retained-product recheck shows the localized waiting instruction a
    const inspector = f.page.getByRole('region', { name: '运行证据' });
    await inspector.getByText(/NODE_TIMEOUT · 等待对保留的产物进行只读复核/).waitFor();
    assert.doesNotMatch(await inspector.innerText(), /reconciling|pending_verification|Wait for read-only/);
+});
+
+test('targeted repair needs a saved impact and a second decision, lost approval reuses its key', options, async t => {
+   const { page, state, overview, start, refresh } = await fixture(t, 'en-GB', true);
+   const { status, link, preview, facts } = rejectedParent(overview);
+   state.parentStatus = status;
+   state.link = link;
+   state.canRepair = true;
+   state.reports = [];
+   const path = 'board/issues/' + link.issue_id + '/workflow';
+   const writes = [];
+   let proposal;
+   state.workflow = async (route, url) => {
+      const req = route.request();
+      const ok = data => route.fulfill({ json: { schema_version: 1, ok: true, data } });
+      if (url === path + '/evidence') {
+         assert.deepEqual(req.postDataJSON(), { target: facts.target });
+         return ok(facts);
+      }
+      assert.equal(url, path);
+      if (req.method() === 'GET') return ok({ repair: proposal });
+      const body = req.postDataJSON();
+      const key = req.headers()['idempotency-key'];
+      writes.push({ body, key });
+      if (body.action === 'propose_repair') {
+         proposal = { preview, request_id: key, actor: 'owner', request: { ...body.repair, reason: body.reason, impact_sha256: preview.impact_sha256 } };
+         return ok({ repair: proposal });
+      }
+      if (writes.length === 2) return route.abort('failed');
+      return ok({ repair: { ...proposal, apply_key: key, receipt: { ...preview, input_id: 'new-material', input_revision: 1 } } });
+   };
+   await start();
+   const button = name => page.getByRole('button', { name, exact: true });
+   await button('Delivery').click();
+   const panel = page.getByRole('region', { name: 'Parent acceptance and delivery' });
+   await button('Prepare targeted repair').click();
+   await panel.getByLabel('Feedback for the member').fill('Handle empty pages');
+   assert.ok(await button('Save proposal and show impact').isDisabled());
+   await panel.getByLabel('Member to rebuild').selectOption('member-alpha');
+   assert.equal(writes.length, 0);
+   await button('Save proposal and show impact').click();
+   await panel.getByText(/Impact digest/).waitFor();
+   assert.ok(await button('Confirm this rebuild').isDisabled());
+   assert.match(await panel.textContent(), /Includes a manual approval/);
+   assert.match(await panel.textContent(), /git-alpha.*git-join.*Products to keep.*git-beta/);
+   assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+   assert.equal(writes.length, 1);
+   assert.equal(writes[0].body.expected_revision, 3);
+   assert.deepEqual(writes[0].body.repair.final, { final_run_id: 'run-final', final_generation: 2,
+      parent_criterion: 'page-budget', receipt_id: 'proof-page-budget' });
+   link.pending = true;
+   link.revision++;
+   state.revision++;
+   await page.reload();
+   await button('Delivery').click();
+   await button('Inspect pending proposal').click();
+   await panel.getByLabel('Decision reason').fill('Checked the retained changes');
+   assert.equal(writes.length, 1);
+   await button('Confirm this rebuild').click();
+   await button('Retry original request').click();
+   await panel.getByText(/Rebuild recorded/).waitFor();
+   assert.deepEqual(writes[1], writes[2]);
+   assert.ok(writes[1].key && writes[1].key !== writes[0].key);
+   assert.deepEqual(writes[1].body, { action: 'apply_repair', expected_revision: 4, reason: 'Checked the retained changes',
+      impact_sha256: preview.impact_sha256 });
+   state.canRepair = false;
+   state.revision++;
+   await refresh();
+   await panel.getByText(/Rebuild recorded/).waitFor({ state: 'detached' });
+   assert.equal(await button('Inspect pending proposal').count(), 0);
+   assert.equal(writes.length, 3);
 });

@@ -116,7 +116,11 @@ func (g *Gateway) collaboration(ctx context.Context, c ports.Caller, op ports.Op
 		if err != nil {
 			return nil, err
 		}
-		return a.ReadIssueWorkflow(ctx, c, q.Issue)
+		flow, err := a.ReadIssueWorkflow(ctx, c, q.Issue)
+		if err == nil && boardRequest(ctx) && (flow == nil || !flow.Repair.Targeted()) {
+			return nil, contract.Error(ports.ErrNotFound, nil)
+		}
+		return flow, err
 	case catalog.TeamWorkflowAction:
 		q, err := collabArgs[struct {
 			issueMutationInput
@@ -127,11 +131,30 @@ func (g *Gateway) collaboration(ctx context.Context, c ports.Caller, op ports.Op
 			Target   *ports.TeamTaskTarget `json:"target"`
 			Product  ports.ProductID       `json:"product_id"`
 			Repair   *ports.GraphRepair    `json:"repair"`
+			Impact   ports.SHA256          `json:"impact_sha256"`
 		}](args)
 		if err != nil {
 			return nil, err
 		}
-		return a.IssueTeamAction(ctx, c, ports.IssueTeamAction{IssueMutation: q.mutation(), Action: q.Action, Template: q.Template, To: q.To, Reason: q.Reason, Target: q.Target, Product: q.Product, Repair: q.Repair})
+		if boardRequest(ctx) {
+			switch q.Action {
+			case "propose_repair":
+				if q.Repair == nil || q.Repair.Final == nil || q.Repair.Target.ChildTaskID == nil ||
+					q.Repair.RepairChild != "" || q.Repair.Review != nil {
+					return nil, contract.Error(ports.ErrUsage, nil)
+				}
+			case "apply_repair":
+				if !contract.ValidSHA(q.Impact) {
+					return nil, contract.Error(ports.ErrStaleRequest, nil)
+				}
+			case "cancel_repair":
+			default:
+				return nil, contract.Error(ports.ErrUsage, nil)
+			}
+		}
+		return a.IssueTeamAction(ctx, c, ports.IssueTeamAction{IssueMutation: q.mutation(), TargetedOnly: boardRequest(ctx),
+			Action: q.Action, Template: q.Template, To: q.To, Reason: q.Reason, Target: q.Target,
+			Product: q.Product, Repair: q.Repair, Impact: q.Impact})
 	case catalog.TeamTaskFacts:
 		q, err := collabArgs[struct {
 			issueInput

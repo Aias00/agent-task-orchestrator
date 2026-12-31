@@ -1,3 +1,4 @@
+import type { Repair, RepairFacts, RepairWrite } from './targeted-repair.ts';
 import { checkPlanConflict, checkSavedPlan, projectPlans, type PlanDraft, type PlanPage, type SavedPlan } from './plan-drafts.ts';
 import type { ActivityPage } from './live-activity.ts';
 import { localizedLabel, WorkbenchError, type MessageKey, type Translate } from '../i18n/locale.ts';
@@ -71,6 +72,8 @@ export interface BoardCapabilities {
    can_answer: boolean;
    can_read_drafts?: boolean;
    can_save_drafts?: boolean;
+   can_propose_repair?: boolean;
+   can_confirm_repair?: boolean;
 }
 
 export interface BoardQuery {
@@ -339,6 +342,7 @@ export function createHTTPData(apiBase: string, transport: typeof fetch = fetch,
    let localSource: string | undefined;
    let remoteSources: string[] = [];
    let canAnswer: boolean | undefined;
+   let repairAccess = { propose: false, confirm: false };
    let capabilityRequest = 0;
    let appliedCapabilities = 0;
    const capabilityListeners = new Set<(caps: BoardCapabilities) => void>();
@@ -361,6 +365,7 @@ export function createHTTPData(apiBase: string, transport: typeof fetch = fetch,
       localSource = caps.task_sources?.[0];
       remoteSources = caps.task_sources?.slice(1).filter(Boolean) ?? [];
       canAnswer = caps.can_answer;
+      repairAccess = { propose: caps.can_propose_repair === true, confirm: caps.can_confirm_repair === true };
       for (const listener of capabilityListeners) listener(caps);
    }
    function decisionSignal(signal: AbortSignal) {
@@ -395,6 +400,13 @@ export function createHTTPData(apiBase: string, transport: typeof fetch = fetch,
 
    function requireNative(target: Target) {
       if (target.task_source && target.task_source !== localSource) throw new WorkbenchError('wrongTask');
+   }
+
+   function repairPath(root: Target, issue: string, confirm = false) {
+      requireNative(root);
+      if (!repairAccess.propose || confirm && !repairAccess.confirm || root.run_id ||
+          root.task_id !== root.root_task_id || !/^issue-[0-9a-f]{32}$/.test(issue)) throw new BoardRequestError(403);
+      return 'board/issues/' + issue + '/workflow';
    }
 
    function verifyAuthority(value: { task_source?: string }, target: Target) {
@@ -560,6 +572,20 @@ export function createHTTPData(apiBase: string, transport: typeof fetch = fetch,
             throw new WorkbenchError('wrongViewRevision');
          }
          return saved;
+      },
+      repairAccess: () => repairAccess,
+      async readRepairFacts(root: Target, issue: string, child: string, signal: AbortSignal) {
+         return post<RepairFacts>(repairPath(root, issue) + '/evidence',
+            { target: { task_id: root.task_id, child_task_id: child } }, signal);
+      },
+      async readRepair(root: Target, issue: string, signal: AbortSignal) {
+         const flow = await readProjection<{ repair?: Repair }>(repairPath(root, issue), {}, signal);
+         return flow.repair;
+      },
+      async writeRepair(root: Target, issue: string, value: RepairWrite, key: string, signal: AbortSignal) {
+         const path = repairPath(root, issue, value.action === 'apply_repair');
+         const flow = await post<{ repair?: Repair }>(path, value, signal, key);
+         return flow.repair;
       },
       async readPlans(project: string, signal: AbortSignal, cursor?: string) {
          const params = new URLSearchParams(cursor ? { cursor } : {});

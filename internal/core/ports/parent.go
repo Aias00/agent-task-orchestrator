@@ -157,8 +157,9 @@ type RequirementProduct struct {
 
 // FinalReviewRejection locates the review for the witnessed final product.
 type FinalReviewRejection struct {
-	ReviewID int64
-	GroupID  int64
+	ProductID ProductID
+	ReviewID  int64
+	GroupID   int64
 }
 
 type RequirementEvidence struct {

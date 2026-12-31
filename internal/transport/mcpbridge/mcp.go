@@ -262,7 +262,7 @@ var collaborationToolFields = map[ports.Operation]string{
 	catalog.TeamResourceSave:       "project_id kind name expected_revision body request_id",
 	catalog.TeamAgentPreview:       "project_id agent repo",
 	catalog.TeamWorkflowGet:        "issue_id",
-	catalog.TeamWorkflowAction:     "issue_id action expected_revision template to reason target product_id repair request_id",
+	catalog.TeamWorkflowAction:     "issue_id action expected_revision template to reason target product_id repair impact_sha256 request_id",
 	catalog.TeamTaskFacts:          "issue_id target",
 	catalog.OpTriggerGet:           "project_id rule_id version",
 	catalog.OpTriggerList:          "project_id cursor",

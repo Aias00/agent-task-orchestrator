@@ -488,6 +488,12 @@ func TestCollaborationDeliveryWorkbench(t *testing.T) {
 	}
 	issueCurrent := decode[ports.Issue](t, rest("GET", issuePath, "", nil))
 	approval := map[string]any{"action": "apply_repair", "expected_revision": issueCurrent.Revision, "reason": "Authorize the repair plan"}
+	approval["impact_sha256"] = strings.Repeat("0", 64)
+	requireReply(t, call("POST", issuePath+"/workflow", "wrong-preview", approval, true), ports.ErrStaleRequest)
+	if len(snapshot().Graph) != 0 {
+		t.Fatal("a mismatched confirmation changed the graph")
+	}
+	approval["impact_sha256"] = proposal.Repair.Preview.Impact
 	lostReply := call("POST", issuePath+"/workflow", "apply", approval, true)
 	if lostReply.OK || len(snapshot().Graph) != 1 {
 		t.Fatalf("fixture lost the successful native write: %+v", lostReply)
