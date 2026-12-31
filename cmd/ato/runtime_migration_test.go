@@ -19,8 +19,8 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
@@ -322,11 +322,11 @@ func TestStandaloneSchema7UpgradeRehearsal(t *testing.T) {
 		f.call(t, "system", "drain-legacy", "--target", "local", "--confirm")
 		status(7, true)
 		for range 2 {
-			if got := value[map[string]int](t, f.call(t, "system", "migrate", "--target", "local", "--confirm"))["local"]; got != 8 {
+			if got := value[map[string]int](t, f.call(t, "system", "migrate", "--target", "local", "--confirm"))["local"]; got != ports.LocalSchemaVersion {
 				t.Fatalf("migration returned schema %d", got)
 			}
 		}
-		status(8, true)
+		status(ports.LocalSchemaVersion, true)
 		if got := value[ports.RuntimeReport](t, f.call(t, "system", "upgrade-preflight")); !got.Draining || len(got.ActiveRuns) != 0 {
 			t.Fatalf("migrated ledger not ready for handover: %+v", got)
 		}

@@ -435,7 +435,7 @@ func (s *Local) SaveChecks(ctx context.Context, set ports.CheckSet) error {
 			"failure": set.Failure, "dispatch_id": set.Dispatch.ID, "check_row_ids": rowIDs, "check_binding": d.Binding, "product_id": b.ProductID, "input_sha256": d.Input, "input_revision": d.Revision}); e != nil {
 			return e
 		}
-		_, e = s.event(ctx, tx, b.TaskID, b.RunID, "verification_dispatch_resolved", map[string]any{"source": "checks", "dispatch_id": set.Dispatch.ID, "passed": set.Passed, "failure": set.Failure, "check_binding": d.Binding})
+		_, e = s.event(ctx, tx, b.TaskID, b.RunID, "verification_dispatch_resolved", map[string]any{"source": "checks", "dispatch_id": set.Dispatch.ID, "attempt": b.Attempt, "passed": set.Passed, "failure": set.Failure, "check_binding": d.Binding})
 		return e
 	})
 }

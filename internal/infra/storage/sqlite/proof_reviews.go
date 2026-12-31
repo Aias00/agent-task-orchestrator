@@ -149,7 +149,7 @@ func (s *Local) SaveReview(ctx context.Context, r ports.ReviewReceipt) (out port
 			}
 		}
 		if _, e = s.event(ctx, tx, b.Run.Task.ID, &b.Run.RunID, "review_result_recorded", map[string]any{
-			"attempt": b.Run.Attempt, "review_id": id, "round": b.Round, "product_id": b.Product, "verdict": r.Result.Verdict.Verdict,
+			"attempt": b.Run.Attempt, "config_sha256": b.ConfigSHA, "review_id": id, "round": b.Round, "product_id": b.Product, "verdict": r.Result.Verdict.Verdict,
 		}); e != nil {
 			return e
 		}

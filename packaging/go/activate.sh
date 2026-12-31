@@ -33,8 +33,9 @@ cli=$bindir/ato
 previous_cli=$cli
 hook=$bindir/ato-webhook
 lock=$bindir/.ato-upgrade.lock
-schema_upgrade=0
+migration_from=0
 migration_attempted=0
+workflow_migration_pending=0
 upgrade_backup=
 old_observer=0
 restore_admission=0
@@ -84,17 +85,32 @@ observer_state() {
         elif .state == "stopped" then "stopped"
         elif (.pid | numbers) > 1 then "live" else error("unknown observer") end'
 }
-# Run the normal migration and inventory on a private SQLite backup while the
-# old owner is still serving. Rehearse again on the final stopped-owner backup.
-rehearse_schema7() (
-    local directory=$1 info proof original
-    shift
-    info=$(run_json "$candidate" system upgrade-snapshot "$directory/source") || return 1
-    original=$(jq -er 'if .schema == 7 and (.draining | type) == "boolean" then (.draining | tostring) else error("unexpected backup") end' <<< "$info") || return 1
+local_schema() {
+    run_json "$1" system upgrade-snapshot --source-status |
+        jq -er --argjson opening "$opening" '
+            select(.draining == true or ($opening == 1 and .draining == false)) |
+            .schema | numbers | select(. == 7 or . == 8 or . == 9)'
+}
+migrate_local() {
+    local actual
+    run_json "$1" system migrate --target local --confirm | jq -e '.local == 9' >/dev/null &&
+        actual=$(local_schema "$1") && [[ $actual == 9 ]]
+}
+# The snapshot normalizes both supported layouts to v2. A read-only preflight
+# can open an older workflow ledger, but the new scheduler needs version 4.
+migrate_workflows() {
+    run_json "$1" system migrate --target parent --confirm | jq -e '.parent == 4' >/dev/null
+}
+rehearse_migration() (
+    local directory=$1 original=$2 proof
+    shift 2
     cp -R "$directory/source" "$directory/trial" || return 1
     export ATO_HOME="$directory/trial"
-    run_json "$candidate" system drain-legacy --target local --confirm >/dev/null &&
-        run_json "$candidate" system migrate --target local --confirm >/dev/null || return 1
+    run_json "$candidate" system drain-legacy --target local --confirm >/dev/null || return 1
+    migrate_local "$candidate" || return 1
+    if [[ -f $ATO_HOME/v2/ato-workflows.db ]]; then
+        migrate_workflows "$candidate" || return 1
+    fi
     if (( saved_review )) && proof=$(run_json "$candidate" system upgrade-preflight); then :
     else proof=$(run_json "$candidate" system upgrade-preflight "$@") || return 1; fi
     # The trial is drained to migrate it; report admission from its source.
@@ -105,7 +121,7 @@ rehearse_schema7() (
 # shrink, but a new run or a different executor cannot inherit an earlier check.
 handover_runs=null
 check_handover() {
-    local snapshot=$1 proof= response directory ready=0 next
+    local snapshot=$1 proof= response directory ready=0 next info schema source_draining
     local -a review_args=()
     if [[ -n $closeout ]]; then review_args=(--closeout "$closeout" --sha256 "$closeout_sha"); fi
     # Prefer the ordinary gate when a previous review is on file. Reuse its
@@ -120,16 +136,24 @@ check_handover() {
             jq -r 'select(.ok == false) | "ATO upgrade preflight: " + .error.code + " " + .error.message' <<< "$response" >&2
             return 1
         fi
+        if (( migration_attempted )); then return 1; fi
         if [[ -n $wrapped_agent ]]; then
             printf 'ATO upgrade: the selected node needs compatible local state. Follow the node maintenance procedure before retrying.\n' >&2
             return 1
         fi
         directory=${upgrade_backup:-}
         if [[ -z $directory ]]; then directory=$(mktemp -d "$lock/rehearsal.XXXXXXXX") || return 1; fi
-        proof=$(rehearse_schema7 "$directory" "${review_args[@]}") || return 1
+        info=$(run_json "$candidate" system upgrade-snapshot "$directory/source") || return 1
+        schema=$(jq -er '.schema | numbers | select(. == 7 or . == 8)' <<< "$info") || return 1
+        source_draining=$(jq -er '.draining | booleans | tostring' <<< "$info") || return 1
+        # Pin the source across online rehearsal, drain and the final backup.
+        [[ $migration_from == 0 || $migration_from == "$schema" ]] || return 1
+        migration_from=$schema
+        proof=$(rehearse_migration "$directory" "$source_draining" "${review_args[@]}") || return 1
         rm -rf -- "$directory/trial" || return 1
         if [[ -z $upgrade_backup ]]; then rm -rf -- "$directory" || return 1; fi
-        schema_upgrade=1
+    elif (( migration_from && !migration_attempted )); then
+        return 1
     fi
     if [[ -z $proof ]]; then
         proof=$(jq -es 'select(length == 1 and .[0].ok == true) | .[0].data' <<< "$response") || return 1
@@ -137,7 +161,7 @@ check_handover() {
     [[ $(admission <<< "$proof") == "$(admission <<< "$snapshot")" ]] || return 1
     # Pipe both reports to jq. Large inventories can exceed the OS limit on
     # individual argv strings.
-    next=$(printf '%s\n' "$proof" "$snapshot" "$handover_runs" | jq -ces --arg reviewed "$closeout_sha" --argjson migrate "$schema_upgrade" '
+    next=$(printf '%s\n' "$proof" "$snapshot" "$handover_runs" | jq -ces --arg reviewed "$closeout_sha" --argjson migrate "$migration_from" '
         def empty_list: type == "array" and length == 0;
         def incidents: (.Unresolved + (.historical_unresolved // .HistoricalUnresolved // [])) | sort;
         def executors:
@@ -1187,6 +1211,11 @@ restore_skill() {
 finish_migrated_runtime() {
     local n id state snapshot unavailable=0
     installed_pair_matches || return 1
+    # The two ledgers commit separately. Retry only the idempotent second
+    # migration if its receipt was lost or the first commit was interrupted.
+    if (( workflow_migration_pending )); then
+        migrate_workflows "$cli" || return 1
+    fi
     snapshot=$(runtime "$cli") && state=$(admission <<< "$snapshot") || return 1
     if [[ $state == draining ]]; then check_handover "$snapshot" || return 1
     elif (( !restore_admission || !opening )); then return 1; fi
@@ -1224,14 +1253,15 @@ finish() {
         security lock-keychain "$keychain" || printf 'ATO upgrade: lock the dedicated ATO keychain before retrying.\n' >&2
     fi
     if (( migration_attempted && !committed && rc != 0 )); then
-        source_schema=$(run_json "$candidate" system upgrade-snapshot --source-status | jq -er '.schema') || failed=1
-        case $source_schema in
-            7) ;;  # The migration transaction rolled back; restore the original owner.
-            8)
-                printf 'ATO upgrade: migration committed; completing service recovery with the new version.\n' >&2
-                if finish_migrated_runtime; then committed=1; rc=0; else failed=1; fi ;;
-            *) failed=1 ;;
-        esac
+        if ! source_schema=$(local_schema "$cli"); then
+            failed=1
+        elif [[ $source_schema == 9 ]]; then
+            printf 'ATO upgrade: migration committed; completing service recovery with the new version.\n' >&2
+            if finish_migrated_runtime; then committed=1; rc=0; else failed=1; fi
+        elif [[ $source_schema != "$migration_from" ]]; then
+            # Only the exact original version permits restoring the old owner.
+            failed=1
+        fi
     fi
     if (( locked && !failed && !committed && rc != 0 )); then
         if (( opening )); then
@@ -1511,12 +1541,15 @@ if (( had_predecessor )); then
     fi
     after=$(runtime "$previous_cli") || die 'cannot verify old Observer'
     [[ $(observer_state <<< "$after") == stopped ]] || die 'old Observer still live'
-    if (( schema_upgrade )); then
+    if (( migration_from )); then
         mkdir -p "$state_home/upgrade-backups"
-        upgrade_backup=$(mktemp -d "$state_home/upgrade-backups/schema7.XXXXXXXX")
-        remember "standalone schema 7 backup: $upgrade_backup/source"
+        upgrade_backup=$(mktemp -d "$state_home/upgrade-backups/schema$migration_from.XXXXXXXX")
+        remember "standalone schema $migration_from backup: $upgrade_backup/source"
     fi
     verified_handover "$previous_cli" "$handover_admission" || die 'old runtime ownership or admission changed'
+    if (( migration_from )); then
+        [[ -n $upgrade_backup && -d $upgrade_backup/source ]] || die 'missing stopped-owner backup'
+    fi
 fi
 
 for ((i=0;i<${#definition_paths[@]};i++)); do
@@ -1538,11 +1571,15 @@ if (( skill_locked )); then
     if (( skill_had_old )); then mv "$skill_target" "$skill_lock/old"; fi
     mv "$skill_lock/new" "$skill_target"
 fi
-if (( schema_upgrade )); then
-    remember 'migrating drained standalone from schema 7'
+if (( migration_from )); then
+    remember "migrating drained standalone from schema $migration_from to 9"
+    if [[ -f $upgrade_backup/source/v2/ato-workflows.db ]]; then workflow_migration_pending=1; fi
     migration_attempted=1
-    run_json "$cli" system migrate --target local --confirm | jq -e '.local == 8' >/dev/null ||
-        die 'standalone migration did not confirm schema 8'
+    migrate_local "$cli" || die 'standalone migration did not confirm schema 9'
+    if (( workflow_migration_pending )); then
+        migrate_workflows "$cli" || die 'workflow migration did not confirm schema 4'
+        workflow_migration_pending=0
+    fi
 fi
 if (( had_predecessor )); then
     verified_handover "$cli" "$handover_admission" || die 'new runtime cannot verify active owners and expected admission'

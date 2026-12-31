@@ -179,6 +179,11 @@ func (s *Local) settleStop(ctx context.Context, req ports.StopRequest, process p
 					return e
 				}
 			}
+			if state == "stopped" && r.Preparation != nil && r.Preparation.Admission != nil {
+				if e = s.settleInterruptedReview(ctx, tx, r.Binding, ports.ErrStopped); e != nil {
+					return e
+				}
+			}
 		}
 		if runChanges == 0 && t.Summary.State == state && record.Equal(t.Summary.Blocker, &code) {
 			return nil

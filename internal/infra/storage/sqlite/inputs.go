@@ -10,8 +10,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 var _ ports.TaskMaterialTx = (*Local)(nil)
@@ -102,7 +102,19 @@ func (s *Local) saveInput(ctx context.Context, tx *sql.Tx, localTask ports.TaskI
 	if err != nil {
 		return err
 	}
-	_, err = s.event(ctx, tx, localTask, nil, "task_input_stored", record.Document(doc))
+	ref, err := s.event(ctx, tx, localTask, nil, "task_input_stored", record.Document(doc))
+	if err != nil || r.Repair == nil || r.Repair.Generation != nil || r.Repair.Run == "" || r.Repair.Product == "" || r.Repair.Task != r.TaskID || r.Repair.Final != nil {
+		return err
+	}
+	var active *ports.RunID
+	if err = tx.QueryRowContext(ctx, "SELECT active_run_id FROM tasks WHERE id=?", localTask).Scan(&active); err != nil || active == nil {
+		return err
+	}
+	b, err := s.existingLedger(ctx, tx, localTask, *active)
+	if err != nil || b == nil || b.Head.Location.Key.Parent != "" {
+		return err
+	}
+	_, err = s.journalDecision(ctx, tx, ports.BudgetEvent{Run: *b, Step: ports.BudgetNewReview, Receipt: ref.ID, Repair: r.Repair})
 	return err
 }
 

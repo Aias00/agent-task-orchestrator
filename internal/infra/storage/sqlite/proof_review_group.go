@@ -235,6 +235,21 @@ func (s *Local) SaveReviewMember(ctx context.Context, r ports.ReviewReceipt) err
 	})
 }
 
+func (s *Local) interruptReviewGroup(ctx context.Context, tx *sql.Tx, id int64, b ports.ReviewerRequestBinding, reason ports.ErrorCode) error {
+	now := record.Now()
+	for _, table := range []string{"review_members", "review_responses"} {
+		if _, err := tx.ExecContext(ctx, "UPDATE "+table+" SET state=CASE WHEN state='pending' THEN 'not_run' ELSE 'error' END,error=?,finished_at=? WHERE group_id=? AND state IN ('pending','running')",
+			reason, now, id); err != nil {
+			return err
+		}
+	}
+	if err := affectedRow(tx, ctx, ports.ErrBusy, "UPDATE review_groups SET state='incomplete',error=?,finished_at=? WHERE id=? AND state='running' AND verdict_json IS NULL", reason, now, id); err != nil {
+		return err
+	}
+	_, err := s.event(ctx, tx, b.Run.Task.ID, &b.Run.RunID, "review_group_interrupted", map[string]any{"group_id": id, "round": b.Round})
+	return err
+}
+
 func (s *Local) FinishReviewGroup(ctx context.Context, f ports.GroupFinish) (out ports.ReviewGroup, err error) {
 	b := f.Group.Binding
 	err = s.write(ctx, func(tx *sql.Tx) error {
@@ -244,16 +259,7 @@ func (s *Local) FinishReviewGroup(ctx context.Context, f ports.GroupFinish) (out
 		}
 		now := record.Now()
 		if f.AbortCode != nil {
-			for _, table := range []string{"review_members", "review_responses"} {
-				if _, e = tx.ExecContext(ctx, "UPDATE "+table+" SET state=CASE WHEN state='pending' THEN 'not_run' ELSE 'error' END,error=?,finished_at=? WHERE group_id=? AND state IN ('pending','running')",
-					f.AbortCode, now, g.ID); e != nil {
-					return e
-				}
-			}
-			if e = affectedRow(tx, ctx, ports.ErrBusy, "UPDATE review_groups SET state='incomplete',error=?,finished_at=? WHERE id=? AND state='running'", f.AbortCode, now, g.ID); e != nil {
-				return e
-			}
-			if _, e = s.event(ctx, tx, b.Run.Task.ID, &b.Run.RunID, "review_group_interrupted", map[string]any{"group_id": g.ID, "round": b.Round}); e != nil {
+			if e = s.interruptReviewGroup(ctx, tx, g.ID, b, *f.AbortCode); e != nil {
 				return e
 			}
 		} else {
@@ -305,7 +311,7 @@ func (s *Local) FinishReviewGroup(ctx context.Context, f ports.GroupFinish) (out
 				return e
 			}
 			if _, e = s.event(ctx, tx, b.Run.Task.ID, &b.Run.RunID, "review_result_recorded", map[string]any{
-				"attempt": b.Run.Attempt, "group_id": g.ID, "round": b.Round, "product_id": b.Product, "verdict": decision,
+				"attempt": b.Run.Attempt, "config_sha256": b.ConfigSHA, "group_id": g.ID, "round": b.Round, "product_id": b.Product, "verdict": decision,
 			}); e != nil {
 				return e
 			}

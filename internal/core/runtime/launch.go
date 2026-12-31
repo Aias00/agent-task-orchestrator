@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"golang.org/x/sys/unix"
 )
 
@@ -60,12 +60,13 @@ func launchPayload(p ports.RunPreparation) ([]byte, error) {
 }
 
 type Launcher struct {
-	Rows        ports.TaskRows
-	Runs        ports.LocalRunTx
-	Inspector   ports.ProcessInspector
-	Locks       ports.HostLocks
-	RuntimeRoot string
-	Executable  string
+	Rows            ports.TaskRows
+	Runs            ports.LocalRunTx
+	EffectAuthority ports.BudgetAuthority
+	Inspector       ports.ProcessInspector
+	Locks           ports.HostLocks
+	RuntimeRoot     string
+	Executable      string
 	// Explicit host environment for the executor. The composition root strips
 	// transport secrets and configures the exact state roots before injecting it.
 	Environment []string
@@ -154,7 +155,7 @@ func (l *Launcher) Launch(ctx context.Context, p ports.RunPreparation) (ports.La
 	if err = tx.ReserveRunLaunch(ctx, intent); err != nil {
 		return launchFailure(ports.EffectUnknown, err)
 	}
-	receipt, err := l.launchReserved(ctx, p)
+	receipt, err := l.launchReserved(ctx, p, r.Preparation.Admission)
 	if receipt.State == ports.EffectApplied {
 		return receipt, nil
 	}
@@ -171,7 +172,7 @@ func (l *Launcher) Launch(ctx context.Context, p ports.RunPreparation) (ports.La
 	return saved, err
 }
 
-func (l *Launcher) launchReserved(ctx context.Context, p ports.RunPreparation) (ports.LaunchReceipt, error) {
+func (l *Launcher) launchReserved(ctx context.Context, p ports.RunPreparation, admission *ports.BudgetAdmission) (ports.LaunchReceipt, error) {
 	path, err := runDirectory(l.RuntimeRoot, p.Task.ID, p.RunID)
 	if err != nil {
 		return launchFailure(ports.EffectNotIssued, err)
@@ -194,10 +195,10 @@ func (l *Launcher) launchReserved(ctx context.Context, p ports.RunPreparation) (
 		}
 		return launchFailure(state, err)
 	}
-	return l.spawn(ctx, p, path)
+	return l.spawn(ctx, p, path, admission)
 }
 
-func (l *Launcher) spawn(ctx context.Context, p ports.RunPreparation, path string) (ports.LaunchReceipt, error) {
+func (l *Launcher) spawn(ctx context.Context, p ports.RunPreparation, path string, admission *ports.BudgetAdmission) (ports.LaunchReceipt, error) {
 	payload, err := launchPayload(p)
 	if err != nil {
 		return launchFailure(ports.EffectNotIssued, err)
@@ -245,6 +246,11 @@ func (l *Launcher) spawn(ctx context.Context, p ports.RunPreparation, path strin
 	}
 	if err = l.Runs.MarkRunStarted(ctx, ports.RunClaim{TaskID: p.Task.ID, RunID: p.RunID, Identity: identity, LaunchToken: p.LaunchToken}); err != nil {
 		return unknownProcess(identity, err)
+	}
+	if admission != nil {
+		if err = l.ConfirmPreparation(ctx, p.Task.ID, p.RunID, identity, admission); err != nil {
+			return unknownProcess(identity, err)
+		}
 	}
 	// EOF without the complete object cannot release the child. No execution
 	// starts before MarkRunStarted commits the host-observed PID and birth.

@@ -88,7 +88,7 @@ func (s *Local) ResolveDispatch(ctx context.Context, i ports.DispatchIntent, sta
 		if state == ports.EffectUnknown {
 			return nil
 		}
-		_, e = s.event(ctx, tx, i.Run.Task.ID, &i.Run.RunID, "worker_dispatch_resolved", map[string]any{"dispatch_id": i.Ref.ID, "state": state, "reason": reason})
+		_, e = s.event(ctx, tx, i.Run.Task.ID, &i.Run.RunID, "worker_dispatch_resolved", map[string]any{"dispatch_id": i.Ref.ID, "attempt": b.Attempt, "state": state, "reason": reason})
 		if e != nil || state != ports.EffectApplied || b.Revision <= 0 {
 			return e
 		}

@@ -18,28 +18,31 @@ import (
 )
 
 type Executor struct {
-	ActionPolicy        contract.ActionPolicy
-	Rows                ports.TaskRows
-	Runs                ports.LocalRunTx
-	Control             ports.LocalControlTx
-	Material            ports.TaskMaterialTx
-	Live                ports.LiveInputTx
-	ACP                 ports.ACPJournal
-	Verify              ports.VerificationTx
-	Proof               ports.ProofReader
-	Worktrees           ports.Worktrees
-	Products            ports.Products
-	Publication         ports.GitFinalizationTx
-	Inspector           ports.ProcessInspector
-	Locks               ports.HostLocks
-	Codec               ports.ContractCodec
-	Checks              ports.HostChecks
-	Packages            ports.ReviewPackages
-	Workers             map[ports.ProviderKind]ports.WorkerAdapter
-	Reviewers           map[ports.ProviderKind]ports.ReviewAdapter
-	RuntimeRoot         string
-	Version             string
-	GuestTestConfigured bool
+	// The execution host installs these only from a validated execution contract.
+	EffectAuthority       ports.BudgetAuthority
+	RecheckExecutionGrant func(context.Context, ports.BudgetRun, ports.BudgetStage, string, ports.SHA256) error
+	ActionPolicy          contract.ActionPolicy
+	Rows                  ports.TaskRows
+	Runs                  ports.LocalRunTx
+	Control               ports.LocalControlTx
+	Material              ports.TaskMaterialTx
+	Live                  ports.LiveInputTx
+	ACP                   ports.ACPJournal
+	Verify                ports.VerificationTx
+	Proof                 ports.ProofReader
+	Worktrees             ports.Worktrees
+	Products              ports.Products
+	Publication           ports.GitFinalizationTx
+	Inspector             ports.ProcessInspector
+	Locks                 ports.HostLocks
+	Codec                 ports.ContractCodec
+	Checks                ports.HostChecks
+	Packages              ports.ReviewPackages
+	Workers               map[ports.ProviderKind]ports.WorkerAdapter
+	Reviewers             map[ports.ProviderKind]ports.ReviewAdapter
+	RuntimeRoot           string
+	Version               string
+	GuestTestConfigured   bool
 	// StateRoot is the local database directory and owns worktree-locks/.
 	StateRoot string
 	Redact    func(string) string
@@ -59,6 +62,8 @@ type Executor struct {
 var _ ports.RunExecutor = (*Executor)(nil)
 
 type execution struct {
+	preparedBudget       *ports.BudgetDecision
+	lastReviewDispatch   ports.EventID
 	reviewBudget         int
 	reviewContinuation   *ports.ReviewContinuation
 	reviewQuestion       string
@@ -170,6 +175,9 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 	if err != nil {
 		return err
 	}
+	if record.Preparation != nil && (record.Preparation.RetryPending || record.Preparation.Admission != nil && record.Preparation.RetryAuthority == nil) {
+		return invalid(ports.ErrBusy)
+	}
 	binding := record.Binding
 	// DAG and node bindings come from their authorized preparation. Admission
 	// alone never permits a local caller to invent a child or a final run.
@@ -181,6 +189,7 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 	x := execution{engine: e, prep: p, task: t, binding: binding, wt: wt, agent: contract.EffectiveWorker(t.Spec.Contract), path: path,
 		started: time.Now(), stage: "implement", shutdown: shutdown}
 	if record.Preparation != nil {
+		x.preparedBudget = record.Preparation.RetryAuthority
 		x.reviewBudget = record.Preparation.ReviewBudget
 		x.reviewContinuation = record.Preparation.ReviewContinuation
 	}
@@ -203,6 +212,9 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 	err = x.event(ctx, kind, map[string]any{"run_id": p.RunID, "execution_policy": ports.ObserverOnly, "execution_deadline": nil})
 	if err == nil {
 		err = x.drive(ctx)
+		if err == nil {
+			err = x.flushEffects(ctx)
+		}
 	}
 	if err == nil {
 		if x.hostCheckContinuation != nil {
@@ -456,7 +468,10 @@ func (r *execution) finishStop(ctx context.Context) error {
 			return err
 		}
 	}
-	return r.engine.Runs.SettleStop(call, ports.StopRequest{TaskID: r.binding.Task.ID, ExpectedRun: &r.binding.RunID}, disposition)
+	if err := r.engine.Runs.SettleStop(call, ports.StopRequest{TaskID: r.binding.Task.ID, ExpectedRun: &r.binding.RunID}, disposition); err != nil {
+		return err
+	}
+	return r.flushEffects(call)
 }
 
 func (r *execution) settle(ctx context.Context, state ports.TaskState, reason *ports.ErrorCode, next string, notice *ports.Notification) error {
@@ -493,6 +508,9 @@ func (r *execution) settle(ctx context.Context, state ports.TaskState, reason *p
 	if next != "" {
 		guidance = &next
 	}
+	if err = r.flushEffects(call); err != nil {
+		return err
+	}
 	outcome := ports.RunOutcome{ReviewQuestion: r.reviewQuestion, Run: r.binding, ExpectedRevision: t.Revision, ExpectedInputs: r.inputs,
 		State: state, Reason: reason, NextStep: guidance, Stage: doc, Product: r.product, Notify: notice, Incident: r.incident(reason)}
 	if state == "completed" || (reason != nil && *reason == ports.ErrHostFinalizationPending) {
@@ -508,9 +526,15 @@ func (r *execution) settle(ctx context.Context, state ports.TaskState, reason *p
 		_, err = tx.SettleRecheck(call, outcome, func(ctx context.Context) error {
 			return r.observeRecheck(ctx, product)
 		})
+		if err == nil {
+			err = r.flushEffects(call)
+		}
 		return err
 	}
 	_, err = r.engine.Runs.SettleRun(call, outcome)
+	if err == nil {
+		err = r.flushEffects(call)
+	}
 	return err
 }
 
@@ -567,6 +591,11 @@ func (r *execution) prepareExecution(ctx context.Context) error {
 			track.MaxReviewRounds = c.GrantedLimit
 		}
 	}
+	if r.preparedBudget != nil {
+		if err := r.restoreLedgerRetry(*r.preparedBudget); err != nil {
+			return err
+		}
+	}
 	track.progress()
 	return nil
 }
@@ -579,11 +608,29 @@ type executionStages struct {
 	blockedProduct               ports.ProductID
 }
 
+func (r *execution) reviewLimitReached(ctx context.Context) error {
+	r.retry.Category = "review_rework"
+	r.stage = "review"
+	r.reviewQuestion = fmt.Sprintf("Review round %d reached the limit of %d across runs. No worker dispatched. Inspect the previous findings, answer +1 to +50 and resume, or stop the task.", r.retry.ReviewReworks, r.retry.MaxReviewRounds)
+	return r.block(ctx, "REVIEW_CHANGES_REQUESTED", r.reviewQuestion)
+}
+
 func (r *execution) drive(ctx context.Context) error {
 	if err := r.prepareExecution(ctx); err != nil {
 		return err
 	}
 	s := executionStages{verificationOnly: r.verificationOnly()}
+	if r.preparedBudget != nil && !s.verificationOnly {
+		if r.retry.ExecutionFailures >= r.retry.MaxExecutionFailures {
+			return r.block(ctx, "WORKER_FAILED", "The inherited execution failure allowance is exhausted.")
+		}
+		if r.retry.VerificationFailures >= r.retry.MaxAttempts {
+			return r.block(ctx, "CHECKS_FAILED", "The inherited verification failure allowance is exhausted.")
+		}
+		if r.task.Reviewer != nil && r.retry.ReviewReworks >= r.retry.MaxReviewRounds {
+			return r.reviewLimitReached(ctx)
+		}
+	}
 	repairing, err := r.landingRepair(ctx, false)
 	if err != nil {
 		return err
@@ -592,7 +639,7 @@ func (r *execution) drive(ctx context.Context) error {
 	if repairing {
 		s.feedback = landingRepairFeedback
 	}
-	if r.reviewBudget > 0 || r.reviewContinuation != nil {
+	if r.preparedBudget == nil && (r.reviewBudget > 0 || r.reviewContinuation != nil) {
 		var run ports.RunID
 		var product ports.ProductID
 		var firstID int64
@@ -627,10 +674,7 @@ func (r *execution) drive(ctx context.Context) error {
 			}
 		}
 		if r.retry.ReviewReworks >= r.retry.MaxReviewRounds {
-			r.retry.Category = "review_rework"
-			r.stage = "review"
-			r.reviewQuestion = fmt.Sprintf("Review round %d reached the limit of %d across runs. No worker dispatched. Inspect the previous findings, answer +1 to +50 and resume, or stop the task.", r.retry.ReviewReworks, r.retry.MaxReviewRounds)
-			return r.block(ctx, "REVIEW_CHANGES_REQUESTED", r.reviewQuestion)
+			return r.reviewLimitReached(ctx)
 		}
 		if err := r.setReviewRepair(product, previous.Findings, previous.FirstChecks); err != nil {
 			return err
@@ -643,6 +687,9 @@ func (r *execution) drive(ctx context.Context) error {
 		if err := r.requireRunning(ctx); err != nil {
 			return err
 		}
+		if err := r.flushEffects(ctx); err != nil {
+			return err
+		}
 		if !s.verificationOnly {
 			next, err := r.runWorkerStage(ctx, &s)
 			if err != nil || next == stageFinished {
@@ -652,6 +699,9 @@ func (r *execution) drive(ctx context.Context) error {
 				continue
 			}
 		}
+		if err := r.flushEffects(ctx); err != nil {
+			return err
+		}
 		p, checks, next, err := r.runVerifyStage(ctx, &s)
 		if err != nil || next == stageFinished {
 			return err
@@ -659,12 +709,18 @@ func (r *execution) drive(ctx context.Context) error {
 		if next == stageRetry {
 			continue
 		}
+		if err := r.flushEffects(ctx); err != nil {
+			return err
+		}
 		next, err = r.runReviewStage(ctx, &s, p, checks)
 		if err != nil || next == stageFinished {
 			return err
 		}
 		if next == stageRetry {
 			continue
+		}
+		if err := r.flushEffects(ctx); err != nil {
+			return err
 		}
 		next, err = r.completeExecution(ctx, &s, p)
 		if next != stageRetry || err != nil {
@@ -758,6 +814,14 @@ func (r *execution) runWorkerStage(ctx context.Context, s *executionStages) (sta
 func (r *execution) retryWorkerFailure(ctx context.Context, s *executionStages, summary, blocker string, coverage map[string]any) (stageOutcome, error) {
 	track := &r.retry
 	track.ExecutionFailures++
+	// Only reported worker failures have a matching failed dispatch.
+	// Incomplete repair coverage uses its own receipt for a completed dispatch.
+	if coverage == nil {
+		if err := r.event(ctx, "worker_failure_counted", map[string]any{"dispatch_id": r.workerDispatch.ID,
+			"attempt": r.binding.Attempt, "execution_failures": track.ExecutionFailures}); err != nil {
+			return stageFinished, err
+		}
+	}
 	track.Category = "execution_failure"
 	s.feedback = "Worker failed: " + summary + "\n" + blocker
 	track.failure("execution_failure", r.failureKey(ctx, blocker, strings.Join(strings.Fields(summary), " ")),

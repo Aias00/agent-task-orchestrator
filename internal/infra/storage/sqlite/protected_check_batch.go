@@ -23,12 +23,18 @@ type protectedCheckBatch struct {
 // readProtectedCheckBatch validates the complete terminal batch, even if the
 // caller only needs one receipt. A nil batch means the evidence is unusable.
 func (s *Local) readProtectedCheckBatch(ctx context.Context, tx *sql.Tx, spec ports.FrozenSpec, task ports.TaskID, run ports.RunID, finished ports.EventID) (*protectedCheckBatch, error) {
+	if spec.CheckFiles == nil {
+		return nil, nil
+	}
+	return s.readNativeCheckBatch(ctx, tx, spec, task, run, finished)
+}
+
+// readNativeCheckBatch verifies the binding and all receipts for an original
+// batch. The protected-file path additionally requires executor registration.
+func (s *Local) readNativeCheckBatch(ctx context.Context, tx *sql.Tx, spec ports.FrozenSpec, task ports.TaskID, run ports.RunID, finished ports.EventID) (*protectedCheckBatch, error) {
 	out := &protectedCheckBatch{
 		dispatch: ports.EventRef{SourceInstance: s.instance, TaskID: task, RunID: &run},
 		result:   ports.CheckExecutionResult{Event: finished},
-	}
-	if spec.CheckFiles == nil {
-		return nil, nil
 	}
 	var opened, terminal, resolved string
 	err := tx.QueryRowContext(ctx, `SELECT o.id,o.detail_json,f.detail_json,r.detail_json FROM events f
@@ -74,7 +80,7 @@ func (s *Local) readProtectedCheckBatch(ctx context.Context, tx *sql.Tx, spec po
 		return nil, err
 	}
 	b := dispatch.Binding
-	if b == nil || b.Version != 1 || b.Source != s.instance || b.Node != nil ||
+	if b == nil || b.Version != 1 || b.Source != s.instance || spec.CheckFiles != nil && b.Node != nil ||
 		b.Spec != spec.Digest || b.CheckFiles != spec.CheckFilesDigest() || b.Criteria != record.Digest([]byte(profile)) ||
 		dispatch.Source != "checks" || dispatch.Attempt < 1 || dispatch.Attempt != end.Attempt ||
 		dispatch.Base != spec.Base || dispatch.Revision == nil || !contract.ValidSHA(dispatch.Input) ||
@@ -83,9 +89,11 @@ func (s *Local) readProtectedCheckBatch(ctx context.Context, tx *sql.Tx, spec po
 		dispatch.Input != end.Input || !record.Equal(dispatch.Revision, end.Revision) {
 		return nil, nil
 	}
-	out.started, err = checkExecutionRegistration(ctx, tx, task, run, out.dispatch.ID, &finished)
-	if err != nil || out.started == 0 {
-		return nil, err
+	if spec.CheckFiles != nil {
+		out.started, err = checkExecutionRegistration(ctx, tx, task, run, out.dispatch.ID, &finished)
+		if err != nil || out.started == 0 {
+			return nil, err
+		}
 	}
 
 	out.attempt = dispatch.Attempt
