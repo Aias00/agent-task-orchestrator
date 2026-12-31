@@ -17,14 +17,22 @@ version=VERSION
 if [[ $1 == --version ]]; then echo "ato $version"; exit; fi
 state=${ATO_HOME:-$HOME/.local/share/ato}
 echo "$version $*" >> "$state/log"
+schema=9
+for v in 7 8; do
+    if [[ -e $state/schema$v ]]; then schema=$v; fi
+done
+workflows=$state/v2/ato-workflows.db
 case "$2" in
 runtime-status|upgrade-preflight)
     if [[ $2 == upgrade-preflight && ${3:-} == --closeout && ! -f ${4:-} ]]; then
         echo '{"ok":false,"error":{"code":"USAGE"}}'; exit 1
     fi
-    if [[ $2 == upgrade-preflight && -e $state/schema7 ]]; then
+    if [[ $2 == upgrade-preflight && $schema != 9 ]]; then
         echo '{"ok":false,"error":{"code":"LOCAL_SCHEMA_MISMATCH"}}'
         exit 1
+    fi
+    if [[ $version == new && $2 == runtime-status && -f $workflows ]]; then
+        [[ $(cat "$workflows") == 4 ]] || exit 1
     fi
     if [[ $version == new && -f $state/fail ]]; then exit 1; fi
     if [[ -f $state/query-fail ]]; then exit 1; fi
@@ -55,24 +63,44 @@ upgrade-permissions)
         rm "$state/restore-mode"; echo '{"ok":true,"data":{"repaired_files":1}}'
     else echo '{"ok":true,"data":{"repaired_files":0}}'; fi;;
 upgrade-snapshot)
-    schema=8; draining=false
-    [[ ! -e $state/schema7 ]] || schema=7
+    draining=false
     [[ ! -e $state/drain ]] || draining=true
     if [[ $3 != --source-status ]]; then
-        mkdir "$3"
-        cp "$state/schema7" "$3/"
+        mkdir -p "$3/v2"
+        cp "$state/schema$schema" "$3/"
+        if [[ -f $workflows ]]; then cp "$workflows" "$3/v2/"; fi
         [[ $draining == false ]] || touch "$3/drain"
+        if [[ ${FAULT:-} == source-changed && $draining == true ]]; then schema=8; fi
+    elif [[ $state == "$FIXTURE_STATE" && ${FAULT:-} == status-failed ]]; then
+        exit 1
     fi
     printf '{"ok":true,"data":{"schema":%d,"draining":%s}}\n' "$schema" "$draining";;
 drain-legacy)
     touch "$state/drain"; echo '{"ok":true,"data":{}}';;
 migrate)
-    [[ -e $state/drain && -e $state/schema7 ]]
+    [[ -e $state/drain && $3 == --target && $5 == --confirm ]]
+    if [[ $4 == parent ]]; then
+        [[ $schema == 9 && -f $workflows ]]
+        if [[ $state == "$FIXTURE_STATE" && ${FAULT:-} == parent-failed ]]; then exit 1; fi
+        if [[ $(cat "$workflows") == 3 ]]; then
+            echo 4 > "$workflows"
+            if [[ $state == "$FIXTURE_STATE" && ${FAULT:-} == parent-receipt ]]; then exit 1; fi
+        fi
+        echo '{"ok":true,"data":{"parent":4}}'; exit 0
+    fi
+    [[ $4 == local && $schema != 9 ]]
     if [[ $state == "$FIXTURE_STATE" && ${FAULT:-} == before-commit ]]; then exit 1; fi
-    rm "$state/schema7"
+    if [[ $state == "$FIXTURE_STATE" && ${FAULT:-} == false-receipt ]]; then
+        echo '{"ok":true,"data":{"local":9}}'; exit 0
+    fi
+    rm "$state/schema$schema"
+    if [[ $state == "$FIXTURE_STATE" && ${FAULT:-} == unexpected-version ]]; then touch "$state/schema8"; exit 1; fi
     if [[ $state == "$FIXTURE_STATE" && ${FAULT:-} == after-commit ]]; then exit 1; fi
     if [[ $state == "$FIXTURE_STATE" && ${FAULT:-} == changed-after-commit ]]; then touch "$state/busy"; exit 1; fi
-    echo '{"ok":true,"data":{"local":8}}';;
+    if [[ $state != "$FIXTURE_STATE" && ${FAULT:-} == wrong-trial ]]; then
+        echo '{"ok":true,"data":{"local":8}}'; exit 0
+    fi
+    echo '{"ok":true,"data":{"local":9}}';;
 drain)
     if [[ -f $state/v2/cluster-node/service.lock || -f $state/cluster-node/service.lock ]]; then
         echo '{"ok":false,"error":{"code":"CLUSTER_TASK_CONFIG_REQUIRED"}}'; exit 1
@@ -454,10 +482,12 @@ for state in running settled replaced shared-group; do
     [[ ! -e $FIXTURE_STATE/drain && -e $FIXTURE_STATE/live ]]
     clean
 done
-new_case executor-migration Linux
-touch "$FIXTURE_STATE/schema7" "$FIXTURE_STATE/executor"
-expect_fail activate
-untouched
+for source_schema in 7 8; do
+    new_case "executor-migration-$source_schema" Linux
+    touch "$FIXTURE_STATE/schema$source_schema" "$FIXTURE_STATE/executor"
+    expect_fail activate
+    untouched
+done
 new_case terminal-history Linux
 touch "$FIXTURE_STATE/unresolved" "$FIXTURE_STATE/terminal-history"
 activate
@@ -467,29 +497,66 @@ new_case candidate-schema-mismatch Linux
 touch "$FIXTURE_STATE/fail" "$FIXTURE_STATE/live"
 expect_fail activate
 untouched
-for fault in none before-commit after-commit; do
-    new_case "schema7-$fault" Linux
+exercise_migration() {
+    local source=$1 fault=$2
+    new_case "schema$source-$fault" Linux
     export FAULT=$fault
-    touch "$FIXTURE_STATE/schema7" "$FIXTURE_STATE/live"
+    touch "$FIXTURE_STATE/schema$source" "$FIXTURE_STATE/live"
+    mkdir -p "$FIXTURE_STATE/v2"
+    echo 3 > "$FIXTURE_STATE/v2/ato-workflows.db"
     if [[ $fault == none ]]; then
         touch "$FIXTURE_STATE/tasks.db" "$FIXTURE_STATE/restore-mode"
         jq -n --arg f "$CASE/missing-review" --arg s "$(printf '%064d' 1)" \
             '{file:$f,sha256:$s}' > "$FIXTURE_STATE/upgrade-closeout.json"
     fi
-    if [[ $fault == before-commit ]]; then
+    if [[ $fault == before-commit || $fault == false-receipt ]]; then
         expect_fail activate
         pair old
-        [[ -e $FIXTURE_STATE/schema7 ]]
+        [[ -e $FIXTURE_STATE/schema$source && $(cat "$FIXTURE_STATE/v2/ato-workflows.db") == 3 ]]
     else
         activate
         pair new
-        [[ ! -e $FIXTURE_STATE/schema7 ]]
+        [[ ! -e $FIXTURE_STATE/schema$source && $(cat "$FIXTURE_STATE/v2/ato-workflows.db") == 4 ]]
     fi
-    backups=("$FIXTURE_STATE"/upgrade-backups/schema7.*/source)
-    [[ ${#backups[@]} == 1 && -f ${backups[0]}/schema7 && -f ${backups[0]}/drain ]]
+    backups=("$FIXTURE_STATE"/upgrade-backups/schema"$source".*/source)
+    [[ ${#backups[@]} == 1 && -f ${backups[0]}/schema$source && -f ${backups[0]}/drain ]]
+    [[ $(cat "${backups[0]}/v2/ato-workflows.db") == 3 ]]
+    [[ $(grep -c 'system migrate --target local' "$FIXTURE_STATE/log") == 1 ]]
     [[ -e $FIXTURE_STATE/live && ! -e $FIXTURE_STATE/drain ]]
     [[ ! -e $FIXTURE_STATE/restore-mode ]]
     clean
+}
+for source_schema in 7 8; do
+    for fault in none before-commit false-receipt after-commit parent-receipt; do
+        exercise_migration "$source_schema" "$fault"
+    done
+done
+new_case no-workflows Linux
+touch "$FIXTURE_STATE/schema8" "$FIXTURE_STATE/drain"
+activate
+pair new
+[[ -f $FIXTURE_STATE/drain && ! -e $FIXTURE_STATE/v2/ato-workflows.db ]]
+clean
+for fault in wrong-trial source-changed; do
+    new_case "$fault" Linux
+    export FAULT=$fault
+    touch "$FIXTURE_STATE/schema7"
+    expect_fail activate
+    pair old
+    [[ -f $FIXTURE_STATE/schema7 && ! -e $FIXTURE_STATE/drain ]]
+    if grep -q 'system migrate' "$FIXTURE_STATE/log"; then exit 1; fi
+    clean
+done
+for fault in unexpected-version status-failed parent-failed; do
+    new_case "$fault" Linux
+    export FAULT=$fault
+    touch "$FIXTURE_STATE/schema7" "$FIXTURE_STATE/live"
+    mkdir -p "$FIXTURE_STATE/v2"
+    echo 3 > "$FIXTURE_STATE/v2/ato-workflows.db"
+    expect_fail activate
+    pair new
+    [[ -f $FIXTURE_STATE/drain && ! -e $FIXTURE_STATE/live && -d $CASE/bin/.ato-upgrade.lock ]]
+    [[ $(cat "$FIXTURE_STATE/v2/ato-workflows.db") == 3 ]]
 done
 new_case changed-after-commit Linux
 export FAULT=changed-after-commit
