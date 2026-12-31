@@ -265,26 +265,15 @@ func (s *Local) recordBudgetBranch(ctx context.Context, tx *sql.Tx, ref ports.Ev
 			result.Verdict = record.Get[string](doc, "verdict")
 		}
 	}
-	if kind == "review_round_aborted" {
-		// The host can stop between the two local round entries and the
-		// first split acknowledgement. Reconcile all three in event order.
-		var pending bool
-		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM budget_delivery
-			WHERE local_task=? AND run_id=? AND instance=? AND event_id=? AND decision IS NULL)`,
-			id, run, s.instance, dispatch).Scan(&pending); err != nil {
-			return err
-		}
-		if pending {
-			e.Step, e.Result = ports.BudgetSettle, &result
-			_, err = s.journalDecision(ctx, tx, e)
-			return err
-		}
+	e.Step, e.Result = ports.BudgetSettle, &result
+	if kind == "review_round_aborted" || result.Effect == ports.EffectNotIssued {
+		return s.settleBeforeCall(ctx, tx, e, dispatch, stage)
 	}
 	open, err := s.issueRetry(ctx, tx, b, dispatch, stage)
 	if err != nil {
 		return err
 	}
-	e.Step, e.Permit, e.Result = ports.BudgetSettle, open.Decision.Permit, &result
+	e.Permit = open.Decision.Permit
 	if result.Effect == ports.EffectUnknown {
 		e.Step, e.Result = ports.BudgetUnknown, nil
 	}
@@ -437,26 +426,50 @@ func (s *Local) recordVerifiedExit(ctx context.Context, tx *sql.Tx, b ports.Budg
 	if record.Get[string](doc, "source") == "reviewer" {
 		stage = ports.BudgetReviewCall
 	}
-	id, run := b.Head.Location.Local, b.Run
 	dispatch := record.Get[ports.EventID](doc, "dispatch_id")
+	event := ports.BudgetEvent{Step: ports.BudgetSettle, Run: b, Receipt: ref.ID,
+		Result: &ports.BudgetResult{Effect: ports.EffectRejected, Receipt: ref.ID}}
+	if record.Get[*ports.ProcessIdentity](doc, "child") == nil {
+		event.Result.Effect = ports.EffectNotIssued
+		return s.settleBeforeCall(ctx, tx, event, dispatch, stage)
+	}
 	open, err := s.issueRetry(ctx, tx, b, dispatch, stage)
 	if err != nil {
 		return err
 	}
-	permit := open.Decision.Permit
-	effect := ports.EffectRejected
-	if record.Get[*ports.ProcessIdentity](doc, "child") == nil {
-		var claimed bool
-		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM budget_delivery WHERE local_task=? AND run_id=? AND dispatch_claim=?)`, id, run, permit).Scan(&claimed); err != nil {
+	event.Permit = open.Decision.Permit
+	_, err = s.journalDecision(ctx, tx, event)
+	return err
+}
+
+// STOP can arrive after the native intent commits but before the split
+// authority replies. Queue the proven non-issue behind that intent. Only
+// bindBudgetEvidence may reconstruct a missing permit from the original row.
+func (s *Local) settleBeforeCall(ctx context.Context, tx *sql.Tx, e ports.BudgetEvent, dispatch ports.EventID, stage ports.BudgetStage) error {
+	id, run := e.Run.Head.Location.Local, e.Run.Run
+	var pending bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM budget_delivery
+		WHERE local_task=? AND run_id=? AND instance=? AND event_id=? AND decision IS NULL)`,
+		id, run, s.instance, dispatch).Scan(&pending); err != nil {
+		return err
+	}
+	if !pending {
+		open, err := s.issueRetry(ctx, tx, e.Run, dispatch, stage)
+		if err != nil {
 			return err
 		}
-		if claimed {
-			return record.Error(ports.ErrExecutionUnknown)
+		e.Permit = open.Decision.Permit
+		if stage == ports.BudgetChecks || stage == ports.BudgetReviewCall {
+			var claimed bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM budget_delivery WHERE local_task=? AND run_id=? AND dispatch_claim=?)`, id, run, e.Permit).Scan(&claimed); err != nil {
+				return err
+			}
+			if claimed {
+				return record.Error(ports.ErrExecutionUnknown)
+			}
 		}
-		effect = ports.EffectNotIssued
 	}
-	event := ports.BudgetEvent{Step: ports.BudgetSettle, Run: b, Permit: permit, Receipt: ref.ID, Result: &ports.BudgetResult{Effect: effect, Receipt: ref.ID}}
-	_, err = s.journalDecision(ctx, tx, event)
+	_, err := s.journalDecision(ctx, tx, e)
 	return err
 }
 

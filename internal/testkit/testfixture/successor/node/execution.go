@@ -27,6 +27,7 @@ type memberCase struct {
 	withGrant     bool
 	alreadyBound  bool
 	stopOnPrepare bool
+	stopBeforeAck ports.BudgetStage
 }
 
 type stopAfterPrepare struct {
@@ -44,6 +45,9 @@ func (a stopAfterPrepare) ApplyBudgetEvent(ctx context.Context, event ports.Budg
 
 func Exercise(t *testing.T, site ports.ExecutionSite, connect openAuthority) {
 	for _, c := range []memberCase{
+		{name: "stop_before_reserve_ack", parent: "task-00000000000000000000000000000046", stopBeforeAck: ports.BudgetWorker},
+		{name: "stop_before_checks_ack", parent: "task-00000000000000000000000000000047", stopBeforeAck: ports.BudgetChecks},
+		{name: "stop_before_review_ack", parent: "task-00000000000000000000000000000048", stopBeforeAck: ports.BudgetReviewCall},
 		{name: "archived_reviewer", parent: "task-00000000000000000000000000000042"},
 		{name: "archived_approval", parent: "task-00000000000000000000000000000044", withGrant: true},
 		{name: "inherited_approval", parent: "task-00000000000000000000000000000043", withGrant: true, alreadyBound: true},
@@ -521,6 +525,56 @@ func exerciseMember(t *testing.T, site ports.ExecutionSite, connect openAuthorit
 		t.Fatal("unbound owner epoch after preparation confirmation")
 	}
 	actual := open(b)
+	stopPending := func(ref ports.EventRef) {
+		t.Helper()
+		before, err := ledger.ReadBudget(ctx, loc)
+		must(err)
+		count := 3
+		if c.stopBeforeAck == ports.BudgetReviewCall {
+			count++ // The interrupted logical round also closes.
+		}
+		stop := ports.StopRequest{TaskID: id, ExpectedRun: &next.RunID}
+		_, err = node.RequestStop(ctx, stop)
+		must(err)
+		if c.stopBeforeAck == ports.BudgetWorker {
+			must(node.ResolveDispatch(ctx, actual, ports.EffectNotIssued, nil))
+		} else {
+			must(node.SettleVerificationExit(ctx, ports.VerificationExit{Run: b, Dispatch: ref,
+				Executor: processID, Reason: ports.ErrStopped, Unissued: true}))
+		}
+		must(node.SettleStop(ctx, stop, ports.ProcessExited))
+		reopen()
+		pending, err := node.PendingBudgetEvents(ctx, current)
+		must(err)
+		if len(pending) != count || pending[0].Event.Step != ports.BudgetReserve ||
+			pending[1].Event.Step != ports.BudgetSettle || pending[count-1].Event.Step != ports.BudgetClose {
+			t.Fatal("lost queued reservation, non-issue or close")
+		}
+		first, err := ledger.ApplyBudgetEvent(ctx, pending[0].Event)
+		must(err)
+		if first.Permit == "" || pending[1].Event.Permit != first.Permit || first.Execution.Reserved+first.Verification.Reserved+first.Review.Reserved != 1 {
+			t.Fatal("negative receipt not bound to original reservation")
+		}
+		reopen()
+		acks, err := (runtime.ExecutionBudget{Run: current, Ledger: ledger, Journal: node}).Reconcile(ctx)
+		must(err)
+		if len(acks) != count || acks[1].Permit != first.Permit {
+			t.Fatal("wrong settlement")
+		}
+		reopen()
+		left, err := node.PendingBudgetEvents(ctx, current)
+		must(err)
+		snap, err := ledger.ReadBudget(ctx, loc)
+		must(err)
+		if len(left) != 0 || snap.Open != 0 || snap.Uncertain != 0 || snap.Execution.Reserved+snap.Verification.Reserved+snap.Review.Reserved != 0 ||
+			snap.Execution.Used != before.Execution.Used || snap.Review.Used != before.Review.Used || snap.Verification.Used != before.Verification.Used {
+			t.Fatal("unissued call stranded or charged", snap)
+		}
+	}
+	if c.stopBeforeAck == ports.BudgetWorker {
+		stopPending(actual.Ref)
+		return
+	}
 	reserved := replay(ports.BudgetReserve)
 	if reserved.Execution.Reserved != 1 || reserved.Open != 1 {
 		t.Fatal(reserved)
@@ -567,6 +621,14 @@ func exerciseMember(t *testing.T, site ports.ExecutionSite, connect openAuthorit
 	if settled.Open != 0 || settled.Execution.Used != 1 || settled.Execution.Reserved != 0 {
 		t.Fatal(settled)
 	}
+	if c.stopBeforeAck == ports.BudgetChecks {
+		product := successor.Product("pending-check")
+		check, err := node.OpenCheckDispatch(ctx, ports.CheckRequest{Binding: b, Worktree: work,
+			Snapshot: &product, Inputs: actual.Inputs, Criteria: spec.Contract.Acceptance})
+		must(err)
+		stopPending(check)
+		return
+	}
 	// Both connections start with a genuinely unseen key. Persist the
 	// native disposition, lose its acknowledgement, and re-read the same
 	// absolute use through the independent authority.
@@ -611,6 +673,7 @@ func exerciseMember(t *testing.T, site ports.ExecutionSite, connect openAuthorit
 		t.Fatalf("round admission after restart: %+v", decisions)
 	}
 	call := map[string]any{"source": "reviewer", "round": 1, "phase": ports.ReviewInitial, "format_attempt": 0,
+		"owner": b.Owner, "owner_epoch": b.OwnerEpoch,
 		"config_sha256": row.Reviewer.Digest, "product_id": round["product_id"], "input_sha256": actual.Inputs.Digest}
 	progress(actual, "verification_dispatch_open", call)
 	queue, err := node.PendingBudgetEvents(ctx, current)
@@ -619,6 +682,12 @@ func exerciseMember(t *testing.T, site ports.ExecutionSite, connect openAuthorit
 		t.Fatalf("call detached from recovered round: %+v", queue)
 	}
 	child := queue[0].Event.Action.Intent
+	if c.stopBeforeAck == ports.BudgetReviewCall {
+		ref := actual.Ref
+		ref.ID = child
+		stopPending(ref)
+		return
+	}
 	callHeld := replay(ports.BudgetReserve)
 	if callHeld.Open != 2 || callHeld.Review.Reserved != 1 {
 		t.Fatal(callHeld)

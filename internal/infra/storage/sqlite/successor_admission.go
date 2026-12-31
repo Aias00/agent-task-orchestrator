@@ -269,7 +269,7 @@ func (s *Local) reservedBudgetIntent(ctx context.Context, tx *sql.Tx, e ports.Bu
 // The internal round start and a witnessed pre-call interruption may be
 // queued behind an unconfirmed reservation. Recompute the exact intent.
 // Member calls still require the round's confirmed decision.
-func (s *Local) bindPendingRound(ctx context.Context, tx *sql.Tx, e *ports.BudgetEvent, dispatch ports.EventID) (ports.BudgetAction, error) {
+func (s *Local) bindPendingIntent(ctx context.Context, tx *sql.Tx, e *ports.BudgetEvent, dispatch ports.EventID) (ports.BudgetAction, error) {
 	var key, hash ports.SHA256
 	var zero ports.BudgetAction
 	b := e.Run
@@ -284,7 +284,7 @@ func (s *Local) bindPendingRound(ctx context.Context, tx *sql.Tx, e *ports.Budge
 	}
 	a := saved.Event.Action
 	if saved.Event.Run != b || saved.Event.Step != ports.BudgetReserve || saved.Event.Receipt != dispatch ||
-		a.Stage != ports.BudgetReview || a.Intent != dispatch || a.Payload != saved.Event.Evidence {
+		a.Intent != dispatch || dispatch >= e.Receipt || a.Payload != saved.Event.Evidence {
 		return zero, record.Error(ports.ErrBindingChanged)
 	}
 	group, err := s.preparedBudgetGroup(ctx, tx, b)
@@ -393,9 +393,14 @@ func (s *Local) bindBudgetEvidence(ctx context.Context, tx *sql.Tx, kind, raw st
 	}
 	dispatch := record.Get[ports.EventID](doc, "dispatch_id")
 	var a ports.BudgetAction
-	if (kind == "review_round_started" && e.Step == ports.BudgetIssue || kind == "review_round_aborted" && e.Step == ports.BudgetSettle) && e.Permit == "" &&
-		(b.Head.Location.Site.Authority != ports.LocalAuthority || b.Head.Location.Key.Parent != "") {
-		a, err = s.bindPendingRound(ctx, tx, e, dispatch)
+	round := kind == "review_round_started" && e.Step == ports.BudgetIssue || kind == "review_round_aborted" && e.Step == ports.BudgetSettle
+	unissued := e.Step == ports.BudgetSettle && e.Result != nil && e.Result.Effect == ports.EffectNotIssued &&
+		(kind == "worker_dispatch_resolved" || kind == "verification_dispatch_resolved" && doc["exit_reason"] != nil)
+	if (round || unissued) && e.Permit == "" && (b.Head.Location.Site.Authority != ports.LocalAuthority || b.Head.Location.Key.Parent != "") {
+		a, err = s.bindPendingIntent(ctx, tx, e, dispatch)
+		if err == nil && round && a.Stage != ports.BudgetReview {
+			return record.Error(ports.ErrBindingChanged)
+		}
 	} else {
 		a, err = s.reservedBudgetIntent(ctx, tx, *e)
 	}
@@ -525,9 +530,6 @@ func (s *Local) bindBudgetEvidence(ctx context.Context, tx *sql.Tx, kind, raw st
 		return record.Error(ports.ErrInvalidEvidence)
 	}
 	if e.Result.Effect != ports.EffectApplied {
-		if kind == "verification_dispatch_resolved" && doc["exit_reason"] != nil {
-			return nil
-		}
 		if kind == "review_round_aborted" && e.Result.Effect == ports.EffectRejected {
 			return nil
 		}
@@ -802,7 +804,7 @@ func (s *Local) verifyRoundAbort(ctx context.Context, tx *sql.Tx, e ports.Budget
 			return err
 		}
 		witness := e.Permit
-		a, err = s.bindPendingRound(ctx, tx, &e, intent)
+		a, err = s.bindPendingIntent(ctx, tx, &e, intent)
 		if err == nil && witness != e.Permit {
 			return record.Error(ports.ErrBindingChanged)
 		}

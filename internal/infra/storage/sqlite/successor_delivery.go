@@ -466,11 +466,9 @@ func (s *Local) validateBudgetRow(ctx context.Context, tx *sql.Tx, kind, raw str
 	}
 	if result.Effect != ports.EffectApplied {
 		if kind == "verification_dispatch_resolved" && doc["exit_reason"] != nil {
-			a, err := s.reservedBudgetIntent(ctx, tx, e)
-			if err != nil {
-				return err
-			}
-			return verifyBudgetExit(ctx, tx, e, a, doc)
+			// bindBudgetEvidence verified the native exit against the exact
+			// intent, including a reservation still waiting for its receipt.
+			return nil
 		}
 		// Cleared effects always require a definitive, matching observation.
 		if record.Get[ports.EffectState](doc, "state") != result.Effect || (kind != "worker_dispatch_resolved" && kind != "budget_effect_reconciled" &&
