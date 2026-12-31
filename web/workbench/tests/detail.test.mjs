@@ -858,17 +858,16 @@ test('automatic and manual detail refresh retire a conflict receipt after answer
       let visible;
       const doc = { hidden: false, addEventListener: (_, fn) => { visible = fn; }, removeEventListener: stub };
       const data = boardData.createHTTPData('/api/', async (path, init) => {
-         const headers = { 'ATO-Board-Session': 'same-login' };
-         const ok = (data) => Response.json({ schema_version: 1, ok: true, data }, { headers });
+         const ok = (data) => Response.json({ schema_version: 1, ok: true, data });
          if (path.endsWith('/board/capabilities')) return ok(caps());
          if (init.method === 'POST') {
             writes.push(init.headers.get('Idempotency-Key'));
-            return Response.json({ ok: false, error: { code: 'DECISION_CONFLICT' } }, { headers, status: 409 });
+            return Response.json({ ok: false, error: { code: 'DECISION_CONFLICT' } }, { status: 409 });
          }
          assert.ok(path.includes('/decisions/'));
-         if (!permitted) return new Response(null, { headers, status: 403 });
+         if (!permitted) return new Response(null, { status: 403 });
          return ok({ version: 1, receipt_id: 'private-receipt', state: 'recorded', occurrence: expected });
-      }, 'same-login');
+      }, { onUnauthorized: assert.fail });
       let liveCaps;
       let answerVersion = 0;
       const stop = data.watchCapabilities(value => {

@@ -31,7 +31,7 @@ export function useTask(data: WorkbenchData | undefined, target: Target | undefi
       }
       const abort = new AbortController();
       let timer: ReturnType<typeof setTimeout>;
-      // Focus, pageshow and sibling tabs can recheck this session without
+      // Focus, pageshow and sibling tabs can refresh permissions without
       // changing the selected task or the board snapshot (especially in Peek).
       let couldAnswer = data.canReadQuestions?.(target);
       let checking = false;
@@ -63,7 +63,7 @@ export function useTask(data: WorkbenchData | undefined, target: Target | undefi
          setState({ key, request, data, error: errorNotice(error, 'taskLoadFailed') });
       });
       async function read() {
-         if (!preview && data?.readCapabilities && (data.sessionBound || target?.task_source)) {
+         if (!preview && data?.readCapabilities && (data.serverRendered || target?.task_source)) {
             try {
                checking = true;
                await data.readCapabilities(abort.signal);

@@ -17,7 +17,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
 )
 
-const boardSessionHeader = "ATO-Board-Session"
 const boardPath = workbenchPath + "/board"
 const workbenchAPIPath = workbenchPath + "/api/v1/"
 const boardCSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
@@ -35,33 +34,6 @@ func boardTaskOperation(op ports.Operation, actions bool) bool {
 		return actions
 	}
 	return false
-}
-
-// This page identifier is not a credential. Only the authenticated Cookie
-// establishes the principal. A previous page cannot act as a later login.
-func (s browserSession) boardBinding() string {
-	return string(contract.SHA256([]byte("ato-board-session-v1:" + s.Nonce)))
-}
-
-func (s browserSession) bindBoardRequest(w http.ResponseWriter, r *http.Request) bool {
-	binding := s.boardBinding()
-	expected := r.Header.Values(boardSessionHeader)
-	// EventSource cannot set custom headers. Consume its optional binding
-	// before validating the ordinary activity arguments.
-	if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/activity/stream") {
-		q := r.URL.Query()
-		if q.Has("board_session") {
-			expected = append(expected, q["board_session"]...)
-			q.Del("board_session")
-			r.URL.RawQuery = q.Encode()
-		}
-	}
-	if len(expected) > 0 && (len(expected) != 1 || expected[0] != binding) {
-		write(w, envelope.Fail(ports.ErrAuthRequired, "", nil))
-		return false
-	}
-	w.Header().Set(boardSessionHeader, binding)
-	return true
 }
 
 type boardCapabilities struct {
@@ -186,13 +158,13 @@ func (b *taskBrowser) serveBoard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view := struct {
-		Mount, API, Entry, Message, Session string
-		Preload, CSS                        []string
+		Mount, API, Entry, Message string
+		Preload, CSS               []string
 		boardCapabilities
 		ReadViews, SaveViews bool
 		Validate, Cluster    bool
 	}{
-		Session: session.boardBinding(), Mount: mount, API: b.basePath + workbenchAPIPath, Message: message, boardCapabilities: b.boardCapabilities(cfg, p), Cluster: b.service.Cluster,
+		Mount: mount, API: b.basePath + workbenchAPIPath, Message: message, boardCapabilities: b.boardCapabilities(cfg, p), Cluster: b.service.Cluster,
 		ReadViews: b.service.Gateway.Backend.Workbench != nil && p.HasScope(catalog.ViewList),
 		SaveViews: b.service.Gateway.Backend.Workbench != nil && p.HasScope(catalog.ViewSave),
 		Validate:  cfg.ExecutionBoardActions && p.HasScope(ports.OpValidate) && b.service.Ops[ports.OpValidate].Operation != "",

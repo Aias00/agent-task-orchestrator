@@ -6,8 +6,7 @@ for (const source of [undefined, 'desk', 'team']) {
    test('same login retires a delayed inbox for ' + (source ?? 'native'), async () => {
       const target = { task_id: 'fixture', root_task_id: 'fixture', task_source: source };
       const signal = new AbortController().signal;
-      const headers = { 'ATO-Board-Session': 'fixture' };
-      const ok = data => Response.json({ schema_version: 1, ok: true, data }, { headers });
+      const ok = data => Response.json({ schema_version: 1, ok: true, data });
       const pending = Promise.withResolvers();
       let access = true, inboxSignal;
       const client = createHTTPData('/api/', async (path, init) => {
@@ -17,7 +16,7 @@ for (const source of [undefined, 'desk', 'team']) {
          assert.equal(url.searchParams.get('source'), source ?? null);
          inboxSignal = init.signal;
          return pending.promise;
-      }, 'fixture');
+      });
       await client.readCapabilities(signal);
       const delayed = client.readTaskData(target, '/inbox', {}, signal);
       assert.equal(inboxSignal.aborted, false);

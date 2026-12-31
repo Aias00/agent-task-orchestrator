@@ -10,7 +10,7 @@ const mount = '/workbench/board/';
 const task = 'task-fixture';
 const run = 'run-fixture';
 
-const preparedScenarios = ['session replay', 'prepared rejection', 'prepared answer', 'prepared outage', 'run switch', 'permission revoked', 'other entry recorded'];
+const preparedScenarios = ['expired during replay', 'prepared rejection', 'prepared answer', 'prepared outage', 'run switch', 'permission revoked', 'other entry recorded'];
 const refreshScenarios = ['refresh inputs', 'refresh waiting', 'refresh reviewing', 'refresh run change', 'refresh revoked'];
 const inputScenarios = ['unresolved input', 'input after completion', 'changed input', 'input conflict', 'input rejection'];
 const answerDowngradeScenarios = ['automatic answer downgrade', 'manual answer downgrade'];
@@ -20,7 +20,8 @@ test('member input retry survives an unavailable board and is retired on permiss
 }, async (t) => {
    const { chromium } = await import(pathToFileURL(playwright).href);
    const html = (await readFile(new URL('index.html', release), 'utf8')).replaceAll('./assets/', mount + 'assets/')
-      .replace('</head>', '<meta name="ato-board-session" content="same-login"><meta name="ato-board-actions" content="true"></head>');
+      .replace('name="ato-api-base" content=""', 'name="ato-api-base" content="/workbench/api/v1/"')
+      .replace('</head>', '<meta name="ato-board-actions" content="true"></head>');
    const source = 'desk';
    const root = { task_id: 'task-parent', root_task_id: 'task-parent', task_source: source, kind: 'parent', title: 'Fixture parent',
       raw_status: 'running', display_phase: 'running', generation: 1, allowed_actions: ['inspect'] };
@@ -47,11 +48,8 @@ test('member input retry survives an unavailable board and is retired on permiss
                return route.fulfill({ path: fileURLToPath(new URL(path.slice(mount.length), release)) });
             }
             if (!path.includes('/api/')) return route.fulfill({ contentType: 'text/html', body: html });
-            const session = req.headers()['ato-board-session'] ?? url.searchParams.get('board_session');
-            const headers = { 'ATO-Board-Session': 'same-login' };
-            const ok = (data) => route.fulfill({ headers, json: { schema_version: 1, ok: true, data } });
-            const fail = (status, code) => route.fulfill({ headers, status, json: { ok: false, error: { code } } });
-            if (session !== 'same-login') return fail(401, 'AUTH_REQUIRED');
+            const ok = (data) => route.fulfill({ json: { schema_version: 1, ok: true, data } });
+            const fail = (status, code) => route.fulfill({ status, json: { ok: false, error: { code } } });
             if (path.endsWith('/board/capabilities')) {
                return ok({ can_act: permitted, can_control: permitted, can_answer: false, can_submit: false, task_sources: [source] });
             }
@@ -153,7 +151,7 @@ test('member input retry survives an unavailable board and is retired on permiss
    }
 });
 
-for (const scenario of ['original', ...refreshScenarios, 'session draft', 'session tab', 'activity 404', 'activity missing', 'activity 401', 'activity 403', ...preparedScenarios, 'unresolved answer', 'unresolved resume', 'decision conflict', ...inputScenarios,
+for (const scenario of ['original', ...refreshScenarios, 'expired during refresh', 'independent tabs', 'activity 404', 'activity missing', 'activity 401', 'activity 403', ...preparedScenarios, 'unresolved answer', 'unresolved resume', 'decision conflict', ...inputScenarios,
    ...answerDowngradeScenarios,
    ...['codex', 'claude', 'cursor', 'pi', 'dsh'].map(kind => 'worker ' + kind)]) {
    test('task controls in Chromium / ' + scenario, {
@@ -168,7 +166,8 @@ async function checkTaskControls(scenario) {
       const context = await browser.newContext({ locale: 'en-GB', viewport: { width: 1280, height: 900 } });
       const page = await context.newPage();
       page.setDefaultTimeout(6000);
-      const html = (await readFile(new URL('index.html', release), 'utf8')).replaceAll('./assets/', mount + 'assets/');
+      const html = (await readFile(new URL('index.html', release), 'utf8')).replaceAll('./assets/', mount + 'assets/')
+         .replace('name="ato-api-base" content=""', 'name="ato-api-base" content="/workbench/api/v1/"');
       const writes = [];
       const occurrence = { version: 1, kind: 'answer', task_id: task, run_id: run, question_id: 'question', occurrence_id: 'occurrence' };
       let decisionReads = 0;
@@ -187,11 +186,8 @@ async function checkTaskControls(scenario) {
       let detailUnavailable = false;
       let delayedDetail;
       let releaseDetail;
-      const sessionCase = scenario.startsWith('session ');
-      const bound = sessionCase || answerDowngrade || preparedScenarios.includes(scenario) || scenario.startsWith('refresh ') ||
-         ['decision conflict', 'unresolved answer', 'unresolved resume'].includes(scenario);
-      let binding = 'page-a';
-      let staleRequests = 0;
+      let expired = false;
+      let unauthorized = 0;
       let missingActivity = false;
       let restored = false;
       const activityDenial = Promise.withResolvers();
@@ -200,15 +196,11 @@ async function checkTaskControls(scenario) {
       await context.route(origin + '/**', async (route) => {
          const req = route.request();
          const { pathname } = new URL(req.url());
-         const headers = bound ? { 'ATO-Board-Session': binding } : {};
-         if (bound && pathname.includes('/api/')) {
-            const expected = req.headers()['ato-board-session'] ?? new URL(req.url()).searchParams.get('board_session');
-            if (expected !== binding) {
-               staleRequests++;
-               return route.fulfill({ status: 401, json: { ok: false, error: { code: 'AUTH_REQUIRED' } } });
-            }
+         if (expired && pathname.includes('/api/')) {
+            unauthorized++;
+            return route.fulfill({ status: 401, json: { ok: false, error: { code: 'AUTH_REQUIRED' } } });
          }
-         const ok = (data) => route.fulfill({ headers, json: { schema_version: 1, ok: true, data } });
+         const ok = (data) => route.fulfill({ json: { schema_version: 1, ok: true, data } });
          const fail = (status, code) => route.fulfill({ status, json: { ok: false, error: { code } } });
          const control = { Task: { ID: task }, State: 'applied' };
          if (answerDowngrade && pathname.endsWith('/board/capabilities')) {
@@ -239,7 +231,7 @@ async function checkTaskControls(scenario) {
                   if (scenario === 'prepared answer') delayedDetail = new Promise(resolve => { releaseDetail = resolve; });
                   if (scenario === 'prepared outage') detailUnavailable = true;
                   if (scenario === 'run switch') { runID = 'run-replaced'; question = true; }
-                  if (scenario === 'session replay') binding = 'page-b';
+                  if (scenario === 'expired during replay') expired = true;
                   if (scenario === 'permission revoked') permissionRevoked = true;
                   snapshot++;
                   return ok({ ...control, State: 'prepared' });
@@ -332,8 +324,7 @@ async function checkTaskControls(scenario) {
             return ok({ task_id: task, run_id: runID, status: state, role: 'standalone' });
          }
          if (pathname.startsWith(mount + 'assets/')) return route.fulfill({ path: fileURLToPath(new URL(pathname.slice(mount.length), release)) });
-         const sessionMeta = bound ? '<meta name="ato-board-session" content="' + binding + '">' : '';
-         const flags = sessionMeta + ['actions', 'submit'].map((key) => '<meta name="ato-board-' + key + '" content="' + enabled + '">').join('');
+         const flags = ['actions', 'submit'].map((key) => '<meta name="ato-board-' + key + '" content="' + enabled + '">').join('');
          return route.fulfill({ contentType: 'text/html', body: html.replace('</head>', flags + '</head>') });
       });
       const button = (name) => page.getByRole('button', { name, exact: true });
@@ -421,29 +412,31 @@ async function checkTaskControls(scenario) {
          assert.equal(writes.length, 1);
          return;
       }
-      if (sessionCase) {
+      if (scenario.startsWith('expired during ') || scenario === 'independent tabs') {
          const draft = page.getByRole('textbox', { name: 'Answer', exact: true });
          await draft.fill('+2');
          await page.getByRole('textbox', { name: 'Additional task input' }).fill('Session A input');
-         if (scenario === 'session tab') {
+         if (scenario === 'independent tabs') {
             const other = await context.newPage();
-            binding = 'page-b';
             await other.goto(origin + mount + 'tasks/' + task);
             const otherAnswer = other.getByRole('textbox', { name: 'Answer', exact: true });
             assert.equal(await otherAnswer.inputValue({ timeout: 6000 }), '+1');
             assert.equal(await other.getByRole('textbox', { name: 'Additional task input' }).inputValue({ timeout: 6000 }), '');
-         } else if (scenario === 'session draft') {
-            binding = 'page-b';
+            assert.equal(await draft.inputValue(), '+2');
+            assert.equal(writes.length, 1);
+            return;
+         } else if (scenario === 'expired during refresh') {
+            expired = true;
             await button('Refresh task status').click();
          } else {
             await button('Grant rounds and resume').click();
          }
          await page.getByText('Sign in or check your workbench permissions.', { exact: true }).waitFor();
-         assert.ok(staleRequests > 0);
+         assert.ok(unauthorized > 0);
          assert.equal(await draft.count(), 0);
          assert.equal(await page.getByRole('textbox', { name: 'Additional task input' }).count(), 0);
          assert.equal(decisionReads, 0);
-         assert.equal(writes.length, scenario === 'session replay' ? 2 : 1);
+         assert.equal(writes.length, scenario === 'expired during replay' ? 2 : 1);
          return;
       }
       if (scenario.startsWith('refresh ')) {

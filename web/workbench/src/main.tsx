@@ -19,8 +19,7 @@ function MountError({ error }: { error: unknown }) {
 
 function Board() {
    const [ended, setEnded] = useState(false);
-   const session = meta('ato-board-session');
-   const onSessionEnd = useCallback(() => setEnded(true), []);
+   const onUnauthorized = useCallback(() => setEnded(true), []);
    const { t } = useLocale();
    if (ended) return <p role="alert"><span>{t('signInRequired')}</span> <a href={location.href}>{t('refreshTask')}</a></p>;
    try {
@@ -28,7 +27,7 @@ function Board() {
       const actions = meta('ato-board-actions') === 'true';
       const controlMeta = meta('ato-board-control');
       const answerMeta = meta('ato-board-answer');
-      return <BoundWorkbench api={api} session={session} onSessionEnd={onSessionEnd} base={base} actions={actions}
+      return <WorkbenchPage api={api} onUnauthorized={onUnauthorized} base={base} actions={actions}
          canControl={controlMeta ? controlMeta === 'true' : actions}
          canAnswer={answerMeta ? answerMeta === 'true' : actions}
          readViews={meta('ato-board-read-views') === 'true'} saveViews={meta('ato-board-save-views') === 'true'}
@@ -38,18 +37,17 @@ function Board() {
    }
 }
 
-function BoundWorkbench({ api, session, onSessionEnd, ...props }: React.ComponentProps<typeof Workbench> & {
-   api?: string; session?: string; onSessionEnd: () => void;
+function WorkbenchPage({ api, onUnauthorized, ...props }: React.ComponentProps<typeof Workbench> & {
+   api?: string; onUnauthorized: () => void;
 }) {
-   const [data] = useState(() => api ? createHTTPData(api, fetch, session, onSessionEnd) : undefined);
+   const [data] = useState(() => api ? createHTTPData(api, fetch, meta('ato-api-base') ? { onUnauthorized } : undefined) : undefined);
    useEffect(() => {
-      if (!session || !data) return;
+      if (!data?.serverRendered) return;
       const abort = new AbortController();
-      // A login in another tab can replace the Cookie without a navigation here.
-      // Ask the server to confirm this page, never trust a peer's message.
+      // Other tabs can prompt a refresh. Only the server supplies permissions.
       const check = () => {
          void data.readCapabilities(abort.signal).catch(error => {
-            if (!abort.signal.aborted && isAccessDenied(error) && error.status === 403) onSessionEnd();
+            if (!abort.signal.aborted && isAccessDenied(error) && error.status === 403) onUnauthorized();
          });
       };
       const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('ato-workbench-login') : undefined;
@@ -63,7 +61,7 @@ function BoundWorkbench({ api, session, onSessionEnd, ...props }: React.Componen
          window.removeEventListener('focus', check);
          window.removeEventListener('pageshow', check);
       };
-   }, [data, session, onSessionEnd]);
+   }, [data, onUnauthorized]);
    return <Workbench {...props} data={data} />;
 }
 

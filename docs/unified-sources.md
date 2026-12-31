@@ -265,19 +265,16 @@ access returns, a manual refresh reconnects the activity stream. If status
 succeeds on a server without activity support, the page shows the newly
 authorized detail with an activity-unavailable notice.
 
-Each authenticated workbench page receives an opaque login identifier.
-The workbench sends it in `ATO-Board-Session` on API requests, including
-capability checks and writes. EventSource uses the `board_session` query
-parameter because it cannot set headers. The service checks the session
-cookie and rejects a mismatched identifier before executing the request.
-The identifier grants no access by itself. Older clients can omit it.
-Opening a new login invalidates the old page on its next session check.
-Reload the page to start a fresh view with the new login.
+The workbench uses the same-origin login cookie for API requests and activity
+streams. The service checks the current principal and permissions on each
+request. A 401 stops outstanding reads and retries. Before switching accounts
+in a shared browser, close existing workbench tabs so drafts and pending
+actions from the previous account do not carry over.
 
 During a review refresh the workbench hides the previous guidance and
 disables submission. It retains drafts and request keys for both answers
 and additional task inputs, together with pending receipt lookups, across
-a transient read failure within the same login, source, task, run and generation.
+a transient read failure within the same page, source, task, run and generation.
 After a successful refresh it can verify the original receipt even when the
 question has closed. In direct and expanded member views, an additional input
 stays bound to its parent and member while the board is unavailable. The editor

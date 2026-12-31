@@ -227,13 +227,14 @@ async function checkRunAdvance() {
       snapshotOffset++;
       await page.clock.fastForward(16_000);
       await oldCheck.started.promise;
-      await peek.getByText('检查失败 · fixture-check-A', { exact: true }).waitFor();
+      // Peek hides the previous evidence while the next authorized read is pending.
+      await peek.getByText('正在读取交接证据…', { exact: true }).waitFor();
+      assert.doesNotMatch(await peek.innerText(), /fixture-check-A/);
       const canceledCheck = page.waitForEvent('requestfailed', { predicate: (request) =>
          new URL(request.url()).searchParams.get('section') === 'checks' });
       const nextCheck = delayCheck(nextRun);
       stage = 1;
       await page.clock.fastForward(16_000);
-      await assertPeekBinding(nextRun, '已通过');
       await nextCheck.started.promise;
       await canceledCheck;
       oldCheck.release.resolve();
@@ -244,6 +245,7 @@ async function checkRunAdvance() {
       assert.equal(await linkField.inputValue(), hrefFor(nextRun));
       peekChecks.delete(nextRun);
       nextCheck.release.resolve();
+      await assertPeekBinding(nextRun, '已通过');
       await peek.getByText('检查通过 · fixture-check-B', { exact: true }).waitFor();
       assert.doesNotMatch(await peek.innerText(), /fixture-check-A/);
       await fullLink.click();
@@ -533,22 +535,26 @@ try {
    assert.equal(writes.length, 1);
    assert.match(writes[0], new RegExp(questionTask + '/questions/.+/answer$'));
    assert.equal((await page.reload()).status(), 200);
-   await page.getByText('问题已落账', { exact: true }).waitFor();
-
-   await page.context().clearCookies();
-   const denied = page.waitForResponse((res) => res.url().includes('/workbench/api/v1/') && res.status() === 401);
-   await page.getByRole('button', { name: '刷新', exact: true }).click();
-   await denied;
-   await page.getByText('问题已落账', { exact: true }).waitFor({ state: 'hidden' });
-   await page.getByRole('article', { name: '任务详情正文' }).getByRole('status')
-      .filter({ hasText: '请登录或核对执行工作台权限。' }).waitFor();
+   async function checkSignOut(recorded, refresh, message) {
+      const receipt = page.getByText(recorded, { exact: true });
+      await receipt.waitFor();
+      await page.context().clearCookies();
+      const denied = page.waitForResponse(res => res.url().includes('/workbench/api/v1/') && res.status() === 401);
+      await page.getByRole('button', { name: refresh, exact: true }).click();
+      await denied;
+      await page.getByRole('alert').getByText(message, { exact: true }).waitFor();
+      assert.equal(await receipt.count(), 0);
+      assert.equal(await page.getByRole('article').count(), 0);
+      assert.equal(page.url(), notification.href);
+   }
+   await checkSignOut('问题已落账', '刷新', '请登录或核对执行工作台权限。');
+   await login(credential);
    await changeLanguage(zhLanguage, 'en');
-   await page.getByRole('article', { name: 'Task detail content' }).getByRole('status')
-      .filter({ hasText: 'Sign in or check your workbench permissions.' }).waitFor();
-   assert.equal(page.url(), notification.href);
-   await changeLanguage(enLanguage, 'zh-CN');
-
+   await page.goto(notification.href);
+   await checkSignOut('The question has a recorded answer', 'Refresh', 'Sign in or check your workbench permissions.');
+   assert.equal(writes.length, 1);
    await login(readerCredential);
+   await changeLanguage(enLanguage, 'zh-CN');
    assert.equal((await page.goto(new URL('tasks/' + acceptanceTask, boardURL).href)).status(), 200);
    await page.getByRole('complementary', { name: '任务属性' }).getByText('awaiting_acceptance', { exact: true }).waitFor();
    assert.equal(await page.getByRole('link', { name: /前往原入口验收/ }).count(), 0);

@@ -92,11 +92,9 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
    const effectiveAnswer = liveCaps?.can_answer ?? canAnswer ?? actions;
    const effectiveSubmit = liveCaps?.can_submit ?? Boolean(submit);
 
-   // Older single-authority mounts supply the initial permissions in HTML.
-   // A bound page or a qualified link also needs the current source registry.
-   const needsRegistry = Boolean(data?.sessionBound || filters.board_source || target?.task_source);
+   const needsRegistry = Boolean(data?.serverRendered || filters.board_source || target?.task_source);
    const sourceRemoved = Boolean(target?.task_source && liveCaps && !sourceActions(target.task_source));
-   const detailChecksCapabilities = Boolean(target && !sourceRemoved && (data?.sessionBound || target.task_source));
+   const detailChecksCapabilities = Boolean(target && !sourceRemoved && (data?.serverRendered || target.task_source));
    useEffect(() => data?.watchCapabilities?.(caps => {
       setCapabilityState(previous => {
          const prior = previous?.data === data ? previous : undefined;

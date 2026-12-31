@@ -511,12 +511,9 @@ func (b *taskBrowser) serveWorkbenchAPI(w http.ResponseWriter, r *http.Request, 
 	cfg := b.service.requestConfig(r.Context())
 	if api == "board/capabilities" && cfg.ExecutionBoardEnabled && r.Method == http.MethodGet {
 		w.Header().Add("Vary", "Cookie")
-		principal, session := b.principal(r, "")
+		principal, _ := b.principal(r, "")
 		if principal.Name == "" {
 			write(w, envelope.Fail(ports.ErrAuthRequired, "", nil))
-			return
-		}
-		if !session.bindBoardRequest(w, r) {
 			return
 		}
 		if !principal.HasScope(ports.OpExecutionBoard) {
@@ -556,16 +553,13 @@ func (b *taskBrowser) serveWorkbenchAPI(w http.ResponseWriter, r *http.Request, 
 		required = ""
 		w.Header().Add("Vary", "Cookie")
 	}
-	p, session := b.principal(r, required)
+	p, _ := b.principal(r, required)
 	if p.Name == "" {
 		if board {
 			write(w, envelope.Fail(ports.ErrAuthRequired, "", nil))
 		} else {
 			http.Error(w, "Sign in required", http.StatusUnauthorized)
 		}
-		return
-	}
-	if (board || len(r.Header.Values(boardSessionHeader)) > 0) && !session.bindBoardRequest(w, r) {
 		return
 	}
 	legacy := legacyAvailable && (catalog.WorkbenchOperation(op) || workbenchTaskOperation(op))

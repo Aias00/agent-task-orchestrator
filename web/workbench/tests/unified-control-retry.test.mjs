@@ -21,7 +21,8 @@ async function session(t, fixture) {
    const page = await context.newPage();
    page.setDefaultTimeout(6000);
    const html = (await readFile(new URL('index.html', release), 'utf8')).replaceAll('./assets/', mount + 'assets/')
-      .replace('</head>', '<meta name="ato-board-session" content="retry-session"><meta name="ato-board-actions" content="true"></head>');
+      .replace('name="ato-api-base" content=""', 'name="ato-api-base" content="/workbench/api/v1/"')
+      .replace('</head>', '<meta name="ato-board-actions" content="true"></head>');
    await context.route(origin + '/**', async (route) => {
       const req = route.request();
       const url = new URL(req.url());
@@ -30,9 +31,8 @@ async function session(t, fixture) {
          return route.fulfill({ path: fileURLToPath(new URL(path.slice(mount.length), release)) });
       }
       if (!path.includes('/api/')) return route.fulfill({ contentType: 'text/html', body: html });
-      const headers = { 'ATO-Board-Session': 'retry-session' };
-      const ok = (data) => route.fulfill({ headers, json: { schema_version: 1, ok: true, data } });
-      const fail = (status, code, data) => route.fulfill({ headers, status, json: { schema_version: 1, ok: false, error: { code }, data } });
+      const ok = (data) => route.fulfill({ json: { schema_version: 1, ok: true, data } });
+      const fail = (status, code, data) => route.fulfill({ status, json: { schema_version: 1, ok: false, error: { code }, data } });
       if (path.endsWith('/board/capabilities')) {
          return ok({ can_act: true, can_submit: true, can_control: true, can_answer: false, task_sources: ['desk', fixture.source] });
       }

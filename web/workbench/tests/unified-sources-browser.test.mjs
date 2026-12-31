@@ -12,7 +12,6 @@ const mount = '/workbench/board/';
 const parent = 'task-root';
 const task = 'task-first';
 const source = 'team';
-const session = 'unified-board-fixture';
 const options = { skip: !playwright && 'Set ATO_BOARD_PLAYWRIGHT to use Chromium', timeout: 30000 };
 
 async function workbench(t, state, locale = 'en-GB') {
@@ -22,7 +21,8 @@ async function workbench(t, state, locale = 'en-GB') {
    const page = await browser.newPage({ locale, viewport: { width: 1440, height: 900 } });
    page.setDefaultTimeout(5000);
    const html = (await readFile(new URL('index.html', release), 'utf8')).replaceAll('./assets/', mount + 'assets/')
-      .replace('</head>', '<meta name="ato-board-session" content="' + session + '"><meta name="ato-board-actions" content="true"></head>');
+      .replace('name="ato-api-base" content=""', 'name="ato-api-base" content="/workbench/api/v1/"')
+      .replace('</head>', '<meta name="ato-board-actions" content="true"></head>');
    const writes = [], reads = [], errors = [];
    page.on('pageerror', error => errors.push(error.message));
    await page.context().route('**/*', async route => {
@@ -34,10 +34,8 @@ async function workbench(t, state, locale = 'en-GB') {
          return route.fulfill({ path: fileURLToPath(new URL(path.slice(mount.length), release)) });
       }
       if (!path.includes('/api/')) return route.fulfill({ contentType: 'text/html', body: html });
-      const headers = { 'ATO-Board-Session': session };
-      const ok = data => route.fulfill({ headers, json: { schema_version: 1, ok: true, data } });
-      const fail = (status, code) => route.fulfill({ headers, status, json: { ok: false, error: { code } } });
-      if ((req.headers()['ato-board-session'] ?? url.searchParams.get('board_session')) !== session) return fail(401, 'AUTH_REQUIRED');
+      const ok = data => route.fulfill({ json: { schema_version: 1, ok: true, data } });
+      const fail = (status, code) => route.fulfill({ status, json: { ok: false, error: { code } } });
       if (req.method() !== 'GET') {
          writes.push({ path, body: req.postDataJSON(), key: req.headers()['idempotency-key'] });
          if (state.submit && path.endsWith('/board/tasks')) {
@@ -238,15 +236,13 @@ async function decisionFixture(t, state, owner = source) {
    const ref = { question_id: 'question', occurrence_id: 'occurrence' };
    const occurrence = { ...ref, task_id: task, run_id: run, generation: 1, kind: 'answer', version: 1 };
    const decision = { version: 1, state: 'recorded', receipt_id: 'private-receipt', occurrence };
-   const headers = { 'ATO-Board-Session': session };
    await page.route('**/api/**', async route => {
       const req = route.request();
       const url = new URL(req.url());
       const path = url.pathname;
       if (url.origin !== origin) return route.abort();
-      assert.equal(req.headers()['ato-board-session'] ?? url.searchParams.get('board_session'), session);
-      const ok = data => route.fulfill({ headers, json: { schema_version: 1, ok: true, data } });
-      const fail = (code, status = 409) => route.fulfill({ headers, status, json: { ok: false, error: { code } } });
+      const ok = data => route.fulfill({ json: { schema_version: 1, ok: true, data } });
+      const fail = (code, status = 409) => route.fulfill({ status, json: { ok: false, error: { code } } });
       if (path.endsWith('/board/capabilities')) {
          return ok({ can_act: true, can_answer: !state.noAnswer, can_control: !state.noControl,
             can_submit: false, task_sources: ['desk', source] });

@@ -422,20 +422,34 @@ test('notification query links under a mount open the precise task, member and o
    assert.equal(readRoute(url, base).target.root_task_id, child);
 });
 
-test('a changed login retires pending reads and answer retries even with matching capabilities', async () => {
+test('workbench reads and activity streams need no extra page identifier', async () => {
+   const client = createHTTPData(api, async (path, init) => {
+      assert.equal(init.credentials, 'same-origin');
+      assert.equal(init.headers.has('ATO-Board-Session'), false);
+      if (path.endsWith('/board/capabilities')) return envelope({ can_answer: true });
+      return new Response(null, { status: 304 });
+   }, { onUnauthorized: assert.fail });
+   assert.equal((await client.readCapabilities(signal)).can_answer, true);
+   assert.equal((await client.readBoard({}, {}, '"old"', signal)).notModified, true);
+   const url = new URL(client.activityStream(target), origin);
+   assert.equal(url.searchParams.has('board_session'), false);
+   assert.equal(url.searchParams.get('child_task_id'), child);
+});
+
+test('an HTTP 401 retires pending reads and answer retries', async () => {
    const late = Promise.withResolvers();
    const calls = [];
    let ended = 0;
    const client = createHTTPData(api, async (path, init) => {
       calls.push(init);
-      assert.equal(init.headers.get('ATO-Board-Session'), 'login-a');
+      assert.equal(init.credentials, 'same-origin');
       if (path.endsWith('/execution-board')) return late.promise;
-      return envelope({ can_control: true, can_answer: true }, { 'ATO-Board-Session': 'login-b' });
-   }, 'login-a', () => { ended++; });
+      return new Response(null, { status: 401 });
+   }, { onUnauthorized: () => { ended++; } });
    const refresh = client.readBoard({}, {}, '"old"', signal);
    await assert.rejects(client.readCapabilities(signal), { status: 401 });
    assert.equal(calls[0].signal.aborted, true);
-   late.resolve(new Response(null, { status: 304, headers: { 'ATO-Board-Session': 'login-a' } }));
+   late.resolve(new Response(null, { status: 304 }));
    await assert.rejects(refresh, { name: 'AbortError' });
    const ref = { id: question.question_id, occurrenceId: question.occurrence_id };
    await assert.rejects(client.readDecision(target, ref, signal), { status: 401 });
@@ -447,7 +461,6 @@ test('a changed login retires pending reads and answer retries even with matchin
 test('an answer downgrade aborts in-flight receipts and discards an older capability response', async () => {
    const pending = Promise.withResolvers();
    const lateCaps = Promise.withResolvers();
-   const headers = { 'ATO-Board-Session': 'same-login' };
    let checks = 0;
    let receiptSignal;
    const authorized = { can_answer: true };
@@ -460,8 +473,8 @@ test('an answer downgrade aborts in-flight receipts and discards an older capabi
       assert.ok(path.endsWith('/board/capabilities'));
       checks++;
       if (checks === 2) return lateCaps.promise;
-      return envelope(checks === 3 ? { can_answer: false } : authorized, headers);
-   }, 'same-login');
+      return envelope(checks === 3 ? { can_answer: false } : authorized);
+   });
    const stop = client.watchCapabilities(caps => capChanges.push(caps.can_answer));
    await client.readCapabilities(signal);
    const ref = { id: question.question_id, occurrenceId: question.occurrence_id };
@@ -469,9 +482,9 @@ test('an answer downgrade aborts in-flight receipts and discards an older capabi
    const previous = client.readCapabilities(signal);
    await client.readCapabilities(signal);
    assert.ok(receiptSignal.aborted);
-   pending.resolve(envelope({ receipt_id: 'private-receipt' }, headers));
+   pending.resolve(envelope({ receipt_id: 'private-receipt' }));
    await assert.rejects(receipt, { name: 'AbortError' });
-   lateCaps.resolve(envelope(authorized, headers));
+   lateCaps.resolve(envelope(authorized));
    await previous;
    assert.deepEqual(capChanges, [true, false]);
    await assert.rejects(client.answer(target, ref, 'old draft', 'old-key', signal), { status: 403 });

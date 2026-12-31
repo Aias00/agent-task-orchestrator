@@ -290,24 +290,21 @@ export function preferBoardPage(previous: BoardPage | undefined, incoming: Board
 
 type TaskReadPath = '' | '/reviews' | '/trace' | '/evidence' | '/inbox' | '/inputs' | '/delivery-facts';
 
-export function createHTTPData(apiBase: string, transport: typeof fetch = fetch, session?: string, onSessionEnd?: () => void) {
-   // A page is bound to one authenticated login, including background receipt
-   // reads and retries. Never adopt another login from a later response.
+// A server-rendered page owns permission refresh and sign-in recovery.
+// Static mounts handle access errors in the individual views.
+export function createHTTPData(apiBase: string, transport: typeof fetch = fetch, page?: { onUnauthorized(): void }) {
    const lifetime = new AbortController();
    async function request(url: string, init: RequestInit & { headers: Headers; signal: AbortSignal }) {
-      if (!session) return transport(url, init);
-      const header = 'ATO-Board-Session';
+      if (!page) return transport(url, init);
       if (lifetime.signal.aborted) throw new BoardRequestError(401);
-      init.headers.set(header, session);
       const signal = AbortSignal.any([init.signal, lifetime.signal]);
       const result = await transport(url, { ...init, signal });
-      const actual = result.headers.get(header);
-      if (result.status === 401 || (actual !== null || result.ok || result.status === 304) && actual !== session) {
+      signal.throwIfAborted();
+      if (result.status === 401) {
          lifetime.abort();
-         onSessionEnd?.();
+         page.onUnauthorized();
          throw new BoardRequestError(401);
       }
-      signal.throwIfAborted();
       return result;
    }
    // Keep the authority on every detail request, including independent
@@ -415,7 +412,7 @@ export function createHTTPData(apiBase: string, transport: typeof fetch = fetch,
    }
 
    const client = {
-      sessionBound: Boolean(session),
+      serverRendered: Boolean(page),
       localTaskSource: () => localSource,
       watchCapabilities(listener: (caps: BoardCapabilities) => void) {
          capabilityListeners.add(listener);
@@ -508,9 +505,7 @@ export function createHTTPData(apiBase: string, transport: typeof fetch = fetch,
          return unwrap<NodeInventory>(await get('nodes', new URLSearchParams(source ? { source } : {}), new Headers({ Accept: 'application/json' }), signal));
       },
       activityStream(target: Target) {
-         const params = readSelectors(target);
-         if (session) params.set('board_session', session);
-         const query = params.toString();
+         const query = readSelectors(target).toString();
          return apiBase + taskPath(target) + '/activity/stream' + (query ? '?' + query : '');
       },
       async readActivity(target: Target, after: string, signal: AbortSignal) {
