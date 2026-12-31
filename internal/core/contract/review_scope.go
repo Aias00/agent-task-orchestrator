@@ -68,6 +68,12 @@ func validCaseReport(text, scenario string) bool {
 // ValidateReviewScope runs before either a single or member verdict is saved.
 // A malformed report is rejected, never rewritten into an approval.
 func ValidateReviewScope(v *ports.ReviewVerdict, criteria []ports.Criterion, previous []ports.Finding, paths []string) error {
+	return ValidateReviewScopeWithFiles(v, criteria, previous, paths, nil)
+}
+
+// ValidateReviewScopeWithFiles also checks new targets against the reviewed
+// worktree. A later repair can intentionally remove a previously frozen file.
+func ValidateReviewScopeWithFiles(v *ports.ReviewVerdict, criteria []ports.Criterion, previous []ports.Finding, paths []string, exists func(string) bool) error {
 	required := make(map[string]bool)
 	for _, c := range criteria {
 		required[c.ID] = true
@@ -78,17 +84,31 @@ func ValidateReviewScope(v *ports.ReviewVerdict, criteria []ports.Criterion, pre
 			old[f.ID] = f
 		}
 	}
+	pending := map[repairPath]string{}
+	exceptions := map[string][]repairPath{}
 	for _, f := range v.Findings {
-		if _, known := old[f.ID]; !known && IsBlockingFinding(f) {
-			if _, _, ok := repairCases(f); !ok {
-				return fmt.Errorf("new blocker %s must end required_fix with original and variant lines naming two distinct fixed cases", f.ID)
+		if _, known := old[f.ID]; known || !IsBlockingFinding(f) {
+			continue
+		}
+		targets, err := newRepairPaths(f)
+		if err != nil {
+			return err
+		}
+		if len(old) > 0 {
+			if err := reviewException(f, required, paths); err != nil {
+				return err
 			}
-			lines := strings.Split(strings.TrimSpace(f.RequiredFix), "\n")
-			for _, line := range lines[:len(lines)-2] {
-				if coverageLine(line, "item ") == "" {
-					return fmt.Errorf("new blocker %s must list one testable requirement per item line before the two cases", f.ID)
-				}
+			exceptions[f.ID] = targets
+		}
+		for i, path := range targets {
+			file, _, _ := strings.Cut(path.target, "#")
+			if exists != nil && !exists(file) {
+				return fmt.Errorf("blocker %s:%d must name an existing source, test or caller file in this product", f.ID, i+1)
 			}
+			if prior := pending[path]; prior != "" {
+				return fmt.Errorf("duplicate failure path in %s and %s", prior, f.ID)
+			}
+			pending[path] = fmt.Sprintf("%s:%d", f.ID, i+1)
 		}
 	}
 	if len(old) == 0 {
@@ -107,8 +127,9 @@ func ValidateReviewScope(v *ports.ReviewVerdict, criteria []ports.Criterion, pre
 				return fmt.Errorf("missing criterion %s", c.ID)
 			}
 		}
-		return nil
+		return matchRepairPaths(v, pending)
 	}
+	failures := map[string][]string{}
 	checks := map[string]ReviewCheck{}
 	hasGap := false
 	for _, text := range v.CheckedItems {
@@ -130,6 +151,11 @@ func ValidateReviewScope(v *ports.ReviewVerdict, criteria []ports.Criterion, pre
 		if fixed && (!validCaseReport(c.Original, a) || !validCaseReport(c.Variant, b)) {
 			return fmt.Errorf("recheck %s must copy both case names exactly from required_fix, followed by ' | ' and the observed evidence", id)
 		}
+		remaining, err := recheckFailures(old[id], c, exceptions)
+		if err != nil {
+			return err
+		}
+		failures[id] = remaining
 		checks[id] = c
 	}
 	for _, f := range previous {
@@ -148,22 +174,22 @@ func ValidateReviewScope(v *ports.ReviewVerdict, criteria []ports.Criterion, pre
 			continue
 		}
 		if prev, ok := old[f.ID]; ok {
-			c := checks[f.ID]
-			if c.Disposition != "unresolved" && c.Disposition != "variant" {
+			if len(failures[f.ID]) == 0 {
 				return fmt.Errorf("blocker %s conflicts with its recheck disposition", f.ID)
 			}
 			if prev.File != f.File || prev.Category != f.Category || prev.Title != f.Title || prev.RequiredFix != f.RequiredFix {
 				return fmt.Errorf("blocker %s must retain file, category, title and required_fix. Report a different issue separately", f.ID)
 			}
+			header, detail, ok := strings.Cut(strings.TrimSpace(f.Evidence), "\n")
+			want := "remaining " + strings.Join(failures[f.ID], ",")
+			if !ok || header != want || strings.TrimSpace(detail) == "" {
+				return fmt.Errorf("blocker %s evidence must start with %q on its own line followed by failure evidence", f.ID, want)
+			}
 			delete(checks, f.ID)
-			continue
-		}
-		if err := reviewException(f, required, paths); err != nil {
-			return err
 		}
 	}
-	for id, c := range checks {
-		if c.Disposition == "unresolved" || c.Disposition == "variant" {
+	for id := range checks {
+		if len(failures[id]) > 0 {
 			return fmt.Errorf("recheck %s requires a matching blocker with the same ID", id)
 		}
 	}

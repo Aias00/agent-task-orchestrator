@@ -224,12 +224,12 @@ func TestRetryCumulativePackageThroughCodexAdapter(t *testing.T) {
 			"assessments": map[string]any{"requirements": map[string]string{"conclusion": "needs_evidence", "summary": "Ubuntu result missing"},
 				"code_quality": map[string]string{"conclusion": "pass", "summary": "Quality checked"}, "missing_evidence": []string{"ubuntu: run checks"}}}
 		if reviewCalls == 1 {
-			v["checked_items"] = []string{"criterion fixture\nrule correct branch\noriginal failed\nvariant passed", "criterion ubuntu\nrule verify platform\noriginal pending\nvariant pending"}
+			v["checked_items"] = []string{"criterion fixture\nrule correct branch\noriginal case fail | empty | app.py#handle | failed\nvariant case pass | missing | CLI | passed", "criterion ubuntu\nrule verify platform\noriginal case unverified | platform | CLI | pending\nvariant case unverified | platform | API | pending"}
 			v["verdict"] = "request_changes"
 			v["findings"] = []map[string]string{{"id": "F1", "severity": "blocker", "file": "app.py", "lines": "L1", "category": "correctness",
-				"title": "Fix bug", "evidence": "incorrect branch", "required_fix": "item change the condition" + fixtureCases}}
+				"title": "Fix bug", "evidence": "incorrect branch", "required_fix": "item empty | app.py#handle | change the condition" + fixtureCases}}
 		} else {
-			v["checked_items"] = []string{"recheck F1 resolved\nrule correct branch\noriginal empty | passed\nvariant absent | passed"}
+			v["checked_items"] = []string{"recheck F1 resolved\nrule 1 pass | empty | app.py#handle | passed\noriginal empty | passed\nvariant absent | passed"}
 			for _, token := range []string{"+second uncommitted edit", "-# fixture baseline", "+new untracked file", "binary.dat", "patch_contains_redactions", "Fix bug"} {
 				if !strings.Contains(prompt, token) {
 					t.Fatalf("cumulative review lacks %s", token)

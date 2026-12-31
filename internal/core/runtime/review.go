@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -231,15 +232,19 @@ func (r *execution) review(ctx context.Context, p ports.Product, checks ports.Ch
 }
 
 const firstReviewScope = `Plan all frozen criteria up front. Record exactly one check per criterion ID. Trace each rule through every affected path to its observable result. Check all meaningful combinations of conditions and paths. Continue across sibling paths after a failure. Report gaps and all reproducible blockers together. Group by root cause. Give each blocking combination its own item in required_fix, even beyond the two named cases.
+Trace each sibling independently (e.g. parent and standalone, prepare and launch, request and replay). Check revocation before the FIRST effect, not just launch. For each blocking failure report one case fail in checked_items and one matching item in required_fix. Copy condition and file#operation exactly. Distinguish different phases even in one file. Use unique pairs. Record nonblocking suggestions separately.
 In checked_items put the baseline on original and all comparisons on variant. Separate cases with " || " on the same line. Format each as
 case <pass|fail|unverified|not_applicable> | <conditions> | <affected path> | <observation and reference or reason>`
 
 const firstReviewMethod = `Derive a coverage plan from the contract, changed files and their callers. For each distinct outcome, identify who produces, stores and consumes it. Include unchanged consumers of changed behavior. Where relevant, vary equivalent triggers, identity or scope changes, prior state and late results together. Skip impossible combinations. Do not extrapolate from one passing test or one failed branch.
 For every planned combination, compare the actual result with the rule. Reconcile the plan before submitting. Mark gaps unverified with the missing evidence. Use not_applicable only with a reason. Keep references short.
 Example of the comparison line in checked_items
-variant case fail | changed owner | saved draft | replay retained old data || case unverified | delayed response | cache | missing trace`
+variant case fail | changed owner | ui/form.go#clear | replay retained old data || case unverified | delayed response | cache | missing trace`
 
 const recheckScope = `Record exactly one recheck per previous blocker. Replay only frozen cases and required_fix. Never select another variant. Use resolved if all items and both cases pass, variant only if the fixed comparison fails, unresolved for other failures, unverified only with a blocked verdict and assessments.missing_evidence. A blocked recheck requires an unverified case or a substantiated blocker.
+For each recheck, replace the rule text with one observed result per numbered item, in order starting at 1. Do not include :original or :variant here. Separate results with " || ". Format:
+rule 1 pass | revoked before prepare | src/node.go#PrepareChild | no new tree || 2 fail | revoked before prepare | src/task.go#PrepareTask | row created before check at L43
+Copy condition | file#operation exactly from each item, or write e.g. "1 pass | legacy | evidence" for an older unstructured item. Use pass, fail or gap. Independently replay each path including the first observable effect. A different path or trigger cannot be substituted. Only a failed numbered item can justify unresolved or variant. For a repeated blocker, start evidence with a separate line "remaining 2,3" listing exactly the failing ordinals in order, comma-separated without spaces, then give specific evidence on the following line. A previously passed ordinal may not reopen under that ID. Continue checking it for direct regressions and report those using the exception rule.
 For unresolved or variant return a blocker with the exact previous ID, title, category, file and required_fix. Update lines and evidence. Never reuse an ID for another issue.
 Record ordinary first-pass omissions as advisory findings or residual_risks, without blocking. A NEW blocker needs a fresh ID and four evidence lines:
 exception <kind> <criterion_id>
@@ -247,6 +252,8 @@ cause <specific causal change or breached safety boundary and why this exception
 reproduction <concrete steps and evidence>
 impact <observed material impact>
 Allowed kinds: regression (cite the causal file from verified repair paths only), security or authorization (category security), data_integrity (category correctness or security). If material risk cannot be verified, report the evidence gap, never fabricate evidence.
+If a closed path fails again, keep fail and start its observation with "exception <fresh ID> | " followed by the evidence. Submit that separate substantiated blocker with a matching condition and target. Exclude this failure from the original ID's remaining list and disposition. Use resolved for the old ID if only the new exception fails. Never conceal a new failure.
+If any item has a gap, use unverified with blocked and missing_evidence. Still include a matching blocker and remaining list for any confirmed failures.
 For each recheck copy the exact scenario names from the previous required_fix into the respective checked_items lines, followed by " | " and new evidence. If legacy labels are absent, use the existing cases only. Mark a remaining failure of the previous required_fix unresolved. Do not introduce a variant.`
 
 // Add guidance only after the review package, peer receipts and any format
@@ -259,13 +266,15 @@ func withReviewCoverage(prompt string, previous []ports.Finding) string {
 	}
 	guide := fmt.Sprintf(`%s
 For every NEW blocker, write required_fix as one or more "item " lines followed by exactly two case lines. Give each independently testable obligation its own item, including each lifecycle transition and cleanup. No headings or blank lines. Use distinct short scenario names without a pipe character.
-item <one condition and its observable expected behavior>
+Use a stable source or test location. Operation is a single symbol or label without spaces. Example: item revoked before prepare | src/task.go#PrepareTask | no worktree created
+Template for required_fix:
+item <single condition and phase> | <existing repo-relative file>#<operation> | <one observable expected effect>
 original <fixed original scenario>
 variant <fixed comparison scenario>
 Distinguish direct tests, code inspection and host receipts. Record evidence gaps in assessments.missing_evidence.
 Use one checked_items string per check with exactly four lines (escape newlines as \n in JSON). Keep the labels and write the evidence in the task language.
 %s
-rule <expected behavior>
+rule <expected behavior on first pass, numbered results on recheck>
 original <case, observed result and evidence reference>
 variant <comparison evidence or explicit gap>
 
@@ -383,9 +392,18 @@ func (r *execution) reviewTurn(ctx context.Context, p ports.Product, checks port
 			}
 		}
 		if receipt.Result.OK {
-			if err := contract.ValidateReviewScope(receipt.Result.Verdict, spec.Contract.Acceptance, previous, req.RepairPaths); err != nil {
+			root, openErr := os.OpenRoot(r.wt.Path)
+			if openErr != nil {
+				return receipt, openErr
+			}
+			scopeErr := contract.ValidateReviewScopeWithFiles(receipt.Result.Verdict, spec.Contract.Acceptance, previous, req.RepairPaths, func(path string) bool {
+				info, err := root.Stat(path)
+				return err == nil && info.Mode().IsRegular()
+			})
+			root.Close()
+			if scopeErr != nil {
 				receipt.Result.OK, receipt.Result.Verdict, receipt.Result.Responses = false, nil, nil
-				receipt.Result.Code, receipt.Result.Detail = "INVALID_PROTOCOL", err.Error()
+				receipt.Result.Code, receipt.Result.Detail = "INVALID_PROTOCOL", scopeErr.Error()
 			}
 		}
 		if receipt.Result.OK {

@@ -114,7 +114,7 @@ func newPanelReviewRegression(t *testing.T, reviewer map[string]any, guardrails 
 			// Emulate a complete report unless a test supplies explicit evidence.
 			if result.RepairChecks == nil && result.Status == ports.WorkerCompleted {
 				for _, item := range req.RepairItems {
-					result.RepairChecks = append(result.RepairChecks, ports.WorkerRepairCheck{ItemID: item.ID, Verified: true, Path: "app.py", Lines: "L1", Observation: "fixture checked " + item.ID})
+					result.RepairChecks = append(result.RepairChecks, ports.WorkerRepairCheck{ItemID: item.ID, Verified: true, Path: "app.py", Lines: "L1", Observation: fixtureObservation(item, "fixture checked ")})
 				}
 			}
 			return result
@@ -133,26 +133,58 @@ func fixtureCoverage(t *testing.T, req ports.ReviewRequest, criteria []ports.Cri
 	if !result.OK || v == nil || v.CheckedItems != nil {
 		return result
 	}
-	const cases = "\nrule fixture behavior\noriginal empty | fixture result\nvariant absent | fixture comparison"
 	_, after, repair := strings.Cut(req.Prompt, "Previous blocker findings to re-verify\n")
 	if !repair {
-		for _, c := range criteria {
-			v.CheckedItems = append(v.CheckedItems, "criterion "+c.ID+cases)
+		var failures []string
+		for _, f := range v.Findings {
+			if f.Severity != "blocker" {
+				continue
+			}
+			for _, item := range contract.RepairItems([]ports.Finding{f}) {
+				fields := strings.Split(item.Requirement, " | ")
+				if len(fields) == 3 {
+					failures = append(failures, "case fail | "+fields[0]+" | "+fields[1]+" | observed failure")
+				}
+			}
+		}
+		for i, c := range criteria {
+			comparison := "case pass | absent | CLI | passed"
+			if i == 0 && len(failures) > 0 {
+				comparison = strings.Join(failures, " || ")
+			}
+			v.CheckedItems = append(v.CheckedItems, "criterion "+c.ID+"\nrule fixture behavior\noriginal case pass | default | CLI | passed\nvariant "+comparison)
 		}
 		return result
 	}
 	line, _, _ := strings.Cut(after, "\n")
-	old := decode[[]ports.Finding](t, []byte(line))
-	for _, prev := range old {
-		state := "resolved"
-		for _, f := range v.Findings {
+	old := decode[[]map[string]string](t, []byte(line))
+	for _, raw := range old {
+		prev := ports.Finding{ID: raw["id"], Severity: raw["severity"], RequiredFix: raw["required_fix"]}
+		state, outcome := "resolved", "pass"
+		for i, f := range v.Findings {
 			if f.ID == prev.ID && f.Severity == "blocker" {
-				state = "unresolved"
+				state, outcome = "unresolved", "fail"
+				v.Findings[i].Evidence = "remaining 1\n" + f.Evidence
 			}
 		}
-		v.CheckedItems = append(v.CheckedItems, "recheck "+prev.ID+" "+state+cases)
+		var rows []string
+		for _, item := range contract.RepairItems([]ports.Finding{prev}) {
+			parts := strings.Split(item.Requirement, " | ")
+			if len(parts) == 3 {
+				rows = append(rows, fmt.Sprintf("%d %s | %s | %s | replay %s", len(rows)+1, outcome, parts[0], parts[1], item.ID))
+			}
+		}
+		v.CheckedItems = append(v.CheckedItems, "recheck "+prev.ID+" "+state+"\nrule "+strings.Join(rows, " || ")+"\noriginal empty | fixture result\nvariant absent | fixture comparison")
 	}
 	return result
+}
+
+func fixtureObservation(item ports.RepairItem, text string) string {
+	if fields := strings.Split(item.Requirement, " | "); len(fields) == 3 {
+		_, op, _ := strings.Cut(fields[1], "#")
+		return op + " | " + text + item.ID
+	}
+	return text + item.ID
 }
 
 func regressionVerdict(decision string, findings ...ports.Finding) ports.ReviewResult {
@@ -163,7 +195,7 @@ func regressionVerdict(decision string, findings ...ports.Finding) ports.ReviewR
 const fixtureCases = "\noriginal empty\nvariant absent"
 
 func regressionFinding(id string) ports.Finding {
-	return ports.Finding{ID: id, File: "app.py", Lines: "L1", Severity: "blocker", Category: "correctness", Title: "Fix condition", Evidence: "Wrong branch", RequiredFix: "item Handle missing input" + fixtureCases}
+	return ports.Finding{ID: id, File: "app.py", Lines: "L1", Severity: "blocker", Category: "correctness", Title: "Fix condition", Evidence: "Wrong branch", RequiredFix: "item empty | app.py#handle | Handle missing input" + fixtureCases}
 }
 
 func (r *reviewRegression) run(t *testing.T, state ports.TaskState, reason ports.ErrorCode) ports.TaskRecord {
@@ -214,13 +246,13 @@ func TestReportedCoverageSurvivesRepairAndPaging(t *testing.T) {
 		}
 	})
 	const denied = "criterion access\nrule Withdraw controls on denial\noriginal case pass | 401 | details | replay hid details" +
-		"\nvariant case fail | 401 | open form | replay retained draft || case fail | 404 revocation | open form | replay retained draft" +
-		" || case fail | 404 revocation | submit | replay left button enabled || case unverified | late response | cache | trace missing"
-	const historyCheck = "criterion history\nrule Only the latest round is current\noriginal case fail | same run | old round | replay showed current" +
-		"\nvariant case fail | new run | old round | replay showed current"
+		"\nvariant case fail | 401 | app.py#form | replay retained draft || case fail | 404 revocation | app.py#form | replay retained draft" +
+		" || case fail | 404 revocation | app.py#submit | replay left button enabled || case unverified | late response | cache | trace missing"
+	const historyCheck = "criterion history\nrule Only the latest round is current\noriginal case fail | same run | app.py#history | replay showed current" +
+		"\nvariant case fail | new run | app.py#history | replay showed current"
 	access, stale := regressionFinding("denied"), regressionFinding("stale")
-	access.RequiredFix = "item Clear the draft on 401\nitem Clear the draft on 404 revocation\nitem Disable submit on 404 revocation\noriginal 401 draft\nvariant 404 draft"
-	stale.RequiredFix = "item Retire old rounds in the same run\nitem Retire old rounds across runs\noriginal same run\nvariant new run"
+	access.RequiredFix = "item 401 | app.py#form | Clear the draft on 401\nitem 404 revocation | app.py#form | Clear the draft on 404 revocation\nitem 404 revocation | app.py#submit | Disable submit on 404 revocation\noriginal 401 draft\nvariant 404 draft"
+	stale.RequiredFix = "item same run | app.py#history | Retire old rounds in the same run\nitem new run | app.py#history | Retire old rounds across runs\noriginal same run\nvariant new run"
 	worker := r.onWorker
 	r.onWorker = func(req ports.WorkerRequest) ports.WorkerResult {
 		if r.workerCalls == 2 && (len(req.RepairItems) != 9 || !strings.Contains(req.Prompt, "denied:3") || !strings.Contains(req.Prompt, "stale:2") ||
@@ -244,10 +276,11 @@ func TestReportedCoverageSurvivesRepairAndPaging(t *testing.T) {
 			!strings.Contains(req.Prompt, "fixture checked stale:2") || strings.Contains(req.Prompt, "meaningful combinations") {
 			t.Fatal("missing per-blocker verification")
 		}
+		access.Evidence = "remaining 2\ndraft visible"
 		result := regressionVerdict("request_changes", access)
 		result.Verdict.CheckedItems = []string{
-			"recheck denied variant\nrule Clear all task controls\noriginal 401 draft | cleared\nvariant 404 draft | draft visible (denied:2), submit disabled (denied:3)",
-			"recheck stale resolved\nrule Only the latest round is current\noriginal same run | Old round became historical\nvariant new run | New run also superseded the old round",
+			"recheck denied variant\nrule 1 pass | 401 | app.py#form | 401 cleared || 2 fail | 404 revocation | app.py#form | 404 stale || 3 pass | 404 revocation | app.py#submit | disabled\noriginal 401 draft | cleared\nvariant 404 draft | draft visible (denied:2), submit disabled (denied:3)",
+			"recheck stale resolved\nrule 1 pass | same run | app.py#history | superseded || 2 pass | new run | app.py#history | superseded on new run\noriginal same run | Old round became historical\nvariant new run | New run also superseded the old round",
 		}
 		return result
 	}
@@ -270,7 +303,7 @@ func TestReportedCoverageSurvivesRepairAndPaging(t *testing.T) {
 		} `json:"reported_coverage"`
 	}](t, reply.Data)
 	if len(page.Items) != 1 || page.Items[0] != denied || len(page.Checks) != 1 || len(page.Checks[0].Cases) != 5 ||
-		page.Checks[0].Cases[2]["condition"] != "404 revocation" || page.Checks[0].Cases[3]["path"] != "submit" || page.Checks[0].Cases[4]["outcome"] != "unverified" {
+		page.Checks[0].Cases[2]["condition"] != "404 revocation" || page.Checks[0].Cases[3]["path"] != "app.py#submit" || page.Checks[0].Cases[4]["outcome"] != "unverified" {
 		t.Fatalf("missing first-pass evidence: %s", reply.Data)
 	}
 	id := decode[reviewRow](t, history.Items[1]).ID

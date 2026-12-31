@@ -615,7 +615,7 @@ line for the baseline and the `variant` line for all comparisons. For example,
 criterion access
 rule Denied reads withdraw protected details and actions.
 original case pass | login expired | details | browser replay hid the panel
-variant case fail | login expired | open form | replay retained draft || case fail | repository access revoked | open form | replay retained draft || case unverified | late response | cache | trace unavailable
+variant case fail | login expired | ui/form.go#clear | replay retained draft || case fail | repository access revoked | ui/form.go#clear | replay retained draft || case unverified | late response | cache | trace unavailable
 ```
 
 Each case gives an outcome, conditions, affected path and evidence or reason.
@@ -624,8 +624,15 @@ for observed results, `unverified` for a gap and `not_applicable` for a
 scenario that cannot occur. List missing evidence by criterion in
 `assessments.missing_evidence`. The review details page exposes these rows in
 `reported_coverage[].cases` when the entire entry follows the notation.
-Free text stays readable. ATO never infers coverage for unlisted cases.
-The notation adds no approval requirement.
+On the first request for changes, each blocking failure must have one
+`case fail` row and one matching fix item. Use the same condition and
+`file#operation` in both. Use a distinct condition for each transition.
+For instance, revocation before a child checkout and before a standalone
+checkout need separate rows, even if they share one authorization rule.
+Name an existing file and a single operation. Do not combine sites in one
+label. ATO checks this correspondence for reported failures. It cannot
+discover unreported paths from a description. Keep optional suggestions
+in advisory findings. Historical free text stays readable.
 
 The first settled rejection fixes the plan for that series.
 The worker and reviewer receive the same first-pass checks and outstanding
@@ -640,8 +647,8 @@ Give every independently testable failure its own `item` line in
 single-line case names.
 
 ```text
-item Discard the open budget form when login expires.
-item Discard the open budget form when repository access is revoked.
+item login expired | ui/form.go#clear | Discard the open budget form.
+item repository access revoked | ui/form.go#clear | Discard the open budget form.
 original expired login
 variant repository access revoked
 ```
@@ -657,11 +664,15 @@ current ID needs a separate observation, including the two named cases when
 present. A single entry looks like this.
 
 ```json
-{"item_id":"access:2","verified":true,"path":"tests/access.go","lines":"L12-L16","observation":"After denial and reauthorization the form opened empty."}
+{"item_id":"access:2","verified":true,"path":"tests/access.go","lines":"L12-L16","observation":"ui/form.go#clear | After denial and reauthorization the form opened empty."}
 ```
 
+For a numbered item, prefix the observation with `operation | ` when
+citing the affected file itself, or `file#operation | ` when citing another
+file, such as a test. Use a distinct observation for each path. The two
+named scenarios and legacy items do not require this prefix.
 The host checks IDs, verification flags, repository file references, line
-range syntax and nonblank observations before verification. Missing, repeated,
+ranges against actual file lengths, and observations before verification. Missing, repeated,
 unknown or invalid entries return to the worker within the existing execution
 failure and no-progress limits. This also covers a changed candidate submitted
 as blocked with verification suggestions. A genuine blocker or input request
@@ -680,21 +691,39 @@ The `worker_repair_coverage` event records evidence per attempt. The public
 trace summary omits paths and observation text. Each new attempt must report
 against its own worktree. The reviewer independently evaluates the claims.
 
-Each recheck reports every previous blocker ID exactly once. Keep the case
-names and append the observed evidence after ` | `. For example,
+Each recheck reports every previous blocker ID exactly once. In the
+`rule` line, provide one result for every numbered item in order. Copy
+the condition and target verbatim and give independent evidence. Use
+`pass`, `fail` or `gap`. For an older item with no structured target,
+use `1 pass | legacy | observation` with its actual ordinal. Keep the two
+named scenarios on their own lines. A recheck can look like this.
 
 ```text
 recheck access variant
-rule Denied reads withdraw protected details and actions.
+rule 1 pass | login expired | ui/form.go#clear | no draft after login || 2 fail | repository access revoked | ui/form.go#clear | old title still visible
 original expired login | Browser replay cleared the draft and closed the form.
 variant repository access revoked | The form still displayed a protected title.
 ```
 
 Use `resolved` when both cases and all items pass. Use `variant` for a failure
 of the fixed comparison case and `unresolved` for other outstanding items.
-Both failures require
-the same blocker ID, file, category, title and fix instructions. Use `unverified`
+Keep the same blocker ID, file, category, title and fix instructions.
+Start the repeated finding's `evidence` with a line listing exactly the
+failed item numbers in order, for example `remaining 2` or `remaining 2,4`.
+Give the evidence on the following lines. This list carries forward across
+resumes. A later rejection under this ID may only retain failures from
+that list. A newly discovered problem or a regression in a previously
+passed item follows the separate exception rules below. The host rejects
+inconsistent reports for format correction before saving a verdict. It
+never converts invalid evidence into approval. Use `unverified`
 with a blocked verdict and list the gap in `assessments.missing_evidence`.
+When a gap and a failure coexist, keep the confirmed blocker and its
+`remaining` list alongside the blocked, unverified result.
+If a closed path fails again, report `fail` with an observation starting
+with `exception F03 | ` and provide a separate, substantiated blocker F03
+for that same condition and target. Count this failure only under F03.
+If only the new exception fails, the old ID can be resolved while the
+new blocker prevents approval.
 A blocked recheck needs an unverified case or a substantiated blocker.
 An approval cannot silently
 drop checks. The `checked_items` and `revised_checked_items` pages retain raw

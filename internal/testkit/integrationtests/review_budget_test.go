@@ -40,7 +40,7 @@ func TestReviewBudgetDecisions(t *testing.T) {
 					}
 					f := regressionFinding(id)
 					f.Title += " " + id
-					f.RequiredFix = "item Handle the missing input for " + id
+					f.RequiredFix = "item empty " + id + " | app.py#handle | Handle the missing input for " + id
 					fixes[f.RequiredFix] = true
 					f.RequiredFix += fixtureCases
 					findings = append(findings, f)

@@ -23,7 +23,7 @@ func TestReviewFrozenPlanAcrossResumes(t *testing.T) {
 		calls++
 		if calls == 1 {
 			out := regressionVerdict("request_changes", regressionFinding("R1"))
-			out.Verdict.CheckedItems = []string{"criterion fixture\nrule handle inputs\noriginal case fail | empty | CLI | rejected\nvariant case fail | absent | CLI | rejected || case pass | default | API | " + marker}
+			out.Verdict.CheckedItems = []string{"criterion fixture\nrule handle inputs\noriginal case fail | empty | app.py#handle | rejected\nvariant case pass | absent | app.py#handle | rejected || case pass | default | API | " + marker}
 			return out
 		}
 		if !strings.Contains(req.Prompt, marker) || strings.Contains(req.Prompt, "meaningful combinations") || req.Binding.Round != 1 {
@@ -85,7 +85,7 @@ func TestReviewExpansionCannotConsumeAnotherRound(t *testing.T) {
 func TestIncompleteRepairReturnsToWorkerBeforeReview(t *testing.T) {
 	r := newReviewRegression(t, map[string]any{"agent": map[string]any{"kind": "codex"}, "max_review_rounds": 2}, nil)
 	finding := regressionFinding("R13")
-	finding.RequiredFix = "item reuse request key after temporary outage\nitem discard the old draft on revocation" + fixtureCases
+	finding.RequiredFix = "item temporary outage | app.py#retry | reuse request key after temporary outage\nitem revocation | app.py#clear | discard the old draft on revocation" + fixtureCases
 	worker := r.onWorker
 	checks, reviews := 0, 0
 	r.onCheck = func(ports.ExecRequest) int { checks++; return 0 }
@@ -102,7 +102,7 @@ func TestIncompleteRepairReturnsToWorkerBeforeReview(t *testing.T) {
 			if r.workerCalls == 2 && item.ID == "R13:2" {
 				continue
 			}
-			result.RepairChecks = append(result.RepairChecks, ports.WorkerRepairCheck{ItemID: item.ID, Verified: true, Path: "app.py", Lines: "L1", Observation: "replayed " + item.ID})
+			result.RepairChecks = append(result.RepairChecks, ports.WorkerRepairCheck{ItemID: item.ID, Verified: true, Path: "app.py", Lines: "L1", Observation: fixtureObservation(item, "replayed ")})
 		}
 		if r.workerCalls == 3 && (!strings.Contains(req.Prompt, "missing repair items: R13:2") || checks != 1 || reviews != 1) {
 			t.Fatal("partial fix advanced or lost its diagnostic")
@@ -245,7 +245,7 @@ func TestRepairRetrySurvivesStopAndRepeatedResume(t *testing.T) {
 				}
 				out := ports.WorkerResult{Reported: true, Status: ports.WorkerCompleted, RepairChecks: []ports.WorkerRepairCheck{}}
 				if r.workerCalls == 4 && !tc.same {
-					out.RepairChecks = append(out.RepairChecks, ports.WorkerRepairCheck{ItemID: "R13:1", Verified: true, Path: "app.py", Lines: "L1", Observation: "resolved first gap"})
+					out.RepairChecks = append(out.RepairChecks, ports.WorkerRepairCheck{ItemID: "R13:1", Verified: true, Path: "app.py", Lines: "L1", Observation: "handle | resolved first gap"})
 				}
 				return out
 			}
@@ -266,5 +266,90 @@ func TestRepairRetrySurvivesStopAndRepeatedResume(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Two operations share one authorization rule. A recheck cannot silently
+// substitute the other operation after a budget grant and a fresh run.
+func TestReviewFrozenPathsAcrossBudgetGrant(t *testing.T) {
+	r := newReviewRegression(t, map[string]any{"agent": map[string]any{"kind": "codex"}, "max_review_rounds": 2}, nil)
+	usePanelsLauncher(r)
+	f := regressionFinding("F02")
+	f.RequiredFix = "item revoked before prepare | app.py#child | no child workspace\nitem revoked before prepare | app.py#standalone | no standalone record" + fixtureCases
+	const first = "criterion fixture\nrule check before first effect\noriginal case fail | revoked before prepare | app.py#child | tree created\nvariant case fail | revoked before prepare | app.py#standalone | row created"
+	const cases = "\noriginal empty | tested child\nvariant absent | tested standalone"
+	calls := 0
+	r.onReview = func(req ports.ReviewRequest) ports.ReviewResult {
+		calls++
+		current := f
+		switch calls {
+		case 1:
+			out := regressionVerdict("request_changes", current)
+			out.Verdict.CheckedItems = []string{first}
+			return out
+		case 2:
+			current.Evidence = "remaining 2\nstandalone created a record"
+			out := regressionVerdict("request_changes", current)
+			out.Verdict.CheckedItems = []string{"recheck F02 unresolved\nrule 1 pass | revoked before prepare | app.py#child | no tree || 2 fail | revoked before prepare | app.py#standalone | record created" + cases}
+			return out
+		case 3:
+			if !strings.Contains(req.Prompt, "remaining 2") || !strings.Contains(req.Prompt, "app.py#standalone") {
+				t.Fatal("resume lost previous outcome")
+			}
+			current.Evidence = "remaining 1\nchild tree created"
+			out := regressionVerdict("request_changes", current)
+			out.Verdict.CheckedItems = []string{"recheck F02 unresolved\nrule 1 fail | revoked before prepare | app.py#child | tree created || 2 pass | revoked before prepare | app.py#standalone | no record" + cases}
+			return out
+		case 4:
+			if !strings.Contains(req.Prompt, "already closed") {
+				t.Fatal("missing scoped correction")
+			}
+			out := regressionVerdict("approve")
+			out.Verdict.CheckedItems = []string{"recheck F02 resolved\nrule 1 pass | revoked before prepare | app.py#child | no tree || 2 pass | revoked before prepare | app.py#standalone | no record" + cases}
+			return out
+		default:
+			t.Fatal("unexpected additional review")
+			return ports.ReviewResult{}
+		}
+	}
+	r.run(t, "blocked", "REVIEW_CHANGES_REQUESTED")
+	q := pendingReviewBudget(t, r)
+	requireReply(t, panelsCLI(t, r, "answer", string(q.ID), "--answer", "+1"), "")
+	retryPrepareKind(t, r, ports.RunResume)
+	r.run(t, "completed", "")
+	history, err := r.store.ReadReviews(r.ctx, taskOne, ports.ReviewsRequest{Section: pointer(ports.ReviewLegacy)})
+	must(t, err)
+	if len(history.Items) != 3 || calls != 4 || r.workerCalls != 3 {
+		t.Fatalf("unexpected settled reviews %d, calls %d, workers %d", len(history.Items), calls, r.workerCalls)
+	}
+}
+
+func TestRepairOutOfRangeBeforeVerification(t *testing.T) {
+	r := newReviewRegression(t, map[string]any{"agent": map[string]any{"kind": "codex"}, "max_review_rounds": 2}, nil)
+	worker := r.onWorker
+	checks, reviews := 0, 0
+	r.onCheck = func(ports.ExecRequest) int { checks++; return 0 }
+	r.onWorker = func(req ports.WorkerRequest) ports.WorkerResult {
+		w := worker(req)
+		if r.workerCalls == 2 {
+			for _, item := range req.RepairItems {
+				w.RepairChecks = append(w.RepairChecks, ports.WorkerRepairCheck{ItemID: item.ID, Verified: true, Path: "app.py", Lines: "L1-L999", Observation: fixtureObservation(item, "claim ")})
+			}
+		}
+		if r.workerCalls == 3 && (checks != 1 || reviews != 1 || !strings.Contains(req.Prompt, "invalid evidence")) {
+			t.Fatal("nonexistent lines reached verification")
+		}
+		return w
+	}
+	r.onReview = func(ports.ReviewRequest) ports.ReviewResult {
+		reviews++
+		if reviews == 1 {
+			return regressionVerdict("request_changes", regressionFinding("F02"))
+		}
+		return regressionVerdict("approve")
+	}
+	r.run(t, "completed", "")
+	if r.workerCalls != 3 || reviews != 2 || checks != 2 {
+		t.Fatalf("workers %d, reviews %d, checks %d", r.workerCalls, reviews, checks)
 	}
 }

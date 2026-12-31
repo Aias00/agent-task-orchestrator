@@ -151,7 +151,7 @@ func newFingerprintFixture(t *testing.T, attempts int, policy ports.Verification
 			fingerprintMust(t, os.WriteFile(filepath.Join(req.Worktree, "example.txt"), []byte(fmt.Sprintf("fixture turn %d\n", f.calls)), 0600))
 			out := ports.WorkerResult{Reported: true, Status: ports.WorkerCompleted}
 			for _, item := range req.RepairItems {
-				out.RepairChecks = append(out.RepairChecks, ports.WorkerRepairCheck{ItemID: item.ID, Verified: true, Path: "example.txt", Lines: "L1", Observation: "fixture " + item.ID})
+				out.RepairChecks = append(out.RepairChecks, ports.WorkerRepairCheck{ItemID: item.ID, Verified: true, Path: "example.txt", Lines: "L1", Observation: "change | fixture " + item.ID})
 			}
 			return out
 		})},
@@ -387,14 +387,16 @@ func TestVerificationFingerprintResetsContinuousCountAfterPass(t *testing.T) {
 	})
 	f.executor.Reviewers = map[ports.ProviderKind]ports.ReviewAdapter{ports.ProviderCodex: fingerprintReview(func() ports.ReviewResult {
 		reviews++
-		check := "criterion behavior"
+		check := "criterion behavior\nrule behavior\noriginal case fail | empty | example.txt#change | failed\nvariant case pass | absent | example.txt | passed"
+		evidence := fmt.Sprintf("fixture %d", reviews)
 		if reviews > 1 {
-			check = "recheck F1 unresolved"
+			check = "recheck F1 unresolved\nrule 1 fail | empty | example.txt#change | failed\noriginal empty | failed\nvariant absent | passed"
+			evidence = "remaining 1\n" + evidence
 		}
 		return ports.ReviewResult{OK: true, Code: "OK", Verdict: &ports.ReviewVerdict{
-			Verdict: "request_changes", Summary: "fixture review", CheckedItems: []string{check + "\nrule behavior\noriginal empty | failed\nvariant absent | failed"},
+			Verdict: "request_changes", Summary: "fixture review", CheckedItems: []string{check},
 			Findings: []ports.Finding{{ID: "F1", Severity: "blocker", Category: "correctness", File: "example.txt",
-				Lines: "L1", Title: "Review request", Evidence: fmt.Sprintf("fixture %d", reviews), RequiredFix: "item change fixture\noriginal empty\nvariant absent"}},
+				Lines: "L1", Title: "Review request", Evidence: evidence, RequiredFix: "item empty | example.txt#change | change fixture\noriginal empty\nvariant absent"}},
 			Assessments: &ports.ReviewAssessments{Requirements: ports.Assessment{Conclusion: "pass", Summary: "fixture"},
 				CodeQuality: ports.Assessment{Conclusion: "pass", Summary: "fixture"}},
 		}}

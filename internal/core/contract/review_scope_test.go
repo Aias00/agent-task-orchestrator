@@ -8,12 +8,12 @@ import (
 )
 
 func TestReviewScope(t *testing.T) {
-	const cases = "\nrule clear controls\noriginal denial | clear\nvariant open form | hidden"
-	const first = "criterion access" + cases
-	const fixed = "recheck R1 resolved" + cases
-	const pending = "recheck R1 variant" + cases
+	const cases = "\noriginal denial | clear\nvariant open form | hidden"
+	const first = "criterion access\nrule clear controls\noriginal case pass | ok | details | shown\nvariant case fail | denied | board.go#hide | visible"
+	const fixed = "recheck R1 resolved\nrule 1 pass | denied | board.go#hide | cleared" + cases
+	const pending = "recheck R1 variant\nrule 1 fail | denied | board.go#hide | visible" + cases
 	criteria := []ports.Criterion{{ID: "access"}}
-	f := ports.Finding{ID: "R1", File: "board.go", Category: "correctness", Severity: "blocker", Title: "old data", RequiredFix: "item clear controls\noriginal denial\nvariant open form"}
+	f := ports.Finding{ID: "R1", File: "board.go", Category: "correctness", Severity: "blocker", Title: "old data", RequiredFix: "item denied | board.go#hide | clear controls\noriginal denial\nvariant open form"}
 	old := []ports.Finding{f}
 	check := func(t *testing.T, decision string, findings []ports.Finding, items []string, previous []ports.Finding, want bool) {
 		t.Helper()
@@ -26,9 +26,11 @@ func TestReviewScope(t *testing.T) {
 	check(t, "request_changes", old, []string{first}, nil, true)
 	check(t, "approve", nil, nil, nil, false)
 	check(t, "approve", nil, []string{first, first}, nil, false)
-	check(t, "approve", nil, []string{first}, nil, true)
+	check(t, "approve", nil, []string{strings.Replace(first, "case fail", "case pass", 1)}, nil, true)
 	check(t, "approve", nil, []string{fixed}, old, true)
-	check(t, "request_changes", old, []string{pending}, old, true)
+	remaining := f
+	remaining.Evidence = "remaining 1\nvisible"
+	check(t, "request_changes", []ports.Finding{remaining}, []string{pending}, old, true)
 	check(t, "request_changes", old, []string{fixed}, old, false)
 	check(t, "approve", nil, []string{pending}, old, false)
 	for _, items := range [][]string{nil, {fixed, fixed}, {first}, {fixed, first}, {strings.Replace(fixed, "R1", "R2", 1)}, {strings.Replace(fixed, "open form", "another tab", 1)}, {strings.Replace(fixed, "resolved", "unverified", 1)}} {
@@ -40,12 +42,12 @@ func TestReviewScope(t *testing.T) {
 	if err := ValidateReviewScope(&ports.ReviewVerdict{Verdict: "blocked", CheckedItems: []string{gap}, Assessments: &ports.ReviewAssessments{MissingEvidence: []string{"access: browser unavailable"}}}, criteria, old, nil); err != nil {
 		t.Fatal(err)
 	}
-	renamed := f
+	renamed := remaining
 	renamed.Title = "another issue"
 	check(t, "request_changes", []ports.Finding{renamed}, []string{pending}, old, false)
 	legacy := f
 	legacy.RequiredFix = "clear controls"
-	check(t, "approve", nil, []string{fixed}, []ports.Finding{legacy}, true)
+	check(t, "approve", nil, []string{strings.Replace(fixed, "denied | board.go#hide", "legacy", 1)}, []ports.Finding{legacy}, true)
 	check(t, "request_changes", []ports.Finding{legacy}, []string{first}, nil, false)
 	check(t, "request_changes", []ports.Finding{legacy}, []string{pending}, []ports.Finding{legacy}, false)
 	extra := f

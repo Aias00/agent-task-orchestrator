@@ -269,6 +269,7 @@ func TestPanelsLargeFeedbackRetainsAllPagedFindings(t *testing.T) {
 		findings := make([]ports.Finding, 0, 128)
 		for i := range 128 {
 			f := regressionFinding(fmt.Sprintf("F%d", i))
+			f.RequiredFix = fmt.Sprintf("item input%d | app.py#handle | fix input", i) + fixtureCases
 			f.Title, f.Evidence = fmt.Sprintf("Issue %d", i), *req.Binding.MemberID+strings.Repeat("x", 1000)
 			findings = append(findings, f)
 		}

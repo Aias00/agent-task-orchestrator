@@ -11,7 +11,7 @@ import (
 
 func TestRepairChecklistLegacyAndNew(t *testing.T) {
 	old := ports.Finding{ID: "R13", Severity: "blocker", RequiredFix: "读取未确认时隐藏旧内容并禁用写入，恢复相同绑定后使用原键重试，撤权或绑定变化时清除。确认只落账一次。"}
-	current := ports.Finding{ID: "R15", Severity: "blocker", RequiredFix: "item clear stale drafts, including receipts\nitem abort pending writes\noriginal direct\nvariant expanded"}
+	current := ports.Finding{ID: "R15", Severity: "blocker", RequiredFix: "item denial | app.go#clear | clear stale drafts, including receipts\nitem denial | app.go#abort | abort pending writes\noriginal direct\nvariant expanded"}
 	note := ports.Finding{ID: "A1", Severity: "major", RequiredFix: "advisory"}
 	items := RepairItems([]ports.Finding{old, note, current})
 	if len(items) != 8 || items[2].ID != "R13:3" || items[2].Requirement != "撤权或绑定变化时清除" ||
@@ -19,12 +19,12 @@ func TestRepairChecklistLegacyAndNew(t *testing.T) {
 		!slices.Equal(items[4:], RepairItems([]ports.Finding{current})) {
 		t.Fatalf("unstable items: %+v", items)
 	}
-	verdict := &ports.ReviewVerdict{Verdict: "request_changes", Findings: []ports.Finding{current}}
-	if err := ValidateReviewScope(verdict, nil, nil, nil); err != nil {
+	verdict := &ports.ReviewVerdict{Verdict: "request_changes", Findings: []ports.Finding{current}, CheckedItems: []string{"criterion access\nrule deny\noriginal case fail | denial | app.go#clear | stale\nvariant case fail | denial | app.go#abort | ran"}}
+	if err := ValidateReviewScope(verdict, []ports.Criterion{{ID: "access"}}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	verdict.Findings[0].RequiredFix = strings.TrimPrefix(current.RequiredFix, "item ")
-	if err := ValidateReviewScope(verdict, nil, nil, nil); err == nil {
+	if err := ValidateReviewScope(verdict, []ports.Criterion{{ID: "access"}}, nil, nil); err == nil {
 		t.Fatal("unstructured new fix accepted")
 	}
 }

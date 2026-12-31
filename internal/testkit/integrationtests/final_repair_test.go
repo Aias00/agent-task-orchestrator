@@ -284,8 +284,9 @@ func testFinalRepairReviewVisibility(t *testing.T) {
 		reviews++
 		finding := regressionFinding("final-finding-" + strconv.Itoa(reviews))
 		finding.File = "alpha.txt"
+		finding.RequiredFix = "item empty | alpha.txt#handle | Handle missing input" + fixtureCases
 		out := regressionVerdict("request_changes", finding)
-		out.Verdict.CheckedItems = []string{"criterion check\nrule final integration\noriginal change failed\nvariant retry failed"}
+		out.Verdict.CheckedItems = []string{"criterion check\nrule final integration\noriginal case fail | empty | alpha.txt#handle | change failed\nvariant case pass | retry | alpha.txt | retry worked"}
 		return out
 	})}
 	f.tick(t)

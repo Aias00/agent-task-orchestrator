@@ -96,19 +96,32 @@ func RepairCoverage(items []ports.RepairItem, checks []ports.WorkerRepairCheck, 
 		counts[c.ItemID]++
 		claims[c.ItemID] = c
 	}
+	seen := map[[3]string]bool{}
 	var accepted []ports.WorkerRepairCheck
 	var missing, duplicate, invalid []string
 	for _, item := range items {
 		id := item.ID
 		c := claims[id]
+		path, scoped := parseRepairPath(item.Requirement)
+		file, operation, _ := strings.Cut(path.target, "#")
+		if file != c.Path {
+			operation = path.target
+		}
+		prefix, fact, marked := strings.Cut(c.Observation, " | ")
+		key := [3]string{c.Path, c.Lines, strings.TrimSpace(fact)}
 		switch {
 		case counts[id] == 0:
 			missing = append(missing, id)
 		case counts[id] > 1:
 			duplicate = append(duplicate, id)
+		case scoped && (!marked || prefix != operation || strings.TrimSpace(fact) == "" || seen[key]):
+			invalid = append(invalid, id)
 		case !RepairEvidenceComplete(c) || !valid(c):
 			invalid = append(invalid, id)
 		default:
+			if scoped {
+				seen[key] = true
+			}
 			accepted = append(accepted, c)
 		}
 		delete(counts, id)
@@ -121,7 +134,7 @@ func RepairCoverage(items []ports.RepairItem, checks []ports.WorkerRepairCheck, 
 		problems = append(problems, "duplicate repair items: "+strings.Join(duplicate, ", "))
 	}
 	if len(invalid) > 0 {
-		problems = append(problems, "unverified or invalid evidence (check path, lines and observation): "+strings.Join(invalid, ", "))
+		problems = append(problems, "unverified or invalid evidence (check current file, line range and distinct operation | observation): "+strings.Join(invalid, ", "))
 	}
 	if len(counts) > 0 {
 		problems = append(problems, "unexpected item IDs outside the current checklist")

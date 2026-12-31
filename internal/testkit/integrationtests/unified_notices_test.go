@@ -1120,7 +1120,7 @@ func testUnifiedReviewWorkflow(t *testing.T) {
 		result := ports.WorkerResult{Status: ports.WorkerCompleted, Reported: true}
 		for _, item := range req.RepairItems {
 			result.RepairChecks = append(result.RepairChecks, ports.WorkerRepairCheck{
-				ItemID: item.ID, Verified: true, Path: "app.py", Lines: "L1", Observation: "fixture checked " + item.ID,
+				ItemID: item.ID, Verified: true, Path: "app.py", Lines: "L1", Observation: fixtureObservation(item, "fixture checked "),
 			})
 		}
 		return result

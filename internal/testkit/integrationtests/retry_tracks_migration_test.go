@@ -35,6 +35,7 @@ func TestRetryPersistentReviewBlockersAcrossProductChanges(t *testing.T) {
 		}
 		extra := regressionFinding("extra")
 		extra.Title = "Another bug"
+		extra.RequiredFix = "item other | app.py#handle | fix second branch" + fixtureCases
 		extra.Evidence = blocker.Evidence
 		return regressionVerdict("request_changes", blocker, extra)
 	}
@@ -234,6 +235,7 @@ func TestRetryReviewAndVerificationBudgets(t *testing.T) {
 					if reviewed <= 2 {
 						a := regressionFinding("F2")
 						a.Title = "A"
+						a.RequiredFix = "item other | app.py#handle | fix second branch" + fixtureCases
 						return regressionVerdict("request_changes", a, f)
 					}
 				}
