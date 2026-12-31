@@ -28,6 +28,9 @@ type trialRow struct {
 	Proof         trialProof
 	Version       int
 	State, Reason string
+	// Once registered, a lost ref must never be recreated by replay. Keep
+	// this distinction even if the latest journal entry is a suspension.
+	Registered bool
 }
 
 func (p trialProof) ref(t *testing.T) string {
@@ -83,6 +86,7 @@ func (s trialStep) run(t *testing.T, root string) trialRow {
 			return row
 		}
 		row.Version++
+		row.Registered = row.Registered || state == "available"
 		row.State, row.Reason = state, reason
 		data, err := json.Marshal(row)
 		must(t, err)
@@ -125,7 +129,7 @@ func (s trialStep) run(t *testing.T, root string) trialRow {
 	git := func(args ...string) string { t.Helper(); return workflowGit(t, repo, args...) }
 	commit := string(s.Proof.Commit)
 	observed := git("for-each-ref", "--format=%(objectname)", ref)
-	if observed == "" && row.State == "sealed" {
+	if observed == "" && !row.Registered && (row.State == "sealed" || row.State == "suspended") {
 		git("update-ref", ref, commit, "") // Create only when absent.
 		s.crashAfter("ref")
 		observed = git("for-each-ref", "--format=%(objectname)", ref)

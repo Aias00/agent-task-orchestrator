@@ -127,6 +127,7 @@ func TestIsolatedHandoffCandidate(t *testing.T) {
 				recoverTrial(t, f, step, observe, readTime+sealTime)
 				testTrialChanges(t, f, step, observation)
 				testTrialBeforeRegistration(t, f, step)
+				testTrialInterruptedSeal(t, f, step, observe)
 				measureTrialRegistration(t, f, step, observe)
 				if !committed {
 					add("late")
@@ -548,4 +549,49 @@ func measureTrialRegistration(t *testing.T, f *gitGraphFixture, step trialStep, 
 	if current.run(t, f.root).State != "revoked" || !releaseTrial(t, f.root, current.Proof) {
 		t.Fatal("release after measurement")
 	}
+}
+
+// A missing ref before registration and a lost ref after registration require
+// different decisions, even when both reads follow a pause and a restart.
+func testTrialInterruptedSeal(t *testing.T, f *gitGraphFixture, step trialStep, observe func() candidateObservation) {
+	t.Helper()
+	key, err := contract.NewID("request")
+	must(t, err)
+	step.Proof.Issue = key
+	ref := step.Proof.ref(t)
+	readRef := func() string { return workflowGit(t, f.repo.Root, "for-each-ref", "--format=%(objectname)", ref) }
+	intent := step
+	intent.Proof.Commit, intent.Proof.Tree = "", ""
+	if intent.run(t, f.root).State != "intent" {
+		t.Fatal("missing intent")
+	}
+	sealed := step.interrupt(t, f.root, "sealed")
+	if sealed.State != "sealed" || sealed.Proof != step.Proof || sealed.Version != 2 || readRef() != "" {
+		t.Fatal("expected only a sealed object before ref creation")
+	}
+	pause := func(prior trialRow) {
+		t.Helper()
+		missing := trialStep{Proof: trialProof{Issue: key}, Status: "unknown"}
+		paused := missing.interrupt(t, f.root, "suspended")
+		if paused.State != "suspended" || paused.Proof != prior.Proof || paused.Version != prior.Version+1 ||
+			missing.run(t, f.root) != paused || readRef() != "" {
+			t.Fatal("repeated missing observations changed the ref or lost the proof")
+		}
+		step.Proof.Source, step.Status = observe().verify()
+		if step.Status != "current" || step.Proof != prior.Proof {
+			t.Fatal("source changed during pause")
+		}
+	}
+	pause(sealed)
+	saved := step.run(t, f.root)
+	if saved.State != "available" || saved.Version != 4 || step.run(t, f.root) != saved || readRef() != string(step.Proof.Commit) {
+		t.Fatalf("interrupted seal was not registered exactly once: %s %s", saved.State, saved.Reason)
+	}
+	workflowGit(t, f.repo.Root, "update-ref", "-d", ref, string(step.Proof.Commit))
+	pause(saved)
+	retired := step.run(t, f.root)
+	if retired.State != "revoked" || retired.Reason != "ref_changed" || step.run(t, f.root) != retired || readRef() != "" {
+		t.Fatal("a previously registered ref was recreated after loss")
+	}
+	assertCandidateIsolated(t, f, f.tick(t))
 }
