@@ -178,13 +178,10 @@ func (c Codec) inferTestCommand(ctx context.Context, spec ports.FrozenSpec, file
 	}
 	commandName := path.Base(words[0])
 	if commandName == "npm" || commandName == "yarn" || commandName == "pnpm" {
-		if len(words) != 3 || (words[1] != "run" && words[1] != "--silent") {
+		if len(words) != 3 || words[1] != "run" {
 			return ErrorDetail(invalidSpec, nil, "npm test inference cannot safely resolve this package-manager command.")
 		}
 		next := words[2]
-		if words[1] == "--silent" {
-			return ErrorDetail(invalidSpec, nil, "npm test inference cannot safely resolve this package-manager command.")
-		}
 		script, ok := scripts[next]
 		if !ok {
 			return ErrorDetail(invalidSpec, nil, "npm test inference references a missing package script.")

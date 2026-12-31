@@ -8,7 +8,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
-	"github.com/jackc/pgx/v5"
 )
 
 type PrincipalGrant struct {
@@ -26,7 +25,7 @@ type Grants struct {
 var _ ports.Authorizer = Grants{}
 
 func missing(err error) bool {
-	return errorCode(err) == ports.ErrNotFound || errors.Is(err, pgx.ErrNoRows) || errors.Is(err, sql.ErrNoRows)
+	return errorCode(err) == ports.ErrNotFound || errors.Is(err, sql.ErrNoRows)
 }
 
 func (a Grants) Authorize(ctx context.Context, r ports.AuthorityRequest) (ports.AuthorizedScope, error) {

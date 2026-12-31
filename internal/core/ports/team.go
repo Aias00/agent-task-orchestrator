@@ -59,7 +59,6 @@ type IssueWorkflow struct {
 	Stage    IssueStage     `json:"stage"`
 	Assignee PrincipalID    `json:"assignee"`
 	Blocked  string         `json:"blocked,omitempty"`
-	Visited  []PrincipalID  `json:"visited,omitempty"`
 	Repair   *IssueRepair   `json:"repair,omitempty"`
 	Evidence *TeamTaskFacts `json:"evidence,omitempty"`
 }

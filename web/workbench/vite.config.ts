@@ -13,5 +13,12 @@ export default defineConfig({
       cssCodeSplit: false,
       assetsInlineLimit: 0,
       license: { fileName: 'THIRD-PARTY.md' },
+      rollupOptions: {
+         output: {
+            manualChunks(id) {
+               if (id.includes('node_modules')) return 'vendor';
+            },
+         },
+      },
    },
 });

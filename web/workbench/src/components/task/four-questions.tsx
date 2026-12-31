@@ -30,7 +30,7 @@ export function FourQuestions({ detail, linkFor, openGoal, openChanges, openTake
          {openGoal && <button type="button" className="underline" onClick={openGoal}>{t('goalOriginal')}</button>}
          {openChanges && <button type="button" className="underline" onClick={openChanges}>{t('workChanges')}</button>}
          {detail.questions?.map(q => <a key={q.occurrenceId} className="break-all underline" href={linkFor({
-            root_task_id: detail.card.root_task_id, task_id: detail.card.task_id, occurrence_id: q.occurrenceId,
+            task_source: detail.card.task_source, root_task_id: detail.card.root_task_id, task_id: detail.card.task_id, occurrence_id: q.occurrenceId,
          })}>{t('currentQuestions')} · {q.id}</a>)}
       </div>
    </section>;

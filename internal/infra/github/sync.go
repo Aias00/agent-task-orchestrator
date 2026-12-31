@@ -143,7 +143,7 @@ func (s *Syncer) syncRepo(ctx context.Context, repo Repo, yearStart string) (ite
 	}
 
 	for p, err := range restPages[restPull](ctx, s.Client, base+"/pulls", url.Values{
-		"state": {"all"}, "sort": {"updated"}, "direction": {"desc"}, "per_page": {"50"},
+		"state": {"all"}, "sort": {"updated"}, "direction": {"desc"}, "per_page": {"100"},
 	}) {
 		if err != nil {
 			return nil, nil, "", 0, 0, err
@@ -187,7 +187,7 @@ func (s *Syncer) syncRepo(ctx context.Context, repo Repo, yearStart string) (ite
 	}
 
 	for iss, err := range restPages[restIssue](ctx, s.Client, base+"/issues", url.Values{
-		"state": {"all"}, "sort": {"updated"}, "direction": {"desc"}, "per_page": {"50"},
+		"state": {"all"}, "sort": {"updated"}, "direction": {"desc"}, "per_page": {"100"},
 	}) {
 		if err != nil {
 			return nil, nil, "", 0, 0, err

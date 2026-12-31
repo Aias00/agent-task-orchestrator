@@ -9,9 +9,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
 
-// TaskDeliveryReport is a task-level report. Even a merge SHA is not a
-// binding to an accepted worktree or evidence of the current remote HEAD.
-type TaskDeliveryReport = ports.TaskDeliveryReport
 type TaskDeliveryFacts = ports.TaskDeliveryFacts
 
 func (a *Projects) TaskDeliveryFacts(ctx context.Context, c ports.Caller, root ports.TaskID) (TaskDeliveryFacts, error) {
@@ -43,13 +40,13 @@ func (a *Projects) TaskDeliveryFacts(ctx context.Context, c ports.Caller, root p
 		if !bindingForTarget(binding, target) {
 			return empty, api(ports.ErrNotFound)
 		}
-		return TaskDeliveryFacts{TaskID: root, Reports: []TaskDeliveryReport{}}, nil
+		return TaskDeliveryFacts{TaskID: root, Reports: []ports.TaskDeliveryReport{}}, nil
 	}
 	if err := a.AuthorizeIssueTask(ctx, c, issue, target, ports.OpEvidence); err != nil {
 		return empty, err
 	}
 
-	reports := []TaskDeliveryReport{}
+	reports := []ports.TaskDeliveryReport{}
 	cursor := ""
 	for {
 		page, err := a.IssueTimeline(ctx, c, issue, cursor, 100)
@@ -60,7 +57,7 @@ func (a *Projects) TaskDeliveryFacts(ctx context.Context, c ports.Caller, root p
 			if e.Kind != "issue.delivery_recorded" || e.Issue != issue || e.DeliveryTask != root || e.Delivery == nil {
 				continue
 			}
-			r := TaskDeliveryReport{Source: e.Kind, Ref: fmt.Sprintf("%s@%d", e.Issue, e.Revision),
+			r := ports.TaskDeliveryReport{Source: e.Kind, Ref: fmt.Sprintf("%s@%d", e.Issue, e.Revision),
 				Actor: string(e.Actor), URL: e.Delivery.URL, Error: e.Delivery.Error}
 			if !e.At.IsZero() {
 				r.At = &e.At
@@ -81,7 +78,7 @@ func (a *Projects) TaskDeliveryFacts(ctx context.Context, c ports.Caller, root p
 			continue
 		}
 		if f := row.Fact; f != nil {
-			r := TaskDeliveryReport{Source: "historical_vcs", Ref: string(row.ID), Provider: f.Provider,
+			r := ports.TaskDeliveryReport{Source: "historical_vcs", Ref: string(row.ID), Provider: f.Provider,
 				URL: f.URL, State: f.State, Repository: f.Repository, Base: f.Base}
 			if f.State == "merged" {
 				r.Commit = string(f.MergeCommit)
@@ -94,7 +91,7 @@ func (a *Projects) TaskDeliveryFacts(ctx context.Context, c ports.Caller, root p
 		if ext := row.External; ext != nil {
 			// The observation time on Fact belongs to the provider snapshot,
 			// not to this separately reported external settlement.
-			reports = append(reports, TaskDeliveryReport{Source: "historical_settlement", Ref: string(row.ID),
+			reports = append(reports, ports.TaskDeliveryReport{Source: "historical_settlement", Ref: string(row.ID),
 				URL: ext.URL, Error: ext.Error})
 		}
 	}

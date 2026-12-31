@@ -18,6 +18,7 @@ func (s BoardNotifications) SubmissionDestination(ctx context.Context, c ports.C
 	if !ok {
 		return ports.InterventionDelivery{}, false
 	}
+	groups := map[ports.TaskID]boardGroupCache{}
 	for after := ""; ; {
 		routes, err := ledger.TaskNotificationRoutes(ctx, c.Principal, task, after, notificationPageSize)
 		if err != nil || len(routes) == 0 {
@@ -27,7 +28,7 @@ func (s BoardNotifications) SubmissionDestination(ctx context.Context, c ports.C
 			if route.Root != task || !slices.Contains(route.Events, ports.BoardNoticeBlocked) {
 				continue
 			}
-			card, _, err := s.current(ctx, c, route)
+			card, _, err := s.currentWithGroups(ctx, c, route, groups)
 			if err != nil || route.Channel == ports.ChannelCodex && (s.CodexReady == nil || !s.CodexReady(ctx, route.Target)) {
 				continue
 			}
@@ -64,8 +65,10 @@ func (s BoardNotifications) Intervention(ctx context.Context, c ports.Caller, ca
 	}
 	result := *out
 	result.Deliveries = append([]ports.InterventionDelivery{}, out.Deliveries...)
+	groups := map[ports.TaskID]boardGroupCache{}
 	if card.Kind == ports.ParentTask && s.ParentOrigin != nil && card.Intervention == nil && s.Board != nil {
 		group, err := s.Board.Group(ctx, c, card.RootTaskID)
+		groups[card.RootTaskID] = boardGroupCache{group: group, err: err}
 		if err == nil && group.Root.TaskID == card.TaskID && group.Root.RawStatus == card.RawStatus && !group.Root.StopFence {
 			_, binding := boardBlockerIncident(group, group.Root)
 			if binding != nil {
@@ -95,7 +98,7 @@ func (s BoardNotifications) Intervention(ctx context.Context, c ports.Caller, ca
 				continue
 			}
 			if card.Kind == ports.ParentTask || card.TaskID != card.RootTaskID {
-				current, _, err := s.current(ctx, c, route)
+				current, _, err := s.currentWithGroups(ctx, c, route, groups)
 				if err != nil || current.RawStatus != card.RawStatus || !ports.Equal(current.RunID, card.RunID) ||
 					!ports.Equal(current.Generation, card.Generation) {
 					continue

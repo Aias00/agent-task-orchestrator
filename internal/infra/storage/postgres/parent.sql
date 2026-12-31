@@ -21,3 +21,5 @@ CREATE TABLE IF NOT EXISTS ato_cluster.workflow_commands (
  arguments jsonb NOT NULL, state text NOT NULL DEFAULT 'pending', result jsonb
 );
 CREATE INDEX IF NOT EXISTS workflow_commands_workflow_seq ON ato_cluster.workflow_commands(workflow_id, seq);
+CREATE INDEX IF NOT EXISTS workflow_commands_pending ON ato_cluster.workflow_commands(workflow_id, seq)
+ WHERE state IN ('pending','executing','unknown');

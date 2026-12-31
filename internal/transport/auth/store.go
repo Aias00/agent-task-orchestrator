@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"maps"
+	"net/http"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -60,14 +61,19 @@ func (s *ConfigStore) Reload(ctx context.Context, load func(context.Context) (Co
 func (s *ConfigStore) publish(next Config) uint64 {
 	next = cloneConfig(next)
 	next.protectedTokens = make(map[string]struct{}, len(next.Principals))
-	if previous := s.active.Load(); previous != nil {
+	previous := s.active.Load()
+	if previous != nil {
 		maps.Copy(next.protectedTokens, previous.protectedTokens)
 	}
+	keptClients := make(map[*http.Client]struct{})
 	for _, p := range next.Principals {
 		if p.TaskSources != nil {
 			for _, cluster := range p.TaskSources.Clusters {
 				if cluster.Token != "" {
 					next.protectedTokens[cluster.Token] = struct{}{}
+				}
+				if cluster.Client != nil {
+					keptClients[cluster.Client] = struct{}{}
 				}
 			}
 		}
@@ -80,6 +86,27 @@ func (s *ConfigStore) publish(next Config) uint64 {
 	}
 	next.generation = s.Version() + 1
 	s.active.Store(&next)
+	if previous != nil {
+		closed := make(map[*http.Client]struct{})
+		for _, p := range previous.Principals {
+			if p.TaskSources == nil {
+				continue
+			}
+			for _, cluster := range p.TaskSources.Clusters {
+				if cluster.Client == nil {
+					continue
+				}
+				if _, keep := keptClients[cluster.Client]; keep {
+					continue
+				}
+				if _, done := closed[cluster.Client]; done {
+					continue
+				}
+				cluster.Client.CloseIdleConnections()
+				closed[cluster.Client] = struct{}{}
+			}
+		}
+	}
 	return next.generation
 }
 

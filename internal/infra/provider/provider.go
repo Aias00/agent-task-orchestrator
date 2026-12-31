@@ -96,7 +96,8 @@ func ControllerEnvironment(env, credentialNames []string) []string {
 func filterEnvironment(env, credentialNames, credentialValues []string, provider bool) []string {
 	names := map[string]bool{
 		"ATO_PG_DSN": true, "ATO_CONTROLLER_TOKEN": true, "ATO_NODE_TOKEN": true,
-		"ATO_SOURCES_FILE": true, "PGPASSWORD": true, "PGPASSFILE": true, "PGSSLKEY": true, "PGSSLCERT": true,
+		"ATO_GITHUB_TOKEN": true, "ATO_SOURCES_FILE": true,
+		"PGPASSWORD": true, "PGPASSFILE": true, "PGSSLKEY": true, "PGSSLCERT": true,
 	}
 	for _, name := range credentialNames {
 		names[name] = true
@@ -112,7 +113,8 @@ func filterEnvironment(env, credentialNames, credentialValues []string, provider
 	}
 	private := func(name string) bool {
 		return names[name] || provider && strings.HasPrefix(name, "ATO_DSH_PROVIDER_") ||
-			strings.HasPrefix(name, "ATO_SERVER_") || strings.HasPrefix(name, "ATO_CLUSTER_")
+			strings.HasPrefix(name, "ATO_SERVER_") || strings.HasPrefix(name, "ATO_CLUSTER_") ||
+			strings.HasPrefix(name, "ATO_FEISHU_")
 	}
 	values := make(map[string]bool)
 	var embeddedSecrets []string
@@ -130,6 +132,7 @@ func filterEnvironment(env, credentialNames, credentialValues []string, provider
 			embeddedSecrets = append(embeddedSecrets, value)
 		}
 		if value != "" && (names[key] || strings.HasPrefix(key, "ATO_CLUSTER_") ||
+			strings.HasPrefix(key, "ATO_FEISHU_") ||
 			provider && strings.HasPrefix(key, "ATO_DSH_PROVIDER_")) {
 			values[value] = true
 			if len(value) >= 8 {

@@ -174,7 +174,7 @@ func (s *Service) Board(ctx context.Context, allowed []string, year int, date, r
 	if err != nil {
 		return Board{}, err
 	}
-	yearActs, err := s.store.ActivitiesBetween(ctx, fullNames, fmt.Sprintf("%d-01-01", year), fmt.Sprintf("%d-12-31", year))
+	heatmap, err := s.store.HeatmapBetween(ctx, fullNames, fmt.Sprintf("%d-01-01", year), fmt.Sprintf("%d-12-31", year))
 	if err != nil {
 		return Board{}, err
 	}
@@ -202,38 +202,9 @@ func (s *Service) Board(ctx context.Context, allowed []string, year int, date, r
 	}
 	return Board{
 		Year: year, Date: date, Repos: selected, Available: available, Items: items, Projects: projects,
-		Heatmap: aggregateHeatmap(yearActs), Daily: DailyRecord{Date: date, Activities: dailyActs},
+		Heatmap: heatmap, Daily: DailyRecord{Date: date, Activities: dailyActs},
 		SyncState: filteredStates,
 	}, nil
-}
-
-func aggregateHeatmap(activities []Activity) []HeatmapDay {
-	byDate := map[string]*HeatmapDay{}
-	for _, a := range activities {
-		if a.Date == "" {
-			continue
-		}
-		day := byDate[a.Date]
-		if day == nil {
-			day = &HeatmapDay{Date: a.Date}
-			byDate[a.Date] = day
-		}
-		day.Count++
-		switch a.Type {
-		case "commit":
-			day.Commits++
-		case "pr":
-			day.PRs++
-		case "issue":
-			day.Issues++
-		}
-	}
-	out := make([]HeatmapDay, 0, len(byDate))
-	for _, day := range byDate {
-		out = append(out, *day)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Date < out[j].Date })
-	return out
 }
 
 // Sync refreshes cached data for one tracked repository or all allowed enabled ones.

@@ -49,6 +49,8 @@ jobs:
         if: matrix.target == 'linux/amd64'
         with:
           node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/workbench/package-lock.json
       - name: Verify Workbench tests and committed release
         if: matrix.target == 'linux/amd64'
         shell: bash

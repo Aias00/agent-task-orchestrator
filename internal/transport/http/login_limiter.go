@@ -181,8 +181,11 @@ func forwardedClientAddr(h http.Header, trustedProxies []netip.Prefix) netip.Add
 		}
 		leftmostTrusted = addr
 	}
-	if validChain && leftmostTrusted.IsValid() {
-		return leftmostTrusted
+	if len(hops) > 0 {
+		if validChain && leftmostTrusted.IsValid() {
+			return leftmostTrusted
+		}
+		return netip.Addr{}
 	}
 	if vals := h.Values("X-Real-IP"); len(vals) == 1 {
 		if addr, err := parseClientAddr(vals[0]); err == nil {

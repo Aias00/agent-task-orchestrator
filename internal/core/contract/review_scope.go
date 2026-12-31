@@ -2,6 +2,7 @@ package contract
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -188,7 +189,7 @@ func ValidateReviewScopeWithFiles(v *ports.ReviewVerdict, criteria []ports.Crite
 			delete(checks, f.ID)
 		}
 	}
-	for id := range checks {
+	for _, id := range slices.Sorted(maps.Keys(checks)) {
 		if len(failures[id]) > 0 {
 			return fmt.Errorf("recheck %s requires a matching blocker with the same ID", id)
 		}

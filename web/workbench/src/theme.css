@@ -242,11 +242,6 @@ html.vt-tab-backward::view-transition-new(gh-tab-stage) {
    border: 1px solid var(--border);
 }
 
-.gh-glass-dock {
-   background-color: var(--card);
-   border: 1px solid var(--border);
-}
-
 .gh-spotlight-card {
    position: relative;
    overflow: hidden;

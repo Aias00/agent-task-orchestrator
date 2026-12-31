@@ -27,14 +27,14 @@ function FrozenObjective({ data, card, onDenied }: { data: WorkbenchData; card: 
    return value && <p className="whitespace-pre-wrap"><strong>{t('reviewFrozenObjective')}</strong> · {value}</p>;
 }
 
-function Objective({ data, detail: { card }, onDenied }: ReadProps) {
+function LocalObjective({ data, detail: { card }, onDenied }: ReadProps) {
    const { t } = useLocale();
    const read = useCallback(async (signal: AbortSignal) => {
       try {
          return await data.readGoal(card.task_id, signal);
       } catch (error) {
-         // Older boards may have no goal route. The fallback has its own authorized task read.
-         if (error instanceof BoardRequestError && error.status === 404 && !error.code) return null;
+         // Older boards or unattached tasks may return 404 for goal reads. The fallback has its own authorized task read.
+         if (error instanceof BoardRequestError && error.status === 404) return null;
          throw error;
       }
    }, [data, card.task_id]);
@@ -47,6 +47,13 @@ function Objective({ data, detail: { card }, onDenied }: ReadProps) {
       <p role="status">{t(error || !value ? 'reviewGoalUnavailable' : value.issues?.length ? 'goalLineageUnavailable' : 'goalNoOriginal')}</p>
       <FrozenObjective data={data} card={card} onDenied={onDenied} />
    </>;
+}
+
+function Objective(props: ReadProps) {
+   if (props.detail.card.task_source) {
+      return <FrozenObjective data={props.data} card={props.detail.card} onDenied={props.onDenied} />;
+   }
+   return <LocalObjective {...props} />;
 }
 
 interface ComparedRound {

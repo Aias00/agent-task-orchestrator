@@ -197,9 +197,9 @@ func (r *Repository) ReplayConflict(ctx context.Context, proof, authority ports.
 	if err != nil {
 		return empty, nil, err
 	}
-	a, _ := first.Digest()
-	b, _ := second.Digest()
-	if a != b {
+	a, err1 := first.Digest()
+	b, err2 := second.Digest()
+	if err1 != nil || err2 != nil || a != b {
 		return empty, nil, conflictError("REPAIR_STALE")
 	}
 	files := map[string]ConflictFile{}

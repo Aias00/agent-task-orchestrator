@@ -8,7 +8,6 @@ import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
 import { useLocale } from '@/i18n/locale-provider';
 
-export { insightsPanelID };
 const titleID = 'board-insights-title';
 
 export function InsightsPanel({ view, collection, insights, phase, loading, failed, mobile, onPhase, close, restoreFocus }: {

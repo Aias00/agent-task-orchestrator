@@ -560,9 +560,15 @@ func (c *checkpoint) rebuild(name string) error {
 		ch := c.child(n)
 		node := c.nodes[n]
 		previous := record.Object{}
-		for _, key := range []string{"generation", "run_id", "manifest", "artifact", "acceptance", "state", "error", "input_revision", "input_material_sha256", "observed_product_id", "acceptance_candidate", "run_outcome", "run_error", "conflict_repairs", "descendant_cleanup", "snapshot_difference", "changed_artifact", "worktree_resume", "last_worktree_resume", "invalidated_by", "revalidation", "last_revalidation", "pinned_attempt"} {
+		deletedKeys := map[string]bool{
+			"worktree_resume": true, "last_worktree_resume": true, "revalidation": true,
+			"dependency_hold": true, "invalidated_by": true, "stop_recovery_pending": true,
+			"changed_artifact": true, "snapshot_difference": true, "last_revalidation": true,
+			"pinned_attempt": true, "retained_rechecks": true,
+		}
+		for _, key := range []string{"generation", "run_id", "manifest", "artifact", "acceptance", "state", "error", "input_revision", "input_material_sha256", "observed_product_id", "acceptance_candidate", "run_outcome", "run_error", "conflict_repairs", "descendant_cleanup", "snapshot_difference", "changed_artifact", "worktree_resume", "last_worktree_resume", "invalidated_by", "revalidation", "last_revalidation", "pinned_attempt", "retained_rechecks"} {
 			previous[key] = node[key]
-			if key != "generation" {
+			if key != "generation" && !deletedKeys[key] {
 				_ = node.Set(key, nil)
 			}
 		}
@@ -578,7 +584,7 @@ func (c *checkpoint) rebuild(name string) error {
 		delete(node, "launch_attempts")
 		delete(node, "blocked_by")
 		delete(node, "stale_plan")
-		for _, key := range []string{"worktree_resume", "last_worktree_resume", "revalidation", "dependency_hold", "invalidated_by", "stop_recovery_pending", "changed_artifact", "snapshot_difference", "last_revalidation", "pinned_attempt"} {
+		for key := range deletedKeys {
 			delete(node, key)
 		}
 		c.set(n, "resetting", "")

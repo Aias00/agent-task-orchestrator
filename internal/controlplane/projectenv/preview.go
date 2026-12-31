@@ -294,9 +294,6 @@ func (n Node) preparePreview(ctx context.Context, executor platform.Executor, c 
 		}
 	}
 	sandbox := n.sandbox
-	if sandbox == nil {
-		sandbox = platform.Sandboxes{Exec: executor, Home: run, ATOState: n.Root, CodexHome: n.Root}
-	}
 	network := false
 	req := ports.SandboxRequest{Role: ports.ProcessPreview, Worktree: c.tree.Path, RuntimeDir: run,
 		Policy: ports.SandboxPolicy{Mode: ports.SandboxWorkspaceWrite, NetworkAccess: &network}}

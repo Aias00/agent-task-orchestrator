@@ -53,7 +53,7 @@ export function GroupedIssuesView({ groups, projects, display, selectedPhase, in
    filters: Filters;
    inboxCoverageGap: boolean;
    sourceUnavailable: boolean;
-   openAcceptance: () => void;
+   openAcceptance?: () => void;
    expandPassedTasks: () => void;
    onPeek: IssueProps['onPeek'];
    onMembers: (lane: Lane, next?: string) => void;
@@ -109,7 +109,7 @@ export function GroupedIssuesView({ groups, projects, display, selectedPhase, in
             filters.search && t('search') + ' · ' + filters.search,
          ].filter(Boolean).join(' / ')}</p>}
          {inbox && inboxCoverageGap && <p>{t(sourceUnavailable ? 'inboxSourceOffline' : 'inboxSourcesMissing')}</p>}
-         {inbox && <Button size="xs" variant="outline" onClick={openAcceptance}>{t('inspectAcceptance')}</Button>}
+         {inbox && openAcceptance && <Button size="xs" variant="outline" onClick={openAcceptance}>{t('inspectAcceptance')}</Button>}
       </div>
    );
 

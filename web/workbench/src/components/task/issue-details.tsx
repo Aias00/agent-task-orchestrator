@@ -255,7 +255,7 @@ export default function IssueDetails({ detail, data, target, actionKey, parent, 
                               {' · '}{detail.productDecision ? t('deliveryManualAccepted') + ' · ' + detail.productDecision.receipt :
                                  t('criterionUnverified')}</p>
                            {detail.registeredReceipt && <p>{t('registeredProduct', { receipt: detail.registeredReceipt.receipt_id })}</p>}
-                           {card.kind === 'child' && <a className="underline" href={linkFor({ task_id: card.root_task_id, root_task_id: card.root_task_id })}>{t('inspectFinalMember')}</a>}
+                           {card.kind === 'child' && <a className="underline" href={linkFor({ task_source: card.task_source, task_id: card.root_task_id, root_task_id: card.root_task_id })}>{t('inspectFinalMember')}</a>}
                            <p>{t(detail.acceptanceEvidence?.released ? 'processReleaseWitnessed' : 'processReleaseUnknown')}</p>
                            {environment && <a className="underline" href={data.taskReadHref(card, '/evidence', {
                               section: environment.section, run_id: environment.run_id, source_instance: environment.source_instance,

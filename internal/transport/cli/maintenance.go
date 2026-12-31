@@ -5,6 +5,7 @@ import (
 	"flag"
 	"os"
 	"slices"
+	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
@@ -29,7 +30,8 @@ func RunStandalone(ctx context.Context, opts Options, argv []string) (int, bool)
 			}
 		default:
 			op := mapCommand(argv[0])
-			if os.Getenv(sourcesEnv) != "" && catalog.SourceControlNeedsSelector(op) {
+			if os.Getenv(sourcesEnv) != "" && (catalog.SourceControlNeedsSelector(op) ||
+				(op == ports.OpInputAdd || op == ports.OpReceiptAck) && selectsRemoteControl(argv[1:])) {
 				return runTaskCommand(ctx, opts, argv), true
 			}
 		}
@@ -171,4 +173,32 @@ func runWorktreeStorage(ctx context.Context, opts Options, argv []string) int {
 	}
 	result, err := host.ConfigureWorktreeStorage(ctx, host.LayoutFromEnv(), argv[0], path)
 	return emitValue(opts, result, err)
+}
+
+func selectsRemoteControl(argv []string) bool {
+	for i := 0; i < len(argv); i++ {
+		arg := argv[i]
+		if arg == "--" {
+			break
+		}
+		if arg == "-source" || arg == "--source" || strings.HasPrefix(arg, "-source=") || strings.HasPrefix(arg, "--source=") {
+			return true
+		}
+		if i == 0 && !strings.HasPrefix(arg, "-") && strings.Contains(arg, ":") {
+			return true
+		}
+		for _, flagName := range []string{"-task-id", "--task-id", "-child-task-id", "--child-task-id", "-parent-task-id", "--parent-task-id"} {
+			if arg == flagName && i+1 < len(argv) {
+				if strings.Contains(argv[i+1], ":") {
+					return true
+				}
+				i++
+				break
+			}
+			if val, ok := strings.CutPrefix(arg, flagName+"="); ok && strings.Contains(val, ":") {
+				return true
+			}
+		}
+	}
+	return false
 }

@@ -377,11 +377,17 @@ func (b *taskBrowser) serveWorkbenchAcceptance(w http.ResponseWriter, r *http.Re
 		switch r.PostForm.Get("action") {
 		case "login":
 			status := b.handleBrowserLogin(w, r, session, secure, ports.OpTaskSurface)
-			if status == http.StatusUnauthorized {
+			switch status {
+			case http.StatusUnauthorized:
 				page.Login = true
 				render(status, "个人凭据无效。")
-			}
-			if status != http.StatusOK {
+				return
+			case http.StatusTooManyRequests:
+				page.Login = true
+				render(status, "登录尝试过于频繁，请稍后重试。")
+				return
+			case http.StatusOK:
+			default:
 				return
 			}
 			http.Redirect(w, r, b.basePath+workbenchPath+"?"+query.Encode(), http.StatusSeeOther)

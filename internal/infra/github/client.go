@@ -49,13 +49,23 @@ type Client struct {
 // NewClient builds a client with a bounded timeout and no redirects.
 // The token is sent only over Authorization headers.
 func NewClient(token string, httpClient *http.Client) *Client {
+	noRedirect := func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
 	if httpClient == nil {
 		httpClient = &http.Client{
-			Timeout: 30 * time.Second,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
+			Timeout:       30 * time.Second,
+			CheckRedirect: noRedirect,
 		}
+	} else {
+		copied := *httpClient
+		if copied.CheckRedirect == nil {
+			copied.CheckRedirect = noRedirect
+		}
+		if copied.Timeout <= 0 {
+			copied.Timeout = 30 * time.Second
+		}
+		httpClient = &copied
 	}
 	return &Client{Token: token, APIBase: defaultAPIBase, HTTP: httpClient}
 }

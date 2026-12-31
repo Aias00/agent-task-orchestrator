@@ -484,6 +484,9 @@ func blobInLocalPack(ctx context.Context, root, common, oid string) (bool, error
 		found := false
 		scanner := bufio.NewScanner(pr)
 		for scanner.Scan() {
+			if found {
+				continue
+			}
 			fields := strings.Fields(scanner.Text())
 			if len(fields) >= 2 && fields[1] == oid {
 				found = true

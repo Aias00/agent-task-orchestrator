@@ -3,7 +3,7 @@ import { prefersReducedMotion, runViewTransition } from '@/lib/view-transition';
 import type { Translate } from '@/i18n/locale';
 
 export * from './github-logic';
-export { prefersReducedMotion, runViewTransition };
+export { runViewTransition };
 
 export function newIdempotencyKey(): string {
    if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID();

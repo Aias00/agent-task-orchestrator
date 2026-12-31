@@ -328,7 +328,7 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
 
                   {/* Radix Tabs + Frosted Glass Filter Dock */}
                   <Tabs value={tab} onValueChange={handleTabChange} className="space-y-4">
-                     <div className="gh-glass-dock flex flex-wrap items-center justify-between gap-3 rounded-2xl px-3 py-2.5 sm:px-4">
+                     <div className="gh-glass-panel flex flex-wrap items-center justify-between gap-3 rounded-2xl px-3 py-2.5 sm:px-4">
                         <TabsList className="h-8 bg-muted/70">
                            <TabsTrigger value="overview" className="text-xs sm:text-sm">{t('githubOverview')}</TabsTrigger>
                            <TabsTrigger value="items" className="text-xs sm:text-sm">{t('githubItems')}</TabsTrigger>

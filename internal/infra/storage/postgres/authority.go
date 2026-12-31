@@ -319,7 +319,7 @@ func (s *Store) admitTask(ctx context.Context, tx pgx.Tx, a ports.ClusterAdmissi
 		if err := record.VerifySpec(f.Spec); err != nil {
 			return empty, nil, err
 		}
-		preview, e := frozenPreview(f.Spec, f.RawSpec)
+		preview, e := record.FrozenPreview(f.Spec, f.RawSpec)
 		if e != nil {
 			return empty, nil, e
 		}
@@ -525,7 +525,7 @@ func (s *Store) AdmitCommand(ctx context.Context, a ports.ClusterAdmission) (out
 		if a.Kind.LaunchesStandalone() {
 			execution = &cmd.ID
 		}
-		effective, e := admissionPreview(t.frozen, cmd)
+		effective, e := record.AdmissionPreview(t.frozen, cmd)
 		if e != nil {
 			return e
 		}

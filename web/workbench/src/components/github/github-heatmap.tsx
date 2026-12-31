@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react';
+import { memo, useCallback, useMemo, useState } from 'react';
 import type { FocusEvent, MouseEvent } from 'react';
 import { Flame } from 'lucide-react';
 import type { GitHubHeatmapDay } from '@/data/board-data';
+import type { Translate } from '@/i18n/locale';
 import { useLocale } from '@/i18n/locale-provider';
 import {
    buildHeatmapGrid,
@@ -10,6 +11,8 @@ import {
    heatLevel,
    type HeatDimension,
 } from './github-helpers';
+
+type HeatmapCell = ReturnType<typeof buildHeatmapGrid>['cells'][number];
 
 const DIMENSIONS: readonly { key: HeatDimension; label: 'ghAllActivity' | 'ghCommits' | 'ghPrIssue' }[] = [
    { key: 'all', label: 'ghAllActivity' },
@@ -35,6 +38,58 @@ interface TooltipState {
    y: number;
    below: boolean;
 }
+
+const HEATMAP_TOOLTIP_ID = 'gh-heatmap-tooltip';
+
+const HeatmapCells = memo(function HeatmapCells({
+   cells,
+   dimension,
+   selectedDate,
+   t,
+   formatNumber,
+   onSelectDate,
+   onHover,
+   onFocus,
+   onLeave,
+}: {
+   cells: readonly HeatmapCell[];
+   dimension: HeatDimension;
+   selectedDate: string;
+   t: Translate;
+   formatNumber: (value: number) => string;
+   onSelectDate: (date: string) => void;
+   onHover: (event: MouseEvent<HTMLButtonElement>, cellDate: string, day?: GitHubHeatmapDay) => void;
+   onFocus: (event: FocusEvent<HTMLButtonElement>, cellDate: string, day?: GitHubHeatmapDay) => void;
+   onLeave: () => void;
+}) {
+   return (
+      <div className="grid flex-1 gap-[3px]"
+         style={{ gridAutoFlow: 'column', gridTemplateRows: 'repeat(7, minmax(0, 1fr))', gridAutoColumns: 'minmax(0, 1fr)' }}>
+         {cells.map((cell) => {
+            if (!cell.inYear) {
+               return <span key={cell.date} aria-hidden="true" className="aspect-square w-full rounded-[3px] opacity-0" />;
+            }
+            const count = heatCountForDimension(cell.day, dimension);
+            const level = heatLevel(count);
+            const isSelected = cell.date === selectedDate;
+            return (
+               <button key={cell.date} type="button"
+                  aria-label={t('ghHeatAria', { date: cell.date, count: formatNumber(count) })}
+                  aria-pressed={isSelected}
+                  onClick={() => onSelectDate(cell.date)}
+                  onMouseEnter={(event) => onHover(event, cell.date, cell.day)}
+                  onMouseLeave={onLeave}
+                  onFocus={(event) => onFocus(event, cell.date, cell.day)}
+                  onBlur={onLeave}
+                  className={`relative aspect-square w-full rounded-[3px] transition-[transform,box-shadow] duration-150 focus-visible:z-20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring hover:z-10 hover:scale-125 ${
+                     isSelected ? 'z-10 ring-2 ring-foreground ring-offset-1 ring-offset-background' : ''
+                  }`}
+                  style={{ backgroundColor: HEAT_VARS[level] }} />
+            );
+         })}
+      </div>
+   );
+});
 
 export function GitHubHeatmap({
    year,
@@ -79,7 +134,7 @@ export function GitHubHeatmap({
       };
    }, [locale]);
 
-   function openTip(target: HTMLElement, cellDate: string, day?: GitHubHeatmapDay) {
+   const openTip = useCallback((target: HTMLElement, cellDate: string, day?: GitHubHeatmapDay) => {
       const rect = target.getBoundingClientRect();
       const x = Math.min(Math.max(rect.left + rect.width / 2, 132), window.innerWidth - 132);
       const below = rect.top < 88;
@@ -93,15 +148,17 @@ export function GitHubHeatmap({
          y: below ? rect.bottom + 8 : rect.top - 8,
          below,
       });
-   }
+   }, [dimension]);
 
-   function handleHover(event: MouseEvent<HTMLButtonElement>, cellDate: string, day?: GitHubHeatmapDay) {
+   const handleHover = useCallback((event: MouseEvent<HTMLButtonElement>, cellDate: string, day?: GitHubHeatmapDay) => {
       openTip(event.currentTarget, cellDate, day);
-   }
+   }, [openTip]);
 
-   function handleFocus(event: FocusEvent<HTMLButtonElement>, cellDate: string, day?: GitHubHeatmapDay) {
+   const handleFocus = useCallback((event: FocusEvent<HTMLButtonElement>, cellDate: string, day?: GitHubHeatmapDay) => {
       openTip(event.currentTarget, cellDate, day);
-   }
+   }, [openTip]);
+
+   const handleLeave = useCallback(() => setTip(null), []);
 
    return (
       <section className="gh-spotlight-card rounded-2xl p-4 sm:p-5">
@@ -112,7 +169,7 @@ export function GitHubHeatmap({
                </span>
                <div>
                   <h2 className="text-sm font-semibold tracking-tight text-foreground">
-                     {t('githubActivity', { year: formatNumber(year) })}
+                     {t('githubActivity', { year: String(year) })}
                   </h2>
                   <p className="text-xs text-muted-foreground tabular-nums">
                      {t('ghYearLabel')} <strong className="font-semibold text-foreground">{formatNumber(stats.total)}</strong> {t('ghTimesUnit')}
@@ -147,7 +204,8 @@ export function GitHubHeatmap({
             </div>
          ) : (
             <>
-               <div role="region" tabIndex={0} aria-label={t('githubHeatmapRegion', { year: formatNumber(year) })}
+               <div role="region" tabIndex={0} aria-label={t('githubHeatmapRegion', { year: String(year) })}
+                  aria-describedby={tip ? HEATMAP_TOOLTIP_ID : undefined}
                   className="relative z-10 overflow-x-auto pb-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-lg">
                   <div className="min-w-[700px]">
                      {/* Month header aligned with exact week columns */}
@@ -176,31 +234,9 @@ export function GitHubHeatmap({
                            <span />
                         </div>
 
-                        <div className="grid flex-1 gap-[3px]"
-                           style={{ gridAutoFlow: 'column', gridTemplateRows: 'repeat(7, minmax(0, 1fr))', gridAutoColumns: 'minmax(0, 1fr)' }}>
-                           {layout.cells.map((cell) => {
-                              if (!cell.inYear) {
-                                 return <span key={cell.date} aria-hidden="true" className="aspect-square w-full rounded-[3px] opacity-0" />;
-                              }
-                              const count = heatCountForDimension(cell.day, dimension);
-                              const level = heatLevel(count);
-                              const isSelected = cell.date === selectedDate;
-                              return (
-                                 <button key={cell.date} type="button"
-                                    aria-label={t('ghHeatAria', { date: cell.date, count: formatNumber(count) })}
-                                    aria-pressed={isSelected}
-                                    onClick={() => onSelectDate(cell.date)}
-                                    onMouseEnter={(event) => handleHover(event, cell.date, cell.day)}
-                                    onMouseLeave={() => setTip(null)}
-                                    onFocus={(event) => handleFocus(event, cell.date, cell.day)}
-                                    onBlur={() => setTip(null)}
-                                    className={`relative aspect-square w-full rounded-[3px] transition-[transform,box-shadow] duration-150 focus-visible:z-20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring hover:z-10 hover:scale-125 ${
-                                       isSelected ? 'z-10 ring-2 ring-foreground ring-offset-1 ring-offset-background' : ''
-                                    }`}
-                                    style={{ backgroundColor: HEAT_VARS[level] }} />
-                              );
-                           })}
-                        </div>
+                        <HeatmapCells cells={layout.cells} dimension={dimension} selectedDate={selectedDate}
+                           t={t} formatNumber={formatNumber} onSelectDate={onSelectDate}
+                           onHover={handleHover} onFocus={handleFocus} onLeave={handleLeave} />
                      </div>
                   </div>
                </div>
@@ -221,12 +257,12 @@ export function GitHubHeatmap({
          )}
 
          {tip && (
-            <div role="tooltip"
+            <div id={HEATMAP_TOOLTIP_ID} role="tooltip"
                className="pointer-events-none fixed z-50 rounded-xl border border-border/80 bg-popover/95 px-3 py-2 text-xs text-popover-foreground shadow-lg backdrop-blur-md"
                style={{ left: tip.x, top: tip.y, transform: tip.below ? 'translate(-50%, 0)' : 'translate(-50%, -100%)' }}>
                <div className="font-semibold tabular-nums">{tip.date} · {t('ghDayTotal', { count: formatNumber(tip.total) })}</div>
                <div className="mt-1 flex items-center gap-2 text-[11px] text-muted-foreground tabular-nums">
-                  <span>Commits {formatNumber(tip.commits)}</span>
+                  <span>{t('ghCommits')} {formatNumber(tip.commits)}</span>
                   <span aria-hidden="true">·</span>
                   <span>PR {formatNumber(tip.prs)}</span>
                   <span aria-hidden="true">·</span>

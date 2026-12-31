@@ -26,7 +26,6 @@ type ParentDefinition struct {
 	Integration      *NodeID
 	FinalExecution   *NodeID
 	NodeRepositories map[NodeID]Repository
-	NodeCapabilities map[NodeID]DoctorReport
 	Document         JSONDocument
 	Digest           SHA256
 }

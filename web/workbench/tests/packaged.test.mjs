@@ -67,7 +67,7 @@ test('the shipped Vite page and manifest reference exactly the local hashed star
       assert.doesNotMatch(ref, /^(?:\/|[a-z][a-z\d+.-]*:)/i);
       assert.ok(files.has(posix.join(posix.dirname(cssFile), ref)), ref + ' missing from the package');
    }
-   const js = await readRelease(entry.file);
+   const js = (await Promise.all(expected.filter((file) => file.endsWith('.js')).map(readRelease))).join('\n');
    assert.match(js, /execution-board/);
    assert.match(js, /If-None-Match/);
    assert.ok(js.includes('https://github.com/Aias00/agent-task-orchestrator'));

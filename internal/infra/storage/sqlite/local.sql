@@ -192,6 +192,7 @@ CREATE TABLE IF NOT EXISTS events (
   created_at REAL NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_tasks_repo_updated ON tasks(repo_key, updated_at DESC, id);
 CREATE INDEX IF NOT EXISTS idx_runs_task ON runs(task_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_checks_task ON checks(task_id, run_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_checks_attempt ON checks(task_id,run_id,attempt,criterion_id) WHERE attempt IS NOT NULL;
@@ -199,5 +200,6 @@ CREATE INDEX IF NOT EXISTS idx_reviews_task ON reviews(task_id, run_id);
 CREATE INDEX IF NOT EXISTS idx_questions_task ON questions(task_id, state);
 CREATE INDEX IF NOT EXISTS idx_alerts_task ON watchdog_alerts(task_id, state);
 CREATE INDEX IF NOT EXISTS idx_notifications_state ON notifications(state, created_at);
+CREATE INDEX IF NOT EXISTS idx_notifications_task ON notifications(task_id);
 CREATE INDEX IF NOT EXISTS idx_events_task ON events(task_id, id);
 CREATE INDEX IF NOT EXISTS idx_events_task_kind ON events(task_id, kind, id);

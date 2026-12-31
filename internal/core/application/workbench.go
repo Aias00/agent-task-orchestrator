@@ -480,8 +480,6 @@ func (a *Projects) issueEffectVisible(ctx context.Context, tx ports.ProjectReadT
 	return false, nil
 }
 
-type IssueEffectRequest = ports.IssueEffectRequest
-
 type issueEffectIntent struct {
 	Issue     ports.IssueID
 	Target    ports.TaskTarget
@@ -495,7 +493,7 @@ const issueEffectOperation = "issue.native_action"
 // BeginIssueEffect binds an explicit request to one native key before sending
 // it. The digest binds the original arguments without copying human text into
 // the issue ledger. Recovery resubmits those same arguments to the authority.
-func (a *Projects) BeginIssueEffect(ctx context.Context, c ports.Caller, key ports.RequestKey, q IssueEffectRequest) (nativeKey ports.RequestKey, receipt *ports.IssueTaskEffect, err error) {
+func (a *Projects) BeginIssueEffect(ctx context.Context, c ports.Caller, key ports.RequestKey, q ports.IssueEffectRequest) (nativeKey ports.RequestKey, receipt *ports.IssueTaskEffect, err error) {
 	if err := a.AuthorizeIssueAction(ctx, c, q.Issue, q.Target, q.Operation); err != nil {
 		return "", nil, err
 	}
@@ -538,7 +536,7 @@ func (a *Projects) BeginIssueEffect(ctx context.Context, c ports.Caller, key por
 
 // FinishIssueEffect retains the sanitized receipt even if access changed
 // during the native call. Subsequent replies still check the current grants.
-func (a *Projects) FinishIssueEffect(ctx context.Context, c ports.Caller, key ports.RequestKey, q IssueEffectRequest, effect ports.IssueTaskEffect) error {
+func (a *Projects) FinishIssueEffect(ctx context.Context, c ports.Caller, key ports.RequestKey, q ports.IssueEffectRequest, effect ports.IssueTaskEffect) error {
 	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	write := a.issueWriter(q.Issue, c.Principal)

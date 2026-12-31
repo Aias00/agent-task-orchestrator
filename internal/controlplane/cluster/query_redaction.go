@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 
@@ -36,32 +37,40 @@ func publicDocument(doc ports.JSONDocument) ports.JSONDocument {
 	if len(doc) == 0 {
 		return nil
 	}
-	var obj map[string]json.RawMessage
-	if json.Unmarshal(doc, &obj) == nil && obj != nil {
-		for k, v := range obj {
-			switch strings.ToLower(k) {
-			case "path", "repo", "spec_directory", "root", "key", "repo_root", "repo_key", "worktree_path", "worktree", "previous_worktree", "cwd":
-				var value string
-				if json.Unmarshal(v, &value) == nil && strings.HasPrefix(value, "/") {
-					obj[k] = json.RawMessage(`"[host-path]"`)
+	trimmed := bytes.TrimSpace(doc)
+	if len(trimmed) == 0 {
+		return doc
+	}
+	switch trimmed[0] {
+	case '{':
+		var obj map[string]json.RawMessage
+		if json.Unmarshal(trimmed, &obj) == nil && obj != nil {
+			for k, v := range obj {
+				switch strings.ToLower(k) {
+				case "path", "repo", "spec_directory", "root", "key", "repo_root", "repo_key", "worktree_path", "worktree", "previous_worktree", "cwd":
+					var value string
+					if json.Unmarshal(v, &value) == nil && strings.HasPrefix(value, "/") {
+						obj[k] = json.RawMessage(`"[host-path]"`)
+						continue
+					}
+				case "recovery_token", "controller_token", "token_sha256", "origin_session_id", "native_thread_id", "native_turn_id", "quota_binding":
+					delete(obj, k)
 					continue
 				}
-			case "recovery_token", "controller_token", "token_sha256", "origin_session_id", "native_thread_id", "native_turn_id", "quota_binding":
-				delete(obj, k)
-				continue
+				obj[k] = publicDocument(v)
 			}
-			obj[k] = publicDocument(v)
+			data, _ := json.Marshal(obj)
+			return data
 		}
-		data, _ := json.Marshal(obj)
-		return data
-	}
-	var arr []json.RawMessage
-	if json.Unmarshal(doc, &arr) == nil && arr != nil {
-		for i, v := range arr {
-			arr[i] = publicDocument(v)
+	case '[':
+		var arr []json.RawMessage
+		if json.Unmarshal(trimmed, &arr) == nil && arr != nil {
+			for i, v := range arr {
+				arr[i] = publicDocument(v)
+			}
+			data, _ := json.Marshal(arr)
+			return data
 		}
-		data, _ := json.Marshal(arr)
-		return data
 	}
 	return doc
 }

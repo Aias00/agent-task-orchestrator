@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
@@ -139,35 +140,66 @@ func pruneBrowserRevocations(revoked map[string]revokedSession, cutoff map[ports
 }
 
 func compactBrowserRevocations(revoked map[string]revokedSession, cutoff map[ports.PrincipalID]int64) {
+	if len(revoked) < maxBrowserRevocations {
+		return
+	}
+	type nonceEntry struct {
+		nonce    string
+		issuedNS int64
+	}
+	buckets := make(map[ports.PrincipalID][]nonceEntry)
+	for nonce, entry := range revoked {
+		buckets[entry.principal] = append(buckets[entry.principal], nonceEntry{nonce: nonce, issuedNS: entry.issuedNS})
+	}
+	for principal, entries := range buckets {
+		slices.SortFunc(entries, func(a, b nonceEntry) int {
+			if a.issuedNS < b.issuedNS {
+				return -1
+			}
+			if a.issuedNS > b.issuedNS {
+				return 1
+			}
+			return 0
+		})
+		buckets[principal] = entries
+	}
 	for len(revoked) >= maxBrowserRevocations {
 		// Compact the principal holding the most revocations into a per-principal
 		// cutoff so evicted logged-out cookies remain rejected until expiry.
-		counts := make(map[ports.PrincipalID]int)
-		earliest := make(map[ports.PrincipalID]int64)
-		for _, entry := range revoked {
-			counts[entry.principal]++
-			if prev, ok := earliest[entry.principal]; !ok || entry.issuedNS < prev {
-				earliest[entry.principal] = entry.issuedNS
-			}
-		}
 		var victim ports.PrincipalID
-		for principal, count := range counts {
-			if victim == "" || count > counts[victim] ||
-				(count == counts[victim] && (earliest[principal] < earliest[victim] ||
-					(earliest[principal] == earliest[victim] && principal < victim))) {
+		victimCount := 0
+		var victimEarliest int64
+		for principal, entries := range buckets {
+			count := len(entries)
+			if count == 0 {
+				continue
+			}
+			earliest := entries[0].issuedNS
+			if victim == "" || count > victimCount ||
+				(count == victimCount && (earliest < victimEarliest ||
+					(earliest == victimEarliest && principal < victim))) {
 				victim = principal
+				victimCount = count
+				victimEarliest = earliest
 			}
 		}
 		if victim == "" {
 			return
 		}
-		if cut := earliest[victim]; cut > cutoff[victim] {
-			cutoff[victim] = cut
+		if victimEarliest > cutoff[victim] {
+			cutoff[victim] = victimEarliest
 		}
-		for nonce, entry := range revoked {
-			if entry.principal == victim && entry.issuedNS <= cutoff[victim] {
-				delete(revoked, nonce)
-			}
+		cut := cutoff[victim]
+		entries := buckets[victim]
+		i := 0
+		for i < len(entries) && entries[i].issuedNS <= cut {
+			delete(revoked, entries[i].nonce)
+			i++
+		}
+		if i >= len(entries) {
+			delete(buckets, victim)
+		} else {
+			buckets[victim] = entries[i:]
 		}
 	}
 }

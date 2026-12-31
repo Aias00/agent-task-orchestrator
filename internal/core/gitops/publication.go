@@ -41,6 +41,8 @@ func delta(before, after entries) []ports.DiffFile {
 
 type GuardrailViolation struct{ Rule, Path, Change string }
 
+var guardrailChangeNames = map[string]string{"A": "added", "D": "deleted", "M": "modified"}
+
 func GuardrailViolations(rules ports.Guardrails, rows []ports.DiffFile) []GuardrailViolation {
 	violations := make([]GuardrailViolation, 0)
 	for _, row := range rows {
@@ -55,8 +57,7 @@ func GuardrailViolations(rules ports.Guardrails, rows []ports.DiffFile) []Guardr
 			}
 			for _, prefix := range rule.dirs {
 				if row.Path == prefix || strings.HasPrefix(row.Path, prefix+"/") {
-					change := map[string]string{"A": "added", "D": "deleted", "M": "modified"}[row.Status]
-					violations = append(violations, GuardrailViolation{rule.name, row.Path, change})
+					violations = append(violations, GuardrailViolation{rule.name, row.Path, guardrailChangeNames[row.Status]})
 					break
 				}
 			}

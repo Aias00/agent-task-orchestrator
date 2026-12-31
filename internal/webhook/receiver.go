@@ -74,8 +74,13 @@ func OpenReceiver(ctx context.Context, configPath string, options ServeOptions) 
 	if cfg.github != nil {
 		r.github, err = openGitHubReceiver(db, cfg.github, ato, cfg.token, cfg.taskWebURL, time.Now)
 		if err != nil {
+			_ = db.close()
 			return nil, err
 		}
+		if options.Transport != nil {
+			r.github.writer.client.Transport = options.Transport
+		}
+		r.providerClients = append(r.providerClients, r.github.writer.client)
 	}
 	return r, nil
 }

@@ -512,10 +512,6 @@ func (r LocalNodeRuntime) ReconcileStandalone(ctx context.Context, t ports.Clust
 			return receipt.State, nil, data, err
 		}
 		receipt.Task = publicTask(t.Task)
-		if receipt.State == ports.EffectNotIssued {
-			data, err := failureReceipt(ports.ErrLaunchFailed)
-			return receipt.State, nil, data, err
-		}
 		data, err := controlEnvelope(t, *receipt)
 		return receipt.State, nil, data, err
 	default:

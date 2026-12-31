@@ -11,7 +11,7 @@ export interface TopologyNode {
    incomplete: boolean;
 }
 
-export interface TopologyEdge {
+interface TopologyEdge {
    from: string;
    to: string;
    kind: 'dependency' | 'integration';

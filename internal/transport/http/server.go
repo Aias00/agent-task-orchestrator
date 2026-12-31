@@ -164,13 +164,24 @@ func (s *Service) NewHandler() http.Handler {
 }
 
 func (s *Service) wrapMCP(next http.Handler, build func(*gateway.Gateway, auth.Config, bool) (http.Handler, error)) http.Handler {
+	type cachedMCPHandler struct {
+		gen     uint64
+		handler http.Handler
+	}
+	var cached atomic.Pointer[cachedMCPHandler]
 	var mu sync.Mutex
 	var cfg auth.Config
 	var active http.Handler
 	handlerFor := func(pinned auth.Config) (http.Handler, error) {
+		gen := pinned.Generation()
+		if gen > 0 {
+			if entry := cached.Load(); entry != nil && entry.gen == gen {
+				return entry.handler, nil
+			}
+		}
 		mu.Lock()
 		defer mu.Unlock()
-		if active != nil && reflect.DeepEqual(cfg, pinned) {
+		if active != nil && (gen > 0 && cfg.Generation() == gen || gen == 0 && cfg.Generation() == 0 && reflect.DeepEqual(cfg, pinned)) {
 			return active, nil
 		}
 		handler, err := build(s.Gateway, pinned, s.Cluster)
@@ -178,6 +189,9 @@ func (s *Service) wrapMCP(next http.Handler, build func(*gateway.Gateway, auth.C
 			return nil, err
 		}
 		cfg, active = pinned, handler
+		if gen > 0 {
+			cached.Store(&cachedMCPHandler{gen: gen, handler: handler})
+		}
 		return handler, nil
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -422,10 +436,6 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 	if rt.Operation == ports.OpExecutionBoard {
 		sequence = s.nextBoardSequence()
 	}
-	switch rt.Operation {
-	case ports.OpSubmit, ports.OpValidate, ports.OpStatus, ports.OpFeishuAccess, ports.OpBoardNotificationRead, ports.OpBoardNotificationRoute, ports.OpBoardNotificationSend:
-		ctx = auth.WithNotificationConfig(ctx, s.currentConfig)
-	}
 	call := s.Gateway.Call
 	if board {
 		call = s.Gateway.CallBoard
@@ -647,10 +657,6 @@ func (s *Service) writeAndRecord(w http.ResponseWriter, res envelope.Result, sta
 		code = res.Error.Code
 	}
 	s.recordTelemetry(op, status, elapsed, code)
-}
-
-func openAPIDocument(ops map[ports.Operation]catalog.OperationMeta, cluster bool) (map[string]any, error) {
-	return surfaceDocument(ops, cluster, false, false)
 }
 
 func surfaceDocument(ops map[ports.Operation]catalog.OperationMeta, cluster, unified, board bool) (map[string]any, error) {

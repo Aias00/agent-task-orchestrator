@@ -91,7 +91,7 @@ export function TakeoverEvidence({ detail, data, row, session }: {
       {run && environment && <a className="underline" href={data.taskReadHref(card, '/evidence', {
          section: environment.section, run_id: run, source_instance: environment.source_instance,
       })}>{t('takeoverRunEnvironment')}</a>}
-      <WorkerEnvironment data={data} repo={detail.repository ?? ''} node={card.node ?? ''} cluster={session.cluster}
+      <WorkerEnvironment data={data} repo={detail.repository ?? ''} node={card.node ?? ''} source={card.task_source} cluster={session.cluster}
          refreshVersion={session.revision} taskRun={{ task: card.task_id, run: run ?? '' }} />
       <p>{t('takeoverOperations', { actions: actions.length ? formatList(actions) :
          t(session.control || session.answer ? 'takeoverInspect' : 'boardReadOnly') })}</p>

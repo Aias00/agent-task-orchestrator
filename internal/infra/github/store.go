@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS github_project_items (
 	url TEXT NOT NULL DEFAULT '',
 	updated_at TEXT NOT NULL DEFAULT ''
 );
+CREATE INDEX IF NOT EXISTS idx_github_project_items_repo ON github_project_items(repo_full_name);
 CREATE TABLE IF NOT EXISTS github_daily_activities (
 	activity_id TEXT PRIMARY KEY,
 	repo_full_name TEXT NOT NULL,
@@ -401,6 +402,35 @@ func (s *Store) Items(ctx context.Context, fullNames []string) ([]Item, error) {
 			it.Labels = []string{}
 		}
 		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) HeatmapBetween(ctx context.Context, fullNames []string, fromDate, toDate string) ([]HeatmapDay, error) {
+	if len(fullNames) == 0 {
+		return []HeatmapDay{}, nil
+	}
+	args := append(anySlice(fullNames), fromDate, toDate)
+	q := `SELECT activity_date, COUNT(*),
+		SUM(CASE WHEN activity_type = 'commit' THEN 1 ELSE 0 END),
+		SUM(CASE WHEN activity_type = 'pr' THEN 1 ELSE 0 END),
+		SUM(CASE WHEN activity_type = 'issue' THEN 1 ELSE 0 END)
+		FROM github_daily_activities
+		WHERE repo_full_name IN (` + placeholders(len(fullNames)) + `)
+		AND activity_date != '' AND activity_date >= ? AND activity_date <= ?
+		GROUP BY activity_date ORDER BY activity_date ASC`
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []HeatmapDay{}
+	for rows.Next() {
+		var d HeatmapDay
+		if err := rows.Scan(&d.Date, &d.Count, &d.Commits, &d.PRs, &d.Issues); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
 	}
 	return out, rows.Err()
 }

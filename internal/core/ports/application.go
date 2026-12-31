@@ -516,10 +516,8 @@ type AgentBinding struct {
 }
 
 type SubmissionOrigin struct {
-	Kind           string
-	SessionID      *string
-	OriginalModel  *string
-	OriginalEffort *string
+	Kind      string
+	SessionID *string
 }
 
 const ReviewBudgetQuestion = "review_budget"

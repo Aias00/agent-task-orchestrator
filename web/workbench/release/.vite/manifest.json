@@ -1,26 +1,79 @@
 {
-  "ato-favicon.png": {
-    "file": "assets/ato-favicon-Bm81MR3o.png",
-    "src": "ato-favicon.png"
+  "_button-CNrM5xgQ.js": {
+    "file": "assets/button-CNrM5xgQ.js",
+    "name": "button",
+    "imports": [
+      "_rolldown-runtime-WkwZ5CU-.js",
+      "_vendor-Bq1IwaXd.js"
+    ]
   },
-  "index.html": {
-    "file": "assets/index-DNhSw9bu.js",
-    "name": "index",
-    "src": "index.html",
-    "isEntry": true,
-    "dynamicImports": [
-      "src/components/task/execution-topology.tsx",
-      "src/components/github/github-view.tsx",
-      "src/components/board/goals-brief.tsx",
-      "src/components/board/insights-panel.tsx"
+  "_execution-labels-Lb_5AvP2.js": {
+    "file": "assets/execution-labels-Lb_5AvP2.js",
+    "name": "execution-labels",
+    "imports": [
+      "_button-CNrM5xgQ.js"
+    ]
+  },
+  "_rolldown-runtime-WkwZ5CU-.js": {
+    "file": "assets/rolldown-runtime-WkwZ5CU-.js",
+    "name": "rolldown-runtime"
+  },
+  "_standalone-delivery-DJ-3hDuz.js": {
+    "file": "assets/standalone-delivery-DJ-3hDuz.js",
+    "name": "standalone-delivery",
+    "imports": [
+      "_button-CNrM5xgQ.js"
+    ]
+  },
+  "_task-data-DPrTVUuT.js": {
+    "file": "assets/task-data-DPrTVUuT.js",
+    "name": "task-data",
+    "imports": [
+      "_button-CNrM5xgQ.js",
+      "_standalone-delivery-DJ-3hDuz.js"
+    ]
+  },
+  "_vendor-Bq1IwaXd.js": {
+    "file": "assets/vendor-Bq1IwaXd.js",
+    "name": "vendor",
+    "imports": [
+      "_rolldown-runtime-WkwZ5CU-.js"
     ],
     "assets": [
-      "assets/ato-favicon-Bm81MR3o.png",
       "assets/geist-cyrillic-ext-wght-normal-DjL33-gN.woff2",
       "assets/geist-cyrillic-wght-normal-BEAKL7Jp.woff2",
       "assets/geist-vietnamese-wght-normal-6IgcOCM7.woff2",
       "assets/geist-latin-ext-wght-normal-DC-KSUi6.woff2",
       "assets/geist-latin-wght-normal-BgDaEnEv.woff2"
+    ]
+  },
+  "ato-favicon.png": {
+    "file": "assets/ato-favicon-Bm81MR3o.png",
+    "src": "ato-favicon.png"
+  },
+  "index.html": {
+    "file": "assets/index-CjIy14Y7.js",
+    "name": "index",
+    "src": "index.html",
+    "isEntry": true,
+    "imports": [
+      "_rolldown-runtime-WkwZ5CU-.js",
+      "_vendor-Bq1IwaXd.js",
+      "_button-CNrM5xgQ.js",
+      "_execution-labels-Lb_5AvP2.js",
+      "_task-data-DPrTVUuT.js",
+      "_standalone-delivery-DJ-3hDuz.js"
+    ],
+    "dynamicImports": [
+      "src/components/task/execution-topology.tsx",
+      "src/components/github/github-view.tsx",
+      "src/components/board/goals-brief.tsx",
+      "src/components/board/insights-panel.tsx",
+      "src/components/task/review-evidence.tsx",
+      "src/components/task/peek.tsx"
+    ],
+    "assets": [
+      "assets/ato-favicon-Bm81MR3o.png"
     ]
   },
   "node_modules/@fontsource-variable/geist/files/geist-cyrillic-ext-wght-normal.woff2": {
@@ -44,43 +97,84 @@
     "src": "node_modules/@fontsource-variable/geist/files/geist-vietnamese-wght-normal.woff2"
   },
   "src/components/board/goals-brief.tsx": {
-    "file": "assets/goals-brief-CIFDBTgV.js",
+    "file": "assets/goals-brief-BhY-Zg-W.js",
     "name": "goals-brief",
     "src": "src/components/board/goals-brief.tsx",
     "isDynamicEntry": true,
     "imports": [
-      "index.html"
+      "_rolldown-runtime-WkwZ5CU-.js",
+      "_vendor-Bq1IwaXd.js",
+      "_button-CNrM5xgQ.js",
+      "index.html",
+      "_execution-labels-Lb_5AvP2.js",
+      "_standalone-delivery-DJ-3hDuz.js"
     ]
   },
   "src/components/board/insights-panel.tsx": {
-    "file": "assets/insights-panel-BDDhEVeK.js",
+    "file": "assets/insights-panel-z9JZpwrk.js",
     "name": "insights-panel",
     "src": "src/components/board/insights-panel.tsx",
     "isDynamicEntry": true,
     "imports": [
+      "_rolldown-runtime-WkwZ5CU-.js",
+      "_vendor-Bq1IwaXd.js",
+      "_button-CNrM5xgQ.js",
       "index.html"
     ]
   },
   "src/components/github/github-view.tsx": {
-    "file": "assets/github-view-DIaxd7vH.js",
+    "file": "assets/github-view-DS5sXZIY.js",
     "name": "github-view",
     "src": "src/components/github/github-view.tsx",
     "isDynamicEntry": true,
     "imports": [
+      "_rolldown-runtime-WkwZ5CU-.js",
+      "_vendor-Bq1IwaXd.js",
+      "_button-CNrM5xgQ.js",
       "index.html"
     ]
   },
   "src/components/task/execution-topology.tsx": {
-    "file": "assets/execution-topology-CVCmsGhe.js",
+    "file": "assets/execution-topology-Od6Sd-2l.js",
     "name": "execution-topology",
     "src": "src/components/task/execution-topology.tsx",
     "isDynamicEntry": true,
     "imports": [
+      "_rolldown-runtime-WkwZ5CU-.js",
+      "_vendor-Bq1IwaXd.js",
+      "_button-CNrM5xgQ.js",
+      "_task-data-DPrTVUuT.js",
+      "_execution-labels-Lb_5AvP2.js",
       "index.html"
     ]
   },
+  "src/components/task/peek.tsx": {
+    "file": "assets/peek-CtKyvYgr.js",
+    "name": "peek",
+    "src": "src/components/task/peek.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_execution-labels-Lb_5AvP2.js",
+      "_button-CNrM5xgQ.js",
+      "_vendor-Bq1IwaXd.js",
+      "index.html"
+    ]
+  },
+  "src/components/task/review-evidence.tsx": {
+    "file": "assets/review-evidence-DlKOQoOl.js",
+    "name": "review-evidence",
+    "src": "src/components/task/review-evidence.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_rolldown-runtime-WkwZ5CU-.js",
+      "_vendor-Bq1IwaXd.js",
+      "_button-CNrM5xgQ.js",
+      "index.html",
+      "_task-data-DPrTVUuT.js"
+    ]
+  },
   "style.css": {
-    "file": "assets/style-qgqqqikz.css",
+    "file": "assets/style-vM7cXxJb.css",
     "src": "style.css"
   }
 }

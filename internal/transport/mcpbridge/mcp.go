@@ -29,8 +29,19 @@ var describeOperations = contract.Operations
 // NewHTTP returns a Streamable HTTP handler with per-principal server instances.
 func NewHTTP(gw *gateway.Gateway, cfg auth.Config, cluster bool) (http.Handler, error) {
 	servers := map[ports.PrincipalID]*mcpsdk.Server{}
+	descriptionsCache := map[bool][]contract.OperationDescription{}
 	for name, principal := range cfg.Principals {
-		server, err := configuredServer(gw, principal, ingress.MCPHTTP, cluster, cfg.ExecutionBoardEnabled)
+		effectiveCluster := cluster || principal.Authority == ports.ClusterAuthority
+		descriptions, ok := descriptionsCache[effectiveCluster]
+		if !ok {
+			var err error
+			descriptions, err = describeOperations(effectiveCluster, true)
+			if err != nil {
+				return nil, fmt.Errorf("build MCP HTTP server for %q: load MCP operation schemas: %w", name, err)
+			}
+			descriptionsCache[effectiveCluster] = descriptions
+		}
+		server, err := configuredServerWithDescriptions(gw, principal, ingress.MCPHTTP, effectiveCluster, cfg.ExecutionBoardEnabled, descriptions)
 		if err != nil {
 			return nil, fmt.Errorf("build MCP HTTP server for %q: %w", name, err)
 		}
@@ -70,17 +81,22 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 }
 
 func configuredServer(gw *gateway.Gateway, principal auth.Principal, transport string, cluster, board bool) (*mcpsdk.Server, error) {
+	cluster = cluster || principal.Authority == ports.ClusterAuthority
+	descriptions, err := describeOperations(cluster, true)
+	if err != nil {
+		return nil, fmt.Errorf("load MCP operation schemas: %w", err)
+	}
+	return configuredServerWithDescriptions(gw, principal, transport, cluster, board, descriptions)
+}
+
+func configuredServerWithDescriptions(gw *gateway.Gateway, principal auth.Principal, transport string, cluster, board bool, descriptions []contract.OperationDescription) (*mcpsdk.Server, error) {
+	var err error
 	impl := &mcpsdk.Implementation{Name: "ato", Version: "go-transport"}
 	srv := mcpsdk.NewServer(impl, &mcpsdk.ServerOptions{
 		Instructions: "Validation previews effective settings and starts no worker. Poll status after submission. " +
 			"Human answers require human authority. Execution uses the Observer-only policy.",
 	})
 	caller := auth.NetworkCaller(principal, ports.OriginMCP, principal.Authority)
-	cluster = cluster || principal.Authority == ports.ClusterAuthority
-	descriptions, err := describeOperations(cluster, true)
-	if err != nil {
-		return nil, fmt.Errorf("load MCP operation schemas: %w", err)
-	}
 	schemas := make(map[ports.Operation]json.RawMessage, len(descriptions))
 	for _, description := range descriptions {
 		schemas[description.Operation] = description.Schema
@@ -157,9 +173,15 @@ func configuredServer(gw *gateway.Gateway, principal auth.Principal, transport s
 				err = &ports.APIError{Code: ports.ErrUsage}
 			}
 			if err == nil {
+				deadline := time.Duration(0)
 				if timeout := catalog.WorkerVersionTimeout(operation, args["refresh"] == true); timeout > 0 {
+					deadline = timeout + 10*time.Second
+				} else if operation == ports.OpGithubSync {
+					deadline = 95 * time.Second
+				}
+				if deadline > 0 {
 					if extend, ok := ctx.Value(toolWriteDeadline{}).(func(time.Time) error); ok {
-						_ = extend(time.Now().Add(timeout + 10*time.Second))
+						_ = extend(time.Now().Add(deadline))
 					}
 				}
 				return toolResult(gw.Call(ctx, caller, operation, args)), nil

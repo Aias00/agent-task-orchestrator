@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS ato_cluster.commands (
 CREATE INDEX IF NOT EXISTS cluster_commands_pending ON ato_cluster.commands(task_id, seq)
  WHERE state IN ('pending','dispatch_unknown');
 CREATE INDEX IF NOT EXISTS cluster_tasks_node ON ato_cluster.tasks(node_id) WHERE reserved;
+CREATE INDEX IF NOT EXISTS cluster_tasks_repo ON ato_cluster.tasks(repo, task_id);
 CREATE TABLE IF NOT EXISTS ato_cluster.requests (
  cluster_id text NOT NULL, principal text NOT NULL, operation text NOT NULL, request_id text NOT NULL,
  digest text NOT NULL, receipt jsonb NOT NULL,

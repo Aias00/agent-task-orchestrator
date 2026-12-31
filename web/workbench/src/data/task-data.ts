@@ -457,7 +457,7 @@ async function readSelectedUsage(data: WorkbenchData, target: Target, run: strin
    return page;
 }
 
-export function handoffs(planned: Dependency[], waiting: Dependency[], pins: DependencyPin[]): Handoff[] {
+function handoffs(planned: Dependency[], waiting: Dependency[], pins: DependencyPin[]): Handoff[] {
    const edges = new Map<string, Handoff>();
    const key = (edge: Dependency) => edge.upstream_task_id || edge.upstream_key;
    for (const edge of planned) {

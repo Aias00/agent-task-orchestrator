@@ -95,13 +95,7 @@ func (b *taskBrowser) serveBoard(w http.ResponseWriter, r *http.Request) {
 	status, message := http.StatusOK, ""
 	switch r.Method {
 	case http.MethodPost:
-		if !isFormURLEncoded(r) {
-			http.Error(w, "Bad request", http.StatusBadRequest)
-			return
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, min(cfg.MaxBodyBytes, 32<<10))
-		if err := r.ParseForm(); err != nil {
-			http.Error(w, "Bad request", http.StatusBadRequest)
+		if !prepareBrowserRequest(w, r, cfg.MaxBodyBytes, false) {
 			return
 		}
 		secure := strings.HasPrefix(r.Header.Get("Origin"), "https://")

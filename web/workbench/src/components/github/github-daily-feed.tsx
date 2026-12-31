@@ -17,6 +17,7 @@ import {
    DEFAULT_REPO_COLOR,
    formatClock,
    formatWeekday,
+   heatCountForDimension,
    safeExternalUrl,
    type HeatDimension,
 } from './github-helpers';
@@ -114,10 +115,10 @@ export function GitHubDailyFeed({
    const latestActiveDate = useMemo(() => {
       let latest = '';
       for (const day of heatmap) {
-         if (day.count > 0 && day.date !== date && day.date > latest) latest = day.date;
+         if (heatCountForDimension(day, dimension) > 0 && day.date !== date && day.date > latest) latest = day.date;
       }
       return latest;
-   }, [heatmap, date]);
+   }, [heatmap, date, dimension]);
 
    return (
       <section className="gh-glass-panel rounded-2xl p-4 sm:p-5">

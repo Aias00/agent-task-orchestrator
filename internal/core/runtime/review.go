@@ -551,20 +551,31 @@ func (r *execution) reviewDispatchRef(ctx context.Context, detail map[string]any
 	if err != nil {
 		return ref, err
 	}
-	call, cancel := short(ctx)
-	defer cancel()
-	events, err := r.engine.Rows.Events(call, r.binding.Task.ID, nil, 200)
-	if err != nil {
-		return ref, err
-	}
-	for _, e := range events {
-		if e.Kind != "verification_dispatch_open" || !ports.Equal(e.Ref.RunID, &r.binding.RunID) {
-			continue
+	var cursor *ports.EventID
+	for {
+		call, cancel := short(ctx)
+		events, err := r.engine.Rows.Events(call, r.binding.Task.ID, cursor, 200)
+		cancel()
+		if err != nil {
+			return ref, err
 		}
-		doc, err := contract.CanonicalJSON(e.Detail)
-		if err == nil && string(doc) == string(expected) {
-			ref = e.Ref
+		if len(events) == 0 {
+			break
 		}
+		for _, e := range events {
+			if e.Kind != "verification_dispatch_open" || !ports.Equal(e.Ref.RunID, &r.binding.RunID) {
+				continue
+			}
+			doc, err := contract.CanonicalJSON(e.Detail)
+			if err == nil && string(doc) == string(expected) {
+				ref = e.Ref
+			}
+		}
+		if len(events) < 200 {
+			break
+		}
+		last := events[len(events)-1].Ref.ID
+		cursor = &last
 	}
 	if ref.ID == 0 {
 		return ref, invalid(ports.ErrInvalidEvidence)

@@ -219,11 +219,13 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (out port
 			passed := code == platform.OK && exit == 0
 			receipt.Invocations = append(receipt.Invocations, ports.CheckInvocation{Argv: argv, ExitCode: exit, Passed: passed})
 			excerpts = append(excerpts, excerpt(combined, secrets))
-			product, err = c.Products.Snapshot(ctx, wt)
-			if err != nil {
-				return out, err
+			if !snapshotFresh {
+				product, err = c.Products.Snapshot(ctx, wt)
+				if err != nil {
+					return out, err
+				}
+				snapshotFresh = true
 			}
-			snapshotFresh = true
 			if product.ID != *req.Snapshot || product.Base != wt.Base {
 				receipt.Proof.Binding.ProductID = nil
 				changed = true

@@ -97,32 +97,40 @@ function WorkerRow({ row, name, stale }: { row: WorkerDiagnostic; name: MessageK
    </details>;
 }
 
-export function WorkerEnvironment({ data, node, repo, cluster = true, refreshVersion, snapshotSequence, taskRun }: {
-   data: WorkbenchData; node: string; repo: string; cluster?: boolean; refreshVersion: number; snapshotSequence?: number; taskRun?: { task: string; run: string };
+export function WorkerEnvironment({ data, node, repo, source: explicitSource, cluster = true, refreshVersion, snapshotSequence, taskRun }: {
+   data: WorkbenchData; node: string; repo: string; source?: string; cluster?: boolean; refreshVersion: number; snapshotSequence?: number; taskRun?: { task: string; run: string };
 }) {
    const { t, formatTime } = useLocale();
+   const [open, setOpen] = useState(false);
    const [response, setResponse] = useState<{
       data: WorkbenchData; request: string; inventory?: NodeInventory; error?: MessageKey;
    }>();
    const selected = node.trim();
    // Recheck visibility before showing another node's evidence. The board
    // snapshot can stay the same while the operator's node grants change.
-   const request = JSON.stringify([selected, refreshVersion, snapshotSequence, taskRun?.task, taskRun?.run]);
-   const needsInventory = cluster && Boolean(selected);
-   const source = selected.includes(':') ? selected.split(':', 1)[0] : undefined;
+   const source = explicitSource || (selected.includes(':') ? selected.split(':', 1)[0] : undefined);
+   const request = JSON.stringify([selected, source, refreshVersion, snapshotSequence, taskRun?.task, taskRun?.run]);
+   const needsInventory = open && cluster && Boolean(selected);
    useEffect(() => {
       if (!needsInventory) return;
       const controller = new AbortController();
-      void data.readWorkerNodes(controller.signal, source).then((inventory) => {
-         if (!controller.signal.aborted) setResponse({ data, request, inventory });
-      }, (error) => {
-         if (!controller.signal.aborted) setResponse({ data, request,
-            error: isAccessDenied(error) ? 'workerEvidenceDenied' : 'workerEnvironmentMissing' });
-      });
-      return () => controller.abort();
+      const timer = setTimeout(() => {
+         void data.readWorkerNodes(controller.signal, source).then((inventory) => {
+            if (!controller.signal.aborted) setResponse({ data, request, inventory });
+         }, (error) => {
+            if (!controller.signal.aborted) setResponse({ data, request,
+               error: isAccessDenied(error) ? 'workerEvidenceDenied' : 'workerEnvironmentMissing' });
+         });
+      }, 200);
+      return () => {
+         clearTimeout(timer);
+         controller.abort();
+      };
    }, [data, needsInventory, request, source]);
    const current = response?.data === data && response.request === request ? response : undefined;
-   const record = current?.inventory?.nodes?.find(({ node_id, node_ref }) => (node_ref ?? node_id) === selected);
+   const qualifiedSelected = source && !selected.includes(':') ? `${source}:${selected}` : selected;
+   const record = current?.inventory?.nodes?.find(({ node_id, node_ref }) =>
+      (node_ref ?? node_id) === selected || (node_ref ?? node_id) === qualifiedSelected || node_id === selected);
    const stale = record?.current === false;
    const heartbeat = evidenceTime(record?.heartbeat_at);
    const incomplete = Boolean(taskRun && record && (record.current == null || !heartbeat));
@@ -132,11 +140,11 @@ export function WorkerEnvironment({ data, node, repo, cluster = true, refreshVer
    const receipts = diagnostics?.run_receipts?.filter(row => !taskRun || row.task_id === taskRun.task && row.run_id === taskRun.run);
    const rows = diagnostics?.workers?.slice(0, 6) ?? [];
    const note = !cluster ? 'workerLocalInventoryMissing' : !selected ? 'workerChooseNode'
-      : !current ? 'workerEvidenceLoading' : current.error ?? (!diagnostics ? 'workerEnvironmentMissing' : undefined);
+      : !open ? undefined : !current ? 'workerEvidenceLoading' : current.error ?? (!diagnostics ? 'workerEnvironmentMissing' : undefined);
    const summary = [t('workerEnvironment'), record && t(stale ? 'workerNodeStale' : incomplete ? 'unknown' : record.ready === true ? 'workerNodeReady'
       : record.ready === false ? 'workerNodeNotReady' : 'unknown'), at && formatTime(at)].filter(Boolean).join(' · ');
 
-   return <details className="min-w-0 rounded border p-2 text-xs [overflow-wrap:anywhere]">
+   return <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)} className="min-w-0 rounded border p-2 text-xs [overflow-wrap:anywhere]">
       <summary className="cursor-pointer font-medium focus-visible:outline-2 focus-visible:outline-ring">{summary}</summary>
       <div className="space-y-2 pt-2">
          {record && <p>{t(heartbeat ? 'workerNodeSnapshot' : 'workerNodeObservation')}{at && ' · ' + formatTime(at)}</p>}

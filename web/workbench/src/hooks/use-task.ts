@@ -8,6 +8,7 @@ interface State {
    key?: string;
    actionKey?: string;
    binding?: string;
+   baseRequest?: string;
    request?: string;
    data?: WorkbenchData;
    detail?: TaskDetail;
@@ -18,7 +19,9 @@ interface State {
 export function useTask(data: WorkbenchData | undefined, target: Target | undefined, refreshVersion: number, preview: boolean, sequence?: number, sort?: TemporalSort) {
    const key = target && JSON.stringify([target.task_source, target.root_task_id, target.task_id, target.run_id, target.generation, target.occurrence_id]);
    const [revision, setRevision] = useState(0);
-   const request = JSON.stringify([key, refreshVersion, preview, sequence, sort, revision]);
+   const [pollTick, setPollTick] = useState(0);
+   const baseRequest = JSON.stringify([key, refreshVersion, preview, sequence, sort, revision]);
+   const request = JSON.stringify([baseRequest, pollTick]);
    const [state, setState] = useState<State>({});
    const recheckAccess = useCallback(() => {
       setState({});
@@ -49,7 +52,7 @@ export function useTask(data: WorkbenchData | undefined, target: Target | undefi
       // selected root and its evidence directly, even without activity support.
       function scheduleRefresh() {
          if (preview || abort.signal.aborted || typeof document === 'undefined' || document.hidden) return;
-         timer = setTimeout(() => setRevision(value => value + 1), 15_000);
+         timer = setTimeout(() => setPollTick(value => value + 1), 15_000);
       }
       function onVisibility() {
          clearTimeout(timer);
@@ -60,7 +63,7 @@ export function useTask(data: WorkbenchData | undefined, target: Target | undefi
          if (!boardAccessAffected(data, target.task_source, owner)) return;
          abort.abort();
          clearTimeout(timer);
-         setState({ key, request, data, error: errorNotice(error, 'taskLoadFailed') });
+         setState({ key, baseRequest, request, data, error: errorNotice(error, 'taskLoadFailed') });
       });
       async function read() {
          if (!preview && data?.readCapabilities && (data.serverRendered || target?.task_source)) {
@@ -89,7 +92,7 @@ export function useTask(data: WorkbenchData | undefined, target: Target | undefi
             // transaction paused until this run's authority confirms it.
             const preserve = partial && previous.data === data && previous.binding === binding;
             return {
-               key, request, data, binding, detail,
+               key, baseRequest, request, data, binding, detail,
                parent: card.kind === 'parent',
                actionKey: unavailable?.includes('runBindingChanged') ? undefined :
                   preserve ? previous.actionKey : JSON.stringify([binding, card.control_epoch, card.node, card.product_id,
@@ -103,7 +106,7 @@ export function useTask(data: WorkbenchData | undefined, target: Target | undefi
             return;
          }
          setState((previous) => ({
-            key, request, data, error: errorNotice(error, 'taskLoadFailed'),
+            key, baseRequest, request, data, error: errorNotice(error, 'taskLoadFailed'),
             binding: previous.key === key && previous.data === data ? previous.binding : undefined,
             actionKey: previous.key === key && previous.data === data ? previous.actionKey : undefined,
             parent: previous.key === key && previous.data === data && previous.parent,
@@ -121,7 +124,7 @@ export function useTask(data: WorkbenchData | undefined, target: Target | undefi
    }, [data, request]);
 
    const sameTarget = state.key === key && state.data === data;
-   const current = sameTarget && state.request === request;
+   const current = sameTarget && state.baseRequest === baseRequest;
    return {
       recheckAccess,
       // Keep the transaction mounted while hiding stale review guidance.

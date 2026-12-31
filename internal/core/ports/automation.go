@@ -12,7 +12,6 @@ type TriggerRule struct {
 	Repository    RepoAlias    `json:"repository"`
 	Node          *NodeID      `json:"node,omitempty"`
 	Template      JSONDocument `json:"template,omitempty"` // frozen task spec
-	TemplateSHA   SHA256       `json:"template_sha256,omitempty"`
 	Title         string       `json:"title,omitempty"`
 	Objective     string       `json:"objective,omitempty"`
 	Issue         IssueID      `json:"issue_id,omitempty"`
@@ -22,7 +21,6 @@ type TriggerRule struct {
 	TimeZone      string       `json:"time_zone"`
 	WindowSeconds int64        `json:"window_seconds,omitempty"`
 	ExpiresAt     time.Time    `json:"expires_at,omitzero"`
-	MergeSeconds  int64        `json:"merge_seconds,omitempty"`
 	State         string       `json:"state"` // active, paused, revoked
 }
 
@@ -30,8 +28,6 @@ type TriggerVersion struct {
 	Rule      TriggerRule
 	Caller    Caller
 	Publisher Caller
-	// Configured source identity, including the provider and trusted remote binding.
-	SourceBinding SHA256
 }
 
 type TriggerDelivery struct {
@@ -53,14 +49,12 @@ type TriggerReceipt struct {
 	Issue      IssueID         `json:"issue_id,omitempty"`
 	Dispatch   DispatchID      `json:"dispatch_id,omitempty"`
 	Root       TaskID          `json:"root_task_id,omitempty"`
-	Recipient  PrincipalID     `json:"recipient,omitempty"`
-	MergedInto RequestKey      `json:"merged_into,omitempty"`
-	At         time.Time       `json:"at"`
+	Recipient PrincipalID     `json:"recipient,omitempty"`
+	At        time.Time       `json:"at"`
 }
 
 type TriggerRecord struct {
 	Receipt    TriggerReceipt
-	MergeRoot  TaskID `json:",omitempty"`
 	Digest     SHA256
 	LeaseUntil time.Time
 	Attempt    int64
@@ -79,12 +73,6 @@ type VCSSubject struct {
 	Base    string    `json:"base"`
 }
 
-type VCSCheck struct {
-	Name       string `json:"name"`
-	State      string `json:"state"`
-	Conclusion string `json:"conclusion,omitempty"`
-}
-
 type VCSFact struct {
 	Provider    string     `json:"provider"`
 	Repository  string     `json:"repository"`
@@ -96,8 +84,6 @@ type VCSFact struct {
 	Base        string     `json:"base"`
 	MergeCommit GitOID     `json:"merge_commit,omitempty"`
 	MergedAt    *time.Time `json:"merged_at,omitempty"`
-	CI          []VCSCheck `json:"ci,omitempty"`
-	CIState     string     `json:"ci_state"` // observed or unknown
 	ObservedAt  time.Time  `json:"observed_at"`
 }
 

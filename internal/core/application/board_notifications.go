@@ -59,7 +59,6 @@ func (s BoardNotifications) ConfigureBoard(board ports.ExecutionBoardService, po
 }
 
 type BoardNoticeReceiptPage = ports.BoardNoticeReceiptPage
-type NotificationRoutePage = ports.NotificationRoutePage
 
 const notificationPageSize = 50
 
@@ -122,8 +121,8 @@ func (s BoardNotifications) Revoke(ctx context.Context, c ports.Caller, routeID 
 	return err
 }
 
-func (s BoardNotifications) Routes(ctx context.Context, c ports.Caller, channel ports.NotificationChannel, after string) (NotificationRoutePage, error) {
-	out := NotificationRoutePage{Routes: []ports.NotificationRoute{}}
+func (s BoardNotifications) Routes(ctx context.Context, c ports.Caller, channel ports.NotificationChannel, after string) (ports.NotificationRoutePage, error) {
+	out := ports.NotificationRoutePage{Routes: []ports.NotificationRoute{}}
 	switch channel {
 	case ports.ChannelFeishu, ports.ChannelCodex, ports.ChannelWorkbenchInbox:
 	default:

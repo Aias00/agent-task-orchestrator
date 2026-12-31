@@ -422,7 +422,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	if flags["source"] && (selected == "" || flags["config"]) {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "Select a configured task source.", nil))
 	}
-	explicitSource := flags["source"] || strings.Contains(taskID, ":") || strings.Contains(childID, ":")
+	explicitSource := flags["source"] || strings.Contains(taskID, ":") || strings.Contains(childID, ":") || strings.Contains(parentID, ":")
 	if catalog.SourceControl(op) && (explicitSource || registry != "" && catalog.SourceControlNeedsSelector(op)) {
 		if flags["source"] {
 			args["source"] = selected

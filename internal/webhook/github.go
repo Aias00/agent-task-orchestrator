@@ -151,7 +151,8 @@ func compileGitHub(cfg githubConfig) (*githubSettings, error) {
 		if !validGitHubFullName(fullName) {
 			return nil, errors.New("invalid GitHub repository full name")
 		}
-		if _, dup := out.routes[fullName]; dup {
+		routeKey := strings.ToLower(fullName)
+		if _, dup := out.routes[routeKey]; dup {
 			return nil, errors.New("duplicate GitHub repository route")
 		}
 		if !contract.ValidAlias(entry.Repo) {
@@ -227,7 +228,7 @@ func compileGitHub(cfg githubConfig) (*githubSettings, error) {
 			}
 			r.writeback = clean
 		}
-		out.routes[fullName] = r
+		out.routes[routeKey] = r
 	}
 	return out, nil
 }
@@ -474,7 +475,7 @@ func (g *githubSettings) plan(event string, raw []byte, now time.Time) (*githubP
 			payload.Repository == nil || payload.Sender == nil {
 			return nil, false, nil
 		}
-		route, ok := g.routes[payload.Repository.FullName]
+		route, ok := g.routes[strings.ToLower(payload.Repository.FullName)]
 		if !ok || route.issueLabels == nil || !route.issueLabels[payload.Label.Name] ||
 			!route.senders[strings.ToLower(payload.Sender.Login)] {
 			return nil, false, nil
@@ -500,7 +501,7 @@ func (g *githubSettings) plan(event string, raw []byte, now time.Time) (*githubP
 			payload.Sender.Login != payload.Comment.User.Login {
 			return nil, false, nil
 		}
-		route, ok := g.routes[payload.Repository.FullName]
+		route, ok := g.routes[strings.ToLower(payload.Repository.FullName)]
 		if !ok || route.commentCommand == "" || !route.senders[strings.ToLower(payload.Sender.Login)] {
 			return nil, false, nil
 		}
@@ -543,7 +544,7 @@ func (g *githubSettings) plan(event string, raw []byte, now time.Time) (*githubP
 		if !DecodeObject(raw, &payload) || payload.PullRequest == nil || payload.Repository == nil || payload.Sender == nil {
 			return nil, false, nil
 		}
-		route, ok := g.routes[payload.Repository.FullName]
+		route, ok := g.routes[strings.ToLower(payload.Repository.FullName)]
 		if !ok || route.pullActions == nil || !route.pullActions[payload.Action] ||
 			!route.senders[strings.ToLower(payload.Sender.Login)] {
 			return nil, false, nil
@@ -643,17 +644,8 @@ func (g *githubReceiver) validSignature(h http.Header, raw []byte) bool {
 
 func (g *githubReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if r.URL.Path == githubAssociations {
-		g.manageAssociations(w, r)
-		return
-	}
 	if len(r.Header.Values("Origin")) > 0 {
 		http.Error(w, "Forbidden", http.StatusForbidden)
-		return
-	}
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	if wait, ok := g.sourceLimiter.allow(webhookSourceKey(r, g.cfg.trustedProxies, g.cfg.trustUnixSocket)); !ok {
@@ -667,6 +659,18 @@ func (g *githubReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "receiver busy", http.StatusServiceUnavailable)
 		return
 	}
+	if r.URL.Path == githubAssociations {
+		g.manageAssociations(w, r)
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	ctrl := http.NewResponseController(w)
+	_ = ctrl.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_ = ctrl.SetWriteDeadline(time.Now().Add(6 * time.Second))
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	body := http.MaxBytesReader(w, r.Body, maxGitHubEventBytes)
@@ -738,7 +742,7 @@ func (g *githubReceiver) admit(ctx context.Context, plan *githubPlan, deliveryID
 	owner, name, _ := strings.Cut(plan.fullName, "/")
 	m := message{provider: "github", tenant: owner, app: name, id: deliveryID, chat: plan.fullName, sender: plan.sender}
 	a := admission{key: string(identity), fingerprint: hex.EncodeToString(digest[:]), message: m, repo: plan.repoAlias, request: request}
-	route := g.cfg.routes[plan.fullName]
+	route := g.cfg.routes[strings.ToLower(plan.fullName)]
 	writeback := 0
 	if route.writeback != nil {
 		writeback = 1
@@ -786,7 +790,7 @@ func (g *githubReceiver) manageAssociations(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	bearer, ok := strings.CutPrefix(singleHeader(r.Header, "Authorization"), "Bearer ")
 	if !ok || subtle.ConstantTimeCompare([]byte(bearer), []byte(g.token)) != 1 {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -1036,7 +1040,7 @@ func (w *githubWorker) process(ctx context.Context, row githubTaskRow, now time.
 		}
 		return w.reschedule(ctx, row.key, row.attempts, now)
 	}
-	route, ok := w.recv.cfg.routes[row.fullName]
+	route, ok := w.recv.cfg.routes[strings.ToLower(row.fullName)]
 	if !ok || route.writeback == nil {
 		return w.finish(ctx, row.key, "route removed", now)
 	}
