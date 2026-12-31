@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -404,6 +405,27 @@ func TestGitHubCommentAndPullRequestTriggers(t *testing.T) {
 	if len(rows) != 2 {
 		t.Fatalf("expected two admitted GitHub deliveries, got %+v", rows)
 	}
+	if _, err := db.db.ExecContext(ctx, `UPDATE jobs SET task_id=? WHERE key IN (SELECT key FROM github_tasks WHERE subject_kind='pr')`, webhooktest.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		query string
+		want  bool
+	}{
+		{"?repo=demo&full_name=acme/demo&pr=12", true},
+		{"?repo=demo&full_name=acme/demo&pr=7", false},
+		{"?repo=demo&full_name=other/demo&pr=12", false},
+		{"?repo=other&full_name=acme/demo&pr=12", false},
+	} {
+		req := httptest.NewRequest(http.MethodGet, githubAssociations+tc.query, nil)
+		req.Header.Set("Authorization", "Bearer "+webhooktest.BearerToken)
+		rsp := httptest.NewRecorder()
+		recv.ServeHTTP(rsp, req)
+		if rsp.Code != http.StatusOK || strings.Contains(rsp.Body.String(), webhooktest.TaskID) != tc.want {
+			t.Fatalf("filtered associations %s: %s", tc.query, rsp.Body.String())
+		}
+	}
+
 	jobs, err := db.db.QueryContext(ctx, `SELECT key, request FROM jobs WHERE provider='github' ORDER BY admitted_at, key`)
 	if err != nil {
 		t.Fatal(err)
@@ -703,5 +725,55 @@ func TestGitHubStateMappingAndStatusComment(t *testing.T) {
 	}
 	if without := githubStatusComment(task, "running", ""); strings.Contains(without, "/tasks/") {
 		t.Fatalf("status comment without task web url linked: %q", without)
+	}
+}
+
+func TestGitHubAssociationCoverage(t *testing.T) {
+	ctx := context.Background()
+	dir := filepath.Join(t.TempDir(), "state")
+	endpoint := "http://127.0.0.1:8765/api/v1/tasks"
+	db := openFixtureStore(t, dir, endpoint)
+	gh := githubTestSettings(t)
+	now := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	recv, err := openGitHubReceiver(db, gh, newSubmitter(endpoint, webhooktest.BearerToken), webhooktest.BearerToken, "", func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for i := 1; i <= 201; i++ {
+		id := fmt.Sprintf("task-%032x", i)
+		_, err = tx.ExecContext(ctx, `INSERT INTO jobs(key,fingerprint,provider,tenant,app,message_id,chat_id,sender_id,request,state,next_at,admitted_at,updated_at,task_id)
+            VALUES(?,?,'github','','',?,'','',X'7B7D','submitted',0,0,0,?)`, id, id, id, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO github_tasks(key,delivery_id,full_name,repo_alias,subject_kind,subject_number,trigger,created_at,updated_at)
+            VALUES(?,?,'acme/demo','demo','pr',42,'pull_request',?,0)`, id, id, i)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []bool{true, false} {
+		req := httptest.NewRequest("GET", githubAssociations+"?repo=demo&full_name=acme/demo&pr=42", nil)
+		req.Header.Set("Authorization", "Bearer "+webhooktest.BearerToken)
+		rec := httptest.NewRecorder()
+		recv.ServeHTTP(rec, req)
+		var got struct {
+			Truncated    bool              `json:"truncated"`
+			Associations []json.RawMessage `json:"associations"`
+		}
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Truncated != want || len(got.Associations) != 200 {
+			t.Fatalf("want truncated=%v code=%d count=%d truncated=%v", want, rec.Code, len(got.Associations), got.Truncated)
+		}
+		if _, err := db.db.ExecContext(ctx, "DELETE FROM github_tasks WHERE created_at=201"); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

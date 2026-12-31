@@ -54,15 +54,17 @@ func Frozen(codec ports.ContractCodec, repo ports.Repository, base ports.GitOID,
 		Version    int             `json:"schema_version"`
 		CheckFiles json.RawMessage `json:"frozen_check_files"`
 		Worker     struct {
-			Objective     string
-			Scope         string
-			Authorization string
-			Agent         agentWire
-			Model         *string
-			Sandbox       ports.SandboxMode
-			QuotaRecovery bool `json:"quota_recovery"`
-			MaxAttempts   int  `json:"max_attempts"`
-			MaxNoProgress *int `json:"max_no_progress_rounds"`
+			ExpectedWritePaths *[]string `json:"expected_write_paths"`
+			ExpectedReadPaths  *[]string `json:"expected_read_paths"`
+			Objective          string
+			Scope              string
+			Authorization      string
+			Agent              agentWire
+			Model              *string
+			Sandbox            ports.SandboxMode
+			QuotaRecovery      bool `json:"quota_recovery"`
+			MaxAttempts        int  `json:"max_attempts"`
+			MaxNoProgress      *int `json:"max_no_progress_rounds"`
 
 			Commit             bool                  `json:"commit_on_completion"`
 			ValidationScope    ports.ValidationScope `json:"validation_scope"`
@@ -118,6 +120,7 @@ func Frozen(codec ports.ContractCodec, repo ports.Repository, base ports.GitOID,
 		Agent: w.Worker.Agent.agent(), LegacyModel: w.Worker.Model, QuotaRecovery: w.Worker.QuotaRecovery, Sandbox: ports.SandboxPolicy{Mode: w.Worker.Sandbox,
 			NetworkAccess: w.Worker.Permissions.Network, WritableRoots: w.Worker.Permissions.Roots},
 		ValidationScope: w.Worker.ValidationScope, Acceptance: w.Worker.Acceptance, CommitOnCompletion: w.Worker.Commit, MaxAttempts: w.Worker.MaxAttempts,
+		ExpectedWritePaths: w.Worker.ExpectedWritePaths, ExpectedReadPaths: w.Worker.ExpectedReadPaths,
 		MaxNoProgress: w.Worker.MaxNoProgress}
 	if len(w.Worker.VerificationPolicy) != 0 {
 		if err := json.Unmarshal(w.Worker.VerificationPolicy, &out.Contract.VerificationPolicy); err != nil ||

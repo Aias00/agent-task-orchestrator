@@ -7,6 +7,7 @@ import { evaluateCardActions } from '@/model/board-model';
 import { evidenceLabel, evidenceTime, positiveInt } from '@/model/worker-evidence';
 import { QuestionDecision } from './task-actions';
 import { WorkerEnvironment } from './worker-environment';
+import { StallDiagnosis } from './stall-diagnosis';
 
 export interface TakeoverSession {
    ready: boolean;
@@ -14,6 +15,8 @@ export interface TakeoverSession {
    control: boolean;
    answer: boolean;
    revision: number;
+   onEvidenceDenied: (error: unknown) => void;
+   contextSignal?: AbortSignal;
    original?: string;
    occurrence?: string;
    showInputs: () => void;
@@ -74,6 +77,7 @@ export function TakeoverEvidence({ detail, data, row, session }: {
       <p>{[card.task_id, card.node, run || t('takeoverRunMissing'), card.generation != null && t('generationSummary', { generation: card.generation }),
          card.product_id].filter(Boolean).join(' · ')}</p>
       <p>{t('takeoverNodeInstance', { instance: instance ?? t('unknown') })}</p>
+      {!session.contextSignal?.aborted && <StallDiagnosis data={data} detail={detail} session={session} />}
       <p>{t('takeoverSource', { source: [trace?.source, trace?.source_instance].filter(Boolean).join(' · ') || t('unknown'),
          time: formatTime(evidenceTime(trace?.observed_at)) })}</p>
       {trace?.gap && <p>{t('timelineGap', { reason: trace.gap.reason, observed: formatTime(trace.gap.last_observed_at) })}</p>}

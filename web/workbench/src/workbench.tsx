@@ -381,16 +381,18 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
    const detailReady = inputReady && !detail?.unavailable.includes('currentBoardSummary');
    const reviewKey = JSON.stringify([target, detail?.selectedRun, detail?.card.generation, detail?.reviewSelection,
       detail?.reviewBudgetOccurrence, detail?.questions?.map(q => q.occurrenceId), effectiveActions, effectiveAnswer, effectiveControl]);
-   const onReviewDenied = useCallback((error: unknown) => {
+   const onEvidenceDenied = useCallback((error: unknown) => {
       if (error instanceof BoardRequestError && error.status === 401) {
          onDenied(error);
          return;
       }
-      // A missing review may mean the entire task was hidden. Drop the form and its
-      // draft before re-reading task status, inbox occurrences and permissions.
-      setDeniedReview(reviewKey);
+      // A hidden evidence record may mean the entire task was hidden.
       task.recheckAccess();
-   }, [onDenied, reviewKey, task.recheckAccess]);
+   }, [onDenied, task.recheckAccess]);
+   const onReviewDenied = useCallback((error: unknown) => {
+      if (!(error instanceof BoardRequestError && error.status === 401)) setDeniedReview(reviewKey);
+      onEvidenceDenied(error);
+   }, [onEvidenceDenied, reviewKey]);
 
    const refresh = useCallback(() => {
       setDenied(undefined);
@@ -558,7 +560,7 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
                parent={task.parent}
                inputReady={inputReady} ready={detailReady} cluster={cluster} canAnswer={effectiveAnswer}
                controlVersion={liveCapabilities?.controlVersion}
-               target={target} linkFor={linkFor} onDenied={onDenied} actions={nativeActions(target.task_source) && effectiveControl} refresh={refresh}
+               target={target} linkFor={linkFor} onDenied={onDenied} onEvidenceDenied={onEvidenceDenied} actions={nativeActions(target.task_source) && effectiveControl} refresh={refresh}
                sort={temporalSort} refreshVersion={refreshVersion} snapshotSequence={page?.snapshot_sequence}
                openGoal={briefData ? () => setBriefView('default') : undefined} openChanges={briefData ? () => setBriefView('changes') : undefined}
                section={detailSection} onSection={setDetailSection}

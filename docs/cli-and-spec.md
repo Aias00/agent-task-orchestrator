@@ -27,7 +27,8 @@
 | `ato answer REQUEST_ID --answer TEXT` | Record a user reply to an open question |
 | `ato accept TASK_ID [--evidence FILE]` | Record human acceptance. Parent/child acceptance binds the product, run, generation and input digest |
 | `ato project close-foreground TASK_ID --run-id RUN_ID --operator NAME --delivery-repo REPO --commit OID --static-review EVIDENCE --product-tests RESULT` | Record an operator's external delivery for a stopped local standalone task. [Go CLI procedure](zh/host-validation-handoff.md#登记前台接管结案) |
-| `ato project validate --repo PATH --spec FILE` | Preview the normalized spec digest, declared validation scopes, and the parent evidence plan |
+| `ato project validate --repo PATH --spec FILE` | Preview the normalized spec digest, dispatch readiness, path overlaps, and the parent evidence plan |
+| `ato merge-preview TASK_ID [--child-task-id ID] [--mode MODE] [--cached]` | Inspect declared path overlaps or preview committed merge inputs |
 | `ato project diff TASK_ID [--stat]` | Show structured diff summary (and unified patch unless `--stat`) |
 | `ato project remote-delivery intent TASK_ID refs/heads/BRANCH` | Record an accepted local standalone product and its delivery target. [Remote delivery receipts](go/remote-delivery.md) |
 | `ato project remote-delivery reconcile TASK_ID refs/heads/BRANCH REQUEST_ID` | Observe configured origin and record whether the accepted source is in the target branch history |
@@ -399,6 +400,83 @@ For the same task generation and reviewer configuration, `stage.review_rework_ro
 Inspect `stage` and `criterion_evidence` in `ato status TASK_ID` to see which failure budget or review limit stopped a run. For `REPEATED_NO_PROGRESS`, inspect the repeated findings before resuming. For `CHECKS_FAILED`, correct the cause and run `ato project recheck TASK_ID`. The task settles as `blocked` with `reason="CHECKS_FAILED"` after the allowed repair attempts, or when a recheck fails, and keeps the product and check receipts.
 
 Set `worker_contract.verification_policy` to `fingerprint_v1` to limit automatic rework for the same verification failure across resumes. For `VERIFICATION_ENVIRONMENT`, restore the missing prerequisite on the execution host and recheck the retained candidate.
+
+## Expected file access
+
+Each worker contract can declare up to 128 entries each in
+`expected_write_paths` and `expected_read_paths`. Use repository-relative POSIX
+paths. A trailing slash selects a directory subtree, so `src/api/` covers
+`src/api/router.go` and excludes `src/apiary/`. Omission leaves the set unknown.
+An empty array declares an empty set. The host rejects null, absolute paths,
+parent traversal and Git metadata components. It sorts and deduplicates
+normalized paths before freezing each contract independently.
+
+These declarations describe intended access for overlap analysis. Sandbox
+permissions, guardrails and dependency order still govern execution.
+
+Project validation and dispatch preflight show `scope_comparisons` for children without a
+direct or transitive dependency on each other. Each row identifies the two child keys
+and their overlapping declarations. `potential_write_overlap` takes priority over
+`read_write_overlap` and `read_only_overlap`. Broad directory overlap is marked
+separately. Omitted write declarations give `scope_unknown`. Omitted read
+declarations set `read_scope_unknown`, including when the known sets have no hit.
+Every eligible pair retains its status. The comparison list shares a 512 KiB
+budget for path examples. A positive `omitted_overlaps` counts additional hits
+for that pair, including when a single path exceeds its share of the budget.
+Only the two structured declarations contribute. The hints carry no dispatch authority.
+
+## Merge preview
+
+Open **Merge preview** in the current Workbench task details or use the CLI.
+
+```sh
+ato merge-preview "$PARENT" --mode scope
+ato merge-preview "$PARENT" --mode pair --left "$FIRST" --right "$SECOND"
+ato merge-preview "$PARENT" --child-task-id "$CHILD" --mode ordered_dependencies
+ato merge-preview "$PARENT" --child-task-id "$CHILD" --mode ordered_dependencies --cached
+```
+
+- `pair` accepts exactly two full commit OIDs or workflow child task IDs with current
+  registered commit and tree pins. It uses the task's frozen baseline by default.
+  Supply `--base-oid` with a full commit OID to select a common ancestor. Each report
+  covers that pair at that baseline.
+- `ordered_dependencies` follows the selected member's integration manifest. A
+  parent selection uses its final member. Before the manifest is saved, the host
+  can derive the same ordered plan from the current passed dependency pins if
+  all of them are present. The preview starts at the frozen base or accepted
+  resolution commit, reports covered inputs and stops at the first conflict.
+  Remaining inputs have status `not_previewed`.
+- `scope` returns the declared path comparison and member IDs for a workflow.
+
+The REST and MCP evidence operation uses `section=merge_preview`,
+`preview_mode`, `left`, `right`, `base_oid` and `preview_cache=only`. Omit an
+optional selector to use its default. Explicit empty strings are invalid,
+including through Issue task reads. For local project evidence, use
+`ato project evidence TASK_ID --section merge_preview` with the same
+hyphenated selectors. For a
+cluster, use `ato cluster evidence --config FILE --task-id ID --section merge_preview`
+with the corresponding hyphenated flags. Workflow Git reads run at the
+frozen integration placement. Missing objects, an unavailable execution host
+or an unverified binding yield `unavailable`.
+
+The host computes previews with a private Git object directory. Each report
+includes its base, ordered candidates, fingerprint, preview time and per-step
+shared, conflicting and auto-mergeable paths. An incomplete path list is
+marked explicitly. The host also attempts an ordered preview before dependency
+integration. Git status and merge decisions still come from the normal
+integration and acceptance path.
+
+The derived cache keeps the latest report for each task target and mode
+separately from task state. A bound `unavailable` report replaces an earlier
+success. Ordered reports retain the executed prefix and identify the failed
+and unexecuted steps. `--cached` reauthorizes the request, checks the selected
+inputs and merge policy, and verifies the evidence against the step sequence.
+The policy includes the contents of effective external Git attribute files.
+Ordered reads reconstruct the temporary ancestry to verify each persistent
+intermediate merge base, including after an accepted resolution.
+A changed or unverifiable binding yields `stale: true` without publishing
+the prior path details. Re-run the preview to calculate evidence for the
+current snapshots.
 
 ## Worker validation scope
 

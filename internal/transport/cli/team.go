@@ -131,14 +131,14 @@ func migrateLocalCollaboration(ctx context.Context, opts Options, argv []string)
 	return emitValue(opts, map[string]int{"schema_version": ports.ProjectSchemaVersion}, err)
 }
 
-func openClusterProjects(ctx context.Context, cfg controllerConfig, service cluster.Service, scheduler cluster.Scheduler, required bool) (*application.Projects, error) {
+func openClusterProjects(ctx context.Context, cfg controllerConfig, service cluster.Service, scheduler cluster.Scheduler, required, readonly bool) (*application.Projects, error) {
 	if cfg.Local != nil {
 		if required {
 			return nil, contract.Error(ports.ErrUnsupportedCapability, nil)
 		}
 		return nil, nil
 	}
-	repo, err := cfg.Store.OpenProjects(ctx, false)
+	repo, err := cfg.Store.OpenProjects(ctx, readonly)
 	if err != nil {
 		var e *ports.APIError
 		if !required && errors.As(err, &e) && (e.Code == ports.ErrUnsupportedVersion || e.Code == ports.ErrClusterSchemaMismatch) {
@@ -205,7 +205,7 @@ func runClusterCollaboration(ctx context.Context, opts Options, argv []string) i
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
-	projects, err := openClusterProjects(ctx, cfg, service, scheduler, true)
+	projects, err := openClusterProjects(ctx, cfg, service, scheduler, true, false)
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
 	}

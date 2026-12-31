@@ -29,6 +29,8 @@ func SourceRead(op ports.Operation) bool {
 
 // LocalRoutes are served for a single-node deployment.
 var LocalRoutes = []Route{
+	{"GET", "/api/v1/github/pr-evidence", ports.OpGithubPREvidence},
+	{"POST", "/api/v1/github/pr-evidence", ports.OpGithubPRRefresh},
 	{"GET", "/api/v1/github/board", ports.OpGithubBoard},
 	{"POST", "/api/v1/github/sync", ports.OpGithubSync},
 	{"POST", "/api/v1/github/repositories", ports.OpGithubRepoAdd},
@@ -142,6 +144,8 @@ func RequiresRequestKey(op ports.Operation) bool {
 func ServerOperations(authority ports.Authority, automation bool) map[ports.Operation]OperationMeta {
 	ops := Operations()
 	if authority != ports.LocalAuthority {
+		delete(ops, ports.OpGithubPREvidence)
+		delete(ops, ports.OpGithubPRRefresh)
 		delete(ops, ports.OpGithubBoard)
 		delete(ops, ports.OpGithubSync)
 		delete(ops, ports.OpGithubRepoAdd)

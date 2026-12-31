@@ -25,18 +25,19 @@ type Binding struct {
 
 // Item is one cached pull request or issue.
 type Item struct {
-	ID           string   `json:"id"`
-	RepoFullName string   `json:"repo_full_name"`
-	ItemType     string   `json:"item_type"`
-	Number       int      `json:"number"`
-	Title        string   `json:"title"`
-	State        string   `json:"state"`
-	IsDraft      bool     `json:"is_draft"`
-	Author       string   `json:"author"`
-	Labels       []string `json:"labels"`
-	URL          string   `json:"url"`
-	CreatedAt    string   `json:"created_at"`
-	UpdatedAt    string   `json:"updated_at"`
+	ID           string           `json:"id"`
+	RepoFullName string           `json:"repo_full_name"`
+	ItemType     string           `json:"item_type"`
+	Number       int              `json:"number"`
+	Title        string           `json:"title"`
+	State        string           `json:"state"`
+	IsDraft      bool             `json:"is_draft"`
+	Author       string           `json:"author"`
+	Labels       []string         `json:"labels"`
+	URL          string           `json:"url"`
+	CreatedAt    string           `json:"created_at"`
+	UpdatedAt    string           `json:"updated_at"`
+	Evidence     *EvidenceSummary `json:"evidence,omitempty"`
 }
 
 // ProjectItem is one cached Projects v2 card.

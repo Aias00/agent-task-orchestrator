@@ -47,6 +47,7 @@ function loadDetail(name, imports) {
       '@/components/ui/button': { Button },
       './product-acceptance': { ProductAcceptance: stub },
       './preflight': { PlannedHandoffs: stub },
+      './merge-preview': { ScopeComparisons: stub, MergePreview: stub },
       './execution-result': { ExecutionResultPanel: stub },
       './content-blocks': { ContentBlocks: stub },
       './four-questions': { FourQuestions: stub },
@@ -64,6 +65,93 @@ function loadDetail(name, imports) {
    new Function('require', 'exports', outputText)((id) => dependencies[id] ?? require(id), exports);
    return exports;
 }
+
+test('bounded scope results retain write risk and show omitted overlaps', () => {
+   const { ScopeComparisons } = loadDetail('merge-preview', { '@/data/merge-preview': {}, '@/components/ui/input': { Input: stub },
+      '@/i18n/locale-provider': { useLocale: () => ({ t: (key, values) => key === 'mergeOmitted' ? key + values.count : key }) } });
+   for (const [count, shown] of [[32, 11], [64, 2]]) {
+      const overlaps = Array.from({ length: shown }, (_, i) => ({
+         kind: 'potential_write_overlap', path: 'src/' + 'a'.repeat(40) + String(i).padStart(3, '0'),
+      }));
+      const rows = [];
+      for (let right = 1; right < count; right++) {
+         for (let left = 0; left < right; left++) {
+            rows.push({ left: 'child' + left, right: 'child' + right, status: 'potential_write_overlap',
+               read_scope_unknown: true, overlaps, omitted_overlaps: 128 - shown });
+         }
+      }
+      const markup = renderToStaticMarkup(createElement(ScopeComparisons, { rows }));
+      for (const label of ['child0', 'child' + (count - 1), 'mergeWrites', overlaps[0].path]) {
+         assert.ok(markup.includes(label), label);
+      }
+      for (const label of ['mergeReadUnknown', 'mergeOmitted' + (128 - shown)]) {
+         assert.equal(markup.split(label).length - 1, count * (count - 1) / 2, label);
+      }
+   }
+});
+
+test('preview denials clear older evidence and notify the active session', async () => {
+   for (const [buttonName, index] of [['mergeScopes', 0], ['mergePlan', 0], ['mergeCached', 0], ['mergePair', 0], ['mergeCached', 1]]) {
+      for (const status of [401, 403, 404, 500]) {
+         const denied = [];
+         const request = new AbortController();
+         const props = { card: { ...target, kind: 'child' }, signal: request.signal,
+            onDenied: error => { denied.push(error.status); request.abort(); } };
+         let reply = () => ({ members: { team: 'member-secret' } });
+         const render = mount(hooks => loadDetail('merge-preview', {
+            react: { ...hooks, useLayoutEffect: hooks.useEffect }, '@/components/ui/input': { Input: stub },
+            '@/data/merge-preview': { readMergePreview: () => reply() },
+         }).MergePreview, true);
+         const click = () => {
+            const controls = [];
+            function buttons(node) {
+               if (Array.isArray(node)) return node.forEach(buttons);
+               if (!isValidElement(node)) return;
+               if (node.type === Button && node.props.children === buttonName) controls.push(node.props);
+               buttons(node.props.children);
+            }
+            buttons(render(props));
+            controls[index].onClick();
+         };
+         click();
+         await setImmediate();
+         assert.ok(find(render(props), 'p', p => p.children?.includes('member-secret')));
+         reply = () => { throw new boardData.BoardRequestError(status); };
+         click();
+         await setImmediate();
+         const tree = render(props);
+         assert.equal(find(tree, 'p', p => p.children?.includes('member-secret')), undefined);
+         assert.deepEqual(denied, status === 500 ? [] : [status]);
+         assert.equal(request.signal.aborted, status !== 500);
+      }
+   }
+});
+
+test('a contradictory reply clears the previous preview in the panel', async () => {
+   const { readMergePreview } = await import('../src/data/merge-preview.ts');
+   const { orderedClean } = await import('./merge-preview-fixture.mjs');
+   const card = { ...target, kind: 'parent' };
+   for (const cached of [false, true]) {
+      let report = { ...orderedClean, cached };
+      const data = { readTaskData: async () => ({ task_id: card.task_id, merge_preview: report }) };
+      const props = { data, card, onDenied: assert.fail };
+      const render = mount(hooks => loadDetail('merge-preview', {
+         react: { ...hooks, useLayoutEffect: hooks.useEffect }, '@/components/ui/input': { Input: stub },
+         '@/data/merge-preview': { readMergePreview },
+      }).MergePreview, true);
+      const click = () => button(render(props), cached ? 'mergeCached' : 'mergePlan').onClick();
+      const displayed = () => find(render(props), undefined, props => props.report !== undefined);
+      click();
+      await setImmediate();
+      assert.equal(displayed()?.props.report.status, 'clean');
+      report = { ...report, steps: [] };
+      click();
+      assert.equal(displayed(), undefined);
+      await setImmediate();
+      assert.equal(displayed(), undefined);
+      assert.equal(find(render(props), 'p', props => props.role === 'alert')?.props.children, 'evidenceUnavailable');
+   }
+});
 
 function mount(Component, runEffects = false) {
    const state = [];

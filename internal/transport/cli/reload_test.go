@@ -270,6 +270,12 @@ func TestStandaloneReloadKeepsGitHubBindings(t *testing.T) {
 	if err := reload(); err != nil {
 		t.Fatal(err)
 	}
+	cfg.GitHub.WebhookPort = 8770
+	requireReloadError(t, reload(), ports.ErrInvalidServerConfig)
+	cfg.GitHub.WebhookPrincipal = "alice"
+	requireReloadError(t, reload(), ports.ErrBindingChanged)
+	cfg.GitHub.WebhookPort = 0
+	cfg.GitHub.WebhookPrincipal = ""
 	cfg.GitHub.Repositories["demo"] = "acme/other"
 	requireReloadError(t, reload(), ports.ErrBindingChanged)
 	cfg.GitHub.Repositories["demo"] = "acme/demo"

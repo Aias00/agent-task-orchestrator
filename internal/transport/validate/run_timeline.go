@@ -6,6 +6,16 @@ import (
 )
 
 func normalizeTimeline(op ports.Operation, args map[string]any) error {
+	if op == ports.OpEvidence && args["section"] == string(ports.EvidenceStallDiagnosis) {
+		for key := range args {
+			switch key {
+			case "task_id", "child_task_id", "section", "run_id":
+			default:
+				return usage()
+			}
+		}
+		return nil
+	}
 	_, version := args["trace_version"]
 	_, run := args["run_id"]
 	_, event := args["event_id"]

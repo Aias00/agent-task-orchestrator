@@ -10,6 +10,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
 )
 
@@ -70,6 +71,21 @@ func callWorkbench(ctx context.Context, opts Options, argv []string) int {
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
+	preview := op == catalog.IssueTaskRead && args["section"] == string(ports.EvidenceMergePreview)
+	if op == catalog.IssueTaskRead && opts.Host == nil && opts.Gateway.Backend.Workbench == nil {
+		// The @file has already been parsed. Use precisely this document for
+		// startup selection and for the operation, including the Issue proxy.
+		open := host.Bootstrap
+		if preview {
+			open = host.BootstrapReadOnly
+		}
+		services, err := open(ctx)
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		defer services.Close()
+		opts.Host, opts.Gateway = services, services.Gateway
+	}
 	var cfg auth.Config
 	if *config != "" {
 		if opts.Host == nil {
@@ -79,7 +95,15 @@ func callWorkbench(ctx context.Context, opts Options, argv []string) int {
 		if err != nil {
 			return emit(opts, envelope.FromError(err))
 		}
-		if err := opts.Host.ConfigureLocal(cfg); err != nil {
+		if !preview {
+			err = opts.Host.ConfigureLocal(cfg)
+		}
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+	}
+	if preview && opts.Host != nil && opts.Host.ProjectStore == nil {
+		if err := opts.Host.OpenProjectReads(ctx, cfg); err != nil {
 			return emit(opts, envelope.FromError(err))
 		}
 	}

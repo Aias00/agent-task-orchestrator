@@ -8,15 +8,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent/activity"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/runtime"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 func (q *LocalQueries) observeMember(ctx context.Context, c ports.Caller, req ports.StatusRequest, member *ports.ChildSnapshot, parentSpec ports.SHA256) error {
@@ -141,19 +141,13 @@ func (q *LocalQueries) addStatusExecution(ctx context.Context, req ports.StatusR
 		view.Execution.At = at
 		if run.State == ports.RunRunning {
 			view.Execution.Explanation.State = "unknown"
-			if run.Executor != nil {
-				ledger, owner, err := q.Store.RuntimeRun(ctx, row.Summary.Task.ID)
-				if err != nil {
-					return err
-				}
-				obs, inspectErr := (platform.Inspector{}).Inspect(ctx, *run.Executor)
-				if ledger != nil && ledger.Binding.RunID == run.Binding.RunID && owner != nil &&
-					owner.Process != nil && *owner.Process == *run.Executor && owner.Declaration.Policy == ports.ObserverOnly && owner.Declaration.Handover == ports.RuntimeHandoverVersion &&
-					owner.Declaration.Schema == ports.LocalSchemaVersion &&
-					inspectErr == nil && obs.Identity == *run.Executor && obs.Disposition == ports.ProcessLive {
-					view.Execution.Activity = ports.ObservationWitnessed
-					view.Execution.Explanation.State = "active"
-				}
+			live, err := q.liveExecutor(ctx, row.Summary.Task.ID, *run, platform.Inspector{})
+			if err != nil {
+				return err
+			}
+			if live {
+				view.Execution.Activity = ports.ObservationWitnessed
+				view.Execution.Explanation.State = "active"
 			}
 		} else {
 			view.Execution.Explanation.State = string(run.State)
@@ -534,4 +528,22 @@ func landingConflictStatus(conflict *ports.LandingConflict) map[string]any {
 		out["landing_receipt"] = conflict.Receipt
 	}
 	return out
+}
+
+func (q *LocalQueries) liveExecutor(ctx context.Context, id ports.TaskID, run ports.RunRecord, inspector ports.ProcessInspector) (bool, error) {
+	if run.Executor == nil || inspector == nil {
+		return false, nil
+	}
+	ledger, owner, err := q.Store.RuntimeRun(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	obs, inspectErr := inspector.Inspect(ctx, *run.Executor)
+	if ledger != nil && ledger.Binding.RunID == run.Binding.RunID && owner != nil &&
+		owner.Process != nil && *owner.Process == *run.Executor && owner.Declaration.Policy == ports.ObserverOnly && owner.Declaration.Handover == ports.RuntimeHandoverVersion &&
+		owner.Declaration.Schema == ports.LocalSchemaVersion &&
+		inspectErr == nil && obs.Identity == *run.Executor && obs.Disposition == ports.ProcessLive {
+		return true, nil
+	}
+	return false, nil
 }

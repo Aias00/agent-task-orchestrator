@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -31,32 +32,46 @@ func (s *Syncer) Sync(ctx context.Context, repos []Repo) (SyncResult, error) {
 	syncedAt := now.Format(time.RFC3339)
 	yearStart := fmt.Sprintf("%d-01-01T00:00:00Z", now.Year())
 	result := SyncResult{Repos: []RepoSync{}}
+	budget := evidenceBudget{client: s.Client}
 	for _, repo := range repos {
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
 		rs := RepoSync{Repo: repo.Alias, FullName: repo.FullName}
-		items, acts, branch, openPRs, openIssues, err := s.syncRepo(ctx, repo, yearStart)
+		base, err := s.Store.baseline(ctx, repo.FullName, 0)
 		if err != nil {
-			rs.Status = "error"
-			rs.Error = truncateString(err.Error(), 300)
-			_ = s.Store.MarkSyncError(ctx, "repo:"+repo.FullName, rs.Error)
-			result.Repos = append(result.Repos, rs)
-			continue
+			return result, err
 		}
+		if base.alias != repo.Alias {
+			return result, ErrNotFound
+		}
+		items, acts, branch, openPRs, openIssues, err := s.syncRepo(ctx, repo, yearStart)
 		if branch == "" {
 			branch = repo.DefaultBranch
 		}
-		if err := s.Store.ReplaceRepoSnapshot(ctx, repo.FullName, branch, items, acts, openPRs, openIssues, syncedAt); err != nil {
+		if err == nil {
+			heads := map[int]string{}
+			for _, item := range items {
+				if item.State == "OPEN" && item.Evidence != nil {
+					heads[item.Number] = item.Evidence.HeadSHA
+				}
+			}
+			// The request cap is per repository. A low token balance stops
+			// evidence requests across the entire synchronization.
+			budget.calls = 0
+			samples := s.fetchEvidence(ctx, repo.FullName, heads, &budget, false)
+			err = s.Store.replaceSnapshot(ctx, repo.FullName, branch, items, acts, openPRs, openIssues, syncedAt, base, samples, &rs)
+		}
+		if err != nil {
 			rs.Status = "error"
 			rs.Error = truncateString(err.Error(), 300)
-			_ = s.Store.MarkSyncError(ctx, "repo:"+repo.FullName, rs.Error)
+			if failure := s.Store.failSnapshot(ctx, repo.FullName, base, rs.Error); failure != nil && !errors.Is(failure, errSuperseded) {
+				return result, failure
+			}
 			result.Repos = append(result.Repos, rs)
 			continue
 		}
 		rs.Status = "success"
-		rs.Items = len(items)
-		rs.Activities = len(acts)
 		result.Repos = append(result.Repos, rs)
 	}
 	projects, warning := s.syncProjects(ctx)
@@ -72,6 +87,9 @@ func (s *Syncer) Sync(ctx context.Context, repos []Repo) (SyncResult, error) {
 }
 
 type restPull struct {
+	Head struct {
+		SHA string `json:"sha"`
+	} `json:"head"`
 	Number   int     `json:"number"`
 	Title    string  `json:"title"`
 	State    string  `json:"state"`
@@ -160,8 +178,10 @@ func (s *Syncer) syncRepo(ctx context.Context, repo Repo, yearStart string) (ite
 		for _, l := range p.Labels {
 			labels = append(labels, l.Name)
 		}
+		evidence := &EvidenceSummary{HeadSHA: p.Head.SHA, Reason: "not_synced", HistoryReason: "not_synced"}
 		items = append(items, Item{
-			ID: "pr:" + strconv.Itoa(p.Number), RepoFullName: repo.FullName, ItemType: "pr",
+			Evidence: evidence,
+			ID:       "pr:" + strconv.Itoa(p.Number), RepoFullName: repo.FullName, ItemType: "pr",
 			Number: p.Number, Title: truncateString(p.Title, 300), State: state, IsDraft: p.Draft,
 			Author: author, Labels: labels, URL: p.HTMLURL, CreatedAt: p.Created, UpdatedAt: p.Updated,
 		})

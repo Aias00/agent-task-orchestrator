@@ -99,6 +99,7 @@ export interface PlannedHandoff {
 }
 
 export interface ValidationPreview extends SubmissionNotice {
+   scope_comparisons?: import('./merge-preview.ts').Comparison[];
    valid: boolean;
    role?: string;
    repo?: string;

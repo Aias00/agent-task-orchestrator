@@ -18,6 +18,10 @@ func MemberStatusAllowed(ctx context.Context, auth ports.Authorizer, caller port
 	return memberReadAllowed(ctx, auth, caller, member, ports.OpStatus)
 }
 
+func MemberEvidenceAllowed(ctx context.Context, auth ports.Authorizer, caller ports.Caller, member ports.ChildSnapshot) bool {
+	return memberReadAllowed(ctx, auth, caller, member, ports.OpEvidence)
+}
+
 func memberReadAllowed(ctx context.Context, auth ports.Authorizer, caller ports.Caller, member ports.ChildSnapshot, op ports.Operation) bool {
 	if auth == nil || member.Task.ID == "" {
 		return false

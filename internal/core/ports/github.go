@@ -4,6 +4,8 @@ import "context"
 
 // GitHub dashboard operations.
 const (
+	OpGithubPREvidence Operation = "github_pr_evidence"
+	OpGithubPRRefresh  Operation = "github_pr_evidence_refresh"
 	OpGithubBoard      Operation = "github_board"
 	OpGithubSync       Operation = "github_sync"
 	OpGithubRepoAdd    Operation = "github_repo_add"
@@ -18,6 +20,14 @@ type GitHubBoardQuery struct {
 	Repo RepoAlias
 }
 
+// GitHubPRQuery identifies a single PR in the caller's repository scope.
+type GitHubPRQuery struct {
+	Repo    RepoAlias
+	Number  int
+	Refresh bool
+	Key     RequestKey
+}
+
 // GitHubMutation carries one validated repository change or sync request.
 type GitHubMutation struct {
 	Key      RequestKey
@@ -28,6 +38,7 @@ type GitHubMutation struct {
 
 // GitHubService serves the authorized GitHub dashboard and repository tracking.
 type GitHubService interface {
+	GitHubPREvidence(context.Context, Caller, GitHubPRQuery) (any, error)
 	GitHubBoard(context.Context, Caller, GitHubBoardQuery) (any, error)
 	MutateGitHub(context.Context, Caller, Operation, GitHubMutation) (any, error)
 }

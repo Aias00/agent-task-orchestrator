@@ -2,6 +2,7 @@ import { errorNotice, localizedLabel, notice, type MessageKey, type Notice } fro
 import { useLocale } from '@/i18n/locale-provider';
 import { useEffect, useRef, useState } from 'react';
 import { BoardRequestError, isIssueConflict, type WorkbenchData } from '@/data/board-data';
+import { ScopeComparisons } from './merge-preview';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -191,6 +192,7 @@ function PreviewForm({ data, refresh, cluster, refreshVersion, snapshotSequence,
          <SubmissionDestination receipt={result} preview />
          {result.valid && <PlanPreview result={result} changes={changes} />}
          {result.preflight ? <PreflightSummaryPanel summary={result.preflight} /> : <p>{t('planEnvironmentUnknown')}</p>}
+         <ScopeComparisons rows={result.scope_comparisons} />
       </section>}
    </form>;
 }

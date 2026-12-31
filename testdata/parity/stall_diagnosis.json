@@ -1,0 +1,115 @@
+[
+  {
+    "id": "first",
+    "name": "first rejection with room",
+    "facts": {
+      "binding": {"task_id":"job","run_id":"run","revision":1},
+      "state": "running",
+      "retry": {"no_progress_streak":0,"max_no_progress":2,"progress_made":true,"review_rework_rounds":1,"max_review_rounds":3}
+    },
+    "expect": {"category":"not_stalled","recommended_action":"none","remaining_budget":{"review_rounds_left":2}}
+  },
+  {
+    "id": "at-limit",
+    "name": "first rejection at effective limit",
+    "facts": {
+      "binding": {"task_id":"job","run_id":"run","revision":2},
+      "state":"blocked","reason":"REVIEW_CHANGES_REQUESTED","stage_id":"review",
+      "retry":{"no_progress_streak":0,"max_no_progress":2,"review_rework_rounds":1,"max_review_rounds":1},
+      "pending_question":{"request_id":"grant","kind":"review_budget","text":"Review round limit reached","options":["+1 to +50","stop"],"ref":{"task_id":"job","run_id":"run","source":"question"}}
+    },
+    "expect":{"category":"budget_exhausted","recommended_action":"decide_review_budget","remaining_budget":{"review_rounds_left":0},"constraints":["review_budget_exhausted","pending_question"]}
+  },
+  {
+    "id": "both-limits",
+    "name":"persistent review blockers and continuation budget exhausted",
+    "facts":{
+      "binding":{"task_id":"job","run_id":"run","revision":5},
+      "state":"blocked","reason":"REVIEW_CHANGES_REQUESTED","stage_id":"review",
+      "retry":{"no_progress_streak":2,"max_no_progress":2,"repeated_kind":"review_blocker","review_rework_rounds":3,"max_review_rounds":3,"max_attempts":5,"verification_failures":2,"execution_failures":0,"max_execution_failures":5},
+      "pending_question":{"request_id":"grant","kind":"review_budget","text":"Review round limit reached","options":["+1 to +50","stop"],"ref":{"task_id":"job","run_id":"run","source":"question"}}
+    },
+    "expect":{"category":"review_loop","recommended_action":"decide_review_budget","remaining_budget":{"review_rounds_left":0,"verification_failures_left":3,"execution_failures_left":5},"constraints":["review_budget_exhausted","repeated_limit_reached"]}
+  },
+  {
+    "id": "review",
+    "name":"related repairs with a persistent aggregate verdict",
+    "facts":{
+      "binding":{"task_id":"job","run_id":"run","revision":5,"attempt":3,"dispatch_id":30,"product_id":"c","input_revision":0},
+      "state":"blocked","reason":"REPEATED_NO_PROGRESS","stage_id":"review",
+      "retry":{"no_progress_streak":2,"max_no_progress":2,"repeated_kind":"review_blocker","review_rework_rounds":3,"max_review_rounds":4},
+      "author_worker":{"id":"worker","ref":{"task_id":"job","run_id":"run","attempt":3,"dispatch_id":30,"product_id":"c","source":"producer"}},
+      "reviewers":[{"id":"reviewer","ref":{"task_id":"job","run_id":"run","product_id":"c","round":3,"source":"review"}}],
+      "rounds":[
+        {"ref":{"source":"attempt","task_id":"job","run_id":"run","attempt":1,"dispatch_id":10,"product_id":"a"},"after_tree":"a","review_complete":true,"blockers":[{"file":"src/a.go","category":"logic","title":"Nil  VALUE"}]},
+        {"ref":{"source":"attempt","task_id":"job","run_id":"run","attempt":2,"dispatch_id":20,"product_id":"b"},"previous_dispatch_id":10,"before_tree":"a","after_tree":"b","files":["src/a.go"],"diff_complete":true,"review_complete":true,"blockers":[{"file":"src/a.go","category":"logic","title":"nil value"}]},
+        {"ref":{"source":"attempt","task_id":"job","run_id":"run","attempt":3,"dispatch_id":30,"product_id":"c"},"previous_dispatch_id":20,"before_tree":"b","after_tree":"c","files":["src/a.go"],"diff_complete":true,"review_complete":true,"blockers":[{"file":"src/a.go","category":"logic","title":"Nil Value"}]}
+      ]
+    },
+    "expect":{"category":"review_loop","recommended_action":"same_worker_fresh_session","attribution":"unknown","remaining_budget":{"review_rounds_left":1}}
+  },
+  {
+    "id": "guardrail",
+    "name":"guardrail loop without a ledger under the observation policy",
+    "facts":{
+      "binding":{"task_id":"job","run_id":"run","revision":6},
+      "state":"blocked","reason":"REPEATED_NO_PROGRESS","stage_id":"verify",
+      "retry":{"no_progress_streak":2,"max_no_progress":2,"repeated_kind":"guardrail","verification_failures":3,"max_attempts":5}
+    },
+    "expect":{"category":"guardrail_loop","recommended_action":"revisit_design_or_scope","attribution":"unknown"}
+  },
+  {
+    "id": "execution",
+    "name":"protocol failure with an identified author",
+    "facts":{
+      "binding":{"task_id":"job","run_id":"run","revision":7,"attempt":3,"dispatch_id":7},
+      "state":"blocked","reason":"REPEATED_NO_PROGRESS","stage_id":"implement",
+      "retry":{"no_progress_streak":2,"max_no_progress":2,"repeated_kind":"execution_failure","execution_failures":3,"max_execution_failures":5},
+      "author_worker":{"id":"worker","ref":{"task_id":"job","run_id":"run","attempt":3,"dispatch_id":7,"source":"dispatch"}},
+      "session_or_protocol_fault":true
+    },
+    "expect":{"category":"execution_loop","recommended_action":"same_worker_fresh_session","remaining_budget":{"execution_failures_left":2}}
+  },
+  {
+    "id": "fingerprint",
+    "name":"fingerprint consumed on a later run with verification budget remaining",
+    "facts":{
+      "binding":{"task_id":"job","run_id":"resume","revision":8,"attempt":2,"product_id":"candidate","input_revision":0},
+      "state":"blocked","reason":"CHECKS_FAILED","stage_id":"verify",
+      "retry":{"verification_failures":2,"max_attempts":3},
+      "policy":"fingerprint_v1","failure_event_id":20,
+      "verification":{
+        "event_id":21,"run_id":"resume","attempt":2,"product_id":"candidate","input_revision":0,"check_dispatch_id":20,
+        "policy":"fingerprint_v1","action":"controller_review","reason":"fingerprint_rework_consumed","repair_authorized":false,
+        "issues":[{"criterion_id":"behavior","normalized_fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","attribution":"implementation","auto_reworks":1,"receipt_id":"check-2"}]
+      }
+    },
+    "expect":{"category":"check_loop","recommended_action":"inspect_retained_evidence","attribution":"implementation","constraints":["fingerprint_rework_consumed"],"remaining_budget":{"verification_failures_left":1}}
+  },
+  {
+    "id": "parent",
+    "name":"retained product awaiting observation",
+    "facts":{
+      "binding":{"task_id":"graph","child_task_id":"member","generation":2,"revision":7},
+      "state":"blocked","retained_product_id":"pin",
+      "revalidation_state":{"first_error":"BUSY","last_error":"NODE_TIMEOUT","failures":2,"next":"2026-12-30T03:00:00Z"}
+    },
+    "expect":{"category":"environment","recommended_action":"wait_environment_and_recheck","attribution":"unknown"}
+  },
+  {
+    "id": "uncertain",
+    "name":"dispatch uncertainty",
+    "facts":{"binding":{"task_id":"job","run_id":"run","revision":2},"state":"blocked","uncertainty":"DISPATCH_UNKNOWN"},
+    "expect":{"category":"reconcile_first","recommended_action":"reconcile_state","attribution":"unknown"}
+  },
+  {
+    "id": "historical",
+    "name":"history only",
+    "facts":{
+      "binding":{"task_id":"job","run_id":"earlier","revision":2},
+      "historical":true,"state":"blocked","reason":"REPEATED_NO_PROGRESS",
+      "retry":{"repeated_kind":"checks","no_progress_streak":2,"max_no_progress":2,"verification_failures":3,"max_attempts":5}
+    },
+    "expect":{"category":"check_loop","recommended_action":"none"}
+  }
+]

@@ -125,6 +125,9 @@ func (h *RuntimeHost) Evidence(ctx context.Context, b ports.TaskBinding, req por
 	if req.Timeline != nil {
 		return ports.EvidenceView{}, contract.Error(ports.ErrForbidden, nil)
 	}
+	if req.Section != nil && *req.Section == ports.EvidenceStallDiagnosis {
+		return h.Queries.nodeStall(ctx, b, req)
+	}
 	row, run, err := h.bound(ctx, b)
 	if err != nil {
 		return ports.EvidenceView{}, err
@@ -172,6 +175,10 @@ func (h *RuntimeHost) ReadEvidence(ctx context.Context, b ports.TaskBinding, req
 	}
 	if req.TimelineOptions() != nil {
 		return h.readTimeline(ctx, b.ID, req)
+	}
+	if req.Operation == ports.OpEvidence && req.Evidence != nil && req.Evidence.Section != nil && *req.Evidence.Section == ports.EvidenceStallDiagnosis {
+		v, err := h.Queries.nodeStall(ctx, b, *req.Evidence)
+		return ports.NodeEvidence{Evidence: &v}, err
 	}
 	row, run, err := h.bound(ctx, b)
 	if err != nil {
@@ -241,6 +248,13 @@ func (h *RuntimeHost) ReadEvidence(ctx context.Context, b ports.TaskBinding, req
 			return ports.NodeEvidence{Evidence: &v}, err
 		}
 		row.Summary.Task = b
+		if req.Evidence.Section != nil && *req.Evidence.Section == ports.EvidenceMergePreview && req.Evidence.Preview != nil {
+			query := *req.Evidence.Preview
+			v, err := h.Queries.runPreview(ctx, b, query, func(bool) (previewPlan, error) {
+				return h.Queries.previewPlan(ctx, b, nil, nil, query)
+			})
+			return ports.NodeEvidence{Evidence: &v}, err
+		}
 		v, err := h.Queries.evidence(ctx, ports.Caller{}, *req.Evidence, row, run)
 		out.Evidence = &v
 		return out, err
