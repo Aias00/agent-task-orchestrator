@@ -147,7 +147,11 @@ ATO 受理任务后，接收器在 SQLite 日志（`github_tasks`）中保存关
 
 任务状态映射：`completed` 与 `passed` 映射为 `passed`；`failed`、`stopped`、`cancelled`、`canceled`、`invalidated`、`rejected` 映射为 `failed`。其余状态（包括 `blocked`、`waiting_input`、`awaiting_acceptance`）保持 `running` 标签并继续轮询，直至任务结算。配置了 `task_web_url` 时，状态评论附带 `<task_web_url>/tasks/<task_id>` 任务页链接，与其他渠道消息使用同一任务页。
 
-回写请求使用 `github.token_env` 的令牌和固定的 GitHub API 源站，限制响应大小，按退避重试，遇到永久失败（`404`、`403`）停止并在关联上记录错误。
+回写只使用 `github.token_env` 指定的令牌和固定的 GitHub API 源站。请求限制响应大小，按原有上限退避重试。明确拒绝的请求记录错误。编辑已删除的评论返回 `404` 时，按创建流程补发状态评论。
+
+**新投递的评论回执。** 接收器先在本地登记创建意图，再发出 POST。评论带有第二个隐藏标记，绑定原投递、请求、任务、目标、状态正文和被替换的评论。保存 ID 后才处理标签。若响应丢失、截断或进程在保存前中断，后续轮询用同一凭据读取 `/user`，分页核实原事项的评论。仅在完整结果中找到一条发布者 ID 和原始正文都匹配的评论，才补记 ID，继续未完成步骤。任务状态已变化时会编辑找回的评论。
+
+无法确认身份（包括不支持 `/user` 的令牌）、无权查询、分页不完整、没有匹配或多条可信匹配时，不再创建评论。使用接收器令牌读取未按 PR 过滤的 `GET /manage/github/associations`。其中 `comment_receipt_pending: true` 和 `done: false` 表示仍待核查。达到原重试上限后自动查证停止，记录保留。核对原仓库、事项、投递和任务，避免通过重跑任务补发。旧投递沿用原策略，升级和重复投递都不会补写旧记录。
 
 ## 安全
 

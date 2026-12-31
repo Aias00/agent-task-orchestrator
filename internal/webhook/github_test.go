@@ -576,10 +576,13 @@ func testGitHubWritebackFailure(t *testing.T, missingCreateReceipt bool) {
 		if commentPosts != 1 || labelPosts != 0 || comment != "" || state != "" || done {
 			t.Fatalf("uncertain comment acknowledged: posts=%d labels=%d id=%q state=%q done=%t", commentPosts, labelPosts, comment, state, done)
 		}
-		// Count the next poll without making duplicate POSTs a requirement.
+		// A reader without a trusted publisher cannot safely claim a match.
 		poll.now = func() time.Time { return now.Add(2 * time.Minute) }
 		if err := poll.poll(ctx); err != nil {
 			t.Fatalf("second poll: %v", err)
+		}
+		if commentPosts != 1 || labelPosts != 0 {
+			t.Fatalf("missing receipt retried: comment POST=%d, label POST=%d", commentPosts, labelPosts)
 		}
 		t.Logf("missing create receipt after two polls: comment POST=%d, label POST=%d", commentPosts, labelPosts)
 		return

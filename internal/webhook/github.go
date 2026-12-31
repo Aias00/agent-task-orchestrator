@@ -595,6 +595,7 @@ func openGitHubReceiver(db *store, cfg *githubSettings, ato submitter, token, we
 		trigger TEXT NOT NULL,
 		writeback INTEGER NOT NULL DEFAULT 0,
 		comment_id TEXT NOT NULL DEFAULT '',
+		comment_receipt TEXT,
 		last_state TEXT NOT NULL DEFAULT '',
 		applied_labels TEXT NOT NULL DEFAULT '[]',
 		attempts INTEGER NOT NULL DEFAULT 0,
@@ -606,6 +607,16 @@ func openGitHubReceiver(db *store, cfg *githubSettings, ato submitter, token, we
 	);
 	CREATE INDEX IF NOT EXISTS github_tasks_due ON github_tasks(done, next_check_at);`); err != nil {
 		return nil, errors.New("cannot initialize GitHub webhook state")
+	}
+	// NULL marks legacy associations, including redeliveries after an upgrade.
+	var hasReceipt bool
+	if err := db.db.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('github_tasks') WHERE name='comment_receipt')").Scan(&hasReceipt); err != nil {
+		return nil, errors.New("cannot read GitHub webhook schema")
+	}
+	if !hasReceipt {
+		if _, err := db.db.Exec("ALTER TABLE github_tasks ADD COLUMN comment_receipt TEXT"); err != nil {
+			return nil, errors.New("cannot initialize GitHub comment receipts")
+		}
 	}
 	if now == nil {
 		now = time.Now
@@ -762,7 +773,7 @@ func (g *githubReceiver) admit(ctx context.Context, plan *githubPlan, deliveryID
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO github_tasks (key, delivery_id, full_name, repo_alias, subject_kind, subject_number,
-		trigger, writeback, next_check_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO NOTHING`,
+		trigger, writeback, comment_receipt, next_check_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,'{}',?,?,?) ON CONFLICT(key) DO NOTHING`,
 		a.key, deliveryID, plan.fullName, plan.repoAlias, plan.subjectKind, plan.subjectNumber, plan.trigger,
 		writeback, now.UnixMilli(), now.UnixMilli(), now.UnixMilli()); err != nil {
 		return err
@@ -771,17 +782,18 @@ func (g *githubReceiver) admit(ctx context.Context, plan *githubPlan, deliveryID
 }
 
 type githubAssociationView struct {
-	Key           string `json:"key"`
-	DeliveryID    string `json:"delivery_id"`
-	FullName      string `json:"full_name"`
-	RepoAlias     string `json:"repo"`
-	SubjectKind   string `json:"subject_kind"`
-	SubjectNumber int    `json:"subject_number"`
-	Trigger       string `json:"trigger"`
-	TaskID        string `json:"task_id"`
-	LastState     string `json:"last_state,omitempty"`
-	LastError     string `json:"last_error,omitempty"`
-	Done          bool   `json:"done"`
+	Key            string `json:"key"`
+	DeliveryID     string `json:"delivery_id"`
+	FullName       string `json:"full_name"`
+	RepoAlias      string `json:"repo"`
+	SubjectKind    string `json:"subject_kind"`
+	SubjectNumber  int    `json:"subject_number"`
+	Trigger        string `json:"trigger"`
+	TaskID         string `json:"task_id"`
+	LastState      string `json:"last_state,omitempty"`
+	LastError      string `json:"last_error,omitempty"`
+	CommentPending bool   `json:"comment_receipt_pending,omitempty"`
+	Done           bool   `json:"done"`
 }
 
 func (g *githubReceiver) manageAssociations(w http.ResponseWriter, r *http.Request) {
@@ -796,7 +808,7 @@ func (g *githubReceiver) manageAssociations(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	query := `SELECT a.key, a.delivery_id, a.full_name, a.repo_alias,
-		a.subject_kind, a.subject_number, a.trigger, COALESCE(j.task_id,''), a.last_state, a.last_error, a.done
+		a.subject_kind, a.subject_number, a.trigger, COALESCE(j.task_id,''), a.last_state, a.last_error, a.done, a.writeback
 		FROM github_tasks a LEFT JOIN jobs j ON j.key=a.key`
 	var args []any
 	if r.URL.Query().Has("pr") {
@@ -828,9 +840,9 @@ func (g *githubReceiver) manageAssociations(w http.ResponseWriter, r *http.Reque
 			break
 		}
 		var item githubAssociationView
-		var done int
+		var done, writeback int
 		if err := rows.Scan(&item.Key, &item.DeliveryID, &item.FullName, &item.RepoAlias, &item.SubjectKind,
-			&item.SubjectNumber, &item.Trigger, &item.TaskID, &item.LastState, &item.LastError, &done); err != nil {
+			&item.SubjectNumber, &item.Trigger, &item.TaskID, &item.LastState, &item.LastError, &done, &writeback); err != nil {
 			http.Error(w, "state unavailable", http.StatusServiceUnavailable)
 			return
 		}
@@ -839,6 +851,7 @@ func (g *githubReceiver) manageAssociations(w http.ResponseWriter, r *http.Reque
 			item = githubAssociationView{RepoAlias: item.RepoAlias, FullName: item.FullName, SubjectKind: item.SubjectKind, SubjectNumber: item.SubjectNumber, TaskID: item.TaskID}
 		} else {
 			item.Done = done != 0
+			item.CommentPending = writeback == githubAwaitingReceipt
 		}
 		out = append(out, item)
 	}
@@ -877,17 +890,22 @@ func newGitHubWriter(token, apiBase string) *githubWriter {
 }
 
 func (c *githubWriter) do(ctx context.Context, method, path string, body, out any) error {
+	_, err := c.request(ctx, method, path, body, out)
+	return err
+}
+
+func (c *githubWriter) request(ctx context.Context, method, path string, body, out any) (http.Header, error) {
 	var reader io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
 		if err != nil {
-			return &githubWriteError{Message: "invalid request"}
+			return nil, &githubWriteError{Message: "invalid request"}
 		}
 		reader = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.apiBase+path, reader)
 	if err != nil {
-		return &githubWriteError{Message: "invalid destination", Permanent: true}
+		return nil, &githubWriteError{Message: "invalid destination", Permanent: true}
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
@@ -900,21 +918,21 @@ func (c *githubWriter) do(ctx context.Context, method, path string, body, out an
 	}
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return &githubWriteError{Message: "transport error"}
+		return nil, &githubWriteError{Message: "transport error"}
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return &githubWriteError{Message: "unreadable response"}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
+	if err != nil || len(raw) > 1<<20 {
+		return nil, &githubWriteError{Message: "unreadable response"}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		permanent := resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != 408 && resp.StatusCode != 429
-		return &githubWriteError{Status: resp.StatusCode, Message: "status " + strconv.Itoa(resp.StatusCode), Permanent: permanent}
+		return nil, &githubWriteError{Status: resp.StatusCode, Message: "status " + strconv.Itoa(resp.StatusCode), Permanent: permanent}
 	}
-	if out != nil && len(raw) > 0 && json.Unmarshal(raw, out) != nil {
-		return &githubWriteError{Message: "invalid response"}
+	if method == http.MethodGet && resp.StatusCode != http.StatusOK || out != nil && json.Unmarshal(raw, out) != nil {
+		return nil, &githubWriteError{Message: "invalid response"}
 	}
-	return nil
+	return resp.Header, nil
 }
 
 func githubIssuePath(fullName string, number int) string {
@@ -964,6 +982,9 @@ type githubTaskRow struct {
 	subjectKind string
 	number      int
 	commentID   string
+	fingerprint string
+	receipt     githubCommentReceipt
+	receiptRaw  string
 	lastState   string
 	labels      []string
 	attempts    int
@@ -992,8 +1013,9 @@ func (w *githubWorker) run(ctx context.Context) error {
 func (w *githubWorker) poll(ctx context.Context) error {
 	now := w.now().UTC()
 	rows, err := w.recv.store.db.QueryContext(ctx, `SELECT key, full_name, repo_alias, subject_kind, subject_number,
-		comment_id, last_state, applied_labels, attempts FROM github_tasks
-		WHERE done=0 AND writeback=1 AND next_check_at<=? ORDER BY next_check_at LIMIT 8`, now.UnixMilli())
+		comment_id, last_state, applied_labels, attempts, COALESCE(comment_receipt,''), writeback FROM github_tasks
+		WHERE done=0 AND (writeback=1 OR (writeback=? AND attempts<?)) AND next_check_at<=?
+		ORDER BY next_check_at LIMIT 8`, githubAwaitingReceipt, githubAttemptLimit, now.UnixMilli())
 	if err != nil {
 		return errors.New("cannot read GitHub writeback state")
 	}
@@ -1001,10 +1023,16 @@ func (w *githubWorker) poll(ctx context.Context) error {
 	for rows.Next() {
 		var row githubTaskRow
 		var labels string
+		var writeback int
 		if err := rows.Scan(&row.key, &row.fullName, &row.repoAlias, &row.subjectKind, &row.number,
-			&row.commentID, &row.lastState, &labels, &row.attempts); err != nil {
+			&row.commentID, &row.lastState, &labels, &row.attempts, &row.receiptRaw, &writeback); err != nil {
 			rows.Close()
 			return errors.New("cannot read GitHub writeback state")
+		}
+		if row.receiptRaw != "" && json.Unmarshal([]byte(row.receiptRaw), &row.receipt) != nil ||
+			(row.receipt.Pending != "") != (writeback == githubAwaitingReceipt) {
+			rows.Close()
+			return errors.New("cannot read GitHub comment receipt")
 		}
 		_ = json.Unmarshal([]byte(labels), &row.labels)
 		tasks = append(tasks, row)
@@ -1041,7 +1069,10 @@ func (w *githubWorker) process(ctx context.Context, row githubTaskRow, now time.
 	callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	var taskID, jobState, outcomeText string
-	err := w.recv.store.db.QueryRowContext(ctx, `SELECT task_id, state, outcome FROM jobs WHERE key=?`, row.key).Scan(&taskID, &jobState, &outcomeText)
+	err := w.recv.store.db.QueryRowContext(ctx, `SELECT task_id, state, outcome, fingerprint FROM jobs WHERE key=?`, row.key).Scan(&taskID, &jobState, &outcomeText, &row.fingerprint)
+	if row.receipt.Pending != "" && (errors.Is(err, sql.ErrNoRows) || err == nil && taskID == "") {
+		return w.retry(ctx, row, now)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return w.finish(ctx, row.key, "missing job", now)
 	}
@@ -1065,20 +1096,29 @@ func (w *githubWorker) process(ctx context.Context, row githubTaskRow, now time.
 		return w.reschedule(ctx, row.key, row.attempts, now)
 	}
 	terminal := state == "passed" || state == "failed"
-	if state == row.lastState {
+	if state == row.lastState && row.receipt.Pending == "" {
 		if terminal {
 			return w.finish(ctx, row.key, "", now)
 		}
 		return w.reschedule(ctx, row.key, row.attempts, now)
 	}
 	route, ok := w.recv.cfg.routes[strings.ToLower(row.fullName)]
+	if row.receipt.Pending != "" && (!ok || route.writeback == nil || !route.writeback.Comments || route.repo != row.repoAlias) {
+		return w.retry(ctx, row, now)
+	}
 	if !ok || route.writeback == nil {
 		return w.finish(ctx, row.key, "route removed", now)
 	}
-	commentID, labels, err := w.applyWriteback(callCtx, row, route.writeback, taskID, state)
+	previousID := row.commentID
+	labels, err := w.applyWriteback(callCtx, &row, route.writeback, taskID, state, now)
 	if err != nil {
-		if commentID != "" && commentID != row.commentID {
-			_, _ = w.recv.store.db.ExecContext(ctx, `UPDATE github_tasks SET comment_id=?, updated_at=? WHERE key=?`, commentID, now.UnixMilli(), row.key)
+		if row.receipt.Pending != "" {
+			return w.retry(ctx, row, now)
+		}
+		if row.receiptRaw == "" && row.commentID != "" && row.commentID != previousID {
+			if _, err := w.recv.store.db.ExecContext(ctx, `UPDATE github_tasks SET comment_id=?, updated_at=? WHERE key=?`, row.commentID, now.UnixMilli(), row.key); err != nil {
+				return errors.New("cannot record GitHub comment id")
+			}
 		}
 		var failure *githubWriteError
 		if errors.As(err, &failure) && failure.Permanent {
@@ -1095,7 +1135,7 @@ func (w *githubWorker) process(ctx context.Context, row githubTaskRow, now time.
 	}
 	if _, err := w.recv.store.db.ExecContext(ctx, `UPDATE github_tasks SET comment_id=?, last_state=?, applied_labels=?,
 		attempts=0, last_error='', next_check_at=?, updated_at=?, done=? WHERE key=?`,
-		commentID, state, string(labelsJSON), next, now.UnixMilli(), done, row.key); err != nil {
+		row.commentID, state, string(labelsJSON), next, now.UnixMilli(), done, row.key); err != nil {
 		return errors.New("cannot record GitHub writeback state")
 	}
 	return nil
@@ -1109,30 +1149,14 @@ func githubStatusComment(taskID, state, webBase string) string {
 	return text
 }
 
-func (w *githubWorker) applyWriteback(ctx context.Context, row githubTaskRow, wb *githubWriteback, taskID, state string) (string, []string, error) {
-	commentID := row.commentID
+func (w *githubWorker) applyWriteback(ctx context.Context, row *githubTaskRow, wb *githubWriteback, taskID, state string, now time.Time) ([]string, error) {
 	if wb.Comments {
-		body := githubStatusComment(taskID, state, w.recv.webBase)
-		if commentID == "" {
-			id, err := w.recv.writer.createComment(ctx, row.fullName, row.number, body)
-			if err != nil {
-				return "", nil, err
-			}
-			commentID = id
-		} else if err := w.recv.writer.editComment(ctx, row.fullName, commentID, body); err != nil {
-			var failure *githubWriteError
-			if !errors.As(err, &failure) || failure.Status != http.StatusNotFound {
-				return commentID, nil, err
-			}
-			id, createErr := w.recv.writer.createComment(ctx, row.fullName, row.number, body)
-			if createErr != nil {
-				return commentID, nil, createErr
-			}
-			commentID = id
+		if err := w.applyComment(ctx, row, taskID, state, now); err != nil {
+			return nil, err
 		}
 	}
 	if len(wb.Labels) == 0 {
-		return commentID, nil, nil
+		return nil, nil
 	}
 	target := wb.Labels[state]
 	applied := []string{}
@@ -1141,20 +1165,29 @@ func (w *githubWorker) applyWriteback(ctx context.Context, row githubTaskRow, wb
 			continue
 		}
 		if err := w.recv.writer.removeLabel(ctx, row.fullName, row.number, label); err != nil {
-			return commentID, nil, err
+			return nil, err
 		}
 	}
 	if target != "" {
 		if err := w.recv.writer.addLabel(ctx, row.fullName, row.number, target); err != nil {
-			return commentID, nil, err
+			return nil, err
 		}
 		applied = append(applied, target)
 	}
-	return commentID, applied, nil
+	return applied, nil
 }
 
 func (w *githubWorker) retry(ctx context.Context, row githubTaskRow, now time.Time) error {
 	attempts := row.attempts + 1
+	if row.receipt.Pending != "" {
+		// Keep an unresolved receipt visible after the ordinary retry budget.
+		delay := (15 * time.Second) << min(attempts, 5)
+		if _, err := w.recv.store.db.ExecContext(ctx, `UPDATE github_tasks SET attempts=?, next_check_at=?, updated_at=?
+			WHERE key=? AND writeback=? AND comment_receipt=?`, attempts, now.Add(delay).UnixMilli(), now.UnixMilli(), row.key, githubAwaitingReceipt, row.receiptRaw); err != nil {
+			return errors.New("cannot schedule GitHub comment verification")
+		}
+		return nil
+	}
 	if attempts >= githubAttemptLimit {
 		return w.finish(ctx, row.key, "github writeback retries exhausted", now)
 	}

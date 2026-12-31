@@ -147,7 +147,11 @@ When ATO accepts a task, the receiver stores an association (repository, subject
 
 Task statuses `completed` and `passed` map to `passed`; `failed`, `stopped`, `cancelled`, `canceled`, `invalidated`, and `rejected` map to `failed`. All other statuses (including `blocked`, `waiting_input`, and `awaiting_acceptance`) keep the `running` label and keep polling until the task settles. When `task_web_url` is configured, the status comment links to `<task_web_url>/tasks/<task_id>`, the same task page used by other channel messages.
 
-Writeback calls use the token from `github.token_env`, the fixed GitHub API origin, bounded responses, bounded retries with backoff, and stop on permanent failures (`404`, `403`) while recording the error on the association.
+Writeback uses the token from `github.token_env`, a fixed GitHub API origin, bounded responses and bounded retries with backoff. Explicit permanent rejections are recorded on the association. A `404` while editing a deleted comment uses the creation flow for its replacement.
+
+**New deliveries.** The receiver journals each comment creation before sending the POST. A second hidden marker identifies the delivery, frozen request, task, destination, status text and any replaced comment. The receiver saves the ID before it applies labels. If the response is lost or truncated, or the receiver exits before saving the receipt, subsequent polls use the same credential to read `/user` and enumerate the original issue's comments. Only one exact match for both publisher ID and original body across a complete result permits recovery. The receiver then resumes unfinished steps, editing the recovered comment if the task state has changed.
+
+If identity is unavailable (including tokens without `/user`), access is denied, pagination is incomplete, or the match is absent or ambiguous, creation stays on hold. Inspect the unfiltered `GET /manage/github/associations` with the receiver bearer token. An unresolved receipt shows `comment_receipt_pending: true` and `done: false` even after automatic checks reach the normal retry limit. Check the original repository, issue, delivery and task before intervening. No task replay is required. Existing deliveries keep their original policy across upgrades and redeliveries.
 
 ## Security
 
