@@ -10,12 +10,12 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/gitops"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/runtime"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/verification"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 )
 
 var Version = "2.13.0"
@@ -149,6 +149,7 @@ func providerAdapter(layout Layout, cfg settings) provider.Adapter {
 			PiState:   privateHome("PI_CODING_AGENT_DIR", ".pi/agent"),
 		},
 		Config: provider.Config{
+			AgentProtocolVersion:     ports.AgentProtocolV2,
 			WorkerReleaseRoot:        filepath.Join(layout.StateRoot, "worker-releases"),
 			WorkerAdoptPins:          cfg.WorkerReleases.AdoptPins,
 			ManagedBin:               filepath.Join(home, ".local/share/ctask-agent-clis/node_modules/.bin"),

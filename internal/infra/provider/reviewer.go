@@ -11,9 +11,9 @@ import (
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/credential"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
-	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"golang.org/x/sys/unix"
 )
 
@@ -66,7 +66,7 @@ func (a Adapter) runCLIReview(ctx context.Context, req ports.ReviewRequest) (por
 	if err != nil {
 		return ports.ReviewResult{}, err
 	}
-	schema, err := contract.ReviewSchema(req.Binding.Phase == ports.ReviewResponse, req.AssessmentsRequired)
+	schema, err := contract.ReviewSchemaFor(req)
 	if err != nil {
 		return ports.ReviewResult{}, err
 	}
@@ -207,7 +207,9 @@ func reviewDocument(req ports.ReviewRequest, doc []byte, session string, secrets
 	}
 	var verdict ports.ReviewVerdict
 	var err error
-	if req.Binding.Phase == ports.ReviewResponse {
+	if req.Structured {
+		verdict, out.Responses, err = contract.DecodeReviewMessage(req, doc)
+	} else if req.Binding.Phase == ports.ReviewResponse {
 		verdict, out.Responses, err = contract.ValidateReviewResponse(doc, nil, req.AssessmentsRequired)
 	} else {
 		verdict, err = contract.ValidateReviewVerdict(doc, req.AssessmentsRequired)
@@ -215,6 +217,9 @@ func reviewDocument(req ports.ReviewRequest, doc []byte, session string, secrets
 	if err != nil {
 		out.Detail = string(Redact([]byte(err.Error()), secrets))
 		return out
+	}
+	if req.Structured {
+		out.Draft = doc
 	}
 	out.OK, out.Code, out.Verdict = true, ok, &verdict
 	return out

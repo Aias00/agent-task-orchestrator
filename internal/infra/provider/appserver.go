@@ -380,7 +380,7 @@ func (s *appServer) work(ctx context.Context, tmp string) error {
 			return err
 		}
 	}
-	schema, err := contract.WorkerResultSchema(true, len(s.req.RepairItems))
+	schema, err := contract.WorkerSchemaFor(s.req)
 	if err != nil {
 		return err
 	}
@@ -587,7 +587,7 @@ func (a Adapter) runAppServer(ctx context.Context, req ports.WorkerRequest, exe 
 	if runErr != nil || s.terminal != "completed" {
 		return s.failure(runErr), nil
 	}
-	parsed, parseErr := contract.ValidateWorkerResult([]byte(s.final))
+	parsed, parseErr := contract.WorkerResultFor(req, []byte(s.final))
 	if parseErr != nil || containsSecret([]byte(s.final), s.secrets) {
 		out = workerFailure(ports.WorkerFailed, badProtocol, "Codex completed without a valid structured result.", nil)
 		out.Metadata = workerIncident(req, "turn_event", string(badProtocol), "protocol", "terminal", "occurred", "unknown", "ato")

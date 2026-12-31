@@ -8,8 +8,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/credential"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/credential"
 )
 
 const (
@@ -43,6 +43,9 @@ func DecodeWorkerBlocker(data ports.JSONDocument) (*ports.WorkerBlockerDetails, 
 	}
 	if containsSensitiveWorkerText(raw) {
 		return nil, Error(ports.ErrInvalidEvidence, nil)
+	}
+	if v, ok := integer(raw["version"]); ok && v == 2 {
+		return decodeGaps(raw)
 	}
 	return workerBlockerDetails(raw)
 }

@@ -478,6 +478,7 @@ type ProofReader interface {
 }
 
 type ReviewPackage struct {
+	Structured   bool
 	RepairItems  []RepairItem
 	WorkerChecks []WorkerRepairCheck
 	Binding      ReviewerRequestBinding
@@ -488,6 +489,7 @@ type ReviewPackage struct {
 	Checks       []CheckReceipt
 	Previous     []Finding
 	FrozenPlan   string
+	FirstChecks  []string
 	Responses    []FindingResponse
 	Assembly     ContextAssembly
 }

@@ -163,8 +163,14 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 	r.children.Lock()
 	r.launched = false
 	r.children.Unlock()
-	req := ports.WorkerRequest{RepairItems: slices.Clone(r.priorReview.items), Dispatch: intent, Worktree: r.wt.Path, RuntimeDir: path, Prompt: prompt,
+	req := ports.WorkerRequest{Structured: ports.UsesStructuredMessages(adapter), RepairItems: slices.Clone(r.priorReview.items), Dispatch: intent, Worktree: r.wt.Path, RuntimeDir: path, Prompt: prompt,
 		Sandbox: r.task.Spec.Contract.Sandbox, Agent: r.agent, ControllerArgs: args, Hooks: r.hooks(ports.WithWorkerPickup(ctx, intent.Ref.ID))}
+	if req.Structured {
+		req.CriterionIDs = make([]string, 0, len(r.task.Spec.Contract.Acceptance))
+		for _, c := range r.task.Spec.Contract.Acceptance {
+			req.CriterionIDs = append(req.CriterionIDs, c.ID)
+		}
+	}
 	req.Hooks.Exec.Stdout = r.providerActivity("worker")
 	req.Hooks.Event = r.workerActivityHook(intent, req.Hooks.Event)
 	req.LoopbackProbeCommand = r.workerLoopbackCommand()
@@ -262,6 +268,12 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 	}
 	receipt := map[string]any{"attempt": r.binding.Attempt, "status": result.Status, "dispatch_id": intent.Ref.ID,
 		"reported": result.Reported, "failure_code": result.FailureCode, "exit_code": result.ExitCode}
+	if result.ProtocolVersion == ports.AgentProtocolV2 && decision.effect == ports.EffectApplied && result.Reported {
+		receipt["protocol_version"] = result.ProtocolVersion
+		if len(result.SelfChecks) > 0 && !pendingInput {
+			receipt["worker_self_checks"] = result.SelfChecks
+		}
+	}
 	if result.Termination != nil {
 		receipt["diagnostic"] = r.redactedTermination(result.Termination)
 	}

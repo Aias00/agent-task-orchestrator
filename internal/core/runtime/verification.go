@@ -300,7 +300,7 @@ func (r *execution) requireVerificationCoverage(ctx context.Context, p ports.Pro
 	return r.requireRunning(ctx)
 }
 
-func (r *execution) readReviewInitials(ctx context.Context, group ports.ReviewGroup, member string) (json.RawMessage, []ports.Finding, error) {
+func (r *execution) readReviewInitials(ctx context.Context, group ports.ReviewGroup, member string, structured bool) (json.RawMessage, []ports.Finding, error) {
 	if r.engine.Proof == nil {
 		return nil, nil, invalid(ports.ErrUnsupportedCapability)
 	}
@@ -322,7 +322,12 @@ func (r *execution) readReviewInitials(ctx context.Context, group ports.ReviewGr
 		if !m.Result.OK || m.Binding.MemberID == nil || m.Result.Verdict == nil {
 			return nil, nil, invalid(ports.ErrInvalidEvidence)
 		}
-		item := map[string]any{"member_id": *m.Binding.MemberID, "verdict": contract.ReviewVerdictFields(m.Result.Verdict)}
+		verdict := contract.ReviewVerdictFields(m.Result.Verdict)
+		if structured {
+			verdict["findings"] = contract.ReviewReferences(m.Result.Verdict.Findings)
+			verdict["checked_items"] = contract.ReviewPlan(m.Result.Verdict.CheckedItems)
+		}
+		item := map[string]any{"member_id": *m.Binding.MemberID, "verdict": verdict}
 		if *m.Binding.MemberID == member {
 			initials["own"] = item
 		} else {

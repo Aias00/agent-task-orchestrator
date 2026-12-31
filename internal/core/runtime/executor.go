@@ -987,6 +987,18 @@ func (r *execution) question(ctx context.Context, w ports.WorkerResult) error {
 	call, cancel := short(ctx)
 	defer cancel()
 	question := r.text(w.Summary, 8192)
+	var clarification *ports.ClarificationPrompt
+	if w.ProtocolVersion == ports.AgentProtocolV2 {
+		if w.Question == nil || task.ValidateClarificationPrompt(w.Question.Prompt) != nil {
+			return invalid(ports.ErrInvalidEvidence)
+		}
+		question = r.text(w.Question.Text, 8192)
+		clarification = &w.Question.Prompt
+		raw, err := document(clarification)
+		if err != nil || r.engine.Redact == nil || r.engine.Redact(string(raw)) != string(raw) {
+			return invalid(ports.ErrInvalidEvidence)
+		}
+	}
 	if strings.TrimSpace(question) == "" {
 		if r.engine.Redact == nil {
 			return invalid(ports.ErrUnsupportedCapability)
@@ -994,7 +1006,7 @@ func (r *execution) question(ctx context.Context, w ports.WorkerResult) error {
 		return invalid(ports.ErrInvalidEvidence)
 	}
 	q, err := r.engine.Control.OpenQuestion(call, ports.Question{TaskID: r.binding.Task.ID, RunID: &r.binding.RunID,
-		Kind: "clarification", Text: question, Reason: r.text(w.Blocker, 2048)}, nil)
+		Kind: "clarification", Text: question, Clarification: clarification, Reason: r.text(w.Blocker, 2048)}, nil)
 	if err != nil {
 		return err
 	}

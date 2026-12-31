@@ -43,7 +43,7 @@ func (p Packages) PrepareReview(ctx context.Context, pkg ports.ReviewPackage) (p
 	}
 	b := pkg.Binding
 	cfg := pkg.Contract.Reviewer
-	req = ports.ReviewRequest{Binding: b, Agent: cfg.Agent, Worktree: pkg.Worktree.Path, SessionMode: cfg.SessionMode, AssessmentsRequired: true}
+	req = ports.ReviewRequest{Structured: pkg.Structured, Previous: pkg.Previous, Binding: b, Agent: cfg.Agent, Worktree: pkg.Worktree.Path, SessionMode: cfg.SessionMode, AssessmentsRequired: true}
 	checklist := slices.Clone(cfg.Checklist)
 	if b.MemberID != nil {
 		index := slices.IndexFunc(cfg.Members, func(member ports.ReviewMemberConfig) bool { return member.ID == *b.MemberID })
@@ -69,7 +69,7 @@ func (p Packages) PrepareReview(ctx context.Context, pkg ports.ReviewPackage) (p
 		}
 		return req, mutation, err
 	}
-	schema, err := contract.ReviewSchema(b.Phase == ports.ReviewResponse, req.AssessmentsRequired)
+	schema, err := contract.ReviewSchemaFor(req)
 	if err != nil {
 		return req, mutation, err
 	}
@@ -152,7 +152,31 @@ func (p Packages) PrepareReview(ctx context.Context, pkg ports.ReviewPackage) (p
 		}
 	}
 	redact := func(value string) string { return public(value, secrets, paths) }
-	prompt := redact(strings.Join(parts, "\n\n"))
+	var prompt string
+	var data map[string]any
+	if req.Structured {
+		if inputs == "" {
+			inputs = "[]"
+		}
+		data = map[string]any{
+			"task_id": b.Run.Task.ID, "run_id": b.Run.RunID, "attempt": b.Run.Attempt, "round": b.Round, "phase": b.Phase,
+			"product_id": b.Product, "member_id": b.MemberID, "input_sha256": b.InputSHA, "config_sha256": b.ConfigSHA,
+			"objective": contractText.Objective, "scope": contractText.Scope, "authorization": contractText.Authorization,
+			"guardrails": guardrails, "worktree": worktree, "criteria": json.RawMessage(criteria), "checklist": checklist,
+			"inputs": json.RawMessage(inputs), "design_docs": design, "result_schema": json.RawMessage(schema),
+		}
+		if blockers, _ := contract.PartitionFindings(pkg.Previous); len(blockers) != 0 {
+			data["previous_blockers"] = contract.ReviewReferences(blockers)
+			data["first_review"] = contract.ReviewPlan(pkg.FirstChecks)
+			data["worker_checks"] = pkg.WorkerChecks
+			if len(req.RepairPaths) <= 200 && len(wireJSON(req.RepairPaths)) <= 4096 {
+				data["verified_repair_paths"] = req.RepairPaths
+			}
+		}
+		prompt = redact(wireJSON(data))
+	} else {
+		prompt = redact(strings.Join(parts, "\n\n"))
+	}
 	if !utf8.ValidString(prompt) || len(prompt) >= reviewPromptLimit-2 {
 		return req, mutation, &ports.APIError{Code: "REVIEW_PROMPT_TOO_LARGE", Message: "Frozen review context exceeds the inline prompt capacity."}
 	}
@@ -160,22 +184,33 @@ func (p Packages) PrepareReview(ctx context.Context, pkg ports.ReviewPackage) (p
 	inlineDesign := []string{}
 	budget := reviewPromptLimit - 8192 - len(prompt)
 	if b.MemberID != nil {
-		for _, doc := range cfg.DesignDocs {
+		for i, doc := range cfg.DesignDocs {
 			text, err := p.design(ctx, pkg.Worktree, doc)
 			if err != nil {
 				return req, mutation, err
 			}
 			section := "\n\nFrozen design document " + doc.Path + "\n" + text
+			if req.Structured {
+				section = text
+			}
 			clean := redact(section)
 			if clean != section {
 				gaps = append(gaps, "design_document_contains_redactions")
 			}
-			if len(clean) > budget {
+			cost := len(clean)
+			if req.Structured {
+				cost = len(wireJSON(clean)) + len(`,"text":`)
+			}
+			if cost > budget {
 				gaps = append(gaps, "design_document_exceeds_inline_budget")
 				continue
 			}
-			inlineDesign = append(inlineDesign, clean)
-			budget -= len(clean)
+			if req.Structured {
+				design[i]["text"] = clean
+			} else {
+				inlineDesign = append(inlineDesign, clean)
+			}
+			budget -= cost
 		}
 	}
 	diff, diffErr := p.Git.CollectReviewDiff(ctx, pkg.Worktree)
@@ -245,10 +280,20 @@ func (p Packages) PrepareReview(ctx context.Context, pkg ports.ReviewPackage) (p
 		doc := map[string]any{"criterion_evidence": options, "diff_summary": diff.Diff.Summary, "gaps": gaps,
 			"changed_files": pathsShown, "omitted_file_count": len(diff.Diff.Files) - len(pathsShown),
 			"excluded": append([]string{".codex/tasks"}, pkg.Contract.SharedEnvironmentLinks...), "inspect": instructions}
+		if req.Structured {
+			if patch != "" {
+				doc["patch"] = patch
+			}
+			return redact(wireJSON(doc))
+		}
 		return packageHeader + redact(wireJSON(doc))
 	}
 	body := render()
-	if patch != "" && len(body)+len(patch)+32 > budget {
+	size := len(body)
+	if !req.Structured {
+		size += len(patch) + 32
+	}
+	if patch != "" && size > budget {
 		gaps, patch = append(gaps, "patch_exceeds_inline_budget"), ""
 		body = render()
 	}
@@ -278,6 +323,20 @@ func (p Packages) PrepareReview(ctx context.Context, pkg ports.ReviewPackage) (p
 		} else {
 			body = render()
 		}
+	}
+	if req.Structured {
+		if !json.Valid([]byte(body)) {
+			return req, mutation, contract.Error(ports.ErrInvalidEvidence, nil)
+		}
+		data["evidence"] = json.RawMessage(body)
+		req.Prompt = redact(wireJSON(data))
+		if !json.Valid([]byte(req.Prompt)) {
+			return req, mutation, contract.Error(ports.ErrInvalidEvidence, nil)
+		}
+		if len(req.Prompt) >= reviewPromptLimit-2 {
+			return req, mutation, &ports.APIError{Code: "REVIEW_PROMPT_TOO_LARGE", Message: "Frozen review context exceeds the inline prompt capacity."}
+		}
+		return req, mutation, nil
 	}
 	if len(body) > budget {
 		body = "\nInline diff is unavailable within the prompt limit. " + instructions
