@@ -21,6 +21,7 @@ type participantFixture struct {
 	prior           []ports.Participation
 	drift, unplaced bool
 	revokeRunner    bool
+	foreignHistory  string
 }
 
 func (f *participantFixture) Authorize(ctx context.Context, req ports.AuthorityRequest) (ports.AuthorizedScope, error) {
@@ -61,7 +62,11 @@ func (f *participantFixture) proof(slot ports.ParticipantSlot, id string) ports.
 }
 
 func (f *participantFixture) Witness(ctx context.Context, p ports.Participation) (ports.ParticipantProof, error) {
-	return f.proof(p.ParticipantSlot, p.Role), nil
+	proof := f.proof(p.ParticipantSlot, p.Role)
+	if p.Role == f.foreignHistory {
+		proof.Repository = "different-repository"
+	}
+	return proof, nil
 }
 func (f *participantFixture) Launch(ctx context.Context, target ports.TaskBinding, slot ports.ParticipantSlot) (ports.ParticipantProof, error) {
 	proof := f.proof(slot, "next-"+slot.Role)
@@ -195,6 +200,13 @@ func TestSuccessorIdentityAndAuthority(t *testing.T) {
 		t.Fatal("historical author missing")
 	}
 	f.people["author"] = "A"
+	for _, role := range []string{"author", "reviewer"} {
+		f.foreignHistory = role
+		if _, err = freeze(repl); err == nil {
+			t.Errorf("accepted %s history from another repository", role)
+		}
+	}
+	f.foreignHistory = ""
 	f.drift = true
 	if _, err = freeze(repl); err == nil {
 		t.Fatal("instance drift")

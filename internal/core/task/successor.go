@@ -242,7 +242,10 @@ func FreezeSuccessor(ctx context.Context, auth ports.Authorizer, resolver ports.
 		if err != nil {
 			return out, err
 		}
-		if !contract.ValidSHA(entry.Config) || !proofMatches(proof, entry.ParticipantSlot) || proof.Site != entry.Source.Site || domain != "" && proof.Domain != domain {
+		// A historical witness retains the policy in force at dispatch, but
+		// it must still belong to the repository of this execution chain.
+		if !contract.ValidSHA(entry.Config) || !proofMatches(proof, entry.ParticipantSlot) ||
+			proof.Repository != target.Repository.Key || proof.Site != entry.Source.Site || domain != "" && proof.Domain != domain {
 			return out, invalidSuccessor()
 		}
 		domain = proof.Domain
