@@ -372,14 +372,43 @@ func sameNode(site ports.ExecutionSite, node *ports.NodeBinding) bool {
 // CheckLaunchParticipant must be repeated for each actual invocation, including
 // response phases, session reuse, format retries and provider fallback.
 func (s SuccessorWitness) CheckLaunchParticipant(proof ports.ParticipantProof) error {
+	_, err := s.launchContract(proof)
+	return err
+}
+
+// A valid document can still be a different contract. Reconstruct every
+// participant slot, including the effective reviewer override, and compare
+// it with the ordered assignments covered by the confirmed identity.
+func (s SuccessorWitness) launchContract(proof ports.ParticipantProof) (ports.FrozenSpec, error) {
+	var zero ports.FrozenSpec
 	actual, err := s.identityDigest()
-	if err != nil || !contract.ValidSHA(s.confirmed) || s.Digest != s.confirmed || actual != s.Digest || !proofMatches(proof, proof.ParticipantSlot) || proof.Policy != s.PolicySHA {
-		return successorDenied()
+	if err != nil || !contract.ValidSHA(s.confirmed) || s.Digest != s.confirmed || actual != s.Digest ||
+		!proofMatches(proof, proof.ParticipantSlot) || proof.Policy != s.PolicySHA ||
+		proof != s.Author && !slices.Contains(s.Reviewers, proof) {
+		return zero, successorDenied()
 	}
-	if proof == s.Author || slices.Contains(s.Reviewers, proof) {
-		return nil
+	spec := s.Contract.Spec
+	frozen, err := contract.ReadFrozenTask(spec.Document, spec.Digest, spec.Repo, spec.BaseTree)
+	if err != nil || !reflect.DeepEqual(spec, frozen) {
+		return zero, invalidSuccessor()
 	}
-	return successorDenied()
+	cfg := s.Contract.Reviewer
+	if cfg != nil {
+		verified, err := contract.ReadFrozenReviewer(cfg.Document, cfg.Digest)
+		if err != nil || !reflect.DeepEqual(cfg, verified) {
+			return zero, invalidSuccessor()
+		}
+	}
+	slots, err := successorSlots(frozen, cfg)
+	if err != nil || len(slots) != len(s.Reviewers)+1 || slots[0] != s.Author.ParticipantSlot {
+		return zero, successorDenied()
+	}
+	for i, reviewer := range s.Reviewers {
+		if slots[i+1] != reviewer.ParticipantSlot {
+			return zero, successorDenied()
+		}
+	}
+	return frozen, nil
 }
 
 // RecheckInvocation runs inside the host's dispatch or receipt fence. It
@@ -387,8 +416,12 @@ func (s SuccessorWitness) CheckLaunchParticipant(proof ports.ParticipantProof) e
 // The adapter verifies the actual session and returns its pinned slot.
 func (s SuccessorWitness) RecheckInvocation(ctx context.Context, auth ports.Authorizer, resolver ports.ParticipantResolver,
 	caller ports.Caller, actual ports.ParticipantProof) error {
-	if caller.Principal != s.operator || resolver == nil || s.CheckLaunchParticipant(actual) != nil {
+	if caller.Principal != s.operator || resolver == nil {
 		return successorDenied()
+	}
+	frozen, err := s.launchContract(actual)
+	if err != nil {
+		return err
 	}
 	if err := checkSuccessorScope(ctx, auth, caller, s.subject, s.replacedReviewer); err != nil {
 		return err
@@ -398,11 +431,6 @@ func (s SuccessorWitness) RecheckInvocation(ctx context.Context, auth ports.Auth
 		if err := checkSubmitGrant(ctx, auth, runner, s.subject); err != nil {
 			return err
 		}
-	}
-	spec := s.Contract.Spec
-	frozen, err := contract.ReadFrozenTask(spec.Document, spec.Digest, spec.Repo, spec.BaseTree)
-	if err != nil || !reflect.DeepEqual(spec, frozen) {
-		return invalidSuccessor()
 	}
 	fresh, err := resolver.Launch(ctx, s.subject, actual.ParticipantSlot)
 	if err != nil {

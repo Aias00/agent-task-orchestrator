@@ -69,7 +69,11 @@ func (f *participantFixture) Witness(ctx context.Context, p ports.Participation)
 	return proof, nil
 }
 func (f *participantFixture) Launch(ctx context.Context, target ports.TaskBinding, slot ports.ParticipantSlot) (ports.ParticipantProof, error) {
-	proof := f.proof(slot, "next-"+slot.Role)
+	key := "next-" + slot.Role
+	if slot.Member != "" {
+		key += "/" + slot.Member
+	}
+	proof := f.proof(slot, key)
 	if f.drift {
 		proof.Site.Node.Instance = "another"
 	}
@@ -140,6 +144,65 @@ func TestSuccessorIdentityAndAuthority(t *testing.T) {
 	if err = witness.RecheckInvocation(t.Context(), &f, &f, caller, witness.Author); err != nil {
 		t.Fatal(err)
 	}
+	// The old contract is valid in isolation, but the new assignment did
+	// not authorize it. Check all slots even if only one is being launched.
+	for _, tc := range []struct {
+		name   string
+		change func(*contract.SuccessorContract)
+	}{
+		{"author contract rollback", func(c *contract.SuccessorContract) { c.Spec = source.Spec }},
+		{"reviewer rollback", func(c *contract.SuccessorContract) { c.Reviewer = source.Reviewer }},
+		{"missing reviewer", func(c *contract.SuccessorContract) { c.Reviewer = nil }},
+		{"reviewer fields changed", func(c *contract.SuccessorContract) {
+			other := *c.Reviewer
+			other.Agent.Kind = ports.ProviderCodex
+			c.Reviewer = &other
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := witness
+			tc.change(&changed.Contract)
+			for _, slot := range []ports.ParticipantProof{witness.Author, witness.Reviewers[0]} {
+				if changed.CheckLaunchParticipant(slot) == nil {
+					t.Errorf("accepted %s with mismatched slot", slot.Role)
+				}
+				if changed.RecheckInvocation(t.Context(), &f, &f, caller, slot) == nil {
+					t.Errorf("accepted %s with altered execution contract", slot.Role)
+				}
+			}
+		})
+	}
+	t.Run("effective panel override", func(t *testing.T) {
+		panel, err := contract.NormalizeReviewerOverride(ports.JSONDocument(`{"members":[
+			{"id":"left","agent":{"kind":"codex"},"allowed_kinds":["codex","claude"],"timeout_seconds":30},
+			{"id":"right","agent":{"kind":"codex"},"allowed_kinds":["codex","claude"],"timeout_seconds":30}
+		]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		old := source
+		old.Reviewer = panel
+		f.people["next-reviewer/left"] = "T"
+		f.people["next-reviewer/right"] = "S"
+		replacement := bytes.Replace(panel.Document, []byte(`"kind":"codex"`), []byte(`"kind":"claude"`), 1)
+		current, err := FreezeSuccessor(t.Context(), &f, &f, caller, target, old, contract.SuccessorChange{
+			Agent: ports.JSONDocument(`{"kind":"claude"}`), Reviewer: replacement}, policy, policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(current.Reviewers) != 2 || current.Contract.Spec.Reviewer.Digest == current.Contract.Reviewer.Digest {
+			t.Fatal("expected a distinct effective panel")
+		}
+		for _, slot := range current.Reviewers {
+			if err := current.RecheckInvocation(t.Context(), &f, &f, caller, slot); err != nil {
+				t.Fatal(err)
+			}
+		}
+		current.Contract.Reviewer = panel
+		if current.CheckLaunchParticipant(current.Reviewers[1]) == nil {
+			t.Fatal("unchanged panel member accepted rollback of the other member")
+		}
+	})
 	f.revokeRunner = true
 	if _, err = freeze(repl); err == nil {
 		t.Fatal("revoked local runner admitted at freeze")
