@@ -435,3 +435,41 @@ func materialTestSpec(t *testing.T, checkArg string) ports.FrozenSpec {
 	}
 	return ports.FrozenSpec{Document: doc, Digest: contract.SHA256(doc), Base: base}
 }
+
+func TestReviewCorrectionDraftBudgetAndPanel(t *testing.T) {
+	r := execution{engine: &Executor{Redact: func(s string) string { return strings.ReplaceAll(s, "private-marker", "[redacted]") }}}
+	result := ports.ReviewResult{
+		Verdict:   &ports.ReviewVerdict{Verdict: "request_changes", Summary: "private-marker"},
+		Responses: []ports.FindingResponse{{FindingID: "peer1", Disposition: "agree", Rationale: "observed"}},
+	}
+	draft := r.reviewDraft(result, ports.ReviewResponse)
+	var panel struct {
+		Responses []struct {
+			ID string `json:"finding_id"`
+		}
+		Verdict struct{ Summary string }
+	}
+	if err := json.Unmarshal([]byte(draft), &panel); err != nil || len(panel.Responses) != 1 || panel.Responses[0].ID != "peer1" || panel.Verdict.Summary != "[redacted]" {
+		t.Fatalf("incorrect panel draft %s", draft)
+	}
+	initial := r.reviewDraft(result, ports.ReviewInitial)
+	if strings.Contains(initial, "peer1") || !strings.Contains(initial, "[redacted]") {
+		t.Fatalf("leaked panel response: %s", initial)
+	}
+	const original = "original frozen evidence"
+	got := reviewCorrection(original, "missing case", draft, nil)
+	if !strings.Contains(got, original) || !strings.HasSuffix(got, draft) || !strings.Contains(got, firstReviewScope) {
+		t.Fatal("lost evidence or correction")
+	}
+	tight := reviewCorrection(original, "missing case", strings.Repeat("z", promptLimit), nil)
+	if !strings.Contains(tight, original) || !strings.Contains(tight, "missing case") || !strings.Contains(tight, firstReviewScope) || strings.Contains(tight, "Rejected draft") || len(tight) >= promptLimit-1 {
+		t.Fatal("partial draft or displaced evidence")
+	}
+	if reviewCorrection(strings.Repeat("x", promptLimit), "error", draft, nil) != "" {
+		t.Fatal("lost required coverage at limit")
+	}
+	r.engine.Redact = nil
+	if r.reviewDraft(result, ports.ReviewResponse) != "" {
+		t.Fatal("replayed without redaction")
+	}
+}

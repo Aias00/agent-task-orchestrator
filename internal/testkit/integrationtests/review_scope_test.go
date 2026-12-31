@@ -353,3 +353,58 @@ func TestRepairOutOfRangeBeforeVerification(t *testing.T) {
 		t.Fatalf("workers %d, reviews %d, checks %d", r.workerCalls, reviews, checks)
 	}
 }
+
+func TestReviewFreshCorrectionRetainsMixedDraft(t *testing.T) {
+	r := newReviewRegression(t, map[string]any{"agent": map[string]any{"kind": "codex"}, "max_review_rounds": 2, "session_mode": "fresh_only"}, nil)
+	const secret = "synthetic-private-marker"
+	r.engine.Redact = func(s string) string { return strings.ReplaceAll(s, secret, "[redacted]") }
+	const row = "criterion fixture\nrule handle input\noriginal case fail | empty | app.py#handle | wrong result\nvariant case fail | absent | app.py#badge | stale"
+	calls := 0
+	r.onReview = func(req ports.ReviewRequest) ports.ReviewResult {
+		calls++
+		if req.ResumeSessionID != nil || strings.Contains(req.Prompt, secret) {
+			t.Fatal("session or secret leaked")
+		}
+		if req.Binding.Round == 2 {
+			if calls != 4 || strings.Contains(req.Prompt, "Rejected draft") {
+				t.Fatal("draft escaped the format retry")
+			}
+			return regressionVerdict("approve")
+		}
+		b, a := regressionFinding("B"), regressionFinding("A")
+		a.Severity = "major"
+		a.RequiredFix = "item absent | app.py#badge | clear the old badge" + fixtureCases
+		out := regressionVerdict("request_changes", b, a)
+		out.Verdict.CheckedItems = []string{row}
+		if calls == 1 {
+			out.Verdict.Summary = "draft marker " + secret
+			out.Verdict.CheckedItems = []string{strings.NewReplacer("#handle", "#other", "#badge", "#extra").Replace(row)}
+			return out
+		}
+		if !strings.Contains(req.Prompt, "draft marker [redacted]") || !strings.Contains(req.Prompt, "clear the old badge") || strings.Count(req.Prompt, "Rejected draft") != 1 {
+			t.Fatal("lost or duplicated draft")
+		}
+		if calls == 2 {
+			for _, s := range []string{"unmatched or duplicate failed case at empty | app.py#other", "unmatched or duplicate failed case at absent | app.py#extra", "missing case fail for B:1"} {
+				if !strings.Contains(req.Prompt, s) {
+					t.Fatalf("missing correction %q", s)
+				}
+			}
+			return ports.ReviewResult{Code: "INVALID_PROTOCOL", Detail: "request_changes requires at least one blocker finding"}
+		}
+		return out
+	}
+	worker := r.onWorker
+	r.onWorker = func(req ports.WorkerRequest) ports.WorkerResult {
+		if r.workerCalls == 2 && (len(req.RepairItems) != 3 || req.RepairItems[0].ID != "B:1" || strings.Contains(req.Prompt, "draft marker")) {
+			t.Fatal("draft or advisory became a repair")
+		}
+		return worker(req)
+	}
+	r.run(t, "completed", "")
+	history, err := r.store.ReadReviews(r.ctx, taskOne, ports.ReviewsRequest{Section: pointer(ports.ReviewLegacy)})
+	must(t, err)
+	if calls != 4 || r.workerCalls != 2 || len(history.Items) != 2 {
+		t.Fatalf("calls=%d workers=%d reviews=%d", calls, r.workerCalls, len(history.Items))
+	}
+}
