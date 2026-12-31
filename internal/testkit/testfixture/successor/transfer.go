@@ -8,6 +8,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
@@ -145,13 +146,69 @@ func exerciseTransfer(t *testing.T, ctx context.Context, first, second ports.Bud
 	public := map[string]any{"binding": bound, "state": facts.State}
 	doc, err := json.Marshal(map[string]any{"stall_diagnosis": public, "takeover_brief": public, "exportable": true})
 	must(err)
-	initial, err := task.BindSource(facts, evidence, ports.EvidenceView{Target: target, Section: ports.EvidenceStallDiagnosis, Document: doc}, nil)
+	read := task.StandaloneSuccessorRead{Record: old, Facts: facts, Evidence: evidence, Policy: a.policy,
+		Projection: ports.EvidenceView{Target: target, Section: ports.EvidenceStallDiagnosis, Document: doc}}
+	// Execution storage supplies neither a self-asserted identity nor a grant.
+	read.Evidence.Identity, read.Evidence.Policy = "", ""
+	expected, err := read.Preview(ctx, a, a, caller, change)
 	must(err)
+	initial, verified, err := read.Confirm(ctx, a, a, caller, change, expected)
+	must(err)
+	if verified.Digest != witness.Digest || initial.Digest != expected.Source {
+		t.Fatal("confirmation changed the approved identity or source")
+	}
+	t.Run("standalone_preview", func(t *testing.T) {
+		reject := func(r task.StandaloneSuccessorRead, authority transferAuthority, request contract.SuccessorChange, view task.SuccessorExpectation) {
+			t.Helper()
+			seal, w, err := r.Confirm(ctx, authority, authority, caller, request, view)
+			if err == nil || w.Digest != "" || len(seal.Document) != 0 {
+				t.Fatal("unexpected permission to use stale evidence")
+			}
+		}
+		changed := read
+		changed.Evidence.Version.Checks = Digest("another check")
+		reject(changed, a, change, expected)
+		changed = read
+		changed.Projection.Target.Owner = "other"
+		reject(changed, a, change, expected)
+		changed = read
+		changed.Evidence.Location.Site.Instance = "other"
+		reject(changed, a, change, expected)
+		changed = read
+		changed.Record.Summary.State = "running"
+		reject(changed, a, change, expected)
+		changed = read
+		changed.Facts.Uncertainty = ports.ErrInputDeliveryUnknown
+		reject(changed, a, change, expected)
+		changed = read
+		changed.Policy = Digest("permission revision")
+		reject(changed, a, change, expected)
+		conflict := a
+		conflict.nextAuthor, conflict.nextReviewer = "same", "same"
+		reject(read, conflict, change, expected)
+		reject(read, a, contract.SuccessorChange{Agent: change.Agent}, expected)
+		forged := expected
+		forged.Diff = Digest("other change")
+		reject(read, a, change, forged)
+		if _, err := read.Preview(ctx, a, nil, caller, change); err == nil {
+			t.Fatal("missing participant authority accepted")
+		}
+	})
 	next := f.next(destination)
 	next.Contract = witness.Contract.Spec.Digest
 	selected := task.HandoffSelection{Ref: ref, Recipient: witness.Author.Subject, Role: witness.Author.Role, ApprovedBy: caller.Principal, Permission: Digest("grant"), Projection: contract.SHA256([]byte("required change"))}
 	sealed, err := task.BindSource(facts, evidence, ports.EvidenceView{Target: target, Section: ports.EvidenceStallDiagnosis, Document: doc}, []task.HandoffSelection{selected, selected})
 	must(err)
+	withHandoff := read
+	withHandoff.Selections = []task.HandoffSelection{selected}
+	if _, _, err := withHandoff.Confirm(ctx, a, a, caller, change, expected); err == nil {
+		t.Fatal("unexpected handoff authorized")
+	}
+	withMaterial, err := withHandoff.Preview(ctx, a, a, caller, change)
+	must(err)
+	if withMaterial.Source != sealed.Digest || withMaterial.Diagnosis != expected.Diagnosis || withMaterial.Brief == expected.Brief {
+		t.Fatal("projection and delivery commitments not separated")
+	}
 	reader := &authorizedIssue{selection: selected}
 	intent := Digest("delivery")
 	attachment, err := task.BindHandoff(ctx, reader, sealed, witness.Author, next.Location, witness, intent)
@@ -175,7 +232,7 @@ func exerciseTransfer(t *testing.T, ctx context.Context, first, second ports.Bud
 	}
 
 	ev := ports.BudgetEvent{Run: ports.BudgetRun{Head: h}, Step: ports.BudgetAdvance, Receipt: 21, Next: &next, NextReviewer: witness.Contract.Reviewer.Digest}
-	req := budget.FrozenTransfer{Intent: Digest("transfer-" + string(source)), Preview: initial, Current: initial, Old: old, Change: change, Witness: witness, ExpectedVersion: snap.Version}
+	req := budget.FrozenTransfer{Intent: Digest("transfer-" + string(source)), Preview: initial, Current: initial, Old: old, Change: change, Witness: verified, ExpectedVersion: snap.Version}
 	ev.Evidence, err = task.EvidenceDigest("execution_contract/v1", []any{req.Intent, initial.Digest, witness.Digest, witness.Contract.DiffSHA, &next, snap.Version})
 	must(err)
 	req.Transfer = ev
@@ -240,8 +297,15 @@ func exerciseTransfer(t *testing.T, ctx context.Context, first, second ports.Bud
 		// a fresh read. Advancing the head must leave the grant pending.
 		snap = f.read()
 		evidence.Version.Budget = snap.Cursor
-		preview, err := task.BindSource(facts, evidence, ports.EvidenceView{Target: target, Section: ports.EvidenceStallDiagnosis, Document: doc}, nil)
+		read.Evidence.Version.Budget = snap.Cursor
+		if _, _, err := read.Confirm(ctx, a, a, caller, change, expected); err == nil {
+			t.Fatal("old preview survived a budget approval")
+		}
+		updated, err := read.Preview(ctx, a, a, caller, change)
 		must(err)
+		preview, fresh, err := read.Confirm(ctx, a, a, caller, change, updated)
+		must(err)
+		req.Witness = fresh
 		req.Preview, req.Current, req.ExpectedVersion = preview, preview, snap.Version
 		req.Transfer.Evidence, err = task.EvidenceDigest("execution_contract/v1", []any{req.Intent, preview.Digest, witness.Digest, witness.Contract.DiffSHA, &next, snap.Version})
 		must(err)
@@ -355,4 +419,34 @@ func exerciseTransfer(t *testing.T, ctx context.Context, first, second ports.Bud
 	if f.read().Review.Used != snap.Review.Used+1 {
 		t.Fatal("replacement did not debit the same group")
 	}
+}
+
+// VerifyStandaloneRead joins two native execution reads to the normal
+// diagnosis projection. Provider identity and authorization are simulated.
+func VerifyStandaloneRead(t *testing.T, ctx context.Context,
+	load func() (ports.TaskRecord, task.StallObservation, task.TakeoverEvidence, []ports.Participation)) task.SuccessorExpectation {
+	t.Helper()
+	current := func() (task.StandaloneSuccessorRead, transferAuthority) {
+		old, observation, evidence, history := load()
+		target := old.Summary.Task
+		a := transferAuthority{binding: target, policy: Digest("policy"), site: evidence.Location.Site, history: history}
+		projection, err := presentation.StallView(target, observation, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return task.StandaloneSuccessorRead{Record: old, Facts: observation.Facts, Projection: projection, Evidence: evidence, Policy: a.policy}, a
+	}
+	read, a := current()
+	caller := ports.Caller{Authority: a.site.Authority, Principal: "operator", Origin: ports.OriginCLI}
+	change := contract.SuccessorChange{Agent: ports.JSONDocument(`{"kind":"claude"}`)}
+	expected, err := read.Preview(ctx, a, a, caller, change)
+	if err != nil {
+		t.Fatalf("preview: %v, gaps: %+v", err, read.Facts.Missing)
+	}
+	fresh, b := current()
+	seal, _, err := fresh.Confirm(ctx, b, b, caller, change, expected)
+	if err != nil || seal.Digest != expected.Source {
+		t.Fatalf("confirm: %v", err)
+	}
+	return expected
 }

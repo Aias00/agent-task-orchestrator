@@ -660,6 +660,19 @@ func TestSuccessorNativeSeedLocksHistory(t *testing.T) {
 	if snapshot.Execution.Used != 1 || snapshot.Execution.Reserved != 0 || snapshot.Open != 0 {
 		t.Fatalf("native consumption %+v", snapshot)
 	}
+	preview := successor.VerifyStandaloneRead(t, ctx, func() (ports.TaskRecord, task.StallObservation, task.TakeoverEvidence, []ports.Participation) {
+		fresh, err := f.ReadTakeoverSource(ctx, row.Summary.Task)
+		must(t, err)
+		budget, err := f.SuccessorBudgets().ReadBudget(ctx, fresh.Evidence.Location)
+		must(t, err)
+		fresh.Evidence.Version.Budget = budget.Cursor
+		s := fresh.Snapshot
+		obs := task.StallObservation{Facts: s.Facts, Goal: s.Objective, Checks: s.Checks, Watermark: s.Version.Latest}
+		return fresh.Task, obs, fresh.Evidence, fresh.Inventory
+	})
+	if preview.Product != tail.Snapshot.Product || preview.Dispatch != tail.Dispatch || preview.Attempt != 2 {
+		t.Fatal("preview lost the final native producer")
+	}
 	for _, damage := range []string{
 		"json_set(detail_json,'$.dispatch_id',0)",
 		"json_set(detail_json,'$.generation',1)",
