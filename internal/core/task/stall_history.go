@@ -66,34 +66,41 @@ func (d *StallDiagnosis) linkedReview(ref StallEvidenceRef) bool {
 
 // Keep each verified participation even when an identity is missing elsewhere.
 func (d *StallDiagnosis) participants(reviewers []StallParticipant) {
-	if d.Author == nil || strings.TrimSpace(d.Author.ID) == "" || !d.producerMatches(d.Author.Ref) {
+	// A missing display ID is informational. Contradictory dispatch or
+	// product references still invalidate advice based on that history.
+	if d.Author != nil && !d.producerMatches(d.Author.Ref) {
+		d.gap("history", "producer_reference_mismatch", false, nil)
+		d.Author = nil
+	} else if d.Author == nil || strings.TrimSpace(d.Author.ID) == "" {
 		var source *StallEvidenceRef
-		if d.Author != nil && d.producerMatches(d.Author.Ref) {
+		if d.Author != nil {
 			source = &d.Author.Ref
 		}
 		d.gap("identity", "author_unconfirmed", false, source)
 		d.Author = nil
 	}
-	d.ReviewersToRecuse = []StallParticipant{}
+	d.ReviewParticipants = []StallParticipant{}
 	for _, reviewer := range reviewers {
-		if strings.TrimSpace(reviewer.ID) == "" || !d.linkedReview(reviewer.Ref) {
+		if !d.linkedReview(reviewer.Ref) {
+			d.gap("review", "review_reference_mismatch", false, nil)
+			continue
+		}
+		if strings.TrimSpace(reviewer.ID) == "" {
 			d.gap("identity", "reviewer_unconfirmed", false, &reviewer.Ref)
 			continue
 		}
-		d.ReviewersToRecuse = append(d.ReviewersToRecuse, reviewer)
+		d.ReviewParticipants = append(d.ReviewParticipants, reviewer)
 	}
 	for _, verdict := range d.ReviewHistory {
 		ref := verdict.Ref
-		if !slices.ContainsFunc(d.ReviewersToRecuse, func(p StallParticipant) bool {
+		if !slices.ContainsFunc(d.ReviewParticipants, func(p StallParticipant) bool {
 			return p.Ref.Run == ref.Run && p.Ref.Product == ref.Product && p.Ref.Round == ref.Round &&
 				(ref.Group == 0 || p.Ref.Group == ref.Group)
 		}) {
 			d.gap("identity", "review_participants_missing", false, &ref)
 		}
 	}
-	if len(d.ReviewersToRecuse) != 0 {
-		d.SummaryReasons = append(d.SummaryReasons, "independent_review_required_if_reviewer_takes_over")
-	} else if d.Stage == "review" || d.Reason == "REVIEW_CHANGES_REQUESTED" {
+	if len(d.ReviewParticipants) == 0 && (d.Stage == "review" || d.Reason == "REVIEW_CHANGES_REQUESTED") {
 		d.gap("identity", "review_participants_missing", false, nil)
 	}
 }
@@ -310,13 +317,8 @@ func (d *StallDiagnosis) affectsRecent(g StallGap, needed int) bool {
 }
 
 func (d *StallDiagnosis) repairAdvice(review, eligible bool) string {
-	if d.Author == nil || slices.ContainsFunc(d.Missing, func(g StallGap) bool {
+	if slices.ContainsFunc(d.Missing, func(g StallGap) bool {
 		switch g.Scope {
-		case "identity":
-			if g.Reason == "review_participants_missing" {
-				return review && (len(d.ReviewersToRecuse) == 0 || g.Ref != nil && g.Ref.Round > 0 && d.affectsRecent(g, 3))
-			}
-			return d.affectsRecent(g, 1)
 		case "diff":
 			return d.affectsRecent(g, 2)
 		case "attempts", "history":

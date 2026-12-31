@@ -10,7 +10,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 )
 
-func TestStallPublicParityAndRecusal(t *testing.T) {
+func TestStallPublicParityAndParticipants(t *testing.T) {
 	raw, err := os.ReadFile("../../../testdata/parity/stall_diagnosis.json")
 	if err != nil {
 		t.Fatal(err)
@@ -43,6 +43,9 @@ func TestStallPublicParityAndRecusal(t *testing.T) {
 			}
 			if view.Diagnosis.Category != tc.Expect.Category || !tc.Facts.Historical && view.Diagnosis.RecommendedAction != tc.Expect.Action {
 				t.Fatalf("domain parity %s %s, want %s %s", view.Diagnosis.Category, view.Diagnosis.RecommendedAction, tc.Expect.Category, tc.Expect.Action)
+			}
+			if bytes.Contains(output.Document, []byte("recusal_notice")) || bytes.Contains(output.Document, []byte("independent_review_required_if_reviewer_takes_over")) {
+				t.Fatal("obsolete reviewer restriction in diagnosis or handoff")
 			}
 			if view.Exportable {
 				var result bytes.Buffer

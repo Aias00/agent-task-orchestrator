@@ -30,15 +30,22 @@ type ParticipantSlot struct {
 	Config       SHA256
 }
 
-// ParticipantProof contains references to trusted host witnesses only. Subject
-// is the canonical account across aliases in one comparable identity domain.
-type ParticipantProof struct {
+// RoleGrant binds an authorized execution slot to its configuration and site.
+// Principal is the execution service's authorization principal.
+type RoleGrant struct {
 	ParticipantSlot
-	Domain, Issuer, Subject   string
-	Binding, Evidence, Policy SHA256
-	Site                      ExecutionSite
-	Repository                RepoKey
-	Principal                 PrincipalID
+	Policy     SHA256
+	Site       ExecutionSite
+	Repository RepoKey
+	Principal  PrincipalID
+}
+
+// Recipient selects a delivery slot even when multiple roles share a principal.
+func (g RoleGrant) Recipient() string {
+	if g.Member != "" {
+		return g.Role + ":" + g.Member
+	}
+	return g.Role
 }
 
 type Participation struct {
@@ -53,12 +60,10 @@ type Participation struct {
 	Receipt  SHA256
 }
 
-// ParticipantResolver is a host authority. History enumerates the complete
-// dispatch lineage including partial reviews and the producers of references.
-// Launch resolves a pinned provider configuration, never a model/display name.
-type ParticipantResolver interface {
+// SuccessorAccess supplies dispatch evidence and current execution grants.
+// History contains dispatch and receipt references, without account lookups.
+type SuccessorAccess interface {
 	History(context.Context, TaskBinding, SHA256) ([]Participation, SHA256, error)
-	Witness(context.Context, Participation) (ParticipantProof, error)
-	Launch(context.Context, TaskBinding, ParticipantSlot) (ParticipantProof, error)
-	CheckPlacement(context.Context, Caller, TaskBinding, FrozenSpec, ParticipantProof) (SHA256, error)
+	Grant(context.Context, TaskBinding, ParticipantSlot) (RoleGrant, error)
+	CheckPlacement(context.Context, Caller, TaskBinding, FrozenSpec, RoleGrant) (SHA256, error)
 }

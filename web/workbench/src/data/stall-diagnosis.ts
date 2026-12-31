@@ -50,7 +50,7 @@ export interface Diagnosis extends GraphState {
       same_tree: boolean | null; review_complete: boolean; open?: Blocker[]; added?: Blocker[]; resolved?: Blocker[];
       touched_blockers?: Blocker[]; before_tree?: string; after_tree?: string }[];
    review_history?: { ref: EvidenceRef; producer: EvidenceRef; complete: boolean; blockers?: Blocker[] }[];
-   open_blockers?: Blocker[]; author_worker?: Participant; reviewers_to_recuse?: Participant[];
+   open_blockers?: Blocker[]; author_worker?: Participant; review_participants?: Participant[];
    evidence_refs?: EvidenceRef[]; members?: GraphState[];
 }
 

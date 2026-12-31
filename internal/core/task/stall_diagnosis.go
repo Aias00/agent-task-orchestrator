@@ -182,8 +182,8 @@ func (d *StallDiagnosis) loopAdvice(f StallFacts) string {
 	case "guardrail":
 		return stallScope
 	case "execution_failure":
-		if d.Author == nil || slices.ContainsFunc(d.Missing, func(g StallGap) bool {
-			return oneOf(g.Scope, "identity", "execution", "history") && d.affectsRecent(g, 1)
+		if slices.ContainsFunc(d.Missing, func(g StallGap) bool {
+			return oneOf(g.Scope, "execution", "history") && d.affectsRecent(g, 1)
 		}) {
 			return stallInspect
 		}

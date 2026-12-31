@@ -122,7 +122,7 @@ func TestStallLimitsAndPriorities(t *testing.T) {
 		{"execution spent", "execution", func(f *StallFacts) { f.Retry.ExecutionFailures = pointer(5) }, "execution_loop", stallInspect},
 		{"execution unknown", "execution", func(f *StallFacts) { f.SessionFault = false }, "execution_loop", stallInspect},
 		{"worker isolated", "execution", func(f *StallFacts) { f.SessionFault = false; f.PersistentWorkerFault = true }, "execution_loop", stallTakeover},
-		{"identity absent", "execution", func(f *StallFacts) { f.Author.ID = "" }, "execution_loop", stallInspect},
+		{"identity absent", "execution", func(f *StallFacts) { f.Author.ID = "" }, "execution_loop", stallSession},
 		{"no cause", "first", func(f *StallFacts) { f.State = "blocked" }, "unknown", stallInspect},
 		{"terminal", "review", func(f *StallFacts) { f.State = "completed" }, "not_stalled", "none"},
 		{"execution uncertain", "review", func(f *StallFacts) { f.Reason = ports.ErrExecutionUnknown }, "reconcile_first", "reconcile_state"},

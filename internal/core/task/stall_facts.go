@@ -212,7 +212,7 @@ type StallDiagnosis struct {
 	RecommendedAction  string             `json:"recommended_action"`
 	AlternativeActions []string           `json:"alternative_actions"`
 	Attribution        string             `json:"attribution"`
-	ReviewersToRecuse  []StallParticipant `json:"reviewers_to_recuse"`
+	ReviewParticipants []StallParticipant `json:"review_participants"`
 	OpenBlockers       []StallBlocker     `json:"open_blockers"`
 	AttemptDeltas      []StallDelta       `json:"attempt_deltas"`
 }

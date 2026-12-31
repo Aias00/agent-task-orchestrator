@@ -69,7 +69,7 @@ func exerciseWorkerRetry(t *testing.T, failAt int) {
 		fingerprintMust(t, err)
 		return result
 	})
-	f.executor.RecheckParticipant = func(_ context.Context, b ports.BudgetRun, stage ports.BudgetStage, _ string, digest ports.SHA256) error {
+	f.executor.RecheckExecutionGrant = func(_ context.Context, b ports.BudgetRun, stage ports.BudgetStage, _ string, digest ports.SHA256) error {
 		if b.Head != head || stage != ports.BudgetWorker || digest != row.Spec.Digest {
 			t.Fatal("stale participant")
 		}
@@ -160,7 +160,7 @@ func TestSuccessorReviewProviders(t *testing.T) {
 			fingerprintMust(t, err)
 			f.executor.Workers[ports.ProviderCodex] = provider
 			reviews, grants := 0, 0
-			f.executor.RecheckParticipant = func(_ context.Context, b ports.BudgetRun, stage ports.BudgetStage, member string, digest ports.SHA256) error {
+			f.executor.RecheckExecutionGrant = func(_ context.Context, b ports.BudgetRun, stage ports.BudgetStage, member string, digest ports.SHA256) error {
 				if stage == ports.BudgetReviewCall {
 					if digest == "" || (member != "") != panel {
 						t.Fatal("missing effective identity")
@@ -443,9 +443,9 @@ func TestSuccessorImportProviderHistory(t *testing.T) {
 				}
 				target := loc
 				target.Key.Task, target.Local = "new", "new"
-				recipient := ports.ParticipantProof{Subject: item.Recipient, Site: target.Site, ParticipantSlot: ports.ParticipantSlot{Role: item.Role}}
+				recipient := ports.RoleGrant{Site: target.Site, ParticipantSlot: ports.ParticipantSlot{Role: item.Role}}
 				revoked := false
-				reader := sqlite.HandoffAccess{Store: f.store, Origin: f.prep.Task, Policy: func(_ context.Context, dst ports.ExecutionLocation, actual ports.ParticipantProof, selection task.HandoffSelection, value string) (ports.SHA256, string, error) {
+				reader := sqlite.HandoffAccess{Store: f.store, Origin: f.prep.Task, Policy: func(_ context.Context, dst ports.ExecutionLocation, actual ports.RoleGrant, selection task.HandoffSelection, value string) (ports.SHA256, string, error) {
 					if revoked || dst != target || !reflect.DeepEqual(actual, recipient) || selection != item {
 						return "", "", errors.New("denied")
 					}
@@ -462,7 +462,7 @@ func TestSuccessorImportProviderHistory(t *testing.T) {
 					t.Fatal("target changed")
 				}
 				other := recipient
-				other.Subject = "other"
+				other.Member = "other"
 				if _, _, _, err = reader.AuthorizedLeaf(ctx, target, other, item); err == nil {
 					t.Fatal("recipient changed")
 				}
@@ -747,7 +747,7 @@ func TestSuccessorLastFailureAndDispatchGrant(t *testing.T) {
 			_, err = ledger.SeedBudget(ctx, successor.History(t, head, policy))
 			fingerprintMust(t, err)
 			calls, checks := 0, 0
-			f.executor.RecheckParticipant = func(_ context.Context, b ports.BudgetRun, stage ports.BudgetStage, member string, digest ports.SHA256) error {
+			f.executor.RecheckExecutionGrant = func(_ context.Context, b ports.BudgetRun, stage ports.BudgetStage, member string, digest ports.SHA256) error {
 				checks++
 				if name == "stale" {
 					return contract.Error(ports.ErrStaleRequest, nil)

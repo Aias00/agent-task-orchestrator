@@ -16,12 +16,10 @@ type participantFixture struct {
 	target          ports.TaskBinding
 	policy          ports.SHA256
 	allow           map[ports.Operation]ports.Scope
-	people          map[string]string
 	site            ports.ExecutionSite
 	prior           []ports.Participation
 	drift, unplaced bool
 	revokeRunner    bool
-	foreignHistory  string
 }
 
 func (f *participantFixture) Authorize(ctx context.Context, req ports.AuthorityRequest) (ports.AuthorizedScope, error) {
@@ -56,30 +54,14 @@ func (f *participantFixture) History(context.Context, ports.TaskBinding, ports.S
 	return f.prior, f.policy, nil
 }
 
-func (f *participantFixture) proof(slot ports.ParticipantSlot, id string) ports.ParticipantProof {
-	return ports.ParticipantProof{ParticipantSlot: slot, Domain: "canonical", Issuer: "witness", Subject: f.people[id], Principal: "runner",
-		Evidence: f.policy, Policy: f.policy, Binding: f.policy, Site: f.site, Repository: f.target.Repository.Key}
-}
-
-func (f *participantFixture) Witness(ctx context.Context, p ports.Participation) (ports.ParticipantProof, error) {
-	proof := f.proof(p.ParticipantSlot, p.Role)
-	if p.Role == f.foreignHistory {
-		proof.Repository = "different-repository"
-	}
-	return proof, nil
-}
-func (f *participantFixture) Launch(ctx context.Context, target ports.TaskBinding, slot ports.ParticipantSlot) (ports.ParticipantProof, error) {
-	key := "next-" + slot.Role
-	if slot.Member != "" {
-		key += "/" + slot.Member
-	}
-	proof := f.proof(slot, key)
+func (f *participantFixture) Grant(_ context.Context, _ ports.TaskBinding, slot ports.ParticipantSlot) (ports.RoleGrant, error) {
+	proof := ports.RoleGrant{ParticipantSlot: slot, Principal: "runner", Policy: f.policy, Site: f.site, Repository: f.target.Repository.Key}
 	if f.drift {
 		proof.Site.Node.Instance = "another"
 	}
 	return proof, nil
 }
-func (f *participantFixture) CheckPlacement(context.Context, ports.Caller, ports.TaskBinding, ports.FrozenSpec, ports.ParticipantProof) (ports.SHA256, error) {
+func (f *participantFixture) CheckPlacement(context.Context, ports.Caller, ports.TaskBinding, ports.FrozenSpec, ports.RoleGrant) (ports.SHA256, error) {
 	if f.unplaced {
 		return "", nil
 	}
@@ -116,8 +98,8 @@ func TestSuccessorIdentityAndAuthority(t *testing.T) {
 	}
 	policy := contract.SHA256([]byte("scope"))
 	f := participantFixture{target: target, site: location.Site, policy: policy,
-		allow:  map[ports.Operation]ports.Scope{ports.OpEvidence: ports.ScopeRead, ports.OpResume: ports.ScopeControl, ports.OpSubmit: ports.ScopeControl, ports.OpSetReviewer: ports.ScopeMaintain},
-		people: map[string]string{"author": "A", "reviewer": "R", "next-author": "R", "next-reviewer": "T"}}
+		allow: map[ports.Operation]ports.Scope{ports.OpEvidence: ports.ScopeRead, ports.OpResume: ports.ScopeControl, ports.OpSubmit: ports.ScopeControl, ports.OpSetReviewer: ports.ScopeMaintain},
+	}
 	for i, role := range []string{"author", "reviewer"} {
 		f.prior = append(f.prior, ports.Participation{ParticipantSlot: ports.ParticipantSlot{Role: role, Config: policy},
 			Source: location, Run: "source", Attempt: 1, Dispatch: ports.EventID(10 + i), Phase: "initial", Product: ports.ProductID("product-" + string(policy)), Input: policy, Receipt: policy})
@@ -132,11 +114,11 @@ func TestSuccessorIdentityAndAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if witness.Author.Subject != "R" || len(witness.Reviewers) != 1 || witness.Reviewers[0].Subject != "T" ||
+	if len(witness.Reviewers) != 1 || witness.Author.Principal != witness.Reviewers[0].Principal ||
 		len(witness.Contract.Changes) != 2 || !contract.ValidSHA(witness.Digest) {
 		t.Fatalf("wrong assignments %+v", witness)
 	}
-	if err = witness.CheckLaunchParticipant(witness.Reviewers[0]); err != nil {
+	if err = witness.CheckLaunchGrant(witness.Reviewers[0]); err != nil {
 		t.Fatal(err)
 	}
 	if err = witness.RecheckInvocation(t.Context(), &f, &f, caller, witness.Author); err != nil {
@@ -162,8 +144,8 @@ func TestSuccessorIdentityAndAuthority(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			changed := witness
 			tc.change(&changed.Contract)
-			for _, slot := range []ports.ParticipantProof{witness.Author, witness.Reviewers[0]} {
-				if changed.CheckLaunchParticipant(slot) == nil {
+			for _, slot := range []ports.RoleGrant{witness.Author, witness.Reviewers[0]} {
+				if changed.CheckLaunchGrant(slot) == nil {
 					t.Errorf("accepted %s with mismatched slot", slot.Role)
 				}
 				if changed.RecheckInvocation(t.Context(), &f, &f, caller, slot) == nil {
@@ -182,15 +164,14 @@ func TestSuccessorIdentityAndAuthority(t *testing.T) {
 		}
 		old := source
 		old.Reviewer = panel
-		f.people["next-reviewer/left"] = "T"
-		f.people["next-reviewer/right"] = "S"
 		replacement := bytes.Replace(panel.Document, []byte(`"kind":"codex"`), []byte(`"kind":"claude"`), 1)
 		current, err := FreezeSuccessor(t.Context(), &f, &f, caller, target, old, contract.SuccessorChange{
 			Agent: ports.JSONDocument(`{"kind":"claude"}`), Reviewer: replacement}, policy, policy)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(current.Reviewers) != 2 || current.Contract.Spec.Reviewer.Digest == current.Contract.Reviewer.Digest {
+		if len(current.Reviewers) != 2 || current.Reviewers[0].Recipient() == current.Reviewers[1].Recipient() ||
+			current.Contract.Spec.Reviewer.Digest == current.Contract.Reviewer.Digest {
 			t.Fatal("expected a distinct effective panel")
 		}
 		for _, slot := range current.Reviewers {
@@ -199,7 +180,7 @@ func TestSuccessorIdentityAndAuthority(t *testing.T) {
 			}
 		}
 		current.Contract.Reviewer = panel
-		if current.CheckLaunchParticipant(current.Reviewers[1]) == nil {
+		if current.CheckLaunchGrant(current.Reviewers[1]) == nil {
 			t.Fatal("unchanged panel member accepted rollback of the other member")
 		}
 	})
@@ -225,24 +206,30 @@ func TestSuccessorIdentityAndAuthority(t *testing.T) {
 		t.Fatal("submission grant detached from the execution repository")
 	}
 	f.target = target
-	f.people["next-reviewer"] = "R"
-	if witness.RecheckInvocation(t.Context(), &f, &f, caller, witness.Reviewers[0]) == nil {
-		t.Fatal("role drift before reviewer retry")
-	}
-	f.people["next-reviewer"] = "T"
 	f.unplaced = true
 	if witness.RecheckInvocation(t.Context(), &f, &f, caller, witness.Author) == nil {
 		t.Fatal("revoked placement before dispatch")
 	}
 	f.unplaced = false
 	spoof := witness.Reviewers[0]
-	spoof.Subject = "R"
-	if witness.CheckLaunchParticipant(spoof) == nil {
-		t.Fatal("substituted launch identity")
+	spoof.Principal = "unauthorized"
+	if witness.CheckLaunchGrant(spoof) == nil {
+		t.Fatal("substituted service principal")
 	}
-	if _, err = freeze(nil); err == nil {
-		t.Fatal("reviewer took over without concurrent replacement")
+	// A former reviewer can implement and keep the existing reviewer.
+	// An unchanged reviewer must not require reviewer-management permission.
+	delete(f.allow, ports.OpSetReviewer)
+	kept, err := freeze(nil)
+	if err != nil || kept.Contract.Reviewer.Digest != config.Digest || len(kept.Contract.Changes) != 1 {
+		t.Fatalf("unexpected reviewer change or refusal: %v", err)
 	}
+	if err := kept.RecheckInvocation(t.Context(), &f, &f, caller, kept.Reviewers[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := freeze(repl); err == nil {
+		t.Fatal("unauthorized reviewer change")
+	}
+	f.allow[ports.OpSetReviewer] = ports.ScopeMaintain
 	for _, op := range []ports.Operation{ports.OpSubmit, ports.OpResume, ports.OpEvidence, ports.OpSetReviewer} {
 		scope := f.allow[op]
 		f.allow[op] = ports.ScopeHuman
@@ -251,25 +238,6 @@ func TestSuccessorIdentityAndAuthority(t *testing.T) {
 		}
 		f.allow[op] = scope
 	}
-	for _, subject := range []string{"R", "A", ""} {
-		f.people["next-reviewer"] = subject
-		if _, err = freeze(repl); err == nil {
-			t.Errorf("accepted reviewer %q", subject)
-		}
-	}
-	f.people["next-reviewer"] = "T"
-	f.people["author"] = ""
-	if _, err = freeze(repl); err == nil {
-		t.Fatal("historical author missing")
-	}
-	f.people["author"] = "A"
-	for _, role := range []string{"author", "reviewer"} {
-		f.foreignHistory = role
-		if _, err = freeze(repl); err == nil {
-			t.Errorf("accepted %s history from another repository", role)
-		}
-	}
-	f.foreignHistory = ""
 	f.drift = true
 	if _, err = freeze(repl); err == nil {
 		t.Fatal("instance drift")

@@ -35,7 +35,7 @@ type SuccessorExpectation struct {
 	Diagnosis, Brief, Handoff, Source     ports.SHA256
 }
 
-func (r StandaloneSuccessorRead) Preview(ctx context.Context, auth ports.Authorizer, resolver ports.ParticipantResolver,
+func (r StandaloneSuccessorRead) Preview(ctx context.Context, auth ports.Authorizer, resolver ports.SuccessorAccess,
 	caller ports.Caller, change contract.SuccessorChange) (SuccessorExpectation, error) {
 	expected, _, _, err := r.bind(ctx, auth, resolver, caller, change)
 	return expected, err
@@ -43,7 +43,7 @@ func (r StandaloneSuccessorRead) Preview(ctx context.Context, auth ports.Authori
 
 // Confirm runs on a new read under the source fence. Authority writers still
 // check the immutable ancestor prefix and budget head in the transfer transaction.
-func (r StandaloneSuccessorRead) Confirm(ctx context.Context, auth ports.Authorizer, resolver ports.ParticipantResolver,
+func (r StandaloneSuccessorRead) Confirm(ctx context.Context, auth ports.Authorizer, resolver ports.SuccessorAccess,
 	caller ports.Caller, change contract.SuccessorChange, expected SuccessorExpectation) (TakeoverSeal, SuccessorWitness, error) {
 	current, seal, witness, err := r.bind(ctx, auth, resolver, caller, change)
 	if err != nil {
@@ -55,7 +55,7 @@ func (r StandaloneSuccessorRead) Confirm(ctx context.Context, auth ports.Authori
 	return seal, witness, nil
 }
 
-func (r StandaloneSuccessorRead) bind(ctx context.Context, auth ports.Authorizer, resolver ports.ParticipantResolver,
+func (r StandaloneSuccessorRead) bind(ctx context.Context, auth ports.Authorizer, resolver ports.SuccessorAccess,
 	caller ports.Caller, change contract.SuccessorChange) (SuccessorExpectation, TakeoverSeal, SuccessorWitness, error) {
 	var empty SuccessorExpectation
 	target, e := r.Record.Summary.Task, r.Evidence

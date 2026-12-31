@@ -36,7 +36,7 @@ func TestStallSeparateReview(t *testing.T) {
 	f.Reviews[0].Ref.Group = 7
 	f.Reviewers[1].Ref.Group = 7
 	d = DiagnoseStall(f)
-	if len(d.OpenBlockers) != 0 || len(d.ReviewHistory) != 2 || len(d.ReviewersToRecuse) != 2 ||
+	if len(d.OpenBlockers) != 0 || len(d.ReviewHistory) != 2 || len(d.ReviewParticipants) != 2 ||
 		d.ReviewHistory[1].Ref.Group != 7 || d.ReviewHistory[1].Ref.Run != "recheck" || len(d.ReviewHistory[0].Blockers) != 1 {
 		t.Fatal("approval lost review provenance or kept stale findings")
 	}
@@ -55,7 +55,7 @@ func TestStallChangedRecheck(t *testing.T) {
 	if len(d.AttemptDeltas) != 0 || d.Author != nil || len(d.ReviewHistory) != 1 ||
 		d.ReviewHistory[0].Ref != f.Reviews[0].Ref || d.ReviewHistory[0].Producer != (StallEvidenceRef{}) ||
 		!slices.Equal(d.OpenBlockers, f.Reviews[0].Blockers) || hasStallGap(d, "verdict_unavailable") ||
-		!slices.Equal(d.ReviewersToRecuse, f.Reviewers[1:]) {
+		!slices.Equal(d.ReviewParticipants, f.Reviewers[1:]) {
 		t.Fatalf("lost dispatchless verdict or inherited old product evidence: %+v", d)
 	}
 
@@ -66,8 +66,8 @@ func TestStallChangedRecheck(t *testing.T) {
 	f.Rounds = append(f.Rounds, newProducer)
 	f.Reviews[0].Producer = newProducer.Ref
 	d = DiagnoseStall(f)
-	if d.Author != nil || len(d.ReviewHistory) != 1 || len(d.ReviewersToRecuse) != 1 ||
-		d.ReviewersToRecuse[0].ID != "second" || !slices.Equal(d.OpenBlockers, f.Reviews[0].Blockers) {
+	if d.Author != nil || len(d.ReviewHistory) != 1 || len(d.ReviewParticipants) != 1 ||
+		d.ReviewParticipants[0].ID != "second" || !slices.Equal(d.OpenBlockers, f.Reviews[0].Blockers) {
 		t.Fatal("unrelated producer or findings crossed product boundary")
 	}
 }
@@ -146,7 +146,7 @@ func TestStallVerdictGaps(t *testing.T) {
 	}
 }
 
-func TestStallRecusalGaps(t *testing.T) {
+func TestStallParticipationGaps(t *testing.T) {
 	for _, id := range []string{"at-limit", "both-limits"} {
 		d := DiagnoseStall(stallFixture(t, id))
 		if !hasStallGap(d, "review_participants_missing") || d.RecommendedAction != "decide_review_budget" {
@@ -156,7 +156,7 @@ func TestStallRecusalGaps(t *testing.T) {
 	f := stallRecheck(t)
 	f.Reviewers = f.Reviewers[:1]
 	d := DiagnoseStall(f)
-	if len(d.ReviewersToRecuse) != 1 || d.ReviewersToRecuse[0].Ref.Run != "run" ||
+	if len(d.ReviewParticipants) != 1 || d.ReviewParticipants[0].Ref.Run != "run" ||
 		!slices.ContainsFunc(d.Missing, func(g StallGap) bool {
 			return g.Reason == "review_participants_missing" && g.Ref != nil && g.Ref.Run == "recheck" && g.Ref.Round == 1
 		}) {
@@ -165,7 +165,7 @@ func TestStallRecusalGaps(t *testing.T) {
 	f.Historical = true
 	f.Reviewers = nil
 	if d := DiagnoseStall(f); d.RecommendedAction != "none" || !hasStallGap(d, "review_participants_missing") {
-		t.Fatal("historical recusal gap lost")
+		t.Fatal("historical participation gap lost")
 	}
 }
 
@@ -248,7 +248,9 @@ func TestStallExecutionGaps(t *testing.T) {
 	stallResult(t, f, "execution_loop", stallSession)
 	f.SessionFault, f.PersistentWorkerFault = false, true
 	stallResult(t, f, "execution_loop", stallTakeover)
-	for _, scope := range []string{"history", "execution", "identity"} {
+	f.Missing = []StallGap{{Scope: "identity", Reason: "author_unconfirmed"}}
+	stallResult(t, f, "execution_loop", stallTakeover)
+	for _, scope := range []string{"history", "execution"} {
 		f.Missing = []StallGap{{Scope: scope, Ref: &f.Author.Ref, Reason: "clipped"}}
 		stallResult(t, f, "execution_loop", stallInspect)
 	}

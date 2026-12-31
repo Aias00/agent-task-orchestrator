@@ -189,7 +189,7 @@ func StallView(target ports.TaskBinding, o task.StallObservation, members []Stal
 		"evidence_refs":       d.Refs,
 		"missing_evidence":    d.Missing,
 		"author_worker":       d.Author,
-		"reviewers_to_recuse": d.ReviewersToRecuse,
+		"review_participants": d.ReviewParticipants,
 		"open_blockers":       d.OpenBlockers,
 		"attempt_deltas":      stallAttempts(d.AttemptDeltas, o.Facts.Rounds),
 		"failed_checks":       o.Checks,
@@ -239,7 +239,6 @@ func StallView(target ports.TaskBinding, o task.StallObservation, members []Stal
 		public["pending_decision"] = "核实原作者、已参与审阅者与可用证据后，决定是否换会话或安排接手。"
 	}
 
-	public["recusal_notice"] = "接手实现的审阅者须回避后续独立审阅。身份缺失时须人工核实。"
 	if members != nil {
 		public["members"] = members
 	}

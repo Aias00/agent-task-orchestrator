@@ -44,13 +44,13 @@ type HandoffAccess struct {
 	Store     *Local
 	Origin    ports.TaskBinding
 	Placement ports.ExecutionSite
-	Policy    func(context.Context, ports.ExecutionLocation, ports.ParticipantProof, task.HandoffSelection, string) (ports.SHA256, string, error)
+	Policy    func(context.Context, ports.ExecutionLocation, ports.RoleGrant, task.HandoffSelection, string) (ports.SHA256, string, error)
 }
 
-func (r HandoffAccess) AuthorizedLeaf(ctx context.Context, target ports.ExecutionLocation, recipient ports.ParticipantProof, sel task.HandoffSelection) (ports.SHA256, ports.SHA256, string, error) {
+func (r HandoffAccess) AuthorizedLeaf(ctx context.Context, target ports.ExecutionLocation, recipient ports.RoleGrant, sel task.HandoffSelection) (ports.SHA256, ports.SHA256, string, error) {
 	ref := sel.Ref
 	if r.Store == nil || r.Policy == nil || !task.ExecutionSuccessor(ref.Source, target) || recipient.Site != target.Site ||
-		recipient.Subject != sel.Recipient || recipient.Role != sel.Role || sel.ApprovedBy == "" || ref.Redaction != 1 {
+		recipient.Recipient() != sel.Recipient || recipient.Role != sel.Role || sel.ApprovedBy == "" || ref.Redaction != 1 {
 		return "", "", "", record.Error(ports.ErrForbidden)
 	}
 	placement := r.Placement

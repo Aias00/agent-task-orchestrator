@@ -41,7 +41,7 @@ function reviewChain() {
    return { attempt_deltas: attempts, open_blockers: attempts.at(-1).open,
       review_history: attempts.map(a => ({ ref: a.review_ref, producer: a.ref, blockers: a.open, complete: true })),
       author_worker: { id: 'worker', ref: { ...attempts.at(-1).ref, source: 'producer' } },
-      reviewers_to_recuse: attempts.map(a => ({ id: 'reviewer', ref: a.review_ref })) };
+      review_participants: attempts.map(a => ({ id: 'reviewer', ref: a.review_ref })) };
 }
 
 function projection(id = 'both-limits') {
@@ -162,7 +162,7 @@ test('read-only member uses shared decisions and only copies an unchanged author
       failed_checks: [{ criterion_id: 'behavior', command_index: 1, command: 'node …', returncode: 7, ref: { ...latest, source: 'check', event_id: 20 } }],
       missing_evidence: [{ scope: 'attempts', reason: 'page_truncated', ref }],
       author_worker: { id: 'producer', ref: latest },
-      reviewers_to_recuse: [{ id: 'peer-A', ref: review }, { id: 'peer-B', ref: { ...review, run_id: prior } }],
+      review_participants: [{ id: 'peer-A', ref: review }, { id: 'peer-B', ref: { ...review, run_id: prior } }],
       attempt_deltas: [
          { ref: earlier, diff_complete: false, changed_files: null, review_complete: false },
          { ref: { ...ref, attempt: 1, dispatch_id: 12 }, diff_complete: true, changed_files: ['src/dispatch.go'], review_complete: true, added: [visible], open: [visible] },
@@ -173,7 +173,8 @@ test('read-only member uses shared decisions and only copies an unchanged author
    assert.deepEqual(await copies(), []);
    const body = await panel.innerText();
    for (const fact of ['Automatic rework left 0', 'Repair not authorized', 'node …', 'page_truncated', 'Diff unavailable', 'Empty diff',
-      'src/dispatch.go', 'Missing receipt', 'producer', 'peer-A', 'peer-B', prior, 'independent review']) assert.ok(body.includes(fact), fact);
+      'src/dispatch.go', 'Missing receipt', 'producer', 'peer-A', 'peer-B', prior, 'Review participants']) assert.ok(body.includes(fact), fact);
+   assert.doesNotMatch(body, /step aside|Reviewers to recuse|Verify identity manually/);
    await copy.click();
    await panel.getByText('Takeover brief copied').waitFor();
    assert.deepEqual(await copies(), [JSON.stringify(report, null, 2)]);
@@ -527,7 +528,7 @@ test('historical verdicts are distinct from snapshot blockers, including a verif
    const attempt = { ref: producer, review_ref: approved.ref, review_complete: true, diff_complete: false, changed_files: null };
    const report = { ...projection('first'), binding: { ...binding, attempt: 1 }, constraints: ['verification_only'], verification_only: true, review_history: [rejected, approved],
       attempt_deltas: [attempt], open_blockers: [], author_worker: { id: 'original-author', ref: producer },
-      reviewers_to_recuse: [{ id: 'first-reviewer', ref: rejected.ref }, { id: 'second-reviewer', ref: approved.ref }] };
+      review_participants: [{ id: 'first-reviewer', ref: rejected.ref }, { id: 'second-reviewer', ref: approved.ref }] };
    const show = async (goal, changes) => {
       state.diagnose = ({ ok }) => ok(response({ ...report, goal, ...changes }));
       if (goal === 'Approved recheck') await expand();
@@ -549,7 +550,7 @@ test('historical verdicts are distinct from snapshot blockers, including a verif
    assert.match(gap, /Review incomplete/);
    assert.match(gap, /Current blockers unconfirmed/);
    const disabled = await show('Without reviewer', { ...absent, remaining_budget: { review_applicable: false },
-      missing_evidence: [{ scope: 'identity', reason: 'author_unconfirmed' }], author_worker: undefined, reviewers_to_recuse: [] });
+      missing_evidence: [{ scope: 'identity', reason: 'author_unconfirmed' }], author_worker: undefined, review_participants: [] });
    assert.ok(disabled.includes(messages.stallIdentity[0]));
    assert.doesNotMatch(disabled, /Review incomplete|No open blockers|Current blockers unconfirmed/);
 });

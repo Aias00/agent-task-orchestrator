@@ -16,11 +16,10 @@ import (
 )
 
 type transferAuthority struct {
-	binding                  ports.TaskBinding
-	site                     ports.ExecutionSite
-	policy                   ports.SHA256
-	history                  []ports.Participation
-	nextAuthor, nextReviewer string
+	binding ports.TaskBinding
+	site    ports.ExecutionSite
+	policy  ports.SHA256
+	history []ports.Participation
 }
 
 func (a transferAuthority) Authorize(_ context.Context, r ports.AuthorityRequest) (ports.AuthorizedScope, error) {
@@ -30,29 +29,10 @@ func (a transferAuthority) Authorize(_ context.Context, r ports.AuthorityRequest
 func (a transferAuthority) History(context.Context, ports.TaskBinding, ports.SHA256) ([]ports.Participation, ports.SHA256, error) {
 	return a.history, a.policy, nil
 }
-func (a transferAuthority) proof(slot ports.ParticipantSlot, name string) ports.ParticipantProof {
-	return ports.ParticipantProof{ParticipantSlot: slot, Domain: "verified", Issuer: "provider", Subject: name, Principal: "runner",
-		Site: a.site, Repository: a.binding.Repository.Key, Binding: Digest(name), Evidence: Digest("witness-" + name), Policy: a.policy}
+func (a transferAuthority) Grant(_ context.Context, _ ports.TaskBinding, slot ports.ParticipantSlot) (ports.RoleGrant, error) {
+	return ports.RoleGrant{ParticipantSlot: slot, Principal: "runner", Site: a.site, Repository: a.binding.Repository.Key, Policy: a.policy}, nil
 }
-func (a transferAuthority) Witness(_ context.Context, p ports.Participation) (ports.ParticipantProof, error) {
-	if a.nextAuthor != "" && p.Source.Key.Task == a.binding.ID {
-		return a.proof(p.ParticipantSlot, "prior-reviewer"), nil
-	}
-	return a.proof(p.ParticipantSlot, "prior-"+p.Role), nil
-}
-func (a transferAuthority) Launch(_ context.Context, _ ports.TaskBinding, p ports.ParticipantSlot) (ports.ParticipantProof, error) {
-	if a.nextAuthor != "" {
-		if p.Role == "author" {
-			return a.proof(p, a.nextAuthor), nil
-		}
-		return a.proof(p, a.nextReviewer), nil
-	}
-	if p.Role == "author" {
-		return a.proof(p, "prior-reviewer"), nil
-	}
-	return a.proof(p, "independent"), nil
-}
-func (a transferAuthority) CheckPlacement(context.Context, ports.Caller, ports.TaskBinding, ports.FrozenSpec, ports.ParticipantProof) (ports.SHA256, error) {
+func (a transferAuthority) CheckPlacement(context.Context, ports.Caller, ports.TaskBinding, ports.FrozenSpec, ports.RoleGrant) (ports.SHA256, error) {
 	return a.policy, nil
 }
 
@@ -62,9 +42,9 @@ type authorizedIssue struct {
 	reads     int
 }
 
-func (a *authorizedIssue) AuthorizedLeaf(ctx context.Context, target ports.ExecutionLocation, recipient ports.ParticipantProof, item task.HandoffSelection) (ports.SHA256, ports.SHA256, string, error) {
+func (a *authorizedIssue) AuthorizedLeaf(ctx context.Context, target ports.ExecutionLocation, recipient ports.RoleGrant, item task.HandoffSelection) (ports.SHA256, ports.SHA256, string, error) {
 	a.reads++
-	if a.revoked || item != a.selection || recipient.Subject != item.Recipient || recipient.Role != item.Role || recipient.Site != target.Site {
+	if a.revoked || item != a.selection || recipient.Recipient() != item.Recipient || recipient.Role != item.Role || recipient.Site != target.Site {
 		return "", "", "", context.Canceled
 	}
 	return item.Ref.Content, item.Permission, "required change", nil
@@ -183,20 +163,28 @@ func exerciseTransfer(t *testing.T, ctx context.Context, first, second ports.Bud
 		changed = read
 		changed.Policy = Digest("permission revision")
 		reject(changed, a, change, expected)
-		conflict := a
-		conflict.nextAuthor, conflict.nextReviewer = "same", "same"
-		reject(read, conflict, change, expected)
-		reject(read, a, contract.SuccessorChange{Agent: change.Agent}, expected)
+		// Omitting an approved change requires its own preview, but
+		// retaining the reviewer is authorized without a replacement.
+		keep := contract.SuccessorChange{Agent: change.Agent}
+		reject(read, a, keep, expected)
+		retained, err := read.Preview(ctx, a, a, caller, keep)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, w, err := read.Confirm(ctx, a, a, caller, keep, retained)
+		if err != nil || w.Contract.Reviewer.Digest != old.Reviewer.Digest {
+			t.Fatalf("retaining a reviewer failed: %v", err)
+		}
 		forged := expected
 		forged.Diff = Digest("other change")
 		reject(read, a, change, forged)
 		if _, err := read.Preview(ctx, a, nil, caller, change); err == nil {
-			t.Fatal("missing participant authority accepted")
+			t.Fatal("missing access control accepted")
 		}
 	})
 	next := f.next(destination)
 	next.Contract = witness.Contract.Spec.Digest
-	selected := task.HandoffSelection{Ref: ref, Recipient: witness.Author.Subject, Role: witness.Author.Role, ApprovedBy: caller.Principal, Permission: Digest("grant"), Projection: contract.SHA256([]byte("required change"))}
+	selected := task.HandoffSelection{Ref: ref, Recipient: witness.Author.Recipient(), Role: witness.Author.Role, ApprovedBy: caller.Principal, Permission: Digest("grant"), Projection: contract.SHA256([]byte("required change"))}
 	sealed, err := task.BindSource(facts, evidence, ports.EvidenceView{Target: target, Section: ports.EvidenceStallDiagnosis, Document: doc}, []task.HandoffSelection{selected, selected})
 	must(err)
 	withHandoff := read
@@ -269,7 +257,7 @@ func exerciseTransfer(t *testing.T, ctx context.Context, first, second ports.Bud
 			}
 		},
 		func(req *budget.FrozenTransfer) { req.Current.Digest = Digest("resumed") },
-		func(req *budget.FrozenTransfer) { req.Witness.Author.Subject = "old-author" },
+		func(req *budget.FrozenTransfer) { req.Witness.Author.Principal = "another-service" },
 		func(req *budget.FrozenTransfer) { req.Change.Agent = ports.JSONDocument(`{"kind":"codex"}`) },
 		func(req *budget.FrozenTransfer) { req.ExpectedVersion++ },
 		func(req *budget.FrozenTransfer) { req.Intent = Digest("another request") },
@@ -364,17 +352,26 @@ func exerciseTransfer(t *testing.T, ctx context.Context, first, second ports.Bud
 		public["binding"] = bound
 		doc, err = json.Marshal(map[string]any{"stall_diagnosis": public, "takeover_brief": public, "exportable": true})
 		must(err)
-		change = contract.SuccessorChange{Agent: ports.JSONDocument(`{"kind":"codex"}`), Reviewer: reviewer.Document}
+		// The second handoff retains the existing reviewer and uses the
+		// same service principal for implementation and review.
+		change = contract.SuccessorChange{Agent: ports.JSONDocument(`{"kind":"codex"}`)}
 		follow := a
-		follow.binding, follow.nextAuthor = target, "author-C"
-		hop := func(history []ports.Participation, reviewerID string) error {
-			follow.history, follow.nextReviewer = history, reviewerID
+		follow.binding = target
+		hop := func(history []ports.Participation) error {
+			follow.history = history
 			w, err := task.FreezeSuccessor(ctx, follow, follow, caller, target, old, change, prior, a.policy)
 			if err != nil {
 				return err
 			}
+			if len(w.Contract.Changes) != 1 || w.Contract.Reviewer.Digest != old.Reviewer.Digest ||
+				w.Author.Principal != w.Reviewers[0].Principal || w.Author.Recipient() == w.Reviewers[0].Recipient() {
+				t.Fatal("unchanged review configuration or delivery slots lost")
+			}
 			evidence.Identity = w.Digest
-			seal, err := task.BindSource(facts, evidence, ports.EvidenceView{Target: target, Section: ports.EvidenceStallDiagnosis, Document: doc}, nil)
+			pick := selected
+			pick.Ref = evidence.References[0]
+			pick.Recipient = w.Author.Recipient()
+			seal, err := task.BindSource(facts, evidence, ports.EvidenceView{Target: target, Section: ports.EvidenceStallDiagnosis, Document: doc}, []task.HandoffSelection{pick})
 			must(err)
 			final := f.next("task-00000000000000000000000000000021")
 			final.Contract = w.Contract.Spec.Digest
@@ -383,10 +380,27 @@ func exerciseTransfer(t *testing.T, ctx context.Context, first, second ports.Bud
 			ev.Evidence, err = task.EvidenceDigest("execution_contract/v1", []any{intent, seal.Digest, w.Digest, w.Contract.DiffSHA, &final, snap.Version})
 			must(err)
 			_, err = transfer(first, budget.FrozenTransfer{Intent: intent, Preview: seal, Current: seal, Old: old, Change: change, Witness: w, ExpectedVersion: snap.Version, Transfer: ev}, false)
+			if err != nil {
+				return err
+			}
+			// B's material is delivered to C. The grant covers the full
+			// lineage, while the execution inventory covers B alone.
+			access := &authorizedIssue{selection: pick}
+			input, err := task.BindHandoff(ctx, access, seal, w.Author, final.Location, w, intent)
+			if err != nil {
+				t.Fatalf("second handoff: %v", err)
+			}
+			if _, err := task.DeliverHandoff(ctx, access, seal, w.Reviewers[0], final.Location, w, intent, input); err == nil {
+				t.Fatal("reviewer read an author-only handoff")
+			}
+			items, err := task.DeliverHandoff(ctx, access, seal, w.Author, final.Location, w, intent, input)
+			if err != nil || len(items) != 1 || items[0].Ref != pick.Ref {
+				t.Fatalf("second delivery: %v", err)
+			}
 			return err
 		}
 		full := append(a.history, local)
-		if err := hop(full, "independent-C"); err == nil || f.read().Cursor != snap.Cursor {
+		if err := hop(full); err == nil || f.read().Cursor != snap.Cursor {
 			t.Fatal("advanced an unsettled run")
 		}
 		f.apply(f.event(ports.BudgetClose))
@@ -394,22 +408,19 @@ func exerciseTransfer(t *testing.T, ctx context.Context, first, second ports.Bud
 		evidence.Version.Budget = snap.Cursor
 		rebound := append([]ports.Participation(nil), full...)
 		rebound[0].Receipt = Digest("unrelated-dispatch")
-		if err := hop(rebound, "independent-C"); err == nil {
+		if err := hop(rebound); err == nil {
 			t.Fatal("substituted the original author's evidence")
 		}
-		if err := hop([]ports.Participation{local}, "prior-author"); err == nil {
-			t.Fatal("omitted A from B's history and admitted A as C's reviewer")
+		if err := hop([]ports.Participation{local}); err == nil {
+			t.Fatal("omitted ancestor dispatches from the receipt chain")
 		}
-		if err := hop(full, "prior-author"); err == nil {
-			t.Fatal("ancestor reviewed its own lineage")
-		}
-		if err := hop(full[1:], "independent-C"); err == nil {
+		if err := hop(full[1:]); err == nil {
 			t.Fatal("dropped ancestor")
 		}
 		if f.read().Cursor != snap.Cursor {
 			t.Fatal("rejected handoff changed the budget")
 		}
-		must(hop(full, "independent-C"))
+		must(hop(full))
 		return
 	}
 	if d := f.apply(f.event(ports.BudgetPrepare)); d.Review.Used != snap.Review.Used {
@@ -422,7 +433,7 @@ func exerciseTransfer(t *testing.T, ctx context.Context, first, second ports.Bud
 }
 
 // VerifyStandaloneRead joins two native execution reads to the normal
-// diagnosis projection. Provider identity and authorization are simulated.
+// diagnosis projection. Execution grants and authorization are simulated.
 func VerifyStandaloneRead(t *testing.T, ctx context.Context,
 	load func() (ports.TaskRecord, task.StallObservation, task.TakeoverEvidence, []ports.Participation)) task.SuccessorExpectation {
 	t.Helper()

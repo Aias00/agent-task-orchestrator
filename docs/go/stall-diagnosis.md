@@ -22,7 +22,7 @@ REST 接受 `GET /api/v1/tasks/{task_id}/evidence?section=stall_diagnosis`，工
 - `stall_diagnosis.binding` 给出实际读取的任务、成员、代次、修订、运行及适用的派发、产物和输入绑定。省略运行时只解析一次。显式选择不存在的运行会收到找不到记录的错误。历史选择带 `historical=true`，仅供回溯，旧阶段未留存的计数显示为未知。
 - `category`、`summary_reasons`、`constraints`、`remaining_budget` 和 `recommended_action` 一起描述停滞原因及当前可行的行动。待答问题由 `pending_question` 标识。预算计数来自该运行的阶段。`fingerprint_budget` 另列问题指纹的重做余量与环境复检用量。
 - `evidence_refs`、`attempt_deltas`、`review_history`、`verification` 和 `failed_checks` 提供可追溯的轮次及回执。命令仅展示可公开的工具摘要、检查项编号、序号与退出码。仅在前后树和归档清单可证实时判定空差异。每次查询为选定运行和显式前序分别关联产物，最多读取最近 100 条相关派发和 100 条聚合审阅回执，超限标记截断。
-- `missing_evidence` 给出证据范围和缺失原因。机器身份缺失时请人工确认作者及独立审阅回避名单。实际参与的小组成员按成员标识、组和轮次展示。审阅者接手实现后应由其他独立审阅者复审。
+- `missing_evidence` 给出证据范围和缺失原因。`review_participants` 按成员标识、组和轮次展示参与记录。没有记录姓名或账号不影响接手建议。原审阅者可以接手实现，保留现有审阅配置。
 - 当前复核的首次与末次原因、累计失败和下次观察时间位于 `revalidation_state`。已恢复的记录仅见于 `last_revalidation`。父图观察次数与工作者预算独立。
 - `exportable=true` 时，`takeover_brief` 和 `takeover_text` 来自同一脱敏对象。若缺少必要快照绑定会关闭导出。遇到 `BINDING_CHANGED` 时丢弃旧结果并重新读取。执行节点不支持该区段或不可达时，入口返回相应错误。
 
@@ -30,7 +30,7 @@ REST 接受 `GET /api/v1/tasks/{task_id}/evidence?section=stall_diagnosis`，工
 
 ## 共用验收样例
 
-[领域判定样例](../../testdata/parity/stall_diagnosis.json) 同时供 [Go 判定](../../internal/core/task/stall_diagnosis_test.go)、[公开投影](../../internal/controlplane/presentation/stall_test.go) 和[发布包浏览器回放](../../web/workbench/tests/stall-diagnosis-browser.test.mjs) 使用。浏览器按样例预期构造已授权响应，核对逐轮变更、预算、回避记录、历史标签与行动。工作台直接显示服务端给出的分类、预算余量和候选行动。
+[领域判定样例](../../testdata/parity/stall_diagnosis.json) 同时供 [Go 判定](../../internal/core/task/stall_diagnosis_test.go)、[公开投影](../../internal/controlplane/presentation/stall_test.go) 和[发布包浏览器回放](../../web/workbench/tests/stall-diagnosis-browser.test.mjs) 使用。浏览器按样例预期构造已授权响应，核对逐轮变更、预算、审阅参与记录、历史标签与行动。工作台直接显示服务端给出的分类、预算余量和候选行动。
 
 在仓库根目录设置 `ATO_BOARD_PLAYWRIGHT` 指向本机已安装的 Playwright 模块入口，并使用已安装的 Chromium 运行以下回放。核对回执中通过数大于零、失败数和跳过数均为零。
 

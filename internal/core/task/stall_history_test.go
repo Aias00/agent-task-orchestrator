@@ -9,9 +9,9 @@ import (
 func TestStallReviewHistory(t *testing.T) {
 	review := stallFixture(t, "review")
 	d := DiagnoseStall(review)
-	if len(d.ReviewersToRecuse) != 1 || d.ReviewersToRecuse[0].ID != "reviewer" || len(d.OpenBlockers) != 1 ||
+	if len(d.ReviewParticipants) != 1 || d.ReviewParticipants[0].ID != "reviewer" || len(d.OpenBlockers) != 1 ||
 		len(d.AttemptDeltas) != 3 || len(d.AttemptDeltas[1].Added) != 0 || len(d.AttemptDeltas[1].Resolved) != 0 {
-		t.Fatalf("issue equality or recusal lost: %+v", d)
+		t.Fatalf("issue equality or participation lost: %+v", d)
 	}
 	for _, tc := range []struct {
 		name   string
@@ -28,10 +28,10 @@ func TestStallReviewHistory(t *testing.T) {
 		{"wrong generation", func(f *StallFacts) { f.Rounds[1].Ref.Generation = pointer(ports.Generation(2)) }, stallInspect},
 		{"wrong product", func(f *StallFacts) { f.Binding.Product = "unrelated"; f.Author.Ref.Product = "unrelated" }, stallInspect},
 		{"unknown verdict", func(f *StallFacts) { f.Rounds[1].ReviewComplete = false }, stallInspect},
-		{"missing author", func(f *StallFacts) { f.Author = nil }, stallInspect},
-		{"unconfirmed reviewer", func(f *StallFacts) { f.Reviewers[0].ID = "" }, stallInspect},
+		{"missing author", func(f *StallFacts) { f.Author = nil }, stallSession},
+		{"unconfirmed reviewer", func(f *StallFacts) { f.Reviewers[0].ID = "" }, stallSession},
 		{"unrelated reviewer", func(f *StallFacts) { f.Reviewers[0].Ref.Product = "outside" }, stallInspect},
-		{"anonymous reviewer", func(f *StallFacts) { f.Reviewers = nil }, stallInspect},
+		{"anonymous reviewer", func(f *StallFacts) { f.Reviewers = nil }, stallSession},
 		{"mixed category", func(f *StallFacts) { f.Rounds[1].Blockers[0].Category = "coverage" }, stallInspect},
 		{"mixed file", func(f *StallFacts) { f.Rounds[1].Blockers[0].File = "src/B.go" }, stallInspect},
 		{"new issue", func(f *StallFacts) {
@@ -77,8 +77,8 @@ func TestStallRecheckIdentities(t *testing.T) {
 	second.Ref.Run = "recheck"
 	f.Reviewers = append(f.Reviewers, second)
 	d := DiagnoseStall(f)
-	if d.Author == nil || d.Author.Ref.Run != "run" || len(d.ReviewersToRecuse) != 2 ||
-		d.ReviewersToRecuse[0].Ref.Run != "run" || d.ReviewersToRecuse[1].ID != second.ID || d.RecommendedAction != stallInspect {
+	if d.Author == nil || d.Author.Ref.Run != "run" || len(d.ReviewParticipants) != 2 ||
+		d.ReviewParticipants[0].Ref.Run != "run" || d.ReviewParticipants[1].ID != second.ID || d.RecommendedAction != stallInspect {
 		t.Fatalf("lost cross-run identity or suggested repair: %+v", d)
 	}
 }

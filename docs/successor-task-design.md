@@ -1,13 +1,13 @@
 # P1-B 授权继任任务设计
 
-本稿供 v2.1 独立技术评审。依据是冻结合同第四节、[P1-A 交接包](go/stall-diagnosis.md)和任务清单所列基线的代码。接口、表和状态转换均为后续实现设计。独立审阅通过后才可开始实现，执行入口开放还须通过实现门禁。
+本稿对应 v2.2 的接手策略，依据是第四节、[P1-A 交接包](go/stall-diagnosis.md)和任务清单所列基线的代码。原审阅者可接手实现并沿用审阅配置。执行入口开放仍须通过实现门禁。
 
 继任的提交点是**权威库一次有条件的写入**。同一笔提交把已结算的前序绑定到唯一后继，封存旧执行权，把剩余预算交给新执行，并在父图上同时撤回受影响的旧结论。派发沿用现有提交、节点命令和父图驱动。P1-A 的诊断、交接包、推荐动作和复制操作始终只读。
 
 | 评审时应能从持久记录证明的事实 | 判据 |
 | --- | --- |
 | 谁能继续执行 | 同一逻辑节点至多一个可执行链头。旧代次、旧控制版本、过期节点和已替代的独立任务都过不了派发检查。 |
-| 接手人能做什么 | 逐字段差异只含显式授权的角色替换。所有可能审阅本产物的独立主体与作者集合互斥。 |
+| 接手人能做什么 | 逐字段差异只含显式授权的角色替换。保留原审阅配置无需申请审阅者变更权限。 |
 | 还能自动重试多少次 | 各维按真实事件继承。每次授权或结算在同一权威事务完成额度检查与状态变更。成功派发本身没有新增的总次数上限。 |
 | 哪些产物可用于完成父任务 | 当前依赖清单、代次、运行、产物、输入和验收绑定全部可证。依赖更新后须取得新 final 结论。 |
 
@@ -49,8 +49,8 @@
 | 输入 | 含义与约束 |
 | --- | --- |
 | `request_id`、`target` | 沿用 `RequestKey` 校验。独立任务填 `task_id`，成员明确给父 ID 与 `child_task_id`，服务端解析 `child_key`。拒绝父图概览、歧义选择器和跨图拼接。 |
-| `expected` | 当前 B、run、attempt、派发引用、任务修订、证据版本、输入修订与摘要、产物绑定、原合同及有效 reviewer 摘要、预览确认的逐字段差异摘要及主体绑定版本、`diagnosis_digest`、`takeover_brief_digest`、`source_digest`。成员另带图修订、epoch、generation、清单摘要与 `impact_digest`。 |
-| `agent`、`reviewer` | 显式给出接手 agent。换审阅者时同一请求附完整配置，绑定本次接手的 B、单审槽或具体成员 ID。省略 reviewer 表示沿用已核实的有效配置。禁止空值删除。主体、授权结果和参与史由权威解析。 |
+| `expected` | 当前 B、run、attempt、派发引用、任务修订、证据版本、输入修订与摘要、产物绑定、原合同及有效 reviewer 摘要、预览确认的逐字段差异摘要及授权版本、`diagnosis_digest`、`takeover_brief_digest`、`source_digest`。成员另带图修订、epoch、generation、清单摘要与 `impact_digest`。 |
+| `agent`、`reviewer` | 显式给出接手 agent。换审阅者时同一请求附完整配置，绑定本次接手的 B、单审槽或具体成员 ID。省略 reviewer 表示沿用已核实的有效配置。禁止空值删除。执行授权和派发记录由权威解析。 |
 | `handoff_refs` | 从本次服务端可见、允许交付的材料中点选的类型化引用及摘要。服务端验证内容、目标读权、影响域与输入版本。禁止传入合同全文、补丁正文、命令、预算值、任意路径或 ACL。 |
 
 回执保存 `request_id` 的受保护索引、`intent_id`、规范参数摘要、`state`、`source`、`successor`、`superseded_by`、`budget_group_id`、预算版本、合同差异摘要、`takeover_source_sha256`、图影响与新版本、命令或已绑定的 run、错误和可恢复步骤。创建回执只证明逻辑提交。执行、审阅、验收与发布各有自己的回执。旧任务状态保留原结算事实，独立字段展示继任关系，按读者对两端的权限过滤链接和材料。
@@ -68,29 +68,24 @@
 | 查看来源、交接、重放回执 | `OpEvidence` 的 read，根任务、目标成员、来源轮次及每份引用均可读。事项入口还要验证事项到任务的授权链接 | 项目分享只读、跨租户猜 ID、无权查看的兄弟，均不能通过摘要或回放扩大可见性 |
 | 操作者发起接手 | 按 `OpResume` 的 control 核对任务控制权，按 `OpSubmit` 核对实际目标仓库、节点、准入策略、固定基线、沙箱和容量。显式交接输入走现有材料授权 | 持有诊断包、仅有 human 或仅能 submit、路由受限的调用者均不能单独接手 |
 | 父图成员 | 再核对父任务控制、现有图变更的 owner 判定、成员控制与受影响范围，检查执行、集成、final 所需节点仓库授权及实际 placement | 利用子 ID 绕父图、跨仓库别名、借父权限读取受限材料、改变执行节点 |
-| 新作者和执行端 | 解析实际执行主体，核对其在目标仓库和执行节点的提交权限、服务身份、repo key、基线、允许的 worker 能力及冻结执行策略。按原授权分别检查本地提交、推送和各宿主动作 | 操作者能提交而执行主体被撤权，节点实例漂移，能力探测过期或 provider 无法绑定实际主体 |
-| 显式更换 reviewer | 在同一意图中独立校验 `OpSetReviewer` 的 maintain、通道限制和目标管理权限。对子任务按父权威核实相同变更权。检查新配置、实际主体和独立性 | 只有 control、仅传 worker 变更但存在回避冲突、配置缺员，任一失败则两项变更一起拒绝 |
+| 执行端 | 核对执行服务在目标仓库和执行节点的提交权限、repo key、基线、允许的 worker 能力及冻结执行策略。按原授权分别检查本地提交、推送和各宿主动作 | 操作者能提交而执行服务被撤权，节点实例漂移或能力探测过期 |
+| 显式更换 reviewer | 仅在请求更换时校验 `OpSetReviewer` 的 maintain、通道限制和目标管理权限。对子任务按父权威核实相同变更权。检查新配置完整性 | 请求变更却只有 control 或配置缺员，整笔拒绝 |
 | STOP、恢复未知、批准追加、人工验收 | 分别走既有 STOP 控制、`OpRecover`、问题答复和验收权限。绑定原问题、操作、产物与版本 | 接手请求不能代答、代批、解除 STOP 或覆盖验收。命令回执没有终止进程的证明力 |
-| 节点应用、调度和再次派发 | 可信服务凭证、当前策略、节点绑定和栅栏，核对提交人与执行主体仍获授权。worker、逐个 reviewer 外呼及人工验收前重核相关身份与产物 | 缓存中的策略、过期授权、旧租约和回放请求均不能产生新的派发 |
+| 节点应用、调度和再次派发 | 可信服务凭证、当前策略、节点绑定和栅栏，核对提交人与执行服务仍获授权。worker、逐个 reviewer 外呼及人工验收前重核相关授权与产物 | 缓存中的策略、过期授权、旧租约和回放请求均不能产生新的派发 |
 
 控制、提交、维护是分别求值的权限。用 `ports.Authorizer` 解析真实目标和仓库，复查节点、仓库授权版本、操作允许范围及运行策略。服务端在权威提交和执行端发出动作前检查版本。撤权先发生则拒绝新效果。要求复用的权限在某通道或任务类型上无法核实时返回不支持或拒绝，不能凭配置中的角色名补权。
 
 本机沿用可信 `@local` CLI 和获准的本地 REST 路由，远程传输与项目入口按各自操作清单检查。成员变更须在父命令内独立评估 reviewer 维护权限。现有 [SetReviewer](../internal/core/application/control.go) 核对任务类型、工作树和通道。创建前只复用其授权和配置校验，避免先改旧端而创建失败。
 
-集群按实际 node、repo alias、仓库不变键和 placement 校验调用者及执行主体的提交 grant、当前授权版本和放置策略。独立任务保留原提交所有权与项目约束。服务调用不能借用源 owner 的身份。新角色只获得冻结授权允许的动作。
+集群按实际 node、repo alias、仓库不变键和 placement 校验调用者及执行服务的提交 grant、当前授权版本和放置策略。独立任务保留原提交所有权与项目约束。服务调用不能借用源 owner 的身份。新角色只获得冻结授权允许的动作。
 
-### 2.2 主体证据与回避
+### 2.2 执行授权与审阅记录
 
-[AgentBinding](../internal/core/ports/application.go) 记录 origin、worker 选择和 reviewer 配置。[停滞参与者](../internal/core/task/stall_history.go)还要验证产物生产轮次与实际审阅回执。[SQLite 诊断装配](../internal/infra/storage/sqlite/stall.go)中作者可能只有派发引用。配置、显示名、模型、面板槽 ID、线程 ID、PID、节点 ID 以及“已登录”均不足以单独证明实际主体。
+接手可以保留原审阅者。作者与审阅者可以使用同一账号、模型或会话。接手流程不要求识别自然人、比较账号别名或证明会话独立。冻结合同原有的会话策略、审阅轮次、成员顺序和验收条件继续生效。
 
-1. 新增受信的 `ParticipantResolver` 端口。由执行主机通过已核验的主体绑定和适配器启动见证返回 `{issuer, subject_id, role, config_sha256, node_instance, repo_key, grant_version, binding_ref, evidence_sha256}`。历史见证带 B、run、dispatch、review/member/phase、product 和 input；新选择以受控的启动配置和实际将使用的身份做预核验。将别名和共用账号还原到同一可比较主体。跨来源无法证明等价或独立、只有自报身份、历史缺失或配置无法固定到实际主体时，拒绝创建并提示人工核实。人工说明只用于补查权威证明。
-2. 对源产物链的生产派发、变更、复检原生产者、单审、面板成员和交叉应答逐一追溯，保留已实际参与的部分小组成员。记录任务链作者集 `A` 与按产物绑定的审阅者集 `R`。对来自前序的差异或产物材料沿引用追溯其作者。与无关兄弟、未实际参与的候选人分别处理。
-3. 新作者必须是已确认的接手主体。以新有效配置解析全部实际独立审阅者 `R'`，检查 `R' ∩ (A ∪ {新作者}) = ∅`，逐成员验证独立性。原审阅人接手时，强制同一请求显式移除其全部冲突审阅绑定并替换为独立审阅者。保留其余合规成员。无审阅配置时按原验收合同确定适用性。历史应有审阅却缺了配置或身份时暂停。既有审批不会自动转移到新产物。
-4. 冻结身份见证和策略版本。在 worker 启动、审阅组建立、每个实际成员派发、审阅回执落库和使用批准证据前核对。会话续用、provider 回退、跨评、修复、自身再次继任及后续 reviewer 维护都要执行同一回避规则。旧 reviewer 接手实现使用新的实现上下文，之前的只读审阅会话没有实现权限。绑定失配即阻断，已发生的效果仍须结算。
+[SuccessorAccess](../internal/core/ports/successor.go) 提供派发记录、角色授权和执行位置校验。执行主机按角色、成员、配置摘要、仓库、节点实例及策略版本复核授权。实际派发前再次检查权限和配置。未获许可的操作仍须拒绝。
 
-例如作者 A 的产物由 R 和 S 审阅，R 接手后，在同一个授权请求把 R 的审阅位置替换为 T。审查 A、R 的作者与 R、S 的实际参与证明，确认 S、T 有独立的受信绑定，再冻结变更。若 T 是 R 的别名、R 仍在交叉审阅位置或 S 无法确证，整笔拒绝。回执只保留可审计的主体引用及其来源，禁止保存凭据、敏感环境或原始会话内容。
-
-审阅见证通过 `ReviewerRequestBinding` 还原配置、round、group、member、phase、input 与 product，作者见证通过 `DispatchIntent.Ref` 和复检来源定位原派发。回避集合随继任链保存。配置变更摘要必须能具体定位新执行者，原实现者只换别名无法证明已经换人。
+[派发历史](../internal/core/task/successor.go) 记录来源、轮次、产物、输入和回执，用于核对前序证据及预算。参与过实现或审阅不会让任何角色失去接手资格。审阅成员信息可供查询，缺少姓名或账号不阻止接手。合同缺项、派发引用矛盾和无法核实的预算仍按原规则处理。旧批准仅对原产物有效。
 
 ### 2.3 生成可审核的差异
 
@@ -117,23 +112,23 @@
 | `spec_sha256, reviewer_sha256, base, product` | 有产物时固定 product_id、producing run/attempt、可用的 commit、tree、差异或工件清单摘要。确定无产物时填 `product=null, product_status=absent, absence_reason, proof_ref`，如已结算且在生成快照前失败。读取超时、快照缺页和未知尾树保持 unknown。 |
 | `input_revision, input_sha256, material_sha256, dependency_manifest_sha256` | 分别核对前序当轮消费快照、当前权威输入前缀及成员依赖材料。修订为 0 需由空前缀证明。未交付输入或在途交付先按原流程处理。 |
 | `evidence_version, refs, missing` | 任务行 revision、当前 run 和阶段摘要、事件水位、问题及答复版本、检查与审阅回执集合摘要、源实例、节点日志游标、预算结算游标。集群再绑定 control version 或父图 checkpoint 摘要。引用逐条带类型、来源实例、事件/回执 ID、生产绑定和内容摘要。 |
-| `diagnosis_digest, takeover_brief_digest, handoff_digest` | 诊断、交接包和获准交付材料分别计算摘要。合同、身份见证、预算来源、授权快照和所选引用另存摘要。总 `source_digest` 覆盖完整来源。 |
+| `diagnosis_digest, takeover_brief_digest, handoff_digest` | 诊断、交接包和获准交付材料分别计算摘要。合同、角色配置、预算来源、授权快照和所选引用另存摘要。总 `source_digest` 覆盖完整来源。 |
 
-规范化方式为版本化对象经 `contract.CanonicalJSON` 后取 `contract.SHA256`。分别加域标识 `stall_diagnosis/v1`、`takeover_brief/v1`、`takeover_source/v1`。先用 P1-A 同一授权、脱敏和来源绑定规则构造结构化投影。按来源及事件身份排序无序集合，保留失败命令、轮次及依赖的原有顺序。区分缺失、空和零值。排除摘要自身、排版、请求时刻、心跳等无关展示字段。当前交接包和诊断共享公开对象，交接摘要另绑定已选材料的有序引用。客户端仅提交期望值。权威身份和预算校验使用完整证据，即使两次公开脱敏结果相同也要比对内部版本。
+规范化方式为版本化对象经 `contract.CanonicalJSON` 后取 `contract.SHA256`。分别加域标识 `stall_diagnosis/v1`、`takeover_brief/v1`、`takeover_source/v1`。先用 P1-A 同一授权、脱敏和来源绑定规则构造结构化投影。按来源及事件身份排序无序集合，保留失败命令、轮次及依赖的原有顺序。区分缺失、空和零值。排除摘要自身、排版、请求时刻、心跳等无关展示字段。当前交接包和诊断共享公开对象，交接摘要另绑定已选材料的有序引用。客户端仅提交期望值。权威授权和预算校验使用完整证据，即使两次公开脱敏结果相同也要比对内部版本。
 
 约定 `source_digest` 取规范化 `takeover_source` 正文的域摘要，回执中的 `takeover_source_sha256` 与它相等。交接摘要覆盖本次选择的有序材料，服务端对同一组 `handoff_refs` 返回预览摘要。若有节点本地标识，先按权威 TaskBinding 做公开 ID 转换，再计算对外诊断与交接摘要。原 local ID 和未脱敏的见证只参与内部来源复核。
 
 ### 3.2 读、封存和复查
 
 1. 用当前授权读 [ReadStallSnapshot 与 CheckStallVersion](../internal/infra/storage/sqlite/stall.go)，核对当前 run、generation、修订和事件水位。成员再关联 [StallGraphFacts](../internal/core/parent/stall.go) 和受权威保护的完整父图。沿用[集群证据复核](../internal/controlplane/cluster/query_evidence.go)的节点复读和控制端复查，绑定 `cluster/node/instance`、任务 placement 和输入前缀。P1-A 的 `graph_revision` 快照摘要与图修订序号分别传递。
-2. 从完整事件、生产者、检查批次、审阅结论和产品清单验证必要证据。P1-A 导出成功仍可能缺身份或预算，界面最近 100 条的窗口仅供展示。需要的历史按游标从权威读全，复查首尾水位和连续性。截断、脱敏或缺失影响实际判断时拒绝。可证明没有产物与无法读取产物走不同结果。
+2. 从完整事件、生产者、检查批次、审阅结论和产品清单验证必要证据。P1-A 导出成功仍可能缺派发证据或预算，界面最近 100 条的窗口仅供展示。需要的历史按游标从权威读全，复查首尾水位和连续性。截断、脱敏或缺失影响实际判断时拒绝。可证明没有产物与无法读取产物走不同结果。
 3. 在执行库建立只允许核对和清理的源封条，锁住源版本与水位。创建事务重读绑定、摘要、派发状态、预算版本及授权，比较请求期望值。跨库以封条回执、版本和不可变清单证明源未继续执行。停止以外的并发输入、答复、替换配置、产物或图变更必须先提交并使快照过期，或被封条拒绝。恢复、换代、变更或摘要不一致返回 `STALE_REQUEST` 或 `BINDING_CHANGED`，重新读取后再授权。
 
 **时序约束。** 只接受当前已结算的执行。历史观察、未启动的计划、只含父图的交接包、未知执行或派发、交付结果未知的输入、缺失必要参与者或消费证据均无法取得创建决定。`recommended_action` 不参与许可判断。预览后需另行 STOP 或回答问题时，原预览作废。
 
 ### 3.3 转交的初始输入
 
-引用按 `{kind, source_B, instance, run, attempt, event_or_receipt_id, field, content_sha256, redaction_version}` 冻结。仅纳入获准的未决 blocker、失败验收项与命令序号、差异引用和明确选定的交接内容。权威保存完整来源供核算，另将点选字段的脱敏投影绑定到 `(intent_id, target_B, recipient, role, source_ref)`，记录批准人、用途、顺序和摘要。每次交付重读原件与授权，核验目标实际主体、角色、范围及版本。嵌套引用逐项复查。授权一个 blocker 只允许交付该字段。
+引用按 `{kind, source_B, instance, run, attempt, event_or_receipt_id, field, content_sha256, redaction_version}` 冻结。仅纳入获准的未决 blocker、失败验收项与命令序号、差异引用和明确选定的交接内容。权威保存完整来源供核算，另将点选字段的脱敏投影绑定到 `(intent_id, target_B, recipient, role, source_ref)`，记录批准人、用途、顺序和摘要。每次交付重读原件与授权，核验目标任务、角色及成员、范围及版本。嵌套引用逐项复查。授权一个 blocker 只允许交付该字段。
 
 保留有效任务输入的原有作用域和顺序。成员的 `task_inputs` 仍由 [ParentInputs](../internal/infra/storage/record/parent.go) 和 [SyncInputs](../internal/infra/storage/sqlite/inputs.go) 按稳定 ID 校验完整追加前缀。继任专属投影另存为按 B 和接收者绑定的不可变输入附件，用 `execution_contract.input_ref` 指向它。首轮快照绑定前缀修订与摘要、附件清单摘要和目标 B，保留原前缀的逐行校验、撤回、替换与输入限制。附件不追加到共享前缀。二次接手、普通换代、下游重建及新增修复子键都不复制该附件，转交原件须按原始来源对新目标重新选择并授权。批准的图修复输入沿原材料语义交付，引用不能展开到旧代的其他记录。用任务前缀、既有修复输入或历史提示再次引用它时，仍须核对其原始授权及当前目标。
 
@@ -166,7 +161,7 @@
 | --- | --- |
 | 独立任务 submit、resume、自动配额恢复、followup、recheck、宿主续接、重放旧请求 | 准入和命令写事务要求当前链头。已替代的 B 只可查历史和核对已发效果。旧命令、旧的 `force`、预先创建的准备记录不能恢复它。对输入、答复、验收、发布及替代 reviewer 也查 B，防止把控制写入旧端。 |
 | [PrepareRun](../internal/infra/storage/sqlite/run_preparation.go)、[ReserveRunLaunch](../internal/infra/storage/sqlite/launch.go)、[ClaimRun](../internal/infra/storage/sqlite/runs.go) | 第一步检查资格并装载账本游标。后两步重验 owner、STOP、行版本、run、generation、intent 和启动令牌。已保留但未结算的启动排斥接手。 |
-| [OpenDispatch 与 ResolveDispatch](../internal/infra/storage/sqlite/run_dispatch.go)、检查、单审和面板 | 在 owner 事务中核实本次 attempt、输入快照、实际主体与第 5 节的一次性许可。持久化意图后才能外呼。迟来的结果只能结算原有动作。 |
+| [OpenDispatch 与 ResolveDispatch](../internal/infra/storage/sqlite/run_dispatch.go)、检查、单审和面板 | 在 owner 事务中核实本次 attempt、输入快照、执行授权与第 5 节的一次性许可。持久化意图后才能外呼。迟来的结果只能结算原有动作。 |
 | 本地父图和集群独立、成员派发 | 保留 [WithLocalLaunchFence](../internal/infra/storage/sqlite/parent_launch.go)、[WithTaskCommandInputs](../internal/infra/storage/postgres/distributed_fences.go) 和 [WithParentFence](../internal/infra/storage/postgres/parent.go)。加入组版本、替代标记和新合同摘要。节点执行库再次核对当前 B 与封条。 |
 
 对首次接手尚未建组的前序也查同一源互斥行。所有入口在同一个写事务内创建或锁定该行再检查。旧版本服务无法执行这些检查时，禁止它写入受保护的任务。新版本读取无继任关系的历史任务时沿用原流程。
@@ -207,7 +202,7 @@
 
 ### 4.4 SQLite 与 PostgreSQL 的事务落点
 
-**单机独立任务。** 复用 SQLite 的 `_txlock=immediate`、maintenance、worktree 和任务行版本。先在锁外做只读重建与主体核实，提交时重新查权限版本和历史水位。在任务库的同一写事务中调用可接收现有 `tx` 的任务创建内核，插入冻结后继、初始输入、前序唯一边、源标记、组快照、请求结果和待派发意图。与 [CreateTask](../internal/infra/storage/sqlite/run_task_creation.go) 共用校验，抽出事务内原语，禁止在回调中再开写事务。事务回滚令两端都不可见。工作树准备使用预留的目标 ID 与已有准入锁，崩溃后按 ID、ref、基线和清单核实，未知效果挂起。
+**单机独立任务。** 复用 SQLite 的 `_txlock=immediate`、maintenance、worktree 和任务行版本。先在锁外做只读重建与授权核实，提交时重新查权限版本和历史水位。在任务库的同一写事务中调用可接收现有 `tx` 的任务创建内核，插入冻结后继、初始输入、前序唯一边、源标记、组快照、请求结果和待派发意图。与 [CreateTask](../internal/infra/storage/sqlite/run_task_creation.go) 共用校验，抽出事务内原语，禁止在回调中再开写事务。事务回滚令两端都不可见。工作树准备使用预留的目标 ID 与已有准入锁，崩溃后按 ID、ref、基线和清单核实，未知效果挂起。
 
 **单机父图。** 工作流库、任务库、[传输请求日志](../internal/infra/storage/sqlite/request.go)是不同 SQLite 文件。父租约和工作流即时写事务保护工作流根及接手意图。执行库先独立持久化封条和证据，返回带节点水位的回执。工作流库同事务更新 checkpoint、图历史、当前 B、组、`superseded_by`、请求回执和待办。执行库按提交决议在 [ReplaceChildGeneration](../internal/infra/storage/sqlite/mirror.go) 事务中核对封条、归档旧合同、绑定新代和 admission manifest。工作流提交前禁止物理替换。传输日志的 `BeginRequest` 和 `FinishRequest` 沿用 [journal](../internal/core/application/journal.go)，中间崩溃按权威意图补结果。不能用物理库的 `queued` 行、父图镜像或传输日志单独启动任务。
 
@@ -334,7 +329,7 @@ UPDATE budget_dimension
 | [worker](../internal/core/runtime/worker.go) 的 `OpenDispatch` | 原有 owned、attempt 唯一、spec、prompt、input 快照与派发意图共同绑定动作。外呼前核对预算许可与启动见证 | 同事务记录实际派发资格。可能产生 `WorkerFailed` 时保留执行失败结果位置。多次成功派发不会耗尽失败额度 |
 | `ResolveDispatch`、`worker_finished`、`runWorkerStage` | 派发效果与最终上报分类分开记录。补持久化规范的 worker 决策和状态，覆盖 STOP 插入、未报告与在 `worker_finished` 后崩溃的窗口 | 已派发只证明动作可能发生。按已核实的最终分支结算执行失败或零增量。缺最终结果则对账 |
 | [OpenCheckDispatch、SaveChecks](../internal/infra/storage/sqlite/proof_checks.go) 与 `DecideVerification` | 批次开关与结果绑定同一产品、输入、attempt 和准则。guardrail 在记录违规证据时进入同一决定流程。处置复核真实检查和阶段、按同 run/attempt 回读 | 保留失败结算位置。按当前分支合并验证失败和指纹决定。崩溃在保存检查与处置之间时重放同一批的决定，禁止重跑外部命令来补证 |
-| [reviewDispatchRef](../internal/core/runtime/review.go)、`BeginReviewGroup`、`StartReviewMember` | 单审派发或面板建组时锁住该轮可能的返修占位。成员逐个写持久派发引用，校验成员配置、产物、主体、阶段和响应身份 | 面板初审、交叉答复和格式重试映射同一轮。每一外部意图仅可发一次 |
+| [reviewDispatchRef](../internal/core/runtime/review.go)、`BeginReviewGroup`、`StartReviewMember` | 单审派发或面板建组时锁住该轮可能的返修占位。成员逐个写持久派发引用，校验成员配置、产物、执行授权、阶段和响应身份 | 面板初审、交叉答复和格式重试映射同一轮。每一外部意图仅可发一次 |
 | `SaveReview`、`FinishReviewGroup` | 验证最终 verdict、产品见证、input、配置、单审或面板完整性。写 `reviews` 与 `review_result_recorded` 的同一事务生成结算事实 | 第 5.2 节适用的最终要求修改一次扣一轮。其余终局按第 5.7 节结算。中断小组按原记录核对实际参与和效果，单个成员结果不能结算一轮 |
 | [SettleRun](../internal/infra/storage/sqlite/run_settlement.go)、STOP 与 recovery | 关联已持久化的全部动作与回执，核对 owner epoch、阶段和实际结果。STOP 允许已发生动作结算 | 冻结水位，发布结算结果。终态快照不再重复增加已记账失败。未决动作继续冻结交接 |
 
@@ -437,19 +432,19 @@ UPDATE budget_dimension
 
 | 现有位置 | 后续实现的绑定要求 |
 | --- | --- |
-| `parent.load`、`checkpoint.execution`、`parent.Execution` | 各端从同一父定义和**已提交的修订序列**推导目标的当前有效合同。校验目标、身份及合同变更，再应用当前 manifest 上的 `contract.RebaseTask`。历史代次用对应的旧覆盖。节点镜像、集群远端、集成及重准入须能重建完全相同的 `Frozen.Digest`。 |
+| `parent.load`、`checkpoint.execution`、`parent.Execution` | 各端从同一父定义和**已提交的修订序列**推导目标的当前有效合同。校验目标、授权及合同变更，再应用当前 manifest 上的 `contract.RebaseTask`。历史代次用对应的旧覆盖。节点镜像、集群远端、集成及重准入须能重建完全相同的 `Frozen.Digest`。 |
 | [本地 PrepareRun、LaunchChild](../internal/core/parent/local.go)、[重准入](../internal/core/parent/readmission.go) | 保留 `StableTaskID(parent, child_key)`，正代次 checkout 用 `StableTaskID(parent, "execution/"+child_key+"/"+generation)` 的现有规则。核实旧工作树路径、派生合同、清单及当前 generation。禁止把旧代现存的 manifest 当成新代缺失清单去补录。 |
 | [remote](../internal/controlplane/cluster/remote.go)、[node_parent](../internal/controlplane/cluster/node_parent.go) | 保留 `ParentFence{ParentID,ChildName,Owner,Fence,ControlEpoch,Generation,RunID,ManifestSHA}`。接手关联命令经版本化 payload 再绑定 graph revision、当前 B、派生 spec、预算版本和 intent。原 `launchCommand` 的命令摘要、journal 及节点镜像也要覆盖新增字段。节点按当前 snapshot 重新构造 execution，旧命令即使 run 曾为空也会因代次或摘要冲突而拒绝。 |
 | `NodeRepository`、镜像、集成站点及执行站点 | 单独核对 `cluster_id,node_id,instance_id,repo_alias,repo_key` 以及站点职责、冻结能力、任务映射、放置和 grant。执行和集成分居两地时通过现有 bundle 身份验证与受控传输，集成机只负责它获准的效果。仅执行数据库持有适用 B 的实际启动凭证。 |
 | `SaveTransition`、`AppendParentInput`、决策、清理、通知和命令回执 | 控制请求核对当前 epoch、lease、generation、run、manifest、输入和产物。使用原 CAS 和决策收据，拒绝旧 owner 的后到回执。只有历史日志保留旧事件。排队命令在应用侧重验，不能根据稳定 ID 自动补上新代。 |
 
-授权差异只对目标成员的新执行合同生效。历史代次、兄弟、消费者与 final 继续读取各自的冻结配置。若执行者仍占用本成员的独立审阅位置，必须在同一接手意图中明确替换并独立授权。若其他冻结验收位置会让新作者自审其产物，或无法证明独立性，拒绝本次创建。该意图没有变更其他节点合同的权限。
+授权差异只对目标成员的新执行合同生效。历史代次、兄弟、消费者与 final 继续读取各自的冻结配置。接手允许保留原审阅成员。该意图没有变更其他节点合同的权限。
 
 ### 6.3 合同正文、图回放与异站点镜像
 
-**可独立回放的正文。** 在父 checkpoint 的每条 `successor` 修订内嵌版本化 `contract_change`，随 `graph_revisions` 一并持久化。正文含规范的授权字段差异及新值、原先有效的 reviewer 覆盖和配置正文、目标新冻结成员模板与有效 reviewer 正文、身份及权限决定的受保护引用。原模板取上一有效版本。摘要覆盖原/新 reviewer、合同版本、actor、修订序号、前后 B、上一修订摘要、授权决定与 `takeover_source_sha`。交接内容、凭据及私有授权原件留在原权威。父文档明细按 [GraphRevision](../internal/core/ports/team.go) 的稳定键归档。节点可见部分只含实际执行需要的冻结数据和摘要，审核引用按原权限解析。
+**可独立回放的正文。** 在父 checkpoint 的每条 `successor` 修订内嵌版本化 `contract_change`，随 `graph_revisions` 一并持久化。正文含规范的授权字段差异及新值、原先有效的 reviewer 覆盖和配置正文、目标新冻结成员模板与有效 reviewer 正文、配置及权限决定的受保护引用。原模板取上一有效版本。摘要覆盖原/新 reviewer、合同版本、actor、修订序号、前后 B、上一修订摘要、授权决定与 `takeover_source_sha`。交接内容、凭据及私有授权原件留在原权威。父文档明细按 [GraphRevision](../internal/core/ports/team.go) 的稳定键归档。节点可见部分只含实际执行需要的冻结数据和摘要，审核引用按原权限解析。
 
-提交在同一事务按 `(parent,revision)` 唯一保存正文摘要和链尾，将 `execution_contract[next_B]` 的规范模板、差异和前后主体引用及 `successor_link(predecessor=source_B, superseded_by=next_B, intent_id)` 与此修订绑定。正文引用不可变边键，边保存修订号和正文摘要。按 B 记录 `(effective_revision, contract_sha, reviewer_sha, manifest_sha, execution_sha)`。尚未整合的代次先登记模板引用，整合后一次绑定派生执行摘要。历史 B 和原父合同各留原件。
+提交在同一事务按 `(parent,revision)` 唯一保存正文摘要和链尾，将 `execution_contract[next_B]` 的规范模板、差异和前后角色配置引用及 `successor_link(predecessor=source_B, superseded_by=next_B, intent_id)` 与此修订绑定。正文引用不可变边键，边保存修订号和正文摘要。按 B 记录 `(effective_revision, contract_sha, reviewer_sha, manifest_sha, execution_sha)`。尚未整合的代次先登记模板引用，整合后一次绑定派生执行摘要。历史 B 和原父合同各留原件。
 
 **权威读写次序。**
 
@@ -462,7 +457,7 @@ UPDATE budget_dimension
 
 [SaveClusterMirror](../internal/infra/storage/sqlite/mirror.go) 改写仓库前，先以权威原件重算 `parent_spec_sha` 并核对修订链与 `bindings`、实例和站点实际仓库。再仅用该站点冻结的 root/key 重写父文档对应字段，单算 `mirror_spec_sha`。持久保存两种摘要、站点和精确投影规则。镜像重开时先从留存权威原件验证来源、父摘要和修订，再重新投影并核对本地文档与摘要。镜像的 `DecodeParent` 显式接收已验证的权威基文与修订，图回放和依赖清单用权威父摘要，镜像行校验用本地摘要。派生成员以冻结执行站点仓库和同一 manifest 重定位，核对 `Frozen.Digest` 与 reviewer 摘要。[重准入](../internal/core/parent/readmission.go) 再核对派生合同、当前任务行、执行仓库与工作树。集成端另核自身放置，不得用集成端路径重写执行者合同。镜像保存及读取先走权威回放再走投影校验，`Prepare` 不得用重写前的原始成员集合覆盖回放结果。
 
-缺正文、前缀被改、摘要冲突、修订断链、未知变体、历史版本缺失或镜像投影无法复算时拒绝准入，保留损坏位置。禁止回退原作者、当前镜像行或从摘要猜配置。回放只核验历史授权事实。当前准入仍须按第 2 节重验授权和实际主体。
+缺正文、前缀被改、摘要冲突、修订断链、未知变体、历史版本缺失或镜像投影无法复算时拒绝准入，保留损坏位置。禁止回退原作者、当前镜像行或从摘要猜配置。回放只核验历史授权事实。当前准入仍须按第 2 节重验授权和执行位置。
 
 ### 6.4 普通重建同样推进已有链头
 
@@ -507,9 +502,9 @@ UPDATE budget_dimension
 | 额度占位后崩溃、确认已发但未收到结果 | 动作行、派发 intent、执行许可、`ResolveDispatch` 或验证退出凭证、worker 终局、检查或审阅终局 | 证实未发才撤销待发保留，确认结果才按原分类结算。数据库中尚无成功回执、调用超时或租约到期均不足以回收。 |
 | 结果已落执行库而权威未确认，或权威已扣但确认丢失 | 同键 outcome 摘要、outbox、入站回执、额度前后版本 | 重放同键结算或补 ack。冲突事实隔离，同键或多通道重复回执保持一次效果。已支出的人工额度、已授权返修和已发生的失败不能靠取消请求回滚。 |
 | 暂不可见的固定产物、在途下游、旧 final 答复迟到 | 当前图文档、成员和运行绑定、原清理目标、证据和人工批准快照 | 按第 6 节复读原 pin 或结算旧代清理。代次已失效的成功、接受、导出和通知只作历史记录。 |
-| 预算、身份、输入或来源无法证明，账本摘要冲突，原节点日志不可恢复 | 保留最后可信水位、缺失区间、实例、决策及操作摘要 | 限制为只读核查、既有安全停止和具备权限的对账。明确列出人工需补的原始见证。事实不可重建时保持阻塞，禁止清零、猜测余额、伪造未发出证明或人工勾选放行。 |
+| 预算、执行授权、输入或来源无法证明，账本摘要冲突，原节点日志不可恢复 | 保留最后可信水位、缺失区间、实例、决策及操作摘要 | 限制为只读核查、既有安全停止和具备权限的对账。明确列出人工需补的原始见证。事实不可重建时保持阻塞，禁止清零、猜测余额、伪造未发出证明或人工勾选放行。 |
 
-**人工边界。** 将故障分成可自动重读、须经原有人审决策和缺乏可核实事实三种。可确定的序列化冲突、重复消息和已提交回执缺失复读原记录。需追加审阅额度、STOP 或执行恢复时由对应权限的主体给出绑定决定。未知效果、丢失账本、主体不可比、缺失证明链及相互矛盾的终局如无法用原始凭证消解，标记不可自动恢复，继续拒绝执行。运行台给出原操作标识、缺失证明类型和已授权的对账位置。对账完成后按原 intent 复查源版本和决议，任何新业务授权另走当前权限验证。
+**人工边界。** 将故障分成可自动重读、须经原有人审决策和缺乏可核实事实三种。可确定的序列化冲突、重复消息和已提交回执缺失复读原记录。需追加审阅额度、STOP 或执行恢复时由对应权限的主体给出绑定决定。未知效果、丢失账本、缺失证明链及相互矛盾的终局如无法用原始凭证消解，标记不可自动恢复，继续拒绝执行。运行台给出原操作标识、缺失证明类型和已授权的对账位置。对账完成后按原 intent 复查源版本和决议，任何新业务授权另走当前权限验证。
 
 ## 8. SQLite 与 PostgreSQL 验收矩阵
 
@@ -519,9 +514,9 @@ UPDATE budget_dimension
 
 | 编号及对应合同 | 安排和故障注入 | SQLite 与 PostgreSQL 必须共同满足的断言 |
 | --- | --- | --- |
-| T01 · 4.1 | 本地、集群各用只读、control 缺 repo、缺 placement、执行主体撤权、目标实例漂移、仅项目分享和完整授权调用 | 各缺项拒绝，完整授权才可继续。预览、复制、仅建议和拒绝均不产生边、运行或扣减 |
-| T02 · 4.1 | 原单审 R 接手，分别省略替换、分两次操作、缺 maintain、同主体别名、新单审 S 与合规同请求 | 前四种失败。最后只提交一份 `agent + reviewer` 差异，接手者 R 与新审阅者独立，旧配置可复读 |
-| T03 · 4.1 | 面板成员接手、交叉应答、同 provider 不同身份、不同模型同账号、未完成组、作者只有 dispatch、实际派发时身份漂移 | 校验所有实际槽位与链上产物作者。身份未知阻止创建，派发漂移阻止外呼，部分或旧审阅不满足新代验收 |
+| T01 · 4.1 | 本地、集群各用只读、control 缺 repo、缺 placement、执行服务撤权、目标实例漂移、仅项目分享和完整授权调用 | 各缺项拒绝，完整授权才可继续。预览、复制、仅建议和拒绝均不产生边、运行或扣减 |
+| T02 · 4.1 | 原审阅者接手，分别保留原配置、无 maintain 时显式替换、具备权限时完整替换 | 保留原配置可通过。未授权替换整笔拒绝。合规替换只提交一份 `agent + reviewer` 差异，旧配置可复读 |
+| T03 · 4.1 | 面板成员接手、交叉应答、账号或会话相同、账号信息缺失、未完成组、派发时配置漂移 | 相同或未知账号不影响接手。逐槽检查审阅配置与派发授权，配置漂移阻止外呼，部分或旧审阅不满足新代验收 |
 | T04 · 4.1 | 分别篡改 scope、authorization、acceptance argv、保护路径、max_attempts、审阅上限、清单、成员 ID、allowed_kinds、设计文档摘要及继承权限 | 每组逐字段拒绝，原合同与图定义摘要不变。允许的差异可按原合同及授权回放得到精确新摘要 |
 | T05 · 4.2 | 对比历史 run、生产者与复验 run、无产物明确原因、尾树 unknown、输入追加、删改引用、图或事件水位变更、伪造复制文本 | 绑定正确的当前来源才能封存。能证明无产物时记录原因。未知、错绑、过期和越权均拒绝，首轮获准引用各一次。逐派发比对见第 8.1 节 |
 | T06 · 4.3 | 同 run 多 attempt，跨 run 两次继任，包含 transport 退避、真实 worker 失败、检查失败、真正通过、环境复检、面板结论 | 按第 5.2 节逐事件断言每维有效余额和累计。以 M=3 成功调度含更多成功动作的序列，证明没有 run 预扣或总派发上限 |
@@ -613,7 +608,7 @@ T13 核对源及空闲，T16 用同一组事务轨迹重放图、恢复命令和
 
 ### 8.7 门禁与结果
 
-独立审阅按 `successor_design_verify` 对照第 1 节到第 7 节与 T01–T18，记录每项结论、相应条文、反例及预期持久结果。若授权、主体独立性、历史用量、旧端互斥、成员绑定或 final 证据链缺少可验证的依据，标出缺失字段和矩阵编号，阻断执行关。后续实现按[开发与测试说明](development.md)在隔离夹具执行双库测试，保留事务前后行、请求键、效果键、预算水位、派发见证和故障注入回执。缺少任一库的实测回执时，该门禁保持待验。
+独立审阅按 `successor_design_verify` 对照第 1 节到第 7 节与 T01–T18，记录每项结论、相应条文、反例及预期持久结果。若授权、审阅配置、历史用量、旧端互斥、成员绑定或 final 证据链缺少可验证的依据，标出缺失字段和矩阵编号，阻断执行关。后续实现按[开发与测试说明](development.md)在隔离夹具执行双库测试，保留事务前后行、请求键、效果键、预算水位、派发见证和故障注入回执。缺少任一库的实测回执时，该门禁保持待验。
 
 本次设计关的文件和仓库检查在检出根目录执行。
 

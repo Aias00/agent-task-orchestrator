@@ -229,7 +229,7 @@ func TestStallRecheckTracesOriginalAttemptAndPanel(t *testing.T) {
 		return r.Run == current && r.Event == 87 && r.InputRevision != nil && *r.InputRevision == 2
 	}) || len(d.AttemptDeltas) != 1 || d.AttemptDeltas[0].Ref.Run != old ||
 		len(d.ReviewHistory) != 2 || d.ReviewHistory[1].Producer.Run != old || d.ReviewHistory[1].Ref.Run != current ||
-		len(d.ReviewersToRecuse) != 4 || len(d.OpenBlockers) != 1 || d.ReviewersToRecuse[0].ID == d.ReviewersToRecuse[1].ID {
+		len(d.ReviewParticipants) != 4 || len(d.OpenBlockers) != 1 || d.ReviewParticipants[0].ID == d.ReviewParticipants[1].ID {
 		t.Fatalf("recheck evidence %s", mustStallJSON(t, d))
 	}
 	// A subsequent checks-only pass reuses the intermediate reviewers.
@@ -248,7 +248,7 @@ func TestStallRecheckTracesOriginalAttemptAndPanel(t *testing.T) {
 		return task.DiagnoseStall(snap.Facts)
 	}
 	chain := read(nil)
-	if chain.Binding.Run != next || len(chain.ReviewHistory) != 2 || len(chain.ReviewersToRecuse) != 4 || len(chain.AttemptDeltas) != 1 || len(chain.OpenBlockers) != 1 || chain.ReviewHistory[1].Ref.Run != current {
+	if chain.Binding.Run != next || len(chain.ReviewHistory) != 2 || len(chain.ReviewParticipants) != 4 || len(chain.AttemptDeltas) != 1 || len(chain.OpenBlockers) != 1 || chain.ReviewHistory[1].Ref.Run != current {
 		t.Fatalf("lost retained history %s", mustStallJSON(t, chain))
 	}
 	if !slices.ContainsFunc(chain.Missing, func(g task.StallGap) bool { return g.Reason == "recheck_verdict_unavailable" }) {
@@ -265,14 +265,14 @@ func TestStallRecheckTracesOriginalAttemptAndPanel(t *testing.T) {
 	published := read(nil)
 	if published.Binding.Run != current || published.Binding.Product != product || len(published.ReviewHistory) != 2 ||
 		published.ReviewHistory[1].Producer.Run != old || published.ReviewHistory[1].Producer.Attempt != 1 ||
-		published.ReviewHistory[1].Ref.Run != current || len(published.OpenBlockers) != 0 || len(published.ReviewersToRecuse) != 4 {
+		published.ReviewHistory[1].Ref.Run != current || len(published.OpenBlockers) != 0 || len(published.ReviewParticipants) != 4 {
 		t.Fatalf("publication %s", mustStallJSON(t, published))
 	}
 	// A recorded checks-only completion reuses the last approved panel.
 	db.execFixture(t, ctx, "UPDATE tasks SET active_run_id=? WHERE id=?", next, b.ID)
 	insert(190, next, "recheck_completed", map[string]any{"checks_only": true, "passed": true, "product_id": product})
 	reused := read(nil)
-	if len(reused.ReviewHistory) != 2 || reused.ReviewHistory[1].Ref.Run != current || len(reused.ReviewersToRecuse) != 4 || !slices.ContainsFunc(reused.ReviewersToRecuse, func(p task.StallParticipant) bool {
+	if len(reused.ReviewHistory) != 2 || reused.ReviewHistory[1].Ref.Run != current || len(reused.ReviewParticipants) != 4 || !slices.ContainsFunc(reused.ReviewParticipants, func(p task.StallParticipant) bool {
 		return p.Ref.Run == current && p.Ref.Round == 1 && p.ID == "reviewer-a"
 	}) || len(reused.OpenBlockers) != 0 ||
 		!slices.ContainsFunc(reused.Refs, func(r task.StallEvidenceRef) bool { return r.Event == 190 && r.Run == next }) ||
@@ -282,7 +282,7 @@ func TestStallRecheckTracesOriginalAttemptAndPanel(t *testing.T) {
 	// Rebuild a historical observation after the task document moves on.
 	db.execFixture(t, ctx, "UPDATE tasks SET product_json=json_set(product_json,'$.run_id',?) WHERE id=?", next, b.ID)
 	historical := read(&current)
-	if !historical.Historical || len(historical.ReviewHistory) != 2 || len(historical.ReviewersToRecuse) != 4 || historical.ReviewHistory[1].Producer.Run != old || historical.ReviewHistory[1].Ref.Run != current {
+	if !historical.Historical || len(historical.ReviewHistory) != 2 || len(historical.ReviewParticipants) != 4 || historical.ReviewHistory[1].Producer.Run != old || historical.ReviewHistory[1].Ref.Run != current {
 		t.Fatalf("historical chain: %s", mustStallJSON(t, historical))
 	}
 	issueID := ports.EventID(94)
@@ -291,7 +291,7 @@ func TestStallRecheckTracesOriginalAttemptAndPanel(t *testing.T) {
 	insert(191, next, ports.VerificationRecheckEvent, pin)
 	db.execFixture(t, ctx, "UPDATE tasks SET product_json=NULL WHERE id=?", b.ID)
 	recovery := read(nil)
-	if len(recovery.AttemptDeltas) != 1 || recovery.AttemptDeltas[0].Ref.Run != old || recovery.AttemptDeltas[0].Ref.Attempt != 1 || len(recovery.ReviewersToRecuse) != 4 || !slices.ContainsFunc(recovery.Refs, func(r task.StallEvidenceRef) bool { return r.Event == issueID && r.Run == old }) {
+	if len(recovery.AttemptDeltas) != 1 || recovery.AttemptDeltas[0].Ref.Run != old || recovery.AttemptDeltas[0].Ref.Attempt != 1 || len(recovery.ReviewParticipants) != 4 || !slices.ContainsFunc(recovery.Refs, func(r task.StallEvidenceRef) bool { return r.Event == issueID && r.Run == old }) {
 		t.Fatalf("recovery %s", mustStallJSON(t, recovery))
 	}
 	for _, change := range []struct {
@@ -304,7 +304,7 @@ func TestStallRecheckTracesOriginalAttemptAndPanel(t *testing.T) {
 		t.Run(change.key, func(t *testing.T) {
 			db.execFixture(t, ctx, "UPDATE events SET detail_json=json_set(detail_json,?,?) WHERE id=?", "$."+change.key, change.value, change.event)
 			rejected := read(nil)
-			if len(rejected.ReviewersToRecuse) != 0 || len(rejected.AttemptDeltas) != 0 || rejected.Category != "reconcile_first" {
+			if len(rejected.ReviewParticipants) != 0 || len(rejected.AttemptDeltas) != 0 || rejected.Category != "reconcile_first" {
 				t.Fatalf("wrong lineage: %s", mustStallJSON(t, rejected))
 			}
 			original := map[int]any{189: dispatch, 191: pin, 81: map[string]any{}}[change.event]
@@ -312,7 +312,7 @@ func TestStallRecheckTracesOriginalAttemptAndPanel(t *testing.T) {
 		})
 	}
 	db.execFixture(t, ctx, "DELETE FROM events WHERE id=84")
-	if got := read(nil); got.Category != "reconcile_first" || len(got.ReviewersToRecuse) != 0 || !slices.ContainsFunc(got.Missing, func(g task.StallGap) bool { return g.Scope == "binding" && g.Critical }) {
+	if got := read(nil); got.Category != "reconcile_first" || len(got.ReviewParticipants) != 0 || !slices.ContainsFunc(got.Missing, func(g task.StallGap) bool { return g.Scope == "binding" && g.Critical }) {
 		t.Fatal("missing producer still accepted")
 	}
 
@@ -368,8 +368,8 @@ func TestStallCurrentDispatchAndParticipation(t *testing.T) {
 	checkPartial := func(count int) {
 		t.Helper()
 		d := read()
-		if len(d.ReviewersToRecuse) != count || len(d.ReviewHistory) != 0 || d.ReviewersToRecuse[0].ID != "a" || d.ReviewersToRecuse[0].Ref.Run != current || d.ReviewersToRecuse[0].Ref.Round != 1 || !slices.ContainsFunc(d.Missing, func(g task.StallGap) bool { return g.Scope == "review" && g.Ref != nil && g.Ref.Group == 1 }) {
-			t.Fatalf("participants %d history %d gaps %+v", len(d.ReviewersToRecuse), len(d.ReviewHistory), d.Missing)
+		if len(d.ReviewParticipants) != count || len(d.ReviewHistory) != 0 || d.ReviewParticipants[0].ID != "a" || d.ReviewParticipants[0].Ref.Run != current || d.ReviewParticipants[0].Ref.Round != 1 || !slices.ContainsFunc(d.Missing, func(g task.StallGap) bool { return g.Scope == "review" && g.Ref != nil && g.Ref.Group == 1 }) {
+			t.Fatalf("participants %d history %d gaps %+v", len(d.ReviewParticipants), len(d.ReviewHistory), d.Missing)
 		}
 	}
 	checkPartial(1)
@@ -391,13 +391,13 @@ func TestStallCurrentDispatchAndParticipation(t *testing.T) {
 	checkPartial(3)
 	insert(94, current, "review_result_recorded", map[string]any{"attempt": 1, "group_id": 1, "round": 1, "product_id": product, "verdict": "request_changes"})
 	complete := read()
-	if complete.Binding.Attempt != 1 || complete.Binding.Dispatch != 86 || len(complete.ReviewersToRecuse) != 3 || len(complete.OpenBlockers) != 1 || len(complete.ReviewHistory) != 1 {
+	if complete.Binding.Attempt != 1 || complete.Binding.Dispatch != 86 || len(complete.ReviewParticipants) != 3 || len(complete.OpenBlockers) != 1 || len(complete.ReviewHistory) != 1 {
 		t.Fatalf("aggregate %s", mustStallJSON(t, complete))
 	}
 	db.execFixture(t, ctx, "DELETE FROM review_responses WHERE member_id='c'")
 	db.execFixture(t, ctx, "DELETE FROM review_members WHERE member_id='c'")
 	trimmed := read()
-	if len(trimmed.ReviewersToRecuse) != 2 || !slices.ContainsFunc(trimmed.Missing, func(g task.StallGap) bool { return g.Scope == "review" }) {
+	if len(trimmed.ReviewParticipants) != 2 || !slices.ContainsFunc(trimmed.Missing, func(g task.StallGap) bool { return g.Scope == "review" }) {
 		t.Fatal("trimmed panel treated as complete")
 	}
 	db.execFixture(t, ctx, "INSERT INTO review_members(group_id,member_id,position,config_sha256,config_json,state) VALUES(1,'c',2,'model','{}','completed')")
@@ -415,8 +415,8 @@ func TestStallCurrentDispatchAndParticipation(t *testing.T) {
 		}
 		if d.Binding.ProductStatus != status || !slices.ContainsFunc(d.Missing, func(g task.StallGap) bool {
 			return g.Reason == gap && g.Ref != nil && g.Ref.Dispatch == 95
-		}) || d.Binding.Attempt != 2 || d.Binding.Dispatch != 95 || d.Binding.Product != "" || len(d.AttemptDeltas) != 1 || len(d.OpenBlockers) != 1 || len(d.ReviewersToRecuse) != 3 || len(d.Missing) == 0 {
-			t.Fatalf("lost earlier round attempt=%d dispatch=%d product=%s rounds=%d open=%d participants=%d", d.Binding.Attempt, d.Binding.Dispatch, d.Binding.Product, len(d.AttemptDeltas), len(d.OpenBlockers), len(d.ReviewersToRecuse))
+		}) || d.Binding.Attempt != 2 || d.Binding.Dispatch != 95 || d.Binding.Product != "" || len(d.AttemptDeltas) != 1 || len(d.OpenBlockers) != 1 || len(d.ReviewParticipants) != 3 || len(d.Missing) == 0 {
+			t.Fatalf("lost earlier round attempt=%d dispatch=%d product=%s rounds=%d open=%d participants=%d", d.Binding.Attempt, d.Binding.Dispatch, d.Binding.Product, len(d.AttemptDeltas), len(d.OpenBlockers), len(d.ReviewParticipants))
 		}
 	}
 	checkTail("not_applicable", "snapshot_pending")

@@ -149,10 +149,9 @@ function History({ diagnosis: d }: { diagnosis: Diagnosis }) {
       </div>)}
       <div className="space-y-1 border-t pt-2">
          <p>{t('stallAuthor')} · {d.author_worker?.id || t('stallIdentity')} {source(d.author_worker?.ref)}</p>
-         <h4 className="font-medium">{t('stallRecuse')}</h4>
-         {!d.reviewers_to_recuse?.length && <p>{t('stallIdentity')}</p>}
-         {d.reviewers_to_recuse?.map((person, i) => <p key={i}>{person.id || t('stallIdentity')} · {source(person.ref)}</p>)}
-         <p>{t('stallNotice')}</p>
+         <h4 className="font-medium">{t('stallParticipants')}</h4>
+         {!d.review_participants?.length && <p>{t('stallIdentity')}</p>}
+         {d.review_participants?.map((person, i) => <p key={i}>{person.id || t('stallIdentity')} · {source(person.ref)}</p>)}
       </div>
    </>;
 }

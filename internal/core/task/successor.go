@@ -80,10 +80,10 @@ func ExecutionLocation(target ports.TaskBinding, instance ports.InstanceID) (por
 }
 
 // SuccessorWitness is built by the authority at preview and rebuilt at commit.
-// No participant identity or grant comes from the requested change.
+// No execution grant comes from the requested change.
 type SuccessorWitness struct {
 	replacedReviewer bool
-	// Recreated solely by FreezeSuccessor after a fresh policy and identity
+	// Recreated solely by FreezeSuccessor after a fresh policy and placement
 	// read. A serialized preview has no authority at a write or launch fence.
 	confirmed                     ports.SHA256
 	subject                       ports.TaskBinding
@@ -91,9 +91,8 @@ type SuccessorWitness struct {
 	lineage                       ports.SHA256
 	inventory                     []ports.Participation
 	Contract                      contract.SuccessorContract
-	Author                        ports.ParticipantProof
-	Reviewers                     []ports.ParticipantProof
-	History                       []ports.ParticipantProof
+	Author                        ports.RoleGrant
+	Reviewers                     []ports.RoleGrant
 	HistorySHA, PolicySHA, Digest ports.SHA256
 }
 
@@ -194,15 +193,14 @@ func successorSlots(spec ports.FrozenSpec, cfg *ports.ReviewerConfig) ([]ports.P
 	return slots, nil
 }
 
-func proofMatches(p ports.ParticipantProof, slot ports.ParticipantSlot) bool {
-	return p.ParticipantSlot == slot && p.Subject != "" && p.Domain != "" && p.Issuer != "" && p.Principal != "" &&
-		p.Repository != "" && p.Site.Instance != "" && contract.ValidSHA(p.Binding) &&
-		contract.ValidSHA(p.Evidence) && contract.ValidSHA(p.Policy) && contract.ValidSHA(slot.Config)
+func grantMatches(p ports.RoleGrant, slot ports.ParticipantSlot) bool {
+	return p.ParticipantSlot == slot && p.Principal != "" && p.Repository != "" &&
+		p.Site.Instance != "" && contract.ValidSHA(p.Policy) && contract.ValidSHA(slot.Config)
 }
 
-// FreezeSuccessor requires an actual provider binding for the selected author,
-// all panel slots and every dispatch on the retained product lineage.
-func FreezeSuccessor(ctx context.Context, auth ports.Authorizer, resolver ports.ParticipantResolver, caller ports.Caller,
+// FreezeSuccessor validates the requested contract and execution grants.
+// Prior dispatches establish provenance and never disqualify a role.
+func FreezeSuccessor(ctx context.Context, auth ports.Authorizer, resolver ports.SuccessorAccess, caller ports.Caller,
 	target ports.TaskBinding, source ports.TaskRecord, change contract.SuccessorChange, lineage, policy ports.SHA256) (SuccessorWitness, error) {
 	var out SuccessorWitness
 	if resolver == nil || !contract.ValidSHA(lineage) || !contract.ValidSHA(policy) ||
@@ -228,9 +226,7 @@ func FreezeSuccessor(ctx context.Context, auth ports.Authorizer, resolver ports.
 		return out, invalidSuccessor()
 	}
 	out.HistorySHA = cursor
-	authors := make(map[string]bool)
-	priorReviewers := make(map[string]bool)
-	var domain string
+	var hadReview bool
 	for _, entry := range history {
 		if !ValidExecutionLocation(entry.Source) || entry.Source.Site.Authority != caller.Authority || target.Node != nil && entry.Source.Site.Node.Cluster != target.Node.Cluster ||
 			entry.Run == "" || entry.Attempt < 1 || entry.Dispatch <= 0 ||
@@ -238,58 +234,37 @@ func FreezeSuccessor(ctx context.Context, auth ports.Authorizer, resolver ports.
 			(entry.Role != "author" && entry.Role != "reviewer") || entry.Role == "reviewer" && (entry.Product == "" || entry.Phase == "") {
 			return out, invalidSuccessor()
 		}
-		proof, err := resolver.Witness(ctx, entry)
-		if err != nil {
-			return out, err
-		}
-		// A historical witness retains the policy in force at dispatch, but
-		// it must still belong to the repository of this execution chain.
-		if !contract.ValidSHA(entry.Config) || !proofMatches(proof, entry.ParticipantSlot) ||
-			proof.Repository != target.Repository.Key || proof.Site != entry.Source.Site || domain != "" && proof.Domain != domain {
+		if !contract.ValidSHA(entry.Config) {
 			return out, invalidSuccessor()
 		}
-		domain = proof.Domain
-		if entry.Role == "author" {
-			authors[proof.Subject] = true
-		} else {
-			priorReviewers[proof.Subject] = true
-		}
-		out.History = append(out.History, proof)
+		hadReview = hadReview || entry.Role == "reviewer"
 	}
-	if len(history) > 0 && len(authors) == 0 || len(priorReviewers) > 0 && frozen.Reviewer == nil {
+	if hadReview && frozen.Reviewer == nil {
 		return out, invalidSuccessor()
 	}
 	slots, err := successorSlots(frozen.Spec, frozen.Reviewer)
 	if err != nil {
 		return out, err
 	}
-	reviewers := make(map[string]bool)
 	for _, slot := range slots {
-		proof, err := resolver.Launch(ctx, target, slot)
+		proof, err := resolver.Grant(ctx, target, slot)
 		if err != nil {
 			return out, err
 		}
-		if !proofMatches(proof, slot) || proof.Policy != policy || proof.Repository != target.Repository.Key ||
-			proof.Site.Authority != caller.Authority || !sameNode(proof.Site, target.Node) ||
-			domain != "" && proof.Domain != domain {
+		if !grantMatches(proof, slot) || proof.Policy != policy || proof.Repository != target.Repository.Key ||
+			proof.Site.Authority != caller.Authority || !sameNode(proof.Site, target.Node) {
 			return out, successorDenied()
 		}
-		domain = proof.Domain
 		if slot.Role == "author" {
-			if authors[proof.Subject] || priorReviewers[proof.Subject] && change.Reviewer == nil {
-				return out, successorDenied()
-			}
-			authors[proof.Subject] = true
 			out.Author = proof
 			subject := ports.Caller{Authority: caller.Authority, Principal: proof.Principal, Origin: caller.Origin}
 			if err = checkSubmitGrant(ctx, auth, subject, target); err != nil {
 				return out, err
 			}
 		} else {
-			if authors[proof.Subject] || reviewers[proof.Subject] || proof.Site != out.Author.Site {
+			if proof.Site != out.Author.Site {
 				return out, successorDenied()
 			}
-			reviewers[proof.Subject] = true
 			out.Reviewers = append(out.Reviewers, proof)
 		}
 		revision, err := resolver.CheckPlacement(ctx, caller, target, frozen.Spec, proof)
@@ -319,9 +294,8 @@ type SuccessorIdentity struct {
 	ReplacedReviewer        bool
 	Policy, Lineage, Cursor ports.SHA256
 	Inventory               []ports.Participation
-	History                 []ports.ParticipantProof
-	Author                  ports.ParticipantProof
-	Reviewers               []ports.ParticipantProof
+	Author                  ports.RoleGrant
+	Reviewers               []ports.RoleGrant
 	Diff                    ports.SHA256
 	Alias                   ports.RepoAlias
 	BaseTree                ports.GitOID
@@ -331,7 +305,7 @@ func (s SuccessorWitness) IdentityArchive() SuccessorIdentity {
 	return SuccessorIdentity{
 		Subject: s.subject, Operator: s.operator, ReplacedReviewer: s.replacedReviewer,
 		Policy: s.PolicySHA, Lineage: s.lineage, Cursor: s.HistorySHA,
-		Inventory: slices.Clone(s.inventory), History: slices.Clone(s.History), Author: s.Author, Reviewers: slices.Clone(s.Reviewers),
+		Inventory: slices.Clone(s.inventory), Author: s.Author, Reviewers: slices.Clone(s.Reviewers),
 		Diff: s.Contract.DiffSHA, Alias: s.Contract.Spec.Repo.Alias, BaseTree: s.Contract.Spec.BaseTree,
 	}
 }
@@ -340,20 +314,17 @@ func (s SuccessorIdentity) Digest() (ports.SHA256, error) {
 	// ReadFrozenTask receives the repository alias and base tree from
 	// storage. The document digest alone cannot bind either value.
 	return EvidenceDigest("successor_participants/v1", []any{s.Subject, s.Operator, s.ReplacedReviewer, s.Policy, s.Lineage, s.Cursor,
-		s.Inventory, s.History, s.Author, s.Reviewers, s.Diff, s.Alias, s.BaseTree})
+		s.Inventory, s.Author, s.Reviewers, s.Diff, s.Alias, s.BaseTree})
 }
 
 func (s SuccessorWitness) identityDigest() (ports.SHA256, error) {
 	return s.IdentityArchive().Digest()
 }
 
-// MatchAncestors compares the entire previously sealed prefix, including
-// the historical identities. Only the new standalone task's own dispatches
-// may follow it. Members retain a stable task ID across generations.
+// MatchAncestors verifies the sealed dispatch and receipt prefix.
 func (s SuccessorWitness) MatchAncestors(prior SuccessorIdentity) error {
 	n := len(prior.Inventory)
-	if len(prior.History) != n || n > len(s.inventory) || len(s.inventory) != len(s.History) ||
-		!slices.Equal(prior.Inventory, s.inventory[:n]) || !slices.Equal(prior.History, s.History[:n]) {
+	if n > len(s.inventory) || !slices.Equal(prior.Inventory, s.inventory[:n]) {
 		return invalidSuccessor()
 	}
 	for _, entry := range s.inventory[n:] {
@@ -362,6 +333,23 @@ func (s SuccessorWitness) MatchAncestors(prior SuccessorIdentity) error {
 		}
 	}
 	return nil
+}
+
+// matchesInventory compares the execution database's own dispatch records.
+// Standalone predecessors have distinct task IDs. The complete prefix remains
+// bound by the grant digest and is verified under the budget lock.
+func (s SuccessorWitness) matchesInventory(e TakeoverEvidence) bool {
+	if s.subject.ID != e.Location.Key.Task {
+		return false
+	}
+	local := s.inventory
+	if e.Location.Key.Parent == "" {
+		for len(local) > 0 && local[0].Source.Key.Task != e.Location.Key.Task {
+			local = local[1:]
+		}
+	}
+	inventory, err := EvidenceDigest("successor_inventory/v1", local)
+	return err == nil && inventory == e.Participants
 }
 
 // MatchSource verifies that the fresh witness covers the actual producing
@@ -380,18 +368,7 @@ func (s SuccessorWitness) MatchSource(source TakeoverSource, old ports.TaskRecor
 		len(e.References) == 0 || e.Materials != e.Binding.InputDigest || s.lineage != e.Version.History {
 		return successorDenied()
 	}
-	// A run with no dispatch can still have earlier authors or reviewers.
-	// Even an empty inventory needs the authority's explicit digest.
-	// The execution database attests only its own task. The budget
-	// authority checks the immutable predecessor prefix under the head lock.
-	local := s.inventory
-	if e.Location.Key.Parent == "" {
-		for len(local) > 0 && local[0].Source.Key.Task != e.Location.Key.Task {
-			local = local[1:]
-		}
-	}
-	inventory, err := EvidenceDigest("successor_inventory/v1", local)
-	if err != nil || inventory != e.Participants {
+	if !s.matchesInventory(e) {
 		return invalidSuccessor()
 	}
 	for _, gap := range e.Missing {
@@ -411,8 +388,8 @@ func (s SuccessorWitness) MatchSource(source TakeoverSource, old ports.TaskRecor
 		return invalidSuccessor()
 	}
 	for _, item := range source.Handoff {
-		if item.ApprovedBy != s.operator || item.Role == "author" && item.Recipient != s.Author.Subject ||
-			item.Role == "reviewer" && !slices.ContainsFunc(s.Reviewers, func(r ports.ParticipantProof) bool { return r.Subject == item.Recipient }) {
+		if item.ApprovedBy != s.operator || item.Role == "author" && item.Recipient != s.Author.Recipient() ||
+			item.Role == "reviewer" && !slices.ContainsFunc(s.Reviewers, func(r ports.RoleGrant) bool { return r.Recipient() == item.Recipient }) {
 			return successorDenied()
 		}
 	}
@@ -426,21 +403,21 @@ func sameNode(site ports.ExecutionSite, node *ports.NodeBinding) bool {
 	return site.Node == *node
 }
 
-// CheckLaunchParticipant must be repeated for each actual invocation, including
+// CheckLaunchGrant must be repeated for each actual invocation, including
 // response phases, session reuse, format retries and provider fallback.
-func (s SuccessorWitness) CheckLaunchParticipant(proof ports.ParticipantProof) error {
+func (s SuccessorWitness) CheckLaunchGrant(proof ports.RoleGrant) error {
 	_, err := s.launchContract(proof)
 	return err
 }
 
 // A valid document can still be a different contract. Reconstruct every
 // participant slot, including the effective reviewer override, and compare
-// it with the ordered assignments covered by the confirmed identity.
-func (s SuccessorWitness) launchContract(proof ports.ParticipantProof) (ports.FrozenSpec, error) {
+// it with the ordered assignments covered by the confirmed grant.
+func (s SuccessorWitness) launchContract(proof ports.RoleGrant) (ports.FrozenSpec, error) {
 	var zero ports.FrozenSpec
 	actual, err := s.identityDigest()
 	if err != nil || !contract.ValidSHA(s.confirmed) || s.Digest != s.confirmed || actual != s.Digest ||
-		!proofMatches(proof, proof.ParticipantSlot) || proof.Policy != s.PolicySHA ||
+		!grantMatches(proof, proof.ParticipantSlot) || proof.Policy != s.PolicySHA ||
 		proof != s.Author && !slices.Contains(s.Reviewers, proof) {
 		return zero, successorDenied()
 	}
@@ -469,10 +446,10 @@ func (s SuccessorWitness) launchContract(proof ports.ParticipantProof) (ports.Fr
 }
 
 // RecheckInvocation runs inside the host's dispatch or receipt fence. It
-// refreshes grants and placement independently of a cached identity receipt.
-// The adapter verifies the actual session and returns its pinned slot.
-func (s SuccessorWitness) RecheckInvocation(ctx context.Context, auth ports.Authorizer, resolver ports.ParticipantResolver,
-	caller ports.Caller, actual ports.ParticipantProof) error {
+// refreshes grants and placement independently of a cached grant.
+// Slots are checked against the frozen configuration.
+func (s SuccessorWitness) RecheckInvocation(ctx context.Context, auth ports.Authorizer, resolver ports.SuccessorAccess,
+	caller ports.Caller, actual ports.RoleGrant) error {
 	if caller.Principal != s.operator || resolver == nil {
 		return successorDenied()
 	}
@@ -489,7 +466,7 @@ func (s SuccessorWitness) RecheckInvocation(ctx context.Context, auth ports.Auth
 			return err
 		}
 	}
-	fresh, err := resolver.Launch(ctx, s.subject, actual.ParticipantSlot)
+	fresh, err := resolver.Grant(ctx, s.subject, actual.ParticipantSlot)
 	if err != nil {
 		return err
 	}

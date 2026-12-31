@@ -246,7 +246,7 @@ func RevalidateSource(expected, current TakeoverSeal) error {
 // permission, target placement and the actual recipient in the same scope.
 // Implementations cannot return whole events or unapproved nested references.
 type HandoffReader interface {
-	AuthorizedLeaf(context.Context, ports.ExecutionLocation, ports.ParticipantProof, HandoffSelection) (ports.SHA256, ports.SHA256, string, error)
+	AuthorizedLeaf(context.Context, ports.ExecutionLocation, ports.RoleGrant, HandoffSelection) (ports.SHA256, ports.SHA256, string, error)
 }
 
 type ExecutionAttachment struct {
@@ -266,25 +266,24 @@ type AttachmentItem struct {
 // BindHandoff is also used on delivery. Replacing a recipient or moving to a
 // new execution changes the manifest even for an identical material prefix.
 // The attachment is never appended to the parent's shared input records.
-func BindHandoff(ctx context.Context, reader HandoffReader, seal TakeoverSeal, recipient ports.ParticipantProof,
+func BindHandoff(ctx context.Context, reader HandoffReader, seal TakeoverSeal, recipient ports.RoleGrant,
 	target ports.ExecutionLocation, witness SuccessorWitness, intent ports.SHA256) (ExecutionAttachment, error) {
 	var out ExecutionAttachment
 	var src TakeoverSource
 	if reader == nil || RevalidateSource(seal, seal) != nil || !contract.ValidSHA(intent) ||
 		json.Unmarshal(seal.Document, &src) != nil || src.Version != 1 || !validSourceEvidence(src.Evidence) ||
 		src.Evidence.Identity != witness.Digest || src.Evidence.Policy != witness.PolicySHA || src.Evidence.Version.History != witness.lineage ||
-		witness.CheckLaunchParticipant(recipient) != nil || !ValidExecutionLocation(target) || recipient.Site != target.Site {
+		witness.CheckLaunchGrant(recipient) != nil || !ValidExecutionLocation(target) || recipient.Site != target.Site {
 		return out, successorDenied()
 	}
 	prior := src.Evidence.Location
-	participants, err := EvidenceDigest("successor_inventory/v1", witness.inventory)
-	if err != nil || participants != src.Evidence.Participants || !ExecutionSuccessor(prior, target) {
+	if !witness.matchesInventory(src.Evidence) || !ExecutionSuccessor(prior, target) {
 		return out, invalidSuccessor()
 	}
-	out = ExecutionAttachment{Target: target, Recipient: recipient.Subject, Role: recipient.Role, Source: seal.Digest, Intent: intent,
+	out = ExecutionAttachment{Target: target, Recipient: recipient.Recipient(), Role: recipient.Role, Source: seal.Digest, Intent: intent,
 		Prefix: src.Evidence.Materials, Revision: *src.Evidence.Binding.InputRevision, Items: []AttachmentItem{}}
 	for _, selection := range src.Handoff {
-		if selection.Recipient != recipient.Subject || selection.Role != recipient.Role {
+		if selection.Recipient != recipient.Recipient() || selection.Role != recipient.Role {
 			continue
 		}
 		if selection.ApprovedBy != witness.operator || selection.Ref.Source != prior || !slices.Contains(src.Evidence.References, selection.Ref) {
@@ -300,7 +299,7 @@ func BindHandoff(ctx context.Context, reader HandoffReader, seal TakeoverSeal, r
 		}
 		out.Items = append(out.Items, AttachmentItem{selection.Ref, leaf, selection.Projection, permission})
 	}
-	sha, err := EvidenceDigest("takeover_input/v1", []any{out, recipient.Binding})
+	sha, err := EvidenceDigest("takeover_input/v1", []any{out, recipient})
 	if err != nil {
 		return ExecutionAttachment{}, err
 	}
@@ -310,9 +309,9 @@ func BindHandoff(ctx context.Context, reader HandoffReader, seal TakeoverSeal, r
 
 // DeliverHandoff reopens every approved field with current authority and checks
 // the immutable destination and prefix before the first byte reaches a prompt.
-func DeliverHandoff(ctx context.Context, reader HandoffReader, seal TakeoverSeal, recipient ports.ParticipantProof,
+func DeliverHandoff(ctx context.Context, reader HandoffReader, seal TakeoverSeal, recipient ports.RoleGrant,
 	target ports.ExecutionLocation, witness SuccessorWitness, intent ports.SHA256, expected ExecutionAttachment) ([]AttachmentItem, error) {
-	if expected.Target != target || expected.Recipient != recipient.Subject || expected.Role != recipient.Role ||
+	if expected.Target != target || expected.Recipient != recipient.Recipient() || expected.Role != recipient.Role ||
 		expected.Source != seal.Digest || expected.Intent != intent {
 		return nil, staleSuccessor()
 	}

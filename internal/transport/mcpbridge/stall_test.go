@@ -97,7 +97,7 @@ func TestStallDiagnosisMCP(t *testing.T) {
 		}
 		var view struct {
 			Diagnosis struct {
-				Reviewers []task.StallParticipant `json:"reviewers_to_recuse"`
+				Reviewers []task.StallParticipant `json:"review_participants"`
 				Attempts  []struct {
 					Complete bool `json:"diff_complete"`
 				} `json:"attempt_deltas"`
