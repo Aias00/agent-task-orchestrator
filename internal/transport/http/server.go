@@ -140,7 +140,8 @@ func (s *Service) NewHandler() http.Handler {
 			}
 			cfg := s.currentConfig()
 			if board || s.legacyWorkbenchAvailable() || cfg.ExecutionBoardEnabled && workbenchAPI {
-				browser.serveWorkbench(w, r.WithContext(auth.WithConfig(r.Context(), cfg)))
+				ctx := auth.WithLiveConfig(auth.WithConfig(r.Context(), cfg), s.currentConfig)
+				browser.serveWorkbench(w, r.WithContext(ctx))
 				return
 			}
 		}
@@ -235,7 +236,8 @@ func (s *Service) reject(r *http.Request, p auth.Principal, res envelope.Result)
 	op, opLabel, transport, trackIngress := s.classifyEndpoint(r)
 	if trackIngress {
 		caller := auth.NetworkCaller(p, ports.OriginREST, p.Authority)
-		ctx, attempt := ingress.Start(r.Context(), s.Gateway.Backend.Ingress, caller, transport, op)
+		ctx := ingress.WithEvidenceSection(r.Context(), op, r.URL.Query().Get("section"))
+		ctx, attempt := ingress.Start(ctx, s.Gateway.Backend.Ingress, caller, transport, op)
 		res = ingress.Finish(ctx, s.Gateway.Backend.Ingress, attempt, res)
 	}
 	var errCode ports.ErrorCode
@@ -368,7 +370,8 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 			caller = reg
 		}
 	}
-	traceCtx, attempt := ingress.Start(r.Context(), s.Gateway.Backend.Ingress, caller, ingress.REST, rt.Operation)
+	traceCtx := ingress.WithEvidenceSection(r.Context(), rt.Operation, r.URL.Query().Get("section"))
+	traceCtx, attempt := ingress.Start(traceCtx, s.Gateway.Backend.Ingress, caller, ingress.REST, rt.Operation)
 	var args map[string]any
 	var err error
 	if board && catalog.RequiresRequestKey(rt.Operation) && !principal.HasScope(rt.Operation) {
@@ -415,7 +418,7 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 		timeout = workerTimeout + 5*time.Second
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + 5*time.Second))
 	}
-	if rt.Operation == ports.OpGithubSync {
+	if rt.Operation == ports.OpGithubSync || rt.Operation == ports.OpGithubPRRefresh {
 		timeout = 90 * time.Second
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + 5*time.Second))
 	}

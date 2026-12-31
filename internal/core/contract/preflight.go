@@ -143,6 +143,9 @@ func AttachPreflightPreview(preview ports.JSONDocument, summary ports.PreflightS
 	if err != nil {
 		return nil, err
 	}
+	if scopes, ok := doc["scope_comparisons"]; ok {
+		generic["scope_comparisons"] = scopes
+	}
 	doc["preflight"] = generic
 	return Encode(doc)
 }

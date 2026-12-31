@@ -1,6 +1,7 @@
 package task
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -51,5 +52,33 @@ func TestFreezeHistoricalInputWithMultibyteSource(t *testing.T) {
 	got := verified.Records[0]
 	if got.SourceRef == nil || *got.SourceRef != *source || got.Digest != row.Digest || got.Bytes != row.Bytes {
 		t.Fatal("source reference or payload checksum changed")
+	}
+}
+
+func TestFreezeRepairInputIncludesPersistedFinalSource(t *testing.T) {
+	const id = "task-0123456789abcdef0123456789abcdef"
+	const run = "run-0123456789abcdef0123456789abcdef"
+	for _, key := range []string{"group_id", "review_id"} {
+		t.Run(key, func(t *testing.T) {
+			// Use the stored wire form, independent of the task encoder.
+			wire := []byte(`{"materials":[],"repair_source":{"final":{"final_generation":0,"final_run_id":"` + run +
+				`","finding_id":"empty_page","` + key + `":"7"},"generation":1,"task_id":"` + id + `"},"text":"Review"}`)
+			var doc struct {
+				Repair *ports.RepairInputSource `json:"repair_source"`
+			}
+			if err := json.Unmarshal(wire, &doc); err != nil {
+				t.Fatal(err)
+			}
+			row := ports.InputRecord{TaskID: id, ID: "input-0123456789abcdef0123456789abcdef",
+				Revision: 1, Actor: "fixture", Origin: ports.OriginCLI, Key: "repair", At: time.Unix(123, 0).UTC(),
+				Text: "Review", Repair: doc.Repair, Digest: contract.SHA256(wire), Bytes: len(wire)}
+			if _, err := FreezeInputRecords(id, []ports.InputRecord{row}); err != nil {
+				t.Fatalf("persisted final review no longer matches: %v", err)
+			}
+			row.Repair.Final.FindingID = "wrong_page"
+			if _, err := FreezeInputRecords(id, []ports.InputRecord{row}); !ports.Is(err, ports.ErrStateCorrupt) {
+				t.Fatalf("accepted changed finding: %v", err)
+			}
+		})
 	}
 }

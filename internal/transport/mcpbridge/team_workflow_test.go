@@ -1,7 +1,6 @@
 package mcpbridge
 
 import (
-	"github.com/Aias00/agent-task-orchestrator/internal/transport/ingress"
 	"path/filepath"
 	"testing"
 
@@ -11,8 +10,19 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/ingress"
 )
+
+func TestTeamWorkflowMCPApprovalFields(t *testing.T) {
+	fields := operationSchema(catalog.TeamWorkflowAction).Properties
+	for name, kind := range map[string]string{"request_id": "string", "expected_revision": "integer", "repair": "object", "impact_sha256": "string"} {
+		if fields[name] == nil || fields[name].Type != kind {
+			t.Fatalf("workflow tool field %q should accept %s", name, kind)
+		}
+	}
+}
 
 func TestTeamWorkflowMCPUsesAuthenticatedProjectStore(t *testing.T) {
 	ctx, root := t.Context(), t.TempDir()

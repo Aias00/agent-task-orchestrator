@@ -38,3 +38,41 @@ export function completedParent(overview, criteria = [['page-budget', 'command']
    return { task_id: overview.task_id, role: 'parent', status: 'completed', control_epoch: 3,
       acceptance_detail: { final, version, requirements } };
 }
+
+export function rejectedParent(overview) {
+   const status = completedParent(overview);
+   const [member] = overview.children;
+   const final = overview.final_acceptance;
+   overview.status = status.status = final.status = 'blocked';
+   delete final.product_id;
+   delete status.acceptance_detail;
+   const [criterion] = overview.requirement_coverage;
+   final.handoff.checks[0].status = criterion.status = criterion.final_evidence.status = 'failed';
+   const failure = { criterion_id: criterion.id, receipt_id: criterion.final_evidence.receipt_id,
+      mapping: 'child_mapped', candidates: [{ member }] };
+   overview.final_repair = { kind: 'checks_failed', final, generation: final.generation, run_id: final.run_id, failures: [failure] };
+   const target = { task_id: overview.task_id, child_task_id: member.task_id };
+   const facts = { target, child_key: member.child_key, state: member.status, generation: member.generation,
+      product_id: member.product_id, run_id: member.run_id, graph_revision: 2, epoch: overview.control_epoch, stopped: false };
+   function row(m) {
+      return { task_id: m.task_id, child: m.child_key, state: m.status, generation: m.generation, run_id: m.run_id,
+         input_sha256: m.handoff.manifest_sha256, stored_input_revision: 0, covered_input_revision: 0 };
+   }
+   function product(m) {
+      return { ...row(m), product_id: m.product_id, commit: m.commit, approved: m === member };
+   }
+   const withdrawn = [member], retained = [];
+   for (const other of overview.children.slice(1)) {
+      const deps = overview.dependency_index?.[other.task_id]?.depends_on ?? [];
+      if (deps.some(d => d.task_id === member.task_id)) {
+         other.handoff.pins = final.handoff.pins.filter(pin => pin.task_id === member.task_id);
+         withdrawn.push(other);
+      } else retained.push(other);
+   }
+   const affected = [...withdrawn, final];
+   const preview = { child: member.child_key, graph_revision: 3, impact_sha256: 'a'.repeat(64),
+      invalidated: affected.map(m => m.child_key), affected: affected.map(row),
+      withdrawn: withdrawn.map(product), retained: retained.map(product) };
+   const link = { issue_id: 'issue-' + '4'.repeat(32), revision: 3, pending: false, owner: true };
+   return { status, facts, preview, link };
+}

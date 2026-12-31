@@ -19,6 +19,40 @@ ATO_INTEGRATION_POSTGRES=1 sh scripts/run_go_tests.sh
 
 > **macOS note**: When running `go test` directly outside `run_go_tests.sh` (especially `./internal/provider`), set `TMPDIR=/private/tmp` so symlinked `/var/folders/...` paths match canonical `EvalSymlinks` paths.
 
+## Merge preview fixtures
+
+Run `sh scripts/run_go_tests.sh -v -run 'Test(MergePreview|DependencyPreview)'`
+with `-- ./internal/core/gitops ./internal/core/parent` to exercise both modes.
+The historical pair test skips when a commit is missing. The other Git
+fixtures create their own history and check the repository after each replay.
+
+Use `GitIntegration.PreviewDependencies` with a current authorized checkpoint
+for a parent replay. It checks the frozen dependency pins and any recorded
+resolution against that checkpoint. For registered products in a pair, supply
+`Repository.PreviewAuthority` from the authorized product catalog.
+
+Ordered previews need the integration task ID to identify the target branch.
+Branch merge options, enforced signature verification and checkout-specific
+configuration can prevent faithful replay. In those cases the engine reports
+`unavailable`. Before reusing evidence, rebuild the authorized plan and call
+`CurrentPreviewInput` to refresh the effective Git policy. Pass the refreshed
+input to `Stale`, or pass nil if the binding cannot be verified. The task evidence
+query also checks the persistent snapshots of actual intermediate bases
+before publishing a cached result. The private commit chain is rebuilt from
+the current authorized parents using the persistent base tree for ancestry
+checks. The replay never reopens a cached temporary object.
+
+```sh
+sh scripts/run_go_tests.sh -run 'Test(.*Preview|OrderedCacheIntermediateBase)' \
+  -- ./internal/transport/cli ./internal/transport/host ./internal/controlplane/cluster \
+     ./internal/infra/github ./internal/transport/http
+```
+
+These fixtures cover the CLI, HTTP and MCP selectors, cluster grants, missing
+objects and invalidation after a registered product changes. The packaged
+Workbench browser fixture is `web/workbench/tests/merge-preview-browser.test.mjs`.
+See the [Workbench browser setup](../web/workbench/README.md#浏览器-smoke).
+
 ## Execution Workbench frontend (`web/workbench`)
 
 ```sh

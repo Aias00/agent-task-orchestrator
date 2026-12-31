@@ -5,8 +5,8 @@ import (
 	"context"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 // ReadFinalReviewRejection locates a review only while its rejection still
@@ -47,7 +47,7 @@ func ReadFinalReviewRejection(ctx context.Context, p ports.ParentSnapshot, autho
 		record.Get[ports.ProductID](review, "product_id") != view.RequirementProduct.ID {
 		return nil
 	}
-	var result ports.FinalReviewRejection
+	result := ports.FinalReviewRejection{ProductID: view.RequirementProduct.ID}
 	if len(reviewer.Members) > 0 {
 		result.GroupID = record.Get[int64](review, "group_id")
 		if result.GroupID < 1 || record.Get[string](review, "state") != "completed" {

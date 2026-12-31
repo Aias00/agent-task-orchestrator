@@ -1,3 +1,5 @@
+import type { Repair, RepairFacts, RepairWrite } from './targeted-repair.ts';
+import { checkPlanConflict, checkSavedPlan, projectPlans, type PlanDraft, type PlanPage, type SavedPlan } from './plan-drafts.ts';
 import type { ActivityPage } from './live-activity.ts';
 import { localizedLabel, WorkbenchError, type MessageKey, type Translate } from '../i18n/locale.ts';
 import { type BoardPage, type Card, type Filters, type Gap, type SubmissionNotice, type Target } from '../model/board-model.ts';
@@ -14,7 +16,30 @@ export interface GitHubRepo {
    color_tag: string; enabled: boolean; last_synced_at: string; open_prs: number; open_issues: number;
 }
 export interface GitHubBinding { repo: string; full_name: string }
+export interface GitHubEvidence {
+   evidence_version: number; head_sha: string; evidence_complete: boolean; evidence_incomplete_reason: string; evidence_synced_at: string;
+   review_status: string; check_status: string; review_decision: string; rollup_state: string;
+   stale_pending_rereview: boolean; changes_requested: boolean; history_complete: boolean; history_incomplete_reason: string;
+}
+export interface PRReview {
+   review_id: string; author: string; state: string; commit_sha: string; submitted_at: string;
+   is_dismissed: boolean; effective: boolean; stale: boolean; conflicting_state?: string; sample_head_sha: string;
+}
+export interface PRCheck {
+   kind: string; check_id: string; source_id: string; workflow_id: string; run_id: string; run_attempt: number | null; is_latest: boolean | null;
+   commit_sha: string; name: string; status: string; conclusion: string; result: string; conflicting_state?: string;
+   started_at: string; completed_at: string; execution_evidence: string; evidence_ref: string; details_url: string;
+}
+export interface PRDetail extends GitHubEvidence {
+   internal_partial?: boolean;
+   repo_full_name: string; number: number; reviews: PRReview[]; previous_reviews: PRReview[]; checks: PRCheck[]; history: PRCheck[];
+   internal: {
+      task_id: string; state: string; blocker?: string; run_id?: string; publication_run_id?: string; review_run_id?: string; product_id?: string; review_round?: number; verdict?: string;
+      commit?: string; comparison: string; accepted: boolean; host_checks: { criterion: string; state: string }[];
+   }[];
+}
 export interface GitHubItem {
+   evidence?: GitHubEvidence;
    id: string; repo_full_name: string; item_type: string; number: number; title: string; state: string;
    is_draft: boolean; author: string; labels: string[]; url: string; created_at: string; updated_at: string;
 }
@@ -45,6 +70,10 @@ export interface BoardCapabilities {
    can_submit: boolean;
    can_control: boolean;
    can_answer: boolean;
+   can_read_drafts?: boolean;
+   can_save_drafts?: boolean;
+   can_propose_repair?: boolean;
+   can_confirm_repair?: boolean;
 }
 
 export interface BoardQuery {
@@ -159,11 +188,12 @@ interface Envelope {
    data: unknown;
 }
 
-async function unwrap<T>(response: Response): Promise<T> {
+async function unwrap<T>(response: Response, plan?: PlanDraft): Promise<T> {
    if (!response.ok) {
       const body = await response.json().catch(() => undefined);
       const message = body?.error?.message;
       const data = body?.data;
+      if (plan && body?.error?.code === 'STALE_REQUEST') checkPlanConflict(plan, data);
       const binding = isUnresolvedCode(body?.error?.code) && typeof data?.task_source === 'string' && typeof data?.request_id === 'string'
          ? { task_source: data.task_source, request_id: data.request_id, node_ref: typeof data.node_ref === 'string' ? data.node_ref : undefined }
          : undefined;
@@ -312,6 +342,7 @@ export function createHTTPData(apiBase: string, transport: typeof fetch = fetch,
    let localSource: string | undefined;
    let remoteSources: string[] = [];
    let canAnswer: boolean | undefined;
+   let repairAccess = { propose: false, confirm: false };
    let capabilityRequest = 0;
    let appliedCapabilities = 0;
    const capabilityListeners = new Set<(caps: BoardCapabilities) => void>();
@@ -334,6 +365,7 @@ export function createHTTPData(apiBase: string, transport: typeof fetch = fetch,
       localSource = caps.task_sources?.[0];
       remoteSources = caps.task_sources?.slice(1).filter(Boolean) ?? [];
       canAnswer = caps.can_answer;
+      repairAccess = { propose: caps.can_propose_repair === true, confirm: caps.can_confirm_repair === true };
       for (const listener of capabilityListeners) listener(caps);
    }
    function decisionSignal(signal: AbortSignal) {
@@ -357,17 +389,24 @@ export function createHTTPData(apiBase: string, transport: typeof fetch = fetch,
       });
    }
 
-   async function post<T>(path: string, body: object, signal: AbortSignal, key?: string) {
+   async function post<T>(path: string, body: object, signal: AbortSignal, key?: string, plan?: PlanDraft) {
       const headers = new Headers({ Accept: 'application/json', 'Content-Type': 'application/json' });
       if (key) headers.set('Idempotency-Key', key);
       return unwrap<T>(await request(apiBase + path, {
          method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal,
          headers, body: JSON.stringify(body),
-      }));
+      }), plan);
    }
 
    function requireNative(target: Target) {
       if (target.task_source && target.task_source !== localSource) throw new WorkbenchError('wrongTask');
+   }
+
+   function repairPath(root: Target, issue: string, confirm = false) {
+      requireNative(root);
+      if (!repairAccess.propose || confirm && !repairAccess.confirm || root.run_id ||
+          root.task_id !== root.root_task_id || !/^issue-[0-9a-f]{32}$/.test(issue)) throw new BoardRequestError(403);
+      return 'board/issues/' + issue + '/workflow';
    }
 
    function verifyAuthority(value: { task_source?: string }, target: Target) {
@@ -534,6 +573,29 @@ export function createHTTPData(apiBase: string, transport: typeof fetch = fetch,
          }
          return saved;
       },
+      repairAccess: () => repairAccess,
+      async readRepairFacts(root: Target, issue: string, child: string, signal: AbortSignal) {
+         return post<RepairFacts>(repairPath(root, issue) + '/evidence',
+            { target: { task_id: root.task_id, child_task_id: child } }, signal);
+      },
+      async readRepair(root: Target, issue: string, signal: AbortSignal) {
+         const flow = await readProjection<{ repair?: Repair }>(repairPath(root, issue), {}, signal);
+         return flow.repair;
+      },
+      async writeRepair(root: Target, issue: string, value: RepairWrite, key: string, signal: AbortSignal) {
+         const path = repairPath(root, issue, value.action === 'apply_repair');
+         const flow = await post<{ repair?: Repair }>(path, value, signal, key);
+         return flow.repair;
+      },
+      async readPlans(project: string, signal: AbortSignal, cursor?: string) {
+         const params = new URLSearchParams(cursor ? { cursor } : {});
+         const page = await unwrap<PlanPage>(await get('board/me/drafts', params, new Headers({ Accept: 'application/json' }), signal));
+         return projectPlans(page, project, cursor);
+      },
+      async savePlan(draft: PlanDraft, key: string, signal: AbortSignal) {
+         const saved = await post<SavedPlan>('board/me/drafts', { draft }, signal, key, draft);
+         return checkSavedPlan(draft, saved);
+      },
       validateSpec(spec: object, repo: string, node: string, signal: AbortSignal) {
          return post<ValidationPreview>('validate', { spec, ...(repo && { repo }), ...(node && { node }) }, signal);
       },
@@ -610,6 +672,13 @@ export function createHTTPData(apiBase: string, transport: typeof fetch = fetch,
          const params = new URLSearchParams({ year: String(year), date });
          if (repo) params.set('repo', repo);
          return unwrap<GitHubBoard>(await get('github/board', params, new Headers({ Accept: 'application/json' }), signal));
+      },
+      async readPREvidence(repo: string, number: number, signal: AbortSignal) {
+         const params = new URLSearchParams({ repo, number: String(number) });
+         return unwrap<PRDetail>(await get('github/pr-evidence', params, new Headers({ Accept: 'application/json' }), signal));
+      },
+      refreshPREvidence(repo: string, number: number, key: string, signal: AbortSignal) {
+         return post<PRDetail>('github/pr-evidence', { repo, number, refresh: true }, signal, key);
       },
       githubSync(repo: string, key: string, signal: AbortSignal) {
          return post<GitHubSyncResult>('github/sync', repo ? { repo } : {}, signal, key);

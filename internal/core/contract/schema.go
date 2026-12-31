@@ -85,7 +85,11 @@ func specProperties() object {
 	agent := schema(object{"kind": choice(workerKinds...), "model": model, "transport": object{"type": "string", "const": "app_server"}}, "kind")
 	perms := nullable(schema(object{"network_access": booleanRule,
 		"writable_roots": arrayRule(object{"type": "string", "pattern": writableRootPattern}, 0, 16)}))
-	worker := schema(object{"objective": boundedRule(32768), "scope": boundedRule(16384), "authorization": boundedRule(16384),
+	const expectedPathPattern = `^(?!/)(?!(?:\./+)*\.?$)(?![\s\S]*(?:^|/)(?:\.\.|\.[gG][iI][tT])(?:/|$))[^\u0000\\]+$`
+	expectedPaths := arrayRule(object{"type": "string", "minLength": 1, "pattern": expectedPathPattern}, 0, 128)
+	worker := schema(object{
+		"expected_write_paths": expectedPaths, "expected_read_paths": expectedPaths,
+		"objective": boundedRule(32768), "scope": boundedRule(16384), "authorization": boundedRule(16384),
 		"acceptance": arrayRule(criterion, 1, 64), "agent": defaultRule(nullable(agent), object{"kind": "codex"}),
 		"model": model, "sandbox": defaultRule(choice("workspace-write", "read-only"), "workspace-write"),
 		"push_on_completion": defaultRule(booleanRule, false), "permissions": perms, "commit_on_completion": defaultRule(booleanRule, false),

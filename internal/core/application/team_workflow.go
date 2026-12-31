@@ -29,8 +29,10 @@ func (a *Projects) IssueRepairForInbox(ctx context.Context, c ports.Caller, id p
 		}
 		pending = true
 		r := flow.Repair
-		allowed, err := a.teamEvidenceVisible(ctx, tx, c, id, r.Request.Target)
-		if err != nil || !allowed {
+		if err := a.requirePrimaryTeamLink(tx, id, r.Request.Target.TaskID); err != nil {
+			return err
+		}
+		if err := a.authorizeRepairRead(ctx, c, r); err != nil {
 			return err
 		}
 		if r.AwaitingReceipt() && visible.Role == ports.ProjectAdmin {
@@ -87,7 +89,6 @@ func (a *Projects) authorizeRepairApprover(ctx context.Context, tx ports.Project
 // Project a retained action result on every response, including replays, using
 // the current issue and native task grants. The stored decision is untouched.
 func (a *Projects) projectIssueWorkflow(ctx context.Context, c ports.Caller, id ports.IssueID, retained *ports.IssueWorkflow) (out *ports.IssueWorkflow, err error) {
-	var repairTarget *ports.TeamTaskTarget
 	err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
 		_, err := a.AuthorizeIssueIn(tx, c, id, ports.IssueWrite)
 		if err != nil {
@@ -108,9 +109,6 @@ func (a *Projects) projectIssueWorkflow(ctx context.Context, c ports.Caller, id 
 					return err
 				}
 				out.Repair = nil
-			} else {
-				target := out.Repair.Request.Target
-				repairTarget = &target
 			}
 		}
 		if out.Evidence != nil {
@@ -130,10 +128,8 @@ func (a *Projects) projectIssueWorkflow(ctx context.Context, c ports.Caller, id 
 	if out == nil {
 		return out, nil
 	}
-	if repairTarget != nil {
-		if a.Tasks == nil {
-			out.Repair = nil
-		} else if _, err := a.Tasks.AuthorizeTask(ctx, c, ports.TaskTarget(*repairTarget), ports.OpStatus); err != nil {
+	if out.Repair != nil {
+		if err := a.authorizeRepairRead(ctx, c, out.Repair); err != nil {
 			if !accessDenied(err) {
 				return out, err
 			}
@@ -303,6 +299,9 @@ func (a *Projects) prefetchTeamAction(ctx context.Context, write func(context.Co
 }
 
 func (a *Projects) IssueTeamAction(ctx context.Context, c ports.Caller, q ports.IssueTeamAction) (out ports.IssueWorkflow, err error) {
+	if q.Impact != "" && (q.Action != "apply_repair" || !contract.ValidSHA(q.Impact)) {
+		return out, api(ports.ErrUsage)
+	}
 	if q.Action == "adopt" || q.Action == "advance" || q.Template != nil {
 		return out, api(ports.ErrUnsupportedCapability)
 	}
@@ -318,6 +317,9 @@ func (a *Projects) IssueTeamAction(ctx context.Context, c ports.Caller, q ports.
 		}
 	}
 	if q.Action == "apply_repair" {
+		if q.Repair != nil {
+			return out, api(ports.ErrUsage)
+		}
 		out, err = a.applyIssueRepair(ctx, c, q)
 	} else {
 		out, err = a.recordIssueTeamAction(ctx, c, q)
@@ -405,6 +407,9 @@ func (a *Projects) changeIssueTaskRepair(tx ports.ProjectReadTx, c ports.Caller,
 		}
 		return a.proposeTeamRepair(tx, c, issue, flow, q, pre)
 	case "cancel_repair":
+		if q.TargetedOnly && !flow.Repair.Targeted() {
+			return api(ports.ErrStaleRequest)
+		}
 		if !flow.Repair.Pending() || flow.Repair.ApplyKey != "" {
 			return api(ports.ErrNotResumable)
 		}
@@ -449,7 +454,7 @@ func (a *Projects) proposeTeamRepair(tx ports.ProjectReadTx, c ports.Caller, i *
 			return api(ports.ErrStopped)
 		}
 		if facts.State != "blocked" || facts.Run == nil || !contract.ValidProduct(facts.Product) ||
-			request.RepairChild != "" || request.Expected != 0 || request.Epoch != 0 || request.Generation != 0 ||
+			request.Final != nil || request.RepairChild != "" || request.Expected != 0 || request.Epoch != 0 || request.Generation != 0 ||
 			request.Criterion != "" && !slices.Contains(facts.Criteria, request.Criterion) {
 			return api(ports.ErrNotResumable)
 		}
@@ -499,6 +504,30 @@ func (a *Projects) applyIssueRepair(ctx context.Context, c ports.Caller, q ports
 			if link.Issue != i.ID || link.Owner != c.Principal {
 				return out, api(ports.ErrForbidden)
 			}
+			if q.TargetedOnly && !flow.Repair.Targeted() {
+				return out, api(ports.ErrStaleRequest)
+			}
+			// Final-failure proposals require the exact impact the owner inspected.
+			// A rejected confirmation must not consume the approval or native key.
+			if q.Impact != "" || flow.Repair.Request.Final != nil {
+				if flow.Repair.Standalone || q.Impact == "" || q.Impact != flow.Repair.Preview.Impact || q.Impact != flow.Repair.Request.Impact {
+					return out, api(ports.ErrStaleRequest)
+				}
+				if len(flow.Repair.Preview.Blocked) != 0 {
+					return out, api(ports.ErrBusy)
+				}
+			}
+			if flow.Repair.Request.Final != nil {
+				if len(flow.Repair.Preview.Affected) == 0 {
+					return out, api(ports.ErrStaleRequest)
+				}
+				if err := a.authorizeRepairRead(ctx, c, flow.Repair); err != nil {
+					return out, err
+				}
+				if err := a.authorizeRepairApprover(ctx, tx, c, i.ID, flow.Repair); err != nil {
+					return out, err
+				}
+			}
 			flow.Repair.ApplyKey, flow.Repair.Approver, flow.Repair.ApprovalOrigin = q.Key, c.Principal, c.Origin
 			flow.Repair.ApplyExpected, flow.Repair.ApplyReason = q.Expected, q.Reason
 			flow.Blocked = "repair_awaiting_receipt"
@@ -509,6 +538,9 @@ func (a *Projects) applyIssueRepair(ctx context.Context, c ports.Caller, q ports
 	})
 	if err != nil {
 		return out, err
+	}
+	if q.TargetedOnly && !out.Repair.Targeted() {
+		return out, api(ports.ErrStaleRequest)
 	}
 	if out.Repair != nil && out.Repair.Standalone {
 		return a.resumeStandaloneRepair(ctx, c, q, out, write)
@@ -757,4 +789,56 @@ func (a *Projects) teamEvidenceVisible(ctx context.Context, tx ports.ProjectRead
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// A repair can disclose siblings through its product lists and unpublished
+// runs through its impact. Recheck every disclosed member on reads and replays.
+func (a *Projects) authorizeRepairRead(ctx context.Context, c ports.Caller, r *ports.IssueRepair) error {
+	if a.Tasks == nil {
+		return api(ports.ErrForbidden)
+	}
+	target := ports.TaskTarget(r.Request.Target)
+	if _, err := a.Tasks.AuthorizeTask(ctx, c, target, ports.OpStatus); err != nil {
+		return err
+	}
+	check := func(id ports.TaskID, operation ports.Operation) error {
+		_, err := a.Tasks.AuthorizeTask(ctx, c, ports.TaskTarget{TaskID: target.TaskID, ChildTaskID: &id}, operation)
+		return err
+	}
+	checkMember := func(id ports.TaskID) error {
+		if target.ChildTaskID == nil || id != *target.ChildTaskID {
+			if err := check(id, ports.OpStatus); err != nil {
+				return err
+			}
+		}
+		return check(id, ports.OpEvidence)
+	}
+	for _, product := range r.Preview.Retained {
+		if err := checkMember(product.Task); err != nil {
+			return err
+		}
+	}
+	// Existing previews have product lists but no Affected rows.
+	if len(r.Preview.Affected) == 0 {
+		for _, product := range r.Preview.Withdrawn {
+			if err := checkMember(product.Task); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, m := range r.Preview.Affected {
+		if err := checkMember(m.Task); err != nil {
+			return err
+		}
+		if err := check(m.Task, ports.OpInputList); err != nil {
+			return err
+		}
+		if m.Child == contract.FinalChild && r.Request.Final != nil && (r.Request.Final.ReviewID != "" || r.Request.Final.GroupID != "") {
+			if err := check(m.Task, ports.OpReviews); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

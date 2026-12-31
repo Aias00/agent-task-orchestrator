@@ -32,6 +32,7 @@ type ParentNodeRuntime interface {
 }
 
 type ParentNode struct {
+	Preview     func(context.Context, ports.ChildExecution, ports.MergePreviewQuery) (ports.EvidenceView, error)
 	Authority   ParentNodeAuthority
 	Mirror      ParentMirror
 	Backend     parent.LocalBackend
@@ -628,6 +629,7 @@ func (n *Node) ExportChild(ctx context.Context, b ports.NodeBinding, f ports.Par
 }
 
 func (n *Node) ChildEvidence(ctx context.Context, b ports.NodeBinding, f ports.ParentFence, r ports.NodeEvidenceRequest) (ports.NodeEvidence, error) {
+	preview := r.Operation == ports.OpEvidence && r.Evidence != nil && r.Evidence.Section != nil && *r.Evidence.Section == ports.EvidenceMergePreview
 	var ex ports.ChildExecution
 	var p ports.ParentSnapshot
 	var err error
@@ -642,7 +644,7 @@ func (n *Node) ChildEvidence(ctx context.Context, b ports.NodeBinding, f ports.P
 		}
 		p, err = n.Parent.Authority.Parent(ctx, f.ParentID)
 		if err == nil {
-			ex, err = n.childExecution(ctx, p, f, false)
+			ex, err = n.childExecution(ctx, p, f, preview)
 		}
 	}
 	if err != nil {
@@ -650,6 +652,13 @@ func (n *Node) ChildEvidence(ctx context.Context, b ports.NodeBinding, f ports.P
 	}
 	if r.TaskID != ex.Child.Task.ID {
 		return ports.NodeEvidence{}, contract.Error(ports.ErrNotFound, nil)
+	}
+	if preview {
+		if n.Parent.Preview == nil || r.Evidence.Preview == nil || f.Owner != "" {
+			return ports.NodeEvidence{}, contract.Error(ports.ErrUnsupportedCapability, nil)
+		}
+		view, err := n.Parent.Preview(ctx, ex, *r.Evidence.Preview)
+		return ports.NodeEvidence{Evidence: &view}, err
 	}
 	if r.Activity != nil {
 		binding, ok := parentactivity.Binding(p, ex.Child)

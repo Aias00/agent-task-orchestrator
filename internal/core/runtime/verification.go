@@ -95,6 +95,9 @@ func (r *execution) check(ctx context.Context, p ports.Product) (ports.Product, 
 	activity := r.activityBase("host_check")
 	activity.Kind, activity.Summary = "check_start", "Run acceptance checks"
 	r.recordActivity(activity)
+	if err = r.claimBudgetCall(ctx, ports.BudgetChecks, ref.ID, "", r.task.Spec.Digest); err != nil {
+		return p, set, err
+	}
 	set, err = r.engine.Checks.RunChecks(ctx, req)
 	if cleanupErr := r.cleanup(ctx); cleanupErr != nil {
 		return p, set, cleanupErr

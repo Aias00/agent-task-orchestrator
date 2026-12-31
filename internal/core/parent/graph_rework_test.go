@@ -179,6 +179,13 @@ func newTargetedReworkFixture(t *testing.T) (*memParentAuthority, *Engine, ports
 			return strings.Contains(string(b), "TOP_SECRET_TOKEN")
 		},
 	}
+	for i := range auth.snapshot.Children {
+		child := &auth.snapshot.Children[i]
+		child.Task.ParentID, child.Task.Generation = &parentID, &child.Generation
+	}
+	auth.snapshot.Final.Task.ParentID, auth.snapshot.Final.Task.Generation = &parentID, &auth.snapshot.Final.Generation
+	witness := &repairEvidenceFixture{store: auth, product: exportProd}
+	engine = engine.WithRepairEvidence(witness, witness)
 	return auth, engine, parentID, exportID, exportRun, exportProd, finalRun
 }
 

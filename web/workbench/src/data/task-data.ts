@@ -672,6 +672,7 @@ async function confirmRegistrationWait(data: WorkbenchData, projected: Card, sta
 export async function readTask(data: WorkbenchData, target: Target, signal: AbortSignal, preview = false, sort?: TemporalSort): Promise<TaskDetail> {
    if (target.task_source === 'all') throw new WorkbenchError('wrongTask');
    const unavailable: MessageKey[] = [];
+   const requestedRun = target.run_id || undefined;
    let boardReadFailed = false;
    const { board, lane, projected } = await optional(readTargetBoard(data, target, signal, sort).catch((error: unknown) => {
       boardReadFailed = error instanceof BoardRequestError && (error.status >= 500 || error.status === 429);
@@ -684,7 +685,7 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
       }
       if (status && changedProjection(projected, status)) return unboundDetail(projected, status);
       const card = { ...projected, intervention_notice: status ? currentIntervention(projected, status.intervention_notice) : undefined };
-      return { card, answerRestricted: status && status.pending_restricted, runs: [], dependencies: [], unavailable,
+      return { card, selectedRun: requestedRun, answerRestricted: status && status.pending_restricted, runs: [], dependencies: [], unavailable,
          ...(!preview && lane && { parentLane: lane, parentSnapshotSequence: board?.snapshot_sequence }) };
    }
    const { status, run: statusRun } = await readTaskStatus(data, target, signal, Boolean(target.run_id));
@@ -703,7 +704,7 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
    };
    if (card.kind === 'parent' && !preview && boardReadFailed) {
       card.intervention_notice = currentIntervention(card, status.intervention_notice);
-      return { card, answerRestricted: status.pending_restricted, runs: [], dependencies: [], unavailable };
+      return { card, selectedRun: requestedRun, answerRestricted: status.pending_restricted, runs: [], dependencies: [], unavailable };
    }
    // Peek uses the run shown on the board, which may differ from the authority
    // or from a newer task-scoped projection.
@@ -748,7 +749,7 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
       card.can_resume_after_answer = false;
       card.assigned_to_me = Boolean(card.needs_intervention);
    }
-   const selectedRun = target.run_id || run || status.run_history?.[0]?.run_id;
+   const selectedRun = card.kind === 'parent' ? requestedRun : requestedRun || run || status.run_history?.[0]?.run_id;
    card.intervention_notice = currentIntervention(card, status.intervention_notice, target.run_id);
    const member = card.kind === 'child' || card.kind === 'final';
    const inspectManifest = member && (!selectedRun || selectedRun === run);

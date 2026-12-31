@@ -153,26 +153,26 @@ async function optionalRead<T>(read: () => Promise<T>, signal: AbortSignal) {
 
 export async function readStandaloneDelivery(data: WorkbenchData, target: Target, run: string | undefined,
    signal: AbortSignal): Promise<StandaloneDelivery> {
-   const [local, reports] = await Promise.all([
+   const [local, facts] = await Promise.all([
       optionalRead(() => data.readTaskData<LocalFacts>(target, '/evidence',
          { section: 'standalone_delivery', ...(run && { run_id: run }) }, signal), signal),
-      readDeliveryReports(data, target, signal),
+      readDeliveryFacts(data, target, signal),
    ]);
    return {
       local: local?.task_id === target.task_id && local.disposition ? {
          ...local,
          run: run && local.run?.run_id === run && Array.isArray(local.run.checks) ? local.run : undefined,
       } : undefined,
-      reports,
+      reports: facts?.reports,
    };
 }
 
-export async function readDeliveryReports(data: WorkbenchData, target: Target, signal: AbortSignal) {
+export async function readDeliveryFacts(data: WorkbenchData, target: Target, signal: AbortSignal) {
    if (target.root_task_id !== target.task_id) return;
-   const external = await optionalRead(() => data.readTaskData<{ task_source?: string; task_id: string; reports: Report[] }>(
+   const external = await optionalRead(() => data.readTaskData<{ task_source?: string; task_id: string; reports: Report[]; repair_link?: import('../data/targeted-repair.ts').RepairLink }>(
       target, '/delivery-facts', {}, signal), signal);
    if (external?.task_id === target.task_id && external.task_source === target.task_source && Array.isArray(external.reports)) {
-      return external.reports;
+      return external;
    }
 }
 

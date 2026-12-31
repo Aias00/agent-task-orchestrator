@@ -333,7 +333,21 @@ func (s *Local) prepareRunWithHandoff(ctx context.Context, tx *sql.Tx, p ports.R
 		}
 	}
 	facts := runLifecycleFacts(ctx, p)
-	continuation, err := reviewContinuation(ctx, tx, p, t.Reviewer)
+	head, err := s.preparationHead(ctx, tx, p.Task.ID)
+	if err != nil {
+		return out, err
+	}
+	if head != nil {
+		if head.Head.Contract != t.Spec.Digest || head.Open != 0 || head.Uncertain != 0 ||
+			head.Head.Location.Key.Parent != "" && (p.Task.Generation == nil || *p.Task.Generation != head.Head.Location.Key.Generation) {
+			return out, record.Error(ports.ErrBindingChanged)
+		}
+		facts["budget_admission"] = ports.BudgetAdmission{BudgetSnapshot: *head}
+	}
+	var continuation *ports.ReviewContinuation
+	if head == nil {
+		continuation, err = reviewContinuation(ctx, tx, p, t.Reviewer)
+	}
 	if err != nil {
 		return out, err
 	}
@@ -354,7 +368,7 @@ func (s *Local) prepareRunWithHandoff(ctx context.Context, tx *sql.Tx, p ports.R
 			if p.Kind == ports.RunResume && state == "open" {
 				return out, record.Error(ports.ErrNotResumable)
 			}
-			if p.Kind == ports.RunResume && state == "answered" && answer.Valid {
+			if head == nil && p.Kind == ports.RunResume && state == "answered" && answer.Valid {
 				if t.Product != nil && t.Product.Run.RunID == *t.active {
 					if continuation != nil && (continuation.RunID != *t.active || continuation.ProductID != t.Product.ID) {
 						return out, record.Error(ports.ErrInvalidEvidence)

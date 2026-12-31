@@ -145,6 +145,18 @@ func (s *Parents) SaveClusterMirror(ctx context.Context, snapshot ports.ParentSn
 	})
 }
 
+type archivedExecution struct {
+	Task       ports.TaskID
+	Parent     ports.TaskID
+	Child      string
+	Generation ports.Generation `json:"generation"`
+	Instance   ports.InstanceID
+	Spec       ports.SHA256
+	Document   ports.JSONDocument
+	Reviewer   *ports.ReviewerConfig
+	Approvals  map[ports.RequestID]ports.SHA256 `json:"approvals,omitempty"`
+}
+
 // ReplaceChildGeneration updates the existing local task identity and leaves
 // the previous run, worktree, event and proof rows available as history.
 func (s *Local) ReplaceChildGeneration(ctx context.Context, current ports.TaskRecord, next ports.TaskRecord, manifest ports.IntegrationManifest) (out ports.TaskRecord, err error) {
@@ -181,6 +193,32 @@ func (s *Local) ReplaceChildGeneration(ctx context.Context, current ports.TaskRe
 		}
 		if e = s.idle(ctx, tx, t); e != nil {
 			return e
+		}
+		old, err := watchdogBinding(ctx, tx, t)
+		if err != nil {
+			return err
+		}
+		if old.Generation != nil {
+			if old.ParentID == nil || *old.ParentID != *b.ParentID || old.ChildName != b.ChildName || *old.Generation+1 != *b.Generation ||
+				current.Spec.Digest != t.Spec.Digest {
+				return record.Error(ports.ErrBindingChanged)
+			}
+			archive := archivedExecution{Task: old.ID, Parent: *old.ParentID, Child: old.ChildName, Generation: *old.Generation,
+				Instance: s.instance, Spec: t.Spec.Digest, Document: t.Spec.Document, Reviewer: t.Reviewer}
+			// Question rows are superseded below, including recorded answers.
+			// Seal only approvals still effective at the generation boundary.
+			archive.Approvals, err = sealReviewApprovals(ctx, tx, old.ID)
+			if err != nil {
+				return err
+			}
+			proof, err := record.JSON(archive)
+			if err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, "INSERT INTO execution_archive(task_id,generation,previous_run,evidence,digest) VALUES(?,?,?,?,?)",
+				b.ID, *old.Generation, t.active, proof, record.Digest([]byte(proof))); err != nil {
+				return err
+			}
 		}
 		cfg := next.Reviewer
 		if cfg == nil {

@@ -10,9 +10,9 @@ import (
 )
 
 const (
-	LocalSchemaVersion     = 8
-	ParentSchemaVersion    = 3
-	PGSchemaVersion        = 8
+	LocalSchemaVersion     = 9
+	ParentSchemaVersion    = 4
+	PGSchemaVersion        = 9
 	RuntimeHandoverVersion = 1
 	EnvelopeVersion        = 1
 	ObserverOnly           = "observer_only"
@@ -286,6 +286,9 @@ func (s FrozenSpec) PushEnabled() bool {
 }
 
 type WorkerContract struct {
+	ExpectedWritePaths *[]string `json:"expected_write_paths,omitempty"`
+	ExpectedReadPaths  *[]string `json:"expected_read_paths,omitempty"`
+
 	Objective          string
 	Scope              string
 	Authorization      string

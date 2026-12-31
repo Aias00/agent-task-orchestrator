@@ -181,6 +181,17 @@ func testExecutionBoardLocal(t *testing.T, questionActions bool) {
 	}
 	alice := boardLogin(t, handler, deep, cfg.Principals["alice"].Token)
 	reader := boardLogin(t, handler, boardMount, cfg.Principals["reader"].Token)
+	diagnosisURL := boardAPI + "tasks/" + string(first) + "/evidence?section=stall_diagnosis"
+	if res := get(diagnosisURL, reader, nil); res.Code != http.StatusOK || !strings.Contains(res.Body.String(), `"stall_diagnosis"`) || !strings.Contains(res.Body.String(), `"takeover_brief"`) || strings.Contains(res.Body.String(), `"ingress_id"`) {
+		t.Fatalf("workbench diagnosis %d %s", res.Code, res.Body)
+	}
+	if res := get(diagnosisURL+"&limit=1", reader, nil); res.Code != http.StatusBadRequest || strings.Contains(res.Body.String(), `"ingress_id"`) {
+		t.Fatalf("incompatible diagnosis selector %d %s", res.Code, res.Body)
+	}
+	if res := get(strings.Replace(diagnosisURL, string(first), string(hidden), 1), reader, nil); res.Code != http.StatusNotFound {
+		t.Fatalf("hidden diagnosis %d %s", res.Code, res.Body)
+	}
+
 	surface := func(id ports.TaskID) string {
 		return boardAPI + "tasks/" + string(id) + "/surface?details=true&cursor=0"
 	}

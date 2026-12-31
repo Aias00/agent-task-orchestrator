@@ -301,6 +301,14 @@ func (s *Local) Events(ctx context.Context, id ports.TaskID, cursor *ports.Event
 }
 
 func (s *Local) event(ctx context.Context, tx *sql.Tx, task ports.TaskID, run *ports.RunID, kind string, value any) (ports.EventRef, error) {
+	ref, err := s.nativeEvent(ctx, tx, task, run, kind, value)
+	if err == nil && run != nil {
+		err = s.recordBudgetBranch(ctx, tx, ref, kind)
+	}
+	return ref, err
+}
+
+func (s *Local) nativeEvent(ctx context.Context, tx *sql.Tx, task ports.TaskID, run *ports.RunID, kind string, value any) (ports.EventRef, error) {
 	ref := ports.EventRef{SourceInstance: s.instance, TaskID: task, RunID: run}
 	document, err := record.JSON(value)
 	if err != nil {

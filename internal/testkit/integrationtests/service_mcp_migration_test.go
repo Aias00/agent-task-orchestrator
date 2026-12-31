@@ -102,7 +102,7 @@ func TestServiceNestedRequestSchema(t *testing.T) {
 			fields := worker.object(t, "properties")
 			fields.keys(t, "objective", "scope", "authorization", "acceptance", "agent", "model", "sandbox",
 				"permissions", "max_attempts", "max_no_progress_rounds", "timeout_seconds", "memory", "commit_on_completion", "push_on_completion",
-				"validation_scope", "verification_policy", "quota_recovery")
+				"validation_scope", "verification_policy", "quota_recovery", "expected_write_paths", "expected_read_paths")
 			fields.object(t, "validation_scope").expects(t, "enum", `["focused","full"]`)
 			fields.object(t, "agent").object(t, "properties").object(t, "kind").expects(t, "enum", `["codex","claude","cursor","pi","dsh"]`)
 			sandbox := fields.object(t, "sandbox")
@@ -150,6 +150,14 @@ func TestServiceNestedRequestSchema(t *testing.T) {
 				t.Error("REST check_files differs from MCP")
 			}
 			for _, contract := range []serviceSchema{worker, restWorker} {
+				for _, key := range []string{"expected_write_paths", "expected_read_paths"} {
+					paths := contract.object(t, "properties").object(t, key)
+					paths.expects(t, "maxItems", "128")
+					paths.object(t, "items").expects(t, "minLength", "1")
+					if slices.Contains(decode[[]string](t, contract["required"]), key) {
+						t.Errorf("%s must remain optional", key)
+					}
+				}
 				contract.object(t, "properties").object(t, "quota_recovery").expects(t, "type", `"boolean"`)
 				contract.object(t, "properties").object(t, "verification_policy").expects(t, "enum", `["observe_v1","fingerprint_v1"]`)
 				if slices.Contains(decode[[]string](t, contract["required"]), "quota_recovery") {

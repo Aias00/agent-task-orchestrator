@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -44,6 +45,30 @@ CREATE TABLE IF NOT EXISTS github_tracked_items (
 	PRIMARY KEY (repo_full_name, item_id)
 );
 CREATE INDEX IF NOT EXISTS idx_github_tracked_items_type ON github_tracked_items(item_type, state);
+CREATE TABLE IF NOT EXISTS github_pr_reviews (
+ repo_full_name TEXT NOT NULL, pr_number INTEGER NOT NULL, review_id TEXT NOT NULL,
+ author_id TEXT NOT NULL DEFAULT '', author TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT '',
+ commit_sha TEXT NOT NULL DEFAULT '', submitted_at TEXT NOT NULL DEFAULT '', is_dismissed INTEGER NOT NULL DEFAULT 0,
+ body_excerpt TEXT NOT NULL DEFAULT '', sampled_version INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY (repo_full_name, pr_number, review_id)
+);
+CREATE INDEX IF NOT EXISTS idx_github_pr_reviews_pr ON github_pr_reviews(repo_full_name,pr_number);
+CREATE TABLE IF NOT EXISTS github_pr_checks (
+ repo_full_name TEXT NOT NULL, pr_number INTEGER NOT NULL, commit_sha TEXT NOT NULL, check_id TEXT NOT NULL,
+ source_id TEXT NOT NULL DEFAULT '', workflow_id TEXT NOT NULL DEFAULT '', run_id TEXT NOT NULL DEFAULT '',
+ logical_check_key TEXT, name TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT '',
+ status TEXT NOT NULL DEFAULT '', conclusion TEXT NOT NULL DEFAULT '', started_at TEXT NOT NULL DEFAULT '',
+ completed_at TEXT NOT NULL DEFAULT '', run_attempt INTEGER, is_latest INTEGER,
+ execution_evidence TEXT NOT NULL DEFAULT 'unknown', evidence_ref TEXT NOT NULL DEFAULT '',
+ details_url TEXT NOT NULL DEFAULT '', sampled_version INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY (repo_full_name, pr_number, commit_sha, kind, check_id)
+);
+CREATE INDEX IF NOT EXISTS idx_github_pr_checks_pr ON github_pr_checks(repo_full_name,pr_number,commit_sha);
+CREATE TRIGGER IF NOT EXISTS github_drop_evidence AFTER DELETE ON github_tracked_repos BEGIN
+ DELETE FROM github_pr_reviews WHERE repo_full_name=OLD.full_name;
+ DELETE FROM github_pr_checks WHERE repo_full_name=OLD.full_name;
+ DELETE FROM github_tracked_items WHERE repo_full_name=OLD.full_name;
+END;
 CREATE TABLE IF NOT EXISTS github_project_items (
 	item_id TEXT PRIMARY KEY,
 	project_id TEXT NOT NULL,
@@ -114,12 +139,63 @@ func OpenStore(path string) (*Store, error) {
 	db.SetMaxOpenConns(1)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := db.ExecContext(ctx, schema); err != nil {
+	store := &Store{db: db}
+	if err := store.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, schema); err != nil {
+			return err
+		}
+		return migrateEvidence(ctx, tx)
+	}); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("github cache schema: %w", err)
 	}
 	_ = os.Chmod(abs, 0o600)
-	return &Store{db: db}, nil
+	return store, nil
+}
+
+func migrateEvidence(ctx context.Context, tx *sql.Tx) error {
+	for table, columns := range map[string][]string{
+		"github_tracked_repos": {"snapshot_id TEXT NOT NULL DEFAULT ''"},
+		"github_tracked_items": {
+			"in_snapshot INTEGER NOT NULL DEFAULT 1",
+			"sample_scope TEXT NOT NULL DEFAULT ''", "head_sha TEXT NOT NULL DEFAULT ''", "review_decision TEXT NOT NULL DEFAULT ''",
+			"evidence_complete INTEGER NOT NULL DEFAULT 0", "evidence_incomplete_reason TEXT NOT NULL DEFAULT ''",
+			"evidence_synced_at TEXT NOT NULL DEFAULT ''", "evidence_version INTEGER NOT NULL DEFAULT 0",
+			"history_complete INTEGER NOT NULL DEFAULT 0", "history_incomplete_reason TEXT NOT NULL DEFAULT 'not_synced'",
+			"review_status TEXT NOT NULL DEFAULT 'unknown_incomplete'", "check_status TEXT NOT NULL DEFAULT 'unknown_incomplete'",
+			"rollup_state TEXT NOT NULL DEFAULT ''",
+			"stale_reviews INTEGER NOT NULL DEFAULT 0", "changes_requested INTEGER NOT NULL DEFAULT 0",
+		},
+		"github_pr_reviews": {"conflicting_state TEXT NOT NULL DEFAULT ''", "sampled_version INTEGER NOT NULL DEFAULT 0", "sampled_head TEXT NOT NULL DEFAULT ''"},
+		"github_pr_checks":  {"database_id TEXT NOT NULL DEFAULT ''", "conflicting_state TEXT NOT NULL DEFAULT ''", "sampled_version INTEGER NOT NULL DEFAULT 0"},
+	} {
+		rows, err := tx.QueryContext(ctx, "PRAGMA table_info("+table+")")
+		if err != nil {
+			return err
+		}
+		found := map[string]bool{}
+		for rows.Next() {
+			var name string
+			var ignored any
+			if err := rows.Scan(&ignored, &name, &ignored, &ignored, &ignored, &ignored); err != nil {
+				rows.Close()
+				return err
+			}
+			found[name] = true
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, column := range columns {
+			name, _, _ := strings.Cut(column, " ")
+			if !found[name] {
+				if _, err := tx.ExecContext(ctx, "ALTER TABLE "+table+" ADD COLUMN "+column); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Store) Close() error {
@@ -198,7 +274,7 @@ func (s *Store) AddRepo(ctx context.Context, b Binding, colorTag string) (Repo, 
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO github_tracked_repos
-			(repo, full_name, owner, name, color_tag, enabled) VALUES (?, ?, ?, ?, ?, 1)
+			(repo, full_name, owner, name, color_tag, enabled, snapshot_id) VALUES (?, ?, ?, ?, ?, 1, hex(randomblob(16)))
 			ON CONFLICT(repo) DO UPDATE SET enabled = 1,
 				color_tag = CASE WHEN excluded.color_tag != '' THEN excluded.color_tag ELSE github_tracked_repos.color_tag END`,
 			b.Alias, b.FullName, owner, name, colorTag); err != nil {
@@ -266,17 +342,56 @@ func (s *Store) DeleteRepo(ctx context.Context, b Binding) error {
 	})
 }
 
-// ReplaceRepoSnapshot swaps the cached items and activities of one repository.
+// ReplaceRepoSnapshot publishes metadata without making evidence claims.
 func (s *Store) ReplaceRepoSnapshot(ctx context.Context, fullName, defaultBranch string, items []Item,
 	activities []Activity, openPRs, openIssues int, syncedAt string) error {
+	base, err := s.baseline(ctx, fullName, 0)
+	if err != nil {
+		return err
+	}
+	return s.replaceSnapshot(ctx, fullName, defaultBranch, items, activities, openPRs, openIssues, syncedAt, base, nil, nil)
+}
+
+func (s *Store) replaceSnapshot(ctx context.Context, fullName, defaultBranch string, items []Item,
+	activities []Activity, openPRs, openIssues int, syncedAt string, base baseline, samples map[int]*PREvidence, receipt *RepoSync) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM github_tracked_items WHERE repo_full_name = ?`, fullName); err != nil {
+		if err := base.advance(ctx, tx, fullName); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM github_daily_activities WHERE repo_full_name = ?`, fullName); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM github_tracked_items WHERE repo_full_name=? AND item_type='issue'`, fullName); err != nil {
 			return err
 		}
+		// A targeted refresh can win while REST is paging. Protect its
+		// activities even when the incoming snapshot omitted that PR.
+		retained := map[string]bool{}
+		for number := range base.rows {
+			match, err := base.matches(ctx, tx, fullName, number)
+			if err != nil {
+				return err
+			}
+			if !match {
+				retained[strconv.Itoa(number)] = true
+			}
+		}
+		ids, err := json.Marshal(retained)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM github_daily_activities WHERE repo_full_name=?
+			AND NOT (activity_type='pr' AND ref_id IN (SELECT key FROM json_each(?)))`, fullName, string(ids)); err != nil {
+			return err
+		}
+		seen := map[int]bool{}
 		for _, it := range items {
+			if it.ItemType == "pr" {
+				if seen[it.Number] {
+					return errors.New("duplicate pull request")
+				}
+				seen[it.Number] = true
+				if retained[strconv.Itoa(it.Number)] {
+					continue
+				}
+			}
 			labels, err := json.Marshal(it.Labels)
 			if err != nil {
 				return err
@@ -284,21 +399,63 @@ func (s *Store) ReplaceRepoSnapshot(ctx context.Context, fullName, defaultBranch
 			if it.Labels == nil {
 				labels = []byte("[]")
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO github_tracked_items
+			if _, err := tx.ExecContext(ctx, `INSERT INTO github_tracked_items
 				(repo_full_name, item_id, item_type, number, title, state, is_draft, author, labels_json, url, created_at, updated_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT(repo_full_name,item_id) DO UPDATE SET title=excluded.title,state=excluded.state,
+				is_draft=excluded.is_draft,author=excluded.author,labels_json=excluded.labels_json,url=excluded.url,in_snapshot=1,
+				created_at=excluded.created_at,updated_at=excluded.updated_at`,
 				fullName, it.ID, it.ItemType, it.Number, it.Title, it.State, boolInt(it.IsDraft), it.Author,
 				string(labels), it.URL, it.CreatedAt, it.UpdatedAt); err != nil {
 				return err
 			}
+			if it.ItemType == "pr" {
+				e := samples[it.Number]
+				if e == nil {
+					sha := base.rows[it.Number].head
+					if it.Evidence != nil {
+						sha = it.Evidence.HeadSHA
+					}
+					e = unavailable(fullName, it.Number, sha, "not_synced")
+				}
+				if err := publish(ctx, tx, e, base.rows[it.Number].version); err != nil {
+					return err
+				}
+			}
+		}
+		for n, v := range base.rows {
+			if !seen[n] && !retained[strconv.Itoa(n)] {
+				if _, err := tx.ExecContext(ctx, `UPDATE github_tracked_items SET in_snapshot=0,evidence_version=evidence_version+1,
+					evidence_complete=0,evidence_incomplete_reason='missing_pr',review_status='unknown_incomplete',check_status='unknown_incomplete'
+					WHERE repo_full_name=? AND item_type='pr' AND number=? AND evidence_version=? AND head_sha=? AND in_snapshot=1`, fullName, n, v.version, v.head); err != nil {
+					return err
+				}
+			}
 		}
 		for _, a := range activities {
+			if a.Type == "pr" && retained[a.RefID] {
+				continue
+			}
 			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO github_daily_activities
 				(activity_id, repo_full_name, activity_type, occurred_at, activity_date, title, summary, ref_id, additions, deletions, url)
 				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				a.ID, fullName, a.Type, a.OccurredAt, a.Date, a.Title, a.Summary, a.RefID, a.Additions, a.Deletions, a.URL); err != nil {
 				return err
 			}
+		}
+		counts := RepoSync{Items: len(items), Activities: len(activities)}
+		if len(retained) > 0 {
+			err := tx.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER(WHERE item_type='pr' AND state='OPEN')
+				FROM github_tracked_items WHERE repo_full_name=? AND in_snapshot=1`, fullName).Scan(&counts.Items, &openPRs)
+			if err != nil {
+				return err
+			}
+			if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM github_daily_activities WHERE repo_full_name=?", fullName).Scan(&counts.Activities); err != nil {
+				return err
+			}
+		}
+		if receipt != nil {
+			receipt.Items, receipt.Activities = counts.Items, counts.Activities
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE github_tracked_repos SET default_branch = ?, open_prs = ?, open_issues = ?,
 			last_synced_at = ? WHERE full_name = ?`, defaultBranch, openPRs, openIssues, syncedAt, fullName); err != nil {
@@ -330,10 +487,14 @@ func (s *Store) ReplaceProjectItems(ctx context.Context, items []ProjectItem, sy
 // MarkSyncError records a failed sync scope without discarding cached rows.
 func (s *Store) MarkSyncError(ctx context.Context, scope, message string) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		var last string
-		_ = tx.QueryRowContext(ctx, `SELECT last_synced_at FROM github_sync_state WHERE scope_key = ?`, scope).Scan(&last)
-		return setSyncState(ctx, tx, scope, last, "error", message)
+		return recordSyncError(ctx, tx, scope, message)
 	})
+}
+
+func recordSyncError(ctx context.Context, tx *sql.Tx, scope, message string) error {
+	var last string
+	_ = tx.QueryRowContext(ctx, `SELECT last_synced_at FROM github_sync_state WHERE scope_key = ?`, scope).Scan(&last)
+	return setSyncState(ctx, tx, scope, last, "error", message)
 }
 
 func setSyncState(ctx context.Context, tx *sql.Tx, scope, syncedAt, status, message string) error {
@@ -379,8 +540,8 @@ func (s *Store) Items(ctx context.Context, fullNames []string) ([]Item, error) {
 	if len(fullNames) == 0 {
 		return []Item{}, nil
 	}
-	q := `SELECT repo_full_name, item_id, item_type, number, title, state, is_draft, author, labels_json, url, created_at, updated_at
-		FROM github_tracked_items WHERE repo_full_name IN (` + placeholders(len(fullNames)) + `)
+	q := `SELECT repo_full_name, item_id, item_type, number, title, state, is_draft, author, labels_json, url, created_at, updated_at, ` + summaryColumns + `
+		FROM github_tracked_items WHERE in_snapshot=1 AND repo_full_name IN (` + placeholders(len(fullNames)) + `)
 		ORDER BY updated_at DESC, number DESC`
 	rows, err := s.db.QueryContext(ctx, q, anySlice(fullNames)...)
 	if err != nil {
@@ -392,9 +553,13 @@ func (s *Store) Items(ctx context.Context, fullNames []string) ([]Item, error) {
 		var it Item
 		var draft int
 		var labels string
-		if err := rows.Scan(&it.RepoFullName, &it.ID, &it.ItemType, &it.Number, &it.Title, &it.State,
-			&draft, &it.Author, &labels, &it.URL, &it.CreatedAt, &it.UpdatedAt); err != nil {
+		var summary EvidenceSummary
+		if err := rows.Scan(append([]any{&it.RepoFullName, &it.ID, &it.ItemType, &it.Number, &it.Title, &it.State,
+			&draft, &it.Author, &labels, &it.URL, &it.CreatedAt, &it.UpdatedAt}, summary.fields()...)...); err != nil {
 			return nil, err
+		}
+		if it.ItemType == "pr" {
+			it.Evidence = &summary
 		}
 		it.IsDraft = draft != 0
 		_ = json.Unmarshal([]byte(labels), &it.Labels)

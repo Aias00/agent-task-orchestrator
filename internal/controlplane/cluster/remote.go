@@ -183,7 +183,8 @@ func (r RemoteBackend) SyncChildInputs(ctx context.Context, ex ports.ChildExecut
 }
 
 func (r RemoteBackend) Evidence(ctx context.Context, ex ports.ChildExecution, request ports.NodeEvidenceRequest) (ports.NodeEvidence, error) {
-	_, node, err := r.placement(ctx, ex, false)
+	preview := request.Operation == ports.OpEvidence && request.Evidence != nil && request.Evidence.Section != nil && *request.Evidence.Section == ports.EvidenceMergePreview
+	_, node, err := r.placement(ctx, ex, preview)
 	if err != nil {
 		return ports.NodeEvidence{}, err
 	}

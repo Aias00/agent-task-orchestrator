@@ -31,8 +31,15 @@ func (r *execution) decideVerification(ctx context.Context, p ports.Product, dis
 	}
 	call, cancel := short(ctx)
 	defer cancel()
-	return ledger.DecideVerification(call, ports.VerificationDecision{Run: r.binding, Product: p.ID,
+	if err := r.flushEffects(call); err != nil {
+		return ports.VerificationDisposition{}, err
+	}
+	disposition, err := ledger.DecideVerification(call, ports.VerificationDecision{Run: r.binding, Product: p.ID, Ledger: r.engine.EffectAuthority,
 		Input: r.inputs, Dispatch: dispatch, Guardrail: guardrail, RepairEligible: eligible})
+	if err == nil {
+		err = r.flushEffects(call)
+	}
+	return disposition, err
 }
 
 func (r *execution) guardrailFailure(ctx context.Context, p ports.Product, violations []task.GuardrailViolation, feedback *string) (bool, error) {

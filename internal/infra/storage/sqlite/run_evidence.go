@@ -76,7 +76,10 @@ func readRunEvidence(ctx context.Context, tx *sql.Tx, r *ports.RunRecord) error 
 	}
 	intent, receipt, claimed, err := readLaunch(ctx, tx, *r)
 	applyRunLaunch(r, intent, receipt, claimed)
-	return err
+	if err != nil {
+		return err
+	}
+	return loadBudgetPreparation(ctx, tx, r)
 }
 
 // Scan the task's event range once, then fetch only the newest payload of each kind by event ID.

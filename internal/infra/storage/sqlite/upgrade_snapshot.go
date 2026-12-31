@@ -85,7 +85,7 @@ func UpgradeSourceSchema(ctx context.Context, path string) (int, bool, error) {
 		if err != nil {
 			return err
 		}
-		if v != standaloneUpgradeSchema && v != ports.LocalSchemaVersion {
+		if v != standaloneUpgradeSchema && v != 8 && v != ports.LocalSchemaVersion {
 			return record.Error(ports.ErrLocalSchemaMismatch)
 		}
 		draining, err = drainState(ctx, tx)

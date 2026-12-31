@@ -27,21 +27,25 @@ func boardTaskOperation(op ports.Operation, actions bool) bool {
 	switch op {
 	case ports.OpRepositories, ports.OpNodes, ports.OpTaskSurface, ports.OpExecutionBoard, ports.OpBoardNotificationRead, ports.OpStatus, ports.OpActivity, ports.OpInbox, ports.OpTrace, ports.OpEvidence,
 		ports.OpDiff, ports.OpReviews, ports.OpActionItems, ports.OpInputList, ports.OpDecisionReceipt, ports.OpTaskGoal, ports.OpTaskBrief, ports.OpTaskChanges, ports.OpTaskEvent, catalog.TaskDeliveryFacts, catalog.ViewList, catalog.ViewSave,
-		ports.OpGithubBoard:
+		ports.OpGithubBoard, ports.OpGithubPREvidence:
 		return true
 	case ports.OpAnswer, ports.OpResume, ports.OpStop, ports.OpInputAdd, ports.OpValidate,
-		ports.OpGithubSync, ports.OpGithubRepoAdd, ports.OpGithubRepoUpdate, ports.OpGithubRepoRemove:
+		ports.OpGithubPRRefresh, ports.OpGithubSync, ports.OpGithubRepoAdd, ports.OpGithubRepoUpdate, ports.OpGithubRepoRemove:
 		return actions
 	}
 	return false
 }
 
 type boardCapabilities struct {
-	Sources []string `json:"task_sources,omitempty"`
-	Actions bool     `json:"can_act"`
-	Submit  bool     `json:"can_submit"`
-	Control bool     `json:"can_control"`
-	Answer  bool     `json:"can_answer"`
+	Sources       []string `json:"task_sources,omitempty"`
+	Actions       bool     `json:"can_act"`
+	Submit        bool     `json:"can_submit"`
+	Control       bool     `json:"can_control"`
+	Answer        bool     `json:"can_answer"`
+	ReadDrafts    bool     `json:"can_read_drafts,omitempty"`
+	SaveDrafts    bool     `json:"can_save_drafts,omitempty"`
+	Repair        bool     `json:"can_propose_repair,omitempty"`
+	ConfirmRepair bool     `json:"can_confirm_repair,omitempty"`
 }
 
 func (b *taskBrowser) boardCapabilities(cfg auth.Config, p auth.Principal) boardCapabilities {
@@ -57,7 +61,10 @@ func (b *taskBrowser) boardCapabilities(cfg auth.Config, p auth.Principal) board
 			ids = append(ids, cluster.ID)
 		}
 	}
-	return boardCapabilities{Sources: ids, Actions: control || answer, Control: control, Answer: answer,
+	drafts := b.service.Gateway.Backend.Workbench != nil && p.HasScope(catalog.ProjectList) && available(ports.OpValidate)
+	repair := b.service.Gateway.Backend.Workbench != nil && p.HasScope(catalog.ProjectList) && available(catalog.TaskDeliveryFacts) &&
+		available(catalog.TeamTaskFacts) && available(catalog.TeamWorkflowGet) && available(catalog.TeamWorkflowAction)
+	return boardCapabilities{Repair: repair, ConfirmRepair: repair && available(ports.OpResume), ReadDrafts: drafts && available(catalog.DraftList), SaveDrafts: drafts && available(catalog.DraftSave), Sources: ids, Actions: control || answer, Control: control, Answer: answer,
 		Submit: available(ports.OpSubmit) && p.HasScope(ports.OpRepositories)}
 }
 

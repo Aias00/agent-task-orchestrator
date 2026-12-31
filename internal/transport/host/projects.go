@@ -20,6 +20,23 @@ func LocalProjectControl() string {
 	return "local"
 }
 
+// OpenProjectReads adds the project authorization ledger to BootstrapReadOnly.
+func (s *Services) OpenProjectReads(ctx context.Context, cfg auth.Config) error {
+	if s.App.NodeStore || s.ProjectStore != nil {
+		return contract.Error(ports.ErrUnsupportedCapability, nil)
+	}
+	s.ConfigureTaskReads(cfg)
+	s.App.Authorization = s.Queries.Auth
+	s.Gateway.Backend.Authorizer = s.Queries.Auth
+	store, err := sqlite.OpenProjects(ctx, s.Layout.TasksDB, LocalProjectControl(), true)
+	if err != nil {
+		return err
+	}
+	s.ProjectStore = store
+	s.configureProjects(cfg)
+	return nil
+}
+
 func (s *Services) openProjects(ctx context.Context) error {
 	if s.App.NodeStore || s.ProjectStore != nil {
 		return nil
@@ -99,7 +116,7 @@ func (s *Services) configureProjects(cfg auth.Config) {
 	native := application.NativeProjectTasks{Authorizer: s.App.Authorization, Backend: s.App, Reload: ReloadProjectCaller(cfg), Queries: s.Queries, Commands: s.App}
 	tasks := application.NativeTeamTasks{NativeProjectTasks: native, Queries: s.Queries}
 	if s.ParentEngine != nil {
-		tasks.Parents, tasks.Repair = s.Parents, s.ParentEngine.GraphRepairLocal
+		tasks.Parents, tasks.Repair = s.Parents, s.ParentEngine.WithRepairEvidence(s.Queries, s.App.Authorization).GraphRepairLocal
 	}
 	a := s.Projects
 	if a == nil {

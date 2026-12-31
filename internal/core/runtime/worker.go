@@ -210,6 +210,17 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 				r.task.Origin.Kind != "cluster" && r.task.Origin.Kind != "cluster_host_git",
 		}
 	}
+	if err = r.claimBudgetCall(ctx, ports.BudgetWorker, intent.Ref.ID, "", intent.SpecSHA); err != nil {
+		if _, denied := err.(grantDenied); denied {
+			err = errors.Join(err, r.resolveWorker(ctx, intent, ports.EffectNotIssued, nil))
+		} else if codeOf(err, "") == ports.ErrStopped {
+			// STOP may race the claim itself. Only the native journal can
+			// confirm that this dispatch was never claimed.
+			stopped := ports.ErrStopped
+			err = errors.Join(err, r.resolveWorker(ctx, intent, ports.EffectNotIssued, &stopped))
+		}
+		return result, decision, err
+	}
 	var runErr error
 	result, runErr = adapter.RunWorker(ctx, req)
 	err = r.cleanup(ctx)
@@ -314,6 +325,14 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 	}
 	if decision.reason == "AUTH_BLOCKED" {
 		receipt["code"], receipt["auth_witness"] = decision.reason, result.AuthWitness
+	}
+	if r.preparedBudget != nil && decision.effect == ports.EffectApplied {
+		if decision.reason != "" || pendingInput {
+			receipt["budget_error"] = decision.reason
+			if pendingInput {
+				receipt["budget_error"] = ports.ErrInputDeliveryUnknown
+			}
+		}
 	}
 	if err = r.event(ctx, "worker_finished", receipt); err != nil {
 		return result, decision, err

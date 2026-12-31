@@ -34,6 +34,25 @@ resume/rebuild first, which also invalidates descendants. Final acceptance has
 no implementation worker. Final material is scoped to its configured reviewer
 or frozen manual criteria. A final verifier with neither has no material consumer.
 
+## Targeted repair after a final rejection
+
+An authorized human can save a proposal on the primary linked issue. Choose an
+existing member using the current final failure evidence and its native task
+binding. The board uses the same `propose_repair` and `apply_repair` operations
+as `POST /api/v1/issues/{issue_id}/workflow` and `ato_team_workflow_action`.
+The first operation records feedback and returns `repair.preview`. Inspect
+`affected`, including the final run, and compare the products and approvals in
+`withdrawn` and `retained`.
+
+The task owner confirms separately with a new request key, the current issue
+revision, a reason and the preview's `impact_sha256` at the top level.
+The engine rechecks authority, the graph, runs, material, products, approvals
+and the original check receipt or review. A stale proposal requires a fresh
+review of the evidence. Retry an uncertain response with the original key and
+body. The graph receipt records the scope of the rebuild. Completion still
+requires a fresh final verification. See the
+[request examples](zh/go/team-workflow.md#根据最终失败定向返工).
+
 ## Receipts and reconciliation
 
 The scheduler persists child reconciliation and a uniquely keyed receipt together

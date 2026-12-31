@@ -190,7 +190,10 @@ func (c *Client) graphql(ctx context.Context, query string, vars map[string]any,
 	if _, err := c.do(ctx, http.MethodPost, "/graphql", map[string]any{"query": query, "variables": vars}, &resp); err != nil {
 		return err
 	}
+	// Preserve partial observations (including rateLimit) for evidence callers.
+	// Every caller must still treat the request as incomplete on any error.
 	if len(resp.Errors) > 0 {
+		_ = json.Unmarshal(resp.Data, out)
 		return &APIError{Message: resp.Errors[0].Message}
 	}
 	if len(resp.Data) == 0 || string(resp.Data) == "null" {

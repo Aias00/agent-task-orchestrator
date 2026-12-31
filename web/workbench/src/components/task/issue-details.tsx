@@ -120,7 +120,7 @@ export function DetailNotices({ detail, preview }: { detail: TaskDetail; preview
 
 export type DetailSection = 'all' | 'overview' | 'activity' | 'evidence' | 'delivery';
 
-export default function IssueDetails({ detail, data, target, actionKey, parent, inputReady = true, controlVersion = 0, linkFor, onDenied, actions, canAnswer = actions, ready = true, cluster = false, refresh, sort, refreshVersion, snapshotSequence, originalTaskHref, section = 'all', onSection, openGoal, openChanges, status, children }: {
+export default function IssueDetails({ detail, data, target, actionKey, parent, inputReady = true, controlVersion = 0, linkFor, onDenied, onEvidenceDenied, actions, canAnswer = actions, ready = true, cluster = false, refresh, sort, refreshVersion, snapshotSequence, originalTaskHref, section = 'all', onSection, openGoal, openChanges, status, children }: {
    detail?: TaskDetail;
    actionKey?: string;
    parent?: boolean;
@@ -130,6 +130,7 @@ export default function IssueDetails({ detail, data, target, actionKey, parent, 
    target: Target;
    linkFor: (target: Target) => string;
    onDenied: (error: unknown) => void;
+   onEvidenceDenied: (error: unknown) => void;
    actions: boolean;
    canAnswer?: boolean;
    ready?: boolean;
@@ -198,7 +199,7 @@ export default function IssueDetails({ detail, data, target, actionKey, parent, 
       });
    }
 
-   const session = { ready: ready && show('evidence'), cluster, control: actions, answer: canAnswer, revision: refreshVersion,
+   const session = { ready: ready && show('evidence'), cluster, control: actions, answer: canAnswer, revision: refreshVersion, onEvidenceDenied,
       original: originalTaskHref, occurrence: target.occurrence_id,
       showInputs: () => showEvidence('overview', 'receipts-' + target.task_id) };
    return (
@@ -239,7 +240,7 @@ export default function IssueDetails({ detail, data, target, actionKey, parent, 
                {detail && card && data && <>
                   {ready && card.kind === 'parent' && !target.run_id && show('delivery') &&
                      <ParentDelivery key={JSON.stringify([target.task_source, target.task_id])} target={target}
-                        detail={detail} data={data} linkFor={linkFor} expanded={section === 'delivery'} />}
+                        detail={detail} data={data} linkFor={linkFor} refresh={refresh} expanded={section === 'delivery'} />}
                   {ready && detail.delivery && <div className={show('delivery') ? undefined : 'hidden'}><StandaloneDeliveryEvidence delivery={detail.delivery} detail={detail} selectedRun={selectedRun}
                      selectedProduct={selectedRun === card.run_id ? card.product_id : undefined} selectedCommit={detail.acceptanceEvidence?.review.commit}
                      target={target} data={data} /></div>}
@@ -255,6 +256,10 @@ export default function IssueDetails({ detail, data, target, actionKey, parent, 
                      refreshVersion={refreshVersion} snapshotSequence={snapshotSequence} onDenied={onDenied} />
                </div>}
                {detail && card && data && <>
+                  {card.kind === 'parent' && <div className={show('evidence') ? 'mt-4' : 'hidden'}>
+                     <WorkerContext data={data} detail={detail} session={{ ...session,
+                        ready: session.ready || Boolean(inputReady && show('evidence') && detail.selectedRun) }} />
+                  </div>}
                   {card.kind !== 'parent' && <>
                      <div className={show('overview') ? undefined : 'hidden'}><ExecutionResultPanel result={detail.executionResult} running={detail.runs.find((r) => r.run_id === selectedRun)?.state === 'running'} /></div>
                      <div className={show('delivery') ? 'mt-8' : 'hidden'}><Handoffs detail={detail} linkFor={linkFor} />

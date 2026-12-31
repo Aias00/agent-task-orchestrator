@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"golang.org/x/text/cases"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 )
 
 type retryStage struct {
@@ -31,11 +31,7 @@ type retryTrack struct {
 	retryStage
 	signature string
 	phase     string
-	blockers  map[reviewBlocker]bool
-}
-
-type reviewBlocker struct {
-	file, category, title string
+	blockers  map[task.StallBlocker]bool
 }
 
 type repeatedBlocker struct {
@@ -84,15 +80,14 @@ func (s *retryTrack) repeat(phase string, items any) {
 }
 
 func (s *retryTrack) reviewFailure(findings []ports.Finding) {
-	current := make(map[reviewBlocker]bool)
-	fold := cases.Fold()
+	current := make(map[task.StallBlocker]bool)
 	for _, f := range findings {
 		if f.Severity == "blocker" {
-			key := reviewBlocker{f.File, f.Category, strings.Join(strings.Fields(fold.String(f.Title)), " ")}
+			key := task.ReviewBlockerKey(task.StallBlocker{File: f.File, Category: f.Category, Title: f.Title})
 			current[key] = true
 		}
 	}
-	var remaining []reviewBlocker
+	var remaining []task.StallBlocker
 	for key := range s.blockers {
 		if current[key] {
 			remaining = append(remaining, key)
@@ -101,18 +96,18 @@ func (s *retryTrack) reviewFailure(findings []ports.Finding) {
 	if len(remaining) == 0 || len(remaining) != len(s.blockers) {
 		s.progress()
 	} else {
-		slices.SortFunc(remaining, func(a, b reviewBlocker) int {
-			if a.file != b.file {
-				return strings.Compare(a.file, b.file)
+		slices.SortFunc(remaining, func(a, b task.StallBlocker) int {
+			if a.File != b.File {
+				return strings.Compare(a.File, b.File)
 			}
-			if a.category != b.category {
-				return strings.Compare(a.category, b.category)
+			if a.Category != b.Category {
+				return strings.Compare(a.Category, b.Category)
 			}
-			return strings.Compare(a.title, b.title)
+			return strings.Compare(a.Title, b.Title)
 		})
 		items := make([]repeatedBlocker, 0, len(remaining))
 		for _, key := range remaining {
-			items = append(items, repeatedBlocker{File: key.file, Title: key.title})
+			items = append(items, repeatedBlocker{File: key.File, Title: key.Title})
 		}
 		s.repeat("review_blocker", items)
 	}
@@ -145,7 +140,7 @@ func (r *execution) repeatedPause(ctx context.Context, feedback *string) (bool, 
 }
 
 func (s *retryTrack) repeatedLimit() bool {
-	return s.Streak > 0 && s.RepeatedKind != nil && s.MaxNoProgress > 0 && s.Streak >= s.MaxNoProgress
+	return s.RepeatedKind != nil && task.RepeatedLimitReached(*s.RepeatedKind, s.Streak, s.MaxNoProgress)
 }
 
 func stageStep(stage string) string {

@@ -7,6 +7,7 @@ import { deliveryStatuses, type Target } from '@/model/board-model';
 import { criterionKinds, executionStatus, handoffWait } from '@/model/execution-labels';
 import { readParentDelivery } from '@/model/parent-delivery';
 import { DeliveryReports } from './standalone-delivery';
+import { TargetedRepair } from './targeted-repair';
 
 const matches = { matched: 'handoffMatched', changed: 'handoffChanged', unknown: 'unknown' } as const;
 type Delivery = Awaited<ReturnType<typeof readParentDelivery>>;
@@ -161,7 +162,7 @@ function DeliveryEvidence({ delivery, data, target, linkFor }: ParentDeliveryPro
    </div>;
 }
 
-export function ParentDelivery(props: ParentDeliveryProps & { expanded: boolean }) {
+export function ParentDelivery(props: ParentDeliveryProps & { expanded: boolean; refresh: () => void }) {
    const { target, detail, data, expanded } = props;
    const { t } = useLocale();
    const [open, setOpen] = useState(false);
@@ -184,6 +185,7 @@ export function ParentDelivery(props: ParentDeliveryProps & { expanded: boolean 
       });
       return () => { unsubscribe(); controller.abort(); };
    }, [data, target, detail, active]);
+   const value = result?.delivery;
    return <section className="mt-6" aria-labelledby="parent-delivery-title">
       <h3 id="parent-delivery-title" className="font-medium">
          {expanded ? t('parentDelivery') : <button type="button" className="underline" aria-expanded={active}
@@ -191,5 +193,9 @@ export function ParentDelivery(props: ParentDeliveryProps & { expanded: boolean 
       </h3>
       {active && (result?.detail !== detail ? <p role="status">{t('loadingHandoff')}</p> : result.delivery ?
          <DeliveryEvidence {...props} delivery={result.delivery} /> : <p role="status">{t('parentReadUnavailable')}</p>)}
+      {active && value?.link && value.repair && <TargetedRepair
+         key={JSON.stringify([value.link.issue_id, value.overview.control_epoch, value.repair.run_id, value.repair.generation])}
+         current={result?.detail === detail} data={data} delivery={value} link={value.link} target={target}
+         refresh={() => { setResult(undefined); props.refresh(); }} />}
    </section>;
 }

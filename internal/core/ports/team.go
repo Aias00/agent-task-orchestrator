@@ -71,13 +71,15 @@ type TeamTaskTarget struct {
 
 type IssueTeamAction struct {
 	IssueMutation
-	Action   string          `json:"action"`
-	Template *TeamRef        `json:"template,omitempty"`
-	To       PrincipalID     `json:"to,omitempty"`
-	Reason   string          `json:"reason,omitempty"`
-	Target   *TeamTaskTarget `json:"target,omitempty"`
-	Product  ProductID       `json:"product_id,omitempty"`
-	Repair   *GraphRepair    `json:"repair,omitempty"`
+	TargetedOnly bool            `json:"-"` // Restrict board requests without changing the replay identity.
+	Action       string          `json:"action"`
+	Template     *TeamRef        `json:"template,omitempty"`
+	To           PrincipalID     `json:"to,omitempty"`
+	Reason       string          `json:"reason,omitempty"`
+	Target       *TeamTaskTarget `json:"target,omitempty"`
+	Product      ProductID       `json:"product_id,omitempty"`
+	Repair       *GraphRepair    `json:"repair,omitempty"`
+	Impact       SHA256          `json:"impact_sha256,omitempty"`
 }
 
 type TeamCandidate struct {
@@ -155,6 +157,7 @@ type GraphReceipt struct {
 	Placement     *NodeID        `json:"node,omitempty"`
 	Contract      SHA256         `json:"contract_sha256"`
 	Invalidated   []string       `json:"invalidated"`
+	Affected      []GraphMember  `json:"affected,omitempty"`
 	Impact        SHA256         `json:"impact_sha256"`
 	Blocked       []GraphBlocker `json:"blocked,omitempty"`
 	Withdrawn     []GraphProduct `json:"withdrawn"`
@@ -162,6 +165,18 @@ type GraphReceipt struct {
 	RepairTask    *TaskID        `json:"repair_task_id,omitempty"`
 	InputID       string         `json:"input_id,omitempty"`
 	InputRevision Revision       `json:"input_revision,omitempty"`
+}
+
+// GraphMember includes affected runs without a published product.
+type GraphMember struct {
+	Child      string     `json:"child"`
+	Task       TaskID     `json:"task_id"`
+	State      string     `json:"state"`
+	Generation Generation `json:"generation"`
+	Run        *RunID     `json:"run_id,omitempty"`
+	Manifest   SHA256     `json:"input_sha256,omitempty"`
+	Stored     Revision   `json:"stored_input_revision"`
+	Covered    *Revision  `json:"covered_input_revision,omitempty"`
 }
 
 type GraphBlocker struct {
@@ -203,6 +218,12 @@ type IssueRepair struct {
 	Failure        ErrorCode         `json:"failure,omitempty"`
 	ApplyExpected  Revision          `json:"apply_expected_revision,omitempty"`
 	ApplyReason    string            `json:"apply_reason,omitempty"`
+}
+
+// Targeted identifies a final failure preview for an existing graph member.
+func (r *IssueRepair) Targeted() bool {
+	return r != nil && !r.Standalone && r.Request.Final != nil && r.Request.Target.ChildTaskID != nil &&
+		r.Request.RepairChild == "" && r.Request.Review == nil && len(r.Preview.Affected) > 0
 }
 
 func (r *IssueRepair) Pending() bool {
