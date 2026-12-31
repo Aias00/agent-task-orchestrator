@@ -26,6 +26,25 @@ func (l *Launcher) ConfirmPreparation(ctx context.Context, id ports.TaskID, run 
 	if admission == nil || l.Rows == nil {
 		return invalid(ports.ErrBindingChanged)
 	}
+	// A stale launcher must not advance the authority on behalf of the
+	// current owner. Match the full admission, not just the chain head.
+	readLaunch := func() (ports.RunRecord, error) {
+		r, err := l.Rows.Run(ctx, run)
+		if err != nil {
+			return r, err
+		}
+		if r.State != ports.RunRunning || r.Executor == nil || *r.Executor != identity ||
+			r.Binding.Task.ID != id || r.Binding.RunID != run || r.Binding.Owner != ports.OwnerID(identity.Birth) ||
+			r.Preparation == nil || !reflect.DeepEqual(r.Preparation.Admission, admission) ||
+			r.Launch == nil || r.Launch.Claimed || r.Launch.Receipt.State != "" {
+			return r, invalid(ports.ErrBusy)
+		}
+		return r, nil
+	}
+	r, err := readLaunch()
+	if err != nil {
+		return err
+	}
 	site := admission.Head.Location
 	if site.Site.Authority != ports.LocalAuthority || site.Key.Parent != "" {
 		host, ok := l.Runs.(interface {
@@ -39,21 +58,23 @@ func (l *Launcher) ConfirmPreparation(ctx context.Context, id ports.TaskID, run 
 		if err != nil {
 			return err
 		}
-		if b.Owner != ports.OwnerID(identity.Birth) || b.Head != admission.Head || b.Run != run {
+		if b.Owner != r.Binding.Owner || b.Head != admission.Head || b.Run != run ||
+			r.Binding.OwnerEpoch != nil && b.OwnerEpoch != *r.Binding.OwnerEpoch {
 			return invalid(ports.ErrBindingChanged)
 		}
 		_, err = (ExecutionBudget{Run: b, Ledger: l.EffectAuthority, Journal: host}).Reconcile(ctx)
 		if err != nil {
 			return err
 		}
+		// STOP does not erase a durable preparation. Reconcile that fact,
+		// then recheck launch eligibility before releasing the executor.
+		r, err = readLaunch()
+		if err != nil {
+			return err
+		}
 	}
-	r, err := l.Rows.Run(ctx, run)
-	if err != nil {
-		return err
-	}
-	if r.Stop || r.State != ports.RunRunning || r.Executor == nil || *r.Executor != identity || r.Binding.Task.ID != id ||
-		r.Preparation == nil || !reflect.DeepEqual(r.Preparation.Admission, admission) || r.Preparation.RetryPending || r.Preparation.RetryAuthority == nil ||
-		r.Preparation.RetryAuthority.Run.Owner != r.Binding.Owner || r.Launch == nil || r.Launch.Claimed || r.Launch.Receipt.State != "" {
+	if r.Stop || r.Preparation.RetryPending || r.Preparation.RetryAuthority == nil ||
+		r.Preparation.RetryAuthority.Run.Owner != r.Binding.Owner {
 		return invalid(ports.ErrBusy)
 	}
 	return nil

@@ -22,10 +22,24 @@ import (
 type openAuthority func(*testing.T) (ports.BudgetAuthority, func())
 
 type memberCase struct {
-	name         string
-	parent       ports.TaskID
-	withGrant    bool
-	alreadyBound bool
+	name          string
+	parent        ports.TaskID
+	withGrant     bool
+	alreadyBound  bool
+	stopOnPrepare bool
+}
+
+type stopAfterPrepare struct {
+	ports.BudgetAuthority
+	stop func()
+}
+
+func (a stopAfterPrepare) ApplyBudgetEvent(ctx context.Context, event ports.BudgetEvent) (ports.BudgetDecision, error) {
+	d, err := a.BudgetAuthority.ApplyBudgetEvent(ctx, event)
+	if err == nil && event.Step == ports.BudgetPrepare {
+		a.stop()
+	}
+	return d, err
 }
 
 func Exercise(t *testing.T, site ports.ExecutionSite, connect openAuthority) {
@@ -33,6 +47,7 @@ func Exercise(t *testing.T, site ports.ExecutionSite, connect openAuthority) {
 		{name: "archived_reviewer", parent: "task-00000000000000000000000000000042"},
 		{name: "archived_approval", parent: "task-00000000000000000000000000000044", withGrant: true},
 		{name: "inherited_approval", parent: "task-00000000000000000000000000000043", withGrant: true, alreadyBound: true},
+		{name: "stop_during_confirmation", parent: "task-00000000000000000000000000000045", withGrant: true, alreadyBound: true, stopOnPrepare: true},
 	} {
 		t.Run(c.name, func(t *testing.T) { exerciseMember(t, site, connect, c) })
 	}
@@ -428,6 +443,54 @@ func exerciseMember(t *testing.T, site ports.ExecutionSite, connect openAuthorit
 	gate := runtime.Launcher{Runs: node, Rows: node}
 	if err = gate.ConfirmPreparation(ctx, id, next.RunID, processID, waiting.Preparation.Admission); err == nil {
 		t.Fatal("split executor released without an authority")
+	}
+	gate.EffectAuthority = ledger
+	// A rejected launcher must leave the real preparation available for
+	// reconciliation, including any inherited but unapplied review grant.
+	checkRejected := func(who ports.ProcessIdentity, admission ports.BudgetAdmission) {
+		t.Helper()
+		if err := gate.ConfirmPreparation(ctx, id, next.RunID, who, &admission); err == nil {
+			t.Fatal("accepted a stale launch")
+		}
+		after, err := ledger.ReadBudget(ctx, loc)
+		must(err)
+		if after.Cursor != imported.Cursor || after.Version != imported.Version || after.Pending != imported.Pending || after.Approved != imported.Approved {
+			t.Fatalf("rejected launch moved ledger version %d to %d, pending %d to %d, approved %d to %d",
+				imported.Version, after.Version, imported.Pending, after.Pending, imported.Approved, after.Approved)
+		}
+	}
+	stale := *waiting.Preparation.Admission
+	stale.Version--
+	checkRejected(processID, stale)
+	wrongProcess := processID
+	wrongProcess.PID++
+	checkRejected(wrongProcess, *waiting.Preparation.Admission)
+	if c.stopOnPrepare {
+		// STOP lands after the authority commits and before the node saves
+		// its response. Preserve the receipt, but do not release the process.
+		gate.EffectAuthority = stopAfterPrepare{ledger, func() {
+			_, err := node.RequestStop(ctx, ports.StopRequest{TaskID: id, ExpectedRun: &next.RunID})
+			must(err)
+		}}
+		if err := gate.ConfirmPreparation(ctx, id, next.RunID, processID, waiting.Preparation.Admission); err == nil {
+			t.Fatal("STOP during confirmation released the executor")
+		}
+		reopen()
+		stopped, err := node.Run(ctx, next.RunID)
+		must(err)
+		if !stopped.Stop || stopped.Preparation == nil || stopped.Preparation.RetryPending || stopped.Preparation.RetryAuthority == nil ||
+			stopped.Preparation.RetryAuthority.GrantApplied != approved {
+			t.Fatal("stopped preparation lost the confirmed grant")
+		}
+		if _, err := node.ClaimRun(ctx, next); err == nil {
+			t.Fatal("stopped run claimed the launch")
+		}
+		after, err := ledger.ReadBudget(ctx, loc)
+		must(err)
+		if after.Pending != 0 || after.Approved != 3 || after.Version != imported.Version+1 || after.Review.Used != rounds || after.Review.Limit != 5 {
+			t.Fatal("stopped preparation miscounted the grant", after)
+		}
+		return
 	}
 	prepared := replay(ports.BudgetPrepare)
 	gate.Rows, gate.Runs, gate.EffectAuthority = node, node, ledger
