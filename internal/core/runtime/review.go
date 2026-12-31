@@ -45,10 +45,25 @@ func reviewFeedback(findings []ports.Finding) (string, error) {
 	return text, nil
 }
 
-func (r *execution) review(ctx context.Context, p ports.Product, checks ports.CheckSet, round int, previous []ports.Finding, sessions map[string]string) (*ports.ReviewVerdict, map[string]string, error) {
+func (r *execution) review(ctx context.Context, p ports.Product, checks ports.CheckSet, round int, previous []ports.Finding, sessions map[string]string) (verdict *ports.ReviewVerdict, updated map[string]string, failure error) {
 	cfg := r.task.Reviewer
 	if r.engine.Packages == nil || r.engine.Verify == nil {
 		return nil, nil, invalid(ports.ErrUnsupportedCapability)
+	}
+	if r.preparedBudget != nil {
+		if err := r.event(ctx, "review_round", map[string]any{"attempt": r.binding.Attempt, "round": round, "product_id": p.ID,
+			"config_sha256": cfg.Digest, "input_sha256": r.inputs.Digest}); err != nil {
+			return nil, nil, err
+		}
+		if err := r.flushEffects(ctx); err != nil {
+			return nil, nil, err
+		}
+		defer func() {
+			if failure != nil && r.verificationDispatch == nil {
+				failure = errors.Join(failure, r.event(ctx, "review_round_aborted", map[string]any{"attempt": r.binding.Attempt, "round": round,
+					"product_id": p.ID, "config_sha256": cfg.Digest, "state": ports.EffectRejected}))
+			}
+		}()
 	}
 	sessions = maps.Clone(sessions)
 	if sessions == nil {
@@ -297,6 +312,23 @@ func (r *execution) reviewTurn(ctx context.Context, p ports.Product, checks port
 				receipt.Result.Code, receipt.Result.Detail = "INVALID_PROTOCOL", err.Error()
 			}
 		}
+		if r.preparedBudget != nil {
+			status := "failed"
+			if receipt.Result.OK {
+				status = "valid"
+			} else if receipt.Result.Code == "INVALID_PROTOCOL" {
+				status = "INVALID_PROTOCOL"
+			}
+			if err = r.event(ctx, "review_call_validated", map[string]any{
+				"dispatch_id": r.lastReviewDispatch, "attempt": r.binding.Attempt, "round": b.Round, "member_id": b.MemberID,
+				"phase": b.Phase, "format_attempt": retry, "product_id": b.Product, "config_sha256": b.ConfigSHA,
+				"protocol": status, "input_sha256": r.inputs.Digest, "code": receipt.Result.Code}); err != nil {
+				return receipt, err
+			}
+		}
+		if err = r.flushEffects(ctx); err != nil {
+			return receipt, err
+		}
 		if receipt.Result.OK {
 			return receipt, nil
 		}
@@ -353,8 +385,17 @@ func (r *execution) executeReviewAttempt(ctx context.Context, req ports.ReviewRe
 	if err != nil {
 		return receipt, err
 	}
+	r.lastReviewDispatch = ref.ID
 	r.verificationDispatch, r.verificationUnissued = &ref, true
 	if err = r.requireRunning(ctx); err != nil {
+		return receipt, err
+	}
+	if err = r.claimBudgetCall(ctx, ports.BudgetReviewCall, ref.ID, memberID(b.MemberID), b.ConfigSHA); err != nil {
+		// Only a witnessed pre-call denial can release this child. An
+		// interrupted claim still has to be reconciled with the host.
+		if codeOf(err, "") == ports.ErrForbidden || codeOf(err, "") == ports.ErrBindingChanged {
+			err = errors.Join(err, r.settleCheckExit(ctx, ref, "REVIEW_EXECUTION_ERROR"))
+		}
 		return receipt, err
 	}
 	started := time.Now()
@@ -461,4 +502,11 @@ func (r *execution) reviewDispatchRef(ctx context.Context, detail map[string]any
 		return ref, invalid(ports.ErrInvalidEvidence)
 	}
 	return ref, nil
+}
+
+func memberID(member *string) string {
+	if member == nil {
+		return ""
+	}
+	return *member
 }

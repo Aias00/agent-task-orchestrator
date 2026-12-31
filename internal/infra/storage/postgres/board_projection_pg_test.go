@@ -110,6 +110,12 @@ func TestBoardPostgresMigrationAddsIndexToExistingV8(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Build the true schema-8 boundary: no ledger relations exist.
+	// This authority is private to the disposable PostgreSQL fixture.
+	exec(`DROP TABLE ato_cluster.budget_recheck, ato_cluster.budget_delivery, ato_cluster.budget_contract, ato_cluster.budget_receipt,
+        ato_cluster.budget_repair,ato_cluster.budget_grant,ato_cluster.budget_issue,ato_cluster.budget_event,ato_cluster.budget_action,
+        ato_cluster.budget_preparation,ato_cluster.budget_dimension,ato_cluster.budget_member,ato_cluster.budget_group`)
+	exec("UPDATE ato_cluster.meta SET version=8 WHERE singleton")
 	exec("DROP INDEX ato_cluster.workflow_commands_workflow_seq")
 	if _, err := s.Migrate(ctx, true); !record.Is(err, ports.ErrBusy) {
 		t.Fatalf("expected busy without draining: %v", err)
@@ -118,6 +124,10 @@ func TestBoardPostgresMigrationAddsIndexToExistingV8(t *testing.T) {
 	if _, err := s.Migrate(ctx, true); err != nil {
 		t.Fatalf("index repair while drained and quiescent: %v", err)
 	}
+	var count int
+	if err := s.Pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM ato_cluster.budget_group)+(SELECT count(*) FROM ato_cluster.budget_issue)+(SELECT count(*) FROM ato_cluster.budget_delivery)`).Scan(&count); err != nil || count != 0 {
+		t.Fatal(err, count)
+	}
 	exec("UPDATE ato_cluster.meta SET draining=false WHERE singleton")
 	if _, err := s.Migrate(ctx, true); err != nil {
 		t.Fatalf("migration should be a no-op with the index installed: %v", err)
@@ -125,7 +135,7 @@ func TestBoardPostgresMigrationAddsIndexToExistingV8(t *testing.T) {
 	var version int
 	var indexed bool
 	if err := s.Pool.QueryRow(ctx, `SELECT version,to_regclass('ato_cluster.workflow_commands_workflow_seq') IS NOT NULL
-		FROM ato_cluster.meta WHERE singleton`).Scan(&version, &indexed); err != nil || version != 8 || !indexed {
+		FROM ato_cluster.meta WHERE singleton`).Scan(&version, &indexed); err != nil || version != ports.PGSchemaVersion || !indexed {
 		t.Fatalf("index migration: version=%d index=%v err=%v", version, indexed, err)
 	}
 }

@@ -10,9 +10,9 @@ import (
 )
 
 const (
-	LocalSchemaVersion     = 8
-	ParentSchemaVersion    = 3
-	PGSchemaVersion        = 8
+	LocalSchemaVersion     = 9
+	ParentSchemaVersion    = 4
+	PGSchemaVersion        = 9
 	RuntimeHandoverVersion = 1
 	EnvelopeVersion        = 1
 	ObserverOnly           = "observer_only"

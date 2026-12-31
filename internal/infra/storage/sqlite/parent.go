@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/budget"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
@@ -54,23 +55,20 @@ func parentSchema(ctx context.Context, taskDB string, create, rollback bool) err
 	defer lease.Release()
 	return initialize(ctx, path, create, func(tx *sql.Tx, v int) error {
 		if rollback {
-			var revised bool
-			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM workflows WHERE json_type(state_json,'$.graph_revisions') IS NOT NULL)").Scan(&revised); err != nil {
-				return err
-			}
-			if revised {
-				return record.Error(ports.ErrRuntimeHandoverIncompatible)
-			}
-			if v == 2 {
+			if v == 3 {
 				return nil
 			}
 			if v != ports.ParentSchemaVersion {
 				return record.Error(ports.ErrUnsupportedVersion)
 			}
-			if _, e := tx.ExecContext(ctx, "DROP INDEX IF EXISTS workflows_active"); e != nil {
-				return e
+			var active bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM budget_group) OR EXISTS(SELECT 1 FROM budget_delivery)").Scan(&active); err != nil {
+				return err
 			}
-			return setVersion(ctx, tx, 2)
+			if active {
+				return record.Error(ports.ErrRuntimeHandoverIncompatible)
+			}
+			return setVersion(ctx, tx, 3)
 		}
 		switch v {
 		case ports.ParentSchemaVersion:
@@ -80,6 +78,13 @@ func parentSchema(ctx context.Context, taskDB string, create, rollback bool) err
 				return record.Error(ports.ErrUnsupportedVersion)
 			}
 			if _, e := tx.ExecContext(ctx, parentDDL); e != nil {
+				return e
+			}
+		case 3:
+			if create {
+				return record.Error(ports.ErrUnsupportedVersion)
+			}
+			if _, e := tx.ExecContext(ctx, "DROP INDEX IF EXISTS workflows_active"); e != nil {
 				return e
 			}
 		case 2:
@@ -95,6 +100,9 @@ func parentSchema(ctx context.Context, taskDB string, create, rollback bool) err
 		if _, e := tx.ExecContext(ctx, "CREATE INDEX workflows_active ON workflows(created_at DESC,id) WHERE "+activeParents); e != nil {
 			return e
 		}
+		if _, err := tx.ExecContext(ctx, budget.SuccessorBudgetDDL); err != nil {
+			return err
+		}
 		return setVersion(ctx, tx, ports.ParentSchemaVersion)
 	})
 }
@@ -103,7 +111,10 @@ func OpenParents(ctx context.Context, taskDB string, codec ports.ContractCodec, 
 	path := ParentPath(taskDB)
 	db, e := open(ctx, path, ports.ParentSchemaVersion, ports.ErrUnsupportedVersion, readonly)
 	if readonly && record.Is(e, ports.ErrUnsupportedVersion) {
-		db, e = open(ctx, path, 2, ports.ErrUnsupportedVersion, true)
+		db, e = open(ctx, path, 3, ports.ErrUnsupportedVersion, true)
+		if record.Is(e, ports.ErrUnsupportedVersion) {
+			db, e = open(ctx, path, 2, ports.ErrUnsupportedVersion, true)
+		}
 	}
 	if e != nil {
 		return nil, e

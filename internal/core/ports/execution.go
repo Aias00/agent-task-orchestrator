@@ -91,7 +91,18 @@ type ReviewContinuation struct {
 	ProductID    ProductID `json:"product_id"`
 }
 
+// BudgetAdmission is a frozen host read set. Presence selects the ledger
+// path even while the execution site is waiting for confirmation.
+type BudgetAdmission struct {
+	BudgetSnapshot
+}
+
 type RunPreparationMode struct {
+	Admission    *BudgetAdmission `json:"budget_admission,omitempty"`
+	RetryPending bool             `json:"-"`
+	// Bound by the host after authority confirmation. Never serialized from
+	// submission data, provider input, or a retry-stage document.
+	RetryAuthority     *BudgetDecision     `json:"-"`
 	ReviewContinuation *ReviewContinuation `json:"review_continuation,omitempty"`
 	ReviewBudget       int                 `json:"review_budget,omitempty"`
 	ChecksOnly         bool                `json:"checks_only"`

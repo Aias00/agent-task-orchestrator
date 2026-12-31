@@ -21,6 +21,9 @@ type AuthorityRequest struct {
 	Repo      *RepoAlias
 	Node      *NodeID
 	Workspace bool
+	// Execution asks for a grant bound to an existing placement. It is
+	// supplied by the authority reader, never by transport arguments.
+	Execution *TaskBinding `json:"-"`
 }
 
 type AuthorizedScope struct {

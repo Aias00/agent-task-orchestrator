@@ -97,6 +97,9 @@ type VerificationLedgerIssue struct {
 }
 
 type VerificationDecision struct {
+	// The execution host supplies its authenticated workflow/cluster
+	// authority only for the split-store path.
+	Ledger         BudgetAuthority `json:"-"`
 	Run            RunBinding
 	Product        ProductID
 	Input          InputSnapshot

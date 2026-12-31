@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/budget"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/projectsql"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/jackc/pgx/v5"
@@ -230,7 +231,7 @@ func (s *Store) Initialize(ctx context.Context) (out ports.HealthView, err error
 			_, e := s.checkMeta(ctx, tx, s.PolicySHA, false)
 			return e
 		}
-		if e := execDDL(ctx, tx, baseDDL, inputsDDL, runtimeDDL, parentDDL, executionBoardDDL, record.PostgresNotificationSQL(record.BoardNotificationDDL)); e != nil {
+		if e := execDDL(ctx, tx, baseDDL, inputsDDL, runtimeDDL, parentDDL, executionBoardDDL, record.PostgresNotificationSQL(record.BoardNotificationDDL), budget.ClusterBudgetSQL(budget.SuccessorBudgetDDL)); e != nil {
 			return e
 		}
 		if _, e := tx.Exec(ctx, "INSERT INTO ato_cluster.meta(version,cluster_id,policy_sha256,policy) VALUES($1,$2,$3,$4::jsonb)",
@@ -322,7 +323,7 @@ func migrateSchema(ctx context.Context, tx pgx.Tx, version int) error {
 	}
 	// Absent board_authority_phase rows leave the authority phase time unknown
 	// until a later authority write records the phase and its binding.
-	if err := execDDL(ctx, tx, executionBoardDDL, record.PostgresNotificationSQL(record.BoardNotificationDDL)); err != nil {
+	if err := execDDL(ctx, tx, executionBoardDDL, record.PostgresNotificationSQL(record.BoardNotificationDDL), budget.ClusterBudgetSQL(budget.SuccessorBudgetDDL)); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, "UPDATE ato_cluster.meta SET version=$1 WHERE singleton", ports.PGSchemaVersion)

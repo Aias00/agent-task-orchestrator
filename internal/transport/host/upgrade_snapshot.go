@@ -24,7 +24,7 @@ func SnapshotUpgradeSource(ctx context.Context, layout Layout, destination strin
 	if err != nil {
 		return nil, err
 	}
-	if schema != 7 {
+	if schema != 7 && schema != 8 {
 		return nil, contract.Error(ports.ErrLocalSchemaMismatch, nil)
 	}
 	if err := os.Mkdir(destination, 0700); err != nil {
@@ -50,9 +50,9 @@ func SnapshotUpgradeSource(ctx context.Context, layout Layout, destination strin
 			return nil, err
 		}
 	}
-	schema, draining, err := sqlite.UpgradeSourceSchema(ctx, task)
-	if err == nil && schema != 7 {
+	copied, draining, err := sqlite.UpgradeSourceSchema(ctx, task)
+	if err == nil && copied != schema {
 		return nil, contract.Error(ports.ErrLocalSchemaMismatch, nil)
 	}
-	return map[string]any{"schema": 7, "draining": draining}, err
+	return map[string]any{"schema": copied, "draining": draining}, err
 }

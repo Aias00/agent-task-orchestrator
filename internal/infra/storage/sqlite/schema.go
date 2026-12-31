@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/budget"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
@@ -23,6 +24,23 @@ var maintenanceDDL string
 
 //go:embed host_check_handoff.sql
 var hostCheckHandoffDDL string
+
+// Frozen generation evidence stays in the execution authority. Public task
+// events carry neither historic contracts nor reviewer documents.
+const generationArchiveDDL = `CREATE TABLE IF NOT EXISTS budget_execution_head(
+ local_task TEXT PRIMARY KEY REFERENCES tasks(id),
+ ledger_version INTEGER NOT NULL,
+ admission TEXT NOT NULL,
+ admission_sha TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS execution_archive(
+ task_id TEXT NOT NULL REFERENCES tasks(id),
+ generation INTEGER NOT NULL CHECK (generation>=0),
+ previous_run TEXT,
+ evidence TEXT NOT NULL,
+ digest TEXT NOT NULL,
+ PRIMARY KEY(task_id,generation)
+);`
 
 const standaloneUpgradeSchema = 7
 
@@ -59,7 +77,7 @@ func InitializeLocal(ctx context.Context, path string) error {
 			return record.Error(ports.ErrLocalSchemaMismatch)
 		}
 		for _, ddl := range []string{localDDL, record.BoardNotificationDDL, maintenanceDDL,
-			reviewResponsesDDL, hostCheckHandoffDDL} {
+			reviewResponsesDDL, hostCheckHandoffDDL, generationArchiveDDL, budget.SuccessorBudgetDDL} {
 			if _, err := tx.ExecContext(ctx, ddl); err != nil {
 				return err
 			}
@@ -82,14 +100,14 @@ func localMaintenance(ctx context.Context, path string, create bool, action func
 	return initialize(ctx, path, create, action)
 }
 
-// MigrateLocal upgrades a drained standalone schema 7 ledger. The operator
+// MigrateLocal upgrades a drained standalone schema 7 or 8 ledger. The operator
 // stops the old writer and retains a consistent backup before migrating.
 func MigrateLocal(ctx context.Context, path string) (int, error) {
 	err := localMaintenance(ctx, path, false, func(tx *sql.Tx, v int) error {
 		switch v {
 		case ports.LocalSchemaVersion:
 			return nil
-		case standaloneUpgradeSchema:
+		case standaloneUpgradeSchema, 8:
 		default:
 			return record.Error(ports.ErrLocalSchemaMismatch)
 		}
@@ -100,7 +118,7 @@ func MigrateLocal(ctx context.Context, path string) (int, error) {
 		if !draining {
 			return record.Error(ports.ErrBusy)
 		}
-		if _, err := tx.ExecContext(ctx, hostCheckHandoffDDL+`CREATE INDEX IF NOT EXISTS idx_events_task_kind ON events(task_id, kind, id);`); err != nil {
+		if _, err := tx.ExecContext(ctx, budget.SuccessorBudgetDDL+generationArchiveDDL+hostCheckHandoffDDL+`CREATE INDEX IF NOT EXISTS idx_events_task_kind ON events(task_id, kind, id);`); err != nil {
 			return err
 		}
 		return setVersion(ctx, tx, ports.LocalSchemaVersion)
@@ -111,7 +129,7 @@ func MigrateLocal(ctx context.Context, path string) (int, error) {
 	return ports.LocalSchemaVersion, nil
 }
 
-// DrainLegacyLocal persists admission drain on the schema 7 source or rehearsal copy.
+// DrainLegacyLocal persists admission drain on the schema 7 or 8 source or rehearsal copy.
 func DrainLegacyLocal(ctx context.Context, path string, actor ports.PrincipalID) error {
 	if actor == "" {
 		return record.Error(ports.ErrUsage)
@@ -122,7 +140,7 @@ func DrainLegacyLocal(ctx context.Context, path string, actor ports.PrincipalID)
 	}
 	defer maintenance.Release()
 	return initialize(ctx, path, false, func(tx *sql.Tx, v int) error {
-		if v != standaloneUpgradeSchema {
+		if v != standaloneUpgradeSchema && v != 8 {
 			return record.Error(ports.ErrLocalSchemaMismatch)
 		}
 		if _, err := tx.ExecContext(ctx, maintenanceDDL); err != nil {

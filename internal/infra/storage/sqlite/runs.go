@@ -44,6 +44,18 @@ func (s *Local) transitionRun(ctx context.Context, c ports.RunClaim, claim bool)
 		if r.State != ports.RunRunning && r.State != ports.RunLaunching {
 			return record.Error(ports.ErrStopped)
 		}
+		// The native PID/birth is also the preparation's owner witness.
+		// Authorization failure rolls it back with the rest of this write.
+		if r.State == ports.RunLaunching {
+			if e = affectedRow(tx, ctx, ports.ErrBusy, "UPDATE runs SET phase='running',pid=?,pid_identity=? WHERE id=? AND phase='launching'", c.Identity.PID, c.Identity.Birth, c.RunID); e != nil {
+				return e
+			}
+		}
+		if claim || r.State == ports.RunLaunching {
+			if e = s.authorizePreparedRetry(ctx, tx, t, &r, c.Identity); e != nil {
+				return e
+			}
+		}
 		if claim {
 			var exists bool
 			if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events WHERE task_id=? AND run_id=? AND kind='runtime_run_owner')`, c.TaskID, c.RunID).Scan(&exists); e != nil {
@@ -65,9 +77,6 @@ func (s *Local) transitionRun(ctx context.Context, c ports.RunClaim, claim bool)
 			}
 		}
 		if r.State == ports.RunLaunching {
-			if e = affectedRow(tx, ctx, ports.ErrBusy, "UPDATE runs SET phase='running',pid=?,pid_identity=? WHERE id=? AND phase='launching'", c.Identity.PID, c.Identity.Birth, c.RunID); e != nil {
-				return e
-			}
 			if e = affectedRow(tx, ctx, ports.ErrStopped, `UPDATE tasks SET status='running',reason=NULL,revision=revision+1,updated_at=?
 				WHERE id=? AND active_run_id=? AND stop_requested=0`, record.Now(), c.TaskID, c.RunID); e != nil {
 				return e
@@ -105,6 +114,9 @@ func (s *Local) owned(ctx context.Context, tx *sql.Tx, b ports.RunBinding, allow
 	r, err := s.run(ctx, tx, t, b.RunID)
 	if err != nil {
 		return t, r, err
+	}
+	if !allowStop && r.Preparation != nil && r.Preparation.RetryPending {
+		return t, r, record.Error(ports.ErrBusy)
 	}
 	if r.State != ports.RunRunning || r.Executor == nil || r.Executor.PID != os.Getpid() || b.Owner == "" || r.Binding.Owner != b.Owner {
 		return t, r, record.Error(ports.ErrBindingChanged)

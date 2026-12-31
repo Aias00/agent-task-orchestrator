@@ -12,8 +12,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/verification"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
 )
 
 type workerDecision struct {
@@ -204,6 +204,12 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 				r.task.Origin.Kind != "cluster" && r.task.Origin.Kind != "cluster_host_git",
 		}
 	}
+	if err = r.claimBudgetCall(ctx, ports.BudgetWorker, intent.Ref.ID, "", intent.SpecSHA); err != nil {
+		if codeOf(err, "") == ports.ErrForbidden || codeOf(err, "") == ports.ErrBindingChanged {
+			err = errors.Join(err, r.resolveWorker(ctx, intent, ports.EffectNotIssued, nil))
+		}
+		return result, decision, err
+	}
 	var runErr error
 	result, runErr = adapter.RunWorker(ctx, req)
 	err = r.cleanup(ctx)
@@ -302,6 +308,14 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 	}
 	if decision.reason == "AUTH_BLOCKED" {
 		receipt["code"], receipt["auth_witness"] = decision.reason, result.AuthWitness
+	}
+	if r.preparedBudget != nil && decision.effect == ports.EffectApplied {
+		if decision.reason != "" || pendingInput {
+			receipt["budget_error"] = decision.reason
+			if pendingInput {
+				receipt["budget_error"] = ports.ErrInputDeliveryUnknown
+			}
+		}
 	}
 	if err = r.event(ctx, "worker_finished", receipt); err != nil {
 		return result, decision, err

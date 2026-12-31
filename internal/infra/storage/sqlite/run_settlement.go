@@ -178,6 +178,11 @@ func (s *Local) settleRun(ctx context.Context, tx *sql.Tx, o ports.RunOutcome, r
 	if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE runs SET phase='settled',outcome=?,error_code=?,settled_at=? WHERE id=? AND phase='running'`, o.State, o.Reason, now, o.Run.RunID); e != nil {
 		return r, e
 	}
+	if r.Preparation != nil && r.Preparation.Admission != nil && o.Reason != nil && o.State != "completed" {
+		if e = s.settleInterruptedReview(ctx, tx, r.Binding, *o.Reason); e != nil {
+			return r, e
+		}
+	}
 	if _, e = s.event(ctx, tx, o.Run.Task.ID, &o.Run.RunID, "run_settled", map[string]any{"outcome": o.State}); e != nil {
 		return r, e
 	}

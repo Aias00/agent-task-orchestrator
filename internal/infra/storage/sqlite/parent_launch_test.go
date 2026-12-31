@@ -3,6 +3,7 @@ package sqlite
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"sync"
 	"testing"
@@ -68,9 +69,30 @@ func TestOpenParentWriterRejectsWritesAfterSchemaRollback(t *testing.T) {
 	defer reader.Close()
 	after, err := reader.Parent(ctx, fence.ParentID)
 	must(t, err)
-	if reader.version != 2 || after.Stop != before.Stop || after.Epoch != before.Epoch ||
+	if reader.version != 3 || after.Stop != before.Stop || after.Epoch != before.Epoch ||
 		!after.Updated.Equal(before.Updated) || !bytes.Equal(after.Document, before.Document) {
 		t.Fatalf("parent changed after rollback: schema=%d stop=%v epoch=%d", reader.version, after.Stop, after.Epoch)
+	}
+	must(t, MigrateParents(ctx, p.taskDB, true))
+	must(t, reader.read(ctx, func(tx *sql.Tx) error {
+		v, err := version(ctx, tx)
+		if err != nil || v != 3 {
+			t.Fatalf("repeated rollback version %d: %v", v, err)
+		}
+		var n int
+		return tx.QueryRowContext(ctx, "SELECT count(*) FROM workflows INDEXED BY workflows_active WHERE "+activeParents).Scan(&n)
+	}))
+	// Exercise the previous writer's exact schema fence. A compatibility
+	// reader alone can open multiple versions and would miss a bad rollback.
+	old, err := open(ctx, ParentPath(p.taskDB), 3, ports.ErrUnsupportedVersion, false)
+	must(t, err)
+	defer old.Close()
+	previous := Parents{database: old, taskDB: p.taskDB, codec: fixtureCodec{}}
+	must(t, previous.RequestParentStop(ctx, fence.ParentID, before.Epoch))
+	recovered, err := previous.Parent(ctx, fence.ParentID)
+	must(t, err)
+	if !recovered.Stop {
+		t.Fatal("schema 3 writer could not persist STOP after rollback")
 	}
 }
 

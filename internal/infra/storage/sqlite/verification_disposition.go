@@ -8,8 +8,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 var _ ports.VerificationDispositionTx = (*Local)(nil)
@@ -110,6 +110,57 @@ func (s *Local) ReadVerificationLedger(ctx context.Context, target ports.TaskBin
 
 func (s *Local) DecideVerification(ctx context.Context, req ports.VerificationDecision) (out ports.VerificationDisposition, err error) {
 	b := req.Run
+	var decision *ports.BudgetSnapshot
+	var remote *ports.BudgetRun
+	var observations = map[ports.VerificationIssueKey]ports.VerificationLedgerIssue{}
+	if req.Ledger != nil {
+		// Never hold the execution writer over a workflow/cluster round trip.
+		// The write below reconstructs the evidence and the group validates
+		// the absolute uses again when accepting that exact disposition.
+		var initial ports.VerificationDisposition
+		err = s.read(ctx, func(tx *sql.Tx) error {
+			_, r, err := s.owned(ctx, tx, b, false)
+			if err != nil || r.Preparation == nil || r.Preparation.RetryAuthority == nil {
+				return err
+			}
+			native := r.Preparation.RetryAuthority.Run
+			site := native.Head.Location
+			if site.Site.Authority == ports.LocalAuthority && site.Key.Parent == "" {
+				return nil
+			}
+			remote = &native
+			return s.verificationFailureEvidence(ctx, tx, req, &initial)
+		})
+		if err != nil {
+			return out, err
+		}
+		if remote != nil {
+			site := remote.Head.Location
+			before, err := req.Ledger.ReadBudget(ctx, site)
+			if err != nil {
+				return out, err
+			}
+			if before.Head != remote.Head || before.Uncertain != 0 || before.Open != 1 {
+				return out, record.Error(ports.ErrBindingChanged)
+			}
+			for _, issue := range initial.Issues {
+				k := issue.VerificationIssueKey
+				used, err := req.Ledger.BudgetIssueUsage(ctx, site, k)
+				if err != nil {
+					return out, err
+				}
+				observations[k] = used
+			}
+			latest, err := req.Ledger.ReadBudget(ctx, site)
+			if err != nil {
+				return out, err
+			}
+			if latest.Head != remote.Head || latest.Cursor != before.Cursor {
+				return out, record.Error(ports.ErrBindingChanged)
+			}
+			decision = &latest
+		}
+	}
 	err = s.write(ctx, func(tx *sql.Tx) error {
 		t, run, err := s.owned(ctx, tx, b, false)
 		if err != nil {
@@ -151,9 +202,48 @@ func (s *Local) DecideVerification(ctx context.Context, req ports.VerificationDe
 			}
 		}
 		failures := record.Get[int](stage, "verification_failures")
+		var bound *ports.BudgetSnapshot
+		if run.Preparation != nil && run.Preparation.RetryAuthority != nil {
+			q := s.localBudget(ctx, tx)
+			binding := run.Preparation.RetryAuthority.Run
+			site := binding.Head.Location
+			split := site.Site.Authority != ports.LocalAuthority || site.Key.Parent != ""
+			if split {
+				if remote == nil || *remote != binding || decision == nil {
+					return record.Error(ports.ErrBindingChanged)
+				}
+				bound = decision
+			} else {
+				snap, err := q.LiveBudget(binding)
+				if err != nil {
+					return err
+				}
+				bound = &snap
+			}
+			failures = bound.Verification.Used
+			for i := range out.Issues {
+				issue := &out.Issues[i]
+				k := issue.VerificationIssueKey
+				if !split {
+					usage, err := q.IssueHistory(site, k)
+					if err != nil {
+						return err
+					}
+					observations[k] = usage
+				}
+				used, ok := observations[k]
+				if !ok {
+					return record.Error(ports.ErrInvalidEvidence)
+				}
+				issue.AutoReworks, issue.EnvironmentRechecks = used.AutoReworks, used.EnvironmentRechecks
+			}
+		}
 		eligible := req.RepairEligible && failures+1 < max(1, t.Spec.Contract.MaxAttempts) && run.Kind != ports.RunRecheck &&
 			(run.Preparation == nil || !run.Preparation.VerificationOnly)
-		out.Action, out.Reason = verificationAction(out.Policy, eligible, out.Issues)
+		if bound != nil {
+			eligible = req.RepairEligible && failures+1 < bound.Verification.Limit && !run.Preparation.RetryAuthority.Run.VerificationOnly
+		}
+		out.Action, out.Reason = task.VerificationAction(out.Policy, eligible, out.Issues)
 		out.RepairAuthorized = out.Action == "worker_rework"
 		out.Responsible = "controller"
 		if out.Action == "host_recheck" {
@@ -170,24 +260,6 @@ func (s *Local) DecideVerification(ctx context.Context, req ports.VerificationDe
 		return err
 	})
 	return out, err
-}
-
-func verificationAction(policy ports.VerificationPolicy, eligible bool, issues []ports.VerificationIssue) (string, string) {
-	if policy == ports.VerificationFingerprintV1 {
-		if slices.ContainsFunc(issues, func(i ports.VerificationIssue) bool { return i.Attribution == ports.VerificationHostEnvironment }) {
-			return "host_recheck", "structured_host_error"
-		}
-		if slices.ContainsFunc(issues, func(i ports.VerificationIssue) bool { return i.Attribution == ports.VerificationUnknown }) {
-			return "controller_review", "diagnosis_required"
-		}
-		if slices.ContainsFunc(issues, func(i ports.VerificationIssue) bool { return i.AutoReworks >= 1 }) {
-			return "controller_review", "fingerprint_rework_consumed"
-		}
-	}
-	if eligible {
-		return "worker_rework", "verification_retry_available"
-	}
-	return "controller_review", "verification_retry_unavailable"
 }
 
 func (s *Local) verificationFailureEvidence(ctx context.Context, tx *sql.Tx, req ports.VerificationDecision, d *ports.VerificationDisposition) error {
