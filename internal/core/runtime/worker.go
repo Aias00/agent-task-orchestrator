@@ -207,6 +207,11 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 	if err = r.claimBudgetCall(ctx, ports.BudgetWorker, intent.Ref.ID, "", intent.SpecSHA); err != nil {
 		if _, denied := err.(participantDenied); denied {
 			err = errors.Join(err, r.resolveWorker(ctx, intent, ports.EffectNotIssued, nil))
+		} else if codeOf(err, "") == ports.ErrStopped {
+			// STOP may race the claim itself. Only the native journal can
+			// confirm that this dispatch was never claimed.
+			stopped := ports.ErrStopped
+			err = errors.Join(err, r.resolveWorker(ctx, intent, ports.EffectNotIssued, &stopped))
 		}
 		return result, decision, err
 	}

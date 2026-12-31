@@ -267,7 +267,10 @@ func (s *Local) recordBudgetBranch(ctx context.Context, tx *sql.Tx, ref ports.Ev
 	}
 	e.Step, e.Result = ports.BudgetSettle, &result
 	if kind == "review_round_aborted" || result.Effect == ports.EffectNotIssued {
-		return s.settleBeforeCall(ctx, tx, e, dispatch, stage)
+		// A STOP error may also mean a claim committed but its reply was lost.
+		// Serialize this check with ClaimBudgetEffect in the same journal.
+		checkClaim := stage == ports.BudgetWorker && record.Get[ports.ErrorCode](doc, "reason") == ports.ErrStopped
+		return s.settleBeforeCall(ctx, tx, e, dispatch, stage, checkClaim)
 	}
 	open, err := s.issueRetry(ctx, tx, b, dispatch, stage)
 	if err != nil {
@@ -431,7 +434,7 @@ func (s *Local) recordVerifiedExit(ctx context.Context, tx *sql.Tx, b ports.Budg
 		Result: &ports.BudgetResult{Effect: ports.EffectRejected, Receipt: ref.ID}}
 	if record.Get[*ports.ProcessIdentity](doc, "child") == nil {
 		event.Result.Effect = ports.EffectNotIssued
-		return s.settleBeforeCall(ctx, tx, event, dispatch, stage)
+		return s.settleBeforeCall(ctx, tx, event, dispatch, stage, true)
 	}
 	open, err := s.issueRetry(ctx, tx, b, dispatch, stage)
 	if err != nil {
@@ -445,7 +448,7 @@ func (s *Local) recordVerifiedExit(ctx context.Context, tx *sql.Tx, b ports.Budg
 // STOP can arrive after the native intent commits but before the split
 // authority replies. Queue the proven non-issue behind that intent. Only
 // bindBudgetEvidence may reconstruct a missing permit from the original row.
-func (s *Local) settleBeforeCall(ctx context.Context, tx *sql.Tx, e ports.BudgetEvent, dispatch ports.EventID, stage ports.BudgetStage) error {
+func (s *Local) settleBeforeCall(ctx context.Context, tx *sql.Tx, e ports.BudgetEvent, dispatch ports.EventID, stage ports.BudgetStage, checkClaim bool) error {
 	id, run := e.Run.Head.Location.Local, e.Run.Run
 	var pending bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM budget_delivery
@@ -459,7 +462,7 @@ func (s *Local) settleBeforeCall(ctx context.Context, tx *sql.Tx, e ports.Budget
 			return err
 		}
 		e.Permit = open.Decision.Permit
-		if stage == ports.BudgetChecks || stage == ports.BudgetReviewCall {
+		if checkClaim {
 			var claimed bool
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM budget_delivery WHERE local_task=? AND run_id=? AND dispatch_claim=?)`, id, run, e.Permit).Scan(&claimed); err != nil {
 				return err

@@ -693,8 +693,39 @@ func TestSuccessorImportTransportBackoff(t *testing.T) {
 	}
 }
 
+// Inject STOP on either side of issue and claim, using the real journal.
+// Losing the acknowledgement after claim must keep the unknown effect fenced.
+type stopWorkerHost struct {
+	*sqlite.Local
+	at   string
+	stop func()
+}
+
+func (s stopWorkerHost) IssueBudgetEffect(ctx context.Context, b ports.RunBinding, run ports.BudgetRun, stage ports.BudgetStage, id ports.EventID) (ports.BudgetDelivery, error) {
+	if s.at == "stop_before_issue" {
+		s.stop()
+	}
+	msg, err := s.Local.IssueBudgetEffect(ctx, b, run, stage, id)
+	if s.at == "stop_after_issue" && err == nil {
+		s.stop()
+	}
+	return msg, err
+}
+
+func (s stopWorkerHost) ClaimBudgetEffect(ctx context.Context, b ports.RunBinding, m ports.BudgetDelivery) (bool, error) {
+	if s.at == "stop_before_claim" {
+		s.stop()
+	}
+	ok, err := s.Local.ClaimBudgetEffect(ctx, b, m)
+	if s.at == "stop_after_claim" && ok && err == nil {
+		s.stop()
+		return false, contract.Error(ports.ErrStopped, nil)
+	}
+	return ok, err
+}
+
 func TestSuccessorLastFailureAndDispatchGrant(t *testing.T) {
-	for _, name := range []string{"revoke", "stale", "execution_exhausted", "transport_backoff", "waiting_input", "worker_blocked"} {
+	for _, name := range []string{"stop_before_issue", "stop_after_issue", "stop_before_claim", "stop_after_claim", "revoke", "stale", "execution_exhausted", "transport_backoff", "waiting_input", "worker_blocked"} {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			attempts := 1
@@ -740,9 +771,33 @@ func TestSuccessorLastFailureAndDispatchGrant(t *testing.T) {
 				return ports.WorkerResult{Reported: true, Status: ports.WorkerFailed, Summary: "ordinary execution failure"}
 			})
 			f.prepare(t, ports.RunResume)
-			fingerprintMust(t, f.executor.Execute(ctx, f.prep))
+			stopped := 0
+			if strings.HasPrefix(name, "stop_") {
+				f.executor.Runs = stopWorkerHost{Local: f.store, at: name, stop: func() {
+					stopped++
+					_, err := f.store.RequestStop(ctx, ports.StopRequest{TaskID: f.prep.Task.ID, ExpectedRun: &f.prep.RunID})
+					fingerprintMust(t, err)
+				}}
+			}
+			execErr := f.executor.Execute(ctx, f.prep)
 			status, err := ledger.ReadBudget(ctx, loc)
 			fingerprintMust(t, err)
+			if strings.HasPrefix(name, "stop_") {
+				now, err := f.store.Task(ctx, f.prep.Task.ID)
+				fingerprintMust(t, err)
+				if stopped != 1 || calls != 0 || status.Execution.Total != 0 {
+					t.Fatalf("STOP=%d calls=%d charged=%d", stopped, calls, status.Execution.Total)
+				}
+				if name == "stop_after_claim" {
+					if now.Summary.State != "blocked" || now.Summary.Blocker == nil || *now.Summary.Blocker != ports.ErrExecutionUnknown || status.Open != 1 || status.Execution.Reserved != 1 {
+						t.Fatal("lost claim released", now.Summary.State, status.Open, execErr)
+					}
+				} else if now.Summary.State != "stopped" || status.Open != 0 || status.Execution.Reserved != 0 || status.Uncertain != 0 {
+					t.Fatalf("state=%s open=%d reserved=%d err=%v", now.Summary.State, status.Open, status.Execution.Reserved, execErr)
+				}
+				return
+			}
+			fingerprintMust(t, execErr)
 			if status.Open != 0 || status.Execution.Reserved != 0 || status.Uncertain != 0 {
 				t.Fatal(status)
 			}
