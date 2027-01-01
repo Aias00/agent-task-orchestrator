@@ -12,9 +12,11 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
 
+const linkedWorkerOK = `printf '%s\n' '{"version":2,"type":"worker.result","payload":{"self_checks":[{"criterion_id":"hello","outcome":"passed"}],"status":"completed","summary":"done","acceptance_suggestions":[]}}' > "$destination"`
+
 func TestEmbeddedLocalLinks(t *testing.T) {
 	f := newRuntimeCLI(t, fixtureFindOutput+`printf 'hi\n' > hello.txt
-`+fixtureWorkerOK)
+`+linkedWorkerOK)
 	args := f.spec(t, `{"objective":"Produce hello.txt","scope":"hello.txt","authorization":"local fixture",
  "acceptance":[{"id":"hello","kind":"command","description":"hello exists","checks":[["/bin/sh","-c","test -s hello.txt"]]}]}`, "")
 	run := func(flags ...string) json.RawMessage {
@@ -68,7 +70,7 @@ func testQueuedDispatch(t *testing.T, manual bool) {
 	f := newRuntimeCLI(t, fixtureFindOutput+`[ -n "$destination" ] || exit 0
 while [ ! -e "$ATO_FIXTURE_ROOT/released" ]; do sleep 0.1; done
 printf 'hi\n' > hello.txt
-`+fixtureWorkerOK)
+`+linkedWorkerOK)
 	args := f.spec(t, `{"objective":"Produce hello.txt","scope":"hello.txt","authorization":"local fixture",
  "acceptance":[{"id":"hello","kind":"command","description":"hello exists","checks":[["/bin/sh","-c","test -s hello.txt"]]}]}`, "")
 	run := func(flags ...string) ports.TaskID {
