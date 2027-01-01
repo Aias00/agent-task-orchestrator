@@ -91,7 +91,7 @@ printf '%s\n' '{"status":"completed","summary":"fixture","blocker":"","next_step
 				}
 			}
 			selection := contract.EffectiveWorker(worker)
-			controller, err := newExecutor(nil, layout, nil, a).WorkerOptions(t.Context(), row, selection)
+			controller, err := newExecutor(&LocalQueries{Layout: layout}, a).WorkerOptions(t.Context(), row, selection)
 			if err != nil {
 				t.Fatal(err)
 			}

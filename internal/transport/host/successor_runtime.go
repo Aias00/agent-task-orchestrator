@@ -43,7 +43,8 @@ func (a launchBudget) CheckExecutionGrant(ctx context.Context, r ports.BudgetRun
 }
 
 func (s *Services) bindExecutionBudget(ledger ports.BudgetAuthority) {
-	s.Executor.EffectAuthority = ledger
+	// Only the launcher replays the journal. The executor may already hold a transaction.
+	s.Queries.executionLedger = ledger
 	s.App.Launcher.(*runtime.Launcher).EffectAuthority = launchBudget{ledger, s.Local}
 }
 
@@ -57,7 +58,7 @@ func (q *LocalQueries) clusterExecutionGrant(ctx context.Context, r ports.Budget
 	if !ok {
 		return out, forbidden
 	}
-	checker, ok := engine.EffectAuthority.(runtime.ExecutionGrantChecker)
+	checker, ok := engine.ExecutionBudgetAuthority().(runtime.ExecutionGrantChecker)
 	if !ok {
 		return out, forbidden
 	}
@@ -135,7 +136,11 @@ func (q *LocalQueries) clusterMaterial(ctx context.Context, r ports.BudgetRun, s
 // committing its local journal. An active executor exclusively owns its queue.
 // This operation never claims a dispatch and never starts a run.
 func (s *Services) ReconcileNodeBudgets(ctx context.Context) error {
-	if s.Node == nil || s.Executor == nil || s.Executor.EffectAuthority == nil {
+	if s.Node == nil || s.Executor == nil {
+		return nil
+	}
+	ledger := s.Executor.ExecutionBudgetAuthority()
+	if ledger == nil {
 		return nil
 	}
 	runs, err := s.Local.PendingBudgetRuns(ctx, "")
@@ -161,7 +166,7 @@ func (s *Services) ReconcileNodeBudgets(ctx context.Context) error {
 		if row.State != ports.RunSettled {
 			continue
 		}
-		if _, e = (runtime.ExecutionBudget{Run: r, Ledger: s.Executor.EffectAuthority, Journal: s.Local}).Reconcile(ctx); e != nil {
+		if _, e = (runtime.ExecutionBudget{Run: r, Ledger: ledger, Journal: s.Local}).Reconcile(ctx); e != nil {
 			result = errors.Join(result, e)
 		}
 	}

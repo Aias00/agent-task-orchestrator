@@ -113,3 +113,14 @@ func TestSuccessorBudgetTransportLossFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSuccessorPrivateBudgetTakesPrecedence(t *testing.T) {
+	run := &struct{ ports.BudgetAuthority }{}
+	e := &Executor{EffectAuthority: run, HostBudget: func() ports.BudgetAuthority {
+		t.Fatal("private execution must not resolve the host ledger")
+		return nil
+	}}
+	if e.ExecutionBudgetAuthority() != run {
+		t.Fatal("private authority was replaced")
+	}
+}
