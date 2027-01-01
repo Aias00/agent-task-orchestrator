@@ -418,11 +418,13 @@ func (q deploymentQueries) RuntimeStatus(ctx context.Context, c ports.Caller) (p
 	if err != nil || q.original != auth.LocalCaller() {
 		return report, err
 	}
-	observer, err := q.local.Layout.ObserverStatus(ctx)
+	local, err := q.local.Queries.RuntimeStatus(ctx, auth.LocalCaller())
 	if err != nil {
 		return ports.RuntimeReport{}, err
 	}
-	report.Observer = &observer
+	report.Observer, report.ActiveRuns, report.RunOwners = local.Observer, local.ActiveRuns, local.RunOwners
+	report.Unresolved, report.HistoricalUnresolved = local.Unresolved, local.HistoricalUnresolved
+	report.PendingCommands = append(report.PendingCommands, local.PendingCommands...)
 	return report, nil
 }
 

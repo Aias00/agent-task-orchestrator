@@ -33,6 +33,18 @@ type runtimeCLI struct {
 
 func newRuntimeCLI(t *testing.T, script string) runtimeCLI {
 	t.Helper()
+	return runtimeFixture(t, script, false)
+}
+
+// Historical ledgers, direct policies and local workflow APIs require a
+// pre-enrollment installation. Keep the default fixture on a fresh desktop.
+func legacyRuntimeCLI(t *testing.T, script string) runtimeCLI {
+	t.Helper()
+	return runtimeFixture(t, script, true)
+}
+
+func runtimeFixture(t *testing.T, script string, legacy bool) runtimeCLI {
+	t.Helper()
 	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
 		t.Skip("set ATO_INTEGRATION_GIT=1 to enable isolated Git fixtures")
 	}
@@ -65,6 +77,10 @@ fi
 	archiveGit(t, repo, "add", "README.md")
 	archiveGit(t, repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@invalid", "commit", "--quiet", "-m", "initial")
 	f := runtimeCLI{root: root, repo: repo, bin: exe}
+	if legacy {
+		_, err = host.Maintenance(t.Context(), host.LayoutFromEnv(), "initialize", "local")
+		requireNoError(t, err)
+	}
 	f.call(t, "system", "initialize", "--confirm")
 	store, err := sqlite.OpenLocal(t.Context(), host.LayoutFromEnv().TasksDB, contract.Codec{}, "fixture", false)
 	requireNoError(t, err)
@@ -227,7 +243,7 @@ func requireRuntimeState(t *testing.T, f runtimeCLI, id ports.TaskID, state port
 }
 
 func TestRuntimeCLILifecycle(t *testing.T) {
-	f := newRuntimeCLI(t, fixtureFindOutput+`printf 'hi\n' > hello.txt
+	f := legacyRuntimeCLI(t, fixtureFindOutput+`printf 'hi\n' > hello.txt
 `+fixtureWorkerOK)
 	args := f.spec(t, `{"objective":"Produce hello.txt","scope":"hello.txt","authorization":"local fixture",
 	"acceptance":[{"id":"hello","kind":"command","description":"hello exists","checks":[["/bin/sh","-c","test \"$(cat hello.txt)\" = hi"]]},
@@ -276,7 +292,7 @@ func TestRuntimeCLILifecycle(t *testing.T) {
 }
 
 func TestStandaloneSchema7UpgradeRehearsal(t *testing.T) {
-	f := newRuntimeCLI(t, fixtureFindOutput+fixtureWorkerOK)
+	f := legacyRuntimeCLI(t, fixtureFindOutput+fixtureWorkerOK)
 	args := f.spec(t, `{"objective":"Retain task history","scope":"fixture","authorization":"local fixture",`+
 		`"acceptance":[{"id":"done","kind":"command","description":"fixture check","checks":[["/usr/bin/true"]]}]}`, "")
 	id := runtimeTaskID(t, f.call(t, append([]string{"run", "--foreground"}, args...)...))
@@ -395,7 +411,7 @@ printf 'workspace report\n' > report.md
 }
 
 func TestRuntimeCLIGuardrailStopResume(t *testing.T) {
-	f := newRuntimeCLI(t, fixtureFindOutput+`if [ -e "$ATO_FIXTURE_ROOT/repair" ]; then
+	f := legacyRuntimeCLI(t, fixtureFindOutput+`if [ -e "$ATO_FIXTURE_ROOT/repair" ]; then
  printf 'fixture\n' > README.md
  printf 'repair\n' > app.py
 else
@@ -495,7 +511,9 @@ wait "$descendant"
 			script := fixtureFindOutput + fixtureWorkerOK
 			switch kind {
 			case "worker", "sigterm":
-				script = linger
+				// Ignore capability probes and block only an actual worker invocation.
+				script = fixtureFindOutput + `[ -n "$destination" ] || exit 0
+` + linger
 			case "reviewer":
 				script = `if [ "$2" = "--sandbox" ] && [ "$3" = "read-only" ]; then
 ` + linger + `else
@@ -596,9 +614,30 @@ fi`
 					t.Fatal("preflight accepted an incompatible handover protocol")
 				}
 				q := f.call(t, "agent", "ask", string(id), "--kind", "clarification", "--question", "Confirm?", "--reason", "fixture")
-				if !strings.Contains(string(q), `"state":"open"`) {
-					t.Fatalf("question missing: %s", q)
+				receipt := value[struct {
+					Command ports.CommandID `json:"command_id"`
+					Request ports.RequestID `json:"request_id"`
+					Task    ports.TaskID    `json:"task_id"`
+				}](t, q)
+				request, err := contract.CommandQuestionID(receipt.Command)
+				requireNoError(t, err)
+				if receipt.Request != request || receipt.Task != id {
+					t.Fatalf("question receipt mismatch: %s", q)
 				}
+				ctx, cancel := context.WithTimeout(t.Context(), 9*time.Second)
+				defer cancel()
+				waitFixtureCondition(t, ctx, "open question for live worker", func() bool {
+					open := "open"
+					rows, err := f.store.Questions(ctx, &id, &open)
+					requireNoError(t, err)
+					for _, row := range rows {
+						if row.ID == request && row.TaskID == id && row.RunID != nil && *row.RunID == *active &&
+							row.State == open && row.Text == "Confirm?" {
+							return true
+						}
+					}
+					return false
+				})
 			}
 			if kind == "sigterm" {
 				requireNoError(t, syscall.Kill(run.Executor.PID, syscall.SIGTERM))
@@ -677,7 +716,7 @@ func TestRuntimeCLISpecGuardrailAndReviewerNormalization(t *testing.T) {
 }
 
 func TestRuntimeCLIDeprecatedTimeoutIsIgnored(t *testing.T) {
-	f := newRuntimeCLI(t, fixtureFindOutput+`/bin/cat > "$ATO_FIXTURE_ROOT/prompt"
+	f := legacyRuntimeCLI(t, fixtureFindOutput+`/bin/cat > "$ATO_FIXTURE_ROOT/prompt"
 printf '%s\n' '{"status":"blocked","summary":"fixture blocked","blocker":"FIXTURE","next_step":""}' > "$destination"
 `)
 	const checks = `["fixture"," two words ","世界"],["fixture","--order","β"]`

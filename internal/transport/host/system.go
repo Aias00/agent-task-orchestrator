@@ -180,7 +180,7 @@ func UpgradePreflight(ctx context.Context, review *sqlite.UpgradeCloseout) (port
 		if err != nil {
 			return ports.RuntimeReport{}, err
 		}
-		inventory, err := db.UpgradeInventory(ctx)
+		inventory, err := db.UpgradeInventory(ctx, instance, report.ActiveRuns)
 		if err != nil {
 			return ports.RuntimeReport{}, err
 		}
