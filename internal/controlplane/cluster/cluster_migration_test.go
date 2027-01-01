@@ -15,8 +15,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 )
@@ -267,8 +267,11 @@ func (r clusterApplyRuntime) InspectStandalone(context.Context, ports.ClusterTas
 	return r.inspect(), nil
 }
 
-func (r clusterApplyRuntime) ApplyStandalone(_ context.Context, _ ports.ClusterTask, _ ports.CommandRecord, before func(context.Context, ports.RunID, func(context.Context) error) error) (ports.JSONDocument, error) {
-	return r.effect(before)
+func (r clusterApplyRuntime) ApplyStandalone(_ context.Context, _ ports.ClusterTask, _ ports.CommandRecord, admit *StandaloneAdmission) (ports.JSONDocument, error) {
+	if admit == nil {
+		return r.effect(nil)
+	}
+	return r.effect(admit.Launch)
 }
 
 func TestClusterApplyReleasesAuthorityDuringWorkAndChecksStopBeforeLaunch(t *testing.T) {
@@ -293,6 +296,11 @@ func TestClusterApplyReleasesAuthorityDuringWorkAndChecksStopBeforeLaunch(t *tes
 				Placement: ports.Placement{Node: b, Repo: repo.Alias, LocalTaskID: id, Reserved: true}}}, stopOnAdmission: launch}
 			j := &replayInputJournal{}
 			inspects, effects := 0, 0
+			probe := expiredDispatchProbe(func() {
+				if a.held || !launch || inspects != 0 {
+					t.Fatal("unexpected probe during stop, after inspection or under authority transaction")
+				}
+			})
 			r := clusterApplyRuntime{inspect: func() ports.StatusView {
 				if a.held {
 					t.Fatal("local inspection under authority transaction")
@@ -313,8 +321,12 @@ func TestClusterApplyReleasesAuthorityDuringWorkAndChecksStopBeforeLaunch(t *tes
 				return json.Marshal(envelope.OK(map[string]any{}))
 			}}
 			n := &Node{Binding: b, Authority: a, Journal: j, Runtime: r, Repositories: map[ports.RepoAlias]ports.Repository{repo.Alias: repo}}
+			n.WorkerVersions = probe
 			req := ports.LeaseCommand{Lease: ports.TaskLease{TaskID: id, Owner: "controller", Epoch: 1}, Node: b, Command: cmd.ID, Version: 1}
 			result, err := n.Apply(t.Context(), b, req)
+			if launch && probe.calls.Load() != 1 {
+				t.Fatalf("dispatch probes: %d", probe.calls.Load())
+			}
 			if launch {
 				if errorCode(err) != ports.ErrStopped || a.settlements != 0 || j.entry == nil || j.entry.RunID != nil || inspects != 1 {
 					t.Fatalf("stale preparation left a run or settlement: %+v, %v", j.entry, err)

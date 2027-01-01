@@ -9,6 +9,8 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
 
+const LegacyLocalGraphRevisions = "legacy_local_graph_revisions"
+
 // RepairGraph derives a restricted overlay from an already authorized graph.
 // The repair inherits the target's complete contract and frozen execution site.
 func RepairGraph(children []ports.ChildDefinition, target, repair string) ([]ports.ChildDefinition, error) {
@@ -58,15 +60,41 @@ func (p *Parent) readGraph() error {
 	if err := json.Unmarshal(raw, &p.Graph); err != nil || len(p.Graph) == 0 || len(p.Graph) > 256 {
 		return Error(ports.ErrStateCorrupt)
 	}
+	// Offline migration adds a site to a local graph. Its existing receipts
+	// still attest the historical topology without sites. Later repairs use
+	// the placed graph and publish their own receipts as usual.
+	legacyCount := Get[int](p.State, LegacyLocalGraphRevisions)
+	if legacyCount < 0 || legacyCount > len(p.Graph) || legacyCount > 0 && p.Backend != "cluster" {
+		return Error(ports.ErrStateCorrupt)
+	}
+	var legacy []ports.ChildDefinition
+	if legacyCount > 0 {
+		legacy = slices.Clone(p.Definition.Children)
+		for i := range legacy {
+			legacy[i].Execution = nil
+		}
+	}
 	for index, r := range p.Graph {
+		witness := p.Definition.Children
+		if index < legacyCount {
+			witness = legacy
+		}
 		if r.Receipt.Revision != ports.Revision(index+1) || r.Request.Expected != ports.Revision(index) || r.Request.Target.TaskID != p.Task.ID ||
-			r.Receipt.PriorDigest != GraphDigest(p.Definition.Children) || r.Request.Target.ChildTaskID == nil ||
+			r.Receipt.PriorDigest != GraphDigest(witness) || r.Request.Target.ChildTaskID == nil ||
 			StableTaskID(p.Task.ID, r.Receipt.Child) != *r.Request.Target.ChildTaskID {
 			return Error(ports.ErrStateCorrupt)
 		}
-		children, err := RepairGraph(p.Definition.Children, r.Receipt.Child, r.Request.RepairChild)
-		if err != nil || GraphDigest(children) != r.Receipt.Digest {
+		verified, err := RepairGraph(witness, r.Receipt.Child, r.Request.RepairChild)
+		if err != nil || GraphDigest(verified) != r.Receipt.Digest {
 			return Error(ports.ErrStateCorrupt)
+		}
+		children := verified
+		if index < legacyCount {
+			legacy = verified
+			children, err = RepairGraph(p.Definition.Children, r.Receipt.Child, r.Request.RepairChild)
+			if err != nil {
+				return err
+			}
 		}
 		if r.Request.RepairChild != "" {
 			id := StableTaskID(p.Task.ID, r.Request.RepairChild)

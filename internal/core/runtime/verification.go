@@ -72,6 +72,9 @@ func (r *execution) check(ctx context.Context, p ports.Product) (ports.Product, 
 			// resume. Fresh rechecks have a new run binding and must ask again.
 			if !(r.prep.VerificationOnly && r.prep.Kind == ports.RunResume) {
 				if err := r.engine.requirePolicy(ctx, ports.PolicyHostCheck, r.task, r.binding, purposeValues...); err != nil {
+					if codeOf(err, "") == ports.ErrForbidden {
+						r.noticeEvidence.Policy = ports.PolicyHostCheck
+					}
 					return p, set, err
 				}
 			}
@@ -125,6 +128,19 @@ func (r *execution) check(ctx context.Context, p ports.Product) (ports.Product, 
 	cancel()
 	if err != nil {
 		return p, set, err
+	}
+	// SaveChecks has validated every command receipt and the aggregate verdict.
+	// Even a valid empty batch does not establish that any command ran.
+	r.noticeEvidence.Checks = ""
+	if len(set.Receipts) > 0 && set.Failure == nil && sameRun(set.Run, r.binding) &&
+		ports.Equal(set.Binding.RunID, &r.binding.RunID) && ports.Equal(set.Binding.Attempt, &r.binding.Attempt) &&
+		set.Binding.ProductID != nil && *set.Binding.ProductID == p.ID {
+		if set.Passed {
+			r.noticeEvidence.Checks = "passed"
+			r.noticeEvidence.CheckAttempt = set.Run.Attempt
+		} else {
+			r.noticeEvidence.Checks = "failed"
+		}
 	}
 	r.captureResultChecks(p, set)
 	activity.Kind, activity.Summary = "check_done", "Acceptance checks failed"
@@ -358,7 +374,11 @@ func (r *execution) finishChecksOnly(ctx context.Context, p ports.Product) error
 	if err := r.requireVerificationCoverage(ctx, p); err != nil {
 		return err
 	}
-	err := r.settle(ctx, "completed", nil, "", nil)
+	var prompt *ports.Notification
+	if r.binding.Task.Kind == ports.StandaloneTask && task.HasManualCriteria(r.task.Spec) {
+		prompt = terminalNotice(r.task, r.binding.RunID, r.binding.Attempt, ports.NoticeCompletion, r.noticeEvidence)
+	}
+	err := r.settle(ctx, "completed", nil, "", prompt)
 	if codeOf(err, "") == "REVIEW_REQUIRED" {
 		return r.block(ctx, "REVIEW_REQUIRED", "Run recheck with the configured reviewer.")
 	}

@@ -47,23 +47,46 @@ func (s *Parents) LifecycleParent(ctx context.Context, parent, member ports.Task
 		return out, record.Error(ports.ErrUnsupportedCapability)
 	}
 	err = s.read(ctx, func(tx *sql.Tx) error {
-		rows, e := tx.QueryContext(ctx, `SELECT seq,task,run,kind,state,facts,at FROM lifecycle_parent
-			WHERE parent=? AND seq>? AND (?='' OR task=?) AND (? IS NULL OR run=?) ORDER BY seq LIMIT ?`, parent, cursor, member, member, run, run, limit+1)
-		if e != nil {
-			return e
-		}
-		defer rows.Close()
-		out, e = record.CollectLifecyclePage(rows.Next, rows.Err, limit, "dag", parent, func() (entry ports.LifecycleEntry, err error) {
-			var raw string
-			var at float64
-			if err = rows.Scan(&entry.Cursor, &entry.TaskID, &entry.RunID, &entry.Kind, &entry.State, &raw, &at); err != nil {
-				return entry, err
-			}
-			entry.At = record.Time(at)
-			entry.Facts, err = record.Decode[map[string]any](raw)
+		out, err = readParentLifecycle(ctx, tx, parent, member, run, cursor, limit)
+		return err
+	})
+	return
+}
+
+func readParentLifecycle(ctx context.Context, tx *sql.Tx, parent, member ports.TaskID, run *ports.RunID, cursor int64, limit int) (ports.LifecyclePage, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT seq,task,run,kind,state,facts,at FROM lifecycle_parent
+		WHERE parent=? AND seq>? AND (?='' OR task=?) AND (? IS NULL OR run=?) ORDER BY seq LIMIT ?`, parent, cursor, member, member, run, run, limit+1)
+	if err != nil {
+		return ports.LifecyclePage{}, err
+	}
+	defer rows.Close()
+	return record.CollectLifecyclePage(rows.Next, rows.Err, limit, "dag", parent, func() (entry ports.LifecycleEntry, err error) {
+		var raw string
+		var at float64
+		if err = rows.Scan(&entry.Cursor, &entry.TaskID, &entry.RunID, &entry.Kind, &entry.State, &raw, &at); err != nil {
 			return entry, err
-		})
-		return e
+		}
+		entry.At = record.Time(at)
+		entry.Facts, err = record.Decode[map[string]any](raw)
+		return entry, err
+	})
+}
+
+func (s *Controller) MigratedDAGHistory(ctx context.Context, parent, member ports.TaskID, run *ports.RunID, cursor int64, limit int) (out ports.LifecyclePage, available bool, err error) {
+	if err = record.ValidateLifecyclePage(cursor, limit); err != nil {
+		return
+	}
+	err = s.transaction(ctx, false, func(tx controllerTx) error {
+		exists, err := migrationTableExists(ctx, tx.Tx, "lifecycle_parent")
+		if err != nil || !exists {
+			return err
+		}
+		err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM lifecycle_parent WHERE parent=?)", parent).Scan(&available)
+		if err != nil || !available {
+			return err
+		}
+		out, err = readParentLifecycle(ctx, tx.Tx, parent, member, run, cursor, limit)
+		return err
 	})
 	return
 }

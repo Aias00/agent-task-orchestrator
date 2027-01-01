@@ -30,6 +30,7 @@ type StatusFacts struct {
 	Dependencies            []ports.DependencyExplanation
 	Inputs                  ports.InputProgress
 	Criteria                []ports.CriterionEvidence
+	ManualUnverified        bool
 	ReviewerConfigured      *bool
 	VerificationResponsible string
 }
@@ -136,7 +137,9 @@ func Explain(f StatusFacts) StatusExplanation {
 		}
 	case oneOf(status, "passed", "completed"):
 		phase, responsible, actions, code = "completed", "", []string{}, "COMPLETED"
-		if manual == "pending" {
+		if f.ManualUnverified {
+			manual, actions = "unknown", []string{"inspect_evidence"}
+		} else if manual == "pending" {
 			responsible, actions = "human", []string{"accept"}
 		}
 	case raw == string(ports.ErrInputPending):

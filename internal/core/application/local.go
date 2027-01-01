@@ -13,24 +13,26 @@ import (
 )
 
 type Local struct {
-	ActionPolicy    contract.ActionPolicy
-	Rows            ports.TaskRows
-	Runs            ports.LocalRunTx
-	Control         ports.LocalControlTx
-	Material        ports.TaskMaterialTx
-	Journal         ports.RequestJournal
-	Authorization   ports.Authorizer
-	Codec           ports.ContractCodec
-	Worktrees       ports.Worktrees
-	Products        ports.Products
-	Launcher        ports.RunLauncher
-	Executor        ports.RunExecutor
-	Stopper         atoruntime.Stopper
-	Locks           ports.HostLocks
-	StateRoot       string
-	WorkspaceDir    string
-	CreateWorkspace func(context.Context, ports.Repository) error
-	FollowupVersion string
+	// ControllerSubmit replaces standalone authority on an embedded host.
+	ControllerSubmit func(context.Context, ports.Caller, ports.SubmitRequest) (ports.SubmissionReceipt, error)
+	ActionPolicy     contract.ActionPolicy
+	Rows             ports.TaskRows
+	Runs             ports.LocalRunTx
+	Control          ports.LocalControlTx
+	Material         ports.TaskMaterialTx
+	Journal          ports.RequestJournal
+	Authorization    ports.Authorizer
+	Codec            ports.ContractCodec
+	Worktrees        ports.Worktrees
+	Products         ports.Products
+	Launcher         ports.RunLauncher
+	Executor         ports.RunExecutor
+	Stopper          atoruntime.Stopper
+	Locks            ports.HostLocks
+	StateRoot        string
+	WorkspaceDir     string
+	CreateWorkspace  func(context.Context, ports.Repository) error
+	FollowupVersion  string
 
 	RemoteDeliveryJournal ports.RemoteDeliveryJournal
 	RemoteDeliveryOrigin  func(context.Context, ports.Repository) (ports.SHA256, ports.RemoteDeliveryProbe, error)
@@ -145,6 +147,23 @@ func sameTask(a, b ports.TaskBinding) bool {
 	return a.ID == b.ID && a.Kind == b.Kind && a.Repository.Root == b.Repository.Root && a.Repository.Key == b.Repository.Key
 }
 
+// External nodes are never trusted path resolvers. The CLI that owns an
+// in-process controller still resolves paths under its normal host grants.
+func (a *Local) executionReplica(c ports.Caller) bool {
+	return a.NodeStore && !(a.ControllerSubmit != nil && trustedLocal(c))
+}
+
+// LocalRepository resolves a trusted host selection before controller admission.
+func (a *Local) LocalRepository(ctx context.Context, c ports.Caller, src ports.SpecSource) (ports.Repository, error) {
+	if !trustedLocal(c) || src.Node != nil {
+		return ports.Repository{}, api(ports.ErrForbidden)
+	}
+	if a.workspaceSource(c, src) {
+		return ports.Repository{}, a.workspaceAuthorized(ctx, c, ports.OpSubmit, src)
+	}
+	return a.repository(ctx, c, ports.OpSubmit, src)
+}
+
 func (a *Local) repository(ctx context.Context, c ports.Caller, op ports.Operation, src ports.SpecSource) (ports.Repository, error) {
 	var alias *ports.RepoAlias
 	if src.RepoAlias != "" {
@@ -157,7 +176,7 @@ func (a *Local) repository(ctx context.Context, c ports.Caller, op ports.Operati
 	if err != nil {
 		return ports.Repository{}, err
 	}
-	if c.Authority != ports.LocalAuthority || src.Node != nil || a.NodeStore {
+	if c.Authority != ports.LocalAuthority || src.Node != nil || a.executionReplica(c) {
 		return ports.Repository{}, api(ports.ErrClusterTaskConfigRequired)
 	}
 	selected := src.LocalRepoPath
@@ -191,7 +210,7 @@ func (a *Local) workspaceSource(c ports.Caller, src ports.SpecSource) bool {
 }
 
 func (a *Local) workspaceAuthorized(ctx context.Context, c ports.Caller, op ports.Operation, src ports.SpecSource) error {
-	if a.NodeStore || src.Node != nil {
+	if a.executionReplica(c) || src.Node != nil {
 		return api(ports.ErrClusterTaskConfigRequired)
 	}
 	if a.WorkspaceDir == "" || a.CreateWorkspace == nil {
@@ -204,7 +223,7 @@ func (a *Local) workspaceAuthorized(ctx context.Context, c ports.Caller, op port
 	return err
 }
 
-func (a *Local) workspaceSpec(src ports.SpecSource, repo ports.Repository) (ports.FrozenSpec, []string, error) {
+func (a *Local) WorkspaceSpec(src ports.SpecSource, repo ports.Repository) (ports.FrozenSpec, []string, error) {
 	spec, materials, err := contract.NormalizeWorkspace(src, repo)
 	if err != nil {
 		return spec, nil, err
@@ -239,7 +258,7 @@ func (a *Local) Validate(ctx context.Context, c ports.Caller, src ports.SpecSour
 		if err := a.workspaceAuthorized(call, c, ports.OpValidate, src); err != nil {
 			return ports.ValidationReceipt{}, err
 		}
-		spec, _, err := a.workspaceSpec(src, ports.Repository{})
+		spec, _, err := a.WorkspaceSpec(src, ports.Repository{})
 		if err != nil {
 			return ports.ValidationReceipt{}, err
 		}
@@ -369,7 +388,7 @@ func launchDetail(l ports.LaunchReceipt) ports.JSONDocument {
 	return raw
 }
 
-func (a *Local) await(ctx context.Context, id ports.RunID) (ports.JSONDocument, error) {
+func (a *Local) AwaitRun(ctx context.Context, id ports.RunID) (ports.JSONDocument, error) {
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
 	for {

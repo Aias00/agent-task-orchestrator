@@ -15,10 +15,10 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/cluster"
-	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
-	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/postgres"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
@@ -140,7 +140,7 @@ func testReferenceCluster(t *testing.T) {
 	tokens := map[ports.NodeID]string{b.Node: fixtureNodeToken, other.Node: fixtureNodeToken + "-west"}
 	addresses := map[ports.NodeID]string{b.Node: "https://east.invalid", other.Node: "https://west.invalid"}
 	repos := map[ports.NodeBinding][]ports.Repository{b: {edge.repo}, other: {peer.repo}}
-	fixture := newActionItemsAuthority(t, b.Cluster, addresses, tokens, repos)
+	fixture := newActionItemsAuthority(t, b.Cluster, addresses, tokens, repos, "codex")
 	ctx := fixture.ctx
 	authority := fixture.authority.(*postgres.Store)
 	nodes := map[ports.NodeID]http.Handler{}

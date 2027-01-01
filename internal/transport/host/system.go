@@ -33,7 +33,7 @@ func (s *Services) NotificationPolicy(ctx context.Context, repo string) (map[str
 
 // TaskNotificationPolicy is a trusted local CLI operation against the task ledger.
 func (s *Services) TaskNotificationPolicy(ctx context.Context, id ports.TaskID, set *bool) (map[string]any, error) {
-	if s.Local == nil || s.App == nil || s.App.NodeStore {
+	if s.Local == nil || s.App == nil || s.App.NodeStore && s.Controller == nil {
 		return nil, contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
 	if err := contract.RequireID(string(id), "task"); err != nil {
@@ -43,7 +43,16 @@ func (s *Services) TaskNotificationPolicy(ctx context.Context, id ports.TaskID, 
 	if set != nil {
 		op = ports.OpResume
 	}
-	scope, err := s.App.Authorization.Authorize(ctx, ports.AuthorityRequest{
+	authorizer := s.App.Authorization
+	policy := interface {
+		TaskFailureMuted(context.Context, ports.TaskID) (bool, error)
+		SetTaskFailureMuted(context.Context, ports.TaskID, bool) error
+	}(s.Local)
+	if s.Controller != nil {
+		authorizer = deploymentDecisions{host: s}
+		policy = s.Controller
+	}
+	scope, err := authorizer.Authorize(ctx, ports.AuthorityRequest{
 		Caller: auth.LocalCaller(), Operation: op, Task: &ports.TaskTarget{TaskID: id},
 	})
 	if err != nil {
@@ -55,10 +64,10 @@ func (s *Services) TaskNotificationPolicy(ctx context.Context, id ports.TaskID, 
 	}
 	var muted bool
 	if set == nil {
-		muted, err = s.Local.TaskFailureMuted(ctx, id)
+		muted, err = policy.TaskFailureMuted(ctx, id)
 	} else {
 		muted = *set
-		err = s.Local.SetTaskFailureMuted(ctx, id, muted)
+		err = policy.SetTaskFailureMuted(ctx, id, muted)
 	}
 	if err != nil {
 		return nil, err
@@ -102,12 +111,29 @@ func (s *Services) SystemStatus(ctx context.Context, caller ports.Caller) (map[s
 	if err != nil {
 		return nil, err
 	}
-	counts, expired, err := s.Local.NotificationCounts(ctx)
+	readCounts := s.Local.NotificationCounts
+	if s.Controller != nil {
+		readCounts = s.Controller.NotificationCounts
+	}
+	counts, expired, err := readCounts(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{"schema_version": 2, "version": Version, "state_dir": s.Layout.StateRoot,
 		"runtime": report, "observer": report.Observer, "notifications": counts, "expired_completion_notifications": expired}, nil
+}
+
+func (s *Services) NotificationStats(ctx context.Context, caller ports.Caller, since, until, now time.Time) (sqlite.NotificationStats, error) {
+	if caller != auth.LocalCaller() {
+		return sqlite.NotificationStats{}, contract.Error(ports.ErrForbidden, nil)
+	}
+	if s.Local == nil || s.Queries == nil {
+		return sqlite.NotificationStats{}, contract.Error(ports.ErrUnsupportedCapability, nil)
+	}
+	if err := s.Queries.authorize(ctx, caller, ports.OpRuntimeStatus, nil, nil); err != nil {
+		return sqlite.NotificationStats{}, err
+	}
+	return s.Local.NotificationStats(ctx, since, until, now)
 }
 
 func GuestTest(ctx context.Context, layout Layout, argv []string) (ports.ProcessResult, error) {
@@ -127,19 +153,29 @@ func GuestTest(ctx context.Context, layout Layout, argv []string) (ports.Process
 
 // UpgradePreflight checks the candidate against the local ledgers before handover.
 func UpgradePreflight(ctx context.Context, review *sqlite.UpgradeCloseout) (ports.RuntimeReport, error) {
-	s, err := BootstrapReadOnly(ctx)
+	s, report, err := openRuntimeInventory(ctx)
 	if err != nil {
 		return ports.RuntimeReport{}, err
 	}
 	defer s.Close()
-	s.Requests, err = sqlite.OpenRequests(ctx, s.Layout.RequestsDB, s.Gateway.Backend.Codec, true)
-	if err != nil {
-		return ports.RuntimeReport{}, err
-	}
-	s.App.Journal = s.Requests
-	report, err := s.Queries.RuntimeStatus(ctx, auth.LocalCaller())
-	if err != nil {
-		return ports.RuntimeReport{}, err
+	// Embedded admissions are drained on the controller, not the node ledger.
+	if s.Layout.Embedded() {
+		instance, err := s.Local.ExecutionInstance(ctx)
+		if err != nil {
+			return ports.RuntimeReport{}, err
+		}
+		if instance == "" {
+			return ports.RuntimeReport{}, contract.Error(ports.ErrBindingChanged, nil)
+		}
+		db, _, err := s.Layout.localController(ports.NodeBinding{Instance: instance})
+		if err != nil {
+			return ports.RuntimeReport{}, err
+		}
+		inventory, err := db.UpgradeInventory(ctx, instance, report.ActiveRuns)
+		if err != nil {
+			return ports.RuntimeReport{}, err
+		}
+		report.Draining, report.Document = inventory.Draining, inventory.Document
 	}
 	if review != nil {
 		if _, err := os.Stat(s.Layout.NodeJournalDB); !os.IsNotExist(err) {

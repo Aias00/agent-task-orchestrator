@@ -5,6 +5,30 @@ import { options, origin, api, parent, task, run, product, replacement, source, 
 function writes(calls) { return calls.filter(call => call.method !== 'GET'); }
 const refresh = page => page.getByRole('button', { name: 'Refresh task status' }).click();
 
+test('embedded member evidence follows the current read grant without a submit capability', options, async t => {
+   const { open, state, errors, calls } = await fixture(t);
+   state.embedded = true;
+   const page = await open('reader', { write: false });
+   await page.getByRole('button', { name: 'Cross-device takeover' }).click();
+   const panel = page.locator('#takeover-evidence');
+   await panel.locator('summary').filter({ hasText: /Node ready at observation/ }).click();
+   await panel.getByText(/Saved node heartbeat/).waitFor();
+   await panel.getByText('Recent run diagnostics').click();
+   await panel.getByText(/Trace #123/).waitFor();
+   assert.equal(await panel.getByText(/Trace #124/).count(), 0);
+   assert.ok(calls.some(({ path, query }) => path === 'nodes' && !query.source));
+   state.inventoryDenied = true;
+   await page.keyboard.press('r');
+   await panel.locator('summary').filter({ hasText: /Node ready at observation/ }).waitFor({ state: 'detached' });
+   await page.getByRole('button', { name: 'Cross-device takeover' }).click();
+   const summary = panel.locator('summary').filter({ hasText: /Worker environment/ });
+   if (!await summary.evaluate(row => row.parentElement.open)) await summary.click();
+   await panel.getByText('Evidence inaccessible.').waitFor();
+   assert.equal(await panel.getByText(/Trace #123/).count(), 0);
+   assert.equal(await panel.getByText(/Saved node heartbeat/).count(), 0);
+   assert.deepEqual(errors, []);
+});
+
 test('original dispatch, stale node and input coverage are independently bound on a read-only device', options, async t => {
    const { open, state, calls, errors } = await fixture(t);
    const page = await open('reader', { write: false });

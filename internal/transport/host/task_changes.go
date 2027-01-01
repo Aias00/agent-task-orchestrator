@@ -5,9 +5,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 )
 
@@ -25,7 +25,7 @@ func parseTaskEventID(raw string) (id taskEventID, ok bool) {
 	}
 	if source, rest, bound := strings.Cut(raw, ":"); bound {
 		owner, sequence, found := strings.Cut(rest, ":")
-		if !found || !contract.ValidID(owner, "task") || (source != "sqlite" && source != "dag") {
+		if !found || !contract.ValidID(owner, "task") || (source != "sqlite" && source != "dag" && source != "ctl") {
 			return id, false
 		}
 		id.source, id.owner, raw = source, ports.TaskID(owner), sequence
@@ -97,6 +97,9 @@ func (q *LocalQueries) TaskEvent(ctx context.Context, c ports.Caller, req ports.
 func (q *LocalQueries) taskEventBatch(ctx context.Context, c ports.Caller, op ports.Operation, id ports.TaskID, cursor taskEventID, limit int, exact bool) (sqlite.TaskEventBatch, error) {
 	if !q.taskReadsAvailable(c) {
 		return sqlite.TaskEventBatch{}, contract.Error(ports.ErrUnsupportedCapability, nil)
+	}
+	if cursor.source == "ctl" {
+		return sqlite.TaskEventBatch{}, contract.Error(ports.ErrUsage, nil)
 	}
 	target := ports.TaskTarget{TaskID: id}
 	b, p, member, err := q.readTarget(ctx, c, op, target, "")

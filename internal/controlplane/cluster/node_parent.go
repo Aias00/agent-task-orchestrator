@@ -234,7 +234,8 @@ func (n *Node) launchChild(ctx context.Context, b ports.NodeBinding, f ports.Par
 		var entry ports.JournalEntry
 		var owned bool
 		kind := route
-		err := n.withChild(ctx, f, false, false, false, func(c context.Context, snapshot ports.ParentSnapshot, current ports.ChildExecution) error {
+		var refreshNeeded, refreshed bool
+		reserve := func(c context.Context, snapshot ports.ParentSnapshot, current ports.ChildExecution) error {
 			ex = current
 			ch := ex.Child
 			expected := "launching"
@@ -262,6 +263,10 @@ func (n *Node) launchChild(ctx context.Context, b ports.NodeBinding, f ports.Par
 			}
 			if j != nil {
 				entry = *j
+				return nil
+			}
+			if !refreshed && n.workerEvidenceExpired() {
+				refreshNeeded = true
 				return nil
 			}
 			if n.ValidatePlacement != nil {
@@ -301,7 +306,17 @@ func (n *Node) launchChild(ctx context.Context, b ports.NodeBinding, f ports.Par
 			entry, err = n.Journal.ReserveCommand(c, ports.JournalEntry{Command: cmd, Fence: nf, LocalTaskID: ch.Task.ID, PreviousRunID: ch.RunID})
 			owned = err == nil
 			return err
-		})
+		}
+		err := n.withChild(ctx, f, false, false, false, reserve)
+		if err == nil && refreshNeeded {
+			// Re-read the fence, command and journal after releasing the transaction
+			// for the potentially slow probe. Replays above need no probe.
+			if err = n.refreshBeforeDispatch(ctx); err != nil {
+				return "", err
+			}
+			refreshed = true
+			err = n.withChild(ctx, f, false, false, false, reserve)
+		}
 		if err != nil {
 			return "", err
 		}
@@ -317,9 +332,13 @@ func (n *Node) launchChild(ctx context.Context, b ports.NodeBinding, f ports.Par
 			}
 			return "", contract.Error(ports.ErrRequestUnresolved, &ex.Child.Task.ID)
 		}
-		// Preparing the immutable workspace can take time. Recheck the PG owner
-		// and STOP, then synchronize the latest prefix before publishing admission.
-		if _, err = n.Parent.Backend.PrepareChild(ctx, ex); err != nil {
+		// Revalidate after journal reservation, before touching the checkout.
+		// Admission below checks the fence again after preparation.
+		err = n.withChild(ctx, f, false, false, false, func(c context.Context, _ ports.ParentSnapshot, current ports.ChildExecution) error {
+			_, err := n.Parent.Backend.PrepareChild(c, current)
+			return err
+		})
+		if err != nil {
 			return "", err
 		}
 		id, err := record.ID("run")
@@ -542,13 +561,23 @@ func (n *Node) SyncChildInput(ctx context.Context, b ports.NodeBinding, f ports.
 	})
 }
 
+// A placement snapshot is enough for observation and STOP. Changes to Git
+// state must also hold the original owner's execution grant for the effect.
+func withChildExecution[T any](ctx context.Context, n *Node, b ports.NodeBinding, f ports.ParentFence, integration bool, effect func(context.Context, ports.ParentSnapshot, ports.ChildExecution) (T, error)) (T, error) {
+	return withChildLock(ctx, n, b, f, func() (T, error) {
+		var result T
+		err := n.withChild(ctx, f, integration, false, false, func(c context.Context, p ports.ParentSnapshot, ex ports.ChildExecution) error {
+			var err error
+			result, err = effect(c, p, ex)
+			return err
+		})
+		return result, err
+	})
+}
+
 func (n *Node) IntegrateChild(ctx context.Context, b ports.NodeBinding, f ports.ParentFence) (ports.IntegrationManifest, error) {
-	return withChildLock(ctx, n, b, f, func() (ports.IntegrationManifest, error) {
+	return withChildExecution(ctx, n, b, f, true, func(ctx context.Context, p ports.ParentSnapshot, ex ports.ChildExecution) (ports.IntegrationManifest, error) {
 		var out ports.IntegrationManifest
-		p, ex, err := n.childView(ctx, b, f, true, false)
-		if err != nil {
-			return out, err
-		}
 		if ex.Child.State != "preparing" {
 			return out, contract.Error(ports.ErrStaleRequest, &ex.Child.Task.ID)
 		}
@@ -572,7 +601,7 @@ func (n *Node) IntegrateChild(ctx context.Context, b ports.NodeBinding, f ports.
 				return out, contract.Error(ports.ErrInvalidEvidence, &ex.Child.Task.ID)
 			}
 		}
-		out, err = n.Parent.Integration.Integrate(ctx, ex)
+		out, err := n.Parent.Integration.Integrate(ctx, ex)
 		if err != nil || ex.Child.Task.Kind != ports.FinalTask || *p.Definition.Integration == *p.Definition.FinalExecution {
 			return out, err
 		}
@@ -587,13 +616,8 @@ func (n *Node) IntegrateChild(ctx context.Context, b ports.NodeBinding, f ports.
 }
 
 func (n *Node) ExportChild(ctx context.Context, b ports.NodeBinding, f ports.ParentFence) (ports.DependencyProduct, error) {
-	return withChildLock(ctx, n, b, f, func() (ports.DependencyProduct, error) {
-		var out ports.DependencyProduct
-		p, ex, err := n.childView(ctx, b, f, false, false)
-		if err != nil {
-			return out, err
-		}
-		out, err = n.Parent.Backend.ExportChild(ctx, ex)
+	return withChildExecution(ctx, n, b, f, false, func(ctx context.Context, p ports.ParentSnapshot, ex ports.ChildExecution) (ports.DependencyProduct, error) {
+		out, err := n.Parent.Backend.ExportChild(ctx, ex)
 		if err != nil {
 			return out, err
 		}
@@ -697,24 +721,26 @@ func verifyParentCommand(cmd ports.ParentCommand, ex ports.ChildExecution, kind 
 func (n *Node) ResolveChild(ctx context.Context, b ports.NodeBinding, f ports.ParentFence, key ports.CommandID) (ports.IntegrationManifest, error) {
 	return withChildLock(ctx, n, b, f, func() (ports.IntegrationManifest, error) {
 		var out ports.IntegrationManifest
-		_, ex, err := n.childView(ctx, b, f, true, false)
-		if err != nil {
-			return out, err
-		}
 		cmd, err := n.Parent.Authority.ParentCommand(ctx, f.ParentID, key)
 		if err != nil {
-			return out, err
-		}
-		if err = verifyParentCommand(cmd, ex, ports.CommandResolve); err != nil {
 			return out, err
 		}
 		var args struct {
 			Commit ports.GitOID `json:"commit"`
 		}
-		if json.Unmarshal(cmd.Arguments, &args) != nil {
-			return out, contract.Error(ports.ErrInvalidEvidence, &ex.Child.Task.ID)
-		}
-		return n.Parent.Integration.ResolveIntegration(ctx, ex, args.Commit)
+		f.Effect = key
+		err = n.withChild(ctx, f, true, false, false, func(c context.Context, _ ports.ParentSnapshot, ex ports.ChildExecution) error {
+			if err := verifyParentCommand(cmd, ex, ports.CommandResolve); err != nil {
+				return err
+			}
+			if json.Unmarshal(cmd.Arguments, &args) != nil {
+				return contract.Error(ports.ErrInvalidEvidence, &ex.Child.Task.ID)
+			}
+			var e error
+			out, e = n.Parent.Integration.ResolveIntegration(c, ex, args.Commit)
+			return e
+		})
+		return out, err
 	})
 }
 
@@ -766,7 +792,10 @@ func (n *Node) memberControl(ctx context.Context, b ports.NodeBinding, f ports.P
 		}
 		var j *ports.JournalEntry
 		var issue bool
-		err = n.withChild(ctx, f, false, true, !reconcile, func(c context.Context, _ ports.ParentSnapshot, _ ports.ChildExecution) error {
+		if !reconcile {
+			f.Effect = id
+		}
+		err = n.withChild(ctx, f, false, reconcile, !reconcile, func(c context.Context, _ ports.ParentSnapshot, _ ports.ChildExecution) error {
 			var e error
 			j, e = n.Journal.ReadCommand(c, nf, cr)
 			if e != nil || j != nil {
@@ -797,7 +826,11 @@ func (n *Node) memberControl(ctx context.Context, b ports.NodeBinding, f ports.P
 		// A reconciliation also reserves an absent ID under the current fence.
 		// Its negative receipt prevents a delayed first RPC from issuing later.
 		if issue {
-			out, err = n.Parent.Runtime.ApplyMemberControl(ctx, ex, cmd)
+			err = n.withChild(ctx, f, false, false, false, func(c context.Context, _ ports.ParentSnapshot, current ports.ChildExecution) error {
+				var e error
+				out, e = n.Parent.Runtime.ApplyMemberControl(c, current, cmd)
+				return e
+			})
 		} else {
 			var receipt *ports.ControlReceipt
 			receipt, err = n.Parent.Runtime.ReconcileMemberControl(ctx, ex, cmd)

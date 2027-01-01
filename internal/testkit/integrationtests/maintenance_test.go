@@ -16,8 +16,8 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/cluster"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/gitops"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/postgres"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
@@ -49,6 +49,10 @@ func newMaintenanceNode(t *testing.T) *maintenanceFixture {
 }
 
 func newMaintenanceNodeAt(t *testing.T, node ports.NodeID) *maintenanceFixture {
+	return newMaintenanceSite(t, "fixture", node)
+}
+
+func newMaintenanceSite(t *testing.T, deployment ports.ClusterID, node ports.NodeID) *maintenanceFixture {
 	t.Helper()
 	requireGitIntegration(t)
 	f := &maintenanceFixture{localFixture: newLocal(t)}
@@ -66,7 +70,7 @@ func newMaintenanceNodeAt(t *testing.T, node ports.NodeID) *maintenanceFixture {
 	journal, err := sqlite.OpenNode(f.ctx, path, contract.Codec{}, false)
 	must(t, err)
 	t.Cleanup(func() { must(t, journal.Close()) })
-	binding, err := journal.BindNode(f.ctx, "fixture", node)
+	binding, err := journal.BindNode(f.ctx, deployment, node)
 	must(t, err)
 	h := &host.RuntimeHost{App: f.app, Queries: f.queries, Node: &binding}
 	launch := launchFunc{launch: func(ctx context.Context, p ports.RunPreparation) (ports.LaunchReceipt, error) {
@@ -278,11 +282,16 @@ func TestPGClusterMaintenancePublicEntrypoints(t *testing.T) {
 	must(t, os.WriteFile(config, []byte(`{
 		"cluster_id":"fixture","dsn_env":"ATO_CLUSTER_FIXTURE_DSN","stdio_principal":"fixture","allowed_hosts":["fixture.invalid"],
 		"nodes":{"edge":{"url":"https://node.invalid","token_env":"ATO_CLUSTER_FIXTURE_NODE_TOKEN","repositories":["demo"],"capacity":2}},
-		"principals":{"fixture":{"token_env":"ATO_SERVER_TOKEN_FIXTURE","scopes":["read","control","maintain"],"grants":{"edge":["demo"]}}}
+		"principals":{
+        "fixture":{"token_env":"ATO_SERVER_TOKEN_FIXTURE","scopes":["read","control","maintain"],"grants":{"edge":["demo"]}},
+        "human":{"token_env":"ATO_SERVER_TOKEN_HUMAN_TEST","scopes":["human"],"grants":{"edge":["demo"]}}
+        }
 	}`), 0600))
 	t.Setenv("ATO_CLUSTER_FIXTURE_DSN", pool.Config().ConnString())
 	t.Setenv("ATO_CLUSTER_FIXTURE_NODE_TOKEN", fixtureNodeToken)
 	t.Setenv("ATO_SERVER_TOKEN_FIXTURE", fixturePrincipalToken)
+	const humanToken = "synthetic-human-token-0123456789"
+	t.Setenv("ATO_SERVER_TOKEN_HUMAN_TEST", humanToken)
 	runCLI := func(action string, args ...string) envelope.Result {
 		t.Helper()
 		argv := append([]string{"cluster", action, "--config", config}, args...)
@@ -305,7 +314,7 @@ func TestPGClusterMaintenancePublicEntrypoints(t *testing.T) {
 	principals := map[ports.PrincipalID]auth.Principal{}
 	for _, actor := range []auth.Principal{
 		{Name: "fixture", Token: fixturePrincipalToken, Scopes: map[ports.Scope]bool{ports.ScopeRead: true, ports.ScopeControl: true, ports.ScopeMaintain: true}},
-		{Name: "human", Token: "synthetic-human-token-0123456789", Scopes: map[ports.Scope]bool{ports.ScopeHuman: true}},
+		{Name: "human", Token: humanToken, Scopes: map[ports.Scope]bool{ports.ScopeHuman: true}},
 		{Name: "reader", Token: "synthetic-reader-token-0123456789", Scopes: map[ports.Scope]bool{ports.ScopeRead: true}},
 		{Name: "elsewhere", Token: "synthetic-elsewhere-token-0123456789", Scopes: map[ports.Scope]bool{ports.ScopeMaintain: true}},
 	} {

@@ -27,6 +27,8 @@ const (
 	NoticeParentBlocked     NoticeKind = "parent_task_blocked"
 	NoticeParentInput       NoticeKind = "parent_task_waiting_input"
 	NoticeParentUnknown     NoticeKind = "parent_task_execution_unknown"
+	NoticeParentFollowUp    NoticeKind = "parent_task_follow_up"
+	NoticeFollowUp          NoticeKind = "controller_follow_up"
 
 	NoticePending     NoticeState = "pending"
 	NoticeClaimed     NoticeState = "claimed"
@@ -54,19 +56,73 @@ type ParentExceptionNotice struct {
 }
 
 type Notification struct {
-	ID         NoticeID
-	TaskID     TaskID
-	Kind       NoticeKind
-	DedupeKey  string
-	Target     *string // Private native session. Never in public trace or diagnostics.
-	Body       string  // Private.
-	Origin     SubmissionOrigin
-	Repository Repository
-	State      NoticeState
-	ReceiptID  *string
-	Reason     *ErrorCode
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	ID          NoticeID
+	TaskID      TaskID
+	Kind        NoticeKind
+	RelatedKind NoticeKind `json:",omitempty"`
+	DedupeKey   string
+	Target      *string // Private native session. Never in public trace or diagnostics.
+	Body        string  // Private.
+	Origin      SubmissionOrigin
+	Repository  Repository
+	State       NoticeState
+	ReceiptID   *string
+	Reason      *ErrorCode
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+	Category    NoticeCategory `json:"-"` // Recorded in the local enqueue event when kind alone is ambiguous.
+}
+
+type NoticeCategory string
+
+const (
+	NoticeDecisionCategory     NoticeCategory = "decision"
+	NoticeExceptionCategory    NoticeCategory = "exception"
+	NoticeDeliveryCategory     NoticeCategory = "delivery"
+	NoticeProgressCategory     NoticeCategory = "progress"
+	NoticeUnclassifiedCategory NoticeCategory = "unclassified"
+)
+
+type NoticeStage string
+type NoticeStep string
+type NoticePush string
+
+const (
+	NoticeRunFinished  NoticeStage = "run_finished"
+	NoticeMemberPassed NoticeStage = "member_passed"
+	NoticeParentPassed NoticeStage = "parent_passed"
+
+	NoticeStepPassed     NoticeStep = "passed"
+	NoticeStepFailed     NoticeStep = "failed"
+	NoticeStepPending    NoticeStep = "pending"
+	NoticeStepUnverified NoticeStep = "unverified"
+
+	NoticePushSent       NoticePush = "pushed"
+	NoticePushObserved   NoticePush = "observed"
+	NoticePushSkipped    NoticePush = "skipped"
+	NoticePushUnverified NoticePush = "unverified"
+)
+
+type NoticeOutcome struct {
+	Stage          NoticeStage `json:"stage"`
+	Product        ProductID   `json:"product_id,omitempty"`
+	Checks         NoticeStep  `json:"host_checks,omitempty"`
+	CheckAttempt   Attempt     `json:"check_attempt,omitempty"`
+	Review         NoticeStep  `json:"review,omitempty"`
+	Manual         NoticeStep  `json:"manual_acceptance,omitempty"`
+	ManualCount    int         `json:"manual_count,omitempty"`
+	Commit         NoticeStep  `json:"commit,omitempty"`
+	CommitID       GitOID      `json:"commit_id,omitempty"`
+	Landed         NoticeStep  `json:"local_landing,omitempty"`
+	LandingTarget  string      `json:"landing_target,omitempty"`
+	LandingHead    GitOID      `json:"landing_head,omitempty"`
+	LandingEvent   EventID     `json:"landing_event,omitempty"`
+	Push           NoticePush  `json:"push,omitempty"`
+	RemoteTargets  int         `json:"remote_targets,omitempty"`
+	RemoteVerified int         `json:"remote_verified,omitempty"`
+	RemoteMissing  int         `json:"remote_not_contained,omitempty"`
+	RemoteAbsent   int         `json:"remote_target_absent,omitempty"`
+	Update         EventID     `json:"update,omitempty"` // Latest material delivery observation for this product.
 }
 
 type NoticeClaim struct {
@@ -74,6 +130,11 @@ type NoticeClaim struct {
 	Token     string
 	Binding   SHA256
 	ExpiresAt time.Time
+
+	// Observer policy rechecked immediately before Begin.
+	ProgressModeSource string
+	Mode               NotificationMode
+	StallInterval      time.Duration
 }
 
 type ParentNoticeWitness struct {
@@ -174,6 +235,69 @@ type InterventionDelivery struct {
 	RouteID     string      `json:"route_id,omitempty"`
 }
 
+type FollowThroughState string
+
+const (
+	FollowPending    FollowThroughState = "pending_confirmation"
+	FollowClaimed    FollowThroughState = "claimed"
+	FollowDiagnosing FollowThroughState = "diagnosing"
+	FollowRecovering FollowThroughState = "recovering"
+	FollowWaiting    FollowThroughState = "waiting_user"
+	FollowResolved   FollowThroughState = "resolved"
+	FollowSuperseded FollowThroughState = "superseded"
+)
+
+// NoticeFollowThrough projects handling evidence for one authority occurrence.
+// Delivery remains independent of the controller's explicit acknowledgment.
+type NoticeFollowThrough struct {
+	ExecutionBinding
+	ParentID      *TaskID                  `json:"parent_task_id,omitempty"`
+	Epoch         *Epoch                   `json:"control_epoch,omitempty"`
+	ID            string                   `json:"occurrence_id"`
+	State         FollowThroughState       `json:"state"`
+	Responsible   ExecutionResponsible     `json:"responsible"`
+	Reason        ErrorCode                `json:"reason,omitempty"`
+	Since         *time.Time               `json:"since,omitempty"`
+	ClaimedAt     *time.Time               `json:"claimed_at,omitempty"`
+	ProgressAt    *time.Time               `json:"progress_at,omitempty"`
+	Delivery      *InterventionDelivery    `json:"delivery,omitempty"`
+	Reminder      *InterventionDelivery    `json:"reminder,omitempty"`
+	Recovery      *NoticeRecovery          `json:"recovery,omitempty"`
+	Resolution    *ExecutionProductBinding `json:"resolution,omitempty"`
+	WatchdogAlert string                   `json:"watchdog_alert_id,omitempty"`
+	Current       bool                     `json:"current"`
+	// Read-time evidence for filtering a lagging cluster checkpoint.
+	AnsweredQuestions []RequestID `json:"-"`
+}
+
+type NoticeRecovery struct {
+	State     string     `json:"state"`
+	Reason    ErrorCode  `json:"reason,omitempty"`
+	Failures  int        `json:"failures"`
+	Limit     int        `json:"limit"`
+	Remaining int        `json:"remaining_attempts"`
+	Next      *time.Time `json:"next_retry_at,omitempty"`
+	Event     EventID    `json:"dispatch_event_id,omitempty"`
+}
+
+type MemberNoticeRecovery struct {
+	Run        RunID          `json:"run_id"`
+	Generation Generation     `json:"generation"`
+	Receipt    NoticeRecovery `json:"receipt"`
+}
+
+type FollowThroughAction string
+
+const (
+	FollowTakeover FollowThroughAction = "claim"
+	FollowDiagnose FollowThroughAction = "diagnose"
+)
+
+type FollowThroughReceipt struct {
+	Action     FollowThroughAction
+	Occurrence string
+}
+
 type WatchdogSample struct {
 	Revision   Revision
 	Task       TaskBinding
@@ -213,6 +337,8 @@ const (
 	NotificationQuiet   NotificationMode = "quiet"
 	NotificationNormal  NotificationMode = "normal"
 	NotificationVerbose NotificationMode = "verbose"
+
+	NotificationLegacyDefault = "legacy_default"
 
 	NotificationModeSuppressed ErrorCode = "NOTIFICATION_MODE_SUPPRESSED"
 )

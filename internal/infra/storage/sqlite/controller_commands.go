@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
@@ -55,6 +56,54 @@ func (tx controllerTx) pending(id ports.TaskID) (*ports.CommandRecord, error) {
 	}
 	return &cmd, nil
 }
+
+// LifecycleRunTask resolves only controller-acknowledged run bindings. Never
+// guess a task from a node journal or a caller-provided execution-site alias.
+func (s *Controller) LifecycleRunTask(ctx context.Context, run ports.RunID) (id ports.TaskID, err error) {
+	if !contract.ValidID(string(run), "run") {
+		return "", record.Error(ports.ErrInvalidID)
+	}
+	err = s.transaction(ctx, false, func(tx controllerTx) error {
+		query := `SELECT task FROM commands WHERE state=?1 AND json_extract(body,'$.Result.data.run_id')=?2`
+		migrated, err := migrationTableExists(ctx, tx.Tx, "legacy_run_bindings")
+		if err != nil {
+			return err
+		}
+		if migrated {
+			query += " UNION SELECT task FROM legacy_run_bindings WHERE run=?2"
+		}
+		rows, err := tx.QueryContext(ctx, "SELECT DISTINCT task FROM ("+query+") LIMIT 2", ports.CommandAcknowledged, run)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			if id != "" {
+				return record.Error(ports.ErrInvalidEvidence)
+			}
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if id == "" {
+			return record.Error(ports.ErrNotFound)
+		}
+		return nil
+	})
+	return
+}
+
+func (s *Controller) LifecycleCommandRun(ctx context.Context, id ports.TaskID, command ports.CommandID) (run ports.RunID, err error) {
+	err = s.transaction(ctx, false, func(tx controllerTx) error {
+		return tx.QueryRowContext(ctx, `SELECT COALESCE(json_extract(body,'$.Result.data.run_id'),'') FROM commands
+			WHERE task=? AND id=?`, id, command).Scan(&run)
+	})
+	return
+}
+
 func (s *Controller) PendingCommand(ctx context.Context, id ports.TaskID) (out *ports.CommandRecord, err error) {
 	err = s.transaction(ctx, false, func(tx controllerTx) error {
 		out, err = tx.pending(id)
@@ -99,14 +148,11 @@ func (s *Controller) queue(tx controllerTx, t controlTask, k ports.CommandKind, 
 	// for replay without scheduling an effect or advancing the task fence.
 	if k == ports.CommandStop && t.Status == "completed" {
 		c.State = ports.CommandAcknowledged
-		result, err := record.JSON(ports.Envelope[map[string]any]{
-			SchemaVersion: ports.EnvelopeVersion, OK: true,
-			Data: &map[string]any{"stop_acknowledged": true, "local_task_id": t.Placement.LocalTaskID},
-		})
+		result, err := record.StopAcknowledgement(t.Placement.LocalTaskID)
 		if err != nil {
 			return c, err
 		}
-		c.Result = record.Document(result)
+		c.Result = result
 	}
 	canonical, e := s.canonical(map[string]any{"task_id": t.Task.ID, "kind": k, "version": t.Version, "payload": payload})
 	if e != nil {
@@ -188,9 +234,36 @@ func (s *Controller) admitCommand(ctx context.Context, a ports.ClusterAdmission)
 		if e != nil {
 			return e
 		}
-		cmd, e := s.queue(tx, t, a.Kind, i.Caller.Principal, payload)
+		if a.Kind == ports.CommandSubmit && s.embedded != "" && t.Placement.Node.Node == s.embedded && t.Spec.Base == contract.WorkspaceBase {
+			if e = s.seedMaterials(tx, t.ClusterTask, i.Caller); e != nil {
+				return e
+			}
+		}
+		if record.RequiresDecisionGrant(a.Kind) {
+			if e = s.requireCommandGrant(tx, i.Caller.Principal, a.Kind, t.Placement.Node.Node, t.Placement.Repo); e != nil {
+				return e
+			}
+		}
+		var cmd ports.CommandRecord
+		if a.Kind == ports.CommandResume && t.QueuedVersion != "" {
+			// Resume wakes the original submit. A second launch command would
+			// start an additional run after the first one settles.
+			pending, err := tx.pending(t.Task.ID)
+			if err != nil {
+				return err
+			}
+			if pending == nil || pending.Kind != ports.CommandSubmit || pending.State != ports.CommandPending || pending.Sequence != int64(t.Followup.Sequence) {
+				return record.Error(ports.ErrStateCorrupt)
+			}
+			cmd = *pending
+		} else {
+			cmd, e = s.queue(tx, t, a.Kind, i.Caller.Principal, payload)
+		}
 		if e != nil {
 			return e
+		}
+		if t.Followup != nil && a.Kind == ports.CommandSubmit {
+			t.Followup.Sequence = ports.EventID(cmd.Sequence)
 		}
 		if cmd.State == ports.CommandPending {
 			if e = tx.save(t); e != nil {
@@ -205,13 +278,22 @@ func (s *Controller) admitCommand(ctx context.Context, a ports.ClusterAdmission)
 		if e != nil {
 			return e
 		}
-		result, e := record.JSON(map[string]any{"task_id": t.Task.ID, "command_id": cmd.ID, "operation": cmd.Kind, "role": "standalone", "backend": "cluster",
+		details := map[string]any{"task_id": t.Task.ID, "command_id": cmd.ID, "operation": a.Kind, "role": "standalone", "backend": "cluster",
 			"parent_task_id": nil, "execution_node_id": t.Placement.Node.Node, "dispatch": cmd.State, "cluster_id": s.Cluster, "node_id": t.Placement.Node.Node,
-			"local_task_id": t.Placement.LocalTaskID, "base_commit": t.Spec.Base, "execution_id": execution, "spec_sha256": t.Spec.Digest, "effective": preview})
+			"local_task_id": t.Placement.LocalTaskID, "base_commit": t.Spec.Base, "execution_id": execution, "spec_sha256": t.Spec.Digest, "effective": preview}
+		if t.Followup != nil && a.Kind == ports.CommandSubmit {
+			details["dispatch"] = "queued"
+			details["after_task_id"] = t.Followup.After
+			details["sequence"] = cmd.Sequence
+		}
+		result, e := record.JSON(details)
 		if e != nil {
 			return e
 		}
 		if e = tx.saveRequest(i, result); e != nil {
+			return e
+		}
+		if e = record.BindSubmissionRoute(a, tx.exec); e != nil {
 			return e
 		}
 		if e = tx.bindIngress(t.Task, &cmd.ID); e != nil {
@@ -236,7 +318,8 @@ func (s *Controller) submit(tx controllerTx, a ports.ClusterAdmission) (controlT
 		return empty, e
 	}
 	n, e := s.capacity(tx, f.Placement.Node)
-	if e != nil {
+	// A queued submission holds no slot. Readiness and binding still apply.
+	if e != nil && !(a.After != "" && ports.Is(e, ports.ErrNodeCapacity)) {
 		return empty, e
 	}
 	repo, ok := n.repos[f.Placement.Repo]
@@ -338,6 +421,20 @@ func (s *Controller) land(tx controllerTx, t controlTask, binding ports.TaskBind
 	return payload, nil
 }
 
+// AnswerTarget recovers the original routing of a CLI request after the
+// question has closed. Admission still checks the request digest and grants.
+func (s *Controller) AnswerTarget(ctx context.Context, actor ports.PrincipalID, key ports.RequestKey) (id ports.TaskID, err error) {
+	err = s.transaction(ctx, false, func(tx controllerTx) error {
+		e := tx.QueryRowContext(ctx, `SELECT json_extract(data,'$.task_id') FROM receipts
+			WHERE principal=? AND operation=? AND key=?`, actor, ports.OpAnswer, key).Scan(&id)
+		if e == sql.ErrNoRows {
+			return nil
+		}
+		return e
+	})
+	return
+}
+
 // ReadSettledDecision returns only node-acknowledged decision receipts.
 func (s *Controller) ReadSettledDecision(ctx context.Context, task ports.TaskID, parent *ports.TaskID, occurrence string) (out *ports.DecisionReceipt, err error) {
 	err = s.transaction(ctx, false, func(tx controllerTx) error {
@@ -366,8 +463,8 @@ func (s *Controller) ReadSettledDecision(ctx context.Context, task ports.TaskID,
 
 func (tx controllerTx) bindDecision(t controlTask, args map[string]ports.JSONDocument) error {
 	occurrence := record.Get[string](args, "occurrence_id")
-	if occurrence == "" {
-		return nil
+	if occurrence == "" || record.Get[ports.ProductID](args, "product_id") != "" {
+		return record.BindStandaloneAcceptance(t.ClusterTask, args)
 	}
 	var snapshot *ports.DecisionOccurrence
 	if len(t.snapshot()) != 0 {
@@ -398,11 +495,25 @@ func (s *Controller) admit(tx controllerTx, a ports.ClusterAdmission) (controlTa
 	payload := json.RawMessage("{}")
 	if a.Kind == ports.CommandSubmit {
 		t, e := s.submit(tx, a)
+		if e == nil {
+			e = s.bindLocalLink(tx, a, &t)
+		}
 		return t, payload, e
 	}
 	t, e := s.task(tx, a.Task.ID)
 	if e != nil {
 		return empty, nil, e
+	}
+	if a.Kind != ports.CommandStop {
+		if t.QueuedVersion != "" {
+			if a.Kind != ports.CommandResume || t.Placement.Reserved {
+				return empty, nil, record.Error(ports.ErrBusy)
+			}
+			return s.resumeFollowup(tx, a, t)
+		}
+		if e = tx.activeStandalone(t.Task.ID); e != nil {
+			return empty, nil, e
+		}
 	}
 	if a.Kind == ports.CommandLand {
 		payload, e := s.land(tx, t, a.Task, a.Request)
@@ -493,14 +604,8 @@ func (s *Controller) admit(tx controllerTx, a ports.ClusterAdmission) (controlTa
 			return empty, nil, e
 		}
 		var snapshot record.ClusterObservation
-		var checkout struct {
-			State string `json:"worktree_state"`
-		}
-		if len(t.snapshot()) == 0 || json.Unmarshal(t.snapshot(), &checkout) != nil || checkout.State == "removed" {
-			return empty, nil, record.Error(ports.ErrNotResumable)
-		}
 		if t.Placement.Reserved || p != nil || (t.Status != "stopped" && t.Status != "blocked" && t.Status != "waiting_input") ||
-			json.Unmarshal(t.snapshot(), &snapshot) != nil || snapshot.Execution.State != "idle" || !snapshot.Execution.Verified || (len(snapshot.Pending) != 0 && string(snapshot.Pending) != "null" && string(snapshot.Pending) != "[]") {
+			json.Unmarshal(t.snapshot(), &snapshot) != nil || !snapshot.Resumable() {
 			return empty, nil, record.Error(ports.ErrNotResumable)
 		}
 		if expected != nil {
@@ -523,6 +628,7 @@ func (s *Controller) admit(tx controllerTx, a ports.ClusterAdmission) (controlTa
 			return empty, nil, record.Error(ports.ErrBusy)
 		}
 		t.Version++
+		t.QueuedVersion = ""
 		t.Desired, t.Status = "stop", "stop_requested"
 		e = tx.exec(`UPDATE commands SET state='superseded' WHERE task=? AND
  state='pending' AND kind IN ('submit','resume','stop','recover','recheck','cleanup','ask','set_reviewer')`, t.Task.ID)

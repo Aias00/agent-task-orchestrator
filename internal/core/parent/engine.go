@@ -10,6 +10,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task/notice"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
@@ -203,8 +204,26 @@ func (e *Engine) observeCurrent(ctx context.Context, c *checkpoint, name string,
 	}
 	saveActionObservation(n, ch, r)
 	saveWorkerActivity(n, ch, r)
+	delete(n, "notice_check")
+	if check := record.Get[ports.MemberNoticeCheck](reportFields(r), "notice_check"); noticeCheckBinds(check, ch, r) {
+		_ = n.Set("notice_check", check)
+	}
 	_ = n.Set("run_id", run.Binding.RunID)
+	delete(n, "notice_transport_recovery")
+	if recovery := notice.TransportRecovery(run); recovery != nil {
+		_ = n.Set("notice_transport_recovery", ports.MemberNoticeRecovery{
+			Run: run.Binding.RunID, Generation: ch.Generation, Receipt: *recovery,
+		})
+	}
 	archiveWorktreeResume(n)
+	delete(n, "notice_evidence")
+	if r.State == "blocked" {
+		if facts := notice.RunFacts(run, run.Reason); facts.Reason != "" {
+			_ = n.Set("notice_evidence", notice.Observation{
+				Run: run.Binding.RunID, Generation: ch.Generation, Evidence: facts,
+			})
+		}
+	}
 	delete(n, "host_check_guidance")
 	if g := r.HostCheck; g.BindsRun(&run.Binding.RunID) && g.Phase != "" {
 		_ = n.Set("host_check_guidance", g.Summary())

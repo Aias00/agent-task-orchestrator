@@ -3,7 +3,9 @@ package runtime
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -13,25 +15,28 @@ import (
 )
 
 type retryStage struct {
-	Category             string  `json:"category"`
-	MaxAttempts          int     `json:"max_attempts"`
-	ExecutionFailures    int     `json:"execution_failures"`
-	MaxExecutionFailures int     `json:"max_execution_failures"`
-	VerificationFailures int     `json:"verification_failures"`
-	ReviewReworks        int     `json:"review_rework_rounds"`
-	MaxReviewRounds      int     `json:"max_review_rounds"`
-	Streak               int     `json:"no_progress_streak"`
-	MaxNoProgress        int     `json:"max_no_progress"`
-	Progress             bool    `json:"progress_made"`
-	RepeatedKind         *string `json:"repeated_kind"`
-	RepeatedItems        any     `json:"repeated_items"`
+	// Last comparison of distinct review blocker keys. An absent key is not
+	// proof that the corresponding requirement has passed.
+	ReviewDelta          *ports.ReviewBlockerDelta `json:"review_blockers,omitempty"`
+	Category             string                    `json:"category"`
+	MaxAttempts          int                       `json:"max_attempts"`
+	ExecutionFailures    int                       `json:"execution_failures"`
+	MaxExecutionFailures int                       `json:"max_execution_failures"`
+	VerificationFailures int                       `json:"verification_failures"`
+	ReviewReworks        int                       `json:"review_rework_rounds"`
+	MaxReviewRounds      int                       `json:"max_review_rounds"`
+	Streak               int                       `json:"no_progress_streak"`
+	MaxNoProgress        int                       `json:"max_no_progress"`
+	Progress             bool                      `json:"progress_made"`
+	RepeatedKind         *string                   `json:"repeated_kind"`
+	RepeatedItems        any                       `json:"repeated_items"`
 }
 
 type retryTrack struct {
 	retryStage
 	signature string
 	phase     string
-	blockers  map[task.StallBlocker]bool
+	blockers  map[task.StallBlocker]map[[32]byte]struct{}
 }
 
 type repeatedBlocker struct {
@@ -80,18 +85,32 @@ func (s *retryTrack) repeat(phase string, items any) {
 }
 
 func (s *retryTrack) reviewFailure(findings []ports.Finding) {
-	current := make(map[task.StallBlocker]bool)
+	current := make(map[task.StallBlocker]map[[32]byte]struct{})
 	for _, f := range findings {
 		if f.Severity == "blocker" {
 			key := task.ReviewBlockerKey(task.StallBlocker{File: f.File, Category: f.Category, Title: f.Title})
-			current[key] = true
+			if current[key] == nil {
+				current[key] = make(map[[32]byte]struct{})
+			}
+			// Compare distinct evidence per key independent of reviewer order. Only
+			// the count crosses the runtime boundary, never the evidence or digest.
+			if text := strings.TrimSpace(f.Evidence); text != "" {
+				current[key][sha256.Sum256([]byte(text))] = struct{}{}
+			}
 		}
 	}
 	var remaining []task.StallBlocker
-	for key := range s.blockers {
-		if current[key] {
+	changed := 0
+	for key, prior := range s.blockers {
+		if next, ok := current[key]; ok {
+			if len(prior) > 0 && len(next) > 0 && !maps.Equal(prior, next) {
+				changed++
+			}
 			remaining = append(remaining, key)
 		}
+	}
+	if s.blockers != nil {
+		s.ReviewDelta = &ports.ReviewBlockerDelta{EvidenceChanged: changed, New: len(current) - len(remaining), Repeated: len(remaining), NoLongerReported: len(s.blockers) - len(remaining)}
 	}
 	if len(remaining) == 0 || len(remaining) != len(s.blockers) {
 		s.progress()
@@ -170,19 +189,25 @@ func (r *execution) stageDocument(state string) (ports.JSONDocument, error) {
 	if state == "running" && r.stage == "verify" && r.goTestKey != nil {
 		activityKey = r.goTestKey.Public().(ed25519.PublicKey)
 	}
+	var evidence *ports.NoticeEvidence
+	if state == "blocked" && r.noticeEvidence.Reason != "" {
+		evidence = &r.noticeEvidence
+	}
 	return document(struct {
 		retryStage
-		Stage     string           `json:"stage_id"`
-		Turn      ports.Attempt    `json:"turn"`
-		Attempts  ports.Attempt    `json:"attempts"`
-		State     string           `json:"state"`
-		Steps     []map[string]any `json:"steps"`
-		Remaining []string         `json:"remaining_stage_ids"`
-		Elapsed   float64          `json:"elapsed_seconds"`
-		Policy    string           `json:"execution_policy"`
-		Deadline  *float64         `json:"execution_deadline"`
-		GoTestKey []byte           `json:"go_test_activity_key,omitempty"`
-	}{stage, r.stage, r.binding.Attempt, r.binding.Attempt, state,
+		Evidence  *ports.NoticeEvidence `json:"notice_evidence,omitempty"`
+		Recovery  *ports.NoticeRecovery `json:"transport_recovery,omitempty"`
+		Stage     string                `json:"stage_id"`
+		Turn      ports.Attempt         `json:"turn"`
+		Attempts  ports.Attempt         `json:"attempts"`
+		State     string                `json:"state"`
+		Steps     []map[string]any      `json:"steps"`
+		Remaining []string              `json:"remaining_stage_ids"`
+		Elapsed   float64               `json:"elapsed_seconds"`
+		Policy    string                `json:"execution_policy"`
+		Deadline  *float64              `json:"execution_deadline"`
+		GoTestKey []byte                `json:"go_test_activity_key,omitempty"`
+	}{stage, evidence, r.recovery, r.stage, r.binding.Attempt, r.binding.Attempt, state,
 		[]map[string]any{{"stage_id": r.stage, "step_id": step, "state": state, "attempts": r.binding.Attempt}},
 		[]string{}, time.Since(r.started).Seconds(), ports.ObserverOnly, nil, activityKey})
 }

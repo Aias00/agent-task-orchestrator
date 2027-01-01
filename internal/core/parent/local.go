@@ -340,6 +340,9 @@ func (b LocalBackend) QueryChild(ctx context.Context, ex ports.ChildExecution) (
 		if err != nil || state != "running" {
 			return report, err
 		}
+		if report, err = withNoticeCheck(report, status.Execution.CheckProgress); err != nil {
+			return report, err
+		}
 		return b.withWorkerActivity(ctx, t, report)
 	}
 	if !idle || r.State != ports.RunSettled {

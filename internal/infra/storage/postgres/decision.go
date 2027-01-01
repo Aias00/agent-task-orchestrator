@@ -42,8 +42,8 @@ func (s *Store) ReadSettledDecision(ctx context.Context, id ports.TaskID, parent
 // a previously issued occurrence into an unbound approval.
 func (s *Store) bindStandaloneDecision(ctx context.Context, tx pgx.Tx, t clusterRow, args map[string]ports.JSONDocument) error {
 	occurrence := record.Get[string](args, "occurrence_id")
-	if occurrence == "" {
-		return nil
+	if occurrence == "" || record.Get[ports.ProductID](args, "product_id") != "" {
+		return record.BindStandaloneAcceptance(t.ClusterTask, args)
 	}
 	var snapshot *ports.DecisionOccurrence
 	if len(t.snapshot) != 0 {

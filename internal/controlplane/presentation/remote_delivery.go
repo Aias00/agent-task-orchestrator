@@ -7,24 +7,26 @@ import (
 
 // ManualAcceptanceState classifies the manual acceptance dimension separately
 // from execution completion and target-branch delivery observation.
-func ManualAcceptanceState(row ports.TaskRecord) string {
-	hasManual := false
-	for _, criterion := range row.Spec.Contract.Acceptance {
-		if criterion.Kind == ports.ManualCriterion {
-			hasManual = true
-			break
-		}
-	}
-	if !hasManual {
+func ManualAcceptanceState(row ports.TaskRecord, active *ports.RunRecord) string {
+	if !task.HasManualCriteria(row.Spec) {
 		return "not_required"
 	}
-	if task.ManualActionPending(row) || task.NeedsManualAcceptance(string(row.Summary.State), row.Summary.Blocker) {
+	if task.NeedsManualAcceptance(string(row.Summary.State), row.Summary.Blocker) {
 		return "pending"
 	}
-	if row.Summary.State == "completed" {
-		return "accepted"
+	if row.Summary.State != "completed" || row.Summary.Blocker != nil || row.Stop || active == nil || active.Stop ||
+		active.State != ports.RunSettled || active.Binding.Task.ID != row.Summary.Task.ID ||
+		!task.StandaloneDecisionRunMatches(row, active.Binding.RunID) ||
+		row.Product.Run.RunID != active.Binding.RunID && active.Kind != ports.RunHostGit {
+		return "unknown"
 	}
-	return "unknown"
+	if task.ManualDecisionPending(row, active.Binding.RunID) {
+		return "pending"
+	}
+	if task.ManualActionPending(row) {
+		return "unknown"
+	}
+	return "accepted"
 }
 
 // BuildDeliveryReminders projects stored remote_delivery receipts into

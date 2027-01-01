@@ -311,6 +311,7 @@ func (e *Engine) ControlLeased(ctx context.Context, lease ports.TaskLease, ctl C
 	if ctl.Command != "" && record.Get[ports.CommandID](c.state, "last_dag_control") == ctl.Command {
 		return nil
 	}
+	c.command = ctl.Command
 	if err := e.prepareControl(ctx, c, ctl); err != nil {
 		return err
 	}

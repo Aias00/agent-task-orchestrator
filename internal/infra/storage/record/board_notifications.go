@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
 
@@ -26,7 +28,10 @@ type NotificationQuery struct {
 }
 
 type NotificationLedger struct {
-	Run func(context.Context, bool, func(NotificationQuery) error) error
+	// The desktop task policy is part of the same transaction as first
+	// materialization and the transition to a durable send intent.
+	FailureMuted func(NotificationQuery, ports.BoardNotice) (bool, error)
+	Run          func(context.Context, bool, func(NotificationQuery) error) error
 }
 
 var _ ports.BoardNotificationStore = NotificationLedger{}
@@ -48,6 +53,40 @@ func PostgresNotificationSQL(query string) string {
 
 const routeColumns = "id,owner,root_id,task_id,channel,target,events,revoked"
 const maxNotificationPageSize = 100
+
+// BindSubmissionRoute runs in the admission transaction, before publishing
+// the command. The private thread reference stays in the delivery ledger.
+func BindSubmissionRoute(a ports.ClusterAdmission, exec func(string, ...any) error) error {
+	if a.Kind != ports.CommandSubmit || a.SubmissionTarget == nil {
+		return nil
+	}
+	if a.Request.Caller.Origin != ports.OriginCLI || a.BusinessOrigin != "codex" || a.Request.Caller.Principal == "" || a.Task.ID == "" {
+		return Error(ports.ErrBindingChanged)
+	}
+	return bindOriginRoute(a.Task.ID, a.Task.ID, a.Request.Caller.Principal, *a.SubmissionTarget, exec)
+}
+
+// The workflow outbox already owns member exceptions at the original
+// destination. The root subscription also observes the final settlement
+// and terminal state, which never produce an exception outbox row.
+func BindParentRoute(p Parent, exec func(string, ...any) error) error {
+	origin := p.noticeOrigin()
+	if origin.Kind != "codex" || origin.SessionID == nil {
+		return nil
+	}
+	return bindOriginRoute(p.Task.ID, p.Task.ID, p.Task.Owner, *origin.SessionID, exec)
+}
+
+func bindOriginRoute(root, id ports.TaskID, owner ports.PrincipalID, target string, exec func(string, ...any) error) error {
+	events, err := JSON([]ports.BoardNoticeKind{ports.BoardNoticeQuestion, ports.BoardNoticeAcceptance,
+		ports.BoardNoticeBlocked, ports.BoardNoticeFailed, ports.BoardNoticeStalled, ports.BoardNoticeCompleted, ports.BoardNoticeStopped})
+	if err != nil {
+		return err
+	}
+	return exec("INSERT INTO notification_routes("+routeColumns+") VALUES(?,?,?,?,?,?,?,false)",
+		contract.SubmissionRouteID(id), owner, root, id, ports.ChannelCodex,
+		strings.ToLower(target), events)
+}
 
 func scanNotificationRoute(row interface{ Scan(...any) error }) (out ports.NotificationRoute, err error) {
 	var events string
@@ -182,6 +221,27 @@ func scanBoardNotice(row interface{ Scan(...any) error }) (out ports.BoardNotice
 	return
 }
 
+func (s NotificationLedger) suppressFailure(q NotificationQuery, n ports.BoardNotice) (bool, error) {
+	if s.FailureMuted == nil || n.RouteID != contract.SubmissionRouteID(n.TaskID) || n.Kind != ports.BoardNoticeFailed && n.Kind != ports.BoardNoticeBlocked {
+		return false, nil
+	}
+	muted, err := s.FailureMuted(q, n)
+	if err != nil || !muted {
+		return false, err
+	}
+	// Only pending rows can move. A committed intent may already have
+	// crossed the channel boundary and must retain its original attempt.
+	n.DeliveryIssue = ports.TaskFailureMuted
+	n.State = ports.BoardNoticeCancelled
+	n.UpdatedAt = new(time.Now().UTC())
+	doc, err := JSON(n)
+	if err != nil {
+		return false, err
+	}
+	_, err = q.Exec("UPDATE notification_outbox SET state='cancelled',event=? WHERE id=? AND route_id=? AND state='pending'", doc, n.ID, n.RouteID)
+	return true, err
+}
+
 func (s NotificationLedger) PutBoardNotice(ctx context.Context, event ports.BoardNotice) (out ports.BoardNotice, err error) {
 	now := Time(Now())
 	event.UpdatedAt = &now
@@ -200,6 +260,9 @@ func (s NotificationLedger) PutBoardNotice(ctx context.Context, event ports.Boar
 		_, err := q.Exec(`INSERT INTO notification_outbox(`+noticeColumns+`)
 			VALUES(?,?,?,'pending','','') ON CONFLICT(id) DO NOTHING`, event.ID, event.RouteID, doc)
 		if err != nil {
+			return err
+		}
+		if _, err = s.suppressFailure(q, event); err != nil {
 			return err
 		}
 		out, err = scanBoardNotice(q.Row("SELECT "+noticeColumns+" FROM notification_outbox WHERE route_id=? AND id=?", event.RouteID, event.ID))
@@ -243,9 +306,21 @@ func (s NotificationLedger) AdvanceBoardNotice(ctx context.Context, old, next po
 		return false, err
 	}
 	err = s.Run(ctx, true, func(q NotificationQuery) error {
-		if next.State == ports.BoardNoticeUncertain {
+		expire := old.State == ports.BoardNoticePending && next.State == ports.BoardNoticeCancelled && next.DeliveryIssue == ports.CompletionExpired
+		if expire || next.State == ports.BoardNoticeUncertain || next.State == ports.BoardNoticePending && next.DeliveryIssue != old.DeliveryIssue {
 			n, err := q.Exec("UPDATE notification_routes SET revoked=false WHERE id=? AND revoked=false", old.RouteID)
 			if err != nil || n == 0 {
+				return err
+			}
+			// An expired completion cannot become an ordinary send after
+			// settings change or a destination check races a queue sweep.
+			current, err := scanBoardNotice(q.Row("SELECT "+noticeColumns+" FROM notification_outbox WHERE route_id=? AND id=?", old.RouteID, old.ID))
+			if err != nil || current.DeliveryIssue != old.DeliveryIssue {
+				return err
+			}
+		}
+		if next.State == ports.BoardNoticeUncertain {
+			if suppressed, err := s.suppressFailure(q, old); suppressed || err != nil {
 				return err
 			}
 			if next.Incident != "" {
@@ -272,6 +347,18 @@ func (s NotificationLedger) AdvanceBoardNotice(ctx context.Context, old, next po
 			WHERE id=? AND route_id=? AND state=? AND attempt=? AND receipt=?`,
 			next.State, next.Attempt, next.Receipt, doc, old.ID, old.RouteID, old.State, old.Attempt, old.Receipt)
 		ok = changed == 1
+		if err == nil && ok && expire {
+			// Keep disposition and summary work in the same commit. A restart
+			// before queue acquisition finds the exact same unsent summary.
+			queued := next
+			queued.ID, queued.SummaryOf, queued.State = contract.ExpirySummaryID(old.ID), old.ID, ports.BoardNoticePending
+			raw, err := JSON(queued)
+			if err != nil {
+				return err
+			}
+			_, err = q.Exec("INSERT INTO notification_outbox("+noticeColumns+") VALUES(?,?,?,'pending','','')", queued.ID, queued.RouteID, raw)
+			return err
+		}
 		if err == nil && !ok && next.State == ports.BoardNoticeUncertain && next.Incident != "" {
 			return Error(ports.ErrRequestConflict)
 		}
@@ -294,6 +381,28 @@ func boardIncidentKey(route ports.NotificationRoute, incident ports.SHA256) stri
 
 func (s NotificationLedger) BoardIncidentClaimed(ctx context.Context, route ports.NotificationRoute, event ports.BoardNotice) (claimed bool, err error) {
 	err = s.Run(ctx, false, func(q NotificationQuery) error {
+		if event.PriorDeliveryIncident != "" && event.Kind == ports.BoardNoticeCompleted {
+			// The old marker points at the actual send intent, even on another
+			// subscription. Only a proven manual prompt is a distinct effect.
+			var owner *string
+			err := q.Row(`SELECT (SELECT coalesce(n.event,'') FROM notification_outbox i
+				LEFT JOIN notification_outbox n ON n.id=i.event AND n.route_id=i.route_id
+				WHERE i.id=? AND i.event<>?)`, boardIncidentKey(route, event.PriorDeliveryIncident), event.ID).Scan(&owner)
+			if err != nil {
+				return err
+			}
+			if owner != nil {
+				var prior ports.BoardNotice
+				if json.Unmarshal([]byte(*owner), &prior) != nil || prior.Kind != ports.BoardNoticeAcceptance ||
+					(prior.State != ports.BoardNoticeUncertain && prior.State != ports.BoardNoticeSent) ||
+					prior.Incident != event.PriorDeliveryIncident || prior.TaskID != event.TaskID || !Equal(prior.RunID, event.RunID) ||
+					prior.ProductID != event.ProductID || prior.Outcome == nil || event.Outcome == nil ||
+					prior.Outcome.Update != event.Outcome.Update || prior.Outcome.Manual != ports.NoticeStepPending {
+					claimed = true
+					return nil
+				}
+			}
+		}
 		return q.Row("SELECT EXISTS(SELECT 1 FROM notification_outbox WHERE id=? AND event<>?)",
 			boardIncidentKey(route, event.Incident), event.ID).Scan(&claimed)
 	})

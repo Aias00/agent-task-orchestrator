@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/observer"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/gitops"
-	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/observer"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 	parentfixture "github.com/Aias00/agent-task-orchestrator/internal/testkit/testfixture/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/cli"
@@ -521,10 +521,14 @@ func TestC18ReportingVersionPreservesHistoricalOwner(t *testing.T) {
 }
 
 func TestC09ParentExceptionFencesCurrentRevision(t *testing.T) {
-	for _, state := range []string{"running", "blocked"} {
+	for _, state := range []string{"running", "blocked", "waiting_input"} {
 		t.Run(state, func(t *testing.T) {
 			f := newLocal(t)
-			id, _ := noticeFixture(t, f, ports.NoticeParentBlocked)
+			kind := ports.NoticeParentBlocked
+			if state == "waiting_input" {
+				kind = ports.NoticeParentInput
+			}
+			id, _ := noticeFixture(t, f, kind)
 			pending, err := f.store.Pending(f.ctx)
 			must(t, err)
 			if len(pending) != 1 {
@@ -545,6 +549,35 @@ func TestC09ParentExceptionFencesCurrentRevision(t *testing.T) {
 			must(t, err)
 			if len(history) != 1 || history[0].State != ports.NoticeCancelled {
 				t.Fatalf("history: %+v", history)
+			}
+			must(t, f.store.SampleParentException(f.ctx, id))
+			resampled, err := f.store.Pending(f.ctx)
+			must(t, err)
+			if state == "running" {
+				if len(resampled) != 0 {
+					t.Fatal("inactive exception was requeued")
+				}
+				return
+			}
+			if len(resampled) != 1 || resampled[0].ID != pending[0].ID {
+				t.Fatalf("current exception lost or duplicated: %+v", resampled)
+			}
+			fresh, err := f.store.Claim(f.ctx, resampled[0])
+			must(t, err)
+			if fresh == nil {
+				t.Fatal("missing refreshed claim")
+			}
+			attempt, err = f.store.Begin(f.ctx, *fresh, nil)
+			must(t, err)
+			if attempt == nil {
+				t.Fatal("fresh claim could not send")
+			}
+			fixtureSQL(t, f, "UPDATE tasks SET revision=revision+1 WHERE id=?", id)
+			must(t, f.store.SampleParentException(f.ctx, id))
+			history, err = f.store.NoticeHistory(f.ctx, id)
+			must(t, err)
+			if len(history) != 1 || history[0].State != ports.NoticeUnknown {
+				t.Fatalf("requeued an existing send attempt: %+v", history)
 			}
 		})
 	}

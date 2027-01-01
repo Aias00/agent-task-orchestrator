@@ -12,13 +12,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/observer"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
-	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/runtime"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 )
@@ -187,6 +187,25 @@ func (s *Services) ServeObserverWithNotifications(ctx context.Context, poll func
 		return err
 	}
 	sender := codexNoticeSender{layout: layout}
+	var sampled chan struct{}
+	if s.Controller != nil {
+		upstream := poll
+		sampled = make(chan struct{})
+		poll = func(call context.Context) {
+			select {
+			case <-sampled:
+			case <-call.Done():
+				return
+			}
+			if err := s.pollDeploymentOrigins(call, sender); err != nil && call.Err() == nil {
+				fmt.Fprintln(os.Stderr, "ATO submission notification: delivery unconfirmed")
+			}
+			if upstream != nil {
+				upstream(call)
+			}
+		}
+
+	}
 	settings, err := readSettings(layout)
 	if err != nil {
 		return err
@@ -231,6 +250,34 @@ func (s *Services) ServeObserverWithNotifications(ctx context.Context, poll func
 	if err != nil {
 		return err
 	}
+	if sampled != nil {
+		sampleCtx, cancel := context.WithCancel(ctx)
+		// Keep observations current even if a channel blocks its own poll.
+		observe := func() {
+			read, stop := context.WithTimeout(sampleCtx, 20*time.Second)
+			defer stop()
+			if err := s.observeDesktopDecisions(read); err != nil && sampleCtx.Err() == nil {
+				fmt.Fprintln(os.Stderr, "ATO local observation:", contract.PublicError(err).Code)
+			}
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			observe()
+			close(sampled)
+			tick := time.NewTicker(25 * time.Second)
+			defer tick.Stop()
+			for {
+				select {
+				case <-sampleCtx.Done():
+					return
+				case <-tick.C:
+					observe()
+				}
+			}
+		}()
+		defer func() { cancel(); <-done }()
+	}
 	if _, err := o.StartObserver(ctx); err != nil {
 		return err
 	}
@@ -240,6 +287,19 @@ func (s *Services) ServeObserverWithNotifications(ctx context.Context, poll func
 		_, _ = o.StopObserver(stop)
 		_ = os.Remove(layout.observerPath())
 	}()
+	if s.Controller != nil {
+		delivery, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			layout.ClusterParentObserver(s.Controller, func(code ports.ErrorCode) {
+				if delivery.Err() == nil {
+					fmt.Fprintln(os.Stderr, "ATO workflow notification:", code)
+				}
+			})(delivery)
+		}()
+		defer func() { cancel(); <-done }()
+	}
 	if role == observer.LocalAuthority {
 		dispatch, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
@@ -373,7 +433,7 @@ func queueBinary(configured string) (string, error) {
 }
 
 func (cfg settings) noticePolicy() ports.NotificationPolicy {
-	mode, source := ports.NotificationVerbose, "legacy_default"
+	mode, source := ports.NotificationNormal, ports.NotificationLegacyDefault
 	if len(cfg.NotificationMode) != 0 {
 		var configured ports.NotificationMode
 		_ = json.Unmarshal(cfg.NotificationMode, &configured)
@@ -381,7 +441,7 @@ func (cfg settings) noticePolicy() ports.NotificationPolicy {
 		case ports.NotificationQuiet, ports.NotificationNormal, ports.NotificationVerbose:
 			mode, source = configured, "settings"
 		default:
-			source = "invalid_settings"
+			mode, source = ports.NotificationVerbose, "invalid_settings"
 		}
 	}
 	var minutes int64 = 10
@@ -428,8 +488,12 @@ func (l Layout) parentProgressSampler(store record.ParentProgressStore, render r
 			return err
 		}
 		policy := cfg.noticePolicy()
+		var firstErr error
+		if follow, ok := store.(record.ParentFollowThroughSampler); ok && policy.Enabled && policy.StallInterval > 0 {
+			firstErr = sampleParentFollowThrough(ctx, follow, policy.StallInterval)
+		}
 		if !policy.ProgressEnabled() {
-			return nil
+			return firstErr
 		}
 		var sample ports.ParentActivityReader
 		if policy.Mode != ports.NotificationNormal && len(readers) > 0 && readers[0] != nil {
@@ -446,7 +510,6 @@ func (l Layout) parentProgressSampler(store record.ParentProgressStore, render r
 			}
 		}
 		var cursor *ports.TaskID
-		var firstErr error
 		for {
 			ids, err := store.ActiveParents(ctx, cursor, 100)
 			if err != nil {
@@ -462,6 +525,26 @@ func (l Layout) parentProgressSampler(store record.ParentProgressStore, render r
 			}
 			cursor = &ids[len(ids)-1]
 		}
+	}
+}
+
+func sampleParentFollowThrough(ctx context.Context, store record.ParentFollowThroughSampler, interval time.Duration) error {
+	var cursor *ports.TaskID
+	var firstErr error
+	for {
+		ids, err := store.FollowThroughParents(ctx, cursor)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if err := store.SampleParentFollowThrough(ctx, id, interval); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+		if len(ids) < 100 {
+			return firstErr
+		}
+		cursor = &ids[len(ids)-1]
 	}
 }
 

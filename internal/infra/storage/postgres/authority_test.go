@@ -37,9 +37,9 @@ func testAuthority(t *testing.T) (*Store, context.Context) {
 	return testAuthorityWithCapacity(t, 1)
 }
 
-func testAuthorityWithCapacity(t *testing.T, capacity int) (*Store, context.Context) {
+func testAuthorityWithCapacity(t *testing.T, capacity int, principals ...map[ports.PrincipalID]any) (*Store, context.Context) {
 	t.Helper()
-	s, ctx := testUnboundAuthority(t, capacity)
+	s, ctx := testUnboundAuthority(t, capacity, principals...)
 	node := s.Nodes["node"]
 	now := time.Now()
 	observation := ports.NodeObservation{Binding: ports.NodeBinding{Cluster: "fixture", Node: "node", Instance: "fixture-node"}, Capacity: capacity,
@@ -50,7 +50,7 @@ func testAuthorityWithCapacity(t *testing.T, capacity int) (*Store, context.Cont
 	return s, ctx
 }
 
-func testUnboundAuthority(t *testing.T, capacity int) (*Store, context.Context) {
+func testUnboundAuthority(t *testing.T, capacity int, principals ...map[ports.PrincipalID]any) (*Store, context.Context) {
 	t.Helper()
 	initDB, e := exec.LookPath("initdb")
 	if e != nil {
@@ -105,7 +105,11 @@ func testUnboundAuthority(t *testing.T, capacity int) (*Store, context.Context) 
 	token := record.Digest([]byte("synthetic-node-token"))
 	node := NodeConfig{Capacity: capacity, Repositories: []ports.RepoAlias{"fixture"}, TokenSHA: token}
 	nodes := map[ports.NodeID]NodeConfig{"node": node}
-	policy, e := record.JSON(map[string]any{"nodes": nodes})
+	policyDoc := map[string]any{"nodes": nodes}
+	if len(principals) > 0 {
+		policyDoc["principals"] = principals[0]
+	}
+	policy, e := record.JSON(policyDoc)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -214,7 +218,10 @@ func TestAdmissionFaultRollsBackPlacementAndCommand(t *testing.T) {
 }
 
 func TestResumeAdmissionReturnsTaskUpdateFault(t *testing.T) {
-	s, ctx := testAuthority(t)
+	s, ctx := testAuthorityWithCapacity(t, 1, map[ports.PrincipalID]any{"fixture": map[string]any{
+		"scopes": []ports.Scope{ports.ScopeControl},
+		"grants": map[ports.NodeID][]ports.RepoAlias{"node": {"fixture"}},
+	}})
 	const id = ports.TaskID("task-00000000000000000000000000000001")
 	if _, e := s.AdmitCommand(ctx, fixtureAdmission("submit", id)); e != nil {
 		t.Fatal(e)
@@ -239,6 +246,13 @@ func TestResumeAdmissionReturnsTaskUpdateFault(t *testing.T) {
 	resume := ports.ClusterAdmission{
 		Request: ports.RequestIntent{Caller: ports.Caller{Principal: "fixture"}, Key: "resume", Digest: "fixture-digest", Operation: "resume"},
 		Kind:    ports.CommandResume, Task: b,
+	}
+	if _, e := s.AdmitCommand(ctx, resume); !record.Is(e, ports.ErrNotResumable) {
+		t.Fatalf("resume with unverified idle execution: got %v, want NOT_RESUMABLE", e)
+	}
+	// Only a verified idle observation can reach the faulting task update.
+	if _, e := s.Pool.Exec(ctx, `UPDATE ato_cluster.tasks SET snapshot='{"execution":{"state":"idle","verified":true}}'::jsonb WHERE task_id=$1`, id); e != nil {
+		t.Fatal(e)
 	}
 	if _, e := s.AdmitCommand(ctx, resume); !record.Is(e, ports.ErrBusy) {
 		t.Fatalf("resume admission hid the task update lock timeout: got %v, want BUSY", e)

@@ -113,9 +113,44 @@ func TestNodeRepositoryStatesPublicFields(t *testing.T) {
 	now := time.Unix(100, 0)
 	node.RepositoryStates = []ports.RepositoryState{{Alias: "demo", HeadCommit: "head", RemoteHeadCommit: "remote", AutoFetchEnabled: true, ObservedAt: now},
 		{Alias: "empty", ObservedAt: now, Error: ports.ErrBaseCommitUnavailable}}
-	want := []map[string]any{{"alias": "demo", "head_commit": "head", "remote_head_commit": "remote", "auto_fetch_enabled": true, "observed_at": now.Unix()},
-		{"alias": "empty", "observed_at": now.Unix(), "auto_fetch_enabled": false, "error": string(ports.ErrBaseCommitUnavailable)}}
+	want := []map[string]any{{"ref_source": "local_refs", "alias": "demo", "head_commit": "head", "remote_head_commit": "remote", "auto_fetch_enabled": true, "observed_at": now.Unix()},
+		{"ref_source": "local_refs", "alias": "empty", "observed_at": now.Unix(), "auto_fetch_enabled": false, "error": string(ports.ErrBaseCommitUnavailable)}}
 	if got := p.NodeObservation(node)["repository_states"]; !reflect.DeepEqual(got, want) {
 		t.Fatalf("repository_states = %#v", got)
+	}
+}
+
+func TestNodeObservationSeparatesHeartbeatAndRefresh(t *testing.T) {
+	now := time.Now().UTC()
+	expired := now.Add(-time.Minute)
+	node := ports.NodeObservation{Current: true, Ready: true}
+	node.Capabilities.WorktreeStorage = &ports.WorkerDiagnosticFact{Source: ports.WorkerStorageSource, State: ports.WorkerPassed, ObservedAt: new(expired.Add(-time.Minute)), ExpiresAt: &expired, NextStep: "none"}
+	node.RepositoryStates = []ports.RepositoryState{{Alias: "project", ObservedAt: now, BaseFetch: &ports.BaseFetchObservation{Result: "base_unavailable", At: now, LastSuccess: &expired}}}
+	view := New().NodeObservation(node)
+	if view["ready"] != true || view["worker_diagnostics"].(map[string]any)["refresh_hint"] != "refresh_worker_versions" {
+		t.Fatalf("node %v", view)
+	}
+	if view["repository_states"].([]map[string]any)[0]["base_fetch"] == nil {
+		t.Fatal("fetch missing")
+	}
+	node.RepositoryStates[0].BaseFetch.Result = "private"
+	if New().NodeObservation(node)["repository_states"].([]map[string]any)[0]["base_fetch"] != nil {
+		t.Fatal("untrusted fetch result")
+	}
+}
+
+func TestNodeSandboxRefreshHint(t *testing.T) {
+	now := time.Now().UTC()
+	expired := now.Add(-time.Minute)
+	node := ports.NodeObservation{Current: true, Ready: true}
+	node.Capabilities.WorkerDiagnostics = []ports.WorkerDiagnostic{{Provider: ports.ProviderCodex, Protocol: "batch", Sandbox: []ports.WorkerSandboxDiagnostic{{
+		Mode: ports.SandboxReadOnly, Fact: ports.WorkerDiagnosticFact{Source: ports.WorkerSandboxSource, State: ports.WorkerPassed, ObservedAt: new(expired.Add(-time.Minute)), ExpiresAt: &expired, NextStep: "none"},
+	}}}}
+	if got := nodeWorkerDiagnostics(node, now)["refresh_hint"]; got != "refresh_worker_versions" {
+		t.Fatalf("expired sandbox hint %v", got)
+	}
+	node.Current = false
+	if got := nodeWorkerDiagnostics(node, now)["refresh_hint"]; got != "check_node_heartbeat" {
+		t.Fatalf("offline node hint %v", got)
 	}
 }

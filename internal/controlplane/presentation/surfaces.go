@@ -10,6 +10,7 @@ import (
 // TaskList projects list pagination with legacy task summary fields.
 func (p *Projector) TaskList(list ports.TaskList) map[string]any {
 	tasks := make([]map[string]any, 0, len(list.Tasks))
+	var blocked []ports.TaskID
 	for _, t := range list.Tasks {
 		row := p.TaskSummary(t)
 		// Controller parents coordinate a graph without running on a
@@ -18,8 +19,16 @@ func (p *Projector) TaskList(list ports.TaskList) map[string]any {
 			row["backend"] = "cluster"
 		}
 		tasks = append(tasks, row)
+		// Inbox is action-oriented. Include even non-actionable blockers in the
+		// authorized page index without reading other pages or expanding scopes.
+		if t.State == "blocked" {
+			blocked = append(blocked, t.Task.ID)
+		}
 	}
 	out := map[string]any{"tasks": tasks, "next_cursor": list.NextCursor}
+	if len(blocked) > 0 {
+		out["blocked_on_page"] = blocked
+	}
 	if list.ViewDigest != "" {
 		out["view_digest"] = list.ViewDigest
 	}
@@ -41,6 +50,10 @@ func (p *Projector) TaskSummary(t ports.TaskSummary) map[string]any {
 		"status":     status,
 		"updated_at": publicTime(&t.Updated),
 		"reason":     nullableBlocker(t.Blocker),
+	}
+	if t.Task.Node != nil {
+		out["execution_node_id"] = string(t.Task.Node.Node)
+		out["backend"] = "cluster"
 	}
 	if t.Task.Kind != "" && t.Task.Kind != ports.StandaloneTask {
 		applyPublicIdentity(out, t.Task)
@@ -86,6 +99,8 @@ func (p *Projector) InboxPageWithTotal(page ports.Page[ports.Question], total *i
 	}
 	if page.InboxTask != nil {
 		out["task_id"] = *page.InboxTask
+	}
+	if page.InboxTask != nil || len(page.Unavailable) != 0 {
 		unavailable := page.Unavailable
 		if unavailable == nil {
 			unavailable = []ports.InboxUnavailable{}
@@ -172,7 +187,7 @@ func publicTraceDetail(event ports.Event) ports.JSONDocument {
 		body, _ := json.Marshal(mode)
 		return body
 	case "notification_enqueued", "notification_disposed", "notification_dispatch_intent", "notification_sent", "followup_queued",
-		"retry_failure_delivery", "retry_predecessor", "retry_replacement":
+		"retry_failure_delivery", "retry_predecessor", "retry_replacement", "notice_follow_through":
 		return nil
 	case ports.RemoteDeliveryIntentEvent, ports.RemoteDeliveryOpenedEvent, ports.RemoteDeliveryObservedEvent:
 		var detail struct {

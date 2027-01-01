@@ -264,6 +264,18 @@ func TestRepairRetrySurvivesStopAndRepeatedResume(t *testing.T) {
 				if stage["execution_failures"] != float64(2) || stage["review_rework_rounds"] != float64(1) || r.workerCalls != 4 || reviews != 1 {
 					t.Fatalf("workers=%d reviews=%d stage=%s", r.workerCalls, reviews, end.Stage)
 				}
+				if want == 2 && !tc.same {
+					queue, err := r.store.NoticeHistory(r.ctx, taskOne)
+					must(t, err)
+					if len(queue) == 0 {
+						t.Fatal("missing notice for exhausted repair attempts")
+					}
+					delivery := queue[len(queue)-1]
+					requireActionableBody(t, delivery.Body, "跨运行", "执行次数", "未派发")
+					if !strings.Contains(delivery.Body, string(r.prep.RunID)) {
+						t.Fatal("prior continuation supplied the notice")
+					}
+				}
 			}
 		})
 	}

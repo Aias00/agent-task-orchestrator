@@ -63,7 +63,26 @@ an absolute PEM path to trust a private CA for the controller. For local
 fixtures, `allow_http: true` permits an `http://` URL with a literal loopback
 IP such as `127.0.0.1` or `[::1]`.
 
-Start the node with `ato node serve --config /path/to/node.json`. It binds its
+## Initialize a new execution root
+
+Use the node service account and separate, private absolute paths for
+`ATO_HOME` and `CODEX_HOME`. Set them in the service environment as well as
+the initialization shell. Prepare the configured checkouts and node token
+under this account. On an empty execution host, initialize the task store
+and command journal once before the first start.
+
+```sh
+export ATO_HOME=/srv/ato/worker-a
+export CODEX_HOME=/srv/ato/worker-a-codex
+ato system initialize --target node --confirm
+ato node serve --config /etc/ato/node.json --host 0.0.0.0 --port 8799 \
+  --tls-cert /etc/ato/node.crt --tls-key /etc/ato/node.key
+```
+
+On restart, use the original service environment, execution root, node ID
+and journal so the controller can reconcile the same instance. Use the
+listener address, certificate and host allowlist for the enrolled endpoint.
+The service binds its
 existing journal incarnation to the controller and sends subsequent heartbeats
 through the same proxy. In this mode the node opens no PostgreSQL pool and
 requires no PostgreSQL credential or route to the database.

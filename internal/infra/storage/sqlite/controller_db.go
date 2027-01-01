@@ -7,8 +7,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
@@ -53,13 +55,21 @@ CREATE TABLE task_inputs(task TEXT NOT NULL REFERENCES tasks(id), revision INTEG
 // Controller owns a separate, host-local database. Commands, receipts, input
 // revisions and lease fences share a single BEGIN IMMEDIATE transaction.
 type Controller struct {
-	Cluster ports.ClusterID
-	Path    string
-	Policy  ports.JSONDocument
-	Codec   ports.ContractCodec
-	db      *database
-	nodes   map[ports.NodeID]record.ClusterNodeConfig
-	digest  ports.SHA256
+	execution                       *Local
+	runtimeVersion                  string
+	executionInstance               ports.InstanceID
+	Projects                        *ProjectStore
+	projectTaskDB, projectControlID string
+	embedded                        ports.NodeID
+	peers                           map[ports.NodeID]EmbeddedPeer
+	Cluster                         ports.ClusterID
+	Path                            string
+	Policy                          ports.JSONDocument
+	Codec                           ports.ContractCodec
+	db                              *database
+	nodes                           map[ports.NodeID]record.ClusterNodeConfig
+	digest                          ports.SHA256
+	reloaded                        *atomic.Pointer[controllerPolicy]
 }
 
 func (s *Controller) ClusterID() ports.ClusterID { return s.Cluster }
@@ -105,6 +115,9 @@ func (s *Controller) Initialize(ctx context.Context) (ports.HealthView, error) {
 	}
 	err = initialize(ctx, s.Path, true, func(tx *sql.Tx, v int) error {
 		if v == controllerVersion {
+			if err := s.loadEnrollment(ctx, tx); err != nil {
+				return err
+			}
 			return s.check(ctx, tx)
 		}
 		if v == 1 {
@@ -147,21 +160,31 @@ func (s *Controller) Initialize(ctx context.Context) (ports.HealthView, error) {
 
 // Open never creates a database or upgrades its schema.
 func (s *Controller) Open(ctx context.Context) error {
+	return s.openController(ctx, false)
+}
+
+func (s *Controller) openController(ctx context.Context, readonly bool) error {
 	if err := s.validate(); err != nil {
 		return err
 	}
 	if err := s.privateFile(); err != nil {
 		return mapError(err)
 	}
-	db, err := open(ctx, s.Path, controllerVersion, ports.ErrClusterSchemaMismatch, false)
+	db, err := open(ctx, s.Path, controllerVersion, ports.ErrClusterSchemaMismatch, readonly)
 	if err != nil {
 		return err
 	}
-	if err = db.read(ctx, func(tx *sql.Tx) error { return s.check(ctx, tx) }); err != nil {
+	if err = db.read(ctx, func(tx *sql.Tx) error {
+		if err := s.loadEnrollment(ctx, tx); err != nil {
+			return err
+		}
+		return s.check(ctx, tx)
+	}); err != nil {
 		db.Close()
 		return err
 	}
 	s.db = db
+	s.reloaded = new(atomic.Pointer[controllerPolicy])
 	return nil
 }
 func (s *Controller) privateFile() error {
@@ -175,13 +198,67 @@ func (s *Controller) privateFile() error {
 	return nil
 }
 
+type controllerPolicy struct {
+	digest   ports.SHA256
+	document ports.JSONDocument
+}
+
+func (s *Controller) policy() controllerPolicy {
+	if s.reloaded != nil {
+		if live := s.reloaded.Load(); live != nil {
+			return *live
+		}
+	}
+	return controllerPolicy{s.digest, s.Policy}
+}
+
+// ReloadPolicy updates only the external controller's mutable authorization
+// fields. Persist the exact new binding so reopening rejects stale configs.
+func (s *Controller) ReloadPolicy(ctx context.Context, next ports.JSONDocument) error {
+	if s.embedded != "" || s.db == nil || s.reloaded == nil {
+		return record.Error(ports.ErrBindingChanged)
+	}
+	if err := record.ReloadablePolicy(s.Policy, next); err != nil {
+		return err
+	}
+	raw, err := contract.CanonicalJSON(next)
+	if err != nil {
+		return err
+	}
+	lease, err := s.lockExecutionGrants(ctx, true)
+	if err != nil {
+		return err
+	}
+	defer lease.Release()
+	to := record.Digest(raw)
+	err = s.db.write(ctx, func(tx *sql.Tx) error {
+		if err := affectedRow(tx, ctx, ports.ErrBindingChanged, "UPDATE controller_meta SET policy_sha=? WHERE singleton=1 AND cluster=? AND policy_sha IN (?,?)",
+			to, s.Cluster, s.policy().digest, to); err != nil {
+			return err
+		}
+		return s.cancelRevokedParentClaims(ctx, controllerTx{tx, ctx, raw})
+	})
+	if err == nil {
+		if to == s.digest {
+			s.reloaded.Store(nil)
+		} else {
+			s.reloaded.Store(&controllerPolicy{to, raw})
+		}
+	}
+	return err
+}
+
 func (s *Controller) check(ctx context.Context, tx *sql.Tx) error {
+	return s.checkDigest(ctx, tx, s.policy().digest)
+}
+
+func (s *Controller) checkDigest(ctx context.Context, tx *sql.Tx, expected ports.SHA256) error {
 	var id ports.ClusterID
 	var digest ports.SHA256
 	if err := tx.QueryRowContext(ctx, "SELECT cluster,policy_sha FROM controller_meta WHERE singleton=1").Scan(&id, &digest); err != nil {
 		return record.Error(ports.ErrClusterSchemaMismatch)
 	}
-	if id != s.Cluster || digest != s.digest {
+	if id != s.Cluster || digest != expected {
 		return record.Error(ports.ErrBindingChanged)
 	}
 	return nil
@@ -189,7 +266,8 @@ func (s *Controller) check(ctx context.Context, tx *sql.Tx) error {
 
 type controllerTx struct {
 	*sql.Tx
-	ctx context.Context
+	ctx    context.Context
+	policy ports.JSONDocument
 }
 
 func (s *Controller) transaction(ctx context.Context, write bool, fn func(controllerTx) error) error {
@@ -201,10 +279,19 @@ func (s *Controller) transaction(ctx context.Context, write bool, fn func(contro
 		run = s.db.write
 	}
 	return run(ctx, func(tx *sql.Tx) error {
-		if err := s.check(ctx, tx); err != nil {
+		policy := s.policy()
+		if err := s.checkDigest(ctx, tx, policy.digest); err != nil {
 			return err
 		}
-		return fn(controllerTx{tx, ctx})
+		if err := fn(controllerTx{tx, ctx, policy.document}); err != nil {
+			return err
+		}
+		// A request may have waited for the writer or replayed a receipt.
+		// Abort the transaction if its authenticated policy was replaced.
+		if write {
+			return contract.CheckWritePolicy(ctx)
+		}
+		return nil
 	})
 }
 func (s *Controller) health() ports.HealthView {
@@ -244,7 +331,7 @@ func (tx controllerTx) request(i ports.RequestIntent) ([]byte, error) {
 	var data []byte
 	err := tx.QueryRowContext(tx.ctx, "SELECT digest,data FROM receipts WHERE principal=? AND operation=? AND key=?", i.Caller.Principal, i.Operation, i.Key).Scan(&digest, &data)
 	if err == sql.ErrNoRows {
-		return nil, nil
+		return nil, tx.rejectMigratedRequestKey(i)
 	}
 	if err == nil && digest != i.Digest {
 		return nil, record.Error(ports.ErrRequestConflict)
@@ -288,7 +375,73 @@ func (s *Controller) CommitClusterDrain(ctx context.Context, i ports.RequestInte
 	})
 	return
 }
-func (s *Controller) RuntimeInventory(ctx context.Context) (out ports.RuntimeReport, err error) {
+func (s *Controller) RuntimeInventory(ctx context.Context) (ports.RuntimeReport, error) {
+	return s.runtimeInventory(ctx, nil)
+}
+
+// UpgradeInventory checks the embedded authority without starting its scheduler
+// or opening a writer. Node-local execution evidence is checked separately.
+func (s *Controller) UpgradeInventory(ctx context.Context, instance ports.InstanceID, runs []ports.RunRecord) (ports.RuntimeReport, error) {
+	if s.embedded == "" || s.db != nil {
+		return ports.RuntimeReport{}, record.Error(ports.ErrUsage)
+	}
+	if err := s.openController(ctx, true); err != nil {
+		return ports.RuntimeReport{}, err
+	}
+	defer s.Close()
+	return s.runtimeInventory(ctx, &upgradeExecutors{instance, runs})
+}
+
+type upgradeExecutors struct {
+	instance ports.InstanceID
+	runs     []ports.RunRecord
+}
+
+// Every active reservation must identify a live run in this installation.
+// VerifyUpgradeRuns checks the executor identity and handover protocol.
+func (s *Controller) checkUpgradeExecutors(tx controllerTx, live *upgradeExecutors) error {
+	rows, err := tx.QueryContext(tx.ctx, "SELECT "+controllerTaskColumns+` FROM tasks WHERE reserved OR json_extract(document,'$.Status')='running' OR json_extract(document,'$.Snapshot.Document.execution.state') IN ('active','running')`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	active := make(map[ports.TaskID]ports.RunID, len(live.runs))
+	for _, run := range live.runs {
+		if _, duplicate := active[run.Binding.Task.ID]; duplicate || run.Binding.RunID == "" {
+			return record.Error(ports.ErrBusy)
+		}
+		active[run.Binding.Task.ID] = run.Binding.RunID
+	}
+	for rows.Next() {
+		t, err := s.scanTask(rows)
+		if err != nil {
+			return err
+		}
+		id := t.Placement.LocalTaskID
+		if !s.matchesUpgradeRun(t, live.instance, active[id]) {
+			return record.Error(ports.ErrBusy)
+		}
+		delete(active, id)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(active) != 0 {
+		return record.Error(ports.ErrBusy)
+	}
+	return nil
+}
+
+func (s *Controller) matchesUpgradeRun(t controlTask, instance ports.InstanceID, run ports.RunID) bool {
+	var checkpoint record.ClusterObservation
+	return t.Placement.Node.Node == s.embedded && t.Placement.Node.Instance == instance && run != "" &&
+		t.Status == "running" && t.Desired != "stop" && t.Placement.Reserved && t.Fault == nil &&
+		t.Snapshot != nil && json.Unmarshal(t.Snapshot.Document, &checkpoint) == nil &&
+		checkpoint.Execution.Verified && !checkpoint.Execution.Stop && checkpoint.Execution.State == "running" &&
+		checkpoint.Execution.Run != nil && *checkpoint.Execution.Run == run
+}
+
+func (s *Controller) runtimeInventory(ctx context.Context, upgrade *upgradeExecutors) (out ports.RuntimeReport, err error) {
 	err = s.transaction(ctx, false, func(tx controllerTx) error {
 		if e := tx.QueryRowContext(ctx, "SELECT draining FROM controller_meta").Scan(&out.Draining); e != nil {
 			return e
@@ -315,6 +468,14 @@ func (s *Controller) RuntimeInventory(ctx context.Context) (out ports.RuntimeRep
  count(*) FILTER (WHERE json_extract(state,'$.status') IN ('waiting_input','awaiting_acceptance')) FROM workflows w`).Scan(&pending, &slots, &unsettled, &waiting); e != nil {
 			return e
 		}
+		if upgrade != nil {
+			if pending != 0 || slots != 0 || unsettled != 0 || tasks.Unsettled != 0 || tasks.Unknown != 0 {
+				return record.Error(ports.ErrBusy)
+			}
+			if err := s.checkUpgradeExecutors(tx, upgrade); err != nil {
+				return err
+			}
+		}
 		doc, e := record.JSON(map[string]any{
 			"maintenance": map[string]any{"draining": out.Draining, "version": controllerVersion}, "node_protocol": record.NodeProtocol,
 			"tasks":              map[string]int{"reserved": tasks.Reserved, "unsettled": tasks.Unsettled, "waiting_human": tasks.Waiting, "unknown": tasks.Unknown, "active": tasks.Active},
@@ -329,7 +490,11 @@ func (s *Controller) RuntimeInventory(ctx context.Context) (out ports.RuntimeRep
 }
 
 func (s *Controller) BoardNotifications() ports.BoardNotificationStore {
-	return record.NotificationLedger{Run: s.db.ledgerRun}
+	return record.NotificationLedger{FailureMuted: originFailureMuted, Run: func(ctx context.Context, write bool, fn func(record.NotificationQuery) error) error {
+		return s.transaction(ctx, write, func(tx controllerTx) error {
+			return runNotificationQuery(ctx, tx.Tx, fn)
+		})
+	}}
 }
 
 // LockRole keeps one listener and one scheduler per local controller file.

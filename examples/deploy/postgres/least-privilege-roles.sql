@@ -27,6 +27,10 @@ REVOKE ALL ON FUNCTION ato_cluster.record_board_phase() FROM PUBLIC, ato_control
 ALTER FUNCTION ato_cluster.record_board_phase() OWNER TO ato_migrator;
 ALTER FUNCTION ato_cluster.record_board_phase() SECURITY DEFINER SET search_path = pg_catalog;
 
+REVOKE ALL ON FUNCTION ato_cluster.reload_decision_policy(text, text, text) FROM PUBLIC, ato_node;
+ALTER FUNCTION ato_cluster.reload_decision_policy(text, text, text) OWNER TO ato_migrator;
+GRANT EXECUTE ON FUNCTION ato_cluster.reload_decision_policy(text, text, text) TO ato_controller;
+
 GRANT SELECT ON ALL TABLES IN SCHEMA ato_cluster TO ato_controller;
 -- The delivery journal belongs exclusively to the execution host.
 REVOKE SELECT ON ato_cluster.budget_delivery FROM ato_controller;

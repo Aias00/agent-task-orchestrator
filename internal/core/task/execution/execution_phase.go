@@ -55,7 +55,8 @@ func ProjectExecutionPhase(root ports.TaskID, f ports.ExecutionPhaseFacts) ports
 	needsIntervention := phase == ports.PhaseBlocked &&
 		(slices.Contains(f.AllowedActions, "resume") || slices.Contains(f.AllowedActions, "answer"))
 	card := ports.ExecutionCard{
-		RootTaskID: root, ControlEpoch: f.ControlEpoch, ExecutionBinding: f.ExecutionBinding, ProductID: f.ProductID,
+		NoticeEvidence: f.NoticeEvidence,
+		RootTaskID:     root, ControlEpoch: f.ControlEpoch, ExecutionBinding: f.ExecutionBinding, ProductID: f.ProductID,
 		TaskLifecycleTimes: f.TaskLifecycleTimes,
 		Kind:               f.Kind, Title: f.Title, ChildKey: f.ChildKey, Node: f.Node,
 		RawStatus: f.RawStatus, RawReason: f.RawReason, DisplayPhase: phase, Responsible: responsible,
@@ -68,6 +69,38 @@ func ProjectExecutionPhase(root ports.TaskID, f ports.ExecutionPhaseFacts) ports
 		Deliverables: f.Deliverables, PlannedHandoffs: f.PlannedHandoffs,
 		MissingSources: append(append([]ports.ActionItemGap{}, f.MissingSources...), questionGaps...),
 		AllowedActions: []string{},
+	}
+	if phase == ports.PhaseAwaitingAcceptance {
+		// Manual-only contracts can settle an empty batch. Its timestamp is
+		// useful for phase timing but does not establish a command result.
+		card.NoticeEvidence.Checks = ""
+		if f.Technical != nil && len(f.Technical.CommandCriteria) > 0 && executionCommandsPassed(f) {
+			card.NoticeEvidence.Checks = "passed"
+		}
+	}
+	if phase == ports.PhasePassed || phase == ports.PhaseAwaitingAcceptance || phase == ports.PhaseUnknown && f.ManualUnverified {
+		o := &card.NoticeOutcome
+		o.Stage, o.Product = ports.NoticeRunFinished, card.ProductID
+		if executionMember(f.Kind) && phase == ports.PhasePassed {
+			o.Stage = ports.NoticeMemberPassed
+		}
+		if phase == ports.PhaseAwaitingAcceptance {
+			o.Manual = ports.NoticeStepPending
+		} else if f.ManualUnverified {
+			o.Manual = ports.NoticeStepUnverified
+		}
+		if f.Technical != nil && len(f.Technical.CommandCriteria) > 0 {
+			o.Checks = ports.NoticeStepUnverified
+			if executionCommandsPassed(f) {
+				o.Checks = ports.NoticeStepPassed
+			}
+		}
+		if f.Technical != nil && f.Technical.ReviewerConfigured {
+			o.Review = ports.NoticeStepUnverified
+			if card.Review == "passed" {
+				o.Review = ports.NoticeStepPassed
+			}
+		}
 	}
 	// Require the effective reviewer configuration as well as a matching
 	// active stage. A retained stage with no review contract leaves
@@ -144,6 +177,12 @@ func executionPhase(f ports.ExecutionPhaseFacts, openQuestion bool) (ports.Displ
 		return ports.PhaseReconciling, ports.ResponsibleExecutionHost, reconciliationReason(f), "Wait for invalidated execution cleanup"
 	case member && state == "invalidated" || f.Kind == ports.ParentTask && state == "reconciling":
 		return ports.PhaseReconciling, executionOwner(f.Responsible, ports.ResponsibleParentScheduler, ports.ResponsibleOperator), reconciliationReason(f), "Reconcile the current product bindings"
+	case f.Kind == ports.ParentTask && state == "waiting_input" && f.ManualPending != nil:
+		return ports.PhaseAwaitingAcceptance, ports.ResponsibleHuman, reason, "Review the current member product"
+	case f.Kind == ports.ParentTask && state == "waiting_input":
+		return ports.PhaseNeedsInput, ports.ResponsibleHuman, reason, "Review the current member question"
+	case f.Kind == ports.ParentTask && state == "awaiting_acceptance":
+		return ports.PhaseAwaitingAcceptance, ports.ResponsibleHuman, reason, "Review the current member product"
 	case f.Kind == ports.ParentTask && state == "notifying":
 		return ports.PhaseNotifying, ports.ResponsibleParentScheduler, reason, "Delivery notification in progress"
 	case !f.StopRequested && !f.StopSettled && f.Kind != ports.ParentTask && (!member || f.Generation != nil && f.InputSHA != "") &&
@@ -153,6 +192,8 @@ func executionPhase(f ports.ExecutionPhaseFacts, openQuestion bool) (ports.Displ
 		return ports.PhaseRunning, ports.ResponsibleWorker, f.ConflictRepair.Reason, "Automatic conflict repair in progress"
 	case member && state == "integration_conflict" && f.ConflictRepair != nil && f.ConflictRepair.State == "ready":
 		return ports.PhaseQueued, ports.ResponsibleParentScheduler, f.ConflictRepair.Reason, "Wait for the scheduler to apply the repair"
+	case f.ManualUnverified && !f.StopRequested && !f.StopSettled:
+		return ports.PhaseUnknown, ports.ResponsibleNone, reason, "Verify the current manual acceptance receipt"
 	case executionMemberPassed(f) || !member && state == "completed" && (f.Kind == ports.ParentTask || reason == ""):
 		return ports.PhasePassed, ports.ResponsibleNone, reason, ""
 	case state == "blocked" && reason == ports.ErrHostFinalizationPending && !f.StopRequested && !f.StopSettled &&
@@ -218,7 +259,12 @@ func executionTechnicalPassed(f ports.ExecutionPhaseFacts) bool {
 		t.ReviewerConfigured && !sameExecutionProduct(f.ExecutionProductBinding, t.ReviewPassed) {
 		return false
 	}
-	return len(t.CommandCriteria) == 0 || t.Checks != nil && sameExecutionProduct(f.ExecutionProductBinding, &t.Checks.Binding) &&
+	return len(t.CommandCriteria) == 0 || executionCommandsPassed(f)
+}
+
+func executionCommandsPassed(f ports.ExecutionPhaseFacts) bool {
+	t := f.Technical
+	return t.Checks != nil && sameExecutionProduct(f.ExecutionProductBinding, &t.Checks.Binding) &&
 		!slices.ContainsFunc(t.CommandCriteria, func(id string) bool { return !slices.Contains(t.Checks.PassedCriteria, id) })
 }
 
@@ -266,7 +312,7 @@ func executionQuestions(f ports.ExecutionPhaseFacts) ([]ports.ExecutionQuestionR
 			} else {
 				budget = budget || f.RunID != nil && item.QuestionKind == ports.ReviewBudgetQuestion
 				if question.CanAnswer {
-					refs = append(refs, ports.ExecutionQuestionRef{QuestionID: id, OccurrenceID: o.ID, ReviewBudget: item.QuestionKind == ports.ReviewBudgetQuestion})
+					refs = append(refs, ports.ExecutionQuestionRef{Topic: question.Topic, QuestionID: id, OccurrenceID: o.ID, ReviewBudget: item.QuestionKind == ports.ReviewBudgetQuestion})
 				}
 			}
 		}

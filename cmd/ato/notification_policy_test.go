@@ -58,7 +58,7 @@ func TestTaskFailureMuteCLI(t *testing.T) {
 	}
 	defaultPolicy := f.call(t, "system", "notification-policy")
 	defaultView := value[map[string]any](t, defaultPolicy)
-	if defaultView["notification_mode"] != "verbose" || defaultView["notification_mode_source"] != "legacy_default" ||
+	if defaultView["notification_mode"] != "normal" || defaultView["notification_mode_source"] != "legacy_default" ||
 		defaultView["progress_notifications_enabled"] != true {
 		t.Fatalf("default policy: %v", defaultView)
 	}
@@ -77,6 +77,11 @@ func TestTaskFailureMuteCLI(t *testing.T) {
 	}
 
 	settings := filepath.Join(layout.StateRoot, "settings.json")
+	requireNoError(t, os.WriteFile(settings, []byte(`{"notification_mode":"verbose"}`), 0600))
+	verbose := value[map[string]any](t, f.call(t, "system", "notification-policy"))
+	if verbose["notification_mode"] != "verbose" || verbose["notification_mode_source"] != "settings" || verbose["progress_notifications_enabled"] != true {
+		t.Fatalf("verbose policy: %v", verbose)
+	}
 	cfg, err := json.Marshal(map[string]any{"notification_mode": "quiet", "muted_repos": []string{repo.Root}})
 	requireNoError(t, err)
 	requireNoError(t, os.WriteFile(settings, cfg, 0600))

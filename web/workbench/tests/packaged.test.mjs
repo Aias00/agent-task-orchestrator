@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import { posix } from 'node:path';
 import test from 'node:test';
-import { mountPaths, readRoute, routeHref } from '../src/model/board-routes.ts';
+import { mountPaths, readRoute, resolvedTaskRoute, routeHref } from '../src/model/board-routes.ts';
+import { createHTTPData } from '../src/data/board-data.ts';
 
 const origin = 'https://ato.invalid';
 const mount = '/cluster/workbench/board/';
@@ -13,6 +14,29 @@ const manifestText = await readRelease('.vite/manifest.json');
 const manifest = JSON.parse(manifestText);
 const html = await readRelease('index.html');
 const hashedAsset = /^assets\/[-\w]+-[-\w]{8}\.(js|css|woff2|png)$/;
+
+test('a historical member link resolves before native detail reads and preserves its selection', async () => {
+   const old = 'task-00000000000000000000000000000001';
+   const child = 'task-00000000000000000000000000000002';
+   const root = 'task-00000000000000000000000000000003';
+   const member = 'task-00000000000000000000000000000004';
+   const run = 'run-00000000000000000000000000000005';
+   const route = readRoute(new URL(origin + mount + 'tasks/' + old + '/' + child + '?source=old-edge&occurrence_id=decision&run=' + run), mount);
+   const data = createHTTPData(api, async path => {
+      const endpoint = new URL(path, origin);
+      if (endpoint.pathname === api + 'board/task-link') {
+         assert.deepEqual(Object.fromEntries(endpoint.searchParams), { source: 'old-edge', root_task_id: old, task_id: child });
+         return Response.json({ schema_version: 1, ok: true, data: { root_task_id: root, task_id: member } });
+      }
+      assert.equal(endpoint.pathname, api + 'tasks/' + root);
+      assert.deepEqual(Object.fromEntries(endpoint.searchParams), { child_task_id: member });
+      return Response.json({ schema_version: 1, ok: true, data: { task_id: member } });
+   });
+   const signal = new AbortController().signal;
+   const target = resolvedTaskRoute(route, await data.resolveTaskLink(route.target, signal)).target;
+   assert.deepEqual(target, { root_task_id: root, task_id: member, run_id: run, occurrence_id: 'decision' });
+   assert.equal((await data.readTaskData(target, '', {}, signal)).task_id, member);
+});
 
 function startupAssets(entry) {
    const visited = new Set();

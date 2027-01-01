@@ -183,7 +183,7 @@ func (s *Store) CommitStandaloneSuccessor(ctx context.Context, x task.ClusterTra
 		if err != nil {
 			return err
 		}
-		f := ports.ClusterTask{Task: ports.TaskBinding{ID: ports.TaskID(target)}, Placement: t.Placement, Spec: req.Witness.Contract.Spec, RawSpec: req.Witness.Contract.Spec.Document}
+		f := ports.ClusterTask{Task: ports.TaskBinding{ID: ports.TaskID(target), Repository: t.Task.Repository, Node: t.Task.Node}, Placement: t.Placement, Spec: req.Witness.Contract.Spec, RawSpec: req.Witness.Contract.Spec.Document}
 		f.Placement.LocalTaskID = ports.TaskID(local)
 		next, _, err := s.admitTask(ctx, tx, ports.ClusterAdmission{Request: i, Kind: ports.CommandSubmit, Frozen: &f})
 		if err != nil {

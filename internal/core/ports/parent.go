@@ -267,19 +267,21 @@ type ReceiptsRequest struct {
 }
 
 type ReceiptAckRequest struct {
-	ParentID  TaskID
-	Key       RequestKey
-	Consumer  string
-	Cursor    int64
-	ReceiptID string
+	ParentID      TaskID
+	Key           RequestKey
+	Consumer      string
+	Cursor        int64
+	ReceiptID     string
+	FollowThrough *FollowThroughReceipt
 }
 
 type ConsumerPosition struct {
-	ParentID  TaskID
-	Principal PrincipalID
-	Consumer  string
-	Cursor    int64
-	ReceiptID *string
+	ParentID      TaskID
+	Principal     PrincipalID
+	Consumer      string
+	Cursor        int64
+	ReceiptID     *string
+	FollowThrough *NoticeFollowThrough `json:"follow_through,omitempty"`
 }
 
 type ParentAdmission struct {
@@ -289,6 +291,7 @@ type ParentAdmission struct {
 }
 
 type ParentTransition struct {
+	Command     CommandID
 	GraphChange bool
 	Before      ParentSnapshot
 	After       ParentSnapshot

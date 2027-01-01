@@ -56,6 +56,7 @@ export function SubmissionDestination({ receipt, preview = false }: { receipt: S
 
 interface PreflightProps {
    data: WorkbenchData;
+   defaultNode?: string;
    refresh: () => void;
    cluster: boolean;
    refreshVersion: number;
@@ -112,7 +113,7 @@ function PlanPreview({ result, changes }: { result: ValidationPreview; changes?:
    </div>;
 }
 
-function PreviewForm({ data, refresh, cluster, refreshVersion, snapshotSequence, project, readPlans, savePlans, draft }: PreflightProps & { draft: PreflightDraft }) {
+function PreviewForm({ data, refresh, cluster, defaultNode, refreshVersion, snapshotSequence, project, readPlans, savePlans, draft }: PreflightProps & { draft: PreflightDraft }) {
    const { t, formatNotice } = useLocale();
    const [spec, setSpec] = useState(draft.spec);
    const [repo, setRepo] = useState(draft.repo);
@@ -123,12 +124,13 @@ function PreviewForm({ data, refresh, cluster, refreshVersion, snapshotSequence,
    const previous = useRef<ValidationPreview | undefined>(undefined);
    const [changes, setChanges] = useState<ReturnType<typeof comparePlans>>();
    const [comparisonMissing, setComparisonMissing] = useState(false);
-   const [message, setMessage] = useState<{ notice: Notice; diagnostic?: string; conflict?: boolean }>();
+   const [message, setMessage] = useState<{ notice: Notice; diagnostic?: string; conflict?: boolean } | undefined>(draft.validationConflict ? { notice: notice('reviewPreflightConflict'), conflict: true } : undefined);
    const pending = useRef<AbortController>(null);
    useEffect(() => () => pending.current?.abort(), []);
 
    async function validate() {
       if (pending.current || busy) return;
+      draft.validationConflict = false;
       setResult(undefined);
       setMessage(undefined);
       let parsed: unknown;
@@ -174,7 +176,10 @@ function PreviewForm({ data, refresh, cluster, refreshVersion, snapshotSequence,
             notice: conflict ? notice('reviewPreflightConflict') : errorNotice(error, 'preflightFailed'),
             diagnostic: error instanceof BoardRequestError ? [error.serverMessage, error.code].filter(Boolean).join(' · ') : undefined,
          });
-         if (conflict) refresh();
+         if (conflict) {
+            if (draft) draft.validationConflict = true;
+            refresh();
+         }
       } finally {
          if (!controller.signal.aborted) {
             pending.current = null;
@@ -187,10 +192,11 @@ function PreviewForm({ data, refresh, cluster, refreshVersion, snapshotSequence,
       <label className="block text-xs">{t('repoAlias')}
          <Input value={repo} disabled={busy} onChange={(event) => { const v = event.target.value; draft.repo = v; previous.current = undefined; setRepo(v); setResult(undefined); setMessage(undefined); }} />
       </label>
-      <label className="block text-xs">{t('clusterExecutionNode')}
-         <Input value={node} disabled={busy} onChange={(event) => { const v = event.target.value; draft.node = v; previous.current = undefined; setNode(v); setResult(undefined); setMessage(undefined); }} />
+      <label className="block text-xs">{t(defaultNode ? 'executionNode' : 'clusterExecutionNode')}
+         <Input value={node} disabled={busy} placeholder={defaultNode && t('localDefault') + ' · ' + defaultNode}
+            onChange={(event) => { const v = event.target.value; draft.node = v; previous.current = undefined; setNode(v); setResult(undefined); setMessage(undefined); }} />
       </label>
-      <WorkerEnvironment data={data} cluster={cluster || node.includes(':')} node={node} repo={repo}
+      <WorkerEnvironment data={data} cluster={cluster || Boolean(defaultNode) || node.includes(':')} node={node || defaultNode || ''} repo={repo}
          refreshVersion={refreshVersion} snapshotSequence={snapshotSequence} />
       <label className="block text-xs">{t('taskSpecJSON')}
          <textarea className="mt-1 w-full rounded border bg-background p-2 font-mono" rows={5} required value={spec}
@@ -287,7 +293,8 @@ export function Preflight(props: PreflightProps) {
    return <Popover>
       <PopoverTrigger asChild><Button size="xs" variant="outline">{t('dispatchPreflight')}</Button></PopoverTrigger>
       <PopoverContent align="end" className="max-h-[75vh] w-[min(26rem,92vw)] overflow-auto">
-         <PreviewForm {...props} draft={draft.current} />
+         <PreviewForm key={JSON.stringify([props.refreshVersion, props.snapshotSequence, props.defaultNode])}
+            {...props} draft={draft.current} />
       </PopoverContent>
    </Popover>;
 }

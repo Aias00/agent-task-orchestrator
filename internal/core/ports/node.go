@@ -21,13 +21,35 @@ type Placement struct {
 	Reserved    bool
 }
 
+// BaseFetchObservation covers automatic base resolution in this node process.
+// A successful object fetch does not imply a remote-tracking ref update.
+type BaseFetchObservation struct {
+	Result      string     `json:"result"`
+	At          time.Time  `json:"at"`
+	LastSuccess *time.Time `json:"last_success,omitempty"`
+}
+
+func (f BaseFetchObservation) ValidAt(at time.Time) bool {
+	if f.At.IsZero() || f.At.After(at) || f.LastSuccess != nil && (f.LastSuccess.IsZero() || f.LastSuccess.After(f.At)) {
+		return false
+	}
+	switch f.Result {
+	case "fetched":
+		return f.LastSuccess != nil && f.LastSuccess.Equal(f.At)
+	case "base_unavailable", "unverified", "remote_unconfigured", "ref_missing", "fetch_failed", "timeout", "cancelled":
+		return true
+	}
+	return false
+}
+
 type RepositoryState struct {
-	Alias            RepoAlias `json:"alias"`
-	HeadCommit       GitOID    `json:"head_commit,omitempty"`
-	RemoteHeadCommit GitOID    `json:"remote_head_commit,omitempty"`
-	AutoFetchEnabled bool      `json:"auto_fetch_enabled"`
-	ObservedAt       time.Time `json:"observed_at"`
-	Error            ErrorCode `json:"error,omitempty"`
+	BaseFetch        *BaseFetchObservation `json:"base_fetch,omitempty"`
+	Alias            RepoAlias             `json:"alias"`
+	HeadCommit       GitOID                `json:"head_commit,omitempty"`
+	RemoteHeadCommit GitOID                `json:"remote_head_commit,omitempty"`
+	AutoFetchEnabled bool                  `json:"auto_fetch_enabled"`
+	ObservedAt       time.Time             `json:"observed_at"`
+	Error            ErrorCode             `json:"error,omitempty"`
 }
 
 type NodeObservation struct {
@@ -120,14 +142,23 @@ type ClusterTask struct {
 	ObservedAt *time.Time
 	Fault      *ErrorCode
 	PublishRun *RunID
+	// MigratedHistory allows the bound node to retain the original local
+	// submission origin and checkout instead of recreating that task.
+	MigratedHistory bool `json:",omitempty"`
 }
 
 type ClusterAdmission struct {
+	// Private desktop links never enter the node command or RPC payload.
+	After          TaskID       `json:"-"`
+	RetryFrom      *RetrySource `json:"-"`
 	BusinessOrigin string
-	Request        RequestIntent
-	Kind           CommandKind
-	Task           TaskBinding
-	Frozen         *ClusterTask // Only populated for a new submission.
+	// A verified submission channel is controller-private. It must never be
+	// serialized into a launch command, execution mirror or public receipt.
+	SubmissionTarget *string `json:"-"`
+	Request          RequestIntent
+	Kind             CommandKind
+	Task             TaskBinding
+	Frozen           *ClusterTask // Only populated for a new submission.
 }
 
 type ParentControlAdmission struct {
@@ -150,6 +181,9 @@ type LeaseCommand struct {
 	Command CommandID
 	Node    NodeBinding
 	Version int64
+	// Prepare requests a fresh effect. Journal lookup and reconciliation
+	// use the ordinary lease fence even after execution rights are revoked.
+	Prepare bool `json:"prepare,omitempty"`
 }
 
 type ClusterSettlement struct {
@@ -180,6 +214,9 @@ type ClusterAuthorityTx interface {
 }
 
 type ParentFence struct {
+	// Effect identifies the executing user command for a new member write.
+	// Evidence reads, STOP and journal reconciliation never issue that write.
+	Effect       CommandID `json:",omitempty"`
 	ParentID     TaskID
 	ChildName    string
 	Owner        OwnerID
@@ -372,4 +409,15 @@ type ClusterGitFence interface {
 
 type ParentLeaseAuthority interface {
 	AcquireParentLease(context.Context, TaskID, bool) (FileLease, error)
+}
+
+// ControllerAuthority is the durable task authority for all execution sites.
+// A deployment supplies one implementation for standalone and workflow writes.
+// NodeJournal records executor effects and cannot admit business tasks.
+type ControllerAuthority interface {
+	AdmitLand(context.Context, TaskBinding, RequestIntent) (AdmissionReceipt, error)
+	ClusterAuthorityTx
+	ClusterParentTx
+	ParentAuthority
+	ServiceHealth
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task/notice"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
@@ -88,10 +89,19 @@ func enqueueCompletion(ctx context.Context, outbox CompletionOutbox, p ports.Par
 		state = ports.NoticePending
 	}
 	commit := p.Final.Artifact.Commit
+	outcome := notice.ParentOutcome(p, ports.NoticeOutcome{})
+	if reader, ok := outbox.(interface {
+		ParentCompletionOutcome(context.Context, ports.ParentSnapshot) (ports.NoticeOutcome, error)
+	}); ok {
+		outcome, err = reader.ParentCompletionOutcome(ctx, p)
+		if err != nil {
+			return "", err
+		}
+	}
 	n, err := outbox.EnqueueNotice(ctx, ports.Notification{Kind: ports.NoticeParent, TaskID: p.Final.Task.ID, State: state,
 		Target: session, Repository: p.Task.Repository, Origin: ports.SubmissionOrigin{Kind: kind, SessionID: session},
 		DedupeKey: "task-completed:" + string(p.Task.ID) + ":" + string(commit),
-		Body:      "ATO 父任务 " + string(p.Task.ID) + " 已通过最终验收。产物 " + string(commit)})
+		Body:      "ATO " + notice.Outcome(outcome) + "\n用 ato status " + string(p.Task.ID) + " 查看父任务产物和各阶段验收回执。"})
 	return string(n.ID), err
 }
 

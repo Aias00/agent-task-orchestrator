@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/cluster"
-	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/observer"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/cli"
@@ -333,13 +333,19 @@ func TestInterventionNoticeClusterStalledRoute(t *testing.T) {
 		t.Helper()
 		return routeData[[]ports.BoardNotice](t, routeRequest(f, "alice", http.MethodGet, path, "", ""))
 	}
+	if pending := read(); len(pending) != 0 {
+		t.Fatalf("default mode exposed a heartbeat: %+v", pending)
+	}
+	settings := filepath.Join(f.local.Layout.StateRoot, "settings.json")
+	if err := os.WriteFile(settings, []byte(`{"notification_mode":"normal"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	rows := read()
 	if len(rows) != 1 || rows[0].OccurrenceID != alert || rows[0].RunID == nil || *rows[0].RunID != interventionRun ||
 		strings.Contains(rows[0].Path, "occurrence_id") {
 		t.Fatalf("missing exact cluster stall destination: %+v", rows)
 	}
 	url := path + "/" + rows[0].ID
-	settings := filepath.Join(f.local.Layout.StateRoot, "settings.json")
 	if err := os.WriteFile(settings, []byte(`{"notification_mode":"quiet"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}

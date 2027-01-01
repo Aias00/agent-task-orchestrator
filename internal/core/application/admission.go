@@ -21,7 +21,7 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 		return out, api(ports.ErrForbidden)
 	}
 	if req.After != "" {
-		if !trustedLocal(c) || a.NodeStore {
+		if !trustedLocal(c) || a.NodeStore && a.ControllerSubmit == nil {
 			return out, api(ports.ErrForbidden)
 		}
 		if req.Foreground || req.RetryFrom != nil || !contract.ValidID(string(req.After), "task") {
@@ -40,6 +40,9 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 			return out, api(ports.ErrClusterTaskConfigRequired)
 		}
 		return a.Cluster.Submit(ctx, c, req)
+	}
+	if a.ControllerSubmit != nil {
+		return a.ControllerSubmit(ctx, c, req)
 	}
 	if parent {
 		if req.After != "" || req.RetryFrom != nil {
@@ -233,7 +236,7 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 		norm := ports.SpecNormalization{Source: req.SpecSource, Repository: repo}
 		var spec ports.FrozenSpec
 		if workspace {
-			spec, materials, err = a.workspaceSpec(req.SpecSource, repo)
+			spec, materials, err = a.WorkspaceSpec(req.SpecSource, repo)
 		} else {
 			spec, err = a.Codec.NormalizeTask(ctx, norm)
 		}
@@ -328,7 +331,7 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 	out, err = perform(call, a, intent, preflight, effect, reconcile, decode)
 	cancel()
 	if err == nil && req.Foreground && out.RunID != nil && canWait(out.Detail) {
-		out.Detail, err = a.await(ctx, *out.RunID)
+		out.Detail, err = a.AwaitRun(ctx, *out.RunID)
 	}
 	return out, err
 }
@@ -426,7 +429,7 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 					out, err = a.resumeFollowup(call, t, intent)
 					cancel()
 					if err == nil && req.Foreground && out.RunID != nil && canWait(out.Detail) {
-						out.Detail, err = a.await(ctx, *out.RunID)
+						out.Detail, err = a.AwaitRun(ctx, *out.RunID)
 					}
 					return out, err
 				}
@@ -630,7 +633,7 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 	out, err = perform(call, a, intent, preflight, effect, reconcile, decodeControl(t.Summary.Task))
 	cancel()
 	if err == nil && req.Foreground && out.RunID != nil && canWait(out.Detail) {
-		out.Detail, err = a.await(ctx, *out.RunID)
+		out.Detail, err = a.AwaitRun(ctx, *out.RunID)
 	}
 	return out, err
 }
@@ -668,7 +671,7 @@ func (a *Local) Recheck(ctx context.Context, c ports.Caller, req ports.RecheckRe
 	out, err = a.recheck(call, c, t, req.ChecksOnly)
 	cancel()
 	if err == nil && out.State == ports.EffectApplied && out.RunID != nil {
-		out.Detail, err = a.await(ctx, *out.RunID)
+		out.Detail, err = a.AwaitRun(ctx, *out.RunID)
 	}
 	return out, err
 }

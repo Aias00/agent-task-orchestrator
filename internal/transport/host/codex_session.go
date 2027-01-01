@@ -169,6 +169,15 @@ func SubmissionOrigin(ctx context.Context, caller ports.Caller) (ports.Submissio
 		origin.Kind = "agy"
 	case kind == "codex" || kind == "" && thread != "":
 		origin.Kind = "codex"
+		if caller.Authority == ports.ClusterAuthority && caller.Principal != auth.LocalCaller().Principal {
+			// A named controller CLI also needs current enrollment for this
+			// queue. A local rollout alone cannot give it delivery rights.
+			p, ok := auth.PrincipalFromContext(ctx)
+			if !ok || p.Name != caller.Principal || p.Authority != caller.Authority ||
+				!p.HasScope(ports.OpBoardNotificationRoute) || !slices.Contains(p.NotificationTargets[ports.ChannelCodex], thread) {
+				return origin, nil
+			}
+		}
 		if submissionUUID.MatchString(thread) {
 			if ok, _ := verifyCodexSession(ctx, privateHome("CODEX_HOME", ".codex"), thread); ok {
 				origin.SessionID = &thread

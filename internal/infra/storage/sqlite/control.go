@@ -12,6 +12,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	actionnotice "github.com/Aias00/agent-task-orchestrator/internal/core/task/notice"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
@@ -156,9 +157,9 @@ func (s *Local) OpenQuestion(ctx context.Context, q ports.Question, notice *port
 		if e = s.insertQuestion(ctx, tx, t, q, now); e != nil {
 			return e
 		}
-		answerCommand := "ato answer"
+		inboxCommand, answerCommand := "ato inbox", "ato answer"
 		if t.Origin.Kind == "cluster" || t.Origin.Kind == "cluster_host_git" {
-			answerCommand = "ato cluster answer"
+			inboxCommand, answerCommand = "ato cluster inbox", "ato cluster answer"
 		}
 		if admissionQuestion {
 			if e = affectedRow(tx, ctx, ports.ErrStopped, `UPDATE tasks SET status='blocked',reason='FORBIDDEN',next_step=?,
@@ -174,11 +175,8 @@ func (s *Local) OpenQuestion(ctx context.Context, q ports.Question, notice *port
 		}
 		if t.Origin.Kind == "codex" && t.Origin.SessionID != nil && *t.Origin.SessionID != "" {
 			n := ports.Notification{TaskID: q.TaskID, Kind: ports.NoticeQuestion, DedupeKey: "question:" + string(q.ID), Target: t.Origin.SessionID, State: ports.NoticePending}
-			excerpt := []rune(q.Text)
-			if len(excerpt) > 200 {
-				excerpt = excerpt[:200]
-			}
-			n.Body = "ATO 任务 " + string(q.TaskID) + " 需要你的确认 (" + string(q.ID) + "): " + string(excerpt) + "。请用 ato inbox 查看并用 ato answer 回复。"
+			n.Body = "ATO " + actionnotice.Question(q) +
+				"\n请用 " + inboxCommand + " 查看并用 " + answerCommand + " 回复。任务 " + string(q.TaskID) + " · 问题 " + string(q.ID)
 			if notice != nil {
 				if notice.TaskID != n.TaskID || notice.Kind != n.Kind || notice.DedupeKey != n.DedupeKey || !record.Equal(notice.Target, n.Target) {
 					return record.Error(ports.ErrBindingChanged)
@@ -324,10 +322,17 @@ func (s *Local) RecordAcceptance(ctx context.Context, expected ports.TaskRecord,
 		if t.Product == nil || expected.Product == nil || t.Product.ID != expected.Product.ID || t.active == nil {
 			return record.Error(ports.ErrProductChanged)
 		}
-		if req.Binding != nil && req.Binding.RunID != *t.active {
+		if t.Stop || t.Summary.State != "completed" || t.Summary.Blocker != nil {
+			return record.Error(ports.ErrInvalidEvidence)
+		}
+		current, e := s.standaloneDecisionCurrent(ctx, tx, t)
+		if e != nil {
+			return e
+		}
+		if !current || req.Binding != nil && req.Binding.RunID != *t.active {
 			return record.Error(ports.ErrProductChanged)
 		}
-		if t.Stop || t.Summary.State != "completed" || t.Summary.Blocker != nil {
+		if t.Acceptance != nil && task.ManualActionPending(t.TaskRecord) && !task.ManualDecisionPending(t.TaskRecord, *t.active) {
 			return record.Error(ports.ErrInvalidEvidence)
 		}
 		note := acceptanceNote(req.Note)
@@ -398,6 +403,16 @@ func (s *Local) RecordAcceptance(ctx context.Context, expected ports.TaskRecord,
 		event["acceptance"] = json.RawMessage(canonical)
 		if _, e = s.event(ctx, tx, id, t.active, "acceptance_recorded", event); e != nil {
 			return e
+		}
+		if standaloneFollowThrough(t) {
+			if e = s.resolveNoticeFollowThrough(ctx, tx, id); e != nil {
+				return e
+			}
+		}
+		if len(criteria) > 0 {
+			if e = s.enqueueCompletionOutcome(ctx, tx, id, nil); e != nil {
+				return e
+			}
 		}
 		out = ports.ControlReceipt{Task: t.Summary.Task, RunID: t.active, State: ports.EffectApplied, Detail: record.Document(doc)}
 		return s.markBoardPhase(ctx, tx, id)

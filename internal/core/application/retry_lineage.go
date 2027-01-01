@@ -11,7 +11,7 @@ func (a *Local) retryAccess(c ports.Caller, from *ports.RetrySource) error {
 	if from == nil {
 		return nil
 	}
-	if !trustedLocal(c) || a.NodeStore {
+	if !trustedLocal(c) || a.NodeStore && a.ControllerSubmit == nil {
 		return api(ports.ErrForbidden)
 	}
 	if !contract.ValidID(string(from.Task), "task") || !contract.ValidID(string(from.Run), "run") ||

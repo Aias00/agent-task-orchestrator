@@ -45,7 +45,7 @@ async function fixture(t, ask = false) {
          if (url.origin !== origin) { errors.push('Unexpected origin'); return route.abort(); }
          if (url.pathname.startsWith(base + 'assets/')) return route.fulfill({ path: fileURLToPath(new URL(url.pathname.slice(base.length), release)) });
          if (url.pathname.startsWith(base)) return route.fulfill({ contentType: 'text/html', body: html.replace('</head>',
-            '<meta name="ato-board-cluster" content="true"><meta name="ato-board-actions" content="' + write + '"></head>') });
+            '<meta name="ato-board-cluster" content="' + !state.embedded + '"><meta name="ato-board-actions" content="' + write + '"></head>') });
          if (!url.pathname.startsWith(api)) return route.abort();
          const path = url.pathname.slice(api.length);
          const query = Object.fromEntries(url.searchParams);
@@ -94,10 +94,13 @@ async function fixture(t, ask = false) {
                questions: state.ask ? [{ question_id: 'budget', occurrence_id: state.occurrence.occurrence_id }] : [],
             }, ...(state.siblings ?? [])], summary: {} }] });
          if (path === 'nodes') {
+            if (state.inventoryDenied) return fail(403, 'FORBIDDEN');
             const past = new Date((time - 3600) * 1000).toISOString();
             const fact = source => ({ source, state: 'passed', observed_at: past, expires_at: new Date((time + 500) * 1000).toISOString() });
-            return ok({ nodes: [{ node_id: 'test-node', current: false, ready: true, heartbeat_at: time - 3600, worker_diagnostics: {
+            return ok({ nodes: [{ node_id: 'test-node', current: Boolean(state.embedded), ready: true, heartbeat_at: time - 3600, worker_diagnostics: {
                repositories: [{ alias: 'fixture', access: fact('local_repository') }], worktree_storage: fact('worktree_storage'),
+               run_receipts: [task, parent].map((task_id, index) => ({ task_id, run_id: run, provider: 'codex', protocol: 'app_server',
+                  kind: 'cli_login', event_id: 123 + index, fact: fact('worker_failure_receipt') })),
                workers: [{ provider: 'codex', protocol: 'app_server', selection: 'selected', measured_version: '1.2.3', cli_login: fact('worker_preflight') }],
             } }] });
          }

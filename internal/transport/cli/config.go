@@ -35,6 +35,7 @@ type githubConfig struct {
 }
 
 type configPrincipal struct {
+	NodeGrants            map[ports.NodeID][]ports.RepoAlias     `json:"node_grants,omitempty"`
 	TaskSources           *sourceConfig                          `json:"task_sources,omitempty"`
 	TokenEnv              string                                 `json:"token_env"`
 	TokenFile             string                                 `json:"token_file,omitempty"`
@@ -125,7 +126,7 @@ func loadServerConfig(ctx context.Context, path string, defaultHosts []string) (
 	for name, entry := range file.Principals {
 		token := configuredPrincipalSecret(entry.TokenEnv, entry.TokenFile)
 		if !contract.ValidAlias(name) || token == "" || tokens[token] || len(entry.Scopes) == 0 ||
-			len(entry.Repositories) == 0 && !entry.TaskWorkspaces && len(entry.WorkspaceOwners) == 0 {
+			len(entry.Repositories) == 0 && len(entry.NodeGrants) == 0 && !entry.TaskWorkspaces && len(entry.WorkspaceOwners) == 0 {
 			return auth.Config{}, bad
 		}
 		if !auth.ValidToolProfile(entry.ToolProfile) {
@@ -169,6 +170,17 @@ func loadServerConfig(ctx context.Context, path string, defaultHosts []string) (
 		if entry.TaskWorkspaces && !p.Scopes[ports.ScopeControl] {
 			return auth.Config{}, bad
 		}
+		for id, repos := range entry.NodeGrants {
+			if id == "local" || !contract.ValidAlias(string(id)) || len(repos) == 0 {
+				return auth.Config{}, bad
+			}
+			for _, alias := range repos {
+				if !contract.ValidAlias(string(alias)) {
+					return auth.Config{}, bad
+				}
+			}
+		}
+		p.NodeGrants = entry.NodeGrants
 		p.TaskWorkspaces = entry.TaskWorkspaces
 		if len(entry.WorkspaceOwners) > 64 || len(entry.WorkspaceOwners) > 0 && !p.Personal {
 			return auth.Config{}, bad

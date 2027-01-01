@@ -10,9 +10,14 @@ import (
 )
 
 type controlTask struct {
+	Followup      *ports.FollowupStatus `json:"followup,omitempty"`
+	QueuedVersion string                `json:"queued_version,omitempty"`
+	RetryFrom     *ports.RetrySource    `json:"retry_from,omitempty"`
 	ports.ClusterTask
-	Frozen json.RawMessage
-	Times  ports.TaskLifecycleTimes
+	Frozen          json.RawMessage
+	Times           ports.TaskLifecycleTimes
+	FailureMuted    bool         `json:"failure_muted,omitempty"`
+	MutedFailureRun *ports.RunID `json:"muted_failure_run,omitempty"`
 }
 
 const controllerTaskColumns = "id,node,repo,reserved,document,epoch,owner,lease_ns"
@@ -63,6 +68,22 @@ func (tx controllerTx) save(t controlTask) error {
 	now := controllerTime()
 	t.Times.UpdatedAt = &now
 	t.Lease = nil
+	if err := tx.exec(controllerBoardDDL); err != nil {
+		return err
+	}
+	var observation record.ClusterObservation
+	if t.Snapshot != nil && json.Unmarshal(t.Snapshot.Document, &observation) != nil {
+		return record.Error(ports.ErrStateCorrupt)
+	}
+	if t.FailureMuted && failedState(t.Status) {
+		t.MutedFailureRun = observation.Execution.Run
+		if t.MutedFailureRun == nil {
+			t.MutedFailureRun = new(ports.RunID(""))
+		}
+	}
+	if err := tx.boardPhase(t.Task.ID, t.Placement.LocalTaskID, t.Placement.Node.Node, t.Status, t.Desired == "stop", observation.Execution.Run, nil, now); err != nil {
+		return err
+	}
 	doc, err := json.Marshal(t)
 	if err != nil {
 		return err
@@ -103,21 +124,67 @@ func (s *Controller) ClusterTasks(ctx context.Context, q ports.ListRequest) (out
 	return
 }
 
-func (s *Controller) ClaimTask(ctx context.Context, owner ports.OwnerID, d time.Duration) (out *ports.TaskLease, err error) {
+const taskActive = `(reserved OR json_extract(document,'$.Status') IN ('reconciling','dispatch_unknown') OR json_extract(document,'$.queued_version') IS NULL AND EXISTS(SELECT 1 FROM commands WHERE task=t.id AND state IN ('pending','dispatch_unknown')))`
+
+// TaskActive includes controls on idle tasks and uncertain dispatches whose
+// last snapshot already released its slot. A live lease can delay the claim.
+func (s *Controller) TaskActive(ctx context.Context, id ports.TaskID) (active bool, err error) {
+	err = s.transaction(ctx, false, func(tx controllerTx) error {
+		return tx.QueryRowContext(ctx, "SELECT "+taskActive+" FROM tasks t WHERE id=?", id).Scan(&active)
+	})
+	return
+}
+
+// HasWork is the same durable eligibility check for both families. It
+// intentionally ignores a busy lease, since the current holder can exit
+// concurrently with the command's admission.
+func (s *Controller) HasWork(ctx context.Context, id ports.TaskID) (bool, error) {
+	var active bool
+	err := s.transaction(ctx, false, func(tx controllerTx) error {
+		return tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks t WHERE id=?1 AND `+taskActive+`)
+            OR EXISTS(SELECT 1 FROM workflows w WHERE id=?1 AND `+parentActive+`)`, id).Scan(&active)
+	})
+	return active, err
+}
+
+func (s *Controller) ClaimTask(ctx context.Context, owner ports.OwnerID, d time.Duration) (*ports.TaskLease, error) {
+	return s.claimTask(ctx, nil, nil, false, owner, d)
+}
+
+func (s *Controller) ClaimTaskByID(ctx context.Context, id ports.TaskID, owner ports.OwnerID, d time.Duration) (*ports.TaskLease, error) {
+	return s.claimTask(ctx, &id, nil, false, owner, d)
+}
+
+// ClaimSiteTask splits the mixed host's pollers by placement. Both
+// take the very same row lease as ClaimTask and ClaimTaskByID.
+func (s *Controller) ClaimSiteTask(ctx context.Context, local ports.NodeID, inProcess bool, owner ports.OwnerID, d time.Duration) (*ports.TaskLease, error) {
+	if local == "" || local != s.embedded {
+		return nil, record.Error(ports.ErrUsage)
+	}
+	return s.claimTask(ctx, nil, &local, inProcess, owner, d)
+}
+
+func (s *Controller) claimTask(ctx context.Context, id *ports.TaskID, site *ports.NodeID, inProcess bool, owner ports.OwnerID, d time.Duration) (out *ports.TaskLease, err error) {
 	if owner == "" || d <= 0 {
 		return nil, record.Error(ports.ErrUsage)
 	}
 	err = s.transaction(ctx, true, func(tx controllerTx) error {
+		if site == nil || inProcess {
+			if e := s.promoteFollowup(tx, id); e != nil {
+				return e
+			}
+		}
 		// A node can settle the command before its RPC reply is lost. A
 		// reconciling task still needs observation after releasing its slot.
 		now := controllerTime()
 		l := ports.TaskLease{Owner: owner, Until: now.Add(d)}
 		e := tx.QueryRowContext(ctx, `UPDATE tasks SET owner=?,epoch=epoch+1,lease_ns=? WHERE id=(
  SELECT id FROM tasks t WHERE (lease_ns IS NULL OR lease_ns<=?) AND
- (reserved OR json_extract(document,'$.Status')='reconciling' OR EXISTS(SELECT 1 FROM commands WHERE task=t.id AND state IN ('pending','dispatch_unknown')))
+ (? IS NULL OR id=?) AND (? IS NULL OR (node=?)=?) AND
+ `+taskActive+`
  ORDER BY (EXISTS(SELECT 1 FROM commands WHERE task=t.id AND kind='stop' AND state IN ('pending','dispatch_unknown'))
  AND (json_extract(document,'$.Fault') IS NULL OR updated<?)) DESC,updated,id LIMIT 1)
- RETURNING id,epoch`, owner, l.Until.UnixNano(), now.UnixNano(), now.Add(-2*time.Second).UnixNano()).Scan(&l.TaskID, &l.Epoch)
+ RETURNING id,epoch`, owner, l.Until.UnixNano(), now.UnixNano(), id, id, site, site, inProcess, now.Add(-2*time.Second).UnixNano()).Scan(&l.TaskID, &l.Epoch)
 		if e == sql.ErrNoRows {
 			return nil
 		}

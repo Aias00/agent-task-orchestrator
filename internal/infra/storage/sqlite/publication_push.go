@@ -170,10 +170,13 @@ func completedLandingMatches(t taskRow, h hostReceipt) bool {
 	if receipt == nil {
 		return h.Send == nil // Older publications used only the Git artifact.
 	}
-	if !t.Spec.PushEnabled() || h.Published == nil || *h.Published != h.Commit ||
+	if h.Published == nil || *h.Published != h.Commit ||
 		h.Product != t.Product.ID || h.Base != t.Product.Base || h.Spec != t.Spec.Digest ||
 		!contract.ValidOID(receipt.Head) || receipt.NonFastForward {
 		return false
+	}
+	if !t.Spec.PushEnabled() {
+		return h.Send == nil && receipt.Intent == "" && receipt.Push == "" && h.Commit != h.Expected && contract.ValidLandingBranchRef(receipt.Target)
 	}
 	if h.Send != nil {
 		return h.Send.Settled && (receipt.Push == "pushed" || receipt.Push == "observed") &&

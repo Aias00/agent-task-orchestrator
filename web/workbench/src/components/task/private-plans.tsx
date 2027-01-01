@@ -13,6 +13,7 @@ export interface PreflightDraft {
    title?: string;
    saved?: SavedPlan;
    conflict?: PlanConflict;
+   validationConflict?: boolean;
    compare?: SavedPlan;
    request?: { body: string; key: string };
 }

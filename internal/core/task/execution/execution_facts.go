@@ -6,6 +6,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
+	"slices"
 )
 
 // BoardSettledExitActivity carries a run settlement witness in the existing
@@ -22,15 +23,20 @@ func StandaloneExecutionPhaseFacts(t ports.TaskRecord, currentRun *ports.RunID) 
 	if t.Summary.Blocker != nil {
 		f.RawReason = *t.Summary.Blocker
 	}
-	if p := t.Product; p != nil && sameExecutionRun(f.ExecutionBinding, executionRunBinding(p.Run)) && p.ID != "" {
+	if p := t.Product; p != nil && p.ID != "" && (sameExecutionRun(f.ExecutionBinding, executionRunBinding(p.Run)) ||
+		currentRun != nil && t.Summary.Task.Kind == ports.StandaloneTask && task.StandaloneDecisionRunMatches(t, *currentRun)) {
 		f.ProductID = p.ID
 		if p.InputSHA256 != nil {
 			f.InputSHA = *p.InputSHA256
 		}
-		if task.ManualActionPending(t) {
+		if currentRun != nil && task.ManualDecisionPending(t, *currentRun) {
 			pending := f.ExecutionProductBinding
 			f.ManualPending = &pending
 		}
+	}
+	if t.Summary.Task.Kind == ports.StandaloneTask && t.Summary.State == "completed" && t.Summary.Blocker == nil &&
+		!t.Stop && f.ManualPending == nil && task.HasManualCriteria(t.Spec) {
+		f.ManualUnverified = f.ProductID == "" || task.ManualActionPending(t)
 	}
 	return f
 }
@@ -46,6 +52,19 @@ func ParentExecutionPhaseFacts(p ports.ParentSnapshot) ports.ExecutionPhaseFacts
 	f.RawReason = executionReason(p.Document, "reason")
 	f.StopRequested = p.Stop
 	f.StopSettled = terminalExecutionStop(p.Status)
+	// The aggregate checkpoint uses waiting_input for both human gates.
+	// Only a current, verified member artifact can indicate acceptance.
+	if p.Status == "waiting_input" && !p.Stop {
+		for _, member := range append(slices.Clone(p.Children), p.Final) {
+			if member.State == "awaiting_acceptance" && member.Artifact != nil && member.RunID != nil &&
+				member.Artifact.RunID == *member.RunID && member.Artifact.Generation == member.Generation {
+				f.ManualPending = &ports.ExecutionProductBinding{
+					ExecutionBinding: ports.ExecutionBinding{TaskID: member.Task.ID, RunID: member.RunID, Generation: &member.Generation},
+					ProductID:        member.Artifact.ProductID}
+				break
+			}
+		}
+	}
 	if p.Status == "blocked" && !p.Stop && f.RawReason != "" {
 		// Engine.complete takes the first error in frozen checkpoint order.
 		// Select before filtering, then require the bound card to be visible.
@@ -79,6 +98,12 @@ func MemberExecutionPhaseFacts(p ports.ParentSnapshot, member ports.ChildSnapsho
 		}
 	}
 	class := parentactivity.Classify(member)
+	switch {
+	case class.Revalidating || member.State == "invalidating" || member.State == "resetting":
+		f.NoticeEvidence = record.CheckpointFacts(executionObject(member.Document), member.State, f.RawReason)
+	case member.State == "blocked":
+		f.NoticeEvidence = record.MemberNoticeEvidence(executionObject(member.Document), member.RunID, member.Generation, f.RawReason)
+	}
 	f.ParentCheckpoint = &ports.ExecutionParentCheckpoint{
 		WaitingDependency: class.Category == "waiting_dependencies", RecheckPending: class.RetryAt != nil,
 		CleanupBlocked: class.Category == "blocked" && (member.State == "invalidating" || member.State == "resetting"),
@@ -116,6 +141,9 @@ func MemberExecutionPhaseFacts(p ports.ParentSnapshot, member ports.ChildSnapsho
 		}
 	}
 	f.ConflictRepair = executionConflictRepair(p, member, repairAuthorized)
+	if repair := f.ConflictRepair; repair != nil && repair.Reason != "" && member.State == "integration_conflict" {
+		f.NoticeEvidence = ports.NoticeEvidence{Reason: repair.Reason}
+	}
 	return f
 }
 

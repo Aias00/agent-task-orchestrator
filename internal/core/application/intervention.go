@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
 
@@ -97,13 +98,14 @@ func (s BoardNotifications) Intervention(ctx context.Context, c ports.Caller, ca
 				s.CanReadRoute != nil && !s.CanReadRoute(ctx, c, route) {
 				continue
 			}
-			if card.Kind == ports.ParentTask || card.TaskID != card.RootTaskID {
+			if s.Board != nil {
 				current, _, err := s.currentWithGroups(ctx, c, route, groups)
 				if err != nil || current.RawStatus != card.RawStatus || !ports.Equal(current.RunID, card.RunID) ||
 					!ports.Equal(current.Generation, card.Generation) {
 					continue
 				}
 				card.BlockerIncident, card.BlockerBinding = current.BlockerIncident, current.BlockerBinding
+				card.LegacyIncident = current.LegacyIncident
 			}
 			events, _, err := boardNoticeEvents(route, card, nil)
 			if err != nil {
@@ -124,6 +126,14 @@ func (s BoardNotifications) Intervention(ctx context.Context, c ports.Caller, ca
 				if err != nil {
 					return nil, err
 				}
+				// A verified origin is a route in the authority's ledger. Worker
+				// snapshots cannot attest to it and may carry the default fallback.
+				if route.Channel == ports.ChannelCodex && route.ID == contract.SubmissionRouteID(card.TaskID) {
+					d.Destination = "origin_codex"
+					result.Deliveries = slices.DeleteFunc(result.Deliveries, func(prior ports.InterventionDelivery) bool {
+						return prior.Reason == "NO_ORIGIN_DESTINATION" && prior.RouteID == ""
+					})
+				}
 				result.Deliveries = append(result.Deliveries, d)
 			}
 		}
@@ -143,6 +153,13 @@ func (s BoardNotifications) interventionDelivery(ctx context.Context, c ports.Ca
 	card ports.ExecutionCard, event ports.BoardNotice) (ports.InterventionDelivery, error) {
 	out := ports.InterventionDelivery{Destination: string(route.Channel), RouteID: route.ID}
 	receipt, err := s.Store.BoardNotice(ctx, route.ID, event.ID)
+	if ports.Is(err, ports.ErrNotFound) {
+		if prior, found, e := s.legacyBoardEffect(ctx, card, nil, event); e != nil {
+			return out, e
+		} else if found {
+			receipt, err = prior, nil
+		}
+	}
 	if err != nil && !ports.Is(err, ports.ErrNotFound) {
 		return out, err
 	}
@@ -150,6 +167,11 @@ func (s BoardNotifications) interventionDelivery(ctx context.Context, c ports.Ca
 	switch receipt.State {
 	case ports.BoardNoticeSent:
 		out.State = ports.NoticeSent
+	case ports.BoardNoticeCancelled:
+		out.State, out.Reason = ports.NoticeCancelled, receipt.DeliveryIssue
+		if receipt.DeliveryIssue == ports.TaskFailureMuted {
+			out.State = ports.NoticeMuted
+		}
 	case ports.BoardNoticeUncertain:
 		out.State, out.Reason = ports.NoticeUnknown, "DELIVERY_UNCONFIRMED"
 	default:

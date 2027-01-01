@@ -89,9 +89,21 @@ func (s *Local) LedgerIdentity() (ports.SHA256, error) {
 }
 
 func InitializeLocal(ctx context.Context, path string) error {
+	return InitializeExecutionLedger(ctx, path, "")
+}
+
+// InitializeExecutionLedger records a node-only role in the same transaction
+// as schema creation. A detached copy must never become a standalone writer.
+func InitializeExecutionLedger(ctx context.Context, path string, instance ports.InstanceID) error {
 	return localMaintenance(ctx, path, true, func(tx *sql.Tx, v int) error {
 		switch v {
 		case ports.LocalSchemaVersion:
+			if instance != "" {
+				var saved ports.InstanceID
+				if err := tx.QueryRowContext(ctx, "SELECT instance FROM embedded_execution").Scan(&saved); err != nil || saved != instance {
+					return record.Error(ports.ErrBindingChanged)
+				}
+			}
 			return nil
 		case 0:
 		default:
@@ -100,6 +112,14 @@ func InitializeLocal(ctx context.Context, path string) error {
 		for _, ddl := range []string{localDDL, record.BoardNotificationDDL, maintenanceDDL,
 			reviewResponsesDDL, hostCheckHandoffDDL, generationArchiveDDL, budget.SuccessorBudgetDDL} {
 			if _, err := tx.ExecContext(ctx, ddl); err != nil {
+				return err
+			}
+		}
+		if instance != "" {
+			if _, err := tx.ExecContext(ctx, "CREATE TABLE embedded_execution(instance TEXT PRIMARY KEY NOT NULL)"); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "INSERT INTO embedded_execution VALUES(?)", instance); err != nil {
 				return err
 			}
 		}
@@ -182,4 +202,19 @@ func drainState(ctx context.Context, tx queryer) (bool, error) {
 	var draining bool
 	err := tx.QueryRowContext(ctx, "SELECT COALESCE((SELECT draining FROM runtime_maintenance WHERE id=1),0)").Scan(&draining)
 	return draining, err
+}
+
+// ExecutionInstance distinguishes legacy databases without migrating them.
+func (s *Local) ExecutionInstance(ctx context.Context) (instance ports.InstanceID, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		var exists bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='embedded_execution')").Scan(&exists); err != nil || !exists {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx, "SELECT instance FROM embedded_execution").Scan(&instance); err != nil || instance == "" {
+			return record.Error(ports.ErrBindingChanged)
+		}
+		return nil
+	})
+	return
 }

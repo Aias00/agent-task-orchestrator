@@ -129,7 +129,7 @@ func (s *Store) ClaimTask(ctx context.Context, owner ports.OwnerID, duration tim
 		lease := ports.TaskLease{Owner: owner}
 		e := tx.QueryRow(ctx, `WITH candidate AS (
 			SELECT t.task_id FROM ato_cluster.tasks t
-			WHERE (lease_until IS NULL OR lease_until<=clock_timestamp()) AND (reserved OR EXISTS (SELECT 1 FROM ato_cluster.commands c
+			WHERE (lease_until IS NULL OR lease_until<=clock_timestamp()) AND (reserved OR t.status='reconciling' OR EXISTS (SELECT 1 FROM ato_cluster.commands c
 			 WHERE c.task_id=t.task_id AND c.state IN ('pending','dispatch_unknown')))
 			ORDER BY (EXISTS(SELECT 1 FROM ato_cluster.commands c WHERE c.task_id=t.task_id AND c.kind='stop' AND c.state IN ('pending','dispatch_unknown'))
 			 AND (t.error IS NULL OR t.updated_at<clock_timestamp()-interval '2 seconds')) DESC,t.updated_at,t.task_id FOR UPDATE SKIP LOCKED LIMIT 1)
@@ -209,8 +209,13 @@ func (s *Store) SettleCommand(ctx context.Context, w ports.ClusterSettlement) er
 			if e != nil {
 				return e
 			}
-			if c.TaskID != t.Task.ID || c.Version != prior.Version || c.Kind != prior.Kind || c.Digest != prior.Digest {
-				return record.Error(ports.ErrBindingChanged)
+			if e := record.CheckSettlement(t.ClusterTask, prior, *c, func() error { return requireAdmission(ctx, tx) }); e != nil {
+				return e
+			}
+			if prior.State == ports.CommandPending && c.State == ports.CommandUnknown && record.RequiresDecisionGrant(prior.Kind) {
+				if e = s.checkTaskCommand(ctx, tx, t.ClusterTask, prior); e != nil {
+					return e
+				}
 			}
 			// STOP or a later control version can supersede a queued landing.
 			// Preserve unknown commands, which may already have a host effect.
@@ -219,11 +224,6 @@ func (s *Store) SettleCommand(ctx context.Context, w ports.ClusterSettlement) er
 				return err
 			}
 			commandPayload = prior.Payload
-			switch c.State {
-			case ports.CommandUnknown, ports.CommandAcknowledged, ports.CommandFailed:
-			default:
-				return record.Error(ports.ErrUsage)
-			}
 			if prior.State == ports.CommandPending || prior.State == ports.CommandUnknown {
 				if e = changed(ctx, tx, ports.ErrLeaseLost, `UPDATE ato_cluster.commands SET state=$1,result=$2::jsonb WHERE command_id=$3 AND state=$4`, c.State, record.Value(c.Result), c.ID, prior.State); e != nil {
 					return e
@@ -246,11 +246,22 @@ func (s *Store) SettleCommand(ctx context.Context, w ports.ClusterSettlement) er
 				if !equal {
 					return record.Error(ports.ErrRequestConflict)
 				}
+				// An identical terminal receipt is a retry. Its attached
+				// observation may predate a later reconciliation.
+				return nil
 			}
 		}
 		if w.Snapshot == nil {
 			if w.Fault == nil && w.Command == nil {
 				return record.Error(ports.ErrUsage)
+			}
+			// A lost RPC reply may follow a committed reverse settlement.
+			// Keep verified observations when there is no further effect.
+			if w.Command == nil && t.ObservedAt != nil && (t.Status == "completed" || t.Status == "stopped" || t.Desired == "stop" && !t.Placement.Reserved) {
+				cmd, err := pending(ctx, tx, t.Task.ID)
+				if err != nil || cmd == nil {
+					return err
+				}
 			}
 			state := "reconciling"
 			if w.Command != nil && w.Command.State == ports.CommandUnknown {
@@ -319,10 +330,26 @@ func (s *Store) SettleCommand(ctx context.Context, w ports.ClusterSettlement) er
 			}
 		}
 		var command *ports.CommandState
-		e = tx.QueryRow(ctx, `SELECT state FROM ato_cluster.commands WHERE task_id=$1 AND kind IN ('submit','resume','stop','recheck')
+		e = tx.QueryRow(ctx, `SELECT state FROM ato_cluster.commands WHERE task_id=$1 AND kind IN ('submit','resume','stop','recheck','recover')
 			AND state IN ('pending','dispatch_unknown') ORDER BY seq LIMIT 1`, t.Task.ID).Scan(&command)
 		if e != nil && !errors.Is(e, pgx.ErrNoRows) {
 			return e
+		}
+		if t.Desired == "stop" && command == nil && snapshot.CompletedRun() {
+			t.Desired = "run"
+		}
+		if snapshot.MissingLaunch(t.ClusterTask, command) {
+			var failed bool
+			if e = tx.QueryRow(ctx, `SELECT coalesce((SELECT state='failed' FROM ato_cluster.commands
+				WHERE task_id=$1 AND kind IN ('submit','resume') ORDER BY seq DESC LIMIT 1),false)`, t.Task.ID).Scan(&failed); e != nil {
+				return e
+			}
+			if failed {
+				doc, e = snapshot.MarkLaunchFailure(next)
+				if e != nil {
+					return e
+				}
+			}
 		}
 		var revision ports.Revision
 		if e = tx.QueryRow(ctx, "SELECT coalesce(max(revision),0) FROM ato_cluster.task_inputs WHERE task_id=$1", t.Task.ID).Scan(&revision); e != nil {
@@ -334,7 +361,7 @@ func (s *Store) SettleCommand(ctx context.Context, w ports.ClusterSettlement) er
 		}
 		_, e = tx.Exec(ctx, `UPDATE ato_cluster.tasks SET snapshot=$1::jsonb,observed_at=clock_timestamp(),status=$2,
 			reserved=CASE WHEN $3 THEN false ELSE reserved END,error=$4,input_publish_run=CASE WHEN $5 THEN NULL ELSE input_publish_run END,
-			updated_at=clock_timestamp() WHERE task_id=$6`, string(checkpoint.Document), checkpoint.Status, checkpoint.ReleaseReservation, w.Fault, checkpoint.ClearPublication, t.Task.ID)
+			desired=$7,updated_at=clock_timestamp() WHERE task_id=$6`, string(checkpoint.Document), checkpoint.Status, checkpoint.ReleaseReservation, w.Fault, checkpoint.ClearPublication, t.Task.ID, t.Desired)
 		status := checkpoint.Status
 		if e == nil && checkpoint.QueueLandingRepair {
 			queued, err := s.queueLandingRepair(ctx, tx, t, *snapshot.Execution.Run)
@@ -692,6 +719,28 @@ func (s *Store) RuntimeInventory(ctx context.Context) (out ports.RuntimeReport, 
 	return
 }
 
+// Read scopes from the same pinned authority row as the repository grants.
+func currentPrincipal(ctx context.Context, tx pgx.Tx, actor ports.PrincipalID) (record.PrincipalPolicy, error) {
+	var policy record.PrincipalPolicy
+	err := tx.QueryRow(ctx, `SELECT coalesce(policy->'principals'->$1::text,'{}'::jsonb)
+		FROM ato_cluster.meta WHERE singleton`, actor).Scan(&policy)
+	return policy, err
+}
+
+func (s *Store) checkTaskCommand(ctx context.Context, tx pgx.Tx, t ports.ClusterTask, cmd ports.CommandRecord) error {
+	if !record.RequiresDecisionGrant(cmd.Kind) {
+		return nil
+	}
+	policy, err := currentPrincipal(ctx, tx, cmd.Principal)
+	if err != nil {
+		return err
+	}
+	if err := policy.CheckCommand(cmd.Kind); err != nil {
+		return err
+	}
+	return requireParentGrant(ctx, tx, cmd.Principal, t.Placement.Node.Node, t.Placement.Repo)
+}
+
 // WithTaskCommandFence keeps the command and task bound while the execution
 // host records its local intent. The caller acquires its node task flock first.
 func (s *Store) WithTaskCommandFence(ctx context.Context, l ports.LeaseCommand, fn func(context.Context, ports.ClusterTask, ports.CommandRecord) error) error {
@@ -716,6 +765,14 @@ func (s *Store) WithTaskCommandFence(ctx context.Context, l ports.LeaseCommand, 
 		}
 		if e = verifyMaintenanceNode(c, l.Node); e != nil {
 			return e
+		}
+		if l.Prepare {
+			if e = s.checkTaskCommand(ctx, tx, t.ClusterTask, c); e != nil {
+				return e
+			}
+		}
+		if record.NeedsStopReconciliation(t.ClusterTask, c) {
+			return fn(ctx, t.ClusterTask, c)
 		}
 		switch c.Kind {
 		case ports.CommandSubmit, ports.CommandResume:
@@ -827,8 +884,7 @@ func (s *Store) WithHostCheckDispatch(ctx context.Context, taskLease *ports.Task
 // FenceHostCheckParent checks the source placement under the DAG lease.
 // The check-site operation separately authenticates the destination's token.
 func (s *Store) FenceHostCheckParent(ctx context.Context, f ports.ParentFence, source ports.NodeBinding) (ports.ParentSnapshot, error) {
-	authority := *s
-	authority.NodeTokenSHA = ""
+	authority := Store{Pool: s.Pool, Cluster: s.Cluster, Codec: s.Codec, Nodes: s.Nodes, PolicySHA: s.currentPolicySHA()}
 	return authority.FenceParent(ctx, f, source)
 }
 

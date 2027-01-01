@@ -44,55 +44,81 @@ func scanHistory(row scanner) (r ports.TaskHistoryReceipt, err error) {
 	return r, err
 }
 
-func (s *Local) TaskHistorySummary(ctx context.Context, id ports.TaskID, parent *ports.TaskID) (out *ports.TaskHistorySummary, err error) {
-	err = s.read(ctx, func(tx *sql.Tx) error {
-		exists, err := hasTaskHistory(ctx, tx)
-		if err != nil || !exists {
-			return err
-		}
-		rows, err := readRows(ctx, tx, scanHistory, `SELECT `+historyFields+` FROM task_history
+func readTaskHistorySummary(ctx context.Context, tx *sql.Tx, id ports.TaskID, parent *ports.TaskID) (out *ports.TaskHistorySummary, err error) {
+	exists, err := hasTaskHistory(ctx, tx)
+	if err != nil || !exists {
+		return nil, err
+	}
+	rows, err := readRows(ctx, tx, scanHistory, `SELECT `+historyFields+` FROM task_history
 			WHERE (task_id=?1 AND id IN (SELECT max(id) FROM task_history WHERE task_id=?1 GROUP BY axis))
 			OR (task_id=?2 AND id=(SELECT max(id) FROM task_history WHERE task_id=?2 AND axis='visibility'))`, id, parent)
-		if err != nil || len(rows) == 0 {
-			return err
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	history := &ports.TaskHistorySummary{}
+	for _, r := range rows {
+		if r.Task != id {
+			history.InheritedArchive = r.Action == ports.HistoryArchive
+			continue
 		}
-		history := &ports.TaskHistorySummary{}
-		for _, r := range rows {
-			if r.Task != id {
-				history.InheritedArchive = r.Action == ports.HistoryArchive
-				continue
-			}
-			switch r.Action {
-			case ports.HistoryWithdraw, ports.HistorySupersede:
-				history.Intent = &r
-			case ports.HistoryArchive, ports.HistoryRestore:
-				history.Visibility = &r
-			case ports.HistoryRetire:
-				history.Retirement = &r
-			}
+		switch r.Action {
+		case ports.HistoryWithdraw, ports.HistorySupersede:
+			history.Intent = &r
+		case ports.HistoryArchive, ports.HistoryRestore:
+			history.Visibility = &r
+		case ports.HistoryRetire:
+			history.Retirement = &r
 		}
-		history.Archived = history.InheritedArchive || history.Visibility != nil && history.Visibility.Action == ports.HistoryArchive
-		if history.Intent != nil || history.Visibility != nil || history.Retirement != nil || history.InheritedArchive {
-			out = history
-		}
-		return nil
-	})
-	return out, err
+	}
+	history.Archived = history.InheritedArchive || history.Visibility != nil && history.Visibility.Action == ports.HistoryArchive
+	if history.Intent != nil || history.Visibility != nil || history.Retirement != nil || history.InheritedArchive {
+		out = history
+	}
+	return out, nil
 }
 
-// TaskHistoryReceipts returns a bounded batch. Authorization is applied by the
-// caller before exposing its rows or computing the public page boundary.
-func (s *Local) TaskHistoryReceipts(ctx context.Context, id ports.TaskID, before *int64, limit int) (rows []ports.TaskHistoryReceipt, err error) {
+func (s *Local) TaskHistorySummary(ctx context.Context, id ports.TaskID, parent *ports.TaskID) (out *ports.TaskHistorySummary, err error) {
 	err = s.read(ctx, func(tx *sql.Tx) error {
-		exists, err := hasTaskHistory(ctx, tx)
-		if err != nil || !exists {
-			return err
-		}
-		rows, err = readRows(ctx, tx, scanHistory, `SELECT `+historyFields+` FROM task_history
-			WHERE task_id=? AND (? IS NULL OR id<?) ORDER BY id DESC LIMIT ?`, id, before, before, limit)
+		out, err = readTaskHistorySummary(ctx, tx, id, parent)
 		return err
 	})
+	return
+}
+
+func (s *Controller) TaskHistorySummary(ctx context.Context, id ports.TaskID, parent *ports.TaskID) (out *ports.TaskHistorySummary, err error) {
+	err = s.transaction(ctx, false, func(tx controllerTx) error {
+		out, err = readTaskHistorySummary(ctx, tx.Tx, id, parent)
+		return err
+	})
+	return
+}
+
+// readTaskHistoryReceipts returns a bounded batch. Authorization is applied by the
+// caller before exposing its rows or computing the public page boundary.
+func readTaskHistoryReceipts(ctx context.Context, tx *sql.Tx, id ports.TaskID, before *int64, limit int) (rows []ports.TaskHistoryReceipt, err error) {
+	exists, err := hasTaskHistory(ctx, tx)
+	if err != nil || !exists {
+		return nil, err
+	}
+	rows, err = readRows(ctx, tx, scanHistory, `SELECT `+historyFields+` FROM task_history
+			WHERE task_id=? AND (? IS NULL OR id<?) ORDER BY id DESC LIMIT ?`, id, before, before, limit)
 	return rows, err
+}
+
+func (s *Local) TaskHistoryReceipts(ctx context.Context, id ports.TaskID, before *int64, limit int) (rows []ports.TaskHistoryReceipt, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		rows, err = readTaskHistoryReceipts(ctx, tx, id, before, limit)
+		return err
+	})
+	return
+}
+
+func (s *Controller) TaskHistoryReceipts(ctx context.Context, id ports.TaskID, before *int64, limit int) (rows []ports.TaskHistoryReceipt, err error) {
+	err = s.transaction(ctx, false, func(tx controllerTx) error {
+		rows, err = readTaskHistoryReceipts(ctx, tx.Tx, id, before, limit)
+		return err
+	})
+	return
 }
 
 func historyAxis(action ports.TaskHistoryAction) string {
@@ -112,6 +138,16 @@ func (s *Local) RecordTaskHistory(ctx context.Context, actor ports.PrincipalID, 
 		return err
 	})
 	return out, err
+}
+
+// Visibility and operator intent are metadata on the controller ledger.
+// Reuse the same receipt, replay, replacement and cycle checks as standalone.
+func (s *Controller) RecordTaskHistory(ctx context.Context, actor ports.PrincipalID, req ports.TaskHistoryRequest) (out ports.TaskHistoryReceipt, err error) {
+	err = s.transaction(ctx, true, func(tx controllerTx) error {
+		out, err = writeTaskHistory(ctx, tx.Tx, actor, req)
+		return err
+	})
+	return
 }
 
 func writeTaskHistory(ctx context.Context, tx *sql.Tx, actor ports.PrincipalID, req ports.TaskHistoryRequest) (out ports.TaskHistoryReceipt, err error) {

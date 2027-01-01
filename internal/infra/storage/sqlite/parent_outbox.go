@@ -39,12 +39,51 @@ func (s *Parents) WithParentNotice(ctx context.Context, id ports.TaskID, notice 
 		if p.Mirror || p.Backend != "local" {
 			return record.Error(ports.ErrForbidden)
 		}
-		if _, ok := p.Notifications[notice]; !ok {
+		n, ok := p.Notifications[notice]
+		if !ok {
 			return nil
+		}
+		if n.Attempt == "" && (n.Notice.Kind == ports.NoticeParentFollowUp ||
+			n.Notice.Kind == ports.NoticeParentBlocked && p.ResumeLaunchFailures(n.Member, n.RunID) > 0) {
+			if err := s.checkLocalFollowThrough(ctx, &p); err != nil {
+				return err
+			}
+		}
+		if err := s.checkLocalAnswers(ctx, &p, notice); err != nil {
+			return err
 		}
 		return p.UpdateNotice(true, time.Now(), fn, func() error {
 			return saveParentOutbox(ctx, tx, &p)
 		})
+	})
+}
+
+// RecordAnswer commits in the task database while the parent decision fence
+// is held. Read that ledger under the same parent-first lock order.
+func (s *Parents) checkLocalAnswers(ctx context.Context, p *record.Parent, id ports.NoticeID) error {
+	var tasks *database
+	defer func() {
+		if tasks != nil {
+			tasks.Close()
+		}
+	}()
+	return p.CheckNoticeAnswers(id, func(n record.ParentNotification, q ports.RequestID) (bool, error) {
+		if tasks == nil {
+			db, err := open(ctx, s.taskDB, ports.LocalSchemaVersion, ports.ErrLocalSchemaMismatch, true)
+			if err != nil {
+				return false, err
+			}
+			tasks = db
+		}
+		var answered bool
+		err := tasks.read(ctx, func(tx *sql.Tx) error {
+			return tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM questions q
+				JOIN events e ON e.task_id=q.task_id AND json_extract(e.detail_json,'$.request_id')=q.id
+				WHERE q.task_id=? AND q.id=? AND q.state='answered' AND e.kind='question_opened'
+				AND e.run_id=? AND coalesce(json_extract(e.detail_json,'$.occurrence.generation'),?)=?)`,
+				n.MemberID, q, *n.RunID, n.Generation, n.Generation).Scan(&answered)
+		})
+		return answered, err
 	})
 }
 
@@ -95,7 +134,13 @@ func (s *Parents) ReadParentNoticeInbox(ctx context.Context, id ports.TaskID, c 
 	}
 	err = s.read(ctx, func(tx *sql.Tx) error {
 		p, err := s.parent(ctx, tx, id)
-		if err == nil && !p.Mirror && p.Backend == "local" {
+		if err == nil && !p.Mirror && p.Backend == "local" && p.Task.Owner == c.Principal {
+			if err := s.checkLocalFollowThrough(ctx, &p); err != nil {
+				return err
+			}
+			if err := s.checkLocalAnswers(ctx, &p, ""); err != nil {
+				return err
+			}
 			rows = p.ReadNoticeInbox(c)
 		}
 		return err

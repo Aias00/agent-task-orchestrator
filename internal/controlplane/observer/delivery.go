@@ -106,16 +106,16 @@ func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.No
 			_, err = box.Begin(read, *c, nil)
 			return err
 		}
-	case ports.NoticeParentBlocked, ports.NoticeParentInput, ports.NoticeParentUnknown:
+	case ports.NoticeParentBlocked, ports.NoticeParentInput, ports.NoticeParentUnknown, ports.NoticeParentFollowUp:
 		if parentAuthority {
 			if n.Origin.Kind != "codex" || n.Origin.SessionID == nil || *n.Origin.SessionID != *n.Target {
 				return o.dispose(read, box, *c, ports.NoticeUnsupported, "INVALID_NOTICE_TARGET")
 			}
-		} else if o.d.Role != LocalAuthority || n.Origin.Kind != "child_task" || n.Kind == ports.NoticeParentUnknown {
+		} else if o.d.Role != LocalAuthority || n.Origin.Kind != "child_task" || n.Kind == ports.NoticeParentUnknown || n.Kind == ports.NoticeParentFollowUp {
 			return o.dispose(read, box, *c, ports.NoticeUnsupported, "INVALID_NOTICE_TARGET")
 		}
 		// The Store rechecks membership, origin and current exception inside Begin.
-	case ports.NoticeProgress, ports.NoticeCompletion, ports.NoticeCompletionSummary, ports.NoticeStopped, ports.NoticeFailure, ports.NoticeQuestion, ports.NoticeWatchdog:
+	case ports.NoticeProgress, ports.NoticeCompletion, ports.NoticeCompletionSummary, ports.NoticeStopped, ports.NoticeFailure, ports.NoticeQuestion, ports.NoticeWatchdog, ports.NoticeFollowUp:
 		if n.Origin.Kind != "codex" || n.Origin.SessionID == nil || *n.Origin.SessionID != *n.Target {
 			return o.dispose(read, box, *c, ports.NoticeUnsupported, "INVALID_NOTICE_TARGET")
 		}
@@ -137,7 +137,7 @@ func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.No
 		valid, err := verifier.VerifyTarget(read, *n.Target)
 		if err != nil {
 			var capability *ports.APIError
-			if (n.Kind == ports.NoticeFailure || n.Kind == ports.NoticeWatchdog) &&
+			if (n.Kind == ports.NoticeFailure || n.Kind == ports.NoticeWatchdog || n.Kind == ports.NoticeFollowUp || n.Kind == ports.NoticeParentFollowUp) &&
 				errors.As(err, &capability) && capability.Code == ports.ErrUnsupportedCapability {
 				return o.dispose(read, box, *c, ports.NoticeUnsupported, "INVALID_NOTICE_TARGET")
 			}
@@ -179,6 +179,8 @@ func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.No
 	if deliverable, err := o.checkDeliverable(read, box, *c, p, !parentStall); !deliverable {
 		return err
 	}
+	c.ProgressModeSource = p.ModeSource
+	c.Mode, c.StallInterval = p.Mode, p.StallInterval
 	a, err := box.Begin(read, *c, witness)
 	if err != nil || a == nil {
 		return err
@@ -209,8 +211,20 @@ func (o *Observer) checkDeliverable(ctx context.Context, box ports.Outbox, claim
 	if expiredProgress(n, policy) {
 		return false, o.dispose(ctx, box, claim, ports.NoticeCancelled, "PROGRESS_WINDOW_EXPIRED")
 	}
+	if checkWatchdog && n.Kind == ports.NoticeProgress && ports.ProgressMilestone(n.DedupeKey) != "" && o.d.Watchdog != nil {
+		subject, _ := ports.ProgressSubject(n.DedupeKey, time.Now())
+		if subject != string(n.TaskID) { // ParentOutbox checks its checkpoint in Begin.
+			current, err := o.currentProgress(ctx, n, ports.RunID(subject), policy)
+			if err != nil {
+				return false, o.release(ctx, box, claim, err)
+			}
+			if !current {
+				return false, o.dispose(ctx, box, claim, ports.NoticeCancelled, "PROGRESS_CHECKPOINT_CHANGED")
+			}
+		}
+	}
 	if n.Kind == ports.NoticeWatchdog && checkWatchdog {
-		state, err := o.watchdogNoticeState(ctx, n, policy.Mode)
+		state, err := o.watchdogNoticeState(ctx, n, policy)
 		if state != ports.NoticeClaimed || err != nil {
 			return false, o.disposeWatchdog(ctx, box, claim, state, err)
 		}
@@ -219,6 +233,45 @@ func (o *Observer) checkDeliverable(ctx context.Context, box ports.Outbox, claim
 		return false, o.release(ctx, box, claim, nil)
 	}
 	return true, nil
+}
+
+func (o *Observer) currentProgress(ctx context.Context, n ports.Notification, run ports.RunID, policy ports.NotificationPolicy) (bool, error) {
+	sample, _, err := o.d.Watchdog.ReadWatchdog(ctx, n.TaskID)
+	if err != nil || sample == nil {
+		return false, err
+	}
+	d := readSampleDetail(sample)
+	if d.SampleError || d.Status != "running" || d.Phase != ports.RunRunning || !sameID(runID(sample.Run), &run) {
+		return false, nil
+	}
+	// Dispatch may run before the next sample, including after a restart.
+	row, active, err := o.progressTarget(ctx, n.TaskID)
+	if err != nil || row.Stop || row.Summary.State != "running" || row.Revision != sample.Revision || row.Revision != d.Revision ||
+		active == nil || active.State != ports.RunRunning || active.Binding.RunID != run || !sameID(row.Summary.Task.Generation, d.Generation) {
+		return false, err
+	}
+	var stage stageFacts
+	if json.Unmarshal(active.Stage, &stage) != nil || stage.Run != "" && stage.Run != run || stage.ID != d.Stage || stage.Turn != d.Attempt {
+		return false, nil
+	}
+	_, checkpoint, legacy := d.Milestone(n.TaskID, run, policy.ModeSource == ports.NotificationLegacyDefault)
+	key := ports.ProgressMilestone(n.DedupeKey)
+	return checkpoint != "" && (checkpoint == key || legacy == key), nil
+}
+
+func (o *Observer) progressTarget(ctx context.Context, id ports.TaskID) (ports.TaskRecord, *ports.RunRecord, error) {
+	if snapshot, ok := o.d.Rows.(watchdogTargetReader); ok {
+		return snapshot.WatchdogTarget(ctx, id)
+	}
+	row, err := o.d.Rows.Task(ctx, id)
+	if err != nil {
+		return row, nil, err
+	}
+	runs, err := o.d.Rows.Runs(ctx, id)
+	if err != nil || len(runs) == 0 {
+		return row, nil, err
+	}
+	return row, &runs[0], nil
 }
 
 func (o *Observer) currentNoticePolicy(ctx context.Context, n ports.Notification, parentAuthority bool) (ports.NotificationPolicy, error) {
@@ -244,6 +297,10 @@ func noticeMuteReason(p ports.NotificationPolicy, n ports.Notification) ports.Er
 		}
 	case ports.NoticeParentUnknown:
 		if p.Mode == ports.NotificationQuiet {
+			return ports.NotificationModeSuppressed
+		}
+	case ports.NoticeParentFollowUp:
+		if p.Mode == ports.NotificationQuiet && n.RelatedKind == ports.NoticeParentUnknown {
 			return ports.NotificationModeSuppressed
 		}
 	case ports.NoticeWatchdog:

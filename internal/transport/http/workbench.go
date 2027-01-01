@@ -515,6 +515,10 @@ func (b *taskBrowser) serveWorkbenchAcceptance(w http.ResponseWriter, r *http.Re
 
 func (b *taskBrowser) serveWorkbenchAPI(w http.ResponseWriter, r *http.Request, api string) {
 	cfg := b.service.requestConfig(r.Context())
+	if api == "board/task-link" && cfg.ExecutionBoardEnabled && r.Method == http.MethodGet {
+		b.serveWorkbenchTaskLink(w, r)
+		return
+	}
 	if api == "board/capabilities" && cfg.ExecutionBoardEnabled && r.Method == http.MethodGet {
 		w.Header().Add("Vary", "Cookie")
 		principal, _ := b.principal(r, "")
@@ -606,4 +610,57 @@ func (b *taskBrowser) serveWorkbenchAPI(w http.ResponseWriter, r *http.Request, 
 		r = r.WithContext(context.WithValue(r.Context(), activitySessionKey{}, func() bool { current, _ := b.principal(r, ports.OpActivity); return current.Name == p.Name }))
 	}
 	b.service.serveOperation(w, r, matched, board, true)
+}
+
+// A link is disclosed only after a current, authorized detail read for the
+// resolved root and member. Subsequent reads still validate the new target.
+func (b *taskBrowser) serveWorkbenchTaskLink(w http.ResponseWriter, r *http.Request) {
+	w.Header().Add("Vary", "Cookie")
+	w.Header().Set("Cache-Control", "no-store")
+	p, _ := b.principal(r, "")
+	if p.Name == "" {
+		write(w, envelope.Fail(ports.ErrAuthRequired, "", nil))
+		return
+	}
+	if !p.HasScope(ports.OpExecutionBoard) || !p.HasScope(ports.OpStatus) {
+		write(w, envelope.Fail(ports.ErrForbidden, "", nil))
+		return
+	}
+	query := r.URL.Query()
+	source, root, id := query.Get("source"), query.Get("root_task_id"), query.Get("task_id")
+	if len(query) != 3 || len(query["source"]) != 1 || len(query["root_task_id"]) != 1 || len(query["task_id"]) != 1 ||
+		!contract.ValidAlias(source) || !contract.ValidID(root, "task") || !contract.ValidID(id, "task") {
+		write(w, envelope.Fail(ports.ErrUsage, "", nil))
+		return
+	}
+	ctx := auth.WithPrincipal(auth.WithLiveConfig(r.Context(), b.service.currentConfig), p)
+	g := b.service.Gateway
+	args := map[string]any{"source": source, "task_id": root}
+	if id != root {
+		args["child_task_id"] = id
+	}
+	native, err := g.MigratedTaskLink(ctx, args)
+	if err != nil {
+		write(w, envelope.FromError(err))
+		return
+	}
+	if native == nil {
+		write(w, envelope.OK(struct{}{}))
+		return
+	}
+	caller := auth.NetworkCaller(p, ports.OriginREST, p.Authority)
+	if result := g.Call(ctx, caller, ports.OpStatus, native); !result.OK {
+		write(w, envelope.Fail(result.Error.Code, "", nil))
+		return
+	}
+	if !g.ResponseCurrent(ctx) {
+		write(w, envelope.Fail(ports.ErrStaleRequest, "", nil))
+		return
+	}
+	resolvedRoot, _ := native["task_id"].(string)
+	resolvedTask, _ := native["child_task_id"].(string)
+	if resolvedTask == "" {
+		resolvedTask = resolvedRoot
+	}
+	write(w, envelope.OK(map[string]string{"root_task_id": resolvedRoot, "task_id": resolvedTask}))
 }

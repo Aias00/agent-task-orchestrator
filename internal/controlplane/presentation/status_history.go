@@ -11,6 +11,29 @@ import (
 
 var statusHistoryCode = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,79}$`)
 
+// The execution journal knows neither the private destination nor the
+// controller receipt. Use only the authorized delivery for the matching run.
+func applyControllerIntervention(doc map[string]any, notice *ports.InterventionNotice) {
+	if notice == nil || notice.RunID == nil {
+		return
+	}
+	for _, delivery := range notice.Deliveries {
+		if delivery.Destination != "origin_codex" || delivery.RouteID != contract.SubmissionRouteID(notice.TaskID) {
+			continue
+		}
+		delete(doc, "delivery")
+		delete(doc, "completion_notification")
+		delivery.RouteID = ""
+		history, _ := doc["run_history"].([]map[string]any)
+		for _, run := range history {
+			if run["run_id"] == *notice.RunID {
+				run["failure_notices"] = []ports.InterventionDelivery{delivery}
+			}
+		}
+		return
+	}
+}
+
 // The PG snapshot may have been written by Python. Project fixed fields
 // again at the public boundary instead of trusting arbitrary event detail.
 func mergeHistoryDocument(dst map[string]any, extra map[string]json.RawMessage) {
@@ -22,6 +45,8 @@ func mergeHistoryDocument(dst map[string]any, extra map[string]json.RawMessage) 
 			Outcome        *string                      `json:"outcome"`
 			Code           *string                      `json:"error_code"`
 			Created        *float64                     `json:"created_at"`
+			Owner          *float64                     `json:"owner_at"`
+			Worker         *float64                     `json:"first_worker_at"`
 			Settled        *float64                     `json:"settled_at"`
 			Timeout        *int64                       `json:"timeout_seconds"`
 			Source         *string                      `json:"timeout_source"`
@@ -36,7 +61,10 @@ func mergeHistoryDocument(dst map[string]any, extra map[string]json.RawMessage) 
 		}
 		if json.Unmarshal(raw, &rows) == nil {
 			history := make([]map[string]any, 0, len(rows))
+			var previousBlocked *float64
 			for _, r := range rows {
+				previous := previousBlocked
+				previousBlocked = nil
 				if !contract.ValidID(string(r.Run), "run") {
 					continue
 				}
@@ -48,6 +76,30 @@ func mergeHistoryDocument(dst map[string]any, extra map[string]json.RawMessage) 
 					"phase": historyToken(&r.Phase, "launching", "running", "settled"), "outcome": historyToken(r.Outcome, "completed", "blocked", "failed", "waiting_input", "stopped", "awaiting_acceptance"),
 					"error_code": historyCode(r.Code), "created_at": r.Created, "settled_at": r.Settled, "timeout_seconds": r.Timeout,
 					"timeout_source": historyTimeoutSource(r.Source), "worker_timed_out": r.WorkerTimedOut, "input_snapshot": snapshot}
+				// A blocked interval can include approval, scheduling or manual
+				// intervention. Do not attribute it to a worker or a person.
+				if r.Created != nil && *r.Created > 0 && (r.Settled == nil || *r.Settled >= *r.Created) {
+					if previous != nil && *previous <= *r.Created {
+						row["since_blocked_seconds"] = *r.Created - *previous
+					}
+					if r.Phase == "settled" && r.Settled != nil {
+						row["run_elapsed_seconds"] = *r.Settled - *r.Created
+						if r.Outcome != nil && *r.Outcome == "blocked" {
+							previousBlocked = r.Settled
+						}
+					}
+					valid := func(at *float64) bool {
+						return at != nil && *at >= *r.Created && (r.Settled == nil || *at <= *r.Settled)
+					}
+					if valid(r.Owner) {
+						row["owner_at"] = *r.Owner
+						row["time_to_owner_seconds"] = *r.Owner - *r.Created
+					}
+					if valid(r.Worker) && (r.Owner == nil || valid(r.Owner) && *r.Worker >= *r.Owner) {
+						row["first_worker_at"] = *r.Worker
+						row["time_to_first_worker_seconds"] = *r.Worker - *r.Created
+					}
+				}
 				if r.FailureCause.Known() {
 					row["failure_cause"] = r.FailureCause
 				}

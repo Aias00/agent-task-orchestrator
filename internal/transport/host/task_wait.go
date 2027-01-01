@@ -146,14 +146,35 @@ type targetRead struct {
 func (w *taskWaiter) policyChanged(policy *auth.Config) bool {
 	return policy != nil && policy != w.req.ConfigStore.Snapshot()
 }
+
+// Rebind after a grant refresh and before the final visibility check.
+// Keep w.caller in its authenticated transport authority for policy reloads.
+func (w *taskWaiter) deployment(ctx context.Context) (gateway.Backend, ports.Caller, func(), error) {
+	caller := w.caller
+	if w.backend.OpenTasks == nil {
+		return w.backend, caller, func() {}, nil
+	}
+	b, release, err := w.backend.OpenTasks(ctx, caller, ports.OpStatus, nil)
+	if err != nil {
+		return b, caller, nil, err
+	}
+	caller.Authority = ports.ClusterAuthority
+	return b, caller, func() { _ = release() }, nil
+}
+
 func (w *taskWaiter) check(ctx context.Context, id ports.TaskID) error {
 	if w.req.Authorize != nil {
 		if err := w.req.Authorize(ctx, w.caller, id); err != nil {
 			return waitAccessError(err, w.authorized[id])
 		}
 	}
-	_, err := w.backend.Authorizer.Authorize(ctx, ports.AuthorityRequest{
-		Caller: w.caller, Operation: ports.OpStatus, Task: &ports.TaskTarget{TaskID: id},
+	backend, caller, release, err := w.deployment(ctx)
+	if err != nil {
+		return waitAccessError(err, w.authorized[id])
+	}
+	defer release()
+	_, err = backend.Authorizer.Authorize(ctx, ports.AuthorityRequest{
+		Caller: caller, Operation: ports.OpStatus, Task: &ports.TaskTarget{TaskID: id},
 	})
 	if err != nil {
 		return waitAccessError(err, w.authorized[id])
@@ -176,7 +197,12 @@ type statusResult struct {
 }
 
 func (w *taskWaiter) status(ctx context.Context, id ports.TaskID) statusResult {
-	view, err := w.backend.Queries.Status(ctx, w.caller, ports.StatusRequest{
+	backend, caller, release, err := w.deployment(ctx)
+	if err != nil {
+		return statusResult{err: waitAccessError(err, true)}
+	}
+	defer release()
+	view, err := backend.Queries.Status(ctx, caller, ports.StatusRequest{
 		Target: ports.TaskTarget{TaskID: id}, Overview: true,
 	})
 	if err != nil {

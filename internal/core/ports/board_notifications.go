@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 )
 
@@ -48,27 +49,61 @@ const (
 	BoardNoticePending   BoardNoticeState = "pending"
 	BoardNoticeUncertain BoardNoticeState = "uncertain"
 	BoardNoticeSent      BoardNoticeState = "sent"
+	BoardNoticeCancelled BoardNoticeState = "cancelled"
 )
 
 // BoardNotice is a bounded disclosure. External consumers use ID as the
 // delivery idempotency key and Attempt to bind a confirmation to Begin.
 type BoardNotice struct {
-	ID      string          `json:"delivery_id"`
-	RouteID string          `json:"route_id"`
-	Kind    BoardNoticeKind `json:"kind"`
+	Summary        string          `json:"summary,omitempty"`
+	InvalidSummary bool            `json:"-"`
+	Outcome        *NoticeOutcome  `json:"outcome,omitempty"`
+	OutcomeChanged bool            `json:"outcome_changed,omitempty"`
+	ID             string          `json:"delivery_id"`
+	RouteID        string          `json:"route_id"`
+	Kind           BoardNoticeKind `json:"kind"`
 	ExecutionBinding
-	ProductID     ProductID                `json:"product_id,omitempty"`
-	Settlement    *ExecutionProductBinding `json:"settlement,omitempty"`
-	OccurrenceID  string                   `json:"occurrence_id,omitempty"`
-	Incident      SHA256                   `json:"incident_id,omitempty"`
-	Responsible   ExecutionResponsible     `json:"responsible,omitempty"`
-	Reason        ErrorCode                `json:"reason,omitempty"`
-	State         BoardNoticeState         `json:"state"`
-	Attempt       string                   `json:"attempt_id,omitempty"`
-	Receipt       string                   `json:"receipt_id,omitempty"`
-	Path          string                   `json:"path"`
-	UpdatedAt     *time.Time               `json:"updated_at,omitempty"`
-	DeliveryIssue ErrorCode                `json:"delivery_issue,omitempty"`
+	ProductID    ProductID                `json:"product_id,omitempty"`
+	Settlement   *ExecutionProductBinding `json:"settlement,omitempty"`
+	OccurrenceID string                   `json:"occurrence_id,omitempty"`
+	Incident     SHA256                   `json:"incident_id,omitempty"`
+	// Read-only destination claim from before acceptance and completion were
+	// separate delivery incidents. It never authorizes a send or confirmation.
+	PriorDeliveryIncident SHA256               `json:"-"`
+	Responsible           ExecutionResponsible `json:"responsible,omitempty"`
+	Reason                ErrorCode            `json:"reason,omitempty"`
+	State                 BoardNoticeState     `json:"state"`
+	Attempt               string               `json:"attempt_id,omitempty"`
+	Receipt               string               `json:"receipt_id,omitempty"`
+	Path                  string               `json:"path"`
+	UpdatedAt             *time.Time           `json:"updated_at,omitempty"`
+	DeliveryIssue         ErrorCode            `json:"delivery_issue,omitempty"`
+	// The acknowledgement of an expiry summary belongs to the summary
+	// entry. The source notice retains its own cancelled disposition.
+	SummaryOf string `json:"summary_of,omitempty"`
+}
+
+// UnmarshalJSON isolates the optional projection without relaxing the route,
+// occurrence, product, or delivery fields. A damaged intent is not a legacy
+// intent: it may be confirmed but cannot pass pre-send verification.
+func (n *BoardNotice) UnmarshalJSON(raw []byte) error {
+	type wire BoardNotice
+	var row struct {
+		wire
+		Summary json.RawMessage `json:"summary"`
+		Outcome json.RawMessage `json:"outcome"`
+	}
+	if err := json.Unmarshal(raw, &row); err != nil {
+		return err
+	}
+	*n = BoardNotice(row.wire)
+	if len(row.Summary) > 0 && (len(row.Summary) > 4096 || row.Summary[0] != '"' || json.Unmarshal(row.Summary, &n.Summary) != nil) {
+		n.Summary, n.InvalidSummary = "", true
+	}
+	if len(row.Outcome) > 0 && (len(row.Outcome) > 2048 || row.Outcome[0] != '{' || json.Unmarshal(row.Outcome, &n.Outcome) != nil) {
+		n.Outcome, n.InvalidSummary = nil, true
+	}
+	return nil
 }
 
 // BoardNotificationStore persists routes and arbitrates transitions. Advance

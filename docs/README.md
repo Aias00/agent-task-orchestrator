@@ -3,6 +3,7 @@
 [中文文档](zh/README.md)
 
 - [Installation and quick start](../README.md)
+- [SQLite desktop and peer enrollment](sqlite-controller.md) · [Offline migration](zh/single-control-migration.md) · [Single control verification](zh/single-control-verification.md)
 - [CLI and task specifications](cli-and-spec.md)
 - [Protecting host acceptance files with `check_files`](verification-integrity.md)
 - [Parent and child tasks](parent-child-tasks.md)

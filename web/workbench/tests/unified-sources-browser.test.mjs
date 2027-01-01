@@ -44,6 +44,7 @@ async function workbench(t, state, locale = 'en-GB') {
          }
          return fail(409, 'REQUEST_UNRESOLVED');
       }
+      if (req.method() === 'GET' && path.endsWith('/board/task-link')) return ok({});
       if (path.endsWith('/board/capabilities')) return ok({
          can_act: !state.readonly, can_answer: !state.readonly, can_control: !state.readonly,
          can_submit: Boolean(state.submit), task_sources: state.removed ? ['desk'] : ['desk', source],
@@ -243,6 +244,7 @@ async function decisionFixture(t, state, owner = source) {
       if (url.origin !== origin) return route.abort();
       const ok = data => route.fulfill({ json: { schema_version: 1, ok: true, data } });
       const fail = (code, status = 409) => route.fulfill({ status, json: { ok: false, error: { code } } });
+      if (req.method() === 'GET' && path.endsWith('/board/task-link')) return ok({});
       if (path.endsWith('/board/capabilities')) {
          return ok({ can_act: true, can_answer: !state.noAnswer, can_control: !state.noControl,
             can_submit: false, task_sources: ['desk', source] });

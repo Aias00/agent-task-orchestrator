@@ -9,6 +9,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task/notice"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
@@ -16,7 +17,8 @@ func (o *Observer) collect(ctx context.Context, row ports.TaskRecord, run *ports
 	ports.WatchdogSample, sampleDetail, map[string]bool, error,
 ) {
 	v := ports.WatchdogSample{Revision: row.Revision, Task: row.Summary.Task, At: now, Interval: o.s.Sample, State: ports.ObservationUnknown}
-	d := sampleDetail{Revision: row.Revision, Status: row.Summary.State, Interval: o.s.Sample.Seconds(), Generation: v.Task.Generation}
+	d := sampleDetail{Revision: row.Revision, Status: row.Summary.State, Interval: o.s.Sample.Seconds()}
+	d.Generation = v.Task.Generation
 	findings := make(map[string]bool)
 	checksAvailable := true
 	var stage stageFacts
@@ -32,6 +34,7 @@ func (o *Observer) collect(ctx context.Context, row ports.TaskRecord, run *ports
 			return v, d, nil, errUnavailable
 		}
 		d.Stage, d.Elapsed, d.Attempt = stage.ID, stage.Elapsed, stage.Turn
+		d.Recovery = notice.TransportRecovery(run)
 		if reader, ok := o.d.Rows.(interface {
 			ReadCheckProgress(context.Context, ports.TaskID, ports.RunID) (ports.CheckProgress, error)
 		}); ok {
@@ -115,6 +118,9 @@ func (o *Observer) collect(ctx context.Context, row ports.TaskRecord, run *ports
 			workerProcess = d.Child
 		}
 		d.WorkerActivity = task.WorkerProtocolSummary(row, *run, ports.Attempt(stage.Turn), events, d.Owner, workerProcess, activity, now, o.s.Sample)
+		if facts := notice.RunFacts(run, row.Summary.Blocker); facts.Reason != "" {
+			d.NoticeEvidence, _ = json.Marshal(facts)
+		}
 		if activity != nil {
 			at := unixSeconds(*activity)
 			d.OutputAt = &at
@@ -135,6 +141,11 @@ func (o *Observer) collect(ctx context.Context, row ports.TaskRecord, run *ports
 	findings["REPEATED_NO_PROGRESS"] = code == "REPEATED_NO_PROGRESS" || !terminal(d.Status) && stage.NoProgress > 0
 	findings["STAGES_INCOMPLETE"] = code == "STAGES_INCOMPLETE" || d.Status == "completed" && len(stage.Remaining) > 0
 	findings[unhandledFailure] = d.Status == "blocked" && !active && code != "RECOVERY_RECORDED"
+	if findings[unhandledFailure] && !d.Unverified && (run == nil || run.State == ports.RunSettled) && o.terminalParent(ctx, row.Summary.Task) {
+		// The parent has settled. Keep the failure receipt, but it no longer
+		// represents actionable work on this member.
+		findings[unhandledFailure] = false
+	}
 	if findings[unhandledFailure] {
 		d.FailureReason, d.FailureCategory = code, stage.Category
 		switch code {
@@ -229,4 +240,22 @@ func eventFacts(events []ports.Event, run ports.RunID, turn int) (native, failur
 		}
 	}
 	return native, failure
+}
+
+// A missing, stale or mirrored parent is not evidence to suppress an alert.
+func (o *Observer) terminalParent(ctx context.Context, b ports.TaskBinding) bool {
+	if o.d.Role != LocalAuthority || o.d.Parents == nil || b.ParentID == nil || b.Kind != ports.ChildTask && b.Kind != ports.FinalTask {
+		return false
+	}
+	parent, err := o.d.Parents.Parent(ctx, *b.ParentID)
+	if err != nil || parent.Mirror || parent.Task.ID != *b.ParentID || !terminal(parent.Status) {
+		return false
+	}
+	matches := func(child ports.ChildSnapshot) bool {
+		return child.Task.ID == b.ID && child.Task.ParentID != nil && *child.Task.ParentID == *b.ParentID && (b.Generation == nil || *b.Generation == child.Generation)
+	}
+	if b.Kind == ports.FinalTask {
+		return matches(parent.Final)
+	}
+	return slices.ContainsFunc(parent.Children, matches)
 }

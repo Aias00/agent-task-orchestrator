@@ -78,6 +78,9 @@ func (s *Controller) AppendClusterInput(ctx context.Context, b ports.TaskBinding
 		if e != nil {
 			return e
 		}
+		if e = tx.activeStandalone(t.Task.ID); e != nil {
+			return e
+		}
 		if (b.Node != nil && *b.Node != t.Placement.Node) || (b.Repository.Key != "" && b.Repository.Key != t.Task.Repository.Key) {
 			return record.Error(ports.ErrBindingChanged)
 		}
@@ -193,6 +196,9 @@ func (s *Controller) BeginInputPublication(ctx context.Context, l ports.TaskLeas
 		if t.Desired != "run" || !t.Placement.Reserved {
 			return record.Error(ports.ErrStopped)
 		}
+		if e = s.requireTaskExecution(tx, t.ClusterTask); e != nil {
+			return e
+		}
 		if t.PublishRun != nil && *t.PublishRun != r.RunID {
 			return record.Error(ports.ErrLeaseLost)
 		}
@@ -225,6 +231,9 @@ func (s *Controller) WithInputPublication(ctx context.Context, l ports.TaskLease
 		}
 		if t.PublishRun == nil || *t.PublishRun != r.RunID {
 			return record.Error(ports.ErrLeaseLost)
+		}
+		if e = s.requireTaskExecution(tx, t.ClusterTask); e != nil {
+			return e
 		}
 		binding := r
 		binding.Task = t.Task

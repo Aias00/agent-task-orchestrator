@@ -9,6 +9,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent/activity"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task/notice"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/credential"
 )
 
@@ -208,6 +209,7 @@ func (p *Projector) status(view ports.StatusView, hideAnswers bool) map[string]a
 		doc["watchdog"] = publicWatchdog(raw, view.Run, view.Intervention)
 	}
 	mergeLegacyDocument(doc, fields)
+	applyControllerIntervention(doc, view.Intervention)
 	if facts.QuestionsKnown {
 		doc["pending_current"] = true
 	} else if fields["pending"] != nil || fields["pending_current"] != nil || facts.Source == "parent_checkpoint" && facts.Task.State == "waiting_input" {
@@ -267,6 +269,14 @@ func (p *Projector) status(view ports.StatusView, hideAnswers bool) map[string]a
 	if !hideAnswers && len(view.ParentExceptionInbox) > 0 {
 		doc["parent_exception_inbox"] = view.ParentExceptionInbox
 	}
+	if len(view.FollowThrough) > 0 {
+		doc["notice_follow_through"] = view.FollowThrough
+	}
+	if view.Run != nil && view.Run.Binding.Task.ID == binding.ID && ports.Equal(view.Run.Binding.Task.Generation, binding.Generation) {
+		if recovery := notice.TransportRecovery(view.Run); recovery != nil {
+			doc["transport_recovery"] = recovery
+		}
+	}
 	return doc
 }
 
@@ -287,6 +297,10 @@ func factsFromView(view ports.StatusView, fields, stage map[string]json.RawMessa
 		Criteria:     view.Criteria,
 		Source:       view.Execution.Source,
 		ObservedAt:   view.Execution.At,
+	}
+	if view.Task.Task.Kind == ports.StandaloneTask && view.Task.State == "completed" {
+		var outcome ports.NoticeOutcome
+		f.ManualUnverified = json.Unmarshal(fields["completion_outcome"], &outcome) == nil && outcome.Manual == ports.NoticeStepUnverified
 	}
 	if view.Run != nil {
 		rid := view.Run.Binding.RunID
@@ -489,6 +503,13 @@ func publicStage(view ports.StatusView, document map[string]json.RawMessage) map
 			out["convergence"] = c
 		}
 	}
+	if facts := notice.RunFacts(view.Run, view.Task.Blocker); facts.ReadOnlyFailure != "" {
+		out["read_only_failure"], _ = json.Marshal(facts.ReadOnlyFailure)
+	}
+	var delta *ports.ReviewBlockerDelta
+	if json.Unmarshal(fields["review_blockers"], &delta) == nil && delta != nil && delta.New >= 0 && delta.Repeated >= 0 && delta.NoLongerReported >= 0 && delta.EvidenceChanged >= 0 && delta.EvidenceChanged <= delta.Repeated {
+		out["review_blockers"], _ = json.Marshal(delta)
+	}
 	var steps []map[string]json.RawMessage
 	if json.Unmarshal(fields["steps"], &steps) == nil && steps != nil {
 		outSteps := make([]map[string]json.RawMessage, 0, len(steps))
@@ -567,6 +588,20 @@ func mergeLegacyDocument(dst map[string]any, extra map[string]json.RawMessage) {
 	}
 	// The read adapter supplies these already-sanitized section DTOs.
 	mergeHistoryDocument(dst, extra)
+	if stringValue(extra["worktree_state"]) == "present" {
+		switch observed := stringValue(extra["worktree_observation"]); observed {
+		case "missing", "binding_changed", "inaccessible", "unavailable", "linked":
+			dst["worktree_observation"] = observed
+		}
+	}
+	if raw := extra["completion_outcome"]; len(raw) != 0 {
+		outcome := publicObject(raw)
+		if len(outcome) != 0 {
+			dst["completion_outcome"] = selectEvidenceFields(outcome, "stage", "product_id", "host_checks", "check_attempt", "review",
+				"manual_acceptance", "manual_count", "commit", "commit_id", "local_landing", "landing_target", "landing_head",
+				"landing_event", "push", "remote_targets", "remote_verified", "remote_not_contained", "remote_target_absent", "update")
+		}
+	}
 	for _, key := range []string{"input", "runtime_evidence", "failure_evidence",
 		"recovery", "stage", "check_history", "review_panel",
 		"final_summary", "product", "commit_on_completion", "push_on_completion", "host_finalization", "acceptance", "acceptance_occurrence", "pending", "delivery", "worktree_state",

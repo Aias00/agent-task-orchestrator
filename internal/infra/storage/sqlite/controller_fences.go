@@ -2,10 +2,36 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"reflect"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
+
+func (s *Controller) requireCommandGrant(tx controllerTx, actor ports.PrincipalID, kind ports.CommandKind, node ports.NodeID, repo ports.RepoAlias) error {
+	if s.embedded != "" {
+		return s.requireSiteCommand(tx, actor, node, repo, kind)
+	}
+	if err := record.PolicyPrincipal(tx.policy, actor).CheckCommand(kind); err != nil {
+		return err
+	}
+	return s.requireWorkflowGrant(tx, actor, node, repo)
+}
+
+func (s *Controller) checkTaskCommand(tx controllerTx, t ports.ClusterTask, cmd ports.CommandRecord) error {
+	if cmd.Kind.LaunchesStandalone() || cmd.Kind == ports.CommandLand {
+		if err := s.requireTaskExecution(tx, t); err != nil {
+			return err
+		}
+	}
+	if record.RequiresDecisionGrant(cmd.Kind) {
+		return s.requireCommandGrant(tx, cmd.Principal, cmd.Kind, t.Placement.Node.Node, t.Placement.Repo)
+	}
+	return nil
+}
 
 func verifyMaintenanceNode(cmd ports.CommandRecord, node ports.NodeBinding) error {
 	if !cmd.Kind.StandaloneMaintenance() {
@@ -62,10 +88,12 @@ func (s *Controller) WithTaskCommandFence(ctx context.Context, l ports.LeaseComm
 		if e = verifyMaintenanceNode(c, l.Node); e != nil {
 			return e
 		}
-		// Unknown effects survive a newer STOP. The node may inspect the
-		// original journal identity, but launch still requires current inputs
-		// and the exact control version in WithTaskCommandInputs.
-		if c.State == ports.CommandUnknown && t.Desired == "stop" && c.Version < t.Version && (c.Kind.LaunchesStandalone() || c.Kind == ports.CommandRecover || c.Kind == ports.CommandStop) {
+		if l.Prepare {
+			if e = s.checkTaskCommand(tx, t.ClusterTask, c); e != nil {
+				return e
+			}
+		}
+		if record.NeedsStopReconciliation(t.ClusterTask, c) {
 			return fn(ctx, t.ClusterTask, c)
 		}
 		switch c.Kind {
@@ -86,13 +114,16 @@ func (s *Controller) WithTaskCommandInputs(ctx context.Context, l ports.LeaseCom
 	if fn == nil || l.Command == "" || l.Version < 1 {
 		return record.Error(ports.ErrUsage)
 	}
-	return s.transaction(ctx, true, func(tx controllerTx) error {
+	verify := func(tx controllerTx, use func(ports.ClusterTask, ports.CommandRecord, []ports.InputRecord) error) error {
 		t, err := s.fence(tx, l.Lease, &l.Node)
 		if err != nil {
 			return err
 		}
 		cmd, err := tx.command(t.Task.ID, l.Command)
 		if err != nil {
+			return err
+		}
+		if err := s.checkTaskCommand(tx, t.ClusterTask, cmd); err != nil {
 			return err
 		}
 		if cmd.Kind == ports.CommandLand {
@@ -105,7 +136,7 @@ func (s *Controller) WithTaskCommandInputs(ctx context.Context, l ports.LeaseCom
 			if err := s.checkLanding(tx, cmd); err != nil {
 				return err
 			}
-			return fn(ctx, t.ClusterTask, cmd, nil)
+			return use(t.ClusterTask, cmd, nil)
 		}
 		if t.Desired != "run" || !t.Placement.Reserved {
 			return record.Error(ports.ErrStopped)
@@ -120,12 +151,65 @@ func (s *Controller) WithTaskCommandInputs(ctx context.Context, l ports.LeaseCom
 		if err := tx.requireAdmission(); err != nil {
 			return err
 		}
+		// Recheck the dependency inside the same launch fence as the input
+		// prefix, so a stop or a changed predecessor cannot slip past a claim.
+		if cmd.Kind == ports.CommandSubmit && t.QueuedVersion != "" {
+			reason, e := s.waitReason(tx, t)
+			if e != nil {
+				return e
+			}
+			if reason != "" {
+				return record.Error(ports.ErrBusy)
+			}
+		}
 		inputs, err := s.inputs(tx, t.Task.ID)
 		if err != nil {
 			return err
 		}
-		return fn(ctx, t.ClusterTask, cmd, inputs)
-	})
+		return use(t.ClusterTask, cmd, inputs)
+	}
+	if s.embedded == "" || l.Node.Node != s.embedded || s.db == nil {
+		return s.transaction(ctx, true, func(tx controllerTx) error {
+			return verify(tx, func(t ports.ClusterTask, c ports.CommandRecord, inputs []ports.InputRecord) error {
+				return fn(ctx, t, c, inputs)
+			})
+		})
+	}
+	// The local launch broker must durably acknowledge budget preparation
+	// before releasing the executor. Recheck the full fence and input prefix
+	// after that commit, while the executor is still waiting on its pipe.
+	policy := s.policy()
+	var current ports.ClusterTask
+	var command ports.CommandRecord
+	var prefix []ports.InputRecord
+	fence := &launchBudgetFence{db: s.db}
+	fence.verify = func(raw *sql.Tx) error {
+		if err := s.checkDigest(ctx, raw, policy.digest); err != nil {
+			return err
+		}
+		return verify(controllerTx{raw, ctx, policy.document}, func(t ports.ClusterTask, c ports.CommandRecord, inputs []ports.InputRecord) error {
+			if command.ID != "" && (!reflect.DeepEqual(prefix, inputs) || !reflect.DeepEqual(command, c) || !reflect.DeepEqual(current, t)) {
+				return record.Error(ports.ErrStaleRequest)
+			}
+			current, command, prefix = t, c, inputs
+			return nil
+		})
+	}
+	defer fence.close()
+	if err := fence.acquire(ctx); err != nil {
+		return err
+	}
+	call := ctx
+	if current.Successor && command.Kind.LaunchesStandalone() {
+		call = context.WithValue(ctx, launchBudgetKey{}, fence)
+	}
+	if err := fn(call, current, command, prefix); err != nil {
+		return err
+	}
+	if err := contract.CheckWritePolicy(ctx); err != nil {
+		return err
+	}
+	return mapError(fence.tx.Commit())
 }
 
 func (s *Controller) WithStandaloneInputs(ctx context.Context, l ports.TaskLease, node ports.NodeBinding, fn func(context.Context, ports.ClusterTask, []ports.InputRecord) error) error {

@@ -526,6 +526,19 @@ func (a *Local) ReceiptAck(ctx context.Context, c ports.Caller, req ports.Receip
 		return ports.ConsumerPosition{}, err
 	}
 	if other == nil {
+		if r := req.FollowThrough; r != nil {
+			if !trustedLocal(c) || !contract.ValidSHA(ports.SHA256(r.Occurrence)) {
+				return ports.ConsumerPosition{}, api(ports.ErrForbidden)
+			}
+			if err := contract.CheckWritePolicy(call); err != nil {
+				return ports.ConsumerPosition{}, err
+			}
+			if store, ok := a.Rows.(interface {
+				AcknowledgeNoticeFollowThrough(context.Context, ports.PrincipalID, ports.ReceiptAckRequest) (ports.ConsumerPosition, error)
+			}); ok {
+				return store.AcknowledgeNoticeFollowThrough(call, c.Principal, req)
+			}
+		}
 		return ports.ConsumerPosition{}, api(ports.ErrTaskControlUnsupported)
 	}
 	return other.ReceiptAck(ctx, c, req)

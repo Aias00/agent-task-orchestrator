@@ -97,8 +97,9 @@ function WorkerRow({ row, name, stale }: { row: WorkerDiagnostic; name: MessageK
    </details>;
 }
 
-export function WorkerEnvironment({ data, node, repo, source: explicitSource, cluster = true, refreshVersion, snapshotSequence, taskRun }: {
+export function WorkerEnvironment({ data, node, repo, source: explicitSource, cluster = true, refreshVersion, snapshotSequence, taskRun, placement }: {
    data: WorkbenchData; node: string; repo: string; source?: string; cluster?: boolean; refreshVersion: number; snapshotSequence?: number; taskRun?: { task: string; run: string };
+   placement?: NodeInventory;
 }) {
    const { t, formatTime } = useLocale();
    const [open, setOpen] = useState(false);
@@ -110,7 +111,7 @@ export function WorkerEnvironment({ data, node, repo, source: explicitSource, cl
    // snapshot can stay the same while the operator's node grants change.
    const source = explicitSource || (selected.includes(':') ? selected.split(':', 1)[0] : undefined);
    const request = JSON.stringify([selected, source, refreshVersion, snapshotSequence, taskRun?.task, taskRun?.run]);
-   const needsInventory = open && cluster && Boolean(selected);
+   const needsInventory = cluster && Boolean(selected) && !placement;
    useEffect(() => {
       if (!needsInventory) return;
       const controller = new AbortController();
@@ -127,7 +128,8 @@ export function WorkerEnvironment({ data, node, repo, source: explicitSource, cl
          controller.abort();
       };
    }, [data, needsInventory, request, source]);
-   const current = response?.data === data && response.request === request ? response : undefined;
+   const current = placement ? { inventory: placement, error: undefined }
+      : response?.data === data && response.request === request ? response : undefined;
    const qualifiedSelected = source && !selected.includes(':') ? `${source}:${selected}` : selected;
    const record = current?.inventory?.nodes?.find(({ node_id, node_ref }) =>
       (node_ref ?? node_id) === selected || (node_ref ?? node_id) === qualifiedSelected || node_id === selected);

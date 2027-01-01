@@ -98,6 +98,25 @@ func TestFeishuOutboxDeduplicatesPollingReceipts(t *testing.T) {
 				if begin != 1 || sent != 1 {
 					t.Fatalf("prior Feishu receipt allowed another begin or send: %d, %d", begin, sent)
 				}
+			} else if tc.state == "sent" {
+				// The polling receipt covers the base notification. A separately
+				// bound delivery update remains eligible and confirms only once.
+				notice.ID = strings.Repeat("e", 64)
+				notice.OutcomeChanged = true
+				notice.Outcome = &ports.NoticeOutcome{Stage: ports.NoticeRunFinished, Update: 17, RemoteTargets: 1, RemoteVerified: 1}
+				path = routeAPI + "/" + route.ID + "/outbox/" + notice.ID
+				intent = notice
+				intent.State, intent.Attempt = ports.BoardNoticeUncertain, "claim-"+strings.Repeat("f", 32)
+				delivered = intent
+				delivered.State, delivered.Receipt = ports.BoardNoticeSent, "om_update"
+				for range 2 {
+					if err := worker.deliver(ctx, route, notice, "chat_id", tc.target); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if begin != 1 || sent != 1 {
+					t.Fatalf("polling receipt suppressed the delivery revision or allowed a replay: %d, %d", begin, sent)
+				}
 			}
 		})
 	}

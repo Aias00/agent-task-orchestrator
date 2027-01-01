@@ -301,8 +301,12 @@ func (r *Repository) ReconcileRef(ctx context.Context, c ports.GitCandidate) (po
 		return pub, err
 	}
 	pub, err := r.reconcileLocalPublication(ctx, wt, c, spec.CheckFiles)
-	if err != nil || pub.State != ports.EffectApplied || !spec.PushEnabled() || c.Commit == c.Expected {
+	if err != nil || pub.State != ports.EffectApplied || c.Commit == c.Expected {
 		return pub, err
+	}
+	if !spec.PushEnabled() {
+		pub.Landing = r.localLandingReceipt(ctx, wt, c, spec.CheckFiles)
+		return pub, nil
 	}
 	pub.Landing, err = r.PushReceipt(c)
 	if err != nil {
@@ -543,9 +547,20 @@ func (r *Repository) publishLocal(ctx context.Context, c ports.GitCandidate, che
 			}
 			return pub, err
 		}
+	} else if !spec.PushEnabled() && c.Commit != c.Expected {
+		pub.Landing = r.localLandingReceipt(ctx, wt, c, spec.CheckFiles)
 	}
 	pub.State = ports.EffectApplied
 	return pub, nil
+}
+
+func (r *Repository) localLandingReceipt(ctx context.Context, wt ports.Worktree, c ports.GitCandidate, manifest *ports.FrozenCheckFiles) *ports.LandingReceipt {
+	receipt, err := r.landingReceipt(ctx, wt, c, manifest, false)
+	if err != nil || receipt.Target == "" {
+		return nil
+	}
+	receipt.Push = ""
+	return &receipt
 }
 
 // RetainProduct creates the original content-bound workflow commit without

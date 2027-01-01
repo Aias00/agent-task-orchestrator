@@ -102,6 +102,93 @@ func TestChildManifestGenerationReceiptRetainsHistory(t *testing.T) {
 	if err != nil || len(rows) != 3 {
 		t.Fatalf("expected two manifests and one generation event: %v %v", rows, err)
 	}
+
+	// An old generation's legitimate receipt remains in the ledger.
+	_, err = InspectMigrationLedger(ctx, s.path, "tasks")
+	must(t, err)
+	run := ports.RunID("run-00000000000000000000000000000073")
+	_, err = s.PrepareRun(ctx, ports.RunPreparation{Task: next.Summary.Task, RunID: run, Kind: ports.RunInitial,
+		ExpectedRowRevision: updated.Revision, Frozen: updated.Spec, Worktree: next.Worktree})
+	must(t, err)
+	_, err = InspectMigrationLedger(ctx, s.path, "tasks")
+	must(t, err)
+	// Keep the same task, run, manifest and checkout, but contradict the run's generation.
+	const changeGeneration = `UPDATE events SET detail_json=json_set(detail_json,'$.generation',?)
+		WHERE run_id=? AND kind='run_prepared'`
+	s.execFixture(t, ctx, changeGeneration, 0, run)
+	if _, err = InspectMigrationLedger(ctx, s.path, "tasks"); !record.Is(err, ports.ErrBindingChanged) {
+		t.Fatalf("migration accepted a run from a different generation: %v", err)
+	}
+	s.execFixture(t, ctx, changeGeneration, 1, run)
+	_, err = InspectMigrationLedger(ctx, s.path, "tasks")
+	must(t, err)
+	// Matching the row to the receipt alone is insufficient if both still
+	// point at the previous generation's checkout.
+	setCheckout := func(path, ref string) {
+		t.Helper()
+		s.execFixture(t, ctx, "UPDATE tasks SET worktree_path=?,branch=? WHERE id=?", path, ref, child.Summary.Task.ID)
+		s.execFixture(t, ctx, `UPDATE events SET detail_json=json_set(detail_json,'$.worktree',?)
+			WHERE task_id=? AND kind='dependency_manifest' AND json_extract(detail_json,'$.generation')=1`,
+			path, child.Summary.Task.ID)
+	}
+	for _, stale := range []struct{ path, ref string }{
+		{child.Worktree.Path, wt.Ref},
+		{wt.Path, child.Worktree.Ref},
+		{child.Worktree.Path, child.Worktree.Ref},
+	} {
+		setCheckout(stale.path, stale.ref)
+		if _, err = InspectMigrationLedger(ctx, s.path, "tasks"); !record.Is(err, ports.ErrBindingChanged) {
+			t.Errorf("migration accepted stale checkout %s, %s: %v", stale.path, stale.ref, err)
+		}
+	}
+	setCheckout(wt.Path, wt.Ref)
+	// Replacement records the selected input independently of the admission.
+	const changeDigest = `UPDATE events SET detail_json=json_set(detail_json,'$.input_digest',?)
+		WHERE task_id=? AND kind='task_generation'`
+	s.execFixture(t, ctx, changeDigest, record.Digest([]byte("previous input")), child.Summary.Task.ID)
+	if _, err = InspectMigrationLedger(ctx, s.path, "tasks"); !record.Is(err, ports.ErrBindingChanged) {
+		t.Fatalf("migration accepted a conflicting generation digest: %v", err)
+	}
+	s.execFixture(t, ctx, changeDigest, manifest.Digest, child.Summary.Task.ID)
+	// A matching inner digest cannot authenticate conflicting outer witnesses.
+	for _, field := range []struct {
+		path  string
+		valid ports.GitOID
+	}{
+		{"$.integrated_base", manifest.Base},
+		{"$.input_tree", *manifest.InputTree},
+	} {
+		const edit = `UPDATE events SET detail_json=json_set(detail_json,?,?)
+			WHERE task_id=? AND kind='dependency_manifest' AND json_extract(detail_json,'$.generation')=1`
+		s.execFixture(t, ctx, edit, field.path, strings.Repeat("c", 40), child.Summary.Task.ID)
+		if _, err = InspectMigrationLedger(ctx, s.path, "tasks"); !record.Is(err, ports.ErrInvalidEvidence) {
+			t.Errorf("migration accepted conflicting %s: %v", field.path, err)
+		}
+		s.execFixture(t, ctx, edit, field.path, field.valid, child.Summary.Task.ID)
+	}
+	_, err = InspectMigrationLedger(ctx, s.path, "tasks")
+	must(t, err)
+	// Legacy preparations without a generation retain their manifest binding.
+	s.execFixture(t, ctx, `UPDATE events SET detail_json=json_remove(detail_json,'$.generation')
+		WHERE run_id=? AND kind='run_prepared'`, run)
+	_, err = InspectMigrationLedger(ctx, s.path, "tasks")
+	must(t, err)
+
+	// An extra receipt for the current generation conflicts even if the newest is valid.
+	s.execFixture(t, ctx, `INSERT INTO events(task_id,run_id,kind,detail_json,created_at)
+		SELECT task_id,run_id,kind,detail_json,created_at FROM events WHERE task_id=? AND kind='dependency_manifest'
+		AND json_extract(detail_json,'$.generation')=1`, child.Summary.Task.ID)
+	_, err = InspectMigrationLedger(ctx, s.path, "tasks")
+	if !record.Is(err, ports.ErrInvalidEvidence) {
+		t.Fatalf("migration accepted a repeated current-generation receipt: %v", err)
+	}
+	s.execFixture(t, ctx, `UPDATE events SET detail_json=json_set(detail_json,'$.repo_key','different-repository')
+		WHERE id=(SELECT min(id) FROM events WHERE task_id=? AND kind='dependency_manifest'
+		AND json_extract(detail_json,'$.generation')=1)`, child.Summary.Task.ID)
+	_, err = InspectMigrationLedger(ctx, s.path, "tasks")
+	if !record.Is(err, ports.ErrInvalidEvidence) {
+		t.Fatalf("migration ignored the earlier conflicting receipt: %v", err)
+	}
 }
 
 func TestReadmissionReceiptIsAtomicWithNewRunAndPreservesLegacyResume(t *testing.T) {

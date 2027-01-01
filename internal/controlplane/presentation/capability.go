@@ -22,6 +22,10 @@ func (p *Projector) NodeObservation(node ports.NodeObservation) map[string]any {
 		states := make([]map[string]any, 0, len(node.RepositoryStates))
 		for _, s := range node.RepositoryStates {
 			row := map[string]any{"alias": string(s.Alias), "auto_fetch_enabled": s.AutoFetchEnabled, "observed_at": s.ObservedAt.Unix()}
+			row["ref_source"] = "local_refs"
+			if f := s.BaseFetch; f != nil && f.ValidAt(s.ObservedAt) {
+				row["base_fetch"] = f
+			}
 			if s.HeadCommit != "" {
 				row["head_commit"] = string(s.HeadCommit)
 			}

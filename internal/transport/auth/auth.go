@@ -21,7 +21,7 @@ const (
 	// ToolProfileRouter physically strips execution-mutating and maintenance
 	// tools from persistent router/coordinator principals, leaving only
 	// read/inspect/preflight/submit/brief/goal capabilities.
-	ToolProfileRouter = "router"
+	ToolProfileRouter = contract.ToolProfileRouter
 )
 
 // ValidToolProfile reports whether profile is an accepted principal tool profile.
@@ -32,19 +32,7 @@ func ValidToolProfile(profile string) bool {
 // RouterAllowedOperation defines the strict operation allowlist for
 // ToolProfileRouter principals.
 func RouterAllowedOperation(op ports.Operation) bool {
-	switch op {
-	case ports.OpRepositories, ports.OpNodes, ports.OpList, ports.OpActivity,
-		ports.OpStatus, ports.OpTaskSurface, ports.OpDiff, ports.OpReviews,
-		ports.OpTrace, ports.OpInputList, ports.OpReceipts, ports.OpInbox,
-		ports.OpActionItems, ports.OpEvidence, ports.OpBinding,
-		ports.OpArtifact, ports.OpArtifactRead,
-		ports.OpTaskBrief, ports.OpTaskChanges, ports.OpTaskEvent, ports.OpTaskGoal,
-		ports.OpWorktreeFacts,
-		ports.OpValidate, ports.OpSubmit:
-		return true
-	default:
-		return false
-	}
+	return contract.ToolProfileAllows(ToolProfileRouter, op)
 }
 
 // TaskSources belongs to one authenticated standalone principal. Each
@@ -63,7 +51,10 @@ type TaskCluster struct {
 
 // Principal carries configured credentials and grants for one actor.
 type Principal struct {
-	TaskSources           *TaskSources `json:"-"`
+	// NodeGrants adds explicit execution-site grants to a desktop principal.
+	// Local repository configuration never implies access to a peer.
+	NodeGrants            map[ports.NodeID][]ports.RepoAlias `json:"-"`
+	TaskSources           *TaskSources                       `json:"-"`
 	Name                  ports.PrincipalID
 	Token                 string
 	Scopes                map[ports.Scope]bool
@@ -85,13 +76,7 @@ type Principal struct {
 
 // HasScope reports whether the principal may invoke operations in a scope.
 func (p Principal) HasScope(op ports.Operation) bool {
-	if !catalog.AllowsScope(p.Authority, op, p.Scopes) {
-		return false
-	}
-	if p.ToolProfile == ToolProfileRouter {
-		return RouterAllowedOperation(op)
-	}
-	return true
+	return catalog.AllowsScope(p.Authority, op, p.Scopes) && contract.ToolProfileAllows(p.ToolProfile, op)
 }
 
 // GitHubConfig holds the service-wide GitHub token and repository bindings.

@@ -10,10 +10,16 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task/notice"
 )
 
 func reduceAlerts(v ports.WatchdogSample, d sampleDetail, history []ports.WatchdogAlert, findings map[string]bool, baseline bool) []ports.WatchdogAlert {
 	id, run := v.Task.ID, runID(v.Run)
+	var facts ports.NoticeEvidence
+	if json.Unmarshal(d.NoticeEvidence, &facts) != nil {
+		facts = ports.NoticeEvidence{}
+	}
+	signal := ports.SHA256(digest(notice.BlockerSignal(ports.ErrorCode(d.FailureReason), facts), d.Responsible))
 	var updates []ports.WatchdogAlert
 	retained := make(map[string]bool)
 	for _, a := range history {
@@ -23,10 +29,15 @@ func reduceAlerts(v ports.WatchdogSample, d sampleDetail, history []ports.Watchd
 		if sameID(a.RunID, run) {
 			var previous alertDetail
 			_ = json.Unmarshal(a.Detail, &previous)
-			newBlock := a.Kind == unhandledFailure && previous.Reason != "" && previous.Reason != d.FailureReason
+			newBlock := a.Kind == unhandledFailure && previous.Reason != "" &&
+				(previous.Reason != d.FailureReason || previous.Signal != "" && previous.Signal != signal)
 			if findings[a.Kind] && !newBlock {
 				retained[a.Kind] = true
 				a.LastSeenAt = v.At
+				if a.Kind == unhandledFailure && previous.Version == 1 && previous.Signal == "" && signal != "" {
+					previous.Signal = signal
+					a.Detail, _ = json.Marshal(previous)
+				}
 				updates = append(updates, a)
 				continue
 			}
@@ -55,6 +66,7 @@ func reduceAlerts(v ports.WatchdogSample, d sampleDetail, history []ports.Watchd
 		metadata := alertDetail{Version: 1, Baseline: baseline, Status: d.Status, Phase: d.Phase, Stage: d.Stage, Owner: d.Owner}
 		if code == unhandledFailure {
 			metadata.Reason, metadata.Category, metadata.Action = d.FailureReason, d.FailureCategory, "inspect_status"
+			metadata.Signal = signal
 		}
 		if code == ports.WatchdogStalled {
 			metadata.Action = "inspect_status"
@@ -158,9 +170,21 @@ func (o *Observer) syncAlerts(ctx context.Context, row ports.TaskRecord, at time
 		if a.Kind == ports.WatchdogStalled && d.Convergence != nil && d.Convergence.Action == "takeover_requested" {
 			n.Body = fmt.Sprintf("ATO 任务 %s 的 Worker 仍存活，候选产物已 %d 分钟没有可确认的进展。已请求收尾，尚未收到交付回执。请检查任务并决定是否接管。", id, d.Convergence.Unchanged/60)
 		}
-		if a.Kind == unhandledFailure && d.WorkerActivity != nil && d.WorkerActivity.State == "blocked" &&
-			run != nil && d.WorkerActivity.Run == *run {
-			n.Body += task.WorkerBlockNotice(d.WorkerActivity.Reason, d.WorkerActivity.Next)
+		if a.Kind == unhandledFailure && row.Summary.State == "blocked" && row.Summary.Blocker != nil {
+			var facts ports.NoticeEvidence
+			if json.Unmarshal(d.NoticeEvidence, &facts) == nil && facts.Reason == *row.Summary.Blocker {
+				facts = notice.Normalize(facts)
+				// Watchdog samples do not establish an open decision.
+				facts.ReviewBudget = false
+			} else {
+				facts = ports.NoticeEvidence{}
+			}
+			n.Body = "ATO " + notice.Summary(*row.Summary.Blocker, facts)
+			if facts.Worker == "" && d.WorkerActivity != nil && d.WorkerActivity.State == "blocked" &&
+				run != nil && d.WorkerActivity.Run == *run {
+				n.Body += task.WorkerBlockNotice(d.WorkerActivity.Reason, d.WorkerActivity.Next)
+			}
+			n.Body += fmt.Sprintf("\n任务 %s · 监控补报。请用 ato status 查看本轮回执。", id)
 		}
 		if row.Origin.Kind != "codex" || n.Target == nil || !uuid.MatchString(*n.Target) {
 			n.Target, n.State = nil, ports.NoticeUnsupported
@@ -171,12 +195,27 @@ func (o *Observer) syncAlerts(ctx context.Context, row ports.TaskRecord, at time
 		}
 	}
 	if err == nil && failureErr == nil && o.d.Policy != nil && row.Summary.State == "running" && row.Origin.Kind == "codex" &&
+		!retryInProgress(d.Recovery) &&
 		row.Summary.Task.ParentID == nil && row.Origin.SessionID != nil && uuid.MatchString(*row.Origin.SessionID) &&
 		run != nil && d.Phase == ports.RunRunning && d.StartedAt != nil {
 		err = o.sampleProgress(ctx, row, *run, at, d, history)
 	}
 	if failureErr != nil {
 		return failureErr
+	}
+	if err == nil && o.d.Role == LocalAuthority && row.Summary.Task.Kind == ports.StandaloneTask &&
+		row.Origin.Kind == "codex" && o.d.Policy != nil {
+		if source, ok := o.d.Outbox.(interface {
+			SampleNoticeFollowThrough(context.Context, ports.TaskRecord, time.Time, ports.NotificationPolicy) error
+		}); ok {
+			p, err := o.d.Policy(ctx, &row.Summary.Task.Repository.Key)
+			if err != nil {
+				return err
+			}
+			if p.Enabled && !slices.Contains(p.Muted, row.Summary.Task.Repository.Key) {
+				return source.SampleNoticeFollowThrough(ctx, row, at, p)
+			}
+		}
 	}
 	return err
 }
@@ -194,15 +233,14 @@ func (o *Observer) sampleProgress(ctx context.Context, row ports.TaskRecord, run
 	}
 
 	var body string
-	var milestone ports.SHA256
+	var milestone, legacy ports.SHA256
 	if policy.Mode == ports.NotificationNormal {
-		body = progressMilestone(id, run, d)
+		body, milestone, legacy = d.Milestone(id, run, policy.ModeSource == ports.NotificationLegacyDefault)
 		if body == "" {
 			return nil
 		}
-		milestone = ports.SHA256(digest(body))
 	}
-	key := ports.NextProgressKey(window, milestone, slices.Values(history))
+	key := ports.NextProgressKey(window, milestone, slices.Values(history), row.Origin.SessionID, legacy)
 	if key == "" {
 		return nil
 	}
@@ -219,33 +257,6 @@ func (o *Observer) sampleProgress(ctx context.Context, row ports.TaskRecord, run
 	}
 	return o.d.Outbox.Enqueue(ctx, ports.Notification{TaskID: id, Kind: ports.NoticeProgress, DedupeKey: key,
 		Target: row.Origin.SessionID, Origin: row.Origin, Repository: repo, Body: body, State: ports.NoticePending})
-}
-
-func progressMilestone(id ports.TaskID, run ports.RunID, d sampleDetail) string {
-	if d.Owner != ports.ProcessLive {
-		return ""
-	}
-	switch d.Stage {
-	case "implement", "verify", "review", "review_rework", "verification_repair", "host_finalization":
-	default:
-		return ""
-	}
-	if d.Stage == "verify" && d.Checks == nil {
-		return ""
-	}
-	body := fmt.Sprintf("ATO 任务 %s，运行 %s，阶段 %s。", id, run, d.Stage)
-	if d.Attempt > 0 {
-		body += fmt.Sprintf("当前第 %d 轮。", d.Attempt)
-	}
-	if d.Checks != nil && d.Checks.LastSettled != nil && d.Checks.LastSettled.Result != nil {
-		check := d.Checks.LastSettled
-		result := "failed"
-		if check.Result.Passed {
-			result = "passed"
-		}
-		body += fmt.Sprintf("第 %d 轮宿主检查 %s，事件 %d。", check.Attempt, result, check.Result.Event)
-	}
-	return body
 }
 
 func progressBody(id ports.TaskID, run ports.RunID, start, at time.Time, d sampleDetail) string {
@@ -337,7 +348,7 @@ func (o *Observer) failureFingerprint(ctx context.Context, task ports.TaskID, ru
 	}
 }
 
-func (o *Observer) watchdogNoticeState(ctx context.Context, n ports.Notification, mode ports.NotificationMode) (ports.NoticeState, error) {
+func (o *Observer) watchdogNoticeState(ctx context.Context, n ports.Notification, policy ports.NotificationPolicy) (ports.NoticeState, error) {
 	if !strings.HasPrefix(n.DedupeKey, "watchdog:") || n.DedupeKey == "watchdog:" {
 		return ports.NoticeCancelled, nil
 	}
@@ -368,7 +379,9 @@ func (o *Observer) watchdogNoticeState(ctx context.Context, n ports.Notification
 			if !sameSampleTime(a.LastSeenAt, sample.At) {
 				return ports.NoticePending, nil
 			}
-			if mode == ports.NotificationQuiet && a.Kind != unhandledFailure {
+			if policy.Mode == ports.NotificationQuiet && a.Kind != unhandledFailure ||
+				policy.ModeSource == ports.NotificationLegacyDefault && (a.Kind == ports.WatchdogStalled || a.Kind == "EXECUTION_FAILURE_RETRY" ||
+					a.Kind == "REPEATED_NO_PROGRESS" && t.Summary.State == "running") {
 				return ports.NoticeMuted, nil
 			}
 			if a.Kind == ports.WatchdogStalled {

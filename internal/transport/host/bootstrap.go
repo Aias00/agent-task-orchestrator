@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/cluster"
@@ -33,6 +34,8 @@ import (
 
 // Services holds role-specific drivers surfaced to CLI subcommands.
 type Services struct {
+	Controller   *sqlite.Controller
+	localToken   string
 	Gateway      *gateway.Gateway
 	Layout       Layout
 	Local        *sqlite.Local
@@ -62,7 +65,10 @@ func BootstrapSourceReadOnly(ctx context.Context) (*Services, error) {
 }
 
 func bootstrapReadOnly(ctx context.Context, source bool) (*Services, error) {
-	layout := LayoutFromEnv()
+	layout, err := migrationExecutionLayout(LayoutFromEnv())
+	if err != nil {
+		return nil, err
+	}
 	if _, err := os.Stat(layout.TasksDB); err != nil {
 		if os.IsNotExist(err) {
 			return nil, contract.Error(ports.ErrLocalSchemaMismatch, nil)
@@ -83,7 +89,11 @@ func bootstrapReadOnly(ctx context.Context, source bool) (*Services, error) {
 	if err != nil {
 		return nil, errors.Join(err, s.Close())
 	}
-	trust := LocalTrust{Rows: store, WorkspaceDir: filepath.Join(root, "task-workspaces")}
+	instance, err := store.ExecutionInstance(ctx)
+	if err != nil || instance != "" && !layout.Embedded() {
+		return nil, errors.Join(contract.Error(ports.ErrBindingChanged, nil), err, s.Close())
+	}
+	trust := LocalTrust{Rows: store, WorkspaceDir: layout.workspaceDirectory(root)}
 	if source {
 		trust.Repos, err = repositoriesFromEnv(ctx, codec)
 		if err != nil {
@@ -91,7 +101,7 @@ func bootstrapReadOnly(ctx context.Context, source bool) (*Services, error) {
 		}
 	}
 	s.App = &application.Local{FollowupVersion: Version, RejectMaterial: materialGuard(nil),
-		ResolveRepository: codec.ResolveRepository, WorkspaceDir: trust.WorkspaceDir, NodeStore: nodeJournalExists(layout.NodeJournalDB)}
+		ResolveRepository: codec.ResolveRepository, WorkspaceDir: trust.WorkspaceDir, NodeStore: nodeJournalExists(layout.NodeJournalDB) || layout.Embedded()}
 	queries := &LocalQueries{App: s.App, Store: store, Repos: trust.Repos, Runtime: layout.RuntimeRoot, Layout: layout, Git: &gitops.Repository{ArtifactsDir: layout.ArtifactsDir}}
 	if !s.App.NodeStore {
 		if _, err := os.Stat(sqlite.ParentPath(layout.TasksDB)); err == nil {
@@ -185,7 +195,10 @@ func taskRepository(layout Layout, root string, nodeStore bool, codec contract.C
 			return row.Spec, nil
 		},
 	}
-	if !nodeStore {
+	if !nodeStore || layout.Embedded() {
+		if layout.executionRoot != "" {
+			root = layout.executionRoot
+		}
 		git.WorktreesDir = filepath.Join(root, "worktrees")
 		git.LocalStorage = localWorktreeStorage(root)
 	}
@@ -194,7 +207,10 @@ func taskRepository(layout Layout, root string, nodeStore bool, codec contract.C
 
 // Bootstrap wires local services against an initialized task and request ledger.
 func Bootstrap(ctx context.Context) (*Services, error) {
-	layout := LayoutFromEnv()
+	layout, err := migrationExecutionLayout(LayoutFromEnv())
+	if err != nil {
+		return nil, err
+	}
 	proj := presentation.New()
 	codec := contract.Codec{Exec: platform.Executor{}, ATOHome: layout.Home}
 	services := &Services{Layout: layout, Gateway: &gateway.Gateway{Backend: gateway.Backend{Projector: proj, Codec: codec}}}
@@ -213,6 +229,12 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 		return services, err
 	}
 	services.Local = store
+	embedded := layout.Embedded()
+	instance, err := store.ExecutionInstance(ctx)
+	if err != nil || layout.Initializing() || instance != "" && !embedded {
+		return nil, errors.Join(contract.Error(ports.ErrBindingChanged, nil), err, services.Close())
+	}
+	nodeStore := embedded || nodeJournalExists(layout.NodeJournalDB)
 	journal, err := sqlite.OpenRequests(ctx, layout.RequestsDB, codec, false)
 	if err != nil {
 		return nil, errors.Join(err, store.Close())
@@ -236,9 +258,9 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 	if err != nil {
 		return nil, errors.Join(err, services.Close())
 	}
-	nodeStore := nodeJournalExists(layout.NodeJournalDB)
+
 	git := taskRepository(layout, root, nodeStore, codec, store)
-	workspaces := filepath.Join(root, "task-workspaces")
+	workspaces := layout.workspaceDirectory(root)
 	auth := LocalTrust{Rows: store, Repos: repos, WorkspaceDir: workspaces}
 	app := &application.Local{
 		ActionPolicy: cfg.actionPolicy, Rows: store, Runs: store, Control: store, Material: store, Journal: journal,
@@ -307,6 +329,29 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 		Codec:      codec,
 		Projector:  proj,
 	}
+	if embedded {
+		binding, err := layout.localBinding(ctx)
+		if err != nil || binding.Instance != instance {
+			return nil, errors.Join(contract.Error(ports.ErrBindingChanged, nil), err, services.Close())
+		}
+		db, token, err := layout.localController(binding)
+		if err != nil {
+			return nil, errors.Join(err, services.Close())
+		}
+		if err = db.Open(ctx); err != nil {
+			return nil, errors.Join(err, services.Close())
+		}
+		db.BindLocalExecution(store, binding.Instance, Version)
+		services.Controller = db
+		services.localToken = token
+		app.ControllerSubmit = services.submitEmbedded
+		services.Gateway.Backend.Ingress = db.Ingress()
+		services.Gateway.Backend.OpenTasks = services.openDeployment
+		services.Gateway.Backend.DefaultNode = binding.Node
+		services.Gateway.Backend.CheckTaskSession = db.Session().CheckSession
+		services.Gateway.Backend.ResolveTaskLink = db.ResolveMigrationLink
+		services.waitLedgers = []string{layout.controllerPath()}
+	}
 	if err := services.openProjects(ctx); err != nil {
 		return nil, errors.Join(err, services.Close())
 	}
@@ -315,6 +360,10 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 }
 
 func (s *Services) configureExecutionBoard(trust LocalTrust) {
+	if s.Controller != nil {
+		s.configureDeploymentDecisions()
+		return
+	}
 	reader := sqlite.ExecutionBoard{Tasks: s.Local, Parents: s.Parents, Projects: s.ProjectStore, Auth: trust,
 		AuthorizeBinding: trust.authorizeExecutionBoardBinding, ProtectTitle: protectExecutionBoardTitle,
 		CursorKeyFor: newExecutionBoardCursorKey(),
@@ -327,9 +376,14 @@ func (s *Services) configureExecutionBoard(trust LocalTrust) {
 	s.Gateway.Backend.Board = board
 	if !s.App.NodeStore {
 		notifications := application.BoardNotifications{Store: s.Local.BoardNotifications(), Board: board, AuthorizeTarget: auth.AuthorizeNotificationTarget, CanDecide: auth.NotificationDecisionGrant(trust), QuestionActor: auth.NotificationQuestionActor, CanReadRoute: auth.NotificationOperatorGrant(trust), DeliveryMute: s.Layout.boardDeliveryMute(trust)}
+		notifications.ReadCompletionOutcome = s.Local.ReadCompletionOutcome
+		notifications.OriginCompletionCovered = s.Local.OriginCompletionCovered
 		notifications.CodexReady = s.Layout.codexRouteReady
 		if s.Parents != nil {
-			notifications.ParentOrigin = (sqlite.LocalOutbox{Local: s.Local, Parents: s.Parents}).ParentBlockerDelivery
+			outbox := sqlite.LocalOutbox{Local: s.Local, Parents: s.Parents}
+			notifications.ParentOrigin = outbox.ParentBlockerDelivery
+			notifications.ParentResultCovered = outbox.ParentResultCovered
+			notifications.ReadParentOutcome = outbox.ReadParentCompletionOutcome
 		}
 		notifications.StallCurrent = func(ctx context.Context, at *time.Time) bool {
 			report, _ := s.Layout.ObserverStatus(ctx)
@@ -395,9 +449,12 @@ func nodeJournalExists(path string) bool {
 	return err == nil
 }
 
-// ServeInternalExecutor handles the private child argv before normal CLI parsing.
-// handled is true when argv requests the internal executor role.
+// ServeInternalExecutor handles the private executor and embedded scheduler
+// child roles before normal CLI parsing.
 func ServeInternalExecutor(ctx context.Context, argv []string, s *Services) (handled bool, err error) {
+	if len(argv) == 2 && argv[0] == EmbeddedSchedulerArgument && s != nil {
+		return true, s.ServeEmbeddedScheduler(ctx, ports.TaskID(argv[1]))
+	}
 	if len(argv) == 0 || argv[0] != runtime.ExecutorArgument {
 		return false, nil
 	}
@@ -409,8 +466,11 @@ func ServeInternalExecutor(ctx context.Context, argv []string, s *Services) (han
 
 func (s *Services) Close() error {
 	var err error
+	if s.Controller != nil {
+		err = s.Controller.Close()
+	}
 	if s.ProjectStore != nil {
-		err = s.ProjectStore.Close()
+		err = errors.Join(err, s.ProjectStore.Close())
 	}
 	if s.Parents != nil {
 		err = errors.Join(err, s.Parents.Close())
@@ -428,9 +488,10 @@ func (s *Services) Close() error {
 	return err
 }
 
-// ConfigureLocal applies listener policy before any requests are accepted.
+// ConfigureLocal installs process-local dependencies. CLI readers can load
+// their own config without changing the policy used by independent drivers.
 func (s *Services) ConfigureLocal(cfg auth.Config) error {
-	if s == nil || s.Local == nil || s.App.NodeStore {
+	if s == nil || s.Local == nil || s.App.NodeStore && s.Controller == nil {
 		return contract.Error(ports.ErrInvalidServerConfig, nil)
 	}
 	trust := LocalTrust{Rows: s.Local, Repos: cfg.Repositories, WorkspaceDir: s.App.WorkspaceDir}
@@ -549,6 +610,21 @@ func (s *Services) stripLauncherCredentials(configured []string, extraValues ...
 }
 
 func (s *Services) ServeParentScheduler(ctx context.Context, report func(error)) error {
+	if s.Controller != nil {
+		if report == nil {
+			return contract.Error(ports.ErrUsage, nil)
+		}
+		for ctx.Err() == nil {
+			err := s.serveEnrolled(ctx, report)
+			if !ports.Is(err, ports.ErrBindingChanged) {
+				return err
+			}
+			if err = s.reloadEnrollment(ctx); err != nil {
+				return err
+			}
+		}
+		return ctx.Err()
+	}
 	if s.ParentEngine == nil {
 		return contract.Error(ports.ErrLocalSchemaMismatch, nil)
 	}
@@ -562,4 +638,50 @@ func (s *Services) ServeParentScheduler(ctx context.Context, report func(error))
 	cancel()
 	<-done
 	return err
+}
+
+// Cancel and join all pollers before replacing their frozen placement,
+// credentials and authority. The next claim reconciles outstanding dispatches.
+func (s *Services) serveEnrolled(ctx context.Context, report func(error)) error {
+	local, err := s.OpenLocalController(ctx)
+	if err != nil {
+		return err
+	}
+	defer local.Close()
+	loop, cancel := context.WithCancel(ctx)
+	defer cancel()
+	result := make(chan error, 1)
+	var reporting sync.Mutex
+	notify := func(err error) {
+		reporting.Lock()
+		defer reporting.Unlock()
+		report(err)
+	}
+	go func() { result <- local.Scheduler.Run(loop, 2*time.Second, notify) }()
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	heartbeat := time.NewTicker(30 * time.Second)
+	defer heartbeat.Stop()
+	for {
+		select {
+		case err := <-result:
+			return err
+		case <-tick.C:
+			repos, e := local.Store.EmbeddedRepositories(loop, local.Node.Binding, nil)
+			if e == nil && len(repos) != len(local.Node.Repositories) {
+				e = contract.Error(ports.ErrBindingChanged, nil)
+			}
+			err = e
+		case <-heartbeat.C:
+			err = local.Node.RecordHeartbeat(loop, local.Store)
+		}
+		if ports.Is(err, ports.ErrBindingChanged) {
+			cancel()
+			<-result
+			return err
+		}
+		if err != nil && ctx.Err() == nil {
+			notify(err)
+		}
+	}
 }

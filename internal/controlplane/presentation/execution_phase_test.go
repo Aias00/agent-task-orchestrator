@@ -306,7 +306,7 @@ func TestPhaseProjectionStandaloneAndConflictRepair(t *testing.T) {
 	taskBinding := ports.TaskBinding{ID: "task-alone", Kind: ports.StandaloneTask}
 	manualRequired := ports.ErrorCode("MANUAL_REQUIRED")
 	taskRecord := ports.TaskRecord{Summary: ports.TaskSummary{Task: taskBinding, State: "blocked", Blocker: &manualRequired},
-		Spec:    ports.FrozenSpec{Base: "base", Contract: ports.WorkerContract{Acceptance: []ports.Criterion{{Kind: ports.ManualCriterion}}}},
+		Spec:    ports.FrozenSpec{Base: "base", Contract: ports.WorkerContract{Acceptance: []ports.Criterion{{ID: "review", Kind: ports.ManualCriterion}}}},
 		Product: &ports.Product{ID: "product-current", Run: ports.RunBinding{Task: taskBinding, RunID: run}, Base: "base"}}
 	standalone := func() ports.DisplayPhase {
 		return execution.ProjectExecutionPhase("", execution.StandaloneExecutionPhaseFacts(taskRecord, &run)).DisplayPhase
@@ -319,6 +319,10 @@ func TestPhaseProjectionStandaloneAndConflictRepair(t *testing.T) {
 		t.Errorf("completed task with pending manual acceptance = %s", got)
 	}
 	taskRecord.Acceptance = &ports.ControlReceipt{Detail: json.RawMessage(`{"disposition":"accepted","product_id":"product-current","run_id":"run-current","base_commit":"base"}`)}
+	if got := standalone(); got != ports.PhaseUnknown {
+		t.Errorf("completed task with incomplete receipt = %s, want unknown", got)
+	}
+	taskRecord.Acceptance.Detail = json.RawMessage(`{"disposition":"accepted","product_id":"product-current","run_id":"run-current","base_commit":"base","receipt_id":"fixture","criteria":["review"]}`)
 	if got := standalone(); got != ports.PhasePassed {
 		t.Errorf("completed task with valid receipt = %s, want passed", got)
 	}

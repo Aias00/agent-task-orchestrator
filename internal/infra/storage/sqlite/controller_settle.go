@@ -24,33 +24,24 @@ func (s *Controller) SettleCommand(ctx context.Context, w ports.ClusterSettlemen
 			if e != nil {
 				return e
 			}
-			if c.TaskID != t.Task.ID || c.Version != prior.Version || c.Kind != prior.Kind || c.Digest != prior.Digest {
-				return record.Error(ports.ErrBindingChanged)
+			if e := record.CheckSettlement(t.ClusterTask, prior, *c, tx.requireAdmission); e != nil {
+				return e
+			}
+			if prior.State == ports.CommandPending && c.State == ports.CommandUnknown && record.RequiresDecisionGrant(prior.Kind) {
+				if e = s.checkTaskCommand(tx, t.ClusterTask, prior); e != nil {
+					return e
+				}
 			}
 			// STOP or a later control version can supersede a queued landing.
 			// Preserve unknown commands, which may already have a host effect.
 			if prior.Kind == ports.CommandLand && prior.State == ports.CommandPending && prior.Version != t.Version {
 				return tx.exec("UPDATE commands SET state='superseded' WHERE id=?", c.ID)
 			}
-			dispatching := prior.State == ports.CommandPending && c.State == ports.CommandUnknown
-			if dispatching && c.Version != t.Version && (c.Kind.LaunchesStandalone() || c.Kind == ports.CommandStop || c.Kind == ports.CommandRecover) {
-				return record.Error(ports.ErrStaleRequest)
-			}
-			if dispatching && c.Kind.LaunchesStandalone() {
-				if t.Desired != "run" {
-					return record.Error(ports.ErrStopped)
-				}
-				if err := tx.requireAdmission(); err != nil {
-					return err
-				}
-			}
 			commandPayload = prior.Payload
-			switch c.State {
-			case ports.CommandUnknown, ports.CommandAcknowledged, ports.CommandFailed:
-			default:
-				return record.Error(ports.ErrUsage)
-			}
 			if prior.State == ports.CommandPending || prior.State == ports.CommandUnknown {
+				if prior.Kind == ports.CommandSubmit && (c.State == ports.CommandAcknowledged || c.State == ports.CommandFailed) {
+					t.QueuedVersion = ""
+				}
 				prior.State, prior.Result = c.State, c.Result
 				body, e := json.Marshal(prior)
 				if e != nil {
@@ -66,6 +57,9 @@ func (s *Controller) SettleCommand(ctx context.Context, w ports.ClusterSettlemen
 				if !s.equalResults(c.Result, prior.Result) {
 					return record.Error(ports.ErrRequestConflict)
 				}
+				// An identical terminal receipt is a retry. Its attached
+				// observation may predate a later reconciliation.
+				return nil
 			}
 		}
 		if w.Snapshot == nil {
@@ -154,7 +148,7 @@ func (s *Controller) SettleCommand(ctx context.Context, w ports.ClusterSettlemen
 		if t.Desired == "stop" && command == nil && snapshot.CompletedRun() {
 			t.Desired = "run"
 		}
-		if command == nil && idle && snapshot.Status == "queued" && snapshot.Execution.Run == nil && t.Desired == "run" {
+		if snapshot.MissingLaunch(t.ClusterTask, command) {
 			// Missing local rows normally report queued. Preserve durable no-issue
 			// evidence through the bare observation that follows reconciliation.
 			var failed bool
@@ -162,16 +156,7 @@ func (s *Controller) SettleCommand(ctx context.Context, w ports.ClusterSettlemen
 				return e
 			}
 			if failed {
-				snapshot.Status = "blocked"
-				reason := ports.ErrLaunchFailed
-				snapshot.Reason = &reason
-				if e = next.Set("status", snapshot.Status); e != nil {
-					return e
-				}
-				if e = next.Set("reason", ports.ErrLaunchFailed); e != nil {
-					return e
-				}
-				doc, e = json.Marshal(next)
+				doc, e = snapshot.MarkLaunchFailure(next)
 				if e != nil {
 					return e
 				}
@@ -222,11 +207,18 @@ func (s *Controller) repairLanding(tx controllerTx, t *controlTask) error {
 			Grants map[ports.NodeID][]ports.RepoAlias `json:"grants"`
 		} `json:"principals"`
 	}
-	if json.Unmarshal(s.Policy, &policy) != nil {
+	if json.Unmarshal(tx.policy, &policy) != nil {
 		return record.Error(ports.ErrStateCorrupt)
 	}
 	grant := policy.Principals[principal]
-	if !slices.Contains(grant.Scopes, ports.ScopeControl) || !slices.Contains(grant.Grants[t.Placement.Node.Node], t.Placement.Repo) {
+	if s.embedded != "" {
+		if err := s.requireWorkflowGrant(tx, principal, t.Placement.Node.Node, t.Placement.Repo); err != nil {
+			if record.Is(err, ports.ErrForbidden) {
+				return nil
+			}
+			return err
+		}
+	} else if !slices.Contains(grant.Scopes, ports.ScopeControl) || !slices.Contains(grant.Grants[t.Placement.Node.Node], t.Placement.Repo) {
 		return nil
 	}
 	if e := tx.requireAdmission(); e != nil {
