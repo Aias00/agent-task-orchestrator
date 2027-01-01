@@ -402,6 +402,13 @@ type ReviewReceipt struct {
 	Tripwire   *MutationWitness
 }
 
+// ReviewBlockerDelta compares two consecutive reviews in one repair series.
+type ReviewBlockerDelta struct {
+	New              int `json:"new"`
+	Repeated         int `json:"repeated"`
+	NoLongerReported int `json:"no_longer_reported"`
+}
+
 type MutationWitness struct {
 	Before SHA256
 	After  *SHA256

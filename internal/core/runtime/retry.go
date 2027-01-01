@@ -13,18 +13,21 @@ import (
 )
 
 type retryStage struct {
-	Category             string  `json:"category"`
-	MaxAttempts          int     `json:"max_attempts"`
-	ExecutionFailures    int     `json:"execution_failures"`
-	MaxExecutionFailures int     `json:"max_execution_failures"`
-	VerificationFailures int     `json:"verification_failures"`
-	ReviewReworks        int     `json:"review_rework_rounds"`
-	MaxReviewRounds      int     `json:"max_review_rounds"`
-	Streak               int     `json:"no_progress_streak"`
-	MaxNoProgress        int     `json:"max_no_progress"`
-	Progress             bool    `json:"progress_made"`
-	RepeatedKind         *string `json:"repeated_kind"`
-	RepeatedItems        any     `json:"repeated_items"`
+	// Last comparison of distinct review blocker keys. An absent key is not
+	// proof that the corresponding requirement has passed.
+	ReviewDelta          *ports.ReviewBlockerDelta `json:"review_blockers,omitempty"`
+	Category             string                    `json:"category"`
+	MaxAttempts          int                       `json:"max_attempts"`
+	ExecutionFailures    int                       `json:"execution_failures"`
+	MaxExecutionFailures int                       `json:"max_execution_failures"`
+	VerificationFailures int                       `json:"verification_failures"`
+	ReviewReworks        int                       `json:"review_rework_rounds"`
+	MaxReviewRounds      int                       `json:"max_review_rounds"`
+	Streak               int                       `json:"no_progress_streak"`
+	MaxNoProgress        int                       `json:"max_no_progress"`
+	Progress             bool                      `json:"progress_made"`
+	RepeatedKind         *string                   `json:"repeated_kind"`
+	RepeatedItems        any                       `json:"repeated_items"`
 }
 
 type retryTrack struct {
@@ -92,6 +95,9 @@ func (s *retryTrack) reviewFailure(findings []ports.Finding) {
 		if current[key] {
 			remaining = append(remaining, key)
 		}
+	}
+	if s.blockers != nil {
+		s.ReviewDelta = &ports.ReviewBlockerDelta{New: len(current) - len(remaining), Repeated: len(remaining), NoLongerReported: len(s.blockers) - len(remaining)}
 	}
 	if len(remaining) == 0 || len(remaining) != len(s.blockers) {
 		s.progress()

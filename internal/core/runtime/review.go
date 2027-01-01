@@ -215,7 +215,8 @@ func (r *execution) review(ctx context.Context, p ports.Product, checks ports.Ch
 	call, cancel = short(ctx)
 	overall, err := r.engine.Packages.VerifyReadOnly(call, r.wt, *baseline)
 	cancel()
-	if err != nil || overall.State != ports.ObservationWitnessed || overall.After == nil || *overall.After != baseline.Before {
+	if err != nil || overall.State != ports.ObservationWitnessed || overall.Before != baseline.Before || overall.After == nil || *overall.After != baseline.Before {
+		r.recordReadOnlyFailure(ctx, binding, "panel", readOnlyFailure(baseline.Before, overall, err))
 		return abort(invalid("MUTATION_VIOLATION"), nil, nil)
 	}
 	call, cancel = short(ctx)
@@ -337,6 +338,7 @@ func (r *execution) reviewTurn(ctx context.Context, p ports.Product, checks port
 		return receipt, err
 	}
 	if baseline != nil && before.Before != baseline.Before {
+		r.recordReadOnlyFailure(ctx, b, "prepare", "baseline_mismatch")
 		return receipt, invalid("MUTATION_VIOLATION")
 	}
 	if before.Before == "" {
@@ -547,7 +549,7 @@ func (r *execution) executeReviewAttempt(ctx context.Context, req ports.ReviewRe
 			(witnessErr == nil || codeOf(witnessErr, "") == ports.ErrProductChanged) {
 			receipt.Tripwire = &witness
 		}
-		_ = r.event(ctx, "reviewer_mutation", map[string]any{"attempt": r.binding.Attempt, "round": b.Round, "member_id": b.MemberID})
+		r.recordReadOnlyFailure(ctx, b, "review", readOnlyFailure(before.Before, witness, witnessErr))
 		return receipt, invalid("MUTATION_VIOLATION")
 	}
 	receipt.Tripwire = &witness
@@ -573,6 +575,26 @@ func (r *execution) executeReviewAttempt(ctx context.Context, req ports.ReviewRe
 		}
 	}
 	return receipt, nil
+}
+
+// Only a bound pair of observations can establish a changed fingerprint.
+// Never copy provider errors, repository paths or raw fingerprints into notices.
+func readOnlyFailure(before ports.SHA256, w ports.MutationWitness, err error) string {
+	if w.Before != "" && w.Before != before {
+		return "baseline_mismatch"
+	}
+	if before != "" && w.Before == before && w.State == ports.ObservationWitnessed && w.After != nil && *w.After != "" && *w.After != before {
+		return "fingerprint_changed"
+	}
+	if err != nil {
+		return "verification_error"
+	}
+	return "missing_witness"
+}
+
+func (r *execution) recordReadOnlyFailure(ctx context.Context, b ports.ReviewerRequestBinding, phase, reason string) {
+	r.noticeEvidence.ReadOnlyFailure = reason
+	_ = r.event(ctx, "reviewer_mutation", map[string]any{"attempt": r.binding.Attempt, "round": b.Round, "member_id": b.MemberID, "phase": phase, "read_only_failure": reason})
 }
 
 func (r *execution) resolveReviewDispatch(ctx context.Context, b ports.ReviewerRequestBinding, ref ports.EventRef) error {
