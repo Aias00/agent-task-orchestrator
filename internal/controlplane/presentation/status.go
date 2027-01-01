@@ -583,6 +583,12 @@ func mergeLegacyDocument(dst map[string]any, extra map[string]json.RawMessage) {
 	}
 	// The read adapter supplies these already-sanitized section DTOs.
 	mergeHistoryDocument(dst, extra)
+	if stringValue(extra["worktree_state"]) == "present" {
+		switch observed := stringValue(extra["worktree_observation"]); observed {
+		case "missing", "binding_changed", "inaccessible", "unavailable", "linked":
+			dst["worktree_observation"] = observed
+		}
+	}
 	if raw := extra["completion_outcome"]; len(raw) != 0 {
 		outcome := publicObject(raw)
 		if len(outcome) != 0 {

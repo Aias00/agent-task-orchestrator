@@ -424,6 +424,34 @@ fi
 	f.call(t, "system", "worktree-storage", "set", custom)
 	task := runtimeTaskID(t, f.call(t, append([]string{"run", "--foreground"}, args...)...))
 	blocked := requireRuntimeState(t, f, task, "blocked", ports.ErrGuardrailViolation)
+	checkCheckout := func(want string) {
+		t.Helper()
+		doc := value[map[string]any](t, f.call(t, "status", string(task)))
+		if doc["worktree_state"] != "present" || doc["worktree_observation"] != want {
+			t.Fatalf("ledger %v observation %v, want present/%s", doc["worktree_state"], doc["worktree_observation"], want)
+		}
+	}
+	checkCheckout("linked")
+	status := value[struct {
+		History []map[string]any `json:"run_history"`
+	}](t, f.call(t, "status", string(task)))
+	if len(status.History) != 1 || status.History[0]["run_elapsed_seconds"] == nil ||
+		status.History[0]["time_to_owner_seconds"] == nil || status.History[0]["time_to_first_worker_seconds"] == nil {
+		t.Fatalf("missing run milestones: %+v", status.History)
+	}
+	path := blocked.Worktree.Path
+	requireNoError(t, os.Rename(path, path+".saved"))
+	checkCheckout("missing")
+	issues := value[host.RuntimeIssues](t, f.call(t, "system", "runtime-status", "--issues"))
+	if issues.Observed != 1 || issues.Discrepancies != 1 || len(issues.Tasks) != 1 || issues.Tasks[0].Task != task || issues.Tasks[0].Observed != "missing" {
+		t.Fatalf("missing checkout inventory: %+v", issues)
+	}
+	f.callStatus(t, t.Context(), ports.ErrBindingChanged, "resume", string(task), "--foreground")
+	requireNoError(t, os.Mkdir(path, 0700))
+	checkCheckout("binding_changed")
+	requireNoError(t, os.Remove(path))
+	requireNoError(t, os.Rename(path+".saved", path))
+	checkCheckout("linked")
 	f.call(t, "stop", string(task))
 	requireRuntimeState(t, f, task, "stopped", ports.ErrStopped)
 	requireNoError(t, os.WriteFile(filepath.Join(f.root, "repair"), nil, 0600))
@@ -580,6 +608,11 @@ fi`
 					t.Fatal("late startup was accepted")
 				}
 				requireRuntimeState(t, f, id, "completed", "")
+				// A settled executor can still access the node journal on exit.
+				// Keep TempDir alive until its process has finished.
+				exit, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+				defer cancel()
+				waitFixtureExits(t, exit, *run.Executor)
 				return
 			}
 			identities := []ports.ProcessIdentity{*run.Child}

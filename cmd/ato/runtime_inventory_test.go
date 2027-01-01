@@ -46,6 +46,10 @@ func TestRuntimeStatusIncludesUnsettledLedgers(t *testing.T) {
 	requireNoError(t, err)
 
 	blocked := status()
+	issues := value[host.RuntimeIssues](t, f.call(t, "system", "runtime-status", "--issues"))
+	if issues.Scope != "local_execution" || len(issues.Unresolved) != 1 || len(issues.Historical) != 1 || issues.Historical[0].Task != task || issues.Pending != 1 {
+		t.Fatalf("local issues %+v", issues)
+	}
 	if !blocked.Draining || len(blocked.ActiveRuns) != 0 ||
 		len(blocked.Unresolved) != 1 || blocked.Unresolved[0].Reason != ports.ErrRequestUnresolved ||
 		len(blocked.HistoricalUnresolved) != 1 || blocked.HistoricalUnresolved[0].Ref.TaskID != task ||
