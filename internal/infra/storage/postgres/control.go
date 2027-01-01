@@ -44,6 +44,9 @@ func (s *Store) AdmitLand(ctx context.Context, binding ports.TaskBinding, intent
 		if err != nil {
 			return err
 		}
+		if err := activeStandalone(ctx, tx, t.Task.ID); err != nil {
+			return err
+		}
 		if binding.Node == nil || *binding.Node != t.Placement.Node || binding.Repository != t.Task.Repository || t.Placement.Node.Instance == "" {
 			return record.Error(ports.ErrBindingChanged)
 		}
@@ -397,6 +400,9 @@ func (s *Store) AppendClusterInput(ctx context.Context, b ports.TaskBinding, i p
 		t, e := s.task(ctx, tx, b.ID, true)
 		if e != nil {
 			return e
+		}
+		if err := activeStandalone(ctx, tx, t.Task.ID); err != nil {
+			return err
 		}
 		if (b.Node != nil && *b.Node != t.Placement.Node) || (b.Repository.Key != "" && b.Repository.Key != t.Task.Repository.Key) {
 			return record.Error(ports.ErrBindingChanged)

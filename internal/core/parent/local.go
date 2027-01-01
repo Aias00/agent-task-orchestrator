@@ -211,6 +211,9 @@ func (b LocalBackend) PrepareRun(ctx context.Context, ex ports.ChildExecution, k
 		fields := record.Get[record.Object](record.Object{"child": ch.Document}, "child")
 		p.ChecksOnly = record.Get[bool](fields, "checks_only")
 	}
+	if err = b.pinMemberBudget(ctx, ex); err != nil {
+		return p, err
+	}
 	missing, err := b.Store.ChildManifestMissing(ctx, t, ex.Manifest)
 	if err != nil {
 		return p, err
@@ -687,4 +690,32 @@ func isAbsent(err error) bool {
 // The callback must avoid parent storage operations and waiting for child ACK.
 type LocalLaunchAuthority interface {
 	WithLocalLaunchFence(context.Context, ports.ParentFence, ports.TaskID, func(context.Context, ports.ParentSnapshot) error) error
+}
+
+func (b LocalBackend) pinMemberBudget(ctx context.Context, ex ports.ChildExecution) error {
+	if ex.Authority == nil {
+		return nil
+	}
+	d := LatestMemberHead(*ex.Authority, ex.Child.Task.ChildName)
+	if d == nil {
+		return nil
+	}
+	loc := d.Head.Location
+	loc.Key.Generation = ex.Child.Generation
+	source, ok := b.Launcher.(interface{ ExecutionBudgetAuthority() ports.BudgetAuthority })
+	sink, canPin := b.Store.(interface {
+		PinExecutionBudget(context.Context, ports.BudgetAuthority, ports.BudgetHead) error
+	})
+	if !ok || !canPin || source.ExecutionBudgetAuthority() == nil {
+		return contract.Error(ports.ErrUnsupportedCapability, &ex.Child.Task.ID)
+	}
+	a := source.ExecutionBudgetAuthority()
+	snap, err := a.ReadBudget(ctx, loc)
+	if err != nil {
+		return err
+	}
+	if snap.Head.Location != loc || snap.Group != d.Group || snap.Version < d.Version || snap.Head.Contract != ex.Frozen.Digest || loc.Key.Parent != ex.Parent || loc.Key.Task != ex.Child.Task.ID {
+		return contract.Error(ports.ErrBindingChanged, &ex.Child.Task.ID)
+	}
+	return sink.PinExecutionBudget(ctx, a, snap.Head)
 }

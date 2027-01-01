@@ -25,6 +25,11 @@ type StandaloneSuccessorRead struct {
 // also covers internal watermarks, placement, absence proofs and permissions.
 // Copy revisions by value so later mutations cannot rewrite the preview.
 type SuccessorExpectation struct {
+	Child                                 ports.TaskID
+	Generation                            ports.Generation
+	GraphRevision                         ports.Revision
+	Epoch                                 ports.Epoch
+	Graph, Impact                         ports.SHA256
 	Task                                  ports.TaskID
 	Run                                   ports.RunID
 	Attempt                               ports.Attempt
@@ -57,10 +62,18 @@ func (r StandaloneSuccessorRead) Confirm(ctx context.Context, auth ports.Authori
 
 func (r StandaloneSuccessorRead) bind(ctx context.Context, auth ports.Authorizer, resolver ports.SuccessorAccess,
 	caller ports.Caller, change contract.SuccessorChange) (SuccessorExpectation, TakeoverSeal, SuccessorWitness, error) {
+	return r.bindExecution(ctx, auth, resolver, caller, change, ports.StandaloneTask)
+}
+
+func (r StandaloneSuccessorRead) BindMember(ctx context.Context, auth ports.Authorizer, resolver ports.SuccessorAccess, caller ports.Caller, change contract.SuccessorChange) (SuccessorExpectation, TakeoverSeal, SuccessorWitness, error) {
+	return r.bindExecution(ctx, auth, resolver, caller, change, ports.ChildTask)
+}
+
+func (r StandaloneSuccessorRead) bindExecution(ctx context.Context, auth ports.Authorizer, resolver ports.SuccessorAccess, caller ports.Caller, change contract.SuccessorChange, kind ports.TaskKind) (SuccessorExpectation, TakeoverSeal, SuccessorWitness, error) {
 	var empty SuccessorExpectation
 	target, e := r.Record.Summary.Task, r.Evidence
 	location, err := ExecutionLocation(target, e.Location.Site.Instance)
-	if err != nil || target.Kind != ports.StandaloneTask || location != e.Location ||
+	if err != nil || target.Kind != kind || location != e.Location ||
 		!reflect.DeepEqual(r.Projection.Target, target) || e.Spec != r.Record.Spec.Digest {
 		return empty, TakeoverSeal{}, SuccessorWitness{}, invalidSuccessor()
 	}
@@ -91,4 +104,37 @@ func (r StandaloneSuccessorRead) bind(ctx context.Context, auth ports.Authorizer
 		Identity: w.Digest, Diagnosis: source.DiagnosisDigest, Brief: source.BriefDigest,
 		Handoff: source.HandoffDigest, Source: seal.Digest,
 	}, seal, w, nil
+}
+
+type HandoffRef struct {
+	Ref       SourceRef `json:"ref"`
+	Recipient string    `json:"recipient"`
+}
+
+type SuccessorRequest struct {
+	HandoffRefs []HandoffRef          `json:"handoff_refs,omitempty"`
+	Child       ports.TaskID          `json:"child_task_id,omitempty"`
+	Task        ports.TaskID          `json:"task_id"`
+	Request     ports.RequestKey      `json:"request_id,omitempty"`
+	Agent       ports.JSONDocument    `json:"agent,omitempty"`
+	Reviewer    ports.JSONDocument    `json:"reviewer,omitempty"`
+	Expected    *SuccessorExpectation `json:"expected,omitempty"`
+}
+
+type SuccessorPreview struct {
+	Impact         *ports.GraphReceipt  `json:"impact,omitempty"`
+	HandoffOptions []SourceRef          `json:"handoff_options,omitempty"`
+	Expected       SuccessorExpectation `json:"expected"`
+	Fields         []string             `json:"changed_fields"`
+	BudgetVersion  int64                `json:"budget_version"`
+}
+
+// CheckTransferBudget is also enforced inside the authoritative transfer.
+// An approved pending increment is consumed only by eligible preparation.
+func CheckTransferBudget(b ports.BudgetSnapshot) error {
+	if b.Open != 0 || b.Uncertain != 0 || b.Execution.Used >= b.Execution.Limit || b.Verification.Used >= b.Verification.Limit ||
+		b.Review.Limit > 0 && b.Review.Used >= b.Review.Limit+b.Pending {
+		return contract.Error(ports.ErrBusy, nil)
+	}
+	return nil
 }

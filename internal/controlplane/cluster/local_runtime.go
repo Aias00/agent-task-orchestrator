@@ -342,15 +342,30 @@ func (r LocalNodeRuntime) ApplyStandalone(ctx context.Context, t ports.ClusterTa
 				return nil, contract.Error(ports.ErrRuntimeDraining, &t.Task.ID)
 			}
 		}
-		p, err := r.prepareStandalone(ctx, t, kind, opts.Automatic)
+		sub, err := successorSubmit(t, c)
+		if err != nil {
+			return nil, err
+		}
+		var p ports.RunPreparation
+		var prepared bool
+		if sub != nil {
+			p, prepared, err = r.successorPreparation(ctx, t, sub)
+		} else {
+			p, err = r.prepareStandalone(ctx, t, kind, opts.Automatic)
+			if err == nil && c.Kind == ports.CommandResume {
+				err = r.syncBudget(ctx, t, nil)
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
 		err = before(ctx, p.RunID, func(fenced context.Context) error {
 			// The controller admission gate encloses both durable run creation
 			// and the only launch. A revoked issue cannot strand a prepared run.
-			if _, err := r.Store.PrepareRun(fenced, p); err != nil {
-				return err
+			if !prepared {
+				if _, err := r.Store.PrepareRun(fenced, p); err != nil {
+					return err
+				}
 			}
 			launched, err := r.Launcher.Launch(fenced, p)
 			if err != nil {

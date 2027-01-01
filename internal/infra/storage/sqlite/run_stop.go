@@ -14,6 +14,9 @@ func (s *Local) RequestStop(ctx context.Context, req ports.StopRequest) (out por
 		if e != nil {
 			return e
 		}
+		if err := requireCurrentTask(ctx, tx, req.TaskID); err != nil {
+			return err
+		}
 		if (req.RequireExpectedRun || req.ExpectedRun != nil) && !record.Equal(req.ExpectedRun, t.active) {
 			return record.Error(ports.ErrBindingChanged)
 		}

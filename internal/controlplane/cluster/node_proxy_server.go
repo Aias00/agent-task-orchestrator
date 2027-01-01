@@ -18,6 +18,7 @@ import (
 )
 
 type NodeProxyHandlerConfig struct {
+	BudgetGrants           *Grants
 	Backend                NodeAuthorityBackend
 	NodeTokens             map[ports.NodeID]string
 	AllowedHosts           map[string]bool
@@ -30,6 +31,7 @@ type NodeProxyHandlerConfig struct {
 // NodeProxyHandler serves node authority on the controller. The caller owns
 // the backend and closes it after shutting down the handler.
 type NodeProxyHandler struct {
+	budgetGrants *Grants
 	backend      NodeAuthorityBackend
 	cluster      ports.ClusterID
 	tokens       map[ports.NodeID][sha256.Size]byte
@@ -86,7 +88,7 @@ func NewNodeProxyHandler(config NodeProxyHandlerConfig) (*NodeProxyHandler, erro
 		return nil, bad
 	}
 	h := &NodeProxyHandler{
-		backend: config.Backend, cluster: config.Backend.ClusterID(), tokens: make(map[ports.NodeID][sha256.Size]byte),
+		budgetGrants: config.BudgetGrants, backend: config.Backend, cluster: config.Backend.ClusterID(), tokens: make(map[ports.NodeID][sha256.Size]byte),
 		hosts: hosts, bodyLimit: bodyLimit, policySource: config.PolicySource, fenceTime: defaultFenceTimeout, fenceLimit: defaultFenceLimit,
 		active: make(map[ports.NodeID]int), sessions: make(map[string]*nodeFenceSession), stopped: make(chan struct{}),
 	}
@@ -278,6 +280,8 @@ func (h *NodeProxyHandler) dispatchWire(ctx context.Context, r nodeAuthorityRequ
 	binding := r.Binding
 	forbidden := contract.Error(ports.ErrForbidden, nil)
 	switch r.Operation {
+	case opBudget:
+		return h.routeBudget(ctx, r)
 	case opVerifyHostCheck:
 		q, err := decodeProxyCheckSite(r.Arguments)
 		if err != nil {

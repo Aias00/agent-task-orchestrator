@@ -69,7 +69,16 @@ func (s *Scheduler) Tick(ctx context.Context) (worked bool, err error) {
 	}
 	reconcileStart := time.Now()
 	c, cancel := context.WithTimeout(ctx, s.RPCTimeout)
-	snapshot, err := s.Nodes.Reconcile(c, t.Placement.Node, *l)
+	reconcile := s.Nodes.Reconcile
+	if t.Successor {
+		rpc, ok := s.Nodes.(successorExecutionRPC)
+		if !ok {
+			cancel()
+			return true, contract.Error(ports.ErrUnsupportedCapability, &t.Task.ID)
+		}
+		reconcile = rpc.ReconcileSuccessor
+	}
+	snapshot, err := reconcile(c, t.Placement.Node, *l)
 	cancel()
 	if err != nil {
 		fault := errorCode(err)
@@ -132,6 +141,14 @@ func (s *Scheduler) Tick(ctx context.Context) (worked bool, err error) {
 }
 
 func (s *Scheduler) dispatch(ctx context.Context, l ports.TaskLease, t ports.ClusterTask, cmd ports.CommandRecord) error {
+	apply := s.Nodes.Apply
+	if t.Successor && cmd.Kind.LaunchesStandalone() {
+		rpc, ok := s.Nodes.(successorExecutionRPC)
+		if !ok {
+			return contract.Error(ports.ErrUnsupportedCapability, &t.Task.ID)
+		}
+		apply = rpc.ApplySuccessor
+	}
 	cmd.State = ports.CommandUnknown
 	if err := s.Authority.SettleCommand(ctx, ports.ClusterSettlement{Lease: l, Command: &cmd}); err != nil {
 		// Admission is serialized with marking dispatch unknown. During a
@@ -142,7 +159,7 @@ func (s *Scheduler) dispatch(ctx context.Context, l ports.TaskLease, t ports.Clu
 		return err
 	}
 	c, cancel := context.WithTimeout(ctx, s.RPCTimeout)
-	out, err := s.Nodes.Apply(c, t.Placement.Node, ports.LeaseCommand{Lease: l, Command: cmd.ID, Node: t.Placement.Node, Version: cmd.Version})
+	out, err := apply(c, t.Placement.Node, ports.LeaseCommand{Lease: l, Command: cmd.ID, Node: t.Placement.Node, Version: cmd.Version})
 	cancel()
 	if err != nil {
 		if !cmd.Kind.LaunchesStandalone() {

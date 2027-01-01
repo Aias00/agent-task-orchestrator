@@ -850,3 +850,51 @@ func (s *Local) verifyRoundAbort(ctx context.Context, tx *sql.Tx, e ports.Budget
 	}
 	return nil
 }
+
+// PinnedExecutionBudget returns only the execution-side admission. The caller
+// must still consult the authority before preparing another run.
+func (s *Local) PinnedExecutionBudget(ctx context.Context, id ports.TaskID) (head *ports.BudgetHead, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		snap, e := s.preparationHead(ctx, tx, id)
+		if e == nil && snap != nil {
+			head = &snap.Head
+		}
+		return e
+	})
+	return
+}
+
+// PendingBudgetRuns drives recovery after a node or controller restart. A
+// locally committed event remains pending until the original authority has
+// returned the exact decision, even for an already-settled execution.
+func (s *Local) PendingBudgetRuns(ctx context.Context, id ports.TaskID) (runs []ports.BudgetRun, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		keys, e := readRows(ctx, tx, func(row scanner) (pair [2]ports.SHA256, err error) {
+			err = row.Scan(&pair[0], &pair[1])
+			return
+		}, `SELECT delivery_key,request_sha FROM budget_delivery WHERE instance=? AND decision IS NULL AND (?='' OR local_task=?) ORDER BY event_id`, s.instance, id, id)
+		if e != nil {
+			return e
+		}
+		seen := map[ports.BudgetRun]bool{}
+		for _, pair := range keys {
+			m, e := s.budgetDelivery(ctx, tx, pair[0], pair[1])
+			if e != nil {
+				return e
+			}
+			r := m.Event.Run
+			if r.Head.Location.Site.Instance != s.instance || id != "" && r.Head.Location.Local != id {
+				return record.Error(ports.ErrBindingChanged)
+			}
+			if !seen[r] {
+				seen[r] = true
+				runs = append(runs, r)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return runs, nil
+}

@@ -18,6 +18,7 @@ import (
 )
 
 type Executor struct {
+	SuccessorMaterial func(context.Context, ports.BudgetRun, ports.BudgetStage, string, ports.SHA256) (ports.JSONDocument, error)
 	// The execution host installs these only from a validated execution contract.
 	EffectAuthority       ports.BudgetAuthority
 	RecheckExecutionGrant func(context.Context, ports.BudgetRun, ports.BudgetStage, string, ports.SHA256) error

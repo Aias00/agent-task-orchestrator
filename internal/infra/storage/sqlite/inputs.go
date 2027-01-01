@@ -133,6 +133,9 @@ func (s *Local) AppendInput(ctx context.Context, b ports.TaskBinding, actor port
 		}
 		records := inputRecords(rows)
 		r, created, e := record.AppendInput(s.codec, records, b.ID, actor, origin, req, func() error {
+			if err := requireCurrentTask(ctx, tx, b.ID); err != nil {
+				return err
+			}
 			if publicationSendPending(t) {
 				return record.Error(ports.ErrBusy)
 			}

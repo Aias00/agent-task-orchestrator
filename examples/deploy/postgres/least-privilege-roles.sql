@@ -28,6 +28,8 @@ ALTER FUNCTION ato_cluster.record_board_phase() OWNER TO ato_migrator;
 ALTER FUNCTION ato_cluster.record_board_phase() SECURITY DEFINER SET search_path = pg_catalog;
 
 GRANT SELECT ON ALL TABLES IN SCHEMA ato_cluster TO ato_controller;
+-- The delivery journal belongs exclusively to the execution host.
+REVOKE SELECT ON ato_cluster.budget_delivery FROM ato_controller;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA ato_cluster TO ato_controller;
 -- Runtime drain may change these fields. Policy, cluster ID and version are
 -- writable only by the migrator.
@@ -42,6 +44,21 @@ GRANT INSERT ON ato_cluster.requests, ato_cluster.task_inputs,
     ato_cluster.workflow_tasks, ato_cluster.lifecycle_dag TO ato_controller;
 GRANT INSERT, DELETE ON ato_cluster.workflow_slots, ato_cluster.lifecycle_node_event TO ato_controller;
 GRANT INSERT, UPDATE, DELETE ON ato_cluster.lifecycle_ingress TO ato_controller;
+
+-- Successor authority (schema 9). The execution outbox stays on the node.
+GRANT SELECT, INSERT ON ato_cluster.budget_group, ato_cluster.budget_member,
+    ato_cluster.budget_dimension, ato_cluster.budget_preparation,
+    ato_cluster.budget_action, ato_cluster.budget_event, ato_cluster.budget_issue,
+    ato_cluster.budget_grant, ato_cluster.budget_repair, ato_cluster.budget_receipt,
+    ato_cluster.budget_contract, ato_cluster.budget_recheck TO ato_controller;
+GRANT UPDATE (head_key, ledger_version, source_cursor, snapshot) ON ato_cluster.budget_group TO ato_controller;
+GRANT UPDATE (cap, consumed, reserved, version, last_event) ON ato_cluster.budget_dimension TO ato_controller;
+GRANT UPDATE (action_doc, phase, version, outcome_ref, result_sha) ON ato_cluster.budget_action TO ato_controller;
+GRANT UPDATE (state, version, outcome_ref, delta, settled_series) ON ato_cluster.budget_event TO ato_controller;
+GRANT UPDATE (detail) ON ato_cluster.budget_issue TO ato_controller;
+GRANT UPDATE (applied_event) ON ato_cluster.budget_grant TO ato_controller;
+GRANT UPDATE (claimed_by) ON ato_cluster.budget_repair TO ato_controller;
+-- End successor authority.
 
 -- Node startup, heartbeat, task/command fencing and settlement, input
 -- publication, parent fencing/command reads, board observations, and lifecycle stream verification.

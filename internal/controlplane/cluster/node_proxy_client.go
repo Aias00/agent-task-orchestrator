@@ -20,8 +20,8 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
@@ -49,10 +49,20 @@ var _ NodeAuthorityBackend = (*NodeProxyClient)(nil)
 const nodeAuthorityRequestTimeout = maxFenceTimeout + 6*time.Second
 
 func NewNodeProxyClient(config NodeProxyClientConfig) (*NodeProxyClient, error) {
+	return newNodeProxyClient(config, false)
+}
+
+// NewBudgetProxyClient accepts the cluster prefix used by a multiplexed
+// service while retaining the ordinary proxy TLS and redirect checks.
+func NewBudgetProxyClient(config NodeProxyClientConfig) (*NodeProxyClient, error) {
+	return newNodeProxyClient(config, true)
+}
+
+func newNodeProxyClient(config NodeProxyClientConfig, allowPrefix bool) (*NodeProxyClient, error) {
 	bad := contract.Error(ports.ErrInvalidServerConfig, nil)
 	u, err := url.Parse(config.ControllerURL)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" ||
-		strings.Contains(config.ControllerURL, "#") || u.RawPath != "" || u.Path != "" && u.Path != "/" ||
+		strings.Contains(config.ControllerURL, "#") || u.RawPath != "" || u.Path != "" && u.Path != "/" && !(allowPrefix && (u.Path == "/cluster" || u.Path == "/cluster/")) ||
 		!contract.ValidAlias(string(config.Cluster)) || !contract.ValidAlias(string(config.Node)) || !validProxyToken(config.Token) {
 		return nil, bad
 	}
@@ -75,7 +85,7 @@ func NewNodeProxyClient(config NodeProxyClientConfig) (*NodeProxyClient, error) 
 		}
 		tlsConfig.RootCAs = pool
 	}
-	u.Path = NodeAuthorityPath
+	u.Path = strings.TrimSuffix(u.Path, "/") + NodeAuthorityPath
 	return &NodeProxyClient{
 		binding: ports.NodeBinding{Cluster: config.Cluster, Node: config.Node}, url: u.String(), token: config.Token,
 		http: &http.Client{

@@ -22,6 +22,8 @@ func TestOperationMatrixNodeV2(t *testing.T) {
 	operations := []string{
 		"health", "validate", "apply", "reconcile", "evidence", "workflow_validate",
 		"workflow_query", "workflow_evidence", "workflow_submit", "workflow_resume",
+		"successor_read", "successor_apply", "successor_reconcile",
+		"workflow_successor_submit", "workflow_successor_resume", "workflow_successor_input",
 		"workflow_stop", "workflow_sync_input", "workflow_answer", "workflow_recover",
 		"workflow_control_reconcile", "workflow_integrate", "workflow_resolve", "workflow_artifact",
 		"workflow_bundle_read", "workflow_bundle_receive", "workflow_bundle_publish", "workflow_bundle_status",

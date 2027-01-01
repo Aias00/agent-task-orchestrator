@@ -31,12 +31,25 @@ func (db *database) budgets(workflow bool, instance ports.InstanceID) ports.Budg
 		if write {
 			run = db.write
 		}
-		return run(ctx, func(tx *sql.Tx) error {
+		apply := func(tx *sql.Tx) error {
 			q := BudgetQuery(ctx, tx)
 			q.Workflow = &workflow
 			q.Instance = instance
 			return action(q)
-		})
+		}
+		if f, ok := ctx.Value(launchBudgetKey{}).(*launchBudgetFence); ok && workflow && f.db == db {
+			if err := apply(f.tx); err != nil {
+				return mapError(err)
+			}
+			if write {
+				if err := f.tx.Commit(); err != nil {
+					return mapError(err)
+				}
+				return f.acquire(ctx)
+			}
+			return nil
+		}
+		return run(ctx, apply)
 	}}
 }
 

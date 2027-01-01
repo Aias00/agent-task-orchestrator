@@ -400,6 +400,10 @@ func (p *Parent) Prepare(codec ports.ContractCodec) error {
 // DecodeTransition validates the backend-independent checkpoint and returns
 // the newly introduced graph members for the owning transaction to register.
 func (p Parent) DecodeTransition(change ports.ParentTransition) (Parent, []ports.ChildSnapshot, error) {
+	return p.DecodeGraphTransition(change, "")
+}
+
+func (p Parent) DecodeGraphTransition(change ports.ParentTransition, intent ports.SHA256) (Parent, []ports.ChildSnapshot, error) {
 	state, err := DecodeParent(p.Task.ID, p.Task.Owner, string(p.SpecDoc), p.SpecDigest, string(change.After.Document), p.Stop, p.Epoch, Now())
 	if err != nil {
 		return state, nil, err
@@ -407,7 +411,10 @@ func (p Parent) DecodeTransition(change ports.ParentTransition) (Parent, []ports
 	if state.Mirror != p.Mirror || state.Backend != p.Backend || state.Cluster != p.Cluster || !SameParentOrigin(p, state) {
 		return state, nil, Error(ports.ErrBindingChanged)
 	}
-	additions, err := GraphAdditions(p, state)
+	if intent != "" && (p.Mirror || p.Stop != change.After.Stop || p.Epoch != change.After.Epoch || p.Stop && (p.Status != "stopped" || state.Status != "stopped" || !Get[bool](state.State, "successor_suspended"))) {
+		return state, nil, Error(ports.ErrBindingChanged)
+	}
+	additions, err := graphAdditions(p, state, intent)
 	if err != nil {
 		return state, nil, err
 	}

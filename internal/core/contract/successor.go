@@ -10,7 +10,7 @@ import (
 // Reviewer, when present, must be the complete effective frozen configuration.
 type SuccessorChange struct {
 	Agent    ports.JSONDocument
-	Reviewer ports.JSONDocument
+	Reviewer ports.JSONDocument `json:",omitempty"`
 }
 
 type SuccessorField struct {

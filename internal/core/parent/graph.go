@@ -317,3 +317,86 @@ func repairMaterial(node record.Object, caller ports.Caller, key ports.RequestKe
 	}
 	return input, node.Set("task_inputs", append(record.Get[[]json.RawMessage](node, "task_inputs"), record.Document(doc)))
 }
+
+func (c *checkpoint) memberImpact(name string, affected []string) (ports.GraphReceipt, error) {
+	p := c.snapshot
+	digest := record.GraphDigest(p.Definition.Children)
+	def := c.definitions[name]
+	out := ports.GraphReceipt{Revision: ports.Revision(len(p.Graph) + 1), PriorDigest: digest, Digest: digest, Child: name, Dependencies: slices.Clone(def.DependsOn), Placement: def.Execution, Contract: def.Spec.Digest, Invalidated: affected, Retained: []ports.GraphProduct{}, Withdrawn: []ports.GraphProduct{}}
+	for _, n := range c.order {
+		child := c.child(n)
+		if slices.Contains(affected, n) {
+			if child.Generation >= maxGeneration || occupies(child.State) || child.State == "waiting_input" || child.State == "integration_conflict" {
+				return out, contract.Error(ports.ErrBusy, &child.Task.ID)
+			}
+			member := ports.GraphMember{Child: n, Task: child.Task.ID, State: child.State, Generation: child.Generation, Run: child.RunID, Stored: child.Input.Stored, Covered: child.Input.Covered}
+			if child.Manifest != nil {
+				member.Manifest = child.Manifest.Digest
+			}
+			out.Affected = append(out.Affected, member)
+		}
+		if child.Artifact == nil || child.Manifest == nil {
+			continue
+		}
+		a := child.Artifact
+		product := ports.GraphProduct{Child: n, Task: a.TaskID, Generation: child.Generation, Run: a.RunID, Product: a.ProductID, Commit: a.Commit, Input: child.Manifest.Digest, Approved: child.Approval != nil}
+		if slices.Contains(affected, n) {
+			out.Withdrawn = append(out.Withdrawn, product)
+		} else if child.State == "passed" {
+			out.Retained = append(out.Retained, product)
+		}
+	}
+	raw, err := json.Marshal([]any{"member_impact/v1", p.Definition.Digest, p.Epoch, p.Stop, p.Document, out})
+	if err != nil {
+		return out, err
+	}
+	raw, err = contract.CanonicalJSON(raw)
+	if err != nil {
+		return out, err
+	}
+	out.Impact = contract.SHA256(raw)
+	return out, nil
+}
+
+func (c *checkpoint) replaceMember(rev ports.GraphRevision) (ports.ParentTransition, error) {
+	var m ports.ParentTransition
+	p := c.snapshot
+	prefix, err := record.GraphPrefix(p.Graph)
+	if err != nil {
+		return m, err
+	}
+	rev.Successor.Prefix = prefix
+	rev.Successor.Digest, err = record.MemberRevisionDigest(rev)
+	if err != nil {
+		return m, err
+	}
+	if err = c.rebuild(rev.Receipt.Child); err != nil {
+		return m, err
+	}
+	for _, n := range rev.Receipt.Invalidated {
+		if err = c.nodes[n].Set("graph_revision", rev.Receipt.Revision); err != nil {
+			return m, err
+		}
+		if p.Stop {
+			c.set(n, "pending", "")
+		}
+	}
+	if p.Stop {
+		if err = c.state.Set("successor_suspended", true); err != nil {
+			return m, err
+		}
+		c.status("stopped", nil)
+	}
+	if err = c.state.Set("nodes", c.nodes); err != nil {
+		return m, err
+	}
+	if err = c.state.Set("graph_revisions", append(slices.Clone(p.Graph), rev)); err != nil {
+		return m, err
+	}
+	after := p
+	after.Document, err = contract.Encode(c.state)
+	if err != nil {
+		return m, err
+	}
+	return ports.ParentTransition{Before: p, After: after, GraphChange: true, Lease: c.lease}, nil
+}

@@ -189,6 +189,12 @@ type childEvidenceRequest struct {
 func (h RPCHandler) dispatch(ctx context.Context, b ports.NodeBinding, r rpcRequest) (any, error) {
 	n := h.Node
 	switch r.Operation {
+	case "successor_apply":
+		return invoke(ctx, b, r, n.ApplySuccessor)
+	case "successor_reconcile":
+		return invoke(ctx, b, r, n.ReconcileSuccessor)
+	case "successor_read":
+		return invoke(ctx, b, r, n.ReadSuccessor)
 	case "project_capture", "project_environment", "project_environment_receipt", "project_content", "project_cleanup", "project_attachment":
 		return h.projectOperation(ctx, b, r)
 	case "host_check", rpcFencedHostCheck:
@@ -231,6 +237,19 @@ func (h RPCHandler) dispatch(ctx context.Context, b ports.NodeBinding, r rpcRequ
 		return invoke(ctx, b, r, func(c context.Context, b ports.NodeBinding, q childEvidenceRequest) (ports.NodeEvidence, error) {
 			return n.ChildEvidence(c, b, q.Fence, q.Evidence)
 		})
+	case "workflow_successor_submit", "workflow_successor_resume", "workflow_successor_input":
+		f, err := rpcArgs[ports.ParentFence](r.Arguments)
+		if err != nil {
+			return nil, err
+		}
+		if r.Operation == "workflow_successor_input" {
+			return nil, n.SyncSuccessorMember(ctx, b, f)
+		}
+		route := ports.RunInitial
+		if r.Operation == "workflow_successor_resume" {
+			route = ports.RunResume
+		}
+		return n.LaunchSuccessorMember(ctx, b, f, route)
 	case "workflow_submit":
 		return invoke(ctx, b, r, n.SubmitChild)
 	case "workflow_resume":

@@ -31,16 +31,27 @@ func TestLoadNodeAuthorityMode(t *testing.T) {
 		t.Fatalf("git init: %s %v", out, err)
 	}
 	for _, tc := range []struct {
-		name  string
-		dsn   string
-		url   string
-		allow bool
-		valid bool
+		name       string
+		budgetURL  string
+		budgetHTTP bool
+		budgetCA   string
+		dsn        string
+		url        string
+		allow      bool
+		valid      bool
 	}{
 		{name: "loopback HTTP", url: "http://127.0.0.1:8788", allow: true, valid: true},
 		{name: "IPv6 loopback HTTP", url: "http://[::1]:8788", allow: true, valid: true},
 		{name: "HTTPS", url: "https://controller.example.invalid", valid: true},
 		{name: "direct PostgreSQL", dsn: "ATO_CLUSTER_FIXTURE_DSN", valid: true},
+		{name: "direct plus budget relay", dsn: "ATO_CLUSTER_FIXTURE_DSN", budgetURL: "http://127.0.0.1:8788/cluster", budgetHTTP: true, valid: true},
+		{name: "direct plus HTTPS relay", dsn: "ATO_CLUSTER_FIXTURE_DSN", budgetURL: "https://controller.example.invalid", valid: true},
+		{name: "two controller origins", url: "https://controller.example.invalid", budgetURL: "https://another.example.invalid"},
+		{name: "relay HTTP without opt-in", dsn: "ATO_CLUSTER_FIXTURE_DSN", budgetURL: "http://127.0.0.1:8788"},
+		{name: "relay HTTP non-loopback", dsn: "ATO_CLUSTER_FIXTURE_DSN", budgetURL: "http://192.0.2.1:8788", budgetHTTP: true},
+		{name: "relay foreign prefix", dsn: "ATO_CLUSTER_FIXTURE_DSN", budgetURL: "https://controller.example.invalid/other"},
+		{name: "relay HTTP without URL", dsn: "ATO_CLUSTER_FIXTURE_DSN", budgetHTTP: true},
+		{name: "relay CA without URL", dsn: "ATO_CLUSTER_FIXTURE_DSN", budgetCA: "/invalid"},
 		{name: "both", dsn: "ATO_CLUSTER_FIXTURE_DSN", url: "https://controller.example.invalid"},
 		{name: "neither"},
 		{name: "HTTP without opt in", url: "http://127.0.0.1:8788"},
@@ -53,7 +64,7 @@ func TestLoadNodeAuthorityMode(t *testing.T) {
 		{name: "unconfigured DSN", dsn: "ATO_CLUSTER_FIXTURE_UNUSED_DSN"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			file := nodeFile{Cluster: "fixture", Node: "node-a", DSNEnv: tc.dsn,
+			file := nodeFile{Cluster: "fixture", Node: "node-a", DSNEnv: tc.dsn, BudgetControllerURL: tc.budgetURL, BudgetAllowHTTP: tc.budgetHTTP, BudgetCAFile: tc.budgetCA,
 				ControllerURL: tc.url, AllowHTTP: tc.allow, TokenEnv: "ATO_CLUSTER_FIXTURE_TOKEN", Capacity: 1,
 				Repositories:   map[ports.RepoAlias]string{"fixture": repo},
 				listenerPolicy: listenerPolicy{AllowedHosts: []string{"127.0.0.1:8799"}}}
@@ -78,6 +89,12 @@ func TestLoadNodeAuthorityMode(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = authority.Close() })
+			if (cfg.BudgetProxy != nil) != (tc.budgetURL != "") {
+				t.Fatal("wrong budget proxy selection")
+			}
+			if cfg.BudgetProxy != nil {
+				t.Cleanup(func() { cfg.BudgetProxy.Close() })
+			}
 			_, proxy := authority.(*cluster.NodeProxyClient)
 			if proxy != (tc.url != "") || authority.ClusterID() != file.Cluster || proxy && cfg.Authority != nil {
 				t.Fatalf("authority %T, cluster %s", authority, authority.ClusterID())

@@ -35,6 +35,9 @@ func (s *Local) CloseForeground(ctx context.Context, expected ports.TaskRecord, 
 			out = *saved
 			return nil
 		}
+		if err := requireCurrentTask(ctx, tx, id); err != nil {
+			return err
+		}
 		if t.active == nil || *t.active != runID {
 			return record.Error(ports.ErrStaleRequest)
 		}

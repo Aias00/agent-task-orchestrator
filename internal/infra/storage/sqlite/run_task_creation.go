@@ -22,7 +22,13 @@ func (s *Local) CreateTask(ctx context.Context, creation ports.TaskCreation) (po
 	return s.createTask(ctx, creation, nil)
 }
 
-func (s *Local) createTask(ctx context.Context, creation ports.TaskCreation, manifest *ports.IntegrationManifest) (out ports.TaskRecord, err error) {
+func (s *Local) createTask(ctx context.Context, creation ports.TaskCreation, manifest *ports.IntegrationManifest) (ports.TaskRecord, error) {
+	return s.insertTask(ctx, creation, manifest, nil)
+}
+
+// A successor binds its ledger before prepareRun reads the admission. Failure
+// in either direction rolls back both task identities and the launch intent.
+func (s *Local) insertTask(ctx context.Context, creation ports.TaskCreation, manifest *ports.IntegrationManifest, transfer func(*sql.Tx) error) (out ports.TaskRecord, err error) {
 	t := creation.Task
 	b := t.Summary.Task
 	if !taskIDPattern.MatchString(string(b.ID)) || t.Spec.Digest == "" || t.Spec.Base == "" ||
@@ -109,6 +115,11 @@ func (s *Local) createTask(ctx context.Context, creation ports.TaskCreation, man
 				return err
 			}
 			initial = append(initial, input)
+		}
+		if transfer != nil {
+			if err := transfer(tx); err != nil {
+				return err
+			}
 		}
 		if creation.Run != nil {
 			p := *creation.Run

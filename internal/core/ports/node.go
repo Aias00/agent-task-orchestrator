@@ -104,6 +104,9 @@ type CommandRecord struct {
 }
 
 type ClusterTask struct {
+	// Successor selects the fail-closed RPC family at the controller. It
+	// cannot be set by a node or decoded from a caller's submission.
+	Successor  bool               `json:"Successor,omitzero"`
 	Lifecycle  TaskLifecycleTimes `json:"-"`
 	Task       TaskBinding
 	Placement  Placement

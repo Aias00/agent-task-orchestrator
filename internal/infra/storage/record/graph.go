@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
 
@@ -74,6 +75,11 @@ func (p *Parent) readGraph() error {
 			}
 		}
 		p.Definition.Children = children
+		if r.Successor != nil {
+			if err := p.replaySuccessor(index, r); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -81,6 +87,10 @@ func (p *Parent) readGraph() error {
 // GraphAdditions verifies transition ownership of graph history before a
 // storage adapter adds member index rows in the parent transition transaction.
 func GraphAdditions(before, after Parent) ([]ports.ChildSnapshot, error) {
+	return graphAdditions(before, after, "")
+}
+
+func graphAdditions(before, after Parent, intent ports.SHA256) ([]ports.ChildSnapshot, error) {
 	bad := Error(ports.ErrBindingChanged)
 	if len(after.Graph) < len(before.Graph) || len(after.Graph) > len(before.Graph)+1 {
 		return nil, bad
@@ -88,14 +98,30 @@ func GraphAdditions(before, after Parent) ([]ports.ChildSnapshot, error) {
 	for i, prior := range before.Graph {
 		a, _ := json.Marshal(prior)
 		b, _ := json.Marshal(after.Graph[i])
+		if prior.Successor != nil && after.Graph[i].Successor != nil {
+			if prior.Successor.Digest != after.Graph[i].Successor.Digest {
+				return nil, bad
+			}
+			continue
+		}
 		if !bytes.Equal(a, b) {
 			return nil, bad
 		}
 	}
+	if intent != "" && len(after.Graph) == len(before.Graph) {
+		return nil, bad
+	}
 	var added []ports.ChildSnapshot
 	if len(after.Graph) != len(before.Graph) {
 		r := after.Graph[len(before.Graph)]
-		if before.Stop || r.Request.Epoch != before.Epoch {
+		if r.Successor != nil {
+			if intent == "" || r.Successor.Intent != intent || r.Actor != before.Task.Owner || before.Stop != after.Stop {
+				return nil, bad
+			}
+		} else if before.Stop || intent != "" {
+			return nil, bad
+		}
+		if r.Request.Epoch != before.Epoch {
 			return nil, bad
 		}
 		if r.Request.RepairChild != "" {
@@ -115,4 +141,80 @@ func GraphAdditions(before, after Parent) ([]ports.ChildSnapshot, error) {
 		}
 	}
 	return added, nil
+}
+
+// GraphPrefix binds the complete ordered history, including earlier repairs.
+// Normalize an empty slice so the first append survives an encode/decode.
+func GraphPrefix(revisions []ports.GraphRevision) (ports.SHA256, error) {
+	if len(revisions) == 0 {
+		revisions = nil
+	}
+	raw, err := json.Marshal(revisions)
+	if err != nil {
+		return "", err
+	}
+	doc, err := contract.CanonicalJSON(raw)
+	if err != nil {
+		return "", err
+	}
+	return Digest(doc), nil
+}
+
+// MemberRevisionDigest commits to the versioned overlay, both execution
+// bindings and the exact invalidation set. PostgreSQL may reorder raw JSON.
+func MemberRevisionDigest(r ports.GraphRevision) (ports.SHA256, error) {
+	d := *r.Successor
+	d.Digest = ""
+	r.Successor = &d
+	return GraphPrefix([]ports.GraphRevision{r})
+}
+
+func (p *Parent) replaySuccessor(index int, r ports.GraphRevision) error {
+	d := r.Successor
+	k := d.Head.Location.Key
+	bad := Error(ports.ErrStateCorrupt)
+	sum, err := MemberRevisionDigest(r)
+	previous := d.Prior.Location
+	previous.Key.Generation++
+	if err != nil || d.Format != 1 || sum != d.Digest || d.Prior.Fence < 1 || d.Head.Fence != d.Prior.Fence+1 || !contract.ValidSHA(d.Prior.Contract) || previous != d.Head.Location || r.Receipt.Contract != d.Template {
+		return bad
+	}
+	prefix, err := GraphPrefix(p.Graph[:index])
+	root, owner := p.SpecDigest, p.Task.Owner
+	if p.Mirror {
+		root, owner = Get[ports.SHA256](p.State, "mirror_parent_digest"), Get[ports.PrincipalID](p.State, "mirror_parent_owner")
+	}
+	if err != nil || prefix != d.Prefix || root != d.Parent || owner != r.Actor ||
+		r.Request.RepairChild != "" || r.Receipt.RepairTask != nil || r.Request.Generation < 0 || r.Request.Run == nil ||
+		k.Task != *r.Request.Target.ChildTaskID || k.Parent != p.Task.ID || k.Generation != r.Request.Generation+1 ||
+		k.Child != r.Receipt.Child || Get[ports.Generation](p.Nodes[k.Child], "generation") < k.Generation ||
+		r.Key != ports.RequestKey(d.Intent) || r.Request.Impact != r.Receipt.Impact || d.Head.Fence < 2 || d.Version < 1 {
+		return bad
+	}
+	for _, sha := range []ports.SHA256{d.Intent, d.Arguments, d.Parent, d.Source, d.Difference, d.Policy, d.Group, d.Head.Contract, r.Receipt.Impact} {
+		if !contract.ValidSHA(sha) {
+			return bad
+		}
+	}
+	for i := range p.Definition.Children {
+		def := &p.Definition.Children[i]
+		if def.Name != k.Child {
+			continue
+		}
+		raw, err := contract.CanonicalJSON(def.Spec.Document)
+		if err != nil || Digest(raw) != d.Template {
+			return bad
+		}
+		spec, err := contract.ReadFrozenTask(raw, d.Template, def.Spec.Repo, def.Spec.BaseTree)
+		if err != nil {
+			return bad
+		}
+		patch, err := contract.FreezeSuccessor(spec, spec.Reviewer, contract.SuccessorChange{Agent: d.Agent, Reviewer: d.Reviewer}, d.Policy)
+		if err != nil || patch.Spec.Digest != d.Replacement {
+			return bad
+		}
+		def.Spec = patch.Spec
+		return nil
+	}
+	return bad
 }

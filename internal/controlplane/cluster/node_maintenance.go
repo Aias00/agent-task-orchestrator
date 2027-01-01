@@ -35,6 +35,9 @@ func (r LocalNodeRuntime) applyRecheck(ctx context.Context, t ports.ClusterTask,
 		}
 		return nil, err
 	}
+	if err := r.syncBudget(ctx, t, nil); err != nil {
+		return nil, err
+	}
 	id, err := record.ID("run")
 	if err != nil {
 		return nil, err

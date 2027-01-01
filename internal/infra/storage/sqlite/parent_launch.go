@@ -25,10 +25,12 @@ func (s *Parents) WithLocalLaunchFence(ctx context.Context, f ports.ParentFence,
 		return err
 	}
 
-	// database/sql rolls back when the BeginTx context is canceled. Keep the
-	// transaction until start returns, even if its caller cancels during spawn.
-	var startErr error
-	err := s.write(context.WithoutCancel(ctx), func(tx *sql.Tx) error {
+	// The preparation receipt must commit before it can be acknowledged in
+	// the separate execution journal. Reacquire and revalidate the same fence
+	// before returning a receipt or releasing the child launch pipe.
+	var snapshot ports.ParentSnapshot
+	fence := &launchBudgetFence{db: s.database}
+	fence.verify = func(tx *sql.Tx) error {
 		p, err := s.parent(ctx, tx, f.ParentID)
 		if err != nil {
 			return err
@@ -68,13 +70,47 @@ func (s *Parents) WithLocalLaunchFence(ctx context.Context, f ports.ParentFence,
 		if err = ctx.Err(); err != nil {
 			return err
 		}
-		startErr = start(ctx, p.ParentSnapshot)
-		return startErr
-	})
-	if startErr != nil {
-		return startErr
+		snapshot = p.ParentSnapshot
+		return nil
 	}
-	return err
+	defer fence.close()
+	if err := fence.acquire(ctx); err != nil {
+		return err
+	}
+	if err := start(context.WithValue(ctx, launchBudgetKey{}, fence), snapshot); err != nil {
+		return err
+	}
+	return mapError(fence.tx.Commit())
+}
+
+type launchBudgetKey struct{}
+type launchBudgetFence struct {
+	db     *database
+	tx     *sql.Tx
+	verify func(*sql.Tx) error
+}
+
+func (f *launchBudgetFence) close() {
+	if f.tx != nil {
+		_ = f.tx.Rollback()
+	}
+}
+func (f *launchBudgetFence) acquire(ctx context.Context) error {
+	if f.db.writer == nil {
+		return record.Error(ports.ErrForbidden)
+	}
+	tx, err := begin(context.WithoutCancel(ctx), f.db.writer)
+	if err != nil {
+		return mapError(err)
+	}
+	f.tx = tx
+	if err = f.db.requireVersion(ctx, tx); err == nil {
+		err = requireWAL(ctx, tx)
+	}
+	if err == nil {
+		err = f.verify(tx)
+	}
+	return mapError(err)
 }
 
 // WithLocalDecisionFence holds the local DAG stable while a child decision

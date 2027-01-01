@@ -53,11 +53,37 @@ func (r HandoffAccess) AuthorizedLeaf(ctx context.Context, target ports.Executio
 		recipient.Recipient() != sel.Recipient || recipient.Role != sel.Role || sel.ApprovedBy == "" || ref.Redaction != 1 {
 		return "", "", "", record.Error(ports.ErrForbidden)
 	}
+	current, permission, projection, err := r.projectLeaf(ctx, target, recipient, sel)
+	if err != nil {
+		return "", "", "", err
+	}
+	if permission != sel.Permission || contract.SHA256([]byte(projection)) != sel.Projection {
+		return "", "", "", record.Error(ports.ErrForbidden)
+	}
+	return current, permission, projection, nil
+}
+
+// ProjectLeaf obtains a sanitized candidate before the recipient-specific
+// hash is known. It never returns raw input outside the supplied policy.
+func (r HandoffAccess) ProjectLeaf(ctx context.Context, recipient ports.RoleGrant, sel task.HandoffSelection) (ports.SHA256, ports.SHA256, string, error) {
+	return r.projectLeaf(ctx, sel.Ref.Source, recipient, sel)
+}
+func (r HandoffAccess) projectLeaf(ctx context.Context, target ports.ExecutionLocation, recipient ports.RoleGrant, sel task.HandoffSelection) (ports.SHA256, ports.SHA256, string, error) {
+	ref := sel.Ref
+	if r.Store == nil || r.Policy == nil || recipient.Recipient() != sel.Recipient || recipient.Role != sel.Role || ref.Redaction != 1 {
+		return "", "", "", record.Error(ports.ErrForbidden)
+	}
 	placement := r.Placement
 	if placement == (ports.ExecutionSite{}) && r.Origin.Node == nil {
 		placement = ports.ExecutionSite{Authority: ports.LocalAuthority, Instance: r.Store.instance}
 	}
-	src, err := r.Store.readTakeoverSource(ctx, r.Origin, placement, &ref)
+	var src TakeoverRead
+	var err error
+	if ref.Source.Key.Parent != "" && target != ref.Source {
+		src, err = r.Store.archivedMemberLeaf(ctx, r.Origin, placement, target, ref)
+	} else {
+		src, err = r.Store.readTakeoverSource(ctx, r.Origin, placement, &ref)
+	}
 	if err != nil {
 		return "", "", "", err
 	}
@@ -68,7 +94,7 @@ func (r HandoffAccess) AuthorizedLeaf(ctx context.Context, target ports.Executio
 	if err != nil {
 		return "", "", "", err
 	}
-	if grant != sel.Permission || projection == "" || contract.SHA256([]byte(projection)) != sel.Projection {
+	if projection == "" {
 		return "", "", "", record.Error(ports.ErrForbidden)
 	}
 	return ref.Content, grant, projection, nil
@@ -114,32 +140,7 @@ func (s *Local) readTakeoverSource(ctx context.Context, target ports.TaskBinding
 	}
 	out.Snapshot = snap
 	err = s.read(ctx, func(tx *sql.Tx) error {
-		if err := s.readTakeoverVersion(ctx, tx, local, &out); err != nil {
-			return err
-		}
-		e := &out.Evidence
-		if e.Location.Local != key.Local || e.Location.Site != key.Site {
-			return record.Error(ports.ErrBindingChanged)
-		}
-		e.Location = key
-		if key.Key.Parent == "" {
-			e.Binding.Task = target.ID
-		} else {
-			e.Binding.Task, e.Binding.Child = key.Key.Parent, target.ID
-		}
-		for i := range e.References {
-			e.References[i].Source = key
-		}
-		for i := range out.Inventory {
-			out.Inventory[i].Source.Key.Task = key.Key.Task
-		}
-		e.Participants, err = task.EvidenceDigest("successor_inventory/v1", out.Inventory)
-		if err != nil {
-			return err
-		}
-		out.Task.Summary.Task = target
-		out.Snapshot.Facts.Binding = e.Binding
-		return nil
+		return s.bindTakeoverRead(ctx, tx, local, target, key, &out)
 	})
 	if err != nil {
 		return TakeoverRead{}, err
@@ -458,9 +459,15 @@ func (s *Local) takeoverTail(ctx context.Context, tx *sql.Tx, t taskRow, out *Ta
 		return err
 	}
 	ref := task.SourceRef{Source: e.Location, Run: b.Run, Event: last, Kind: "blocker", Field: "outcome", Content: e.Version.Run, Redaction: 1}
-	e.References = append(e.References, ref)
-	if out.selected != nil && out.selected.Kind == ref.Kind && out.selected.Field == ref.Field {
-		out.leaf = string(e.State)
+	if e.Location.Key.Parent != "" {
+		if err = out.offer(ref, "blocker", "outcome", string(e.State)); err != nil {
+			return err
+		}
+	} else {
+		e.References = append(e.References, ref)
+		if out.selected != nil && out.selected.Kind == ref.Kind && out.selected.Field == ref.Field {
+			out.leaf = string(e.State)
+		}
 	}
 	if dispatch > 0 {
 		var raw string
@@ -581,89 +588,10 @@ func (s *Local) takeoverInventory(ctx context.Context, tx *sql.Tx, t taskRow, ou
 			}
 			out.Inventory = append(out.Inventory, p)
 			continue
-		case "worker_finished":
-			if attempt != e.Binding.Attempt || record.Get[ports.EventID](doc, "dispatch_id") != e.Binding.Dispatch ||
-				record.Get[ports.WorkerStatus](doc, "status") != ports.WorkerBlocked {
-				continue
-			}
-			if err = out.offer(ref, "blocker", "status", string(ports.WorkerBlocked)); err != nil {
-				return err
-			}
-			if details := record.Get[*ports.WorkerBlockerDetails](doc, "blocker_details"); details != nil {
-				for i, text := range details.Missing {
-					if err = out.offer(ref, "blocker", fmt.Sprintf("blocker_details.missing[%d]", i), text); err != nil {
-						return err
-					}
-				}
-			}
-		case "checks_finished":
-			if record.Get[bool](doc, "passed") || attempt != e.Binding.Attempt || record.Get[ports.ProductID](doc, "product_id") != e.Binding.Product {
-				continue
-			}
-			batch, err := s.readNativeCheckBatch(ctx, tx, t.Spec, e.Location.Local, run, event)
-			if err != nil {
-				return err
-			}
-			if batch == nil || batch.attempt != attempt {
-				return record.Error(ports.ErrInvalidEvidence)
-			}
-			for index, criterion := range record.Get[[]string](doc, "failed_criteria") {
-				if criterion == "" {
-					return record.Error(ports.ErrInvalidEvidence)
-				}
-				if err = out.offer(ref, "failed_criterion", fmt.Sprintf("failed_criteria[%d]", index), criterion); err != nil {
-					return err
-				}
-			}
-			for i, receipt := range batch.receipts {
-				for j, cmd := range receipt.Invocations {
-					if cmd.Passed {
-						continue
-					}
-					// Command references identify the criterion and ordinal.
-					// Never forward argv, a transcript, or diagnostic output.
-					field := fmt.Sprintf("check_row_ids[%d].invocations[%d]", i, j)
-					if err = out.offer(ref, "failed_command", field, fmt.Sprintf("%s[%d]", receipt.Criterion, j)); err != nil {
-						return err
-					}
-				}
-			}
-		case "review_result_recorded":
-			if record.Get[string](doc, "verdict") != "request_changes" || record.Get[ports.ProductID](doc, "product_id") != e.Binding.Product || attempt != e.Binding.Attempt {
-				continue
-			}
-			var wire string
-			if err = tx.QueryRowContext(ctx, `SELECT verdict_json FROM reviews WHERE task_id=? AND run_id=? AND product_id=? AND round=? AND reviewer_sha256=? AND verdict='request_changes' AND
-              (id=? OR (? > 0 AND reviewer_kind='panel'))`, e.Location.Local, run, e.Binding.Product, record.Get[int](doc, "round"), e.Reviewer,
-				record.Get[int64](doc, "review_id"), record.Get[int64](doc, "group_id")).Scan(&wire); err != nil {
-				return err
-			}
-			verdict, err := decodeVerdict(&wire)
-			if err != nil {
-				return err
-			}
-			if verdict == nil || verdict.Verdict != "request_changes" {
-				return record.Error(ports.ErrInvalidEvidence)
-			}
-			for i, f := range verdict.Findings {
-				if f.Severity != "blocker" {
-					continue
-				}
-				if err = out.offer(ref, "blocker", fmt.Sprintf("findings[%d].required_fix", i), f.RequiredFix); err != nil {
-					return err
-				}
-			}
-		case "guardrail_violation":
-			if attempt != e.Binding.Attempt {
-				continue
-			}
-			for i, leaf := range record.Get[[]json.RawMessage](doc, "violations") {
-				if err = out.offer(ref, "blocker", fmt.Sprintf("violations[%d]", i), string(leaf)); err != nil {
-					return err
-				}
-			}
 		default:
-			return record.Error(ports.ErrInvalidEvidence)
+			if err = s.offerResult(ctx, tx, t.Spec, out, kind, doc, ref); err != nil {
+				return err
+			}
 		}
 	}
 	return rows.Err()
@@ -683,4 +611,146 @@ func (s *Local) historicContract(ctx context.Context, tx *sql.Tx, site ports.Exe
 		return zero, record.Error(ports.ErrInvalidEvidence)
 	}
 	return proof, nil
+}
+
+func (s *Local) bindTakeoverRead(ctx context.Context, tx *sql.Tx, local, target ports.TaskBinding, key ports.ExecutionLocation, out *TakeoverRead) error {
+	if err := s.readTakeoverVersion(ctx, tx, local, out); err != nil {
+		return err
+	}
+	e := &out.Evidence
+	if e.Location.Local != key.Local || e.Location.Site != key.Site {
+		return record.Error(ports.ErrBindingChanged)
+	}
+	e.Location = key
+	if key.Key.Parent == "" {
+		e.Binding.Task = target.ID
+	} else {
+		e.Binding.Task, e.Binding.Child = key.Key.Parent, target.ID
+	}
+	for i := range e.References {
+		e.References[i].Source = key
+	}
+	for i := range out.Inventory {
+		out.Inventory[i].Source.Key.Task = key.Key.Task
+	}
+	var err error
+	e.Participants, err = task.EvidenceDigest("successor_inventory/v1", out.Inventory)
+	if err != nil {
+		return err
+	}
+	out.Task.Summary.Task = target
+	out.Snapshot.Facts.Binding = e.Binding
+	return nil
+}
+
+// TakeoverSite uses the execution database's own identity, not the node's
+// registration ID or any identity supplied by a caller.
+func (s *Local) TakeoverSite(binding ports.NodeBinding) ports.ExecutionSite {
+	return ports.ExecutionSite{Instance: s.instance, Authority: ports.ClusterAuthority, Node: binding}
+}
+
+// ProjectTakeoverRef keeps the selected field at its execution site. Only the
+// digest can be sent back for the controller to bind to the approved recipient.
+func (s *Local) ProjectTakeoverRef(ctx context.Context, b ports.TaskBinding, site ports.ExecutionSite, ref task.SourceRef, allow func(string) bool) (ports.SHA256, error) {
+	src, err := s.readTakeoverSource(ctx, b, site, &ref)
+	if err != nil {
+		return "", err
+	}
+	if ref.Source != src.Evidence.Location || !slices.Contains(src.Evidence.References, ref) || src.leaf == "" || allow == nil || !allow(src.leaf) {
+		return "", record.Error(ports.ErrForbidden)
+	}
+	return contract.SHA256([]byte(src.leaf)), nil
+}
+
+// Both admission and delivery resolve only the same allowlisted scalar.
+func (s *Local) offerResult(ctx context.Context, tx *sql.Tx, spec ports.FrozenSpec, out *TakeoverRead, kind string, doc record.Object, ref task.SourceRef) error {
+	e := &out.Evidence
+	attempt, run, event := ref.Attempt, ref.Run, ref.Event
+	var err error
+	switch kind {
+	case "worker_finished":
+		if attempt != e.Binding.Attempt || record.Get[ports.EventID](doc, "dispatch_id") != e.Binding.Dispatch ||
+			record.Get[ports.WorkerStatus](doc, "status") != ports.WorkerBlocked {
+			return nil
+		}
+		if err = out.offer(ref, "blocker", "status", string(ports.WorkerBlocked)); err != nil {
+			return err
+		}
+		if details := record.Get[*ports.WorkerBlockerDetails](doc, "blocker_details"); details != nil {
+			for i, text := range details.Missing {
+				if err = out.offer(ref, "blocker", fmt.Sprintf("blocker_details.missing[%d]", i), text); err != nil {
+					return err
+				}
+			}
+		}
+	case "checks_finished":
+		if record.Get[bool](doc, "passed") || attempt != e.Binding.Attempt || record.Get[ports.ProductID](doc, "product_id") != e.Binding.Product {
+			return nil
+		}
+		batch, err := s.readNativeCheckBatch(ctx, tx, spec, e.Location.Local, run, event)
+		if err != nil {
+			return err
+		}
+		if batch == nil || batch.attempt != attempt {
+			return record.Error(ports.ErrInvalidEvidence)
+		}
+		for index, criterion := range record.Get[[]string](doc, "failed_criteria") {
+			if criterion == "" {
+				return record.Error(ports.ErrInvalidEvidence)
+			}
+			if err = out.offer(ref, "failed_criterion", fmt.Sprintf("failed_criteria[%d]", index), criterion); err != nil {
+				return err
+			}
+		}
+		for i, receipt := range batch.receipts {
+			for j, cmd := range receipt.Invocations {
+				if cmd.Passed {
+					continue
+				}
+				// Command references identify the criterion and ordinal.
+				// Never forward argv, a transcript, or diagnostic output.
+				field := fmt.Sprintf("check_row_ids[%d].invocations[%d]", i, j)
+				if err = out.offer(ref, "failed_command", field, fmt.Sprintf("%s[%d]", receipt.Criterion, j)); err != nil {
+					return err
+				}
+			}
+		}
+	case "review_result_recorded":
+		if record.Get[string](doc, "verdict") != "request_changes" || record.Get[ports.ProductID](doc, "product_id") != e.Binding.Product || attempt != e.Binding.Attempt {
+			return nil
+		}
+		var wire string
+		if err = tx.QueryRowContext(ctx, `SELECT verdict_json FROM reviews WHERE task_id=? AND run_id=? AND product_id=? AND round=? AND reviewer_sha256=? AND verdict='request_changes' AND
+              (id=? OR (? > 0 AND reviewer_kind='panel'))`, e.Location.Local, run, e.Binding.Product, record.Get[int](doc, "round"), e.Reviewer,
+			record.Get[int64](doc, "review_id"), record.Get[int64](doc, "group_id")).Scan(&wire); err != nil {
+			return err
+		}
+		verdict, err := decodeVerdict(&wire)
+		if err != nil {
+			return err
+		}
+		if verdict == nil || verdict.Verdict != "request_changes" {
+			return record.Error(ports.ErrInvalidEvidence)
+		}
+		for i, f := range verdict.Findings {
+			if f.Severity != "blocker" {
+				continue
+			}
+			if err = out.offer(ref, "blocker", fmt.Sprintf("findings[%d].required_fix", i), f.RequiredFix); err != nil {
+				return err
+			}
+		}
+	case "guardrail_violation":
+		if attempt != e.Binding.Attempt {
+			return nil
+		}
+		for i, leaf := range record.Get[[]json.RawMessage](doc, "violations") {
+			if err = out.offer(ref, "blocker", fmt.Sprintf("violations[%d]", i), string(leaf)); err != nil {
+				return err
+			}
+		}
+	default:
+		return record.Error(ports.ErrInvalidEvidence)
+	}
+	return nil
 }

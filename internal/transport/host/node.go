@@ -21,6 +21,7 @@ import (
 )
 
 type NodeConfig struct {
+	BudgetProxy *cluster.NodeProxyClient
 	AutoFetch   cluster.AutoFetchPolicy
 	ManagedRoot string
 	ID          ports.NodeID
@@ -91,6 +92,7 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 		return nil, errors.Join(err, closeAll())
 	}
 	protected := append(c.Boundary.ProtectedTokens(), c.Token)
+	s.Queries.rejectNodeHandoff = materialGuard(c.Boundary.CredentialNames, protected...)
 	checks, hasChecks := s.Executor.Checks.(verification.Checks)
 	if hasChecks {
 		checks.TransportCredentialNames = append(slices.Clone(checks.TransportCredentialNames), c.Boundary.CredentialNames...)
@@ -179,6 +181,13 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 	}
 	if err = observation(node.Binding).Bind(ctx, authority, c.Boundary.Repositories, c.Token); err != nil {
 		return nil, errors.Join(err, closeAll())
+	}
+	proxy := c.BudgetProxy
+	if proxy == nil {
+		proxy, _ = authority.(*cluster.NodeProxyClient)
+	}
+	if proxy != nil {
+		s.bindExecutionBudget(proxy.ExecutionBudget(node.Binding))
 	}
 	node.Parent.Integration.Observe = s.Queries.cachePreview
 	node.Parent.Preview = func(ctx context.Context, ex ports.ChildExecution, query ports.MergePreviewQuery) (ports.EvidenceView, error) {
