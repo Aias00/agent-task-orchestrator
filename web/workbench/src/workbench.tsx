@@ -20,6 +20,7 @@ import { AppSidebar } from './components/layout/sidebar/app-sidebar';
 import { runViewTransition } from './lib/view-transition';
 import { Button } from './components/ui/button';
 import { useBoard } from './hooks/use-board';
+import { useProjectStats } from './hooks/use-project-stats';
 import { useTask } from './hooks/use-task';
 import { displayCollection } from './model/display-preferences';
 import { changeDisplay, useDisplay } from './model/display-store';
@@ -194,22 +195,7 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
          ['AUTH_REQUIRED', 'FORBIDDEN'].includes(issue.code)));
    const task = useTask(data, denied || targetDenied ? undefined : target, refreshVersion, false, page?.snapshot_sequence, temporalSort);
    const projects = page?.filters?.projects ?? [];
-   const projectStats = useMemo(() => {
-      const counts = new Map<string, { total: number; active: number; blocked: number }>();
-      const seen = new Set<string>();
-      for (const lane of page?.groups ?? []) {
-         for (const card of [lane.root, ...lane.cards]) {
-            if (!card.project_id || seen.has(card.task_ref ?? card.task_id)) continue;
-            seen.add(card.task_ref ?? card.task_id);
-            const stat = counts.get(card.project_id) ?? { total: 0, active: 0, blocked: 0 };
-            stat.total += 1;
-            if (card.display_phase === 'running' || card.display_phase === 'verifying' || card.display_phase === 'awaiting_parent_receipt' || card.display_phase === 'reconciling') stat.active += 1;
-            else if (card.display_phase === 'blocked' || card.display_phase === 'needs_input') stat.blocked += 1;
-            counts.set(card.project_id, stat);
-         }
-      }
-      return counts;
-   }, [page]);
+   const projectStats = useProjectStats(data, filters, page, view === 'projects');
    const projectTitle = projects.find(({ id }) => id === filters.project_id)?.label ?? filters.project_id;
    const title = view === 'board' && projectTitle ? projectTitle : t(viewTitles[view]);
    const heading = target ? t('taskDetails') : title;

@@ -372,3 +372,62 @@ test('packaged Display controls work with passwordless reads and the existing na
       await browser.close();
    }
 });
+
+test('projects view aggregates task counts across root and member pages', {
+   skip: !playwright && 'Set ATO_BOARD_PLAYWRIGHT to run the listener-free browser fixture',
+}, async () => {
+   const { chromium } = await import(pathToFileURL(playwright).href);
+   const browser = await chromium.launch({ args: process.platform === 'darwin' ? ['--single-process'] : [] });
+   try {
+      const page = await browser.newPage({ locale: 'en-GB', viewport: { width: 1600, height: 900 } });
+      page.setDefaultTimeout(4000);
+      const errors = [];
+      page.on('pageerror', (error) => errors.push(error.message));
+      const wrap = (route, data) => route.fulfill({ json: { schema_version: 1, ok: true, data } });
+      const html = (await readFile(new URL('index.html', release), 'utf8')).replaceAll('./assets/', base + 'assets/');
+      const alphaParent = task('alpha-parent', 'Alpha parent', 'parent', 'running', 'controller');
+      const alphaChild1 = task('alpha-c1', 'Alpha child 1', 'child', 'queued', 'worker', { root_task_id: 'alpha-parent' });
+      const alphaChild2 = task('alpha-c2', 'Alpha child 2', 'child', 'blocked', 'human', { root_task_id: 'alpha-parent' });
+      const betaSolo = task('beta-solo', 'Beta solo', 'standalone', 'running', 'worker');
+      await page.route(origin + '/**', (route) => {
+         const { pathname, searchParams } = new URL(route.request().url());
+         if (pathname.endsWith('/api/v1/execution-board')) {
+            if (searchParams.get('root_task_id') === 'alpha-parent' && searchParams.get('member_cursor') === 'member-2') {
+               return wrap(route, {
+                  groups: [{ project_id: alpha, root: alphaParent, root_matched: true, members: [alphaChild2], next_member_cursor: null, summary }],
+                  snapshot_sequence: 1, assigned_count: 0, next_cursor: null,
+                  filters: { projects: [alpha, beta], display_phases: ['running', 'queued', 'blocked'] },
+               });
+            }
+            if (searchParams.get('cursor') === 'page-2') {
+               return wrap(route, {
+                  groups: [{ project_id: beta, root: betaSolo, root_matched: true, members: [], summary }],
+                  snapshot_sequence: 1, assigned_count: 0, next_cursor: null,
+                  filters: { projects: [alpha, beta], display_phases: ['running', 'queued', 'blocked'] },
+               });
+            }
+            return wrap(route, {
+               groups: [{ project_id: alpha, root: alphaParent, root_matched: true, members: [alphaChild1], next_member_cursor: 'member-2', summary }],
+               snapshot_sequence: 1, assigned_count: 0, next_cursor: 'page-2',
+               filters: { projects: [alpha, beta], display_phases: ['running', 'queued', 'blocked'] },
+            });
+         }
+         if (pathname.includes('/api/v1/')) return wrap(route, {});
+         if (pathname.startsWith(base + 'assets/')) return route.fulfill({ path: fileURLToPath(new URL(pathname.slice(base.length), release)) });
+         if (!pathname.startsWith(base)) return route.fulfill({ status: 404 });
+         return route.fulfill({ contentType: 'text/html', body: html });
+      });
+
+      await page.goto(origin + base + 'projects');
+      const alphaCard = page.getByRole('link', { name: alpha, exact: true });
+      const betaCard = page.getByRole('link', { name: beta, exact: true });
+      await alphaCard.getByText('3 tasks').waitFor();
+      await alphaCard.getByText('1 active').waitFor();
+      await alphaCard.getByText('1 blocked').waitFor();
+      await betaCard.getByText('1 tasks').waitFor();
+      await betaCard.getByText('1 active').waitFor();
+      assert.deepEqual(errors, []);
+   } finally {
+      await browser.close();
+   }
+});
