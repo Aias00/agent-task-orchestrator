@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -220,7 +221,7 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (out port
 			passed := code == platform.OK && exit == 0
 			receipt.Invocations = append(receipt.Invocations, ports.CheckInvocation{Argv: argv, ExitCode: exit, Passed: passed})
 			excerpts = append(excerpts, excerpt(combined, secrets))
-			if passed && !emptySelection && goSelectionMiss(argv, combined) {
+			if !emptySelection && goSelectionMiss(argv, combined) {
 				emptySelection = true
 			}
 			if !snapshotFresh {
@@ -446,23 +447,55 @@ func excerpt(data []byte, secrets []string) string {
 	return string(runes)
 }
 
-// goSelectionMiss recognizes Go's own package diagnostics. A package with
-// no test files alone does not establish that a selector missed a test.
-func goSelectionMiss(argv []string, output []byte) bool {
-	if len(argv) < 3 || filepath.Base(argv[0]) != "go" || argv[1] != "test" {
+// Recognize the project runner and simple shell commands without evaluating
+// shell input. This is an excerpt hint only, never a source of approval.
+var wrappedGoTest = regexp.MustCompile(`(?:^|[\n;|&(])[ \t]*(?:go[ \t]+test|(?:(?:sh|bash)[ \t]+)?(?:\./)?scripts/run_go_tests\.sh)[ \t]+([^\n;|&)]*)`)
+
+func filteredGoCheck(argv []string) bool {
+	if len(argv) < 2 {
 		return false
 	}
-	filtered := false
-	for _, arg := range argv[2:] {
+	switch filepath.Base(argv[0]) {
+	case "go":
+		return argv[1] == "test" && hasRunFilter(argv[2:])
+	case "run_go_tests.sh":
+		return isProjectRunner(argv[0]) && hasRunFilter(argv[1:])
+	case "sh", "bash":
+		if isProjectRunner(argv[1]) {
+			return hasRunFilter(argv[2:])
+		}
+		if len(argv) < 3 || !strings.HasPrefix(argv[1], "-") || !strings.Contains(argv[1], "c") {
+			return false
+		}
+		for _, match := range wrappedGoTest.FindAllStringSubmatch(argv[2], -1) {
+			if hasRunFilter(strings.Fields(match[1])) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isProjectRunner(path string) bool {
+	return path == "scripts/run_go_tests.sh" || strings.HasSuffix(path, "/scripts/run_go_tests.sh")
+}
+
+func hasRunFilter(args []string) bool {
+	for _, arg := range args {
 		if arg == "-args" || arg == "--" {
 			break
 		}
 		if arg == "-run" || strings.HasPrefix(arg, "-run=") {
-			filtered = true
-			break
+			return true
 		}
 	}
-	if !filtered {
+	return false
+}
+
+// A failed shell assertion can follow a successful Go invocation with no
+// selected tests. Do not treat packages without test files as missed tests.
+func goSelectionMiss(argv []string, output []byte) bool {
+	if !filteredGoCheck(argv) {
 		return false
 	}
 	for line := range strings.SplitSeq(string(output), "\n") {
@@ -474,7 +507,7 @@ func goSelectionMiss(argv []string, output []byte) bool {
 			}
 			line = strings.TrimSpace(ev.Output)
 		}
-		if line == "testing: warning: no tests to run" || strings.HasPrefix(line, "ok\t") && strings.HasSuffix(line, "[no tests to run]") {
+		if line == "testing: warning: no tests to run" || (strings.HasPrefix(line, "ok\t") || strings.HasPrefix(line, "ok  \t")) && strings.HasSuffix(line, "[no tests to run]") {
 			return true
 		}
 	}
