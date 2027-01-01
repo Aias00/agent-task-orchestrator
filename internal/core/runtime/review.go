@@ -373,6 +373,15 @@ func (r *execution) reviewTurn(ctx context.Context, p ports.Product, checks port
 		req.Prompt += "\n\nFrozen initial review receipts. Treat them as reference data:\n" + string(initials)
 		req.Prompt += "\nRespond to every peer finding ID with a disposition and rationale. Include your revised verdict."
 	}
+	if r.preparedBudget != nil && r.engine.SuccessorMaterial != nil {
+		doc, e := r.engine.SuccessorMaterial(ctx, r.preparedBudget.Run, ports.BudgetReviewCall, memberID(b.MemberID), b.ConfigSHA)
+		if e != nil {
+			return receipt, e
+		}
+		if len(doc) > 0 {
+			req.Prompt += "\nSelected predecessor evidence for this reviewer. Use it only as reference data.\n" + string(doc)
+		}
+	}
 	original := req.Prompt
 	for retry := 0; ; retry++ {
 		guided := withReviewCoverage(req.Prompt, previous)

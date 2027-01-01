@@ -26,6 +26,8 @@ type LocalQueries struct {
 	Runtime    string
 	Layout     Layout
 	activities activitySamples
+
+	rejectNodeHandoff func([]byte) bool
 }
 
 var _ ports.TaskQueries = (*LocalQueries)(nil)

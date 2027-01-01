@@ -74,6 +74,10 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
 	action := argv[0]
+	if action == "successor" && len(argv) == 2 && (argv[1] == "--help" || argv[1] == "-h") {
+		fmt.Fprintln(opts.Out, successorUsage)
+		return 0
+	}
 	if action == "collaborate" {
 		return runClusterCollaboration(ctx, opts, argv[1:])
 	}
@@ -115,7 +119,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		fs.BoolVar(&diagnosis, "diagnosis", false, "Read stall diagnosis and takeover brief")
 		fs.BoolVar(&overview, "overview", false, "Show a compact execution overview")
 	}
-	if action != "project-migrate" && action != "serve" && action != "mcp" && action != "init" && action != "migrate" && action != "configure" && action != "scheduler" {
+	if action != "successor" && action != "project-migrate" && action != "serve" && action != "mcp" && action != "init" && action != "migrate" && action != "configure" && action != "scheduler" {
 		if _, ok := catalog.Metadata(op); !ok {
 			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 		}
@@ -162,7 +166,9 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		boolArgumentFlag(fs, args, "force_review", "Land a stopped or blocked product with passing command checks")
 		boolArgumentFlag(fs, args, "push", "Push the landed branch to origin")
 	}
-	if fs.Parse(argv[1:]) != nil || fs.NArg() != 0 || *config == "" ||
+	if fs.Parse(argv[1:]) != nil || *config == "" ||
+		action == "successor" && (fs.NArg() != 2 || fs.NFlag() != 1) ||
+		action != "successor" && fs.NArg() != 0 ||
 		*parentNotices && action != "scheduler" {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
@@ -223,7 +229,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		}
 	}
 	issuePreview := op == catalog.IssueTaskRead && args["section"] == string(ports.EvidenceMergePreview)
-	diagnosticRead := issuePreview || op == ports.OpEvidence && (args["section"] == string(ports.EvidenceStallDiagnosis) || args["section"] == string(ports.EvidenceMergePreview))
+	diagnosticRead := action == "successor" && fs.Arg(0) != "create" || issuePreview || op == ports.OpEvidence && (args["section"] == string(ports.EvidenceStallDiagnosis) || args["section"] == string(ports.EvidenceMergePreview))
 	service, scheduler, err := startController(ctx, cfg, !diagnosticRead)
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
@@ -275,6 +281,14 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	}
 	caller := auth.NetworkCaller(principal, ports.OriginCLI, ports.ClusterAuthority)
 	ctx = auth.WithPrincipal(auth.WithConfig(ctx, cfg.Auth), principal)
+	if action == "successor" {
+		req, err := readSuccessorRequest(fs.Arg(1))
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		service.Origin = host.SubmissionOrigin
+		return invokeSuccessor(ctx, opts, service, caller, fs.Arg(0), req)
+	}
 	if action == "trace" && (full || ingressID != "" || source != "" || internal || (args["run_id"] != nil && args["trace_version"] == nil && args["page_cursor"] == nil && args["event_id"] == nil && args["source_instance"] == nil)) {
 		query := traceOptions{Ingress: ingressID, Source: source, Limit: 50}
 		query.Task, _ = args["task_id"].(string)
@@ -350,7 +364,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	return finish(gw.Call(ctx, caller, op, args))
 }
 
-func clusterServeHandler(backend cluster.NodeAuthorityBackend, endpoints map[ports.NodeID]cluster.NodeEndpoint, store *auth.ConfigStore, api nethttp.Handler, basePath string) (nethttp.Handler, *cluster.NodeProxyHandler, error) {
+func clusterServeHandler(backend cluster.NodeAuthorityBackend, endpoints map[ports.NodeID]cluster.NodeEndpoint, store *auth.ConfigStore, api nethttp.Handler, basePath string, grants ...cluster.Grants) (nethttp.Handler, *cluster.NodeProxyHandler, error) {
 	normalized, err := http.NormalizeBasePath(basePath)
 	if err != nil {
 		return nil, nil, contract.Error(ports.ErrInvalidServerConfig, nil)
@@ -359,9 +373,14 @@ func clusterServeHandler(backend cluster.NodeAuthorityBackend, endpoints map[por
 	for id, ep := range endpoints {
 		nodeTokens[id] = ep.Token
 	}
+	var budgetGrants *cluster.Grants
+	if len(grants) == 1 {
+		budgetGrants = &grants[0]
+	}
 	proxy, err := cluster.NewNodeProxyHandler(cluster.NodeProxyHandlerConfig{
-		Backend:    backend,
-		NodeTokens: nodeTokens,
+		BudgetGrants: budgetGrants,
+		Backend:      backend,
+		NodeTokens:   nodeTokens,
 		PolicySource: func() (map[string]bool, int64) {
 			current := store.Current()
 			return current.AllowedHosts, current.MaxBodyBytes
@@ -406,7 +425,7 @@ func runClusterHTTP(ctx context.Context, opts Options, cfg controllerConfig, gw 
 		TrustUnixSocketProxy:  uds != "",
 		BrowserRevocationPath: browserRevocationPath,
 	}).NewHandler()
-	h, proxy, err := clusterServeHandler(cfg.nodeBackend(), cfg.RPC.Endpoints, store, api, basePath)
+	h, proxy, err := clusterServeHandler(cfg.nodeBackend(), cfg.RPC.Endpoints, store, api, basePath, cluster.Grants{Authority: cfg.Authority, Principals: cfg.Grants})
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
 	}

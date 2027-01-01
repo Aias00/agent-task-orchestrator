@@ -424,6 +424,10 @@ func (s *Parents) saveParent(ctx context.Context, tx *sql.Tx, p record.Parent) e
 }
 
 func (s *Parents) SaveTransition(ctx context.Context, change ports.ParentTransition) error {
+	return s.writeTransition(ctx, change, nil)
+}
+
+func (s *Parents) writeTransition(ctx context.Context, change ports.ParentTransition, member *budget.MemberChange) error {
 	if change.Lease != nil || change.Before.Task.ID != change.After.Task.ID || !taskIDPattern.MatchString(string(change.Before.Task.ID)) {
 		return record.Error(ports.ErrBindingChanged)
 	}
@@ -435,7 +439,7 @@ func (s *Parents) SaveTransition(ctx context.Context, change ports.ParentTransit
 		defer maintenance.Release()
 	}
 	return s.write(ctx, func(tx *sql.Tx) error {
-		return s.saveTransition(ctx, tx, change)
+		return s.saveTransition(ctx, tx, change, member)
 	})
 }
 
@@ -463,7 +467,7 @@ func (s *Parents) ApplyLocalConflict(ctx context.Context, before ports.ParentSna
 		if effectErr != nil {
 			return effectErr
 		}
-		return s.saveTransition(ctx, tx, ports.ParentTransition{Before: before, After: after})
+		return s.saveTransition(ctx, tx, ports.ParentTransition{Before: before, After: after}, nil)
 	})
 	if effectErr != nil {
 		return effectErr
@@ -471,12 +475,12 @@ func (s *Parents) ApplyLocalConflict(ctx context.Context, before ports.ParentSna
 	return err
 }
 
-func (s *Parents) saveTransition(ctx context.Context, tx *sql.Tx, change ports.ParentTransition) error {
+func (s *Parents) saveTransition(ctx context.Context, tx *sql.Tx, change ports.ParentTransition, member *budget.MemberChange) error {
 	p, e := s.parent(ctx, tx, change.Before.Task.ID)
 	if e != nil {
 		return e
 	}
-	state, additions, e := p.Transition(s.codec, change, ports.ErrBindingChanged, ports.ErrBusy)
+	state, additions, e := p.GraphTransition(s.codec, change, ports.ErrBindingChanged, ports.ErrBusy, member.Intent())
 	if e != nil {
 		return e
 	}
@@ -503,6 +507,12 @@ func (s *Parents) saveTransition(ctx context.Context, tx *sql.Tx, change ports.P
 				return e
 			}
 		}
+	}
+	q := BudgetQuery(ctx, tx)
+	workflow := true
+	q.Workflow = &workflow
+	if e = q.GraphBudgets(p, state, member); e != nil {
+		return e
 	}
 	phaseState := state
 	phaseState.Stop, phaseState.Epoch = change.After.Stop, change.After.Epoch

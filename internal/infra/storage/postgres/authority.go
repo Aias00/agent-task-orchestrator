@@ -61,11 +61,13 @@ func (s *Store) scanTask(row pgx.Row) (clusterRow, error) {
 		t.Task.Repository.Root, t.Task.Repository.Key = r.Root, r.Key
 	}
 	var frozen struct {
-		Document json.RawMessage `json:"document"`
+		Successor bool            `json:"successor"`
+		Document  json.RawMessage `json:"document"`
 	}
 	if err = json.Unmarshal(t.frozen, &frozen); err != nil || !json.Valid(frozen.Document) {
 		return t, record.Error(ports.ErrStateCorrupt)
 	}
+	t.Successor = frozen.Successor
 	t.Spec, err = record.Frozen(s.Codec, t.Task.Repository, t.Spec.Base, t.Spec.Digest, frozen.Document)
 	if err != nil {
 		return t, err
@@ -323,7 +325,11 @@ func (s *Store) admitTask(ctx context.Context, tx pgx.Tx, a ports.ClusterAdmissi
 		if e != nil {
 			return empty, nil, e
 		}
-		frozen, e := record.JSON(map[string]any{"document": f.Spec.Document, "spec_sha256": f.Spec.Digest, "preview": preview})
+		fields := map[string]any{"document": f.Spec.Document, "spec_sha256": f.Spec.Digest, "preview": preview}
+		if a.Request.Operation == "successor_create" {
+			fields["successor"] = true
+		}
+		frozen, e := record.JSON(fields)
 		if e != nil {
 			return empty, nil, e
 		}
@@ -356,6 +362,11 @@ func (s *Store) admitTask(ctx context.Context, tx pgx.Tx, a ports.ClusterAdmissi
 	if e != nil {
 		return empty, nil, e
 	}
+	if a.Kind != ports.CommandStop {
+		if e = activeStandalone(ctx, tx, t.Task.ID); e != nil {
+			return empty, nil, e
+		}
+	}
 	if a.Task.Node != nil && *a.Task.Node != t.Placement.Node {
 		return empty, nil, record.Error(ports.ErrBindingChanged)
 	}
@@ -374,6 +385,9 @@ func (s *Store) admitTask(ctx context.Context, tx pgx.Tx, a ports.ClusterAdmissi
 		}
 		delete(args, "task_id")
 		delete(args, "request_id")
+		if _, present := args["_successor_head"]; present {
+			return empty, nil, record.Error(ports.ErrUsage)
+		}
 		if a.Kind == ports.CommandAnswer || a.Kind == ports.CommandAccept {
 			args["_decision_origin"], _ = json.Marshal(a.Request.Caller.Origin)
 		}
@@ -444,6 +458,17 @@ func (s *Store) admitTask(ctx context.Context, tx pgx.Tx, a ports.ClusterAdmissi
 				return empty, nil, record.Error(ports.ErrStaleRequest)
 			}
 		}
+		// STOP may have superseded the original admission before the node ever
+		// created its local row. An explicit resume must install the same frozen
+		// assignment and budget, never an unpinned legacy task.
+		if t.Successor && snapshot.Execution.Run == nil {
+			if !snapshot.Execution.Verified || options.Automatic {
+				return empty, nil, record.Error(ports.ErrNotResumable)
+			}
+			if e = tx.QueryRow(ctx, `SELECT payload FROM ato_cluster.commands WHERE task_id=$1 AND kind='submit' AND state='superseded'`, t.Task.ID).Scan(&payload); e != nil {
+				return empty, nil, e
+			}
+		}
 		t.Version++
 		_, e = tx.Exec(ctx, `UPDATE ato_cluster.tasks SET desired='run',control_version=$1,reserved=true,status='queued',error=NULL,updated_at=clock_timestamp() WHERE task_id=$2`, t.Version, t.Task.ID)
 		if e != nil {
@@ -508,16 +533,7 @@ func (s *Store) AdmitCommand(ctx context.Context, a ports.ClusterAdmission) (out
 		if e != nil {
 			return e
 		}
-		id, e := record.ID("command")
-		if e != nil {
-			return e
-		}
-		canonical, e := s.canonical(map[string]any{"task_id": t.Task.ID, "kind": a.Kind, "version": t.Version, "payload": payload})
-		if e != nil {
-			return e
-		}
-		cmd, e := scanCommand(tx.QueryRow(ctx, `INSERT INTO ato_cluster.commands(command_id,task_id,kind,principal,version,payload,digest)
-			VALUES($1,$2,$3,$4,$5,$6::jsonb,$7) RETURNING `+commandFields, id, t.Task.ID, a.Kind, a.Request.Caller.Principal, t.Version, string(payload), record.Digest(canonical)))
+		cmd, e := s.insertCommand(ctx, tx, t, a.Kind, a.Request.Caller.Principal, payload)
 		if e != nil {
 			return e
 		}
@@ -616,4 +632,21 @@ func (s *Store) CommandHistory(ctx context.Context, id ports.TaskID, p ports.Inp
 		return nil
 	})
 	return
+}
+
+func (s *Store) insertCommand(ctx context.Context, tx pgx.Tx, t clusterRow, kind ports.CommandKind, principal ports.PrincipalID, payload json.RawMessage) (ports.CommandRecord, error) {
+	id, e := record.ID("command")
+	if e != nil {
+		return ports.CommandRecord{}, e
+	}
+	canonical, e := s.canonical(map[string]any{"task_id": t.Task.ID, "kind": kind, "version": t.Version, "payload": payload})
+	if e != nil {
+		return ports.CommandRecord{}, e
+	}
+	cmd, e := scanCommand(tx.QueryRow(ctx, `INSERT INTO ato_cluster.commands(command_id,task_id,kind,principal,version,payload,digest)
+			VALUES($1,$2,$3,$4,$5,$6::jsonb,$7) RETURNING `+commandFields, id, t.Task.ID, kind, principal, t.Version, string(payload), record.Digest(canonical)))
+	if e != nil {
+		return ports.CommandRecord{}, e
+	}
+	return cmd, nil
 }

@@ -175,9 +175,7 @@ func (n *Node) checkPlacement(ctx context.Context, t ports.ClusterTask) error {
 }
 
 func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request ports.LeaseCommand) (ports.CommandRecord, error) {
-	var task ports.ClusterTask
 	var command ports.CommandRecord
-	var entry *ports.JournalEntry
 	if err := n.verifyBinding(binding, false); err != nil {
 		return command, err
 	}
@@ -192,7 +190,17 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 		return command, err
 	}
 	defer lock.Release()
-	err = n.Authority.WithTaskCommandFence(ctx, request, func(c context.Context, t ports.ClusterTask, cmd ports.CommandRecord) error {
+	return n.applyLocked(ctx, binding, request)
+}
+
+// applyLocked can also finish an interrupted successor admission. Its fixed
+// run identity and a durable launch CAS make this retry distinguishable from
+// a new dispatch. All other commands retain the normal reconcile-only path.
+func (n *Node) applyLocked(ctx context.Context, binding ports.NodeBinding, request ports.LeaseCommand) (ports.CommandRecord, error) {
+	var task ports.ClusterTask
+	var command ports.CommandRecord
+	var entry *ports.JournalEntry
+	err := n.Authority.WithTaskCommandFence(ctx, request, func(c context.Context, t ports.ClusterTask, cmd ports.CommandRecord) error {
 		if err := n.checkPlacement(ctx, t); err != nil {
 			return err
 		}
@@ -232,48 +240,60 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 		command.Result = entry.Receipt
 		return command, nil
 	}
-	if entry != nil {
-		return n.settleRetained(ctx, request.Lease, task, *entry)
-	}
-	status, err := n.Runtime.InspectStandalone(ctx, task)
-	if err != nil {
-		return command, err
-	}
-	var prior *ports.RunID
-	if status.Run != nil {
-		prior = &status.Run.Binding.RunID
-	}
-	err = n.Authority.WithTaskCommandFence(ctx, request, func(c context.Context, current ports.ClusterTask, cmd ports.CommandRecord) error {
-		if err := n.checkPlacement(ctx, current); err != nil {
+	replaying := entry != nil
+	if replaying {
+		rt, ok := n.Runtime.(LocalNodeRuntime)
+		if !ok {
+			return n.settleRetained(ctx, request.Lease, task, *entry)
+		}
+		retry, e := rt.retrySuccessor(ctx, task, *entry)
+		if e != nil {
+			return command, e
+		}
+		if !retry {
+			return n.settleRetained(ctx, request.Lease, task, *entry)
+		}
+	} else {
+		status, err := n.Runtime.InspectStandalone(ctx, task)
+		if err != nil {
+			return command, err
+		}
+		var prior *ports.RunID
+		if status.Run != nil {
+			prior = &status.Run.Binding.RunID
+		}
+		err = n.Authority.WithTaskCommandFence(ctx, request, func(c context.Context, current ports.ClusterTask, cmd ports.CommandRecord) error {
+			if err := n.checkPlacement(ctx, current); err != nil {
+				return err
+			}
+			if current.Placement != task.Placement || current.Spec.Digest != task.Spec.Digest ||
+				current.Spec.Base != task.Spec.Base || cmd.Digest != command.Digest {
+				return contract.Error(ports.ErrBindingChanged, &task.Task.ID)
+			}
+			if cmd.State == ports.CommandAcknowledged || cmd.State == ports.CommandFailed {
+				return contract.Error(ports.ErrRequestUnresolved, &task.Task.ID)
+			}
+			if cmd.Kind.StandaloneMaintenance() && (cmd.State != ports.CommandUnknown || current.Version != cmd.Version) ||
+				current.Desired == "stop" && cmd.Version < current.Version && (cmd.Kind.LaunchesStandalone() || cmd.Kind == ports.CommandRecover || cmd.Kind == ports.CommandStop) {
+				return contract.Error(ports.ErrStaleRequest, &task.Task.ID)
+			}
+			fence := ports.NodeFence{Binding: binding, TaskID: current.Task.ID, Epoch: request.Lease.Epoch, Version: cmd.Version}
+			j, err := n.Journal.ReserveCommand(c, ports.JournalEntry{Command: cmd, Fence: fence, LocalTaskID: current.Placement.LocalTaskID, PreviousRunID: prior})
+			if err == nil {
+				entry = &j
+				task, command = current, cmd
+			}
 			return err
+		})
+		if err != nil {
+			return command, err
 		}
-		if current.Placement != task.Placement || current.Spec.Digest != task.Spec.Digest ||
-			current.Spec.Base != task.Spec.Base || cmd.Digest != command.Digest {
-			return contract.Error(ports.ErrBindingChanged, &task.Task.ID)
+		if entry == nil {
+			return command, contract.Error(ports.ErrRequestUnresolved, &request.Lease.TaskID)
 		}
-		if cmd.State == ports.CommandAcknowledged || cmd.State == ports.CommandFailed {
-			return contract.Error(ports.ErrRequestUnresolved, &task.Task.ID)
-		}
-		if cmd.Kind.StandaloneMaintenance() && (cmd.State != ports.CommandUnknown || current.Version != cmd.Version) ||
-			current.Desired == "stop" && cmd.Version < current.Version && (cmd.Kind.LaunchesStandalone() || cmd.Kind == ports.CommandRecover || cmd.Kind == ports.CommandStop) {
-			return contract.Error(ports.ErrStaleRequest, &task.Task.ID)
-		}
-		fence := ports.NodeFence{Binding: binding, TaskID: current.Task.ID, Epoch: request.Lease.Epoch, Version: cmd.Version}
-		j, err := n.Journal.ReserveCommand(c, ports.JournalEntry{Command: cmd, Fence: fence, LocalTaskID: current.Placement.LocalTaskID, PreviousRunID: prior})
-		if err == nil {
-			entry = &j
-			task, command = current, cmd
-		}
-		return err
-	})
-	if err != nil {
-		return command, err
-	}
-	if entry == nil {
-		return command, contract.Error(ports.ErrRequestUnresolved, &request.Lease.TaskID)
 	}
 	beforeLaunch := func(c context.Context, run ports.RunID, issue func(context.Context) error) error {
-		if run == "" || issue == nil || entry.RunID != nil {
+		if run == "" || issue == nil || entry.RunID != nil && (!replaying || *entry.RunID != run) {
 			return contract.Error(ports.ErrRequestUnresolved, &task.Task.ID)
 		}
 		return n.Authority.WithTaskCommandInputs(c, request, func(fenced context.Context, current ports.ClusterTask, cmd ports.CommandRecord, inputs []ports.InputRecord) error {
@@ -290,10 +310,12 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 			if err := n.Runtime.SyncStandalone(fenced, current, inputs, ports.TaskLease{}); err != nil {
 				return err
 			}
-			if err := n.Journal.RecordPrepared(fenced, *entry, run); err != nil {
-				return err
+			if entry.RunID == nil {
+				if err := n.Journal.RecordPrepared(fenced, *entry, run); err != nil {
+					return err
+				}
+				entry.RunID = &run
 			}
-			entry.RunID = &run
 			return issue(fenced)
 		})
 	}
@@ -329,6 +351,9 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 		receipt, err = n.Runtime.ApplyStandalone(ctx, task, command, beforeLaunch)
 	}
 	if err != nil {
+		if sub, e := successorSubmit(task, command); e != nil || sub != nil {
+			return command, err
+		}
 		if command.Kind.LaunchesStandalone() && (errorCode(err) == ports.ErrRuntimeDraining || errorCode(err) == ports.ErrNotResumable) {
 			return n.settleRetained(ctx, request.Lease, task, *entry)
 		}
@@ -413,6 +438,22 @@ func (n *Node) Reconcile(ctx context.Context, binding ports.NodeBinding, l ports
 	cmd, err := n.Authority.PendingCommand(ctx, t.Task.ID)
 	if err != nil {
 		return out, err
+	}
+	if t.Successor && cmd != nil && cmd.State == ports.CommandUnknown && cmd.Kind.LaunchesStandalone() {
+		sub, e := successorSubmit(t, *cmd)
+		if e != nil {
+			return out, e
+		}
+		if sub != nil {
+			if e = n.SuccessorReady(ctx, binding); e != nil {
+				return out, e
+			}
+			req := ports.LeaseCommand{Lease: l, Command: cmd.ID, Node: binding, Version: cmd.Version}
+			if _, e = n.applyLocked(ctx, binding, req); e != nil {
+				return out, e
+			}
+			return n.Runtime.InspectStandalone(ctx, t)
+		}
 	}
 	if cmd != nil && cmd.State == ports.CommandUnknown {
 		req := ports.LeaseCommand{Lease: l, Command: cmd.ID, Node: binding, Version: cmd.Version}

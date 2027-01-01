@@ -14,15 +14,7 @@ import (
 // FrozenTransfer is the authority read set, never transport input. The local
 // writer re-reads the seal under its source lock. The cluster writer holds the
 // matching immutable source receipt and policy lock.
-type FrozenTransfer struct {
-	Intent           ports.SHA256
-	Preview, Current task.TakeoverSeal
-	Old              ports.TaskRecord
-	Change           contract.SuccessorChange
-	Witness          task.SuccessorWitness
-	ExpectedVersion  int64
-	Transfer         ports.BudgetEvent
-}
+type FrozenTransfer = task.FrozenTransfer
 
 func reviewerDocument(cfg *ports.ReviewerConfig) any {
 	if cfg == nil {
@@ -96,9 +88,10 @@ func (q BudgetQuery) FreezeTransfer(req FrozenTransfer) (ports.BudgetDecision, e
 	}
 	// Admission is a dry run. A pending increment belongs to the first
 	// eligible preparation, never to the transfer itself.
-	if b.Head == e.Run.Head && (b.Execution.Used >= b.Execution.Limit || b.Verification.Used >= b.Verification.Limit ||
-		b.Review.Limit > 0 && b.Review.Used >= b.Review.Limit+b.Pending) {
-		return zero, record.Error(ports.ErrBusy)
+	if b.Head == e.Run.Head {
+		if err := task.CheckTransferBudget(b.BudgetSnapshot); err != nil {
+			return zero, err
+		}
 	}
 	// A replacement can switch a slot to or from ACPX. Apply the new
 	// adapter's format limit with the config digest, leaving the consumed
@@ -175,6 +168,17 @@ func (q BudgetQuery) PredecessorIdentity(loc ports.ExecutionLocation) (task.Succ
 	if !parent.Valid {
 		return zero, nil
 	}
+	// A plain graph rebuild changes the generation and integration base,
+	// while preserving the most recent authorized role replacement.
+	if loc.Key.Parent != "" && !doc.Valid && !source.Valid && !sha.Valid && loc.Key.Generation > 0 {
+		previous := loc
+		previous.Key.Generation--
+		prior, err := bindingKey(previous)
+		if err != nil || string(prior) != parent.String {
+			return zero, record.Error(ports.ErrBindingChanged)
+		}
+		return q.PredecessorIdentity(previous)
+	}
 	seal := task.TakeoverSeal{Document: ports.JSONDocument(source.String), Digest: ports.SHA256(sha.String)}
 	if err := task.RevalidateSource(seal, seal); err != nil {
 		return zero, err
@@ -196,4 +200,44 @@ func (q BudgetQuery) PredecessorIdentity(loc ports.ExecutionLocation) (task.Succ
 		return zero, record.Error(ports.ErrStateCorrupt)
 	}
 	return saved, nil
+}
+
+// IdleHead requires the exact current execution, including the node database
+// incarnation. A predecessor is never a fresh source for a second chain.
+func (q BudgetQuery) IdleHead(loc ports.ExecutionLocation) (*ports.BudgetSnapshot, error) {
+	b, err := q.ledger(loc, false)
+	if err != nil {
+		return nil, err
+	}
+	if b.Head.Location != loc {
+		return nil, record.Error(ports.ErrBindingChanged)
+	}
+	if b.current.Run != "" || b.Open != 0 || b.Uncertain != 0 {
+		return nil, record.Error(ports.ErrBusy)
+	}
+	return &b.BudgetSnapshot, nil
+}
+
+func (q BudgetQuery) PredecessorSeal(loc ports.ExecutionLocation) (seal task.TakeoverSeal, intent ports.SHA256, err error) {
+	if err = q.checkAuthority(loc); err != nil {
+		return
+	}
+	key, err := bindingKey(loc)
+	if err != nil {
+		return
+	}
+	var raw string
+	err = q.Row(`SELECT c.source_doc,c.source_sha,c.intent_id FROM budget_contract c
+ JOIN budget_member m ON m.binding_key=c.binding_key AND m.group_id=c.group_id AND m.predecessor=c.source_binding
+ JOIN budget_group g ON g.group_id=m.group_id AND g.head_key=m.binding_key WHERE m.binding_key=?`, key).Scan(&raw, &seal.Digest, &intent)
+	if err != nil {
+		return
+	}
+	seal.Document = ports.JSONDocument(raw)
+	if !contract.ValidSHA(intent) {
+		err = rejectBudget()
+		return
+	}
+	err = task.RevalidateSource(seal, seal)
+	return
 }

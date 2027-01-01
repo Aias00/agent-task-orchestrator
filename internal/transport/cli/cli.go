@@ -173,6 +173,8 @@ func Run(ctx context.Context, opts Options, argv []string) int {
 		return runCluster(ctx, opts, argv[1:])
 	case "node":
 		return runNode(ctx, opts, argv[1:])
+	case "successor":
+		return runSuccessor(ctx, opts, argv[1:])
 	case "watch":
 		return watch(ctx, opts, argv[1:])
 	case "run":
@@ -821,7 +823,8 @@ func emit(opts Options, res envelope.Result) int {
 }
 
 func printUsage(w io.Writer) {
-	_, _ = fmt.Fprintln(w, "Usage: ato <web|repository|run|nodes|list|brief|merge-preview|trace|evidence|watch|status|wait|withdraw|supersede|archive|restore|history|goal|retire|prune|task-surface|artifact|artifact-read|stop|resume|recover|inbox|answer|accept|decision-receipt|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|automation|guest-test> [options]")
+	_, _ = fmt.Fprintln(w, "Usage: ato <web|repository|run|nodes|list|brief|merge-preview|successor|trace|evidence|watch|status|wait|withdraw|supersede|archive|restore|history|goal|retire|prune|task-surface|artifact|artifact-read|stop|resume|recover|inbox|answer|accept|decision-receipt|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|automation|guest-test> [options]")
+	_, _ = fmt.Fprintln(w, successorUsage)
 	_, _ = fmt.Fprintln(w, "Watch a task with ato watch TASK_ID [--json] [--interval 1s].\nOpen the execution workbench with ato web [--task-id ID [--child-task-id ID] [--run-id ID]] [--print-url].")
 	_, _ = fmt.Fprintln(w, "List archived tasks with ato list --archived or read receipts with ato history TASK_ID.")
 	_, _ = fmt.Fprintln(w, "Read cross-task action items with ato inbox --aggregate or ato cluster inbox --aggregate --config FILE.")

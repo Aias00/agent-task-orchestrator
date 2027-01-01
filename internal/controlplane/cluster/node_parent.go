@@ -177,6 +177,12 @@ func launchCommand(ex ports.ChildExecution, kind ports.RunKind) (ports.CommandRe
 		return c, node, e
 	}
 	t := map[string]any{"generation": ch.Generation, "manifest_sha256": ex.Manifest.Digest, "attempt": record.Get[int](fields, "launch_attempts")}
+	if ex.Authority != nil {
+		if d := parent.LatestMemberHead(*ex.Authority, ch.Task.ChildName); d != nil {
+			t["successor_intent"], t["successor_group"], t["successor_spec"] = d.Intent, d.Group, ex.Frozen.Digest
+			t["successor_version"], t["graph_revision"] = d.Version, record.Get[ports.Revision](fields, "graph_revision")
+		}
+	}
 	if kind != ports.RunInitial {
 		prior := record.Get[ports.RunID](fields, "resume_from")
 		if prior == "" {

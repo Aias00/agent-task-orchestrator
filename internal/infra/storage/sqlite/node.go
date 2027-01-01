@@ -388,3 +388,19 @@ func (n *Node) CheckParentJournalFence(ctx context.Context, task ports.TaskID, p
 		return nil
 	})
 }
+
+// SuccessorCursor is observed under the same per-task lock as Apply. An
+// unfinished command cannot be used to prove that an execution is idle.
+func (n *Node) SuccessorCursor(ctx context.Context, id ports.TaskID) (cursor int64, err error) {
+	err = n.read(ctx, func(tx *sql.Tx) error {
+		var pending int
+		if e := tx.QueryRowContext(ctx, "SELECT coalesce(max(rowid),0),count(*) FILTER (WHERE state<>'recorded') FROM commands WHERE task_id=?", id).Scan(&cursor, &pending); e != nil {
+			return e
+		}
+		if pending != 0 || cursor < 1 {
+			return record.Error(ports.ErrRequestUnresolved)
+		}
+		return nil
+	})
+	return
+}

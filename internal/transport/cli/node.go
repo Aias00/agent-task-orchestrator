@@ -11,8 +11,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/cluster"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/postgres"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
@@ -21,6 +21,9 @@ import (
 )
 
 type nodeFile struct {
+	BudgetControllerURL string `json:"budget_controller_url,omitempty"`
+	BudgetAllowHTTP     bool   `json:"budget_allow_http,omitempty"`
+	BudgetCAFile        string `json:"budget_ca_file,omitempty"`
 	listenerPolicy
 	AutoFetch     cluster.AutoFetchPolicy    `json:"auto_fetch,omitzero"`
 	Cluster       ports.ClusterID            `json:"cluster_id"`
@@ -47,6 +50,9 @@ func loadNode(ctx context.Context, path string) (host.NodeConfig, error) {
 		!contract.ValidAlias(string(file.Cluster)) || !contract.ValidAlias(string(file.Node)) ||
 		(file.DSNEnv == "") == (file.ControllerURL == "") || token == "" ||
 		file.Capacity < 1 || file.Capacity > 1024 || len(file.Repositories) == 0 && file.ManagedRoot == "" {
+		return out, bad
+	}
+	if file.BudgetControllerURL == "" && (file.BudgetAllowHTTP || file.BudgetCAFile != "") || file.BudgetControllerURL != "" && file.DSNEnv == "" {
 		return out, bad
 	}
 	var dsn string
@@ -92,6 +98,13 @@ func loadNode(ctx context.Context, path string) (host.NodeConfig, error) {
 		}
 		return host.NodeConfig{Backend: authority, ID: file.Node, Token: token, Capacity: file.Capacity, Boundary: boundary, AutoFetch: file.AutoFetch, ManagedRoot: file.ManagedRoot}, nil
 	}
+	var proxy *cluster.NodeProxyClient
+	if file.BudgetControllerURL != "" {
+		proxy, err = cluster.NewBudgetProxyClient(cluster.NodeProxyClientConfig{Cluster: file.Cluster, Node: file.Node, ControllerURL: file.BudgetControllerURL, Token: token, AllowHTTP: file.BudgetAllowHTTP, CAFile: file.BudgetCAFile})
+		if err != nil {
+			return out, err
+		}
+	}
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		return out, bad
@@ -100,7 +113,7 @@ func loadNode(ctx context.Context, path string) (host.NodeConfig, error) {
 	authority := &postgres.Store{
 		Pool: pool, Cluster: file.Cluster, Codec: codec, NodeTokenSHA: contract.SHA256([]byte(token)),
 	}
-	return host.NodeConfig{Authority: authority, ID: file.Node, Token: token, Capacity: file.Capacity, Boundary: boundary, AutoFetch: file.AutoFetch, ManagedRoot: file.ManagedRoot}, nil
+	return host.NodeConfig{BudgetProxy: proxy, Authority: authority, ID: file.Node, Token: token, Capacity: file.Capacity, Boundary: boundary, AutoFetch: file.AutoFetch, ManagedRoot: file.ManagedRoot}, nil
 }
 
 func runNode(ctx context.Context, opts Options, argv []string) int {
@@ -127,6 +140,9 @@ func runNode(ctx context.Context, opts Options, argv []string) int {
 	}
 	authority := cfg.NodeAuthority()
 	defer authority.Close()
+	if cfg.BudgetProxy != nil {
+		defer cfg.BudgetProxy.Close()
+	}
 	s, err := host.Bootstrap(ctx)
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
@@ -157,6 +173,11 @@ func runNode(ctx context.Context, opts Options, argv []string) int {
 				call, cancel := context.WithTimeout(heartbeatCtx, 5*time.Second)
 				err := s.Node.RecordHeartbeat(call, authority)
 				cancel()
+				if err == nil {
+					call, cancel = context.WithTimeout(heartbeatCtx, 5*time.Second)
+					err = s.ReconcileNodeBudgets(call)
+					cancel()
+				}
 				if err != nil && heartbeatCtx.Err() == nil {
 					_, _ = fmt.Fprintln(opts.Err, envelope.FromError(err).Error.Code)
 				}

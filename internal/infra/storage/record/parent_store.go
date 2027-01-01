@@ -64,6 +64,10 @@ func (p *Parent) PrepareSave(codec ports.ContractCodec) (string, error) {
 // Transition validates the parent transition, decodes and prepares the next
 // state, carries notifications forward, and tracks task update timestamps.
 func (p *Parent) Transition(codec ports.ContractCodec, change ports.ParentTransition, stopErr, epochErr ports.ErrorCode) (Parent, []ports.ChildSnapshot, error) {
+	return p.GraphTransition(codec, change, stopErr, epochErr, "")
+}
+
+func (p *Parent) GraphTransition(codec ports.ContractCodec, change ports.ParentTransition, stopErr, epochErr ports.ErrorCode, intent ports.SHA256) (Parent, []ports.ChildSnapshot, error) {
 	if p.Epoch != change.Before.Epoch || p.Stop != change.Before.Stop {
 		return Parent{}, nil, Error(ports.ErrBusy)
 	}
@@ -80,7 +84,7 @@ func (p *Parent) Transition(codec ports.ContractCodec, change ports.ParentTransi
 	if !same {
 		return Parent{}, nil, Error(ports.ErrBusy)
 	}
-	state, additions, err := p.DecodeTransition(change)
+	state, additions, err := p.DecodeGraphTransition(change, intent)
 	if err != nil {
 		return Parent{}, nil, err
 	}

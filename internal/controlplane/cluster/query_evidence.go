@@ -460,3 +460,7 @@ func (s Service) mergeEvidence(ctx context.Context, c ports.Caller, q ports.Evid
 	}
 	return presentation.RelayMergeEvidence(publicTask(b), out.Evidence.Document, expected, query.Cached)
 }
+
+func successorView(b ports.TaskBinding, obs task.StallObservation) (ports.EvidenceView, error) {
+	return presentation.StallView(b, obs, nil)
+}

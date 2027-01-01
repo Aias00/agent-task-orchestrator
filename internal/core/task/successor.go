@@ -96,7 +96,7 @@ type SuccessorWitness struct {
 	HistorySHA, PolicySHA, Digest ports.SHA256
 }
 
-func checkSuccessorScope(ctx context.Context, auth ports.Authorizer, caller ports.Caller, target ports.TaskBinding, changeReview bool) error {
+func CheckSuccessorScope(ctx context.Context, auth ports.Authorizer, caller ports.Caller, target ports.TaskBinding, changeReview bool) error {
 	if auth == nil || caller.Principal == "" || caller.Authority != ports.LocalAuthority && caller.Authority != ports.ClusterAuthority ||
 		(target.Node != nil) != (caller.Authority == ports.ClusterAuthority) || target.Repository.Key == "" {
 		return successorDenied()
@@ -210,7 +210,7 @@ func FreezeSuccessor(ctx context.Context, auth ports.Authorizer, resolver ports.
 	if _, err := ExecutionLocation(target, "authority"); err != nil {
 		return out, err
 	}
-	if err := checkSuccessorScope(ctx, auth, caller, target, change.Reviewer != nil); err != nil {
+	if err := CheckSuccessorScope(ctx, auth, caller, target, change.Reviewer != nil); err != nil {
 		return out, err
 	}
 	frozen, err := contract.FreezeSuccessor(source.Spec, source.Reviewer, change, policy)
@@ -246,6 +246,9 @@ func FreezeSuccessor(ctx context.Context, auth ports.Authorizer, resolver ports.
 	if err != nil {
 		return out, err
 	}
+	// An effective reviewer override is separate from the immutable spec.
+	placement := frozen.Spec
+	placement.Reviewer = frozen.Reviewer
 	for _, slot := range slots {
 		proof, err := resolver.Grant(ctx, target, slot)
 		if err != nil {
@@ -267,7 +270,7 @@ func FreezeSuccessor(ctx context.Context, auth ports.Authorizer, resolver ports.
 			}
 			out.Reviewers = append(out.Reviewers, proof)
 		}
-		revision, err := resolver.CheckPlacement(ctx, caller, target, frozen.Spec, proof)
+		revision, err := resolver.CheckPlacement(ctx, caller, target, placement, proof)
 		if err != nil {
 			return out, err
 		}
@@ -457,7 +460,7 @@ func (s SuccessorWitness) RecheckInvocation(ctx context.Context, auth ports.Auth
 	if err != nil {
 		return err
 	}
-	if err := checkSuccessorScope(ctx, auth, caller, s.subject, s.replacedReviewer); err != nil {
+	if err := CheckSuccessorScope(ctx, auth, caller, s.subject, s.replacedReviewer); err != nil {
 		return err
 	}
 	if actual.Role == "author" {
@@ -473,6 +476,7 @@ func (s SuccessorWitness) RecheckInvocation(ctx context.Context, auth ports.Auth
 	if fresh != actual {
 		return staleSuccessor()
 	}
+	frozen.Reviewer = s.Contract.Reviewer
 	revision, err := resolver.CheckPlacement(ctx, caller, s.subject, frozen, fresh)
 	if err != nil {
 		return err

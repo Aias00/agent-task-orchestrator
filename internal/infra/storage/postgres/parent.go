@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/budget"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/jackc/pgx/v5"
 )
@@ -416,10 +418,21 @@ func (s *Store) saveParent(ctx context.Context, tx pgx.Tx, p record.Parent) erro
 }
 
 func (s *Store) SaveTransition(ctx context.Context, m ports.ParentTransition) error {
+	return s.writeTransition(ctx, m, nil)
+}
+func (s *Store) CommitMemberSuccessor(ctx context.Context, m ports.ParentTransition, t task.FrozenTransfer, seed *ports.BudgetHistory) error {
+	return s.writeTransition(ctx, m, &budget.MemberChange{Transfer: t, Seed: seed})
+}
+func (s *Store) writeTransition(ctx context.Context, m ports.ParentTransition, member *budget.MemberChange) error {
 	if m.Lease == nil || m.Before.Task.ID != m.After.Task.ID || m.Lease.TaskID != m.Before.Task.ID {
 		return record.Error(ports.ErrLeaseLost)
 	}
 	return s.tx(ctx, false, true, func(tx pgx.Tx) error {
+		if member != nil {
+			if err := requireAdmission(ctx, tx); err != nil {
+				return err
+			}
+		}
 		placement, e := s.parent(ctx, tx, m.Before.Task.ID, false)
 		if e != nil {
 			return e
@@ -427,7 +440,7 @@ func (s *Store) SaveTransition(ctx context.Context, m ports.ParentTransition) er
 		// Acquire identity advisory locks before node and parent row locks. Task
 		// admission follows identity -> node -> task, so keeping the same order
 		// here avoids an identity/node AB-BA deadlock during DAG expansion.
-		state, additions, e := placement.DecodeTransition(m)
+		state, additions, e := placement.DecodeGraphTransition(m, member.Intent())
 		if e != nil {
 			return e
 		}
@@ -452,7 +465,7 @@ func (s *Store) SaveTransition(ctx context.Context, m ports.ParentTransition) er
 		if e != nil {
 			return e
 		}
-		state, additions, e = p.Transition(s.Codec, m, ports.ErrBusy, ports.ErrStaleRequest)
+		state, additions, e = p.GraphTransition(s.Codec, m, ports.ErrBusy, ports.ErrStaleRequest, member.Intent())
 		if e != nil {
 			return e
 		}
@@ -463,6 +476,21 @@ func (s *Store) SaveTransition(ctx context.Context, m ports.ParentTransition) er
 			if _, e = tx.Exec(ctx, "INSERT INTO ato_cluster.workflow_tasks(task_id,workflow_id,name) VALUES($1,$2,$3)", child.Task.ID, p.Task.ID, child.Task.ChildName); e != nil {
 				return e
 			}
+		}
+		if member != nil {
+			loc := member.Transfer.Transfer.Run.Head.Location
+			if p.Definition.Placement(loc.Key.Child, false) != loc.Site.Node.Node || p.Definition.NodeRepositories[loc.Site.Node.Node] != member.Transfer.Old.Spec.Repo || loc.Site.Node.Cluster != s.Cluster {
+				return record.Error(ports.ErrBindingChanged)
+			}
+			if e = requireParentOwner(ctx, tx, p, loc.Site.Node); e != nil {
+				return e
+			}
+			if e = s.verifyParentNode(ctx, tx, p, loc.Key.Child, loc.Site.Node); e != nil {
+				return e
+			}
+		}
+		if e = s.BudgetQuery(ctx, tx).GraphBudgets(p.Parent, state, member); e != nil {
+			return e
 		}
 		if e = s.saveParentSlots(ctx, tx, p, state); e != nil {
 			return e

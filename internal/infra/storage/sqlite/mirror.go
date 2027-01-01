@@ -42,12 +42,25 @@ func (s *Parents) SaveClusterMirror(ctx context.Context, snapshot ports.ParentSn
 	if e != nil {
 		return e
 	}
-	p, e := record.DecodeParent(snapshot.Task.ID, "cluster-mirror", string(doc), record.Digest(doc), string(snapshot.Document), snapshot.Stop, snapshot.Epoch, record.Now())
+	// Validate contract overlays against the controller's frozen definition
+	// before substituting the local mirror owner and repository projection.
+	p, e := record.DecodeParent(snapshot.Task.ID, snapshot.Task.Owner, string(snapshot.Definition.Document), snapshot.Definition.Digest, string(snapshot.Document), snapshot.Stop, snapshot.Epoch, record.Now())
 	if e != nil {
 		return e
 	}
 	if p.Cluster != node.Cluster || p.Backend != "cluster" || p.Mirror {
 		return record.Error(ports.ErrBindingChanged)
+	}
+	if len(p.Graph) > 0 {
+		if e = p.Prepare(s.codec); e != nil {
+			return e
+		}
+		if e = p.State.Set("mirror_parent_digest", p.SpecDigest); e != nil {
+			return e
+		}
+		if e = p.State.Set("mirror_parent_owner", p.Task.Owner); e != nil {
+			return e
+		}
 	}
 	delete(p.State, "task_inputs")
 	delete(p.State, "receipt_outbox")
@@ -117,7 +130,7 @@ func (s *Parents) SaveClusterMirror(ctx context.Context, snapshot ports.ParentSn
 			stop_requested,control_epoch,created_at,updated_at,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(id) DO UPDATE SET spec_json=excluded.spec_json,spec_digest=excluded.spec_digest,state_json=excluded.state_json,
 			stop_requested=excluded.stop_requested,control_epoch=excluded.control_epoch,updated_at=excluded.updated_at,status=excluded.status
-			WHERE workflows.control_epoch<=excluded.control_epoch`, p.Task.ID, "cluster-mirror", p.Task.ID, requestDigest, string(doc), p.SpecDigest, state,
+			WHERE workflows.control_epoch<=excluded.control_epoch`, p.Task.ID, "cluster-mirror", p.Task.ID, requestDigest, string(doc), record.Digest(doc), state,
 			p.Stop, p.Epoch, now, now, p.Status); e != nil {
 			return e
 		}

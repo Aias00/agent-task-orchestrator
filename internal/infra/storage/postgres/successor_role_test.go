@@ -1,12 +1,13 @@
 package postgres
 
 import (
-	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/testkit/testfixture/successor"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/testkit/testfixture/successor"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestSuccessorControllerPrivileges(t *testing.T) {

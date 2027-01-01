@@ -282,3 +282,7 @@ func (r *execution) claimBudgetCall(ctx context.Context, stage ports.BudgetStage
 	}
 	return nil
 }
+
+// ExecutionBudgetAuthority supplies a launcher-scoped authority. No connection
+// settings or controller credentials are part of a launch payload.
+func (l *Launcher) ExecutionBudgetAuthority() ports.BudgetAuthority { return l.EffectAuthority }

@@ -195,11 +195,27 @@ type GraphProduct struct {
 	Approved   bool       `json:"approved,omitempty"`
 }
 
+// GraphSuccessor is a contract overlay on a frozen parent template. Private
+// source material and operator credentials stay in the authority ledger.
+type GraphSuccessor struct {
+	Format                                                        int
+	Prior                                                         BudgetHead
+	Digest                                                        SHA256
+	Intent, Arguments, Parent, Prefix, Source, Policy, Difference SHA256
+	Template, Replacement                                         SHA256
+	Agent                                                         JSONDocument
+	Reviewer                                                      JSONDocument `json:"reviewer,omitempty"`
+	Head                                                          BudgetHead
+	Group                                                         SHA256
+	Version                                                       int64
+}
+
 type GraphRevision struct {
-	Actor   PrincipalID  `json:"actor"`
-	Key     RequestKey   `json:"request_id"`
-	Request GraphRepair  `json:"request"`
-	Receipt GraphReceipt `json:"receipt"`
+	Successor *GraphSuccessor `json:"successor,omitempty"`
+	Actor     PrincipalID     `json:"actor"`
+	Key       RequestKey      `json:"request_id"`
+	Request   GraphRepair     `json:"request"`
+	Receipt   GraphReceipt    `json:"receipt"`
 }
 
 type IssueRepair struct {

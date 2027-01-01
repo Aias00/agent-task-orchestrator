@@ -146,6 +146,13 @@ func (e *Engine) stop(ctx context.Context, c *checkpoint) error {
 	if unsettled {
 		c.status("stopping", ports.ErrStopped)
 	} else {
+		for _, ch := range c.snapshot.Children {
+			if d := LatestMemberHead(c.snapshot, ch.Task.ChildName); d != nil && d.Head.Location.Key.Generation == ch.Generation && ch.RunID == nil && ch.State == "pending" {
+				if err := c.state.Set("successor_suspended", true); err != nil {
+					return err
+				}
+			}
+		}
 		c.status("stopped", ports.ErrStopped)
 	}
 	return c.save(ctx, e.Authority, false)
@@ -344,6 +351,9 @@ func (e *Engine) prepareControl(ctx context.Context, c *checkpoint, ctl Control)
 			return err
 		}
 	case ports.CommandResume:
+		if record.Get[bool](c.state, "successor_suspended") && (name != "" || ctl.ReuseWorktree != "") {
+			return contract.Error(ports.ErrStopped, &c.snapshot.Task.ID)
+		}
 		if ctl.ReuseWorktree != "" {
 			if err := e.resumeWorktree(ctx, c, ctl); err != nil {
 				return err
@@ -415,6 +425,10 @@ func (e *Engine) prepareControl(ctx context.Context, c *checkpoint, ctl Control)
 }
 
 func (e *Engine) resume(ctx context.Context, c *checkpoint, name string) error {
+	suspended := record.Get[bool](c.state, "successor_suspended")
+	if suspended && (name != "" || !c.snapshot.Stop) {
+		return contract.Error(ports.ErrStopped, &c.snapshot.Task.ID)
+	}
 	if c.hasCurrentCleanup() {
 		return contract.Error(ports.ErrCleanupBlocked, &c.snapshot.Task.ID)
 	}
@@ -442,7 +456,8 @@ func (e *Engine) resume(ctx context.Context, c *checkpoint, name string) error {
 	if c.snapshot.Status == "notifying" {
 		return contract.Error(ports.ErrBusy, &c.snapshot.Task.ID)
 	}
-	found := false
+	found := suspended
+	delete(c.state, "successor_suspended")
 	var pending *ports.TaskID
 	var pendingGuidance *ports.HostCheckGuidance
 	for _, n := range c.order {

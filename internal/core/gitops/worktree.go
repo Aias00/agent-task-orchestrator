@@ -346,3 +346,21 @@ func (r *Repository) verifiedBranchHead(ctx context.Context, wt ports.Worktree) 
 	}
 	return ports.GitOID(head), gitdir, nil
 }
+
+// VerifyUnstarted checks a previously created checkout before replaying a
+// successor admission. Never treat an unrelated existing directory as ours.
+func (r *Repository) VerifyUnstarted(ctx context.Context, wt ports.Worktree) (ports.Worktree, error) {
+	wt, _, err := r.verifyLinkedWorktree(ctx, wt)
+	if err != nil {
+		return wt, err
+	}
+	branch, err := gitText(ctx, wt.Path, nil, "symbolic-ref", "HEAD")
+	if err != nil || branch != branchRef(taskID(wt.Task)) || wt.Head == nil || *wt.Head != wt.Base {
+		return wt, failure(ports.ErrBindingChanged, "unstarted worktree changed")
+	}
+	status, err := gitText(ctx, wt.Path, nil, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none")
+	if err != nil || status != "" {
+		return wt, failure(ports.ErrBindingChanged, "unstarted worktree is not clean")
+	}
+	return wt, nil
+}

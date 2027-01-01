@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
@@ -97,6 +98,13 @@ func (r RemoteBackend) LaunchChild(ctx context.Context, ex ports.ChildExecution,
 	if err := r.trackLifecycleMember(c, ex.Control, node); err != nil {
 		return "", err
 	}
+	if d := parent.LatestMemberHead(p, ex.Child.Task.ChildName); d != nil {
+		rpc, ok := r.Nodes.(memberLaunchRPC)
+		if !ok || d.Head.Location.Site.Node != node {
+			return "", contract.Error(ports.ErrUnsupportedCapability, &ex.Child.Task.ID)
+		}
+		return rpc.LaunchSuccessorMember(c, node, ex.Control, kind)
+	}
 	if kind == ports.RunResume || kind == ports.RunRecheck {
 		return r.Nodes.ResumeChild(c, node, ex.Control)
 	}
@@ -179,6 +187,13 @@ func (r RemoteBackend) SyncChildInputs(ctx context.Context, ex ports.ChildExecut
 		return err
 	}
 	defer cancel()
+	if d := parent.LatestMemberHead(p, ex.Child.Task.ChildName); d != nil {
+		rpc, ok := r.Nodes.(memberLaunchRPC)
+		if !ok || d.Head.Location.Site.Node != node {
+			return contract.Error(ports.ErrUnsupportedCapability, &ex.Child.Task.ID)
+		}
+		return rpc.SyncSuccessorMember(c, node, ex.Control)
+	}
 	return r.Nodes.SyncChildInput(c, node, ex.Control)
 }
 

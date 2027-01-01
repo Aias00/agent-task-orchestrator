@@ -98,7 +98,7 @@ func runUnifiedDAG(t *testing.T, shared bool, scenario string) {
 		nodeAuthority = local
 	}
 	backend := httptest.NewUnstartedServer(nil)
-	proxy, err := cluster.NewNodeProxyHandler(cluster.NodeProxyHandlerConfig{Backend: nodeAuthority, AllowedHosts: map[string]bool{backend.Listener.Addr().String(): true}, NodeTokens: tokens})
+	proxy, err := cluster.NewNodeProxyHandler(cluster.NodeProxyHandlerConfig{Backend: nodeAuthority, BudgetGrants: &cluster.Grants{Authority: authority, Principals: grants}, AllowedHosts: map[string]bool{backend.Listener.Addr().String(): true}, NodeTokens: tokens})
 	must(t, err)
 	backend.Config.Handler = proxy
 	backend.Start()
@@ -159,7 +159,14 @@ func runUnifiedDAG(t *testing.T, shared bool, scenario string) {
 			Backend:     parent.LocalBackend{Store: f.store, Git: env.repository, Launcher: launcher, Runtime: h, Live: h.SyncMemberLive},
 			Integration: parent.GitIntegration{Git: env.repository}, Bundles: cluster.Bundles{Directory: filepath.Join(f.root, "bundles"), Locks: platform.Locks{}}, Runtime: local}
 
-		if node == b && scenario != "" && scenario != "controls" && scenario != "stop-resume" && scenario != "stop-recheck" {
+		if scenario == "successor" {
+			ledger := client.ExecutionBudget(node)
+			local.Launcher = clusterSuccessorLauncher{launchFunc: launcher, ledger: ledger}
+			f.node.Runtime, f.node.Parent.Runtime, f.node.Parent.Backend.Launcher = local, local, local.Launcher
+			env.executor.EffectAuthority = ledger
+			f.app.NodeStore, f.app.Executor = true, env.executor
+			f.app.Preflight = func(context.Context, ports.FrozenSpec) error { return nil }
+		} else if node == b && scenario != "" && scenario != "controls" && scenario != "stop-resume" && scenario != "stop-recheck" {
 			f.node.Journal = &interruptedMember{Node: f.node.Journal.(*sqlite.Node), stage: scenario}
 		}
 		f.node.Observation = func(context.Context) (ports.NodeObservation, error) { return obs, nil }
@@ -170,6 +177,7 @@ func runUnifiedDAG(t *testing.T, shared bool, scenario string) {
 
 	// Lose the first launch reply after the node commits its journal.
 	var lost, offline atomic.Bool
+	lost.Store(scenario == "successor")
 	transport := fixtureNodeTransport(t, nodes, func(node ports.NodeID, op string) error {
 		if offline.Load() && node == b.Node {
 			return errors.New("synthetic partition")
@@ -290,6 +298,10 @@ func runUnifiedDAG(t *testing.T, shared bool, scenario string) {
 			t.Fatalf("scheduler %s: %v; %s", p.Status, e, p.Document)
 		}
 		return snapshot()
+	}
+	if scenario == "successor" {
+		checkMemberSuccessorProxy(t, edge, service, auth.NetworkCaller(principals["codex"], ports.OriginCLI, ports.ClusterAuthority), executors[b.Node], tick, func() []ports.RunPreparation { return launches[b.Node] })
+		return
 	}
 	// A sibling scheduler cannot steal an unexpired lease, and a
 	// released scheduler cannot write a stale transition.

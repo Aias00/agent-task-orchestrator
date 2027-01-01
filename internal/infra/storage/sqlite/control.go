@@ -11,8 +11,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 var _ ports.LocalControlTx = (*Local)(nil)
@@ -239,6 +239,9 @@ func (s *Local) RecordAnswer(ctx context.Context, id ports.TaskID, req ports.Ans
 		if q.State != "open" {
 			return record.Error(ports.ErrStaleRequest)
 		}
+		if err := requireCurrentTask(ctx, tx, id); err != nil {
+			return err
+		}
 		t, e := s.task(ctx, tx, id)
 		if e != nil {
 			return e
@@ -306,6 +309,9 @@ func (s *Local) RecordAcceptance(ctx context.Context, expected ports.TaskRecord,
 		if saved != nil {
 			out = *saved
 			return nil
+		}
+		if err := requireCurrentTask(ctx, tx, id); err != nil {
+			return err
 		}
 		if e := task.ValidateStandaloneDecision(t.TaskRecord, req.Binding); e != nil {
 			return e
@@ -461,6 +467,9 @@ func (s *Local) SetReviewer(ctx context.Context, expected ports.TaskRecord, cfg 
 		t, e := s.task(ctx, tx, id)
 		if e != nil {
 			return e
+		}
+		if err := requireCurrentTask(ctx, tx, id); err != nil {
+			return err
 		}
 		if t.Revision != expected.Revision {
 			return record.Error(ports.ErrBusy)

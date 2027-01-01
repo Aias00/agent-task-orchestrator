@@ -495,6 +495,12 @@ func (b *BudgetTx) requestKey(e ports.BudgetEvent) (ports.SHA256, error) {
 }
 
 func (b *BudgetTx) apply(e ports.BudgetEvent) (ports.BudgetDecision, error) {
+	return b.applyEvent(e, false)
+}
+
+// Only GraphBudgets can finalize a template with a newly integrated base.
+// Ordinary ledger requests may never change a contract in place.
+func (b *BudgetTx) applyEvent(e ports.BudgetEvent, bindBase bool) (ports.BudgetDecision, error) {
 	var d ports.BudgetDecision
 	key, err := b.requestKey(e)
 	if err != nil {
@@ -547,7 +553,14 @@ func (b *BudgetTx) apply(e ports.BudgetEvent) (ports.BudgetDecision, error) {
 	case ports.BudgetApprove:
 		err = b.approve(e)
 	case ports.BudgetAdvance:
-		err = b.advance(e)
+		if bindBase {
+			if e.Next == nil || e.Next.Location != b.Head.Location || e.Next.Fence != b.Head.Fence+1 || e.NextReviewer != b.Policy.Reviewer || b.Head.Location.Key.Parent == "" || !task.ValidBudgetHead(*e.Next) {
+				return d, rejectBudget()
+			}
+			b.Head = *e.Next
+		} else {
+			err = b.advance(e)
+		}
 	case ports.BudgetReserve:
 		err = b.reserve(e, &d)
 	default:

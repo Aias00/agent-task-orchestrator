@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -219,6 +220,21 @@ func (l *Launcher) spawn(ctx context.Context, p ports.RunPreparation, path strin
 	defer write.Close()
 	cmd := exec.Command(l.Executable, ExecutorArgument, string(p.Task.ID), string(p.RunID))
 	cmd.ExtraFiles = []*os.File{read}
+	var broker net.Conn
+	if admission != nil && admission.Head.Location.Site.Authority == ports.ClusterAuthority {
+		var peer *os.File
+		broker, peer, err = budgetSocket()
+		if err != nil {
+			return launchFailure(ports.EffectNotIssued, err)
+		}
+		defer peer.Close()
+		defer func() {
+			if broker != nil {
+				broker.Close()
+			}
+		}()
+		cmd.ExtraFiles = append(cmd.ExtraFiles, peer)
+	}
 	cmd.Stdout, cmd.Stderr = log, log
 	cmd.Env = make([]string, 0, len(l.Environment))
 	for _, kv := range l.Environment {
@@ -251,6 +267,17 @@ func (l *Launcher) spawn(ctx context.Context, p ports.RunPreparation, path strin
 		if err = l.ConfirmPreparation(ctx, p.Task.ID, p.RunID, identity, admission); err != nil {
 			return unknownProcess(identity, err)
 		}
+	}
+	if broker != nil {
+		row, e := l.Rows.Run(ctx, p.RunID)
+		if e != nil {
+			return unknownProcess(identity, e)
+		}
+		if row.Preparation == nil || row.Preparation.RetryAuthority == nil || row.Preparation.RetryAuthority.Run.Head != admission.Head || row.Preparation.RetryAuthority.Run.Run != p.RunID {
+			return unknownProcess(identity, invalid(ports.ErrBindingChanged))
+		}
+		go l.serveBudget(broker, row.Preparation.RetryAuthority.Run)
+		broker = nil
 	}
 	// EOF without the complete object cannot release the child. No execution
 	// starts before MarkRunStarted commits the host-observed PID and birth.
@@ -397,6 +424,18 @@ func ServeExecutor(ctx context.Context, argv []string, rows ports.TaskRows, exec
 		wt := *task.Worktree
 		wt.Task, wt.Task.LocalTaskID = prep.Task, d.Checkout
 		prep.Worktree = &wt
+	}
+	if run.Preparation != nil && run.Preparation.Admission != nil && run.Preparation.Admission.Head.Location.Site.Authority == ports.ClusterAuthority {
+		engine, ok := executor.(*Executor)
+		if !ok || run.Preparation.RetryAuthority == nil || run.Preparation.RetryAuthority.Run.Head != run.Preparation.Admission.Head || run.Preparation.RetryAuthority.Run.Run != opt.Run {
+			return true, invalid(ports.ErrBindingChanged)
+		}
+		conn, e := budgetConn(4)
+		if e != nil {
+			return true, e
+		}
+		defer conn.Close()
+		engine.EffectAuthority = executorBudgetClient(conn)
 	}
 	// The private process has its own lifetime. Its context is canceled
 	// by the command's shutdown signal, independently of submitting callers.
