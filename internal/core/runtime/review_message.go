@@ -44,3 +44,30 @@ func reviewMessage(context string, initials json.RawMessage, peerIDs []string, p
 	}
 	return msg
 }
+
+// Keep the locator ahead of potentially large context. Include it before
+// hashing the dispatch and never displace required inline evidence.
+func withReviewCopy(prompt string, structured bool) (string, bool) {
+	const note = "If inline text is incomplete, read this same request in sections from $TMPDIR/" + ports.ReviewPromptFile + ". This read-only copy is the only permitted attachment. Verify all blocker IDs and frozen scenarios. Report unavailable evidence instead of guessing."
+	if !structured {
+		full := note + "\n" + prompt
+		if len(full) < promptLimit-1 {
+			return full, true
+		}
+		return prompt, false
+	}
+	var envelope struct {
+		Version int                        `json:"version"`
+		Type    string                     `json:"type"`
+		Payload map[string]json.RawMessage `json:"payload"`
+	}
+	if json.Unmarshal([]byte(prompt), &envelope) != nil || envelope.Type != "review.request" || envelope.Version != ports.AgentProtocolV2 || envelope.Payload == nil {
+		return prompt, false
+	}
+	envelope.Payload["attachment"], _ = json.Marshal(note)
+	full, err := contract.AgentMessage(envelope.Type, envelope.Payload)
+	if err != nil || len(full) >= promptLimit-1 {
+		return prompt, false
+	}
+	return full, true
+}

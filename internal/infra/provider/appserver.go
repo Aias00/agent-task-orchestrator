@@ -428,6 +428,14 @@ func (s *appServer) work(ctx context.Context, tmp string) error {
 				continue
 			default:
 			}
+			if guidance := s.req.Hooks.WorkerGuidance; guidance != nil {
+				if msg := guidance(); msg != "" {
+					if err := s.progressRequest(ctx, msg); err != nil {
+						return err
+					}
+					continue
+				}
+			}
 			paused, err = s.steer(ctx)
 			if err != nil {
 				var api *ports.APIError
@@ -596,4 +604,18 @@ func (a Adapter) runAppServer(ctx context.Context, req ports.WorkerRequest, exe 
 	exit := 0
 	parsed.ExitCode = &exit
 	return parsed, nil
+}
+
+// Progress reminders have no task-input authority. Send at most once per
+// transition, on the same serialized wire as operator input.
+func (s *appServer) progressRequest(ctx context.Context, message string) error {
+	call, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	// This reminder is advisory. Its reply is consumed like any unsolicited
+	// frame. Waiting synchronously could race a perfectly valid terminal frame.
+	if err := s.pollStop(ctx); err != nil {
+		return err
+	}
+	s.seq++
+	return s.wire.write(call, map[string]any{"id": s.seq, "method": "turn/steer", "params": map[string]any{"threadId": s.native.ThreadID, "expectedTurnId": s.native.TurnID, "input": textInput(message)}})
 }

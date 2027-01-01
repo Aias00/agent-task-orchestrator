@@ -64,6 +64,7 @@ type Executor struct {
 var _ ports.RunExecutor = (*Executor)(nil)
 
 type execution struct {
+	reviewRetry          *ports.ReviewRetry
 	preparedBudget       *ports.BudgetDecision
 	lastReviewDispatch   ports.EventID
 	reviewBudget         int
@@ -191,6 +192,7 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 	x := execution{engine: e, prep: p, task: t, binding: binding, wt: wt, agent: contract.EffectiveWorker(t.Spec.Contract), path: path,
 		started: time.Now(), stage: "implement", shutdown: shutdown}
 	if record.Preparation != nil {
+		x.reviewRetry = record.Preparation.ReviewRetry
 		x.preparedBudget = record.Preparation.RetryAuthority
 		x.reviewBudget = record.Preparation.ReviewBudget
 		x.reviewContinuation = record.Preparation.ReviewContinuation
@@ -686,13 +688,23 @@ func (r *execution) drive(ctx context.Context) error {
 		r.binding.Attempt = attempt
 		s.blockedProduct = ""
 		r.priorReview.checks = nil
+		if attempt > 1 {
+			r.reviewRetry = nil
+		}
 		if err := r.requireRunning(ctx); err != nil {
 			return err
 		}
 		if err := r.flushEffects(ctx); err != nil {
 			return err
 		}
-		if !s.verificationOnly {
+		reuse := false
+		if attempt == 1 && !s.repairing && !s.verificationOnly {
+			reuse, err = r.reuseImplementation(ctx, &s)
+			if err != nil {
+				return err
+			}
+		}
+		if !s.verificationOnly && !reuse {
 			next, err := r.runWorkerStage(ctx, &s)
 			if err != nil || next == stageFinished {
 				return err

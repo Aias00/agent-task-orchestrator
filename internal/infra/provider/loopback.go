@@ -13,8 +13,12 @@ import (
 // Only a completed tool invocation of the exact ATO probe yields an
 // observation. Agent messages and structured final responses carry no probe.
 func observeWorkerLoopback(ctx context.Context, req ports.WorkerRequest, item object, itemType, outputField, exitField string) error {
-	command := req.LoopbackProbeCommand
-	witness := req.Hooks.WorkerLoopbackProbe
+	if err := observeCapability(ctx, req.PostgresProbeCommand, req.Hooks.WorkerPostgresProbe, "darwin-pg-ipc", item, itemType, outputField, exitField); err != nil {
+		return err
+	}
+	return observeCapability(ctx, req.LoopbackProbeCommand, req.Hooks.WorkerLoopbackProbe, "loopback", item, itemType, outputField, exitField)
+}
+func observeCapability(ctx context.Context, command string, witness func(context.Context, ports.Observation) error, capability string, item object, itemType, outputField, exitField string) error {
 	if command == "" || witness == nil || field[string](item, "type") != itemType {
 		return nil
 	}
@@ -36,7 +40,7 @@ func observeWorkerLoopback(ctx context.Context, req ports.WorkerRequest, item ob
 	}
 	exit := field[*int](item, exitField)
 	if exit == nil || json.Unmarshal([]byte(field[string](item, outputField)), &result) != nil ||
-		result.Capability != "loopback" || result.OK == nil {
+		result.Capability != capability || result.OK == nil {
 		return nil
 	}
 	switch {

@@ -174,6 +174,13 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 	req.Hooks.Exec.Stdout = r.providerActivity("worker")
 	req.Hooks.Event = r.workerActivityHook(intent, req.Hooks.Event)
 	req.LoopbackProbeCommand = r.workerLoopbackCommand()
+	req.PostgresProbeCommand = r.postgresProbeCommand()
+	req.Hooks.WorkerPostgresProbe = func(ctx context.Context, state ports.Observation) error {
+		if req.PostgresProbeCommand == "" || state != ports.ObservationWitnessed && state != ports.ObservationUnavailable {
+			return invalid(ports.ErrInvalidEvidence)
+		}
+		return r.event(ctx, "worker_postgres_probe", map[string]any{"dispatch_id": intent.Ref.ID, "attempt": r.binding.Attempt, "capability": "darwin-pg-ipc", "state": state})
+	}
 	req.Hooks.WorkerLoopbackProbe = func(ctx context.Context, state ports.Observation) error {
 		if state != ports.ObservationWitnessed && state != ports.ObservationUnavailable {
 			return invalid(ports.ErrInvalidEvidence)
@@ -222,8 +229,10 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 		return result, decision, err
 	}
 	var runErr error
+	join := r.supervise(ctx, &req, before)
 	result, runErr = adapter.RunWorker(ctx, req)
-	err = r.cleanup(ctx)
+	previewErr := join()
+	err = errors.Join(previewErr, r.cleanup(ctx))
 	var after ports.AttemptBoundary
 	if capture {
 		after = r.attemptBoundary(ctx, artifacts, intent, &before, err == nil)
@@ -290,6 +299,9 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 	}
 	if decision.effect == ports.EffectApplied && result.Reported {
 		r.workerDispatch = intent.Ref
+		if len(result.AcceptanceSuggestions) == 0 && !pendingInput && decision.changedProduct != "" && len(r.priorReview.items) == 0 {
+			result.AcceptanceSuggestions = postgresSuggestions(result, r.task.Spec.Contract.Acceptance)
+		}
 		var suggestions []string
 		for _, criterion := range r.task.Spec.Contract.Acceptance {
 			if slices.Contains(result.AcceptanceSuggestions, criterion.ID) {

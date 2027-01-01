@@ -68,6 +68,9 @@ func (a Adapter) runBatch(ctx context.Context, req ports.WorkerRequest, exe stri
 		return ports.WorkerResult{}, err
 	}
 	env := a.env(req.RuntimeDir)
+	if req.Hooks.WorkerGuidance != nil {
+		env = setEnvironment(env, map[string]string{"ATO_WORKER_GUIDANCE": filepath.Join(req.RuntimeDir, ports.WorkerGuidanceFile)})
+	}
 	var outer *ports.SandboxRequest
 	var argv []string
 	launch := ports.WorkerLaunchEnvironment{Platform: runtime.GOOS, LocalSocketPolicy: "unsampled", BasicMemory: "unknown"}

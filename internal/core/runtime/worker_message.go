@@ -23,7 +23,7 @@ func (r *execution) workerMessage(data map[string]any, intent *ports.DispatchInt
 		data["diagnostic"] = map[string]any{"category": r.retry.Category, "detail": feedback}
 		intent.Assembly.Items = append(intent.Assembly.Items, ports.ContextItem{Kind: "prior_feedback", Included: true, Required: r.priorReview.product != "" && r.binding.Attempt == 1})
 	}
-	data["instructions"] = workerInstructions
+	data["instructions"] = workerInstructions + r.checkpointInstructions()
 	if r.priorReview.product != "" {
 		intent.Assembly.Items = append(intent.Assembly.Items, ports.ContextItem{Kind: "review_feedback", Included: true, Required: true})
 		refs := contract.ReviewReferences(r.priorReview.findings)

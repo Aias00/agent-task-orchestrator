@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 func (o *Observer) collect(ctx context.Context, row ports.TaskRecord, run *ports.RunRecord, now time.Time) (
@@ -182,7 +182,13 @@ func (o *Observer) collect(ctx context.Context, row ports.TaskRecord, run *ports
 	}
 	stage.Elapsed = nil // Duration alone cannot establish progress.
 	d.Progress = digest(runID(v.Run), d.Status, code, d.Phase, stage, d.Owner, d.Child, d.Bridge, d.Peers, d.NativeTurn, activity, v.Product, d.Checks)
-	if d.WorkerActivity != nil && d.WorkerActivity.Recent != nil {
+	if c := stage.Convergence; c != nil && active && d.Stage == "implement" && d.Child == ports.ProcessLive && !c.Observed.After(now) && now.Sub(c.Observed) <= 2*time.Minute && (run.StartedAt == nil || !c.Observed.Before(*run.StartedAt)) {
+		// Heartbeats and tool calls are liveness evidence only. Do not hash the
+		// observation clock, unchanged duration or number of repeated invocations.
+		d.Convergence = c
+		stage.Convergence = nil
+		d.Progress = digest(runID(v.Run), d.Status, code, d.Phase, stage, d.Owner, d.Child, v.Product, d.Checks, c.Changed, c.Preview, c.Tests > 0)
+	} else if d.WorkerActivity != nil && d.WorkerActivity.Recent != nil {
 		d.Progress = digest(d.Progress, d.WorkerActivity.Recent.Event)
 	}
 	d.StallComparable = active && d.Status == "running" && checksAvailable && (row.Worktree == nil || d.Diff != "") &&

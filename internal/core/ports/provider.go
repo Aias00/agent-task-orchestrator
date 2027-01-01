@@ -56,6 +56,7 @@ type WorkerRequest struct {
 	Hooks          ProviderHooks
 	LiveInput      NativeInput
 
+	PostgresProbeCommand string
 	LoopbackProbeCommand string
 }
 
@@ -158,13 +159,18 @@ type WorkerAdapter interface {
 	RunWorker(context.Context, WorkerRequest) (WorkerResult, error)
 }
 
-type ProviderHooks struct {
-	WorkerStarted func(ProcessGroup, WorkerLaunchEnvironment) error
-	WorkerWitness func(context.Context, ProcessGroup, WorkerEnvironmentWitness) error
-	Exec          ExecHooks
-	Event         func(context.Context, ProviderEvent) error
-	Usage         func(context.Context, UsageSample) error
+const WorkerGuidanceFile = "worker-guidance.json"
 
+type ProviderHooks struct {
+	WorkerCheck    func(call, key, phase string)
+	WorkerGuidance func() string
+	WorkerStarted  func(ProcessGroup, WorkerLaunchEnvironment) error
+	WorkerWitness  func(context.Context, ProcessGroup, WorkerEnvironmentWitness) error
+	Exec           ExecHooks
+	Event          func(context.Context, ProviderEvent) error
+	Usage          func(context.Context, UsageSample) error
+
+	WorkerPostgresProbe func(context.Context, Observation) error
 	WorkerLoopbackProbe func(context.Context, Observation) error
 }
 
@@ -238,7 +244,11 @@ type ReviewerRequestBinding struct {
 	InputSHA  SHA256
 }
 
+// ReviewPromptFile is relative to the private TMPDIR of one reviewer attempt.
+const ReviewPromptFile = "ato-review-request"
+
 type ReviewRequest struct {
+	PromptCopy          bool // exact copy of the offered prompt, never raw host evidence
 	Previous            []Finding
 	Structured          bool
 	RepairPaths         []string // Verified changes from the preceding reviewed product only.

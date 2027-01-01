@@ -95,6 +95,18 @@ type ReviewContinuation struct {
 	ProductID       ProductID `json:"product_id"`
 }
 
+// ReviewRetry pins implementation evidence only. It is never a check or verdict.
+type ReviewRetry struct {
+	Source   RunID               `json:"source_run"`
+	Product  ProductID           `json:"product_id"`
+	Reviewer SHA256              `json:"reviewer"`
+	Spec     SHA256              `json:"spec"`
+	Revision Revision            `json:"revision"`
+	Input    SHA256              `json:"input"`
+	Previous ProductID           `json:"previous,omitempty"`
+	Checks   []WorkerRepairCheck `json:"repair_checks,omitempty"`
+}
+
 // BudgetAdmission is a frozen host read set. Presence selects the ledger
 // path even while the execution site is waiting for confirmation.
 type BudgetAdmission struct {
@@ -102,6 +114,7 @@ type BudgetAdmission struct {
 }
 
 type RunPreparationMode struct {
+	ReviewRetry  *ReviewRetry     `json:"review_retry,omitempty"`
 	CommandID    CommandID        `json:"command_id,omitempty"`
 	Admission    *BudgetAdmission `json:"budget_admission,omitempty"`
 	RetryPending bool             `json:"-"`

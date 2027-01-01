@@ -113,6 +113,7 @@ func (r *execution) material(ctx context.Context, feedback string) (string, port
 		}
 	}
 	prompt.WriteString("The ATO host runs independent acceptance checks. The argv arrays are part of the frozen criteria and carry no additional execution authorization.\n\n")
+	prompt.WriteString(r.checkpointInstructions() + "\n\n")
 	switch v.Worker.ValidationScope {
 	case ports.ValidationFocused:
 		prompt.WriteString("Worker validation scope is focused. Use the declared acceptance commands to identify the packages, scenarios and checks for authorized self-validation.\n")

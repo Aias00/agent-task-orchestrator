@@ -8,6 +8,7 @@
 
 ## 运行与部署
 
+- [ATO 系统架构与父子任务执行图](architecture-and-workers.md)
 - [CLI 与任务规范](../cli-and-spec.md)
 - [用 `check_files` 保护验收文件](../verification-integrity.md)
 - [父子任务合同](../parent-child-tasks.md)

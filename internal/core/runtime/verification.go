@@ -141,7 +141,7 @@ func (r *execution) check(ctx context.Context, p ports.Product) (ports.Product, 
 		ids = append(ids, row.Proof.ReceiptID)
 	}
 	p.Run = r.binding
-	if !r.verificationOnly() {
+	if !r.verificationOnly() && r.reviewRetry == nil {
 		p.ProducingAttempt = r.binding.Attempt
 		p.ProducingRun = r.binding.RunID
 	} else if old := r.task.Product; old != nil && old.ID == p.ID && old.ProducingAttempt > 0 {
@@ -229,6 +229,11 @@ func (r *execution) observeProduct(ctx context.Context, p ports.Product) error {
 }
 
 func (r *execution) productObservation(ctx context.Context, p ports.Product) ([]task.GuardrailViolation, error) {
+	return r.inspectProduct(ctx, p, true)
+}
+
+// A concurrent preview must never mutate the foreground execution result.
+func (r *execution) inspectProduct(ctx context.Context, p ports.Product, record bool) ([]task.GuardrailViolation, error) {
 	frozen, err := verification.ObserveCheckFiles(ctx, r.engine.Products, r.wt, r.task.Spec)
 	if err != nil {
 		return nil, err
@@ -248,7 +253,8 @@ func (r *execution) productObservation(ctx context.Context, p ports.Product) ([]
 	if p.Base != current.Base || p.ID != current.ID {
 		return nil, invalid(ports.ErrProductChanged)
 	}
-	if result := r.executionResult; result != nil {
+	if record && r.executionResult != nil {
+		result := r.executionResult
 		if result.ProductID != p.ID {
 			result.Checks = nil
 			result.ChecksOmitted = 0

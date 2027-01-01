@@ -16,7 +16,7 @@ func (b LocalBackend) withWorkerActivity(ctx context.Context, t ports.TaskRecord
 	if !ok {
 		return report, nil
 	}
-	w, _, err := reader.ReadWatchdog(ctx, report.Run.Binding.Task.ID)
+	w, alerts, err := reader.ReadWatchdog(ctx, report.Run.Binding.Task.ID)
 	if err != nil || w == nil || w.Run == nil || w.Revision != t.Revision ||
 		w.At.Before(time.Now().Add(-ports.WorkerActivityTTL)) || w.At.After(time.Now()) ||
 		w.Run.RunID != report.Run.Binding.RunID || !ports.Equal(w.Task.Generation, report.Run.Binding.Task.Generation) {
@@ -29,11 +29,27 @@ func (b LocalBackend) withWorkerActivity(ctx context.Context, t ports.TaskRecord
 	doc := reportFields(report)
 	a := ports.WorkerActivity{Task: w.Task.ID, Run: w.Run.RunID, Generation: w.Task.Generation, At: w.At,
 		FullRace: record.Get[*int](fields, "full_race_commands"), WorktreeChangeAt: record.Get[*time.Time](fields, "worktree_change_at")}
+	a.TakeoverAlert = takeoverAlert(w, fields, alerts)
 	if err := doc.Set("worker_activity", a); err != nil {
 		return report, err
 	}
 	report.Document, err = contract.Encode(doc)
 	return report, err
+}
+
+func takeoverAlert(w *ports.WatchdogSample, fields record.Object, alerts []ports.WatchdogAlert) string {
+	c := record.Get[ports.WorkerConvergence](fields, "convergence")
+	if w.Run == nil || !record.Get[bool](fields, "stall_ready") || c.Action != "takeover_requested" ||
+		c.Unchanged < 1800 || c.Tests != 0 || c.Preview == "running" || c.Observed.After(w.At) || w.At.Sub(c.Observed) > 2*time.Minute {
+		return ""
+	}
+	for _, alert := range alerts {
+		if alert.TaskID == w.Task.ID && alert.Kind == ports.WatchdogStalled && alert.State == "active" &&
+			alert.RunID != nil && *alert.RunID == w.Run.RunID && alert.LastSeenAt.Equal(w.At) {
+			return alert.ID
+		}
+	}
+	return ""
 }
 
 func saveWorkerActivity(node record.Object, member ports.ChildSnapshot, report ports.ChildReport) {
