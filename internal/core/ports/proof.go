@@ -404,6 +404,7 @@ type ReviewReceipt struct {
 
 // ReviewBlockerDelta compares two consecutive reviews in one repair series.
 type ReviewBlockerDelta struct {
+	EvidenceChanged  int `json:"evidence_changed,omitempty"`
 	New              int `json:"new"`
 	Repeated         int `json:"repeated"`
 	NoLongerReported int `json:"no_longer_reported"`

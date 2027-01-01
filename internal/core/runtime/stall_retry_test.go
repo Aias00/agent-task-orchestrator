@@ -78,3 +78,20 @@ func TestReviewReadOnlyEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewEvidenceDeltaDoesNotResetStreak(t *testing.T) {
+	var track retryTrack
+	a := ports.Finding{Severity: "blocker", Title: "same", Evidence: "first"}
+	b := a
+	b.Evidence = "second"
+	track.reviewFailure([]ports.Finding{a, b})
+	track.reviewFailure([]ports.Finding{b, a, b})
+	if track.ReviewDelta.EvidenceChanged != 0 || track.ReviewDelta.Repeated != 1 {
+		t.Fatal(track.ReviewDelta)
+	}
+	b.Evidence = "third"
+	track.reviewFailure([]ports.Finding{a, b})
+	if track.ReviewDelta.EvidenceChanged != 1 || track.ReviewDelta.Repeated != 1 || track.Streak != 2 {
+		t.Fatalf("delta %+v streak %d", track.ReviewDelta, track.Streak)
+	}
+}

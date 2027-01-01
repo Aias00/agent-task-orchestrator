@@ -502,7 +502,7 @@ func publicStage(view ports.StatusView, document map[string]json.RawMessage) map
 		out["read_only_failure"], _ = json.Marshal(facts.ReadOnlyFailure)
 	}
 	var delta *ports.ReviewBlockerDelta
-	if json.Unmarshal(fields["review_blockers"], &delta) == nil && delta != nil && delta.New >= 0 && delta.Repeated >= 0 && delta.NoLongerReported >= 0 {
+	if json.Unmarshal(fields["review_blockers"], &delta) == nil && delta != nil && delta.New >= 0 && delta.Repeated >= 0 && delta.NoLongerReported >= 0 && delta.EvidenceChanged >= 0 && delta.EvidenceChanged <= delta.Repeated {
 		out["review_blockers"], _ = json.Marshal(delta)
 	}
 	var steps []map[string]json.RawMessage

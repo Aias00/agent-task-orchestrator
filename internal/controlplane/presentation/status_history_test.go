@@ -97,3 +97,18 @@ func TestPublicReadOnlyFailureRequiresSettledRun(t *testing.T) {
 		t.Fatal("unrecognized witness")
 	}
 }
+
+func TestRunHistorySeparatesBlockedAndExecutionIntervals(t *testing.T) {
+	doc := map[string]any{}
+	mergeHistoryDocument(doc, map[string]json.RawMessage{"run_history": json.RawMessage(`[
+ {"run_id":"run-00000000000000000000000000000001","phase":"settled","outcome":"blocked","created_at":10,"settled_at":15},
+ {"run_id":"run-00000000000000000000000000000002","phase":"settled","outcome":"completed","created_at":115,"owner_at":117,"first_worker_at":120,"settled_at":125},
+ {"run_id":"run-00000000000000000000000000000003","phase":"running","created_at":126,"owner_at":123,"first_worker_at":122}]`)})
+	rows := doc["run_history"].([]map[string]any)
+	if rows[1]["since_blocked_seconds"] != 100.0 || rows[1]["time_to_owner_seconds"] != 2.0 || rows[1]["time_to_first_worker_seconds"] != 5.0 || rows[1]["run_elapsed_seconds"] != 10.0 {
+		t.Fatal(rows)
+	}
+	if rows[2]["owner_at"] != nil || rows[2]["first_worker_at"] != nil || rows[2]["since_blocked_seconds"] != nil || rows[0]["time_to_first_worker_seconds"] != nil {
+		t.Fatal(rows)
+	}
+}
