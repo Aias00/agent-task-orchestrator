@@ -102,6 +102,15 @@ func (s LocalOutbox) SampleParentException(ctx context.Context, id ports.TaskID)
 				id, *target, signal.key, prefix, prefix, prefix, signal.legacySince).Scan(&retained); err != nil || retained {
 				return err
 			}
+			// A revision change can invalidate an unsent claim without
+			// changing the incident. Reuse only that pre-send cancellation
+			// after sampling the same active signal under both ledgers.
+			if _, err := tx.ExecContext(ctx, `UPDATE notifications SET state='pending',error=NULL,updated_at=?
+                WHERE task_id=? AND kind=? AND target_session=? COLLATE NOCASE AND dedupe_key=?
+                AND state='cancelled' AND error='PARENT_EXCEPTION_STALE' AND receipt_id IS NULL`,
+				record.Now(), id, kind, *target, signal.key); err != nil {
+				return err
+			}
 			return insertNotice(ctx, tx, ports.Notification{Kind: kind, TaskID: id, Target: target, DedupeKey: signal.key, Body: signal.body, Category: signal.category})
 		})
 	})

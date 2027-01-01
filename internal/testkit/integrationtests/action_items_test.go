@@ -16,10 +16,10 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/cluster"
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	parentfixture "github.com/Aias00/agent-task-orchestrator/internal/testkit/testfixture/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
@@ -286,7 +286,7 @@ func TestPostgresActionItems(t *testing.T) {
 	before := dbSnapshot()
 
 	page1 := actionItemsPage(t, list("operator", "?limit=1"))
-	if page1.Count != 5 || len(page1.Items) != 1 || page1.Items[0].ID != question ||
+	if page1.Count != 6 || len(page1.Items) != 1 || page1.Items[0].ID != question ||
 		page1.NextCursor == nil || len(page1.MissingSources) != 1 || page1.MissingSources[0].TaskID != unboundID {
 		t.Fatalf("operator first page: %+v", page1)
 	}
@@ -307,11 +307,16 @@ func TestPostgresActionItems(t *testing.T) {
 		t.Fatalf("missing continuation: %+v", page2)
 	}
 	tail := actionItemsPage(t, list("operator", "?cursor="+*page2.NextCursor))
+	// The blocked final has a current controller follow-up, but its
+	// question belongs to the previous generation and must stay hidden.
+	finalID := p.Final.Task.ID
 	var remaining []ports.TaskID
 	for _, item := range tail.Items {
 		remaining = append(remaining, item.TaskID)
 	}
-	if tail.Count != page1.Count || tail.HasMore || tail.NextCursor != nil || !slices.Equal(remaining, []ports.TaskID{hiddenID, unknownID, childID}) {
+	want := []ports.TaskID{hiddenID, unknownID, childID, finalID}
+	slices.Sort(want)
+	if tail.Count != page1.Count || tail.HasMore || tail.NextCursor != nil || !slices.Equal(remaining, want) {
 		t.Fatalf("continuation duplicated or dropped authorized items: %+v", tail)
 	}
 	filtered := actionItemsPage(t, list("operator", "?repo=hidden"))
@@ -320,15 +325,27 @@ func TestPostgresActionItems(t *testing.T) {
 	}
 	parentQuery := "?parent_task_id=" + string(parentID)
 	fromParent := actionItemsPage(t, list("operator", parentQuery))
-	if fromParent.Count != 1 || fromParent.Items[0].ID != parentQuestion || fromParent.Items[0].TaskID != childID ||
-		fromParent.Items[0].ParentID == nil || *fromParent.Items[0].ParentID != parentID ||
-		fromParent.Items[0].RunID == nil || *fromParent.Items[0].RunID != runOne ||
-		fromParent.Items[0].Generation == nil || *fromParent.Items[0].Generation != 0 {
+	if fromParent.Count != 2 || len(fromParent.Items) != 2 {
+		t.Fatalf("missing parent question or controller follow-up: %+v", fromParent)
+	}
+	q, follow := fromParent.Items[0], fromParent.Items[1]
+	if q.TaskID == finalID {
+		q, follow = follow, q
+	}
+	if q.Type != ports.ActionQuestion || q.ID != parentQuestion || q.TaskID != childID ||
+		q.ParentID == nil || *q.ParentID != parentID || q.RunID == nil || *q.RunID != runOne ||
+		q.Generation == nil || *q.Generation != 0 {
 		t.Fatalf("unbound parent item or a prior generation leaked: %+v", fromParent)
+	}
+	if follow.Type != ports.ActionNoticeFollowThrough || follow.TaskID != finalID || follow.Source != "west" ||
+		follow.ParentID == nil || *follow.ParentID != parentID || follow.RunID == nil || *follow.RunID != runTwo ||
+		follow.Generation == nil || *follow.Generation != 1 || follow.FollowThrough == nil ||
+		!follow.FollowThrough.Current || follow.FollowThrough.ID != follow.ID || follow.FollowThrough.Responsible != ports.ResponsibleController {
+		t.Fatalf("unbound final follow-up: %+v", follow)
 	}
 	requireReply(t, list("restricted", parentQuery), ports.ErrNotFound)
 	requireReply(t, list("observer", parentQuery), ports.ErrNotFound)
-	if p := actionItemsPage(t, list("human", parentQuery)); p.Count != 1 {
+	if p := actionItemsPage(t, list("human", parentQuery)); p.Count != 1 || p.Items[0].ID != parentQuestion {
 		t.Fatalf("human exception lost with all placement grants: %+v", p)
 	}
 	delete(grants["human"].Repositories, west)
@@ -343,7 +360,8 @@ func TestPostgresActionItems(t *testing.T) {
 		t.Fatalf("restricted first page counts hidden data: %+v", restricted)
 	}
 	reconcile := actionItemsPage(t, list("operator", "?node=west"))
-	if reconcile.Count != 2 || reconcile.Items[1].Type != ports.ActionReconciliation || reconcile.Items[1].TaskID != unknownID ||
+	if reconcile.Count != 3 || len(reconcile.Items) != 3 || reconcile.Items[2].ID != follow.ID ||
+		reconcile.Items[1].Type != ports.ActionReconciliation || reconcile.Items[1].TaskID != unknownID ||
 		reconcile.Items[1].RunID == nil || *reconcile.Items[1].RunID != runOne ||
 		reconcile.Items[1].RecoveryEvent == nil || *reconcile.Items[1].RecoveryEvent != 15 {
 		t.Fatalf("unbound reconciliation: %+v", reconcile)
@@ -351,10 +369,12 @@ func TestPostgresActionItems(t *testing.T) {
 
 	disconnected.Store(true)
 	part := actionItemsPage(t, list("operator", "?node=west"))
-	if part.Count != reconcile.Count || len(part.MissingSources) != 3 {
+	// The controller owns the follow-up even while the node is offline.
+	if part.Count != reconcile.Count || len(part.Items) != 3 || len(part.MissingSources) != 3 ||
+		part.Items[2].ID != follow.ID || part.Items[2].Freshness != "current" {
 		t.Fatalf("lost last known values or gaps: %+v", part)
 	}
-	for i, item := range part.Items {
+	for i, item := range part.Items[:2] {
 		if item.Freshness != "last_known" || item.Source != "west" || item.SourceInstance != westBinding.Instance ||
 			item.ObservedAt == nil || !item.ObservedAt.Equal(*reconcile.Items[i].ObservedAt) {
 			t.Fatalf("partition altered last verified binding: %+v", item)
@@ -367,7 +387,7 @@ func TestPostgresActionItems(t *testing.T) {
 	}
 	disconnected.Store(false)
 	restored := actionItemsPage(t, list("operator", "?node=west"))
-	if restored.Count != 2 || restored.Items[0].Freshness != "current" || len(restored.MissingSources) != 1 {
+	if restored.Count != reconcile.Count || restored.Items[0].Freshness != "current" || len(restored.MissingSources) != 1 {
 		t.Fatalf("reconnect did not restore the visible source: %+v", restored)
 	}
 	if after := dbSnapshot(); before != after {
@@ -383,7 +403,7 @@ func TestPostgresActionItems(t *testing.T) {
 
 	fixture.expire(taskTwo)
 	expired := actionItemsPage(t, list("operator", "?node=west"))
-	if expired.Count != 2 || expired.Items[0].Freshness != "last_known" || !slices.ContainsFunc(expired.MissingSources, func(g ports.ActionItemGap) bool {
+	if expired.Count != reconcile.Count || expired.Items[0].Freshness != "last_known" || !slices.ContainsFunc(expired.MissingSources, func(g ports.ActionItemGap) bool {
 		return g.TaskID == taskTwo && g.Code == "checkpoint_stale"
 	}) {
 		t.Fatalf("expired checkpoint: %+v", expired)
@@ -391,7 +411,7 @@ func TestPostgresActionItems(t *testing.T) {
 	fixture.offline()
 	offline := dbSnapshot()
 	cliPage := actionItemsPage(t, actionItemsCLI(t, ctx, nil, "cluster", "inbox", "--aggregate", "--config", fixture.config, "--node", "west"))
-	if cliPage.Count != 2 || cliPage.Items[0].Freshness != "last_known" || len(cliPage.MissingSources) != 3 || offline != dbSnapshot() {
+	if cliPage.Count != reconcile.Count || cliPage.Items[0].Freshness != "last_known" || len(cliPage.MissingSources) != 3 || offline != dbSnapshot() {
 		t.Fatalf("cluster CLI offline read: %+v", cliPage)
 	}
 

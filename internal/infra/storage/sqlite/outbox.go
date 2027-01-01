@@ -20,19 +20,21 @@ const claimLifetime = 60 * time.Second
 var queueUUID = regexp.MustCompile(`(?i)^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
 const noticeSelect = `SELECT n.id,n.dedupe_key,n.task_id,n.kind,n.target_session,n.body,n.state,n.receipt_id,n.error,n.created_at,n.updated_at,
-	n.delivery_json,t.origin_kind,t.origin_session_id,t.repo_root,t.repo_key
+	n.delivery_json,t.origin_kind,t.origin_session_id,t.repo_root,t.repo_key,t.revision
 	FROM notifications n JOIN tasks t ON t.id=n.task_id WHERE n.delivery_json IS NOT NULL`
 
 type delivery struct {
-	Claim   string             `json:"claim,omitempty"`
-	Attempt string             `json:"attempt,omitempty"`
-	Binding ports.SHA256       `json:"binding,omitempty"`
-	Summary *completionSummary `json:"completion_summary,omitempty"`
+	ParentRevision *ports.Revision    `json:"parent_claim_revision,omitempty"`
+	Claim          string             `json:"claim,omitempty"`
+	Attempt        string             `json:"attempt,omitempty"`
+	Binding        ports.SHA256       `json:"binding,omitempty"`
+	Summary        *completionSummary `json:"completion_summary,omitempty"`
 }
 
 type noticeRow struct {
 	ports.Notification
 	delivery *delivery
+	revision ports.Revision
 }
 
 func scanNotice(row scanner) (noticeRow, error) {
@@ -40,7 +42,7 @@ func scanNotice(row scanner) (noticeRow, error) {
 	var created, updated float64
 	var doc string
 	if err := row.Scan(&n.ID, &n.DedupeKey, &n.TaskID, &n.Kind, &n.Target, &n.Body, &n.State, &n.ReceiptID, &n.Reason, &created, &updated, &doc,
-		&n.Origin.Kind, &n.Origin.SessionID, &n.Repository.Root, &n.Repository.Key); err != nil {
+		&n.Origin.Kind, &n.Origin.SessionID, &n.Repository.Root, &n.Repository.Key, &n.revision); err != nil {
 		return n, err
 	}
 	n.CreatedAt = record.Time(created)
@@ -246,6 +248,11 @@ func (s *Local) Claim(ctx context.Context, n ports.Notification) (out *ports.Not
 			return e
 		}
 		d := delivery{Claim: token, Binding: binding}
+		// Keep signal deduplication independent of unrelated revisions,
+		// but never send a claim made against an older member snapshot.
+		if parentException(row.Kind) {
+			d.ParentRevision = &row.revision
+		}
 		if row.delivery != nil {
 			d.Summary = row.delivery.Summary
 		}
@@ -276,7 +283,7 @@ func (s *Local) validClaim(row *noticeRow, c ports.NoticeClaim, now time.Time) (
 		return false, nil
 	}
 	binding, err := s.noticeBinding(*row)
-	return *row.delivery == (delivery{Claim: c.Token, Binding: c.Binding, Summary: row.delivery.Summary}) && c.Binding == binding, err
+	return *row.delivery == (delivery{Claim: c.Token, Binding: c.Binding, Summary: row.delivery.Summary, ParentRevision: row.delivery.ParentRevision}) && c.Binding == binding, err
 }
 
 // LocalOutbox reuses an open workflow ledger for notices that need a parent fence.
@@ -428,6 +435,9 @@ func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parentCurr
 			current, e := currentException(tx, row)
 			if e != nil {
 				return e
+			}
+			if current && row.delivery.ParentRevision != nil && *row.delivery.ParentRevision != row.revision {
+				return affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state='cancelled',error='PARENT_EXCEPTION_STALE',updated_at=?,delivery_json='{}' WHERE id=? AND state='claimed'`, record.Unix(now), row.ID)
 			}
 			if !current {
 				return affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state='cancelled',error='PARENT_EXCEPTION_INACTIVE',updated_at=?,delivery_json='{}' WHERE id=? AND state='claimed'`, record.Unix(now), row.ID)

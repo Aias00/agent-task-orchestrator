@@ -42,7 +42,7 @@ func (s *Parents) checkLocalFollowThrough(ctx context.Context, p *record.Parent)
 	return local.read(ctx, func(tx *sql.Tx) error {
 		for _, c := range members {
 			row, err := local.task(ctx, tx, c.Task.ID)
-			if record.Is(err, ports.ErrNotFound) {
+			if errors.Is(err, sql.ErrNoRows) || record.Is(err, ports.ErrNotFound) {
 				p.FollowThroughExcluded[c.Task.ID] = true
 				continue
 			}
