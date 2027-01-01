@@ -36,9 +36,9 @@ local default. [Node setup and grants](sqlite-controller.md)
 | `ato serve`, `ato cluster serve`, `ato node serve` with `--config FILE --uds ABSOLUTE_PATH` | HTTP over a private Unix socket, exclusive with TCP/TLS options. [Colocated Apache example](colocated-http.md) |
 | `ato mcp --stdio --config FILE` | Official SDK MCP over local stdio using the host-configured principal |
 | `ato run --repo PATH --spec FILE [--request-id KEY] [--foreground]` | Submit a standalone task or a parent with children. Foreground is for standalone tasks |
-| `ato run --repo PATH --spec FILE --after TASK_ID [--request-id KEY]` | [Existing standalone installations](#standalone-queue-and-replacement) can queue a task behind another task in the same Git repository |
+| `ato run --repo PATH --spec FILE --after TASK_ID [--request-id KEY]` | [Local Git tasks](#standalone-queue-and-replacement) can queue a task behind another task in the same Git repository |
 | `ato guest-test -- COMMAND [ARG ...]` | Run tests from the current Git worktree in a configured [macOS test VM](macos-guest-test.md) |
-| `ato list [--repo PATH] [--parent-task-id ID] [--cursor ID] [--limit N]` | Page through authorized tasks or one parent's children |
+| `ato list [--config FILE] [--repo PATH] [--parent-task-id ID] [--cursor ID] [--limit N]` | Page through authorized tasks or one parent's children |
 | `ato status SOURCE:TASK_ID`, `ato list --source ID` | [Compatibility selectors for older links and independent deployments](unified-sources.md) |
 | `ato nodes`, `ato run --node NODE --repo @ALIAS --spec FILE` | List authorized sites or select one for this submission. [Placement and recovery](sqlite-controller.md#ordinary-task-commands) |
 | `ato brief [--repo .] [--expand]` | Read the prioritized local task brief. [Task brief](task-brief.md) |
@@ -211,22 +211,28 @@ checkouts.
 
 ### Standalone queue and replacement
 
-The following two procedures describe the original standalone ledger. The
-embedded desktop currently rejects `--after` and `--retry-from-*` during
-admission. Check these workflows on a disposable copy before a cutover.
-The [migration inventory](zh/single-control-migration.md) reports pending
+The trusted local CLI supports standalone Git tasks in both existing
+installations and the embedded desktop. Use tasks from the same repository
+and local execution instance. These flags cannot join a workflow, select a
+remote node, or transfer queued work between installations. The
+[migration inventory](zh/single-control-migration.md) reports pending
 follow-ups as `queued_followup`. Keep the original scheduler in charge until
 that queue has settled and the history has been reconciled.
 
-An `--after` submission freezes its own spec and base at submission. The local
-Observer admits it after the predecessor has verified and settled, and after
-earlier queued work in the repository can proceed. Use `ato system observer-start`
-for automatic dispatch. `status` and `list` show the predecessor, queue order,
-and any current wait reason. `stop` cancels pending work. A local `resume` must
-pass the same admission checks, and can retry work left waiting for dispatch.
-Pending work remains bound to the ATO release that queued it.
-Other standalone submissions continue to use their existing isolated worktree
-admission.
+An `--after` submission freezes its spec, base and ATO release. It waits
+without reserving an execution slot until the predecessor has verified and
+settled and earlier queued work in the repository has cleared. The embedded
+controller scheduler recovers the queue on restart. Installations using the
+original ledger use `ato system observer-start` for automatic dispatch.
+Use `status` or `list` locally to see the predecessor, sequence and wait
+reason. Use `stop` to cancel pending work or `resume` to retry dispatch
+after the same checks pass. A follow-up cannot use `--foreground` or
+`--retry-from-*` in the same submission.
+
+On the embedded desktop, `ato list --config FILE` and `ato status --config FILE`
+use the configured stdio identity and its current grants. A cluster configuration
+with `cluster_id` selects that controller. Use the trusted local CLI without
+an account config for private queue and replacement details.
 
 ### Replace a standalone task
 

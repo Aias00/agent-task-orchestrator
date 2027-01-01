@@ -71,9 +71,16 @@ ato status TASK_ID --config controller.json
 
 macOS 沙箱的 `darwin-pg-ipc` 预检报告系统拒绝 PostgreSQL 所需的共享内存，尚无本轮临时 PostgreSQL 通过记录。执行宿主必须提供对应的 `postgres/two-sites`、两端决定、`postgres/history` 以及顶层用例回执。
 
-## 桌面兼容性待核对
+## 桌面兼容性验证
 
-原本机排队和替代任务仍有兼容缺口。受信 CLI 提交的 `--after` 和 `--retry-from-*` 在内嵌部署会被[接单校验](../../internal/core/application/admission.go)、[重试授权](../../internal/core/application/retry_lineage.go)或[内嵌提交](../../internal/transport/host/embedded.go)拒绝。旧账本的队列与运行关系测试只能证明原入口行为。依赖这两项的安装在切换前须核对前驱顺序、精确运行和提交证据、请求键重放与重启回读。旧队列的清点见[离线迁移手册](single-control-migration.md)。
+全新内嵌安装和原有安装都支持受信本机 CLI 对本机独立 Git 任务执行接续、排队和精确重试。前驱与新任务须在同一仓库和本机执行实例。原有队列仍由原调度器处理，清点步骤见[离线迁移手册](single-control-migration.md)。
+
+- `TestSuccessorDetachedCLI` 验证接续预览、提交、回执查询和重复提交。
+- `TestEmbeddedLocalLinks` 验证 `--retry-from-*` 的运行及提交证据、双向关联、请求重放和冲突。
+- `TestEmbeddedQueueRestart` 和 `TestEmbeddedQueueResume` 验证 `--after` 的等待原因、同仓顺序、取消、手动恢复和调度器重启。等待期间不占执行槽位。
+- `TestSingleControlRehearsal/empty-desktop` 验证 `list --config` 使用指定账号，撤权后不再列出受限任务。带 `cluster_id` 的配置仍选择对应控制端。
+
+这些用例使用隔离环境。实机切换和历史数据迁移仍需分别核验。
 
 ## 历史、发布和回退
 

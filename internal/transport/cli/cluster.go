@@ -113,9 +113,9 @@ func controllerArgs(argv []string) ([]string, bool) {
 	if path == "" {
 		return nil, false
 	}
-	// Standalone listener files and status --config already use this flag.
+	// Standalone listener files and local status/list --config already use this flag.
 	// File classification never infers an endpoint from a repository path.
-	if action == "status" || action == "serve" || action == "mcp" {
+	if action == "status" || action == "list" || action == "serve" || action == "mcp" {
 		var fields map[string]any
 		if readConfig(path, &fields) != nil || fields["cluster_id"] == nil {
 			return nil, false
