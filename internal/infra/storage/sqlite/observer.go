@@ -349,3 +349,25 @@ func (s *Local) WatchdogACPProcesses(ctx context.Context, task ports.TaskID, run
 	})
 	return
 }
+
+// ActiveAlertCounts excludes resolved history and notification attempts.
+func (s *Local) ActiveAlertCounts(ctx context.Context) (map[ports.TaskID]int, error) {
+	counts := make(map[ports.TaskID]int)
+	err := s.read(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, "SELECT task_id,count(*) FROM watchdog_alerts WHERE state='active' GROUP BY task_id")
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id ports.TaskID
+			var count int
+			if err := rows.Scan(&id, &count); err != nil {
+				return err
+			}
+			counts[id] = count
+		}
+		return rows.Err()
+	})
+	return counts, err
+}

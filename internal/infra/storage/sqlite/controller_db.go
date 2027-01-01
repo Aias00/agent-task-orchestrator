@@ -160,13 +160,17 @@ func (s *Controller) Initialize(ctx context.Context) (ports.HealthView, error) {
 
 // Open never creates a database or upgrades its schema.
 func (s *Controller) Open(ctx context.Context) error {
+	return s.openController(ctx, false)
+}
+
+func (s *Controller) openController(ctx context.Context, readonly bool) error {
 	if err := s.validate(); err != nil {
 		return err
 	}
 	if err := s.privateFile(); err != nil {
 		return mapError(err)
 	}
-	db, err := open(ctx, s.Path, controllerVersion, ports.ErrClusterSchemaMismatch, false)
+	db, err := open(ctx, s.Path, controllerVersion, ports.ErrClusterSchemaMismatch, readonly)
 	if err != nil {
 		return err
 	}
@@ -371,7 +375,73 @@ func (s *Controller) CommitClusterDrain(ctx context.Context, i ports.RequestInte
 	})
 	return
 }
-func (s *Controller) RuntimeInventory(ctx context.Context) (out ports.RuntimeReport, err error) {
+func (s *Controller) RuntimeInventory(ctx context.Context) (ports.RuntimeReport, error) {
+	return s.runtimeInventory(ctx, nil)
+}
+
+// UpgradeInventory checks the embedded authority without starting its scheduler
+// or opening a writer. Node-local execution evidence is checked separately.
+func (s *Controller) UpgradeInventory(ctx context.Context, instance ports.InstanceID, runs []ports.RunRecord) (ports.RuntimeReport, error) {
+	if s.embedded == "" || s.db != nil {
+		return ports.RuntimeReport{}, record.Error(ports.ErrUsage)
+	}
+	if err := s.openController(ctx, true); err != nil {
+		return ports.RuntimeReport{}, err
+	}
+	defer s.Close()
+	return s.runtimeInventory(ctx, &upgradeExecutors{instance, runs})
+}
+
+type upgradeExecutors struct {
+	instance ports.InstanceID
+	runs     []ports.RunRecord
+}
+
+// Every active reservation must identify a live run in this installation.
+// VerifyUpgradeRuns checks the executor identity and handover protocol.
+func (s *Controller) checkUpgradeExecutors(tx controllerTx, live *upgradeExecutors) error {
+	rows, err := tx.QueryContext(tx.ctx, "SELECT "+controllerTaskColumns+` FROM tasks WHERE reserved OR json_extract(document,'$.Status')='running' OR json_extract(document,'$.Snapshot.Document.execution.state') IN ('active','running')`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	active := make(map[ports.TaskID]ports.RunID, len(live.runs))
+	for _, run := range live.runs {
+		if _, duplicate := active[run.Binding.Task.ID]; duplicate || run.Binding.RunID == "" {
+			return record.Error(ports.ErrBusy)
+		}
+		active[run.Binding.Task.ID] = run.Binding.RunID
+	}
+	for rows.Next() {
+		t, err := s.scanTask(rows)
+		if err != nil {
+			return err
+		}
+		id := t.Placement.LocalTaskID
+		if !s.matchesUpgradeRun(t, live.instance, active[id]) {
+			return record.Error(ports.ErrBusy)
+		}
+		delete(active, id)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(active) != 0 {
+		return record.Error(ports.ErrBusy)
+	}
+	return nil
+}
+
+func (s *Controller) matchesUpgradeRun(t controlTask, instance ports.InstanceID, run ports.RunID) bool {
+	var checkpoint record.ClusterObservation
+	return t.Placement.Node.Node == s.embedded && t.Placement.Node.Instance == instance && run != "" &&
+		t.Status == "running" && t.Desired != "stop" && t.Placement.Reserved && t.Fault == nil &&
+		t.Snapshot != nil && json.Unmarshal(t.Snapshot.Document, &checkpoint) == nil &&
+		checkpoint.Execution.Verified && !checkpoint.Execution.Stop && checkpoint.Execution.State == "running" &&
+		checkpoint.Execution.Run != nil && *checkpoint.Execution.Run == run
+}
+
+func (s *Controller) runtimeInventory(ctx context.Context, upgrade *upgradeExecutors) (out ports.RuntimeReport, err error) {
 	err = s.transaction(ctx, false, func(tx controllerTx) error {
 		if e := tx.QueryRowContext(ctx, "SELECT draining FROM controller_meta").Scan(&out.Draining); e != nil {
 			return e
@@ -397,6 +467,14 @@ func (s *Controller) RuntimeInventory(ctx context.Context) (out ports.RuntimeRep
  count(*) FILTER (WHERE `+workflowUnsettled+`),
  count(*) FILTER (WHERE json_extract(state,'$.status') IN ('waiting_input','awaiting_acceptance')) FROM workflows w`).Scan(&pending, &slots, &unsettled, &waiting); e != nil {
 			return e
+		}
+		if upgrade != nil {
+			if pending != 0 || slots != 0 || unsettled != 0 || tasks.Unsettled != 0 || tasks.Unknown != 0 {
+				return record.Error(ports.ErrBusy)
+			}
+			if err := s.checkUpgradeExecutors(tx, upgrade); err != nil {
+				return err
+			}
 		}
 		doc, e := record.JSON(map[string]any{
 			"maintenance": map[string]any{"draining": out.Draining, "version": controllerVersion}, "node_protocol": record.NodeProtocol,

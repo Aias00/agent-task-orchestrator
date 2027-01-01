@@ -10,7 +10,22 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 )
+
+// The execution ledger can report completion while the detached controller
+// is still collecting the final checkpoint. Wait for the real driver lease
+// before removing the fixture directory.
+func waitEmbeddedDriver(t *testing.T, id ports.TaskID) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	path := filepath.Join(host.LayoutFromEnv().StateRoot, "local-controller", string(id)+".scheduler.lock")
+	lease, err := (platform.Locks{}).Acquire(ctx, path, true)
+	requireNoError(t, err)
+	requireNoError(t, lease.Release())
+}
 
 const linkedWorkerOK = `printf '%s\n' '{"version":2,"type":"worker.result","payload":{"self_checks":[{"criterion_id":"hello","outcome":"passed"}],"status":"completed","summary":"done","acceptance_suggestions":[]}}' > "$destination"`
 
@@ -51,6 +66,7 @@ func TestEmbeddedLocalLinks(t *testing.T) {
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		if task, err := f.store.Task(t.Context(), next); err == nil && task.Summary.State == "completed" {
+			waitEmbeddedDriver(t, next)
 			return
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -108,6 +124,7 @@ printf 'hi\n' > hello.txt
 		deadline := time.Now().Add(30 * time.Second)
 		for time.Now().Before(deadline) {
 			if task, err := f.store.Task(t.Context(), id); err == nil && task.Summary.State == "completed" {
+				waitEmbeddedDriver(t, id)
 				return
 			}
 			time.Sleep(100 * time.Millisecond)

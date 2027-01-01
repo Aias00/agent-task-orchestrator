@@ -10,6 +10,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent/activity"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/runtime"
@@ -397,6 +398,9 @@ func (q *LocalQueries) addStatusHistory(ctx context.Context, req ports.StatusReq
 	}
 	document["completion_notification"] = map[string]any{"origin": row.Origin.Kind, "state": completion, "session_verified": sessionVerified}
 	document["worktree_state"] = row.WorktreeState
+	if row.WorktreeState == "present" {
+		document["worktree_observation"] = observeTaskCheckout(row)
+	}
 	if req.IncludeRecovery && run != nil {
 		recovery, err := q.Store.RecoveryEvidence(ctx, id, run.Binding.RunID)
 		if err != nil {
@@ -569,4 +573,11 @@ func (q *LocalQueries) liveExecutor(ctx context.Context, id ports.TaskID, run po
 		return true, nil
 	}
 	return false, nil
+}
+
+func observeTaskCheckout(row ports.TaskRecord) string {
+	if row.Worktree == nil {
+		return "unavailable"
+	}
+	return gitops.ObserveCheckout(*row.Worktree)
 }

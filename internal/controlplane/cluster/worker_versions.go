@@ -9,6 +9,7 @@ import (
 )
 
 type nodeWorkerVersions interface {
+	Cached() ports.DoctorReport
 	Refresh(context.Context) (ports.DoctorReport, error)
 	Preview(context.Context, ports.NodeBinding, ports.WorkerVersionRequest) (ports.WorkerVersionReceipt, error)
 	Upgrade(context.Context, ports.NodeBinding, ports.WorkerVersionRequest) (ports.WorkerVersionReceipt, error)
@@ -28,6 +29,77 @@ type workerRequestAuthority interface {
 	WithWorkerVersionMaintenance(context.Context, ports.RequestIntent, ports.NodeBinding, func(context.Context) error) error
 }
 
+type workerRefresh struct {
+	done   chan struct{}
+	report ports.DoctorReport
+	err    error
+}
+
+func (n *Node) workerEvidenceExpired() bool {
+	if n.WorkerVersions == nil {
+		return false
+	}
+	report := n.WorkerVersions.Cached()
+	now := time.Now()
+	expired := func(f ports.WorkerDiagnosticFact) bool { return f.ExpiresAt != nil && !now.Before(*f.ExpiresAt) }
+	if report.WorktreeStorage != nil && expired(*report.WorktreeStorage) {
+		return true
+	}
+	for _, worker := range report.WorkerDiagnostics {
+		if expired(worker.Installation) || expired(worker.Preflight) {
+			return true
+		}
+		for _, mode := range worker.Sandbox {
+			if expired(mode.Fact) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Only a caller with a bound, authorized command may initiate a dispatch
+// refresh. Never wait on the probe while holding an authority transaction.
+func (n *Node) refreshWorkers(ctx context.Context, onlyExpired bool) (ports.DoctorReport, error) {
+	if err := ctx.Err(); err != nil {
+		return ports.DoctorReport{}, err
+	}
+	n.workerRefreshMu.Lock()
+	if pending := n.workerRefresh; pending != nil {
+		n.workerRefreshMu.Unlock()
+		select {
+		case <-ctx.Done():
+			return ports.DoctorReport{}, ctx.Err()
+		case <-pending.done:
+			return pending.report, pending.err
+		}
+	}
+	if onlyExpired && !n.workerEvidenceExpired() {
+		n.workerRefreshMu.Unlock()
+		return ports.DoctorReport{}, nil
+	}
+	pending := &workerRefresh{done: make(chan struct{})}
+	n.workerRefresh = pending
+	n.workerRefreshMu.Unlock()
+	call, cancel := context.WithTimeout(ctx, ports.WorkerVersionProbeTimeout)
+	defer cancel()
+	pending.report, pending.err = n.WorkerVersions.Refresh(call)
+	n.workerRefreshMu.Lock()
+	n.workerRefresh = nil
+	close(pending.done)
+	n.workerRefreshMu.Unlock()
+	return pending.report, pending.err
+}
+
+// The inventory is advisory. A failed probe leaves previous evidence expired.
+// Existing placement and launch checks remain authoritative.
+func (n *Node) refreshBeforeDispatch(ctx context.Context) error {
+	if n.workerEvidenceExpired() {
+		_, _ = n.refreshWorkers(ctx, true)
+	}
+	return ctx.Err()
+}
+
 func (n *Node) RefreshWorkerVersions(ctx context.Context, binding ports.NodeBinding, _ struct{}) (ports.WorkerVersionInventory, error) {
 	if err := n.verifyBinding(binding, false); err != nil {
 		return ports.WorkerVersionInventory{}, err
@@ -37,7 +109,7 @@ func (n *Node) RefreshWorkerVersions(ctx context.Context, binding ports.NodeBind
 	}
 	ctx, cancel := context.WithTimeout(ctx, ports.WorkerVersionProbeTimeout)
 	defer cancel()
-	report, err := n.WorkerVersions.Refresh(ctx)
+	report, err := n.refreshWorkers(ctx, false)
 	return contract.WorkerInventory(binding, true, report.WorkerDiagnostics, time.Now()), err
 }
 

@@ -234,7 +234,8 @@ func (n *Node) launchChild(ctx context.Context, b ports.NodeBinding, f ports.Par
 		var entry ports.JournalEntry
 		var owned bool
 		kind := route
-		err := n.withChild(ctx, f, false, false, false, func(c context.Context, snapshot ports.ParentSnapshot, current ports.ChildExecution) error {
+		var refreshNeeded, refreshed bool
+		reserve := func(c context.Context, snapshot ports.ParentSnapshot, current ports.ChildExecution) error {
 			ex = current
 			ch := ex.Child
 			expected := "launching"
@@ -262,6 +263,10 @@ func (n *Node) launchChild(ctx context.Context, b ports.NodeBinding, f ports.Par
 			}
 			if j != nil {
 				entry = *j
+				return nil
+			}
+			if !refreshed && n.workerEvidenceExpired() {
+				refreshNeeded = true
 				return nil
 			}
 			if n.ValidatePlacement != nil {
@@ -301,7 +306,17 @@ func (n *Node) launchChild(ctx context.Context, b ports.NodeBinding, f ports.Par
 			entry, err = n.Journal.ReserveCommand(c, ports.JournalEntry{Command: cmd, Fence: nf, LocalTaskID: ch.Task.ID, PreviousRunID: ch.RunID})
 			owned = err == nil
 			return err
-		})
+		}
+		err := n.withChild(ctx, f, false, false, false, reserve)
+		if err == nil && refreshNeeded {
+			// Re-read the fence, command and journal after releasing the transaction
+			// for the potentially slow probe. Replays above need no probe.
+			if err = n.refreshBeforeDispatch(ctx); err != nil {
+				return "", err
+			}
+			refreshed = true
+			err = n.withChild(ctx, f, false, false, false, reserve)
+		}
 		if err != nil {
 			return "", err
 		}

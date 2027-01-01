@@ -63,3 +63,37 @@ func TestLiveWorktreeFactsAreNarrowAndReadOnly(t *testing.T) {
 		t.Fatalf("report leaked private metadata: %s, %v", raw, err)
 	}
 }
+
+func TestObserveCheckoutChecksBranchAndBacklink(t *testing.T) {
+	_, wt, _ := syntheticRepository(t, false)
+	if got := ObserveCheckout(wt); got != "linked" {
+		t.Fatalf("original checkout: %s", got)
+	}
+	other := wt
+	other.Ref += "-different"
+	if got := ObserveCheckout(other); got != "binding_changed" {
+		t.Fatalf("wrong branch: %s", got)
+	}
+	other = wt
+	other.Path = t.TempDir()
+	raw, err := os.ReadFile(filepath.Join(wt.Path, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(other.Path, ".git")
+	if err := os.WriteFile(marker, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ObserveCheckout(other); got != "binding_changed" {
+		t.Fatalf("copied marker: %s", got)
+	}
+	if err := os.WriteFile(marker, []byte("gitdir: ../elsewhere\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ObserveCheckout(other); got != "binding_changed" {
+		t.Fatalf("unrelated pointer: %s", got)
+	}
+	if got := ObserveCheckout(wt); got != "linked" {
+		t.Fatalf("original binding changed: %s", got)
+	}
+}

@@ -38,13 +38,20 @@ func (f transferGrants) CheckPlacement(context.Context, ports.Caller, ports.Task
 }
 
 func TestStandaloneSuccessorTransaction(t *testing.T) {
-	s, ctx := testAuthority(t)
+	admin, ctx := testAuthority(t)
+	applyProvisioningACL(t, ctx, admin)
+	s := provisioningRole(t, ctx, admin, "ato_controller")
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
+	// testAuthority installs the schema as the fixture administrator.
+	// The SECURITY DEFINER function must have the same owner as its
+	// board tables, just as it does after a real migrator bootstrap.
+	_, err := admin.Pool.Exec(ctx, "ALTER FUNCTION ato_cluster.record_board_phase() OWNER TO CURRENT_USER")
+	check(err)
 	a := fixtureAdmission("original", "task-00000000000000000000000000000001")
 	a.Frozen.Placement.LocalTaskID = "task-00000000000000000000000000000002"
 	raw, err := os.ReadFile("../../../../testdata/compat/core/spec-current.golden.json")

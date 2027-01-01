@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 )
 
 func versionFixture(t *testing.T) (*WorkerVersions, string) {
@@ -256,4 +256,20 @@ func TestWorkerVersionRollback(t *testing.T) {
 		t.Fatalf("recovered receipt %+v: %v", r, err)
 	}
 	checkOld()
+}
+
+func TestWorkerRefreshUpdatesStorage(t *testing.T) {
+	m, _ := versionFixture(t)
+	count := 0
+	m.ObserveStorage = func() *ports.WorkerDiagnosticFact {
+		count++
+		fact := contract.WorkerFact(ports.WorkerPassed, ports.WorkerStorageSource, time.Now(), "none")
+		return &fact
+	}
+	for i := 1; i <= 2; i++ {
+		report, err := m.Refresh(t.Context())
+		if err != nil || report.WorktreeStorage == nil || m.Cached().WorktreeStorage != report.WorktreeStorage || count != i {
+			t.Fatalf("refresh %d count=%d err=%v", i, count, err)
+		}
+	}
 }

@@ -3,7 +3,9 @@ package runtime
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -13,25 +15,28 @@ import (
 )
 
 type retryStage struct {
-	Category             string  `json:"category"`
-	MaxAttempts          int     `json:"max_attempts"`
-	ExecutionFailures    int     `json:"execution_failures"`
-	MaxExecutionFailures int     `json:"max_execution_failures"`
-	VerificationFailures int     `json:"verification_failures"`
-	ReviewReworks        int     `json:"review_rework_rounds"`
-	MaxReviewRounds      int     `json:"max_review_rounds"`
-	Streak               int     `json:"no_progress_streak"`
-	MaxNoProgress        int     `json:"max_no_progress"`
-	Progress             bool    `json:"progress_made"`
-	RepeatedKind         *string `json:"repeated_kind"`
-	RepeatedItems        any     `json:"repeated_items"`
+	// Last comparison of distinct review blocker keys. An absent key is not
+	// proof that the corresponding requirement has passed.
+	ReviewDelta          *ports.ReviewBlockerDelta `json:"review_blockers,omitempty"`
+	Category             string                    `json:"category"`
+	MaxAttempts          int                       `json:"max_attempts"`
+	ExecutionFailures    int                       `json:"execution_failures"`
+	MaxExecutionFailures int                       `json:"max_execution_failures"`
+	VerificationFailures int                       `json:"verification_failures"`
+	ReviewReworks        int                       `json:"review_rework_rounds"`
+	MaxReviewRounds      int                       `json:"max_review_rounds"`
+	Streak               int                       `json:"no_progress_streak"`
+	MaxNoProgress        int                       `json:"max_no_progress"`
+	Progress             bool                      `json:"progress_made"`
+	RepeatedKind         *string                   `json:"repeated_kind"`
+	RepeatedItems        any                       `json:"repeated_items"`
 }
 
 type retryTrack struct {
 	retryStage
 	signature string
 	phase     string
-	blockers  map[task.StallBlocker]bool
+	blockers  map[task.StallBlocker]map[[32]byte]struct{}
 }
 
 type repeatedBlocker struct {
@@ -80,18 +85,32 @@ func (s *retryTrack) repeat(phase string, items any) {
 }
 
 func (s *retryTrack) reviewFailure(findings []ports.Finding) {
-	current := make(map[task.StallBlocker]bool)
+	current := make(map[task.StallBlocker]map[[32]byte]struct{})
 	for _, f := range findings {
 		if f.Severity == "blocker" {
 			key := task.ReviewBlockerKey(task.StallBlocker{File: f.File, Category: f.Category, Title: f.Title})
-			current[key] = true
+			if current[key] == nil {
+				current[key] = make(map[[32]byte]struct{})
+			}
+			// Compare distinct evidence per key independent of reviewer order. Only
+			// the count crosses the runtime boundary, never the evidence or digest.
+			if text := strings.TrimSpace(f.Evidence); text != "" {
+				current[key][sha256.Sum256([]byte(text))] = struct{}{}
+			}
 		}
 	}
 	var remaining []task.StallBlocker
-	for key := range s.blockers {
-		if current[key] {
+	changed := 0
+	for key, prior := range s.blockers {
+		if next, ok := current[key]; ok {
+			if len(prior) > 0 && len(next) > 0 && !maps.Equal(prior, next) {
+				changed++
+			}
 			remaining = append(remaining, key)
 		}
+	}
+	if s.blockers != nil {
+		s.ReviewDelta = &ports.ReviewBlockerDelta{EvidenceChanged: changed, New: len(current) - len(remaining), Repeated: len(remaining), NoLongerReported: len(s.blockers) - len(remaining)}
 	}
 	if len(remaining) == 0 || len(remaining) != len(s.blockers) {
 		s.progress()

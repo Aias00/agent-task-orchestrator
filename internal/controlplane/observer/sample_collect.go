@@ -141,6 +141,11 @@ func (o *Observer) collect(ctx context.Context, row ports.TaskRecord, run *ports
 	findings["REPEATED_NO_PROGRESS"] = code == "REPEATED_NO_PROGRESS" || !terminal(d.Status) && stage.NoProgress > 0
 	findings["STAGES_INCOMPLETE"] = code == "STAGES_INCOMPLETE" || d.Status == "completed" && len(stage.Remaining) > 0
 	findings[unhandledFailure] = d.Status == "blocked" && !active && code != "RECOVERY_RECORDED"
+	if findings[unhandledFailure] && !d.Unverified && (run == nil || run.State == ports.RunSettled) && o.terminalParent(ctx, row.Summary.Task) {
+		// The parent has settled. Keep the failure receipt, but it no longer
+		// represents actionable work on this member.
+		findings[unhandledFailure] = false
+	}
 	if findings[unhandledFailure] {
 		d.FailureReason, d.FailureCategory = code, stage.Category
 		switch code {
@@ -235,4 +240,22 @@ func eventFacts(events []ports.Event, run ports.RunID, turn int) (native, failur
 		}
 	}
 	return native, failure
+}
+
+// A missing, stale or mirrored parent is not evidence to suppress an alert.
+func (o *Observer) terminalParent(ctx context.Context, b ports.TaskBinding) bool {
+	if o.d.Role != LocalAuthority || o.d.Parents == nil || b.ParentID == nil || b.Kind != ports.ChildTask && b.Kind != ports.FinalTask {
+		return false
+	}
+	parent, err := o.d.Parents.Parent(ctx, *b.ParentID)
+	if err != nil || parent.Mirror || parent.Task.ID != *b.ParentID || !terminal(parent.Status) {
+		return false
+	}
+	matches := func(child ports.ChildSnapshot) bool {
+		return child.Task.ID == b.ID && child.Task.ParentID != nil && *child.Task.ParentID == *b.ParentID && (b.Generation == nil || *b.Generation == child.Generation)
+	}
+	if b.Kind == ports.FinalTask {
+		return matches(parent.Final)
+	}
+	return slices.ContainsFunc(parent.Children, matches)
 }

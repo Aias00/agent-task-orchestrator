@@ -99,7 +99,31 @@ func (p AutoFetchPolicy) ObserveRepository(ctx context.Context, repo ports.Repos
 	return s
 }
 
-func normalizeWithFetch[T any](ctx context.Context, n *Node, request ports.SpecNormalization, normalize func(context.Context, ports.SpecNormalization) (T, error)) (T, error) {
+func normalizeWithFetch[T any](ctx context.Context, n *Node, request ports.SpecNormalization, normalize func(context.Context, ports.SpecNormalization) (T, error)) (value T, err error) {
+	var outcome string
+	fetch := func(ref string) (ports.GitOID, bool) {
+		var commit ports.GitOID
+		var missing bool
+		commit, missing, outcome = n.fetchNodeBase(ctx, request.Repository, ref)
+		return commit, missing
+	}
+	// A fallback fetch of advertised tips can succeed without the requested
+	// object. Use the existing normalization result, never an extra Git probe.
+	defer func() {
+		if outcome == "" {
+			return
+		}
+		if _, ok := n.Repositories[request.Repository.Alias]; !ok {
+			return
+		}
+		if outcome == "fetched" && err != nil {
+			outcome = "unverified"
+			if ports.Is(err, ports.ErrBaseCommitUnavailable) {
+				outcome = "base_unavailable"
+			}
+		}
+		n.recordBaseFetch(request.Repository.Alias, outcome)
+	}()
 	if request.Source.Node != nil && n.autoFetchPolicy(request.Source.RepoAlias).enabled(request.Source.RepoAlias) {
 		var missingRemoteBranch bool
 		var localCommit string
@@ -108,7 +132,7 @@ func normalizeWithFetch[T any](ctx context.Context, n *Node, request ports.SpecN
 				localCommit = ref
 				return ""
 			}
-			oid, missing := n.fetchNodeBase(ctx, request.Repository, ref)
+			oid, missing := fetch(ref)
 			missingRemoteBranch = missing
 			return oid
 		})
@@ -128,7 +152,7 @@ func normalizeWithFetch[T any](ctx context.Context, n *Node, request ports.SpecN
 			if !ports.Is(err, ports.ErrBaseCommitUnavailable) || ctx.Err() != nil {
 				return result, err
 			}
-			if fetched, _ := n.fetchNodeBase(ctx, request.Repository, localCommit); fetched == "" {
+			if fetched, _ := fetch(localCommit); fetched == "" {
 				return result, err
 			}
 		}
@@ -136,7 +160,39 @@ func normalizeWithFetch[T any](ctx context.Context, n *Node, request ports.SpecN
 	return normalize(ctx, request)
 }
 
-func (n *Node) fetchNodeBase(ctx context.Context, repo ports.Repository, ref string) (ports.GitOID, bool) {
+// Store only the last completed attempt per configured repository. Do not
+// disclose task-specific revisions, remote addresses or process output.
+func (n *Node) recordBaseFetch(alias ports.RepoAlias, result string) {
+	n.baseFetchMu.Lock()
+	defer n.baseFetchMu.Unlock()
+	if n.baseFetches == nil {
+		n.baseFetches = make(map[ports.RepoAlias]ports.BaseFetchObservation)
+	}
+	at := time.Now().UTC()
+	success := n.baseFetches[alias].LastSuccess
+	if success != nil && success.After(at) {
+		success = nil
+	}
+	if result == "fetched" {
+		success = &at
+	}
+	n.baseFetches[alias] = ports.BaseFetchObservation{Result: result, At: at, LastSuccess: success}
+}
+
+func (n *Node) LastBaseFetch(alias ports.RepoAlias) *ports.BaseFetchObservation {
+	n.baseFetchMu.Lock()
+	defer n.baseFetchMu.Unlock()
+	observation, ok := n.baseFetches[alias]
+	if !ok {
+		return nil
+	}
+	if observation.LastSuccess != nil {
+		observation.LastSuccess = new(*observation.LastSuccess)
+	}
+	return &observation
+}
+
+func (n *Node) fetchNodeBase(ctx context.Context, repo ports.Repository, ref string) (ports.GitOID, bool, string) {
 	ctx, cancel := context.WithTimeout(ctx, n.autoFetchPolicy(repo.Alias).timeout())
 	defer cancel()
 	lock, _ := n.fetchLocks.LoadOrStore(repo.Key, make(chan struct{}, 1))
@@ -145,15 +201,29 @@ func (n *Node) fetchNodeBase(ctx context.Context, repo ports.Repository, ref str
 	case slot <- struct{}{}:
 		defer func() { <-slot }()
 	case <-ctx.Done():
-		return "", false
+		return "", false, ""
 	}
 	remote := n.autoFetchPolicy(repo.Alias).remote()
+	var commit ports.GitOID
+	var missing bool
+	result := "fetch_failed"
 	// An unknown remote argument to fetch can be interpreted as a local path.
 	if url, err := bundleGitText(ctx, repo.Root, "--git-dir="+string(repo.Key), "config", "--get", "remote."+remote+".url"); err != nil || url == "" {
-		return "", false
+		result = "remote_unconfigured"
+	} else if _, configured := n.Repositories[repo.Alias]; configured {
+		commit, missing = gitops.FetchNodeBase(ctx, repo, remote, ref, platform.Executor{})
+	} else {
+		commit, missing = gitops.FetchManagedNodeBase(ctx, repo, ref, platform.Executor{})
 	}
-	if _, configured := n.Repositories[repo.Alias]; configured {
-		return gitops.FetchNodeBase(ctx, repo, remote, ref, platform.Executor{})
+	switch {
+	case commit != "":
+		result = "fetched"
+	case missing:
+		result = "ref_missing"
+	case ctx.Err() == context.DeadlineExceeded:
+		result = "timeout"
+	case ctx.Err() != nil:
+		result = "cancelled"
 	}
-	return gitops.FetchManagedNodeBase(ctx, repo, ref, platform.Executor{})
+	return commit, missing, result
 }

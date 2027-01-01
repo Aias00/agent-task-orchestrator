@@ -73,7 +73,25 @@ saved_review=0
 os=$(uname -s)
 domain=gui/$(id -u)
 run_json() { "$@" | jq -es 'select(length == 1 and .[0].ok == true) | .[0].data'; }
-runtime() { run_json "$1" system runtime-status; }
+# Early embedded CLIs only reported controller inventory. Recover the local
+# observer from a read-only candidate preflight bound to the same admission.
+runtime_evidence() {
+    local snapshot=$1 proof
+    if jq -e 'has("Observer") and .Observer == null and (.Document.node_protocol == 2) and
+        (.Draining | type == "boolean") and .Document.maintenance.draining == .Draining' <<< "$snapshot" >/dev/null; then
+        proof=$(run_json "$candidate" system upgrade-preflight) || return 1
+        printf '%s\n' "$snapshot" "$proof" | jq -es '
+            select(length == 2 and .[1].Document.node_protocol == 2 and
+                .[1].Draining == .[0].Draining and (.[1].Observer | type == "object")) |
+            .[0] + {Observer: .[1].Observer}'
+    else
+        printf '%s\n' "$snapshot"
+    fi
+}
+runtime() {
+    local snapshot
+    snapshot=$(run_json "$1" system runtime-status) && runtime_evidence "$snapshot"
+}
 admission() {
     jq -er '(if has("Draining") then .Draining else .maintenance.draining end) |
         if . == true then "draining" elif . == false then "open" else error("unknown admission") end'
@@ -1506,6 +1524,7 @@ if (( had_predecessor )); then
     elif jq -e '.error.code == "FORBIDDEN"' <<< "$response" >/dev/null; then
         die 'old runtime still reports FORBIDDEN after checking private database file permissions; check ownership and OS access for this instance'
     else die 'cannot inspect old runtime'; fi
+    before=$(runtime_evidence "$before") || die 'cannot establish old Observer evidence'
     original=$(admission <<< "$before") || die 'cannot establish old admission state'
     observer_state <<< "$before" >/dev/null || die 'cannot establish old Observer state'
     check_handover "$before" || die 'incompatible execution, unresolved work or incomplete runtime evidence; reconcile it before retrying'

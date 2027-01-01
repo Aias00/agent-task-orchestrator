@@ -25,6 +25,9 @@ func BlockerSignal(code ports.ErrorCode, facts ports.NoticeEvidence) ports.SHA25
 		return ""
 	}
 	fields := []any{e.Worker, e.Checks, e.Policy, e.ReviewBudget, e.Landing, e.Repeat, checkpoint}
+	if e.ReadOnlyFailure != "" {
+		fields = append(fields, e.ReadOnlyFailure)
+	}
 	if e.RetryExhausted {
 		fields = append(fields, "transport_retries_exhausted")
 	}
@@ -104,6 +107,13 @@ func Settled(raw ports.JSONDocument, run *ports.RunID, reason ports.ErrorCode) p
 func Normalize(f ports.NoticeEvidence) ports.NoticeEvidence {
 	out := ports.NoticeEvidence{Reason: f.Reason, RetryExhausted: f.RetryExhausted}
 	switch f.Reason {
+	case "MUTATION_VIOLATION":
+		switch f.ReadOnlyFailure {
+		case "fingerprint_changed", "verification_error", "missing_witness", "baseline_mismatch":
+			out.ReadOnlyFailure = f.ReadOnlyFailure
+		default:
+			return ports.NoticeEvidence{}
+		}
 	case ports.ErrForbidden:
 		if f.Policy == ports.PolicyHostCheck || f.Policy == ports.PolicyGitPublication {
 			out.Policy = f.Policy

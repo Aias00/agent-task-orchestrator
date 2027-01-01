@@ -43,7 +43,16 @@ func Summary(code ports.ErrorCode, e ports.NoticeEvidence) string {
 	case "WORKER_BLOCKED":
 		return workerSummary(e.Worker)
 	case "MUTATION_VIOLATION":
-		return "审阅期间检测到违规变更，原验收依据需要复核。建议主控核对变更来源、产物和审阅回执，核实前暂停恢复。是否需要你决定待核实。"
+		switch e.ReadOnlyFailure {
+		case "fingerprint_changed":
+			return "审阅期间工作树、索引或 HEAD 的指纹发生变化。请主控核实是否存在违规变更，确认来源和产物后再恢复。"
+		case "verification_error":
+			return "审阅期间只读校验执行失败，无法判定是否存在违规变更。请主控检查校验环境与回执后再恢复。"
+		case "baseline_mismatch":
+			return "审阅期间的只读校验基线不一致，无法判定是否存在违规变更。请主控核对产物和各轮回执后再恢复。"
+		default:
+			return "审阅期间缺少完整的只读校验证据。请主控核对产物和回执，确认是否存在违规变更后再恢复。"
+		}
 	case ports.ErrForbidden:
 		operation := "当前操作"
 		switch e.Policy {

@@ -1005,6 +1005,10 @@ func (r *execution) runReviewStage(ctx context.Context, s *executionStages, p po
 	}
 	switch verdict.Verdict {
 	case "approve":
+		if track.blockers != nil {
+			track.ReviewDelta = &ports.ReviewBlockerDelta{NoLongerReported: len(track.blockers)}
+			track.blockers = nil
+		}
 		r.priorReview = reviewRepair{}
 	case "request_changes":
 		track.ReviewReworks++

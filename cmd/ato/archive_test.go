@@ -86,7 +86,7 @@ func createArchiveStandalone(t *testing.T, f runtimeCLI) (ports.Worktree, *sql.D
 }
 
 func TestWorktreeArchiveStandaloneCLI(t *testing.T) {
-	f := newRuntimeCLI(t, fixtureWorkerOK)
+	f := legacyRuntimeCLI(t, fixtureWorkerOK)
 	wt, db := createArchiveStandalone(t, f)
 	task := string(archiveTaskID)
 	archiveCLI(t, f, ports.ErrUsage, task)
@@ -235,7 +235,7 @@ func TestWorktreeArchiveStandaloneCLI(t *testing.T) {
 }
 
 func TestWorktreeArchiveParentMemberCLI(t *testing.T) {
-	f := newRuntimeCLI(t, fixtureWorkerOK)
+	f := legacyRuntimeCLI(t, fixtureWorkerOK)
 	ctx := t.Context()
 	legacyHome := filepath.Join(f.root, "legacy")
 	requireNoError(t, sqlite.InitializeLocal(ctx, filepath.Join(legacyHome, "tasks.db")))
@@ -304,7 +304,7 @@ func TestWorktreeArchiveParentMemberCLI(t *testing.T) {
 }
 
 func TestWorktreeArchiveUnknownCLI(t *testing.T) {
-	f := newRuntimeCLI(t, fixtureWorkerOK)
+	f := legacyRuntimeCLI(t, fixtureWorkerOK)
 	wt, db := createArchiveStandalone(t, f)
 	task := string(archiveTaskID)
 	archiveSQL(t, db, `UPDATE tasks SET status='completed',reason='FOREGROUND_CLOSED',stop_requested=1 WHERE id=?`, task)
@@ -374,7 +374,7 @@ func TestWorktreeArchiveUnknownCLI(t *testing.T) {
 }
 
 func TestWorktreeArchiveForegroundClosureCLI(t *testing.T) {
-	f := newRuntimeCLI(t, fixtureWorkerOK)
+	f := legacyRuntimeCLI(t, fixtureWorkerOK)
 	wt, _ := createArchiveStandalone(t, f)
 	stop := ports.StopRequest{TaskID: archiveTaskID, ExpectedRun: new(archiveRunID)}
 	_, err := f.store.RequestStop(t.Context(), stop)

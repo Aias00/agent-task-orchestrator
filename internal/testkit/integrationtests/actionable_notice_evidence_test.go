@@ -612,7 +612,7 @@ func TestActionableNoticeEvidenceKnownBlocks(t *testing.T) {
 		if len(rows) != 1 {
 			t.Fatalf("missing mutation notice: %+v", rows)
 		}
-		requireActionableBody(t, rows[0].Body, "审阅期间", "违规变更", "主控")
+		requireActionableBody(t, rows[0].Body, "审阅期间", "指纹发生变化", "违规变更", "主控")
 	})
 }
 
@@ -638,7 +638,7 @@ func TestActionableNoticeEvidenceMemberMutation(t *testing.T) {
 	if len(pending) != 1 {
 		t.Fatalf("status=%s checkpoint=%s notices=%+v", p.Status, p.Final.Document, pending)
 	}
-	requireActionableBody(t, pending[0].Body, "审阅期间", "违规变更", "父任务", "主控")
+	requireActionableBody(t, pending[0].Body, "审阅期间", "指纹发生变化", "违规变更", "父任务", "主控")
 	g.queries.Auth = host.LocalTrust{Parents: g.authority, Rows: g.store, Repos: g.queries.Repos}
 	s, c, login := unifiedNoticeBoard(t, g.localFixture, g.authority, session)
 	ctx := login(g.ctx)
@@ -649,7 +649,7 @@ func TestActionableNoticeEvidenceMemberMutation(t *testing.T) {
 	if len(routed) != 1 || routed[0].Reason != "MUTATION_VIOLATION" {
 		t.Fatalf("missing scoped mutation: %+v", routed)
 	}
-	requireActionableBody(t, routed[0].Summary, "审阅期间", "违规变更", "主控")
+	requireActionableBody(t, routed[0].Summary, "审阅期间", "指纹发生变化", "违规变更", "主控")
 }
 
 func manualNoticeContract(c map[string]any) {

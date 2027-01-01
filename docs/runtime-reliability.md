@@ -52,6 +52,44 @@ parent and `--child-task-id`. On cluster, use `ato cluster recover --config
 CONFIG --task-id TASK ...` with a human principal and follow the command
 receipt. A missing or inaccessible node leaves its reservations unresolved.
 
+## Inspect local execution issues
+
+Run `ato system runtime-status --issues` from the trusted local CLI to read
+the local execution ledger. The report covers blocked tasks, active alerts,
+checkout discrepancies, pending command count and separate `unresolved` and
+`historical_unresolved` incidents. It omits recovery tokens and incident
+details. It does not scan other nodes or change task history.
+
+For a checkout recorded as `worktree_state: present`, `ato status TASK`
+also reports `worktree_observation`. A `linked` checkout has matching Git
+metadata, backlink and branch. Product verification still requires the
+normal checks. For `missing`, check the volume and retained products before
+recovery. For `inaccessible`, check access permissions. For `binding_changed`,
+inspect the checkout and its registration. An `unavailable` reading leaves
+the binding undetermined. The issue report counts all four cases in
+`checkout_discrepancies` across the `recorded_present` entries.
+
+### Interpret run history and repeated feedback
+
+Where timestamped evidence exists, `run_history` measures seconds from run
+creation to the first recorded owner (`time_to_owner_seconds`), the first
+worker start (`time_to_first_worker_seconds`) and settlement
+(`run_elapsed_seconds`). `since_blocked_seconds` spans the previous blocked
+settlement to the next run's creation. That interval can include scheduling,
+approval and manual intervention. Missing or inconsistent timestamps leave
+the corresponding durations unset.
+
+For adjacent review rounds, `review_blockers.evidence_changed` counts
+repeated blocker keys with different sets of nonempty evidence on both
+sides. It leaves retry limits and approval criteria unchanged. A blocker
+can disappear from a review before anyone verifies the fix.
+
+A filtered Go check may report that no tests ran in a package. ATO includes
+that warning in the check excerpt for direct `go test`, the project test
+runner and simple shell wrappers when their output contains the Go
+diagnostic. The frozen command's exit code still determines success,
+including failures from a subsequent coverage assertion.
+
 ## Maintenance and controller handover
 
 A local operator can use `ato system drain --mode drain` and

@@ -109,3 +109,37 @@ func TestServerConfigCanReferenceOfflineRepository(t *testing.T) {
 		t.Fatalf("offline repository mapping lost: %v", err)
 	}
 }
+
+func TestEmbeddedUpgradePreflightMatchesController(t *testing.T) {
+	root := canonicalTempDir(t)
+	t.Setenv("ATO_HOME", filepath.Join(root, "state"))
+	t.Setenv("CODEX_HOME", filepath.Join(root, "codex"))
+	layout := host.LayoutFromEnv()
+	if _, err := host.InitializeDesktop(t.Context(), layout); err != nil {
+		t.Fatal(err)
+	}
+	check := func(draining bool) {
+		t.Helper()
+		report, err := host.UpgradePreflight(t.Context(), nil)
+		if err != nil || report.Observer == nil || report.Draining != draining || report.ActiveRuns == nil || len(report.Document) == 0 {
+			t.Fatalf("embedded preflight draining=%v observer=%v: %v", report.Draining, report.Observer, err)
+		}
+	}
+	check(false)
+	db, err := sql.Open("sqlite", filepath.Join(layout.StateRoot, "local-controller", "controller.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec("UPDATE controller_meta SET draining=1"); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	if _, err = db.Exec(`INSERT INTO workflows(id,owner,request_key,request_digest,spec,spec_digest,state,created_at,updated_at)
+ VALUES('task-00000000000000000000000000000002','@local','parent','digest','{}','digest','{"status":"running"}',1,1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := host.UpgradePreflight(t.Context(), nil); err == nil || !strings.Contains(err.Error(), string(ports.ErrBusy)) {
+		t.Fatalf("unsettled controller allowed: %v", err)
+	}
+}

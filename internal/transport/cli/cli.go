@@ -105,6 +105,10 @@ func RunReadOnly(ctx context.Context, opts Options, argv []string) (int, bool) {
 		}
 		return traceFlags(ctx, opts.withDefaults(), argv[1:]), true
 	case "system":
+		if len(argv) == 3 && argv[1] == "runtime-status" && argv[2] == "--issues" {
+			report, err := host.LocalRuntimeIssues(ctx)
+			return emitValue(opts.withDefaults(), report, err), true
+		}
 		if len(argv) > 1 && argv[1] == "notification-stats" {
 			return runNotificationStats(ctx, opts.withDefaults(), argv[2:]), true
 		}
@@ -887,6 +891,7 @@ func printUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "List archived tasks with ato list --archived or read receipts with ato history TASK_ID.")
 	_, _ = fmt.Fprintln(w, "Read cross-task action items with ato inbox --aggregate or ato cluster inbox --aggregate --config FILE.")
 	_, _ = fmt.Fprintln(w, "Archive a terminal local worktree with ato project archive --help.\nConfigure local placement with ato system worktree-storage get, set ABSOLUTE_PATH, or reset.")
+	_, _ = fmt.Fprintln(w, "Inspect local checkout discrepancies, active alerts and historical incidents with ato system runtime-status --issues.")
 	_, _ = fmt.Fprintln(w, "Check the candidate against local state with ato system upgrade-preflight [--closeout FILE --sha256 DIGEST].")
 	_, _ = fmt.Fprintln(w, "Review completed parent worktrees with ato project retire-worktrees --help.")
 	_, _ = fmt.Fprintln(w, "Record a local operator's foreground delivery with ato project close-foreground TASK_ID --help.")

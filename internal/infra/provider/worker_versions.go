@@ -12,19 +12,20 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"golang.org/x/sys/unix"
 )
 
 const maxWorkerState = 2 << 20
 
 type WorkerVersions struct {
-	Adapter     Adapter
-	Config      WorkerReleaseConfig
-	Maintenance func(context.Context) (ports.FileLease, error)
-	cache       atomic.Pointer[ports.DoctorReport]
-	refreshMu   sync.Mutex
+	Adapter        Adapter
+	Config         WorkerReleaseConfig
+	ObserveStorage func() *ports.WorkerDiagnosticFact
+	Maintenance    func(context.Context) (ports.FileLease, error)
+	cache          atomic.Pointer[ports.DoctorReport]
+	refreshMu      sync.Mutex
 }
 
 type installedWorker struct {
@@ -174,6 +175,9 @@ func (m *WorkerVersions) refresh(ctx context.Context) (ports.DoctorReport, error
 	report, err := adapter.Diagnose(ctx, ports.DoctorRequest{ProbeVersions: true})
 	if err != nil {
 		return report, contract.Error(ports.ErrProviderProbeFailed, nil)
+	}
+	if m.ObserveStorage != nil {
+		report.WorktreeStorage = m.ObserveStorage()
 	}
 	m.annotateReleases(report.WorkerDiagnostics)
 	m.cache.Store(&report)

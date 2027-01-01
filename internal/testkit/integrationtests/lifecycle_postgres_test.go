@@ -50,7 +50,8 @@ func TestLifecycleClusterResumesRemotePageAfterCollectorLoss(t *testing.T) {
 	page := ports.LifecycleNodePage{Present: true, LifecyclePage: ports.LifecyclePage{Entries: []ports.LifecycleEntry{entry}}}
 	_, err = pool.Exec(ctx, "UPDATE ato_cluster.lifecycle_stream SET next_poll=clock_timestamp() WHERE id=$1", original.ID)
 	must(t, err)
-	reopened := *s
+	reopened := &postgres.Store{Pool: pool, Cluster: s.Cluster, Nodes: s.Nodes, Policy: s.Policy, PolicySHA: s.PolicySHA, Codec: s.Codec}
+	must(t, reopened.EnsureLifecycle(ctx))
 	current, err := reopened.ClaimLifecycleStream(ctx)
 	must(t, err)
 	if current == nil || current.PollEpoch <= original.PollEpoch || current.Cursor != original.Cursor {
