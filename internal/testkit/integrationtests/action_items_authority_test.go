@@ -27,7 +27,7 @@ type actionItemsAuthority struct {
 	offline   func()
 }
 
-func newActionItemsAuthority(t *testing.T, id ports.ClusterID, addresses, tokens map[ports.NodeID]string, repos map[ports.NodeBinding][]ports.Repository) actionItemsAuthority {
+func newActionItemsAuthority(t *testing.T, id ports.ClusterID, addresses, tokens map[ports.NodeID]string, repos map[ports.NodeBinding][]ports.Repository, responders ...ports.PrincipalID) actionItemsAuthority {
 	t.Helper()
 	pool, ctx := privatePostgres(t)
 	t.Setenv("ATO_CLUSTER_ACTION_ITEMS_DSN", pool.Config().ConnString())
@@ -51,6 +51,12 @@ func newActionItemsAuthority(t *testing.T, id ports.ClusterID, addresses, tokens
 		"stdio_principal": "operator", "nodes": nodeFile, "principals": map[string]any{
 			"operator": map[string]any{"token_env": "ATO_SERVER_TOKEN_ACTION_ITEMS", "scopes": []string{"read"}, "grants": grantFile},
 		}}
+	// The database checks the answering identity independently of the HTTP handler.
+	for _, name := range responders {
+		env := "ATO_SERVER_TOKEN_RESPONDER_" + strings.ToUpper(string(name))
+		t.Setenv(env, "synthetic-responder-token-0123456789-"+string(name))
+		f["principals"].(map[string]any)[string(name)] = map[string]any{"token_env": env, "scopes": []string{"read", "human"}, "grants": grantFile}
+	}
 	must(t, os.WriteFile(config, []byte(jsonText(t, f)), 0o600))
 	requireReply(t, actionItemsCLI(t, ctx, nil, "cluster", "init", "--config", config), "")
 	store := &postgres.Store{Pool: pool, Cluster: id, Codec: contract.Codec{}, Nodes: nodeConfig}
