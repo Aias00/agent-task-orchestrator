@@ -1333,6 +1333,12 @@ func testUnifiedReviewWorkflow(t *testing.T) {
 	if nativeSends != 1 {
 		t.Fatalf("expected one native queue call, got %d", nativeSends)
 	}
+	stats := cliReply(t, f.ctx, cli.Options{Host: &host.Services{Local: f.store, Queries: f.queries}}, "system", "notification-stats")
+	requireReply(t, stats, "")
+	rollup := decode[sqlite.NotificationStats](t, stats.Data)
+	if rollup.Categories[ports.NoticeDecisionCategory][ports.NoticeSent] != 1 || rollup.Categories[ports.NoticeExceptionCategory][ports.NoticeSent] != 0 {
+		t.Fatalf("native review budget counted in the wrong category: %s", stats.Data)
+	}
 	pending(native, 0)
 	must(t, observer.DeliverBoardCodex(ctx, s, c, login, queue))
 	assertTargets(memberTarget, parentTarget, other, exclusive, session)

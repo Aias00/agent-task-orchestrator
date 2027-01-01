@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/budget"
@@ -14,6 +15,11 @@ import (
 
 const activeParents = `(status NOT IN ('completed','stopped','blocked','waiting_input') OR (stop_requested=1 AND status<>'stopped'))
 	AND COALESCE(json_extract(state_json,'$.cluster_mirror'),0)=0`
+
+const dueParentRead = `EXISTS(SELECT 1 FROM json_each(state_json,'$.nodes') n
+	WHERE json_extract(n.value,'$.state')='blocked' AND json_extract(n.value,'$.artifact.product_id') IS NOT NULL
+	AND json_extract(n.value,'$.artifact.run_id')=json_extract(n.value,'$.run_id')
+	AND julianday(json_extract(n.value,'$.revalidation.next'))<=julianday('now'))`
 
 const parentDDL = `CREATE TABLE workflows(
 	id TEXT PRIMARY KEY, owner TEXT NOT NULL, request_key TEXT NOT NULL, request_digest TEXT NOT NULL,
@@ -359,7 +365,8 @@ func (s *Parents) ActiveParents(ctx context.Context, cursor *ports.TaskID, limit
 			AND (r.value IS NULL OR json_extract(r.value,'$.state') IN ('running','ready')` + reopen + "))"
 	err = s.read(ctx, func(tx *sql.Tx) error {
 		out, err = readRows(ctx, tx, func(row scanner) (ports.TaskID, error) { var id ports.TaskID; e := row.Scan(&id); return id, e },
-			"SELECT id FROM workflows WHERE id LIKE 'task-%' AND (? IS NULL OR id>?) AND (("+activeParents+") OR ("+conflict+")) ORDER BY id LIMIT ?", args...)
+			"SELECT id FROM workflows WHERE id LIKE 'task-%' AND (? IS NULL OR id>?) AND (("+activeParents+") OR ("+conflict+
+				") OR (status='blocked' AND NOT stop_requested AND COALESCE(json_extract(state_json,'$.cluster_mirror'),0)=0 AND "+dueParentRead+")) ORDER BY id LIMIT ?", args...)
 		return err
 	})
 	return
@@ -616,6 +623,17 @@ func (s *Parents) AcknowledgeReceipt(ctx context.Context, actor ports.PrincipalI
 	err = s.write(ctx, func(tx *sql.Tx) error {
 		p, e := s.parent(ctx, tx, r.ParentID)
 		if e != nil {
+			return e
+		}
+		if r.FollowThrough != nil {
+			if e = s.checkLocalFollowThrough(ctx, &p); e != nil {
+				return e
+			}
+			pos, updated, e := p.AcknowledgeFollowThrough(actor, r, time.Now().UTC())
+			out = pos
+			if e == nil && updated {
+				e = saveParentOutbox(ctx, tx, &p)
+			}
 			return e
 		}
 		pos, updated, e := p.Acknowledge(s.codec, actor, r)

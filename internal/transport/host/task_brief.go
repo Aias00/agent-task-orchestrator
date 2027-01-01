@@ -152,12 +152,11 @@ func (q *LocalQueries) TaskBrief(ctx context.Context, c ports.Caller, req ports.
 		inbox := allow(ports.OpInbox, r.Binding)
 		row := briefRow(r.Binding.ID, r.State, r.Blocker, r.Stop, inbox)
 		if r.ManualCandidate && inbox {
-			taskRow, err := q.Store.Task(ctx, r.Binding.ID)
+			pending, err := q.Store.PendingManualDecision(ctx, r.Binding.ID, &r.Run)
 			if err != nil && contract.PublicError(err).Code != ports.ErrNotFound {
 				return out, err
 			}
-			if err == nil && task.ManualActionPending(taskRow) && taskRow.Product.Run.RunID == r.Run &&
-				contract.ValidProduct(taskRow.Product.ID) {
+			if err == nil && pending {
 				row.Action = "acceptance"
 			}
 		}
@@ -358,7 +357,7 @@ func (q *LocalQueries) briefDetails(ctx context.Context, c ports.Caller, parents
 	if q.App != nil && !q.App.NodeStore && q.App.RemoteDeliveryJournal != nil &&
 		node.binding.Kind == ports.StandaloneTask && !contract.IsWorkspace(q.App.WorkspaceDir, node.binding.Repository) {
 		if receipts, rErr := q.App.RemoteDeliveryJournal.RemoteDeliveryReceipts(ctx, row.Task); rErr == nil && len(receipts) > 0 {
-			row.DeliveryReminders = presentation.BuildDeliveryReminders(receipts, string(node.row.Summary.State), presentation.ManualAcceptanceState(node.row))
+			row.DeliveryReminders = presentation.BuildDeliveryReminders(receipts, string(node.row.Summary.State), presentation.ManualAcceptanceState(node.row, node.run))
 		}
 	}
 	return err

@@ -58,6 +58,9 @@ func (p *Parent) PrepareSave(codec ports.ContractCodec) (string, error) {
 		return "", err
 	}
 	p.CaptureParentNotifications(codec, time.Now().UTC())
+	for id, row := range p.FollowThrough {
+		p.FollowThrough[id] = p.resolveFollowThrough(row)
+	}
 	return p.EncodeState()
 }
 
@@ -92,6 +95,7 @@ func (p *Parent) GraphTransition(codec ports.ContractCodec, change ports.ParentT
 		return Parent{}, nil, err
 	}
 	state.Notifications = p.Notifications
+	state.FollowThrough = p.FollowThrough
 	if err := state.TrackTaskTimes(codec, p, state.Updated); err != nil {
 		return Parent{}, nil, err
 	}

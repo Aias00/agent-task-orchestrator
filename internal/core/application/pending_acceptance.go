@@ -27,11 +27,13 @@ func (a *Local) PendingAcceptance(ctx context.Context, caller ports.Caller, targ
 	}
 	b := row.Summary.Task
 	if delegate != nil || b.ID != view.Task.Task.ID || b.Node != nil || b.Kind != ports.StandaloneTask ||
-		row.Origin.Kind == "cluster_host_git" || row.Origin.Kind == "cluster" || row.Worktree == nil || !task.ManualActionPending(row) {
+		row.Origin.Kind == "cluster_host_git" || row.Origin.Kind == "cluster" || row.Worktree == nil ||
+		!task.ManualDecisionPending(row, view.Run.Binding.RunID) {
 		return nil, nil
 	}
 	run, product := view.Run.Binding.RunID, row.Product.ID
-	if !contract.ValidProduct(product) || !contract.ValidID(string(run), "run") || run != row.Product.Run.RunID {
+	if !contract.ValidProduct(product) || !contract.ValidID(string(run), "run") || !task.StandaloneDecisionRunMatches(row, run) ||
+		row.Product.Run.RunID != run && (view.Run.Kind != ports.RunHostGit || view.AcceptanceOccurrence == nil) {
 		return nil, nil
 	}
 	current, err := a.Products.Snapshot(ctx, runtime.Worktree(*row.Worktree))

@@ -219,6 +219,10 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 	if err != nil {
 		return out, err
 	}
+	out.FollowThrough, err = parent.ReadFollowThrough(ctx, s.Authority, c, *p)
+	if err != nil {
+		return out, err
+	}
 	cmds, err := s.Authority.ParentCommandHistory(ctx, p.Task.ID, q.Commands)
 	if err != nil {
 		return out, err

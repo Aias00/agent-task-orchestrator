@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 type ParentPersonalActions struct {
@@ -96,6 +96,11 @@ func PersonalActions(p ports.ParentSnapshot, page *ports.ActionItemsPage, allowe
 				continue
 			}
 			row.Operation = "reconcile"
+		case ports.ActionNoticeFollowThrough:
+			if p.Stop || item.FollowThrough == nil || !item.FollowThrough.Current || !can(ports.OpStatus, item.TaskID) {
+				continue
+			}
+			row.Occurrence = item.FollowThrough.ID
 		default:
 			continue
 		}

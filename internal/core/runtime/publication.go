@@ -5,7 +5,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/verification"
 )
 
@@ -101,6 +103,7 @@ func (r *execution) publishFenced(ctx context.Context, fence nodePublicationFenc
 	if policyErr != nil && (!t.Spec.PushEnabled() || !t.HostGit.PushPending) {
 		return policyErr
 	}
+	facts := r.publicationFacts(ctx, t, c)
 	timeout := 30 * time.Second
 	if t.Spec.PushEnabled() {
 		timeout = 90 * time.Second
@@ -120,7 +123,7 @@ func (r *execution) publishFenced(ctx context.Context, fence nodePublicationFenc
 	}
 	outcome := ports.RunOutcome{Run: r.binding, ExpectedRevision: revision, ExpectedInputs: snap,
 		Stage:  []byte(`{"stage_id":"host_finalization","steps":[]}`),
-		Notify: terminalNotice(t, r.binding.RunID, r.binding.Attempt, ports.NoticeCompletion, "")}
+		Notify: terminalNotice(t, r.binding.RunID, r.binding.Attempt, ports.NoticeCompletion, facts)}
 	effect := func(ctx context.Context) (ports.GitPublication, error) {
 		if err := verification.RequireCheckFiles(ctx, r.engine.Products, r.wt, t.Spec); err != nil {
 			return ports.GitPublication{}, err
@@ -213,4 +216,45 @@ func (r *execution) publishFenced(ctx context.Context, fence nodePublicationFenc
 		_, err = settle(call)
 	}
 	return err
+}
+
+// Publication can continue in another process. Read the verifying run of the
+// sealed candidate, not the host-only retry or the original producing run.
+// Missing optional evidence affects the notice only. The publication transaction
+// independently enforces its existing acceptance fence before inserting it.
+func (r *execution) publicationFacts(ctx context.Context, t ports.TaskRecord, c ports.GitCandidate) ports.NoticeEvidence {
+	p := t.Product
+	if t.Summary.Task.Kind != ports.StandaloneTask || !task.HasManualCriteria(t.Spec) || r.engine.Proof == nil || p == nil || p.ID == "" || p.ID != c.Product.ID ||
+		p.ChecksSHA256 == "" || p.ChecksSHA256 != c.Product.ChecksSHA256 || p.Run.RunID == "" || p.Base != t.Spec.Base {
+		return ports.NoticeEvidence{}
+	}
+	call, cancel := short(ctx)
+	defer cancel()
+	receipts, err := r.engine.Proof.CurrentChecks(call, t.Summary.Task.ID, &p.Run.RunID)
+	if err != nil || len(receipts) == 0 {
+		return ports.NoticeEvidence{}
+	}
+	// On reload, product metadata can retain only the producing attempt.
+	// CurrentChecks selects the latest single attempt of the verifying run.
+	// Require a coherent batch and the exact receipt digest on the candidate.
+	attempt := receipts[0].Proof.Binding.Attempt
+	if attempt == nil || *attempt < 1 || p.Run.Attempt > 0 && p.Run.Attempt != *attempt {
+		return ports.NoticeEvidence{}
+	}
+	ids := make([]string, 0, len(receipts))
+	for _, row := range receipts {
+		b := row.Proof.Binding
+		if row.State != "passed" || row.Superseded || row.Proof.ReceiptID == "" || b.TaskID != t.Summary.Task.ID ||
+			!ports.Equal(b.RunID, &p.Run.RunID) || !ports.Equal(b.Attempt, attempt) ||
+			!ports.Equal(b.ProductID, &p.ID) || !ports.Equal(b.Base, &p.Base) ||
+			t.Spec.CheckFiles != nil && row.CheckFilesSHA256 != t.Spec.CheckFilesDigest() {
+			return ports.NoticeEvidence{}
+		}
+		ids = append(ids, row.Proof.ReceiptID)
+	}
+	digest, err := contract.ProductChecksDigest(ids)
+	if err != nil || digest != p.ChecksSHA256 {
+		return ports.NoticeEvidence{}
+	}
+	return ports.NoticeEvidence{Checks: "passed", CheckAttempt: *attempt}
 }

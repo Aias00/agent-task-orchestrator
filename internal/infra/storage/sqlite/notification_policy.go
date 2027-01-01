@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
@@ -53,8 +54,9 @@ func (s *Local) SetTaskFailureMuted(ctx context.Context, id ports.TaskID, muted 
 		// Begin writes send intent under the same SQLite writer lock.
 		rows, err := readRows(ctx, tx, scanNotice, noticeSelect+` AND n.task_id=? AND t.origin_kind='codex'
 			AND n.target_session=t.origin_session_id AND n.state IN ('pending','claimed')
-			AND (n.kind='failure' OR (n.kind='watchdog' AND `+unhandledFailureNotice("n.task_id", "n.dedupe_key")+`))`,
-			id, ports.WatchdogUnhandledFailure)
+			AND (n.kind='failure' OR (n.kind=? AND n.dedupe_key LIKE ?) OR
+				(n.kind='watchdog' AND `+unhandledFailureNotice("n.task_id", "n.dedupe_key")+`))`,
+			id, ports.NoticeFollowUp, localFailureFollowThroughPrefix+"%", ports.WatchdogUnhandledFailure)
 		if err != nil {
 			return err
 		}
@@ -77,7 +79,16 @@ func unhandledFailureNotice(taskID, dedupeKey string) string {
 }
 
 func failureNoticeMuted(ctx context.Context, tx *sql.Tx, n ports.Notification) (bool, error) {
-	if n.Kind != ports.NoticeFailure && n.Kind != ports.NoticeWatchdog || n.Target == nil || !queueUUID.MatchString(*n.Target) {
+	if n.Target == nil || !queueUUID.MatchString(*n.Target) {
+		return false, nil
+	}
+	switch n.Kind {
+	case ports.NoticeFailure, ports.NoticeWatchdog:
+	case ports.NoticeFollowUp:
+		if !strings.HasPrefix(n.DedupeKey, localFailureFollowThroughPrefix) {
+			return false, nil
+		}
+	default:
 		return false, nil
 	}
 	muted, err := taskFailureMuted(ctx, tx, n.TaskID)

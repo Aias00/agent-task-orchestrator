@@ -7,8 +7,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 func (s *Local) bindTaskCheckSources(ctx context.Context, tx *sql.Tx, id ports.TaskID, checks []ports.CheckReceipt) error {
@@ -110,6 +110,39 @@ func (s *Local) GoalVerificationSnapshot(ctx context.Context, expected ports.Tas
 	return s.verificationSnapshot(ctx, expected.Summary.Task, false, &goalVerification{expected.Revision, failedProduct})
 }
 
+// The retry owns publication, not the command batch. Cross that run boundary
+// only when the retry ledger and the product independently name the same
+// verification run and the closed check batch still covers this candidate.
+func (s *Local) hostVerificationCurrent(ctx context.Context, tx *sql.Tx, t taskRow) (bool, error) {
+	if t.active == nil || !task.HostVerificationMatches(t.TaskRecord, *t.active) {
+		return false, nil
+	}
+	h, err := receiptFromProduct(t.Product)
+	if err != nil || h.Spec != t.Spec.Digest || (h.State != "pending" && h.State != "blocked" && h.State != "completed") {
+		return false, nil
+	}
+	var raw string
+	err = tx.QueryRowContext(ctx, `SELECT e.detail_json FROM events e
+		JOIN runs r ON r.task_id=e.task_id AND r.id=e.run_id
+		WHERE e.task_id=? AND e.run_id=? AND e.kind='host_git_finalization' AND r.kind=? AND r.phase='settled'
+		ORDER BY e.id DESC LIMIT 1`, t.Summary.Task.ID, *t.active, ports.RunHostGit).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	saved, err := record.Decode[hostReceipt](raw)
+	if err != nil || saved.Run != h.Run || saved.Verified != h.Verified || saved.Product != h.Product ||
+		saved.Spec != h.Spec || saved.Base != h.Base || saved.Branch != h.Branch || saved.State != h.State ||
+		saved.Expected != h.Expected || saved.Tree != h.Tree || saved.Commit != h.Commit ||
+		!record.Equal(saved.Published, h.Published) || !record.Equal(saved.Reason, h.Reason) {
+		return false, nil
+	}
+	attempt, err := s.outcomeCheckAttempt(ctx, tx, t, t.Product)
+	return attempt > 0, err
+}
+
 func (s *Local) verificationSnapshot(ctx context.Context, target ports.TaskBinding, history bool, goal *goalVerification) (checks []ports.CheckReceipt, criteria []ports.CriterionEvidence, err error) {
 	err = s.read(ctx, func(tx *sql.Tx) error {
 		t, err := s.task(ctx, tx, target.ID)
@@ -122,7 +155,10 @@ func (s *Local) verificationSnapshot(ctx context.Context, target ports.TaskBindi
 		f := task.CriterionFacts{TaskID: target.ID, RunID: t.active, Base: t.Spec.Base, Generation: target.Generation,
 			CheckFilesSHA256: t.Spec.CheckFilesDigest()}
 		productRunActive := t.Product != nil && t.active != nil && t.Product.Run.RunID == *t.active
-		hostRunActive := t.Product != nil && t.HostGit != nil && t.active != nil && t.HostGit.Candidate.Run.RunID == *t.active
+		hostRunActive, err := s.hostVerificationCurrent(ctx, tx, t)
+		if err != nil {
+			return err
+		}
 		if t.Product != nil && (productRunActive || hostRunActive) && t.Product.Base == t.Spec.Base {
 			p := t.Product
 			f.ProductID = &p.ID
@@ -151,27 +187,9 @@ func (s *Local) verificationSnapshot(ctx context.Context, target ports.TaskBindi
 		// run, while the checks belong to the worker run that produced the
 		// candidate. Preserve that evidence in status instead of presenting an
 		// empty check set for the publication run.
-		publicationRunActive := t.Product != nil && t.HostGit != nil && checkRunID != nil && t.HostGit.Candidate.Run.RunID == *checkRunID
-		if t.Product != nil && checkRunID != nil && t.Product.ProducingRun != "" &&
-			(publicationRunActive || t.Product.Run.RunID == *checkRunID) && t.Product.ProducingRun != *checkRunID {
-			var currentHasChecks bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM checks WHERE task_id=? AND run_id=?)`, target.ID, *checkRunID).Scan(&currentHasChecks); err != nil {
-				return err
-			}
-			if !currentHasChecks {
-				var producingHasChecks bool
-				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM checks WHERE task_id=? AND run_id=?)`, target.ID, t.Product.ProducingRun).Scan(&producingHasChecks); err != nil {
-					return err
-				}
-				if producingHasChecks {
-					checkRunID = &t.Product.ProducingRun
-					f.RunID = checkRunID
-					if t.Product.ProducingAttempt > 0 {
-						attempt := t.Product.ProducingAttempt
-						f.Attempt = &attempt
-					}
-				}
-			}
+		if hostRunActive {
+			checkRunID = &t.Product.Run.RunID
+			f.RunID = checkRunID
 		}
 		if goal != nil {
 			if len(t.Spec.Contract.Acceptance) > ports.TaskGoalCriterionLimit {
@@ -209,8 +227,9 @@ func (s *Local) verificationSnapshot(ctx context.Context, target ports.TaskBindi
 				f.Attempt = &attempt
 			}
 		}
-		if target.Generation == nil && t.Acceptance != nil && t.Summary.State == "completed" && !t.Stop {
-			if err = s.bindAcceptanceSource(ctx, tx, t.Acceptance, &f); err != nil {
+		if target.Generation == nil && t.Acceptance != nil && t.Summary.State == "completed" && !t.Stop &&
+			(productRunActive || hostRunActive && task.StandaloneDecisionRunMatches(t.TaskRecord, *t.active)) {
+			if err = s.bindAcceptanceSource(ctx, tx, t.Acceptance, t.active, &f); err != nil {
 				return err
 			}
 		}
@@ -255,14 +274,14 @@ func annotateCriterionEvidenceReasons(criteria []ports.CriterionEvidence, inputs
 	}
 }
 
-func (s *Local) bindAcceptanceSource(ctx context.Context, tx *sql.Tx, r *ports.ControlReceipt, f *task.CriterionFacts) error {
+func (s *Local) bindAcceptanceSource(ctx context.Context, tx *sql.Tx, r *ports.ControlReceipt, decisionRun *ports.RunID, f *task.CriterionFacts) error {
 	d, err := record.Decode[record.Object](string(r.Detail))
 	if err != nil {
 		return err
 	}
 	run := record.Get[*ports.RunID](d, "run_id")
 	receipt := record.Get[string](d, "receipt_id")
-	if run == nil || receipt == "" || record.Get[string](d, "disposition") != "accepted" || !record.Equal(run, f.RunID) {
+	if run == nil || receipt == "" || record.Get[string](d, "disposition") != "accepted" || !record.Equal(run, decisionRun) {
 		return nil
 	}
 	b := ports.ProofBinding{TaskID: f.TaskID, RunID: run,
@@ -270,7 +289,8 @@ func (s *Local) bindAcceptanceSource(ctx context.Context, tx *sql.Tx, r *ports.C
 	p := &ports.ProofRef{Source: ports.ProofHuman, Instance: s.instance, ReceiptID: receipt, Binding: b}
 	ref := ports.EventRef{SourceInstance: s.instance, TaskID: f.TaskID, RunID: run}
 	err = tx.QueryRowContext(ctx, `SELECT id FROM events WHERE task_id=? AND run_id=? AND kind='acceptance_recorded'
-		AND json_extract(detail_json,'$.receipt_id')=? ORDER BY id DESC LIMIT 1`, f.TaskID, run, receipt).Scan(&ref.ID)
+		AND json_extract(detail_json,'$.receipt_id')=? AND json_extract(detail_json,'$.product_id')=?
+		AND json_extract(detail_json,'$.base_commit')=? ORDER BY id DESC LIMIT 1`, f.TaskID, run, receipt, b.ProductID, b.Base).Scan(&ref.ID)
 	if err == nil {
 		p.Event = &ref
 	} else if !errors.Is(err, sql.ErrNoRows) {

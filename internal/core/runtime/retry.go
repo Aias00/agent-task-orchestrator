@@ -166,19 +166,25 @@ func (r *execution) stageDocument(state string) (ports.JSONDocument, error) {
 	if state == "running" && r.stage == "verify" && r.goTestKey != nil {
 		activityKey = r.goTestKey.Public().(ed25519.PublicKey)
 	}
+	var evidence *ports.NoticeEvidence
+	if state == "blocked" && r.noticeEvidence.Reason != "" {
+		evidence = &r.noticeEvidence
+	}
 	return document(struct {
 		retryStage
-		Stage     string           `json:"stage_id"`
-		Turn      ports.Attempt    `json:"turn"`
-		Attempts  ports.Attempt    `json:"attempts"`
-		State     string           `json:"state"`
-		Steps     []map[string]any `json:"steps"`
-		Remaining []string         `json:"remaining_stage_ids"`
-		Elapsed   float64          `json:"elapsed_seconds"`
-		Policy    string           `json:"execution_policy"`
-		Deadline  *float64         `json:"execution_deadline"`
-		GoTestKey []byte           `json:"go_test_activity_key,omitempty"`
-	}{stage, r.stage, r.binding.Attempt, r.binding.Attempt, state,
+		Evidence  *ports.NoticeEvidence `json:"notice_evidence,omitempty"`
+		Recovery  *ports.NoticeRecovery `json:"transport_recovery,omitempty"`
+		Stage     string                `json:"stage_id"`
+		Turn      ports.Attempt         `json:"turn"`
+		Attempts  ports.Attempt         `json:"attempts"`
+		State     string                `json:"state"`
+		Steps     []map[string]any      `json:"steps"`
+		Remaining []string              `json:"remaining_stage_ids"`
+		Elapsed   float64               `json:"elapsed_seconds"`
+		Policy    string                `json:"execution_policy"`
+		Deadline  *float64              `json:"execution_deadline"`
+		GoTestKey []byte                `json:"go_test_activity_key,omitempty"`
+	}{stage, evidence, r.recovery, r.stage, r.binding.Attempt, r.binding.Attempt, state,
 		[]map[string]any{{"stage_id": r.stage, "step_id": step, "state": state, "attempts": r.binding.Attempt}},
 		[]string{}, time.Since(r.started).Seconds(), ports.ObserverOnly, nil, activityKey})
 }

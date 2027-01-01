@@ -327,9 +327,14 @@ func (s *Services) configureExecutionBoard(trust LocalTrust) {
 	s.Gateway.Backend.Board = board
 	if !s.App.NodeStore {
 		notifications := application.BoardNotifications{Store: s.Local.BoardNotifications(), Board: board, AuthorizeTarget: auth.AuthorizeNotificationTarget, CanDecide: auth.NotificationDecisionGrant(trust), QuestionActor: auth.NotificationQuestionActor, CanReadRoute: auth.NotificationOperatorGrant(trust), DeliveryMute: s.Layout.boardDeliveryMute(trust)}
+		notifications.ReadCompletionOutcome = s.Local.ReadCompletionOutcome
+		notifications.OriginCompletionCovered = s.Local.OriginCompletionCovered
 		notifications.CodexReady = s.Layout.codexRouteReady
 		if s.Parents != nil {
-			notifications.ParentOrigin = (sqlite.LocalOutbox{Local: s.Local, Parents: s.Parents}).ParentBlockerDelivery
+			outbox := sqlite.LocalOutbox{Local: s.Local, Parents: s.Parents}
+			notifications.ParentOrigin = outbox.ParentBlockerDelivery
+			notifications.ParentResultCovered = outbox.ParentResultCovered
+			notifications.ReadParentOutcome = outbox.ReadParentCompletionOutcome
 		}
 		notifications.StallCurrent = func(ctx context.Context, at *time.Time) bool {
 			report, _ := s.Layout.ObserverStatus(ctx)

@@ -26,6 +26,9 @@ func ProductDecision(t ports.TaskRecord, active *ports.RunID) *ports.DecisionOcc
 	if active == nil || t.Product == nil || t.Product.ID == "" || t.Summary.State != "completed" || t.Summary.Blocker != nil || t.Stop {
 		return nil
 	}
+	if t.Summary.Task.Kind == ports.StandaloneTask && !StandaloneDecisionRunMatches(t, *active) {
+		return nil
+	}
 	var input ports.SHA256
 	if t.Product.InputSHA256 != nil {
 		input = *t.Product.InputSHA256

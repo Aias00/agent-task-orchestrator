@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
@@ -82,6 +83,13 @@ func (q *LocalQueries) ActionItems(ctx context.Context, c ports.Caller, req port
 		if ok {
 			base := task.ActionItemBase(fact.Task, alias, nil, fact.ActionObservation, "current")
 			rows = task.AppendActionItems(rows, base, fact.ActionObservation, fact.Manual, fact.Unknown, "")
+			if local && !req.QuestionsOnly && fact.Follow != nil {
+				if fact.Unknown && len(rows) > 0 && rows[len(rows)-1].Type == ports.ActionReconciliation {
+					rows[len(rows)-1].FollowThrough = fact.Follow
+				} else {
+					rows = task.AppendFollowThroughItem(rows, base, *fact.Follow)
+				}
+			}
 		}
 	}
 	if q.Parent == nil && req.ParentID != nil {
@@ -123,6 +131,26 @@ func (q *LocalQueries) ActionItems(ctx context.Context, c ports.Caller, req port
 					return out, contract.Error(ports.ErrNotFound, nil)
 				}
 				continue
+			}
+			if !req.QuestionsOnly {
+				follow, err := parent.ReadFollowThrough(ctx, authority, c, p)
+				if err != nil {
+					return out, err
+				}
+				for _, f := range follow {
+					if member, found := members[f.TaskID]; found && record.Equal(member.RunID, f.RunID) &&
+						record.Equal(member.Generation, f.Generation) && (member.Unknown || member.Manual || len(member.Questions) != 0) {
+						continue
+					}
+					if slices.ContainsFunc(p.Children, func(ch ports.ChildSnapshot) bool {
+						return ch.Task.ID == f.TaskID && (task.UnknownActionState(ch.State, nil) || task.ParentProductChanged(p, ch))
+					}) || p.Final.Task.ID == f.TaskID && task.UnknownActionState(p.Final.State, nil) {
+						continue
+					}
+					base := task.ActionItemBase(ports.TaskBinding{ID: f.TaskID, ParentID: f.ParentID, Generation: f.Generation},
+						alias, nil, ports.ActionObservation{RunID: f.RunID, ObservedAt: f.Since}, "current")
+					rows = task.AppendFollowThroughItem(rows, base, f)
+				}
 			}
 			for _, ch := range append(slices.Clone(p.Children), p.Final) {
 				obs := task.ParentActionObservation(ch)

@@ -3,16 +3,19 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task/execution"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task/notice"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 // BoardObservations collects one page of bounded facts from a local read
-// transaction. Questions are exported as references and occurrence bindings.
+// transaction. Question exports contain references, occurrence bindings and
+// optional public topics. Raw questions stay on the execution node.
 func (s *Local) BoardObservations(ctx context.Context, after ports.TaskID) (out []ports.BoardObservation, err error) {
 	err = s.read(ctx, func(tx *sql.Tx) error {
 		var products, handoffs []ports.TaskID
@@ -92,7 +95,7 @@ func (s *Local) BoardObservations(ctx context.Context, after ports.TaskID) (out 
 		}
 		questions, e := tx.QueryContext(ctx, `
 			WITH open AS (
-				SELECT q.id,q.task_id,q.kind,json_extract(e.detail_json,'$.occurrence') AS occurrence,e.created_at,
+				SELECT q.id,q.task_id,q.kind,q.question,q.reason,json_extract(e.detail_json,'$.occurrence') AS occurrence,e.created_at,
 					row_number() OVER (PARTITION BY q.task_id ORDER BY q.id) AS position
 				FROM questions q JOIN json_each(?) ids ON ids.value=q.task_id
 				JOIN tasks t ON t.id=q.task_id
@@ -100,7 +103,7 @@ func (s *Local) BoardObservations(ctx context.Context, after ports.TaskID) (out 
 					SELECT ev.id FROM events ev WHERE ev.task_id=q.task_id AND ev.kind='question_opened'
 						AND json_extract(ev.detail_json,'$.request_id')=q.id ORDER BY ev.id DESC LIMIT 1)
 				WHERE q.state='open' AND e.run_id=t.active_run_id)
-			SELECT q.id,q.task_id,q.kind,q.occurrence,q.created_at FROM open q
+			SELECT q.id,q.task_id,q.kind,q.occurrence,q.created_at,q.question,q.reason FROM open q
 			WHERE q.position<=? ORDER BY q.task_id,q.position`, arg, ports.BoardQuestionLimit+1)
 		if e != nil {
 			return e
@@ -108,11 +111,11 @@ func (s *Local) BoardObservations(ctx context.Context, after ports.TaskID) (out 
 		defer questions.Close()
 		for questions.Next() {
 			var q ports.BoardQuestion
-			var kind string
+			var current ports.Question
 			var id ports.TaskID
 			var raw *string
 			var opened *float64
-			if err := questions.Scan(&q.ID, &id, &kind, &raw, &opened); err != nil {
+			if err := questions.Scan(&q.ID, &id, &current.Kind, &raw, &opened, &current.Text, &current.Reason); err != nil {
 				return err
 			}
 			sample := byID[id]
@@ -130,7 +133,10 @@ func (s *Local) BoardObservations(ctx context.Context, after ports.TaskID) (out 
 				at := record.Time(*opened)
 				q.OpenedAt = &at
 			}
-			q.ReviewBudget = kind == ports.ReviewBudgetQuestion
+			q.ReviewBudget = current.Kind == ports.ReviewBudgetQuestion
+			if topic := notice.DecisionTopic(current); topic != "" {
+				q.Topic, _ = json.Marshal(topic)
+			}
 			sample.Questions = append(sample.Questions, q)
 		}
 		out = rows

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task/notice"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
@@ -79,7 +80,7 @@ func enqueueConfirmedStop(ctx context.Context, tx *sql.Tx, t taskRow, state stri
 
 func knownNotice(kind ports.NoticeKind) bool {
 	switch kind {
-	case ports.NoticeProgress, ports.NoticeCompletion, ports.NoticeCompletionSummary, ports.NoticeStopped, ports.NoticeFailure, ports.NoticeQuestion, ports.NoticeWatchdog, ports.NoticeParent, ports.NoticeParentBlocked, ports.NoticeParentInput:
+	case ports.NoticeProgress, ports.NoticeCompletion, ports.NoticeCompletionSummary, ports.NoticeStopped, ports.NoticeFailure, ports.NoticeQuestion, ports.NoticeWatchdog, ports.NoticeParent, ports.NoticeParentBlocked, ports.NoticeParentInput, ports.NoticeFollowUp:
 		return true
 	}
 	return false
@@ -153,7 +154,11 @@ func insertNotice(ctx context.Context, tx *sql.Tx, n ports.Notification) error {
 		return err
 	}
 	if changed == 1 {
-		facts, err := record.JSON(map[string]any{"notice_id": n.ID, "state": n.State})
+		detail := map[string]any{"notice_id": n.ID, "state": n.State}
+		if n.Category != "" {
+			detail["category"] = n.Category
+		}
+		facts, err := record.JSON(detail)
 		if err != nil {
 			return err
 		}
@@ -164,7 +169,19 @@ func insertNotice(ctx context.Context, tx *sql.Tx, n ports.Notification) error {
 }
 
 func (s *Local) Enqueue(ctx context.Context, n ports.Notification) error {
-	return s.write(ctx, func(tx *sql.Tx) error { return insertNotice(ctx, tx, n) })
+	return s.write(ctx, func(tx *sql.Tx) error {
+		if n.Kind == ports.NoticeProgress {
+			window := ports.ProgressWindow(n.DedupeKey)
+			var exists bool
+			err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notifications
+				WHERE task_id=? AND kind=? AND (dedupe_key=? OR substr(dedupe_key,1,length(?)+1)=?||':'))`,
+				n.TaskID, n.Kind, window, window, window).Scan(&exists)
+			if err != nil || exists {
+				return err
+			}
+		}
+		return insertNotice(ctx, tx, n)
+	})
 }
 
 func (s *Local) Pending(ctx context.Context) (out []ports.Notification, err error) {
@@ -179,6 +196,29 @@ func (s *Local) Pending(ctx context.Context) (out []ports.Notification, err erro
 	return
 }
 
+// The question ledger, not the optional stage projection, owns the answer.
+// Some review failures never opened a budget question and remain deliverable.
+func answeredReviewNotice(ctx context.Context, tx *sql.Tx, row *noticeRow) (bool, error) {
+	if row.Kind != ports.NoticeFailure {
+		return false, nil
+	}
+	run, ok := strings.CutPrefix(row.DedupeKey, "failure:"+string(row.TaskID)+":")
+	if !ok || run == "" {
+		return false, nil
+	}
+	return reviewBudgetClosed(ctx, tx, row.TaskID, ports.RunID(run))
+}
+
+func reviewBudgetClosed(ctx context.Context, tx *sql.Tx, id ports.TaskID, run ports.RunID) (bool, error) {
+	var closed bool
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT q.state<>'open' FROM tasks t
+		JOIN events e ON e.task_id=t.id AND e.run_id=t.active_run_id
+		JOIN questions q ON q.task_id=t.id AND q.id=json_extract(e.detail_json,'$.request_id')
+		WHERE t.id=? AND t.active_run_id=? AND t.reason='REVIEW_CHANGES_REQUESTED' AND e.kind='question_opened' AND q.kind=?
+		ORDER BY e.id DESC LIMIT 1),0)`, id, run, ports.ReviewBudgetQuestion).Scan(&closed)
+	return closed, err
+}
+
 func (s *Local) Claim(ctx context.Context, n ports.Notification) (out *ports.NoticeClaim, err error) {
 	err = s.write(ctx, func(tx *sql.Tx) error {
 		now := time.Now()
@@ -191,6 +231,11 @@ func (s *Local) Claim(ctx context.Context, n ports.Notification) (out *ports.Not
 		}
 		if row.State != ports.NoticePending && !(row.State == ports.NoticeClaimed && now.After(row.UpdatedAt.Add(claimLifetime))) {
 			return nil
+		}
+		if answered, err := answeredReviewNotice(ctx, tx, row); err != nil {
+			return err
+		} else if answered {
+			return s.disposeNotice(ctx, tx, row, ports.NoticeCancelled, new(ports.ErrorCode("QUESTION_NOT_OPEN")))
 		}
 		token, e := record.ID("claim")
 		if e != nil {
@@ -275,9 +320,10 @@ func (s LocalOutbox) Begin(ctx context.Context, c ports.NoticeClaim, w *ports.Pa
 				return s.cancelParentException(ctx, c)
 			}
 			var e error
-			out, e = s.beginNotice(ctx, c, false, func(tx *sql.Tx) (bool, error) {
-				key, err := s.exceptionKey(ctx, tx, p, child, c.Notice.Kind)
-				return key != "" && key == c.Notice.DedupeKey, err
+			out, e = s.beginNotice(ctx, c, false, func(tx *sql.Tx, row *noticeRow) (bool, error) {
+				signal, err := s.parentExceptionNotice(ctx, tx, p, child, row.Kind, *target)
+				return signal.key != "" && (signal.key == row.DedupeKey ||
+					signal.legacy == row.DedupeKey && !row.CreatedAt.Before(record.Time(signal.legacySince))), err
 			})
 			return e
 		})
@@ -344,7 +390,7 @@ func (s *Local) cancelParentException(ctx context.Context, c ports.NoticeClaim) 
 	return err
 }
 
-func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parentCurrent bool, currentException func(*sql.Tx) (bool, error)) (out *ports.NoticeAttempt, err error) {
+func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parentCurrent bool, currentException func(*sql.Tx, *noticeRow) (bool, error)) (out *ports.NoticeAttempt, err error) {
 	err = s.write(ctx, func(tx *sql.Tx) error {
 		now := time.Now()
 		row, e := noticeByID(ctx, tx, c.Notice.ID)
@@ -358,6 +404,7 @@ func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parentCurr
 		if row.Target == nil || !queueUUID.MatchString(*row.Target) || !knownNotice(row.Kind) {
 			return nil
 		}
+		body := row.Body
 		if row.Kind == ports.NoticeParent {
 			if row.Origin.Kind != "child_task" {
 				return nil
@@ -378,7 +425,7 @@ func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parentCurr
 			if currentException == nil {
 				return record.Error(ports.ErrBindingChanged)
 			}
-			current, e := currentException(tx)
+			current, e := currentException(tx, row)
 			if e != nil {
 				return e
 			}
@@ -395,15 +442,40 @@ func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parentCurr
 		if muted {
 			return s.disposeNotice(ctx, tx, row, ports.NoticeMuted, new(ports.TaskFailureMuted))
 		}
+		if row.Kind == ports.NoticeFollowUp {
+			current, due, err := s.followThroughCurrent(ctx, tx, *row, now, c)
+			if err != nil {
+				return err
+			}
+			if !current {
+				return s.disposeNotice(ctx, tx, row, ports.NoticeCancelled, new(ports.ErrorCode("NOTICE_NOT_CURRENT")))
+			}
+			if !due {
+				// The channel or policy moved the deadline. Keep this row
+				// eligible under its original deduplication key.
+				return affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state='pending',error=NULL,updated_at=?,
+					delivery_json='{}' WHERE id=? AND state='claimed'`, record.Unix(now), row.ID)
+			}
+		}
 		if row.Kind == ports.NoticeProgress {
 			var run ports.RunID
 			if e = tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT r.id FROM tasks t JOIN runs r ON r.id=t.active_run_id AND r.task_id=t.id
-				WHERE t.id=? AND t.status='running' AND t.stop_requested=0 AND r.phase='running'), '')`, row.TaskID).Scan(&run); e != nil {
+				WHERE t.id=? AND t.status='running' AND t.stop_requested=0 AND r.phase='running'
+				AND COALESCE(json_extract(t.stage_json,'$.transport_recovery.state'),'') NOT IN ('scheduled','retrying')), '')`, row.TaskID).Scan(&run); e != nil {
 				return e
 			}
 			subject, _ := ports.ProgressSubject(row.DedupeKey, now)
 			if run == "" || subject != string(run) {
 				return affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state='cancelled',error='PROGRESS_RUN_INACTIVE',updated_at=?,delivery_json='{}' WHERE id=? AND state='claimed'`, record.Unix(now), row.ID)
+			}
+			if checkpoint := ports.ProgressMilestone(row.DedupeKey); checkpoint != "" {
+				current, e := progressCheckpointCurrent(ctx, tx, row.TaskID, run, checkpoint, c.ProgressModeSource == ports.NotificationLegacyDefault)
+				if e != nil {
+					return e
+				}
+				if !current {
+					return s.disposeNotice(ctx, tx, row, ports.NoticeCancelled, new(ports.ErrorCode("PROGRESS_CHECKPOINT_CHANGED")))
+				}
 			}
 		}
 		if row.Kind == ports.NoticeCompletion || row.Kind == ports.NoticeStopped {
@@ -413,15 +485,26 @@ func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parentCurr
 				if row.Kind == ports.NoticeStopped {
 					state = "stopped"
 				}
-				var current bool
-				e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?
-					AND status=? AND ?=?||COALESCE(':'||active_run_id, ''))`,
-					row.TaskID, state,
-					row.DedupeKey, prefix).Scan(&current)
-				if e != nil {
-					return e
+				t, err := s.task(ctx, tx, row.TaskID)
+				if err != nil {
+					return err
 				}
-				if !current {
+				key := prefix
+				if t.active != nil {
+					key += ":" + string(*t.active)
+				}
+				if row.Kind == ports.NoticeCompletion && resultReady(t) {
+					o, revision, err := s.completionOutcome(ctx, tx, t)
+					if err != nil {
+						return err
+					}
+					key = completionNoticeKey(row.TaskID, *t.active, revision)
+					body = completionNoticeBody(o, row.TaskID, *t.active)
+					if revision == 0 && o.Manual == ports.NoticeStepPassed {
+						key = "" // A legacy prompt can have an acceptance without an event.
+					}
+				}
+				if t.Summary.State != ports.TaskState(state) || row.DedupeKey != key || row.Kind == ports.NoticeCompletion && t.Stop {
 					return s.disposeNotice(ctx, tx, row, ports.NoticeCancelled, new(ports.ErrorCode("TERMINAL_NOTICE_INACTIVE")))
 				}
 			}
@@ -443,6 +526,11 @@ func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parentCurr
 			}
 			if !current {
 				return s.disposeNotice(ctx, tx, row, ports.NoticeCancelled, new(ports.ErrorCode("FAILURE_INACTIVE")))
+			}
+			if answered, err := answeredReviewNotice(ctx, tx, row); err != nil {
+				return err
+			} else if answered {
+				return s.disposeNotice(ctx, tx, row, ports.NoticeCancelled, new(ports.ErrorCode("QUESTION_NOT_OPEN")))
 			}
 		}
 		if row.Kind == ports.NoticeQuestion {
@@ -494,11 +582,19 @@ func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parentCurr
 		if e != nil {
 			return e
 		}
-		doc, e := record.JSON(delivery{Attempt: id, Binding: c.Binding})
+		binding := c.Binding
+		if body != row.Body {
+			row.Body = body
+			binding, e = s.noticeBinding(*row)
+			if e != nil {
+				return e
+			}
+		}
+		doc, e := record.JSON(delivery{Attempt: id, Binding: binding})
 		if e != nil {
 			return e
 		}
-		if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state='unknown',error='DELIVERY_UNCONFIRMED',updated_at=?,delivery_json=? WHERE id=? AND state='claimed'`, record.Unix(now), doc, row.ID); e != nil {
+		if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state='unknown',error='DELIVERY_UNCONFIRMED',updated_at=?,delivery_json=?,body=? WHERE id=? AND state='claimed'`, record.Unix(now), doc, body, row.ID); e != nil {
 			return e
 		}
 		if _, err := s.event(ctx, tx, row.TaskID, nil, "notification_dispatch_intent", map[string]any{"notice_id": row.ID, "state": "unknown"}); err != nil {
@@ -508,13 +604,36 @@ func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parentCurr
 		reason := ports.ErrorCode("DELIVERY_UNCONFIRMED")
 		row.Reason = &reason
 		row.UpdatedAt = now
-		out = &ports.NoticeAttempt{Notice: row.Notification, AttemptID: id, Binding: c.Binding, StartedAt: now}
+		out = &ports.NoticeAttempt{Notice: row.Notification, AttemptID: id, Binding: binding, StartedAt: now}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	return
+}
+
+func progressCheckpointCurrent(ctx context.Context, tx *sql.Tx, id ports.TaskID, run ports.RunID, checkpoint ports.SHA256, defaultMode bool) (bool, error) {
+	// Bind the claimed checkpoint to the current stage and sample. Advancing
+	// both the task and its sample must still invalidate a superseded notice.
+	var raw string
+	err := tx.QueryRowContext(ctx, `SELECT w.metrics_json FROM tasks t
+		JOIN watchdog_state w ON w.task_id=t.id AND w.run_id=t.active_run_id AND w.revision=t.revision
+		WHERE t.id=? AND w.sample_error IS NULL AND json_extract(t.stage_json,'$.run_id')=w.run_id
+		AND json_extract(t.stage_json,'$.stage_id')=json_extract(w.metrics_json,'$.stage')
+		AND COALESCE(json_extract(t.stage_json,'$.turn'),0)=COALESCE(json_extract(w.metrics_json,'$.attempt'),0)`, id).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	sample, err := record.Decode[notice.ProgressObservation](raw)
+	if err != nil {
+		return false, err
+	}
+	_, current, legacy := sample.Milestone(id, run, defaultMode)
+	return current != "" && (current == checkpoint || legacy == checkpoint), nil
 }
 
 func (s *Local) Finish(ctx context.Context, a ports.NoticeAttempt, r ports.QueueReceipt) (ok bool, err error) {
@@ -618,6 +737,18 @@ func (s *Local) disposeNotice(ctx context.Context, tx *sql.Tx, row *noticeRow, s
 // original local notice ID by its business dedupe key.
 func (s *Local) EnqueueNotice(ctx context.Context, n ports.Notification) (out ports.Notification, err error) {
 	err = s.write(ctx, func(tx *sql.Tx) error {
+		if n.Kind == ports.NoticeParent {
+			// A controller may have queued the same final product before an
+			// upgrade interrupted the notifying checkpoint. Keep that copy.
+			prior, err := scanNotice(tx.QueryRowContext(ctx, noticeSelect+" AND n.dedupe_key=?", n.DedupeKey))
+			if err == nil && prior.Kind == n.Kind && prior.TaskID == n.TaskID && record.Equal(prior.Target, n.Target) {
+				out = prior.Notification
+				return nil
+			}
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
 		if e := insertNotice(ctx, tx, n); e != nil {
 			return e
 		}

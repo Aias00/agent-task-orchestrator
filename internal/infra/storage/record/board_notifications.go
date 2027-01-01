@@ -294,6 +294,28 @@ func boardIncidentKey(route ports.NotificationRoute, incident ports.SHA256) stri
 
 func (s NotificationLedger) BoardIncidentClaimed(ctx context.Context, route ports.NotificationRoute, event ports.BoardNotice) (claimed bool, err error) {
 	err = s.Run(ctx, false, func(q NotificationQuery) error {
+		if event.PriorDeliveryIncident != "" && event.Kind == ports.BoardNoticeCompleted {
+			// The old marker points at the actual send intent, even on another
+			// subscription. Only a proven manual prompt is a distinct effect.
+			var owner *string
+			err := q.Row(`SELECT (SELECT coalesce(n.event,'') FROM notification_outbox i
+				LEFT JOIN notification_outbox n ON n.id=i.event AND n.route_id=i.route_id
+				WHERE i.id=? AND i.event<>?)`, boardIncidentKey(route, event.PriorDeliveryIncident), event.ID).Scan(&owner)
+			if err != nil {
+				return err
+			}
+			if owner != nil {
+				var prior ports.BoardNotice
+				if json.Unmarshal([]byte(*owner), &prior) != nil || prior.Kind != ports.BoardNoticeAcceptance ||
+					(prior.State != ports.BoardNoticeUncertain && prior.State != ports.BoardNoticeSent) ||
+					prior.Incident != event.PriorDeliveryIncident || prior.TaskID != event.TaskID || !Equal(prior.RunID, event.RunID) ||
+					prior.ProductID != event.ProductID || prior.Outcome == nil || event.Outcome == nil ||
+					prior.Outcome.Update != event.Outcome.Update || prior.Outcome.Manual != ports.NoticeStepPending {
+					claimed = true
+					return nil
+				}
+			}
+		}
 		return q.Row("SELECT EXISTS(SELECT 1 FROM notification_outbox WHERE id=? AND event<>?)",
 			boardIncidentKey(route, event.Incident), event.ID).Scan(&claimed)
 	})

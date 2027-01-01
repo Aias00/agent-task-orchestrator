@@ -158,12 +158,13 @@ func operationTable() []operation {
 		op(ports.OpInputList, read, false, "Read ordered task input records.", combine(child, page), "task_id"),
 		op(ports.OpReceipts, read, false, "Read a parent receipt page or one receipt by ID. Omit cursor and limit for detail.",
 			combine(task, page, object{"consumer": keyRule, "receipt_id": receiptIDRule}), "task_id", "consumer"),
-		op(ports.OpReceiptAck, control, true, "Acknowledge a parent receipt cursor for this consumer.",
+		op(ports.OpReceiptAck, control, true, "Acknowledge a parent receipt cursor or explicitly record handling of a current notice occurrence.",
 			combine(task, object{"consumer": keyRule, "request_id": keyRule,
-				"cursor": intRule(1, math.MaxInt64), "receipt_id": receiptIDRule}),
-			"task_id", "consumer", "request_id", "cursor", "receipt_id"),
+				"cursor": intRule(1, math.MaxInt64), "receipt_id": receiptIDRule,
+				"follow_through": choice(string(ports.FollowTakeover), string(ports.FollowDiagnose)), "occurrence_id": shaRule}),
+			"task_id", "request_id"),
 		op(ports.OpInbox, read, false, "Read open human questions for one allowed task.", combine(child, page), "task_id"),
-		op(ports.OpActionItems, read, false, "Page authorized human questions, manual acceptance, and reconciliation.",
+		op(ports.OpActionItems, read, false, "Page authorized questions, manual acceptance, reconciliation, and controller follow-through.",
 			object{"repo": aliasRule, "parent_task_id": taskIDRule, "cursor": shaRule, "limit": page["limit"], "questions_only": booleanRule}),
 		op(ports.OpAnswer, human, true, "Record an explicit human answer.",
 			combine(mut, object{"question_id": stringRule(0, 40, pattern(`request-[0-9a-f]{32}`)), "answer": byteStringRule(1, 8192, nonblankPattern),
@@ -364,6 +365,16 @@ func Operations(cluster, mcp bool) ([]OperationDescription, error) {
 				{"required": []string{"receipt_id", "limit"}},
 			}}
 		}
+		if entry.op == ports.OpReceiptAck {
+			shape["oneOf"] = []object{
+				{"required": []string{"consumer", "cursor", "receipt_id"}, "not": object{"anyOf": []object{
+					{"required": []string{"follow_through"}}, {"required": []string{"occurrence_id"}},
+				}}},
+				{"required": []string{"follow_through", "occurrence_id"}, "not": object{"anyOf": []object{
+					{"required": []string{"consumer"}}, {"required": []string{"cursor"}}, {"required": []string{"receipt_id"}},
+				}}},
+			}
+		}
 		doc, err := Encode(shape)
 		if err != nil {
 			return nil, err
@@ -451,6 +462,15 @@ func CheckArguments(op ports.Operation, args map[string]any, surface ArgumentSur
 			value, _ = integer(value)
 		}
 		args[key] = value
+	}
+	if op == ports.OpReceiptAck {
+		if args["follow_through"] != nil {
+			if args["occurrence_id"] == nil || args["consumer"] != nil || args["cursor"] != nil || args["receipt_id"] != nil {
+				return Error(ports.ErrUsage, nil)
+			}
+		} else if args["occurrence_id"] != nil || args["consumer"] == nil || args["cursor"] == nil || args["receipt_id"] == nil {
+			return Error(ports.ErrUsage, nil)
+		}
 	}
 	return nil
 }

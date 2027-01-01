@@ -44,7 +44,7 @@ func (l Layout) boardDeliveryMute(a ports.Authorizer) func(context.Context, port
 				return "REPOSITORY_MUTED", nil
 			}
 		}
-		if policy.Mode == ports.NotificationQuiet && kind == ports.BoardNoticeStalled {
+		if (policy.Mode == ports.NotificationQuiet || policy.ModeSource == ports.NotificationLegacyDefault) && kind == ports.BoardNoticeStalled {
 			return ports.NotificationModeSuppressed, nil
 		}
 		return "", nil

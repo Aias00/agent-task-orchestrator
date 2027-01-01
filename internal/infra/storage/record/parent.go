@@ -51,7 +51,12 @@ type Parent struct {
 	Cluster       ports.ClusterID
 	Nodes         map[string]Object
 	Notifications map[ports.NoticeID]ParentNotification
-	BoardPhases   map[ports.TaskID]BoardPhase
+	FollowThrough map[string]ports.NoticeFollowThrough
+	// The execution authority can reject a stale local member while the
+	// scheduler checkpoint catches up. This overlay never changes the ledger.
+	FollowThroughExcluded map[ports.TaskID]bool
+	FollowThroughFacts    map[ports.TaskID]FollowThroughFacts
+	BoardPhases           map[ports.TaskID]BoardPhase
 }
 
 func DecodeParent(id ports.TaskID, owner ports.PrincipalID, spec string, digest ports.SHA256, state string, stop bool, epoch ports.Epoch, at float64) (Parent, error) {
@@ -73,6 +78,11 @@ func DecodeParent(id ports.TaskID, owner ports.PrincipalID, spec string, digest 
 			return p, Error(ports.ErrStateCorrupt)
 		}
 	}
+	if raw, ok := outbox[parentFollowThroughField]; ok {
+		if err := json.Unmarshal(raw, &p.FollowThrough); err != nil || p.FollowThrough == nil {
+			return p, Error(ports.ErrStateCorrupt)
+		}
+	}
 	if raw, ok := outbox[BoardPhaseField]; ok {
 		if err := json.Unmarshal(raw, &p.BoardPhases); err != nil || p.BoardPhases == nil {
 			return p, Error(ports.ErrStateCorrupt)
@@ -83,8 +93,9 @@ func DecodeParent(id ports.TaskID, owner ports.PrincipalID, spec string, digest 
 			return p, Error(ports.ErrStateCorrupt)
 		}
 	}
-	if p.Notifications != nil || p.BoardPhases != nil || p.TaskTimes != nil {
+	if p.Notifications != nil || p.BoardPhases != nil || p.TaskTimes != nil || p.FollowThrough != nil {
 		delete(outbox, ParentNoticeField)
+		delete(outbox, parentFollowThroughField)
 		delete(outbox, BoardPhaseField)
 		delete(outbox, dagTaskTimesField)
 		if len(outbox) == 0 {

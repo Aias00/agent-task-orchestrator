@@ -123,6 +123,13 @@ func (a *Local) LandStandalone(ctx context.Context, t ports.TaskRecord, q ports.
 	if err != nil {
 		return empty, err
 	}
+	if recorder, ok := a.Rows.(interface {
+		RecordLandingOutcome(context.Context, ports.TaskRecord, ports.RunID, ports.LandingReceipt) error
+	}); ok && !override && !a.NodeStore {
+		if err := recorder.RecordLandingOutcome(ctx, t, *active, result); err != nil {
+			return empty, api(ports.ErrRequestUnresolved)
+		}
+	}
 	detail, err := json.Marshal(result)
 	return ports.ControlReceipt{Task: t.Summary.Task, RunID: active, State: ports.EffectApplied, Detail: detail}, err
 }

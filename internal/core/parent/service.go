@@ -57,6 +57,35 @@ func ReadExceptionInbox(ctx context.Context, authority ports.ParentAuthority, c 
 	return out, nil
 }
 
+func ReadFollowThrough(ctx context.Context, authority ports.ParentAuthority, c ports.Caller, p ports.ParentSnapshot) ([]ports.NoticeFollowThrough, error) {
+	reader, ok := authority.(record.ParentFollowThroughReader)
+	if !ok || p.Task.Owner != c.Principal || p.Mirror {
+		return nil, nil
+	}
+	rows, err := reader.ReadParentFollowThrough(ctx, p.Task.ID, c.Principal)
+	if err != nil {
+		return nil, err
+	}
+	members := make(map[ports.TaskID]ports.ChildSnapshot, len(p.Children)+1)
+	members[p.Final.Task.ID] = p.Final
+	for _, member := range p.Children {
+		members[member.Task.ID] = member
+	}
+	return slices.DeleteFunc(rows, func(f ports.NoticeFollowThrough) bool {
+		if !f.Current {
+			return false
+		}
+		if p.Stop || !ports.Equal(f.Epoch, &p.Epoch) {
+			return true
+		}
+		if f.TaskID == p.Task.ID {
+			return false
+		}
+		member, ok := members[f.TaskID]
+		return !ok || !ports.Equal(f.RunID, member.RunID) || !ports.Equal(f.Generation, &member.Generation)
+	}), nil
+}
+
 func (s Service) Target(ctx context.Context, caller ports.Caller, op ports.Operation, target ports.TaskTarget, section string) (ports.ParentSnapshot, *ports.ChildSnapshot, error) {
 	var empty ports.ParentSnapshot
 	scope, err := s.Auth.Authorize(ctx, ports.AuthorityRequest{Caller: caller, Operation: op, Task: &target})
@@ -105,6 +134,9 @@ func (s Service) ReceiptAck(ctx context.Context, caller ports.Caller, r ports.Re
 	}
 	if err := contract.CheckWritePolicy(ctx); err != nil {
 		return ports.ConsumerPosition{}, err
+	}
+	if r.FollowThrough != nil && (p.Task.Owner != caller.Principal || !contract.ValidSHA(ports.SHA256(r.FollowThrough.Occurrence))) {
+		return ports.ConsumerPosition{}, contract.Error(ports.ErrForbidden, nil)
 	}
 	return s.Authority.AcknowledgeReceipt(ctx, caller.Principal, r)
 }

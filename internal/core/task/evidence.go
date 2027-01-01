@@ -223,6 +223,39 @@ func ValidStandaloneDecisionBinding(binding ports.AcceptanceBinding) bool {
 		binding.Generation == 0 && binding.InputSHA256 == ""
 }
 
+// HostVerificationMatches binds the verification receipt to the candidate of
+// a host-only retry. Verification can precede the outcome of that retry.
+func HostVerificationMatches(row ports.TaskRecord, run ports.RunID) bool {
+	p, h := row.Product, row.HostGit
+	return row.Summary.Task.Kind == ports.StandaloneTask && row.Spec.Contract.CommitOnCompletion &&
+		p != nil && h != nil && run != "" && run != p.Run.RunID && contract.ValidID(string(p.Run.RunID), "run") &&
+		contract.ValidProduct(p.ID) && p.Run.Task.ID == row.Summary.Task.ID && p.Base == row.Spec.Base &&
+		h.Candidate.Run.Task.ID == row.Summary.Task.ID && h.Candidate.Run.RunID == run &&
+		h.Candidate.Product.ID == p.ID && h.Candidate.Product.Run.RunID == p.Run.RunID &&
+		h.Candidate.Product.Base == p.Base && h.Candidate.Ref == "refs/heads/"+p.Branch
+}
+
+// StandaloneDecisionRunMatches also requires publication to have succeeded.
+// Callers fence the supplied binding against the active run and its kind.
+func StandaloneDecisionRunMatches(row ports.TaskRecord, run ports.RunID) bool {
+	p := row.Product
+	if p == nil || run == "" {
+		return false
+	}
+	h := row.HostGit
+	if p.Run.RunID == run {
+		// A recheck can retain an earlier publication. A current publication
+		// must agree with the active product even for a single-run result.
+		if h != nil && h.Candidate.Run.RunID == run {
+			return h.Candidate.Product.Run.RunID == run && h.Candidate.Product.ID == p.ID &&
+				h.Candidate.Product.Base == p.Base && p.Base == row.Spec.Base
+		}
+		return true
+	}
+	return HostVerificationMatches(row, run) && h.State == ports.EffectApplied && !h.PushPending &&
+		h.Reason == nil && h.RefHead != nil && *h.RefHead == h.Candidate.Commit && contract.ValidOID(*h.RefHead)
+}
+
 func ValidateStandaloneDecision(row ports.TaskRecord, binding *ports.AcceptanceBinding) error {
 	if binding == nil {
 		return nil
@@ -231,7 +264,7 @@ func ValidateStandaloneDecision(row ports.TaskRecord, binding *ports.AcceptanceB
 	if !ValidStandaloneDecisionBinding(*binding) {
 		return contract.Error(ports.ErrUsage, &id)
 	}
-	if row.Product == nil || row.Product.ID != binding.ProductID || row.Product.Run.RunID != binding.RunID {
+	if row.Product == nil || row.Product.ID != binding.ProductID || !StandaloneDecisionRunMatches(row, binding.RunID) {
 		return contract.Error(ports.ErrProductChanged, &id)
 	}
 	return nil
