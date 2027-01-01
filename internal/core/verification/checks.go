@@ -12,10 +12,10 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
 )
 
 type Checks struct {
@@ -169,6 +169,7 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (out port
 		receipt := ports.CheckReceipt{Criterion: criterion.ID, State: "passed", Invocations: []ports.CheckInvocation{},
 			Proof: ports.ProofRef{Source: ports.ProofHostCheck, Instance: dispatch.SourceInstance, Event: dispatch, Binding: binding}}
 		excerpts := []string{}
+		var emptySelection bool
 		if product.ID != *req.Snapshot || product.Base != wt.Base {
 			receipt.Proof.Binding.ProductID = nil
 		}
@@ -219,6 +220,9 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (out port
 			passed := code == platform.OK && exit == 0
 			receipt.Invocations = append(receipt.Invocations, ports.CheckInvocation{Argv: argv, ExitCode: exit, Passed: passed})
 			excerpts = append(excerpts, excerpt(combined, secrets))
+			if passed && !emptySelection && goSelectionMiss(argv, combined) {
+				emptySelection = true
+			}
 			if !snapshotFresh {
 				product, err = c.Products.Snapshot(ctx, wt)
 				if err != nil {
@@ -269,6 +273,11 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (out port
 				out.Passed = false
 				break
 			}
+		}
+		// Report an empty selection even if later output pushes the package
+		// summary out of the excerpt. The frozen exit-code contract is unchanged.
+		if emptySelection {
+			excerpts = append(excerpts, "[ATO] Go reported no tests to run for a filtered package. Verify the test selector.")
 		}
 		receipt.Excerpt = excerpt([]byte(strings.Join(excerpts, "\n")), nil)
 		digest, err := contract.CheckEvidenceDigest(row.Spec, binding, receipt)
@@ -435,4 +444,39 @@ func excerpt(data []byte, secrets []string) string {
 		runes = runes[len(runes)-8192:]
 	}
 	return string(runes)
+}
+
+// goSelectionMiss recognizes Go's own package diagnostics. A package with
+// no test files alone does not establish that a selector missed a test.
+func goSelectionMiss(argv []string, output []byte) bool {
+	if len(argv) < 3 || filepath.Base(argv[0]) != "go" || argv[1] != "test" {
+		return false
+	}
+	filtered := false
+	for _, arg := range argv[2:] {
+		if arg == "-args" || arg == "--" {
+			break
+		}
+		if arg == "-run" || strings.HasPrefix(arg, "-run=") {
+			filtered = true
+			break
+		}
+	}
+	if !filtered {
+		return false
+	}
+	for line := range strings.SplitSeq(string(output), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "{") {
+			var ev struct{ Action, Package, Test, Output string }
+			if json.Unmarshal([]byte(line), &ev) != nil || ev.Action != "output" || ev.Package == "" || ev.Test != "" {
+				continue
+			}
+			line = strings.TrimSpace(ev.Output)
+		}
+		if line == "testing: warning: no tests to run" || strings.HasPrefix(line, "ok\t") && strings.HasSuffix(line, "[no tests to run]") {
+			return true
+		}
+	}
+	return false
 }
