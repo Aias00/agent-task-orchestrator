@@ -19,8 +19,7 @@ import (
 func TestSuccessorDetachedCLI(t *testing.T) {
 	f := newRuntimeCLI(t, fixtureFindOutput+`/bin/cat > "$ATO_FIXTURE_ROOT/prompt"
 printf '%s\n' "called" >> "$ATO_FIXTURE_ROOT/calls"
-printf '%s\n' '{"version":2,"type":"worker.result","payload":{"self_checks":[],"status":"blocked","summary":"fixture blocked","gaps":[{"id":"test","category":"missing_evidence","reason":"check_receipt_missing","subject":{"kind":"criterion","ref":"check"},"evidence":[],"suggested_action":"verify"}],"acceptance_suggestions":[]}}' > "$destination"
-`)
+`+fixtureWorkerBlocked)
 	args := f.spec(t, `{"objective":"fixture","scope":"local","authorization":"fixture","max_attempts":2,"acceptance":[{"id":"check","kind":"command","description":"fixture check","checks":[["true"]]}]}`, "")
 	id := runtimeTaskID(t, f.call(t, append([]string{"run", "--foreground"}, args...)...))
 	row := requireRuntimeState(t, f, id, "blocked", "WORKER_BLOCKED")

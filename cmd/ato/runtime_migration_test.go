@@ -203,7 +203,8 @@ func (f runtimeCLI) spec(t *testing.T, worker, reviewer string) []string {
 	return []string{"--repo", f.repo, "--spec", name}
 }
 
-const fixtureWorkerOK = `printf '%s\n' '{"status":"completed","summary":"fixture","blocker":"","next_step":""}' > "$destination"`
+const fixtureWorkerOK = `printf '%s\n' '{"version":2,"type":"worker.result","payload":{"self_checks":[],"status":"completed","summary":"fixture","acceptance_suggestions":[]}}' > "$destination"`
+const fixtureWorkerBlocked = `printf '%s\n' '{"version":2,"type":"worker.result","payload":{"self_checks":[],"status":"blocked","summary":"fixture blocked","gaps":[{"id":"test","category":"missing_evidence","reason":"check_receipt_missing","subject":{"kind":"criterion","ref":"check"},"evidence":[],"suggested_action":"verify"}],"acceptance_suggestions":[]}}' > "$destination"`
 const fixtureFindOutput = `while [ "$#" -gt 0 ]; do
  if [ "$1" = "-o" ]; then destination="$2"; shift; fi
  shift
@@ -750,8 +751,7 @@ func TestRuntimeCLISpecGuardrailAndReviewerNormalization(t *testing.T) {
 
 func TestRuntimeCLIDeprecatedTimeoutIsIgnored(t *testing.T) {
 	f := legacyRuntimeCLI(t, fixtureFindOutput+`/bin/cat > "$ATO_FIXTURE_ROOT/prompt"
-printf '%s\n' '{"status":"blocked","summary":"fixture blocked","blocker":"FIXTURE","next_step":""}' > "$destination"
-`)
+`+fixtureWorkerBlocked)
 	const checks = `["fixture"," two words ","世界"],["fixture","--order","β"]`
 	args := f.spec(t, `{"objective":"Fixture","scope":"local","authorization":"fixture","max_attempts":1,
 		"timeout_seconds":600,"acceptance":[{"id":"check","kind":"command","description":"check sequence","checks":[`+checks+`]}]}`,
@@ -794,10 +794,24 @@ printf '%s\n' '{"status":"blocked","summary":"fixture blocked","blocker":"FIXTUR
 	}
 	prompt, err := os.ReadFile(filepath.Join(f.root, "prompt"))
 	requireNoError(t, err)
-	for _, part := range []string{checks, `"protected_paths":["README.md"]`, "ATO handoff",
-		"The ATO host runs independent acceptance checks."} {
-		if !strings.Contains(string(prompt), part) {
-			t.Fatalf("frozen material lost %q: %s", part, prompt)
+	dispatch := value[struct {
+		Version int
+		Type    string
+		Payload struct {
+			Contract json.RawMessage
+			Handoff  struct {
+				Facts struct {
+					Reason ports.ErrorCode `json:"previous_run_reason"`
+				}
+			} `json:"worker_handoff"`
+		}
+	}](t, prompt)
+	if dispatch.Version != ports.AgentProtocolV2 || dispatch.Type != "worker.dispatch" || dispatch.Payload.Handoff.Facts.Reason != "WORKER_BLOCKED" {
+		t.Fatalf("missing blocked run handoff: %s", prompt)
+	}
+	for _, part := range []string{checks, `"protected_paths":["README.md"]`, `"check_execution_authority":"execution_host"`} {
+		if !strings.Contains(string(dispatch.Payload.Contract), part) {
+			t.Fatalf("frozen contract lost %q: %s", part, dispatch.Payload.Contract)
 		}
 	}
 	current := requireRuntimeState(t, f, id, "blocked", "WORKER_BLOCKED")
