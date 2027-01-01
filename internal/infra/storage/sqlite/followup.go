@@ -70,6 +70,19 @@ func (s *Local) followupWait(ctx context.Context, tx *sql.Tx, t taskRow, i ports
 	if !followupRepo(prev.TaskRecord, i) || prev.Summary.Task.Kind != ports.StandaloneTask {
 		return "BINDING_CHANGED", nil
 	}
+	if reason, e := s.predecessorReady(ctx, tx, prev); e != nil || reason != "" {
+		return reason, e
+	}
+	var earlier bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events e JOIN tasks t ON t.id=e.task_id
+		WHERE e.kind='followup_queued' AND e.id<? AND t.repo_key=? AND t.active_run_id IS NULL
+		AND t.stop_requested=0)`, seq, i.Repo).Scan(&earlier)
+	if err != nil || earlier {
+		return "EARLIER_FOLLOWUP", err
+	}
+	return s.followupPeers(ctx, tx, i.Repo, t.Summary.Task.ID, i.After)
+}
+func (s *Local) predecessorReady(ctx context.Context, tx *sql.Tx, prev taskRow) (string, error) {
 	if prev.Stop {
 		return "PREDECESSOR_STOPPED", nil
 	}
@@ -90,15 +103,11 @@ func (s *Local) followupWait(ctx context.Context, tx *sql.Tx, t taskRow, i ports
 	if run.Outcome == nil || *run.Outcome != "completed" || run.FinishedAt == nil || run.Executor == nil || run.Executor.Birth == "" {
 		return "PREDECESSOR_UNVERIFIED", nil
 	}
-	var earlier bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events e JOIN tasks t ON t.id=e.task_id
-		WHERE e.kind='followup_queued' AND e.id<? AND t.repo_key=? AND t.active_run_id IS NULL
-		AND t.stop_requested=0)`, seq, i.Repo).Scan(&earlier)
-	if err != nil || earlier {
-		return "EARLIER_FOLLOWUP", err
-	}
+	return "", nil
+}
+func (s *Local) followupPeers(ctx context.Context, tx *sql.Tx, repo ports.RepoKey, id, after ports.TaskID) (string, error) {
 	peers, err := readRows(ctx, tx, s.scanTask, "SELECT "+taskColumns+
-		" FROM tasks WHERE repo_key=? AND active_run_id IS NOT NULL AND id NOT IN (?,?)", i.Repo, t.Summary.Task.ID, i.After)
+		" FROM tasks WHERE repo_key=? AND active_run_id IS NOT NULL AND id NOT IN (?,?)", repo, id, after)
 	if err != nil {
 		return "", err
 	}

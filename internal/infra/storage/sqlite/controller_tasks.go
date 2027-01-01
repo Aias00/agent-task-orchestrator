@@ -10,6 +10,9 @@ import (
 )
 
 type controlTask struct {
+	Followup      *ports.FollowupStatus `json:"followup,omitempty"`
+	QueuedVersion string                `json:"queued_version,omitempty"`
+	RetryFrom     *ports.RetrySource    `json:"retry_from,omitempty"`
 	ports.ClusterTask
 	Frozen          json.RawMessage
 	Times           ports.TaskLifecycleTimes
@@ -121,7 +124,7 @@ func (s *Controller) ClusterTasks(ctx context.Context, q ports.ListRequest) (out
 	return
 }
 
-const taskActive = `(reserved OR json_extract(document,'$.Status') IN ('reconciling','dispatch_unknown') OR EXISTS(SELECT 1 FROM commands WHERE task=t.id AND state IN ('pending','dispatch_unknown')))`
+const taskActive = `(reserved OR json_extract(document,'$.Status') IN ('reconciling','dispatch_unknown') OR json_extract(document,'$.queued_version') IS NULL AND EXISTS(SELECT 1 FROM commands WHERE task=t.id AND state IN ('pending','dispatch_unknown')))`
 
 // TaskActive includes controls on idle tasks and uncertain dispatches whose
 // last snapshot already released its slot. A live lease can delay the claim.
@@ -166,6 +169,11 @@ func (s *Controller) claimTask(ctx context.Context, id *ports.TaskID, site *port
 		return nil, record.Error(ports.ErrUsage)
 	}
 	err = s.transaction(ctx, true, func(tx controllerTx) error {
+		if site == nil || inProcess {
+			if e := s.promoteFollowup(tx, id); e != nil {
+				return e
+			}
+		}
 		// A node can settle the command before its RPC reply is lost. A
 		// reconciling task still needs observation after releasing its slot.
 		now := controllerTime()

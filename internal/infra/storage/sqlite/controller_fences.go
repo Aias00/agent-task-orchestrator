@@ -151,6 +151,17 @@ func (s *Controller) WithTaskCommandInputs(ctx context.Context, l ports.LeaseCom
 		if err := tx.requireAdmission(); err != nil {
 			return err
 		}
+		// Recheck the dependency inside the same launch fence as the input
+		// prefix, so a stop or a changed predecessor cannot slip past a claim.
+		if cmd.Kind == ports.CommandSubmit && t.QueuedVersion != "" {
+			reason, e := s.waitReason(tx, t)
+			if e != nil {
+				return e
+			}
+			if reason != "" {
+				return record.Error(ports.ErrBusy)
+			}
+		}
 		inputs, err := s.inputs(tx, t.Task.ID)
 		if err != nil {
 			return err

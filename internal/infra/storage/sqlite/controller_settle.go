@@ -39,6 +39,9 @@ func (s *Controller) SettleCommand(ctx context.Context, w ports.ClusterSettlemen
 			}
 			commandPayload = prior.Payload
 			if prior.State == ports.CommandPending || prior.State == ports.CommandUnknown {
+				if prior.Kind == ports.CommandSubmit && (c.State == ports.CommandAcknowledged || c.State == ports.CommandFailed) {
+					t.QueuedVersion = ""
+				}
 				prior.State, prior.Result = c.State, c.Result
 				body, e := json.Marshal(prior)
 				if e != nil {

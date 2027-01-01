@@ -126,6 +126,9 @@ type ClusterTask struct {
 }
 
 type ClusterAdmission struct {
+	// Private desktop links never enter the node command or RPC payload.
+	After          TaskID       `json:"-"`
+	RetryFrom      *RetrySource `json:"-"`
 	BusinessOrigin string
 	// A verified submission channel is controller-private. It must never be
 	// serialized into a launch command, execution mirror or public receipt.

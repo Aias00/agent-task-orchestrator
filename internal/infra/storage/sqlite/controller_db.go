@@ -55,6 +55,9 @@ CREATE TABLE task_inputs(task TEXT NOT NULL REFERENCES tasks(id), revision INTEG
 // Controller owns a separate, host-local database. Commands, receipts, input
 // revisions and lease fences share a single BEGIN IMMEDIATE transaction.
 type Controller struct {
+	execution                       *Local
+	runtimeVersion                  string
+	executionInstance               ports.InstanceID
 	Projects                        *ProjectStore
 	projectTaskDB, projectControlID string
 	embedded                        ports.NodeID
