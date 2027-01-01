@@ -9,13 +9,15 @@ import (
 )
 
 func TestSuccessorControllerPrivileges(t *testing.T) {
-	s, ctx := testAuthority(t)
-	applyProvisioningACL(t, ctx, s)
-	controller := provisioningRole(t, ctx, s, "ato_controller")
-	node := provisioningRole(t, ctx, s, "ato_node")
-	if _, err := node.Pool.Exec(ctx, "SELECT 1 FROM ato_cluster.budget_group WHERE false"); err == nil || !strings.Contains(err.Error(), "42501") {
+	s, setup := testAuthority(t)
+	applyProvisioningACL(t, setup, s)
+	controller := provisioningRole(t, setup, s, "ato_controller")
+	node := provisioningRole(t, setup, s, "ato_node")
+	if _, err := node.Pool.Exec(setup, "SELECT 1 FROM ato_cluster.budget_group WHERE false"); err == nil || !strings.Contains(err.Error(), "42501") {
 		t.Fatalf("unexpected node access: %v", err)
 	}
+	// The fixture startup deadline should not cover every ledger scenario.
+	ctx := t.Context()
 	site := ports.ExecutionSite{Authority: ports.ClusterAuthority, Instance: "execution-db", Node: ports.NodeBinding{Cluster: s.Cluster, Node: "node", Instance: "fixture-node"}}
 	ledger := controller.SuccessorBudgets()
 	successor.Exercise(t, ctx, ledger, ledger, site)

@@ -16,13 +16,15 @@ func budgetTestStore(s *Store, pool *pgxpool.Pool) *Store {
 }
 
 func TestSuccessorBudgetLedger(t *testing.T) {
-	s, ctx := testAuthority(t)
-	pool, err := pgxpool.NewWithConfig(ctx, s.Pool.Config().Copy())
+	s, setup := testAuthority(t)
+	pool, err := pgxpool.NewWithConfig(setup, s.Pool.Config().Copy())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
 	peer := budgetTestStore(s, pool)
+	// The fixture startup deadline should not cover every ledger scenario.
+	ctx := t.Context()
 	site := ports.ExecutionSite{Authority: ports.ClusterAuthority, Instance: "execution-db", Node: ports.NodeBinding{Cluster: s.Cluster, Node: "node", Instance: "fixture-node"}}
 	successor.Exercise(t, ctx, s.SuccessorBudgets(), peer.SuccessorBudgets(), site)
 	successor.ExerciseReplay(t, ctx, s.SuccessorBudgets(), peer.SuccessorBudgets(), site)
