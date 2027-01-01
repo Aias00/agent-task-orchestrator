@@ -55,8 +55,15 @@ runtime-status|upgrade-preflight)
     [[ ! -f $state/pending ]] || pending='[{}]'
     [[ ! -f $state/live ]] || process='{"PID":1234}'
     if [[ $version == old && -f $state/legacy-null ]]; then pending=null; unresolved=null; fi
+    if [[ -f $state/embedded ]]; then
+        if [[ $version == old && $2 == runtime-status ]]; then
+            printf '{"ok":true,"data":{"Draining":%s,"ActiveRuns":null,"Unresolved":null,"PendingCommands":null,"Observer":null,"Document":{"node_protocol":2,"maintenance":{"draining":%s}}}}\n' "$drain" "$drain"
+            exit
+        fi
+        if [[ ! -f $state/unbound ]]; then fields='"Document":{"node_protocol":2},'; fi
+    fi
     if [[ -f $state/bad-new && $version == new ]]; then pending=null; fi
-    if [[ ! -f $state/missing ]]; then fields="\"Unresolved\":$unresolved,"; fi
+    if [[ ! -f $state/missing ]]; then fields="${fields}\"Unresolved\":$unresolved,"; fi
     printf '{"ok":true,"data":{"Draining":%s,"ActiveRuns":%s,"run_owners":%s,%s"historical_unresolved":%s,"PendingCommands":%s,"Observer":{"Process":%s}}}\n' "$drain" "$active" "$owners" "$fields" "$historical" "$pending" "$process";;
 upgrade-permissions)
     if [[ -f $state/restore-mode ]]; then
@@ -580,6 +587,18 @@ expect_fail activate --closeout "$CASE/review.json" --closeout-sha256 "$TEST_REV
 pair old
 [[ ! -e $FIXTURE_STATE/drain && ! -e $CASE/service-log ]]
 clean
+new_case embedded-legacy-observer Linux
+touch "$FIXTURE_STATE/embedded" "$FIXTURE_STATE/live"
+activate
+pair new
+[[ ! -e $FIXTURE_STATE/drain && -e $FIXTURE_STATE/live ]]
+grep -Fxq 'old system observer-stop' "$FIXTURE_STATE/log"
+grep -Fxq 'new system observer-start' "$FIXTURE_STATE/log"
+clean
+new_case embedded-unbound Linux
+touch "$FIXTURE_STATE/embedded" "$FIXTURE_STATE/unbound"
+expect_fail activate
+untouched
 new_case legacy-pending Linux
 touch "$FIXTURE_STATE/legacy-null" "$FIXTURE_STATE/unresolved"
 expect_fail activate
