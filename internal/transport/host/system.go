@@ -167,6 +167,25 @@ func UpgradePreflight(ctx context.Context, review *sqlite.UpgradeCloseout) (port
 	if err != nil {
 		return ports.RuntimeReport{}, err
 	}
+	// Embedded admissions are drained on the controller, not the node ledger.
+	if s.Layout.Embedded() {
+		instance, err := s.Local.ExecutionInstance(ctx)
+		if err != nil {
+			return ports.RuntimeReport{}, err
+		}
+		if instance == "" {
+			return ports.RuntimeReport{}, contract.Error(ports.ErrBindingChanged, nil)
+		}
+		db, _, err := s.Layout.localController(ports.NodeBinding{Instance: instance})
+		if err != nil {
+			return ports.RuntimeReport{}, err
+		}
+		inventory, err := db.UpgradeInventory(ctx)
+		if err != nil {
+			return ports.RuntimeReport{}, err
+		}
+		report.Draining, report.Document = inventory.Draining, inventory.Document
+	}
 	if review != nil {
 		if _, err := os.Stat(s.Layout.NodeJournalDB); !os.IsNotExist(err) {
 			return ports.RuntimeReport{}, &ports.APIError{Code: ports.ErrUsage, Message: "Reviewed closeouts apply to standalone instances only."}

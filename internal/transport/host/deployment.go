@@ -411,6 +411,21 @@ type deploymentQueries struct {
 	guard    func([]byte) bool
 }
 
+// Only the trusted local CLI can inspect the host observer. Admission and
+// command inventory continue to come from the enrolled controller.
+func (q deploymentQueries) RuntimeStatus(ctx context.Context, c ports.Caller) (ports.RuntimeReport, error) {
+	report, err := q.Service.RuntimeStatus(ctx, c)
+	if err != nil || q.original != auth.LocalCaller() {
+		return report, err
+	}
+	observer, err := q.local.Layout.ObserverStatus(ctx)
+	if err != nil {
+		return ports.RuntimeReport{}, err
+	}
+	report.Observer = &observer
+	return report, nil
+}
+
 func (q deploymentQueries) Status(ctx context.Context, c ports.Caller, r ports.StatusRequest) (ports.StatusView, error) {
 	out, err := q.Service.Status(ctx, c, r)
 	if err == nil {
