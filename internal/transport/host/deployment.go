@@ -143,6 +143,8 @@ func (s *Services) ValidateSpec(ctx context.Context, c ports.Caller, src ports.S
 	if err != nil {
 		return ports.ValidationReceipt{}, err
 	}
+	from := src.RetryFrom
+	src.RetryFrom = nil
 	view, err := session.App.Validate(ctx, c, src)
 	if err != nil {
 		return ports.ValidationReceipt{}, err
@@ -152,6 +154,14 @@ func (s *Services) ValidateSpec(ctx context.Context, c ports.Caller, src ports.S
 			if view.Spec != nil && !repoMatches(bound, view.Spec.Repo) || view.Parent != nil && !repoMatches(bound, view.Parent.Spec.Repo) {
 				return ports.ValidationReceipt{}, contract.Error(ports.ErrBindingChanged, nil)
 			}
+		}
+	}
+	if from != nil {
+		if view.Spec == nil || view.Spec.Base == contract.WorkspaceBase {
+			return ports.ValidationReceipt{}, contract.Error(ports.ErrUsage, nil)
+		}
+		if err = cp.Store.ValidateReplacement(ctx, *view.Spec, *from); err != nil {
+			return ports.ValidationReceipt{}, err
 		}
 	}
 	return view, cp.Store.CheckSession(ctx)
@@ -405,13 +415,20 @@ func (q deploymentQueries) Status(ctx context.Context, c ports.Caller, r ports.S
 	out, err := q.Service.Status(ctx, c, r)
 	if err == nil {
 		out.Task.History, err = q.ReadHistory(ctx, c, out.Task.Task)
+		if err == nil && q.original == auth.LocalCaller() && out.Task.Task.Kind == ports.StandaloneTask && out.Task.Task.Node != nil && out.Task.Task.Node.Node == "local" {
+			out.Task.Followup, out.RetryLineage, err = q.local.Controller.LocalLinks(ctx, out.Task.Task.ID)
+		}
 	}
 	return out, err
 }
 
 func (q deploymentQueries) List(ctx context.Context, c ports.Caller, r ports.ListRequest) (ports.TaskList, error) {
 	r.LocalRepository = q.checkout
-	return q.Service.List(ctx, c, r)
+	out, err := q.Service.List(ctx, c, r)
+	if err == nil && q.original == auth.LocalCaller() {
+		err = q.local.Controller.LocalFollowups(ctx, out.Tasks)
+	}
+	return out, err
 }
 
 func (q deploymentQueries) Repositories(ctx context.Context, c ports.Caller) ([]ports.RepoAlias, error) {

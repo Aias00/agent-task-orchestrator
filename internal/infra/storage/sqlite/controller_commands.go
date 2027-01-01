@@ -244,9 +244,26 @@ func (s *Controller) admitCommand(ctx context.Context, a ports.ClusterAdmission)
 				return e
 			}
 		}
-		cmd, e := s.queue(tx, t, a.Kind, i.Caller.Principal, payload)
+		var cmd ports.CommandRecord
+		if a.Kind == ports.CommandResume && t.QueuedVersion != "" {
+			// Resume wakes the original submit. A second launch command would
+			// start an additional run after the first one settles.
+			pending, err := tx.pending(t.Task.ID)
+			if err != nil {
+				return err
+			}
+			if pending == nil || pending.Kind != ports.CommandSubmit || pending.State != ports.CommandPending || pending.Sequence != int64(t.Followup.Sequence) {
+				return record.Error(ports.ErrStateCorrupt)
+			}
+			cmd = *pending
+		} else {
+			cmd, e = s.queue(tx, t, a.Kind, i.Caller.Principal, payload)
+		}
 		if e != nil {
 			return e
+		}
+		if t.Followup != nil && a.Kind == ports.CommandSubmit {
+			t.Followup.Sequence = ports.EventID(cmd.Sequence)
 		}
 		if cmd.State == ports.CommandPending {
 			if e = tx.save(t); e != nil {
@@ -261,9 +278,15 @@ func (s *Controller) admitCommand(ctx context.Context, a ports.ClusterAdmission)
 		if e != nil {
 			return e
 		}
-		result, e := record.JSON(map[string]any{"task_id": t.Task.ID, "command_id": cmd.ID, "operation": cmd.Kind, "role": "standalone", "backend": "cluster",
+		details := map[string]any{"task_id": t.Task.ID, "command_id": cmd.ID, "operation": a.Kind, "role": "standalone", "backend": "cluster",
 			"parent_task_id": nil, "execution_node_id": t.Placement.Node.Node, "dispatch": cmd.State, "cluster_id": s.Cluster, "node_id": t.Placement.Node.Node,
-			"local_task_id": t.Placement.LocalTaskID, "base_commit": t.Spec.Base, "execution_id": execution, "spec_sha256": t.Spec.Digest, "effective": preview})
+			"local_task_id": t.Placement.LocalTaskID, "base_commit": t.Spec.Base, "execution_id": execution, "spec_sha256": t.Spec.Digest, "effective": preview}
+		if t.Followup != nil && a.Kind == ports.CommandSubmit {
+			details["dispatch"] = "queued"
+			details["after_task_id"] = t.Followup.After
+			details["sequence"] = cmd.Sequence
+		}
+		result, e := record.JSON(details)
 		if e != nil {
 			return e
 		}
@@ -295,7 +318,8 @@ func (s *Controller) submit(tx controllerTx, a ports.ClusterAdmission) (controlT
 		return empty, e
 	}
 	n, e := s.capacity(tx, f.Placement.Node)
-	if e != nil {
+	// A queued submission holds no slot. Readiness and binding still apply.
+	if e != nil && !(a.After != "" && ports.Is(e, ports.ErrNodeCapacity)) {
 		return empty, e
 	}
 	repo, ok := n.repos[f.Placement.Repo]
@@ -471,6 +495,9 @@ func (s *Controller) admit(tx controllerTx, a ports.ClusterAdmission) (controlTa
 	payload := json.RawMessage("{}")
 	if a.Kind == ports.CommandSubmit {
 		t, e := s.submit(tx, a)
+		if e == nil {
+			e = s.bindLocalLink(tx, a, &t)
+		}
 		return t, payload, e
 	}
 	t, e := s.task(tx, a.Task.ID)
@@ -478,6 +505,12 @@ func (s *Controller) admit(tx controllerTx, a ports.ClusterAdmission) (controlTa
 		return empty, nil, e
 	}
 	if a.Kind != ports.CommandStop {
+		if t.QueuedVersion != "" {
+			if a.Kind != ports.CommandResume || t.Placement.Reserved {
+				return empty, nil, record.Error(ports.ErrBusy)
+			}
+			return s.resumeFollowup(tx, a, t)
+		}
 		if e = tx.activeStandalone(t.Task.ID); e != nil {
 			return empty, nil, e
 		}
@@ -595,6 +628,7 @@ func (s *Controller) admit(tx controllerTx, a ports.ClusterAdmission) (controlTa
 			return empty, nil, record.Error(ports.ErrBusy)
 		}
 		t.Version++
+		t.QueuedVersion = ""
 		t.Desired, t.Status = "stop", "stop_requested"
 		e = tx.exec(`UPDATE commands SET state='superseded' WHERE task=? AND
  state='pending' AND kind IN ('submit','resume','stop','recover','recheck','cleanup','ask','set_reviewer')`, t.Task.ID)

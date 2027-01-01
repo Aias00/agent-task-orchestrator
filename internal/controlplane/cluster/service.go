@@ -411,8 +411,13 @@ func (s Service) SubmitLocal(ctx context.Context, caller ports.Caller, q ports.S
 
 func (s Service) submit(ctx context.Context, caller ports.Caller, q ports.SubmitRequest, local *Node) (ports.SubmissionReceipt, error) {
 	var out ports.SubmissionReceipt
-	if q.RetryFrom != nil {
-		return out, contract.Error(ports.ErrUnsupportedCapability, nil)
+	if q.RetryFrom != nil || q.After != "" {
+		_, enabled := s.Authority.(interface {
+			ScheduleFollowup(context.Context, ports.TaskID) error
+		})
+		if local == nil || !enabled || caller.Principal != "@local" || caller.Origin != ports.OriginCLI {
+			return out, contract.Error(ports.ErrUnsupportedCapability, nil)
+		}
 	}
 	if _, err := s.authorize(ctx, caller, ports.OpSubmit, nil, nil, nil); err != nil {
 		return out, err
@@ -517,7 +522,7 @@ func (s Service) submit(ctx context.Context, caller ports.Caller, q ports.Submit
 	}
 	b := ports.TaskBinding{ID: ports.TaskID(id), Kind: ports.StandaloneTask, Repository: v.Spec.Repo, Node: node, Owner: caller.Principal}
 	f := ports.ClusterTask{Task: b, Placement: ports.Placement{Node: *node, Repo: q.RepoAlias, LocalTaskID: b.ID, Reserved: true}, Spec: *v.Spec, RawSpec: q.RawSpec}
-	admission := ports.ClusterAdmission{Request: intent, Kind: ports.CommandSubmit, Task: b, Frozen: &f, BusinessOrigin: origin.Kind}
+	admission := ports.ClusterAdmission{After: q.After, RetryFrom: q.RetryFrom, Request: intent, Kind: ports.CommandSubmit, Task: b, Frozen: &f, BusinessOrigin: origin.Kind}
 	if origin.Kind == "codex" && origin.SessionID != nil && caller.Origin == ports.OriginCLI {
 		admission.SubmissionTarget = origin.SessionID
 	}

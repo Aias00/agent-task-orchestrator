@@ -292,7 +292,7 @@ func (s *Services) submitEmbedded(ctx context.Context, caller ports.Caller, req 
 	if caller != auth.LocalCaller() {
 		return empty, contract.Error(ports.ErrForbidden, nil)
 	}
-	if req.RetryFrom != nil || req.After != "" {
+	if (req.RetryFrom != nil || req.After != "") && req.Node != nil {
 		return empty, contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
 	if req.LocalRepoPath != "" && req.RepoAlias != "" {
@@ -318,6 +318,9 @@ func (s *Services) submitEmbedded(ctx context.Context, caller ports.Caller, req 
 		return empty, err
 	}
 	if parent {
+		if req.After != "" || req.RetryFrom != nil {
+			return empty, contract.Error(ports.ErrUsage, nil)
+		}
 		var fields map[string]json.RawMessage
 		if json.Unmarshal(req.RawSpec, &fields) != nil {
 			return empty, contract.Error(ports.ErrInvalidSpec, nil)
@@ -353,6 +356,9 @@ func (s *Services) submitEmbedded(ctx context.Context, caller ports.Caller, req 
 		return empty, contract.Error(ports.ErrBindingChanged, nil)
 	}
 	if repo.Root == "" {
+		if req.After != "" || req.RetryFrom != nil {
+			return empty, contract.Error(ports.ErrUsage, nil)
+		}
 		digest, err := contract.Digest([]any{"local-workspace", caller.Principal, *req.Key})
 		if err != nil {
 			return empty, err
@@ -382,6 +388,15 @@ func (s *Services) submitEmbedded(ctx context.Context, caller ports.Caller, req 
 	}
 	caller.Authority = ports.ClusterAuthority
 	result, err := cp.Service.SubmitLocal(ctx, caller, req, cp.Node)
+	if req.After != "" {
+		if err = errors.Join(err, cp.Close()); err != nil {
+			return result, err
+		}
+		if err = s.Controller.ScheduleFollowup(ctx, result.Task.ID); err == nil {
+			err = s.wakeScheduler(ctx, result.Task.ID)
+		}
+		return result, err
+	}
 	return s.scheduleSubmission(ctx, cp, result, err, req.Foreground)
 }
 
@@ -477,6 +492,7 @@ func (s *Services) reloadEnrollment(ctx context.Context) error {
 	if err = db.Open(ctx); err != nil {
 		return err
 	}
+	db.BindLocalExecution(s.Local, binding.Instance, Version)
 	prior := s.Controller
 	s.Controller, s.localToken = db, token
 	return prior.Close()
