@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	parentfixture "github.com/Aias00/agent-task-orchestrator/internal/testkit/testfixture/parent"
@@ -68,7 +69,7 @@ func noticeController(t *testing.T) *Controller {
 	t.Helper()
 	ctx := t.Context()
 	s := &Controller{Path: filepath.Join(t.TempDir(), "controller.db"), Cluster: "fixture", Codec: fixtureCodec{},
-		Policy: record.Document(`{"nodes":{"node":{"capacity":1,"token_sha256":"fixture"}},"principals":{"fixture":{"grants":{"node":["fixture"]},"dsh_session_id":"` + noticeInboxSession + `"}}}`)}
+		Policy: record.Document(`{"nodes":{"node":{"capacity":1,"token_sha256":"fixture"}},"principals":{"fixture":{"scopes":["read","human"],"codex_target_sha256":["` + string(contract.SHA256([]byte(fixtureSession))) + `"],"grants":{"node":["fixture"]},"dsh_session_id":"` + noticeInboxSession + `"}}}`)}
 	_, err := s.Initialize(ctx)
 	must(t, err)
 	must(t, s.Open(ctx))

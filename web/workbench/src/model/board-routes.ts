@@ -52,6 +52,7 @@ export function readRoute(url: URL, base: string): Route {
    if (isBoardSort(sort)) filters.sort = sort;
    const current = section === 'tasks' ? url.searchParams.get('from') : section;
    const occurrence = url.searchParams.get('occurrence_id');
+   const run = url.searchParams.get('run') || url.searchParams.get('run_id');
    const source = url.searchParams.get('source');
    const authority = source ? { task_source: source } : {};
    const task = url.searchParams.get('task_id');
@@ -60,6 +61,7 @@ export function readRoute(url: URL, base: string): Route {
          view: occurrence ? 'inbox' : 'board', filters: occurrence ? { ...filters, assigned_to_me: true } : filters,
          target: {
             ...authority, root_task_id: url.searchParams.get('root_task_id') || task, task_id: task,
+            ...(run ? { run_id: run } : {}),
             ...(occurrence ? { occurrence_id: occurrence } : {}),
          },
       };
@@ -69,7 +71,6 @@ export function readRoute(url: URL, base: string): Route {
    if (section === 'tasks' && root && !extra) {
       try {
          const root_task_id = decodeURIComponent(root);
-         const run = url.searchParams.get('run');
          const target = {
             ...authority, root_task_id, task_id: child ? decodeURIComponent(child) : root_task_id, run_id: run || undefined,
             ...(occurrence ? { occurrence_id: occurrence } : {}),
@@ -80,6 +81,12 @@ export function readRoute(url: URL, base: string): Route {
       }
    }
    return { view, filters };
+}
+
+export function resolvedTaskRoute<T extends Route>(route: T, ids: Pick<Target, 'root_task_id' | 'task_id'>): T {
+   if (!route.target) return route;
+   const { task_source: _source, ...selection } = route.target;
+   return { ...route, target: { ...selection, ...ids } };
 }
 
 export function filterParams(filters: Filters) {

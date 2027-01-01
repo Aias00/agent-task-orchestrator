@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
@@ -93,6 +94,9 @@ func runProjectControl(ctx context.Context, opts Options, argv []string) int {
 	caller := auth.LocalCaller()
 	store := opts.Gateway.Backend.Ingress
 	action := argv[0]
+	if opts.Gateway.Backend.OpenTasks != nil {
+		return runEnrolledControl(ctx, opts, argv)
+	}
 	var attempt *ports.IngressAttempt
 	if action == "recheck" || action == "land" {
 		ctx, attempt = ingress.Start(ctx, store, caller, ingress.CLI, ports.Operation(action))
@@ -175,6 +179,9 @@ func runAgent(ctx context.Context, opts Options, argv []string) int {
 	if len(argv) == 0 {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
+	if opts.Gateway.Backend.OpenTasks != nil {
+		return runEnrolledControl(ctx, opts, argv)
+	}
 	caller := auth.LocalCaller()
 	store := opts.Gateway.Backend.Ingress
 	var attempt *ports.IngressAttempt
@@ -251,6 +258,29 @@ func runAgent(ctx context.Context, opts Options, argv []string) int {
 		ports.BindIngress(ctx, ports.TaskBinding{ID: value.TaskID}, value.RunID, nil)
 		return finish(envelope.OK(map[string]any{"request_id": value.ID, "task_id": value.TaskID, "state": value.State}))
 	}
+}
+
+// Preserve the ordinary positional form and share the controller's
+// field parser, key validation and admission path with the historical verbs.
+func runEnrolledControl(ctx context.Context, opts Options, argv []string) int {
+	if len(argv) < 2 || !contract.ValidID(argv[1], "task") {
+		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+	}
+	verb := argv[0]
+	switch verb {
+	case "reviewer":
+		verb = "set-reviewer"
+	case "land", "recheck", "cleanup", "ask", "binding":
+	default:
+		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+	}
+	for _, raw := range argv[2:] {
+		key, _, _ := strings.Cut(raw, "=")
+		if key == "-config" || key == "--config" || key == "-task-id" || key == "--task-id" {
+			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+		}
+	}
+	return runCluster(ctx, opts, append([]string{verb, "--task-id", argv[1]}, argv[2:]...))
 }
 
 func optionalString(s string) *string {

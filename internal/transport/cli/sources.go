@@ -143,14 +143,18 @@ func querySources(ctx context.Context, opts Options, path, selected string, op p
 		var initErr error
 		if opts.Host == nil && gw.Backend.Queries == nil {
 			var local *host.Services
-			local, initErr = host.BootstrapSourceReadOnly(ctx)
+			if host.LayoutFromEnv().Embedded() {
+				local, initErr = host.Bootstrap(ctx)
+			} else {
+				local, initErr = host.BootstrapSourceReadOnly(ctx)
+			}
 			if initErr == nil {
 				defer local.Close()
 				gw, q = local.Gateway, local.Queries
 			}
 		}
 		// A worker's tasks.db is an execution replica, never a second owner.
-		if q == nil || q.App == nil || !q.App.NodeStore {
+		if gw.Backend.OpenTasks != nil || q == nil || q.App == nil || !q.App.NodeStore {
 			var reader sources.Reader = sources.ReadFunc(func(ctx context.Context, op ports.Operation, params map[string]any) envelope.Result {
 				return gw.Call(host.WithoutExecutionReplicas(gateway.WithSourceView(ctx)), auth.LocalCaller(), op, params)
 			})

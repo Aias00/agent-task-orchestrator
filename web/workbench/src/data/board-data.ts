@@ -65,6 +65,7 @@ interface GitHubSyncResult {
 }
 
 export interface BoardCapabilities {
+   default_node?: string;
    task_sources?: string[];
    can_act: boolean;
    can_submit: boolean;
@@ -492,6 +493,25 @@ export function createHTTPData(apiBase: string, transport: typeof fetch = fetch,
       },
       canReadQuestions(target: Target) {
          return canAnswer ?? !target.task_source;
+      },
+      async resolveTaskLink(target: Target, signal: AbortSignal) {
+         if (!target.task_source) return undefined;
+         const params = new URLSearchParams({
+            source: target.task_source, root_task_id: target.root_task_id, task_id: target.task_id,
+         });
+         try {
+            const ids = await unwrap<Partial<Pick<Target, 'root_task_id' | 'task_id'>>>(
+               await get('board/task-link', params, new Headers({ Accept: 'application/json' }), signal));
+            if (ids.root_task_id === undefined && ids.task_id === undefined) return undefined;
+            if (typeof ids.root_task_id !== 'string' || typeof ids.task_id !== 'string' ||
+                !/^task-[0-9a-f]{32}$/.test(ids.root_task_id) || !/^task-[0-9a-f]{32}$/.test(ids.task_id)) {
+               throw new WorkbenchError('wrongTask');
+            }
+            return { root_task_id: ids.root_task_id, task_id: ids.task_id };
+         } catch (error) {
+            if (error instanceof BoardRequestError && error.status === 404 && !error.code) return undefined;
+            throw error;
+         }
       },
       async readCapabilities(signal: AbortSignal) {
          const version = ++capabilityRequest;

@@ -223,6 +223,8 @@ type TaskCommands interface {
 }
 
 type ListRequest struct {
+	// LocalRepository is a canonical checkout bound by the trusted desktop CLI.
+	LocalRepository *Repository `json:"-"`
 	// Internal credential binding for unified list pagination.
 	ViewBinding   SHA256 `json:"-"`
 	HistoryView   TaskHistoryView

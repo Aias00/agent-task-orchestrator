@@ -43,12 +43,19 @@ type settings struct {
 }
 
 func readSettings(layout Layout) (settings, error) {
-	var cfg settings
 	raw, err := os.ReadFile(filepath.Join(layout.StateRoot, "settings.json"))
 	if os.IsNotExist(err) {
-		return cfg, nil
+		return settings{}, nil
 	}
-	if err != nil || json.Unmarshal(raw, &cfg) != nil {
+	if err != nil {
+		return settings{}, contract.Error(ports.ErrInvalidServerConfig, nil)
+	}
+	return decodeSettings(raw)
+}
+
+func decodeSettings(raw []byte) (settings, error) {
+	var cfg settings
+	if json.Unmarshal(raw, &cfg) != nil {
 		return cfg, contract.Error(ports.ErrInvalidServerConfig, nil)
 	}
 	if cfg.ActionPolicy != nil {

@@ -84,7 +84,7 @@ func (s *Controller) checkSite(tx controllerTx, site ports.NodeBinding, owner po
 	if !n.Current || !n.Ready {
 		return empty, record.Error(ports.ErrNodeUnavailable)
 	}
-	if err := s.requireWorkflowGrant(owner, site.Node, alias); err != nil {
+	if err := s.requireWorkflowGrant(tx, owner, site.Node, alias); err != nil {
 		return empty, err
 	}
 	repo := n.repos[alias]
@@ -222,6 +222,9 @@ func (s *Controller) memberCheckSite(tx controllerTx, p clusterParent, site port
 	if !ok || owner != p.Task.Owner || alias != pinned.Alias {
 		return ports.Repository{}, record.Error(ports.ErrForbidden)
 	}
+	if err := s.requireParentExecution(tx, p); err != nil {
+		return ports.Repository{}, err
+	}
 	repo, err := s.checkSite(tx, site, owner, alias)
 	if err != nil {
 		return ports.Repository{}, err
@@ -232,13 +235,16 @@ func (s *Controller) memberCheckSite(tx controllerTx, p clusterParent, site port
 	return repo, nil
 }
 
-func (s *Controller) requireWorkflowGrant(owner ports.PrincipalID, node ports.NodeID, alias ports.RepoAlias) error {
+func (s *Controller) requireWorkflowGrant(tx controllerTx, owner ports.PrincipalID, node ports.NodeID, alias ports.RepoAlias) error {
+	if s.embedded != "" {
+		return s.executionGrant(tx, owner, node, alias)
+	}
 	var policy struct {
 		Principals map[ports.PrincipalID]struct {
 			Grants map[ports.NodeID][]ports.RepoAlias `json:"grants"`
 		} `json:"principals"`
 	}
-	if owner == "" || json.Unmarshal(s.Policy, &policy) != nil || !slices.Contains(policy.Principals[owner].Grants[node], alias) {
+	if owner == "" || json.Unmarshal(tx.policy, &policy) != nil || !slices.Contains(policy.Principals[owner].Grants[node], alias) {
 		return record.Error(ports.ErrForbidden)
 	}
 	return nil

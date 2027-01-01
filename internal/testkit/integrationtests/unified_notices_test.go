@@ -750,6 +750,9 @@ func testUnifiedRemoteNoticeOrigin(t *testing.T) {
 	}
 	gw := host.NewClusterGateway(service, ports.InsightPricing{}, nil)
 	c := auth.NetworkCaller(remote, ports.OriginREST, ports.ClusterAuthority)
+	enrolled := remote
+	enrolled.NotificationTargets = map[ports.NotificationChannel][]string{ports.ChannelCodex: {session}}
+	enrolledCtx := auth.WithPrincipal(f.ctx, enrolled)
 	spec["integration_node_id"], spec["final_node_id"] = "east", "east"
 	spec["children"].([]any)[0].(map[string]any)["execution_node_id"] = "east"
 	payload, err := json.Marshal(spec)
@@ -758,9 +761,9 @@ func testUnifiedRemoteNoticeOrigin(t *testing.T) {
 	creation := ports.SubmitRequest{SpecSource: src, Key: new(ports.RequestKey("controller-codex"))}
 	submit := func(want ports.ErrorCode) ports.TaskID {
 		t.Helper()
-		receipt, err := service.Submit(f.ctx, c, creation)
+		receipt, err := service.Submit(enrolledCtx, c, creation)
 		must(t, err)
-		reply := envelope.OK(gw.PresentSubmission(f.ctx, receipt))
+		reply := envelope.OK(gw.PresentSubmission(enrolledCtx, receipt))
 		if strings.Contains(string(reply.Data), f.repo.Root) {
 			t.Fatal("policy repository escaped redaction")
 		}
@@ -795,6 +798,15 @@ func testUnifiedRemoteNoticeOrigin(t *testing.T) {
 	mute(false)
 	if submit("") != ctl {
 		t.Fatal("unmute changed idempotent binding")
+	}
+	// This legacy workflow has an authority outbox and no submission
+	// subscription. Replaying the same request still checks enrollment.
+	revokedCtx := auth.WithPrincipal(f.ctx, remote)
+	retained, err := service.Submit(revokedCtx, c, creation)
+	must(t, err)
+	withdrawn := assertNoticeDestination(t, envelope.OK(gw.PresentSubmission(revokedCtx, retained)), "workbench", "NO_ORIGIN_DESTINATION")
+	if withdrawn.Task != ctl {
+		t.Fatal("withdrawing the destination changed the original admission")
 	}
 }
 

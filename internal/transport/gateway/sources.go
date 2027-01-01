@@ -65,7 +65,7 @@ func (g *Gateway) sourceQuery(ctx context.Context, c ports.Caller, op ports.Oper
 		local := sources.ReadFunc(func(ctx context.Context, operation ports.Operation, native map[string]any) envelope.Result {
 			if scoped, ok := g.Backend.coreQueries().(interface {
 				SourceContext(context.Context) (context.Context, error)
-			}); ok {
+			}); ok && g.Backend.OpenTasks == nil {
 				var err error
 				ctx, err = scoped.SourceContext(ctx)
 				if err != nil {

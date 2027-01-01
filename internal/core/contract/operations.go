@@ -305,6 +305,37 @@ var argumentPatterns = func() map[string]*regexp.Regexp {
 	return out
 }()
 
+// CommandScope returns the same scope used at admission. The controller
+// rechecks it against the command principal at the boundary of a new effect.
+func CommandScope(kind ports.CommandKind) ports.Scope {
+	if op, ok := operationByID[true][ports.Operation(kind)]; ok {
+		return op.scope
+	}
+	return operationByID[false][ports.Operation(kind)].scope
+}
+
+const ToolProfileRouter = "router"
+
+// ToolProfileAllows applies the operation allowlist at ingress and when a
+// retained command is about to execute under the current policy.
+func ToolProfileAllows(profile string, op ports.Operation) bool {
+	if profile != ToolProfileRouter {
+		return profile == ""
+	}
+	switch op {
+	case ports.OpRepositories, ports.OpNodes, ports.OpList, ports.OpActivity,
+		ports.OpStatus, ports.OpTaskSurface, ports.OpDiff, ports.OpReviews,
+		ports.OpTrace, ports.OpInputList, ports.OpReceipts, ports.OpInbox,
+		ports.OpActionItems, ports.OpEvidence, ports.OpBinding,
+		ports.OpArtifact, ports.OpArtifactRead,
+		ports.OpTaskBrief, ports.OpTaskChanges, ports.OpTaskEvent, ports.OpTaskGoal,
+		ports.OpWorktreeFacts, ports.OpValidate, ports.OpSubmit:
+		return true
+	default:
+		return false
+	}
+}
+
 // BooleanOperationField reports whether an operation takes a boolean argument.
 func BooleanOperationField(op ports.Operation, field string) bool {
 	rule, _ := operationByID[true][op].properties[field].(object)
@@ -317,13 +348,23 @@ func BooleanOperationField(op ports.Operation, field string) bool {
 // Operations returns shared discovery facts. The transport owns routing,
 // topology-specific CLI-only operations and the REST/MCP protocol envelopes.
 func Operations(cluster, mcp bool) ([]OperationDescription, error) {
+	return describeSurface(cluster, mcp, false)
+}
+
+// DeploymentOperations describes the normal desktop listener. It accepts
+// the local forms plus explicit node placement and command pagination.
+func DeploymentOperations(mcp bool) ([]OperationDescription, error) {
+	return describeSurface(false, mcp, true)
+}
+
+func describeSurface(cluster, mcp, enrolled bool) ([]OperationDescription, error) {
 	entries := operationSets[cluster]
 	out := make([]OperationDescription, 0, len(entries))
 	for _, entry := range entries {
 		if mcp && !mcpOperation(entry.op, cluster) {
 			continue
 		}
-		props := operationProperties(entry, cluster)
+		props := operationProperties(entry, cluster || enrolled)
 		var variants []object
 		if entry.op == ports.OpValidate || entry.op == ports.OpSubmit {
 			submission := submissionSchema(cluster)
@@ -340,7 +381,17 @@ func Operations(cluster, mcp bool) ([]OperationDescription, error) {
 					{"not": object{"required": []string{"repo"}}, "properties": object{"spec": specVariants[2]}},
 				}
 			}
-			if mcp {
+			if enrolled {
+				placements := submissionSchema(true)["oneOf"].([]object)
+				variants[0]["not"] = object{"required": []string{"node"}}
+				variants[1]["not"] = object{"anyOf": []object{{"required": []string{"node"}}, {"required": []string{"repo"}}}}
+				variants = append(variants,
+					object{"required": []string{"repo", "node"}, "properties": object{"spec": placements[0]}},
+					object{"required": []string{"repo"}, "not": object{"required": []string{"node"}}, "properties": object{"spec": placements[1]}},
+				)
+				props["spec"] = object{"type": "object"}
+			}
+			if mcp || enrolled {
 				props["repo"] = aliasRule
 			}
 		}
@@ -405,6 +456,7 @@ func mcpField(op ports.Operation, field string) bool {
 }
 
 type ArgumentSurface struct {
+	Enrolled bool
 	Cluster  bool
 	MCP      bool
 	LocalCLI bool
@@ -438,6 +490,16 @@ func CheckArguments(op ports.Operation, args map[string]any, surface ArgumentSur
 	}
 	for key, value := range args {
 		rule, _ := entry.properties[key].(object)
+		if surface.Enrolled {
+			switch key {
+			case "node", "command_limit", "command_cursor":
+				rule, _ = operationByID[true][op].properties[key].(object)
+			case "repo":
+				if op == ports.OpValidate || op == ports.OpSubmit {
+					rule = aliasRule
+				}
+			}
+		}
 		if surface.MCP {
 			if !mcpField(op, key) {
 				return Error(ports.ErrUsage, nil)

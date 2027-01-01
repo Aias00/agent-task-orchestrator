@@ -23,6 +23,10 @@ func Arguments(op ports.Operation, args map[string]any) (map[string]any, error) 
 	return arguments(op, args, contract.ArgumentSurface{})
 }
 
+func DeploymentArguments(op ports.Operation, args map[string]any, localCLI, mcp bool) (map[string]any, error) {
+	return arguments(op, args, contract.ArgumentSurface{Enrolled: true, LocalCLI: localCLI, MCP: mcp})
+}
+
 func ClusterArguments(op ports.Operation, args map[string]any) (map[string]any, error) {
 	return arguments(op, args, contract.ArgumentSurface{Cluster: true})
 }

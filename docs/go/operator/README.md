@@ -2,6 +2,16 @@
 
 This tree wires CLI, REST, MCP, and execution-node HTTP to the same `gateway.Gateway` and `presentation.Projector`. There is **no global task/worker timeout** on durable runs (`observer_only`); short RPC and transport paths remain bounded.
 
+## One task authority per deployment
+
+Run a new desktop task with `ato run --repo . --spec task.json`. The first
+run opens an embedded SQLite controller and binds the host as `local`.
+Check `ato nodes`, `ato list`, `ato status TASK_ID` and `ato inbox --aggregate`.
+For a loopback or remote peer, enroll its identity on that controller,
+authorize the repository and principal, and check the heartbeat.
+Use `ato run --node east --repo @demo --spec task.json`. Keep the same
+listener, policy and controller data when restarting. [Enrollment](../../sqlite-controller.md#enroll-execution-nodes-on-this-desktop)
+
 ## Local standalone
 
 1. Set `ATO_HOME` to the root containing `v2/ato.db`, or `tasks.db` for a classic Go layout. Set `CODEX_HOME` to the selected provider state.
@@ -25,17 +35,54 @@ workspace access. [Ordinary tasks and task artifacts](../../zh/go/task-workspace
 
 ## Cluster controller
 
-Local mode uses SQLite. Cluster mode adds a shared PostgreSQL authority, independent task-lease schedulers, and explicitly targeted HTTP(S) execution nodes. Each task's worker, host checks, and reviewers execute on one node. Controllers do not need Tailscale or a local repository mount.
+A single controller host can keep SQLite while serving several nodes.
+For a separately managed control host choose one absolute `sqlite_path` or
+a PostgreSQL `dsn_env` at initialization. Multiple control hosts require
+the same PostgreSQL database, deployment ID and policy. Node SQLite files
+hold the effect journal and run evidence. If the authority becomes
+unavailable, restore that binding and reconcile existing commands and
+runs before permitting a retry. Each task's worker, host checks, and reviewers execute on one node. Controllers do not need Tailscale or a local repository mount.
 
-Launchers are `ato cluster init`, `ato cluster serve`, `ato cluster mcp`, `ato cluster scheduler`, and `ato node serve`. `ato cluster submit --node NODE --repo ALIAS --spec FILE --request-id KEY --config FILE` requires a full fixed base commit. PostgreSQL schema migrations from v5 through v8 require an explicit drain and quiescence before DDL. Default loopback ports are in [colocated HTTP](../../colocated-http.md). Deployment templates are in [examples/cluster](../../../examples/cluster/README.md).
+Use the ordinary commands with the deployment's `--config FILE` for a
+separately configured controller, for example
+`ato run --node east --repo @demo --spec task.json --config controller.json`
+and `ato status TASK_ID --config controller.json`. Keep network paths scoped
+to repository aliases and explicit sites.
+
+Administrative launchers and compatibility verbs include `ato cluster init`, `ato cluster serve`, `ato cluster mcp`, `ato cluster scheduler`, and `ato node serve`. `ato cluster submit --node NODE --repo ALIAS --spec FILE --request-id KEY --config FILE` requires a full fixed base commit. PostgreSQL schema migrations from v5 through v8 require an explicit drain and quiescence before DDL. Default loopback ports are in [colocated HTTP](../../colocated-http.md). Deployment templates are in [examples/cluster](../../../examples/cluster/README.md).
 
 1. Configure the cluster ID, PostgreSQL DSN environment alias, principals, grants and nodes in the controller config. `ato cluster serve --config <file>` mounts the cluster gateway. `ato cluster scheduler --config <file>` drives the configured standalone and parent authorities.
 2. Submit Recheck, Cleanup, Ask, and SetReviewer through the controller for cluster tasks. The controller checks the caller's grant and queues the command for the pinned node. [Cluster maintenance](../../zh/go/delivery.md#集群维护入口)
 3. Before a protocol transition, see the [release and rollback guide](../../zh/go/operator/go-release.md).
 
+### Upgrade an existing installation
+
+Record the current binary, policy, node bindings, paths, issued commands,
+open decisions and run evidence. Rehearse on offline copies. Keep a
+consistent backup of the control database, execution journals and worktrees.
+Use the [migration report and rollback gate](../../zh/single-control-migration.md)
+before redirecting the existing listener. Drain and fence every old writer.
+For PostgreSQL, check the effective database in the service environment of
+each controller, scheduler, direct execution node and other database client.
+Change each `dsn_env` binding together while stopped. Proxy nodes can retain
+their `controller_url` when every backend at that origin moves together.
+Keep admissions closed until the candidate receives fresh heartbeats for
+the original instances and the source shows no writes. Heartbeats alone
+can change the rollback digest. Reconcile any change before restoring an
+earlier state. On authorized rollback, repeat the endpoint inventory in
+reverse and verify heartbeats on the original database before admitting work.
+Preserve the original IDs, credentials, links, endpoint and policy across
+a restart. [Verification matrix](../../zh/single-control-verification.md)
+
 ## Execution node
 
-`ato node serve --config <file>` mounts typed `POST /node/v2/rpc`. The file names the node, cluster, PostgreSQL DSN and controller token environment aliases, capacity, and repository grants. Upgrade the Go controller and every execution node in the same maintenance window. Pause intake, drain or reconcile in-flight work, upgrade all roles, then verify a fresh v2 heartbeat for every pinned node instance before resuming scheduling. The execution listener serves Node v2 only. Keep historical task and node journal state through the cutover. [Upgrade steps](../../zh/go/operator/go-release.md)
+For a fresh execution root, follow the [one-time initialization and service
+environment steps](../../node-authority-proxy.md#initialize-a-new-execution-root).
+Keep the same instance and journal on subsequent restarts. Each node uses
+either its own `dsn_env` for direct PostgreSQL access or `controller_url` for
+the authority proxy.
+
+`ato node serve --config <file>` mounts typed `POST /node/v2/rpc`. The file specifies the node, cluster, authority connection, token environment variable, capacity and repository grants. Upgrade the Go controller and every execution node in the same maintenance window. Pause intake, drain or reconcile in-flight work, upgrade all roles, then verify a fresh v2 heartbeat for every pinned node instance before resuming scheduling. The execution listener serves Node v2 only. Keep historical task and node journal state through the cutover. [Upgrade steps](../../zh/go/operator/go-release.md)
 
 For an existing macOS user LaunchAgent that runs `exec-env CONFIG ATO node serve …`, pause dispatch and resolve in-flight work before upgrading. Keep the node running and use the service account with matching `HOME`, `ATO_HOME`, and `CODEX_HOME`. Verify that the running node uses the current wrapper configuration's `HOME` and `CODEX_HOME`. If either path is uncertain or the loaded job's `WorkingDirectory` differs from the plist, reload the intended definition and check node readiness first. Then pass `--launch-agent "$NODE_PLIST" --env-wrapper "$EXEC_ENV" --confirm-wrapper-homes`. The installer checks the live executable and state directory, updates the ATO argument, then verifies the relaunched process and listener. The wrapper continues to provide credentials and the node keeps its local admission state. [Installer requirements](../../../packaging/go/README.md#通过环境包装器启动的-macos-节点)
 

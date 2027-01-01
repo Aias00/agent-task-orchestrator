@@ -21,8 +21,8 @@ func publicationCandidate(run ports.RunBinding, wt ports.Worktree, saved ports.G
 
 type nodePublicationFence func(context.Context, ports.RunBinding, ports.InputSnapshot, func(context.Context) (ports.GitPublication, error)) (ports.GitPublication, error)
 
-// FinalizeNode runs the shared sealed-product path under the node's PG fence.
-func (e *Executor) FinalizeNode(ctx context.Context, t ports.TaskRecord, node ports.NodeBinding, fence nodePublicationFence) error {
+// FinalizeNode runs the shared sealed-product path under the controller fence.
+func (e *Executor) FinalizeNode(ctx context.Context, t ports.TaskRecord, node ports.NodeBinding, embedded bool, fence nodePublicationFence) error {
 	if t.Origin.Kind != "cluster_host_git" || t.Worktree == nil || t.HostGit == nil || t.Product == nil || node.Instance == "" || fence == nil {
 		return invalid(ports.ErrHostFinalizationPending)
 	}
@@ -42,9 +42,12 @@ func (e *Executor) FinalizeNode(ctx context.Context, t ports.TaskRecord, node po
 	if run.Binding.Task.ID != t.Summary.Task.ID || run.State != ports.RunSettled || run.Child != nil {
 		return invalid(ports.ErrBindingChanged)
 	}
-	run.Binding.Task.Node = &node
 	wt := Worktree(*t.Worktree)
 	wt.Task = run.Binding.Task
+	run.Binding.Task.Node = &node
+	if t.Spec.CheckFiles == nil || !embedded {
+		wt.Task.Node = &node
+	}
 	r := execution{engine: e, task: t, binding: run.Binding, wt: wt}
 	return r.publishFenced(ctx, fence)
 }

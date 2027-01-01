@@ -52,7 +52,13 @@ func (h *RuntimeHost) ApplyControl(ctx context.Context, b ports.TaskBinding, kin
 		return empty, err
 	}
 	if row.Origin.Kind != "cluster" && row.Origin.Kind != "cluster_host_git" && row.Origin.Kind != "child_task" && row.Origin.Kind != "api" {
-		return empty, contract.Error(ports.ErrBindingChanged, &b.ID)
+		owner, err := h.Queries.Store.MigratedExecutionOwner(ctx, b)
+		if err != nil {
+			return empty, err
+		}
+		if owner == "" || owner != b.Owner {
+			return empty, contract.Error(ports.ErrBindingChanged, &b.ID)
+		}
 	}
 	intent, err := nodeControlIntent(b, op, id, actor, payload)
 	if err != nil {
@@ -130,11 +136,42 @@ func (h *RuntimeHost) ReconcileControl(ctx context.Context, b ports.TaskBinding,
 		return nil, err
 	}
 	if saved == nil || saved.State != ports.EffectApplied {
-		// Control admission precedes every recovery write. The task lock
+		// Control admission precedes every decision write. The task lock
 		// excludes an in-flight admission while the node journal is reconciled.
-		if saved == nil && b.ParentID != nil && (kind == ports.CommandAnswer || kind == ports.CommandRecover) {
+		if saved == nil && (kind == ports.CommandAnswer || kind == ports.CommandAccept || b.ParentID != nil && kind == ports.CommandRecover) {
 			if priorRun == nil || !sameRunID(runID(active), priorRun) {
 				return nil, nil
+			}
+			if b.ParentID == nil {
+				var args nodeEffectArgs
+				if b.Kind != ports.StandaloneTask || row.Summary.Task.Kind != b.Kind || json.Unmarshal(payload, &args) != nil {
+					return nil, nil
+				}
+				switch kind {
+				case ports.CommandAnswer:
+					q, err := h.App.Rows.Question(ctx, args.Question)
+					if err != nil {
+						return nil, err
+					}
+					if q.ID != args.Question || q.TaskID != b.ID || !sameRunID(q.RunID, priorRun) || q.State != "open" ||
+						q.Answer != nil || q.Decision != nil || args.Occurrence != "" && (q.Occurrence == nil || args.Occurrence != q.Occurrence.ID) {
+						return nil, nil
+					}
+				case ports.CommandAccept:
+					if args.Occurrence != "" {
+						decision := task.ProductDecision(row, priorRun)
+						if decision == nil || args.Occurrence != decision.ID {
+							return nil, nil
+						}
+					} else if args.Run == "" {
+						return nil, nil
+					}
+					if row.Summary.State != "completed" || row.Acceptance != nil || row.Product == nil || args.Product == nil ||
+						row.Product.ID != *args.Product || row.Product.Run.Task.ID != b.ID ||
+						row.Product.Run.RunID != *priorRun || args.Run != "" && args.Run != *priorRun || row.Product.Base != row.Spec.Base {
+						return nil, nil
+					}
+				}
 			}
 			return &ports.ControlReceipt{Task: b, RunID: priorRun, State: ports.EffectNotIssued}, nil
 		}
@@ -196,6 +233,12 @@ func (h *RuntimeHost) reconcileNodeEffect(ctx context.Context, b ports.TaskBindi
 	case ports.OpAnswer:
 		saved, err = h.reconcileNodeAnswer(ctx, b, actor, intent.Key, args, active, priorRun)
 	case ports.OpAccept:
+		if args.Run != "" && args.Product != nil {
+			if row.Product == nil || row.Product.ID != *args.Product || row.Product.Run.RunID != args.Run {
+				return nil, nil
+			}
+			args.Product = nil
+		}
 		if args.Occurrence == "" {
 			saved, err = reconcileNodeAcceptance(b, row, active, priorRun, args)
 		} else if rows, ok := h.App.Rows.(ports.DecisionRows); ok {
@@ -358,10 +401,22 @@ func (h *RuntimeHost) applyNodeEffect(ctx context.Context, b ports.TaskBinding, 
 		r.Binding.Task = b
 		return h.App.Runs.RecordRecovery(ctx, ports.RecoveryResolution{Run: r.Binding, Token: args.Token, Evidence: args.EvidenceSHA, Actor: actor})
 	case ports.OpAccept:
-		if b.Kind != ports.StandaloneTask || args.Product != nil && (args.Occurrence == "" || !contract.ValidProduct(*args.Product)) {
+		if b.Kind != ports.StandaloneTask || args.Product != nil && !contract.ValidProduct(*args.Product) {
 			return out, contract.Error(ports.ErrUsage, &b.ID)
 		}
-		out, err := h.App.AcceptStandalone(ctx, row, ports.AcceptRequest{Mutation: m, Note: []byte(args.Evidence), OccurrenceID: args.Occurrence, Actor: caller, ExpectedProduct: args.Product})
+		req := ports.AcceptRequest{Mutation: m, Note: []byte(args.Evidence), OccurrenceID: args.Occurrence, Actor: caller}
+		if args.Run != "" {
+			if args.Product == nil {
+				return out, contract.Error(ports.ErrUsage, &b.ID)
+			}
+			req.Binding = &ports.AcceptanceBinding{ProductID: *args.Product, RunID: args.Run}
+		} else if args.Product != nil {
+			if args.Occurrence == "" {
+				return out, contract.Error(ports.ErrUsage, &b.ID)
+			}
+			req.ExpectedProduct = args.Product
+		}
+		out, err := h.App.AcceptStandalone(ctx, row, req)
 		out.Task = b
 		return out, err
 	}

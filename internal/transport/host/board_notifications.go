@@ -6,6 +6,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/observer"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
@@ -19,6 +20,20 @@ func (l Layout) codexRouteReady(ctx context.Context, target string) bool {
 	}
 	ok, err := (codexNoticeSender{layout: l}).VerifyTarget(ctx, target)
 	return ok && err == nil
+}
+
+func (l Layout) originCompletionPolicy(a ports.Authorizer) func(context.Context, ports.Caller, ports.TaskID) (ports.RepoKey, time.Duration, error) {
+	return func(ctx context.Context, c ports.Caller, id ports.TaskID) (ports.RepoKey, time.Duration, error) {
+		scope, err := a.Authorize(ctx, ports.AuthorityRequest{Caller: c, Operation: ports.OpStatus, Task: &ports.TaskTarget{TaskID: id}})
+		if err != nil {
+			return "", 0, err
+		}
+		if scope.Task == nil || scope.Task.Repository.Key == "" {
+			return "", 0, contract.Error(ports.ErrBindingChanged, &id)
+		}
+		cfg, err := readSettings(l)
+		return scope.Task.Repository.Key, cfg.noticePolicy().CompletionTTL, err
+	}
 }
 
 func (l Layout) boardDeliveryMute(a ports.Authorizer) func(context.Context, ports.Caller, ports.TaskID, ports.BoardNoticeKind) (ports.ErrorCode, error) {

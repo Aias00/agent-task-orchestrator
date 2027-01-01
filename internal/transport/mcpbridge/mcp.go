@@ -26,6 +26,13 @@ import (
 
 var describeOperations = contract.Operations
 
+func serverOperations(gw *gateway.Gateway, cluster bool) ([]contract.OperationDescription, error) {
+	if gw.Backend.OpenTasks != nil {
+		return contract.DeploymentOperations(true)
+	}
+	return describeOperations(cluster, true)
+}
+
 // NewHTTP returns a Streamable HTTP handler with per-principal server instances.
 func NewHTTP(gw *gateway.Gateway, cfg auth.Config, cluster bool) (http.Handler, error) {
 	servers := map[ports.PrincipalID]*mcpsdk.Server{}
@@ -35,7 +42,7 @@ func NewHTTP(gw *gateway.Gateway, cfg auth.Config, cluster bool) (http.Handler, 
 		descriptions, ok := descriptionsCache[effectiveCluster]
 		if !ok {
 			var err error
-			descriptions, err = describeOperations(effectiveCluster, true)
+			descriptions, err = serverOperations(gw, effectiveCluster)
 			if err != nil {
 				return nil, fmt.Errorf("build MCP HTTP server for %q: load MCP operation schemas: %w", name, err)
 			}
@@ -86,7 +93,7 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 
 func configuredServer(gw *gateway.Gateway, principal auth.Principal, transport string, cluster, board bool, pinned *auth.Config) (*mcpsdk.Server, error) {
 	cluster = cluster || principal.Authority == ports.ClusterAuthority
-	descriptions, err := describeOperations(cluster, true)
+	descriptions, err := serverOperations(gw, cluster)
 	if err != nil {
 		return nil, fmt.Errorf("load MCP operation schemas: %w", err)
 	}
@@ -112,11 +119,11 @@ func configuredServerWithDescriptions(gw *gateway.Gateway, principal auth.Princi
 	allowedTools := make(map[string]ports.Operation)
 	hasResources := gw.ProjectResourceBackend() != nil
 	operations := catalog.ServerOperations(principal.Authority, gw.Backend.Automation != nil)
-	if principal.TaskSources != nil && board {
+	if board {
 		meta := operations[ports.OpExecutionBoard]
 		meta.MCPTool = "ato_execution_board"
 		operations[ports.OpExecutionBoard] = meta
-		schemas[ports.OpExecutionBoard] = catalog.SourceSchema(ports.OpExecutionBoard, nil)
+		schemas[ports.OpExecutionBoard] = catalog.ExecutionBoardSchema(principal.TaskSources != nil)
 	}
 	for op, meta := range operations {
 		_, workbench := catalog.WorkbenchFields[op]
@@ -192,7 +199,11 @@ func configuredServerWithDescriptions(gw *gateway.Gateway, principal auth.Princi
 						_ = extend(time.Now().Add(deadline))
 					}
 				}
-				return toolResult(gw.Call(ctx, caller, operation, args)), nil
+				result := gw.Call(ctx, caller, operation, args)
+				if !gw.ResponseCurrent(ctx) {
+					result = gateway.RevokedResponse(operation, args)
+				}
+				return toolResult(result), nil
 			}
 			ctx = ingress.WithEvidenceSection(ctx, operation, args["section"])
 			call, attempt := ingress.Start(ctx, gw.Backend.Ingress, caller, transport, operation)

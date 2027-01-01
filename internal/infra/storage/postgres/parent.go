@@ -102,10 +102,21 @@ func (s *Store) parentRequest(ctx context.Context, tx pgx.Tx, i ports.RequestInt
 func (s *Store) FindParentRequest(ctx context.Context, i ports.RequestIntent) (out *ports.ParentSnapshot, err error) {
 	err = s.tx(ctx, true, true, func(tx pgx.Tx) error {
 		p, e := s.parentRequest(ctx, tx, i)
-		if p != nil && e == nil {
-			out = &p.ParentSnapshot
+		if e != nil {
+			return e
 		}
-		return e
+		if p == nil {
+			doc, err := s.request(ctx, tx, i)
+			if err != nil {
+				return err
+			}
+			if doc != nil {
+				return record.Error(ports.ErrRequestConflict)
+			}
+			return nil
+		}
+		out = &p.ParentSnapshot
+		return nil
 	})
 	return
 }
@@ -153,6 +164,14 @@ func (s *Store) CreateParent(ctx context.Context, a ports.ParentAdmission) (out 
 			return e
 		}
 		slices.Sort(ids)
+		if e = lockParentNodes(ctx, tx, p.Definition.NodeRepositories); e != nil {
+			return e
+		}
+		for id := range p.Definition.NodeRepositories {
+			if e = s.verifyParentBinding(ctx, tx, p, id, ""); e != nil {
+				return e
+			}
+		}
 		for _, id := range ids {
 			if e = s.requestLock(ctx, tx, ports.RequestIntent{Operation: "task_identity", Key: ports.RequestKey(id)}); e != nil {
 				return e
@@ -174,6 +193,12 @@ func (s *Store) CreateParent(ctx context.Context, a ports.ParentAdmission) (out 
 			if _, e = tx.Exec(ctx, "INSERT INTO ato_cluster.workflow_tasks(task_id,workflow_id,name) VALUES($1,$2,$3)", child.Task.ID, p.Task.ID, child.Task.ChildName); e != nil {
 				return e
 			}
+		}
+		if e = record.BindParentRoute(p, func(query string, args ...any) error {
+			_, err := tx.Exec(ctx, record.PostgresNotificationSQL(query), args...)
+			return err
+		}); e != nil {
+			return e
 		}
 		if e = s.bindIngress(ctx, tx, p.Task, nil); e != nil {
 			return e
@@ -348,35 +373,38 @@ func (s *Store) verifyParentNode(ctx context.Context, tx pgx.Tx, p clusterParent
 	if node.Cluster != s.Cluster || node.Node != assigned || node.Instance == "" {
 		return record.Error(ports.ErrNodeIdentityMismatch)
 	}
+	return s.verifyParentBinding(ctx, tx, p.Parent, node.Node, node.Instance)
+}
+
+func (s *Store) verifyParentBinding(ctx context.Context, tx pgx.Tx, p record.Parent, id ports.NodeID, expected ports.InstanceID) error {
 	var instance *ports.InstanceID
 	var binding record.Object
-	if e = tx.QueryRow(ctx, "SELECT instance_id,binding FROM ato_cluster.nodes WHERE node_id=$1", node.Node).Scan(&instance, &binding); e != nil {
+	if e := tx.QueryRow(ctx, "SELECT instance_id,binding FROM ato_cluster.nodes WHERE node_id=$1", id).Scan(&instance, &binding); e != nil {
 		return e
 	}
-	if instance == nil || *instance != node.Instance {
+	if instance == nil || *instance == "" || expected != "" && *instance != expected {
 		return record.Error(ports.ErrNodeIdentityMismatch)
 	}
-	if s.NodeTokenSHA != "" {
+	if expected != "" && s.NodeTokenSHA != "" {
 		var token ports.SHA256
-		if e = tx.QueryRow(ctx, `SELECT COALESCE(policy->'nodes'->$1::text->>'token_sha256','')
-			FROM ato_cluster.meta WHERE singleton`, node.Node).Scan(&token); e != nil {
+		if e := tx.QueryRow(ctx, `SELECT COALESCE(policy->'nodes'->$1::text->>'token_sha256','')
+			FROM ato_cluster.meta WHERE singleton`, id).Scan(&token); e != nil {
 			return e
 		}
 		if subtle.ConstantTimeCompare([]byte(token), []byte(s.NodeTokenSHA)) != 1 {
 			return record.Error(ports.ErrForbidden)
 		}
 	}
-	spec := record.Get[record.Object](record.Object{"spec": p.SpecDoc}, "spec")
-	capabilities := record.Get[map[ports.NodeID]record.Object](spec, "capabilities")
-	if frozenInstance := record.Get[ports.InstanceID](capabilities[node.Node], "instance_id"); frozenInstance != "" && frozenInstance != node.Instance {
+	if frozenInstance := p.Instances[id]; frozenInstance != "" && frozenInstance != *instance {
 		return record.Error(ports.ErrNodeIdentityMismatch)
 	}
-	frozen := record.Get[map[ports.NodeID]nodeRepository](spec, "bindings")
-	pinned, ok := frozen[node.Node]
-	alias := record.Get[string](spec, "repo_alias")
-	current := record.Get[nodeRepository](binding, alias)
-	if !ok || current != pinned || pinned.Root == "" || pinned.Key == "" {
+	pinned, ok := p.Definition.NodeRepositories[id]
+	current := record.Get[nodeRepository](binding, string(pinned.Alias))
+	if !ok || current.Root != pinned.Root || current.Key != pinned.Key || pinned.Root == "" || pinned.Key == "" {
 		return record.Error(ports.ErrBindingChanged)
+	}
+	if current.Owner != "" && expected == "" {
+		return requireParentGrant(ctx, tx, p.Task.Owner, id, pinned.Alias)
 	}
 	return nil
 }
@@ -463,6 +491,9 @@ func (s *Store) writeTransition(ctx context.Context, m ports.ParentTransition, m
 		f := ports.ParentFence{ParentID: m.Before.Task.ID, ControlEpoch: m.Before.Epoch, Fence: m.Lease.Epoch, Owner: m.Lease.Owner}
 		p, e := s.parentFence(ctx, tx, f, true)
 		if e != nil {
+			return e
+		}
+		if e = s.checkParentEffect(ctx, tx, p, m.Command); e != nil {
 			return e
 		}
 		state, additions, e = p.GraphTransition(s.Codec, m, ports.ErrBusy, ports.ErrStaleRequest, member.Intent())
@@ -657,6 +688,9 @@ func (s *Store) WithParentFence(ctx context.Context, f ports.ParentFence, node p
 	return s.tx(ctx, false, true, func(tx pgx.Tx) error {
 		p, e := s.parentFence(ctx, tx, f, allowStop)
 		if e != nil {
+			return e
+		}
+		if e = s.checkParentEffect(ctx, tx, p, f.Effect); e != nil {
 			return e
 		}
 		if e = s.verifyParentNode(ctx, tx, p, f.ChildName, node); e != nil {

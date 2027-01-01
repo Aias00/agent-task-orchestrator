@@ -134,10 +134,7 @@ func (s Service) Lifecycle(ctx context.Context, c ports.Caller, q ports.Lifecycl
 	if scope.Task == nil || scope.Task.ID != q.TaskID {
 		return ports.LifecycleView{}, contract.Error(ports.ErrNotFound, nil)
 	}
-	store, ok := s.Authority.(clusterLifecycleReader)
-	if !ok {
-		return ports.LifecycleView{}, contract.Error(ports.ErrUnsupportedCapability, nil)
-	}
+	store, streams := s.Authority.(clusterLifecycleReader)
 	b := *scope.Task
 	var p *ports.ParentSnapshot
 	var ch *ports.ChildSnapshot
@@ -173,6 +170,9 @@ func (s Service) Lifecycle(ctx context.Context, c ports.Caller, q ports.Lifecycl
 				out.RunID = snapshot.Execution.Run
 			}
 		}
+	}
+	if !streams {
+		return s.journalLifecycle(ctx, c, q, out, b, p)
 	}
 	if p == nil && (q.Source == "" || q.Source == "controller") {
 		page, err := store.LifecycleParent(ctx, b.ID, "", q.RunID, q.Cursor, q.Limit)
@@ -249,6 +249,78 @@ func (s Service) Lifecycle(ctx context.Context, c ports.Caller, q ports.Lifecycl
 	return out, nil
 }
 
+// A host-local controller has a command journal but no replicated stream
+// collector. Resolve the target at the authority first, then read the original
+// site's evidence through the same fenced RPC as a structured trace.
+func (s Service) journalLifecycle(ctx context.Context, c ports.Caller, q ports.LifecycleRequest, view ports.LifecycleView, b ports.TaskBinding, p *ports.ParentSnapshot) (ports.LifecycleView, error) {
+	if err := record.ValidateLifecyclePage(q.Cursor, q.Limit); err != nil {
+		return view, err
+	}
+	switch q.Source {
+	case "", "controller", "commands", "ingress", "receipts", "dag", "runtime", "streams":
+	default:
+		return view, contract.Error(ports.ErrNotFound, nil)
+	}
+	if q.Source == "dag" && p == nil || q.Source == "controller" && p != nil {
+		return view, contract.Error(ports.ErrNotFound, nil)
+	}
+	if p != nil && (q.Source == "" || q.Source == "dag") {
+		if history, ok := s.Authority.(interface {
+			MigratedDAGHistory(context.Context, ports.TaskID, ports.TaskID, *ports.RunID, int64, int) (ports.LifecyclePage, bool, error)
+		}); ok {
+			var member ports.TaskID
+			if b.Kind != ports.ParentTask {
+				member = b.ID
+			}
+			page, found, err := history.MigratedDAGHistory(ctx, p.Task.ID, member, q.RunID, q.Cursor, q.Limit)
+			if err != nil {
+				return view, err
+			}
+			if found {
+				view.Sources["dag"] = page
+				if q.Source == "dag" {
+					return view, nil
+				}
+			}
+		}
+	}
+	if q.Source == "" || q.Source == "commands" || q.Source == "controller" || q.Source == "dag" {
+		page, err := s.lifecycleCommands(ctx, b, p, q)
+		if err != nil {
+			return view, err
+		}
+		view.Sources["commands"] = page
+	}
+	if b.Kind == ports.ParentTask || q.Source != "" && q.Source != "runtime" {
+		return view, nil
+	}
+	cursor := ports.EventID(q.Cursor)
+	limit := min(q.Limit, contract.TracePageLimit)
+	observed, err := s.Trace(ctx, c, ports.TraceRequest{Target: ports.TaskTarget{TaskID: b.ID}, Cursor: &cursor, Limit: &limit})
+	if err != nil {
+		if q.Source != "" || !missing(err) && !ports.Is(err, ports.ErrNodeUnavailable) && !ports.Is(err, ports.ErrNodeTimeout) {
+			return view, err
+		}
+		view.RuntimeEvidence = "not_reported"
+		return view, nil
+	}
+	page := ports.LifecyclePage{Entries: []ports.LifecycleEntry{}}
+	if observed.NextCursor != nil {
+		page.Next = new(int64(*observed.NextCursor))
+	}
+	for _, event := range observed.Events {
+		if q.RunID != nil && !ports.Equal(q.RunID, event.Ref.RunID) {
+			continue
+		}
+		kind, facts := record.LifecycleFacts(event.Kind, string(event.Detail))
+		page.Entries = append(page.Entries, ports.LifecycleEntry{TaskID: b.ID, RunID: event.Ref.RunID, At: event.OccurredAt,
+			Cursor: int64(event.Ref.ID), EventID: fmt.Sprintf("runtime:%d", event.Ref.ID), Kind: kind, Facts: facts})
+	}
+	view.Sources["runtime"] = page
+	view.RuntimeEvidence = "observed"
+	return view, nil
+}
+
 func (s Service) lifecycleCommands(ctx context.Context, b ports.TaskBinding, p *ports.ParentSnapshot, q ports.LifecycleRequest) (out ports.LifecyclePage, err error) {
 	out.Entries = []ports.LifecycleEntry{}
 	page := ports.InputPage{Cursor: &q.Cursor, Limit: &q.Limit}
@@ -259,7 +331,18 @@ func (s Service) lifecycleCommands(ctx context.Context, b ports.TaskBinding, p *
 		}
 		out.Next = rows.NextCursor
 		for _, cmd := range rows.Items {
-			out.Entries = append(out.Entries, ports.LifecycleEntry{Cursor: cmd.Sequence, EventID: string(cmd.ID),
+			var submission struct {
+				Data struct {
+					Run *ports.RunID `json:"run_id"`
+				} `json:"data"`
+			}
+			if len(cmd.Result) > 0 && json.Unmarshal(cmd.Result, &submission) != nil {
+				return out, contract.Error(ports.ErrInvalidEvidence, &b.ID)
+			}
+			if q.RunID != nil && !ports.Equal(q.RunID, submission.Data.Run) {
+				continue
+			}
+			out.Entries = append(out.Entries, ports.LifecycleEntry{RunID: submission.Data.Run, Cursor: cmd.Sequence, EventID: string(cmd.ID),
 				TaskID: b.ID, CommandID: cmd.ID, Kind: string(cmd.Kind), State: string(cmd.State), At: cmd.CreatedAt,
 				Facts: map[string]any{"control_version": cmd.Version}})
 		}
@@ -282,7 +365,7 @@ func (s Service) lifecycleCommands(ctx context.Context, b ports.TaskBinding, p *
 				}
 			}
 		}
-		if b.Kind != ports.ParentTask && id != b.ID {
+		if b.Kind != ports.ParentTask && id != b.ID || q.RunID != nil && !ports.Equal(q.RunID, cmd.Target.RunID) {
 			continue
 		}
 		out.Entries = append(out.Entries, ports.LifecycleEntry{Cursor: cmd.Sequence, EventID: string(cmd.ID),
@@ -293,7 +376,9 @@ func (s Service) lifecycleCommands(ctx context.Context, b ports.TaskBinding, p *
 }
 
 func (s Service) LifecycleTask(ctx context.Context, c ports.Caller, run ports.RunID) (ports.TaskID, error) {
-	store, ok := s.Authority.(clusterLifecycleReader)
+	store, ok := s.Authority.(interface {
+		LifecycleRunTask(context.Context, ports.RunID) (ports.TaskID, error)
+	})
 	if !ok {
 		return "", contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
@@ -316,7 +401,9 @@ func (s Service) ResolveIngress(ctx context.Context, caller ports.Caller, a port
 	if _, err := s.authorize(ctx, caller, ports.OpTrace, &ports.TaskTarget{TaskID: a.TaskID}, nil, nil); err != nil {
 		return a, err
 	}
-	if store, ok := s.Authority.(clusterLifecycleReader); ok {
+	if store, ok := s.Authority.(interface {
+		LifecycleCommandRun(context.Context, ports.TaskID, ports.CommandID) (ports.RunID, error)
+	}); ok {
 		run, err := store.LifecycleCommandRun(ctx, a.TaskID, a.CommandID)
 		if err != nil {
 			return a, err

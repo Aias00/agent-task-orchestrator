@@ -20,9 +20,10 @@ import (
 
 // RuntimeHost adapts local application and storage for cluster.ExecutionHost.
 type RuntimeHost struct {
-	App     *application.Local
-	Queries *LocalQueries
-	Node    *ports.NodeBinding
+	App      *application.Local
+	Queries  *LocalQueries
+	Node     *ports.NodeBinding
+	Embedded bool
 }
 
 var _ cluster.ExecutionHost = (*RuntimeHost)(nil)
@@ -394,7 +395,7 @@ func (h *RuntimeHost) Finalize(ctx context.Context, row ports.TaskRecord, fence 
 	if !ok || h.Node == nil {
 		return contract.Error(ports.ErrHostFinalizationPending, &row.Summary.Task.ID)
 	}
-	return executor.FinalizeNode(ctx, row, *h.Node, fence)
+	return executor.FinalizeNode(ctx, row, *h.Node, h.Embedded, fence)
 }
 
 // NewLauncher builds the durable child-process launcher used by local admission.

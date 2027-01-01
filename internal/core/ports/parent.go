@@ -291,6 +291,7 @@ type ParentAdmission struct {
 }
 
 type ParentTransition struct {
+	Command     CommandID
 	GraphChange bool
 	Before      ParentSnapshot
 	After       ParentSnapshot

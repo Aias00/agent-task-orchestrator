@@ -2,6 +2,32 @@
 
 ## Commands
 
+On a new desktop the first ordinary run enrolls `local` in SQLite. Use a
+checkout path on this host or an alias granted at the selected site. Keep
+the returned `data.task_id` for the entire lifecycle. A node filter on the
+Workbench or in `list` affects only the query. Retry an interrupted submission
+with the same principal, key, spec, repository and node. For an optional
+preview on a completely empty desktop, run `ato system initialize --target local --confirm`
+before `ato project validate --repo . --spec task.json`. Existing installations
+follow the [inventory and cutover procedure](zh/single-control-migration.md).
+
+```sh
+ato run --repo . --spec task.json
+ato nodes
+ato run --node east --repo @demo --spec task.json --request-id "$SUBMIT_KEY"
+ato list --node east --limit 10
+ato list
+ato status TASK_ID
+ato inbox --aggregate
+```
+
+After enrollment the same deployment answers the ordinary commands, REST,
+MCP and the default Workbench. Use `GET /api/v1/tasks/TASK_ID` and
+`ato_status` with `task_id` to inspect the returned task. For a separate
+controller, append the deployment's `--config FILE` and explicitly select the
+authorized site at submission. Only a trusted in-process binding supplies a
+local default. [Node setup and grants](sqlite-controller.md)
+
 | Command | Description |
 | --- | --- |
 | `ato web [--task-id ID [--child-task-id ID] [--run-id ID]] [--print-url]` | [Open the Workbench or a specific task](#open-a-workbench-task) in the default browser on macOS or Linux. Use `--print-url` in a terminal without a desktop. |
@@ -10,11 +36,11 @@
 | `ato serve`, `ato cluster serve`, `ato node serve` with `--config FILE --uds ABSOLUTE_PATH` | HTTP over a private Unix socket, exclusive with TCP/TLS options. [Colocated Apache example](colocated-http.md) |
 | `ato mcp --stdio --config FILE` | Official SDK MCP over local stdio using the host-configured principal |
 | `ato run --repo PATH --spec FILE [--request-id KEY] [--foreground]` | Submit a standalone task or a parent with children. Foreground is for standalone tasks |
-| `ato run --repo PATH --spec FILE --after TASK_ID [--request-id KEY]` | Queue a standalone task behind another local standalone task in the same Git repository |
+| `ato run --repo PATH --spec FILE --after TASK_ID [--request-id KEY]` | [Existing standalone installations](#standalone-queue-and-replacement) can queue a task behind another task in the same Git repository |
 | `ato guest-test -- COMMAND [ARG ...]` | Run tests from the current Git worktree in a configured [macOS test VM](macos-guest-test.md) |
 | `ato list [--repo PATH] [--parent-task-id ID] [--cursor ID] [--limit N]` | Page through authorized tasks or one parent's children |
-| `ato list --source ID`, `ato status SOURCE:TASK_ID` | [Read configured task sources](unified-sources.md) · [Workbench and deployment choices](unified-sources.md#choose-a-deployment) |
-| `ato nodes`, `ato run --node SOURCE:NODE` | [Select a controller and execution node](unified-sources.md#dispatch-and-controls) |
+| `ato status SOURCE:TASK_ID`, `ato list --source ID` | [Compatibility selectors for older links and independent deployments](unified-sources.md) |
+| `ato nodes`, `ato run --node NODE --repo @ALIAS --spec FILE` | List authorized sites or select one for this submission. [Placement and recovery](sqlite-controller.md#ordinary-task-commands) |
 | `ato brief [--repo .] [--expand]` | Read the prioritized local task brief. [Task brief](task-brief.md) |
 | `ato status TASK_ID [--check-history]` | Inspect task state, execution, per-criterion evidence, latest checks, review, product, notifications, and watchdog. Add check history to inspect individual rounds. |
 | `ato status TASK_ID --since EVENT_ID [--limit N]` | Replay local task changes after a sequence cursor. [Task brief](task-brief.md#follow-one-task) |
@@ -54,8 +80,11 @@ manifest, history, spec, execution, checks, diff, reviews or trace. Use the chil
 `--child-task-id` on the parent to select the execution. `ato resolve TASK_ID
 --commit SHA` records a retained integration conflict resolution.
 
-Use `ato cluster validate` and `ato cluster submit` for the shared cluster, plus
-`ato cluster status/list/stop/resume/inbox/answer/accept/resolve/evidence`.
+Existing automation can keep `ato cluster validate`, `ato cluster submit` and
+`ato cluster status/list/stop/resume/inbox/answer/accept/resolve/evidence`
+with its pinned configuration. A failed explicit controller lookup terminates
+that request. Historical source-qualified links require their original mapping,
+and conflicting selectors fail closed. [Compatibility rules](unified-sources.md)
 [Parent submissions and control examples](parent-child-tasks.md) cover both backends.
 
 
@@ -179,6 +208,15 @@ receipts. A checkout that changes after its archive was prepared is kept
 alongside the existing receipt. The preview also shows completed receipts.
 Cleanup of a current generation supersedes resuming that parent's existing
 checkouts.
+
+### Standalone queue and replacement
+
+The following two procedures describe the original standalone ledger. The
+embedded desktop currently rejects `--after` and `--retry-from-*` during
+admission. Check these workflows on a disposable copy before a cutover.
+The [migration inventory](zh/single-control-migration.md) reports pending
+follow-ups as `queued_followup`. Keep the original scheduler in charge until
+that queue has settled and the history has been reconciled.
 
 An `--after` submission freezes its own spec and base at submission. The local
 Observer admits it after the predecessor has verified and settled, and after

@@ -29,6 +29,11 @@ func TestUpgradePreflightPinsReviewedRequest(t *testing.T) {
 		}
 		return out.String()
 	}
+	// This test exercises closeout of pre-enrollment requests. Construct a
+	// real legacy installation rather than creating a new deployment.
+	if _, err := host.Maintenance(t.Context(), host.LayoutFromEnv(), "initialize", "local"); err != nil {
+		t.Fatal(err)
+	}
 	call(true, "system", "initialize", "--target", "local", "--confirm")
 	layout := host.LayoutFromEnv()
 	// An unrelated parent awaiting review must not require a stop, including

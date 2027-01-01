@@ -42,6 +42,10 @@ func (p *Projector) TaskSummary(t ports.TaskSummary) map[string]any {
 		"updated_at": publicTime(&t.Updated),
 		"reason":     nullableBlocker(t.Blocker),
 	}
+	if t.Task.Node != nil {
+		out["execution_node_id"] = string(t.Task.Node.Node)
+		out["backend"] = "cluster"
+	}
 	if t.Task.Kind != "" && t.Task.Kind != ports.StandaloneTask {
 		applyPublicIdentity(out, t.Task)
 	}
@@ -86,6 +90,8 @@ func (p *Projector) InboxPageWithTotal(page ports.Page[ports.Question], total *i
 	}
 	if page.InboxTask != nil {
 		out["task_id"] = *page.InboxTask
+	}
+	if page.InboxTask != nil || len(page.Unavailable) != 0 {
 		unavailable := page.Unavailable
 		if unavailable == nil {
 			unavailable = []ports.InboxUnavailable{}

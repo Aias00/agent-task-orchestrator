@@ -24,7 +24,8 @@ type clusterRow struct {
 
 const taskSelect = `SELECT t.task_id,t.node_id,n.instance_id,t.repo,t.local_task_id,t.reserved,t.status,t.desired,
 	t.control_version,t.base_commit,t.spec_sha256,t.raw_spec,t.frozen,t.owner_id,t.epoch,t.lease_until,t.snapshot,t.observed_at,t.error,
-	t.input_publish_run,t.updated_at,n.binding,t.created_at,t.task_updated_at
+	t.input_publish_run,t.updated_at,n.binding,t.created_at,t.task_updated_at,
+	coalesce((SELECT c.principal FROM ato_cluster.commands c WHERE c.task_id=t.task_id AND c.kind='submit' ORDER BY c.seq LIMIT 1),'')
 	FROM ato_cluster.tasks t JOIN ato_cluster.nodes n ON n.node_id=t.node_id`
 
 func (s *Store) scanTask(row pgx.Row) (clusterRow, error) {
@@ -35,7 +36,7 @@ func (s *Store) scanTask(row pgx.Row) (clusterRow, error) {
 	var binding json.RawMessage
 	err := row.Scan(&t.Task.ID, &t.Placement.Node.Node, &t.boundNode, &t.Placement.Repo, &t.Placement.LocalTaskID, &t.Placement.Reserved,
 		&t.Status, &t.Desired, &t.Version, &t.Spec.Base, &t.Spec.Digest, &t.RawSpec, &t.frozen, &owner, &epoch, &until,
-		&t.snapshot, &t.ObservedAt, &t.Fault, &t.PublishRun, &t.updated, &binding, &t.Lifecycle.CreatedAt, &t.Lifecycle.UpdatedAt)
+		&t.snapshot, &t.ObservedAt, &t.Fault, &t.PublishRun, &t.updated, &binding, &t.Lifecycle.CreatedAt, &t.Lifecycle.UpdatedAt, &t.Task.Owner)
 	if err != nil {
 		return t, err
 	}
@@ -213,6 +214,17 @@ func (s *Store) replay(ctx context.Context, tx pgx.Tx, i ports.RequestIntent, da
 
 func (s *Store) FindClusterRequest(ctx context.Context, i ports.RequestIntent) (out *ports.AdmissionReceipt, err error) {
 	err = s.tx(ctx, true, true, func(tx pgx.Tx) error {
+		// Workflows retain submit keys in their original rows. A cross-kind
+		// conflict is final even when the newly requested node is offline.
+		if i.Operation == ports.OpSubmit {
+			p, err := s.parentRequest(ctx, tx, i)
+			if err != nil {
+				return err
+			}
+			if p != nil {
+				return record.Error(ports.ErrRequestConflict)
+			}
+		}
 		doc, e := s.request(ctx, tx, i)
 		if e != nil || doc == nil {
 			return e
@@ -302,7 +314,8 @@ func (s *Store) admitTask(ctx context.Context, tx pgx.Tx, a ports.ClusterAdmissi
 			return empty, nil, record.Error(ports.ErrStateCorrupt)
 		}
 		r, ok := repos[f.Placement.Repo]
-		if !ok || r.Root != f.Spec.Repo.Root || r.Key != f.Spec.Repo.Key {
+		if !ok || r.Root != f.Spec.Repo.Root || r.Key != f.Spec.Repo.Key || f.Spec.Repo.Alias != f.Placement.Repo ||
+			f.Task.Repository != f.Spec.Repo || f.Task.Node != nil && *f.Task.Node != f.Placement.Node {
 			return empty, nil, record.Error(ports.ErrBindingChanged)
 		}
 		if r.Owner != "" {
@@ -338,6 +351,8 @@ func (s *Store) admitTask(ctx context.Context, tx pgx.Tx, a ports.ClusterAdmissi
 			return empty, nil, e
 		}
 		t, e := s.task(ctx, tx, f.Task.ID, true)
+		// The submit command is inserted later in the same transaction.
+		t.Task.Owner = a.Request.Caller.Principal
 		return t, payload, e
 	}
 	t, e := s.task(ctx, tx, a.Task.ID, false)
@@ -450,7 +465,7 @@ func (s *Store) admitTask(ctx context.Context, tx pgx.Tx, a ports.ClusterAdmissi
 		}
 		var snapshot observed
 		if t.Placement.Reserved || p != nil || (t.Status != "stopped" && t.Status != "blocked" && t.Status != "waiting_input") ||
-			json.Unmarshal(t.snapshot, &snapshot) != nil || snapshot.Execution.State != "idle" || (len(snapshot.Pending) != 0 && string(snapshot.Pending) != "null" && string(snapshot.Pending) != "[]") {
+			json.Unmarshal(t.snapshot, &snapshot) != nil || !snapshot.Resumable() {
 			return empty, nil, record.Error(ports.ErrNotResumable)
 		}
 		if expected != nil {
@@ -475,23 +490,25 @@ func (s *Store) admitTask(ctx context.Context, tx pgx.Tx, a ports.ClusterAdmissi
 			return empty, nil, e
 		}
 	case ports.CommandStop:
+		var snapshot observed
+		if t.Status == "completed" && !t.Placement.Reserved && t.Desired == "run" &&
+			json.Unmarshal(t.snapshot, &snapshot) == nil && snapshot.CompletedRun() {
+			return t, payload, nil
+		}
 		// An automatic push may already have reached the remote. Keep its
 		// publishing run eligible for reconciliation under the next lease.
 		if t.PublishRun != nil && t.Spec.PushEnabled() {
 			return empty, nil, record.Error(ports.ErrBusy)
 		}
 		t.Version++
+		t.Status = "stop_requested"
 		if _, e = tx.Exec(ctx, `UPDATE ato_cluster.tasks SET desired='stop',control_version=$1,status='stop_requested',updated_at=clock_timestamp() WHERE task_id=$2`, t.Version, t.Task.ID); e != nil {
 			return empty, nil, e
 		}
-		_, e = tx.Exec(ctx, `UPDATE ato_cluster.commands SET state='superseded' WHERE task_id=$1 AND kind IN ('submit','resume','stop') AND state IN ('pending','dispatch_unknown')`, t.Task.ID)
-		if e != nil {
-			return empty, nil, e
-		}
-		// An in-flight maintenance command may already have a host effect.
-		// The new version fences execution while reconciliation retains it.
+		// Unknown effects retain their journal identity across STOP. Only
+		// commands still waiting for their first dispatch can be superseded.
 		_, e = tx.Exec(ctx, `UPDATE ato_cluster.commands SET state='superseded' WHERE task_id=$1
-			AND kind IN ('recheck','cleanup','ask','set_reviewer') AND state='pending'`, t.Task.ID)
+			AND kind IN ('submit','resume','stop','recover','recheck','cleanup','ask','set_reviewer') AND state='pending'`, t.Task.ID)
 	case ports.CommandAnswer, ports.CommandAccept, ports.CommandRecover, ports.CommandCleanup, ports.CommandAsk, ports.CommandSetReviewer:
 	default:
 		return empty, nil, record.Error(ports.ErrUsage)
@@ -533,6 +550,9 @@ func (s *Store) AdmitCommand(ctx context.Context, a ports.ClusterAdmission) (out
 		if e != nil {
 			return e
 		}
+		if e = s.checkTaskCommand(ctx, tx, t.ClusterTask, ports.CommandRecord{Kind: a.Kind, Principal: a.Request.Caller.Principal}); e != nil {
+			return e
+		}
 		cmd, e := s.insertCommand(ctx, tx, t, a.Kind, a.Request.Caller.Principal, payload)
 		if e != nil {
 			return e
@@ -546,13 +566,19 @@ func (s *Store) AdmitCommand(ctx context.Context, a ports.ClusterAdmission) (out
 			return e
 		}
 		result, e := record.JSON(map[string]any{"task_id": t.Task.ID, "command_id": cmd.ID, "operation": cmd.Kind, "role": "standalone", "backend": "cluster",
-			"parent_task_id": nil, "execution_node_id": t.Placement.Node.Node, "dispatch": "pending", "cluster_id": s.Cluster, "node_id": t.Placement.Node.Node,
+			"parent_task_id": nil, "execution_node_id": t.Placement.Node.Node, "dispatch": cmd.State, "cluster_id": s.Cluster, "node_id": t.Placement.Node.Node,
 			"local_task_id": t.Placement.LocalTaskID, "base_commit": t.Spec.Base, "execution_id": execution, "spec_sha256": t.Spec.Digest,
 			"effective": effective})
 		if e != nil {
 			return e
 		}
 		if e = s.saveRequest(ctx, tx, a.Request, result); e != nil {
+			return e
+		}
+		if e = record.BindSubmissionRoute(a, func(query string, args ...any) error {
+			_, err := tx.Exec(ctx, record.PostgresNotificationSQL(query), args...)
+			return err
+		}); e != nil {
 			return e
 		}
 		if err := s.bindIngress(ctx, tx, t.Task, &cmd.ID); err != nil {
@@ -583,7 +609,7 @@ func (s *Store) AdmitCommand(ctx context.Context, a ports.ClusterAdmission) (out
 
 func pending(ctx context.Context, tx pgx.Tx, id ports.TaskID) (*ports.CommandRecord, error) {
 	c, e := scanCommand(tx.QueryRow(ctx, "SELECT "+commandFields+` FROM ato_cluster.commands WHERE task_id=$1
-		AND state IN ('pending','dispatch_unknown') ORDER BY (kind='stop') DESC,seq LIMIT 1`, id))
+		AND state IN ('pending','dispatch_unknown') ORDER BY (kind='stop') DESC,(state='dispatch_unknown') DESC,seq LIMIT 1`, id))
 	if errors.Is(e, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -643,8 +669,17 @@ func (s *Store) insertCommand(ctx context.Context, tx pgx.Tx, t clusterRow, kind
 	if e != nil {
 		return ports.CommandRecord{}, e
 	}
-	cmd, e := scanCommand(tx.QueryRow(ctx, `INSERT INTO ato_cluster.commands(command_id,task_id,kind,principal,version,payload,digest)
-			VALUES($1,$2,$3,$4,$5,$6::jsonb,$7) RETURNING `+commandFields, id, t.Task.ID, kind, principal, t.Version, string(payload), record.Digest(canonical)))
+	state := ports.CommandPending
+	var receipt ports.JSONDocument
+	if kind == ports.CommandStop && t.Status == "completed" {
+		state = ports.CommandAcknowledged
+		receipt, e = record.StopAcknowledgement(t.Placement.LocalTaskID)
+		if e != nil {
+			return ports.CommandRecord{}, e
+		}
+	}
+	cmd, e := scanCommand(tx.QueryRow(ctx, `INSERT INTO ato_cluster.commands(command_id,task_id,kind,principal,version,payload,digest,state,result)
+            VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9::jsonb) RETURNING `+commandFields, id, t.Task.ID, kind, principal, t.Version, string(payload), record.Digest(canonical), state, record.Value(receipt)))
 	if e != nil {
 		return ports.CommandRecord{}, e
 	}

@@ -69,6 +69,115 @@ func boolArgumentFlag(fs *flag.FlagSet, args map[string]any, name, usage string)
 	})
 }
 
+// The ordinary command tree accepts the deployment's existing controller
+// file. Detect it before desktop initialization, including on node/config
+// failures. An explicitly selected deployment is never retried locally.
+func controllerArgs(argv []string) ([]string, bool) {
+	if len(argv) < 2 {
+		return nil, false
+	}
+	action, rest := argv[0], argv[1:]
+	if action == "cluster" || action == "node" {
+		return nil, false
+	}
+	if action == "project" || action == "agent" {
+		action, rest = rest[0], rest[1:]
+	}
+	if len(rest) == 0 {
+		return nil, false
+	}
+	switch action {
+	case "run":
+		action = "submit"
+	case "reviewer":
+		action = "set-reviewer"
+	}
+	op := mapCommand(action)
+	if _, ok := catalog.LocalOperations[op]; !ok && action != "mcp" && action != "serve" {
+		return nil, false
+	}
+	var path string
+	var selected bool
+	for i, arg := range rest {
+		key, value, assigned := strings.Cut(arg, "=")
+		if key == "--config" || key == "-config" {
+			if !assigned && i+1 < len(rest) {
+				value = rest[i+1]
+			}
+			if selected || value == "" {
+				return []string{action, "--config="}, true
+			}
+			selected, path = true, value
+		}
+	}
+	if path == "" {
+		return nil, false
+	}
+	// Standalone listener files and status --config already use this flag.
+	// File classification never infers an endpoint from a repository path.
+	if action == "status" || action == "serve" || action == "mcp" {
+		var fields map[string]any
+		if readConfig(path, &fields) != nil || fields["cluster_id"] == nil {
+			return nil, false
+		}
+	}
+	out := []string{action}
+	if len(rest) != 0 && contract.ValidID(rest[0], "task") {
+		out = append(out, "--task-id", rest[0])
+		rest = rest[1:]
+	}
+	return append(out, rest...), true
+}
+
+// Qualified historical controller invocations keep their original policy.
+// Without a file, only task verbs are aliases of this enrolled deployment.
+func runDeploymentAlias(ctx context.Context, opts Options, op ports.Operation, args map[string]any, argv []string, overview, internal bool) int {
+	if _, ok := catalog.LocalOperations[op]; !ok || opts.Gateway.Backend.OpenTasks == nil && !host.LayoutFromEnv().Embedded() || internal {
+		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+	}
+	if opts.Host == nil {
+		s, err := host.Bootstrap(ctx)
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		defer s.Close()
+		opts.Host, opts.Gateway = s, s.Gateway
+	}
+	if opts.Gateway.Backend.OpenTasks == nil {
+		return emit(opts, envelope.Fail(ports.ErrClusterUnavailable, "", nil))
+	}
+	if op == ports.OpTrace {
+		return traceFlags(ctx, opts, argv)
+	}
+	if path, ok := args["spec"].(string); ok {
+		if op != ports.OpSubmit && op != ports.OpValidate {
+			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+		}
+		verb := "validate"
+		if op == ports.OpSubmit {
+			verb = "submit"
+		}
+		fields := []string{"--spec", path}
+		for _, key := range []string{"node", "repo", "request_id"} {
+			if v, ok := args[key].(string); ok {
+				if key == "repo" && !strings.HasPrefix(v, "@") {
+					v = "@" + v
+				}
+				fields = append(fields, "--"+strings.ReplaceAll(key, "_", "-"), v)
+				delete(args, key)
+			}
+		}
+		if len(args) != 1 {
+			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+		}
+		return localSpec(ctx, opts, fields, verb == "submit")
+	}
+	if overview {
+		args["overview"] = true
+	}
+	return emitTaskStatus(opts, opts.Gateway.Call(ctx, auth.LocalCaller(), op, args), overview, true)
+}
+
 func runCluster(ctx context.Context, opts Options, argv []string) int {
 	if len(argv) == 0 {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
@@ -83,7 +192,8 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	}
 	fs := flag.NewFlagSet("cluster "+action, flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
-	config := fs.String("config", "", "")
+	var config string
+	controlSelector(fs, "config", "controller file", &config)
 	address := fs.String("host", "127.0.0.1", "")
 	port := fs.String("port", "8788", "")
 	cert := fs.String("tls-cert", "", "")
@@ -131,7 +241,13 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		"kind", "question", "reason", "continuation", "purpose_ref", "model", "effort", "evidence",
 		"trace_version", "event_id", "attempt", "page_cursor", "source_instance", "check_id", "wait_seconds", "withdraw_input_id", "supersedes_input_id"} {
 		name := name
-		fs.Func(strings.ReplaceAll(name, "_", "-"), "", func(v string) error { args[name] = v; return nil })
+		fs.Func(strings.ReplaceAll(name, "_", "-"), "", func(v string) error {
+			if args[name] != nil {
+				return contract.Error(ports.ErrUsage, nil)
+			}
+			args[name] = v
+			return nil
+		})
 	}
 	workerVersionFlags(fs, op, args, true)
 	if op == ports.OpRepositoryProvision {
@@ -162,11 +278,20 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	for _, name := range []string{"check_history", "stat", "checks_only", "details"} {
 		boolArgumentFlag(fs, args, name, "")
 	}
+	if op == ports.OpSetReviewer {
+		fs.Func("reviewer-id", "reviewer member ID", func(value string) error {
+			if args["member_id"] != nil {
+				return contract.Error(ports.ErrUsage, nil)
+			}
+			args["member_id"] = value
+			return nil
+		})
+	}
 	if op == ports.OpLand {
 		boolArgumentFlag(fs, args, "force_review", "Land a stopped or blocked product with passing command checks")
 		boolArgumentFlag(fs, args, "push", "Push the landed branch to origin")
 	}
-	if fs.Parse(argv[1:]) != nil || *config == "" ||
+	if fs.Parse(argv[1:]) != nil ||
 		action == "successor" && (fs.NArg() != 2 || fs.NFlag() != 1) ||
 		action != "successor" && fs.NArg() != 0 ||
 		*parentNotices && action != "scheduler" {
@@ -190,7 +315,18 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	if aggregate {
 		op = ports.OpActionItems
 	}
-	cfg, err := loadController(ctx, *config)
+	if config == "" {
+		for _, name := range []string{"config", "parent-notifications", "host", "port", "stdio", "tls-cert", "tls-key", "uds", "args", "expected-policy-sha256"} {
+			if visitedFlag(fs, name) {
+				return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+			}
+		}
+		if visitedFlag(fs, "confirm") && op != ports.OpCleanup {
+			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+		}
+		return runDeploymentAlias(ctx, opts, op, args, argv[1:], overview, internal)
+	}
+	cfg, err := loadController(ctx, config)
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
@@ -263,7 +399,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	principal := cfg.Auth.Principals[cfg.Auth.StdioPrincipal]
 	switch action {
 	case "serve":
-		return runClusterHTTP(ctx, opts, cfg, gw, store, *config, *basePath, *dist, netJoin(*address, *port), *uds, *cert, *key)
+		return runClusterHTTP(ctx, opts, cfg, gw, store, config, *basePath, *dist, netJoin(*address, *port), *uds, *cert, *key)
 	case "mcp":
 		if !*stdio || principal.Name == "" {
 			return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
@@ -274,7 +410,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		}
 		return 0
 	case "scheduler":
-		return runClusterScheduler(ctx, opts, cfg, gw, service, scheduler, *config, *parentNotices)
+		return runClusterScheduler(ctx, opts, cfg, gw, service, scheduler, config, *parentNotices)
 	}
 	if principal.Name == "" {
 		return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
@@ -332,6 +468,9 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		if err != nil {
 			return finish(envelope.Fail(ports.ErrInvalidSpec, "", nil))
 		}
+		if repo, ok := args["repo"].(string); ok {
+			args["repo"] = strings.TrimPrefix(repo, "@")
+		}
 		args["spec"], err = validate.StrictObject(raw)
 		if err != nil {
 			return finish(envelope.FromError(err))
@@ -340,7 +479,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	if !principal.HasScope(op) {
 		return finish(envelope.Fail(ports.ErrForbidden, "", nil))
 	}
-	if op == ports.OpLand && args["request_id"] == nil {
+	if catalog.RequiresRequestKey(op) && args["request_id"] == nil {
 		key, err := contract.NewID("request")
 		if err != nil {
 			return finish(envelope.FromError(err))
@@ -353,6 +492,13 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	gw.Backend.Queries = service
 	if overview {
 		args["overview"] = true
+	}
+	if op == ports.OpStatus {
+		for _, key := range []string{"command_cursor", "command_limit"} {
+			if value, ok := args[key].(string); ok {
+				args[key] = json.Number(value)
+			}
+		}
 	}
 	if op == ports.OpTrace || op == ports.OpEvidence && args["section"] == "trace" {
 		for _, key := range []string{"cursor", "limit"} {
@@ -389,6 +535,10 @@ func clusterServeHandler(backend cluster.NodeAuthorityBackend, endpoints map[por
 	if err != nil {
 		return nil, nil, err
 	}
+	return mountNodeAuthority(proxy, api, normalized), proxy, nil
+}
+
+func mountNodeAuthority(proxy *cluster.NodeProxyHandler, api nethttp.Handler, normalized string) nethttp.Handler {
 	prefixed := nethttp.Handler(proxy)
 	if normalized != "" {
 		prefixed = nethttp.StripPrefix(normalized, proxy)
@@ -403,7 +553,7 @@ func clusterServeHandler(backend cluster.NodeAuthorityBackend, endpoints map[por
 			return
 		}
 		api.ServeHTTP(w, r)
-	}), proxy, nil
+	})
 }
 
 func runClusterHTTP(ctx context.Context, opts Options, cfg controllerConfig, gw *gateway.Gateway, store *auth.ConfigStore,
@@ -456,14 +606,16 @@ func runClusterScheduler(ctx context.Context, opts Options, cfg controllerConfig
 	service cluster.Service, scheduler cluster.Scheduler, config string, parentNotices bool) int {
 	stopProjects := startProjectDispatch(ctx, opts, gw.Backend.Dispatch)
 	defer stopProjects()
+	// The scheduler also holds a pinned authority handle when its queue
+	// consumer is disabled. Join the same revision as the API listener.
+	notificationConfig := auth.NewConfigStore(cfg.Auth)
+	defer watchConfigReload(ctx, opts.Err, notificationConfig, func(ctx context.Context) (auth.Config, error) {
+		return reloadCluster(ctx, config, cfg)
+	})()
 	if parentNotices {
 		layout := host.LayoutFromEnv()
 		fault := func(code ports.ErrorCode) { _, _ = fmt.Fprintln(opts.Err, code) }
 		run := layout.ClusterParentObserver(cfg.Authority, fault, service.ParentActivity)
-		notificationConfig := auth.NewConfigStore(cfg.Auth)
-		defer watchConfigReload(ctx, opts.Err, notificationConfig, func(ctx context.Context) (auth.Config, error) {
-			return reloadCluster(ctx, config, cfg)
-		})()
 		pollBoard := layout.BoardCodexPoll(gw, notificationConfig.Current, fault)
 		release, err := cfg.Authority.AcquireParentObserver(ctx)
 		if err != nil {

@@ -170,6 +170,11 @@ func (b ExecutionBoard) boardProjects(ctx context.Context, caller ports.Caller, 
 	for _, p := range parents {
 		roots = append(roots, p.Task.ID)
 	}
+	return b.Projects.boardProjects(ctx, caller.Principal, roots)
+}
+
+func (store *ProjectStore) boardProjects(ctx context.Context, actor ports.PrincipalID, roots []ports.TaskID) (map[ports.TaskID]*ports.ProjectID, map[ports.TaskID]bool, error) {
+	projects, hidden := map[ports.TaskID]*ports.ProjectID{}, map[ports.TaskID]bool{}
 	if len(roots) == 0 {
 		return projects, hidden, nil
 	}
@@ -178,8 +183,8 @@ func (b ExecutionBoard) boardProjects(ctx context.Context, caller ports.Caller, 
 	if err != nil {
 		return nil, nil, err
 	}
-	control := b.Projects.Control()
-	err = b.Projects.db.read(ctx, func(tx *sql.Tx) error {
+	control := store.Control()
+	err = store.db.read(ctx, func(tx *sql.Tx) error {
 		if _, err := projectsql.Mode(ctx, projectsql.SQLiteTx{Tx: tx}, control); err != nil {
 			return err
 		}
@@ -194,7 +199,7 @@ func (b ExecutionBoard) boardProjects(ctx context.Context, caller ports.Caller, 
 			LEFT JOIN collab_members m ON m.project=p.id AND m.principal=?1 AND m.active=1
 			LEFT JOIN collab_issue_shares sh ON sh.issue=i.id AND sh.principal=?1
 			WHERE l.is_primary=1 AND l.authority=?2 AND l.control_id=?3
-				AND l.root IN (SELECT value FROM json_each(?4))`, caller.Principal, control.Authority, control.ID, ids)
+				AND l.root IN (SELECT value FROM json_each(?4))`, actor, control.Authority, control.ID, ids)
 		if err != nil {
 			return err
 		}

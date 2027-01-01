@@ -132,22 +132,25 @@ func (r LocalNodeRuntime) successorWorktree(ctx context.Context, t ports.Cluster
 	return r.Git.VerifyUnstarted(ctx, wt)
 }
 
-func (r LocalNodeRuntime) successorPreparation(ctx context.Context, t ports.ClusterTask, sub *task.SuccessorSubmit) (ports.RunPreparation, bool, error) {
+func (r LocalNodeRuntime) successorPreparation(ctx context.Context, t ports.ClusterTask, sub *task.SuccessorSubmit, admission *StandaloneAdmission) (ports.RunPreparation, bool, error) {
 	var empty ports.RunPreparation
 	b := localBinding(t)
 	bad := contract.Error(ports.ErrBindingChanged, &t.Task.ID)
 	row, err := r.localTask(ctx, t)
 	existing := err == nil
 	if missing(err) {
-		wt, e := r.successorWorktree(ctx, t)
-		if e != nil {
-			return empty, false, e
-		}
-		origin := "cluster"
-		if t.Spec.Contract.CommitOnCompletion {
-			origin = "cluster_host_git"
-		}
-		row, err = r.Store.CreateTask(ctx, ports.TaskCreation{Task: ports.TaskRecord{Summary: ports.TaskSummary{Task: b}, Spec: t.Spec, Reviewer: sub.Reviewer, Worktree: &wt, Origin: ports.SubmissionOrigin{Kind: origin}}})
+		err = admission.Prepare(ctx, func(fenced context.Context) error {
+			wt, e := r.successorWorktree(fenced, t)
+			if e != nil {
+				return e
+			}
+			origin := "cluster"
+			if t.Spec.Contract.CommitOnCompletion {
+				origin = "cluster_host_git"
+			}
+			row, e = r.Store.CreateTask(fenced, ports.TaskCreation{Task: ports.TaskRecord{Summary: ports.TaskSummary{Task: b}, Spec: t.Spec, Reviewer: sub.Reviewer, Worktree: &wt, Origin: ports.SubmissionOrigin{Kind: origin}}})
+			return e
+		})
 	}
 	if err != nil {
 		return empty, false, err

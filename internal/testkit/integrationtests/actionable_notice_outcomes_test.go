@@ -472,7 +472,7 @@ func TestActionableNoticeOutcomesRejectsInapplicableEvidence(t *testing.T) {
 		t.Fatalf("complete human proof was rejected: %+v", o)
 	}
 	assertManualDecisionReads(t, r, ports.NoticeStepPassed)
-	for _, expression := range []string{"json_remove(acceptance_json,'$.receipt_id')", "json_remove(acceptance_json,'$.criteria[1]')"} {
+	for i, expression := range []string{"json_remove(acceptance_json,'$.receipt_id')", "json_remove(acceptance_json,'$.criteria[1]')"} {
 		fixtureSQL(t, r.localFixture, "UPDATE tasks SET acceptance_json="+expression+" WHERE id=?", taskOne)
 		if o := read(); o.Manual != ports.NoticeStepUnverified {
 			t.Fatalf("%s was treated as complete human proof: %+v", expression, o)
@@ -500,16 +500,20 @@ func TestActionableNoticeOutcomesRejectsInapplicableEvidence(t *testing.T) {
 			if len(sweep.Expired) != 0 || len(sweep.Preserved) == 0 {
 				t.Fatalf("incomplete evidence lost completion retention: %+v", sweep)
 			}
-			const alternate = "22222222-2222-4333-8444-555555555555"
+			// The same acceptance occurrence is deduplicated per destination,
+			// even after the subscription is replaced. Exercise both damaged
+			// receipts independently on each channel.
+			alternate := []string{"22222222-2222-4333-8444-555555555555", "33333333-3333-4333-8444-555555555555"}[i]
+			chat := []string{fixtureChat, "tenant_fixture/cli_fixture/oc_second"}[i]
 			board, caller, login := unifiedNoticeBoard(t, r.localFixture, nil, alternate)
 			board.ReadCompletionOutcome = r.store.ReadCompletionOutcome
 			principal := r.cfg.Principals[caller.Principal]
-			principal.NotificationTargets[ports.ChannelFeishu] = []string{fixtureChat}
+			principal.NotificationTargets[ports.ChannelFeishu] = []string{chat}
 			r.cfg.Principals[caller.Principal] = principal
 			ctx := login(r.ctx)
 			for _, destination := range []ports.NotificationRoute{
 				{Task: taskOne, Channel: ports.ChannelCodex, Target: alternate},
-				{Task: taskOne, Channel: ports.ChannelFeishu, Target: fixtureChat},
+				{Task: taskOne, Channel: ports.ChannelFeishu, Target: chat},
 			} {
 				destination.Events = []ports.BoardNoticeKind{ports.BoardNoticeAcceptance}
 				key := ports.RequestKey("verify-" + string(destination.Channel) + "-" + string(contract.SHA256([]byte(expression)))[:8])

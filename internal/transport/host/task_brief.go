@@ -8,13 +8,13 @@ import (
 	"slices"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent/activity"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
-	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
 
@@ -94,7 +94,7 @@ func (q *LocalQueries) briefScope(ctx context.Context, c ports.Caller, req ports
 	return search, nil
 }
 
-func (q *LocalQueries) TaskBrief(ctx context.Context, c ports.Caller, req ports.TaskBriefRequest) (ports.TaskBrief, error) {
+func briefParameters(req ports.TaskBriefRequest) (ports.TaskBrief, int, error) {
 	out := ports.TaskBrief{Scope: "global", Tasks: []ports.TaskBriefRow{}, Next: "ato brief --expand"}
 	if req.Repo != nil || req.LocalRepoPath != nil {
 		out.Scope, out.Next = "repository", "ato brief --repo . --expand"
@@ -105,9 +105,6 @@ func (q *LocalQueries) TaskBrief(ctx context.Context, c ports.Caller, req ports.
 			out.Next = "ato list --repo ."
 		}
 	}
-	if !q.taskReadsAvailable(c) {
-		return out, contract.Error(ports.ErrUnsupportedCapability, nil)
-	}
 	limit := req.Limit
 	if limit == 0 {
 		limit = 12
@@ -116,7 +113,18 @@ func (q *LocalQueries) TaskBrief(ctx context.Context, c ports.Caller, req ports.
 		}
 	}
 	if limit < 1 || limit > ports.TaskBriefMaxRows {
-		return out, contract.Error(ports.ErrUsage, nil)
+		return out, 0, contract.Error(ports.ErrUsage, nil)
+	}
+	return out, limit, nil
+}
+
+func (q *LocalQueries) TaskBrief(ctx context.Context, c ports.Caller, req ports.TaskBriefRequest) (ports.TaskBrief, error) {
+	out, limit, err := briefParameters(req)
+	if err != nil {
+		return out, err
+	}
+	if !q.taskReadsAvailable(c) {
+		return out, contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
 	search, err := q.briefScope(ctx, c, req)
 	if err != nil {
@@ -208,6 +216,12 @@ func (q *LocalQueries) TaskBrief(ctx context.Context, c ports.Caller, req ports.
 			add(briefWorkflow(p, allow))
 		}
 	}
+	return projectBrief(out, candidates, limit, req.Expand, func(candidate briefCandidate, row *ports.TaskBriefRow) error {
+		return q.briefDetails(ctx, c, parents, candidate.subjects, row, req.Expand, out.Scope == "repository")
+	})
+}
+
+func projectBrief(out ports.TaskBrief, candidates []briefCandidate, limit int, expand bool, expandRow func(briefCandidate, *ports.TaskBriefRow) error) (ports.TaskBrief, error) {
 	slices.SortFunc(candidates, func(a, b briefCandidate) int {
 		if order := cmp.Compare(briefPriority(a.row), briefPriority(b.row)); order != 0 {
 			return order
@@ -219,12 +233,14 @@ func (q *LocalQueries) TaskBrief(ctx context.Context, c ports.Caller, req ports.
 	})
 	for _, candidate := range candidates[:min(len(candidates), limit)] {
 		row := candidate.row
-		if err := q.briefDetails(ctx, c, parents, candidate.subjects, &row, req.Expand, out.Scope == "repository"); err != nil {
-			return out, err
+		if expandRow != nil {
+			if err := expandRow(candidate, &row); err != nil {
+				return out, err
+			}
 		}
 		out.Tasks = append(out.Tasks, row)
 	}
-	return presentation.BoundTaskBrief(out, limit, req.Expand), nil
+	return presentation.BoundTaskBrief(out, limit, expand), nil
 }
 
 func briefRow(id ports.TaskID, state string, reason ports.ErrorCode, stop, inbox bool) ports.TaskBriefRow {

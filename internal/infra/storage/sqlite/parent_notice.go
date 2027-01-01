@@ -380,7 +380,7 @@ func (s LocalOutbox) ParentBlockerDelivery(ctx context.Context, root ports.TaskI
 			return e
 		}
 		var child *ports.ChildSnapshot
-		out, child = p.BlockerDelivery(binding, target, actor)
+		out, child, _ = p.BlockerDelivery(binding, target, actor)
 		if child == nil {
 			return nil
 		}

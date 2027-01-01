@@ -209,6 +209,7 @@ func (p *Projector) status(view ports.StatusView, hideAnswers bool) map[string]a
 		doc["watchdog"] = publicWatchdog(raw, view.Run, view.Intervention)
 	}
 	mergeLegacyDocument(doc, fields)
+	applyControllerIntervention(doc, view.Intervention)
 	if facts.QuestionsKnown {
 		doc["pending_current"] = true
 	} else if fields["pending"] != nil || fields["pending_current"] != nil || facts.Source == "parent_checkpoint" && facts.Task.State == "waiting_input" {

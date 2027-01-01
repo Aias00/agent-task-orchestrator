@@ -53,11 +53,18 @@ func (g *Gateway) sourceControl(ctx context.Context, caller ports.Caller, op por
 	}
 	_, sourceGiven := args["source"]
 	_, nodeGiven := args["node"]
-	explicit := sourceGiven || nodeGiven
+	node, _ := args["node"].(string)
+	qualified := sourceGiven || strings.Contains(node, ":")
 	for _, field := range []string{"task_id", "child_task_id", "parent_task_id"} {
 		value, _ := args[field].(string)
-		explicit = explicit || strings.Contains(value, ":")
+		qualified = qualified || strings.Contains(value, ":")
 	}
+	// An unqualified node is a placement in this deployment, even if
+	// the principal still has a registry for historical links.
+	if g.Backend.OpenTasks != nil && !qualified {
+		return envelope.Result{}, false
+	}
+	explicit := qualified || nodeGiven
 	if !explicit && (registry == nil || !catalog.SourceControlNeedsSelector(op)) {
 		return envelope.Result{}, false
 	}
@@ -88,6 +95,9 @@ func (g *Gateway) sourceControl(ctx context.Context, caller ports.Caller, op por
 		return fail(ports.ErrBusy)
 	}
 	if selection.Cluster == nil {
+		if g.Backend.OpenTasks != nil {
+			return g.callNative(auth.WithSourceControl(ctx), caller, op, selection.Args), true
+		}
 		local, ok := g.Backend.coreQueries().(interface {
 			SourceContext(context.Context) (context.Context, error)
 		})

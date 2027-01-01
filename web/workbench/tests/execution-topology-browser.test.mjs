@@ -51,6 +51,7 @@ async function fixture(t, locale = 'en-GB', control = false, source) {
       if (!url.pathname.startsWith(api)) return reject();
       const ok = data => route.fulfill({ json: { schema_version: 1, ok: true, data: path.startsWith(parentPath) ? { ...data, task_source: q.source } : data } });
       const fail = status => route.fulfill({ status, json: { ok: false, error: { code: 'UNAVAILABLE' } } });
+      if (path === 'board/task-link') return ok({});
       if (path === 'board/capabilities') return ok({ task_sources: source && [source], can_control: control, can_answer: false, can_act: false, can_propose_repair: state.canRepair, can_confirm_repair: state.canRepair && control });
       if (path === 'execution-board') {
          if (state.revoked) return fail(403);

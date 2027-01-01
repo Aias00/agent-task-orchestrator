@@ -296,6 +296,38 @@ func testExecutionBoardLocal(t *testing.T, questionActions bool) {
 			t.Errorf("%s returned %d %s", test.target, res.Code, res.Body)
 		}
 	}
+	t.Run("historical detail link", func(t *testing.T) {
+		const old ports.TaskID = "task-11111111111111111111111111111111"
+		original := local.Gateway.Backend.ResolveTaskLink
+		defer func() { local.Gateway.Backend.ResolveTaskLink = original }()
+		local.Gateway.Backend.ResolveTaskLink = func(_ context.Context, source string, id ports.TaskID) (ports.TaskID, bool, error) {
+			if source != "retired-node" {
+				return "", false, nil
+			}
+			if id == old {
+				return first, true, nil
+			}
+			return "", true, nil
+		}
+		link := func(id ports.TaskID) string {
+			return boardAPI + "board/task-link?" + url.Values{"source": {"retired-node"}, "root_task_id": {string(id)}, "task_id": {string(id)}}.Encode()
+		}
+		res := get(link(old), alice, nil)
+		var canonical ports.Envelope[map[string]string]
+		if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &canonical) != nil || canonical.Data == nil ||
+			(*canonical.Data)["task_id"] != string(first) || (*canonical.Data)["root_task_id"] != string(first) {
+			t.Fatalf("historical task was not resolved through the board API: %d %s", res.Code, res.Body)
+		}
+		if res := get(link(hidden), alice, nil); res.Code != 404 {
+			t.Fatalf("unknown alias returned %d", res.Code)
+		}
+		local.Gateway.Backend.ResolveTaskLink = func(context.Context, string, ports.TaskID) (ports.TaskID, bool, error) {
+			return hidden, true, nil
+		}
+		if res := get(link(old), alice, nil); res.Code != 404 || strings.Contains(res.Body.String(), string(hidden)) {
+			t.Fatalf("alias resolution exposed an inaccessible workspace: %d %s", res.Code, res.Body)
+		}
+	})
 	var overview, cliErrors bytes.Buffer
 	if code := cli.Run(ctx, cli.Options{Host: local, Gateway: local.Gateway, Out: &overview, Err: &cliErrors},
 		[]string{"status", string(first), "--overview"}); code != 0 ||

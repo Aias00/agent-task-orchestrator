@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/projectsql"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
@@ -28,6 +29,70 @@ func (s *Store) PendingParentNotices(ctx context.Context) (out []ports.Notificat
 	return
 }
 
+func (s *Store) cancelRevokedParentClaims(ctx context.Context, tx pgx.Tx, policy ports.JSONDocument) error {
+	rows, err := tx.Query(ctx, `SELECT id FROM ato_cluster.workflows w
+		WHERE EXISTS (SELECT 1 FROM jsonb_each(w.state->'receipt_outbox'->'`+record.ParentNoticeField+`') n
+		WHERE n.value->'Notice'->>'State'='claimed') ORDER BY id`)
+	if err != nil {
+		return err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[ports.TaskID])
+	if err != nil {
+		return err
+	}
+	var now time.Time
+	if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		p, err := s.parent(ctx, tx, id, true)
+		if err != nil {
+			return err
+		}
+		if p.CancelRevokedClaims(policy, now) {
+			if err := saveParentOutbox(ctx, tx, &p.Parent); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Store) codexOriginAllowed(ctx context.Context, tx pgx.Tx, p clusterParent, owner ports.PrincipalID, target *string, kind ports.NoticeKind, sending bool) (bool, error) {
+	if owner != p.Task.Owner || len(p.Definition.NodeRepositories) == 0 {
+		return false, nil
+	}
+	policy, err := currentPrincipal(ctx, tx, owner)
+	if err != nil || !policy.OriginRegistered(target, kind) {
+		return false, err
+	}
+	// Serialize the send intent with explicit route revocation. Older
+	// workflow outboxes may have no corresponding subscription row.
+	query := "SELECT revoked FROM ato_cluster.notification_routes WHERE id=$1"
+	if sending {
+		query += " FOR SHARE"
+	}
+	var revoked bool
+	err = tx.QueryRow(ctx, query, contract.SubmissionRouteID(p.Task.ID)).Scan(&revoked)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	if revoked {
+		return false, nil
+	}
+	for site, repo := range p.Definition.NodeRepositories {
+		if err := requireParentGrant(ctx, tx, owner, site, repo.Alias); err != nil {
+			if record.Is(err, ports.ErrForbidden) {
+				return false, nil
+			}
+			return false, err
+		}
+	}
+	projects, err := s.boardProjects(ctx, tx, []ports.TaskID{p.Task.ID}, owner)
+	project, linked := projects[p.Task.ID]
+	return !linked || project != "", err
+}
+
 func (s *Store) WithParentNotice(ctx context.Context, id ports.TaskID, notice ports.NoticeID, authorize bool, fn func(*record.Parent, bool, time.Time) (bool, error)) error {
 	return s.tx(ctx, false, true, func(tx pgx.Tx) error {
 		p, err := s.parent(ctx, tx, id, true)
@@ -40,20 +105,10 @@ func (s *Store) WithParentNotice(ctx context.Context, id ports.TaskID, notice po
 		}
 		allowed := true
 		if authorize {
-			for node := range p.Definition.NodeRepositories {
-				err := requireParentGrant(ctx, tx, p.Task.Owner, node, p.Task.Repository.Alias)
-				if err == nil && n.Notice.Kind == ports.NoticeProgress {
-					err = requireParentGrant(ctx, tx, p.Task.Owner, node, p.Definition.NodeRepositories[node].Alias)
-				}
-				if record.Is(err, ports.ErrForbidden) {
-					allowed = false
-					break
-				}
-				if err != nil {
-					return err
-				}
+			allowed, err = s.codexOriginAllowed(ctx, tx, p, n.Owner, n.Notice.Target, n.Notice.Kind, true)
+			if err != nil {
+				return err
 			}
-			allowed = allowed && len(p.Definition.NodeRepositories) != 0 && n.Owner == p.Task.Owner
 		}
 
 		var now time.Time
@@ -194,13 +249,16 @@ func saveParentOutbox(ctx context.Context, tx pgx.Tx, p *record.Parent) error {
 	return changed(ctx, tx, ports.ErrBindingChanged, "UPDATE ato_cluster.workflows SET state=$1::jsonb WHERE id=$2 AND control_epoch=$3", raw, p.Task.ID, p.Epoch)
 }
 
-func (s *Store) ParentNoticeHistory(ctx context.Context, id ports.TaskID) (rows []map[string]any, err error) {
+func (s *Store) ParentNoticeHistory(ctx context.Context, id ports.TaskID, c ports.Caller) (rows []map[string]any, err error) {
 	err = s.tx(ctx, true, true, func(tx pgx.Tx) error {
-		p, err := s.parent(ctx, tx, id, false)
-		if err == nil {
-			rows = p.PublicParentNotices()
+		p, e := s.parent(ctx, tx, id, false)
+		if e != nil {
+			return e
 		}
-		return err
+		rows, e = p.VisibleNotices(c, func(target *string, kind ports.NoticeKind) (bool, error) {
+			return s.codexOriginAllowed(ctx, tx, p, c.Principal, target, kind, false)
+		})
+		return e
 	})
 	return
 }
@@ -218,8 +276,8 @@ func (s *Store) ReadParentNoticeInbox(ctx context.Context, id ports.TaskID, c po
 		if err != nil || !registered {
 			return err
 		}
-		for node := range p.Definition.NodeRepositories {
-			if err := requireParentGrant(ctx, tx, c.Principal, node, p.Task.Repository.Alias); err != nil {
+		for node, repo := range p.Definition.NodeRepositories {
+			if err := requireParentGrant(ctx, tx, c.Principal, node, repo.Alias); err != nil {
 				if record.Is(err, ports.ErrForbidden) {
 					return nil
 				}
@@ -241,7 +299,7 @@ func (s *Store) dshSessionRegistered(ctx context.Context, tx pgx.Tx, c ports.Cal
 	}
 	err = tx.QueryRow(ctx, `SELECT COALESCE(policy_sha256=$3 AND
 		policy->'principals'->$1::text->>'dsh_session_id'=$2, false)
-		FROM ato_cluster.meta WHERE singleton`, c.Principal, c.DSHSession, s.PolicySHA).Scan(&registered)
+		FROM ato_cluster.meta WHERE singleton`, c.Principal, c.DSHSession, s.currentPolicySHA()).Scan(&registered)
 	return
 }
 
@@ -276,10 +334,19 @@ func (s *Store) AcquireParentObserver(ctx context.Context) (func(), error) {
 func (s *Store) ParentBlockerDelivery(ctx context.Context, root ports.TaskID, binding ports.ExecutionBinding, target string, actor ports.PrincipalID) (out ports.InterventionDelivery, err error) {
 	err = s.tx(ctx, true, true, func(tx pgx.Tx) error {
 		p, e := s.parent(ctx, tx, root, false)
-		if e == nil {
-			out, _ = p.BlockerDelivery(binding, target, actor)
+		if e != nil {
+			return e
 		}
-		return e
+		delivery, _, kind := p.BlockerDelivery(binding, target, actor)
+		if target == "" && delivery.Destination != "" {
+			origin := record.ParentSubmissionOrigin(p.ParentSnapshot)
+			ok, err := s.codexOriginAllowed(ctx, tx, p, actor, origin.SessionID, kind, false)
+			if err != nil || !ok {
+				return err
+			}
+		}
+		out = delivery
+		return nil
 	})
 	return
 }

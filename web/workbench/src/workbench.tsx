@@ -5,7 +5,7 @@ import { ArrowLeft, BarChart3, ClipboardList, FolderKanban } from 'lucide-react'
 import { canAppearInInbox, hasAnswerableQuestion, isTemporalSort, sameTask, visibleGroups, type BoardSort, type Card, type Filters, type Gap, type Lane, type SubmissionNotice, type Target } from './model/board-model';
 import { BoardRequestError, boardAccessAffected, invalidateBoardAccess, isAccessDenied, type BoardCapabilities, type WorkbenchData } from './data/board-data';
 import { insightsPanelID } from './model/board-insights';
-import { readRoute, routeHref, viewTitles, type Route, type View } from './model/board-routes';
+import { readRoute, resolvedTaskRoute, routeHref, viewTitles, type Route, type View } from './model/board-routes';
 import { ObservationGaps } from './components/board/observation-gaps';
 import { GroupedIssuesView } from './components/board/grouped-issues-view';
 import { ReviewRoundProvider } from './components/task/review-round';
@@ -74,6 +74,27 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
    const briefTrigger = useRef<HTMLButtonElement>(null);
    const drawer = useIsMobile(1024);
    const { view, target } = route;
+   const [checkedLink, setCheckedLink] = useState<{ data: WorkbenchData; target: Target; error?: Notice }>();
+   const currentLink = checkedLink?.data === data && checkedLink?.target === target ? checkedLink : undefined;
+   const resolvingLink = Boolean(target?.task_source && data?.resolveTaskLink && !currentLink);
+   useEffect(() => {
+      const resolve = data?.resolveTaskLink;
+      if (!data || !resolve || !target?.task_source) return;
+      const controller = new AbortController();
+      void resolve(target, controller.signal).then(ids => {
+         if (controller.signal.aborted) return;
+         if (ids) {
+            const next = resolvedTaskRoute(route, ids);
+            window.history.replaceState(window.history.state, '', routeHref(base, next));
+            setRoute(next);
+         } else {
+            setCheckedLink({ data, target });
+         }
+      }).catch(error => {
+         if (!controller.signal.aborted) setCheckedLink({ data, target, error: errorNotice(error, 'taskNotVisible') });
+      });
+      return () => controller.abort();
+   }, [base, data, route, target]);
    const collection = displayCollection(view, route.filters.project_id);
    const browserDisplay = useDisplay(collection);
    const display = useMemo(() => ({ ...browserDisplay, sort: route.filters.sort ?? browserDisplay.sort }), [browserDisplay, route.filters.sort]);
@@ -92,9 +113,11 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
    const effectiveAnswer = liveCaps?.can_answer ?? canAnswer ?? actions;
    const effectiveSubmit = liveCaps?.can_submit ?? Boolean(submit);
 
+   // Older single-authority mounts supply the initial permissions in HTML.
+   // A bound page or a qualified link also needs the current source registry.
    const needsRegistry = Boolean(data?.serverRendered || filters.board_source || target?.task_source);
-   const sourceRemoved = Boolean(target?.task_source && liveCaps && !sourceActions(target.task_source));
-   const detailChecksCapabilities = Boolean(target && !sourceRemoved && (data?.serverRendered || target.task_source));
+   const sourceRemoved = Boolean(target?.task_source && !resolvingLink && liveCaps && !sourceActions(target.task_source));
+   const detailChecksCapabilities = Boolean(target && !resolvingLink && !currentLink?.error && !sourceRemoved && (data?.serverRendered || target.task_source));
    useEffect(() => data?.watchCapabilities?.(caps => {
       setCapabilityState(previous => {
          const prior = previous?.data === data ? previous : undefined;
@@ -166,7 +189,7 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
    const peekSequence = selectedCard && memberLane?.cards.includes(selectedCard)
       ? continued.page?.snapshot_sequence : page?.snapshot_sequence;
    const peek = useTask(data, selectedCard, refreshVersion, true, peekSequence, temporalSort);
-   const targetDenied = data && target && (sourceRemoved || accessDenied && boardAccessAffected(data, target.task_source, accessOwner) ||
+   const targetDenied = data && target && (resolvingLink || currentLink?.error || sourceRemoved || accessDenied && boardAccessAffected(data, target.task_source, accessOwner) ||
       page?.source_errors?.some(issue => boardAccessAffected(data, target.task_source, issue.task_source) &&
          ['AUTH_REQUIRED', 'FORBIDDEN'].includes(issue.code)));
    const task = useTask(data, denied || targetDenied ? undefined : target, refreshVersion, false, page?.snapshot_sequence, temporalSort);
@@ -469,11 +492,11 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
                   <BarChart3 aria-hidden="true" className="size-4" />
                </Button>}
                utility={data && (effectiveSubmit || validate && view !== 'inbox') && <>
-                  {effectiveSubmit && <CreateTask data={data} cluster={!!cluster} remoteNodes={remoteNodes} refreshVersion={refreshVersion} snapshotSequence={page?.snapshot_sequence} onCreated={({ task_id, task_source, ...submission }) => {
+                  {effectiveSubmit && <CreateTask data={data} cluster={!!cluster} defaultNode={liveCaps?.default_node} remoteNodes={remoteNodes} refreshVersion={refreshVersion} snapshotSequence={page?.snapshot_sequence} onCreated={({ task_id, task_source, ...submission }) => {
                      refresh();
                      navigate({ view: 'board', filters: {}, submission, target: { task_source, root_task_id: task_id, task_id } });
                   }} />}
-                  {validate && view !== 'inbox' && <Preflight data={data} refresh={refresh} cluster={!!cluster}
+                  {validate && view !== 'inbox' && <Preflight data={data} refresh={refresh} cluster={!!cluster} defaultNode={liveCaps?.default_node}
                      key={JSON.stringify([filters.board_source, filters.project_id, planAccess, liveCapabilities?.draftVersion ?? 0])}
                      project={filters.project_id} readPlans={planAccess && liveCaps?.can_read_drafts} savePlans={planAccess && liveCaps?.can_save_drafts}
                      refreshVersion={refreshVersion} snapshotSequence={page?.snapshot_sequence} />}
@@ -570,7 +593,9 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
                openGoal={briefData ? () => setBriefView('default') : undefined} openChanges={briefData ? () => setBriefView('changes') : undefined}
                section={detailSection} onSection={setDetailSection}
                originalTaskHref={detail && originalTaskHref(detail.card)} status={
-                  sourceRemoved ? <Status>{t('sourceDenied', { source: target.task_source })}</Status>
+                  resolvingLink ? <Status>{t('loadingTask')}</Status>
+                     : currentLink?.error ? <Status>{formatNotice(currentLink.error)}</Status>
+                     : sourceRemoved ? <Status>{t('sourceDenied', { source: target.task_source })}</Status>
                      : detailError ? <Status>{formatNotice(detailError)}</Status>
                      : task.loading || loading ? <Status>{t('loadingTask')}</Status>
                      : !data ? <Status>{t('boardNotConfigured')}</Status>

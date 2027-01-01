@@ -6,11 +6,11 @@
 
 执行任务的看板入口、发布包及分页接口见[执行工作台发布接口](go/execution-workbench.md)。
 
-需要从同一页面管理本机与远程任务时，参见[来源配置、部署选择与回退](go/execution-workbench.md#在同一看板处理本机和远程任务)。
+从原入口登录后可查看同一控制库内获准的本机与远程任务。首次本机提交自动登记 `local`。管理员在原控制库[接入远程执行节点](../sqlite-controller.md#enroll-execution-nodes-on-this-desktop)，按账号设置仓库和 `node_grants`。重启服务后，用同一账号核对原任务和新节点。节点筛选只改变当次显示，提交时另选执行节点。[任务、成员与验收](go/execution-workbench.md#在同一看板处理本机和远程任务)
 
 ## 单人运行
 
-复制[本机示例](../../examples/workbench/local.json)。Git 任务填写已有仓库的绝对路径。仅使用普通任务时可省略仓库配置，为提交主体开启 `task_workspaces`，并按需为个人凭据配置 `task_workspace_owners`。为个人和渠道服务主体分别提供配置引用的环境变量。已有任务库按当前 Go 版本维护。新目录先显式初始化。
+复制[本机示例](../../examples/workbench/local.json)。Git 任务填写已有仓库的绝对路径。仅使用普通任务时可省略仓库配置，为提交主体开启 `task_workspaces`，并按需为个人凭据配置 `task_workspace_owners`。为个人和渠道服务主体分别提供配置引用的环境变量。已有任务库先[核对历史和回退点](single-control-migration.md)。以下命令为需要预先启用项目协作的新目录准备。
 
 ```sh
 ato system initialize --target local --confirm

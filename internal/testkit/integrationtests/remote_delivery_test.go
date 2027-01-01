@@ -36,10 +36,16 @@ func TestRemoteDeliveryPublicCLI(t *testing.T) {
 		}
 		return reply
 	}
+	// The delivery history below belongs to an existing standalone installation.
+	_, err := host.Maintenance(t.Context(), layout, "initialize", "local")
+	must(t, err)
 	requireReply(t, runCLI(t.Context(), nil, "system", "initialize", "--confirm"), "")
 	services, err := host.Bootstrap(t.Context())
 	must(t, err)
 	t.Cleanup(func() { must(t, services.Close()) })
+	if services.Controller != nil || services.App.NodeStore {
+		t.Fatal("initialization rebound the existing standalone ledger")
+	}
 	f := &localFixture{ctx: t.Context(), root: root, path: layout.TasksDB, store: services.Local}
 	git := fixtureGit(t, f)
 	repoPath := filepath.Join(root, "source")
@@ -75,11 +81,6 @@ func TestRemoteDeliveryPublicCLI(t *testing.T) {
 	spec := ports.FrozenSpec{Repo: repo, Base: base, Digest: contract.SHA256(doc), Document: doc}
 	const branch = "ato/" + string(taskOne)
 	wt := ports.Worktree{Task: binding, Base: base, Ref: branch, Path: filepath.Join(root, "task-worktree")}
-	_, err = services.Local.CreateTask(t.Context(), ports.TaskCreation{
-		Task: ports.TaskRecord{Summary: ports.TaskSummary{Task: binding}, Worktree: &wt, Spec: spec},
-		Run:  &ports.RunPreparation{Task: binding, RunID: runOne, Kind: ports.RunInitial, Frozen: spec},
-	})
-	must(t, err)
 	product := ports.ProductID("product-" + strings.Repeat("a", 64))
 	// Host finalization normally writes the source SHA only to this nested receipt.
 	body := map[string]any{"product_id": product, "run_id": runOne, "base": base, "branch": branch,
@@ -88,8 +89,17 @@ func TestRemoteDeliveryPublicCLI(t *testing.T) {
 			"tree": tree, "candidate_commit": source, "commit": source}}
 	raw, err := json.Marshal(body)
 	must(t, err)
-	fixtureSQL(t, f, "UPDATE tasks SET status='completed',product_json=? WHERE id=?", string(raw), taskOne)
-	fixtureSQL(t, f, "UPDATE runs SET phase='settled',outcome='completed',settled_at=created_at WHERE id=?", runOne)
+	seedDelivery := func(t *testing.T, ledger *localFixture) {
+		t.Helper()
+		_, err := ledger.store.CreateTask(t.Context(), ports.TaskCreation{
+			Task: ports.TaskRecord{Summary: ports.TaskSummary{Task: binding}, Worktree: &wt, Spec: spec},
+			Run:  &ports.RunPreparation{Task: binding, RunID: runOne, Kind: ports.RunInitial, Frozen: spec},
+		})
+		must(t, err)
+		fixtureSQL(t, ledger, "UPDATE tasks SET status='completed',product_json=? WHERE id=?", string(raw), taskOne)
+		fixtureSQL(t, ledger, "UPDATE runs SET phase='settled',outcome='completed',settled_at=created_at WHERE id=?", runOne)
+	}
+	seedDelivery(t, f)
 
 	command := func(action, ref string, extra ...string) envelope.Result {
 		t.Helper()
@@ -119,6 +129,28 @@ func TestRemoteDeliveryPublicCLI(t *testing.T) {
 	beforeStatus := git(repoPath, "status", "--porcelain")
 	const main = "refs/heads/main"
 	const other = "refs/heads/other"
+	t.Run("embedded", func(t *testing.T) {
+		isolated(t)
+		_, err := host.InitializeDesktop(t.Context(), host.LayoutFromEnv())
+		must(t, err)
+		desktop, err := host.Bootstrap(t.Context())
+		must(t, err)
+		t.Cleanup(func() { must(t, desktop.Close()) })
+		if desktop.Controller == nil || !desktop.App.NodeStore {
+			t.Fatal("fresh desktop did not bind its execution ledger to the controller")
+		}
+		// Even the same completed product that permits a legacy intent below
+		// cannot authorize a delivery through the node's execution ledger.
+		seedDelivery(t, &localFixture{ctx: t.Context(), path: desktop.Layout.TasksDB, store: desktop.Local})
+		opts := cli.Options{Host: desktop, Gateway: desktop.Gateway}
+		requireReply(t, cliReply(t, t.Context(), opts, "project", "remote-delivery", "intent", string(taskOne), main), ports.ErrTaskControlUnsupported)
+		requireReply(t, cliReply(t, t.Context(), opts, "project", "remote-delivery", "reconcile", string(taskOne), main, "node-request"), ports.ErrTaskControlUnsupported)
+		receipts, err := desktop.Local.RemoteDeliveryReceipts(t.Context(), taskOne)
+		must(t, err)
+		if len(receipts) != 0 {
+			t.Fatalf("node ledger recorded %d unauthorized deliveries", len(receipts))
+		}
+	})
 	requireReply(t, command("reconcile", main, "no-intent"), ports.ErrNotFound)
 	requireReply(t, command("intent", "refs/heads/main:refs/heads/evil"), ports.ErrUsage)
 	requireReply(t, command("intent", "refs/heads/../main"), ports.ErrUsage)

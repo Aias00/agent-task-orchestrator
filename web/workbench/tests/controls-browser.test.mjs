@@ -50,6 +50,7 @@ test('member input retry survives an unavailable board and is retired on permiss
             if (!path.includes('/api/')) return route.fulfill({ contentType: 'text/html', body: html });
             const ok = (data) => route.fulfill({ json: { schema_version: 1, ok: true, data } });
             const fail = (status, code) => route.fulfill({ status, json: { ok: false, error: { code } } });
+            if (req.method() === 'GET' && path.endsWith('/board/task-link')) return ok({});
             if (path.endsWith('/board/capabilities')) {
                return ok({ can_act: permitted, can_control: permitted, can_answer: false, can_submit: false, task_sources: [source] });
             }

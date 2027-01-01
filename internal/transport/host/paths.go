@@ -18,6 +18,7 @@ type Layout struct {
 	ArtifactsDir  string
 	RuntimeRoot   string
 	NodeJournalDB string
+	executionRoot string
 }
 
 func LayoutFromEnv() Layout {
@@ -36,6 +37,10 @@ func LayoutFromEnv() Layout {
 	if abs, err := filepath.Abs(home); err == nil {
 		home = abs
 	}
+	return layoutForHome(home)
+}
+
+func layoutForHome(home string) Layout {
 	state := filepath.Join(home, "v2")
 	tasks := filepath.Join(state, "ato.db")
 	if _, err := os.Stat(tasks); os.IsNotExist(err) {

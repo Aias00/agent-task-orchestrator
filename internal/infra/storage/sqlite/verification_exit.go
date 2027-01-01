@@ -91,10 +91,36 @@ func (s *Local) verificationChild(ctx context.Context, tx *sql.Tx, r ports.RunRe
 	return err
 }
 
+func (d checkDispatch) matchesExit(attempt ports.Attempt, owner ports.OwnerID, epoch *ports.Epoch, reason ports.ErrorCode) bool {
+	if d.Attempt != attempt || d.Owner != owner || !record.Equal(d.Epoch, epoch) {
+		return false
+	}
+	switch d.Source {
+	case "checks":
+		return reason == ports.ErrStopped || reason == "CHECKS_FAILED" || reason == ports.ErrGuardrailViolation || reason == ports.ErrProductChanged
+	case "reviewer":
+		return reason == ports.ErrStopped || reason == "REVIEW_EXECUTION_ERROR"
+	}
+	return false
+}
+
+func verificationExecutorMatches(run ports.RunRecord, executor *ports.ProcessIdentity, owner ports.OwnerID, epoch *ports.Epoch) bool {
+	return run.Executor != nil && record.Equal(run.Executor, executor) &&
+		run.Binding.Owner == owner && record.Equal(run.Binding.OwnerEpoch, epoch)
+}
+
+func integrityExit(reason ports.ErrorCode) bool {
+	return reason == ports.ErrGuardrailViolation || reason == ports.ErrProductChanged
+}
+
+func (d checkDispatch) matchesProtectedFiles(spec ports.FrozenSpec) bool {
+	return spec.CheckFiles != nil && d.Binding != nil && d.Binding.Spec == spec.Digest &&
+		d.Binding.CheckFiles == spec.CheckFilesDigest()
+}
+
 func (s *Local) SettleVerificationExit(ctx context.Context, exit ports.VerificationExit) error {
 	b := exit.Run
-	integrityExit := exit.Reason == ports.ErrGuardrailViolation || exit.Reason == ports.ErrProductChanged
-	if !integrityExit && exit.Reason != ports.ErrStopped && exit.Reason != "CHECKS_FAILED" && exit.Reason != "REVIEW_EXECUTION_ERROR" {
+	if !integrityExit(exit.Reason) && exit.Reason != ports.ErrStopped && exit.Reason != "CHECKS_FAILED" && exit.Reason != "REVIEW_EXECUTION_ERROR" {
 		return record.Error(ports.ErrInvalidEvidence)
 	}
 	if exit.Dispatch.SourceInstance != s.instance || exit.Dispatch.TaskID != b.Task.ID || !record.Equal(exit.Dispatch.RunID, &b.RunID) {
@@ -113,7 +139,7 @@ func (s *Local) SettleVerificationExit(ctx context.Context, exit ports.Verificat
 		if err != nil {
 			return err
 		}
-		if r.Executor == nil || *r.Executor != exit.Executor || r.Binding.Owner != b.Owner || !record.Equal(r.Binding.OwnerEpoch, b.OwnerEpoch) {
+		if !verificationExecutorMatches(r, &exit.Executor, b.Owner, b.OwnerEpoch) {
 			return record.Error(ports.ErrBindingChanged)
 		}
 		currentOwner := exit.Executor.PID == os.Getpid()
@@ -146,10 +172,9 @@ func (s *Local) SettleVerificationExit(ctx context.Context, exit ports.Verificat
 			return err
 		}
 		d, err := record.Decode[checkDispatch](raw)
-		if err != nil || !open || ref.ID != exit.Dispatch.ID || d.Attempt != b.Attempt || d.Owner == "" ||
-			d.Owner != b.Owner || !record.Equal(d.Epoch, b.OwnerEpoch) || (d.Source != "checks" && d.Source != "reviewer") ||
-			((exit.Reason == "CHECKS_FAILED" || integrityExit) && d.Source != "checks") || (exit.Reason == "REVIEW_EXECUTION_ERROR" && d.Source != "reviewer") ||
-			integrityExit && (t.Spec.CheckFiles == nil || d.Binding == nil || d.Binding.Spec != t.Spec.Digest || d.Binding.CheckFiles != t.Spec.CheckFilesDigest()) {
+		if err != nil || !open || ref.ID != exit.Dispatch.ID || d.Owner == "" ||
+			!d.matchesExit(b.Attempt, b.Owner, b.OwnerEpoch, exit.Reason) ||
+			integrityExit(exit.Reason) && !d.matchesProtectedFiles(t.Spec) {
 			return record.Error(ports.ErrBindingChanged)
 		}
 		var acpPending bool
