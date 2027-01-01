@@ -28,6 +28,8 @@ ALTER FUNCTION ato_cluster.record_board_phase() OWNER TO ato_migrator;
 ALTER FUNCTION ato_cluster.record_board_phase() SECURITY DEFINER SET search_path = pg_catalog;
 
 GRANT SELECT ON ALL TABLES IN SCHEMA ato_cluster TO ato_controller;
+-- The delivery journal belongs exclusively to the execution host.
+REVOKE SELECT ON ato_cluster.budget_delivery FROM ato_controller;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA ato_cluster TO ato_controller;
 -- Runtime drain may change these fields. Policy, cluster ID and version are
 -- writable only by the migrator.
