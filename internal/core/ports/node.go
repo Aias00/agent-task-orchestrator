@@ -21,13 +21,35 @@ type Placement struct {
 	Reserved    bool
 }
 
+// BaseFetchObservation covers automatic base resolution in this node process.
+// A successful object fetch does not imply a remote-tracking ref update.
+type BaseFetchObservation struct {
+	Result      string     `json:"result"`
+	At          time.Time  `json:"at"`
+	LastSuccess *time.Time `json:"last_success,omitempty"`
+}
+
+func (f BaseFetchObservation) ValidAt(at time.Time) bool {
+	if f.At.IsZero() || f.At.After(at) || f.LastSuccess != nil && (f.LastSuccess.IsZero() || f.LastSuccess.After(f.At)) {
+		return false
+	}
+	switch f.Result {
+	case "fetched":
+		return f.LastSuccess != nil && f.LastSuccess.Equal(f.At)
+	case "base_unavailable", "unverified", "remote_unconfigured", "ref_missing", "fetch_failed", "timeout", "cancelled":
+		return true
+	}
+	return false
+}
+
 type RepositoryState struct {
-	Alias            RepoAlias `json:"alias"`
-	HeadCommit       GitOID    `json:"head_commit,omitempty"`
-	RemoteHeadCommit GitOID    `json:"remote_head_commit,omitempty"`
-	AutoFetchEnabled bool      `json:"auto_fetch_enabled"`
-	ObservedAt       time.Time `json:"observed_at"`
-	Error            ErrorCode `json:"error,omitempty"`
+	BaseFetch        *BaseFetchObservation `json:"base_fetch,omitempty"`
+	Alias            RepoAlias             `json:"alias"`
+	HeadCommit       GitOID                `json:"head_commit,omitempty"`
+	RemoteHeadCommit GitOID                `json:"remote_head_commit,omitempty"`
+	AutoFetchEnabled bool                  `json:"auto_fetch_enabled"`
+	ObservedAt       time.Time             `json:"observed_at"`
+	Error            ErrorCode             `json:"error,omitempty"`
 }
 
 type NodeObservation struct {

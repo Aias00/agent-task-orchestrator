@@ -13,8 +13,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/gitops"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 )
 
 func repoGit(t *testing.T, root string, args ...string) string {
@@ -108,6 +108,10 @@ func TestValidateFetchesWhitelistedBase(t *testing.T) {
 	if _, err := node.ValidateParent(t.Context(), b, parent); err != nil {
 		t.Fatal(err)
 	}
+	fetched := node.LastBaseFetch(repo.Alias)
+	if fetched == nil || fetched.Result != "fetched" || !fetched.ValidAt(time.Now()) {
+		t.Fatalf("fetch evidence %+v", fetched)
+	}
 	state := node.AutoFetch.ObserveRepository(t.Context(), repo)
 	if state.HeadCommit != old || state.RemoteHeadCommit != old || !state.AutoFetchEnabled || state.Error != "" || state.ObservedAt.IsZero() {
 		t.Fatalf("state %+v", state)
@@ -118,6 +122,10 @@ func TestValidateFetchesWhitelistedBase(t *testing.T) {
 	absent := repositoryValidationSource(t, repo.Alias, b.Node, ports.GitOID(strings.Repeat("0", len(oid))), false)
 	if _, err := node.Validate(t.Context(), b, absent); errorCode(err) != ports.ErrBaseCommitUnavailable {
 		t.Fatalf("unavailable remote base: %v", err)
+	}
+	failed := node.LastBaseFetch(repo.Alias)
+	if failed == nil || (failed.Result != "base_unavailable" && failed.Result != "fetch_failed") || failed.LastSuccess == nil || !failed.LastSuccess.Equal(fetched.At) || !failed.ValidAt(time.Now()) || node.LastBaseFetch("unknown") != nil {
+		t.Fatalf("failed fetch evidence %+v", failed)
 	}
 }
 
@@ -163,7 +171,7 @@ func TestConcurrentStandaloneAutoFetch(t *testing.T) {
 	defer func() { <-slot.(chan struct{}) }()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
 	defer cancel()
-	if got, missing := node.fetchNodeBase(ctx, repo, string(oid)); got != "" || missing || ctx.Err() != context.DeadlineExceeded {
+	if got, missing, _ := node.fetchNodeBase(ctx, repo, string(oid)); got != "" || missing || ctx.Err() != context.DeadlineExceeded {
 		t.Fatal("waiter ignored its deadline")
 	}
 }

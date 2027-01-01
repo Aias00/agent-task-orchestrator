@@ -76,7 +76,7 @@ func HeartbeatDocument(o ports.NodeObservation) (string, error) {
 	}
 	seen := map[ports.RepoAlias]bool{}
 	for _, state := range o.RepositoryStates {
-		if seen[state.Alias] || !slices.Contains(o.Repositories, state.Alias) ||
+		if state.BaseFetch != nil && !state.BaseFetch.ValidAt(state.ObservedAt) || seen[state.Alias] || !slices.Contains(o.Repositories, state.Alias) ||
 			state.HeadCommit != "" && !contract.ValidOID(state.HeadCommit) ||
 			state.RemoteHeadCommit != "" && !contract.ValidOID(state.RemoteHeadCommit) ||
 			state.Error != "" && state.Error != ports.ErrBaseCommitUnavailable && state.Error != ports.ErrInvalidRepo ||

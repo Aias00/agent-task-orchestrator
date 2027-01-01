@@ -73,7 +73,30 @@ Each fact contains `state`, optional `source`, `observed_at` and
 Local observations and run receipts expire after 15 minutes. A quota receipt
 expires earlier if its recorded reset falls within that interval. The node
 view also ages out facts from a non-current node and receipts from a non-ready
-node. A node heartbeat does not extend the startup snapshot's lifetime.
+node. A heartbeat preserves the probe timestamps.
+
+Before dispatching a standalone command or a graph member, the node checks
+the cached installation, preflight, sandbox and worktree storage timestamps.
+If any has expired, it runs the existing bounded Worker version probes and
+checks storage again. Concurrent refreshes on the node share the same probe.
+This can add dispatch latency and uses the caller's deadline. There is no
+background refresh process. A failed refresh leaves expired evidence in
+place for the next attempt. Existing placement and launch checks still apply.
+
+For an immediate check, run
+`ato cluster worker-versions --config controller.json --node edge --refresh`.
+The next heartbeat carries updated facts. A `refresh_hint` of
+`check_node_heartbeat` calls for checking node connectivity first.
+See [Worker version management](worker-version-management.md) for access requirements.
+
+In `repository_states`, `ref_source: local_refs` means the node read HEAD
+and the locally stored remote-tracking HEAD. The optional `base_fetch`
+reports the last automatic fetch attempt for the configured repository
+during this node process. Its `at` and optional `last_success` are UTC
+timestamps. The `fetched` result requires successful base resolution.
+`base_unavailable` means the requested commit was still unavailable after
+fetching. A successful fetch of a pinned commit can leave the tracking ref
+unchanged. Use the requested commit to validate a specific dispatch.
 
 CLI login starts `unknown` for account-backed CLIs. Cursor desktop login
 does not establish authentication for a background Cursor CLI. A structured

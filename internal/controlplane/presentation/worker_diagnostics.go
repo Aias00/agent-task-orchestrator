@@ -79,6 +79,13 @@ func nodeWorkerDiagnostics(node ports.NodeObservation, now time.Time) map[string
 		receipts = append(receipts, workerReceiptView{r.Provider, r.Protocol, r.Kind, fact, r.MeasuredVersion, r.Task, r.Run, r.EventID})
 	}
 	out := map[string]any{}
+	expired := false
+	for _, r := range rows {
+		expired = expired || r.Preflight.State == ports.WorkerExpired || r.Installation.State == ports.WorkerExpired
+		for _, mode := range r.Sandbox {
+			expired = expired || mode.Fact.State == ports.WorkerExpired
+		}
+	}
 	if len(rows) > 0 {
 		out["workers"] = rows
 		repositories := make([]map[string]any, 0, min(len(node.RepositoryStates), 64))
@@ -97,7 +104,15 @@ func nodeWorkerDiagnostics(node ports.NodeObservation, now time.Time) map[string
 		out["run_receipts"] = receipts
 	}
 	if f := node.Capabilities.WorktreeStorage; f != nil && f.Source == ports.WorkerStorageSource {
-		out["worktree_storage"] = diagnosticFactAt(*f, now, node.Current)
+		storage := diagnosticFactAt(*f, now, node.Current)
+		out["worktree_storage"] = storage
+		expired = expired || storage.State == ports.WorkerExpired
+	}
+	if expired {
+		out["refresh_hint"] = "refresh_worker_versions"
+		if !node.Current {
+			out["refresh_hint"] = "check_node_heartbeat"
+		}
 	}
 	return out
 }
