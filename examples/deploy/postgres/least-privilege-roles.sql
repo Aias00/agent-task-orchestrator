@@ -32,8 +32,6 @@ ALTER FUNCTION ato_cluster.reload_decision_policy(text, text, text) OWNER TO ato
 GRANT EXECUTE ON FUNCTION ato_cluster.reload_decision_policy(text, text, text) TO ato_controller;
 
 GRANT SELECT ON ALL TABLES IN SCHEMA ato_cluster TO ato_controller;
--- The delivery journal belongs exclusively to the execution host.
-REVOKE SELECT ON ato_cluster.budget_delivery FROM ato_controller;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA ato_cluster TO ato_controller;
 -- Runtime drain may change these fields. Policy, cluster ID and version are
 -- writable only by the migrator.

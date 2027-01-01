@@ -155,6 +155,7 @@ func providerAdapter(layout Layout, cfg settings) provider.Adapter {
 			PiState:   privateHome("PI_CODING_AGENT_DIR", ".pi/agent"),
 		},
 		Config: provider.Config{
+			AgentProtocolVersion:     ports.AgentProtocolV2,
 			WorkerReleaseRoot:        filepath.Join(layout.StateRoot, "worker-releases"),
 			WorkerAdoptPins:          cfg.WorkerReleases.AdoptPins,
 			ManagedBin:               filepath.Join(home, ".local/share/ctask-agent-clis/node_modules/.bin"),

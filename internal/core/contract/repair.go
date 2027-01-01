@@ -74,11 +74,18 @@ func workerRepairChecks(value any) []ports.WorkerRepairCheck {
 // observed behavior is correct. That remains the independent reviewer's job.
 func RepairEvidenceComplete(c ports.WorkerRepairCheck) bool {
 	if !c.Verified || !ValidRepositoryFile(c.Path, true) || !ValidRelativePath(c.Path, true, PublicEvidencePathComponent) ||
-		len(c.Lines) > 32 || !lineRE.MatchString(c.Lines) || !blockerTextOK(c.Observation) ||
+		!validEvidenceLines(c.Lines) || !blockerTextOK(c.Observation) ||
 		sensitiveWorkerCredential(c.Path) || sensitiveWorkerCredential(c.Observation) || privateHomePath.MatchString(c.Observation) {
 		return false
 	}
-	first, last, span := strings.Cut(c.Lines[1:], "-L")
+	return true
+}
+
+func validEvidenceLines(lines string) bool {
+	if len(lines) > 32 || !lineRE.MatchString(lines) {
+		return false
+	}
+	first, last, span := strings.Cut(lines[1:], "-L")
 	start, err := strconv.Atoi(first)
 	if err != nil || !span {
 		return err == nil
@@ -108,12 +115,18 @@ func RepairCoverage(items []ports.RepairItem, checks []ports.WorkerRepairCheck, 
 			operation = path.target
 		}
 		prefix, fact, marked := strings.Cut(c.Observation, " | ")
+		if c.Target != nil {
+			marked = scoped && c.Target.File == file && c.Target.Operation == strings.TrimPrefix(path.target, file+"#")
+			prefix, fact = operation, c.Observation
+		}
 		key := [3]string{c.Path, c.Lines, strings.TrimSpace(fact)}
 		switch {
 		case counts[id] == 0:
 			missing = append(missing, id)
 		case counts[id] > 1:
 			duplicate = append(duplicate, id)
+		case !scoped && c.Target != nil:
+			invalid = append(invalid, id)
 		case scoped && (!marked || prefix != operation || strings.TrimSpace(fact) == "" || seen[key]):
 			invalid = append(invalid, id)
 		case !RepairEvidenceComplete(c) || !valid(c):
@@ -140,4 +153,29 @@ func RepairCoverage(items []ports.RepairItem, checks []ports.WorkerRepairCheck, 
 		problems = append(problems, "unexpected item IDs outside the current checklist")
 	}
 	return accepted, strings.Join(problems, ". ")
+}
+
+func repairTarget(item ports.RepairItem) *ports.RepairTarget {
+	if p, ok := parseRepairPath(item.Requirement); ok {
+		file, op, _ := strings.Cut(p.target, "#")
+		return &ports.RepairTarget{File: file, Operation: op}
+	}
+	return nil
+}
+
+// RepairAssignments converts frozen legacy requirements at the boundary.
+// The receiver gets a typed target and never needs to split an observation.
+func RepairAssignments(items []ports.RepairItem) []map[string]any {
+	rows := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		row := map[string]any{"item_id": item.ID, "requirement": displayCell(item.Requirement), "target": nil}
+		if target := repairTarget(item); target != nil {
+			fields := strings.Split(item.Requirement, " | ")
+			row["target"] = target
+			row["condition"] = displayCell(fields[0])
+			row["requirement"] = displayCell(fields[2])
+		}
+		rows = append(rows, row)
+	}
+	return rows
 }

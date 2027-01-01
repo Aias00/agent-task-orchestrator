@@ -32,14 +32,17 @@ type RepairItem struct {
 
 // WorkerRepairCheck is a worker claim, never a host check or approval.
 type WorkerRepairCheck struct {
-	ItemID      string `json:"item_id"`
-	Verified    bool   `json:"verified"`
-	Path        string `json:"path"`
-	Lines       string `json:"lines"`
-	Observation string `json:"observation"`
+	Target      *RepairTarget `json:"target,omitempty"`
+	ItemID      string        `json:"item_id"`
+	Verified    bool          `json:"verified"`
+	Path        string        `json:"path"`
+	Lines       string        `json:"lines"`
+	Observation string        `json:"observation"`
 }
 
 type WorkerRequest struct {
+	CriterionIDs   []string
+	Structured     bool
 	RepairItems    []RepairItem
 	QuotaProbe     bool
 	QuotaBinding   SHA256
@@ -53,6 +56,7 @@ type WorkerRequest struct {
 	Hooks          ProviderHooks
 	LiveInput      NativeInput
 
+	PostgresProbeCommand string
 	LoopbackProbeCommand string
 }
 
@@ -66,6 +70,9 @@ const (
 )
 
 type WorkerResult struct {
+	SelfChecks            []WorkerSelfCheck
+	Question              *WorkerQuestion
+	ProtocolVersion       int
 	RepairChecks          []WorkerRepairCheck
 	Termination           *WorkerTerminationDiagnostic
 	FailureCause          FailureCause // Normalized from the adapter's terminal evidence.
@@ -118,8 +125,10 @@ func (c FailureCause) Known() bool {
 }
 
 type WorkerBlockerDetails struct {
+	QuestionGapID  string                  `json:"question_gap_id,omitempty"`
+	Gaps           []WorkerGap             `json:"gaps,omitempty"`
 	Version        int                     `json:"version"`
-	Category       string                  `json:"category"`
+	Category       string                  `json:"category,omitempty"`
 	Missing        []string                `json:"missing,omitempty"`
 	Evidence       []WorkerBlockerEvidence `json:"evidence,omitempty"`
 	Affected       []string                `json:"affected,omitempty"`
@@ -150,13 +159,18 @@ type WorkerAdapter interface {
 	RunWorker(context.Context, WorkerRequest) (WorkerResult, error)
 }
 
-type ProviderHooks struct {
-	WorkerStarted func(ProcessGroup, WorkerLaunchEnvironment) error
-	WorkerWitness func(context.Context, ProcessGroup, WorkerEnvironmentWitness) error
-	Exec          ExecHooks
-	Event         func(context.Context, ProviderEvent) error
-	Usage         func(context.Context, UsageSample) error
+const WorkerGuidanceFile = "worker-guidance.json"
 
+type ProviderHooks struct {
+	WorkerCheck    func(call, key, phase string)
+	WorkerGuidance func() string
+	WorkerStarted  func(ProcessGroup, WorkerLaunchEnvironment) error
+	WorkerWitness  func(context.Context, ProcessGroup, WorkerEnvironmentWitness) error
+	Exec           ExecHooks
+	Event          func(context.Context, ProviderEvent) error
+	Usage          func(context.Context, UsageSample) error
+
+	WorkerPostgresProbe func(context.Context, Observation) error
 	WorkerLoopbackProbe func(context.Context, Observation) error
 }
 
@@ -230,7 +244,13 @@ type ReviewerRequestBinding struct {
 	InputSHA  SHA256
 }
 
+// ReviewPromptFile is relative to the private TMPDIR of one reviewer attempt.
+const ReviewPromptFile = "ato-review-request"
+
 type ReviewRequest struct {
+	PromptCopy          bool // exact copy of the offered prompt, never raw host evidence
+	Previous            []Finding
+	Structured          bool
 	RepairPaths         []string // Verified changes from the preceding reviewed product only.
 	Binding             ReviewerRequestBinding
 	Agent               AgentSelection
@@ -276,6 +296,7 @@ type FindingResponse struct {
 }
 
 type ReviewResult struct {
+	Draft     JSONDocument `json:"-"` // Validated wire receipt for same-turn corrections only.
 	OK        bool
 	Code      ErrorCode
 	Verdict   *ReviewVerdict

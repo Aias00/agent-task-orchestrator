@@ -155,6 +155,17 @@ func ParentSubmissionOrigin(p ports.ParentSnapshot) ports.SubmissionOrigin {
 	return ports.SubmissionOrigin{Kind: *origin[0], SessionID: origin[1]}
 }
 
+func (p Parent) takeoverKey(child ports.ChildSnapshot, now time.Time) string {
+	if child.State != "running" || child.RunID == nil || p.Status != "running" {
+		return ""
+	}
+	a := Get[ports.WorkerActivity](p.Nodes[child.Task.ChildName], "worker_activity")
+	if a.TakeoverAlert == "" || !a.Binds(child.Task.ID, *child.RunID, child.Generation, now) {
+		return ""
+	}
+	return fmt.Sprintf("parent-stall:%s:%s:%d:%d:%s:%s", p.Task.ID, child.Task.ID, child.Generation, p.Epoch, *child.RunID, a.TakeoverAlert)
+}
+
 func (p Parent) noticeRouteCurrent(n ParentNotification) bool {
 	origin := p.noticeOrigin()
 	return !p.Stop && p.Status != "completed" && p.Status != "stopped" && origin.SessionID != nil &&
@@ -187,6 +198,10 @@ func (p Parent) noticeCurrent(n ParentNotification, now time.Time) bool {
 			return false
 		}
 		child = p.Children[index]
+	}
+	if n.Notice.Kind == ports.NoticeWatchdog {
+		return n.Notice.DedupeKey != "" && p.noticeOrigin().Kind == "codex" && child.Task.ID == n.MemberID &&
+			child.Generation == n.Generation && Equal(child.RunID, n.RunID) && p.takeoverKey(child, now) == n.Notice.DedupeKey
 	}
 	kind, key := p.memberNotice(child)
 	if child.Task.ID != n.MemberID || child.Generation != n.Generation ||
@@ -478,7 +493,7 @@ func (p *Parent) CaptureParentNotifications(codec ports.ContractCodec, now time.
 		var signal ports.SHA256
 		if conflict {
 			e.code = repairReason
-		} else {
+		} else if kind != ports.NoticeWatchdog {
 			signal = e.signal(*p, child)
 			if e.facts.Decision == "unconfirmed" {
 				for _, prior := range p.Notifications {
@@ -525,6 +540,9 @@ func (p *Parent) CaptureParentNotifications(codec ports.ContractCodec, now time.
 		if e.guidance != nil {
 			body += " " + e.guidance.Description()
 		}
+		if kind == ports.NoticeWatchdog {
+			body = fmt.Sprintf("ATO 父任务 %s 的阶段 %s（子任务 %s）的 Worker 仍在运行，至少 30 分钟没有可确认的进展。已请求收尾，请查看父任务 status 并决定是否接管。", p.Task.ID, name, member)
+		}
 		body += p.NoticeHandlingReference(child)
 		if p.Notifications == nil {
 			p.Notifications = make(map[ports.NoticeID]ParentNotification)
@@ -534,6 +552,9 @@ func (p *Parent) CaptureParentNotifications(codec ports.ContractCodec, now time.
 				Origin: origin, Repository: p.noticeRepository(name), State: state, UpdatedAt: now}}
 	}
 	for _, c := range append(append([]ports.ChildSnapshot{}, p.Children...), p.Final) {
+		if key := p.takeoverKey(c, now); key != "" && origin.Kind == "codex" {
+			add(ports.NoticeWatchdog, c, ports.WatchdogStalled, key)
+		}
 		// Local Codex notices for observed member runs retain the execution-ledger path.
 		if kind, key := p.memberNotice(c); kind != "" &&
 			(key != "" || c.RunID == nil || p.Backend == "cluster" || origin.Kind == "dsh" || kind == ports.NoticeParentUnknown) {

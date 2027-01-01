@@ -327,6 +327,7 @@ type Criterion struct {
 	ContractSource   string     `json:"source,omitempty"`
 	FinalOnly        bool       `json:"final_only,omitempty"` // Explicit final-stage evidence intent for a parent criterion.
 	Checks           [][]string // Ordered argv, with cwd chosen by host.
+	Precheck         bool       `json:"precheck,omitempty"`
 	RequiresLoopback bool       `json:"requires_loopback,omitempty"`
 }
 

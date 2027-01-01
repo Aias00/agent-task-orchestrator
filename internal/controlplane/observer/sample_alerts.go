@@ -167,6 +167,9 @@ func (o *Observer) syncAlerts(ctx context.Context, row ports.TaskRecord, at time
 		if a.Kind == ports.WatchdogStalled {
 			n.Body = fmt.Sprintf("ATO 任务 %s 的运行 %s 仍存活，长时间无可见进展。请用 ato status %s 核对。", id, *run, id)
 		}
+		if a.Kind == ports.WatchdogStalled && d.Convergence != nil && d.Convergence.Action == "takeover_requested" {
+			n.Body = fmt.Sprintf("ATO 任务 %s 的 Worker 仍存活，候选产物已 %d 分钟没有可确认的进展。已请求收尾，尚未收到交付回执。请检查任务并决定是否接管。", id, d.Convergence.Unchanged/60)
+		}
 		if a.Kind == unhandledFailure && row.Summary.State == "blocked" && row.Summary.Blocker != nil {
 			var facts ports.NoticeEvidence
 			if json.Unmarshal(d.NoticeEvidence, &facts) == nil && facts.Reason == *row.Summary.Blocker {

@@ -161,6 +161,15 @@ func (s Stopper) Stop(ctx context.Context, req ports.StopRequest) (ports.Control
 		}
 		return s.Runs.SettleStop(settle, req, disposition)
 	}
+	if reader, ok := s.Runs.(interface {
+		PendingPrecheck(context.Context, ports.RunBinding) (*ports.ProcessIdentity, error)
+	}); ok && err == nil {
+		var extra *ports.ProcessIdentity
+		extra, err = reader.PendingPrecheck(settle, r.Binding)
+		if err == nil && extra != nil {
+			err = stopIdentity(settle, s.Inspector, extra)
+		}
+	}
 	if err == nil && s.ACP != nil && hasACP(task.Reviewer) {
 		err = s.cleanACP(settle, req.TaskID, id)
 	}

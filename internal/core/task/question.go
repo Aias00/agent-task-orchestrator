@@ -72,7 +72,24 @@ func ValidateClarificationAnswer(q ports.Question, answer string) error {
 	if q.Clarification == nil || q.Clarification.Mode == ports.ClarificationText {
 		return nil
 	}
-	p := q.Clarification
+	if _, _, ok := selectedOptions(q.Clarification, trimmed); ok || q.Clarification.AllowFreeText {
+		return nil
+	}
+	return contract.Error(ports.ErrUsage, nil)
+}
+
+// ClarificationAnswer sends IDs only for validated choice answers. A note
+// that looks like a control message is still reference text.
+func ClarificationAnswer(q ports.Question, answer string) map[string]any {
+	if q.Kind == "clarification" && q.Clarification != nil && q.Clarification.Mode != ports.ClarificationText {
+		if ids, note, ok := selectedOptions(q.Clarification, strings.TrimSpace(answer)); ok {
+			return map[string]any{"kind": "selection", "selected": ids, "note": note}
+		}
+	}
+	return map[string]any{"kind": "text", "text": answer}
+}
+
+func selectedOptions(p *ports.ClarificationPrompt, trimmed string) ([]string, string, bool) {
 	validIDs := map[string]bool{}
 	for _, opt := range p.Options {
 		validIDs[opt.ID] = true
@@ -105,11 +122,5 @@ func ValidateClarificationAnswer(q ports.Question, answer string) error {
 	if p.Mode == ports.ClarificationSingleChoice && len(selected) != 1 {
 		allValid = false
 	}
-	if allValid {
-		return nil
-	}
-	if p.AllowFreeText {
-		return nil
-	}
-	return contract.Error(ports.ErrUsage, nil)
+	return selected, payload.Note, allValid
 }

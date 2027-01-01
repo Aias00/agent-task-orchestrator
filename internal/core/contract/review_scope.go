@@ -128,7 +128,7 @@ func ValidateReviewScopeWithFiles(v *ports.ReviewVerdict, criteria []ports.Crite
 				return fmt.Errorf("missing criterion %s", c.ID)
 			}
 		}
-		return matchRepairPaths(v, pending)
+		return matchRepairPaths(v, pending, exists)
 	}
 	failures := map[string][]string{}
 	checks := map[string]ReviewCheck{}

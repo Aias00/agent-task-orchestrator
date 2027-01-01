@@ -498,6 +498,11 @@ func publicStage(view ports.StatusView, document map[string]json.RawMessage) map
 			out[key] = fields[key]
 		}
 	}
+	if stringValue(fields["stage_id"]) == "implement" && stringValue(fields["run_id"]) == string(view.Run.Binding.RunID) && view.Run.State == ports.RunRunning {
+		if c := publicConvergence(fields["convergence"]); c != nil {
+			out["convergence"] = c
+		}
+	}
 	var steps []map[string]json.RawMessage
 	if json.Unmarshal(fields["steps"], &steps) == nil && steps != nil {
 		outSteps := make([]map[string]json.RawMessage, 0, len(steps))

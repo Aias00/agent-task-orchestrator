@@ -346,6 +346,11 @@ func (s *Local) prepareRunWithHandoff(ctx context.Context, tx *sql.Tx, p ports.R
 	}
 	var continuation *ports.ReviewContinuation
 	if head == nil {
+		if retry, err := reviewRetry(ctx, tx, t, p); err != nil {
+			return out, err
+		} else if retry != nil {
+			facts["review_retry"] = retry
+		}
 		continuation, err = reviewContinuation(ctx, tx, p, t.Reviewer)
 	}
 	if err != nil {

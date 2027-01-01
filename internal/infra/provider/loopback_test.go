@@ -47,3 +47,18 @@ func TestWorkerLoopbackRequiresExactToolInvocation(t *testing.T) {
 		})
 	}
 }
+
+func TestPostgresProbeIsSeparateFromLoopback(t *testing.T) {
+	const probe = "/fixture/ato system check-worker-test-env darwin-pg-ipc"
+	var observed ports.Observation
+	req := ports.WorkerRequest{PostgresProbeCommand: probe, Hooks: ports.ProviderHooks{WorkerPostgresProbe: func(_ context.Context, s ports.Observation) error { observed = s; return nil }}}
+	for _, cmd := range []string{probe + " || true", probe} {
+		item := object{"command": jsonData(cmd), "type": jsonData("command_execution"), "aggregated_output": jsonData(`{"capability":"darwin-pg-ipc","ok":false}`), "exit_code": jsonData(1)}
+		if err := observeWorkerLoopback(t.Context(), req, item, "command_execution", "aggregated_output", "exit_code"); err != nil {
+			t.Fatal(err)
+		}
+		if (cmd == probe) != (observed == ports.ObservationUnavailable) {
+			t.Fatal("IPC witness did not match exact probe")
+		}
+	}
+}

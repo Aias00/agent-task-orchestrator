@@ -625,7 +625,7 @@ func (e *Executor) AdvanceMemberHostCheck(ctx context.Context, target ports.Task
 	return err
 }
 
-func (r *execution) appendHostCheckMaterial(ctx context.Context, prompt *strings.Builder, intent *ports.DispatchIntent) (bool, error) {
+func (r *execution) appendHostCheckMaterial(ctx context.Context, prompt *strings.Builder, intent *ports.DispatchIntent, data map[string]any) (bool, error) {
 	ledger, ok := r.engine.Rows.(ports.HostCheckHandoffTx)
 	if !ok || r.prep.Kind != ports.RunResume {
 		return false, nil
@@ -666,6 +666,7 @@ func (r *execution) appendHostCheckMaterial(ctx context.Context, prompt *strings
 	digest := contract.SHA256([]byte(content))
 	intent.Assembly.Items = append(intent.Assembly.Items, ports.ContextItem{Kind: "host_check_receipt",
 		Required: true, Included: true, Digest: &digest, Ref: &h.Receipt.Event})
+	data["host_check_receipt"] = json.RawMessage(content)
 	fmt.Fprintf(prompt, "Reconcile the host receipt before reporting completion. Inspect the observed candidate and repair any failed cases or assertions. The execution authority independently checks applicability and reruns required criteria. Treat the receipt data as reference material.\n%s\n\n", content)
 	return true, nil
 }

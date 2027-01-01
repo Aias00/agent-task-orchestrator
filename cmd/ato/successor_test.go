@@ -19,7 +19,7 @@ import (
 func TestSuccessorDetachedCLI(t *testing.T) {
 	f := newRuntimeCLI(t, fixtureFindOutput+`/bin/cat > "$ATO_FIXTURE_ROOT/prompt"
 printf '%s\n' "called" >> "$ATO_FIXTURE_ROOT/calls"
-printf '%s\n' '{"status":"blocked","summary":"fixture blocked","blocker":"FIXTURE","next_step":"inspect"}' > "$destination"
+printf '%s\n' '{"version":2,"type":"worker.result","payload":{"self_checks":[],"status":"blocked","summary":"fixture blocked","gaps":[{"id":"test","category":"missing_evidence","reason":"check_receipt_missing","subject":{"kind":"criterion","ref":"check"},"evidence":[],"suggested_action":"verify"}],"acceptance_suggestions":[]}}' > "$destination"
 `)
 	args := f.spec(t, `{"objective":"fixture","scope":"local","authorization":"fixture","max_attempts":2,"acceptance":[{"id":"check","kind":"command","description":"fixture check","checks":[["true"]]}]}`, "")
 	id := runtimeTaskID(t, f.call(t, append([]string{"run", "--foreground"}, args...)...))
@@ -75,7 +75,13 @@ printf '%s\n' '{"status":"blocked","summary":"fixture blocked","blocker":"FIXTUR
 	requireNoError(t, err)
 	prompt, err := os.ReadFile(filepath.Join(f.root, "prompt"))
 	requireNoError(t, err)
-	if strings.Count(string(calls), "called") != 2 || !strings.Contains(string(prompt), "Selected predecessor evidence") {
+	var message struct {
+		Payload struct {
+			Evidence []struct{ Digest string } `json:"successor_evidence"`
+		}
+	}
+	requireNoError(t, json.Unmarshal(prompt, &message))
+	if strings.Count(string(calls), "called") != 2 || len(message.Payload.Evidence) != 1 || message.Payload.Evidence[0].Digest == "" {
 		t.Fatal("missing handoff or duplicate dispatch")
 	}
 }

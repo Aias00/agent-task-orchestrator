@@ -55,10 +55,33 @@ func newRepairPaths(f ports.Finding) ([]repairPath, error) {
 	return paths, nil
 }
 
-// Every failed comparison must be handed to the worker. Do not infer
-// failures from free text, or promote optional findings to blocking.
-func matchRepairPaths(v *ports.ReviewVerdict, pending map[repairPath]string) error {
+// A mixed rejection can also document observations on optional findings.
+// Only exact, structured items can account for a case. They never become
+// repair obligations and cannot justify an approval with a failed case.
+func advisoryPaths(findings []ports.Finding) map[repairPath]int {
+	paths := make(map[repairPath]int)
+	for _, f := range findings {
+		switch f.Severity {
+		case "major", "minor", "nit":
+			items, err := newRepairPaths(f)
+			if err != nil {
+				continue // Free-form advice is still allowed.
+			}
+			for _, p := range items {
+				paths[p]++
+			}
+		}
+	}
+	return paths
+}
+
+func matchRepairPaths(v *ports.ReviewVerdict, pending map[repairPath]string, exists func(string) bool) error {
 	strict := len(pending) > 0
+	var optional map[repairPath]int
+	if strict && v.Verdict == "request_changes" {
+		optional = advisoryPaths(v.Findings)
+	}
+	var problems []string
 	for _, text := range v.CheckedItems {
 		c, _ := ParseReviewCheck(text)
 		for _, line := range []string{c.Original, c.Variant} {
@@ -74,9 +97,21 @@ func matchRepairPaths(v *ports.ReviewVerdict, pending map[repairPath]string) err
 					return fmt.Errorf("criterion %s requires case fail | condition | file#operation | observation", c.CriterionID)
 				}
 				p := repairPath{fields[1], fields[2]}
-				if pending[p] == "" {
-					return fmt.Errorf("criterion %s has an unmatched or duplicate failed case at %s. Include it once as a matching item with the same condition", c.CriterionID, p.target)
+				switch {
+				case pending[p] != "":
+					// A suggestion can mention a mandatory path. The blocker
+					// owns it, and a second failed row is still a duplicate.
+				case optional[p] > 1:
+					problems = append(problems, fmt.Sprintf("%s: multiple findings for %s | %s", c.CriterionID, p.condition, p.target))
+				case optional[p] == 1:
+					file, _, _ := strings.Cut(p.target, "#")
+					if exists != nil && !exists(file) {
+						problems = append(problems, fmt.Sprintf("%s: missing file %s", c.CriterionID, file))
+					}
+				default:
+					problems = append(problems, fmt.Sprintf("%s: unmatched or duplicate failed case at %s | %s", c.CriterionID, p.condition, p.target))
 				}
+				delete(optional, p)
 				delete(pending, p)
 			}
 		}
@@ -87,7 +122,10 @@ func matchRepairPaths(v *ports.ReviewVerdict, pending map[repairPath]string) err
 			ids = append(ids, id)
 		}
 		slices.Sort(ids)
-		return fmt.Errorf("missing case fail for %s. Copy condition and file#operation exactly into checked_items", strings.Join(ids, ", "))
+		problems = append(problems, "missing case fail for "+strings.Join(ids, ", "))
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("match each failed case to exactly one item, copying condition and file#operation exactly. %s", strings.Join(problems, "; "))
 	}
 	return nil
 }
