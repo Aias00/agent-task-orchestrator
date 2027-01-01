@@ -10,7 +10,7 @@ import (
 )
 
 func TestRuntimeStatusIncludesUnsettledLedgers(t *testing.T) {
-	f := newRuntimeCLI(t, fixtureFindOutput+fixtureWorkerOK)
+	f := legacyRuntimeCLI(t, fixtureFindOutput+fixtureWorkerOK)
 	status := func() ports.RuntimeReport {
 		return value[ports.RuntimeReport](t, f.call(t, "system", "runtime-status"))
 	}

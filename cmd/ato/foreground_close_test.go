@@ -23,7 +23,7 @@ func TestForegroundCloseCLI(t *testing.T) {
 }
 
 func verifyForegroundClose(t *testing.T, outcome string) {
-	f := newRuntimeCLI(t, fixtureWorkerOK)
+	f := legacyRuntimeCLI(t, fixtureWorkerOK)
 	const taskID ports.TaskID = "task-00000000000000000000000000000011"
 	var runID ports.RunID = "run-00000000000000000000000000000011"
 	ctx := t.Context()

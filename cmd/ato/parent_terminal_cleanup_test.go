@@ -20,7 +20,7 @@ import (
 )
 
 func TestTerminalCleanupRecheckCLI(t *testing.T) {
-	f := newRuntimeCLI(t, fixtureFindOutput+`
+	f := legacyRuntimeCLI(t, fixtureFindOutput+`
 printf 'product\n' > delivery.txt
 `+fixtureWorkerOK)
 	t.Setenv("GIT_OPTIONAL_LOCKS", "0")

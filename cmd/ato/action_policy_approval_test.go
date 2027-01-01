@@ -12,7 +12,7 @@ import (
 )
 
 func TestActionPolicyApprovalCLI(t *testing.T) {
-	f := newRuntimeCLI(t, fixtureFindOutput+`printf 'x\n' >> delivered.txt
+	f := legacyRuntimeCLI(t, fixtureFindOutput+`printf 'x\n' >> delivered.txt
 `+fixtureWorkerOK)
 	settings := filepath.Join(host.LayoutFromEnv().StateRoot, "settings.json")
 	if err := os.WriteFile(settings, []byte(`{"action_policy":{"version":1,"actions":{"host_check":"ASK"}}}`), 0600); err != nil {
