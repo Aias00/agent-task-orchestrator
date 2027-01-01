@@ -54,6 +54,20 @@ func ValidateWorkerResult(doc ports.JSONDocument) (ports.WorkerResult, error) {
 	if err != nil {
 		return out, err
 	}
+	if _, versioned := raw["version"]; versioned {
+		repairs := 0
+		if body, ok := raw["payload"].(object); ok {
+			if checks, present := body["repair_checks"].([]any); present {
+				repairs = max(1, len(checks))
+			}
+		}
+		return decodeWorkerMessage(doc, repairs)
+	}
+	return validateLegacyWorker(raw)
+}
+
+func validateLegacyWorker(raw object) (ports.WorkerResult, error) {
+	var out ports.WorkerResult
 	if !hasFields(raw, []string{"status", "summary", "blocker", "next_step"}, []string{"acceptance_suggestions", "blocker_details", "repair_checks"}) {
 		return out, Error(ports.ErrInvalidEvidence, nil)
 	}

@@ -177,6 +177,10 @@ func stageStep(stage string) string {
 
 func (r *execution) stageDocument(state string) (ports.JSONDocument, error) {
 	stage := r.retry.retryStage
+	// Retry bookkeeping does not witness progress in a newly opened attempt.
+	if r.stage == "implement" && state == "running" {
+		stage.Progress = false
+	}
 	if stage.Category == "" {
 		stage.Category = r.stage
 	}

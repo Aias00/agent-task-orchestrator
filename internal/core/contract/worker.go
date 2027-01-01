@@ -249,7 +249,7 @@ func normalizeCriteria(value any) ([]ports.Criterion, []object, error) {
 	seen := make(map[string]bool)
 	for _, item := range raw {
 		entry, _ := item.(object)
-		if !hasFields(entry, []string{"id", "kind", "description"}, []string{"checks", "covers_parent", "source", "final_only", "requires_loopback"}) {
+		if !hasFields(entry, []string{"id", "kind", "description"}, []string{"checks", "covers_parent", "source", "final_only", "requires_loopback", "precheck"}) {
 			return nil, nil, bad
 		}
 		id, _ := entry["id"].(string)
@@ -285,6 +285,12 @@ func normalizeCriteria(value any) ([]ports.Criterion, []object, error) {
 			}
 			criterion.RequiresLoopback = true
 		}
+		if value, present := entry["precheck"]; present {
+			if value != true || criterion.Kind != ports.CommandCriterion || criterion.RequiresLoopback {
+				return nil, nil, bad
+			}
+			criterion.Precheck = true
+		}
 		switch criterion.Kind {
 		case ports.CommandCriterion:
 			checks, ok := entry["checks"].([]any)
@@ -315,6 +321,9 @@ func criterionObject(c ports.Criterion) object {
 	doc := object{"id": c.ID, "kind": c.Kind, "description": c.Description}
 	if c.Kind == ports.CommandCriterion {
 		doc["checks"] = c.Checks
+		if c.Precheck {
+			doc["precheck"] = true
+		}
 		if c.RequiresLoopback {
 			doc["requires_loopback"] = true
 		}

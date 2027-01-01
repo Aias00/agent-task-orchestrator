@@ -102,3 +102,44 @@ func TestRepairPathEvidence(t *testing.T) {
 		t.Fatal("reused one claim for sibling paths")
 	}
 }
+
+func TestFirstReviewMixedFailedCases(t *testing.T) {
+	const row = "criterion access\nrule hide data\noriginal case fail | denied | app.go#hide | visible\nvariant case fail | expired | board.go#clear | stale"
+	const suffix = "\noriginal denied\nvariant expired"
+	blocker := ports.Finding{ID: "B", Severity: "blocker", RequiredFix: "item denied | app.go#hide | hide details" + suffix}
+	advice := ports.Finding{ID: "A", Severity: "major", RequiredFix: "item expired | board.go#clear | clear badge" + suffix}
+	criteria := []ports.Criterion{{ID: "access"}}
+	check := func(verdict string, findings []ports.Finding, text string, want bool) {
+		t.Helper()
+		v := &ports.ReviewVerdict{Verdict: verdict, Findings: findings, CheckedItems: []string{text}}
+		err := ValidateReviewScopeWithFiles(v, criteria, nil, nil, func(file string) bool { return file == "app.go" || file == "board.go" })
+		if (err == nil) != want {
+			t.Fatalf("want valid=%t, got %v, findings=%v cases=%s", want, err, findings, text)
+		}
+	}
+	for _, severity := range []string{"major", "minor", "nit"} {
+		optional := advice
+		optional.Severity = severity
+		mixed := []ports.Finding{optional, blocker}
+		check("request_changes", mixed, row, true)
+		check("request_changes", mixed, strings.Replace(row, "case fail | expired", "case pass | expired", 1), true)
+		check("request_changes", mixed, strings.Replace(row, "case fail | denied", "case pass | denied", 1), false)
+		check("request_changes", mixed, strings.Replace(row, "expired", "revoked", 1), false)
+		check("request_changes", mixed, row+" || case fail | expired | board.go#clear | again", false)
+		if items := RepairItems(mixed); len(items) != 3 || items[0].ID != "B:1" || mixed[0].Severity != severity {
+			t.Fatal("changed optional severity or obligations", items)
+		}
+	}
+	check("approve", []ports.Finding{advice}, strings.Replace(row, "case fail | denied", "case pass | denied", 1), false)
+	check("request_changes", []ports.Finding{advice}, strings.Replace(row, "case fail | denied", "case pass | denied", 1), false)
+	other := advice
+	other.ID = "C"
+	check("request_changes", []ports.Finding{blocker, advice, other}, row, false)
+	other.RequiredFix = blocker.RequiredFix
+	check("request_changes", []ports.Finding{blocker, advice, other}, row, true)
+	check("request_changes", []ports.Finding{other, advice, blocker}, row+" || case fail | denied | app.go#hide | again", false)
+	other.RequiredFix = "please check expired | board.go#clear | clear badge"
+	check("request_changes", []ports.Finding{blocker, other}, row, false)
+	other.RequiredFix = strings.Replace(advice.RequiredFix, "board.go", "missing.go", 1)
+	check("request_changes", []ports.Finding{blocker, other}, strings.Replace(row, "board.go", "missing.go", 1), false)
+}

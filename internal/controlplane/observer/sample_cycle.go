@@ -25,17 +25,20 @@ type stepFacts struct {
 	Attempts int    `json:"attempts"`
 }
 
+type workerConvergence = ports.WorkerConvergence
+
 type stageFacts struct {
-	Run        ports.RunID `json:"run_id"`
-	ID         string      `json:"stage_id"`
-	Category   string      `json:"category"`
-	Attempts   *int        `json:"attempts"`
-	Turn       int         `json:"turn"`
-	Failures   *int        `json:"execution_failures"`
-	NoProgress int         `json:"no_progress_streak"`
-	Remaining  []string    `json:"remaining_stage_ids"`
-	Steps      []stepFacts `json:"steps"`
-	Elapsed    *float64    `json:"elapsed_seconds"`
+	Run         ports.RunID        `json:"run_id"`
+	Convergence *workerConvergence `json:"convergence,omitempty"`
+	ID          string             `json:"stage_id"`
+	Category    string             `json:"category"`
+	Attempts    *int               `json:"attempts"`
+	Turn        int                `json:"turn"`
+	Failures    *int               `json:"execution_failures"`
+	NoProgress  int                `json:"no_progress_streak"`
+	Remaining   []string           `json:"remaining_stage_ids"`
+	Steps       []stepFacts        `json:"steps"`
+	Elapsed     *float64           `json:"elapsed_seconds"`
 }
 
 type sampleDetail struct {
@@ -51,6 +54,7 @@ type sampleDetail struct {
 	Status           ports.TaskState            `json:"status"`
 	DiffError        string                     `json:"diff_error,omitempty"`
 	SampleError      bool                       `json:"sample_unavailable,omitempty"`
+	Convergence      *workerConvergence         `json:"convergence,omitempty"`
 	Progress         string                     `json:"observer_progress"`
 	Diff             string                     `json:"diff_signature,omitempty"`
 	Interval         float64                    `json:"interval_seconds"`
@@ -210,6 +214,9 @@ func (o *Observer) sampleTask(ctx context.Context, row ports.TaskRecord, started
 	}
 	comparable := sameRun && detail.StallComparable && prior.StallComparable &&
 		detail.OwnerWitness == prior.OwnerWitness && (detail.Diff == "") == (prior.Diff == "")
+	if fresh && comparable && !row.Stop && detail.Convergence != nil && detail.Convergence.Action == "takeover_requested" && !changed {
+		detail.Execution = "quiet"
+	}
 	if detail.Execution == "quiet" && comparable && !row.Stop &&
 		(detail.Recovery == nil || detail.Recovery.State != "scheduled") {
 		policy, err := o.d.Policy(ctx, &row.Summary.Task.Repository.Key)
@@ -217,6 +224,15 @@ func (o *Observer) sampleTask(ctx context.Context, row ports.TaskRecord, started
 			return err
 		}
 		observeStall(&detail, prior, prev.At, now, policy.StallInterval)
+		if sample := detail.Convergence; sample != nil {
+			if sample.Action == "waiting_test" || sample.Action == "unknown" || sample.Preview == "running" {
+				detail.StallReady = false
+				detail.QuietSince = nil
+				detail.QuietIntervals = 0
+			} else if sample.Action == "takeover_requested" && policy.StallInterval > 0 && detail.QuietIntervals >= 2 && time.Duration(sample.Unchanged)*time.Second >= policy.StallInterval {
+				detail.StallReady = true
+			}
+		}
 	}
 	detail.StallRecovered = comparable && changed || v.Run == nil || detail.Phase == ports.RunSettled || row.Stop ||
 		sameRun && (prior.Status == "running" && detail.Status != "running" ||

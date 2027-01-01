@@ -756,6 +756,18 @@ label. ATO checks this correspondence for reported failures. It cannot
 discover unreported paths from a description. Keep optional suggestions
 in advisory findings. Historical free text stays readable.
 
+A first-pass `request_changes` must include a `blocker`. If it also reports
+an observed failure on a `major`, `minor` or `nit` finding, use the same
+structured `required_fix` format below. Match each failed case once. A blocker
+takes precedence if a suggestion mentions the same path and condition.
+Only blockers create mandatory repair items
+and rechecks. An approval cannot contain a failed case.
+
+On a format retry, ATO includes the last parsed draft for the same reviewer,
+phase and product when it fits alongside the required evidence. ATO redacts
+the draft and omits it entirely if it cannot fit. The draft has no effect
+on acceptance or the repair budget. Only a validated verdict can settle.
+
 The first settled rejection fixes the plan for that series.
 The worker and reviewer receive the same first-pass checks and outstanding
 blockers on each repair, including after a stop or budget extension. Later

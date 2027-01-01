@@ -19,9 +19,9 @@ import (
 	"unicode/utf16"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/credential"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
-	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"golang.org/x/sys/unix"
 )
 
@@ -40,6 +40,7 @@ const (
 )
 
 type Config struct {
+	AgentProtocolVersion      int      // Selected by the execution host. Zero keeps legacy callers on v1.
 	Env                       []string // nil inherits the host environment.
 	Executables               map[ports.ProviderKind]string
 	WorkerReleaseRoot         string
@@ -532,3 +533,6 @@ func stopped(ctx context.Context, hooks ports.ExecHooks) (bool, error) {
 }
 
 func timeNow() time.Time { return time.Now().UTC() }
+
+// AgentProtocol advertises the same host-selected dialect for every native transport.
+func (a Adapter) AgentProtocol() int { return a.Config.AgentProtocolVersion }

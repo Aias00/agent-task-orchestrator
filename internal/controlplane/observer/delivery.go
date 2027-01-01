@@ -125,7 +125,10 @@ func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.No
 	default:
 		return o.dispose(read, box, *c, ports.NoticeUnsupported, "UNSUPPORTED_NOTICE_KIND")
 	}
-	if deliverable, err := o.checkDeliverable(read, box, *c, p, p.Mode == ports.NotificationQuiet); !deliverable {
+	// ParentOutbox revalidates the bound child alert at Begin. The parent has
+	// no standalone worker process or local watchdog row of its own.
+	parentStall := parentAuthority && n.Kind == ports.NoticeWatchdog && strings.HasPrefix(n.DedupeKey, "parent-stall:")
+	if deliverable, err := o.checkDeliverable(read, box, *c, p, !parentStall && p.Mode == ports.NotificationQuiet); !deliverable {
 		return err
 	}
 	if verifier, ok := o.d.Sender.(interface {
@@ -173,7 +176,7 @@ func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.No
 	if reason := noticeMuteReason(p, n); reason != "" {
 		return o.dispose(read, box, *c, ports.NoticeMuted, reason)
 	}
-	if deliverable, err := o.checkDeliverable(read, box, *c, p, true); !deliverable {
+	if deliverable, err := o.checkDeliverable(read, box, *c, p, !parentStall); !deliverable {
 		return err
 	}
 	c.ProgressModeSource = p.ModeSource
@@ -298,6 +301,10 @@ func noticeMuteReason(p ports.NotificationPolicy, n ports.Notification) ports.Er
 		}
 	case ports.NoticeParentFollowUp:
 		if p.Mode == ports.NotificationQuiet && n.RelatedKind == ports.NoticeParentUnknown {
+			return ports.NotificationModeSuppressed
+		}
+	case ports.NoticeWatchdog:
+		if strings.HasPrefix(n.DedupeKey, "parent-stall:") && p.Mode == ports.NotificationQuiet {
 			return ports.NotificationModeSuppressed
 		}
 	}

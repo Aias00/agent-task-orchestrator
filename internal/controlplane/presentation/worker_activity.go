@@ -69,6 +69,12 @@ func workerActivityEvidenceFields(e *ports.WorkerActivityEvidence) map[string]an
 		"attempt": a.Attempt, "dispatch_id": a.Dispatch, "sequence": a.Sequence, "transport": a.Transport,
 		"stream": a.Stream, "phase": a.Phase, "tool": a.Tool, "call": a.Call,
 	}
+	if a.Completed > 0 || a.Failed > 0 {
+		fact["tools_completed"], fact["tools_failed"] = a.Completed, a.Failed
+	}
+	if a.IdleBoundary {
+		fact["idle_boundary"] = true
+	}
 	if len(a.Children) != 0 {
 		fact["native_children"] = a.Children
 	}

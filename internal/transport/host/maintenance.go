@@ -14,6 +14,10 @@ import (
 // Each database has its own checkpoint and can be retried independently.
 func Maintenance(ctx context.Context, layout Layout, action, target string) (any, error) {
 	switch action {
+	case "reopen-node":
+		if target == "node" {
+			return reopenNode(ctx, layout)
+		}
 	case "drain-legacy":
 		if target == "local" {
 			err := sqlite.DrainLegacyLocal(ctx, layout.TasksDB, "local-operator")

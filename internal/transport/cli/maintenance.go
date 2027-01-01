@@ -126,7 +126,7 @@ func RunStandalone(ctx context.Context, opts Options, argv []string) (int, bool)
 		return Run(ctx, opts, argv), true
 	}
 	if !(group == "agent" && action == "doctor") &&
-		!(group == "system" && (action == "initialize" || action == "migrate" || action == "rollback" || action == "drain-legacy")) {
+		!(group == "system" && (action == "initialize" || action == "migrate" || action == "rollback" || action == "drain-legacy" || action == "reopen-node")) {
 		return 0, false
 	}
 	fs := flag.NewFlagSet(action, flag.ContinueOnError)

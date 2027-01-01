@@ -65,6 +65,7 @@ type Executor struct {
 var _ ports.RunExecutor = (*Executor)(nil)
 
 type execution struct {
+	reviewRetry          *ports.ReviewRetry
 	preparedBudget       *ports.BudgetDecision
 	lastReviewDispatch   ports.EventID
 	reviewBudget         int
@@ -194,6 +195,7 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 	x := execution{engine: e, prep: p, task: t, binding: binding, wt: wt, agent: contract.EffectiveWorker(t.Spec.Contract), path: path,
 		started: time.Now(), stage: "implement", shutdown: shutdown}
 	if record.Preparation != nil {
+		x.reviewRetry = record.Preparation.ReviewRetry
 		x.preparedBudget = record.Preparation.RetryAuthority
 		x.reviewBudget = record.Preparation.ReviewBudget
 		x.reviewContinuation = record.Preparation.ReviewContinuation
@@ -711,13 +713,23 @@ func (r *execution) drive(ctx context.Context) error {
 		r.noticeEvidence = ports.NoticeEvidence{}
 		s.blockedProduct = ""
 		r.priorReview.checks = nil
+		if attempt > 1 {
+			r.reviewRetry = nil
+		}
 		if err := r.requireRunning(ctx); err != nil {
 			return err
 		}
 		if err := r.flushEffects(ctx); err != nil {
 			return err
 		}
-		if !s.verificationOnly {
+		reuse := false
+		if attempt == 1 && !s.repairing && !s.verificationOnly {
+			reuse, err = r.reuseImplementation(ctx, &s)
+			if err != nil {
+				return err
+			}
+		}
+		if !s.verificationOnly && !reuse {
 			next, err := r.runWorkerStage(ctx, &s)
 			if err != nil || next == stageFinished {
 				return err
@@ -1106,6 +1118,18 @@ func (r *execution) question(ctx context.Context, w ports.WorkerResult) error {
 	call, cancel := short(ctx)
 	defer cancel()
 	question := r.text(w.Summary, 8192)
+	var clarification *ports.ClarificationPrompt
+	if w.ProtocolVersion == ports.AgentProtocolV2 {
+		if w.Question == nil || task.ValidateClarificationPrompt(w.Question.Prompt) != nil {
+			return invalid(ports.ErrInvalidEvidence)
+		}
+		question = r.text(w.Question.Text, 8192)
+		clarification = &w.Question.Prompt
+		raw, err := document(clarification)
+		if err != nil || r.engine.Redact == nil || r.engine.Redact(string(raw)) != string(raw) {
+			return invalid(ports.ErrInvalidEvidence)
+		}
+	}
 	if strings.TrimSpace(question) == "" {
 		if r.engine.Redact == nil {
 			return invalid(ports.ErrUnsupportedCapability)
@@ -1113,7 +1137,7 @@ func (r *execution) question(ctx context.Context, w ports.WorkerResult) error {
 		return invalid(ports.ErrInvalidEvidence)
 	}
 	q, err := r.engine.Control.OpenQuestion(call, ports.Question{TaskID: r.binding.Task.ID, RunID: &r.binding.RunID,
-		Kind: "clarification", Text: question, Reason: r.text(w.Blocker, 2048)}, nil)
+		Kind: "clarification", Text: question, Clarification: clarification, Reason: r.text(w.Blocker, 2048)}, nil)
 	if err != nil {
 		return err
 	}

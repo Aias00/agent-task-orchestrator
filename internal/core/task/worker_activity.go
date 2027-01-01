@@ -71,23 +71,24 @@ func processGone(p ports.ProcessDisposition) bool {
 }
 
 type protocolWindow struct {
-	dispatch ports.EventID
-	source   ports.InstanceID
-	stream   string
-	seq      int
-	open     bool
-	ended    bool
-	gap      bool
-	closed   bool
-	recent   *ports.WorkerActivityEvidence
-	waiting  *ports.WorkerActivityEvidence
-	pending  int
-	calls    map[string]*ports.WorkerActivityEvidence
+	dispatch      ports.EventID
+	source        ports.InstanceID
+	stream        string
+	prefixMissing bool
+	seq           int
+	open          bool
+	ended         bool
+	gap           bool
+	closed        bool
+	recent        *ports.WorkerActivityEvidence
+	waiting       *ports.WorkerActivityEvidence
+	pending       int
+	calls         map[string]*ports.WorkerActivityEvidence
 }
 
 func (w protocolWindow) coverage() string {
 	switch {
-	case w.gap || (w.ended || w.closed) && w.pending != 0 || w.closed && w.open && !w.ended:
+	case w.prefixMissing || w.gap || (w.ended || w.closed) && w.pending != 0 || w.closed && w.open && !w.ended:
 		return "partial"
 	case w.ended:
 		return "complete"
@@ -159,6 +160,11 @@ func (w *protocolWindow) apply(event ports.Event, fact ports.WorkerProtocolActiv
 	if event.Ref.SourceInstance != w.source || w.closed {
 		return
 	}
+	// Only a truncated prefix can be repaired by an adapter idle boundary.
+	// A hole observed inside this window remains partial.
+	if w.seq == 0 && fact.Sequence > 1 && !w.open {
+		w.seq, w.prefixMissing = fact.Sequence-1, true
+	}
 	if w.stream == "" {
 		w.stream = fact.Stream
 	}
@@ -169,6 +175,10 @@ func (w *protocolWindow) apply(event ports.Event, fact ports.WorkerProtocolActiv
 		}
 	}
 	w.seq = fact.Sequence
+	if w.prefixMissing && fact.IdleBoundary && !w.ended {
+		w.prefixMissing, w.open = false, true
+		w.calls = nil
+	}
 	switch fact.Phase {
 	case "stream_started":
 		w.open = true

@@ -63,11 +63,14 @@ func (a Adapter) runBatch(ctx context.Context, req ports.WorkerRequest, exe stri
 		return ports.WorkerResult{}, err
 	}
 	kind := req.Agent.Kind
-	schema, err := contract.WorkerResultSchema(kind == ports.ProviderCodex, len(req.RepairItems))
+	schema, err := contract.WorkerSchemaFor(req)
 	if err != nil {
 		return ports.WorkerResult{}, err
 	}
 	env := a.env(req.RuntimeDir)
+	if req.Hooks.WorkerGuidance != nil {
+		env = setEnvironment(env, map[string]string{"ATO_WORKER_GUIDANCE": filepath.Join(req.RuntimeDir, ports.WorkerGuidanceFile)})
+	}
 	var outer *ports.SandboxRequest
 	var argv []string
 	launch := ports.WorkerLaunchEnvironment{Platform: runtime.GOOS, LocalSocketPolicy: "unsampled", BasicMemory: "unknown"}
@@ -111,7 +114,9 @@ func (a Adapter) runBatch(ctx context.Context, req ports.WorkerRequest, exe stri
 		}
 		argv = append(claudeFlags(exe, tools, sid), "--json-schema", string(schema))
 		env = setEnvironment(env, map[string]string{"CLAUDE_CODE_TMPDIR": filepath.Join(req.RuntimeDir, "tmp"), "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
-		prompt += "\nFinal response must match this JSON schema:\n" + string(schema)
+		if !req.Structured {
+			prompt += "\nFinal response must match this JSON schema:\n" + string(schema)
+		}
 	case ports.ProviderCursor:
 		argv = []string{exe, "-p", "--output-format", "stream-json", "--workspace", req.Worktree, "--sandbox", "disabled"}
 		if readonly {
@@ -119,7 +124,9 @@ func (a Adapter) runBatch(ctx context.Context, req ports.WorkerRequest, exe stri
 		} else {
 			argv = append(argv, "--trust", "--force")
 		}
-		prompt += "\nFinal response must be exactly one JSON object or one JSON code block matching this schema:\n" + string(schema)
+		if !req.Structured {
+			prompt += "\nFinal response must be exactly one JSON object or one JSON code block matching this schema:\n" + string(schema)
+		}
 	case ports.ProviderPi:
 		guard, err := asset(run, "pi-path-guard.mjs")
 		if err != nil {
@@ -134,7 +141,9 @@ func (a Adapter) runBatch(ctx context.Context, req ports.WorkerRequest, exe stri
 			"--extension", guard, "--session", filepath.Join(req.RuntimeDir, "session.jsonl")}
 		env = setEnvironment(env, map[string]string{"JITI_CACHE": filepath.Join(req.RuntimeDir, "jiti"), "PI_TELEMETRY": "0",
 			"CTASK_AGENT_REPO": req.Worktree, "CTASK_AGENT_SANDBOX": string(req.Sandbox.Mode)})
-		prompt += "\nFinal response must be one JSON object matching this schema:\n" + string(schema)
+		if !req.Structured {
+			prompt += "\nFinal response must be one JSON object matching this schema:\n" + string(schema)
+		}
 	}
 	argv = appendSelection(argv, "--model", req.Agent.Model)
 	if kind == ports.ProviderCodex {
@@ -251,7 +260,7 @@ func (a Adapter) runBatch(ctx context.Context, req ports.WorkerRequest, exe stri
 	if parseErr != nil || result.Truncated && kind != ports.ProviderCodex {
 		return workerFailure(status, badProtocol, "Worker did not return a valid structured result.", result.ExitCode), nil
 	}
-	out, err := contract.ValidateWorkerResult(payload)
+	out, err := contract.WorkerResultFor(req, payload)
 	if err != nil {
 		return workerFailure(status, badProtocol, "Worker did not return a valid structured result.", result.ExitCode), nil
 	}
@@ -461,7 +470,7 @@ func cursorResult(stdout []byte) ([]byte, bool, error) {
 	if jsonFence.Match(trimmed) {
 		return cursorDocument(trimmed), false, nil
 	}
-	if doc, err := decode(trimmed); err == nil && doc["type"] == nil {
+	if doc, err := decode(trimmed); err == nil && (doc["type"] == nil || field[string](doc, "type") == "worker.result") {
 		return cursorDocument(trimmed), false, nil
 	}
 	var assistant string

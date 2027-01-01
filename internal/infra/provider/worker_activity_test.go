@@ -131,8 +131,79 @@ func TestCodexWorkerActivityBounded(t *testing.T) {
 	}
 	a.end()
 	maxEvents := ports.WorkerProtocolActivityLimit
-	if len(facts) != maxEvents || len(a.seen) > maxEvents ||
-		facts[maxEvents-2].Phase != "gap" || facts[maxEvents-1].Phase != "stream_ended" {
+	if len(facts) <= maxEvents || len(a.seen) > maxEvents || len(a.pending) >= maxEvents ||
+		!a.gapped || facts[len(facts)-1].Phase != "stream_ended" {
 		t.Fatalf("bounded activity = %d events, %d item keys", len(facts), len(a.seen))
+	}
+}
+
+func TestLongCodexDispatchKeepsLatestActivity(t *testing.T) {
+	var facts []ports.WorkerProtocolActivity
+	req := ports.WorkerRequest{Dispatch: ports.DispatchIntent{Ref: ports.EventRef{ID: 1}, Run: ports.RunBinding{Attempt: 1}}, Hooks: ports.ProviderHooks{Event: func(_ context.Context, e ports.ProviderEvent) error {
+		if !e.Activity.Valid() {
+			t.Fatalf("invalid %+v", e.Activity)
+		}
+		facts = append(facts, *e.Activity)
+		return nil
+	}}}
+	a := newCodexActivity(t.Context(), req, ports.WorkerBatch)
+	a.start("thread", "")
+	for i := range 361 {
+		item := object{"type": jsonData("command_execution"), "id": jsonData(strconv.Itoa(i)), "exit_code": jsonData(0)}
+		a.item("item.started", item)
+		a.item("item.completed", item)
+	}
+	a.end()
+	if len(facts) != 724 || !facts[722].IdleBoundary || facts[723].Completed != 361 || a.gapped || len(a.seen) > 128 {
+		t.Fatalf("facts: %d, last %+v", len(facts), facts[len(facts)-1])
+	}
+}
+
+// Replay only the ordering of the historical batch prefix. No native IDs,
+// command text or output. + starts a call, - succeeds, ! fails.
+func TestWorkerActivityBatchGapRegression(t *testing.T) {
+	const prefix = `
+	+0 +1 +2 +3 +4 +5 +6 -0 -2 -1 -4 -3 -5 -6
+	+7 +8 +9 +10 +11 +12 -7 -8 -9 -10 -12 -11
+	+13 +14 +15 +16 -14 -13 -15 -16
+	+17 +18 +19 +20 +21 -17 -18 -19 !20 -21
+	+22 +23 +24 +25 -23 -22 -24 -25
+	+26 +27 +28 +29 +30 -26 -27 -29 -28 -30
+	+31 +32 +33 +34 +35 +36 -33 -31 -32 -34 -35 -36
+	+37 +38 +39 +40 +41 +42 !37 -39 -38 -40 -42 -41
+	+43 +44 +45 +46 +47 +48 !43 -44 -46 -45 -47 -48
+	+49 +50 +51 +52 +53 +54 +55 -50 -49 -51 -52 -53 -54 -55
+	+56 +57 +58 +59 +60 +61 -56 -57 -58 -59 -60 -61 +62`
+	var last ports.WorkerProtocolActivity
+	req := ports.WorkerRequest{Dispatch: ports.DispatchIntent{Ref: ports.EventRef{ID: 1}, Run: ports.RunBinding{Attempt: 1}}, Hooks: ports.ProviderHooks{Event: func(_ context.Context, e ports.ProviderEvent) error {
+		if !e.Activity.Valid() || e.Activity.Sequence != last.Sequence+1 || e.Activity.Phase == "gap" {
+			t.Fatalf("lost activity: %+v", e.Activity)
+		}
+		last = *e.Activity
+		return nil
+	}}}
+	a := newCodexActivity(t.Context(), req, ports.WorkerBatch)
+	a.start("fixture", "")
+	replay := func(sequence string) {
+		for _, token := range strings.Fields(sequence) {
+			item := object{"type": jsonData("command_execution"), "id": jsonData(token[1:]), "exit_code": jsonData(0)}
+			if token[0] == '+' {
+				a.item("item.started", item)
+				continue
+			}
+			if token[0] == '!' {
+				item["exit_code"] = jsonData(1)
+			}
+			a.item("item.completed", item)
+		}
+	}
+	replay(prefix)
+	if last.Sequence != 126 || last.Completed != 59 || last.Failed != 3 || len(a.pending) != 1 {
+		t.Fatalf("prefix %+v", last)
+	}
+	// Synthetic continuation where the old adapter emitted a gap.
+	replay("-62 +63 -63")
+	if last.Sequence != 129 || last.Completed != 61 || last.Failed != 3 || !last.IdleBoundary || len(a.pending) != 0 {
+		t.Fatalf("continuation %+v", last)
 	}
 }

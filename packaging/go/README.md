@@ -152,3 +152,9 @@ bash packaging/go/install.sh "$VERSION" "$MANIFEST_SHA" "$BUNDLE" "$NEW_PREFIX"
 worker 的 `go vet ./...` 以及隔离 runner 中新增 CLI 回归和 `TestOperationMatrixLocalCLI` 的带 Git race 检查通过。冻结的全量 race 由 ATO 宿主独立执行。
 
 三目标真实构建和上传尚待 GitHub runner 验证。worker 直接调用原生构建入口时，macOS 沙箱限制了 `sysctl hw.optional.arm64`。实际 launchd/systemd 行为、目标架构二进制与安装 smoke test 需使用目标 OS 上的合成服务账户实测。宿主 PostgreSQL 测试需要 SysV 共享内存，worker 自检通过了 Unix socket 和 loopback。发布演练使用无凭据的本地 GitHub CLI fixture。
+
+### 恢复执行节点的本地准入
+
+执行节点升级前，先从控制端暂停调度，核对节点上没有在途运行、未决命令和未对账效果。停用节点服务和 Observer，备份任务、工作流、请求和节点日志库。在该节点原有的 `ATO_HOME` 和 `CODEX_HOME` 环境中执行维护。版本 7 或 8 的任务库先执行 `system drain-legacy --target local --confirm`，随后依次执行 `system migrate --target local --confirm` 和 `system migrate --target parent --confirm`。
+
+仅在升级前该节点允许准入时，使用新版本执行 `system reopen-node --target node --confirm`。该命令要求节点服务和 Observer 已退出，并检查节点日志、在途执行、升级预检及可写工作流库版本。确认结果中的 `Draining` 为 `false` 后再启动节点。此命令不改变控制端的调度状态。核对所有节点的新心跳后，按维护前状态恢复控制端准入。

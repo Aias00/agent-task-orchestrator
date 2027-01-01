@@ -427,7 +427,7 @@ func (a Adapter) executeDSH(ctx context.Context, req ports.WorkerRequest, cfg DS
 	}
 	argv := []string{cfg.Node, cfg.Executable, "--profile", "headless", "--patch", patch, "--json", "--permission-mode",
 		string(req.Sandbox.Mode), "--approval-policy", "never", "-"}
-	schema, err := contract.WorkerResultSchema(false, len(req.RepairItems))
+	schema, err := contract.WorkerSchemaFor(req)
 	if err != nil {
 		return ports.WorkerResult{}, err
 	}
@@ -448,7 +448,10 @@ func (a Adapter) executeDSH(ctx context.Context, req ports.WorkerRequest, cfg DS
 	defer cancel()
 	writeDone := make(chan error, 1)
 	go func() {
-		prompt := req.Prompt + "\n\nReturn only one JSON object matching this schema, without code fences.\n" + string(schema)
+		prompt := req.Prompt
+		if !req.Structured {
+			prompt += "\n\nReturn only one JSON object matching this schema, without code fences.\n" + string(schema)
+		}
 		writeDone <- errors.Join(child.Write(inputCtx, []byte(prompt)), child.CloseInput())
 	}()
 	tick := time.NewTicker(200 * time.Millisecond)
@@ -560,7 +563,7 @@ func (a Adapter) executeDSH(ctx context.Context, req ports.WorkerRequest, cfg DS
 		return workerFailure(ports.WorkerFailed, "DSH_NOT_COMPLETED", "DSH did not report a completed turn.", exit), nil
 	}
 	body := []byte(field[string](stream.final, "text"))
-	result, err := contract.ValidateWorkerResult(body)
+	result, err := contract.WorkerResultFor(req, body)
 	if err != nil {
 		return workerFailure(ports.WorkerFailed, "DSH_INVALID_FINAL_RESULT", "DSH final record had no valid result.", exit), nil
 	}

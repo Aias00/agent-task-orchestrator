@@ -35,7 +35,7 @@ var _ ports.HostChecks = Checks{}
 
 func equalCriterion(a, b ports.Criterion) bool {
 	return a.ID == b.ID && a.Kind == b.Kind && a.Description == b.Description &&
-		a.ContractSource == b.ContractSource && a.FinalOnly == b.FinalOnly && a.RequiresLoopback == b.RequiresLoopback &&
+		a.ContractSource == b.ContractSource && a.Precheck == b.Precheck && a.FinalOnly == b.FinalOnly && a.RequiresLoopback == b.RequiresLoopback &&
 		slices.Equal(a.CoversParent, b.CoversParent) && slices.EqualFunc(a.Checks, b.Checks, slices.Equal[[]string])
 }
 
