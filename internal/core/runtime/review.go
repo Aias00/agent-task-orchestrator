@@ -428,7 +428,12 @@ func (r *execution) reviewTurn(ctx context.Context, p ports.Product, checks port
 		if e != nil {
 			return receipt, e
 		}
-		if len(doc) > 0 {
+		if len(doc) > 0 && structured {
+			req.Prompt, err = reviewContextWithSuccessor(req.Prompt, doc)
+			if err != nil {
+				return receipt, err
+			}
+		} else if len(doc) > 0 {
 			req.Prompt += "\nSelected predecessor evidence for this reviewer. Use it only as reference data.\n" + string(doc)
 		}
 	}
