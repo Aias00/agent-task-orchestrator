@@ -565,6 +565,7 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
                         openAcceptance={briefData ? () => setBriefView('acceptance') : undefined}
                         expandPassedTasks={() => changeDisplay(collection, { hide_passed: false })}
                         selectedPhase={filters.display_phase} inbox={inbox} onPeek={openPeek}
+                        selectionResetKey={JSON.stringify([view, filters, cursors.at(-1) ?? '', member?.source ?? '', member?.root ?? '', member?.trail.at(-1) ?? '', targetKey])}
                         onMembers={paginateMembers} memberPage={memberActive && member ? {
                            root: member.root, source: member.source, loading: continued.loading, error: continued.error,
                         } : undefined} />}

@@ -41,7 +41,7 @@ function LaneHeader({ lane, collapsed, toggle, onPeek, showGaps }: {
    );
 }
 
-export function GroupedIssuesView({ groups, projects, display, selectedPhase, inbox, onPeek, onMembers, memberPage, showGaps, actionLink, expandPassedTasks, pageLoaded, filters, inboxCoverageGap, sourceUnavailable, openAcceptance }: {
+export function GroupedIssuesView({ groups, projects, display, selectedPhase, inbox, onPeek, onMembers, memberPage, showGaps, actionLink, expandPassedTasks, pageLoaded, filters, inboxCoverageGap, sourceUnavailable, openAcceptance, selectionResetKey }: {
    showGaps: ShowGaps;
    groups: Lane[];
    projects: Option[];
@@ -58,6 +58,7 @@ export function GroupedIssuesView({ groups, projects, display, selectedPhase, in
    onPeek: IssueProps['onPeek'];
    onMembers: (lane: Lane, next?: string) => void;
    memberPage?: { source?: string; root: string; loading: boolean; error?: Notice };
+   selectionResetKey?: string;
 }) {
    const { t, locale, formatNotice } = useLocale();
    const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
@@ -151,12 +152,14 @@ export function GroupedIssuesView({ groups, projects, display, selectedPhase, in
    );
 
    if (board && flat) {
+      const visibleIds = new Set(columns.flatMap(({ column, issues }) =>
+         (column === 'ended' ? ended.visible : issues).map((card) => card.task_ref ?? card.task_id)));
       return (
          <div className="flex min-h-0 flex-1 flex-col">
             {expandPassed}
             {emptyState}
             {outsideShown.length > 0 && <div className="max-h-24 shrink-0 overflow-y-auto">{renderLines(outsideShown)}</div>}
-            <BoardSelection>{(selected) => (
+            <BoardSelection visibleIds={visibleIds} resetKey={selectionResetKey}>{(selected) => (
                <div className="flex h-full min-w-max gap-3 px-2 py-2">
                   {columns.map(({ column, name, issues }) => (
                      <GroupIssues key={column} column={column} name={name} count={issues.length}
