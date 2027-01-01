@@ -2,8 +2,11 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"reflect"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
@@ -111,7 +114,7 @@ func (s *Controller) WithTaskCommandInputs(ctx context.Context, l ports.LeaseCom
 	if fn == nil || l.Command == "" || l.Version < 1 {
 		return record.Error(ports.ErrUsage)
 	}
-	return s.transaction(ctx, true, func(tx controllerTx) error {
+	verify := func(tx controllerTx, use func(ports.ClusterTask, ports.CommandRecord, []ports.InputRecord) error) error {
 		t, err := s.fence(tx, l.Lease, &l.Node)
 		if err != nil {
 			return err
@@ -133,7 +136,7 @@ func (s *Controller) WithTaskCommandInputs(ctx context.Context, l ports.LeaseCom
 			if err := s.checkLanding(tx, cmd); err != nil {
 				return err
 			}
-			return fn(ctx, t.ClusterTask, cmd, nil)
+			return use(t.ClusterTask, cmd, nil)
 		}
 		if t.Desired != "run" || !t.Placement.Reserved {
 			return record.Error(ports.ErrStopped)
@@ -152,8 +155,50 @@ func (s *Controller) WithTaskCommandInputs(ctx context.Context, l ports.LeaseCom
 		if err != nil {
 			return err
 		}
-		return fn(ctx, t.ClusterTask, cmd, inputs)
-	})
+		return use(t.ClusterTask, cmd, inputs)
+	}
+	if s.embedded == "" || l.Node.Node != s.embedded || s.db == nil {
+		return s.transaction(ctx, true, func(tx controllerTx) error {
+			return verify(tx, func(t ports.ClusterTask, c ports.CommandRecord, inputs []ports.InputRecord) error {
+				return fn(ctx, t, c, inputs)
+			})
+		})
+	}
+	// The local launch broker must durably acknowledge budget preparation
+	// before releasing the executor. Recheck the full fence and input prefix
+	// after that commit, while the executor is still waiting on its pipe.
+	policy := s.policy()
+	var current ports.ClusterTask
+	var command ports.CommandRecord
+	var prefix []ports.InputRecord
+	fence := &launchBudgetFence{db: s.db}
+	fence.verify = func(raw *sql.Tx) error {
+		if err := s.checkDigest(ctx, raw, policy.digest); err != nil {
+			return err
+		}
+		return verify(controllerTx{raw, ctx, policy.document}, func(t ports.ClusterTask, c ports.CommandRecord, inputs []ports.InputRecord) error {
+			if command.ID != "" && (!reflect.DeepEqual(prefix, inputs) || !reflect.DeepEqual(command, c) || !reflect.DeepEqual(current, t)) {
+				return record.Error(ports.ErrStaleRequest)
+			}
+			current, command, prefix = t, c, inputs
+			return nil
+		})
+	}
+	defer fence.close()
+	if err := fence.acquire(ctx); err != nil {
+		return err
+	}
+	call := ctx
+	if current.Successor && command.Kind.LaunchesStandalone() {
+		call = context.WithValue(ctx, launchBudgetKey{}, fence)
+	}
+	if err := fn(call, current, command, prefix); err != nil {
+		return err
+	}
+	if err := contract.CheckWritePolicy(ctx); err != nil {
+		return err
+	}
+	return mapError(fence.tx.Commit())
 }
 
 func (s *Controller) WithStandaloneInputs(ctx context.Context, l ports.TaskLease, node ports.NodeBinding, fn func(context.Context, ports.ClusterTask, []ports.InputRecord) error) error {

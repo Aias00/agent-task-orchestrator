@@ -81,15 +81,15 @@ func RunReadOnly(ctx context.Context, opts Options, argv []string) (int, bool) {
 		if isStatusSince(argv[1:]) {
 			return runTaskRead(ctx, opts.withDefaults(), argv[0], argv[1:]), true
 		}
+		fallthrough
+	case "list", "inbox":
 		// Explicit stdio principal selection still uses ConfigureLocal.
-		if slices.ContainsFunc(argv[1:], func(arg string) bool {
+		if argv[0] != "inbox" && slices.ContainsFunc(argv[1:], func(arg string) bool {
 			key, _, _ := strings.Cut(arg, "=")
 			return key == "-config" || key == "--config"
 		}) {
 			return 0, false
 		}
-		fallthrough
-	case "list", "inbox":
 		if os.Getenv(sourcesEnv) == "" || host.LayoutFromEnv().Embedded() {
 			return 0, false
 		}
@@ -332,7 +332,9 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 			})
 		}
 		fs.BoolVar(&overview, "overview", false, "Show a compact execution overview")
-		fs.StringVar(&statusConfig, "config", "", "read status as this local config's stdio principal")
+	}
+	if argv[0] == "status" || argv[0] == "list" {
+		fs.StringVar(&statusConfig, "config", "", "read as this local config's stdio principal")
 	}
 	if argv[0] == "list" {
 		fs.StringVar(&listCursor, "cursor", "", "")
@@ -498,13 +500,13 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 		return querySources(ctx, opts, registry, selected, op, args, overview)
 	}
 	caller := auth.LocalCaller()
-	if statusConfig != "" {
+	if flags["config"] {
 		cfg, err := LoadServerConfig(ctx, statusConfig)
 		if err != nil {
 			return emit(opts, envelope.FromError(err))
 		}
 		p := cfg.Principals[cfg.StdioPrincipal]
-		if opts.Host == nil || p.Name == "" || !p.HasScope(ports.OpStatus) {
+		if opts.Host == nil || p.Name == "" || !p.HasScope(op) {
 			return emit(opts, envelope.Fail(ports.ErrForbidden, "", nil))
 		}
 		if err := opts.Host.ConfigureLocal(cfg); err != nil {

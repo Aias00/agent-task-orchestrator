@@ -580,6 +580,9 @@ func rehearseDesktop(t *testing.T) {
 		t.Fatal("the configured CLI actor lacked the west check before grant withdrawal")
 	}
 	f.ok(f.cli("status", string(first.ID), "--config", access))
+	if page := string(f.ok(f.cli("list", "--config", access))); !strings.Contains(page, string(west)) || !strings.Contains(page, string(first.ID)) {
+		t.Fatalf("configured CLI list missing enrolled tasks before withdrawal: %s", page)
+	}
 	cfg = loadAccess(nil)
 	must(t, live.PublishExecutionGrants(ctx, cfg))
 	current := policy.Current()
@@ -590,7 +593,7 @@ func rehearseDesktop(t *testing.T) {
 		strings.Contains(string(hidden), string(result.id)) {
 		t.Fatal("withdrawn peer grant still usable on an existing session")
 	}
-	for _, page := range []envelope.Result{f.rest("GET", "tasks", nil, ""), f.tool("list", map[string]any{})} {
+	for _, page := range []envelope.Result{f.cli("list", "--config", access), f.rest("GET", "tasks", nil, ""), f.tool("list", map[string]any{})} {
 		raw := string(f.ok(page))
 		if strings.Contains(raw, string(west)) || strings.Contains(raw, string(result.id)) ||
 			!strings.Contains(raw, string(first.ID)) || !strings.Contains(raw, string(here)) {

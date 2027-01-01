@@ -477,6 +477,11 @@ func (s *Controller) admit(tx controllerTx, a ports.ClusterAdmission) (controlTa
 	if e != nil {
 		return empty, nil, e
 	}
+	if a.Kind != ports.CommandStop {
+		if e = tx.activeStandalone(t.Task.ID); e != nil {
+			return empty, nil, e
+		}
+	}
 	if a.Kind == ports.CommandLand {
 		payload, e := s.land(tx, t, a.Task, a.Request)
 		return t, payload, e

@@ -446,3 +446,33 @@ func successorReviewDigest(cfg *ports.ReviewerConfig, member string, config port
 func (q *LocalQueries) checkSuccessorExit(ctx context.Context, read sqlite.TakeoverRead) error {
 	return q.Store.VerifySuccessorExit(ctx, read)
 }
+
+// Successor follows the same deployment selection as submission. Never fall
+// back to a node ledger when a controller read or admission fails.
+func (s *Services) Successor(ctx context.Context, c ports.Caller, action string, r SuccessorRequest) (any, error) {
+	if s.Controller == nil {
+		return s.Queries.Successor(ctx, c, action, r)
+	}
+	if c != auth.LocalCaller() {
+		return nil, contract.Error(ports.ErrForbidden, nil)
+	}
+	cp, err := s.requestSession().OpenLocalController(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c.Authority = ports.ClusterAuthority
+	result, err := cp.Service.Successor(ctx, c, action, r)
+	if err = errors.Join(err, cp.Close()); err != nil {
+		return result, err
+	}
+	if receipt, ok := result.(task.ClusterSuccessorReceipt); ok && action == "create" {
+		submission, e := s.dispatch(ctx, ports.SubmissionReceipt{Task: ports.TaskBinding{ID: receipt.Target}, Command: &receipt.Command}, false)
+		if e != nil {
+			return result, e
+		}
+		if !ports.Equal(submission.RunID, &receipt.Run) {
+			return result, contract.Error(ports.ErrBindingChanged, &receipt.Target)
+		}
+	}
+	return result, err
+}
