@@ -34,7 +34,7 @@ func (r *execution) decideVerification(ctx context.Context, p ports.Product, dis
 	if err := r.flushEffects(call); err != nil {
 		return ports.VerificationDisposition{}, err
 	}
-	disposition, err := ledger.DecideVerification(call, ports.VerificationDecision{Run: r.binding, Product: p.ID, Ledger: r.engine.EffectAuthority,
+	disposition, err := ledger.DecideVerification(call, ports.VerificationDecision{Run: r.binding, Product: p.ID, Ledger: r.engine.ExecutionBudgetAuthority(),
 		Input: r.inputs, Dispatch: dispatch, Guardrail: guardrail, RepairEligible: eligible})
 	if err == nil {
 		err = r.flushEffects(call)

@@ -10,12 +10,11 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/gitops"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/runtime"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/verification"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
 )
 
 var Version = "2.13.0"
@@ -166,7 +165,8 @@ func credentialNames() []string {
 	return append([]string{"ATO_SOURCES_FILE", "ATO_PG_DSN", "ATO_CONTROLLER_TOKEN", "ATO_NODE_TOKEN"}, strings.Fields(os.Getenv("ATO_TRANSPORT_CREDENTIAL_NAMES"))...)
 }
 
-func newExecutor(store *sqlite.Local, layout Layout, git *gitops.Repository, adapter provider.Adapter) *runtime.Executor {
+func newExecutor(q *LocalQueries, adapter provider.Adapter) *runtime.Executor {
+	store, layout, git := q.Store, q.Layout, q.Git
 	if git != nil && git.LocalStorage != nil {
 		adapter.Config.ManagedWorktreePath = git.LocalStorage.Contains
 	}
@@ -195,7 +195,10 @@ func newExecutor(store *sqlite.Local, layout Layout, git *gitops.Repository, ada
 		probeCommand = exe + " system check-worker-test-env loopback"
 	}
 	return &runtime.Executor{
-		Rows: store, Runs: store, Control: store, Material: store, Live: store, ACP: store, HostCheckHandoffs: store,
+		RecheckExecutionGrant: q.RecheckExecutionGrant,
+		SuccessorMaterial:     q.SuccessorMaterial,
+		HostBudget:            func() ports.BudgetAuthority { return q.executionLedger },
+		Rows:                  store, Runs: store, Control: store, Material: store, Live: store, ACP: store, HostCheckHandoffs: store,
 		Verify: store, Proof: store, Worktrees: git, Products: git, Publication: store, Checks: checks,
 		Packages: verification.Packages{
 			Git: git, Exec: adapter.Exec, ProtectedValues: secrets,

@@ -226,7 +226,7 @@ func (r *execution) flushEffects(ctx context.Context) error {
 	if !ok {
 		return invalid(ports.ErrUnsupportedCapability)
 	}
-	_, err := (ExecutionBudget{Run: b, Journal: host, Ledger: r.engine.EffectAuthority}).Reconcile(ctx)
+	_, err := (ExecutionBudget{Run: b, Journal: host, Ledger: r.engine.ExecutionBudgetAuthority()}).Reconcile(ctx)
 	return err
 }
 
@@ -247,7 +247,7 @@ func (r *execution) claimBudgetCall(ctx context.Context, stage ports.BudgetStage
 		return invalid(ports.ErrUnsupportedCapability)
 	}
 	run := r.preparedBudget.Run
-	authority := r.engine.EffectAuthority
+	authority := r.engine.ExecutionBudgetAuthority()
 	if run.Head.Location.Site.Authority == ports.LocalAuthority && run.Head.Location.Key.Parent == "" {
 		authority = host.SuccessorBudgets()
 	}
@@ -281,6 +281,15 @@ func (r *execution) claimBudgetCall(ctx context.Context, stage ports.BudgetStage
 		return invalid(ports.ErrExecutionUnknown)
 	}
 	return nil
+}
+
+// ExecutionBudgetAuthority prefers the private run's authenticated channel.
+// In-process executors resolve the host ledger after parent or node binding.
+func (e *Executor) ExecutionBudgetAuthority() ports.BudgetAuthority {
+	if e.EffectAuthority != nil || e.HostBudget == nil {
+		return e.EffectAuthority
+	}
+	return e.HostBudget()
 }
 
 // ExecutionBudgetAuthority supplies a launcher-scoped authority. No connection

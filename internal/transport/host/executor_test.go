@@ -72,7 +72,7 @@ func TestCodexWorkerHostSettings(t *testing.T) {
 				(a.Config.CodexLocalSockets == nil) != (tc.sockets == nil) {
 				t.Fatal("host worker settings were decoded incorrectly")
 			}
-			options := newExecutor(nil, layout, nil, a).WorkerOptions
+			options := newExecutor(&LocalQueries{Layout: layout}, a).WorkerOptions
 			agent := ports.AgentSelection{Kind: ports.ProviderCodex}
 			args, err := options(t.Context(), row, agent)
 			if err != nil || !slices.Equal(args, tc.inherited) {

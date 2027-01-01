@@ -28,6 +28,7 @@ type LocalQueries struct {
 	activities activitySamples
 
 	rejectNodeHandoff func([]byte) bool
+	executionLedger   ports.BudgetAuthority
 }
 
 var _ ports.TaskQueries = (*LocalQueries)(nil)

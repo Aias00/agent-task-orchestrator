@@ -256,12 +256,10 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 	queries := &LocalQueries{App: app, Store: store, Git: git, Repos: repos, Auth: auth, Runtime: layout.RuntimeRoot, Layout: layout}
 	runtimeHost := &RuntimeHost{App: app, Queries: queries}
 	services.App, services.Queries, services.Runtime = app, queries, runtimeHost
-	services.Executor = newExecutor(store, layout, git, providerAdapter(layout, cfg))
+	services.Executor = newExecutor(queries, providerAdapter(layout, cfg))
 	services.Executor.ActionPolicy = cfg.actionPolicy
 	services.Executor.GuestTestConfigured = cfg.Guest != nil
 	services.Executor.HostCheckLauncher = app.Launcher
-	services.Executor.RecheckExecutionGrant = queries.RecheckExecutionGrant
-	services.Executor.SuccessorMaterial = queries.SuccessorMaterial
 	app.Executor = services.Executor
 	app.Preflight = func(ctx context.Context, spec ports.FrozenSpec) error {
 		return runtimeHost.ValidatePlacement(ctx, spec, false)
