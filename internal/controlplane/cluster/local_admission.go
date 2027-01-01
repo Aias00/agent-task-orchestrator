@@ -20,6 +20,12 @@ func (s Service) submissionIntent(c ports.Caller, q ports.SubmitRequest, local *
 		args["local_cluster"] = local.Binding.Cluster
 		args["local_instance"] = local.Binding.Instance
 		args["foreground"] = q.Foreground
+		if q.After != "" {
+			args["after_task_id"] = q.After
+		}
+		if q.RetryFrom != nil {
+			args["retry_from"] = map[string]any{"task_id": q.RetryFrom.Task, "run_id": q.RetryFrom.Run, "commit": q.RetryFrom.Commit}
+		}
 		if q.SpecDirectory != "" {
 			args["spec_directory"] = q.SpecDirectory
 		}
@@ -28,7 +34,7 @@ func (s Service) submissionIntent(c ports.Caller, q ports.SubmitRequest, local *
 }
 
 func (s Service) bindLocalSubmission(ctx context.Context, caller ports.Caller, q *ports.SubmitRequest, local *Node, isParent bool) (ports.Repository, error) {
-	if q.After != "" || (q.Foreground && isParent) {
+	if (q.After != "" && (q.Foreground || q.RetryFrom != nil)) || isParent && (q.Foreground || q.After != "" || q.RetryFrom != nil) {
 		return ports.Repository{}, contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
 	if q.RepoAlias == "" && q.LocalRepoPath != "" {

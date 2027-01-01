@@ -81,15 +81,15 @@ func RunReadOnly(ctx context.Context, opts Options, argv []string) (int, bool) {
 		if isStatusSince(argv[1:]) {
 			return runTaskRead(ctx, opts.withDefaults(), argv[0], argv[1:]), true
 		}
+		fallthrough
+	case "list", "inbox":
 		// Explicit stdio principal selection still uses ConfigureLocal.
-		if slices.ContainsFunc(argv[1:], func(arg string) bool {
+		if argv[0] != "inbox" && slices.ContainsFunc(argv[1:], func(arg string) bool {
 			key, _, _ := strings.Cut(arg, "=")
 			return key == "-config" || key == "--config"
 		}) {
 			return 0, false
 		}
-		fallthrough
-	case "list", "inbox":
 		if os.Getenv(sourcesEnv) == "" || host.LayoutFromEnv().Embedded() {
 			return 0, false
 		}
@@ -105,6 +105,10 @@ func RunReadOnly(ctx context.Context, opts Options, argv []string) (int, bool) {
 		}
 		return traceFlags(ctx, opts.withDefaults(), argv[1:]), true
 	case "system":
+		if len(argv) == 3 && argv[1] == "runtime-status" && argv[2] == "--issues" {
+			report, err := host.LocalRuntimeIssues(ctx)
+			return emitValue(opts.withDefaults(), report, err), true
+		}
 		if len(argv) > 1 && argv[1] == "notification-stats" {
 			return runNotificationStats(ctx, opts.withDefaults(), argv[2:]), true
 		}
@@ -332,7 +336,9 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 			})
 		}
 		fs.BoolVar(&overview, "overview", false, "Show a compact execution overview")
-		fs.StringVar(&statusConfig, "config", "", "read status as this local config's stdio principal")
+	}
+	if argv[0] == "status" || argv[0] == "list" {
+		fs.StringVar(&statusConfig, "config", "", "read as this local config's stdio principal")
 	}
 	if argv[0] == "list" {
 		fs.StringVar(&listCursor, "cursor", "", "")
@@ -498,13 +504,13 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 		return querySources(ctx, opts, registry, selected, op, args, overview)
 	}
 	caller := auth.LocalCaller()
-	if statusConfig != "" {
+	if flags["config"] {
 		cfg, err := LoadServerConfig(ctx, statusConfig)
 		if err != nil {
 			return emit(opts, envelope.FromError(err))
 		}
 		p := cfg.Principals[cfg.StdioPrincipal]
-		if opts.Host == nil || p.Name == "" || !p.HasScope(ports.OpStatus) {
+		if opts.Host == nil || p.Name == "" || !p.HasScope(op) {
 			return emit(opts, envelope.Fail(ports.ErrForbidden, "", nil))
 		}
 		if err := opts.Host.ConfigureLocal(cfg); err != nil {
@@ -885,6 +891,7 @@ func printUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "List archived tasks with ato list --archived or read receipts with ato history TASK_ID.")
 	_, _ = fmt.Fprintln(w, "Read cross-task action items with ato inbox --aggregate or ato cluster inbox --aggregate --config FILE.")
 	_, _ = fmt.Fprintln(w, "Archive a terminal local worktree with ato project archive --help.\nConfigure local placement with ato system worktree-storage get, set ABSOLUTE_PATH, or reset.")
+	_, _ = fmt.Fprintln(w, "Inspect local checkout discrepancies, active alerts and historical incidents with ato system runtime-status --issues.")
 	_, _ = fmt.Fprintln(w, "Check the candidate against local state with ato system upgrade-preflight [--closeout FILE --sha256 DIGEST].")
 	_, _ = fmt.Fprintln(w, "Review completed parent worktrees with ato project retire-worktrees --help.")
 	_, _ = fmt.Fprintln(w, "Record a local operator's foreground delivery with ato project close-foreground TASK_ID --help.")

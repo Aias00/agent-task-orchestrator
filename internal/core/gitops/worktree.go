@@ -218,6 +218,12 @@ func readWorktree(ctx context.Context, wt ports.Worktree) (ports.Worktree, strin
 	data, err := gitText(ctx, wt.Path, nil, "--git-dir="+filepath.Join(wt.Path, ".git"), "rev-parse", "--absolute-git-dir", "HEAD")
 	dir, head, _ := strings.Cut(data, "\n")
 	if err != nil || !filepath.IsAbs(dir) || !oidPattern.MatchString(head) {
+		switch ObserveCheckout(wt) {
+		case "missing":
+			return wt, "", failure(ports.ErrBindingChanged, "Recorded worktree is missing. Inspect retained products and archives before recovery.")
+		case "inaccessible":
+			return wt, "", failure(ports.ErrBindingChanged, "Recorded worktree is inaccessible. Check storage access before recovery.")
+		}
 		return wt, "", failure(ports.ErrBindingChanged, "worktree HEAD is unavailable")
 	}
 	oid := ports.GitOID(head)

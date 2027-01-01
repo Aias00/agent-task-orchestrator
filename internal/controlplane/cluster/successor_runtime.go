@@ -39,57 +39,70 @@ func (c *NodeProxyClient) ExecutionBudget(binding ports.NodeBinding) runtime.Bud
 	}
 }
 
-// Reconcile durable receipts after STOP. New external effects still require
-// both a current placement and a live, authorized dispatch permit.
+// LocalExecutionBudget uses the node-authority checks in process. Its binding
+// and grants come from the controller session, never from the request.
+func LocalExecutionBudget(backend NodeAuthorityBackend, binding ports.NodeBinding, grants Grants) runtime.BudgetClient {
+	h := NodeProxyHandler{backend: backend, budgetGrants: &grants}
+	return func(ctx context.Context, q runtime.BudgetRequest) (runtime.BudgetResponse, error) {
+		return h.executionBudget(ctx, binding, q)
+	}
+}
+
 func (h *NodeProxyHandler) routeBudget(ctx context.Context, request nodeAuthorityRequest) (any, error) {
 	q, err := decodeNodeAuthorityObject[runtime.BudgetRequest](request.Arguments)
 	if err != nil {
 		return nil, err
 	}
-	binding, loc := request.Binding, q.Location
+	return h.executionBudget(ctx, request.Binding, q)
+}
+
+// Reconcile durable receipts after STOP. New external effects still require
+// both a current placement and a live, authorized dispatch permit.
+func (h *NodeProxyHandler) executionBudget(ctx context.Context, binding ports.NodeBinding, q runtime.BudgetRequest) (runtime.BudgetResponse, error) {
+	loc := q.Location
 	forbidden := contract.Error(ports.ErrForbidden, nil)
 	source, ok := h.backend.(executionBudgetSource)
 	if !ok || h.budgetGrants == nil || h.budgetGrants.Authority == nil || !q.Valid() || loc.Site.Node != binding || binding.Instance == "" {
-		return nil, forbidden
+		return runtime.BudgetResponse{}, forbidden
 	}
 	host, err := (RemoteBackend{Inventory: h.budgetGrants.Authority}).node(ctx, binding.Node)
 	if err != nil {
-		return nil, err
+		return runtime.BudgetResponse{}, err
 	}
 	if host.Binding != binding {
-		return nil, forbidden
+		return runtime.BudgetResponse{}, forbidden
 	}
 	// Persisting a historic reserve or issue receipt does not authorize
 	// the effect. STOP must still permit ordered replay through settlement.
 	dispatch := q.Operation == "grant" || q.Operation == "permit"
 	if dispatch && !host.Ready {
-		return nil, contract.Error(ports.ErrNodeUnavailable, nil)
+		return runtime.BudgetResponse{}, contract.Error(ports.ErrNodeUnavailable, nil)
 	}
 	if loc.Key.Parent == "" {
 		row, err := h.scopedTask(ctx, binding, loc.Key.Task)
 		if err != nil {
-			return nil, err
+			return runtime.BudgetResponse{}, err
 		}
 		if row.Placement.Node != binding || row.Placement.LocalTaskID != loc.Local || row.Task.Kind != ports.StandaloneTask || q.Run.Run != "" && row.Spec.Digest != q.Run.Head.Contract {
-			return nil, forbidden
+			return runtime.BudgetResponse{}, forbidden
 		}
 		if dispatch && (row.Desired != "run" || !row.Placement.Reserved) {
-			return nil, contract.Error(ports.ErrStopped, nil)
+			return runtime.BudgetResponse{}, contract.Error(ports.ErrStopped, nil)
 		}
 	} else {
 		p, err := h.scopedParent(ctx, binding, loc.Key.Parent, loc.Key.Child)
 		if err != nil {
-			return nil, err
+			return runtime.BudgetResponse{}, err
 		}
 		ch, err := childSnapshot(p, loc.Key.Child)
 		if err != nil {
-			return nil, err
+			return runtime.BudgetResponse{}, err
 		}
 		if ch.Task.ID != loc.Key.Task || loc.Local != loc.Key.Task || ch.Generation != loc.Key.Generation || p.Definition.Placement(loc.Key.Child, false) != binding.Node {
-			return nil, forbidden
+			return runtime.BudgetResponse{}, forbidden
 		}
 		if dispatch && (p.Stop || ch.RunID != nil && *ch.RunID != q.Run.Run) {
-			return nil, contract.Error(ports.ErrStopped, nil)
+			return runtime.BudgetResponse{}, contract.Error(ports.ErrStopped, nil)
 		}
 	}
 	ledger := source.SuccessorBudgets()

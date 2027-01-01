@@ -17,6 +17,9 @@ func (s *Local) ValidateRetrySource(ctx context.Context, repo ports.Repository, 
 }
 
 func (s *Local) validateRetrySource(ctx context.Context, tx *sql.Tx, repo ports.Repository, source ports.RetrySource) error {
+	return s.checkRetryWitness(ctx, tx, repo, source, false)
+}
+func (s *Local) checkRetryWitness(ctx context.Context, tx *sql.Tx, repo ports.Repository, source ports.RetrySource, enrolled bool) error {
 	if !contract.ValidID(string(source.Task), "task") || !contract.ValidID(string(source.Run), "run") ||
 		source.Commit != "" && !contract.ValidOID(source.Commit) {
 		return record.Error(ports.ErrUsage)
@@ -27,7 +30,7 @@ func (s *Local) validateRetrySource(ctx context.Context, tx *sql.Tx, repo ports.
 	}
 	b := t.Summary.Task
 	if b.Kind != ports.StandaloneTask || b.Repository.Key != repo.Key || b.Repository.Root != repo.Root ||
-		t.Origin.Kind == "cluster" || t.Origin.Kind == "cluster_host_git" {
+		!enrolled && (t.Origin.Kind == "cluster" || t.Origin.Kind == "cluster_host_git") {
 		return record.Error(ports.ErrBindingChanged)
 	}
 	var phase ports.RunState

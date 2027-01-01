@@ -21,7 +21,7 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 		return out, api(ports.ErrForbidden)
 	}
 	if req.After != "" {
-		if !trustedLocal(c) || a.NodeStore {
+		if !trustedLocal(c) || a.NodeStore && a.ControllerSubmit == nil {
 			return out, api(ports.ErrForbidden)
 		}
 		if req.Foreground || req.RetryFrom != nil || !contract.ValidID(string(req.After), "task") {

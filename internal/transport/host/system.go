@@ -153,19 +153,29 @@ func GuestTest(ctx context.Context, layout Layout, argv []string) (ports.Process
 
 // UpgradePreflight checks the candidate against the local ledgers before handover.
 func UpgradePreflight(ctx context.Context, review *sqlite.UpgradeCloseout) (ports.RuntimeReport, error) {
-	s, err := BootstrapReadOnly(ctx)
+	s, report, err := openRuntimeInventory(ctx)
 	if err != nil {
 		return ports.RuntimeReport{}, err
 	}
 	defer s.Close()
-	s.Requests, err = sqlite.OpenRequests(ctx, s.Layout.RequestsDB, s.Gateway.Backend.Codec, true)
-	if err != nil {
-		return ports.RuntimeReport{}, err
-	}
-	s.App.Journal = s.Requests
-	report, err := s.Queries.RuntimeStatus(ctx, auth.LocalCaller())
-	if err != nil {
-		return ports.RuntimeReport{}, err
+	// Embedded admissions are drained on the controller, not the node ledger.
+	if s.Layout.Embedded() {
+		instance, err := s.Local.ExecutionInstance(ctx)
+		if err != nil {
+			return ports.RuntimeReport{}, err
+		}
+		if instance == "" {
+			return ports.RuntimeReport{}, contract.Error(ports.ErrBindingChanged, nil)
+		}
+		db, _, err := s.Layout.localController(ports.NodeBinding{Instance: instance})
+		if err != nil {
+			return ports.RuntimeReport{}, err
+		}
+		inventory, err := db.UpgradeInventory(ctx, instance, report.ActiveRuns)
+		if err != nil {
+			return ports.RuntimeReport{}, err
+		}
+		report.Draining, report.Document = inventory.Draining, inventory.Document
 	}
 	if review != nil {
 		if _, err := os.Stat(s.Layout.NodeJournalDB); !os.IsNotExist(err) {

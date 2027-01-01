@@ -17,7 +17,7 @@ import (
 func TestDirectPolicyFix(t *testing.T) {
 	for _, kind := range []string{"task_admission", "task_admission_deny", "host_check_commit", "host_check", "git_publication", "git_publication_deny"} {
 		t.Run(kind, func(t *testing.T) {
-			f := newRuntimeCLI(t, fixtureFindOutput+"printf 'worked\\n' >> worker.txt\n"+fixtureWorkerOK)
+			f := legacyRuntimeCLI(t, fixtureFindOutput+"printf 'worked\\n' >> worker.txt\n"+fixtureWorkerOK)
 			act := strings.TrimSuffix(kind, "_commit")
 			decision := "ASK"
 			if strings.HasSuffix(kind, "_deny") {

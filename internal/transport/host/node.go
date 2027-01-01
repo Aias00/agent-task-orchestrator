@@ -112,7 +112,8 @@ func (s *Services) bindNode(ctx context.Context, c NodeConfig, embedded *sqlite.
 	adapter.Config.ManagedBin = "" // Discovery derives the managed directory from the launch environment.
 	adapter.Config.TransportCredentialNames = append(adapter.Config.TransportCredentialNames, c.Boundary.CredentialNames...)
 	adapter.Config.TransportCredentialValues = protected
-	versions := &provider.WorkerVersions{Adapter: adapter, Config: cfg.WorkerReleases, Maintenance: s.Local.LockWorkerMaintenance}
+	versions := &provider.WorkerVersions{Adapter: adapter, Config: cfg.WorkerReleases, Maintenance: s.Local.LockWorkerMaintenance,
+		ObserveStorage: func() *ports.WorkerDiagnosticFact { return nodeWorktreeStorageFact(layout) }}
 	if err := versions.Recover(ctx); err != nil {
 		var api *ports.APIError
 		if !errors.As(err, &api) || api.Code != ports.ErrBusy && api.Code != ports.ErrStateCorrupt {
@@ -123,7 +124,7 @@ func (s *Services) bindNode(ctx context.Context, c NodeConfig, embedded *sqlite.
 	if err != nil {
 		return nil, errors.Join(err, closeAll())
 	}
-	worktreeStorage := nodeWorktreeStorageFact(layout)
+	var node *cluster.Node
 
 	if embedded == nil {
 		s.Queries.Repos = c.Boundary.Repositories
@@ -138,7 +139,17 @@ func (s *Services) bindNode(ctx context.Context, c NodeConfig, embedded *sqlite.
 			RepositoryStates: func(ctx context.Context) []ports.RepositoryState {
 				states := make([]ports.RepositoryState, 0, len(aliases))
 				for _, alias := range aliases {
-					states = append(states, c.AutoFetch.ObserveRepository(ctx, c.Boundary.Repositories[alias]))
+					// A concurrent fetch can finish while Git reads local refs.
+					// Snapshot it first so its timestamp cannot postdate the sample.
+					var fetch *ports.BaseFetchObservation
+					if node != nil {
+						fetch = node.LastBaseFetch(alias)
+					}
+					state := c.AutoFetch.ObserveRepository(ctx, c.Boundary.Repositories[alias])
+					if fetch != nil && fetch.ValidAt(state.ObservedAt) {
+						state.BaseFetch = fetch
+					}
+					states = append(states, state)
 				}
 				return states
 			},
@@ -165,9 +176,7 @@ func (s *Services) bindNode(ctx context.Context, c NodeConfig, embedded *sqlite.
 				return s.Local.WorkerDiagnosticReceipts(ctx, &node, c.Boundary.Repositories)
 			},
 			Capabilities: func(context.Context) (ports.DoctorReport, error) {
-				report := versions.Cached()
-				report.WorktreeStorage = worktreeStorage
-				return report, nil
+				return versions.Cached(), nil
 			},
 		}
 	}
@@ -175,7 +184,7 @@ func (s *Services) bindNode(ctx context.Context, c NodeConfig, embedded *sqlite.
 	if embedded != nil {
 		workspaceDir = s.App.WorkspaceDir
 	}
-	node, err := cluster.BindNode(ctx, authority.ClusterID(), c.ID, cluster.NodeDependencies{
+	node, err = cluster.BindNode(ctx, authority.ClusterID(), c.ID, cluster.NodeDependencies{
 		WorkspaceDir: workspaceDir,
 		Authority:    authority, Parents: authority, Mirror: parents, Journal: journal, Tasks: s.Local,
 		Launcher: s.App.Launcher, Host: s.Runtime, Git: s.Queries.Git, GitAuthority: authority,

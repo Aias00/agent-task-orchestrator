@@ -21,7 +21,7 @@ import (
 )
 
 func testParentCleanupArchive(t *testing.T) {
-	f := newRuntimeCLI(t, fixtureFindOutput+`
+	f := legacyRuntimeCLI(t, fixtureFindOutput+`
 printf 'original product\n' > delivered.txt
 if [ -e "$ATO_FIXTURE_ROOT/hold-worker" ]; then
   : > "$ATO_FIXTURE_ROOT/worker-ready"

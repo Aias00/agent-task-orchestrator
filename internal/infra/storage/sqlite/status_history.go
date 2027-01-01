@@ -11,16 +11,17 @@ import (
 )
 
 type historicalRun struct {
-	id       ports.RunID
-	kind     ports.RunKind
-	phase    ports.RunState
-	outcome  *string
-	code     *ports.ErrorCode
-	created  float64
-	settled  *float64
-	timeout  *int64
-	source   *string
-	timedOut bool
+	id                ports.RunID
+	kind              ports.RunKind
+	phase             ports.RunState
+	outcome           *string
+	code              *ports.ErrorCode
+	created           float64
+	settled           *float64
+	timeout           *int64
+	source            *string
+	timedOut          bool
+	ownerAt, workerAt *float64
 }
 
 // StatusHistory reads legacy columns and snapshot events in one read transaction.
@@ -30,10 +31,15 @@ func (s *Local) StatusHistory(ctx context.Context, row ports.TaskRecord) (histor
 		id := row.Summary.Task.ID
 		runs, err := readRows(ctx, tx, func(scan scanner) (historicalRun, error) {
 			var r historicalRun
-			err := scan.Scan(&r.id, &r.kind, &r.phase, &r.outcome, &r.code, &r.created, &r.settled, &r.timeout, &r.source, &r.timedOut)
+			err := scan.Scan(&r.id, &r.kind, &r.phase, &r.outcome, &r.code, &r.created, &r.settled, &r.timeout, &r.source, &r.timedOut, &r.ownerAt, &r.workerAt)
 			return r, err
 		}, `SELECT id,kind,phase,outcome,error_code,created_at,settled_at,timeout_seconds,timeout_source,
-			coalesce(worker_timed_out,0) FROM runs WHERE task_id=? ORDER BY rowid`, id)
+			coalesce(worker_timed_out,0), milestones.owner_at, milestones.worker_at
+ FROM runs LEFT JOIN (
+   SELECT run_id,min(CASE WHEN kind='runtime_run_owner' THEN created_at END) AS owner_at,
+          min(CASE WHEN kind='worker_started' THEN created_at END) AS worker_at
+   FROM events WHERE task_id=? AND kind IN ('runtime_run_owner','worker_started') GROUP BY run_id
+ ) AS milestones ON milestones.run_id=runs.id WHERE runs.task_id=? ORDER BY runs.rowid`, id, id)
 		if err != nil {
 			return err
 		}
@@ -70,6 +76,12 @@ func (s *Local) StatusHistory(ctx context.Context, row ports.TaskRecord) (histor
 			entry := map[string]any{"run_id": r.id, "kind": r.kind, "phase": r.phase,
 				"outcome": r.outcome, "error_code": publicCode(r.code), "created_at": r.created, "settled_at": r.settled,
 				"timeout_seconds": r.timeout, "timeout_source": timeoutSource(r.source), "worker_timed_out": r.timedOut, "input_snapshot": input[r.id]}
+			if r.ownerAt != nil {
+				entry["owner_at"] = *r.ownerAt
+			}
+			if r.workerAt != nil {
+				entry["first_worker_at"] = *r.workerAt
+			}
 			if r.code != nil && *r.code == ports.ErrExecutionUnknown {
 				cause, _, err := retryFailure(ctx, tx, id, r.id)
 				if err != nil {

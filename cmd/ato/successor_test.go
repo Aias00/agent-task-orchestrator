@@ -66,6 +66,9 @@ printf '%s\n' '{"status":"blocked","summary":"fixture blocked","blocker":"FIXTUR
 	if receipt.Target == id || receipt.Target == "" || receipt.Run == "" {
 		t.Fatal("invalid receipt")
 	}
+	if value[sqlite.SuccessorReceipt](t, call("lookup", task.SuccessorRequest{Task: id, Request: req.Request})) != receipt {
+		t.Fatal("lookup changed run")
+	}
 	awaitExit(receipt.Target)
 	requireRuntimeState(t, f, receipt.Target, "blocked", "WORKER_BLOCKED")
 	if value[sqlite.SuccessorReceipt](t, call("create", req)) != receipt {

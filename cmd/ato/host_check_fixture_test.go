@@ -61,7 +61,7 @@ func hostCheckFixtureCommand(t *testing.T, role, dir string) []string {
 }
 
 func testHostCheckStop(t *testing.T) {
-	f := newRuntimeCLI(t, fixtureFindOutput+fixtureWorkerOK)
+	f := legacyRuntimeCLI(t, fixtureFindOutput+fixtureWorkerOK)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 
@@ -255,7 +255,7 @@ func runHostCheckFixture(t *testing.T, dir string) {
 	t.Setenv("TMPDIR", dir)
 	t.Setenv("GOTMPDIR", dir)
 	t.Cleanup(func() { requireNoError(t, os.WriteFile(filepath.Join(dir, "cleanup"), nil, 0600)) })
-	f := newRuntimeCLI(t, fixtureFindOutput+`
+	f := legacyRuntimeCLI(t, fixtureFindOutput+`
 touch "$ATO_FIXTURE_ROOT/worker-ready"
 while [ ! -e "$ATO_FIXTURE_ROOT/release-worker" ]; do /bin/sleep 0.05; done
 `+fixtureWorkerOK)

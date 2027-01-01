@@ -32,7 +32,7 @@ import (
 )
 
 func TestLegacyParentRetirementCLI(t *testing.T) {
-	f := newRuntimeCLI(t, fixtureWorkerOK)
+	f := legacyRuntimeCLI(t, fixtureWorkerOK)
 	layout := host.LayoutFromEnv()
 	ctx := t.Context()
 	t.Setenv("GIT_OPTIONAL_LOCKS", "0")

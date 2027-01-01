@@ -24,7 +24,7 @@ func testParentStopOwnedDescendants(t *testing.T) {
 	exe, err := os.Executable()
 	requireNoError(t, err)
 	goBin := filepath.Join(goruntime.GOROOT(), "bin", "go")
-	f := newRuntimeCLI(t, fixtureFindOutput+fmt.Sprintf(`
+	f := legacyRuntimeCLI(t, fixtureFindOutput+fmt.Sprintf(`
 export GOENV=off GOWORK=off GOTOOLCHAIN=local GOFLAGS=''
 %q --ato-fixture-go-session %q test -count=1 -timeout=50s . </dev/null >/dev/null 2>&1 &
 printf '%%s\n' "$!" > go.pid

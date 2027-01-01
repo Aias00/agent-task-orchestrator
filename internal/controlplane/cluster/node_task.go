@@ -55,6 +55,8 @@ type StandaloneRuntime interface {
 type Node struct {
 	WorkspaceDir string // Set only for the host-owned, in-process site.
 	AutoFetch    AutoFetchPolicy
+	baseFetchMu  sync.Mutex
+	baseFetches  map[ports.RepoAlias]ports.BaseFetchObservation
 	fetchLocks   sync.Map // Repository key to a single fetch slot.
 
 	Binding           ports.NodeBinding
@@ -74,6 +76,8 @@ type Node struct {
 	Parent            *ParentNode
 	HostChecks        *NodeHostChecks
 	WorkerVersions    nodeWorkerVersions
+	workerRefreshMu   sync.Mutex
+	workerRefresh     *workerRefresh
 }
 
 var _ ports.NodeRPC = (*Node)(nil)
@@ -263,6 +267,11 @@ func (n *Node) applyLocked(ctx context.Context, binding ports.NodeBinding, reque
 		}
 		if !retry {
 			return n.settleRetained(ctx, request.Lease, task, *entry)
+		}
+	}
+	if command.Kind.LaunchesStandalone() && task.Desired != "stop" {
+		if err := n.refreshBeforeDispatch(ctx); err != nil {
+			return command, err
 		}
 	}
 	status, err := n.Runtime.InspectStandalone(ctx, task)

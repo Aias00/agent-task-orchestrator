@@ -28,7 +28,8 @@ returns the receipt even when an attempted change fails.
 
 Node startup measures versions. Cluster inventory uses heartbeat snapshots.
 Use `--node … --refresh` to probe one node immediately. Observations expire
-after 15 minutes. A stale or missing observation calls for a refresh. The
+after 15 minutes. The node refreshes expired probe evidence on the next
+dispatch. Use a manual refresh to investigate missing observations. The
 installed version, protocol flags, and host sandbox are separate facts.
 A CLI can report its version and fail protocol validation. Login or keychain
 failures and quota errors that occur during a version probe appear as separate

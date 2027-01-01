@@ -341,6 +341,7 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 		if err = db.Open(ctx); err != nil {
 			return nil, errors.Join(err, services.Close())
 		}
+		db.BindLocalExecution(store, binding.Instance, Version)
 		services.Controller = db
 		services.localToken = token
 		app.ControllerSubmit = services.submitEmbedded
