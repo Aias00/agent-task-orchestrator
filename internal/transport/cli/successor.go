@@ -60,5 +60,5 @@ func runSuccessor(ctx context.Context, opts Options, args []string) int {
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
-	return invokeSuccessor(ctx, opts, opts.Host.Queries, auth.LocalCaller(), args[0], req)
+	return invokeSuccessor(ctx, opts, opts.Host, auth.LocalCaller(), args[0], req)
 }

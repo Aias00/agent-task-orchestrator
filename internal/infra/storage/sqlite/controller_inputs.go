@@ -78,6 +78,9 @@ func (s *Controller) AppendClusterInput(ctx context.Context, b ports.TaskBinding
 		if e != nil {
 			return e
 		}
+		if e = tx.activeStandalone(t.Task.ID); e != nil {
+			return e
+		}
 		if (b.Node != nil && *b.Node != t.Placement.Node) || (b.Repository.Key != "" && b.Repository.Key != t.Task.Repository.Key) {
 			return record.Error(ports.ErrBindingChanged)
 		}

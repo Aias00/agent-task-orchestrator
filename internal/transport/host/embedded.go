@@ -231,6 +231,10 @@ func (s *Services) openLocalController(ctx context.Context, repo *ports.Reposito
 	local.Scheduler.HostCheckGrant = db.ExecutionGranted
 	local.Scheduler.Parents.Backend.HostCheckGrant = db.ExecutionGranted
 	local.Scheduler.Parents.Engine.Backend = local.Scheduler.Parents.Backend
+	if launcher, ok := s.App.Launcher.(*runtime.Launcher); ok {
+		ledger := cluster.LocalExecutionBudget(db, s.Node.Binding, cluster.Grants{Authority: db, Principals: grants})
+		launcher.EffectAuthority = launchBudget{ledger, s.Local}
+	}
 	local.Service.LocalSite = s.Node
 	local.Service.Wake = s.wakeScheduler
 	local.Service.ActionPolicy = s.App.ActionPolicy

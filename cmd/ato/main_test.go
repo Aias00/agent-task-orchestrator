@@ -43,7 +43,7 @@ func TestMain(m *testing.M) {
 	if len(os.Args) == 3 && os.Args[1] == "system" && os.Args[2] == "observer-serve" && usesDetachedFixtureHome() {
 		os.Exit(runDetachedFixture())
 	}
-	if len(os.Args) > 1 && os.Args[1] == runtime.ExecutorArgument {
+	if len(os.Args) > 1 && (os.Args[1] == runtime.ExecutorArgument || os.Args[1] == host.EmbeddedSchedulerArgument) {
 		if usesDetachedFixtureHome() {
 			os.Exit(runDetachedFixture())
 		}
