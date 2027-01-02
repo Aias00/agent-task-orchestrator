@@ -1,5 +1,5 @@
 import { useLocale } from '@/i18n/locale-provider';
-import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import { Check, Copy, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 
@@ -8,12 +8,38 @@ interface SelectionBox {
    cards: Set<string>;
 }
 
-export function BoardSelection({ children }: { children: (selected: ReadonlySet<string>) => ReactNode }) {
+export function BoardSelection({ children, visibleIds, resetKey }: {
+   children: (selected: ReadonlySet<string>) => ReactNode;
+   visibleIds?: ReadonlySet<string>;
+   resetKey?: string;
+}) {
    const { t, formatNumber } = useLocale();
    const gesture = useRef<{ id: number; x: number; y: number }>(null);
    const [box, setBox] = useState<SelectionBox>();
    const [selected, setSelected] = useState<Set<string>>(() => new Set());
    const [copied, setCopied] = useState(false);
+
+   const activeSelected = useMemo(() => {
+      if (!visibleIds || selected.size === 0) return selected;
+      const next = new Set<string>();
+      for (const id of selected) {
+         if (visibleIds.has(id)) next.add(id);
+      }
+      return next.size === selected.size ? selected : next;
+   }, [selected, visibleIds]);
+
+   useEffect(() => {
+      gesture.current = null;
+      setBox(undefined);
+      setSelected(new Set());
+      setCopied(false);
+   }, [resetKey]);
+
+   useEffect(() => {
+      if (activeSelected === selected) return;
+      setSelected(activeSelected);
+      setCopied(false);
+   }, [activeSelected, selected]);
 
    useEffect(() => {
       if (!copied) return;
@@ -58,7 +84,7 @@ export function BoardSelection({ children }: { children: (selected: ReadonlySet<
 
    async function copySelected() {
       try {
-         await navigator.clipboard.writeText([...selected].join('\n'));
+         await navigator.clipboard.writeText([...activeSelected].join('\n'));
          setCopied(true);
       } catch {
          setCopied(false);
@@ -88,11 +114,11 @@ export function BoardSelection({ children }: { children: (selected: ReadonlySet<
             setSelected(new Set());
             setCopied(false);
          }}>
-         {children(box?.cards ?? selected)}
-         {!box && selected.size > 0 && (
+         {children(box?.cards ?? activeSelected)}
+         {!box && activeSelected.size > 0 && (
             <div data-selection-bar role="status"
                className="fixed bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border bg-card px-3 py-1.5 text-xs shadow-md">
-               <span className="font-medium tabular-nums">{t('selectedCardsCount', { count: formatNumber(selected.size) })}</span>
+               <span className="font-medium tabular-nums">{t('selectedCardsCount', { count: formatNumber(activeSelected.size) })}</span>
                <Button type="button" size="xs" variant="secondary" onClick={copySelected}>
                   {copied ? <Check aria-hidden="true" className="size-3.5" /> : <Copy aria-hidden="true" className="size-3.5" />}
                   {t(copied ? 'copiedTaskIds' : 'copySelectedIds')}

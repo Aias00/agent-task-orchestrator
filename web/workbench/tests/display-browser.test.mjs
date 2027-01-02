@@ -372,3 +372,90 @@ test('packaged Display controls work with passwordless reads and the existing na
       await browser.close();
    }
 });
+
+test('board drag selection clears across pagination and filter changes', {
+   skip: !playwright && 'Set ATO_BOARD_PLAYWRIGHT to run the listener-free browser fixture',
+}, async () => {
+   const { chromium } = await import(pathToFileURL(playwright).href);
+   const browser = await chromium.launch({ args: process.platform === 'darwin' ? ['--single-process'] : [] });
+   try {
+      const page = await browser.newPage({ locale: 'en-GB', viewport: { width: 1600, height: 900 } });
+      page.setDefaultTimeout(4000);
+      const errors = [];
+      page.on('pageerror', (error) => errors.push(error.message));
+      const wrap = (route, data) => route.fulfill({ json: { schema_version: 1, ok: true, data } });
+      const html = (await readFile(new URL('index.html', release), 'utf8')).replaceAll('./assets/', base + 'assets/');
+      const pageOneA = task('task-p1-a', 'Page one A', 'standalone', 'running', 'worker');
+      const pageOneB = task('task-p1-b', 'Page one B', 'standalone', 'running', 'worker');
+      const pageTwoA = task('task-p2-a', 'Page two A', 'standalone', 'running', 'worker');
+      const laneFor = (project, root) => ({
+         project_id: project, root, root_matched: true, members: [],
+         summary: { child_count: 0, passed: 0, max_parallel: 1, matched_count: 1, total_count: 1, observed_members: 0, active_workers: 1, execution_count: 1 },
+      });
+      await page.route(origin + '/**', (route) => {
+         const { pathname, searchParams } = new URL(route.request().url());
+         if (pathname.endsWith('/api/v1/execution-board')) {
+            const onSecond = searchParams.get('cursor') === 'page-2';
+            const filtered = searchParams.get('project_id') === beta;
+            const groups = filtered
+               ? [laneFor(beta, pageTwoA)]
+               : onSecond
+                  ? [laneFor(beta, pageTwoA)]
+                  : [laneFor(alpha, pageOneA), laneFor(alpha, pageOneB)];
+            return wrap(route, {
+               groups, snapshot_sequence: 1, assigned_count: 0,
+               next_cursor: onSecond || filtered ? null : 'page-2',
+               filters: { projects: [alpha, beta], display_phases: ['running'] },
+            });
+         }
+         if (pathname.includes('/api/v1/')) return wrap(route, {});
+         if (pathname.startsWith(base + 'assets/')) return route.fulfill({ path: fileURLToPath(new URL(pathname.slice(base.length), release)) });
+         if (!pathname.startsWith(base)) return route.fulfill({ status: 404 });
+         return route.fulfill({ contentType: 'text/html', body: html });
+      });
+
+      const dragSelectCards = async (firstLoc, lastLoc) => {
+         const a = await firstLoc.boundingBox();
+         const b = await lastLoc.boundingBox();
+         assert.ok(a && b);
+         await page.mouse.move(a.x - 10, a.y - 10);
+         await page.mouse.down();
+         await page.mouse.move(Math.max(a.x + a.width, b.x + b.width) + 10, Math.max(a.y + a.height, b.y + b.height) + 10, { steps: 5 });
+         await page.mouse.up();
+      };
+
+      await page.goto(origin + base);
+      const cardA = page.getByRole('button', { name: 'Preview Page one A', exact: true });
+      const cardB = page.getByRole('button', { name: 'Preview Page one B', exact: true });
+      await cardA.waitFor();
+      await cardB.waitFor();
+
+      await dragSelectCards(cardA, cardB);
+      const bar = page.locator('[data-selection-bar]');
+      await bar.waitFor();
+      assert.match(await bar.innerText(), /2 selected/);
+
+      await page.getByRole('button', { name: 'Next page', exact: true }).click();
+      await page.getByRole('button', { name: 'Preview Page two A', exact: true }).waitFor();
+      assert.equal(await bar.count(), 0);
+      assert.equal(await page.locator('[data-board-card][data-selected="true"]').count(), 0);
+
+      // Select on page 2, then change project filter; selection must clear.
+      const cardTwo = page.getByRole('button', { name: 'Preview Page two A', exact: true });
+      await dragSelectCards(cardTwo, cardTwo);
+      await bar.waitFor();
+      await page.getByRole('combobox', { name: 'All projects' }).click();
+      await page.getByRole('option', { name: beta, exact: true }).click();
+      await cardTwo.waitFor();
+      assert.equal(await bar.count(), 0);
+
+      // Escape still clears an active selection.
+      await dragSelectCards(cardTwo, cardTwo);
+      await bar.waitFor();
+      await page.keyboard.press('Escape');
+      assert.equal(await bar.count(), 0);
+      assert.deepEqual(errors, []);
+   } finally {
+      await browser.close();
+   }
+});
