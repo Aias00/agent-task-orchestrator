@@ -95,6 +95,8 @@ func TestStatusWorkerActivityRoundTrip(t *testing.T) {
 			} `json:"observation"`
 		} `json:"watchdog"`
 	}
+	// The activity must fall between the run claim and the watchdog sample.
+	started := time.Now().UTC()
 	before := value[statusData](t, replyData(t, call(t, "status", string(taskID))))
 	if before.State != "running" || before.Watchdog.State != "not_observed" || before.Watchdog.Observation.Activity != nil {
 		t.Fatalf("unexpected status before the sample: %+v", before)
@@ -103,7 +105,6 @@ func TestStatusWorkerActivityRoundTrip(t *testing.T) {
 	row, target, err := store.WatchdogTarget(ctx, taskID)
 	requireNoError(t, err)
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	started := now.Add(-time.Second)
 	detail, err := json.Marshal(map[string]any{
 		"execution": "active", "stage": "implement", "observer_started_at": record.Unix(started), "interval_seconds": 30,
 		"worker_activity": map[string]any{

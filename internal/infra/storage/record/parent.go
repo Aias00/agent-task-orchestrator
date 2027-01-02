@@ -360,15 +360,17 @@ func ParentForCreate(codec ports.ContractCodec, a ports.ParentAdmission, id port
 	if e != nil {
 		return Parent{}, e
 	}
+	// Validate the frozen document before projecting version-specific fields
+	// such as max_parallel. The repository is derived from this document.
+	if _, e = contract.ReadFrozenParent(d, digest, ports.Repository{}); e != nil {
+		return Parent{}, e
+	}
 	p, e := DecodeParent(id, a.Request.Caller.Principal, string(d), digest, data, false, 0, Now())
 	if e != nil {
 		return p, e
 	}
 	p.CreatedAt = &p.Updated
 	if e = p.TrackTaskTimes(codec, nil, p.Updated); e != nil {
-		return p, e
-	}
-	if _, e = contract.ReadFrozenParent(p.SpecDoc, p.SpecDigest, p.Task.Repository); e != nil {
 		return p, e
 	}
 	e = p.Prepare(codec)
