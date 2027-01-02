@@ -258,6 +258,33 @@ func getRepo(ctx context.Context, tx *sql.Tx, b Binding) (Repo, error) {
 // ErrNotFound reports a missing tracked repository.
 var ErrNotFound = errors.New("github repository is not tracked")
 
+// purgeRepoCache drops derived cache rows and sync status for one repository.
+// The Projects v2 success state is global across bindings, so purging a
+// repository's project cards also invalidates that status until the next sync.
+func purgeRepoCache(ctx context.Context, tx *sql.Tx, fullName string) error {
+	for _, stmt := range []struct {
+		query string
+		arg   any
+	}{
+		{`DELETE FROM github_tracked_items WHERE repo_full_name = ?`, fullName},
+		{`DELETE FROM github_daily_activities WHERE repo_full_name = ?`, fullName},
+		{`DELETE FROM github_project_items WHERE repo_full_name = ?`, fullName},
+		{`DELETE FROM github_sync_state WHERE scope_key = ?`, "repo:" + fullName},
+		{`DELETE FROM github_sync_state WHERE scope_key = 'projects'`, nil},
+	} {
+		if stmt.arg == nil {
+			if _, err := tx.ExecContext(ctx, stmt.query); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, stmt.query, stmt.arg); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // AddRepo starts tracking binding, enabling it and updating its color tag.
 func (s *Store) AddRepo(ctx context.Context, b Binding, colorTag string) (Repo, error) {
 	owner, name, ok := splitFullName(b.FullName)
@@ -266,6 +293,38 @@ func (s *Store) AddRepo(ctx context.Context, b Binding, colorTag string) (Repo, 
 	}
 	var out Repo
 	err := s.tx(ctx, func(tx *sql.Tx) error {
+		var existing int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM github_tracked_repos
+			WHERE repo = ? AND full_name = ?`, b.Alias, b.FullName).Scan(&existing); err != nil {
+			return err
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT full_name FROM github_tracked_repos
+			WHERE (repo = ? AND full_name <> ?) OR (full_name = ? AND repo <> ?)`,
+			b.Alias, b.FullName, b.FullName, b.Alias)
+		if err != nil {
+			return err
+		}
+		stale := map[string]bool{}
+		for rows.Next() {
+			var fullName string
+			if err := rows.Scan(&fullName); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			stale[fullName] = true
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if existing == 0 {
+			// A new or rebound binding must not inherit cached rows or sync
+			// status from a previous alias or owner.
+			stale[b.FullName] = true
+		}
 		// Configured aliases and full names are unique. Discard only obsolete
 		// mappings so a newly tracked binding starts with fresh metadata.
 		if _, err := tx.ExecContext(ctx, `DELETE FROM github_tracked_repos
@@ -280,7 +339,11 @@ func (s *Store) AddRepo(ctx context.Context, b Binding, colorTag string) (Repo, 
 			b.Alias, b.FullName, owner, name, colorTag); err != nil {
 			return err
 		}
-		var err error
+		for fullName := range stale {
+			if err := purgeRepoCache(ctx, tx, fullName); err != nil {
+				return err
+			}
+		}
 		out, err = getRepo(ctx, tx, b)
 		return err
 	})
@@ -321,24 +384,11 @@ func (s *Store) DeleteRepo(ctx context.Context, b Binding) error {
 		if err != nil {
 			return err
 		}
-		for _, stmt := range []string{
-			`DELETE FROM github_tracked_items WHERE repo_full_name = ?`,
-			`DELETE FROM github_daily_activities WHERE repo_full_name = ?`,
-			`DELETE FROM github_project_items WHERE repo_full_name = ?`,
-			`DELETE FROM github_sync_state WHERE scope_key = ?`,
-			`DELETE FROM github_tracked_repos WHERE repo = ?`,
-		} {
-			arg := cur.FullName
-			if strings.HasPrefix(stmt, "DELETE FROM github_tracked_repos") {
-				arg = b.Alias
-			} else if strings.HasPrefix(stmt, "DELETE FROM github_sync_state") {
-				arg = "repo:" + cur.FullName
-			}
-			if _, err := tx.ExecContext(ctx, stmt, arg); err != nil {
-				return err
-			}
+		if err := purgeRepoCache(ctx, tx, cur.FullName); err != nil {
+			return err
 		}
-		return nil
+		_, err = tx.ExecContext(ctx, `DELETE FROM github_tracked_repos WHERE repo = ?`, b.Alias)
+		return err
 	})
 }
 
