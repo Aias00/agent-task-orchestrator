@@ -15,9 +15,9 @@ import (
 
 // RunEvalCheckSample describes one run's first-pass check eligibility.
 type RunEvalCheckSample struct {
-	RunKind        ports.RunKind
-	EnteredChecks  bool
-	AllPassed      *bool
+	RunKind       ports.RunKind
+	EnteredChecks bool
+	AllPassed     *bool
 }
 
 // RunEvalReworkInput captures one verification/review round for adjacent
@@ -259,7 +259,9 @@ func ReadRunEval(
 
 	var events []ports.Event
 	seenEvents := map[ports.EventID]bool{}
-	var after *ports.EventID
+	// A nil cursor returns the newest page; start forward pagination at zero.
+	zero := ports.EventID(0)
+	after := &zero
 	for {
 		call, cancel := short(ctx)
 		page, err := rows.Events(call, task.Summary.Task.ID, after, 200)

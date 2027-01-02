@@ -15,11 +15,24 @@ type contextManifestRows struct {
 	events []ports.Event
 }
 
-func (r contextManifestRows) Events(_ context.Context, _ ports.TaskID, after *ports.EventID, _ int) ([]ports.Event, error) {
-	if after != nil {
-		return nil, nil
+func (r contextManifestRows) Events(_ context.Context, _ ports.TaskID, after *ports.EventID, limit int) ([]ports.Event, error) {
+	if after == nil {
+		start := len(r.events) - limit
+		if start < 0 {
+			start = 0
+		}
+		return append([]ports.Event{}, r.events[start:]...), nil
 	}
-	return r.events, nil
+	page := []ports.Event{}
+	for _, event := range r.events {
+		if event.Ref.ID > *after {
+			page = append(page, event)
+			if len(page) == limit {
+				break
+			}
+		}
+	}
+	return page, nil
 }
 
 type contextManifestMaterial struct {
@@ -50,9 +63,9 @@ func TestReadContextManifestGroupsBytesDiffAndRejections(t *testing.T) {
 	}
 
 	dispatch1 := encode(map[string]any{
-		"attempt":     1,
-		"spec_sha256": specSHA,
-		"revision":    1,
+		"attempt":      1,
+		"spec_sha256":  specSHA,
+		"revision":     1,
 		"input_sha256": inputSHA1,
 		"assembly": ports.ContextAssembly{
 			Version: 1,
@@ -66,9 +79,9 @@ func TestReadContextManifestGroupsBytesDiffAndRejections(t *testing.T) {
 		},
 	})
 	dispatch2 := encode(map[string]any{
-		"attempt":     2,
-		"spec_sha256": specSHA,
-		"revision":    2,
+		"attempt":      2,
+		"spec_sha256":  specSHA,
+		"revision":     2,
 		"input_sha256": inputSHA2,
 		"assembly": ports.ContextAssembly{
 			Version: 1,
