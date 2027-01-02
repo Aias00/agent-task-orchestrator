@@ -85,6 +85,14 @@ func (r *execution) review(ctx context.Context, p ports.Product, checks ports.Ch
 	if r.engine.Packages == nil || r.engine.Verify == nil {
 		return nil, nil, invalid(ports.ErrUnsupportedCapability)
 	}
+	// A canceled scan can return before the next running check. Persist owner
+	// shutdown before Execute reads STOP to settle the run and any open dispatch.
+	defer func() {
+		if failure != nil && r.shutdown != nil && r.shutdown.Err() != nil {
+			_, stopErr := r.stop(ctx)
+			failure = errors.Join(failure, stopErr)
+		}
+	}()
 	if r.preparedBudget != nil {
 		if err := r.event(ctx, "review_round", map[string]any{"attempt": r.binding.Attempt, "round": round, "product_id": p.ID,
 			"config_sha256": cfg.Digest, "input_sha256": r.inputs.Digest}); err != nil {
@@ -215,26 +223,25 @@ func (r *execution) review(ctx context.Context, p ports.Product, checks ports.Ch
 	if baseline == nil {
 		return abort(invalid(ports.ErrInvalidEvidence), nil, nil)
 	}
-	call, cancel = short(ctx)
-	overall, err := r.engine.Packages.VerifyReadOnly(call, r.wt, *baseline)
-	cancel()
-	if err != nil || overall.State != ports.ObservationWitnessed || overall.Before != baseline.Before || overall.After == nil || *overall.After != baseline.Before {
-		r.recordReadOnlyFailure(ctx, binding, "panel", readOnlyFailure(baseline.Before, overall, err))
-		return abort(invalid("MUTATION_VIOLATION"), nil, nil)
+	if _, verifyErr := r.verifyReadOnly(ctx, binding, "panel", *baseline); verifyErr != nil {
+		return abort(verifyErr, nil, nil)
 	}
 	call, cancel = short(ctx)
 	t, err := r.engine.Rows.Task(call, r.binding.Task.ID)
+	cancel()
 	if err != nil {
-		cancel()
 		return abort(err, nil, nil)
 	}
-	witness, err := r.engine.Products.Snapshot(call, r.wt)
-	cancel()
+	worktreeCtx := r.reviewWorktreeContext(ctx)
+	witness, err := r.engine.Products.Snapshot(worktreeCtx, r.wt)
 	if err != nil {
 		return abort(err, nil, nil)
 	}
 	if witness.ID != p.ID || witness.Base != p.Base {
 		return abort(invalid(ports.ErrProductChanged), nil, nil)
+	}
+	if err := worktreeCtx.Err(); err != nil {
+		return abort(err, nil, nil)
 	}
 	call, cancel = short(ctx)
 	finished, err := r.engine.Verify.FinishReviewGroup(call, ports.GroupFinish{Group: group,
@@ -367,13 +374,15 @@ func (r *execution) reviewTurn(ctx context.Context, p ports.Product, checks port
 	if b.Phase == ports.ReviewResponse && mode == "require_resume" && session == "" {
 		return receipt, invalid("SESSION_MISMATCH")
 	}
-	if err := r.verifyProduct(ctx, p); err != nil {
+	worktreeCtx := r.reviewWorktreeContext(ctx)
+	if err := r.verifyWorktreeProduct(worktreeCtx, p); err != nil {
 		return receipt, err
 	}
-	call, cancel := short(ctx)
-	diff, err := r.engine.Products.Diff(call, r.wt, false)
+	diff, err := r.engine.Products.Diff(worktreeCtx, r.wt, false)
 	if err != nil {
-		cancel()
+		return receipt, err
+	}
+	if err := worktreeCtx.Err(); err != nil {
 		return receipt, err
 	}
 	if d := r.repairDiff; d != nil && d.After.Product == p.ID && d.Attempt == r.binding.Attempt {
@@ -382,17 +391,19 @@ func (r *execution) reviewTurn(ctx context.Context, p ports.Product, checks port
 	spec := r.task.Spec
 	spec.Reviewer = r.task.Reviewer
 	structured := ports.UsesStructuredMessages(adapter)
-	req, before, err := r.engine.Packages.PrepareReview(call, ports.ReviewPackage{Structured: structured, FirstChecks: r.priorReview.firstChecks, Binding: b, Worktree: r.wt, Diff: diff, Contract: spec,
+	req, before, err := r.engine.Packages.PrepareReview(worktreeCtx, ports.ReviewPackage{Structured: structured, FirstChecks: r.priorReview.firstChecks, Binding: b, Worktree: r.wt, Diff: diff, Contract: spec,
 		Inputs: r.inputs, Checks: checks.Receipts, Previous: previous, FrozenPlan: r.priorReview.plan, RepairItems: r.priorReview.items, WorkerChecks: r.priorReview.checks})
-	cancel()
 	if err != nil {
+		return receipt, err
+	}
+	if err := worktreeCtx.Err(); err != nil {
 		return receipt, err
 	}
 	if baseline != nil && before.Before != baseline.Before {
 		r.recordReadOnlyFailure(ctx, b, "prepare", "baseline_mismatch")
 		return receipt, invalid("MUTATION_VIOLATION")
 	}
-	if before.Before == "" {
+	if !contract.ValidSHA(before.Before) {
 		return receipt, invalid(ports.ErrInvalidEvidence)
 	}
 	attemptPath, err := attemptDirectory(r.path, r.binding.Attempt)
@@ -613,21 +624,16 @@ func (r *execution) executeReviewAttempt(ctx context.Context, req ports.ReviewRe
 			return receipt, invalid(ports.ErrACPXDeliveryUnknown)
 		}
 	}
-	call, cancel = short(ctx)
-	witness, witnessErr := r.engine.Packages.VerifyReadOnly(call, r.wt, before)
-	cancel()
-	observed := witness.State == ports.ObservationWitnessed && witness.After != nil && witness.Before == before.Before
-	if !observed || witnessErr != nil || *witness.After != before.Before {
+	witness, witnessErr := r.verifyReadOnly(ctx, b, "review", before)
+	if witnessErr != nil {
 		receipt.Result.OK, receipt.Result.Verdict, receipt.Result.Responses = false, nil, nil
 		receipt.Result.Code = "MUTATION_VIOLATION"
-		if observed && *witness.After != before.Before && err == nil &&
-			(witnessErr == nil || codeOf(witnessErr, "") == ports.ErrProductChanged) {
-			receipt.Tripwire = &witness
+		if err == nil {
+			receipt.Tripwire = witness
 		}
-		r.recordReadOnlyFailure(ctx, b, "review", readOnlyFailure(before.Before, witness, witnessErr))
-		return receipt, invalid("MUTATION_VIOLATION")
+		return receipt, witnessErr
 	}
-	receipt.Tripwire = &witness
+	receipt.Tripwire = witness
 	if err != nil {
 		return receipt, err
 	}
@@ -650,6 +656,33 @@ func (r *execution) executeReviewAttempt(ctx context.Context, req ports.ReviewRe
 		}
 	}
 	return receipt, nil
+}
+
+// Fingerprints scan the worktree. Use the run lifetime, including the owner's
+// shutdown signal when Execute has detached the admitting caller.
+func (r *execution) reviewWorktreeContext(ctx context.Context) context.Context {
+	if ctx.Done() == nil && r.shutdown != nil {
+		return r.shutdown
+	}
+	return ctx
+}
+
+func (r *execution) verifyReadOnly(ctx context.Context, b ports.ReviewerRequestBinding, phase string, before ports.MutationWitness) (*ports.MutationWitness, error) {
+	observe := r.reviewWorktreeContext(ctx)
+	w, err := r.engine.Packages.VerifyReadOnly(observe, r.wt, before)
+	if err == nil {
+		err = observe.Err()
+	}
+	bound := w.State == ports.ObservationWitnessed && w.Before == before.Before && w.After != nil && contract.ValidSHA(*w.After)
+	if bound && err == nil && *w.After == before.Before {
+		return &w, nil
+	}
+	r.recordReadOnlyFailure(ctx, b, phase, readOnlyFailure(before.Before, w, err))
+	// A panel abort can settle the dispatch only with evidence of a real change.
+	if bound && *w.After != before.Before && (err == nil || codeOf(err, "") == ports.ErrProductChanged) {
+		return &w, invalid("MUTATION_VIOLATION")
+	}
+	return nil, invalid("MUTATION_VIOLATION")
 }
 
 // Only a bound pair of observations can establish a changed fingerprint.

@@ -9,6 +9,26 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 )
 
+func boundWorkerActivity(raw json.RawMessage, run *ports.RunRecord, at time.Time) *ports.WorkerActivitySummary {
+	attempt := run.Binding.Attempt
+	if len(run.Stage) > 0 {
+		var ok bool
+		attempt, ok = stageAttempt(run, publicObject(run.Stage))
+		if !ok {
+			return nil
+		}
+	}
+	a := publicWorkerActivity(raw, run.Binding.RunID, at)
+	if a == nil || attempt != 0 && a.Attempt != attempt {
+		return nil
+	}
+	if start := run.StartedAt; start != nil && (at.Before(*start) || a.Recent != nil && a.Recent.At.Before(*start) ||
+		a.Waiting != nil && a.Waiting.At.Before(*start)) {
+		return nil
+	}
+	return a
+}
+
 func publicWorkerActivity(raw json.RawMessage, run ports.RunID, at time.Time) *ports.WorkerActivitySummary {
 	var a ports.WorkerActivitySummary
 	if len(raw) > 3072 || json.Unmarshal(raw, &a) != nil || a.Run != run || run == "" || a.Attempt < 0 ||

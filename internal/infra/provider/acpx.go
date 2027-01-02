@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"golang.org/x/sys/unix"
 )
 
@@ -256,7 +256,7 @@ func (s *acpExchange) exchange(ctx context.Context, host ACPXConfig) error {
 	checkStop := true
 	for {
 		if !s.stopping && checkStop {
-			stop, err := stopped(ctx, s.req.Hooks.Exec)
+			stop, err := platform.PollStop(ctx, s.req.Hooks.Exec)
 			if err != nil {
 				return err
 			}

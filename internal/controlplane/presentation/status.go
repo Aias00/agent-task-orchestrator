@@ -37,6 +37,12 @@ func (p *Projector) status(view ports.StatusView, hideAnswers bool) map[string]a
 	stage := publicStage(view, fields)
 	facts := factsFromView(view, fields, stage)
 	meta := p.progressMetaFromView(view, fields, facts.BlockedBy)
+	if raw := stage["convergence"]; raw != nil {
+		var sample ports.WorkerConvergence
+		if json.Unmarshal(raw, &sample) == nil && sample.Action != "unknown" && sample.Changed != nil {
+			meta.WorkChange = "changed"
+		}
+	}
 	facts.Task.State = ports.TaskState(displayStatus(view))
 	explanation := task.Explain(facts)
 	if hideAnswers {
@@ -206,7 +212,11 @@ func (p *Projector) status(view ports.StatusView, hideAnswers bool) map[string]a
 		doc["requirement_coverage"] = view.RequirementCoverage
 	}
 	if raw := fields["watchdog"]; len(raw) > 0 {
-		doc["watchdog"] = publicWatchdog(raw, view.Run, view.Intervention)
+		var owner *ports.RunRecord
+		if statusRunMatches(view) {
+			owner = view.Run
+		}
+		doc["watchdog"] = publicWatchdog(raw, owner, view.Intervention)
 	}
 	mergeLegacyDocument(doc, fields)
 	applyControllerIntervention(doc, view.Intervention)
@@ -470,11 +480,15 @@ func reviewSummary(r *ports.ReviewReceipt) any {
 }
 
 func publicStage(view ports.StatusView, document map[string]json.RawMessage) map[string]json.RawMessage {
-	if !view.Execution.Current || view.Run == nil || view.Run.Binding.Task.ID != view.Task.Task.ID {
+	if !view.Execution.Current || !statusRunMatches(view) {
 		return nil
 	}
 	fields := publicObject(view.Run.Stage)
-	if fields == nil {
+	// A task-level stage can still describe the preceding run during resume.
+	// Reject it before copying any fields used to explain the current run.
+	runID, bound := fields["run_id"]
+	sameRun := stringValue(runID) == string(view.Run.Binding.RunID)
+	if fields == nil || (bound && !sameRun) {
 		// Older writers can leave the run stage unbound. A current watchdog
 		// sample can still identify the stage for a witnessed node run.
 		if view.Execution.Source != "node_read" || view.Run.State != ports.RunRunning || view.Execution.Activity != ports.ObservationWitnessed {
@@ -490,6 +504,9 @@ func publicStage(view ports.StatusView, document map[string]json.RawMessage) map
 		}
 		return map[string]json.RawMessage{"stage_id": sample["stage"]}
 	}
+	if _, ok := stageAttempt(view.Run, fields); !ok {
+		return nil
+	}
 	out := make(map[string]json.RawMessage)
 	for _, key := range []string{"stage_id", "category", "state", "turn", "attempts", "max_attempts",
 		"elapsed_seconds", "execution_failures", "verification_failures", "review_rework_rounds",
@@ -498,16 +515,28 @@ func publicStage(view ports.StatusView, document map[string]json.RawMessage) map
 			out[key] = fields[key]
 		}
 	}
-	if stringValue(fields["stage_id"]) == "implement" && stringValue(fields["run_id"]) == string(view.Run.Binding.RunID) && view.Run.State == ports.RunRunning {
-		if c := publicConvergence(fields["convergence"]); c != nil {
+	if stringValue(fields["stage_id"]) == "implement" && view.Run.State == ports.RunRunning {
+		// Older stages can carry a retry flag across a dispatch boundary.
+		// Require a matching observation before projecting the live flag.
+		if fields["progress_made"] != nil {
+			out["progress_made"] = json.RawMessage("false")
+		}
+		if c, advanced := publicConvergence(fields["convergence"], view.Run.StartedAt); c != nil &&
+			sameRun && view.Run.Binding.RunID != "" && (fields["state"] == nil || stringValue(fields["state"]) == "running") {
 			out["convergence"] = c
+			var streak int
+			if advanced && json.Unmarshal(fields["no_progress_streak"], &streak) == nil && streak == 0 && string(fields["progress_made"]) == "true" {
+				out["progress_made"] = fields["progress_made"]
+			}
 		}
 	}
 	if facts := notice.RunFacts(view.Run, view.Task.Blocker); facts.ReadOnlyFailure != "" {
 		out["read_only_failure"], _ = json.Marshal(facts.ReadOnlyFailure)
 	}
 	var delta *ports.ReviewBlockerDelta
-	if json.Unmarshal(fields["review_blockers"], &delta) == nil && delta != nil && delta.New >= 0 && delta.Repeated >= 0 && delta.NoLongerReported >= 0 && delta.EvidenceChanged >= 0 && delta.EvidenceChanged <= delta.Repeated {
+	if sameRun && json.Unmarshal(fields["review_blockers"], &delta) == nil && delta != nil &&
+		delta.New >= 0 && delta.Repeated >= 0 && delta.NoLongerReported >= 0 &&
+		delta.EvidenceChanged >= 0 && delta.EvidenceChanged <= delta.Repeated {
 		out["review_blockers"], _ = json.Marshal(delta)
 	}
 	var steps []map[string]json.RawMessage
@@ -603,7 +632,7 @@ func mergeLegacyDocument(dst map[string]any, extra map[string]json.RawMessage) {
 		}
 	}
 	for _, key := range []string{"input", "runtime_evidence", "failure_evidence",
-		"recovery", "stage", "check_history", "review_panel",
+		"recovery", "check_history", "review_panel",
 		"final_summary", "product", "commit_on_completion", "push_on_completion", "host_finalization", "acceptance", "acceptance_occurrence", "pending", "delivery", "worktree_state",
 		"next_step", "parent_exception_delivery", "conflict_repair", "legacy_acceptance", "acpx_reviewer", "completion_notification",
 		"reviewer_configured", "authentication_evidence", "spec_sha256", "blocked_by", "error"} {

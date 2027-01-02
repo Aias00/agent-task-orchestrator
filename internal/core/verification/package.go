@@ -378,8 +378,12 @@ func (p Packages) PrepareReview(ctx context.Context, pkg ports.ReviewPackage) (p
 }
 
 func (p Packages) VerifyReadOnly(ctx context.Context, wt ports.Worktree, before ports.MutationWitness) (ports.MutationWitness, error) {
+	unknown := ports.MutationWitness{Before: before.Before, State: ports.ObservationUnknown}
 	if p.Git == nil {
-		return ports.MutationWitness{Before: before.Before, State: ports.ObservationUnknown}, contract.Error(ports.ErrUnsupportedCapability, nil)
+		return unknown, contract.Error(ports.ErrUnsupportedCapability, nil)
+	}
+	if err := ctx.Err(); err != nil {
+		return unknown, err
 	}
 	return p.Git.VerifyMutationFingerprint(ctx, wt, before.Before)
 }

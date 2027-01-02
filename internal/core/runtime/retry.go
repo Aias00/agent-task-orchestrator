@@ -53,13 +53,14 @@ func (s *retryTrack) progress() {
 // and would otherwise overwrite the last execution failure signature.
 func (s *retryTrack) restoreRepairFailures(c ports.ReviewContinuation) {
 	s.ExecutionFailures = c.RepairFailures
+	// The restored findings are a baseline, not a comparison in this run.
+	s.Progress = false
 	if c.RepairSignature == "" {
 		return
 	}
 	s.phase, s.signature = "execution_failure", c.RepairSignature
 	s.Streak = c.RepairStreak
 	if s.Streak > 0 {
-		s.Progress = false
 		s.RepeatedKind = new("execution_failure")
 	}
 }
@@ -177,8 +178,10 @@ func stageStep(stage string) string {
 
 func (r *execution) stageDocument(state string) (ports.JSONDocument, error) {
 	stage := r.retry.retryStage
-	// Retry bookkeeping does not witness progress in a newly opened attempt.
-	if r.stage == "implement" && state == "running" {
+	// drive seeds reviewFailure before dispatch, including when there are
+	// zero repair failures. Settlement must not promote that baseline.
+	restored := r.retry.phase == "review_blocker" && stage.ReviewDelta == nil && r.lastReviewDispatch == 0
+	if stage.Streak > 0 || r.binding.Attempt == 0 || restored || r.stage == "implement" && state == "running" {
 		stage.Progress = false
 	}
 	if stage.Category == "" {
@@ -195,6 +198,7 @@ func (r *execution) stageDocument(state string) (ports.JSONDocument, error) {
 	}
 	return document(struct {
 		retryStage
+		Run       ports.RunID           `json:"run_id"`
 		Evidence  *ports.NoticeEvidence `json:"notice_evidence,omitempty"`
 		Recovery  *ports.NoticeRecovery `json:"transport_recovery,omitempty"`
 		Stage     string                `json:"stage_id"`
@@ -207,7 +211,7 @@ func (r *execution) stageDocument(state string) (ports.JSONDocument, error) {
 		Policy    string                `json:"execution_policy"`
 		Deadline  *float64              `json:"execution_deadline"`
 		GoTestKey []byte                `json:"go_test_activity_key,omitempty"`
-	}{stage, evidence, r.recovery, r.stage, r.binding.Attempt, r.binding.Attempt, state,
+	}{stage, r.binding.RunID, evidence, r.recovery, r.stage, r.binding.Attempt, r.binding.Attempt, state,
 		[]map[string]any{{"stage_id": r.stage, "step_id": step, "state": state, "attempts": r.binding.Attempt}},
 		[]string{}, time.Since(r.started).Seconds(), ports.ObserverOnly, nil, activityKey})
 }

@@ -160,7 +160,12 @@ func (s *appServer) receive(ctx context.Context, row object, waiting int) (objec
 }
 
 func (s *appServer) pollStop(ctx context.Context) error {
-	stop, err := stopped(ctx, s.req.Hooks.Exec)
+	// The transport can be live before the first turn has been submitted.
+	check := stopped
+	if s.submitted {
+		check = platform.PollStop
+	}
+	stop, err := check(ctx, s.req.Hooks.Exec)
 	if stop {
 		return stopRequested
 	}
@@ -485,6 +490,9 @@ var appCategories = map[string]string{
 }
 
 func (s *appServer) failure(err error) ports.WorkerResult {
+	if errors.Is(err, platform.ErrStopObservation) {
+		return workerFailure(ports.WorkerBlocked, ports.ErrExecutionUnknown, "App-server STOP observation failed.", nil)
+	}
 	code, category, phase, execution, files, origin := "CODEX_APP_UNSUPPORTED", "protocol", "pre_execution", "none", "none", "ato"
 	source := "stdio"
 	if s.submitted {
@@ -609,13 +617,14 @@ func (a Adapter) runAppServer(ctx context.Context, req ports.WorkerRequest, exe 
 // Progress reminders have no task-input authority. Send at most once per
 // transition, on the same serialized wire as operator input.
 func (s *appServer) progressRequest(ctx context.Context, message string) error {
-	call, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
 	// This reminder is advisory. Its reply is consumed like any unsolicited
 	// frame. Waiting synchronously could race a perfectly valid terminal frame.
 	if err := s.pollStop(ctx); err != nil {
 		return err
 	}
+	// A bounded STOP confirmation can take longer than the write itself.
+	call, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	s.seq++
 	return s.wire.write(call, map[string]any{"id": s.seq, "method": "turn/steer", "params": map[string]any{"threadId": s.native.ThreadID, "expectedTurnId": s.native.TurnID, "input": textInput(message)}})
 }

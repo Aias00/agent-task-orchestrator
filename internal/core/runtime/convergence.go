@@ -79,7 +79,19 @@ func postgresSuggestions(w ports.WorkerResult, criteria []ports.Criterion) []str
 	return ids
 }
 
-type convergenceSample = ports.WorkerConvergence
+// Check outcomes are advisory and scoped to the sampled candidate. Keep the
+// time of a result separate from the time of the latest sampler heartbeat.
+type convergenceSample struct {
+	ports.WorkerConvergence
+	Recovered  *time.Time `json:"last_check_recovery,omitempty"`
+	Prechecked *time.Time `json:"precheck_finished_at,omitempty"`
+}
+
+func (s convergenceSample) advanced() bool {
+	return s.Action != "unknown" && (s.Changed != nil && s.Changed.Equal(s.Observed) ||
+		s.Recovered != nil && s.Recovered.Equal(s.Observed) ||
+		s.Prechecked != nil && s.Prechecked.Equal(s.Observed) && s.Preview == "passed")
+}
 
 type convergence struct {
 	mu      sync.Mutex
@@ -87,48 +99,77 @@ type convergence struct {
 	product ports.ProductID
 	since   time.Time
 	// Opaque per-dispatch keys. No command text or output is persisted.
-	active   map[string]bool
-	passed   map[string]bool
-	failed   map[string]bool
-	resolved bool
-	pending  string
+	active map[string]checkCall
+	// Match the adapter's bounded replay window. A terminal phase may
+	// arrive before the start, and the adapter deduplicates each separately.
+	closed     [ports.WorkerProtocolActivityLimit]string
+	nextClosed int
+	unpaired   string
+	passed     map[string]bool
+	failed     map[string]bool
+	resolved   bool
+	pending    string
+}
+
+type checkCall struct {
+	key   string
+	retry bool
 }
 
 func (m *convergence) check(call, key, phase string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.active == nil {
-		m.active = map[string]bool{}
-	}
-	if m.passed == nil {
+		m.active = map[string]checkCall{}
 		m.passed = map[string]bool{}
 		m.failed = map[string]bool{}
 	}
+	// The last known product survives an observation gap for change
+	// detection, but cannot bind checks until sampling resumes.
+	if m.product == "" || m.sample.Action == "unknown" {
+		key = ""
+	}
 	if phase == "started" {
-		if len(m.active) < 128 {
-			m.active[call] = true
+		if _, open := m.active[call]; !open && len(m.active) < 128 && call != "" && !slices.Contains(m.closed[:], call) {
+			m.active[call] = checkCall{key: key, retry: m.failed[key]}
 		}
 		return
 	}
+	if call != "" {
+		m.closed[m.nextClosed] = call
+		m.nextClosed = (m.nextClosed + 1) % len(m.closed)
+	}
+	// A terminal frame alone can report activity, but cannot prove that a
+	// failed check was repaired. Bind both ends to the same sampled source.
+	start, open := m.active[call]
+	matched := key != "" && start.key == key
 	delete(m.active, call)
 	if phase == "completed" {
 		m.sample.Passed++
-		if m.failed[key] && !m.passed[key] {
-			m.resolved = true
+		var repeated bool
+		if matched {
+			if start.retry && m.failed[key] && !m.passed[key] {
+				m.resolved = true
+			}
+			delete(m.failed, key)
+			repeated = m.passed[key]
+			if len(m.passed) < 128 {
+				m.passed[key] = true
+			}
+		} else if !open && key != "" {
+			// Completion-only streams can still signal repetitive activity.
+			// Keep this hint separate from paired outcomes and retries.
+			repeated, m.unpaired = m.unpaired == key, key
 		}
-		delete(m.failed, key)
-		if m.passed[key] {
+		if repeated {
 			m.sample.Repeats++
 			if m.sample.Repeats == 1 && m.pending == "" {
 				m.pending = "This check has already passed on the sampled source. Reuse it unless inputs, environment or code changed or repeated validation is required."
 			}
 		}
-		if len(m.passed) < 128 {
-			m.passed[key] = true
-		}
 	} else if phase == "failed" {
 		m.sample.Failed++
-		if len(m.failed) < 128 && !m.passed[key] {
+		if matched && len(m.failed) < 128 && !m.passed[key] {
 			m.failed[key] = true
 		}
 	}
@@ -138,6 +179,9 @@ func (m *convergence) observe(at time.Time, id ports.ProductID, running bool) (c
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s := &m.sample
+	if !at.After(s.Observed) {
+		return *s, false
+	}
 	previous := s.Action
 	s.Observed, s.Tests, s.Unchanged = at, len(m.active), 0
 	if running && s.Tests == 0 {
@@ -146,25 +190,22 @@ func (m *convergence) observe(at time.Time, id ports.ProductID, running bool) (c
 	switch {
 	case id == "":
 		s.Action = "unknown"
-		s.Preview, s.FailedCriterion = "", ""
-		m.pending = ""
-		m.passed = nil
-		m.resolved = false
 		m.since = time.Time{}
 	case s.Tests > 0 || s.Preview == "running" && m.product == id:
 		s.Action = "waiting_test"
 		// An active test defers intervention, but cannot restart the clock
 		// each time the worker launches the same test again.
-		if m.product != id {
+		if m.product != id || m.since.IsZero() {
 			m.since = at
 		}
-	case m.resolved:
-		s.Action = "observing"
-		m.since = at
-		m.resolved = false
 	case m.product != id || m.since.IsZero():
 		s.Action = "observing"
 		m.since = at
+	case m.resolved:
+		s.Action = "observing"
+		m.since = at
+		s.Recovered = &at
+		m.resolved = false
 	default:
 		s.Unchanged = int(at.Sub(m.since).Seconds())
 		switch {
@@ -178,12 +219,22 @@ func (m *convergence) observe(at time.Time, id ports.ProductID, running bool) (c
 			s.Action = "observing"
 		}
 	}
-	if id != "" && id != m.product {
-		if m.product != "" {
+	if id == "" || id != m.product || previous == "unknown" {
+		if id != "" && m.product != "" && id != m.product {
 			s.Changed = &at
 		}
-		m.product = id
-		m.passed = nil
+		if id != "" {
+			m.product = id
+		}
+		// Keep deferring guidance for live calls across a sampling gap,
+		// but do not join their late results to the next candidate.
+		for call := range m.active {
+			m.active[call] = checkCall{}
+		}
+		clear(m.passed)
+		clear(m.failed)
+		m.unpaired = ""
+		s.Recovered, s.Prechecked = nil, nil
 		m.resolved = false
 		m.pending = ""
 		s.Repeats = 0
@@ -233,6 +284,8 @@ func (m *convergence) finishPreview(result previewResult) (convergenceSample, bo
 	m.sample.Observed = time.Now()
 	if result.state == "passed" || result.state == "failed" {
 		m.since = m.sample.Observed
+		finished := m.sample.Observed
+		m.sample.Prechecked = &finished
 		m.sample.Unchanged = 0
 		if result.state == "passed" {
 			m.pending = "Isolated precheck passed. Return the candidate now if ready. Only formal host checks grant acceptance."
@@ -247,7 +300,7 @@ func (m *convergence) finishPreview(result previewResult) (convergenceSample, bo
 }
 
 func writeGuidance(dir string, s convergenceSample) error {
-	data, err := json.Marshal(s)
+	data, err := json.Marshal(s.WorkerConvergence)
 	if err != nil {
 		return err
 	}
@@ -277,7 +330,7 @@ func (r *execution) supervise(ctx context.Context, req *ports.WorkerRequest, bef
 	}
 	req.Hooks.WorkerCheck = m.check
 	req.Hooks.WorkerGuidance = m.guidance
-	_ = writeGuidance(req.RuntimeDir, convergenceSample{Action: "observing", Observed: m.since})
+	_ = writeGuidance(req.RuntimeDir, convergenceSample{WorkerConvergence: ports.WorkerConvergence{Action: "observing", Observed: m.since}})
 	watch, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
@@ -362,7 +415,7 @@ func (r *execution) saveConvergence(ctx context.Context, s convergenceSample, tr
 		return
 	}
 	stage["convergence"], _ = json.Marshal(s)
-	stage["progress_made"], _ = json.Marshal(s.Changed != nil && s.Observed.Equal(*s.Changed))
+	stage["progress_made"], _ = json.Marshal(s.advanced() && r.retry.Streak == 0)
 	update := ports.RunProgress{Run: r.binding}
 	update.Stage, _ = json.Marshal(stage)
 	if transition {

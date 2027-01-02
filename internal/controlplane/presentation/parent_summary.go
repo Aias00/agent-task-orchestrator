@@ -19,6 +19,9 @@ type ParentEvidenceLink struct {
 type ParentAttention struct {
 	Kind        string                 `json:"kind"`
 	Member      *OverviewMemberStatus  `json:"member,omitempty"`
+	RunID       *ports.RunID           `json:"run_id,omitempty"`
+	Generation  *ports.Generation      `json:"generation,omitempty"`
+	ProductID   ports.ProductID        `json:"product_id,omitempty"`
 	Status      string                 `json:"status"`
 	Reason      string                 `json:"reason,omitempty"`
 	Responsible string                 `json:"responsible,omitempty"`
@@ -38,10 +41,13 @@ type ParentActivity struct {
 }
 
 type ParentActivitySample struct {
-	TaskID   ports.TaskID `json:"task_id"`
-	ChildKey string       `json:"child_key"`
-	At       time.Time    `json:"at"`
-	FullRace *int         `json:"full_race,omitempty"`
+	TaskID           ports.TaskID     `json:"task_id"`
+	ChildKey         string           `json:"child_key"`
+	RunID            ports.RunID      `json:"run_id"`
+	Generation       ports.Generation `json:"generation"`
+	At               time.Time        `json:"at"`
+	WorktreeChangeAt *time.Time       `json:"worktree_change_at,omitempty"`
+	FullRace         *int             `json:"full_race,omitempty"`
 }
 
 type ParentSummary struct {
@@ -153,35 +159,34 @@ func parentSummary(p ports.ParentSnapshot, overview ParentOverview, allowed func
 		return cmp.Compare(a.Member.TaskID, b.Member.TaskID)
 	})
 
+	// Passed receipts are deduplicated. A live downstream member can append
+	// arbitrarily many settlements without refreshing its producer's receipt.
 	if n := record.Get[record.Object](publicObject(p.Document), "receipt_outbox"); n != nil {
 		events := record.Get[[]record.Object](n, "events")
-		for i := len(events) - 1; i >= max(0, len(events)-256); i-- {
+		for i := len(events) - 1; i >= 0; i-- {
 			raw := events[i]
+			kind := record.Get[string](raw, "type")
+			if kind != "passed" && kind != "final_acceptance_passed" {
+				continue
+			}
 			id := record.Get[ports.TaskID](raw, "child_id")
 			member, ok := byID[id]
-			kind := record.Get[string](raw, "type")
-			at := record.Get[float64](raw, "created_at")
-			if !ok || at <= 0 || (kind != "passed" && kind != "final_acceptance_passed") ||
+			at := record.StoredTime(record.Get[*float64](raw, "created_at"))
+			if !ok || at == nil || at.After(now) || summary.Recent != nil && !at.After(*summary.Recent.At) ||
+				(kind == "final_acceptance_passed") != (id == p.Final.Task.ID) ||
+				raw["parent_id"] != nil && record.Get[ports.TaskID](raw, "parent_id") != p.Task.ID ||
+				raw["child_key"] != nil && record.Get[string](raw, "child_key") != member.Task.ChildName ||
 				member.State != "passed" || !currentArtifact(member) ||
 				!record.Equal(member.RunID, record.Get[*ports.RunID](raw, "run_id")) ||
 				!record.Equal(&member.Generation, record.Get[*ports.Generation](raw, "generation")) ||
 				member.Artifact.ProductID != record.Get[ports.ProductID](raw, "product_id") {
 				continue
 			}
-			identity, when := overviewIdentity(member), record.Time(at).UTC()
+			identity := overviewIdentity(member)
 			summary.Recent = &ParentAttention{Kind: "accepted_product", Member: &identity, Status: member.State,
-				At: &when, Responsible: "execution_host", Evidence: evidence(id, ports.EvidenceHistory)}
-			break
+				RunID: member.RunID, Generation: &member.Generation, ProductID: member.Artifact.ProductID,
+				At: at, Responsible: "execution_host", Evidence: evidence(id, ports.EvidenceHistory)}
 		}
-	}
-	for _, member := range members {
-		sample, ok := currentWorkerActivity(member, now)
-		if !ok || sample.WorktreeChangeAt == nil || (summary.Recent != nil && !sample.WorktreeChangeAt.After(*summary.Recent.At)) {
-			continue
-		}
-		identity := overviewIdentity(member)
-		summary.Recent = &ParentAttention{Kind: "worktree_changed", Member: &identity, Status: member.State,
-			At: sample.WorktreeChangeAt, Responsible: "execution_host", Evidence: evidence(member.Task.ID, ports.EvidenceTimeline)}
 	}
 	summary.Activity = parentActivity(members, now)
 	switch {
@@ -206,13 +211,26 @@ func parentSummary(p ports.ParentSnapshot, overview ParentOverview, allowed func
 	case p.Status == "blocked" || p.Status == "unknown" || p.Status == "waiting_input":
 		summary.Primary = ParentAttention{Kind: "parent_state", Status: overview.Status, Reason: overview.Reason,
 			Responsible: "controller", At: checkpointAt(p.Document, "state_at"), Evidence: evidence(p.Task.ID, ports.EvidenceManifest)}
-	case summary.Recent != nil:
-		summary.Primary = *summary.Recent
-		summary.Recent = nil
 	case summary.Activity != nil:
 		summary.Primary = ParentAttention{Kind: "activity", Status: overview.Status, Responsible: "execution_host", At: &summary.Activity.At}
+		if summary.Activity.Members == 1 {
+			sample := summary.Activity.Samples[0]
+			identity := overviewIdentity(byID[sample.TaskID])
+			summary.Primary.Member = &identity
+			summary.Primary.RunID, summary.Primary.Generation = &sample.RunID, &sample.Generation
+			summary.Primary.Evidence = evidence(sample.TaskID, ports.EvidenceTimeline)
+		}
 	default:
 		summary.Primary = ParentAttention{Kind: "checkpoint", Status: overview.Status, Responsible: "scheduler"}
+		if overview.Counts["running"] == 1 {
+			for _, row := range rows {
+				if row.Category == "running" {
+					summary.Primary.Member = &row.OverviewMemberStatus
+					summary.Primary.RunID, summary.Primary.Generation = row.RunID, &row.Generation
+					break
+				}
+			}
+		}
 	}
 	return summary
 }
@@ -275,6 +293,16 @@ func ParentSummaryText(v ParentOverview) string {
 	}
 	if a := s.Activity; a != nil {
 		label += fmt.Sprintf(" · activity sampled for %d at %s", a.Members, a.At.UTC().Format(time.RFC3339))
+		var edited *ParentActivitySample
+		for i := range a.Samples {
+			sample := &a.Samples[i]
+			if sample.WorktreeChangeAt != nil && (edited == nil || sample.WorktreeChangeAt.After(*edited.WorktreeChangeAt)) {
+				edited = sample
+			}
+		}
+		if edited != nil {
+			label += " · worktree changed " + coalesce(edited.ChildKey, string(edited.TaskID)) + " at " + edited.WorktreeChangeAt.UTC().Format(time.RFC3339)
+		}
 		if a.FullRace > 0 {
 			label += fmt.Sprintf(" · %d observed full race commands", a.FullRace)
 		}
@@ -296,7 +324,8 @@ func parentActivity(members []ports.ChildSnapshot, now time.Time) *ParentActivit
 			continue
 		}
 		a.Members++
-		a.Samples = append(a.Samples, ParentActivitySample{TaskID: member.Task.ID, ChildKey: member.Task.ChildName, At: sample.At, FullRace: sample.FullRace})
+		a.Samples = append(a.Samples, ParentActivitySample{TaskID: member.Task.ID, ChildKey: member.Task.ChildName,
+			RunID: sample.Run, Generation: member.Generation, At: sample.At, WorktreeChangeAt: sample.WorktreeChangeAt, FullRace: sample.FullRace})
 		if sample.At.After(a.At) {
 			a.At = sample.At
 		}
@@ -315,10 +344,14 @@ func currentWorkerActivity(member ports.ChildSnapshot, now time.Time) (ports.Wor
 	if member.State != "running" || member.RunID == nil {
 		return ports.WorkerActivity{}, false
 	}
-	if obs := member.Observation; obs != nil && matchesProgressRun(obs.Run, member.Task.ID, member.RunID, &member.Generation) &&
-		obs.Run.State == ports.RunSettled {
-		return ports.WorkerActivity{}, false
-	}
 	sample := record.Get[ports.WorkerActivity](publicObject(member.Document), "worker_activity")
+	if obs := member.Observation; obs != nil && matchesProgressRun(obs.Run, member.Task.ID, member.RunID, &member.Generation) {
+		if obs.Run.State == ports.RunSettled || obs.Run.StartedAt != nil && sample.At.Before(*obs.Run.StartedAt) {
+			return ports.WorkerActivity{}, false
+		}
+		if obs.Run.StartedAt != nil && sample.WorktreeChangeAt != nil && sample.WorktreeChangeAt.Before(*obs.Run.StartedAt) {
+			sample.WorktreeChangeAt = nil
+		}
+	}
 	return sample, sample.Binds(member.Task.ID, *member.RunID, member.Generation, now)
 }

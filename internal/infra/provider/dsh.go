@@ -461,11 +461,19 @@ func (a Adapter) executeDSH(ctx context.Context, req ports.WorkerRequest, cfg DS
 	exiting, framingLost := false, false
 	checkStop := true
 	code := ok
+	var pollErr error
+	pollStop := func() bool {
+		stop, err := platform.PollStop(ctx, req.Hooks.Exec)
+		if stop {
+			code = ports.ErrStopped
+		} else {
+			pollErr = err
+		}
+		return stop || err != nil
+	}
 	for !exiting && !framingLost {
 		if checkStop {
-			stop, err := stopped(ctx, req.Hooks.Exec)
-			if stop || err != nil {
-				code = ports.ErrStopped
+			if pollStop() {
 				break
 			}
 			checkStop = false
@@ -505,9 +513,7 @@ func (a Adapter) executeDSH(ctx context.Context, req ports.WorkerRequest, cfg DS
 	}
 	var exit *int
 	for exiting {
-		stop, err := stopped(ctx, req.Hooks.Exec)
-		if stop || err != nil {
-			code = ports.ErrStopped
+		if pollStop() {
 			break
 		}
 		state, err := child.ProbeExit(ctx)
@@ -542,6 +548,9 @@ func (a Adapter) executeDSH(ctx context.Context, req ports.WorkerRequest, cfg DS
 	}
 	if code == ports.ErrStopped {
 		return workerFailure(ports.WorkerBlocked, code, "DSH worker stopped.", exit), nil
+	}
+	if pollErr != nil {
+		return workerFailure(ports.WorkerBlocked, executionCode(ports.ProcessResult{}, pollErr), "DSH STOP observation failed.", exit), nil
 	}
 	if framingLost {
 		return workerFailure(ports.WorkerFailed, stream.issue, "DSH stdout violated the headless protocol.", exit), nil
