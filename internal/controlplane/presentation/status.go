@@ -260,6 +260,9 @@ func (p *Projector) status(view ports.StatusView, hideAnswers bool) map[string]a
 	if receipt := WorkerBlocker(view); receipt != nil {
 		doc["worker_blocker"] = receipt
 	}
+	if h := foregroundHandoff(view, fields, stage); h != nil {
+		doc["foreground_handoff"] = h
+	}
 	applyForegroundClosure(doc, view.Task.ForegroundClosure)
 	if view.Task.ForegroundClosure != nil {
 		doc["next_step"] = nil

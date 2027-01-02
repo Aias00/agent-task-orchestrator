@@ -184,7 +184,22 @@ func publicTraceDetail(event ports.Event) ports.JSONDocument {
 		if mode.ReviewContinuation != nil {
 			mode.ReviewContinuation.RepairSignature = ""
 		}
+		if mode.ReviewRetry != nil {
+			mode.ReviewRetry.Checks = nil
+		}
 		body, _ := json.Marshal(mode)
+		return body
+	case "review_failed":
+		fields := publicObject(event.Detail)
+		if raw := fields["retry"]; raw != nil {
+			var retry ports.ReviewRetry
+			if json.Unmarshal(raw, &retry) != nil {
+				return nil
+			}
+			retry.Checks = nil
+			fields["retry"], _ = json.Marshal(retry)
+		}
+		body, _ := json.Marshal(fields)
 		return body
 	case "notification_enqueued", "notification_disposed", "notification_dispatch_intent", "notification_sent", "followup_queued",
 		"retry_failure_delivery", "retry_predecessor", "retry_replacement", "notice_follow_through":
