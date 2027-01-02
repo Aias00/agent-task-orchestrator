@@ -14,10 +14,12 @@ type PreflightTarget struct {
 }
 
 // PreflightReceiptRef references a run-bound failure or runtime receipt that
-// supports a preflight diagnostic fact.
+// supports a preflight diagnostic fact. Oversized previews may omit repeated
+// facts after the first full copy of the same receipt in a reviewer list.
+// Kind, TaskID, RunID and EventID always identify the original evidence.
 type PreflightReceiptRef struct {
 	Kind    string               `json:"kind"`
-	Fact    WorkerDiagnosticFact `json:"fact"`
+	Fact    WorkerDiagnosticFact `json:"fact,omitzero"`
 	TaskID  TaskID               `json:"task_id"`
 	RunID   RunID                `json:"run_id"`
 	EventID EventID              `json:"event_id"`

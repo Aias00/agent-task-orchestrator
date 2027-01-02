@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -153,6 +154,15 @@ func TestPreflightExecutionBoundaries(t *testing.T) {
 		t.Run("single site with reviewer receipts", func(t *testing.T) {
 			testBoundedProtectedWrites(t, true, 51)
 		})
+		t.Run("fractional reviewer receipts", func(t *testing.T) {
+			testLargePreflight(t, preflightGraph{mirror: true, receipts: 51, fractional: true})
+		})
+		t.Run("maximum reviewer receipts", func(t *testing.T) {
+			testLargePreflight(t, preflightGraph{mirror: true, receipts: ports.WorkerReceiptLimit, fractional: true})
+		})
+		t.Run("maximum receipts and full length sibling keys", func(t *testing.T) {
+			testLargePreflight(t, preflightGraph{mirror: true, receipts: ports.WorkerReceiptLimit, fractional: true, longKeys: true})
+		})
 	})
 
 	t.Run("restricted worker can defer to declared host checks", func(t *testing.T) {
@@ -254,6 +264,17 @@ func TestPreflightExecutionBoundaries(t *testing.T) {
 
 func testBoundedProtectedWrites(t *testing.T, mirror bool, receipts int) {
 	t.Helper()
+	testLargePreflight(t, preflightGraph{mirror: mirror, receipts: receipts})
+}
+
+type preflightGraph struct {
+	mirror, fractional, longKeys bool
+	receipts                     int
+}
+
+func testLargePreflight(t *testing.T, graphCase preflightGraph) {
+	t.Helper()
+	mirror, receipts := graphCase.mirror, graphCase.receipts
 	codec, repo := fixtureCodec(t)
 	writes := make([]string, 120)
 	for i := range writes {
@@ -266,29 +287,46 @@ func testBoundedProtectedWrites(t *testing.T, mirror bool, receipts int) {
 	worker := object{"objective": "fixture", "scope": "fixture", "authorization": "fixture",
 		"acceptance": []object{{"id": "inspect", "kind": "manual", "description": "inspect"}}}
 	node := ports.NodeID("fixture")
+	panel := func(group int) object {
+		var members []object
+		for j := range 8 {
+			id := fmt.Sprintf("r%03d", 8*group+j)
+			if graphCase.longKeys {
+				id = fmt.Sprintf("r%090d", 8*group+j)
+			}
+			members = append(members, object{"id": id, "agent": object{"kind": "codex"}})
+		}
+		return object{"members": members}
+	}
 	var children []object
 	for i := range 64 {
 		child := maps.Clone(worker)
 		child["expected_write_paths"] = writes
 		deps := []string{}
-		if i > 0 && (mirror || i > 1) {
+		// At the receipt limit keep all sibling comparisons in the preview.
+		if i > 0 && (mirror || i > 1) && receipts < ports.WorkerReceiptLimit {
 			deps = append(deps, fmt.Sprintf("step%d", i-1))
 		}
-		entry := object{"child_key": fmt.Sprintf("step%d", i), "depends_on": deps, "worker_contract": child}
+		key := fmt.Sprintf("step%d", i)
+		if graphCase.longKeys {
+			key = fmt.Sprintf("step%0124d", i)
+		}
+		entry := object{"child_key": key, "depends_on": deps, "worker_contract": child}
 		if mirror {
 			entry["execution_node_id"] = node
 		}
 		if receipts > 0 {
-			var members []object
-			for j := range 8 {
-				members = append(members, object{"id": fmt.Sprintf("r%03d", 8*i+j), "agent": object{"kind": "codex"}})
-			}
-			entry["reviewer"] = object{"members": members}
+			entry["reviewer"] = panel(i)
 		}
 		children = append(children, entry)
 	}
 	parent := object{"schema_version": 1, "repo": repo.Alias, "base_ref": fixtureBase, "max_parallel": 1,
 		"worker_contract": worker, "children": children, "guardrails": object{"protected_paths": []string{protected}}}
+	wantReviewers := 512
+	if graphCase.longKeys {
+		parent["reviewer"] = panel(len(children))
+		wantReviewers += 8
+	}
 	source := ports.SpecSource{RepoAlias: repo.Alias}
 	if mirror {
 		parent["integration_node_id"], parent["final_node_id"] = node, node
@@ -314,11 +352,24 @@ func testBoundedProtectedWrites(t *testing.T, mirror bool, receipts int) {
 		in.Target = ports.PreflightTarget{Topology: "cluster", NodeID: node, Repository: string(repo.Alias), BaseCommit: graph.Spec.Base}
 	}
 	for i := range receipts {
+		at := now
+		eventID := ports.EventID(1000 + i)
+		if graphCase.fractional {
+			// The extra digits in valid timestamps push the single-site
+			// mirror past the limit even with every path witness omitted.
+			at = now.Add(-time.Duration(receipts-i)*time.Second + 128*time.Millisecond)
+			if i == 0 {
+				at = at.Add(256 * time.Nanosecond)
+			}
+			if receipts == ports.WorkerReceiptLimit {
+				eventID = (1 << 62) + ports.EventID(i)
+			}
+		}
 		in.Capabilities.WorkerReceipts = append(in.Capabilities.WorkerReceipts, ports.WorkerDiagnosticReceipt{
 			Provider: ports.ProviderCodex, Protocol: "batch", Kind: "cli_login",
-			Fact: WorkerFact(ports.WorkerFailedState, ports.WorkerFailureSource, now, "verify_cli_login"),
+			Fact: WorkerFact(ports.WorkerFailedState, ports.WorkerFailureSource, at, "verify_cli_login"),
 			Task: ports.TaskID(fmt.Sprintf("task-%032x", i+1)), Run: ports.RunID(fmt.Sprintf("run-%032x", i+1)),
-			EventID: ports.EventID(1000 + i),
+			EventID: eventID,
 		})
 	}
 	summary := BuildPreflightSummary(in, now)
@@ -329,6 +380,7 @@ func testBoundedProtectedWrites(t *testing.T, mirror bool, receipts int) {
 		}}
 	}
 	doc, err := AttachPreflightPreview(base, summary)
+	t.Logf("base=%d preview=%d", len(base), len(doc))
 	if err != nil || len(doc) > MaxJSONBytes {
 		t.Fatalf("preview = %d bytes, %v", len(doc), err)
 	}
@@ -340,7 +392,7 @@ func testBoundedProtectedWrites(t *testing.T, mirror bool, receipts int) {
 			Scopes json.RawMessage `json:"scope_comparisons"`
 		} `json:"preflight"`
 	}
-	if err := json.Unmarshal(doc, &result); err != nil || len(result.Graph) == 0 || (!mirror && len(result.Scopes) == 0) ||
+	if err := json.Unmarshal(doc, &result); err != nil || len(result.Graph) == 0 || ((!mirror || receipts == ports.WorkerReceiptLimit) && len(result.Scopes) == 0) ||
 		!slices.Equal(result.Scopes, result.Preflight.Scopes) {
 		t.Fatalf("lost graph or scope comparisons: %v", err)
 	}
@@ -351,12 +403,32 @@ func testBoundedProtectedWrites(t *testing.T, mirror bool, receipts int) {
 		}
 		if receipts > 0 {
 			for _, reviewers := range [][]ports.PreflightAgentCheck{result.Preflight.Reviewers, result.Preflight.Sites[0].Reviewers} {
-				if len(reviewers) != 512 {
+				if len(reviewers) != wantReviewers {
 					t.Fatalf("got %d reviewers", len(reviewers))
 				}
-				for _, reviewer := range reviewers {
+				for i, reviewer := range reviewers {
 					if len(reviewer.FailureReceipts) != receipts || reviewer.CLILogin.State != ports.WorkerFailedState {
 						t.Fatalf("reviewer %s lost current failure evidence", reviewer.Member)
+					}
+					if reviewer.Member != summary.Reviewers[i].Member || !reflect.DeepEqual(reviewer.CLILogin, summary.Reviewers[i].CLILogin) {
+						t.Fatalf("reviewer %s lost the latest failure time", reviewer.Member)
+					}
+					for j, receipt := range reviewer.FailureReceipts {
+						want := summary.Reviewers[i].FailureReceipts[j]
+						if want.Fact.ObservedAt == nil || want.Fact.ExpiresAt == nil {
+							t.Fatal("preview mutated the original receipt")
+						}
+						if graphCase.fractional && i > 0 {
+							want.Fact.ObservedAt, want.Fact.ExpiresAt = nil, nil
+							if graphCase.longKeys {
+								want.Fact = ports.WorkerDiagnosticFact{}
+							} else if receipts == ports.WorkerReceiptLimit {
+								want.Fact.Source = ""
+							}
+						}
+						if !reflect.DeepEqual(receipt, want) {
+							t.Fatalf("reviewer %s receipt %d = %+v, want %+v", reviewer.Member, j, receipt, want)
+						}
 					}
 				}
 			}
