@@ -404,7 +404,7 @@ func repairPromptError(size int) error {
 // Size the already frozen sections using the same encoders as material.
 // Questions, receipts, handoff and attempt diagnostics are measured there,
 // before opening a dispatch. This pass must not create a handoff or claim a call.
-func (r *execution) checkReviewDelivery() error {
+func (r *execution) checkReviewDelivery(nextRound int) error {
 	repair := r.priorReview
 	blockers, _ := contract.PartitionFindings(repair.findings)
 	var structuredReviewer bool
@@ -451,7 +451,7 @@ func (r *execution) checkReviewDelivery() error {
 			return repairPromptError(size)
 		}
 	}
-	return r.checkFrozenReview(structuredWorker)
+	return r.checkFrozenReview(structuredWorker, nextRound)
 }
 
 func (r *execution) handoff(ctx context.Context, answers []ports.Question, feedback string) (ports.EventRef, ports.JSONDocument, *handoffDelta, error) {

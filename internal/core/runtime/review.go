@@ -29,7 +29,7 @@ type reviewRepair struct {
 	checks      []ports.WorkerRepairCheck
 }
 
-func (r *execution) setReviewRepair(product ports.ProductID, findings []ports.Finding, checks []string) error {
+func (r *execution) setReviewRepair(product ports.ProductID, findings []ports.Finding, checks []string, nextRound int) error {
 	// The rejection is already durable. Only a run that can hand it to a
 	// worker needs a repair package. A budget grant reloads it on resume.
 	if r.verificationOnly() || r.binding.Task.Kind == ports.FinalTask ||
@@ -54,7 +54,7 @@ func (r *execution) setReviewRepair(product ports.ProductID, findings []ports.Fi
 	}
 	prior := r.priorReview
 	r.priorReview = reviewRepair{items: items, product: product, findings: findings, feedback: feedback, plan: plan, firstChecks: first}
-	if err := r.checkReviewDelivery(); err != nil {
+	if err := r.checkReviewDelivery(nextRound); err != nil {
 		r.priorReview = prior
 		return err
 	}
@@ -94,7 +94,7 @@ func reviewFeedback(findings []ports.Finding, items []ports.RepairItem) (string,
 	return text, nil
 }
 
-func (r *execution) checkFrozenReview(structuredWorker bool) error {
+func (r *execution) checkFrozenReview(structuredWorker bool, nextRound int) error {
 	// A stored rejection and a resume use the same capacity check. Products,
 	// verified paths, new observations and peer replies are measured later.
 	packages, ok := r.engine.Packages.(interface {
@@ -107,7 +107,13 @@ func (r *execution) checkFrozenReview(structuredWorker bool) error {
 	repair := r.priorReview
 	spec := r.task.Spec
 	spec.Reviewer = cfg
-	binding := ports.ReviewerRequestBinding{Run: r.binding, Product: repair.product, Round: 1, Phase: ports.ReviewInitial, InputSHA: r.inputs.Digest}
+	binding := ports.ReviewerRequestBinding{Run: r.binding, Product: repair.product, Round: nextRound, Phase: ports.ReviewInitial, InputSHA: r.inputs.Digest}
+	// A resumed run starts its own numbering. Within this run, at least
+	// one more attempt is required before the next reviewer can be called.
+	binding.Run.Attempt = 1
+	if nextRound > 1 {
+		binding.Run.Attempt = r.binding.Attempt + 1
+	}
 	check := func(member *string, digest ports.SHA256, agent ports.AgentSelection) error {
 		binding.MemberID, binding.ConfigSHA = member, digest
 		structured := ports.UsesStructuredMessages(r.engine.Reviewers[agent.Kind])

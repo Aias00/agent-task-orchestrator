@@ -780,7 +780,7 @@ func (r *execution) drive(ctx context.Context) error {
 		if r.retry.ReviewReworks >= r.retry.MaxReviewRounds {
 			return r.reviewLimitReached(ctx)
 		}
-		if err := r.setReviewRepair(product, previous.Findings, previous.FirstChecks); err != nil {
+		if err := r.setReviewRepair(product, previous.Findings, previous.FirstChecks, 1); err != nil {
 			return err
 		}
 	}
@@ -1089,7 +1089,7 @@ func (r *execution) runReviewStage(ctx context.Context, s *executionStages, p po
 	case "request_changes":
 		track.ReviewReworks++
 		s.feedback = ""
-		if err := r.setReviewRepair(p.ID, verdict.Findings, verdict.CheckedItems); err != nil {
+		if err := r.setReviewRepair(p.ID, verdict.Findings, verdict.CheckedItems, s.reviewRound+1); err != nil {
 			return stageFinished, err
 		}
 		track.reviewFailure(verdict.Findings)

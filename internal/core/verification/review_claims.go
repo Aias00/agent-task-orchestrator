@@ -2,6 +2,7 @@ package verification
 
 import (
 	"slices"
+	"strconv"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
@@ -74,11 +75,7 @@ func minimumReviewClaims(pkg ports.ReviewPackage, structuredWorker bool) *frozen
 			observation = target.Operation + " | " + observation
 			compactObservation = observation
 			if n, ok := indices[path]; ok {
-				// Index order is determined by the actual evidence. Do not
-				// charge speculative extra digits before dispatch.
-				if n < 10 {
-					index = n
-				}
+				index = n
 			} else {
 				compactObservation = path + "#" + observation
 			}
@@ -100,8 +97,8 @@ func minimumReviewClaims(pkg ports.ReviewPackage, structuredWorker bool) *frozen
 
 // Each additional file in a compact table costs its JSON content plus two
 // quotes and a comma. A reference to a different file costs the same content
-// plus '#' per observation. Sharing wins from two uses on. If every file
-// occurs once, one must occupy the first slot (or pay all prefixes).
+// plus '#' per observation. For single-digit indices, sharing wins from two
+// uses on. If every file occurs once, one must occupy the first slot.
 func minimumLegacyFiles(assignments []map[string]any) ([]string, map[string]int) {
 	counts := make(map[string]int)
 	var order []string
@@ -117,7 +114,6 @@ func minimumLegacyFiles(assignments []map[string]any) ([]string, map[string]int)
 	var files []string
 	for _, file := range order {
 		if counts[file] > 1 {
-			indices[file] = len(files)
 			files = append(files, file)
 		}
 	}
@@ -125,10 +121,55 @@ func minimumLegacyFiles(assignments []map[string]any) ([]string, map[string]int)
 		if len(order) == 0 {
 			return []string{" "}, indices
 		}
-		indices[order[0]] = 0
 		files = append(files, order[0])
+	} else if len(files) > 10 && len(assignments) <= reviewPromptLimit/len(`["",true,0,"  "," ",null]`) {
+		// Skip quadratic work when even empty rows alone exceed the limit.
+		files = cheapestClaimFiles(files, counts)
+	}
+	for i, file := range files {
+		indices[file] = i
 	}
 	return files, indices
+}
+
+// For any chosen subset, assigning the shortest indices to the most
+// frequent files minimizes the size. The worker can supply evidence in a
+// different order, so use this lower bound and recheck the actual package.
+func cheapestClaimFiles(files []string, counts map[string]int) []string {
+	slices.SortStableFunc(files, func(a, b string) int { return counts[b] - counts[a] })
+	// cost[k] is the least extra cost for the processed files with k slots.
+	// Every row already reserves one index digit. A skipped file instead
+	// uses a one-digit slot and spells out file# in each observation.
+	cost := make([]int, len(files)+1)
+	take := make([][]bool, len(files))
+	extraDigits := make([]int, len(files))
+	for i := range extraDigits {
+		extraDigits[i] = len(strconv.Itoa(i)) - 1
+	}
+	for i, file := range files {
+		width := len(wireJSON(file)) - 2
+		prefix := counts[file] * (width + 1)
+		take[i] = make([]bool, i+2)
+		for k := i + 1; k > 0; k-- {
+			indexed := cost[k-1] + width + 3 + counts[file]*extraDigits[k-1]
+			if k > i || indexed < cost[k]+prefix {
+				cost[k] = indexed
+				take[i][k] = true
+			} else {
+				cost[k] += prefix
+			}
+		}
+		cost[0] += prefix
+	}
+	k := 1 + slices.Index(cost[1:], slices.Min(cost[1:]))
+	chosen := make([]string, k)
+	for i := len(files) - 1; k > 0; i-- {
+		if take[i][k] {
+			k--
+			chosen[k] = files[i]
+		}
+	}
+	return chosen
 }
 
 // A failed first-pass case repeats the condition and operation already

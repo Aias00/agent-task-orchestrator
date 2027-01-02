@@ -38,7 +38,7 @@ func TestReviewCapacityBoundaries(t *testing.T) {
 			f := ports.Finding{ID: "F", Severity: "blocker", RequiredFix: strings.Join(lines, "\n") + "\noriginal 甲\nvariant 乙"}
 			findings := []ports.Finding{f}
 			product := ports.ProductID("product-" + strings.Repeat("a", 64))
-			if err := r.setReviewRepair(product, findings, nil); err != nil {
+			if err := r.setReviewRepair(product, findings, nil, 1); err != nil {
 				t.Fatal(err)
 			}
 			spec := r.task.Spec
@@ -86,11 +86,23 @@ func TestReviewCapacityBoundaries(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg.Checklist[0] += strings.Repeat("a", promptLimit-2-len(msg))
-			if err := r.checkFrozenReview(structured); err != nil {
+			if err := r.checkFrozenReview(structured, 1); err != nil {
 				t.Fatalf("rejected exact fit, structured=%v: %v", structured, err)
 			}
+			// The same exact fit cannot represent the next two-digit round.
+			// V2 also carries the attempt, which can advance independently.
+			r.binding.Attempt = 9
+			if err := r.checkFrozenReview(structured, 10); codeOf(err, "") != "REVIEW_PROMPT_TOO_LARGE" {
+				t.Fatalf("missed wider round, structured=%v: %v", structured, err)
+			}
+			if err := r.checkFrozenReview(structured, 9); (err != nil) != structured || structured && codeOf(err, "") != "REVIEW_PROMPT_TOO_LARGE" {
+				t.Fatalf("wrong attempt width, structured=%v: %v", structured, err)
+			}
+			if r.binding.Attempt != 9 {
+				t.Fatal("sizing changed the active run")
+			}
 			cfg.Checklist[0] += "x"
-			err = r.checkFrozenReview(structured)
+			err = r.checkFrozenReview(structured, 1)
 			if codeOf(err, "") != "REVIEW_PROMPT_TOO_LARGE" {
 				t.Fatalf("accepted envelope plus one, structured=%v: %v", structured, err)
 			}
@@ -216,7 +228,7 @@ func testReviewCompactWarning(t *testing.T) {
 				RequiredFix: "item " + strings.Repeat("界", size) + "\noriginal 甲\nvariant 乙"}
 			var r execution
 			findings := []ports.Finding{f}
-			if err := r.setReviewRepair("product", findings, []string{"frozen plan"}); err != nil {
+			if err := r.setReviewRepair("product", findings, []string{"frozen plan"}, 1); err != nil {
 				t.Fatal(err)
 			}
 			before := r.priorReview.feedback
