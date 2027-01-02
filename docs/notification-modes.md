@@ -1,11 +1,15 @@
 # Notification modes
 
 Set `notification_mode` in the instance's `$ATO_HOME/v2/settings.json`. Use
-`quiet` for a new configuration. With `ATO_HOME` unset, the settings file is
-`~/.local/share/ato/v2/settings.json`.
+`quiet` for a new configuration. The default `ATO_HOME` is `~/.local/share/ato`.
+If only the legacy `tasks.db` is present, the sender uses `$ATO_HOME/settings.json`.
 
 ```sh
-ato_state_dir="${ATO_HOME:-$HOME/.local/share/ato}/v2"
+ato_home="${ATO_HOME:-$HOME/.local/share/ato}"
+ato_state_dir="$ato_home/v2"
+if [ -f "$ato_home/tasks.db" ] && [ ! -e "$ato_state_dir/ato.db" ]; then
+  ato_state_dir="$ato_home"
+fi
 mkdir -p "$ato_state_dir"
 (umask 077; set -C; printf '%s\n' '{"notification_mode":"quiet"}' > "$ato_state_dir/settings.json")
 ato system notification-policy
@@ -59,24 +63,146 @@ omit the summary. Fixed templates omit question text, paths, logs and worker
 instructions. Missing or mismatched evidence leaves the relevant facts unknown.
 Handle member requests through their parent.
 
+## Controller wake hints and reconnect
+
+To opt in, set `"controller_wakeup": true` in the sender's existing
+`$ATO_HOME/v2/settings.json`. If `$ATO_HOME/tasks.db` exists and
+`$ATO_HOME/v2/ato.db` is absent, the legacy store reads `$ATO_HOME/settings.json`.
+For a distributed workflow, edit the parent controller's settings.
+Set the boolean to `false` or remove it to restore the default text for future
+sends. Existing mode, mute, destination, reminder and retry rules still apply.
+
+- With a local desktop or legacy task store, run `ato system notification-policy`
+  on the sender and inspect `data.controller_wakeup`, `notifications_enabled`
+  and `notification_mode`.
+- On a standalone cluster controller with only a controller configuration and
+  ledger, inspect those settings in the scheduler's existing `settings.json`.
+  With its actual state directory, the following reads the format switch, whose
+  default is `false`.
+
+  ```sh
+  ato_state_dir="${ATO_HOME:-$HOME/.local/share/ato}/v2"
+  if [ -f "$ato_state_dir/settings.json" ]; then
+    jq '.controller_wakeup // false' "$ato_state_dir/settings.json"
+  else
+    printf '%s\n' false
+  fi
+  ```
+
+  The scheduler must run with `--parent-notifications` for parent push.
+  When push is disabled, run
+  `ato cluster inbox --config FILE --aggregate --controller` with the original
+  controller file. Use the unconfigured `ato inbox --aggregate --controller`
+  for the local desktop or legacy authority.
+
+For an eligible controller-owned failure, stall, workflow exception or
+follow-up, a verified Codex route with an available slot can carry a version 1
+`controller.wakeup` hint. Its `payload.action_required` is `refresh_status`.
+Treat the payload as lookup coordinates. Refresh on the owning authority even
+if the message arrived late or twice. Other notices keep their ordinary format.
+For an unavailable route, an offline session or a pull-only inbox, use the
+read-only catch-up below. Resume the original controller session when available.
+
+Use `ato status TASK_ID --controller-wake` for an explicit preflight, or
+`ato cluster status --config FILE --task-id PARENT_ID --controller-wake` on the
+controller host. Supply its native ID. The top-level `controller_wake` reports
+`source`, `observed_at`, `reachability` and `capabilities`. Check the queue-read
+and notification commands separately. An installed binary can still lack a
+working queue API. A point-in-time `can_attempt` still requires the Observer to
+recheck every send gate. The diagnostic reads the verified route without sending.
+Both `capabilities.native_wake_ack` and `capabilities.read_ack` are
+`unsupported` on the queue route. Only an explicit owner receipt establishes
+a read on the authority.
+The command host can differ from a remote execution host. Use the source and
+timestamp of each observation and leave unobserved hosts unknown.
+
+Ordinary status and catch-up use stored evidence. Inspect
+`notice_follow_through[].controller_wake` in status or `items[].controller_wake`
+in catch-up alongside the same occurrence's `responsible`, `reason` and handling
+timestamps. Follow `next_step` after verifying the current binding.
+
+| Evidence | What to check next |
+| --- | --- |
+| `queue_occupied_before_send` | `pending` with `CODEX_QUEUE_OCCUPIED` records an occupied slot before send intent. Check the original controller inbox. A later probe describes a different moment. |
+| `delivery_unknown` | Inspect the authority. An ambiguous send stays `unknown` across restart. A matching late receipt may settle it. Avoid replaying that send. |
+| `queued_read_unconfirmed` | A matching queue receipt establishes admission. Native wake and read acknowledgment are unsupported on this route. Refresh the occurrence. If its authority supports handling receipts, record an explicit read. |
+| `read_unclaimed` | An explicit `read_at` exists. Verify the assigned controller and current user decisions before claiming. |
+| `claimed_waiting_progress` | A handling claim exists. Record diagnosis when it starts and verify the current execution evidence. |
+| `diagnosing` | Check for authorized progress, open questions and a verified replacement product. A diagnosis receipt records the start of investigation. |
+| `resolved`, `superseded`, historical rows | Check the current binding and any `resolution`. Discard obsolete hints. |
+
+The initial `delivery` and `reminder` have separate evidence. A busy reminder can
+coexist with a confirmed initial delivery. `native_wake_ack` stays `unknown`.
+An explicit owner receipt sets `read` to `explicit`. A claim may exist without
+a read. The legacy `controller_takeover` and `read` notification statistics stay
+null. `timing` reports seconds for ordered evidence on this occurrence only.
+Missing, zero-date, reversed or incomparable evidence yields JSON `null`.
+Parent checkpoint time may come from another machine, so the controller omits
+that interval. The projection uses the original delivery and handling receipts
+independently of the observation time, reminders and later runs.
+
 ## Controller follow-through
 
-Use `ato status TASK_ID` to read `notice_follow_through`. For a parent member,
-use the parent ID. `ato inbox --aggregate` also shows current controller work,
-including tasks whose origin cannot receive a push. The parent controller shows
-the same fields through its existing cluster status and inbox commands.
+When the original controller receives a hint, reconnects or restarts, refresh on
+the original authority. The following queries also work without a hint.
 
-A delivery receipt confirms the delivery attempt. Handling starts when the task
-owner records a claim for the current `occurrence_id`. Use the same occurrence
-to record the start of diagnosis. This receipt changes the handling record only.
+1. Run the controller inbox scan. Use the same durable consumer for parent
+   receipt history. Check the source, `partial`, `missing_sources` and
+   `source_errors`. Follow each item's `inspect` coordinates on its own host.
+2. Inspect root status. For a member or `__final__`, look up the exact child ID
+   through its parent. Match the current occurrence, task, parent, run,
+   generation and control epoch. Discard obsolete messages and reconcile gaps.
+3. Use the handling commands below only when the original authority supports
+   them and the current occurrence is assigned to you. Record `read` after
+   inspection, `claim` when you take responsibility, and `diagnose` when
+   investigation starts after claiming. Use a distinct request key per action
+   and occurrence, and keep that key for retries.
+4. Inspect status again. Verify the replacement run, product, checks and review
+   before reporting a resolution. Relay decisions to the authorized person.
 
 ```sh
-ato receipt-ack TASK_ID --follow-through claim --occurrence-id OCCURRENCE --request-id claim-1
-ato receipt-ack TASK_ID --follow-through diagnose --occurrence-id OCCURRENCE --request-id diagnosis-1
+ato inbox --aggregate --controller
+ato inbox --aggregate --controller --parent-task-id PARENT_ID --consumer coordinator --limit 50
+ato status TASK_ID
+ato status PARENT_ID --child-task-id CHILD_ID
 ```
 
-For a cluster parent, use `ato cluster receipt-ack --config FILE --task-id TASK_ID`
-with the same follow-through arguments.
+- For a standalone task in a trusted legacy local task ledger, run as the local
+  operator and use that task's ID. For a local or enrolled desktop workflow,
+  use the parent ID as the owner, including for `__final__`.
+
+  ```sh
+  ato receipt-ack TASK_OR_PARENT_ID --follow-through read --occurrence-id OCCURRENCE --request-id read-1
+  ato receipt-ack TASK_OR_PARENT_ID --follow-through claim --occurrence-id OCCURRENCE --request-id claim-1
+  ato receipt-ack TASK_OR_PARENT_ID --follow-through diagnose --occurrence-id OCCURRENCE --request-id diagnosis-1
+  ```
+
+- For a workflow on an explicitly configured controller, use the original file
+  and the submitting principal with the required scope and task grants.
+
+  ```sh
+  ato cluster inbox --config FILE --aggregate --controller --parent-task-id PARENT_ID --consumer coordinator
+  ato cluster status --config FILE --task-id PARENT_ID --child-task-id CHILD_ID
+  ato cluster receipt-ack --config FILE --task-id PARENT_ID --follow-through read --occurrence-id OCCURRENCE --request-id read-1
+  ato cluster receipt-ack --config FILE --task-id PARENT_ID --follow-through claim --occurrence-id OCCURRENCE --request-id claim-1
+  ato cluster receipt-ack --config FILE --task-id PARENT_ID --follow-through diagnose --occurrence-id OCCURRENCE --request-id diagnosis-1
+  ```
+
+- For a standalone task admitted to an enrolled desktop or configured cluster,
+  use status and the original controller inbox to inspect authorized execution,
+  delivery and outstanding decision evidence. Their handling receipt authority
+  covers workflows. The standalone task's explicit read, claim and diagnosis
+  remain unsupported through that authority. Treat missing handling evidence
+  as unknown and use the task's authorized control entry points for any action.
+
+See [Controller reconnect](task-collaboration.md#controller-reconnect) for
+receipt cursors and replay.
+
+Status, receipt paging and inbox inspection leave handling evidence and the
+consumer cursor intact. An explicit handling receipt records one phase. Every answer,
+review budget change, approval, resume, recovery and publication requires its
+own current binding and authorization. Preserve STOP and uncertainty fences.
+Refresh status again after any stale response.
 
 An unclaimed issue is `pending_confirmation`. Check `responsible` before
 claiming. A stale cluster observation can leave responsibility unconfirmed while
@@ -193,9 +319,13 @@ read the original result, artifacts, checks and delivery history. Add
 
 ## Reading the effective policy
 
+These commands require a local desktop or legacy task store. On a controller
+with only a cluster ledger, inspect the sending scheduler's settings and use
+the configured preflight described under [Controller wake hints and reconnect](#controller-wake-hints-and-reconnect).
+
 ```sh
 ato system notification-policy | jq '.data | {
-  notification_mode, notification_mode_source, notifications_enabled,
+  controller_wakeup, notification_mode, notification_mode_source, notifications_enabled,
   progress_notifications_enabled, progress_notification_interval_minutes,
   stall_notification_minutes, completion_notification_ttl_hours
 }'

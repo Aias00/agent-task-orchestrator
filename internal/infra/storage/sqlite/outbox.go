@@ -28,6 +28,7 @@ type delivery struct {
 	Claim          string             `json:"claim,omitempty"`
 	Attempt        string             `json:"attempt,omitempty"`
 	Binding        ports.SHA256       `json:"binding,omitempty"`
+	Wakeup         string             `json:"wakeup,omitempty"`
 	Summary        *completionSummary `json:"completion_summary,omitempty"`
 }
 
@@ -96,7 +97,11 @@ func (s *Local) noticeBinding(n noticeRow) (ports.SHA256, error) {
 	if s.codec == nil {
 		return "", record.Error(ports.ErrInvalidJSON)
 	}
-	data, err := record.JSON([]any{n.ID, n.TaskID, n.Kind, n.DedupeKey, n.Target, n.Body, n.Origin.Kind, n.Origin.SessionID, n.Repository.Root, n.Repository.Key})
+	fields := []any{n.ID, n.TaskID, n.Kind, n.DedupeKey, n.Target, n.Body, n.Origin.Kind, n.Origin.SessionID, n.Repository.Root, n.Repository.Key}
+	if n.delivery != nil && n.delivery.Wakeup != "" {
+		fields = append(fields, n.delivery.Wakeup)
+	}
+	data, err := record.JSON(fields)
 	if err != nil {
 		return "", err
 	}
@@ -329,6 +334,18 @@ func (s LocalOutbox) Begin(ctx context.Context, c ports.NoticeClaim, w *ports.Pa
 			var e error
 			out, e = s.beginNotice(ctx, c, false, func(tx *sql.Tx, row *noticeRow) (bool, error) {
 				signal, err := s.parentExceptionNotice(ctx, tx, p, child, row.Kind, *target)
+				if err == nil && c.ControllerWakeup && row.Kind == ports.NoticeParentBlocked && signal.category != ports.NoticeDecisionCategory &&
+					signal.key != "" && signal.key == row.DedupeKey {
+					open, err := memberQuestionOpen(ctx, tx, child)
+					if err != nil {
+						return false, err
+					}
+					if !open {
+						// Reuse the member facts read under both ledgers' fences.
+						p.FollowThroughFacts = map[ports.TaskID]record.FollowThroughFacts{child.Task.ID: {HostCheck: signal.hostCheck}}
+						row.delivery.Wakeup = p.MemberWakeup(row.Kind, child.Task.ID, child.RunID, child.Generation, "", time.Now())
+					}
+				}
 				return signal.key != "" && (signal.key == row.DedupeKey ||
 					signal.legacy == row.DedupeKey && !row.CreatedAt.Before(record.Time(signal.legacySince))), err
 			})
@@ -453,7 +470,7 @@ func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parentCurr
 			return s.disposeNotice(ctx, tx, row, ports.NoticeMuted, new(ports.TaskFailureMuted))
 		}
 		if row.Kind == ports.NoticeFollowUp {
-			current, due, err := s.followThroughCurrent(ctx, tx, *row, now, c)
+			current, due, err := s.followThroughCurrent(ctx, tx, row, now, c)
 			if err != nil {
 				return err
 			}
@@ -588,19 +605,32 @@ func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parentCurr
 		if coalesced, e := s.coalesceRetryNotice(ctx, tx, *row); e != nil || coalesced {
 			return e
 		}
+		if c.ControllerWakeup && (row.Kind == ports.NoticeFailure || row.Kind == ports.NoticeWatchdog) {
+			task, err := s.task(ctx, tx, row.TaskID)
+			if err != nil {
+				return err
+			}
+			current, err := s.followThroughForNotice(ctx, tx, task, now, row.ID)
+			if err != nil {
+				return err
+			}
+			if current != nil {
+				row.delivery.Wakeup = record.ControllerWakeup(*current, row.Kind)
+			}
+		}
 		id, e := record.ID("claim")
 		if e != nil {
 			return e
 		}
 		binding := c.Binding
-		if body != row.Body {
+		if body != row.Body || row.delivery.Wakeup != "" {
 			row.Body = body
 			binding, e = s.noticeBinding(*row)
 			if e != nil {
 				return e
 			}
 		}
-		doc, e := record.JSON(delivery{Attempt: id, Binding: binding})
+		doc, e := record.JSON(delivery{Attempt: id, Binding: binding, Wakeup: row.delivery.Wakeup})
 		if e != nil {
 			return e
 		}
@@ -614,7 +644,7 @@ func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parentCurr
 		reason := ports.ErrorCode("DELIVERY_UNCONFIRMED")
 		row.Reason = &reason
 		row.UpdatedAt = now
-		out = &ports.NoticeAttempt{Notice: row.Notification, AttemptID: id, Binding: binding, StartedAt: now}
+		out = &ports.NoticeAttempt{Notice: record.DispatchNotice(row.Notification, row.delivery.Wakeup), AttemptID: id, Binding: binding, StartedAt: now}
 		return nil
 	})
 	if err != nil {
@@ -657,7 +687,8 @@ func (s *Local) Finish(ctx context.Context, a ports.NoticeAttempt, r ports.Queue
 		if e != nil || row == nil {
 			return e
 		}
-		if !sameNotice(row.Notification, a.Notice) || row.delivery == nil || *row.delivery != (delivery{Attempt: a.AttemptID, Binding: a.Binding}) {
+		if row.delivery == nil || !sameNotice(record.DispatchNotice(row.Notification, row.delivery.Wakeup), a.Notice) ||
+			*row.delivery != (delivery{Attempt: a.AttemptID, Binding: a.Binding, Wakeup: row.delivery.Wakeup}) {
 			return nil
 		}
 		binding, e := s.noticeBinding(*row)

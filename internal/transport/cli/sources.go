@@ -122,6 +122,16 @@ func clusterClient(c clusterSourceConfig) (*http.Client, error) {
 }
 
 func querySources(ctx context.Context, opts Options, path, selected string, op ports.Operation, args map[string]any, overview bool) int {
+	return withSourceReaders(ctx, opts, path, selected, op, args, false, func(set sources.Set, query sources.Selection, local string) int {
+		res := set.Query(ctx, query)
+		if !overview || !res.OK {
+			return emit(opts, res)
+		}
+		return emitOverview(opts, res, false, local)
+	})
+}
+
+func withSourceReaders(ctx context.Context, opts Options, path, selected string, op ports.Operation, args map[string]any, controller bool, read func(sources.Set, sources.Selection, string) int) int {
 	cfg, err := loadSources(path)
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
@@ -143,7 +153,9 @@ func querySources(ctx context.Context, opts Options, path, selected string, op p
 		var initErr error
 		if opts.Host == nil && gw.Backend.Queries == nil {
 			var local *host.Services
-			if host.LayoutFromEnv().Embedded() {
+			if controller {
+				local, initErr = host.BootstrapControllerReads(ctx)
+			} else if host.LayoutFromEnv().Embedded() {
 				local, initErr = host.Bootstrap(ctx)
 			} else {
 				local, initErr = host.BootstrapSourceReadOnly(ctx)
@@ -154,10 +166,21 @@ func querySources(ctx context.Context, opts Options, path, selected string, op p
 			}
 		}
 		// A worker's tasks.db is an execution replica, never a second owner.
-		if gw.Backend.OpenTasks != nil || q == nil || q.App == nil || !q.App.NodeStore {
+		enrolled := controller && opts.Host != nil && opts.Host.Controller != nil
+		if enrolled || gw.Backend.OpenTasks != nil || q == nil || q.App == nil || !q.App.NodeStore {
 			var reader sources.Reader = sources.ReadFunc(func(ctx context.Context, op ports.Operation, params map[string]any) envelope.Result {
 				return gw.Call(host.WithoutExecutionReplicas(gateway.WithSourceView(ctx)), auth.LocalCaller(), op, params)
 			})
+			if controller {
+				caller := auth.LocalCaller()
+				if enrolled {
+					caller.Authority = ports.ClusterAuthority
+				}
+				read := controllerReader(*gw, caller)
+				reader = sources.ReadFunc(func(ctx context.Context, op ports.Operation, params map[string]any) envelope.Result {
+					return read.Read(host.WithoutExecutionReplicas(gateway.WithSourceView(ctx)), op, params)
+				})
+			}
 			if initErr != nil {
 				reason := envelope.FromError(initErr).Error.Code
 				// Only an authorized read can confirm absence of a target.
@@ -177,9 +200,5 @@ func querySources(ctx context.Context, opts Options, path, selected string, op p
 		defer closeIdle()
 		set = append(set, sources.Source{ID: c.ID, Authority: ports.ClusterAuthority, Reader: reader})
 	}
-	res := set.Query(ctx, query)
-	if !overview || !res.OK {
-		return emit(opts, res)
-	}
-	return emitOverview(opts, res, false, cfg.Local)
+	return read(set, query, cfg.Local)
 }

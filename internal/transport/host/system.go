@@ -20,41 +20,31 @@ func (s *Services) NotificationPolicy(ctx context.Context, repo string) (map[str
 		return nil, err
 	}
 	out := notificationPolicyView(cfg)
+	var repoMuted bool
 	if repo != "" {
 		c := contract.Codec{Exec: platform.Executor{}, ATOHome: s.Layout.Home}
 		r, err := c.ResolveRepository(ctx, repo)
 		if err != nil {
 			return nil, err
 		}
-		out["repo"], out["repo_muted"] = r.Root, cfg.muted(r.Root)
+		repoMuted = cfg.muted(r.Root)
+		out["repo"], out["repo_muted"] = r.Root, repoMuted
 	}
+	out["controller_wake"] = hostWakeDiagnostic(cfg, repoMuted)
 	return out, nil
 }
 
 // TaskNotificationPolicy is a trusted local CLI operation against the task ledger.
 func (s *Services) TaskNotificationPolicy(ctx context.Context, id ports.TaskID, set *bool) (map[string]any, error) {
-	if s.Local == nil || s.App == nil || s.App.NodeStore && s.Controller == nil {
-		return nil, contract.Error(ports.ErrUnsupportedCapability, nil)
-	}
-	if err := contract.RequireID(string(id), "task"); err != nil {
-		return nil, err
-	}
 	op := ports.OpStatus
 	if set != nil {
 		op = ports.OpResume
 	}
-	authorizer := s.App.Authorization
-	policy := interface {
-		TaskFailureMuted(context.Context, ports.TaskID) (bool, error)
-		SetTaskFailureMuted(context.Context, ports.TaskID, bool) error
-	}(s.Local)
-	if s.Controller != nil {
-		authorizer = deploymentDecisions{host: s}
-		policy = s.Controller
+	reader, err := s.localNotificationReader()
+	if err != nil {
+		return nil, err
 	}
-	scope, err := authorizer.Authorize(ctx, ports.AuthorityRequest{
-		Caller: auth.LocalCaller(), Operation: op, Task: &ports.TaskTarget{TaskID: id},
-	})
+	task, err := reader.authorize(ctx, id, op)
 	if err != nil {
 		return nil, err
 	}
@@ -62,21 +52,51 @@ func (s *Services) TaskNotificationPolicy(ctx context.Context, id ports.TaskID, 
 	if err != nil {
 		return nil, err
 	}
+	policy := interface {
+		TaskFailureMuted(context.Context, ports.TaskID) (bool, error)
+		SetTaskFailureMuted(context.Context, ports.TaskID, bool) error
+	}(s.Local)
+	if s.Controller != nil {
+		policy = s.Controller
+	}
+	repo := task.binding.Repository.Root
+	repoMuted := cfg.muted(task.policyRepo.Root)
+	out := notificationPolicyView(cfg)
+	if task.binding.Kind != ports.StandaloneTask && (s.Controller != nil || task.binding.Repository.Alias != "") {
+		// The frozen placement and mute entries can contain private paths
+		// from several nodes. Project only the selected public alias.
+		repo = string(task.binding.Repository.Alias)
+		aliases := []string{}
+		if repoMuted && repo != "" {
+			aliases = append(aliases, repo)
+		}
+		out["muted_repos"] = aliases
+	}
+	out["repo"], out["repo_muted"], out["task_id"] = repo, repoMuted, id
 	var muted bool
-	if set == nil {
-		muted, err = policy.TaskFailureMuted(ctx, id)
-	} else {
+	if set != nil {
 		muted = *set
 		err = policy.SetTaskFailureMuted(ctx, id, muted)
+	} else {
+		// The workflow ledger owns every member before launch. Only legacy
+		// local members can also have their own execution preference row.
+		hasPreference := task.binding.Kind == ports.StandaloneTask
+		if hasPreference || s.Controller == nil && task.binding.ParentID != nil {
+			muted, err = policy.TaskFailureMuted(ctx, id)
+			if err != nil && (hasPreference || !ports.Is(err, ports.ErrNotFound)) {
+				return nil, err
+			}
+			hasPreference = err == nil
+		}
+		out["controller_wake"] = reader.taskControllerWake(ctx, task, hostWakeDiagnostic(cfg, repoMuted))
+		if !hasPreference {
+			return out, nil
+		}
 	}
 	if err != nil {
 		return nil, err
 	}
-	repo := scope.Task.Repository.Root
-	repoMuted := cfg.muted(repo)
-	out := notificationPolicyView(cfg)
-	out["repo"], out["repo_muted"] = repo, repoMuted
-	out["task_id"], out["task_failure_muted"] = id, muted
+	out["task_failure_muted"] = muted
 	var reason any
 	switch {
 	case repoMuted:
@@ -97,6 +117,7 @@ func notificationPolicyView(cfg settings) map[string]any {
 	}
 	policy := cfg.noticePolicy()
 	return map[string]any{"notifications_enabled": policy.Enabled,
+		"controller_wakeup":                       policy.ControllerWakeup,
 		"notification_mode":                      policy.Mode,
 		"notification_mode_source":               policy.ModeSource,
 		"progress_notifications_enabled":         policy.ProgressEnabled(),

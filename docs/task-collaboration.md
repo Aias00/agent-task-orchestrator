@@ -74,6 +74,73 @@ continue through the existing notification outbox
 and verified session binding. A native delivery of uncertain outcome remains
 unknown. No controller-native session push is implied by the pull protocol.
 
+## Controller reconnect
+
+After an offline interval or a `controller.wakeup` hint, reopen the original
+authority as the submitting principal. Use the same configuration and source
+as the submission. For a standalone task, inspect the current action items
+and status. For a parent, include the receipt history for its consumer.
+
+```sh
+ato inbox --aggregate --controller
+ato inbox --aggregate --controller --parent-task-id PARENT --consumer coordinator --limit 20
+ato status PARENT
+ato status PARENT --child-task-id MEMBER
+```
+
+The CLI reads all authorized pages from the current head. `--limit` sets page
+size. The optional parent history starts at the consumer's saved cursor. Keep
+the same source and consumer on reconnect. Check `partial`, `missing_sources`,
+`source_errors` and each item's freshness. On snapshot drift, repeat the
+read. An offline worker can leave one member unverifiable while the parent
+still has a current handling record for another member.
+
+For a configured authority, keep the original controller file and run these
+commands on its controller host. The unscoped scan works with parent push
+disabled and can show authorized current items for standalone tasks.
+
+```sh
+ato cluster inbox --config FILE --aggregate --controller
+ato cluster inbox --config FILE --aggregate --controller --parent-task-id PARENT --consumer coordinator
+ato cluster status --config FILE --task-id PARENT
+ato cluster status --config FILE --task-id PARENT --child-task-id MEMBER --controller-wake
+```
+
+Match the `occurrence_id`, task, parent, member, run, generation and control epoch.
+For `__final__`, use its public task ID from `final_acceptance`. Compare the
+authorized root's current handling record to the member view. A member lookup
+uses only that member's matching handling record. Keep resolved history for
+audit. Drop old hints on replacement, revocation or `STALE_REQUEST`.
+
+Handle the [explicit read, claim and diagnosis](notification-modes.md#controller-follow-through)
+on the parent or on a standalone task in the trusted legacy local ledger,
+using a separate request key per action. For standalone tasks admitted through
+an enrolled desktop or configured cluster, inspect the available evidence on
+that authority. Standalone handling receipts are unsupported there. Handling
+receipts leave the consumer position intact. The inbox's `receipts.last_observed` records
+only the end of the scan. Read the actual entries with the same consumer.
+Omit `--cursor` on the first page, then pass `--cursor NEXT_CURSOR` while
+`has_more` is true.
+
+```sh
+ato receipts PARENT --consumer coordinator --limit 20
+ato cluster receipts --config FILE --task-id PARENT --consumer coordinator --limit 20
+```
+
+Deduplicate by `receipt_id` and persist the results. Advance the consumer
+explicitly using the `cursor` and `receipt_id` of the last contiguous entry
+you processed.
+
+```sh
+ato receipt-ack PARENT --consumer coordinator --cursor CURSOR --receipt-id RECEIPT --request-id ack-4
+ato cluster receipt-ack --config FILE --task-id PARENT --consumer coordinator --cursor CURSOR --receipt-id RECEIPT --request-id ack-4
+```
+
+The next pull can return zero historical entries and still list an outstanding
+action. Inspect decisions and handling on the authority again before taking
+any authorized action. Queue content, history, read, claim and diagnosis carry
+no approval, resume, takeover or launch authority.
+
 ## Storage and rollout
 
 SQLite uses existing event storage and the DAG checkpoint format. PostgreSQL

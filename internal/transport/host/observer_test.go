@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
 
 func TestQueueBinaryAndObserverEnvironment(t *testing.T) {
@@ -61,6 +61,25 @@ func TestQueueBinaryAndObserverEnvironment(t *testing.T) {
 	t.Setenv("ATO_QUEUE_BIN", "missing-queue")
 	if got, err := queueBinary(""); err == nil || got != "" {
 		t.Fatal("an invalid queue override should fail without selecting a different binary")
+	}
+}
+
+func TestControllerWakeHintSettings(t *testing.T) {
+	for _, tc := range []struct {
+		doc     string
+		enabled bool
+	}{
+		{`{}`, false},
+		{`{"controller_wakeup":false}`, false},
+		{`{"controller_wakeup":true}`, true},
+	} {
+		cfg, err := decodeSettings([]byte(tc.doc))
+		if err != nil || cfg.noticePolicy().ControllerWakeup != tc.enabled {
+			t.Fatalf("unexpected wake policy for %s: %v", tc.doc, err)
+		}
+	}
+	if _, err := decodeSettings([]byte(`{"controller_wakeup":"true"}`)); err == nil {
+		t.Fatal("non-boolean wakeup setting accepted")
 	}
 }
 

@@ -1,9 +1,9 @@
 # 通知模式与完成通知时效
 
-在执行宿主的 `$ATO_HOME/v2/settings.json` 中配置通知。未设置
-`ATO_HOME` 时，文件位于 `~/.local/share/ato/v2/settings.json`。编辑已有文件的
-JSON 对象时，保留其他设置。例如，将单机任务发往原 Codex 会话的完成通知有效期设为
-48 小时。
+在执行宿主的 `$ATO_HOME/v2/settings.json` 中配置通知。`ATO_HOME` 默认为
+`~/.local/share/ato`。只有旧式任务库 `tasks.db` 时，发送宿主使用
+`$ATO_HOME/settings.json`。编辑已有文件的 JSON 对象时，保留其他设置。
+例如，将单机任务发往原 Codex 会话的完成通知有效期设为 48 小时。
 
 ```json
 {
@@ -51,21 +51,119 @@ Observer 恢复或继续轮询时，会将过期且未发送的完成通知标�
 兼容缺少摘要的旧列表。固定措辞省略原始问题、路径、日志和 Worker 建议。
 证据缺失或绑定不匹配时，通知会说明哪些情况尚待核实。父任务的成员待办通过父任务处理。
 
+## 原主控唤醒与断线补查
+
+在发送宿主的 `$ATO_HOME/v2/settings.json` 中加入 `"controller_wakeup": true`。
+如果存在 `$ATO_HOME/tasks.db` 且缺少 `$ATO_HOME/v2/ato.db`，旧式任务库读取
+`$ATO_HOME/settings.json`。集群父任务使用父控制端的设置。设回 `false` 或移除该字段，
+后续发送恢复默认文案。原有通知模式、静音、目标绑定、提醒间隔和重试预算继续生效。
+
+- 发送宿主有本地桌面或旧式任务库时，运行 `ato system notification-policy`，
+  查看 `data.controller_wakeup`、`notifications_enabled` 和 `notification_mode`。
+- 独立集群控制端只有配置和控制端账本时，核对发送调度器使用的 `settings.json`。
+  在其实际状态目录执行以下命令，确认默认值为 `false` 的格式开关。
+
+  ```sh
+  ato_state_dir="${ATO_HOME:-$HOME/.local/share/ato}/v2"
+  if [ -f "$ato_state_dir/settings.json" ]; then
+    jq '.controller_wakeup // false' "$ato_state_dir/settings.json"
+  else
+    printf '%s\n' false
+  fi
+  ```
+
+  父任务推送由带 `--parent-notifications` 的调度器发送。关闭推送时，在原控制端使用原配置
+  执行 `ato cluster inbox --config FILE --aggregate --controller`。本地桌面或旧式任务库使用
+  `ato inbox --aggregate --controller`。
+
+发送器确认原 Codex 会话和队列空位后，可将符合条件的失败、停滞、父任务异常或跟进提醒
+改为版本 1 的 `controller.wakeup`。提示携带定位信息和
+`payload.action_required=refresh_status`。原主控离线、目标无法验证或仅支持拉取时，
+用下方步骤找回当前待办。原会话恢复后仍在原控制面核对。
+
+用 `ato status TASK_ID --controller-wake` 主动探测原提交路径。独立集群控制端用
+`ato cluster status --config FILE --task-id PARENT_ID --controller-wake`，填写该控制端的原生 ID。
+顶层 `controller_wake` 给出依据 `source`、采样时间 `observed_at`、可达性
+`reachability` 和能力 `capabilities`。分别查看队列读取和通知命令。可执行文件存在时，
+实际队列接口仍可能不可用。`can_attempt` 表示当时具备尝试条件，Observer 发送前会重新
+核验。此探测只读。跨机时先核对采样来自哪台宿主，执行节点在线、队列空都无法证明已读。
+队列路径的 `capabilities.native_wake_ack` 和 `capabilities.read_ack` 均为
+`unsupported`。核对会话是否显式读取时，以权威账本中的所有者回执为准。
+
+平常查看 `status` 的 `notice_follow_through[].controller_wake`，或补查结果的
+`items[].controller_wake`。结合该行的 `responsible`、`reason`、时间和
+`next_step` 核对责任人、阻塞位置和下一步。
+
+| 阶段或证据 | 含义与核查步骤 |
+| --- | --- |
+| `queue_occupied_before_send` | 仅当 `pending` 同时记录 `CODEX_QUEUE_OCCUPIED` 时，表示发送前队列被占用。用补查命令找回待办。 |
+| `delivery_unknown` | 发送结果未知。核对原记录，保留已记录的发送意图，重启后也不重送。匹配的迟到回执仍可确认原投递。 |
+| `queued_read_unconfirmed` | 已有入队回执，原生唤醒和阅读情况未知。刷新当前状态，在支持处置回执的权威上显式确认读取。 |
+| `read_unclaimed` | 已有显式读回执，接手待确认。先核对当前责任及待决事项。 |
+| `claimed_waiting_progress` | 已接手，尚无新进展回执。开始诊断时记录 `diagnose`。 |
+| `diagnosing` | 已记录诊断，继续核对处置结果、验证回执和产品绑定。 |
+| `resolved`、`superseded` 或历史记录 | 对照当前运行和 `resolution`，丢弃过期提示。 |
+
+首次投递 `delivery` 与提醒 `reminder` 分别记录。提醒遇到队列占用时仍保留首次投递证据。
+`native_wake_ack` 保持 `unknown`。显式 `read_at` 才会把 `read` 置为 `explicit`。
+主控也可以独立接手。通知统计中的 `read` 和 `controller_takeover` 沿用原口径，仍为
+`null`。`timing` 的秒数只取同一问题实例中顺序正确、时钟可比的两项证据。时间缺失、
+零值、逆序、成员检查点与控制端时钟不可比时，相应字段为 `null`。补查时间、心跳、
+后续提醒和替代运行均不能填补缺失时间。
+
 ## 主控接手与后续处理
 
-用 `ato status TASK_ID` 查看 `notice_follow_through`。成员问题使用父任务 ID。
-`ato inbox --aggregate` 也列出当前需要主控的事项，原会话无法接收通知时仍可查询。
-集群父任务沿用已有的集群 status 和 inbox 命令。
+原主控收到提示、重新连接或重启时，按以下顺序处理。没收到推送也能直接补查。
 
-渠道回执只确认本次投递。任务所有者用当前状态中的 `occurrence_id` 显式接手，再用同一
-实例记录开始诊断。两个命令只写处置回执。
+1. 在原控制面补查，逐项查看 `inspect`。指定消费方时同时检查父任务的回执位置。
+   `partial`、`missing_sources`、`source_errors` 或 `needs_verification` 表示仍有事实待核实。
+2. 用 `status` 核对独立任务或父任务。成员和 `__final__` 还要按实际子任务 ID 查成员状态。
+   逐项匹配 `current=true`、`occurrence_id`、任务、父子关系、运行、代次及控制轮次。
+3. 原权威支持处置回执且当前待办由你负责时，核对后登记 `read`，接手时登记 `claim`，
+   接手后开始诊断时登记 `diagnose`。每个实例和动作使用独立请求键，同一动作重试复用原键。
+4. 再查执行事实、产物、宿主检查、审阅与人工决定，核实当前实例的解决证据。权限不足、
+   绑定已变或依据过期时，回到权威状态核查。将待决问题和人工验收交给有权限的人。
 
 ```sh
-ato receipt-ack TASK_ID --follow-through claim --occurrence-id OCCURRENCE --request-id claim-1
-ato receipt-ack TASK_ID --follow-through diagnose --occurrence-id OCCURRENCE --request-id diagnosis-1
+ato inbox --aggregate --controller
+ato inbox --aggregate --controller --parent-task-id PARENT_ID --consumer coordinator --limit 50
+ato status TASK_ID
+ato status PARENT_ID --child-task-id CHILD_ID
 ```
 
-集群父任务使用 `ato cluster receipt-ack --config FILE --task-id TASK_ID`，处置参数相同。
+- 旧式可信本地任务库中的独立任务，由本机操作者用任务 ID 确认。使用本地或已注册桌面
+  父任务账本时，所有者以父任务 ID 确认，成员和 `__final__` 均发给父任务。
+
+  ```sh
+  ato receipt-ack TASK_OR_PARENT_ID --follow-through read --occurrence-id OCCURRENCE --request-id read-1
+  ato receipt-ack TASK_OR_PARENT_ID --follow-through claim --occurrence-id OCCURRENCE --request-id claim-1
+  ato receipt-ack TASK_OR_PARENT_ID --follow-through diagnose --occurrence-id OCCURRENCE --request-id diagnosis-1
+  ```
+
+- 显式配置的集群父任务使用原配置文件及具备所需权限的原提交主体。
+
+  ```sh
+  ato cluster inbox --config FILE --aggregate --controller --parent-task-id PARENT_ID --consumer coordinator
+  ato cluster status --config FILE --task-id PARENT_ID --child-task-id CHILD_ID
+  ato cluster receipt-ack --config FILE --task-id PARENT_ID --follow-through read --occurrence-id OCCURRENCE --request-id read-1
+  ato cluster receipt-ack --config FILE --task-id PARENT_ID --follow-through claim --occurrence-id OCCURRENCE --request-id claim-1
+  ato cluster receipt-ack --config FILE --task-id PARENT_ID --follow-through diagnose --occurrence-id OCCURRENCE --request-id diagnosis-1
+  ```
+
+- 已注册桌面或显式配置的集群上的独立任务，用状态和原控制端补查核对有权访问的执行、
+  投递和当前待决证据。该控制端的处置回执支持父任务。独立任务经该入口的读取、接手和
+  诊断回执能力仍为不支持，缺少处置证据时显示为未知。后续操作使用任务已有的授权入口。
+
+补查会读完各页，`--limit` 设置每页大小。补查保留处置记录和消费游标，显式处理回执与消费游标各自独立。
+`receipts.last_observed` 只标记补查读到的位置。用
+`ato receipts PARENT_ID --consumer coordinator --limit 50` 从已确认位置读取实际回执。
+若 `has_more=true`，下一页附加 `--cursor NEXT_CURSOR`。先按回执 ID 去重、保存处理结果，
+再对已连续处理的最后一条回执单独执行
+`ato receipt-ack PARENT_ID --consumer coordinator --cursor N --receipt-id RECEIPT_ID --request-id ack-1`。
+集群父任务在相同的 `ato cluster receipts --config FILE --task-id PARENT_ID` 和
+`ato cluster receipt-ack --config FILE --task-id PARENT_ID` 入口传入相同的分页或确认参数。
+收到新旧提示均需复核当前合同、权限和实例。已读、接手和诊断仅记录处置阶段。
+答复、验收、恢复、扩预算、发布都需各自有效授权。STOP 和执行结果不确定仍按原流程处理。
 
 `pending_confirmation` 表示尚无接手证据，接手前请核对 `responsible`。集群成员的观察
 过期时，仍可查看原投递回执，当前责任可能待核实。开放问题或人工验收显示

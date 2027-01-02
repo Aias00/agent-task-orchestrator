@@ -119,16 +119,9 @@ func (q *LocalQueries) statusTarget(ctx context.Context, c ports.Caller, req por
 			if req.Surface {
 				ch.Task.Repository = q.publicRepository(ctx, c, ch.Task.Repository)
 			}
-			row, active, err := q.Store.WatchdogTarget(ctx, ch.Task.ID)
-			if err != nil {
-				var api *ports.APIError
-				if !errors.As(err, &api) || api.Code != ports.ErrNotFound {
-					return ports.StatusView{}, err
-				}
-				view := presentation.MemberSurfaceView(p, *ch)
-				if !req.Surface {
-					view = ports.StatusView{Task: view.Task, AcceptanceOccurrence: view.AcceptanceOccurrence}
-				}
+			// Handling belongs to the authorized parent checkpoint, including
+			// before launch or while the local execution row is an older binding.
+			memberStatus := func(view ports.StatusView) (ports.StatusView, error) {
 				if ch.ConflictRepair != nil {
 					var doc record.Object
 					if len(view.Document) > 0 {
@@ -142,12 +135,30 @@ func (q *LocalQueries) statusTarget(ctx context.Context, c ports.Caller, req por
 					if err := doc.Set("conflict_repair", ch.ConflictRepair); err != nil {
 						return ports.StatusView{}, err
 					}
+					var err error
 					view.Document, err = json.Marshal(doc)
 					if err != nil {
 						return ports.StatusView{}, err
 					}
 				}
-				return view, nil
+				if req.Surface {
+					return view, nil
+				}
+				rows, err := parent.ReadMemberFollowThrough(ctx, q.Parent.Service.Authority, c, p, *ch)
+				view.FollowThrough = rows
+				return view, err
+			}
+			row, active, err := q.Store.WatchdogTarget(ctx, ch.Task.ID)
+			if err != nil {
+				var api *ports.APIError
+				if !errors.As(err, &api) || api.Code != ports.ErrNotFound {
+					return ports.StatusView{}, err
+				}
+				view := presentation.MemberSurfaceView(p, *ch)
+				if !req.Surface {
+					view = ports.StatusView{Task: view.Task, AcceptanceOccurrence: view.AcceptanceOccurrence}
+				}
+				return memberStatus(view)
 			}
 			if !record.Equal(runID(active), ch.RunID) || !record.Equal(row.Summary.Task.Generation, &ch.Generation) ||
 				!record.Equal(row.Summary.Task.ParentID, ch.Task.ParentID) {
@@ -155,8 +166,8 @@ func (q *LocalQueries) statusTarget(ctx context.Context, c ports.Caller, req por
 				if req.Surface {
 					return presentation.MemberSurfaceView(p, *ch), nil
 				}
-				return ports.StatusView{Task: ports.TaskSummary{Task: ch.Task, State: ports.TaskState(ch.State), Updated: p.Updated},
-					AcceptanceOccurrence: task.PendingMemberDecision(p.Stop, *ch), Execution: ports.ExecutionView{Activity: ports.ObservationUnknown, Policy: ports.ObserverOnly, Source: "local_parent"}}, nil
+				return memberStatus(ports.StatusView{Task: ports.TaskSummary{Task: ch.Task, State: ports.TaskState(ch.State), Updated: p.Updated},
+					AcceptanceOccurrence: task.PendingMemberDecision(p.Stop, *ch), Execution: ports.ExecutionView{Activity: ports.ObservationUnknown, Policy: ports.ObserverOnly, Source: "local_parent"}})
 			}
 			view, err := q.status(ctx, req, row, active)
 			if err == nil {
@@ -171,7 +182,10 @@ func (q *LocalQueries) statusTarget(ctx context.Context, c ports.Caller, req por
 				ch.Observation = &view
 				return presentation.MemberSurfaceView(p, *ch), nil
 			}
-			return view, err
+			if err != nil {
+				return view, err
+			}
+			return memberStatus(view)
 		}
 	}
 	row, active, err := q.Store.WatchdogTarget(ctx, req.Target.TaskID)

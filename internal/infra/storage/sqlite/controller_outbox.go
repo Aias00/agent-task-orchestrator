@@ -140,15 +140,7 @@ func checkClusterAnswers(ctx context.Context, tx controllerTx, p *record.Parent,
 		}
 		return err == nil, record.StoredTime(answered), err
 	}
-	if id == "" || p.Notifications[id].Notice.Kind == ports.NoticeParentFollowUp && p.Notifications[id].Attempt == "" {
-		if err := p.CheckFollowThroughAnswers(closed); err != nil {
-			return err
-		}
-	}
-	return p.CheckNoticeAnswers(id, func(n record.ParentNotification, q ports.RequestID) (bool, error) {
-		found, _, err := closed(n, q)
-		return found, err
-	})
+	return p.CheckClusterAnswers(ctx, id, closed)
 }
 
 func (s *Controller) SampleParentProgress(ctx context.Context, id ports.TaskID, interval time.Duration, mode ports.NotificationMode, render record.ParentProgressRenderer, readers ...ports.ParentActivityReader) error {

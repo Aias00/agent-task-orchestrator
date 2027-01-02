@@ -108,8 +108,8 @@ func deliverBoardCodex(ctx context.Context, s application.BoardNotifications, c 
 		}
 		return err
 	}
-	release, ready, err := slots.acquire(read, sender, route.Target)
-	if err != nil || !ready {
+	release, reachability, err := slots.acquire(read, sender, route.Target)
+	if err != nil || reachability == ports.ControllerQueueOccupied {
 		return err
 	}
 	defer release()
