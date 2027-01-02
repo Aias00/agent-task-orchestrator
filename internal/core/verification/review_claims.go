@@ -53,27 +53,82 @@ type frozenClaims struct {
 
 func minimumReviewClaims(pkg ports.ReviewPackage, structuredWorker bool) *frozenClaims {
 	var shape frozenClaims
-	rows := make([][6]any, len(pkg.RepairItems))
-	for i, assignment := range contract.RepairAssignments(pkg.RepairItems) {
+	assignments := contract.RepairAssignments(pkg.RepairItems)
+	files := []string{" "}
+	indices := make(map[string]int)
+	if !structuredWorker {
+		files, indices = minimumLegacyFiles(assignments)
+	}
+	rows := make([][6]any, len(assignments))
+	for i, assignment := range assignments {
 		id := pkg.RepairItems[i].ID
 		target, _ := assignment["target"].(*ports.RepairTarget)
-		observation := " "
+		path, observation := " ", " "
+		index := 0
+		compactObservation := observation
 		if !structuredWorker && target != nil {
+			// RepairCoverage allows the short operation only when the
+			// evidence path names the target. Full rows pay for that path
+			// individually. Indexed rows may instead repeat file# in the prefix.
+			path = target.File
 			observation = target.Operation + " | " + observation
+			compactObservation = observation
+			if n, ok := indices[path]; ok {
+				// Index order is determined by the actual evidence. Do not
+				// charge speculative extra digits before dispatch.
+				if n < 10 {
+					index = n
+				}
+			} else {
+				compactObservation = path + "#" + observation
+			}
 			target = nil
 		}
-		row := map[string]any{"item_id": id, "verified": true, "path": " ", "lines": "  ", "observation": observation}
+		row := map[string]any{"item_id": id, "verified": true, "path": path, "lines": "  ", "observation": observation}
 		if target != nil {
 			row["target"] = target
 		}
 		shape.full = append(shape.full, row)
-		rows[i] = [6]any{id, true, 0, "  ", observation, target}
+		rows[i] = [6]any{id, true, index, "  ", compactObservation, target}
 	}
 	blockers, _ := contract.PartitionFindings(pkg.Previous)
 	if canIndexClaims(pkg, blockers) {
-		shape.compact = claimTable([]string{" "}, rows)
+		shape.compact = claimTable(files, rows)
 	}
 	return &shape
+}
+
+// Each additional file in a compact table costs its JSON content plus two
+// quotes and a comma. A reference to a different file costs the same content
+// plus '#' per observation. Sharing wins from two uses on. If every file
+// occurs once, one must occupy the first slot (or pay all prefixes).
+func minimumLegacyFiles(assignments []map[string]any) ([]string, map[string]int) {
+	counts := make(map[string]int)
+	var order []string
+	for _, assignment := range assignments {
+		if target, _ := assignment["target"].(*ports.RepairTarget); target != nil {
+			if counts[target.File] == 0 {
+				order = append(order, target.File)
+			}
+			counts[target.File]++
+		}
+	}
+	indices := make(map[string]int)
+	var files []string
+	for _, file := range order {
+		if counts[file] > 1 {
+			indices[file] = len(files)
+			files = append(files, file)
+		}
+	}
+	if len(files) == 0 {
+		if len(order) == 0 {
+			return []string{" "}, indices
+		}
+		indices[order[0]] = 0
+		files = append(files, order[0])
+	}
+	return files, indices
 }
 
 // A failed first-pass case repeats the condition and operation already

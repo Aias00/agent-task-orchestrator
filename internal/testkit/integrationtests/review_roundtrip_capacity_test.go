@@ -76,6 +76,13 @@ func TestReviewRoundTripCapacity(t *testing.T) {
 			// then exceed the remaining space and must stop the reviewer.
 			t.Run("exact-fit", func(t *testing.T) { reviewCapacityRun(t, structured, 58, room, false) })
 			t.Run("plus-one", func(t *testing.T) { reviewCapacityRun(t, structured, 58, room+1, true) })
+			// The former "exact fit" excluded the evidence path or all
+			// command proof sources and dispatched a needless repair.
+			missing := 5
+			if structured {
+				missing = 18 * (316 - 63)
+			}
+			t.Run("old-false-fit", func(t *testing.T) { reviewCapacityRun(t, structured, 58, room+missing, true) })
 		})
 		t.Run(version+"-frozen-overflow", func(t *testing.T) { reviewCapacityRun(t, structured, 58, 20*3940, true) })
 	}
@@ -87,6 +94,7 @@ func TestReviewRoundTripCapacity(t *testing.T) {
 type capacityMeter struct {
 	verification.Packages
 	contextBytes, minimumBytes int
+	recheck                    ports.ReviewPackage
 }
 
 func (p *capacityMeter) FrozenReviewContext(pkg ports.ReviewPackage, structuredWorker bool) (string, error) {
@@ -98,6 +106,9 @@ func (p *capacityMeter) FrozenReviewContext(pkg ports.ReviewPackage, structuredW
 func (p *capacityMeter) PrepareReview(ctx context.Context, pkg ports.ReviewPackage) (ports.ReviewRequest, ports.MutationWitness, error) {
 	req, before, err := p.Packages.PrepareReview(ctx, pkg)
 	p.contextBytes = len(req.Prompt)
+	if len(pkg.Previous) != 0 {
+		p.recheck = pkg
+	}
 	return req, before, err
 }
 
@@ -207,6 +218,7 @@ func reviewCapacityRun(t *testing.T, structured bool, observationChars, padding 
 			switch kind {
 			case "worker.dispatch":
 				workers++
+				must(t, os.WriteFile(filepath.Join(req.Directory, "x"), []byte(strings.Repeat("# evidence\n", 9)), 0600))
 				must(t, os.WriteFile(filepath.Join(req.Directory, "app.py"), []byte(strings.Repeat("# changed\n", workers)), 0600))
 				if workers == 1 {
 					return strings.Replace(agentDone, "fixture", "R01", 1)
@@ -259,6 +271,7 @@ func reviewCapacityRun(t *testing.T, structured bool, observationChars, padding 
 			workers++
 			done := worker(req)
 			if workers > 1 {
+				must(t, os.WriteFile(filepath.Join(req.Worktree, "app.py"), []byte(strings.Repeat("# evidence\n", 9)), 0600))
 				if len(req.RepairItems) != len(items) {
 					t.Fatalf("got %d items", len(req.RepairItems))
 				}
@@ -295,7 +308,6 @@ func reviewCapacityRun(t *testing.T, structured bool, observationChars, padding 
 		}
 	}
 	if frozenOverflow {
-		comparePreparedRecheck(t, r, meter.Packages, structured, blockers, first, checks)
 		r.run(t, "blocked", "REVIEW_PROMPT_TOO_LARGE")
 		checkReviewReworks(t, r)
 		if reviews != 1 || workers != 1 {
@@ -369,6 +381,7 @@ func reviewCapacityRun(t *testing.T, structured bool, observationChars, padding 
 			t.Fatalf("recheck %d lost a name or frozen path: %s", i, check)
 		}
 	}
+	comparePreparedRecheck(t, r, meter.Packages, meter.recheck)
 	room := (128 << 10) - 2 - meter.minimumBytes - envelopeBytes
 	if meter.minimumBytes <= 0 || envelopeBytes <= 0 || room <= 0 {
 		t.Fatalf("invalid sizes: minimum=%d envelope=%d room=%d", meter.minimumBytes, envelopeBytes, room)
@@ -377,39 +390,37 @@ func reviewCapacityRun(t *testing.T, structured bool, observationChars, padding 
 	return room
 }
 
-// Compare the preflight body with PrepareReview on a real isolated worktree.
-// Force the compact wire format and the legacy fallback by filling the
-// checklist beyond the inline diff budget. Use one-byte facts with distinct
-// line/fact pairs, so only the shared file name costs more than its slot.
-func comparePreparedRecheck(t *testing.T, r *reviewRegression, p verification.Packages, structured bool, previous []ports.Finding, first []string, checks []ports.WorkerRepairCheck) {
+// Retain the real check receipts from the successful recheck. Only minimize
+// the observations, then verify the entire set against the repair contract.
+func comparePreparedRecheck(t *testing.T, r *reviewRegression, p verification.Packages, pkg ports.ReviewPackage) {
 	t.Helper()
-	product, err := p.Git.Snapshot(r.ctx, *r.prep.Worktree)
-	must(t, err)
-	spec := r.prep.Frozen
-	cfg := *spec.Reviewer
-	cfg.Checklist = []string{"临界\"\\<>&"}
-	spec.Reviewer = &cfg
-	plan, err := contract.Encode(first)
-	must(t, err)
-	items := contract.RepairItems(previous)
-	pkg := ports.ReviewPackage{
-		Binding: ports.ReviewerRequestBinding{
-			Run: ports.RunBinding{Task: r.prep.Task, RunID: r.prep.RunID}, Product: product.ID, ConfigSHA: cfg.Digest,
-			Round: 2, Phase: ports.ReviewInitial,
-		},
-		Worktree: *r.prep.Worktree, Contract: spec, Structured: structured, Previous: previous,
-		FirstChecks: first, FrozenPlan: "Plan\n" + string(plan), RepairItems: items,
+	if len(pkg.Checks) != 18 || len(pkg.WorkerChecks) != 215 {
+		t.Fatalf("incomplete live recheck: receipts=%d checks=%d", len(pkg.Checks), len(pkg.WorkerChecks))
 	}
+	structured := pkg.Structured
+	cfg := *pkg.Contract.Reviewer
+	cfg.Checklist = []string{"临界\"\\<>&"}
+	pkg.Contract.Reviewer = &cfg
+	pkg.Diff = ports.DiffView{}
+	items, checks := pkg.RepairItems, pkg.WorkerChecks
+	pkg.WorkerChecks = nil
 	for i, check := range checks {
 		check.Lines = fmt.Sprintf("L%d", i/25+1)
 		check.Observation = string(rune('a' + i%25))
-		if !structured {
+		if structured {
+			check.Path = "x"
+		} else {
 			check.Observation = strings.TrimSuffix(fixtureObservation(items[i], check.Observation), items[i].ID)
 		}
 		if !contract.RepairEvidenceComplete(check) {
 			t.Fatalf("invalid minimum observation for %s", check.ItemID)
 		}
 		pkg.WorkerChecks = append(pkg.WorkerChecks, check)
+	}
+	if _, problem := contract.RepairCoverage(items, pkg.WorkerChecks, func(c ports.WorkerRepairCheck) bool {
+		return c.Path == "app.py" && !structured || c.Path == "x" && structured
+	}); problem != "" {
+		t.Fatal(problem)
 	}
 	base, err := p.FrozenReviewContext(pkg, structured)
 	must(t, err)
@@ -430,6 +441,16 @@ func comparePreparedRecheck(t *testing.T, r *reviewRegression, p verification.Pa
 		if !ok {
 			t.Fatal("structured recheck missing mandatory evidence")
 		}
+		rows := evidence["criterion_evidence"].([]any)
+		if len(rows) != len(pkg.Checks) {
+			t.Fatalf("missing command rows: %d", len(rows))
+		}
+		for _, raw := range rows {
+			row := raw.(map[string]any)
+			if row["state"] != "passed" || row["source"] == nil {
+				t.Fatalf("expected bound receipt for %v", row["criterion_id"])
+			}
+		}
 		evidence["diff_summary"] = nil
 		evidence["gaps"] = []string{"diff_unavailable"}
 		doc, err := json.Marshal(data)
@@ -438,7 +459,7 @@ func comparePreparedRecheck(t *testing.T, r *reviewRegression, p verification.Pa
 	}
 	frozen, err := p.FrozenReviewContext(pkg, structured)
 	must(t, err)
-	if want := len(required) - (len(checks[0].Path) - 1); len(frozen) != want {
+	if want := len(required); len(frozen) != want {
 		t.Fatalf("v2=%v: frozen %d, mandatory bytes in real package %d", structured, len(frozen), want)
 	}
 }

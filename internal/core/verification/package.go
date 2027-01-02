@@ -321,6 +321,13 @@ func (p Packages) prepareReview(ctx context.Context, pkg ports.ReviewPackage, mi
 		if row.Source != nil {
 			entry["source"] = map[string]any{"source": row.Source.Source, "receipt_id": row.Source.ReceiptID,
 				"row_id": row.Source.RowID, "run_id": row.Source.Binding.RunID, "product_id": row.Source.Binding.ProductID}
+		} else if minimum != nil && row.Criterion.Kind == ports.CommandCriterion {
+			// Re-review requires a passed host receipt for every command.
+			// Reserve the encoded digest width only in the sizing document.
+			// The product and run identifiers retain their wire widths.
+			entry["state"], entry["reason"] = "passed", nil
+			entry["source"] = map[string]any{"source": ports.ProofHostCheck, "receipt_id": strings.Repeat(" ", 64),
+				"row_id": nil, "run_id": b.Run.RunID, "product_id": b.Product}
 		}
 		options = append(options, entry)
 	}
