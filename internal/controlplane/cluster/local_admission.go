@@ -110,20 +110,28 @@ func (s Service) validateEnrolled(ctx context.Context, caller ports.Caller, sour
 	if err != nil {
 		return empty, err
 	}
-	v, _, err := s.normalizeLocal(ctx, caller, ports.OpValidate, source, local, repo, parent)
+	v, site, err := s.normalizeLocal(ctx, caller, ports.OpValidate, source, local, repo, parent)
 	if err != nil {
 		return empty, err
 	}
-	var preview ports.JSONDocument
 	if parent {
-		preview, err = contract.ParentValidationPreview(*v.Parent)
+		v.Preview, err = contract.ParentValidationPreview(*v.Parent)
 	} else {
-		preview, err = contract.ValidationPreview(*v.Spec, ports.SpecNormalization{Source: source, Repository: repo})
+		spec := *v.Spec
+		if contract.IsWorkspace(local.WorkspaceDir, repo) {
+			// The gateway's internal alias and seed are not a public Git binding.
+			spec.Repo = ports.Repository{}
+		}
+		v.Preview, err = contract.ValidationPreview(spec, ports.SpecNormalization{Source: source, Repository: repo})
 	}
-	return ports.ValidationReceipt{Preview: publicDocument(preview)}, err
+	if err != nil {
+		return empty, err
+	}
+	observed := map[ports.NodeID]ports.NodeObservation{site.Binding.Node: *site}
+	return s.validationWithPreflight(ctx, caller, source.RepoAlias, v, observed)
 }
 
-func (s Service) normalizeLocal(ctx context.Context, caller ports.Caller, op ports.Operation, source ports.SpecSource, local *Node, repo ports.Repository, isParent bool) (ports.ValidationReceipt, *ports.NodeBinding, error) {
+func (s Service) normalizeLocal(ctx context.Context, caller ports.Caller, op ports.Operation, source ports.SpecSource, local *Node, repo ports.Repository, isParent bool) (ports.ValidationReceipt, *ports.NodeObservation, error) {
 	var out ports.ValidationReceipt
 	id := local.Binding.Node
 	site, err := s.healthNode(ctx, caller, op, source, id)
@@ -162,7 +170,7 @@ func (s Service) normalizeLocal(ctx context.Context, caller ports.Caller, op por
 			return out, nil, err
 		}
 		out.Spec = &spec
-		return out, &site.Binding, nil
+		return out, &site, nil
 	}
 	if s.StandaloneOnly {
 		return out, nil, contract.Error(ports.ErrUnsupportedCapability, nil)
@@ -192,5 +200,5 @@ func (s Service) normalizeLocal(ctx context.Context, caller ports.Caller, op por
 		return out, nil, err
 	}
 	out.Parent = &definition
-	return out, nil, nil
+	return out, &site, nil
 }

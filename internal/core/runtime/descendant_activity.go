@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -40,12 +41,112 @@ func (r *execution) trackDescendants() bool {
 	return r.engine.ParentStopped != nil && t.ParentID != nil && t.Generation != nil
 }
 
+// Only the two read-only operations can produce a recoverable observation.
+// Carry a fixed origin and cause, never a driver message or query arguments.
+type stopReadFailure struct {
+	source string
+	cause  error
+}
+
+func (e *stopReadFailure) Error() string { return "STOP observation failed: " + e.source }
+func (e *stopReadFailure) Unwrap() error { return e.cause }
+
+func (r *execution) stopReadError(ctx context.Context, source string, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if r.shuttingDown() {
+		return context.Canceled
+	}
+	var api *ports.APIError
+	switch {
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.As(err, &api):
+		if api.Code != ports.ErrBusy {
+			return err
+		}
+		return &stopReadFailure{source, invalid(ports.ErrBusy)}
+	case errors.Is(err, context.DeadlineExceeded):
+		return &stopReadFailure{source, context.DeadlineExceeded}
+	default:
+		return err
+	}
+}
+
+type stopObservation struct {
+	source, cause           string
+	firstSource, firstCause string
+	failures                int
+	recovered               bool
+	confirmBy               time.Time // Nonzero only between the first read and its one confirmation.
+}
+
 func (r *execution) stopAndSample(ctx context.Context) (bool, error) {
-	stop, err := r.stop(ctx)
+	started := time.Now()
+	r.children.Lock()
+	var leader *ports.ProcessIdentity
+	if r.group != nil && r.descendants.dispatched && !r.descendants.reaped {
+		leader = &r.group.Leader
+	}
+	var confirmBy time.Time
+	if prior := r.stopObservation; prior != nil {
+		// Consume the confirmation even on STOP, lost ownership or failure.
+		// A post-reap STOP check is independent of the retained diagnostic.
+		confirmBy, prior.confirmBy = prior.confirmBy, time.Time{}
+	}
+	r.children.Unlock()
+
+	// A confirmation must re-establish the same ledger and child ownership.
+	// The two short reads together may not outlive the control/cleanup window.
+	confirming := !confirmBy.IsZero()
+	if confirming && (leader == nil || !started.Before(confirmBy)) {
+		return false, invalid(ports.ErrExecutionUnknown)
+	}
+	stop, err := r.readStop(ctx, leader, confirmBy)
+	var failure *stopReadFailure
+	if errors.As(err, &failure) || confirming {
+		// A registered launch gate is not evidence that the target ran.
+		if leader == nil {
+			return stop, invalid(ports.ErrExecutionUnknown)
+		}
+		if !r.noteStopRead(*leader, started, confirmBy, failure, err == nil && !stop) {
+			return false, invalid(ports.ErrBindingChanged)
+		}
+	}
 	if err == nil && !stop && r.trackDescendants() {
 		r.sampleDescendants(ctx)
 	}
 	return stop, err
+}
+
+func (r *execution) noteStopRead(leader ports.ProcessIdentity, started, confirmBy time.Time, failure *stopReadFailure, running bool) bool {
+	r.children.Lock()
+	defer r.children.Unlock()
+	if r.group == nil || r.group.Leader != leader || r.descendants.reaped {
+		return false
+	}
+	if r.stopObservation == nil {
+		r.stopObservation = &stopObservation{}
+	}
+	o := r.stopObservation
+	if failure != nil {
+		if confirmBy.IsZero() {
+			o.confirmBy = started.Add(cleanupWindow)
+		}
+		o.source, o.cause = failure.source, "short_query_deadline"
+		if codeOf(failure, "") == ports.ErrBusy {
+			o.cause = "busy"
+		} else if !confirmBy.IsZero() && !time.Now().Before(confirmBy) {
+			o.cause = "confirmation_deadline"
+		}
+		if o.failures == 0 {
+			o.firstSource, o.firstCause = o.source, o.cause
+		}
+		o.failures++
+	}
+	o.recovered = running
+	return true
 }
 
 func (r *execution) descendantDispatch(id ports.ProcessIdentity) {

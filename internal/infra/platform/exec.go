@@ -28,6 +28,62 @@ type Executor struct{ Inspector Inspector }
 
 var _ ports.Exec = Executor{}
 
+// ErrStopObservation distinguishes a short control read from the deadline of
+// the process itself. Keep database error text out of process diagnostics.
+var ErrStopObservation = errors.New("STOP observation failed")
+
+// A short query can expire while the caller is still live. Do not retry
+// cancellation, loss of authority or any other policy/storage failure.
+func stopReadFailure(err error) error {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return nil
+	}
+	var api *ports.APIError
+	if errors.As(err, &api) {
+		if api.Code == ports.ErrBusy {
+			return errors.Join(ErrStopObservation, &ports.APIError{Code: ports.ErrBusy})
+		}
+		return nil
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return errors.Join(ErrStopObservation, context.DeadlineExceeded)
+	}
+	return nil
+}
+
+func checkStop(ctx context.Context, hooks ports.ExecHooks) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if hooks.Stop == nil {
+		return false, nil
+	}
+	stop, err := hooks.Stop(ctx)
+	if stop {
+		return true, err
+	}
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	if failure := stopReadFailure(err); failure != nil {
+		return false, failure
+	}
+	return false, err
+}
+
+// PollStop is for an already dispatched process. Both launch gates must use
+// the strict hook directly. Re-read the full fence synchronously once: no
+// progress, new dispatch or successful exit is inferred from a failed read.
+func PollStop(ctx context.Context, hooks ports.ExecHooks) (bool, error) {
+	stop, err := checkStop(ctx, hooks)
+	if stop || !errors.Is(err, ErrStopObservation) {
+		return stop, err
+	}
+	// Each read has its own short control context. Keep the original parent
+	// so its cancellation and any earlier deadline still take precedence.
+	return checkStop(ctx, hooks)
+}
+
 type child struct {
 	inspector       Inspector
 	cmd             *exec.Cmd
@@ -58,14 +114,12 @@ func (e Executor) start(ctx context.Context, req ports.ExecRequest, hooks ports.
 	if len(req.Argv) == 0 || req.Argv[0] == "" {
 		return nil, false, errors.New("missing process argv")
 	}
-	if hooks.Stop != nil {
-		stop, err := hooks.Stop(ctx)
-		if err != nil {
-			return nil, false, err
-		}
-		if stop {
-			return nil, false, &ports.APIError{Code: ports.ErrStopped, Message: "process stopped before launch"}
-		}
+	stop, err := checkStop(ctx, hooks)
+	if err != nil {
+		return nil, false, err
+	}
+	if stop {
+		return nil, false, &ports.APIError{Code: ports.ErrStopped, Message: "process stopped before launch"}
 	}
 	program, err := executable(req.Argv[0], req.Directory, req.Env)
 	if err != nil {
@@ -142,17 +196,12 @@ func (e Executor) start(ctx context.Context, req ports.ExecRequest, hooks ports.
 			return fail(err)
 		}
 	}
-	if err = ctx.Err(); err != nil {
+	stop, err = checkStop(ctx, hooks)
+	if err != nil {
 		return fail(err)
 	}
-	if hooks.Stop != nil {
-		stop, err := hooks.Stop(ctx)
-		if err != nil {
-			return fail(err)
-		}
-		if stop {
-			return fail(&ports.APIError{Code: ports.ErrStopped, Message: "process stopped before dispatch"})
-		}
+	if stop {
+		return fail(&ports.APIError{Code: ports.ErrStopped, Message: "process stopped before dispatch"})
 	}
 	if hooks.Reaped != nil {
 		// The private launch gate is still blocked on its payload.
@@ -510,11 +559,9 @@ monitor:
 			break monitor
 		default:
 		}
-		if hooks.Stop != nil {
-			stopped, err = hooks.Stop(ctx)
-			if stopped || err != nil {
-				break
-			}
+		stopped, err = PollStop(ctx, hooks)
+		if stopped || err != nil {
+			break
 		}
 		if test != nil {
 			test.publish(process.Group().Leader)
@@ -569,6 +616,9 @@ monitor:
 	result.Truncated = stdout.truncated || stderr.truncated
 	if stopped {
 		result.Code = ports.ErrStopped
+	} else if errors.Is(err, ErrStopObservation) {
+		// A coincident zero exit does not establish a successful observation.
+		result.Code = ProcessError
 	}
 	return result, errors.Join(err, reapErr, stdout.err, stderr.err, inputErr)
 }

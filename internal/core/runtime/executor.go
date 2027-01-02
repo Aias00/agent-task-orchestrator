@@ -93,6 +93,7 @@ type execution struct {
 	group                *ports.ProcessGroup
 	children             sync.Mutex
 	descendants          descendantSampler // guarded by children
+	stopObservation      *stopObservation  // guarded by children, scoped to the recorded child
 	launched             bool
 	activity             sync.Mutex
 	lastActivity         time.Time
@@ -102,6 +103,8 @@ type execution struct {
 	goTestKey            ed25519.PrivateKey
 	recheckCandidate     *ports.ProductID
 	shutdown             context.Context
+	shutdownOnce         sync.Once
+	shutdownErr          error
 
 	workerDispatch        ports.EventRef
 	workerLoopback        ports.HostCheckProbe
@@ -287,25 +290,66 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 }
 
 func (r *execution) stop(ctx context.Context) (bool, error) {
+	return r.readStop(ctx, nil, time.Time{})
+}
+
+func (r *execution) shuttingDown() bool {
+	return r.shutdown != nil && r.shutdown.Err() != nil
+}
+
+func (r *execution) readStop(ctx context.Context, expectedChild *ports.ProcessIdentity, confirmBy time.Time) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	call, cancel := short(ctx)
 	defer cancel()
+	if !confirmBy.IsZero() {
+		var end context.CancelFunc
+		call, end = context.WithDeadline(call, confirmBy)
+		defer end()
+	}
 	record, err := r.engine.Rows.Run(call, r.binding.RunID)
 	if err != nil {
-		return false, err
+		return false, r.stopReadError(ctx, "run_state", err)
 	}
 	if record.State != ports.RunRunning || !sameLedgerOwner(r.binding, record.Binding) {
 		return false, invalid(ports.ErrBindingChanged)
 	}
-	if !record.Stop && r.shutdown != nil && r.shutdown.Err() != nil {
-		reason := ports.ErrorCode("EXECUTOR_SHUTDOWN")
-		_, err := r.engine.Runs.RequestStop(call, ports.StopRequest{TaskID: r.binding.Task.ID, ExpectedRun: &r.binding.RunID,
-			RequireExpectedRun: true, Reason: &reason})
-		return err == nil, err
+	if expectedChild != nil && !ports.Equal(record.Child, expectedChild) {
+		return false, invalid(ports.ErrBindingChanged)
 	}
-	if !record.Stop && r.prep.Task.ParentID != nil && r.engine.ParentStopped != nil {
-		return r.engine.ParentStopped(call, *r.prep.Task.ParentID)
+	if record.Stop {
+		return true, nil
 	}
-	return record.Stop, nil
+	source := "run_state"
+	if !r.shuttingDown() && r.prep.Task.ParentID != nil && r.engine.ParentStopped != nil {
+		source = "parent_stop"
+		stopped, err := r.engine.ParentStopped(call, *r.prep.Task.ParentID)
+		if err != nil {
+			return stopped, r.stopReadError(ctx, source, err)
+		}
+		if stopped {
+			return true, nil
+		}
+	}
+	// Executor shutdown is independent of ctx and can arrive during either
+	// read. A final STOP check after reap must not repeat a failed write.
+	if r.shuttingDown() {
+		r.shutdownOnce.Do(func() {
+			reason := ports.ErrorCode("EXECUTOR_SHUTDOWN")
+			_, r.shutdownErr = r.engine.Runs.RequestStop(call, ports.StopRequest{TaskID: r.binding.Task.ID, ExpectedRun: &r.binding.RunID,
+				RequireExpectedRun: true, Reason: &reason})
+		})
+		if r.shutdownErr != nil {
+			return false, errors.Join(context.Canceled, r.shutdownErr)
+		}
+		return true, nil
+	}
+	// A driver can return a row just as its query context expires.
+	if err := call.Err(); err != nil {
+		return false, r.stopReadError(ctx, source, err)
+	}
+	return false, nil
 }
 
 func (r *execution) requireRunning(ctx context.Context) error {
@@ -356,7 +400,7 @@ func (r *execution) progress(ctx context.Context, stage string) error {
 
 func (r *execution) hooks(ctx context.Context) ports.ProviderHooks {
 	hooks := ports.ProviderHooks{
-		Exec: ports.ExecHooks{Stop: r.stopAndSample, Activity: r.touch, Started: func(g ports.ProcessGroup) error {
+		Exec: ports.ExecHooks{Stop: r.stopAndSample, Dispatched: r.descendantDispatch, Activity: r.touch, Started: func(g ports.ProcessGroup) error {
 			return r.recordChildStart(ctx, g, nil)
 		}},
 		WorkerStarted: func(g ports.ProcessGroup, launch ports.WorkerLaunchEnvironment) error {
@@ -403,7 +447,6 @@ func (r *execution) hooks(ctx context.Context) ports.ProviderHooks {
 		},
 	}
 	if r.trackDescendants() {
-		hooks.Exec.Dispatched = r.descendantDispatch
 		hooks.Exec.Reaped = r.descendantReaped
 	}
 	return hooks
@@ -437,6 +480,7 @@ func (r *execution) cleanup(ctx context.Context) error {
 	defer cancel()
 	_, disposition, err := observeStopGroup(call, r.engine.Inspector, *r.group)
 	if err != nil {
+		r.recordStopObservation(call, disposition, false)
 		return err
 	}
 	if ledger, ok := r.engine.Runs.(ports.RunProcessEvidenceTx); ok {
@@ -445,10 +489,42 @@ func (r *execution) cleanup(ctx context.Context) error {
 		err = r.engine.Runs.RecordChild(call, r.binding, nil)
 	}
 	if err != nil {
+		r.recordStopObservation(call, disposition, false)
 		return err
 	}
+	r.recordStopObservation(call, disposition, true)
+	r.stopObservation = nil
 	r.group = nil
 	return nil
+}
+
+// Called under children after the cleanup attempt. STOP fences progress
+// writes, so retain the same fixed fields in the existing private run log
+// when the ledger rejects progress. Diagnostics never change cleanup status.
+func (r *execution) recordStopObservation(ctx context.Context, disposition ports.ProcessDisposition, cleared bool) {
+	o := r.stopObservation
+	if o == nil {
+		return
+	}
+	detail, err := document(map[string]any{
+		"first_source": o.firstSource, "first_cause": o.firstCause, "source": o.source, "cause": o.cause,
+		"failures": o.failures, "recovered": o.recovered, "cleanup": disposition, "child_cleared": cleared, "attempt": r.binding.Attempt,
+	})
+	if err != nil {
+		return
+	}
+	event := &ports.Event{Kind: "stop_observation", Detail: detail}
+	if cleared && r.engine.Runs.SaveProgress(ctx, ports.RunProgress{Run: r.binding, Event: event}) == nil {
+		return
+	}
+	if r.path == "" {
+		return
+	}
+	log, err := openPrivateLog(filepath.Join(r.path, "runner.log"))
+	if err == nil {
+		_, _ = fmt.Fprintf(log, "stop_observation %s\n", detail)
+		_ = log.Close()
+	}
 }
 
 func (r *execution) finishStop(ctx context.Context) error {
@@ -704,7 +780,7 @@ func (r *execution) drive(ctx context.Context) error {
 		if r.retry.ReviewReworks >= r.retry.MaxReviewRounds {
 			return r.reviewLimitReached(ctx)
 		}
-		if err := r.setReviewRepair(product, previous.Findings, previous.FirstChecks); err != nil {
+		if err := r.setReviewRepair(product, previous.Findings, previous.FirstChecks, 1); err != nil {
 			return err
 		}
 	}
@@ -1013,7 +1089,7 @@ func (r *execution) runReviewStage(ctx context.Context, s *executionStages, p po
 	case "request_changes":
 		track.ReviewReworks++
 		s.feedback = ""
-		if err := r.setReviewRepair(p.ID, verdict.Findings, verdict.CheckedItems); err != nil {
+		if err := r.setReviewRepair(p.ID, verdict.Findings, verdict.CheckedItems, s.reviewRound+1); err != nil {
 			return stageFinished, err
 		}
 		track.reviewFailure(verdict.Findings)

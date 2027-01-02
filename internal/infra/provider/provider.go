@@ -384,6 +384,12 @@ func executionCode(result ports.ProcessResult, err error) ports.ErrorCode {
 	if result.Code == ports.ErrStopped {
 		return ports.ErrStopped
 	}
+	// A shutdown control write carries cancellation even if the write's
+	// own short deadline expired. It says nothing about the worker deadline.
+	if errors.Is(err, platform.ErrStopObservation) ||
+		errors.Is(err, context.Canceled) && errors.Is(err, context.DeadlineExceeded) {
+		return ports.ErrExecutionUnknown
+	}
 	if errors.As(err, &api) {
 		return api.Code
 	}

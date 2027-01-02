@@ -14,7 +14,7 @@ func TestReviewFeedbackExactChecklist(t *testing.T) {
 	f := ports.Finding{ID: "R1", Severity: "blocker", Evidence: "must survive", RequiredFix: "item " + strings.Repeat("路径", 4200) + "\noriginal one\nvariant two"}
 	findings := []ports.Finding{f}
 	var r execution
-	if err := r.setReviewRepair("product", findings, []string{"frozen"}); err != nil {
+	if err := r.setReviewRepair("product", findings, []string{"frozen"}, 1); err != nil {
 		t.Fatal(err)
 	}
 	items := r.priorReview.items

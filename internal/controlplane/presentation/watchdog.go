@@ -57,11 +57,11 @@ func Watchdog(row ports.TaskRecord, run *ports.RunRecord, sample *ports.Watchdog
 	state = "observing"
 	age := now.Sub(sample.At).Seconds()
 	interval, _ := last["interval_seconds"].(float64)
-	matches := !boolField(sample.Detail, "revision_unavailable") && sample.Revision == row.Revision &&
+	matches := sample.Task.ID == row.Summary.Task.ID && !boolField(sample.Detail, "revision_unavailable") && sample.Revision == row.Revision &&
 		sameGeneration(row.Summary.Task.Generation, sample.Task.Generation) && (sample.Run == nil) == (run == nil)
 	if matches && run != nil {
-		matches = run.Binding.RunID == sample.Run.RunID &&
-			sameGeneration(run.Binding.Task.Generation, sample.Run.Task.Generation)
+		matches = matchesProgressRun(run, sample.Task.ID, &sample.Run.RunID, sample.Run.Task.Generation) &&
+			(run.StartedAt == nil || !sample.At.Before(*run.StartedAt))
 	}
 	status := stringField(sample.Detail, "status")
 	if sample.At.IsZero() {
@@ -81,9 +81,9 @@ func Watchdog(row ports.TaskRecord, run *ports.RunRecord, sample *ports.Watchdog
 			observation["state"] = last["state"]
 		}
 	}
-	if matches && run != nil && sample.Task.ID == row.Summary.Task.ID &&
+	if matches && run != nil &&
 		(current || run.State == ports.RunSettled && sampleError == nil && ports.TaskState(status) == row.Summary.State) {
-		if activity := publicWorkerActivity(raw["worker_activity"], run.Binding.RunID, sample.At); activity != nil {
+		if activity := boundWorkerActivity(raw["worker_activity"], run, sample.At); activity != nil {
 			observation["worker_activity"] = workerActivityFields(activity)
 		}
 	}
@@ -98,7 +98,11 @@ func Watchdog(row ports.TaskRecord, run *ports.RunRecord, sample *ports.Watchdog
 	out["sampled_at"] = publicTime(&sample.At)
 	out["evidence_complete"] = sample.State == ports.ObservationWitnessed
 	out["sample_error"], out["diff_error"] = sampleError, diffError
-	out["last_progress_at"] = publicTime(sample.ActivityAt)
+	out["last_progress_at"] = nil
+	if at := sample.ActivityAt; matches && at != nil && !at.After(sample.At) &&
+		(run == nil || run.StartedAt == nil || !at.Before(*run.StartedAt)) {
+		out["last_progress_at"] = publicTime(at)
+	}
 	return out
 }
 
@@ -221,7 +225,7 @@ func publicWatchdog(raw json.RawMessage, run *ports.RunRecord, notice *ports.Int
 		var sampled float64
 		if run != nil && json.Unmarshal(observation["sampled_at"], &sampled) == nil && sampled > 0 {
 			at := record.Time(sampled).Add(time.Microsecond) // The wire timestamp is fractional Unix time.
-			if safe := publicWorkerActivity(activity, run.Binding.RunID, at); safe != nil {
+			if safe := boundWorkerActivity(activity, run, at); safe != nil {
 				observation["worker_activity"], _ = json.Marshal(safe)
 			}
 		}

@@ -14,10 +14,12 @@ type PreflightTarget struct {
 }
 
 // PreflightReceiptRef references a run-bound failure or runtime receipt that
-// supports a preflight diagnostic fact.
+// supports a preflight diagnostic fact. Oversized previews may omit repeated
+// facts after the first full copy of the same receipt in a reviewer list.
+// Kind, TaskID, RunID and EventID always identify the original evidence.
 type PreflightReceiptRef struct {
 	Kind    string               `json:"kind"`
-	Fact    WorkerDiagnosticFact `json:"fact"`
+	Fact    WorkerDiagnosticFact `json:"fact,omitzero"`
 	TaskID  TaskID               `json:"task_id"`
 	RunID   RunID                `json:"run_id"`
 	EventID EventID              `json:"event_id"`
@@ -59,23 +61,59 @@ type PreflightRepositoryCheck struct {
 	CheckTools      []PreflightToolDependency `json:"check_tools,omitempty"`
 }
 
+// PreflightProtectedWrite compares a normalized write declaration with a
+// guardrail. A directory containing a protected entry is only a possible hit.
+type PreflightProtectedWrite struct {
+	WritePath     string `json:"write_path"`
+	ProtectedPath string `json:"protected_path"`
+	DirectoryOnly bool   `json:"directory_only,omitempty"`
+}
+
+// PreflightHostChecks describes the frozen verification plan. Validation has
+// no candidate or execution receipt and cannot certify a command result.
+type PreflightHostChecks struct {
+	State                 string                `json:"state"`
+	Authority             string                `json:"authority,omitempty"`
+	Criteria              []string              `json:"criteria,omitempty"`
+	RequiresLoopback      []string              `json:"requires_loopback,omitempty"`
+	PostgresIPC           []string              `json:"postgres_ipc,omitempty"`
+	CandidateVerification WorkerDiagnosticState `json:"candidate_verification"`
+	NextStep              string                `json:"next_step"`
+}
+
+// PreflightExecutionBoundary keeps each task's declarations and target
+// sandbox evidence together even when siblings select the same provider.
+type PreflightExecutionBoundary struct {
+	ChildKey               string                    `json:"child_key,omitempty"`
+	VerificationOnly       bool                      `json:"verification_only,omitempty"`
+	WriteScope             string                    `json:"write_scope"`
+	ProtectedWrites        []PreflightProtectedWrite `json:"protected_writes,omitempty"`
+	OmittedProtectedWrites int                       `json:"omitted_protected_writes,omitempty"`
+	WriteNextStep          string                    `json:"write_next_step,omitempty"`
+	SandboxMode            SandboxMode               `json:"sandbox_mode,omitempty"`
+	WorkerSandbox          WorkerDiagnosticFact      `json:"worker_sandbox"`
+	HostChecks             PreflightHostChecks       `json:"host_checks"`
+}
+
 // PreflightSiteSummary captures pre-dispatch evidence for one target node in a
 // multi-site parent validation preview.
 type PreflightSiteSummary struct {
-	Target     PreflightTarget          `json:"target"`
-	Workers    []PreflightAgentCheck    `json:"workers,omitempty"`
-	Reviewers  []PreflightAgentCheck    `json:"reviewers,omitempty"`
-	Repository PreflightRepositoryCheck `json:"repository"`
+	ExecutionBoundaries []PreflightExecutionBoundary `json:"execution_boundaries,omitempty"`
+	Target              PreflightTarget              `json:"target"`
+	Workers             []PreflightAgentCheck        `json:"workers,omitempty"`
+	Reviewers           []PreflightAgentCheck        `json:"reviewers,omitempty"`
+	Repository          PreflightRepositoryCheck     `json:"repository"`
 }
 
 // PreflightSummary is the unified read-only pre-dispatch preflight embedded in
 // validation previews across local and cluster topologies.
 type PreflightSummary struct {
-	Target     PreflightTarget          `json:"target"`
-	Workers    []PreflightAgentCheck    `json:"workers,omitempty"`
-	Reviewers  []PreflightAgentCheck    `json:"reviewers,omitempty"`
-	Repository PreflightRepositoryCheck `json:"repository"`
-	Sites      []PreflightSiteSummary   `json:"sites,omitempty"`
+	ExecutionBoundaries []PreflightExecutionBoundary `json:"execution_boundaries,omitempty"`
+	Target              PreflightTarget              `json:"target"`
+	Workers             []PreflightAgentCheck        `json:"workers,omitempty"`
+	Reviewers           []PreflightAgentCheck        `json:"reviewers,omitempty"`
+	Repository          PreflightRepositoryCheck     `json:"repository"`
+	Sites               []PreflightSiteSummary       `json:"sites,omitempty"`
 }
 
 // PreflightPreviewRequest carries normalized validation context into a

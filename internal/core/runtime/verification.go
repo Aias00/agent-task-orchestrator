@@ -225,7 +225,11 @@ func productDocument(p ports.Product) (ports.JSONDocument, error) {
 func (r *execution) verifyProduct(ctx context.Context, p ports.Product) error {
 	call, cancel := short(ctx)
 	defer cancel()
-	violations, err := r.productObservation(call, p)
+	return r.verifyWorktreeProduct(call, p)
+}
+
+func (r *execution) verifyWorktreeProduct(ctx context.Context, p ports.Product) error {
+	violations, err := r.productObservation(ctx, p)
 	if len(violations) > 0 {
 		_ = r.event(ctx, "guardrail_violation", map[string]any{"attempt": r.binding.Attempt, "violations": violations})
 	}

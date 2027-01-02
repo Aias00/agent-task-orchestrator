@@ -171,6 +171,7 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (out port
 			Proof: ports.ProofRef{Source: ports.ProofHostCheck, Instance: dispatch.SourceInstance, Event: dispatch, Binding: binding}}
 		excerpts := []string{}
 		var emptySelection bool
+		var selectionHints []string
 		if product.ID != *req.Snapshot || product.Base != wt.Base {
 			receipt.Proof.Binding.ProductID = nil
 		}
@@ -221,8 +222,14 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (out port
 			passed := code == platform.OK && exit == 0
 			receipt.Invocations = append(receipt.Invocations, ports.CheckInvocation{Argv: argv, ExitCode: exit, Passed: passed})
 			excerpts = append(excerpts, excerpt(combined, secrets))
-			if !emptySelection && goSelectionMiss(argv, combined) {
+			if goSelectionMiss(argv, combined) {
 				emptySelection = true
+			} else if saved == nil && result.ExitCode != nil && !result.Truncated {
+				// A reused receipt contains only an excerpt. Compare names against
+				// the original stream before trimming it for display.
+				if hint := goSelectionHint(args, result.Stdout, index+1); hint != "" {
+					selectionHints = append(selectionHints, excerpt([]byte(hint), secrets))
+				}
 			}
 			if !snapshotFresh {
 				product, err = c.Products.Snapshot(ctx, wt)
@@ -275,11 +282,11 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (out port
 				break
 			}
 		}
-		// Report an empty selection even if later output pushes the package
-		// summary out of the excerpt. The frozen exit-code contract is unchanged.
+		// Keep selector hints visible even when a later command fills the excerpt.
 		if emptySelection {
-			excerpts = append(excerpts, "[ATO] Go reported no tests to run for a filtered package. Verify the test selector.")
+			selectionHints = append(selectionHints, "[ATO] Go reported no tests to run for a filtered package. Verify the test selector.")
 		}
+		excerpts = append(excerpts, selectionHints...)
 		receipt.Excerpt = excerpt([]byte(strings.Join(excerpts, "\n")), nil)
 		digest, err := contract.CheckEvidenceDigest(row.Spec, binding, receipt)
 		if err != nil {
@@ -449,28 +456,46 @@ func excerpt(data []byte, secrets []string) string {
 
 // Recognize the project runner and simple shell commands without evaluating
 // shell input. This is an excerpt hint only, never a source of approval.
-var wrappedGoTest = regexp.MustCompile(`(?:^|[\n;|&(])[ \t]*(?:go[ \t]+test|(?:(?:sh|bash)[ \t]+)?(?:\./)?scripts/run_go_tests\.sh)[ \t]+([^\n;|&)]*)`)
+const shellGoTest = `(?:go[ \t]+test|(?:(?:sh|bash)[ \t]+)?(?:\./)?scripts/run_go_tests\.sh)`
 
-func filteredGoCheck(argv []string) bool {
+var wrappedGoTest = regexp.MustCompile(`(?:^|[\n;|&(])[ \t]*` + shellGoTest + `[ \t]+([^\n;|&)]*)`)
+
+func goCheckArgs(argv []string) (args []string, runner bool) {
 	if len(argv) < 2 {
-		return false
+		return nil, false
 	}
 	switch filepath.Base(argv[0]) {
 	case "go":
-		return argv[1] == "test" && hasRunFilter(argv[2:])
+		if argv[1] == "test" {
+			return argv[2:], false
+		}
 	case "run_go_tests.sh":
-		return isProjectRunner(argv[0]) && hasRunFilter(argv[1:])
+		if isProjectRunner(argv[0]) {
+			return argv[1:], true
+		}
 	case "sh", "bash":
 		if isProjectRunner(argv[1]) {
-			return hasRunFilter(argv[2:])
+			return argv[2:], true
 		}
-		if len(argv) < 3 || !strings.HasPrefix(argv[1], "-") || !strings.Contains(argv[1], "c") {
-			return false
-		}
-		for _, match := range wrappedGoTest.FindAllStringSubmatch(argv[2], -1) {
-			if hasRunFilter(strings.Fields(match[1])) {
-				return true
-			}
+	}
+	return nil, false
+}
+
+func goCheckScript(argv []string) string {
+	if len(argv) >= 3 && (filepath.Base(argv[0]) == "sh" || filepath.Base(argv[0]) == "bash") &&
+		strings.HasPrefix(argv[1], "-") && strings.Contains(argv[1], "c") {
+		return argv[2]
+	}
+	return ""
+}
+
+func filteredGoCheck(argv []string) bool {
+	if args, _ := goCheckArgs(argv); args != nil {
+		return hasRunFilter(args)
+	}
+	for _, match := range wrappedGoTest.FindAllStringSubmatch(goCheckScript(argv), -1) {
+		if hasRunFilter(strings.Fields(match[1])) {
+			return true
 		}
 	}
 	return false

@@ -16,15 +16,27 @@ func reviewJSON(value any, redact func(string) string) string {
 	if err != nil {
 		return ""
 	}
-	root, err := contract.ParseObject(raw, ports.ErrInvalidEvidence)
-	if err != nil {
+	return RedactReviewDocument(raw, redact)
+}
+
+// RedactReviewDocument also handles parsed drafts replayed for format repair.
+// An empty result means the entire document must be withheld.
+func RedactReviewDocument(raw []byte, redact func(string) string) string {
+	if redact == nil {
+		return ""
+	}
+	// The legacy package embeds arrays as well as objects. Keep the same
+	// duplicate-key and numeric checks without inventing a second decoder.
+	wrapper := append([]byte(`{"":`), raw...)
+	root, err := contract.ParseObject(append(wrapper, '}'), ports.ErrInvalidEvidence)
+	if err != nil || len(root) != 1 {
 		return ""
 	}
 	var clean func(any) (any, bool)
 	clean = func(v any) (any, bool) {
 		switch x := v.(type) {
 		case string:
-			return redact(x), true
+			return public(redact(x), nil, nil), true
 		case []any:
 			for i, child := range x {
 				next, ok := clean(child)
@@ -35,7 +47,7 @@ func reviewJSON(value any, redact func(string) string) string {
 			}
 		case map[string]any:
 			for key, child := range x {
-				if redact(key) != key {
+				if public(redact(key), nil, nil) != key {
 					return nil, false
 				}
 				// Preserve assignment redaction for credential-bearing JSON keys.
@@ -52,8 +64,9 @@ func reviewJSON(value any, redact func(string) string) string {
 		}
 		return v, true
 	}
-	if _, ok := clean(root); !ok {
+	value, ok := clean(root[""])
+	if !ok {
 		return ""
 	}
-	return wireJSON(root)
+	return wireJSON(value)
 }
